@@ -51,6 +51,7 @@
 #include <fmdock/DockManager.h>
 #include "imageFullscreen.hpp"
 #include "imageReadingView.hpp"
+#include "pdf/QPDFView.h"
 #include "documentThemeAdapter.hpp"
 #include "commonLibs/document/epub/epubAppearance.hpp"
 #include "documentSettingsDialog.hpp"
@@ -109,6 +110,7 @@
 #include <QKeyEvent>
 #include <QMenu>
 #include <QStackedWidget>
+#include <QSplitter>
 #include <QSignalBlocker>
 #include <QInputDialog>
 #include <QApplication>
@@ -511,14 +513,23 @@ namespace hc::document
         }
         auto* Fullscreen=new ImageFullscreen(this,[this]()->ImageReadingView*{const auto Tab=active();return Tab?Tab->pane_->findChild<ImageReadingView*>():nullptr;},[this](int Direction){if(auto Tab=active())if(auto* Action=Tab->pane_->findChild<QAction*>(Direction>0?"image.next":"image.previous"))Action->trigger();});Fullscreen->setObjectName("imageFullscreen");
         connect(Fullscreen, &ImageFullscreen::ActiveChanged, chrome_, &WorkspaceChromeController::SetSuppressed);
-        // F11 belongs to the active view: EPUB and image readers own their fullscreen, other views fill the screen with the window.
+        connect(Fullscreen, &ImageFullscreen::ActiveChanged, this, [this](bool Active) {
+            readingFullscreenDocks_ = Active;
+            docks_->expandAutoHide(nullptr);
+            for (auto* Pdf : findChildren<QPDFView*>()) Pdf->SetFullscreen(Active);
+            if (Active) refreshReadingFullscreenDocks();
+            else restoreReadingFullscreenDocks();
+        });
+        // F11 leaves the current presentation or enters the active view's fullscreen.
         auto* FullscreenAction=new QAction(tr("전체 화면"),this);FullscreenAction->setObjectName("view.fullscreen");addAction(FullscreenAction);
         FullscreenAction->setProperty("documentIconName","fullscreen");
         connect(FullscreenAction,&QAction::triggered,this,[this,Fullscreen]{
             const auto Tab=active();
-            if(epubFullscreen_ || (Tab && Tab->pane_->IsEpub()))toggleEpubFullscreen();
-            else if(previewFullscreen_ || (Tab && Tab->pane_->HasPreview() && !Fullscreen->Active()))togglePreviewFullscreen();
-            else if(Fullscreen->Active() || (Tab && Tab->pane_->ViewId()=="image"))Fullscreen->Toggle();
+            const auto View = Tab ? Tab->pane_->ViewId() : QString{};
+            if(Fullscreen->Active())Fullscreen->Leave();
+            else if(epubFullscreen_ || (Tab && Tab->pane_->IsEpub()))toggleEpubFullscreen();
+            else if(previewFullscreen_ || (Tab && Tab->pane_->HasPreview()))togglePreviewFullscreen();
+            else if(View == "image" || View == "pdf")Fullscreen->Enter(View == "image");
             else if(auto* Window=window())Window->isFullScreen()?Window->showNormal():Window->showFullScreen();
         });
         auto* Preferences = new QAction(tr("설정…"), this);
@@ -620,7 +631,12 @@ namespace hc::document
             if (!QStringList{"epub-edit", "epub-edit.tree", "epub-edit.source", "image", "image.comic", "pdf", "markdown", "rst", "sqlite", "sqlite.query", "sqlite.grid", "sqlite.schema"}.contains(Command.scope_)
                 && !Command.id_.startsWith("view.zoom")) continue;
             auto* Action = new QAction(Command.label_, this); Action->setObjectName(Command.id_); addAction(Action);
-            connect(Action, &QAction::triggered, this, [this, Id = Command.id_] { if (auto Tab = active(); Tab && !Tab->loading_) {if(Id=="image.fullscreen")findChild<ImageFullscreen*>("imageFullscreen")->Toggle();else Tab->pane_->RunViewCommand(Id);} });
+            connect(Action, &QAction::triggered, this, [this, FullscreenAction, Id = Command.id_] {
+                if (auto Tab = active(); Tab && !Tab->loading_) {
+                    if (Id == "image.fullscreen" || Id == "pdf.fullscreen") FullscreenAction->trigger();
+                    else Tab->pane_->RunViewCommand(Id);
+                }
+            });
         }
         for (const auto& Command : DocumentShortcutRegistry::Commands()) {
             const auto Name = Commands.key(Command.id_, Command.id_);
@@ -652,6 +668,7 @@ namespace hc::document
             if (Scope == "epub-edit.tree") return EpubEditing && Within([](QWidget* Widget) { return Widget->objectName() == "epubResourceTree"; });
             if (Scope == "epub-edit.source") return EpubEditing && InText;
             if (Id == "image.fullscreen") return Tab && !Tab->loading_ && Tab->pane_->ViewId() == "image";
+            if (Id == "pdf.fullscreen") return Tab && !Tab->loading_ && Tab->pane_->ViewId() == "pdf";
             // 탐색기: 트리에 포커스가 있을 때만(필터 칸 · 이름 입력 칸은 뺀다). 워크스페이스 명령은 HyperEditor 만.
             if (Scope == "explorer") return explorer_ && explorer_->OwnsShortcutFocus(Focus);
             if (Id.startsWith(QLatin1String("workspace."))) return !hosted_;
@@ -1658,7 +1675,9 @@ namespace hc::document
         if (!chrome_->ApplySettings(Settings)) return false;
         // 도킹 배치(도구 창 자리 · 이름 붙인 배치 · 잠금)는 같은 설정에 함께 있다.
         if (Settings.contains("dockLayout") || Settings.contains("dockPerspectives")) restoreDockSettings(Settings);
-        if (Settings.contains("themeMode")) DocumentThemeAdapter::SetMode(Settings["themeMode"].toString()); return true;
+        if (Settings.contains("themeMode")) DocumentThemeAdapter::SetMode(Settings["themeMode"].toString());
+        if (readingFullscreenDocks_) refreshReadingFullscreenDocks();
+        return true;
     }
     QJsonObject DocumentWorkspaceWidget::ChromeSettings() const { return chrome_->Settings(); }
     void DocumentWorkspaceWidget::SetClipboardBroker(bool Enabled)
@@ -2860,6 +2879,8 @@ namespace hc::document
         }
         collectToolPanels();
         auto Tab = active();
+        if (readingFullscreenDocks_ && Tab && Tab->pane_->ViewId() == "pdf")
+            if (auto* Pdf = Tab->pane_->findChild<QPDFView*>()) Pdf->SetFullscreen(true);
         if(epubFullscreen_ && (!Tab || !Tab->pane_->IsEpub()))toggleEpubFullscreen();
         // 미리보기 전체 화면: 옮겨 간 탭이 Markdown 이나 reST 면 그 미리보기를 이어서 보여 주고, 아니면 나온다.
         if(previewFullscreen_) {
@@ -3371,6 +3392,28 @@ namespace hc::document
     }
     bool DocumentWorkspaceWidget::eventFilter(QObject* Watched, QEvent* Event)
     {
+        if (readingFullscreenDocks_ && Event->type() == QEvent::ShowToParent) {
+            auto* Widget = qobject_cast<QWidget*>(Watched);
+            const auto Name = Widget ? Widget->objectName() : QString{};
+            // Tools may reopen during a layout refresh or via a shortcut. Match their role
+            // so docks created after fullscreen entry are covered as well.
+            auto* ActiveArea = currentDock_ ? currentDock_->dockArea() : nullptr;
+            if (auto* Area = qobject_cast<fm::dock::DockArea*>(Widget);
+                Area && Area->dockContainer() == docks_->dockContainer() && Area != ActiveArea) {
+                hideReadingFullscreenWidget(Area);
+            } else if (Name == QLatin1String("fmDockSplitter") && docks_->dockContainer()->isAncestorOf(Widget)
+                && !Widget->isAncestorOf(ActiveArea)) {
+                hideReadingFullscreenWidget(Widget);
+            } else if (Name == QLatin1String("fmDockAreaTitleBar") || Name.startsWith(QLatin1String("fmDockSideBar"))) {
+                auto* Area = qobject_cast<fm::dock::DockArea*>(Widget->parentWidget());
+                if (Widget->parentWidget() == docks_ || (Area && Area->dockContainer() == docks_->dockContainer()))
+                    hideReadingFullscreenWidget(Widget);
+            } else if (Name == QLatin1String("fmDockAutoHideFlyout") && Widget->parentWidget() == docks_) {
+                Widget->hide();
+                // expandAutoHide updates its state after showing the flyout.
+                QTimer::singleShot(0, this, [this] { if (readingFullscreenDocks_) docks_->expandAutoHide(nullptr); });
+            }
+        }
         if (Event->type() == QEvent::ShortcutOverride || Event->type() == QEvent::KeyPress) {
             auto* Key = static_cast<QKeyEvent*>(Event);
             auto* Widget = qobject_cast<QWidget*>(Watched);
@@ -3996,6 +4039,60 @@ namespace {
 constexpr int DockLayoutVersion = 1;
 constexpr fm::dock::DockWidget::Features LayoutLock = fm::dock::DockWidget::Movable | fm::dock::DockWidget::Floatable | fm::dock::DockWidget::Pinnable;
 }
+void DocumentWorkspaceWidget::hideFullscreenDocks(QList<QPointer<QWidget>>& Hidden)
+{
+    const auto Tab = active();
+    auto* ActiveArea = Tab ? Tab->dock_->dockArea() : nullptr;
+    const auto Hide = [&Hidden](QWidget* Widget) {
+        if (!Widget || Widget->isHidden()) return;
+        if (!Hidden.contains(Widget)) Hidden.append(Widget);
+        Widget->hide();
+    };
+    // Keep the document in its dock and temporarily remove the surrounding layout rows and columns.
+    if (ActiveArea) Hide(ActiveArea->findChild<QWidget*>("fmDockAreaTitleBar", Qt::FindDirectChildrenOnly));
+    for (auto* Dock : docks_->dockWidgets())
+        if (Dock->dockArea() != ActiveArea && !Dock->isFloating()) Hide(Dock->dockArea());
+    for (auto* Bar : docks_->findChildren<QWidget*>(QRegularExpression(QStringLiteral("^fmDockSideBar")), Qt::FindDirectChildrenOnly))
+        Hide(Bar);
+}
+void DocumentWorkspaceWidget::refreshReadingFullscreenDocks()
+{
+    auto* Area = currentDock_ ? currentDock_->dockArea() : nullptr;
+    if (Area && Area->dockContainer() == docks_->dockContainer()) {
+        // Collapsing the dock itself can leave a whole splitter branch occupying space.
+        for (QWidget* Branch = Area; Branch != docks_->dockContainer(); Branch = Branch->parentWidget()) {
+            if (imageFullscreenHidden_.removeAll(Branch)) Branch->show();
+            if (auto* Parent = qobject_cast<QSplitter*>(Branch->parentWidget())) {
+                for (int Index = 0; Index < Parent->count(); ++Index)
+                    if (auto* Sibling = Parent->widget(Index); Sibling != Branch) hideReadingFullscreenWidget(Sibling);
+            }
+        }
+    }
+    hideFullscreenDocks(imageFullscreenHidden_);
+}
+void DocumentWorkspaceWidget::hideReadingFullscreenWidget(QWidget* Widget)
+{
+    if (Widget->isHidden()) return;
+    if (!imageFullscreenHidden_.contains(Widget)) imageFullscreenHidden_.append(Widget);
+    Widget->hide();
+}
+void DocumentWorkspaceWidget::restoreReadingFullscreenDocks()
+{
+    // Dock open states can change while the workspace's layout is hidden.
+    for (const auto& Widget : std::exchange(imageFullscreenHidden_, {})) {
+        if (!Widget) continue;
+        if (auto* Area = qobject_cast<fm::dock::DockArea*>(Widget.data()); Area && !Area->openDockWidgetsCount()) continue;
+        if (Widget->objectName() == QLatin1String("fmDockSplitter")) {
+            const auto Areas = Widget->findChildren<fm::dock::DockArea*>();
+            if (std::none_of(Areas.cbegin(), Areas.cend(), [](auto* Area) { return Area->openDockWidgetsCount() > 0; })) continue;
+        }
+        if (Widget->parentWidget() == docks_ && Widget->objectName().startsWith(QLatin1String("fmDockSideBar"))) {
+            const auto Tabs = Widget->findChildren<QWidget*>(Qt::FindDirectChildrenOnly);
+            if (std::none_of(Tabs.cbegin(), Tabs.cend(), [](QWidget* Tab) { return !Tab->isHidden(); })) continue;
+        }
+        Widget->show();
+    }
+}
 void DocumentWorkspaceWidget::buildDocks()
 {
     using namespace fm::dock;
@@ -4006,6 +4103,9 @@ void DocumentWorkspaceWidget::buildDocks()
     docks_->setDockMenuHook([this](DockWidget* Dock, const QPoint& Global) { return showDocumentMenu(Dock, Global); });
     connect(docks_, &DockManager::focusedDockWidgetChanged, this, [this](DockWidget*, DockWidget* Now) { if (auto Tab = tabOf(Now)) setCurrentDocument(Tab->dock_); });
     connect(docks_, &DockManager::dockAreaCreated, this, &DocumentWorkspaceWidget::watchArea);
+    connect(docks_->dockContainer(), &DockContainer::dockAreasChanged, this, [this] {
+        if (readingFullscreenDocks_) refreshReadingFullscreenDocks();
+    }, Qt::QueuedConnection);
     docks_->ensureCentralArea();
     toolHosts_.insert(QStringLiteral("outline"), new DocumentToolHost(tr("이 문서에는 개요가 없습니다."), false));
     toolHosts_.insert(QStringLiteral("bookTree"), new DocumentToolHost(tr("EPUB을 편집하면 책 구조가 여기에 나옵니다."), false));
@@ -4091,6 +4191,7 @@ void DocumentWorkspaceWidget::setCurrentDocument(fm::dock::DockWidget* Dock)
     const auto Tab = tabOf(Dock);
     if (!Tab || Tab->dock_ == currentDock_) return;
     currentDock_ = Tab->dock_;
+    if (readingFullscreenDocks_) refreshReadingFullscreenDocks();
     bool Refocus = std::exchange(focusReleased_, false);
     // Fallback for switches that did not release first: a hidden foreign view that kept the Win32
     // focus still receives every key, including the ones that would switch back.

@@ -26,7 +26,7 @@ class ImageFullscreen final : public QObject
     void UpdateStatus();
     ~ImageFullscreen() override;
     void Toggle();
-    void Enter();
+    void Enter(bool ImageControls = true);
     void Leave();
     bool Active() const
     {
@@ -64,6 +64,7 @@ class ImageFullscreen final : public QObject
     QRect normal_;
     bool active_ = false, maximized_ = false, restored_ = false, pinTop_ = false, pinBottom_ = false,
          hideCursor_ = true, remember_ = true, tracked_ = false, queued_ = false;
+    bool imageControls_ = true;
     QList<QPointer<QWidget>> hidden_;
     QWidget *top_, *name_, *leading_, *trailing_;
     QLabel *book_, *item_, *bottom_;

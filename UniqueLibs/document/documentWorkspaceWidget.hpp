@@ -280,9 +280,14 @@ namespace hc::document
         void toggleEpubFullscreen();
         // 미리보기 전체 화면( .md · .rst ): 창을 전체 화면으로 하고 활성 탭의 미리보기만 남긴다.
         void togglePreviewFullscreen();
+        void hideFullscreenDocks(QList<QPointer<QWidget>>& Hidden);
+        void hideReadingFullscreenWidget(QWidget* Widget);
+        void refreshReadingFullscreenDocks();
+        void restoreReadingFullscreenDocks();
         void showNewSphinxProjectDialog();
         bool previewFullscreen_=false;
-        QList<QPointer<QWidget>> previewHidden_;
+        QList<QPointer<QWidget>> previewHidden_, imageFullscreenHidden_;
+        bool readingFullscreenDocks_ = false;
         bool epubFullscreen_=false,epubWasMaximized_=false;
         QRect epubWindowGeometry_;
         bool hotExitEnabled() const;

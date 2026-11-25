@@ -150,6 +150,7 @@ namespace hc::defaults::edit
             {"image.volumePrevious", QObject::tr("이전 권"), "[", "image.comic"},
             {"image.right", QObject::tr("오른쪽 쪽"), "Right", "image.comic"},
             {"image.left", QObject::tr("왼쪽 쪽"), "Left", "image.comic"},
+            {"pdf.fullscreen", QObject::tr("PDF 전체 화면"), "F11", "pdf"},
             {"pdf.pageNext", QObject::tr("다음 쪽"), "PgDown", "pdf"},
             {"pdf.pagePrevious", QObject::tr("이전 쪽"), "PgUp", "pdf"},
             {"pdf.first", QObject::tr("첫 쪽"), "Home", "pdf"},

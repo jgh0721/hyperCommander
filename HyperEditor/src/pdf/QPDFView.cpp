@@ -504,16 +504,20 @@ qreal QPDFView::zoomLevel() const          { return m_zoomLevel; }
 void QPDFView::setSidebarPosition(SidebarPos pos)
 {
     m_sidebarPos = pos;
-    if (pos == SidebarHidden) {
-        m_sidebarTabs->hide();
-    } else {
-        m_sidebarTabs->show();
+    if (pos != SidebarHidden)
         m_splitter->insertWidget(pos == SidebarLeft ? 0 : 1, m_sidebarTabs);
-    }
+    m_sidebarTabs->setVisible(!fullscreen_ && pos != SidebarHidden);
     // The toolbar '패널' toggle and the 보기 menu follow this state.
     emit viewStateChanged();
 }
 QPDFView::SidebarPos QPDFView::sidebarPosition() const { return m_sidebarPos; }
+
+void QPDFView::SetFullscreen(bool Enabled)
+{
+    if (fullscreen_ == Enabled) return;
+    fullscreen_ = Enabled;
+    m_sidebarTabs->setVisible(!Enabled && m_sidebarPos != SidebarHidden);
+}
 
 void QPDFView::setViewMode(ViewMode mode)
 {

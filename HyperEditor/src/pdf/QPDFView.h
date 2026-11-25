@@ -89,6 +89,7 @@ public:
     // ── 사이드바 ──
     void       setSidebarPosition(SidebarPos pos);
     SidebarPos sidebarPosition() const;
+    void       SetFullscreen(bool Enabled);
 
     // ── 뷰 모드 ──
     void     setViewMode(ViewMode mode);
@@ -289,6 +290,7 @@ private:
     int         m_viewRotation  = 0;
     int         m_previousLocation = -1;
     SidebarPos  m_sidebarPos    = SidebarLeft;
+    bool        fullscreen_     = false;
     bool        m_modified      = false;
     bool        m_annotationToolBarVisible = false;
     AnnotationTool m_annotationTool = AnnotationNone;

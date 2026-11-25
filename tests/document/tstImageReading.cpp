@@ -13,6 +13,7 @@
 #include <QTemporaryDir>
 #include <QToolBar>
 #include <QPainter>
+#include <QPdfWriter>
 #include <QToolButton>
 #include <QToolTip>
 #include <QSlider>
@@ -47,6 +48,7 @@
 #include "pluginHost/imageArchiveBroker.hpp"
 #include "UniqueLibs/document/documentViewPane.hpp"
 #include "image/QImageView.h"
+#include "pdf/QPDFView.h"
 #include <QtCore/private/qzipwriter_p.h>
 #include "UniqueLibs/document/imageBook.hpp"
 #include "UniqueLibs/document/imageZipRecovery.hpp"
@@ -2362,25 +2364,57 @@ private slots:
     {
         QTest::addColumn<bool>("Hosted");
         QTest::addColumn<bool>("ShowChrome");
-        QTest::newRow("viewer-show") << true << true;
-        QTest::newRow("viewer-hide") << true << false;
-        QTest::newRow("editor-show") << false << true;
-        QTest::newRow("editor-hide") << false << false;
+        QTest::addColumn<QString>("Kind");
+        QTest::newRow("viewer-image-show") << true << true << QStringLiteral("image");
+        QTest::newRow("viewer-image-hide") << true << false << QStringLiteral("image");
+        QTest::newRow("editor-image-show") << false << true << QStringLiteral("image");
+        QTest::newRow("editor-image-hide") << false << false << QStringLiteral("image");
+        QTest::newRow("viewer-comic") << true << true << QStringLiteral("comic");
+        QTest::newRow("editor-comic") << false << true << QStringLiteral("comic");
+        QTest::newRow("viewer-webtoon") << true << true << QStringLiteral("webtoon");
+        QTest::newRow("editor-webtoon") << false << true << QStringLiteral("webtoon");
+        QTest::newRow("viewer-pdf") << true << true << QStringLiteral("pdf");
+        QTest::newRow("editor-pdf") << false << true << QStringLiteral("pdf");
     }
     void fullscreenKeepsWorkspaceChromeHidden()
     {
         QFETCH(bool, Hosted);
         QFETCH(bool, ShowChrome);
+        QFETCH(QString, Kind);
         const auto Private = qApp->property("privateReading");
         qApp->setProperty("privateReading", true);
         const auto Restore = qScopeGuard([&] { qApp->setProperty("privateReading", Private); });
         QTemporaryDir Root;
         Fixture(Root.path(), 2);
+        const auto Path = Root.filePath(Kind == "pdf" ? "sample.pdf" : "1.png");
+        if (Kind == "pdf") {
+            QPdfWriter Writer(Path);
+            QPainter Paint(&Writer);
+            QVERIFY(Paint.isActive());
+            Paint.drawText(100, 100, QStringLiteral("Fullscreen PDF"));
+        }
         DocumentWorkspaceWidget W(Root.filePath("recovery"), Hosted);
         W.resize(1000, 700); W.show(); W.activateWindow();
         QVERIFY(QTest::qWaitForWindowActive(&W));
-        W.Handle({{"action", "open"}, {"path", Root.filePath("1.png")}});
+        W.Handle({{"action", "open"}, {"path", Path}});
         QTRY_VERIFY_WITH_TIMEOUT(Document(W)["lifecycle"] == "ready", 20000);
+        auto* Pane = W.findChild<DocumentViewPane*>();
+        QVERIFY(Pane);
+        auto* Pdf = Pane->findChild<QPDFView*>();
+        auto* Thumbnails = Pdf ? Pdf->findChild<QListWidget*>("pdfThumbnails") : nullptr;
+        if (Kind == "pdf") {
+            QVERIFY(Pdf && Thumbnails);
+            Pdf->setSidebarPosition(QPDFView::SidebarRight);
+            QTRY_VERIFY(Thumbnails->isVisible());
+        }
+        if (Kind == "comic" || Kind == "webtoon") {
+            const int Mode = Kind == "comic" ? ImageReadingView::Comic : ImageReadingView::Webtoon;
+            QVERIFY(!Pane->Execute({{"action", "reading.mode"}, {"mode", Mode}}).contains("error"));
+            auto* Reader = Pane->findChild<ImageReadingView*>();
+            QVERIFY(Reader);
+            QTRY_COMPARE(Reader->State()["mode"].toInt(), Mode);
+            QTRY_COMPARE_WITH_TIMEOUT(Reader->State()["pageCount"].toInt(), 2, 20000);
+        }
         auto Settings = W.ChromeSettings();
         Settings["mainMenuMode"] = ShowChrome ? "show" : "hide";
         Settings["mainToolbarMode"] = ShowChrome ? "show" : "hide";
@@ -2390,19 +2424,65 @@ private slots:
         auto* Toolbar = W.findChild<QToolBar*>("mainToolbar");
         auto* Fullscreen = W.findChild<ImageFullscreen*>("imageFullscreen");
         QVERIFY(Menu && Toolbar && Fullscreen);
+        test::DocumentTabs Tabs(&W);
+        auto* Dock = Tabs.dock(Tabs.currentIndex());
+        auto* Explorer = Tabs.tool("explorer");
+        QVERIFY(Dock && Dock->dockArea() && Explorer);
+        auto* TitleBar = Dock->dockArea()->findChild<QWidget*>("fmDockAreaTitleBar", Qt::FindDirectChildrenOnly);
+        QWidget* LeftTools = Hosted ? Tabs.manager()->findChild<QWidget*>("fmDockSideBarLeft") : Explorer->dockArea();
+        auto* BottomTools = Tabs.manager()->findChild<QWidget*>("fmDockSideBarBottom");
+        auto* StatusRow = W.findChild<QWidget*>("documentStatusRow");
+        QVERIFY(TitleBar && LeftTools && BottomTools && StatusRow);
+        QTRY_VERIFY(TitleBar->isVisible() && LeftTools->isVisible() && StatusRow->isVisible());
+        const bool BottomVisible = BottomTools->isVisible();
         QTest::keyClick(&W, Qt::Key_F11);
         QTRY_VERIFY(Fullscreen->Active());
         QTRY_VERIFY(W.isFullScreen());
+        QCOMPARE(W.size(), W.screen()->geometry().size());
         QVERIFY(Menu->isHidden());
         QVERIFY(Toolbar->isHidden());
-        QVERIFY(!W.findChild<DocumentViewPane*>()->PrimaryToolbar()->isVisible());
+        QVERIFY(!Pane->PrimaryToolbar()->isVisible());
+        QVERIFY(TitleBar->isHidden());
+        QVERIFY(LeftTools->isHidden());
+        QVERIFY(BottomTools->isHidden());
+        QTRY_VERIFY(Pane->width() >= W.width() - 12 && Pane->height() >= W.height() - 12);
+        if (Kind == "pdf") {
+            auto* Overlay = W.findChild<QWidget*>("imageFullscreenControls");
+            QVERIFY(Overlay && Overlay->isHidden());
+            QVERIFY(!Thumbnails->isVisible());
+            auto* Canvas = Pdf->findChild<QWidget*>("canvasScrollArea");
+            QVERIFY(Canvas);
+            QTRY_VERIFY(Canvas->width() >= Pane->width() - 12);
+            // An already configured thumbnail side stays selected during fullscreen.
+            QCOMPARE(Pdf->sidebarPosition(), QPDFView::SidebarRight);
+            QTest::keyClick(&W, Qt::Key_F11);
+            QTRY_VERIFY(!Fullscreen->Active() && Thumbnails->isVisible());
+            QTest::keyClick(&W, Qt::Key_F11);
+            QTRY_VERIFY(Fullscreen->Active() && !Thumbnails->isVisible());
+        }
+        auto* LateTool = new fm::dock::DockWidget(QStringLiteral("test:fullscreen"), QStringLiteral("Tool"), Tabs.manager());
+        LateTool->setWidget(new QLabel(QStringLiteral("Tool")));
+        Tabs.manager()->addAutoHideDockWidget(fm::dock::SideBarLocation::Right, LateTool);
+        auto* RightTools = Tabs.manager()->findChild<QWidget*>("fmDockSideBarRight");
+        QVERIFY(RightTools && RightTools->isHidden());
+        Tabs.manager()->expandAutoHide(LateTool);
+        QTRY_VERIFY(!Tabs.manager()->expandedAutoHideDockWidget());
+        W.Handle({{"action", "open"}, {"path", Root.filePath("2.png")}});
+        QTRY_COMPARE(Tabs.count(), 2);
+        QTRY_VERIFY_WITH_TIMEOUT(W.Snapshot()["documents"].toArray().last().toObject()["lifecycle"] == "ready", 20000);
+        QVERIFY(Tabs.dock(Tabs.currentIndex()) != Dock);
+        QVERIFY(TitleBar->isHidden());
         // Reapplying appearance must not expose normal controls over the overlay.
         QVERIFY(W.ApplyChromeSettings(Settings));
         QVERIFY(Menu->isHidden());
         QVERIFY(Toolbar->isHidden());
         if (auto* Chrome = W.findChild<QWidget*>("documentWindowChrome"))
             QVERIFY(Chrome->isHidden());
-        QVERIFY(W.findChild<QWidget*>("documentStatusRow")->isHidden());
+        QVERIFY(StatusRow->isHidden());
+        QVERIFY(LeftTools->isHidden());
+        QVERIFY(BottomTools->isHidden());
+        QVERIFY(TitleBar->isHidden());
+        QVERIFY(Tabs.dock(Tabs.currentIndex())->isVisible());
         const auto Artifacts = qEnvironmentVariable("HC_IMAGE_TEST_ARTIFACTS");
         if (!Artifacts.isEmpty())
             QVERIFY(W.grab().save(Artifacts + "/fullscreen-" + QTest::currentDataTag() + ".png"));
@@ -2410,9 +2490,18 @@ private slots:
         QTRY_VERIFY(!Fullscreen->Active());
         QCOMPARE(Menu->isVisible(), ShowChrome);
         // One toolbar row: with a document the common actions ride on the view's toolbar.
-        auto* Row = W.findChild<DocumentViewPane*>()->PrimaryToolbar();
+        auto* Row = static_cast<DocumentViewPane*>(Tabs.currentWidget())->PrimaryToolbar();
         QCOMPARE(Toolbar->isVisible() || (Row && Row->isVisible()), ShowChrome);
-        QVERIFY(W.findChild<QWidget*>("documentStatusRow")->isVisible());
+        QVERIFY(StatusRow->isVisible());
+        QVERIFY(TitleBar->isVisible());
+        QVERIFY(LeftTools->isVisible());
+        QCOMPARE(BottomTools->isVisible(), BottomVisible);
+        QVERIFY(RightTools->isVisible());
+        if (Pdf) {
+            Tabs.setCurrentIndex(Tabs.docks().indexOf(Dock));
+            QTRY_VERIFY(Thumbnails->isVisible());
+            QCOMPARE(Pdf->sidebarPosition(), QPDFView::SidebarRight);
+        }
     }
     void fullscreenReadingControlsCapture_data()
     {

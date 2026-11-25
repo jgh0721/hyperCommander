@@ -387,12 +387,13 @@ void ImageFullscreen::Restore()
                                    Enter();
                            });
 }
-void ImageFullscreen::Enter()
+void ImageFullscreen::Enter(bool ImageControls)
 {
     if (active_)
         return;
     active_ = true;
-    tracked_ = true;
+    imageControls_ = ImageControls;
+    tracked_ = tracked_ || ImageControls;
     parent_ = workspace_->parentWidget();
     flags_ = workspace_->windowFlags();
     normal_ = workspace_->isMaximized() ? workspace_->normalGeometry() : workspace_->geometry();
@@ -416,12 +417,15 @@ void ImageFullscreen::Enter()
     emit ActiveChanged(true);
     workspace_->showFullScreen();
     workspace_->setScreen(Screen);
-    workspace_->setMouseTracking(true);
-    for (auto *Child : workspace_->findChildren<QWidget *>())
-        Child->setMouseTracking(true);
-    // Shared actions may have been rebuilt since the last session.
-    shared_.clear();
-    reveal(true, true);
+    if (imageControls_)
+    {
+        workspace_->setMouseTracking(true);
+        for (auto *Child : workspace_->findChildren<QWidget *>())
+            Child->setMouseTracking(true);
+        // Shared actions may have been rebuilt since the last session.
+        shared_.clear();
+        reveal(true, true);
+    }
     save();
 }
 void ImageFullscreen::Leave()
@@ -464,6 +468,7 @@ void ImageFullscreen::Leave()
 }
 void ImageFullscreen::save()
 {
+    if (!imageControls_) return;
     if (!tracked_ || QCoreApplication::instance()->property("privateReading").toBool())
         return;
     if (!active_ && !workspace_->parentWidget()) {
@@ -537,7 +542,7 @@ void ImageFullscreen::UpdateStatus()
 void ImageFullscreen::schedule()
 {
     // Reader changes arrive in bursts (scrolling, frames); one refresh per event loop turn is enough.
-    if (!active_ || queued_)
+    if (!active_ || !imageControls_ || queued_)
         return;
     queued_ = true;
     QTimer::singleShot(0, this,
@@ -549,7 +554,7 @@ void ImageFullscreen::schedule()
 }
 void ImageFullscreen::refresh()
 {
-    if (!active_)
+    if (!active_ || !imageControls_)
         return;
     bind();
     auto *Reader = bound_.data();
@@ -761,7 +766,7 @@ bool ImageFullscreen::eventFilter(QObject *Object, QEvent *Event)
             Leave();
             return true;
         }
-        if (Key->key() == hc::defaults::edit::AuxiliaryShortcut("image.focusNavigator").key() || Key->key() == Qt::Key_Tab)
+        if (imageControls_ && (Key->key() == hc::defaults::edit::AuxiliaryShortcut("image.focusNavigator").key() || Key->key() == Qt::Key_Tab))
         {
             if (Key->key() == hc::defaults::edit::AuxiliaryShortcut("image.focusNavigator").key())
                 if (Reader && Reader->isVisible() && Navigator && Reader->State()["mode"].toInt() != ImageReadingView::Single)
@@ -777,6 +782,7 @@ bool ImageFullscreen::eventFilter(QObject *Object, QEvent *Event)
             }
         }
     }
+    if (!imageControls_) return false;
     if (Event->type() == QEvent::MouseMove)
     {
         auto *Mouse = static_cast<QMouseEvent *>(Event);
