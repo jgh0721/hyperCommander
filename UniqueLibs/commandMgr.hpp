@@ -79,6 +79,7 @@ class CCommandMgr : public QObject, public QAbstractNativeEventFilter
 
     DECLARE_HC_COMMAND( FileBatchRename );
     DECLARE_HC_COMMAND( FileNew );
+    DECLARE_HC_COMMAND( MediaConvert );
     DECLARE_HC_COMMAND( ArchiveCreate );
     DECLARE_HC_COMMAND( ArchiveExtract );
 

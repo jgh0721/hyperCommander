@@ -28,6 +28,7 @@ class QStackedWidget;
 class QTabBar;
 namespace fm::ui { class TransferGraph; class DialogHeader; class ReorderListWidget; }
 namespace hc::ui { class FileJobInteraction; }
+namespace hc::media { class MediaDialog; }
 
 class FileJobUi : public QObject, public hc::permissions::JobController, public hc::filetools::RenameJobController
 {
@@ -42,7 +43,8 @@ public:
     bool IsUiPending(const std::string& Id) const { return pending_.contains(Id); }
     using PreparedRetry = std::function<hc::storage::Result<hc::operations::PreparedJob>(const hc::operations::JobResult&, hc::storage::OperationContext)>;
     hc::storage::Result<hc::operations::JobHandle> Submit(hc::operations::PreparedJob Job, const QString& Label,
-        PreparedRetry Retry = {}, std::function<void(const std::string&)> Resubmitted = {}, bool Background = false);
+        PreparedRetry Retry = {}, std::function<void(const std::string&)> Resubmitted = {}, bool Background = false, bool ShowForeground = true);
+    void PresentConversion(hc::media::MediaDialog* Host, const std::string& Id);
     hc::storage::Result<hc::operations::JobHandle> Submit(hc::operations::MoveOperationRequest Request,
         hc::storage::OperationContext Context, bool Deferred = false, bool Background = false);
     std::shared_ptr<hc::operations::IFileElevationService> ElevationService() const;
@@ -63,7 +65,7 @@ protected:
     bool eventFilter(QObject* Object, QEvent* Event) override;
 private:
     hc::storage::Result<hc::operations::JobHandle> track(hc::storage::Result<hc::operations::JobHandle> Submitted,
-        hc::operations::FileOperation Operation, const std::string& Label);
+        hc::operations::FileOperation Operation, const std::string& Label, bool ShowForeground = true);
     void controlAll(hc::operations::JobControl Control);
     bool backgroundJob(const std::string& Id);
     void reorderSelected(int Direction);

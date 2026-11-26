@@ -34,10 +34,10 @@ namespace hc::operations
     };
     enum class JobKind { Unknown, Copy, Move, Delete, Recycle, Extract, ArchiveCreate, ArchiveSeparate, IsoCreate,
         ArchiveAdd, ArchiveMove, ArchiveDelete, ArchiveRename, ArchiveMakeDirectory, Rename, BatchRename,
-        RenameUndo, RenameRedo, RenameResume, RenameRestore, MakeFile, MakeDirectory, SecurityChange, SecurityRestore, MakeLink };
+        RenameUndo, RenameRedo, RenameResume, RenameRestore, MakeFile, MakeDirectory, SecurityChange, SecurityRestore, MakeLink, MediaConvert };
     enum class JobPhase { None, Preparing, Copying, Verifying, RemovingSource, PreparingInputs, BuildingArchive,
         SavingOutput, RewritingArchive, Committing, Inspecting, TemporaryNames, ApplyingNames, RestoringNames,
-        Creating, BackingUpSecurity, ApplyingSecurity, RestoringSecurity, Deleting };
+        Creating, BackingUpSecurity, ApplyingSecurity, RestoringSecurity, Deleting, Converting };
     struct JobProgress
     {
         std::uint64_t bytesDone_ = 0;
@@ -54,6 +54,9 @@ namespace hc::operations
         std::optional<std::uint64_t> itemsDone_, outputIndex_, outputCount_;
         std::uint32_t activeFiles_ = 0;
         std::optional<std::uint64_t> phaseItemsDone_, phaseItemsTotal_;
+        std::optional<std::uint64_t> mediaDoneUs_, mediaTotalUs_;
+        double mediaSpeed_ = 0;
+        std::string mediaEncoding_;
     };
     struct ItemOutcome
     {

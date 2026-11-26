@@ -10,6 +10,8 @@
 #include "UniqueLibs/archiveExtractJob.hpp"
 #include <QDir>
 #include "UniqueLibs/fileJobInteraction.hpp"
+#include "UniqueLibs/media/mediaDialog.hpp"
+#include "UniqueLibs/media/mediaJob.hpp"
 #include "UniqueLibs/qtMessageDialog.hpp"
 #include "UniqueLibs/archive/creationDialog.hpp"
 #include "msiBrowseFixture.hpp"
@@ -411,6 +413,7 @@ private slots:
                   || QString::fromLatin1(QTest::currentTestFunction()) == "archiveFileColorPendingUi"
                 || QString::fromLatin1(QTest::currentTestFunction()) == "fileIconRefreshUi"
                 || QString::fromLatin1(QTest::currentTestFunction()) == "firstRunProductDefaultsUi"
+                || QString::fromLatin1(QTest::currentTestFunction()) == "mediaConversionFileJobUi"
                 || QString::fromLatin1(QTest::currentTestFunction()) == "fileJobInteractionUi"
                 || QString::fromLatin1(QTest::currentTestFunction()) == "promptKeyboardFocusUi"
                 || QString::fromLatin1(QTest::currentTestFunction()) == "archiveCreationProgressUi"
@@ -4526,6 +4529,57 @@ private slots:
         Conflict.Dismiss();
     }
 
+    void mediaConversionFileJobUi()
+    {
+        using namespace hc::operations;
+        QTemporaryDir Files;
+        QVERIFY(Files.isValid());
+        auto Batch = std::make_shared<hc::media::Batch>();
+        hc::media::Output Plan;
+        Plan.kind_ = hc::media::Kind::Image;
+        Plan.format_ = "png";
+        Plan.source_ = Files.filePath("source.bmp");
+        Plan.destination_ = Files.filePath("converted.png");
+        Batch->outputs_.push_back(Plan);
+        QImage Image(40, 32, QImage::Format_RGB32);
+        Image.fill(Qt::darkGreen);
+        QVERIFY(Image.save(Plan.source_));
+        QFile Existing(Plan.destination_);
+        QVERIFY(Existing.open(QIODevice::WriteOnly));
+        Existing.write("old");
+        Existing.close();
+        QWidget Window;
+        Window.setAttribute(Qt::WA_QuitOnClose, false);
+        Window.show();
+        FileJobUi Jobs(&Window, std::make_shared<hc::commands::EventHub>());
+        hc::media::MediaDialog Converter({}, &Window);
+        Converter.show();
+        auto Submitted = Jobs.Submit(hc::media::PrepareJob(Batch), tr("포맷 변환"), {}, {}, false, false);
+        QVERIFY(Submitted.HasValue());
+        const auto Id = Submitted.Value().id_;
+        Jobs.PresentConversion(&Converter, Id);
+        const auto State = [&] { return Jobs.Scheduler().Snapshot(Id).Value(); };
+        QTRY_VERIFY(State().state_ == JobState::WaitingForUser);
+        QTRY_VERIFY(Converter.findChild<QPushButton *>("hc.jobs.choice." + QString::number(int(InteractionChoice::Replace))));
+        QTest::keyClick(&Converter, Qt::Key_F2);
+        QTRY_VERIFY(!Converter.isVisible());
+        QVERIFY(!State().foreground_);
+        QCOMPARE(State().metadata_.kind_, JobKind::MediaConvert);
+        auto *List = Window.findChild<QTreeWidget *>("hc.jobs.list");
+        QVERIFY(List);
+        QTRY_VERIFY(List->isVisible());
+        QCOMPARE(Jobs.Scheduler().Snapshots().size(), size_t(1));
+        const auto Request = State().interaction_;
+        QVERIFY(Request);
+        QVERIFY(Jobs.Scheduler().Reply(Id, {Request->id_, InteractionChoice::Replace, {}}).HasValue());
+        QTRY_VERIFY_WITH_TIMEOUT(IsTerminal(State().state_), 10000);
+        const auto Result = Submitted.Value().completion_.get();
+        QVERIFY2(Result.snapshot_.state_ == JobState::Completed,
+                 Result.snapshot_.error_ ? Result.snapshot_.error_->code_.c_str() : "media failed");
+        QCOMPARE(Result.snapshot_.completedItems_, uint64_t(1));
+        QCOMPARE(QImage(Plan.destination_).pixelColor(0, 0), QColor(Qt::darkGreen));
+        QCOMPARE(QDir(Files.path()).entryList(QDir::AllEntries | QDir::Hidden | QDir::NoDotAndDotDot).size(), 2);
+    }
     void fileJobInteractionUi_data()
     {
         QTest::addColumn<int>("Mode");

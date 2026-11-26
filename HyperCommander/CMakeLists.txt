@@ -192,6 +192,8 @@ set(UNIQUELIBS_SRC
         ../UniqueLibs/fileContextProbes.hpp
         ../UniqueLibs/nativeFileElevation.cpp
         ../UniqueLibs/nativeFileElevation.hpp
+        ../UniqueLibs/media/mediaDialog.cpp
+        ../UniqueLibs/media/mediaJob.cpp
         ../UniqueLibs/fileJobUi.cpp
         ../UniqueLibs/fileJobInteraction.cpp
         ../UniqueLibs/fileJobInteraction.hpp
@@ -296,7 +298,8 @@ include("${PROJECT_SOURCE_DIR}/cmake/BundledFonts.cmake")
 hc_add_bundled_fonts(HyperCommander)
 
 target_precompile_headers( HyperCommander PRIVATE stdafx.h )
-target_link_libraries(HyperCommander PRIVATE hc_startup_fonts)
+include("${PROJECT_SOURCE_DIR}/cmake/MediaConverter.cmake")
+target_link_libraries(HyperCommander PRIVATE hc_startup_fonts hc_media_converter)
 
 # Export the actual target inputs so the legacy VS project can be checked for drift.
 set(HC_SOURCE_INVENTORY "")

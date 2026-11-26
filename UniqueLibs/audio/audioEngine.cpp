@@ -10,7 +10,7 @@
 /// 고유 라이브러리
 
 /// 공통 라이브러리
-#include "commonLibs/layout/productLayout.hpp"
+#include "UniqueLibs/media/mediaConversion.hpp"
 
 /// 외부 라이브러리
 
@@ -137,24 +137,10 @@ namespace hc::audio
 
     bool PreloadFfmpeg( QString* Error )
     {
-        static int Loaded = -1;
-        static QString Failure;
-        if( Loaded < 0 )
-        {
-            Loaded = 1;
-            const auto Directory = QDir( QCoreApplication::applicationDirPath() ).filePath( hc::layout::FfmpegLibraries );
-            // 의존 순서대로 올린다. 핸들은 프로세스가 끝날 때까지 유지한다.
-            for( const auto* Name : { L"avutil-60.dll", L"swresample-6.dll", L"swscale-9.dll", L"avcodec-62.dll", L"avformat-62.dll" } )
-            {
-                const auto Path = QDir::toNativeSeparators( QDir( Directory ).filePath( QString::fromWCharArray( Name ) ) ).toStdWString();
-                if( LoadLibraryExW( Path.c_str(), nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS ) ) continue;
-                Loaded = 0;
-                Failure = QObject::tr( "재생 구성 요소를 불러오지 못했습니다: %1 (Windows 오류 %2)" ).arg( QString::fromStdWString( Path ) ).arg( GetLastError() );
-                break;
-            }
-        }
-        if( Error && !Loaded ) *Error = Failure;
-        return Loaded == 1;
+        QString Failure;
+        const bool Ready = hc::media::LoadRuntime(Failure);
+        if (Error && !Ready) *Error = Failure;
+        return Ready;
     }
 
     std::unique_ptr<IAudioEngine> MakeQtAudioEngine() { return std::make_unique<QtAudioEngine>(); }

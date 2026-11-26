@@ -868,7 +868,7 @@ target_compile_options(hc_audio_tests PRIVATE $<$<COMPILE_LANG_AND_ID:CXX,MSVC>:
 add_test(NAME hc.audio COMMAND hc_audio_tests)
 set_tests_properties(hc.audio PROPERTIES TIMEOUT 30)
 hc_enable_qt_deployment(hc_audio_tests TEST)
-add_dependencies(hc_check hc_audio_tests)
+add_dependencies(hc_check hc_audio_tests hc_media_tests)
 
 option(HC_FULL_DPR_TESTS "Repeat the complete document suites at every DPR" OFF)
 set(HC_DOCUMENT_DPR_FUNCTIONS_0 "all")

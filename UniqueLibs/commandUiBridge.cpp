@@ -1,5 +1,7 @@
 ﻿#include "stdafx.h"
 #include "solTypeDefs_Ver.hpp"
+#include "media/mediaDialog.hpp"
+#include "media/mediaJob.hpp"
 #include "UniqueLibs/productDefaults.hpp"
 #include "UniqueLibs/ProductDefaults_Edit.hpp"
 #include "UniqueLibs/temporaryCleanup.hpp"
@@ -234,7 +236,7 @@ namespace
     // 기존 사용자의 menu-bar.json 도구 메뉴 끝에 오디오 하위 메뉴를 한 번만 넣는다.
     // 표식(general.menuMigrations)이 있으면 사용자가 지웠어도 다시 넣지 않는다.
     // Marker: 마이그레이션 표식, ItemId: 기본 메뉴의 도구 항목 id, Needle: 이미 쓰고 있으면 넣지 않을 명령 접두사.
-    void MigrateToolsMenu(const QString& Path, const QByteArray& BuiltIn, const QString& Marker, const QString& ItemId, const QByteArray& Needle, const QString& ParentId = {})
+    void MigrateMenuItem(const QString& Path, const QByteArray& BuiltIn, const QString& Marker, const QString& ItemId, const QByteArray& Needle, const QString& ParentId = {}, const QString& RootId = "tools")
     {
         auto& Settings = hc::settings::AppSettings();
         auto General = Settings.Read(hc::settings::Section::General).toObject();
@@ -250,7 +252,7 @@ namespace
         if (Menus.isEmpty()) return;
         QJsonObject Stock;
         for (const auto& Menu : QJsonDocument::fromJson(BuiltIn).object()["menus"].toArray())
-            if (Menu.toObject()["id"] == "tools")
+            if (Menu.toObject()["id"] == RootId)
                 for (const auto& Item : Menu.toObject()["items"].toArray()) {
                     if (ParentId.isEmpty() && Item.toObject()["id"] == ItemId) Stock = Item.toObject();
                     else if (Item.toObject()["id"] == ParentId)
@@ -261,7 +263,7 @@ namespace
         bool Inserted = false;
         for (qsizetype Index = 0; Index < Menus.size() && !Inserted; ++Index) {
             auto Menu = Menus[Index].toObject();
-            if (Menu["id"] != "tools") continue;
+            if (Menu["id"] != RootId) continue;
             auto Items = Menu["items"].toArray();
             if (ParentId.isEmpty()) { Items.append(QJsonObject{{"type", "separator"}}); Items.append(Stock); Inserted = true; }
             else for (qsizetype Child = 0; Child < Items.size(); ++Child) {
@@ -1392,7 +1394,9 @@ hc::ui::CommandState CommandUiBridge::contextCommandState(const QString& Id, con
     const bool Complete = !Target.selectAll_ && int(Target.items_.size()) == Count;
     if (!State.enabled_) State.reason_ = tr("이 위치나 지금 상태에서는 사용할 수 없습니다.");
     // 핸들러마다 흩어진 실행 조건을 메뉴에서 미리 보인다(설계 8.3절).
-    if (Id == "hc.viewer.open" || Id == "hc.file.edit") {
+    if (Id == "hc.media.convertSelection") {
+        Allow((Native || Target.searchResults_) && Complete && Count > 0 && !Folders, tr("변환할 파일을 선택하세요."));
+    } else if (Id == "hc.viewer.open" || Id == "hc.file.edit") {
         if (Id == "hc.file.edit" && Single && Cursor->directory_) Deny(tr("폴더는 편집할 수 없습니다."));
         else if (Target.selectAll_ || Count > 16) Deny(tr("16개 이하를 선택했을 때 사용할 수 있습니다."));
     } else if (Id == "hc.clipboard.paste") {
@@ -1554,6 +1558,7 @@ bool CommandUiBridge::ExecFileContextMenu(CGridView* View, const QModelIndex& Cu
         if (Now.selection_ != Ids) { statusMessage(tr("메뉴가 열린 동안 대상이 바뀌어 실행하지 않았습니다.")); return true; }
     }
     const auto& Id = Choice->commandId_;
+    if (Id == "hc.media.convertSelection") { PromptMedia(CursorView); return true; }
     if (Id == "hc.file.shellMenu") {
         const auto Paths = Target.background_ ? QStringList{QDir::fromNativeSeparators(Listing->GetCurrentPathWithRoot())} : Owner->ShellMenuPaths(CursorView, true);
         if (!Owner->OpenShellMenuAt(Paths, Anchor, CursorView)) statusMessage(tr("이 위치 또는 선택 항목에서는 탐색기 메뉴를 열 수 없습니다."));
@@ -1894,6 +1899,11 @@ void CommandUiBridge::refreshActionState()
     // 권한 확인은 로컬과 검색 결과만 지원한다. SMB에서 켜 둔 채 아무 안내 없이 끝나지 않게 한다.
     if (auto* Command = Action("hc.file.permissions"))
         Command->setEnabled(Ready && (Model->IsSearchResults() || Model->WorkspaceLocation().kind_ == LocatorKind::Local));
+    if(auto* Convert=Action("hc.media.convertSelection")){
+        const auto Index=SourceIndex(commandIndex());
+        const auto Entry=NativeLocation && Index.isValid()?Model->GetFileInfo(Index):nsHC::TySpFileSource{};
+        Convert->setVisible(Entry && !(Entry->Attributes_ & FILE_ATTRIBUTE_DIRECTORY) && hc::media::InputExtensions().contains(QFileInfo(Entry->Name_).suffix().toLower()));
+    }
     const bool ClipboardSource = Ready && Model->ProviderEnabled() && Model->SnapshotProvider();
     if (auto* Command = Action("hc.clipboard.copy")) Command->setEnabled(ClipboardSource);
     if (auto* Command = Action("hc.clipboard.cut")) Command->setEnabled(ClipboardSource
@@ -1980,6 +1990,8 @@ void CommandUiBridge::createCommandUi()
     };
     Add("hc.file.compare", tr("파일·폴더 비교"), [this] { Dispatch("hc.file.compare", {}, "ui", commandIndex()); });
     Add("hc.file.edit", tr("문서 편집"), [this] { Dispatch("hc.file.edit", {}, "ui", commandIndex()); });
+    Add("hc.media.convert",tr("포맷 변환기…"),[this]{PromptMedia({},false);});
+    Add("hc.media.convertSelection",tr("포맷 변환기…"),[this]{PromptMedia(commandIndex());});
     Add("hc.app.exit", tr("종료"), [Window] { Window->close(); });
     Add("hc.menu.reload", tr("메뉴 파일 다시 읽기"), [this] { QTimer::singleShot(0, this, [this] { if (userMenu_) userMenu_->Reload(); }); });
     Add("hc.menu.edit", tr("메뉴 파일 열기"), [this, Window] {
@@ -2152,9 +2164,11 @@ void CommandUiBridge::createCommandUi()
     }
     const auto BuiltInMenu = hc::defaults::MenuBarDefaults();
     const auto MenuPath = hc::defaults::MenuBarFile(hc::settings::Paths().directory_);
-    MigrateToolsMenu(MenuPath, BuiltInMenu, "audio-1", "audio", "hc.audio.");
-    MigrateToolsMenu(MenuPath, BuiltInMenu, "system-1", "system", "hc.system.");
-    MigrateToolsMenu(MenuPath, BuiltInMenu, "environment-1", "systemEnvironment", "hc.navigate.systemEnvironment", "system");
+    MigrateMenuItem(MenuPath,BuiltInMenu,"media-tools-1","convert","\"hc.media.convert\"");
+    MigrateMenuItem(MenuPath,BuiltInMenu,"media-file-1","convertSelection","hc.media.convertSelection",{},"file");
+    MigrateMenuItem(MenuPath, BuiltInMenu, "audio-1", "audio", "hc.audio.");
+    MigrateMenuItem(MenuPath, BuiltInMenu, "system-1", "system", "hc.system.");
+    MigrateMenuItem(MenuPath, BuiltInMenu, "environment-1", "systemEnvironment", "hc.navigate.systemEnvironment", "system");
     userMenu_ = new hc::ui::UserMenu(Window->findChild<QMenuBar*>("menubar"), MenuPath, BuiltInMenu, actions_, Sections,
         [Window](const QString& Diagnostic) { Window->statusBar()->showMessage(Diagnostic); qWarning().noquote() << Diagnostic; },
         [this] { refreshActionState(); });
@@ -2203,6 +2217,74 @@ void CommandUiBridge::createCommandUi()
     };
     UpdateRecovery(); connect(TyStCommandMgr::GetInstance(), &CCommandMgr::ShortcutsChanged, Recovery, UpdateRecovery);
     connect(Recovery, &QShortcut::activated, this, [this] { ExecuteCommand("hc.settings.show"); });
+}
+
+void CommandUiBridge::PromptMedia(const QModelIndex &Index, bool UseSelection)
+{
+    const auto Context = UseSelection ? captureFiles(Index, false) : CommandContext{};
+    auto *Model = findModel(Context.tabId_);
+    QStringList Paths;
+    const auto Extensions = hc::media::InputExtensions();
+    if (UseSelection && Model && !Context.selectionManifest_ &&
+        (Model->IsSearchResults() || Context.location_.kind_ == LocatorKind::Local ||
+         Context.location_.kind_ == LocatorKind::Smb))
+    {
+        for (const auto &At : SelectedEntries(Model, Context))
+        {
+            if (!At.isValid())
+                continue;
+            const auto Entry = Model->GetFileInfo(At);
+            if (Entry && Entry->storageEntry_ && !Entry->storageEntry_->directory_ &&
+                Extensions.contains(QFileInfo(Entry->Name_).suffix().toLower()))
+                Paths << Model->GetFileFullPath(At);
+        }
+    }
+    auto *Dialog = new hc::media::MediaDialog(Paths, main_);
+    Dialog->setAttribute(Qt::WA_DeleteOnClose);
+    Dialog->onStart_ = [this, Dialog, Context] {
+        if (Dialog->property("hc.submitted").toBool())
+            return;
+        auto Batch = std::make_shared<hc::media::Batch>();
+        Batch->outputs_ = Dialog->TakeOutputs();
+        std::vector<Locator> Affected;
+        for (const auto &P : Batch->outputs_)
+        {
+            auto At = Context.location_;
+            At.root_ = QFileInfo(P.destination_).absolutePath().toStdString();
+            At.kind_ = At.root_.starts_with("//") ? LocatorKind::Smb : LocatorKind::Local;
+            At.nesting_.clear();
+            if (std::find(Affected.begin(), Affected.end(), At) == Affected.end())
+                Affected.push_back(std::move(At));
+        }
+        auto Job = hc::media::PrepareJob(Batch);
+        Job.request_.deferred_ = Dialog->Deferred();
+        auto Submitted = fileJobs_->Submit(
+            std::move(Job), tr("포맷 변환"),
+            [Batch](const hc::operations::JobResult &, OperationContext Operation) {
+                auto Retry = hc::media::PrepareJob(Batch);
+                Retry.request_.operation_ = std::move(Operation);
+                return hc::storage::Result<hc::operations::PreparedJob>(std::move(Retry));
+            },
+            [Guard = QPointer<CommandUiBridge>(this), Affected](const std::string &Id) {
+                if (Guard)
+                    Guard->affectedLocations_[Id] = Affected;
+            },
+            false, false);
+        if (!Submitted.HasValue())
+        {
+            hc::ui::MessageDialog::warning(Dialog, tr("포맷 변환"), hc::ui::ErrorText(Submitted.Failure()));
+            return;
+        }
+        Dialog->setProperty("hc.submitted", true);
+        const auto Id = Submitted.Value().id_;
+        affectedLocations_[Id] = Affected;
+        rememberJobSelection(Id, Context);
+        if (Dialog->Deferred())
+            Dialog->accept();
+        else
+            fileJobs_->PresentConversion(Dialog, Id);
+    };
+    Dialog->show();
 }
 
 void CommandUiBridge::PromptArchive(bool Extract, const QModelIndex& Index) {

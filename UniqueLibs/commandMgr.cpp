@@ -194,6 +194,7 @@ bool CCommandMgr::InvokeCommand( const QString& Id, const QModelIndex& CursorInd
         { QLatin1String( "hc.selection.invert" ),      &CCommandMgr::SelectionInvert },
         { QLatin1String( "hc.file.batchRename" ),      &CCommandMgr::FileBatchRename },
         { QLatin1String( "hc.file.new" ),              &CCommandMgr::FileNew },
+        { QLatin1String( "hc.media.convert" ),          &CCommandMgr::MediaConvert },
         { QLatin1String( "hc.archive.create" ),        &CCommandMgr::ArchiveCreate },
         { QLatin1String( "hc.archive.extract" ),       &CCommandMgr::ArchiveExtract },
         { QLatin1String( "hc.view.hidden" ),           &CCommandMgr::ViewHidden },
@@ -292,6 +293,7 @@ DEFINE_HC_COMMAND( CCommandMgr, NavigateOpen )
     QMetaObject::invokeMethod( GetMainUIPtr(), __FUNCNAME__, Qt::QueuedConnection, Q_ARG( const QModelIndex&, CursorIndex ) );
 }
 
+DEFINE_HC_COMMAND(CCommandMgr, MediaConvert) { if (bridge_) bridge_->PromptMedia(CursorIndex,false); }
 DEFINE_HC_COMMAND(CCommandMgr, ArchiveCreate) { if (bridge_) bridge_->PromptArchive(false, CursorIndex); }
 DEFINE_HC_COMMAND(CCommandMgr, ArchiveExtract) { if (bridge_) bridge_->PromptArchive(true, CursorIndex); }
 

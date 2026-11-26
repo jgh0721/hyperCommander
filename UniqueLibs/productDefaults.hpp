@@ -146,6 +146,7 @@ DECLARE_CMD( BuiltInCMD_Sel_Remember, QObject::tr("선택"), "hc.selection.remem
 DECLARE_CMD( BuiltInCMD_Sel_Recall, QObject::tr("선택"), "hc.selection.recall",
              Qt::Key_unknown, QObject::tr("기억한 선택 불러오기") );
 
+DECLARE_CMD( BuiltInCMD_MediaConvert, QObject::tr("도구"), "hc.media.convert", Qt::Key_unknown, QObject::tr("포맷 변환기") );
 DECLARE_CMD( BuiltInCMD_Archive_Create,           QObject::tr( "동작" ),    "hc.archive.create",
              Qt::ControlModifier | Qt::Key_A,                           QObject::tr( "파일 압축" ) );
 DECLARE_CMD( BuiltInCMD_FolderSize,               QObject::tr( "동작" ),    "hc.file.folderSize",
@@ -1961,6 +1962,11 @@ namespace hc::defaults
             "          ]\n"
             "        },\n"
             "        {\n"
+            "          \"id\": \"convertSelection\",\n"
+            "          \"command\": \"hc.media.convertSelection\",\n"
+            "          \"label\": \"포맷 변환기…\"\n"
+            "        },\n"
+            "        {\n"
             "          \"id\": \"jobs\",\n"
             "          \"command\": \"hc.jobs.show\",\n"
             "          \"label\": \"작업관리자\"\n"
@@ -2191,6 +2197,11 @@ namespace hc::defaults
             "      \"id\": \"tools\",\n"
             "      \"label\": \"도구(&U)\",\n"
             "      \"items\": [\n"
+            "        {\n"
+            "          \"id\": \"convert\",\n"
+            "          \"command\": \"hc.media.convert\",\n"
+            "          \"label\": \"포맷 변환기…\"\n"
+            "        },\n"
             "        {\n"
             "          \"id\": \"plugins\",\n"
             "          \"section\": \"plugins\"\n"

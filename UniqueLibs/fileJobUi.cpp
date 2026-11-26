@@ -1,5 +1,6 @@
 ﻿#include "stdafx.h"
 #include "fileJobUi.hpp"
+#include "media/mediaDialog.hpp"
 #include "ProductContants.hpp"
 #include "UniqueLibs/productDefaults.hpp"
 #include <QDir>
@@ -134,6 +135,7 @@ namespace
         case JobKind::RenameRedo: return QObject::tr("이름 변경 다시 실행");
         case JobKind::RenameResume: return QObject::tr("중단된 이름 변경 이어 실행");
         case JobKind::RenameRestore: return QObject::tr("중단된 이름 변경 원래 이름 복구");
+        case JobKind::MediaConvert: return QObject::tr("포맷 변환");
         case JobKind::MakeLink: return QObject::tr("링크 만들기");
         case JobKind::MakeFile: return QObject::tr("새 파일");
         case JobKind::MakeDirectory: return QObject::tr("새 폴더");
@@ -151,6 +153,7 @@ namespace
         case JobPhase::Verifying: return QObject::tr("결과 확인");
         case JobPhase::RemovingSource: return QObject::tr("원본 제거");
         case JobPhase::PreparingInputs: return QObject::tr("파일 목록 확인");
+        case JobPhase::Converting: return QObject::tr("변환");
         case JobPhase::BuildingArchive: return QObject::tr("압축 생성");
         case JobPhase::SavingOutput: return QObject::tr("대상 저장");
         case JobPhase::RewritingArchive: return QObject::tr("압축 재작성");
@@ -215,6 +218,8 @@ namespace
         if (Snapshot.state_ == JobState::Completed) return 1.0;
         const auto& Progress = Snapshot.progress_;
         const auto Fraction = [](uint64_t Done, uint64_t Total) { return double(std::min(Done, Total)) / double(Total); };
+        if(Snapshot.metadata_.kind_==JobKind::MediaConvert && Progress.mediaTotalUs_.value_or(0)>0)
+            return Fraction(Progress.mediaDoneUs_.value_or(0),*Progress.mediaTotalUs_);
         const auto Mode = ProgressRate(Snapshot);
         const bool CountBytes = Progress.bytesTotal_.value_or(0) > 0 && (Mode == RateMode::Bytes || Mode == RateMode::None);
         std::optional<double> PhaseFraction;
@@ -885,7 +890,7 @@ Result<JobHandle> FileJobUi::Submit(MoveOperationRequest Request, OperationConte
     return Submitted;
 }
 
-Result<JobHandle> FileJobUi::Submit(PreparedJob Job, const QString& Label, PreparedRetry Retry, std::function<void(const std::string&)> Resubmitted, bool Background)
+Result<JobHandle> FileJobUi::Submit(PreparedJob Job, const QString& Label, PreparedRetry Retry, std::function<void(const std::string&)> Resubmitted, bool Background, bool ShowForeground)
 {
     Job.request_.operation_.providerInteractions_ = true;
     Job.request_.operation_.flushFileContents_ = !hc::settings::AppSettings().CommittedObject()["options"].toObject()["delayedFileWrites"].toBool(hc::defaults::DefaultValue("options/delayedFileWrites").toBool());
@@ -897,13 +902,13 @@ Result<JobHandle> FileJobUi::Submit(PreparedJob Job, const QString& Label, Prepa
     const auto Kind = Renaming ? hc::operations::FileOperation::Rename : hc::operations::FileOperation::Copy;
     Job.request_.foreground_ = !Job.request_.deferred_ && !Background;
     const auto Context = Job.request_.operation_;
-    auto Submitted = track(scheduler_.Submit(std::move(Job.request_), std::move(Job.task_)), Kind, Label.toStdString());
+    auto Submitted = track(scheduler_.Submit(std::move(Job.request_), std::move(Job.task_)), Kind, Label.toStdString(), ShowForeground);
     if (Submitted.HasValue()) jobs_->setItemText(jobs_->findData(QString::fromStdString(Submitted.Value().id_)), Label);
     if (Submitted.HasValue() && Retry) { preparedRetries_[Submitted.Value().id_] = {std::move(Retry), std::move(Resubmitted)}; retryContexts_[Submitted.Value().id_] = Context; }
     return Submitted;
 }
 
-Result<JobHandle> FileJobUi::track(Result<JobHandle> Submitted, hc::operations::FileOperation Operation, const std::string& Label)
+Result<JobHandle> FileJobUi::track(Result<JobHandle> Submitted, hc::operations::FileOperation Operation, const std::string& Label, bool ShowForeground)
 {
     const auto OperationLabel = Operation == hc::operations::FileOperation::Copy ? tr("복사")
         : Operation == hc::operations::FileOperation::Move ? tr("이동") : Operation == hc::operations::FileOperation::Delete ? tr("삭제")
@@ -939,10 +944,155 @@ Result<JobHandle> FileJobUi::track(Result<JobHandle> Submitted, hc::operations::
     autoClose_->setChecked(Defaults["jobCloseOnSuccess"].toBool(hc::defaults::DefaultValue("options/jobCloseOnSuccess").toBool()));
     if (detailed_ != Defaults["jobDetailed"].toBool(hc::defaults::DefaultValue("options/jobDetailed").toBool())) dialog_->findChild<QPushButton*>("hc.jobs.toggleDetails")->click();
     if (Snapshot.HasValue() && Snapshot.Value().deferred_) { filter_->setCurrentIndex(DeferredTab); Show(); }
-    else if (!Snapshot.HasValue() || Snapshot.Value().foreground_) showProgress();
+    else if (ShowForeground && (!Snapshot.HasValue() || Snapshot.Value().foreground_)) showProgress();
     return Handle;
 }
 
+void FileJobUi::PresentConversion(hc::media::MediaDialog *Host, const std::string &Id)
+{
+    auto *Body = Host->findChild<QWidget *>("hc.dialog.body");
+    auto *Footer = Host->findChild<QWidget *>("hc.dialog.footer");
+    for (auto *Item : Body->findChildren<QWidget *>(QString{}, Qt::FindDirectChildrenOnly))
+        Item->hide();
+    for (auto *Item : Footer->findChildren<QWidget *>(QString{}, Qt::FindDirectChildrenOnly))
+        Item->hide();
+    auto *Page = new QWidget(Body);
+    Body->layout()->addWidget(Page);
+    auto *Rows = new QVBoxLayout(Page);
+    auto Label = [Rows] {
+        auto *Text = new QLabel;
+        Text->setTextFormat(Qt::PlainText);
+        Text->setWordWrap(true);
+        Rows->addWidget(Text);
+        return Text;
+    };
+    auto *State = Label();
+    auto *Path = Label();
+    auto *Current = new QProgressBar;
+    Rows->addWidget(Current);
+    auto *Detail = Label();
+    auto *Overall = Label();
+    auto *Total = new QProgressBar;
+    Rows->addWidget(Total);
+    auto *Status = Label();
+    Rows->addStretch();
+    auto Button = [Footer](const QString &Text) {
+        auto *B = new QPushButton(Text, Footer);
+        B->setAutoDefault(false);
+        Footer->layout()->addWidget(B);
+        return B;
+    };
+    auto *Background = Button(tr("백그라운드 (F2)"));
+    Background->setShortcut(QKeySequence(hc::defaults::AuxiliaryShortcut("background")));
+    auto *Pause = Button(tr("일시 정지"));
+    auto *Cancel = Button(tr("취소"));
+    auto Prompt = std::make_shared<QPointer<hc::ui::FileJobInteraction>>();
+    auto *Timer = new QTimer(Host);
+    Timer->setInterval(160);
+    auto Refresh = [=, this] {
+        auto Read = scheduler_.Snapshot(Id);
+        if (!Read.HasValue())
+        {
+            Timer->stop();
+            Host->accept();
+            return;
+        }
+        const auto &S = Read.Value();
+        const auto &P = S.progress_;
+        bool End = IsTerminal(S.state_);
+        State->setText(tr("포맷 변환 · %1").arg(JobStatusText(S)));
+        Path->setText(tr("원본  %1\n대상  %2").arg(DisplayPath(P.source_), DisplayPath(P.destination_)));
+        const auto Set = [](QProgressBar *Bar, std::optional<double> Fraction) {
+            Bar->setRange(0, Fraction ? 1000 : 0);
+            if (Fraction)
+                Bar->setValue(int(1000 * std::clamp(*Fraction, 0.0, 1.0)));
+        };
+        Set(Current, End && S.state_ == JobState::Completed ? std::optional<double>(1)
+                     : P.phaseItemsTotal_.value_or(0) > 0
+                         ? std::optional<double>(double(P.phaseItemsDone_.value_or(0)) / double(*P.phaseItemsTotal_))
+                         : std::nullopt);
+        Set(Total, JobFraction(S));
+        Detail->setText(P.phaseItemsTotal_ ? tr("현재  %1 / %2")
+                                                 .arg(DurationText(P.phaseItemsDone_.value_or(0) / 1000000),
+                                                      DurationText(*P.phaseItemsTotal_ / 1000000))
+                                           : PhaseText(P.phase_, S.metadata_.kind_));
+        Overall->setText(tr("전체 출력 %1 / %2개 · %3")
+                             .arg(ProcessedItems(S))
+                             .arg(P.plannedItems_.value_or(0))
+                             .arg(QString::fromStdString(P.mediaEncoding_)));
+        if (S.error_)
+            Status->setText(hc::ui::ErrorText(*S.error_));
+        else if (!Status->property("backgroundLimit").toBool() && P.mediaSpeed_ > 0)
+            Status->setText(tr("변환 속도 %1배").arg(P.mediaSpeed_, 0, 'f', 1));
+        if (*Prompt && (!S.interaction_ || !(*Prompt)->Matches(S)))
+        {
+            (*Prompt)->Dismiss();
+            Prompt->clear();
+        }
+        if (S.state_ == JobState::WaitingForUser && S.interaction_ && !*Prompt)
+        {
+            const auto Key = S.interaction_->id_;
+            *Prompt = new hc::ui::FileJobInteraction(
+                S, tr("포맷 변환"),
+                [=, this](InteractionChoice Choice, const QString &Value) {
+                    auto Result = Choice == InteractionChoice::Cancel
+                                      ? scheduler_.Cancel(Id)
+                                      : scheduler_.Reply(Id, {Key, Choice, Value.toStdString()});
+                    if (!Result.HasValue() && *Prompt)
+                        (*Prompt)->SetError(hc::ui::ErrorText(Result.Failure()));
+                },
+                {}, {}, Host);
+            auto* BackgroundKey = new QShortcut(QKeySequence(hc::defaults::AuxiliaryShortcut("background")), Prompt->data());
+            connect(BackgroundKey, &QShortcut::activated, Host, [Host] { Host->reject(); });
+            (*Prompt)->show();
+        }
+        Pause->setEnabled(!End && S.state_ != JobState::WaitingForUser);
+        Pause->setText(S.state_ == JobState::Paused ? tr("계속") : tr("일시 정지"));
+        Background->setEnabled(!End);
+        Cancel->setText(End ? tr("닫기") : tr("취소"));
+        if (End)
+        {
+            Timer->stop();
+            if (autoClose_->isChecked() && S.state_ == JobState::Completed)
+                Host->accept();
+        }
+    };
+    auto Dismiss = [=, this] {
+        auto Read = scheduler_.Snapshot(Id);
+        if (Read.HasValue() && !IsTerminal(Read.Value().state_))
+        {
+            auto Changed = scheduler_.SetForeground(Id, false);
+            if (!Changed.HasValue())
+            {
+                Status->setProperty("backgroundLimit", true);
+                Status->setText(tr("백그라운드 작업 수가 가득 찼습니다. 이 창에서 계속합니다."));
+                return;
+            }
+            Show();
+            selectManagerJob(Id);
+        }
+        if (*Prompt) { (*Prompt)->Dismiss(); Prompt->clear(); }
+        Host->accept();
+    };
+    Host->onDismiss_ = Dismiss;
+    connect(Background, &QPushButton::clicked, Host, Dismiss);
+    connect(Pause, &QPushButton::clicked, Host, [=, this] {
+        const auto S = scheduler_.Snapshot(Id);
+        if (S.HasValue())
+            scheduler_.Pause(Id, S.Value().state_ != JobState::Paused);
+    });
+    connect(Cancel, &QPushButton::clicked, Host, [=, this] {
+        const auto S = scheduler_.Snapshot(Id);
+        if (S.HasValue() && !IsTerminal(S.Value().state_))
+            scheduler_.Cancel(Id);
+        else
+            Host->accept();
+    });
+    connect(Timer, &QTimer::timeout, Host, Refresh);
+    Page->show();
+    Timer->start();
+    Refresh();
+}
 void FileJobUi::ApplyDefaults()
 {
     const auto Options = hc::settings::AppSettings().CommittedObject()["options"].toObject();
@@ -1205,6 +1355,13 @@ void FileJobUi::updateManagerSelection(const JobSnapshot* Snapshot)
     if (const auto Target = DisplayPath(Snapshot->metadata_.destination_); !Target.isEmpty()) Lines.append(tr("대상  %1").arg(Target));
     if (!Snapshot->progress_.currentItem_.empty())
         Lines.append(tr("현재  %1").arg(QString::fromStdString(Snapshot->progress_.currentItem_)));
+    if(Snapshot->metadata_.kind_==JobKind::MediaConvert){
+        const auto& P=Snapshot->progress_;
+        Lines.append(tr("출력 %1 / %2개").arg(ProcessedItems(*Snapshot)).arg(P.plannedItems_.value_or(0)));
+        if(P.phaseItemsTotal_)Lines.append(tr("현재 재생 시간 %1 / %2").arg(DurationText(P.phaseItemsDone_.value_or(0)/1000000),DurationText(*P.phaseItemsTotal_/1000000)));
+        if(!P.mediaEncoding_.empty())Lines.append(QString::fromStdString(P.mediaEncoding_));
+        if(P.mediaSpeed_>0)Lines.append(tr("변환 속도 %1배").arg(P.mediaSpeed_,0,'f',1));
+    }
     if (const auto Phase = PhaseText(Snapshot->progress_.phase_, Snapshot->metadata_.kind_); !Phase.isEmpty() && !IsTerminal(Snapshot->state_))
         Lines.append(Phase);
     if (Fraction)
@@ -1501,7 +1658,8 @@ void FileJobUi::updateProgressView(const JobSnapshot& Snapshot)
     const auto Mode = ProgressRate(Snapshot);
     const bool Bytes = Mode == RateMode::Bytes;
     const bool CurrentBytes = Bytes && Progress.currentTotal_.has_value();
-    const bool Current = ArchiveCreation || (CurrentBytes && Kind != JobKind::ArchiveCreate && Kind != JobKind::IsoCreate);
+    const bool Media = Kind == JobKind::MediaConvert;
+    const bool Current = Media || ArchiveCreation || (CurrentBytes && Kind != JobKind::ArchiveCreate && Kind != JobKind::IsoCreate);
     auto CurrentPolicy = currentBlock_->sizePolicy(); CurrentPolicy.setRetainSizeWhenHidden(!Create && !Delete && !Security && !Rename); currentBlock_->setSizePolicy(CurrentPolicy);
     currentBlock_->setVisible(Current);
     const auto State = Snapshot.state_ == JobState::Paused || Snapshot.state_ == JobState::WaitingForUser || Snapshot.deferred_
@@ -1536,10 +1694,19 @@ void FileJobUi::updateProgressView(const JobSnapshot& Snapshot)
     }
     const auto Total = Bytes ? Progress.bytesTotal_ : Mode == RateMode::None ? std::optional<uint64_t>{} : Progress.plannedItems_;
     const auto Done = Bytes ? Progress.bytesDone_ : ProcessedItems(Snapshot);
-    if (ArchiveCreation && Progress.phaseItemsTotal_ && (!Bytes || (Total && !*Total)))
+    if (Media) {
+        const auto Fraction=JobFraction(Snapshot);
+        if (Fraction) SetBar(progress_,overallPercent_,uint64_t(*Fraction*10000),10000);
+        else SetBar(progress_,overallPercent_,0,{});
+        SetBar(currentProgress_,currentPercent_,Progress.phaseItemsDone_.value_or(0),Progress.phaseItemsTotal_);
+        currentProgress_->show(); currentPercent_->show();
+        currentTitle_->setText(tr("현재 출력 · %1").arg(DisplayPath(Progress.destination_).section(QRegularExpression("[/\\\\\\\\]"),-1)));
+        static_cast<hc::qt::ElidedLabel*>(currentMetrics_)->SetText(Progress.phaseItemsTotal_ ?
+            tr("%1 / %2").arg(DurationText(Progress.phaseItemsDone_.value_or(0)/1000000),DurationText(*Progress.phaseItemsTotal_/1000000)) : ActivePhase);
+    } else if (ArchiveCreation && Progress.phaseItemsTotal_ && (!Bytes || (Total && !*Total)))
         SetBar(progress_, overallPercent_, Progress.phaseItemsDone_.value_or(0), Progress.phaseItemsTotal_);
     else SetBar(progress_, overallPercent_, Done, Total);
-    const bool PhaseTotal = ArchiveCreation || (Mode == RateMode::None && !Total);
+    const bool PhaseTotal = ArchiveCreation || (!Media && Mode == RateMode::None && !Total);
     overallTitle_->setText(PhaseTotal ? tr("현재 단계 · %1").arg(ActivePhase.isEmpty() ? JobStatusText(Snapshot) : ActivePhase) : tr("전체 진행"));
     const auto NetworkEndpoint = [](const std::string& Path) {
         return !Path.empty() && hc::folders::IsNetwork({LocatorKind::Local, DisplayPath(Path).toStdString()});
@@ -1563,6 +1730,9 @@ void FileJobUi::updateProgressView(const JobSnapshot& Snapshot)
         if (Bytes && Progress.bytesTotal_) Overall += tr(" · %1 / %2").arg(SizeText(Progress.bytesDone_), SizeText(*Progress.bytesTotal_));
         if (Snapshot.skippedItems_) Overall += tr(" · 건너뜀 %1개").arg(Snapshot.skippedItems_);
     }
+    if (Media) Overall=tr("출력 %1 / %2개").arg(ProcessedItems(Snapshot)).arg(Progress.plannedItems_.value_or(0));
+    if(Media && !Progress.mediaEncoding_.empty())Overall+=" · "+QString::fromStdString(Progress.mediaEncoding_);
+    if(Media && Progress.mediaSpeed_>0)Overall+=tr(" · %1배").arg(Progress.mediaSpeed_,0,'f',1);
     if (Delete && Progress.deletedFiles_) Overall += tr(" · 삭제한 파일 %1개").arg(*Progress.deletedFiles_);
     if (Delete && Progress.discoveredItems_ && !Progress.plannedItems_) Overall += tr(" · 확인한 항목 %1개 · 전체 집계 중").arg(*Progress.discoveredItems_);
     static_cast<hc::qt::ElidedLabel*>(overallMetrics_)->SetText(Overall);

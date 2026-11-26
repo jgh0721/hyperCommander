@@ -1,5 +1,6 @@
 ﻿#include "stdafx.h"
 #include "fileContextMenu.hpp"
+#include "media/mediaConversion.hpp"
 
 /// 모듈
 
@@ -196,6 +197,10 @@ namespace hc::ui
         if (target_.totalCount_ > 1) addCommand(this, "hc.file.batchRename", QObject::tr("다중 이름 변경…"), 'R', Plain(Glyph::MultiRename));
         else addCommand(this, "hc.file.rename", QObject::tr("이름 변경"), 'R', Plain(Glyph::Rename));
         addCommand(this, "hc.file.mklink", QObject::tr("링크 만들기…"), 'L', icon(Icon::Link, Tone::Normal));
+        const auto Extensions=hc::media::InputExtensions();
+        if ((target_.place_ == Place::Local || target_.place_ == Place::Smb) && !target_.items_.empty() && std::all_of(target_.items_.begin(),target_.items_.end(),[&](const auto& Item){
+            return !Item.directory_ && Extensions.contains(QFileInfo(Item.path_).suffix().toLower());
+        })) addCommand(this,"hc.media.convertSelection",QObject::tr("포맷 변환기…"),{},{});
         auto* Archive = addMenu(QObject::tr("압축 · 이미지(&Z)")); Archive->setObjectName("hc.fileContext.archiveMenu"); Archive->setToolTipsVisible(true);
         addCommand(Archive, "hc.archive.create", QObject::tr("파일 압축…"), 'A', {});
         addCommand(Archive, "hc.archive.extract", QObject::tr("압축 풀기…"), 'X', {});
