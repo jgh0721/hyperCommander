@@ -8,6 +8,8 @@
 
 class QTableView;
 class QTreeView;
+class QAction;
+class QAbstractItemView;
 class QSplitter;
 class QComboBox;
 class QLabel;
@@ -50,8 +52,8 @@ namespace hc::compare
         explicit DirectoryView(QWidget* Parent = nullptr);
         ~DirectoryView() override;
         void RenameCurrent(int Side, const QString& Name);
-        bool Busy() const { return renaming_; }
-        void Cancel() { renameCanceled_->store(true); }
+        bool Busy() const { return working_; }
+        void Cancel() { canceled_->store(true); }
         const Result& LastMutation() const { return mutation_; }
         std::function<void()> activityChanged_;
         void SetComparison(const Request& Input, const Result& Value);
@@ -66,6 +68,13 @@ namespace hc::compare
     private:
         int activeSides() const { return request_.file3_.isEmpty() ? 2 : 3; }
         void promptRename(int Side);
+        void promptDelete(int Side);
+        void renameItems(int Side, QList<std::pair<QString, QString>> Names);
+        void startMutation(const QString& Label, std::function<Result(const Budget&)> Work);
+        bool canMutate() const;
+        int selectedSides() const;
+        QList<QJsonObject> selectedItems(int Side) const;
+        void installFileCommands(QAbstractItemView* View, int Side);
         void updateSelection();
         void updateRoots();
         QJsonObject currentEntry() const;
@@ -86,9 +95,13 @@ namespace hc::compare
         QLabel* roots_ = nullptr;
         QLabel* summary_ = nullptr;
         QPushButton* openButton_ = nullptr;
-        QFutureWatcher<Result> renameWatcher_;
-        std::shared_ptr<std::atomic_bool> renameCanceled_ = std::make_shared<std::atomic_bool>(false);
-        bool renaming_ = false;
+        QAction* renameActions_[3]{};
+        QAction* deleteActions_[3]{};
+        QFutureWatcher<Result> mutationWatcher_;
+        std::shared_ptr<std::atomic_bool> canceled_ = std::make_shared<std::atomic_bool>(false);
+        QString mutationLabel_;
+        bool working_ = false;
+        QString mutationNotice_;
         Result mutation_;
         Request request_;
         Result comparison_;

@@ -12,10 +12,17 @@
 
 namespace hc::compare
 {
+    inline int DirectoryMutableSides(const DirectoryRow& Entry)
+    {
+        int Sides = 0;
+        for (int Side = 0; Side < 3; ++Side)
+            if (Entry.sides_[Side].present_ && !Entry.sides_[Side].reparse_) Sides |= 1 << Side;
+        return Sides;
+    }
     class DirectoryTreeModel final : public QAbstractItemModel
     {
     public:
-        enum { VisibleRole = Qt::UserRole + 1, PathRole, EntryRole };
+        enum { VisibleRole = Qt::UserRole + 1, PathRole, EntryRole, MutableSidesRole };
         explicit DirectoryTreeModel(QObject* Parent = nullptr) : QAbstractItemModel(Parent) {}
         void SetEntries(DirectoryEntries Entries);
         DirectoryEntries Entries() const { return entries_; }

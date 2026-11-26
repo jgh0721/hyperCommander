@@ -12,6 +12,8 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QLockFile>
+#include <QSet>
+#include <algorithm>
 #include <io.h>
 
 namespace hc::compare
@@ -175,26 +177,131 @@ namespace hc::compare
             }
         }
     }
+    namespace
+    {
+        const DirectorySnapshot& mutationTree(const Request& Input, const Result& Comparison, int Side)
+        {
+            if (Input.readOnlyInputs_ || !Comparison.directoryComplete_ || Comparison.completion_ != "Complete" || !Comparison.directories_
+                || Side < 0 || Side > (Input.file3_.isEmpty() ? 1 : 2) || std::size_t(Side) >= Comparison.directories_->size())
+                throw Failure("DirectoryMutationRequiresWritableComparison");
+            return (*Comparison.directories_)[Side];
+        }
+        Request mutationGuard(const Request& Input, int Side)
+        {
+            auto Guard = Input;
+            const std::array Roots{Input.file1_, Input.file2_, Input.file3_.isEmpty() ? Input.base_ : Input.file3_};
+            for (int I = 0; I < 3; ++I) if (I != Side && !Roots[I].isEmpty()) Guard.protectedInputs_.append(Roots[I]);
+            return Guard;
+        }
+        storage::EntrySnapshot mutationEntry(const DirectorySnapshot& Tree, const QString& Path, const Budget& Limits)
+        {
+            Limits.Check();
+            const auto Found = Tree.entries_.constFind(Path.toCaseFolded());
+            if (Found == Tree.entries_.cend() || Found->link_) throw Failure("DirectoryMutationSelectionMissing");
+            const auto Entry = Tree.Expand(*Found);
+            const auto Provider = storage::MakeNativeReadProvider(Entry.locator_.kind_);
+            auto Current = require(Provider->Resolve(Entry.locator_, context(Limits)).get());
+            if (!Entry.id_.revision_ || Current.id_.revision_ != Entry.id_.revision_) throw Failure("DirectorySourceChanged");
+            // The compact comparison snapshot omits the provider ID required by native mutations.
+            return Current;
+        }
+        template<class Items, class Apply>
+        Result applyMutations(const Items& Values, QString Operation, const QString& Outcome, Apply Mutation)
+        {
+            Result Value; Value.operation_ = std::move(Operation);
+            for (const auto& Item : Values)
+            {
+                try { Mutation(Item); Value.commit_ = "Partial"; }
+                catch (const Failure& Error) { Value.error_ = QString::fromStdString(Error.code_); return Value; }
+                catch (const std::exception& Error) { Value.error_ = QString::fromUtf8(Error.what()); return Value; }
+            }
+            if (Value.commit_ == "Partial") Value.commit_ = "Committed";
+            Value.completion_ = "Complete"; Value.outcome_ = Outcome; Value.exitCode_ = 0; return Value;
+        }
+    }
     Result RenameDirectoryEntry(const Request& Input, const Result& Comparison, int Side, const QString& Path, const QString& Name, const Budget& Limits)
     {
-        Limits.Check();
-        if (!Comparison.directoryComplete_ || Comparison.completion_ != "Complete" || !Comparison.directories_ || Side < 0 || Side > (Input.file3_.isEmpty() ? 1 : 2) || std::size_t(Side) >= Comparison.directories_->size())
-            throw Failure("DirectoryRenameRequiresCompleteComparison");
-        if (Name.isEmpty() || Name == "." || Name == ".." || Name.contains('/') || Name.contains('\\') || Name.contains(':') || Name.contains(QChar(0)))
-            throw Failure("DirectoryRenameInvalidName");
-        const auto& tree = (*Comparison.directories_)[Side]; const auto found = tree.entries_.constFind(Path.toCaseFolded());
-        if (found == tree.entries_.cend()) throw Failure("DirectoryRenameSelectionMissing");
-        const auto entry = tree.Expand(*found); const auto from = CheckedDirectoryPath(QString::fromStdString(entry.locator_.root_));
-        // Keep the requested spelling for a case-only rename; canonicalization is validation only.
-        const auto to = QDir(QFileInfo(from).absolutePath()).filePath(Name); CheckedDirectoryPath(to);
-        CheckProtectedInputs(Input, {from, to}, Limits);
-        const auto provider = storage::MakeNativeReadProvider(entry.locator_.kind_); const auto ctx = context(Limits);
-        const auto current = require(provider->Resolve(entry.locator_, ctx).get());
-        if (current.id_.revision_ != entry.id_.revision_) throw Failure("DirectorySourceChanged");
-        Result result; result.operation_ = "directory-rename";
-        if (QFileInfo(from).fileName() != Name)
-        { Limits.Check(); require(writer(from)->Rename(current, locator(to), ctx)); result.commit_ = "Committed"; }
-        result.completion_ = "Complete"; result.outcome_ = "Renamed"; result.exitCode_ = 0; return result;
+        auto Value = RenameDirectoryEntries(Input, Comparison, Side, {{Path, Name}}, Limits);
+        if (!Value.error_.isEmpty()) throw Failure(Value.error_.toStdString());
+        return Value;
+    }
+    Result RenameDirectoryEntries(const Request& Input, const Result& Comparison, int Side,
+        const QList<std::pair<QString, QString>>& Names, const Budget& Limits)
+    {
+        const auto& Tree = mutationTree(Input, Comparison, Side);
+        const auto Guard = mutationGuard(Input, Side);
+        const auto Context = context(Limits);
+        struct Rename { storage::EntrySnapshot entry_; QString from_, to_; };
+        QList<Rename> Items;
+        QSet<QString> Sources, Destinations;
+        for (const auto& [Path, Name] : Names)
+        {
+            if (Name.isEmpty() || Name == "." || Name == ".." || std::any_of(Name.cbegin(), Name.cend(), [](QChar Char) {
+                return Char.unicode() < 32 || QStringLiteral("/\\:<>\"|?*").contains(Char);
+            }))
+                throw Failure("DirectoryRenameInvalidName");
+            auto Entry = mutationEntry(Tree, Path, Limits);
+            const auto From = CheckedDirectoryPath(QString::fromStdString(Entry.locator_.root_));
+            if (QFileInfo(From).fileName() == Name) continue;
+            // Retain the requested spelling for a case-only rename.
+            const auto To = QDir(QFileInfo(From).absolutePath()).filePath(Name);
+            const auto Destination = CheckedDirectoryPath(To).toCaseFolded();
+            CheckProtectedInputs(Guard, {From, To}, Limits);
+            if (Sources.contains(From.toCaseFolded()) || Destinations.contains(Destination)
+                || (Destination != From.toCaseFolded() && require(writer(From)->Inspect(locator(To), Context))))
+                throw Failure("DirectoryRenameDestinationExists");
+            Sources.insert(From.toCaseFolded()); Destinations.insert(Destination);
+            Items.push_back({std::move(Entry), From, To});
+        }
+        // Apply nested items first so renaming a parent keeps the selected child paths valid.
+        std::sort(Items.begin(), Items.end(), [](const auto& A, const auto& B) { return A.from_.count('/') > B.from_.count('/'); });
+        return applyMutations(Items, "directory-rename", "Renamed", [&](const auto& Item) {
+            Limits.Check(); require(writer(Item.from_)->Rename(Item.entry_, locator(Item.to_), Context));
+        });
+    }
+    Result DeleteDirectoryEntries(const Request& Input, const Result& Comparison, int Side,
+        const QStringList& Paths, bool Recycle, const Budget& Limits)
+    {
+        const auto& Tree = mutationTree(Input, Comparison, Side);
+        const auto Guard = mutationGuard(Input, Side);
+        auto Context = context(Limits);
+        QMap<QString, storage::EntrySnapshot> Roots;
+        for (const auto& Path : Paths) Roots.insert(Path.toCaseFolded(), mutationEntry(Tree, Path, Limits));
+        QList<storage::EntrySnapshot> Items;
+        for (auto It = Roots.cbegin(); It != Roots.cend(); ++It)
+        {
+            bool Nested = false;
+            for (auto Slash = It.key().lastIndexOf('/'); Slash >= 0; Slash = It.key().lastIndexOf('/', Slash - 1))
+                if (Roots.contains(It.key().left(Slash))) { Nested = true; break; }
+            if (Nested) continue;
+            const auto Path = CheckedDirectoryPath(QString::fromStdString(It->locator_.root_));
+            CheckProtectedInputs(Guard, {Path}, Limits);
+            if (It->directory_ && !Recycle)
+            {
+                const auto Contents = CaptureDirectory(Path, {}, Limits);
+                if (Contents.entry_.id_.revision_ != It->id_.revision_) throw Failure("DirectorySourceChanged");
+                const auto Prefix = It.key() + '/';
+                for (auto Before = Tree.entries_.lowerBound(Prefix); Before != Tree.entries_.cend() && Before.key().startsWith(Prefix); ++Before)
+                {
+                    const auto Current = Contents.entries_.constFind(Before.key().mid(Prefix.size()));
+                    if (Current == Contents.entries_.cend() || Current->revision_ != Before->revision_) throw Failure("DirectorySourceChanged");
+                }
+                for (auto Child = Contents.entries_.cend(); Child != Contents.entries_.cbegin(); )
+                {
+                    --Child;
+                    Limits.Check();
+                    if (Child->link_) throw Failure("ReparseDirectoryUnsupported");
+                    Items.push_back(mutationEntry(Contents, Child.key(), Limits));
+                }
+            }
+            Items.push_back(It.value());
+        }
+        return applyMutations(Items, "directory-delete", "Deleted", [&](const auto& Item) {
+            Limits.Check();
+            const auto Writer = writer(CheckedDirectoryPath(QString::fromStdString(Item.locator_.root_)));
+            if (Recycle) require(Writer->Recycle(Item, Context));
+            else require(Writer->Remove(Item, Context));
+        });
     }
     void ApplyDirectoryPlan(const Request& Input, Result& Value, const Budget& Limits, const std::function<void(std::size_t)>& AfterCommit)
     {

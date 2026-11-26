@@ -1728,12 +1728,111 @@ private slots:
         QVERIFY2(view.LastMutation().error_.isEmpty(), qPrintable(view.LastMutation().error_)); QCOMPARE(refreshes, 2); QVERIFY(QFileInfo::exists(r.file2_ + "/right-renamed.txt"));
         view.SetComparison(r, Execute(r, cancel, false)); QVERIFY(view.grab().save(QCoreApplication::applicationDirPath() + "/../HyperCompare/directory-rename.png")); view.close();
     }
+    void directoryMultiSelectionRenameAndDelete()
+    {
+        QTemporaryDir Dir;
+        Request Input; Input.file1_ = Dir.filePath("left"); Input.file2_ = Dir.filePath("right");
+        QVERIFY(QDir().mkpath(Input.file1_ + "/folder"));
+        QVERIFY(QDir().mkpath(Input.file2_));
+        write(Input.file1_ + "/a.txt", "left a");
+        write(Input.file1_ + "/b.txt", "left b");
+        write(Input.file1_ + "/folder/child.txt", "child");
+        write(Input.file2_ + "/a.txt", "right a");
+        const auto Cancel = std::make_shared<std::atomic_bool>(false);
+        DirectoryView View; View.resize(1350, 640); View.SetComparison(Input, Execute(Input, Cancel, false)); View.show(); View.activateWindow();
+        auto* Left = View.findChild<QTreeView*>("directoryLeftTree");
+        auto* Right = View.findChild<QTreeView*>("directoryRightTree");
+        auto* Model = static_cast<DirectoryTreeModel*>(View.findChild<QAbstractItemModel*>("directoryTreeModel"));
+        auto* Proxy = qobject_cast<QSortFilterProxyModel*>(Left->model());
+        const auto Index = [&](const QString& Path) { return Proxy->mapFromSource(Model->ForPath(Path)); };
+        QVERIFY(Index("b.txt").isValid());
+        QVERIFY(!Index("b.txt").data(Qt::ForegroundRole).isValid());
+        const auto MissingBrush = Index("b.txt").siblingAtColumn(3).data(Qt::ForegroundRole).value<QBrush>();
+        QCOMPARE(MissingBrush.color(), fm::style::ThemeManager::instance().colors()[fm::style::Token::Danger]);
+        QCOMPARE(Index("b.txt").siblingAtColumn(4).data().toString(), QString("없음"));
+        QTest::mouseClick(Left->viewport(), Qt::LeftButton, {}, Left->visualRect(Index("a.txt")).center());
+        QTest::mouseClick(Left->viewport(), Qt::LeftButton, Qt::ControlModifier, Left->visualRect(Index("b.txt")).center());
+        QCOMPARE(Left->selectionModel()->selectedRows().size(), 2);
+        QCOMPARE(Right->selectionModel()->selectedRows().size(), 2);
+        QTRY_VERIFY(Left->hasFocus() && View.isActiveWindow());
+        const auto SizeCell = Left->visualRect(Index("b.txt").siblingAtColumn(2));
+        const auto Grab = Left->viewport()->grab();
+        const auto Image = Grab.toImage();
+        const auto Scale = Grab.devicePixelRatio();
+        const auto Focus = fm::style::themeColorsFor(Left)[fm::style::Token::Focus];
+        const auto Distance = [&Focus](const QColor& Color) {
+            return std::abs(Color.red() - Focus.red()) + std::abs(Color.green() - Focus.green()) + std::abs(Color.blue() - Focus.blue());
+        };
+        const auto X = qRound(SizeCell.center().x() * Scale);
+        const auto Inside = Distance(Image.pixelColor(X, qRound((SizeCell.top() + 5) * Scale)));
+        bool Line = false;
+        for (int Y = qFloor(SizeCell.top() * Scale); Y <= qCeil((SizeCell.top() + 3) * Scale); ++Y)
+            Line |= Distance(Image.pixelColor(X, Y)) + 15 < Inside;
+        QVERIFY2(Line, "Focus frame must extend across the Size column");
+        int Refreshes = 0;
+        View.levelChanged_ = [&](const QString&) { ++Refreshes; };
+        QTimer::singleShot(0, &View, [&] {
+            auto* Dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+            if (!Dialog || Dialog->objectName() != "directoryBatchRename") return;
+            auto* Names = Dialog->findChild<QTableWidget*>("directoryBatchRenameNames");
+            for (int Row = 0; Row < Names->rowCount(); ++Row) Names->item(Row, 1)->setText("renamed-" + Names->item(Row, 1)->text());
+            Dialog->accept();
+        });
+        View.findChild<QAction*>("directoryRenameLeft")->trigger();
+        QTRY_VERIFY_WITH_TIMEOUT(!View.Busy(), 10000);
+        QVERIFY2(View.LastMutation().error_.isEmpty(), qPrintable(View.LastMutation().error_));
+        QCOMPARE(Refreshes, 1);
+        QVERIFY(QFileInfo::exists(Input.file1_ + "/renamed-a.txt"));
+        QVERIFY(QFileInfo::exists(Input.file1_ + "/renamed-b.txt"));
+        QVERIFY(QFileInfo::exists(Input.file2_ + "/a.txt"));
+        View.SetComparison(Input, Execute(Input, Cancel, false));
+        Left->setCurrentIndex(Index("folder"));
+        for (const auto& Path : {QString("folder/child.txt"), QString("renamed-b.txt"), QString("a.txt")})
+            Left->selectionModel()->select(Index(Path), QItemSelectionModel::Select | QItemSelectionModel::Rows);
+        auto* Delete = View.findChild<QAction*>("directoryDeleteLeft");
+        QVERIFY(Delete && Delete->isEnabled());
+        const auto ConfirmDelete = [&](bool Permanent, auto Trigger) {
+            bool Clicked = false;
+            QTimer Timer;
+            int Attempts = 0;
+            connect(&Timer, &QTimer::timeout, &View, [&] {
+                auto* Box = View.findChild<QMessageBox*>("directoryDeleteConfirmation");
+                if (Box && Box->isVisible()) {
+                    auto* Button = Permanent ? Box->findChild<QPushButton*>("directoryConfirmPermanentDelete") : Box->button(QMessageBox::Cancel);
+                    if (Button && Button->isEnabled()) { Timer.stop(); Clicked = true; Button->click(); return; }
+                }
+                if (++Attempts > 100) {
+                    Timer.stop();
+                    if (auto* Dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget())) Dialog->reject();
+                }
+            });
+            Timer.start(20);
+            Trigger();
+            return Clicked;
+        };
+        QVERIFY(ConfirmDelete(false, [&] { Delete->trigger(); }));
+        QVERIFY(!View.Busy());
+        QVERIFY(QFileInfo::exists(Input.file1_ + "/folder/child.txt"));
+        Left->setFocus();
+        QVERIFY(ConfirmDelete(true, [&] { QTest::keyClick(Left, Qt::Key_Delete); }));
+        QTRY_VERIFY_WITH_TIMEOUT(!View.Busy(), 10000);
+        QVERIFY2(View.LastMutation().error_.isEmpty(), qPrintable(View.LastMutation().error_));
+        QCOMPARE(Refreshes, 2);
+        QVERIFY(!QFileInfo::exists(Input.file1_ + "/folder"));
+        QVERIFY(!QFileInfo::exists(Input.file1_ + "/renamed-b.txt"));
+        QVERIFY(QFileInfo::exists(Input.file1_ + "/renamed-a.txt"));
+        QVERIFY(QFileInfo::exists(Input.file2_ + "/a.txt"));
+    }
     void directoryGuiTransferSelection()
     {
         QTemporaryDir dir; Request r; r.file1_ = dir.filePath("left"); r.file2_ = dir.filePath("right");
-        QVERIFY(QDir().mkpath(r.file1_)); QVERIFY(QDir().mkpath(r.file2_)); write(r.file1_ + "/a", "left"); write(r.file2_ + "/keep", "preserved");
+        QVERIFY(QDir().mkpath(r.file1_)); QVERIFY(QDir().mkpath(r.file2_)); write(r.file1_ + "/a", "left"); write(r.file1_ + "/b", "second"); write(r.file1_ + "/unselected", "skip"); write(r.file2_ + "/keep", "preserved");
         const auto compared = Execute(r, std::make_shared<std::atomic_bool>(false), false);
         DirectoryView view; view.resize(1300, 600); view.SetComparison(r, compared); view.show(); view.NavigateDifference(1);
+        auto* Tree = view.findChild<QTreeView*>("directoryLeftTree");
+        const auto* Source = static_cast<DirectoryTreeModel*>(view.findChild<QAbstractItemModel*>("directoryTreeModel"));
+        const auto* Filter = qobject_cast<QSortFilterProxyModel*>(Tree->model());
+        Tree->selectionModel()->select(Filter->mapFromSource(Source->ForPath("b")), QItemSelectionModel::Select | QItemSelectionModel::Rows);
         auto* copy = view.findChild<QPushButton*>("directoryCopyRight"); QVERIFY(copy); QVERIFY(copy->isEnabled()); QTest::mouseClick(copy, Qt::LeftButton);
         auto* dialog = static_cast<DirectoryMergeDialog*>(view.findChild<QDialog*>("directoryMergeDialog")); QVERIFY(dialog); QTRY_VERIFY_WITH_TIMEOUT(!dialog->Busy(), 10000);
         QVERIFY2(dialog->LastResult().error_.isEmpty(), qPrintable(dialog->LastResult().error_)); QCOMPARE(dialog->Model()->Plan()["transfer"].toBool(), true);
@@ -1742,6 +1841,8 @@ private slots:
         dialog->SavePlan(dir.filePath("transfer.json")); QTRY_VERIFY_WITH_TIMEOUT(!dialog->Busy(), 10000);
         dialog->ApplyPlan(false); QTRY_VERIFY_WITH_TIMEOUT(!dialog->Busy(), 10000); QVERIFY2(dialog->LastResult().error_.isEmpty(), qPrintable(dialog->LastResult().error_));
         QFile file(r.file2_ + "/a"); QVERIFY(file.open(QIODevice::ReadOnly)); QCOMPARE(file.readAll(), QByteArray("left")); file.close();
+        QCOMPARE(readBytes(r.file2_ + "/b"), QByteArray("second"));
+        QVERIFY(!QFileInfo::exists(r.file2_ + "/unselected"));
         QVERIFY(QFileInfo::exists(r.file2_ + "/keep")); QVERIFY(dialog->grab().save(QCoreApplication::applicationDirPath() + "/../HyperCompare/directory-transfer.png")); dialog->close(); view.close();
     }
     void directoryGuiPlanChoicesSaveApply()

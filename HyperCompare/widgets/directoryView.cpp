@@ -3,6 +3,7 @@
 #include <QPointer>
 #include "compareCommands.hpp"
 #include "UniqueLibs/qtMessageDialog.hpp"
+#include "UniqueLibs/errorPresentation.hpp"
 #include <QTimer>
 #include "runtime/directoryApply.hpp"
 #include <QToolButton>
@@ -31,19 +32,83 @@
 #include <QPushButton>
 #include <QVBoxLayout>
 #include <QHBoxLayout>
+#include <QDialogButtonBox>
+#include <QPainter>
+#include <QTableWidget>
+#include <fmstyle/ThemeManager.h>
 
 namespace hc::compare
 {
     namespace
     {
-        class TreeDelegate final : public QStyledItemDelegate
+        void paintRowFocus(const QAbstractItemView* View, QPainter* Painter, QRect Rect)
+        {
+            Rect.setLeft(0); Rect.setRight(View->viewport()->width() - 1);
+            Painter->save();
+            Painter->setRenderHint(QPainter::Antialiasing);
+            Painter->setPen(QPen(fm::style::themeColorsFor(View)[fm::style::Token::Focus], 1.0));
+            Painter->setBrush(Qt::NoBrush);
+            Painter->drawRoundedRect(QRectF(Rect).adjusted(1, 1, -1, -1), 4, 4);
+            Painter->restore();
+        }
+        class DirectoryItemDelegate final : public QStyledItemDelegate
         {
         public:
-            explicit TreeDelegate(QObject* Parent) : QStyledItemDelegate(Parent) {}
+            using QStyledItemDelegate::QStyledItemDelegate;
             QSize sizeHint(const QStyleOptionViewItem& Option, const QModelIndex& Index) const override
             {
                 auto size = QStyledItemDelegate::sizeHint(Option, Index);
                 size.setHeight(std::max(28, Option.fontMetrics.height() + 10)); return size;
+            }
+            void paint(QPainter* Painter, const QStyleOptionViewItem& Option, const QModelIndex& Index) const override
+            {
+                auto Cell = Option;
+                Cell.state &= ~QStyle::State_HasFocus;
+                QStyledItemDelegate::paint(Painter, Cell, Index);
+            }
+        };
+        class DirectoryPaneTree final : public QTreeView
+        {
+        public:
+            using QTreeView::QTreeView;
+        protected:
+            void drawRow(QPainter* Painter, const QStyleOptionViewItem& Option, const QModelIndex& Index) const override
+            {
+                QTreeView::drawRow(Painter, Option, Index);
+                if (!hasFocus() || !isActiveWindow() || Index.siblingAtColumn(0) != currentIndex().siblingAtColumn(0)) return;
+                paintRowFocus(this, Painter, Option.rect);
+            }
+            void currentChanged(const QModelIndex& Current, const QModelIndex& Previous) override
+            {
+                QTreeView::currentChanged(Current, Previous);
+                for (const auto& Index : {Current, Previous})
+                {
+                    const auto Rect = visualRect(Index);
+                    if (Rect.isValid()) viewport()->update(0, Rect.y(), viewport()->width(), Rect.height());
+                }
+            }
+        };
+        class DirectoryTable final : public QTableView
+        {
+        public:
+            using QTableView::QTableView;
+        protected:
+            void paintEvent(QPaintEvent* Event) override
+            {
+                QTableView::paintEvent(Event);
+                const auto Rect = visualRect(currentIndex());
+                if (!hasFocus() || !isActiveWindow() || !Rect.isValid()) return;
+                QPainter Painter(viewport());
+                paintRowFocus(this, &Painter, Rect);
+            }
+            void currentChanged(const QModelIndex& Current, const QModelIndex& Previous) override
+            {
+                QTableView::currentChanged(Current, Previous);
+                for (const auto& Index : {Current, Previous})
+                {
+                    const auto Rect = visualRect(Index);
+                    if (Rect.isValid()) viewport()->update(0, Rect.y(), viewport()->width(), Rect.height());
+                }
             }
         };
         QString statusName(const QString& Status)
@@ -58,6 +123,14 @@ namespace hc::compare
             return labels.value(Status, Status);
         }
         const QStringList sideKeys{"left", "right", "base"};
+        QString mutationError(const QString& Code)
+        {
+            if (Code == "DirectoryRenameInvalidName" || Code == "InvalidDirectoryPath") return QObject::tr("Windows에서 사용할 수 있는 파일 이름을 입력하세요.");
+            if (Code == "DirectoryRenameDestinationExists") return QObject::tr("새 이름과 같은 항목이 이미 있습니다.");
+            if (Code == "DirectorySourceChanged") return QObject::tr("비교한 뒤 항목이 변경되었습니다. 다시 비교하세요.");
+            if (Code == "ReparseDirectoryUnsupported") return QObject::tr("대상에 링크 또는 정션이 포함되어 있습니다.");
+            return hc::ui::ErrorText(Code);
+        }
         QString rootPath(const Request& Input, int Side) { return Side == 0 ? Input.file1_ : Side == 1 ? Input.file2_ : Input.file3_; }
         bool file(const QJsonObject& Entry) { return Entry["present"].toBool() && !Entry["directory"].toBool() && !Entry["reparse"].toBool(); }
         bool openable(const QJsonObject& Item)
@@ -88,6 +161,12 @@ namespace hc::compare
         if (!Index.isValid() || Index.row() < 0 || Index.row() >= rowCount() || Index.column() < 0 || Index.column() >= columnCount()) return {};
         const auto& row = entries_.at(Index.row());
         if (Role == Qt::UserRole) return row.toObject();
+        if (Role == DirectoryTreeModel::MutableSidesRole) return DirectoryMutableSides(row);
+        if (Role == Qt::ForegroundRole)
+        {
+            if (Index.column() < 2 || row.sides_[Index.column() - 2].present_ || row.Status() == "Error" || row.Status() == "Pending") return {};
+            return QVariant::fromValue(QBrush(fm::style::ThemeManager::instance().colors()[fm::style::Token::Danger]));
+        }
         if (Role == Qt::ToolTipRole)
             return QDir::toNativeSeparators(row.path_) + '\n' + statusName(row.Status()) + '\n' +
                 tr("LEFT↔RIGHT: %1 · LEFT↔BASE: %2 · RIGHT↔BASE: %3").arg(row.Status(1), row.Status(2), row.Status(3)) + '\n' + QString::fromUtf8(QJsonDocument(row.errors_).toJson(QJsonDocument::Compact));
@@ -136,23 +215,34 @@ namespace hc::compare
             transfer->setToolTip(source == 0 ? tr("선택한 왼쪽 항목을 오른쪽 폴더로 복사하는 계획 검토") : tr("선택한 오른쪽 항목을 왼쪽 폴더로 복사하는 계획 검토"));
             transfer->setEnabled(false); searchRow->addWidget(transfer);
             connect(transfer, &QPushButton::clicked, this, [this, source] {
-                if (streaming_ || !comparison_.directoryComplete_) return;
-                const auto path = currentEntry()["path"].toString(); if (path.isEmpty()) return;
+                if (!canMutate()) return;
+                const auto Side = request_.file3_.isEmpty() ? source : request_.directoryPair_[source];
+                QStringList Paths;
+                for (const auto& Item : selectedItems(Side)) Paths.append(Item["path"].toString());
+                if (Paths.isEmpty()) return;
                 auto* dialog = new DirectoryMergeDialog(request_, comparison_, this); dialog->setAttribute(Qt::WA_DeleteOnClose);
                 dialog->statusChanged_ = [this](int Code) { if (Code == 0 && levelChanged_) QTimer::singleShot(0, this, [this] { if (levelChanged_) levelChanged_(request_.directory_.level_); }); };
-                dialog->show(); dialog->PrepareTransfer(source, path);
+                dialog->show(); dialog->PrepareTransfers(source, Paths);
             });
         }
-        auto* rename = new QToolButton(this); rename->setText(tr("이름 변경")); rename->setPopupMode(QToolButton::InstantPopup);
-        rename->setObjectName("directoryRenameMenu"); rename->setAccessibleName(tr("선택 항목 이름 변경")); auto* menu = new QMenu(rename); rename->setMenu(menu);
+        auto* rename = new QToolButton(this); rename->setText(tr("파일 작업")); rename->setPopupMode(QToolButton::InstantPopup);
+        rename->setObjectName("directoryRenameMenu"); rename->setAccessibleName(tr("선택 항목 파일 작업")); auto* menu = new QMenu(rename); rename->setMenu(menu);
         for (int side = 0; side < 3; ++side)
-        { auto* action = menu->addAction(side == 0 ? tr("왼쪽 이름 변경…") : side == 1 ? tr("오른쪽 이름 변경…") : tr("FILE 3 이름 변경…"), this, [this, side] { promptRename(side); }); action->setObjectName(side == 0 ? "directoryRenameLeft" : side == 1 ? "directoryRenameRight" : "directoryRenameThird"); }
+        {
+            auto* action = renameActions_[side] = menu->addAction(side == 0 ? tr("왼쪽 이름 변경…") : side == 1 ? tr("오른쪽 이름 변경…") : tr("FILE 3 이름 변경…"), this, [this, side] { promptRename(side); });
+            action->setObjectName(side == 0 ? "directoryRenameLeft" : side == 1 ? "directoryRenameRight" : "directoryRenameThird");
+            deleteActions_[side] = menu->addAction(side == 0 ? tr("왼쪽 삭제…") : side == 1 ? tr("오른쪽 삭제…") : tr("FILE 3 삭제…"), this, [this, side] { promptDelete(side); });
+            deleteActions_[side]->setObjectName(side == 0 ? "directoryDeleteLeft" : side == 1 ? "directoryDeleteRight" : "directoryDeleteThird");
+        }
         searchRow->addWidget(rename);
-        connect(&renameWatcher_, &QFutureWatcher<Result>::finished, this, [this] {
-            renaming_ = false; mutation_ = renameWatcher_.result(); setEnabled(true);
-            if (mutation_.error_.isEmpty()) comparison_.directoryComplete_ = false;
-            updateSelection(); summary_->setText(mutation_.error_.isEmpty() ? tr("이름 변경 완료 — 비교 갱신 중") : tr("이름 변경 실패: %1").arg(mutation_.error_));
-            if (mutation_.error_.isEmpty() && !renameCanceled_->load() && levelChanged_) levelChanged_(request_.directory_.level_);
+        connect(&mutationWatcher_, &QFutureWatcher<Result>::finished, this, [this] {
+            working_ = false; mutation_ = mutationWatcher_.result(); setEnabled(true);
+            const bool Changed = mutation_.commit_ == "Committed" || mutation_.commit_ == "Partial";
+            if (Changed) comparison_.directoryComplete_ = false;
+            mutationNotice_ = mutation_.error_.isEmpty() ? tr("%1 완료").arg(mutationLabel_)
+                : (Changed ? tr("%1 일부 완료 · %2") : tr("%1 중단 · %2")).arg(mutationLabel_, mutationError(mutation_.error_));
+            updateSelection();
+            if (Changed && levelChanged_) levelChanged_(request_.directory_.level_);
             if (activityChanged_) activityChanged_();
         });
         viewMode_ = new QComboBox(this); viewMode_->setObjectName("directoryViewMode");
@@ -166,8 +256,10 @@ namespace hc::compare
         searchRow->addWidget(query, 1); searchRow->addWidget(status); searchRow->addWidget(openButton_); box->addLayout(searchRow);
         model_ = new DirectoryModel(this); model_->setObjectName("directoryModel"); filter_ = new DirectoryFilter(this); filter_->setSourceModel(model_);
         filter_->setSortCaseSensitivity(Qt::CaseInsensitive);
-        table_ = new QTableView(this); table_->setObjectName("directoryTable"); table_->setAccessibleName(tr("디렉터리 비교 결과"));
-        table_->setModel(filter_); table_->setSelectionBehavior(QAbstractItemView::SelectRows); table_->setSelectionMode(QAbstractItemView::SingleSelection);
+        table_ = new DirectoryTable(this); table_->setObjectName("directoryTable"); table_->setAccessibleName(tr("디렉터리 비교 결과"));
+        table_->setModel(filter_); table_->setSelectionBehavior(QAbstractItemView::SelectRows); table_->setSelectionMode(QAbstractItemView::ExtendedSelection);
+        table_->setItemDelegate(new DirectoryItemDelegate(table_));
+        installFileCommands(table_, -1);
         table_->setAlternatingRowColors(true); table_->setSortingEnabled(true); table_->sortByColumn(0, Qt::AscendingOrder);
         table_->verticalHeader()->setVisible(false); table_->verticalHeader()->setSectionResizeMode(QHeaderView::Fixed);
         table_->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
@@ -182,13 +274,12 @@ namespace hc::compare
             auto* label = new QLabel(pane); treeRoots_[side] = label; label->setTextFormat(Qt::PlainText);
             label->setTextInteractionFlags(Qt::TextSelectableByMouse | Qt::TextSelectableByKeyboard);
             label->setMinimumWidth(0); label->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed); column->addWidget(label);
-            auto* tree = new QTreeView(pane); trees_[side] = tree;
+            auto* tree = new DirectoryPaneTree(pane); trees_[side] = tree;
             tree->setObjectName(side == 0 ? "directoryLeftTree" : side == 1 ? "directoryRightTree" : "directoryThirdTree");
             tree->setAccessibleName(side == 0 ? tr("왼쪽 폴더 트리") : side == 1 ? tr("오른쪽 폴더 트리") : tr("FILE 3 폴더 트리")); tree->setModel(treeFilter_);
-            auto* renameKey = new QShortcut(QKeySequence{}, tree); renameKey->setContext(Qt::WidgetWithChildrenShortcut); BindCompareCommand(renameKey, "directory.rename");
-            connect(renameKey, &QShortcut::activated, this, [this, side] { promptRename(side); });
-            tree->setUniformRowHeights(true); tree->setItemDelegate(new TreeDelegate(tree));
-            tree->setSelectionMode(QAbstractItemView::SingleSelection); tree->setSelectionBehavior(QAbstractItemView::SelectRows);
+            installFileCommands(tree, side);
+            tree->setUniformRowHeights(true); tree->setItemDelegate(new DirectoryItemDelegate(tree));
+            tree->setSelectionMode(QAbstractItemView::ExtendedSelection); tree->setSelectionBehavior(QAbstractItemView::SelectRows);
             tree->setEditTriggers(QAbstractItemView::NoEditTriggers); tree->setAlternatingRowColors(true);
             tree->setExpandsOnDoubleClick(false);
             tree->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel); tree->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOn);
@@ -223,7 +314,20 @@ namespace hc::compare
             connect(tree->verticalScrollBar(), &QScrollBar::valueChanged, this, [this, tree](int Value) { if (syncing_) return; QScopedValueRollback guard(syncing_, true); for (int other = 0; other < activeSides(); ++other) if (trees_[other] != tree) trees_[other]->verticalScrollBar()->setValue(Value); });
             connect(tree->selectionModel(), &QItemSelectionModel::currentChanged, this, [this, side](const QModelIndex& Index) {
                 if (syncing_) return;
-                { QScopedValueRollback guard(syncing_, true); for (int other = 0; other < activeSides(); ++other) if (other != side) trees_[other]->setCurrentIndex(Index.isValid() ? Index.siblingAtColumn(other * 3) : QModelIndex{}); }
+                { QScopedValueRollback guard(syncing_, true); for (int other = 0; other < activeSides(); ++other) if (other != side)
+                    trees_[other]->selectionModel()->setCurrentIndex(Index.siblingAtColumn(other * 3), QItemSelectionModel::NoUpdate); }
+                updateSelection();
+            });
+            connect(tree->selectionModel(), &QItemSelectionModel::selectionChanged, this, [this, side](const QItemSelection& Selected, const QItemSelection& Deselected) {
+                if (syncing_) return;
+                {
+                    QScopedValueRollback Guard(syncing_, true);
+                    for (int Other = 0; Other < activeSides(); ++Other) if (Other != side) {
+                        auto* Selection = trees_[Other]->selectionModel();
+                        Selection->select(Deselected, QItemSelectionModel::Deselect | QItemSelectionModel::Rows);
+                        Selection->select(Selected, QItemSelectionModel::Select | QItemSelectionModel::Rows);
+                    }
+                }
                 updateSelection();
             });
         }
@@ -237,28 +341,168 @@ namespace hc::compare
         };
         connect(query, &QLineEdit::textChanged, this, change); connect(status, &QComboBox::currentIndexChanged, this, change);
         connect(table_->selectionModel(), &QItemSelectionModel::currentChanged, this, [this] { updateSelection(); });
+        connect(table_->selectionModel(), &QItemSelectionModel::selectionChanged, this, [this] { updateSelection(); });
         connect(table_, &QTableView::doubleClicked, this, [this] { OpenCurrent(); });
         connect(openButton_, &QPushButton::clicked, this, [this] { OpenCurrent(); });
         updateSelection();
     }
-    DirectoryView::~DirectoryView() { Cancel(); renameWatcher_.waitForFinished(); }
+    DirectoryView::~DirectoryView() { Cancel(); mutationWatcher_.waitForFinished(); }
+    bool DirectoryView::canMutate() const
+    { return !Busy() && !streaming_ && comparison_.directoryComplete_ && !request_.readOnlyInputs_; }
+    int DirectoryView::selectedSides() const
+    {
+        const auto* Selection = treeMode_ ? trees_[0]->selectionModel() : table_->selectionModel();
+        const int All = (1 << activeSides()) - 1;
+        int Sides = 0;
+        for (const auto& Range : Selection->selection())
+            for (int Row = Range.top(); Row <= Range.bottom(); ++Row)
+            {
+                Sides |= Range.topLeft().sibling(Row, Range.left()).data(DirectoryTreeModel::MutableSidesRole).toInt();
+                if ((Sides & All) == All) return Sides;
+            }
+        return Sides;
+    }
+    QList<QJsonObject> DirectoryView::selectedItems(int Side) const
+    {
+        QList<QJsonObject> Items;
+        if (Side < 0 || Side >= activeSides()) return Items;
+        const auto* Selection = treeMode_ ? trees_[Side]->selectionModel() : table_->selectionModel();
+        for (const auto& Index : Selection->selectedRows(treeMode_ ? Side * 3 : 0))
+        {
+            if (Index.data(DirectoryTreeModel::MutableSidesRole).toInt() & (1 << Side))
+                Items.push_back(Index.data(Qt::UserRole).toJsonObject());
+        }
+        return Items;
+    }
+    void DirectoryView::installFileCommands(QAbstractItemView* View, int Side)
+    {
+        const auto Target = [this, View, Side] {
+            if (Side >= 0) return Side;
+            const auto Column = View->currentIndex().column();
+            return Column == 4 && activeSides() == 2 ? -1 : std::max(0, Column - 2);
+        };
+        auto* RenameKey = new QShortcut(QKeySequence{}, View);
+        RenameKey->setContext(Qt::WidgetWithChildrenShortcut);
+        BindCompareCommand(RenameKey, "directory.rename");
+        connect(RenameKey, &QShortcut::activated, this, [this, Target] { promptRename(Target()); });
+        auto* DeleteKey = new QShortcut(QKeySequence::Delete, View);
+        DeleteKey->setContext(Qt::WidgetWithChildrenShortcut);
+        connect(DeleteKey, &QShortcut::activated, this, [this, Target] { promptDelete(Target()); });
+        View->setContextMenuPolicy(Qt::CustomContextMenu);
+        connect(View, &QWidget::customContextMenuRequested, this, [this, View, Side](const QPoint& Point) {
+            const auto Index = View->indexAt(Point);
+            if (!Index.isValid()) return;
+            if (!View->selectionModel()->isSelected(Index)) View->setCurrentIndex(Index);
+            QMenu Menu(View);
+            if (Side >= 0) Menu.addActions({renameActions_[Side], deleteActions_[Side]});
+            else for (int I = 0; I < activeSides(); ++I) Menu.addActions({renameActions_[I], deleteActions_[I]});
+            Menu.exec(View->viewport()->mapToGlobal(Point));
+        });
+    }
     void DirectoryView::promptRename(int Side)
     {
-        if (Busy() || streaming_ || !comparison_.directoryComplete_) return;
-        if (Side == 2 && request_.file3_.isEmpty()) return;
-        const auto item = currentEntry(); const auto entry = item[sideKeys[Side]].toObject(); if (!entry["present"].toBool() || entry["reparse"].toBool()) return;
-        const auto path = entry["path"].toString(item["path"].toString()); bool ok = false;
-        const auto name = hc::ui::InputDialog::getText(this, Side == 0 ? tr("왼쪽 이름 변경") : Side == 1 ? tr("오른쪽 이름 변경") : tr("FILE 3 이름 변경"), tr("새 이름:"), QLineEdit::Normal, QFileInfo(path).fileName(), &ok);
-        if (ok) RenameCurrent(Side, name);
+        if (!canMutate()) return;
+        const auto Items = selectedItems(Side);
+        if (Items.isEmpty()) return;
+        const auto Title = Side == 0 ? tr("왼쪽 이름 변경") : Side == 1 ? tr("오른쪽 이름 변경") : tr("FILE 3 이름 변경");
+        const auto PathOf = [Side](const QJsonObject& Item) { return Item[sideKeys[Side]].toObject()["path"].toString(Item["path"].toString()); };
+        if (Items.size() == 1)
+        {
+            bool Accepted = false;
+            const auto Name = hc::ui::InputDialog::getText(this, Title, tr("새 이름"), QLineEdit::Normal, QFileInfo(PathOf(Items.front())).fileName(), &Accepted);
+            if (Accepted) renameItems(Side, {{Items.front()["path"].toString(), Name}});
+            return;
+        }
+        QDialog Dialog(this);
+        Dialog.setObjectName("directoryBatchRename");
+        Dialog.setWindowTitle(Title);
+        auto* Layout = new QVBoxLayout(&Dialog);
+        auto* Names = new QTableWidget(Items.size(), 2, &Dialog);
+        Names->setObjectName("directoryBatchRenameNames");
+        Names->setHorizontalHeaderLabels({tr("현재 경로"), tr("새 이름")});
+        Names->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
+        for (int Row = 0; Row < Items.size(); ++Row)
+        {
+            const auto Path = PathOf(Items[Row]);
+            auto* Original = new QTableWidgetItem(QDir::toNativeSeparators(Path));
+            Original->setFlags(Original->flags() & ~Qt::ItemIsEditable);
+            Names->setItem(Row, 0, Original);
+            Names->setItem(Row, 1, new QTableWidgetItem(QFileInfo(Path).fileName()));
+        }
+        Layout->addWidget(Names);
+        auto* Buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &Dialog);
+        Buttons->button(QDialogButtonBox::Ok)->setText(tr("이름 변경"));
+        Buttons->button(QDialogButtonBox::Cancel)->setText(tr("취소"));
+        connect(Buttons, &QDialogButtonBox::accepted, &Dialog, &QDialog::accept);
+        connect(Buttons, &QDialogButtonBox::rejected, &Dialog, &QDialog::reject);
+        Layout->addWidget(Buttons);
+        hc::ui::ApplyDialogFrame(&Dialog, Buttons, {Title});
+        Dialog.resize(700, 420);
+        if (Dialog.exec() != QDialog::Accepted) return;
+        QList<std::pair<QString, QString>> Changes;
+        for (int Row = 0; Row < Items.size(); ++Row) Changes.push_back({Items[Row]["path"].toString(), Names->item(Row, 1)->text()});
+        renameItems(Side, std::move(Changes));
     }
     void DirectoryView::RenameCurrent(int Side, const QString& Name)
     {
-        if (Busy() || streaming_ || !comparison_.directoryComplete_ || Side < 0 || Side > (request_.file3_.isEmpty() ? 1 : 2)) return;
-        const auto path = currentEntry()["path"].toString(); if (path.isEmpty()) return;
-        renameCanceled_->store(false); renaming_ = true; setEnabled(false); summary_->setText(tr("이름 변경 중…"));
-        renameWatcher_.setFuture(QtConcurrent::run([input = request_, comparison = comparison_, cancel = renameCanceled_, Side, path, Name] {
-            try { Budget limits; limits.canceled_ = cancel.get(); limits.deadline_ = input.timeoutMs_ == 0 ? std::chrono::steady_clock::time_point::max() : std::chrono::steady_clock::now() + std::chrono::milliseconds(input.timeoutMs_);
-                return RenameDirectoryEntry(input, comparison, Side, path, Name, limits); }
+        const auto Path = currentEntry()["path"].toString();
+        if (!Path.isEmpty()) renameItems(Side, {{Path, Name}});
+    }
+    void DirectoryView::renameItems(int Side, QList<std::pair<QString, QString>> Names)
+    {
+        if (!canMutate() || Side < 0 || Side >= activeSides()) return;
+        startMutation(tr("이름 변경"), [Input = request_, Comparison = comparison_, Side, Names = std::move(Names)](const Budget& Limits) {
+            return RenameDirectoryEntries(Input, Comparison, Side, Names, Limits);
+        });
+    }
+    void DirectoryView::promptDelete(int Side)
+    {
+        if (!canMutate()) return;
+        const auto Items = selectedItems(Side);
+        if (Items.isEmpty()) return;
+        QStringList Paths, DisplayPaths;
+        for (const auto& Item : Items)
+        {
+            const auto Path = Item["path"].toString();
+            Paths.append(Path);
+            DisplayPaths.append(QDir::toNativeSeparators(Item[sideKeys[Side]].toObject()["path"].toString(Path)));
+        }
+        const auto Root = QDir::toNativeSeparators(rootPath(request_, Side));
+        hc::ui::MessageDialog Confirm(QMessageBox::Warning, tr("선택 항목 삭제"),
+            tr("%1에서 선택한 %2개 항목을 삭제합니다. 선택한 폴더는 비교 필터와 관계없이 모든 하위 항목을 포함합니다.\n\n영구 삭제한 항목은 휴지통에 남지 않습니다.").arg(Root).arg(Items.size()),
+            QMessageBox::Cancel, this);
+        Confirm.setObjectName("directoryDeleteConfirmation");
+        Confirm.setTextFormat(Qt::PlainText);
+        Confirm.setDetailedText(DisplayPaths.join('\n'));
+        auto* RecycleButton = Confirm.addButton(tr("휴지통으로 이동"), QMessageBox::AcceptRole);
+        RecycleButton->setEnabled(!QDir::fromNativeSeparators(Root).startsWith("//"));
+        auto* RemoveButton = Confirm.addButton(tr("영구 삭제"), QMessageBox::DestructiveRole);
+        RemoveButton->setObjectName("directoryConfirmPermanentDelete");
+        Confirm.TranslateStandardButtons();
+        Confirm.setDefaultButton(QMessageBox::Cancel);
+        Confirm.exec();
+        if (Confirm.clickedButton() != RecycleButton && Confirm.clickedButton() != RemoveButton) return;
+        if (!canMutate()) return;
+        const bool Recycle = Confirm.clickedButton() == RecycleButton;
+        startMutation(Recycle ? tr("휴지통으로 이동") : tr("영구 삭제"), [Input = request_, Comparison = comparison_, Side, Paths = std::move(Paths), Recycle](const Budget& Limits) {
+            return DeleteDirectoryEntries(Input, Comparison, Side, Paths, Recycle, Limits);
+        });
+    }
+    void DirectoryView::startMutation(const QString& Label, std::function<Result(const Budget&)> Work)
+    {
+        canceled_->store(false);
+        working_ = true;
+        mutationLabel_ = Label;
+        mutationNotice_.clear();
+        setEnabled(false);
+        summary_->setText(tr("%1 중…").arg(Label));
+        mutationWatcher_.setFuture(QtConcurrent::run([Cancel = canceled_, Timeout = request_.timeoutMs_, Work = std::move(Work)] {
+            try {
+                Budget Limits;
+                Limits.canceled_ = Cancel.get();
+                Limits.deadline_ = Timeout == 0 ? std::chrono::steady_clock::time_point::max() : std::chrono::steady_clock::now() + std::chrono::milliseconds(Timeout);
+                return Work(Limits);
+            }
             catch (const Failure& error) { Result result; result.error_ = QString::fromStdString(error.code_); return result; }
             catch (const std::exception& error) { Result result; result.error_ = QString::fromUtf8(error.what()); return result; }
         }));
@@ -305,13 +549,15 @@ namespace hc::compare
         const auto selectedPath = wasStreaming ? currentEntry()["path"].toString() : QString{};
         const bool reuse = wasStreaming && Value.directoryComplete_ && Value.completion_ == "Complete" && treeModel_->Entries().size() == Value.entries_.size();
         const auto expanded = expandedPaths_; if (!reuse) expandedPaths_.clear();
+        if (Input.file1_ != request_.file1_ || Input.file2_ != request_.file2_ || Input.file3_ != request_.file3_) mutationNotice_.clear();
         EndProgress(false); request_ = Input; comparison_ = Value;
         auto* level = findChild<QComboBox*>("directoryComparisonLevel");
         { const QSignalBlocker blocker(level); level->setCurrentIndex(level->findData(Input.directory_.level_)); }
         const bool independent = !Input.file3_.isEmpty(); pair_->setVisible(independent);
         model_->setProperty("independentThird", independent);
         { const QSignalBlocker blocker(pair_); pair_->setCurrentIndex(Input.directoryPair_ == std::array{0, 2} ? 1 : Input.directoryPair_ == std::array{1, 2} ? 2 : 0); }
-        findChild<QAction*>("directoryRenameThird")->setVisible(independent);
+        renameActions_[2]->setVisible(independent);
+        deleteActions_[2]->setVisible(independent);
         findChild<QPushButton*>("directoryMergePlan")->setEnabled(Value.directoryComplete_); table_->setColumnHidden(4, Input.base_.isEmpty() && !independent);
         if (reuse) treeModel_->FinishProgress(); else treeModel_->SetEntries(Value.entries_);
         // A hidden flat proxy sorts every row when populated. Build it only when
@@ -392,19 +638,25 @@ namespace hc::compare
     void DirectoryView::updateSelection()
     {
         const auto item = currentEntry();
+        const int Mutable = canMutate() ? selectedSides() : 0;
         const bool independent = !request_.file3_.isEmpty(); pair_->setEnabled(!streaming_);
         for (int side = 0; side < 2; ++side) {
             auto* button = findChild<QPushButton*>(side == 0 ? "directoryCopyRight" : "directoryCopyLeft");
-            const auto source = independent ? request_.directoryPair_[side] : side, target = independent ? request_.directoryPair_[1 - side] : 1 - side; const auto entry = item[sideKeys[source]].toObject();
-            button->setEnabled(!streaming_ && comparison_.directoryComplete_ && request_.base_.isEmpty() && entry["present"].toBool() && !entry["reparse"].toBool());
+            const auto source = independent ? request_.directoryPair_[side] : side, target = independent ? request_.directoryPair_[1 - side] : 1 - side;
+            button->setEnabled(request_.base_.isEmpty() && (Mutable & (1 << source)));
             button->setText(independent ? QString("FILE %1 → FILE %2").arg(source + 1).arg(target + 1) : side == 0 ? tr("선택 →") : tr("← 선택"));
             button->setToolTip(tr("선택한 항목을 복사하는 계획 검토: %1 → %2").arg(QDir::toNativeSeparators(rootPath(request_, source)), QDir::toNativeSeparators(rootPath(request_, target))));
         }
-        for (int side = 0; side < 3; ++side) { const auto entry = item[sideKeys[side]].toObject();
-            findChild<QAction*>(side == 0 ? "directoryRenameLeft" : side == 1 ? "directoryRenameRight" : "directoryRenameThird")->setEnabled(!Busy() && !streaming_ && comparison_.directoryComplete_ && entry["present"].toBool() && !entry["reparse"].toBool()); }
+        for (int side = 0; side < 3; ++side)
+        {
+            const bool Enabled = side < activeSides() && (Mutable & (1 << side));
+            renameActions_[side]->setEnabled(Enabled);
+            deleteActions_[side]->setEnabled(Enabled);
+        }
         if (streaming_) { openButton_->setEnabled(openable(item)); return; }
         openButton_->setEnabled(openable(item));
-        summary_->setText(tr("표시 %1 / 전체 %2개 · 다음·이전 차이 명령으로 이동").arg(treeMode_ ? treeModel_->VisibleEntries() : filter_->rowCount()).arg(treeModel_->Entries().size()));
+        const auto Counts = tr("표시 %1 / 전체 %2개 · 다음·이전 차이 명령으로 이동").arg(treeMode_ ? treeModel_->VisibleEntries() : filter_->rowCount()).arg(treeModel_->Entries().size());
+        summary_->setText(mutationNotice_.isEmpty() ? Counts : mutationNotice_ + " · " + Counts);
     }
     void DirectoryView::OpenCurrent()
     {

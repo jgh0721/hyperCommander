@@ -11,6 +11,7 @@
 #include <QPainter>
 #include <QPainterPath>
 #include <QPixmapCache>
+#include <fmstyle/ThemeManager.h>
 #include <algorithm>
 
 namespace hc::compare
@@ -239,7 +240,7 @@ namespace hc::compare
             if (it == ranges.end()) ranges.insert(item->parent_, {item->row_, item->row_});
             else { it->first = std::min(it->first, item->row_); it->second = std::max(it->second, item->row_); }
         }
-        const QList<int> roles{Qt::DisplayRole, Qt::AccessibleTextRole, Qt::FontRole, Qt::DecorationRole, Qt::ToolTipRole, Qt::UserRole};
+        const QList<int> roles{Qt::DisplayRole, Qt::AccessibleTextRole, Qt::FontRole, Qt::ForegroundRole, Qt::DecorationRole, Qt::ToolTipRole, Qt::UserRole, MutableSidesRole};
         for (auto it = ranges.cbegin(); it != ranges.cend(); ++it)
             emit dataChanged(index(it->first, 0, indexFor(it.key())), index(it->second, columnCount() - 1, indexFor(it.key())), roles);
     }
@@ -314,12 +315,16 @@ namespace hc::compare
         if (Role == VisibleRole) return n->visible_;
         if (Role == PathRole) return n->path_;
         if (Role == EntryRole) return n->entry_;
+        if (Role == MutableSidesRole) return n->entry_ < 0 ? 0 : DirectoryMutableSides(entries_.at(n->entry_));
         if (Role == Qt::UserRole) return Entry(Index);
-        if (Role != Qt::FontRole && Role != Qt::DecorationRole && Role != Qt::ToolTipRole && Role != Qt::DisplayRole && Role != Qt::AccessibleTextRole) return {};
+        if (Role != Qt::FontRole && Role != Qt::ForegroundRole && Role != Qt::DecorationRole && Role != Qt::ToolTipRole && Role != Qt::DisplayRole && Role != Qt::AccessibleTextRole) return {};
         const DirectoryRow empty; const auto& entry = n->entry_ >= 0 ? entries_.at(n->entry_) : empty;
         const auto& side = entry.sides_[Index.column() / 3];
         const bool present = side.present_; const auto column = Index.column() % 3;
         const auto status = entry.Status();
+        if (Role == Qt::ForegroundRole)
+            return n->entry_ >= 0 && !present && !status.isEmpty() && status != "Pending" && status != "Error"
+                ? QVariant::fromValue(QBrush(fm::style::ThemeManager::instance().colors()[fm::style::Token::Danger])) : QVariant{};
         auto Folder = FolderState::Unknown;
         if (n->issues_[0]) Folder = FolderState::Error;
         else if (n->issues_[1]) Folder = FolderState::Conflict;

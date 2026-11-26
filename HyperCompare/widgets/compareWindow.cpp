@@ -135,7 +135,7 @@ namespace hc::compare
             auto* window = new CompareWindow(std::move(Input)); window->setAttribute(Qt::WA_DeleteOnClose); window->show();
         };
         directory_->levelChanged_ = [this](const QString& Level) {
-            if (busy()) return; request_.directory_.level_ = Level; Preferences{}.SetValue("directory/level", Level); start();
+            if (busy() || closing_) return; request_.directory_.level_ = Level; Preferences{}.SetValue("directory/level", Level); start();
         };
         panes_->setChildrenCollapsible(false); layout->setChildrenCollapsible(false);
         changes_->setHeaderLabels({tr("차이 / 경로"), tr("왼쪽"), tr("오른쪽")});

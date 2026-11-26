@@ -133,7 +133,7 @@ namespace hc::compare
         options->addWidget(overwrite_); options->addWidget(mirror_); options->addStretch(); prepare_ = new QPushButton(tr("계획 만들기"), this); options->addWidget(prepare_); box->addLayout(options);
         connect(prepare_, &QPushButton::clicked, this, [this] {
             if (model_->HasPlan() && hc::ui::MessageDialog::question(this, tr("계획 다시 만들기"), tr("현재 파일별 선택을 버리고 새 계획을 만드시겠습니까?")) != QMessageBox::Yes) return;
-            if (transfer_) PrepareTransfer(transferSource_, transferPath_); else Prepare(output_->text(), mirror_->isChecked(), overwrite_->isChecked());
+            if (transfer_) PrepareTransfers(transferSource_, transferPaths_); else Prepare(output_->text(), mirror_->isChecked(), overwrite_->isChecked());
         });
         auto* copyRow = new QHBoxLayout(); metadata_ = new QCheckBox(tr("파일 수정 시각·특성"), this); acl_ = new QCheckBox(tr("파일 DACL"), this); streams_ = new QCheckBox(tr("파일 추가 데이터 스트림(ADS)"), this);
         metadata_->setObjectName("directoryCopyMetadata"); acl_->setObjectName("directoryCopyAcl"); streams_->setObjectName("directoryCopyStreams");
@@ -211,15 +211,17 @@ namespace hc::compare
         });
     }
     void DirectoryMergeDialog::PrepareTransfer(int Source, const QString& Path)
+    { PrepareTransfers(Source, {Path}); }
+    void DirectoryMergeDialog::PrepareTransfers(int Source, const QStringList& Paths)
     {
         if (Busy() || Source < 0 || Source > 1) return;
         const std::array roots{input_.file1_, input_.file2_, input_.file3_}; const auto selected = input_.file3_.isEmpty() ? std::array{0, 1} : input_.directoryPair_;
-        transfer_ = true; transferSource_ = Source; transferPath_ = Path; model_->SetPlan({}); output_->setText(QDir::toNativeSeparators(roots[selected[1 - Source]])); mirror_->setChecked(false); overwrite_->setChecked(true);
+        transfer_ = true; transferSource_ = Source; transferPaths_ = Paths; model_->SetPlan({}); output_->setText(QDir::toNativeSeparators(roots[selected[1 - Source]])); mirror_->setChecked(false); overwrite_->setChecked(true);
         findChild<QLabel*>("directoryPlanIntroduction")->setText(tr("선택 항목을 반대편 폴더로 복사합니다. LEFT는 복사 원본이며, ‘대상 유지’ 항목은 변경하지 않습니다. 하위 폴더에는 현재 포함/제외 필터가 적용됩니다. 계획을 검토·저장한 뒤 실행하십시오.\n복사 원본: %1").arg(QDir::toNativeSeparators(roots[selected[Source]])));
         findChild<QPushButton*>("directoryOutputBrowse")->setEnabled(false);
         auto input = input_; input.directoryCopy_ = copyOptions();
-        run("prepare", [input, comparison = comparison_, Source, Path, cancel = canceled_] {
-            Result result; result.directoryPlan_ = MakeDirectoryTransferPlan(input, comparison, Source, Path, budget(input, cancel)); result.exitCode_ = 0; result.completion_ = "Complete"; return result;
+        run("prepare", [input, comparison = comparison_, Source, Paths, cancel = canceled_] {
+            Result result; result.directoryPlan_ = MakeDirectoryTransferPlan(input, comparison, Source, Paths, budget(input, cancel)); result.exitCode_ = 0; result.completion_ = "Complete"; return result;
         });
     }
     void DirectoryMergeDialog::SavePlan(const QString& Path)

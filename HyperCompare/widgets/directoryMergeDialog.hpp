@@ -44,6 +44,7 @@ namespace hc::compare
         ~DirectoryMergeDialog() override;
         void Prepare(const QString& Output, bool Mirror = false, bool Overwrite = false);
         void PrepareTransfer(int Source, const QString& Path);
+        void PrepareTransfers(int Source, const QStringList& Paths);
         void SavePlan(const QString& Path);
         void ApplyPlan(bool AllowDelete, bool Resume = false);
         bool Busy() const { return active_; }
@@ -72,7 +73,7 @@ namespace hc::compare
         QCheckBox* acl_ = nullptr;
         QCheckBox* streams_ = nullptr;
         int transferSource_ = -1;
-        QString transferPath_;
+        QStringList transferPaths_;
         QLabel* state_ = nullptr;
         QPushButton* prepare_ = nullptr;
         QPushButton* save_ = nullptr;

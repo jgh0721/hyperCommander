@@ -256,12 +256,23 @@ namespace hc::compare
         return result;
     }
     QJsonObject MakeDirectoryTransferPlan(const Request& Input, const Result& Comparison, int Source, const QString& Path, const Budget& Limits)
+    { return MakeDirectoryTransferPlan(Input, Comparison, Source, QStringList{Path}, Limits); }
+    QJsonObject MakeDirectoryTransferPlan(const Request& Input, const Result& Comparison, int Source, const QStringList& Paths, const Budget& Limits)
     {
-        if (!Input.file3_.isEmpty()) { Request input; Result comparison; ProjectDirectoryPair(Input, Comparison, input, comparison, Limits); return MakeDirectoryTransferPlan(input, comparison, Source, Path, Limits); }
-        if (Source < 0 || Source > 1 || !Comparison.directoryComplete_ || Comparison.completion_ != "Complete" || !Comparison.directories_ || Comparison.directories_->size() != 2)
+        if (!Input.file3_.isEmpty()) { Request input; Result comparison; ProjectDirectoryPair(Input, Comparison, input, comparison, Limits); return MakeDirectoryTransferPlan(input, comparison, Source, Paths, Limits); }
+        if (Input.readOnlyInputs_ || Source < 0 || Source > 1 || !Comparison.directoryComplete_ || Comparison.completion_ != "Complete" || !Comparison.directories_ || Comparison.directories_->size() != 2)
             throw Failure("DirectoryTransferRequiresCompleteComparison");
         const auto& source = (*Comparison.directories_)[Source]; const auto& target = (*Comparison.directories_)[1 - Source];
-        const auto key = Path.toCaseFolded(); if (key.isEmpty() || !source.entries_.contains(key)) throw Failure("DirectoryTransferSelectionMissing");
+        if (Paths.isEmpty()) throw Failure("DirectoryTransferSelectionMissing");
+        QSet<QString> Selected, Parents;
+        for (const auto& Path : Paths)
+        {
+            const auto Key = Path.toCaseFolded();
+            if (Key.isEmpty() || !source.entries_.contains(Key)) throw Failure("DirectoryTransferSelectionMissing");
+            Selected.insert(Key);
+            for (auto Slash = Key.lastIndexOf('/'); Slash > 0; Slash = Key.lastIndexOf('/', Slash - 1))
+                Parents.insert(Key.left(Slash));
+        }
         const auto output = CheckedDirectoryPath(target.root_);
         CheckProtectedInputs(Input, {output}, Limits);
         if (DirectoryPathsOverlap(source.root_, output)) throw Failure("DirectoryOutputOverlapsInput");
@@ -274,8 +285,13 @@ namespace hc::compare
         QJsonArray actions;
         for (auto it = paths.cbegin(); it != paths.cend(); ++it)
         {
-            Limits.Check(); const bool selected = source.entries_.contains(it.key()) &&
-                (it.key() == key || it.key().startsWith(key + '/') || key.startsWith(it.key() + '/'));
+            Limits.Check();
+            bool selected = false;
+            if (source.entries_.contains(it.key())) {
+                selected = Selected.contains(it.key()) || Parents.contains(it.key());
+                for (auto Slash = it.key().lastIndexOf('/'); !selected && Slash > 0; Slash = it.key().lastIndexOf('/', Slash - 1))
+                    selected = Selected.contains(it.key().left(Slash));
+            }
             actions.append(QJsonObject{{"path", it.value()}, {"choice", selected ? "left" : "keep"}, {"reason", selected ? "Transfer" : "Preserve"}});
         }
         ValidateDirectory(source, Input.directory_, Limits); ValidateDirectory(destinationSnapshot, {}, Limits);
