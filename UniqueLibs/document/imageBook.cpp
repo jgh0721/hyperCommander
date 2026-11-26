@@ -1,5 +1,6 @@
 ﻿#include "stdafx.h"
 #include "imageBook.hpp"
+#include "imageCodecSupport.hpp"
 #include "UniqueLibs/ProductDefaults_Edit.hpp"
 #include "core/AppSettings.h"
 #include <QSet>
@@ -30,14 +31,8 @@ namespace
 {
 void InitializeImageCodecs()
 {
-    const auto Root = QCoreApplication::applicationDirPath() + "/Libs/imageformats/";
-    // Preload only our pinned codecs by absolute path. Do not change the process DLL search path.
-    for (const auto *Name : {"libde265.dll", "dav1d.dll", "heif.dll", "avif.dll"})
-    {
-        const auto Path = (Root + QLatin1String(Name)).toStdWString();
-        if (!LoadLibraryExW(Path.c_str(), nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS))
-            QCoreApplication::instance()->setProperty("imageCodecLoadError", QString::number(GetLastError()));
-    }
+    if (const auto Error = hc::document::PreloadBundledImageCodecs())
+        QCoreApplication::instance()->setProperty("imageCodecLoadError", QString::number(Error));
 }
 } // namespace
 Q_COREAPP_STARTUP_FUNCTION(InitializeImageCodecs)
@@ -93,20 +88,7 @@ Volume ParseVolume(QString Name)
 } // namespace
 QStringList ImageExtensions()
 {
-    QStringList Result;
-    for (const auto &Format : QImageReader::supportedImageFormats())
-    {
-        auto Name = QString::fromLatin1(Format).toLower();
-        if (Name != "pdf")
-            Result << Name;
-    }
-    if (Result.contains("jpeg") || Result.contains("jpg"))
-        Result << "jpg" << "jpeg" << "jpe";
-    if (Result.contains("tiff") || Result.contains("tif"))
-        Result << "tif" << "tiff";
-    Result.removeDuplicates();
-    Result.sort();
-    return Result;
+    return SupportedImageExtensions();
 }
 bool IsImageFile(const QString &Path)
 {

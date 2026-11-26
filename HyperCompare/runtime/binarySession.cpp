@@ -24,6 +24,7 @@
 #include <QTemporaryDir>
 #include <unordered_map>
 #include <cstring>
+#include <utility>
 #include <Windows.h>
 
 Q_LOGGING_CATEGORY(binarySessionLog, "hc.compare.binary")
@@ -44,7 +45,7 @@ namespace hc::compare
         HexRun readRun(const std::shared_ptr<BinaryBacking>& Backing, qint64 Index, qint64 Count)
         {
             if (Index < 0 || Index >= Count) throw Failure("BinaryRunRange");
-            QFile File(Backing->file_.fileName()); HexRun Run;
+            QFile File(Backing->path_); HexRun Run;
             if (!File.open(QIODevice::ReadOnly) || !File.seek(Index * qint64(sizeof(Run))) || File.read(reinterpret_cast<char*>(&Run), sizeof(Run)) != sizeof(Run)) throw Failure("BinaryIndexReadFailed");
             return Run;
         }
@@ -63,6 +64,78 @@ namespace hc::compare
                 At += Piece.size_; if (At >= End) break;
             }
         }
+        class BinaryInput
+        {
+        public:
+            BinaryInput(const QString& Path, const Budget& Limits)
+                : limits_(Limits), context_(context(Limits))
+            {
+                limits_.Check();
+                document_.original_.path_ = QFileInfo(Path).absoluteFilePath();
+                const auto At = locator(document_.original_.path_);
+                provider_ = storage::MakeNativeReadProvider(At.kind_);
+                const auto Entry = checked(provider_->Resolve(At, context_).get());
+                if (Entry.directory_ || (Entry.attributes_ & FILE_ATTRIBUTE_REPARSE_POINT) ||
+                    Entry.size_ > quint64(std::numeric_limits<qint64>::max()))
+                    throw Failure("BinaryExpectedRegularFile");
+                document_.original_.entry_ = Entry;
+                document_.size_ = qint64(Entry.size_);
+                stream_ = checked(provider_->OpenRead(Entry.id_, context_).get());
+                if (document_.size_) document_.pieces_.push_back({std::make_shared<BinaryBacking>(), 0, document_.size_});
+            }
+
+            const BinaryDocument& Document() const { return document_; }
+
+            QByteArray Read(qint64 Offset)
+            {
+                if (Offset != read_) throw Failure("BinaryReadRange");
+                const auto Count = std::min(Block, document_.size_ - read_);
+                QByteArray Bytes;
+                Bytes.reserve(qsizetype(Count));
+                while (Bytes.size() < Count) {
+                    if (eof_) throw Failure("ChangedDuringRead");
+                    const auto Chunk = readChunk(Count - Bytes.size());
+                    Bytes.append(reinterpret_cast<const char*>(Chunk.bytes_.data()), qsizetype(Chunk.bytes_.size()));
+                }
+                if (!Bytes.isEmpty()) {
+                    append(document_.pieces_[0].backing_->file_, Bytes.constData(), Bytes.size());
+                    hash_.addData(Bytes);
+                    read_ += Bytes.size();
+                }
+                return Bytes;
+            }
+
+            QByteArray Complete()
+            {
+                limits_.Check();
+                const auto& Entry = document_.original_.entry_;
+                if (read_ != document_.size_ || (!eof_ && !readChunk(1).bytes_.empty()) ||
+                    checked(provider_->Stat(Entry.id_, context_).get()).id_.revision_ != Entry.id_.revision_)
+                    throw Failure("ChangedDuringRead");
+                if (!document_.pieces_.empty()) finish(document_.pieces_[0].backing_->file_);
+                return hash_.result();
+            }
+
+        private:
+            storage::ReadChunk readChunk(qint64 Count)
+            {
+                limits_.Check();
+                auto Chunk = checked(stream_->Read(size_t(Count), context_).get());
+                if (Chunk.bytes_.empty() && !Chunk.eof_) throw Failure("ReadMadeNoProgress");
+                if (Chunk.bytes_.size() > size_t(Count)) throw Failure("ChangedDuringRead");
+                eof_ = Chunk.eof_;
+                return Chunk;
+            }
+
+            const Budget& limits_;
+            storage::OperationContext context_;
+            std::shared_ptr<storage::IStorageProvider> provider_;
+            std::shared_ptr<storage::IReadStream> stream_;
+            BinaryDocument document_;
+            QCryptographicHash hash_{QCryptographicHash::Sha256};
+            qint64 read_ = 0;
+            bool eof_ = false;
+        };
     }
     QString BinaryProgressText(const ComparisonProgress::Snapshot& Value)
     {
@@ -96,6 +169,7 @@ namespace hc::compare
     {
         file_.setFileTemplate(QDir::tempPath() + "/hypercompare-hex-XXXXXX");
         if (!file_.open()) throw Failure("BinaryTemporaryOpenFailed");
+        path_ = file_.fileName();
     }
     qint64 HexScale(qint64 Value, qint64 Total, int Pixels)
     {
@@ -114,24 +188,17 @@ namespace hc::compare
     }
     BinaryDocument OpenBinary(const QString& Path, const Budget& Limits)
     {
-        Limits.Check(); const auto At = locator(QFileInfo(Path).absoluteFilePath()); const auto Provider = storage::MakeNativeReadProvider(At.kind_); auto Context = context(Limits);
-        const auto Entry = checked(Provider->Resolve(At, Context).get());
-        if (Entry.directory_ || (Entry.attributes_ & FILE_ATTRIBUTE_REPARSE_POINT) || Entry.size_ > quint64(std::numeric_limits<qint64>::max())) throw Failure("BinaryExpectedRegularFile");
-        auto Backing = std::make_shared<BinaryBacking>(); const auto Stream = checked(Provider->OpenRead(Entry.id_, Context).get()); QCryptographicHash Hash(QCryptographicHash::Sha256);
-        qint64 Size = 0;
-        if (Limits.progress_) Limits.progress_->Publish(ComparisonProgress::Phase::Read, 0, Entry.size_, Path.toStdString());
-        for (;;) {
-            Limits.Check(); const auto Chunk = checked(Stream->Read(Block, Context).get());
-            if (Chunk.bytes_.empty() && !Chunk.eof_) throw Failure("ReadMadeNoProgress");
-            if (Chunk.bytes_.size() > size_t(Block) || quint64(Size) + Chunk.bytes_.size() > Entry.size_) throw Failure("ChangedDuringRead");
-            const char* Data = reinterpret_cast<const char*>(Chunk.bytes_.data()); append(Backing->file_, Data, qint64(Chunk.bytes_.size()));
-            Hash.addData(QByteArrayView(Data, qsizetype(Chunk.bytes_.size()))); Size += qint64(Chunk.bytes_.size());
-            if (Limits.progress_) Limits.progress_->Publish(ComparisonProgress::Phase::Read, Size, Entry.size_, Path.toStdString());
-            if (Chunk.eof_) break;
+        BinaryInput Input(Path, Limits);
+        auto Result = Input.Document();
+        const auto Item = Path.toStdString();
+        qint64 Offset = 0;
+        if (Limits.progress_) Limits.progress_->Publish(ComparisonProgress::Phase::Read, 0, Result.size_, Item);
+        while (Offset < Result.size_) {
+            Offset += Input.Read(Offset).size();
+            if (Limits.progress_) Limits.progress_->Publish(ComparisonProgress::Phase::Read, Offset, Result.size_, Item);
         }
-        if (quint64(Size) != Entry.size_ || checked(Provider->Stat(Entry.id_, Context).get()).id_.revision_ != Entry.id_.revision_) throw Failure("ChangedDuringRead");
-        finish(Backing->file_); BinaryDocument Result; Result.original_.path_ = QFileInfo(Path).absoluteFilePath(); Result.original_.entry_ = Entry;
-        Result.size_ = Size; Result.hash_ = Hash.result(); if (Size) Result.pieces_.push_back({Backing, 0, Size}); return Result;
+        Result.hash_ = Input.Complete();
+        return Result;
     }
     BinaryDocument ConvertBinary(const BinaryDocument& Document, const QString& Format, const Budget& Limits)
     {
@@ -193,7 +260,7 @@ namespace hc::compare
         Count = std::min(Count, Document.size_ - Offset); QByteArray Result; Result.reserve(qsizetype(Count));
         std::vector<BinaryPiece> Parts; pieces(Document, Offset, Offset + Count, Parts);
         for (const auto& Part : Parts) {
-            Limits.Check(); QFile File(Part.backing_->file_.fileName());
+            Limits.Check(); QFile File(Part.backing_->path_);
             if (!File.open(QIODevice::ReadOnly) || !File.seek(Part.offset_)) throw Failure("BinaryReadFailed");
             auto Bytes = File.read(Part.size_); if (Bytes.size() != Part.size_) throw Failure("BinaryReadFailed"); Result += Bytes;
         }
@@ -208,8 +275,26 @@ namespace hc::compare
         if (Result.pieces_.size() > 1000000) throw Failure("BinaryPieceBudgetExceeded");
         Result.size_ += SourceEnd - SourceBegin - (End - Begin); ++Result.revision_; Result.hash_.clear(); return Result;
     }
-    HexRun BinaryComparison::Run(qint64 Index) const { return readRun(runs_, Index, runCount_); }
-    HexRun BinaryComparison::Change(qint64 Index) const { return readRun(changes_, Index, changeCount_); }
+    HexRun BinaryComparison::Run(qint64 Index) const
+    {
+        if (pending_ && Index == runCount_ - 1) return *pending_;
+        return readRun(runs_, Index, runCount_);
+    }
+    HexRun BinaryComparison::Change(qint64 Index) const
+    {
+        if (pending_ && pending_->changed_ && Index == changeCount_ - 1) return *pending_;
+        return readRun(changes_, Index, changeCount_);
+    }
+    void BinaryProgressChannel::Publish(std::shared_ptr<BinaryComparison> Preview)
+    {
+        const std::lock_guard Lock(mutex_);
+        latest_ = std::move(Preview);
+    }
+    std::shared_ptr<BinaryComparison> BinaryProgressChannel::Take()
+    {
+        const std::lock_guard Lock(mutex_);
+        return std::exchange(latest_, {});
+    }
     HexRun BinaryComparison::At(qint64 Position) const
     {
         if (!runCount_) return {};
@@ -225,7 +310,8 @@ namespace hc::compare
         while (First < Last) { auto Middle = First + (Last - First) / 2; auto R = Run(Middle); if (R.begin_[Side] + R.size_[Side] <= Offset) First = Middle + 1; else Last = Middle; }
         const auto R = Run(First); return R.position_ + Offset - R.begin_[Side];
     }
-    std::shared_ptr<BinaryComparison> CompareBinary(std::array<BinaryDocument, 2> Documents, const QString& Mode, const Budget& Limits)
+    static std::shared_ptr<BinaryComparison> compareDocuments(std::array<BinaryDocument, 2> Documents,
+        const QString& Mode, const Budget& Limits, auto ReadWindow, BinaryProgressChannel* Progress = nullptr)
     {
         if (Mode != "none" && Mode != "fast" && Mode != "complete") throw Failure("BinaryAlignmentMode");
         const auto Lease = ProcessControllerMemory()->ReserveController(16 * Block);
@@ -248,22 +334,49 @@ namespace hc::compare
             } else { Flush(); Pending = HexRun{At, {Left, Right}, Result->length_, Length, quint64(Changed)}; }
             At[0] += Left; At[1] += Right; Result->length_ += Length;
         };
+        const auto Publish = [&] {
+            if (!Progress || !Pending) return;
+            auto Preview = std::make_shared<BinaryComparison>(*Result);
+            for (int Side = 0; Side < 2; ++Side) {
+                auto& Document = Preview->documents_[Side];
+                Document.size_ = At[Side];
+                if (!Document.pieces_.empty()) {
+                    finish(Document.pieces_.front().backing_->file_);
+                    Document.pieces_.front().size_ = At[Side];
+                }
+            }
+            finish(Result->runs_->file_); finish(Result->changes_->file_);
+            Preview->pending_ = Pending;
+            ++Preview->runCount_;
+            if (Pending->changed_) { ++Preview->changeCount_; Preview->different_ += Pending->length_; }
+            Progress->Publish(std::move(Preview));
+        };
         std::array<QByteArray, 2> Buffers; std::array<qint64, 2> Bases{-1, -1};
         const auto WindowBytes = [&](int Side) {
             if (Bases[Side] < 0 || At[Side] >= Bases[Side] + Buffers[Side].size()) {
-                Bases[Side] = At[Side]; Buffers[Side] = ReadBinary(Result->documents_[Side], At[Side], Block, Limits);
+                Bases[Side] = At[Side];
+                Buffers[Side] = ReadWindow(Side, Result->documents_[Side], At[Side]);
             }
             return QByteArrayView(Buffers[Side]).sliced(At[Side] - Bases[Side]);
         };
         const qint64 Window = Mode == "complete" ? 65536 : 4096;
         const auto Total = quint64(Result->documents_[0].size_) + quint64(Result->documents_[1].size_);
-        quint64 NextProgress = 0;
+        quint64 NextProgress = 0, NextPreviewCheck = 1;
+        auto NextPreview = std::chrono::steady_clock::time_point::min();
         while (At[0] < Result->documents_[0].size_ || At[1] < Result->documents_[1].size_) {
             Limits.Check();
             const auto Completed = quint64(At[0]) + quint64(At[1]);
             if (Limits.progress_ && Completed >= NextProgress) {
                 Limits.progress_->Publish(ComparisonProgress::Phase::Compare, Completed, Total);
                 NextProgress = Completed + Block;
+            }
+            if (Progress && Completed >= NextPreviewCheck) {
+                NextPreviewCheck = Completed + 16 * 1024;
+                const auto Now = std::chrono::steady_clock::now();
+                if (Now >= NextPreview) {
+                    Publish();
+                    NextPreview = Now + std::chrono::milliseconds(50);
+                }
             }
             auto Left = WindowBytes(0), Right = WindowBytes(1);
             if (Left.isEmpty() || Right.isEmpty()) { Emit(Left.size(), Right.size(), true); continue; }
@@ -298,10 +411,11 @@ namespace hc::compare
             while (Different < Stop && Left[Different] != Right[Different]) ++Different;
             Emit(Different, Different, true);
         }
+        Publish();
         if (Limits.progress_) Limits.progress_->Publish(ComparisonProgress::Phase::Compare, Total, Total);
         Flush(); finish(Result->runs_->file_); finish(Result->changes_->file_);
         if (Limits.progress_) Limits.progress_->Publish(ComparisonProgress::Phase::Index, 0, Result->changeCount_);
-        QFile Index(Result->changes_->file_.fileName()); if (!Index.open(QIODevice::ReadOnly)) throw Failure("BinaryIndexReadFailed");
+        QFile Index(Result->changes_->path_); if (!Index.open(QIODevice::ReadOnly)) throw Failure("BinaryIndexReadFailed");
         for (qint64 I = 0; I < Result->changeCount_; ++I) {
             if ((I & 4095) == 0) {
                 Limits.Check();
@@ -315,6 +429,22 @@ namespace hc::compare
                 Result->overview_[Side][Bin] |= !Run.size_[Side] ? 8 : !Run.size_[1-Side] ? (Side ? 2 : 4) : 1;
         }
         if (Limits.progress_) Limits.progress_->Publish(ComparisonProgress::Phase::Index, Result->changeCount_, Result->changeCount_);
+        return Result;
+    }
+    std::shared_ptr<BinaryComparison> CompareBinary(std::array<BinaryDocument, 2> Documents,
+        const QString& Mode, const Budget& Limits)
+    {
+        return compareDocuments(std::move(Documents), Mode, Limits, [&](int, const BinaryDocument& Document, qint64 Offset) {
+            return ReadBinary(Document, Offset, Block, Limits);
+        });
+    }
+    std::shared_ptr<BinaryComparison> CompareBinaryFiles(const std::array<QString, 2>& Paths,
+        const QString& Mode, const Budget& Limits, BinaryProgressChannel& Progress)
+    {
+        std::array<BinaryInput, 2> Inputs{BinaryInput(Paths[0], Limits), BinaryInput(Paths[1], Limits)};
+        auto Result = compareDocuments({Inputs[0].Document(), Inputs[1].Document()}, Mode, Limits,
+            [&](int Side, const BinaryDocument&, qint64 Offset) { return Inputs[Side].Read(Offset); }, &Progress);
+        for (int Side = 0; Side < 2; ++Side) Result->documents_[Side].hash_ = Inputs[Side].Complete();
         return Result;
     }
     QJsonObject BinaryComparison::Json() const

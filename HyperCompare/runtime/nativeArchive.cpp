@@ -1,5 +1,6 @@
 ﻿#include "stdafx.h"
 #include "nativeArchive.hpp"
+#include "archivePreview.hpp"
 #include "HyperCommanderBuiltInPlugin/SevenZip/sevenZipBackend.hpp"
 #include "commonLibs/layout/productLayout.hpp"
 #include "hcCompareSevenZipManifest.hpp"
@@ -64,7 +65,8 @@ namespace hc::compare
             QJsonArray entries_;
             storage::OperationContext context_;
             std::shared_ptr<plugins::IArchiveBackend> backend_;
-            Archive(Codec& Codec, QByteArray Bytes, QString Password, const Budget& Limits) : raw_(std::move(Bytes)), backend_(Codec.backend_) {
+            Archive(Codec& Codec, QByteArray Bytes, QString Password, const Budget& Limits, const WorkerProgress& OnEntry = {})
+                : raw_(std::move(Bytes)), backend_(Codec.backend_) {
                 if (!directory_.isValid() || raw_.size() > qsizetype(entryLimit)) throw Failure("ArchiveInputLimit");
                 format_ = format(raw_); path_ = directory_.filePath("source." + format_); QFile output(path_);
                 if (!output.open(QIODevice::WriteOnly) || output.write(raw_) != raw_.size()) throw Failure("ArchiveTemporaryWriteFailed"); output.close();
@@ -99,27 +101,35 @@ namespace hc::compare
                     }
                     const auto contentHash = header.directory_ ? QString{} : QString::fromLatin1(hash.result().toHex());
                     const QJsonObject location{{"schema", "archive.entry.v1"}, {"version", 1}, {"resourceRevision", "sha256:" + digest_}, {"payload", QJsonObject{{"ordinal", int(ordinal)}, {"path", name}, {"contentSha256", contentHash}}}};
-                    entries_.append(QJsonObject{{"path", name}, {"ordinal", int(ordinal)}, {"occurrence", occurrences[name]++}, {"directory", header.directory_}, {"size", QString::number(header.size_)}, {"sha256", contentHash}, {"encrypted", header.encrypted_}, {"location", location}});
+                    const QJsonObject entry{{"path", name}, {"ordinal", int(ordinal)}, {"occurrence", occurrences[name]++}, {"directory", header.directory_}, {"size", QString::number(header.size_)}, {"sha256", contentHash}, {"encrypted", header.encrypted_}, {"location", location}};
+                    entries_.append(entry);
+                    if (OnEntry) OnEntry(entry);
                 }
             }
             QString Data(int Ordinal) const { return directory_.filePath(QString::number(Ordinal) + ".bin"); }
             QByteArray Read(int Ordinal) const { if (Ordinal < 0 || Ordinal >= int(headers_.size()) || headers_[Ordinal].directory_) throw Failure("ArchiveEntryUnavailable"); QFile file(Data(Ordinal)); if (!file.open(QIODevice::ReadOnly)) throw Failure("ArchiveTemporaryReadFailed"); return file.readAll(); }
         };
-        QJsonObject compare(const std::vector<std::unique_ptr<Archive>>& Archives) {
+        QString entryKey(const QJsonObject& Entry)
+        {
+            return Entry["path"].toString() + QChar::Null + QString::number(Entry["occurrence"].toInt());
+        }
+        QJsonObject compare(const std::vector<std::unique_ptr<Archive>>& Archives, ArchivePreview& Preview) {
             QJsonArray documents, rows; std::vector<QMap<QString, QJsonObject>> maps;
             for (const auto& archive : Archives) {
                 documents.append(QJsonObject{{"rawSha256", archive->digest_}, {"entryCount", archive->entries_.size()}, {"entries", Archives.size() == 1 ? archive->entries_ : QJsonArray{}}, {"format", archive->format_}});
-                QMap<QString, QJsonObject> map; for (const auto& value : archive->entries_) { const auto entry = value.toObject(); map.insert(entry["path"].toString() + QChar::Null + QString::number(entry["occurrence"].toInt()), entry); } maps.push_back(std::move(map));
+                QMap<QString, QJsonObject> map; for (const auto& value : archive->entries_) { const auto entry = value.toObject(); map.insert(entryKey(entry), entry); } maps.push_back(std::move(map));
             }
             bool equal = true;
             if (Archives.size() == 2) {
                 QMap<QString, bool> keys; for (const auto& map : maps) for (auto it = map.cbegin(); it != map.cend(); ++it) keys.insert(it.key(), true);
                 for (auto it = keys.cbegin(); it != keys.cend(); ++it) {
                     const auto left = maps[0].value(it.key()), right = maps[1].value(it.key());
-                    const auto state = left.isEmpty() ? "RightOnly" : right.isEmpty() ? "LeftOnly" : left["directory"] != right["directory"] ? "TypeChanged" : left["sha256"] == right["sha256"] && left["size"] == right["size"] ? "Equal" : "Changed";
-                    equal &= state == "Equal"; rows.append(QJsonObject{{"path", (left.isEmpty() ? right : left)["path"]}, {"state", state}, {"left", left}, {"right", right}});
+                    const auto row = ArchiveComparisonRow(left, right);
+                    if (right.isEmpty()) Preview.Add(row);
+                    equal &= row["state"] == "Equal"; rows.append(row);
                 }
             }
+            Preview.Flush();
             return {{"status", "Complete"}, {"payloadSchema", "archive.entries.v1"}, {"documents", documents}, {"entries", rows}, {"contentsEqual", equal}, {"rawEqual", Archives.size() == 1 || Archives[0]->raw_ == Archives[1]->raw_}, {"coverage", "verified ordinal streams; bounded nested ZIP/7z/RAR"}, {"merge", true}};
         }
         struct Replacement { QString path_; QByteArray bytes_; bool directory_ = false; };
@@ -165,10 +175,13 @@ namespace hc::compare
             return result;
         }
     }
-    QJsonObject NativeArchiveWorkerRequest(const QJsonObject& Payload)
+    QJsonObject NativeArchiveWorkerRequest(const QJsonObject& Payload, const WorkerProgress& Progress)
     {
         Codec codec; Budget limits; limits.deadline_ = std::chrono::steady_clock::now() + std::chrono::seconds(25);
         const auto resources = Payload["resources"].toArray(); if (resources.isEmpty() || resources.size() > 2) throw Failure("ArchiveArityUnsupported");
+        const auto operation = Payload["operation"].toString();
+        ArchivePreview preview(Progress);
+        QMap<QString, QJsonObject> leftEntries;
         const auto item = [](const QJsonArray& Array, int Index) { return Index >= 0 && Index < Array.size() ? Array[Index] : QJsonValue{}; };
         std::vector<std::unique_ptr<Archive>> archives;
         for (int side = 0; side < resources.size(); ++side) {
@@ -179,7 +192,12 @@ namespace hc::compare
             for (int depth = 0;; ++depth) {
                 try {
                     const auto password = item(passwords, depth);
-                    auto archive = std::make_unique<Archive>(codec, std::move(bytes), password.isString() ? password.toString() : QString{}, limits);
+                    WorkerProgress onEntry;
+                    if (Progress && resources.size() == 2 && depth == chain.size() && (operation.isEmpty() || operation == "compare")) {
+                        if (side == 0) onEntry = [&](const QJsonObject& Entry) { leftEntries.insert(entryKey(Entry), Entry); };
+                        else onEntry = [&](const QJsonObject& Entry) { preview.Add(ArchiveComparisonRow(leftEntries.value(entryKey(Entry)), Entry)); };
+                    }
+                    auto archive = std::make_unique<Archive>(codec, std::move(bytes), password.isString() ? password.toString() : QString{}, limits, onEntry);
                     if (depth == chain.size()) { archives.push_back(std::move(archive)); break; }
                     if (!chain[depth].isDouble() || chain[depth].toInt(-1) < 0) throw Failure("ArchiveMemberOrdinalInvalid"); bytes = archive->Read(chain[depth].toInt());
                 } catch (const Failure& error) {
@@ -187,7 +205,6 @@ namespace hc::compare
                 }
             }
         }
-        const auto operation = Payload["operation"].toString();
         if (operation == "read") {
             const int side = Payload["side"].toInt(-1), ordinal = Payload["ordinal"].toInt(-1); if (side < 0 || side >= int(archives.size())) throw Failure("ArchiveSideInvalid");
             return {{"status", "Complete"}, {"bytes", QString::fromLatin1(archives[side]->Read(ordinal).toBase64())}, {"name", archives[side]->entries_[ordinal].toObject()["path"]}};
@@ -207,6 +224,6 @@ namespace hc::compare
             return {{"status", "Complete"}, {"bytes", QString::fromLatin1(result.toBase64())}, {"sha256", QString::fromLatin1(QCryptographicHash::hash(result, QCryptographicHash::Sha256).toHex())}, {"members", newChain}};
         }
         if (!operation.isEmpty() && operation != "compare") throw Failure("ArchiveOperationUnsupported");
-        return compare(archives);
+        return compare(archives, preview);
     }
 }

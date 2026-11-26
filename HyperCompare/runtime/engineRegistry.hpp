@@ -24,6 +24,7 @@ namespace hc::compare
     };
     const std::vector<EngineDescriptor>& RegisteredEngines();
     const EngineDescriptor* FindComparisonEngine(const QString& Format);
+    bool IsImageComparisonFormat(const QString& Format);
     QString DetectResourceFormat(const QString& Path, const QByteArray& Prefix);
     QString InspectResourceFormat(const QString& Path, const Budget& Limits);
     QJsonObject EngineCatalog();

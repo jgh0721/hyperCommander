@@ -61,7 +61,8 @@ namespace hc::compare
     };
     constexpr std::uint64_t largeTextMaximum = 1024ull * 1024 * 1024;
     constexpr std::uint64_t largeTextPageMaximum = 1024 * 1024;
-    LargeTextDocument ReadLargeText(const QString& Path, const QString& Encoding, const Budget& Limits, bool AllowMissing = false);
+    LargeTextDocument ReadLargeText(const QString& Path, const QString& Encoding, const Budget& Limits,
+        bool AllowMissing = false, const std::function<void(QByteArrayView)>& FirstText = {});
     LargeTextComparison CompareLargeText(std::array<LargeTextDocument, 2> Documents, const Budget& Limits);
     LargeTextDocument IndexLargeText(LargeTextDocument Document, const Budget& Limits);
     QByteArray ReadLargeTextRange(const LargeTextDocument& Document, std::uint64_t Begin, std::uint64_t End, const Budget& Limits);

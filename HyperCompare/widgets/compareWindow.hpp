@@ -39,6 +39,8 @@ namespace hc::compare
     class SaveRecoveryDialog;
     class SemanticView;
     class ExtensionView;
+    class HexCompareView;
+    class ComparisonPreviewView;
     class CompareWindow final : public QMainWindow
     {
     public:
@@ -146,6 +148,8 @@ namespace hc::compare
         QTabWidget* details_ = nullptr;
         QWidget* sources_ = nullptr;
         ExtensionView* extensionView_ = nullptr;
+        HexCompareView* hexPreview_ = nullptr;
+        ComparisonPreviewView* comparisonPreview_ = nullptr;
         QSplitter* panes_ = nullptr;
         QTreeWidget* changes_ = nullptr;
         QLabel* state_ = nullptr;

@@ -110,7 +110,8 @@ namespace hc::compare
             std::string_view View() const { return {data_ ? reinterpret_cast<const char*>(data_) : "", std::size_t(bytes_)}; }
         };
     }
-    LargeTextDocument ReadLargeText(const QString& Path, const QString& Encoding, const Budget& Limits, bool AllowMissing)
+    LargeTextDocument ReadLargeText(const QString& Path, const QString& Encoding, const Budget& Limits,
+        bool AllowMissing, const std::function<void(QByteArrayView)>& FirstText)
     {
         Limits.Check(); const auto at = locator(Path); const auto provider = storage::MakeNativeReadProvider(at.kind_); const auto ctx = context(Limits);
         LargeTextDocument result; result.original_.path_ = Path;
@@ -125,6 +126,7 @@ namespace hc::compare
         const auto reservation = Limits.memoryReserve_ ? Limits.memoryReserve_(2 * 1024 * 1024) : std::shared_ptr<void>{};
         const auto stream = require(provider->OpenRead(entry.id_, ctx).get()); auto store = backing(); QByteArray pending; bool first = true;
         std::uint64_t readBytes = 0; QCryptographicHash rawHash(QCryptographicHash::Sha256);
+        bool published = false;
         for (;;) {
             Limits.Check(); const auto chunk = require(stream->Read(64 * 1024, ctx).get());
             readBytes += chunk.bytes_.size(); if (readBytes > largeTextMaximum) throw Failure("LargeTextSizeLimit");
@@ -140,7 +142,11 @@ namespace hc::compare
             }
             if (!first) {
                 const auto count = completeBytes(pending, result.original_.encoding_, chunk.eof_);
-                append(store->file_, decode(pending.left(count), result.original_.encoding_).toUtf8()); pending.remove(0, count);
+                const auto text = decode(pending.left(count), result.original_.encoding_).toUtf8();
+                append(store->file_, text); pending.remove(0, count);
+                if (FirstText && !published && (!text.isEmpty() || chunk.eof_)) {
+                    FirstText(text); published = true;
+                }
             }
             if (chunk.eof_) break;
         }

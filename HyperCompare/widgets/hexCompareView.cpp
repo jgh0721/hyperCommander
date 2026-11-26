@@ -197,13 +197,18 @@ namespace hc::compare
         void navigate(QPoint P){owner_->active_=P.x()<36?0:1;owner_->filter_->blockSignals(true);owner_->filter_->setCurrentIndex(0);owner_->filter_->blockSignals(false);owner_->showPage(fromPixel(P.y()-24,std::max(1,height()-25),owner_->comparison_->length_));}
     };
     void HexCompareView::bindAction(QMenu* Menu,const QString& Text,const QString& Key,std::function<void()> Slot)
-    { auto* Action=Menu->addAction(Text);if(!Key.isEmpty()){Action->setShortcut(QKeySequence(Key));Action->setShortcutContext(Qt::WidgetWithChildrenShortcut);}connect(Action,&QAction::triggered,this,std::move(Slot)); }
+    {
+        auto* Action = Menu->addAction(Text);
+        if (!Key.isEmpty()) { Action->setShortcut(QKeySequence(Key)); Action->setShortcutContext(Qt::WidgetWithChildrenShortcut); }
+        connect(Action, &QAction::triggered, this, [this, Slot = std::move(Slot)] { if (!comparison_->pending_) Slot(); });
+    }
     HexCompareView::HexCompareView(const Request& Input,std::shared_ptr<BinaryComparison> Comparison,QWidget* Parent)
         :ExtensionView(Parent),request_(Input),comparison_(std::move(Comparison)),saved_(comparison_->documents_),canceled_(std::make_shared<std::atomic_bool>(false))
     {
+        request_.binaryProgress_.reset();
         unlockedMiB_=Preferences{}.Contains("hex/unlockedMiB")?Preferences{}.Value("hex/unlockedMiB").toLongLong():-1;
         setObjectName("hc.compare.hex"); auto* Root=new QVBoxLayout(this);Root->setContentsMargins(6,6,6,6);Root->setSpacing(5);
-        auto* Menus=new QMenuBar;Root->addWidget(Menus);auto* File=Menus->addMenu(tr("Hex 파일"));auto* Edit=Menus->addMenu(tr("편집"));auto* Search=Menus->addMenu(tr("검색"));auto* Session=Menus->addMenu(tr("세션"));auto* View=Menus->addMenu(tr("보기"));
+        menus_=new QMenuBar;Root->addWidget(menus_);auto* File=menus_->addMenu(tr("Hex 파일"));auto* Edit=menus_->addMenu(tr("편집"));auto* Search=menus_->addMenu(tr("검색"));auto* Session=menus_->addMenu(tr("세션"));auto* View=menus_->addMenu(tr("보기"));
         bindAction(File,tr("왼쪽 파일 형식…"),{},[this]{format(0);});bindAction(File,tr("오른쪽 파일 형식…"),{},[this]{format(1);});
         bindAction(File,tr("왼쪽 열기…"),{},[this]{open(0);});bindAction(File,tr("오른쪽 열기…"),{},[this]{open(1);});bindAction(File,tr("클립보드 열기"),{},[this]{open(active_,true);});
         bindAction(File,tr("저장"),{},[this]{save(false);});bindAction(File,tr("다른 이름으로 저장…"),"Ctrl+Shift+S",[this]{save(true);});bindAction(File,tr("파일 새로 읽기"),{},[this]{reload();});
@@ -247,11 +252,16 @@ namespace hc::compare
         asciiInput_=new QCheckBox(tr("ASCII 입력")); asciiInput_->setObjectName("hexAsciiInput"); toolbar_->addWidget(asciiInput_);
         connect(asciiInput_, &QCheckBox::clicked, this, [this] { panes_[active_]->setFocus(Qt::ShortcutFocusReason); refresh(); });
         auto* Body=new QHBoxLayout;Root->addLayout(Body,1);overview_=new HexOverviewBar(this);Body->addWidget(overview_);splitter_=new QSplitter;Body->addWidget(splitter_,1);
-        for(int S=0;S<2;++S){auto* Pane=new QWidget;auto* Box=new QVBoxLayout(Pane);Box->setContentsMargins(0,0,0,0);paths_[S]=new QLabel;paths_[S]->setTextInteractionFlags(Qt::TextSelectableByMouse);Box->addWidget(paths_[S]);panes_[S]=new HexPane(this,S);Box->addWidget(panes_[S]);splitter_->addWidget(Pane);}
+        for(int S=0;S<2;++S){
+            auto* Pane=new QWidget;auto* Box=new QVBoxLayout(Pane);Box->setContentsMargins(0,0,0,0);
+            paths_[S]=new QLabel;paths_[S]->setTextInteractionFlags(Qt::TextSelectableByMouse);
+            paths_[S]->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+            Box->addWidget(paths_[S]);panes_[S]=new HexPane(this,S);Box->addWidget(panes_[S]);splitter_->addWidget(Pane);
+        }
         differenceList_=new QListWidget;differenceList_->setObjectName("hexDifferenceList");differenceList_->setAccessibleName(tr("차이 목록 (현재 위치부터 128구간)"));differenceList_->setMaximumWidth(310);Body->addWidget(differenceList_);differenceList_->setVisible(Preferences{}.Value("hex/differenceList").toBool());Differences->setChecked(!differenceList_->isHidden());
         connect(differenceList_,&QListWidget::itemActivated,this,[this](QListWidgetItem* Item){if(Busy())return;auto At=Item->data(Qt::UserRole).toLongLong();select(At,active_,false);showPage(At);});
         scroll_=new QScrollBar(Qt::Vertical);scroll_->setRange(0,1000000);Body->addWidget(scroll_);
-        auto* FindRow=new QHBoxLayout;Root->addLayout(FindRow);searchMode_=new QComboBox;searchMode_->addItems({"Hex","UTF-8"});FindRow->addWidget(searchMode_);find_=new QLineEdit;find_->setObjectName("hexFind");find_->setPlaceholderText(tr("검색"));FindRow->addWidget(find_);replace_=new QLineEdit;replace_->setPlaceholderText(tr("치환"));FindRow->addWidget(replace_);
+        findRow_=new QWidget;Root->addWidget(findRow_);auto* FindRow=new QHBoxLayout(findRow_);FindRow->setContentsMargins(0,0,0,0);searchMode_=new QComboBox;searchMode_->addItems({"Hex","UTF-8"});FindRow->addWidget(searchMode_);find_=new QLineEdit;find_->setObjectName("hexFind");find_->setPlaceholderText(tr("검색"));FindRow->addWidget(find_);replace_=new QLineEdit;replace_->setPlaceholderText(tr("치환"));FindRow->addWidget(replace_);
         const auto Button=[&](const QString& Text,std::function<void()> Slot){auto* B=new QPushButton(Text);FindRow->addWidget(B);connect(B,&QPushButton::clicked,this,std::move(Slot));};
         Button(tr("이전"),[this]{findNext(true,false);});Button(tr("다음"),[this]{findNext(false,false);});Button(tr("치환"),[this]{findNext(false,true);});Button(tr("모두 치환"),[this]{findNext(false,true,true);});
         address_=new QLineEdit;address_->setMaximumWidth(180);address_->setPlaceholderText(tr("0x주소 / 10진수"));FindRow->addWidget(address_);Button(tr("이동"),[this]{gotoAddress();});connect(address_,&QLineEdit::returnPressed,this,&HexCompareView::gotoAddress);
@@ -268,40 +278,68 @@ namespace hc::compare
         });
         connect(&watcher_,&QFutureWatcher<HexWork>::finished,this,[this]{
             progressTimer_.stop();
+            const bool WasPreview = comparison_->pending_.has_value();
             working_=false;auto Result=watcher_.result();if(!Result.error_.isEmpty()&&!Result.saved_)status_->setText(Result.error_);else{
                 if(Result.history_==1){undo_.push_back(comparison_->documents_);redo_.clear();if(undo_.size()>64)undo_.erase(undo_.begin());}
                 else if(Result.history_==2){redo_.push_back(comparison_->documents_);undo_.pop_back();}
                 else if(Result.history_==3){undo_.push_back(comparison_->documents_);redo_.pop_back();}
                 if(Result.comparison_){comparison_=std::move(Result.comparison_);if(Result.saved_&&Result.savedSide_>=0){if(Result.savedSide_==2)saved_=comparison_->documents_;else saved_[Result.savedSide_]=comparison_->documents_[Result.savedSide_];undo_.clear();redo_.clear();}}
+                if (Result.install_) saved_ = comparison_->documents_;
                 cells_=std::move(Result.cells_);changes_=std::move(Result.changes_);changeFirst_=Result.changeFirst_;top_=Result.top_;if(Result.select_&&Result.found_>=0)cursor_=anchor_=Result.found_;
                 cursor_=std::min(cursor_,comparison_->length_);anchor_=std::min(anchor_,comparison_->length_);
                 refresh();if(!Result.error_.isEmpty())status_->setText(tr("저장 완료. 화면 갱신 실패: ")+Result.error_);else if(!Result.message_.isEmpty())status_->setText(Result.message_);
+                if (WasPreview && !comparison_->pending_) updatePreviewControls();
                 if(Result.saved_&&Result.message_=="hex.copy.next"&&request_.nextDifferenceFile_)request_.nextDifferenceFile_(1);
             }
             if(Result.error_.isEmpty()&&Result.clipboardReady_){auto* Mime=new QMimeData;Mime->setData("application/octet-stream",Result.clipboard_);Mime->setText(QString::fromLatin1(Result.clipboard_.toHex(' ')));QApplication::clipboard()->setMimeData(Mime);if(Result.cut_)editBytes({},true);}
-            if(progressChanged_)progressChanged_(status_->text());if(stateChanged_)stateChanged_();if(pendingTop_>=0){const auto Next=std::exchange(pendingTop_,qint64(-1));showPage(Next);}
+            if(progressChanged_)progressChanged_(status_->text());if(stateChanged_)stateChanged_();
+            if (pendingComparison_) SetComparison(std::exchange(pendingComparison_, {}));
+            else if(pendingTop_>=0){const auto Next=std::exchange(pendingTop_,qint64(-1));showPage(Next);}
         });
         connect(&fm::style::ThemeManager::instance(),&fm::style::ThemeManager::changed,this,[this]{refresh();});
+        updatePreviewControls();
         SetOverviewVisible(Preferences{}.Value("view/overview").toBool());showPage(0);
     }
     HexCompareView::~HexCompareView(){Cancel();watcher_.waitForFinished();}
     int HexCompareView::bytesPerRow()const{return 8<<width_->currentIndex();}
     bool HexCompareView::Busy()const{return working_;}
     bool HexCompareView::Dirty()const{return !sameDocument(comparison_->documents_[0],saved_[0])||!sameDocument(comparison_->documents_[1],saved_[1]);}
-    void HexCompareView::Cancel(){canceled_->store(true);pendingTop_=-1;}
+    void HexCompareView::Cancel(){canceled_->store(true);pendingTop_=-1;pendingComparison_.reset();}
     bool HexCompareView::CanUndo(bool Redo)const{return !Busy()&&!readOnly_->isChecked()&&!(Redo?redo_:undo_).empty();}
-    bool HexCompareView::CanSave()const{return !Busy()&&!locked_&&!request_.readOnlyInputs_&&Dirty();}
+    bool HexCompareView::CanSave()const{return !Busy()&&!comparison_->pending_&&!locked_&&!request_.readOnlyInputs_&&Dirty();}
     void HexCompareView::SaveActive(){save(false);}
     void HexCompareView::SetTextFont(const QFont& Font){for(auto* Pane:panes_)if(Pane){Pane->setFont(Font);Pane->viewport()->update();}}
-    void HexCompareView::SetOverviewVisible(bool Visible){if(!Visible&&overview_->hasFocus())panes_[active_]->setFocus();overview_->setVisible(Visible);}
+    void HexCompareView::SetOverviewVisible(bool Visible){if(!Visible&&overview_->hasFocus())panes_[active_]->setFocus();overview_->setVisible(Visible && !comparison_->pending_);}
+    void HexCompareView::SetComparison(std::shared_ptr<BinaryComparison> Comparison)
+    {
+        if (Busy()) { pendingComparison_ = std::move(Comparison); return; }
+        const auto RequestedTop = std::exchange(pendingTop_, qint64(-1));
+        const auto Top = RequestedTop < 0 ? top_ : RequestedTop;
+        work([Comparison = std::move(Comparison), Top](const Budget&) {
+            HexWork Result;
+            Result.comparison_ = Comparison;
+            Result.top_ = Top;
+            Result.install_ = true;
+            return Result;
+        });
+    }
+    void HexCompareView::updatePreviewControls()
+    {
+        const bool Ready = !comparison_->pending_;
+        menus_->setEnabled(Ready);
+        toolbar_->setEnabled(Ready);
+        findRow_->setEnabled(Ready);
+    }
     void HexCompareView::work(std::function<HexWork(const Budget&)> Operation)
     {
         if(Busy())return;working_=true;canceled_=std::make_shared<std::atomic_bool>(false);auto Canceled=canceled_;int Timeout=request_.timeoutMs_;int Width=bytesPerRow(),Filter=filter_->currentIndex();auto Current=comparison_;auto Unlocked=unlockedMiB_;
         progress_ = std::make_shared<ComparisonProgress>(); auto Progress = progress_; progressTimer_.start();
-        status_->setText(tr("처리 중… (취소 가능)"));
+        if (!comparison_->pending_) status_->setText(tr("처리 중… (취소 가능)"));
         watcher_.setFuture(QtConcurrent::run([Operation=std::move(Operation),Canceled,Timeout,Width,Filter,Current,Unlocked,Progress]{
             HexWork Result;try{Budget B;B.progress_=Progress;B.canceled_=Canceled.get();B.deadline_=Timeout==0?std::chrono::steady_clock::time_point::max():std::chrono::steady_clock::now()+std::chrono::milliseconds(Timeout);Result=Operation(B);
-                if(!Result.comparison_)Result.comparison_=Current;Result.comparison_=std::make_shared<BinaryComparison>(*Result.comparison_);for(auto& Doc:Result.comparison_->documents_)SetBinarySourceLock(Doc,Unlocked,B);auto PageBudget=B;if(Result.saved_){PageBudget.canceled_=nullptr;PageBudget.deadline_=std::chrono::steady_clock::now()+std::chrono::seconds(10);}auto Page=page(Result.comparison_,Result.top_,Width,Filter,PageBudget);Result.cells_=std::move(Page.cells_);Result.changes_=std::move(Page.changes_);Result.changeFirst_=Page.changeFirst_;Result.top_=Page.top_;
+                if(!Result.comparison_)Result.comparison_=Current;Result.comparison_=std::make_shared<BinaryComparison>(*Result.comparison_);
+                if (!Result.comparison_->pending_) for (auto& Doc : Result.comparison_->documents_) SetBinarySourceLock(Doc, Unlocked, B);
+                auto PageBudget=B;if(Result.saved_){PageBudget.canceled_=nullptr;PageBudget.deadline_=std::chrono::steady_clock::now()+std::chrono::seconds(10);}auto Page=page(Result.comparison_,Result.top_,Width,Filter,PageBudget);Result.cells_=std::move(Page.cells_);Result.changes_=std::move(Page.changes_);Result.changeFirst_=Page.changeFirst_;Result.top_=Page.top_;
             }catch(const SaveRecoveryFailure& E){Result.error_=QString::fromUtf8(E.what())+"\n"+QString::fromUtf8(QJsonDocument(E.recovery_).toJson(QJsonDocument::Compact));}catch(const std::exception& E){Result.error_=QString::fromUtf8(E.what());}return Result;
         }));if(stateChanged_)stateChanged_();
     }
@@ -309,7 +347,7 @@ namespace hc::compare
     void HexCompareView::refresh()
     {
         rebuilding_=true;scroll_->setValue(int(HexScale(top_,std::max(qint64(1),comparison_->length_),1000000)));alignment_->setCurrentText(comparison_->mode_);rebuilding_=false;
-        for(int S=0;S<2;++S){const auto& D=comparison_->documents_[S];paths_[S]->setText(tr("%1 · %2%3 · %4 bytes").arg(S+1).arg(D.original_.path_.isEmpty()?tr("클립보드"):D.original_.path_+" ["+(D.format_.startsWith("external:")?QString("external"):D.format_)+"]",sameDocument(D,saved_[S])?"":" *").arg(D.size_));panes_[S]->viewport()->update();}
+        for(int S=0;S<2;++S){const auto& D=comparison_->documents_[S];paths_[S]->setText(tr("%1 · %2%3 · %4 bytes").arg(S+1).arg(D.original_.path_.isEmpty()?tr("클립보드"):D.original_.path_+" ["+(D.format_.startsWith("external:")?QString("external"):D.format_)+"]",sameDocument(D,saved_[S])?"":" *").arg(D.size_));paths_[S]->setToolTip(paths_[S]->text());panes_[S]->viewport()->update();}
         differenceList_->clear();for(size_t I=0;I<changes_.size();++I){const auto& R=changes_[I];auto* Item=new QListWidgetItem(tr("#%1 · %2 / %3 bytes\nL %4  R %5").arg(changeFirst_+qint64(I)+1).arg(R.size_[0]).arg(R.size_[1]).arg(address(R.begin_[0]),address(R.begin_[1])),differenceList_);Item->setData(Qt::UserRole,R.position_);}
         QString Values;for(const auto& C:cells_)if(C.position_==cursor_){for(int S=0;S<2;++S){Values+=tr("  %1: %2").arg(S+1).arg(C.offsets_[S]<0?tr("gap"):"0x"+address(C.offsets_[S]));if(C.bytes_[S]>=0)Values+=QString(" UInt8=%1").arg(C.bytes_[S]);}break;}
         quint64 LE=0,BE=0;int N=0;qint64 NextOffset=-1;for(const auto& C:cells_)if(C.position_>=cursor_){if(N==8||C.position_-cursor_!=N||C.bytes_[active_]<0||(NextOffset>=0&&C.offsets_[active_]!=NextOffset))break;LE|=quint64(C.bytes_[active_])<<(N*8);BE=(BE<<8)|quint32(C.bytes_[active_]);NextOffset=C.offsets_[active_]+1;++N;}
@@ -375,7 +413,7 @@ namespace hc::compare
     }
     void HexCompareView::save(bool As)
     {
-        if(Busy()||locked_||request_.readOnlyInputs_)return;int Side=active_;auto D=comparison_->documents_;QString Path=D[Side].original_.path_;storage::DestinationExpectation Expected{D[Side].original_.exists_,D[Side].original_.entry_.id_.revision_};
+        if(Busy()||comparison_->pending_||locked_||request_.readOnlyInputs_)return;int Side=active_;auto D=comparison_->documents_;QString Path=D[Side].original_.path_;storage::DestinationExpectation Expected{D[Side].original_.exists_,D[Side].original_.entry_.id_.revision_};
         if(D[Side].format_!="raw")As=true;
         if(As||Path.isEmpty()){Path=QFileDialog::getSaveFileName(this,tr("바이너리 저장"),Path);if(Path.isEmpty())return;try{Expected=InspectBinaryTarget(Path,{});}catch(const std::exception& E){status_->setText(E.what());return;}}
         auto Input=request_;auto C=comparison_;auto Top=top_;

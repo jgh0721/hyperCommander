@@ -7,6 +7,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -41,6 +42,8 @@ namespace hc::compare
         mutable std::mutex mutex_;
         Snapshot value_;
     };
+    struct Edit;
+    using DiffProgress = std::function<void(std::size_t, std::size_t, std::span<const Edit>)>;
     struct Budget
     {
         std::chrono::steady_clock::time_point deadline_ = std::chrono::steady_clock::now() + std::chrono::seconds(10);
@@ -48,6 +51,7 @@ namespace hc::compare
         std::uint64_t traceBytes_ = 64 * 1024 * 1024, steps_ = 50'000'000;
         std::function<void()> memoryCheck_;
         std::shared_ptr<ComparisonProgress> progress_;
+        DiffProgress diffProgress_;
         // A lease gates new allocations; input snapshots already in private commit are not charged again.
         std::function<std::shared_ptr<void>(std::uint64_t)> memoryReserve_;
         // Disk-backed callers consume line ranges without copying replacement text.

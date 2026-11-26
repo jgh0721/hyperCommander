@@ -19,7 +19,7 @@ namespace hc::compare
         bool archiveFormat(const QString& Format) { return QStringList{"zip", "7z", "rar"}.contains(Format); }
     }
     QJsonObject RunArchiveWorker(const QVector<Snapshot>& Inputs, const QJsonArray& Passwords, const std::array<QJsonArray, 2>& Members,
-        const Budget& Limits, const QJsonObject& Operation)
+        const Budget& Limits, const QJsonObject& Operation, const WorkerProgress& Progress)
     {
         std::uint64_t inputBytes = 0; for (const auto& input : Inputs) inputBytes += std::uint64_t(input.raw_.size());
         auto preparation = Limits.memoryReserve_ ? Limits.memoryReserve_(inputBytes * 6 + 8 * 1024 * 1024) : std::shared_ptr<void>{};
@@ -27,7 +27,7 @@ namespace hc::compare
         auto payload = Operation; payload["resources"] = resources; payload["passwords"] = Passwords; payload["members"] = QJsonArray{Members[0], Members[1]};
         preparation.reset();
         WorkerPolicy policy; policy.timeoutMs_ = 30000; policy.memoryBytes_ = 512 * 1024 * 1024; policy.requestBytes_ = policy.responseBytes_ = 48 * 1024 * 1024;
-        auto result = RunWorker("container.7zip", payload, Limits, policy); result.remove("digest");
+        auto result = RunWorker("container.7zip", payload, Limits, policy, Progress); result.remove("digest");
         if (result["status"] != "Complete") throw Failure(result["reason"].toString("ArchiveWorkerFailed").toStdString());
         if (Operation.isEmpty() || Operation["operation"] == "compare") {
             if (result["payloadSchema"] != "archive.entries.v1" || result["documents"].toArray().size() != Inputs.size() || result["entries"].toArray().size() > 20000) throw Failure("ArchiveWorkerProtocol");
@@ -39,7 +39,14 @@ namespace hc::compare
         QVector<Snapshot> inputs = Session.originals_; for (int side = 0; side < inputs.size(); ++side) inputs[side].raw_ = Session.working_[side];
         QMap<QString, int> prompts;
         for (int attempt = 0;; ++attempt) {
-            try { return RunArchiveWorker(inputs, Session.passwords_, Session.members_, Limits, Operation); }
+            WorkerProgress progress;
+            bool reset = true;
+            if (Input.preview_ && (Operation.isEmpty() || Operation["operation"] == "compare"))
+                progress = [&](const QJsonObject& Frame) {
+                    auto update = Frame; update["reset"] = std::exchange(reset, false);
+                    Input.preview_->ApplyWorkerFrame(update);
+                };
+            try { return RunArchiveWorker(inputs, Session.passwords_, Session.members_, Limits, Operation, progress); }
             catch (const Failure& error) {
                 const auto match = QRegularExpression("^ArchivePasswordRequired:([01]):([0-4])$").match(QString::fromStdString(error.code_));
                 if (!match.hasMatch() || !Input.archivePasswordPrompt_ || attempt >= 30 || ++prompts[match.captured(0)] > 3) throw;

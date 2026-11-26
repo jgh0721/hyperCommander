@@ -6,6 +6,7 @@
 #include "runtime/semantic.hpp"
 #include "runtime/workerHost.hpp"
 #include <QCoreApplication>
+#include <QGuiApplication>
 #include <QFile>
 #include <QJsonDocument>
 #include <QProcess>
@@ -21,6 +22,13 @@ namespace
 }
 int main(int argc, char** argv)
 {
+    if (argc == 2 && std::string_view(argv[1]) == "-internal-image-worker")
+    {
+        qputenv("QT_QPA_PLATFORM", "offscreen");
+        QGuiApplication app(argc, argv);
+        app.setApplicationName("HyperCompare");
+        return hc::compare::WorkerMain();
+    }
     QCoreApplication app(argc, argv); app.setApplicationName("HyperCompare"); app.setOrganizationName("HyperCommander"); app.setApplicationVersion("0.1.0");
     if (app.arguments() == QStringList{app.arguments().front(), "-internal-worker"}) return hc::compare::WorkerMain();
     if (app.arguments() == QStringList{app.arguments().front(), "-internal-worker-resident"}) return hc::compare::ResidentWorkerMain();

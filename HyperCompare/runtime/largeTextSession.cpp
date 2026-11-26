@@ -122,17 +122,26 @@ namespace hc::compare
         Session.comparisons_ = {};
         if (Session.result_ < 0) for (int a = 0; a < int(Session.documents_.size()); ++a) for (int b = a + 1; b < int(Session.documents_.size()); ++b) {
             auto count = value->changes_.size();
-            if (Pair != std::array{a, b} && Pair != std::array{b, a}) { const auto comparison = compare(Session, {a, b}, Limits); count = comparison.changes_.size(); }
+            if (Pair != std::array{a, b} && Pair != std::array{b, a}) {
+                auto otherLimits = Limits; otherLimits.diffProgress_ = {};
+                const auto comparison = compare(Session, {a, b}, otherLimits); count = comparison.changes_.size();
+            }
             Session.comparisons_.append(QJsonObject{{"fromFile", a + 1}, {"toFile", b + 1}, {"changeCount", double(count)}});
         }
         Session.pair_ = Pair; value->session_ = std::make_shared<LargeTextSession>(std::move(Session)); return value;
     }
     std::shared_ptr<LargeTextComparison> OpenLargeTextSession(const Request& Input, const Budget& Limits)
     {
-        LargeTextSession session; session.documents_.push_back(ReadLargeText(Input.file1_, InputEncoding(Input, 0), Limits, Input.allowMissingInputs_[0]));
-        session.documents_.push_back(ReadLargeText(Input.file2_, InputEncoding(Input, 1), Limits, Input.allowMissingInputs_[1])); session.titles_ = {"FILE 1", "FILE 2"};
+        LargeTextSession session;
+        const auto loadSide = [&](int Side, const QString& Path, bool AllowMissing = false) {
+            std::function<void(QByteArrayView)> preview;
+            if (Input.preview_) preview = [&](QByteArrayView Text) { Input.preview_->SetText(Side, Text); };
+            session.documents_.push_back(ReadLargeText(Path, InputEncoding(Input, Side), Limits, AllowMissing, preview));
+        };
+        loadSide(0, Input.file1_, Input.allowMissingInputs_[0]);
+        loadSide(1, Input.file2_, Input.allowMissingInputs_[1]); session.titles_ = {"FILE 1", "FILE 2"};
         if (!Input.base_.isEmpty() || !Input.file3_.isEmpty()) {
-            session.documents_.push_back(ReadLargeText(Input.base_.isEmpty() ? Input.file3_ : Input.base_, InputEncoding(Input, 2), Limits)); session.titles_ << (Input.base_.isEmpty() ? "FILE 3" : "BASE");
+            loadSide(2, Input.base_.isEmpty() ? Input.file3_ : Input.base_); session.titles_ << (Input.base_.isEmpty() ? "FILE 3" : "BASE");
         }
         std::size_t total = 0;
         for (auto& document : session.documents_) {
@@ -142,7 +151,7 @@ namespace hc::compare
         if (Input.mode_ == "merge") {
             if (!Input.base_.isEmpty()) merge(session, Limits);
             else {
-                const auto comparison = compare(session, {0, 1}, Limits);
+                const auto comparison = compare(session, {0, 1}, WithTextPreview(Limits, Input.preview_));
                 session.documents_[0].contentHash_ = comparison.documents_[0].contentHash_; session.documents_[1].contentHash_ = comparison.documents_[1].contentHash_;
                 auto output = session.documents_[Input.takeAll_ == "right" ? 1 : 0];
                 if (Input.takeAll_.isEmpty()) for (const auto& edit : comparison.changes_) {
@@ -157,7 +166,7 @@ namespace hc::compare
             if (!Input.output_.isEmpty()) result = BindLargeTextOutput(*result, Input.output_, Input.overwrite_ || !Input.headless_, Input, Limits);
             return result;
         }
-        return PairLargeTextSession(std::move(session), {0, 1}, Limits);
+        return PairLargeTextSession(std::move(session), {0, 1}, WithTextPreview(Limits, Input.preview_));
     }
     std::shared_ptr<LargeTextComparison> UpdateLargeTextSession(const LargeTextComparison& Previous, std::array<LargeTextDocument, 2> Documents, const Budget& Limits, bool Manual)
     {

@@ -118,25 +118,58 @@ namespace hc::compare
             std::string keys; for (const auto& p : Paragraphs) { keys += QCryptographicHash::hash(p.toObject()["text"].toString().toUtf8(), QCryptographicHash::Sha256).toHex().toStdString(); keys += '\n'; } return keys;
         }
     }
-    QJsonObject DocxWorkerRequest(const QJsonObject& Payload)
+    QJsonObject DocxWorkerRequest(const QJsonObject& Payload, const WorkerProgress& Progress)
     {
-        // Verifies CRC and content hash of every part, even when it is not interpreted as Word text.
-        auto result = ArchiveWorkerRequest(Payload); const auto resources = Payload["resources"].toArray(); auto documents = result["documents"].toArray();
+        const auto resources = Payload["resources"].toArray();
+        if (resources.isEmpty() || resources.size() > 2) throw Failure("ArchiveArityUnsupported");
+        QJsonArray documents;
         Budget limits; limits.deadline_ = std::chrono::steady_clock::now() + std::chrono::seconds(3);
         for (int i = 0; i < resources.size(); ++i)
         {
-            ZipArchive archive(QByteArray::fromBase64(resources[i].toString().toLatin1()), limits);
+            if (resources[i].toString().size() > 24 * 1024 * 1024) throw Failure("ArchiveInputLimit");
+            const auto decoded = QByteArray::fromBase64Encoding(resources[i].toString().toLatin1(), QByteArray::AbortOnBase64DecodingErrors);
+            if (!decoded) throw Failure("InvalidInputEncoding");
+            ZipArchive archive(decoded.decoded, limits);
             const auto path = mainPart(readPart(archive, "_rels/.rels", limits), limits);
             validateType(readPart(archive, "[Content_Types].xml", limits), path, limits);
             int ordinal = -1; const auto xml = readPart(archive, path, limits, &ordinal);
-            auto document = documents[i].toObject(); document["mainPart"] = path;
-            document["paragraphs"] = paragraphs(xml, path, archive.Location(ordinal, QString::fromLatin1(QCryptographicHash::hash(xml, QCryptographicHash::Sha256).toHex())), limits); documents[i] = document;
+            const auto body = paragraphs(xml, path, archive.Location(ordinal, QString::fromLatin1(QCryptographicHash::hash(xml, QCryptographicHash::Sha256).toHex())), limits);
+            documents.append(QJsonObject{{"mainPart", path}, {"paragraphs", body}});
+            if (Progress) {
+                QString preview;
+                for (const auto& value : body) {
+                    auto text = value.toObject()["text"].toString().left(32768 - preview.size());
+                    text.replace('\n', ' ').replace('\r', ' ').replace(QChar::ParagraphSeparator, ' ').replace(QChar::LineSeparator, ' ');
+                    preview += text + '\n';
+                    if (preview.size() >= 32768) break;
+                }
+                Progress({{"kind", "document"}, {"side", i}, {"text", preview}});
+            }
         }
         QJsonArray changes;
         if (documents.size() == 2)
         {
             const auto left = paragraphKeys(documents[0].toObject()["paragraphs"].toArray()), right = paragraphKeys(documents[1].toObject()["paragraphs"].toArray());
-            for (const auto& edit : Diff(left, right, limits)) changes.append(QJsonObject{{"begin", qint64(edit.begin_)}, {"end", qint64(edit.end_)}, {"otherBegin", qint64(edit.otherBegin_)}, {"otherEnd", qint64(edit.otherEnd_)}});
+            const auto location = [](const Edit& Edit) {
+                return QJsonObject{{"begin", qint64(Edit.begin_)}, {"end", qint64(Edit.end_)},
+                    {"otherBegin", qint64(Edit.otherBegin_)}, {"otherEnd", qint64(Edit.otherEnd_)}};
+            };
+            if (Progress) limits.diffProgress_ = [&](std::size_t Left, std::size_t Right, std::span<const Edit> Edits) {
+                QJsonArray ranges;
+                for (const auto& edit : Edits.first(std::min<std::size_t>(Edits.size(), 256))) ranges.append(location(edit));
+                Progress({{"kind", "document"}, {"left", qint64(Left)}, {"right", qint64(Right)},
+                    {"different", qint64(Edits.size())}, {"changes", ranges}});
+            };
+            for (const auto& edit : Diff(left, right, limits)) changes.append(location(edit));
+        }
+        // The main-body comparison is ready while the remaining package parts
+        // are still being verified. Final success still requires every part.
+        auto result = ArchiveWorkerRequest(Payload);
+        const auto verified = result["documents"].toArray();
+        for (qsizetype i = 0; i < documents.size(); ++i) {
+            auto document = verified[i].toObject();
+            const auto body = documents[i].toObject();
+            document["mainPart"] = body["mainPart"]; document["paragraphs"] = body["paragraphs"]; documents[i] = document;
         }
         result["payloadSchema"] = "office.paragraphs.v1"; result["documents"] = documents; result["changes"] = changes; result["textEqual"] = changes.isEmpty(); result["scopeComplete"] = false;
         result["coverage"] = QJsonObject{{"projection", "main-body-text-v1"}, {"packageParts", "all-bytes-verified"},

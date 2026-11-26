@@ -77,7 +77,11 @@ namespace hc::compare
     }
     std::vector<Edit> Diff(std::string_view Left, std::string_view Right, const Budget& Limits)
     {
-        Limits.Check(); if (Left == Right) return {};
+        Limits.Check();
+        if (Left == Right) {
+            if (Limits.diffProgress_) { const auto count = CountLines(Left, Limits); Limits.diffProgress_(count, count, {}); }
+            return {};
+        }
         // Count first so line-heavy inputs are rejected before allocating either index.
         const auto leftCount = CountLines(Left, Limits);
         const auto rightCount = CountLines(Right, Limits, 2'000'000 - leftCount);
@@ -88,7 +92,11 @@ namespace hc::compare
         std::uint64_t steps = 0;
         const auto step = [&] { if (++steps > Limits.steps_) throw Failure("DiffWorkLimit"); if ((steps & 1023) == 0) Limits.Check(); };
         std::size_t prefix = 0, suffix = 0;
-        while (prefix < left.size() && prefix < right.size() && left[prefix] == right[prefix]) { step(); ++prefix; }
+        while (prefix < left.size() && prefix < right.size() && left[prefix] == right[prefix]) {
+            step(); ++prefix;
+            if (Limits.diffProgress_ && (prefix & 4095) == 0) Limits.diffProgress_(prefix, prefix, {});
+        }
+        if (Limits.diffProgress_ && prefix) Limits.diffProgress_(prefix, prefix, {});
         while (suffix < left.size() - prefix && suffix < right.size() - prefix && left[left.size() - suffix - 1] == right[right.size() - suffix - 1]) { step(); ++suffix; }
         using Index = std::int64_t;
         const auto n = static_cast<Index>(left.size() - prefix - suffix), m = static_cast<Index>(right.size() - prefix - suffix);
@@ -103,7 +111,9 @@ namespace hc::compare
         const auto replace = [&] {
             Edit edit{prefix, left.size() - suffix, prefix, right.size() - suffix, {}};
             if (!Limits.rangesOnly_) for (auto i = prefix; i < right.size() - suffix; ++i) { step(); edit.replacement_.append(right[i]); }
-            Limits.Check(); return std::vector<Edit>{std::move(edit)};
+            Limits.Check();
+            if (Limits.diffProgress_) Limits.diffProgress_(left.size(), right.size(), std::span(&edit, 1));
+            return std::vector<Edit>{std::move(edit)};
         };
         if (!n || !m) return replace();
         if (n + m > 2048 && std::uint64_t(std::min(n, m)) <= Limits.traceBytes_ / sizeof(std::size_t))
@@ -136,8 +146,13 @@ namespace hc::compare
             if (cost > traceLimit || bytes > traceLimit - cost)
             {
                 std::vector<std::vector<Index>>{}.swap(trace);
-                if (auto sparse = SparseDiff(left, right, prefix, suffix, Limits, steps)) return std::move(*sparse);
-                return LinearDiff(left, right, prefix, suffix, Limits, steps);
+                if (auto sparse = SparseDiff(left, right, prefix, suffix, Limits, steps)) {
+                    if (Limits.diffProgress_) Limits.diffProgress_(left.size(), right.size(), *sparse);
+                    return std::move(*sparse);
+                }
+                auto linear = LinearDiff(left, right, prefix, suffix, Limits, steps);
+                if (Limits.diffProgress_) Limits.diffProgress_(left.size(), right.size(), linear);
+                return linear;
             }
             bytes += cost;
             std::vector<Index> row(static_cast<std::size_t>(d + 1));
@@ -187,7 +202,9 @@ namespace hc::compare
             if (op == '-') edit.end_ = ++a;
             else { if (!Limits.rangesOnly_) edit.replacement_.append(right[b]); edit.otherEnd_ = ++b; }
         }
-        Limits.Check(); return edits;
+        Limits.Check();
+        if (Limits.diffProgress_) Limits.diffProgress_(left.size(), right.size(), edits);
+        return edits;
     }
     std::string Apply(std::string_view Base, const std::vector<Edit>& Edits)
     {

@@ -29,6 +29,7 @@ namespace hc::compare
             auto& edit = edits.back(); edit.end_ = r.endA_; edit.otherEnd_ = r.endB_;
             if (!Limits.rangesOnly_) for (auto i = r.b_; i < r.endB_; ++i) { step(); edit.replacement_.append(Right[i]); }
         };
+        auto nextPreview = std::chrono::steady_clock::time_point::min();
         // One pair of vectors is reused after each partition; no recursion retains it.
         // Myers 1986, section 4b: forward/reverse furthest paths overlap on delta-k.
         const auto partition = [&](const Range& r) -> std::pair<std::size_t, std::size_t> {
@@ -73,6 +74,15 @@ namespace hc::compare
         while (count)
         {
             Limits.Check(); auto r = pending[--count];
+            // Pending partitions are visited from left to right. Earlier ranges
+            // already lie on the selected shortest edit path.
+            if (Limits.diffProgress_ && (r.a_ > Prefix || r.b_ > Prefix)) {
+                const auto now = std::chrono::steady_clock::now();
+                if (now >= nextPreview) {
+                    Limits.diffProgress_(r.a_, r.b_, edits);
+                    nextPreview = now + std::chrono::milliseconds(45);
+                }
+            }
             while (r.a_ < r.endA_ && r.b_ < r.endB_ && Left[r.a_] == Right[r.b_]) { step(); ++r.a_; ++r.b_; }
             while (r.a_ < r.endA_ && r.b_ < r.endB_ && Left[r.endA_ - 1] == Right[r.endB_ - 1]) { step(); --r.endA_; --r.endB_; }
             if (r.a_ == r.endA_ || r.b_ == r.endB_) { emit(r); continue; }

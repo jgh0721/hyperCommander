@@ -6,6 +6,7 @@
 #include <functional>
 class QListWidget;
 class QMenu;
+class QMenuBar;
 class QComboBox;
 class QLabel;
 class QCheckBox;
@@ -26,7 +27,7 @@ namespace hc::compare
         QByteArray clipboard_;
         bool clipboardReady_ = false, cut_ = false;
         qint64 top_ = 0, found_ = -1;
-        bool select_ = false, saved_ = false;
+        bool select_ = false, saved_ = false, install_ = false;
         int history_ = 0; // 1 edit, 2 undo, 3 redo; applied only after a successful worker result.
         int savedSide_ = -1;
     };
@@ -48,6 +49,7 @@ namespace hc::compare
         void SaveActive() override;
         bool HasOverview() const override { return true; }
         void SetOverviewVisible(bool Visible) override;
+        void SetComparison(std::shared_ptr<BinaryComparison> Comparison);
         std::function<void()> stateChanged_;
         std::function<void(const QString&)> progressChanged_;
         std::function<void(Request)> openComparison_;
@@ -60,6 +62,7 @@ namespace hc::compare
     private:
         Request request_;
         std::shared_ptr<BinaryComparison> comparison_;
+        std::shared_ptr<BinaryComparison> pendingComparison_;
         std::array<BinaryDocument, 2> saved_;
         std::vector<std::array<BinaryDocument, 2>> undo_, redo_;
         QFutureWatcher<HexWork> watcher_;
@@ -77,6 +80,8 @@ namespace hc::compare
         QLineEdit *find_{}, *replace_{}, *address_{};
         QComboBox* searchMode_{};
         QLabel* status_{};
+        QMenuBar* menus_{};
+        QWidget* findRow_{};
         QToolBar* toolbar_{};
         std::vector<HexCell> cells_;
         std::vector<HexRun> changes_;
@@ -89,6 +94,7 @@ namespace hc::compare
         int bytesPerRow() const;
         void work(std::function<HexWork(const Budget&)> Operation);
         void showPage(qint64 Top);
+        void updatePreviewControls();
         void refresh();
         void select(qint64 Position, int Side, bool Extend);
         void editBytes(const QByteArray& Bytes, bool Delete = false);

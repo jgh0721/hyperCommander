@@ -28,6 +28,77 @@
 
 namespace hc::compare
 {
+    void ComparisonPreviewChannel::SetText(int Side, QByteArrayView Utf8)
+    {
+        constexpr qsizetype PreviewBytes = 128 * 1024;
+        const std::lock_guard lock(mutex_);
+        auto end = std::min(Utf8.size(), PreviewBytes);
+        while (end && end < Utf8.size() && (uchar(Utf8[end]) & 0xc0) == 0x80) --end;
+        value_.text_[Side] = Utf8.first(end).toByteArray();
+        changed_ = true;
+    }
+    void ComparisonPreviewChannel::SetLines(std::size_t Left, std::size_t Right, std::span<const Edit> Edits)
+    {
+        const std::lock_guard lock(mutex_);
+        value_.compared_ = {Left, Right};
+        value_.changes_.clear();
+        for (const auto& edit : Edits.first(std::min<std::size_t>(256, Edits.size())))
+            value_.changes_.push_back({edit.begin_, edit.end_, edit.otherBegin_, edit.otherEnd_});
+        value_.different_ = Edits.size();
+        changed_ = true;
+    }
+    void ComparisonPreviewChannel::ApplyWorkerFrame(const QJsonObject& Frame)
+    {
+        const std::lock_guard lock(mutex_);
+        using Kind = ComparisonPreview::Kind;
+        const auto kind = Frame["kind"].toString();
+        const auto side = Frame["side"].toInt(-1);
+        if (kind == "image") {
+            value_.kind_ = Kind::Image;
+            if (side >= 0 && side < 2) value_.images_[side] = Frame["image"].toObject();
+            else {
+                value_.compared_[0] = std::size_t(std::clamp(Frame["rows"].toInt(), 0, 8192));
+                value_.different_ = std::uint64_t(std::clamp(Frame["different"].toInt(), 0, 8 * 1024 * 1024));
+            }
+        } else if (kind == "archive") {
+            value_.kind_ = Kind::Archive;
+            if (Frame["reset"].toBool()) { value_.entries_ = {}; ++value_.generation_; }
+            for (const auto& entry : Frame["entries"].toArray()) {
+                if (value_.entries_.size() >= 4096) break;
+                value_.entries_.append(entry);
+            }
+            value_.compared_[0] = std::size_t(std::clamp(Frame["compared"].toInt(), 0, 20000));
+        } else if (kind == "document") {
+            value_.kind_ = Kind::Document;
+            if (side >= 0 && side < 2) value_.text_[side] = Frame["text"].toString().left(32768).toUtf8();
+            else {
+                value_.compared_ = {std::size_t(std::clamp(Frame["left"].toInt(), 0, 50000)),
+                    std::size_t(std::clamp(Frame["right"].toInt(), 0, 50000))};
+                value_.different_ = std::uint64_t(std::clamp(Frame["different"].toInt(), 0, 100000));
+                value_.changes_.clear();
+                for (const auto& item : Frame["changes"].toArray()) {
+                    if (value_.changes_.size() == 256) break;
+                    const auto edit = item.toObject();
+                    const auto line = [&](const char* Key) { return std::size_t(std::clamp(edit[Key].toInt(), 0, 50000)); };
+                    value_.changes_.push_back({line("begin"), line("end"), line("otherBegin"), line("otherEnd")});
+                }
+            }
+        } else return;
+        changed_ = true;
+    }
+    std::optional<ComparisonPreview> ComparisonPreviewChannel::Take()
+    {
+        const std::lock_guard lock(mutex_);
+        if (!std::exchange(changed_, false)) return std::nullopt;
+        return value_;
+    }
+    Budget WithTextPreview(Budget Limits, const std::shared_ptr<ComparisonPreviewChannel>& Preview)
+    {
+        if (Preview) Limits.diffProgress_ = [Preview](std::size_t Left, std::size_t Right, std::span<const Edit> Edits) {
+            Preview->SetLines(Left, Right, Edits);
+        };
+        return Limits;
+    }
     namespace
     {
         constexpr qsizetype textLimit = 16 * 1024 * 1024;
@@ -180,7 +251,7 @@ namespace hc::compare
             {"archiveNative", QJsonObject{{"engine", "7-Zip-26.03"}, {"readFormats", QJsonArray{"zip", "7z", "rar"}}, {"writeFormats", QJsonArray{"zip", "7z"}}, {"passwordInput", "file-or-gui; per-input/per-depth"}, {"maxDepth", 4}, {"entryIdentity", "ordinal"}, {"decisionKind", "HyperCompareArchiveMerge"}, {"transactionalSave", true}}},
             {"largeText", QJsonObject{{"compareTwo", true}, {"compareThree", true}, {"pagedEditAndMergeTwo", true}, {"baseMerge", true}, {"resultOutput", true}, {"maxInputBytes", double(largeTextMaximum)}, {"maxDecodedBytes", double(largeTextMaximum)}, {"maxPageBytes", double(largeTextPageMaximum)}, {"maxCombinedLines", 2000000}, {"undoRevisions", 32}, {"encodings", QJsonArray{"UTF-8", "UTF-16LE", "UTF-16BE", "CP949-explicit"}}}},
             {"guiRecomparePreservesResult", true}, {"guiRecomparePolicy", "retain-result-review-changed-inputs"},
-            {"directoryLevels", QJsonArray{"bytes", "text", "metadata"}}, {"directoryTextMaxBytes", 16 * 1024 * 1024}, {"directoryMerge", "reviewed-plan"}, {"directoryApply", true}, {"directoryResume", true}, {"directoryPlans", true}, {"directoryPlanSchema", 4}, {"directoryFileCopyOptions", QJsonArray{"metadata", "acl", "streams"}}, {"directoryRename", true}, {"directoryTextMerge", "bounded-verified-text"}, {"sourceMovement", "c-cpp-syntactic"}, {"image", "png-readonly"}, {"office", "docx-main-body-readonly"}, {"archive", "zip-7z-rewrite-rar-readonly"},
+            {"directoryLevels", QJsonArray{"bytes", "text", "metadata"}}, {"directoryTextMaxBytes", 16 * 1024 * 1024}, {"directoryMerge", "reviewed-plan"}, {"directoryApply", true}, {"directoryResume", true}, {"directoryPlans", true}, {"directoryPlanSchema", 4}, {"directoryFileCopyOptions", QJsonArray{"metadata", "acl", "streams"}}, {"directoryRename", true}, {"directoryTextMerge", "bounded-verified-text"}, {"sourceMovement", "c-cpp-syntactic"}, {"image", "viewer-codecs-readonly"}, {"office", "docx-main-body-readonly"}, {"archive", "zip-7z-rewrite-rar-readonly"},
             {"directoryIndependentThree", true}, {"directoryPairSelection", QJsonArray{"1:2", "1:3", "2:3"}}, {"directoryLinks", "compare-reparse-object-no-follow; exclude-before-write"}, {"largeTextSimultaneousView", "three-inputs-and-result"},
             {"gitAdapter", QJsonObject{{"schemaVersion", 1}, {"config", "-git-tool config"}, {"diff", "files-and-explicit-dev-null"},
                 {"merge", "regular-same-mode-index-stages-123-or-23"}, {"writesConfig", false}, {"writesIndex", false}}},
@@ -269,12 +340,15 @@ namespace hc::compare
                     return result;
                 }
                 result.operation_ = Input.mode_ == "merge" ? (Input.base_.isEmpty() ? "merge2" : "merge3") : "compare2";
-                result.inputs_.push_back(load(Input.file1_, InputEncoding(Input, 0), limits, Input.allowMissingInputs_[0]));
-                result.inputs_.push_back(load(Input.file2_, InputEncoding(Input, 1), limits, Input.allowMissingInputs_[1]));
-                if (!Input.base_.isEmpty()) result.inputs_.push_back(load(Input.base_, InputEncoding(Input, 2), limits));
-                else if (!Input.file3_.isEmpty()) result.inputs_.push_back(load(Input.file3_, InputEncoding(Input, 2), limits));
+                const auto loadSide = [&](int Side, const QString& Path, bool AllowMissing = false) {
+                    result.inputs_.push_back(load(Path, InputEncoding(Input, Side), limits, AllowMissing));
+                    if (Input.preview_) Input.preview_->SetText(Side, result.inputs_.back().utf8_);
+                };
+                loadSide(0, Input.file1_, Input.allowMissingInputs_[0]);
+                loadSide(1, Input.file2_, Input.allowMissingInputs_[1]);
+                if (!extraPath.isEmpty()) loadSide(2, extraPath);
                 const auto left = view(result.inputs_[0].utf8_), right = view(result.inputs_[1].utf8_);
-                result.edits_ = Diff(left, right, limits);
+                result.edits_ = Diff(left, right, WithTextPreview(limits, Input.preview_));
                 if (!Input.headless_) views[0] = pairView(0, 1, result.inputs_, result.edits_, limits);
                 bool rawEqual = result.inputs_[0].raw_ == result.inputs_[1].raw_, contentEqual = left == right;
                 if (result.inputs_.size() == 3)

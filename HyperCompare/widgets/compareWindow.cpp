@@ -62,6 +62,7 @@
 #include <QTimer>
 #include <QTreeWidget>
 #include <QTabWidget>
+#include <QTextBlock>
 #include <QVBoxLayout>
 #include <QHBoxLayout>
 #include <QtConcurrentRun>
@@ -93,6 +94,124 @@ namespace hc::compare
             return effective == "dark" ? Scheme::Dark : effective == "light" ? Scheme::Light : Scheme::System;
         }
     }
+    class ComparisonPreviewView final : public QWidget
+    {
+    public:
+        ComparisonPreviewView(const Request& Input, QWidget* Parent) : QWidget(Parent)
+        {
+            setObjectName("hc.compare.preview");
+            auto* root = new QVBoxLayout(this);
+            status_ = new QLabel;
+            status_->setObjectName("comparePreviewStatus");
+            root->addWidget(status_);
+            auto* panes = new QSplitter(Qt::Horizontal);
+            root->addWidget(panes, 1);
+            const std::array paths{Input.file1_, Input.file2_, Input.base_.isEmpty() ? Input.file3_ : Input.base_};
+            for (int side = 0; side < int(paths.size()) && !paths[side].isEmpty(); ++side) {
+                auto* pane = new QWidget;
+                auto* column = new QVBoxLayout(pane);
+                column->setContentsMargins(0, 0, 0, 0);
+                auto* label = new QLabel(QFileInfo(paths[side]).fileName());
+                label->setTextFormat(Qt::PlainText);
+                label->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+                label->setToolTip(paths[side]);
+                column->addWidget(label);
+                text_[side] = new QPlainTextEdit;
+                text_[side]->setObjectName(QString("comparePreviewText%1").arg(side));
+                text_[side]->setReadOnly(true);
+                text_[side]->setLineWrapMode(QPlainTextEdit::NoWrap);
+                column->addWidget(text_[side], 1);
+                if (side < 2) {
+                    images_[side] = new QLabel;
+                    images_[side]->setAlignment(Qt::AlignCenter);
+                    column->addWidget(images_[side], 1);
+                    images_[side]->hide();
+                }
+                panes->addWidget(pane);
+            }
+            panes_ = panes;
+            entries_ = new QTreeWidget;
+            entries_->setHeaderLabels({tr("경로"), tr("상태")});
+            entries_->setObjectName("comparePreviewEntries");
+            entries_->setUniformRowHeights(true);
+            root->addWidget(entries_, 1);
+            entries_->hide();
+        }
+        void Apply(const ComparisonPreview& Preview, const QFont& Font)
+        {
+            using Kind = ComparisonPreview::Kind;
+            panes_->setVisible(Preview.kind_ != Kind::Archive);
+            entries_->setVisible(Preview.kind_ == Kind::Archive);
+            if (Preview.kind_ == Kind::Archive) {
+                if (archiveGeneration_ != Preview.generation_) {
+                    entries_->clear();
+                    archiveGeneration_ = Preview.generation_;
+                }
+                while (entries_->topLevelItemCount() < Preview.entries_.size()) {
+                    const auto item = Preview.entries_[entries_->topLevelItemCount()].toObject();
+                    const auto state = item["state"].toString();
+                    new QTreeWidgetItem(entries_, {item["path"].toString(),
+                        state == "Equal" ? tr("동일") : state == "LeftOnly" ? tr("왼쪽만 존재") :
+                        state == "RightOnly" ? tr("오른쪽만 존재") : tr("차이")});
+                }
+                status_->setText(tr("비교된 항목 %1개").arg(Preview.compared_[0]));
+                return;
+            }
+            if (Preview.kind_ == Kind::Image) {
+                for (int side = 0; side < 2; ++side) {
+                    text_[side]->hide();
+                    images_[side]->show();
+                    const auto& image = Preview.images_[side];
+                    if (raster_[side] == image) continue;
+                    raster_[side] = image;
+                    const auto width = image["width"].toInt(), height = image["height"].toInt();
+                    const auto bytes = QByteArray::fromBase64(image["rgba"].toString().toLatin1());
+                    if (width > 0 && width <= 256 && height > 0 && height <= 256 && bytes.size() == width * height * 4)
+                        images_[side]->setPixmap(QPixmap::fromImage(QImage(reinterpret_cast<const uchar*>(bytes.constData()),
+                            width, height, width * 4, QImage::Format_RGBA8888).copy()));
+                }
+                status_->setText(Preview.compared_[0] ? tr("%1행 비교됨 · 다른 픽셀 %2개").arg(Preview.compared_[0]).arg(Preview.different_)
+                    : tr("이미지 준비 중…"));
+                return;
+            }
+            for (int side = 0; side < int(text_.size()) && text_[side]; ++side) {
+                auto* editor = text_[side];
+                editor->setFont(Font);
+                if (applied_[side] != Preview.text_[side]) {
+                    applied_[side] = Preview.text_[side];
+                    editor->setPlainText(QString::fromUtf8(applied_[side]));
+                }
+                if (side >= 2) continue;
+                QList<QTextEdit::ExtraSelection> highlights;
+                auto mark = CompareColor("barModified", CompareIsDark()); mark.setAlpha(70);
+                for (const auto& change : Preview.changes_) {
+                    const auto first = side ? change.otherBegin_ : change.begin_;
+                    const auto last = side ? change.otherEnd_ : change.end_;
+                    if (first >= std::size_t(editor->blockCount())) break;
+                    for (auto block = editor->document()->findBlockByNumber(int(first)); block.isValid() && std::size_t(block.blockNumber()) < last && highlights.size() < 4096; block = block.next()) {
+                        QTextEdit::ExtraSelection selection;
+                        selection.cursor = QTextCursor(block);
+                        selection.format.setBackground(mark);
+                        selection.format.setProperty(QTextFormat::FullWidthSelection, true);
+                        highlights.append(selection);
+                    }
+                }
+                editor->setExtraSelections(highlights);
+            }
+            status_->setText(Preview.compared_[0] || Preview.compared_[1]
+                ? tr("비교된 줄 %1 / %2 · 차이 %3구간").arg(Preview.compared_[0]).arg(Preview.compared_[1]).arg(Preview.different_)
+                : tr("원본 읽는 중…"));
+        }
+    private:
+        QLabel* status_ = nullptr;
+        QSplitter* panes_ = nullptr;
+        QTreeWidget* entries_ = nullptr;
+        std::array<QPlainTextEdit*, 3> text_{};
+        std::array<QLabel*, 2> images_{};
+        std::array<QByteArray, 3> applied_;
+        std::array<QJsonObject, 2> raster_;
+        std::uint64_t archiveGeneration_ = 0;
+    };
     CompareWindow::CompareWindow(Request Input) : request_(std::move(Input))
     {
         setWindowTitle("HyperCompare"); resize(1280, 800);
@@ -399,6 +518,30 @@ namespace hc::compare
             if (request_.progress_ && !canceled_->load()) {
                 const auto Text = BinaryProgressText(request_.progress_->Read());
                 if (!Text.isEmpty()) state_->setText(Text);
+                if (request_.binaryProgress_) if (auto Preview = request_.binaryProgress_->Take()) {
+                    if (hexPreview_) hexPreview_->SetComparison(std::move(Preview));
+                    else {
+                        delete extensionView_;
+                        hexPreview_ = new HexCompareView(request_, std::move(Preview), centralWidget());
+                        extensionView_ = hexPreview_;
+                        auto* Layout = qobject_cast<QSplitter*>(centralWidget());
+                        Layout->addWidget(hexPreview_);
+                        sources_->hide(); details_->hide(); directory_->hide(); hexPreview_->show();
+                        Layout->setSizes({0, 0, 0, 700});
+                        applyAppearance(); updateMerge();
+                    }
+                }
+            }
+            if (request_.preview_ && !canceled_->load()) if (auto preview = request_.preview_->Take()) {
+                if (!comparisonPreview_) {
+                    comparisonPreview_ = new ComparisonPreviewView(request_, centralWidget());
+                    auto* layout = qobject_cast<QSplitter*>(centralWidget());
+                    layout->addWidget(comparisonPreview_);
+                    if (extensionView_) extensionView_->hide();
+                    sources_->hide(); details_->hide(); directory_->hide(); comparisonPreview_->show();
+                    QList<int> sizes(layout->count(), 0); sizes.back() = 700; layout->setSizes(sizes);
+                }
+                comparisonPreview_->Apply(*preview, textFont_);
             }
             if (!request_.directoryProgress_) return;
             if (auto progress = request_.directoryProgress_->Take())
@@ -419,6 +562,8 @@ namespace hc::compare
             if (directoryStreaming_ && !closing_ && request_.directoryProgress_)
                 while (auto progress = request_.directoryProgress_->Take()) directory_->ApplyProgress(*progress);
             directoryTimer_.stop(); directoryStreaming_ = false;
+            request_.binaryProgress_.reset();
+            request_.preview_.reset();
             cancel_->setEnabled(false);
             if (refreshing_)
             {
@@ -590,8 +735,10 @@ namespace hc::compare
             return future.get();
         };
         request_.progress_ = std::make_shared<ComparisonProgress>();
+        request_.binaryProgress_ = std::make_shared<BinaryProgressChannel>();
         request_.directoryProgress_ = std::make_shared<DirectoryProgressChannel>(); directoryStreaming_ = false; directoryTimer_.start();
         refreshing_ = Preserve && merge_;
+        request_.preview_ = refreshing_ ? nullptr : std::make_shared<ComparisonPreviewChannel>();
         if (!refreshing_) { dirty_ = false; exitCode_ = 3; }
         save_->setEnabled(false); state_->setText(tr("비교 중…"));
         cancel_->setEnabled(true);
@@ -767,6 +914,7 @@ namespace hc::compare
     }
     void CompareWindow::display()
     {
+        delete std::exchange(comparisonPreview_, nullptr);
         // Admit native editor/style/line storage before replacing any existing pane.
         Budget nativeBudget; std::shared_ptr<void> nativeReservation;
         if (result_.extension_.isEmpty() && !result_.operation_.startsWith("directory") && !result_.inputs_.isEmpty()) {
@@ -783,7 +931,10 @@ namespace hc::compare
         if (bufferCanceled_) bufferCanceled_->store(true);
         save_->setText(tr("결과 저장"));
         delete directoryMerge_; directoryMerge_.clear();
-        delete extensionView_; extensionView_ = nullptr;
+        auto* HexPreview = std::exchange(hexPreview_, nullptr);
+        if (!HexPreview || !result_.binary_ || result_.completion_ != "Complete") {
+            delete extensionView_; extensionView_ = nullptr; HexPreview = nullptr;
+        }
         if (result_.operation_ != "compare3") pairIndex_ = 0;
         { const QSignalBlocker blocker(pairSelector_); pairSelector_->setCurrentIndex(pairIndex_); }
         const bool directoryResult = result_.operation_.startsWith("directory");
@@ -820,10 +971,18 @@ namespace hc::compare
             try
             {
                 if (result_.binary_) {
-                    auto* View = new HexCompareView(request_, result_.binary_, centralWidget()); extensionView_ = View;
+                    auto* View = HexPreview ? HexPreview : new HexCompareView(request_, result_.binary_, centralWidget());
+                    extensionView_ = View;
                     View->progressChanged_ = [this](const QString& Text) { state_->setText(Text); };
                     View->openComparison_ = [](Request Input) { auto* Window = new CompareWindow(std::move(Input)); Window->setAttribute(Qt::WA_DeleteOnClose); Window->show(); };
-                    View->stateChanged_ = [this, View] { dirty_ = View->Dirty(); result_.binary_ = View->Comparison(); exitCode_ = result_.binary_->changeCount_ ? 1 : 0; updateMerge(); if (closing_ && !View->Busy()) QTimer::singleShot(0, this, [this] { close(); }); };
+                    View->stateChanged_ = [this, View] {
+                        if (!View->Comparison()->pending_) {
+                            dirty_ = View->Dirty(); result_.binary_ = View->Comparison(); exitCode_ = result_.binary_->changeCount_ ? 1 : 0;
+                        }
+                        updateMerge();
+                        if (closing_ && !View->Busy()) QTimer::singleShot(0, this, [this] { close(); });
+                    };
+                    if (HexPreview) View->SetComparison(result_.binary_);
                 } else if (result_.archive_) {
                     auto* view = new ArchiveCompareView(request_, result_.archive_, centralWidget()); extensionView_ = view;
                     view->stateChanged_ = [this, view] { dirty_ = view->Dirty(); request_ = view->Input(); exitCode_ = dirty_ ? 3 : result_.exitCode_; updateMerge(); if (closing_ && !view->Busy()) QTimer::singleShot(0, this, [this] { close(); }); };
@@ -1127,12 +1286,13 @@ namespace hc::compare
             save_->setVisible(true); save_->setText(tr("활성 압축 저장")); save_->setEnabled(archive->CanSave()); undo_->setEnabled(archive->CanUndo(false)); redo_->setEnabled(archive->CanUndo(true)); return;
         }
         if (auto* Hex = dynamic_cast<HexCompareView*>(extensionView_)) {
-            cancel_->setEnabled(Hex->Busy());
-            for (int I = 0; I < 3; ++I) findActions_[I]->setEnabled(!Hex->Busy());
-            save_->setVisible(true); save_->setText(tr("활성 Hex 저장")); save_->setEnabled(Hex->CanSave());
-            undo_->setEnabled(Hex->CanUndo(false)); redo_->setEnabled(Hex->CanUndo(true));
+            const bool Ready = !busy() && !Hex->Comparison()->pending_;
+            cancel_->setEnabled(watcher_.isRunning() || Hex->Busy());
+            for (int I = 0; I < 3; ++I) findActions_[I]->setEnabled(Ready);
+            save_->setVisible(true); save_->setText(tr("활성 Hex 저장")); save_->setEnabled(Ready && Hex->CanSave());
+            undo_->setEnabled(Ready && Hex->CanUndo(false)); redo_->setEnabled(Ready && Hex->CanUndo(true));
             saveWork_->setEnabled(false); loadWork_->setEnabled(false); recoverWork_->setEnabled(false); reintegrate_->setEnabled(false);
-            importDecisions_->setEnabled(false); exportDecisions_->setEnabled(false); exportReport_->setEnabled(!Hex->Busy()); return;
+            importDecisions_->setEnabled(false); exportDecisions_->setEnabled(false); exportReport_->setEnabled(Ready); return;
         }
         const bool ready = merge_ && !busy();
         saveWork_->setEnabled(ready); loadWork_->setEnabled(ready); recoverWork_->setEnabled(ready); reintegrate_->setEnabled(ready);

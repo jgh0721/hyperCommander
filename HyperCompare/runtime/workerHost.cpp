@@ -11,7 +11,8 @@
 
 namespace hc::compare
 {
-    QJsonObject RunWorker(const QString& Engine, const QJsonObject& Payload, const Budget& OriginalLimits, const WorkerPolicy& Policy)
+    QJsonObject RunWorker(const QString& Engine, const QJsonObject& Payload, const Budget& OriginalLimits, const WorkerPolicy& Policy,
+        const WorkerProgress& Progress)
     {
         auto Limits = OriginalLimits;
         const auto unavailable = [&](const QString& Reason) { return QJsonObject{{"status", "Unavailable"}, {"reason", Reason}, {"engine", Engine}}; };
@@ -30,7 +31,8 @@ namespace hc::compare
         if (const auto reason = stopped(); !reason.isEmpty()) return unavailable(reason);
         const auto nonce = QUuid::createUuid().toString(QUuid::WithoutBraces);
         const auto digest = QString::fromLatin1(QCryptographicHash::hash(QJsonDocument(Payload).toJson(QJsonDocument::Compact), QCryptographicHash::Sha256).toHex());
-        const auto request = QJsonDocument(QJsonObject{{"schema", 1}, {"nonce", nonce}, {"engine", Engine}, {"digest", digest}, {"request", Payload}}).toJson(QJsonDocument::Compact);
+        const auto request = QJsonDocument(QJsonObject{{"schema", 1}, {"nonce", nonce}, {"engine", Engine}, {"digest", digest},
+            {"request", Payload}, {"progress", bool(Progress)}}).toJson(QJsonDocument::Compact);
         if (request.size() > Policy.requestBytes_) return unavailable("WorkerInputLimit");
         // Two named mutex slots bound workers across GUI windows and CLI processes
         // in this logon session. Abandoned ownership is recoverable after a crash.
@@ -75,7 +77,8 @@ namespace hc::compare
         info.ProcessMemoryLimit = memory.bytes_; info.BasicLimitInformation.ActiveProcessLimit = 1;
         if (!job.handle_ || !SetInformationJobObject(job.handle_, JobObjectExtendedLimitInformation, &info, sizeof(info))) return unavailable("WorkerIsolation");
         QProcess process; process.setCreateProcessArgumentsModifier([](QProcess::CreateProcessArguments* Args) { Args->flags |= CREATE_NO_WINDOW; });
-        process.start(QCoreApplication::applicationDirPath() + "/HyperCompareCli.exe", {"-internal-worker"});
+        process.start(QCoreApplication::applicationDirPath() + "/HyperCompareCli.exe",
+            {Engine == "image.qt" ? "-internal-image-worker" : "-internal-worker"});
         if (!process.waitForStarted(500)) return unavailable("WorkerStart");
         struct ProcessGuard { QProcess& process_; ~ProcessGuard() { if (process_.state() != QProcess::NotRunning) { process_.kill(); process_.waitForFinished(1000); } } } guard{process};
         const HANDLE child = OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE, FALSE, DWORD(process.processId()));
@@ -84,16 +87,32 @@ namespace hc::compare
         if (const auto reason = stopped(); !reason.isEmpty()) return unavailable(reason);
         if (process.write(request) != request.size()) return unavailable("WorkerInput");
         process.closeWriteChannel(); QByteArray response; qsizetype stderrBytes = 0;
+        const auto validEnvelope = [&](const QJsonObject& Frame) {
+            return Frame["schema"].toInt() == 1 && Frame["nonce"] == nonce && Frame["engine"] == Engine && Frame["digest"] == digest;
+        };
+        qsizetype previewBytes = 0;
         for (;;)
         {
             if (const auto reason = stopped(); !reason.isEmpty()) return unavailable(reason);
             process.waitForFinished(20); response += process.readAllStandardOutput(); stderrBytes += process.readAllStandardError().size();
+            if (Progress) {
+                qsizetype begin = 0;
+                for (qsizetype end; (end = response.indexOf('\n', begin)) >= 0; begin = end + 1) {
+                    const auto size = end - begin;
+                    previewBytes += size;
+                    if (size > 512 * 1024 || previewBytes > 4 * 1024 * 1024) return unavailable("WorkerOutputLimit");
+                    const auto frame = QJsonDocument::fromJson(response.sliced(begin, size)).object();
+                    if (!validEnvelope(frame) || !frame["preview"].isObject()) return unavailable("WorkerProtocol");
+                    Progress(frame["preview"].toObject());
+                }
+                if (begin) response.remove(0, begin);
+            }
             if (response.size() > Policy.responseBytes_ || stderrBytes > 1024 * 1024) return unavailable("WorkerOutputLimit");
             if (process.state() == QProcess::NotRunning) break;
         }
         if (process.exitStatus() != QProcess::NormalExit || process.exitCode() != 0) return unavailable("WorkerFailure");
         QJsonParseError error; auto result = QJsonDocument::fromJson(response, &error).object();
-        if (error.error != QJsonParseError::NoError || result["schema"].toInt() != 1 || result["nonce"] != nonce || result["engine"] != Engine || result["digest"] != digest ||
+        if (error.error != QJsonParseError::NoError || !validEnvelope(result) ||
             !QStringList{"Complete", "Partial", "Unavailable"}.contains(result["status"].toString())) return unavailable("WorkerProtocol");
         result.remove("nonce"); result["workerMemoryLimitBytes"] = double(memory.bytes_); return result;
     }

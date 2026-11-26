@@ -21,7 +21,9 @@ namespace hc::compare
             if (Input.mode_ == "merge" || !Input.output_.isEmpty()) throw Failure("BinaryMergeUnsupported");
             if (!Input.base_.isEmpty() || !Input.file3_.isEmpty()) throw Failure("BinaryThreeUnsupported");
             if (!Input.headless_ || Input.hex_) {
-                Value.binary_ = CompareBinary({OpenBinary(Input.file1_, Limits), OpenBinary(Input.file2_, Limits)}, Input.hexAlignment_, Limits);
+                Value.binary_ = Input.binaryProgress_
+                    ? CompareBinaryFiles({Input.file1_, Input.file2_}, Input.hexAlignment_, Limits, *Input.binaryProgress_)
+                    : CompareBinary({OpenBinary(Input.file1_, Limits), OpenBinary(Input.file2_, Limits)}, Input.hexAlignment_, Limits);
                 Value.extension_ = Value.binary_->Json(); Value.operation_ = "compare-binary";
                 Value.exitCode_ = Value.binary_->changeCount_ ? 1 : 0; Value.outcome_ = Value.exitCode_ ? "Different" : "Equal"; return;
             }
@@ -90,16 +92,25 @@ namespace hc::compare
         struct Extension { QString format_, engine_, schema_, operation_, validation_; };
         const std::vector<Extension>& extensions()
         { static const std::vector<Extension> entries{{"png", "image.png", "image.rgba.v1", "compare-image", "full-png-decode"},
+            {{}, "image.qt", "image.rgba.v1", "compare-image", "first-or-primary-frame-decode"},
             {"zip", "container.zip", "archive.entries.v1", "compare-archive", "all-zip-entries-verified"},
             {"docx", "office.docx", "office.paragraphs.v1", "compare-document", "docx-main-body-and-part-bytes"}}; return entries; }
         const Extension* extension(const QString& Format)
-        { for (const auto& entry : extensions()) if (entry.format_ == Format) return &entry; return nullptr; }
-        QJsonObject run(const Extension& Engine, const QVector<Snapshot>& Inputs, bool Raster, const Budget& Limits)
+        {
+            for (const auto& entry : extensions())
+                if (entry.format_ == Format || (entry.engine_ == "image.qt" && IsImageComparisonFormat(Format))) return &entry;
+            return nullptr;
+        }
+        QJsonObject run(const Extension& Engine, const QVector<Snapshot>& Inputs, bool Raster, const Budget& Limits,
+            const std::shared_ptr<ComparisonPreviewChannel>& Preview = {}, const QStringList& Formats = {})
         {
             QJsonArray resources; for (const auto& input : Inputs) resources.append(QString::fromLatin1(input.raw_.toBase64()));
             WorkerPolicy policy; policy.timeoutMs_ = 5000; policy.memoryBytes_ = 512 * 1024 * 1024;
             policy.requestBytes_ = policy.responseBytes_ = 48 * 1024 * 1024;
-            auto result = RunWorker(Engine.engine_, {{"resources", resources}, {"raster", Raster}}, Limits, policy);
+            WorkerProgress progress;
+            if (Preview) progress = [Preview](const QJsonObject& Frame) { Preview->ApplyWorkerFrame(Frame); };
+            auto result = RunWorker(Engine.engine_, {{"resources", resources}, {"raster", Raster},
+                {"formats", QJsonArray::fromStringList(Formats)}}, Limits, policy, progress);
             if (result["status"] != "Complete") throw Failure(result["reason"].toString("ExtensionWorkerFailed").toStdString());
             const auto documents = result["documents"].toArray();
             if (documents.size() != Inputs.size() || result["payloadSchema"] != Engine.schema_) throw Failure("ExtensionProtocol");
@@ -110,8 +121,12 @@ namespace hc::compare
                 if (Engine.schema_ == "image.rgba.v1")
                 {
                     const auto width = document["width"].toInt(), height = document["height"].toInt();
-                    if (width <= 0 || height <= 0 || width > 8192 || height > 8192 || qint64(width) * height > 4 * 1024 * 1024) throw Failure("ExtensionProtocol");
-                    if (Raster && document["rgba"].toString().size() != ((qint64(width) * height * 4 + 2) / 3) * 4) throw Failure("ExtensionProtocol");
+                    const auto displayWidth = document["rasterWidth"].toInt(width), displayHeight = document["rasterHeight"].toInt(height);
+                    if (document["format"] != Formats.value(i) || width <= 0 || height <= 0 || width > imageDimensionLimit || height > imageDimensionLimit ||
+                        qint64(width) * height > (Formats.value(i) == "png" ? imageRasterLimit : imagePixelLimit)) throw Failure("ExtensionProtocol");
+                    if (Raster && (displayWidth <= 0 || displayHeight <= 0 || displayWidth > width || displayHeight > height ||
+                        qint64(displayWidth) * displayHeight > imageRasterLimit ||
+                        document["rgba"].toString().size() != ((qint64(displayWidth) * displayHeight * 4 + 2) / 3) * 4)) throw Failure("ExtensionProtocol");
                 }
                 else if (document["entryCount"].toInt(-1) < 0 || document["entryCount"].toInt() > 10000 || result["entries"].toArray().size() > 20000) throw Failure("ExtensionProtocol");
                 if (Engine.schema_ == "office.paragraphs.v1")
@@ -138,7 +153,7 @@ namespace hc::compare
     {
         if (Format == "7z" || Format == "rar") { const auto result = RunArchiveWorker({Input}, {}, {}, Limits); return {{"validation", "all-archive-ordinal-streams-verified"}, {"document", result["documents"].toArray()[0]}}; }
         const auto* entry = extension(Format); if (!entry) throw Failure("NoRegisteredEngine");
-        const auto result = run(*entry, {Input}, false, Limits);
+        const auto result = run(*entry, {Input}, false, Limits, {}, {Format});
         auto document = result["documents"].toArray()[0].toObject();
         if (entry->schema_ == "office.paragraphs.v1") { document["paragraphCount"] = document["paragraphs"].toArray().size(); document.remove("paragraphs"); }
         return {{"validation", entry->validation_}, {"document", document}};
@@ -159,16 +174,20 @@ namespace hc::compare
         const auto* descriptor = FindComparisonEngine(format); if (!descriptor) throw Failure("NoRegisteredEngine");
         if (Input.mode_ == "merge" || !Input.output_.isEmpty()) throw Failure("ExtensionMergeUnsupported");
         if (!Input.base_.isEmpty() || !Input.file3_.isEmpty()) throw Failure("ExtensionThreeUnsupported");
-        if (InspectResourceFormat(Input.file2_, Limits) != format) throw Failure("MixedInputFormats");
+        const auto RightFormat = InspectResourceFormat(Input.file2_, Limits);
+        if (RightFormat != format) {
+            if (!IsImageComparisonFormat(format) || !IsImageComparisonFormat(RightFormat)) throw Failure("MixedInputFormats");
+            if (format == "png") entry = extension(RightFormat);
+        }
         Value.operation_ = entry->operation_;
         for (const auto& path : {Input.file1_, Input.file2_}) Value.inputs_.append(ReadFileSnapshot(path, descriptor->maxInputBytes_, Limits));
-        Value.extension_ = run(*entry, Value.inputs_, !Input.headless_, Limits);
+        Value.extension_ = run(*entry, Value.inputs_, !Input.headless_, Limits, Input.preview_, {format, RightFormat});
         const bool equal = Value.inputs_[0].raw_ == Value.inputs_[1].raw_;
         if (entry->schema_ == "image.rgba.v1")
         {
             const auto pairs = Value.extension_["pairs"].toArray(); if (pairs.size() != 1) throw Failure("ExtensionProtocol");
             const auto pair = pairs[0].toObject(); const auto count = pair["differentPixels"].toInteger(-1);
-            if (count < 0 || count > 8 * 1024 * 1024 || pair["rawEqual"].toBool() != equal || pair["pixelEqual"].toBool() != (count == 0)) throw Failure("ExtensionProtocol");
+            if (count < 0 || count > 2 * imagePixelLimit || pair["rawEqual"].toBool() != equal || pair["pixelEqual"].toBool() != (count == 0)) throw Failure("ExtensionProtocol");
         }
         else if (Value.extension_["rawEqual"].toBool() != equal) throw Failure("ExtensionProtocol");
         Value.exitCode_ = equal ? 0 : 1; Value.outcome_ = equal ? "Equal" : "Different";

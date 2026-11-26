@@ -69,6 +69,35 @@ private slots:
             if(Mode!="none"){QCOMPARE(C->changeCount_,qint64(1));QCOMPARE(C->Change(0).size_[0],qint64(0));QCOMPARE(C->Change(0).size_[1],qint64(9));QCOMPARE(C->Position(0,64),qint64(73));}
         }
     }
+    void streamedFilesKeepFinalIndex()
+    {
+        constexpr qsizetype BlockSize = 1024 * 1024;
+        QTemporaryDir Dir;
+        const std::array<QString, 2> Paths{Dir.filePath("left.bin"), Dir.filePath("right.bin")};
+        QByteArray Left(2 * BlockSize + 129, 'a');
+        Left.replace(BlockSize + 30, 16, "0123456789ABCDEF");
+        auto Right = Left;
+        Right.insert(BlockSize + 15, "inserted");
+        Right.append("tail");
+        for (int Side = 0; Side < 2; ++Side) {
+            QFile File(Paths[Side]); QVERIFY(File.open(QIODevice::WriteOnly));
+            const auto& Bytes = Side ? Right : Left;
+            QCOMPARE(File.write(Bytes), qint64(Bytes.size()));
+        }
+        const std::array<BinaryDocument, 2> Documents{OpenBinary(Paths[0], {}), OpenBinary(Paths[1], {})};
+        for (const auto& Mode : {QString("none"), QString("fast"), QString("complete")}) {
+            BinaryProgressChannel Progress;
+            const auto Expected = CompareBinary(Documents, Mode, {});
+            const auto Final = CompareBinaryFiles(Paths, Mode, {}, Progress);
+            const auto Preview = Progress.Take();
+            QVERIFY(Preview && Preview->pending_ && !Final->pending_);
+            QCOMPARE(Final->Json(), Expected->Json());
+            QCOMPARE(Preview->runCount_, Final->runCount_);
+            QCOMPARE(Preview->Change(Preview->changeCount_ - 1).position_, Final->Change(Final->changeCount_ - 1).position_);
+            QCOMPARE(ReadBinary(Preview->documents_[1], Right.size() - 4, 4), QByteArray("tail"));
+            QVERIFY(!Progress.Take());
+        }
+    }
     void editsAndSearch()
     {
         auto Original=BinaryFromBytes("abcdefgh"),Insert=BinaryFromBytes("XYZ");auto Changed=ReplaceBinary(Original,2,4,Insert,0,3);

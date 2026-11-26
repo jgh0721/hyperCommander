@@ -70,19 +70,30 @@ namespace hc::compare
         if (error.error != QJsonParseError::NoError || envelope["schema"].toInt() != 1 || nonce.size() != 36 || digest.size() != 64 ||
             digest != QString::fromLatin1(QCryptographicHash::hash(QJsonDocument(payload).toJson(QJsonDocument::Compact), QCryptographicHash::Sha256).toHex())) return 2;
         QJsonObject result;
+        const auto identify = [&](QJsonObject Frame) {
+            Frame["schema"] = 1; Frame["nonce"] = nonce; Frame["engine"] = engine; Frame["digest"] = digest;
+            return QJsonDocument(Frame).toJson(QJsonDocument::Compact);
+        };
+        WorkerProgress progress;
+        qsizetype previewBytes = 0;
+        if (envelope["progress"].toBool()) progress = [&](const QJsonObject& Preview) {
+            auto frame = identify({{"preview", Preview}});
+            if (frame.size() > 512 * 1024 || previewBytes + frame.size() > 4 * 1024 * 1024) return;
+            previewBytes += frame.size(); frame += '\n';
+            if (output.write(frame) != frame.size() || !output.flush()) throw Failure("WorkerOutput");
+        };
         try
         {
             if (engine == "search.text") result = searchText(payload);
             else if (engine == "source.tree-sitter") result = SemanticWorkerRequest(payload);
-            else if (engine == "image.png") result = PngWorkerRequest(payload);
-            else if (engine == "container.zip") result = ArchiveWorkerRequest(payload);
-            else if (engine == "container.7zip") result = NativeArchiveWorkerRequest(payload);
-            else if (engine == "office.docx") result = DocxWorkerRequest(payload);
+            else if (engine == "image.png" || engine == "image.qt") result = ImageWorkerRequest(payload, progress);
+            else if (engine == "container.zip") result = ArchiveWorkerRequest(payload, progress);
+            else if (engine == "container.7zip") result = NativeArchiveWorkerRequest(payload, progress);
+            else if (engine == "office.docx") result = DocxWorkerRequest(payload, progress);
             else throw Failure("WorkerEngineUnsupported");
         }
         catch (const std::exception& failure) { result = {{"status", "Unavailable"}, {"reason", QString::fromUtf8(failure.what())}}; }
-        result["schema"] = 1; result["nonce"] = nonce; result["engine"] = engine; result["digest"] = digest;
-        const auto response = QJsonDocument(result).toJson(QJsonDocument::Compact);
+        const auto response = identify(std::move(result));
         if (response.size() > 64 * 1024 * 1024 || output.write(response) != response.size() || !output.flush()) return 2;
         return 0;
     }

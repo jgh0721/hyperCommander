@@ -16,6 +16,8 @@
 namespace hc::compare
 {
     struct BinaryComparison;
+    class BinaryProgressChannel;
+    class ComparisonPreviewChannel;
     struct LargeTextComparison;
     struct ArchiveSession;
     class SourceDocuments;
@@ -58,6 +60,8 @@ namespace hc::compare
         DirectoryPolicy directory_;
         std::array<int, 2> directoryPair_{0, 1};
         std::shared_ptr<DirectoryProgressChannel> directoryProgress_;
+        std::shared_ptr<BinaryProgressChannel> binaryProgress_;
+        std::shared_ptr<ComparisonPreviewChannel> preview_;
         std::shared_ptr<ComparisonProgress> progress_;
         bool timeoutExplicit_ = false;
         int timeoutMs_ = 60000, memoryMiB_ = 2048;
@@ -75,6 +79,31 @@ namespace hc::compare
     {
         std::size_t begin_ = 0, end_ = 0, otherBegin_ = 0, otherEnd_ = 0;
     };
+    struct ComparisonPreview
+    {
+        enum class Kind { Text, Image, Archive, Document };
+        Kind kind_ = Kind::Text;
+        std::array<QByteArray, 3> text_;
+        std::array<QJsonObject, 2> images_;
+        std::array<std::size_t, 2> compared_{};
+        std::vector<PairChange> changes_;
+        QJsonArray entries_;
+        std::uint64_t different_ = 0;
+        std::uint64_t generation_ = 0;
+    };
+    class ComparisonPreviewChannel
+    {
+    public:
+        void SetText(int Side, QByteArrayView Utf8);
+        void SetLines(std::size_t Left, std::size_t Right, std::span<const Edit> Edits);
+        void ApplyWorkerFrame(const QJsonObject& Frame);
+        std::optional<ComparisonPreview> Take();
+    private:
+        std::mutex mutex_;
+        ComparisonPreview value_;
+        bool changed_ = false;
+    };
+    Budget WithTextPreview(Budget Limits, const std::shared_ptr<ComparisonPreviewChannel>& Preview);
     // Immutable GUI metadata for one pair of already decoded input snapshots.
     // No replacement payloads or extra copies of source text are retained.
     struct PairComparison

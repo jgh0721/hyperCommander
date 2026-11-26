@@ -1,5 +1,5 @@
 ﻿#pragma once
-#include "core/compare.hpp"
+#include "workerHost.hpp"
 #include <miniz.h>
 #include <QByteArray>
 #include <QJsonObject>
@@ -29,6 +29,6 @@ namespace hc::compare
         QVector<Entry> entries_;
         QString digest_;
     };
-    QJsonObject ArchiveWorkerRequest(const QJsonObject& Payload);
-    QJsonObject DocxWorkerRequest(const QJsonObject& Payload);
+    QJsonObject ArchiveWorkerRequest(const QJsonObject& Payload, const WorkerProgress& Progress = {});
+    QJsonObject DocxWorkerRequest(const QJsonObject& Payload, const WorkerProgress& Progress = {});
 }

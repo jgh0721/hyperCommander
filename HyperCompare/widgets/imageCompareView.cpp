@@ -2,6 +2,7 @@
 #include "imageCompareView.hpp"
 #include "comparePalette.hpp"
 #include "core/compare.hpp"
+#include "runtime/extensionEngine.hpp"
 #include <QDir>
 #include <QColorSpace>
 #include <QComboBox>
@@ -22,16 +23,17 @@ namespace hc::compare
         class ImageCanvas final : public QWidget
         {
         public:
-            ImageCanvas(QImage Image, QRect Bounds, QWidget* Parent) : QWidget(Parent), image_(std::move(Image)), bounds_(Bounds) {}
-            QSize sizeHint() const override { return zoom_ > 0 ? image_.size() * zoom_ : QSize(512, 384); }
+            ImageCanvas(QImage Image, QSize Original, QRect Bounds, QWidget* Parent)
+                : QWidget(Parent), image_(std::move(Image)), original_(Original), bounds_(Bounds) {}
+            QSize sizeHint() const override { return zoom_ > 0 ? original_ * zoom_ : QSize(512, 384); }
             QSize minimumSizeHint() const override { return {1, 1}; }
             void SetZoom(double Zoom) { zoom_ = Zoom; if (zoom_ > 0) resize(sizeHint()); updateGeometry(); update(); }
         protected:
             void paintEvent(QPaintEvent* Event) override
             {
                 QPainter painter(this); painter.fillRect(rect(), palette().window());
-                const double scale = zoom_ > 0 ? zoom_ : std::min(double(width()) / image_.width(), double(height()) / image_.height());
-                const QSizeF size(image_.width() * scale, image_.height() * scale);
+                const double scale = zoom_ > 0 ? zoom_ : std::min(double(width()) / original_.width(), double(height()) / original_.height());
+                const QSizeF size(original_.width() * scale, original_.height() * scale);
                 const QRectF target(QPointF(zoom_ > 0 ? 0 : (width() - size.width()) / 2, zoom_ > 0 ? 0 : (height() - size.height()) / 2), size);
                 painter.save(); painter.setClipRect(target);
                 const auto visible = Event->rect().intersected(target.toAlignedRect());
@@ -51,7 +53,7 @@ namespace hc::compare
                 painter.restore();
             }
         private:
-            QImage image_; QRect bounds_; double zoom_ = 0;
+            QImage image_; QSize original_; QRect bounds_; double zoom_ = 0;
         };
     }
     ImageCompareView::ImageCompareView(const QJsonObject& Comparison, const QStringList& Paths, QWidget* Parent) : ExtensionView(Parent)
@@ -68,23 +70,34 @@ namespace hc::compare
         toolbar->addWidget(zoom); toolbar->addWidget(status, 1); layout->addLayout(toolbar);
         auto* split = new QSplitter(Qt::Horizontal, this); layout->addWidget(split, 1); split->setChildrenCollapsible(false);
         std::array<ImageCanvas*, 2> canvases{}; std::array<QScrollArea*, 2> areas{};
+        bool reduced = false, representative = false;
         for (int side = 0; side < 2; ++side)
         {
             const auto document = documents[side].toObject(); const int width = document["width"].toInt(), height = document["height"].toInt();
+            const int rasterWidth = document["rasterWidth"].toInt(width), rasterHeight = document["rasterHeight"].toInt(height);
             auto decoded = QByteArray::fromBase64Encoding(document["rgba"].toString().toLatin1(), QByteArray::AbortOnBase64DecodingErrors);
-            if (!decoded || width <= 0 || height <= 0 || width > 8192 || height > 8192 || qint64(width) * height > 4 * 1024 * 1024 || decoded.decoded.size() != qint64(width) * height * 4) throw Failure("ImageViewPayload");
-            images_[side] = QImage(reinterpret_cast<const uchar*>(decoded.decoded.constData()), width, height, width * 4, QImage::Format_RGBA8888).copy();
+            if (!decoded || width <= 0 || height <= 0 || width > imageDimensionLimit || height > imageDimensionLimit ||
+                rasterWidth <= 0 || rasterHeight <= 0 || rasterWidth > width || rasterHeight > height ||
+                qint64(rasterWidth) * rasterHeight > imageRasterLimit || decoded.decoded.size() != qint64(rasterWidth) * rasterHeight * 4)
+                throw Failure("ImageViewPayload");
+            reduced |= rasterWidth != width || rasterHeight != height;
+            representative |= document["frameScope"] == "first-or-primary";
+            images_[side] = QImage(reinterpret_cast<const uchar*>(decoded.decoded.constData()), rasterWidth, rasterHeight,
+                rasterWidth * 4, QImage::Format_RGBA8888).copy();
             if (images_[side].isNull()) throw Failure("ImageViewPayload"); images_[side].setColorSpace(QColorSpace::SRgb);
             auto* pane = new QWidget(split); auto* column = new QVBoxLayout(pane); column->setContentsMargins(0, 0, 0, 0);
             auto* title = new QLabel(tr("%1 · %2 × %3").arg(QDir::toNativeSeparators(Paths.value(side))).arg(width).arg(height), pane); title->setWordWrap(true); column->addWidget(title);
             areas[side] = new QScrollArea(pane); areas[side]->setObjectName(QString("imageArea%1").arg(side)); areas[side]->setWidgetResizable(true);
-            canvases[side] = new ImageCanvas(images_[side], bounds.intersected(QRect(0, 0, width, height)), areas[side]); areas[side]->setWidget(canvases[side]); column->addWidget(areas[side], 1);
+            canvases[side] = new ImageCanvas(images_[side], {width, height}, bounds.intersected(QRect(0, 0, width, height)), areas[side]); areas[side]->setWidget(canvases[side]); column->addWidget(areas[side], 1);
         }
         connect(zoom, &QComboBox::currentIndexChanged, this, [zoom, canvases, areas] {
             const auto scale = zoom->currentData().toDouble();
             for (int side = 0; side < 2; ++side) { areas[side]->setWidgetResizable(scale == 0); canvases[side]->SetZoom(scale); }
         });
-        auto* policy = new QLabel(tr("원본 RGBA8 값을 비교합니다. 표시에는 sRGB 변환을 적용하며, 색상 정보가 없으면 sRGB로 표시합니다. 파일 바이트 차이는 메타데이터·압축 차이도 포함합니다."), this);
+        auto policyText = tr("원본 해상도에서 RGBA8 값을 비교합니다. 표시에는 sRGB 변환을 적용하며, 파일 바이트 차이는 메타데이터·압축 차이도 포함합니다.");
+        if (representative) policyText += tr(" 여러 프레임이나 페이지가 있는 파일은 첫 프레임 또는 대표 이미지를 비교합니다.");
+        if (reduced) policyText += tr(" 큰 이미지는 축소본으로 표시합니다.");
+        auto* policy = new QLabel(policyText, this);
         policy->setWordWrap(true); layout->addWidget(policy);
     }
 }

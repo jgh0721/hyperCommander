@@ -34,6 +34,7 @@
 #include <QCryptographicHash>
 #include <QBuffer>
 #include <QImage>
+#include <QImageReader>
 #include <QtEndian>
 #include <QtTest>
 #include <QTemporaryDir>
@@ -507,6 +508,63 @@ private slots:
         request.mode_ = "probe"; result = Execute(request, std::make_shared<std::atomic_bool>(false), false); QCOMPARE(result.exitCode_, 0);
         request.mode_ = "merge"; result = Execute(request, std::make_shared<std::atomic_bool>(false), false); QVERIFY(!result.error_.isEmpty());
     }
+    void progressiveComparisonResults()
+    {
+        QTemporaryDir dir;
+        Request request;
+        const auto canceled = std::make_shared<std::atomic_bool>(false);
+        const auto compareFiles = [&](const QString& Extension, const QByteArray& Left, const QByteArray& Right) {
+            request.file1_ = dir.filePath("left." + Extension);
+            request.file2_ = dir.filePath("right." + Extension);
+            write(request.file1_, Left); write(request.file2_, Right);
+            request.preview_ = std::make_shared<ComparisonPreviewChannel>();
+            return Execute(request, canceled, false);
+        };
+        auto result = compareFiles("txt", "same\nleft\n", "same\nright\n");
+        QVERIFY2(result.error_.isEmpty(), qPrintable(result.error_));
+        auto preview = request.preview_->Take();
+        QVERIFY(preview && preview->kind_ == ComparisonPreview::Kind::Text);
+        QCOMPARE(preview->compared_[0], std::size_t(2));
+        QCOMPARE(preview->changes_.front().begin_, result.edits_.front().begin_);
+        QCOMPARE(preview->text_[0], "same\nleft\n");
+
+        QImage image(20, 256, QImage::Format_RGBA8888); image.fill(Qt::white);
+        auto changed = image.copy(); changed.setPixelColor(2, 42, Qt::black);
+        result = compareFiles("png", png(image), png(changed));
+        QVERIFY2(result.error_.isEmpty(), qPrintable(result.error_));
+        preview = request.preview_->Take();
+        QVERIFY(preview && preview->kind_ == ComparisonPreview::Kind::Image);
+        QVERIFY(!preview->images_[0].isEmpty() && !preview->images_[1].isEmpty());
+        QCOMPARE(preview->compared_[0], std::size_t(256));
+        QCOMPARE(preview->different_, std::uint64_t(1));
+
+        const auto left = test::StoredZip({{"same.txt", "same"}, {"left.txt", "left"}, {"change.txt", "before"}});
+        const auto right = test::StoredZip({{"same.txt", "same"}, {"right.txt", "right"}, {"change.txt", "after"}});
+        for (const auto& engine : {QString("zip"), QString("native")}) {
+            request.archiveEngine_ = engine;
+            result = compareFiles("zip", left, right);
+            QVERIFY2(result.error_.isEmpty(), qPrintable(result.error_));
+            preview = request.preview_->Take();
+            QVERIFY(preview && preview->kind_ == ComparisonPreview::Kind::Archive);
+            QCOMPARE(preview->compared_[0], std::size_t(4));
+            QMap<QString, QString> expected, published;
+            for (const auto& value : result.extension_["entries"].toArray()) {
+                const auto item = value.toObject(); expected[item["path"].toString()] = item["state"].toString();
+            }
+            for (const auto& value : preview->entries_) {
+                const auto item = value.toObject(); published[item["path"].toString()] = item["state"].toString();
+            }
+            QCOMPARE(published, expected);
+        }
+        result = compareFiles("docx", test::Docx(test::Paragraph("left paragraph")), test::Docx(test::Paragraph("right paragraph")));
+        QVERIFY2(result.error_.isEmpty(), qPrintable(result.error_));
+        preview = request.preview_->Take();
+        QVERIFY(preview && preview->kind_ == ComparisonPreview::Kind::Document);
+        QCOMPARE(preview->text_[0], "left paragraph\n");
+        QCOMPARE(preview->compared_[0], std::size_t(1));
+        QCOMPARE(preview->different_, std::uint64_t(1));
+        QCOMPARE(result.extension_["changes"].toArray().size(), 1);
+    }
     void docxScopeStrictAndPackageChanges()
     {
         QTemporaryDir dir; Request request; request.file1_ = dir.filePath("left.docx"); request.file2_ = dir.filePath("right.docx"); request.headless_ = true;
@@ -682,6 +740,78 @@ private slots:
         QVERIFY(process.waitForFinished(10000)); QCOMPARE(process.exitCode(), 0);
         const auto report = QJsonDocument::fromJson(process.readAllStandardOutput()).object(); QCOMPARE(report["extension"].toObject()["payloadSchema"].toString(), "image.rgba.v1");
         QVERIFY(!report["extension"].toObject()["documents"].toArray()[0].toObject().contains("rgba"));
+    }
+    void viewerCodecsAndMixedImageComparison()
+    {
+        QVERIFY(!IsImageComparisonFormat("pdf"));
+        for (const auto& extension : QImageReader::supportedImageFormats())
+            if (extension != "pdf") QVERIFY2(IsImageComparisonFormat(QString::fromLatin1(extension)), extension.constData());
+        QTemporaryDir dir;
+        Request request;
+        auto cancel = std::make_shared<std::atomic_bool>(false);
+        QImage image(40, 24, QImage::Format_RGB32); image.fill(Qt::white);
+        request.file1_ = dir.filePath("left.png"); write(request.file1_, png(image));
+        for (const auto& item : {std::pair{"jpg", "jpeg"}, {"bmp", "bmp"}, {"tif", "tiff"}, {"webp", "webp"}, {"ppm", "ppm"}}) {
+            QByteArray bytes; QBuffer buffer(&bytes); buffer.open(QIODevice::WriteOnly);
+            QVERIFY2(image.save(&buffer, item.second), item.first);
+            request.file2_ = dir.filePath("right." + QString::fromLatin1(item.first));
+            write(request.file2_, bytes);
+            request.preview_ = std::make_shared<ComparisonPreviewChannel>();
+            const auto result = Execute(request, cancel, false);
+            QVERIFY2(result.error_.isEmpty(), qPrintable(result.error_));
+            QCOMPARE(result.operation_, "compare-image");
+            QCOMPARE(result.extension_["engine"], "image.qt");
+            const auto document = result.extension_["documents"].toArray()[1].toObject();
+            QCOMPARE(document["width"].toInt(), 40);
+            QCOMPARE(document["height"].toInt(), 24);
+            QCOMPARE(document["frameScope"], "first-or-primary");
+            if (QByteArrayView(item.first) == "bmp")
+                QVERIFY(result.extension_["pairs"].toArray()[0].toObject()["pixelEqual"].toBool());
+            auto preview = request.preview_->Take();
+            QVERIFY(preview && preview->kind_ == ComparisonPreview::Kind::Image && preview->compared_[0] == 24);
+            QVERIFY(!preview->images_[1].isEmpty());
+        }
+        request.mode_ = "probe";
+        const auto probe = Execute(request, cancel, false);
+        QVERIFY(probe.engineProbe_["compareAvailable"].toBool());
+        QCOMPARE(probe.engineProbe_["engine"].toObject()["id"], "image.qt");
+        request.mode_ = "auto";
+        request.file2_ = dir.filePath("source.svg");
+        write(request.file2_, "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"40\" height=\"24\"><text x=\"1\" y=\"18\">image</text></svg>");
+        const auto svg = Execute(request, cancel, false);
+        QVERIFY2(svg.error_.isEmpty(), qPrintable(svg.error_));
+        QCOMPARE(svg.extension_["documents"].toArray()[1].toObject()["format"], "svg");
+        request.file2_ = dir.filePath("first.gif");
+        write(request.file2_, QByteArray::fromBase64("R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"));
+        const auto gif = Execute(request, cancel, false);
+        QVERIFY2(gif.error_.isEmpty(), qPrintable(gif.error_));
+        QCOMPARE(gif.extension_["documents"].toArray()[1].toObject()["width"].toInt(), 1);
+        request.file2_ = dir.filePath("source.tga");
+        write(request.file2_, QByteArray::fromHex(
+            "0000020000000000000000000200010018200000ff00ff00000000000000000054525545564953494f4e2d5846494c452e00"));
+        const auto tga = Execute(request, cancel, false);
+        QVERIFY2(tga.error_.isEmpty(), qPrintable(tga.error_));
+        QCOMPARE(tga.extension_["documents"].toArray()[1].toObject()["format"], "tga");
+        request.file2_ = dir.filePath("invalid.jpg"); write(request.file2_, "invalid JPEG");
+        QCOMPARE(Execute(request, cancel, false).error_, "ImageDecodeFailed");
+    }
+    void largeImageUsesOriginalPixelCoordinates()
+    {
+        QTemporaryDir dir;
+        Request request; request.file1_ = dir.filePath("left.ppm"); request.file2_ = dir.filePath("right.ppm");
+        constexpr int width = 2300, height = 2000;
+        QByteArray source("P6\n2300 2000\n255\n");
+        source.append(QByteArray(width * height * 3, '\0'));
+        write(request.file1_, source); source.back() = char(255); write(request.file2_, source);
+        const auto result = Execute(request, std::make_shared<std::atomic_bool>(false), false);
+        QVERIFY2(result.error_.isEmpty(), qPrintable(result.error_));
+        const auto pair = result.extension_["pairs"].toArray()[0].toObject();
+        QCOMPARE(pair["differentPixels"].toInt(), 1);
+        QCOMPARE(pair["bounds"].toObject(), (QJsonObject{{"x", width - 1}, {"y", height - 1}, {"width", 1}, {"height", 1}}));
+        const auto document = result.extension_["documents"].toArray()[0].toObject();
+        QCOMPARE(document["width"].toInt(), width); QCOMPARE(document["height"].toInt(), height);
+        QCOMPARE(document["rasterWidth"].toInt(), 2048);
+        QVERIFY(document["rasterHeight"].toInt() < height);
     }
     void comparisonReportStorageAndCoverage()
     {

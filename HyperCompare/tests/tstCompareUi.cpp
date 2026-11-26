@@ -41,6 +41,7 @@
 #include "zipFixture.hpp"
 #include "docxFixture.hpp"
 #include <QPlainTextEdit>
+#include <QTextBlock>
 #include <QBuffer>
 #include <QPainter>
 #include <QScrollArea>
@@ -3153,11 +3154,15 @@ private slots:
             QFile File(Path); QVERIFY(File.open(QIODevice::WriteOnly));
             QVERIFY(File.resize(Size)); QVERIFY(File.seek(0));
             QCOMPARE(File.write(QByteArray::fromHex("1a45dfa3000102")), qint64(7));
-            if (Path == Input.file2_) { QVERIFY(File.seek(Size - 1)); QCOMPARE(File.write("x", 1), qint64(1)); }
+            if (Path == Input.file2_) {
+                QVERIFY(File.seek(6)); QCOMPARE(File.write("y", 1), qint64(1));
+                QVERIFY(File.seek(Size - 1)); QCOMPARE(File.write("x", 1), qint64(1));
+            }
         }
         CompareWindow Window(Input); Window.show();
         auto* Status = Window.findChild<QLabel*>("compareStatus"); QVERIFY(Status);
-        int Ticks = 0; bool SawProgress = false; qint64 LongestGap = 0;
+        int Ticks = 0; bool SawProgress = false, SawComparedPrefix = false;
+        qint64 LongestGap = 0, FirstPrefix = 0, LargestPrefix = 0;
         QElapsedTimer Elapsed; Elapsed.start(); qint64 Last = 0;
         QTimer Interaction; Interaction.setInterval(20);
         connect(&Interaction, &QTimer::timeout, &Window, [&] {
@@ -3167,17 +3172,27 @@ private slots:
             Window.resize(1100 + Ticks % 3, 720 + Ticks % 2);
             QTest::mouseClick(Status, Qt::LeftButton);
             if (auto* Hex = Window.findChild<HexCompareView*>("hc.compare.hex")) {
-                if (auto* Pane = Hex->findChild<QWidget*>("hexPane0")) Pane->setFocus();
+                if (auto* Pane = Hex->findChild<QWidget*>("hexPane0")) {
+                    Pane->setFocus();
+                    const auto Preview = Hex->Comparison();
+                    SawComparedPrefix |= Preview->pending_ && Preview->length_ < Size && Preview->different_ == 1 &&
+                        Pane->isVisible() && Pane->accessibleDescription().contains("UInt8=26");
+                    if (Preview->pending_ && Preview->length_ < Size) {
+                        if (!FirstPrefix) FirstPrefix = Preview->length_;
+                        LargestPrefix = std::max(LargestPrefix, Preview->length_);
+                    }
+                }
             }
         });
         Interaction.start();
         QTRY_VERIFY_WITH_TIMEOUT(Window.findChild<HexCompareView*>("hc.compare.hex"), 60000);
         auto* Hex = Window.findChild<HexCompareView*>("hc.compare.hex");
-        QTRY_VERIFY_WITH_TIMEOUT(!Hex->Busy(), 30000);
+        QTRY_VERIFY_WITH_TIMEOUT(!Hex->Busy() && !Hex->Comparison()->pending_, 60000);
         Interaction.stop();
-        QVERIFY(SawProgress); QVERIFY(Ticks >= 3);
+        QVERIFY(SawProgress); QVERIFY(SawComparedPrefix); QVERIFY(LargestPrefix > FirstPrefix); QVERIFY(Ticks >= 3);
         QVERIFY2(LongestGap < 2000, qPrintable(QString("UI event gap: %1 ms").arg(LongestGap)));
-        QCOMPARE(Hex->Comparison()->different_, qint64(1)); QVERIFY(!Hex->Dirty());
+        QCOMPARE(Hex->Comparison()->length_, Size);
+        QCOMPARE(Hex->Comparison()->different_, qint64(2)); QVERIFY(!Hex->Dirty());
         // A GUI request with timeout 0 must also work for subsequent Hex operations.
         Hex->NavigateDifference(1); QTRY_VERIFY_WITH_TIMEOUT(!Hex->Busy(), 10000);
         QVERIFY(!Status->text().contains("Timeout"));
@@ -3185,9 +3200,37 @@ private slots:
 
         CompareWindow Canceled(Input); Canceled.show();
         auto* CancelStatus = Canceled.findChild<QLabel*>("compareStatus");
-        QTRY_VERIFY_WITH_TIMEOUT(CancelStatus->text().contains('%'), 30000);
+        QTRY_VERIFY_WITH_TIMEOUT(CancelStatus->text().contains('%') &&
+            Canceled.findChild<HexCompareView*>("hc.compare.hex"), 30000);
         Canceled.close();
         QTRY_VERIFY_WITH_TIMEOUT(!Canceled.isVisible(), 10000);
+    }
+    void largeTextPreviewDuringRead()
+    {
+        QTemporaryDir dir;
+        Request request; request.file1_ = dir.filePath("left.txt"); request.file2_ = dir.filePath("right.txt");
+        const QByteArray chunk = (QByteArray(240, 'x') + '\n').repeated(4096);
+        for (const auto& path : {request.file1_, request.file2_}) {
+            QFile file(path); QVERIFY(file.open(QIODevice::WriteOnly));
+            QCOMPARE(file.write("start\n"), qint64(6));
+            for (int i = 0; i < 36; ++i) QCOMPARE(file.write(chunk), qint64(chunk.size()));
+            if (path == request.file2_) QCOMPARE(file.write("end\n"), qint64(4));
+        }
+        CompareWindow window(request); window.show();
+        bool sawSource = false;
+        QTimer timer; timer.setInterval(10);
+        connect(&timer, &QTimer::timeout, &window, [&] {
+            if (auto* source = window.findChild<QPlainTextEdit*>("comparePreviewText0"))
+                sawSource |= source->isVisible() && source->isReadOnly() && source->document()->firstBlock().text() == "start";
+        });
+        timer.start();
+        QTRY_VERIFY_WITH_TIMEOUT(window.findChild<ScintillaEditBase*>("largeTextLeft"), 40000);
+        QVERIFY(sawSource);
+        QVERIFY(!window.findChild<QWidget*>("hc.compare.preview"));
+        auto* left = window.findChild<ScintillaEditBase*>("largeTextLeft");
+        QVERIFY(left);
+        QTRY_COMPARE(contents(left).left(6), QByteArray("start\n"));
+        window.close();
     }
     void binaryComparisonWindow()
     {
