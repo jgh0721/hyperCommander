@@ -772,6 +772,21 @@ Result<JobHandle> FileJobUi::Submit(FileOperationRequest Request, OperationConte
     if (Request.operation_ == hc::operations::FileOperation::Delete) Context.fileDeleteWorkers_ = 0;
     Request.fileLockInteractions_ = true;
     Request.calculateSizeBefore_ = hc::settings::AppSettings().CommittedObject()["options"].toObject()["folderSizeBeforeOperations"].toBool(hc::defaults::DefaultValue("options/folderSizeBeforeOperations").toBool());
+    if (!Request.calculateSizeBefore_ && Request.operation_ == hc::operations::FileOperation::Move) {
+        const auto Native = [](const Locator& At) { return At.kind_ == LocatorKind::Local || At.kind_ == LocatorKind::Smb; };
+        if (Native(Request.destination_)) {
+            const bool DestinationNetwork = hc::folders::IsNetwork(Request.destination_);
+            const auto CrossesNetwork = [&](const Locator& Source) {
+                return Native(Source) && hc::folders::IsNetwork(Source) != DestinationNetwork;
+            };
+            // A folder moving across the network boundary is copied and then removed.
+            // Finish its existing discovery plan before removal so progress has a whole-job denominator.
+            Request.calculateSizeBefore_ = Request.selection_ ? CrossesNetwork(Request.selectionRoot_)
+                : std::ranges::any_of(Request.sources_, [&](const auto& Source) {
+                    return Source.entry_.directory_ && CrossesNetwork(Source.entry_.locator_);
+                });
+        }
+    }
     Request.deleteWhileListing_ = hc::settings::AppSettings().CommittedObject()["options"].toObject()["deleteWhileListing"].toBool(hc::defaults::DefaultValue("options/deleteWhileListing").toBool());
     Context.providerInteractions_ = true;
     const bool RemoteCopy = Request.destination_.kind_ == LocatorKind::Smb || Request.selectionRoot_.kind_ == LocatorKind::Smb

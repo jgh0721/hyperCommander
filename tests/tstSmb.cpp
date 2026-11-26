@@ -111,6 +111,7 @@
 #include "columnPluginFields.hpp"
 #include "columnNativeFields.hpp"
 #include "fileJobUi.hpp"
+#include "UniqueLibs/qtPathRow.hpp"
 #include <QTreeWidget>
 #include <QHeaderView>
 #include <fmwidgets/TransferGraph.h>
@@ -5236,13 +5237,40 @@ private slots:
         for (const auto* Side : {"source", "destination"}) {
             const auto Prefix = QString("hc.jobs.%1").arg(Side);
             auto* Path = Dialog->findChild<QLabel*>(Prefix + ".path"); auto* Name = Dialog->findChild<QLabel*>(Prefix + ".name"); QVERIFY(Path && Name);
-            const auto Available = Path->parentWidget()->contentsRect().width() / 2;
+            const auto Available = qMax(0, Path->parentWidget()->contentsRect().width() - Name->fontMetrics().horizontalAdvance(Name->text()));
             const auto Drawn = Path->fontMetrics().elidedText(Path->text(), Qt::ElideMiddle, Available);
             QCOMPARE(Path->width(), Path->fontMetrics().horizontalAdvance(Drawn));
             QCOMPARE(Name->geometry().left(), Path->geometry().right() + 1);
         }
         QTRY_COMPARE_WITH_TIMEOUT(Jobs.Scheduler().Snapshot(Started.Value().id_).Value().state_, JobState::Completed, 15000);
         QCOMPARE(Jobs.Scheduler().Snapshot(Started.Value().id_).Value().progress_.bytesTotal_.value_or(0), Total);
+    }
+    void todoBugFileJobPathKeepsFilename()
+    {
+        QWidget Window;
+        hc::ui::PathRow Row(QStringLiteral("hc.jobs.source"), &Window);
+        const auto Directory = QStringLiteral("\\\\server\\share\\") + QString(100, 'D');
+        const auto File = QStringLiteral("Designated.Survivor.S02E01.1080p.WEB-DL.DDP5.1.H.264.mkv");
+        Row.SetParts(Directory, File, QStringLiteral("원본"));
+        Window.show();
+        Row.show();
+        const auto* Path = Row.PathLabel();
+        const auto* Name = Row.NameLabel();
+        const int NameWidth = Name->fontMetrics().horizontalAdvance(File);
+        const int PathWidth = Path->fontMetrics().horizontalAdvance(Path->text());
+        Row.resize(NameWidth + 90, Row.sizeHint().height());
+        QTRY_COMPARE(Name->geometry().left(), Path->geometry().right() + 1);
+        QTRY_VERIFY(Name->width() >= NameWidth);
+        QVERIFY(Path->width() <= 90 && Path->width() < PathWidth);
+
+        Row.resize(NameWidth - 20, Row.sizeHint().height());
+        QTRY_COMPARE(Path->width(), 0);
+        QTRY_COMPARE(Name->width(), Row.contentsRect().width());
+        QCOMPARE(Row.toolTip(), Directory + '\\' + File);
+
+        Row.resize(NameWidth + PathWidth + 10, Row.sizeHint().height());
+        QTRY_COMPARE(Path->width(), PathWidth);
+        QTRY_VERIFY(Name->width() >= NameWidth);
     }
     void todoBugNetworkFolderProgressUi_data()
     {
@@ -5269,7 +5297,7 @@ private slots:
         }
         auto& Settings = AppSettings(); const auto Original = Settings.Object();
         const auto Restore = qScopeGuard([&] { Settings.DiscardEdit(); Settings.Replace(Original); Settings.Commit(); });
-        auto Options = Settings.Read(Section::Options).toObject(); Options["folderSizeBeforeOperations"] = true;
+        auto Options = Settings.Read(Section::Options).toObject(); Options["folderSizeBeforeOperations"] = !Move;
         Options["jobCloseOnSuccess"] = false; Options["saveJobProgress"] = false; Options["enableJobRecovery"] = false;
         QVERIFY(Settings.Put(Section::Options, Options)); QVERIFY(Settings.Commit());
         const auto Kind = [](const QString& Path) { return Path.startsWith("//") || Path.startsWith("\\\\") ? LocatorKind::Smb : LocatorKind::Local; };
@@ -5301,7 +5329,9 @@ private slots:
         QVERIFY2(Snapshot.progress_.bytesDone_ > 0, Snapshot.error_ ? Snapshot.error_->code_.c_str() : "no transfer progress");
         const auto Total = uint64_t(Payload.size()) * Names.size();
         QCOMPARE(Snapshot.progress_.bytesTotal_.value_or(0), Total);
+        QCOMPARE(Snapshot.progress_.plannedItems_.value_or(0), 6ull);
         QTRY_VERIFY(Bar->maximum() == 1000 && Bar->value() > 0 && Bar->value() < 1000);
+        QTRY_VERIFY(Dialog->windowTitle().contains(QStringLiteral("예정 6개")));
         QVERIFY(!Overall->text().contains(QStringLiteral("집계 중")));
         QTRY_VERIFY(Metrics->text().contains(QStringLiteral("남은 시간 약")));
         QTRY_VERIFY(Metrics->isVisible() && Metrics->width() >= Metrics->fontMetrics().horizontalAdvance(Metrics->text()));

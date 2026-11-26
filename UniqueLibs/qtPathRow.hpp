@@ -89,15 +89,14 @@ public:
     QSize minimumSizeHint() const override { return sizeHint(); }
 protected:
     void resizeEvent(QResizeEvent* Event) override {
-        // Reserve at least half of a narrow row for the emphasized item name.
         syncPathWidth();
         QWidget::resizeEvent(Event);
     }
 private:
     void syncPathWidth() {
-        // The adjacent item starts at the end of the drawn directory text,
-        // rather than after unused space allocated to a preferred-size label.
-        path_->SetAvailableWidth(contentsRect().width() / 2);
+        // The row shares its width between both parts. Shorten the parent path
+        // before shortening the item, and let either use all remaining space.
+        path_->SetAvailableWidth(contentsRect().width() - name_->fontMetrics().horizontalAdvance(name_->text()));
     }
     detail::PathDirectoryLabel* path_ = nullptr;
     hc::qt::ElidedLabel* name_ = nullptr;
