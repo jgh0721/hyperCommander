@@ -68,6 +68,7 @@
 #include "UniqueLibs/document/imageResampler.hpp"
 #include "UniqueLibs/nativeStorageRevision.hpp"
 #include "UniqueLibs/document/imageDecodeCache.hpp"
+#include <QSemaphore>
 #include "UniqueLibs/document/documentStorageAdapter.hpp"
 using namespace hc::document;
 namespace
@@ -416,7 +417,7 @@ class ImageReadingTests : public QObject
         }
         QVERIFY(Formats.contains("heic"));
         QVERIFY(Formats.contains("avif"));
-        const QString Sources = QStringLiteral(HC_IMAGE_CODEC_SOURCES);
+        const QString Sources = qEnvironmentVariable("HC_IMAGE_CODEC_TEST_SOURCES",QStringLiteral(HC_IMAGE_CODEC_SOURCES));
         const QStringList Files = {Sources + "/libheif-1.23.6/examples/example.heic",
                                    Sources + "/libheif-1.23.6/examples/example.avif",
                                    Sources + "/libavif-1.4.2/tests/data/white_1x1.avif",
@@ -955,6 +956,12 @@ private slots:
         for(int Part=2;Part<10;++Part){auto Preview=ImagePartialDecoder::Decode(Bytes.left(Bytes.size()*Part/10));
             if(!Preview.isNull()&&Preview.pixelColor(0,Preview.height()-1).alpha()==0){QVERIFY(Preview.text("PreviewRows").toInt()>0);Found=true;break;}}
         QVERIFY2(Found,"grid AVIF must expose completed rows before the remaining tiles arrive");
+        ImagePartialDecoder Stream({320,240});int LastRows=0;bool Partial=false;
+        const auto Publish=[&](QImage Frame){const int Rows=Frame.text("PreviewRows").toInt();
+            QVERIFY(Rows>LastRows);LastRows=Rows;Partial|=Frame.pixelColor(0,Frame.height()-1).alpha()==0;};
+        Stream.Update(Bytes.left(64),Publish);
+        for(int I=2;I<=10;++I){QTest::qSleep(105);Stream.Update(Bytes.left(Bytes.size()*I/10),Publish);}
+        QVERIFY(Partial);QCOMPARE(LastRows,Complete.text("PreviewRows").toInt());
     }
     void jpegTrailingPayloadRemainsComplete_data()
     {
@@ -1196,6 +1203,133 @@ private slots:
         QCOMPARE(Previews.size(),1);QCOMPARE(Previews.front().size(),QSize(600,400));
         QCOMPARE(Result.Value().image_,QImage(Path));
     }
+    void inFlightPrefetchCanBeClaimed()
+    {
+        QTemporaryDir Root;const auto Path=Root.filePath("next.png");
+        QVERIFY(Picture(Qt::green,{101,83}).save(Path));
+        ImageDecodeCache::Clear();
+        QThreadPool Pool;Pool.setMaxThreadCount(1);
+        QSemaphore Entered,Release;
+        Pool.start([&]{Entered.release();Release.acquire();});Entered.acquire();
+        ImageDecodeCache::Prefetch({Path},{},&Pool);
+        const auto Joined=ImageDecodeCache::JoinPrefetch(Path,{},std::chrono::steady_clock::now()+std::chrono::seconds(2));
+        Release.release();Pool.waitForDone();
+        QVERIFY(Joined.has_value());
+        QCOMPARE(Joined->image_,QImage(Path));
+        QVERIFY(Picture(Qt::red,{102,84}).save(Path));QVERIFY(!ImageDecodeCache::Find(Path));
+    }
+    void incrementalImageChunks_data()
+    {
+        QTest::addColumn<QByteArray>("Format");
+        for(auto F:{"png","webp","jpeg"})QTest::newRow(F)<<QByteArray(F);
+    }
+    void incrementalImageChunks()
+    {
+        QFETCH(QByteArray,Format);
+        QImage Source(1800,1100,QImage::Format_RGB32);
+        quint32 Seed=42;
+        for(int Y=0;Y<Source.height();++Y){
+            auto* Row=reinterpret_cast<QRgb*>(Source.scanLine(Y));
+            for(int X=0;X<Source.width();++X){Seed=1664525*Seed+1013904223;Row[X]=0xff000000u|(Seed>>8);}
+        }
+        QByteArray Bytes;QBuffer File(&Bytes);QVERIFY(File.open(QIODevice::WriteOnly));
+        QVERIFY(Source.save(&File,Format.constData(),95));File.close();
+        QVERIFY(Bytes.size()>768*1024);
+        ImagePartialDecoder Decoder(QSize(450,275));QImage First,Last;
+        const auto Publish=[&](QImage Frame){if(First.isNull())First=Frame;Last=std::move(Frame);};
+        Decoder.Update(Bytes.left(100),Publish);
+        for(int End=512*1024;End<Bytes.size() && End<4*1024*1024;End+=256*1024){
+            QTest::qSleep(105);Decoder.Update(Bytes.left(End),Publish);
+        }
+        QVERIFY(!First.isNull());QVERIFY(!Last.isNull());QVERIFY(Last.width()<=450);QVERIFY(Last.height()<=275);
+        QVERIFY(First.pixelColor(0,0).alpha()>0);
+        QVERIFY(First.pixelColor(0,First.height()-1).alpha()==0);
+    }
+    void optionalScalarSimdTiming()
+    {
+        if(qEnvironmentVariableIsEmpty("HC_RESAMPLE_TIMING"))QSKIP("Set HC_RESAMPLE_TIMING");
+        QImage Source(3072,2048,QImage::Format_RGB32);
+        for(int Y=0;Y<Source.height();++Y){auto* Row=reinterpret_cast<QRgb*>(Source.scanLine(Y));
+            for(int X=0;X<Source.width();++X)Row[X]=qRgb(X&255,Y&255,(X^Y)&255);}
+        ImageRenderRequest R;R.source_=Source;R.filter_="lanczos3";R.outputSize_={1024,768};
+        R.sourceToOutput_.scale(1024./3072,768./2048);
+        QList<double> Scalar,Dispatched;
+        for(int I=0;I<6;++I){
+            QImage Reference;
+            for(int J=0;J<2;++J){
+                R.forceScalar_=bool((I+J)%2);QElapsedTimer Clock;Clock.start();
+                const auto Result=ResampleImage(R);
+                const auto Ms=Clock.nsecsElapsed()/1e6;QVERIFY(Result.error_.isEmpty());
+                if(I)(R.forceScalar_?Scalar:Dispatched).append(Ms);
+                if(J)QCOMPARE(Result.image_,Reference);else Reference=Result.image_;
+            }
+        }
+        std::sort(Scalar.begin(),Scalar.end());std::sort(Dispatched.begin(),Dispatched.end());
+        qInfo()<<"Lanczos3 3072x2048 -> 1024x768 scalar / dispatched p50 (ms)"<<Scalar[2]<<Dispatched[2]
+               <<"AVX available"<<bool(IsProcessorFeaturePresent(PF_AVX_INSTRUCTIONS_AVAILABLE));
+    }
+    void optionalViewerDecodeTiming()
+    {
+        if(qEnvironmentVariableIsEmpty("HC_RESAMPLE_TIMING"))QSKIP("Set HC_RESAMPLE_TIMING");
+        QTemporaryDir Root;const auto Path=Root.filePath("24mp.jpg");
+        QImage Source(6000,4000,QImage::Format_RGB32);
+        for(int Y=0;Y<Source.height();++Y){auto* Row=reinterpret_cast<QRgb*>(Source.scanLine(Y));
+            for(int X=0;X<Source.width();++X)Row[X]=qRgb(X/8%256,Y/12%256,(X^Y)%256);}
+        QVERIFY(Source.save(Path,"JPEG",90));Source={};
+        QList<double> Viewer,Editor;
+        for(int I=0;I<6;++I)for(int J=0;J<2;++J){
+            const bool Deferred=(I+J)%2;ImageDecodeCache::Clear();QElapsedTimer Timer;Timer.start();
+            const auto Result=ReadDocumentFile(Path,{},Deferred,[](QImage){},{1500,1000},{},{},Deferred);
+            const double Ms=Timer.nsecsElapsed()/1e6;QVERIFY(Result.HasValue());
+            QCOMPARE(Result.Value().image_.size(),Deferred?QSize(1500,1000):QSize(6000,4000));
+            if(I)(Deferred?Viewer:Editor).append(Ms);
+        }
+        std::sort(Viewer.begin(),Viewer.end());std::sort(Editor.begin(),Editor.end());
+        qInfo()<<"24MP JPEG 1500x1000 viewport, full / deferred open p50 (ms)"<<Editor[2]<<Viewer[2];
+    }
+    void deferredViewerUsesOriginalOnDemand()
+    {
+        QTemporaryDir Root;
+        const auto Path=Root.filePath("large.jpg");
+        QVERIFY(Picture(Qt::green,{2400,1600}).save(Path,"JPEG"));
+        auto Book=OpenImageBook(Root.path());QVERIFY(Book.HasValue());
+        const auto Page=ReadImagePage(Book.Value(),0,{},{},{},QSize(600,400));
+        QVERIFY(Page.HasValue());QVERIFY(Page.Value().warning_.isEmpty());
+        QCOMPARE(Page.Value().image_.size(),QSize(600,400));QCOMPARE(Page.Value().SourceSize(),QSize(2400,1600));
+        ImageDecodeCache::Clear();
+        QThreadPool Pool;ImageDecodeCache::Prefetch({Path},{},&Pool,QSize(600,400));Pool.waitForDone();
+        auto Result=ReadDocumentFile(Path,{},true,{},QSize(600,400),{},{},true);
+        QVERIFY(Result.HasValue());
+        const auto& Input=Result.Value();
+        QCOMPARE(Input.image_.size(),QSize(600,400));
+        QCOMPARE(Input.deferredOriginalSize_,QSize(2400,1600));
+        QImageView View;
+        View.LoadContent(Input.image_,Path,false);
+        View.SetDeferredOriginal(Input.bytes_,Input.deferredOriginalSize_);
+        QCOMPARE(View.ContentSize(),QSize(2400,1600));
+        const auto Original=QImage(Path);
+        auto Editor=ReadDocumentFile(Path);QVERIFY(Editor.HasValue());QCOMPARE(Editor.Value().image_,Original);
+        QCOMPARE(DecodeCapturedOriginal(Page.Value().bytes_,Page.Value().originalSize_),Original);
+        QVERIFY(QFile::remove(Path)); // promotion uses the captured revision.
+        QCOMPARE(View.Content(),Original);
+        QVERIFY(View.ApplyCrop(QRect(1200,800,17,13)));
+        QCOMPARE(View.Content(),Original.copy(1200,800,17,13));
+    }
+    void sourceRectMatchesCopiedCrop()
+    {
+        auto Source=Picture(Qt::transparent,{167,113});
+        for(int Y=0;Y<Source.height();++Y)
+            for(int X=0;X<Source.width();++X)Source.setPixelColor(X,Y,QColor(X,Y,X^Y,(X+Y)%256));
+        for(const auto& Filter:ImageFilterRegistry::Filters()){
+            ImageRenderRequest R;R.source_=Source;R.sourceRect_=QRect(83,5,84,108);
+            R.outputSize_=QSize(37,51);R.filter_=Filter.id_;R.tile_=QRect(2,1,35,50);
+            R.sourceToOutput_.scale(37./84,51./108);
+            const auto Actual=ResampleImage(R);QVERIFY(Actual.error_.isEmpty());
+            R.source_=Source.copy(R.sourceRect_);R.sourceRect_={};
+            const auto Expected=ResampleImage(R);QVERIFY(Expected.error_.isEmpty());
+            QCOMPARE(Actual.image_,Expected.image_);
+        }
+    }
     void separableBandsMatchTiles()
     {
         auto Source=Picture(Qt::red,{193,277});
@@ -1206,6 +1340,10 @@ private slots:
             ImageRenderRequest Request;Request.source_=Source;Request.outputSize_={113,149};
             Request.sourceToOutput_.scale(113./193,149./277);Request.filter_=Filter.id_;
             const auto Whole=ResampleImage(Request);QVERIFY(Whole.error_.isEmpty());
+            Request.forceScalar_=true;
+            const auto Reference=ResampleImage(Request);
+            QVERIFY(Reference.error_.isEmpty());QCOMPARE(Whole.image_,Reference.image_);
+            Request.forceScalar_=false;
             Request.tile_={13,17,71,119};const auto Tile=ResampleImage(Request);
             QVERIFY(Tile.error_.isEmpty());QCOMPARE(Tile.image_,Whole.image_.copy(Request.tile_));
         }
@@ -1807,14 +1945,17 @@ private slots:
         W.Handle({{"action","image.rotate"},{"angle",90},{"documentId",Id}});
         QVERIFY(Document(W)["dirty"].toBool());
         auto* Pane=W.findChild<DocumentViewPane*>();QVERIFY(Pane);Pane->Focus();
-        W.SetClosePrompt([](const QString&){return int(QMessageBox::Cancel);});
-        QTest::keyClick(Pane->InputWidget(),Qt::Key_Space);
+        auto* Image=Pane->findChild<QImageView*>();QVERIFY(Image);
+        QTRY_COMPARE(Image->imageCountInDirectory(),3);QTRY_VERIFY(W.IsIdle());
+        int Prompted=0;
+        W.SetClosePrompt([&](const QString&){++Prompted;return int(QMessageBox::Cancel);});
+        QTest::keyClick(Pane->InputWidget(),Qt::Key_Space);QTRY_COMPARE(Prompted,1);
         QCOMPARE(Document(W)["path"].toString(),Root.filePath("2.png"));QVERIFY(Document(W)["dirty"].toBool());
         QFile Broken(Root.filePath("3.png"));QVERIFY(Broken.open(QIODevice::WriteOnly|QIODevice::Truncate));Broken.write("broken");Broken.close();
         W.SetClosePrompt([](const QString&){return int(QMessageBox::Discard);});
         QTest::keyClick(Pane->InputWidget(),Qt::Key_Space);
-        QTRY_VERIFY_WITH_TIMEOUT(!Document(W)["loading"].toBool(),20000);
-        QVERIFY(!Document(W)["error"].toString().isEmpty());
+        QTRY_VERIFY_WITH_TIMEOUT(!Document(W)["error"].toString().isEmpty(),20000);
+        QVERIFY(!Document(W)["loading"].toBool());
         QCOMPARE(Document(W)["path"].toString(),Root.filePath("2.png"));QVERIFY(Document(W)["dirty"].toBool());
         QCOMPARE(Pane->findChild<QImageView*>()->Content().size(),QSize(120,80));
         QVERIFY(Picture(Qt::blue).save(Root.filePath("3.png")));

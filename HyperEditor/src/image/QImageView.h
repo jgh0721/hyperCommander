@@ -3,6 +3,7 @@
 #include "core/QBaseView.h"
 
 #include <QImage>
+#include <QFuture>
 #include <QJsonObject>
 #include "UniqueLibs/document/imageResampler.hpp"
 #include <memory>
@@ -24,15 +25,17 @@ class QImageView : public QBaseView
     std::shared_ptr<QThreadPool> imagePool_ = hc::document::ImageWorkerPool();
 
 public:
-    void LoadContent(const QImage& Image, const QString& Path, bool Traverse);
+    void LoadContent(const QImage& Image, const QString& Path, bool Traverse,bool DisplayOnly=false);
     void SetNavigationSource(const QString& Path);
     void SetArchiveFolderNavigation(bool Enabled) { archiveFolderNavigation_ = Enabled; }
     void DisplayAnimationFrame(const QImage& Image);
-    QImage Content() const { return m_displayImage; }
+    QImage Content() const;
+    QSize ContentSize() const;
+    void SetDeferredOriginal(const QByteArray& Bytes, QSize Size);
     QByteArray SerializeContent(const QByteArray& Format = "PNG", int Quality = -1) const;
     void CommitContent();
     bool IsEditing() const { return pendingEdit_; }
-    bool IsRendering() const { return rendering_ || previewing_ || pendingEdit_ || renderTimer_.isActive() || fitUpdatePending_; }
+    bool IsRendering() const { return (deferred_ && deferred_->watching_) || rendering_ || previewing_ || pendingEdit_ || renderTimer_.isActive() || fitUpdatePending_; }
     bool HasDisplayImage() const { return m_imageLabel && !m_imageLabel->pixmap().isNull(); }
     void CancelWork() { renderTimer_.stop();renderStop_->request_stop();previewStop_->request_stop();editStop_->request_stop(); }
     QString RenderError() const { return renderError_; }
@@ -145,6 +148,17 @@ protected:
     void contextMenuEvent(QContextMenuEvent* event) override;
 
 private:
+    struct DeferredOriginal {
+        QByteArray bytes_;
+        QSize size_;
+        QFuture<QImage> result_;
+        bool started_=false, watching_=false;
+    };
+    std::shared_ptr<DeferredOriginal> deferred_;
+    bool displayOnly_=false;
+    QFuture<QImage> originalFuture() const;
+    bool adoptOriginal();
+    void requestOriginal();
     QTimer renderTimer_;
     hc::document::ImageRenderRequest renderRequest() const;
     bool startImageEdit(hc::document::ImageRenderRequest Request,const QString& Label);

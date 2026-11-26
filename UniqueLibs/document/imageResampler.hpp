@@ -41,6 +41,8 @@ namespace hc::document
         std::stop_token stop_;
         bool transparentBoundary_ = false;
         QColorSpace targetColor_;
+        QRect sourceRect_; // Source coordinates of a split page; transforms are relative to its origin.
+        bool forceScalar_ = false; // Reference path for numerical verification.
     };
     struct ImageRenderResult { QImage image_; QString error_; };
     std::shared_ptr<QThreadPool> ImageWorkerPool();

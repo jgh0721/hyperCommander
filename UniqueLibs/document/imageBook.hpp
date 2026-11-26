@@ -37,6 +37,8 @@ struct ImagePageContent
     QImage image_;
     QByteArray bytes_;
     QString format_, warning_;
+    QSize originalSize_;
+    QSize SourceSize() const {return originalSize_.isValid()?originalSize_:image_.size();}
 };
 QStringList ImageExtensions();
 bool IsImageFile(const QString &Path);
@@ -44,7 +46,7 @@ bool IsImageBook(const QString &Path);
 storage::Result<std::shared_ptr<ImageBook>> OpenImageBook(const QString &Path, storage::OperationContext Context = {}, bool ExpandTiff = true);
 storage::Result<ImagePageContent> ReadImagePage(const std::shared_ptr<ImageBook> &Book, int Index,
                                                 storage::OperationContext Context = {}, std::function<void(QImage)> Preview = {},
-                                                std::function<void(QSize)> Metadata = {});
+                                                std::function<void(QSize)> Metadata = {}, QSize DisplayBounds = {});
 void AnalyzeImageBook(const std::shared_ptr<ImageBook>& Book, storage::OperationContext Context = {});
 QStringList NextImageBooks(const QString &Path, int Direction = 1, std::stop_token Stop = {});
 } // namespace hc::document

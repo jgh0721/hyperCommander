@@ -6,6 +6,7 @@
 #include <QSet>
 #include "imagePartialDecoder.hpp"
 #include "imageComposite.hpp"
+#include "imageResolution.hpp"
 #include "imagePerformance.hpp"
 #include "imageZipRecovery.hpp"
 #include "pluginHost/imageArchiveTransport.hpp"
@@ -24,6 +25,9 @@
 #include <QTemporaryDir>
 #include <QDateTime>
 #include <algorithm>
+#include <condition_variable>
+#include <deque>
+#include <thread>
 #include <QCoreApplication>
 #include <Windows.h>
 
@@ -41,6 +45,57 @@ namespace hc::document
 {
 namespace
 {
+// A single sequential archive session feeds a bounded queue. Only the
+// consumer touches the growing QByteArray and incremental decoder.
+class PageStreamBuffer
+{
+public:
+    using Sink = std::function<void(const QByteArray&,bool)>;
+    PageStreamBuffer(QByteArray& Bytes,Sink Publish) : bytes_(Bytes),publish_(std::move(Publish)) {}
+    ~PageStreamBuffer(){finish();}
+    bool Append(QByteArray Chunk,bool More,bool EnablePreview) {
+        if(!EnablePreview || (!More && !worker_.joinable())) {
+            bytes_+=Chunk;publish_(bytes_,More);return true;
+        }
+        if(!worker_.joinable())worker_=std::jthread([this]{consume();});
+        std::unique_lock Lock(mutex_);
+        changed_.wait(Lock,[this]{return queue_.size()<4 || failed_;});
+        if(failed_)return false;
+        queue_.emplace_back(std::move(Chunk),More);
+        changed_.notify_all();return true;
+    }
+    bool Finish(){finish();return !failed_;}
+private:
+    void finish() {
+        if(!worker_.joinable())return;
+        {std::lock_guard Lock(mutex_);closed_=true;}
+        changed_.notify_all();worker_.join();
+    }
+    void consume() noexcept {
+        try {
+            for(;;) {
+                std::pair<QByteArray,bool> Chunk;
+                {
+                    std::unique_lock Lock(mutex_);
+                    changed_.wait(Lock,[this]{return closed_ || !queue_.empty();});
+                    if(queue_.empty())return;
+                    Chunk=std::move(queue_.front());queue_.pop_front();changed_.notify_all();
+                }
+                bytes_+=Chunk.first;
+                publish_(bytes_,Chunk.second);
+            }
+        } catch(...) {
+            std::lock_guard Lock(mutex_);failed_=true;changed_.notify_all();
+        }
+    }
+    QByteArray& bytes_;
+    Sink publish_;
+    std::mutex mutex_;
+    std::condition_variable changed_;
+    std::deque<std::pair<QByteArray,bool>> queue_;
+    bool closed_=false,failed_=false;
+    std::jthread worker_;
+};
 storage::Error Error(const char *Code)
 {
     return {storage::ErrorCategory::InvalidRequest, Code, {"image-book"}};
@@ -249,7 +304,7 @@ storage::Result<std::shared_ptr<ImageBook>> OpenImageBook(const QString &Path, s
 }
 storage::Result<ImagePageContent> ReadImagePage(const std::shared_ptr<ImageBook> &Book, int Index,
                                                 storage::OperationContext Context, std::function<void(QImage)> Preview,
-                                                std::function<void(QSize)> Metadata)
+                                                std::function<void(QSize)> Metadata,QSize DisplayBounds)
 {
     ImageTraceSpan PageTrace("comic.readDecode", Book ? Book->path_ + "#" + QString::number(Index) : QString{});
     if (!Context.passwordPrompt_)
@@ -262,7 +317,7 @@ storage::Result<ImagePageContent> ReadImagePage(const std::shared_ptr<ImageBook>
     if (!Book->archive_ && Page.sourceRevision_ != Revision(Page.file_))
         return Error("image-page-changed");
     QString Path = Page.file_;
-    QTemporaryDir Temp;
+    std::unique_ptr<QTemporaryDir> Temp;
     QByteArray StreamBytes;
     ImagePartialDecoder Progressive;
     bool SizePublished = false;
@@ -286,6 +341,7 @@ storage::Result<ImagePageContent> ReadImagePage(const std::shared_ptr<ImageBook>
         if(!Recovered.HasValue())return Recovered.Failure();
         StreamBytes=std::move(Recovered.Value().bytes_);Warning=Recovered.Value().warning_;Streamed=true;
     }
+    PageStreamBuffer StreamBuffer(StreamBytes,Publish);
     if (Book->archive_ && !Streamed)
     {
         std::unique_lock<std::timed_mutex> Lock(Book->streamMutex_,std::defer_lock);
@@ -311,18 +367,22 @@ storage::Result<ImagePageContent> ReadImagePage(const std::shared_ptr<ImageBook>
         }
         if (Session.HasValue())
         {
+            bool Received=false;
             for (;;)
             {
                 auto Chunk = Book->stream_->Read(Page.ordinal_, 192 * 1024, Context);
                 if (!Chunk.HasValue()){
                     Book->stream_.reset();Book->nextStreamPage_=-1;
                     if(auto Stop=Context.Check({"image-book"}))return *Stop;
-                    if(StreamBytes.isEmpty() || Chunk.Failure().category_!=storage::ErrorCategory::Unavailable)return Chunk.Failure();
+                    if(!Received || Chunk.Failure().category_!=storage::ErrorCategory::Unavailable)return Chunk.Failure();
                     Warning=QString::fromStdString(Chunk.Failure().code_);break;
                 }
                 const auto &Data = Chunk.Value().bytes_;
-                StreamBytes.append(reinterpret_cast<const char *>(Data.data()), Data.size());
-                Publish(StreamBytes, !Chunk.Value().eof_);
+                Received |= !Data.empty();
+                if(!StreamBuffer.Append(QByteArray(reinterpret_cast<const char*>(Data.data()),qsizetype(Data.size())),
+                    !Chunk.Value().eof_,bool(Preview)||bool(Metadata))) {
+                    Book->stream_.reset();Book->nextStreamPage_=-1;return Error("image-page-buffer");
+                }
                 if (Chunk.Value().eof_)
                     break;
                 if (Data.empty())
@@ -336,15 +396,17 @@ storage::Result<ImagePageContent> ReadImagePage(const std::shared_ptr<ImageBook>
         {
             if (Session.Failure().category_ != storage::ErrorCategory::Unsupported)
                 return Session.Failure();
-            if (!Temp.isValid())
+            Temp=std::make_unique<QTemporaryDir>();
+            if (!Temp->isValid())
                 return Error("image-page-temp");
-            Path = Temp.filePath("page.bin");
+            Path = Temp->filePath("page.bin");
             auto Extracted = Book->archive_->Extract(Book->path_.toUtf8().toStdString(), Page.entry_,
                                                      Path.toUtf8().toStdString(), Context);
             if (!Extracted.HasValue())
                 return Extracted.Failure();
         }
     }
+    if(!StreamBuffer.Finish())return Error("image-page-buffer");
     QFile File(Path);
     if (!Streamed && !File.open(QIODevice::ReadOnly))
         return Error("image-page-open");
@@ -371,12 +433,22 @@ storage::Result<ImagePageContent> ReadImagePage(const std::shared_ptr<ImageBook>
     {
         ImageTraceSpan DecodeTrace("comic.decode", Book->path_ + "#" + QString::number(Index));
         DecodeTrace.AddBytes(Content.bytes_.size());
-        if(Preview && Page.subpage_==0){auto Image=ImagePartialDecoder::DecodeCompletePreview(Content.bytes_);if(!Image.isNull())Preview(std::move(Image));}
+        if((Preview || DisplayBounds.isValid()) && Page.subpage_==0) {
+            const auto Original=Reader.effectiveSize();
+            auto Scaled=ImagePartialDecoder::DecodeCompletePreview(Content.bytes_,DisplayBounds.isValid()?DisplayBounds:QSize(1024,1024));
+            if(!Scaled.isNull()) {
+                if(Preview)Preview(Scaled);
+                if(DisplayBounds.isValid() && CanDeferOriginal(Reader.format()) && Original.isValid() && Original!=Scaled.size()) {
+                    Content.originalSize_=Original;
+                    Content.image_=std::move(Scaled);
+                }
+            }
+        }
         if(auto Stop=Context.Check({"image-book"}))return *Stop;
-        Content.image_ = Reader.read();
+        if(Content.image_.isNull())Content.image_=Reader.read();
     }
     Content.format_ = QString::fromLatin1(Reader.format());
-    if(Content.bytes_.startsWith(QByteArray("\xff\xd8",2)) && !ImagePartialDecoder::HasCompleteJpeg(Content.bytes_))
+    if(Content.bytes_.startsWith(QByteArray("\xff\xd8",2)) && !HasCompleteJpeg(Content.bytes_))
         Content.warning_="image-jpeg-incomplete";
     if(Content.image_.isNull()){
         if (const auto* Code = PhotoshopCompositeError(Content.bytes_)) return Error(Code);

@@ -123,6 +123,6 @@ QJsonObject QPDFView::ClipboardContent() const {
 }
 QJsonObject QImageView::ClipboardContent() const {
     QByteArray Bytes;QBuffer Buffer(&Bytes);Buffer.open(QIODevice::WriteOnly);
-    if (!m_displayImage.isNull() && m_displayImage.save(&Buffer,"PNG")) return {{"mime","image/png"},{"bytes",QString::fromLatin1(Bytes.toBase64())}};
+    if (Content().save(&Buffer,"PNG")) return {{"mime","image/png"},{"bytes",QString::fromLatin1(Bytes.toBase64())}};
     return {};
 }

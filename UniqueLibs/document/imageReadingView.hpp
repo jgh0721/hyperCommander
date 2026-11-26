@@ -60,7 +60,7 @@ class ImageReadingView final : public QAbstractScrollArea
     // No value until the initial comic page or spread has known dimensions.
     std::optional<int> InitialComicHeightDelta() const;
     QImage CurrentImage() const;
-    bool HasPresentationImage() const { return !CurrentImage().isNull() || !previews_.value(index_).isNull(); }
+    bool HasPresentationImage() const { return pageSource(index_) || !previews_.value(index_).isNull(); }
     QString CurrentName() const;
     bool IsBusy() const;
     void SetGap(int Value);
@@ -113,7 +113,8 @@ class ImageReadingView final : public QAbstractScrollArea
     int groupCount(int Index) const;
     bool layoutReady(int Index) const;
     void rememberSize(int Page, QSize Size);
-    void requestSource(int Page);
+    const ImagePageContent* pageSource(int Page) const;
+    void requestSource(int Page,bool Full=false);
     QString renderKey(const Placement &Place, const QRect &Tile) const;
     QList<QRect> visibleTiles(const Placement &Place) const;
     bool paintGroup(QPainter &Painter);
@@ -149,7 +150,7 @@ class ImageReadingView final : public QAbstractScrollArea
     std::shared_ptr<ImageBook> book_;
     QVector<QSize> sizes_;
     QVector<qreal> webtoonTops_;
-    mutable QCache<int, QImage> sources_{384 * 1024};
+    mutable QCache<int, ImagePageContent> sources_{384 * 1024};
     QCache<QString, QImage> tiles_{128 * 1024};
     QSet<QString> pending_;
     QHash<int, QString> pageErrors_, pageWarnings_;
@@ -191,7 +192,7 @@ class ImageReadingView final : public QAbstractScrollArea
     bool dragging_ = false, private_ = false, suspended_ = false;
     QPoint dragPoint_;
     QJsonObject bookmark_;
-    QImage currentImage_;
+    ImagePageContent currentSource_;
     QHash<int,QImage> previews_;
 };
 } // namespace hc::document

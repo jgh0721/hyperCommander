@@ -20,7 +20,8 @@ set_target_properties(hc_image_codecs_plugin PROPERTIES
     PDB_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/$<CONFIG>"
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/$<CONFIG>/Libs/imageformats"
     LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/$<CONFIG>/Libs/imageformats")
-target_link_libraries(hc_image_codecs_plugin PRIVATE Qt6::Gui hc_codec_heif hc_codec_avif)
+find_package(Qt6 6.12 REQUIRED COMPONENTS PngPrivate BundledLibpng JpegPrivate BundledLibjpeg)
+target_link_libraries(hc_image_codecs_plugin PRIVATE Qt6::JpegPrivate Qt6::BundledLibjpeg Qt6::PngPrivate Qt6::BundledLibpng Qt6::Gui hc_codec_heif hc_codec_avif)
 target_compile_options(hc_image_codecs_plugin PRIVATE $<$<COMPILE_LANG_AND_ID:CXX,MSVC>:/utf-8>)
 
 function(hc_enable_preview_webp)

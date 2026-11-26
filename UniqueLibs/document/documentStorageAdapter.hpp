@@ -18,6 +18,7 @@ namespace hc::document
         QString path_, text_;
         QByteArray hash_, bytes_;
         QImage image_;
+        QSize deferredOriginalSize_;
         std::shared_ptr<ImageBook> book_;
         QString viewId_ = "text", encoding_ = "UTF-8";
         bool bom_ = false;
@@ -35,7 +36,7 @@ namespace hc::document
         storage::EntrySnapshot source_;
         QByteArray hash_;
     };
-    storage::Result<TextInput> ReadDocumentFile(const QString& Path, storage::OperationContext Context = {}, bool Unlimited = false, std::function<void(QImage)> Preview = {}, QSize PreviewBounds = {1024,1024}, std::function<void(QString)> TextPreview = {}, QJsonObject ReadPrefix = {});
+    storage::Result<TextInput> ReadDocumentFile(const QString& Path, storage::OperationContext Context = {}, bool Unlimited = false, std::function<void(QImage)> Preview = {}, QSize PreviewBounds = {1024,1024}, std::function<void(QString)> TextPreview = {}, QJsonObject ReadPrefix = {}, bool DeferOriginal = false);
     storage::Result<TextInput> ReadTextFile(const QString& Path, storage::OperationContext Context = {});
     // Decodes Input.bytes_ (detected when Encoding is empty) into text_, encoding_, bom_ and eol_.
     storage::Result<TextInput> DecodeTextInput(TextInput Input, const QString& Encoding = {});

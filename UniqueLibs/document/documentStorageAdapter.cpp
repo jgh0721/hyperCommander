@@ -6,6 +6,7 @@
 #include "imageDecodeCache.hpp"
 #include "imageComposite.hpp"
 #include "imagePartialDecoder.hpp"
+#include "imageResolution.hpp"
 #include "commonLibs/document/documentHostProtocol.hpp"
 #include "imageBook.hpp"
 #include "UniqueLibs/nativeWritableStorage.hpp"
@@ -43,12 +44,13 @@ namespace hc::document
             if(Native.startsWith("\\\\tsclient\\",Qt::CaseInsensitive)&&Source.id_.revision_)
                 Source.id_.revision_=native::MetadataRevision(*Source.id_.revision_);
         }
-        Result<QByteArray> Read(const QString& Path, OperationContext Context, bool Image = false, QCryptographicHash* Digest = nullptr, QByteArray* Revision = nullptr, qint64 Limit = DocumentByteLimit, const std::function<void(QImage)>& Preview = {}, const std::function<void(QString)>& TextPreview = {}, const QByteArray& Prefix = {}, QSize PreviewBounds = {1024, 1024})
+        Result<QByteArray> Read(QFile& File, OperationContext Context, bool Image = false, QCryptographicHash* Digest = nullptr, QByteArray* Revision = nullptr, qint64 Limit = DocumentByteLimit, const std::function<void(QImage)>& Preview = {}, const std::function<void(QString)>& TextPreview = {}, const QByteArray& Prefix = {}, QSize PreviewBounds = {1024, 1024})
         {
+            const auto Path=File.fileName();
             ImageTraceSpan ReadTrace("file.read-and-hash",Path);
             if (auto Stop = Context.Check({"document"})) return *Stop;
-            QFile File(Path);
-            if (!File.open(QIODevice::ReadOnly)) return Error{ErrorCategory::AccessDenied, "document-open-denied"};
+            if (!File.isOpen() && !File.open(QIODevice::ReadOnly)) return Error{ErrorCategory::AccessDenied, "document-open-denied"};
+            if (File.pos()!=0 && !File.seek(0))return Invalid("document-probe-seek");
             const auto FileSize=File.size();
             if (!Image && FileSize > Limit) return Error{ErrorCategory::BudgetExceeded, "p0-text-byte-limit"};
             const auto Before=Revision?ImageDecodeCache::Signature(File):QByteArray{};
@@ -80,7 +82,7 @@ namespace hc::document
             return Bytes;
         }
     }
-    Result<TextInput> ReadDocumentFile(const QString& Path, OperationContext Context, bool Unlimited, std::function<void(QImage)> Preview, QSize PreviewBounds, std::function<void(QString)> TextPreview, QJsonObject ReadPrefix)
+    Result<TextInput> ReadDocumentFile(const QString& Path, OperationContext Context, bool Unlimited, std::function<void(QImage)> Preview, QSize PreviewBounds, std::function<void(QString)> TextPreview, QJsonObject ReadPrefix, bool DeferOriginal)
     {
         ImageTraceSpan Trace("document.read",Path);
         if(PreviewBounds.isEmpty())PreviewBounds=QSize(1024,1024);
@@ -121,11 +123,24 @@ namespace hc::document
                 if(SqliteSuffix&&Header.kind_==hc::sqlite::FileKind::NotSqlite)return Invalid("document-sqlite-not-database");
             }
         }
-        if(const auto Cached=ImageDecodeCache::Find(Canonical)){
+        auto Cached=ImageDecodeCache::Find(Canonical);
+        if(!Cached)Cached=ImageDecodeCache::JoinPrefetch(Canonical,Context.stopToken_,Context.deadline_);
+        if(const auto Stop=Context.Check({"document"}))return *Stop;
+        if(Cached){
             auto After=Reader->Stat(Before.Value().id_,Context).get();if(!After.HasValue())return After.Failure();
             documentReadRevision(After.Value(),Canonical);
             if(auto Stop=Context.Check({"document"}))return *Stop;
-            TextInput Input;Input.path_=Canonical;Input.source_=After.Value();Input.bytes_=Cached->bytes_;Input.hash_=Cached->hash_;Input.image_=Cached->image_;Input.viewId_="image";return Input;
+            TextInput Input;Input.path_=Canonical;Input.source_=After.Value();Input.bytes_=Cached->bytes_;Input.hash_=Cached->hash_;Input.image_=Cached->image_;Input.viewId_="image";
+            if(Cached->originalSize_.isValid()){
+                if(DeferOriginal)Input.deferredOriginalSize_=Cached->originalSize_;
+                else {
+                    Input.image_=DecodeCapturedOriginal(Input.bytes_,Cached->originalSize_);
+                    if(Input.image_.isNull())return Invalid("document-image-incomplete");
+                    if(auto Stop=Context.Check({"document"}))return *Stop;
+                    ImageDecodeCache::Remember(Canonical,{Input.bytes_,Input.hash_,Cached->signature_,Input.image_});
+                }
+            }
+            return Input;
         }
         const auto Suffix = QFileInfo(Path).suffix().toLower();
         QFile ProbeFile(Canonical); bool ImageContent = false, PdfContent = false;
@@ -162,7 +177,7 @@ namespace hc::document
         // their exact version is rechecked by Stat and their bytes by SHA-256.
         const bool HasIdentity=Before.Value().id_.revision_&&Before.Value().id_.revision_->token_.find(":identity:")!=std::string::npos;
         const bool Epub = Suffix == "epub";
-        auto Bytes=Read(Canonical,Context,(ImageContent||PdfContent||Unlimited)&&!Epub,&Digest,HasIdentity?&Revision:nullptr,Epub?epub::InputLimit:DocumentByteLimit,ImageContent?Preview:std::function<void(QImage)>{}, ImageContent?std::function<void(QString)>{}:TextPreview,Prefix,PreviewBounds);
+        auto Bytes=Read(ProbeFile,Context,(ImageContent||PdfContent||Unlimited)&&!Epub,&Digest,HasIdentity?&Revision:nullptr,Epub?epub::InputLimit:DocumentByteLimit,ImageContent?Preview:std::function<void(QImage)>{}, ImageContent?std::function<void(QString)>{}:TextPreview,Prefix,PreviewBounds);
         if(!Bytes.HasValue()) {
             if(Epub&&Bytes.Failure().category_==ErrorCategory::BudgetExceeded)return Error{ErrorCategory::BudgetExceeded,"epub-input-budget"};
             return Bytes.Failure();
@@ -191,10 +206,30 @@ namespace hc::document
                 // Qt and the OS report allocation failure; image dimensions are not a product quota.
                 QImageReader::setAllocationLimit(0);
                 bool PreviewPublished=false;
-                if(Preview){auto Image=ImagePartialDecoder::DecodeCompletePreview(Input.bytes_,PreviewBounds);if(!Image.isNull()){Preview(std::move(Image));PreviewPublished=true;}}
+                if(Preview || DeferOriginal) {
+                    ImageReader.setAutoTransform(true);
+                    auto Scaled=ImagePartialDecoder::DecodeCompletePreview(Input.bytes_,PreviewBounds);
+                    if(!Scaled.isNull()) {
+                        if(Preview){Preview(Scaled);PreviewPublished=true;}
+                        const auto Format=ImageReader.format().toLower();
+                        if(DeferOriginal && CanDeferOriginal(Format)) {
+                            if((Format=="jpeg" || Format=="jpg") && !HasCompleteJpeg(Input.bytes_))
+                                return Invalid("document-image-incomplete");
+                            Input.deferredOriginalSize_=ImageReader.effectiveSize();
+                            if(Input.deferredOriginalSize_.isValid() && Input.deferredOriginalSize_!=Scaled.size()) {
+                                Input.image_=std::move(Scaled);
+                                if(auto Stop=Context.Check({"document"}))return *Stop;
+                                ImageDecodeCache::Remember(Canonical,{Input.bytes_,Input.hash_,Revision,Input.image_,Input.deferredOriginalSize_});
+                                Input.viewId_="image";
+                                return Input;
+                            }
+                            Input.deferredOriginalSize_={};
+                        }
+                    }
+                }
                 if(auto Stop=Context.Check({"document"}))return *Stop;
                 ImageReader.setAutoTransform(true);{ImageTraceSpan DecodeTrace("image.decode",Path);Input.image_=ImageReader.read();}
-                const bool IncompleteJpeg=Input.bytes_.startsWith(QByteArray("\xff\xd8",2))&&!ImagePartialDecoder::HasCompleteJpeg(Input.bytes_);
+                const bool IncompleteJpeg=Input.bytes_.startsWith(QByteArray("\xff\xd8",2))&&!HasCompleteJpeg(Input.bytes_);
                 if(Input.image_.isNull() || IncompleteJpeg){
                     if(Preview){auto Partial=ImagePartialDecoder::Decode(Input.bytes_);if(!Partial.isNull())Preview(std::move(Partial));}
                     if (const auto* Code = PhotoshopCompositeError(Input.bytes_)) return Invalid(Code);
@@ -233,7 +268,8 @@ namespace hc::document
         const auto Location=nativeLocation(Canonical);auto Reader = MakeNativeReadProvider(Location.kind_);
         auto Before = Reader->Resolve(Location, Context).get(); if (!Before.HasValue()) return Before.Failure();
         documentReadRevision(Before.Value(),Canonical);
-        auto ReadResult = Read(Canonical, Context); if (!ReadResult.HasValue()) return ReadResult.Failure();
+        QFile File(Canonical);
+        auto ReadResult = Read(File, Context); if (!ReadResult.HasValue()) return ReadResult.Failure();
         auto After = Reader->Stat(Before.Value().id_, Context).get(); if (!After.HasValue()) return After.Failure();
         documentReadRevision(After.Value(),Canonical);
         auto Bytes = std::move(ReadResult.Value());

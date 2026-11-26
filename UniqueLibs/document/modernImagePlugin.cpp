@@ -1,6 +1,8 @@
 ﻿#include <QImageIOPlugin>
 #include <QPainter>
 #include <src/webp/decode.h>
+#include <png.h>
+#include "imageJpegPreview.hpp"
 #include <QImageIOHandler>
 #include <QImage>
 #include <QColorSpace>
@@ -300,6 +302,166 @@ class ModernImagePlugin final : public QImageIOPlugin
     }
 };
 
+namespace {
+class AvifStreamPreview
+{
+public:
+    AvifStreamPreview()
+    {
+        if(!decoder_)return;
+        decoder_->maxThreads=2;decoder_->imageSizeLimit=16*1024*1024;decoder_->imageDimensionLimit=16384;
+        decoder_->allowIncremental=AVIF_TRUE;decoder_->ignoreExif=AVIF_TRUE;decoder_->ignoreXMP=AVIF_TRUE;
+        io_.data=this;io_.persistent=AVIF_FALSE;
+        io_.read=[](avifIO* Io,uint32_t Flags,uint64_t Offset,size_t Size,avifROData* Out)->avifResult {
+            auto& S=*static_cast<AvifStreamPreview*>(Io->data);
+            if(Flags || !S.input_)return AVIF_RESULT_IO_ERROR;
+            if(Offset>uint64_t(S.input_->size()) || Size>uint64_t(S.input_->size())-Offset)return AVIF_RESULT_WAITING_ON_IO;
+            // Non-persistent IO still promises validity until the next read.
+            // The caller may reallocate its growing QByteArray between updates.
+            S.scratch_=QByteArray(S.input_->constData()+qsizetype(Offset),qsizetype(Size));
+            Out->data=reinterpret_cast<const uint8_t*>(S.scratch_.constData());Out->size=Size;
+            return AVIF_RESULT_OK;
+        };
+        avifDecoderSetIO(decoder_,&io_);
+    }
+    ~AvifStreamPreview(){if(decoder_)avifDecoderDestroy(decoder_);}
+    bool Update(const QByteArray& Bytes,QSize Bounds,QImage* Output)
+    {
+        if(!decoder_)return false;
+        input_=&Bytes;
+        if(!parsed_) {
+            const auto Status=avifDecoderParse(decoder_);
+            if(Status==AVIF_RESULT_WAITING_ON_IO)return true;
+            if(Status!=AVIF_RESULT_OK)return false;
+            parsed_=true;
+        }
+        const auto Status=avifDecoderNextImage(decoder_);
+        if(Status!=AVIF_RESULT_OK && Status!=AVIF_RESULT_WAITING_ON_IO)return false;
+        const auto Rows=avifDecoderDecodedRowCount(decoder_);const auto* Image=decoder_->image;
+        if(Rows<=lastRows_ || !Image || Rows>Image->height || !Image->width || !Image->height)return true;
+        avifImage Available=*Image;Available.height=Rows;
+        QImage Pixels(int(Image->width),int(Rows),QImage::Format_RGBA8888);if(Pixels.isNull())return false;
+        avifRGBImage Rgb;avifRGBImageSetDefaults(&Rgb,&Available);Rgb.depth=8;Rgb.format=AVIF_RGB_FORMAT_RGBA;
+        Rgb.pixels=Pixels.bits();Rgb.rowBytes=uint32_t(Pixels.bytesPerLine());Rgb.maxThreads=2;
+        if(avifImageYUVToRGB(&Available,&Rgb)!=AVIF_RESULT_OK)return false;
+        const auto Size=QSize(int(Image->width),int(Image->height)).scaled(Bounds,Qt::KeepAspectRatio);
+        QImage Result(Size,QImage::Format_RGBA8888);if(Result.isNull())return false;Result.fill(Qt::transparent);
+        {QPainter Painter(&Result);Painter.drawImage(QRect(0,0,Size.width(),qMax(1,qRound(double(Rows)*Size.height()/Image->height))),Pixels);}
+        auto Profile=Image->icc.size?QColorSpace::fromIccProfile(QByteArray(reinterpret_cast<const char*>(Image->icc.data),qsizetype(Image->icc.size))):ColorSpace(Image->colorPrimaries,Image->transferCharacteristics);
+        if(Profile.isValid())Result.setColorSpace(Profile);
+        if(Image->transformFlags&AVIF_TRANSFORM_IROT)Result=Result.transformed(QTransform().rotate(-90*Image->irot.angle));
+        if(Image->transformFlags&AVIF_TRANSFORM_IMIR)Result=Result.flipped(Image->imir.axis==0?Qt::Vertical:Qt::Horizontal);
+        lastRows_=Rows;
+        Result.setText("PreviewRows",QString::number(Rows));*Output=std::move(Result);return true;
+    }
+private:
+    avifIO io_{};
+    avifDecoder* decoder_=avifDecoderCreate();
+    const QByteArray* input_=nullptr;
+    QByteArray scratch_;
+    uint32_t lastRows_=0;
+    bool parsed_=false;
+};
+struct StreamingPreview
+{
+    std::unique_ptr<AvifStreamPreview> avif_;
+    QSize bounds_;
+    QImage image_;
+    png_structp png_ = nullptr;
+    png_infop info_ = nullptr;
+    std::unique_ptr<hc::document::JpegStreamPreview> jpeg_;
+    WebPIDecoder* webp_ = nullptr;
+    int width_ = 0, height_ = 0, nextRow_ = 0, rows_ = 0;
+    ~StreamingPreview() {
+        if (png_) png_destroy_read_struct(&png_, &info_, nullptr);
+        if (webp_) WebPIDelete(webp_);
+    }
+    bool allocate(int Width, int Height) {
+        if (Width<=0 || Height<=0 || Width>16384 || Height>16384 || qint64(Width)*Height>16*1024*1024) return false;
+        width_=Width; height_=Height;
+        QSize Size(Width,Height);
+        if(Size.width()>bounds_.width() || Size.height()>bounds_.height())Size.scale(bounds_,Qt::KeepAspectRatio);
+        image_=QImage(Size.expandedTo(QSize(1,1)),QImage::Format_RGBA8888);
+        if(image_.isNull())return false;
+        image_.fill(Qt::transparent);
+        return true;
+    }
+    void acceptRow(int Y,const uchar* Pixels) {
+        rows_=Y+1;
+        if(nextRow_>=image_.height() || qint64(nextRow_)*height_/image_.height()!=Y)return;
+        auto* Out=image_.scanLine(nextRow_++);
+        for(int X=0;X<image_.width();++X)
+            std::memcpy(Out+4*X,Pixels+4*(qint64(X)*width_/image_.width()),4);
+    }
+    static void header(png_structp Reader,png_infop Info) {
+        auto& S=*static_cast<StreamingPreview*>(png_get_progressive_ptr(Reader));
+        const int Type=png_get_color_type(Reader,Info);
+        if(png_get_interlace_type(Reader,Info)!=PNG_INTERLACE_NONE ||
+            !S.allocate(png_get_image_width(Reader,Info),png_get_image_height(Reader,Info)))
+            png_error(Reader,"unsupported preview dimensions or interlace");
+        if(png_get_bit_depth(Reader,Info)==16)png_set_strip_16(Reader);
+        if(Type==PNG_COLOR_TYPE_PALETTE)png_set_palette_to_rgb(Reader);
+        if(Type==PNG_COLOR_TYPE_GRAY && png_get_bit_depth(Reader,Info)<8)png_set_expand_gray_1_2_4_to_8(Reader);
+        if(Type==PNG_COLOR_TYPE_GRAY || Type==PNG_COLOR_TYPE_GRAY_ALPHA)png_set_gray_to_rgb(Reader);
+        if(png_get_valid(Reader,Info,PNG_INFO_tRNS))png_set_tRNS_to_alpha(Reader);
+        else if(!(Type & PNG_COLOR_MASK_ALPHA))png_set_add_alpha(Reader,255,PNG_FILLER_AFTER);
+        png_read_update_info(Reader,Info);
+        if(png_get_rowbytes(Reader,Info)!=png_size_t(S.width_)*4)png_error(Reader,"unexpected row format");
+    }
+    static void row(png_structp Reader,png_bytep Pixels,png_uint_32 Y,int) {
+        if(Pixels)static_cast<StreamingPreview*>(png_get_progressive_ptr(Reader))->acceptRow(int(Y),Pixels);
+    }
+};
+}
+extern "C" Q_DECL_EXPORT void* HC_CreateStreamPreview(int Format,const QSize* Bounds)
+{
+    auto S=std::make_unique<StreamingPreview>();
+    S->bounds_=Bounds->boundedTo(QSize(4096,4096));
+    if(Format==3)S->avif_=std::make_unique<AvifStreamPreview>();
+    else if(Format==2)S->jpeg_=std::make_unique<hc::document::JpegStreamPreview>();
+    else if(Format==0) {
+        S->png_=png_create_read_struct(PNG_LIBPNG_VER_STRING,nullptr,nullptr,nullptr);
+        if(!S->png_)return nullptr;
+        S->info_=png_create_info_struct(S->png_);
+        if(!S->info_)return nullptr;
+        png_set_progressive_read_fn(S->png_,S.get(),StreamingPreview::header,StreamingPreview::row,nullptr);
+    } else {
+        S->webp_=WebPINewRGB(MODE_RGBA,nullptr,0,0);
+        if(!S->webp_)return nullptr;
+    }
+    return S.release();
+}
+extern "C" Q_DECL_EXPORT void HC_DestroyStreamPreview(void* State){delete static_cast<StreamingPreview*>(State);}
+extern "C" Q_DECL_EXPORT bool HC_AppendStreamPreview(void* State,const QByteArray* Bytes,qsizetype Offset,QImage* Output)
+{
+    auto& S=*static_cast<StreamingPreview*>(State);
+    if(S.avif_)return S.avif_->Update(*Bytes,S.bounds_,Output);
+    const auto* Data=reinterpret_cast<const uchar*>(Bytes->constData()+Offset);
+    const auto Count=Bytes->size()-Offset;
+    if(S.jpeg_)return S.jpeg_->Append(Data,Count,S.bounds_,*Output);
+    const int Before=S.nextRow_;
+    if(S.png_) {
+        if(setjmp(png_jmpbuf(S.png_)))return false;
+        png_process_data(S.png_,S.info_,const_cast<png_bytep>(Data),size_t(Count));
+    } else {
+        if(S.image_.isNull()) {
+            int Width=0,Height=0;
+            if(!WebPGetInfo(Data,size_t(Count),&Width,&Height) || !S.allocate(Width,Height))return false;
+        }
+        const auto Status=WebPIAppend(S.webp_,Data,size_t(Count));
+        if(Status!=VP8_STATUS_SUSPENDED && Status!=VP8_STATUS_OK)return false;
+        int Rows=0,Stride=0;
+        const auto* Pixels=WebPIDecGetRGB(S.webp_,&Rows,nullptr,nullptr,&Stride);
+        if(Pixels && Stride>=S.width_*4 && Rows<=S.height_)
+            for(int Y=S.rows_;Y<Rows;++Y)S.acceptRow(Y,Pixels+qsizetype(Y)*Stride);
+    }
+    if(S.nextRow_>Before) {
+        *Output=S.image_;
+        Output->setText("PreviewRows",QString::number(S.rows_));
+    }
+    return true;
+}
+
 // Internal preview ABI. The caller treats every pixel as provisional; these
 // entry points never change QImageReader's complete-input success contract.
 extern "C" Q_DECL_EXPORT bool HC_ReadWebpPreview(const QByteArray* Bytes,QImage* Output)
@@ -323,37 +485,8 @@ extern "C" Q_DECL_EXPORT bool HC_ReadWebpPreview(const QByteArray* Bytes,QImage*
 }
 extern "C" Q_DECL_EXPORT bool HC_ReadAvifPreview(const QByteArray* Bytes,QImage* Output)
 {
-    if(!Bytes || !Output)return false;
-    avifIO Io{};auto* Decoder=avifDecoderCreate();if(!Decoder)return false;
-    const std::unique_ptr<avifDecoder,decltype(&avifDecoderDestroy)> Owner(Decoder,avifDecoderDestroy);
-    Decoder->maxThreads=2;Decoder->imageSizeLimit=16*1024*1024;Decoder->imageDimensionLimit=16384;
-    Decoder->allowIncremental=AVIF_TRUE;Decoder->ignoreExif=AVIF_TRUE;Decoder->ignoreXMP=AVIF_TRUE;
-    Io.data=const_cast<QByteArray*>(Bytes);Io.persistent=AVIF_TRUE;
-    Io.read=[](avifIO* Self,uint32_t Flags,uint64_t Offset,size_t Size,avifROData* Out)->avifResult{
-        const auto& Data=*static_cast<QByteArray*>(Self->data);
-        if(Flags)return AVIF_RESULT_IO_ERROR;
-        if(Offset>uint64_t(Data.size()) || Size>uint64_t(Data.size())-Offset)return AVIF_RESULT_WAITING_ON_IO;
-        Out->data=reinterpret_cast<const uint8_t*>(Data.constData())+Offset;Out->size=Size;return AVIF_RESULT_OK;
-    };
-    avifDecoderSetIO(Decoder,&Io);
-    if(avifDecoderParse(Decoder)!=AVIF_RESULT_OK)return false;
-    const auto Status=avifDecoderNextImage(Decoder);
-    if(Status!=AVIF_RESULT_OK && Status!=AVIF_RESULT_WAITING_ON_IO)return false;
-    const auto Rows=avifDecoderDecodedRowCount(Decoder);const auto* Image=Decoder->image;
-    if(!Rows || !Image || Rows>Image->height || !Image->width || !Image->height)return false;
-    avifImage Available=*Image;Available.height=Rows;
-    QImage Pixels(int(Image->width),int(Rows),QImage::Format_RGBA8888);if(Pixels.isNull())return false;
-    avifRGBImage Rgb;avifRGBImageSetDefaults(&Rgb,&Available);Rgb.depth=8;Rgb.format=AVIF_RGB_FORMAT_RGBA;
-    Rgb.pixels=Pixels.bits();Rgb.rowBytes=uint32_t(Pixels.bytesPerLine());Rgb.maxThreads=2;
-    if(avifImageYUVToRGB(&Available,&Rgb)!=AVIF_RESULT_OK)return false;
-    const auto Size=QSize(int(Image->width),int(Image->height)).scaled(1024,1024,Qt::KeepAspectRatio);
-    QImage Result(Size,QImage::Format_RGBA8888);if(Result.isNull())return false;Result.fill(Qt::transparent);
-    {QPainter Painter(&Result);Painter.drawImage(QRect(0,0,Size.width(),qMax(1,qRound(double(Rows)*Size.height()/Image->height))),Pixels);}
-    auto Profile=Image->icc.size?QColorSpace::fromIccProfile(QByteArray(reinterpret_cast<const char*>(Image->icc.data),qsizetype(Image->icc.size))):ColorSpace(Image->colorPrimaries,Image->transferCharacteristics);
-    if(Profile.isValid())Result.setColorSpace(Profile);
-    if(Image->transformFlags&AVIF_TRANSFORM_IROT)Result=Result.transformed(QTransform().rotate(-90*Image->irot.angle));
-    if(Image->transformFlags&AVIF_TRANSFORM_IMIR)Result=Result.flipped(Image->imir.axis==0?Qt::Vertical:Qt::Horizontal);
-    Result.setText("PreviewRows",QString::number(Rows));*Output=std::move(Result);return true;
+    AvifStreamPreview Preview;
+    return Bytes && Output && Preview.Update(*Bytes,QSize(1024,1024),Output) && !Output->isNull();
 }
 
 #include "modernImagePlugin.moc"

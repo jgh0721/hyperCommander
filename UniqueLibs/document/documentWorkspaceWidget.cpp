@@ -1963,10 +1963,11 @@ namespace hc::document
             if(active()==Tab){setFocusProxy(Tab->pane_->InputWidget());Tab->pane_->Focus();}
             update();tryFinishClose();
         });
-        Watcher->setFuture(QtConcurrent::run([Path,Cancellation]{
+        const QSize Bounds=(Tab->pane_->size()*Tab->pane_->devicePixelRatioF()).expandedTo(QSize(256,256));
+        Watcher->setFuture(QtConcurrent::run([Path,Cancellation,Bounds,Viewer=hosted_]{
             storage::OperationContext Context;Context.stopToken_=Cancellation->get_token();
             Context.deadline_=std::chrono::steady_clock::now()+std::chrono::seconds(30);
-            return ReadDocumentFile(Path,Context);
+            return ReadDocumentFile(Path,Context,Viewer,{},Bounds,{},{},Viewer);
         }));
         update();
     }
@@ -1990,14 +1991,15 @@ namespace hc::document
         } else Tab->progress_ = {};
         refreshProgress(Tab);
         auto* Watcher = new QFutureWatcher<storage::Result<TextInput>>(this);
-        struct PreviewState {std::mutex mutex_;QImage image_;QString text_;QJsonObject preparation_;};
+        struct PreviewState {std::mutex mutex_;QImage image_;QString text_;QJsonObject preparation_;qint64 lastShown_=0;};
         Tab->preparation_={};
         const auto Progress=std::make_shared<PreviewState>();
         auto* PreviewTimer=new QTimer(Watcher);PreviewTimer->setInterval(50);
-        connect(PreviewTimer,&QTimer::timeout,this,[this,Tab,Generation,Cancellation,Progress]{
+        const auto PublishPreview=[this,Tab,Generation,Cancellation,Progress]() {
             if(Tab->closed_ || !Tab->loading_ || Cancellation->stop_requested() || Generation!=Tab->session_->Snapshot().generation_)return;
             QImage Image;QString Text;{std::lock_guard Lock(Progress->mutex_);Image=Progress->image_;Text=Progress->text_;Tab->preparation_=Progress->preparation_;}
-            if (!Image.isNull()) {
+            if (!Image.isNull() && Progress->lastShown_!=Image.cacheKey()) {
+                Progress->lastShown_=Image.cacheKey();
                 Tab->pane_->ShowLoadingPreview(Image);
                 if (hosted_ && Tab->loadingImage_.isEmpty()) Tab->loadingImage_ = EncodeLoadingImageFrame(Image);
             }
@@ -2012,7 +2014,16 @@ namespace hc::document
                 else {Tab->progress_.label_=tr("여는 중 · %1").arg(Name);Tab->progress_.fraction_.reset();}
                 refreshProgress(Tab);
             }
-        });PreviewTimer->start();
+        };
+        connect(PreviewTimer,&QTimer::timeout,this,PublishPreview);
+        PreviewTimer->start();
+        // QPromise can outlive a closing tab. Its watcher delivers the first
+        // image on the GUI event loop; later publications remain coalesced.
+        auto FirstPreview=std::make_shared<QPromise<void>>();
+        auto* FirstWatcher=new QFutureWatcher<void>(Watcher);
+        connect(FirstWatcher,&QFutureWatcherBase::finished,PreviewTimer,PublishPreview);
+        FirstPreview->start();
+        FirstWatcher->setFuture(FirstPreview->future());
         connect(Watcher, &QFutureWatcherBase::finished, this, [this, Tab, Watcher, PreviewTimer, Progress, Generation] {
             PreviewTimer->stop(); Tab->preparation_={};
             auto Result = Watcher->result();
@@ -2138,7 +2149,7 @@ namespace hc::document
         });
         auto Recovery = recovery_;
         const QSize PreviewBounds=(Tab->pane_->size()*Tab->pane_->devicePixelRatioF()).expandedTo(QSize(256,256));
-        Watcher->setFuture(QtConcurrent::run([Path, Cancellation, RecoveryPath, Recovery, Progress, PreviewBounds, AutoRestore=Tab->hotExitRestore_, Baseline=Tab->recoveryBaseline_, Unlimited=hosted_, Override=Tab->encodingOverride_, ReadPrefix=std::exchange(Tab->readPrefix_, {})]()->storage::Result<TextInput> {
+        Watcher->setFuture(QtConcurrent::run([Path, Cancellation, RecoveryPath, Recovery, Progress, FirstPreview, PreviewBounds, AutoRestore=Tab->hotExitRestore_, Baseline=Tab->recoveryBaseline_, Unlimited=hosted_, Override=Tab->encodingOverride_, ReadPrefix=std::exchange(Tab->readPrefix_, {})]()->storage::Result<TextInput> {
             const auto Read=[&]()->storage::Result<TextInput> {
                 storage::OperationContext Context; Context.stopToken_ = Cancellation->get_token(); Context.deadline_ = std::chrono::steady_clock::now() + std::chrono::seconds(30);
                 Context.reportProgress_=[Progress](const storage::OperationContext::Progress& P){
@@ -2182,9 +2193,10 @@ namespace hc::document
                     }
                     return Input;
                 }
-                return ReadDocumentFile(Path, Context, Unlimited,[Progress](QImage Image){
-                    std::lock_guard Lock(Progress->mutex_);Progress->image_=std::move(Image);
-                },PreviewBounds,[Progress](QString Text){std::lock_guard Lock(Progress->mutex_);Progress->text_=std::move(Text);},ReadPrefix);
+                return ReadDocumentFile(Path, Context, Unlimited,[Progress,FirstPreview,First=true](QImage Image) mutable {
+                    {std::lock_guard Lock(Progress->mutex_);Progress->image_=std::move(Image);}
+                    if(std::exchange(First,false))FirstPreview->finish();
+                },PreviewBounds,[Progress](QString Text){std::lock_guard Lock(Progress->mutex_);Progress->text_=std::move(Text);},ReadPrefix,Unlimited);
             };
             auto Input=Read();
             if(Override.isEmpty() || !Input.HasValue() || Input.Value().viewId_!="text")return Input;

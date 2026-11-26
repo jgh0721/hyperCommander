@@ -1,5 +1,6 @@
 ﻿#include "stdafx.h"
 #include "imageReadingView.hpp"
+#include "imageResolution.hpp"
 #include "UniqueLibs/ProductDefaults_Edit.hpp"
 #include "imageReadingNavigator.hpp"
 #include <QAction>
@@ -105,8 +106,8 @@ ImageReadingView::ImageReadingView(QWidget *Parent) : QAbstractScrollArea(Parent
             {
                 if (animationPage_ != index_ || animationGeneration_ != bookGeneration_ || workers_ > 0)
                     return;
-                currentImage_ = Image;
-                sources_.insert(index_, new QImage(Image), qMax(1, int(Image.sizeInBytes() / 1024)));
+                currentSource_ = {Image};
+                sources_.insert(index_, new ImagePageContent{Image}, qMax(1, int(Image.sizeInBytes() / 1024)));
                 ++contentVersions_[index_];
                 invalidateRenders();
                 changed();
@@ -141,7 +142,7 @@ ImageReadingView::ImageReadingView(QWidget *Parent) : QAbstractScrollArea(Parent
                 {
                     trimSourceWork();
                     resetAnimation();
-                    currentImage_ = {};
+                    currentSource_ = {};
                 }
                 saveTimer_.start();
                 viewport()->update();
@@ -234,7 +235,7 @@ void ImageReadingView::Load(std::shared_ptr<ImageBook> Book, const QImage &First
     bookmark_ = {};
     splitPart_ = 0;
     zoom_ = 1;
-    currentImage_ = {};
+    currentSource_ = {};
     sizes_.fill(QSize(1000, 1400), book_ ? book_->pages_.size() : 0);
     if (!book_ || book_->pages_.isEmpty())
         return;
@@ -242,8 +243,8 @@ void ImageReadingView::Load(std::shared_ptr<ImageBook> Book, const QImage &First
     {
         sizes_[Start] = First.size();
         knownSizes_.insert(Start);
-        currentImage_ = First;
-        sources_.insert(Start, new QImage(First), qMax(1, int(First.sizeInBytes() / 1024)));
+        currentSource_ = {First};
+        sources_.insert(Start, new ImagePageContent{First}, qMax(1, int(First.sizeInBytes() / 1024)));
     }
     QFile File(historyFile());
     QJsonObject Root;
@@ -292,7 +293,7 @@ void ImageReadingView::Load(std::shared_ptr<ImageBook> Book, const QImage &First
     else if(book_->readingAnalysis_.mode_>=0){mode_=Mode(book_->readingAnalysis_.mode_);modeOrigin_="auto";}
     cover_ = AppSettings().value("imageView/comic/coverAlone").toBool();
     if (index_ != Start)
-        currentImage_ = {};
+        currentSource_ = {};
     rebuild(false);
     GoTo(qBound(0, index_, int(book_->pages_.size()) - 1), Restored ? Entry["relative"].toDouble() : 0);
     changed();
@@ -306,16 +307,20 @@ void ImageReadingView::expandSubpages()
         auto Result=Watcher->result();DeleteCompletedImageWork(Watcher);
         if(Generation!=bookGeneration_)return;
         if(!Result.HasValue()){book_->subpagesPending_=false;book_->listingWarning_=QString::fromStdString(Result.Failure().code_);changed();return;}
-        const auto Name=CurrentName();const auto Image=CurrentImage();const auto Relative=State()["relative"].toDouble();
+        const auto Name=CurrentName();const auto* Source=pageSource(index_);
+        const auto Page=Source?*Source:ImagePageContent{};const auto Relative=State()["relative"].toDouble();
         int Index=0;for(int I=0;I<Result.Value()->pages_.size();++I)if(Result.Value()->pages_[I].name_==Name){Index=I;break;}
         // Replace the immutable catalog; outstanding readers retain the old one.
         Result.Value()->readingAnalysis_=book_->readingAnalysis_;
-        Cancel();book_=std::move(Result.Value());index_=Index;currentImage_=Image;
+        Cancel();book_=std::move(Result.Value());index_=Index;currentSource_=Page;
         sources_.clear();tiles_.clear();pageErrors_.clear();pageWarnings_.clear();
         knownSizes_.clear(); contentVersions_.clear(); previousGroups_.clear();
         presentedTiles_.clear(); presentedPage_ = presentedLastPage_ = -1;
         sizes_.fill(QSize(1000,1400),book_->pages_.size());
-        if(!Image.isNull()){knownSizes_.insert(Index);sizes_[Index]=Image.size();sources_.insert(Index,new QImage(Image),qMax(1,int(Image.sizeInBytes()/1024)));}
+        if(!Page.image_.isNull()){
+            knownSizes_.insert(Index);sizes_[Index]=Page.SourceSize();
+            sources_.insert(Index,new ImagePageContent(Page),qMax(qsizetype(1),(Page.image_.sizeInBytes()+Page.bytes_.size())/1024));
+        }
         rebuild(false);GoTo(Index,Relative);changed();
     });
     Watcher->setFuture(QtConcurrent::run(imagePool_.get(),[Path,Stop]{
@@ -704,10 +709,22 @@ QString ImageReadingView::renderKey(const Placement &P, const QRect &Tile) const
     for (const double Value : {devicePixelRatioF(), brightness_, contrast_, gamma_, sharpness_}) Key += ':' + QString::number(Value, 'g', 17);
     return Key + ':' + filter_ + ':' + displayColorKey_ + (grayscale_ ? ":gray" : ":rgb") + (invert_ ? ":invert" : ":normal");
 }
-void ImageReadingView::requestSource(int Page)
+const ImagePageContent* ImageReadingView::pageSource(int Page) const
+{
+    if(Page==index_ && !currentSource_.image_.isNull())return &currentSource_;
+    return sources_.object(Page);
+}
+void ImageReadingView::requestSource(int Page,bool Full)
 {
     if (suspended_ || !book_ || Page < 0 || Page >= sizes_.size() || pageErrors_.contains(Page)) return;
-    if (auto* Source = sources_.object(Page)) { rememberSize(Page, Source->size()); return; }
+    QByteArray Captured;QSize Original;
+    if(const auto* Source=pageSource(Page)) {
+        rememberSize(Page,Source->SourceSize());
+        if(!Full || Source->originalSize_.isEmpty())return;
+        Captured=Source->bytes_;Original=Source->originalSize_;
+    }
+    const bool FitPage=mode_==Webtoon?webtoonFit_==1:fit_==1;
+    const QSize Bounds=!Full && FitPage && zoom_<=1 ? (viewport()->size()*devicePixelRatioF()).boundedTo(QSize(4096,4096)) : QSize{};
     if (sourceStops_.contains(Page) || sourceStops_.size() >= 2) return;
     auto Stop = std::make_shared<std::stop_source>(); sourceStops_.insert(Page, Stop);
     const auto Book = book_; const auto Generation = bookGeneration_;
@@ -717,7 +734,8 @@ void ImageReadingView::requestSource(int Page)
     connect(Timer, &QTimer::timeout, this, [this, Progress, Generation, Page] {
         if (Generation != bookGeneration_) return;
         QSize Size; QImage Preview;
-        { std::lock_guard Lock(Progress->mutex_); Size = Progress->size_; Preview = std::exchange(Progress->image_, {}); }
+        { std::lock_guard Lock(Progress->mutex_); Size = std::exchange(Progress->size_, QSize{}); Preview = std::exchange(Progress->image_, {}); }
+        if (!Size.isValid() && Preview.isNull()) return;
         rememberSize(Page, Size);
         if (!Preview.isNull()) previews_[Page] = std::move(Preview);
         viewport()->update();
@@ -727,20 +745,29 @@ void ImageReadingView::requestSource(int Page)
         if (Generation != bookGeneration_) return;
         sourceStops_.remove(Page); previews_.remove(Page);
         if (Result.HasValue()) {
-            const auto& Image = Result.Value().image_;
-            if (!Result.Value().warning_.isEmpty()) pageWarnings_[Page] = Result.Value().warning_;
-            sources_.insert(Page, new QImage(Image), qMax(1, int(Image.sizeInBytes()/1024)));
-            if (Page == index_) currentImage_ = Image;
-            rememberSize(Page, Image.size());
+            auto PageData=std::move(Result.Value());
+            if(PageData.originalSize_.isEmpty())PageData.bytes_.clear();
+            const auto LogicalSize=PageData.SourceSize();
+            if(pageSource(Page))++contentVersions_[Page];
+            if (!PageData.warning_.isEmpty()) pageWarnings_[Page] = PageData.warning_;
+            if(Page==index_)currentSource_=PageData;
+            const auto Cost=(PageData.image_.sizeInBytes()+PageData.bytes_.size()+1023)/1024;
+            sources_.insert(Page,new ImagePageContent(std::move(PageData)),qMax(qsizetype(1),Cost));
+            rememberSize(Page,LogicalSize);
         } else if (!Stop->stop_requested()) pageErrors_[Page] = QString::fromStdString(Result.Failure().code_);
         viewport()->update(); emit Changed();
     });
     ++sourceReads_; Timer->start();
-    Watcher->setFuture(QtConcurrent::run(imagePool_.get(), [Book, Page, Stop, Progress] {
+    Watcher->setFuture(QtConcurrent::run(imagePool_.get(), [Book, Page, Stop, Progress,Bounds,Captured,Original]() -> storage::Result<ImagePageContent> {
+        if(!Captured.isEmpty()) {
+            ImagePageContent FullPage;FullPage.image_=DecodeCapturedOriginal(Captured,Original);
+            if(FullPage.image_.isNull())return storage::Error{storage::ErrorCategory::InvalidRequest,"image-original-decode-failed"};
+            return FullPage;
+        }
         storage::OperationContext C; C.stopToken_ = Stop->get_token();
         return ReadImagePage(Book, Page, C,
             [Progress](QImage Image) { std::lock_guard Lock(Progress->mutex_); Progress->image_ = std::move(Image); },
-            [Progress](QSize Size) { std::lock_guard Lock(Progress->mutex_); Progress->size_ = Size; });
+            [Progress](QSize Size) { std::lock_guard Lock(Progress->mutex_); Progress->size_ = Size; },Bounds);
     }));
 }
 void ImageReadingView::request(const Placement &P, const QRect &Tile)
@@ -748,9 +775,17 @@ void ImageReadingView::request(const Placement &P, const QRect &Tile)
     const auto CacheKey = renderKey(P, Tile);
     const auto PendingKey = QString::number(generation_) + ':' + CacheKey;
     if (suspended_ || pending_.contains(PendingKey) || pageErrors_.contains(P.page_) || tiles_.contains(CacheKey)) return;
-    const auto Source = P.page_ == index_ && !currentImage_.isNull() ? currentImage_
-        : sources_.object(P.page_) ? *sources_.object(P.page_) : QImage{};
-    if (Source.isNull()) { requestSource(P.page_); return; }
+    const auto* Page=pageSource(P.page_);
+    if(!Page){requestSource(P.page_);return;}
+    const QImage Source=Page->image_;
+    auto Crop=P.crop_;
+    if(Page->originalSize_.isValid()) {
+        const auto Output=(P.rect_.size()*devicePixelRatioF()).toSize();
+        if(Crop.size()!=Page->originalSize_ || Output.width()>Source.width()+1 || Output.height()>Source.height()+1) {
+            requestSource(P.page_,true);return;
+        }
+        Crop=Source.rect();
+    }
     if (workers_ >= 2) return;
     pending_.insert(PendingKey); ++workers_; ++renderRequests_;
     const auto Book = book_; const auto Generation = generation_, SourceGeneration = bookGeneration_;
@@ -768,11 +803,10 @@ void ImageReadingView::request(const Placement &P, const QRect &Tile)
         viewport()->update(); emit Changed();
     });
     Watcher->setFuture(QtConcurrent::run(imagePool_.get(), [=] {
-        QImage Input = P.crop_.size() == Source.size() ? Source : Source.copy(P.crop_);
-        ImageRenderRequest R; R.source_ = Input; R.traceSource_ = Book->path_ + "#" + QString::number(P.page_);
+        ImageRenderRequest R; R.source_ = Source; R.sourceRect_ = Crop; R.traceSource_ = Book->path_ + "#" + QString::number(P.page_);
         R.targetColor_ = DisplayColor; R.outputSize_ = Output; R.filter_ = Filter; R.stop_ = Stop->get_token();
         R.tile_ = Sharp > 0 ? Tile.adjusted(-1,-1,1,1).intersected(QRect(QPoint(), Output)) : Tile;
-        R.sourceToOutput_.scale(double(Output.width())/Input.width(), double(Output.height())/Input.height());
+        R.sourceToOutput_.scale(double(Output.width())/Crop.width(), double(Output.height())/Crop.height());
         auto Result = ResampleImage(R);
         if (Result.error_.isEmpty()) {
             Adjust(Result.image_, Bright, Contrast, Gamma, Gray, Invert, Sharp);
@@ -834,7 +868,7 @@ bool ImageReadingView::paintGroup(QPainter &Painter)
     if(presentedTiles_.isEmpty() && layoutReady(index_)) {
         for(const auto& P:Places) {
             auto Preview=previews_.value(P.page_);
-            if(Preview.isNull())Preview=P.page_==index_?CurrentImage():sources_.object(P.page_)?*sources_.object(P.page_):QImage{};
+            if(Preview.isNull())if(const auto* Page=pageSource(P.page_))Preview=Page->image_;
             if(!Preview.isNull())Painter.drawImage(P.rect_,Preview);
         }
     }
@@ -872,11 +906,11 @@ void ImageReadingView::prefetch()
     const QList<int> Groups = direction_ > 0 ? QList<int>{Next,Previous} : QList<int>{Previous,Next};
     for (const int Page : Groups) {
         if (Page < 0 || Page >= sizes_.size() || Page == index_ || pageErrors_.contains(Page)) continue;
-        if (!sources_.contains(Page) && !pageErrors_.contains(Page)) { requestSource(Page); return; }
+        if (!pageSource(Page) && !pageErrors_.contains(Page)) { requestSource(Page); return; }
         if (!layoutReady(Page)) { requestSource(Page+1); return; }
         if (mode_ == Webtoon) continue;
         for (const auto& P : placements(Page)) {
-            if (!sources_.contains(P.page_) && !pageErrors_.contains(P.page_)) { requestSource(P.page_); return; }
+            if (!pageSource(P.page_) && !pageErrors_.contains(P.page_)) { requestSource(P.page_); return; }
             for (const auto& Tile : visibleTiles(P))
                 if (!tiles_.contains(renderKey(P,Tile))) { request(P,Tile); if(workers_>=2)return; }
         }
@@ -904,7 +938,8 @@ bool ImageReadingView::paintAdjustmentPreview(QPainter &Painter)
     {
         const auto Visible = Place.rect_.intersected(Bounds);
         if (Visible.isEmpty()) continue;
-        const auto *Source = Place.page_ == index_ && !currentImage_.isNull() ? &currentImage_ : sources_.object(Place.page_);
+        const auto* Data=pageSource(Place.page_);
+        const auto* Source=Data?&Data->image_:nullptr;
         if (!Source || Source->isNull() || pageErrors_.contains(Place.page_)) return false;
 
         const auto X = Place.crop_.width() / Place.rect_.width();
@@ -920,7 +955,8 @@ bool ImageReadingView::paintAdjustmentPreview(QPainter &Painter)
             QPainter Draw(&Preview);
             Draw.setCompositionMode(QPainter::CompositionMode_Source);
             Draw.setRenderHint(QPainter::SmoothPixmapTransform);
-            Draw.drawImage(QRectF(QPointF(), Size), *Source, Crop);
+            const auto SX=qreal(Source->width())/Data->SourceSize().width(),SY=qreal(Source->height())/Data->SourceSize().height();
+            Draw.drawImage(QRectF(QPointF(), Size), *Source, QRectF(Crop.x()*SX,Crop.y()*SY,Crop.width()*SX,Crop.height()*SY));
         }
         const auto Profile = Source->colorSpace();
         Preview.setColorSpace(Profile.colorModel() == QColorSpace::ColorModel::Rgb ? Profile : QColorSpace(QColorSpace::SRgb));
@@ -963,7 +999,7 @@ void ImageReadingView::paintEvent(QPaintEvent *)
         if (Visible.isEmpty()) continue;
         if (pageErrors_.contains(P.page_)) { Errors.append(P); continue; }
         auto Preview = previews_.value(P.page_);
-        if (Preview.isNull()) if (auto* Source = sources_.object(P.page_)) Preview = *Source;
+        if (Preview.isNull()) if (auto* Source = sources_.object(P.page_)) Preview = Source->image_;
         if (!Preview.isNull()) Next.append({P.rect_, Preview});
         for (const auto &Tile : visibleTiles(P))
         {
@@ -1022,13 +1058,13 @@ void ImageReadingView::GoTo(int Index, double Relative)
     if (index_ != Index)
     {
         resetAnimation();
-        currentImage_ = {};
+        currentSource_ = {};
     }
 
     const bool NewPage = index_ != Index;
     if (NewPage) { direction_ = Index > index_ ? 1 : -1; transitionClock_.start(); transitionPending_ = false; }
     index_ = Index; trimSourceWork();
-    if (auto* Source = sources_.object(Index)) { currentImage_ = *Source; knownSizes_.insert(Index); sizes_[Index] = Source->size(); }
+    if (auto* Source = sources_.object(Index)) { currentSource_ = *Source; knownSizes_.insert(Index); sizes_[Index] = Source->SourceSize(); }
     if (NewPage && mode_ != Webtoon)
     {
         splitPart_ = 0;
@@ -1269,10 +1305,9 @@ QString ImageReadingView::CurrentName() const
 }
 QImage ImageReadingView::CurrentImage() const
 {
-    if (!currentImage_.isNull())
-        return currentImage_;
-    auto *Image = sources_.object(index_);
-    return Image ? *Image : QImage{};
+    const auto* Source=pageSource(index_);
+    if(!Source)return {};
+    return Source->originalSize_.isValid()?DecodeCapturedOriginal(Source->bytes_,Source->originalSize_):Source->image_;
 }
 void ImageReadingView::StepAnimation(int Direction)
 {

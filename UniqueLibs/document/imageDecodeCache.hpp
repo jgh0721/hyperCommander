@@ -7,7 +7,11 @@
 #include <QImageReader>
 #include <QMutex>
 #include <QMutexLocker>
-#include <QSet>
+#include <QHash>
+#include <QWaitCondition>
+#include <atomic>
+#include "imageJpegStructure.hpp"
+#include "imageResolution.hpp"
 #include <QtConcurrent>
 #include <optional>
 #include <memory>
@@ -19,14 +23,20 @@
 #include <io.h>
 namespace hc::document
 {
-    struct CachedImageInput { QByteArray bytes_,hash_,signature_;QImage image_; };
+    struct CachedImageInput { QByteArray bytes_,hash_,signature_;QImage image_;QSize originalSize_; };
     class ImageDecodeCache
     {
+        struct PrefetchJob
+        {
+            std::atomic_bool claimed_{false}, foreground_{false};
+            std::function<void(std::stop_token,std::chrono::steady_clock::time_point)> work_;
+        };
         struct State
         {
             QMutex mutex_;
             QCache<QString,CachedImageInput> items_{256*1024};
-            QSet<QString> pending_;
+            QHash<QString,std::shared_ptr<PrefetchJob>> pending_;
+            QWaitCondition finished_;
         };
         static std::shared_ptr<State> state(){static auto Value=std::make_shared<State>();return Value;}
       public:
@@ -54,6 +64,29 @@ namespace hc::document
             if(Item->signature_!=Revision){S->items_.remove(Path);return {};}
             ImageTraceSpan Trace("image.cache-hit",Path);return *Item;
         }
+        // An explicit open can execute a queued job itself, even when the
+        // speculative pool is saturated. Running jobs keep one decoder.
+        static std::optional<CachedImageInput> JoinPrefetch(const QString& Path, std::stop_token Stop,
+            std::chrono::steady_clock::time_point Deadline)
+        {
+            const auto S=state();
+            std::shared_ptr<PrefetchJob> Job;
+            {
+                QMutexLocker Guard(&S->mutex_);
+                Job=S->pending_.value(Path);
+                if(Stop.stop_requested())return {};
+                if(!Job){Guard.unlock();return Find(Path); }
+                Job->foreground_=true;
+            }
+            if (!Job->claimed_.exchange(true)) Job->work_(Stop,Deadline);
+            else {
+                QMutexLocker Guard(&S->mutex_);
+                while (S->pending_.value(Path)==Job && !Stop.stop_requested()
+                    && std::chrono::steady_clock::now()<Deadline)
+                    S->finished_.wait(&S->mutex_,20);
+            }
+            return Find(Path);
+        }
         static void Remember(const QString& Path,CachedImageInput Input)
         {
             if(Input.image_.isNull())return;
@@ -66,18 +99,19 @@ namespace hc::document
         static QImage FindDecoded(const QString& Path,const QByteArray& Digest)
         {
             const auto S=state();QMutexLocker Guard(&S->mutex_);const auto* Item=S->items_.object(Path);
-            if(!Item||Item->hash_!=Digest)return {};
+            if(!Item||Item->hash_!=Digest||Item->originalSize_.isValid())return {};
             ImageTraceSpan Trace("image.cache-hash-hit",Path);return Item->image_;
         }
         static int CostKiB(){const auto S=state();QMutexLocker Guard(&S->mutex_);return S->items_.totalCost();}
-        static void Prefetch(const QStringList& Paths,std::stop_token Stop,QThreadPool* Pool)
+        static void Prefetch(const QStringList& Paths,std::stop_token Stop,QThreadPool* Pool,QSize Bounds={})
         {
             const auto S=state();
             for(const auto& Path:Paths){
-                {QMutexLocker Guard(&S->mutex_);if(S->pending_.size()>=2)break;if(S->pending_.contains(Path)||S->items_.contains(Path))continue;S->pending_.insert(Path);}
-                Pool->start([Path,S,Stop]{
+                auto Job=std::make_shared<PrefetchJob>();
+                Job->work_=[Path,S,Stop,Bounds,Owner=Job.get()](std::stop_token ExplicitStop,std::chrono::steady_clock::time_point Deadline){
+                    const auto Cancelled=[&]{return ExplicitStop.stop_requested() || std::chrono::steady_clock::now()>=Deadline || (Stop.stop_requested() && !Owner->foreground_.load());};
                     try{
-                        if(!Stop.stop_requested()){
+                        if(!Cancelled()){
                             ImageTraceSpan Trace("image.prefetch",Path);QFile File(Path);
                             if(File.open(QIODevice::ReadOnly)){
                                 CachedImageInput Input;Input.signature_=Signature(File);
@@ -85,17 +119,22 @@ namespace hc::document
                                 // retain their existing unrestricted image path.
                                 if(!Input.signature_.isEmpty()&&File.size()<=64*1024*1024){
                                     QCryptographicHash Hash(QCryptographicHash::Sha256);
-                                    while(!File.atEnd()&&!Stop.stop_requested()){
+                                    while(!File.atEnd()&&!Cancelled()){
                                         const auto Chunk=File.read(256*1024);if(Chunk.isEmpty())break;Hash.addData(Chunk);Input.bytes_+=Chunk;
                                     }
-                                    if(!Stop.stop_requested()&&File.atEnd()&&File.error()==QFileDevice::NoError){
+                                    if(!Cancelled()&&File.atEnd()&&File.error()==QFileDevice::NoError){
                                         const bool Stable=Signature(File)==Input.signature_;File.close();
                                         if(Stable){
                                             Input.hash_=Hash.result();QBuffer Buffer(&Input.bytes_);Buffer.open(QIODevice::ReadOnly);QImageReader Reader(&Buffer);Reader.setAutoTransform(true);
                                             const auto Size=Reader.size();
-                                            if(!Size.isEmpty()&&quint64(Size.width())*quint64(Size.height())<=(256ULL*1024*1024)/8){
-                                                Input.image_=Reader.read();QFile Verify(Path);
-                                                if(!Stop.stop_requested()&&Verify.open(QIODevice::ReadOnly)&&Signature(Verify)==Input.signature_)Remember(Path,std::move(Input));
+                                            const auto Original=Reader.effectiveSize();
+                                            const bool Reduced=CanDeferOriginal(Reader.format().toLower()) && SetPreviewScale(Reader,Bounds);
+                                            const auto Output=Reduced ? Reader.scaledSize() : Size;
+                                            if(!Output.isEmpty()&&quint64(Output.width())*quint64(Output.height())<=(256ULL*1024*1024)/8){
+                                                Input.image_=Reader.read();if(Reduced && Input.image_.size()!=Original)Input.originalSize_=Original;
+                                                QFile Verify(Path);
+                                                if(Input.bytes_.startsWith(QByteArray("\xff\xd8",2)) && !HasCompleteJpeg(Input.bytes_))Input.image_={};
+                                                if(!Cancelled()&&Verify.open(QIODevice::ReadOnly)&&Signature(Verify)==Input.signature_)Remember(Path,std::move(Input));
                                             }
                                         }
                                     }
@@ -103,8 +142,15 @@ namespace hc::document
                             }
                         }
                     }catch(...){ /* Speculative work must never interrupt an explicit open. */ }
-                    QMutexLocker Guard(&S->mutex_);S->pending_.remove(Path);
-                },-1);
+                    QMutexLocker Guard(&S->mutex_);S->pending_.remove(Path);S->finished_.wakeAll();
+                };
+                {
+                    QMutexLocker Guard(&S->mutex_);
+                    if(S->pending_.size()>=2)break;
+                    if(S->pending_.contains(Path)||S->items_.contains(Path))continue;
+                    S->pending_.insert(Path,Job);
+                }
+                Pool->start([Job]{if(!Job->claimed_.exchange(true))Job->work_({},std::chrono::steady_clock::time_point::max());},-1);
             }
         }
     };

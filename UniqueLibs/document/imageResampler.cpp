@@ -14,6 +14,10 @@
 #include <atomic>
 #include <thread>
 #include <exception>
+#if defined(_M_X64)
+#include <immintrin.h>
+#include <Windows.h>
+#endif
 namespace hc::document
 {
     namespace
@@ -79,6 +83,86 @@ namespace hc::document
                     if(std::abs(V)<1e-15)continue;W.positions_.push_back(P);W.values_.push_back(V);W.total_+=V;}}
             return Result;
         }
+        template<bool Vectorized> struct PixelSum
+        {
+            std::array<double,4> channels_{};
+            void addSource(const float* Pixel,double AlphaWeight)
+            {
+                for(int C=0;C<3;++C)channels_[C]+=AlphaWeight*Pixel[C];
+                channels_[3]+=AlphaWeight;
+            }
+            void addRow(const std::array<double,4>& Pixel,double Weight)
+            {
+                for(int C=0;C<4;++C)channels_[C]+=Weight*Pixel[C];
+            }
+            std::array<double,4> values() const {return channels_;}
+        };
+#if defined(_M_X64)
+        template<> struct PixelSum<true>
+        {
+            __m256d channels_=_mm256_setzero_pd();
+            void addSource(const float* Pixel,double AlphaWeight)
+            {
+                // Multiplication by one in lane 3 gives the same premultiplied
+                // alpha sum as the scalar path. Keep separate multiply/add.
+                const auto RGBA=_mm256_cvtps_pd(_mm_loadu_ps(Pixel));
+                const auto RGB1=_mm256_blend_pd(RGBA,_mm256_set1_pd(1.),8);
+                channels_=_mm256_add_pd(channels_,_mm256_mul_pd(RGB1,_mm256_set1_pd(AlphaWeight)));
+            }
+            void addRow(const std::array<double,4>& Pixel,double Weight)
+            {
+                channels_=_mm256_add_pd(channels_,_mm256_mul_pd(_mm256_loadu_pd(Pixel.data()),_mm256_set1_pd(Weight)));
+            }
+            std::array<double,4> values() const
+            {
+                std::array<double,4> Result;
+                _mm256_storeu_pd(Result.data(),channels_);
+                return Result;
+            }
+        };
+#endif
+        template<bool Vectorized>
+        Q_NEVER_INLINE bool FilterBand(const ImageRenderRequest& Request, const QRect& Tile,
+            const QImage& Source, QSize OriginalSize, int Left, int Top, int Start, int End,
+            const std::vector<AxisWeights>& X, const std::vector<AxisWeights>& Y,
+            std::vector<std::array<double,4>>& Horizontal, QImage& Rows)
+        {
+            for(int Row=0;Row<Source.height();++Row) {
+                if(Request.stop_.stop_requested())return false;
+                const auto* Pixels=reinterpret_cast<const float*>(Source.constScanLine(Row));
+                for(int Col=0;Col<Tile.width();++Col) {
+                    PixelSum<Vectorized> Sum;
+                    const auto& W=X[Col];
+                    for(size_t K=0;K<W.positions_.size();++K) {
+                        const int P=W.positions_[K];
+                        if(Request.transparentBoundary_ && (P<0 || P>=OriginalSize.width()))continue;
+                        const auto* Pixel=Pixels+4*(std::clamp(P,0,OriginalSize.width()-1)-Left);
+                        Sum.addSource(Pixel,W.values_[K]*Pixel[3]);
+                    }
+                    Horizontal[size_t(Row)*Tile.width()+Col]=Sum.values();
+                }
+            }
+            for(int Row=Start;Row<End;++Row) {
+                if(Request.stop_.stop_requested())return false;
+                auto* Pixels=reinterpret_cast<float*>(Rows.scanLine(Row-Start));
+                const auto& W=Y[Row];
+                for(int Col=0;Col<Tile.width();++Col) {
+                    PixelSum<Vectorized> Accumulator;
+                    for(size_t K=0;K<W.positions_.size();++K) {
+                        const int P=W.positions_[K];
+                        if(Request.transparentBoundary_ && (P<0 || P>=OriginalSize.height()))continue;
+                        const auto SampleRow=std::clamp(P,0,OriginalSize.height()-1)-Top;
+                        Accumulator.addRow(Horizontal[size_t(SampleRow)*Tile.width()+Col],W.values_[K]);
+                    }
+                    const auto Sum=Accumulator.values();
+                    const double Weight=W.total_*X[Col].total_;
+                    const double Alpha=std::abs(Weight)>1e-12?std::clamp(Sum[3]/Weight,0.,1.):0.;
+                    auto* V=Pixels+4*Col;V[3]=float(Alpha);
+                    for(int C=0;C<3;++C)V[C]=Alpha>1e-8?float(std::clamp(Sum[C]/Weight/Alpha,0.,1.)):0.f;
+                }
+            }
+            return true;
+        }
         ImageRenderResult AxisAligned(const ImageRenderRequest& Request,const ImageFilter& Filter,const QTransform& Inverse,const QRect& Tile)
         {
             const double SX=std::max(1.,std::abs(Inverse.m11())),SY=std::max(1.,std::abs(Inverse.m22()));
@@ -97,35 +181,28 @@ namespace hc::document
             // a multi-megapixel original into a much smaller viewport.
             // Amortize halo conversion while limiting scratch for wide inputs.
             // Horizontal bounds depend on X only, not on the current band.
-            int Left=Request.source_.width()-1,Right=0;
-            for(const auto& W:X)for(int P:W.positions_){Left=std::min(Left,std::clamp(P,0,Request.source_.width()-1));Right=std::max(Right,std::clamp(P,0,Request.source_.width()-1));}
+            const auto SourceRect=Request.sourceRect_.isNull()?Request.source_.rect():Request.sourceRect_;
+            const auto OriginalSize=SourceRect.size();
+            int Left=OriginalSize.width()-1,Right=0;
+            for(const auto& W:X)for(int P:W.positions_){Left=std::min(Left,std::clamp(P,0,OriginalSize.width()-1));Right=std::max(Right,std::clamp(P,0,OriginalSize.width()-1));}
             const double BytesPerRow=double(Right-Left+1)*16+double(Tile.width())*32;
             const int Strip=std::clamp(int((8*1024*1024)/std::max(1.,BytesPerRow*SY)),16,64);
             std::atomic<bool> Invalid{false};
             const bool Success=ParallelBands((Tile.height()-1)/Strip+1,Request.stop_,[&](int Band){
                 const int Start=Band*Strip,End=Start+std::min(Strip,Tile.height()-Start);
-                int Top=Request.source_.height()-1,Bottom=0;
-                for(int I=Start;I<End;++I)for(int P:Y[I].positions_){Top=std::min(Top,std::clamp(P,0,Request.source_.height()-1));Bottom=std::max(Bottom,std::clamp(P,0,Request.source_.height()-1));}
-                QImage Source=ImageColorSource(SourceRegion(Request.source_,QRect(QPoint(Left,Top),QPoint(Right,Bottom))));
+                int Top=OriginalSize.height()-1,Bottom=0;
+                for(int I=Start;I<End;++I)for(int P:Y[I].positions_){Top=std::min(Top,std::clamp(P,0,OriginalSize.height()-1));Bottom=std::max(Bottom,std::clamp(P,0,OriginalSize.height()-1));}
+                QImage Source=ImageColorSource(SourceRegion(Request.source_,QRect(QPoint(Left,Top),QPoint(Right,Bottom)).translated(SourceRect.topLeft())));
                 Source=Source.convertedToColorSpace(Linear,QImage::Format_RGBA32FPx4);
                 if(Source.isNull()){Invalid=true;return;}
                 std::vector<std::array<double,4>> Horizontal(size_t(Source.height())*Tile.width());
-                for(int Row=0;Row<Source.height();++Row){if(Request.stop_.stop_requested())return;const auto* Pixels=reinterpret_cast<const float*>(Source.constScanLine(Row));
-                    for(int Col=0;Col<Tile.width();++Col){auto& Sum=Horizontal[size_t(Row)*Tile.width()+Col];const auto& W=X[Col];
-                        for(size_t K=0;K<W.positions_.size();++K){const int P=W.positions_[K];if(Request.transparentBoundary_&&(P<0||P>=Request.source_.width()))continue;
-                            const auto* V=Pixels+4*(std::clamp(P,0,Request.source_.width()-1)-Left);const double Weight=W.values_[K];
-                            const double AlphaWeight=Weight*V[3];
-                            for(int C=0;C<3;++C)Sum[C]+=AlphaWeight*V[C];Sum[3]+=AlphaWeight;}}
-                }
                 QImage Rows(Tile.width(),End-Start,QImage::Format_RGBA32FPx4);if(Rows.isNull()){Invalid=true;return;}Rows.setColorSpace(Linear);
-                for(int Row=Start;Row<End;++Row){if(Request.stop_.stop_requested())return;auto* Pixels=reinterpret_cast<float*>(Rows.scanLine(Row-Start));const auto& W=Y[Row];
-                    for(int Col=0;Col<Tile.width();++Col){std::array<double,4> Sum{};
-                        for(size_t K=0;K<W.positions_.size();++K){const int P=W.positions_[K];if(Request.transparentBoundary_&&(P<0||P>=Request.source_.height()))continue;
-                            const auto& V=Horizontal[size_t(std::clamp(P,0,Request.source_.height()-1)-Top)*Tile.width()+Col];
-                            for(int C=0;C<4;++C)Sum[C]+=W.values_[K]*V[C];}
-                        const double Weight=W.total_*X[Col].total_,Alpha=std::abs(Weight)>1e-12?std::clamp(Sum[3]/Weight,0.,1.):0.;
-                        auto* V=Pixels+4*Col;V[3]=float(Alpha);for(int C=0;C<3;++C)V[C]=Alpha>1e-8&&std::abs(Weight)>1e-12?float(std::clamp(Sum[C]/Weight/Alpha,0.,1.)):0.f;}
-                }
+                auto FilterRows = &FilterBand<false>;
+#if defined(_M_X64)
+                static const bool HasAvx = IsProcessorFeaturePresent(PF_AVX_INSTRUCTIONS_AVAILABLE);
+                if(HasAvx && !Request.forceScalar_) FilterRows = &FilterBand<true>;
+#endif
+                if(!FilterRows(Request,Tile,Source,OriginalSize,Left,Top,Start,End,X,Y,Horizontal,Rows))return;
                 const auto Encoded=Rows.convertedToColorSpace(EncodedProfile,QImage::Format_RGBA8888);if(Encoded.isNull()){Invalid=true;return;}
                 for(int Row=Start;Row<End;++Row)std::memcpy(OutputBits+Row*OutputStride,Encoded.constScanLine(Row-Start),size_t(Tile.width())*4);
             },Filter.threadSafe_);
@@ -189,6 +266,7 @@ namespace hc::document
             Request.sourceToOutput_.m22(),Request.sourceToOutput_.dx(),Request.sourceToOutput_.dy()}) Key+=":"+QByteArray::number(X,'g',17);
         Key+=":"+QByteArray::number(Request.outputSize_.width())+":"+QByteArray::number(Request.outputSize_.height());
         Key+=":"+QByteArray::number(Request.tile_.x())+":"+QByteArray::number(Request.tile_.y())+":"+QByteArray::number(Request.tile_.width())+":"+QByteArray::number(Request.tile_.height());
+        if(!Request.sourceRect_.isNull()){const auto R=Request.sourceRect_;Key+=":"+QByteArray::number(R.x())+":"+QByteArray::number(R.y())+":"+QByteArray::number(R.width())+":"+QByteArray::number(R.height());}
         Key+=":linear-premultiplied-v1";Key+=Request.source_.colorSpace().iccProfile();Key+=Request.targetColor_.iccProfile(); Key+=Request.transparentBoundary_ ? ":transparent" : ":clamp";
         return QString::fromLatin1(QCryptographicHash::hash(Key,QCryptographicHash::Sha256).toHex());
     }
@@ -200,13 +278,15 @@ namespace hc::document
         if(Request.source_.isNull() || Size.isEmpty() || !Request.sourceToOutput_.isAffine()) return {{},"image-render-budget-or-transform"};
         bool Invertible=false; const auto Inverse=Request.sourceToOutput_.inverted(&Invertible);
         if(!Invertible) return {{},"image-render-singular-transform"};
-        const auto Filter=ImageFilterRegistry::Resolve(Request.filter_,Request.sourceToOutput_,Request.source_.size());
+        const QRect SourceRect=Request.sourceRect_.isNull()?Request.source_.rect():Request.sourceRect_;
+        if(SourceRect.isEmpty() || !Request.source_.rect().contains(SourceRect))return {{},"image-render-source-rect"};
+        const auto Filter=ImageFilterRegistry::Resolve(Request.filter_,Request.sourceToOutput_,SourceRect.size());
         if(!Filter.kernel_) return {{},"image-filter-unknown"};
         const QRect Full(QPoint(0,0),Size),Tile=Request.tile_.isEmpty()?Full:Request.tile_.intersected(Full);
         if(Tile.isEmpty()) return {{},"image-render-empty-tile"};
         // Exact pixel identity avoids any color conversion or interpolation.
-        if(Request.sourceToOutput_.isIdentity()&&Size==Request.source_.size()) {
-            auto Image=Request.source_.copy(Tile);
+        if(Request.sourceToOutput_.isIdentity()&&Size==SourceRect.size()) {
+            auto Image=Request.source_.copy(Tile.translated(SourceRect.topLeft()));
             if(Request.targetColor_.isValid()){Image=ImageColorSource(Image);Image=Image.convertedToColorSpace(Request.targetColor_);}
             return {Image,{}};
         }
@@ -228,7 +308,7 @@ namespace hc::document
         const double RadiusX=Filter.support_*(Filter.elliptical_?std::sqrt(CovX):ScaleX);
         const double RadiusY=Filter.support_*(Filter.elliptical_?std::sqrt(CovY):ScaleY);
         if(!std::isfinite(RadiusX)||!std::isfinite(RadiusY)||RadiusX>512||RadiusY>512) return {{},"image-render-footprint-budget"};
-        const QSize OriginalSize=Request.source_.size();
+        const QSize OriginalSize=SourceRect.size();
         const auto Profile=ImageWorkingColorSpace(Request.source_);
         const auto LinearProfile=Profile.withTransferFunction(QColorSpace::TransferFunction::Linear);
         const auto EncodedProfile=ImageEncodedColorSpace(Request.source_,Profile,Request.targetColor_);
@@ -246,7 +326,7 @@ namespace hc::document
             const int Top=int(std::clamp(std::floor(Bounds.top()),0.,double(OriginalSize.height()-1)));
             const int Right=int(std::clamp(std::ceil(Bounds.right()),double(Left),double(OriginalSize.width()-1)));
             const int Bottom=int(std::clamp(std::ceil(Bounds.bottom()),double(Top),double(OriginalSize.height()-1)));
-            QImage Source=ImageColorSource(SourceRegion(Request.source_,QRect(QPoint(Left,Top),QPoint(Right,Bottom))));
+            QImage Source=ImageColorSource(SourceRegion(Request.source_,QRect(QPoint(Left,Top),QPoint(Right,Bottom)).translated(SourceRect.topLeft())));
             Source=Source.convertedToColorSpace(LinearProfile,QImage::Format_RGBA32FPx4);
             if(Source.isNull()){Invalid=true;return;}
             QImage LinearRows(Tile.width(),Last-First,QImage::Format_RGBA32FPx4);LinearRows.setColorSpace(LinearProfile);

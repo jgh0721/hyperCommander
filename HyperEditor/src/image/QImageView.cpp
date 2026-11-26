@@ -7,6 +7,7 @@
 #include "UniqueLibs/document/imageDisplayColor.hpp"
 #include "UniqueLibs/document/imagePerformance.hpp"
 #include "UniqueLibs/document/imageAsync.hpp"
+#include "UniqueLibs/document/imageResolution.hpp"
 #include "UniqueLibs/document/imageDecodeCache.hpp"
 #include "UniqueLibs/document/imageColor.hpp"
 #include "UniqueLibs/document/documentShortcutRegistry.hpp"
@@ -234,6 +235,7 @@ bool QImageView::openImage(const QImage& image, const QString& title)
     stopSlideshow();
     directoryStop_->request_stop();++navigationGeneration_;directoryLoading_=false;pendingDirectorySteps_=0;
 
+    deferred_.reset();
     m_originalImage = image;
     m_displayImage  = image;
     m_filePath.clear();
@@ -297,7 +299,7 @@ void QImageView::closeFile()
     directoryStop_->request_stop();++navigationGeneration_;directoryLoading_=false;pendingDirectorySteps_=0;
     m_openRequestId.fetch_add(1);
     endLoading();
-    m_originalImage = {}; m_displayImage = {};
+    deferred_.reset();m_originalImage = {}; m_displayImage = {};
     m_filePath.clear(); setModifiedState(false);
     cleanModified_ = false; strokeBefore_ = {};
     m_imageFormat.clear();
@@ -332,9 +334,9 @@ void QImageView::setTheme(Theme theme)
 
 // ═══════════════════════════════════════════════════════════
 // 줌/맞춤
-void QImageView::setFitMode(FitMode mode) { m_fitMode = mode; renderTimer_.start(); emit viewStateChanged(); }
+void QImageView::setFitMode(FitMode mode) { m_fitMode = mode; if(mode!=FitToWindow)requestOriginal(); renderTimer_.start(); emit viewStateChanged(); }
 QImageView::FitMode QImageView::fitMode() const { return m_fitMode; }
-void QImageView::setZoomLevel(qreal pct)  { m_zoomLevel = qBound(10.0, pct, 1600.0); m_fitMode = OriginalSize; renderTimer_.start(); emit viewStateChanged(); }
+void QImageView::setZoomLevel(qreal pct)  { m_zoomLevel = qBound(10.0, pct, 1600.0); m_fitMode = OriginalSize; requestOriginal(); renderTimer_.start(); emit viewStateChanged(); }
 qreal QImageView::zoomLevel() const       { return m_zoomLevel; }
 void QImageView::ZoomBy(double Factor)
 {
@@ -356,7 +358,8 @@ bool QImageView::copySelection()
         return false;
 
     if (auto* clipboard = QApplication::clipboard()) {
-        clipboard->setImage(m_displayImage);
+        const auto Full=Content();if(Full.isNull())return false;
+        clipboard->setImage(Full);
         return true;
     }
     return false;
@@ -374,6 +377,7 @@ void QImageView::pushUndoImage()
 
 void QImageView::rotateClockwise()
 {
+    if(!adoptOriginal())return;
     QImage before = m_displayImage;
     QTransform t; t.rotate(90);
     m_displayImage = m_displayImage.transformed(t);
@@ -384,6 +388,7 @@ void QImageView::rotateClockwise()
 
 void QImageView::rotateCounterClockwise()
 {
+    if(!adoptOriginal())return;
     QImage before = m_displayImage;
     QTransform t; t.rotate(-90);
     m_displayImage = m_displayImage.transformed(t);
@@ -394,6 +399,7 @@ void QImageView::rotateCounterClockwise()
 
 void QImageView::flipHorizontal()
 {
+    if(!adoptOriginal())return;
     QImage before = m_displayImage;
     m_displayImage = m_displayImage.mirrored(true, false);
     m_undoStack->push(new ImageEditCommand(&m_displayImage, before, m_displayImage, "Flip H"));
@@ -403,6 +409,7 @@ void QImageView::flipHorizontal()
 
 void QImageView::flipVertical()
 {
+    if(!adoptOriginal())return;
     QImage before = m_displayImage;
     m_displayImage = m_displayImage.mirrored(false, true);
     m_undoStack->push(new ImageEditCommand(&m_displayImage, before, m_displayImage, "Flip V"));
@@ -412,6 +419,7 @@ void QImageView::flipVertical()
 
 void QImageView::setEditTool(EditTool tool)
 {
+    if(tool!=None && !adoptOriginal())return;
     m_editTool = tool;
     if (tool == Crop || tool == FreeDraw || tool == Rectangle || tool == Ellipse || tool == Arrow)
         m_imageLabel->setCursor(Qt::CrossCursor);
@@ -612,7 +620,8 @@ void QImageView::SetNavigationSource(const QString& Path)
         if(At>=0&&m_dirFiles.size()>1){
             QStringList Neighbours{m_dirFiles[(At+1)%m_dirFiles.size()]};
             if(!Current.startsWith("\\\\")&&!Current.startsWith("//")&&m_dirFiles.size()>2)Neighbours.append(m_dirFiles[(At+m_dirFiles.size()-1)%m_dirFiles.size()]);
-            hc::document::ImageDecodeCache::Prefetch(Neighbours,Stop->get_token(),imagePool_.get());
+            hc::document::ImageDecodeCache::Prefetch(Neighbours,Stop->get_token(),imagePool_.get(),
+                displayOnly_ ? (m_scrollArea->viewport()->size()*devicePixelRatioF()).expandedTo(QSize(256,256)) : QSize{});
         }
         const auto Steps=std::exchange(pendingDirectorySteps_,0);
         if(Steps&&At>=0&&!m_dirFiles.isEmpty()){const int Count=m_dirFiles.size();const int Next=((At+Steps)%Count+Count)%Count;emit OpenRequested(m_dirFiles[Next]);}
@@ -666,7 +675,7 @@ void QImageView::previousImage()
     if(m_dirFiles.isEmpty()&&directoryLoading_){pendingDirectorySteps_=std::clamp(pendingDirectorySteps_-1,-1000000,1000000);return;}
     if (!m_dirFiles.isEmpty()) emit OpenRequested(m_dirFiles[(m_dirIndex-1+m_dirFiles.size())%m_dirFiles.size()]);
 }
-QSize QImageView::originalImageSize() const { return m_originalImage.size(); }
+QSize QImageView::originalImageSize() const { return deferred_?deferred_->size_:m_originalImage.size(); }
 int  QImageView::imageIndexInDirectory() const { return m_dirIndex; }
 int  QImageView::imageCountInDirectory() const { return static_cast<int>(m_dirFiles.size()); }
 
@@ -680,7 +689,7 @@ qreal QImageView::displayScalePercent() const
 
     // Match 100% original-size pixel mapping without depending on a pending preview.
     if(!m_scrollArea)return 100.0;
-    return double(renderRequest().outputSize_.width()) / m_displayImage.width() * 100.0;
+    return double(renderRequest().outputSize_.width()) / ContentSize().width() * 100.0;
 }
 
 QSize QImageView::SelectionSize() const
@@ -749,6 +758,7 @@ void QImageView::updateDisplay()
     hc::document::ImageTraceSpan DisplayTrace("view.publish");
     auto Request=renderRequest();Request.targetColor_=hc::document::ImageDisplayColorSpace(screen());const auto Key=hc::document::ImageCacheKey(contentRevision_,Request,devicePixelRatioF());
     Request.traceSource_=m_filePath;
+    if(deferred_ && (Request.outputSize_.width()>m_displayImage.width()+1 || Request.outputSize_.height()>m_displayImage.height()+1))requestOriginal();
     displayFinal_=Key==renderedKey_&&!renderedImage_.isNull();
     // A hidden host can initially have a tiny viewport. A failed render belongs
     // to that size/transform, and must not suppress rendering after presentation.
@@ -886,7 +896,7 @@ void QImageView::updateOverlay(const QPoint& curLabelPos)
 
 void QImageView::renderPage(QPainter* painter, int, const QRectF& rect)
 {
-    if (!m_displayImage.isNull()) painter->drawImage(rect, m_displayImage);
+    if (!m_displayImage.isNull()) painter->drawImage(rect, Content());
 }
 
 int QImageView::pageCount() const { return m_displayImage.isNull() ? 0 : 1; }
@@ -1089,6 +1099,7 @@ QToolBar* QImageView::createToolBar()
 // ═══════════════════════════════════════════════════════════
 bool QImageView::startComposite(const QImage& image)
 {
+    if(!adoptOriginal())return false;
     if (image.isNull() || m_displayImage.isNull())
         return false;
 
@@ -1619,7 +1630,7 @@ void QImageView::wheelEvent(QWheelEvent* event)
 // ═══════════════════════════════════════════════════════════
 // Canvas context menu
 // ═══════════════════════════════════════════════════════════
-void QImageView::SetEditModeChecked(bool Checked) { editModeChecked_ = Checked; }
+void QImageView::SetEditModeChecked(bool Checked) { editModeChecked_ = Checked;if(Checked)requestOriginal(); }
 
 QMenu* QImageView::CreateContextMenu(QWidget* Parent)
 {
@@ -1732,8 +1743,58 @@ void QImageView::contextMenuEvent(QContextMenuEvent* event)
 
 
 
-void QImageView::LoadContent(const QImage& Image,const QString& Path,bool Traverse)
+QSize QImageView::ContentSize() const
 {
+    return deferred_ ? deferred_->size_ : m_displayImage.size();
+}
+void QImageView::SetDeferredOriginal(const QByteArray& Bytes,QSize Size)
+{
+    if(Size.isEmpty() || Bytes.isEmpty())return;
+    deferred_=std::make_shared<DeferredOriginal>();
+    deferred_->bytes_=Bytes;
+    deferred_->size_=Size;
+}
+QFuture<QImage> QImageView::originalFuture() const
+{
+    if(!deferred_->started_) {
+        deferred_->started_=true;
+        deferred_->result_=QtConcurrent::run(imagePool_.get(),[Bytes=deferred_->bytes_,Size=deferred_->size_] {
+            hc::document::ImageTraceSpan Trace("image.decode-on-demand");
+            return hc::document::DecodeCapturedOriginal(Bytes,Size);
+        });
+    }
+    return deferred_->result_;
+}
+QImage QImageView::Content() const
+{
+    return deferred_ ? originalFuture().result() : m_displayImage;
+}
+bool QImageView::adoptOriginal()
+{
+    if(!deferred_)return true;
+    auto Full=Content();
+    if(Full.isNull()){renderError_="image-original-decode-failed";return false;}
+    deferred_.reset();
+    m_displayImage=Full;m_originalImage=std::move(Full);
+    renderStop_->request_stop();previewStop_->request_stop();++contentRevision_;
+    renderTimer_.start();emit viewStateChanged();
+    return true;
+}
+void QImageView::requestOriginal()
+{
+    if(!deferred_ || deferred_->watching_)return;
+    deferred_->watching_=true;
+    const auto Source=deferred_;
+    auto* Watcher=new QFutureWatcher<QImage>(this);
+    connect(Watcher,&QFutureWatcherBase::finished,this,[this,Source,Watcher] {
+        hc::document::DeleteCompletedImageWork(Watcher);
+        if(deferred_==Source){Source->watching_=false;adoptOriginal();emit viewStateChanged();}
+    });
+    Watcher->setFuture(originalFuture());
+}
+void QImageView::LoadContent(const QImage& Image,const QString& Path,bool Traverse,bool DisplayOnly)
+{
+    displayOnly_=DisplayOnly;
     if(Image.sizeInBytes()>8*1024*1024)m_undoStack->setUndoLimit(2);
     openImage(Image,QFileInfo(Path).fileName());m_fitMode=FitToWindow;m_zoomLevel=100;m_filePath=Path;m_imageFormat=QFileInfo(Path).suffix().toUpper();
     if(Traverse) SetNavigationSource(Path);
@@ -1744,7 +1805,7 @@ QByteArray QImageView::SerializeContent(const QByteArray& Format,int Quality) co
 {
     QByteArray Bytes;QBuffer Buffer(&Bytes);Buffer.open(QIODevice::WriteOnly);
     QImageWriter Writer(&Buffer,Format);Writer.setQuality(Quality);
-    return Writer.write(m_displayImage)?Bytes:QByteArray{};
+    return Writer.write(Content())?Bytes:QByteArray{};
 }
 void QImageView::CommitContent() {m_undoStack->setClean();m_modified=false;cleanModified_=false;}
 void QImageView::DisplayAnimationFrame(const QImage& Image){if(Image.isNull()||m_modified||rendering_||pendingEdit_)return;m_displayImage=Image;++contentRevision_;renderStop_->request_stop();renderedKey_.clear();renderError_.clear();updateDisplay();emit imageChanged();}
@@ -1755,12 +1816,14 @@ void QImageView::SetDisplayFilter(const QString& Filter)
 }
 bool QImageView::ApplyCrop(const QRect& Rect)
 {
+    if(!adoptOriginal())return false;
     const auto Crop=Rect.intersected(m_displayImage.rect());if(Crop.isEmpty())return false;
     const auto Before=m_displayImage;m_displayImage=m_displayImage.copy(Crop);
     m_undoStack->push(new ImageEditCommand(&m_displayImage,Before,m_displayImage,"Crop"));setModifiedState(true);updateDisplay();return true;
 }
 bool QImageView::ApplyResize(const QSize& Size,const QString& Filter)
 {
+    if(!adoptOriginal())return false;
     if(Size.isEmpty()||m_displayImage.isNull()||pendingEdit_)return false;
     hc::document::ImageRenderRequest Request;Request.source_=m_displayImage;Request.outputSize_=Size;Request.filter_=Filter;
     Request.sourceToOutput_.scale(double(Size.width())/m_displayImage.width(),double(Size.height())/m_displayImage.height());
@@ -1768,6 +1831,7 @@ bool QImageView::ApplyResize(const QSize& Size,const QString& Filter)
 }
 bool QImageView::ApplyComposite(const QImage& Image,const QRectF& Rect,double Angle)
 {
+    if(!adoptOriginal())return false;
     if(Image.isNull()||Rect.isEmpty()||m_displayImage.isNull()||pendingEdit_)return false;
     hc::document::ImageRenderRequest Request;Request.source_=Image;Request.outputSize_=m_displayImage.size();Request.filter_=filter_;Request.transparentBoundary_=true;
     Request.sourceToOutput_.translate(Rect.center().x(),Rect.center().y());Request.sourceToOutput_.rotate(Angle);

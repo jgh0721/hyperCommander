@@ -294,7 +294,8 @@ namespace hc::document
             view_=image_;
             image_->SetArchiveFolderNavigation(archiveFolderNavigation_);
             connect(image_, &QImageView::ArchiveImageStepRequested, this, &DocumentViewPane::ArchiveImageStepRequested);
-            image_->LoadContent(Input.image_, Input.path_, Traverse && !archiveFolderNavigation_);
+            image_->LoadContent(Input.image_, Input.path_, Traverse && !archiveFolderNavigation_, !ImageEditing);
+            image_->SetDeferredOriginal(Input.bytes_,Input.deferredOriginalSize_);
             if (!archiveFolderNavigation_ && readingEntry_.isEmpty() && !readingPath_.isEmpty()) image_->SetNavigationSource(readingPath_);
         }
         else {text_=new QTextView(this);view_=text_;text_->LoadContent(Input.text_,Input.path_,Input.encoding_,Input.encoding_=="UTF-8"?(Input.bom_?Input.bytes_.mid(3):Input.bytes_):QByteArray{},Input.eol_);readOnly_=false;}
@@ -416,7 +417,7 @@ namespace hc::document
             connect(Quality,&QSpinBox::valueChanged,this,[this](int Value){quality_=Value;});
             auto* Resize=EditToolbar->addAction(tr("출력 크기"));Resize->setObjectName("imageOutputSize");
             connect(Resize,&QAction::triggered,this,[this] {
-                bool Accepted=false;const auto Current=image_->Content().size();
+                bool Accepted=false;const auto Current=image_->ContentSize();
                 const int Width=hc::ui::InputDialog::getInt(this,tr("출력 크기"),tr("너비"),Current.width(),1,16384,1,&Accepted);if(!Accepted)return;
                 const int Height=hc::ui::InputDialog::getInt(this,tr("출력 크기"),tr("높이"),Current.height(),1,16384,1,&Accepted);if(Accepted)image_->ApplyResize(QSize(Width,Height),image_->DisplayFilter());
             });
@@ -601,7 +602,7 @@ namespace hc::document
         // Copy of a PDF selection, the displayed image or the current reading page.
         if(Id=="edit.copy" && sqlite_)return sqlite_->HasSelection();
         if(Id.startsWith("sqlite."))return sqlite_ && sqlite_->CanRunCommand(Id);
-        if(Id=="edit.copy")return (reading_ && !reading_->isHidden()) ? !reading_->CurrentImage().isNull() : image_ ? !image_->Content().isNull() : (view_ && !text_ && view_->canCopy());
+        if(Id=="edit.copy")return (reading_ && !reading_->isHidden()) ? reading_->HasPresentationImage() : image_ ? !image_->ContentSize().isEmpty() : (view_ && !text_ && view_->canCopy());
         if(Id.startsWith("markdown."))return markdown_ && markdown_->CanRun(Id);
         if(Id.startsWith("rst."))return rst_ && rst_->CanRun(Id);
         if(Id.startsWith("epubEdit.") || Id.startsWith("epubTree.") || Id.startsWith("epubSource."))return IsEpubEditing() && epubEditor_->CanRunCommand(Id);
@@ -855,9 +856,12 @@ namespace hc::document
             if (!Failure.empty()) return storage::Error{storage::ErrorCategory::InvalidRequest, Failure};
             return QByteArray::fromStdString(Snapshot.SerializedBytes());
         };
-        if(image_ || (reading_ && !reading_->isHidden())) {
-            const bool KeepOriginal=image_ && !image_->isModified() && quality_<0 && QFileInfo(Destination).suffix().compare(QFileInfo(originalImagePath_).suffix(),Qt::CaseInsensitive)==0;
-            return [Image=image_?image_->Content():reading_->CurrentImage(),Format=QFileInfo(Destination).suffix().toLatin1(),Quality=quality_,
+        const bool Reading=reading_ && !reading_->isHidden();
+        if(image_ || Reading) {
+            const bool KeepOriginal=!Reading && !originalImageBytes_.isEmpty() && !image_->isModified() && quality_<0 && QFileInfo(Destination).suffix().compare(QFileInfo(originalImagePath_).suffix(),Qt::CaseInsensitive)==0;
+            // Capture the visible page before navigation can change it. A byte-preserving save needs no pixels.
+            const auto Image=KeepOriginal ? QImage{} : (Reading ? reading_->CurrentImage() : image_->Content());
+            return [Image,Format=QFileInfo(Destination).suffix().toLatin1(),Quality=quality_,
                     Original=KeepOriginal?originalImageBytes_:QByteArray{}](storage::OperationContext Context)->storage::Result<QByteArray>{
                 if(auto Stop=Context.Check({"document"}))return *Stop;
                 if(!Original.isEmpty())return Original;
@@ -1129,7 +1133,7 @@ namespace hc::document
             else if(!State["pageWarning"].toString().isEmpty()||!State["listingWarning"].toString().isEmpty())
                 Add("viewWarning",tr("⚠ 이미지 읽기 경고"),true,{},State["pageWarning"].toString()+"\n"+State["listingWarning"].toString());
         } else if(image_) {
-            const auto Size=image_->Content().size();
+            const auto Size=image_->ContentSize();
             if(Size.isValid())Add("dimensions",QString("%1 × %2 px").arg(Size.width()).arg(Size.height()),true,QString("%1×%2").arg(Size.width()).arg(Size.height()));
             const QStringList Fits{tr("원본 크기"),tr("창에 맞춤"),tr("너비 맞춤"),tr("높이 맞춤"),tr("늘림")};
             const auto ZoomText=QString::number(image_->displayScalePercent(),'f',0)+" %";
@@ -1214,7 +1218,7 @@ namespace hc::document
         if(rst_)State["rst"]=rst_->State();
         if(text_){State["encoding"]=encoding_;State["bom"]=bom_;State["language"]=text_->currentLanguage();State["readOnly"]=text_->isReadOnly();State["lineCount"]=text_->lineCount();}
         if(pdf_){State["page"]=pdf_->currentPage();State["pageCount"]=pdf_->totalPageCount();State["formsSupported"]=false;State["searchCount"]=pdf_->totalSearchResultCount();}
-        if(image_){State["filter"]=image_->DisplayFilter();State["width"]=image_->Content().width();State["height"]=image_->Content().height();State["rendering"]=image_->IsRendering();State["renderError"]=image_->RenderError();}
+        if(image_){State["filter"]=image_->DisplayFilter();State["width"]=image_->ContentSize().width();State["height"]=image_->ContentSize().height();State["rendering"]=image_->IsRendering();State["renderError"]=image_->RenderError();}
         if(reading_&&!reading_->isHidden())State["reading"]=reading_->State();
         if(animation_)State["animationPlaying"]=animation_->Playing();
         if(epub_){

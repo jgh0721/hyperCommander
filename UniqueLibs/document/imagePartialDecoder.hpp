@@ -1,6 +1,8 @@
 ﻿#pragma once
+#include "imageResolution.hpp"
 #include <QBuffer>
 #include "imagePngPreview.hpp"
+#include "imageJpegStructure.hpp"
 #include <QCoreApplication>
 #include <QLibrary>
 #include <QImageReader>
@@ -23,46 +25,9 @@ namespace hc::document
         {
             QBuffer Input;Input.setData(Bytes);Input.open(QIODevice::ReadOnly);
             QImageReader Reader(&Input);Reader.setAutoTransform(true);
-            const auto Size=Reader.size();
-            // Ask the codec, not the filename. Codecs without native scaled
-            // decoding use the single full decode below, never a second full decode.
-            if(!Size.isValid()||Bounds.isEmpty()||!Reader.supportsOption(QImageIOHandler::ScaledSize))return {};
-            const auto Effective=Reader.effectiveSize();
-            const auto DisplaySize=Effective.isValid()?Effective:Size;
-            if(DisplaySize.width()<=Bounds.width()&&DisplaySize.height()<=Bounds.height())return {};
+            if(!SetPreviewScale(Reader,Bounds))return {};
             ImageTraceSpan Trace("image.decode-preview");
-            const double Scale=std::min(double(Bounds.width())/DisplaySize.width(),double(Bounds.height())/DisplaySize.height());
-            Reader.setScaledSize((Size*std::min(1.,Scale)).expandedTo(QSize(1,1)));
             return Reader.read();
-        }
-        static bool HasCompleteJpeg(const QByteArray& Bytes)
-        {
-            if (!Bytes.startsWith(QByteArray("\xff\xd8", 2))) return false;
-            qsizetype Offset = 2;
-            bool Scan = false;
-            while (Offset < Bytes.size()) {
-                if (Scan) {
-                    Offset = Bytes.indexOf(char(0xff), Offset);
-                    if (Offset < 0) return false;
-                } else if (static_cast<unsigned char>(Bytes[Offset]) != 0xff) return false;
-                while (Offset < Bytes.size() && static_cast<unsigned char>(Bytes[Offset]) == 0xff) ++Offset;
-                if (Offset == Bytes.size()) return false;
-                const auto Marker = static_cast<unsigned char>(Bytes[Offset++]);
-                if (Marker == 0x00) { if (!Scan) return false; continue; }
-                if (Marker == 0xd9) return true;
-                if (Marker == 0xd8) return false;
-                if (Marker >= 0xd0 && Marker <= 0xd7) { if (!Scan) return false; continue; }
-                if (Marker == 0x01) continue;
-                if (Bytes.size() - Offset < 2) return false;
-                const auto Length = (int(static_cast<unsigned char>(Bytes[Offset])) << 8)
-                    | int(static_cast<unsigned char>(Bytes[Offset + 1]));
-                if (Length < 2 || Length > Bytes.size() - Offset) return false;
-                // Skip metadata, including embedded thumbnails and their EOI.
-                // After the real EOI, cameras may append motion-photo payloads.
-                Offset += Length;
-                Scan = Marker == 0xda || (Scan && Marker == 0xdc);
-            }
-            return false;
         }
         static QImage Decode(const QByteArray& Bytes)
         {
@@ -96,15 +61,58 @@ namespace hc::document
                 updateJxl(Bytes, Publish);
                 return;
             }
-            // Fast local reads should reach EOF once; repeated partial decodes
-            // at 512 KiB/1 MiB/... otherwise delay every supported codec.
+            // Let fast local reads reach EOF. On slow inputs, send only the
+            // unread suffix to the same decoder and throttle frame publication.
             if(elapsed_.elapsed()<100)return;
-            if(Bytes.size()<next_ || next_>32*1024*1024)return;
-            next_=qMax(next_*2,Bytes.size()*2);
-            elapsed_.restart();
-            auto Image=Decode(Bytes);if(!Image.isNull())Publish(std::move(Image));
+            const bool Png=Bytes.startsWith(QByteArrayView("\x89PNG\r\n\x1a\n",8));
+            const bool Jpeg=Bytes.startsWith(QByteArrayView("\xff\xd8",2));
+            const bool Avif=Bytes.mid(4,4)=="ftyp";
+            if(Png || Jpeg || Avif || (Bytes.startsWith("RIFF") && Bytes.mid(8,4)=="WEBP")) {
+                if(!streamDone_ && Bytes.size()>=4*1024) {
+                    elapsed_.restart();
+                    updateStream(Bytes,Png?0:Jpeg?2:Avif?3:1,Publish);
+                }
+                return;
+            }
+
         }
     private:
+        using Destroy = void(*)(void*);
+        std::unique_ptr<void,Destroy> stream_{nullptr,nullptr};
+        qsizetype consumed_=0;
+        bool streamDone_=false;
+        void updateStream(const QByteArray& Bytes,int Format,const std::function<void(QImage)>& Publish)
+        {
+            struct Codec {
+                QLibrary lib_{QCoreApplication::applicationDirPath()+"/Libs/imageformats/qhcmodern.dll"};
+                using Create=void*(*)(int,const QSize*);
+                using Append=bool(*)(void*,const QByteArray*,qsizetype,QImage*);
+                Create create_ = nullptr; Append append_=nullptr; Destroy destroy_=nullptr;
+                Codec() {
+                    lib_.setLoadHints(QLibrary::PreventUnloadHint);
+                    create_=reinterpret_cast<Create>(lib_.resolve("HC_CreateStreamPreview"));
+                    append_=reinterpret_cast<Append>(lib_.resolve("HC_AppendStreamPreview"));
+                    destroy_=reinterpret_cast<Destroy>(lib_.resolve("HC_DestroyStreamPreview"));
+                }
+            };
+            static Codec Plugin;
+            if(!stream_ && Plugin.create_ && Plugin.append_ && Plugin.destroy_)
+                stream_=decltype(stream_)(Plugin.create_(Format,&bounds_),Plugin.destroy_);
+            QImage Image;
+            if(!stream_ || !Plugin.append_(stream_.get(),&Bytes,consumed_,&Image)) {
+                streamDone_=true;stream_.reset();
+            }
+            consumed_=Bytes.size();
+            if(!Image.isNull() && Format==2) {
+                QBuffer Input;Input.setData(Bytes);Input.open(QIODevice::ReadOnly);
+                QImageReader Reader(&Input,"jpeg");
+                const auto Transform=Reader.transformation();
+                if(Transform & QImageIOHandler::TransformationMirror)Image=Image.flipped(Qt::Horizontal);
+                if(Transform & QImageIOHandler::TransformationFlip)Image=Image.flipped(Qt::Vertical);
+                if(Transform & QImageIOHandler::TransformationRotate90)Image=Image.transformed(QTransform().rotate(90));
+            }
+            if(!Image.isNull())Publish(std::move(Image));
+        }
         void updateJxl(const QByteArray& Bytes, const std::function<void(QImage)>& Publish)
         {
             if (jxlDone_ || (!jxl_ && elapsed_.elapsed() < 100)) return;
@@ -136,7 +144,6 @@ namespace hc::document
 
         QSize bounds_;
         QElapsedTimer elapsed_;
-        qsizetype next_=512*1024;
         std::unique_ptr<void, decltype(&HC_DestroyJxlPreview)> jxl_{nullptr, nullptr};
         bool jxlDone_ = false;
     };
