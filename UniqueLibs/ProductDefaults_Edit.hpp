@@ -409,7 +409,7 @@ namespace hc::defaults::edit
     }
     inline QJsonObject ImageReading()
     {
-        return {{"rtl", false}, {"split", false}, {"part", 0}, {"gap", 0}, {"fit", 1},
+        return {{"rtl", false}, {"split", false}, {"part", 0}, {"gap", 0}, {"fit", 1}, {"webtoonFit", 0},
             {"brightness", 0}, {"contrast", 1}, {"gamma", 1}, {"sharpness", 0}, {"grayscale", false},
             {"invert", false}, {"automaticNext", true}, {"zoom", 1}, {"filter", "auto"}, {"mode", 0}};
     }

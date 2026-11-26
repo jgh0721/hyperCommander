@@ -159,7 +159,7 @@ class ImageReadingView final : public QAbstractScrollArea
     std::shared_ptr<std::stop_source> bookStop_ = std::make_shared<std::stop_source>();
     int workers_ = 0, index_ = 0;
     int fit_ = hc::defaults::edit::ImageReading()["fit"].toInt();
-    int webtoonFit_ = 2;
+    int webtoonFit_ = hc::defaults::edit::ImageReading()["webtoonFit"].toInt();
     int splitPart_ = hc::defaults::edit::ImageReading()["part"].toInt();
     int gap_ = hc::defaults::edit::ImageReading()["gap"].toInt();
     Mode mode_ = Mode(hc::defaults::edit::ImageReading()["mode"].toInt());

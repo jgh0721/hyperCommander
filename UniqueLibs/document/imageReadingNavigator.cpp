@@ -17,6 +17,7 @@
 #include <QScrollBar>
 #include <QSignalBlocker>
 #include <QSlider>
+#include <QStyleOptionSlider>
 #include <QToolButton>
 #include <QVBoxLayout>
 #include <QWidgetAction>
@@ -25,6 +26,37 @@ namespace hc::document
 {
 namespace
 {
+class ReadingProgressSlider final : public QSlider
+{
+public:
+    explicit ReadingProgressSlider(QWidget *Parent) : QSlider(Qt::Horizontal, Parent) {}
+
+protected:
+    void mousePressEvent(QMouseEvent *Event) override
+    {
+        if (Event->button() != Qt::LeftButton || Event->buttons() != Qt::LeftButton || minimum() == maximum()) {
+            QSlider::mousePressEvent(Event);
+            return;
+        }
+
+        QStyleOptionSlider Option;
+        initStyleOption(&Option);
+        const auto Point = Event->position().toPoint();
+        const auto Handle = style()->subControlRect(QStyle::CC_Slider, &Option, QStyle::SC_SliderHandle, this);
+        if (Handle.contains(Point)) {
+            QSlider::mousePressEvent(Event);
+            return;
+        }
+
+        const auto Groove = style()->subControlRect(QStyle::CC_Slider, &Option, QStyle::SC_SliderGroove, this);
+        const int Offset = Point.x() - Groove.left() - (Handle.center().x() - Handle.left());
+        const int Span = qMax(1, Groove.width() - Handle.width());
+        // The whole control is clickable, including the padding around the thin groove.
+        Event->accept();
+        setValue(QStyle::sliderValueFromPosition(minimum(), maximum(), Offset, Span, Option.upsideDown));
+    }
+};
+
 enum class Glyph { Previous, Next, Up, Down, PreviousVolume, NextVolume, Pages, Minus, Plus, Pin, More, ExitFullscreen };
 QIcon NavigatorIcon(Glyph Value)
 {
@@ -93,7 +125,7 @@ ImageReadingNavigator::ImageReadingNavigator(ImageReadingView *Reader) : QWidget
     Layout->setContentsMargins(20, 9, 20, 10); Layout->setSpacing(4);
     Layout->setSizeConstraint(QLayout::SetNoConstraint);
     auto *Top = new QHBoxLayout;
-    progress_ = new QSlider(Qt::Horizontal, this);
+    progress_ = new ReadingProgressSlider(this);
     progress_->setObjectName("imageNavigatorProgress");
     progress_->setAccessibleName(tr("읽기 위치")); progress_->setMinimumWidth(20);
     position_ = new QLabel(this); position_->setMinimumWidth(88); position_->setAlignment(Qt::AlignRight | Qt::AlignVCenter);

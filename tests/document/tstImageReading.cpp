@@ -832,6 +832,7 @@ private slots:
         View.resize(400, 500);
         View.Load(Book.Value(), Picture());
         View.SetMode(ImageReadingView::Webtoon);
+        View.SetFit(2);
         View.show();
         QTRY_VERIFY_WITH_TIMEOUT(!View.IsBusy(), 20000);
         View.GoTo(7, .25);
@@ -1598,7 +1599,7 @@ private slots:
     }
     void webtoonHasNoBackgroundSeamsWhileScrolling()
     {
-        QTemporaryDir Root;const QImage White=Picture(Qt::white,{91,137});
+        QTemporaryDir Root;const QImage White=Picture(Qt::white,{91,277});
         for(int I=1;I<=3;++I)QVERIFY(White.save(Root.filePath(QString("%1.png").arg(I))));
         auto Book=OpenImageBook(Root.path());QVERIFY(Book.HasValue());
         ImageReadingView View;View.SetPrivate(true);View.resize(703,587);
@@ -1903,6 +1904,30 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(!Restored.CurrentImage().isNull(), 20000);
         QVERIFY(Restored.CurrentImage().pixelColor(0, 0) != QColor(Qt::red));
     }
+    void webtoonStartsInOriginalSizeAndRestoresSavedFit()
+    {
+        QTemporaryDir Root;
+        const auto FirstPath = Root.filePath("book 1"), SecondPath = Root.filePath("book 2");
+        Fixture(FirstPath, 3); Fixture(SecondPath, 3);
+        const auto First = OpenImageBook(FirstPath), Second = OpenImageBook(SecondPath);
+        QVERIFY(First.HasValue() && Second.HasValue());
+        ImageReadingView Reader;
+        Reader.Load(First.Value(), Picture());
+        Reader.SetMode(ImageReadingView::Webtoon);
+        QCOMPARE(Reader.State()["fit"].toInt(), 0);
+        QCOMPARE(Reader.State()["zoom"].toDouble(), 1.);
+        Reader.SetFit(2);
+        Reader.Zoom(1.25);
+        Reader.SavePosition();
+
+        Reader.Load(Second.Value(), Picture());
+        QCOMPARE(Reader.State()["fit"].toInt(), 0);
+        QCOMPARE(Reader.State()["zoom"].toDouble(), 1.);
+        Reader.Load(First.Value(), Picture());
+        QVERIFY(Reader.property("readingHistoryRestored").toBool());
+        QCOMPARE(Reader.State()["fit"].toInt(), 2);
+        QCOMPARE(Reader.State()["zoom"].toDouble(), 1.25);
+    }
     void readingAdjustmentPreview_data()
     {
         QTest::addColumn<int>("Mode");
@@ -2124,7 +2149,7 @@ private slots:
             auto *Fit = Nav->findChild<QComboBox *>("imageNavigatorFit"); QVERIFY(Fit);
             QCOMPARE(Fit->count(), 3);
             QCOMPARE(Fit->itemText(0), QStringLiteral("창에 맞춤"));
-            QCOMPARE(Fit->currentText(), QStringLiteral("너비 맞춤"));
+            QCOMPARE(Fit->currentText(), QStringLiteral("원본 크기"));
             QCOMPARE(Fit->itemText(2), QStringLiteral("원본 크기"));
             const auto ChooseFit = [Fit](int Row) {
                 QTest::mouseClick(Fit, Qt::LeftButton);
@@ -2144,6 +2169,8 @@ private slots:
                 }
                 return Width / Image.devicePixelRatio();
             };
+            QTRY_VERIFY(qAbs(VisibleWidth() - Picture().width()) <= 2.);
+            ChooseFit(1);
             Reader->GoTo(0, .25);
             QTRY_VERIFY(qAbs(VisibleWidth() - Reader->viewport()->width()) <= 2.);
             ChooseFit(2);
@@ -2170,6 +2197,36 @@ private slots:
         if (Webtoon) QTRY_COMPARE(Reader->verticalScrollBar()->value(), Reader->verticalScrollBar()->maximum());
         else QTRY_COMPARE(Reader->State()["page"].toInt(), 5);
         QTest::keyClick(Slider, Qt::Key_Home); QTRY_COMPARE(Reader->State()["page"].toInt(), 0);
+        const auto Progress = [&] { return Webtoon ? Reader->verticalScrollBar()->value() : Reader->State()["page"].toInt(); };
+        const QPoint Target(Slider->width() * 4 / 5, Slider->rect().center().y());
+        QTest::mousePress(Slider, Qt::LeftButton, Qt::NoModifier, Target);
+        const int Clicked = Progress();
+        QTest::mouseRelease(Slider, Qt::LeftButton, Qt::NoModifier, Target);
+        if (Webtoon) QVERIFY(Clicked > Slider->maximum() * 78 / 100 && Clicked < Slider->maximum() * 82 / 100);
+        else QCOMPARE(Clicked, 4);
+        QCOMPARE(Progress(), Clicked);
+
+        QTest::keyClick(Slider, Qt::Key_Home);
+        QStyleOptionSlider Option;
+        Option.initFrom(Slider);
+        Option.orientation = Qt::Horizontal;
+        Option.minimum = Slider->minimum();
+        Option.maximum = Slider->maximum();
+        Option.sliderPosition = Slider->sliderPosition();
+        const auto Handle = Slider->style()->subControlRect(QStyle::CC_Slider, &Option, QStyle::SC_SliderHandle, Slider);
+        QTest::mousePress(Slider, Qt::LeftButton, Qt::NoModifier, Handle.center());
+        QMouseEvent Drag(QEvent::MouseMove, Target, Slider->mapToGlobal(Target), Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
+        QApplication::sendEvent(Slider, &Drag);
+        const int WhileDragging = Progress();
+        QTest::mouseRelease(Slider, Qt::LeftButton, Qt::NoModifier, Target);
+        QCOMPARE(WhileDragging, 0);
+        QCOMPARE(Progress(), Clicked);
+        QTest::keyClick(Slider, Qt::Key_Home);
+        QTest::mouseClick(Slider, Qt::LeftButton, Qt::NoModifier, QPoint(Slider->width() - 1, 1));
+        QCOMPARE(Progress(), Slider->maximum());
+        QTest::mouseClick(Slider, Qt::LeftButton, Qt::NoModifier, QPoint(1, Slider->height() - 2));
+        QCOMPARE(Progress(), Slider->minimum());
+
         QTest::mouseClick(Nav->findChild<QToolButton *>("imageNavigatorNext"), Qt::LeftButton);
         if (Webtoon) QVERIFY(Reader->verticalScrollBar()->value() > 0);
         else QTRY_VERIFY(Reader->State()["page"].toInt() > 0);
@@ -2191,6 +2248,8 @@ private slots:
         Modes->setCurrentIndex(Webtoon ? 0 : 1); emit Modes->activated(Modes->currentIndex());
         QCOMPARE(Reader->State()["mode"].toInt(), Webtoon ? int(ImageReadingView::Comic) : int(ImageReadingView::Webtoon));
         Reader->SetMode(Webtoon ? ImageReadingView::Webtoon : ImageReadingView::Comic);
+        if (Webtoon) Reader->SetFit(2);
+        QVERIFY(Slider->isEnabled());
         Reader->setFocus(); QCursor::setPos(Reader->viewport()->mapToGlobal(QPoint(30, 30)));
         Pin->setChecked(false); Reader->setFocus();
         QTRY_VERIFY_WITH_TIMEOUT(!Nav->isVisible(), 5000);
@@ -2247,7 +2306,8 @@ private slots:
         const auto Fits = FitMenu->actions();
         QCOMPARE(Fits.size(), 3);
         QCOMPARE(Fits[0]->text(), QStringLiteral("창에 맞춤"));
-        QVERIFY(Fits[1]->isChecked());
+        QCOMPARE(Fits[2]->text(), QStringLiteral("원본 크기"));
+        QVERIFY(Fits[2]->isChecked());
         Fits[0]->trigger();
         QCOMPARE(Reader->State()["fit"].toInt(), 1);
         Modes->setCurrentIndex(0); emit Modes->activated(0);
@@ -2701,7 +2761,7 @@ private slots:
         QCOMPARE(Sub(Menu.get(), "readingContext.correct"), Corrections);
         if (Webtoon) {
             QCOMPARE(Sub(Menu.get(), "readingContext.gap"), (QStringList{"0 px", "8 px", "16 px"}));
-            QVERIFY(Menu->findChild<QAction *>("readingContext.fitWidth")->isChecked());
+            QVERIFY(Menu->findChild<QAction *>("readingContext.fitOriginal")->isChecked());
             Menu->findChild<QAction *>("readingContext.gap16")->trigger();
             QCOMPARE(View.State()["gap"].toInt(), 16);
         } else {

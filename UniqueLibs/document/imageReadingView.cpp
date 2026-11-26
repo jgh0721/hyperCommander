@@ -255,6 +255,8 @@ void ImageReadingView::Load(std::shared_ptr<ImageBook> Book, const QImage &First
     }
     const auto Entry = Root.value(book_->path_).toObject();
     const bool Restored = Entry["revision"].toString() == book_->revision_;
+    const auto Defaults = hc::defaults::edit::ImageReading();
+    webtoonFit_ = Defaults["webtoonFit"].toInt();
     setProperty("readingHistoryRestored", Restored);
     if (Restored)
     {
@@ -271,9 +273,9 @@ void ImageReadingView::Load(std::shared_ptr<ImageBook> Book, const QImage &First
         bookmark_ = Entry["bookmark"].toObject();
         gap_ = qBound(0, Entry["gap"].toInt(hc::defaults::edit::ImageReading()["gap"].toInt()), 200);
         fit_ = qBound(0, Entry["fit"].toInt(hc::defaults::edit::ImageReading()["fit"].toInt()), 3);
-        // Older records shared the comic fit, with only original size and fit to width in webtoon mode.
-        webtoonFit_ = qBound(0, Entry["webtoonFit"].toInt(fit_ == 0 ? 0 : 2), 2);
-        const auto Defaults = hc::defaults::edit::ImageReading();
+        // Older webtoon records stored the selected fit in the shared field.
+        const bool LegacyWebtoonFit = Entry["mode"].toInt() == Webtoon && Entry["fit"].isDouble();
+        webtoonFit_ = qBound(0, Entry["webtoonFit"].toInt(LegacyWebtoonFit && fit_ != 0 ? 2 : webtoonFit_), 2);
         for (const auto &Field : numericAdjustments_)
             this->*Field.value_ = qBound(Field.minimum_ / 100., Entry[Field.name_].toDouble(Defaults[Field.name_].toDouble()), Field.maximum_ / 100.);
         grayscale_ = Entry["grayscale"].toBool(hc::defaults::edit::ImageReading()["grayscale"].toBool());
