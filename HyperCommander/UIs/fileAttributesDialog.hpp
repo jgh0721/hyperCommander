@@ -11,8 +11,13 @@
 #include <QTimer>
 #include <mutex>
 
+class QStackedWidget;
+namespace hc::qt { class ElidedLabel; }
+
 namespace hc::ui
 {
+    class PathRow;
+
     class FileAttributesDialog final : public DialogShell
     {
     public:
@@ -33,6 +38,7 @@ namespace hc::ui
             std::optional<std::pair<storage::EntrySnapshot, bool>> question_;
             std::optional<attributes::Decision> answer_;
             QString progress_;
+            QString progressPath_;
             attributes::Plan plan_;
             attributes::Outcome outcome_;
             bool allowElevation_ = true;
@@ -40,6 +46,7 @@ namespace hc::ui
         void collect();
         void complete();
         void update();
+        void updateDetailsText();
         void poll();
         void updateTargetSummary(const std::vector<storage::EntrySnapshot>& Entries);
         storage::MetadataPatch patch() const;
@@ -54,7 +61,11 @@ namespace hc::ui
         QDateTimeEdit* timestamp_;
         QComboBox* values_[4];
         QLabel* current_[4];
-        QLabel *summary_, *scope_, *targetPath_;
+        hc::qt::ElidedLabel *summary_, *scope_;
+        QLabel *targetPrefix_, *progressText_;
+        PathRow *targetPath_, *progressPath_;
+        QStackedWidget* status_;
+        QWidget* progressPage_;
         QPlainTextEdit* details_;
         QPushButton *retry_, *now_, *showDetails_;
         bool busy_ = false, applying_ = false, ready_ = false, result_ = false, changed_ = false, asking_ = false;
