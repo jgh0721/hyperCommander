@@ -54,40 +54,72 @@ void Adjust(QImage &Image, double Brightness, double Contrast, double Gamma, boo
     if (!Brightness && Contrast == 1 && Gamma == 1 && !Gray && !Invert && !Sharp)
         return;
     Image = Image.convertToFormat(QImage::Format_RGBA8888);
-    const auto Original = Sharp > 0 ? Image.copy() : QImage{};
+    const auto Original = Sharp > 0 ? Image : QImage{};
     const auto Tone = [=](double V) {
         V = std::clamp((V - .5) * Contrast + .5 + Brightness, 0., 1.);
         if (Gamma != 1) V = std::pow(V, 1. / Gamma);
         return Invert ? 1 - V : V;
     };
+    static const auto Unit = [] {
+        std::array<double, 256> Values;
+        for (size_t I = 0; I < Values.size(); ++I) Values[I] = I / 255.;
+        return Values;
+    }();
     std::array<double, 256> ToneTable;
-    for (size_t V = 0; V < ToneTable.size(); ++V) ToneTable[V] = Tone(V / 255.);
-    for (int Y = 0; Y < Image.height(); ++Y)
-    {
+    for (size_t I = 0; I < ToneTable.size(); ++I) ToneTable[I] = Tone(Unit[I]);
+
+    // For integral strength, the sharpened channel lies on the 1/(9*255) grid.
+    // Preserve the old sum order wherever floating point can change byte rounding.
+    constexpr int Denominator = 9 * 255;
+    std::array<short, Denominator + 1> Sharpened;
+    const bool UseTable = (Sharp == 1 || Sharp == 2) && !Gray && Brightness == 0
+        && Contrast == 1 && Image.width() >= 3 && Image.height() >= 3 && Image.sizeInBytes() >= 16 * 1024;
+    const int Strength = Sharp == 2 ? 2 : 1;
+    if (UseTable) {
+        constexpr double Error = 64 * std::numeric_limits<double>::epsilon();
+        for (int I = 0; I <= Denominator; ++I) {
+            const auto V = double(I) / Denominator;
+            const int Low = qRound(Tone(V - Error) * 255);
+            const int High = qRound(Tone(V + Error) * 255);
+            Sharpened[I] = Low == High ? short(Low) : short(-1);
+        }
+    }
+    for (int Y = 0; Y < Image.height(); ++Y) {
         auto *Row = Image.scanLine(Y);
-        for (int X = 0; X < Image.width(); ++X)
-        {
-            const bool Sharpen = Sharp > 0 && X > 0 && Y > 0 && X + 1 < Image.width() && Y + 1 < Image.height();
+        const bool InteriorRow = Sharp > 0 && Y > 0 && Y + 1 < Image.height();
+        const auto *Above = InteriorRow ? Original.constScanLine(Y - 1) : nullptr;
+        const auto *Center = InteriorRow ? Original.constScanLine(Y) : nullptr;
+        const auto *Below = InteriorRow ? Original.constScanLine(Y + 1) : nullptr;
+        for (int X = 0; X < Image.width(); ++X) {
+            const bool Interior = InteriorRow && X > 0 && X + 1 < Image.width();
             double Values[3];
-            for (int C = 0; C < 3; ++C)
-            {
-                const auto Channel = Row[4 * X + C];
-                if (Sharpen)
-                {
-                    const double V = Channel / 255.;
-                    double Blur = 0;
-                    for (int DY = -1; DY <= 1; ++DY)
-                        for (int DX = -1; DX <= 1; ++DX)
-                            Blur += Original.constScanLine(Y + DY)[4 * (X + DX) + C] / 255.;
-                    Values[C] = Tone(V + Sharp * (V - Blur / 9));
-                }
-                else
+            for (int C = 0; C < 3; ++C) {
+                const auto P = qsizetype(X) * 4 + C;
+                const int Channel = Row[P];
+                if (!Interior) {
                     Values[C] = ToneTable[Channel];
+                } else {
+                    if (UseTable) {
+                        const int Sum = Above[P-4] + Above[P] + Above[P+4] + Center[P-4] + Channel
+                            + Center[P+4] + Below[P-4] + Below[P] + Below[P+4];
+                        const int Index = 9 * Channel + Strength * (9 * Channel - Sum);
+                        const auto Byte = Sharpened[std::clamp(Index, 0, Denominator)];
+                        if (Byte >= 0) {
+                            Row[P] = uchar(Byte);
+                            continue;
+                        }
+                    }
+                    const double Blur = Unit[Above[P-4]] + Unit[Above[P]] + Unit[Above[P+4]]
+                        + Unit[Center[P-4]] + Unit[Channel] + Unit[Center[P+4]]
+                        + Unit[Below[P-4]] + Unit[Below[P]] + Unit[Below[P+4]];
+                    Values[C] = Tone(Unit[Channel] + Sharp * (Unit[Channel] - Blur / 9));
+                }
+                if (!Gray) Row[P] = uchar(qRound(Values[C] * 255));
             }
-            if (Gray)
-                Values[0] = Values[1] = Values[2] = .2126 * Values[0] + .7152 * Values[1] + .0722 * Values[2];
-            for (int C = 0; C < 3; ++C)
-                Row[4 * X + C] = uchar(qRound(Values[C] * 255));
+            if (Gray) {
+                const auto Luma = uchar(qRound((.2126 * Values[0] + .7152 * Values[1] + .0722 * Values[2]) * 255));
+                std::fill_n(Row + qsizetype(X) * 4, 3, Luma);
+            }
         }
     }
 }
