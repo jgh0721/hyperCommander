@@ -152,7 +152,8 @@ public:
     bool AutomaticColumns() const { return !manualColumns_; }
     void SetAutomaticColumns(bool Automatic);
     QJsonObject                    CaptureWorkspaceView() const;
-    void                           RestoreWorkspaceView(const QJsonObject& View);
+    bool SetWorkspaceModel(CFsModelT* Source, QAbstractProxyModel* Proxy, const QJsonObject& Workspace);
+    void RestoreWorkspaceView(const QJsonObject& View, bool DefinitionBound = false);
     QStringList                    CaptureSelection() const;
     QString                        CaptureFocus() const;
     QJsonObject CaptureScrollState() const;
@@ -212,7 +213,9 @@ private:
     bool startupInput_=false; QString startupInputFocus_; QTimer startupTraceTimer_;
     void initializeGrouping();
     void applyGrouping();
+    bool parentPinned_ = false;
     bool configureGrouping();
+    void finishDirectoryColumns(CFSModel* Model, const hc::columns::ColumnProfile& Previous, const ColumnView& View, const QByteArray& Signature);
     void focusFirstEntry();
     void applySetGrouping(const hc::columns::ColumnProfile& Profile);
     void rememberGrouping();
@@ -277,7 +280,6 @@ private:
     void applyColumnProfileGrouping(const hc::columns::ColumnProfile& Previous, const hc::columns::ColumnProfile& Profile);
     void connectAutomaticColumns(CFSModel* Model);
     bool canSelectAutomaticColumns() const;
-    std::optional<hc::columns::ColumnProfile> changedAutomaticProfile(const std::optional<hc::columns::ColumnProfile>& Matched) const;
     void requestAutomaticColumns();
     bool manualColumns_ = false, applyingAutoColumns_ = false, publishingDirectoryColumns_ = false;
     QByteArray automaticColumnsSignature_;
@@ -315,6 +317,12 @@ private:
     QTimer presentationTimer_;
     QTimer selectionSummaryTimer_;
     bool panelActive_ = false, applyingPresentation_ = false, restoringPresentation_ = false;
+    bool nameSamplesValid_ = false;
+    QVector<int> nameSampleWidths_;
+    QFont nameSampleFont_;
+    int nameSampleDpi_ = 0;
+    qreal nameSampleRatio_ = 0;
+    QList<QMetaObject::Connection> nameSampleConnections_;
     bool autoInitialized_ = false, autoTwoLine_ = false;
     QString autoLocation_;
     Qtitan::GridRecordPainter* recordPainter_ = nullptr;

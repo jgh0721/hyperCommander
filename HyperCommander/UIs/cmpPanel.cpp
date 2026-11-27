@@ -88,6 +88,8 @@ CmpPanel::CmpPanel( QWidget* parent, Qt::WindowFlags f )
     : QWidget( parent, f )
 {
     ui.setupUi( this );
+    refreshChromeTimer_.setSingleShot(true);
+    connect(&refreshChromeTimer_, &QTimer::timeout, this, [this] { updateWorkspaceStatus(); syncPanelChrome(); });
 
     initializeUIs();
 
@@ -222,11 +224,13 @@ void CmpPanel::materializeTab(int Index)
 {
     if (Index < 0 || Index >= vecTabStates.size() || vecTabStates[Index]->View) return;
     hc::startup::Span Trace("tab.materialize");
-    auto Columns = TyStColumnMgr::GetInstance()->GetColumnView(0);
-    auto* View = static_cast<CGridView*>(createGridView());
+    auto* View = new CGridView(ui.tabWidget->widget(Index)->parentWidget());
+    View->layout()->setContentsMargins(0, 0, 0, 0);
+    View->SetPanelActive(activePanel_);
     auto* Model = new CFSModel; auto* Proxy = new CFSProxyModel;
-    View->SetModel(Model, Proxy, &Columns);
     const auto State = vecTabStates[Index];
+    const auto Workspace = State->pending_ ? hc::workspace::MergeView(workspaceDefaults_, State->workspace_.view_) : QJsonObject{};
+    const bool BoundDefinition = View->SetWorkspaceModel(Model, Proxy, Workspace);
     State->View = View; State->Model = Model; State->ProxyModel = Proxy;
     Model->setProperty("hc.tabId", State->workspace_.id_);
     connect(View, &CViewT::sig_NotifyViewActivated, this, &CmpPanel::sig_NotifyPanelActivated);
@@ -371,9 +375,10 @@ void CmpPanel::materializeTab(int Index)
         // SetPlaceholder emits completion before connecting the requested root.
         // Keep the history target until a successful directory publication;
         // failed requests leave the committed cursor unchanged and can retry.
-        updateWorkspaceStatus(); syncPanelChrome();
-        if (const auto Current = retrieveFocusState(); Current && Current->Model == Model)
+        if (const auto Current = retrieveFocusState(); Current && Current->Model == Model) {
+            refreshChromeTimer_.start(0);
             processVolumeStatusText(Model->GetRoot());
+        }
     });
     {
         QSignalBlocker Blocker(ui.tabWidget);
@@ -385,7 +390,7 @@ void CmpPanel::materializeTab(int Index)
         ui.tabWidget->setTabToolTip(Index, Tip); ui.tabWidget->setCurrentIndex(Current);
         delete Placeholder;
     }
-    View->RestoreWorkspaceView(State->pending_ ? hc::workspace::MergeView(workspaceDefaults_, State->workspace_.view_) : QJsonObject{});
+    View->RestoreWorkspaceView(Workspace, BoundDefinition);
     const auto Color = TyStColorSchemeMgr::GetInstance();
     View->ApplyColorScheme(Color->Current());
     View->SetPanelActive(activePanel_);
@@ -413,8 +418,9 @@ void CmpPanel::NotifyDriveRemoved(const QString& Root)
 hc::workspace::PaneState CmpPanel::CaptureWorkspace(int OnlyTab) const
 {
     hc::workspace::PaneState Result; Result.active_ = OnlyTab >= 0 ? 0 : std::max(0, ui.tabWidget->currentIndex());
-    for (int Index = 0; Index < vecTabStates.size(); ++Index) {
-        if (OnlyTab >= 0 && Index != OnlyTab) continue;
+    if (OnlyTab >= vecTabStates.size()) return Result;
+    const int End = OnlyTab >= 0 ? OnlyTab + 1 : int(vecTabStates.size());
+    for (int Index = qMax(0, OnlyTab); Index < End; ++Index) {
         const auto& State = vecTabStates[Index];
         auto Tab = State->workspace_;
         if (!State->View || State->pending_) { Result.tabs_.append(std::move(Tab)); continue; }
@@ -1242,7 +1248,7 @@ void CmpPanel::ChangeCurrentPath( const QString& Path, const QString& Parameter 
     if (ShellPath.startsWith('{')) ShellPath.prepend("::");
     if (ShellPath.startsWith("::{") && ShellPath.size() >= 40 && !QUuid(ShellPath.mid(2, 38)).isNull()
         && (ShellPath.size() == 40 || ShellPath[40] == '/' || ShellPath[40] == '\\')) {
-        auto Saved = CaptureWorkspace().tabs_[ui.tabWidget->currentIndex()];
+        auto Saved = CaptureWorkspace(ui.tabWidget->currentIndex()).tabs_.front();
         Saved.location_ = {hc::storage::LocatorKind::Shell, QDir::toNativeSeparators(ShellPath).toStdString()};
         Saved.provider_.clear(); Saved.nativeRoot_.clear(); Saved.selection_.clear(); Saved.focus_.clear();
         State->workspace_ = Saved; restoreTab(ui.tabWidget->currentIndex());
@@ -1270,7 +1276,7 @@ void CmpPanel::ChangeCurrentPath( const QString& Path, const QString& Parameter 
     auto Target = QDir::toNativeSeparators(Path.trimmed());
     if (QDir::isRelativePath(Target)) Target = QDir(CurrentPath()).absoluteFilePath(Target);
     Target = QDir::toNativeSeparators(QDir::cleanPath(Target));
-    auto Saved = CaptureWorkspace().tabs_[ui.tabWidget->currentIndex()];
+    auto Saved = CaptureWorkspace(ui.tabWidget->currentIndex()).tabs_.front();
     Saved.location_ = {Target.startsWith("\\\\") ? hc::storage::LocatorKind::Smb : hc::storage::LocatorKind::Local, Target.toStdString()};
     Saved.provider_.clear(); Saved.nativeRoot_.clear(); Saved.selection_.clear(); Saved.focus_.clear();
     State->workspace_ = Saved; restoreTab(ui.tabWidget->currentIndex());
@@ -1333,9 +1339,13 @@ void CmpPanel::OnChangedDirectory(const QString& CurrentPath)
     const auto Requested = Model->property("hc.historyTarget");
     hc::workspace::RecordNavigation(State->workspace_, Location, Requested.isValid() ? Requested.toInt() : -1);
     Model->setProperty("hc.historyTarget", {});
-    const auto Current = CaptureWorkspace().tabs_[Index];
-    State->workspace_.location_ = Current.location_;
-    State->workspace_.historyConnections_.insert(hc::workspace::LocationKey(Location), QJsonObject{{"provider", Current.provider_}, {"nativeRoot", Current.nativeRoot_}});
+    QJsonObject Connection{{"provider", QString{}}, {"nativeRoot", QString{}}};
+    if (Location.kind_ == hc::storage::LocatorKind::Archive || Location.kind_ == hc::storage::LocatorKind::Plugin || State->searchOrigin_) {
+        const auto Current = CaptureWorkspace(Index).tabs_.front();
+        State->workspace_.location_ = Current.location_;
+        Connection = {{"provider", Current.provider_}, {"nativeRoot", Current.nativeRoot_}};
+    } else State->workspace_.location_ = Location;
+    State->workspace_.historyConnections_.insert(hc::workspace::LocationKey(Location), Connection);
     QSet<QString> Retained;
     for (const auto& Item : State->workspace_.history_) Retained.insert(hc::workspace::LocationKey(Item));
     for (const auto& Key : State->workspace_.historyConnections_.keys())
@@ -1345,14 +1355,14 @@ void CmpPanel::OnChangedDirectory(const QString& CurrentPath)
     ui.tabWidget->setTabText(Index, Label.isEmpty() ? QDir::toNativeSeparators(CurrentPath) : Label); ui.tabWidget->setTabToolTip(Index, QDir::toNativeSeparators(CurrentPath));
     // 덮인 탭의 숨은 파일 목록이 이동해도 제목은 시스템 보기를 따른다.
     if (State->SystemView) applySystemTitle(Index);
-    syncPanelChrome();
     if (Index != ui.tabWidget->currentIndex()) return;
     if (history_) {
         QSignalBlocker Blocker(history_); history_->clear();
         for (const auto& Item : State->workspace_.history_) history_->addItem(QDir::toNativeSeparators(QString::fromStdString(Item.root_)));
         history_->setCurrentIndex(State->workspace_.historyIndex_);
     }
-    processPanelStatusText(); updateWorkspaceStatus(); syncPanelChrome(); emit sig_NotifyCurrentDirectory(CurrentPath);
+    refreshChromeTimer_.stop();
+    updateWorkspaceStatus(); syncPanelChrome(); emit sig_NotifyCurrentDirectory(CurrentPath);
 }
 
 
@@ -1720,7 +1730,7 @@ void CmpPanel::StartEverythingSearch(const QString& Query, const QString& Match,
     if (State->SystemView) HideSystemView(ui.tabWidget->currentIndex());
     auto* Model = static_cast<CFSModel*>(State->Model);
     if (!State->searchOrigin_) {
-        State->searchOrigin_ = CaptureWorkspace().tabs_[CurrentTabIndex()];
+        State->searchOrigin_ = CaptureWorkspace(CurrentTabIndex()).tabs_.front();
         auto* View = static_cast<CGridView*>(State->View);
         State->searchScroll_ = View->CaptureScrollState();
         State->searchGroups_ = View->CaptureGroupExpansion();
@@ -1813,7 +1823,7 @@ void CmpPanel::StartFlatView(const QStringList& Folders)
         State->searchOrigin_ = Origin; State->searchScroll_ = Scroll; State->searchGroups_ = Groups;
     }
     if (!State->searchOrigin_) {
-        State->searchOrigin_ = CaptureWorkspace().tabs_[Index];
+        State->searchOrigin_ = CaptureWorkspace(Index).tabs_.front();
         State->searchScroll_ = View->CaptureScrollState();
         State->searchGroups_ = View->CaptureGroupExpansion();
     }
@@ -2100,7 +2110,7 @@ void CmpPanel::navigateHistoryIndex(int Index)
     if (State->searchOrigin_) StopEverythingSearch(false);
     if (Index < 0 || Index >= State->workspace_.history_.size() || static_cast<CFSModel*>(State->Model)->IsLoading()) return;
     emit sig_NotifyPanelActivated();
-    auto Saved = CaptureWorkspace().tabs_[ui.tabWidget->currentIndex()]; Saved.location_ = State->workspace_.history_[Index];
+    auto Saved = CaptureWorkspace(ui.tabWidget->currentIndex()).tabs_.front(); Saved.location_ = State->workspace_.history_[Index];
     const auto Connection = Saved.historyConnections_.value(hc::workspace::LocationKey(Saved.location_)).toObject();
     Saved.provider_ = Connection.value("provider").toString(); Saved.nativeRoot_ = Connection.value("nativeRoot").toString();
     Saved.selection_.clear(); Saved.focus_.clear(); State->workspace_ = Saved;
@@ -2176,15 +2186,6 @@ void CmpPanel::syncPanelChrome()
     drive_->setText(Fs ? QDir::toNativeSeparators(Fs->GetRoot()) : tr("위치"));
     historyButton_->setEnabled(!retrieveFocusState()->workspace_.history_.isEmpty());
     emit sigNavigationStateChanged();
-}
-
-CViewT* CmpPanel::createGridView()
-{
-    CGridView* View = new CGridView;
-    View->layout()->setContentsMargins(0, 0, 0, 0);
-    View->SetPanelActive(activePanel_);
-
-    return View;
 }
 
 int CmpPanel::retrieveCurrentIndex() const

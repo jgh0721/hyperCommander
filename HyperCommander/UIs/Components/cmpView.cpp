@@ -1,5 +1,6 @@
 ﻿#include "stdafx.h"
 #include "cmpView.hpp"
+#include "columnMgr.hpp"
 #include "UniqueLibs/productDefaults.hpp"
 #include "startupTrace.hpp"
 #include "UniqueLibs/columnAutoSelection.hpp"
@@ -994,17 +995,26 @@ void CGridView::applyPresentation()
     if (!Available) return;
     if (ListMode() == "auto") {
         const auto* Source = proxy_ ? static_cast<QAbstractItemModel*>(proxy_) : static_cast<QAbstractItemModel*>(model_);
-        const QFontMetrics Metrics(grid_->font());
-        const int Count = std::min(Source->rowCount(), 2048);
-        int Clipped = 0, Measured = 0;
-        const int NameWidth = std::max(0, columnAdapter_->OneLineNameWidth(Available) - 38);
-        for (int Sample = 0; Sample < Count; ++Sample) {
-            const int Row = int(qint64(Sample) * Source->rowCount() / std::max(1, Count));
-            const auto Text = Source->index(Row, 0).data().toString();
-            if (Text == "..") continue;
-            ++Measured; if (Metrics.horizontalAdvance(Text) > NameWidth) ++Clipped;
+        if (!nameSamplesValid_ || nameSampleFont_ != grid_->font() || nameSampleDpi_ != grid_->logicalDpiY()
+            || nameSampleRatio_ != grid_->devicePixelRatioF()) {
+            nameSampleFont_ = grid_->font();
+            nameSampleDpi_ = grid_->logicalDpiY();
+            nameSampleRatio_ = grid_->devicePixelRatioF();
+            const QFontMetrics Metrics(nameSampleFont_, grid_);
+            const int Rows = Source->rowCount(), Count = std::min(Rows, 2048);
+            nameSampleWidths_.clear();
+            nameSampleWidths_.reserve(Count);
+            for (int Sample = 0; Sample < Count; ++Sample) {
+                const auto Text = Source->index(int(qint64(Sample) * Rows / Count), 0).data().toString();
+                if (Text != "..") nameSampleWidths_.append(Metrics.horizontalAdvance(Text));
+            }
+            std::sort(nameSampleWidths_.begin(), nameSampleWidths_.end());
+            nameSamplesValid_ = true;
         }
-        const double Percent = Measured ? 100.0 * Clipped / Measured : 0;
+        const int NameWidth = std::max(0, columnAdapter_->OneLineNameWidth(Available) - 38);
+        const auto End = nameSampleWidths_.cend();
+        const auto Clipped = End - std::upper_bound(nameSampleWidths_.cbegin(), End, NameWidth);
+        const double Percent = nameSampleWidths_.isEmpty() ? 0 : 100.0 * Clipped / nameSampleWidths_.size();
         Two = fm::filelist::ResolveAutoTwoLine(Available, Percent, Appearance.autoWidth, Appearance.autoPercent, autoTwoLine_, autoInitialized_);
         autoInitialized_ = true; autoTwoLine_ = Two;
         setProperty("hc.autoClippedPercent", Percent);
@@ -1047,7 +1057,7 @@ void CGridView::applyPresentation()
     view_->options().setColumnHeight(std::max(QFontMetrics(grid_->font()).height() + 4,
         recordGeometry_.twoLine ? recordGeometry_.headerHeight / 2 : recordGeometry_.headerHeight));
     view_->endUpdate();
-    columnAdapter_->Apply();
+    columnAdapter_->ApplyPending();
     if (Changed) columnAdapter_->RestoreViewport(Anchor);
     grid_->viewport()->update();
     if (Changed) emit sigListPresentationChanged();
@@ -1063,15 +1073,21 @@ void CGridView::captureListingReset(bool ChangingColumns)
     const bool SameLocation = !Native || resetPath_ == hc::workspace::LocationKey(Native->WorkspaceLocation());
     // Only a refresh of the same listing can restore a neighboring entry.
     if (!ChangingColumns && SameLocation && !resetFocus_.isEmpty() && !resetFocus_.startsWith("@group:")) {
-        const auto Remember = [this](int At) {
+        const bool Indexed = Native && Native->HasIncomingSelectionIndex() && (!proxy_ || qobject_cast<CFSProxyModel*>(proxy_));
+        const auto Remember = [this, Native, Indexed](int At) {
             const auto Row = view_->getRow(At);
-            if (Row.type() != Qtitan::GridRow::DataRow) return;
+            if (Row.type() != Qtitan::GridRow::DataRow) return false;
             const auto Key = sourceSelectionKey(Row.modelIndex(0));
-            if (!Key.isEmpty()) resetFocusFallback_.append(Key);
+            if (Key.isEmpty() || (Indexed && !Native->IncomingHasSelectionKey(Key))) return false;
+            resetFocusFallback_.append(Key);
+            return Indexed;
         };
-        const int FocusRow = view_->focusedRowIndex();
-        for (int At = FocusRow + 1; At < view_->getRowCount(); ++At) Remember(At);
-        for (int At = FocusRow - 1; At >= 0; --At) Remember(At);
+        if (!Indexed || !Native->IncomingHasSelectionKey(resetFocus_)) {
+            const int FocusRow = view_->focusedRowIndex();
+            for (int At = FocusRow + 1; At < view_->getRowCount(); ++At) if (Remember(At)) break;
+            if (!Indexed || resetFocusFallback_.isEmpty())
+                for (int At = FocusRow - 1; At >= 0; --At) if (Remember(At)) break;
+        }
     }
     if (!resetPath_.isEmpty()) navigationScroll_.insert(resetPath_, new QJsonObject(CaptureScrollState()));
     model_->setProperty("hc.selectAllEntries", false);
@@ -1107,7 +1123,7 @@ void CGridView::SetModel( CFsModelT* Source, QAbstractProxyModel* Proxy, ColumnV
 
     appliedDisplaySettings_ = {};
     if (model_ != Source) navigationScroll_.clear();
-    if(hc::startup::Enabled()){
+    if(hc::startup::Enabled() && model_ != Source){
         connect(Source,&QAbstractItemModel::modelAboutToBeReset,this,[this]{startupPaints_.clear();});
         connect(Source,&QAbstractItemModel::dataChanged,this,[this](const QModelIndex& A,const QModelIndex& B,const QList<int>& Roles){
             if(Roles.isEmpty()||Roles.contains(Qt::ForegroundRole)||Roles.contains(Qt::BackgroundRole)||Roles.contains(Qt::FontRole)||Roles.contains(CFSModel::FileEffectsRole)||Roles.contains(CFSModel::FileColorOverrideRole)||Roles.contains(CFSModel::ClipboardCutRole))
@@ -1117,6 +1133,21 @@ void CGridView::SetModel( CFsModelT* Source, QAbstractProxyModel* Proxy, ColumnV
     }
     model_ = Source;
     proxy_ = Proxy;
+    for (const auto& Connection : nameSampleConnections_) disconnect(Connection);
+    nameSamplesValid_ = false;
+    auto* DisplayModel = Proxy ? static_cast<QAbstractItemModel*>(Proxy) : Source;
+    const auto Invalidate = [this] { if (std::exchange(nameSamplesValid_, false)) requestPresentation(); };
+    nameSampleConnections_ = {
+        connect(DisplayModel, &QAbstractItemModel::modelReset, this, Invalidate),
+        connect(DisplayModel, &QAbstractItemModel::layoutChanged, this, Invalidate),
+        connect(DisplayModel, &QAbstractItemModel::rowsInserted, this, Invalidate),
+        connect(DisplayModel, &QAbstractItemModel::rowsRemoved, this, Invalidate),
+        connect(DisplayModel, &QAbstractItemModel::rowsMoved, this, Invalidate),
+        connect(DisplayModel, &QAbstractItemModel::dataChanged, this,
+            [Invalidate](const QModelIndex& First, const QModelIndex&, const QList<int>& Roles) {
+                if (First.column() == 0 && (Roles.isEmpty() || Roles.contains(Qt::DisplayRole) || Roles.contains(Qt::EditRole))) Invalidate();
+            })
+    };
     Controller->setPartialDataUpdatesEnabled(qobject_cast<CFSModel*>(Source) != nullptr);
     if (thumbnailModel_) thumbnailModel_->Bind(Proxy ? static_cast<QAbstractItemModel*>(Proxy) : Source);
     // HC-QTN-005: 8.2.0 can retain selection ranges across a model reset.
@@ -1220,7 +1251,18 @@ void CGridView::SetModel( CFsModelT* Source, QAbstractProxyModel* Proxy, ColumnV
         }
         focusFirstEntry();
         if (!hc::settings::AppSettings().Read(hc::settings::Section::General).toObject()["focusPreviousDirectory"].toBool(hc::defaults::DefaultValue("general/focusPreviousDirectory").toBool())) return;
-        for (int Index = 0; (!Previous.isEmpty() || !PreviousRoot.isEmpty()) && Index < model_->rowCount(); ++Index) {
+        int Start = 0;
+        if (PreviousRoot.isEmpty() && !Previous.isEmpty() && Native && Native->HasSelectionRowLookup()) {
+            auto Location = Native->WorkspaceLocation();
+            if (Location.kind_ == hc::storage::LocatorKind::Local || Location.kind_ == hc::storage::LocatorKind::Smb) {
+                hc::storage::EntrySnapshot Child;
+                Child.locator_ = Location;
+                Child.locator_.root_ = QDir::toNativeSeparators(QDir(QString::fromStdString(Location.root_)).filePath(Previous)).toStdString();
+                const auto Found = Native->IndexForSelectionKey(hc::workspace::SelectionKey(Child));
+                if (Found.isValid() && model_->GetName(Found) == Previous) Start = Found.row();
+            }
+        }
+        for (int Index = Start; (!Previous.isEmpty() || !PreviousRoot.isEmpty()) && Index < model_->rowCount(); ++Index) {
             const auto Source = model_->index(Index, 0);
             if (!PreviousRoot.isEmpty()) {
                 // Shell drive labels are localized; match their filesystem identity.
@@ -1828,7 +1870,26 @@ QJsonObject CGridView::CaptureWorkspaceView() const
         {"hiddenSystem", Proxy && Proxy->GetHiddenSystem()}, {"search", Proxy ? Proxy->Search() : QString{}}, {"searchMatch", Proxy ? Proxy->SearchMatch() : QString{}}};
 }
 
-void CGridView::RestoreWorkspaceView(const QJsonObject& View)
+namespace {
+std::optional<hc::columns::ColumnProfile> workspaceDefinition(const QJsonObject& Layout, const QString& Pane)
+{
+    const auto Definition = Layout.isEmpty() ? hc::settings::AppSettings().Read(hc::settings::Section::Columns).toObject()
+        .value("ColumnsV2/Defaults/" + Pane).toObject() : Layout.value("definition").toObject();
+    auto Profile = hc::columns::DecodeProfile(Definition);
+    return Profile && hc::columns::IsSupportedProfile(*Profile) ? Profile : std::nullopt;
+}
+}
+
+bool CGridView::SetWorkspaceModel(CFsModelT* Source, QAbstractProxyModel* Proxy, const QJsonObject& Workspace)
+{
+    const auto Profile = workspaceDefinition(Workspace.value(hc::columns::WorkspaceKey).toObject(), columnAdapter_->PaneKey());
+    auto Columns = Profile ? BindColumnProfile(*Profile) : TyStColumnMgr::GetInstance()->GetColumnView(0);
+    SetModel(Source, Proxy, &Columns);
+    if (Profile) columnAdapter_->UseProfileWidths();
+    return Profile.has_value();
+}
+
+void CGridView::RestoreWorkspaceView(const QJsonObject& View, bool DefinitionBound)
 {
     QScopedValueRollback RestoreGuard(restoringPresentation_, true);
     const auto SavedGrouping = View.value("groupingV1").toObject();
@@ -1843,16 +1904,11 @@ void CGridView::RestoreWorkspaceView(const QJsonObject& View)
     manualColumns_ = Layout["manualSelection"].toBool(Layout.contains("definition"));
     automaticColumnsBase_ = hc::columns::DecodeProfile(Layout["automaticBase"].toObject());
     automaticColumnsSignature_.clear(); automaticColumnsStop_.request_stop(); ++automaticColumnsGeneration_;
-    auto Definition = hc::columns::DecodeProfile(Layout.value("definition").toObject());
-    if (Layout.isEmpty()) {
-        const auto Defaults = hc::settings::AppSettings().Read(hc::settings::Section::Columns).toObject()
-            ["ColumnsV2/Defaults/" + columnAdapter_->PaneKey()].toObject();
-        Definition = hc::columns::DecodeProfile(Defaults);
+    if (!DefinitionBound) {
+        if (const auto Profile = workspaceDefinition(Layout, columnAdapter_->PaneKey()))
+            DefinitionBound = ApplyColumnProfile(*Profile);
     }
-    if (Definition && hc::columns::IsSupportedProfile(*Definition)) {
-        ApplyColumnProfile(*Definition);
-        if (!Layout.isEmpty()) columnAdapter_->RestoreWorkspaceLayout(View);
-    } else columnAdapter_->RestoreWorkspaceLayout(View);
+    if (!DefinitionBound || !Layout.isEmpty()) columnAdapter_->RestoreWorkspaceLayout(View);
     groupingBySet_.clear(); groupingBySetOrder_.clear();
     for (const auto& Value : View["groupingBySetV1"].toArray()) {
         const auto Item = Value.toObject(); const QUuid Id(Item["set"].toString());
@@ -1987,7 +2043,7 @@ void CGridView::RestoreSelection(const QStringList& Selection, const QString& Fo
             const auto Source = Native->IndexForSelectionKey(Key);
             if (Source.isValid() && (!proxy_ || proxy_->mapFromSource(Source).isValid())) Candidates.append(Source);
         }
-    } else Candidates = SelectionCandidates();
+    } else if (!Keys.isEmpty() || (!Focus.isEmpty() && !Focus.startsWith("@group:"))) Candidates = SelectionCandidates();
     for (const auto& Source : Candidates) {
         const auto Key = sourceSelectionKey(Source);
         const bool Selected = !Key.isEmpty() && Keys.contains(Key);
@@ -3502,11 +3558,11 @@ std::optional<AutomaticColumnQuery> automaticColumnQuery(const QString& Path, qu
     AutomaticColumnQuery Query;
     const auto Committed = hc::settings::AppSettings().CommittedObject();
     Query.columns_ = Committed["columns"].toObject();
-    Query.policy_ = Query.columns_[hc::columns::AutoSelectionKey].toObject();
-    Query.library_ = hc::columns::WithBuiltInProfiles(Query.columns_["ColumnsV2/Profiles"].toObject());
+    Query.policy_ = Query.columns_.value(hc::columns::AutoSelectionKey).toObject();
+    Query.library_ = hc::columns::WithBuiltInProfiles(Query.columns_.value("ColumnsV2/Profiles").toObject());
     Query.colors_ = Committed["options"].toObject()["fileColorRules"].toObject();
     QJsonObject ResolvedSignature;
-    for (const auto& Value : Query.policy_["rules"].toArray()) {
+    for (const auto& Value : Query.policy_.value("rules").toArray()) {
         const auto Rule = Value.toObject();
         if (!Rule["enabled"].toBool()) continue;
         const auto Token = hc::shell::ParseFolderToken(Rule["path"].toString());
@@ -3532,11 +3588,12 @@ bool CGridView::canSelectAutomaticColumns() const
         && !publishingDirectoryColumns_ && !IsEditing() && !flatPresentation_;
 }
 
-std::optional<hc::columns::ColumnProfile> CGridView::changedAutomaticProfile(const std::optional<hc::columns::ColumnProfile>& Matched) const
+namespace {
+std::optional<hc::columns::ColumnProfile> changedAutomaticProfile(const std::optional<hc::columns::ColumnProfile>& Matched,
+    const std::optional<hc::columns::ColumnProfile>& Base, hc::columns::ColumnProfile Comparable)
 {
-    auto Next = Matched ? Matched : automaticColumnsBase_;
+    auto Next = Matched ? Matched : Base;
     if (!Next) return {};
-    auto Comparable = ColumnProfile();
     // Re-evaluating the same automatic set must retain per-tab widths.
     if (Next->id_ == Comparable.id_) for (auto& Definition : Comparable.columns_)
         for (const auto& Expected : Next->columns_) if (Definition.id_ == Expected.id_) for (int Mode = 0; Mode < 3; ++Mode) {
@@ -3545,75 +3602,97 @@ std::optional<hc::columns::ColumnProfile> CGridView::changedAutomaticProfile(con
     if (hc::columns::EncodeProfile(*Next) == hc::columns::EncodeProfile(Comparable)) return {};
     return Next;
 }
+}
+
+void CGridView::finishDirectoryColumns(CFSModel* Model, const hc::columns::ColumnProfile& Previous, const ColumnView& View, const QByteArray& Signature)
+{
+    hc::startup::Span Trace("listing.columns.apply");
+    QScopedValueRollback Guard(groupingProjection_, true);
+    auto Binding = View;
+    Binding.profile_.sorts_ = Model->ColumnSorts();
+    setColumnProfilePresentation(View.profile_);
+    {
+        hc::startup::Span Bind("listing.columns.bind");
+        bindGridColumns(Binding);
+        columnAdapter_->UseProfileWidths();
+        columnAdapter_->Apply();
+    }
+    applyColumnProfileGrouping(Previous, View.profile_);
+    groupedSelection_.clear();
+    bool Grouped;
+    {
+        hc::startup::Span Group("listing.grouping.configure");
+        Grouped = configureGrouping();
+    }
+    {
+        hc::startup::Span Layout("listing.columns.layout");
+        view_->endUpdate();
+    }
+    if (Grouped) {
+        hc::startup::Span Expand("listing.grouping.expand");
+        applyGroupExpansion();
+    }
+    automaticColumnsSignature_ = Signature;
+    automaticColumnsStop_.request_stop();
+    ++automaticColumnsGeneration_;
+    publishingDirectoryColumns_ = false;
+    emit sigAutomaticColumnsChanged(true);
+}
 
 void CGridView::connectAutomaticColumns(CFSModel* Model)
 {
     connect(Model, &CFSModel::PrepareDirectoryColumns, this,
-        [this, Model](const QString& Path, std::optional<CFSModel::DirectoryColumns>& Columns) {
+        [this, Model](const QString& Path, CFSModel::DirectoryColumnSelector& Select) {
             if (model_ != Model || !canSelectAutomaticColumns() || Model->IsSearchResults() || Model->HasPlaceholder()) return;
             hc::startup::Span Trace("listing.columns.plan");
             const auto Query = automaticColumnQuery(Path, Model->DirectoryGeneration(), true);
             if (!Query) return;
-            const auto Choice = hc::columns::SelectAutomaticColumnsByPath(Query->policy_, Query->library_, Query->colors_, Path, Query->resolved_);
-            if (!Choice) return;
-            const auto Next = changedAutomaticProfile(Choice->profile_);
-            if (!Next) return;
             const auto Generation = automaticColumnsGeneration_;
             const auto Previous = ColumnProfile();
             const QPointer<CGridView> Self(this);
-            Columns = CFSModel::DirectoryColumns{
-                BindColumnProfile(*Next),
-                [Self, Model, Generation, Columns = Query->columns_, Colors = Query->colors_, Choice]() {
-                    if (!Self || Self->model_ != Model || Generation != Self->automaticColumnsGeneration_
-                        || !Self->canSelectAutomaticColumns()) return false;
-                    const auto Settings = hc::settings::AppSettings().CommittedObject();
-                    if (Settings["columns"].toObject() != Columns
-                        || Settings["options"].toObject()["fileColorRules"].toObject() != Colors) return false;
-                    if (Choice->profile_ && !Self->automaticColumnsBase_) Self->automaticColumnsBase_ = Self->ColumnProfile();
-                    if (!Choice->profile_) Self->automaticColumnsBase_.reset();
-                    Self->automaticColumnRule_ = Choice->rule_;
-                    Self->setProperty("hc.columns.autoError", QVariant{});
-                    Self->captureListingReset(true);
-                    Self->publishingDirectoryColumns_ = true;
-                    Self->columnSortTimer_.stop();
-                    QScopedValueRollback Guard(Self->groupingProjection_, true);
-                    Self->view_->beginUpdate();
-                    Self->view_->removeColumns();
-                    return true;
-                },
-                [this, Model, Previous, Signature = Query->signature_](const ColumnView& View) {
-                    hc::startup::Span Trace("listing.columns.apply");
-                    QScopedValueRollback Guard(groupingProjection_, true);
-                    auto Binding = View;
-                    Binding.profile_.sorts_ = Model->ColumnSorts();
-                    setColumnProfilePresentation(View.profile_);
-                    {
-                        hc::startup::Span Bind("listing.columns.bind");
-                        bindGridColumns(Binding);
-                        columnAdapter_->UseProfileWidths();
-                        columnAdapter_->Apply();
-                    }
-                    applyColumnProfileGrouping(Previous, View.profile_);
-                    groupedSelection_.clear();
-                    bool Grouped;
-                    {
-                        hc::startup::Span Group("listing.grouping.configure");
-                        Grouped = configureGrouping();
-                    }
-                    {
-                        hc::startup::Span Layout("listing.columns.layout");
-                        view_->endUpdate();
-                    }
-                    if (Grouped) {
-                        hc::startup::Span Expand("listing.grouping.expand");
-                        applyGroupExpansion();
-                    }
-                    automaticColumnsSignature_ = Signature;
-                    automaticColumnsStop_.request_stop();
-                    ++automaticColumnsGeneration_;
-                    publishingDirectoryColumns_ = false;
-                    emit sigAutomaticColumnsChanged(true);
+            Select = [Self, Model, Generation, Previous, Base = automaticColumnsBase_, Query = *Query, Path]
+                (const std::shared_ptr<hc::storage::IEntryIndex>& Index, const hc::storage::OperationContext& Context)
+                -> std::optional<CFSModel::DirectoryColumns> {
+                auto Choice = hc::columns::SelectAutomaticColumnsByPath(Query.policy_, Query.library_, Query.colors_, Path, Query.resolved_);
+                if (!Choice) {
+                    int Rule = -1;
+                    auto Match = hc::columns::SelectAutomaticColumns(Query.policy_, Query.library_, Query.colors_, Path, Index, Context, Query.resolved_, &Rule);
+                    if (!Match.HasValue()) return {};
+                    Choice = hc::columns::PathColumnSelection{std::move(Match.Value()), Rule};
                 }
+                const auto Next = changedAutomaticProfile(Choice->profile_, Base, Previous);
+                return CFSModel::DirectoryColumns{
+                    Next ? std::optional{BindColumnProfile(*Next)} : std::nullopt,
+                    [Self, Model, Generation, Columns = Query.columns_, Colors = Query.colors_, Choice, Changed = bool(Next), Signature = Query.signature_]() {
+                        if (!Self || Self->model_ != Model || Generation != Self->automaticColumnsGeneration_
+                            || !Self->canSelectAutomaticColumns()) return false;
+                        const auto Settings = hc::settings::AppSettings().CommittedObject();
+                        if (Settings["columns"].toObject() != Columns
+                            || Settings["options"].toObject()["fileColorRules"].toObject() != Colors) return false;
+                        if (Choice->profile_ && !Self->automaticColumnsBase_) Self->automaticColumnsBase_ = Self->ColumnProfile();
+                        if (!Choice->profile_) Self->automaticColumnsBase_.reset();
+                        const bool RuleChanged = Self->automaticColumnRule_ != Choice->rule_;
+                        Self->automaticColumnRule_ = Choice->rule_;
+                        Self->setProperty("hc.columns.autoError", QVariant{});
+                        if (!Changed) {
+                            Self->automaticColumnsSignature_ = Signature;
+                            Self->automaticColumnsStop_.request_stop();
+                            ++Self->automaticColumnsGeneration_;
+                            if (RuleChanged) emit Self->sigAutomaticColumnsChanged(false);
+                            return false;
+                        }
+                        Self->captureListingReset(true);
+                        Self->publishingDirectoryColumns_ = true;
+                        Self->columnSortTimer_.stop();
+                        QScopedValueRollback Guard(Self->groupingProjection_, true);
+                        Self->view_->beginUpdate();
+                        Self->view_->removeColumns();
+                        return true;
+                    },
+                    [Self, Model, Previous, Signature = Query.signature_](const ColumnView& View) {
+                        Self->finishDirectoryColumns(Model, Previous, View, Signature);
+                    }
+                };
             };
         }, Qt::DirectConnection);
 }
@@ -3641,7 +3720,7 @@ void CGridView::requestAutomaticColumns()
         const bool SourceChanged = automaticColumnRule_ != MatchedRule;
         automaticColumnRule_ = MatchedRule;
         const auto& Matched = Result.Value();
-        const auto Next = changedAutomaticProfile(Matched);
+        const auto Next = changedAutomaticProfile(Matched, automaticColumnsBase_, ColumnProfile());
         if (Matched && !automaticColumnsBase_) automaticColumnsBase_ = ColumnProfile();
         bool Changed = false;
         if (Next) {

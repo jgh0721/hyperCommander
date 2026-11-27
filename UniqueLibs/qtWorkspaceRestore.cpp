@@ -52,9 +52,21 @@ void RestoreWorkspaceLocation(CFSModel* Model, const hc::workspace::TabState& Ta
     // widget/model pointers in its worker. Failed roots remain explicit tabs.
     const auto Ticket = QUuid::createUuid().toString();
     Model->setProperty("hc.workspaceProvider", Tab.provider_); Model->setProperty("hc.workspaceNativeRoot", Tab.nativeRoot_);
-    Model->SetPlaceholder(Tab.location_, QObject::tr("위치 연결 중…"), true);
     Model->setProperty("hc.restoreTicket", Ticket);
     const auto& Location = Tab.location_;
+    const auto Root = Model->GetRoot();
+    if (Location.kind_ == LocatorKind::Local && Location.nesting_.empty() && Root && !Root->IsRemote()
+        && Model->ProviderEnabled() && !Model->HasNavigationFallback()
+        && !Model->HasPlaceholder() && !Model->IsLoading() && !Model->IsSearchResults() && !Model->LastNavigationError()
+        && Model->WorkspaceLocation().kind_ == LocatorKind::Local && Model->GetRootCount() == 1
+        && Model->property("hc.snapshotLocation").isValid()) {
+        const auto Path = QDir::toNativeSeparators(QString::fromStdString(Location.root_));
+        if (Path.size() >= 3 && Path[1] == ':' && Path[2] == '\\' && Path.left(2).compare(Root->GetRoot(), Qt::CaseInsensitive) == 0) {
+            Model->ChangeDirectory(Path.mid(2));
+            return;
+        }
+    }
+    Model->SetPlaceholder(Tab.location_, QObject::tr("위치 연결 중…"), true);
     if (Location.kind_ == LocatorKind::Local || Location.kind_ == LocatorKind::Smb) {
         const auto Path = QString::fromStdString(Location.root_);
         if (!QDir::isAbsolutePath(Path)) { Model->SetPlaceholder(Location, QObject::tr("전체 경로가 필요합니다.")); return; }

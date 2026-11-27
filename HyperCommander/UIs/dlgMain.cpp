@@ -951,9 +951,10 @@ void QMainUI::executeCommandLine(const QString& Command, bool KeepOpen)
             statusBar()->showMessage(tr("등록되지 않은 명령: %1").arg(Command));
         return;
     }
-    const auto State = Panel->CaptureWorkspace();
+    if (Panel->CurrentTabIndex() < 0) return;
+    const auto State = Panel->CaptureWorkspace(Panel->CurrentTabIndex());
     if (State.tabs_.isEmpty()) return;
-    const auto Location = State.tabs_[State.active_].location_;
+    const auto Location = State.tabs_.front().location_;
     if (Command.compare("cd", Qt::CaseInsensitive) == 0) { statusBar()->showMessage(Panel->CurrentPath()); return; }
     if (Command.startsWith("cd ", Qt::CaseInsensitive) && !hc::ui::commandLine::HasShellSyntax(Command)) {
         auto Path = Command.mid(3).trimmed();
@@ -978,7 +979,7 @@ bool QMainUI::OpenStartupPaths(const QJsonArray& Paths)
     auto* Left = findChild<CmpPanel*>("cmpLeftPanel"); auto* Right = findChild<CmpPanel*>("cmpRightPanel");
     if (!Left || !Right) return false;
     auto* Active = retrieveSrcPanel();
-    int LeftCount = Left->CaptureWorkspace().tabs_.size(), RightCount = Right->CaptureWorkspace().tabs_.size();
+    int LeftCount = Left->TabCount(), RightCount = Right->TabCount();
     for (const auto& Value : Paths) {
         const auto Side = Value.toObject()["side"].toString();
         const bool IsLeft = Side == "left" || (Side == "active" && currentPanelIndex == 0);

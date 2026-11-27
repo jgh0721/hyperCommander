@@ -56,11 +56,13 @@ public:
     CFSModel();
     ~CFSModel() override;
     struct DirectoryColumns {
-        ColumnView view_;
+        std::optional<ColumnView> view_;
         // The GUI validates and batches the change only after the listing succeeds.
         std::function<bool()> begin_;
         std::function<void(const ColumnView&)> finish_;
     };
+    using DirectoryColumnSelector = std::function<std::optional<DirectoryColumns>(
+        const std::shared_ptr<hc::storage::IEntryIndex>&, const hc::storage::OperationContext&)>;
     void SetColumnView(const ColumnView& View) override;
     void SetColumnLayoutMode(hc::columns::LayoutMode Mode);
     // 목록이 그리는 아이콘의 물리 px. 바뀌면 아이콘을 그 크기로 다시 읽는다.
@@ -168,6 +170,10 @@ public:
     static constexpr std::uint64_t IndexedOrderThreshold = 4096;
     bool UsesIndexedOrder() const { return pageSource_ && pageSource_->Count() > IndexedOrderThreshold; }
     bool HasSelectionRowLookup() const;
+    // During the reset the old rows are still on screen, but the prepared index already covers the new visible order.
+    bool HasIncomingSelectionIndex() const { return publishingProvider_ && UsesIndexedOrder() && pageView_
+        && pageView_->Count() == std::uint64_t(index_.Count()); }
+    bool IncomingHasSelectionKey(const QString& Key) const { return index_.Row(Key) >= 0; }
     QModelIndex IndexForSelectionKey(const QString& Key) const;
     std::uint64_t EntryCount() const { return searchResults_ ? vecNode_.size() : pageView_ ? pageView_->Count() : 0; }
     bool IsPageLoading() const { return pageBusy_; }
@@ -235,7 +241,7 @@ public:
     { return !searchResults_ ? acceptedProvider_ : IsFlatListing() && flatKind_ == hc::storage::LocatorKind::Smb ? searchSmb_ : searchLocal_; }
 
 signals:
-    void PrepareDirectoryColumns(const QString& Path, std::optional<DirectoryColumns>& Columns);
+    void PrepareDirectoryColumns(const QString& Path, DirectoryColumnSelector& Select);
     void DirectoryReadStarted(const QString& Path, bool Archive);
     void NavigationCancelled();
     void DirectoryReadFailed(const QString& Path, bool Local);
@@ -271,6 +277,8 @@ private:
     void applyEntryReplacements(const hc::storage::PagedEntryIndex::Changes& Updates);
     void publishNavigationFallback(const hc::storage::Locator& Location);
     void requestPage(std::uint64_t Offset, bool Rebuild);
+    static hc::storage::Result<hc::storage::PagedEntryIndex::Less> listingComparison(const QString& Parent, const ColumnView& View,
+        const QVector<hc::columns::SortDefinition>& Sorts, hc::columns::SortTextOptions Options, bool NameOnly);
     hc::storage::Result<hc::storage::PagedEntryIndex::Less> pageComparison(const QString& ParentPath = {}, bool NameOnly = false, const ColumnView* Columns = nullptr) const;
     struct PreparedFileRow {
         QString name_, extension_;
@@ -293,7 +301,7 @@ private:
         hc::columns::SortTextOptions Options, std::stop_token Token);
     static std::optional<ListingDelta> prepareListingDelta(const std::vector<hc::storage::EntrySnapshot>& Previous,
         const std::vector<hc::storage::EntrySnapshot>& Next);
-    bool hasPlainNameColumn(const ColumnView& View) const;
+    static bool hasPlainNameColumn(const ColumnView& View);
     bool canReplaceEntryRows() const;
     bool canApplyListingDelta() const;
     static nsHC::TySpFileSource makePreparedItem(hc::storage::EntrySnapshot Entry, PreparedFileRow Row);

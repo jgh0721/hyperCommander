@@ -136,6 +136,7 @@ public:
     void                            PrevTab();
     void                            NextTab();
     void                            CloseTab();
+    int                             TabCount() const { return int(vecTabStates.size()); }
     int                             CurrentTabIndex() const;
     void                            SetFocusView( int TabIndex );
     CViewT*                         GetFocusView( int TabIndex ) const;
@@ -194,6 +195,7 @@ private:
     void                            resizeEvent( QResizeEvent* event ) override;
 
     void                            initializeUIs();
+    QTimer refreshChromeTimer_;
     void                            syncPanelChrome();
     void                            closeTabAt(int Index);
     void                            navigateHistoryIndex(int Index);
@@ -203,7 +205,6 @@ private:
     void                            updateWorkspaceStatus();
     void                            updateNavigationProgress();
 
-    CViewT*                         createGridView();
     // 탭 페이지 위젯을 바꾼다(제목·도움말 유지, 현재 탭 유지).
     void                            replacePage( int Index, QWidget* Page );
     void                            applySystemTitle( int Index );

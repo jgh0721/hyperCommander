@@ -397,7 +397,7 @@ private slots:
     {
         if (localOnly_)
         {
-            const QStringList Allowed{"environmentCommandsUi", "environmentViewUi", "registryRegDocumentUi", "registryImportUi", "registrySearchUi", "registryLinksUi", "registryRestartUi", "registryPolicyUi", "registryAutorunUi", "registryHistoryUi", "registryTreeUi", "registryMutationUi", "registryFocusUi", "registryEditorUi", "registryViewUi", "registryNavigationUi", "registryAsyncSelectionUi", "contentContainerNavigationUi", "flatViewUi", "zipDeleteAfterUseUi", "mappedDeleteFailureUi", "viewerPreparationBanner", "systemViewUi", "audioPreviewUi", "createdFolderFocusUi","fileCompareUi", "archiveNavigationPositionUi", "navigationProgressUi", "navigationEnterRepeatUi","navigationLargeFolderScrollUi","fileDeleteCursorUi", "itemSelectionUi", "itemSelectionRefreshUi", "selectionRefreshAndArchiveGuardUi", "driveRootNavigationUi", "folderSizesUi", "renameCancellationFocusUi", "hiddenViewerPreparationKeepsFocusUi", "dialogFocusReturnUi", "commandLineFocusReturnUi", "windowActivationStateRepairUi", "windowSwitchFocusUi", "shellMenuUi", "nativeCellEditingBlockedUi", "inlineRenameClicksUi", "inlineRenameUi", "inlineRenameGeometryUi", "pluginApplicationSelectionUi", "rhwpDownloadsTimingUi", "rhwpF4ProductUi", "rhwpF3ProductUi", "archiveImageNavigationUi", "documentProductSavesUi", "documentCommandsUi", "epubProductKeys", "epubStartupFailureUi", "r23FileWritesUi", "r23ArchiveBenchmark", "r22LaboratoryUi", "r22ArchiveBenchmark", "r21TransferProgressUi", "r21ArchiveBenchmark", "r20LaboratoryUi", "r20ArchiveBenchmark", "r19ArchiveBenchmark", "r18ManyFilesExtractUi", "r18LargeExtractUi", "r16ArchiveCommandsUi", "r15RenameQueueUi", "r15RenameRestartUi", "r14ThemeConsistencyUi", "r14ThemeRestartUi", "r14SettingsPolishUi", "r13SettingsOptionsUi", "r13AutomaticColumnsUi", "r13SingleInstanceUi", "r13RestartUi", "r12ReferenceMainUi", "r12RestartUi", "r11ResponsiveJobsUi", "r10PermissionChoicesUi", "r9FileMasksUi", "r9LargeRenameUi", "r9NewFileUi", "r8CopyDefaultsUi", "r8CopyCommandsUi", "r7JobHistoryRestartUi", "r7QueueAndRetryUi", "r6FileDialogsUi", "r6FileOperationsUi", "r6RecentRestartUi", "r5SettingsUi", "r5RestartUi", "menuBarSettingsUi", "thumbnailProviderUi", "thumbnailViewUi", "thumbnailSettingsUi", "thumbnailRestartUi", "listPresentationUi", "mainPanelChromeUi", "mainWindowEdgeResizeUi", "permissionsUi", "fileToolsUi", "fileColorSettingsUi", "fileColorLayoutUi", "fileColorAppearanceUi", "fileColorPreviewUi", "fileColorFinalReviewUi", "fileColorConditionsUi", "fileColorPatternModesUi", "fileColorFirstPaintUi", "fileColorLargeFolderUi", "settingsPagesCaptureUi", "favoritesCaptureUi", "favoritesShellAndReorderUi", "favoritesAddCurrentUi", "displayPreferencesPreserveStoredRulesUi", "foregroundJobsAndTimeoutUi", "backgroundJobManagerUi", "builtinNestedArchives", "sevenZipCreateUi", "builtinUnEggNavigation", "builtinSevenZipNavigation", "fileJobDesignUi", "fileJobResultPagesUi", "closingWindowCancelsWaitingFileJob", "activePanelAppearanceUi", "displayAndNavigationSettingsUi", "directoryHotListPlacementUi", "directoryHotListFocusUi", "navigationRefreshSettingsUi", "comboAndListPreferencesUi", "watercolorSettingsUi", "watercolorGridStateUi", "firstRunAppearanceUi", "appearanceInteractionUi", "columnWdxUi", "columnLuaUi", "columnsLargeListingUi", "columnWorkspaceSelectionUi", "columnPreviewAndScopesUi", "columnTemplatesAndAsyncUi", "columnFieldPickerUi", "fieldConditionColorsAndSelectionUi", "fieldConditionPrefetchAndGraceUi", "fieldConditionPreviewCaptureUi", "listLayoutSettingsUi", "listLayoutRestartUi", "jsonSettingsUi", "passwordAndNestedArchivesUi", "qtitanCacheAndSortUi", "qtitanFileManagerUi", "columnMetadataTextUi", "columnFitToPaneUi", "columnWidthLayoutAndSettings", "columnResizeVisibilityAndScrollbars", "automationCommandsUi", "scopedSearchUi", "workspaceBootUi", "workspaceRestoreUi", "workspaceWatchAndMetadataUi", "largeAutomaticRefreshPreservesViewUi", "protectedParentNavigationUi", "isoPluginUi", "dopusPluginsUi", "dataPluginsUi", "networkDriveStartup", "archiveCommandsAndBatchUi", "archiveCrossContainerMovesUi", "viewerCommandsAndPreviewUi", "wcxHostSettingsPersistence", "wcxHostApprovalUi", "configuredHostNavigation", "viewerLifetimeSoak", "wlxViewerCommandsUi"};
+            const QStringList Allowed{"multiTabNavigationCostUi", "firstPublicationColumnsUi", "environmentCommandsUi", "environmentViewUi", "registryRegDocumentUi", "registryImportUi", "registrySearchUi", "registryLinksUi", "registryRestartUi", "registryPolicyUi", "registryAutorunUi", "registryHistoryUi", "registryTreeUi", "registryMutationUi", "registryFocusUi", "registryEditorUi", "registryViewUi", "registryNavigationUi", "registryAsyncSelectionUi", "contentContainerNavigationUi", "flatViewUi", "zipDeleteAfterUseUi", "mappedDeleteFailureUi", "viewerPreparationBanner", "systemViewUi", "audioPreviewUi", "createdFolderFocusUi","fileCompareUi", "archiveNavigationPositionUi", "navigationProgressUi", "navigationEnterRepeatUi","navigationLargeFolderScrollUi","fileDeleteCursorUi", "itemSelectionUi", "itemSelectionRefreshUi", "selectionRefreshAndArchiveGuardUi", "driveRootNavigationUi", "folderSizesUi", "renameCancellationFocusUi", "hiddenViewerPreparationKeepsFocusUi", "dialogFocusReturnUi", "commandLineFocusReturnUi", "windowActivationStateRepairUi", "windowSwitchFocusUi", "shellMenuUi", "nativeCellEditingBlockedUi", "inlineRenameClicksUi", "inlineRenameUi", "inlineRenameGeometryUi", "pluginApplicationSelectionUi", "rhwpDownloadsTimingUi", "rhwpF4ProductUi", "rhwpF3ProductUi", "archiveImageNavigationUi", "documentProductSavesUi", "documentCommandsUi", "epubProductKeys", "epubStartupFailureUi", "r23FileWritesUi", "r23ArchiveBenchmark", "r22LaboratoryUi", "r22ArchiveBenchmark", "r21TransferProgressUi", "r21ArchiveBenchmark", "r20LaboratoryUi", "r20ArchiveBenchmark", "r19ArchiveBenchmark", "r18ManyFilesExtractUi", "r18LargeExtractUi", "r16ArchiveCommandsUi", "r15RenameQueueUi", "r15RenameRestartUi", "r14ThemeConsistencyUi", "r14ThemeRestartUi", "r14SettingsPolishUi", "r13SettingsOptionsUi", "r13AutomaticColumnsUi", "r13SingleInstanceUi", "r13RestartUi", "r12ReferenceMainUi", "r12RestartUi", "r11ResponsiveJobsUi", "r10PermissionChoicesUi", "r9FileMasksUi", "r9LargeRenameUi", "r9NewFileUi", "r8CopyDefaultsUi", "r8CopyCommandsUi", "r7JobHistoryRestartUi", "r7QueueAndRetryUi", "r6FileDialogsUi", "r6FileOperationsUi", "r6RecentRestartUi", "r5SettingsUi", "r5RestartUi", "menuBarSettingsUi", "thumbnailProviderUi", "thumbnailViewUi", "thumbnailSettingsUi", "thumbnailRestartUi", "listPresentationUi", "mainPanelChromeUi", "mainWindowEdgeResizeUi", "permissionsUi", "fileToolsUi", "fileColorSettingsUi", "fileColorLayoutUi", "fileColorAppearanceUi", "fileColorPreviewUi", "fileColorFinalReviewUi", "fileColorConditionsUi", "fileColorPatternModesUi", "fileColorFirstPaintUi", "fileColorLargeFolderUi", "settingsPagesCaptureUi", "favoritesCaptureUi", "favoritesShellAndReorderUi", "favoritesAddCurrentUi", "displayPreferencesPreserveStoredRulesUi", "foregroundJobsAndTimeoutUi", "backgroundJobManagerUi", "builtinNestedArchives", "sevenZipCreateUi", "builtinUnEggNavigation", "builtinSevenZipNavigation", "fileJobDesignUi", "fileJobResultPagesUi", "closingWindowCancelsWaitingFileJob", "activePanelAppearanceUi", "displayAndNavigationSettingsUi", "directoryHotListPlacementUi", "directoryHotListFocusUi", "navigationRefreshSettingsUi", "comboAndListPreferencesUi", "watercolorSettingsUi", "watercolorGridStateUi", "firstRunAppearanceUi", "appearanceInteractionUi", "columnWdxUi", "columnLuaUi", "columnsLargeListingUi", "columnWorkspaceSelectionUi", "columnPreviewAndScopesUi", "columnTemplatesAndAsyncUi", "columnFieldPickerUi", "fieldConditionColorsAndSelectionUi", "fieldConditionPrefetchAndGraceUi", "fieldConditionPreviewCaptureUi", "listLayoutSettingsUi", "listLayoutRestartUi", "jsonSettingsUi", "passwordAndNestedArchivesUi", "qtitanCacheAndSortUi", "qtitanFileManagerUi", "columnMetadataTextUi", "columnFitToPaneUi", "columnWidthLayoutAndSettings", "columnResizeVisibilityAndScrollbars", "automationCommandsUi", "scopedSearchUi", "workspaceBootUi", "workspaceRestoreUi", "workspaceWatchAndMetadataUi", "largeAutomaticRefreshPreservesViewUi", "protectedParentNavigationUi", "isoPluginUi", "dopusPluginsUi", "dataPluginsUi", "networkDriveStartup", "archiveCommandsAndBatchUi", "archiveCrossContainerMovesUi", "viewerCommandsAndPreviewUi", "wcxHostSettingsPersistence", "wcxHostApprovalUi", "configuredHostNavigation", "viewerLifetimeSoak", "wlxViewerCommandsUi"};
             QVERIFY2(Allowed.contains(QString::fromLatin1(QTest::currentTestFunction()))
                 || QString::fromLatin1(QTest::currentTestFunction()) == "passwordManagerSettingsUi"
                 || QString::fromLatin1(QTest::currentTestFunction()) == "keyboardCommandColumnsUi"
@@ -1665,11 +1665,16 @@ private slots:
             View->EnsureKeyboardFocusOnView();
             return Bridge->Dispatch("hc.file.delete", {{"deleteMode", "permanent"}, {"confirmed", true}}, "cursor-test");
         };
+        // The default watcher pauses while the application is in the background.
+        main_->raise(); main_->activateWindow();
+        QVERIFY(ActivateTestWindow(reinterpret_cast<HWND>(main_->winId())));
+        QVERIFY(QTest::qWaitForWindowActive(main_));
         auto Single = Delete("entry060.txt", {});
         QTRY_VERIFY(Single.wait_for(std::chrono::milliseconds(0)) == std::future_status::ready);
         const auto SingleJob = Single.get(); QVERIFY(SingleJob.HasValue());
         QTRY_VERIFY_WITH_TIMEOUT(IsTerminal(Bridge->FileJobs()->Scheduler().Snapshot(SingleJob.Value().jobId_).Value().state_), 10000);
         QCOMPARE(Bridge->FileJobs()->Scheduler().Snapshot(SingleJob.Value().jobId_).Value().state_, JobState::Completed);
+        QVERIFY(!QFileInfo::exists(Directory.filePath("entry060.txt")));
         QTRY_VERIFY(!Model->IsLoading() && Model->rowCount() == 120);
         QTRY_COMPARE(FocusName(), QString("entry061.txt"));
         QVERIFY(SaveR9Dialog(*main_, "delete-cursor-middle"));
@@ -7350,6 +7355,125 @@ private slots:
         QCOMPARE(Editor->AutoSelection()["rules"].toArray()[0].toObject()["path"].toString(), Path->text());
         Dialog.reject();
     }
+    void multiTabNavigationCostUi()
+    {
+        const auto Workspace = main_->CaptureWorkspace();
+        QTemporaryDir Directory;
+        QVERIFY(Directory.isValid());
+        QVERIFY(QDir().mkdir(Directory.filePath("child")));
+        const auto Restore = qScopeGuard([&] { main_->RestoreWorkspace(Workspace); });
+        auto* Panel = main_->findChild<CmpPanel*>("cmpLeftPanel");
+        hc::workspace::TabState First;
+        First.id_ = "perf-first";
+        First.location_ = {hc::storage::LocatorKind::Local, Directory.path().toStdString()};
+        hc::workspace::PaneState Pane;
+        Pane.tabs_.append(First);
+        Panel->RestoreWorkspace(Pane);
+        for (const int Count : {1, 8, 32}) {
+            while (Panel->TabCount() < Count) {
+                Panel->AddTab();
+                QTRY_VERIFY_WITH_TIMEOUT(!model(Panel)->IsLoading(), 10000);
+            }
+            auto* Model = model(Panel);
+            QTRY_VERIFY_WITH_TIMEOUT(!Model->IsLoading(), 10000);
+            QTest::qWait(500);
+            const auto Before = Panel->CaptureWorkspace();
+            QElapsedTimer Clock; Clock.start();
+            Panel->ChangeCurrentPath(Directory.filePath("child"), {});
+            const auto Dispatch = Clock.elapsed();
+            QTRY_VERIFY_WITH_TIMEOUT(!Model->IsLoading(), 10000);
+            const auto Elapsed = Clock.elapsed();
+            const auto After = Panel->CaptureWorkspace();
+            QCOMPARE(After.tabs_.size(), Count);
+            for (int Index = 0; Index < Count; ++Index) {
+                if (Index == After.active_) continue;
+                QCOMPARE(After.tabs_[Index].view_, Before.tabs_[Index].view_);
+                QVERIFY(After.tabs_[Index].location_ == Before.tabs_[Index].location_);
+            }
+            qInfo() << "materialized-tabs" << Count << "dispatch-ms" << Dispatch << "published-poll-ms" << Elapsed;
+            Panel->ChangeCurrentPath(Directory.path(), {});
+            QTRY_VERIFY_WITH_TIMEOUT(!Model->IsLoading(), 10000);
+        }
+    }
+
+    void firstPublicationColumnsUi()
+    {
+        using namespace hc::columns;
+        using namespace hc::settings;
+        QTemporaryDir Directory;
+        QVERIFY(Directory.isValid());
+        const auto Target = Directory.filePath("files");
+        QVERIFY(QDir().mkdir(Target));
+        for (int At = 0; At < 5000; ++At) {
+            QFile File(QDir(Target).filePath(QString("item-%1.tmp").arg(At, 5, 10, QChar('0'))));
+            QVERIFY(File.open(QIODevice::WriteOnly));
+        }
+        auto& Settings = AppSettings();
+        const auto Original = Settings.Object();
+        const auto Workspace = main_->CaptureWorkspace();
+        const auto Restore = qScopeGuard([&] {
+            Settings.DiscardEdit(); Settings.Replace(Original); Settings.Commit(); main_->RestoreWorkspace(Workspace);
+        });
+        auto Options = Settings.Read(Section::Options).toObject();
+        Options["fileColorRules"] = hc::defaults::FileGroups();
+        QVERIFY(Settings.Put(Section::Options, Options));
+        auto* Panel = main_->findChild<CmpPanel*>("cmpLeftPanel");
+        auto* View = static_cast<CGridView*>(Panel->GetFocusView(Panel->CurrentTabIndex()));
+        auto* Model = qobject_cast<CFSModel*>(View->BaseModel());
+        QVERIFY(Model);
+        for (const bool HasLibrary : {false, true}) for (const bool Ratio : {false, true}) {
+            Panel->ChangeCurrentPath(Directory.path(), {});
+            QTRY_VERIFY_WITH_TIMEOUT(!Model->IsLoading(), 10000);
+            QVERIFY(View->ApplyColumnProfile(DefaultProfile()));
+            QJsonObject Columns;
+            if (HasLibrary) Columns["ColumnsV2/Profiles"] = QJsonObject{};
+            auto Policy = EmptyAutoSelection();
+            Policy["enabled"] = true;
+            Policy["rules"] = QJsonArray{QJsonObject{{"enabled", true}, {"profile", IdText(DownloadsProfileId)}, {"path", Target},
+                {"group", Ratio ? "default.temporary" : ""}, {"percent", 80}}};
+            Columns[AutoSelectionKey] = Policy;
+            QVERIFY(Settings.Put(Section::Columns, Columns)); QVERIFY(Settings.Commit());
+            View->SetAutomaticColumns(true);
+            QList<QUuid> Profiles;
+            bool FirstGrouping = false, FirstSorts = false;
+            QElapsedTimer Clock; Clock.start();
+            qint64 FirstMs = -1, LastMs = -1;
+            const auto Published = connect(Model, &CFsModelT::sigRefreshCompleted, this, [&] {
+                if (!Model->UsesIndexedOrder() || Model->IsLoading() || Model->rowCount() != 5001) return;
+                if (Profiles.isEmpty()) {
+                    FirstMs = Clock.elapsed(); FirstGrouping = View->GroupingActive();
+                    FirstSorts = Model->ColumnSorts() == DownloadsProfile().sorts_;
+                }
+                LastMs = Clock.elapsed();
+                Profiles.append(View->ColumnProfile().id_);
+            });
+            const auto Disconnect = qScopeGuard([&] { disconnect(Published); });
+            QSignalSpy Resets(Model, &QAbstractItemModel::modelReset);
+            const int PreviousRows = Model->rowCount();
+            Panel->ChangeCurrentPath(Target, {});
+            QVERIFY(Model->IsLoading());
+            QVERIFY(!Model->CanUseSnapshot());
+            QCOMPARE(Model->rowCount(), PreviousRows);
+            QTRY_VERIFY_WITH_TIMEOUT(!Profiles.isEmpty(), 15000);
+            QCOMPARE(Profiles.front(), DownloadsProfileId);
+            QVERIFY(FirstGrouping); QVERIFY(FirstSorts);
+            auto* Grid = View->BaseView();
+            auto* TargetWidget = View->findChild<Qtitan::Grid*>();
+            QVERIFY(TargetWidget);
+            const int FocusBefore = Grid->focusedRowIndex();
+            QElapsedTimer KeyClock; KeyClock.start();
+            QCoreApplication::postEvent(TargetWidget, new QKeyEvent(QEvent::KeyPress, Qt::Key_Down, Qt::NoModifier));
+            QCoreApplication::postEvent(TargetWidget, new QKeyEvent(QEvent::KeyRelease, Qt::Key_Down, Qt::NoModifier));
+            QTRY_VERIFY_WITH_TIMEOUT(Grid->focusedRowIndex() != FocusBefore, 5000);
+            const auto KeyMs = KeyClock.elapsed();
+            QTest::qWait(350);
+            QCOMPARE(Profiles.size(), 1);
+            QCOMPARE(Resets.size(), 1);
+            qInfo() << "first-publication profiles-key" << HasLibrary << "ratio" << Ratio
+                    << "first-ms" << FirstMs << "final-ms" << LastMs << "first-key-poll-ms" << KeyMs << "resets" << Resets.size();
+        }
+    }
+
     void r13AutomaticColumnsUi()
     {
         using namespace hc::columns; using namespace hc::settings; using namespace hc::storage;

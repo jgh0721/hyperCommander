@@ -60,6 +60,13 @@ QModelIndexList CGridView::SelectedSourceIndexes() const
             while (const auto* Proxy = qobject_cast<const QAbstractProxyModel*>(Index.model())) Index = Proxy->mapToSource(Index);
             if (Index.isValid() && Index.model() == model_) Result.append(Index);
         }
+    } else if (const auto* Native = qobject_cast<const CFSModel*>(model_); Native && Native->HasSelectionRowLookup() && !Native->HasIncomingSelectionIndex()
+        && groupedSelection_.size() < model_->rowCount() / 4) {
+        for (const auto& Key : groupedSelection_) {
+            const auto Index = Native->IndexForSelectionKey(Key);
+            if (Index.isValid() && (!proxy_ || proxy_->mapFromSource(Index).isValid())) Result.append(Index);
+        }
+        std::sort(Result.begin(), Result.end(), [](const auto& A, const auto& B) { return A.row() < B.row(); });
     } else for (const auto& Index : SelectionCandidates())
         if (groupedSelection_.contains(sourceSelectionKey(Index))) Result.append(Index);
     return Result;
@@ -225,10 +232,11 @@ void CGridView::applyGrouping()
     const auto Selected = CaptureSelection(); const auto Focus = CaptureFocus();
     QScopedValueRollback Guard(groupingProjection_, true);
     view_->beginUpdate();
+    const bool WasGrouped = view_->groupColumnCount() > 0 || parentPinned_;
     const bool Active = configureGrouping();
     if (Active) groupedSelection_ = QSet<QString>(Selected.begin(), Selected.end());
     // Pin relocation can invalidate the previous comparison order.
-    view_->modelController()->refresh();
+    if (Active || WasGrouped) view_->modelController()->refresh();
     view_->endUpdate();
     if (Active) applyGroupExpansion();
     RestoreSelection(Selected, Focus);
@@ -255,18 +263,19 @@ bool CGridView::configureGrouping()
     const auto Effective = Active ? groupingLevels_ : QVector<hc::columns::GroupingState>{};
     // Pin relocation searches the currently sorted records. Move the parent
     // before changing group keys or sort ranks inside the deferred update.
-    for (int Row = 0; Row < model_->rowCount(); ++Row) if (model_->GetName(model_->index(Row, 0)) == "..") {
+    if (Active || parentPinned_) for (int Row = 0; Row < model_->rowCount(); ++Row) if (model_->GetName(model_->index(Row, 0)) == "..") {
         const auto Index = proxy_ ? proxy_->mapFromSource(model_->index(Row, 0)) : model_->index(Row, 0);
         if (Index.isValid()) view_->modelController()->setIndexPinnedPosition(Index, Active ? Qtitan::AtBeginning : Qtitan::AtNone);
         break;
     }
+    parentPinned_ = Active;
     if (Model) Model->SetGroupingLevels(Effective, publishingDirectoryColumns_);
     const auto Options = Profile.grouping_ && hc::columns::ValidateGrouping(Profile).isEmpty() ? *Profile.grouping_ : hc::columns::ProfileGrouping{};
     view_->options().setColumnHidingOnGroupingEnabled(hideGroupedColumn_);
     view_->options().setGroupsHeader(Options.groupsHeader_);
     bool Same = Active && view_->groupColumnCount() == Targets.size();
     for (int Level = 0; Same && Level < Targets.size(); ++Level) Same = view_->groupColumnByIndex(Level) == Targets[Level];
-    if (!Same) {
+    if (!Same && (Active || view_->groupColumnCount() > 0)) {
         view_->clearGrouping();
         for (int Column = 0; Column < model_->columnCount(); ++Column)
             if (auto* Item = static_cast<Qtitan::GridColumn*>(view_->getColumnByModelColumn(Column))) Item->dataBinding()->setGroupingRoles();

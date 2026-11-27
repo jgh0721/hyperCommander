@@ -19,6 +19,7 @@ public:
     void Bind(const ColumnView& Columns);
     void Request();
     void Apply();
+    void ApplyPending() { if (timer_.isActive() || lastWidth_ != AvailableWidth()) Apply(); }
     void SetTextPadding(int Horizontal, int Leading)
     {
         if (textPadding_ == Horizontal && leadingIndent_ == Leading) return;

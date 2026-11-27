@@ -334,6 +334,7 @@ void QtitanColumnAdapter::Apply()
     if (applying_ || dragging_ || settings_.columns_.isEmpty()) return;
     const auto Available = AvailableWidth();
     if (Available <= 0) return;
+    timer_.stop();
     QElapsedTimer Duration; Duration.start();
     QScopedValueRollback Guard(applying_, true);
     view_->beginUpdate();

@@ -1413,16 +1413,18 @@ void CFSModel::refreshProvider()
         && !Session && !Elevated && !automaticRefresh_ && tracker_->NotificationsAvailable()
         && property("hc.snapshotLocation").toString() != hc::workspace::LocationKey(Location)
         ? shareFolderRead(Provider, Location, Context) : std::shared_ptr<FolderRead>{};
-    struct Listing { std::shared_ptr<PagedEntryIndex> source_, view_; EntryPage page_; std::shared_ptr<hc::permissions::DirectoryElevationSession> session_; std::vector<hc::settings::FileRuleResult> styles_; PreparedListing prepared_; };
+    struct Listing { std::shared_ptr<PagedEntryIndex> source_, view_; EntryPage page_; std::shared_ptr<hc::permissions::DirectoryElevationSession> session_; std::vector<hc::settings::FileRuleResult> styles_; PreparedListing prepared_;
+        std::optional<DirectoryColumns> columns_; QVector<hc::columns::SortDefinition> sorts_; bool fallback_;
+    };
     using ReadResult = Result<Listing>;
     const auto Rules = fileColorRules_; const auto RuleGeneration = fileRuleLoadGeneration_; const bool Dark = colorScheme_.IsDarkMode;
-    std::optional<DirectoryColumns> Columns;
+    DirectoryColumnSelector Select;
     if (!automaticRefresh_ && (Location.kind_ == LocatorKind::Local || Location.kind_ == LocatorKind::Smb))
-        emit PrepareDirectoryColumns(QString::fromStdString(Location.root_), Columns);
-    auto Compare = pageComparison(TargetFullPath, false, Columns ? &Columns->view_ : nullptr);
-    const bool Fallback = !Compare.HasValue();
+        emit PrepareDirectoryColumns(QString::fromStdString(Location.root_), Select);
+    auto Compare = pageComparison(TargetFullPath);
+    bool Fallback = !Compare.HasValue();
     if (Fallback) Compare = pageComparison(TargetFullPath, true);
-    const auto Sorts = Columns ? Columns->view_.profile_.sorts_ : columnSorts_; const auto Display = displaySettings_;
+    auto Sorts = columnSorts_; const auto Display = displaySettings_;
     const auto RefreshSettings = hc::refresh::Settings::FromJson(hc::settings::AppSettings().CommittedObject()["general"].toObject()["refresh"].toObject());
     const bool Append = automaticRefresh_ && RefreshSettings.appendNewEntries && pageSource_
         && property("hc.snapshotLocation").toString() == hc::workspace::LocationKey(Location);
@@ -1439,18 +1441,18 @@ void CFSModel::refreshProvider()
     const auto Query = pageQuery_; const auto Match = pageMatch_; const auto ShowHidden = pageShowHidden_;
     const bool Native = Location.kind_ == LocatorKind::Local || Location.kind_ == LocatorKind::Smb;
     const auto TextOptions = sortTextOptions();
-    const bool PrepareNameRanks = Native && hasPlainNameColumn(Columns ? Columns->view_ : columnView_);
+    bool PrepareNameRanks = Native && hasPlainNameColumn(columnView_);
     const auto DeltaBase = automaticRefresh_ && !PageWasBusy && Location.kind_ == LocatorKind::Local
         && !Root->IsRemote() && !Append && !Fallback && Query.isEmpty() && UsesIndexedOrder() && canApplyListingDelta()
         && Sorts == pageSorts_ && property("hc.snapshotLocation").toString() == hc::workspace::LocationKey(Location)
         ? pageView_ : std::shared_ptr<PagedEntryIndex>{};
     auto* Watcher = new QFutureWatcher<ReadResult>(this);
-    connect(Watcher, &QFutureWatcher<ReadResult>::finished, this, [this, Watcher, Generation, TargetRoots, TargetPath, Provider, Location, Query, Match, ShowHidden, Sorts, Fallback, Display, Append, RuleGeneration, Dark, ReusedArchive, DeltaBase, TextOptions, CachedIdentity, Columns = std::move(Columns)] {
+    connect(Watcher, &QFutureWatcher<ReadResult>::finished, this, [this, Watcher, Generation, TargetRoots, TargetPath, Provider, Location, Query, Match, ShowHidden, Display, Append, RuleGeneration, Dark, ReusedArchive, DeltaBase, TextOptions, CachedIdentity] {
         auto Result = Watcher->future().takeResult();
         Watcher->deleteLater();
         const bool Defer = Result.HasValue() && Result.Value().page_.entries_.size() > IndexedOrderThreshold;
         auto Apply = [this, Result = std::move(Result), Generation, TargetRoots, TargetPath, Provider, Location, Query, Match,
-            ShowHidden, Sorts, Fallback, Display, Append, RuleGeneration, Dark, ReusedArchive, DeltaBase, TextOptions, CachedIdentity, Columns]() mutable {
+            ShowHidden, Display, Append, RuleGeneration, Dark, ReusedArchive, DeltaBase, TextOptions, CachedIdentity]() mutable {
             if (Generation != generation_) return;
             const auto EndAutomatic = qScopeGuard([this] { automaticRefresh_ = false; });
             loading_ = false;
@@ -1486,9 +1488,12 @@ void CFSModel::refreshProvider()
                         && !TargetRoots.isEmpty() && !TargetRoots.back()->IsRemote());
                 return;
             }
+            const auto& Columns = Result.Value().columns_;
+            const auto& Sorts = Result.Value().sorts_;
+            const bool Fallback = Result.Value().fallback_;
             const auto* AppliedColumns = Columns && Columns->begin_() ? &*Columns : nullptr;
             auto& Prepared = Result.Value().prepared_;
-            if (TextOptions != sortTextOptions() || !hasPlainNameColumn(AppliedColumns ? AppliedColumns->view_ : columnView_)) Prepared.nameRanks_.clear();
+            if (TextOptions != sortTextOptions() || !hasPlainNameColumn(AppliedColumns ? *AppliedColumns->view_ : columnView_)) Prepared.nameRanks_.clear();
             const bool Delta = Prepared.delta_ && DeltaBase == pageView_ && !AppliedColumns && canApplyListingDelta()
                 && rowCount() == Prepared.delta_->previousCount_ + 1 && !Prepared.nameRanks_.isEmpty()
                 && Result.Value().source_->Count() > IndexedOrderThreshold && Query == pageQuery_ && Match == pageMatch_
@@ -1505,7 +1510,8 @@ void CFSModel::refreshProvider()
             pageSource_ = Result.Value().source_; pageView_ = Result.Value().view_;
             pageSorts_ = Sorts; completedSorts_ = Sorts;
             appendOrder_ = Append;
-            const bool CancelSort = UsesIndexedOrder() && Fallback && (!Columns || AppliedColumns);
+            const bool RejectedBinding = Columns && Columns->view_ && !AppliedColumns;
+            const bool CancelSort = UsesIndexedOrder() && Fallback && !RejectedBinding;
             if (CancelSort) { columnSorts_.clear(); completedSorts_.clear(); pageSorts_.clear(); }
             if (Delta) applyListingDelta(std::move(Result.Value().page_.entries_), std::move(Prepared));
             else publishProvider(std::move(Result.Value().page_.entries_), fileRuleSeedsUsable(RuleGeneration, Dark) ? std::move(Result.Value().styles_) : std::vector<hc::settings::FileRuleResult>{}, std::move(Prepared), AppliedColumns, CancelSort);
@@ -1519,13 +1525,13 @@ void CFSModel::refreshProvider()
                 ? GetRoot()->GetRoot() : GetCurrentPathWithRoot();
             emit sigChangedDirectory(QDir::toNativeSeparators(QDir::cleanPath(Notify)));
             if (UsesIndexedOrder() && (Query != pageQuery_ || Match != pageMatch_ || ShowHidden != pageShowHidden_
-                || (!CancelSort && (Sorts != columnSorts_ || (Fallback && Columns))) || Display != displaySettings_)) requestPage(0, true);
+                || (!CancelSort && (Sorts != columnSorts_ || RejectedBinding)) || Display != displaySettings_)) requestPage(0, true);
             else if (CancelSort) emit ColumnQueryStatus(tr("이 컬럼의 전체 목록 정렬은 아직 지원하지 않아 이름순으로 표시합니다."));
         };
         if (Defer) applyListingWhenIdle(std::move(Apply), Generation);
         else Apply();
     });
-    Watcher->setFuture(QtConcurrent::run([Provider, Location, Context, Compare, Query, Match, ShowHidden, Elevated, Session, Append, Previous, SortPrevious, Rules, Dark, DeltaBase, TextOptions, PrepareNameRanks, SharedRead, CachedSource, CachedIdentity, RemoteCoverage, PreviousRows = std::move(PreviousRows)]() mutable -> ReadResult {
+    Watcher->setFuture(QtConcurrent::run([Provider, Location, Context, Compare, Query, Match, ShowHidden, Elevated, Session, Append, Previous, SortPrevious, Rules, Dark, DeltaBase, TextOptions, PrepareNameRanks, Select = std::move(Select), TargetFullPath, Sorts, Fallback, SharedRead, CachedSource, CachedIdentity, RemoteCoverage, PreviousRows = std::move(PreviousRows)]() mutable -> ReadResult {
         // Only provider ownership and immutable values enter this worker.
         try
         {
@@ -1545,6 +1551,15 @@ void CFSModel::refreshProvider()
             auto Source = CachedSource ? RawListing(CachedSource)
                 : SharedRead ? SharedRead->future_.result() : enumerateFolder(Provider, Location, Context, ActiveSession);
             if (!Source.HasValue()) return Source.Failure();
+            auto Columns = Select ? Select(Source.Value(), Context) : std::optional<DirectoryColumns>{};
+            if (Columns && Columns->view_) {
+                const auto& Binding = *Columns->view_;
+                Sorts = Binding.profile_.sorts_;
+                Compare = listingComparison(TargetFullPath, Binding, Sorts, TextOptions, false);
+                Fallback = !Compare.HasValue();
+                if (Fallback) Compare = listingComparison(TargetFullPath, Binding, Sorts, TextOptions, true);
+                PrepareNameRanks = hasPlainNameColumn(Binding);
+            }
             if (Append) {
                 if (SortPrevious) {
                     if (!Compare.HasValue()) return Compare.Failure();
@@ -1573,7 +1588,7 @@ void CFSModel::refreshProvider()
                 auto Before = DeltaBase->Read(0, (std::numeric_limits<std::size_t>::max)(), Context);
                 if (Before.HasValue()) Prepared.delta_ = prepareListingDelta(Before.Value().entries_, Page.Value().entries_);
             }
-            return Listing{Source.Value(), View.Value(), std::move(Page.Value()), std::move(ActiveSession), std::move(Styles), std::move(Prepared)};
+            return Listing{Source.Value(), View.Value(), std::move(Page.Value()), std::move(ActiveSession), std::move(Styles), std::move(Prepared), std::move(Columns), std::move(Sorts), Fallback};
         }
         catch (const std::exception&) { return Error{ErrorCategory::Internal, "provider-exception"}; }
     }));
@@ -1597,10 +1612,16 @@ bool IsNameOrModifiedSort(const Column& Binding)
 hc::storage::Result<hc::storage::PagedEntryIndex::Less> CFSModel::pageComparison(const QString& ParentPath, bool NameOnly, const ColumnView* Columns) const
 {
     if (appendOrder_ && ParentPath.isEmpty() && !NameOnly) return hc::refresh::ArrivalOrder();
+    const auto& View = Columns ? *Columns : columnView_;
+    return listingComparison(ParentPath.isEmpty() ? GetCurrentPathWithRoot() : ParentPath, View,
+        Columns ? View.profile_.sorts_ : columnSorts_, sortTextOptions(), NameOnly);
+}
+
+hc::storage::Result<hc::storage::PagedEntryIndex::Less> CFSModel::listingComparison(const QString& Parent, const ColumnView& View,
+    const QVector<hc::columns::SortDefinition>& Sorts, hc::columns::SortTextOptions Options, bool NameOnly)
+{
     using namespace hc::columns;
     QVector<Column> Bindings; QVector<Qt::SortOrder> Orders;
-    const auto& View = Columns ? *Columns : columnView_;
-    const auto& Sorts = Columns ? View.profile_.sorts_ : columnSorts_;
     for (const auto& Sort : Sorts) {
         if (NameOnly) break;
         for (const auto& Binding : View.VecColumns) if (Binding.definition_.id_ == Sort.columnId_) {
@@ -1614,7 +1635,6 @@ hc::storage::Result<hc::storage::PagedEntryIndex::Less> CFSModel::pageComparison
     }
     if (Bindings.isEmpty()) { Column Name; Name.definition_.fieldId_ = "file.name"; Bindings.push_back(Name); Orders.push_back(Qt::AscendingOrder); }
     if (std::all_of(Bindings.begin(), Bindings.end(), IsNameOrModifiedSort)) {
-        const auto Options = sortTextOptions();
         const auto TextOrder = TextCompare(Options.locale_, Options.numeric_, Options.case_);
         QVector<bool> Modified;
         for (const auto& Binding : Bindings) Modified.append(StaticSortField(Binding) == u"file.modified");
@@ -1635,9 +1655,7 @@ hc::storage::Result<hc::storage::PagedEntryIndex::Less> CFSModel::pageComparison
             return QString::compare(hc::workspace::SelectionKey(A), hc::workspace::SelectionKey(B), Qt::CaseSensitive) < 0;
         });
     }
-    const auto Compare = SortLess(Orders, displaySettings_["sortLocaleAware"].toBool(hc::defaults::DefaultValue("general/sortLocaleAware").toBool()), displaySettings_["sortNumericAware"].toBool(hc::defaults::DefaultValue("general/sortNumericAware").toBool()),
-        displaySettings_["sortCaseSensitive"].toBool(hc::defaults::DefaultValue("general/sortCaseSensitive").toBool()) ? Qt::CaseSensitive : Qt::CaseInsensitive);
-    const auto Parent = ParentPath.isEmpty() ? GetCurrentPathWithRoot() : ParentPath;
+    const auto Compare = SortLess(Orders, Options.locale_, Options.numeric_, Options.case_);
     const auto MakeRow = [Bindings, Parent](const hc::storage::EntrySnapshot& Entry) {
         FileSnapshot Item; Item.name_ = QString::fromStdString(Entry.name_); Item.attributes_ = Entry.attributes_;
         Item.directory_ = Entry.directory_; Item.parentPath_ = Parent;
@@ -2302,7 +2320,7 @@ int FileNameGroup(const QString& Name, const hc::storage::EntrySnapshot* Entry, 
 QVector<int> buildNameRanks(const QVector<QString>& Names, const QVector<int>& Groups, hc::columns::SortTextOptions Options);
 }
 
-bool CFSModel::hasPlainNameColumn(const ColumnView& View) const
+bool CFSModel::hasPlainNameColumn(const ColumnView& View)
 {
     if (View.VecColumns.isEmpty()) return false;
     const auto& Name = View.VecColumns.front().definition_;
@@ -2591,6 +2609,8 @@ void CFSModel::publishProvider(std::vector<hc::storage::EntrySnapshot> Entries, 
     const auto FolderIcon = GenericIcon(true, iconPixels_, Explorer);
     const auto FileIcon = GenericIcon(false, iconPixels_, Explorer);
     const int ParentRows = int(Items.size());
+    int Files = 0, Directories = ParentRows;
+    std::uint64_t Size = 0;
     std::size_t Seeded = 0;
     { hc::startup::Span Phase("listing.items");
     for (auto& Entry : Entries)
@@ -2619,6 +2639,8 @@ void CFSModel::publishProvider(std::vector<hc::storage::EntrySnapshot> Entries, 
             const auto Previous = PreviousStyles.constFind(hc::workspace::SelectionKey(*Item->storageEntry_));
             if (Previous != PreviousStyles.cend()) RetainedStyles.insert(int(Items.size()), {Item, Previous->style_, Previous->expiresAt_});
         }
+        if (Item->Attributes_ & FILE_ATTRIBUTE_DIRECTORY) { ++Directories; Size += Item->directorySize_.value_or(0); }
+        else { ++Files; Size += Item->Size_; }
         Items.push_back(std::move(Item));
     }
     }
@@ -2630,18 +2652,11 @@ void CFSModel::publishProvider(std::vector<hc::storage::EntrySnapshot> Entries, 
                 if (const auto Known = KnownRuleFields.constFind(Path); Known != KnownRuleFields.cend() && Known->first == IconIdentity(*Item->storageEntry_))
                     { ruleFields_.insert(Path, Known->second); ruleFieldsStale_.insert(Path); }
     if (!Columns) { hc::startup::Span Values("listing.values"); createBuiltFsValues(Items); }
-    int Files = 0, Directories = 0;
-    std::uint64_t Size = 0;
-    for (const auto& Item : Items) {
-        // Measured folder sizes count toward the total, as when a measurement arrives.
-        if (Item->Attributes_ & FILE_ATTRIBUTE_DIRECTORY) { ++Directories; if (Item->directorySize_) Size += *Item->directorySize_; }
-        else { ++Files; Size += Item->Size_; }
-    }
     { hc::startup::Span Phase("listing.modelReset");
     beginResetModel();
     if (Columns) {
-        setColumnBinding(Columns->view_);
-        if (!CancelSort) columnSorts_ = Columns->view_.profile_.sorts_;
+        setColumnBinding(*Columns->view_);
+        if (!CancelSort) columnSorts_ = Columns->view_->profile_.sorts_;
         createBuiltFsValues(Items);
     }
     vecNode_ = std::move(Items);
