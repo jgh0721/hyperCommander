@@ -11,8 +11,8 @@ From the HyperCommander repository root, use the prescribed x64 Qt/Visual Studio
 kit for both configuration and building:
 
 ```powershell
-& 'D:/Qt/Qt-6.12.0-VC2026-X64-H-MD-2026-10-10/bin/qt-cmake.bat' --preset vc2026-qt612
-& 'D:/Qt/Qt-6.12.0-VC2026-X64-H-MD-2026-10-10/bin/qt-cmake.bat' --build --preset vc2026-release --target hc_iso_tc_package
+& 'D:/Qt/Qt-6.12.1-VC2026-X64-H-MD-2026-11-26/bin/qt-cmake.bat' --preset vc2026-qt612
+& 'D:/Qt/Qt-6.12.1-VC2026-X64-H-MD-2026-11-26/bin/qt-cmake.bat' --build --preset vc2026-release --target hc_iso_tc_package
 ```
 
 `hc_isoimage_tc_wcx` builds `Release/hc_isoimage_tc.wcx` in the build directory.

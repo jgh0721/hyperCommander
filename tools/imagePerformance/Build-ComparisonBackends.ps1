@@ -1,6 +1,6 @@
 param(
     [string]$Root = (Join-Path (Split-Path (Split-Path $PSScriptRoot -Parent) -Parent) '_build/image-performance'),
-    [string]$QtKit = 'D:/Qt/Qt-6.12.0-VC2026-X64-H-MD-2026-10-10'
+    [string]$QtKit = 'D:/Qt/Qt-6.12.1-VC2026-X64-H-MD-2026-11-26'
 )
 $ErrorActionPreference='Stop'
 $Root=[IO.Path]::GetFullPath($Root)

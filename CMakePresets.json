@@ -8,14 +8,14 @@
   "configurePresets": [
     {
       "name": "vc2026-qt612",
-      "displayName": "HyperCommander product / VC2026 / Qt 6.12.0",
+      "displayName": "HyperCommander product / VC2026 / Qt 6.12.1",
       "inherits": "Qt",
       "generator": "Visual Studio 18 2026",
       "architecture": "x64",
       "toolset": "v145,host=x64",
       "binaryDir": "${sourceDir}/_build/vc2026-qt612",
       "environment": {
-        "QTDIR": "D:/Qt/Qt-6.12.0-VC2026-X64-H-MD-2026-10-10"
+        "QTDIR": "D:/Qt/Qt-6.12.1-VC2026-X64-H-MD-2026-11-26"
       },
       "cacheVariables": {
         "CMAKE_CONFIGURATION_TYPES": "Debug;Release;RelWithDebInfo",

@@ -3,11 +3,11 @@
   "components": [
     {
       "name": "Qt",
-      "version": "6.12.0 custom VC2026 x64 Hybrid CRT kit",
+      "version": "6.12.1 custom VC2026 x64 Hybrid CRT kit",
       "license": "NOASSERTION",
       "source": "https://www.qt.io/",
-      "root": "D:/Qt/Qt-6.12.0-VC2026-X64-H-MD-2026-10-10",
-      "inputs": ["bin/qt-cmake.bat", "bin/Qt6Core.dll", "bin/Qt6Cored.dll", "bin/Qt6Widgets.dll", "bin/Qt6Widgetsd.dll", "plugins/platforms/qoffscreen.dll", "plugins/platforms/qoffscreend.dll"],
+      "root": "D:/Qt/Qt-6.12.1-VC2026-X64-H-MD-2026-11-26",
+      "inputs": ["qt-build-info.json", "bin/qt-cmake.bat", "bin/Qt6Core.dll", "bin/Qt6Cored.dll", "bin/Qt6Widgets.dll", "bin/Qt6Widgetsd.dll", "plugins/platforms/qoffscreen.dll", "plugins/platforms/qoffscreend.dll"],
       "note": "Selected build/runtime inputs only; private modules bind to this kit. Distribution qualification is separate."
     },
     {

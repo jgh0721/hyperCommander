@@ -8,7 +8,7 @@ EPUB 제품 빌드와 검증
 필수 입력
 ---------
 
-* Qt 6.12.0 / Visual Studio 2026 v145 Hybrid CRT kit와 Python 3.10 이상, Node/npm.
+* Qt 6.12.1 / Visual Studio 2026 v145 Hybrid CRT kit와 Python 3.10 이상, Node/npm.
 * Git에 고정된 Watercolor 및 QtitanDataGrid 하위 저장소. Qtitan 소스 사용 권한은 별도 전제다.
 * 제품 서명용 로컬 도구와 자격 증명. ``tools/CertWithEV.cmd`` 및
   ``tools/SignotaurTool.exe`` 는 Git 제외 대상으로 유지한다.
@@ -24,7 +24,7 @@ EPUB 제품 빌드와 검증
 .. code-block:: powershell
 
    python tools/epub/build_product_runtime.py `
-     --kit D:/Qt/Qt-6.12.0-VC2026-X64-H-MD-2026-10-10 `
+     --kit D:/Qt/Qt-6.12.1-VC2026-X64-H-MD-2026-11-26 `
      --output _build/epub-release-new `
      --build-product
 

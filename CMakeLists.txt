@@ -26,7 +26,7 @@ endif()
 
 option(HC_BUILD_HYPERCOMPARE_ONLY "Configure only the standalone compare utility" OFF)
 if(HC_BUILD_HYPERCOMPARE_ONLY)
-    find_package(Qt6 6.12 REQUIRED COMPONENTS Core Gui Widgets Svg Concurrent Network)
+    find_package(Qt6 6.12.1 REQUIRED COMPONENTS Core Gui Widgets Svg Concurrent Network)
     qt_standard_project_setup(REQUIRES 6.12)
     add_subdirectory(UniqueLibs/fonts)
     set(FMSTYLE_WITH_QTITAN OFF CACHE BOOL "" FORCE)
@@ -41,7 +41,7 @@ if(HC_BUILD_HYPERCOMPARE_ONLY)
     return()
 endif()
 
-find_package(Qt6 6.12 REQUIRED COMPONENTS
+find_package(Qt6 6.12.1 REQUIRED COMPONENTS
     Core
     CorePrivate
     Concurrent
@@ -72,6 +72,11 @@ if(QTITAN_SOURCE_DIR)
     message(FATAL_ERROR "Product builds require generated Qtitan sources; clear QTITAN_SOURCE_DIR.")
 endif()
 add_subdirectory(externalLibs/waterColorStyle watercolor EXCLUDE_FROM_ALL)
+# This kit builds JPEG and FFmpeg against its Hybrid CRT vcpkg triplet.
+get_filename_component(HC_QT_ROOT "${Qt6_DIR}/../../.." ABSOLUTE)
+file(READ "${HC_QT_ROOT}/qt-build-info.json" HC_QT_BUILD_INFO)
+string(JSON HC_QT_SDK GET "${HC_QT_BUILD_INFO}" Tools VcpkgInstalled)
+file(TO_CMAKE_PATH "${HC_QT_SDK}" HC_QT_SDK)
 include(cmake/ImageCodecs.cmake)
 include(cmake/QtDeployment.cmake)
 include(cmake/ProductLayout.cmake)

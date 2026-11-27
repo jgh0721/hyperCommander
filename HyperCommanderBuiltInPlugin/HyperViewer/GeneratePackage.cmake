@@ -22,7 +22,7 @@ file(SHA256 "${OUTPUT}/HyperViewer.dll" VIEWER_HASH)
 file(GLOB PLUGINS "${RUNTIME}/Libs/platforms/qwindows*.dll" "${RUNTIME}/Libs/imageformats/*.dll"
     "${RUNTIME}/Libs/iconengines/*.dll" "${RUNTIME}/Libs/styles/*.dll" "${RUNTIME}/Libs/printsupport/*.dll")
 file(GET_RUNTIME_DEPENDENCIES LIBRARIES "${VIEWER}" ${PLUGINS}
-    DIRECTORIES "${RUNTIME}" "${RUNTIME}/Libs/imageformats" RESOLVED_DEPENDENCIES_VAR RESOLVED UNRESOLVED_DEPENDENCIES_VAR UNRESOLVED
+    DIRECTORIES "${RUNTIME}" "${RUNTIME}/Libs/imageformats" "${RUNTIME}/Libs/sqldrivers" RESOLVED_DEPENDENCIES_VAR RESOLVED UNRESOLVED_DEPENDENCIES_VAR UNRESOLVED
     PRE_EXCLUDE_REGEXES "^api-ms-" "^ext-ms-")
 file(REAL_PATH "${RUNTIME}" ROOT)
 set(INPUTS ${PLUGINS})
@@ -30,7 +30,7 @@ foreach(INPUT IN LISTS RESOLVED)
     file(REAL_PATH "${INPUT}" INPUT)
     get_filename_component(FOLDER "${INPUT}" DIRECTORY)
     # System DLLs resolve outside ROOT and are covered by the OS, not the package.
-    if(FOLDER STREQUAL ROOT)
+    if(FOLDER STREQUAL ROOT OR FOLDER STREQUAL "${ROOT}/Libs/sqldrivers")
         list(APPEND INPUTS "${INPUT}")
     endif()
 endforeach()

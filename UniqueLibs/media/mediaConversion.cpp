@@ -15,7 +15,7 @@ bool LoadRuntime(QString &Error)
 {
     static const QString Failure = [] {
         const QDir Directory(QCoreApplication::applicationDirPath() + "/" + hc::layout::FfmpegLibraries);
-        for (const auto *Name : {"avutil-60.dll", "swresample-6.dll", "swscale-9.dll", "avcodec-62.dll", "avformat-62.dll"})
+        for (const auto *Name : {HC_AV_RUNTIME_DLLS})
         {
             const auto Path = QDir::toNativeSeparators(Directory.filePath(QString::fromLatin1(Name))).toStdWString();
             if (!LoadLibraryExW(Path.c_str(), nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS))

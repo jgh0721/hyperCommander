@@ -14,7 +14,7 @@ def main():
     Parser.add_argument("--generated", type=Path, required=True)
     Parser.add_argument("--exercise-generator", action="store_true")
     Parser.add_argument("--work", type=Path, default=Root / "_build/p2-qtitan/generator-check")
-    Parser.add_argument("--kit", type=Path, default=Path("D:/Qt/Qt-6.12.0-VC2026-X64-H-MD-2026-10-10"))
+    Parser.add_argument("--kit", type=Path, default=Path("D:/Qt/Qt-6.12.1-VC2026-X64-H-MD-2026-11-26"))
     Args = Parser.parse_args()
     Manifest = json.loads((Vendor / "integration.json").read_text(encoding="utf-8"))
     Contract = json.loads((Root / "tools/qtitan-compatibility.json").read_text(encoding="utf-8"))["integrated"]

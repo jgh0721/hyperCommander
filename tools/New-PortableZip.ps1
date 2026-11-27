@@ -8,7 +8,7 @@ param(
 # Missing -Configuration / -OutputDirectory are asked interactively.
 $ErrorActionPreference = 'Stop'
 $Root = Split-Path $PSScriptRoot -Parent
-$Kit = 'D:\Qt\Qt-6.12.0-VC2026-X64-H-MD-2026-10-10\bin\qt-cmake.bat'
+$Kit = 'D:\Qt\Qt-6.12.1-VC2026-X64-H-MD-2026-11-26\bin\qt-cmake.bat'
 $Interactive = [Environment]::UserInteractive -and -not [Console]::IsInputRedirected
 
 if (-not $Configuration) {

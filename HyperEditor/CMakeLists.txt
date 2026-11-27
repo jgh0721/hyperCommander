@@ -1,4 +1,4 @@
-find_package(Qt6 6.12.0 REQUIRED COMPONENTS ZlibPrivate)
+find_package(Qt6 6.12.1 REQUIRED COMPONENTS ZlibPrivate)
 include(${PROJECT_SOURCE_DIR}/cmake/DocumentEngines.cmake)
 qt_add_library(hc_document_core STATIC
     ../commonLibs/document/documentFormatSupport.hpp
@@ -42,7 +42,7 @@ target_include_directories(hc_document_broker PRIVATE "${CMAKE_CURRENT_BINARY_DI
 
 target_link_libraries(hc_document_broker PUBLIC hc_document_core Qt6::Core PRIVATE hc_package_verification Qt6::ZlibPrivate Qt6::Widgets advapi32 shell32 ole32 bcrypt)
 target_compile_options(hc_document_broker PRIVATE $<$<COMPILE_LANG_AND_ID:CXX,MSVC>:/utf-8>)
-find_package(Qt6 6.12.0 REQUIRED COMPONENTS ZlibPrivate)
+find_package(Qt6 6.12.1 REQUIRED COMPONENTS ZlibPrivate)
 qt_add_library(hc_epub_package STATIC
     "${PROJECT_SOURCE_DIR}/commonLibs/document/epub/epubInputSender.cpp"
     "${PROJECT_SOURCE_DIR}/commonLibs/document/epub/epubInputSender.hpp"
@@ -284,7 +284,7 @@ option(HC_ENABLE_RHWP "Build the isolated RHWP web surface (product routing rema
 if(HC_ENABLE_RHWP)
     set(HC_RHWP_BUNDLE_DIRECTORY "" CACHE PATH "Bundle embedded in the common RHWP helper")
     include("${PROJECT_SOURCE_DIR}/cmake/EmbedRhwpBundle.cmake")
-    find_package(Qt6 6.12.0 REQUIRED COMPONENTS WebEngineWidgets WebChannel GLOBAL)
+    find_package(Qt6 6.12.1 REQUIRED COMPONENTS WebEngineWidgets WebChannel GLOBAL)
     qt_add_library(hc_document_web STATIC
         ../UniqueLibs/document/hwpHelperDocument.cpp ../UniqueLibs/document/hwpHelperDocument.hpp
         ../UniqueLibs/document/hwpInputTransfer.cpp ../UniqueLibs/document/hwpInputTransfer.hpp
@@ -318,7 +318,7 @@ endif()
 
 option(HC_BUILD_MARKDOWN_TESTS "Build focused Markdown integration tests" OFF)
 if(HC_BUILD_MARKDOWN_TESTS)
-    find_package(Qt6 6.12.0 REQUIRED COMPONENTS Test)
+    find_package(Qt6 6.12.1 REQUIRED COMPONENTS Test)
     qt_add_executable(hc_markdown_tests "${PROJECT_SOURCE_DIR}/tests/document/tstMarkdown.cpp")
     target_include_directories(hc_markdown_tests BEFORE PRIVATE "${PROJECT_SOURCE_DIR}/tools/markdown/render" "${PROJECT_SOURCE_DIR}" "${PROJECT_SOURCE_DIR}/HyperCommander")
     target_link_libraries(hc_markdown_tests PRIVATE hc_document_widgets Qt6::Test Qt6::Network Qt6::CorePrivate)

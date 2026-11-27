@@ -121,7 +121,7 @@ private slots:
     {
         QVERIFY(Runtime::Load());
         QVERIFY(Runtime::LibraryPath().endsWith(QStringLiteral("sqlite3.dll"), Qt::CaseInsensitive));
-        QCOMPARE(Runtime::Version(), QStringLiteral("3.54.0"));
+        QCOMPARE(Runtime::Version(), QString::fromLatin1(SQLITE_VERSION));
 #if __has_include("UniqueLibs/sqlite_see_activate.hpp")
         QCOMPARE(int(Runtime::See()), int(SeeState::Available));
 #else

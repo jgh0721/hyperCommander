@@ -1,6 +1,6 @@
 param(
     [string]$BuildRoot = (Join-Path (Split-Path $PSScriptRoot -Parent) '_build/image-codecs'),
-    [string]$QtKit = 'D:/Qt/Qt-6.12.0-VC2026-X64-H-MD-2026-10-10'
+    [string]$QtKit = 'D:/Qt/Qt-6.12.1-VC2026-X64-H-MD-2026-11-26'
 )
 $ErrorActionPreference = 'Stop'
 $BuildRoot = [IO.Path]::GetFullPath($BuildRoot)

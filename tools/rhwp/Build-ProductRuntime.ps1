@@ -12,7 +12,7 @@ $OutputRoot = [IO.Path]::GetFullPath($OutputRoot)
 if (Test-Path -LiteralPath $OutputRoot) { throw 'Output must be a new directory.' }
 if (-not $EngineRoot) { $EngineRoot = Join-Path $Repo '_build/rhwp-h2/engine' }
 if (-not $SourceRoot) { $SourceRoot = Join-Path $Repo '_build/rhwp-h0/source' }
-$QtCMake = 'D:/Qt/Qt-6.12.0-VC2026-X64-H-MD-2026-10-10/bin/qt-cmake.bat'
+$QtCMake = 'D:/Qt/Qt-6.12.1-VC2026-X64-H-MD-2026-11-26/bin/qt-cmake.bat'
 $Encoding = [Text.UTF8Encoding]::new($false)
 function SaveJson($Path, $Value) {
     $Text = ($Value | ConvertTo-Json -Depth 20) -replace "`r?`n", "`r`n"

@@ -19,7 +19,7 @@ $Report=@{
     gpu=(Get-CimInstance Win32_VideoController | Select-Object Name,DriverVersion)
     os=(Get-CimInstance Win32_OperatingSystem | Select-Object Caption,Version,BuildNumber)
     ffmpeg=(& ffmpeg -version 2>&1 | Out-String)
-    toolchain='VS 2026 v145; Hybrid CRT; Qt 6.12.0 2026-10-10 kit; Release'
+    toolchain='VS 2026 v145; Hybrid CRT; Qt 6.12.1 2026-11-26 kit; Release'
     sources=$Sources;inputs=$Inputs
     libraries=@{zimg='3.0.6';stb='a7d4c2175630e1ea5b6f8dd00ab96fed0b97b96d';vips='8.18.7';simd='8.0.166 AVX2 build';libyuv='644251f25 / 1924';libavif='1.4.2';dav1d='1.5.3';libheif='1.23.6';libde265='1.1.3'}
     hashes=@(Get-FileHash -LiteralPath "$Repo/UniqueLibs/document/imageResampler.cpp","$Repo/UniqueLibs/document/imageColor.hpp","$Repo/HyperEditor/src/image/QImageView.cpp","$Repo/UniqueLibs/document/documentStorageAdapter.cpp","$Repo/UniqueLibs/document/modernImagePlugin.cpp","$Root/native/Release/hc_image_comparison.exe","$Root/avif-yuv-build/Release/avif.dll" | Select-Object Path,Hash)

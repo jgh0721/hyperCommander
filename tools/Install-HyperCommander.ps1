@@ -8,7 +8,7 @@ $Root = Split-Path $PSScriptRoot -Parent
 Import-Module (Join-Path $PSScriptRoot 'update/ProductSigning.psm1') -Force -DisableNameChecking
 # Root files the oldest supported updater does not own ship under the carrier folder.
 $Floor = Get-UpdateFloor
-$Kit = 'D:\Qt\Qt-6.12.0-VC2026-X64-H-MD-2026-10-10\bin\qt-cmake.bat'
+$Kit = 'D:\Qt\Qt-6.12.1-VC2026-X64-H-MD-2026-11-26\bin\qt-cmake.bat'
 if (-not $SkipBuild) {
     Push-Location $Root
     try {

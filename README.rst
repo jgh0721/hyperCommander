@@ -51,7 +51,7 @@ HyperCompare
 =========
 
 * Windows x64, Visual Studio 2026 (v145)
-* Qt 6.12.0, Hybrid CRT
+* Qt 6.12.1, Hybrid CRT. PNG·JPEG·FFmpeg 개발 파일은 키트의 ``qt-build-info.json``에 기록된 ``Tools.VcpkgInstalled`` 경로를 사용한다.
 * CMake 4.2 이상
 
 의존 라이브러리
@@ -73,11 +73,13 @@ HyperCompare
 
 .. code-block:: powershell
 
-   $qtCmake = 'D:\Qt\Qt-6.12.0-VC2026-X64-H-MD-2026-10-10\bin\qt-cmake.bat'
+   $qtCmake = 'D:\Qt\Qt-6.12.1-VC2026-X64-H-MD-2026-11-26\bin\qt-cmake.bat'
    & $qtCmake --preset vc2026-qt612
    & $qtCmake --build --preset vc2026-release
 
-Debug 빌드는 ``vc2026-debug`` 프리셋을 사용한다.
+Debug 빌드는 ``vc2026-debug`` 프리셋을 사용한다. 이전 키트로 구성한 빌드 디렉터리를
+재사용할 때는 configure 명령에 ``--fresh``를 추가하고 기존 SDK 경로와 제품 옵션을 다시 지정한다.
+HWP·EPUB 제품 빌드에서는 새 키트로 생성한 런타임 경로와 SHA-256을 지정한다.
 
 라이선스
 ========

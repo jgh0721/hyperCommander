@@ -5,7 +5,7 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $Root = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
-$Kit = 'D:\Qt\Qt-6.12.0-VC2026-X64-H-MD-2026-10-10\bin\qt-cmake.bat'
+$Kit = 'D:\Qt\Qt-6.12.1-VC2026-X64-H-MD-2026-11-26\bin\qt-cmake.bat'
 $BuildDirectory = [IO.Path]::GetFullPath($BuildDirectory)
 $ReportDirectory = [IO.Path]::GetFullPath($ReportDirectory)
 [IO.Directory]::CreateDirectory($ReportDirectory) | Out-Null

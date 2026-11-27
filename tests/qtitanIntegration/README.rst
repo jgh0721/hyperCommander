@@ -8,7 +8,7 @@ The licensed sources must be available locally; they are not part of this harnes
 
 Run these PowerShell commands from the repository root with the prescribed Qt kit::
 
-    $Kit = 'D:/Qt/Qt-6.12.0-VC2026-X64-H-MD-2026-10-10'
+    $Kit = 'D:/Qt/Qt-6.12.1-VC2026-X64-H-MD-2026-11-26'
     & "$Kit/bin/qt-cmake.bat" -S tests/qtitanIntegration -B _build/qtitan-integration -G 'Visual Studio 18 2026' -A x64 -T 'v145,host=x64' "-DCMAKE_PREFIX_PATH=$Kit" -U QTITAN_UPSTREAM_VERSION
     & "$Kit/bin/qt-cmake.bat" --build _build/qtitan-integration --config Release
     ctest --test-dir _build/qtitan-integration -C Release --output-on-failure

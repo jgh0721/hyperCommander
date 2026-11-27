@@ -98,6 +98,13 @@ endif()
 if(NOT HC_RESULT STREQUAL "0")
     message(FATAL_ERROR "windeployqt failed for ${HC_NAME}: ${HC_STDOUT}\n${HC_STDERR}")
 endif()
+# windeployqt also places SQL dependencies beside the executable. The product
+# loads SQLite from Libs/sqldrivers and the MySQL plugin needs its client there.
+file(REMOVE "${HC_OUTPUT}/${HC_SQLITE_DLL}")
+if(EXISTS "${HC_OUTPUT}/libmariadb.dll")
+    file(COPY_FILE "${HC_QT_BIN}/libmariadb.dll" "${HC_PLUGIN_ROOT}/sqldrivers/libmariadb.dll" ONLY_IF_DIFFERENT)
+    file(REMOVE "${HC_OUTPUT}/libmariadb.dll")
+endif()
 foreach(HC_PLUGIN IN LISTS HC_PLUGIN_FILES)
     get_filename_component(HC_PLUGIN_PARENT "${HC_PLUGIN}" DIRECTORY)
     get_filename_component(HC_PLUGIN_TYPE "${HC_PLUGIN_PARENT}" NAME)
@@ -116,6 +123,15 @@ if(HC_WITH_PLUGINS AND EXISTS "${HC_PLUGIN_ROOT}/multimedia")
     file(GLOB HC_FFMPEG_DLLS "${HC_QT_BIN}/avcodec-*.dll" "${HC_QT_BIN}/avformat-*.dll" "${HC_QT_BIN}/avutil-*.dll"
         "${HC_QT_BIN}/swresample-*.dll" "${HC_QT_BIN}/swscale-*.dll")
     file(MAKE_DIRECTORY "${HC_OUTPUT}/${HC_LAYOUT_FfmpegLibraries}")
+    # Retire superseded ABI versions in an incremental build directory.
+    file(GLOB HC_STAGED_FFMPEG "${HC_OUTPUT}/${HC_LAYOUT_FfmpegLibraries}/*.dll")
+    foreach(HC_STAGED_DLL IN LISTS HC_STAGED_FFMPEG)
+        get_filename_component(HC_STAGED_NAME "${HC_STAGED_DLL}" NAME)
+        if(HC_STAGED_NAME MATCHES "^(avcodec|avformat|avutil|swresample|swscale)-[0-9]+[.]dll$"
+            AND NOT EXISTS "${HC_QT_BIN}/${HC_STAGED_NAME}")
+            file(REMOVE "${HC_STAGED_DLL}")
+        endif()
+    endforeach()
     foreach(HC_FFMPEG_DLL IN LISTS HC_FFMPEG_DLLS)
         get_filename_component(HC_FFMPEG_NAME "${HC_FFMPEG_DLL}" NAME)
         file(COPY_FILE "${HC_FFMPEG_DLL}" "${HC_OUTPUT}/${HC_LAYOUT_FfmpegLibraries}/${HC_FFMPEG_NAME}" ONLY_IF_DIFFERENT)
@@ -125,6 +141,17 @@ if(HC_WITH_PLUGINS AND EXISTS "${HC_PLUGIN_ROOT}/multimedia")
     set(HC_FFMPEG_LICENSES "${HC_OUTPUT}/Licenses/FFmpeg")
     file(MAKE_DIRECTORY "${HC_FFMPEG_LICENSES}")
     get_filename_component(HC_QT_ROOT "${HC_QT_BIN}" DIRECTORY)
+    file(READ "${HC_QT_ROOT}/src/ffmpeg/qt-ffmpeg-build.json" HC_FFMPEG_BUILD)
+    string(JSON HC_FFMPEG_VERSION GET "${HC_FFMPEG_BUILD}" Version)
+    file(COPY "${HC_QT_ROOT}/src/ffmpeg/" DESTINATION "${HC_FFMPEG_LICENSES}")
+    foreach(HC_COMPONENT IN ITEMS libjpeg-turbo zlib-ng wuffs openssl)
+        file(COPY "${HC_QT_ROOT}/src/${HC_COMPONENT}/LICENSE.txt" DESTINATION "${HC_OUTPUT}/Licenses/${HC_COMPONENT}")
+    endforeach()
+    file(READ "${HC_QT_ROOT}/qt-build-info.json" HC_QT_INFO)
+    string(JSON HC_QT_SDK GET "${HC_QT_INFO}" Tools VcpkgInstalled)
+    file(MAKE_DIRECTORY "${HC_OUTPUT}/Licenses/ImageCodecs" "${HC_OUTPUT}/Licenses/libmariadb")
+    file(COPY_FILE "${HC_QT_SDK}/share/libmariadb/copyright" "${HC_OUTPUT}/Licenses/libmariadb/LICENSE.txt" ONLY_IF_DIFFERENT)
+    file(COPY_FILE "${HC_QT_SDK}/share/libpng/copyright" "${HC_OUTPUT}/Licenses/ImageCodecs/libpng.txt" ONLY_IF_DIFFERENT)
     if(EXISTS "${HC_QT_ROOT}/doc/qtmultimedia/qtmultimedia-attribution-ffmpeg.html")
         file(COPY_FILE "${HC_QT_ROOT}/doc/qtmultimedia/qtmultimedia-attribution-ffmpeg.html" "${HC_FFMPEG_LICENSES}/LICENSE.html" ONLY_IF_DIFFERENT)
     endif()
@@ -133,7 +160,7 @@ if(HC_WITH_PLUGINS AND EXISTS "${HC_PLUGIN_ROOT}/multimedia")
     file(WRITE "${HC_FFMPEG_LICENSES}/README.txt"
         "FFmpeg libraries used by the Qt Multimedia FFmpeg backend for audio preview.\r\n"
         "Files: ${HC_LAYOUT_FfmpegLibraries}/{${HC_FFMPEG_NAMES}}\r\n"
-        "Build: FFmpeg 8.1.x shared libraries of the Qt 6.12 kit, LGPL 2.1 or later (configured without --enable-gpl and --enable-nonfree).\r\n"
+        "Build: FFmpeg ${HC_FFMPEG_VERSION} shared libraries of the Qt 6.12 kit, LGPL 2.1 or later (configured without --enable-gpl and --enable-nonfree).\r\n"
         "License: GNU Lesser General Public License version 2.1 or later. The full text is in LICENSE.html.\r\n"
         "Source: https://ffmpeg.org/releases/ (the release matching the DLL major versions above).\r\n"
         "The libraries are dynamically linked and may be replaced by a compatible build of the same major version.\r\n")

@@ -1,6 +1,6 @@
 # reStructuredText preview helper: shows the HTML Sphinx built, in a process of its own (as the Markdown preview).
 # It is placed beside HyperCommander.exe; the host starts it from QCoreApplication::applicationDirPath().
-find_package(Qt6 6.12.0 REQUIRED COMPONENTS WebEngineWidgets WebChannel Network)
+find_package(Qt6 6.12.1 REQUIRED COMPONENTS WebEngineWidgets WebChannel Network)
 qt_add_executable(hc-rst-preview WIN32 render/main.cpp render/previewBridge.cpp render/previewBridge.hpp render/stdafx.h)
 target_link_libraries(hc-rst-preview PRIVATE hc_startup_fonts)
 set_target_properties(hc-rst-preview PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/$<CONFIG>")

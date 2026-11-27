@@ -1,48 +1,27 @@
-# Compile against the public headers for the Qt kit's FFmpeg ABI. The runtime
-# libraries are already deployed under Libs/ffmpeg by DeployQt.cmake.
-include(FetchContent)
-FetchContent_Declare(hc_ffmpeg_headers
-    URL https://ffmpeg.org/releases/ffmpeg-8.1.2.tar.xz
-    URL_HASH SHA256=464beb5e7bf0c311e68b45ae2f04e9cc2af88851abb4082231742a74d97b524c
-    SOURCE_SUBDIR hc-public-headers-only)
-FetchContent_MakeAvailable(hc_ffmpeg_headers)
-set(HC_AV_IMPORT_DIR "${CMAKE_CURRENT_BINARY_DIR}/ffmpeg-import")
-file(MAKE_DIRECTORY "${HC_AV_IMPORT_DIR}/libavutil")
-# Public configure values for the supported x86-64 Windows kit.
-file(WRITE "${HC_AV_IMPORT_DIR}/libavutil/avconfig.h"
-    "#pragma once\n#define AV_HAVE_BIGENDIAN 0\n#define AV_HAVE_FAST_UNALIGNED 1\n")
+# Use the public headers and import libraries from the same build as the
+# FFmpeg DLLs shipped by Qt. Delay loading keeps them under Libs/ffmpeg.
 add_library(hc_media_ffmpeg INTERFACE)
-# Exposing the source root would shadow the C++ standard <version> header.
-foreach(HC_AV_MODULE IN ITEMS libavutil libavcodec libavformat libswscale libswresample)
-    file(COPY "${hc_ffmpeg_headers_SOURCE_DIR}/${HC_AV_MODULE}" DESTINATION "${HC_AV_IMPORT_DIR}" FILES_MATCHING PATTERN "*.h")
-endforeach()
-target_include_directories(hc_media_ffmpeg SYSTEM INTERFACE "${HC_AV_IMPORT_DIR}")
-get_target_property(HC_MEDIA_QT_CORE Qt6::Core IMPORTED_LOCATION_RELEASE)
-get_filename_component(HC_MEDIA_QT_BIN "${HC_MEDIA_QT_CORE}" DIRECTORY)
-foreach(HC_AV_DLL IN ITEMS avutil-60 swresample-6 swscale-9 avcodec-62 avformat-62)
-    set(HC_AV_PATH "${HC_MEDIA_QT_BIN}/${HC_AV_DLL}.dll")
-    if(NOT EXISTS "${HC_AV_PATH}")
-        message(FATAL_ERROR "Matching FFmpeg library missing from the Qt kit: ${HC_AV_PATH}")
+target_include_directories(hc_media_ffmpeg SYSTEM INTERFACE "${HC_QT_SDK}/include")
+set(HC_AV_DLL_NAMES)
+foreach(HC_AV_MODULE IN ITEMS avutil swresample swscale avcodec avformat)
+    string(TOUPPER "LIB${HC_AV_MODULE}_VERSION_MAJOR" HC_AV_MAJOR_DEFINE)
+    set(HC_AV_VERSION_HEADER "${HC_QT_SDK}/include/lib${HC_AV_MODULE}/version_major.h")
+    if(HC_AV_MODULE STREQUAL "avutil")
+        set(HC_AV_VERSION_HEADER "${HC_QT_SDK}/include/libavutil/version.h")
     endif()
-    # The Qt kit ships DLLs without MSVC import libraries. Generate import
-    # stubs from the actual exports. No second copy of FFmpeg is linked.
-    execute_process(COMMAND "${CMAKE_LINKER}" /dump /exports "${HC_AV_PATH}"
-        OUTPUT_VARIABLE HC_AV_EXPORTS COMMAND_ERROR_IS_FATAL ANY)
-    string(REGEX MATCHALL "\n[ \t]*[0-9]+[ \t]+[0-9A-Fa-f]+[ \t]+[0-9A-Fa-f]+[ \t]+[A-Za-z_][A-Za-z_0-9]*" HC_AV_ROWS "${HC_AV_EXPORTS}")
-    if(NOT HC_AV_ROWS)
-        message(FATAL_ERROR "Cannot read FFmpeg exports from ${HC_AV_PATH}")
+    file(STRINGS "${HC_AV_VERSION_HEADER}" HC_AV_VERSION_LINE
+        REGEX "^#define ${HC_AV_MAJOR_DEFINE} +[0-9]+")
+    string(REGEX MATCH "[0-9]+$" HC_AV_MAJOR "${HC_AV_VERSION_LINE}")
+    set(HC_AV_DLL "${HC_AV_MODULE}-${HC_AV_MAJOR}.dll")
+    if(NOT EXISTS "${HC_QT_ROOT}/bin/${HC_AV_DLL}")
+        message(FATAL_ERROR "FFmpeg headers and Qt runtime disagree: ${HC_AV_DLL}")
     endif()
-    set(HC_AV_DEF "LIBRARY ${HC_AV_DLL}.dll\nEXPORTS\n")
-    foreach(HC_AV_ROW IN LISTS HC_AV_ROWS)
-        string(REGEX MATCH "[A-Za-z_][A-Za-z_0-9]*$" HC_AV_SYMBOL "${HC_AV_ROW}")
-        string(APPEND HC_AV_DEF "${HC_AV_SYMBOL}\n")
-    endforeach()
-    file(WRITE "${HC_AV_IMPORT_DIR}/${HC_AV_DLL}.def" "${HC_AV_DEF}")
-    execute_process(COMMAND "${CMAKE_AR}" /nologo /machine:x64 "/def:${HC_AV_IMPORT_DIR}/${HC_AV_DLL}.def"
-        "/out:${HC_AV_IMPORT_DIR}/${HC_AV_DLL}.lib" COMMAND_ERROR_IS_FATAL ANY OUTPUT_QUIET)
-    target_link_libraries(hc_media_ffmpeg INTERFACE "${HC_AV_IMPORT_DIR}/${HC_AV_DLL}.lib")
-    target_link_options(hc_media_ffmpeg INTERFACE "/DELAYLOAD:${HC_AV_DLL}.dll")
+    list(APPEND HC_AV_DLL_NAMES "\"${HC_AV_DLL}\"")
+    target_link_libraries(hc_media_ffmpeg INTERFACE "${HC_QT_SDK}/lib/${HC_AV_MODULE}.lib")
+    target_link_options(hc_media_ffmpeg INTERFACE "/DELAYLOAD:${HC_AV_DLL}")
 endforeach()
+list(JOIN HC_AV_DLL_NAMES "," HC_AV_DLL_LIST)
+target_compile_definitions(hc_media_ffmpeg INTERFACE "HC_AV_RUNTIME_DLLS=${HC_AV_DLL_LIST}")
 target_link_libraries(hc_media_ffmpeg INTERFACE delayimp)
 qt_add_library(hc_media_converter STATIC
     ${PROJECT_SOURCE_DIR}/UniqueLibs/media/mediaConversion.cpp
