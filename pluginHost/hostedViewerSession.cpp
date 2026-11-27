@@ -417,12 +417,13 @@ namespace hc::plugins
             };
             std::optional<EntrySnapshot> Entry;
             WlxDetectionInput Detection; bool PrefixReady = false, ExtensionReady = false, FatalContent = false;
-            const auto Materialize = [&]() -> Result<Unit> {
+            bool Classified = false;
+            const auto Materialize = [&](OperationContext WorkContext) -> Result<Unit> {
                 hc::document::ImageTraceSpan Trace("viewer.prepare-input",QString::fromUtf8(Source->Describe().locator_.root_));
                 if (Lease) return Unit{};
                 PreparationStage("materialize");
                 if (DirectOriginal) {
-                    auto Verified = Source->Verify(Context).get(); if (!Verified.HasValue()) return Verified.Failure();
+                    auto Verified = Source->Verify(WorkContext).get(); if (!Verified.HasValue()) return Verified.Failure();
                     const auto Original = Source->Describe();
                     const auto Path = QString::fromUtf8(Original.locator_.root_);
                     // Keep identity/lifetime without denying the plugin's save or atomic replacement.
@@ -440,13 +441,13 @@ namespace hc::plugins
                     return Unit{};
                 }
                 if(DirectInputAllowed && IsDirectBook(Source->Describe())){
-                    auto Borrowed=BorrowBook(Source,Context);if(!Borrowed.HasValue())return Borrowed.Failure();
+                    auto Borrowed=BorrowBook(Source,WorkContext);if(!Borrowed.HasValue())return Borrowed.Failure();
                     Lease=std::move(Borrowed.Value());
                     if(ArchiveBroker)ArchiveBroker->Allow(QString::fromStdString(Lease->LocalPath()));
                     return Unit{};
                 }
                 if(DirectInputAllowed && IsDirectNative(Source->Describe())){
-                    auto Borrowed=BorrowNative(Source,Context);if(!Borrowed.HasValue())return Borrowed.Failure();
+                    auto Borrowed=BorrowNative(Source,WorkContext);if(!Borrowed.HasValue())return Borrowed.Failure();
                     Lease=std::move(Borrowed.Value());return Unit{};
                 }
                 auto Created = Factory(); if (!Created.HasValue()) return Created.Failure(); Materializer = std::move(Created.Value());
@@ -454,7 +455,7 @@ namespace hc::plugins
                 MaterializationRequest Input{Source, {}, {}};
                 QByteArray PrivatePrefix = Detection.prefix_;
                 if (!PrefixReady) {
-                    auto Prefix = ReadDetectionPrefix(*Source, Source->Describe(), PreparationContext(Context, Source->Describe()), std::min<std::size_t>(20, Context.maxReadBytes_));
+                    auto Prefix = ReadDetectionPrefix(*Source, Source->Describe(), PreparationContext(WorkContext, Source->Describe()), std::min<std::size_t>(20, WorkContext.maxReadBytes_));
                     if (!Prefix.HasValue()) return Prefix.Failure(); PrivatePrefix = std::move(Prefix.Value());
                 }
                 // Readonly WAL connections may leave an empty WAL and a shared
@@ -465,7 +466,7 @@ namespace hc::plugins
                 if (PrivatePrefix.size() >= 20 && std::memcmp(PrivatePrefix.constData(), "SQLite format 3\0", 16) == 0
                     && PrivatePrefix[18] == 2 && PrivatePrefix[19] == 2)
                     Input.auxiliaries_ = {{"-wal", 0}, {"-shm", 32768}};
-                auto Materialized = MaterializePrivateContent(*Materializer, std::move(Input), PreparationContext(Context, Source->Describe())).get();
+                auto Materialized = MaterializePrivateContent(*Materializer, std::move(Input), PreparationContext(WorkContext, Source->Describe())).get();
                 ClearPreparation();
                 if (!Materialized.HasValue()) return Materialized.Failure(); Lease = std::move(Materialized.Value());
                 if (!Lease) return Invalid("viewer-content-lease-required");
@@ -530,16 +531,23 @@ namespace hc::plugins
                     { std::lock_guard Lock(State->mutex_); State->details_.viewer_.source_ = *Entry; }
                     if (Entry->directory_) { FatalContent = true; return Error{ErrorCategory::Unsupported, "viewer-directory", {"wlx"}}; }
                     Detection.size_ = Entry->size_; Detection.force_ = Policy && Policy->force_;
-                    if (Policy && Policy->builtinProbe_ && !Policy->force_)
-                    {
-                        auto Prefix = ReadDetectionPrefix(*Source, *Entry, Context);
-                        if (!Prefix.HasValue()) { FatalContent = true; return Prefix.Failure(); }
-                        Detection.prefix_ = std::move(Prefix.Value()); PrefixReady = true;
-                        Policy->builtinMultimedia_ = Policy->builtinProbe_(*Entry,
-                            {reinterpret_cast<const std::byte*>(Detection.prefix_.constData()), static_cast<std::size_t>(Detection.prefix_.size())});
-                    }
                 }
                 auto Application = PluginApplicationRule::Parse(Options.applicationRule_); if (!Application.HasValue()) return Application.Failure();
+                const bool NeedProbe = !Classified && Policy && Policy->builtinProbe_ && !Policy->force_;
+                const bool OverlapProbe = NeedProbe && Dopus && IsDirectNative(*Entry) && !Application.Value().NeedsPrefix()
+                    && Inspected.Value().manifest_.compatibility_ == "hyperviewer-v1" && Inspected.Value().manifest_.id_ == "builtin.hyperviewer";
+                const auto Classify = [&](QByteArray Prefix) {
+                    Detection.prefix_ = std::move(Prefix);
+                    PrefixReady = true;
+                    Policy->builtinMultimedia_ = Policy->builtinProbe_(*Entry,
+                        {reinterpret_cast<const std::byte*>(Detection.prefix_.constData()), static_cast<std::size_t>(Detection.prefix_.size())});
+                    Classified = true;
+                };
+                if (NeedProbe && !OverlapProbe) {
+                    auto Prefix = ReadDetectionPrefix(*Source, *Entry, Context);
+                    if (!Prefix.HasValue()) { FatalContent = true; return Prefix.Failure(); }
+                    Classify(std::move(Prefix.Value()));
+                }
                 std::optional<QByteArray> ApplicationPrefix;
                 if (Application.Value().NeedsPrefix()) {
                     if (!PrefixReady) { auto Prefix = ReadDetectionPrefix(*Source, *Entry, Context); if (!Prefix.HasValue()) { FatalContent = true; return Prefix.Failure(); } Detection.prefix_ = std::move(Prefix.Value()); PrefixReady = true; }
@@ -568,7 +576,7 @@ namespace hc::plugins
                 if (PreviousDirectOriginal != DirectOriginal || (!DirectInputAllowed && !DirectOriginal && dynamic_cast<SourceLease*>(Lease.get()))) Lease.reset();
                 if (!Policy && !DirectInputAllowed)
                 {
-                    auto Prepared = Materialize(); if (!Prepared.HasValue()) return Prepared.Failure();
+                    auto Prepared = Materialize(Context); if (!Prepared.HasValue()) return Prepared.Failure();
                 }
                 if(Inspected.Value().manifest_.compatibility_=="hyperviewer-v1"&&Inspected.Value().manifest_.id_=="builtin.hyperviewer"){
                     auto Broker=ImageArchiveBroker::Start();if(!Broker.HasValue())return Broker.Failure();ArchiveBroker=std::move(Broker.Value());
@@ -576,9 +584,21 @@ namespace hc::plugins
                 }
                 // Only the built-in handler is already selected without an SDK detect call.
                 // Its input preparation can overlap process/DLL startup on this worker.
+                QByteArray NativePrefix;
                 std::future<Result<Unit>> InputPreparation;
-                if (DirectInputAllowed) InputPreparation = std::async(std::launch::async, Materialize);
-                const auto PreparedInput = [&]() -> Result<Unit> { return InputPreparation.valid() ? InputPreparation.get() : Materialize(); };
+                if (DirectInputAllowed) InputPreparation = std::async(std::launch::async, [&, WorkContext = Context]() -> Result<Unit> {
+                    const auto Extension = QFileInfo(QString::fromUtf8(Entry->name_)).suffix().toLower();
+                    const bool ColdImage = !Policy && Entry->size_ > 8192 && IsDirectNative(*Entry)
+                        && (Extension == "jpg" || Extension == "jpeg" || Extension == "png")
+                        && std::dynamic_pointer_cast<ProviderContentSource>(Source);
+                    if (OverlapProbe || ColdImage) {
+                        auto Prefix = ReadDetectionPrefix(*Source, *Entry, WorkContext);
+                        if (!Prefix.HasValue() && OverlapProbe) return Prefix.Failure();
+                        if (Prefix.HasValue()) NativePrefix = std::move(Prefix.Value());
+                    }
+                    return Materialize(WorkContext);
+                });
+                const auto PreparedInput = [&]() -> Result<Unit> { return InputPreparation.valid() ? InputPreparation.get() : Materialize(Context); };
                 PreparationStage("host");
                 auto Started = UiCall([&](OperationContext Calls){hc::document::ImageTraceSpan Stage("viewer.host-start");return PluginProcess::Start(Options.executable_, Options.manifestPath_, Options.approval_, Options.limits_, Calls, Options.defaultIniPath_,ArchiveBroker?ArchiveBroker->Endpoint():QJsonObject{});});
                 if (!Started.HasValue()) return Started.Failure(); Host = std::move(Started.Value());
@@ -624,8 +644,14 @@ namespace hc::plugins
                 }
                 if (Policy && Dopus)
                 {
+                    if (OverlapProbe) {
+                        auto Prepared = PreparedInput(); if (!Prepared.HasValue()) { FatalContent = true; return Prepared.Failure(); }
+                        Classify(std::move(NativePrefix));
+                    }
                     if (Policy->builtinMultimedia_ && !Policy->force_ && !(Probe.Value()["flags"].toInteger() & (1u << 15))) return false;
-                    auto Prepared = PreparedInput(); if (!Prepared.HasValue()) { FatalContent = true; return Prepared.Failure(); }
+                    if (!OverlapProbe) {
+                        auto Prepared = PreparedInput(); if (!Prepared.HasValue()) { FatalContent = true; return Prepared.Failure(); }
+                    }
                 }
                 if (InputPreparation.valid()) { auto Prepared = PreparedInput(); if (!Prepared.HasValue()) return Prepared.Failure(); }
                 const auto ArchiveSource = std::dynamic_pointer_cast<ProviderContentSource>(Source);

@@ -108,10 +108,13 @@ bool Ignored(const QString &Path)
             return true;
     return false;
 }
+QString Revision(const QFileInfo &Info)
+{
+    return QString::number(Info.size()) + ":" + QString::number(Info.lastModified().toMSecsSinceEpoch());
+}
 QString Revision(const QString &Path)
 {
-    const QFileInfo Info(Path);
-    return QString::number(Info.size()) + ":" + QString::number(Info.lastModified().toMSecsSinceEpoch());
+    return Revision(QFileInfo(Path));
 }
 struct Volume
 {
@@ -180,7 +183,7 @@ storage::Result<std::shared_ptr<ImageBook>> OpenImageBook(const QString &Path, s
                 ImagePage Page;
                 Page.file_ = Entry.absoluteFilePath();
                 Page.name_ = Entry.fileName();
-                Page.sourceRevision_ = Revision(Page.file_);
+                Page.sourceRevision_ = Revision(Entry);
                 Page.id_ = Page.name_ + ":" + Page.sourceRevision_;
                 Book->pages_ << Page;
             }

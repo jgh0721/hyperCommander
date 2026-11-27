@@ -116,7 +116,7 @@ class ImageReadingView final : public QAbstractScrollArea
     const ImagePageContent* pageSource(int Page) const;
     void requestSource(int Page,bool Full=false);
     QString renderKey(const Placement &Place, const QRect &Tile) const;
-    QList<QRect> visibleTiles(const Placement &Place) const;
+    QList<QRect> visibleTiles(const Placement &Place, const QRectF &Region) const;
     bool paintGroup(QPainter &Painter);
     void beginTransition();
     void trimSourceWork();
@@ -129,6 +129,8 @@ class ImageReadingView final : public QAbstractScrollArea
     QHash<int, quint64> contentVersions_;
     QHash<int, int> previousGroups_;
     int direction_ = 1;
+    qreal webtoonLookahead_ = 1;
+    QElapsedTimer scrollClock_;
     struct PresentedTile { QRectF rect_; QImage image_; };
     QList<PresentedTile> presentedTiles_;
     int presentedPage_ = -1, presentedLastPage_ = -1;

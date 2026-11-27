@@ -228,6 +228,46 @@ void nativeNetworkPreviewReadsAndSavesDirectly()
     QCOMPARE(Read(Path), QByteArray("outside change"));
     Surface.Close(); Controller.CloseAll(); QVERIFY(Wait([&] { return Controller.IsIdle(); }));
 }
+void quickPreviewDetectsNativeImage()
+{
+    QTemporaryDir Root;
+    const auto Path = Root.filePath("preview.png");
+    QImage Image(128, 128, QImage::Format_RGB32);
+    for (int Y = 0; Y < Image.height(); ++Y) {
+        for (int X = 0; X < Image.width(); ++X)
+            Image.setPixel(X, Y, qRgb(X * Y % 251, X ^ Y, (X * X + Y * Y) % 251));
+    }
+    QVERIFY(Image.save(Path));
+    QVERIFY(QFileInfo(Path).size() > 8192);
+    auto Provider = MakeNativeReadProvider(LocatorKind::Local);
+    auto Entry = Provider->Resolve({LocatorKind::Local, Path.toStdString()}, {}).get();
+    QVERIFY(Entry.HasValue());
+    auto Input = std::make_shared<ProviderContentSource>(Provider, Entry.Value());
+
+    std::atomic<int> PngProbes{0};
+    PluginViewerSelectionPolicy Policy;
+    Policy.builtinProbe_ = [&](const EntrySnapshot&, std::span<const std::byte> Prefix) {
+        if (Prefix.size() >= 8 && QByteArrayView(reinterpret_cast<const char*>(Prefix.data()), 8) == QByteArrayView("\x89PNG\r\n\x1a\n", 8))
+            ++PngProbes;
+        return false;
+    };
+    QWidget Main; Main.resize(900, 600); Main.show();
+    QtPluginViewerController Controller(&Main, [&] { return MakeNativeMaterializer(Root.path().toStdString()); });
+    QtPluginViewerSurface Surface(&Controller, &Main); Surface.resize(Main.size()); Surface.show();
+    auto Choice = Options(); Choice.purpose_ = hc::viewer::ViewerPurpose::QuickPreview;
+    Surface.OpenAutomatic({Choice}, Input, std::move(Policy));
+    QVERIFY2(Wait([&] { return Surface.IsReady() || Surface.Snapshot().error_.has_value(); }, 30000) && Surface.IsReady(),
+        Surface.Snapshot().error_ ? Surface.Snapshot().error_->code_.c_str() : "quick-preview-not-ready");
+    QVERIFY(Wait([&] {
+        const auto Docs = Surface.Details().documentState_["documents"].toArray();
+        if (Docs.isEmpty()) return false;
+        const auto Item = Docs.first().toObject();
+        return !Item["loading"].toBool() && Item["error"].toString().isEmpty()
+            && Item["view"].toObject()["viewId"].toString() == "image";
+    }));
+    QCOMPARE(PngProbes.load(), 1);
+    Surface.Close(); Controller.CloseAll(); QVERIFY(Wait([&] { return Controller.IsIdle(); }));
+}
 void quickPreviewReusesAndExpiresHost()
 {
     QTemporaryDir Root; const auto First = Root.filePath("first.txt"), Second = Root.filePath("second.txt");

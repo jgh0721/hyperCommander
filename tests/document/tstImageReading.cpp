@@ -909,6 +909,14 @@ private slots:
         for(int Y=0;Y<Image.height();++Y){auto* Row=reinterpret_cast<QRgb*>(Image.scanLine(Y));
             for(int X=0;X<Image.width();++X){Seed=Seed*1664525U+1013904223U;Row[X]=0xff000000U|(Seed>>8);}}
         const auto Path=Root.filePath("large.jpg");QVERIFY(Image.save(Path,"JPEG",98));QVERIFY(QFileInfo(Path).size()>1024*1024);
+        QFile File(Path); QVERIFY(File.open(QIODevice::ReadOnly));
+        ImagePartialDecoder Decoder({600, 400}); QImage Early;
+        const auto Publish = [&](QImage Frame) { Early = std::move(Frame); };
+        auto Bytes = File.read(4096); Decoder.Update(Bytes, Publish);
+        QTest::qWait(35);
+        Bytes += File.read(768 * 1024); QVERIFY(!File.atEnd());
+        Decoder.Update(Bytes, Publish); QVERIFY(!Early.isNull());
+        QVERIFY(Early.width() <= 600 && Early.height() <= 400);
         auto Book=OpenImageBook(Root.path());QVERIFY(Book.HasValue());int Count=0;QSize PreviewSize;
         auto Page=ReadImagePage(Book.Value(),0,{},[&](QImage Preview){++Count;PreviewSize=Preview.size();});
         QVERIFY(Page.HasValue());QVERIFY(Count>0);QVERIFY(PreviewSize.width()<=1024&&PreviewSize.height()<=1024);
@@ -1308,7 +1316,9 @@ private slots:
         View.SetDeferredOriginal(Input.bytes_,Input.deferredOriginalSize_);
         QCOMPARE(View.ContentSize(),QSize(2400,1600));
         const auto Original=QImage(Path);
-        auto Editor=ReadDocumentFile(Path);QVERIFY(Editor.HasValue());QCOMPARE(Editor.Value().image_,Original);
+        QImage EditorPreview;
+        auto Editor=ReadDocumentFile(Path,{},false,[&](QImage Image){EditorPreview=std::move(Image);});
+        QVERIFY(Editor.HasValue());QCOMPARE(Editor.Value().image_,Original);QCOMPARE(EditorPreview,Input.image_);
         QCOMPARE(DecodeCapturedOriginal(Page.Value().bytes_,Page.Value().originalSize_),Original);
         QVERIFY(QFile::remove(Path)); // promotion uses the captured revision.
         QCOMPARE(View.Content(),Original);

@@ -63,7 +63,7 @@ namespace hc::document
             }
             // Let fast local reads reach EOF. On slow inputs, send only the
             // unread suffix to the same decoder and throttle frame publication.
-            if(elapsed_.elapsed()<100)return;
+            if (elapsed_.elapsed() < (published_ ? 100 : 16)) return;
             const bool Png=Bytes.startsWith(QByteArrayView("\x89PNG\r\n\x1a\n",8));
             const bool Jpeg=Bytes.startsWith(QByteArrayView("\xff\xd8",2));
             const bool Avif=Bytes.mid(4,4)=="ftyp";
@@ -81,6 +81,7 @@ namespace hc::document
         std::unique_ptr<void,Destroy> stream_{nullptr,nullptr};
         qsizetype consumed_=0;
         bool streamDone_=false;
+        bool published_=false;
         void updateStream(const QByteArray& Bytes,int Format,const std::function<void(QImage)>& Publish)
         {
             struct Codec {
@@ -111,7 +112,10 @@ namespace hc::document
                 if(Transform & QImageIOHandler::TransformationFlip)Image=Image.flipped(Qt::Vertical);
                 if(Transform & QImageIOHandler::TransformationRotate90)Image=Image.transformed(QTransform().rotate(90));
             }
-            if(!Image.isNull())Publish(std::move(Image));
+            if (!Image.isNull()) {
+                published_ = true;
+                Publish(std::move(Image));
+            }
         }
         void updateJxl(const QByteArray& Bytes, const std::function<void(QImage)>& Publish)
         {

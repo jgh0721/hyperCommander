@@ -134,6 +134,8 @@ namespace hc::document
             if(Cached->originalSize_.isValid()){
                 if(DeferOriginal)Input.deferredOriginalSize_=Cached->originalSize_;
                 else {
+                    if (Preview) Preview(Input.image_);
+                    if (auto Stop=Context.Check({"document"})) return *Stop;
                     Input.image_=DecodeCapturedOriginal(Input.bytes_,Cached->originalSize_);
                     if(Input.image_.isNull())return Invalid("document-image-incomplete");
                     if(auto Stop=Context.Check({"document"}))return *Stop;
@@ -143,16 +145,8 @@ namespace hc::document
             return Input;
         }
         const auto Suffix = QFileInfo(Path).suffix().toLower();
-        QFile ProbeFile(Canonical); bool ImageContent = false, PdfContent = false;
-        if (ProbeFile.open(QIODevice::ReadOnly)) {
-            ImageTraceSpan ProbeTrace("image.probe",Path);
-            const auto Header = ProbeFile.peek(5);
-            PdfContent = Header == "%PDF-" && Suffix != "hwp" && Suffix != "hwpx";
-            QImageReader Probe(&ProbeFile); Probe.setDecideFormatFromContent(true);
-            ImageContent = Probe.canRead() && DocumentImageFormatMatches(Probe.format().toStdString(), QFileInfo(Path).suffix().toLower().toStdString());
-            if(ImageContent&&Header.size()>=2&&Header[0]=='P'&&Header[1]>='1'&&Header[1]<='6')ImageContent=!Probe.size().isEmpty();
-        }
-        if (QStringList{"pdf", "hwp", "hwpx", "epub"}.contains(QFileInfo(Path).suffix().toLower())) TextPreview = {};
+        QFile ProbeFile(Canonical);
+        const bool ProbeOpen = ProbeFile.open(QIODevice::ReadOnly);
         QByteArray Prefix;
         // A probe belongs to one immutable provider revision. Never reuse bytes
         // after replacement or for an extracted file with a different identity.
@@ -167,11 +161,30 @@ namespace hc::document
             && PrefixLocation.Value().nesting_.empty()
             && QDir::cleanPath(QDir::fromNativeSeparators(QString::fromStdString(PrefixLocation.Value().root_))).compare(
                 QDir::cleanPath(QDir::fromNativeSeparators(Canonical)), Qt::CaseInsensitive) == 0;
-        if (Encoded.size() <= 87384 && SamePath && PrefixId.HasValue() && Captured.revision_
+        if (ProbeOpen && Encoded.size() <= 87384 && SamePath && PrefixId.HasValue() && Captured.revision_
             && PrefixId.Value().providerId_ == Before.Value().id_.providerId_ && Reader->Stat(Captured, Context).get().HasValue()) {
             auto Decoded = QByteArray::fromBase64Encoding(Encoded, QByteArray::AbortOnBase64DecodingErrors);
             if (Decoded && Decoded.decoded.size() <= 65536 && quint64(Decoded.decoded.size()) <= Before.Value().size_) Prefix = std::move(Decoded.decoded);
         }
+        bool ImageContent = false, PdfContent = false;
+        // The host may already have read this revision's header during startup.
+        // Formats requiring bytes beyond the captured prefix retry on the file.
+        if (!Prefix.isEmpty()) {
+            QBuffer Buffer(&Prefix); Buffer.open(QIODevice::ReadOnly);
+            QImageReader Probe(&Buffer); Probe.setDecideFormatFromContent(true);
+            const auto Format = Probe.format();
+            ImageContent = (Format == "jpeg" || Format == "png") && Probe.canRead()
+                && DocumentImageFormatMatches(Format.toStdString(), Suffix.toStdString());
+        }
+        if (!ImageContent && ProbeOpen) {
+            ImageTraceSpan ProbeTrace("image.probe",Path);
+            const auto Header = ProbeFile.peek(5);
+            PdfContent = Header == "%PDF-" && Suffix != "hwp" && Suffix != "hwpx";
+            QImageReader Probe(&ProbeFile); Probe.setDecideFormatFromContent(true);
+            ImageContent = Probe.canRead() && DocumentImageFormatMatches(Probe.format().toStdString(), QFileInfo(Path).suffix().toLower().toStdString());
+            if(ImageContent&&Header.size()>=2&&Header[0]=='P'&&Header[1]>='1'&&Header[1]<='6')ImageContent=!Probe.size().isEmpty();
+        }
+        if (QStringList{"pdf", "hwp", "hwpx", "epub"}.contains(QFileInfo(Path).suffix().toLower())) TextPreview = {};
         QCryptographicHash Digest(QCryptographicHash::Sha256);QByteArray Revision;
         // Metadata-only sources have no reliable per-handle identity to cache;
         // their exact version is rechecked by Stat and their bytes by SHA-256.

@@ -152,13 +152,23 @@ ImageReadingView::ImageReadingView(QWidget *Parent) : QAbstractScrollArea(Parent
     connect(horizontalScrollBar(), &QScrollBar::valueChanged, viewport(), qOverload<>(&QWidget::update));
     verticalScrollBar()->setSingleStep(20000);
     connect(verticalScrollBar(), &QScrollBar::valueChanged, this,
-            [this]
+            [this, LastValue = verticalScrollBar()->value()](int Value) mutable
             {
+                const int PreviousValue = std::exchange(LastValue, Value);
                 if (!book_ || rebuilding_)
                     return;
                 const int Previous = index_;
                 if (mode_ == Webtoon)
                 {
+                    if (Value != PreviousValue) {
+                        direction_ = Value > PreviousValue ? 1 : -1;
+                        const auto Height = qMax(1, viewport()->height());
+                        const auto Distance = std::abs(Value - PreviousValue) * qMax(qreal(0), extent_ - Height) / ScrollRange;
+                        // Bound speculative work to half a screen at rest and two at rapid scrolling.
+                        const auto Elapsed = scrollClock_.isValid() ? qMax(qint64(1), scrollClock_.elapsed()) : 100;
+                        webtoonLookahead_ = std::clamp(Distance * 100 / (Height * qreal(Elapsed)), .5, 2.);
+                        scrollClock_.start();
+                    }
                     const qreal Pos = scrollPosition();
                     const auto Next = std::upper_bound(webtoonTops_.cbegin(), webtoonTops_.cend(), Pos);
                     int Page = qMax(0, int(Next - webtoonTops_.cbegin()) - 1);
@@ -255,6 +265,7 @@ void ImageReadingView::Load(std::shared_ptr<ImageBook> Book, const QImage &First
     SavePosition();
     Cancel();
     book_ = std::move(Book);
+    scrollClock_.invalidate(); webtoonLookahead_ = 1; direction_ = 1;
     tiles_.clear();
     sources_.clear();
     knownSizes_.clear(); contentVersions_.clear(); previousGroups_.clear();
@@ -634,15 +645,17 @@ QList<ImageReadingView::Placement> ImageReadingView::placements(int Index, bool 
     const qreal H = viewport()->height(), YScroll = scrollPosition(), XScroll = horizontalScrollBar()->value();
     if (mode_ == Webtoon)
     {
-        const auto First = std::lower_bound(webtoonTops_.cbegin(), webtoonTops_.cend(), YScroll - H);
+        const qreal Begin = YScroll - H * (direction_ < 0 ? webtoonLookahead_ : 1.);
+        const qreal End = YScroll + H * (direction_ > 0 ? 1. + webtoonLookahead_ : 2.);
+        const auto First = std::lower_bound(webtoonTops_.cbegin(), webtoonTops_.cend(), Begin);
         for (int I = qMax(0, int(First - webtoonTops_.cbegin()) - 1);
-             I < webtoonTops_.size() && webtoonTops_[I] <= YScroll + 3 * H; ++I)
+             I < webtoonTops_.size() && webtoonTops_[I] <= End; ++I)
         {
             const qreal Y = webtoonTops_[I];
             const auto S = sizes_[I];
             const auto Size = webtoonPageSize(S);
             const qreal Width = Size.width(), Height = Size.height();
-            if (Y + Height >= YScroll - H && Y <= YScroll + 3 * H)
+            if (Y + Height >= Begin && Y <= End)
             {
                 // Round shared document edges before scrolling. Adjacent images
                 // then share one physical pixel boundary and scrolling never
@@ -847,10 +860,10 @@ void ImageReadingView::request(const Placement &P, const QRect &Tile)
         return Result;
     }));
 }
-QList<QRect> ImageReadingView::visibleTiles(const Placement &P) const
+QList<QRect> ImageReadingView::visibleTiles(const Placement &P, const QRectF &Region) const
 {
     QList<QRect> Tiles;
-    const auto Visible = P.rect_.intersected(QRectF(viewport()->rect()));
+    const auto Visible = P.rect_.intersected(Region);
     if (Visible.isEmpty()) return Tiles;
     const auto Dpr = devicePixelRatioF();
     const auto Output = (P.rect_.size()*Dpr).toSize();
@@ -875,7 +888,7 @@ bool ImageReadingView::paintGroup(QPainter &Painter)
     for (const auto& P : Places) {
         if (pageErrors_.contains(P.page_)) { Error = pageErrors_.value(P.page_); Ready = false; continue; }
         if (!layoutReady(index_)) continue;
-        for (const auto& Tile : visibleTiles(P)) {
+        for (const auto& Tile : visibleTiles(P, viewport()->rect())) {
             if (auto* Image = tiles_.object(renderKey(P,Tile)))
                 Next.append({QRectF(P.rect_.left()+Tile.x()/Dpr,P.rect_.top()+Tile.y()/Dpr,Tile.width()/Dpr,Tile.height()/Dpr),*Image});
             else { Ready=false; request(P,Tile); }
@@ -929,21 +942,45 @@ void ImageReadingView::prefetch()
     // Network reads must not wait for CPU tile refinement. Start nearby pages
     // before they enter the viewport; requestSource still limits I/O to two jobs.
     if (mode_ == Webtoon) {
-        for (const auto& P : placements()) requestSource(P.page_);
+        const QRectF Screen = viewport()->rect();
+        auto Places = placements();
+        for (const auto &P : Places)
+            if (P.rect_.intersects(Screen) && !pageSource(P.page_) && !pageErrors_.contains(P.page_)) {
+                requestSource(P.page_);
+                return;
+            }
+        if (direction_ < 0) std::reverse(Places.begin(), Places.end());
+        const qreal Distance = Screen.height() * webtoonLookahead_;
+        const QRectF Ahead(Screen.left(), direction_ > 0 ? Screen.bottom() : Screen.top() - Distance,
+                           Screen.width(), Distance);
+        for (const auto &P : Places) {
+            if (!P.rect_.intersects(Ahead) || pageErrors_.contains(P.page_)) continue;
+            if (!pageSource(P.page_)) {
+                if (sourceStops_.isEmpty()) requestSource(P.page_);
+                return;
+            }
+            if (workers_ != 0) continue;
+            auto Tiles = visibleTiles(P, Ahead);
+            if (direction_ < 0) std::reverse(Tiles.begin(), Tiles.end());
+            for (const auto &Tile : Tiles)
+                if (!tiles_.contains(renderKey(P, Tile))) { request(P, Tile); return; }
+        }
         return;
     }
-    if (workers_ || !sourceStops_.isEmpty()) return;
-    if (mode_ != Webtoon && (transitionPending_ || presentedPage_ != index_ || pageErrors_.contains(index_))) return;
+    if (!layoutReady(index_) || pageErrors_.contains(index_)) return;
+    for (const auto &P : placements())
+        if (!pageSource(P.page_)) return;
+    if (!sourceStops_.isEmpty()) return;
     const int Next=index_+groupCount(index_), Previous=previousGroups_.value(index_,index_>=2 && groupCount(index_-2)==2 ? index_-2 : index_-1);
     const QList<int> Groups = direction_ > 0 ? QList<int>{Next,Previous} : QList<int>{Previous,Next};
     for (const int Page : Groups) {
         if (Page < 0 || Page >= sizes_.size() || Page == index_ || pageErrors_.contains(Page)) continue;
         if (!pageSource(Page) && !pageErrors_.contains(Page)) { requestSource(Page); return; }
         if (!layoutReady(Page)) { requestSource(Page+1); return; }
-        if (mode_ == Webtoon) continue;
+        if (transitionPending_ || presentedPage_ != index_ || workers_) return;
         for (const auto& P : placements(Page)) {
             if (!pageSource(P.page_) && !pageErrors_.contains(P.page_)) { requestSource(P.page_); return; }
-            for (const auto& Tile : visibleTiles(P))
+            for (const auto& Tile : visibleTiles(P, viewport()->rect()))
                 if (!tiles_.contains(renderKey(P,Tile))) { request(P,Tile); if(workers_>=2)return; }
         }
     }
@@ -1033,7 +1070,7 @@ void ImageReadingView::paintEvent(QPaintEvent *)
         auto Preview = previews_.value(P.page_);
         if (Preview.isNull()) if (auto* Source = sources_.object(P.page_)) Preview = Source->image_;
         if (!Preview.isNull()) Next.append({P.rect_, Preview});
-        for (const auto &Tile : visibleTiles(P))
+        for (const auto &Tile : visibleTiles(P, viewport()->rect()))
         {
             if (auto *Image = tiles_.object(renderKey(P, Tile)))
                 Next.append({QRectF(P.rect_.left() + Tile.x() / Dpr, P.rect_.top() + Tile.y() / Dpr,
