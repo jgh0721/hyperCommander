@@ -17,6 +17,7 @@
 #include <fcntl.h>
 #include <thread>
 #include <atomic>
+#include <optional>
 #include <QSemaphore>
 
 namespace hc::document::search {
@@ -67,6 +68,12 @@ private:
     QHash<QString, QString> snapshots_;
     QStringList recent_;
     qint64 cacheBytes_ = 0;
+    struct DiskSource {
+        QByteArray bytes_;
+        QString encoding_;
+        bool bom_;
+    };
+    std::optional<DiskSource> pendingDisk_;
     std::unique_ptr<TextMap> text_;
     std::unique_ptr<Matcher> matcher_;
     std::unique_ptr<Matcher> cachedMatcher_;
@@ -82,6 +89,7 @@ private:
     }
     void fail(const QString& Error)
     {
+        pendingDisk_.reset();
         matcher_.reset(); text_.reset(); done_ = false; pendingBatch_.clear(); pendingOffset_ = 0;
         wire::Writer Message; Message.Text(Error); send(wire::Type::Error, Message.bytes_);
     }
@@ -109,6 +117,7 @@ private:
         wire::Reader Data(Frame.payload_);
         if (Frame.type_ == Type::Shutdown) { QCoreApplication::quit(); return; }
         if (Frame.type_ == Type::Cancel) {
+            pendingDisk_.reset();
             matcher_.reset(); text_.reset(); done_ = false; credit_ = 4; waiting_ = false;
             pendingBatch_.clear(); pendingOffset_ = 0;
             generation_ = Frame.generation_; send(Type::Canceled); return;
@@ -154,14 +163,12 @@ private:
             if (File.size() > 32 * 1024 * 1024) { fail("search-file-size-limit"); return; }
             const auto Prefix=File.peek(8192);
             if(!Prefix.startsWith("\xff\xfe") && !Prefix.startsWith("\xfe\xff") && Prefix.contains('\0')){fail("binary-file");return;}
-            const auto Bytes = File.read(32 * 1024 * 1024 + 1);
+            auto Bytes = File.read(32 * 1024 * 1024 + 1);
             if (Bytes.size() > 32 * 1024 * 1024 || File.error() != QFileDevice::NoError) { fail("search-read-failed"); return; }
             const auto Decoded = DecodeDocumentText(Bytes);
             if (!Decoded.HasValue()) { fail(QString::fromStdString(Decoded.Failure().code_)); return; }
             Original = Decoded.Value().text_;
-            wire::Writer Source; Source.Bytes(QCryptographicHash::hash(Bytes, QCryptographicHash::Sha256));
-            Source.Text(Decoded.Value().encoding_); Source.U32(Decoded.Value().bom_ ? 1 : 0);
-            send(Type::SourceMetadata, Source.bytes_);
+            pendingDisk_ = DiskSource{std::move(Bytes), Decoded.Value().encoding_, Decoded.Value().bom_};
         }
         if(cachedMatcher_ && cachedQuery_==Query && cachedFlags_==Flags)matcher_=std::move(cachedMatcher_);
         else {matcher_=std::make_unique<Matcher>(Query, Options{bool(Flags & 1), bool(Flags & 2)});cachedQuery_=Query;cachedFlags_=Flags;}
@@ -177,6 +184,7 @@ private:
         if (!credit_) { if (!waiting_) { waiting_ = true; phase("waiting"); } return; }
         if (!pendingBatch_.isEmpty()) { flushBatch(); if(credit_)timer_.start(0); return; }
         if (done_) {
+            pendingDisk_.reset();
             if (credit_ == 4) { cachedMatcher_=std::move(matcher_); text_.reset(); send(wire::Type::FileComplete); send(wire::Type::Complete); }
             return;
         }
@@ -194,6 +202,15 @@ private:
             if (Estimated > 128 * 1024) break;
         }
         if (!Hits.isEmpty()) {
+            // Replacements must verify the bytes actually searched, even if the file changed meanwhile.
+            if (pendingDisk_) {
+                wire::Writer Source;
+                Source.Bytes(QCryptographicHash::hash(pendingDisk_->bytes_, QCryptographicHash::Sha256));
+                Source.Text(pendingDisk_->encoding_);
+                Source.U32(pendingDisk_->bom_ ? 1 : 0);
+                pendingDisk_.reset();
+                if (!send(wire::Type::SourceMetadata, Source.bytes_)) return;
+            }
             Batch.U32(quint32(Hits.size()));
             for (const auto& Hit : Hits) {
                 Batch.U64(Hit.range_.start_); Batch.U64(Hit.range_.length_); Batch.U64(Hit.line_); Batch.U64(Hit.column_);

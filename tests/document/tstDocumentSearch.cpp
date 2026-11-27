@@ -211,13 +211,33 @@ private slots:
     void diskSearch()
     {
         QTemporaryDir Directory; QVERIFY(Directory.isValid()); QFile File(Directory.filePath("unicode.txt"));
-        QVERIFY(File.open(QIODevice::WriteOnly)); const auto Bytes = QByteArray("\xff\xfe", 2) + wire::EncodeText(QString::fromUtf8("가\r\n😀needle"));
+        QVERIFY(File.open(QIODevice::WriteOnly)); const auto Bytes = QByteArray("\xff\xfe", 2) + wire::EncodeText(QStringLiteral("가\r\n😀") + QStringLiteral("needle").repeated(150));
         QCOMPARE(File.write(Bytes), Bytes.size()); File.close();
         WorkerClient Client; QSignalSpy Done(&Client, &WorkerClient::Finished), Errors(&Client, &WorkerClient::Failed);
-        QVector<Match> Found; connect(&Client, &WorkerClient::Matches, this, [&](quint64, const QVector<Match>& Hits) { Found += Hits; });
+        QSignalSpy Metadata(&Client, &WorkerClient::SourceMetadata);
+        QVector<Match> Found;
+        connect(&Client, &WorkerClient::Matches, this, [&](quint64, const QVector<Match>& Hits) {
+            QCOMPARE(Metadata.size(), 1);
+            Found += Hits;
+        });
         Client.Start(); QTRY_VERIFY_WITH_TIMEOUT(Client.Ready(), 10000);
-        Client.Search("disk", File.fileName(), "needle", {}, 1); QTRY_VERIFY_WITH_TIMEOUT(!Done.isEmpty() || !Errors.isEmpty(), 5000);
-        QVERIFY(Errors.isEmpty()); QCOMPARE(Found.size(), 1); QCOMPARE(Found.first().range_.start_, 5); QCOMPARE(Found.first().line_, 2);
+        Client.Search("disk", File.fileName(), "absent", {}, 1);
+        QTRY_COMPARE_WITH_TIMEOUT(Done.size(), 1, 5000);
+        QVERIFY(Metadata.isEmpty()); QVERIFY(Found.isEmpty());
+        Client.Search("disk", File.fileName(), "needle", {}, 2);
+        QTRY_COMPARE_WITH_TIMEOUT(Done.size(), 2, 5000);
+        QCOMPARE(Found.size(), 150); QCOMPARE(Found.first().range_.start_, 5); QCOMPARE(Found.first().line_, 2);
+        QCOMPARE(Metadata.size(), 1);
+        QCOMPARE(Metadata.first()[0].toByteArray(), QCryptographicHash::hash(Bytes, QCryptographicHash::Sha256));
+        QCOMPARE(Metadata.first()[1].toString(), QStringLiteral("UTF-16LE")); QVERIFY(Metadata.first()[2].toBool());
+        // An empty file can still match a zero-width regular expression.
+        Metadata.clear(); Found.clear();
+        QVERIFY(File.open(QIODevice::WriteOnly | QIODevice::Truncate)); File.close();
+        Client.Search("disk", File.fileName(), "^$", {true, true}, 3);
+        QTRY_VERIFY_WITH_TIMEOUT(Done.size() == 3 || !Errors.isEmpty(), 5000);
+        QVERIFY2(Errors.isEmpty(), qPrintable(Errors.value(0).value(1).toString())); QCOMPARE(Found.size(), 1); QCOMPARE(Found.first().range_.length_, 0);
+        QCOMPARE(Metadata.size(), 1);
+        QCOMPARE(Metadata.first()[0].toByteArray(), QCryptographicHash::hash(QByteArray{}, QCryptographicHash::Sha256));
     }
     void forcedKillAndFreshRegistration()
     {

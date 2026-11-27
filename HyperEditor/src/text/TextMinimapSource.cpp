@@ -92,8 +92,7 @@ qint64 ScintillaMinimapSource::Find(const QByteArray& Utf8, int Flags, qint64 St
     if (!backend_ || Utf8.isEmpty() || End <= Start)
         return -1;
     // SCI_FINDTEXTFULL leaves the target range alone, so a running search never disturbs the find bar.
-    QByteArray Text = Utf8;
-    Sci_TextToFindFull Find{{Sci_Position(Start), Sci_Position(End)}, Text.data(), {0, 0}};
+    Sci_TextToFindFull Find{{Sci_Position(Start), Sci_Position(End)}, Utf8.constData(), {0, 0}};
     const auto Found = send(SCI_FINDTEXTFULL, quintptr(Flags), reinterpret_cast<qintptr>(&Find));
     if (Found < 0)
         return -1;

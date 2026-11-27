@@ -59,6 +59,10 @@ std::optional<Match> Matcher::Next()
     Result.line_ = text_->Line(Found.capturedStart()); Result.column_ = text_->Column(Found.capturedStart());
     for (int I = 0; I <= expression_.captureCount(); ++I)
         Result.captures_.append(text_->Source({Found.capturedStart(I), Found.capturedLength(I)}));
+    // After an empty match at EOF, Qt's iterator may try the next offset past
+    // the subject. This match already exhausted all possible start positions.
+    if (Found.capturedLength() == 0 && Found.capturedStart() == text_->Normalized().size())
+        text_ = nullptr;
     return Result;
 }
 Replacement::Replacement(QString Value, bool Regex, const QStringList& Groups)
