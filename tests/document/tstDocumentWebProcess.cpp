@@ -216,7 +216,18 @@ private slots:
             }
             QVERIFY(!Write(Directory.filePath(Inventory), "changed"));
             QVERIFY(!Write(Directory.filePath(BundlePath), "changed"));
-            QVERIFY(Owner->Close()); QVERIFY(Write(Directory.filePath(Inventory), Bytes));
+            if (ProductEpub) {
+                QVERIFY(!Owner->Snapshot().startupMetrics_["reusedRuntime"].toBool());
+                auto Second = DocumentWebProcess::Start(Runtime, limits(), 0, Error);
+                QVERIFY2(Second, qPrintable(Error.code_));
+                QVERIFY(Second->Snapshot().startupMetrics_["reusedRuntime"].toBool());
+                QVERIFY(Owner->Close());
+                QVERIFY(!Write(Directory.filePath(BundlePath), "changed"));
+                QVERIFY(Second->Close());
+            } else {
+                QVERIFY(Owner->Close());
+            }
+            QVERIFY(Write(Directory.filePath(Inventory), Bytes));
         } else {
             QVERIFY(!Owner);
             QString Expected = Mode == "empty-pin" ? "rhwp-runtime-policy-unavailable"

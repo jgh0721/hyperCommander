@@ -47,9 +47,11 @@ namespace hc::document
             std::shared_ptr<packages::FileLease> startupLease_;
         };
 
-        // Share the approved file locks while a product RHWP helper is alive.
+        // A live helper already pins the approved files and their directories.
+        // Share those handles with other EPUB owners. An idle application does
+        // not keep the installation locked after the last helper has retired.
         std::mutex RuntimeMutex;
-        std::weak_ptr<const VerifiedRuntime> LiveHwpRuntime;
+        std::weak_ptr<const VerifiedRuntime> LiveEpubRuntime, LiveHwpRuntime;
 
         std::wstring Quote(const QString& Value)
         {
@@ -325,10 +327,12 @@ namespace hc::document
         const auto VerificationStart=StartupClock.elapsed();
         const bool StartupCache = Runtime.approvedInventorySha256_ && !qEnvironmentVariableIsSet(packages::VerifyEachOpen)
             && qEnvironmentVariableIsSet(packages::VerificationEndpoint);
-        const bool ShareRuntime = StartupCache && Runtime.kind_ == WebProcessKind::Rhwp;
+        const bool ShareRuntime = !qEnvironmentVariableIsSet(packages::VerifyEachOpen)
+            && (Runtime.kind_ == WebProcessKind::EpubReadOnly || (StartupCache && Runtime.kind_ == WebProcessKind::Rhwp));
+        auto& LiveRuntime = Runtime.kind_ == WebProcessKind::Rhwp ? LiveHwpRuntime : LiveEpubRuntime;
         if (ShareRuntime) {
             std::lock_guard Lock(RuntimeMutex);
-            const auto Live = LiveHwpRuntime.lock();
+            const auto Live = LiveRuntime.lock();
             if (Live && Live->root_ == Root && Live->inventory_ == Runtime.sha256_)
                 S->runtimeLease_ = Live;
         }
@@ -411,7 +415,7 @@ namespace hc::document
         }
         if (ShareRuntime) {
             std::lock_guard Lock(RuntimeMutex);
-            LiveHwpRuntime = S->runtimeLease_;
+            LiveRuntime = S->runtimeLease_;
         }
         if (Cancelled && Cancelled()) return Fail("web-owner-runtime-cancelled");
         S->startupMetrics_["verificationMs"] = StartupClock.elapsed() - VerificationStart;

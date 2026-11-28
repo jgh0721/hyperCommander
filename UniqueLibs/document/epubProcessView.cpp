@@ -34,7 +34,6 @@
 #include <mutex>
 #include <system_error>
 #include <thread>
-#include <future>
 #include <optional>
 #include <vector>
 
@@ -369,7 +368,7 @@ namespace hc::document
     {
         DefaultBindings() = std::pair{QFileInfo(SettingsFile).absoluteFilePath(), Bindings};
     }
-    bool EpubProcessView::Load(QByteArray Bytes, qint64 Generation,const QString& SettingsDirectory,bool InitiallyInteractive,bool SourceLines)
+    bool EpubProcessView::Load(QByteArray Bytes, qint64 Generation, const QString& SettingsDirectory, bool InitiallyInteractive, bool SourceLines, QByteArray SourceHash)
     {
         if(bound_) return false;
         bound_ = true;
@@ -408,14 +407,16 @@ namespace hc::document
             work_->done_.store(true); return false;
         }
         try {
-            work_->worker_ = std::thread([State = work_, Runtime = std::move(runtime_), Limits = limits_] { run(State, Runtime, Limits); });
+            work_->worker_ = std::thread([State = work_, Runtime = std::move(runtime_), Limits = limits_, SourceHash = std::move(SourceHash)] {
+                run(State, Runtime, Limits, SourceHash);
+            });
         } catch(const std::system_error&) {
             work_->Update({{"status", "error"}, {"message", "epub-worker-start"}});
             work_->done_.store(true, std::memory_order_release); return false;
         }
         return true;
     }
-    void EpubProcessView::run(const std::shared_ptr<Work>& State, WebProcessRuntime Runtime, WebProcessLimits Limits)
+    void EpubProcessView::run(const std::shared_ptr<Work>& State, WebProcessRuntime Runtime, WebProcessLimits Limits, QByteArray SourceHash)
     {
         std::unique_ptr<DocumentWebProcess> Owner, Pending;
         WebProcessError Error;
@@ -432,23 +433,15 @@ namespace hc::document
             const auto Process = [&] {
                 State->Update({{"status","loading"}});
                 QDeadlineTimer Deadline(60000);
-                // Package validation and runtime verification are independent.
-                // Both must succeed before any content reaches the renderer.
-                std::atomic_bool StopPreparation{false};
-                auto Preparation=std::async(std::launch::async,[&]{
-                    QElapsedTimer Clock;Clock.start();
-                    auto Package=epub::PublicationSession::Open(State->bytes_,[&]{return StopPreparation.load()||Cancelled();})->Index();
-                    return std::pair{std::move(Package),Clock.elapsed()};
-                });
+                // The authenticated helper verifies the mapped bytes and builds the
+                // publication index before any resource reaches WebEngine.
+                if (SourceHash.size() != hc::crypto::Sha256::Length)
+                    SourceHash = hc::crypto::Sha256::Hash(State->bytes_);
+                Id = QString::fromLatin1(SourceHash.toHex());
                 Owner = DocumentWebProcess::Start(Runtime, Limits, State->parent_, Error, &Pending, Cancelled);
                 Metrics["authenticatedMs"] = Elapsed.elapsed();
-                if(!Owner)StopPreparation.store(true);
-                auto Prepared=Preparation.get();auto Package=std::move(Prepared.first);
-                Metrics["prepareMs"] = Prepared.second;
-                if(!Owner) { Failure = Error.code_; return; }
-                if(!Package) { Failure = Package.error_; return; }
-                if(Cancelled()) return;
-                Id = Package.publication_["sourceSha256"].toString();
+                if (!Owner) { Failure = Error.code_; return; }
+                if (Cancelled()) return;
                 Payload = State->bytes_;
                 State->snapshot_ = Owner->Snapshot();
                 State->ready_.store(true, std::memory_order_release);

@@ -14,7 +14,8 @@ namespace hc::document
         EpubProcessView(WebProcessRuntime Runtime, WebProcessLimits Limits, QWidget* Parent = nullptr);
         ~EpubProcessView() override;
         // SourceLines: chapters carry source line attributes for scroll synchronisation (editing previews only).
-        bool Load(QByteArray Bytes, qint64 Generation = 1,const QString& SettingsDirectory = {},bool InitiallyInteractive=true,bool SourceLines=false);
+        bool Load(QByteArray Bytes, qint64 Generation = 1, const QString& SettingsDirectory = {}, bool InitiallyInteractive = true,
+                  bool SourceLines = false, QByteArray SourceHash = {});
         void RequestClose();
         // Explicit activation request; hidden/closing views reject it.
         bool FocusInput();
@@ -60,7 +61,7 @@ namespace hc::document
         struct Work;
         struct BindingState;
         class Registry;
-        static void run(const std::shared_ptr<Work>& State, WebProcessRuntime Runtime, WebProcessLimits Limits);
+        static void run(const std::shared_ptr<Work>& State, WebProcessRuntime Runtime, WebProcessLimits Limits, QByteArray SourceHash);
         WebProcessRuntime runtime_;
         WebProcessLimits limits_;
         std::shared_ptr<Work> work_;

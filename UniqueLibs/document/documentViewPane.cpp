@@ -244,7 +244,7 @@ namespace hc::document
                 if(epubEditingAllowed_)EditAt=[this](const QString& Locator,int Chapter){Execute({{"action","epub.edit.begin"},{"locator",Locator},{"chapter",Chapter}});};
                 ShowEpubReaderContextMenu(epub_,this,Request,EditAt);
             },Qt::QueuedConnection);
-            return epub_->Load(Input.bytes_);
+            return epub_->Load(Input.bytes_, 1, {}, true, false, Input.hash_);
         }
         if(IsHwp()) {
             hwpFocusPending_=true;
