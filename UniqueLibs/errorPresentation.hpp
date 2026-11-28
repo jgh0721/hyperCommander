@@ -169,6 +169,12 @@ namespace hc::ui
             Set(ErrorKind::Unavailable, QObject::tr("작업 이력 파일을 삭제하지 못했습니다."), QObject::tr("이력 폴더의 접근 권한과 파일 사용 상태를 확인하세요."));
         else if (Code == "archive-create-output-inside-input")
             Set(ErrorKind::InvalidInput, QObject::tr("압축 파일의 저장 위치가 압축할 폴더 안에 있습니다."), QObject::tr("압축 대상 폴더 밖의 저장 위치를 선택하세요."));
+        else if (Code == "archive-create-sources-kept-incomplete")
+            Set(ErrorKind::Unavailable, QObject::tr("건너뛴 입력 또는 출력이 있어 원본을 모두 유지했습니다."));
+        else if (Code == "archive-create-source-removal-unavailable")
+            Set(ErrorKind::InvalidInput, QObject::tr("원본 삭제를 사용하려면 파일 시스템 항목을 선택하고, 폴더는 구조를 보존해 하위 폴더까지 압축하세요."));
+        else if (Code == "archive-create-published-file-unpinned")
+            Set(ErrorKind::Unavailable, QObject::tr("저장한 파일을 삭제 작업 중 보호할 수 없어 원본을 유지했습니다."));
         else if (Code == "invalid-extract-request") Set(ErrorKind::InvalidInput, QObject::tr("압축 해제 요청의 대상이나 저장 위치가 올바르지 않습니다."));
         else if (Code == "plugin-review-required" || Code == "plugin-execution-not-approved")
             Set(ErrorKind::AccessDenied, QObject::tr("이 플러그인의 실행이 승인되지 않았습니다."), QObject::tr("플러그인 설정에서 파일과 권한을 검사하고 승인하세요."));

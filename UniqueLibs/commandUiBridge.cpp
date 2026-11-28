@@ -2421,15 +2421,25 @@ void CommandUiBridge::openArchive(std::string InitialFormat)
     if (!Prepared.HasValue()) { hc::ui::MessageDialog::warning(main_, tr("파일 압축"), hc::ui::ErrorText(Prepared.Failure())); return; }
     auto Affected = Request.value_.output_; const auto Path = QString::fromStdString(Affected.root_);
     if (!Request.value_.composition_.separateArchives_) Affected.root_ = QFileInfo(Path).absolutePath().toStdString();
+    std::vector<Locator> AffectedLocations{Affected};
+    if (Request.value_.deleteSources_) {
+        if (Request.selection_) AffectedLocations.push_back(Request.value_.sourceRoot_);
+        for (const auto& Source : Request.sources_) {
+            auto Parent = Source.entry_.locator_;
+            Parent.root_ = QFileInfo(QString::fromStdString(Parent.root_)).absolutePath().toStdString();
+            if (std::ranges::find(AffectedLocations, Parent) == AffectedLocations.end())
+                AffectedLocations.push_back(std::move(Parent));
+        }
+    }
     const auto Label = Request.value_.composition_.separateArchives_ ? tr("압축 파일 개별 생성") : tr("압축 파일 생성 · %1").arg(QFileInfo(Path).fileName());
     auto Submitted = fileJobs_->Submit(std::move(Prepared.Value()), Label,
         [Request](const hc::operations::JobResult& Result, OperationContext RetryContext) mutable {
             Request = hc::archive::RetryCreation(std::move(Request), Result);
             return hc::archive::PrepareCreation(Request, std::move(RetryContext));
-        }, [Guard = QPointer<CommandUiBridge>(this), Affected](const std::string& Id) { if (Guard) Guard->affectedLocations_[Id] = {Affected}; },
+        }, [Guard = QPointer<CommandUiBridge>(this), AffectedLocations](const std::string& Id) { if (Guard) Guard->affectedLocations_[Id] = AffectedLocations; },
         Dialog.Background());
     if (!Submitted.HasValue()) { hc::ui::MessageDialog::warning(main_, tr("파일 압축"), hc::ui::ErrorText(Submitted.Failure())); return; }
-    affectedLocations_[Submitted.Value().id_] = {Affected};
+    affectedLocations_[Submitted.Value().id_] = std::move(AffectedLocations);
     rememberJobSelection(Submitted.Value().id_, Context);
 }
 

@@ -114,6 +114,11 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(Create->isEnabled(), 15000); QVERIFY(Queue->isEnabled());
         QVERIFY(Dialog.findChild<QWidget*>("hc.archive.create.preview")); QVERIFY(!Dialog.findChild<QWidget*>("hc.archive.create.level"));
         QVERIFY(!Dialog.findChild<QCheckBox*>("hc.archive.create.queued"));
+        auto* DeleteSources = Dialog.findChild<QCheckBox*>("hc.archive.create.deleteSources");
+        QVERIFY(DeleteSources && DeleteSources->isEnabled());
+        QVERIFY(!Dialog.Request().deleteSources_);
+        DeleteSources->setChecked(true);
+        QVERIFY(Dialog.Request().deleteSources_);
         const auto* Format = Dialog.findChild<QComboBox*>("hc.archive.create.format");
         const auto* Creator = Dialog.findChild<QComboBox*>("hc.archive.create.creator");
         QVERIFY(Format->mapTo(&Dialog, QPoint{}).y() < Creator->mapTo(&Dialog, QPoint{}).y());
@@ -714,6 +719,93 @@ private slots:
         auto Prepared = PrepareCreation(R); QVERIFY2(Prepared.HasValue(), Prepared.HasValue() ? "" : Prepared.Failure().code_.c_str());
         const auto Result = Run(std::move(Prepared.Value())); QVERIFY2(Result.snapshot_.state_ == JobState::Completed, Result.snapshot_.error_ ? Result.snapshot_.error_->code_.c_str() : "failed");
         QVERIFY(QFileInfo::exists(Target)); QCOMPARE(Result.items_.size(), 1u); QVERIFY(Result.items_[0].destinationCommitted_);
+        QVERIFY(QFileInfo::exists(Dir.filePath("report/sub/one.txt")));
+        QVERIFY(QFileInfo::exists(Dir.filePath("memo.txt")));
+    }
+    void deleteSourcesAfterPublication_data() { nativeCreation_data(); }
+    void deleteSourcesAfterPublication()
+    {
+        QFETCH(QString, Format);
+        QTemporaryDir Dir;
+        hc::settings::Repository Settings(Dir.filePath("settings"));
+        const auto Root = Dir.filePath("original");
+        QVERIFY(QDir().mkpath(Root + "/sub"));
+        QVERIFY(Put(Root + "/sub/data", "verified archive bytes"));
+        QVERIFY(QDir().mkdir(Root + "/empty"));
+        const auto Target = Dir.filePath("result." + Format);
+        auto Reader = MakeNativeReadProvider(LocatorKind::Local);
+        auto R = Request(Settings, {Source(Reader, Root)}, Target, Format.toStdString());
+        R.value_.deleteSources_ = true;
+
+        bool PublishedBeforeRemoval = false;
+        OperationContext Context;
+        Context.writeCheckpoint_ = [&](const auto& Record, const auto&) -> Result<uint64_t> {
+            if (Record.phase_ == WritePhase::Finished)
+                PublishedBeforeRemoval = QFileInfo(Target).size() > 0 && QFileInfo::exists(Root + "/sub/data");
+            return 0;
+        };
+        auto Prepared = PrepareCreation(std::move(R), Context);
+        QVERIFY(Prepared.HasValue());
+        const auto Result = Run(std::move(Prepared.Value()));
+        QVERIFY2(Result.snapshot_.state_ == JobState::Completed, Result.snapshot_.error_ ? Result.snapshot_.error_->code_.c_str() : "");
+        QVERIFY(PublishedBeforeRemoval);
+        QVERIFY(QFileInfo::exists(Target));
+        QVERIFY(!QFileInfo::exists(Root));
+        QVERIFY(Result.items_.front().destinationCommitted_);
+        QCOMPARE(std::ranges::count(Result.items_, true, &ItemOutcome::sourceRemoved_), 4);
+    }
+    void sourceChangedAfterPublication()
+    {
+        QTemporaryDir Dir;
+        hc::settings::Repository Settings(Dir.filePath("settings"));
+        const auto File = Dir.filePath("original.txt"), Target = Dir.filePath("result.7z");
+        QVERIFY(Put(File, "archived contents"));
+        auto Reader = MakeNativeReadProvider(LocatorKind::Local);
+        auto R = Request(Settings, {Source(Reader, File)}, Target, "7z");
+        R.value_.deleteSources_ = true;
+        OperationContext Context;
+        Context.writeCheckpoint_ = [&](const auto& Record, const auto&) -> Result<uint64_t> {
+            if (Record.phase_ == WritePhase::Finished && !Put(File, "changed contents after publication"))
+                return Error{ErrorCategory::Internal, "test-source-replace-failed"};
+            return 0;
+        };
+        auto Prepared = PrepareCreation(std::move(R), Context);
+        QVERIFY(Prepared.HasValue());
+        const auto Result = Run(std::move(Prepared.Value()));
+        QCOMPARE(Result.snapshot_.state_, JobState::Failed);
+        QVERIFY(Result.snapshot_.error_);
+        QCOMPARE(Result.snapshot_.error_->code_, std::string("revision-changed"));
+        QVERIFY(QFileInfo::exists(Target));
+        QFile Original(File);
+        QVERIFY(Original.open(QIODevice::ReadOnly));
+        QCOMPARE(Original.readAll(), QByteArray("changed contents after publication"));
+    }
+    void mappedOrUncDestination_data() { nativeCreation_data(); }
+    void mappedOrUncDestination()
+    {
+        const auto Share = qEnvironmentVariable("HC_TEST_ARCHIVE_OUTPUT_ROOT");
+        if (Share.isEmpty()) QSKIP("Set HC_TEST_ARCHIVE_OUTPUT_ROOT to test on a writable SMB destination.");
+        QFETCH(QString, Format);
+        const auto Kind = QDir::fromNativeSeparators(Share).startsWith("//") ? LocatorKind::Smb : LocatorKind::Local;
+        native::TemporaryDirectory Remote(Share, "hc-archive-validation-");
+        QVERIFY(Remote.IsValid());
+        QTemporaryDir Dir;
+        hc::settings::Repository Settings(Dir.filePath("settings"));
+        const auto Original = Dir.filePath("file.txt");
+        QVERIFY(Put(Original, "local payload for SMB archive"));
+        const auto Target = Remote.FilePath("output." + Format);
+        auto Reader = MakeNativeReadProvider(LocatorKind::Local);
+        auto R = Request(Settings, {Source(Reader, Original)}, Target, Format.toStdString());
+        R.value_.output_.kind_ = Kind;
+        R.value_.deleteSources_ = true;
+        auto Prepared = PrepareCreation(std::move(R));
+        QVERIFY(Prepared.HasValue());
+        const auto Result = Run(std::move(Prepared.Value()));
+        QVERIFY2(Result.snapshot_.state_ == JobState::Completed, Result.snapshot_.error_ ? Result.snapshot_.error_->code_.c_str() : "");
+        QVERIFY(Result.cleanupErrors_.empty());
+        QVERIFY(QFileInfo(Target).size() > 0);
+        QVERIFY(!QFileInfo::exists(Original));
+        QVERIFY(Remote.Remove());
     }
     void separateOutputsReleasePublishedFiles_data()
     {
@@ -764,12 +856,16 @@ private slots:
             QTest::qWait(50); QCOMPARE(Reader->calls_.load(), 0u); QVERIFY(!QFileInfo::exists(Dir.filePath("out/first.7z")));
             QVERIFY(Scheduler.Cancel(Job.Value().id_).HasValue()); Job.Value().completion_.wait();
         }
+        R.value_.deleteSources_ = true;
         R.value_.schedule_ = ArchiveCreateSchedule::Immediate; Reader->marker_ = Dir.filePath("out/first.7z"); Reader->failKey_ = QString::fromStdString(R.sources_[1].entry_.id_.key_); Reader->failOnce_ = true;
         Prepared = PrepareCreation(R); QVERIFY(Prepared.HasValue()); auto Failed = Run(std::move(Prepared.Value()));
         QCOMPARE(Failed.snapshot_.state_, JobState::Failed); QVERIFY(QFileInfo::exists(Reader->marker_)); QVERIFY(!QFileInfo::exists(Dir.filePath("out/second.7z")));
-        auto Retry = RetryCreation(R, Failed); QCOMPARE(Retry.completedOutputs_.size(), 1u); QVERIFY(QFile::remove(Dir.filePath("first")));
+        auto Retry = RetryCreation(R, Failed); QCOMPARE(Retry.completedOutputs_.size(), 1u);
+        QVERIFY(QFileInfo::exists(Dir.filePath("second")));
+        QVERIFY(QFile::remove(Dir.filePath("first")));
         Prepared = PrepareCreation(Retry); QVERIFY(Prepared.HasValue()); auto Done = Run(std::move(Prepared.Value()));
         QVERIFY2(Done.snapshot_.state_ == JobState::Completed, Done.snapshot_.error_ ? Done.snapshot_.error_->code_.c_str() : "failed"); QVERIFY(QFileInfo::exists(Dir.filePath("out/second.7z")));
+        QVERIFY(QFileInfo::exists(Dir.filePath("second")));
     }
     void readonlyStagingCleanup()
     {

@@ -78,6 +78,11 @@ bool IsSafeArchiveName(const QString& Name)
     return Stem != "CON" && Stem != "PRN" && Stem != "AUX" && Stem != "NUL"
         && !Stem.contains(DeviceName);
 }
+bool SupportsArchiveSourceRemoval(const Locator& At, bool Directory, const plugins::ArchiveCompositionOptions& Options)
+{
+    return (At.kind_ == LocatorKind::Local || At.kind_ == LocatorKind::Smb) && At.nesting_.empty()
+        && (!Directory || (Options.preservePaths_ && Options.includeSubdirectories_));
+}
 Result<Unit> ValidateOutputLocation(const Locator& Output, const std::vector<OperationSource>& Sources)
 {
     if ((Output.kind_ != LocatorKind::Local && Output.kind_ != LocatorKind::Smb) || !Output.nesting_.empty()
@@ -251,6 +256,8 @@ JobStep CreationPlanner::advanceOne(const JobStepContext& Context)
         if (!R.composition_.separateArchives_) S.outputs_.push_back({R.destination_});
         for (const auto& Source : R.sources_) {
             const auto Name = QString::fromStdString(Source.entry_.name_); if (!IsSafeArchiveName(Name)) return Failed(Invalid("archive-create-invalid-name"));
+            if (R.deleteSources_ && !SupportsArchiveSourceRemoval(Source.entry_.locator_, Source.entry_.directory_, R.composition_))
+                return Failed(Invalid("archive-create-source-removal-unavailable"));
             size_t Group = 0;
             if (R.composition_.separateArchives_) {
                 auto Output = SeparateArchiveOutput(Source.entry_, R.destination_, R.format_, R.outputNames_, S.outputNames_);
@@ -268,11 +275,11 @@ JobStep CreationPlanner::advanceOne(const JobStepContext& Context)
         auto Step = S.progress();
         if (R.selection_) {
             auto& Lanes = Step.nextLanes_.emplace();
-            if (!R.composition_.separateArchives_)
+            if (!R.composition_.separateArchives_ || R.deleteSources_)
                 for (const auto& Output : S.outputs_) Lanes.writes_.push_back(FileOperationLane(Output.destination_));
             for (const auto& Item : S.pending_) {
                 const auto& At = Item.source_.entry_.locator_;
-                auto& Claims = At.kind_ == LocatorKind::Plugin ? Lanes.writes_ : Lanes.reads_;
+                auto& Claims = R.deleteSources_ || At.kind_ == LocatorKind::Plugin ? Lanes.writes_ : Lanes.reads_;
                 Claims.push_back(FileOperationLane(At));
             }
         }

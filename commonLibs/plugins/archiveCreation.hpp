@@ -146,6 +146,7 @@ namespace hc::plugins
         ArchiveCreateSchedule schedule_ = ArchiveCreateSchedule::Immediate;
         std::string correlationId_;
         std::map<std::string, std::string> outputNames_;
+        bool deleteSources_ = false;
     };
 
     inline storage::Result<storage::Unit> ValidateArchiveCreator(const ArchiveCreatorDescriptor& Creator)

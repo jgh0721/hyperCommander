@@ -1722,7 +1722,10 @@ void FileJobUi::updateProgressView(const JobSnapshot& Snapshot)
         : tr("처리량 %1 · 전체 크기 집계 중").arg(SizeText(Done));
     else if (Total) Overall = tr("처리 항목 %1 / %2개").arg(Done).arg(*Total);
     else Overall = PhaseText(Progress.phase_, Kind).isEmpty() ? tr("전체 집계 중") : PhaseText(Progress.phase_, Kind) + tr(" 중입니다.");
-    if (ArchiveCreation) {
+    if (ArchiveCreation && Progress.phase_ == JobPhase::RemovingSource) {
+        Overall = tr("생성 완료 %1개 · 원본 삭제 %2 / %3개").arg(Progress.outputCount_.value_or(0))
+            .arg(Progress.phaseItemsDone_.value_or(0)).arg(Progress.phaseItemsTotal_.value_or(0));
+    } else if (ArchiveCreation) {
         Overall = tr("생성 완료 %1 / %2개").arg(Snapshot.completedItems_).arg(Progress.outputCount_.value_or(0));
         if (Progress.outputIndex_ && Progress.outputCount_ && *Progress.outputCount_ > 1 && *Progress.outputIndex_ < *Progress.outputCount_)
             Overall += tr(" · 압축 파일 %1 / %2개").arg(*Progress.outputIndex_ + 1).arg(*Progress.outputCount_);

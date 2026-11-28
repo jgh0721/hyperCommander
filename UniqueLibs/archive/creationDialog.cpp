@@ -70,6 +70,7 @@ CreationDialog::CreationDialog(settings::Repository& Settings, Locator SourceRoo
     recursive_ = AddOption(tr("하위 폴더 재귀 압축(&R)"),"hc.archive.create.recursive",Options.includeSubdirectories_);
     individual_ = AddOption(tr("선택한 파일·폴더를 각각의 압축 파일로 만들기(&A)"),"hc.archive.create.individual",Options.separateArchives_);
     omitRoot_ = AddOption(tr("폴더 압축 시 기본 폴더 빼기(&B)"),"hc.archive.create.omitRoot",Options.omitSelectedFolderRoot_);
+    deleteSources_ = AddOption(tr("검증 및 저장 후 원본 영구 삭제(&D)"), "hc.archive.create.deleteSources", false);
     preview_ = new hc::qt::ElidedLabel(Content); preview_->setObjectName("hc.archive.create.preview"); Rows->addWidget(preview_);
     filesToggle_ = new QPushButton(tr("생성 파일명 확인 · 이름 수정"),Content); filesToggle_->setObjectName("hc.archive.create.filesToggle"); filesToggle_->setCheckable(true); filesToggle_->setAutoDefault(false); Rows->addWidget(filesToggle_,0,Qt::AlignLeft);
     files_ = new QTableWidget(Content); files_->setObjectName("hc.archive.create.files"); files_->setColumnCount(2); files_->setHorizontalHeaderLabels({tr("선택 항목"),tr("생성 파일명")});
@@ -229,6 +230,19 @@ void CreationDialog::validate()
     const auto ValidName=[&](const QString& Name){return IsSafeArchiveName(Name)&&QFileInfo(Name).suffix().compare(QString::fromStdString(format_),Qt::CaseInsensitive)==0;};
     if(!individual_->isChecked()||selectionCount_==1){if(!ValidName(filename_->text())){Valid=false;Error=tr("올바른 생성 파일명과 확장자를 입력하십시오.");}}
     else{std::set<QString> Names;for(int Row=0;Row<files_->rowCount();++Row){const auto Name=files_->item(Row,1)->text();if(!ValidName(Name)||!Names.insert(ArchivePathKey(Name)).second){Valid=false;Error=tr("생성 파일명이 올바르지 않거나 서로 겹칩니다.");}}}
+    const ArchiveCompositionOptions Composition{paths_->isChecked(), recursive_->isChecked()};
+    const bool UnknownSelection = selection_.size() < selectionCount_;
+    const bool Removable = (!UnknownSelection || SupportsArchiveSourceRemoval(sourceRoot_, true, Composition))
+        && std::ranges::all_of(selection_, [&](const EntrySnapshot& Entry) {
+            return SupportsArchiveSourceRemoval(Entry.locator_, Entry.directory_, Composition);
+        });
+    if (!Removable) deleteSources_->setChecked(false);
+    deleteSources_->setEnabled(Removable);
+    const auto RemovalHint = Removable
+        ? tr("결과를 모두 검증하고 저장한 뒤 원본을 휴지통을 거치지 않고 삭제합니다.")
+        : tr("파일 시스템 항목만 삭제할 수 있습니다. 폴더는 구조 보존과 하위 폴더 재귀 압축을 켜세요.");
+    deleteSources_->setToolTip(RemovalHint);
+    deleteSources_->parentWidget()->setToolTip(RemovalHint);
     const auto Path = outputPath();
     if (Path.isEmpty()) { Valid = false; Error = tr("저장할 경로를 입력하십시오."); }
     else if (!individual_->isChecked() && QFileInfo(Path).suffix().compare(QString::fromStdString(format_), Qt::CaseInsensitive)) { Valid = false; Error = tr("선택한 형식의 확장자 .%1을 사용하십시오.").arg(QString::fromStdString(format_)); }
@@ -254,6 +268,7 @@ ArchiveCreateRequest CreationDialog::Request() const
     const auto Path = outputPath(); R.output_ = {Path.startsWith("//") ? LocatorKind::Smb : LocatorKind::Local, Path.toStdString()};
     R.composition_ = {paths_->isChecked(), recursive_->isChecked(), individual_->isChecked(), omitRoot_->isChecked()}; R.composition_.omitSelectedFolderRoot_ = R.composition_.OmitSelectedFolderRoot();
     if(individual_->isChecked())for(int Row=0;Row<files_->rowCount();++Row)R.outputNames_[Serialize(selection_[Row].id_)]=(selectionCount_==1?filename_->text():files_->item(Row,1)->text()).toStdString();
+    R.deleteSources_ = deleteSources_->isChecked();
     R.settings_ = *value_; R.schedule_ = ArchiveCreateSchedule::Immediate; R.correlationId_ = QUuid::createUuid().toString(QUuid::Id128).toStdString(); return R;
 }
 QString CreationDialog::suggestedName() const

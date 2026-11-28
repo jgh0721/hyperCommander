@@ -48,7 +48,7 @@ private:
     QTableWidget* files_;
     QLabel *filenameLabel_, *preview_;
     QPushButton* filesToggle_;
-    QCheckBox *paths_, *recursive_, *individual_, *omitRoot_;
+    QCheckBox *paths_, *recursive_, *individual_, *omitRoot_, *deleteSources_;
     QLabel *outputLabel_, *summary_, *error_, *notice_;
     QPushButton *configure_, *create_, *queue_;
     std::shared_ptr<std::stop_source> stop_ = std::make_shared<std::stop_source>();

@@ -30,7 +30,7 @@ public:
         if (elapsed_.isValid()) phaseNs_[size_t(StartPhase)] += elapsed_.nsecsElapsed() - Start;
         if (!Step.progress_) Step.progress_ = JobProgress{};
         present(*Step.progress_);
-        if (Step.next_ == JobState::Completed) {
+        if (Step.next_ == JobState::Completed && phase_ != Phase::RemoveSources) {
             Step.progress_->phase_ = JobPhase::Committing;
             Step.progress_->phaseItemsDone_.reset(); Step.progress_->phaseItemsTotal_.reset();
             if (!outputs_.empty()) {
@@ -42,6 +42,15 @@ public:
     }
     void present(JobProgress& Progress) const
     {
+        if (phase_ == Phase::RemoveSources) {
+            Progress.phase_ = JobPhase::RemovingSource;
+            Progress.outputCount_ = outputs_.size();
+            Progress.plannedItems_ = outputs_.size() + removals_.size();
+            Progress.phaseItemsDone_ = index_;
+            Progress.phaseItemsTotal_ = removals_.size();
+            Progress.source_ = Progress.currentItem_;
+            return;
+        }
         Progress.phase_ = phase_ == Phase::Build ? JobPhase::BuildingArchive : phase_ == Phase::Save ? JobPhase::SavingOutput
             : phase_ == Phase::Recheck ? JobPhase::Verifying : phase_ == Phase::Commit ? JobPhase::Committing : JobPhase::PreparingInputs;
         if (!outputs_.empty()) { Progress.outputIndex_ = group_; Progress.outputCount_ = totalOutputs_; }
@@ -68,11 +77,12 @@ public:
     JobStep advance(JobStepContext Context)
     {
         if (const auto Stop = Context.operation_.Check({"archive-create"})) return failed(*Stop);
+        if (phase_ == Phase::RemoveSources) return removeSource(Context.operation_);
         if (phase_ == Phase::Admission) {
             auto Checked = RevalidateCreator(request_.creator_, Context.operation_); if (!Checked.HasValue()) return failed(Checked.Failure());
             PlanRequest Plan{request_.sources_, request_.selection_, request_.value_.sourceRoot_, request_.value_.output_,
-                request_.value_.format_, request_.value_.composition_, request_.completedOutputs_, request_.value_.outputNames_};
-            planner_ = std::make_unique<CreationPlanner>(std::move(Plan), request_.value_.composition_.separateArchives_); phase_ = Phase::Plan;
+                request_.value_.format_, request_.value_.composition_, request_.completedOutputs_, request_.value_.outputNames_, request_.value_.deleteSources_};
+            planner_ = std::make_unique<CreationPlanner>(std::move(Plan), request_.value_.composition_.separateArchives_ && !request_.value_.deleteSources_); phase_ = Phase::Plan;
         }
         if (phase_ == Phase::Initialize && planner_ && group_ == outputs_.size()) phase_ = Phase::Plan;
         if (phase_ == Phase::Plan) {
@@ -91,7 +101,7 @@ public:
             }
             phase_ = Phase::Initialize;
         }
-        if (group_ >= outputs_.size()) return JobStep{JobState::Completed};
+        if (group_ >= outputs_.size()) return finishOutputs(JobStep{JobState::Completed});
         auto& Plan = outputs_[group_];
         if (phase_ == Phase::Initialize) {
             if (separateOutputClaims() && claimedGroup_ != group_) {
@@ -101,7 +111,13 @@ public:
                 Step.nextLanes_->writes_.push_back(FileOperationLane(Plan.destination_));
                 return Step;
             }
-            if (Plan.entries_.empty() && Plan.skippedEmpty_) { auto Step = progress("출력 건너뛰기"); Step.item_ = ItemOutcome{Serialize(Plan.destination_), ItemOutcome::Status::Skipped}; ++group_; return Step; }
+            if (Plan.skippedEmpty_) keepSources();
+            if (Plan.entries_.empty() && Plan.skippedEmpty_) {
+                auto Step = progress("출력 건너뛰기");
+                Step.item_ = ItemOutcome{Serialize(Plan.destination_), ItemOutcome::Status::Skipped};
+                ++group_;
+                return Step;
+            }
             auto Reader = MakeNativeReadProvider(Plan.destination_.kind_); writer_ = MakeNativeWritableStorage(Plan.destination_.kind_, Reader);
             auto Existing = writer_->Inspect(Plan.destination_, Context.operation_); if (!Existing.HasValue()) return failed(Existing.Failure());
             expected_ = {};
@@ -116,7 +132,13 @@ public:
         }
         if (phase_ == Phase::Conflict) {
             if (!Context.answer_ || Context.answer_->choice_ == InteractionChoice::Cancel) return failed({ErrorCategory::Cancelled, "archive-create-replacement-cancelled"});
-            if (Context.answer_->choice_ == InteractionChoice::Skip) { auto Step = progress("출력 건너뛰기"); Step.item_ = ItemOutcome{Serialize(Plan.destination_), ItemOutcome::Status::Skipped}; ++group_; phase_ = Phase::Initialize; return Step; }
+            if (Context.answer_->choice_ == InteractionChoice::Skip) {
+                keepSources();
+                auto Step = progress("출력 건너뛰기");
+                Step.item_ = ItemOutcome{Serialize(Plan.destination_), ItemOutcome::Status::Skipped};
+                ++group_; phase_ = Phase::Initialize;
+                return Step;
+            }
             if (Context.answer_->choice_ != InteractionChoice::Replace) return failed({ErrorCategory::InvalidRequest, "archive-create-invalid-answer"});
             phase_ = Phase::CreateStage;
         }
@@ -192,7 +214,7 @@ public:
             if (copy_) {
                 auto Inner = Context; Inner.committing_ = innerCommitting_; Inner.operation_.writeCheckpoint_ = {};
                 auto Step = copy_->Advance(Inner); innerCommitting_ = Step.next_ == JobState::Committing; Step.item_.reset();
-                if (Step.next_ == JobState::Completed) {
+                if (Step.next_ == JobState::Completed && phase_ != Phase::RemoveSources) {
                     auto Errors = copy_->Finalize(JobState::Completed); copy_.reset(); if (!Errors.empty()) return failed(Errors.front());
                     ++index_; return progress("입력 파일 준비");
                 }
@@ -259,8 +281,8 @@ public:
             if (!sevenZip_ && request_.creator_.descriptor_.kind_ == plugins::ArchiveCreatorKind::BuiltinSevenZip)
                 sevenZip_ = plugins::MakeApprovedWcxBackend(request_.creator_.options_);
             auto Settings = request_.value_.settings_;
-            if (auto* Seven = std::get_if<plugins::SevenZipCreateSettings>(&Settings); Seven && expected_.exists_) Seven->verifyContents_ = true;
-            if (auto* Iso = std::get_if<plugins::IsoCreateSettings>(&Settings); Iso && expected_.exists_) Iso->verifyContents_ = true;
+            if (auto* Seven = std::get_if<plugins::SevenZipCreateSettings>(&Settings); Seven && (request_.value_.deleteSources_ || expected_.exists_)) Seven->verifyContents_ = true;
+            if (auto* Iso = std::get_if<plugins::IsoCreateSettings>(&Settings); Iso && (request_.value_.deleteSources_ || expected_.exists_)) Iso->verifyContents_ = true;
             // Native separate outputs have disjoint plans. While the encoder
             // owns the current output, discover at most one subsequent output.
             // Join within this step so no scheduler callback outlives its owner.
@@ -341,13 +363,26 @@ public:
             phase_ = Phase::Commit; return JobStep{JobState::Committing};
         }
         if (!Context.committing_) return failed({ErrorCategory::Internal, "archive-create-commit-boundary"});
-        auto Committed = output_->Commit(Context.operation_); if (!Committed.HasValue()) return failed(Committed.Failure());
+        Context.operation_.pinPublishedFile_ = request_.value_.deleteSources_ && !keepSources_;
+        auto Committed = output_->Commit(Context.operation_);
+        if (!Committed.HasValue()) return failed(Committed.Failure());
+        if (Context.operation_.pinPublishedFile_) {
+            if (Committed.Value().destinationLease_)
+                destinations_.push_back(std::move(Committed.Value().destinationLease_));
+            else
+                cleanup_.push_back({ErrorCategory::Unavailable, "archive-create-published-file-unpinned"});
+        }
         cleanup_.insert(cleanup_.end(), Committed.Value().cleanupErrors_.begin(), Committed.Value().cleanupErrors_.end());
         auto Step = progress("출력 생성 완료"); Step.item_ = ItemOutcome{Serialize(Plan.destination_), ItemOutcome::Status::Completed}; Step.item_->destinationCommitted_ = true;
         output_.reset(); cleanStage();
         ++group_; phase_ = Phase::Initialize;
-        if (!cleanup_.empty()) { Step.next_ = JobState::Failed; Step.error_ = cleanup_.front(); }
-        else if (group_ == outputs_.size() && !planner_) Step.next_ = JobState::Completed; return Step;
+        if (!cleanup_.empty()) {
+            Step.next_ = JobState::Failed;
+            Step.error_ = cleanup_.front();
+        } else if (group_ == outputs_.size() && !planner_) {
+            return finishOutputs(std::move(Step));
+        }
+        return Step;
     }
     std::vector<Error> Finalize(JobState State) override
     {
@@ -355,9 +390,10 @@ public:
         if (copy_) { auto Errors = copy_->Finalize(State); cleanup_.insert(cleanup_.end(), Errors.begin(), Errors.end()); copy_.reset(); }
         if (output_) { auto Aborted = output_->Abort(); if (!Aborted.HasValue()) cleanup_.push_back(Aborted.Failure()); output_.reset(); }
         cleanStage();
+        destinations_.clear();
         if (elapsed_.isValid()) {
-            constexpr const char* Names[] = {"admission", "plan", "initialize", "conflict", "stage", "inputs", "directory-metadata", "build", "save", "recheck", "commit"};
-            static_assert(std::size(Names) == size_t(Phase::Commit) + 1);
+            constexpr const char* Names[] = {"admission", "plan", "initialize", "conflict", "stage", "inputs", "directory-metadata", "build", "save", "recheck", "commit", "remove-sources"};
+            static_assert(std::size(Names) == size_t(Phase::RemoveSources) + 1);
             for (size_t I = 0; I < std::size(Names); ++I)
                 if (phaseNs_[I]) qInfo() << "archive job step entry" << Names[I] << "us" << phaseNs_[I] / 1000;
             qInfo() << "archive job finalized ms" << elapsed_.elapsed() << "state" << int(State);
@@ -365,12 +401,12 @@ public:
         return cleanup_;
     }
 private:
-    bool separateOutputClaims() const { return request_.value_.composition_.separateArchives_; }
+    bool separateOutputClaims() const { return request_.value_.composition_.separateArchives_ && !request_.value_.deleteSources_; }
     JobLanes sourceLanes_;
     std::optional<size_t> claimedGroup_;
     size_t totalOutputs_ = 0;
     std::optional<Error> aheadFailure_;
-    enum class Phase { Admission, Plan, Initialize, Conflict, CreateStage, PrepareInputs, DirectoryMetadata, Build, Save, Recheck, Commit };
+    enum class Phase { Admission, Plan, Initialize, Conflict, CreateStage, PrepareInputs, DirectoryMetadata, Build, Save, Recheck, Commit, RemoveSources };
 
     void cleanStage()
     {
@@ -379,6 +415,74 @@ private:
         const auto Path = temp_->Path().toStdString();
         if (!temp_->Remove()) cleanup_.push_back({ErrorCategory::Unavailable, "archive-create-staging-cleanup:" + Path});
         temp_.reset();
+    }
+
+    void keepSources()
+    {
+        keepSources_ = true;
+        destinations_.clear();
+    }
+
+    JobStep finishOutputs(JobStep Step)
+    {
+        if (!request_.value_.deleteSources_ || outputs_.empty()) {
+            Step.next_ = JobState::Completed;
+            return Step;
+        }
+        if (keepSources_) {
+            Step.next_ = JobState::Failed;
+            Step.error_ = Error{ErrorCategory::Unavailable, "archive-create-sources-kept-incomplete"};
+            return Step;
+        }
+
+        // Clear only the archived snapshot. A recursive delete would discover
+        // children created after verification and remove unarchived files.
+        std::set<std::string> Seen;
+        const auto Add = [&](const OperationSource& Source) {
+            if (Seen.insert(FileOperationPath(Source.entry_.locator_.root_)).second)
+                removals_.push_back(&Source);
+        };
+        for (const auto& Plan : outputs_) {
+            for (const auto& Entry : Plan.entries_)
+                if (!Entry.source_.entry_.directory_) Add(Entry.source_);
+            for (const auto& Directory : Plan.directories_) Add(Directory);
+        }
+        std::ranges::sort(removals_, [](const OperationSource* Left, const OperationSource* Right) {
+            if (Left->entry_.directory_ != Right->entry_.directory_) return !Left->entry_.directory_;
+            return Left->entry_.locator_.root_.size() > Right->entry_.locator_.root_.size();
+        });
+        phase_ = Phase::RemoveSources;
+        index_ = 0;
+        Step.next_ = JobState::Running;
+        return Step;
+    }
+
+    JobStep removeSource(OperationContext Context)
+    {
+        if (index_ == removals_.size()) return JobStep{JobState::Completed};
+        const auto& Source = *removals_[index_];
+        const auto Kind = Source.entry_.locator_.kind_;
+        auto& Writer = removalWriters_[Kind];
+        if (!Writer) Writer = MakeNativeWritableStorage(Kind, Source.reader_);
+
+        Context.allowReadOnlyRemoval_ = true;
+        auto Removed = Writer->Remove(Source.entry_, Context);
+        const auto Location = Serialize(Source.entry_.locator_);
+        JobStep Step;
+        Step.progress_ = JobProgress{};
+        Step.progress_->currentItem_ = Location;
+        if (!Removed.HasValue()) {
+            auto Error = Removed.Failure();
+            Error.nativePath_ = Source.entry_.locator_.root_;
+            Step.next_ = JobState::Failed;
+            Step.error_ = Error;
+            Step.item_ = ItemOutcome{Location, ItemOutcome::Status::Failed, std::move(Error)};
+            return Step;
+        }
+        ++index_;
+        Step.item_ = ItemOutcome{Location, ItemOutcome::Status::Completed, {}, false, true};
+        if (index_ == removals_.size()) Step.next_ = JobState::Completed;
+        return Step;
     }
 
     JobStep failed(Error Error) { JobStep Step{JobState::Failed}; Step.error_ = std::move(Error); return Step; }
@@ -395,13 +499,17 @@ private:
         return Step;
     }
     QElapsedTimer elapsed_;
-    std::array<qint64, size_t(Phase::Commit) + 1> phaseNs_{};
+    std::array<qint64, size_t(Phase::RemoveSources) + 1> phaseNs_{};
     CreateJobRequest request_; Phase phase_ = Phase::Admission;
     std::unique_ptr<CreationPlanner> planner_; std::vector<OutputPlan> outputs_; size_t group_ = 0, index_ = 0;
     std::shared_ptr<native::TemporaryDirectory> temp_; std::unique_ptr<IJobTask> copy_; bool innerCommitting_ = false;
     std::shared_ptr<plugins::IArchiveBackend> sevenZip_;
     bool localBuild_ = false;
     qint64 preparedBytes_ = 0;
+    bool keepSources_ = false;
+    std::vector<std::shared_ptr<void>> destinations_;
+    std::vector<const OperationSource*> removals_;
+    std::map<LocatorKind, std::shared_ptr<IWritableStorage>> removalWriters_;
     std::map<std::string, std::string> currentPaths_; std::string activeInput_;
     DestinationExpectation expected_; std::shared_ptr<IWritableStorage> writer_; std::unique_ptr<IWriteSession> output_;
     PreparedArchiveOutput prepared_; std::unique_ptr<QFile> file_; std::vector<Error> cleanup_;
@@ -423,6 +531,8 @@ Result<PreparedJob> PrepareCreation(CreateJobRequest Request, OperationContext C
     if (const auto* Settings = std::get_if<plugins::IsoCreateSettings>(&Request.value_.settings_)) { auto Valid = ValidateIsoSettings(*Settings); if (!Valid.HasValue()) return Valid.Failure(); }
     auto Valid = ValidateOutputLocation(Request.value_.output_, Request.sources_); if (!Valid.HasValue()) return Valid.Failure();
     Request.value_.composition_.omitSelectedFolderRoot_ = Request.value_.composition_.OmitSelectedFolderRoot();
+    // A retried job has no live lease over previously completed outputs.
+    if (!Request.completedOutputs_.empty()) Request.value_.deleteSources_ = false;
     JobRequest Job; Job.correlationId_ = Request.value_.correlationId_; Job.operation_ = Context;
     Job.deferred_ = Request.value_.schedule_ == plugins::ArchiveCreateSchedule::Queued;
     if (Request.value_.composition_.separateArchives_ && !Request.selection_) {
@@ -430,10 +540,11 @@ Result<PreparedJob> PrepareCreation(CreateJobRequest Request, OperationContext C
         for (const auto& Source : Request.sources_) {
             auto Output = SeparateArchiveOutput(Source.entry_, Request.value_.output_, Request.value_.format_, Request.value_.outputNames_, Names);
             if (!Output.HasValue()) return Output.Failure();
+            if (Request.value_.deleteSources_ && !Request.completedOutputs_.contains(Serialize(Output.Value()))) Job.resourceLanes_.push_back(FileOperationLane(Output.Value()));
         }
     } else if (!Request.selection_) Job.resourceLanes_.push_back(FileOperationLane(Request.value_.output_));
     const auto ReserveSource = [&](const Locator& At) {
-        auto& Claims = At.kind_ == LocatorKind::Plugin ? Job.resourceLanes_ : Job.readLanes_;
+        auto& Claims = Request.value_.deleteSources_ || At.kind_ == LocatorKind::Plugin ? Job.resourceLanes_ : Job.readLanes_;
         Claims.push_back(FileOperationLane(At));
     };
     if (!Request.selection_) {
@@ -444,7 +555,7 @@ Result<PreparedJob> PrepareCreation(CreateJobRequest Request, OperationContext C
     Job.metadata_.kind_ = Request.value_.composition_.separateArchives_ ? JobKind::ArchiveSeparate
         : Request.value_.format_ == "iso" ? JobKind::IsoCreate : JobKind::ArchiveCreate;
     JobLanes Sources;
-    if (Request.value_.composition_.separateArchives_) Sources = {Job.resourceLanes_, Job.readLanes_};
+    if (Request.value_.composition_.separateArchives_ && !Request.value_.deleteSources_) Sources = {Job.resourceLanes_, Job.readLanes_};
     return PreparedJob{std::move(Job), std::make_unique<CreateTask>(std::move(Request), std::move(Sources))};
 }
 CreateJobRequest RetryCreation(CreateJobRequest Request, const JobResult& Result)

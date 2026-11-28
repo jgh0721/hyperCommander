@@ -23,6 +23,7 @@ struct PlanRequest {
     plugins::ArchiveCompositionOptions composition_;
     std::set<std::string> completedOutputs_;
     std::map<std::string, std::string> outputNames_;
+    bool deleteSources_ = false;
 };
 QString ArchivePathKey(QString Path);
 QString SuggestedArchiveName(const storage::EntrySnapshot& Entry, const QString& Format);
@@ -31,6 +32,7 @@ storage::Result<storage::Locator> SeparateArchiveOutput(const storage::EntrySnap
     std::set<QString>& UsedNames);
 QString ResolveArchiveDestination(QString Input, QString BaseDirectory);
 bool IsSafeArchiveName(const QString& Name);
+bool SupportsArchiveSourceRemoval(const storage::Locator& At, bool Directory, const plugins::ArchiveCompositionOptions& Options);
 storage::Result<storage::Unit> ValidateOutputLocation(const storage::Locator& Output,
     const std::vector<operations::OperationSource>& Sources);
 // Worker-side, paged discovery. No provider I/O occurs in construction.
