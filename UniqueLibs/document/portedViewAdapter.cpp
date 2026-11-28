@@ -72,7 +72,11 @@ bool QPDFView::LoadContent(const QByteArray& Bytes, const QString& Path)
 }
 QByteArray QPDFView::SerializeContent() const
 {
-    if(!m_document)return {};
+    if (!m_document) return {};
+    // The bytes backing an untouched document are already the exact save
+    // snapshot. PDFium only has to write a copy after an actual document edit.
+    if (!renderHasEdits_) return m_fileData;
+    if (!renderSnapshot_.isEmpty()) return renderSnapshot_;
     struct Writer:FPDF_FILEWRITE {
         QByteArray bytes_;
         static int Write(FPDF_FILEWRITE* Self,const void* Data,unsigned long Size) {

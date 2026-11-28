@@ -347,6 +347,8 @@ void QPDFView::closeFileInternal(bool emitSignals)
     m_annotationManager.setDocument(nullptr);
     if (m_document) { FPDF_CloseDocument(m_document); m_document = nullptr; }
     m_fileData.clear();
+    pageSizes_.clear();
+    maxPageSize_ = {};
     continuousPages_.clear();continuousScale_=0;continuousHeight_=continuousTop_=0;continuousRotation_=-1;
     m_pageCount = 0; m_currentPage = 0;bookmarksLoaded_=false;thumbnails_.clear();renderSnapshot_.clear();renderHasEdits_=false; setModifiedState(false);
     m_viewRotation = 0; m_previousLocation = -1;
@@ -576,6 +578,8 @@ void QPDFView::RotateCurrentPage(RotationAngle Angle)
     auto Page=FPDF_LoadPage(m_document,m_currentPage); if (!Page) return;
     FPDFPage_SetRotation(Page,(int(Angle)/90)%4); FPDF_ClosePage(Page);
     // The page size changed, so the continuous layout and this page's thumbnail are stale.
+    pageSizes_.remove(m_currentPage);
+    maxPageSize_ = {};
     continuousRotation_=-1; thumbnails_.remove(m_currentPage);
     m_pageCache.clear(); setModifiedState(true); renderCurrentPage(); emit viewStateChanged();
 }
@@ -828,13 +832,14 @@ QSizeF QPDFView::pageSize(int pageIndex) const
     if (!m_document || pageIndex < 0 || pageIndex >= m_pageCount)
         return {};
 
-    FPDF_PAGE page = FPDF_LoadPage(m_document, pageIndex);
-    if (!page)
-        return {};
+    const auto Cached = pageSizes_.constFind(pageIndex);
+    if (Cached != pageSizes_.cend()) return Cached.value();
 
-    const QSizeF size(FPDF_GetPageWidth(page), FPDF_GetPageHeight(page));
-    FPDF_ClosePage(page);
-    return size;
+    FS_SIZEF Size{};
+    if (!FPDF_GetPageSizeByIndexF(m_document, pageIndex, &Size)) return {};
+    const QSizeF Result(Size.width, Size.height);
+    pageSizes_.insert(pageIndex, Result);
+    return Result;
 }
 
 QSizeF QPDFView::rotatedPageSize(int pageIndex) const
@@ -1086,12 +1091,12 @@ void QPDFView::layoutContinuousPages(qreal scale)
             width=qMax(width,size.width());y+=qMax(1.,size.height())+24;
         }
         for(auto& rect:continuousPages_)rect.moveLeft((width-rect.width())/2);
+        continuousWidth_ = width;
         continuousHeight_=qMax(1.,y-24);
         if(anchor>=0 && anchor<continuousPages_.size())continuousTop_=continuousPages_[anchor].top()+fraction*continuousPages_[anchor].height();
     }
-    qreal width=1;for(const auto& rect:continuousPages_)width=qMax(width,rect.right());
     continuousScrolling_=true;m_pageLabel->clear();
-    m_pageLabel->resize(qBound(1,qCeil(width),QWIDGETSIZE_MAX),qMax(1,int(qMin(qreal(QWIDGETSIZE_MAX),continuousHeight_))));
+    m_pageLabel->resize(qBound(1,qCeil(continuousWidth_),QWIDGETSIZE_MAX),qMax(1,int(qMin(qreal(QWIDGETSIZE_MAX),continuousHeight_))));
     setContinuousOffset(continuousTop_);continuousScrolling_=false;
     m_pageLabel->update();
 }
@@ -1099,9 +1104,13 @@ void QPDFView::paintContinuousPages(const QRect& region)
 {
     QPainter painter(m_pageLabel);
     painter.fillRect(region,ThemeManager::instance().color(QStringLiteral("pdf.pageGap")));
-    // Geometry is cheap; pixels are allocated only for intersecting pages.
-    for(int i=0;i<continuousPages_.size();++i){
-        const auto rect=continuousDisplayRect(i);if(!rect.intersects(region))continue;
+    const auto Offset = m_scrollArea->verticalScrollBar()->value() - continuousTop_;
+    const auto First = std::lower_bound(continuousPages_.cbegin(), continuousPages_.cend(), region.top() - Offset,
+        [](const QRectF& Rect, qreal Top) { return Rect.bottom() < Top; });
+    for (auto At = First; At != continuousPages_.cend() && At->top() + Offset <= region.bottom(); ++At) {
+        const int i = int(At - continuousPages_.cbegin());
+        const auto rect = At->translated(0, Offset);
+        if (!rect.intersects(region)) continue;
         auto* cached=m_pageCache.object(i);
         QImage page=cached?*cached:requestPageImage(i,continuousScale_);
         if(page.isNull())continue;
@@ -1124,13 +1133,13 @@ void QPDFView::renderCurrentPageNow()
         qreal targetHeight = 0.0;
 
         if (m_viewMode == ContinuousScroll) {
-            for (int i = 0; i < m_pageCount; ++i) {
-                const QSizeF size = rotatedPageSize(i);
-                if (!size.isValid() || size.isEmpty())
-                    continue;
-                targetWidth = qMax(targetWidth, size.width());
-                targetHeight = qMax(targetHeight,size.height());
+            if (maxPageSize_.isEmpty()) {
+                for (int Page = 0; Page < m_pageCount; ++Page)
+                    maxPageSize_ = maxPageSize_.expandedTo(pageSize(Page));
             }
+            const auto Size = m_viewRotation == 90 || m_viewRotation == 270 ? maxPageSize_.transposed() : maxPageSize_;
+            targetWidth = Size.width();
+            targetHeight = Size.height();
 
         } else if (m_viewMode == TwoPageSpread) {
             const auto [leftPageIndex, rightPageIndex] = spreadPagePair(m_currentPage);

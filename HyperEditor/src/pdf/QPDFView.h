@@ -14,6 +14,7 @@
 #include <QTabWidget>
 #include <QLineEdit>
 #include <QCache>
+#include <QHash>
 #include <QPixmap>
 #include <QRubberBand>
 #include <QVector>
@@ -213,7 +214,10 @@ private:
     QImage renderSpreadImage(int firstPageIndex, qreal scale);
     void layoutContinuousPages(qreal scale);
     void paintContinuousPages(const QRect& region);
+    mutable QHash<int, QSizeF> pageSizes_;
+    QSizeF maxPageSize_;
     QVector<QRectF> continuousPages_;
+    qreal continuousWidth_ = 1;
     qreal continuousScale_ = 0, continuousHeight_ = 0, continuousTop_ = 0;
     int continuousRotation_ = -1;
     bool continuousScrolling_ = false;
