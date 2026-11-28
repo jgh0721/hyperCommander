@@ -47,6 +47,8 @@ storage::Result<std::shared_ptr<ImageBook>> OpenImageBook(const QString &Path, s
 storage::Result<ImagePageContent> ReadImagePage(const std::shared_ptr<ImageBook> &Book, int Index,
                                                 storage::OperationContext Context = {}, std::function<void(QImage)> Preview = {},
                                                 std::function<void(QSize)> Metadata = {}, QSize DisplayBounds = {});
+ImageReadingAnalysis CachedImageBookAnalysis(const ImageBook& Book, const QJsonObject& Cached);
+ImageReadingAnalysis InspectImageBook(const std::shared_ptr<ImageBook>& Book, storage::OperationContext Context = {});
 void AnalyzeImageBook(const std::shared_ptr<ImageBook>& Book, storage::OperationContext Context = {});
 QStringList NextImageBooks(const QString &Path, int Direction = 1, std::stop_token Stop = {});
 } // namespace hc::document

@@ -243,7 +243,6 @@ void ImageReadingView::OpenPath(const QString &Path, const QString &Entry, int R
             auto Book = OpenImageBook(Path, Context, false);
             if (!Book.HasValue())
                 return Book.Failure();
-            AnalyzeImageBook(Book.Value(),Context);
             int Index = 0;
             for (int I = 0; I < Book.Value()->pages_.size(); ++I)
                 if (Book.Value()->pages_[I].file_.compare(Path, Qt::CaseInsensitive) == 0 ||
@@ -331,6 +330,9 @@ void ImageReadingView::Load(std::shared_ptr<ImageBook> Book, const QImage &First
                                                                                                  : hc::defaults::edit::ImageReading()["filter"].toString();
         mode_ = Mode(qBound(0, Entry["mode"].toInt(hc::defaults::edit::ImageReading()["mode"].toInt()), 2));
     }
+    analysisStarted_ = false;
+    if (book_->readingAnalysis_.mode_ < 0)
+        book_->readingAnalysis_ = CachedImageBookAnalysis(*book_, Entry["readingAnalysis"].toObject());
     modeOrigin_=Entry["modeOrigin"].toString()=="user"?"user":"legacy";
     if(modeOrigin_=="user")mode_=Mode(qBound(0,Entry["mode"].toInt(hc::defaults::edit::ImageReading()["mode"].toInt()),2));
     else if(book_->readingAnalysis_.mode_>=0){mode_=Mode(book_->readingAnalysis_.mode_);modeOrigin_="auto";}
@@ -936,9 +938,45 @@ bool ImageReadingView::paintGroup(QPainter &Painter)
     }
     return Ready;
 }
+void ImageReadingView::startReadingAnalysis()
+{
+    if (analysisStarted_ || book_->readingAnalysis_.mode_ >= 0 || modeOrigin_ == "user"
+        || book_->subpagesPending_ || book_->pages_.size() < 8 || presentedPage_ != index_ || presentedTiles_.isEmpty())
+        return;
+
+    analysisStarted_ = true;
+    ImageTraceSpan Presented("comic.first-paint", book_->path_);
+    const auto Generation = bookGeneration_;
+    const auto Stop = bookStop_;
+    auto* Watcher = new QFutureWatcher<ImageReadingAnalysis>(this);
+    connect(Watcher, &QFutureWatcherBase::finished, this, [this, Watcher, Generation] {
+        auto Analysis = Watcher->result();
+        DeleteCompletedImageWork(Watcher);
+        if (Generation != bookGeneration_ || Analysis.mode_ < 0) return;
+
+        book_->readingAnalysis_ = std::move(Analysis);
+        if (modeOrigin_ != "user") {
+            const auto Relative = State()["relative"].toDouble();
+            modeOrigin_ = "auto";
+            if (mode_ != Mode(book_->readingAnalysis_.mode_)) {
+                SetMode(Mode(book_->readingAnalysis_.mode_), false);
+                GoTo(index_, Relative);
+            }
+        }
+        changed();
+    });
+    // Independent entry reads only start after a paint and do not consume a
+    // viewport decode slot or the book's sequential-read session.
+    Watcher->setFuture(QtConcurrent::run([Book = book_, Stop] {
+        storage::OperationContext Context;
+        Context.stopToken_ = Stop->get_token();
+        return InspectImageBook(Book, std::move(Context));
+    }));
+}
 void ImageReadingView::prefetch()
 {
     if (suspended_ || !book_ || animation_->Playing()) return;
+    startReadingAnalysis();
     // Network reads must not wait for CPU tile refinement. Start nearby pages
     // before they enter the viewport; requestSource still limits I/O to two jobs.
     if (mode_ == Webtoon) {
@@ -1288,7 +1326,7 @@ void ImageReadingView::openVolumePath(const QString &Path)
         {
             storage::OperationContext Context;
             Context.stopToken_ = Stop->get_token();
-            auto Book=OpenImageBook(Path,Context);if(Book.HasValue())AnalyzeImageBook(Book.Value(),Context);return Book;
+            return OpenImageBook(Path, Context, false);
         }));
 }
 void ImageReadingView::wheelEvent(QWheelEvent *Event)

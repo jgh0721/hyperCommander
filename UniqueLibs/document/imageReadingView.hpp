@@ -115,6 +115,7 @@ class ImageReadingView final : public QAbstractScrollArea
     void rememberSize(int Page, QSize Size);
     const ImagePageContent* pageSource(int Page) const;
     void requestSource(int Page,bool Full=false);
+    void startReadingAnalysis();
     QString renderKey(const Placement &Place, const QRect &Tile) const;
     QList<QRect> visibleTiles(const Placement &Place, const QRectF &Region) const;
     bool paintGroup(QPainter &Painter);
@@ -167,6 +168,7 @@ class ImageReadingView final : public QAbstractScrollArea
     int gap_ = hc::defaults::edit::ImageReading()["gap"].toInt();
     Mode mode_ = Mode(hc::defaults::edit::ImageReading()["mode"].toInt());
     QString modeOrigin_ = "legacy";
+    bool analysisStarted_ = false;
     QString filter_ = hc::defaults::edit::ImageReading()["filter"].toString(), error_;
     bool rtl_ = hc::defaults::edit::ImageReading()["rtl"].toBool();
     bool cover_ = hc::defaults::edit::ViewValue("imageView/comic/coverAlone").toBool();

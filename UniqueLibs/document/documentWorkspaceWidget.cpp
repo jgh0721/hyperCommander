@@ -2029,10 +2029,11 @@ namespace hc::document
             auto Result = Watcher->result();
             if(Result.HasValue()&&Result.Value().viewId_=="image")DeleteCompletedImageWork(Watcher);else Watcher->deleteLater();
             if (Tab->closed_ || Generation != Tab->session_->Snapshot().generation_) return;
-            Tab->loading_ = false;Tab->pane_->ShowLoadingPreview({});
+            Tab->loading_ = false;
             Tab->loadingImage_ = {};
             if(!Result.HasValue())finishProgress(Tab,false,Result.Failure().category_==storage::ErrorCategory::Cancelled?QString():QString::fromStdString(Result.Failure().code_));
             if (!Result.HasValue()) {
+                Tab->pane_->ShowLoadingPreview({});
                 if(Result.Failure().category_!=storage::ErrorCategory::Cancelled){
                     QImage Image;QString Text;{std::lock_guard Lock(Progress->mutex_);Image=Progress->image_;Text=Progress->text_;Tab->preparation_=Progress->preparation_;}
                     Tab->pane_->ShowLoadingPreview(Image,true);

@@ -171,6 +171,10 @@ storage::Result<std::shared_ptr<ImageBook>> OpenImageBook(const QString &Path, s
                                       : Info.absolutePath();
     Book->title_ = QFileInfo(Book->path_).completeBaseName();
     Book->revision_ = Revision(Book->path_);
+    const auto Suffixes = ImageExtensions();
+    const auto IsPage = [&Suffixes](const QString& Name) {
+        return Suffixes.contains(QFileInfo(Name).suffix().toLower()) && !Ignored(Name);
+    };
     if (Info.isDir() || !IsImageBook(Path))
     {
         const QDir Dir(Book->path_);
@@ -178,7 +182,7 @@ storage::Result<std::shared_ptr<ImageBook>> OpenImageBook(const QString &Path, s
         {
             if (auto Stop = Context.Check({"image-book"}))
                 return *Stop;
-            if (IsImageFile(Entry.fileName()) && !Ignored(Entry.fileName()))
+            if (IsPage(Entry.fileName()))
             {
                 ImagePage Page;
                 Page.file_ = Entry.absoluteFilePath();
@@ -203,7 +207,7 @@ storage::Result<std::shared_ptr<ImageBook>> OpenImageBook(const QString &Path, s
             if(auto Stop=Context.Check({"image-book"}))return *Stop;
             if(!QStringList{"zip","cbz"}.contains(Info.suffix().toLower()) || Listing.Failure().category_==storage::ErrorCategory::AccessDenied)return Listing.Failure();
             auto Recovered=zipRecovery::Scan(Book->path_,Context);if(!Recovered.HasValue())return Listing.Failure();
-            for(const auto& E:Recovered.Value())if(IsImageFile(E.name_)&&!Ignored(E.name_)){
+            for(const auto& E:Recovered.Value())if(IsPage(E.name_)){
                 ImagePage Page;Page.name_=E.name_;Page.ordinal_=Book->pages_.size();Page.id_=Book->revision_+":recovered:"+QString::number(E.offset_);
                 Page.recoveredOffset_=E.offset_;Page.recoveredPacked_=E.compressed_;Page.recoveredSize_=E.size_;Page.recoveredCrc_=E.crc_;Page.recoveredMethod_=E.method_;
                 Book->pages_.append(Page);
@@ -224,7 +228,7 @@ storage::Result<std::shared_ptr<ImageBook>> OpenImageBook(const QString &Path, s
             for (const auto &Entry : Batch.Value().entries_)
             {
                 const auto Name = QString::fromUtf8(Entry.name_).replace('\\', '/');
-                if (!Entry.directory_ && IsImageFile(Name) && !Ignored(Name))
+                if (!Entry.directory_ && IsPage(Name))
                 {
                     ImagePage Page;
                     Page.name_ = Name;
@@ -489,27 +493,43 @@ QStringList NextImageBooks(const QString &Path, int Direction, std::stop_token S
 } // namespace hc::document
 
 namespace hc::document {
-void AnalyzeImageBook(const std::shared_ptr<ImageBook>& Book, storage::OperationContext Context)
+static QString analysisRevision(const ImageBook& Book)
 {
-    if(!Book || Book->pages_.size()<8 || Context.stopToken_.stop_requested())return;
-    ImageTraceSpan Trace("comic.classify",Book->path_);QElapsedTimer Clock;Clock.start();
-    hc::crypto::Sha256 Hash;Hash.AddData(Book->revision_.toUtf8());
-    if(!Book->archive_)for(const auto& Page:Book->pages_)Hash.AddData(Page.id_.toUtf8());
-    const auto Identity=QString::fromLatin1(Hash.Result().toHex());
-    // Cache is persisted by the reader with its normal history transaction.
-    AppSettings Settings;QFile History(hc::defaults::edit::ImageReadingFile(QFileInfo(Settings.fileName()).absolutePath()));
-    if(History.open(QIODevice::ReadOnly) && History.size()<=16*1024*1024){
-        const auto Cached=QJsonDocument::fromJson(History.readAll()).object()[Book->path_].toObject()["readingAnalysis"].toObject();
-        if(Cached["version"].toInt()==ImageReadingAnalysis::Version && Cached["revision"].toString()==Identity
-            && (Cached["mode"].toInt(-1)==1 || Cached["mode"].toInt(-1)==2)){
-            auto& A=Book->readingAnalysis_;A.mode_=Cached["mode"].toInt();A.samples_=Cached["samples"].toInt();
-            A.longPages_=Cached["longPages"].toInt();A.joinedEdges_=Cached["joinedEdges"].toInt();A.confidence_=Cached["confidence"].toDouble();
-            A.longFlowShare_=Cached["longFlowShare"].toDouble();A.reason_=Cached["reason"].toString();A.revision_=Identity;A.cached_=true;A.elapsedMs_=Clock.elapsed();return;
-        }
-    }
+    hc::crypto::Sha256 Hash;
+    Hash.AddData(Book.revision_.toUtf8());
+    if (!Book.archive_)
+        for (const auto& Page : Book.pages_)
+            Hash.AddData(Page.id_.toUtf8());
+    return QString::fromLatin1(Hash.Result().toHex());
+}
+ImageReadingAnalysis CachedImageBookAnalysis(const ImageBook& Book, const QJsonObject& Cached)
+{
+    const int Mode = Cached["mode"].toInt(-1);
+    if (Cached["version"].toInt() != ImageReadingAnalysis::Version || (Mode != 1 && Mode != 2)
+        || Cached["revision"].toString() != analysisRevision(Book))
+        return {};
+    ImageReadingAnalysis Analysis;
+    Analysis.mode_ = Mode;
+    Analysis.samples_ = Cached["samples"].toInt();
+    Analysis.longPages_ = Cached["longPages"].toInt();
+    Analysis.joinedEdges_ = Cached["joinedEdges"].toInt();
+    Analysis.confidence_ = Cached["confidence"].toDouble();
+    Analysis.longFlowShare_ = Cached["longFlowShare"].toDouble();
+    Analysis.reason_ = Cached["reason"].toString();
+    Analysis.revision_ = Cached["revision"].toString();
+    Analysis.cached_ = true;
+    return Analysis;
+}
+ImageReadingAnalysis InspectImageBook(const std::shared_ptr<ImageBook>& Book, storage::OperationContext Context)
+{
+    if (!Book || Book->pages_.size() < 8 || Context.stopToken_.stop_requested()) return {};
+    ImageTraceSpan Trace("comic.classify", Book->path_);
+    QElapsedTimer Clock;
+    Clock.start();
+    const auto Identity = analysisRevision(*Book);
     // Do not repeatedly seek/decompress solid archives or recover damaged members
     // just to guess a display mode. Normal page acquisition still supports them.
-    if(Book->archive_ && !QStringList{"zip","cbz"}.contains(QFileInfo(Book->path_).suffix().toLower()))return;
+    if (Book->archive_ && !QStringList{"zip", "cbz"}.contains(QFileInfo(Book->path_).suffix().toLower())) return {};
     Context.passwordPrompt_={};Context.interactionPrompt_={};Context.interactionStart_={};
     const auto OriginalDeadline=Context.deadline_;
     Context.deadline_=qMin(Context.deadline_,std::chrono::steady_clock::now()+std::chrono::milliseconds(1800));
@@ -596,8 +616,27 @@ void AnalyzeImageBook(const std::shared_ptr<ImageBook>& Book, storage::Operation
         Analysis=ImageReadingClassifier::Classify(Samples);
     }
     // Cancellation and source replacement never publish a confident result.
-    if(Context.stopToken_.stop_requested() || std::chrono::steady_clock::now()>=OriginalDeadline || Revision(Book->path_)!=Book->revision_)return;
-    Analysis.revision_=Identity;Analysis.bytes_=Bytes;Analysis.elapsedMs_=Clock.elapsed();Book->readingAnalysis_=Analysis;
+    if (Context.stopToken_.stop_requested() || std::chrono::steady_clock::now() >= OriginalDeadline || Revision(Book->path_) != Book->revision_)
+        return {};
+    Analysis.revision_ = Identity;
+    Analysis.bytes_ = Bytes;
+    Analysis.elapsedMs_ = Clock.elapsed();
     Trace.AddBytes(Bytes);
+    return Analysis;
+}
+void AnalyzeImageBook(const std::shared_ptr<ImageBook>& Book, storage::OperationContext Context)
+{
+    if (!Book || Book->pages_.size() < 8 || Context.stopToken_.stop_requested()) return;
+    AppSettings Settings;
+    QFile History(hc::defaults::edit::ImageReadingFile(QFileInfo(Settings.fileName()).absolutePath()));
+    if (History.open(QIODevice::ReadOnly) && History.size() <= 16 * 1024 * 1024) {
+        const auto Entry = QJsonDocument::fromJson(History.readAll()).object()[Book->path_].toObject();
+        const auto Cached = CachedImageBookAnalysis(*Book, Entry["readingAnalysis"].toObject());
+        if (Cached.mode_ >= 0) {
+            Book->readingAnalysis_ = Cached;
+            return;
+        }
+    }
+    Book->readingAnalysis_ = InspectImageBook(Book, std::move(Context));
 }
 }

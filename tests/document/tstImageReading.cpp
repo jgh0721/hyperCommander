@@ -226,10 +226,14 @@ class ImageReadingTests : public QObject
         const QJsonObject Legacy{{Path,QJsonObject{{"revision",Book.Value()->revision_},{"pageId",Book.Value()->pages_[1].id_},{"mode",1}}}};
         {QFile File(Root.filePath("HyperViewer-reading.json"));QVERIFY(File.open(QIODevice::WriteOnly));File.write(QJsonDocument(Legacy).toJson());}
         {
-            DocumentWorkspaceWidget W(Root.filePath("recovery"),Hosted);W.resize(800,600);W.show();W.Handle({{"action","open"},{"path",Path}});
+            DocumentWorkspaceWidget W(Root.filePath("recovery"),Hosted);W.resize(800,600);W.Handle({{"action","open"},{"path",Path}});
             QTRY_VERIFY_WITH_TIMEOUT(Document(W)["lifecycle"]=="ready",20000);
             auto* Pane=W.findChild<DocumentViewPane*>();QVERIFY(Pane);auto* Reader=Pane->findChild<ImageReadingView*>();QVERIFY(Reader);
-            QCOMPARE(Reader->State()["mode"].toInt(),2);QCOMPARE(Pane->findChild<QComboBox*>("imageReadingMode")->currentIndex(),2);
+            // A hidden viewer must reach the document-ready state without sampling the book.
+            QCOMPARE(Reader->State()["readingAnalysis"].toObject()["mode"].toInt(-1), -1);
+            W.show();
+            QTRY_COMPARE_WITH_TIMEOUT(Reader->State()["mode"].toInt(),2,20000);
+            QCOMPARE(Pane->findChild<QComboBox*>("imageReadingMode")->currentIndex(),2);
             QCOMPARE(Reader->State()["modeOrigin"].toString(),QString("auto"));QCOMPARE(Reader->State()["page"].toInt(),1);
             QVERIFY(!Pane->Execute({{"action","reading.mode"},{"mode",1}}).contains("error"));
             QCOMPARE(Reader->State()["modeOrigin"].toString(),QString("user"));QTRY_VERIFY_WITH_TIMEOUT(W.RequestClose(),20000);
