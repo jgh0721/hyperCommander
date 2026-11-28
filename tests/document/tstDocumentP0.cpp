@@ -18,6 +18,7 @@
 #include "documentTabsProbe.hpp"
 #include "UniqueLibs/document/documentHostBroker.hpp"
 #include "commonLibs/document/documentHostProtocol.hpp"
+#include "commonLibs/document/epub/epubTemplate.hpp"
 #include "UniqueLibs/nativeWritableStorage.hpp"
 #include "UniqueLibs/storageProviders.hpp"
 #include "pluginHost/pluginProcess.hpp"
@@ -119,6 +120,36 @@ private slots:
         QImage Image(3, 2, QImage::Format_RGB32); Image.fill(Qt::red); QVERIFY(Image.save(Path, "PNG"));
         auto Opened = Worker([&] { return ReadDocumentFile(Path); }); QVERIFY(Opened.HasValue());
         QCOMPARE(Opened.Value().viewId_, QString("image")); QCOMPARE(Opened.Value().image_.size(), Image.size());
+    }
+    void epubDraftAndAppliedEditsShareFingerprint()
+    {
+        epub::NewBook Book; Book.title_ = "sample"; Book.chapterTitle_ = "chapter";
+        const auto Package = epub::CreateBook(Book); QVERIFY2(Package, qPrintable(Package.error_));
+        epub::EditModel Model; QVERIFY(Model.Load(Package.bytes_));
+        const QString Path = "OEBPS/Styles/book.css";
+        const QByteArray Original = Model.Read(Path), Edited = Original + "\np { color: blue; }";
+        QVERIFY(!Original.isEmpty());
+        const auto Baseline = Model.Fingerprint(), Draft = Model.Fingerprint({{Path, Edited}});
+        QVERIFY(Draft != Baseline); QVERIFY(Model.Replace(Path, Edited).isEmpty()); QCOMPARE(Model.Fingerprint(), Draft);
+        QCOMPARE(Model.Fingerprint({{Path, Original}}), Baseline);
+        QVERIFY(Model.Replace(Path, Original).isEmpty()); QCOMPARE(Model.Fingerprint(), Baseline);
+        Model.Undo(); QCOMPARE(Model.Read(Path), Edited); QCOMPARE(Model.Fingerprint(), Draft);
+    }
+    void documentAdmissionAndExplicitEncoding()
+    {
+        QTemporaryDir Root;
+        for (const auto& Suffix : {QString("hwp"), QString("hwpx")}) {
+            const auto Path = Root.filePath("sample." + Suffix);
+            QVERIFY(Put(Path, "payload for the dedicated HWP loader"));
+            auto Input = Worker([&] { return ReadDocumentFile(Path); });
+            QVERIFY(Input.HasValue()); QCOMPARE(Input.Value().viewId_, Suffix);
+            QCOMPARE(Input.Value().source_.size_, quint64(QByteArrayLiteral("payload for the dedicated HWP loader").size()));
+            QVERIFY(Input.Value().bytes_.isEmpty()); QVERIFY(Input.Value().hash_.isEmpty());
+        }
+        const auto Text = Root.filePath("sample.txt");
+        QVERIFY(Put(Text, QByteArray::fromHex("c7d1b1db")));
+        auto Input = Worker([&] { return ReadDocumentFile(Text, {}, false, {}, {}, {}, {}, false, "CP949"); });
+        QVERIFY(Input.HasValue()); QCOMPARE(Input.Value().text_, QString::fromUtf8("한글"));
     }
     void utf8SavePreservesBomEolAndOriginalOnConflict()
     {

@@ -43,7 +43,7 @@ elseif(TARGET hc_sevenzip_package)
     add_custom_command(OUTPUT "${HC_COMPARE_7ZIP_PIN}"
         COMMAND "${CMAKE_COMMAND}" -E copy_if_different
             "${HC_COMPARE_BUILTIN_BINARY_DIR}/$<CONFIG>/hcSevenZipManifest.hpp" "${HC_COMPARE_7ZIP_PIN}"
-        DEPENDS hc_sevenzip_package VERBATIM)
+        DEPENDS hc_sevenzip_package "${HC_COMPARE_BUILTIN_BINARY_DIR}/$<CONFIG>/hcSevenZipManifest.hpp" VERBATIM)
 else()
     add_custom_command(OUTPUT "${HC_COMPARE_7ZIP_PIN}"
     COMMAND "${CMAKE_COMMAND}" "-DCORE=$<TARGET_FILE:hc_sevenzip_core>"

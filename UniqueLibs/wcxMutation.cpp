@@ -2,6 +2,7 @@
 #include "wcxBackend.hpp"
 #include "wcxStorage.hpp"
 #include "nativeMaterializer.hpp"
+#include "commonLibs/storage/nativeTemporaryDirectory.hpp"
 #include "nativeWritableStorage.hpp"
 #include "storageProviders.hpp"
 #include <QtCore>
@@ -513,13 +514,17 @@ namespace hc::storage
                 if (!Errors.empty()) return Errors.front();
                 return Unit{};
             }
-            Result<std::shared_ptr<IMaterializedFileLease>> prepareCandidate(std::vector<ArchiveChange> Changes, OperationContext Context)
+            Result<Unit> preparePlan(const std::vector<ArchiveChange>& Changes, OperationContext& Context)
             {
                 if (const auto Failure = Context.Check({"wcx"})) return *Failure;
                 if (!Context.maxReadBytes_ || !Context.maxPageItems_) return Invalid("archive-zero-io-budget");
                 Context.maxEnumerationEntries_ = std::min(Context.maxEnumerationEntries_, limits_.maxEntries_);
                 auto Initial = snapshot(Context); if (!Initial.HasValue()) return Initial.Failure();
-                auto Planned = plan(Changes, Context); if (!Planned.HasValue()) return Planned.Failure();
+                return plan(Changes, Context);
+            }
+            Result<std::shared_ptr<IMaterializedFileLease>> prepareCandidate(std::vector<ArchiveChange> Changes, OperationContext Context)
+            {
+                auto Planned = preparePlan(Changes, Context); if (!Planned.HasValue()) return Planned.Failure();
                 auto Store = MakeNativeContentStore(temporary_); if (!Store.HasValue()) return Store.Failure();
                 auto Output = original_; Output.size_ = limits_.maxArchiveBytes_;
                 // build() independently bounds and integrity-tests expansion.
@@ -529,6 +534,28 @@ namespace hc::storage
             }
             Result<Unit> prepare(std::vector<ArchiveChange> Changes, OperationContext Context)
             {
+                if (root_.nesting_.size() == 1 && original_.locator_.kind_ == LocatorKind::Local && writer_
+                    && !Context.workload_.IsAutomatic() && writer_->CanProduceContent(Context)) {
+                    const auto Parent = QFileInfo(QString::fromStdString(original_.locator_.root_)).absolutePath();
+                    auto Directory = std::make_shared<native::TemporaryDirectory>(Parent, ".hc-archive-edit-");
+                    if (Directory->IsValid()) {
+                        const auto Planned = preparePlan(Changes, Context); if (!Planned.HasValue()) return Planned;
+                        const auto Path = Directory->FilePath("candidate." + QFileInfo(QString::fromStdString(original_.name_)).suffix());
+                        QFile Placeholder(Path);
+                        if (!Placeholder.open(QIODevice::WriteOnly | QIODevice::NewOnly)) return Invalid("archive-staging-placeholder");
+                        Placeholder.close();
+                        auto Built = build(Path, Context); if (!Built.HasValue()) return Built;
+                        const auto Size = QFileInfo(Path).size();
+                        if (Size < 0 || uint64_t(Size) > limits_.maxArchiveBytes_) return Error{ErrorCategory::BudgetExceeded, "archive-output-budget"};
+                        auto WriteContext = Context; WriteContext.expectedWriteBytes_ = uint64_t(Size); WriteContext.producingContent_ = true;
+                        auto Written = writer_->BeginWrite(original_.locator_, {true, original_.id_.revision_}, WriteContext);
+                        if (!Written.HasValue()) return Written.Failure();
+                        output_ = std::move(Written.Value());
+                        auto Adopted = output_->AdoptContent({Path.toStdString(), Directory}, WriteContext); if (!Adopted.HasValue()) return Adopted;
+                        auto Fresh = native_->Stat(original_.id_, Context).get(); if (!Fresh.HasValue()) return Fresh.Failure();
+                        return output_->SetMetadata({{}, original_.attributes_}, Context);
+                    }
+                }
                 auto Lease = prepareCandidate(std::move(Changes), Context);
                 if (!Lease.HasValue()) return Lease.Failure();
                 if (root_.nesting_.size() > 1)

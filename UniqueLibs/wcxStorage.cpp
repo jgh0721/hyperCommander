@@ -183,10 +183,10 @@ namespace hc::storage
                 }).get();
             }
             bool SupportsFreshEnumerationMetadata() const override { return true; }
-            bool UsesOrderedReads() const override { return !streamUnsupported_; }
+            bool UsesOrderedReads() const override { return batchRead_ || !streamUnsupported_; }
             Task<Unit> PrepareReadBatch(std::vector<EntrySnapshot> Entries,OperationContext Context) override {
                 return run<Unit>(Context,[Entries=std::move(Entries)](WcxProvider& Self,OperationContext Context)->Result<Unit> {
-                    if (Entries.empty() || Context.workload_.IsAutomatic() || (Self.streamUnsupported_ && !Context.producingContent_)) return Unit{};
+                    if (Entries.empty() || Context.workload_.IsAutomatic() || (Self.streamUnsupported_ && !Context.producingContent_ && !Self.batchRead_)) return Unit{};
                     auto Mounted=Self.mount(Context); if (!Mounted.HasValue()) return Mounted.Failure();
                     std::vector<std::uint32_t> Ordinals;
                     std::map<std::uint32_t, hc::plugins::ArchiveHeader> SelectedHeaders;
@@ -195,19 +195,24 @@ namespace hc::storage
                         auto Fresh = Self.stat(Entry.id_, Context, true); if (!Fresh.HasValue()) return Fresh.Failure();
                         if (Fresh.Value().directory_) continue;
                         const auto Ordinal = std::uint32_t(std::stoul(Fresh.Value().hints_.at("ordinal"))); Ordinals.push_back(Ordinal);
-                        if (Context.producingContent_) {
+                        if (Context.producingContent_ || Self.batchRead_) {
                             hc::plugins::ArchiveHeader Header; Header.name_ = Fresh.Value().hints_.at("wcxName"); Header.size_ = Fresh.Value().size_;
                             Header.crc_ = std::uint32_t(std::stoul(Fresh.Value().hints_.at("crc"))); SelectedHeaders.emplace(Ordinal, std::move(Header));
                         }
                     }
                     if (Ordinals.empty()) return Unit{};
                     std::sort(Ordinals.begin(),Ordinals.end()); Ordinals.erase(std::unique(Ordinals.begin(),Ordinals.end()),Ordinals.end());
+                    if (Self.batchRead_) {
+                        hc::plugins::ArchiveSelectionDigest Digest;
+                        for (const auto& [Ordinal, Header] : SelectedHeaders) Digest.Add(Ordinal, Header);
+                        Self.batchDigest_ = Digest.Result(); Self.batchOrdinals_ = Ordinals;
+                    }
                     auto Direct = [&]() -> Result<Unit> {
                         hc::plugins::ArchiveSelectionDigest Digest;
                         for (const auto& [Ordinal, Header] : SelectedHeaders) Digest.Add(Ordinal, Header);
                         Self.directDigest_ = Digest.Result(); Self.directOrdinals_ = std::move(Ordinals); return Unit{};
                     };
-                    if (Context.producingContent_ && Self.streamUnsupported_) return Direct();
+                    if (Self.streamUnsupported_) return Context.producingContent_ ? Direct() : Result<Unit>(Unit{});
                     auto Pinned=Context; Pinned.denyConcurrentMutation_=true; auto Pin=Self.native_->OpenRead(Self.archive_.id_,Pinned).get(); if (!Pin.HasValue()) return Pin.Failure();
                     // A native SDK stream already writes to the destination
                     // session. Measured file adoption costs more than its IPC.
@@ -224,7 +229,7 @@ namespace hc::storage
             Task<Unit> FinishReadBatch(OperationContext Context) override {
                 return run<Unit>(Context,[](WcxProvider& Self,OperationContext)->Result<Unit> {
                     Self.streamingBatch_.reset(); Self.directPin_.reset(); Self.directBulk_.reset(); Self.directSourcePin_.reset(); Self.directOrdinals_.clear();
-                    if (!Self.batchRead_) Self.bulkPin_.reset(); return Unit{};
+                    Self.bulk_.reset(); Self.bulkPin_.reset(); Self.batchOrdinals_.clear(); return Unit{};
                 });
             }
             Task<std::optional<ContentProducer>> PrepareContent(ResourceId Id, OperationContext Context) override
@@ -298,7 +303,8 @@ namespace hc::storage
                         }
                         if (Reader) return std::shared_ptr<IReadStream>(new ArchiveStream(std::move(Reader),Ordinal,Entry.Value().size_,std::move(StreamPin),std::move(Restart)));
                     }
-                    if (Self.batchRead_ && !Self.batchUnsupported_ && !Context.workload_.IsAutomatic()) {
+                    if (Self.batchRead_ && !Self.batchUnsupported_ && !Context.workload_.IsAutomatic()
+                        && std::binary_search(Self.batchOrdinals_.begin(), Self.batchOrdinals_.end(), std::uint32_t(std::stoul(Entry.Value().hints_.at("ordinal"))))) {
                         if (!Self.bulk_) {
                             auto Base=QDir::fromNativeSeparators(QString::fromStdString(Self.temporary_));
                             const auto Volume=QDir::toNativeSeparators(Base.left(3));
@@ -310,11 +316,18 @@ namespace hc::storage
                             SetFileAttributesW(reinterpret_cast<LPCWSTR>(NativePath.utf16()),FILE_ATTRIBUTE_HIDDEN);
                             auto Pinned=Context; Pinned.denyConcurrentMutation_=true;
                             auto Pin=Self.native_->OpenRead(Self.archive_.id_,Pinned).get(); if(!Pin.HasValue()) return Pin.Failure();
-                            std::uint64_t Unpacked=0; for (const auto& [Key,Item]:Self.entries_) if (!Item.directory_) Unpacked+=Item.size_;
-                            Result<Unit> Extracted=Unit{};
-                            { operations::OperationMetric Timing("archive.materialize",Unpacked); Extracted=Self.backend_->ExtractAll(Self.archivePath_,Directory->path().toStdString(),Context); }
+                            const auto FileCount = std::count_if(Self.entries_.begin(), Self.entries_.end(), [](const auto& Pair) { return !Pair.second.directory_; });
+                            const bool WholeArchive = Self.batchOrdinals_.size() == size_t(FileCount);
+                            operations::OperationMetric Timing("archive.materialize");
+                            auto Extracted = WholeArchive ? Self.backend_->ExtractAll(Self.archivePath_,Directory->path().toStdString(),Context)
+                                : Self.backend_->ExtractSelected(Self.archivePath_,Directory->path().toStdString(),Self.batchOrdinals_,Context);
+                            if (Extracted.HasValue() && !WholeArchive) {
+                                QFile Receipt(QDir(Directory->path()).filePath("selection.sha256"));
+                                if (!Receipt.open(QIODevice::ReadOnly) || Receipt.read(65) != Self.batchDigest_)
+                                    return Error{ErrorCategory::StaleRevision,"archive-batch-selection-changed"};
+                            }
                             if (!Extracted.HasValue()) {
-                                if (Extracted.Failure().category_!=ErrorCategory::Unsupported || Extracted.Failure().code_!="archive-batch-extract-unsupported") return Extracted.Failure();
+                                if (Extracted.Failure().category_!=ErrorCategory::Unsupported || Extracted.Failure().code_!=(WholeArchive ? "archive-batch-extract-unsupported" : "archive-selected-extract-unsupported")) return Extracted.Failure();
                                 Self.batchUnsupported_=true;
                             } else { Self.bulk_=std::move(Directory); Self.bulkPin_=std::move(Pin.Value()); }
                         }
@@ -539,7 +552,8 @@ namespace hc::storage
             std::shared_ptr<QTemporaryDir> directBulk_;
             std::shared_ptr<void> directPin_;
             std::shared_ptr<IReadStream> directSourcePin_;
-            QByteArray directDigest_;
+            QByteArray directDigest_, batchDigest_;
+            std::vector<std::uint32_t> batchOrdinals_;
             std::vector<std::uint32_t> directOrdinals_;
             bool directUnsupported_ = false;
             std::weak_ptr<IReadStream> discoveryPin_;

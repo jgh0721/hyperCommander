@@ -608,6 +608,12 @@ private slots:
         write(input.file1_, left); write(input.file2_, right); input.archiveMembers_ = {QJsonArray{1}, QJsonArray{1}};
         const auto initial = Execute(input, std::make_shared<std::atomic_bool>(false), false); QVERIFY2(initial.archive_, qPrintable(initial.error_)); QCOMPARE(initial.extension_["entries"].toArray().size(), 1);
         auto session = *initial.archive_;
+        const auto Pair = ArchiveOperation(input, session, {{"operation", "read-pair"}, {"ordinals", QJsonArray{0, 0}}}, {})["contents"].toArray();
+        QCOMPARE(Pair.size(), 2);
+        QCOMPARE(QByteArray::fromBase64(Pair[0].toString().toLatin1()), QByteArray("LEFT"));
+        QCOMPARE(QByteArray::fromBase64(Pair[1].toString().toLatin1()), QByteArray("RIGHT"));
+        const auto One = ArchiveOperation(input, session, {{"operation", "read-pair"}, {"ordinals", QJsonArray{QJsonValue::Null, 0}}}, {})["contents"].toArray();
+        QCOMPARE(One.size(), 2); QVERIFY(One[0].isNull()); QCOMPARE(One[1], Pair[1]);
         const auto rewrite = ArchiveOperation(input, session, {{"operation", "rewrite"}, {"target", 1}, {"changes", QJsonArray{QJsonObject{{"side", 0}, {"ordinal", 0}}}}}, {});
         session.working_[1] = QByteArray::fromBase64(rewrite["bytes"].toString().toLatin1()); session.members_[1] = rewrite["members"].toArray();
         const auto nested = ArchiveOperation(input, session, {}, {}); QVERIFY(nested["contentsEqual"].toBool()); QCOMPARE(read(input.file2_), right);
@@ -3309,7 +3315,9 @@ private slots:
         write(r.file1_ + "/folder/a", "new a"); write(r.file1_ + "/folder/b", "new b"); write(r.file1_ + "/outside", "source outside");
         write(r.file2_ + "/folder/a", "old a"); write(r.file2_ + "/folder/keep", "target only"); write(r.file2_ + "/outside", "target outside");
         auto cancel = std::make_shared<std::atomic_bool>(false); const auto compared = Execute(r, cancel, false); QCOMPARE(compared.exitCode_, 1);
-        const auto plan = MakeDirectoryTransferPlan(r, compared, 0, "folder", {}); QCOMPARE(plan["schemaVersion"].toInt(), 3);
+        const auto plan = MakeDirectoryTransferPlan(r, compared, 0, "folder", {}); QCOMPARE(plan["schemaVersion"].toInt(), 5);
+        QVERIFY(!QJsonDocument(plan).toJson().contains("outside"));
+        write(r.file1_ + "/outside", "unrelated edit after planning");
         Result result; const auto path = dir.filePath("transfer.json"); SaveDirectoryPlan(plan, path, result, {});
         Request apply; apply.mode_ = "apply"; apply.headless_ = true; apply.applyPlan_ = path; apply.dryRun_ = true;
         QCOMPARE(Execute(apply, cancel, true).exitCode_, 0); QCOMPARE(read(r.file2_ + "/folder/a"), QByteArray("old a"));

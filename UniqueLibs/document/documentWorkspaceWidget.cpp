@@ -2166,8 +2166,8 @@ namespace hc::document
                     if (auto Stop = Context.Check({"document"})) return storage::Result<TextInput>{*Stop};
                     if (Record.Value().text_ && AutoRestore && !Record.Value().text_->untitled_
                         && !Record.Value().text_->baselineSha256_.empty() && Record.Value().document_.source_.sourceToken_.empty()) {
-                        auto Original = ReadTextFile(QString::fromStdString(Record.Value().document_.source_.localPath_), Context);
-                        if (Original.HasValue() && Original.Value().hash_.toHex().toStdString() == Record.Value().text_->baselineSha256_) {
+                        auto Original = ReadDocumentFile(QString::fromStdString(Record.Value().document_.source_.localPath_), Context, Unlimited, {}, {}, {}, {}, false, Override);
+                        if (Original.HasValue() && Original.Value().viewId_ == "text" && Original.Value().hash_.toHex().toStdString() == Record.Value().text_->baselineSha256_) {
                             Original.Value().recoveryRecord_ = Record.Value(); Original.Value().recoveryOriginalMatched_ = true; return Original;
                         }
                     }
@@ -2190,7 +2190,7 @@ namespace hc::document
                         if (QStringList{"txt", "md", "markdown", "htm", "html", "rst"}.contains(Suffix)) Copy = QFileInfo(Path).dir().filePath(QFileInfo(Path).completeBaseName() + "." + Suffix);
                     }
                     if (!StoreCopy(Copy, QByteArray::fromStdString(Record.Value().bytes_))) return storage::Result<TextInput>{storage::Error{storage::ErrorCategory::Unavailable, "document-recovery-copy"}};
-                    auto Input = ReadDocumentFile(Copy, Context, Unlimited);
+                    auto Input = ReadDocumentFile(Copy, Context, Unlimited, {}, {}, {}, {}, false, Override);
                     if (Input.HasValue()) {
                         Input.Value().recoveryOrigin_ = Record.Value().document_.source_;
                         if (Record.Value().text_ || (AutoRestore && Record.Value().viewId_ == "pdf")) Input.Value().recoveryRecord_ = Record.Value();
@@ -2200,11 +2200,9 @@ namespace hc::document
                 return ReadDocumentFile(Path, Context, Unlimited,[Progress,FirstPreview,First=true](QImage Image) mutable {
                     {std::lock_guard Lock(Progress->mutex_);Progress->image_=std::move(Image);}
                     if(std::exchange(First,false))FirstPreview->finish();
-                },PreviewBounds,[Progress](QString Text){std::lock_guard Lock(Progress->mutex_);Progress->text_=std::move(Text);},ReadPrefix,Unlimited);
+                },PreviewBounds,[Progress](QString Text){std::lock_guard Lock(Progress->mutex_);Progress->text_=std::move(Text);},ReadPrefix,Unlimited,Override);
             };
-            auto Input=Read();
-            if(Override.isEmpty() || !Input.HasValue() || Input.Value().viewId_!="text")return Input;
-            return DecodeTextInput(std::move(Input.Value()),Override);
+            return Read();
         })); update();
     }
     QJsonObject DocumentWorkspaceWidget::prepareSave(const std::shared_ptr<Tab>& Tab)
@@ -2431,12 +2429,7 @@ namespace hc::document
                 auto Encoded=Request->encoder_(Context);if(!Encoded.HasValue())return {Encoded.Failure(),{}};
                 auto Bytes=std::move(Encoded.Value());
                 if(auto Stop=Context.Check({"document"}))return {*Stop,{}};
-                auto Expectation=Expected;auto ContentHash=Hash;
-                if(Request->overwrite_ && QFileInfo::exists(Request->destination_)) {
-                    auto Existing=ReadDocumentFile(Request->destination_,Context,Unlimited);if(!Existing.HasValue())return {Existing.Failure(),{}};
-                    Expectation={true,Existing.Value().source_.id_.revision_};ContentHash=Existing.Value().hash_;
-                }
-                auto Result=SaveTextFile(Request->destination_,Bytes,Expectation,ContentHash,Context,Image,Unlimited);
+                auto Result=SaveTextFile(Request->destination_,Bytes,Expected,Hash,Context,Image,Unlimited,Request->overwrite_);
                 const auto Fingerprint=Result.HasValue()?mrst::ExternalChangeWatcher::fingerprintOf(Request->destination_):mrst::ExternalChangeWatcher::Fingerprint{};
                 return {std::move(Result),std::move(Bytes),Fingerprint};
             } catch(const std::exception&) {return {storage::Error{storage::ErrorCategory::Unavailable,"document-save-worker-failed"},{}};}
@@ -2521,8 +2514,11 @@ namespace hc::document
         QJsonArray Tabs, Pending;
         for (const auto& Tab : documents_) {
             auto State = Tab->session_->Snapshot(); auto Capability = Tab->session_->Capabilities();
+            auto InputHash = QString::fromLatin1(Tab->input_.hash_.toHex());
             if(Tab->pane_->IsProcessDocument()){
-                const auto View=Tab->pane_->ViewState();Capability.save_=Tab->originalSave_ && Tab->pane_->CanEditEpub();Capability.saveAs_=Tab->pane_->CanEditEpub();
+                const auto View=Tab->pane_->ViewState();
+                if (Tab->pane_->IsHwp()) InputHash = View["inputSha256"].toString();
+                Capability.save_=Tab->originalSave_ && Tab->pane_->CanEditEpub();Capability.saveAs_=Tab->pane_->CanEditEpub();
                 if(!View["error"].toString().isEmpty())State.error_=storage::Error{storage::ErrorCategory::Unavailable,View["error"].toString().toStdString()};
                 if(State.error_)State.lifecycle_=DocumentLifecycle::Failed;
                 else if(!View["ready"].toBool())State.lifecycle_=DocumentLifecycle::Opening;
@@ -2530,7 +2526,7 @@ namespace hc::document
             const auto Code = !Tab->error_.isEmpty() ? Tab->error_ : State.error_ ? QString::fromStdString(State.error_->code_) : !State.cleanupErrors_.empty() ? QString("document-saved-cleanup-warning") : QString{};
             QJsonArray Cleanup; for (const auto& Issue : State.cleanupErrors_) Cleanup.append(QString::fromStdString(Issue.code_));
             Tabs.append(QJsonObject{{"documentId", Tab->id_}, {"path", Tab->path_},
-                {"displayName", documentName(*Tab)}, {"inputSha256", QString::fromLatin1(Tab->input_.hash_.toHex())},
+                {"displayName", documentName(*Tab)}, {"inputSha256", InputHash},
                 {"sourceReady", Tab->pane_->IsEpub() && !Tab->loading_ && !Tab->closeRequested_ && !closingWorkspace_ && !Tab->input_.hash_.isEmpty() && Tab->error_.isEmpty()},
                 {"textPresentationReady", Tab->loading_ && !Tab->closeRequested_ && Tab->pane_->HasTextLoadingPreview()},
                 {"imagePresentationReady", !Tab->closeRequested_ && !closingWorkspace_ && Code.isEmpty()

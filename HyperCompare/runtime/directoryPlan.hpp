@@ -2,9 +2,16 @@
 #include "directory.hpp"
 #include "commonLibs/storage/writableStorage.hpp"
 #include <QJsonObject>
+#include <QSet>
 
 namespace hc::compare
 {
+    struct DirectoryTransferScope
+    {
+        explicit DirectoryTransferScope(const QStringList& Paths);
+        bool Contains(const QString& FoldedPath) const;
+        QSet<QString> selected_, parents_;
+    };
     struct Request;
     struct Result;
     constexpr qsizetype directoryPlanLimit = 64 * 1024 * 1024;

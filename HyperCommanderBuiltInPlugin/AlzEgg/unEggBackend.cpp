@@ -204,16 +204,28 @@ public:
         if (!Archive.selected_) return Failure("unegg-entry-missing", ErrorCategory::NotFound);
         const auto Destination = QString::fromStdString(Output);
         if (!QFileInfo(Destination).isAbsolute() || Destination.contains(QChar::Null)) return Failure("unegg-output-path", ErrorCategory::InvalidRequest);
-        // The SDK has a MAX_PATH output buffer. Stage independently of the
-        // destination depth, then publish through QSaveFile; RAII removes staging.
-        QTemporaryDir Directory(QDir::tempPath() + "/hc-egg-XXXXXX");
-        if (!Directory.isValid()) return Failure("unegg-staging-directory");
-        Archive.output_ = QDir::toNativeSeparators(Directory.filePath("payload")); Archive.expected_ = Expected.size_; Archive.extracting_ = true;
+        // Keep the SDK's short output path on the destination volume when possible.
+        const auto LocalTemplate = QFileInfo(Destination).dir().filePath("hc-egg-XXXXXX");
+        std::unique_ptr<QTemporaryDir> Directory;
+        if (LocalTemplate.size() + 8 < MAX_PATH) Directory = std::make_unique<QTemporaryDir>(LocalTemplate);
+        const bool Local = Directory && Directory->isValid();
+        if (!Local) Directory = std::make_unique<QTemporaryDir>(QDir::tempPath() + "/hc-egg-XXXXXX");
+        if (!Directory->isValid()) return Failure("unegg-staging-directory");
+        Archive.output_ = QDir::toNativeSeparators(Directory->filePath("payload")); Archive.expected_ = Expected.size_; Archive.extracting_ = true;
         if (Archive.output_.size() >= MAX_PATH) return Failure("unegg-output-path-limit", ErrorCategory::Unsupported);
         auto Done = Archive.ResultOf(Archive.api_.extract_(Archive.handle_)); if (!Done.HasValue()) return Done;
         if (!Archive.selectedSeen_ || !Archive.selectedFinished_) return Failure("unegg-selection-incomplete");
         QFile Input(Archive.output_);
         if (!Input.open(QIODevice::ReadOnly) || uint64_t(Input.size()) != Expected.size_) return Failure("unegg-output-size");
+        if (const auto Stop = Context.Check({"unegg"})) return *Stop;
+        if (Local) {
+            Input.close();
+            const auto From = Archive.output_.toStdWString(), To = QDir::toNativeSeparators(Destination).toStdWString();
+            if (QFileInfo::exists(Destination)) {
+                if (ReplaceFileW(To.c_str(), From.c_str(), nullptr, 0, nullptr, nullptr)) return Unit{};
+            } else if (MoveFileExW(From.c_str(), To.c_str(), MOVEFILE_WRITE_THROUGH)) return Unit{};
+            if (!Input.open(QIODevice::ReadOnly)) return Failure("unegg-output-open");
+        }
         QSaveFile Target(Destination); Target.setDirectWriteFallback(false);
         if (!Target.open(QIODevice::WriteOnly)) return Failure("unegg-output-open");
         uint64_t Copied = 0;

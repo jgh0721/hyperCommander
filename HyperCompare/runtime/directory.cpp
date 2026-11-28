@@ -188,8 +188,52 @@ namespace hc::compare
             return equal;
         }
 
+        std::array<QString, 3> threeWayBytes(const std::array<storage::EntrySnapshot, 3>& Entries,
+            const Budget& Limits, const ByteProgress& Report)
+        {
+            const auto Context = context(Limits);
+            std::array<std::shared_ptr<storage::IStorageProvider>, 3> Providers;
+            std::array<storage::ResourceId, 3> Ids;
+            std::array<std::shared_ptr<storage::IReadStream>, 3> Streams;
+            for (int Side = 0; Side < 3; ++Side) {
+                Providers[Side] = reader(QString::fromStdString(Entries[Side].locator_.root_));
+                Ids[Side] = require(Providers[Side]->Resolve(Entries[Side].locator_, Context).get()).id_;
+                if (Ids[Side].revision_ != Entries[Side].id_.revision_) throw Failure("ChangedDuringRead");
+                Streams[Side] = require(Providers[Side]->OpenRead(Ids[Side], Context).get());
+            }
+            const auto Size = Entries[0].size_;
+            std::array<bool, 3> Equal{true, true, true};
+            std::array<std::vector<std::byte>, 3> Blocks;
+            if (Report) Report(0, Size);
+            for (std::uint64_t Offset = 0; Offset < Size && (Equal[0] || Equal[1] || Equal[2]);) {
+                Limits.Check();
+                const auto Count = std::min<std::uint64_t>(Size - Offset, 1024 * 1024);
+                for (int Side = 0; Side < 3; ++Side) {
+                    if ((Side == 0 && !Equal[0] && !Equal[1]) || (Side == 1 && !Equal[0] && !Equal[2])
+                        || (Side == 2 && !Equal[1] && !Equal[2])) continue;
+                    auto& Block = Blocks[Side]; Block.clear();
+                    while (Block.size() < Count) {
+                        auto Chunk = require(Streams[Side]->Read(size_t(Count - Block.size()), Context).get());
+                        if (Chunk.bytes_.empty() || Chunk.bytes_.size() > Count - Block.size()) throw Failure("ChangedDuringRead");
+                        if (Block.empty()) Block = std::move(Chunk.bytes_);
+                        else Block.insert(Block.end(), Chunk.bytes_.begin(), Chunk.bytes_.end());
+                        if (Chunk.eof_ && Offset + Block.size() != Size) throw Failure("ChangedDuringRead");
+                    }
+                }
+                Equal[0] = Equal[0] && Blocks[0] == Blocks[1];
+                Equal[1] = Equal[1] && Blocks[0] == Blocks[2];
+                Equal[2] = Equal[2] && Blocks[1] == Blocks[2];
+                Offset += Count;
+                if (Report) Report(Offset, Size);
+            }
+            for (int Side = 0; Side < 3; ++Side)
+                if (require(Providers[Side]->Stat(Ids[Side], Context).get()).id_.revision_ != Ids[Side].revision_)
+                    throw Failure("ChangedDuringRead");
+            return {Equal[0] ? "Equal" : "Different", Equal[1] ? "Equal" : "Different", Equal[2] ? "Equal" : "Different"};
+        }
+        using DecodedRow = std::array<std::optional<std::optional<QString>>, 3>;
         QString textRelation(const storage::EntrySnapshot& A, const storage::EntrySnapshot& B,
-            const QString& EncodingA, const QString& EncodingB, bool RawEqual, const Budget& Limits)
+            const QString& EncodingA, const QString& EncodingB, bool RawEqual, const Budget& Limits, DecodedRow& Cache, int SideA, int SideB)
         {
             constexpr qsizetype maxTextBytes = 16 * 1024 * 1024;
             if (A.size_ > maxTextBytes || B.size_ > maxTextBytes) return RawEqual ? "Equal" : "Different";
@@ -218,8 +262,10 @@ namespace hc::compare
                 Limits.Check(); if (!decoded.HasValue()) return {};
                 return decoded.Value().text_;
             };
-            const auto a = decode(A, EncodingA); if (!a) return RawEqual ? "Equal" : "Different";
-            const auto b = decode(B, EncodingB); if (!b) return RawEqual ? "Equal" : "Different";
+            if (!Cache[SideA]) Cache[SideA].emplace(decode(A, EncodingA));
+            const auto& a = *Cache[SideA]; if (!a) return RawEqual ? "Equal" : "Different";
+            if (!Cache[SideB]) Cache[SideB].emplace(decode(B, EncodingB));
+            const auto& b = *Cache[SideB]; if (!b) return RawEqual ? "Equal" : "Different";
             return *a == *b ? (RawEqual ? "Equal" : "Equivalent") : "Different";
         }
         QString relative(const DirectoryEntry* Entry)
@@ -232,7 +278,7 @@ namespace hc::compare
                 {"reparse", bool(Entry->attributes_ & FILE_ATTRIBUTE_REPARSE_POINT)}, {"linkTarget", Entry->link_ ? Entry->link_->target_ : QString{}}};
         }
         QString relation(const DirectoryEntry* A, const DirectoryEntry* B,
-            const DirectorySnapshot& RootA, const DirectorySnapshot& RootB, const Request& Input, int SideA, int SideB, const Budget& Limits, const ByteProgress& Report)
+            const DirectorySnapshot& RootA, const DirectorySnapshot& RootB, const Request& Input, int SideA, int SideB, const Budget& Limits, const ByteProgress& Report, DecodedRow& Decoded, std::optional<bool> KnownEqual)
         {
             if (!A && !B) return "Equal";
             if (!A) return "RightOnly";
@@ -246,10 +292,10 @@ namespace hc::compare
             if (Input.directory_.level_ == "metadata")
                 return A->size_ == B->size_ && A->modifiedUtcMs_ == B->modifiedUtcMs_ ? "Equal" : "Different";
             const auto a = RootA.Expand(*A), b = RootB.Expand(*B);
-            const bool rawEqual = sameContent(a, b, Limits, Report);
+            const bool rawEqual = KnownEqual ? *KnownEqual : sameContent(a, b, Limits, Report);
             const auto codecA = InputEncoding(Input, SideA), codecB = InputEncoding(Input, SideB);
             if (Input.directory_.level_ != "text" || (rawEqual && codecA == codecB)) return rawEqual ? "Equal" : "Different";
-            return textRelation(a, b, codecA, codecB, rawEqual, Limits);
+            return textRelation(a, b, codecA, codecB, rawEqual, Limits, Decoded, SideA, SideB);
         }
     }
     namespace
@@ -454,21 +500,37 @@ namespace hc::compare
                 progress.currentPath_ = (entries[0] ? entries[0] : entries[1] ? entries[1] : entries[2])->path_;
                 progress.comparedBytes_ = Done; progress.fileBytes_ = Total; flush(false);
             };
-            const auto safeRelation = [&](int A, int B) -> QString {
+            DecodedRow Decoded;
+            std::optional<std::array<QString, 3>> Relations;
+            const auto safeRelation = [&](int A, int B, int Pair) -> QString {
                 if (!errors.isEmpty()) return "Error";
-                try { return relation(entries[A], entries[B], (*captured)[A], (*captured)[B], Input, A, B, Limits, Report); }
+                try { return relation(entries[A], entries[B], (*captured)[A], (*captured)[B], Input, A, B, Limits, Report, Decoded,
+                    Relations ? std::optional<bool>((*Relations)[Pair] == "Equal") : std::nullopt); }
                 catch (const Failure& error)
                 {
                     if (!recoverable(error)) throw;
                     errors.append(QJsonObject{{"path", key}, {"error", QString::fromStdString(error.code_)}}); return "Error";
                 }
             };
-            const auto lr = safeRelation(0, 1);
+            if (three && entries[0] && Input.directory_.level_ != "metadata" && errors.isEmpty()
+                && std::all_of(entries.begin(), entries.end(), [&](const auto* Entry) {
+                    return Entry && !Entry->directory_ && !(Entry->attributes_ & FILE_ATTRIBUTE_REPARSE_POINT)
+                        && Entry->size_ == entries[0]->size_ && Entry->path_ == entries[0]->path_;
+                })) {
+                try {
+                    Relations = threeWayBytes({(*captured)[0].Expand(*entries[0]), (*captured)[1].Expand(*entries[1]),
+                        (*captured)[2].Expand(*entries[2])}, Limits, Report);
+                } catch (const Failure& Error) {
+                    if (!recoverable(Error)) throw;
+                    errors.append(QJsonObject{{"path", key}, {"error", QString::fromStdString(Error.code_)}});
+                }
+            }
+            const auto lr = safeRelation(0, 1, 0);
             QString status = lr, lb, rb;
             if (three)
             {
-                lb = safeRelation(0, 2);
-                rb = safeRelation(1, 2);
+                lb = safeRelation(0, 2, 1);
+                rb = safeRelation(1, 2, 2);
                 if (independent) status = DirectoryContentEqual(lr) && DirectoryContentEqual(lb) && DirectoryContentEqual(rb) ? ((lr == "Equivalent" || lb == "Equivalent" || rb == "Equivalent") ? "Equivalent" : "Equal") : (lr == "TypeConflict" || lb == "TypeConflict" || rb == "TypeConflict") ? "TypeConflict" : "Different";
                 else if (DirectoryContentEqual(lr)) status = DirectoryContentEqual(lb) ? lr : !entries[0] ? "BothDeleted" : "BothSame";
                 else if (DirectoryContentEqual(lb)) status = !entries[1] ? "RightDeleted" : !entries[2] ? "RightAdded" : "RightChanged";

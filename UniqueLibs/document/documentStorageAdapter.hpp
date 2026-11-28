@@ -37,12 +37,12 @@ namespace hc::document
         storage::EntrySnapshot source_;
         QByteArray hash_;
     };
-    storage::Result<TextInput> ReadDocumentFile(const QString& Path, storage::OperationContext Context = {}, bool Unlimited = false, std::function<void(QImage)> Preview = {}, QSize PreviewBounds = {1024,1024}, std::function<void(QString)> TextPreview = {}, QJsonObject ReadPrefix = {}, bool DeferOriginal = false);
+    storage::Result<TextInput> ReadDocumentFile(const QString& Path, storage::OperationContext Context = {}, bool Unlimited = false, std::function<void(QImage)> Preview = {}, QSize PreviewBounds = {1024,1024}, std::function<void(QString)> TextPreview = {}, QJsonObject ReadPrefix = {}, bool DeferOriginal = false, const QString& Encoding = {});
     storage::Result<TextInput> ReadTextFile(const QString& Path, storage::OperationContext Context = {});
     // Decodes Input.bytes_ (detected when Encoding is empty) into text_, encoding_, bom_ and eol_.
     storage::Result<TextInput> DecodeTextInput(TextInput Input, const QString& Encoding = {});
     storage::Result<LocalSaveResult> SaveTextFile(const QString& Path, const QByteArray& Bytes,
         storage::DestinationExpectation Expected, const QByteArray& ExpectedHash,
-        storage::OperationContext Context = {}, bool Image = false, bool Unlimited = false);
+        storage::OperationContext Context = {}, bool Image = false, bool Unlimited = false, bool InspectOverwrite = false);
     QByteArray EncodeText(const QString& Text, bool Bom, const QString& Eol);
 }

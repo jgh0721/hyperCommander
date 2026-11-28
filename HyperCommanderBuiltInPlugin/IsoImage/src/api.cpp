@@ -77,10 +77,14 @@ int hcIsoBuildEx(const char* StagingPath, const HcIsoSource* Sources, uint64_t C
 }
 int hcIsoBuildWithMetadata(const char* StagingPath, const HcIsoSource* Sources, uint64_t Count, const HcIsoOptionsEx* Options, const HcIsoMetadata* Metadata)
 {
+    return hcIsoRebuild(StagingPath, Sources, Count, Options, Metadata, nullptr, nullptr);
+}
+int hcIsoRebuild(const char* StagingPath, const HcIsoSource* Sources, uint64_t Count, const HcIsoOptionsEx* Options, const HcIsoMetadata* Metadata, HcIsoImage* Base, const uint64_t* Ordinals)
+{
     return Boundary([&] {
         hc::iso::Require(Options && Options->structSize_ == sizeof(*Options) && Options->version_ == 1
             && !(Options->flags_ & ~(HC_ISO_SHARE_DUPLICATE_CONTENTS | HC_ISO_EXPLICIT_TIMESTAMP | HC_ISO_VERIFY_STRUCTURE_ONLY)), "Unsupported extended build options", HC_ISO_UNSUPPORTED);
-        hc::iso::Writer(Sources, Count, Options->base_, Options->flags_, Metadata).Write(hc::iso::DiskPath(StagingPath));
+        hc::iso::Writer(Sources, Count, Options->base_, Options->flags_, Metadata, Base ? &Base->reader_ : nullptr, Ordinals).Write(hc::iso::DiskPath(StagingPath));
     });
 }
 }

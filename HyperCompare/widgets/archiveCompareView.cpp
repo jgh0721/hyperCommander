@@ -181,7 +181,23 @@ namespace hc::compare
         run([input = input_, current = session_, row](const Budget& Limits) {
             auto next = std::make_shared<ArchiveSession>(*current); std::array<QByteArray, 2> bytes; bool nested = true;
             if (QStringList{"docx", "xlsx", "pptx"}.contains(QFileInfo(row["path"].toString()).suffix().toLower())) nested = false;
-            for (int side = 0; side < 2; ++side) { const auto entry = row[side ? "right" : "left"].toObject(); if (entry.isEmpty()) { nested = false; continue; } if (entry["directory"].toBool()) throw Failure("ArchiveDirectorySelectChildren"); const auto value = ArchiveOperation(input, *next, {{"operation", "read"}, {"side", side}, {"ordinal", entry["ordinal"]}}, Limits); auto decoded = QByteArray::fromBase64Encoding(value["bytes"].toString().toLatin1(), QByteArray::AbortOnBase64DecodingErrors); if (!decoded) throw Failure("ArchiveWorkerProtocol"); bytes[side] = std::move(decoded.decoded); nested &= bytes[side].startsWith("PK") || bytes[side].startsWith("Rar!") || bytes[side].startsWith(QByteArray::fromHex("377abcaf271c")); }
+            QJsonArray Ordinals;
+            for (int Side = 0; Side < 2; ++Side) {
+                const auto Entry = row[Side ? "right" : "left"].toObject();
+                if (Entry["directory"].toBool()) throw Failure("ArchiveDirectorySelectChildren");
+                Ordinals.append(Entry.isEmpty() ? QJsonValue(QJsonValue::Null) : Entry.value("ordinal"));
+            }
+            const auto Reply = ArchiveOperation(input, *next, {{"operation", "read-pair"}, {"ordinals", Ordinals}}, Limits);
+            const auto Contents = Reply["contents"].toArray();
+            if (Contents.size() != 2) throw Failure("ArchiveWorkerProtocol");
+            for (int Side = 0; Side < 2; ++Side) {
+                if (Ordinals[Side].isNull()) { nested = false; continue; }
+                if (!Contents[Side].isString()) throw Failure("ArchiveWorkerProtocol");
+                auto Decoded = QByteArray::fromBase64Encoding(Contents[Side].toString().toLatin1(), QByteArray::AbortOnBase64DecodingErrors);
+                if (!Decoded) throw Failure("ArchiveWorkerProtocol");
+                bytes[Side] = std::move(Decoded.decoded);
+                nested &= bytes[Side].startsWith("PK") || bytes[Side].startsWith("Rar!") || bytes[Side].startsWith(QByteArray::fromHex("377abcaf271c"));
+            }
             if (nested) { for (int side = 0; side < 2; ++side) next->members_[side].append(row[side ? "right" : "left"].toObject()["ordinal"]); next->comparison_ = ArchiveOperation(input, *next, {}, Limits); return Response{next}; }
             const auto isArchive = [](const QByteArray& Bytes) { return Bytes.startsWith("PK") || Bytes.startsWith("Rar!") || Bytes.startsWith(QByteArray::fromHex("377abcaf271c")); };
             for (int side = 0; side < 2; ++side) if (row[side ? "right" : "left"].toObject().isEmpty() && isArchive(bytes[1 - side])) bytes[side] = QByteArray::fromHex("504b0506") + QByteArray(18, '\0');

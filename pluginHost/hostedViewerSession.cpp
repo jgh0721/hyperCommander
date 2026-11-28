@@ -153,6 +153,21 @@ namespace hc::plugins
                 {"sourceLocator", QString::fromStdString(Serialize(Provider->Describe().locator_))},
                 {"bytes", QString::fromLatin1(QByteArray(reinterpret_cast<const char*>(Bytes.data()), qsizetype(Bytes.size())).toBase64())}};
         }
+        Result<QByteArray> CopyArchiveDraft(const QString& Source, const QString& Target, const OperationContext& Context)
+        {
+            QFile Input(Source), Output(Target);
+            if (!Input.open(QIODevice::ReadOnly) || !Output.open(QIODevice::WriteOnly | QIODevice::NewOnly))
+                return Invalid("archive-draft-copy");
+            hc::crypto::Sha256 Hash;
+            while (!Input.atEnd()) {
+                if (auto Stop = Context.Check({"archive-draft"})) return *Stop;
+                const auto Chunk = Input.read(1024 * 1024);
+                if (Chunk.isEmpty() || Output.write(Chunk) != Chunk.size()) return Invalid("archive-draft-copy");
+                Hash.AddData(Chunk);
+            }
+            if (Input.error() != QFileDevice::NoError || !Output.flush()) return Invalid("archive-draft-copy");
+            return Hash.Result();
+        }
         Result<QByteArray> DraftHash(const QString& Path)
         {
             // Refuse inspection while any other handle can still write the draft.
@@ -660,9 +675,9 @@ namespace hc::plugins
                     ExternalDraft = std::make_shared<hc::document::ArchiveDraftDirectory>(hc::document::ArchiveDraftRoot());
                     if (!ExternalDraft->isValid() || !QDir(ExternalDraft->path()).mkdir("content")) return Invalid("archive-draft-directory");
                     ExternalPath = ExternalDraft->filePath("content/" + QFileInfo(QString::fromUtf8(Entry->name_)).fileName());
-                    if (!QFile::copy(QString::fromStdString(Lease->LocalPath()), ExternalPath)
-                        || !QFile::setPermissions(ExternalPath, QFileDevice::ReadOwner | QFileDevice::WriteOwner)) return Invalid("archive-draft-copy");
-                    auto Hash = DraftHash(ExternalPath); if (!Hash.HasValue()) return Hash.Failure();
+                    auto Hash = CopyArchiveDraft(QString::fromStdString(Lease->LocalPath()), ExternalPath, Context);
+                    if (!Hash.HasValue()) return Hash.Failure();
+                    if (!QFile::setPermissions(ExternalPath, QFileDevice::ReadOwner | QFileDevice::WriteOwner)) return Invalid("archive-draft-copy");
                     ExternalBaseline = Hash.Value(); ExternalWriteback = ArchiveSource->GetArchiveWriteback();
                     // Preserve before granting the plugin write access, including crashes/forced shutdown.
                     ExternalDraft->setAutoRemove(false);

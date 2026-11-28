@@ -105,12 +105,12 @@ namespace hc::compare
             }
             return result;
         }
-        Evidence capture(const DirectorySnapshot& Snapshot, const Budget& Limits, storage::CopyOptions Copy)
+        Evidence capture(const DirectorySnapshot& Snapshot, const Budget& Limits, storage::CopyOptions Copy, const std::optional<DirectoryTransferScope>& Scope)
         {
             Evidence result;
             result.insert({}, DirectoryEntryEvidence(Snapshot.entry_, Limits, Copy));
             for (auto it = Snapshot.entries_.cbegin(); it != Snapshot.entries_.cend(); ++it)
-                result.insert(it.key(), DirectoryEntryEvidence(Snapshot.Expand(*it), Limits, Copy));
+                if (!Scope || Scope->Contains(it.key())) result.insert(it.key(), DirectoryEntryEvidence(Snapshot.Expand(*it), Limits, Copy));
             return result;
         }
         void validateEvidence(const Evidence& Expected, const Evidence& Actual)
@@ -312,7 +312,8 @@ namespace hc::compare
         const auto plan = json(bytes); Value.directoryPlan_ = plan;
         if (!Input.applyPlanDigest_.isEmpty() && Input.applyPlanDigest_ != QString::fromLatin1(hc::crypto::Sha256::Hash(QJsonDocument(plan).toJson(QJsonDocument::Compact)).toHex()))
             throw Failure("DirectoryPlanChanged");
-        const bool extended = plan["schemaVersion"] == 4;
+        const bool scoped = plan["schemaVersion"] == 5;
+        const bool extended = scoped || plan["schemaVersion"] == 4;
         const bool transfer = plan["schemaVersion"] == 3 || (extended && plan.contains("transfer"));
         const bool textMerge = plan["schemaVersion"] == 2 || (extended && !transfer);
         storage::CopyOptions copyPolicy{false, true, false, false};
@@ -323,6 +324,16 @@ namespace hc::compare
             copyPolicy = {copy["metadata"].toBool(), true, copy["acl"].toBool(), copy["streams"].toBool()};
         }
         QStringList expectedKeys{"kind", "schemaVersion", "roots", "output", "include", "exclude", "overwrite", "mirror", "actions"};
+        std::optional<DirectoryTransferScope> scope;
+        if (scoped) {
+            expectedKeys.append("selection");
+            QStringList paths;
+            if (!transfer || !plan["selection"].isArray()) throw Failure("DirectorySchemaInvalid");
+            for (const auto& path : plan["selection"].toArray())
+                paths.append(relative(QJsonObject{{"path", path}}));
+            if (paths.isEmpty()) throw Failure("DirectorySchemaInvalid");
+            scope.emplace(paths);
+        }
         if (extended) expectedKeys.append("copyPolicy");
         if (transfer) expectedKeys.append("transfer");
         if (textMerge) expectedKeys.append("textMerge"); keys(plan, expectedKeys);
@@ -358,8 +369,8 @@ namespace hc::compare
             const auto path = CheckedDirectoryPath(text(root, "path"));
             if (DirectoryPathsOverlap(path, output) || DirectoryPathsOverlap(path, journalPath) || DirectoryPathsOverlap(path, planPath)) throw Failure("DirectoryOutputOverlapsInput");
             roots.push_back(CaptureDirectory(path, policy, Limits)); evidence.push_back(inventory(root, copyPolicy));
-            validateEvidence(evidence.back(), capture(roots.back(), Limits, copyPolicy));
-            for (auto it = roots.back().entries_.cbegin(); it != roots.back().entries_.cend(); ++it) candidates.insert(it.key());
+            validateEvidence(evidence.back(), capture(roots.back(), Limits, copyPolicy, scope));
+            for (auto it = roots.back().entries_.cbegin(); it != roots.back().entries_.cend(); ++it) if (!scope || scope->Contains(it.key())) candidates.insert(it.key());
         }
         if (transfer || plan["mirror"].toBool()) for (auto it = expected.cbegin(); it != expected.cend(); ++it) if (!it.key().isEmpty()) candidates.insert(it.key());
         std::vector<Action> removals, directories, copies;
@@ -482,7 +493,7 @@ namespace hc::compare
         }
         else if (QFileInfo::exists(journalPath)) throw Failure("DirectoryJournalExistsUseResume");
         Evidence actual;
-        if (QFileInfo::exists(output)) actual = capture(CaptureDirectory(output, {}, Limits), Limits, copyPolicy);
+        if (QFileInfo::exists(output)) actual = capture(CaptureDirectory(output, {}, Limits), Limits, copyPolicy, scope);
         validateEvidence(expected, actual);
         for (const auto& snapshot : roots) ValidateDirectory(snapshot, policy, Limits);
         if (Input.dryRun_) { Value.outcome_ = "Validated"; Value.exitCode_ = 0; Value.completion_ = "Complete"; return; }

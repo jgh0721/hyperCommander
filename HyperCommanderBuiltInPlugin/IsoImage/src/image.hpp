@@ -99,6 +99,8 @@ struct Node {
     HcIsoMetadata metadata_{};
     std::string name_, path_, isoName_;
     fs::path source_;
+    Reader* base_ = nullptr;
+    size_t ordinal_ = SIZE_MAX;
     fs::file_time_type modified_{};
     uint64_t size_ = 0;
     bool directory_ = false;
@@ -114,10 +116,10 @@ struct Node {
 struct Payload { size_t sourceNode_; uint32_t dataBlock_ = 0; };
 class Writer {
 public:
-    Writer(const HcIsoSource* Sources, uint64_t Count, const HcIsoOptions& Options, uint32_t Flags = 0, const HcIsoMetadata* Metadata = nullptr);
+    Writer(const HcIsoSource* Sources, uint64_t Count, const HcIsoOptions& Options, uint32_t Flags = 0, const HcIsoMetadata* Metadata = nullptr, Reader* Base = nullptr, const uint64_t* Ordinals = nullptr);
     void Write(const fs::path& Path);
 private:
-    void inventory(const HcIsoSource* Sources, uint64_t Count, const HcIsoMetadata* Metadata);
+    void inventory(const HcIsoSource* Sources, uint64_t Count, const HcIsoMetadata* Metadata, Reader* Base, const uint64_t* Ordinals);
     void connectPayloads();
     bool hasJoliet() const { return options_.profile_ == HC_ISO_9660_JOLIET || options_.profile_ == HC_ISO_UDF_BRIDGE; }
     bool hasUdf() const { return options_.profile_ == HC_ISO_UDF_BRIDGE || options_.profile_ == HC_ISO_UDF_NO_JOLIET; }

@@ -83,11 +83,27 @@ Result<RenameRecord> Read(const QString& Directory, const QString& Id, bool Summ
     return Record;
 }
 
+QSet<int> StagedRows(const RenameRecord& Record)
+{
+    QSet<QString> Sources, Targets;
+    for (const auto& Row : Record.rows_) {
+        Sources.insert(Row.source_.path_.toCaseFolded());
+        Targets.insert(Row.target_.toCaseFolded());
+    }
+    QSet<int> Result;
+    for (int I = 0; I < Record.rows_.size(); ++I) {
+        const auto& Row = Record.rows_[I];
+        if (Row.source_.path_ != Row.target_ && (Sources.contains(Row.target_.toCaseFolded()) || Targets.contains(Row.source_.path_.toCaseFolded())))
+            Result.insert(I);
+    }
+    return Result;
+}
+
 class RenameTask final : public IJobTask {
 public:
     RenameTask(QString Directory, RenameRecord Record, bool Recovery, bool Restore)
         : directory_(std::move(Directory)), record_(std::move(Record)), recovery_(Recovery), restore_(Restore),
-          lock_(RecordPath(directory_, record_.id_, ".lock")) { lock_.setStaleLockTime(0); }
+          lock_(RecordPath(directory_, record_.id_, ".lock")) { lock_.setStaleLockTime(0); staged_ = StagedRows(record_); if (staged_.isEmpty()) phase_ = 1; }
     JobStep Advance(JobStepContext Context) override {
         record_.jobId_ = QString::fromStdString(Context.jobId_);
         if (!lockPath_.isEmpty()) {
@@ -163,7 +179,7 @@ public:
         if (phase_ < 2 && move_ < Count) {
             const auto I = move_++; const auto Desired = restore_ ? record_.rows_[I].source_.path_ : record_.rows_[I].target_;
             const auto Target = phase_ == 0 ? record_.temporary_[I] : Desired;
-            if (record_.rows_[I].source_.path_ != record_.rows_[I].target_ && current_[I] != Target) {
+            if ((phase_ != 0 || staged_.contains(I)) && record_.rows_[I].source_.path_ != record_.rows_[I].target_ && current_[I] != Target) {
                 auto Changed = move(I, Target); if (!Changed.isEmpty()) return fail(Changed);
             }
             if (move_ == Count) { ++phase_; move_ = 0; }
@@ -194,7 +210,7 @@ public:
             bool Restored = true;
             if (mutated_) {
                 for (int I = 0; I < int(handles_.size()); ++I)
-                    if (current_[I] != record_.rows_[I].source_.path_ && current_[I] != record_.temporary_[I]) {
+                    if (staged_.contains(I) && current_[I] != record_.rows_[I].source_.path_ && current_[I] != record_.temporary_[I]) {
                         const auto Error = move(I, record_.temporary_[I]);
                         if (!Error.isEmpty()) { Restored = false; Errors.push_back(Failure(Error)); }
                     }
@@ -271,6 +287,7 @@ private:
     QLockFile lock_;
     std::unique_ptr<Handle> log_;
     std::vector<std::unique_ptr<Handle>> parents_, handles_;
+    QSet<int> staged_;
     QStringList current_, candidates_;
     QString lockPath_;
     DWORD lockCode_ = 0;
@@ -282,7 +299,8 @@ PreparedJob Job(const QString& Directory, RenameRecord Record, bool Recovery, bo
     const auto Kind = LocalFolder(Record.folder_) ? LocatorKind::Local : LocatorKind::Smb;
     const auto Reserve = [&](const QString& Path) { Out.request_.resourceLanes_.push_back(FileOperationLane({Kind, Path.toStdString()})); };
     for (const auto& Row : Record.rows_) { Reserve(Row.source_.path_); Reserve(Row.target_); }
-    for (const auto& Temporary : Record.temporary_) Reserve(Temporary);
+    if (Recovery) for (const auto& Temporary : Record.temporary_) Reserve(Temporary);
+    else for (const auto I : StagedRows(Record)) Reserve(Record.temporary_[I]);
     Out.request_.metadata_.source_ = Record.folder_.toStdString(); Out.request_.metadata_.destination_ = Record.folder_.toStdString();
     Out.request_.metadata_.options_ = "rename-record=" + Record.id_.toStdString(); Out.request_.maxItemResults_ = 200;
     Out.request_.metadata_.kind_ = Recovery ? (Restore ? JobKind::RenameRestore : JobKind::RenameResume)

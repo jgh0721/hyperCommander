@@ -155,9 +155,10 @@ private slots:
         auto Task = std::move(Prepared.Value().task_); JobStepContext Context; Context.jobId_ = "hc-job-fixture";
         for (int I = 0; I < 30; ++I) {
             const auto Step = Task->Advance(Context); Context.committing_ = Step.next_ == JobState::Committing;
-            if (QFileInfo::exists(Record.Value().temporary_[0])) break;
+            QVERIFY(!QFileInfo::exists(Record.Value().temporary_[0]));
+            if (QFileInfo::exists(Rows[0].target_)) break;
         }
-        QVERIFY(QFileInfo::exists(Record.Value().temporary_[0])); QVERIFY(Task->Finalize(JobState::Cancelled).empty()); Task.reset();
+        QVERIFY(QFileInfo::exists(Rows[0].target_)); QVERIFY(Task->Finalize(JobState::Cancelled).empty()); Task.reset();
         for (int I = 0; I < 3; ++I) QVERIFY(Contents(Rows[I].source_.path_, I));
         QCOMPARE(ReadRenameRecord(Journal.path(), Id).Value().state_, RenameState::Restored);
         QVERIFY(QDir(Data.path()).entryList({"hc-rename-*", ".hc-rename-*"}, QDir::Files | QDir::Hidden).isEmpty());
@@ -242,7 +243,7 @@ private slots:
         const auto Id = IdOf(Prepared.Value()); const auto Lane = Prepared.Value().request_.resourceLanes_; auto Record = ReadRenameRecord(Journal.path(), Id); QVERIFY(Record.HasValue());
         JobScheduler Scheduler(std::make_shared<hc::commands::EventHub>(), 2); Prepared.Value().task_ = std::make_unique<PacedTask>(std::move(Prepared.Value().task_));
         auto Rename = Scheduler.Submit(std::move(Prepared.Value().request_), std::move(Prepared.Value().task_)); QVERIFY(Rename.HasValue());
-        QTRY_VERIFY_WITH_TIMEOUT(QFileInfo::exists(Record.Value().temporary_[0]), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(QFileInfo::exists(Rows[0].target_), 5000);
         QVERIFY(Scheduler.Pause(Rename.Value().id_, true).HasValue()); QTRY_COMPARE(Scheduler.Snapshot(Rename.Value().id_).Value().state_, JobState::Paused);
         JobRequest Sibling;
         Sibling.resourceLanes_ = {FileOperationLane({LocatorKind::Local, Data.filePath("unrelated.txt").toStdString()})};
@@ -251,7 +252,7 @@ private slots:
         QVERIFY(Independent.HasValue() && Independent.Value().completion_.wait_for(std::chrono::seconds(5)) == std::future_status::ready);
         QVERIFY(SiblingSeen.load());
         std::atomic<bool> Seen = false; JobRequest Other; Other.resourceLanes_ = Lane; auto Marker = Scheduler.Submit(std::move(Other), std::make_unique<LaneMarker>(Seen)); QVERIFY(Marker.HasValue());
-        QTest::qWait(100); QVERIFY(!Seen.load()); QVERIFY(QFileInfo::exists(Record.Value().temporary_[0]));
+        QTest::qWait(100); QVERIFY(!Seen.load()); QVERIFY(QFileInfo::exists(Rows[0].target_));
         QVERIFY(Scheduler.Cancel(Rename.Value().id_).HasValue()); QVERIFY(Rename.Value().completion_.wait_for(std::chrono::seconds(10)) == std::future_status::ready);
         QCOMPARE(Rename.Value().completion_.get().snapshot_.state_, JobState::Cancelled);
         QVERIFY(Marker.Value().completion_.wait_for(std::chrono::seconds(10)) == std::future_status::ready); QVERIFY(Seen.load());

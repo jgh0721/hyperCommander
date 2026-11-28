@@ -53,7 +53,7 @@ QByteArray EditModel::Read(const QString& Path)const {
     if(!media_.contains(Path))return {};if(replacements_.contains(Path))return replacements_[Path];
     try {const Cancellation Cancel;const auto Bytes=detail::Archive(edition_,Cancel,32*1024*1024).Read(Path);
         const auto Edition=publication_["sourceSha256"].toString();if(resourceHashEdition_!=Edition){resourceHashes_.clear();resourceHashEdition_=Edition;}
-        resourceHashes_[Path]=hc::crypto::Sha256::Hash(Bytes);return Bytes;
+        if (!resourceHashes_.contains(Path)) resourceHashes_[Path]=hc::crypto::Sha256::Hash(Bytes);return Bytes;
     }catch(const detail::Rejected&){return {};}
 }
 void EditModel::assign(const QString& Path,const QByteArray& Bytes) {
@@ -63,7 +63,14 @@ QString EditModel::Replace(const QString& Path,const QByteArray& Bytes) {
     if(!media_.contains(Path) || Bytes.isEmpty() || Bytes.size()>(media_[Path].startsWith("image/")?8*1024*1024:2*1024*1024))return "epub-edit-resource-budget";
     if(!imageValid(Bytes,media_[Path]))return "epub-edit-image-invalid-or-over-budget";
     qint64 Total=Bytes.size();for(auto I=replacements_.begin();I!=replacements_.end();++I)if(I.key()!=Path)Total+=I.value().size();if(Total>32*1024*1024)return "epub-edit-overlay-budget";
-    if(Read(Path)==Bytes)return {};auto Before=state();assign(Path,Bytes);record(std::move(Before));return {};
+    const auto Previous = Read(Path);
+    if (Previous.isNull() && !replacements_.contains(Path) && (resourceHashEdition_ != publication_["sourceSha256"].toString() || !resourceHashes_.contains(Path)))
+        return "epub-edit-resource-read";
+    if (Previous == Bytes) return {};
+    auto Before = state();
+    if (replacements_.contains(Path)) assign(Path, Bytes);
+    else replacements_[Path] = Bytes;
+    record(std::move(Before)); return {};
 }
 QString EditModel::ReplaceBatch(const QMap<QString, QByteArray>& Changes, const QByteArray& Expected) {
     if (Fingerprint() != Expected) return "epub-edit-revision-changed";
@@ -92,11 +99,14 @@ QByteArray EditModel::Fingerprint(const QMap<QString,QByteArray>& Draft)const {
     const auto Edition=publication_["sourceSha256"].toString();
     if(fingerprintEdition_==Edition && fingerprintChanges_==replacements_ && fingerprintDraft_==Draft)return fingerprint_;
     auto Changes=replacements_;
+    QMap<QString,QByteArray> DraftHashes;
     for(auto I=Draft.begin();I!=Draft.end();++I) {
         // Applying a saved draft back to the original resource must not change
         // its content identity. Read cached this small digest while opening it;
         // fingerprinting never reopens/decompresses the book on the GUI thread.
-        if(resourceHashEdition_==Edition && resourceHashes_.contains(I.key()) && resourceHashes_[I.key()]==hc::crypto::Sha256::Hash(I.value()))Changes.remove(I.key());
+        const auto Digest = hc::crypto::Sha256::Hash(I.value());
+        DraftHashes.insert(I.key(), Digest);
+        if(resourceHashEdition_==Edition && resourceHashes_.contains(I.key()) && resourceHashes_[I.key()]==Digest)Changes.remove(I.key());
         else Changes[I.key()]=I.value();
     }
     // Content equality includes the immutable edition, resource paths and bytes;
@@ -104,7 +114,8 @@ QByteArray EditModel::Fingerprint(const QMap<QString,QByteArray>& Draft)const {
     fingerprintEdition_=Edition;fingerprintChanges_=replacements_;fingerprintDraft_=Draft;
     if(Changes.isEmpty()){fingerprint_=QByteArray::fromHex(Edition.toLatin1());return fingerprint_;}
     hc::crypto::Sha256 Hash;Hash.AddData(Edition.toLatin1());
-    for(auto I=Changes.begin();I!=Changes.end();++I){Hash.AddData(I.key().toUtf8());Hash.AddData(QByteArray(1,0));Hash.AddData(hc::crypto::Sha256::Hash(I.value()).toHex());}fingerprint_=Hash.Result();return fingerprint_;
+    for(auto I=Changes.begin();I!=Changes.end();++I){Hash.AddData(I.key().toUtf8());Hash.AddData(QByteArray(1,0));const auto Known = DraftHashes.constFind(I.key());
+        Hash.AddData((Known == DraftHashes.cend() ? hc::crypto::Sha256::Hash(I.value()) : Known.value()).toHex());}fingerprint_=Hash.Result();return fingerprint_;
 }
 EditOutput EditModel::Export(const QMap<QString,QByteArray>& Draft,const Cancellation& Cancel)const {
     auto Changes=replacements_;for(auto I=Draft.begin();I!=Draft.end();++I){if(!media_.contains(I.key()) || I.value().isEmpty() || I.value().size()>(media_[I.key()].startsWith("image/")?8*1024*1024:2*1024*1024))return {{},"epub-edit-resource-budget",I.key()};Changes[I.key()]=I.value();}

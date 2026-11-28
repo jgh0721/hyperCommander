@@ -3,6 +3,7 @@
 // Ported from PyCdlib dr.py, headervd.py, path_table_record.py and layout/write
 // paths in pycdlib.py. Source snapshots and exclusive staging are C++ additions.
 #include "image.hpp"
+#include <optional>
 #include <cstring>
 #include <functional>
 #include <numeric>
@@ -61,7 +62,25 @@ std::string PrimaryName(const std::string& Name, bool Directory, size_t Suffix)
     return Result;
 }
 }
-Writer::Writer(const HcIsoSource* Sources, uint64_t Count, const HcIsoOptions& Options, uint32_t Flags, const HcIsoMetadata* Metadata) : options_(Options),
+namespace {
+bool SourceUnchanged(const Node& Item)
+{
+    return Item.base_ || (fs::is_regular_file(fs::symlink_status(Item.source_)) && fs::file_size(Item.source_) == Item.size_
+        && fs::last_write_time(Item.source_) == Item.modified_);
+}
+class PayloadReader {
+public:
+    explicit PayloadReader(const Node& Item) : item_(Item) { if (!Item.base_) disk_.emplace(Item.source_); }
+    void Read(uint64_t Offset, std::span<uint8_t> Bytes) {
+        if (disk_) disk_->Read(Offset, Bytes);
+        else Require(item_.base_->Read(item_.ordinal_, Offset, Bytes) == Bytes.size(), "Source image payload truncated");
+    }
+private:
+    const Node& item_;
+    std::optional<DiskReader> disk_;
+};
+}
+Writer::Writer(const HcIsoSource* Sources, uint64_t Count, const HcIsoOptions& Options, uint32_t Flags, const HcIsoMetadata* Metadata, Reader* Base, const uint64_t* Ordinals) : options_(Options),
     shareContents_((Flags & HC_ISO_SHARE_DUPLICATE_CONTENTS) != 0), explicitTimestamp_((Flags & HC_ISO_EXPLICIT_TIMESTAMP) != 0),
     verifyContents_((Flags & HC_ISO_VERIFY_STRUCTURE_ONLY) == 0)
 {
@@ -72,9 +91,9 @@ Writer::Writer(const HcIsoSource* Sources, uint64_t Count, const HcIsoOptions& O
     if (hasJoliet()) Require(label_.size() <= 16, "Joliet volume label exceeds 16 characters");
     if (hasUdf()) Require(label_.size() <= 30, "UDF volume label exceeds 30 characters");
     Bytes Check(12); Timestamp(Check, 0, options_.timestampUtc_, true, explicitTimestamp_);
-    inventory(Sources, Count, Metadata); connectPayloads(); layout();
+    inventory(Sources, Count, Metadata, Base, Ordinals); connectPayloads(); layout();
 }
-void Writer::inventory(const HcIsoSource* Sources, uint64_t Count, const HcIsoMetadata* Metadata)
+void Writer::inventory(const HcIsoSource* Sources, uint64_t Count, const HcIsoMetadata* Metadata, Reader* Base, const uint64_t* Ordinals)
 {
     Require(Count <= std::vector<size_t>().max_size() && (Sources || Count == 0), "Invalid source inventory");
     nodes_.push_back({}); nodes_[0].directory_ = true;
@@ -116,9 +135,14 @@ void Writer::inventory(const HcIsoSource* Sources, uint64_t Count, const HcIsoMe
             Require(!Paths.contains(Path), "File/directory collision");
             const auto Slash = Path.rfind('/'); const auto Parent = Directory(Slash == std::string::npos ? "" : Path.substr(0, Slash));
             Node Item; Item.path_ = Path; Item.name_ = Path.substr(Slash == std::string::npos ? 0 : Slash + 1); Item.parent_ = Parent;
-            Item.source_ = DiskPath(Source.diskPath_);
-            Require(fs::is_regular_file(fs::symlink_status(Item.source_)), "Source is not a regular file");
-            Item.size_ = fs::file_size(Item.source_); Item.modified_ = fs::last_write_time(Item.source_);
+            if (Ordinals && Ordinals[I] != UINT64_MAX) {
+                Require(Base && Ordinals[I] < Base->Entries().size() && !Base->Entries()[size_t(Ordinals[I])].directory_, "Invalid source image ordinal");
+                Item.base_ = Base; Item.ordinal_ = size_t(Ordinals[I]); Item.size_ = Base->Entries()[Item.ordinal_].size_;
+            } else {
+                Item.source_ = DiskPath(Source.diskPath_);
+                Require(fs::is_regular_file(fs::symlink_status(Item.source_)), "Source is not a regular file");
+                Item.size_ = fs::file_size(Item.source_); Item.modified_ = fs::last_write_time(Item.source_);
+            }
             Require(Item.size_ <= options_.maxImageBytes_ && payloadBytes_ <= UINT64_MAX - Item.size_, "Input size overflow");
             if (!shareContents_) Require(payloadBytes_ <= options_.maxImageBytes_ - Item.size_, "Input exceeds image budget");
             payloadBytes_ += Item.size_;
@@ -189,8 +213,7 @@ void Writer::connectPayloads()
     std::map<std::pair<uint64_t, uint64_t>, std::vector<size_t>> Candidates;
     Bytes Buffer, Other;
     const auto Snapshot = [](const Node& Item) {
-        Require(fs::is_regular_file(fs::symlink_status(Item.source_)) && fs::file_size(Item.source_) == Item.size_
-            && fs::last_write_time(Item.source_) == Item.modified_, "Source changed during duplicate comparison");
+        Require(SourceUnchanged(Item), "Source changed during duplicate comparison");
     };
     uint64_t Compared = 0;
     for (size_t Index = 0; Index < nodes_.size(); ++Index) {
@@ -201,7 +224,7 @@ void Writer::connectPayloads()
         if (Compare && Buffer.empty()) { Buffer.resize(1024 * 1024); Other.resize(Buffer.size()); }
         // A pair needs just one byte comparison. Fingerprinting both first adds two full reads.
         if (Compare && Sizes[Item.size_] > 2) {
-            DiskReader Input(Item.source_);
+            PayloadReader Input(Item);
             for (uint64_t Offset = 0; Offset < Item.size_;) {
                 const auto Count = size_t(std::min<uint64_t>(Buffer.size(), Item.size_ - Offset));
                 Input.Read(Offset, std::span(Buffer).first(Count));
@@ -214,7 +237,7 @@ void Writer::connectPayloads()
         if (Compare) {
             for (const auto Candidate : Candidates[{Item.size_, Fingerprint}]) {
                 const auto& Canonical = nodes_[payloads_[Candidate].sourceNode_]; Snapshot(Canonical);
-                DiskReader Left(Item.source_), Right(Canonical.source_);
+                PayloadReader Left(Item), Right(Canonical);
                 bool Equal = true;
                 for (uint64_t Offset = 0; Offset < Item.size_;) {
                     const auto Count = size_t(std::min<uint64_t>(Buffer.size(), Item.size_ - Offset));
@@ -307,8 +330,8 @@ void Writer::Write(const fs::path& Path)
         for (const auto& Payload : payloads_) {
             const auto& Item = nodes_[Payload.sourceNode_];
             Pulse(options_, Done, payloadBytes_ * 2);
-            Require(fs::file_size(Item.source_) == Item.size_ && fs::last_write_time(Item.source_) == Item.modified_, "Source changed before writing");
-            DiskReader Input(Item.source_);
+            Require(SourceUnchanged(Item), "Source changed before writing");
+            PayloadReader Input(Item);
             Stream.seekp(std::streamoff(uint64_t(Item.dataBlock_) * Block));
             for (uint64_t Offset = 0; Offset < Item.size_;) {
                 const auto Size = std::min<uint64_t>(Buffer.size(), Item.size_ - Offset);
@@ -316,7 +339,7 @@ void Writer::Write(const fs::path& Path)
                 Stream.write(reinterpret_cast<const char*>(Buffer.data()), std::streamsize(Size)); Require(bool(Stream), "ISO payload write failed", HC_ISO_IO);
                 Offset += Size; Done += Size; Pulse(options_, Done, payloadBytes_ * 2);
             }
-            Require(fs::file_size(Item.source_) == Item.size_ && fs::last_write_time(Item.source_) == Item.modified_, "Source changed while writing");
+            Require(SourceUnchanged(Item), "Source changed while writing");
         }
         // Extend to the final size after payload writes so a remote filesystem
         // need not initialize the entire data area ahead of the first file.
@@ -356,11 +379,11 @@ void Writer::Write(const fs::path& Path)
                 }
                 Require(Actual.embedded_.empty() && Covered == Item.size_, "Reopened extent coverage mismatch");
                 if (Namespace != HC_ISO_PRIMARY || !verifyContents_) {
-                    Require(fs::file_size(Item.source_) == Item.size_ && fs::last_write_time(Item.source_) == Item.modified_, "Source changed during verification");
+                    Require(SourceUnchanged(Item), "Source changed during verification");
                     Pulse(options_, Done, payloadBytes_ * 2);
                     continue;
                 }
-                DiskReader Input(Item.source_);
+                PayloadReader Input(Item);
                 for (uint64_t Offset = 0; Offset < Item.size_;) {
                     const auto Size = uint32_t(std::min<uint64_t>(Buffer.size(), Item.size_ - Offset));
                     Require(Image.Read(Found, Offset, std::span(Buffer).first(Size)) == Size, "Reopened payload truncated");
@@ -368,7 +391,7 @@ void Writer::Write(const fs::path& Path)
                     Require(std::equal(Buffer.begin(), Buffer.begin() + Size, Expected.begin()), "Reopened payload differs from source");
                     Offset += Size; Done = std::min(payloadBytes_ * 2, Done + Size); Pulse(options_, Done, payloadBytes_ * 2);
                 }
-                Require(fs::file_size(Item.source_) == Item.size_ && fs::last_write_time(Item.source_) == Item.modified_, "Source changed during verification");
+                Require(SourceUnchanged(Item), "Source changed during verification");
             }
         }
         Pulse(options_, payloadBytes_ * 2, payloadBytes_ * 2);

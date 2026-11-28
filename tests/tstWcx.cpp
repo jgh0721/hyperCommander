@@ -248,6 +248,14 @@ private slots:
         QCOMPARE(FileBytes(QDir(Output).filePath("alpha.txt")), ExpectedAlpha);
         QCOMPARE(FileBytes(QDir(Output).filePath("한글.txt")), QByteArray("한글!\r\n"));
         QCOMPARE(QDir(Output).entryList(QDir::Dirs | QDir::NoDotAndDotDot | QDir::Hidden | QDir::System).size(), 0);
+        // Reading just one member of a bulk-enabled mount must never extract its siblings.
+        auto Subset = MakeWcxReadProvider(Fixture().toStdString(), Location(Path), Directory.path().toStdString(), Backend, {}, true);
+        auto Selected = Subset->Resolve(Location(Path, "/alpha.txt"), {}).get(); QVERIFY(Selected.HasValue());
+        QVERIFY(Subset->PrepareReadBatch({Selected.Value()}, {}).get().HasValue());
+        auto SelectedStream = Subset->OpenRead(Selected.Value().id_, {}).get(); QVERIFY(SelectedStream.HasValue());
+        auto SelectedData = SelectedStream.Value()->Read(64, {}).get(); QVERIFY(SelectedData.HasValue());
+        QCOMPARE(Bytes(SelectedData.Value()), ExpectedAlpha); QCOMPARE(Backend->batches_, 2); QCOMPARE(Backend->singles_, 1);
+        SelectedStream.Value().reset(); QVERIFY(Subset->FinishReadBatch({}).get().HasValue());
         QVERIFY(Put(Path, "changed archive"));
     }
     void directSelectionReceiptRejectsChangedMapping()

@@ -11,6 +11,7 @@
 #include "imageBook.hpp"
 #include "UniqueLibs/nativeWritableStorage.hpp"
 #include "UniqueLibs/nativeStorageRevision.hpp"
+#include "UniqueLibs/nativeFilePath.hpp"
 #include "UniqueLibs/storageProviders.hpp"
 #include "../../commonLibs/Qt/sha256.hpp"
 #include <QFile>
@@ -81,7 +82,7 @@ namespace hc::document
             return Bytes;
         }
     }
-    Result<TextInput> ReadDocumentFile(const QString& Path, OperationContext Context, bool Unlimited, std::function<void(QImage)> Preview, QSize PreviewBounds, std::function<void(QString)> TextPreview, QJsonObject ReadPrefix, bool DeferOriginal)
+    Result<TextInput> ReadDocumentFile(const QString& Path, OperationContext Context, bool Unlimited, std::function<void(QImage)> Preview, QSize PreviewBounds, std::function<void(QString)> TextPreview, QJsonObject ReadPrefix, bool DeferOriginal, const QString& Encoding)
     {
         ImageTraceSpan Trace("document.read",Path);
         if(PreviewBounds.isEmpty())PreviewBounds=QSize(1024,1024);
@@ -101,6 +102,12 @@ namespace hc::document
         const auto Location=nativeLocation(Canonical);auto Reader=MakeNativeReadProvider(Location.kind_);
         auto Before=Reader->Resolve(Location,Context).get();if(!Before.HasValue())return Before.Failure();
         documentReadRevision(Before.Value(),Canonical);
+        const auto Suffix = QFileInfo(Path).suffix().toLower();
+        if (Suffix == "hwp" || Suffix == "hwpx") {
+            if (!Unlimited && Before.Value().size_ > DocumentByteLimit) return Error{ErrorCategory::BudgetExceeded,"p0-text-byte-limit"};
+            TextInput Input; Input.path_ = Canonical; Input.source_ = Before.Value(); Input.viewId_ = Suffix;
+            return Input;
+        }
         // SQLite 데이터베이스(설계 261113 3절): 내용은 sqlite3 가 파일을 직접 연다. 바이트를 읽지 않고 경로만 넘긴다.
         // SQLite 확장자는 머리로 확인해 아니면 실패로(텍스트로 넘기지 않는다 — Thumbs.db 같은 OLE 파일), 문서 확장자가 아닌
         // 파일은 머리가 평문 SQLite 일 때만 SQLite 로 연다.
@@ -143,7 +150,6 @@ namespace hc::document
             }
             return Input;
         }
-        const auto Suffix = QFileInfo(Path).suffix().toLower();
         QFile ProbeFile(Canonical);
         const bool ProbeOpen = ProbeFile.open(QIODevice::ReadOnly);
         QByteArray Prefix;
@@ -201,7 +207,6 @@ namespace hc::document
         // RHWP validates the container and renders in its isolated process.
         // Never decode an HWPX ZIP or binary HWP as text or an image book.
         if(Suffix=="epub"){Input.viewId_="epub";return Input;}
-        if(Suffix=="hwp"||Suffix=="hwpx") {Input.viewId_=Suffix;return Input;}
         if(Input.bytes_.startsWith("%PDF-")) {Input.viewId_="pdf";return Input;}
         if(Suffix=="pdf")return Invalid("document-pdf-invalid-header");
         Input.image_=ImageDecodeCache::FindDecoded(Canonical,Input.hash_);
@@ -263,7 +268,7 @@ namespace hc::document
             return Invalid("document-image-codec-unavailable-or-corrupt");
         }
         if(!Unlimited&&Input.bytes_.size()>TextByteLimit)return Error{ErrorCategory::BudgetExceeded,"document-text-byte-limit"};
-        return DecodeTextInput(std::move(Input));
+        return DecodeTextInput(std::move(Input), Encoding);
     }
     Result<TextInput> DecodeTextInput(TextInput Input, const QString& Encoding)
     {
@@ -309,10 +314,27 @@ namespace hc::document
         return (Bom ? QByteArray("\xef\xbb\xbf") : QByteArray{}) + Output.toUtf8();
     }
     Result<LocalSaveResult> SaveTextFile(const QString& Path, const QByteArray& Bytes,
-        DestinationExpectation Expected, const QByteArray& ExpectedHash, OperationContext Context, bool Image, bool Unlimited)
+        DestinationExpectation Expected, const QByteArray& ExpectedHash, OperationContext Context, bool Image, bool Unlimited, bool InspectOverwrite)
     {
         if (!QFileInfo(Path).isAbsolute() || (!Unlimited && !Image && Bytes.size() > DocumentByteLimit)) return Invalid("p0-save-target-or-budget");
-        if (Expected.exists_ && !ExpectedHash.isEmpty())
+        const auto Location=nativeLocation(Path);
+        auto Reader = MakeNativeReadProvider(Location.kind_);
+        std::shared_ptr<void> OverwritePin;
+        if (InspectOverwrite && QFileInfo::exists(Path)) {
+            // Hold the inspected bytes stable through publication. The transaction
+            // moves the old file to its backup and needs delete sharing.
+            const auto File = CreateFileW(native::FilePath(Path).toStdWString().c_str(), GENERIC_READ,
+                FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+            if (File == INVALID_HANDLE_VALUE) return Error{ErrorCategory::Unavailable, "win32:" + std::to_string(GetLastError())};
+            OverwritePin = std::shared_ptr<void>(File, [](void* Handle) { CloseHandle(Handle); });
+            auto Existing = Reader->Resolve(Location, Context).get();
+            if (!Existing.HasValue()) return Existing.Failure();
+            if (Existing.Value().directory_ || (Existing.Value().attributes_ & FILE_ATTRIBUTE_REPARSE_POINT))
+                return Invalid("document-save-target-invalid");
+            documentReadRevision(Existing.Value(), Path);
+            Expected = {true, Existing.Value().id_.revision_};
+        }
+        if (!OverwritePin && Expected.exists_ && !ExpectedHash.isEmpty())
         {
             QFile Current(Path); if (!Current.open(QIODevice::ReadOnly)) return Error{ErrorCategory::AccessDenied, "document-open-denied"};
             hc::crypto::Sha256 Hash;
@@ -326,8 +348,6 @@ namespace hc::document
             if (Hash.Result() != ExpectedHash)
                 return Error{ErrorCategory::StaleRevision, "document-external-content-change"};
         }
-        const auto Location=nativeLocation(Path);
-        auto Reader = MakeNativeReadProvider(Location.kind_);
         auto Writer = MakeNativeWritableStorage(Location.kind_, Reader);
         auto Saved = SaveDocumentBytes(*Writer, Location, Expected,
             std::as_bytes(std::span(Bytes.constData(), std::size_t(Bytes.size()))), Context);

@@ -16,6 +16,22 @@
 
 namespace hc::compare
 {
+    DirectoryTransferScope::DirectoryTransferScope(const QStringList& Paths)
+    {
+        for (const auto& Path : Paths) {
+            const auto Key = Path.toCaseFolded();
+            selected_.insert(Key);
+            for (auto Slash = Key.lastIndexOf('/'); Slash > 0; Slash = Key.lastIndexOf('/', Slash - 1))
+                parents_.insert(Key.left(Slash));
+        }
+    }
+    bool DirectoryTransferScope::Contains(const QString& Key) const
+    {
+        if (parents_.contains(Key) || selected_.contains(Key)) return true;
+        for (auto Slash = Key.lastIndexOf('/'); Slash > 0; Slash = Key.lastIndexOf('/', Slash - 1))
+            if (selected_.contains(Key.left(Slash))) return true;
+        return false;
+    }
     namespace
     {
         storage::Locator locator(const QString& Path)
@@ -65,12 +81,14 @@ namespace hc::compare
             }
             return result;
         }
-        QJsonObject inventory(const DirectorySnapshot& Snapshot, const Budget& Limits, storage::CopyOptions Copy)
+        QJsonObject inventory(const DirectorySnapshot& Snapshot, const Budget& Limits, storage::CopyOptions Copy, const DirectoryTransferScope* Scope = nullptr)
         {
             QJsonArray entries;
             for (const auto& item : Snapshot.entries_)
             {
-                Limits.Check(); auto evidence = DirectoryEntryEvidence(Snapshot.Expand(item), Limits, Copy);
+                Limits.Check();
+                if (Scope && !Scope->Contains(item.path_.toCaseFolded())) continue;
+                auto evidence = DirectoryEntryEvidence(Snapshot.Expand(item), Limits, Copy);
                 evidence["path"] = item.path_; entries.append(evidence);
             }
             return {{"path", CheckedDirectoryPath(Snapshot.root_)}, {"exists", true}, {"revision", revision(Snapshot.entry_)}, {"entries", entries}};
@@ -264,42 +282,35 @@ namespace hc::compare
             throw Failure("DirectoryTransferRequiresCompleteComparison");
         const auto& source = (*Comparison.directories_)[Source]; const auto& target = (*Comparison.directories_)[1 - Source];
         if (Paths.isEmpty()) throw Failure("DirectoryTransferSelectionMissing");
-        QSet<QString> Selected, Parents;
+        const DirectoryTransferScope Scope(Paths);
         for (const auto& Path : Paths)
         {
             const auto Key = Path.toCaseFolded();
             if (Key.isEmpty() || !source.entries_.contains(Key)) throw Failure("DirectoryTransferSelectionMissing");
-            Selected.insert(Key);
-            for (auto Slash = Key.lastIndexOf('/'); Slash > 0; Slash = Key.lastIndexOf('/', Slash - 1))
-                Parents.insert(Key.left(Slash));
         }
         const auto output = CheckedDirectoryPath(target.root_);
         CheckProtectedInputs(Input, {output}, Limits);
         if (DirectoryPathsOverlap(source.root_, output)) throw Failure("DirectoryOutputOverlapsInput");
         ValidateDirectory(source, Input.directory_, Limits); ValidateDirectory(target, Input.directory_, Limits);
         const auto destinationSnapshot = CaptureDirectory(output, {}, Limits);
-        const auto sourceInventory = inventory(source, Limits, Input.directoryCopy_), destination = inventory(destinationSnapshot, Limits, Input.directoryCopy_);
+        const auto sourceInventory = inventory(source, Limits, Input.directoryCopy_, &Scope), destination = inventory(destinationSnapshot, Limits, Input.directoryCopy_, &Scope);
         QMap<QString, QString> paths;
-        for (auto it = source.entries_.cbegin(); it != source.entries_.cend(); ++it) paths.insert(it.key(), it->path_);
-        for (auto it = destinationSnapshot.entries_.cbegin(); it != destinationSnapshot.entries_.cend(); ++it) if (!paths.contains(it.key())) paths.insert(it.key(), it->path_);
+        for (auto it = source.entries_.cbegin(); it != source.entries_.cend(); ++it)
+            if (Scope.Contains(it.key())) paths.insert(it.key(), it->path_);
+        for (auto it = destinationSnapshot.entries_.cbegin(); it != destinationSnapshot.entries_.cend(); ++it)
+            if (Scope.Contains(it.key()) && !paths.contains(it.key())) paths.insert(it.key(), it->path_);
         QJsonArray actions;
         for (auto it = paths.cbegin(); it != paths.cend(); ++it)
         {
             Limits.Check();
-            bool selected = false;
-            if (source.entries_.contains(it.key())) {
-                selected = Selected.contains(it.key()) || Parents.contains(it.key());
-                for (auto Slash = it.key().lastIndexOf('/'); !selected && Slash > 0; Slash = it.key().lastIndexOf('/', Slash - 1))
-                    selected = Selected.contains(it.key().left(Slash));
-            }
+            const bool selected = source.entries_.contains(it.key());
             actions.append(QJsonObject{{"path", it.value()}, {"choice", selected ? "left" : "keep"}, {"reason", selected ? "Transfer" : "Preserve"}});
         }
         ValidateDirectory(source, Input.directory_, Limits); ValidateDirectory(destinationSnapshot, {}, Limits);
-        QJsonObject result{{"kind", "HyperCompareDirectoryPlan"}, {"schemaVersion", 3}, {"transfer", true}, {"roots", QJsonArray{sourceInventory}}, {"output", destination},
+        QJsonObject result{{"kind", "HyperCompareDirectoryPlan"}, {"schemaVersion", 5}, {"selection", QJsonArray::fromStringList(Paths)}, {"transfer", true}, {"roots", QJsonArray{sourceInventory}}, {"output", destination},
             {"include", QJsonArray::fromStringList(Input.directory_.include_)}, {"exclude", QJsonArray::fromStringList(Input.directory_.exclude_)},
             {"overwrite", true}, {"mirror", false}, {"actions", actions}};
-        if (DirectoryCopyExtras(Input.directoryCopy_))
-        { result["schemaVersion"] = 4; result["copyPolicy"] = QJsonObject{{"metadata", Input.directoryCopy_.metadata_}, {"acl", Input.directoryCopy_.acl_}, {"streams", Input.directoryCopy_.streams_}}; }
+        result["copyPolicy"] = QJsonObject{{"metadata", Input.directoryCopy_.metadata_}, {"acl", Input.directoryCopy_.acl_}, {"streams", Input.directoryCopy_.streams_}};
         if (QJsonDocument(result).toJson(QJsonDocument::Compact).size() > directoryPlanLimit) throw Failure("DirectoryPlanSizeLimit");
         return result;
     }

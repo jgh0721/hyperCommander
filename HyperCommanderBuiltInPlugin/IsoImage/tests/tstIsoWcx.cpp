@@ -180,6 +180,8 @@ private slots:
         Expected["alpha.txt"] = "replacement"; QVERIFY(Put(Directory.filePath("alpha.txt"), Expected["alpha.txt"]));
         QVERIFY(Backend->Update({Archive.toStdString(), Directory.path().toStdString(), {"alpha.txt"}}, {}).HasValue()); QVERIFY(Verify());
         QVERIFY(Backend->Update({Archive.toStdString(), Directory.path().toStdString(), {}, {"한글/test.txt"}}, {}).HasValue()); Expected.remove("한글/test.txt"); QVERIFY(Verify());
+        QVERIFY(Put(Directory.filePath("added.txt"), "new")); Expected.remove("zero"); Expected["added.txt"] = "new";
+        QVERIFY(Backend->Update({Archive.toStdString(), Directory.path().toStdString(), {"added.txt"}, {"zero"}}, {}).HasValue()); QVERIFY(Verify());
         const auto Before = Read(Archive); std::stop_source Stop; Stop.request_stop(); OperationContext Context; Context.stopToken_ = Stop.get_token();
         QVERIFY(!Backend->Update(Request, Context).HasValue()); QCOMPARE(Read(Archive), Before);
         const auto Artifact = qEnvironmentVariable("HC_ISO_TEST_ARTIFACT"); if (!Artifact.isEmpty()) QVERIFY(QFile::copy(Archive, Artifact));

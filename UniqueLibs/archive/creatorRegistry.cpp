@@ -37,7 +37,7 @@ Result<Unit> VerifyWcx(const std::shared_ptr<IArchiveBackend>& Backend, const QS
 {
     std::map<QString, const PlannedEntry*> Expected;
     for (const auto& Entry : Plan.entries_) Expected.emplace(Entry.member_, &Entry);
-    auto Listed = Backend->Enumerate(Archive.toStdString(), true, Context); if (!Listed.HasValue()) return Listed.Failure();
+    auto Listed = Backend->Enumerate(Archive.toStdString(), false, Context); if (!Listed.HasValue()) return Listed.Failure();
     std::vector<ArchiveHeader> Headers;
     for (;;) {
         auto Page = Listed.Value()->Next(128, Context); if (!Page.HasValue()) return Page.Failure();
@@ -46,10 +46,31 @@ Result<Unit> VerifyWcx(const std::shared_ptr<IArchiveBackend>& Backend, const QS
         if (Page.Value().end_) break;
     }
     Listed.Value().reset(); if (Headers.size() != Expected.size()) return Failure("archive-create-verification-entry-count");
-    for (const auto& Header : Headers) {
+    std::vector<uint32_t> Ordinals;
+    for (size_t I = 0; I < Headers.size(); ++I) if (!Headers[I].directory_) Ordinals.push_back(uint32_t(I));
+    std::unique_ptr<IArchiveReadSession> Session;
+    if (!Ordinals.empty()) {
+        auto Opened = Backend->OpenReadSession(Archive.toStdString(), std::move(Ordinals), Context);
+        if (Opened.HasValue()) Session = std::move(Opened.Value());
+        else if (Opened.Failure().category_ != ErrorCategory::Unsupported || Opened.Failure().code_ != "archive-stream-unsupported") return Opened.Failure();
+    }
+    for (size_t I = 0; I < Headers.size(); ++I) {
+        const auto& Header = Headers[I];
         auto Name = QString::fromStdString(Header.name_); Name.replace('\\', '/'); if (Name.endsWith('/')) Name.chop(1);
         const auto Found = Expected.find(Name); if (Found == Expected.end() || Found->second->source_.entry_.directory_ != Header.directory_) return Failure("archive-create-verification-path");
-        if (!Header.directory_) {
+        if (!Header.directory_ && Session) {
+            QFile Source(QDir(Input).filePath(Name));
+            if (!Source.open(QIODevice::ReadOnly) || uint64_t(Source.size()) != Header.size_) return Failure("archive-create-verification-size");
+            for (;;) {
+                auto Chunk = Session->Read(uint32_t(I), 1024 * 1024, Context); if (!Chunk.HasValue()) return Chunk.Failure();
+                const auto& Bytes = Chunk.Value().bytes_;
+                const auto Data = Source.read(qint64(Bytes.size()));
+                if (Data.size() != qsizetype(Bytes.size()) || !std::equal(Bytes.begin(), Bytes.end(), reinterpret_cast<const std::byte*>(Data.constData())))
+                    return Failure("archive-create-verification-content");
+                if (Chunk.Value().eof_) { if (!Source.atEnd()) return Failure("archive-create-verification-truncated"); break; }
+                if (Bytes.empty()) return Failure("archive-create-verify-no-progress");
+            }
+        } else if (!Header.directory_) {
             const auto Output = QDir(Temporary).filePath("verify.bin");
             auto Extracted = Backend->Extract(Archive.toStdString(), Header, Output.toStdString(), Context); if (!Extracted.HasValue()) return Extracted.Failure();
             auto Compared = CompareFile(Output, QDir(Input).filePath(Name), Context); if (!Compared.HasValue()) return Compared;

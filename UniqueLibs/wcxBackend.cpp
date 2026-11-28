@@ -135,6 +135,7 @@ namespace hc::plugins
             void (__stdcall* progress_)(HANDLE, tProcessDataProcW) = nullptr;
             void (__stdcall* volume_)(HANDLE, tChangeVolProcW) = nullptr;
             int (__stdcall* pack_)(wchar_t*, wchar_t*, wchar_t*, wchar_t*, int) = nullptr;
+            int (__stdcall* isoUpdate_)(wchar_t*, wchar_t*, wchar_t*, wchar_t*) = nullptr;
             int (__stdcall* remove_)(wchar_t*, wchar_t*) = nullptr;
             int background_ = 0, caps_ = 0;
             bool rebuildEncrypted_ = false, missingEncryptionMetadata_ = false;
@@ -158,6 +159,7 @@ namespace hc::plugins
 #define HC_BIND(Member, Name) Member = reinterpret_cast<decltype(Member)>(GetProcAddress(module_, Name))
                 HC_BIND(open_, "OpenArchiveW"); HC_BIND(header_, "ReadHeaderExW"); HC_BIND(process_, "ProcessFileW"); HC_BIND(close_, "CloseArchive");
                 HC_BIND(progress_, "SetProcessDataProcW"); HC_BIND(volume_, "SetChangeVolProcW"); HC_BIND(pack_, "PackFilesW"); HC_BIND(remove_, "DeleteFilesW");
+                HC_BIND(isoUpdate_, "HcIsoUpdateFilesW");
 #undef HC_BIND
                 const auto Flags = reinterpret_cast<int(__stdcall*)()>(GetProcAddress(module_, "GetBackgroundFlags"));
                 const auto Caps = reinterpret_cast<int(__stdcall*)()>(GetProcAddress(module_, "GetPackerCaps"));
@@ -375,10 +377,14 @@ namespace hc::plugins
                 Plugin->progress_(INVALID_HANDLE_VALUE, &Progress); Plugin->volume_(INVALID_HANDLE_VALUE, &Volume);
                 auto Archive = Native(Request.archive_), Input = Native(Request.inputDirectory_ + '/');
                 if (const auto Stop = Context.Check({"wcx"})) return *Stop;
-                if (!Request.remove_.empty()) { auto Checked = Check(Plugin->remove_(Archive.data(), Removed.Value().data()), State); if (!Checked.HasValue()) return Checked; }
+                const bool Combined = Plugin->isoUpdate_ && !Request.encrypt_ && !Request.remove_.empty() && !Request.add_.empty();
+                if (Combined) {
+                    auto Checked = Check(Plugin->isoUpdate_(Archive.data(), Input.data(), Added.Value().data(), Removed.Value().data()), State);
+                    if (!Checked.HasValue()) return Checked;
+                } else if (!Request.remove_.empty()) { auto Checked = Check(Plugin->remove_(Archive.data(), Removed.Value().data()), State); if (!Checked.HasValue()) return Checked; }
                 State.attempts_ = 0;
                 if (const auto Stop = Context.Check({"wcx"})) return *Stop;
-                if (!Request.add_.empty()) { auto Checked = Check(Plugin->pack_(Archive.data(), nullptr, Input.data(), Added.Value().data(), PK_PACK_SAVE_PATHS | (Request.encrypt_ ? PK_PACK_ENCRYPT : 0)), State); if (!Checked.HasValue()) return Checked; }
+                if (!Combined && !Request.add_.empty()) { auto Checked = Check(Plugin->pack_(Archive.data(), nullptr, Input.data(), Added.Value().data(), PK_PACK_SAVE_PATHS | (Request.encrypt_ ? PK_PACK_ENCRYPT : 0)), State); if (!Checked.HasValue()) return Checked; }
                 if (std::uint64_t(QFileInfo(QString::fromStdString(Request.archive_)).size()) > Request.maxOutputBytes_) return Error{ErrorCategory::BudgetExceeded, "archive-output-budget", {"wcx"}};
                 return Check(0, State);
             }

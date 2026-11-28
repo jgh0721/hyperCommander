@@ -1226,6 +1226,7 @@ namespace hc::document
         if(hwp_){
             State["readOnly"]=true;State["closed"]=hwp_->IsClosed();State["error"]=hwp_->Error();
             const auto* Document=hwp_->Document();
+            if (Document) State["inputSha256"] = QString::fromStdString(Document->Snapshot().source_.inputSha256_);
             State["ready"]=Document&&Document->Snapshot().lifecycle_==DocumentLifecycle::Ready&&!hwp_->IsClosing();
             if(Document&&Document->Snapshot().error_)State["error"]=QString::fromStdString(Document->Snapshot().error_->code_);
         }

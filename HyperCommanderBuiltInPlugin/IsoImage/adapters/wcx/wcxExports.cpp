@@ -14,6 +14,7 @@
 #include <memory>
 #include <mutex>
 #include <random>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -125,19 +126,7 @@ void Extract(HcIsoImage* Image, uint64_t Index, const HcIsoEntry& Entry, const f
         if (Destination) { Output.flush(); Require(bool(Output), E_EWRITE); }
     } catch (...) { Output.close(); if (Destination) { std::error_code Ignored; fs::remove(*Destination, Ignored); } throw; }
 }
-struct TemporaryDirectory {
-    fs::path path_;
-    TemporaryDirectory() {
-        std::random_device Random;
-        for (int I = 0; I < 32; ++I) {
-            auto Candidate = fs::temp_directory_path() / (L"hc-iso-" + std::to_wstring(Random()) + L"-" + std::to_wstring(Random()));
-            if (fs::create_directory(Candidate)) { path_ = std::move(Candidate); return; }
-        }
-        throw Failure{E_ECREATE};
-    }
-    ~TemporaryDirectory() { std::error_code Ignored; if (!path_.empty()) fs::remove_all(path_, Ignored); }
-};
-struct Item { std::string path_, disk_; bool directory_ = false; HcIsoMetadata metadata_{}; };
+struct Item { std::string path_, disk_; bool directory_ = false; HcIsoMetadata metadata_{}; uint64_t ordinal_ = UINT64_MAX; };
 std::vector<std::wstring> MultiString(const wchar_t* List)
 {
     Require(List != nullptr); std::vector<std::wstring> Result; size_t Offset = 0;
@@ -147,15 +136,20 @@ std::vector<std::wstring> MultiString(const wchar_t* List)
     }
     return Result;
 }
-void Update(const wchar_t* Archive, const wchar_t* SubPath, const wchar_t* Source, const wchar_t* List, bool Delete)
+void Update(const wchar_t* Archive, const wchar_t* SubPath, const wchar_t* Source, const wchar_t* AddList, const wchar_t* RemoveList)
 {
-    Require(Archive && (Delete || Source)); const fs::path Target(Archive); const bool Exists = fs::exists(Target);
+    Require(Archive && (AddList || RemoveList) && (!AddList || Source)); const fs::path Target(Archive); const bool Exists = fs::exists(Target);
     const auto OldSize = Exists ? fs::file_size(Target) : 0; const auto OldTime = Exists ? fs::last_write_time(Target) : fs::file_time_type{};
-    TemporaryDirectory Temp; std::map<std::wstring, Item> Items;
+    const auto Prefix = SubPath && *SubPath ? Name(SubPath) + L'/' : L"";
+    const auto Added = AddList ? MultiString(AddList) : std::vector<std::wstring>{};
+    std::set<std::wstring> Replaced, Removed;
+    for (const auto& Input : Added) Replaced.insert(Name(Prefix + Input));
+    if (RemoveList) for (const auto& Input : MultiString(RemoveList)) Removed.insert(Input);
+    ImagePtr Image; std::map<std::wstring, Item> Items;
     uint32_t Profile = HC_ISO_UDF_BRIDGE;
     std::string Label = "HYPERCOMMANDER";
     if (Exists) {
-        auto Image = Open(Target); HcIsoInfo Info{}; Info.structSize_ = sizeof(Info); Check(hcIsoGetInfo(Image.get(), &Info));
+        Image = Open(Target); HcIsoInfo Info{}; Info.structSize_ = sizeof(Info); Check(hcIsoGetInfo(Image.get(), &Info));
         // A full rebuild must not silently discard boot catalogs or Rock Ridge.
         Require(Info.features_ == 0, E_NOT_SUPPORTED);
         const bool Joliet = (Info.namespaces_ & (1u << HC_ISO_JOLIET)) != 0;
@@ -163,17 +157,22 @@ void Update(const wchar_t* Archive, const wchar_t* SubPath, const wchar_t* Sourc
         Label = Info.volumeLabel_;
         for (uint64_t I = 0; I < Info.entryCount_; ++I) {
             HcIsoEntry Entry{}; Entry.structSize_ = sizeof(Entry); Check(hcIsoGetEntry(Image.get(), I, &Entry));
-            const auto Key = Name(Wide(Entry.path_)); const auto Disk = Temp.path_ / std::to_wstring(I);
-            if (!Entry.directory_) Extract(Image.get(), I, Entry, &Disk, PackingProgress);
+            const auto Key = Name(Wide(Entry.path_));
+            if (Replaced.contains(Key)) continue;
+            bool Deleted = false;
+            for (auto Path = Key;;) {
+                if (Removed.contains(Path)) { Deleted = true; break; }
+                const auto Slash = Path.rfind(L'/'); if (Slash == std::wstring::npos) break;
+                Path.resize(Slash);
+            }
+            if (Deleted) continue;
             HcIsoMetadata Meta{}; Check(hcIsoGetMetadata(Image.get(), I, &Meta));
-            Items.emplace(Key, Item{Entry.path_, Entry.directory_ ? "" : Utf8(Disk.wstring()), Entry.directory_ != 0, Meta});
+            Items.emplace(Key, Item{Entry.path_, {}, Entry.directory_ != 0, Meta, I});
         }
-    } else Require(!Delete, E_EOPEN);
-    const auto Prefix = SubPath && *SubPath ? Name(SubPath) + L'/' : L"";
-    for (const auto& Input : MultiString(List)) {
+    } else Require(!RemoveList, E_EOPEN);
+    for (const auto& Input : Added) {
         Require(!PackingProgress || PackingProgress(nullptr, 0), E_EABORTED);
         const auto Key = Name(Prefix + Input);
-        if (Delete) { std::erase_if(Items, [&](const auto& Pair) { return Pair.first == Key || Pair.first.starts_with(Key + L'/'); }); continue; }
         const auto Disk = fs::path(Source) / fs::path(Input); const auto Status = fs::symlink_status(Disk);
         Require(!fs::is_symlink(Status) && (fs::is_regular_file(Status) || fs::is_directory(Status)), E_EREAD);
         Require((GetFileAttributesW(hc::storage::native::ExtendedPath(Disk.wstring()).c_str()) & FILE_ATTRIBUTE_REPARSE_POINT) == 0, E_NOT_SUPPORTED);
@@ -190,14 +189,16 @@ void Update(const wchar_t* Archive, const wchar_t* SubPath, const wchar_t* Sourc
     Require(Profile <= HC_ISO_UDF_NO_JOLIET, E_NOT_SUPPORTED);
     std::vector<HcIsoSource> Sources; for (const auto& [Key, Value] : Items) Sources.push_back({Value.disk_.empty() ? nullptr : Value.disk_.c_str(), Value.path_.c_str(), uint32_t(Value.directory_)});
     // Staging beside the destination keeps the final rename on the same volume.
-    const auto Stage = Target.parent_path() / (Target.filename().wstring() + L".hc-" + Temp.path_.filename().wstring());
+    const auto Stage = Target.parent_path() / (Target.filename().wstring() + L".hc-" + std::to_wstring(std::random_device{}()) + L"-" + std::to_wstring(std::random_device{}()));
     HcIsoOptions Options{sizeof(HcIsoOptions), Profile, Label.c_str(), 0, 0, Progress, nullptr};
     std::vector<HcIsoMetadata> Metadata;
-    for (const auto& [Key, Value] : Items) Metadata.push_back(Value.metadata_);
+    std::vector<uint64_t> Ordinals;
+    for (const auto& [Key, Value] : Items) { Metadata.push_back(Value.metadata_); Ordinals.push_back(Value.ordinal_); }
     HcIsoOptionsEx Extended{sizeof(HcIsoOptionsEx), 1, Options, 0};
-    Check(hcIsoBuildWithMetadata(Utf8(Stage.wstring()).c_str(), Sources.data(), Sources.size(), &Extended, Metadata.data()));
+    Check(hcIsoRebuild(Utf8(Stage.wstring()).c_str(), Sources.data(), Sources.size(), &Extended, Metadata.data(), Image.get(), Ordinals.data()));
     try {
         Require(!PackingProgress || PackingProgress(nullptr, 0), E_EABORTED);
+        if (Image) { Require(Image.get_deleter().input_->Verify(), E_EWRITE); Image = ImagePtr{}; }
         Require(fs::exists(Target) == Exists && (!Exists || (fs::file_size(Target) == OldSize && fs::last_write_time(Target) == OldTime)), E_EWRITE);
         Require(MoveFileExW(Stage.c_str(), Target.c_str(), MOVEFILE_WRITE_THROUGH | (Exists ? MOVEFILE_REPLACE_EXISTING : 0)), E_EWRITE);
     } catch (...) { std::error_code Ignored; fs::remove(Stage, Ignored); throw; }
@@ -262,8 +263,10 @@ extern "C" __declspec(dllexport) void __stdcall SetChangeVolProcW(HANDLE, tChang
 extern "C" __declspec(dllexport) void __stdcall PackSetDefaultParams(PackDefaultParamStruct* Params)
 { if (Params && Params->size >= sizeof(*Params)) { const int Length = MultiByteToWideChar(CP_ACP, 0, Params->DefaultIniName, -1, nullptr, 0); DefaultIni.resize(size_t(std::max(0, Length))); if (Length > 0) { MultiByteToWideChar(CP_ACP, 0, Params->DefaultIniName, -1, DefaultIni.data(), Length); DefaultIni.pop_back(); } } }
 extern "C" __declspec(dllexport) int __stdcall PackFilesW(wchar_t* Archive, wchar_t* SubPath, wchar_t* Source, wchar_t* List, int Flags)
-{ return Boundary([&] { Require((Flags & (PK_PACK_MOVE_FILES | PK_PACK_ENCRYPT)) == 0, E_NOT_SUPPORTED); Update(Archive, SubPath, Source, List, false); }); }
+{ return Boundary([&] { Require((Flags & (PK_PACK_MOVE_FILES | PK_PACK_ENCRYPT)) == 0, E_NOT_SUPPORTED); Update(Archive, SubPath, Source, List, nullptr); }); }
 extern "C" __declspec(dllexport) int __stdcall DeleteFilesW(wchar_t* Archive, wchar_t* List)
-{ return Boundary([&] { Update(Archive, nullptr, nullptr, List, true); }); }
+{ return Boundary([&] { Update(Archive, nullptr, nullptr, nullptr, List); }); }
+extern "C" __declspec(dllexport) int __stdcall HcIsoUpdateFilesW(wchar_t* Archive, wchar_t* Source, wchar_t* Added, wchar_t* Removed)
+{ return Boundary([&] { Update(Archive, nullptr, Source, Added, Removed); }); }
 extern "C" __declspec(dllexport) int __stdcall GetPackerCaps() { return PK_CAPS_NEW | PK_CAPS_MODIFY | PK_CAPS_MULTIPLE | PK_CAPS_DELETE | PK_CAPS_BY_CONTENT; }
 extern "C" __declspec(dllexport) int __stdcall GetBackgroundFlags() { return BACKGROUND_UNPACK | BACKGROUND_PACK; }

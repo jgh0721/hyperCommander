@@ -39,7 +39,13 @@ namespace hc::columns {
         return CellValue::Missing(ValueState::Error, "script-output-type");
     }
     inline QueryEngine::Loader WithLuaColumns(QueryEngine::Loader Base, ColumnProfile Profile, QString Retry = {}) {
-        return [Base = std::move(Base), Profile = std::move(Profile), Retry](const QString& Path, const QString& Family, std::stop_token Stop) -> FieldValues {
+        QHash<QString, QString> Keys;
+        for (const auto& Script : Profile.scripts_) {
+            if (!Script.enabled_) continue;
+            const auto Prefix = ScriptPrefix(Script);
+            if (!Keys.contains(Prefix)) Keys.insert(Prefix, Prefix + Retry + QString::fromLatin1(hc::crypto::Sha256::Hash(Script.source_.toUtf8()).toHex()));
+        }
+        return [Base = std::move(Base), Profile = std::move(Profile), Keys = std::move(Keys)](const QString& Path, const QString& Family, std::stop_token Stop) -> FieldValues {
             if (!Family.startsWith("lua.")) return Base(Path, Family, Stop);
             const auto Fail = [](const QString& Code) { return FieldValues{{"__error", CellValue::Missing(ValueState::Error, Code)}}; };
             const auto It = std::find_if(Profile.scripts_.begin(), Profile.scripts_.end(), [&](const auto& Script) { return ScriptPrefix(Script) == Family + '.'; });
@@ -49,7 +55,7 @@ namespace hc::columns {
             struct Compiled { std::unique_ptr<hc::script::IColumnRuntime> runtime_; int failures_ = 0; QString error_; };
             // Each pool worker owns its Lua states; no QObject or plugin pointer enters Lua.
             thread_local std::map<QString, Compiled> Cache;
-            const auto Key = Family + Retry + QString::fromLatin1(hc::crypto::Sha256::Hash(It->source_.toUtf8()).toHex());
+            const auto Key = Keys.value(Family + '.');
             if (!Cache.contains(Key) && Cache.size() >= 4) Cache.erase(Cache.begin());
             auto& Entry = Cache[Key];
             if (Entry.failures_ >= 3) return Fail("script-disabled-after-errors: " + Entry.error_);

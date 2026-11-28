@@ -88,6 +88,9 @@ HC_ISO_API int hcIsoGetEntry(const HcIsoImage* Image, uint64_t Index, HcIsoEntry
 HC_ISO_API int hcIsoGetMetadata(const HcIsoImage* Image, uint64_t Index, HcIsoMetadata* Metadata);
 HC_ISO_API int hcIsoBuildWithMetadata(const char* StagingPath, const HcIsoSource* Sources,
                                      uint64_t Count, const HcIsoOptionsEx* Options, const HcIsoMetadata* Metadata);
+// A UINT64_MAX ordinal uses Sources[I].diskPath_. Other file ordinals read directly from Base.
+HC_ISO_API int hcIsoRebuild(const char* StagingPath, const HcIsoSource* Sources, uint64_t Count,
+                           const HcIsoOptionsEx* Options, const HcIsoMetadata* Metadata, HcIsoImage* Base, const uint64_t* Ordinals);
 HC_ISO_API int hcIsoFindEntry(const HcIsoImage* Image, const char* Path, uint64_t* Index);
 HC_ISO_API int hcIsoGetChild(const HcIsoImage* Image, uint64_t Directory, uint64_t Child, uint64_t* Index);
 HC_ISO_API int hcIsoRead(HcIsoImage* Image, uint64_t Index, uint64_t Offset,
