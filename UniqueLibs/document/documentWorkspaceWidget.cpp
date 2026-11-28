@@ -2048,6 +2048,7 @@ namespace hc::document
                     Tab->input_.encoding_ = CanonicalEncodingName(Encoding).isEmpty() ? QStringLiteral("UTF-8") : CanonicalEncodingName(Encoding);
                     const int Bom = Settings.value("textView/saveBomMode").toInt();
                     Tab->input_.bom_ = EncodingInfo(Tab->input_.encoding_).bomCapable_ && (Bom == 1 || (Bom == 0 && Tab->input_.encoding_.startsWith("UTF-16")));
+                    Tab->input_.textSnapshot_.reset();
                 }
                 if (Tab->input_.recoveryRecord_) {
                     Tab->originalAuthority_ = Tab->input_.recoveryOriginalMatched_;
@@ -2070,6 +2071,8 @@ namespace hc::document
                 if (Tab->input_.viewId_ == "epub") Tab->pane_->ConfigureEpub(epubRuntime_ ? *epubRuntime_ : MakeProductEpubRuntime(QCoreApplication::applicationDirPath()),!hosted_);
                 const auto SqliteKey = std::exchange(Tab->newSqliteKey_, {});
                 const bool Loaded=Tab->pane_->Load(Tab->input_,Tab->originalAuthority_,!hosted_||(!Tab->temporarySource_.isEmpty() && !MarkdownDocumentView::IsHtmlPath(Tab->input_.path_)),&SqliteKey);
+                Tab->input_.utf8_.clear();
+                Tab->input_.textSnapshot_.reset();
                 Tab->loading_=false;
                 if(!Loaded){Tab->session_->CompleteOpen(Generation,storage::Error{storage::ErrorCategory::InvalidRequest,"document-view-load"});Tab->error_="document-view-load";finishProgress(Tab,false,Tab->error_);}
                 else {
@@ -2079,14 +2082,15 @@ namespace hc::document
                     // D10: a preserved PDF opens dirty, against its original's bytes (reattached) or, as a copy, against nothing.
                     const bool PdfRecovery = Tab->input_.recoveryRecord_ && !Tab->input_.recoveryRecord_->text_;
                     {
-                        auto Serialized=Tab->pane_->SerializeSession();Tab->serializationError_=Serialized.error_;
-                        const auto Baseline = !PdfRecovery ? Serialized.bytes_.toStdString()
+                        const bool NativeText = Tab->pane_->ViewId() == "text";
+                        auto Serialized = NativeText ? DocumentViewPane::SessionSerialization{} : Tab->pane_->SerializeSession();
+                        Tab->serializationError_ = Serialized.error_;
+                        auto Baseline = !PdfRecovery ? Serialized.bytes_.toStdString()
                             : Tab->input_.recoveryOriginalMatched_ ? Tab->input_.recoveryRecord_->bytes_ : std::string{};
-                        Tab->session_->CompleteOpen(Generation,OpenedDocument{std::move(Source),Baseline});
-                        if (Tab->pane_->ViewId() == "text") Tab->session_->AdoptTextSnapshot(Tab->pane_->CaptureTextSnapshot());
+                        Tab->session_->CompleteOpen(Generation, OpenedDocument{std::move(Source), std::move(Baseline)});
+                        if (NativeText) Tab->session_->AdoptTextSnapshot(Tab->pane_->CaptureTextSnapshot());
                         if (PdfRecovery) {
-                            if (Tab->session_->NativeText()) Tab->session_->ApplyTextSnapshot(Tab->pane_->CaptureTextSnapshot());
-                            else Tab->session_->Execute("document.setText", Serialized.bytes_.toStdString());
+                            Tab->session_->Execute("document.setText", Serialized.bytes_.toStdString());
                             Tab->session_->MarkRecovered();
                             if (Tab->hotExitRestore_) { auto Origin = *Tab->input_.recoveryRecord_; Origin.bytes_.clear(); restoredOriginals_.push_back(std::move(Origin)); }
                             Tab->input_.recoveryRecord_->bytes_.clear();

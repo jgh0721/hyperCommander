@@ -8,6 +8,7 @@
 #include "imageReadingView.hpp"
 #include "imageResampler.hpp"
 #include "text/QTextView.h"
+#include "text/ScintillaQtDirectBackend.h"
 #include "text/TextLexerRegistry.h"
 #include "pdf/QPDFView.h"
 #include "image/QImageView.h"
@@ -192,7 +193,8 @@ namespace hc::document
                 Popup->ShowAbove(); return;
             }
             if (Id == "eol" && Source) {
-                const auto Stats = CountLineEndings(QStringView(Source->Content()));
+                const auto* Backend = static_cast<ScintillaQtDirectBackend*>(Source->Backend());
+                const auto Stats = CountLineEndings(Backend->CaptureTextSnapshot());
                 const auto Dominant = Stats.Dominant();
                 auto* Popup = DocumentStatusPopup::Open(Anchor, tr("줄 끝 — %1").arg(Dominant == "MIXED" ? tr("혼합") : Dominant.isEmpty() ? QStringLiteral("LF") : Dominant));
                 Popup->AddNote(Popup->Root(), tr("현재 리소스만 바꿉니다."));
@@ -274,8 +276,9 @@ namespace hc::document
                     const auto Info = EncodingInfo(encoding_); if (!Info.name_.isEmpty()) Saves.prepend(Info);
                 }
                 QList<QPair<QString, QString>> SaveItems; int SaveCurrent = -1;
+                const auto Content = Text->Content();
                 for (int I = 0; I < Saves.size(); ++I) {
-                    const auto Missing = FindUnrepresentable(Text->Content(), Saves[I].name_);
+                    const auto Missing = FindUnrepresentable(Content, Saves[I].name_);
                     SaveItems.append({Saves[I].label_, Missing.count_ ? tr("표현 불가 %1자").arg(Missing.count_) : Saves[I].note_});
                     if (CanonicalEncodingName(Saves[I].name_) == CanonicalEncodingName(encoding_)) SaveCurrent = I;
                 }
@@ -283,11 +286,11 @@ namespace hc::document
                 Popup->AddList(Pages[1], SaveItems, SaveCurrent, [Self, Text, Saves, Bom](int Index) {
                     if (!Self) return;
                     const auto Info = Saves.value(Index);
-                    QString Code;
-                    if (!Self->SetSaveEncoding(Info.name_, Self->bom_, &Code)) {
-                        const auto Missing = FindUnrepresentable(Text->Content(), Info.name_);
+                    const auto CurrentContent = Text->Content();
+                    if (!Self->setSaveEncodingForText(CurrentContent, Info.name_, Self->bom_, nullptr)) {
+                        const auto Missing = FindUnrepresentable(CurrentContent, Info.name_);
                         if (Missing.firstOffset_ >= 0) {
-                            const auto Where = PositionOfOffset(QStringView(Text->Content()), Missing.firstOffset_);
+                            const auto Where = PositionOfOffset(QStringView(CurrentContent), Missing.firstOffset_);
                             Text->goToPosition(Where.line_, Where.column_);
                         }
                         hc::ui::MessageDialog::warning(Self, tr("변환하여 저장"),
@@ -304,7 +307,7 @@ namespace hc::document
                 Popup->ShowAbove(); return;
             }
             if (Id == "eol") {
-                const auto Stats = CountLineEndings(QStringView(Text->Content()));
+                const auto Stats = CountLineEndings(textSnapshot_ ? *textSnapshot_ : static_cast<ScintillaQtDirectBackend*>(Text->Backend())->CaptureTextSnapshot());
                 const auto Detected = Stats.Dominant();
                 // Without line breaks, use the editor mode applied from new-file settings.
                 const auto Dominant = Detected.isEmpty()
@@ -327,7 +330,9 @@ namespace hc::document
             }
             if (Id == "indent") {
                 auto* Popup = DocumentStatusPopup::Open(Anchor, tr("들여쓰기 — %1 %2").arg(Text->useTabs() ? tr("탭") : tr("공백")).arg(Text->tabWidth()));
-                const auto Guess = DetectIndent(QStringView(Text->Content()));
+                const auto* Backend = static_cast<ScintillaQtDirectBackend*>(Text->Backend());
+                const auto End = Backend->lineCount() > IndentSampleLines ? Backend->positionFromLine(IndentSampleLines) : Backend->documentLength();
+                const auto Guess = DetectIndent(QString::fromUtf8(Backend->textRangeUtf8(0, End)));
                 Popup->AddNote(Popup->Root(), tr("탭 들여쓰기 %1줄 · 공백 들여쓰기 %2줄").arg(Guess.tabLines_).arg(Guess.spaceLines_));
                 Popup->AddChips(Popup->Root(), {tr("탭"), tr("공백")}, Text->useTabs() ? 0 : 1, [Self, Text](int Index) {
                     Text->SetDocumentIndentation(Index == 0, Text->tabWidth()); if (Self) emit Self->ViewStateChanged();

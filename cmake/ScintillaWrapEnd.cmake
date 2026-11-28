@@ -7,7 +7,7 @@ file(GLOB _coreFiles CONFIGURE_DEPENDS "${MV_SCINTILLA_ROOT}/src/*")
 foreach(_source IN LISTS _coreFiles)
     if(NOT IS_DIRECTORY "${_source}")
         get_filename_component(_name "${_source}" NAME)
-        if(NOT _name MATCHES "^(Selection\\.h|Selection\\.cxx|Editor\\.cxx|EditView\\.cxx)$")
+        if(NOT _name MATCHES "^(Selection\\.h|Selection\\.cxx|Editor\\.cxx|EditView\\.cxx|CellBuffer\\.cxx|Document\\.cxx|PositionCache\\.cxx)$")
             configure_file("${_source}" "${MV_SCINTILLA_CORE_ROOT}/${_name}" COPYONLY)
         endif()
     endif()
@@ -21,12 +21,76 @@ macro(mrst_wrap_replace before after)
     string(REPLACE "${before}" "${after}" _text "${_text}")
 endmacro()
 
-foreach(_name Selection.h Selection.cxx Editor.cxx EditView.cxx)
+foreach(_name Selection.h Selection.cxx Editor.cxx EditView.cxx CellBuffer.cxx Document.cxx PositionCache.cxx)
     set(_source "${MV_SCINTILLA_ROOT}/src/${_name}")
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_source}")
     file(READ "${_source}" _text)
     string(REPLACE "\r\n" "\n" _text "${_text}")
-    if(_name STREQUAL "Selection.h")
+    if(_name STREQUAL "CellBuffer.cxx")
+        if(MSVC AND CMAKE_CXX_COMPILER_ARCHITECTURE_ID STREQUAL "x64")
+            mrst_wrap_replace([=[#include "CellBuffer.h"]=] [=[#include "CellBuffer.h"
+#include "LineEndScan.hpp"]=])
+            mrst_wrap_replace([=[	if (ptr < end) {
+		constexpr size_t byteTableSize]=] [=[	if (utf8LineEnds == LineEndType::Default && end - ptr >= hc::scintilla::LineScanBlockSize) {
+		ptr = hc::scintilla::ScanLineStarts(ptr, end, s, position, positions, nPositions,
+			[&](size_t count) {
+				plv->InsertLines(lineInsert, positions, count, atLineStart);
+				lineInsert += count;
+			});
+	}
+	if (ptr < end) {
+		constexpr size_t byteTableSize]=])
+        endif()
+    elseif(_name STREQUAL "Document.cxx" AND MSVC AND CMAKE_CXX_COMPILER_ARCHITECTURE_ID STREQUAL "x64")
+        mrst_wrap_replace([=[#include "Document.h"]=] [=[#include "Document.h"
+#include "BraceScan.hpp"
+#include "ReverseSearch.hpp"]=])
+        mrst_wrap_replace([=[		if (forward && ((0 == dbcsCodePage)]=] [=[		if (!forward && (dbcsCodePage == 0 || (dbcsCodePage == CpUtf8 && !UTF8IsTrailByte(charStartSearch)))) {
+			const std::string_view needle(search, lengthFind);
+			return hc::scintilla::FindPreviousLiteral(cbView, endPos, limitPos, needle,
+				hc::scintilla::SelectEndpointMask(), [&](Sci::Position at) noexcept {
+					return SplitMatch(cbView, at, needle) && MatchesWordOptions(word, wordStart, at, lengthFind);
+				});
+		}
+		if (forward && ((0 == dbcsCodePage)]=])
+        mrst_wrap_replace([=[	while ((position >= 0) && (position < LengthNoExcept())) {
+		const unsigned char chAtPos = CharAt(position);
+		if (AnyOf(chAtPos, chBrace, chSeek)) {
+			if (((position > GetEndStyled()) || (StyleIndexAt(position) == styBrace)) &&
+				(chAtPos <= maxSafeChar || position == MovePositionOutsideChar(position, direction, false))) {
+				depth += (chAtPos == chBrace) ? 1 : -1;
+				if (depth == 0)
+					return position;
+			}
+		}
+		position += direction;
+	}
+	return -1;]=] [=[	if (position < 0 || position >= LengthNoExcept())
+		return -1;
+	const auto matches = [&](Sci::Position at, unsigned char ch) noexcept {
+		if ((at > GetEndStyled() || StyleIndexAt(at) == styBrace) &&
+			(ch <= maxSafeChar || at == MovePositionOutsideChar(at, direction, false))) {
+			depth += ch == chBrace ? 1 : -1;
+			return depth == 0;
+		}
+		return false;
+	};
+	// Adjacent pairs need neither a split view nor vector dispatch.
+	const unsigned char first = CharAt(position);
+	if (AnyOf(first, chBrace, chSeek) && matches(position, first))
+		return position;
+	position += direction;
+	const SplitView view = cb.AllView();
+	return direction > 0 ? hc::scintilla::FindBrace<true>(view, position, chBrace, chSeek, matches)
+		: hc::scintilla::FindBrace<false>(view, position, chBrace, chSeek, matches);]=])
+    elseif(_name STREQUAL "PositionCache.cxx" AND MSVC AND CMAKE_CXX_COMPILER_ARCHITECTURE_ID STREQUAL "x64")
+        mrst_wrap_replace([=[#include "PositionCache.h"]=] [=[#include "PositionCache.h"
+#include "AsciiPositions.hpp"]=])
+        mrst_wrap_replace([=[		if (AllGraphicASCII(sv)) {]=] [=[		if (sv.size() >= 16) {
+			if (hc::scintilla::MeasureAsciiPositions(sv, style.monospaceCharacterWidth, positions))
+				return;
+		} else if (AllGraphicASCII(sv)) {]=])
+    elseif(_name STREQUAL "Selection.h")
         mrst_wrap_replace([=[Sci::Position virtualSpace = 0;]=] [=[Sci::Position virtualSpace = 0;
 	bool atWrapEnd = false;]=])
         mrst_wrap_replace([=[	explicit SelectionPosition(std::string_view &sv);]=] [=[	explicit SelectionPosition(std::string_view &sv);

@@ -63,9 +63,8 @@ public:
     void ThemeChanged();
     void LanguageChanged();
     void SetProblems(QVector<TextMinimapProblem> Problems);
-    // Counts and collects matches. Returns the count when the search finished at once (documents up to 4 MiB),
-    // otherwise -1 and SearchFinished() reports it later. Empty text clears the search layer.
-    int RunSearch(const QString& Text, int Flags, qint64 Start, qint64 End);
+    // Counts and collects matches in idle slices, then emits SearchFinished.
+    void RunSearch(const QString& Text, int Flags, qint64 Start, qint64 End);
     void ClearSearch();
 
     // ── 그리기 · 입력용 ──

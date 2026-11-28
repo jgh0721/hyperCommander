@@ -1,6 +1,10 @@
 ﻿#include "documentTextCodec.hpp"
 #include <QCoreApplication>
 #include <QStringConverter>
+#include "utf16AsciiPrefix.hpp"
+#if defined(_M_X64) && !defined(_M_ARM64EC)
+#include <emmintrin.h>
+#endif
 #include <climits>
 #include <optional>
 #include <unordered_map>
@@ -8,8 +12,28 @@
 #include <Windows.h>
 namespace hc::document
 {
+#if defined(_M_X64) && !defined(_M_ARM64EC)
+    qsizetype ascii::PrefixSse2(QStringView Text) noexcept
+    {
+        return VectorPrefix<8>(Text, [](const char16_t* Data) {
+            const auto Units = _mm_loadu_si128(reinterpret_cast<const __m128i*>(Data));
+            const auto Ascii = _mm_cmpeq_epi16(_mm_srli_epi16(Units, 7), _mm_setzero_si128());
+            return std::uint32_t(_mm_movemask_epi8(Ascii)) ^ 0xffffu;
+        });
+    }
+#endif
     namespace
     {
+        qsizetype AsciiPrefix(QStringView Text) noexcept
+        {
+#if defined(_M_X64) && !defined(_M_ARM64EC)
+            static const auto Prefix = IsProcessorFeaturePresent(PF_AVX2_INSTRUCTIONS_AVAILABLE)
+                ? ascii::PrefixAvx2 : ascii::PrefixSse2;
+            return Prefix(Text);
+#else
+            return ascii::ScalarPrefix(Text);
+#endif
+        }
         storage::Error Invalid(std::string Code) {return {storage::ErrorCategory::InvalidRequest,std::move(Code)};}
         // Legacy encodings go through the Windows NLS tables. tag_ completes the error codes
         // "document-decode-invalid-<tag>" and "document-encode-<tag>-failed"; CP949 keeps its original codes.
@@ -109,7 +133,7 @@ namespace hc::document
         } else {
             const auto Kind=Result.encoding_=="UTF-8"?QStringConverter::Utf8:Result.encoding_=="UTF-16LE"?QStringConverter::Utf16LE:QStringConverter::Utf16BE;
             if(Kind!=QStringConverter::Utf8&&Bytes.size()%2)return Invalid("document-decode-truncated-utf16");
-            QStringDecoder Decoder(Kind);Result.text_=Decoder(Bytes);
+            QStringDecoder Decoder(Kind, QStringConverter::Flag::Stateless);Result.text_=Decoder(Bytes);
             if(Decoder.hasError()) {
                 // Invalid UTF-8 can be a legacy Korean file. Validate CP949
                 // strictly; never accept replacement characters from a decoder.
@@ -144,6 +168,27 @@ namespace hc::document
         if(Kind==QStringConverter::System)return Invalid("document-encoding-unavailable");
         QStringEncoder Encoder(Kind,Bom?QStringConverter::Flag::WriteBom:QStringConverter::Flag::Default);
         QByteArray Bytes=Encoder(Text);if(Encoder.hasError())return Invalid("document-encoding-unrepresentable");return Bytes;
+    }
+    TextSnapshot MakeDocumentTextSnapshot(std::string Utf8, const QString& Encoding, bool Bom)
+    {
+        // Match the codec even for empty UTF-16/UTF-8 inputs and preserve mixed
+        // line endings in the UTF-8 editing representation.
+        const auto Empty = EncodeDocumentText({}, Encoding, Bom);
+        const auto WithBom = EncodeDocumentText(QStringLiteral("A"), Encoding, Bom);
+        const auto WithoutBom = EncodeDocumentText(QStringLiteral("A"), Encoding, false);
+        const auto Prefix = WithBom.HasValue() && WithoutBom.HasValue()
+            ? WithBom.Value().left(WithBom.Value().size() - WithoutBom.Value().size()).toStdString()
+            : std::string{};
+        TextSnapshot::Encoder Encoder;
+        if (Encoding != "UTF-8") {
+            Encoder = [Encoding](std::string_view Bytes) {
+                const auto Text = QString::fromUtf8(Bytes.data(), qsizetype(Bytes.size()));
+                auto Encoded = EncodeDocumentText(Text, Encoding, false);
+                return Encoded.HasValue() ? TextSnapshot::EncodingResult{Encoded.Value().toStdString(), {}}
+                    : TextSnapshot::EncodingResult{{}, Encoded.Failure().code_};
+            };
+        }
+        return TextSnapshot(std::move(Utf8), std::move(Encoder), Prefix, Empty.HasValue() ? Empty.Value().toStdString() : std::string{});
     }
     QString CanonicalEncodingName(const QString& Encoding)
     {
@@ -192,13 +237,7 @@ namespace hc::document
         UnrepresentableScan Scan;
         const auto Name=CanonicalEncodingName(Encoding);if(Name.isEmpty())return Scan;
         const auto* Legacy=FindLegacy(Name);const UINT CodePage=Legacy?CodePageOf(*Legacy):0;
-        // One whole-text conversion settles the common case. Only a lossy text is walked scalar by scalar,
-        // and each distinct scalar is converted once, so even a text that is lossy throughout stays linear.
-        if(Text.isValidUtf16()) {
-            if(!Legacy)return Scan;
-            QByteArray Ignored;if(EncodeCodePage(Text,CodePage,Ignored)==Conversion::Exact)return Scan;
-        }
-        std::vector<quint8> Bmp(Legacy?0x10000:0);std::unordered_map<char32_t,bool> Supplementary;
+        std::vector<quint8> Bmp;std::unordered_map<char32_t,bool> Supplementary;
         const auto Representable=[&](QStringView Scalar,char32_t Code) {
             if(!Legacy)return true;
             QByteArray Ignored;
@@ -207,13 +246,35 @@ namespace hc::document
             return Supplementary[Code]=EncodeCodePage(Scalar,CodePage,Ignored)==Conversion::Exact;
         };
         const QStringView View(Text);
-        for(qsizetype At=0;At<View.size();) {
-            const char16_t Unit=View[At].unicode();qsizetype Width=1;bool Ok=false;
-            if(QChar::isHighSurrogate(Unit)&&At+1<View.size()&&QChar::isLowSurrogate(View[At+1].unicode())) {
-                Width=2;Ok=Representable(View.sliced(At,2),QChar::surrogateToUcs4(Unit,View[At+1].unicode()));
-            } else if(!QChar::isSurrogate(Unit))Ok=Representable(View.sliced(At,1),Unit);
-            if(!Ok){if(!Scan.count_)Scan.firstOffset_=At;++Scan.count_;}
-            At+=Width;
+        const bool Cp949 = Legacy && CodePage == 949;
+        for (qsizetype At = 0; At < View.size();) {
+            qsizetype End = View.size();
+            if (Cp949) {
+                At += AsciiPrefix(View.sliced(At));
+                if (At == End) break;
+                // Bound the NLS conversion and any scalar fallback to the affected block.
+                End = At + qMin<qsizetype>(4096, End - At);
+                if (End < View.size() && View[End - 1].isHighSurrogate() && View[End].isLowSurrogate()) ++End;
+            }
+            const auto Block = View.sliced(At, End - At);
+            QByteArray Ignored;
+            if (Block.isValidUtf16() && (!Legacy || EncodeCodePage(Block, CodePage, Ignored) == Conversion::Exact)) {
+                At = End;
+                continue;
+            }
+            if (Legacy && Bmp.empty()) Bmp.resize(0x10000);
+            while (At < End) {
+                if (Cp949 && View[At].unicode() <= 0x7f) {
+                    At += AsciiPrefix(View.sliced(At, End - At));
+                    continue;
+                }
+                const char16_t Unit=View[At].unicode();qsizetype Width=1;bool Ok=false;
+                if(QChar::isHighSurrogate(Unit)&&At+1<End&&QChar::isLowSurrogate(View[At+1].unicode())) {
+                    Width=2;Ok=Representable(View.sliced(At,2),QChar::surrogateToUcs4(Unit,View[At+1].unicode()));
+                } else if(!QChar::isSurrogate(Unit))Ok=Representable(View.sliced(At,1),Unit);
+                if(!Ok){if(!Scan.count_)Scan.firstOffset_=At;++Scan.count_;}
+                At+=Width;
+            }
         }
         return Scan;
     }

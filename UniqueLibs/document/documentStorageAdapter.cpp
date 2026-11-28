@@ -18,7 +18,6 @@
 #include <QDir>
 #include <QStringConverter>
 #include "documentTextCodec.hpp"
-#include "textDocumentMetrics.hpp"
 #include <QBuffer>
 #include <QImageReader>
 
@@ -270,7 +269,9 @@ namespace hc::document
     {
         auto Text=DecodeDocumentText(Input.bytes_,Encoding);if(!Text.HasValue())return Text.Failure();
         Input.text_=Text.Value().text_;Input.encoding_=Text.Value().encoding_;Input.bom_=Text.Value().bom_;Input.detection_=Text.Value().detection_;
-        const auto Eol=CountLineEndings(QStringView(Input.text_)).Dominant();Input.eol_=Eol.isEmpty()?QStringLiteral("LF"):Eol;
+        Input.utf8_ = Input.encoding_ == "UTF-8" ? (Input.bom_ ? Input.bytes_.mid(3) : Input.bytes_) : Input.text_.toUtf8();
+        Input.textSnapshot_ = MakeDocumentTextSnapshot(Input.utf8_.toStdString(), Input.encoding_, Input.bom_);
+        Input.eol_ = QLatin1String(Input.textSnapshot_->LineEndingName("LF"));
         return Input;
     }
     Result<TextInput> ReadTextFile(const QString& Path, OperationContext Context)

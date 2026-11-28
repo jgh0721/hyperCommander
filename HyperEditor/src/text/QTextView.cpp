@@ -1130,7 +1130,7 @@ bool QTextView::ensureEditorBackend()
 
     if (auto* Direct = dynamic_cast<ScintillaQtDirectBackend*>(m_editor.data())) {
         m_minimap = new TextMinimap(this, Direct);
-        // Searches over large documents finish in slices; the find bar count follows when they do.
+        // The find bar and minimap share the completed count.
         connect(m_minimap, &TextMinimap::SearchFinished, this, [this](int Count) {
             if (!m_findWidget || !m_findWidget->isVisible())
                 return;
@@ -1375,6 +1375,8 @@ void QTextView::connectFindWidgetSignals()
 
     connect(m_findWidget, &FindReplaceWidget::findTextChanged, this, [this](const QString&) {
         clearExcludedRanges();
+        if (m_minimap) m_minimap->ClearSearch();
+        m_findWidget->setMatchCount(-1);
         m_searchDebounceTimer->start(); // 디바운스: 입력 멈춘 후 400ms 뒤 검색
     });
     connect(m_findWidget, &FindReplaceWidget::findNext, this, &QTextView::performFindNext);
@@ -1451,6 +1453,7 @@ void QTextView::performSearch()
 {
     if (!m_editor || !m_findWidget)
         return;
+    m_searchDebounceTimer->stop();
 
     const QString text = m_findWidget->searchText();
     if (text.isEmpty()) {
@@ -1464,8 +1467,6 @@ void QTextView::performSearch()
     clearCurrentMatchHighlight();
     m_searchResumePos = -1;
 
-    updateMatchCount();
-
     // 자동 스크롤 옵션이 켜져 있으면 첫 번째 매치로 이동
     if (m_findWidget->isAutoScrollToFirst()) {
         if (m_findWidget->isSearchInSelection()) {
@@ -1474,6 +1475,8 @@ void QTextView::performSearch()
             findInRange(0, m_editor->documentLength(), true, true, true);
         }
     }
+
+    updateMatchCount();
 
     // updateUi 시그널이 이벤트 루프에서 처리될 수 있으므로 지연 해제
     QTimer::singleShot(0, this, [this] { m_isSearching = false; });
@@ -1789,7 +1792,7 @@ bool QTextView::findInRange(int rangeStart, int rangeEnd, bool forward, bool wra
 
             if (isExcludedRange(found, matchLength)) {
                 nextStart = forward ? qMin(rangeEnd, found + qMax(1, matchLength))
-                                    : qMax(rangeStart, found - 1);
+                                    : found;
                 continue;
             }
 
@@ -1808,11 +1811,12 @@ bool QTextView::findInRange(int rangeStart, int rangeEnd, bool forward, bool wra
     int searchFrom = forward ? rangeStart : rangeEnd;
     if (!fromRangeBoundary) {
         if (hasCurrentMatch()) {
+            // Scintilla treats the upper bound as exclusive. An adjacent
+            // previous match can end exactly at the current match's start.
             searchFrom = forward ? qMin(rangeEnd, m_currentMatchStart + qMax(1, m_currentMatchLength))
-                                 : qMax(rangeStart, m_currentMatchStart - 1);
+                                 : qMax(rangeStart, m_currentMatchStart);
         } else if (m_searchResumePos >= 0) {
-            searchFrom = forward ? clampToRange(m_searchResumePos)
-                                 : clampToRange(m_searchResumePos - 1);
+            searchFrom = clampToRange(m_searchResumePos);
         } else {
             searchFrom = searchInSelection
                 ? (forward ? rangeStart : rangeEnd)
@@ -1868,12 +1872,11 @@ void QTextView::updateMatchCount()
 
     if (m_minimap) {
         // One pass counts for the find bar and collects positions for the minimap. Zero-length matches are not
-        // counted, as the find bar cannot select them. Documents over 4 MiB report through SearchFinished.
+        // counted, as the find bar cannot select them.
         const bool InSelection = m_findWidget->isSearchInSelection();
-        const int Count = m_minimap->RunSearch(text, currentSearchFlags(), InSelection ? m_findWidget->selectionRangeStart() : 0,
-                                               InSelection ? m_findWidget->selectionRangeEnd() : -1);
-        if (Count >= 0)
-            m_findWidget->setMatchCount(Count);
+        m_findWidget->setMatchCount(-1);
+        m_minimap->RunSearch(text, currentSearchFlags(), InSelection ? m_findWidget->selectionRangeStart() : 0,
+                             InSelection ? m_findWidget->selectionRangeEnd() : -1);
         updateExcludedCount();
         return;
     }

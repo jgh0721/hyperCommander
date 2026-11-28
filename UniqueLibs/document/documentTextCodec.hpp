@@ -3,6 +3,7 @@
 #include <QList>
 #include <QString>
 #include "commonLibs/storage/storage.hpp"
+#include "commonLibs/document/textSnapshot.hpp"
 namespace hc::document
 {
     // How DecodeDocumentText chose the encoding. The detector has no numeric score;
@@ -18,6 +19,7 @@ namespace hc::document
     storage::Result<DecodedText> DecodeDocumentText(const QByteArray& Bytes, const QString& Encoding = {});
     // Bom applies to the UTF encodings only; the legacy code pages have no byte order mark.
     storage::Result<QByteArray> EncodeDocumentText(const QString& Text, const QString& Encoding, bool Bom);
+    TextSnapshot MakeDocumentTextSnapshot(std::string Utf8, const QString& Encoding, bool Bom);
     // Canonical name for a name, alias ("EUC-KR") or menu label ("EUC-KR (CP949)"); empty when unsupported.
     QString CanonicalEncodingName(const QString& Encoding);
     // Entry of ReadEncodings() for any accepted spelling; empty name_ when unsupported.

@@ -11,6 +11,11 @@ qt_add_library(hc_document_search_core STATIC
     "${PROJECT_SOURCE_DIR}/UniqueLibs/document/search/documentSearchEngine.hpp"
     "${PROJECT_SOURCE_DIR}/UniqueLibs/document/documentTextCodec.cpp"
 )
+if(MSVC AND CMAKE_CXX_COMPILER_ARCHITECTURE_ID STREQUAL "x64")
+    set(_asciiAvx2 "${PROJECT_SOURCE_DIR}/UniqueLibs/document/utf16AsciiPrefixAvx2.cpp")
+    target_sources(hc_document_search_core PRIVATE "${_asciiAvx2}")
+    set_source_files_properties("${_asciiAvx2}" PROPERTIES COMPILE_OPTIONS "/arch:AVX2" SKIP_PRECOMPILE_HEADERS ON)
+endif()
 target_include_directories(hc_document_search_core PUBLIC "${PROJECT_SOURCE_DIR}"
     PRIVATE "${PROJECT_SOURCE_DIR}/UniqueLibs/document/search/core")
 target_link_libraries(hc_document_search_core PUBLIC Qt6::Core Qt6::Sql hc_sqlite_runtime)

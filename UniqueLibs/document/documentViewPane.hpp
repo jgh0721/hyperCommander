@@ -194,6 +194,7 @@ namespace hc::document
         bool editEpub(const QString& Locator={},int Chapter=-1);
         // Mode menu and View/Edit menu items per view kind (documentViewMenus.cpp).
         void buildTextChrome(QMenu* Menu, bool Language);
+        bool setSaveEncodingForText(const QString& Content, const QString& Encoding, bool Bom, QString* ErrorCode);
         void buildTextViewItems(bool Zoom);
         void buildMarkdownChrome();
         // Save As within the text family: .md/.markdown wraps the editor in the Markdown view, any other

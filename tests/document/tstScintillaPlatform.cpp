@@ -15,10 +15,17 @@
 #include <PlatQt.h>
 
 #include "thirdparty/scintilla-qt/PlatQtMetrics.hpp"
+#if defined(_M_X64) && !defined(_M_ARM64EC)
+#include "thirdparty/scintilla-qt/LineEndScan.hpp"
+#include "thirdparty/scintilla-qt/BraceScan.hpp"
+#include "thirdparty/scintilla-qt/ReverseSearch.hpp"
+#include "thirdparty/scintilla-qt/AsciiPositions.hpp"
+#endif
 #include "thirdparty/scintilla-qt/PlatQtTextRendering.hpp"
 #include <QScopeGuard>
 
 #include <algorithm>
+#include <cstring>
 #include <utility>
 #include <vector>
 
@@ -46,6 +53,14 @@ class ScintillaTextMetricsTest : public QObject
     Q_OBJECT
 
 private slots:
+    void lineEndMasksMatchScalar();
+    void bulkInsertionLineStarts();
+    void braceMasksMatchScalar();
+    void braceMatchAcrossGap();
+    void reverseLiteralAcrossGap();
+    void reverseLiteralKernels();
+    void asciiPositionsMatchScalar();
+    void wholeSelectionIndentBeyondSample();
     void measuredRunCacheExact();
     void measuredRunCacheBounded();
     void measuredRunCacheFontRefresh();
@@ -67,6 +82,243 @@ private slots:
     void                                backgroundFillsCoverDevicePixels_data();
     void                                backgroundFillsCoverDevicePixels();
 };
+
+void ScintillaTextMetricsTest::lineEndMasksMatchScalar()
+{
+#if defined(_M_X64) && !defined(_M_ARM64EC)
+    using namespace hc::scintilla;
+    const bool HasAvx2 = IsProcessorFeaturePresent(PF_AVX2_INSTRUCTIONS_AVAILABLE);
+    QVERIFY(SelectLineEndMask() == (HasAvx2 ? LineEndMaskAvx2 : LineEndMaskSse2));
+    const auto Check = [HasAvx2](const char* Data) {
+        std::uint64_t Expected = 0;
+        for (unsigned I = 0; I < 64; ++I)
+            if (Data[I] == '\n' || (Data[I] == '\r' && Data[I + 1] != '\n'))
+                Expected |= std::uint64_t{1} << I;
+        QCOMPARE(LineEndMaskSse2(Data), Expected);
+        if (HasAvx2) QCOMPARE(LineEndMaskAvx2(Data), Expected);
+    };
+    QByteArray Buffer(136, 'x');
+    for (int I = 0; I < 64; ++I) {
+        Buffer.replace(I + 3, 3, "\r\r\n");
+        Check(Buffer.constData() + 3);
+        Buffer.replace(I + 3, 3, "xxx");
+    }
+    for (const char Ch : {'\r', '\n'}) { Buffer.fill(Ch); Check(Buffer.constData() + 7); }
+#else
+    QSKIP("x64 SIMD kernels");
+#endif
+}
+
+void ScintillaTextMetricsTest::asciiPositionsMatchScalar()
+{
+#if defined(_M_X64) && !defined(_M_ARM64EC)
+    using namespace hc::scintilla;
+    for (const auto Measure : {MeasureAsciiPositionsSse2, MeasureAsciiPositionsAvx2, MeasureAsciiPositions}) {
+        if (Measure == MeasureAsciiPositionsAvx2 && !IsProcessorFeaturePresent(PF_AVX2_INSTRUCTIONS_AVAILABLE)) continue;
+        for (const int Length : {0, 1, 15, 16, 17, 31, 32, 33, 63, 64, 65, 8193}) {
+            QByteArray Storage(Length + 1, ' ');
+            auto* Data = Storage.data() + 1;
+            for (int I = 0; I < Length; ++I) Data[I] = static_cast<char>(0x20 + I % 95);
+            std::vector<double> Positions(Length + 2, -1.);
+            const std::string_view Text(Data, Length);
+            QVERIFY(Measure(Text, 9.37, Positions.data() + 1));
+            QCOMPARE(Positions.front(), -1.);
+            QCOMPARE(Positions.back(), -1.);
+            for (int I = 0; I < Length; ++I) QCOMPARE(Positions[I + 1], 9.37 * (I + 1));
+            const auto Expected = Positions;
+            for (const int At : {0, 15, 16, 31, 32, Length - 1}) {
+                if (At < 0 || At >= Length) continue;
+                const char Original = Data[At];
+                for (const int Byte : {0, 9, 31, 127, 128, 255}) {
+                    Data[At] = static_cast<char>(Byte);
+                    QVERIFY(!Measure(Text, 3., Positions.data() + 1));
+                    QVERIFY(Positions == Expected);
+                }
+                Data[At] = Original;
+            }
+        }
+    }
+#else
+    QSKIP("x64 SIMD kernels");
+#endif
+}
+
+void ScintillaTextMetricsTest::wholeSelectionIndentBeyondSample()
+{
+    ScintillaEditBase Editor;
+    Editor.send(SCI_SETUSETABS, 0);
+    Editor.send(SCI_SETINDENT, 4);
+    const auto Original = QByteArray("x\r\n").repeated(9999) + "last";
+    const auto Indented = QByteArray("    x\r\n").repeated(9999) + "    last";
+    Editor.sends(SCI_SETTEXT, 0, Original.constData());
+    const auto Contents = [&] {
+        QByteArray Bytes(Editor.send(SCI_GETLENGTH) + 1, Qt::Uninitialized);
+        Editor.send(SCI_GETTEXT, Bytes.size(), reinterpret_cast<sptr_t>(Bytes.data()));
+        Bytes.chop(1);
+        return Bytes;
+    };
+    QTest::keyClick(&Editor, Qt::Key_A, Qt::ControlModifier);
+    QTest::keyClick(&Editor, Qt::Key_Tab);
+    QCOMPARE(Contents(), Indented);
+    QTest::keyClick(&Editor, Qt::Key_Backtab, Qt::ShiftModifier);
+    QCOMPARE(Contents(), Original);
+}
+
+void ScintillaTextMetricsTest::braceMasksMatchScalar()
+{
+#if defined(_M_X64) && !defined(_M_ARM64EC)
+    using namespace hc::scintilla;
+    const bool HasAvx2 = IsProcessorFeaturePresent(PF_AVX2_INSTRUCTIONS_AVAILABLE);
+    QVERIFY(SelectBraceMask() == (HasAvx2 ? BraceMaskAvx2 : BraceMaskSse2));
+    QByteArray Text(96, 'x');
+    for (int I = 0; I < Text.size(); ++I)
+        Text[I] = I % 5 == 0 ? '{' : I % 3 == 0 ? '}' : 'x';
+    for (int Start = 0; Start < 64; ++Start) {
+        const auto* Data = Text.constData() + Start;
+        std::uint32_t Expected = 0;
+        for (unsigned Bit = 0; Bit < 32; ++Bit)
+            if (Data[Bit] == '{' || Data[Bit] == '}') Expected |= std::uint32_t{1} << Bit;
+        QCOMPARE(BraceMaskSse2(Data, '{', '}'), Expected);
+        if (HasAvx2) QCOMPARE(BraceMaskAvx2(Data, '{', '}'), Expected);
+    }
+#else
+    QSKIP("x64 SIMD kernels");
+#endif
+}
+
+void ScintillaTextMetricsTest::reverseLiteralAcrossGap()
+{
+    ScintillaEditBase Editor;
+    Editor.send(SCI_SETCODEPAGE, SC_CP_UTF8);
+    const QByteArray Needle = QStringLiteral("한글").toUtf8();
+    const auto Text = QByteArray(62, ' ') + Needle + " " + Needle + "x";
+    const auto Find = [&](int End, int Begin, int Flags) {
+        Editor.send(SCI_SETSEARCHFLAGS, Flags);
+        Editor.send(SCI_SETTARGETRANGE, End, Begin);
+        return Editor.sends(SCI_SEARCHINTARGET, Needle.size(), Needle.constData());
+    };
+    for (int Gap = 0; Gap <= Text.size(); ++Gap) {
+        Editor.sends(SCI_SETTEXT, 0, Text.constData());
+        Editor.sends(SCI_INSERTTEXT, Gap, "q");
+        Editor.send(SCI_DELETERANGE, Gap, 1);
+        QCOMPARE(Find(int(Text.size()), 0, SCFIND_MATCHCASE), 69);
+        QCOMPARE(Find(int(Text.size()), 0, SCFIND_MATCHCASE | SCFIND_WHOLEWORD), 62);
+        QCOMPARE(Find(68, 62, SCFIND_MATCHCASE), 62);
+        QCOMPARE(Find(69, 68, SCFIND_MATCHCASE), -1);
+    }
+}
+
+void ScintillaTextMetricsTest::reverseLiteralKernels()
+{
+#if defined(_M_X64) && !defined(_M_ARM64EC)
+    using namespace hc::scintilla;
+    const bool Bench = qEnvironmentVariableIsSet("HC_SEARCH_BENCH");
+    const int Repeat = Bench ? 12 : 1;
+    for (const auto& Needle : {QByteArray("needle"), QStringLiteral("설정").toUtf8()}) {
+        for (const bool Present : {false, true}) {
+            const QByteArray Unit = Needle[0] == 'n' ? QByteArray("network ") : QStringLiteral("서비스 ").toUtf8();
+            const auto Chunk = Unit.repeated(32) + (Present ? Needle : Unit) + ' ';
+            const auto Text = Chunk.repeated((Bench ? 1024 * 1024 : 2048) / Chunk.size() + 1);
+            struct { const char* segment1; const char* segment2; size_t length1; } View{Text.data(), Text.data(), size_t(Text.size() / 2)};
+            for (EndpointMask Kernel : {EndpointMask{}, EndpointMaskSse2, EndpointMaskAvx2}) {
+                if (Kernel == EndpointMaskAvx2 && !IsProcessorFeaturePresent(PF_AVX2_INSTRUCTIONS_AVAILABLE)) continue;
+                QElapsedTimer Clock;
+                Clock.start();
+                int Hits = 0;
+                const auto Matches = [&](qsizetype At) { return std::memcmp(Text.constData() + At, Needle.constData(), Needle.size()) == 0; };
+                for (int I = 0; I < Repeat; ++I) {
+                    qsizetype End = Text.size();
+                    while (End >= Needle.size()) {
+                        qsizetype Found = -1;
+                        if (Kernel) Found = FindPreviousLiteral(View, 0, End, std::string_view(Needle.constData(), Needle.size()), Kernel, Matches);
+                        else {
+                            for (auto At = End - Needle.size(); At >= 0; --At) {
+                                if (Text[At] == Needle[0] && Matches(At)) { Found = At; break; }
+                            }
+                        }
+                        if (Found < 0) break;
+                        ++Hits;
+                        End = Found;
+                    }
+                }
+                const double Ms = Clock.nsecsElapsed() / (1e6 * Repeat);
+                QCOMPARE(Hits, Repeat * Text.count(Needle));
+                if (Bench) qInfo() << Needle.toHex() << Present << (Kernel == nullptr ? "scalar" : Kernel == EndpointMaskSse2 ? "SSE2" : "AVX2") << Ms << "ms";
+            }
+        }
+    }
+#else
+    QSKIP("x64 SIMD kernels");
+#endif
+}
+
+void ScintillaTextMetricsTest::braceMatchAcrossGap()
+{
+    ScintillaEditBase Editor;
+    Editor.send(SCI_SETCODEPAGE, SC_CP_UTF8);
+    for (const int Gap : {1, 31, 32, 33, 63, 64, 95, 126}) {
+        QByteArray Text(129, 'x');
+        Text[0] = '('; Text[31] = '('; Text[64] = ')'; Text[96] = ')'; Text[128] = ')';
+        Text.replace(40, 3, QStringLiteral("한").toUtf8());
+        Editor.sends(SCI_SETTEXT, 0, Text.constData());
+        Editor.sends(SCI_INSERTTEXT, Gap, "q");
+        Editor.send(SCI_DELETERANGE, Gap, 1);
+        QCOMPARE(Editor.send(SCI_GETGAPPOSITION), Gap);
+        // The close at 64 has a different lexer style and must not change nesting.
+        Editor.send(SCI_STARTSTYLING, 0);
+        Editor.send(SCI_SETSTYLING, 64, 1);
+        Editor.send(SCI_SETSTYLING, 1, 2);
+        Editor.send(SCI_SETSTYLING, 64, 1);
+        QCOMPARE(Editor.send(SCI_BRACEMATCH, 0), 128);
+        QCOMPARE(Editor.send(SCI_BRACEMATCH, 128), 0);
+        QCOMPARE(Editor.send(SCI_BRACEMATCH, 31), 96);
+        QCOMPARE(Editor.send(SCI_BRACEMATCH, 64), -1);
+        QCOMPARE(Editor.send(SCI_BRACEMATCHNEXT, 0, 32), 96);
+        QCOMPARE(Editor.send(SCI_BRACEMATCHNEXT, 128, 95), 31);
+        QCOMPARE(Editor.send(SCI_BRACEMATCHNEXT, 0, Text.size()), -1);
+        QCOMPARE(Editor.send(SCI_BRACEMATCHNEXT, 128, -1), -1);
+    }
+    // 0x7B is a valid Shift_JIS trail byte and also ASCII '{'.
+    Editor.send(SCI_SETCODEPAGE, 932);
+    const auto Dbcs = "{" + QByteArray(62, 'a') + QByteArray::fromHex("817b") + QByteArray(65, 'b') + "}";
+    Editor.sends(SCI_SETTEXT, 0, Dbcs.constData());
+    QCOMPARE(Editor.send(SCI_BRACEMATCH, 0), Dbcs.size() - 1);
+    QCOMPARE(Editor.send(SCI_BRACEMATCH, Dbcs.size() - 1), 0);
+}
+
+void ScintillaTextMetricsTest::bulkInsertionLineStarts()
+{
+    ScintillaEditBase Editor;
+    const auto Check = [&](const QByteArray& Text) {
+        sptr_t Line = 0;
+        QCOMPARE(Editor.send(SCI_POSITIONFROMLINE, Line++), 0);
+        for (qsizetype I = 0; I < Text.size(); ++I) {
+            if (Text[I] == '\r' && I + 1 < Text.size() && Text[I + 1] == '\n') ++I;
+            else if (Text[I] != '\n' && Text[I] != '\r') continue;
+            QCOMPARE(Editor.send(SCI_POSITIONFROMLINE, Line++), I + 1);
+        }
+        QCOMPARE(Editor.send(SCI_GETLINECOUNT), Line);
+    };
+    const QByteArray Original("before\r\nafter");
+    for (const int Size : {63, 64, 65, 127, 128, 129, 257, 4097}) {
+        for (const char Fill : {'x', '\n', '\r'}) {
+            QByteArray Insert(Size, Fill);
+            Insert.front() = '\n';
+            for (int At = 15; At + 1 < Size; At += 16) {
+                Insert[At] = '\r'; Insert[At + 1] = '\n';
+            }
+            Insert.back() = '\r';
+            Editor.sends(SCI_SETTEXT, 0, Original.constData());
+            Editor.send(SCI_EMPTYUNDOBUFFER);
+            Editor.sends(SCI_INSERTTEXT, 7, Insert.constData());
+            auto Expected = Original; Expected.insert(7, Insert);
+            Check(Expected);
+            Editor.send(SCI_UNDO); Check(Original);
+            Editor.send(SCI_REDO); Check(Expected);
+            if (QTest::currentTestFailed()) return;
+        }
+    }
+}
 
 void ScintillaTextMetricsTest::measuredRunCacheExact()
 {

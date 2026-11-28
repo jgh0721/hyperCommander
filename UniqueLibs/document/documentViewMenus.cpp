@@ -5,6 +5,7 @@
 
 /// UIs
 #include "text/QTextView.h"
+#include "text/ScintillaQtDirectBackend.h"
 #include "text/TextLexerRegistry.h"
 #include "text/TextMinimap.h"
 #include "markdownDocumentView.hpp"
@@ -83,10 +84,13 @@ namespace hc::document
     }
     bool DocumentViewPane::SetSaveEncoding(const QString& Encoding, bool Bom, QString* ErrorCode)
     {
-        if (!text_) return false;
+        return text_ && setSaveEncodingForText(text_->Content(), Encoding, Bom, ErrorCode);
+    }
+    bool DocumentViewPane::setSaveEncodingForText(const QString& Content, const QString& Encoding, bool Bom, QString* ErrorCode)
+    {
         const bool BomAllowed = EncodingInfo(Encoding).bomCapable_;
         // Validate before changing output settings; the user keeps editing if a legacy encoding cannot represent a scalar.
-        auto Bytes = EncodeDocumentText(text_->Content(), Encoding, Bom && BomAllowed);
+        auto Bytes = EncodeDocumentText(Content, Encoding, Bom && BomAllowed);
         if (!Bytes.HasValue()) { if (ErrorCode) *ErrorCode = QString::fromStdString(Bytes.Failure().code_); return false; }
         if (encoding_ == Encoding && bom_ == (Bom && BomAllowed)) return true;
         encoding_ = Encoding; bom_ = Bom && BomAllowed;
@@ -126,9 +130,9 @@ namespace hc::document
             for (const auto& Info : Saves) {
                 auto* Item = Check(Encoding, tr("%1로 변환").arg(Info.label_), SameEncoding(Info.name_, encoding_)); Save->addAction(Item);
                 connect(Item, &QAction::triggered, this, [this, Name = Info.name_] {
-                    QString Code;
-                    if (SetSaveEncoding(Name, bom_, &Code)) return;
-                    const auto Content = text_->Content(); const auto Missing = FindUnrepresentable(Content, Name);
+                    const auto Content = text_->Content();
+                    if (setSaveEncodingForText(Content, Name, bom_, nullptr)) return;
+                    const auto Missing = FindUnrepresentable(Content, Name);
                     const auto Where = PositionOfOffset(QStringView(Content), qMax<qsizetype>(0, Missing.firstOffset_));
                     if (Missing.firstOffset_ >= 0) text_->goToPosition(Where.line_, Where.column_);
                     hc::ui::MessageDialog::warning(this, tr("변환하여 저장"), tr("%1(으)로 표현할 수 없는 문자 %2개 — 첫 위치 줄 %3:%4. 인코딩을 바꾸지 않았습니다.")
@@ -143,7 +147,7 @@ namespace hc::document
         auto* Eol = Menu->addMenu(tr("줄 끝"));
         connect(Eol, &QMenu::aboutToShow, this, [this, Eol, Text] {
             Eol->clear();
-            const auto Stats = CountLineEndings(QStringView(Text->Content()));
+            const auto Stats = CountLineEndings(textSnapshot_ ? *textSnapshot_ : static_cast<ScintillaQtDirectBackend*>(Text->Backend())->CaptureTextSnapshot());
             const auto Detected = Stats.Dominant();
             // Without line breaks, use the editor mode applied from new-file settings.
             const auto Dominant = Detected.isEmpty()

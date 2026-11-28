@@ -26,6 +26,13 @@ list(REMOVE_ITEM SCI_QT "${SCI_PLATQT_UPSTREAM}")
 list(APPEND SCI_QT "${SCI_PATCH_ROOT}/PlatQt.cpp")
 file(GLOB SCI_CORE CONFIGURE_DEPENDS "${MV_SCINTILLA_CORE_ROOT}/*.cxx")
 qt_add_library(hc_scintilla STATIC ${SCI_QT} ${SCI_CORE})
+if(MSVC AND CMAKE_CXX_COMPILER_ARCHITECTURE_ID STREQUAL "x64")
+    target_sources(hc_scintilla PRIVATE "${SCI_PATCH_ROOT}/LineEndScan.cxx" "${SCI_PATCH_ROOT}/LineEndScanAvx2.cxx"
+        "${SCI_PATCH_ROOT}/AsciiPositions.cxx" "${SCI_PATCH_ROOT}/AsciiPositionsAvx2.cxx")
+    target_include_directories(hc_scintilla PRIVATE "${SCI_PATCH_ROOT}" "${PROJECT_SOURCE_DIR}/HyperEditor")
+    set_source_files_properties("${SCI_PATCH_ROOT}/LineEndScanAvx2.cxx" "${SCI_PATCH_ROOT}/AsciiPositionsAvx2.cxx"
+        PROPERTIES COMPILE_OPTIONS "/arch:AVX2")
+endif()
 target_include_directories(hc_scintilla BEFORE PUBLIC
     "${PROJECT_SOURCE_DIR}/HyperEditor/src/compat"
     "${SCI_ROOT}/include" "${MV_SCINTILLA_CORE_ROOT}" "${SCI_ROOT}/src" "${SCI_ROOT}/qt/ScintillaEditBase")

@@ -12,7 +12,16 @@
 
 namespace hc::document::search {
 TextMap::TextMap(QString Text) : original_(std::move(Text))
+{}
+const QString& TextMap::Normalized() const
 {
+    prepare();
+    return normalized_;
+}
+void TextMap::prepare() const
+{
+    if (!lines_.isEmpty()) return;
+    lines_.append(0);
     // Most source trees use LF. Share that string instead of appending every
     // UTF-16 unit; only CR boundaries need an offset-map entry.
     qsizetype At=original_.indexOf('\r'),Begin=0;
@@ -31,26 +40,59 @@ TextMap::TextMap(QString Text) : original_(std::move(Text))
 }
 Range TextMap::Source(Range Value) const
 {
+    prepare();
     if (!Value.Valid(normalized_.size())) return {};
     const auto Offset = [this](qint64 P) { return P + std::distance(removed_.begin(), std::lower_bound(removed_.begin(), removed_.end(), P)); };
     const auto Start = Offset(Value.start_);
     return {Start, Offset(Value.start_ + Value.length_) - Start};
 }
-qint64 TextMap::Line(qint64 Position) const { return std::upper_bound(lines_.begin(), lines_.end(), Position) - lines_.begin(); }
+qint64 TextMap::Line(qint64 Position) const { prepare(); return std::upper_bound(lines_.begin(), lines_.end(), Position) - lines_.begin(); }
 qint64 TextMap::Column(qint64 Position) const { const auto Index = Line(Position) - 1; return Position - lines_.value(Index) + 1; }
 Matcher::Matcher(QString Query, Options Settings) : empty_(Query.isEmpty())
 {
     Query.replace("\r\n", "\n").replace('\r', '\n');
+    if (!Settings.regex_ && Settings.caseSensitive_ && !empty_ && !Query.contains('\n') && Query.isValidUtf16()) {
+        literal_ = std::move(Query);
+        return;
+    }
     expression_.setPattern(Settings.regex_ ? Query : QRegularExpression::escape(Query));
     auto Flags = QRegularExpression::UseUnicodePropertiesOption | QRegularExpression::MultilineOption;
     if (!Settings.caseSensitive_) Flags |= QRegularExpression::CaseInsensitiveOption;
     expression_.setPatternOptions(Flags);
 }
-QString Matcher::Error() const { return expression_.isValid() ? runtimeError_ : expression_.errorString(); }
-void Matcher::Start(const TextMap& Text) { runtimeError_.clear(); text_ = &Text; iterator_ = expression_.globalMatch(Text.Normalized()); }
+QString Matcher::Error() const { return !literal_.isEmpty() || expression_.isValid() ? runtimeError_ : expression_.errorString(); }
+void Matcher::Start(const TextMap& Text)
+{
+    runtimeError_.clear();
+    text_ = &Text;
+    cursor_ = lineStart_ = 0;
+    line_ = 1;
+    if (literal_.isEmpty()) iterator_ = expression_.globalMatch(Text.Normalized());
+}
 std::optional<Match> Matcher::Next()
 {
     if (empty_ || !text_) return {};
+    if (!literal_.isEmpty()) {
+        const QString& Original = text_->Original();
+        const auto Found = Original.indexOf(literal_, cursor_, Qt::CaseSensitive);
+        if (Found < 0) { text_ = nullptr; return {}; }
+        // A single-line literal cannot consume a line break. Only count breaks
+        // between the previous match and this one, in original UTF-16 offsets.
+        for (auto At = cursor_; At < Found; ++At) {
+            const auto Ch = Original[At];
+            if (Ch != '\r' && Ch != '\n') continue;
+            if (Ch == '\r' && At + 1 < Found && Original[At + 1] == '\n') ++At;
+            lineStart_ = At + 1;
+            ++line_;
+        }
+        Match Result;
+        Result.range_ = {Found, literal_.size()};
+        Result.captures_.append(Result.range_);
+        Result.line_ = line_;
+        Result.column_ = Found - lineStart_ + 1;
+        cursor_ = Found + literal_.size();
+        return Result;
+    }
     if (!iterator_.isValid()) { runtimeError_ = QStringLiteral("정규식 실행에 실패했습니다."); return {}; }
     if (!iterator_.hasNext()) return {};
     const auto Found = iterator_.next();

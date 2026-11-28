@@ -32,15 +32,12 @@
 #include <QMenu>
 #include <QScrollBar>
 #include <functional>
-#include <limits>
 
 namespace
 {
     Q_LOGGING_CATEGORY(minimapLog, "hc.text.minimap")
 
     constexpr qint64 SliceMs = 4;
-    // A search over a document up to this size finishes inside the find bar's call, as the old count did.
-    constexpr qint64 SynchronousSearchBytes = 4LL * 1024 * 1024;
     // Heading labels are skipped beyond this many lines; such documents use the outline anyway.
     constexpr int HeadingLineLimit = 200000;
     constexpr int CandidateDocuments = 32;
@@ -76,8 +73,7 @@ TextMinimap::TextMinimap(QTextView* View, ScintillaQtDirectBackend* Backend)
         if (!search_.Active())
             return;
         const auto Key = search_.CurrentKey();
-        if (const int Count = RunSearch(QString::fromUtf8(Key.text_), Key.flags_, Key.start_, Key.end_); Count >= 0)
-            emit SearchFinished(Count);
+        RunSearch(QString::fromUtf8(Key.text_), Key.flags_, Key.start_, Key.end_);
     });
     Area->installEventFilter(this);
     Area->viewport()->installEventFilter(this);
@@ -467,11 +463,12 @@ void TextMinimap::work()
 
 // ── 검색 · 문제 ────────────────────────────────────────────────────────
 
-int TextMinimap::RunSearch(const QString& Text, int Flags, qint64 Start, qint64 End)
+void TextMinimap::RunSearch(const QString& Text, int Flags, qint64 Start, qint64 End)
 {
+    searchTimer_.stop();
     if (Text.isEmpty()) {
         ClearSearch();
-        return 0;
+        return;
     }
     TextMinimapSearch::Key Key;
     Key.document_ = source_->DocumentId();
@@ -482,16 +479,8 @@ int TextMinimap::RunSearch(const QString& Text, int Flags, qint64 Start, qint64 
     Key.end_ = End;
     const qint64 Length = source_->Length();
     search_.Start(Key, Length, source_->LineCount());
-    if (Length <= SynchronousSearchBytes) {
-        QElapsedTimer Clock;
-        Clock.start();
-        search_.Step(*source_, Clock, std::numeric_limits<qint64>::max());
-        repaint();
-        return search_.Count();
-    }
     scheduleWork();
     repaint();
-    return -1;
 }
 
 void TextMinimap::ClearSearch()

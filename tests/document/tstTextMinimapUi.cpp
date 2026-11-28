@@ -350,6 +350,10 @@ private slots:
         auto* Find = E.view_->findChild<FindReplaceWidget*>();
         QVERIFY(Find);
         Find->SetSearchText(QStringLiteral("needle"));
+        // Options trigger the same search immediately, without the typing debounce.
+        Find->optionsChanged();
+        QCOMPARE(E.backend_->selectedText(), QStringLiteral("needle"));
+        QVERIFY(!E.minimap_->Search().Complete());
         QTRY_COMPARE_WITH_TIMEOUT(E.minimap_->Search().Count(), 3, 3000);
         QCOMPARE(E.minimap_->Search().Hits().first().line_, 42);
         QCOMPARE(E.minimap_->Search().Hits().last().line_, 420);
@@ -358,6 +362,46 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(E.minimap_->Search().Count(), 4, 3000);
         E.view_->hideFindBar();
         QVERIFY(!E.minimap_->Search().Active());
+    }
+
+    void firstMatchBeforeDenseCount()
+    {
+        constexpr int Count = 24000;
+        auto E = open(QStringLiteral("needle text\n").repeated(Count));
+        E.view_->showFindBar(false);
+        auto* Find = E.view_->findChild<FindReplaceWidget*>();
+        QVERIFY(Find);
+        Find->SetSearchText(QStringLiteral("needle"));
+        QElapsedTimer Clock;
+        Clock.start();
+        QSignalSpy Finished(E.minimap_, &TextMinimap::SearchFinished);
+        Find->optionsChanged();
+        const auto FirstUs = Clock.nsecsElapsed() / 1000;
+        QCOMPARE(E.backend_->selectedText(), QStringLiteral("needle"));
+        QVERIFY(Finished.isEmpty());
+        QVERIFY(Finished.wait(10000));
+        QCOMPARE(Finished.last().front().toInt(), Count);
+        qInfo() << "first selection" << FirstUs << "us; completed count" << Clock.elapsed() << "ms";
+    }
+    void previousFindIncludesAdjacentMatch()
+    {
+        auto E = open(QStringLiteral("한한한"));
+        E.view_->showFindBar(false);
+        auto* Find = E.view_->findChild<FindReplaceWidget*>();
+        QVERIFY(Find);
+        Find->SetSearchText(QStringLiteral("한"));
+        Find->optionsChanged();
+        QCOMPARE(E.backend_->selectionStartPos(), 0);
+        Find->findPrev();
+        QCOMPARE(E.backend_->selectionStartPos(), 6);
+        const auto Needle = QStringLiteral("한").toUtf8();
+        E.Send(SCI_SETTARGETRANGE, 6, 0);
+        QCOMPARE(E.Send(SCI_SEARCHINTARGET, Needle.size(), qintptr(Needle.constData())), 3);
+        Find->findPrev();
+        QCOMPARE(E.backend_->selectionStartPos(), 3);
+        Find->excludeRequested();
+        Find->findPrev();
+        QCOMPARE(E.backend_->selectionStartPos(), 0);
     }
 
     void problemLinesShift()

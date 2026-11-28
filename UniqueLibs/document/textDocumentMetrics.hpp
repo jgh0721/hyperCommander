@@ -7,6 +7,7 @@
 
 namespace hc::document
 {
+    class TextSnapshot;
     // Line breaks by kind. A CR directly followed by LF is one CRLF; every other CR is a CR,
     // so "\r\r\n" is CR + CRLF and a trailing "\r" is CR.
     struct LineEndingStats
@@ -21,6 +22,7 @@ namespace hc::document
     };
 
     LineEndingStats CountLineEndings( QStringView Text );
+    LineEndingStats CountLineEndings( const TextSnapshot& Snapshot );
     // Raw bytes of UTF-8 or of an ASCII-compatible code page (CP949, Shift_JIS, GB18030, ISO-8859-1, ANSI):
     // their multibyte trail bytes never take 0x0A or 0x0D. Not valid for UTF-16 bytes.
     LineEndingStats CountLineEndings( QByteArrayView Bytes );
@@ -35,7 +37,8 @@ namespace hc::document
     };
 
     // Reads the first MaxLines lines (blank ones included; MaxLines <= 0 reads all).
-    IndentGuess DetectIndent( QStringView Text, int MaxLines = 2000 );
+    inline constexpr int IndentSampleLines = 2000;
+    IndentGuess DetectIndent( QStringView Text, int MaxLines = IndentSampleLines );
 
     // 1-based. column_ counts UTF-16 code units like QTextView::currentColumn() and goToPosition().
     struct TextPosition { int line_ = 0, column_ = 0; };

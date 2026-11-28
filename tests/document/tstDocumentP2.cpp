@@ -181,6 +181,8 @@ void codecsPreserveScalarBomAndMixedEol(){
             auto Encoded=EncodeDocumentText(Value,Encoding,Bom);QVERIFY(Encoded.HasValue());
             auto Decoded=DecodeDocumentText(Encoded.Value(),Encoding);QVERIFY(Decoded.HasValue());QCOMPARE(Decoded.Value().text_,Value);
             auto Again=EncodeDocumentText(Decoded.Value().text_,Encoding,Bom);QVERIFY(Again.HasValue());QCOMPARE(Again.Value(),Encoded.Value());
+            const auto Snapshot = MakeDocumentTextSnapshot(Decoded.Value().text_.toUtf8().toStdString(), Encoding, Bom);
+            QCOMPARE(QByteArray::fromStdString(Snapshot.SerializedBytes()), Encoded.Value());
         }
     }
     QVERIFY(!EncodeDocumentText(QString::fromUcs4(U"한글🙂"),"CP949",false).HasValue());

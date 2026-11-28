@@ -127,6 +127,63 @@ private slots:
         auto C = Search.Next(); QVERIFY(C); QCOMPARE(C->range_.start_, 5);
         auto D = Search.Next(); QVERIFY(D); QCOMPARE(D->range_.start_, 6); QCOMPARE(D->line_, 3);
     }
+    void singleLineLiteralMatchesRegex()
+    {
+        const QString Query = QStringLiteral("가.😀");
+        Matcher Literal(Query, {false, true});
+        Matcher Reference(QRegularExpression::escape(Query), {true, true});
+        for (const QString& Source : {QStringLiteral("없음\r\n"), QStringLiteral("가.😀가.😀\r\nx가.😀\r😀가.😀\n가.😀")}) {
+            TextMap Text(Source);
+            Literal.Start(Text);
+            Reference.Start(Text);
+            for (;;) {
+                const auto A = Literal.Next(), B = Reference.Next();
+                QCOMPARE(bool(A), bool(B));
+                if (!A) break;
+                QCOMPARE(A->range_.start_, B->range_.start_);
+                QCOMPARE(A->range_.length_, B->range_.length_);
+                QCOMPARE(A->line_, B->line_);
+                QCOMPARE(A->column_, B->column_);
+                QCOMPARE(A->captures_.size(), 1);
+                QCOMPARE(A->captures_[0].start_, A->range_.start_);
+                QCOMPARE(A->captures_[0].length_, A->range_.length_);
+            }
+        }
+    }
+    void folderSearchTimings()
+    {
+        if (!qEnvironmentVariableIsSet("HC_SEARCH_BENCH")) QSKIP("opt-in folder search benchmark");
+        QTemporaryDir Folder;
+        QVERIFY(Folder.isValid());
+        const QByteArray Line = QStringLiteral("서비스 상태 확인\r\n").toUtf8();
+        const QByteArray Body = Line.repeated(1024 * 1024 / Line.size());
+        for (int I = 0; I < 16; ++I) {
+            QFile File(Folder.filePath(QString::number(I) + ".txt"));
+            QVERIFY(File.open(QIODevice::WriteOnly));
+            QCOMPARE(File.write(Body), Body.size());
+            if (!I) QVERIFY(File.write(QStringLiteral("설정값").toUtf8()) > 0);
+        }
+        Engine Session;
+        int Hits = -1, Errors = -1;
+        QEventLoop Loop;
+        connect(&Session, &Engine::Progress, &Loop, [&](quint64, qint64 Rows, qint64, qint64 Failures, bool Done, const QString&) {
+            if (Done) { Hits = int(Rows); Errors = int(Failures); Loop.quit(); }
+        });
+        QTimer Timeout;
+        Timeout.setSingleShot(true);
+        connect(&Timeout, &QTimer::timeout, &Loop, &QEventLoop::quit);
+        for (int I = 0; I < 8; ++I) {
+            const bool Regex = (I % 4 == 0 || I % 4 == 3);
+            Hits = -1;
+            QElapsedTimer Clock; Clock.start();
+            Session.Begin(I + 1, {{"root", Folder.path()}, {"query", QStringLiteral("설정값")}, {"case", true}, {"regex", Regex}}, {});
+            Timeout.start(15000);
+            if (Hits < 0) Loop.exec();
+            qInfo() << (Regex ? "regex baseline" : "literal") << Clock.elapsed() << "ms";
+            QCOMPARE(Hits, 1);
+            QCOMPARE(Errors, 0);
+        }
+    }
     void captureReplacement()
     {
         TextMap Text("abc\r\ndef"); Matcher Search("(?<word>abc)(x)?(\\n)", {true, true}); Search.Start(Text);

@@ -50,6 +50,11 @@ qt_add_library(hc_compare_runtime STATIC
     "${PROJECT_SOURCE_DIR}/UniqueLibs/document/documentTextCodec.cpp"
     "${PROJECT_SOURCE_DIR}/commonLibs/document/documentSaveCoordinator.cpp"
 )
+if(MSVC AND CMAKE_CXX_COMPILER_ARCHITECTURE_ID STREQUAL "x64")
+    set(_asciiAvx2 "${PROJECT_SOURCE_DIR}/UniqueLibs/document/utf16AsciiPrefixAvx2.cpp")
+    target_sources(hc_compare_runtime PRIVATE "${_asciiAvx2}")
+    set_source_files_properties("${_asciiAvx2}" PROPERTIES COMPILE_OPTIONS "/arch:AVX2" SKIP_PRECOMPILE_HEADERS ON)
+endif()
 target_include_directories(hc_compare_runtime BEFORE PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/runtime")
 target_include_directories(hc_compare_runtime PUBLIC "${PROJECT_SOURCE_DIR}")
 target_link_libraries(hc_compare_runtime PUBLIC hc_compare_core Qt6::Core Qt6::Network PRIVATE Qt6::Gui advapi32 shell32 ole32 uuid netapi32 mpr shlwapi)

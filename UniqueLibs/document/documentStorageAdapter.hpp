@@ -16,7 +16,8 @@ namespace hc::document
     struct TextInput
     {
         QString path_, text_;
-        QByteArray hash_, bytes_;
+        QByteArray hash_, bytes_, utf8_;
+        std::optional<TextSnapshot> textSnapshot_;
         QImage image_;
         QSize deferredOriginalSize_;
         std::shared_ptr<ImageBook> book_;

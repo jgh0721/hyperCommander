@@ -20,20 +20,22 @@ class TextMap {
 public:
     explicit TextMap(QString Text = {});
     const QString& Original() const { return original_; }
-    const QString& Normalized() const { return normalized_; }
+    const QString& Normalized() const;
     Range Source(Range Value) const;
     qint64 Line(qint64 Position) const;
     qint64 Column(qint64 Position) const;
 private:
-    QString original_, normalized_;
-    QVector<qint64> removed_, lines_{0};
+    void prepare() const;
+    QString original_;
+    mutable QString normalized_;
+    mutable QVector<qint64> removed_, lines_;
 };
 class Matcher {
 public:
     Matcher(QString Query, Options Settings);
     QString Error() const;
-    qint64 ErrorOffset() const { return expression_.patternErrorOffset(); }
-    QStringList Groups() const { return expression_.namedCaptureGroups(); }
+    qint64 ErrorOffset() const { return literal_.isEmpty() ? expression_.patternErrorOffset() : -1; }
+    QStringList Groups() const { return literal_.isEmpty() ? expression_.namedCaptureGroups() : QStringList{QString{}}; }
     void Start(const TextMap& Text);
     std::optional<Match> Next();
 private:
@@ -41,6 +43,8 @@ private:
     QRegularExpressionMatchIterator iterator_;
     const TextMap* text_ = nullptr;
     bool empty_ = false;
+    QString literal_;
+    qsizetype cursor_ = 0, lineStart_ = 0, line_ = 1;
     QString runtimeError_;
 };
 class Replacement {

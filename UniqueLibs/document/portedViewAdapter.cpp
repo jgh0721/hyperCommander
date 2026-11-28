@@ -1,5 +1,6 @@
 ﻿#include "text/QTextView.h"
 #include "UniqueLibs/document/imagePerformance.hpp"
+#include "commonLibs/document/textSnapshot.hpp"
 #include "text/ITextEditorBackend.h"
 #include "text/ScintillaQtDirectBackend.h"
 #include "pdf/QPDFView.h"
@@ -19,13 +20,21 @@ qintptr ScintillaQtDirectBackend::Send(unsigned int Message, quintptr W, qintptr
 { return m_editor ? m_editor->send(Message,W,L) : 0; }
 ITextEditorBackend* QTextView::Backend() const { return m_editor; }
 QString QTextView::Content() const { return m_editor ? m_editor->text() : QString{}; }
-void QTextView::LoadContent(const QString& Text, const QString& Path, const QString& Encoding, const QByteArray& Utf8, const QString& Eol)
+void QTextView::LoadContent(const QString& Text, const QString& Path, const QString& Encoding, const QByteArray& Utf8, const QString& Eol, std::optional<unsigned> KnownEndings)
 {
     hc::document::ImageTraceSpan LoadTrace("text.attach",Path);
     closeFile(); m_hotExitEnabled=false; m_filePath=Path; m_encoding=m_detectedEncoding=Encoding;
     m_document.setPreviewOnly(false);m_document.setTruncated(false);
-    auto Ending = Eol=="CRLF"?CRLF:Eol=="CR"?CR:Eol=="LF"?LF:detectLineEnding(Text);
-    if (!Text.contains('\r') && !Text.contains('\n')) {
+    using hc::document::TextSnapshot;
+    // Mixed files keep their bytes. Enter follows the priority used by detectLineEnding().
+    auto Ending = LF;
+    if (KnownEndings) {
+        if (*KnownEndings & TextSnapshot::HasCRLF) Ending = CRLF;
+        else if (*KnownEndings & TextSnapshot::HasCR) Ending = CR;
+    } else {
+        Ending = Eol=="CRLF"?CRLF:Eol=="CR"?CR:Eol=="LF"?LF:detectLineEnding(Text);
+    }
+    if (KnownEndings ? *KnownEndings == 0 : !Text.contains('\r') && !Text.contains('\n')) {
         const auto Default = AppSettings().value("textView/defaultLineEnding").toString();
         Ending = Default == "LF" ? LineEnding::LF : Default == "CR" ? LineEnding::CR : LineEnding::CRLF;
     }

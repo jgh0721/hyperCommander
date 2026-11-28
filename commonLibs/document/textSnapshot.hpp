@@ -168,10 +168,27 @@ namespace hc::document
             root_ = build(Data, 0, Data->size(), encoder_);
         }
         std::size_t Size() const { return size(root_); }
+        struct BreakCounts { std::size_t crlf_, lf_, cr_; };
+        BreakCounts LineBreakCounts() const noexcept
+        {
+            if (!root_) return {};
+            return {root_->crlf_, root_->lf_ - root_->crlf_, root_->cr_ - root_->crlf_};
+        }
         // Bits: CRLF, lone CR, lone LF. Counts compose correctly across chunk boundaries.
+        enum LineEndingBits : unsigned { HasCRLF = 1, HasCR = 2, HasLF = 4 };
         unsigned LineEndings() const
         {
-            return !root_ ? 0 : (root_->crlf_ ? 1u : 0u) | (root_->cr_ > root_->crlf_ ? 2u : 0u) | (root_->lf_ > root_->crlf_ ? 4u : 0u);
+            return !root_ ? 0 : (root_->crlf_ ? HasCRLF : 0u) | (root_->cr_ > root_->crlf_ ? HasCR : 0u) | (root_->lf_ > root_->crlf_ ? HasLF : 0u);
+        }
+        const char* LineEndingName(const char* WhenEmpty) const
+        {
+            switch (LineEndings()) {
+            case 0: return WhenEmpty;
+            case HasCRLF: return "CRLF";
+            case HasCR: return "CR";
+            case HasLF: return "LF";
+            default: return "MIXED";
+            }
         }
         int Depth() const { return height(root_); }
         bool SameRoot(const TextSnapshot& Other) const { return root_ == Other.root_; }

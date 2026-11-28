@@ -5,6 +5,7 @@
 #include <Windows.h>
 #include "UniqueLibs/document/documentTextCodec.hpp"
 #include "UniqueLibs/document/textDocumentMetrics.hpp"
+#include "UniqueLibs/document/utf16AsciiPrefix.hpp"
 using namespace hc::document;
 namespace {
 template<class T> QString Code(const hc::storage::Result<T>& Result){return Result.HasValue()?QString():QString::fromStdString(Result.Failure().code_);}
@@ -173,6 +174,50 @@ void findsUnrepresentableScalars(){
     const auto Scan=FindUnrepresentable(text,encoding);QCOMPARE(Scan.count_,count);QCOMPARE(Scan.firstOffset_,first);
     // The scan and the save agree on valid text.
     if(text.isValidUtf16()&&!CanonicalEncodingName(encoding).isEmpty())QCOMPARE(EncodeDocumentText(text,encoding,false).HasValue(),count==0);
+}
+void asciiPrefixMatchesScalar(){
+#if defined(_M_X64) && !defined(_M_ARM64EC)
+    for (const auto Prefix : {ascii::PrefixSse2, ascii::PrefixAvx2}) {
+        if (Prefix == ascii::PrefixAvx2 && !IsProcessorFeaturePresent(PF_AVX2_INSTRUCTIONS_AVAILABLE)) continue;
+        QString Storage(100, QChar(127));
+        for (int Offset = 0; Offset < 16; ++Offset) {
+            for (int Length = 0; Length <= 65; ++Length) {
+                const auto View = QStringView(Storage).sliced(Offset, Length);
+                QCOMPARE(Prefix(View), Length);
+                for (int At = 0; At < Length; ++At) {
+                    Storage[Offset + At] = QChar(At % 2 ? 128 : 0xffff);
+                    QCOMPARE(Prefix(View), At);
+                    Storage[Offset + At] = QChar(127);
+                }
+            }
+        }
+    }
+#else
+    QSKIP("x64 SIMD kernels");
+#endif
+}
+void cp949MatchesWindows(){
+    QString Text;
+    for (int Byte = 0; Byte < 128; ++Byte) Text += QChar(Byte);
+    // A valid pair crosses the first NLS block boundary; the next two surrogates stand alone.
+    Text += QString(4095, QChar(u'한')) + QStringLiteral("🙂") + QChar(0xdc00) + QChar(0xd800);
+    Text += QString(8192, QChar(u'x')) + QStringLiteral("얘漢Ａ们🙂終");
+    qsizetype Count = 0, First = -1;
+    for (qsizetype At = 0; At < Text.size();) {
+        const bool Pair = Text[At].isHighSurrogate() && At + 1 < Text.size() && Text[At + 1].isLowSurrogate();
+        const int Width = Pair ? 2 : 1;
+        char Encoded[8]; BOOL Replaced = FALSE;
+        const int Written = WideCharToMultiByte(949, WC_NO_BEST_FIT_CHARS,
+            reinterpret_cast<const wchar_t*>(Text.utf16() + At), Width, Encoded, sizeof(Encoded), nullptr, &Replaced);
+        if ((!Pair && Text[At].isSurrogate()) || !Written || Replaced) {
+            if (!Count) First = At;
+            ++Count;
+        }
+        At += Width;
+    }
+    const auto Result = FindUnrepresentable(Text, "EUC-KR");
+    QCOMPARE(Result.count_, Count);
+    QCOMPARE(Result.firstOffset_, First);
 }
 void findsUnrepresentableInLargeText(){
     QString Clean=QStringLiteral("한글 문서 줄\r\n").repeated(300000);

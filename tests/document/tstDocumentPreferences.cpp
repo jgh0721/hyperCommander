@@ -87,6 +87,7 @@
 #include <QSemaphore>
 #include <QSplitter>
 #include "UniqueLibs/document/documentTextCodec.hpp"
+#include "UniqueLibs/document/textDocumentMetrics.hpp"
 #include "commonLibs/document/epub/epubScrollRequest.hpp"
 static_assert(!std::is_invocable_v<decltype(&AppSettings::value), AppSettings*, const QString&, const QVariant&>);
 using namespace hc::settings;
@@ -184,6 +185,119 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(Matches(), 5000);
         QCOMPARE(Backend->CaptureTextSnapshot().Bytes(), Latest.toStdString());
     }
+    void snapshotLineEndingsOnOpen()
+    {
+        QTemporaryDir Temp;
+        const auto Previous = qApp->property("documentViewsConfigDir");
+        qApp->setProperty("documentViewsConfigDir", Temp.path());
+        const auto Restore = qScopeGuard([&] { qApp->setProperty("documentViewsConfigDir", Previous); });
+        ::AppSettings().setValue("textView/defaultLineEnding", "CR");
+        struct Example { QByteArray bytes_; QString status_; QTextView::LineEnding enter_; };
+        for (const auto& Sample : QList<Example>{
+            {{}, "LF", QTextView::CR}, {"no breaks", "LF", QTextView::CR},
+            {"one\ntwo", "LF", QTextView::LF}, {"one\rtwo", "CR", QTextView::CR},
+            {"one\ntwo\rthree", "MIXED", QTextView::CR},
+            {QByteArray(4095, 'x') + "\r\n" + QByteArray(4096, 'y'), "CRLF", QTextView::CRLF},
+            {"one\ntwo\rthree\r\n", "MIXED", QTextView::CRLF}}) {
+            TextInput Input; Input.bytes_ = Sample.bytes_; Input.path_ = Temp.filePath("eol.txt");
+            auto Decoded = DecodeTextInput(std::move(Input)); QVERIFY(Decoded.HasValue());
+            QCOMPARE(Decoded.Value().eol_, Sample.status_);
+            DocumentViewPane Pane; QVERIFY(Pane.Load(Decoded.Value(), false));
+            auto* View = Pane.findChild<QTextView*>(); QVERIFY(View);
+            QCOMPARE(View->detectedLineEnding(), Sample.enter_);
+            const auto Snapshot = Pane.CaptureTextSnapshot();
+            QCOMPARE(Snapshot.SerializedBytes(), Sample.bytes_.toStdString());
+            const auto Stats = CountLineEndings(Snapshot);
+            const auto Expected = CountLineEndings(QByteArrayView(Sample.bytes_));
+            QCOMPARE(Stats.crlf_, Expected.crlf_);
+            QCOMPARE(Stats.lf_, Expected.lf_);
+            QCOMPARE(Stats.cr_, Expected.cr_);
+            if (Sample.bytes_.size() > 4096) {
+                const auto Split = Snapshot.Replace(4096, 0, "x");
+                const auto After = CountLineEndings(Split);
+                QCOMPARE(After.crlf_, 0);
+                QCOMPARE(After.lf_, 1);
+                QCOMPARE(After.cr_, 1);
+                QCOMPARE(CountLineEndings(Split.Replace(4096, 1, "")).crlf_, 1);
+            }
+        }
+    }
+    void indentPickerReadsFirstTwoThousandLines()
+    {
+        QTemporaryDir Temp;
+        TextInput Input; Input.path_ = Temp.filePath("indent.txt");
+        Input.text_ = QStringLiteral("  한글\r\n").repeated(1999) + QStringLiteral("\t마지막\r\t제외\n");
+        DocumentViewPane Pane; QVERIFY(Pane.Load(Input, false));
+        QWidget Anchor;
+        Pane.OpenStatusPicker("indent", &Anchor);
+        const auto Notes = Anchor.findChildren<QLabel*>();
+        QVERIFY(std::any_of(Notes.begin(), Notes.end(), [](const QLabel* Label) {
+            return Label->text().contains(QStringLiteral("탭 들여쓰기 1줄 · 공백 들여쓰기 1999줄"));
+        }));
+    }
+    void encodingPickerUsesCurrentText()
+    {
+        QTemporaryDir Temp;
+        TextInput Input; Input.path_ = Temp.filePath("encoding.txt");
+        Input.encoding_ = "UTF-8";
+        Input.text_ = QStringLiteral("한글🙂🙂");
+        DocumentViewPane Pane; QVERIFY(Pane.Load(Input, false));
+        auto* View = Pane.findChild<QTextView*>(); QVERIFY(View);
+        const auto Cp949Note = [&]() -> QString {
+            QWidget Anchor;
+            Pane.OpenStatusPicker("encoding", &Anchor);
+            for (auto* List : Anchor.findChildren<QListWidget*>()) {
+                if (List->count() != SaveEncodings().size()) continue;
+                for (int I = 0; I < List->count(); ++I) {
+                    auto* Item = List->item(I);
+                    if (Item->text().contains("CP949"))
+                        return Item->data(Qt::AccessibleTextRole).toString();
+                }
+            }
+            return {};
+        };
+        QVERIFY(Cp949Note().contains(QStringLiteral("표현 불가 2자")));
+        View->Backend()->setText(QStringLiteral("한글"));
+        const auto Note = Cp949Note();
+        QVERIFY(Note.contains("CP949"));
+        QVERIFY(!Note.contains(QStringLiteral("표현 불가")));
+    }
+    void encodingCandidateScanCost()
+    {
+        if (!qEnvironmentVariableIsSet("MRST_PERF")) QSKIP("opt-in encoding benchmark");
+        QTemporaryDir Temp;
+        TextInput Input; Input.path_ = Temp.filePath("encoding-cost.txt"); Input.encoding_ = "UTF-8";
+        const auto Candidates = SaveEncodings();
+        for (const bool Lossy : {false, true}) {
+            Input.text_ = QStringLiteral("abcdefghijklmn\r\n").repeated(65536);
+            if (Lossy) Input.text_.append(QStringLiteral("🙂"));
+            DocumentViewPane Pane; QVERIFY(Pane.Load(Input, false));
+            auto* View = Pane.findChild<QTextView*>(); QVERIFY(View);
+            QList<qint64> Previous, Shared, Legacy;
+            for (int Run = 0; Run < 6; ++Run) {
+                for (int Step = 0; Step < 2; ++Step) {
+                    const bool Reuse = (Step + Run) % 2;
+                    QElapsedTimer Timer; Timer.start();
+                    const auto Content = Reuse ? View->Content() : QString{};
+                    qsizetype Missing = 0;
+                    for (const auto& Info : Candidates) {
+                        QElapsedTimer Conversion; Conversion.start();
+                        Missing += FindUnrepresentable(Reuse ? Content : View->Content(), Info.name_).count_;
+                        if (Reuse && Run && Info.name_ == "CP949") Legacy.append(Conversion.nsecsElapsed());
+                    }
+                    const auto Ns = Timer.nsecsElapsed();
+                    QCOMPARE(Missing, Lossy ? 1 : 0);
+                    if (Run) (Reuse ? Shared : Previous).append(Ns);
+                }
+            }
+            const auto MedianMs = [](QList<qint64> Times) {
+                std::sort(Times.begin(), Times.end());
+                return Times[Times.size() / 2] / 1.e6;
+            };
+            qInfo() << "Encoding candidates (ms), lossy:" << Lossy << "per-candidate read:" << MedianMs(Previous)
+                    << "shared read:" << MedianMs(Shared) << "CP949 within shared:" << MedianMs(Legacy);
+        }
+    }
     void incrementalEncodingMatchesWholeDocument()
     {
         QTemporaryDir Temp;
@@ -203,6 +317,11 @@ private slots:
             const auto Check = [&] {
                 const auto Source = View->Content(); const auto Expected = EncodeDocumentText(Source, Encoding, Input.bom_);
                 const auto Snapshot = Pane.CaptureTextSnapshot();
+                const auto Stats = CountLineEndings(Snapshot);
+                const auto ExpectedStats = CountLineEndings(QStringView(Source));
+                QCOMPARE(Stats.crlf_, ExpectedStats.crlf_);
+                QCOMPARE(Stats.lf_, ExpectedStats.lf_);
+                QCOMPARE(Stats.cr_, ExpectedStats.cr_);
                 QCOMPARE(Snapshot.Bytes(), Source.toUtf8().toStdString());
                 QCOMPARE(Snapshot.SerializedBytes(), (Expected.HasValue() ? Expected.Value() : Source.toUtf8()).toStdString());
                 QCOMPARE(Snapshot.SerializationError(), Expected.HasValue() ? std::string{} : Expected.Failure().code_);

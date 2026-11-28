@@ -298,7 +298,15 @@ namespace hc::document
             image_->SetDeferredOriginal(Input.bytes_,Input.deferredOriginalSize_);
             if (!archiveFolderNavigation_ && readingEntry_.isEmpty() && !readingPath_.isEmpty()) image_->SetNavigationSource(readingPath_);
         }
-        else {text_=new QTextView(this);view_=text_;text_->LoadContent(Input.text_,Input.path_,Input.encoding_,Input.encoding_=="UTF-8"?(Input.bom_?Input.bytes_.mid(3):Input.bytes_):QByteArray{},Input.eol_);readOnly_=false;}
+        else {
+            text_ = new QTextView(this); view_ = text_;
+            const auto Endings = Input.textSnapshot_ ? std::optional(Input.textSnapshot_->LineEndings()) : std::nullopt;
+            text_->LoadContent(Input.text_, Input.path_, Input.encoding_, Input.utf8_, Input.eol_, Endings);
+            textSnapshot_ = Input.textSnapshot_;
+            snapshotEncoding_ = encoding_;
+            snapshotBom_ = bom_;
+            readOnly_ = false;
+        }
         if(!Success)return false;
         toolbar_=view_->createToolBar();
         if(!toolbar_)toolbar_=new QToolBar(this);
@@ -744,24 +752,11 @@ namespace hc::document
         if (!textSnapshot_ || snapshotEncoding_ != encoding_ || snapshotBom_ != bom_) {
             auto* Backend = static_cast<ScintillaQtDirectBackend*>(text_->Backend());
             const auto Source = Backend->CaptureTextSnapshot();
-            // UTF-8 and UTF-16 differ on empty-input BOM emission. Preserve the
-            // codec's empty representation separately from the nonempty prefix.
-            const auto Empty = EncodeDocumentText({}, encoding_, bom_);
-            const auto WithBom = EncodeDocumentText(QStringLiteral("A"), encoding_, bom_);
-            const auto WithoutBom = EncodeDocumentText(QStringLiteral("A"), encoding_, false);
-            const auto Prefix = WithBom.HasValue() && WithoutBom.HasValue()
-                ? WithBom.Value().left(WithBom.Value().size() - WithoutBom.Value().size()) : QByteArray{};
-            textSnapshot_.emplace(Source.Bytes(), [Encoding = encoding_](std::string_view Bytes) {
-                const auto Text = QString::fromUtf8(Bytes.data(), qsizetype(Bytes.size()));
-                auto Encoded = EncodeDocumentText(Text, Encoding, false);
-                return Encoded.HasValue() ? TextSnapshot::EncodingResult{Encoded.Value().toStdString(), {}}
-                    : TextSnapshot::EncodingResult{{}, Encoded.Failure().code_};
-            }, Prefix.toStdString(), Empty.HasValue() ? Empty.Value().toStdString() : std::string{});
+            textSnapshot_ = MakeDocumentTextSnapshot(Source.Bytes(), encoding_, bom_);
             snapshotEncoding_ = encoding_; snapshotBom_ = bom_;
         }
-        const auto Eol = textSnapshot_->LineEndings();
-        statusEol_ = Eol && (Eol & (Eol - 1)) ? "MIXED" : Eol == 1 ? "CRLF" : Eol == 2 ? "CR" : Eol == 4 ? "LF"
-            : text_->detectedLineEnding() == QTextView::CRLF ? "CRLF" : text_->detectedLineEnding() == QTextView::CR ? "CR" : "LF";
+        const auto Default = text_->detectedLineEnding();
+        statusEol_ = QLatin1String(textSnapshot_->LineEndingName(Default == QTextView::CRLF ? "CRLF" : Default == QTextView::CR ? "CR" : "LF"));
         return *textSnapshot_;
     }
     QByteArray DocumentViewPane::serializeContent(std::optional<storage::Error>* Error) const

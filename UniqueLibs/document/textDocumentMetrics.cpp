@@ -10,6 +10,7 @@
 /// 고유 라이브러리
 
 /// 공통 라이브러리
+#include "commonLibs/document/textSnapshot.hpp"
 
 /// 외부 라이브러리
 
@@ -57,6 +58,12 @@ namespace hc::document
     LineEndingStats CountLineEndings( QStringView Text )
     {
         return CountBreaks( Text.utf16(), Text.size() );
+    }
+
+    LineEndingStats CountLineEndings( const TextSnapshot& Snapshot )
+    {
+        const auto Counts = Snapshot.LineBreakCounts();
+        return { qsizetype(Counts.crlf_), qsizetype(Counts.lf_), qsizetype(Counts.cr_) };
     }
 
     LineEndingStats CountLineEndings( QByteArrayView Bytes )
