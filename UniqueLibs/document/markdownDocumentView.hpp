@@ -162,6 +162,7 @@ class MarkdownDocumentView final : public QWidget
     void scheduleSample();
     // The outline of the rendered revision's headings_, down to outlineDepth_.
     void rebuildOutline();
+    void refreshSourceOutline();
     void mode(const QString &Mode);
     bool previewOnly_ = false;
     QString modeBeforePreviewOnly_;
@@ -245,6 +246,7 @@ class MarkdownDocumentView final : public QWidget
     RenderState render_ = RenderState::Waiting;
     bool previewActive_ = false;
     qint64 revision_ = 0, rendered_ = -1, renderRequested_ = -1, scrollSerial_ = 0, anchorSyncs_ = 0;
+    qint64 sourceOutlineRevision_ = -1;
     qintptr lastPosition_ = -1;
     int lastLine_ = -1, progress_ = 0, problems_ = 0;
     double zoom_ = 1;

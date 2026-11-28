@@ -38,6 +38,7 @@
 #include <QFutureWatcher>
 #include <QTemporaryDir>
 #include <QtConcurrentRun>
+#include "text/MarkdownStructure.h"
 #include <QMimeDatabase>
 #include <cmath>
 #include <qt_windows.h>
@@ -310,7 +311,6 @@ MarkdownDocumentView::MarkdownDocumentView(QTextView *Source, const QString &Pat
     }
     else mode(S.value(QString("markdown/") + (editor_ ? "editorMode" : "viewerMode"))
              .toString());
-    QTimer::singleShot(0, this, [this] { Refresh(); });
 }
 MarkdownDocumentView::~MarkdownDocumentView()
 {
@@ -437,7 +437,7 @@ void MarkdownDocumentView::SetShortcutBindings(const QJsonObject &Bindings)
         if (Item.scope_ == "markdown" || Item.scope_ == "common")
             Keys[Item.id_] = bindings_.value(Item.id_);
     Keys["markdown.find"] = bindings_.value("text.find");
-    preview_->Send({{"type", "shortcuts"}, {"bindings", Keys}});
+    preview_->Send({{"type", "shortcuts"}, {"bindings", Keys}}, false);
 }
 void MarkdownDocumentView::mode(const QString &Value)
 {
@@ -452,6 +452,7 @@ void MarkdownDocumentView::mode(const QString &Value)
         preview_->setVisible(mode_ != "source" && previewStack_->currentWidget() == preview_);
     }
     QTimer::singleShot(0, this, &MarkdownDocumentView::alignPreview);
+    QTimer::singleShot(0, this, [this] { Refresh(); });
     for (const auto &Id : {"source", "preview", "split"})
         actions_["markdown." + QString(Id)]->setChecked(mode_ == Id);
     syncControls();
@@ -543,6 +544,7 @@ bool MarkdownDocumentView::Run(const QString &Id, const QJsonValue &Value)
     {
         syncControls();
         saveToggle(editor_ ? "editorOutline" : "viewerOutline", actions_[Id]->isChecked());
+        if (mode_ == "source") refreshSourceOutline();
     }
     else if (Id == "markdown.syncScroll")
     {
@@ -631,7 +633,7 @@ void MarkdownDocumentView::SetPreviewZoom(int Percent)
     if (Value == PreviewZoomPercent())
         return;
     zoom_ = Value / 100.0;
-    preview_->Send({{"type", "zoom"}, {"value", zoom_}});
+    preview_->Send({{"type", "zoom"}, {"value", zoom_}}, false);
     // Offsets are CSS pixels; the same screen height is a different offset now.
     lastSourceAnchor_ = {};
     sampleSoon_.start(0);
@@ -730,6 +732,10 @@ void MarkdownDocumentView::Refresh(bool Force)
 {
     debounce_.stop();
     deferredSince_.invalidate();
+    if (mode_ == "source" && !previewTaken_ && !Force) {
+        refreshSourceOutline();
+        return;
+    }
     auto *Backend = static_cast<ScintillaQtDirectBackend *>(source_->Backend());
     const qint64 Length = Backend->Send(SCI_GETLENGTH);
     if (!Force && Length > AutoRenderBytes)
@@ -991,6 +997,32 @@ void MarkdownDocumentView::report(const QJsonObject &Value)
     else if (Type == "link")
         openLink(Value["url"].toString(), {});
     emit Changed();
+}
+void MarkdownDocumentView::refreshSourceOutline()
+{
+    if (IsHtml() || !actions_["markdown.toggleToc"]->isChecked() || sourceOutlineRevision_ == revision_) return;
+    auto* Backend = static_cast<ScintillaQtDirectBackend*>(source_->Backend());
+    if (Backend->Send(SCI_GETLENGTH) > AutoRenderBytes) return;
+
+    const auto Snapshot = Backend->CaptureTextSnapshot();
+    sourceOutlineRevision_ = revision_;
+    auto* Watcher = new QFutureWatcher<QJsonArray>(this);
+    connect(Watcher, &QFutureWatcherBase::finished, this, [this, Watcher, Revision = revision_] {
+        const auto Headings = Watcher->result();
+        Watcher->deleteLater();
+        if (mode_ != "source" || revision_ != Revision) {
+            if (sourceOutlineRevision_ == Revision) sourceOutlineRevision_ = -1;
+            return;
+        }
+        headings_ = Headings;
+        rebuildOutline();
+    });
+    Watcher->setFuture(QtConcurrent::run([Snapshot] {
+        QJsonArray Headings;
+        for (const auto& Heading : hc::rst::md::scanMarkdown(Snapshot.Bytes()).headings)
+            Headings.append(QJsonObject{{"line", qint64(Heading.line)}, {"level", Heading.level}, {"text", QString::fromStdString(Heading.text)}});
+        return Headings;
+    }));
 }
 void MarkdownDocumentView::rebuildOutline()
 {
@@ -1304,6 +1336,10 @@ void MarkdownDocumentView::GoToHeading(int Index)
 }
 void MarkdownDocumentView::goToHeadingLine(int Line)
 {
+    if (mode_ == "source" && !previewTaken_) {
+        source_->goToLine(Line);
+        return;
+    }
     if (rendered_ != revision_)
     {
         Refresh();

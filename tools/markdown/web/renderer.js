@@ -459,6 +459,42 @@ function shiftLines(nodes, delta) {
         }
     }
 }
+let deferredDiagramObserver;
+async function renderDiagram(element, generation) {
+    const line = element.dataset.line;
+    try {
+        const result = await mermaid.render(`diagram-${generation}-${line}`, element.dataset.source);
+        if (generation === serial) element.innerHTML = result.svg;
+    } catch (error) {
+        if (generation === serial) {
+            element.classList.add('problem');
+            element.title = String(error);
+        }
+    }
+    if (generation === serial) delete element.dataset.diagramPending;
+}
+function observeDeferredDiagrams(generation) {
+    deferredDiagramObserver?.disconnect();
+    const diagrams = root.querySelectorAll('[data-diagram-pending]');
+    if (!diagrams.length) return;
+
+    let queue = Promise.resolve();
+    const observer = new IntersectionObserver(entries => {
+        for (const entry of entries) {
+            if (!entry.isIntersecting) continue;
+            const element = entry.target;
+            observer.unobserve(element);
+            queue = queue.then(async () => {
+                if (generation === serial && root.contains(element)) {
+                    await renderDiagram(element, generation);
+                    if (generation === serial) { collectBlocks(); emitPosition(); }
+                }
+            });
+        }
+    }, {rootMargin: '160px 0px'});
+    deferredDiagramObserver = observer;
+    for (const diagram of diagrams) observer.observe(diagram);
+}
 async function render(request) {
     const generation=++serial;revision=request.revision;options=request.options||{};
     const text=source;
@@ -482,7 +518,17 @@ async function render(request) {
     const next=document.createElement('main');next.className='markdown-content';next.dataset.previewStaging='true';
     const bounds=root.getBoundingClientRect();
     Object.assign(next.style,{position:'fixed',left:`${bounds.left}px`,top:'0',width:`${bounds.width}px`,visibility:'hidden',pointerEvents:'none'});
-    for(const part of fresh){const template=document.createElement('template');template.innerHTML=part.html;part.nodes=[...template.content.childNodes];next.append(...part.nodes);}
+    // For the first view at the top of a document, wait only for resources the
+    // reader can see. Existing refreshes keep their atomic staging behavior.
+    const firstViewport = displayedRevision < 0 && (!sourceAnchor || sourceAnchor.line <= 1 || sourceAnchor.top);
+    for (const part of fresh) {
+        const template = document.createElement('template');
+        template.innerHTML = part.html;
+        if (firstViewport)
+            for (const image of template.content.querySelectorAll('img')) image.loading = 'lazy';
+        part.nodes = [...template.content.childNodes];
+        next.append(...part.nodes);
+    }
     document.body.append(next);
     const deadline=promise=>Promise.race([promise,new Promise((_,reject)=>{const timer=setTimeout(()=>reject(Error('Preview resources did not settle')),10000);promise.finally(()=>clearTimeout(timer)).catch(()=>{});})]);
     try {
@@ -491,15 +537,25 @@ async function render(request) {
         // Mermaid 12 appearance: ELK layout and the neo look stay at their defaults; the redux palettes are the
         // themes drawn for them. A diagram's front matter can still choose layout, look and theme.
         mermaid.initialize({startOnLoad:false,securityLevel:'strict',theme:options.dark?'redux-dark-color':'redux-color',maxTextSize:50000,maxEdges:500,secure:['securityLevel','maxTextSize','maxEdges','startOnLoad']});
-        for(const e of next.querySelectorAll('.mermaid')) {
-            if(generation!==serial)return;
-            const source=e.textContent;const kept=[...root.querySelectorAll('.mermaid')].find(n=>n.dataset.source===source && n.dataset.dark===String(!!options.dark) && n.querySelector('svg'));
-            e.dataset.source=source;e.dataset.dark=String(!!options.dark);
-            if(kept){e.innerHTML=kept.innerHTML;continue;}
-            try{const result=await mermaid.render(`diagram-${generation}-${e.dataset.line}`,source);if(generation!==serial)return;e.innerHTML=result.svg;}
-            catch(error){if(generation!==serial)return;e.classList.add('problem');e.title=String(error);}
+        for (const e of next.querySelectorAll('.mermaid')) {
+            if (generation !== serial) return;
+            const source = e.textContent;
+            const kept = [...root.querySelectorAll('.mermaid')].find(n => n.dataset.source === source && n.dataset.dark === String(!!options.dark) && n.querySelector('svg'));
+            e.dataset.source = source;
+            e.dataset.dark = String(!!options.dark);
+            if (kept) { e.innerHTML = kept.innerHTML; continue; }
+            if (firstViewport && e.getBoundingClientRect().top >= innerHeight) {
+                e.dataset.diagramPending = '';
+                continue;
+            }
+            await renderDiagram(e, generation);
         }
-        await deadline(Promise.all([...next.querySelectorAll('img')].map(img=>img.decode().catch(()=>{}))));
+        const images = [...next.querySelectorAll('img')].filter(image => {
+            if (firstViewport && image.getBoundingClientRect().top >= innerHeight) return false;
+            if (firstViewport) image.loading = 'eager';
+            return true;
+        });
+        await deadline(Promise.all(images.map(img => img.decode().catch(() => {}))));
         next.getBoundingClientRect(); // Start font loads before observing FontFaceSet.ready.
         await deadline(document.fonts.ready);if(generation!==serial)return;
         // Chromium can suspend animation callbacks in an occluded native preview.
@@ -524,6 +580,7 @@ async function render(request) {
         committed=parts;committedOptions=optionsKey;
         if(reuse.length)fonts(options.previewFonts,root,false);else fonts(options.previewFonts);
         setSource(text);displayedRevision=revision;collectBlocks();applyScroll(sourceAnchor||previous);
+        observeDeferredDiagrams(generation);
         const details=[...root.querySelectorAll('.problem')].map(e=>({kind:e.classList.contains('mermaid')?'Mermaid':'KaTeX',line:Number(e.closest('[data-line]')?.dataset.line||1),message:e.title||e.textContent}));
         report({type:'rendered',headings:outline,problems:details.length,details,blocks:{reused:parts.length-fresh.length,built:fresh.length}});emitPosition();
     } catch(error) {if(generation===serial)throw error;} finally {next.remove();}

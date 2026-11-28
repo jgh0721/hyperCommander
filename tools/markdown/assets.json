@@ -3,8 +3,8 @@
   "files": [
     {
       "path": "web/bundle.js",
-      "bytes": 5664756,
-      "sha256": "63ca15353156ec79ef18d590794882aca5e15e02c6bf15aa8cc1e06b9e0aceca"
+      "bytes": 5665532,
+      "sha256": "eb9bb19a00c5f567ab7adaa462d44bcdfe5b34d11f5a27a3c20eb990b7ee8ac2"
     },
     {
       "path": "web/bundle.js.LEGAL.txt",
@@ -318,8 +318,8 @@
     },
     {
       "path": "web/renderer.js",
-      "bytes": 40320,
-      "sha256": "d443d056c0de52fab7e149af4cec0eaee190a88b0a531306d9c5cb2f6f1a1750"
+      "bytes": 42558,
+      "sha256": "baa2a1e1b4bc78028340ac66baf4cc816a5266382ff86254d14860706fa52178"
     },
     {
       "path": "web/shell.html",

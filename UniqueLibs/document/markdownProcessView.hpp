@@ -22,7 +22,7 @@ class MarkdownProcessView final : public QWidget
     // order, whenever a helper attaches (the first start, or a restart after it stopped).
     MarkdownProcessView(const QString &Helper, const QStringList &Replayed, QWidget *Parent = nullptr);
     ~MarkdownProcessView() override;
-    void Send(const QJsonObject &Message);
+    void Send(const QJsonObject &Message, bool StartIfNeeded = true);
     void Restart();
     void Stop();
     bool HasFocus() const;

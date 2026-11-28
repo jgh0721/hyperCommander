@@ -164,11 +164,11 @@ void MarkdownProcessView::Restart()
     Stop();
     start();
 }
-void MarkdownProcessView::Send(const QJsonObject &Message)
+void MarkdownProcessView::Send(const QJsonObject &Message, bool StartIfNeeded)
 {
     if (const auto Type = Message["type"].toString(); replayed_.contains(Type))
         replay_[Type] = Message;
-    if (!process_)
+    if (StartIfNeeded && !process_)
         start();
     if (ready_ && socket_ && socket_->bytesToWrite() < 32 * 1024 * 1024)
         socket_->write(QJsonDocument(Message).toJson(QJsonDocument::Compact) + '\n');

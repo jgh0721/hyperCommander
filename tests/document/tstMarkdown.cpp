@@ -316,6 +316,30 @@ class MarkdownTests final : public QObject
             AppSettings S;QVERIFY(!S.contains("markdown/positionSync"));QCOMPARE(S.value("markdown/scrollSync").toBool(),Expected);
         }
     }
+    void sourceModeDefersPreview()
+    {
+        QTemporaryDir Temp;
+        qApp->setProperty("documentViewsConfigDir", Temp.path());
+        const auto Restore = qScopeGuard([&] { qApp->setProperty("documentViewsConfigDir", config_.path()); });
+        AppSettings Settings;
+        Settings.setValue("markdown/editorMode", QStringLiteral("source"));
+        Settings.sync();
+
+        DocumentViewPane Pane;
+        auto Input = input();
+        Input.path_ = Temp.filePath("guide.md");
+        QVERIFY(Pane.Load(Input, true, true));
+        Pane.resize(1100, 800);
+        Pane.show();
+        auto* Markdown = Pane.findChild<MarkdownDocumentView*>();
+        QVERIFY(Markdown);
+        QTest::qWait(100);
+        QCOMPARE(Markdown->State()["mode"].toString(), QStringLiteral("source"));
+        QVERIFY(Markdown->State()["requestedRevision"].toInteger(-1) < 0);
+
+        QVERIFY(Pane.RunViewCommand("markdown.split"));
+        QTRY_VERIFY_WITH_TIMEOUT(Markdown->State()["renderedRevision"].toInteger(-1) > 0, 15000);
+    }
     void readerAndSource()
     {
         DocumentViewPane Pane;
