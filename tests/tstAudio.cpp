@@ -24,6 +24,7 @@ private slots:
         const auto Defaults = DefaultExtensions();
         QVERIFY(Defaults.contains("flac") && Defaults.contains("dsf") && !Defaults.contains("mid") && !Defaults.contains("xm"));
         QVERIFY(IsPlayable("a.b.FLAC", Defaults));
+        QVERIFY(IsPlayable("track.TAK", Defaults));
         QVERIFY(!IsPlayable("flac", Defaults));
         QVERIFY(!IsPlayable(".flac", Defaults));
         QVERIFY(!IsPlayable("song.", Defaults));

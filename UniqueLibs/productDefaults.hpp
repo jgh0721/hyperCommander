@@ -1380,7 +1380,7 @@ namespace hc::defaults
         // mod는 go.mod가 오디오로 잡히므로 넣지 않는다.
         Add( "audio",
              QObject::tr( "오디오" ),
-             { E( "mp3,flac,aac,wav,ac3,dts,m4a,ogg,opus,wma,mid,midi,aif,aiff,ape,wv,mka,amr,mp2,caf,dsf,dff,mpc,xm,s3m" ) },
+             { E( "mp3,flac,aac,wav,ac3,dts,m4a,ogg,opus,wma,mid,midi,aif,aiff,ape,wv,mka,amr,mp2,caf,dsf,dff,mpc,xm,s3m,tak" ) },
              Colors( "#7A4B1E" ),
              Colors( "#D7A574" ) );
         Add( "font", QObject::tr( "글꼴" ), { E( "ttf,otf,ttc,otc,woff,woff2,fon,fnt,pfb,pfm,eot" ) }, Colors( "#6B5A2E" ), Colors( "#D2BE8C" ) );
@@ -1463,8 +1463,8 @@ namespace hc::defaults
     // 제목표시줄 오디오 미리 듣기. 확장자 목록은 audioQueue.hpp의 기본값과 같다.
     inline QJsonObject AudioPreview()
     {
-        return { { "version", 1 },
-                 { "extensions",              "mp3,m4a,aac,flac,wav,ogg,oga,opus,wma,ape,wv,aif,aiff,mka,mp2,ac3,dts,amr,caf,mpc,dsf,dff" },
+        return { { "version", 2 },
+                 { "extensions",              "mp3,m4a,aac,flac,wav,ogg,oga,opus,wma,ape,wv,aif,aiff,mka,mp2,ac3,dts,amr,caf,mpc,dsf,dff,tak" },
                  { "volume",                  70 },
                  { "muted",                   false },
                  { "autoNext",                true },
@@ -1472,6 +1472,16 @@ namespace hc::defaults
                  { "shuffle",                 false },
                  { "animateNowPlaying",       true },
                  { "materializeLimitMiB",     1024 } };
+    }
+    inline QJsonObject MigrateAudioPreview(QJsonObject Audio)
+    {
+        if (Audio.isEmpty() || (Audio.contains("version") && Audio["version"] != QJsonValue(1))) return Audio;
+        // 기존 기본 목록을 저장한 프로필에는 새 형식을 추가하고 사용자 편집 목록은 보존한다.
+        const auto Defaults = AudioPreview();
+        if (Audio.value("extensions") == QJsonValue("mp3,m4a,aac,flac,wav,ogg,oga,opus,wma,ape,wv,aif,aiff,mka,mp2,ac3,dts,amr,caf,mpc,dsf,dff"))
+            Audio["extensions"] = Defaults["extensions"];
+        Audio["version"] = Defaults["version"];
+        return Audio;
     }
     inline QJsonObject DirectoryRefresh()
     {

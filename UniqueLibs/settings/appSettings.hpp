@@ -311,10 +311,11 @@ protected:
 
         auto General = Document["general"].toObject();
         const auto Mode = General.value("themeMode");
-        if ((Mode.isString() && Mode.toString().isEmpty()) || (Mode.isUndefined() && !Selected.isEmpty())) {
+        if ((Mode.isString() && Mode.toString().isEmpty()) || (Mode.isUndefined() && !Selected.isEmpty()))
             General["themeMode"] = Selected["dark"].toBool() ? "dark" : "light";
-            Document["general"] = General;
-        }
+        const auto Audio = General.value("audioPreview");
+        if (Audio.isObject()) General["audioPreview"] = hc::defaults::MigrateAudioPreview(Audio.toObject());
+        if (!General.isEmpty()) Document["general"] = General;
     }
     void normalize(QJsonObject& Document, QStringList& Issues) override
     {
