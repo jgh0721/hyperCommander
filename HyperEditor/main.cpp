@@ -67,7 +67,7 @@ int main(int Argc, char** Argv)
 {
     hc::fonts::StartupFontWarmup FontWarmup(Argc, Argv);
     if (!hc::update::StartupAllowed(hc::update::ExecutableRoot())) {
-        MessageBoxW(nullptr, L"업데이트가 진행 중이거나 복구가 필요합니다. HyperCommanderUpdater.exe --recover <설치 폴더>로 복구하십시오.", L"HyperEditor", MB_OK | MB_ICONWARNING); return ERROR_BUSY;
+        MessageBoxW(nullptr, QObject::tr("업데이트가 진행 중이거나 복구가 필요합니다. HyperCommanderUpdater.exe --recover <설치 폴더>로 복구하십시오.").toStdWString().c_str(), L"HyperEditor", MB_OK | MB_ICONWARNING); return ERROR_BUSY;
     }
     hc::document::startup::Initialize("editor");
     hc::document::startup::Data().Begin("editor.entryToTitle");

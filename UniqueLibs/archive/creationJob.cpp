@@ -125,7 +125,7 @@ public:
                 if (Existing.Value()->directory_) return failed({ErrorCategory::InvalidRequest, "archive-create-output-is-directory"});
                 expected_ = {true, Existing.Value()->id_.revision_}; phase_ = Phase::Conflict;
                 JobStep Step{JobState::WaitingForUser}; Step.interaction_ = InteractionRequest{"", InteractionKind::Overwrite,
-                    "기존 파일을 작성·검증 후 교체합니다.", {InteractionChoice::Replace, InteractionChoice::Skip, InteractionChoice::Cancel},
+                    QObject::tr("기존 파일을 작성·검증 후 교체합니다.").toStdString(), {InteractionChoice::Replace, InteractionChoice::Skip, InteractionChoice::Cancel},
                     Existing.Value()->id_, {}, Plan.destination_.root_}; return Step;
             }
             phase_ = Phase::CreateStage;

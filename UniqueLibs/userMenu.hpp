@@ -1,5 +1,6 @@
 ﻿#pragma once
 #include <QAction>
+#include <QCoreApplication>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -26,6 +27,27 @@ struct MenuDefinition {
     QList<MenuNode> menus_;
     QString error_;
     QStringList issues_;
+    void TranslateDefaultLabels(const QJsonArray& Defaults)
+    {
+        // Only localize a stock item's original label. The editable JSON stays in its original language.
+        QHash<QString, QString> Labels;
+        const auto Collect = [&](auto&& Self, const QJsonArray& Items) -> void {
+            for (const auto& Value : Items) {
+                const auto Item = Value.toObject();
+                if (Item.contains("label")) Labels.insert(Item["id"].toString(), Item["label"].toString());
+                if (Item.contains("items")) Self(Self, Item["items"].toArray());
+            }
+        };
+        Collect(Collect, Defaults);
+        const auto Translate = [&](auto&& Self, QList<MenuNode>& Nodes) -> void {
+            for (auto& Node : Nodes) {
+                if (!Node.label_.isEmpty() && Labels.value(Node.id_) == Node.label_)
+                    Node.label_ = QCoreApplication::translate("UserMenu", Node.label_.toUtf8().constData());
+                if (!Node.items_.isEmpty()) Self(Self, Node.items_);
+            }
+        };
+        Translate(Translate, menus_);
+    }
     static MenuDefinition Parse(const QByteArray& Bytes, const QSet<QString>& Commands, const QSet<QString>& Sections)
     {
         MenuDefinition Result;
@@ -154,8 +176,9 @@ private:
         const bool HasMenus = Root["menus"].isArray();
         if (HasMenus) Root["menus"] = Menus;
         const auto Effective = HasMenus ? QJsonDocument(Root).toJson() : Bytes;
-        const auto Definition = MenuDefinition::Parse(Effective, QSet<QString>(commands_.keyBegin(), commands_.keyEnd()), QSet<QString>(sections_.keyBegin(), sections_.keyEnd()));
+        auto Definition = MenuDefinition::Parse(Effective, QSet<QString>(commands_.keyBegin(), commands_.keyEnd()), QSet<QString>(sections_.keyBegin(), sections_.keyEnd()));
         if (!Definition.error_.isEmpty()) return fail(Definition.error_);
+        Definition.TranslateDefaultLabels(Defaults);
         QList<QMenu*> Prepared;
         std::function<void(QMenu*, const QList<MenuNode>&)> Fill;
         Fill = [&](QMenu* Menu, const QList<MenuNode>& Nodes) {

@@ -143,8 +143,9 @@ private:
     }
     void updatePreview() {
         if (!preview_ || !status_) return; preview_->clear(); qDeleteAll(preview_->findChildren<QMenu*>(QString{}, Qt::FindDirectChildrenOnly));
-        const auto D = MenuDefinition::Parse(Bytes(), command_->Commands(), {"plugins", "automation"});
+        auto D = MenuDefinition::Parse(Bytes(), command_->Commands(), {"plugins", "automation"});
         if (!D.error_.isEmpty()) { status_->setText(tr("메뉴 형식 오류: %1").arg(D.error_)); return; }
+        D.TranslateDefaultLabels(QJsonDocument::fromJson(defaults()).object()["menus"].toArray());
         std::function<void(QMenu*, const QList<MenuNode>&)> Fill = [&](QMenu* Menu, const QList<MenuNode>& Nodes) {
             for (const auto& N : Nodes) { if (N.separator_) { Menu->addSeparator(); continue; }
                 if (N.command_.isEmpty() && N.section_.isEmpty()) { auto* Sub = Menu->addMenu(N.label_); Fill(Sub, N.items_); }

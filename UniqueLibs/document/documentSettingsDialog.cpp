@@ -452,7 +452,7 @@ DocumentSettingsDialog::DocumentSettingsDialog(QString Path, const QList<QAction
         const auto Code=Custom?QString("font-family:'%1';font-size:%2pt;").arg(CodeFamily).arg(CodeSize):QString("font-family:Consolas;");
         const auto Heading=Custom&&qobject_cast<QCheckBox*>(controls_[FontPrefix+"headings"])->isChecked()?QString("font-family:'%1';").arg(Family):QString();
         const auto Spacing=Override?qobject_cast<QDoubleSpinBox*>(controls_[FontPrefix+"lineHeight"])->value():hc::defaults::edit::ViewValue("markdown/previewFonts/lineHeight").toDouble();
-        MdSample->setText(QString("<h3 style=\"%3\">문서에 맞는 읽기 환경</h3><p style=\"%1;line-height:%4%;\">미리보기 본문의 글꼴을 확인합니다.<br>행간 설정을 함께 확인합니다.</p><p style=\"%2\">const auto view = &quot;preview&quot;;</p><p style=\"font-family:Cambria\">E = mc<sup>2</sup></p>").arg(Body,Code,Heading).arg(qRound(Spacing*100)));
+        MdSample->setText(tr("<h3 style=\"%3\">문서에 맞는 읽기 환경</h3><p style=\"%1;line-height:%4%;\">미리보기 본문의 글꼴을 확인합니다.<br>행간 설정을 함께 확인합니다.</p><p style=\"%2\">const auto view = &quot;preview&quot;;</p><p style=\"font-family:Cambria\">E = mc<sup>2</sup></p>").arg(Body,Code,Heading).arg(qRound(Spacing*100)));
     };
     for(const auto& Key:{"enabled","headings"})connect(qobject_cast<QCheckBox*>(controls_[FontPrefix+Key]),&QCheckBox::toggled,this,UpdateFonts);
     for(const auto& Key:{"mode","bodyFamily","codeFamily"})connect(qobject_cast<QComboBox*>(controls_[FontPrefix+Key]),&QComboBox::currentIndexChanged,this,UpdateFonts);
@@ -1169,7 +1169,7 @@ void DocumentSettingsDialog::refreshTextColorPreview()
     else if (Lexer == "xml" || Lexer == "hypertext") Sample = "<!-- comment -->\n<book title=\"sample\">\n  <chapter>Text</chapter>\n</book>\n";
     else if (Lexer == "json") Sample = "{\n  \"name\": \"sample\",\n  \"count\": 42, \"ready\": true\n}\n";
     else if (Lexer == "yaml") Sample = "# comment\nname: sample\ncount: 42\nready: true\n";
-    else if (Lexer == "rst-container") Sample = QStringLiteral(".. _sample:\n\n제목\n====\n\n*강조*, **굵게**, ``리터럴``, :ref:`sample`, |release|, `링크 <https://example.com>`_\n\n.. note::\n   :class: tip\n\n   본문::\n\n      literal block\n\n----\n");
+    else if (Lexer == "rst-container") Sample = tr(".. _sample:\n\n제목\n====\n\n*강조*, **굵게**, ``리터럴``, :ref:`sample`, |release|, `링크 <https://example.com>`_\n\n.. note::\n   :class: tip\n\n   본문::\n\n      literal block\n\n----\n");
     colorPreview_->setReadOnly(false); colorPreview_->setText(Sample); colorPreview_->applyLanguage(PreviewLanguage);
     const auto TextSettings = settings::UnifiedConfig::Value(base_, {"documentViews", "textView"}).toObject();
     colorPreview_->setEditorFont(QFont(TextSettings["fontFamily"].toString(hc::defaults::edit::SettingsPreviewFont()["family"].toString()), qBound(9, TextSettings["fontSize"].toInt(hc::defaults::edit::SettingsPreviewFont()["pointSize"].toInt()), 16)));

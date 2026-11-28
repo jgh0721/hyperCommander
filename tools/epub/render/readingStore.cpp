@@ -47,7 +47,7 @@ namespace hc::epub::poc
                     Valid = Value.isString() && !Value.toString().trimmed().isEmpty() && Value.toString().size() <= 128;
                     for(const auto Character : Value.toString()) if(Character.category() == QChar::Other_Control) Valid = false;
                 }
-                if(!Valid) throw QStringLiteral("설정 값 또는 버전이 올바르지 않습니다: ") + Key;
+                if(!Valid) throw QObject::tr("설정 값 또는 버전이 올바르지 않습니다: %1").arg(Key);
             }
         }
         bool validBook(const QString& Book)
@@ -56,21 +56,21 @@ namespace hc::epub::poc
         {
             if(!QFileInfo::exists(Path)) return {{"schemaVersion", 1}, {"global", QJsonObject{}}, {"books", QJsonObject{}}};
             QFile File(Path);
-            if(!File.open(QIODevice::ReadOnly) || File.size() > MaxStoreBytes) throw QStringLiteral("설정 파일을 읽을 수 없거나 크기 제한을 초과했습니다.");
+            if(!File.open(QIODevice::ReadOnly) || File.size() > MaxStoreBytes) throw QObject::tr("설정 파일을 읽을 수 없거나 크기 제한을 초과했습니다.");
             const auto Bytes = File.read(MaxStoreBytes + 1);
             QJsonParseError Error;
             const auto Doc = QJsonDocument::fromJson(Bytes, &Error);
             if(Bytes.size() > MaxStoreBytes || Error.error != QJsonParseError::NoError || !Doc.isObject())
-                throw QStringLiteral("설정 파일이 손상되었습니다. 기존 파일을 유지합니다.");
+                throw QObject::tr("설정 파일이 손상되었습니다. 기존 파일을 유지합니다.");
             const auto Root = Doc.object();
             if(Root["schemaVersion"] != QJsonValue(1) || !Root["global"].isObject() || !Root["books"].isObject())
-                throw QStringLiteral("지원하지 않는 설정 파일입니다. 기존 파일을 유지합니다.");
+                throw QObject::tr("지원하지 않는 설정 파일입니다. 기존 파일을 유지합니다.");
             validateProfile(Root["global"].toObject());
             const auto Books = Root["books"].toObject();
-            if(Books.size() > 4096) throw QStringLiteral("책별 설정 수 제한을 초과했습니다.");
+            if(Books.size() > 4096) throw QObject::tr("책별 설정 수 제한을 초과했습니다.");
             for(auto It = Books.begin(); It != Books.end(); ++It)
             {
-                if(!validBook(It.key()) || !It.value().isObject()) throw QStringLiteral("책별 설정 식별자가 올바르지 않습니다.");
+                if(!validBook(It.key()) || !It.value().isObject()) throw QObject::tr("책별 설정 식별자가 올바르지 않습니다.");
                 validateProfile(It.value().toObject());
             }
             return Root;
@@ -95,23 +95,23 @@ namespace hc::epub::poc
     {
         try
         {
-            if(!validBook(Book)) throw QStringLiteral("책의 SHA-256 식별자가 올바르지 않습니다.");
+            if(!validBook(Book)) throw QObject::tr("책의 SHA-256 식별자가 올바르지 않습니다.");
             return snapshot(readRoot(Path), Book);
         }
         catch(const QString& Error) { return {{}, {}, Error}; }
     }
     QString ReadingStore::ClearPositions(const QString& Path) {
         const QDir Directory(hc::defaults::edit::EpubStateDirectory(QFileInfo(Path).absolutePath()));
-        if(QFileInfo(Directory.absolutePath()).isSymLink())return QStringLiteral("기록 폴더의 연결 경로는 변경하지 않습니다.");
+        if(QFileInfo(Directory.absolutePath()).isSymLink())return QObject::tr("기록 폴더의 연결 경로는 변경하지 않습니다.");
         for(const auto& Name:Directory.entryList({"*.json"},QDir::Files)) {
             if(!QRegularExpression("^[a-f0-9]{64}\\.json$").match(Name).hasMatch())continue;
-            const auto Target=Directory.filePath(Name);if(QFileInfo(Target).isSymLink())return QStringLiteral("기록 연결 파일은 변경하지 않습니다.");
-            QLockFile Lock(Target+".lock");if(!Lock.tryLock(0))return QStringLiteral("다른 창에서 기록을 저장하고 있습니다.");
-            QFile Input(Target);if(!Input.open(QIODevice::ReadOnly) || Input.size()>256*1024)return QStringLiteral("독서 기록을 읽을 수 없습니다.");
+            const auto Target=Directory.filePath(Name);if(QFileInfo(Target).isSymLink())return QObject::tr("기록 연결 파일은 변경하지 않습니다.");
+            QLockFile Lock(Target+".lock");if(!Lock.tryLock(0))return QObject::tr("다른 창에서 기록을 저장하고 있습니다.");
+            QFile Input(Target);if(!Input.open(QIODevice::ReadOnly) || Input.size()>256*1024)return QObject::tr("독서 기록을 읽을 수 없습니다.");
             QJsonParseError Parse;auto Root=QJsonDocument::fromJson(Input.readAll(),&Parse).object();Input.close();
-            if(Parse.error!=QJsonParseError::NoError || Root["schemaVersion"]!=QJsonValue(1) || !Root["bookmarks"].isArray())return QStringLiteral("손상된 독서 기록은 유지합니다.");
+            if(Parse.error!=QJsonParseError::NoError || Root["schemaVersion"]!=QJsonValue(1) || !Root["bookmarks"].isArray())return QObject::tr("손상된 독서 기록은 유지합니다.");
             Root["locator"]="";QSaveFile Output(Target);Output.setDirectWriteFallback(false);const auto Bytes=QJsonDocument(Root).toJson();
-            if(!Output.open(QIODevice::WriteOnly) || Output.write(Bytes)!=Bytes.size() || !Output.commit())return QStringLiteral("독서 위치를 초기화하지 못했습니다.");
+            if(!Output.open(QIODevice::WriteOnly) || Output.write(Bytes)!=Bytes.size() || !Output.commit())return QObject::tr("독서 위치를 초기화하지 못했습니다.");
         }
         return {};
     }
@@ -120,11 +120,11 @@ namespace hc::epub::poc
     {
         try
         {
-            if(!validBook(Book)) throw QStringLiteral("책의 SHA-256 식별자가 올바르지 않습니다.");
+            if(!validBook(Book)) throw QObject::tr("책의 SHA-256 식별자가 올바르지 않습니다.");
             validateProfile(Base); validateProfile(Draft);
-            if(!QDir().mkpath(QFileInfo(Path).absolutePath())) throw QStringLiteral("설정 폴더를 만들 수 없습니다.");
+            if(!QDir().mkpath(QFileInfo(Path).absolutePath())) throw QObject::tr("설정 폴더를 만들 수 없습니다.");
             QLockFile Lock(Path + ".lock");
-            if(!Lock.tryLock(0)) throw QStringLiteral("다른 창에서 저장 중입니다. 잠시 후 다시 적용하세요.");
+            if(!Lock.tryLock(0)) throw QObject::tr("다른 창에서 저장 중입니다. 잠시 후 다시 적용하세요.");
             auto Root = readRoot(Path);
             auto Books = Root["books"].toObject();
             auto Current = Global ? Root["global"].toObject() : Books[Book].toObject();
@@ -135,21 +135,21 @@ namespace hc::epub::poc
             {
                 if(Base[Key] == Draft[Key]) continue;
                 if(Current.value(Key) != Base[Key] && Current.value(Key) != Draft[Key])
-                    throw QStringLiteral("다른 창에서 같은 항목을 변경했습니다. 취소 후 다시 불러오세요: ") + Key;
+                    throw QObject::tr("다른 창에서 같은 항목을 변경했습니다. 취소 후 다시 불러오세요: %1").arg(Key);
                 if(Draft.contains(Key)) Current[Key] = Draft[Key]; else Current.remove(Key);
             }
             if(Global) Root["global"] = Current;
             else
             {
                 if(Current.isEmpty()) Books.remove(Book); else Books[Book] = Current;
-                if(Books.size() > 4096) throw QStringLiteral("책별 설정 수 제한을 초과했습니다.");
+                if(Books.size() > 4096) throw QObject::tr("책별 설정 수 제한을 초과했습니다.");
                 Root["books"] = Books;
             }
             const auto Bytes = QJsonDocument(Root).toJson(QJsonDocument::Indented);
-            if(Bytes.size() > MaxStoreBytes) throw QStringLiteral("설정 파일 크기 제한을 초과했습니다.");
+            if(Bytes.size() > MaxStoreBytes) throw QObject::tr("설정 파일 크기 제한을 초과했습니다.");
             QSaveFile File(Path); File.setDirectWriteFallback(false);
             if(!File.open(QIODevice::WriteOnly) || File.write(Bytes) != Bytes.size() || !File.commit())
-                throw QStringLiteral("설정을 저장할 수 없습니다. 마지막 적용 값을 유지합니다.");
+                throw QObject::tr("설정을 저장할 수 없습니다. 마지막 적용 값을 유지합니다.");
             return snapshot(Root, Book);
         }
         catch(const QString& Error) { return {{}, {}, Error}; }

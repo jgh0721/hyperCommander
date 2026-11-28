@@ -93,7 +93,7 @@ std::optional<Match> Matcher::Next()
         cursor_ = Found + literal_.size();
         return Result;
     }
-    if (!iterator_.isValid()) { runtimeError_ = QStringLiteral("정규식 실행에 실패했습니다."); return {}; }
+    if (!iterator_.isValid()) { runtimeError_ = QObject::tr("정규식 실행에 실패했습니다."); return {}; }
     if (!iterator_.hasNext()) return {};
     const auto Found = iterator_.next();
     Match Result;
@@ -115,13 +115,13 @@ Replacement::Replacement(QString Value, bool Regex, const QStringList& Groups)
     for (qsizetype I = 0; I < Value.size(); ++I) {
         const auto Ch = Value[I];
         if (Ch == '\\') {
-            if (++I == Value.size()) { error_ = QStringLiteral("치환문의 끝에 단독 역슬래시가 있습니다."); break; }
+            if (++I == Value.size()) { error_ = QObject::tr("치환문의 끝에 단독 역슬래시가 있습니다."); break; }
             if (Value[I] == 'n') Literal += '\n';
             else if (Value[I] == 't') Literal += '\t';
             else if (Value[I] == '\\') Literal += '\\';
-            else { error_ = QStringLiteral("지원하지 않는 치환 escape입니다."); break; }
+            else { error_ = QObject::tr("지원하지 않는 치환 escape입니다."); break; }
         } else if (Ch == '$') {
-            if (++I == Value.size()) { error_ = QStringLiteral("치환문의 그룹 참조가 불완전합니다."); break; }
+            if (++I == Value.size()) { error_ = QObject::tr("치환문의 그룹 참조가 불완전합니다."); break; }
             if (Value[I] == '$') { Literal += '$'; continue; }
             int Group = -1;
             if (Value[I] == '&') Group = 0;
@@ -132,7 +132,7 @@ Replacement::Replacement(QString Value, bool Regex, const QStringList& Groups)
                 const auto End = Value.indexOf('>', I + 1);
                 if (End >= 0) { const auto Name = Value.mid(I + 1, End - I - 1); if (!Name.isEmpty()) Group = int(Groups.indexOf(Name)); I = End; }
             }
-            if (Group < 0 || Group >= Groups.size()) { error_ = QStringLiteral("존재하지 않거나 잘못된 캡처 그룹입니다."); break; }
+            if (Group < 0 || Group >= Groups.size()) { error_ = QObject::tr("존재하지 않거나 잘못된 캡처 그룹입니다."); break; }
             Flush(); parts_.append({{}, Group});
         } else Literal += Ch;
     }
@@ -179,10 +179,10 @@ ReplacementPlan::ReplacementPlan(QString Original, QVector<Match> Hits, const Re
         if (!Span.Valid(before_.size()) || Span.start_ < End ||
             (Span.start_ == Previous.start_ && Span.length_ == Previous.length_) ||
             !Boundary(Span.start_) || !Boundary(Span.start_ + Span.length_)) {
-            error_ = QStringLiteral("치환 범위가 겹치거나 원문 경계와 일치하지 않습니다."); return;
+            error_ = QObject::tr("치환 범위가 겹치거나 원문 경계와 일치하지 않습니다."); return;
         }
         const auto Expanded = Replace.Expand(before_, Hit, Newline);
-        if (!Expanded) { error_ = QStringLiteral("치환문을 확장할 수 없습니다."); return; }
+        if (!Expanded) { error_ = QObject::tr("치환문을 확장할 수 없습니다."); return; }
         Prepared += before_.mid(End, Span.start_ - End);
         Prepared += *Expanded;
         End = Span.start_ + Span.length_; Previous = Span;

@@ -26,27 +26,26 @@ bool ValidUtf16(const QString& Text)
     }
     return true;
 }
-QString Warning(const char* Text) { return QCoreApplication::translate("RegistryValueCodec", Text); }
 }
 RegistryTextView RegistryValueCodec::DecodeText(const RegistryValue& Value, bool SingleLineEditor)
 {
     RegistryTextView Result; Result.warning = Value.Warning(); if (!Result.warning.isEmpty()) return Result;
     if (Value.type != REG_SZ && Value.type != REG_EXPAND_SZ && Value.type != REG_MULTI_SZ) {
-        Result.warning = Warning("문자열 편집 형식이 아닙니다."); return Result;
+        Result.warning = QCoreApplication::translate("RegistryValueCodec", "문자열 편집 형식이 아닙니다."); return Result;
     }
     QString Text; Text.reserve(Value.bytes.size() / 2);
     for (qsizetype I = 0; I < Value.bytes.size(); I += 2) Text.append(QChar(qFromLittleEndian<quint16>(Value.bytes.constData() + I)));
     Text.chop(Value.type == REG_MULTI_SZ ? 2 : 1);
-    if (!ValidUtf16(Text)) { Result.warning = Warning("잘못된 UTF-16 원문입니다. 16진 편집기로 원문을 보존합니다."); return Result; }
+    if (!ValidUtf16(Text)) { Result.warning = QCoreApplication::translate("RegistryValueCodec", "잘못된 UTF-16 원문입니다. 16진 편집기로 원문을 보존합니다."); return Result; }
     if (Value.type == REG_MULTI_SZ) {
         const auto Parts = Text.split(QChar(0), Qt::KeepEmptyParts);
         if (!Text.isEmpty()) for (const auto& Part : Parts) if (Part.isEmpty() || Part.contains('\n') || Part.contains('\r')) {
-            Result.warning = Warning("줄 목록으로 손실 없이 표시할 수 없는 다중 문자열입니다."); return Result;
+            Result.warning = QCoreApplication::translate("RegistryValueCodec", "줄 목록으로 손실 없이 표시할 수 없는 다중 문자열입니다."); return Result;
         }
         Result.text = Parts.join('\n');
     } else {
         if (Text.contains(QChar(0)) || (SingleLineEditor && (Text.contains('\n') || Text.contains('\r')))) {
-            Result.warning = Warning("한 줄 입력으로 손실 없이 표시할 수 없는 문자열입니다."); return Result;
+            Result.warning = QCoreApplication::translate("RegistryValueCodec", "한 줄 입력으로 손실 없이 표시할 수 없는 문자열입니다."); return Result;
         }
         Result.text = Text;
     }

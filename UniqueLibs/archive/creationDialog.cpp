@@ -190,8 +190,8 @@ void CreationDialog::formatChanged()
     creators_->blockSignals(true); creators_->clear(); const auto Last = preferences_["lastCreatorByFormat"].toObject()[QString::fromStdString(format_)].toString(); int Choice = -1;
     for (size_t I = 0; I < catalog_.size(); ++I) {
         const auto& C = catalog_[I]; if (std::ranges::none_of(C.descriptor_.formats_, [&](const auto& F) { return F.format_ == format_; })) continue;
-        const auto Kind = C.descriptor_.kind_; const auto Tag = Kind == ArchiveCreatorKind::Wcx ? "WCX" : Kind == ArchiveCreatorKind::DopusVfs ? "DOpus" : "기본 제공";
-        creators_->addItem(QString::fromStdString(C.descriptor_.displayName_) + " [" + QString::fromUtf8(Tag) + ']', int(I));
+        const auto Kind = C.descriptor_.kind_; const auto Tag = Kind == ArchiveCreatorKind::Wcx ? "WCX" : Kind == ArchiveCreatorKind::DopusVfs ? "DOpus" : QObject::tr("기본 제공");
+        creators_->addItem(QString::fromStdString(C.descriptor_.displayName_) + " [" + Tag + ']', int(I));
         if (Last == QString::fromStdString(C.descriptor_.id_)) Choice = creators_->count() - 1;
     }
     notice_->setText(!Last.isEmpty() && Choice < 0 ? tr("이전에 선택한 플러그인을 사용할 수 없어 다른 처리기를 선택했습니다.") : QString{});

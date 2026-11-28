@@ -51,9 +51,9 @@ public:
     {
         const auto Tr = []( const char* Text ) { return QCoreApplication::translate( "hc::ui::MessageDialog", Text ); };
         const std::pair< StandardButton, const char* > Names[] = {
-            { Ok, "확인" }, { Save, "저장" }, { SaveAll, "모두 저장" }, { Open, "열기" }, { Yes, "예" }, { YesToAll, "모두 예" },
-            { No, "아니오" }, { NoToAll, "모두 아니오" }, { Abort, "중지" }, { Retry, "재시도" }, { Ignore, "무시" },
-            { Close, "닫기" }, { Cancel, "취소" }, { Apply, "적용" } };
+            { Ok, QT_TRANSLATE_NOOP("hc::ui::MessageDialog", "확인") }, { Save, QT_TRANSLATE_NOOP("hc::ui::MessageDialog", "저장") }, { SaveAll, QT_TRANSLATE_NOOP("hc::ui::MessageDialog", "모두 저장") }, { Open, QT_TRANSLATE_NOOP("hc::ui::MessageDialog", "열기") }, { Yes, QT_TRANSLATE_NOOP("hc::ui::MessageDialog", "예") }, { YesToAll, QT_TRANSLATE_NOOP("hc::ui::MessageDialog", "모두 예") },
+            { No, QT_TRANSLATE_NOOP("hc::ui::MessageDialog", "아니오") }, { NoToAll, QT_TRANSLATE_NOOP("hc::ui::MessageDialog", "모두 아니오") }, { Abort, QT_TRANSLATE_NOOP("hc::ui::MessageDialog", "중지") }, { Retry, QT_TRANSLATE_NOOP("hc::ui::MessageDialog", "재시도") }, { Ignore, QT_TRANSLATE_NOOP("hc::ui::MessageDialog", "무시") },
+            { Close, QT_TRANSLATE_NOOP("hc::ui::MessageDialog", "닫기") }, { Cancel, QT_TRANSLATE_NOOP("hc::ui::MessageDialog", "취소") }, { Apply, QT_TRANSLATE_NOOP("hc::ui::MessageDialog", "적용") } };
         for( const auto& [ Which, Text ] : Names ) if( auto* Button = button( Which ) ) Button->setText( Tr( Text ) );
     }
 

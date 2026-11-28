@@ -140,7 +140,7 @@ class MediaTask final : public IJobTask
                 Step.interaction_ = InteractionRequest{
                     "",
                     InteractionKind::Overwrite,
-                    "출력 파일이 이미 있습니다.",
+                    QObject::tr("출력 파일이 이미 있습니다.").toStdString(),
                     {InteractionChoice::Replace, InteractionChoice::Rename, InteractionChoice::Skip, InteractionChoice::Cancel},
                     Existing.Value()->id_,
                     Progress.source_,
@@ -258,7 +258,7 @@ PreparedJob PrepareJob(std::shared_ptr<Batch> Plan)
 {
     PreparedJob Job;
     auto &Request = Job.request_;
-    Request.metadata_.label_ = "포맷 변환";
+    Request.metadata_.label_ = QObject::tr("포맷 변환").toStdString();
     Request.metadata_.kind_ = JobKind::MediaConvert;
     for (size_t I = 0; I < Plan->outputs_.size(); ++I)
     {

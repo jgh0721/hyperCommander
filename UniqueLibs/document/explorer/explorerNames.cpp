@@ -26,11 +26,6 @@ namespace hc::document::explorer
 {
     namespace
     {
-        QString tr( const char* Text )
-        {
-            return QCoreApplication::translate( "hc::document::explorer::Names", Text );
-        }
-
         // 확장자 앞에서 이름을 가른다. 점으로 시작하는 이름(".gitignore")은 통째로 이름이다.
         void splitName( const QString& Name, QString* Base, QString* Suffix )
         {
@@ -69,24 +64,24 @@ namespace hc::document::explorer
 
         // MRE MainWindow.cpp:4656-4669. ".." 을 막는 것이 핵심이다 — 사용자가 고른 폴더 밖에 파일을 만드는 길이 된다.
         if( Name.isEmpty() )
-            return Fail( tr( "이름을 입력하세요." ) );
+            return Fail( QCoreApplication::translate("hc::document::explorer::Names", "이름을 입력하세요." ) );
         if( Name == QLatin1String( "." ) || Name == QLatin1String( ".." ) )
-            return Fail( tr( "'.' 과 '..' 은 이름으로 쓸 수 없습니다." ) );
+            return Fail( QCoreApplication::translate("hc::document::explorer::Names", "'.' 과 '..' 은 이름으로 쓸 수 없습니다." ) );
         // Windows 가 끝의 공백과 점을 조용히 잘라 낸다. 사용자가 친 이름과 만든 이름이 달라진다.
         if( Name.endsWith( QLatin1Char( ' ' ) ) || Name.endsWith( QLatin1Char( '.' ) ) )
-            return Fail( tr( "이름 끝에 공백이나 점을 둘 수 없습니다." ) );
+            return Fail( QCoreApplication::translate("hc::document::explorer::Names", "이름 끝에 공백이나 점을 둘 수 없습니다." ) );
 
         static const QString Forbidden = QStringLiteral( R"(<>:"/\|?*)" );
         for( const QChar Ch : Name )
         {
             if( Ch.unicode() < 0x20 )
-                return Fail( tr( "이름에 제어 문자를 쓸 수 없습니다." ) );
+                return Fail( QCoreApplication::translate("hc::document::explorer::Names", "이름에 제어 문자를 쓸 수 없습니다." ) );
             if( Forbidden.contains( Ch ) )
-                return Fail( tr( "이름에 \\ / : * ? \" < > | 를 쓸 수 없습니다." ) );
+                return Fail( QCoreApplication::translate("hc::document::explorer::Names", "이름에 \\ / : * ? \" < > | 를 쓸 수 없습니다." ) );
         }
 
         if( isReservedDeviceName( Name ) )
-            return Fail( tr( "Windows 가 장치 이름으로 쓰는 이름입니다(CON, NUL, COM1 등)." ) );
+            return Fail( QCoreApplication::translate("hc::document::explorer::Names", "Windows 가 장치 이름으로 쓰는 이름입니다(CON, NUL, COM1 등)." ) );
 
         if( Reason != nullptr )
             Reason->clear();
@@ -105,7 +100,7 @@ namespace hc::document::explorer
             return {};
 
         if( QFileInfo::exists( QDir( Folder ).filePath( Name ) ) )
-            return tr( "같은 이름의 항목이 이미 있습니다." );
+            return QCoreApplication::translate("hc::document::explorer::Names", "같은 이름의 항목이 이미 있습니다." );
         return {};
     }
 
@@ -129,11 +124,11 @@ namespace hc::document::explorer
 
     QString DefaultNewFileName( const QString& Folder, bool InsideSphinx )
     {
-        return UniqueEntryName( Folder, InsideSphinx ? tr( "새 문서.rst" ) : tr( "새 문서.md" ) );
+        return UniqueEntryName( Folder, InsideSphinx ? QCoreApplication::translate("hc::document::explorer::Names", "새 문서.rst" ) : QCoreApplication::translate("hc::document::explorer::Names", "새 문서.md" ) );
     }
 
     QString DefaultNewFolderName( const QString& Folder )
     {
-        return UniqueEntryName( Folder, tr( "새 폴더" ) );
+        return UniqueEntryName( Folder, QCoreApplication::translate("hc::document::explorer::Names", "새 폴더" ) );
     }
 }

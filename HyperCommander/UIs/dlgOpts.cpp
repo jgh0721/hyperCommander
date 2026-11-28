@@ -860,16 +860,16 @@ void QMainOpts::initialize()
 
     // TyEnSizeStyle 과 순서가 일치해야 한다.
     const auto SizeInStyles = QStringList() << "Bytes" << "KBytes"
-        << "유동적( x.xxx k/M/G )"
-        << "유동적( x.xx  k/M/G )"
-        << "유동적( x.x   k/M/G )"
-        << "유동적( x     k/M/G )"
-        << "유동적( x.xxx k/M/G/T )"
-        << "유동적( x.xx  k/M/G/T )"
-        << "유동적( x.x   k/M/G/T )"
-        << "유동적( x     k/M/G/T )"
-        << "유동적( x.x   k/M )"
-        << "유동적( x     k/M )"
+        << tr("유동적( x.xxx k/M/G )")
+        << tr("유동적( x.xx  k/M/G )")
+        << tr("유동적( x.x   k/M/G )")
+        << tr("유동적( x     k/M/G )")
+        << tr("유동적( x.xxx k/M/G/T )")
+        << tr("유동적( x.xx  k/M/G/T )")
+        << tr("유동적( x.x   k/M/G/T )")
+        << tr("유동적( x     k/M/G/T )")
+        << tr("유동적( x.x   k/M )")
+        << tr("유동적( x     k/M )")
         ;
 
     ui.cbxHeaderSizeDisplay->clear();

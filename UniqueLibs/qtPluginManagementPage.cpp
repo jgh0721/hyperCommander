@@ -83,6 +83,7 @@ struct QPluginManagementPage::State {
         QStringList extensions_;
         int index_ = -1, format_ = -1, role_ = 0;
         bool builtin_ = false;
+        bool canView_ = false, canEdit_ = false, hasMetadata_ = false;
     };
     QPluginManagementPage* owner_;
     QString root_, selectedId_, settingsDirectory_;
@@ -149,7 +150,7 @@ struct QPluginManagementPage::State {
             if (Found == entries_.cend() || record(*Found)["hostReviewed"] != Record["hostReviewed"]) return;
             const bool Selected = row_ >= 0 && entries_[row_].id_ == Value.id_;
             if (!Result.HasValue()) {
-                if (Selected) ruleStatus_->setText(QStringLiteral("탐지식을 읽지 못했습니다: ") + hc::ui::ErrorText(Result.Failure()));
+                if (Selected) ruleStatus_->setText(QPluginManagementPage::tr("탐지식을 읽지 못했습니다: %1").arg(hc::ui::ErrorText(Result.Failure())));
             } else {
                 auto Updated = record(*Found);
                 const bool LegacyOverride = !Updated.contains("detectOverride") && !Updated["detect"].toString().isEmpty() && Updated["detect"].toString() != Result.Value();
@@ -161,7 +162,7 @@ struct QPluginManagementPage::State {
                 if (Selected) {
                     const QSignalBlocker Block(native_); native_->setPlainText(Updated["detect"].toString());
                     native_->document()->setModified(false);
-                    ruleStatus_->setText(KeepOverride ? QStringLiteral("플러그인 원본을 확인했습니다. 사용자 탐지식은 유지합니다.") : QStringLiteral("플러그인 탐지식을 읽었습니다. 수정하면 사용자 탐지식으로 적용합니다."));
+                    ruleStatus_->setText(KeepOverride ? QPluginManagementPage::tr("플러그인 원본을 확인했습니다. 사용자 탐지식은 유지합니다.") : QPluginManagementPage::tr("플러그인 탐지식을 읽었습니다. 수정하면 사용자 탐지식으로 적용합니다."));
                 }
             }
             if (!Selected) QTimer::singleShot(0, owner_, [this] { requestDetection(); });
@@ -174,47 +175,51 @@ struct QPluginManagementPage::State {
     void storeHosts() { for (auto* Host : hosts_) Host->SavePlugins(plugins_); }
     void loadHosts() { for (auto* Host : hosts_) Host->LoadPlugins(plugins_); }
     void addBuiltin(const QString& Id, const QString& Name, int Role, QStringList Extensions, const QString& Support, const QString& Actions, const QString& Path) {
-        entries_.append({Id, Name, {}, QDir(root_).filePath(Path), Support, Actions, std::move(Extensions), -1, -1, Role, true});
+        entries_.append({Id, Name, {}, QDir(root_).filePath(Path), Support, Actions, std::move(Extensions), -1, -1, Role, true,
+            Id == "builtin.hyperviewer" || Id == "builtin.rhwp", Id == "builtin.hypereditor" || Id == "builtin.rhwp", false});
     }
     void catalog() {
         entries_.clear();
         // Product catalog identity does not depend on an external plugin list or
         // file existence. Missing package components remain diagnosable rows.
-        addBuiltin("builtin.sevenzip", "7-Zip", 1, hc::plugins::BuiltinExtensions("builtin.sevenzip"), "7z · zip · zipx · rar · msi · cab · NSIS(내용 감지) · 분할 압축", "열기 · 해제 · 생성(7z/ZIP)", QString(hc::layout::SevenZipPackage) + "/7z.dll");
-        addBuiltin("builtin.iso", "ISO 이미지", 1, {"iso"}, "iso", "디스크 이미지 열기 · 생성", QString(hc::layout::IsoImagePackage) + "/hc_isoimage_wcx.wcx64");
-        addBuiltin("builtin.alzegg", "ALZ · EGG", 1, {"alz", "egg"}, "alz · egg", "압축 열기 · 압축 해제", QString(hc::layout::AlzEggPackage) + "/UnEGG64.dll");
+        addBuiltin("builtin.sevenzip", "7-Zip", 1, hc::plugins::BuiltinExtensions("builtin.sevenzip"), QPluginManagementPage::tr("7z · zip · zipx · rar · msi · cab · NSIS(내용 감지) · 분할 압축"), QPluginManagementPage::tr("열기 · 해제 · 생성(7z/ZIP)"), QString(hc::layout::SevenZipPackage) + "/7z.dll");
+        addBuiltin("builtin.iso", QPluginManagementPage::tr("ISO 이미지"), 1, {"iso"}, "iso", QPluginManagementPage::tr("디스크 이미지 열기 · 생성"), QString(hc::layout::IsoImagePackage) + "/hc_isoimage_wcx.wcx64");
+        addBuiltin("builtin.alzegg", "ALZ · EGG", 1, {"alz", "egg"}, "alz · egg", QPluginManagementPage::tr("압축 열기 · 압축 해제"), QString(hc::layout::AlzEggPackage) + "/UnEGG64.dll");
         const auto Documents = hc::plugins::BuiltinExtensions("builtin.hyperviewer");
 
-        addBuiltin("builtin.hyperviewer", "HyperViewer", 2, Documents, hc::plugins::BuiltinDocumentSupport(), "보기", QString(hc::layout::HyperViewerPackage) + "/HyperViewer.dll");
-        addBuiltin("builtin.hypereditor", "HyperEditor", 2, Documents, hc::plugins::BuiltinDocumentSupport(), "편집", "HyperEditor.exe");
-        addBuiltin("builtin.rhwp", "한글 문서", 2, {"hwp", "hwpx"}, "hwp · hwpx", "보기 · 편집", QDir::cleanPath(QDir(hc::layout::RhwpRuntime).filePath("runtime-inventory.json")));
+        addBuiltin("builtin.hyperviewer", "HyperViewer", 2, Documents, hc::plugins::BuiltinDocumentSupport(), QPluginManagementPage::tr("보기"), QString(hc::layout::HyperViewerPackage) + "/HyperViewer.dll");
+        addBuiltin("builtin.hypereditor", "HyperEditor", 2, Documents, hc::plugins::BuiltinDocumentSupport(), QPluginManagementPage::tr("편집"), "HyperEditor.exe");
+        addBuiltin("builtin.rhwp", QPluginManagementPage::tr("한글 문서"), 2, {"hwp", "hwpx"}, "hwp · hwpx", QPluginManagementPage::tr("보기 · 편집"), QDir::cleanPath(QDir(hc::layout::RhwpRuntime).filePath("runtime-inventory.json")));
         for (int Format = 0; Format < int(Formats.size()); ++Format) {
             const auto& Kind = Formats[Format]; const auto Items = plugins_.value(Kind.group_).toArray();
             for (int Index = 0; Index < qMin(Items.size(), qsizetype(1000)); ++Index) {
                 const auto Record = Items[Index].toObject(); auto Path = Record.value("path").toString();
                 const auto Exts = strings(Record.value("extensions"));
-                const auto Support = Exts.isEmpty() ? (Kind.format_ == PluginFormat::Wfx || Kind.format_ == PluginFormat::DopusVfs ? QStringLiteral("파일 시스템 연결") : QStringLiteral("플러그인 감지로 판정")) : Exts.join(" · ");
-                QString Actions = Kind.role_ == 2 ? QStringLiteral("보기") : Kind.role_ == 4 ? QStringLiteral("파일 정보") : Kind.role_ == 3 ? QStringLiteral("탐색") : QStringLiteral("압축 열기 · 해제");
+                const auto Support = Exts.isEmpty() ? (Kind.format_ == PluginFormat::Wfx || Kind.format_ == PluginFormat::DopusVfs ? QPluginManagementPage::tr("파일 시스템 연결") : QPluginManagementPage::tr("플러그인 감지로 판정")) : Exts.join(" · ");
+                bool CanView = Kind.role_ == 2, HasMetadata = Kind.role_ == 4;
+                QString Actions = Kind.role_ == 2 ? QPluginManagementPage::tr("보기") : Kind.role_ == 4 ? QPluginManagementPage::tr("파일 정보") : Kind.role_ == 3 ? QPluginManagementPage::tr("탐색") : QPluginManagementPage::tr("압축 열기 · 해제");
                 if (Kind.format_ == PluginFormat::DopusViewer) {
                     auto Reviewed = hc::plugins::ParseManifest(hc::settings::JsonBytes(Record.value("hostReviewed")));
-                    if (Reviewed.HasValue()) { QStringList Parts; if (Reviewed.Value().extensions_.contains(hc::plugins::Extension::Viewer)) Parts.append(QStringLiteral("보기")); if (Reviewed.Value().extensions_.contains(hc::plugins::Extension::Metadata)) Parts.append(QStringLiteral("파일 정보")); if (Reviewed.Value().extensions_.contains(hc::plugins::Extension::ContentConvert)) Parts.append(QStringLiteral("텍스트 변환")); Actions = Parts.join(" · "); }
-                    else Actions = QStringLiteral("문서 · 승인 후 확인");
+                    CanView = Reviewed.HasValue() && Reviewed.Value().extensions_.contains(hc::plugins::Extension::Viewer);
+                    HasMetadata = Reviewed.HasValue() && Reviewed.Value().extensions_.contains(hc::plugins::Extension::Metadata);
+                    if (Reviewed.HasValue()) { QStringList Parts; if (CanView) Parts.append(QPluginManagementPage::tr("보기")); if (HasMetadata) Parts.append(QPluginManagementPage::tr("파일 정보")); if (Reviewed.Value().extensions_.contains(hc::plugins::Extension::ContentConvert)) Parts.append(QPluginManagementPage::tr("텍스트 변환")); Actions = Parts.join(" · "); }
+                    else Actions = QPluginManagementPage::tr("문서 · 승인 후 확인");
                 }
                 entries_.append({key(Format, Index), QFileInfo(Path).fileName(), Kind.group_, resolvedPath(Path, root_, Kind.group_), Support,
-                    Actions, Exts, Index, Format, Kind.role_, false});
+                    Actions, Exts, Index, Format, Kind.role_, false, CanView, false, HasMetadata});
             }
         }
     }
     QString stateText(const Entry& Value) const {
         {
             auto Rule = PluginApplicationRule::Parse(Value.builtin_ ? hc::plugins::BuiltinApplication(plugins_, Value.id_) : record(Value).value("application"));
-            if (!Rule.HasValue()) return QStringLiteral("조건 확인 필요");
-            if (!Rule.Value().Enabled()) return QStringLiteral("사용 안 함");
+            if (!Rule.HasValue()) return QPluginManagementPage::tr("조건 확인 필요");
+            if (!Rule.Value().Enabled()) return QPluginManagementPage::tr("사용 안 함");
         }
-        if (!QFileInfo::exists(Value.path_)) return QStringLiteral("구성 파일 없음");
-        if (Value.builtin_) return QStringLiteral("제품 구성 · 실행 시 검증");
+        if (!QFileInfo::exists(Value.path_)) return QPluginManagementPage::tr("구성 파일 없음");
+        if (Value.builtin_) return QPluginManagementPage::tr("제품 구성 · 실행 시 검증");
         const auto Record = record(Value);
-        if (!Record.value("hostEnabled").toBool(hc::defaults::DefaultValue("pluginRecord/hostEnabled").toBool())) return QStringLiteral("기존 실행 방식");
+        if (!Record.value("hostEnabled").toBool(hc::defaults::DefaultValue("pluginRecord/hostEnabled").toBool())) return QPluginManagementPage::tr("기존 실행 방식");
         return hosts_[Value.format_]->VerificationState(Value.index_);
     }
     void rebuild(const QString& Select = {}) {
@@ -223,10 +228,10 @@ struct QPluginManagementPage::State {
         const auto Needle = search_->text().trimmed(); const auto Role = roles_->currentRow(); role_ = Role;
         for (int Index = 0; Index < entries_.size(); ++Index) {
             const auto& Value = entries_[Index];
-            if ((Role > 0 && Value.role_ != Role && !(Role == 4 && Value.actions_.contains(QStringLiteral("파일 정보")))) || (!Needle.isEmpty() && !(Value.name_ + ' ' + Value.support_ + ' ' + Value.actions_ + ' ' + Value.extensions_.join(' ')).contains(Needle, Qt::CaseInsensitive))) continue;
+            if ((Role > 0 && Value.role_ != Role && !(Role == 4 && Value.hasMetadata_)) || (!Needle.isEmpty() && !(Value.name_ + ' ' + Value.support_ + ' ' + Value.actions_ + ' ' + Value.extensions_.join(' ')).contains(Needle, Qt::CaseInsensitive))) continue;
             auto*& Group = Value.builtin_ ? Builtin : External;
-            if (!Group) { Group = new QTreeWidgetItem(list_, {Value.builtin_ ? QStringLiteral("제품 내장") : QStringLiteral("추가한 플러그인")}); Group->setFlags(Qt::ItemIsEnabled); auto Font = Group->font(0); Font.setBold(true); Group->setFont(0, Font); }
-            auto* Item = new QTreeWidgetItem(Group, {Value.name_ + "\n" + Value.support_ + "\n적용: " + PluginApplicationRule::Describe(Value.builtin_ ? hc::plugins::BuiltinApplication(plugins_, Value.id_) : record(Value).value("application")), Value.actions_}); Item->setData(0, Qt::UserRole, Index); Item->setData(0, Qt::UserRole + 1, Value.id_);
+            if (!Group) { Group = new QTreeWidgetItem(list_, {Value.builtin_ ? QPluginManagementPage::tr("제품 내장") : QPluginManagementPage::tr("추가한 플러그인")}); Group->setFlags(Qt::ItemIsEnabled); auto Font = Group->font(0); Font.setBold(true); Group->setFont(0, Font); }
+            auto* Item = new QTreeWidgetItem(Group, {Value.name_ + "\n" + Value.support_ + QPluginManagementPage::tr("\n적용: ") + PluginApplicationRule::Describe(Value.builtin_ ? hc::plugins::BuiltinApplication(plugins_, Value.id_) : record(Value).value("application")), Value.actions_}); Item->setData(0, Qt::UserRole, Index); Item->setData(0, Qt::UserRole + 1, Value.id_);
             Item->setToolTip(0, QDir::toNativeSeparators(Value.path_) + '\n' + stateText(Value));
             Item->setIcon(0, owner_->style()->standardIcon(Value.role_ == 1 ? QStyle::SP_DriveHDIcon : QStyle::SP_FileIcon));
             if (Value.id_ == (Select.isEmpty() ? selectedId_ : Select)) Selected = Item;
@@ -252,22 +257,22 @@ void QPluginManagementPage::State::loadItem() {
     const bool Valid = row_ >= 0 && row_ < entries_.size();
     tabs_->setEnabled(Valid); remove_->setEnabled(Valid && !entries_[row_].builtin_);
     up_->setEnabled(Valid && !entries_[row_].builtin_); down_->setEnabled(up_->isEnabled());
-    if (!Valid) { heading_->setText(QStringLiteral("플러그인을 선택하세요")); loading_ = false; return; }
+    if (!Valid) { heading_->setText(QPluginManagementPage::tr("플러그인을 선택하세요")); loading_ = false; return; }
     const auto& Value = entries_[row_]; selectedId_ = Value.id_; const auto Record = record(Value);
     up_->setEnabled(!Value.builtin_ && Value.index_ > 0);
     down_->setEnabled(!Value.builtin_ && Value.index_ + 1 < plugins_.value(Value.group_).toArray().size());
-    heading_->setText(Value.name_); support_->setText(QStringLiteral("지원 형식: ") + Value.support_); support_->setToolTip(Value.support_);
-    actions_->setText(QStringLiteral("지원 작업: ") + Value.actions_); status_->setText(QStringLiteral("상태: ") + stateText(Value));
-    info_->setText(QStringLiteral("%1\n\n%2\n\n%3").arg(Value.builtin_ ? QStringLiteral("제품 내장 구성 요소") : QString::fromLatin1(Formats[Value.format_].token_), QDir::toNativeSeparators(Value.path_) + "\n\n지원 형식: " + (Value.extensions_.isEmpty() ? Value.support_ : Value.extensions_.join("; ")),
-        Value.builtin_ ? QStringLiteral("제품에 포함된 처리기입니다. 별도 플러그인을 등록하지 않아도 표시됩니다. 지원 형식은 제품 구성에 따릅니다.") : QStringLiteral("등록 형식은 설정에 기재한 지원 범위입니다. 실제 지원 여부는 플러그인의 감지·열기 결과로 확인합니다.")));
+    heading_->setText(Value.name_); support_->setText(QPluginManagementPage::tr("지원 형식: %1").arg(Value.support_)); support_->setToolTip(Value.support_);
+    actions_->setText(QPluginManagementPage::tr("지원 작업: %1").arg(Value.actions_)); status_->setText(QPluginManagementPage::tr("상태: %1").arg(stateText(Value)));
+    info_->setText(QStringLiteral("%1\n\n%2\n\n%3").arg(Value.builtin_ ? QPluginManagementPage::tr("제품 내장 구성 요소") : QString::fromLatin1(Formats[Value.format_].token_), QDir::toNativeSeparators(Value.path_) + QPluginManagementPage::tr("\n\n지원 형식: ") + (Value.extensions_.isEmpty() ? Value.support_ : Value.extensions_.join("; ")),
+        Value.builtin_ ? QPluginManagementPage::tr("제품에 포함된 처리기입니다. 별도 플러그인을 등록하지 않아도 표시됩니다. 지원 형식은 제품 구성에 따릅니다.") : QPluginManagementPage::tr("등록 형식은 설정에 기재한 지원 범위입니다. 실제 지원 여부는 플러그인의 감지·열기 결과로 확인합니다.")));
     auto Rule = Record.value("application").toObject(); const auto Parsed = PluginApplicationRule::Parse(Value.builtin_ ? hc::plugins::BuiltinApplication(plugins_, Value.id_) : Record.value("application"));
     enabled_->setChecked(Rule.value("enabled").toBool(hc::defaults::DefaultValue("builtinApplication/enabled").toBool()));
     auto Mode = Rule.value("mode").toString(hc::defaults::DefaultValue("builtinApplication/mode").toString()); mode_->setCurrentIndex(Mode == "extensions" ? 1 : Mode == "tc" || Mode == "pattern" ? 2 : 0);
     dialect_->setCurrentIndex(Mode == "pattern" ? 1 : 0); expression_->setPlainText(Rule.value("expression").toString());
     registered_->setText(Value.extensions_.join("; ")); native_->setPlainText(Record.value("detect").toString());
     native_->setPlaceholderText(Record.contains("nativeDetect") && Record["nativeDetect"].toString().isEmpty()
-        ? QStringLiteral("플러그인이 탐지식을 제공하지 않습니다. 필요하면 직접 입력하세요.")
-        : QStringLiteral("WLX 탐지식 — 검사·승인된 플러그인에서 자동으로 읽습니다."));
+        ? QPluginManagementPage::tr("플러그인이 탐지식을 제공하지 않습니다. 필요하면 직접 입력하세요.")
+        : QPluginManagementPage::tr("WLX 탐지식 — 검사·승인된 플러그인에서 자동으로 읽습니다."));
     extensions_->clear(); auto Available = Value.extensions_;
     for (const auto& Ext : strings(Rule.value("extensions"))) if (!Available.contains(Ext, Qt::CaseInsensitive)) Available.append(Ext);
     for (const auto& Ext : Available) { auto* Item = new QListWidgetItem(Ext, extensions_); Item->setFlags(Item->flags() | Qt::ItemIsUserCheckable); Item->setCheckState(Mode != "extensions" || strings(Rule.value("extensions")).contains(Ext, Qt::CaseInsensitive) ? Qt::Checked : Qt::Unchecked); }
@@ -291,7 +296,7 @@ void QPluginManagementPage::State::loadItem() {
     registered_->setVisible(!Value.builtin_); native_->setVisible(!Value.builtin_ && Value.group_ == "wlx");
     readDetection_->setVisible(!Value.builtin_ && Value.group_ == "wlx");
     nativeLabel_->setVisible(!Value.builtin_ && Value.group_ == "wlx");
-    ruleStatus_->setText(!Parsed.HasValue() ? QStringLiteral("지원하지 않는 조건입니다. 기존 값을 보존하며 실행 대상에서 제외합니다.") : Value.builtin_ ? QStringLiteral("목록은 알려진 지원 형식입니다. 체크 해제한 확장자는 감지 전에 제외하고 다른 처리기 후보를 사용합니다. 그 외 확장자는 기존 동적 감지를 유지합니다.") : Value.role_ == 3 ? QStringLiteral("파일 시스템은 연결 대상으로 선택합니다. 파일명 조건은 사용하지 않습니다.") : QStringLiteral("사용자 조건과 플러그인 고유 감지를 모두 통과해야 적용됩니다."));
+    ruleStatus_->setText(!Parsed.HasValue() ? QPluginManagementPage::tr("지원하지 않는 조건입니다. 기존 값을 보존하며 실행 대상에서 제외합니다.") : Value.builtin_ ? QPluginManagementPage::tr("목록은 알려진 지원 형식입니다. 체크 해제한 확장자는 감지 전에 제외하고 다른 처리기 후보를 사용합니다. 그 외 확장자는 기존 동적 감지를 유지합니다.") : Value.role_ == 3 ? QPluginManagementPage::tr("파일 시스템은 연결 대상으로 선택합니다. 파일명 조건은 사용하지 않습니다.") : QPluginManagementPage::tr("사용자 조건과 플러그인 고유 감지를 모두 통과해야 적용됩니다."));
     hosted_->setChecked(Record.value("hostEnabled").toBool(hc::defaults::DefaultValue("pluginRecord/hostEnabled").toBool())); hosted_->setEnabled(!Value.builtin_);
     hostPages_->setCurrentIndex(Value.builtin_ ? 0 : Value.format_ + 1);
     if (!Value.builtin_) hosts_[Value.format_]->SelectPlugin(Value.index_);
@@ -331,41 +336,41 @@ bool QPluginManagementPage::State::validate(bool Show) {
     storeItem(); QString Message;
     if (row_ >= 0 && entries_[row_].builtin_ && builtinPanel_->isEnabled()) {
         const auto Parsed = PluginApplicationRule::Parse(hc::plugins::BuiltinApplication(plugins_, entries_[row_].id_));
-        if (!Parsed.HasValue()) Message = QStringLiteral("제외 확장자는 pdf; epub처럼 ; 로 구분해 입력하세요.");
+        if (!Parsed.HasValue()) Message = QPluginManagementPage::tr("제외 확장자는 pdf; epub처럼 ; 로 구분해 입력하세요.");
     }
     if (row_ >= 0 && !entries_[row_].builtin_) {
         const auto& Value = entries_[row_]; const auto Record = record(Value);
         auto Parsed = PluginApplicationRule::Parse(Record.value("application"));
         // Unknown original schemas are read-only and may be retained on Apply.
-        if (editable_->isEnabled() && !Parsed.HasValue()) Message = QStringLiteral("적용 조건을 확인하세요: ") + hc::ui::ErrorText(Parsed.Failure());
-        if (Parsed.HasValue() && !Parsed.Value().NameOnly() && ((Value.role_ != 2 && Value.role_ != 4) || !hosted_->isChecked())) Message = QStringLiteral("이 종류는 파일명 조건만 지원합니다. EXT 조건 또는 파일명 패턴을 사용하세요.");
+        if (editable_->isEnabled() && !Parsed.HasValue()) Message = QPluginManagementPage::tr("적용 조건을 확인하세요: %1").arg(hc::ui::ErrorText(Parsed.Failure()));
+        if (Parsed.HasValue() && !Parsed.Value().NameOnly() && ((Value.role_ != 2 && Value.role_ != 4) || !hosted_->isChecked())) Message = QPluginManagementPage::tr("이 종류는 파일명 조건만 지원합니다. EXT 조건 또는 파일명 패턴을 사용하세요.");
         auto Exts = PluginApplicationRule::Parse(ruleObject(true, "extensions", strings(Record.value("extensions")), {}));
-        if (!Exts.HasValue()) Message = QStringLiteral("등록 형식은 확장자를 ; 로 구분해 입력하세요.");
-        if (Value.group_ == "wcx" && strings(Record.value("extensions")).isEmpty()) Message = QStringLiteral("압축 플러그인의 등록 형식을 입력하세요. 예: 7z; rar; lha");
+        if (!Exts.HasValue()) Message = QPluginManagementPage::tr("등록 형식은 확장자를 ; 로 구분해 입력하세요.");
+        if (Value.group_ == "wcx" && strings(Record.value("extensions")).isEmpty()) Message = QPluginManagementPage::tr("압축 플러그인의 등록 형식을 입력하세요. 예: 7z; rar; lha");
         if (Value.group_ == "wlx" && Record["detectOverride"].toBool() && !native_->toPlainText().trimmed().isEmpty()) {
             const auto Bytes = native_->toPlainText().toLocal8Bit();
             auto Detect = hc::plugins::WlxDetectionExpression::Parse(Bytes);
-            if (!Detect.HasValue() || QString::fromLocal8Bit(Bytes) != native_->toPlainText()) Message = QStringLiteral("탐지식 문법과 문자 인코딩을 확인하세요.");
+            if (!Detect.HasValue() || QString::fromLocal8Bit(Bytes) != native_->toPlainText()) Message = QPluginManagementPage::tr("탐지식 문법과 문자 인코딩을 확인하세요.");
         }
     }
-    if (!Message.isEmpty()) { ruleStatus_->setText(Message); if (Show) { tabs_->setCurrentIndex(0); hc::ui::MessageDialog::warning(owner_, QStringLiteral("플러그인 적용 조건"), Message); } return false; }
+    if (!Message.isEmpty()) { ruleStatus_->setText(Message); if (Show) { tabs_->setCurrentIndex(0); hc::ui::MessageDialog::warning(owner_, QPluginManagementPage::tr("플러그인 적용 조건"), Message); } return false; }
     return true;
 }
 void QPluginManagementPage::State::add() {
     if (!validate()) return; storeHosts();
-    QDialog Dialog(owner_); Dialog.setObjectName("pluginAddType"); Dialog.setWindowTitle(QStringLiteral("플러그인 추가")); auto* Form = new QFormLayout(&Dialog); QComboBox Format;
-    Format.setObjectName("pluginAddFormat"); Format.setAccessibleName(QStringLiteral("플러그인 종류"));
-    Format.addItem(QStringLiteral("토탈 커맨더 플러그인"), -1);
-    Format.addItem(QStringLiteral("DOpus / 문서"), 2);
-    Format.addItem(QStringLiteral("DOpus / 파일 시스템"), 4);
-    Form->addRow(QStringLiteral("종류"), &Format); QDialogButtonBox Buttons(QDialogButtonBox::Ok | QDialogButtonBox::Cancel); Form->addRow(&Buttons);
-    hc::ui::ApplyDialogFrame(&Dialog, &Buttons, {{}, QStringLiteral("추가할 플러그인의 종류를 고른 다음 파일을 선택합니다."), fm::ui::glyph::PlusSmall});
+    QDialog Dialog(owner_); Dialog.setObjectName("pluginAddType"); Dialog.setWindowTitle(QPluginManagementPage::tr("플러그인 추가")); auto* Form = new QFormLayout(&Dialog); QComboBox Format;
+    Format.setObjectName("pluginAddFormat"); Format.setAccessibleName(QPluginManagementPage::tr("플러그인 종류"));
+    Format.addItem(QPluginManagementPage::tr("토탈 커맨더 플러그인"), -1);
+    Format.addItem(QPluginManagementPage::tr("DOpus / 문서"), 2);
+    Format.addItem(QPluginManagementPage::tr("DOpus / 파일 시스템"), 4);
+    Form->addRow(QPluginManagementPage::tr("종류"), &Format); QDialogButtonBox Buttons(QDialogButtonBox::Ok | QDialogButtonBox::Cancel); Form->addRow(&Buttons);
+    hc::ui::ApplyDialogFrame(&Dialog, &Buttons, {{}, QPluginManagementPage::tr("추가할 플러그인의 종류를 고른 다음 파일을 선택합니다."), fm::ui::glyph::PlusSmall});
     QObject::connect(&Buttons, &QDialogButtonBox::accepted, &Dialog, &QDialog::accept); QObject::connect(&Buttons, &QDialogButtonBox::rejected, &Dialog, &QDialog::reject);
     if (Dialog.exec() != QDialog::Accepted) return;
     const auto Index = Format.currentData().toInt();
-    const auto Filter = Index < 0 ? QStringLiteral("토탈 커맨더 플러그인 및 압축 파일 (*.wcx *.wcx64 *.wlx *.wlx64 *.wfx *.wfx64 *.wdx *.wdx64 *.zip *.rar *.7z);;플러그인 압축 패키지 (*.zip *.rar *.7z);;모든 파일 (*)")
-        : QStringLiteral("x64 플러그인 (*.dll);;모든 파일 (*)");
-    const auto Path = QFileDialog::getOpenFileName(owner_, QStringLiteral("플러그인 파일 선택"), {}, Filter); if (Path.isEmpty()) return;
+    const auto Filter = Index < 0 ? QPluginManagementPage::tr("토탈 커맨더 플러그인 및 압축 파일 (*.wcx *.wcx64 *.wlx *.wlx64 *.wfx *.wfx64 *.wdx *.wdx64 *.zip *.rar *.7z);;플러그인 압축 패키지 (*.zip *.rar *.7z);;모든 파일 (*)")
+        : QPluginManagementPage::tr("x64 플러그인 (*.dll);;모든 파일 (*)");
+    const auto Path = QFileDialog::getOpenFileName(owner_, QPluginManagementPage::tr("플러그인 파일 선택"), {}, Filter); if (Path.isEmpty()) return;
     if (Index < 0) { addTc(Path, true); return; }
     registerFile(Path, Index, {}, true);
 }
@@ -373,7 +378,7 @@ bool QPluginManagementPage::State::registerFile(const QString& Path, int Index, 
     const auto& Kind = Formats[Index];
     auto Items = plugins_.value(Kind.group_).toArray();
     for (int At = 0; At < Items.size(); ++At) if (resolvedPath(Items[At].toObject().value("path").toString(), root_, Kind.group_).compare(Path, Qt::CaseInsensitive) == 0) { roles_->setCurrentRow(0); search_->clear(); rebuild(key(Index, At)); return true; }
-    if (Items.size() >= 1000) { hc::ui::MessageDialog::warning(owner_, QStringLiteral("플러그인 추가"), QStringLiteral("같은 종류의 플러그인은 최대 1000개까지 등록할 수 있습니다.")); return false; }
+    if (Items.size() >= 1000) { hc::ui::MessageDialog::warning(owner_, QPluginManagementPage::tr("플러그인 추가"), QPluginManagementPage::tr("같은 종류의 플러그인은 최대 1000개까지 등록할 수 있습니다.")); return false; }
     Items.append(QJsonObject{{"path", Path}, {"hostEnabled", true}, {"extensions", QJsonArray::fromStringList(Extensions)}}); plugins_[Kind.group_] = Items; loadHosts();
     roles_->setCurrentRow(Kind.role_); search_->clear(); rebuild(key(Index, Items.size() - 1));
     tabs_->setCurrentIndex(1);
@@ -387,7 +392,7 @@ bool QPluginManagementPage::State::addTc(const QString& Source, bool Review) {
         auto Installed = installPackage(owner_, Path, root_);
         if (!Installed.HasValue()) {
             if (Installed.Failure().category_ != hc::storage::ErrorCategory::Cancelled)
-                hc::ui::MessageDialog::warning(owner_, QStringLiteral("플러그인 설치 실패"), QStringLiteral("압축 파일에서 설치할 64비트 토탈 커맨더 플러그인을 확인하지 못했거나 설치 경로에 쓸 수 없습니다.\n%1").arg(hc::ui::ErrorText(Installed.Failure())));
+                hc::ui::MessageDialog::warning(owner_, QPluginManagementPage::tr("플러그인 설치 실패"), QPluginManagementPage::tr("압축 파일에서 설치할 64비트 토탈 커맨더 플러그인을 확인하지 못했거나 설치 경로에 쓸 수 없습니다.\n%1").arg(hc::ui::ErrorText(Installed.Failure())));
             return false;
         }
         Path = Installed.Value().binary_; Group = Installed.Value().group_; Extensions = Installed.Value().extensions_;
@@ -395,7 +400,7 @@ bool QPluginManagementPage::State::addTc(const QString& Source, bool Review) {
         Group = hc::plugins::TcPluginGroup(Path);
         if (!Group.isEmpty() && Path.endsWith('.' + Group, Qt::CaseInsensitive)) Path += "64";
         if (Group.isEmpty() || !hc::plugins::tcPackage::Binary64(Path)) {
-            hc::ui::MessageDialog::warning(owner_, QStringLiteral("플러그인 추가"), QStringLiteral("64비트 WCX·WLX·WFX·WDX 파일 또는 ZIP·RAR·7Z 플러그인 패키지를 선택하세요. 32비트 파일을 선택한 경우 같은 위치의 64비트 파일이 필요합니다.")); return false;
+            hc::ui::MessageDialog::warning(owner_, QPluginManagementPage::tr("플러그인 추가"), QPluginManagementPage::tr("64비트 WCX·WLX·WFX·WDX 파일 또는 ZIP·RAR·7Z 플러그인 패키지를 선택하세요. 32비트 파일을 선택한 경우 같은 위치의 64비트 파일이 필요합니다.")); return false;
         }
     }
     for (int Index = 0; Index < int(Formats.size()); ++Index)
@@ -405,7 +410,7 @@ bool QPluginManagementPage::State::addTc(const QString& Source, bool Review) {
 void QPluginManagementPage::State::remove() {
     if (row_ < 0 || entries_[row_].builtin_) return;
     const auto Value = entries_[row_];
-    if (hc::ui::MessageDialog::question(owner_, QStringLiteral("등록 제거"), QStringLiteral("%1 등록을 제거하시겠습니까? 파일은 삭제하지 않습니다.").arg(Value.name_)) != QMessageBox::Yes) return;
+    if (hc::ui::MessageDialog::question(owner_, QPluginManagementPage::tr("등록 제거"), QPluginManagementPage::tr("%1 등록을 제거하시겠습니까? 파일은 삭제하지 않습니다.").arg(Value.name_)) != QMessageBox::Yes) return;
     storeHosts(); auto Items = plugins_.value(Value.group_).toArray(); Items.removeAt(Value.index_); plugins_[Value.group_] = Items; loadHosts(); rebuild();
 }
 void QPluginManagementPage::State::move(int Direction) {
@@ -417,8 +422,8 @@ void QPluginManagementPage::State::move(int Direction) {
 }
 void QPluginManagementPage::State::testFiles() {
     if (!validate() || testWatcher_.isRunning()) return;
-    const auto Files = QFileDialog::getOpenFileNames(owner_, QStringLiteral("조건을 확인할 파일 선택")); if (Files.isEmpty()) return;
-    if (Files.size() > 32) { hc::ui::MessageDialog::information(owner_, QStringLiteral("조건 확인"), QStringLiteral("한 번에 최대 32개 파일을 선택하세요.")); return; }
+    const auto Files = QFileDialog::getOpenFileNames(owner_, QPluginManagementPage::tr("조건을 확인할 파일 선택")); if (Files.isEmpty()) return;
+    if (Files.size() > 32) { hc::ui::MessageDialog::information(owner_, QPluginManagementPage::tr("조건 확인"), QPluginManagementPage::tr("한 번에 최대 32개 파일을 선택하세요.")); return; }
     storeHosts(); catalog(); auto Entries = entries_; const auto Plugins = plugins_; const auto Role = testAction_->currentData().toInt();
     const bool BuiltinFirst = (Role == 2 && preferBuiltinView_->isChecked()) || (Role == 5 && preferBuiltinEdit_->isChecked());
     std::stable_sort(Entries.begin(), Entries.end(), [BuiltinFirst](const Entry& Left, const Entry& Right) { return BuiltinFirst ? Left.builtin_ > Right.builtin_ : Left.builtin_ < Right.builtin_; });
@@ -428,16 +433,16 @@ void QPluginManagementPage::State::testFiles() {
         for (const auto& Path : Files) {
             const QFileInfo File(Path); QStringList Candidates;
             for (const auto& Value : Entries) {
-                if ((Value.role_ != (Role == 5 ? 2 : Role) && !(Role == 4 && Value.actions_.contains(QStringLiteral("파일 정보")))) || Role == 3) continue;
-                if (Role == 2 && !Value.actions_.contains(QStringLiteral("보기"))) continue;
-                if (Role == 5 && !Value.actions_.contains(QStringLiteral("편집"))) continue;
+                if ((Value.role_ != (Role == 5 ? 2 : Role) && !(Role == 4 && Value.hasMetadata_)) || Role == 3) continue;
+                if (Role == 2 && !Value.canView_) continue;
+                if (Role == 5 && !Value.canEdit_) continue;
                 if (Value.builtin_) {
                     const auto Rule = PluginApplicationRule::Parse(hc::plugins::BuiltinApplication(Plugins, Value.id_));
                     if (!Rule.HasValue()) continue;
                     const auto Allowed = Rule.Value().Matches(File.fileName());
                     if (!Allowed.HasValue() || !Allowed.Value()) continue;
                     if (Value.id_ == "builtin.hypereditor" && (File.suffix().compare("hwp", Qt::CaseInsensitive) == 0 || File.suffix().compare("hwpx", Qt::CaseInsensitive) == 0)) continue;
-                    if ((Value.id_ == "builtin.hyperviewer" || Value.id_ == "builtin.hypereditor") || Value.extensions_.contains(File.suffix(), Qt::CaseInsensitive)) Candidates.append(Value.name_ + QStringLiteral(" (내장)")); continue;
+                    if ((Value.id_ == "builtin.hyperviewer" || Value.id_ == "builtin.hypereditor") || Value.extensions_.contains(File.suffix(), Qt::CaseInsensitive)) Candidates.append(Value.name_ + QPluginManagementPage::tr(" (내장)")); continue;
                 }
                 const auto Record = Plugins.value(Value.group_).toArray()[Value.index_].toObject(); auto Rule = PluginApplicationRule::Parse(Record.value("application")); if (!Rule.HasValue()) continue;
                 if (!Value.extensions_.isEmpty() && !Value.extensions_.contains(File.suffix(), Qt::CaseInsensitive)) continue;
@@ -452,7 +457,7 @@ void QPluginManagementPage::State::testFiles() {
                 }
                 if (Match.HasValue() && Match.Value()) Candidates.append(Value.name_);
             }
-            Rows.append({File.fileName(), Candidates.isEmpty() ? QStringLiteral("조건 후보 없음") : Candidates.join(", "), QStringLiteral("고유 감지·승인은 실행 시 확인")});
+            Rows.append({File.fileName(), Candidates.isEmpty() ? QPluginManagementPage::tr("조건 후보 없음") : Candidates.join(", "), QPluginManagementPage::tr("고유 감지·승인은 실행 시 확인")});
         }
         return Rows;
     }));
@@ -501,9 +506,9 @@ QPluginManagementPage::QPluginManagementPage(QWidget* Parent, QString ProductDir
         auto& S = *state_;
         if (S.loading_ || S.row_ < 0 || !S.entries_[S.row_].builtin_) return;
         S.storeItem(); const auto& Value = S.entries_[S.row_];
-        S.status_->setText(tr("상태: ") + S.stateText(Value));
+        S.status_->setText(tr("상태: %1").arg(S.stateText(Value)));
         if (auto* Item = S.list_->currentItem())
-            Item->setText(0, Value.name_ + "\n" + Value.support_ + "\n적용: " + PluginApplicationRule::Describe(hc::plugins::BuiltinApplication(S.plugins_, Value.id_)));
+            Item->setText(0, Value.name_ + "\n" + Value.support_ + QPluginManagementPage::tr("\n적용: ") + PluginApplicationRule::Describe(hc::plugins::BuiltinApplication(S.plugins_, Value.id_)));
     };
     connect(S.enabled_, &QCheckBox::toggled, this, RefreshBuiltinRule);
     connect(S.builtinExtensions_, &QListWidget::itemChanged, this, RefreshBuiltinRule);

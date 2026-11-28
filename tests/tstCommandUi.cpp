@@ -1,4 +1,5 @@
 ﻿#include <QtTest>
+#include <QTranslator>
 #include "UniqueLibs/commandLineExecution.hpp"
 #include <QTemporaryDir>
 #include <QLineEdit>
@@ -828,6 +829,38 @@ private slots:
         QFETCH(QByteArray, bytes); QFETCH(QString, error);
         const auto Result = MenuDefinition::Parse(bytes, {"hc.file.copy"}, {"automation"});
         QVERIFY2(Result.error_.contains(error), qPrintable(Result.error_)); QVERIFY(Result.menus_.isEmpty());
+    }
+    void translatesStockMenuAndPreservesUserLabels()
+    {
+        class Translator final : public QTranslator {
+        public:
+            bool isEmpty() const override { return false; }
+            QString translate(const char* Context, const char* Source, const char*, int) const override
+            {
+                if (qstrcmp(Context, "UserMenu") != 0) return {};
+                if (qstrcmp(Source, "파일(&F)") == 0) return "&File";
+                if (qstrcmp(Source, "복사") == 0) return "Copy";
+                if (qstrcmp(Source, "보기") == 0) return "View";
+                return {};
+            }
+        } Language;
+        QVERIFY(QCoreApplication::installTranslator(&Language));
+        QTemporaryDir Directory;
+        const auto Path = QDir(Directory.path()).filePath("menu-bar.json");
+        QMenuBar Bar;
+        QAction Copy(&Bar);
+        QMenu Scripts(&Bar);
+        UserMenu Menu(&Bar, Path, MenuBytes(), {{"hc.file.copy", &Copy}}, {{"automation", &Scripts}});
+        QVERIFY(Menu.Reload());
+        QCOMPARE(Bar.actions().first()->text(), "&File");
+        QCOMPARE(Bar.actions().first()->menu()->actions().first()->text(), "Copy");
+        const auto Edited = MenuBytes("hc.file.copy", "보기");
+        QVERIFY(Write(Path, Edited));
+        QVERIFY(Menu.Reload());
+        QCOMPARE(Bar.actions().first()->menu()->actions().first()->text(), QStringLiteral("보기"));
+        QFile Saved(Path);
+        QVERIFY(Saved.open(QIODevice::ReadOnly));
+        QCOMPARE(Saved.readAll(), Edited);
     }
     void reloadAndButtonDispatch()
     {

@@ -1,4 +1,5 @@
 ﻿#include "documentOpenController.hpp"
+#include <QObject>
 #include "commonLibs/document/epub/epubAppearance.hpp"
 #include "documentHandlerMenu.hpp"
 #include "pluginHost/wlxDetectionSettings.hpp"
@@ -366,7 +367,7 @@ void DocumentOpenController::prepare(const QString& Token, DocumentOpenRequest R
 }
 bool DocumentOpenController::eventFilter(QObject* Object, QEvent* Event) {
     if (Object == main_ && Event->type() == QEvent::Close && (leasedProcesses_ || !pending_.empty())) {
-        static_cast<QCloseEvent*>(Event)->ignore(); emit Finished({}, "rejected", leasedProcesses_ ? "외부 프로그램이 임시 파일을 사용 중입니다. 해당 프로그램을 닫은 후 종료할 수 있습니다." : "문서를 준비 중입니다. 준비가 끝난 후 종료할 수 있습니다."); return true;
+        static_cast<QCloseEvent*>(Event)->ignore(); emit Finished({}, "rejected", leasedProcesses_ ? QObject::tr("외부 프로그램이 임시 파일을 사용 중입니다. 해당 프로그램을 닫은 후 종료할 수 있습니다.") : QObject::tr("문서를 준비 중입니다. 준비가 끝난 후 종료할 수 있습니다.")); return true;
     }
     if (Object == main_ && Event->type() == QEvent::Close) {
         // Native EXEs use the original path and remain independent after HC

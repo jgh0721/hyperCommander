@@ -16,7 +16,7 @@ WorkerClient::WorkerClient(QObject* Parent) : QObject(Parent)
 {
     process_ = new QProcess;
     watchdog_.setSingleShot(true); cancelTimer_.setSingleShot(true); cancelTimer_.setInterval(150);
-    connect(&watchdog_, &QTimer::timeout, this, [this] { fail(QStringLiteral("검색 helper 응답 시간 초과")); });
+    connect(&watchdog_, &QTimer::timeout, this, [this] { fail(QObject::tr("검색 helper 응답 시간 초과")); });
     connect(&cancelTimer_, &QTimer::timeout, this, [this] { process_->kill(); ready_ = busy_ = false; resident_.clear(); emit Canceled(); });
     connect(process_, &QProcess::started, this, [this] { wire::Writer Hello; Hello.U32(chunkBytes_); send(wire::Type::Hello, Hello.bytes_); watchdog_.start(10000); });
     connect(process_, &QProcess::readyReadStandardOutput, this, &WorkerClient::receive);
@@ -24,7 +24,7 @@ WorkerClient::WorkerClient(QObject* Parent) : QObject(Parent)
     connect(process_, &QProcess::errorOccurred, this, [this](QProcess::ProcessError) { if (!canceling_) fail(process_->errorString()); });
     connect(process_, &QProcess::finished, this, [this](int, QProcess::ExitStatus) {
         ready_ = busy_ = false; resident_.clear(); watchdog_.stop(); cancelTimer_.stop(); emit ReadyChanged();
-        if (!canceling_ && !failed_) fail(QStringLiteral("검색 helper가 종료되었습니다."));
+        if (!canceling_ && !failed_) fail(QObject::tr("검색 helper가 종료되었습니다."));
     });
 }
 WorkerClient::~WorkerClient()

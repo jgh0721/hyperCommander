@@ -1,5 +1,6 @@
 ﻿#pragma once
 #include "UniqueLibs/productDefaults.hpp"
+#include <QObject>
 
 #include "commonLibs/document/documentFormatSupport.hpp"
 #include "pluginHost/pluginApplicationRule.hpp"
@@ -21,7 +22,7 @@ inline QStringList BuiltinExtensions(const QString& Id)
 
 inline QString BuiltinDocumentSupport()
 {
-    return QStringLiteral("텍스트·소스 코드 · PDF · 이미지 · 만화/압축 이미지 · EPUB · HWP/HWPX (내용 감지)");
+    return QObject::tr("텍스트·소스 코드 · PDF · 이미지 · 만화/압축 이미지 · EPUB · HWP/HWPX (내용 감지)");
 }
 
 inline QJsonValue BuiltinApplication(const QJsonObject& Plugins, const QString& Id)

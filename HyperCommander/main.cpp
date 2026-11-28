@@ -17,7 +17,7 @@ int main( int argc, char* argv[] )
     hc::fonts::StartupFontWarmup FontWarmup(argc, argv);
     hc::startup::Record("main.enter");
     if (!hc::update::StartupAllowed(hc::update::ExecutableRoot())) {
-        MessageBoxW(nullptr, L"업데이트가 진행 중이거나 복구가 필요합니다. 모든 제품 창을 닫고 HyperCommanderUpdater.exe --recover <설치 폴더>를 실행하십시오.", L"HyperCommander 업데이트", MB_OK | MB_ICONWARNING);
+        MessageBoxW(nullptr, QObject::tr("업데이트가 진행 중이거나 복구가 필요합니다. 모든 제품 창을 닫고 HyperCommanderUpdater.exe --recover <설치 폴더>를 실행하십시오.").toStdWString().c_str(), QObject::tr("HyperCommander 업데이트").toStdWString().c_str(), MB_OK | MB_ICONWARNING);
         return ERROR_BUSY;
     }
     int Ret = 0;

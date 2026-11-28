@@ -1,5 +1,6 @@
 ﻿#pragma once
 #include "UniqueLibs/productDefaults.hpp"
+#include <QObject>
 #include "pluginHost/wlxDetection.hpp"
 #include <QFileInfo>
 #include <QJsonArray>
@@ -92,12 +93,12 @@ public:
         return Result.Value().matches_.value_or(false);
     }
     static QString Describe(const QJsonValue& Value) {
-        auto Parsed = Parse(Value); if (!Parsed.HasValue()) return QStringLiteral("조건 확인 필요");
+        auto Parsed = Parse(Value); if (!Parsed.HasValue()) return QObject::tr("조건 확인 필요");
         const auto& Rule = Parsed.Value();
-        if (!Rule.enabled_) return QStringLiteral("사용 안 함");
-        if (Rule.mode_ == "all") return QStringLiteral("기본 감지 범위");
-        if (Rule.mode_ == "excludeExtensions") return Rule.extensions_.isEmpty() ? QStringLiteral("기본 감지 범위") : QStringLiteral("제외: ") + Rule.extensions_.join(" · ");
-        if (Rule.mode_ == "extensions") return Rule.extensions_.isEmpty() ? QStringLiteral("적용 형식 없음") : Rule.extensions_.join(" · ");
+        if (!Rule.enabled_) return QObject::tr("사용 안 함");
+        if (Rule.mode_ == "all") return QObject::tr("기본 감지 범위");
+        if (Rule.mode_ == "excludeExtensions") return Rule.extensions_.isEmpty() ? QObject::tr("기본 감지 범위") : QObject::tr("제외: %1").arg(Rule.extensions_.join(" · "));
+        if (Rule.mode_ == "extensions") return Rule.extensions_.isEmpty() ? QObject::tr("적용 형식 없음") : Rule.extensions_.join(" · ");
         return Rule.expression_;
     }
     // Worker-only evaluation against the original provider revision. Never use

@@ -1,5 +1,6 @@
 ﻿#pragma once
 #include <QtCore>
+#include <QObject>
 #if defined(QT_GUI_LIB)
 #include <QFont>
 #include <QColor>
@@ -18,29 +19,29 @@ namespace hc::defaults::compare
     {
         const auto Tr = [](const char* Text) { return QObject::tr(Text); };
         QList<Command> Result;
-        const auto Add = [&](const char* Id, const char* Label, const char* Category, const char* Key = "", const char* Scope = "비교창") {
+        const auto Add = [&](const char* Id, const char* Label, const char* Category, const char* Key = "", const char* Scope = QT_TRANSLATE_NOOP("QObject", "비교창")) {
             Result.append({QString::fromLatin1(Id), Tr(Label), Tr(Category), Tr(Scope), *Key ? QList<QKeySequence>{QKeySequence(QString::fromLatin1(Key))} : QList<QKeySequence>{}});
         };
-        Add("navigate.next", "다음 차이", "비교·이동", "F7"); Add("navigate.previous", "이전 차이", "비교·이동", "Shift+F7");
-        Add("find.open", "찾기", "찾기", "Ctrl+F"); Add("find.next", "다음 찾기", "찾기", "F3");
-        Add("find.previous", "이전 찾기", "찾기", "Shift+F3"); Add("find.all", "모두 찾기", "찾기", "Ctrl+Shift+F");
-        Add("file.save", "결과 저장", "파일·작업", "Ctrl+S"); Add("work.save", "병합 작업 저장", "파일·작업", "Ctrl+Shift+S");
-        Add("work.open", "병합 작업 열기", "파일·작업", "Ctrl+Shift+O");
-        Add("edit.undo", "실행 취소", "편집"); Result.last().defaults_ = QKeySequence::keyBindings(QKeySequence::Undo);
-        Add("edit.redo", "다시 실행", "편집"); Result.last().defaults_ = QKeySequence::keyBindings(QKeySequence::Redo);
-        Add("directory.rename", "디렉터리 이름 변경", "파일·작업", "F2", "디렉터리 트리");
-        Add("file.open", "파일 열기", "파일·작업"); Add("directory.open", "디렉터리 열기", "파일·작업");
-        Add("compare.again", "다시 비교", "비교·이동"); Add("compare.cancel", "비교 취소", "비교·이동");
-        Add("merge.left", "블록 LEFT", "병합"); Add("merge.right", "블록 RIGHT", "병합"); Add("merge.base", "블록 BASE", "병합");
-        Add("merge.leftRight", "LEFT → RIGHT", "병합"); Add("merge.rightLeft", "RIGHT → LEFT", "병합");
-        Add("merge.omit", "블록 제거", "병합"); Add("merge.manual", "블록 수동 완료", "병합");
-        Add("view.alignAll", "전체 패널 표시 줄 정렬", "보기·설정"); Add("view.alignRows", "왼쪽·오른쪽 표시 줄 정렬", "보기·설정");
-        Add("view.sync", "왼쪽·오른쪽 스크롤 동기화", "보기·설정"); Add("view.inline", "줄 내부 차이 강조", "보기·설정");
-        Add("view.overview", "차이 개요 막대", "보기·설정"); Add("app.settings", "설정", "보기·설정", "Ctrl+,");
-        Add("view.syntax.auto", "구문 강조 · 자동", "보기·설정"); Add("view.syntax.c", "구문 강조 · C", "보기·설정");
-        Add("view.syntax.cpp", "구문 강조 · C++", "보기·설정"); Add("view.syntax.python", "구문 강조 · Python", "보기·설정");
-        Add("view.syntax.json", "구문 강조 · JSON", "보기·설정"); Add("view.syntax.xml", "구문 강조 · XML", "보기·설정");
-        Add("view.syntax.none", "구문 강조 · 일반 텍스트", "보기·설정");
+        Add("navigate.next", QT_TRANSLATE_NOOP("QObject", "다음 차이"), QT_TRANSLATE_NOOP("QObject", "비교·이동"), "F7"); Add("navigate.previous", QT_TRANSLATE_NOOP("QObject", "이전 차이"), QT_TRANSLATE_NOOP("QObject", "비교·이동"), "Shift+F7");
+        Add("find.open", QT_TRANSLATE_NOOP("QObject", "찾기"), QT_TRANSLATE_NOOP("QObject", "찾기"), "Ctrl+F"); Add("find.next", QT_TRANSLATE_NOOP("QObject", "다음 찾기"), QT_TRANSLATE_NOOP("QObject", "찾기"), "F3");
+        Add("find.previous", QT_TRANSLATE_NOOP("QObject", "이전 찾기"), QT_TRANSLATE_NOOP("QObject", "찾기"), "Shift+F3"); Add("find.all", QT_TRANSLATE_NOOP("QObject", "모두 찾기"), QT_TRANSLATE_NOOP("QObject", "찾기"), "Ctrl+Shift+F");
+        Add("file.save", QT_TRANSLATE_NOOP("QObject", "결과 저장"), QT_TRANSLATE_NOOP("QObject", "파일·작업"), "Ctrl+S"); Add("work.save", QT_TRANSLATE_NOOP("QObject", "병합 작업 저장"), QT_TRANSLATE_NOOP("QObject", "파일·작업"), "Ctrl+Shift+S");
+        Add("work.open", QT_TRANSLATE_NOOP("QObject", "병합 작업 열기"), QT_TRANSLATE_NOOP("QObject", "파일·작업"), "Ctrl+Shift+O");
+        Add("edit.undo", QT_TRANSLATE_NOOP("QObject", "실행 취소"), QT_TRANSLATE_NOOP("QObject", "편집")); Result.last().defaults_ = QKeySequence::keyBindings(QKeySequence::Undo);
+        Add("edit.redo", QT_TRANSLATE_NOOP("QObject", "다시 실행"), QT_TRANSLATE_NOOP("QObject", "편집")); Result.last().defaults_ = QKeySequence::keyBindings(QKeySequence::Redo);
+        Add("directory.rename", QT_TRANSLATE_NOOP("QObject", "디렉터리 이름 변경"), QT_TRANSLATE_NOOP("QObject", "파일·작업"), "F2", QT_TRANSLATE_NOOP("QObject", "디렉터리 트리"));
+        Add("file.open", QT_TRANSLATE_NOOP("QObject", "파일 열기"), QT_TRANSLATE_NOOP("QObject", "파일·작업")); Add("directory.open", QT_TRANSLATE_NOOP("QObject", "디렉터리 열기"), QT_TRANSLATE_NOOP("QObject", "파일·작업"));
+        Add("compare.again", QT_TRANSLATE_NOOP("QObject", "다시 비교"), QT_TRANSLATE_NOOP("QObject", "비교·이동")); Add("compare.cancel", QT_TRANSLATE_NOOP("QObject", "비교 취소"), QT_TRANSLATE_NOOP("QObject", "비교·이동"));
+        Add("merge.left", QT_TRANSLATE_NOOP("QObject", "블록 LEFT"), QT_TRANSLATE_NOOP("QObject", "병합")); Add("merge.right", QT_TRANSLATE_NOOP("QObject", "블록 RIGHT"), QT_TRANSLATE_NOOP("QObject", "병합")); Add("merge.base", QT_TRANSLATE_NOOP("QObject", "블록 BASE"), QT_TRANSLATE_NOOP("QObject", "병합"));
+        Add("merge.leftRight", "LEFT → RIGHT", QT_TRANSLATE_NOOP("QObject", "병합")); Add("merge.rightLeft", "RIGHT → LEFT", QT_TRANSLATE_NOOP("QObject", "병합"));
+        Add("merge.omit", QT_TRANSLATE_NOOP("QObject", "블록 제거"), QT_TRANSLATE_NOOP("QObject", "병합")); Add("merge.manual", QT_TRANSLATE_NOOP("QObject", "블록 수동 완료"), QT_TRANSLATE_NOOP("QObject", "병합"));
+        Add("view.alignAll", QT_TRANSLATE_NOOP("QObject", "전체 패널 표시 줄 정렬"), QT_TRANSLATE_NOOP("QObject", "보기·설정")); Add("view.alignRows", QT_TRANSLATE_NOOP("QObject", "왼쪽·오른쪽 표시 줄 정렬"), QT_TRANSLATE_NOOP("QObject", "보기·설정"));
+        Add("view.sync", QT_TRANSLATE_NOOP("QObject", "왼쪽·오른쪽 스크롤 동기화"), QT_TRANSLATE_NOOP("QObject", "보기·설정")); Add("view.inline", QT_TRANSLATE_NOOP("QObject", "줄 내부 차이 강조"), QT_TRANSLATE_NOOP("QObject", "보기·설정"));
+        Add("view.overview", QT_TRANSLATE_NOOP("QObject", "차이 개요 막대"), QT_TRANSLATE_NOOP("QObject", "보기·설정")); Add("app.settings", QT_TRANSLATE_NOOP("QObject", "설정"), QT_TRANSLATE_NOOP("QObject", "보기·설정"), "Ctrl+,");
+        Add("view.syntax.auto", QT_TRANSLATE_NOOP("QObject", "구문 강조 · 자동"), QT_TRANSLATE_NOOP("QObject", "보기·설정")); Add("view.syntax.c", QT_TRANSLATE_NOOP("QObject", "구문 강조 · C"), QT_TRANSLATE_NOOP("QObject", "보기·설정"));
+        Add("view.syntax.cpp", QT_TRANSLATE_NOOP("QObject", "구문 강조 · C++"), QT_TRANSLATE_NOOP("QObject", "보기·설정")); Add("view.syntax.python", QT_TRANSLATE_NOOP("QObject", "구문 강조 · Python"), QT_TRANSLATE_NOOP("QObject", "보기·설정"));
+        Add("view.syntax.json", QT_TRANSLATE_NOOP("QObject", "구문 강조 · JSON"), QT_TRANSLATE_NOOP("QObject", "보기·설정")); Add("view.syntax.xml", QT_TRANSLATE_NOOP("QObject", "구문 강조 · XML"), QT_TRANSLATE_NOOP("QObject", "보기·설정"));
+        Add("view.syntax.none", QT_TRANSLATE_NOOP("QObject", "구문 강조 · 일반 텍스트"), QT_TRANSLATE_NOOP("QObject", "보기·설정"));
         return Result;
     }
 

@@ -102,31 +102,31 @@ void RegistryLocationMenu::rebuild()
     struct Entry { const char* group; const char* label; const char* path; };
     // Navigation landmarks, not fabricated values or example descriptions.
     static constexpr Entry Entries[]{
-        {"알려진 위치 · 정책", "컴퓨터 정책", "HKLM\\SOFTWARE\\Policies"},
-        {nullptr, "사용자 정책", "HKCU\\Software\\Policies"},
-        {nullptr, "Windows 업데이트 정책", "HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows\\WindowsUpdate"},
-        {nullptr, "시스템 정책 (UAC 등)", "HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System"},
-        {"알려진 위치 · 자동 실행", "Run (모든 사용자)", "HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run"},
-        {nullptr, "Run (현재 사용자)", "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run"},
+        {QT_TRANSLATE_NOOP("RegistryLocationMenu", "알려진 위치 · 정책"), QT_TRANSLATE_NOOP("RegistryLocationMenu", "컴퓨터 정책"), "HKLM\\SOFTWARE\\Policies"},
+        {nullptr, QT_TRANSLATE_NOOP("RegistryLocationMenu", "사용자 정책"), "HKCU\\Software\\Policies"},
+        {nullptr, QT_TRANSLATE_NOOP("RegistryLocationMenu", "Windows 업데이트 정책"), "HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows\\WindowsUpdate"},
+        {nullptr, QT_TRANSLATE_NOOP("RegistryLocationMenu", "시스템 정책 (UAC 등)"), "HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System"},
+        {QT_TRANSLATE_NOOP("RegistryLocationMenu", "알려진 위치 · 자동 실행"), QT_TRANSLATE_NOOP("RegistryLocationMenu", "Run (모든 사용자)"), "HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run"},
+        {nullptr, QT_TRANSLATE_NOOP("RegistryLocationMenu", "Run (현재 사용자)"), "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run"},
         {nullptr, "Winlogon", "HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon"},
         {nullptr, "Image File Execution Options", "HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Image File Execution Options"},
         {nullptr, "Session Manager (BootExecute)", "HKLM\\SYSTEM\\CurrentControlSet\\Control\\Session Manager"},
-        {nullptr, "시작 앱 사용 여부 (StartupApproved)", "HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved"},
-        {"알려진 위치 · 파일 형식 · COM", ".txt 파일 형식", "HKCR\\.txt"},
-        {nullptr, "사용자 기본 앱 (.txt)", "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FileExts\\.txt\\UserChoice"},
-        {nullptr, "바로 가기 메뉴 처리기 (모든 파일)", "HKCR\\*\\shellex\\ContextMenuHandlers"},
-        {nullptr, "COM 클래스 (CLSID)", "HKCR\\CLSID"},
-        {"알려진 위치 · 탐색기 · 셸", "탐색기 고급 설정", "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced"},
-        {nullptr, "프로그램 제거 목록", "HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall"},
+        {nullptr, QT_TRANSLATE_NOOP("RegistryLocationMenu", "시작 앱 사용 여부 (StartupApproved)"), "HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved"},
+        {QT_TRANSLATE_NOOP("RegistryLocationMenu", "알려진 위치 · 파일 형식 · COM"), QT_TRANSLATE_NOOP("RegistryLocationMenu", ".txt 파일 형식"), "HKCR\\.txt"},
+        {nullptr, QT_TRANSLATE_NOOP("RegistryLocationMenu", "사용자 기본 앱 (.txt)"), "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FileExts\\.txt\\UserChoice"},
+        {nullptr, QT_TRANSLATE_NOOP("RegistryLocationMenu", "바로 가기 메뉴 처리기 (모든 파일)"), "HKCR\\*\\shellex\\ContextMenuHandlers"},
+        {nullptr, QT_TRANSLATE_NOOP("RegistryLocationMenu", "COM 클래스 (CLSID)"), "HKCR\\CLSID"},
+        {QT_TRANSLATE_NOOP("RegistryLocationMenu", "알려진 위치 · 탐색기 · 셸"), QT_TRANSLATE_NOOP("RegistryLocationMenu", "탐색기 고급 설정"), "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced"},
+        {nullptr, QT_TRANSLATE_NOOP("RegistryLocationMenu", "프로그램 제거 목록"), "HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall"},
         {nullptr, "App Paths", "HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths"},
-        {nullptr, "바탕 화면 설정", "HKCU\\Control Panel\\Desktop"},
-        {"알려진 위치 · 시스템", "서비스 · 드라이버", "HKLM\\SYSTEM\\CurrentControlSet\\Services"},
-        {nullptr, "환경 변수 (시스템)", "HKLM\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment"},
-        {nullptr, "환경 변수 (사용자)", "HKCU\\Environment"}
+        {nullptr, QT_TRANSLATE_NOOP("RegistryLocationMenu", "바탕 화면 설정"), "HKCU\\Control Panel\\Desktop"},
+        {QT_TRANSLATE_NOOP("RegistryLocationMenu", "알려진 위치 · 시스템"), QT_TRANSLATE_NOOP("RegistryLocationMenu", "서비스 · 드라이버"), "HKLM\\SYSTEM\\CurrentControlSet\\Services"},
+        {nullptr, QT_TRANSLATE_NOOP("RegistryLocationMenu", "환경 변수 (시스템)"), "HKLM\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment"},
+        {nullptr, QT_TRANSLATE_NOOP("RegistryLocationMenu", "환경 변수 (사용자)"), "HKCU\\Environment"}
     };
     for (const auto& Entry : Entries) {
-        if (Entry.group) { addSeparator(); addSection(tr(Entry.group)); }
-        addLocation(tr(Entry.label), RegistryLocation::Parse(QString::fromLatin1(Entry.path), SelectedView).value());
+        if (Entry.group) { addSeparator(); addSection(QCoreApplication::translate("RegistryLocationMenu", Entry.group)); }
+        addLocation(QCoreApplication::translate("RegistryLocationMenu", Entry.label), RegistryLocation::Parse(QString::fromLatin1(Entry.path), SelectedView).value());
     }
     updateLocations();
     if (!ActivePath.isEmpty()) for (auto* Action : actions())

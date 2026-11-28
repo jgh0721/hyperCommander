@@ -169,7 +169,7 @@ struct CreationPlanner::State {
     JobStep conflict() const {
         auto Step = progress(); Step.next_ = JobState::WaitingForUser;
         Step.interaction_ = InteractionRequest{"", InteractionKind::Rename,
-            "압축 내부 경로가 겹칩니다. 다른 이름을 입력하거나 이 항목을 건너뛰십시오.",
+            QObject::tr("압축 내부 경로가 겹칩니다. 다른 이름을 입력하거나 이 항목을 건너뛰십시오.").toStdString(),
             {InteractionChoice::Rename, InteractionChoice::Skip, InteractionChoice::Cancel}, collision_->source_.entry_.id_,
             collision_->member_.toStdString(), collision_->member_.toStdString()}; return Step;
     }

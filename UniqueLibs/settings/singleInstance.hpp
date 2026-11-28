@@ -65,10 +65,10 @@ public:
                     Ack += Socket.readAll();
                 }
                 if (Ack.startsWith("OK\n")) return Result::Forwarded;
-                error_ = "기존 창이 경로를 받지 못했습니다. 기존 창의 대화상자나 탭 수를 확인하세요.";
+                error_ = QObject::tr("기존 창이 경로를 받지 못했습니다. 기존 창의 대화상자나 탭 수를 확인하세요.");
                 return Result::Failed;
             }
-            error_ = "기존 창에 연결하지 못했습니다. 시작 또는 종료 중인지 확인한 뒤 다시 실행하세요.";
+            error_ = QObject::tr("기존 창에 연결하지 못했습니다. 시작 또는 종료 중인지 확인한 뒤 다시 실행하세요.");
             return Result::Failed;
         }
         QLocalServer::removeServer(Name);

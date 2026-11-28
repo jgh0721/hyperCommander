@@ -1,4 +1,5 @@
 ﻿#include "sevenZipJob.hpp"
+#include <QObject>
 #include "UniqueLibs/nativeFilePath.hpp"
 #include "builtinSevenZip.hpp"
 
@@ -29,7 +30,7 @@ public:
                 if (Existing.Value()->directory_) return failed({ErrorCategory::InvalidRequest, "sevenzip-destination-is-directory"});
                 expected_ = {true, Existing.Value()->id_.revision_}; phase_ = Phase::Conflict;
                 JobStep Step{JobState::WaitingForUser}; Step.interaction_ = InteractionRequest{"", InteractionKind::Overwrite,
-                    "기존 압축 파일을 교체합니다. 작성·검증이 끝날 때까지 원본을 보존합니다.", {InteractionChoice::Replace, InteractionChoice::Cancel}, Existing.Value()->id_}; return Step;
+                    QObject::tr("기존 압축 파일을 교체합니다. 작성·검증이 끝날 때까지 원본을 보존합니다.").toStdString(), {InteractionChoice::Replace, InteractionChoice::Cancel}, Existing.Value()->id_}; return Step;
             }
             phase_ = Phase::PrepareInputs;
         }
@@ -44,7 +45,7 @@ public:
             auto Reader = MakeNativeReadProvider(LocatorKind::Local); Copy.destinationWriter_ = MakeNativeWritableStorage(LocatorKind::Local, Reader);
             Copy.maxDepth_ = std::numeric_limits<size_t>::max(); Copy.conflict_ = ConflictPolicy::Ask;
             auto Prepared = PrepareFileOperation(std::move(Copy), Context.operation_); if (!Prepared.HasValue()) return failed(Prepared.Failure());
-            copy_ = std::move(Prepared.Value().task_); phase_ = Phase::CopyInputs; return progress("입력 파일 준비");
+            copy_ = std::move(Prepared.Value().task_); phase_ = Phase::CopyInputs; return progress(QObject::tr("입력 파일 준비").toStdString());
         }
         if (phase_ == Phase::CopyInputs) {
             // Inner commits only publish temporary source copies. The outer job
@@ -78,10 +79,10 @@ public:
                     if (!Saved || !SetFileAttributesW(reinterpret_cast<const wchar_t*>(Path.utf16()), FILE_ATTRIBUTE_DIRECTORY | (Entry.attributes_ & (FILE_ATTRIBUTE_READONLY | FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM | FILE_ATTRIBUTE_ARCHIVE))))
                         return failed({ErrorCategory::Unavailable, "sevenzip-directory-metadata"});
                 }
-                phase_ = Phase::Collect; return progress("압축 파일 목록 확인");
+                phase_ = Phase::Collect; return progress(QObject::tr("압축 파일 목록 확인").toStdString());
             }
             if (Step.next_ == JobState::Committing) Step.next_ = JobState::Running;
-            if (Step.progress_) Step.progress_->currentItem_ = "입력 준비: " + Step.progress_->currentItem_;
+            if (Step.progress_) Step.progress_->currentItem_ = QObject::tr("입력 준비: ").toStdString() + Step.progress_->currentItem_;
             return Step;
         }
         if (phase_ == Phase::Collect) {
@@ -94,9 +95,9 @@ public:
                 if (Info.isDir()) Name += '/'; names_.push_back(Name.toStdString());
                 if (names_.size() > UINT32_MAX) return failed({ErrorCategory::BudgetExceeded, "sevenzip-sdk-item-count"});
             }
-            if (iterator_->hasNext()) return progress("압축 파일 목록 확인");
+            if (iterator_->hasNext()) return progress(QObject::tr("압축 파일 목록 확인").toStdString());
             iterator_.reset();
-            phase_ = Phase::Build; return progress("압축 작성 및 원본 내용 대조");
+            phase_ = Phase::Build; return progress(QObject::tr("압축 작성 및 원본 내용 대조").toStdString());
         }
         if (phase_ == Phase::Build) {
             preparedPath_ = temp_->filePath("archive." + QString::fromStdString(request_.format_));
@@ -107,23 +108,23 @@ public:
             if (UpdateContext.passwordPrompt_) UpdateContext.passwordPrompt_ = [Prompt = UpdateContext.passwordPrompt_, Target = request_.destination_.root_](const std::string&, unsigned Attempt, const OperationContext& Operation) { return Prompt(Target, Attempt, Operation); };
             auto Prepared = Backend->Update(std::move(Update), UpdateContext);
             if (!Prepared.HasValue()) return failed(Prepared.Failure());
-            phase_ = Phase::Inspect; return progress("작성 결과 재확인");
+            phase_ = Phase::Inspect; return progress(QObject::tr("작성 결과 재확인").toStdString());
         }
         if (phase_ == Phase::Inspect) {
             auto WriteContext = Context.operation_; WriteContext.expectedWriteBytes_ = uint64_t(QFileInfo(preparedPath_).size());
             auto Session = writer_->BeginWrite(request_.destination_, expected_, WriteContext); if (!Session.HasValue()) return failed(Session.Failure());
             output_ = std::move(Session.Value()); image_ = std::make_unique<QFile>(preparedPath_);
             if (!image_->open(QIODevice::ReadOnly)) return failed({ErrorCategory::Unavailable, "sevenzip-staging-open"});
-            phase_ = Phase::CopyOutput; return progress("대상 볼륨에 저장");
+            phase_ = Phase::CopyOutput; return progress(QObject::tr("대상 볼륨에 저장").toStdString());
         }
         if (phase_ == Phase::CopyOutput) {
             const auto Bytes = image_->read(1024 * 1024);
             if (Bytes.isEmpty() && !image_->atEnd()) return failed({ErrorCategory::Unavailable, "sevenzip-staging-read"});
             if (!Bytes.isEmpty()) {
                 const auto Written = output_->Append({reinterpret_cast<const std::byte*>(Bytes.constData()), size_t(Bytes.size())}, Context.operation_); if (!Written.HasValue()) return failed(Written.Failure());
-                JobStep Step{JobState::Running}; Step.progress_ = JobProgress{uint64_t(image_->pos()), uint64_t(image_->size()), "대상 볼륨에 저장"}; return Step;
+                JobStep Step{JobState::Running}; Step.progress_ = JobProgress{uint64_t(image_->pos()), uint64_t(image_->size()), QObject::tr("대상 볼륨에 저장").toStdString()}; return Step;
             }
-            image_.reset(); phase_ = Phase::Recheck; return progress("입력 변경 여부 확인");
+            image_.reset(); phase_ = Phase::Recheck; return progress(QObject::tr("입력 변경 여부 확인").toStdString());
         }
         if (phase_ == Phase::Recheck) {
             if (rechecked_ < copiedSources_.size()) {
@@ -132,7 +133,7 @@ public:
                 auto Fresh = Reader->Stat(Entry.id_, Context.operation_).get();
                 if (!Fresh.HasValue()) return failed(Fresh.Failure());
                 if (Fresh.Value().id_ != Entry.id_) return failed({ErrorCategory::StaleRevision, "sevenzip-source-changed-before-commit"});
-                return progress("입력 변경 여부 확인");
+                return progress(QObject::tr("입력 변경 여부 확인").toStdString());
             }
             phase_ = Phase::Commit; return JobStep{JobState::Committing};
         }
@@ -153,7 +154,7 @@ public:
 private:
     enum class Phase { Initialize, Conflict, PrepareInputs, CopyInputs, Collect, Build, Inspect, CopyOutput, Recheck, Commit };
     JobStep failed(Error Failure) { JobStep Step{JobState::Failed}; Step.error_ = std::move(Failure); return Step; }
-    JobStep progress(const char* Text) { JobStep Step{JobState::Running}; Step.progress_ = JobProgress{0, {}, Text}; return Step; }
+    JobStep progress(std::string Text) { JobStep Step{JobState::Running}; Step.progress_ = JobProgress{0, {}, std::move(Text)}; return Step; }
     CreateRequest request_;
     Phase phase_ = Phase::Initialize;
     DestinationExpectation expected_;

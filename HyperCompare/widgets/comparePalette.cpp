@@ -14,27 +14,27 @@ namespace hc::compare
         const auto add = [&](const char* Id, const char* Label, const char* Group, bool Alpha = false) {
             result.append({QString::fromLatin1(Id), QObject::tr(Label), QObject::tr(Group), Alpha});
         };
-        for (const auto& pair : {std::pair{"modified", "변경된 줄"}, {"added", "추가된 줄"}, {"removed", "삭제된 줄"}, {"gap", "정렬 빈 줄"}})
+        for (const auto& pair : {std::pair{"modified", QT_TRANSLATE_NOOP("QObject", "변경된 줄")}, {"added", QT_TRANSLATE_NOOP("QObject", "추가된 줄")}, {"removed", QT_TRANSLATE_NOOP("QObject", "삭제된 줄")}, {"gap", QT_TRANSLATE_NOOP("QObject", "정렬 빈 줄")}})
         {
             const auto id = QString::fromLatin1(pair.first); const auto label = QObject::tr(pair.second);
             result.append({id + "Bg", label + QObject::tr(" · 배경"), QObject::tr("본문·줄 강조")});
             if (id != "gap") result.append({id + "Fg", label + QObject::tr(" · 글자"), QObject::tr("본문·줄 강조")});
         }
-        add("inline", "줄 안의 차이", "본문·줄 강조"); add("inlineAlpha", "줄 안의 차이 · 불투명도", "본문·줄 강조", true);
-        add("barModified", "변경된 줄", "비교막대"); add("barAdded", "추가된 줄", "비교막대");
-        add("barRemoved", "삭제된 줄", "비교막대"); add("barGap", "정렬 빈 줄", "비교막대");
-        add("barTrack", "막대 배경", "비교막대"); add("barViewport", "현재 화면 테두리", "비교막대"); add("barFocus", "포커스 표시", "비교막대");
-        add("conflictBg", "미해결 충돌 · 배경", "병합·연결 영역"); add("conflictFg", "미해결 충돌 · 글자", "병합·연결 영역");
-        add("resolvedBg", "해결된 블록 · 배경", "병합·연결 영역"); add("resolvedFg", "해결된 블록 · 글자", "병합·연결 영역");
-        add("connector", "연결 영역", "병합·연결 영역"); add("connectorOutline", "연결 테두리", "병합·연결 영역");
-        add("connectorAlpha", "연결 영역 · 불투명도", "병합·연결 영역", true); add("resolvedAlpha", "해결된 연결 · 불투명도", "병합·연결 영역", true);
-        add("syntaxComment", "주석", "구문 강조"); add("syntaxKeyword", "키워드", "구문 강조"); add("syntaxType", "형식·내장 이름", "구문 강조");
-        add("syntaxString", "문자열", "구문 강조"); add("syntaxNumber", "숫자", "구문 강조"); add("syntaxPreprocessor", "전처리·데코레이터", "구문 강조");
-        add("syntaxDefinition", "정의 이름·속성 이름", "구문 강조"); add("syntaxInactive", "비활성 코드 (#if 0)", "구문 강조");
-        add("background", "본문 배경", "고급"); add("foreground", "본문 기본 글자", "고급"); add("lineBg", "줄 번호 배경", "고급");
-        add("lineFg", "줄 번호 글자", "고급"); add("caret", "캐럿", "고급"); add("selectionBg", "선택 배경", "고급");
-        add("selectionFg", "선택 글자", "고급"); add("inactiveSelection", "비활성 선택 배경", "고급");
-        add("search", "검색 일치 강조", "고급"); add("searchAlpha", "검색 일치 · 불투명도", "고급", true); add("imageBorder", "이미지 차이 테두리", "고급");
+        add("inline", QT_TRANSLATE_NOOP("QObject", "줄 안의 차이"), QT_TRANSLATE_NOOP("QObject", "본문·줄 강조")); add("inlineAlpha", QT_TRANSLATE_NOOP("QObject", "줄 안의 차이 · 불투명도"), QT_TRANSLATE_NOOP("QObject", "본문·줄 강조"), true);
+        add("barModified", QT_TRANSLATE_NOOP("QObject", "변경된 줄"), QT_TRANSLATE_NOOP("QObject", "비교막대")); add("barAdded", QT_TRANSLATE_NOOP("QObject", "추가된 줄"), QT_TRANSLATE_NOOP("QObject", "비교막대"));
+        add("barRemoved", QT_TRANSLATE_NOOP("QObject", "삭제된 줄"), QT_TRANSLATE_NOOP("QObject", "비교막대")); add("barGap", QT_TRANSLATE_NOOP("QObject", "정렬 빈 줄"), QT_TRANSLATE_NOOP("QObject", "비교막대"));
+        add("barTrack", QT_TRANSLATE_NOOP("QObject", "막대 배경"), QT_TRANSLATE_NOOP("QObject", "비교막대")); add("barViewport", QT_TRANSLATE_NOOP("QObject", "현재 화면 테두리"), QT_TRANSLATE_NOOP("QObject", "비교막대")); add("barFocus", QT_TRANSLATE_NOOP("QObject", "포커스 표시"), QT_TRANSLATE_NOOP("QObject", "비교막대"));
+        add("conflictBg", QT_TRANSLATE_NOOP("QObject", "미해결 충돌 · 배경"), QT_TRANSLATE_NOOP("QObject", "병합·연결 영역")); add("conflictFg", QT_TRANSLATE_NOOP("QObject", "미해결 충돌 · 글자"), QT_TRANSLATE_NOOP("QObject", "병합·연결 영역"));
+        add("resolvedBg", QT_TRANSLATE_NOOP("QObject", "해결된 블록 · 배경"), QT_TRANSLATE_NOOP("QObject", "병합·연결 영역")); add("resolvedFg", QT_TRANSLATE_NOOP("QObject", "해결된 블록 · 글자"), QT_TRANSLATE_NOOP("QObject", "병합·연결 영역"));
+        add("connector", QT_TRANSLATE_NOOP("QObject", "연결 영역"), QT_TRANSLATE_NOOP("QObject", "병합·연결 영역")); add("connectorOutline", QT_TRANSLATE_NOOP("QObject", "연결 테두리"), QT_TRANSLATE_NOOP("QObject", "병합·연결 영역"));
+        add("connectorAlpha", QT_TRANSLATE_NOOP("QObject", "연결 영역 · 불투명도"), QT_TRANSLATE_NOOP("QObject", "병합·연결 영역"), true); add("resolvedAlpha", QT_TRANSLATE_NOOP("QObject", "해결된 연결 · 불투명도"), QT_TRANSLATE_NOOP("QObject", "병합·연결 영역"), true);
+        add("syntaxComment", QT_TRANSLATE_NOOP("QObject", "주석"), QT_TRANSLATE_NOOP("QObject", "구문 강조")); add("syntaxKeyword", QT_TRANSLATE_NOOP("QObject", "키워드"), QT_TRANSLATE_NOOP("QObject", "구문 강조")); add("syntaxType", QT_TRANSLATE_NOOP("QObject", "형식·내장 이름"), QT_TRANSLATE_NOOP("QObject", "구문 강조"));
+        add("syntaxString", QT_TRANSLATE_NOOP("QObject", "문자열"), QT_TRANSLATE_NOOP("QObject", "구문 강조")); add("syntaxNumber", QT_TRANSLATE_NOOP("QObject", "숫자"), QT_TRANSLATE_NOOP("QObject", "구문 강조")); add("syntaxPreprocessor", QT_TRANSLATE_NOOP("QObject", "전처리·데코레이터"), QT_TRANSLATE_NOOP("QObject", "구문 강조"));
+        add("syntaxDefinition", QT_TRANSLATE_NOOP("QObject", "정의 이름·속성 이름"), QT_TRANSLATE_NOOP("QObject", "구문 강조")); add("syntaxInactive", QT_TRANSLATE_NOOP("QObject", "비활성 코드 (#if 0)"), QT_TRANSLATE_NOOP("QObject", "구문 강조"));
+        add("background", QT_TRANSLATE_NOOP("QObject", "본문 배경"), QT_TRANSLATE_NOOP("QObject", "고급")); add("foreground", QT_TRANSLATE_NOOP("QObject", "본문 기본 글자"), QT_TRANSLATE_NOOP("QObject", "고급")); add("lineBg", QT_TRANSLATE_NOOP("QObject", "줄 번호 배경"), QT_TRANSLATE_NOOP("QObject", "고급"));
+        add("lineFg", QT_TRANSLATE_NOOP("QObject", "줄 번호 글자"), QT_TRANSLATE_NOOP("QObject", "고급")); add("caret", QT_TRANSLATE_NOOP("QObject", "캐럿"), QT_TRANSLATE_NOOP("QObject", "고급")); add("selectionBg", QT_TRANSLATE_NOOP("QObject", "선택 배경"), QT_TRANSLATE_NOOP("QObject", "고급"));
+        add("selectionFg", QT_TRANSLATE_NOOP("QObject", "선택 글자"), QT_TRANSLATE_NOOP("QObject", "고급")); add("inactiveSelection", QT_TRANSLATE_NOOP("QObject", "비활성 선택 배경"), QT_TRANSLATE_NOOP("QObject", "고급"));
+        add("search", QT_TRANSLATE_NOOP("QObject", "검색 일치 강조"), QT_TRANSLATE_NOOP("QObject", "고급")); add("searchAlpha", QT_TRANSLATE_NOOP("QObject", "검색 일치 · 불투명도"), QT_TRANSLATE_NOOP("QObject", "고급"), true); add("imageBorder", QT_TRANSLATE_NOOP("QObject", "이미지 차이 테두리"), QT_TRANSLATE_NOOP("QObject", "고급"));
         return result;
     }
     bool CompareIsDark() { return fm::style::ThemeManager::instance().colors().isDark(); }

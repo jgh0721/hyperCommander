@@ -1,5 +1,6 @@
 ﻿#pragma once
 #include <QString>
+#include <QObject>
 #include <QList>
 #include <QVector>
 #include <QVarLengthArray>
@@ -29,21 +30,21 @@ public:
                     if (Points[I] == '[' && I + 1 < Points.size() && Points[I + 1] == ':') {
                         qsizetype End = I + 2;
                         while (End + 1 < Points.size() && !(Points[End] == ':' && Points[End + 1] == ']')) ++End;
-                        if (End + 1 >= Points.size()) return QStringLiteral("POSIX 문자 집합이 올바르지 않습니다.");
+                        if (End + 1 >= Points.size()) return QObject::tr("POSIX 문자 집합이 올바르지 않습니다.");
                         auto Name = QString::fromUcs4(Points.constData() + I + 2, End - I - 2);
                         const bool Negate = Name.startsWith('^'); if (Negate) Name.remove(0, 1);
                         const auto Index = QStringList{"alnum", "alpha", "ascii", "blank", "cntrl", "digit", "graph", "lower", "print", "punct", "space", "upper", "word", "xdigit"}.indexOf(Name);
-                        if (Index < 0) return QStringLiteral("알 수 없는 POSIX 문자 집합입니다.");
+                        if (Index < 0) return QObject::tr("알 수 없는 POSIX 문자 집합입니다.");
                         T.classes_.append({int(Index), Negate}); I = End + 1; continue;
                     }
                     const auto First = Points[I]; auto Last = First;
                     if (I + 2 < Points.size() && Points[I + 1] == '-' && Points[I + 2] != ']') {
                         Last = Points[I + 2]; I += 2;
-                        if (Last < First) return QStringLiteral("문자 범위의 시작이 끝보다 큽니다.");
+                        if (Last < First) return QObject::tr("문자 범위의 시작이 끝보다 큽니다.");
                     }
                     T.ranges_.append({First, Last});
                 }
-                if (!Closed) return QStringLiteral("문자 집합의 닫는 ]가 필요합니다.");
+                if (!Closed) return QObject::tr("문자 집합의 닫는 ]가 필요합니다.");
                 // Unicode has asymmetric case sets (Kelvin sign/K/k, final
                 // sigma, titlecase letters). Include reverse equivalents once
                 // while compiling; evaluation remains independent of regex.

@@ -70,7 +70,7 @@ PolicyDirective RegistryPolRecord::Directive() const
 RegistryPolResult RegistryPolCodec::Read(const QByteArray& Bytes)
 {
     RegistryPolResult Result; Reader Input{Bytes};
-    const auto Fail = [&] { Result.error = QStringLiteral("잘못된 Registry.pol 레코드입니다"); Result.offset = Input.offset; Result.records.clear(); return Result; };
+    const auto Fail = [&] { Result.error = QObject::tr("잘못된 Registry.pol 레코드입니다"); Result.offset = Input.offset; Result.records.clear(); return Result; };
     if (Bytes.size() > RegFileParser::MaxFileBytes || Input.Number(4) != 0x67655250 || Input.Number(4) != 1 || Input.failed) return Fail();
     while (Input.offset < Bytes.size()) {
         if (Result.records.size() >= RegFileParser::MaxOperations || !Input.Expect('[')) return Fail();

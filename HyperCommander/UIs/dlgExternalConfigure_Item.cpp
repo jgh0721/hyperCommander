@@ -60,7 +60,7 @@ void CExternalConfigureItem::on_btnBrowseIcon_clicked( bool checked )
 
     do
     {
-        const auto FilePath = QFileDialog::getOpenFileName( this, tr( "아이콘 선택" ), qApp->applicationDirPath(), "아이콘(*.ico *.exe)" );
+        const auto FilePath = QFileDialog::getOpenFileName( this, tr( "아이콘 선택" ), qApp->applicationDirPath(), tr("아이콘(*.ico *.exe)") );
         ui.edtIconPath->setText( QDir::toNativeSeparators(FilePath) );
         setProgramIcon( ui.lblIcon, FilePath );
 

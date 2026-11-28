@@ -41,7 +41,6 @@ namespace hc::document::recovery
 {
     namespace
     {
-        QString Tr( const char* Text ) { return QCoreApplication::translate( "hc::document::recovery", Text ); }
         QString EpubRoot( const QString& Root ) { return Root + QStringLiteral( "/epub-drafts" ); }
         QString ArchiveRoot( const QString& Root ) { return Root + QStringLiteral( "/archive-drafts" ); }
         // Copies nobody reads any more are removed only after this long, so a write in progress is never hit.
@@ -147,9 +146,9 @@ namespace hc::document::recovery
         QString ArchiveLocation( const QJsonObject& Manifest )
         {
             const auto Archive = Manifest[ "archivePath" ].toString();
-            return Archive.isEmpty() ? Tr( "압축 파일 안" ) : Tr( "%1 안" ).arg( QDir::toNativeSeparators( Archive ) );
+            return Archive.isEmpty() ? QCoreApplication::translate("hc::document::recovery", "압축 파일 안" ) : QCoreApplication::translate("hc::document::recovery", "%1 안" ).arg( QDir::toNativeSeparators( Archive ) );
         }
-        QString UntitledName( qint64 Number ) { return Number > 0 ? Tr( "새 문서 %1" ).arg( Number ) : Tr( "새 문서" ); }
+        QString UntitledName( qint64 Number ) { return Number > 0 ? QCoreApplication::translate("hc::document::recovery", "새 문서 %1" ).arg( Number ) : QCoreApplication::translate("hc::document::recovery", "새 문서" ); }
     }
 
     bool LockHeld( const QString& Path )
@@ -266,8 +265,8 @@ namespace hc::document::recovery
                 Item Entry; Entry.key_ = QString::fromStdString( Record.document_.id_ ); Entry.path_ = QString::fromStdString( Record.snapshotPath_ );
                 Entry.owner_ = QString::fromStdString( Record.ownerWindow_ );
                 const auto Source = QString::fromStdString( Record.document_.source_.localPath_ );
-                if( Record.text_ && Record.text_->untitled_ ) { Entry.kind_ = Kind::Untitled; Entry.name_ = UntitledName( Record.text_->untitledNumber_ ); Entry.location_ = Tr( "저장한 적 없음" ); }
-                else { Entry.name_ = Source.isEmpty() ? Tr( "이름 없는 문서" ) : QFileInfo( Source ).fileName(); Entry.location_ = Location( Source ); }
+                if( Record.text_ && Record.text_->untitled_ ) { Entry.kind_ = Kind::Untitled; Entry.name_ = UntitledName( Record.text_->untitledNumber_ ); Entry.location_ = QCoreApplication::translate("hc::document::recovery", "저장한 적 없음" ); }
+                else { Entry.name_ = Source.isEmpty() ? QCoreApplication::translate("hc::document::recovery", "이름 없는 문서" ) : QFileInfo( Source ).fileName(); Entry.location_ = Location( Source ); }
                 const QFileInfo Info( Entry.path_ ); Entry.bytes_ = Info.size(); Entry.saved_ = Info.lastModified();
                 if( LiveDocuments.contains( Entry.key_ ) || ( !Entry.owner_.isEmpty() && LockHeld( Store.SessionLockPath( Entry.owner_ ) ) ) ) Entry.state_ = State::InUse;
                 else if( HotDocuments.contains( Entry.key_ ) ) Entry.state_ = State::HotExit;
@@ -276,7 +275,7 @@ namespace hc::document::recovery
         }
         for( const auto& Draft : epub::DraftStore::List( EpubRoot( Root ) ) ) {
             Item Entry; Entry.kind_ = Kind::Epub; Entry.key_ = Entry.path_ = Draft.path_;
-            Entry.name_ = Draft.sourcePath_.isEmpty() ? Tr( "EPUB 편집 초안" ) : QFileInfo( Draft.sourcePath_ ).fileName();
+            Entry.name_ = Draft.sourcePath_.isEmpty() ? QCoreApplication::translate("hc::document::recovery", "EPUB 편집 초안" ) : QFileInfo( Draft.sourcePath_ ).fileName();
             Entry.location_ = Location( Draft.sourcePath_ );
             const QFileInfo Info( Draft.path_ ); Entry.bytes_ = Info.size(); Entry.saved_ = Info.lastModified();
             if( LiveDrafts.contains( Info.fileName() ) || LockHeld( Draft.path_ + QStringLiteral( ".lock" ) ) ) Entry.state_ = State::InUse;
@@ -465,7 +464,7 @@ namespace hc::document::recovery
                 if( !Item[ "snapshot" ].toString().isEmpty() ) {
                     if( !Path.isEmpty() ) { Entry.name_ = QFileInfo( Path ).fileName(); Entry.location_ = Location( Path ); }
                     else {
-                        Entry.type_ = PromptEntry::Untitled; Entry.location_ = Tr( "저장한 적 없는 문서" );
+                        Entry.type_ = PromptEntry::Untitled; Entry.location_ = QCoreApplication::translate("hc::document::recovery", "저장한 적 없는 문서" );
                         const auto Record = Store.Read( ( Root + QStringLiteral( "/" ) + Item[ "snapshot" ].toString() ).toStdString() );
                         Entry.name_ = UntitledName( Record.HasValue() && Record.Value().text_ ? Record.Value().text_->untitledNumber_ : 0 );
                     }

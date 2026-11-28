@@ -35,11 +35,10 @@
 namespace hc::ui {
 namespace {
 
-QString T( const char* Text ) { return QObject::tr( Text ); }
 
 QLabel* ValueLabel( const QString& Text, bool Mono = false )
 {
-    auto* Label = new QLabel( Text.isEmpty() ? T( "—" ) : Text );
+    auto* Label = new QLabel( Text.isEmpty() ? QObject::tr("—" ) : Text );
     Label->setWordWrap( true );
     Label->setTextFormat( Qt::PlainText );
     Label->setTextInteractionFlags( Qt::TextSelectableByMouse | Qt::TextSelectableByKeyboard );
@@ -91,53 +90,53 @@ TerminateChoice ConfirmTerminate( QWidget* Parent, const QVector<ProcessRef>& Ta
 {
     TerminateChoice Result;
     const auto Settings = hc::sys::Settings::Load();
-    DialogShell Dialog( Restart ? T( "프로세스 다시 시작" ) : Tree ? T( "프로세스 트리 끝내기" ) : T( "프로세스 끝내기" ), Parent );
+    DialogShell Dialog( Restart ? QObject::tr("프로세스 다시 시작" ) : Tree ? QObject::tr("프로세스 트리 끝내기" ) : QObject::tr("프로세스 끝내기" ), Parent );
     Dialog.setObjectName( "hc.process.terminateDialog" );
     Dialog.resize( 640, 420 );
-    Dialog.SetSummary( Restart ? T( "프로세스를 끝낸 뒤 같은 명령줄로 다시 실행합니다." )
-                       : Tree  ? T( "선택한 프로세스와 하위 프로세스 %1개를 하위부터 끝냅니다." ).arg( Targets.size() )
-                               : T( "프로세스 %1개를 끝냅니다. 저장하지 않은 데이터는 사라질 수 있습니다." ).arg( Targets.size() ) );
+    Dialog.SetSummary( Restart ? QObject::tr("프로세스를 끝낸 뒤 같은 명령줄로 다시 실행합니다." )
+                       : Tree  ? QObject::tr("선택한 프로세스와 하위 프로세스 %1개를 하위부터 끝냅니다." ).arg( Targets.size() )
+                               : QObject::tr("프로세스 %1개를 끝냅니다. 저장하지 않은 데이터는 사라질 수 있습니다." ).arg( Targets.size() ) );
     auto* List = new QTreeWidget( &Dialog );
     List->setObjectName( "hc.process.terminateList" );
     List->setRootIsDecorated( false );
-    List->setHeaderLabels( { T( "이름" ), T( "PID" ), T( "확인" ) } );
+    List->setHeaderLabels( { QObject::tr("이름" ), QObject::tr("PID" ), QObject::tr("확인" ) } );
     List->header()->setSectionResizeMode( 0, QHeaderView::Stretch );
     bool Product = false, Critical = false;
     for( const auto& Target : Targets )
     {
         QString Note;
         if( Target.key.pid == GetCurrentProcessId() || Target.name.compare( "HyperCommanderAdmin.exe", Qt::CaseInsensitive ) == 0 )
-            Note = T( "끝낼 수 없음(HyperCommander)" );
+            Note = QObject::tr("끝낼 수 없음(HyperCommander)" );
         else if( Target.critical || hc::system::IsSystemCriticalName( Target.name.toStdWString() ) )
         {
-            Note = T( "중요 프로세스 — 시스템이 중단될 수 있음" );
+            Note = QObject::tr("중요 프로세스 — 시스템이 중단될 수 있음" );
             Critical = true;
         }
         else if( hc::sys::IsProductImage( Target.image.isEmpty() ? Target.name : Target.image ) )
         {
-            Note = T( "HyperCommander 구성 요소" );
+            Note = QObject::tr("HyperCommander 구성 요소" );
             Product = true;
         }
         else if( !Target.opened )
-            Note = T( "관리자 도우미 필요" );
+            Note = QObject::tr("관리자 도우미 필요" );
         auto* Item = new QTreeWidgetItem( List, { Target.name, QString::number( Target.key.pid ), Note } );
         Item->setToolTip( 0, Target.image );
     }
     Dialog.BodyLayout()->addWidget( List, 1 );
-    auto* Graceful = new QCheckBox( T( "창이 있으면 먼저 닫기를 요청하고 %1초 기다립니다" ).arg( Settings.gracefulWaitSec ), &Dialog );
+    auto* Graceful = new QCheckBox( QObject::tr("창이 있으면 먼저 닫기를 요청하고 %1초 기다립니다" ).arg( Settings.gracefulWaitSec ), &Dialog );
     Graceful->setObjectName( "hc.process.graceful" );
     Graceful->setChecked( Settings.gracefulClose );
     Dialog.BodyLayout()->addWidget( Graceful );
     QCheckBox* Warned = nullptr;
     if( Product )
     {
-        Warned = new QCheckBox( T( "HyperCommander 구성 요소도 끝냅니다" ), &Dialog );
+        Warned = new QCheckBox( QObject::tr("HyperCommander 구성 요소도 끝냅니다" ), &Dialog );
         Warned->setObjectName( "hc.process.allowWarned" );
         Dialog.BodyLayout()->addWidget( Warned );
     }
     if( Critical )
-        Dialog.SetMessage( T( "중요 프로세스는 정책상 끝내지 않습니다. 목록의 다른 프로세스만 끝냅니다." ), true );
-    Dialog.AcceptButton()->setText( Restart ? T( "다시 시작(&R)" ) : T( "끝내기(&E)" ) );
+        Dialog.SetMessage( QObject::tr("중요 프로세스는 정책상 끝내지 않습니다. 목록의 다른 프로세스만 끝냅니다." ), true );
+    Dialog.AcceptButton()->setText( Restart ? QObject::tr("다시 시작(&R)" ) : QObject::tr("끝내기(&E)" ) );
     Dialog.AcceptButton()->setRole( fm::ui::Button::Danger );
     if( Dialog.exec() != QDialog::Accepted )
         return Result;
@@ -152,41 +151,41 @@ TerminateChoice ConfirmTerminate( QWidget* Parent, const QVector<ProcessRef>& Ta
 
 bool PromptRun( QWidget* Parent, hc::system::RunRequest& Request, const QString& InitialDirectory )
 {
-    DialogShell Dialog( T( "새 작업 실행" ), Parent );
+    DialogShell Dialog( QObject::tr("새 작업 실행" ), Parent );
     Dialog.setObjectName( "hc.process.runDialog" );
-    Dialog.SetSummary( T( "프로그램·문서·폴더를 엽니다. 인수는 명령줄에 함께 적습니다." ) );
+    Dialog.SetSummary( QObject::tr("프로그램·문서·폴더를 엽니다. 인수는 명령줄에 함께 적습니다." ) );
     auto* Form = new QFormLayout;
     auto* CommandRow = new QHBoxLayout;
     auto* Command = new QLineEdit( &Dialog );
     Command->setObjectName( "hc.process.runCommand" );
-    auto* Browse = new QPushButton( T( "찾아보기…" ), &Dialog );
+    auto* Browse = new QPushButton( QObject::tr("찾아보기…" ), &Dialog );
     CommandRow->addWidget( Command, 1 );
     CommandRow->addWidget( Browse );
-    Form->addRow( T( "명령줄" ), CommandRow );
+    Form->addRow( QObject::tr("명령줄" ), CommandRow );
     auto* Directory = new QLineEdit( QDir::toNativeSeparators( InitialDirectory ), &Dialog );
     Directory->setObjectName( "hc.process.runDirectory" );
-    Form->addRow( T( "시작 폴더" ), Directory );
+    Form->addRow( QObject::tr("시작 폴더" ), Directory );
     auto* Priority = new QComboBox( &Dialog );
     Priority->setObjectName( "hc.process.runPriority" );
-    Priority->addItem( T( "기본" ), 0 );
+    Priority->addItem( QObject::tr("기본" ), 0 );
     for( const auto Class : { HIGH_PRIORITY_CLASS, ABOVE_NORMAL_PRIORITY_CLASS, NORMAL_PRIORITY_CLASS, BELOW_NORMAL_PRIORITY_CLASS, IDLE_PRIORITY_CLASS } )
         Priority->addItem( hc::sys::PriorityText( Class ), quint32( Class ) );
-    Form->addRow( T( "우선순위" ), Priority );
-    auto* Elevated = new QCheckBox( T( "관리자 권한으로 실행" ), &Dialog );
+    Form->addRow( QObject::tr("우선순위" ), Priority );
+    auto* Elevated = new QCheckBox( QObject::tr("관리자 권한으로 실행" ), &Dialog );
     Elevated->setObjectName( "hc.process.runElevated" );
     if( hc::permissions::Elevated() )
     {
         Elevated->setChecked( true );
         Elevated->setEnabled( false );
-        Elevated->setToolTip( T( "HyperCommander가 관리자 권한으로 실행 중이므로 새 작업도 관리자 권한을 받습니다." ) );
+        Elevated->setToolTip( QObject::tr("HyperCommander가 관리자 권한으로 실행 중이므로 새 작업도 관리자 권한을 받습니다." ) );
     }
     Form->addRow( {}, Elevated );
     Dialog.BodyLayout()->addLayout( Form );
-    Dialog.AcceptButton()->setText( T( "실행(&R)" ) );
+    Dialog.AcceptButton()->setText( QObject::tr("실행(&R)" ) );
     Dialog.SetAcceptEnabled( false );
     QObject::connect( Command, &QLineEdit::textChanged, &Dialog, [&Dialog]( const QString& Text ) { Dialog.SetAcceptEnabled( !Text.trimmed().isEmpty() ); } );
     QObject::connect( Browse, &QPushButton::clicked, &Dialog, [&] {
-        const auto File = QFileDialog::getOpenFileName( &Dialog, T( "실행할 파일" ), Directory->text(), T( "프로그램 (*.exe *.com *.bat *.cmd *.ps1 *.msc);;모든 파일 (*)" ) );
+        const auto File = QFileDialog::getOpenFileName( &Dialog, QObject::tr("실행할 파일" ), Directory->text(), QObject::tr("프로그램 (*.exe *.com *.bat *.cmd *.ps1 *.msc);;모든 파일 (*)" ) );
         if( File.isEmpty() ) return;
         const auto Native = QDir::toNativeSeparators( File );
         Command->setText( Native.contains( ' ' ) ? '"' + Native + '"' : Native );
@@ -208,51 +207,51 @@ bool PromptRun( QWidget* Parent, hc::system::RunRequest& Request, const QString&
 
 void ShowProcessProperties( QWidget* Parent, const ProcessRef& Process, const QStringList& Services )
 {
-    DialogShell Dialog( T( "프로세스 속성" ), Parent );
+    DialogShell Dialog( QObject::tr("프로세스 속성" ), Parent );
     Dialog.setObjectName( "hc.process.propertiesDialog" );
-    Dialog.SetTitle( T( "%1 (PID %2)" ).arg( Process.name ).arg( Process.key.pid ) );
+    Dialog.SetTitle( QObject::tr("%1 (PID %2)" ).arg( Process.name ).arg( Process.key.pid ) );
     hc::system::ProcessDetails Details;
     const bool Found = hc::system::QueryProcessDetails( Process.key.pid, Process.key.createTime, Details );
     const auto Image = Details.imagePath.empty() ? Process.image : QString::fromStdWString( Details.imagePath );
     hc::system::VersionInfo Version;
     if( !Image.isEmpty() ) hc::system::ReadVersionInfo( Image.toStdWString(), Version );
-    Dialog.SetSummary( Found ? QString::fromStdWString( Version.description ) : T( "프로세스가 끝났거나 PID가 다른 프로세스에 재사용되었습니다." ) );
+    Dialog.SetSummary( Found ? QString::fromStdWString( Version.description ) : QObject::tr("프로세스가 끝났거나 PID가 다른 프로세스에 재사용되었습니다." ) );
     auto* Tabs = new QTabWidget( &Dialog );
     Tabs->setObjectName( "hc.process.propertiesTabs" );
     QFormLayout* Form = nullptr;
-    FormPage( Tabs, T( "이미지" ), Form );
-    Form->addRow( T( "경로" ), ValueLabel( QDir::toNativeSeparators( Image ), true ) );
-    Form->addRow( T( "명령줄" ), ValueLabel( Details.commandLine.empty() ? Process.commandLine : QString::fromStdWString( Details.commandLine ), true ) );
-    Form->addRow( T( "설명" ), ValueLabel( QString::fromStdWString( Version.description ) ) );
-    Form->addRow( T( "회사" ), ValueLabel( QString::fromStdWString( Version.company ) ) );
-    Form->addRow( T( "제품·버전" ), ValueLabel( QStringList{ QString::fromStdWString( Version.product ), QString::fromStdWString( Version.version ) }.join( " · " ) ) );
-    auto* Signature = ValueLabel( T( "확인 중…" ) );
+    FormPage( Tabs, QObject::tr("이미지" ), Form );
+    Form->addRow( QObject::tr("경로" ), ValueLabel( QDir::toNativeSeparators( Image ), true ) );
+    Form->addRow( QObject::tr("명령줄" ), ValueLabel( Details.commandLine.empty() ? Process.commandLine : QString::fromStdWString( Details.commandLine ), true ) );
+    Form->addRow( QObject::tr("설명" ), ValueLabel( QString::fromStdWString( Version.description ) ) );
+    Form->addRow( QObject::tr("회사" ), ValueLabel( QString::fromStdWString( Version.company ) ) );
+    Form->addRow( QObject::tr("제품·버전" ), ValueLabel( QStringList{ QString::fromStdWString( Version.product ), QString::fromStdWString( Version.version ) }.join( " · " ) ) );
+    auto* Signature = ValueLabel( QObject::tr("확인 중…" ) );
     Signature->setObjectName( "hc.process.signature" );
-    Form->addRow( T( "서명" ), Signature );
-    FormPage( Tabs, T( "프로세스" ), Form );
-    Form->addRow( T( "PID" ), ValueLabel( QString::number( Process.key.pid ) ) );
-    Form->addRow( T( "부모 PID" ), ValueLabel( QString::number( Process.parentPid ) ) );
-    Form->addRow( T( "시작 시각" ), ValueLabel( hc::sys::FileTimeText( Process.key.createTime ) ) );
-    Form->addRow( T( "우선순위" ), ValueLabel( hc::sys::PriorityText( Details.priorityClass ? Details.priorityClass : Process.priorityClass ) ) );
-    Form->addRow( T( "아키텍처" ), ValueLabel( Details.wow64 ? T( "32비트(WOW64)" ) : T( "64비트" ) ) );
-    Form->addRow( T( "상태" ), ValueLabel( Process.suspended ? T( "일시 중단됨" ) : T( "실행 중" ) ) );
-    if( Details.packaged ) Form->addRow( T( "패키지" ), ValueLabel( QString::fromStdWString( Details.packageName ) ) );
-    FormPage( Tabs, T( "보안" ), Form );
-    Form->addRow( T( "사용자" ), ValueLabel( QString::fromStdWString( Details.userName ) ) );
-    Form->addRow( T( "SID" ), ValueLabel( QString::fromStdWString( Details.userSid ), true ) );
-    Form->addRow( T( "무결성" ), ValueLabel( hc::sys::IntegrityText( Details.integrity ) ) );
-    Form->addRow( T( "관리자 권한" ), ValueLabel( Details.tokenRead ? ( Details.elevated ? T( "예" ) : T( "아니요" ) ) : QString{} ) );
-    Form->addRow( T( "보호" ), ValueLabel( Details.protectedProcess ? T( "보호된 프로세스" ) : Details.critical ? T( "중요 프로세스" ) : T( "없음" ) ) );
+    Form->addRow( QObject::tr("서명" ), Signature );
+    FormPage( Tabs, QObject::tr("프로세스" ), Form );
+    Form->addRow( QObject::tr("PID" ), ValueLabel( QString::number( Process.key.pid ) ) );
+    Form->addRow( QObject::tr("부모 PID" ), ValueLabel( QString::number( Process.parentPid ) ) );
+    Form->addRow( QObject::tr("시작 시각" ), ValueLabel( hc::sys::FileTimeText( Process.key.createTime ) ) );
+    Form->addRow( QObject::tr("우선순위" ), ValueLabel( hc::sys::PriorityText( Details.priorityClass ? Details.priorityClass : Process.priorityClass ) ) );
+    Form->addRow( QObject::tr("아키텍처" ), ValueLabel( Details.wow64 ? QObject::tr("32비트(WOW64)" ) : QObject::tr("64비트" ) ) );
+    Form->addRow( QObject::tr("상태" ), ValueLabel( Process.suspended ? QObject::tr("일시 중단됨" ) : QObject::tr("실행 중" ) ) );
+    if( Details.packaged ) Form->addRow( QObject::tr("패키지" ), ValueLabel( QString::fromStdWString( Details.packageName ) ) );
+    FormPage( Tabs, QObject::tr("보안" ), Form );
+    Form->addRow( QObject::tr("사용자" ), ValueLabel( QString::fromStdWString( Details.userName ) ) );
+    Form->addRow( QObject::tr("SID" ), ValueLabel( QString::fromStdWString( Details.userSid ), true ) );
+    Form->addRow( QObject::tr("무결성" ), ValueLabel( hc::sys::IntegrityText( Details.integrity ) ) );
+    Form->addRow( QObject::tr("관리자 권한" ), ValueLabel( Details.tokenRead ? ( Details.elevated ? QObject::tr("예" ) : QObject::tr("아니요" ) ) : QString{} ) );
+    Form->addRow( QObject::tr("보호" ), ValueLabel( Details.protectedProcess ? QObject::tr("보호된 프로세스" ) : Details.critical ? QObject::tr("중요 프로세스" ) : QObject::tr("없음" ) ) );
     if( !Details.tokenRead )
-        Form->addRow( {}, ValueLabel( T( "표준 권한으로는 이 프로세스의 토큰을 읽을 수 없습니다." ) ) );
+        Form->addRow( {}, ValueLabel( QObject::tr("표준 권한으로는 이 프로세스의 토큰을 읽을 수 없습니다." ) ) );
     if( !Services.isEmpty() )
     {
-        FormPage( Tabs, T( "서비스" ), Form );
+        FormPage( Tabs, QObject::tr("서비스" ), Form );
         for( const auto& Service : Services )
             Form->addRow( {}, ValueLabel( Service ) );
     }
     Dialog.BodyLayout()->addWidget( Tabs, 1 );
-    Dialog.AcceptButton()->setText( T( "닫기" ) );
+    Dialog.AcceptButton()->setText( QObject::tr("닫기" ) );
     Dialog.CancelButton()->hide();
     Dialog.resize( 680, 460 );
     if( !Image.isEmpty() )
@@ -262,14 +261,14 @@ void ShowProcessProperties( QWidget* Parent, const ProcessRef& Process, const QS
                            [Guard]( const hc::system::SignatureInfo& Info ) {
                                if( !Guard ) return;
                                using hc::system::SignatureState;
-                               Guard->setText( Info.state == SignatureState::Signed     ? T( "서명 확인됨 · %1%2" ).arg( QString::fromStdWString( Info.signer ), Info.catalog ? T( " (카탈로그)" ) : QString{} )
-                                               : Info.state == SignatureState::Unsigned ? T( "서명 없음" )
-                                               : Info.state == SignatureState::Invalid  ? T( "서명이 올바르지 않음 · %1" ).arg( hc::sys::Win32ErrorText( Info.code ) )
-                                                                                        : T( "확인할 수 없음" ) );
+                               Guard->setText( Info.state == SignatureState::Signed     ? QObject::tr("서명 확인됨 · %1%2" ).arg( QString::fromStdWString( Info.signer ), Info.catalog ? QObject::tr(" (카탈로그)" ) : QString{} )
+                                               : Info.state == SignatureState::Unsigned ? QObject::tr("서명 없음" )
+                                               : Info.state == SignatureState::Invalid  ? QObject::tr("서명이 올바르지 않음 · %1" ).arg( hc::sys::Win32ErrorText( Info.code ) )
+                                                                                        : QObject::tr("확인할 수 없음" ) );
                            } );
     }
     else
-        Signature->setText( T( "확인할 수 없음" ) );
+        Signature->setText( QObject::tr("확인할 수 없음" ) );
     Dialog.exec();
 }
 
@@ -300,12 +299,12 @@ void ShowServiceProperties( QWidget* Parent, const QString& Name, ServiceApply A
     uint32_t Error = 0;
     if( !QueryServiceConfiguration( Name.toStdWString(), Config, &Error ) )
     {
-        hc::ui::MessageDialog::warning( Parent, T( "서비스 속성" ), T( "서비스 구성을 읽을 수 없습니다: %1" ).arg( hc::sys::Win32ErrorText( Error ) ) );
+        hc::ui::MessageDialog::warning( Parent, QObject::tr("서비스 속성" ), QObject::tr("서비스 구성을 읽을 수 없습니다: %1" ).arg( hc::sys::Win32ErrorText( Error ) ) );
         return;
     }
     ServiceStatusInfo Status;
     QueryServiceStatusInfo( Name.toStdWString(), Status );
-    ServiceDialog Dialog( T( "서비스 속성" ), Parent );
+    ServiceDialog Dialog( QObject::tr("서비스 속성" ), Parent );
     Dialog.setObjectName( "hc.service.propertiesDialog" );
     Dialog.SetTitle( QString::fromStdWString( Config.displayName ) );
     Dialog.SetSummary( Name + " · " + hc::sys::ServiceTypeText( Config.type ) );
@@ -315,15 +314,15 @@ void ShowServiceProperties( QWidget* Parent, const QString& Name, ServiceApply A
     QFormLayout* Form = nullptr;
 
     // 일반
-    FormPage( Tabs, T( "일반" ), Form );
+    FormPage( Tabs, QObject::tr("일반" ), Form );
     auto* DisplayName = new QLineEdit( QString::fromStdWString( Config.displayName ) );
     DisplayName->setObjectName( "hc.service.displayName" );
-    Form->addRow( T( "표시 이름" ), DisplayName );
+    Form->addRow( QObject::tr("표시 이름" ), DisplayName );
     auto* Description = new QPlainTextEdit( QString::fromStdWString( Config.description ) );
     Description->setObjectName( "hc.service.description" );
     Description->setMaximumHeight( 80 );
-    Form->addRow( T( "설명" ), Description );
-    Form->addRow( T( "실행 파일 경로" ), ValueLabel( QString::fromStdWString( Config.binaryPath ), true ) );
+    Form->addRow( QObject::tr("설명" ), Description );
+    Form->addRow( QObject::tr("실행 파일 경로" ), ValueLabel( QString::fromStdWString( Config.binaryPath ), true ) );
     auto* Start = new QComboBox;
     Start->setObjectName( "hc.service.startType" );
     if( Config.start == StartType::Boot || Config.start == StartType::System )
@@ -332,14 +331,14 @@ void ShowServiceProperties( QWidget* Parent, const QString& Name, ServiceApply A
         if( !Driver || Type != StartType::AutoDelayed )
             Start->addItem( hc::sys::StartTypeText( Type ), StartTypeKey( Type ) );
     Start->setCurrentIndex( std::max( 0, Start->findData( StartTypeKey( Config.start ) ) ) );
-    Form->addRow( T( "시작 유형" ), Start );
+    Form->addRow( QObject::tr("시작 유형" ), Start );
     if( Config.triggerStart )
-        Form->addRow( {}, ValueLabel( T( "트리거 시작 서비스입니다(조건 %1개). 트리거가 발생하면 시작 유형과 관계없이 시작될 수 있습니다." ).arg( Config.triggerCount ) ) );
+        Form->addRow( {}, ValueLabel( QObject::tr("트리거 시작 서비스입니다(조건 %1개). 트리거가 발생하면 시작 유형과 관계없이 시작될 수 있습니다." ).arg( Config.triggerCount ) ) );
     auto* State = ValueLabel( hc::sys::ServiceStateText( Status.state ) );
     State->setObjectName( "hc.service.state" );
-    Form->addRow( T( "서비스 상태" ), State );
+    Form->addRow( QObject::tr("서비스 상태" ), State );
     auto* Buttons = new QHBoxLayout;
-    for( const auto& [Key, Label] : { std::pair{ "start", T( "시작" ) }, std::pair{ "stop", T( "중지" ) }, std::pair{ "pause", T( "일시 중지" ) }, std::pair{ "continue", T( "계속" ) } } )
+    for( const auto& [Key, Label] : { std::pair{ "start", QObject::tr("시작" ) }, std::pair{ "stop", QObject::tr("중지" ) }, std::pair{ "pause", QObject::tr("일시 중지" ) }, std::pair{ "continue", QObject::tr("계속" ) } } )
     {
         auto* Button = new QPushButton( Label );
         Button->setObjectName( QString( "hc.service.control." ) + Key );
@@ -355,12 +354,12 @@ void ShowServiceProperties( QWidget* Parent, const QString& Name, ServiceApply A
     Form->addRow( {}, Buttons );
 
     // 로그온
-    auto* AccountPage = FormPage( Tabs, T( "로그온" ), Form );
+    auto* AccountPage = FormPage( Tabs, QObject::tr("로그온" ), Form );
     AccountPage->setEnabled( !Driver );
     const auto Account = QString::fromStdWString( Config.account );
-    auto* System = new QRadioButton( T( "로컬 시스템 계정" ) );
+    auto* System = new QRadioButton( QObject::tr("로컬 시스템 계정" ) );
     System->setObjectName( "hc.service.accountSystem" );
-    auto* Other = new QRadioButton( T( "다음 계정" ) );
+    auto* Other = new QRadioButton( QObject::tr("다음 계정" ) );
     Other->setObjectName( "hc.service.accountOther" );
     const bool LocalSystem = Account.isEmpty() || Account.compare( "LocalSystem", Qt::CaseInsensitive ) == 0;
     ( LocalSystem ? System : Other )->setChecked( true );
@@ -374,10 +373,10 @@ void ShowServiceProperties( QWidget* Parent, const QString& Name, ServiceApply A
     Confirm->setEchoMode( QLineEdit::Password );
     Form->addRow( {}, System );
     Form->addRow( {}, Other );
-    Form->addRow( T( "계정" ), AccountName );
-    Form->addRow( T( "암호" ), Password );
-    Form->addRow( T( "암호 확인" ), Confirm );
-    Form->addRow( {}, ValueLabel( T( "NT AUTHORITY\\LocalService · NT AUTHORITY\\NetworkService · NT SERVICE\\이름(가상 계정)은 암호 없이 지정합니다." ) ) );
+    Form->addRow( QObject::tr("계정" ), AccountName );
+    Form->addRow( QObject::tr("암호" ), Password );
+    Form->addRow( QObject::tr("암호 확인" ), Confirm );
+    Form->addRow( {}, ValueLabel( QObject::tr("NT AUTHORITY\\LocalService · NT AUTHORITY\\NetworkService · NT SERVICE\\이름(가상 계정)은 암호 없이 지정합니다." ) ) );
     const auto SyncAccount = [=] {
         AccountName->setEnabled( Other->isChecked() );
         Password->setEnabled( Other->isChecked() );
@@ -387,11 +386,11 @@ void ShowServiceProperties( QWidget* Parent, const QString& Name, ServiceApply A
     SyncAccount();
 
     // 복구
-    auto* RecoveryPage = FormPage( Tabs, T( "복구" ), Form );
+    auto* RecoveryPage = FormPage( Tabs, QObject::tr("복구" ), Form );
     RecoveryPage->setEnabled( !Driver );
     QComboBox* Failure[3] = {};
-    const QStringList FailureLabels{ T( "아무 작업 안 함" ), T( "서비스 다시 시작" ), T( "프로그램 실행" ), T( "컴퓨터 다시 시작" ) };
-    const QStringList Rows{ T( "첫 번째 실패" ), T( "두 번째 실패" ), T( "후속 실패" ) };
+    const QStringList FailureLabels{ QObject::tr("아무 작업 안 함" ), QObject::tr("서비스 다시 시작" ), QObject::tr("프로그램 실행" ), QObject::tr("컴퓨터 다시 시작" ) };
+    const QStringList Rows{ QObject::tr("첫 번째 실패" ), QObject::tr("두 번째 실패" ), QObject::tr("후속 실패" ) };
     for( int Index = 0; Index < 3; ++Index )
     {
         Failure[Index] = new QComboBox;
@@ -405,22 +404,22 @@ void ShowServiceProperties( QWidget* Parent, const QString& Name, ServiceApply A
     auto* Reset = new QSpinBox;
     Reset->setObjectName( "hc.service.failureReset" );
     Reset->setRange( 0, 9999 );
-    Reset->setSuffix( T( " 일" ) );
+    Reset->setSuffix( QObject::tr(" 일" ) );
     Reset->setValue( int( Config.failure.resetPeriodSec / 86400 ) );
-    Form->addRow( T( "실패 횟수 초기화" ), Reset );
+    Form->addRow( QObject::tr("실패 횟수 초기화" ), Reset );
     auto* Delay = new QSpinBox;
     Delay->setObjectName( "hc.service.failureDelay" );
     Delay->setRange( 0, 9999 );
-    Delay->setSuffix( T( " 분" ) );
+    Delay->setSuffix( QObject::tr(" 분" ) );
     uint32_t DelayMs = 60000;
     for( const auto& Action : Config.failure.actions )
         if( Action.type == SC_ACTION_RESTART ) { DelayMs = Action.delayMs; break; }
     Delay->setValue( int( DelayMs / 60000 ) );
-    Form->addRow( T( "서비스 다시 시작 대기" ), Delay );
+    Form->addRow( QObject::tr("서비스 다시 시작 대기" ), Delay );
     auto* Command = new QLineEdit( QString::fromStdWString( Config.failure.command ) );
     Command->setObjectName( "hc.service.failureCommand" );
-    Form->addRow( T( "실행할 프로그램" ), Command );
-    auto* NonCrash = new QCheckBox( T( "오류와 함께 중지된 경우에도 복구 작업 사용" ) );
+    Form->addRow( QObject::tr("실행할 프로그램" ), Command );
+    auto* NonCrash = new QCheckBox( QObject::tr("오류와 함께 중지된 경우에도 복구 작업 사용" ) );
     NonCrash->setObjectName( "hc.service.failureNonCrash" );
     NonCrash->setChecked( Config.failure.onNonCrashFailures );
     Form->addRow( {}, NonCrash );
@@ -428,40 +427,40 @@ void ShowServiceProperties( QWidget* Parent, const QString& Name, ServiceApply A
     // 종속성
     auto* Dependencies = new QTreeWidget( Tabs );
     Dependencies->setObjectName( "hc.service.dependencies" );
-    Dependencies->setHeaderLabels( { T( "구성 요소" ), T( "상태" ) } );
-    auto* Needs = new QTreeWidgetItem( Dependencies, { T( "이 서비스가 필요로 하는 구성 요소" ) } );
+    Dependencies->setHeaderLabels( { QObject::tr("구성 요소" ), QObject::tr("상태" ) } );
+    auto* Needs = new QTreeWidgetItem( Dependencies, { QObject::tr("이 서비스가 필요로 하는 구성 요소" ) } );
     for( const auto& Dependency : Config.dependencies )
     {
         const auto Text = QString::fromStdWString( Dependency );
         ServiceStatusInfo Other;
         const bool Group = Text.startsWith( '+' );
         const bool Known = !Group && QueryServiceStatusInfo( Dependency, Other );
-        new QTreeWidgetItem( Needs, { Group ? T( "%1 (그룹)" ).arg( Text.mid( 1 ) ) : Text, Known ? hc::sys::ServiceStateText( Other.state ) : QString{} } );
+        new QTreeWidgetItem( Needs, { Group ? QObject::tr("%1 (그룹)" ).arg( Text.mid( 1 ) ) : Text, Known ? hc::sys::ServiceStateText( Other.state ) : QString{} } );
     }
-    auto* Users = new QTreeWidgetItem( Dependencies, { T( "이 서비스를 필요로 하는 구성 요소" ) } );
+    auto* Users = new QTreeWidgetItem( Dependencies, { QObject::tr("이 서비스를 필요로 하는 구성 요소" ) } );
     std::vector<ServiceStatusInfo> Dependents;
     QueryDependents( Name.toStdWString(), Dependents );
     for( const auto& Dependent : Dependents )
         new QTreeWidgetItem( Users, { QString::fromStdWString( Dependent.name ) + " — " + QString::fromStdWString( Dependent.displayName ), hc::sys::ServiceStateText( Dependent.state ) } );
     Dependencies->expandAll();
     Dependencies->header()->setSectionResizeMode( 0, QHeaderView::Stretch );
-    Tabs->addTab( Dependencies, T( "종속성" ) );
+    Tabs->addTab( Dependencies, QObject::tr("종속성" ) );
 
     // 고급
-    FormPage( Tabs, T( "고급" ), Form );
-    Form->addRow( T( "오류 제어" ), ValueLabel( Config.errorControl == 0 ? T( "무시" ) : Config.errorControl == 1 ? T( "보통" ) : Config.errorControl == 2 ? T( "심각" ) : T( "매우 심각" ) ) );
-    Form->addRow( T( "로드 순서 그룹" ), ValueLabel( QString::fromStdWString( Config.loadOrderGroup ) ) );
-    Form->addRow( T( "서비스 SID" ), ValueLabel( Config.sidType == SERVICE_SID_TYPE_UNRESTRICTED ? T( "제한 없음" ) : Config.sidType == SERVICE_SID_TYPE_RESTRICTED ? T( "제한됨" ) : T( "없음" ) ) );
+    FormPage( Tabs, QObject::tr("고급" ), Form );
+    Form->addRow( QObject::tr("오류 제어" ), ValueLabel( Config.errorControl == 0 ? QObject::tr("무시" ) : Config.errorControl == 1 ? QObject::tr("보통" ) : Config.errorControl == 2 ? QObject::tr("심각" ) : QObject::tr("매우 심각" ) ) );
+    Form->addRow( QObject::tr("로드 순서 그룹" ), ValueLabel( QString::fromStdWString( Config.loadOrderGroup ) ) );
+    Form->addRow( QObject::tr("서비스 SID" ), ValueLabel( Config.sidType == SERVICE_SID_TYPE_UNRESTRICTED ? QObject::tr("제한 없음" ) : Config.sidType == SERVICE_SID_TYPE_RESTRICTED ? QObject::tr("제한됨" ) : QObject::tr("없음" ) ) );
     QStringList Privileges;
     for( const auto& Privilege : Config.privileges ) Privileges.append( QString::fromStdWString( Privilege ) );
-    Form->addRow( T( "필요한 권한" ), ValueLabel( Privileges.join( '\n' ) ) );
-    Form->addRow( T( "실행 보호" ), ValueLabel( Config.launchProtected ? T( "보호됨(수준 %1)" ).arg( Config.launchProtected ) : T( "없음" ) ) );
+    Form->addRow( QObject::tr("필요한 권한" ), ValueLabel( Privileges.join( '\n' ) ) );
+    Form->addRow( QObject::tr("실행 보호" ), ValueLabel( Config.launchProtected ? QObject::tr("보호됨(수준 %1)" ).arg( Config.launchProtected ) : QObject::tr("없음" ) ) );
     if( !Config.serviceDll.empty() )
-        Form->addRow( T( "ServiceDll" ), ValueLabel( QString::fromStdWString( Config.serviceDll ), true ) );
-    Form->addRow( T( "실행 파일" ), ValueLabel( QString::fromStdWString( Config.resolvedImage ), true ) );
+        Form->addRow( QObject::tr("ServiceDll" ), ValueLabel( QString::fromStdWString( Config.serviceDll ), true ) );
+    Form->addRow( QObject::tr("실행 파일" ), ValueLabel( QString::fromStdWString( Config.resolvedImage ), true ) );
 
     Dialog.BodyLayout()->addWidget( Tabs, 1 );
-    Dialog.AcceptButton()->setText( T( "적용(&A)" ) );
+    Dialog.AcceptButton()->setText( QObject::tr("적용(&A)" ) );
     Dialog.resize( 720, 560 );
     Dialog.apply_ = [&]() -> bool {
         ServiceConfigChange Change;
@@ -489,13 +488,13 @@ void ShowServiceProperties( QWidget* Parent, const QString& Name, ServiceApply A
             const bool AccountChanged = NewAccount.compare( LocalSystem ? QStringLiteral( "LocalSystem" ) : Account, Qt::CaseInsensitive ) != 0;
             if( Other->isChecked() && Password->text() != Confirm->text() )
             {
-                Dialog.SetMessage( T( "암호와 암호 확인이 다릅니다." ), true );
+                Dialog.SetMessage( QObject::tr("암호와 암호 확인이 다릅니다." ), true );
                 Tabs->setCurrentIndex( 1 );
                 return false;
             }
             if( Other->isChecked() && NewAccount.isEmpty() )
             {
-                Dialog.SetMessage( T( "계정을 입력하십시오." ), true );
+                Dialog.SetMessage( QObject::tr("계정을 입력하십시오." ), true );
                 Tabs->setCurrentIndex( 1 );
                 return false;
             }

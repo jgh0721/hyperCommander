@@ -1,4 +1,5 @@
 ﻿#include "isoJob.hpp"
+#include <QObject>
 #include "builtinIso.hpp"
 #include "isoRewrite.hpp"
 #include "UniqueLibs/nativeWritableStorage.hpp"
@@ -26,7 +27,7 @@ public:
                 if (Existing.Value()->directory_) return failed({ErrorCategory::InvalidRequest, "iso-destination-is-directory"});
                 expected_ = {true, Existing.Value()->id_.revision_}; phase_ = Phase::Conflict;
                 JobStep Step{JobState::WaitingForUser}; Step.interaction_ = InteractionRequest{"", InteractionKind::Overwrite,
-                    "기존 ISO 파일을 교체합니다. 작성·검증이 끝날 때까지 원본을 보존합니다.", {InteractionChoice::Replace, InteractionChoice::Cancel}, Existing.Value()->id_}; return Step;
+                    QObject::tr("기존 ISO 파일을 교체합니다. 작성·검증이 끝날 때까지 원본을 보존합니다.").toStdString(), {InteractionChoice::Replace, InteractionChoice::Cancel}, Existing.Value()->id_}; return Step;
             }
             phase_ = Phase::PrepareInputs;
         }
@@ -41,7 +42,7 @@ public:
             auto Reader = MakeNativeReadProvider(LocatorKind::Local); Copy.destinationWriter_ = MakeNativeWritableStorage(LocatorKind::Local, Reader);
             Copy.maxDepth_ = (std::numeric_limits<size_t>::max)(); Copy.conflict_ = ConflictPolicy::Ask;
             auto Prepared = PrepareFileOperation(std::move(Copy), Context.operation_); if (!Prepared.HasValue()) return failed(Prepared.Failure());
-            copy_ = std::move(Prepared.Value().task_); phase_ = Phase::CopyInputs; return progress("입력 파일 준비");
+            copy_ = std::move(Prepared.Value().task_); phase_ = Phase::CopyInputs; return progress(QObject::tr("입력 파일 준비").toStdString());
         }
         if (phase_ == Phase::CopyInputs) {
             // Inner commits only publish temporary source copies. The outer job
@@ -67,10 +68,10 @@ public:
             if (Step.next_ == JobState::Completed) {
                 auto Errors = copy_->Finalize(JobState::Completed); copy_.reset();
                 if (!Errors.empty()) { cleanup_ = Errors; return failed(Errors.front()); }
-                phase_ = Phase::Collect; return progress("이미지 파일 목록 확인");
+                phase_ = Phase::Collect; return progress(QObject::tr("이미지 파일 목록 확인").toStdString());
             }
             if (Step.next_ == JobState::Committing) Step.next_ = JobState::Running;
-            if (Step.progress_) Step.progress_->currentItem_ = "입력 준비: " + Step.progress_->currentItem_;
+            if (Step.progress_) Step.progress_->currentItem_ = QObject::tr("입력 준비: ").toStdString() + Step.progress_->currentItem_;
             return Step;
         }
         if (phase_ == Phase::Collect) {
@@ -84,9 +85,9 @@ public:
                 for (const auto& Part : Name.split('/')) if ((request_.profile_ == 1 || request_.profile_ == 2) && Part.size() > 64) return failed({ErrorCategory::Unsupported, "iso-joliet-name-too-long:" + Name.toStdString()});
                 if (Info.isDir()) Name += '/'; names_.push_back(Name.toStdString());
             }
-            if (iterator_->hasNext()) return progress("이미지 파일 목록 확인");
+            if (iterator_->hasNext()) return progress(QObject::tr("이미지 파일 목록 확인").toStdString());
             iterator_.reset();
-            phase_ = Phase::Build; return progress("ISO 작성 및 원본 내용 대조");
+            phase_ = Phase::Build; return progress(QObject::tr("ISO 작성 및 원본 내용 대조").toStdString());
         }
         if (phase_ == Phase::Build) {
             RewriteRequest Rewrite; Rewrite.profile_ = request_.profile_; Rewrite.volumeLabel_ = request_.volumeLabel_.toStdString();
@@ -97,23 +98,23 @@ public:
             }
             auto Prepared = PrepareRewrite(std::move(Rewrite), Context.operation_).get();
             if (!Prepared.HasValue()) return failed(Prepared.Failure());
-            preparedImage_ = std::move(Prepared.Value()); phase_ = Phase::Inspect; return progress("작성 결과 재확인");
+            preparedImage_ = std::move(Prepared.Value()); phase_ = Phase::Inspect; return progress(QObject::tr("작성 결과 재확인").toStdString());
         }
         if (phase_ == Phase::Inspect) {
             auto WriteContext = Context.operation_; WriteContext.expectedWriteBytes_ = uint64_t(QFileInfo(preparedImage_->Path()).size());
             auto Session = writer_->BeginWrite(request_.destination_, expected_, WriteContext); if (!Session.HasValue()) return failed(Session.Failure());
             output_ = std::move(Session.Value()); image_ = std::make_unique<QFile>(preparedImage_->Path());
             if (!image_->open(QIODevice::ReadOnly)) return failed({ErrorCategory::Unavailable, "iso-staging-open"});
-            phase_ = Phase::CopyOutput; return progress("대상 볼륨에 저장");
+            phase_ = Phase::CopyOutput; return progress(QObject::tr("대상 볼륨에 저장").toStdString());
         }
         if (phase_ == Phase::CopyOutput) {
             const auto Bytes = image_->read(1024 * 1024);
             if (Bytes.isEmpty() && !image_->atEnd()) return failed({ErrorCategory::Unavailable, "iso-staging-read"});
             if (!Bytes.isEmpty()) {
                 const auto Written = output_->Append({reinterpret_cast<const std::byte*>(Bytes.constData()), size_t(Bytes.size())}, Context.operation_); if (!Written.HasValue()) return failed(Written.Failure());
-                JobStep Step{JobState::Running}; Step.progress_ = JobProgress{uint64_t(image_->pos()), uint64_t(image_->size()), "대상 볼륨에 저장"}; return Step;
+                JobStep Step{JobState::Running}; Step.progress_ = JobProgress{uint64_t(image_->pos()), uint64_t(image_->size()), QObject::tr("대상 볼륨에 저장").toStdString()}; return Step;
             }
-            image_.reset(); phase_ = Phase::Recheck; return progress("입력 변경 여부 확인");
+            image_.reset(); phase_ = Phase::Recheck; return progress(QObject::tr("입력 변경 여부 확인").toStdString());
         }
         if (phase_ == Phase::Recheck) {
             if (rechecked_ < copiedSources_.size()) {
@@ -122,7 +123,7 @@ public:
                 auto Fresh = Reader->Stat(Entry.id_, Context.operation_).get();
                 if (!Fresh.HasValue()) return failed(Fresh.Failure());
                 if (Fresh.Value().id_ != Entry.id_) return failed({ErrorCategory::StaleRevision, "iso-source-changed-before-commit"});
-                return progress("입력 변경 여부 확인");
+                return progress(QObject::tr("입력 변경 여부 확인").toStdString());
             }
             phase_ = Phase::Commit; return JobStep{JobState::Committing};
         }
@@ -143,7 +144,7 @@ public:
 private:
     enum class Phase { Initialize, Conflict, PrepareInputs, CopyInputs, Collect, Build, Inspect, CopyOutput, Recheck, Commit };
     JobStep failed(Error Failure) { JobStep Step{JobState::Failed}; Step.error_ = std::move(Failure); return Step; }
-    JobStep progress(const char* Text) { JobStep Step{JobState::Running}; Step.progress_ = JobProgress{0, {}, Text}; return Step; }
+    JobStep progress(std::string Text) { JobStep Step{JobState::Running}; Step.progress_ = JobProgress{0, {}, std::move(Text)}; return Step; }
     CreateRequest request_;
     Phase phase_ = Phase::Initialize;
     DestinationExpectation expected_;

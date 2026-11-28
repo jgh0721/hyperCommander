@@ -1,5 +1,6 @@
 ﻿#include "stdafx.h"
 #include "readingAnnotations.hpp"
+#include <QObject>
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonDocument>
@@ -36,18 +37,18 @@ bool ReadingAnnotations::Valid(const QJsonArray& Annotations) {
     for(const auto& Value:Annotations){if(!Value.isObject() || !Valid(Value.toObject()))return false;const auto Id=Value.toObject()["id"].toString();if(Ids.contains(Id))return false;Ids.insert(Id);}return true;
 }
 QString ReadingAnnotations::Export(const QString& Destination,const QString& Book,const QString& Title,const QJsonArray& Annotations) {
-    if(!QFileInfo(Destination).isAbsolute() || QFileInfo(Destination).suffix().compare("json",Qt::CaseInsensitive)!=0)return QStringLiteral("형광펜·메모는 별도의 JSON 파일로 내보내세요.");
-    if(!identifier(Book,64) || Title.size()>512 || !Valid(Annotations))return QStringLiteral("내보낼 메모 또는 책 식별자가 올바르지 않습니다.");
-    if(QFileInfo(Destination).isSymLink())return QStringLiteral("연결된 파일에는 메모를 내보내지 않습니다.");
+    if(!QFileInfo(Destination).isAbsolute() || QFileInfo(Destination).suffix().compare("json",Qt::CaseInsensitive)!=0)return QObject::tr("형광펜·메모는 별도의 JSON 파일로 내보내세요.");
+    if(!identifier(Book,64) || Title.size()>512 || !Valid(Annotations))return QObject::tr("내보낼 메모 또는 책 식별자가 올바르지 않습니다.");
+    if(QFileInfo(Destination).isSymLink())return QObject::tr("연결된 파일에는 메모를 내보내지 않습니다.");
     const auto Bytes=QJsonDocument(QJsonObject{{"schemaVersion",1},{"kind","hypercommander.epub.annotations"},{"book",Book},{"title",Title},{"annotations",Annotations}}).toJson();
-    if(Bytes.size()>MaxBytes)return QStringLiteral("메모 내보내기 크기 제한을 초과했습니다.");QSaveFile File(Destination);File.setDirectWriteFallback(false);
-    if(!File.open(QIODevice::WriteOnly) || File.write(Bytes)!=Bytes.size() || !File.commit())return QStringLiteral("메모를 내보내지 못했습니다. 기존 파일은 유지됩니다.");return {};
+    if(Bytes.size()>MaxBytes)return QObject::tr("메모 내보내기 크기 제한을 초과했습니다.");QSaveFile File(Destination);File.setDirectWriteFallback(false);
+    if(!File.open(QIODevice::WriteOnly) || File.write(Bytes)!=Bytes.size() || !File.commit())return QObject::tr("메모를 내보내지 못했습니다. 기존 파일은 유지됩니다.");return {};
 }
 ReadingAnnotationTransfer ReadingAnnotations::Import(const QString& Input) {
-    QFile File(Input);if(!File.open(QIODevice::ReadOnly) || File.size()>MaxBytes)return {{},{},{},QStringLiteral("메모 파일을 읽을 수 없거나 크기 제한을 초과했습니다.")};
+    QFile File(Input);if(!File.open(QIODevice::ReadOnly) || File.size()>MaxBytes)return {{},{},{},QObject::tr("메모 파일을 읽을 수 없거나 크기 제한을 초과했습니다.")};
     const auto Bytes=File.read(MaxBytes+1);QJsonParseError Error;const auto Doc=QJsonDocument::fromJson(Bytes,&Error);const auto Root=Doc.object();
     if(Bytes.size()>MaxBytes || Error.error!=QJsonParseError::NoError || !Doc.isObject() || Root["schemaVersion"]!=QJsonValue(1) || Root["kind"]!="hypercommander.epub.annotations"
-        || !identifier(Root["book"].toString(),64) || !text(Root["title"],512) || !Root["annotations"].isArray() || !Valid(Root["annotations"].toArray()))return {{},{},{},QStringLiteral("메모 파일의 내용 또는 버전을 지원하지 않습니다. 기존 메모는 유지됩니다.")};
+        || !identifier(Root["book"].toString(),64) || !text(Root["title"],512) || !Root["annotations"].isArray() || !Valid(Root["annotations"].toArray()))return {{},{},{},QObject::tr("메모 파일의 내용 또는 버전을 지원하지 않습니다. 기존 메모는 유지됩니다.")};
     return {Root["annotations"].toArray(),Root["book"].toString(),Root["title"].toString(),{}};
 }
 }

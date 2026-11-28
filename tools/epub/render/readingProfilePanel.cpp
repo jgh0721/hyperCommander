@@ -1,6 +1,7 @@
 ﻿#include "stdafx.h"
 #include "readingSettings.hpp"
 #include "readingProfiles.hpp"
+#include <QObject>
 #include <QCheckBox>
 #include <QComboBox>
 #include <QFileDialog>
@@ -61,7 +62,7 @@ void ReadingSettings::profilesOperation(const QString& Operation,const QString& 
         if(Operation=="remove")return ReadingProfiles::Remove(Path,Argument);
         if(Operation=="export")return ReadingProfiles::Export(Path,Argument,Name,Value);
         if(Operation=="import")return ReadingProfiles::Import(Path,Argument,Overwrite);
-        return ReadingProfileResult{{},{},{},QStringLiteral("지원하지 않는 프로필 작업입니다.")};
+        return ReadingProfileResult{{},{},{},QObject::tr("지원하지 않는 프로필 작업입니다.")};
     }));
 }
 void ReadingSettings::profileTransfer(bool Import) {

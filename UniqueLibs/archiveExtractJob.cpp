@@ -208,10 +208,10 @@ Result<PreparedJob> PrepareExtract(ExtractRequest Request, OperationContext Cont
         || (Request.destination_.kind_ != LocatorKind::Local && Request.destination_.kind_ != LocatorKind::Smb)
         || !QDir::isAbsolutePath(QString::fromStdString(Request.destination_.root_))) return Error{ErrorCategory::InvalidRequest, "invalid-extract-request"};
     PreparedJob Out; Out.request_.operation_ = Context; Out.request_.maxItemResults_ = Context.EnumerationLimit();
-    Out.request_.metadata_ = {"파일 압축 해제", Request.sourceRoot_.root_, Request.destination_.root_, Request.separateFolders_ ? "extract; separate-folders" : "extract; shared-folder"};
+    Out.request_.metadata_ = {QObject::tr("파일 압축 해제").toStdString(), Request.sourceRoot_.root_, Request.destination_.root_, Request.separateFolders_ ? "extract; separate-folders" : "extract; shared-folder"};
     Out.request_.metadata_.kind_ = JobKind::Extract;
     if (Request.sourceRoot_.kind_ == LocatorKind::Plugin)
         Out.request_.resourceLanes_.push_back(FileOperationLane(Request.sourceRoot_));
-    Out.task_ = std::make_unique<ProviderInteractionTask>(std::make_unique<ExtractTask>(std::move(Request)), "압축 내용을 준비·해독하는 중…"); return Out;
+    Out.task_ = std::make_unique<ProviderInteractionTask>(std::make_unique<ExtractTask>(std::move(Request)), QObject::tr("압축 내용을 준비·해독하는 중…").toStdString()); return Out;
 }
 }

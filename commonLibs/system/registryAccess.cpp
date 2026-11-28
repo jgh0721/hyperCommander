@@ -109,14 +109,14 @@ std::optional<RegistryLocation> RegistryLocation::Parse(const QString& Path, Vie
 }
 QString RegistryValue::Warning() const
 {
-    if ((type == REG_DWORD || type == REG_DWORD_BIG_ENDIAN) && bytes.size() != 4) return QStringLiteral("DWORD 데이터 길이가 4바이트가 아닙니다");
-    if (type == REG_QWORD && bytes.size() != 8) return QStringLiteral("QWORD 데이터 길이가 8바이트가 아닙니다");
+    if ((type == REG_DWORD || type == REG_DWORD_BIG_ENDIAN) && bytes.size() != 4) return QObject::tr("DWORD 데이터 길이가 4바이트가 아닙니다");
+    if (type == REG_QWORD && bytes.size() != 8) return QObject::tr("QWORD 데이터 길이가 8바이트가 아닙니다");
     if (type == REG_SZ || type == REG_EXPAND_SZ || type == REG_MULTI_SZ || type == REG_LINK) {
-        if (bytes.size() % 2) return QStringLiteral("UTF-16 데이터 길이가 홀수입니다");
+        if (bytes.size() % 2) return QObject::tr("UTF-16 데이터 길이가 홀수입니다");
         if (type != REG_LINK && (bytes.size() < 2 || bytes.last(2) != QByteArray(2, '\0')))
-            return QStringLiteral("문자열 끝 NUL이 없습니다");
+            return QObject::tr("문자열 끝 NUL이 없습니다");
         if (type == REG_MULTI_SZ && (bytes.size() < 4 || bytes.last(4) != QByteArray(4, '\0')))
-            return QStringLiteral("다중 문자열 끝 이중 NUL이 없습니다");
+            return QObject::tr("다중 문자열 끝 이중 NUL이 없습니다");
     }
     return {};
 }

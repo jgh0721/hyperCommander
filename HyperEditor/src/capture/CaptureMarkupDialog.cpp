@@ -231,11 +231,11 @@ void showShapePopup(QWidget* button, Capture::MarkupShape current_shape, QColor 
     auto* propLayout = new QHBoxLayout();
 
     auto* fillBtn = new QToolButton(popup);
-    fillBtn->setText("채우기");
+    fillBtn->setText(CaptureMarkupDialog::tr("채우기"));
     if (state->hasFill) fillBtn->setStyleSheet(QString("color: %1; border-bottom: 4px solid %1; border-bottom-left-radius: 2px; border-bottom-right-radius: 2px;").arg(state->fill.name()));
 
     auto* outlineBtn = new QToolButton(popup);
-    outlineBtn->setText("윤곽선");
+    outlineBtn->setText(CaptureMarkupDialog::tr("윤곽선"));
     outlineBtn->setStyleSheet(QString("color: %1; border-bottom: %2px solid %1; border-bottom-left-radius: 2px; border-bottom-right-radius: 2px;").arg(state->outline.name()).arg(qMin(state->width, 12)));
 
     propLayout->addWidget(fillBtn);
@@ -248,13 +248,13 @@ void showShapePopup(QWidget* button, Capture::MarkupShape current_shape, QColor 
 
     QObject::connect(fillBtn, &QToolButton::clicked, popup, [=]() {
         QMenu menu(popup);
-        QAction* noFill = menu.addAction("채우기 없음");
-        QAction* chooseColorAction = menu.addAction("색상 선택...");
+        QAction* noFill = menu.addAction(CaptureMarkupDialog::tr("채우기 없음"));
+        QAction* chooseColorAction = menu.addAction(CaptureMarkupDialog::tr("색상 선택..."));
         QAction* res = menu.exec(fillBtn->mapToGlobal(QPoint(0, fillBtn->height())));
         if (res == noFill) {
             state->hasFill = false;
         } else if (res == chooseColorAction) {
-            auto color = QColorDialog::getColor(state->hasFill ? state->fill : QColor(255, 255, 255), popup, "채우기 색상", QColorDialog::ShowAlphaChannel);
+            auto color = QColorDialog::getColor(state->hasFill ? state->fill : QColor(255, 255, 255), popup, CaptureMarkupDialog::tr("채우기 색상"), QColorDialog::ShowAlphaChannel);
             if (color.isValid()) {
                 state->fill = color;
                 state->hasFill = true;

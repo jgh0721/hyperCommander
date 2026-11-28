@@ -33,75 +33,74 @@
 namespace hc::ui {
 namespace {
 using namespace hc::selection;
-QString Text(const char* Source) { return QCoreApplication::translate("ItemSelection", Source); }
 
 class SelectionDialog final : public DialogShell {
 public:
     SelectionDialog(const QList<Group>& Groups, const QJsonObject& Settings, bool Remove, QWidget* Parent)
-        : DialogShell(Remove ? Text("항목 선택 해제") : Text("항목 선택"), Parent), groups_(Groups), settings_(Settings) {
+        : DialogShell(Remove ? QCoreApplication::translate("ItemSelection", "항목 선택 해제") : QCoreApplication::translate("ItemSelection", "항목 선택"), Parent), groups_(Groups), settings_(Settings) {
         setObjectName("hc.selection.dialog"); EnableCompactLayout(760);
         auto* Form = new QFormLayout; Form->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
-        operation_ = combo("hc.selection.operation", {Text("일치 항목을 현재 선택에 추가"), Text("일치 항목을 현재 선택에서 해제"),
-            Text("현재 목록의 선택을 일치 항목으로 교체"), Text("현재 선택 중 일치 항목만 유지")});
-        Form->addRow(Text("동작"), operation_);
-        group_ = new QComboBox; group_->setObjectName("hc.selection.group"); group_->addItem(Text("직접 입력"), "");
+        operation_ = combo("hc.selection.operation", {QCoreApplication::translate("ItemSelection", "일치 항목을 현재 선택에 추가"), QCoreApplication::translate("ItemSelection", "일치 항목을 현재 선택에서 해제"),
+            QCoreApplication::translate("ItemSelection", "현재 목록의 선택을 일치 항목으로 교체"), QCoreApplication::translate("ItemSelection", "현재 선택 중 일치 항목만 유지")});
+        Form->addRow(QCoreApplication::translate("ItemSelection", "동작"), operation_);
+        group_ = new QComboBox; group_->setObjectName("hc.selection.group"); group_->addItem(QCoreApplication::translate("ItemSelection", "직접 입력"), "");
         for (const auto& G : groups_) group_->addItem(G.name_, G.id_);
-        group_->setToolTip(groups_.isEmpty() ? Text("설정 → 파일 그룹에 사용 중인 그룹이 없습니다.") : Text("설정 → 파일 그룹에 저장된 그룹의 조건을 사용합니다."));
-        Form->addRow(Text("파일 그룹"), group_);
+        group_->setToolTip(groups_.isEmpty() ? QCoreApplication::translate("ItemSelection", "설정 → 파일 그룹에 사용 중인 그룹이 없습니다.") : QCoreApplication::translate("ItemSelection", "설정 → 파일 그룹에 저장된 그룹의 조건을 사용합니다."));
+        Form->addRow(QCoreApplication::translate("ItemSelection", "파일 그룹"), group_);
         pattern_ = new QLineEdit; pattern_->setObjectName("hc.selection.pattern"); pattern_->setMaxLength(4096);
-        syntax_ = combo("hc.selection.syntax", {Text("와일드카드"), Text("문자열 포함"), Text("정규식")});
+        syntax_ = combo("hc.selection.syntax", {QCoreApplication::translate("ItemSelection", "와일드카드"), QCoreApplication::translate("ItemSelection", "문자열 포함"), QCoreApplication::translate("ItemSelection", "정규식")});
         auto* NameRow = new QHBoxLayout; NameRow->addWidget(pattern_, 1); NameRow->addWidget(syntax_);
-        Form->addRow(Text("포함할 이름"), NameRow);
+        Form->addRow(QCoreApplication::translate("ItemSelection", "포함할 이름"), NameRow);
         exclude_ = new QLineEdit; exclude_->setObjectName("hc.selection.exclude"); exclude_->setMaxLength(4096);
-        exclude_->setPlaceholderText(Text("예: *_backup.*; *.tmp")); Form->addRow(Text("제외할 이름"), exclude_);
+        exclude_->setPlaceholderText(QCoreApplication::translate("ItemSelection", "예: *_backup.*; *.tmp")); Form->addRow(QCoreApplication::translate("ItemSelection", "제외할 이름"), exclude_);
         BodyLayout()->addLayout(Form);
-        auto* Hint = new QLabel(Text("와일드카드: * 여러 글자 · ? 한 글자 · ; 패턴 구분. 그룹은 설정 → 파일 그룹의 조건을 사용합니다."));
+        auto* Hint = new QLabel(QCoreApplication::translate("ItemSelection", "와일드카드: * 여러 글자 · ? 한 글자 · ; 패턴 구분. 그룹은 설정 → 파일 그룹의 조건을 사용합니다."));
         Hint->setWordWrap(true); BodyLayout()->addWidget(Hint);
         tabs_ = new QTabWidget; tabs_->setObjectName("hc.selection.mode");
         auto* Simple = new QWidget; auto* SimpleLayout = new QVBoxLayout(Simple);
-        auto* SimpleHint = new QLabel(Text("그룹 또는 이름 조건으로 현재 목록의 항목을 선택합니다."));
-        SimpleHint->setWordWrap(true); SimpleLayout->addWidget(SimpleHint); tabs_->addTab(Simple, Text("간단"));
+        auto* SimpleHint = new QLabel(QCoreApplication::translate("ItemSelection", "그룹 또는 이름 조건으로 현재 목록의 항목을 선택합니다."));
+        SimpleHint->setWordWrap(true); SimpleLayout->addWidget(SimpleHint); tabs_->addTab(Simple, QCoreApplication::translate("ItemSelection", "간단"));
         auto* Advanced = new QWidget; auto* AdvancedLayout = new QFormLayout(Advanced);
-        combine_ = combo("hc.selection.combine", {Text("모든 조건 일치 (AND)"), Text("하나 이상 일치 (OR)")});
-        AdvancedLayout->addRow(Text("조건 결합"), combine_);
-        size_ = new QLineEdit; size_->setObjectName("hc.selection.size"); size_->setPlaceholderText(Text("빈 값: 크기 조건 사용 안 함"));
-        size_->setMaxLength(24); sizeOp_ = combo("hc.selection.sizeOp", {Text("이상 (MiB)"), Text("이하 (MiB)")});
-        auto* SizeRow = new QHBoxLayout; SizeRow->addWidget(sizeOp_); SizeRow->addWidget(size_, 1); AdvancedLayout->addRow(Text("크기 (폴더는 계산된 크기)"), SizeRow);
-        useDate_ = new QCheckBox(Text("기준일 이후 (포함)")); useDate_->setObjectName("hc.selection.useDate");
+        combine_ = combo("hc.selection.combine", {QCoreApplication::translate("ItemSelection", "모든 조건 일치 (AND)"), QCoreApplication::translate("ItemSelection", "하나 이상 일치 (OR)")});
+        AdvancedLayout->addRow(QCoreApplication::translate("ItemSelection", "조건 결합"), combine_);
+        size_ = new QLineEdit; size_->setObjectName("hc.selection.size"); size_->setPlaceholderText(QCoreApplication::translate("ItemSelection", "빈 값: 크기 조건 사용 안 함"));
+        size_->setMaxLength(24); sizeOp_ = combo("hc.selection.sizeOp", {QCoreApplication::translate("ItemSelection", "이상 (MiB)"), QCoreApplication::translate("ItemSelection", "이하 (MiB)")});
+        auto* SizeRow = new QHBoxLayout; SizeRow->addWidget(sizeOp_); SizeRow->addWidget(size_, 1); AdvancedLayout->addRow(QCoreApplication::translate("ItemSelection", "크기 (폴더는 계산된 크기)"), SizeRow);
+        useDate_ = new QCheckBox(QCoreApplication::translate("ItemSelection", "기준일 이후 (포함)")); useDate_->setObjectName("hc.selection.useDate");
         date_ = new QDateEdit(QDate::currentDate()); date_->setObjectName("hc.selection.date"); date_->setCalendarPopup(true);
-        auto* DateRow = new QHBoxLayout; DateRow->addWidget(useDate_); DateRow->addWidget(date_, 1); AdvancedLayout->addRow(Text("수정일"), DateRow);
+        auto* DateRow = new QHBoxLayout; DateRow->addWidget(useDate_); DateRow->addWidget(date_, 1); AdvancedLayout->addRow(QCoreApplication::translate("ItemSelection", "수정일"), DateRow);
         // Design 8 E: the file color condition table, column fields included. Its result joins the
         // terms above with the same AND/OR choice.
         conditions_ = new QTableWidget(0, 4); conditions_->setObjectName("hc.selection.conditions"); conditions_->verticalHeader()->hide();
-        conditions_->setHorizontalHeaderLabels({Text("항목"), Text("비교 방법"), Text("값"), Text("삭제")});
+        conditions_->setHorizontalHeaderLabels({QCoreApplication::translate("ItemSelection", "항목"), QCoreApplication::translate("ItemSelection", "비교 방법"), QCoreApplication::translate("ItemSelection", "값"), QCoreApplication::translate("ItemSelection", "삭제")});
         conditions_->horizontalHeader()->setSectionResizeMode(2, QHeaderView::Stretch); conditions_->horizontalHeader()->setSectionResizeMode(3, QHeaderView::Fixed);
         conditions_->setColumnWidth(0, 150); conditions_->setColumnWidth(3, 40); conditions_->setEditTriggers(QAbstractItemView::NoEditTriggers);
-        conditions_->setSelectionBehavior(QAbstractItemView::SelectRows); conditions_->setAccessibleName(Text("추가 조건"));
-        auto* AddCondition = new QPushButton(Text("조건 추가")); AddCondition->setObjectName("hc.selection.addCondition"); AddCondition->setAutoDefault(false);
-        AdvancedLayout->addRow(Text("추가 조건"), conditions_); AdvancedLayout->addRow(QString{}, AddCondition);
+        conditions_->setSelectionBehavior(QAbstractItemView::SelectRows); conditions_->setAccessibleName(QCoreApplication::translate("ItemSelection", "추가 조건"));
+        auto* AddCondition = new QPushButton(QCoreApplication::translate("ItemSelection", "조건 추가")); AddCondition->setObjectName("hc.selection.addCondition"); AddCondition->setAutoDefault(false);
+        AdvancedLayout->addRow(QCoreApplication::translate("ItemSelection", "추가 조건"), conditions_); AdvancedLayout->addRow(QString{}, AddCondition);
         connect(AddCondition, &QPushButton::clicked, this, [this] {
             if (rows_.size() >= 32) return;
             appendCondition(settings::FileColorRules::NormalizeCondition({{"type", "extension"}, {"value", "txt"}}, 1)); schedule();
         });
-        tabs_->addTab(Advanced, Text("고급")); BodyLayout()->addWidget(tabs_);
+        tabs_->addTab(Advanced, QCoreApplication::translate("ItemSelection", "고급")); BodyLayout()->addWidget(tabs_);
         auto* Options = new QHBoxLayout;
-        scope_ = combo("hc.selection.scope", {Text("파일만"), Text("폴더만"), Text("파일과 폴더")}); Options->addWidget(new QLabel(Text("항목 종류"))); Options->addWidget(scope_);
-        case_ = new QCheckBox(Text("대소문자 구분")); case_->setObjectName("hc.selection.case"); Options->addWidget(case_); Options->addStretch(); BodyLayout()->addLayout(Options);
-        auto* ScopeHint = new QLabel(Text("현재 목록 전체 · 화면 밖 행 포함 · 하위 폴더 탐색 없음 · .. 제외"));
+        scope_ = combo("hc.selection.scope", {QCoreApplication::translate("ItemSelection", "파일만"), QCoreApplication::translate("ItemSelection", "폴더만"), QCoreApplication::translate("ItemSelection", "파일과 폴더")}); Options->addWidget(new QLabel(QCoreApplication::translate("ItemSelection", "항목 종류"))); Options->addWidget(scope_);
+        case_ = new QCheckBox(QCoreApplication::translate("ItemSelection", "대소문자 구분")); case_->setObjectName("hc.selection.case"); Options->addWidget(case_); Options->addStretch(); BodyLayout()->addLayout(Options);
+        auto* ScopeHint = new QLabel(QCoreApplication::translate("ItemSelection", "현재 목록 전체 · 화면 밖 행 포함 · 하위 폴더 탐색 없음 · .. 제외"));
         ScopeHint->setWordWrap(true); BodyLayout()->addWidget(ScopeHint);
         auto* PresetRow = new QHBoxLayout; presets_ = new QComboBox; presets_->setObjectName("hc.selection.presets");
-        auto* Save = new QPushButton(Text("조건 저장…")); Save->setObjectName("hc.selection.savePreset"); Save->setAutoDefault(false);
-        auto* Delete = new QPushButton(Text("조건 삭제")); Delete->setObjectName("hc.selection.deletePreset"); Delete->setAutoDefault(false);
+        auto* Save = new QPushButton(QCoreApplication::translate("ItemSelection", "조건 저장…")); Save->setObjectName("hc.selection.savePreset"); Save->setAutoDefault(false);
+        auto* Delete = new QPushButton(QCoreApplication::translate("ItemSelection", "조건 삭제")); Delete->setObjectName("hc.selection.deletePreset"); Delete->setAutoDefault(false);
         PresetRow->addWidget(presets_, 1); PresetRow->addWidget(Save); PresetRow->addWidget(Delete); BodyLayout()->addLayout(PresetRow);
         preview_ = new hc::qt::ElidedLabel; static_cast<hc::qt::ElidedLabel*>(preview_)->SetLineCount(4); preview_->setObjectName("hc.selection.preview"); preview_->setTextFormat(Qt::PlainText); preview_->setWordWrap(true);
-        preview_->setTextInteractionFlags(Qt::TextSelectableByMouse); preview_->setAccessibleName(Text("선택 결과 미리보기")); BodyLayout()->addWidget(preview_);
+        preview_->setTextInteractionFlags(Qt::TextSelectableByMouse); preview_->setAccessibleName(QCoreApplication::translate("ItemSelection", "선택 결과 미리보기")); BodyLayout()->addWidget(preview_);
         // Field value checks: "조회 시작" past the large-scan gate, "중지" while reading (design 7.3).
         auto* QueryRow = new QHBoxLayout; QueryRow->addStretch(); BodyLayout()->addLayout(QueryRow);
-        query_ = new fm::ui::Button(Text("중지")); query_->setObjectName("hc.selection.query"); query_->setAutoDefault(false); query_->hide(); QueryRow->addWidget(query_);
+        query_ = new fm::ui::Button(QCoreApplication::translate("ItemSelection", "중지")); query_->setObjectName("hc.selection.query"); query_->setAutoDefault(false); query_->hide(); QueryRow->addWidget(query_);
         connect(query_, &QPushButton::clicked, this, [this] { if (queryAction_) queryAction_(); });
         auto* Footer = qobject_cast<QHBoxLayout*>(AcceptButton()->parentWidget()->layout());
-        apply_ = new fm::ui::Button(Text("적용(&A)")); apply_->setObjectName("hc.selection.apply"); apply_->setAutoDefault(false);
-        undo_ = new fm::ui::Button(Text("이전 선택 복원")); undo_->setObjectName("hc.selection.undo"); undo_->setAutoDefault(false);
+        apply_ = new fm::ui::Button(QCoreApplication::translate("ItemSelection", "적용(&A)")); apply_->setObjectName("hc.selection.apply"); apply_->setAutoDefault(false);
+        undo_ = new fm::ui::Button(QCoreApplication::translate("ItemSelection", "이전 선택 복원")); undo_->setObjectName("hc.selection.undo"); undo_->setAutoDefault(false);
         Footer->insertWidget(0, undo_); Footer->insertWidget(Footer->count() - 1, apply_);
         debounce_.setSingleShot(true); debounce_.setInterval(180);
         connect(&debounce_, &QTimer::timeout, this, [this] { if (changed_) changed_(Read()); });
@@ -126,16 +125,16 @@ public:
             if (Index > 0) Load(settings_["presets"].toArray().at(Index - 1).toObject()["criteria"].toObject());
         });
         connect(Save, &QPushButton::clicked, this, [this] {
-            bool Ok = false; const auto Name = hc::ui::InputDialog::getText(this, Text("선택 조건 저장"), Text("조건 이름"), QLineEdit::Normal, {}, &Ok).trimmed();
+            bool Ok = false; const auto Name = hc::ui::InputDialog::getText(this, QCoreApplication::translate("ItemSelection", "선택 조건 저장"), QCoreApplication::translate("ItemSelection", "조건 이름"), QLineEdit::Normal, {}, &Ok).trimmed();
             if (!Ok || Name.isEmpty()) return;
             auto Items = settings_["presets"].toArray(); int Existing = -1;
             for (int I = 0; I < Items.size(); ++I) if (Items[I].toObject()["name"].toString() == Name) Existing = I;
             const QJsonObject Item{{"name", Name.left(80)}, {"criteria", Read().Save()}};
             if (Existing >= 0) {
-                if (hc::ui::MessageDialog::question(this, Text("선택 조건 저장"), Text("같은 이름의 조건을 교체하시겠습니까?")) != QMessageBox::Yes) return;
+                if (hc::ui::MessageDialog::question(this, QCoreApplication::translate("ItemSelection", "선택 조건 저장"), QCoreApplication::translate("ItemSelection", "같은 이름의 조건을 교체하시겠습니까?")) != QMessageBox::Yes) return;
                 Items[Existing] = Item;
             } else if (Items.size() < 64) Items.append(Item);
-            else { SetMessage(Text("저장한 조건은 최대 64개입니다."), true); return; }
+            else { SetMessage(QCoreApplication::translate("ItemSelection", "저장한 조건은 최대 64개입니다."), true); return; }
             settings_["presets"] = Items; refreshPresets();
         });
         connect(Delete, &QPushButton::clicked, this, [this] {
@@ -166,7 +165,7 @@ public:
         if (!Background) { query_->hide(); queryAction_ = {}; }
         // A refresh invalidates row indexes, not the last confirmed result.
         // Keep its text and actions steady until a complete replacement is ready.
-        if (!hasResult_ && preview_->text().isEmpty()) preview_->setText(Text("일치 항목 확인 중…"));
+        if (!hasResult_ && preview_->text().isEmpty()) preview_->setText(QCoreApplication::translate("ItemSelection", "일치 항목 확인 중…"));
         if (!Background) { SetAcceptEnabled(false); apply_->setEnabled(false); }
     }
     void Result(const QString& Summary, bool CanApply, bool CanUndo, const QString& Error = {}) {
@@ -176,7 +175,7 @@ public:
         if (error_ != Error) { error_ = Error; SetMessage(Error, !Error.isEmpty()); }
         SetAcceptEnabled(CanApply); apply_->setEnabled(CanApply); undo_->setEnabled(CanUndo);
         const bool Remove = operation_->currentIndex() == 1;
-        SetTitle(Remove ? Text("항목 선택 해제") : Text("항목 선택")); AcceptButton()->setText(Remove ? Text("해제 후 닫기(&D)") : Text("선택 후 닫기(&S)"));
+        SetTitle(Remove ? QCoreApplication::translate("ItemSelection", "항목 선택 해제") : QCoreApplication::translate("ItemSelection", "항목 선택")); AcceptButton()->setText(Remove ? QCoreApplication::translate("ItemSelection", "해제 후 닫기(&D)") : QCoreApplication::translate("ItemSelection", "선택 후 닫기(&S)"));
     }
     std::function<void(const Criteria&)> changed_;
     std::function<void()> invalidated_;
@@ -202,7 +201,7 @@ private:
         qDeleteAll(rows_); rows_.clear(); conditions_->setRowCount(0);
         for (const auto Value : C.conditions_) appendCondition(Value.toObject());
         auto GroupIndex = group_->findData(C.groupId_);
-        if (GroupIndex < 0 && !C.groupId_.isEmpty()) { group_->addItem(Text("사용할 수 없는 그룹"), C.groupId_); GroupIndex = group_->count() - 1; }
+        if (GroupIndex < 0 && !C.groupId_.isEmpty()) { group_->addItem(QCoreApplication::translate("ItemSelection", "사용할 수 없는 그룹"), C.groupId_); GroupIndex = group_->count() - 1; }
         group_->setCurrentIndex(qMax(0, GroupIndex)); const auto G = selectedGroup();
         pattern_->setReadOnly(G.has_value()); syntax_->setEnabled(!G); loading_ = false; schedule();
     }
@@ -212,7 +211,7 @@ private:
         if (invalidated_) invalidated_(); Pending(false); debounce_.start();
     }
     void refreshPresets() {
-        presets_->clear(); presets_->addItem(Text("저장한 조건 선택…"));
+        presets_->clear(); presets_->addItem(QCoreApplication::translate("ItemSelection", "저장한 조건 선택…"));
         for (const auto& I : settings_["presets"].toArray()) presets_->addItem(I.toObject()["name"].toString());
     }
     void appendCondition(const QJsonObject& Record) {
@@ -288,7 +287,7 @@ struct ItemSelectionController::State {
         if (dialog_) {
             if (dialogLocation_ != locationKey()) {
                 refresh_.stop(); pendingApply_.reset();
-                dialog_->Result({}, false, false, Text("경로가 변경되었습니다. 창을 닫고 다시 실행하십시오."));
+                dialog_->Result({}, false, false, QCoreApplication::translate("ItemSelection", "경로가 변경되었습니다. 창을 닫고 다시 실행하십시오."));
             } else queueRefresh();
         }
         if (historyLocation_ != locationKey()) { previous_.clear(); remembered_.clear(); hasPrevious_ = hasRemembered_ = false; historyLocation_ = locationKey(); }
@@ -312,14 +311,14 @@ struct ItemSelectionController::State {
     void start(Criteria Criteria, const QString& Command = {}, bool Background = false) {
         refresh_.stop(); scan_.reset();
         if (dialog_ && dialogLocation_ != locationKey()) {
-            dialog_->Result({}, false, false, Text("경로가 변경되었습니다. 창을 닫고 다시 실행하십시오.")); return;
+            dialog_->Result({}, false, false, QCoreApplication::translate("ItemSelection", "경로가 변경되었습니다. 창을 닫고 다시 실행하십시오.")); return;
         }
         const auto* Native = qobject_cast<CFSModel*>(model_.data());
         const bool WaitingForSizes = Native && Criteria.advanced_ && !Criteria.size_.trimmed().isEmpty()
             && Criteria.scope_ != Scope::Files && Native->PendingDirectorySizes() > 0;
         if (loading() || WaitingForSizes) {
             if (dialog_) { dialog_->Pending(Background); queueRefresh(); }
-            else message(Text("파일 목록을 읽는 중에는 선택을 변경할 수 없습니다."));
+            else message(QCoreApplication::translate("ItemSelection", "파일 목록을 읽는 중에는 선택을 변경할 수 없습니다."));
             return;
         }
         auto Work = std::make_shared<Scan>(); Work->criteria_ = Criteria; Work->command_ = Command;
@@ -408,7 +407,7 @@ struct ItemSelectionController::State {
         Work->ready_ = true; Work->querying_ = false;
         // The engine may be the caller (its change callback); release it after the stack unwinds.
         if (Work->engine_) QTimer::singleShot(0, owner_, [Engine = std::exchange(Work->engine_, {})] {});
-        if (Work->command_ == "remember") { remembered_ = Work->beforeKeys_; hasRemembered_ = true; historyLocation_ = locationKey(); message(Text("현재 선택을 기억하였습니다.")); scan_.reset(); return; }
+        if (Work->command_ == "remember") { remembered_ = Work->beforeKeys_; hasRemembered_ = true; historyLocation_ = locationKey(); message(QCoreApplication::translate("ItemSelection", "현재 선택을 기억하였습니다.")); scan_.reset(); return; }
         if (!Work->command_.isEmpty()) { apply(false); return; }
         updatePreview();
         if (pendingApply_ && dialog_ && Work->criteria_.Save() == dialog_->Read().Save()) {
@@ -423,8 +422,8 @@ struct ItemSelectionController::State {
         if (!Work->confirmed_ && Work->unknown_.size() > (Plugin ? 200 : 2000)) {
             const std::weak_ptr<Scan> Weak = Work;
             dialog_->queryAction_ = [this, Weak] { if (const auto W = Weak.lock(); W && valid(W)) { W->confirmed_ = true; beginQuery(W); } };
-            dialog_->Querying(Text("%1개 항목의 필드 값을 조회해야 합니다.\n이름·크기 등 다른 조건으로 걸러진 뒤의 개수입니다. %2디스크에 따라 몇 분 걸릴 수 있으며, 조회 중에도 중지할 수 있습니다.")
-                .arg(QLocale().toString(qsizetype(Work->unknown_.size())), Plugin ? Text("플러그인 필드는 파일 내용을 읽습니다. ") : QString{}), Text("조회 시작"));
+            dialog_->Querying(QCoreApplication::translate("ItemSelection", "%1개 항목의 필드 값을 조회해야 합니다.\n이름·크기 등 다른 조건으로 걸러진 뒤의 개수입니다. %2디스크에 따라 몇 분 걸릴 수 있으며, 조회 중에도 중지할 수 있습니다.")
+                .arg(QLocale().toString(qsizetype(Work->unknown_.size())), Plugin ? QCoreApplication::translate("ItemSelection", "플러그인 필드는 파일 내용을 읽습니다. ") : QString{}), QCoreApplication::translate("ItemSelection", "조회 시작"));
             return;
         }
         Work->confirmed_ = true; Work->querying_ = true;
@@ -492,18 +491,18 @@ struct ItemSelectionController::State {
     }
     void progress(const std::shared_ptr<Scan>& Work) {
         if (!dialog_ || !Work->querying_) return;
-        dialog_->Querying(Text("필드 값 확인 중 %1 / %2\n일치 %3개 · 확인 불가 %4개")
+        dialog_->Querying(QCoreApplication::translate("ItemSelection", "필드 값 확인 중 %1 / %2\n일치 %3개 · 확인 불가 %4개")
             .arg(QLocale().toString(Work->resolved_), QLocale().toString(qsizetype(Work->unknown_.size())))
-            .arg(Work->matched_).arg(Work->unavailable_), Text("중지"));
+            .arg(Work->matched_).arg(Work->unavailable_), QCoreApplication::translate("ItemSelection", "중지"));
     }
     void updatePreview() {
         const auto Work = scan_; if (!dialog_ || !Work || !valid(Work) || !Work->ready_) return;
         if (Work->criteria_.Save() != dialog_->Read().Save()) return;
-        QString Summary = Text("일치 %1개 · 현재 선택 %2개\n%3\n추가 %4개 · 해제 %5개 → 적용 후 선택 %6개")
+        QString Summary = QCoreApplication::translate("ItemSelection", "일치 %1개 · 현재 선택 %2개\n%3\n추가 %4개 · 해제 %5개 → 적용 후 선택 %6개")
             .arg(Work->matched_).arg(Work->beforeKeys_.size()).arg(Work->names_.join(" · ")).arg(Work->added_).arg(Work->removed_).arg(Work->total_);
-        if (!Work->total_ && !Work->beforeKeys_.isEmpty()) Summary += "\n" + Text("현재 선택이 모두 해제됩니다.");
-        if (Work->unresolved_) Summary += "\n" + Text("중지됨 · 미확인 %1개는 일치하지 않음으로 처리했습니다.").arg(Work->unresolved_);
-        if (Work->unavailable_) Summary += "\n" + Text("필드 값을 확인할 수 없는 %1개는 일치하지 않음으로 처리했습니다.").arg(Work->unavailable_);
+        if (!Work->total_ && !Work->beforeKeys_.isEmpty()) Summary += "\n" + QCoreApplication::translate("ItemSelection", "현재 선택이 모두 해제됩니다.");
+        if (Work->unresolved_) Summary += "\n" + QCoreApplication::translate("ItemSelection", "중지됨 · 미확인 %1개는 일치하지 않음으로 처리했습니다.").arg(Work->unresolved_);
+        if (Work->unavailable_) Summary += "\n" + QCoreApplication::translate("ItemSelection", "필드 값을 확인할 수 없는 %1개는 일치하지 않음으로 처리했습니다.").arg(Work->unavailable_);
         dialog_->Result(Summary, Work->added_ + Work->removed_ > 0, hasPrevious_);
     }
     void apply(bool Close) {
@@ -511,7 +510,7 @@ struct ItemSelectionController::State {
         // A changed input invalidates the preview before its debounce expires.
         if (Work->command_.isEmpty() && dialog_ && Work->criteria_.Save() != dialog_->Read().Save()) return;
         if (!Work->added_ && !Work->removed_) {
-            message(Text("선택 변경 없음"));
+            message(QCoreApplication::translate("ItemSelection", "선택 변경 없음"));
             // A deferred accept can become a no-op when the matching entry
             // disappears during refresh. The requested close still completes.
             if (Close && dialog_) dialog_->done(QDialog::Accepted);
@@ -536,17 +535,17 @@ struct ItemSelectionController::State {
         const bool Restore = Work->command_ == "restore";
         previous_ = Work->beforeKeys_; hasPrevious_ = !Restore; historyLocation_ = locationKey();
         emit view_->sigThumbnailSelectionChanged(); view_->SyncThumbnailCursor();
-        message(Text("선택 변경: 추가 %1개 · 해제 %2개 · 최종 %3개").arg(Work->added_).arg(Work->removed_).arg(Work->total_));
+        message(QCoreApplication::translate("ItemSelection", "선택 변경: 추가 %1개 · 해제 %2개 · 최종 %3개").arg(Work->added_).arg(Work->removed_).arg(Work->total_));
         if (Work->command_ == "restore" || Work->command_ == "recall") {
             const auto Missing = Work->restoreKeys_.size() - Work->total_;
-            if (Missing > 0) message(Text("선택을 복원하였습니다. 현재 목록에 없는 %1개는 제외하였습니다.").arg(Missing));
+            if (Missing > 0) message(QCoreApplication::translate("ItemSelection", "선택을 복원하였습니다. 현재 목록에 없는 %1개는 제외하였습니다.").arg(Missing));
         }
         scan_.reset();
         if (dialog_) { if (Close) dialog_->done(QDialog::Accepted); else start(dialog_->Read()); }
     }
     void execute(QString Command) {
-        if (view_ && view_->IsEditing()) { message(Text("이름 편집을 마친 뒤 선택을 변경하십시오.")); return; }
-        if (loading()) { message(Text("파일 목록을 읽는 중에는 선택을 변경할 수 없습니다.")); return; }
+        if (view_ && view_->IsEditing()) { message(QCoreApplication::translate("ItemSelection", "이름 편집을 마친 뒤 선택을 변경하십시오.")); return; }
+        if (loading()) { message(QCoreApplication::translate("ItemSelection", "파일 목록을 읽는 중에는 선택을 변경할 수 없습니다.")); return; }
         if (historyLocation_ != locationKey()) { previous_.clear(); remembered_.clear(); hasPrevious_ = hasRemembered_ = false; historyLocation_ = locationKey(); }
         if (dialog_) { dialog_->raise(); dialog_->activateWindow(); return; }
         if (Command == "select" || Command == "deselect") {
@@ -565,20 +564,20 @@ struct ItemSelectionController::State {
             if (!Guard) return;
             refresh_.stop(); pendingApply_.reset(); scan_.reset(); dialog_ = nullptr;
             auto General = Settings.Read(settings::Section::General).toObject(); General["selectionDialog"] = Dialog.Settings();
-            if (!Settings.Put(settings::Section::General, General)) message(Text("선택 조건 설정을 저장할 수 없습니다."));
+            if (!Settings.Put(settings::Section::General, General)) message(QCoreApplication::translate("ItemSelection", "선택 조건 설정을 저장할 수 없습니다."));
             if (view_ && model_) view_->EnsureKeyboardFocusOnView(); return;
         }
-        if ((Command == "restore" && !hasPrevious_) || (Command == "recall" && !hasRemembered_)) { message(Text("이 위치에 복원할 선택이 없습니다.")); return; }
+        if ((Command == "restore" && !hasPrevious_) || (Command == "recall" && !hasRemembered_)) { message(QCoreApplication::translate("ItemSelection", "이 위치에 복원할 선택이 없습니다.")); return; }
         Criteria C; C.scope_ = Scope::Both;
         if (Command == "all") C.operation_ = Operation::Replace;
         else if (Command == "clear") C.operation_ = Operation::Remove;
         else if (Command == "invertAll" || Command == "restore" || Command == "recall") C.operation_ = Operation::Replace;
         else if (Command == "sameExtension" || Command == "clearExtension") {
-            if (view_->IsGroupFocused()) { message(Text("파일 항목에 커서를 둔 뒤 실행하십시오.")); return; }
+            if (view_->IsGroupFocused()) { message(QCoreApplication::translate("ItemSelection", "파일 항목에 커서를 둔 뒤 실행하십시오.")); return; }
             const auto Focus = view_->BaseView()->focusedRow(); auto Index = Focus.isValid() ? Focus.modelIndex(0) : QModelIndex{};
             while (const auto* Proxy = qobject_cast<const QAbstractProxyModel*>(Index.model())) Index = Proxy->mapToSource(Index);
             const auto Item = Index.isValid() ? view_->BaseModel()->GetFileInfo(Index) : nsHC::TySpFileSource{};
-            if (!Item || Item->Name_ == ".." || (Item->Attributes_ & 0x10)) { message(Text("파일 항목에 커서를 둔 뒤 실행하십시오.")); return; }
+            if (!Item || Item->Name_ == ".." || (Item->Attributes_ & 0x10)) { message(QCoreApplication::translate("ItemSelection", "파일 항목에 커서를 둔 뒤 실행하십시오.")); return; }
             C.scope_ = Scope::Files; C.syntax_ = Syntax::Regex; const auto Ext = QFileInfo(Item->Name_).suffix();
             C.pattern_ = Ext.isEmpty() ? "^[^.]*$" : "\\." + QRegularExpression::escape(Ext) + "$";
             C.operation_ = Command == "sameExtension" ? Operation::Add : Operation::Remove;

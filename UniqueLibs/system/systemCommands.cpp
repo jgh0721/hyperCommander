@@ -31,7 +31,6 @@
 namespace hc::sys {
 namespace {
 
-QString T( const char* Text ) { return QObject::tr( Text ); }
 
 hc::system::ProcessTarget TargetOf( const ProcessRef& Ref )
 {
@@ -73,7 +72,7 @@ QStringList Failures( const QVector<Attempt>& Attempts )
     QStringList Result;
     for( const auto& Item : Attempts )
         if( !Item.ok() )
-            Result.append( T( "%1 (%2): %3" ).arg( Item.name ).arg( Item.pid ).arg( OutcomeText( Item.outcome, Item.reason, Item.code ) ) );
+            Result.append( QObject::tr("%1 (%2): %3" ).arg( Item.name ).arg( Item.pid ).arg( OutcomeText( Item.outcome, Item.reason, Item.code ) ) );
     return Result;
 }
 
@@ -186,7 +185,7 @@ bool SystemCommands::Execute( const QString& Id, const QVariant& Argument, QObje
     auto* View = target( Source );
     if( !View )
     {
-        status( T( "프로세스·서비스 보기에서 사용할 수 있는 명령입니다." ) );
+        status( QObject::tr("프로세스·서비스 보기에서 사용할 수 있는 명령입니다." ) );
         return false;
     }
     const bool Processes = View->ViewKind() == CSystemView::Kind::Processes;
@@ -200,7 +199,7 @@ bool SystemCommands::Execute( const QString& Id, const QVariant& Argument, QObje
     else if( Id == "hc.process.switchToWindow" )
     {
         if( const auto Current = View->CurrentProcess(); Current && !hc::system::SwitchToProcessWindow( Current->key.pid ) )
-            status( T( "%1에는 전환할 창이 없습니다." ).arg( Current->name ) );
+            status( QObject::tr("%1에는 전환할 창이 없습니다." ).arg( Current->name ) );
     }
     else if( Id == "hc.process.suspendToggle" ) suspend( View );
     else if( Id == "hc.process.priority" ) priority( View, Argument );
@@ -223,7 +222,7 @@ bool SystemCommands::Execute( const QString& Id, const QVariant& Argument, QObje
         if( !Current || !Other ) return true;
         if( View->Processes()->Services( Current->key.pid ).isEmpty() )
         {
-            status( T( "%1은(는) 서비스를 호스팅하지 않습니다." ).arg( Current->name ) );
+            status( QObject::tr("%1은(는) 서비스를 호스팅하지 않습니다." ).arg( Current->name ) );
             return true;
         }
         const quint32 Pid = Current->key.pid;
@@ -251,7 +250,7 @@ bool SystemCommands::Execute( const QString& Id, const QVariant& Argument, QObje
         if( !Row || !Other ) return true;
         if( !Row->status.pid )
         {
-            status( T( "%1 서비스는 실행 중이 아닙니다." ).arg( View->CurrentService() ) );
+            status( QObject::tr("%1 서비스는 실행 중이 아닙니다." ).arg( View->CurrentService() ) );
             return true;
         }
         const quint32 Pid = Row->status.pid;
@@ -368,7 +367,7 @@ void SystemCommands::openLocation( CSystemView* View, bool NewTab )
         }
         if( Path.isEmpty() )
         {
-            status( T( "%1의 실행 파일 경로를 읽을 수 없습니다. 관리자 권한이 필요할 수 있습니다." ).arg( Current->name ) );
+            status( QObject::tr("%1의 실행 파일 경로를 읽을 수 없습니다. 관리자 권한이 필요할 수 있습니다." ).arg( Current->name ) );
             return;
         }
     }
@@ -382,13 +381,13 @@ void SystemCommands::openLocation( CSystemView* View, bool NewTab )
             Path = QString::fromStdWString( Config.serviceDll.empty() ? Config.resolvedImage : Config.serviceDll );
         if( Path.isEmpty() )
         {
-            status( T( "%1 서비스의 실행 파일을 확인할 수 없습니다." ).arg( Name ) );
+            status( QObject::tr("%1 서비스의 실행 파일을 확인할 수 없습니다." ).arg( Name ) );
             return;
         }
     }
     if( !QFileInfo::exists( Path ) )
     {
-        status( T( "파일이 없습니다: %1" ).arg( QDir::toNativeSeparators( Path ) ) );
+        status( QObject::tr("파일이 없습니다: %1" ).arg( QDir::toNativeSeparators( Path ) ) );
         return;
     }
     revealIn( opposite( panelOf( View ) ), Path, NewTab, true );
@@ -422,9 +421,9 @@ void SystemCommands::setFollow( bool Follow, bool Announce )
     if( !Announce )
         return;
     if( Follow && !followSource_ )
-        status( T( "따라가기는 프로세스·서비스 보기에서 켭니다." ) );
+        status( QObject::tr("따라가기는 프로세스·서비스 보기에서 켭니다." ) );
     else
-        status( Follow ? T( "커서를 옮기면 반대 패널이 실행 파일 위치를 따라갑니다." ) : T( "위치 따라가기를 껐습니다." ) );
+        status( Follow ? QObject::tr("커서를 옮기면 반대 패널이 실행 파일 위치를 따라갑니다." ) : QObject::tr("위치 따라가기를 껐습니다." ) );
 }
 
 void SystemCommands::followNow()
@@ -550,7 +549,7 @@ void SystemCommands::terminate( CSystemView* View, bool Tree, bool Restart )
                   if( Guard ) Guard->Refresh();
                   if( !Restart || !Problems.isEmpty() )
                   {
-                      report( Restart ? T( "프로세스 다시 시작" ) : T( "프로세스 끝내기" ), Problems, T( "프로세스 %1개를 끝냈습니다." ).arg( Attempts.size() ) );
+                      report( Restart ? QObject::tr("프로세스 다시 시작" ) : QObject::tr("프로세스 끝내기" ), Problems, QObject::tr("프로세스 %1개를 끝냈습니다." ).arg( Attempts.size() ) );
                       return;
                   }
                   // 같은 명령줄로 다시 실행한다. 작업 폴더는 실행 파일 폴더를 쓴다.
@@ -560,8 +559,8 @@ void SystemCommands::terminate( CSystemView* View, bool Tree, bool Restart )
                   Request.directory = QDir::toNativeSeparators( QFileInfo( Ref.image ).absolutePath() ).toStdWString();
                   Request.priorityClass = Ref.priorityClass == NORMAL_PRIORITY_CLASS ? 0 : Ref.priorityClass;
                   const auto Started = hc::system::RunProcess( Request );
-                  if( Started.started ) status( T( "%1을(를) 다시 시작했습니다(PID %2)." ).arg( Ref.name ).arg( Started.pid ) );
-                  else report( T( "프로세스 다시 시작" ), { T( "%1을(를) 다시 실행하지 못했습니다: %2" ).arg( Ref.name, Win32ErrorText( Started.nativeCode ) ) }, {} );
+                  if( Started.started ) status( QObject::tr("%1을(를) 다시 시작했습니다(PID %2)." ).arg( Ref.name ).arg( Started.pid ) );
+                  else report( QObject::tr("프로세스 다시 시작" ), { QObject::tr("%1을(를) 다시 실행하지 못했습니다: %2" ).arg( Ref.name, Win32ErrorText( Started.nativeCode ) ) }, {} );
               } );
 }
 
@@ -589,8 +588,8 @@ void SystemCommands::suspend( CSystemView* View )
               },
               [this, Guard, Resume]( const QVector<Attempt>& Attempts ) {
                   if( Guard ) Guard->Refresh();
-                  report( Resume ? T( "프로세스 재개" ) : T( "프로세스 일시 중단" ), Failures( Attempts ),
-                          Resume ? T( "프로세스 %1개를 재개했습니다." ).arg( Attempts.size() ) : T( "프로세스 %1개를 일시 중단했습니다." ).arg( Attempts.size() ) );
+                  report( Resume ? QObject::tr("프로세스 재개" ) : QObject::tr("프로세스 일시 중단" ), Failures( Attempts ),
+                          Resume ? QObject::tr("프로세스 %1개를 재개했습니다." ).arg( Attempts.size() ) : QObject::tr("프로세스 %1개를 일시 중단했습니다." ).arg( Attempts.size() ) );
               } );
 }
 
@@ -616,7 +615,7 @@ void SystemCommands::priority( CSystemView* View, const QVariant& Argument )
         Class = Chosen->data().toUInt();
     }
     if( Class == REALTIME_PRIORITY_CLASS
-        && hc::ui::MessageDialog::warning( main_, T( "우선순위 변경" ), T( "실시간 우선순위는 입력 장치와 시스템 응답을 막을 수 있습니다. 계속하시겠습니까?" ),
+        && hc::ui::MessageDialog::warning( main_, QObject::tr("우선순위 변경" ), QObject::tr("실시간 우선순위는 입력 장치와 시스템 응답을 막을 수 있습니다. 계속하시겠습니까?" ),
                                            QMessageBox::Yes | QMessageBox::No, QMessageBox::No ) != QMessageBox::Yes )
         return;
     const auto Limits = ProcessLimits( false );
@@ -636,7 +635,7 @@ void SystemCommands::priority( CSystemView* View, const QVariant& Argument )
               },
               [this, Guard, Class]( const QVector<Attempt>& Attempts ) {
                   if( Guard ) Guard->Refresh();
-                  report( T( "우선순위 변경" ), Failures( Attempts ), T( "우선순위를 %1(으)로 바꿨습니다." ).arg( PriorityText( Class ) ) );
+                  report( QObject::tr("우선순위 변경" ), Failures( Attempts ), QObject::tr("우선순위를 %1(으)로 바꿨습니다." ).arg( PriorityText( Class ) ) );
               } );
 }
 
@@ -663,7 +662,7 @@ void SystemCommands::efficiency( CSystemView* View )
               },
               [this, Guard, Enable]( const QVector<Attempt>& Attempts ) {
                   if( Guard ) Guard->Refresh();
-                  report( T( "효율 모드" ), Failures( Attempts ), Enable ? T( "효율 모드를 켰습니다." ) : T( "효율 모드를 껐습니다." ) );
+                  report( QObject::tr("효율 모드" ), Failures( Attempts ), Enable ? QObject::tr("효율 모드를 켰습니다." ) : QObject::tr("효율 모드를 껐습니다." ) );
               } );
 }
 
@@ -680,10 +679,10 @@ void SystemCommands::run( CSystemView* View )
                   if( !Result.started )
                   {
                       if( Result.nativeCode != ERROR_CANCELLED )
-                          report( T( "새 작업 실행" ), { T( "%1\n%2" ).arg( Command, Win32ErrorText( Result.nativeCode ) ) }, {} );
+                          report( QObject::tr("새 작업 실행" ), { QObject::tr("%1\n%2" ).arg( Command, Win32ErrorText( Result.nativeCode ) ) }, {} );
                       return;
                   }
-                  status( Result.pid ? T( "실행했습니다(PID %1)." ).arg( Result.pid ) : T( "실행했습니다." ) );
+                  status( Result.pid ? QObject::tr("실행했습니다(PID %1)." ).arg( Result.pid ) : QObject::tr("실행했습니다." ) );
                   if( Guard && Result.pid && Guard->ViewKind() == CSystemView::Kind::Processes )
                   {
                       const quint32 Pid = Result.pid;
@@ -703,8 +702,8 @@ void SystemCommands::copyProcess( CSystemView* View, const QVariant& Argument )
     if( Field.isEmpty() )
     {
         QMenu Menu( View );
-        for( const auto& [Key, Label] : { std::pair{ "name", T( "이름" ) }, std::pair{ "pid", T( "PID" ) }, std::pair{ "commandLine", T( "명령줄" ) },
-                                          std::pair{ "image", T( "이미지 경로" ) }, std::pair{ "row", T( "행 전체" ) } } )
+        for( const auto& [Key, Label] : { std::pair{ "name", QObject::tr("이름" ) }, std::pair{ "pid", QObject::tr("PID" ) }, std::pair{ "commandLine", QObject::tr("명령줄" ) },
+                                          std::pair{ "image", QObject::tr("이미지 경로" ) }, std::pair{ "row", QObject::tr("행 전체" ) } } )
             Menu.addAction( Label )->setData( QString( Key ) );
         auto* Chosen = Menu.exec( View->CursorPoint() );
         if( !Chosen ) return;
@@ -720,7 +719,7 @@ void SystemCommands::copyProcess( CSystemView* View, const QVariant& Argument )
         else Lines << QStringList{ Ref.name, QString::number( Ref.key.pid ), QString::number( Ref.parentPid ), QDir::toNativeSeparators( Ref.image ), Ref.commandLine }.join( '\t' );
     }
     QApplication::clipboard()->setText( Lines.join( "\r\n" ) );
-    status( T( "%1줄을 복사했습니다." ).arg( Lines.size() ) );
+    status( QObject::tr("%1줄을 복사했습니다." ).arg( Lines.size() ) );
 }
 
 //////////////////////////////////////////////////////////////////////////////
@@ -749,13 +748,13 @@ void SystemCommands::serviceControl( CSystemView* View, const QString& Requested
                 if( Item.state != hc::system::ServiceState::Stopped ) Dependents << QString::fromStdWString( Item.name );
         }
         Dependents.removeDuplicates();
-        QString Text = Names.size() == 1 ? T( "%1 서비스를 %2하시겠습니까?" ).arg( Names.front(), Control == "stop" ? T( "중지" ) : T( "다시 시작" ) )
-                                         : T( "서비스 %1개를 %2하시겠습니까?" ).arg( Names.size() ).arg( Control == "stop" ? T( "중지" ) : T( "다시 시작" ) );
-        if( !Dependents.isEmpty() ) Text += T( "\n\n다음 종속 서비스도 중지됩니다:\n%1" ).arg( Dependents.join( '\n' ) );
-        if( hc::ui::MessageDialog::warning( main_, T( "서비스 제어" ), Text, QMessageBox::Yes | QMessageBox::No, QMessageBox::No ) != QMessageBox::Yes )
+        QString Text = Names.size() == 1 ? QObject::tr("%1 서비스를 %2하시겠습니까?" ).arg( Names.front(), Control == "stop" ? QObject::tr("중지" ) : QObject::tr("다시 시작" ) )
+                                         : QObject::tr("서비스 %1개를 %2하시겠습니까?" ).arg( Names.size() ).arg( Control == "stop" ? QObject::tr("중지" ) : QObject::tr("다시 시작" ) );
+        if( !Dependents.isEmpty() ) Text += QObject::tr("\n\n다음 종속 서비스도 중지됩니다:\n%1" ).arg( Dependents.join( '\n' ) );
+        if( hc::ui::MessageDialog::warning( main_, QObject::tr("서비스 제어" ), Text, QMessageBox::Yes | QMessageBox::No, QMessageBox::No ) != QMessageBox::Yes )
             return;
     }
-    status( T( "서비스 %1 요청을 보냈습니다…" ).arg( Control ) );
+    status( QObject::tr("서비스 %1 요청을 보냈습니다…" ).arg( Control ) );
     const QPointer<CSystemView> Guard( View );
     RunAsync( this,
               [Names, Control, Dependents] {
@@ -772,7 +771,7 @@ void SystemCommands::serviceControl( CSystemView* View, const QString& Requested
               },
               [this, Guard, Names]( const QStringList& Problems ) {
                   if( Guard ) Guard->Refresh();
-                  report( T( "서비스 제어" ), Problems, T( "서비스 %1개를 처리했습니다." ).arg( Names.size() ) );
+                  report( QObject::tr("서비스 제어" ), Problems, QObject::tr("서비스 %1개를 처리했습니다." ).arg( Names.size() ) );
               } );
 }
 
@@ -786,8 +785,8 @@ void SystemCommands::serviceStartType( CSystemView* View, const QVariant& Argume
     {
         QMenu Menu( View );
         Menu.setObjectName( "hc.service.startTypeMenu" );
-        for( const auto& [Key, Label] : { std::pair{ "auto", T( "자동" ) }, std::pair{ "autoDelayed", T( "자동(지연된 시작)" ) }, std::pair{ "manual", T( "수동" ) },
-                                          std::pair{ "disabled", T( "사용 안 함" ) } } )
+        for( const auto& [Key, Label] : { std::pair{ "auto", QObject::tr("자동" ) }, std::pair{ "autoDelayed", QObject::tr("자동(지연된 시작)" ) }, std::pair{ "manual", QObject::tr("수동" ) },
+                                          std::pair{ "disabled", QObject::tr("사용 안 함" ) } } )
             Menu.addAction( Label )->setData( QString( Key ) );
         auto* Chosen = Menu.exec( View->CursorPoint() );
         if( !Chosen ) return;
@@ -818,7 +817,7 @@ void SystemCommands::serviceStartType( CSystemView* View, const QVariant& Argume
                   {
                       Guard->Refresh();
                   }
-                  report( T( "시작 유형 변경" ), Problems, T( "서비스 %1개의 시작 유형을 바꿨습니다." ).arg( Names.size() ) );
+                  report( QObject::tr("시작 유형 변경" ), Problems, QObject::tr("서비스 %1개의 시작 유형을 바꿨습니다." ).arg( Names.size() ) );
               } );
 }
 
@@ -854,8 +853,8 @@ void SystemCommands::copyService( CSystemView* View, const QVariant& Argument )
     if( Field.isEmpty() )
     {
         QMenu Menu( View );
-        for( const auto& [Key, Label] : { std::pair{ "name", T( "서비스 이름" ) }, std::pair{ "displayName", T( "표시 이름" ) }, std::pair{ "image", T( "실행 파일" ) },
-                                          std::pair{ "row", T( "행 전체" ) } } )
+        for( const auto& [Key, Label] : { std::pair{ "name", QObject::tr("서비스 이름" ) }, std::pair{ "displayName", QObject::tr("표시 이름" ) }, std::pair{ "image", QObject::tr("실행 파일" ) },
+                                          std::pair{ "row", QObject::tr("행 전체" ) } } )
             Menu.addAction( Label )->setData( QString( Key ) );
         auto* Chosen = Menu.exec( View->CursorPoint() );
         if( !Chosen ) return;
@@ -874,31 +873,31 @@ void SystemCommands::copyService( CSystemView* View, const QVariant& Argument )
                                    Row->status.pid ? QString::number( Row->status.pid ) : QString{}, QDir::toNativeSeparators( Row->image ) }.join( '\t' );
     }
     QApplication::clipboard()->setText( Lines.join( "\r\n" ) );
-    status( T( "%1줄을 복사했습니다." ).arg( Lines.size() ) );
+    status( QObject::tr("%1줄을 복사했습니다." ).arg( Lines.size() ) );
 }
 
 void SystemCommands::startHelper()
 {
     if( hc::permissions::Elevated() )
     {
-        status( T( "HyperCommander가 이미 관리자 권한으로 실행 중입니다." ) );
+        status( QObject::tr("HyperCommander가 이미 관리자 권한으로 실행 중입니다." ) );
         return;
     }
     if( AdminSessionConnected() )
     {
-        status( T( "관리자 도우미가 이미 연결되어 있습니다." ) );
+        status( QObject::tr("관리자 도우미가 이미 연결되어 있습니다." ) );
         return;
     }
-    status( T( "관리자 도우미를 시작합니다…" ) );
+    status( QObject::tr("관리자 도우미를 시작합니다…" ) );
     RunAsync( this, [] { return AdminSession().Request( "ping", {}, 120000 ); },
               [this]( const QJsonObject& Reply ) {
                   if( Reply["outcome"].toString() == "Completed" )
                   {
-                      status( T( "관리자 도우미가 연결되었습니다. 설정한 시간 동안 쓰지 않으면 스스로 끝납니다." ) );
+                      status( QObject::tr("관리자 도우미가 연결되었습니다. 설정한 시간 동안 쓰지 않으면 스스로 끝납니다." ) );
                       NotifyAdminConnected();
                   }
                   else
-                      report( T( "관리자 도우미" ), { OutcomeText( Reply["outcome"].toString(), Reply["reason"].toString(), Reply["nativeCode"].toString().toUInt() ) }, {} );
+                      report( QObject::tr("관리자 도우미" ), { OutcomeText( Reply["outcome"].toString(), Reply["reason"].toString(), Reply["nativeCode"].toString().toUInt() ) }, {} );
               } );
 }
 

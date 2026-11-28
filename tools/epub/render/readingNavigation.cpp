@@ -2,6 +2,7 @@
 #include "readingNavigation.hpp"
 #include "UniqueLibs/ProductDefaults_Edit.hpp"
 #include "readingAnnotations.hpp"
+#include <QObject>
 #include <QClipboard>
 #include <QDir>
 #include <QFile>
@@ -29,13 +30,13 @@ namespace {
 bool cfi(const QString& Value) {return Value.size()<=8192 && QRegularExpression("^epubcfi\\([^\\x{0}-\\x{1f}\\x{7f}-\\x{9f}\\x{2028}\\x{2029}]+\\)$").match(Value).hasMatch();}
 QJsonObject read(const QString& Path) {
     if(!QFileInfo::exists(Path))return {{"schemaVersion",1},{"locator",""},{"bookmarks",QJsonArray{}}};
-    QFile File(Path);if(QFileInfo(Path).isSymLink() || !File.open(QIODevice::ReadOnly) || File.size()>256*1024)throw QString("읽기 기록을 읽을 수 없습니다.");
+    QFile File(Path);if(QFileInfo(Path).isSymLink() || !File.open(QIODevice::ReadOnly) || File.size()>256*1024)throw QObject::tr("읽기 기록을 읽을 수 없습니다.");
     QJsonParseError Error;const auto Document=QJsonDocument::fromJson(File.read(256*1024+1),&Error);const auto Root=Document.object();
     if(Error.error!=QJsonParseError::NoError || Root["schemaVersion"]!=QJsonValue(1) || !Root["locator"].isString()
-        || (!Root["locator"].toString().isEmpty() && !cfi(Root["locator"].toString())) || !Root["bookmarks"].isArray() || Root["bookmarks"].toArray().size()>128)throw QString("읽기 기록이 손상되었습니다. 기존 파일을 유지합니다.");
-    if(Root.contains("annotations") && (!Root["annotations"].isArray() || !ReadingAnnotations::Valid(Root["annotations"].toArray())))throw QStringLiteral("형광펜·메모 기록이 손상되었습니다. 기존 파일을 유지합니다.");
+        || (!Root["locator"].toString().isEmpty() && !cfi(Root["locator"].toString())) || !Root["bookmarks"].isArray() || Root["bookmarks"].toArray().size()>128)throw QObject::tr("읽기 기록이 손상되었습니다. 기존 파일을 유지합니다.");
+    if(Root.contains("annotations") && (!Root["annotations"].isArray() || !ReadingAnnotations::Valid(Root["annotations"].toArray())))throw QObject::tr("형광펜·메모 기록이 손상되었습니다. 기존 파일을 유지합니다.");
     QSet<QString> Ids;for(const auto& Value:Root["bookmarks"].toArray()) {const auto Mark=Value.toObject();const auto Id=Mark["id"].toString();
-        if(!QRegularExpression("^[a-f0-9]{32}$").match(Id).hasMatch() || Ids.contains(Id) || !cfi(Mark["locator"].toString()) || !Mark["label"].isString() || Mark["label"].toString().size()>160)throw QString("책갈피가 손상되었습니다.");Ids.insert(Id);}
+        if(!QRegularExpression("^[a-f0-9]{32}$").match(Id).hasMatch() || Ids.contains(Id) || !cfi(Mark["locator"].toString()) || !Mark["label"].isString() || Mark["label"].toString().size()>160)throw QObject::tr("책갈피가 손상되었습니다.");Ids.insert(Id);}
     return Root;
 }
 }

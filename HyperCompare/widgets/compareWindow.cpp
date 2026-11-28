@@ -1347,7 +1347,8 @@ namespace hc::compare
     {
         const auto language = Index < editors_.size() ? editors_[Index]->property("compareLanguage").toString() : QString{};
         if (language.isEmpty()) return {};
-        return " · " + CompareLanguageById(language).label_ + (request_.syntax_ == "auto" ? tr(" (자동)") : tr(" (지정)"));
+        const auto& Syntax = CompareLanguageById(language);
+        return " · " + (Syntax.id_ == "none" ? tr("일반 텍스트") : Syntax.label_) + (request_.syntax_ == "auto" ? tr(" (자동)") : tr(" (지정)"));
     }
     void CompareWindow::selectBlock()
     {

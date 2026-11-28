@@ -554,7 +554,7 @@ void QtFlatProfileEditor::updatePreview()
             if (Value.structure_ == P::Structure::Folder || Value.structure_ == P::Structure::Column) {
                 auto Title = Value.structure_ == P::Structure::Folder ? (Item.folder_.isEmpty() ? tr("기준 폴더") : Value.groupTitleLeaf_ ? Item.folder_.section('\\', -1) : Item.folder_)
                     : Value.groupField_ == "file.extension" ? Item.name_.section('.', -1).toUpper() : Item.group_;
-                if (Title != Group) { Group = Title; Html += "<tr><td colspan=2><b>▾ " + Escaped(Title) + "</b>" + (Value.titleCount_ ? " · 1개" : "") + "</td></tr>"; }
+                if (Title != Group) { Group = Title; Html += "<tr><td colspan=2><b>▾ " + Escaped(Title) + "</b>" + (Value.titleCount_ ? tr(" · 1개") : "") + "</td></tr>"; }
             }
             QString Name = Escaped(Item.name_);
             if (Value.structure_ != P::Structure::Folder) {

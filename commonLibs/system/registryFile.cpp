@@ -69,87 +69,87 @@ RegFileResult RegFileParser::Parse(const QByteArray& Bytes, View SelectedView, R
     const auto Fail = [&Result](const QString& Error, int Line = 0) {
         Result.error = Error; Result.line = Line; Result.operations.clear(); return Result;
     };
-    if (Bytes.size() > MaxFileBytes) return Fail(QStringLiteral("파일 크기 제한을 넘었습니다"));
+    if (Bytes.size() > MaxFileBytes) return Fail(QObject::tr("파일 크기 제한을 넘었습니다"));
     QString Text;
     if (Bytes.startsWith(QByteArray::fromHex("fffe"))) {
-        if (Bytes.size() % 2) return Fail(QStringLiteral("UTF-16 파일 길이가 홀수입니다"));
+        if (Bytes.size() % 2) return Fail(QObject::tr("UTF-16 파일 길이가 홀수입니다"));
         Text = FromUtf16(Bytes.sliced(2));
     } else if (Bytes.startsWith(QByteArray::fromHex("feff"))) {
-        return Fail(QStringLiteral("UTF-16BE는 지원하지 않습니다"));
+        return Fail(QObject::tr("UTF-16BE는 지원하지 않습니다"));
     } else if (Bytes.startsWith(QByteArray::fromHex("efbbbf")) || Encoding == RegEncoding::Utf8) {
         QStringDecoder Decoder(QStringDecoder::Utf8);
         Text = Decoder(Bytes.startsWith(QByteArray::fromHex("efbbbf")) ? Bytes.sliced(3) : Bytes);
-        if (Decoder.hasError()) return Fail(QStringLiteral("잘못된 UTF-8 데이터입니다"));
+        if (Decoder.hasError()) return Fail(QObject::tr("잘못된 UTF-8 데이터입니다"));
     } else if (Encoding == RegEncoding::Ansi || Bytes.startsWith("REGEDIT4")) {
         const int Size = MultiByteToWideChar(CP_ACP, MB_ERR_INVALID_CHARS, Bytes.data(), int(Bytes.size()), nullptr, 0);
-        if (!Size) return Fail(QStringLiteral("ANSI 코드 페이지로 읽을 수 없습니다"));
+        if (!Size) return Fail(QObject::tr("ANSI 코드 페이지로 읽을 수 없습니다"));
         Text.resize(Size);
         MultiByteToWideChar(CP_ACP, MB_ERR_INVALID_CHARS, Bytes.data(), int(Bytes.size()), reinterpret_cast<wchar_t*>(Text.data()), Size);
     } else {
         Result.encodingConfirmation = true; return Result;
     }
-    if (Text.contains(QChar(0))) return Fail(QStringLiteral("파일 본문에 NUL이 있습니다"));
+    if (Text.contains(QChar(0))) return Fail(QObject::tr("파일 본문에 NUL이 있습니다"));
     Text.replace("\r\n", "\n");
-    if (Text.contains('\r')) return Fail(QStringLiteral("잘못된 줄바꿈입니다"));
+    if (Text.contains('\r')) return Fail(QObject::tr("잘못된 줄바꿈입니다"));
     const auto Lines = Text.split('\n');
     if (Lines.isEmpty() || (Lines[0].trimmed() != "Windows Registry Editor Version 5.00" && Lines[0].trimmed() != "REGEDIT4"))
-        return Fail(QStringLiteral("레지스트리 파일 머리글이 없습니다"), 1);
+        return Fail(QObject::tr("레지스트리 파일 머리글이 없습니다"), 1);
     std::optional<RegistryLocation> Current;
     const bool Legacy = Lines[0].trimmed() == "REGEDIT4";
     for (qsizetype I = 1; I < Lines.size(); ++I) {
         const int LineNumber = int(I + 1);
         QString Line = Lines[I].trimmed();
         if (Line.isEmpty() || Line.startsWith(';') || Line.startsWith('#')) continue;
-        if (Result.operations.size() >= MaxOperations) return Fail(QStringLiteral("작업 수 제한을 넘었습니다"), LineNumber);
+        if (Result.operations.size() >= MaxOperations) return Fail(QObject::tr("작업 수 제한을 넘었습니다"), LineNumber);
         if (Line.startsWith('[')) {
-            if (!Line.endsWith(']')) return Fail(QStringLiteral("키 경로의 닫는 괄호가 없습니다"), LineNumber);
+            if (!Line.endsWith(']')) return Fail(QObject::tr("키 경로의 닫는 괄호가 없습니다"), LineNumber);
             QString Path = Line.mid(1, Line.size() - 2); const bool Delete = Path.startsWith('-');
             if (Delete) Path.remove(0, 1);
             Current = RegistryLocation::Parse(Path, SelectedView);
-            if (!Current || Current->key.count('\\') > 512) return Fail(QStringLiteral("잘못된 키 경로입니다"), LineNumber);
-            if (Delete && Current->key.isEmpty()) return Fail(QStringLiteral("루트 하이브는 삭제할 수 없습니다"), LineNumber);
+            if (!Current || Current->key.count('\\') > 512) return Fail(QObject::tr("잘못된 키 경로입니다"), LineNumber);
+            if (Delete && Current->key.isEmpty()) return Fail(QObject::tr("루트 하이브는 삭제할 수 없습니다"), LineNumber);
             Result.operations.append({Delete ? OperationKind::DeleteKey : OperationKind::CreateKey, *Current, {}, LineNumber});
             if (Delete) Current.reset();
             continue;
         }
-        if (!Current) return Fail(QStringLiteral("값 앞에 키 경로가 필요합니다"), LineNumber);
+        if (!Current) return Fail(QObject::tr("값 앞에 키 경로가 필요합니다"), LineNumber);
         QString Name; qsizetype Used = 0;
         if (Line.startsWith('@')) Used = 1;
-        else if (!Quoted(Line, Name, Used)) return Fail(QStringLiteral("잘못된 값 이름입니다"), LineNumber);
-        if (!WinRegistryBackend::ValidName(Name, false)) return Fail(QStringLiteral("값 이름 제한을 넘었습니다"), LineNumber);
+        else if (!Quoted(Line, Name, Used)) return Fail(QObject::tr("잘못된 값 이름입니다"), LineNumber);
+        if (!WinRegistryBackend::ValidName(Name, false)) return Fail(QObject::tr("값 이름 제한을 넘었습니다"), LineNumber);
         QString Data = Line.mid(Used).trimmed();
-        if (!Data.startsWith('=')) return Fail(QStringLiteral("값 이름 뒤에 =가 필요합니다"), LineNumber);
+        if (!Data.startsWith('=')) return Fail(QObject::tr("값 이름 뒤에 =가 필요합니다"), LineNumber);
         Data = Data.mid(1).trimmed();
         RegistryOperation Operation{OperationKind::SetValue, *Current, {Name}, LineNumber};
         if (Data == "-") Operation.kind = OperationKind::DeleteValue;
         else if (Data.startsWith('"')) {
             QString String;
-            if (!Quoted(Data, String, Used) || !Data.mid(Used).trimmed().isEmpty()) return Fail(QStringLiteral("잘못된 문자열입니다"), LineNumber);
+            if (!Quoted(Data, String, Used) || !Data.mid(Used).trimmed().isEmpty()) return Fail(QObject::tr("잘못된 문자열입니다"), LineNumber);
             Operation.value.type = REG_SZ; Operation.value.bytes = Utf16(String, true);
         } else if (Data.startsWith("dword:", Qt::CaseInsensitive)) {
             quint32 Value = 0;
-            if (!HexNumber(QStringView(Data).sliced(6), Value)) return Fail(QStringLiteral("잘못된 DWORD입니다"), LineNumber);
+            if (!HexNumber(QStringView(Data).sliced(6), Value)) return Fail(QObject::tr("잘못된 DWORD입니다"), LineNumber);
             Operation.value.type = REG_DWORD;
             for (int Byte = 0; Byte < 4; ++Byte) Operation.value.bytes += char(Value >> (Byte * 8));
         } else {
             const int Colon = Data.indexOf(':'); const QString Prefix = Data.left(Colon).toLower();
-            if (Colon < 0) return Fail(QStringLiteral("값 형식을 읽을 수 없습니다"), LineNumber);
+            if (Colon < 0) return Fail(QObject::tr("값 형식을 읽을 수 없습니다"), LineNumber);
             if (Prefix == "hex") Operation.value.type = REG_BINARY;
             else if (!Prefix.startsWith("hex(") || !Prefix.endsWith(')')
                 || !HexNumber(QStringView(Prefix).sliced(4, Prefix.size() - 5), Operation.value.type))
-                return Fail(QStringLiteral("알 수 없는 값 표기입니다"), LineNumber);
+                return Fail(QObject::tr("알 수 없는 값 표기입니다"), LineNumber);
             Data = Data.mid(Colon + 1).trimmed();
             while (Data.endsWith('\\')) {
                 Data.chop(1);
-                if (++I == Lines.size()) return Fail(QStringLiteral("연속 줄이 끝나지 않았습니다"), LineNumber);
+                if (++I == Lines.size()) return Fail(QObject::tr("연속 줄이 끝나지 않았습니다"), LineNumber);
                 Data += Lines[I].trimmed();
-                if (Data.size() > WinRegistryBackend::MaxValueBytes * 3) return Fail(QStringLiteral("값 크기 제한을 넘었습니다"), LineNumber);
+                if (Data.size() > WinRegistryBackend::MaxValueBytes * 3) return Fail(QObject::tr("값 크기 제한을 넘었습니다"), LineNumber);
             }
             if (!Data.isEmpty()) {
                 const auto BytesText = Data.split(',');
                 for (const QString& ByteText : BytesText) {
                     quint32 Value = 0;
-                    if (!HexNumber(QStringView(ByteText).trimmed(), Value, 2)) return Fail(QStringLiteral("잘못된 16진 바이트입니다"), LineNumber);
+                    if (!HexNumber(QStringView(ByteText).trimmed(), Value, 2)) return Fail(QObject::tr("잘못된 16진 바이트입니다"), LineNumber);
                     Operation.value.bytes += char(Value);
                 }
             }
@@ -157,13 +157,13 @@ RegFileResult RegFileParser::Parse(const QByteArray& Bytes, View SelectedView, R
                 || Operation.value.type == REG_EXPAND_SZ || Operation.value.type == REG_MULTI_SZ)) {
                 const auto& Raw = Operation.value.bytes;
                 const int Length = MultiByteToWideChar(CP_ACP, MB_ERR_INVALID_CHARS, Raw.data(), int(Raw.size()), nullptr, 0);
-                if (!Length) return Fail(QStringLiteral("REGEDIT4 문자열의 코드 페이지가 잘못되었습니다"), LineNumber);
+                if (!Length) return Fail(QObject::tr("REGEDIT4 문자열의 코드 페이지가 잘못되었습니다"), LineNumber);
                 QString Unicode(Length, QChar(0));
                 MultiByteToWideChar(CP_ACP, MB_ERR_INVALID_CHARS, Raw.data(), int(Raw.size()), reinterpret_cast<wchar_t*>(Unicode.data()), Length);
                 Operation.value.bytes = Utf16(Unicode, false);
             }
         }
-        if (Operation.value.bytes.size() > WinRegistryBackend::MaxValueBytes) return Fail(QStringLiteral("값 크기 제한을 넘었습니다"), LineNumber);
+        if (Operation.value.bytes.size() > WinRegistryBackend::MaxValueBytes) return Fail(QObject::tr("값 크기 제한을 넘었습니다"), LineNumber);
         Result.operations.append(std::move(Operation));
     }
     return Result;

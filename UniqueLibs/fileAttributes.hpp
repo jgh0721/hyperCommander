@@ -1,5 +1,6 @@
 ﻿#pragma once
 #include "UniqueLibs/errorPresentation.hpp"
+#include <QObject>
 #include "nativeFileElevation.hpp"
 #include "nativeWritableStorage.hpp"
 #include "commonLibs/storage/entryIndex.hpp"
@@ -29,10 +30,10 @@ namespace hc::attributes
         Context.allowUnavailableChildMetadata_ = true;
         Context.maxEnumerationEntries_ = Limit;
         if (Manifest) {
-            if (Manifest->Count() > Limit) { Result.blocked_ = true; Result.issues_.push_back({{}, "실패", "선택 항목이 100,000개를 초과합니다. 범위를 줄이세요."}); return Result; }
+            if (Manifest->Count() > Limit) { Result.blocked_ = true; Result.issues_.push_back({{}, QObject::tr("실패"), QObject::tr("선택 항목이 100,000개를 초과합니다. 범위를 줄이세요.")}); return Result; }
             for (std::uint64_t Offset = 0; Offset < Manifest->Count();) {
                 auto Page = Manifest->Read(Offset, 256, Context);
-                if (!Page.HasValue() || Page.Value().entries_.empty()) { Result.blocked_ = true; Result.issues_.push_back({{}, "실패", "선택 목록을 읽지 못했습니다."}); return Result; }
+                if (!Page.HasValue() || Page.Value().entries_.empty()) { Result.blocked_ = true; Result.issues_.push_back({{}, QObject::tr("실패"), QObject::tr("선택 목록을 읽지 못했습니다.")}); return Result; }
                 Offset += Page.Value().entries_.size();
                 for (auto& E : Page.Value().entries_) Roots.push_back(std::move(E));
             }
@@ -45,14 +46,14 @@ namespace hc::attributes
             if (Context.Check(Reader->Id())) { Result.cancelled_ = true; break; }
             auto Entry = std::move(Roots.back()); Roots.pop_back();
             if (!Seen.insert(Key(Entry.locator_)).second) continue;
-            if (Seen.size() > Limit) { Result.blocked_ = true; Result.issues_.push_back({Entry, "실패", "대상이 100,000개를 초과합니다. 범위를 줄이세요."}); break; }
+            if (Seen.size() > Limit) { Result.blocked_ = true; Result.issues_.push_back({Entry, QObject::tr("실패"), QObject::tr("대상이 100,000개를 초과합니다. 범위를 줄이세요.")}); break; }
             if ((Entry.attributes_ & 0x400) || QFileInfo(QString::fromStdString(Entry.locator_.root_)).isRoot()) {
-                Result.issues_.push_back({Entry, "제외", "루트 또는 링크 항목은 변경하지 않습니다."}); continue;
+                Result.issues_.push_back({Entry, QObject::tr("제외"), QObject::tr("루트 또는 링크 항목은 변경하지 않습니다.")}); continue;
             }
             auto Fresh = Reader->Resolve(Entry.locator_, Context).get();
             if (Fresh.HasValue()) {
                 if (Strong(Entry) && Entry.id_.revision_ != Fresh.Value().id_.revision_) {
-                    Result.issues_.push_back({Entry, "실패", "선택 이후 항목이 변경되었습니다."}); continue;
+                    Result.issues_.push_back({Entry, QObject::tr("실패"), QObject::tr("선택 이후 항목이 변경되었습니다.")}); continue;
                 }
                 Entry = std::move(Fresh.Value());
             } else if (Fresh.Failure().category_ == ErrorCategory::AccessDenied && !Strong(Entry) && Entry.locator_.kind_ == LocatorKind::Local) {
@@ -76,11 +77,11 @@ namespace hc::attributes
                         }
                     }
                 }
-                if (!Found) { Result.issues_.push_back({Entry, "제외", "관리자 조회에서 파일 신원을 확인하지 못했습니다. 하위 항목도 제외합니다."}); continue; }
+                if (!Found) { Result.issues_.push_back({Entry, QObject::tr("제외"), QObject::tr("관리자 조회에서 파일 신원을 확인하지 못했습니다. 하위 항목도 제외합니다.")}); continue; }
             } else if (Fresh.Failure().category_ != ErrorCategory::AccessDenied || !Strong(Entry)) {
-                Result.issues_.push_back({Entry, "실패", hc::ui::ErrorText(Fresh.Failure())}); continue;
+                Result.issues_.push_back({Entry, QObject::tr("실패"), hc::ui::ErrorText(Fresh.Failure())}); continue;
             }
-            if (Entry.attributes_ & 0x400) { Result.issues_.push_back({Entry, "제외", "링크 항목은 변경하지 않습니다."}); continue; }
+            if (Entry.attributes_ & 0x400) { Result.issues_.push_back({Entry, QObject::tr("제외"), QObject::tr("링크 항목은 변경하지 않습니다.")}); continue; }
             Result.entries_.push_back(Entry);
             if (!Recursive || !Entry.directory_) continue;
             auto Cursor = Reader->Enumerate(Entry.locator_, Context).get();
@@ -100,12 +101,12 @@ namespace hc::attributes
             }
             if (!Cursor.HasValue()) {
                 if (Cursor.Failure().category_ == ErrorCategory::Cancelled) { Result.cancelled_ = true; break; }
-                Result.issues_.push_back({Entry, "하위 제외", hc::ui::ErrorText(Cursor.Failure()) + " · 하위 개수 미확인"}); continue;
+                Result.issues_.push_back({Entry, QObject::tr("하위 제외"), hc::ui::ErrorText(Cursor.Failure()) + QObject::tr(" · 하위 개수 미확인")}); continue;
             }
             while (true) {
                 auto Page = Cursor.Value()->Next(256, Context).get();
-                if (!Page.HasValue()) { Result.blocked_ = true; Result.issues_.push_back({Entry, "실패", hc::ui::ErrorText(Page.Failure())}); break; }
-                if (Seen.size() + Roots.size() + Page.Value().entries_.size() > Limit) { Result.blocked_ = true; Result.issues_.push_back({Entry, "실패", "대상 수집 한도를 초과했습니다."}); break; }
+                if (!Page.HasValue()) { Result.blocked_ = true; Result.issues_.push_back({Entry, QObject::tr("실패"), hc::ui::ErrorText(Page.Failure())}); break; }
+                if (Seen.size() + Roots.size() + Page.Value().entries_.size() > Limit) { Result.blocked_ = true; Result.issues_.push_back({Entry, QObject::tr("실패"), QObject::tr("대상 수집 한도를 초과했습니다.")}); break; }
                 for (auto& Child : Page.Value().entries_) Roots.push_back(std::move(Child));
                 if (Page.Value().end_) break;
                 if (Page.Value().entries_.empty()) { Result.blocked_ = true; break; }
@@ -156,21 +157,21 @@ namespace hc::attributes
             if (Progress) Progress(Result.items_.size(), Entry);
             const auto Desired = (Entry.attributes_ | Patch.setMask_) & ~Patch.clearMask_;
             if (Desired == Entry.attributes_ && (!Patch.modifiedUtcMs_ || *Patch.modifiedUtcMs_ == Entry.modifiedUtcMs_)) {
-                ++Result.unchanged_; Result.items_.push_back({Entry, "변경 없음", {}}); continue;
+                ++Result.unchanged_; Result.items_.push_back({Entry, QObject::tr("변경 없음"), {}}); continue;
             }
             auto Changed = Writer->PatchMetadata(Entry, Patch, Context);
             if (!Changed.HasValue() && Changed.Failure().category_ == ErrorCategory::AccessDenied
                 && Entry.locator_.kind_ == LocatorKind::Local && Service) {
                 const auto Choice = Ask(Entry, false);
                 if (Choice == Decision::Stop) break;
-                if (Choice == Decision::Skip) { ++Result.skipped_; Result.items_.push_back({Entry, "건너뜀", "관리자 변경을 요청하지 않았습니다."}); continue; }
+                if (Choice == Decision::Skip) { ++Result.skipped_; Result.items_.push_back({Entry, QObject::tr("건너뜀"), QObject::tr("관리자 변경을 요청하지 않았습니다.")}); continue; }
                 Changed = ElevatedPatch(Entry, Patch, Service, Context);
             }
-            if (Changed.HasValue()) { ++Result.changed_; Result.items_.push_back({Entry, "성공", {}}); }
+            if (Changed.HasValue()) { ++Result.changed_; Result.items_.push_back({Entry, QObject::tr("성공"), {}}); }
             else {
                 const auto& E = Changed.Failure(); ++Result.failed_;
                 const bool Ambiguous = E.code_.find("unknown") != std::string::npos || E.code_.find("applied") != std::string::npos;
-                Result.items_.push_back({Entry, "실패", hc::ui::ErrorText(E), !Ambiguous && E.category_ != ErrorCategory::StaleRevision});
+                Result.items_.push_back({Entry, QObject::tr("실패"), hc::ui::ErrorText(E), !Ambiguous && E.category_ != ErrorCategory::StaleRevision});
                 if (E.category_ == ErrorCategory::Cancelled || Ambiguous) break;
             }
         }

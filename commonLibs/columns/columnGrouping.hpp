@@ -77,13 +77,13 @@ namespace hc::columns
     {
         if (!Profile.grouping_) return {};
         const auto& State = *Profile.grouping_;
-        if (!State.raw_.isUndefined()) return GroupText("지원하지 않는 그룹 설정 원문을 보존하고 있습니다.");
-        if (State.levels_.size() > 3) return GroupText("그룹 기준은 최대 3개입니다.");
+        if (!State.raw_.isUndefined()) return QCoreApplication::translate("ColumnGrouping", "지원하지 않는 그룹 설정 원문을 보존하고 있습니다.");
+        if (State.levels_.size() > 3) return QCoreApplication::translate("ColumnGrouping", "그룹 기준은 최대 3개입니다.");
         QSet<QUuid> Seen;
         for (const auto& Level : State.levels_) {
             const auto It = std::find_if(Profile.columns_.begin(), Profile.columns_.end(), [&](const auto& Column) { return Column.id_ == Level.columnId_; });
             if (!Level.enabled_ || Seen.contains(Level.columnId_) || It == Profile.columns_.end() || !SupportsGrouping(*It)
-                || !SupportsGroupingMode(It->fieldId_, Level.mode_)) return GroupText("그룹 기준 열과 방식을 확인하세요.");
+                || !SupportsGroupingMode(It->fieldId_, Level.mode_)) return QCoreApplication::translate("ColumnGrouping", "그룹 기준 열과 방식을 확인하세요.");
             Seen.insert(Level.columnId_);
         }
         return {};
@@ -133,13 +133,13 @@ namespace hc::columns
         }
         QString Caption(const QString& Text, const ProfileGrouping& Options) const {
             QStringList Parts{Text};
-            if (Options.count_) Parts.append(GroupText("%1개").arg(count_));
+            if (Options.count_) Parts.append(QCoreApplication::translate("ColumnGrouping", "%1개").arg(count_));
             if (Options.sizeTotal_) {
                 FormatOptions FormatOptions; FormatOptions.size_ = SizeFormat::Adaptive; FormatOptions.precision_ = 1;
-                Parts.append(overflow_ ? GroupText("크기 합계 범위 초과") : GroupText("크기 %1").arg(Format(CellValue::Ready(size_), FormatOptions)));
-                if (unknown_) Parts.append(GroupText("크기 미확인 %1개").arg(unknown_));
+                Parts.append(overflow_ ? QCoreApplication::translate("ColumnGrouping", "크기 합계 범위 초과") : QCoreApplication::translate("ColumnGrouping", "크기 %1").arg(Format(CellValue::Ready(size_), FormatOptions)));
+                if (unknown_) Parts.append(QCoreApplication::translate("ColumnGrouping", "크기 미확인 %1개").arg(unknown_));
             }
-            if (Options.latest_) Parts.append(latest_.isValid() ? GroupText("최근 %1").arg(latest_.toLocalTime().toString("yyyy-MM-dd HH:mm")) : GroupText("최근 날짜 없음"));
+            if (Options.latest_) Parts.append(latest_.isValid() ? QCoreApplication::translate("ColumnGrouping", "최근 %1").arg(latest_.toLocalTime().toString("yyyy-MM-dd HH:mm")) : QCoreApplication::translate("ColumnGrouping", "최근 날짜 없음"));
             return Parts.join(" · ");
         }
     };
@@ -149,40 +149,40 @@ namespace hc::columns
     {
         const auto Missing = [&](const QString& Key, const QString& Text) { return GroupValue{Mode + "/" + Key, Text, {}}; };
         if (Field == "file.extension" && Value.State() == ValueState::Empty)
-            return {Field + "/", GroupText("확장자 없음"), QString{}};
+            return {Field + "/", QCoreApplication::translate("ColumnGrouping", "확장자 없음"), QString{}};
         if (Value.State() != ValueState::Ready) {
-            if (Value.State() == ValueState::Error) return Missing("error", GroupText("조회 오류"));
-            if (Value.State() == ValueState::Unsupported) return Missing("unsupported", GroupText("지원 안 함"));
-            return Missing("missing", IsGroupingDate(Field) ? GroupText("날짜 없음") : GroupText("값 미확인"));
+            if (Value.State() == ValueState::Error) return Missing("error", QCoreApplication::translate("ColumnGrouping", "조회 오류"));
+            if (Value.State() == ValueState::Unsupported) return Missing("unsupported", QCoreApplication::translate("ColumnGrouping", "지원 안 함"));
+            return Missing("missing", IsGroupingDate(Field) ? QCoreApplication::translate("ColumnGrouping", "날짜 없음") : QCoreApplication::translate("ColumnGrouping", "값 미확인"));
         }
         if (IsGroupingDate(Field)) {
             const auto Time = Value.Raw().toDateTime();
-            if (!Time.isValid()) return Missing("missing", GroupText("날짜 없음"));
+            if (!Time.isValid()) return Missing("missing", QCoreApplication::translate("ColumnGrouping", "날짜 없음"));
             const auto Date = Time.toTimeZone(Zone).date();
             if (Mode == "date") return {"date/" + Date.toString(Qt::ISODate), Date.toString(Qt::ISODate), Date.toJulianDay()};
             if (Mode == "month") return {"month/" + Date.toString("yyyy-MM"), Date.toString("yyyy-MM"), Date.year() * 12 + Date.month()};
             const auto Week = Today.addDays(1 - Today.dayOfWeek());
             const auto Month = QDate(Today.year(), Today.month(), 1);
             QString Key, Text; int Rank;
-            if (Date > Today) { Key = "future"; Text = GroupText("미래"); Rank = 8; }
-            else if (Date == Today) { Key = "today"; Text = GroupText("오늘"); Rank = 7; }
-            else if (Date == Today.addDays(-1)) { Key = "yesterday"; Text = GroupText("어제"); Rank = 6; }
-            else if (Date >= Week) { Key = "thisWeek"; Text = GroupText("이번 주"); Rank = 5; }
-            else if (Date >= Week.addDays(-7)) { Key = "lastWeek"; Text = GroupText("지난주"); Rank = 4; }
-            else if (Date >= Month) { Key = "thisMonth"; Text = GroupText("이번 달"); Rank = 3; }
-            else if (Date >= Month.addMonths(-1)) { Key = "lastMonth"; Text = GroupText("지난달"); Rank = 2; }
-            else if (Date >= QDate(Today.year(), 1, 1)) { Key = "thisYear"; Text = GroupText("올해"); Rank = 1; }
-            else { Key = "older"; Text = GroupText("오래 전"); Rank = 0; }
+            if (Date > Today) { Key = "future"; Text = QCoreApplication::translate("ColumnGrouping", "미래"); Rank = 8; }
+            else if (Date == Today) { Key = "today"; Text = QCoreApplication::translate("ColumnGrouping", "오늘"); Rank = 7; }
+            else if (Date == Today.addDays(-1)) { Key = "yesterday"; Text = QCoreApplication::translate("ColumnGrouping", "어제"); Rank = 6; }
+            else if (Date >= Week) { Key = "thisWeek"; Text = QCoreApplication::translate("ColumnGrouping", "이번 주"); Rank = 5; }
+            else if (Date >= Week.addDays(-7)) { Key = "lastWeek"; Text = QCoreApplication::translate("ColumnGrouping", "지난주"); Rank = 4; }
+            else if (Date >= Month) { Key = "thisMonth"; Text = QCoreApplication::translate("ColumnGrouping", "이번 달"); Rank = 3; }
+            else if (Date >= Month.addMonths(-1)) { Key = "lastMonth"; Text = QCoreApplication::translate("ColumnGrouping", "지난달"); Rank = 2; }
+            else if (Date >= QDate(Today.year(), 1, 1)) { Key = "thisYear"; Text = QCoreApplication::translate("ColumnGrouping", "올해"); Rank = 1; }
+            else { Key = "older"; Text = QCoreApplication::translate("ColumnGrouping", "오래 전"); Rank = 0; }
             return {"relativeDate/" + Key, Text, Rank};
         }
         auto Text = Value.Raw().toString();
         if (Field == "file.parentPath") Text = QDir::cleanPath(QDir::fromNativeSeparators(Text));
         auto Key = Text.toCaseFolded();
         if (Field == "file.extension") {
-            Text = Text.isEmpty() ? GroupText("확장자 없음") : Text.toUpper();
+            Text = Text.isEmpty() ? QCoreApplication::translate("ColumnGrouping", "확장자 없음") : Text.toUpper();
         } else if (Field == "file.relativePath" && Text.isEmpty()) {
-            Text = GroupText("기준 폴더");
-        } else if (Text.isEmpty()) Text = GroupText("값 없음");
+            Text = QCoreApplication::translate("ColumnGrouping", "기준 폴더");
+        } else if (Text.isEmpty()) Text = QCoreApplication::translate("ColumnGrouping", "값 없음");
         return {Field + "/" + Key, Text, Key};
     }
 }

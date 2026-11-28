@@ -229,7 +229,12 @@ void UpdateController::fail(const QString& Error) {
     // dismissed dialog still leaves the reason available for diagnosis.
     try { DurableWrite(Native(root_) / L".update/last-error.json", "{\"error\":" + QuoteJson(Error.toUtf8().toStdString()) + "}"); } catch (...) {}
     if (automatic_) return;
-    QString Guide; try { Guide = QString::fromStdWString(Explain(Error.toUtf8().toStdString(), Native(root_))); } catch (...) {}
+    QString Guide;
+    try {
+        Guide = QString::fromStdWString(Explain(Error.toStdString(), Native(root_), [](const char* Source) {
+            return QCoreApplication::translate("UpdateAdvice", Source).toStdWString();
+        }));
+    } catch (...) {}
     hc::ui::MessageDialog(QMessageBox::Warning, tr("업데이트"), tr("업데이트를 완료하지 못했습니다. 현재 설치 파일은 유지됩니다.\n%1").arg(Guide.isEmpty() ? Error : Guide + "\n\n" + Error), QMessageBox::Ok, window_).exec();
 }
 void UpdateController::checkAutomatically() {

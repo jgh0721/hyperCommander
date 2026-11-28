@@ -2532,7 +2532,7 @@ void CmpPanel::processPanelStatusText()
     }
     const auto SizeStyle = static_cast< TyEnSizeStyle >( hc::settings::AppSettings().SizeStyle(false) );
 
-    ui.lblStatus->setText( QString( "크기: %1 / %2\t파일: %3 / %4\t폴더: %5 / %6" )
+    ui.lblStatus->setText( tr("크기: %1 / %2\t파일: %3 / %4\t폴더: %5 / %6")
                            .arg( GetFormattedSizeText( State->SelectedSize, SizeStyle ) ).arg( GetFormattedSizeText( State->footerTotalSize_, SizeStyle ) )
                            .arg( State->SelectedFileCount ).arg( State->footerFileCount_ )
                            .arg( State->SelectedDirectoryCount ).arg( State->footerDirectoryCount_ ) );

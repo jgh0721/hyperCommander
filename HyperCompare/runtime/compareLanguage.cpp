@@ -10,7 +10,7 @@ namespace hc::compare
         // C#, Java and JavaScript keep the earlier C++-lexer approximation; they
         // have no menu entry and no structure analysis.
         const std::array<CompareLanguage, 9> languages{{
-            {"none", "일반 텍스트", "null", false}, {"c", "C", "cpp", true}, {"cpp", "C++", "cpp", true},
+            {"none", QT_TRANSLATE_NOOP("hc::compare::CompareWindow", "일반 텍스트"), "null", false}, {"c", "C", "cpp", true}, {"cpp", "C++", "cpp", true},
             {"python", "Python", "python", true}, {"json", "JSON", "json", false}, {"xml", "XML", "xml", false},
             {"csharp", "C#", "cpp", false}, {"java", "Java", "cpp", false}, {"javascript", "JavaScript", "cpp", false}}};
         QString suffix(const QString& Path)

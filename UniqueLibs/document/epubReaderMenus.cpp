@@ -21,7 +21,6 @@ namespace hc::document
     namespace
     {
         constexpr auto Context = "hc::document::EpubReaderMenus";
-        QString Tr( const char* Text ) { return QCoreApplication::translate( Context, Text ); }
         // The reader's highlight colours, in the order and with the names of its notes panel
         // (tools/epub/render/readingAnnotationPanel.cpp); stored notes keep the value.
         struct HighlightColor { const char* name_; const char* value_; };
@@ -57,23 +56,23 @@ namespace hc::document
         const auto State = View->ViewState();
 
         QMenu Menu( Parent ? Parent : View );
-        auto* Copy = Menu.addAction( Label( Tr( "복사" ), "edit.copy" ) );
-        auto* Search = Menu.addAction( Tr( "선택한 글자로 검색" ) );
-        auto* Highlight = Menu.addMenu( Tr( "형광펜" ) );
+        auto* Copy = Menu.addAction( Label( QCoreApplication::translate("hc::document::EpubReaderMenus", "복사" ), "edit.copy" ) );
+        auto* Search = Menu.addAction( QCoreApplication::translate("hc::document::EpubReaderMenus", "선택한 글자로 검색" ) );
+        auto* Highlight = Menu.addMenu( QCoreApplication::translate("hc::document::EpubReaderMenus", "형광펜" ) );
         QHash< QAction*, QString > Colors;
-        for ( const auto& Color : HighlightColors ) Colors.insert( Highlight->addAction( Tr( Color.name_ ) ), QString::fromLatin1( Color.value_ ) );
-        auto* Memo = Menu.addAction( Tr( "메모 추가…" ) );
+        for ( const auto& Color : HighlightColors ) Colors.insert( Highlight->addAction( QCoreApplication::translate( Context, Color.name_ ) ), QString::fromLatin1( Color.value_ ) );
+        auto* Memo = Menu.addAction( QCoreApplication::translate("hc::document::EpubReaderMenus", "메모 추가…" ) );
         for ( auto* Action : { Copy, Search, Highlight->menuAction(), Memo } ) Action->setEnabled( Selected );
         Menu.addSeparator();
-        auto* Bookmark = Menu.addAction( Label( Tr( "책갈피 추가" ), "epub.bookmark-add" ) );
+        auto* Bookmark = Menu.addAction( Label( QCoreApplication::translate("hc::document::EpubReaderMenus", "책갈피 추가" ), "epub.bookmark-add" ) );
         Menu.addSeparator();
-        auto* Previous = Menu.addAction( Label( Tr( "이전 화면" ), "epub.previous" ) );
-        auto* Next = Menu.addAction( Label( Tr( "다음 화면" ), "epub.next" ) );
+        auto* Previous = Menu.addAction( Label( QCoreApplication::translate("hc::document::EpubReaderMenus", "이전 화면" ), "epub.previous" ) );
+        auto* Next = Menu.addAction( Label( QCoreApplication::translate("hc::document::EpubReaderMenus", "다음 화면" ), "epub.next" ) );
         Previous->setEnabled( !State[ "atStart" ].toBool() ); Next->setEnabled( !State[ "atEnd" ].toBool() );
-        auto* Toc = Menu.addAction( Label( Tr( "목차" ), "epub.focus-toc" ) );
+        auto* Toc = Menu.addAction( Label( QCoreApplication::translate("hc::document::EpubReaderMenus", "목차" ), "epub.focus-toc" ) );
         Menu.addSeparator();
-        auto* Settings = Menu.addAction( Label( Tr( "읽기 설정…" ), "epub.focus-settings" ) );
-        auto* Edit = Menu.addAction( Tr( "편집 모드에서 이 위치 열기" ) );
+        auto* Settings = Menu.addAction( Label( QCoreApplication::translate("hc::document::EpubReaderMenus", "읽기 설정…" ), "epub.focus-settings" ) );
+        auto* Edit = Menu.addAction( QCoreApplication::translate("hc::document::EpubReaderMenus", "편집 모드에서 이 위치 열기" ) );
         Edit->setEnabled( bool( EditAt ) );
 
         // The reader runs in another process: its point is relative to this view, which it fills.
@@ -86,7 +85,7 @@ namespace hc::document
         else if ( Colors.contains( Chosen ) ) Reader( "annotation-add", Note( Colors.value( Chosen ), {} ) );
         else if ( Chosen == Memo ) {
             bool Accepted = false;
-            const auto Text = QInputDialog::getMultiLineText( Parent ? Parent : View, Tr( "메모 추가" ), Tr( "선택한 문장에 붙일 메모" ), {}, &Accepted );
+            const auto Text = QInputDialog::getMultiLineText( Parent ? Parent : View, QCoreApplication::translate("hc::document::EpubReaderMenus", "메모 추가" ), QCoreApplication::translate("hc::document::EpubReaderMenus", "선택한 문장에 붙일 메모" ), {}, &Accepted );
             if ( !Guard ) return;
             if ( Accepted ) Reader( "annotation-add", Note( QString::fromLatin1( hc::defaults::edit::AnnotationColor ), Text ) );
         }

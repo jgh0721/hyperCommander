@@ -298,7 +298,7 @@ void CEnvironmentView::EnsureKeyboardFocusOnView() const { (scope_ == Environmen
 void CEnvironmentView::CloseView() { if (pathCancel_) pathCancel_->store(true); SetShown(false); }
 QString CEnvironmentView::PathText() const { return QStringLiteral("system://environment/") + QString::number(int(scope_)); }
 QString CEnvironmentView::SummaryText() const { return tr("환경 변수 · %1 · %2개%3").arg(ScopeNames[int(scope_)]).arg(filterProxy_->rowCount()).arg(session_ && session_->Pending() ? tr(" · 읽는 중") : QString()); }
-QString CEnvironmentView::StatusRight() const { return scope_ == EnvironmentViewScope::User ? QStringLiteral("HKCU\\Environment") : scope_ == EnvironmentViewScope::System ? QStringLiteral("HKLM · 관리자 도우미로 저장") : tr("읽기 전용"); }
+QString CEnvironmentView::StatusRight() const { return scope_ == EnvironmentViewScope::User ? QStringLiteral("HKCU\\Environment") : scope_ == EnvironmentViewScope::System ? tr("HKLM · 관리자 도우미로 저장") : tr("읽기 전용"); }
 void CEnvironmentView::ShowNotice(const QString& Text) { notice_->setText(Text); }
 QJsonObject CEnvironmentView::CaptureState() const
 {

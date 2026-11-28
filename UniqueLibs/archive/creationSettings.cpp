@@ -13,8 +13,8 @@ using namespace storage;
 namespace {
 QString Key(const CreatorRuntime& C, const std::string& Format) { return QString::fromStdString(C.descriptor_.id_ + '/' + Format); }
 QString Bytes(uint64_t Value) { return QLocale().formattedDataSize(qint64(Value), 1, QLocale::DataSizeTraditionalFormat); }
-const char* MethodNames[]{"자동", "Copy", "LZMA", "LZMA2", "PPMd", "BZip2", "Deflate", "Deflate64"};
-QString MethodName(SevenZipMethod Method) { return QString::fromUtf8(MethodNames[std::clamp(int(Method), 0, 7)]); }
+const char* MethodNames[]{QT_TRANSLATE_NOOP("QObject", "자동"), "Copy", "LZMA", "LZMA2", "PPMd", "BZip2", "Deflate", "Deflate64"};
+QString MethodName(SevenZipMethod Method) { return QObject::tr(MethodNames[std::clamp(int(Method), 0, 7)]); }
 QJsonObject Overlay(QJsonObject Base, const QJsonObject& Next) { for (auto It = Next.begin(); It != Next.end(); ++It) Base[It.key()] = It.value(); return Base; }
 }
 QJsonObject CreationPreferences(settings::Repository& Settings)
