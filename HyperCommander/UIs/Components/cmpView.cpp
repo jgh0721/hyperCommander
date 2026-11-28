@@ -151,6 +151,7 @@ RecordState ProductRecordState(CGridView* Owner, int Row)
 class ProductRecordPainter final : public Qtitan::GridRecordPainter {
 public:
     explicit ProductRecordPainter(CGridView* Owner) : owner_(Owner) {}
+    bool needsRecordLines() const override { return false; }
     bool paintGroupFocus(QPainter& Painter, const QRect& Rect, QWidget*) override
     {
         RecordState State;

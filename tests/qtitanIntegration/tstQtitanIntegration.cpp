@@ -4,6 +4,7 @@
 #include <QVBoxLayout>
 #include <QStyleFactory>
 #include <QtnCommonStyle.h>
+#include <QtnCommonStylePrivate.h>
 #include <QtnStyleOption.h>
 #include "qtitanGroupingRegression.hpp"
 
@@ -12,6 +13,7 @@ class RecordPainter final : public Qtitan::GridRecordPainter
 public:
     void paintBackground(QPainter& Painter, const Record& RecordValue, QWidget*) override
     {
+        sawUnexpectedLines_ |= RecordValue.lines.isEmpty() == includeLines_;
         ++backgrounds_;
         Painter.fillRect(RecordValue.rect, QColor(17, 193, 97));
     }
@@ -20,6 +22,9 @@ public:
         ++overlays_;
         Painter.fillRect(QRect(RecordValue.rect.topLeft(), QSize(4, 4)), QColor(231, 23, 151));
     }
+    bool needsRecordLines() const override { return includeLines_; }
+    bool includeLines_ = true;
+    bool sawUnexpectedLines_ = false;
     int backgrounds_ = 0;
     int overlays_ = 0;
 };
@@ -28,6 +33,66 @@ class QtitanIntegration final : public QObject
 {
     Q_OBJECT
 private slots:
+    void shadeReplacement()
+    {
+        const QColor From(17, 23, 31), To(10, 14, 19);
+        for (const auto Format : {QImage::Format_ARGB32, QImage::Format_ARGB32_Premultiplied,
+                                  QImage::Format_RGB32, QImage::Format_RGBA8888})
+        for (const int Width : {1, 3, 4, 5, 11, 16, 33})
+        {
+            const int Stride = Width * 4 + 12;
+            QByteArray Bytes(Stride * 4, char(0x72));
+            QImage Actual(reinterpret_cast<uchar*>(Bytes.data()), Width, 4, Stride, Format);
+            for (int Y = 0; Y < Actual.height(); ++Y)
+                for (int X = 0; X < Width; ++X)
+                {
+                    const int Alpha = std::array<int, 4>{0, 64, 127, 255}[(X + Y) % 4];
+                    Actual.setPixel(X, Y, qRgba(17, 23, (X + Y) % 3 ? 31 : 32, Alpha));
+                }
+            QImage Expected = Actual.copy();
+            for (int Y = 0; Y < Expected.height(); ++Y)
+                for (int X = 0; X < Width; ++X)
+                {
+                    const QRgb Pixel = Expected.pixel(X, Y);
+                    if (qAlpha(Pixel) && (Pixel & 0xffffff) == (From.rgb() & 0xffffff))
+                        Expected.setPixel(X, Y, qRgba(To.red(), To.green(), To.blue(), qAlpha(Pixel)));
+                }
+            Qtitan::qtn_set_shadecolor(Actual, To, From);
+            QCOMPARE(Actual, Expected);
+            for (int Y = 0; Y < Actual.height(); ++Y)
+                QCOMPARE(Bytes.mid(Y * Stride + Width * 4, 12), QByteArray(12, char(0x72)));
+        }
+    }
+    void roleCacheAtCapacity()
+    {
+        hc::tests::GridCountingModel Model(4097);
+        Qtitan::Grid Grid;
+        auto* Controller = hc::tests::SetupGrid(Grid, Model)->modelController();
+        Controller->setPartialDataUpdatesEnabled(true);
+        Controller->beginUpdate();
+        Controller->clearRoleCache();
+        const auto Read = [&](int Row, int Role) {
+            QModelRoleData Roles[] = {QModelRoleData(Role)};
+            Qtitan::GridModelDataBinding::ModelRoleData Span(Roles);
+            return Controller->getModelMultiValue(Model.index(Row, 0), Span);
+        };
+        for (int Row = 0; Row < 4096; ++Row)
+            QVERIFY(Read(Row, Qt::ForegroundRole));
+        QVERIFY(Read(17, Qt::FontRole));
+        const int AtCapacity = Model.multiReads_;
+        QVERIFY(Read(80, Qt::ForegroundRole));
+        QCOMPARE(Model.multiReads_, AtCapacity);
+        Model.Touch(17, 17);
+        QVERIFY(Read(17, Qt::FontRole));
+        QCOMPARE(Model.multiReads_, AtCapacity);
+        QVERIFY(Read(17, Qt::ForegroundRole));
+        QCOMPARE(Model.multiReads_, AtCapacity + 1);
+        QVERIFY(Read(4096, Qt::ForegroundRole));
+        Model.Touch(0, 4096);
+        QVERIFY(Read(4096, Qt::ForegroundRole));
+        QCOMPARE(Model.multiReads_, AtCapacity + 3);
+        Controller->endUpdate();
+    }
     void externalFocusDuringCursorMove()
     {
         hc::tests::GridCountingModel Model(24);
@@ -168,6 +233,13 @@ private slots:
             }
         QVERIFY(BackgroundPixels > 1000);
         QVERIFY(OverlayPixels > 0);
+        QVERIFY(!Painter.sawUnexpectedLines_);
+        Painter.includeLines_ = false;
+        const int Before = Painter.backgrounds_;
+        const auto WithoutLines = Grid.viewport()->grab().toImage();
+        QVERIFY(Painter.backgrounds_ > Before);
+        QVERIFY(!Painter.sawUnexpectedLines_);
+        QCOMPARE(WithoutLines, Image);
         // The selected cells must not repaint the HC cursor/mark background over Q3.
         int SelectedCells = 0;
         const qreal Dpr = Image.devicePixelRatio();
