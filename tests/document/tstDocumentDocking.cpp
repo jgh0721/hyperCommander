@@ -138,9 +138,9 @@ private slots:
         test::DocumentTabs Tabs(&Widget); QVERIFY(Tabs);
         // Without documents the start page fills the empty central area.
         auto* Start = Widget.findChild<QWidget*>("documentStartPage"); QVERIFY(Start); QTRY_VERIFY(Start->isVisible());
-        // Tool windows exist from the start: output is pinned to the bottom side bar, the rest are closed.
+        // Tool windows have their default positions without taking up space on the start page.
         for (const auto* Kind : {"search", "outline", "bookTree", "problems", "output"}) QVERIFY2(Tabs.tool(QString::fromLatin1(Kind)), Kind);
-        for (const auto* Kind : {"search", "outline", "bookTree", "problems"}) QVERIFY2(Tabs.tool(QString::fromLatin1(Kind))->isClosed(), Kind);
+        for (const auto* Kind : {"search", "outline", "bookTree", "problems", "output"}) QVERIFY2(Tabs.tool(QString::fromLatin1(Kind))->isClosed(), Kind);
         QVERIFY(Tabs.tool("output")->isAutoHidden());
         const auto A = Widget.Handle({{"action", "open"}, {"path", Settings.Path("a.txt")}})["documentId"].toString();
         const auto B = Widget.Handle({{"action", "open"}, {"path", Settings.Path("b.txt")}})["documentId"].toString();
@@ -256,16 +256,57 @@ private slots:
         // … and closing the tool window turns the button off.
         Outline->toggleView(false); QTRY_VERIFY(!Toggle->isChecked());
         Outline->toggleView(true); QTRY_VERIFY(Toggle->isChecked());
-        // A document without an outline shows the empty note; the tool window stays where it is.
+        // A document without an outline hides the dock and keeps the Markdown preference.
         const auto Notes = Widget.Handle({{"action", "open"}, {"path", Settings.Path("notes.txt")}})["documentId"].toString();
         QTRY_VERIFY(Ready(Widget, Notes)); QTRY_COMPARE(Active(Widget), Notes);
-        QTRY_VERIFY(!Host->CurrentPanel()); QVERIFY(!Outline->isClosed());
-        Widget.Handle({{"action", "activate"}, {"documentId", Guide}}); QTRY_VERIFY(Host->CurrentPanel());
+        QTRY_VERIFY(!Host->CurrentPanel()); QVERIFY(Outline->isClosed()); QVERIFY(Toggle->isChecked());
+        Widget.Handle({{"action", "activate"}, {"documentId", Guide}}); QTRY_VERIFY(Host->CurrentPanel()); QVERIFY(!Outline->isClosed());
         // Closing the Markdown document removes its panel from the host.
         QPointer<QWidget> Panel = Host->CurrentPanel();
         Widget.SetClosePrompt([](const QString&) { return int(QMessageBox::Discard); });
         Tabs.requestClose(0); QTRY_COMPARE(Tabs.count(), 1);
         QTRY_VERIFY(!Panel); QVERIFY(!Host->CurrentPanel());
+    }
+    void toolsFollowNewDocumentKind()
+    {
+        Profile Settings;
+        DocumentWorkspaceWidget Widget(Settings.Path("recovery")); Widget.resize(1200, 800); Widget.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&Widget));
+        test::DocumentTabs Tabs(&Widget);
+        auto* Output = Tabs.tool("output"); QVERIFY(Output);
+        auto* Problems = Tabs.tool("problems"); QVERIFY(Problems);
+        auto* Menu = Widget.findChild<QMenu*>("documentToolMenu"); QVERIFY(Menu);
+
+        const auto Rst = Widget.Handle({{"action", "new"}, {"kind", "rst"}})["documentId"].toString();
+        QTRY_VERIFY(Ready(Widget, Rst)); QTRY_VERIFY(!Output->isClosed());
+        QVERIFY(Tabs.tool("bookTree")->isClosed()); QVERIFY(Output->isAutoHidden());
+        Problems->toggleView(true); QVERIFY(!Problems->isClosed());
+        Output->toggleView(false);
+
+        const auto Markdown = Widget.Handle({{"action", "new"}, {"kind", "markdown"}})["documentId"].toString();
+        QTRY_VERIFY(Ready(Widget, Markdown));
+        QVERIFY(Problems->isClosed()); QVERIFY(Output->isClosed()); QVERIFY(Tabs.tool("bookTree")->isClosed());
+        emit Menu->aboutToShow();
+        QVERIFY(Menu->findChild<QAction*>("view.tool.outline"));
+        QVERIFY(!Menu->findChild<QAction*>("view.tool.output"));
+
+        const auto Text = Widget.Handle({{"action", "new"}, {"kind", "text"}})["documentId"].toString();
+        QTRY_VERIFY(Ready(Widget, Text));
+        for (const auto* Kind : {"outline", "bookTree", "problems", "output"}) QVERIFY(Tabs.tool(Kind)->isClosed());
+        QVERIFY(!Tabs.tool("explorer")->isClosed());
+        emit Menu->aboutToShow();
+        QVERIFY(!Menu->findChild<QAction*>("view.tool.outline"));
+        QVERIFY(Menu->findChild<QAction*>("view.tool.search"));
+
+        Widget.Handle({{"action", "activate"}, {"documentId", Rst}});
+        QTRY_VERIFY(!Problems->isClosed()); QVERIFY(Output->isClosed());
+        auto* Pane = qobject_cast<DocumentViewPane*>(Tabs.currentWidget()); QVERIFY(Pane);
+        Pane->RunViewCommand("rst.showLog");
+        QTRY_VERIFY(!Output->isClosed());
+        QCOMPARE(Tabs.manager()->expandedAutoHideDockWidget(), Output);
+        Widget.Handle({{"action", "activate"}, {"documentId", Text}});
+        QTRY_VERIFY(Output->isClosed());
+        QVERIFY(!Tabs.manager()->expandedAutoHideDockWidget());
     }
     void epubAutoHideKeepsToolTitles()
     {
@@ -350,6 +391,36 @@ private slots:
         QVERIFY(!Manager->expandedAutoHideDockWidget());
         QTRY_VERIFY_WITH_TIMEOUT(Widget.RequestClose(), 15000);
     }
+    void epubToolsFollowReadAndEdit()
+    {
+        Profile Settings;
+        epub::NewBook Book; Book.title_ = "Docking"; Book.language_ = "en"; Book.chapterTitle_ = "Chapter";
+        const auto Epub = epub::CreateBook(Book); QVERIFY2(Epub, qPrintable(Epub.error_ + " " + Epub.location_));
+        const auto Path = Settings.Path("book.epub"); QVERIFY(Put(Path, Epub.bytes_));
+        DocumentWorkspaceWidget Widget(Settings.Path("recovery"));
+        // The source editor does not require a web renderer to exercise its Read and Edit modes.
+        Widget.ConfigureEpub(MakeProductEpubRuntime(QCoreApplication::applicationDirPath(), {}));
+        Widget.resize(1200, 800); Widget.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&Widget));
+        test::DocumentTabs Tabs(&Widget);
+        const auto Id = Widget.OpenForEpubEdit(Path)["documentId"].toString();
+        QTRY_VERIFY(Ready(Widget, Id));
+        auto* Tree = Tabs.tool("bookTree"); QVERIFY(Tree);
+        auto* Output = Tabs.tool("output"); QVERIFY(Output);
+        QTRY_VERIFY(!Output->isClosed()); QTRY_VERIFY(!Tree->isClosed());
+        QVERIFY(Tabs.tool("outline")->isClosed());
+        auto* Read = Widget.findChild<QAction*>("epubRead"); QVERIFY(Read);
+        auto* Edit = Widget.findChild<QAction*>("epubEdit"); QVERIFY(Edit);
+        Read->trigger();
+        QTRY_VERIFY(Tree->isClosed() && Output->isClosed() && Tabs.tool("problems")->isClosed());
+        Edit->setChecked(true);
+        QTRY_VERIFY(!Tree->isClosed() && !Output->isClosed());
+        const auto Text = Widget.Handle({{"action", "new"}, {"kind", "text"}})["documentId"].toString();
+        QTRY_VERIFY(Ready(Widget, Text)); QVERIFY(Tree->isClosed()); QVERIFY(Output->isClosed());
+        Widget.Handle({{"action", "activate"}, {"documentId", Id}});
+        QTRY_VERIFY(!Tree->isClosed() && !Output->isClosed());
+        QTRY_VERIFY_WITH_TIMEOUT(Widget.RequestClose(), 15000);
+    }
     void previewBesideRoundTrip()
     {
         Profile Settings; QVERIFY(Put(Settings.Path("guide.md"), "# 제목\n\n본문\n"));
@@ -422,13 +493,13 @@ private slots:
     }
     void layoutPersistsAndPerspectives()
     {
-        Profile Settings; QVERIFY(Put(Settings.Path("a.txt"), "alpha\r\n"));
+        Profile Settings; QVERIFY(Put(Settings.Path("a.rst"), "Title\r\n=====\r\n"));
         QJsonObject Stored;
         {
             DocumentWorkspaceWidget Widget(Settings.Path("recovery")); Widget.resize(1200, 800); Widget.show();
             QVERIFY(QTest::qWaitForWindowExposed(&Widget));
             test::DocumentTabs Tabs(&Widget);
-            const auto A = Widget.Handle({{"action", "open"}, {"path", Settings.Path("a.txt")}})["documentId"].toString(); QTRY_VERIFY(Ready(Widget, A));
+            const auto A = Widget.Handle({{"action", "open"}, {"path", Settings.Path("a.rst")}})["documentId"].toString(); QTRY_VERIFY(Ready(Widget, A));
             // The user moves 문제 to the left edge and opens it.
             auto* Problems = Tabs.tool("problems"); Problems->toggleView(true);
             QVERIFY(Tabs.manager()->moveDockWidget(Problems, DropArea::Left)); QTRY_VERIFY(!Problems->isClosed());
@@ -444,10 +515,12 @@ private slots:
         DocumentWorkspaceWidget Next(Settings.Path("recovery2")); Next.resize(1200, 800);
         QVERIFY(Next.ApplyChromeSettings(Stored)); Next.show(); QVERIFY(QTest::qWaitForWindowExposed(&Next));
         test::DocumentTabs Tabs(&Next);
-        auto* Problems = Tabs.tool("problems"); QVERIFY(Problems); QTRY_VERIFY(!Problems->isClosed());
+        auto* Problems = Tabs.tool("problems"); QVERIFY(Problems); QVERIFY(Problems->isClosed());
+        const auto A = Next.Handle({{"action", "open"}, {"path", Settings.Path("a.rst")}})["documentId"].toString(); QTRY_VERIFY(Ready(Next, A));
+        Problems->toggleView(true); QTRY_VERIFY(!Problems->isClosed());
         QVERIFY(Problems->dockArea()); QVERIFY(!Problems->dockArea()->isCentral());
-        auto* Placeholder = Tabs.manager()->dockContainer()->centralPlaceholder(); QVERIFY(Placeholder);
-        QVERIFY(Problems->dockArea()->mapTo(&Next, QPoint()).x() < Placeholder->mapTo(&Next, QPoint()).x());
+        auto* DocumentArea = Tabs.dock(0)->dockArea(); QVERIFY(DocumentArea);
+        QVERIFY(Problems->dockArea()->mapTo(&Next, QPoint()).x() < DocumentArea->mapTo(&Next, QPoint()).x());
         QVERIFY(Tabs.manager()->perspectiveNames().contains(QString::fromUtf8("검토용")));
         QVERIFY(Tabs.manager()->lockedFeatures() != fm::dock::DockWidget::NoFeatures);
         // The layout button names the layout in use.
@@ -501,7 +574,7 @@ private slots:
     // 탐색기 · 워크스페이스(설계 5.1 · 6): 탐색기는 기본 기능이라 HyperEditor 의 왼쪽 위에 처음부터 열려 있다.
     void explorerDefaultPlacement()
     {
-        Profile Settings; QVERIFY(Put(Settings.Path("a.txt"), "alpha\r\n"));
+        Profile Settings; QVERIFY(Put(Settings.Path("a.md"), "# alpha\r\n"));
         DocumentWorkspaceWidget Widget(Settings.Path("recovery")); Widget.resize(1200, 800); Widget.show();
         QVERIFY(QTest::qWaitForWindowExposed(&Widget));
         test::DocumentTabs Tabs(&Widget);
@@ -509,11 +582,11 @@ private slots:
         QVERIFY(Widget.Explorer()); QVERIFY(Explorer->isAncestorOf(Widget.Explorer()));
         auto* Placeholder = Tabs.manager()->dockContainer()->centralPlaceholder(); QVERIFY(Placeholder);
         QVERIFY(Explorer->dockArea()->mapTo(&Widget, QPoint()).x() < Placeholder->mapTo(&Widget, QPoint()).x());
+        // 문서 모드: 포커스 문서의 폴더를 따른다.
+        const auto A = Widget.Handle({{"action", "open"}, {"path", Settings.Path("a.md")}})["documentId"].toString(); QTRY_VERIFY(Ready(Widget, A));
         // 개요는 탐색기 아래 칸에 열린다.
         auto* Outline = Tabs.tool("outline"); Outline->toggleView(true); QTRY_VERIFY(!Outline->isClosed());
         QTRY_VERIFY(Outline->dockArea()->mapTo(&Widget, QPoint()).y() > Explorer->dockArea()->mapTo(&Widget, QPoint()).y());
-        // 문서 모드: 포커스 문서의 폴더를 따른다.
-        const auto A = Widget.Handle({{"action", "open"}, {"path", Settings.Path("a.txt")}})["documentId"].toString(); QTRY_VERIFY(Ready(Widget, A));
         QTRY_COMPARE(Widget.Explorer()->CurrentMode(), ExplorerPanel::Mode::Document);
         QCOMPARE(QDir::cleanPath(Widget.Explorer()->DocumentFolder()).toLower(), QDir::cleanPath(Settings.root_.path()).toLower());
         // 보기 › 도구 창 맨 위 · 탐색기로 이동(Ctrl+Shift+X, Ctrl+Shift+E 는 EPUB 읽기 설정).

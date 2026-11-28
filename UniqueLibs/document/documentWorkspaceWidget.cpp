@@ -1315,11 +1315,11 @@ namespace hc::document
             // 제목 표시줄 · 메뉴 · 도구모음 · 탭 · 상태 표시줄을 감춘다. 개요 · 소스 · 진단 패널은 보기가 감춘다.
             chrome_->SetSuppressed(true);
             // 도구 창 · 다른 묶음은 문서 도크만 남기고 감춘다(보이는 것만, 나올 때 되돌림).
-            QList<QWidget*> Chrome{findChild<QWidget*>("documentWindowChrome", Qt::FindDirectChildrenOnly), findChild<QWidget*>("documentStatusRow", Qt::FindDirectChildrenOnly)};
-            if (auto* Area = Tab->dock_->dockArea()) Chrome.append(Area->findChild<QWidget*>(QStringLiteral("fmDockAreaTitleBar"), Qt::FindDirectChildrenOnly));
-            for (auto* Dock : docks_->dockWidgets()) if (Dock != Tab->dock_ && Dock->dockArea() && Dock->dockArea() != Tab->dock_->dockArea() && !Dock->isFloating()) Chrome.append(Dock->dockArea());
-            for (auto* Bar : docks_->findChildren<QWidget*>(QRegularExpression(QStringLiteral("^fmDockSideBar")), Qt::FindDirectChildrenOnly)) Chrome.append(Bar);
-            for (auto* Widget : Chrome) if (Widget && !Widget->isHidden()) { previewHidden_.append(Widget); Widget->hide(); }
+            for (const auto* Name : {"documentWindowChrome", "documentStatusRow"})
+                if (auto* Widget = findChild<QWidget*>(Name, Qt::FindDirectChildrenOnly); Widget && !Widget->isHidden()) {
+                    previewHidden_.append(Widget); Widget->hide();
+                }
+            hideFullscreenDocks(previewHidden_);
             Tab->pane_->SetPreviewOnly(true);
             Root->showFullScreen();
             // 들어갈 때 잠깐 뜨는 안내: 2초 뒤 사라진다.
@@ -1760,8 +1760,9 @@ namespace hc::document
         auto* Pane = new DocumentViewPane(Dock);
         Pane->setProperty("hc.previewPath", Path);
         connect(Pane, &DocumentViewPane::ToolPanelRequested, this, [this, Tab](const QString& Kind) {
-            if (Tab->closed_ || active() != Tab) return;
+            if (Tab->closed_ || active() != Tab || !toolAvailable(Kind)) return;
             for (const auto& Item : Tab->toolPanels_) if (Item.kind_ == Kind && Item.widget_) toolHosts_.value(Kind)->ShowPanel(Item.widget_);
+            if (!hosted_ && Kind == QLatin1String("output")) outputToolOpen_ = true;
             showTool(Kind, true, true);
         });
         Pane->SetUnlimitedBytes(hosted_);
@@ -2890,6 +2891,7 @@ namespace hc::document
             for (auto* Host : std::as_const(toolHosts_)) Host->RenameOwner(Tab->id_, Name);
         }
         collectToolPanels();
+        syncToolViews();
         auto Tab = active();
         if (readingFullscreenDocks_ && Tab && Tab->pane_->ViewId() == "pdf")
             if (auto* Pdf = Tab->pane_->findChild<QPDFView*>()) Pdf->SetFullscreen(true);
@@ -4143,7 +4145,7 @@ void DocumentWorkspaceWidget::buildDocks()
         for (auto* Dock : {tools_["bookTree"], tools_["problems"], tools_["output"]}) Dock->toggleView(false);
     } else {
         // 시안: 아래 = 파일에서 찾기 | 문제(문서 열 아래), 왼쪽 위 = 탐색기, 왼쪽 아래 = 개요 | 책 구조, 출력 = 아래 자동 숨김.
-        // 탐색기는 기본 기능이라 처음부터 열려 있다. 나머지는 출력 말고 닫혀 있다가 문서가 원할 때(개요 켜짐 · EPUB 편집 · 찾기) 열린다.
+        // 탐색기는 처음부터 열려 있다. 문서별 도구 창은 해당 문서가 활성화되면 표시 조건을 적용한다.
         auto* Bottom = docks_->addDockWidget(DropArea::Bottom, searchTool_);
         docks_->addDockWidgetTab(tools_["problems"], Bottom);
         auto* Left = docks_->addDockWidget(DropArea::Left, explorerTool_);
@@ -4152,7 +4154,7 @@ void DocumentWorkspaceWidget::buildDocks()
         docks_->setAreaSize(Bottom, Qt::Vertical, 200);
         docks_->setAreaSize(Left, Qt::Horizontal, 260);
         docks_->addAutoHideDockWidget(SideBarLocation::Bottom, tools_["output"]);
-        for (auto* Dock : {tools_["outline"], tools_["bookTree"], tools_["problems"], searchTool_}) Dock->toggleView(false);
+        for (auto* Dock : {tools_["outline"], tools_["bookTree"], tools_["problems"], tools_["output"], searchTool_}) Dock->toggleView(false);
     }
     dockDefaultLayout_ = docks_->saveState(DockLayoutVersion);
     docks_->setDefaultLayout(dockDefaultLayout_);
@@ -4169,6 +4171,10 @@ fm::dock::DockWidget* DocumentWorkspaceWidget::makeTool(const QString& Kind, con
     Dock->setProperty("hc.toolKind", Kind);
     connect(Dock, &DockWidget::viewToggled, this, [this, Kind](bool Open) {
         if (toolSyncing_ || !docks_ || docks_->isRestoringState()) return;
+        if (!hosted_ && toolHosts_.contains(Kind)) {
+            if (!toolAvailable(Kind)) { if (Open) showTool(Kind, false); return; }
+            if (Kind == QLatin1String("output")) outputToolOpen_ = Open;
+        }
         // 사용자가 도구 창을 열거나 닫았다: 포커스 문서 화면의 켜기 · 끄기(개요 단추 등)를 맞춘다. 포커스 문서는 동작을
         // 실행해 설정까지 남기고, 나머지 문서는 표시만 끈다(다른 문서로 옮겨도 다시 열리지 않게).
         const QScopedValueRollback Guard(toolSyncing_, true);
@@ -4255,14 +4261,39 @@ void DocumentWorkspaceWidget::syncToolHosts()
 {
     const auto Tab = active();
     for (auto* Host : std::as_const(toolHosts_)) Host->SetActiveOwner(Tab ? Tab->id_ : QString());
-    if (!Tab) return;
-    // 포커스 문서가 켜 둔 칸은 도구 창을 연다. 닫지는 않는다 — 다른 문서로 옮겨도 배치가 흔들리지 않게.
+    if (!hosted_ || !Tab) return;
     for (const auto& Item : Tab->toolPanels_) if (Item.toggle_ && Item.toggle_->isChecked()) showTool(Item.kind_, true);
+}
+bool DocumentWorkspaceWidget::toolAvailable(const QString& Kind) const
+{
+    auto* Host = toolHosts_.value(Kind);
+    if (hosted_ || !Host) return true;
+    const auto Tab = active();
+    // EPUB 읽기로 전환해도 편집 초안과 편집 패널은 메모리에 남는다.
+    return Tab && !Tab->loading_ && Host->HasOwner(Tab->id_) && Tab->pane_->Kind() != DocumentViewKind::EpubRead;
+}
+void DocumentWorkspaceWidget::syncToolViews()
+{
+    if (hosted_ || toolSyncing_ || docks_->isRestoringState()) return;
+    const auto Tab = active();
+    for (auto At = toolHosts_.cbegin(); At != toolHosts_.cend(); ++At) {
+        const auto& Kind = At.key();
+        const bool Available = toolAvailable(Kind);
+        tools_.value(Kind)->toggleViewAction()->setVisible(Available);
+        bool Open = false;
+        if (Available) {
+            if (Kind == QLatin1String("output")) Open = outputToolOpen_;
+            else for (const auto& Item : Tab->toolPanels_) {
+                if (Item.kind_ == Kind && Item.widget_ && Item.toggle_ && Item.toggle_->isChecked()) { Open = true; break; }
+            }
+        }
+        showTool(Kind, Open);
+    }
 }
 void DocumentWorkspaceWidget::showTool(const QString& Kind, bool Show, bool Front)
 {
     auto* Dock = Kind == QLatin1String("search") ? searchTool_ : tools_.value(Kind);
-    if (!Dock) return;
+    if (!Dock || (Show && !toolAvailable(Kind))) return;
     const QScopedValueRollback Guard(toolSyncing_, true);
     if (!Show) { if (!Dock->isClosed()) Dock->toggleView(false); return; }
     if (Dock->isClosed()) Dock->toggleView(true);
@@ -4283,7 +4314,7 @@ void DocumentWorkspaceWidget::fillToolMenu(QMenu* Menu)
     for (const auto& [Kind, Label] : Items) {
         auto* Dock = Kind == QLatin1String("search") ? searchTool_ : tools_.value(Kind);
         // 빠른 보기에는 탐색기가 없다.
-        if (!Dock) continue;
+        if (!Dock || !toolAvailable(Kind)) continue;
         auto Key = KeyOf(Kind);
         if (Kind == QLatin1String("explorer")) if (auto* Go = findChild<QAction*>("view.explorer", Qt::FindDirectChildrenOnly)) Key = Go->shortcut().toString(QKeySequence::NativeText);
         auto* Item = Menu->addAction(Key.isEmpty() ? Label : Label + QLatin1Char('\t') + Key);
@@ -4331,7 +4362,7 @@ void DocumentWorkspaceWidget::fillLayoutMenu(QMenu* Menu)
 }
 void DocumentWorkspaceWidget::applyLayout(const QString& Name)
 {
-    if (Name.isEmpty()) docks_->resetToDefaultLayout();
+    if (Name.isEmpty()) { outputToolOpen_ = true; docks_->resetToDefaultLayout(); }
     else if (Name == QLatin1String(":focus")) {
         // 집필: 열린 도구 창을 모두 가장자리 자동 숨김으로 접어 문서를 넓게 쓴다. 다시 기본을 고르면 돌아온다.
         for (auto* Dock : docks_->dockWidgets())
@@ -4339,7 +4370,7 @@ void DocumentWorkspaceWidget::applyLayout(const QString& Name)
     } else if (!docks_->openPerspective(Name)) return;
     layoutName_ = Name;
     // 다시 짠 배치에서 포커스 문서의 도구 창 내용을 맞춘다.
-    pickCurrentDocument(); syncToolHosts();
+    pickCurrentDocument(); syncToolHosts(); syncToolViews();
     storeDockSettings();
 }
 void DocumentWorkspaceWidget::storeDockSettings()
@@ -4354,6 +4385,8 @@ void DocumentWorkspaceWidget::storeDockSettings()
     Settings["dockLayoutName"] = layoutName_;
     Settings["dockLocked"] = docks_->lockedFeatures() != fm::dock::DockWidget::NoFeatures;
     Settings["dockSearchPlaced"] = !searchPlacement_.isEmpty();
+    // 현재 모드에서 가려져도 사용자가 선택한 출력 탭 표시 상태는 저장한다.
+    if (!hosted_) Settings["dockOutputOpen"] = outputToolOpen_;
     if (auto* Button = findChild<QToolButton*>("documentLayoutButton"))
         Button->setText(tr("창 배치: %1").arg(layoutName_.isEmpty() ? tr("기본") : layoutName_ == QLatin1String(":focus") ? tr("집필") : layoutName_));
     // 바뀐 것이 없으면 설정 파일을 다시 쓰지 않는다(닫는 동안 여러 번 불린다).
@@ -4373,7 +4406,10 @@ void DocumentWorkspaceWidget::restoreDockSettings(const QJsonObject& Settings)
     if (!State.isEmpty() && documents_.empty() && docks_->restoreState(State, DockLayoutVersion)) {
         layoutName_ = Settings["dockLayoutName"].toString();
         if (Settings["dockSearchPlaced"].toBool()) searchPlacement_ = QStringLiteral("saved");
+        if (!hosted_) outputToolOpen_ = !tools_.value(QStringLiteral("output"))->isClosed();
     }
+    if (!hosted_) outputToolOpen_ = Settings["dockOutputOpen"].toBool(outputToolOpen_);
+    syncToolViews();
     // 잠금은 상태 복원 뒤에(복원이 상태에 든 잠금으로 되돌린다).
     docks_->lockFeatures(Settings["dockLocked"].toBool() ? LayoutLock : fm::dock::DockWidget::NoFeatures);
     if (auto* Button = findChild<QToolButton*>("documentLayoutButton"))

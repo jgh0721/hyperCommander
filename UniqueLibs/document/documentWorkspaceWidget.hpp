@@ -159,6 +159,7 @@ namespace hc::document
         QByteArray dockDefaultLayout_;
         QString layoutName_;
         bool toolSyncing_ = false, dockRestored_ = false;
+        bool outputToolOpen_ = true;
         void buildDocks();
         fm::dock::DockWidget* makeTool(const QString& Kind, const QString& Title, QWidget* Content);
         void watchArea(fm::dock::DockArea* Area);
@@ -166,6 +167,8 @@ namespace hc::document
         void pickCurrentDocument();
         void collectToolPanels();
         void syncToolHosts();
+        bool toolAvailable(const QString& Kind) const;
+        void syncToolViews();
         void showTool(const QString& Kind, bool Show, bool Front = false);
         bool showDocumentMenu(fm::dock::DockWidget* Dock, const QPoint& Global);
         void fillToolMenu(QMenu* Menu);
