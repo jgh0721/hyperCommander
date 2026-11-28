@@ -137,13 +137,13 @@ void PaintNowPlaying(QPainter* Painter, const QRect& Rect, bool Playing, const Q
     }
     Painter->restore();
 }
-RecordState ProductRecordState(CGridView* Owner, int Row)
+RecordState ProductRecordState(CGridView* Owner, const Qtitan::GridRow& Row)
 {
     RecordState State;
     State.active = Owner->IsPanelActive();
-    State.cursor = Owner->BaseView()->focusedRowIndex() == Row;
-    State.marked = Owner->BaseView()->modelController()->isRowSelected(Owner->BaseView()->getRow(Row));
-    const auto Index = Owner->BaseView()->getRow(Row).modelIndex(0);
+    State.cursor = Owner->BaseView()->focusedRowIndex() == Row.rowIndex();
+    State.marked = Owner->BaseView()->modelController()->isRowSelected(Row);
+    const auto Index = Row.modelIndex(0);
     const auto Opacity = Index.data(CFsModelT::USR_ROLE_HIDDENOPACITY);
     State.hidden = Opacity.isValid() && Opacity.toDouble() < 1.0;
     return State;
@@ -163,7 +163,7 @@ public:
     }
     void paintBackground(QPainter& Painter, const Record& Value, QWidget*) override
     {
-        const auto State = ProductRecordState(owner_, Value.rowIndex);
+        const auto State = ProductRecordState(owner_, owner_->BaseView()->getRow(Value.rowIndex));
         const auto Group = Value.index.data(CFSModel::FileColorOverrideRole).toBool()
             ? Value.index.data(Qt::BackgroundRole).value<QColor>() : QColor{};
         paintRecordBackground(&Painter, Value.rect, owner_->RecordGeometry(), owner_->ListAppearance(),
@@ -172,7 +172,7 @@ public:
     }
     void paintOverlay(QPainter& Painter, const Record& Value, QWidget*) override
     {
-        const auto State = ProductRecordState(owner_, Value.rowIndex);
+        const auto State = ProductRecordState(owner_, owner_->BaseView()->getRow(Value.rowIndex));
         const auto Effects = Value.index.data(CFSModel::FileEffectsRole).toJsonObject();
         if (owner_->IsTwoLine()) {
             // The icon spans both lines: centered on the record block and aligned with the cell padding.
@@ -214,9 +214,11 @@ public:
     {
         const auto Source = Index.data(Qtitan::QueryIndexRole).value<QModelIndex>();
         const auto Cell = Source.isValid() ? Source : Index;
-        const auto Row = owner_->BaseView()->getRow(Cell);
+        const auto* GridOption = qstyleoption_cast<const Qtitan::GridEditorStyleOption*>(&Option);
+        const auto Row = GridOption && GridOption->viewRowIndex >= 0 && Source.isValid()
+            ? owner_->BaseView()->getRow(GridOption->viewRowIndex) : owner_->BaseView()->getRow(Cell);
         if (!Row.isValid()) return;
-        const auto State = ProductRecordState(owner_, Row.rowIndex());
+        const auto State = ProductRecordState(owner_, Row);
         const auto& Appearance = owner_->ListAppearance();
         const auto& Geometry = owner_->RecordGeometry();
         const auto& Colors = owner_->RecordColors();
@@ -1441,8 +1443,9 @@ void CGridView::bindGridColumns(const ColumnView& Columns)
             GridColumn->setSortLocaleAware(SortLocale);
             GridColumn->setFilterButtonVisible( false );
             GridColumn->setEditorType(Qtitan::GridEditor::DelegateAdapter);
-            static_cast<Qtitan::GridDelegateAdapterEditorRepository*>(GridColumn->editorRepository())
-                ->setDelegate(new ProductCellDelegate(this, GridColumn->editorRepository()));
+            auto* Repository = static_cast<Qtitan::GridDelegateAdapterEditorRepository*>(GridColumn->editorRepository());
+            Repository->setDelegate(new ProductCellDelegate(this, Repository));
+            Repository->setReuseCellPaintOption(true);
             // setEditorType replaces the repository and restores its default triggers.
             // File renames use the product editor; model cells are display-only.
             GridColumn->editorRepository()->setEditorActivationPolicy(GridEditor::ActivationPolicy());

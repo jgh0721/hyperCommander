@@ -3,6 +3,7 @@
 #include <QLineEdit>
 #include <QVBoxLayout>
 #include <QStyleFactory>
+#include <QStyledItemDelegate>
 #include <QtnCommonStyle.h>
 #include <QtnCommonStylePrivate.h>
 #include <QtnStyleOption.h>
@@ -33,6 +34,81 @@ class QtitanIntegration final : public QObject
 {
     Q_OBJECT
 private slots:
+    void delegatePaintOptionAfterSort()
+    {
+        struct Probe final : QStyledItemDelegate
+        {
+            Qtitan::GridTableView* view_ = nullptr;
+            mutable int matched_ = 0;
+            mutable int reordered_ = 0;
+            mutable int mismatches_ = 0;
+            bool compareOptions_ = false;
+            mutable QHash<QModelIndex, QStyleOptionViewItem> options_;
+            void paint(QPainter* Painter, const QStyleOptionViewItem& Option, const QModelIndex& Index) const override
+            {
+                const auto* Cell = qstyleoption_cast<const Qtitan::GridEditorStyleOption*>(&Option);
+                const auto Source = Index.data(Qtitan::QueryIndexRole).value<QModelIndex>();
+                const auto Expected = view_->getRow(Source);
+                if (!Cell || !Expected.isValid() || Cell->viewRowIndex != Expected.rowIndex())
+                    ++mismatches_;
+                else
+                {
+                    ++matched_;
+                    if (Expected.rowIndex() != Source.row()) ++reordered_;
+                }
+                if (!compareOptions_)
+                    options_.insert(Source, Option);
+                else
+                {
+                    const auto It = options_.constFind(Source);
+                    if (It == options_.cend() || It->rect != Option.rect || It->state != Option.state ||
+                        It->font != Option.font || It->palette != Option.palette ||
+                        It->displayAlignment != Option.displayAlignment || It->text != Option.text)
+                        ++mismatches_;
+                }
+                QStyledItemDelegate::paint(Painter, Option, Index);
+            }
+        } Delegate;
+        hc::tests::GridCountingModel Model(40);
+        RecordPainter Record;
+        Qtitan::Grid Grid;
+        auto* View = hc::tests::SetupGrid(Grid, Model);
+        Delegate.view_ = View;
+        View->setFileManagerMode(true);
+        View->setRecordPainter(&Record);
+        auto* Column = static_cast<Qtitan::GridTableColumn*>(View->getColumnByModelColumn(0));
+        Column->dataBinding()->setSortRole(Qt::UserRole);
+        Column->setSortOrder(Qtitan::SortAscending);
+        Column->setEditorType(Qtitan::GridEditor::DelegateAdapter);
+        auto* Repository = static_cast<Qtitan::GridDelegateAdapterEditorRepository*>(Column->editorRepository());
+        Repository->setDelegate(&Delegate);
+        View->setFocusedRowIndex(4);
+        View->selectRow(4);
+        Grid.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&Grid));
+        const auto Compare = [&] {
+            Delegate.compareOptions_ = false;
+            Delegate.options_.clear();
+            Repository->setReuseCellPaintOption(false);
+            const QImage Before = Grid.viewport()->grab().toImage();
+            QVERIFY(!Before.isNull());
+            Delegate.matched_ = Delegate.reordered_ = 0;
+            Delegate.compareOptions_ = true;
+            Repository->setReuseCellPaintOption(true);
+            const QImage After = Grid.viewport()->grab().toImage();
+            QCOMPARE(Delegate.mismatches_, 0);
+            QVERIFY(Delegate.matched_ > 0);
+            QVERIFY(Delegate.reordered_ > 0);
+            QCOMPARE(After, Before);
+            Delegate.compareOptions_ = false;
+        };
+        Compare();
+        auto* Group = static_cast<Qtitan::GridTableColumn*>(View->getColumnByModelColumn(1));
+        Group->setGroupIndex(0);
+        View->expandAll();
+        Compare();
+        View->setRecordPainter(nullptr);
+    }
     void shadeReplacement()
     {
         const QColor From(17, 23, 31), To(10, 14, 19);
