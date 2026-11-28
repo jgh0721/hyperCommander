@@ -27,6 +27,7 @@
 #include "commonLibs/document/epub/epubTemplate.hpp"
 #include "UniqueLibs/document/documentRecoveryStore.hpp"
 #include "UniqueLibs/document/documentWorkspaceWidget.hpp"
+#include "UniqueLibs/document/explorerPanel.hpp"
 #include "documentTabsProbe.hpp"
 #include "UniqueLibs/document/markdownDocumentView.hpp"
 #include "UniqueLibs/document/rstDocumentView.hpp"
@@ -155,6 +156,44 @@ private slots:
         QCOMPARE(Name(Widget, Next), QObject::tr("새 문서 %1").arg(1));
         QCOMPARE(QDir::cleanPath(hc::settings::UnifiedConfig::Value(QJsonDocument::fromJson(Bytes(hc::settings::UnifiedConfig::FileName(Settings.root_.path()))).object()["documentViews"].toObject(),
             {"common", "lastSaveFolder"}).toString()), QDir::cleanPath(Settings.root_.path()));
+    }
+    void untitledKeepsExplorerLocation_data()
+    {
+        QTest::addColumn<bool>("Hosted");
+        QTest::newRow("editor") << false;
+        QTest::newRow("viewer") << true;
+    }
+    void untitledKeepsExplorerLocation()
+    {
+        QFETCH(bool, Hosted);
+        Profile Settings(R"({"common":{"newDocumentAction":"markdown"}})");
+        const auto Folder = Settings.Path("documents");
+        QVERIFY(QDir().mkpath(Folder));
+        DocumentWorkspaceWidget Widget(Settings.Path("recovery"), Hosted);
+        Widget.show();
+        auto* Explorer = Widget.Explorer(); QVERIFY(Explorer);
+        auto* New = Widget.findChild<QAction*>("newDocument"); QVERIFY(New);
+        QCOMPARE(Explorer->CurrentMode(), ExplorerPanel::Mode::Empty);
+
+        New->trigger();
+        QCOMPARE(Documents(Widget).size(), 1);
+        const auto Draft = Documents(Widget).first().toObject()["documentId"].toString();
+        QCOMPARE(Explorer->CurrentMode(), ExplorerPanel::Mode::Empty);
+        QTRY_VERIFY(Ready(Widget, Draft));
+        QVERIFY(Explorer->DocumentFolder().isEmpty());
+        QVERIFY(Explorer->ExpandedPaths().isEmpty());
+
+        const auto Saved = QDir(Folder).filePath("saved.md");
+        QVERIFY(!Widget.Handle({{"action", "replaceText"}, {"documentId", Draft}, {"text", "# Saved"}}).contains("error"));
+        QVERIFY(!Widget.Handle({{"action", "saveAs"}, {"documentId", Draft}, {"path", Saved}}).contains("error"));
+        QTRY_VERIFY(Widget.IsIdle());
+        QVERIFY(QFileInfo::exists(Saved));
+        QCOMPARE(Explorer->CurrentMode(), ExplorerPanel::Mode::Document);
+        QCOMPARE(QDir::cleanPath(Explorer->DocumentFolder()).toLower(), QDir::cleanPath(Folder).toLower());
+
+        const auto Next = Widget.Handle({{"action", "new"}, {"kind", "text"}})["documentId"].toString();
+        QTRY_VERIFY(Ready(Widget, Next));
+        QCOMPARE(QDir::cleanPath(Explorer->DocumentFolder()).toLower(), QDir::cleanPath(Folder).toLower());
     }
     void saveAsSwitchesTextAndMarkdown()
     {

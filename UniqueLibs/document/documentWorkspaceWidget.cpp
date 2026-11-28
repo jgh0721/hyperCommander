@@ -498,7 +498,7 @@ namespace hc::document
             QDir().mkpath(recoveryRoot_);const auto Path=recoveryRoot_+"/capture-"+QUuid::createUuid().toString(QUuid::Id128)+".png";
             QByteArray Bytes;QBuffer Buffer(&Bytes);Buffer.open(QIODevice::WriteOnly);
             if(!Captured.image.save(&Buffer,"PNG")||!StoreCopy(Path,Bytes)){ShowShellError(tr("캡처 사본을 만들지 못했습니다."));return;}
-            auto Reply=open(Path,false,{},false);if(auto Tab=find(Reply["documentId"].toString())){Tab->originalAuthority_=false;Tab->temporarySource_=Path;nameUntitled(Tab,true);update();}
+            open(Path, false, {}, false, {}, {}, {}, UntitledKind::Image);
         });
         for (const auto& Command : DocumentShortcutRegistry::Commands()) if (Command.id_ == "document.findInFiles" || Command.id_ == "document.replaceInFiles") {
             auto* Action = new QAction(Command.label_ + QStringLiteral("…"), this); Action->setObjectName(Command.id_); addAction(Action);
@@ -1266,10 +1266,8 @@ namespace hc::document
         // The GUID only keeps recovery files apart; the tab shows "새 문서 N" (documentName()).
         const auto Path = recoveryRoot_ + "/untitled-" + QUuid::createUuid().toString(QUuid::Id128) + (Markdown ? ".md" : Rst ? ".rst" : ".txt");
         if (!QDir().mkpath(recoveryRoot_) || !StoreCopy(Path, {})) return Error("document-new-file-failed");
-        const auto Reply = open(Path, false, {}, false);
+        const auto Reply = open(Path, false, {}, false, {}, {}, {}, UntitledKind::Text);
         if (auto Tab = find(Reply["documentId"].toString())) {
-            Tab->originalAuthority_ = false; Tab->originalSave_ = false; Tab->temporarySource_ = Path;
-            nameUntitled(Tab, false);
             // HyperViewer's default Markdown view (preview) would show an empty page: a new one starts in source.
             if ((Markdown || Rst) && hosted_) { RecentDocument Start; Start.markdownView_ = QStringLiteral("source"); Tab->restore_ = Start; }
             update();
@@ -1465,12 +1463,8 @@ namespace hc::document
         QByteArray Bytes; QBuffer Buffer(&Bytes); Buffer.open(QIODevice::WriteOnly);
         const auto Path = recoveryRoot_ + "/untitled-" + QUuid::createUuid().toString(QUuid::Id128) + ".png";
         if (!Image.save(&Buffer, "PNG") || !QDir().mkpath(recoveryRoot_) || !StoreCopy(Path, Bytes)) { ShowShellError(tr("새 이미지를 만들지 못했습니다.")); return Error("document-new-file-failed"); }
-        const auto Reply = open(Path, false, {}, false);
-        if (auto Tab = find(Reply["documentId"].toString())) {
-            // A temporary source opens in edit mode and without folder navigation (load()).
-            Tab->originalAuthority_ = false; Tab->originalSave_ = false; Tab->temporarySource_ = Path;
-            nameUntitled(Tab, true); update();
-        } else QFile::remove(Path);
+        const auto Reply = open(Path, false, {}, false, {}, {}, {}, UntitledKind::Image);
+        if (!find(Reply["documentId"].toString())) QFile::remove(Path);
         return Reply;
     }
     void DocumentWorkspaceWidget::ShowNewEpubDialog(bool CloseWhenCancelled)
@@ -1710,7 +1704,7 @@ namespace hc::document
         Watcher->setFuture(QtConcurrent::run([Current, Baseline] { return Current.SerializedBytes() == Baseline.SerializedBytes(); }));
     }
     QJsonObject DocumentWorkspaceWidget::open(const QString& Path, bool HostSlot, const QString& SourceToken, bool Broker,
-        const QString& RecoveryPath, const QString& DisplayName, QJsonObject ReadPrefix)
+        const QString& RecoveryPath, const QString& DisplayName, QJsonObject ReadPrefix, UntitledKind Untitled)
     {
         if (hotExitClosing_) return Error("document-hotexit-closing");
         if (!QFileInfo(Path).isAbsolute() || Path.contains(QChar::Null)) return Error("document-open-path");
@@ -1743,9 +1737,14 @@ namespace hc::document
         Tab->displayName_ = DisplayName;
         Tab->encodingOverride_ = std::exchange(pendingOpenEncoding_, {});
         Tab->hostSlot_ = HostSlot; Tab->sourceToken_ = SourceToken; Tab->broker_ = Broker; Tab->recovered_ = !RecoveryPath.isEmpty();
-        // Authority follows the source: SDK slots have no original-provider link,
-        // while explicitly opened local files are writable in either product.
-        Tab->originalAuthority_ = !HostSlot && !Broker && SourceToken.isEmpty() && !Tab->recovered_; Tab->originalSave_ = Tab->originalAuthority_;
+        // Dock activation refreshes the Explorer immediately. Mark scratch files before adding the dock.
+        if (Untitled != UntitledKind::None) {
+            Tab->temporarySource_ = Path;
+            nameUntitled(Tab, Untitled == UntitledKind::Image);
+        }
+        // SDK slots, recovered files and untitled documents have no writable original.
+        Tab->originalAuthority_ = !HostSlot && !Broker && SourceToken.isEmpty() && !Tab->recovered_ && Tab->temporarySource_.isEmpty();
+        Tab->originalSave_ = Tab->originalAuthority_;
         // 문서 도크: 내용은 문서 칸이다. 닫기 단추는 저장 확인을 거치도록 closeRequested만 보낸다.
         using fm::dock::DockWidget;
         auto* Dock = new DockWidget(QStringLiteral("doc:") + Tab->id_, tr("여는 중…"), this);
@@ -1872,7 +1871,7 @@ namespace hc::document
             const auto Path=recoveryRoot_+"/image-copy-"+QUuid::createUuid().toString(QUuid::Id128)+".png";
             QByteArray Bytes;QBuffer Buffer(&Bytes);Buffer.open(QIODevice::WriteOnly);QDir().mkpath(recoveryRoot_);
             if(!Image.save(&Buffer,"PNG")||!StoreCopy(Path,Bytes)){ShowShellError(tr("이미지 사본을 만들지 못했습니다."));return;}
-            auto Reply=open(Path,false,{},false);if(auto Copy=find(Reply["documentId"].toString())){Copy->originalAuthority_=false;Copy->originalSave_=false;Copy->temporarySource_=Path;nameUntitled(Copy,true);update();}
+            open(Path, false, {}, false, {}, {}, {}, UntitledKind::Image);
         });
         connect(Pane,&DocumentViewPane::EncodingRequested,this,[this,Tab](const QString&) {Tab->error_="document-encoding-unrepresentable";update();});
         connect(Pane,&DocumentViewPane::ReinterpretRequested,this,[this,Tab](const QString& Encoding) {

@@ -238,8 +238,10 @@ namespace hc::document
         void releaseFocusFrom(const std::shared_ptr<Tab>& Tab);
         // A window shortcut pressed in the EPUB reader process of Tab.
         void runHostCommand(const std::shared_ptr<Tab>& Tab, const QString& Id);
+        enum class UntitledKind { None, Text, Image };
         QJsonObject open(const QString& Path, bool HostSlot, const QString& SourceToken, bool Broker,
-            const QString& RecoveryPath = {}, const QString& DisplayName = {}, QJsonObject ReadPrefix = {});
+            const QString& RecoveryPath = {}, const QString& DisplayName = {}, QJsonObject ReadPrefix = {},
+            UntitledKind Untitled = UntitledKind::None);
         void save(const std::shared_ptr<Tab>& Tab, const QString& Destination, bool Overwrite = false, bool SaveEpubOriginal = false);
         void startSave(const std::shared_ptr<Tab>& Tab, std::shared_ptr<LocalSave> Request);
         void load(const std::shared_ptr<Tab>& Tab, bool Discard = false, const QString& RecoveryPath = {});
