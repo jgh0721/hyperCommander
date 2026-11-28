@@ -15,6 +15,8 @@
 // Panel 에 표시되는 뷰 형태의 기초 클래스
 // 또는 Lister 에 표시되는 WLX 등을 호스트한다.
 
+namespace Qtitan { class GridViewBase; }
+
 class CFsModelT;
 class CFSModel;
 struct ColumnView;
@@ -45,6 +47,7 @@ signals:
     void                            sig_NotifyViewActivated();
 
 protected:
+    void                            useFileRowFocus(Qtitan::GridViewBase* View);
     bool                            eventFilter( QObject* watched, QEvent* Event ) override;
 
     TyEnViewMode                    viewMode_ = VM_NONE;

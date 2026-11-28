@@ -144,12 +144,21 @@ CRegistryView::CRegistryView(QWidget* Parent) : CViewT(Parent)
     Layout->addLayout(Bar);
     auto* Locations = new fm::ui::Button(tr("즐겨찾기 · 알려진 위치"), this);
     Locations->setCompact(true); Locations->setObjectName("hc.registry.knownLocations");
+    const auto AlignControls = [=, this] {
+        const int Height = std::max({filter_->sizeHint().height(), Modes->sizeHint().height(), bits_->sizeHint().height(), Locations->sizeHint().height()});
+        for (auto* Control : std::initializer_list<QWidget*>{Modes, listMode_, filter_, Known, HideMicrosoft, bits_, Locations})
+            Control->setMinimumHeight(Height);
+        Known->setFont(filter_->font());
+        HideMicrosoft->setFont(filter_->font());
+    };
+    AlignControls();
+    connect(&fm::style::ThemeManager::instance(), &fm::style::ThemeManager::changed, this, AlignControls);
     Bar->addWidget(Locations);
     const bool Elevated = hc::permissions::Elevated();
     permissionNotice_ = Elevated ? tr("관리자 권한으로 실행 중입니다.") : tr("표준 권한으로 실행 중입니다. HKLM과 다른 사용자 키의 변경은 저장할 때 관리자 도우미가 권한을 요청합니다.");
     auto* NoticeRow = new QHBoxLayout;
-    notice_ = new fm::ui::Label(permissionNotice_, fm::ui::Label::Help, this);
-    notice_->setObjectName("hc.registry.notice"); NoticeRow->addWidget(notice_, 1);
+    notice_ = new fm::ui::Label(permissionNotice_, fm::ui::Label::Description, this);
+    notice_->setObjectName("hc.registry.notice"); notice_->setWordWrap(true); NoticeRow->addWidget(notice_, 1);
     auto* Helper = new fm::ui::Button(tr("관리자 도우미 미리 시작"), this); Helper->setCompact(true); Helper->setEnabled(!Elevated);
     Helper->setObjectName("hc.registry.adminHelper"); NoticeRow->addWidget(Helper);
     connect(Helper, &QPushButton::clicked, this, [this] { emit sigCommandRequested("hc.system.startAdminHelper"); });
@@ -272,6 +281,7 @@ void CRegistryView::configureGrid(Qtitan::TreeGrid* Grid, Qtitan::GridTreeView* 
     Options.setFocusFollowsMouse(false); Options.setKeepFocusedRow(true); Options.setShowWaitCursor(false);
     View->tableOptions().setRowsQuickSelection(false); View->tableOptions().setColumnsQuickCustomization(false);
     View->tableOptions().setColumnsQuickMenuVisible(false); View->setFileManagerMode(true);
+    useFileRowFocus(View);
     for (int I = 0; I < Model->columnCount(); ++I) {
         auto* Column = static_cast<Qtitan::GridTableColumn*>(View->addColumn(I, Model->headerData(I, Qt::Horizontal).toString()));
         Column->setWidth(I == 0 ? 210 : 160); Column->setMinWidth(60);
@@ -418,7 +428,7 @@ QString CRegistryView::FilterText() const { return filter_->text(); }
 void CRegistryView::FocusFilter() { filter_->setFocus(Qt::ShortcutFocusReason); filter_->selectAll(); }
 bool CRegistryView::CanExecuteCommand(const QString& Command) const
 {
-    if (Command == "hc.registry.importPreview") return true;
+    if (Command == "hc.registry.importPreview" || Command == "hc.registry.focusTreeOrItems") return true;
     if (Command == "hc.registry.export" || Command == "hc.registry.compare") return !historyMode_ && (CurrentSource().isValid() || navigation_->Current().has_value());
     if (Command == "hc.registry.stopFind") return search_ && search_->Running();
     if (Command == "hc.registry.findNextBatch") return search_ && !search_->Running() && !search_->Status().done;
@@ -471,6 +481,11 @@ bool CRegistryView::CanExecuteCommand(const QString& Command) const
 bool CRegistryView::ExecuteCommand(const QString& Command)
 {
     if (!CanExecuteCommand(Command)) return false;
+    if (Command == "hc.registry.focusTreeOrItems") {
+        if (treeGrid_->isAncestorOf(QApplication::focusWidget())) EnsureKeyboardFocusOnView();
+        else { treeGrid_->show(); treeGrid_->viewport()->setFocus(Qt::ShortcutFocusReason); }
+        return true;
+    }
     if (Command == "hc.registry.stopFind") { search_->Stop(); return true; }
     if (Command == "hc.registry.findNextBatch") { search_->Continue(); return true; }
     if (searchMode_ && (Command == "hc.registry.open" || Command == "hc.registry.copyPath")) {
@@ -540,7 +555,7 @@ void CRegistryView::SetFlat(bool Flat)
     if (!Flat) { const auto Current = filterProxy_->mapFromSource(rootProxy_->mapFromSource(items_->Find(CurrentSource().data(RegistryTreeModel::IdRole).toString()))); if (Current.isValid()) itemsView_->expand(Current); }
 }
 void CRegistryView::CloseView() { if (search_) search_->Stop(); if (autoruns_) autoruns_->SetActive(false); if (service_) { service_->SetWatched({}); service_->Cancel(); } }
-void CRegistryView::SetShown(bool Shown) { shown_ = Shown; if (!Shown) CloseView(); else { if (autorunMode_) autoruns_->SetActive(true); navigated(); Refresh(); } }
+void CRegistryView::SetShown(bool Shown) { if (shown_ == Shown) return; shown_ = Shown; if (!Shown) CloseView(); else { if (autorunMode_) autoruns_->SetActive(true); navigated(); Refresh(); } }
 void CRegistryView::SetPanelActive(bool Active) { address_->SetPaneActive(Active); }
 void CRegistryView::EnsureKeyboardFocusOnView() const { (searchMode_ ? searchGrid_ : autorunMode_ ? autorunGrid_ : policyMode_ ? policyGrid_ : historyMode_ ? historyGrid_ : itemsGrid_)->viewport()->setFocus(Qt::OtherFocusReason); }
 void CRegistryView::ApplyColorScheme(const TyColorScheme& ColorScheme) { CViewT::ApplyColorScheme(ColorScheme); update(); }
@@ -731,8 +746,11 @@ bool CRegistryView::eventFilter(QObject* Watched, QEvent* Event)
     if (Event->type() == QEvent::MouseButtonPress || Event->type() == QEvent::KeyPress) retainState_ = false;
     if (Event->type() == QEvent::MouseButtonRelease) QTimer::singleShot(0, this, [this] { saveCursor(); updateWatched(); });
     if (Event->type() == QEvent::FocusIn || Event->type() == QEvent::MouseButtonPress) {
-        sourceTree_ = Watched == treeGrid_ || Watched == treeGrid_->viewport();
-        emit sig_NotifyViewActivated(); emit sigCursorChanged();
+        const bool InTree = Watched == treeGrid_ || Watched == treeGrid_->viewport();
+        const bool Changed = sourceTree_ != InTree;
+        sourceTree_ = InTree;
+        emit sig_NotifyViewActivated();
+        if (Changed) emit sigCursorChanged();
     }
     if (Event->type() == QEvent::KeyPress) {
         auto* Key = static_cast<QKeyEvent*>(Event);

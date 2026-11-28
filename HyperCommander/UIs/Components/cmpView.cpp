@@ -326,6 +326,54 @@ DECLARE_CMNLIBSV2_NAMESPACE
 //////////////////////////////////////////////////////////////////////////////
 ///
 
+namespace {
+class SystemRecordPainter final : public QObject, public Qtitan::GridRecordPainter
+{
+public:
+    explicit SystemRecordPainter(Qtitan::GridViewBase* View) : QObject(View->grid()), view_(View) {}
+
+    void paintBackground(QPainter& Painter, const Record& Value, QWidget* Grid) override
+    {
+        const auto& Colors = fm::style::themeColorsFor(Grid);
+        const auto Geometry = RecordGeometry::make(Colors.design(), false, appearance_);
+        paintRecordBackground(&Painter, Value.rect, Geometry, appearance_, state(Value, Grid), Value.alternate, Colors);
+    }
+
+    void paintOverlay(QPainter& Painter, const Record& Value, QWidget* Grid) override
+    {
+        const auto State = state(Value, Grid);
+        if (!State.cursor) return;
+        const auto& Colors = fm::style::themeColorsFor(Grid);
+        paintRecordCursor(&Painter, Value.rect, RecordGeometry::make(Colors.design(), false, appearance_), appearance_, State, Colors);
+    }
+
+private:
+    RecordState state(const Record& Value, QWidget* Grid) const
+    {
+        auto* Focus = QApplication::focusWidget();
+        const bool Active = Focus && (Grid == Focus || Grid->isAncestorOf(Focus));
+        RecordState State;
+        State.active = Active;
+        State.marked = Value.state.testFlag(QStyle::State_Selected);
+        State.cursor = Active && view_->focusedRowIndex() == Value.rowIndex;
+        return State;
+    }
+
+    Qtitan::GridViewBase* view_;
+    fm::filelist::ListAppearance appearance_;
+};
+}
+
+void CViewT::useFileRowFocus(Qtitan::GridViewBase* View)
+{
+    View->setRecordPainter(new SystemRecordPainter(View));
+    auto* Grid = View->grid();
+    connect(qApp, &QApplication::focusChanged, Grid, [Grid](QWidget* Before, QWidget* After) {
+        const auto Contains = [Grid](QWidget* Widget) { return Widget && (Grid == Widget || Grid->isAncestorOf(Widget)); };
+        if (Contains(Before) != Contains(After)) Grid->viewport()->update();
+    });
+}
+
 CViewT::CViewT( QWidget* Parent, Qt::WindowFlags f )
     : QWidget( Parent, f )
 {

@@ -381,7 +381,7 @@ bool EnvironmentCommands::Execute(const QString& Command, const QVariant& Argume
     if (Command == "hc.systemEnvironment.describe" || Command == "hc.systemEnvironment.edit") {
         if (auto* Detail = openDetail(View)) { if (Command.endsWith("describe")) Detail->ShowDescription(); else Detail->ShowData(); } return true;
     }
-    if (Command == "hc.systemEnvironment.scopeTree" || Command == "hc.systemEnvironment.copy") { View->ExecuteCommand(Command); return true; }
+    if (Command == "hc.systemEnvironment.scopeTree" || Command == "hc.systemEnvironment.focusTreeOrItems" || Command == "hc.systemEnvironment.copy") { View->ExecuteCommand(Command); return true; }
     if (busy_ || !View->CanExecuteCommand(Command)) return true;
     const auto* Row = View->Current();
     if (Command == "hc.systemEnvironment.new") {
@@ -413,7 +413,7 @@ bool EnvironmentCommands::Execute(const QString& Command, const QVariant& Argume
 void EnvironmentCommands::RefreshState()
 {
     auto* View = ActiveView();
-    for (const auto* Name : {"moveUp", "moveDown", "rename", "describe", "edit", "new", "moveScope", "addEntry", "delete", "follow", "findCommand", "scopeTree", "copy", "undo", "redo", "profileToggle"}) {
+    for (const auto* Name : {"moveUp", "moveDown", "rename", "describe", "edit", "new", "moveScope", "addEntry", "delete", "follow", "findCommand", "scopeTree", "focusTreeOrItems", "copy", "undo", "redo", "profileToggle"}) {
         const auto Id = QStringLiteral("hc.systemEnvironment.") + QString::fromLatin1(Name);
         if (auto* Action = bridge_->Action(Id)) Action->setEnabled(View && !busy_ && View->CanExecuteCommand(Id));
     }

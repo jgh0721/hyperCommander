@@ -151,8 +151,10 @@ void QMainUI::restoreInputFocus()
     const auto Native = GetFocus();
     const bool CurrentValid = Current && Current != this && Current->window() == this && Current->isVisible() && Current->isEnabled();
     auto* Panel = std::exchange(activationFocusPanel_, nullptr);
-    if (Panel && !qobject_cast<CGridView*>(Panel->GetFocusView(Panel->CurrentTabIndex()))) {
-        // The active pane may currently host a preview or a system tool.
+    auto* View = Panel ? Panel->GetFocusView(Panel->CurrentTabIndex()) : nullptr;
+    const bool SystemInput = View && (View->GetViewMode() == CViewT::VM_SYSTEM || View->GetViewMode() == CViewT::VM_DETAIL);
+    if (Panel && !SystemInput && !qobject_cast<CGridView*>(View)) {
+        // A passive file preview returns keyboard navigation to the file list.
         auto* Other = Panel == ui.cmpLeftPanel ? ui.cmpRightPanel : ui.cmpLeftPanel;
         auto* Files = qobject_cast<CGridView*>(Other->GetFocusView(Other->CurrentTabIndex()));
         if (Files && Files->isVisible()) Panel = Other;
@@ -169,7 +171,8 @@ void QMainUI::restoreInputFocus()
             if (CurrentValid || Process != GetCurrentProcessId()) return; // Preserve an embedded native viewer too.
         } else if (CurrentValid && (Owner == Current || Owner->isAncestorOf(Current))) return;
     }
-    QPointer<QWidget> Target = CurrentValid ? Current : lastInputFocus_.data();
+    const auto Previous = lastInputFocus_;
+    QPointer<QWidget> Target = CurrentValid ? Current : Previous.data();
     // setFocus alone can be a no-op when Qt remembers the widget but the native
     // input queue has lost its receiver after a dialog/host disappears. Give the
     // keyboard to the main window HWND, as Qt itself does when focusing a widget;
@@ -178,7 +181,11 @@ void QMainUI::restoreInputFocus()
     if (GetFocus() != Root) SetFocus(Root);
     if (Panel) {
         if (Panel != retrieveSrcPanel()) setActivePanel(Panel == ui.cmpRightPanel ? 1 : 0);
-        Panel->SetFocusView(Panel->CurrentTabIndex());
+        if (SystemInput && Previous && (View == Previous || View->isAncestorOf(Previous))
+            && Previous->window() == this && Previous->isVisible() && Previous->isEnabled())
+            Previous->setFocus(Qt::OtherFocusReason);
+        else
+            Panel->SetFocusView(Panel->CurrentTabIndex());
         lastInputFocus_ = QApplication::focusWidget();
     } else if (Target && Target->window() == this && Target->isVisible() && Target->isEnabled()) Target->setFocus(Qt::OtherFocusReason);
     else if (auto* Source = retrieveSrcPanel()) Source->SetFocusView(Source->CurrentTabIndex());
@@ -640,7 +647,9 @@ void QMainUI::oo_notifyCurrentDirectory( const QString& CurrentPath )
 
 void QMainUI::setActivePanel(int Index)
 {
-    currentPanelIndex = Index == 1 ? 1 : 0;
+    Index = Index == 1 ? 1 : 0;
+    if (currentPanelIndex == Index && ui.cmpLeftPanel->property("hc.activePanel").isValid()) return;
+    currentPanelIndex = Index;
     ui.cmpLeftPanel->setActivePanel(currentPanelIndex == 0);
     ui.cmpRightPanel->setActivePanel(currentPanelIndex == 1);
     auto* Panel = currentPanelIndex ? ui.cmpRightPanel : ui.cmpLeftPanel;
@@ -692,6 +701,20 @@ bool QMainUI::eventFilter( QObject* Object, QEvent* Event )
             requestInputFocusRestore(Event->type() == QEvent::WindowActivate);
     }
     const auto Widget = qobject_cast<QWidget*>(Object);
+    if (Widget && Widget->window() == this && (Event->type() == QEvent::ShortcutOverride || Event->type() == QEvent::KeyPress)) {
+        auto* Panel = retrieveSrcPanel();
+        auto* View = Panel ? Panel->GetFocusView(Panel->CurrentTabIndex()) : nullptr;
+        if (View && View->GetViewMode() == CViewT::VM_DETAIL && (Widget == Panel || Panel->isAncestorOf(Widget))) {
+            auto* Key = static_cast<QKeyEvent*>(Event);
+            auto* Commands = TyStCommandMgr::GetInstance();
+            const auto Id = hc::ui::ShortcutCommand(*Key, Commands->Retrieve());
+            if (Id == "hc.tab.close" || Id == "hc.navigate.favorites") {
+                if (Event->type() == QEvent::KeyPress) Commands->ProcessKeyPressEvent(Key, {});
+                Key->accept();
+                return true;
+            }
+        }
+    }
     // A click that activates the window can explicitly choose the other pane.
     if (activationFocusPanel_ && Event->type() == QEvent::MouseButtonPress && Widget && Widget->window() == this) {
         if (ui.cmpLeftPanel->isAncestorOf(Widget)) activationFocusPanel_ = ui.cmpLeftPanel;
@@ -703,8 +726,10 @@ bool QMainUI::eventFilter( QObject* Object, QEvent* Event )
             const auto Reason = static_cast<QFocusEvent*>(Event)->reason();
             if (Reason != Qt::ActiveWindowFocusReason || !lastInputFocus_) lastInputFocus_ = Widget;
         }
-        if (Widget && (Widget == ui.cmpLeftPanel || ui.cmpLeftPanel->isAncestorOf(Widget))) setActivePanel(0);
-        else if (Widget && (Widget == ui.cmpRightPanel || ui.cmpRightPanel->isAncestorOf(Widget))) setActivePanel(1);
+        if (Widget && Widget->window() == this) {
+            if (Widget == ui.cmpLeftPanel || ui.cmpLeftPanel->isAncestorOf(Widget)) setActivePanel(0);
+            else if (Widget == ui.cmpRightPanel || ui.cmpRightPanel->isAncestorOf(Widget)) setActivePanel(1);
+        }
     }
     if ((Event->type() == QEvent::FocusOut && Widget && Widget->window() == this)
         || (Event->type() == QEvent::Hide && Widget && Widget->isWindow() && Widget != this && isAncestorOf(Widget)))

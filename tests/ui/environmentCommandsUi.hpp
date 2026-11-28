@@ -88,7 +88,14 @@ inline void EnvironmentCommandsSmoke(QMainUI* Main)
     QVERIFY(Bridge->ExecuteCommand("hc.systemEnvironment.delete")); QTRY_VERIFY(!Backend->Read(User, "SYNTHETIC_EMPTY"));
     QTRY_VERIFY(!Bridge->Environment()->Busy()); auto* Grid = View->findChild<Qtitan::TreeGrid*>("hc.environment.variables"); QVERIFY(Grid);
     Grid->viewport()->setFocus(); QTest::keyClick(Grid->viewport(), Qt::Key_F, Qt::ControlModifier); QTRY_COMPARE(Finds, 1);
+    QTRY_VERIFY(Grid->viewport()->hasFocus());
+    auto* Tree = View->findChild<Qtitan::TreeGrid*>("hc.environment.scopes"); QVERIFY(Tree);
+    QTest::keyClick(Grid->viewport(), Qt::Key_F6, Qt::ControlModifier);
+    QTRY_VERIFY(Tree->viewport()->hasFocus());
+    QTest::keyClick(Tree->viewport(), Qt::Key_F6, Qt::ControlModifier);
+    QTRY_VERIFY(Grid->viewport()->hasFocus());
     QVERIFY(View->ExecuteCommand("hc.environment.oldProcesses")); QTRY_COMPARE(OldProcesses, 1);
+    QTRY_VERIFY(Grid->viewport()->hasFocus());
     const auto Settings = QFileInfo(hc::settings::AppSettings().FileName()).absolutePath();
     hc::registry::RegistryChangeStore History(QDir(Settings).filePath("environment-backup"));
     EnvironmentProfiles Profiles(QDir(Settings).filePath("environment-profiles.json")); QCOMPARE(Profiles.Load(History), quint32(0));

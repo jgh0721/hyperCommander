@@ -883,10 +883,9 @@ bool CommandUiBridge::DispatchFolder(const QModelIndex& Index)
 
 bool CommandUiBridge::systemTabCommand(const CommandInvocation& Invocation) const
 {
-    // 프로세스·서비스 보기가 덮은 탭은 PanelModel이 거르므로 문맥에 탭 ID가 없다.
-    // 그래도 탭 명령은 파일 모델 없이 현재 패널에서 처리한다.
-    return Invocation.id_.starts_with("hc.tab.") && Invocation.context_.tabId_.empty()
-        && activePanel_ && activePanel_->HasSystemToolView();
+    if (!Invocation.id_.starts_with("hc.tab.") || !Invocation.context_.tabId_.empty() || !activePanel_) return false;
+    const auto* View = activePanel_->GetFocusView(activePanel_->CurrentTabIndex());
+    return View && (View->GetViewMode() == CViewT::VM_SYSTEM || View->GetViewMode() == CViewT::VM_DETAIL);
 }
 
 CFSModel* CommandUiBridge::findModel(const std::string& TabId) const
@@ -2131,8 +2130,8 @@ void CommandUiBridge::createCommandUi()
     });
     QuickFind->setParent(this);
     const auto SyncFind = [QuickFind] { QuickFind->Synchronize(); };
-    for (auto* Panel : Window->findChildren<CmpPanel*>()) connect(Panel, &CmpPanel::sigNavigationStateChanged, this, [this, SyncFind] {
-        SyncFind(); refreshActionState();
+    for (auto* Panel : Window->findChildren<CmpPanel*>()) connect(Panel, &CmpPanel::sigNavigationStateChanged, this, [this, Panel, SyncFind] {
+        if (!activePanel_ || Panel == activePanel_) { SyncFind(); refreshActionState(); }
     });
     for (auto* Panel : Window->findChildren<CmpPanel*>()) connect(Panel, &CmpPanel::sigEnvironmentCommandRequested, this, [this, Panel](const QString& Id) {
         if (Panel == activePanel_ && environmentCommands_) environmentCommands_->Execute(Id);

@@ -4,6 +4,7 @@
 #include "HyperCommander/UIs/Components/cmpRegistryDetailView.hpp"
 #include "HyperCommander/UIs/registryEditors.hpp"
 /// 외부 라이브러리
+#include <fmwidgets/PanelTabStrip.h>
 #include <fmwidgets/ValueInputs.h>
 /// 플랫폼/프레임워크 헤더파일( Windows, Boost, Qt, ... )
 #include <QProcess>
@@ -35,6 +36,10 @@ inline void RegistryFocusSmoke(QMainUI* Main, const std::function<bool(HWND)>& A
     QVERIFY(Bridge->ExecuteCommand("hc.registry.edit"));
     QTRY_VERIFY(qobject_cast<CRegistryDetailView*>(Right->GetFocusView(Right->CurrentTabIndex())));
     Detail = qobject_cast<CRegistryDetailView*>(Right->GetFocusView(Right->CurrentTabIndex()));
+    auto* Strip = Right->findChild<fm::ui::PanelTabStrip*>(); QVERIFY(Strip);
+    auto* Tabs = Strip->tabBar();
+    QCOMPARE(Tabs->tabText(Tabs->currentIndex()), QStringLiteral("레지스트리 상세"));
+    QTRY_VERIFY(Tabs->rect().contains(Tabs->tabRect(Tabs->currentIndex())));
     auto* Text = Detail->Editor()->findChild<fm::ui::TextField*>("hc.registry.text"); QVERIFY(Text);
     Text->setText("draft"); Text->setFocus(); Text->setCursorPosition(Text->text().size());
     QTRY_VERIFY(Text->hasFocus()); QTRY_VERIFY(Text->height() < 100);
@@ -99,4 +104,40 @@ inline void RegistryFocusSmoke(QMainUI* Main, const std::function<bool(HWND)>& A
     QTRY_VERIFY(Text->hasFocus()); Text->setCursorPosition(Text->text().size());
     QVERIFY(TypeX()); QTRY_COMPARE(Text->text(), QString("draftxxx"));
     QVERIFY(Backend.Read(Key, "focus").value == Original);
+
+    QDialog Dialog(Main);
+    Dialog.setWindowModality(Qt::WindowModal);
+    Dialog.show();
+    QTRY_VERIFY(Dialog.isActiveWindow());
+    Dialog.accept();
+    QTRY_VERIFY(Text->hasFocus());
+    QVERIFY(TypeX()); QTRY_COMPARE(Text->text(), QString("draftxxxx"));
+
+    auto* Tree = View->findChild<Qtitan::TreeGrid*>("hc.registry.keys"); QVERIFY(Tree);
+    Grid->viewport()->setFocus();
+    QTest::keyClick(Grid->viewport(), Qt::Key_F6, Qt::ControlModifier);
+    QTRY_VERIFY(Tree->viewport()->hasFocus());
+    QTest::keyClick(Tree->viewport(), Qt::Key_F6, Qt::ControlModifier);
+    QTRY_VERIFY(Grid->viewport()->hasFocus());
+
+    Text->setFocus();
+    bool FavoritesOpened = false;
+    QTimer FindMenu;
+    QObject::connect(&FindMenu, &QTimer::timeout, Main, [&] {
+        if (auto* Menu = qobject_cast<QMenu*>(QApplication::activePopupWidget()); Menu && Menu->objectName() == "hc.directoryHotList") {
+            FavoritesOpened = true;
+            Menu->close();
+        }
+    });
+    FindMenu.start(10);
+    QTimer::singleShot(3000, &FindMenu, [] { if (auto* Popup = QApplication::activePopupWidget()) Popup->close(); });
+    QTest::keyClick(Text, Qt::Key_G, Qt::ControlModifier);
+    QTRY_VERIFY(FavoritesOpened);
+    QTRY_VERIFY(Text->hasFocus());
+    Detail->Editor()->Discard();
+    const auto TabCount = Tabs->count();
+    QTest::keyClick(Text, Qt::Key_W, Qt::ControlModifier);
+    QTRY_VERIFY(qobject_cast<CGridView*>(Right->GetFocusView(Right->CurrentTabIndex())));
+    QCOMPARE(Tabs->count(), TabCount);
+    QVERIFY(Right->property("hc.activePanel").toBool());
 }

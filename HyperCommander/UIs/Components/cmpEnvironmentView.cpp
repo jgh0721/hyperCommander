@@ -87,7 +87,7 @@ CEnvironmentView::CEnvironmentView(QWidget* Parent, EnvironmentSession* Session)
         auto* Button = new fm::ui::Button(Pair.first, this); Button->setCompact(true); Bar->addWidget(Button);
         connect(Button, &QPushButton::clicked, this, [this, Command = QString::fromLatin1(Pair.second)] { emit sigCommandRequested(Command); });
     }
-    notice_ = new fm::ui::Label(tr("저장 전 변경 내용을 확인합니다. 이미 실행 중인 프로그램의 환경은 자동으로 바뀌지 않습니다."), fm::ui::Label::Help, this);
+    notice_ = new fm::ui::Label(tr("저장 전 변경 내용을 확인합니다. 이미 실행 중인 프로그램의 환경은 자동으로 바뀌지 않습니다."), fm::ui::Label::Description, this);
     notice_->setWordWrap(true); notice_->setObjectName("hc.environment.notice"); Layout->addWidget(notice_);
     splitter_ = new QSplitter(this); Layout->addWidget(splitter_, 1);
     treeGrid_ = new Qtitan::TreeGrid(splitter_); itemsGrid_ = new Qtitan::TreeGrid(splitter_); historyGrid_ = new Qtitan::TreeGrid(splitter_);
@@ -110,7 +110,8 @@ CEnvironmentView::CEnvironmentView(QWidget* Parent, EnvironmentSession* Session)
     connect(itemsView_, &Qtitan::GridViewBase::rowDblClicked, this, [this] { ExecuteCommand("hc.environment.activate"); });
     connect(session_, &EnvironmentSession::Changed, this, &CEnvironmentView::rebuild);
     connect(session_, &EnvironmentSession::LoadingChanged, this, &CEnvironmentView::sigSummaryChanged);
-    SetScope(EnvironmentViewScope::User); session_->Refresh();
+    SetScope(EnvironmentViewScope::User);
+    if (Session) session_->Refresh();
 }
 CEnvironmentView::~CEnvironmentView() { if (pathCancel_) pathCancel_->store(true); }
 void CEnvironmentView::configure(Qtitan::TreeGrid* Grid, Qtitan::GridTreeView* View, QAbstractItemModel* Model, bool Tree)
@@ -121,6 +122,7 @@ void CEnvironmentView::configure(Qtitan::TreeGrid* Grid, Qtitan::GridTreeView* V
     View->options().setFocusFollowsMouse(false); View->options().setKeepFocusedRow(true);
     View->tableOptions().setRowsQuickSelection(false); View->tableOptions().setColumnsQuickCustomization(false);
     View->tableOptions().setColumnsQuickMenuVisible(false); View->setFileManagerMode(true);
+    useFileRowFocus(View);
     for (int I = 0; I < Model->columnCount(); ++I) {
         auto* Column = static_cast<Qtitan::GridTableColumn*>(View->addColumn(I, Model->headerData(I, Qt::Horizontal).toString()));
         Column->setWidth(I == 0 ? 190 : 230);
@@ -371,6 +373,11 @@ bool CEnvironmentView::ExecuteCommand(const QString& Command)
     if (Command == "hc.navigate.back") { Back(); return true; }
     if (Command == "hc.navigate.forward") { Forward(); return true; }
     if (Command == "hc.systemEnvironment.scopeTree") { ToggleTree(); return true; }
+    if (Command == "hc.systemEnvironment.focusTreeOrItems") {
+        if (treeGrid_->isAncestorOf(QApplication::focusWidget())) EnsureKeyboardFocusOnView();
+        else { treeGrid_->show(); treeGrid_->viewport()->setFocus(Qt::ShortcutFocusReason); }
+        return true;
+    }
     if (Command == "hc.systemEnvironment.copy") { const auto* Row = Current(); if (Row) QApplication::clipboard()->setText(Row->name_ + '=' + Row->text_); return true; }
     if (Command.startsWith("hc.systemEnvironment.") || Command.startsWith("hc.environment.") || Command == "hc.viewer.quick") { emit sigCommandRequested(Command); return true; }
     return false;

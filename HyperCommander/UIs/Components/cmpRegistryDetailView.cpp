@@ -31,7 +31,7 @@ using namespace hc::registry;
 
 CRegistryDetailView::CRegistryDetailView(QWidget* Parent) : CViewT(Parent)
 {
-    viewMode_ = VM_SYSTEM; setObjectName("hc.registry.detail");
+    viewMode_ = VM_DETAIL; setObjectName("hc.registry.detail");
     auto* Layout = new QVBoxLayout(this); Layout->setContentsMargins(12, 8, 12, 8);
     const auto Label = [this] {
         auto* Result = new fm::ui::Label({}, fm::ui::Label::Help, this);

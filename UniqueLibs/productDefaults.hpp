@@ -421,6 +421,7 @@ DECLARE_CMD( BuiltInCMD_Navigate_Registry, QObject::tr("탐색"), "hc.navigate.s
 DECLARE_CMD( BuiltInCMD_System_Registry, QObject::tr("시스템"), "hc.system.registry.open", Qt::Key_unknown, QObject::tr("레지스트리 보기 열기") );
 DECLARE_CMD( BuiltInCMD_Registry_open, QObject::tr("레지스트리"), "hc.registry.open", Qt::Key_unknown, QObject::tr("열기") );
 DECLARE_CMD( BuiltInCMD_Registry_parent, QObject::tr("레지스트리"), "hc.registry.parent", Qt::Key_unknown, QObject::tr("상위 키") );
+DECLARE_CMD( BuiltInCMD_Registry_focusTreeOrItems, QObject::tr("레지스트리"), "hc.registry.focusTreeOrItems", Qt::Key_unknown, QObject::tr("키 트리와 항목 목록 사이 포커스 이동") );
 DECLARE_CMD( BuiltInCMD_Registry_tree, QObject::tr("레지스트리"), "hc.registry.tree", Qt::Key_unknown, QObject::tr("키 트리") );
 DECLARE_CMD( BuiltInCMD_Registry_follow, QObject::tr("레지스트리"), "hc.registry.follow", Qt::Key_unknown, QObject::tr("연결 따라가기") );
 DECLARE_CMD( BuiltInCMD_Registry_address, QObject::tr("레지스트리"), "hc.registry.address", Qt::Key_unknown, QObject::tr("주소 입력") );
@@ -474,6 +475,7 @@ DECLARE_CMD( BuiltInCMD_Environment_addEntry, QObject::tr("환경 변수"), "hc.
 DECLARE_CMD( BuiltInCMD_Environment_delete, QObject::tr("환경 변수"), "hc.systemEnvironment.delete", Qt::Key_unknown, QObject::tr("삭제") );
 DECLARE_CMD( BuiltInCMD_Environment_follow, QObject::tr("환경 변수"), "hc.systemEnvironment.follow", Qt::Key_unknown, QObject::tr("출처 따라가기") );
 DECLARE_CMD( BuiltInCMD_Environment_findCommand, QObject::tr("환경 변수"), "hc.systemEnvironment.findCommand", Qt::Key_unknown, QObject::tr("명령 찾기") );
+DECLARE_CMD( BuiltInCMD_Environment_focusTreeOrItems, QObject::tr("환경 변수"), "hc.systemEnvironment.focusTreeOrItems", Qt::Key_unknown, QObject::tr("범위 트리와 항목 목록 사이 포커스 이동") );
 DECLARE_CMD( BuiltInCMD_Environment_scopeTree, QObject::tr("환경 변수"), "hc.systemEnvironment.scopeTree", Qt::Key_unknown, QObject::tr("범위 트리") );
 DECLARE_CMD( BuiltInCMD_Environment_copy, QObject::tr("환경 변수"), "hc.systemEnvironment.copy", Qt::Key_unknown, QObject::tr("이름=값 복사") );
 DECLARE_CMD( BuiltInCMD_Environment_undo, QObject::tr("환경 변수"), "hc.systemEnvironment.undo", Qt::Key_unknown, QObject::tr("되돌리기") );
@@ -494,6 +496,7 @@ inline const QVector<TyHC_COMMAND> GlobalBuiltInCMDs = {
     BuiltInCMD_Environment_follow,
     BuiltInCMD_Environment_findCommand,
     BuiltInCMD_Environment_scopeTree,
+    BuiltInCMD_Environment_focusTreeOrItems,
     BuiltInCMD_Environment_copy,
     BuiltInCMD_Environment_undo,
     BuiltInCMD_Environment_redo,
@@ -503,6 +506,7 @@ inline const QVector<TyHC_COMMAND> GlobalBuiltInCMDs = {
     BuiltInCMD_Registry_open,
     BuiltInCMD_Registry_parent,
     BuiltInCMD_Registry_tree,
+    BuiltInCMD_Registry_focusTreeOrItems,
     BuiltInCMD_Registry_follow,
     BuiltInCMD_Registry_address,
     BuiltInCMD_Registry_rename,
@@ -1020,7 +1024,7 @@ namespace hc::defaults
                 {K(Qt::Key_F2), "hc.systemEnvironment.rename"}, {K(Qt::Key_F3), "hc.systemEnvironment.describe"}, {K(Qt::Key_F4), "hc.systemEnvironment.edit"},
                 {K(Qt::ShiftModifier, Qt::Key_F4), "hc.systemEnvironment.new"}, {K(Qt::Key_F6), "hc.systemEnvironment.moveScope"}, {K(Qt::Key_F7), "hc.systemEnvironment.addEntry"},
                 {K(Qt::Key_F8), "hc.systemEnvironment.delete"}, {K(Qt::Key_Delete), "hc.systemEnvironment.delete"}, {K(Qt::ControlModifier, Qt::Key_Return), "hc.systemEnvironment.follow"},
-                {K(Qt::AltModifier, Qt::Key_F10), "hc.systemEnvironment.scopeTree"}, {K(Qt::ControlModifier, Qt::Key_C), "hc.systemEnvironment.copy"},
+                {K(Qt::AltModifier, Qt::Key_F10), "hc.systemEnvironment.scopeTree"}, {K(Qt::ControlModifier, Qt::Key_F6), "hc.systemEnvironment.focusTreeOrItems"}, {K(Qt::ControlModifier, Qt::Key_C), "hc.systemEnvironment.copy"},
                 {K(Qt::ControlModifier, Qt::Key_Z), "hc.systemEnvironment.undo"}, {K(Qt::ControlModifier, Qt::Key_Y), "hc.systemEnvironment.redo"}, {K(Qt::Key_Space), "hc.systemEnvironment.profileToggle"}};
         if (Scope == "registryView")
             return {{K(Qt::Key_Return), "hc.registry.open"}, {K(Qt::Key_Enter), "hc.registry.open"},
@@ -1034,7 +1038,7 @@ namespace hc::defaults
                 {K(Qt::ControlModifier, Qt::Key_7), "hc.registry.favorite.7"},
                 {K(Qt::ControlModifier, Qt::Key_8), "hc.registry.favorite.8"},
                 {K(Qt::ControlModifier, Qt::Key_9), "hc.registry.favorite.9"},
-                {K(Qt::Key_Backspace), "hc.registry.parent"}, {K(Qt::AltModifier, Qt::Key_F10), "hc.registry.tree"},
+                {K(Qt::Key_Backspace), "hc.registry.parent"}, {K(Qt::AltModifier, Qt::Key_F10), "hc.registry.tree"}, {K(Qt::ControlModifier, Qt::Key_F6), "hc.registry.focusTreeOrItems"},
                 {K(Qt::ControlModifier, Qt::Key_Return), "hc.registry.follow"},
                 {K(Qt::ControlModifier, Qt::Key_L), "hc.registry.address"}, {K(Qt::AltModifier, Qt::Key_D), "hc.registry.address"},
                 {K(Qt::Key_F2), "hc.registry.rename"}, {K(Qt::Key_F3), "hc.registry.describe"}, {K(Qt::Key_F4), "hc.registry.edit"},

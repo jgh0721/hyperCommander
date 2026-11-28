@@ -577,6 +577,16 @@ void CmpPanel::NextTab()
 
 void CmpPanel::CloseTab()
 {
+    const int Current = CurrentTabIndex();
+    if (const auto* View = GetFocusView(Current); View && View->GetViewMode() == CViewT::VM_DETAIL) {
+        if (CloseQuickView(Current)) {
+            syncPanelChrome();
+            processPanelStatusText();
+            processVolumeStatusText({});
+            SetFocusView(Current);
+        }
+        return;
+    }
     // 하나뿐인 탭은 닫지 않는다. 그 탭을 덮은 프로세스·서비스 보기만 걷어 파일 목록으로 돌아간다.
     if( ui.tabWidget->count() == 1 && HasSystemToolView() ) { HideSystemView(); return; }
     closeTabAt( ui.tabWidget->currentIndex() );
@@ -621,7 +631,8 @@ void CmpPanel::SetFocusView( int TabIndex )
     if( View == nullptr )
         return;
 
-    if( View->GetViewMode() == CViewT::VM_GRID || View->GetViewMode() == CViewT::VM_SYSTEM || View->GetViewMode() == CViewT::VM_QUICK )
+    if( View->GetViewMode() == CViewT::VM_GRID || View->GetViewMode() == CViewT::VM_SYSTEM || View->GetViewMode() == CViewT::VM_QUICK
+        || View->GetViewMode() == CViewT::VM_DETAIL )
         View->EnsureKeyboardFocusOnView();
 }
 
@@ -742,8 +753,23 @@ CRegistryView* CmpPanel::ShowRegistryView()
 
 void CmpPanel::applySystemTitle( int Index )
 {
+    if (const auto* Detail = qobject_cast<const CRegistryDetailView*>(GetFocusView(Index))) {
+        const auto Title = tr("레지스트리 상세");
+        const auto Tip = Detail->Location() ? Detail->Location()->Path() : Title;
+        if (ui.tabWidget->tabText(Index) != Title) ui.tabWidget->setTabText(Index, Title);
+        if (ui.tabWidget->tabToolTip(Index) != Tip) ui.tabWidget->setTabToolTip(Index, Tip);
+        return;
+    }
+    if (qobject_cast<const CEnvironmentDetailView*>(GetFocusView(Index))) {
+        const auto Title = tr("환경 변수 상세");
+        if (ui.tabWidget->tabText(Index) != Title) ui.tabWidget->setTabText(Index, Title);
+        if (ui.tabWidget->tabToolTip(Index) != Title) ui.tabWidget->setTabToolTip(Index, Title);
+        return;
+    }
     if (const auto* Environment = EnvironmentView(Index)) {
-        ui.tabWidget->setTabText(Index, tr("환경 변수")); ui.tabWidget->setTabToolTip(Index, Environment->PathText()); return;
+        if (ui.tabWidget->tabText(Index) != tr("환경 변수")) ui.tabWidget->setTabText(Index, tr("환경 변수"));
+        if (ui.tabWidget->tabToolTip(Index) != Environment->PathText()) ui.tabWidget->setTabToolTip(Index, Environment->PathText());
+        return;
     }
     if (const auto* Registry = RegistryView(Index)) {
         if (ui.tabWidget->tabText(Index) != tr("레지스트리")) ui.tabWidget->setTabText(Index, tr("레지스트리"));
@@ -1233,7 +1259,11 @@ void CmpPanel::ChangeCurrentPath( const QString& Path, const QString& Parameter 
 {
     Q_UNUSED(Parameter);
     const auto State = retrieveFocusState(); if (!State || !State->Model || Path.trimmed().isEmpty()) return;
-    if (State->SystemView) HideSystemView(ui.tabWidget->currentIndex());
+    const int Index = CurrentTabIndex();
+    const bool DetailShown = State->QuickView && State->QuickView->GetViewMode() == CViewT::VM_DETAIL;
+    if (DetailShown && !CloseQuickView(Index)) return;
+    if (State->SystemView) HideSystemView(Index);
+    if (DetailShown) SetFocusView(Index);
     auto* Model = static_cast<CFSModel*>(State->Model);
     const bool WasSearch = Model->IsSearchResults();
     if (WasSearch) StopEverythingSearch(false);
@@ -2119,21 +2149,20 @@ void CmpPanel::navigateHistoryIndex(int Index)
 void CmpPanel::syncPanelChrome()
 {
     if (!tabs_) return;
+    applySystemTitle(CurrentTabIndex());
     auto* Bar = tabs_->tabBar(); QSignalBlocker Blocker(Bar);
     while (Bar->count() > vecTabStates.size()) Bar->removeTab(Bar->count() - 1);
     for (int Index = 0; Index < vecTabStates.size(); ++Index) {
         if (Index >= Bar->count()) Bar->addTab(ui.tabWidget->tabText(Index));
-        Bar->setTabText(Index, ui.tabWidget->tabText(Index)); Bar->setTabToolTip(Index, ui.tabWidget->tabToolTip(Index));
-        Bar->setTabData(Index, vecTabStates[Index]->workspace_.id_);
+        if (Bar->tabText(Index) != ui.tabWidget->tabText(Index)) Bar->setTabText(Index, ui.tabWidget->tabText(Index));
+        if (Bar->tabToolTip(Index) != ui.tabWidget->tabToolTip(Index)) Bar->setTabToolTip(Index, ui.tabWidget->tabToolTip(Index));
+        if (Bar->tabData(Index) != vecTabStates[Index]->workspace_.id_) Bar->setTabData(Index, vecTabStates[Index]->workspace_.id_);
         vecTabStates[Index]->Index = Index;
     }
     Bar->setCurrentIndex(ui.tabWidget->currentIndex());
-    Bar->setMaximumWidth(std::max(30, Bar->sizeHint().width()));
     const auto State = retrieveFocusState();
-    path_->parentWidget()->setVisible(!RegistryView() && !EnvironmentView());
-    if (const auto* Environment = EnvironmentView()) {
-        path_->SetBreadcrumbsEnabled(false); path_->setFullPath(Environment->PathText(), false); viewMode_->setVisible(false); drive_->setText(tr("환경 변수")); historyButton_->setEnabled(false); emit sigNavigationStateChanged(); return;
-    }
+    const bool DetailShown = State && State->QuickView && State->QuickView->GetViewMode() == CViewT::VM_DETAIL;
+    path_->parentWidget()->setVisible(DetailShown || (!RegistryView() && !EnvironmentView()));
     if (State && qobject_cast<CEnvironmentDetailView*>(State->QuickView)) {
         path_->setFullPath(tr("환경 변수 상세"), false); viewMode_->setVisible(false); drive_->setText(tr("환경 변수 상세")); historyButton_->setEnabled(false); emit sigNavigationStateChanged(); return;
     }
@@ -2142,11 +2171,10 @@ void CmpPanel::syncPanelChrome()
         path_->setFullPath(Detail->Location() ? Detail->Location()->Path() : tr("레지스트리 상세"), false);
         viewMode_->setVisible(false); drive_->setText(tr("레지스트리 상세"));
         historyButton_->setEnabled(false); ui.lblVolumeStatus->clear();
-        ui.tabWidget->setTabText(CurrentTabIndex(), tr("레지스트리 상세"));
-        ui.tabWidget->setTabToolTip(CurrentTabIndex(), Detail->Location() ? Detail->Location()->Path() : tr("레지스트리 상세"));
-        Bar->setTabText(CurrentTabIndex(), tr("레지스트리 상세"));
-        Bar->setTabToolTip(CurrentTabIndex(), ui.tabWidget->tabToolTip(CurrentTabIndex()));
         emit sigNavigationStateChanged(); return;
+    }
+    if (const auto* Environment = EnvironmentView()) {
+        path_->SetBreadcrumbsEnabled(false); path_->setFullPath(Environment->PathText(), false); viewMode_->setVisible(false); drive_->setText(tr("환경 변수")); historyButton_->setEnabled(false); emit sigNavigationStateChanged(); return;
     }
     if (const auto* Registry = RegistryView()) {
         path_->SetBreadcrumbsEnabled(false); path_->setFullPath(Registry->PathText(), false);
@@ -2459,9 +2487,6 @@ void CmpPanel::processPanelStatusText()
 {
     if (ui.tabWidget->currentIndex() < 0 || ui.tabWidget->currentIndex() >= vecTabStates.size()) return;
     const auto& State = retrieveFocusState();
-    if (const auto* Environment = EnvironmentView()) {
-        ui.lblStatus->setText(Environment->SummaryText()); if (status_) { status_->setLeftText(Environment->StatusLeft()); status_->setRightText(Environment->StatusRight()); } applySystemTitle(CurrentTabIndex()); return;
-    }
     if (State && qobject_cast<CEnvironmentDetailView*>(State->QuickView)) { ui.lblStatus->setText(tr("환경 변수 상세")); if (status_) { status_->setLeftText(tr("환경 변수 상세")); status_->setRightText({}); } return; }
     if (const auto* Detail = State ? qobject_cast<CRegistryDetailView*>(State->QuickView) : nullptr) {
         const auto Text = Detail->Location() ? Detail->Location()->Path() : tr("레지스트리 상세");
@@ -2469,13 +2494,17 @@ void CmpPanel::processPanelStatusText()
         if (status_) { status_->setLeftText(tr("레지스트리 상세")); status_->setRightText({}); status_->setToolTip(Text); }
         return;
     }
+    if (const auto* Environment = EnvironmentView()) {
+        ui.lblStatus->setText(Environment->SummaryText()); if (status_) { status_->setLeftText(Environment->StatusLeft()); status_->setRightText(Environment->StatusRight()); } applySystemTitle(CurrentTabIndex()); return;
+    }
     if (const auto* Registry = RegistryView()) {
         ui.lblStatus->setText(Registry->SummaryText());
         if (status_) { status_->setLeftText(Registry->StatusLeft()); status_->setRightText(Registry->StatusRight()); status_->setToolTip(Registry->SummaryText()); }
         const int Current = ui.tabWidget->currentIndex(); applySystemTitle(Current);
         if (tabs_ && Current < tabs_->tabBar()->count()) {
-            tabs_->tabBar()->setTabText(Current, ui.tabWidget->tabText(Current));
-            tabs_->tabBar()->setTabToolTip(Current, ui.tabWidget->tabToolTip(Current));
+            auto* Bar = tabs_->tabBar();
+            if (Bar->tabText(Current) != ui.tabWidget->tabText(Current)) Bar->setTabText(Current, ui.tabWidget->tabText(Current));
+            if (Bar->tabToolTip(Current) != ui.tabWidget->tabToolTip(Current)) Bar->setTabToolTip(Current, ui.tabWidget->tabToolTip(Current));
         }
         if (path_) path_->setFullPath(Registry->PathText(), false);
         return;
