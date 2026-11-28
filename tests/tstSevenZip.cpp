@@ -78,12 +78,14 @@ class SevenZipTests : public QObject {
 private slots:
     void extractAndOtherJobsUnderSameParent_data() {
         QTest::addColumn<bool>("Separate");
-        QTest::newRow("separate-folder") << true;
-        QTest::newRow("shared-folder") << false;
+        QTest::addColumn<bool>("ChangeLater");
+        QTest::newRow("separate-folder") << true << false;
+        QTest::newRow("shared-folder") << false << false;
+        QTest::newRow("changed-while-queued") << false << true;
     }
     void extractAndOtherJobsUnderSameParent() {
         using namespace hc::operations;
-        QFETCH(bool, Separate);
+        QFETCH(bool, Separate); QFETCH(bool, ChangeLater);
         QTemporaryDir Input, Directory;
         QVERIFY(Input.isValid() && Directory.isValid());
         const auto Archive = Directory.filePath("[series] show.zip");
@@ -125,13 +127,27 @@ private slots:
         auto Source = Reader->Resolve(At(Archive), {}).get();
         QVERIFY(Source.HasValue());
         ExtractRequest Request;
-        Request.archives_ = {{Source.Value(), Reader, {}}};
+        const auto Neighbour = [&](const QString& Name) {
+            const auto Path = Directory.filePath(Name + ".zip");
+            if (!Put(Input.filePath(Name), "neighbour")) return QString{};
+            auto Made = Backend->Update({Path.toStdString(), Input.path().toStdString(), {Name.toStdString()}}, {});
+            return Made.HasValue() ? Path : QString{};
+        };
+        const auto Before = Neighbour("before"), Later = Neighbour("later");
+        QVERIFY(!Before.isEmpty() && !Later.isEmpty());
+        auto First = Reader->Resolve(At(Before), {}).get(), Last = Reader->Resolve(At(Later), {}).get();
+        QVERIFY(First.HasValue() && Last.HasValue() && Last.Value().id_.revision_);
+        if (ChangeLater) {
+            Last.Value().hints_["nativeListingRevision"] = Last.Value().id_.revision_->token_;
+            Last.Value().id_.revision_.reset();
+        }
+        Request.archives_ = {{First.Value(), Reader, {}}, {Source.Value(), Reader, {}}, {Last.Value(), Reader, {}}};
         Request.sourceRoot_ = Request.destination_ = At(Directory.path());
         Request.writer_ = Writer;
         Request.separateFolders_ = Separate;
-        auto ArchiveReader = MakeWcxReadProvider({}, {LocatorKind::Archive, Source.Value().locator_.root_, {{"wcx", "/"}}},
-            Directory.path().toStdString(), Backend);
-        Request.readers_ = [ArchiveReader](const auto&) { return std::vector{ArchiveReader}; };
+        Request.readers_ = [Backend, Base = Directory.path().toStdString()](const EntrySnapshot& Entry) {
+            return std::vector{MakeWcxReadProvider({}, {LocatorKind::Archive, Entry.locator_.root_, {{"wcx", "/"}}}, Base, Backend)};
+        };
         auto Prepared = PrepareExtract(std::move(Request));
         QVERIFY(Prepared.HasValue());
         JobScheduler Scheduler(std::make_shared<hc::commands::EventHub>(), 2);
@@ -144,6 +160,11 @@ private slots:
         const auto Question = Snapshot().interaction_;
         QVERIFY(Question && Question->kind_ == InteractionKind::Overwrite);
 
+        for (const auto& Free : {Before, Later}) {
+            const auto Old = QDir::toNativeSeparators(Free).toStdWString(), New = Old + L".moving";
+            QVERIFY(MoveFileW(Old.c_str(), New.c_str()));
+            QVERIFY(MoveFileW(New.c_str(), Old.c_str()));
+        }
         using Operation = hc::operations::FileOperation;
         class SingleSelection final : public ISelectionManifest {
         public:
@@ -208,9 +229,16 @@ private slots:
         QVERIFY(RenameIntoOutput.HasValue());
         QTRY_COMPARE(Scheduler.Snapshot(RenameIntoOutput.Value().id_).Value().wait_.jobId_, Extract.Value().id_);
         QVERIFY(Scheduler.Cancel(RenameIntoOutput.Value().id_).HasValue());
+        if (ChangeLater) QVERIFY(Put(Later, "changed archive"));
         QVERIFY(Scheduler.Reply(Extract.Value().id_, {Question->id_, InteractionChoice::Replace}).HasValue());
-        QTRY_COMPARE(Snapshot().state_, JobState::Completed);
+        QTRY_COMPARE(Snapshot().state_, ChangeLater ? JobState::Failed : JobState::Completed);
+        if (ChangeLater) {
+            QVERIFY(Snapshot().error_ && Snapshot().error_->category_ == ErrorCategory::StaleRevision);
+            QVERIFY(!QFileInfo::exists(Directory.filePath("later")));
+        }
         QCOMPARE(Read(Output + "/item.txt"), QByteArray("extracted"));
+        QCOMPARE(Read(Directory.filePath(Separate ? "before/before" : "before")), QByteArray("neighbour"));
+        if (!ChangeLater) QCOMPARE(Read(Directory.filePath(Separate ? "later/later" : "later")), QByteArray("neighbour"));
         QCOMPARE(Read(Output + "/nested/metadata.txt"), QByteArray("metadata"));
         QCOMPARE(QFileInfo(Output + "/nested").lastModified().toMSecsSinceEpoch(), Modified);
         for (const auto& Path : {Output + "/nested", Output + "/nested/metadata.txt"}) {

@@ -15,20 +15,18 @@ namespace hc::archive {
 using namespace storage;
 using namespace operations;
 namespace {
-std::string CreatorLane(const plugins::ArchiveCreatorDescriptor& Creator) {
-    // External creators can share mutable INI/package settings.
-    if (Creator.kind_ == plugins::ArchiveCreatorKind::Wcx || Creator.kind_ == plugins::ArchiveCreatorKind::DopusVfs)
-        return "archive-creator:" + Creator.id_;
-    return {};
-}
 class CreateTask final : public IJobTask {
 public:
-    explicit CreateTask(CreateJobRequest Request) : request_(std::move(Request)) { if (qEnvironmentVariableIsSet("HC_ARCHIVE_TIMINGS")) elapsed_.start(); }
+    CreateTask(CreateJobRequest Request, JobLanes Sources) : request_(std::move(Request)), sourceLanes_(std::move(Sources)) { if (qEnvironmentVariableIsSet("HC_ARCHIVE_TIMINGS")) elapsed_.start(); }
     JobStep Advance(JobStepContext Context) override
     {
         const auto StartPhase = phase_;
+        const auto StartGroup = group_;
         const auto Start = elapsed_.isValid() ? elapsed_.nsecsElapsed() : 0;
         auto Step = advance(std::move(Context));
+        if (group_ != StartGroup && separateOutputClaims() && !IsTerminal(Step.next_)) {
+            Step.narrowedWrites_ = sourceLanes_.writes_;
+        }
         if (elapsed_.isValid()) phaseNs_[size_t(StartPhase)] += elapsed_.nsecsElapsed() - Start;
         if (!Step.progress_) Step.progress_ = JobProgress{};
         present(*Step.progress_);
@@ -80,8 +78,7 @@ public:
         if (phase_ == Phase::Plan) {
             if (aheadFailure_) return failed(std::move(*aheadFailure_));
             auto Step = planner_->Advance(Context);
-            if (Step.nextLanes_)
-                if (auto Lane = CreatorLane(request_.creator_.descriptor_); !Lane.empty()) Step.nextLanes_->writes_.push_back(std::move(Lane));
+            if (Step.nextLanes_ && separateOutputClaims()) sourceLanes_ = *Step.nextLanes_;
             if (auto Ready = planner_->TakeReadyOutput()) {
                 totalOutputs_ = planner_->OutputCount();
                 outputs_.push_back(std::move(*Ready));
@@ -97,6 +94,13 @@ public:
         if (group_ >= outputs_.size()) return JobStep{JobState::Completed};
         auto& Plan = outputs_[group_];
         if (phase_ == Phase::Initialize) {
+            if (separateOutputClaims() && claimedGroup_ != group_) {
+                claimedGroup_ = group_;
+                JobStep Step{JobState::Preparing};
+                Step.nextLanes_ = sourceLanes_;
+                Step.nextLanes_->writes_.push_back(FileOperationLane(Plan.destination_));
+                return Step;
+            }
             if (Plan.entries_.empty() && Plan.skippedEmpty_) { auto Step = progress("출력 건너뛰기"); Step.item_ = ItemOutcome{Serialize(Plan.destination_), ItemOutcome::Status::Skipped}; ++group_; return Step; }
             auto Reader = MakeNativeReadProvider(Plan.destination_.kind_); writer_ = MakeNativeWritableStorage(Plan.destination_.kind_, Reader);
             auto Existing = writer_->Inspect(Plan.destination_, Context.operation_); if (!Existing.HasValue()) return failed(Existing.Failure());
@@ -279,7 +283,13 @@ public:
                     } catch (...) { aheadFailure_ = Error{ErrorCategory::Internal, "archive-create-prefetch"}; }
                 });
             }
-            auto Prepared = CreatePreparedArchive(request_.creator_, Settings, request_.value_.format_, Plan, temp_->FilePath("input"), temp_->Path(), Operation, sevenZip_);
+            auto Prepared = CreatePreparedArchive(request_.creator_, Settings, request_.value_.format_, Plan, temp_->FilePath("input"), temp_->Path(), Operation, sevenZip_, true);
+            if (!Prepared.HasValue() && Prepared.Failure().code_ == "archive-create-settings-busy") {
+                auto Step = progress("압축 플러그인 대기");
+                Step.deferFor_ = std::chrono::milliseconds(50);
+                Step.yieldSlot_ = true;
+                return Step;
+            }
             if (!Prepared.HasValue()) return failed(Prepared.Failure()); prepared_ = std::move(Prepared.Value());
             auto WriteContext = Context.operation_; WriteContext.expectedWriteBytes_ = uint64_t(QFileInfo(prepared_.path_).size());
             WriteContext.producingContent_ = !localBuild_;
@@ -355,6 +365,9 @@ public:
         return cleanup_;
     }
 private:
+    bool separateOutputClaims() const { return request_.value_.composition_.separateArchives_; }
+    JobLanes sourceLanes_;
+    std::optional<size_t> claimedGroup_;
     size_t totalOutputs_ = 0;
     std::optional<Error> aheadFailure_;
     enum class Phase { Admission, Plan, Initialize, Conflict, CreateStage, PrepareInputs, DirectoryMetadata, Build, Save, Recheck, Commit };
@@ -417,7 +430,6 @@ Result<PreparedJob> PrepareCreation(CreateJobRequest Request, OperationContext C
         for (const auto& Source : Request.sources_) {
             auto Output = SeparateArchiveOutput(Source.entry_, Request.value_.output_, Request.value_.format_, Request.value_.outputNames_, Names);
             if (!Output.HasValue()) return Output.Failure();
-            if (!Request.completedOutputs_.contains(Serialize(Output.Value()))) Job.resourceLanes_.push_back(FileOperationLane(Output.Value()));
         }
     } else if (!Request.selection_) Job.resourceLanes_.push_back(FileOperationLane(Request.value_.output_));
     const auto ReserveSource = [&](const Locator& At) {
@@ -426,13 +438,14 @@ Result<PreparedJob> PrepareCreation(CreateJobRequest Request, OperationContext C
     };
     if (!Request.selection_) {
         for (const auto& Source : Request.sources_) ReserveSource(Source.entry_.locator_);
-        if (auto Lane = CreatorLane(Request.creator_.descriptor_); !Lane.empty()) Job.resourceLanes_.push_back(std::move(Lane));
     }
     Job.metadata_.destination_ = Request.value_.output_.root_; Job.metadata_.options_ = Request.value_.format_ + " · " + Request.value_.creator_.displayName_;
     Job.metadata_.source_ = Request.sources_.size() == 1 ? Serialize(Request.sources_.front().entry_.locator_) : Request.value_.sourceRoot_.root_;
     Job.metadata_.kind_ = Request.value_.composition_.separateArchives_ ? JobKind::ArchiveSeparate
         : Request.value_.format_ == "iso" ? JobKind::IsoCreate : JobKind::ArchiveCreate;
-    return PreparedJob{std::move(Job), std::make_unique<CreateTask>(std::move(Request))};
+    JobLanes Sources;
+    if (Request.value_.composition_.separateArchives_) Sources = {Job.resourceLanes_, Job.readLanes_};
+    return PreparedJob{std::move(Job), std::make_unique<CreateTask>(std::move(Request), std::move(Sources))};
 }
 CreateJobRequest RetryCreation(CreateJobRequest Request, const JobResult& Result)
 {

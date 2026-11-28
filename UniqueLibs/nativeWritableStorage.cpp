@@ -143,7 +143,8 @@ namespace hc::storage
                 // Recheck every component for each file. Some NAS servers allow
                 // directory rename despite these share restrictions, so retaining
                 // the handles alone cannot authorize reuse for later paths.
-                Handle Directory(CreateFileW(Part.c_str(), FILE_READ_ATTRIBUTES | (Retain ? FILE_LIST_DIRECTORY : 0), FILE_SHARE_READ, nullptr,
+                Handle Directory(CreateFileW(Part.c_str(), FILE_READ_ATTRIBUTES | (Retain ? FILE_LIST_DIRECTORY : 0),
+                    FILE_SHARE_READ | (Retain ? FILE_SHARE_WRITE : 0), nullptr,
                     OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
                 if (Directory.value_ == INVALID_HANDLE_VALUE) return Failure(GetLastError(), Id, Utf8(Part));
                 FILE_BASIC_INFO Basic{};
@@ -161,7 +162,7 @@ namespace hc::storage
             }
             return Parents;
         }
-        HANDLE OpenRelativeRemoval(const NativePath& Path, const ParentPins& Parents)
+        HANDLE OpenRelativeRemoval(const NativePath& Path, const ParentPins& Parents, bool AnyType = false, bool WriteAttributes = false)
         {
             // A single component relative to the already verified, pinned parent
             // avoids reparsing the whole path in the object manager. NtCreateFile
@@ -176,11 +177,11 @@ namespace hc::storage
             Name.MaximumLength = Name.Length; Name.Buffer = const_cast<wchar_t*>(Path.path_.data() + Begin);
             OBJECT_ATTRIBUTES Attributes{}; Attributes.Length = sizeof(Attributes);
             Attributes.RootDirectory = Parents->back().value_; Attributes.ObjectName = &Name;
-            Attributes.Attributes = 0x40; // OBJ_CASE_INSENSITIVE
+            Attributes.Attributes = 0x40 | 0x1000; // OBJ_CASE_INSENSITIVE | OBJ_DONT_REPARSE
             IO_STATUS_BLOCK Status{}; HANDLE File = INVALID_HANDLE_VALUE;
             constexpr ULONG OpenExisting = 1, Synchronous = 0x20, NonDirectory = 0x40, BackupIntent = 0x4000, OpenReparsePoint = 0x200000;
-            const auto Result = Create(&File, DELETE | FILE_READ_ATTRIBUTES | SYNCHRONIZE, &Attributes, &Status,
-                nullptr, 0, FILE_SHARE_READ, OpenExisting, Synchronous | NonDirectory | BackupIntent | OpenReparsePoint, nullptr, 0);
+            const auto Result = Create(&File, DELETE | FILE_READ_ATTRIBUTES | SYNCHRONIZE | (WriteAttributes ? FILE_WRITE_ATTRIBUTES : 0), &Attributes, &Status,
+                nullptr, 0, FILE_SHARE_READ, OpenExisting, Synchronous | (AnyType ? 0 : NonDirectory) | BackupIntent | OpenReparsePoint, nullptr, 0);
             if (Result == 0 && File != INVALID_HANDLE_VALUE) {
                 operations::OperationMetric Relative("native.prepare.relative-open", 0, true); return File;
             }
@@ -233,9 +234,12 @@ namespace hc::storage
                 auto Parents = Pin(Path.Value(), Entry.id_.providerId_); if (!Parents.HasValue()) return Parents.Failure();
                 auto Prepared = std::make_unique<PreparedRemoval>(); Prepared->parents_ = std::move(Parents.Value());
                 Prepared->file_ = Handle(OpenRelativeRemoval(Path.Value(), Prepared->parents_));
-                if (Prepared->file_.value_ == INVALID_HANDLE_VALUE)
+                if (Prepared->file_.value_ == INVALID_HANDLE_VALUE) {
+                    auto Checked = OpenParents(Path.Value(), Entry.id_.providerId_);
+                    if (!Checked.HasValue()) return Checked.Failure();
                     Prepared->file_ = Handle(CreateFileW(Path.Value().path_.c_str(), DELETE | FILE_READ_ATTRIBUTES, FILE_SHARE_READ,
                         nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS, nullptr));
+                }
                 if (Prepared->file_.value_ == INVALID_HANDLE_VALUE) return Failure(GetLastError(), Entry.id_.providerId_);
                 BY_HANDLE_FILE_INFORMATION Info{};
                 if (!GetFileInformationByHandle(Prepared->file_.value_, &Info)) return Failure(GetLastError(), Entry.id_.providerId_);
@@ -276,13 +280,20 @@ namespace hc::storage
             {
                 std::lock_guard Lock(mutex_);
                 const bool Reusable = reusableRoot(Path);
-                // Local NTFS/ReFS honors the no-delete/no-write sharing on each
+                // Local NTFS/ReFS honors the no-delete sharing on each
                 // pinned ancestor. NAS and redirected drives must keep rechecking
                 // every component; their rename/share semantics can differ.
                 if (!Reusable) return OpenParents(Path, Id);
                 if (Path.path_ == Path.root_) return Error{ErrorCategory::InvalidRequest, "root-mutation-denied", Id};
                 const auto Parent = std::filesystem::path(Path.path_).parent_path().wstring();
                 if (const auto Existing = parents_.find(Parent); Existing != parents_.end()) {
+                    // Ancestors contain the next pinned directory, but the leaf may be
+                    // empty between removals and could have acquired a reparse tag.
+                    FILE_BASIC_INFO Basic{};
+                    if (!GetFileInformationByHandleEx(Existing->second->back().value_, FileBasicInfo, &Basic, sizeof(Basic)))
+                        return Failure(GetLastError(), Id);
+                    if (Basic.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)
+                        return Error{ErrorCategory::Unsupported, "reparse-parent-denied", Id};
                     operations::OperationMetric Hit("native.parent-pin.reused", 0, true);
                     return Existing->second;
                 }
@@ -316,8 +327,6 @@ namespace hc::storage
         };
         Result<ParentPins> PinParents(const NativePath& Path, const ProviderId& Id, const OperationContext& Context = {}, bool Removal = false)
         {
-            // Strong directory pins are retained only for removals. A rename
-            // into a pinned directory needs write sharing on that parent.
             if (Removal && Id.value_ == "local") if (const auto Scope = std::dynamic_pointer_cast<NativeMutationScope>(Context.mutationScope_))
                 return Scope->Pin(Path, Id);
             return OpenParents(Path, Id);
@@ -440,7 +449,7 @@ namespace hc::storage
             Text.Buffer = const_cast<wchar_t*>(Name.data());
             OBJECT_ATTRIBUTES Attributes{}; Attributes.Length = sizeof(Attributes);
             Attributes.RootDirectory = Parent; Attributes.ObjectName = &Text;
-            Attributes.Attributes = 0x40; // OBJ_CASE_INSENSITIVE
+            Attributes.Attributes = 0x40 | 0x1000; // OBJ_CASE_INSENSITIVE | OBJ_DONT_REPARSE
             IO_STATUS_BLOCK Status{}; HANDLE File = nullptr;
             const auto Result = Create(&File, Access, &Attributes, &Status, nullptr, FileAttributes, Share, Disposition, Options, nullptr, 0);
             if (Result >= 0 && File) Opened = Handle(File);
@@ -2539,8 +2548,19 @@ namespace hc::storage
                 if (!Path.HasValue()) return Path.Failure();
                 auto Parents = PinParents(Path.Value(), id_, Context, true);
                 if (!Parents.HasValue()) return Parents.Failure();
-                Handle File(CreateFileW(Path.Value().path_.c_str(), DELETE | FILE_READ_ATTRIBUTES | (Context.allowReadOnlyRemoval_ ? FILE_WRITE_ATTRIBUTES : 0), FILE_SHARE_READ, nullptr,
-                    OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS, nullptr));
+                Handle File;
+                if (kind_ == LocatorKind::Local && Context.mutationScope_) {
+                    File = Handle(OpenRelativeRemoval(Path.Value(), Parents.Value(), true, Context.allowReadOnlyRemoval_));
+                    if (File.value_ == INVALID_HANDLE_VALUE) {
+                        // The Win32 fallback resolves the entire path again.
+                        Parents = OpenParents(Path.Value(), id_);
+                        if (!Parents.HasValue()) return Parents.Failure();
+                    }
+                }
+                if (File.value_ == INVALID_HANDLE_VALUE) {
+                    File = Handle(CreateFileW(Path.Value().path_.c_str(), DELETE | FILE_READ_ATTRIBUTES | (Context.allowReadOnlyRemoval_ ? FILE_WRITE_ATTRIBUTES : 0),
+                        FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS, nullptr));
+                }
                 if (File.value_ == INVALID_HANDLE_VALUE) return Failure(GetLastError(), id_);
                 BY_HANDLE_FILE_INFORMATION Info{};
                 const auto Valid = CheckEntry(File.value_, Entry, id_, &Info, true);

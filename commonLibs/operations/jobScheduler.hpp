@@ -181,6 +181,8 @@ namespace hc::operations
         // entire set before advancing again. The task must close any handles
         // or I/O that require the old claims before requesting the change.
         std::optional<JobLanes> nextLanes_;
+        // An external provider is busy. Keep path claims but admit other jobs during the delay.
+        bool yieldSlot_ = false;
     };
     // Effects that task-owned background work completed after its last step.
     struct CompletedEffects

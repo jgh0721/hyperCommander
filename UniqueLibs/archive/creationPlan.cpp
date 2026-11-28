@@ -268,7 +268,8 @@ JobStep CreationPlanner::advanceOne(const JobStepContext& Context)
         auto Step = S.progress();
         if (R.selection_) {
             auto& Lanes = Step.nextLanes_.emplace();
-            for (const auto& Output : S.outputs_) Lanes.writes_.push_back(FileOperationLane(Output.destination_));
+            if (!R.composition_.separateArchives_)
+                for (const auto& Output : S.outputs_) Lanes.writes_.push_back(FileOperationLane(Output.destination_));
             for (const auto& Item : S.pending_) {
                 const auto& At = Item.source_.entry_.locator_;
                 auto& Claims = At.kind_ == LocatorKind::Plugin ? Lanes.writes_ : Lanes.reads_;

@@ -34,6 +34,7 @@ namespace hc::operations
         }
         bool Matches(const std::string& Name, const std::string& Patterns)
         {
+            if (Patterns == "*" || Patterns == "*.*") return true;
             const auto Text = Scalars(Name);
             for (std::size_t Begin = 0; Begin < Patterns.size();) {
                 const auto End = Patterns.find(';', Begin);
@@ -217,7 +218,8 @@ namespace hc::operations
         class FileTask final : public IJobTask
         {
         public:
-            explicit FileTask(FileOperationRequest Request) : request_(std::move(Request))
+            explicit FileTask(FileOperationRequest Request, std::shared_ptr<const JobLanes> Base = {})
+                : request_(std::move(Request)), outputBase_(std::move(Base))
             {
                 if (request_.destinationWriter_) mutationScope_ = request_.destinationWriter_->CreateMutationScope();
                 if (!mutationScope_) for (const auto& Source : request_.sources_) {
@@ -329,6 +331,27 @@ namespace hc::operations
                 if (phase_ == Phase::Conflict) return conflict(Context);
                 if (phase_ == Phase::AutomaticName) return automaticName(Context);
                 if (phase_ == Phase::Begin) {
+                    if (outputBase_ && index_ < items_.size() && index_ >= claimedEnd_) {
+                        auto Step = progress();
+                        Step.nextLanes_ = *outputBase_;
+                        // A directory has its own mutation boundary. Regular files
+                        // can share a bounded reservation with parallel copy workers.
+                        claimedEnd_ = index_;
+                        do {
+                            const auto& Item = items_[claimedEnd_++];
+                            if (!Item.excluded_) Step.nextLanes_->writes_.push_back(LaneFor(Item.destination_));
+                        } while (claimedEnd_ < items_.size() && claimedEnd_ - index_ < 64
+                            && !current().source_.entry_.directory_ && !items_[claimedEnd_].source_.entry_.directory_);
+                        return Step;
+                    }
+                    if (outputBase_ && index_ == items_.size() && !archiveDirectories_.empty()
+                        && metadataClaim_ != archiveDirectories_.size()) {
+                        metadataClaim_ = archiveDirectories_.size();
+                        auto Step = progress();
+                        Step.nextLanes_ = *outputBase_;
+                        Step.nextLanes_->writes_.push_back(LaneFor(archiveDirectories_.back().first.locator_));
+                        return Step;
+                    }
                     if (sourceReads_ && ownsMutationScope_ && !Context.committing_ && !Context.answer_) {
                         sourceReads_->ObservePause(Context.pauseSignal_);
                         queueSourceReads(Context.operation_);
@@ -613,7 +636,7 @@ namespace hc::operations
             };
             bool copyCandidate(std::size_t Index) const
             {
-                if (Index >= items_.size()) return false;
+                if (Index >= items_.size() || (outputBase_ && Index >= claimedEnd_)) return false;
                 const auto& Item = items_[Index];
                 const bool Remote = Item.source_.entry_.locator_.kind_ == LocatorKind::Smb || Item.destination_.kind_ == LocatorKind::Smb;
                 const auto Limit = Remote ? 16u * 1024 * 1024 : 1024u * 1024;
@@ -664,6 +687,7 @@ namespace hc::operations
                 FileOperationRequest Request;
                 Request.sources_ = {Item.source_}; Request.destination_ = Parent(Item.destination_);
                 Request.destinationWriter_ = request_.destinationWriter_;
+                Request.protectedInputPaths_ = request_.protectedInputPaths_;
                 Request.conflict_ = request_.conflict_; Request.copyOptions_ = request_.copyOptions_;
                 Request.conflictDecision_ = request_.conflictDecision_;
                 Request.approvedDestination_ = request_.approvedDestination_; Request.maxBytes_ = Item.source_.entry_.size_;
@@ -1870,9 +1894,10 @@ namespace hc::operations
                         expected_ = {true, Existing.Value()->id_.revision_};
                         const auto Policy = request_.conflictDecision_ ? request_.conflictDecision_->load() : request_.conflict_;
                         if (Policy == ConflictPolicy::Skip && !current().source_.entry_.directory_) return done(ItemOutcome::Status::Skipped);
-                        if (Policy != ConflictPolicy::Replace || Existing.Value()->directory_ || current().source_.entry_.directory_)
+                        const bool Protected = request_.protectedInputPaths_ && request_.protectedInputPaths_->contains(LaneFor(current().destination_));
+                        if (Policy != ConflictPolicy::Replace || Protected || Existing.Value()->directory_ || current().source_.entry_.directory_)
                         {
-                            replaceAllowed_ = !Existing.Value()->directory_ && !current().source_.entry_.directory_;
+                            replaceAllowed_ = !Protected && !Existing.Value()->directory_ && !current().source_.entry_.directory_;
                             phase_ = Phase::Conflict;
                             releasePreparedMutations(); JobStep Step{JobState::WaitingForUser};
                             Step.interaction_ = InteractionRequest{"", InteractionKind::Overwrite, "destination-exists",
@@ -2224,6 +2249,8 @@ namespace hc::operations
             std::vector<Error> cleanup_;
             std::vector<Locator> skippedSources_, readOnlySources_;
             bool allowAllReadOnly_ = false, readOnlyAnswered_ = false;
+            std::shared_ptr<const JobLanes> outputBase_;
+            std::size_t claimedEnd_ = 0, metadataClaim_ = 0;
             bool streaming_ = false, planningFinished_ = false;
             bool incrementalDelete_ = false, deleteConfirmed_ = false;
             std::uint64_t verifiedItems_ = 0, discoveredFiles_ = 0, deletedFiles_ = 0;
@@ -2269,6 +2296,8 @@ namespace hc::operations
                 confirmed_ = true; Context.answer_.reset();
             }
             const bool Unified = request_.operation_ == FileOperation::Delete
+                || (request_.operation_ == FileOperation::Copy && (!request_.preservePaths_
+                    || (request_.includePattern_ != "*" && request_.includePattern_ != "*.*")))
                 || (request_.calculateSizeBefore_ && (request_.operation_ == FileOperation::Move
                     || (request_.operation_ == FileOperation::Copy && selectionSummarized_ && !listedBytes_)));
             if (Unified && !unifiedPrepared_) {
@@ -2542,10 +2571,13 @@ namespace hc::operations
                         return Error{ErrorCategory::InvalidRequest, "overlapping-selection"};
         }
         const bool Transfer = Request.operation_ == FileOperation::Copy || Request.operation_ == FileOperation::Move;
+        const bool Masked = Request.includePattern_ != "*" && Request.includePattern_ != "*.*";
+        const bool PhasedOutputs = Request.operation_ == FileOperation::Copy && NativeFileKind(Request.destination_.kind_)
+            && (!Request.preservePaths_ || Masked) && std::ranges::any_of(Request.sources_, [](const auto& Source) { return Source.entry_.directory_; });
         const bool FixedOutputs = Transfer && (Request.preservePaths_
             || std::ranges::none_of(Request.sources_, [](const auto& Source) { return Source.entry_.directory_; }))
             && (Request.destination_.kind_ == LocatorKind::Local || Request.destination_.kind_ == LocatorKind::Smb);
-        if (Request.operation_ != FileOperation::Delete && !FixedOutputs) Job.resourceLanes_.push_back(LaneFor(Request.destination_));
+        if (Request.operation_ != FileOperation::Delete && !FixedOutputs && !PhasedOutputs) Job.resourceLanes_.push_back(LaneFor(Request.destination_));
         for (const auto& Source : Request.sources_)
         {
             if (!Source.reader_ || !SafeName(Source.entry_.name_) || ((Request.operation_ == FileOperation::Delete || Request.operation_ == FileOperation::Move || Request.operation_ == FileOperation::Rename) && !Source.writer_))
@@ -2555,7 +2587,8 @@ namespace hc::operations
                 const auto Target = Child(Source.relativeParent_.empty() ? Request.destination_ : Child(Request.destination_, Source.relativeParent_),
                     Request.destinationName_.empty() ? Source.entry_.name_ : Request.destinationName_);
                 if (SameOrWithin(Target, Source.entry_.locator_)) return Error{ErrorCategory::InvalidRequest, "destination-inside-source"};
-                if (FixedOutputs) Job.resourceLanes_.push_back(LaneFor(Target));
+                if (FixedOutputs && !PhasedOutputs && (Source.entry_.directory_ || Matches(Source.entry_.name_, Request.includePattern_)))
+                    Job.resourceLanes_.push_back(LaneFor(Target));
             }
             if (Request.operation_ == FileOperation::Rename && Source.entry_.directory_ && SameOrWithin(Request.destination_, Source.entry_.locator_)) return Error{ErrorCategory::InvalidRequest, "destination-inside-source"};
             auto& Sources = Request.operation_ == FileOperation::Copy && Source.entry_.locator_.kind_ != LocatorKind::Plugin
@@ -2569,9 +2602,18 @@ namespace hc::operations
         if (Request.operation_ == FileOperation::Copy || Request.operation_ == FileOperation::Move)
             for (const auto& Source : Request.sources_) if (!Source.relativeParent_.empty()) Relative.insert(Source.relativeParent_);
         const auto Destination = Request.destination_;
-        const auto Writer = Request.destinationWriter_; std::unique_ptr<IJobTask> Task = std::make_unique<FileTask>(std::move(Request));
-        for (auto It = Relative.rbegin(); It != Relative.rend(); ++It) Task = std::make_unique<DirectoryPreparation>(Child(Destination, *It), Writer, std::move(Task));
-        if (Parents && Relative.empty()) Task = std::make_unique<DirectoryPreparation>(At, Writer, std::move(Task));
+        const auto Writer = Request.destinationWriter_;
+        std::shared_ptr<JobLanes> Base;
+        if (PhasedOutputs || (Masked && (Parents || !Relative.empty()))) {
+            Base = std::make_shared<JobLanes>(JobLanes{Job.resourceLanes_, Job.readLanes_});
+            for (auto* Lanes : {&Base->reads_, &Base->writes_}) {
+                std::ranges::sort(*Lanes);
+                Lanes->erase(std::unique(Lanes->begin(), Lanes->end()), Lanes->end());
+            }
+        }
+        std::unique_ptr<IJobTask> Task = std::make_unique<FileTask>(std::move(Request), PhasedOutputs ? Base : nullptr);
+        for (auto It = Relative.rbegin(); It != Relative.rend(); ++It) Task = std::make_unique<DirectoryPreparation>(Child(Destination, *It), Writer, std::move(Task), Base);
+        if (Parents && Relative.empty()) Task = std::make_unique<DirectoryPreparation>(At, Writer, std::move(Task), Base);
         return PreparedJob{std::move(Job), std::move(Task)};
     }
     Result<JobHandle> SubmitFileOperation(JobScheduler& Scheduler, FileOperationRequest Request, OperationContext Context)

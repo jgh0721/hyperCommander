@@ -2659,12 +2659,16 @@ private slots:
     }
     void flattenedFilteredExtraction_data()
     {
-        QTest::addColumn<bool>("Paths"); QTest::newRow("paths") << true; QTest::newRow("flat") << false;
+        QTest::addColumn<bool>("Paths"); QTest::addColumn<bool>("Prescan");
+        QTest::newRow("paths") << true << true;
+        QTest::newRow("flat") << false << true;
+        QTest::newRow("paths-stream") << true << false;
+        QTest::newRow("flat-stream") << false << false;
     }
     void flattenedFilteredExtraction()
     {
-        QFETCH(bool, Paths);
-        const auto Prefix = QString("extract-paths-%1").arg(Paths);
+        QFETCH(bool, Paths); QFETCH(bool, Prescan);
+        const auto Prefix = QString("extract-paths-%1-%2").arg(Paths).arg(Prescan);
         QVERIFY(QDir().mkpath(root_->filePath(Prefix + "/input/sub/deep")));
         QVERIFY(QDir().mkpath(root_->filePath(Prefix + "/output")));
         QVERIFY(write(Prefix + "/input/sub/deep/a.txt", "text")); QVERIFY(write(Prefix + "/input/sub/README", "no extension"));
@@ -2672,15 +2676,40 @@ private slots:
         const auto Source = writer_->Inspect(at(Prefix + "/input"), {}); QVERIFY(Source.HasValue() && Source.Value());
         FileOperationRequest Request; Request.sources_ = {{*Source.Value(), reader_, {}}};
         Request.destination_ = at(Prefix + "/output"); Request.destinationWriter_ = writer_;
-        Request.preservePaths_ = Paths; Request.includePattern_ = "*.txt;README";
-        JobScheduler Scheduler(std::make_shared<hc::commands::EventHub>(), 1);
+        Request.calculateSizeBefore_ = Prescan; Request.preservePaths_ = Paths; Request.includePattern_ = "*.txt;README";
+        const auto Base = Prefix + "/output/" + (Paths ? "input/sub/" : "");
+        QVERIFY(QDir().mkpath(root_->filePath(Base)));
+        QVERIFY(write(Base + "README", "existing"));
+        JobScheduler Scheduler(std::make_shared<hc::commands::EventHub>(), 2);
         const auto Started = SubmitFileOperation(Scheduler, Request); QVERIFY(Started.HasValue());
+        const auto Snapshot = [&] { return Scheduler.Snapshot(Started.Value().id_).Value(); };
+        QTRY_COMPARE(Snapshot().state_, JobState::WaitingForUser);
+        FileOperationRequest Rename; Rename.operation_ = hc::operations::FileOperation::Rename;
+        Rename.destinationWriter_ = writer_;
+        QVERIFY(write(Base + "untouched", "other file"));
+        const auto Sibling = writer_->Inspect(at(Base + "untouched"), {});
+        QVERIFY(Sibling.HasValue() && Sibling.Value());
+        Rename.sources_ = {{*Sibling.Value(), reader_, writer_}};
+        Rename.destination_ = at(Base + "b.bin");
+        auto Independent = SubmitFileOperation(Scheduler, Rename);
+        QVERIFY(Independent.HasValue());
+        QTRY_COMPARE(Scheduler.Snapshot(Independent.Value().id_).Value().state_, JobState::Completed);
+        QCOMPARE(read(Base + "b.bin"), QByteArray("other file"));
+        const auto Excluded = writer_->Inspect(at(Base + "b.bin"), {});
+        QVERIFY(Excluded.HasValue() && Excluded.Value());
+        Rename.sources_ = {{*Excluded.Value(), reader_, writer_}};
+        Rename.destination_ = at(Base + "README");
+        auto Overlap = SubmitFileOperation(Scheduler, Rename);
+        QVERIFY(Overlap.HasValue());
+        QTRY_COMPARE(Scheduler.Snapshot(Overlap.Value().id_).Value().wait_.jobId_, Started.Value().id_);
+        QVERIFY(Scheduler.Cancel(Overlap.Value().id_).HasValue());
+        QVERIFY(Scheduler.Reply(Started.Value().id_, {Snapshot().interaction_->id_, InteractionChoice::Replace}).HasValue());
         QVERIFY(Started.Value().completion_.wait_for(std::chrono::seconds(5)) == std::future_status::ready);
         const auto Result = Started.Value().completion_.get();
         QVERIFY2(Result.snapshot_.state_ == JobState::Completed, Result.snapshot_.error_ ? Result.snapshot_.error_->code_.c_str() : "filtered extraction failed");
         QCOMPARE(read(Prefix + "/output/" + (Paths ? "input/sub/deep/" : "") + "a.txt"), QByteArray("text"));
         QCOMPARE(read(Prefix + "/output/" + (Paths ? "input/sub/" : "") + "README"), QByteArray("no extension"));
-        QVERIFY(!QFileInfo::exists(root_->filePath(Prefix + "/output/" + (Paths ? "input/sub/" : "") + "b.bin")));
+        QCOMPARE(read(Base + "b.bin"), QByteArray("other file"));
         QCOMPARE(QFileInfo::exists(root_->filePath(Prefix + "/output/input")), Paths);
         QCOMPARE(read(Prefix + "/input/sub/b.bin"), QByteArray("excluded"));
     }
@@ -2912,6 +2941,10 @@ private slots:
         const auto From = QDir::toNativeSeparators(Folder).toStdWString();
         const auto To = QDir::toNativeSeparators(Directory.filePath("renamed")).toStdWString();
         QVERIFY(!MoveFileW(From.c_str(), To.c_str())); // the cached parent cannot be replaced
+        const auto Sibling = QDir::toNativeSeparators(QDir(Folder).filePath("second")).toStdWString();
+        const auto RenamedSibling = QDir::toNativeSeparators(QDir(Folder).filePath("sibling")).toStdWString();
+        QVERIFY(MoveFileW(Sibling.c_str(), RenamedSibling.c_str()));
+        QVERIFY(MoveFileW(RenamedSibling.c_str(), Sibling.c_str()));
         auto Second = Reader->Resolve({LocatorKind::Local, QDir(Folder).filePath("second").toStdString()}, {}).get(); QVERIFY(Second.HasValue());
         QVERIFY(Writer->Remove(Second.Value(), Context).HasValue());
         auto Parent = Reader->Resolve({LocatorKind::Local, Folder.toStdString()}, {}).get(); QVERIFY(Parent.HasValue());

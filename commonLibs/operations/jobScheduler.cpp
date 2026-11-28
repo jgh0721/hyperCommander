@@ -106,12 +106,15 @@ namespace hc::operations
         Result<storage::Unit> NormalizeLanes(std::vector<std::string>& Lanes, bool ReadOnly = false)
         {
             for (auto& Lane : Lanes) {
-                if (Lane.empty() || Lane.size() > (Lane.starts_with("path:") ? 131077 : 1024) || (ReadOnly && !Lane.starts_with("path:")))
+                const bool Prefix = Lane.starts_with("digits:");
+                const bool PathLane = Lane.starts_with("path:");
+                if (Lane.empty() || Lane.size() > (Prefix || PathLane ? 131079 : 1024)
+                    || (ReadOnly && !PathLane && !Prefix) || (Prefix && !ReadOnly))
                     return Error{ErrorCategory::InvalidRequest, "invalid-resource-lane"};
-                if (Lane.starts_with("path:")) {
-                    auto Path = FileOperationPath(Lane.substr(5));
+                if (PathLane || Prefix) {
+                    auto Path = FileOperationPath(Lane.substr(Prefix ? 7 : 5));
                     if (Path.empty()) return Error{ErrorCategory::InvalidRequest, "invalid-resource-path"};
-                    Lane = "path:" + Path;
+                    Lane = (Prefix ? "digits:" : "path:") + Path;
                 }
             }
             std::sort(Lanes.begin(), Lanes.end());
@@ -206,13 +209,29 @@ namespace hc::operations
             const auto Exact = Occupied.find(Lane);
             if (Exact != Occupied.end() && Exact->second.size() - Exact->second.count(Self) >= Limit)
                 return Other(Exact->second);
-            if (!Lane.starts_with("path:")) return nullptr;
+            // A filename prefix covers numbered archive companions, including files
+            // first created after the archive was opened.
+            const bool PrefixRead = Lane.starts_with("digits:");
+            if (!PrefixRead && !Lane.starts_with("path:")) return nullptr;
+            const auto PrefixPath = PrefixRead ? "path:" + Lane.substr(7) : std::string{};
+            const auto& Path = PrefixRead ? PrefixPath : Lane;
+            if (!PrefixRead) {
+                for (auto It = Occupied.lower_bound("digits:"); It != Occupied.end() && It->first.starts_with("digits:"); ++It) {
+                    const std::string_view Prefix(It->first.data() + 7, It->first.size() - 7);
+                    const auto Name = std::string_view(Path).substr(5);
+                    if ((Name.starts_with(Prefix) && Name.size() > Prefix.size()
+                        && Name[Prefix.size()] >= '0' && Name[Prefix.size()] <= '9') || (Prefix.starts_with(Name) && Prefix.size() > Name.size() && Prefix[Name.size()] == '\\'))
+                        if (auto* Owner = Other(It->second)) return Owner;
+                }
+            }
             // Only visit ancestors and the contiguous range of descendants.
-            const auto Prefix = Lane + '\\';
-            for (auto Child = Occupied.lower_bound(Prefix); Child != Occupied.end() && Child->first.starts_with(Prefix); ++Child)
+            const auto Prefix = PrefixRead ? Path : Path + '\\';
+            for (auto Child = Occupied.lower_bound(PrefixRead ? Prefix + '0' : Prefix); Child != Occupied.end() && Child->first.starts_with(Prefix); ++Child) {
+                if (PrefixRead && Child->first[Prefix.size()] > '9') break;
                 if (auto* Owner = Other(Child->second)) return Owner;
-            for (auto End = Lane.find('\\', 5); End != std::string::npos; End = Lane.find('\\', End + 1)) {
-                const auto Parent = Occupied.find(Lane.substr(0, End));
+            }
+            for (auto End = Path.find('\\', 5); End != std::string::npos; End = Path.find('\\', End + 1)) {
+                const auto Parent = Occupied.find(Path.substr(0, End));
                 if (Parent != Occupied.end())
                     if (auto* Owner = Other(Parent->second)) return Owner;
             }
@@ -784,6 +803,7 @@ namespace hc::operations
                     Step.next_ = JobState::Failed; Step.error_ = Error{ErrorCategory::Internal, "invalid-task-delay"};
                 }
                 Value->readyAt_ = std::chrono::steady_clock::now() + Step.deferFor_;
+                if (Step.yieldSlot_ && Step.deferFor_.count() > 0) Shared->releaseSlot(*Value);
                 Snapshot.error_ = Step.error_;
                 // A cooperative worker may observe cancellation during this
                 // Advance, before the scheduler gets another admission turn.

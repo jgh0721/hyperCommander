@@ -4,40 +4,49 @@
 #include "commonLibs/operations/directoryPreparation.hpp"
 #include "commonLibs/plugins/archiveVolumeNames.hpp"
 #include <QDir>
-#include <QDirIterator>
 #include <QFileInfo>
-#include <QSet>
 
 namespace hc::operations {
 using namespace storage;
 namespace {
-bool CanCheckArchiveSiblings(const Locator& At) {
-    if (At.kind_ != LocatorKind::Local && At.kind_ != LocatorKind::Smb) return false;
-    const QFileInfo File(QString::fromStdString(At.root_));
-    const auto Extension = File.suffix().toLower();
-    if (Extension == "zip" || Extension == "zipx") return true;
-    // RAR also supports volume names that increment a number in the stem.
-    return Extension == "rar" && !hc::plugins::IsArchiveVolumeName(File.fileName())
-        && !File.completeBaseName().isEmpty() && !File.completeBaseName().back().isDigit();
-}
-Locator ArchiveReadScope(const Locator& At) {
-    if (At.kind_ != LocatorKind::Local && At.kind_ != LocatorKind::Smb) return At;
-    const QFileInfo File(QString::fromStdString(At.root_));
-    const auto Extension = File.suffix().toLower();
-    if (Extension == "7z" || Extension == "iso") return At;
-    return DirectoryPreparation::ParentOf(At);
-}
-std::optional<QSet<QString>> ArchiveVolumeAnchors(const QDir& Directory, const OperationContext& Context) {
-    if (!Directory.isReadable()) return std::nullopt;
-    QSet<QString> Anchors;
-    QDirIterator Entries(Directory.path(), QDir::Files | QDir::Hidden | QDir::System);
-    while (Entries.hasNext()) {
-        if (Context.Check({"archive-extract"})) return std::nullopt;
-        const auto Volume = hc::plugins::ParseArchiveVolumeName(QFileInfo(Entries.next()).fileName());
-        if (!Volume.firstName_.isEmpty()) Anchors.insert(Volume.firstName_.toCaseFolded());
-        if (!Volume.alternateName_.isEmpty()) Anchors.insert(Volume.alternateName_.toCaseFolded());
+JobLanes ArchiveInputs(const Locator& At) {
+    JobLanes Lanes;
+    if (At.kind_ == LocatorKind::Plugin) {
+        Lanes.writes_.push_back(FileOperationLane(At));
+        return Lanes;
     }
-    return Anchors;
+    Lanes.reads_.push_back(FileOperationLane(At));
+    const QFileInfo File(QString::fromStdString(At.root_));
+    const auto Name = File.fileName();
+    const auto Volume = hc::plugins::ParseArchiveVolumeName(Name);
+    const auto AddPrefix = [&](const QString& Prefix) {
+        Lanes.reads_.push_back("digits:" + FileOperationPath(File.dir().filePath(Prefix).toStdString()));
+    };
+    const auto AddRar = [&](const QString& Stem) {
+        // Old RAR increments r00 through zNN after the .rar member.
+        for (QChar Letter = 'r'; Letter <= QChar('z'); Letter = QChar(Letter.unicode() + 1))
+            AddPrefix(Stem + '.' + Letter);
+    };
+    const auto Extension = File.suffix().toLower();
+    const auto Stem = File.completeBaseName();
+    using Kind = hc::plugins::ArchiveVolumeKind;
+    for (const auto& Anchor : {Volume.firstName_, Volume.alternateName_}) {
+        if (!Anchor.isEmpty()) Lanes.reads_.push_back("path:" + FileOperationPath(File.dir().filePath(Anchor).toStdString()));
+    }
+    if (Volume.kind_ == Kind::Numbered) {
+        AddPrefix(Stem + '.');
+    } else if (Volume.kind_ == Kind::Rar && Extension == "rar") {
+        AddPrefix(Stem.left(Stem.lastIndexOf(".part", -1, Qt::CaseInsensitive) + 5));
+    } else if (Volume.kind_ == Kind::Rar || (Extension == "rar" && !Stem.isEmpty() && !Stem.back().isDigit())) {
+        AddRar(Stem);
+    } else if (Volume.kind_ == Kind::Zip || Volume.kind_ == Kind::Zipx || Extension == "zip" || Extension == "zipx") {
+        AddPrefix(Stem + (Volume.kind_ == Kind::Zipx || Extension == "zipx" ? ".zx" : ".z"));
+        if (!Volume.alternateName_.isEmpty()) AddRar(Stem);
+    } else if (Extension != "7z" && Extension != "iso") {
+        // A provider can request arbitrary siblings (e.g. external MSI cabinets).
+        Lanes.reads_ = {FileOperationLane(DirectoryPreparation::ParentOf(At))};
+    }
+    return Lanes;
 }
 Result<Locator> ExtractTarget(const ExtractRequest& Request, const EntrySnapshot& Source) {
     auto Target = Request.destination_;
@@ -56,8 +65,7 @@ public:
 };
 class ExtractTask final : public IJobTask {
 public:
-    ExtractTask(ExtractRequest Request, bool RefineInputs, bool RefineOutputs)
-        : request_(std::move(Request)), refineInputs_(RefineInputs), refineOutputs_(RefineOutputs) {}
+    explicit ExtractTask(ExtractRequest Request) : request_(std::move(Request)) {}
     JobStep Advance(JobStepContext Context) override {
         if (const auto Error = Context.operation_.Check({"archive-extract"})) return failed(*Error);
         if (request_.selection_) {
@@ -72,41 +80,31 @@ public:
             }
             request_.selection_.reset();
         }
-        if (pinned_ < request_.archives_.size()) {
-            const auto& Source = request_.archives_[pinned_];
-            if (refineInputs_) {
-                const auto& At = Source.entry_.locator_;
-                auto Read = ArchiveReadScope(At);
-                if (CanCheckArchiveSiblings(At)) {
-                    const QFileInfo File(QString::fromStdString(At.root_));
-                    const auto Directory = File.dir();
-                    auto [Anchors, Inserted] = volumeAnchors_.try_emplace(FileOperationPath(Directory.path().toStdString()));
-                    if (Inserted) Anchors->second = ArchiveVolumeAnchors(Directory, Context.operation_);
-                    if (Anchors->second && !Anchors->second->contains(File.fileName().toCaseFolded())) Read = At;
-                }
-                readLanes_.push_back(FileOperationLane(Read));
+        if (!protectedPaths_) {
+            auto Paths = std::make_shared<std::set<std::string>>();
+            for (const auto& Input : request_.archives_) {
+                if (!Input.reader_ || (!Input.entry_.hints_.contains("virtualArchiveRoot") && (Input.entry_.directory_
+                    || (Input.entry_.locator_.kind_ != LocatorKind::Local && Input.entry_.locator_.kind_ != LocatorKind::Smb))))
+                    return failed({ErrorCategory::Unsupported, "extract-native-archive-file-required"});
+                Paths->insert(FileOperationLane(Input.entry_.locator_));
             }
-            if (Source.entry_.hints_.contains("virtualArchiveRoot")) {
-                if (!Source.reader_) return failed({ErrorCategory::InvalidRequest, "extract-reader-required"});
-                auto Fresh = Source.reader_->Stat(Source.entry_.id_, Context.operation_).get(); if (!Fresh.HasValue()) return failed(Fresh.Failure());
-                ++pinned_; return JobStep{JobState::Preparing};
-            }
-            if (Source.entry_.directory_ || (Source.entry_.locator_.kind_ != LocatorKind::Local && Source.entry_.locator_.kind_ != LocatorKind::Smb) || !Source.reader_)
-                return failed({ErrorCategory::Unsupported, "extract-native-archive-file-required"});
-            if (request_.readers_(Source.entry_).empty()) return failed({ErrorCategory::Unsupported, "extract-no-configured-plugin: " + Source.entry_.name_});
-            auto PinnedContext = Context.operation_; PinnedContext.denyConcurrentMutation_ = true;
-            auto Pin = Source.reader_->OpenRead(Source.entry_.id_, PinnedContext).get(); if (!Pin.HasValue()) return failed(Pin.Failure());
-            pins_.push_back(std::move(Pin.Value())); ++pinned_; return JobStep{JobState::Preparing};
+            protectedPaths_ = std::move(Paths);
         }
-        if (refineInputs_) {
-            refineInputs_ = false;
-            volumeAnchors_.clear();
+        if (archive_ == request_.archives_.size()) return JobStep{JobState::Completed};
+        const auto& Source = request_.archives_[archive_];
+        if (!inputs_) {
+            inputs_ = ArchiveInputs(Source.entry_.locator_);
+            if (request_.sourceRoot_.kind_ == LocatorKind::Plugin)
+                inputs_->writes_.push_back(FileOperationLane(request_.sourceRoot_));
             JobStep Step{JobState::Preparing};
-            Step.narrowedReads_ = std::move(readLanes_);
+            Step.nextLanes_ = *inputs_;
             return Step;
         }
         if (inner_) {
             auto Step = inner_->Advance(Context);
+            if (Step.nextLanes_) addInputs(*Step.nextLanes_);
+            if (Step.narrowedWrites_) Step.narrowedWrites_->insert(Step.narrowedWrites_->end(), inputs_->writes_.begin(), inputs_->writes_.end());
+            currentItems_ += Step.items_.size();
             if (Step.replaceItem_) *Step.replaceItem_ += itemOffset_;
             else if (Step.item_) ++currentItems_;
             if (Step.progress_) {
@@ -119,13 +117,25 @@ public:
                 auto Errors = inner_->Finalize(JobState::Completed); inner_.reset();
                 if (!Errors.empty()) { cleanup_.insert(cleanup_.end(), Errors.begin(), Errors.end()); return failed({ErrorCategory::Unavailable, "extract-cleanup-incomplete"}); }
                 itemOffset_ += currentItems_; currentItems_ = 0; bytesOffset_ += currentBytes_; currentBytes_ = 0;
-                ++archive_; cursor_.reset(); reader_.reset(); entries_.clear(); Step.next_ = JobState::Preparing;
+                ++archive_; cursor_.reset(); reader_.reset(); pin_.reset(); entries_.clear(); inputs_.reset();
+                Step.next_ = JobState::Preparing;
+                Step.nextLanes_.emplace();
             }
             return Step;
         }
-        if (archive_ == request_.archives_.size()) return JobStep{JobState::Completed};
-        const auto& Source = request_.archives_[archive_];
         if (!reader_) {
+            if (Source.entry_.hints_.contains("virtualArchiveRoot")) {
+                auto Fresh = Source.reader_->Stat(Source.entry_.id_, Context.operation_).get();
+                if (!Fresh.HasValue()) return failed(Fresh.Failure());
+            } else {
+                auto Pinned = Context.operation_; Pinned.denyConcurrentMutation_ = true;
+                auto Id = Source.entry_.id_;
+                const auto Listing = Source.entry_.hints_.find("nativeListingRevision");
+                if (!Id.revision_ && Listing != Source.entry_.hints_.end()) Id.revision_ = ResourceRevision{Listing->second};
+                auto Opened = Source.reader_->OpenRead(std::move(Id), Pinned).get();
+                if (!Opened.HasValue()) return failed(Opened.Failure());
+                pin_ = std::move(Opened.Value());
+            }
             const auto Candidates = request_.readers_(Source.entry_);
             if (Candidates.empty()) return failed({ErrorCategory::Unsupported, "extract-no-configured-plugin: " + Source.entry_.name_});
             Error Last{ErrorCategory::Unsupported, "extract-cannot-open"};
@@ -151,38 +161,45 @@ public:
             listed_ = Page.Value().end_; return JobStep{JobState::Preparing};
         }
         JobStep Step{JobState::Running};
-        if (entries_.empty()) inner_ = std::make_unique<DirectoryPreparation>(target_, request_.writer_, std::make_unique<EmptyExtract>());
+        cursor_.reset();
+        if (entries_.empty()) {
+            inner_ = std::make_unique<DirectoryPreparation>(target_, request_.writer_, std::make_unique<EmptyExtract>(), std::make_shared<JobLanes>());
+        }
         else {
             FileOperationRequest Copy; Copy.sources_ = std::move(entries_); Copy.destination_ = target_; Copy.destinationWriter_ = request_.writer_;
             Copy.preservePaths_ = request_.preservePaths_; Copy.includePattern_ = request_.includePattern_;
+            Copy.protectedInputPaths_ = protectedPaths_;
             Copy.conflict_ = request_.conflict_; Copy.createParents_ = true; Copy.elevation_ = request_.elevation_; Copy.maxEntries_ = Context.operation_.EnumerationLimit();
             auto Prepared = PrepareFileOperation(std::move(Copy), Context.operation_); if (!Prepared.HasValue()) return failed(Prepared.Failure());
-            if (refineOutputs_) Step.narrowedWrites_ = std::move(Prepared.Value().request_.resourceLanes_);
+            Step.nextLanes_ = TakeJobLanes(Prepared.Value().request_);
+            addInputs(*Step.nextLanes_);
             inner_ = std::move(Prepared.Value().task_);
         }
         listed_ = false; return Step;
     }
     std::vector<Error> Finalize(JobState State) override {
         if (inner_) { auto Errors = inner_->Finalize(State); cleanup_.insert(cleanup_.end(), Errors.begin(), Errors.end()); inner_.reset(); }
-        pins_.clear(); cursor_.reset(); reader_.reset(); return cleanup_;
+        cursor_.reset(); reader_.reset(); pin_.reset(); return cleanup_;
     }
 private:
     JobStep failed(Error Error) { JobStep Step{JobState::Failed}; Step.error_ = std::move(Error); return Step; }
     ExtractRequest request_;
-    std::vector<std::shared_ptr<IReadStream>> pins_;
+    void addInputs(JobLanes& Lanes) const {
+        Lanes.reads_ = inputs_->reads_; // The inner copy reads members of this same archive.
+        Lanes.writes_.insert(Lanes.writes_.end(), inputs_->writes_.begin(), inputs_->writes_.end());
+    }
+    std::shared_ptr<const std::set<std::string>> protectedPaths_;
+    std::optional<JobLanes> inputs_;
+    std::shared_ptr<IReadStream> pin_;
     std::shared_ptr<IStorageProvider> reader_;
     std::unique_ptr<IEntryCursor> cursor_;
     std::vector<OperationSource> entries_;
     std::unique_ptr<IJobTask> inner_;
     Locator root_, target_;
-    std::vector<std::string> readLanes_;
-    std::map<std::string, std::optional<QSet<QString>>> volumeAnchors_;
     std::vector<Error> cleanup_;
-    std::size_t pinned_ = 0, archive_ = 0, itemOffset_ = 0, currentItems_ = 0;
+    std::size_t archive_ = 0, itemOffset_ = 0, currentItems_ = 0;
     std::uint64_t selectionOffset_ = 0, bytesOffset_ = 0, currentBytes_ = 0;
     bool listed_ = false;
-    bool refineInputs_;
-    bool refineOutputs_;
 };
 }
 Result<PreparedJob> PrepareExtract(ExtractRequest Request, OperationContext Context) {
@@ -193,27 +210,8 @@ Result<PreparedJob> PrepareExtract(ExtractRequest Request, OperationContext Cont
     PreparedJob Out; Out.request_.operation_ = Context; Out.request_.maxItemResults_ = Context.EnumerationLimit();
     Out.request_.metadata_ = {"파일 압축 해제", Request.sourceRoot_.root_, Request.destination_.root_, Request.separateFolders_ ? "extract; separate-folders" : "extract; shared-folder"};
     Out.request_.metadata_.kind_ = JobKind::Extract;
-    // Unknown selections and formats with companion files need an initial
-    // directory claim. Standalone archives only need their own input file.
-    const bool Explicit = !Request.selection_ && Request.sourceRoot_.kind_ != LocatorKind::Plugin;
-    const bool RefineInputs = Request.sourceRoot_.kind_ != LocatorKind::Plugin
-        && (Request.selection_ || std::ranges::any_of(Request.archives_, [](const auto& Source) { return CanCheckArchiveSiblings(Source.entry_.locator_); }));
-    if (Explicit) {
-        for (const auto& Source : Request.archives_)
-            Out.request_.readLanes_.push_back(FileOperationLane(ArchiveReadScope(Source.entry_.locator_)));
-    } else {
-        auto& Sources = Request.sourceRoot_.kind_ == LocatorKind::Plugin ? Out.request_.resourceLanes_ : Out.request_.readLanes_;
-        Sources.push_back(FileOperationLane(Request.sourceRoot_));
-    }
-    if (Request.separateFolders_ && !Request.selection_) {
-        for (const auto& Source : Request.archives_) {
-            auto Target = ExtractTarget(Request, Source.entry_);
-            if (!Target.HasValue()) return Target.Failure();
-            Out.request_.resourceLanes_.push_back(FileOperationLane(Target.Value()));
-        }
-    } else Out.request_.resourceLanes_.push_back(FileOperationLane(Request.destination_));
-    const bool RefineOutputs = Request.sourceRoot_.kind_ != LocatorKind::Plugin
-        && (Request.selection_ ? Request.selection_->Count() == 1 : Request.archives_.size() == 1);
-    Out.task_ = std::make_unique<ProviderInteractionTask>(std::make_unique<ExtractTask>(std::move(Request), RefineInputs, RefineOutputs), "압축 내용을 준비·해독하는 중…"); return Out;
+    if (Request.sourceRoot_.kind_ == LocatorKind::Plugin)
+        Out.request_.resourceLanes_.push_back(FileOperationLane(Request.sourceRoot_));
+    Out.task_ = std::make_unique<ProviderInteractionTask>(std::make_unique<ExtractTask>(std::move(Request)), "압축 내용을 준비·해독하는 중…"); return Out;
 }
 }

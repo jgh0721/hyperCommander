@@ -188,6 +188,25 @@ private slots:
         auto Creator = ExternalCreator(Record, PluginFormat::DopusVfs, Dir.path());
         auto Verified = VerifyCreationFormats(Creator, {"hcvfs", "unsupported"}, {}); QVERIFY2(Verified.HasValue(), Verified.HasValue() ? "" : Verified.Failure().code_.c_str());
         QCOMPARE(Verified.Value()["formats"].toArray(), QJsonArray({"hcvfs"})); QVERIFY(Verified.Value()["configure"].toBool());
+        Record["archiveCreation"] = Verified.Value(); Creator = ExternalCreator(Record, PluginFormat::DopusVfs, Dir.path());
+        auto Lease = AcquireCreatorSettings(Creator, {}); QVERIFY(Lease.HasValue() && Lease.Value());
+        const auto Text = Dir.filePath("source.txt");
+        QVERIFY(Put(Text, "input"));
+        auto Reader = MakeNativeReadProvider(LocatorKind::Local);
+        CreateJobRequest R; R.sources_ = {Source(Reader, Text)}; R.creator_ = Creator;
+        R.value_.creator_ = Creator.descriptor_; R.value_.format_ = "hcvfs"; R.value_.settings_ = ExternalArchiveCreateSettings{};
+        R.value_.output_ = {LocatorKind::Local, Dir.filePath("output.hcvfs").toStdString()};
+        auto Prepared = PrepareCreation(std::move(R)); QVERIFY(Prepared.HasValue());
+        JobScheduler Scheduler(std::make_shared<hc::commands::EventHub>(), 2); QVERIFY(Scheduler.SetConcurrencyLimit(1).HasValue());
+        auto Job = Scheduler.Submit(std::move(Prepared.Value().request_), std::move(Prepared.Value().task_)); QVERIFY(Job.HasValue());
+        QTRY_VERIFY(Scheduler.Snapshot(Job.Value().id_).Value().progress_.phase_ == JobPhase::BuildingArchive && Scheduler.BackgroundJobsInUse() == 0);
+        FileOperationRequest Make; Make.operation_ = hc::operations::FileOperation::MakeDirectory;
+        Make.destinationWriter_ = MakeNativeWritableStorage(LocatorKind::Local, Reader);
+        Make.destination_ = {LocatorKind::Local, Dir.filePath("unrelated").toStdString()};
+        auto Other = SubmitFileOperation(Scheduler, Make); QVERIFY(Other.HasValue());
+        QTRY_COMPARE(Scheduler.Snapshot(Other.Value().id_).Value().state_, JobState::Completed);
+        Lease.Value().reset();
+        QTRY_COMPARE_WITH_TIMEOUT(Scheduler.Snapshot(Job.Value().id_).Value().state_, JobState::Completed, 15000);
     }
     void actualTotal7zip()
     {
@@ -695,6 +714,43 @@ private slots:
         auto Prepared = PrepareCreation(R); QVERIFY2(Prepared.HasValue(), Prepared.HasValue() ? "" : Prepared.Failure().code_.c_str());
         const auto Result = Run(std::move(Prepared.Value())); QVERIFY2(Result.snapshot_.state_ == JobState::Completed, Result.snapshot_.error_ ? Result.snapshot_.error_->code_.c_str() : "failed");
         QVERIFY(QFileInfo::exists(Target)); QCOMPARE(Result.items_.size(), 1u); QVERIFY(Result.items_[0].destinationCommitted_);
+    }
+    void separateOutputsReleasePublishedFiles_data()
+    {
+        QTest::addColumn<QString>("Format");
+        QTest::newRow("zip") << QString("zip");
+        QTest::newRow("iso") << QString("iso");
+    }
+    void separateOutputsReleasePublishedFiles()
+    {
+        QFETCH(QString, Format);
+        QTemporaryDir Dir; hc::settings::Repository Settings(Dir.filePath("settings"));
+        auto Reader = MakeNativeReadProvider(LocatorKind::Local);
+        auto Writer = MakeNativeWritableStorage(LocatorKind::Local, Reader);
+        QVERIFY(QDir().mkdir(Dir.filePath("out")));
+        QVERIFY(Put(Dir.filePath("first"), "one") && Put(Dir.filePath("second"), "two"));
+        const auto First = Dir.filePath("out/first." + Format), Second = Dir.filePath("out/second." + Format);
+        QVERIFY(Put(Second, "existing"));
+        auto R = Request(Settings, {Source(Reader, Dir.filePath("first")), Source(Reader, Dir.filePath("second"))},
+            Dir.filePath("out"), Format.toStdString());
+        R.value_.composition_.separateArchives_ = true;
+        auto Prepared = PrepareCreation(std::move(R)); QVERIFY(Prepared.HasValue());
+        JobScheduler Scheduler(std::make_shared<hc::commands::EventHub>(), 2);
+        auto Job = Scheduler.Submit(std::move(Prepared.Value().request_), std::move(Prepared.Value().task_)); QVERIFY(Job.HasValue());
+        const auto Snapshot = [&] { return Scheduler.Snapshot(Job.Value().id_).Value(); };
+        QTRY_COMPARE_WITH_TIMEOUT(Snapshot().state_, JobState::WaitingForUser, 15000);
+        FileOperationRequest Rename; Rename.operation_ = hc::operations::FileOperation::Rename;
+        Rename.sources_ = {Source(Reader, First)}; Rename.sources_[0].writer_ = Writer;
+        Rename.destinationWriter_ = Writer; Rename.destination_ = {LocatorKind::Local, Dir.filePath("published").toStdString()};
+        auto Independent = SubmitFileOperation(Scheduler, Rename); QVERIFY(Independent.HasValue());
+        QTRY_COMPARE(Scheduler.Snapshot(Independent.Value().id_).Value().state_, JobState::Completed);
+        Rename.sources_ = {Source(Reader, Second)}; Rename.sources_[0].writer_ = Writer;
+        auto Blocked = SubmitFileOperation(Scheduler, Rename); QVERIFY(Blocked.HasValue());
+        QTRY_COMPARE(Scheduler.Snapshot(Blocked.Value().id_).Value().wait_.jobId_, Job.Value().id_);
+        QVERIFY(Scheduler.Cancel(Blocked.Value().id_).HasValue());
+        QVERIFY(Scheduler.Reply(Job.Value().id_, {Snapshot().interaction_->id_, InteractionChoice::Skip}).HasValue());
+        QTRY_COMPARE(Snapshot().state_, JobState::Completed);
+        QVERIFY(QFileInfo(Dir.filePath("published")).size() > 0);
     }
     void queueAndPartialRetry()
     {

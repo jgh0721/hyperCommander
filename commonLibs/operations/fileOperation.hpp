@@ -4,6 +4,7 @@
 #include "../storage/writableStorage.hpp"
 #include "../storage/entryIndex.hpp"
 #include <atomic>
+#include <set>
 
 namespace hc::operations
 {
@@ -40,6 +41,8 @@ namespace hc::operations
         storage::Locator destination_;
         std::shared_ptr<storage::IWritableStorage> destinationWriter_;
         ConflictPolicy conflict_ = ConflictPolicy::Ask;
+        // Selected archive inputs must survive extraction even between independent mounts.
+        std::shared_ptr<const std::set<std::string>> protectedInputPaths_;
         // Shared only by the children of this job (selection pages and copy workers).
         std::shared_ptr<std::atomic<ConflictPolicy>> conflictDecision_;
         // A single-item helper preserves the caller's immutable overwrite

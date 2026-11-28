@@ -179,9 +179,9 @@ Result<Unit> RevalidateCreator(const CreatorRuntime& Creator, OperationContext C
     return Unit{};
 }
 Result<PreparedArchiveOutput> CreatePreparedArchive(const CreatorRuntime& Creator, const ArchiveCreateSettings& Settings,
-    std::string Format, const OutputPlan& Plan, const QString& Input, const QString& Temporary, OperationContext Context, std::shared_ptr<IArchiveBackend> Backend)
+    std::string Format, const OutputPlan& Plan, const QString& Input, const QString& Temporary, OperationContext Context, std::shared_ptr<IArchiveBackend> Backend, bool TrySettings)
 {
-    auto SettingsLease = AcquireCreatorSettings(Creator, Context); if (!SettingsLease.HasValue()) return SettingsLease.Failure();
+    auto SettingsLease = AcquireCreatorSettings(Creator, Context, TrySettings); if (!SettingsLease.HasValue()) return SettingsLease.Failure();
     auto Checked = RevalidateCreator(Creator, Context); if (!Checked.HasValue()) return Checked.Failure();
     if (Creator.descriptor_.kind_ == ArchiveCreatorKind::BuiltinIso) {
         const auto& Value = std::get<IsoCreateSettings>(Settings); iso::RewriteRequest Request;
@@ -243,7 +243,7 @@ Result<PreparedArchiveOutput> CreatePreparedArchive(const CreatorRuntime& Creato
     }
     return PreparedArchiveOutput{Target, {}};
 }
-Result<std::shared_ptr<void>> AcquireCreatorSettings(const CreatorRuntime& Creator, OperationContext Context)
+Result<std::shared_ptr<void>> AcquireCreatorSettings(const CreatorRuntime& Creator, OperationContext Context, bool TryOnly)
 {
     if (Creator.descriptor_.kind_ != ArchiveCreatorKind::Wcx && Creator.descriptor_.kind_ != ArchiveCreatorKind::DopusVfs) return std::shared_ptr<void>{};
     const auto Key = QString::fromStdString(Creator.options_.approval_.reviewed_.packageRoot_).toCaseFolded() + '\n' + QDir::cleanPath(Creator.options_.defaultIniPath_).toCaseFolded();
@@ -251,8 +251,9 @@ Result<std::shared_ptr<void>> AcquireCreatorSettings(const CreatorRuntime& Creat
     const auto Mutex = CreateMutexW(nullptr, FALSE, reinterpret_cast<LPCWSTR>(QString::fromLatin1(Name).utf16())); if (!Mutex) return Failure("archive-create-settings-lock");
     for (;;) {
         if (const auto Stop = Context.Check({"archive-create"})) { CloseHandle(Mutex); return *Stop; }
-        const auto Wait = WaitForSingleObject(Mutex, 50);
+        const auto Wait = WaitForSingleObject(Mutex, TryOnly ? 0 : 50);
         if (Wait == WAIT_OBJECT_0 || Wait == WAIT_ABANDONED) return std::shared_ptr<void>(Mutex, [](void* Value) { ReleaseMutex(Value); CloseHandle(Value); });
+        if (TryOnly && Wait == WAIT_TIMEOUT) { CloseHandle(Mutex); return Failure("archive-create-settings-busy"); }
         if (Wait != WAIT_TIMEOUT) { CloseHandle(Mutex); return Failure("archive-create-settings-lock-wait"); }
     }
 }

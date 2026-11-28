@@ -225,6 +225,26 @@ private slots:
         QVERIFY(Scheduler.Cancel(B.Value().id_).HasValue());
         QVERIFY(Ready(Parent.Value()) && Ready(Source.Value()));
     }
+    void numberedArchiveMembersRespectReadClaimsInEitherOrder()
+    {
+        for (bool ReadFirst : {true, false}) {
+            JobScheduler Scheduler(std::make_shared<hc::commands::EventHub>(), 2);
+            JobRequest Reader; Reader.readLanes_ = {"digits:D:/set/book.z"};
+            auto Member = Lane("path:d:/SET/book.Z02");
+            auto First = Scheduler.Submit(ReadFirst ? Reader : Member, std::make_unique<ScriptTask>(std::make_shared<Probe>(), [](auto) { return Prompt(); }));
+            QVERIFY(First.HasValue());
+            QTRY_COMPARE(Scheduler.Snapshot(First.Value().id_).Value().state_, JobState::WaitingForUser);
+            auto Second = Scheduler.Submit(ReadFirst ? Member : Reader, std::make_unique<ScriptTask>(std::make_shared<Probe>()));
+            QVERIFY(Second.HasValue());
+            QTRY_COMPARE(Scheduler.Snapshot(Second.Value().id_).Value().wait_.jobId_, First.Value().id_);
+            for (const auto* Name : {"path:D:/set/book.zebra", "path:D:/set/other.z01"}) {
+                auto Other = Scheduler.Submit(Lane(Name), std::make_unique<ScriptTask>(std::make_shared<Probe>()));
+                QVERIFY(Other.HasValue() && Ready(Other.Value()));
+            }
+            QVERIFY(Scheduler.Cancel(First.Value().id_).HasValue());
+            QVERIFY(Ready(Second.Value()));
+        }
+    }
     void plannedPathsWaitWithoutHoldingThePreviousPathsOrSlot()
     {
         JobScheduler Scheduler(std::make_shared<hc::commands::EventHub>(), 2);
