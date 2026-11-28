@@ -236,6 +236,7 @@ namespace hc::operations
                         return (Source.entry_.locator_.kind_ == LocatorKind::Local || Source.entry_.locator_.kind_ == LocatorKind::Smb)
                             && !Source.reader_->UsesOrderedReads();
                     });
+                nativeMove_ = Native && request_.operation_ == FileOperation::Move;
                 incrementalDelete_ = request_.operation_ == FileOperation::Delete && request_.deleteWhileListing_ && Native;
                 streaming_ = incrementalDelete_ || (!request_.calculateSizeBefore_ && Native
                     && (request_.operation_ == FileOperation::Copy || request_.operation_ == FileOperation::Move));
@@ -861,7 +862,7 @@ namespace hc::operations
                 // They join the total as they join the done count, so enabling
                 // stream copy never hides the planned total.
                 Step.progress_ = JobProgress{bytesDone_, bytesTotal_ + extraBytes_, index_ < items_.size() ? current().source_.entry_.name_ : std::string{}};
-                if (phase_ == Phase::Preparing || !request_.calculateSizeBefore_) Step.progress_->bytesTotal_.reset();
+                if (phase_ == Phase::Preparing || !request_.calculateSizeBefore_ || (nativeMove_ && !planningFinished_)) Step.progress_->bytesTotal_.reset();
                 if (listedBytes_) {
                     Step.progress_->bytesTotal_ = (planningFinished_ ? bytesTotal_ : *listedBytes_) + extraBytes_;
                     Step.progress_->plannedItems_ = request_.sources_.size();
@@ -1031,7 +1032,7 @@ namespace hc::operations
                 copyOptionsResolved_ = false;
                 phase_ = Phase::Begin;
                 if (index_ == items_.size()) {
-                    if (streaming_ && !planningFinished_) { phase_ = Phase::Preparing; Step.next_ = JobState::Preparing; }
+                    if ((streaming_ || nativeMove_) && !planningFinished_) { phase_ = Phase::Preparing; Step.next_ = JobState::Preparing; }
                     else if (archiveDirectories_.empty()) Step.next_ = JobState::Completed;
                 }
                 trimProcessed();
@@ -1468,6 +1469,11 @@ namespace hc::operations
                     if (streaming_) phase_ = Phase::Begin;
                     return progress();
                 }
+                // Run a verified rename or directory merge before planning later roots.
+                // Never drain earlier copy/conflict items or reorder decoder-owned reads.
+                const bool ReadyMove = nativeMove_ && index_ == items_.size()
+                    && request_.maxEntries_ == std::numeric_limits<std::size_t>::max();
+                bool ReadyMerge = false;
                 // A whole-tree rename avoids enumerating or copying any descendants.
                 // Only an absent destination qualifies; existing folders still merge.
                 if (request_.operation_ == FileOperation::Move && Item.source_.writer_
@@ -1488,11 +1494,12 @@ namespace hc::operations
                         if (!Existing.HasValue()) return failed(Existing.Failure());
                         if (!Existing.Value()) {
                             Item.renameMove_ = true; items_.push_back(std::move(Item));
-                            if (streaming_) phase_ = Phase::Begin;
+                            if (streaming_ || (ReadyMove && (!pending_.empty() || !directories_.empty()))) phase_ = Phase::Begin;
                             return progress();
                         }
                         // Into an existing folder on the same volume: rename the
                         // children folder by folder instead of one planned item each.
+                        ReadyMerge = ReadyMove && Item.source_.entry_.directory_ && Existing.Value()->directory_;
                         if (Existing.Value()->directory_ && transferAllowed(Item, Context) && startTransfer(Item, Context, TreeTransferMode::Merge))
                             return progress();
                     }
@@ -1542,7 +1549,10 @@ namespace hc::operations
                             phase_ = Phase::Begin;
                         }
                     }
-                    else { cursor_ = std::move(Cursor.Value()); enumerating_ = std::move(Item); }
+                    else {
+                        cursor_ = std::move(Cursor.Value()); enumerating_ = std::move(Item);
+                        if (ReadyMerge) phase_ = Phase::Begin;
+                    }
                 }
                 return Planned();
             }
@@ -2251,7 +2261,7 @@ namespace hc::operations
             bool allowAllReadOnly_ = false, readOnlyAnswered_ = false;
             std::shared_ptr<const JobLanes> outputBase_;
             std::size_t claimedEnd_ = 0, metadataClaim_ = 0;
-            bool streaming_ = false, planningFinished_ = false;
+            bool nativeMove_ = false, streaming_ = false, planningFinished_ = false;
             bool incrementalDelete_ = false, deleteConfirmed_ = false;
             std::uint64_t verifiedItems_ = 0, discoveredFiles_ = 0, deletedFiles_ = 0;
             std::size_t index_ = 0;

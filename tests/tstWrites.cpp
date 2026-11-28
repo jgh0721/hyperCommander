@@ -2614,6 +2614,47 @@ private slots:
         QCOMPARE(read(Prefix + "/target/source" + (Directory ? "/a/b/c/data.txt" : "")), QByteArray("identity-preserved"));
         qInfo() << "Same-volume move, directory=" << Directory << "prescan=" << Prescan << "elapsed ms=" << Clock.elapsed();
     }
+    void sameVolumeRenameBeforeMergePlanning()
+    {
+        if (kind_ != LocatorKind::Local) QSKIP("Local volume identity fixture required.");
+        const QString From = "rename-before-merge/source", To = "rename-before-merge/target";
+        QVERIFY(QDir().mkpath(root_->filePath(From + "/whole/nested")));
+        QVERIFY(QDir().mkpath(root_->filePath(From + "/merge")));
+        QVERIFY(QDir().mkpath(root_->filePath(To + "/merge")));
+        QVERIFY(write(From + "/whole/nested/a", "whole"));
+        QVERIFY(write(From + "/merge/b", "replacement"));
+        QVERIFY(write(To + "/merge/b", "old"));
+        FileOperationRequest Request;
+        Request.operation_ = hc::operations::FileOperation::Move;
+        Request.calculateSizeBefore_ = true;
+        Request.conflict_ = ConflictPolicy::Replace;
+        Request.destination_ = at(To); Request.destinationWriter_ = writer_;
+        for (const auto Name : {"/whole", "/merge"}) {
+            const auto Source = writer_->Inspect(at(From + Name), {});
+            QVERIFY(Source.HasValue() && Source.Value());
+            Request.sources_.push_back({*Source.Value(), reader_, writer_});
+        }
+        JobStepContext Context; Context.operation_.fileTransferWorkers_ = 1;
+        auto Prepared = PrepareFileOperation(std::move(Request), Context.operation_); QVERIFY(Prepared.HasValue());
+        bool EarlyRename = false, Complete = false;
+        for (int Index = 0; Index < 200; ++Index) {
+            const auto Step = Prepared.Value().task_->Advance(Context);
+            QVERIFY2(!Step.error_, Step.error_ ? Step.error_->code_.c_str() : "");
+            Context.committing_ = Step.next_ == JobState::Committing;
+            if (Step.item_ && Step.item_->sourceRemoved_ && !EarlyRename) {
+                QVERIFY(Step.progress_ && !Step.progress_->bytesTotal_);
+                QCOMPARE(read(To + "/whole/nested/a"), QByteArray("whole"));
+                QCOMPARE(read(To + "/merge/b"), QByteArray("old"));
+                EarlyRename = true;
+            }
+            if (Step.next_ == JobState::Completed) { Complete = true; break; }
+        }
+        QVERIFY(EarlyRename && Complete);
+        QVERIFY(Prepared.Value().task_->Finalize(JobState::Completed).empty());
+        QCOMPARE(read(To + "/merge/b"), QByteArray("replacement"));
+        QVERIFY(!QFileInfo::exists(root_->filePath(From + "/whole")));
+        QVERIFY(!QFileInfo::exists(root_->filePath(From + "/merge")));
+    }
     void sameVolumeMoveElevationKeepsRenameAction_data()
     {
         QTest::addColumn<bool>("Directory"); QTest::newRow("file") << false; QTest::newRow("directory") << true;
