@@ -1,5 +1,6 @@
 ﻿#include "stdafx.h"
 #include "builtInFsModel.hpp"
+#include "../commonLibs/Qt/sha256.hpp"
 #include "UniqueLibs/productDefaults.hpp"
 #include "startupTrace.hpp"
 #include <QtConcurrent/QtConcurrentTask>
@@ -210,7 +211,7 @@ void CFSModel::setColumnBinding(const ColumnView& View)
     for (const auto& Script : View.profile_.scripts_) {
         QJsonArray Outputs; for (const auto& Output : Script.outputs_) Outputs.append(QJsonArray{Output.name_, int(Output.type_)});
         const auto Revision = QJsonDocument(QJsonObject{{"source", Script.source_}, {"dependencies", QJsonArray::fromStringList(Script.dependencies_)}, {"outputs", Outputs}}).toJson(QJsonDocument::Compact);
-        scriptRevisions_[Script.id_] = QString::fromLatin1(QCryptographicHash::hash(Revision, QCryptographicHash::Sha256).toHex());
+        scriptRevisions_[Script.id_] = QString::fromLatin1(hc::crypto::Sha256::Hash(Revision).toHex());
     }
 }
 

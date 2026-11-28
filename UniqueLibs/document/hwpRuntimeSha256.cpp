@@ -15,16 +15,14 @@ namespace hc::document
         { return std::chrono::duration<double, std::milli>(Clock::now()-Start).count(); }
         struct FileHash final
         {
-            const RuntimeSha256Api& api_;
-            BCRYPT_HASH_HANDLE handle_ = nullptr;
             std::vector<unsigned char> object_;
+            crypto::CngSha256 hash_;
             RuntimeHashMetrics* metrics_ = nullptr;
             bool Close()
             {
-                if(!handle_ && object_.empty()) return true;
+                if(object_.empty()) return true;
                 const auto Start = metrics_ ? Clock::now() : Clock::time_point{};
-                bool Ok = true;
-                if(handle_) { const auto Value=handle_;handle_=nullptr;Ok=api_.destroy_(Value)==0; }
+                const bool Ok = hash_.Close();
                 // Include backing storage release in the diagnostic cleanup cost.
                 std::vector<unsigned char>().swap(object_);
                 if(metrics_) metrics_->fileCleanupMs_ += elapsed(Start);
@@ -84,13 +82,13 @@ namespace hc::document
         Hex.clear(); auto& S = *state_;
         if(ExpectedBytes<0 || ExpectedBytes>512LL*1024*1024) return RuntimeHashResult::LengthMismatch;
         if(Cancelled && Cancelled()) return RuntimeHashResult::Cancelled;
-        FileHash Native{S.api_,nullptr,{},S.measure_?&S.metrics_:nullptr};
+        FileHash Native{{},crypto::CngSha256(S.api_),S.measure_?&S.metrics_:nullptr};
         std::optional<QCryptographicHash> Legacy;
         auto Start = S.measure_?Clock::now():Clock::time_point{};
         if(S.cng_) {
             try { Native.object_.resize(S.objectBytes_); }
             catch(const std::bad_alloc&) { return RuntimeHashResult::HashFailed; }
-            if(S.api_.create_(S.provider_,&Native.handle_,Native.object_.data(),S.objectBytes_,nullptr,0,0)!=0)
+            if(!Native.hash_.Start(S.provider_,Native.object_.data(),S.objectBytes_))
                 return RuntimeHashResult::HashFailed;
         } else {
             try { Legacy.emplace(QCryptographicHash::Sha256); }
@@ -109,7 +107,7 @@ namespace hc::document
             Total += Count;
             Start = S.measure_?Clock::now():Clock::time_point{};
             if(S.cng_) {
-                if(S.api_.add_(Native.handle_,reinterpret_cast<PUCHAR>(Buffer),Count,0)!=0)
+                if(!Native.hash_.Add(Buffer,Count))
                     return RuntimeHashResult::HashFailed;
             } else Legacy->addData(QByteArrayView(Buffer,Count));
             if(S.measure_) { S.metrics_.updateMs_ += elapsed(Start); S.metrics_.bytes_ += Count; }
@@ -118,8 +116,8 @@ namespace hc::document
         if(Cancelled && Cancelled()) return RuntimeHashResult::Cancelled;
         Start = S.measure_?Clock::now():Clock::time_point{};
         if(S.cng_) {
-            std::array<unsigned char,32> Digest{};
-            if(S.api_.finish_(Native.handle_,Digest.data(),static_cast<ULONG>(Digest.size()),0)!=0)
+            crypto::CngSha256::Digest Digest{};
+            if(!Native.hash_.Finalize(Digest))
                 return RuntimeHashResult::HashFailed;
             Hex = QByteArray(reinterpret_cast<const char*>(Digest.data()),32).toHex();
         } else Hex = Legacy->result().toHex();

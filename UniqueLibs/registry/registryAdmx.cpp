@@ -9,7 +9,7 @@
 /// 외부 라이브러리
 /// 선언 헤더파일들
 /// 플랫폼/프레임워크 헤더파일( Windows, Boost, Qt, ... )
-#include <QCryptographicHash>
+#include "../../commonLibs/Qt/sha256.hpp"
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
@@ -73,10 +73,10 @@ std::optional<AdmxNode> ReadDocument(const QString& Path, const QString& Cache, 
     const auto Bytes = File.read(MaxXmlBytes + 1);
     if (Bytes.size() > MaxXmlBytes || File.error() != QFileDevice::NoError) { Result.diagnostics.append(Path + ": read failed"); return {}; }
     const auto Info = QFileInfo(File);
-    const auto Hash = QString::fromLatin1(QCryptographicHash::hash(Bytes, QCryptographicHash::Sha256).toHex());
+    const auto Hash = QString::fromLatin1(hc::crypto::Sha256::Hash(Bytes).toHex());
     const auto Identity = Info.absoluteFilePath() + '|' + QString::number(Info.size()) + '|'
         + QString::number(Info.lastModified().toMSecsSinceEpoch()) + '|' + Language + '|' + Hash;
-    const auto CacheName = QString::fromLatin1(QCryptographicHash::hash(Identity.toUtf8(), QCryptographicHash::Sha256).toHex()) + ".json";
+    const auto CacheName = QString::fromLatin1(hc::crypto::Sha256::Hash(Identity.toUtf8()).toHex()) + ".json";
     const auto CachePath = QDir(Cache).filePath(CacheName);
     if (!Cache.isEmpty()) {
         QFile Saved(CachePath);

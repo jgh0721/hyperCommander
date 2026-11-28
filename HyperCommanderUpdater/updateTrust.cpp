@@ -2,7 +2,7 @@
 #include "updateTrust.hpp"
 #include "updateSigningPolicy.hpp"
 
-#include <bcrypt.h>
+#include "../commonLibs/win/cngSha256.hpp"
 #include <wincrypt.h>
 #include <wintrust.h>
 #include <softpub.h>
@@ -129,15 +129,13 @@ std::string ReadBounded(const Path& File, std::uint64_t Limit) {
 std::string HashFile(const Path& File, std::uint64_t Limit, std::stop_token Stop) {
     CheckPlainPath(File); FileLock Locked(File); LARGE_INTEGER Size{};
     if (!GetFileSizeEx(Locked.value_, &Size) || Size.QuadPart < 0 || std::uint64_t(Size.QuadPart) > Limit) FailAt("update-file-size", File);
-    BCRYPT_ALG_HANDLE Algorithm = nullptr; BCRYPT_HASH_HANDLE Hash = nullptr;
-    if (BCryptOpenAlgorithmProvider(&Algorithm, BCRYPT_SHA256_ALGORITHM, nullptr, 0) < 0) Fail("update-hash-init");
-    if (BCryptCreateHash(Algorithm, &Hash, nullptr, 0, nullptr, 0, 0) < 0) { BCryptCloseAlgorithmProvider(Algorithm, 0); Fail("update-hash-init"); }
-    std::array<BYTE, 65536> Buffer{}; std::array<BYTE, 32> Digest{}; bool Ok = true;
+    crypto::CngSha256 Hash;
+    if (!Hash.Start()) Fail("update-hash-init");
+    std::array<BYTE, 65536> Buffer{}; crypto::CngSha256::Digest Digest{}; bool Ok = true;
     std::uint64_t Total = 0;
     for (;;) { DWORD Count = 0; if (Stop.stop_requested()) { Ok = false; break; } if (!ReadFile(Locked.value_, Buffer.data(), DWORD(Buffer.size()), &Count, nullptr)) { Ok = false; break; }
-        if (!Count) break; Total += Count; if (Total > Limit || BCryptHashData(Hash, Buffer.data(), Count, 0) < 0) { Ok = false; break; } }
-    if (Ok) Ok = BCryptFinishHash(Hash, Digest.data(), DWORD(Digest.size()), 0) >= 0;
-    BCryptDestroyHash(Hash); BCryptCloseAlgorithmProvider(Algorithm, 0);
+        if (!Count) break; Total += Count; if (Total > Limit || !Hash.Add(Buffer.data(), Count)) { Ok = false; break; } }
+    if (Ok) Ok = Hash.Finish(Digest);
     if (!Ok) { if (Stop.stop_requested()) Fail("update-cancelled"); FailAt("update-hash", File); }
     return Hex(Digest.data(), Digest.size());
 }
@@ -148,10 +146,8 @@ void VerifyProductSignature(const Path& File, std::string_view Relative) {
 }
 std::string HashBytes(std::string_view Bytes) {
     if (Bytes.size() > 1048576) Fail("update-hash-size");
-    BCRYPT_ALG_HANDLE Algorithm = nullptr; std::array<BYTE, 32> Digest{};
-    if (BCryptOpenAlgorithmProvider(&Algorithm, BCRYPT_SHA256_ALGORITHM, nullptr, 0) < 0) Fail("update-hash-init");
-    const auto Status = BCryptHash(Algorithm, nullptr, 0, reinterpret_cast<PUCHAR>(const_cast<char*>(Bytes.data())), ULONG(Bytes.size()), Digest.data(), ULONG(Digest.size()));
-    BCryptCloseAlgorithmProvider(Algorithm, 0); if (Status < 0) Fail("update-hash");
+    crypto::CngSha256::Digest Digest;
+    if (!crypto::CngSha256::Hash(Bytes.data(), Bytes.size(), Digest)) Fail("update-hash");
     return Hex(Digest.data(), Digest.size());
 }
 std::string AuthenticateManifest(const Path& CatalogPath, const Path& ManifestPath) {

@@ -21,7 +21,7 @@
 
 /// 플랫폼/프레임워크 헤더파일( Windows, Boost, Qt, ... )
 #include <QCoreApplication>
-#include <QCryptographicHash>
+#include "../../commonLibs/Qt/sha256.hpp"
 #include <QDir>
 #include <QDirIterator>
 #include <QFile>
@@ -112,8 +112,8 @@ namespace hc::document::recovery
         QByteArray Sha256Hex( const QString& Path )
         {
             QFile File( Path ); if( !File.open( QIODevice::ReadOnly ) ) return {};
-            QCryptographicHash Hash( QCryptographicHash::Sha256 ); if( !Hash.addData( &File ) ) return {};
-            return Hash.result().toHex();
+            hc::crypto::Sha256 Hash; if( !Hash.AddData( &File ) ) return {};
+            return Hash.Result().toHex();
         }
         struct ArchiveFacts
         {
@@ -570,7 +570,7 @@ namespace hc::document::recovery
             if( !Zip.Contains( Name ) ) return QStringLiteral( "archive-entry-missing" );
             // Someone else may have updated the archive since the edit began; never overwrite that.
             const auto Baseline = Manifest[ "baselineSha256" ].toString().toLatin1();
-            if( !Baseline.isEmpty() && QCryptographicHash::hash( Zip.Read( Name ), QCryptographicHash::Sha256 ).toHex() != Baseline ) return QStringLiteral( "archive-entry-changed" );
+            if( !Baseline.isEmpty() && hc::crypto::Sha256::Hash( Zip.Read( Name )).toHex() != Baseline ) return QStringLiteral( "archive-entry-changed" );
             const auto Output = Zip.Rewrite( { { Name, Content } } );
             const Archive Check( Output, {}, epub::InputLimit, ZipMode::General );
             if( Check.Read( Name ) != Content ) return QStringLiteral( "archive-verify" );

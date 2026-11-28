@@ -1,7 +1,7 @@
 ﻿#include "hwpPrintBridge.hpp"
 #include <QJsonArray>
 #include <QJsonDocument>
-#include <QCryptographicHash>
+#include "../../commonLibs/Qt/sha256.hpp"
 #include <QBuffer>
 #include <QImageReader>
 #include <QUuid>
@@ -54,7 +54,7 @@ namespace hc::document {
             pageBytes_+=Bytes;return true;
         }
         if(Type=="PrintPageEnd" && pageOpen_ && M.size()==3) {
-            if(pageBytes_.size()!=pageLength_||QCryptographicHash::hash(pageBytes_,QCryptographicHash::Sha256).toHex()!=pageHash_)
+            if(pageBytes_.size()!=pageLength_||hc::crypto::Sha256::Hash(pageBytes_).toHex()!=pageHash_)
                 return fail("rhwp-print-page-hash");
             QBuffer Buffer(&pageBytes_);Buffer.open(QIODevice::ReadOnly);QImageReader Reader(&Buffer,"PNG");Reader.setDecideFormatFromContent(false);
             const auto Size=Reader.size();

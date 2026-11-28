@@ -1,7 +1,7 @@
 ﻿#include "stdafx.h"
 #include "guiIpc.hpp"
 #include <QCoreApplication>
-#include <QCryptographicHash>
+#include "../../commonLibs/Qt/sha256.hpp"
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFileInfo>
@@ -36,8 +36,8 @@ namespace hc::compare
     QString GuiEndpoint()
     {
         const auto identity = securityIdentity(GetCurrentProcess()); if (identity.isEmpty()) throw Failure("GuiIdentityUnavailable");
-        return "HyperCompare.gui.v1." + QString::fromLatin1(QCryptographicHash::hash(
-            QFileInfo(executable()).absoluteFilePath().toCaseFolded().toUtf8() + ':' + identity, QCryptographicHash::Sha256).toHex());
+        return "HyperCompare.gui.v1." + QString::fromLatin1(hc::crypto::Sha256::Hash(
+            QFileInfo(executable()).absoluteFilePath().toCaseFolded().toUtf8() + ':' + identity).toHex());
     }
     bool GuiPeerAllowed(QLocalSocket& Socket, bool ServerPeer)
     {

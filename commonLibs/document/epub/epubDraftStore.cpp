@@ -1,6 +1,6 @@
 ﻿#include "stdafx.h"
 #include "epubDraftStore.hpp"
-#include <QCryptographicHash>
+#include "../../Qt/sha256.hpp"
 #include <QDateTime>
 #include <QDir>
 #include <QFile>
@@ -69,36 +69,36 @@ DraftWrite DraftStore::Write(const QString& Root,const QString& Session,const Dr
         Entries.append(QJsonObject{{"path",I.key()},{"bytes",I.value().size()}});
     }
     const bool Structural=!Snapshot.structuralBytes_.isEmpty();
-    auto Metadata=QJsonObject{{"schemaVersion",Structural?2:1},{"sourcePath",Snapshot.sourcePath_},{"sourceSha256",QString::fromLatin1(QCryptographicHash::hash(Snapshot.original_,QCryptographicHash::Sha256).toHex())},
+    auto Metadata=QJsonObject{{"schemaVersion",Structural?2:1},{"sourcePath",Snapshot.sourcePath_},{"sourceSha256",QString::fromLatin1(hc::crypto::Sha256::Hash(Snapshot.original_).toHex())},
         {"originalBytes",Snapshot.original_.size()},{"entries",Entries},{"currentResource",Snapshot.currentResource_},{"hasCurrentDraft",Snapshot.hasCurrentDraft_},{"currentBytes",Snapshot.currentDraft_.size()},
         {"cursor",Snapshot.cursor_},{"scroll",Snapshot.scroll_},{"readingChapter",Snapshot.readingChapter_},{"locator",Snapshot.locator_},{"utcMs",QDateTime::currentMSecsSinceEpoch()}};
     if(!Snapshot.diskHash_.isEmpty())Metadata["diskSha256"]=QString::fromLatin1(Snapshot.diskHash_.toHex());
-    if(Structural){Metadata["editionBytes"]=Snapshot.structuralBytes_.size();Metadata["editionSha256"]=QString::fromLatin1(QCryptographicHash::hash(Snapshot.structuralBytes_,QCryptographicHash::Sha256).toHex());}
+    if(Structural){Metadata["editionBytes"]=Snapshot.structuralBytes_.size();Metadata["editionSha256"]=QString::fromLatin1(hc::crypto::Sha256::Hash(Snapshot.structuralBytes_).toHex());}
     const auto Json=QJsonDocument(Metadata).toJson(QJsonDocument::Compact);
     if(Json.size()>64*1024)return {{},"epub-draft-header-budget"};
     QLockFile Lock(Target+".lock");if(!Lock.tryLock(0))return {{},"epub-draft-locked"};
     QSaveFile File(Target);File.setDirectWriteFallback(false);if(!File.open(QIODevice::WriteOnly))return {{},"epub-draft-write"};
-    QCryptographicHash Hash(QCryptographicHash::Sha256);
-    const auto Write=[&](const QByteArray& Bytes){if(Cancelled && Cancelled())return false;Hash.addData(Bytes);return File.write(Bytes)==Bytes.size();};
+    hc::crypto::Sha256 Hash;
+    const auto Write=[&](const QByteArray& Bytes){if(Cancelled && Cancelled())return false;Hash.AddData(Bytes);return File.write(Bytes)==Bytes.size();};
     QByteArray Prefix=Structural?StructuralMagic:Magic;const auto Length=qToBigEndian(quint32(Json.size()));Prefix.append(reinterpret_cast<const char*>(&Length),4);
     bool Ok=Write(Prefix) && Write(Json) && Write(Snapshot.original_) && (!Structural || Write(Snapshot.structuralBytes_));
     for(auto I=Snapshot.changes_.begin();Ok && I!=Snapshot.changes_.end();++I)Ok=Write(I.value());
     Ok=Ok && Write(Snapshot.currentDraft_);
     if(!Ok || (Cancelled && Cancelled())){File.cancelWriting();return {{},Cancelled && Cancelled()?"epub-draft-cancelled":"epub-draft-write"};}
-    const auto Digest=Hash.result();if(File.write(Digest)!=Digest.size() || !File.commit())return {{},"epub-draft-write"};
+    const auto Digest=Hash.Result();if(File.write(Digest)!=Digest.size() || !File.commit())return {{},"epub-draft-write"};
     return {Target,{}};
 }
 DraftRead DraftStore::Read(const QString& Root,const QString& Path) {
     if(!path(Root,Path))return {{},"epub-draft-path"};
     QFile File(Path);if(!File.open(QIODevice::ReadOnly))return {{},"epub-draft-open"};
     QByteArray Prefix;QString Error;const auto Header=header(File,Prefix,Error);if(!Error.isEmpty())return {{},Error};
-    QCryptographicHash Hash(QCryptographicHash::Sha256);Hash.addData(Prefix);DraftSnapshot Snapshot;
+    hc::crypto::Sha256 Hash;Hash.AddData(Prefix);DraftSnapshot Snapshot;
     Snapshot.diskHash_=QByteArray::fromHex(Header.value("diskSha256").toString(Header["sourceSha256"].toString()).toLatin1());
-    const auto Read=[&](qint64 Length){const auto Bytes=File.read(Length);Hash.addData(Bytes);return Bytes;};
+    const auto Read=[&](qint64 Length){const auto Bytes=File.read(Length);Hash.AddData(Bytes);return Bytes;};
     const auto OriginalBytes=size(Header["originalBytes"],OriginalLimit);Snapshot.original_=Read(OriginalBytes);
-    if(Snapshot.original_.size()!=OriginalBytes || QCryptographicHash::hash(Snapshot.original_,QCryptographicHash::Sha256).toHex()!=Header["sourceSha256"].toString().toLatin1())return {{},"epub-draft-original-hash"};
+    if(Snapshot.original_.size()!=OriginalBytes || hc::crypto::Sha256::Hash(Snapshot.original_).toHex()!=Header["sourceSha256"].toString().toLatin1())return {{},"epub-draft-original-hash"};
     if(Header["schemaVersion"]==QJsonValue(2)) {const auto Length=size(Header["editionBytes"],OriginalLimit);Snapshot.structuralBytes_=Read(Length);
-        if(Snapshot.structuralBytes_.size()!=Length || QCryptographicHash::hash(Snapshot.structuralBytes_,QCryptographicHash::Sha256).toHex()!=Header["editionSha256"].toString().toLatin1())return {{},"epub-draft-edition-hash"};}
+        if(Snapshot.structuralBytes_.size()!=Length || hc::crypto::Sha256::Hash(Snapshot.structuralBytes_).toHex()!=Header["editionSha256"].toString().toLatin1())return {{},"epub-draft-edition-hash"};}
     qint64 Total=0;
     for(const auto& Value:Header["entries"].toArray()) {
         const auto Entry=Value.toObject();const auto Name=Entry["path"].toString();const auto Bytes=size(Entry["bytes"],8*1024*1024);
@@ -107,7 +107,7 @@ DraftRead DraftStore::Read(const QString& Root,const QString& Path) {
     }
     const auto CurrentBytes=size(Header["currentBytes"],2*1024*1024);Snapshot.currentDraft_=Read(CurrentBytes);
     if(Snapshot.currentDraft_.size()!=CurrentBytes)return {{},"epub-draft-truncated"};
-    const auto Digest=Hash.result();if(File.read(32)!=Digest || !File.atEnd())return {{},"epub-draft-checksum"};
+    const auto Digest=Hash.Result();if(File.read(32)!=Digest || !File.atEnd())return {{},"epub-draft-checksum"};
     Snapshot.sourcePath_=Header["sourcePath"].toString();Snapshot.currentResource_=Header["currentResource"].toString();Snapshot.locator_=Header["locator"].toString();
     Snapshot.hasCurrentDraft_=Header["hasCurrentDraft"].toBool();Snapshot.cursor_=Header["cursor"].toInt();Snapshot.scroll_=Header["scroll"].toInt();Snapshot.readingChapter_=Header["readingChapter"].toInt(-1);
     if(Snapshot.hasCurrentDraft_ && Snapshot.currentResource_.isEmpty())return {{},"epub-draft-selection"};

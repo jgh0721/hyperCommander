@@ -1,7 +1,7 @@
 ﻿#include "nativeIsoRuntime.hpp"
 #include "UniqueLibs/nativeFilePath.hpp"
 #include "builtinIso.hpp"
-#include <QCryptographicHash>
+#include "../../commonLibs/Qt/sha256.hpp"
 #include <QFileInfo>
 
 namespace hc::iso {
@@ -46,16 +46,16 @@ Result<std::shared_ptr<Runtime>> LoadRuntime(const OperationContext& Context)
         nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (File == INVALID_HANDLE_VALUE) return Error{ErrorCategory::Unavailable, "iso-core-file-pin", {"iso"}};
     Value->pins_.push_back(File);
-    QCryptographicHash Hash(QCryptographicHash::Sha256);
+    hc::crypto::Sha256 Hash;
     char Buffer[65536]; DWORD Read = 0;
     for (;;) {
         if (auto Error = Context.Check({"iso"})) return *Error;
         if (!ReadFile(File, Buffer, sizeof(Buffer), &Read, nullptr))
             return Error{ErrorCategory::Unavailable, "iso-core-hash-read", {"iso"}};
         if (!Read) break;
-        Hash.addData(QByteArrayView(Buffer, Read));
+        Hash.AddData(QByteArrayView(Buffer, Read));
     }
-    if (Hash.result().toHex().toStdString() != Expected->second)
+    if (Hash.Result().toHex().toStdString() != Expected->second)
         return Error{ErrorCategory::AccessDenied, "iso-core-hash-mismatch", {"iso"}};
     Value->module_ = LoadLibraryExW(reinterpret_cast<LPCWSTR>(Path.utf16()), nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
     if (!Value->module_) return Error{ErrorCategory::Unavailable, "iso-core-load", {"iso"}};

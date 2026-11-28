@@ -2,7 +2,7 @@
 #include "semantic.hpp"
 #include "sourceTree.hpp"
 #include <tree_sitter/api.h>
-#include <QCryptographicHash>
+#include "../../commonLibs/Qt/sha256.hpp"
 #include <QFile>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -88,12 +88,12 @@ namespace hc::compare
                     if (!ts_tree_cursor_goto_parent(&cursor)) return;
             }
         }
-        void addLeaf(QCryptographicHash& Hash, const QByteArray& Value)
-        { Hash.addData(QByteArray::number(Value.size())); Hash.addData(":"); Hash.addData(Value); }
+        void addLeaf(hc::crypto::Sha256& Hash, const QByteArray& Value)
+        { Hash.AddData(QByteArray::number(Value.size())); Hash.AddData(":"); Hash.AddData(Value); }
         // Python indentation changes tree structure without changing leaf tokens.
-        void addShape(QCryptographicHash& Hash, QByteArrayView Kind, int Children)
-        { Hash.addData(Kind); Hash.addData(":"); Hash.addData(QByteArray::number(Children)); Hash.addData(";"); }
-        QString hex(const QCryptographicHash& Hash) { return QString::fromLatin1(Hash.result().toHex()); }
+        void addShape(hc::crypto::Sha256& Hash, QByteArrayView Kind, int Children)
+        { Hash.AddData(Kind); Hash.AddData(":"); Hash.AddData(QByteArray::number(Children)); Hash.AddData(";"); }
+        QString hex(const hc::crypto::Sha256& Hash) { return QString::fromLatin1(Hash.Result().toHex()); }
         // Position-free digests of one function. They depend only on the text and
         // syntax inside the function, so an unchanged function reuses them after edits.
         struct Digest
@@ -107,7 +107,7 @@ namespace hc::compare
         // (zero-width tokens past the hashed range).
         void sequenceDigest(TSNode Body, ParseContext& Context, Digest& Result)
         {
-            QCryptographicHash structure(QCryptographicHash::Sha256);
+            hc::crypto::Sha256 structure;
             Result.sequence_ = {}; Result.sequenceBytes_ = 0; Result.sequenceBounded_ = true; Result.sequenceOverflow_ = false;
             walk(Body, Context, [&](TSNode Child) {
                 const QByteArrayView kind(ts_node_type(Child));
@@ -134,7 +134,7 @@ namespace hc::compare
         Digest digest(TSNode Root, TSNode Body, TSNode Name, bool Candidate, ParseContext& Context)
         {
             Digest result;
-            QCryptographicHash body(QCryptographicHash::Sha256), literal(QCryptographicHash::Sha256), structure(QCryptographicHash::Sha256);
+            hc::crypto::Sha256 body, literal, structure;
             // Pass 0 body hash, 1 literal-insensitive shape, 2 token sequence and structure.
             // Token-count eligibility is decided when the function is emitted.
             const auto end = ts_node_end_byte(Body);
@@ -168,7 +168,7 @@ namespace hc::compare
                 {
                     if (Context.python_) addShape(literal, kind, count());
                     const bool pythonNumber = Context.python_ && (kind == "integer" || kind == "float") && !token().endsWith('j') && !token().endsWith('J');
-                    if (kind == "number_literal" || pythonNumber) { ++result.numberTokens_; literal.addData("N;"); Active[1] = false; }
+                    if (kind == "number_literal" || pythonNumber) { ++result.numberTokens_; literal.AddData("N;"); Active[1] = false; }
                     else if (leaf) addLeaf(literal, token());
                 }
                 if (Active[2] && sequencing)
@@ -185,11 +185,11 @@ namespace hc::compare
             });
             result.body_ = hex(body); result.literalShape_ = hex(literal); result.tokenStructure_ = hex(structure);
             // Pass 0 signature, 1 the signature with the declared name replaced.
-            QCryptographicHash signature(QCryptographicHash::Sha256), rename(QCryptographicHash::Sha256);
+            hc::crypto::Sha256 signature, rename;
             const auto stop = ts_node_start_byte(Body);
             walkPasses<2>(Root, Context, [&](TSNode Child, std::array<bool, 2>& Active) {
                 if (!Candidate) Active[1] = false;
-                if (Active[1] && !ts_node_is_null(Name) && ts_node_eq(Child, Name)) { rename.addData("<function-name>"); Active[1] = false; }
+                if (Active[1] && !ts_node_is_null(Name) && ts_node_eq(Child, Name)) { rename.AddData("<function-name>"); Active[1] = false; }
                 const QByteArrayView kind(ts_node_type(Child));
                 if (kind == "comment" || ts_node_start_byte(Child) >= stop) { Active[0] = Active[1] = false; return; }
                 int children = -1;

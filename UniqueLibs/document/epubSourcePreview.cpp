@@ -11,7 +11,7 @@
 #include "text/ScintillaQtDirectBackend.h"
 #include <Scintilla.h>
 #include <QAction>
-#include <QCryptographicHash>
+#include "../../commonLibs/Qt/sha256.hpp"
 #include <QDir>
 #include <QDateTime>
 #include <QHBoxLayout>
@@ -265,7 +265,7 @@ void EpubSourceEditor::previewSourceEdited(qint64 Position,qint64 Removed,qint64
 void EpubSourceEditor::verifyPreviewSource(const QString& Path,qint64 Revision,const QString& Sha256) {
     if(Path!=current_ || !sourceShown() || previewVerify_.isRunning() || Sha256.size()!=64)return;
     previewVerifyPath_=Path;previewVerifyRevision_=Revision;previewVerifySha_=Sha256;
-    previewVerify_.setFuture(QtConcurrent::run([Bytes=sourceBytes()]{return QCryptographicHash::hash(Bytes,QCryptographicHash::Sha256);}));
+    previewVerify_.setFuture(QtConcurrent::run([Bytes=sourceBytes()]{return hc::crypto::Sha256::Hash(Bytes);}));
 }
 // The export opens in the shown preview's helper, which replaces its reader after restoring the reading
 // settings, the chapter and the source position (OwnerController::reload in HyperEpubWeb). Only a lost

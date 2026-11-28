@@ -1,5 +1,6 @@
 ﻿#include "stdafx.h"
 #include "creatorRegistry.hpp"
+#include "../../commonLibs/Qt/sha256.hpp"
 #include "UniqueLibs/productDefaults.hpp"
 #include "UniqueLibs/builtinPluginCatalog.hpp"
 
@@ -98,7 +99,7 @@ Result<Unit> VerifyDopus(std::shared_ptr<PluginProcess> Process, const QString& 
 }
 }
 QByteArray CreatorManifestIdentity(const PluginManifest& Manifest)
-{ return QCryptographicHash::hash(EncodeManifest(Manifest), QCryptographicHash::Sha256).toHex(); }
+{ return hc::crypto::Sha256::Hash(EncodeManifest(Manifest)).toHex(); }
 CreatorRuntime ExternalCreator(const QJsonObject& Record, PluginFormat Format, const QString& SettingsDirectory)
 {
     CreatorRuntime Out; Out.available_ = false;
@@ -108,7 +109,7 @@ CreatorRuntime ExternalCreator(const QJsonObject& Record, PluginFormat Format, c
     const auto Root = Reviewed.Value().packageRoot_.empty() ? QFileInfo(Options.manifestPath_).absolutePath() : QString::fromStdString(Reviewed.Value().packageRoot_);
     Options.binaryPath_ = QDir(Root).filePath(QString::fromStdString(Reviewed.Value().binary_));
     const auto Id = (Format == PluginFormat::Wcx ? "wcx." : "dopus.") + Reviewed.Value().id_.substr(0, 96) + '.'
-        + QCryptographicHash::hash(Options.manifestPath_.toUtf8(), QCryptographicHash::Sha256).toHex().left(12).toStdString();
+        + hc::crypto::Sha256::Hash(Options.manifestPath_.toUtf8()).toHex().left(12).toStdString();
     Options.defaultIniPath_ = hc::defaults::PluginIniFile(SettingsDirectory, "wcx", QString::fromStdString(Id));
     auto& Descriptor = Out.descriptor_; Descriptor.id_ = Id; Descriptor.displayName_ = QFileInfo(Options.binaryPath_).fileName().toStdString();
     Descriptor.kind_ = Format == PluginFormat::Wcx ? ArchiveCreatorKind::Wcx : ArchiveCreatorKind::DopusVfs;
@@ -225,7 +226,7 @@ Result<std::shared_ptr<void>> AcquireCreatorSettings(const CreatorRuntime& Creat
 {
     if (Creator.descriptor_.kind_ != ArchiveCreatorKind::Wcx && Creator.descriptor_.kind_ != ArchiveCreatorKind::DopusVfs) return std::shared_ptr<void>{};
     const auto Key = QString::fromStdString(Creator.options_.approval_.reviewed_.packageRoot_).toCaseFolded() + '\n' + QDir::cleanPath(Creator.options_.defaultIniPath_).toCaseFolded();
-    const auto Name = "Local\\HyperCommander.ArchiveSettings." + QCryptographicHash::hash(Key.toUtf8(), QCryptographicHash::Sha256).toHex();
+    const auto Name = "Local\\HyperCommander.ArchiveSettings." + hc::crypto::Sha256::Hash(Key.toUtf8()).toHex();
     const auto Mutex = CreateMutexW(nullptr, FALSE, reinterpret_cast<LPCWSTR>(QString::fromLatin1(Name).utf16())); if (!Mutex) return Failure("archive-create-settings-lock");
     for (;;) {
         if (const auto Stop = Context.Check({"archive-create"})) { CloseHandle(Mutex); return *Stop; }

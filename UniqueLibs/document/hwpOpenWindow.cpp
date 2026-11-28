@@ -9,7 +9,7 @@
 #include "UniqueLibs/nativeWritableStorage.hpp"
 #include "commonLibs/document/documentSaveCoordinator.hpp"
 #include "commonLibs/layout/productLayout.hpp"
-#include <QCryptographicHash>
+#include "../../commonLibs/Qt/sha256.hpp"
 #include <QFile>
 #include <QFileDialog>
 #include <QPrintDialog>
@@ -335,7 +335,7 @@ namespace hc::document
                         if (!Existing.open(QIODevice::ReadOnly)) return Fail({ErrorCategory::AccessDenied, "rhwp-save-read"});
                         const auto Bytes = Existing.read(64 * 1024 * 1024 + 1);
                         if (!Existing.atEnd() || Existing.error() != QFileDevice::NoError
-                            || QCryptographicHash::hash(Bytes, QCryptographicHash::Sha256) != DestinationState->hash_)
+                            || hc::crypto::Sha256::Hash(Bytes) != DestinationState->hash_)
                             return Fail({ErrorCategory::StaleRevision, "rhwp-save-target-content-changed"});
                     }
                 }
@@ -347,7 +347,7 @@ namespace hc::document
                     if (!Existing.open(QIODevice::ReadOnly)) return Fail({ErrorCategory::AccessDenied, "rhwp-save-read"});
                     const auto Bytes = Existing.read(64 * 1024 * 1024 + 1);
                     if (!Existing.atEnd() || Existing.error() != QFileDevice::NoError
-                        || QCryptographicHash::hash(Bytes, QCryptographicHash::Sha256).toHex().toStdString() != Ticket.source_.inputSha256_)
+                        || hc::crypto::Sha256::Hash(Bytes).toHex().toStdString() != Ticket.source_.inputSha256_)
                         return Fail({ErrorCategory::StaleRevision, "rhwp-original-content-changed"});
                 }
                 const Locator Target{LocatorKind::Local, Destination.toUtf8().toStdString()};
@@ -358,7 +358,7 @@ namespace hc::document
                 auto Fresh = Reader->Resolve(Target, {}).get();
                 if (Fresh.HasValue()) {
                     auto Source = Ticket.source_; Source.entry_ = Fresh.Value(); Source.originalWritable_ = true;
-                    Source.inputSha256_ = QCryptographicHash::hash(QByteArray::fromStdString(Ticket.text_), QCryptographicHash::Sha256).toHex().toStdString();
+                    Source.inputSha256_ = hc::crypto::Sha256::Hash(QByteArray::fromStdString(Ticket.text_)).toHex().toStdString();
                     Result.source_ = std::move(Source);
                 } else Result.cleanupErrors_.push_back(Fresh.Failure());
                 return Result;
@@ -455,7 +455,7 @@ namespace hc::document
                 if (!Existing.atEnd() || Existing.error() != QFileDevice::NoError) {
                     Out->error_ = "rhwp-save-target-budget"; return Out;
                 }
-                Out->hash_ = QCryptographicHash::hash(Bytes, QCryptographicHash::Sha256);
+                Out->hash_ = hc::crypto::Sha256::Hash(Bytes);
                 auto After = Reader->Resolve(Target, {}).get();
                 if (!After.HasValue() || After.Value().id_ != Before.Value().id_) Out->error_ = "rhwp-save-target-changed";
                 return Out;

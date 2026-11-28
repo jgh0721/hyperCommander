@@ -8,7 +8,7 @@
 
 /// 플랫폼/프레임워크 헤더파일
 #include <QCoreApplication>
-#include <QCryptographicHash>
+#include "../commonLibs/Qt/sha256.hpp"
 #include <QDir>
 #include <QFileInfo>
 #include <QLocalServer>
@@ -45,12 +45,12 @@ namespace hc::packages
             return Handle(Raw == INVALID_HANDLE_VALUE ? nullptr : Raw);
         }
 
-        bool FileIdentity(HANDLE File, QCryptographicHash& Identity)
+        bool FileIdentity(HANDLE File, hc::crypto::Sha256& Identity)
         {
             FILE_ID_INFO Id{};
             if (GetFileInformationByHandleEx(File, FileIdInfo, &Id, sizeof(Id))) {
-                Identity.addData(QByteArrayView(reinterpret_cast<const char*>(&Id.VolumeSerialNumber), sizeof(Id.VolumeSerialNumber)));
-                Identity.addData(QByteArrayView(reinterpret_cast<const char*>(&Id.FileId.Identifier), sizeof(Id.FileId.Identifier)));
+                Identity.AddData(QByteArrayView(reinterpret_cast<const char*>(&Id.VolumeSerialNumber), sizeof(Id.VolumeSerialNumber)));
+                Identity.AddData(QByteArrayView(reinterpret_cast<const char*>(&Id.FileId.Identifier), sizeof(Id.FileId.Identifier)));
                 return true;
             }
             // Older filesystems may not expose the 128-bit NTFS file identity.
@@ -97,8 +97,8 @@ namespace hc::packages
             || Request.root_.isEmpty() || !QDir::isAbsolutePath(Request.root_)) return {};
         auto Lease = std::shared_ptr<FileLease>(new FileLease);
         auto& Files = *Lease->state_;
-        QCryptographicHash Key(QCryptographicHash::Sha256), Identity(QCryptographicHash::Sha256);
-        Key.addData(Request.root_.toCaseFolded().toUtf8());
+        hc::crypto::Sha256 Key, Identity;
+        Key.AddData(Request.root_.toCaseFolded().toUtf8());
         QSet<QString> Directories, Paths;
         bool HasIdentity = true;
         for (auto At = Request.hashes_.cbegin(); At != Request.hashes_.cend(); ++At) {
@@ -110,9 +110,9 @@ namespace hc::packages
                 || QByteArray::fromHex(At.value()).toHex() != At.value())
                 return {};
             Paths.insert(Folded);
-            Key.addData(QByteArrayView("\0", 1));
-            Key.addData(At.key().toUtf8());
-            Key.addData(At.value());
+            Key.AddData(QByteArrayView("\0", 1));
+            Key.AddData(At.key().toUtf8());
+            Key.AddData(At.value());
             const auto Path = QDir(Request.root_).filePath(At.key());
             QStringList Ancestors;
             for (auto Directory = QFileInfo(Path).absolutePath(); !Directories.contains(Directory); ) {
@@ -138,8 +138,8 @@ namespace hc::packages
             HasIdentity &= FileIdentity(Lock.get(), Identity);
             Files.handles_.push_back(std::move(Lock));
         }
-        Files.key_ = Key.result().toHex();
-        if (HasIdentity) Files.identity_ = Identity.result().toHex();
+        Files.key_ = Key.Result().toHex();
+        if (HasIdentity) Files.identity_ = Identity.Result().toHex();
         return Lease;
     }
 

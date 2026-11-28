@@ -4,7 +4,7 @@
 #include "extensionEngine.hpp"
 #include "zipArchive.hpp"
 #include "nativeArchive.hpp"
-#include <QCryptographicHash>
+#include "../../commonLibs/Qt/sha256.hpp"
 #include <QFile>
 #include <QJsonDocument>
 #include <QJsonArray>
@@ -68,7 +68,7 @@ namespace hc::compare
         // The parsed envelope holds the request; keep only one copy while a large source is parsed.
         bytes = {};
         if (error.error != QJsonParseError::NoError || envelope["schema"].toInt() != 1 || nonce.size() != 36 || digest.size() != 64 ||
-            digest != QString::fromLatin1(QCryptographicHash::hash(QJsonDocument(payload).toJson(QJsonDocument::Compact), QCryptographicHash::Sha256).toHex())) return 2;
+            digest != QString::fromLatin1(hc::crypto::Sha256::Hash(QJsonDocument(payload).toJson(QJsonDocument::Compact)).toHex())) return 2;
         QJsonObject result;
         const auto identify = [&](QJsonObject Frame) {
             Frame["schema"] = 1; Frame["nonce"] = nonce; Frame["engine"] = engine; Frame["digest"] = digest;

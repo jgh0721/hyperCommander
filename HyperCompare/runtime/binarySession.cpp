@@ -15,7 +15,7 @@
 /// 외부 라이브러리
 /// 선언 헤더파일들
 /// 플랫폼/프레임워크 헤더파일( Windows, Boost, Qt, ... )
-#include <QCryptographicHash>
+#include "../../commonLibs/Qt/sha256.hpp"
 #include <QDir>
 #include <QFileInfo>
 #include <QLocale>
@@ -99,7 +99,7 @@ namespace hc::compare
                 }
                 if (!Bytes.isEmpty()) {
                     append(document_.pieces_[0].backing_->file_, Bytes.constData(), Bytes.size());
-                    hash_.addData(Bytes);
+                    hash_.AddData(Bytes);
                     read_ += Bytes.size();
                 }
                 return Bytes;
@@ -113,7 +113,7 @@ namespace hc::compare
                     checked(provider_->Stat(Entry.id_, context_).get()).id_.revision_ != Entry.id_.revision_)
                     throw Failure("ChangedDuringRead");
                 if (!document_.pieces_.empty()) finish(document_.pieces_[0].backing_->file_);
-                return hash_.result();
+                return hash_.Result();
             }
 
         private:
@@ -132,7 +132,7 @@ namespace hc::compare
             std::shared_ptr<storage::IStorageProvider> provider_;
             std::shared_ptr<storage::IReadStream> stream_;
             BinaryDocument document_;
-            QCryptographicHash hash_{QCryptographicHash::Sha256};
+            hc::crypto::Sha256 hash_;
             qint64 read_ = 0;
             bool eof_ = false;
         };
@@ -507,14 +507,14 @@ namespace hc::compare
         }
         SaveRecoveryJournal Journal; Context.writeCheckpoint_ = Journal.Checkpoint(); std::unique_ptr<storage::IWriteSession> Output; bool Committed = false;
         try {
-            Output = checked(Writer->BeginWrite(At, GuardedExpected, Context)); QCryptographicHash Hash(QCryptographicHash::Sha256);
+            Output = checked(Writer->BeginWrite(At, GuardedExpected, Context)); hc::crypto::Sha256 Hash;
             for (qint64 Offset = 0; Offset < Document.size_; Offset += Block) {
-                Limits.Check(); const auto Bytes = ReadBinary(Document, Offset, Block, Limits); Hash.addData(Bytes);
+                Limits.Check(); const auto Bytes = ReadBinary(Document, Offset, Block, Limits); Hash.AddData(Bytes);
                 checked(Output->Append({reinterpret_cast<const std::byte*>(Bytes.constData()), size_t(Bytes.size())}, Context));
             }
             Limits.Check(); const auto Receipt = checked(Output->Commit(Context)); Committed = Receipt.destinationCommitted_; if (!Committed) throw Failure("NotCommitted");
             auto Verification = Limits; Verification.canceled_ = nullptr; Verification.deadline_ = std::chrono::steady_clock::now() + std::chrono::minutes(10);
-            auto Saved = OpenBinary(Path, Verification); if (Saved.hash_ != Hash.result()) throw Failure("BinaryChangedAfterSave");
+            auto Saved = OpenBinary(Path, Verification); if (Saved.hash_ != Hash.Result()) throw Failure("BinaryChangedAfterSave");
             QJsonArray Warnings, Recovery; Journal.Complete(Receipt, Warnings, Recovery);
             if (!Warnings.isEmpty() || !Recovery.isEmpty()) throw SaveRecoveryFailure("BinarySavedWithCleanupWarnings", Recovery);
             return Saved;

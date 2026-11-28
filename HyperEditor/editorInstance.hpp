@@ -1,6 +1,6 @@
 ﻿#pragma once
 
-#include <QCryptographicHash>
+#include "../commonLibs/Qt/sha256.hpp"
 #include <QDir>
 #include <QFileInfo>
 #include <QJsonArray>
@@ -21,7 +21,7 @@ public:
     explicit EditorInstance(QObject* Parent=nullptr):QObject(Parent),server_(this){}
     Result Start(const QByteArray& Scope,const QStringList& Files)
     {
-        const auto Name="HyperEditor-"+QString::fromLatin1(QCryptographicHash::hash(Scope,QCryptographicHash::Sha256).toHex());
+        const auto Name="HyperEditor-"+QString::fromLatin1(hc::crypto::Sha256::Hash(Scope).toHex());
         QLockFile Lock(QDir::temp().filePath(Name+".lock"));
         if(!Lock.tryLock(5000))return Failed;
         QLocalSocket Peer;Peer.connectToServer(Name);

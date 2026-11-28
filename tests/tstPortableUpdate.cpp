@@ -273,6 +273,14 @@ int main(int Count, char** Arguments) {
         else if (Args.size() == 2 && Args[1] == "contract") {
             unsigned Passed = 0;
             const auto Reject = [&](const auto& Action) { try { Action(); } catch (const std::exception&) { ++Passed; return; } throw std::runtime_error("negative-case-accepted"); };
+            QTemporaryDir HashDir;
+            if (!HashDir.isValid()) throw std::runtime_error("hash-fixture");
+            const auto HashPath = Native(HashDir.filePath("abc.bin"));
+            std::ofstream(HashPath, std::ios::binary) << "abc";
+            const std::string ExpectedSha = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+            if (HashBytes("abc") != ExpectedSha || HashFile(HashPath, 3) != ExpectedSha) throw std::runtime_error("sha256-abc");
+            ++Passed;
+            Reject([&] { HashFile(HashPath, 2); });
             const auto Value = ParseJson("{\"n\":18446744073709551615,\"s\":\"\\ud83d\\ude00\",\"ok\":true,\"v\":[null,2]}");
             if (Value.At("n", Json::Kind::Number).number_ != UINT64_MAX || Value.At("s", Json::Kind::String).text_ != "\xf0\x9f\x98\x80") throw std::runtime_error("valid-json"); ++Passed;
             for (const auto Text : {"{\"a\":1,\"a\":2}", "{\"a\":01}", "{\"a\":-1}", "{\"a\":1.5}", "{\"a\":18446744073709551616}", "\"\\ud800\"", "{}x", "[1,]"}) Reject([&] { ParseJson(Text); });

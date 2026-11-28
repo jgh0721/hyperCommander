@@ -17,7 +17,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QTemporaryDir>
-#include <QCryptographicHash>
+#include "../../commonLibs/Qt/sha256.hpp"
 #include <QtConcurrentRun>
 
 namespace hc::compare
@@ -143,7 +143,7 @@ namespace hc::compare
         if (!session_ || Busy() || input_.readOnlyInputs_ || (input_.mode_ == "merge" && Source == 1)) return; const auto changes = selectedChanges(Source, false); if (changes.isEmpty()) return; activeSide_ = 1 - Source;
         run([input = input_, current = session_, changes, target = 1 - Source](const Budget& Limits) {
             auto next = std::make_shared<ArchiveSession>(*current); const auto rewritten = ArchiveOperation(input, *next, {{"operation", "rewrite"}, {"target", target}, {"changes", changes}}, Limits);
-            auto decoded = QByteArray::fromBase64Encoding(rewritten["bytes"].toString().toLatin1(), QByteArray::AbortOnBase64DecodingErrors); if (!decoded || decoded.decoded.size() > 16 * 1024 * 1024 || QCryptographicHash::hash(decoded.decoded, QCryptographicHash::Sha256).toHex() != rewritten["sha256"].toString().toLatin1()) throw Failure("ArchiveWorkerProtocol");
+            auto decoded = QByteArray::fromBase64Encoding(rewritten["bytes"].toString().toLatin1(), QByteArray::AbortOnBase64DecodingErrors); if (!decoded || decoded.decoded.size() > 16 * 1024 * 1024 || hc::crypto::Sha256::Hash(decoded.decoded).toHex() != rewritten["sha256"].toString().toLatin1()) throw Failure("ArchiveWorkerProtocol");
             next->working_[target] = std::move(decoded.decoded); next->members_[target] = rewritten["members"].toArray(); next->comparison_ = ArchiveOperation(input, *next, {}, Limits); return Response{next};
         }, true);
     }
@@ -152,7 +152,7 @@ namespace hc::compare
         if (!session_ || Busy() || input_.readOnlyInputs_ || (input_.mode_ == "merge" && Side == 0)) return; const auto changes = selectedChanges(Side, true); if (changes.isEmpty()) return; activeSide_ = Side;
         run([input = input_, current = session_, changes, Side](const Budget& Limits) {
             auto next = std::make_shared<ArchiveSession>(*current); const auto rewritten = ArchiveOperation(input, *next, {{"operation", "rewrite"}, {"target", Side}, {"changes", changes}}, Limits);
-            const auto decoded = QByteArray::fromBase64Encoding(rewritten["bytes"].toString().toLatin1(), QByteArray::AbortOnBase64DecodingErrors); if (!decoded || decoded.decoded.size() > 16 * 1024 * 1024 || QCryptographicHash::hash(decoded.decoded, QCryptographicHash::Sha256).toHex() != rewritten["sha256"].toString().toLatin1()) throw Failure("ArchiveWorkerProtocol");
+            const auto decoded = QByteArray::fromBase64Encoding(rewritten["bytes"].toString().toLatin1(), QByteArray::AbortOnBase64DecodingErrors); if (!decoded || decoded.decoded.size() > 16 * 1024 * 1024 || hc::crypto::Sha256::Hash(decoded.decoded).toHex() != rewritten["sha256"].toString().toLatin1()) throw Failure("ArchiveWorkerProtocol");
             next->working_[Side] = decoded.decoded; next->members_[Side] = rewritten["members"].toArray(); next->comparison_ = ArchiveOperation(input, *next, {}, Limits); return Response{next};
         }, true);
     }
@@ -196,7 +196,7 @@ namespace hc::compare
         if (!session_ || Busy()) return;
         run([input = input_, current = session_, Path, ReplaceExisting](const Budget& Limits) {
             QJsonArray files; auto protectedInput = input;
-            for (int side = 0; side < current->originals_.size(); ++side) { const auto& original = current->originals_[side]; protectedInput.protectedInputs_.append(original.path_); files.append(QJsonObject{{"path", original.path_}, {"inputSha256", QString::fromLatin1(QCryptographicHash::hash(original.raw_, QCryptographicHash::Sha256).toHex())}, {"workingSha256", QString::fromLatin1(QCryptographicHash::hash(current->working_[side], QCryptographicHash::Sha256).toHex())}}); }
+            for (int side = 0; side < current->originals_.size(); ++side) { const auto& original = current->originals_[side]; protectedInput.protectedInputs_.append(original.path_); files.append(QJsonObject{{"path", original.path_}, {"inputSha256", QString::fromLatin1(hc::crypto::Sha256::Hash(original.raw_).toHex())}, {"workingSha256", QString::fromLatin1(hc::crypto::Sha256::Hash(current->working_[side]).toHex())}}); }
             const auto bytes = QJsonDocument(QJsonObject{{"kind", "HyperCompareArchiveReport"}, {"schemaVersion", 1}, {"workingCopy", true}, {"files", files}, {"comparison", current->comparison_}}).toJson(); if (bytes.size() > 16 * 1024 * 1024) throw Failure("ArchiveReportLimit");
             Snapshot expected; expected.path_ = QFileInfo(Path).absoluteFilePath(); expected.exists_ = QFileInfo::exists(expected.path_);
             if (expected.exists_) { if (!ReplaceExisting) throw Failure("ArchiveReportOverwriteRequired"); expected = ReadFileSnapshot(expected.path_, 16 * 1024 * 1024, Limits); }

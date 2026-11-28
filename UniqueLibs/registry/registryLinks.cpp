@@ -21,7 +21,7 @@
 #include <QSet>
 #include <QDir>
 #include <QFileInfo>
-#include <QCryptographicHash>
+#include "../../commonLibs/Qt/sha256.hpp"
 #include <QLockFile>
 #include <QScopeGuard>
 #include "commonLibs/system/processInfo.hpp"
@@ -349,7 +349,7 @@ void RegistryLinks::startIndex()
     if (indexJob_ || !location_) return;
     if (!indexed_) {
         const auto Sid = QString::fromStdWString(hc::system::CurrentUserSid());
-        const auto Name = QString::fromLatin1(QCryptographicHash::hash(Sid.toUtf8(), QCryptographicHash::Sha256).toHex()) + "-" + QString::number(int(indexView_)) + ".json";
+        const auto Name = QString::fromLatin1(hc::crypto::Sha256::Hash(Sid.toUtf8()).toHex()) + "-" + QString::number(int(indexView_)) + ".json";
         const auto File = cacheDirectory_.isEmpty() ? QString() : QDir(cacheDirectory_).filePath(Name);
         // GUI-thread acquisition; the worker owns all cache mutations. Views of
         // the same SID/bitness share one serialized traversal and checkpoint.

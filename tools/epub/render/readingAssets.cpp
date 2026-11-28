@@ -1,7 +1,7 @@
 ﻿#include "stdafx.h"
 #include "readingAssets.hpp"
 #include <QBuffer>
-#include <QCryptographicHash>
+#include "../../../commonLibs/Qt/sha256.hpp"
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -20,7 +20,7 @@ QByteArray read(const QString& Path) {
 }
 bool dimensions(const QSize& Size) { return Size.isValid() && Size.width()<=4096 && Size.height()<=4096 && qint64(Size.width())*Size.height()<=4194304; }
 ReadingAsset store(const QByteArray& Encoded,const QString& Settings) {
-    const auto Id=QString::fromLatin1(QCryptographicHash::hash(Encoded,QCryptographicHash::Sha256).toHex());
+    const auto Id=QString::fromLatin1(hc::crypto::Sha256::Hash(Encoded).toHex());
     const auto Directory=directory(Settings); QDir Folder(Directory); const auto Path=Folder.filePath("bg-"+Id+".png");
     if(QFileInfo(Directory).isSymLink() || QFileInfo(Path).isSymLink()) return {{},QStringLiteral("연결된 자산 경로에는 저장하지 않습니다.")};
     if(!QDir().mkpath(Directory)) return {{},QStringLiteral("배경 보관 폴더를 만들 수 없습니다.")};
@@ -47,7 +47,7 @@ ReadingAsset ReadingAssets::Import(const QString& Input,const QString& Settings)
     return store(Encoded,Settings);
 }
 ReadingAsset ReadingAssets::Install(const QByteArray& Png,const QString& Settings,const QString& ExpectedId) {
-    if(Settings.isEmpty() || Png.isEmpty() || Png.size()>MaxBytes || !QRegularExpression("^[0-9a-f]{64}$").match(ExpectedId).hasMatch() || QCryptographicHash::hash(Png,QCryptographicHash::Sha256).toHex()!=ExpectedId.toLatin1())return {{},QStringLiteral("가져올 배경 이미지의 크기 또는 SHA-256이 올바르지 않습니다.")};
+    if(Settings.isEmpty() || Png.isEmpty() || Png.size()>MaxBytes || !QRegularExpression("^[0-9a-f]{64}$").match(ExpectedId).hasMatch() || hc::crypto::Sha256::Hash(Png).toHex()!=ExpectedId.toLatin1())return {{},QStringLiteral("가져올 배경 이미지의 크기 또는 SHA-256이 올바르지 않습니다.")};
     QBuffer Buffer;Buffer.setData(Png);Buffer.open(QIODevice::ReadOnly);QImageReader Reader(&Buffer);QImageReader::setAllocationLimit(32);
     if(Reader.format()!="png" || !dimensions(Reader.size()) || Reader.read().isNull())return {{},QStringLiteral("가져올 PNG 배경을 해석할 수 없거나 화소 제한을 초과했습니다.")};
     return store(Png,Settings);
@@ -56,7 +56,7 @@ QByteArray ReadingAssets::Load(const QString& Settings,const QString& Id,QString
     if(Settings.isEmpty() || !QRegularExpression("^[0-9a-f]{64}$").match(Id).hasMatch()) { Error=QStringLiteral("배경 식별자가 올바르지 않습니다."); return {}; }
     const auto Data=read(QDir(directory(Settings)).filePath("bg-"+Id+".png"));
     QBuffer Buffer; Buffer.setData(Data); Buffer.open(QIODevice::ReadOnly); QImageReader Reader(&Buffer);
-    if(Data.isEmpty() || QCryptographicHash::hash(Data,QCryptographicHash::Sha256).toHex()!=Id.toLatin1() || Reader.format()!="png" || !dimensions(Reader.size())) {
+    if(Data.isEmpty() || hc::crypto::Sha256::Hash(Data).toHex()!=Id.toLatin1() || Reader.format()!="png" || !dimensions(Reader.size())) {
         Error=QStringLiteral("배경 이미지가 없거나 손상되어 테마 배경으로 표시합니다."); return {};
     }
     Error.clear(); return Data;

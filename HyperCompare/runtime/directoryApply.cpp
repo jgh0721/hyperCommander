@@ -7,7 +7,7 @@
 #include "session.hpp"
 #include "UniqueLibs/storageProviders.hpp"
 #include "UniqueLibs/nativeWritableStorage.hpp"
-#include <QCryptographicHash>
+#include "../../commonLibs/Qt/sha256.hpp"
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -150,16 +150,16 @@ namespace hc::compare
             {
                 require(output->ConfigureCopy(bound, options, ctx));
                 if (Copy.metadata_) require(output->SetMetadata({bound.modifiedUtcMs_, bound.attributes_}, ctx));
-                QCryptographicHash hash(QCryptographicHash::Sha256); std::uint64_t size = 0;
+                std::uint64_t size = 0;
                 for (;;)
                 {
                     Limits.Check(); const auto chunk = require(input->Read(1024 * 1024, ctx).get());
                     if (!chunk.bytes_.empty())
                     { require(output->Append(chunk.bytes_, ctx)); require(output->RecordSourceBytes(chunk.bytes_, ctx)); }
-                    hash.addData(QByteArrayView(reinterpret_cast<const char*>(chunk.bytes_.data()), qsizetype(chunk.bytes_.size()))); size += chunk.bytes_.size();
+                    size += chunk.bytes_.size();
                     if (chunk.eof_) break; if (chunk.bytes_.empty()) throw Failure("ReadMadeNoProgress");
                 }
-                if (QString::number(size) != Action.desired_["size"] || QString::fromLatin1(hash.result().toHex()) != Action.desired_["sha256"] ||
+                if (QString::number(size) != Action.desired_["size"] || QString::fromStdString(require(output->RecordedSourceSha256())) != Action.desired_["sha256"] ||
                     require(provider->Stat(bound.id_, ctx).get()).id_.revision_ != source.id_.revision_) throw Failure("DirectorySourceChanged");
                 while (!require(output->AdvanceCopyExtras(std::numeric_limits<std::uint64_t>::max(), ctx)).done_) Limits.Check();
                 if (DirectoryCopyExtras(Copy) && DirectoryCopyEvidence(source, Limits, Copy) != Action.desired_["copy"].toObject()) throw Failure("DirectorySourceChanged");
@@ -310,7 +310,7 @@ namespace hc::compare
         QFile file(planPath); if (!file.open(QIODevice::ReadOnly) || file.size() > directoryPlanLimit) throw Failure("DirectoryPlanReadFailed");
         const auto bytes = file.readAll(); if (file.error() != QFileDevice::NoError) throw Failure("DirectoryPlanReadFailed"); file.close();
         const auto plan = json(bytes); Value.directoryPlan_ = plan;
-        if (!Input.applyPlanDigest_.isEmpty() && Input.applyPlanDigest_ != QString::fromLatin1(QCryptographicHash::hash(QJsonDocument(plan).toJson(QJsonDocument::Compact), QCryptographicHash::Sha256).toHex()))
+        if (!Input.applyPlanDigest_.isEmpty() && Input.applyPlanDigest_ != QString::fromLatin1(hc::crypto::Sha256::Hash(QJsonDocument(plan).toJson(QJsonDocument::Compact)).toHex()))
             throw Failure("DirectoryPlanChanged");
         const bool extended = plan["schemaVersion"] == 4;
         const bool transfer = plan["schemaVersion"] == 3 || (extended && plan.contains("transfer"));
@@ -391,7 +391,7 @@ namespace hc::compare
                 { if (!roots[side].entries_.contains(key)) throw Failure("DirectoryChoiceInvalid"); inputs[side] = roots[side].Expand(roots[side].entries_.value(key)); }
                 const auto merged = MergeDirectoryText(inputs, encoding, Limits); if (!merged) throw Failure("DirectoryTextMergeUnavailable");
                 source = inputs[0]; mergeInputs = inputs;
-                desiredEntry = {{"directory", false}, {"size", QString::number(merged->size())}, {"sha256", QString::fromLatin1(QCryptographicHash::hash(*merged, QCryptographicHash::Sha256).toHex())}};
+                desiredEntry = {{"directory", false}, {"size", QString::number(merged->size())}, {"sha256", QString::fromLatin1(hc::crypto::Sha256::Hash(*merged).toHex())}};
                 chosen.insert(key, false);
             }
             else if (choice != "omit")
@@ -441,9 +441,9 @@ namespace hc::compare
         std::vector<Action> schedule = std::move(removals); schedule.insert(schedule.end(), directories.begin(), directories.end()); schedule.insert(schedule.end(), copies.begin(), copies.end());
         const auto pathOf = [&](const Action& Action) { return Action.path_.isEmpty() ? output : output + '/' + Action.path_; };
         // Serialize all plans targeting this output, including plans with different journal locations.
-        const auto lockName = QFileInfo(output).absolutePath() + "/.hypercompare-" + QString::fromLatin1(QCryptographicHash::hash(output.toCaseFolded().toUtf8(), QCryptographicHash::Sha256).toHex()) + ".lock";
+        const auto lockName = QFileInfo(output).absolutePath() + "/.hypercompare-" + QString::fromLatin1(hc::crypto::Sha256::Hash(output.toCaseFolded().toUtf8()).toHex()) + ".lock";
         CheckedDirectoryPath(lockName); QLockFile lock(lockName); if (!lock.tryLock(0)) throw Failure("DirectoryOutputBusy");
-        const auto planDigest = QString::fromLatin1(QCryptographicHash::hash(QJsonDocument(plan).toJson(QJsonDocument::Compact), QCryptographicHash::Sha256).toHex());
+        const auto planDigest = QString::fromLatin1(hc::crypto::Sha256::Hash(QJsonDocument(plan).toJson(QJsonDocument::Compact)).toHex());
         QFile journal(journalPath); std::size_t completed = 0; bool pending = false, pendingCommitted = false; qint64 validBytes = 0;
         if (Input.resume_)
         {
@@ -503,7 +503,7 @@ namespace hc::compare
                 else if (action.kind_ == "merge")
                 {
                     const auto data = MergeDirectoryText(*action.merge_, action.encoding_, Limits);
-                    if (!data || QString::number(data->size()) != action.desired_["size"] || QString::fromLatin1(QCryptographicHash::hash(*data, QCryptographicHash::Sha256).toHex()) != action.desired_["sha256"])
+                    if (!data || QString::number(data->size()) != action.desired_["size"] || QString::fromLatin1(hc::crypto::Sha256::Hash(*data).toHex()) != action.desired_["sha256"])
                         throw Failure("DirectorySourceChanged");
                     storage::DestinationExpectation expectation;
                     if (!before.isEmpty()) expectation = {true, storage::ResourceRevision{before["revision"].toString().toStdString()}};

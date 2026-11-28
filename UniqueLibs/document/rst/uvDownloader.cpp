@@ -17,7 +17,7 @@
 /// 선언 헤더파일들
 
 /// 플랫폼/프레임워크 헤더파일( Windows, Boost, Qt, ... )
-#include <QCryptographicHash>
+#include "../../../commonLibs/Qt/sha256.hpp"
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -215,7 +215,7 @@ void UvDownloader::onFinished()
         return;
     }
     const QByteArray Archive = Reply->readAll();
-    const QByteArray Hash = QCryptographicHash::hash( Archive, QCryptographicHash::Sha256 ).toHex();
+    const QByteArray Hash = hc::crypto::Sha256::Hash( Archive).toHex();
     if( Hash != QByteArray( UvRelease::ArchiveSha256 ) ) {
         // 다른 주소에서 다시 받는다. 두 곳 모두 다르면 쓰지 않는다.
         fail( tr( "내려받은 uv의 SHA-256이 제품에 기록된 값과 다릅니다. 받은 값: %1" ).arg( QString::fromLatin1( Hash ) ) );

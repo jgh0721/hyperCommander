@@ -9,7 +9,7 @@
 #include <QCheckBox>
 #include <QCloseEvent>
 #include <QComboBox>
-#include <QCryptographicHash>
+#include "../../commonLibs/Qt/sha256.hpp"
 #include <QDir>
 #include <QFileDialog>
 #include <QFileInfo>
@@ -237,7 +237,7 @@ namespace hc::compare
         if (Busy() || planPath_.isEmpty() || model_->Unresolved() || !model_->Matches(output_->text(), mirror_->isChecked(), overwrite_->isChecked(), copyOptions())) return;
         Request request; request.mode_ = "apply"; request.headless_ = true; request.applyPlan_ = planPath_; request.allowDelete_ = AllowDelete; request.resume_ = Resume;
         request.protectedInputs_ = input_.protectedInputs_; request.requestId_ = input_.requestId_;
-        request.timeoutMs_ = input_.timeoutMs_; request.applyPlanDigest_ = QString::fromLatin1(QCryptographicHash::hash(QJsonDocument(model_->Plan()).toJson(QJsonDocument::Compact), QCryptographicHash::Sha256).toHex());
+        request.timeoutMs_ = input_.timeoutMs_; request.applyPlanDigest_ = QString::fromLatin1(hc::crypto::Sha256::Hash(QJsonDocument(model_->Plan()).toJson(QJsonDocument::Compact)).toHex());
         run("apply", [request, cancel = canceled_] { return Execute(request, cancel, true); });
     }
     storage::CopyOptions DirectoryMergeDialog::copyOptions() const

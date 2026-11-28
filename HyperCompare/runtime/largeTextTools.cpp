@@ -6,7 +6,7 @@
 #include "compareLanguage.hpp"
 #include "UniqueLibs/storageProviders.hpp"
 #include "UniqueLibs/nativeWritableStorage.hpp"
-#include <QCryptographicHash>
+#include "../../commonLibs/Qt/sha256.hpp"
 #include <QFile>
 #include <QtEndian>
 #include <QRegularExpression>
@@ -135,10 +135,10 @@ namespace hc::compare
         for (const auto& conflict : session.conflicts_) conflicts.append(QJsonObject{{"begin", double(conflict.begin_)}, {"end", double(conflict.end_)}, {"choice", int(conflict.choice_)}, {"base", encode(conflict.base_)}, {"left", encode(conflict.left_)}, {"right", encode(conflict.right_)}});
         std::uint64_t total = 0;
         for (const auto& backing : backings) {
-            Limits.Check(); QFile file(backing->file_.fileName()); if (!file.open(QIODevice::ReadOnly)) throw Failure("LargeTextWorkReadFailed"); QCryptographicHash hash(QCryptographicHash::Sha256);
+            Limits.Check(); QFile file(backing->file_.fileName()); if (!file.open(QIODevice::ReadOnly)) throw Failure("LargeTextWorkReadFailed"); hc::crypto::Sha256 hash;
             total += file.size(); if (total > workLimit - headerLimit) throw Failure("LargeTextWorkSizeLimit");
-            while (!file.atEnd()) { Limits.Check(); const auto bytes = file.read(64 * 1024); if (bytes.isEmpty()) throw Failure("LargeTextWorkReadFailed"); hash.addData(bytes); }
-            files.append(QJsonObject{{"bytes", double(file.size())}, {"sha256", QString::fromLatin1(hash.result().toHex())}});
+            while (!file.atEnd()) { Limits.Check(); const auto bytes = file.read(64 * 1024); if (bytes.isEmpty()) throw Failure("LargeTextWorkReadFailed"); hash.AddData(bytes); }
+            files.append(QJsonObject{{"bytes", double(file.size())}, {"sha256", QString::fromLatin1(hash.Result().toHex())}});
         }
         QJsonObject header{{"kind", "HyperCompareLargeWork"}, {"schemaVersion", 1}, {"documents", documents}, {"titles", QJsonArray::fromStringList(session.titles_)}, {"result", session.result_}, {"pair", QJsonArray{session.pair_[0], session.pair_[1]}}, {"reviewRequired", session.reviewRequired_}, {"conflicts", conflicts}, {"backings", files}};
         if (Input.syntax_ != "auto") header["syntax"] = Input.syntax_;
@@ -164,9 +164,9 @@ namespace hc::compare
         for (const auto& value : files) {
             Limits.Check(); const auto entry = value.toObject(); const auto bytes = number(entry["bytes"], largeTextMaximum); total += bytes;
             if (total > workLimit || bytes > std::uint64_t(file.size() - file.pos()) || !QRegularExpression("^[a-fA-F0-9]{64}$").match(entry["sha256"].toString()).hasMatch()) throw Failure("LargeTextWorkSchema");
-            auto backing = std::make_shared<LargeTextBacking>(); if (!backing->file_.open()) throw Failure("LargeTextTemporaryFileFailed"); QCryptographicHash hash(QCryptographicHash::Sha256); Utf8Validator validator;
-            for (auto remaining = bytes; remaining;) { Limits.Check(); const auto chunk = file.read(qint64(std::min<std::uint64_t>(remaining, 64 * 1024))); if (chunk.isEmpty() || backing->file_.write(chunk) != chunk.size()) throw Failure("LargeTextWorkTruncated"); validator.Add(chunk); hash.addData(chunk); remaining -= chunk.size(); }
-            if (validator.remaining_ || hash.result().toHex() != entry["sha256"].toString().toLatin1().toLower() || !backing->file_.flush()) throw Failure("LargeTextWorkHashMismatch"); backings.push_back(std::move(backing));
+            auto backing = std::make_shared<LargeTextBacking>(); if (!backing->file_.open()) throw Failure("LargeTextTemporaryFileFailed"); hc::crypto::Sha256 hash; Utf8Validator validator;
+            for (auto remaining = bytes; remaining;) { Limits.Check(); const auto chunk = file.read(qint64(std::min<std::uint64_t>(remaining, 64 * 1024))); if (chunk.isEmpty() || backing->file_.write(chunk) != chunk.size()) throw Failure("LargeTextWorkTruncated"); validator.Add(chunk); hash.AddData(chunk); remaining -= chunk.size(); }
+            if (validator.remaining_ || hash.Result().toHex() != entry["sha256"].toString().toLatin1().toLower() || !backing->file_.flush()) throw Failure("LargeTextWorkHashMismatch"); backings.push_back(std::move(backing));
         }
         if (!file.atEnd()) throw Failure("LargeTextWorkTrailingData");
         const auto decode = [&](const QJsonObject& Object, const Snapshot& Original) {

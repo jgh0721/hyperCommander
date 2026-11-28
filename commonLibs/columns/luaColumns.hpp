@@ -1,7 +1,7 @@
 ﻿#pragma once
 #include "columnQueryEngine.hpp"
 #include "commonLibs/scripting/luaRuntime.hpp"
-#include <QCryptographicHash>
+#include "../Qt/sha256.hpp"
 #include <QJsonDocument>
 #include <QJsonArray>
 #include <limits>
@@ -49,7 +49,7 @@ namespace hc::columns {
             struct Compiled { std::unique_ptr<hc::script::IColumnRuntime> runtime_; int failures_ = 0; QString error_; };
             // Each pool worker owns its Lua states; no QObject or plugin pointer enters Lua.
             thread_local std::map<QString, Compiled> Cache;
-            const auto Key = Family + Retry + QString::fromLatin1(QCryptographicHash::hash(It->source_.toUtf8(), QCryptographicHash::Sha256).toHex());
+            const auto Key = Family + Retry + QString::fromLatin1(hc::crypto::Sha256::Hash(It->source_.toUtf8()).toHex());
             if (!Cache.contains(Key) && Cache.size() >= 4) Cache.erase(Cache.begin());
             auto& Entry = Cache[Key];
             if (Entry.failures_ >= 3) return Fail("script-disabled-after-errors: " + Entry.error_);

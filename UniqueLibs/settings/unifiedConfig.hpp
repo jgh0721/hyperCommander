@@ -1,6 +1,6 @@
 ﻿#pragma once
 #include "UniqueLibs/ProductDefaults_Edit.hpp"
-#include <QCryptographicHash>
+#include "../../commonLibs/Qt/sha256.hpp"
 #include <QDataStream>
 #include <QDir>
 #include <QFile>
@@ -73,7 +73,7 @@ public:
             if (!File.open(QIODevice::ReadOnly) || File.size() > MaxBytes) { Error = Source + ": read-failed"; return false; }
             const auto Bytes = File.readAll();
             if (File.error() != QFileDevice::NoError) { Error = Source + ": read-failed"; return false; }
-            Sources[Name] = QJsonObject{{"path", Source}, {"sha256", QString::fromLatin1(QCryptographicHash::hash(Bytes, QCryptographicHash::Sha256).toHex())}};
+            Sources[Name] = QJsonObject{{"path", Source}, {"sha256", QString::fromLatin1(hc::crypto::Sha256::Hash(Bytes).toHex())}};
             if (QString(Name) == hc::defaults::edit::LegacyViewsFileName) {
                 QSettings Ini(Source, QSettings::IniFormat); QJsonObject Views;
                 for (const auto& Key : Ini.allKeys()) Set(Views, Key.split('/'), Encode(Ini.value(Key)));

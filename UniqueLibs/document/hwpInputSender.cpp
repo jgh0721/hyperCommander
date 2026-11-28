@@ -3,7 +3,7 @@
 #include "hwpInputSender.hpp"
 #include "hwpInputInspection.hpp"
 #include "commonLibs/storage/materializedContent.hpp"
-#include <QCryptographicHash>
+#include "../../commonLibs/Qt/sha256.hpp"
 #include <QDeadlineTimer>
 #include <QDir>
 #include <QFile>
@@ -44,19 +44,19 @@ namespace hc::document
         if (File.size() != static_cast<qint64>(Entry.size_))
             return Error{ErrorCategory::StaleRevision, "rhwp-source-size"};
         startup::Scope Hashing("source.snapshotReadAndHash");
-        QCryptographicHash Hash(QCryptographicHash::Sha256);
+        hc::crypto::Sha256 Hash;
         quint64 Total = 0;
         while (!File.atEnd()) {
             if (auto Stop = Context.Check({"rhwp"})) return *Stop;
             const auto Chunk = File.read(192 * 1024);
             if (Chunk.isEmpty()) return Error{ErrorCategory::Unavailable, "rhwp-input-read"};
             Total += Chunk.size();
-            Hash.addData(Chunk);
+            Hash.AddData(Chunk);
         }
         if (File.error() != QFileDevice::NoError || Total != Entry.size_)
             return Error{ErrorCategory::StaleRevision, "rhwp-source-size"};
         if (auto Stop = Context.Check({"rhwp"})) return *Stop;
-        Source.inputSha256_ = Hash.result().toHex().toStdString();Hashing.End(Total,1);
+        Source.inputSha256_ = Hash.Result().toHex().toStdString();Hashing.End(Total,1);
         // HwpAdmittedInput reopens with a native read lock, verifies this hash,
         // and checks the container before any IPC. Acquisition is not admission.
         return Source;
@@ -101,17 +101,17 @@ namespace hc::document
         Input->ticket_ = Ticket; Input->file_ = std::move(File);
         startup::Scope HashRead("input.lockedReadHash");
         Input->bytes_.resize(static_cast<qsizetype>(Size.QuadPart));
-        qsizetype Offset = 0;QCryptographicHash Hash(QCryptographicHash::Sha256);
+        qsizetype Offset = 0;hc::crypto::Sha256 Hash;
         Error = "rhwp-input-read";
         while(Offset < Input->bytes_.size()) {
             DWORD Count = 0;
             const auto Wanted = static_cast<DWORD>(qMin<qsizetype>(192 * 1024, Input->bytes_.size() - Offset));
             if(!ReadFile(Handle, Input->bytes_.data() + Offset, Wanted, &Count, nullptr) || !Count) return {};
-            Hash.addData(QByteArrayView(Input->bytes_.constData()+Offset,Count));
+            Hash.AddData(QByteArrayView(Input->bytes_.constData()+Offset,Count));
             Offset += Count;
         }
         Error = "rhwp-input-integrity";
-        if(Hash.result().toHex() != Sha) return {};
+        if(Hash.Result().toHex() != Sha) return {};
         // Inspect the exact locked/hash-verified bytes before any IPC transfer.
         // Container admission is not parser success or permission to edit.
         HashRead.End(Input->bytes_.size(),1);

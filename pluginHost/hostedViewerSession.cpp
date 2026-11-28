@@ -10,7 +10,7 @@
 #include "UniqueLibs/document/imagePerformance.hpp"
 #include "UniqueLibs/document/archiveDraftDirectory.hpp"
 #include <QFile>
-#include <QCryptographicHash>
+#include "../commonLibs/Qt/sha256.hpp"
 #include <QJsonArray>
 #include <QFileInfo>
 #include <QTemporaryDir>
@@ -159,11 +159,11 @@ namespace hc::plugins
             const auto Pin = CreateFileW(reinterpret_cast<LPCWSTR>(native::FilePath(Path).utf16()), GENERIC_READ,
                 FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
             if (Pin == INVALID_HANDLE_VALUE) return Error{ErrorCategory::Unavailable, "archive-draft-busy"};
-            QFile File(Path); QCryptographicHash Hash(QCryptographicHash::Sha256);
-            const bool Read = File.open(QIODevice::ReadOnly) && Hash.addData(&File);
+            QFile File(Path); hc::crypto::Sha256 Hash;
+            const bool Read = File.open(QIODevice::ReadOnly) && Hash.AddData(&File);
             File.close(); CloseHandle(Pin);
             if (!Read) return Error{ErrorCategory::Unavailable, "archive-draft-read"};
-            return Hash.result();
+            return Hash.Result();
         }
     }
     struct HostedViewerSession::State

@@ -1,7 +1,7 @@
 ﻿#include "hwpExportTransfer.hpp"
 #include "hwpInputInspection.hpp"
 #include "commonLibs/document/documentSession.hpp"
-#include <QCryptographicHash>
+#include "../../commonLibs/Qt/sha256.hpp"
 #include <QJsonArray>
 #include <cmath>
 
@@ -73,7 +73,7 @@ namespace hc::document
             bytes_.append(Bytes); return reply("ExportChunkAccepted");
         }
         if (Type == "ExportCommit" && Request.size() == 3 && state_ == State::Receiving) {
-            if (bytes_.size() != length_ || QCryptographicHash::hash(bytes_, QCryptographicHash::Sha256).toHex() != sha256_)
+            if (bytes_.size() != length_ || hc::crypto::Sha256::Hash(bytes_).toHex() != sha256_)
                 return fail("rhwp-export-integrity");
             // Container sanity is necessary, not feature-fidelity approval.
             if (format_ == "hwp" ? !bytes_.startsWith(QByteArray::fromHex("d0cf11e0a1b11ae1"))

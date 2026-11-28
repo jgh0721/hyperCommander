@@ -17,7 +17,7 @@
 #include <QJsonDocument>
 #include <QElapsedTimer>
 #include <QThread>
-#include <QCryptographicHash>
+#include "../commonLibs/Qt/sha256.hpp"
 #include <fpdfview.h>
 #include <fpdf_edit.h>
 #include <iostream>
@@ -79,7 +79,7 @@ int VerifyDocumentRuntime() {
             auto Pdf = Read(PdfPath); auto Handle = FPDF_LoadMemDocument64(Pdf.constData(), Pdf.size(), nullptr);
             if (!Handle) Fail("pdf-save-roundtrip"); else { auto Page = FPDF_LoadPage(Handle, 0); if (!Page || FPDF_GetPageCount(Handle) != 1 || FPDFPage_GetRotation(Page) != 1) Fail("pdf-save-rotation"); if (Page) FPDF_ClosePage(Page); FPDF_CloseDocument(Handle); }
             if (QImage(ImagePath).size() != QSize(12, 8)) Fail("image-save-roundtrip");
-            for (const auto& Path : {TextPath, PdfPath, ImagePath}) Saves.append(QJsonObject{{"name", QFileInfo(Path).fileName()}, {"sha256", QString::fromLatin1(QCryptographicHash::hash(Read(Path), QCryptographicHash::Sha256).toHex())}});
+            for (const auto& Path : {TextPath, PdfPath, ImagePath}) Saves.append(QJsonObject{{"name", QFileInfo(Path).fileName()}, {"sha256", QString::fromLatin1(hc::crypto::Sha256::Hash(Read(Path)).toHex())}});
         }
         Report["documents"] = Workspace.Snapshot()["documents"]; Workspace.RequestClose();
     }

@@ -45,7 +45,7 @@
 #include <QLabel>
 #include <QJsonDocument>
 #include <QDateTime>
-#include <QCryptographicHash>
+#include "../../commonLibs/Qt/sha256.hpp"
 #include <QMenuBar>
 #include <QMessageBox>
 #include <QInputDialog>
@@ -1432,7 +1432,7 @@ namespace hc::compare
         for (int i = 0; i < session.inputs_.size(); ++i)
         {
             const auto& text = session.inputs_[i].utf8_;
-            workingInputs.append(QJsonObject{{"index", i + 1}, {"utf8Sha256", QString::fromLatin1(QCryptographicHash::hash(text, QCryptographicHash::Sha256).toHex())},
+            workingInputs.append(QJsonObject{{"index", i + 1}, {"utf8Sha256", QString::fromLatin1(hc::crypto::Sha256::Hash(text).toHex())},
                 {"modified", sourceEditing_ && i < editors_.size() && bool(editors_[i]->send(SCI_GETMODIFY))}});
         }
         QJsonObject view{{"capturedUtc", QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs)},
@@ -1442,7 +1442,7 @@ namespace hc::compare
         {
             auto plan = std::make_shared<MergePlan>(*session.plan_); plan->initial_ = merge_->Model().State(); session.plan_ = plan;
             const auto text = contents(output_);
-            view["workingResult"] = QJsonObject{{"utf8Sha256", QString::fromLatin1(QCryptographicHash::hash(text, QCryptographicHash::Sha256).toHex())},
+            view["workingResult"] = QJsonObject{{"utf8Sha256", QString::fromLatin1(hc::crypto::Sha256::Hash(text).toHex())},
                 {"bytes", text.size()}, {"modified", merge_->Dirty()}, {"saved", merge_->Saved()}, {"reviewRequired", merge_->Model().ReviewRequired()}};
         }
         auto input = request_; if (!workPath_.isEmpty()) input.protectedInputs_.append(workPath_);

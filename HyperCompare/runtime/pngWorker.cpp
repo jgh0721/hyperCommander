@@ -3,7 +3,7 @@
 #include "UniqueLibs/document/imageCodecSupport.hpp"
 #include <QBuffer>
 #include <QColorSpace>
-#include <QCryptographicHash>
+#include "../../commonLibs/Qt/sha256.hpp"
 #include <QImage>
 #include <QImageReader>
 #include <QJsonArray>
@@ -40,7 +40,7 @@ namespace hc::compare
             return {int(width), int(height)};
         }
         QString digest(QByteArrayView Bytes)
-        { return QString::fromLatin1(QCryptographicHash::hash(Bytes, QCryptographicHash::Sha256).toHex()); }
+        { return QString::fromLatin1(hc::crypto::Sha256::Hash(Bytes).toHex()); }
         QByteArray codecKey(const QString& Format)
         {
             if (Format == "jpg" || Format == "jpe" || Format == "jfif") return "jpeg";

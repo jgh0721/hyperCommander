@@ -1,6 +1,6 @@
 ﻿#include "documentRecoveryStore.hpp"
 #include "commonLibs/document/documentHostProtocol.hpp"
-#include <QCryptographicHash>
+#include "../../commonLibs/Qt/sha256.hpp"
 #include <QDateTime>
 #include <QDir>
 #include <QFile>
@@ -258,7 +258,7 @@ namespace hc::document
             && Stamp(Alias.Value().document_) >= Stamp(Snapshot.document_))
             return Error{ErrorCategory::StaleRevision, "document-recovery-stale"};
         const auto Bytes = QByteArray::fromStdString(Snapshot.bytes_);
-        Snapshot.checksum_ = QCryptographicHash::hash(Bytes, QCryptographicHash::Sha256).toHex().toStdString();
+        Snapshot.checksum_ = hc::crypto::Sha256::Hash(Bytes).toHex().toStdString();
         Snapshot.utcMs_ = QDateTime::currentMSecsSinceEpoch();
         const auto Name = Id + "-" + QString::number(Snapshot.document_.revision_) + "-" + QUuid::createUuid().toString(QUuid::Id128) + ".snapshot.json";
         Snapshot.snapshotPath_ = (root_ + "/" + Name).toStdString();
@@ -327,7 +327,7 @@ namespace hc::document
         const auto Revision = Json["revision"].toString().toULongLong(&RevisionValid);
         if (Parse.error != QJsonParseError::NoError || !Document.isObject() || (Schema != 1 && Schema != 2 && Schema != 3 && Schema != 4)
             || !IdValid(Id) || !RevisionValid || Bytes.toBase64() != Json["bytes"].toString().toLatin1()
-            || QCryptographicHash::hash(Bytes, QCryptographicHash::Sha256).toHex() != Json["sha256"].toString().toLatin1())
+            || hc::crypto::Sha256::Hash(Bytes).toHex() != Json["sha256"].toString().toLatin1())
             return Failure("document-recovery-checksum-or-schema");
         RecoverySnapshot Result; Result.document_.id_ = Id; Result.document_.revision_ = Revision;
         if (Schema == 2 || Schema == 3 || Schema == 4) {

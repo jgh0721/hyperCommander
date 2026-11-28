@@ -11,7 +11,7 @@
 /// 플랫폼/프레임워크 헤더파일( Windows, Boost, Qt, ... )
 #include <QJsonDocument>
 #include <QJsonArray>
-#include <QCryptographicHash>
+#include "../../commonLibs/Qt/sha256.hpp"
 #include <QDateTime>
 #include <QScopeGuard>
 #include <QUuid>
@@ -42,7 +42,7 @@ QJsonObject ProcessEnvironmentServer::Handle(const QString& Kind, const QJsonObj
         if (Result.currentDirectory_) Object["cwd"] = QString::fromStdWString(*Result.currentDirectory_);
         bytes_ = QJsonDocument(Object).toJson(QJsonDocument::Compact);
         if (bytes_.size() > Maximum) { clear(); return Failure(ERROR_BUFFER_OVERFLOW); }
-        hash_ = QCryptographicHash::hash(bytes_, QCryptographicHash::Sha256); id_ = QUuid::createUuid().toString(QUuid::WithoutBraces); touched_ = Now;
+        hash_ = hc::crypto::Sha256::Hash(bytes_); id_ = QUuid::createUuid().toString(QUuid::WithoutBraces); touched_ = Now;
         return {{"outcome", "Completed"}, {"snapshot", id_}, {"size", qint64(bytes_.size())}, {"sha256", QString::fromLatin1(hash_.toHex())}};
     }
     if (id_.isEmpty() || Request["snapshot"].toString() != id_) return Failure(ERROR_NOT_FOUND);
@@ -72,7 +72,7 @@ ProcessEnvironment ReadRemoteEnvironment(const hc::system::ProcessKey& Target, c
         if (!Decoded || Decoded.decoded.size() != std::min<qint64>(ChunkSize, Size - Bytes.size())) return Result;
         Bytes.append(Decoded.decoded);
     }
-    if (QString::fromLatin1(QCryptographicHash::hash(Bytes, QCryptographicHash::Sha256).toHex()) != Begin["sha256"].toString()) return Result;
+    if (QString::fromLatin1(hc::crypto::Sha256::Hash(Bytes).toHex()) != Begin["sha256"].toString()) return Result;
     QJsonParseError Error; const auto Document = QJsonDocument::fromJson(Bytes, &Error); const auto Object = Document.object();
     const int Status = Object["status"].toInt(-1);
     if (Error.error != QJsonParseError::NoError || Status < 0 || Status > int(ProcessReadStatus::ReadFailed) || !Object["values"].isArray()) return Result;

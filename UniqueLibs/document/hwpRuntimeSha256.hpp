@@ -2,7 +2,7 @@
 #define NOMINMAX
 #define WIN32_LEAN_AND_MEAN
 #include <Windows.h>
-#include <bcrypt.h>
+#include "../../commonLibs/win/cngSha256.hpp"
 #include <QByteArray>
 #include <functional>
 #include <memory>
@@ -11,14 +11,10 @@ namespace hc::document
 {
     // Native-only dependency seam for deterministic failure tests. Product callers
     // always use System(); no environment/IPC input can select these functions.
-    struct RuntimeSha256Api
+    struct RuntimeSha256Api : crypto::CngSha256Api
     {
         decltype(&BCryptOpenAlgorithmProvider) open_ = BCryptOpenAlgorithmProvider;
         decltype(&BCryptGetProperty) property_ = BCryptGetProperty;
-        decltype(&BCryptCreateHash) create_ = BCryptCreateHash;
-        decltype(&BCryptHashData) add_ = BCryptHashData;
-        decltype(&BCryptFinishHash) finish_ = BCryptFinishHash;
-        decltype(&BCryptDestroyHash) destroy_ = BCryptDestroyHash;
         decltype(&BCryptCloseAlgorithmProvider) close_ = BCryptCloseAlgorithmProvider;
         decltype(&ReadFile) read_ = ReadFile;
         static const RuntimeSha256Api& System();

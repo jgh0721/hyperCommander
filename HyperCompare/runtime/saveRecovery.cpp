@@ -4,7 +4,7 @@
 #include "requestFile.hpp"
 #include "UniqueLibs/nativeWritableStorage.hpp"
 #include <QDir>
-#include <QCryptographicHash>
+#include "../../commonLibs/Qt/sha256.hpp"
 #include <QDirIterator>
 #include <QFileInfo>
 #include <QJsonDocument>
@@ -114,7 +114,7 @@ namespace hc::compare
         Value.recovery_.append(Input.journal_);
         // Snapshot reader rejects reparse points, bounds size, and detects concurrent mutation.
         const auto bytes = ReadFileSnapshot(Input.journal_, journalLimit, Limits).raw_;
-        const auto hash = QCryptographicHash::hash(bytes, QCryptographicHash::Sha256).toHex();
+        const auto hash = hc::crypto::Sha256::Hash(bytes).toHex();
         if (!ExpectedJournalHash.isEmpty() && hash != ExpectedJournalHash) throw Failure("SaveRecoveryPreviewChanged");
         std::optional<storage::WriteRecoveryRecord> previous; QJsonObject latest; qsizetype offset = 0; qint64 sequence = 0;
         while (offset < bytes.size())

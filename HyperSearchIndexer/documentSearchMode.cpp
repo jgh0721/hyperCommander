@@ -1,5 +1,6 @@
 ﻿#include "stdafx.h"
 #include "documentSearchMode.hpp"
+#include "../commonLibs/Qt/sha256.hpp"
 
 /// 모듈
 #include "UniqueLibs/document/search/core/searchWorkerProtocol.hpp"
@@ -205,7 +206,7 @@ private:
             // Replacements must verify the bytes actually searched, even if the file changed meanwhile.
             if (pendingDisk_) {
                 wire::Writer Source;
-                Source.Bytes(QCryptographicHash::hash(pendingDisk_->bytes_, QCryptographicHash::Sha256));
+                Source.Bytes(hc::crypto::Sha256::Hash(pendingDisk_->bytes_));
                 Source.Text(pendingDisk_->encoding_);
                 Source.U32(pendingDisk_->bom_ ? 1 : 0);
                 pendingDisk_.reset();

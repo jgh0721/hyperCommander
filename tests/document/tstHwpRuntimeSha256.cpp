@@ -1,4 +1,6 @@
 ﻿#include "hwpRuntimeSha256.hpp"
+#include "commonLibs/Qt/sha256.hpp"
+#include <QBuffer>
 #include <QtTest>
 #include <QTemporaryDir>
 #include <QFile>
@@ -83,6 +85,32 @@ private slots:
     void init()
     { QCOMPARE(providers_,0);QCOMPARE(hashes_,0);fault_=Fault::None;opens_=closes_=reads_=updates_=0;bytes_=0;namedProvider_=false; }
     void cleanup() { QCOMPARE(providers_,0);QCOMPARE(hashes_,0); }
+    void sharedSha256SnapshotsAndReset()
+    {
+        using hc::crypto::Sha256;
+        const auto Reference = [](QByteArrayView Bytes) {
+            return QCryptographicHash::hash(Bytes, QCryptographicHash::Sha256);
+        };
+        Sha256 Stream;
+        QCOMPARE(Stream.Result(), Reference({}));
+        for (const int Size : {0, 1, 63, 64, 65, 65537}) {
+            const auto Bytes = payload(Size);
+            QCOMPARE(Sha256::Hash(Bytes), Reference(Bytes));
+            Stream.Reset();
+            Stream.AddData(QByteArrayView(Bytes).first(Size / 2));
+            QCOMPARE(Stream.Result(), Reference(QByteArrayView(Bytes).first(Size / 2)));
+            Stream.AddData(QByteArrayView(Bytes).sliced(Size / 2));
+            QCOMPARE(Stream.Result(), Reference(Bytes));
+        }
+        QBuffer Device;
+        Device.setData(payload(65537));
+        Stream.Reset();
+        QVERIFY(!Stream.AddData(&Device));
+        QVERIFY(Device.open(QIODevice::ReadOnly));
+        QVERIFY(Device.seek(2));
+        QVERIFY(Stream.AddData(&Device));
+        QCOMPARE(Stream.Result(), Reference(QByteArrayView(Device.data()).sliced(2)));
+    }
     void knownAndBoundaryData_data()
     {
         QTest::addColumn<int>("Size");QTest::addColumn<bool>("Native");

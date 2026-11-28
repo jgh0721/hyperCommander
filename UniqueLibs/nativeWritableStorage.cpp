@@ -10,7 +10,7 @@
 #include "nativeStorageRevision.hpp"
 #include "nativeCopyCapabilities.hpp"
 #include <Aclapi.h>
-#include <QCryptographicHash>
+#include "../commonLibs/Qt/sha256.hpp"
 #include <QScopeGuard>
 #include <objbase.h>
 #include <ShlObj.h>
@@ -367,18 +367,18 @@ namespace hc::storage
             if (!SetFilePointerEx(File, {}, &Position, FILE_CURRENT)) return Failure(GetLastError(), {"write-recovery"}, Utf8(Path));
             const auto Restore = qScopeGuard([&] { SetFilePointerEx(File, Position, nullptr, FILE_BEGIN); });
             if (!SetFilePointerEx(File, {}, nullptr, FILE_BEGIN)) return Failure(GetLastError(), {"write-recovery"}, Utf8(Path));
-            QCryptographicHash Hash(QCryptographicHash::Sha256);
+            hc::crypto::Sha256 Hash;
             std::vector<char> Buffer(1024 * 1024);
             std::uint64_t Bytes = 0;
             for (;;) {
                 DWORD Count = 0;
                 if (!ReadFile(File, Buffer.data(), DWORD(Buffer.size()), &Count, nullptr)) return Failure(GetLastError(), {"write-recovery"}, Utf8(Path));
                 if (!Count) break;
-                Hash.addData(QByteArrayView(Buffer.data(), Count)); Bytes += Count;
+                Hash.AddData(QByteArrayView(Buffer.data(), Count)); Bytes += Count;
             }
             if (Bytes != ((uint64_t(Info.nFileSizeHigh) << 32) | Info.nFileSizeLow))
                 return Error{ErrorCategory::StaleRevision, "write-recovery-content-changed"};
-            return "sha256:" + std::to_string(Bytes) + ":" + Hash.result().toHex().toStdString();
+            return "sha256:" + std::to_string(Bytes) + ":" + Hash.Result().toHex().toStdString();
         }
         std::wstring TemporaryName(const std::wstring& Parent, const wchar_t* Kind)
         {
@@ -1511,7 +1511,7 @@ namespace hc::storage
             ~NativeWriteSession() override { Abort(); if (streamSearch_ != INVALID_HANDLE_VALUE) FindClose(streamSearch_); }
             void EnableVerification(bool Enabled)
             {
-                if (Enabled) sourceHash_ = std::make_unique<QCryptographicHash>(QCryptographicHash::Sha256);
+                if (Enabled) sourceHash_ = std::make_unique<hc::crypto::Sha256>();
             }
             Result<Unit> Initialize(OperationContext Context)
             {
@@ -1731,7 +1731,7 @@ namespace hc::storage
             {
                 if (const auto Error = Context.Check(id_)) return *Error;
                 if (!sourceHash_ || verificationStarted_) return Error{ErrorCategory::InvalidRequest, "copy-hash-state", id_};
-                sourceHash_->addData(QByteArrayView(reinterpret_cast<const char*>(Bytes.data()), qsizetype(Bytes.size())));
+                sourceHash_->AddData(QByteArrayView(reinterpret_cast<const char*>(Bytes.data()), qsizetype(Bytes.size())));
                 return Unit{};
             }
             Result<CopyExtraProgress> AdvanceCopyExtras(std::uint64_t Remaining, OperationContext Context) override
@@ -1747,11 +1747,11 @@ namespace hc::storage
                         if (Read) {
                             if (!WriteFile(destinationStream_.value_, Buffer.data(), Read, &Written, nullptr) || Written != Read)
                                 return extraFailure(Written != Read ? ERROR_WRITE_FAULT : GetLastError(), "copy-ads-write:");
-                            if (streamHash_) streamHash_->addData(QByteArrayView(Buffer.data(), Read));
+                            if (streamHash_) streamHash_->AddData(QByteArrayView(Buffer.data(), Read));
                             return CopyExtraProgress{false, Read};
                         }
                         if (Context.flushFileContents_ && !FlushFileBuffers(destinationStream_.value_)) return extraFailure(GetLastError(), "copy-ads-flush:");
-                        if (streamHash_) streamHashes_.emplace_back(streamName_, streamHash_->result());
+                        if (streamHash_) streamHashes_.emplace_back(streamName_, streamHash_->Result());
                         sourceStream_.Close(); destinationStream_.Close(); streamHash_.reset(); return CopyExtraProgress{false, 0};
                     }
                     const auto Code = nextStreamName();
@@ -1770,7 +1770,7 @@ namespace hc::storage
                         if (sourceStream_.value_ == INVALID_HANDLE_VALUE) return extraFailure(GetLastError(), "copy-ads-read:");
                         destinationStream_ = Handle(CreateFileW((stagePath_ + streamName_).c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr));
                         if (destinationStream_.value_ == INVALID_HANDLE_VALUE) return extraFailure(GetLastError(), "copy-ads-write:");
-                        if (options_.verify_) streamHash_ = std::make_unique<QCryptographicHash>(QCryptographicHash::Sha256);
+                        if (options_.verify_) streamHash_ = std::make_unique<hc::crypto::Sha256>();
                         return CopyExtraProgress{false, 0};
                     }
                 }
@@ -1792,6 +1792,11 @@ namespace hc::storage
                 }
                 sourceFile_.Close(); sourceParents_.reset(); extrasDone_ = true; return CopyExtraProgress{};
             }
+            Result<std::string> RecordedSourceSha256() const override
+            {
+                if (!sourceHash_ || closed_) return Error{ErrorCategory::InvalidRequest, "copy-hash-state", id_};
+                return sourceHash_->Result().toHex().toStdString();
+            }
             Result<bool> VerifyContent(OperationContext Context) override
             {
                 if (const auto Error = Context.Check(id_)) return *Error;
@@ -1802,21 +1807,21 @@ namespace hc::storage
                     else { operations::OperationMetric Skipped("payload.flush.skipped"); }
                     LARGE_INTEGER Zero{};
                     if (!SetFilePointerEx(file_.value_, Zero, nullptr, FILE_BEGIN)) return Failure(GetLastError(), id_);
-                    readHash_ = std::make_unique<QCryptographicHash>(QCryptographicHash::Sha256); verificationStarted_ = true;
+                    readHash_ = std::make_unique<hc::crypto::Sha256>(); verificationStarted_ = true;
                 }
                 const auto File = verifyingMain_ ? file_.value_ : verificationStream_.value_;
                 std::vector<char> Buffer(std::min<std::size_t>(Context.maxReadBytes_, 1024 * 1024)); DWORD Read = 0;
                 if (Buffer.empty()) return Error{ErrorCategory::InvalidRequest, "copy-chunk-budget", id_};
                 if (!ReadFile(File, Buffer.data(), DWORD(Buffer.size()), &Read, nullptr)) return Failure(GetLastError(), id_);
-                if (Read) { readHash_->addData(QByteArrayView(Buffer.data(), Read)); return false; }
-                const auto Expected = verifyingMain_ ? sourceHash_->result() : streamHashes_[verifyStreamIndex_].second;
-                if (readHash_->result() != Expected) return Error{ErrorCategory::Unavailable, verifyingMain_ ? "copy-hash-mismatch" : "copy-ads-hash-mismatch", id_, {}, false, "source-and-existing-target-preserved"};
+                if (Read) { readHash_->AddData(QByteArrayView(Buffer.data(), Read)); return false; }
+                const auto Expected = verifyingMain_ ? sourceHash_->Result() : streamHashes_[verifyStreamIndex_].second;
+                if (readHash_->Result() != Expected) return Error{ErrorCategory::Unavailable, verifyingMain_ ? "copy-hash-mismatch" : "copy-ads-hash-mismatch", id_, {}, false, "source-and-existing-target-preserved"};
                 if (!verifyingMain_) { verificationStream_.Close(); ++verifyStreamIndex_; }
                 verifyingMain_ = false;
                 if (verifyStreamIndex_ == streamHashes_.size()) { verified_ = true; return true; }
                 verificationStream_ = Handle(CreateFileW((stagePath_ + streamHashes_[verifyStreamIndex_].first).c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, nullptr));
                 if (verificationStream_.value_ == INVALID_HANDLE_VALUE) return Failure(GetLastError(), id_);
-                readHash_->reset(); return false;
+                readHash_->Reset(); return false;
             }
             Result<Unit> PreparePublication(OperationContext Context, bool RequireReceiptIdentity) override
             {
@@ -2160,7 +2165,7 @@ namespace hc::storage
             }
             std::optional<std::vector<std::wstring>> pinnedStreamNames_;
             HANDLE streamSearch_ = INVALID_HANDLE_VALUE;
-            std::unique_ptr<QCryptographicHash> sourceHash_, streamHash_, readHash_;
+            std::unique_ptr<hc::crypto::Sha256> sourceHash_, streamHash_, readHash_;
             std::vector<std::pair<std::wstring, QByteArray>> streamHashes_;
             std::size_t streamCount_ = 0, verifyStreamIndex_ = 0;
             bool extrasDone_ = false, streamEnumerationDone_ = false, verificationStarted_ = false, verifyingMain_ = true, verified_ = false;

@@ -1,6 +1,6 @@
 ﻿#include "stdafx.h"
 #include "zipArchive.hpp"
-#include <QCryptographicHash>
+#include "../../commonLibs/Qt/sha256.hpp"
 #include <QJsonArray>
 #include <QXmlStreamReader>
 
@@ -115,7 +115,7 @@ namespace hc::compare
         }
         std::string paragraphKeys(const QJsonArray& Paragraphs)
         {
-            std::string keys; for (const auto& p : Paragraphs) { keys += QCryptographicHash::hash(p.toObject()["text"].toString().toUtf8(), QCryptographicHash::Sha256).toHex().toStdString(); keys += '\n'; } return keys;
+            std::string keys; for (const auto& p : Paragraphs) { keys += hc::crypto::Sha256::Hash(p.toObject()["text"].toString().toUtf8()).toHex().toStdString(); keys += '\n'; } return keys;
         }
     }
     QJsonObject DocxWorkerRequest(const QJsonObject& Payload, const WorkerProgress& Progress)
@@ -133,7 +133,7 @@ namespace hc::compare
             const auto path = mainPart(readPart(archive, "_rels/.rels", limits), limits);
             validateType(readPart(archive, "[Content_Types].xml", limits), path, limits);
             int ordinal = -1; const auto xml = readPart(archive, path, limits, &ordinal);
-            const auto body = paragraphs(xml, path, archive.Location(ordinal, QString::fromLatin1(QCryptographicHash::hash(xml, QCryptographicHash::Sha256).toHex())), limits);
+            const auto body = paragraphs(xml, path, archive.Location(ordinal, QString::fromLatin1(hc::crypto::Sha256::Hash(xml).toHex())), limits);
             documents.append(QJsonObject{{"mainPart", path}, {"paragraphs", body}});
             if (Progress) {
                 QString preview;

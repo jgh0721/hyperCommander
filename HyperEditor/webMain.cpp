@@ -15,7 +15,7 @@
 #include <QJsonObject>
 #include <QTimer>
 #include <QFile>
-#include <QCryptographicHash>
+#include "../commonLibs/Qt/sha256.hpp"
 #include <QJsonArray>
 #include <functional>
 #include <utility>
@@ -35,7 +35,7 @@ namespace
         const auto Bytes = Manifest.read(256 * 1024 + 1);
         if (Manifest.error() != QFileDevice::NoError || !Manifest.atEnd() || Bytes.size() > 256 * 1024)
             return Fail("rhwp-inspection-budget");
-        const auto Hash = QCryptographicHash::hash(Bytes, QCryptographicHash::Sha256).toHex();
+        const auto Hash = hc::crypto::Sha256::Hash(Bytes).toHex();
         Result["manifestSha256"] = QString::fromLatin1(Hash);
         if (Hash != Pin) return Fail("rhwp-inspection-manifest-hash");
         QJsonParseError Parse; const auto Json = QJsonDocument::fromJson(Bytes, &Parse);

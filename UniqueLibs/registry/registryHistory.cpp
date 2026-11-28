@@ -12,7 +12,7 @@
 /// 외부 라이브러리
 /// 선언 헤더파일들
 /// 플랫폼/프레임워크 헤더파일( Windows, Boost, Qt, ... )
-#include <QCryptographicHash>
+#include "../../commonLibs/Qt/sha256.hpp"
 #include <QDateTime>
 #include <QDir>
 #include <QFile>
@@ -46,7 +46,7 @@ bool SensitivePlan(const RegistryPlan& Plan)
     });
 }
 QByteArray JsonBytes(const QJsonObject& Object) { return QJsonDocument(Object).toJson(QJsonDocument::Compact); }
-QByteArray Digest(const QByteArray& Bytes) { return QCryptographicHash::hash(Bytes, QCryptographicHash::Sha256).toHex(); }
+QByteArray Digest(const QByteArray& Bytes) { return hc::crypto::Sha256::Hash(Bytes).toHex(); }
 RegistryPlan NewPlan(const QString& Caller, const QString& Machine)
 {
     RegistryPlan Plan; Plan.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
@@ -269,14 +269,14 @@ RegistryResult<RegistryPlan> RegistryPlan::FromJson(const QJsonObject& Object)
             || (Step.before && (Step.before->type != REG_LINK || Step.before->name.compare("SymbolicLinkValue", Qt::CaseInsensitive)))
             || (Step.after && (Step.after->type != REG_LINK || Step.after->name.compare("SymbolicLinkValue", Qt::CaseInsensitive))))) { Result.error = ERROR_INVALID_DATA; return Result; }
         if (Step.kind == StepKind::RenameKey) {
-            QCryptographicHash Hash(QCryptographicHash::Sha256);
+            hc::crypto::Sha256 Hash;
             if (Step.treeBackup.isEmpty()) { Result.error = ERROR_INVALID_DATA; return Result; }
             for (const auto& Entry : Step.treeBackup) {
                 const auto Snapshot = RegistrySnapshotFromJson(Entry.toObject());
                 if (!Snapshot || (!Snapshot.value.info.name.isEmpty() && !Snapshot.value.info.name.startsWith('\\'))) { Result.error = ERROR_INVALID_DATA; return Result; }
-                Hash.addData(JsonBytes(Entry.toObject()));
+                Hash.AddData(JsonBytes(Entry.toObject()));
             }
-            if (Hash.result().toHex() != Step.treeHash) { Result.error = ERROR_INVALID_DATA; return Result; }
+            if (Hash.Result().toHex() != Step.treeHash) { Result.error = ERROR_INVALID_DATA; return Result; }
         }
         Plan.steps.append(std::move(Step));
     }
@@ -367,7 +367,7 @@ RegistryResult<RegistryPlan> RegistryTransaction::Prepare(const QList<RegistryOp
 
 RegistryResult<QByteArray> RegistryTransaction::treeHash(const RegistryLocation& Location, const std::atomic_bool* Cancel, QJsonArray* Backup)
 {
-    RegistryResult<QByteArray> Result; QCryptographicHash Hash(QCryptographicHash::Sha256); qsizetype Budget = 0;
+    RegistryResult<QByteArray> Result; hc::crypto::Sha256 Hash; qsizetype Budget = 0;
     std::function<bool(const RegistryLocation&, const QString&, int)> Visit = [&](const RegistryLocation& Key, const QString& Relative, int Depth) {
         if (Depth > 512) { Result.error = ERROR_STACK_OVERFLOW; return false; }
         auto Snapshot = backend_.Enumerate(Key, Cancel); if (!Snapshot) { Result.error = Snapshot.error; return false; }
@@ -376,12 +376,12 @@ RegistryResult<QByteArray> RegistryTransaction::treeHash(const RegistryLocation&
         std::sort(Data.values.begin(), Data.values.end(), [](const RegistryValue& A, const RegistryValue& B) { return A.name < B.name; });
         for (auto& Child : Data.keys) Child.lastWrite = 0;
         const auto Bytes = JsonBytes(RegistrySnapshotJson(Data)); Budget += Bytes.size();
-        if (Budget > PlanLimit) { Result.error = ERROR_FILE_TOO_LARGE; return false; } Hash.addData(Bytes);
+        if (Budget > PlanLimit) { Result.error = ERROR_FILE_TOO_LARGE; return false; } Hash.AddData(Bytes);
         if (Backup) Backup->append(RegistrySnapshotJson(Data));
         if (!Data.info.link) for (const auto& Child : Data.keys) if (!Visit(Key.Child(Child.name), Relative + '\\' + Child.name, Depth + 1)) return false;
         return true;
     };
-    if (Visit(Location, {}, 0)) Result.value = Hash.result().toHex(); return Result;
+    if (Visit(Location, {}, 0)) Result.value = Hash.Result().toHex(); return Result;
 }
 RegistryResult<RegistryPlan> RegistryTransaction::PrepareRename(const RegistryLocation& Location, const QString& Name, const QString& CallerSid, const QString& MachineId)
 {

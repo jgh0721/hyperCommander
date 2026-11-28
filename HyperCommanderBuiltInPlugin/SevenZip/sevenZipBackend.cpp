@@ -17,6 +17,7 @@
 #include <QScopeGuard>
 #include <QTemporaryDir>
 #include <QCryptographicHash>
+#include "../../commonLibs/Qt/sha256.hpp"
 #include <QRegularExpression>
 #include <QtEndian>
 #include <map>
@@ -213,7 +214,7 @@ public:
                 if (!Count) return E_FAIL;
             }
         }
-        Digest = size_ ? digest_ : QCryptographicHash::hash({}, QCryptographicHash::Sha256);
+        Digest = size_ ? digest_ : hc::crypto::Sha256::Hash({});
         return S_OK;
     }
     void RestartProbe(std::shared_ptr<State> State) {

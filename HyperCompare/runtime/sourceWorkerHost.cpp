@@ -4,7 +4,7 @@
 #include "semantic.hpp"
 #include "workerFrames.hpp"
 #include <QCoreApplication>
-#include <QCryptographicHash>
+#include "../../commonLibs/Qt/sha256.hpp"
 #include <QDir>
 #include <QJsonDocument>
 #include <QUuid>
@@ -23,7 +23,7 @@ namespace hc::compare
         // Process, frames and one transient response beyond the retained trees. The job
         // limit is the cap; the controller reservation follows the typical estimate.
         constexpr std::uint64_t residentBase = 64 * mib, residentCap = 512 * mib;
-        QString sha256(const QByteArray& Bytes) { return QString::fromLatin1(QCryptographicHash::hash(Bytes, QCryptographicHash::Sha256).toHex()); }
+        QString sha256(const QByteArray& Bytes) { return QString::fromLatin1(hc::crypto::Sha256::Hash(Bytes).toHex()); }
         class ResidentHost final
         {
         public:

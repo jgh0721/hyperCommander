@@ -1,6 +1,6 @@
 ﻿#pragma once
 #include <QByteArray>
-#include <QCryptographicHash>
+#include "../../../commonLibs/Qt/sha256.hpp"
 #include <QDeadlineTimer>
 #include <QJsonObject>
 #include <optional>
@@ -35,7 +35,7 @@ namespace hc::epub::poc
         QString failure_;
         QByteArray sha256_;
         QDeadlineTimer deadline_;
-        QCryptographicHash hash_{QCryptographicHash::Sha256};
+        hc::crypto::Sha256 hash_;
         TransferredPublication input_;
     };
 }

@@ -2,7 +2,7 @@
 #include "epubInputSender.hpp"
 
 /// Platform/framework headers
-#include <QCryptographicHash>
+#include "../../Qt/sha256.hpp"
 #include <QDeadlineTimer>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -62,7 +62,7 @@ namespace hc::document::epub
         if(const auto Error = Stop(); !Error.isEmpty()) return Fail(Error);
         auto Begin = Identity; Begin["kind"] = "input-begin"; Begin["byteLength"] = Publication.size();
         Begin["readOnly"] = true; Begin["engine"] = Engine;
-        Begin["sha256"] = QString::fromLatin1(QCryptographicHash::hash(Publication, QCryptographicHash::Sha256).toHex());
+        Begin["sha256"] = QString::fromLatin1(hc::crypto::Sha256::Hash(Publication).toHex());
         if(const auto Error = Send(Begin, "receiving", 0); !Error.isEmpty()) return Fail(Error);
         for(qsizetype Offset = 0; Offset < Publication.size(); Offset += ChunkBytes) {
             const auto Chunk = Publication.mid(Offset, ChunkBytes);

@@ -2,7 +2,7 @@
 
 #include "core/AppSettings.h"
 
-#include <QCryptographicHash>
+#include "../../../commonLibs/Qt/sha256.hpp"
 #include <QDataStream>
 #include <QDir>
 #include <QFile>
@@ -332,7 +332,7 @@ QString TextShadowBackupStore::backupPathForKey(const QString& key)
     if (normalizedKey.isEmpty())
         return {};
 
-    const QByteArray hash = QCryptographicHash::hash(normalizedKey.toUtf8(), QCryptographicHash::Sha256).toHex();
+    const QByteArray hash = hc::crypto::Sha256::Hash(normalizedKey.toUtf8()).toHex();
     return QDir(backupDirectoryPath()).filePath(QString::fromLatin1(hash) + QStringLiteral(".mvtextbak"));
 }
 

@@ -8,7 +8,7 @@
 #include "UniqueLibs/storageProviders.hpp"
 #include "UniqueLibs/nativeWritableStorage.hpp"
 #include "commonLibs/document/documentSaveCoordinator.hpp"
-#include <QCryptographicHash>
+#include "../../commonLibs/Qt/sha256.hpp"
 #include <QDir>
 #include <QFileInfo>
 #include <QScopeGuard>
@@ -130,16 +130,16 @@ namespace hc::compare
         const auto provider = storage::MakeNativeReadProvider(Entry.locator_.kind_); const auto ctx = context(Limits);
         const auto bound = require(provider->Resolve(Entry.locator_, ctx).get());
         if (bound.id_.revision_ != Entry.id_.revision_) throw Failure("DirectoryChanged");
-        const auto stream = require(provider->OpenRead(bound.id_, ctx).get()); QCryptographicHash hash(QCryptographicHash::Sha256);
+        const auto stream = require(provider->OpenRead(bound.id_, ctx).get()); hc::crypto::Sha256 hash;
         std::uint64_t size = 0;
         for (;;)
         {
             Limits.Check(); const auto chunk = require(stream->Read(1024 * 1024, ctx).get());
-            size += chunk.bytes_.size(); hash.addData(QByteArrayView(reinterpret_cast<const char*>(chunk.bytes_.data()), qsizetype(chunk.bytes_.size())));
+            size += chunk.bytes_.size(); hash.AddData(QByteArrayView(reinterpret_cast<const char*>(chunk.bytes_.data()), qsizetype(chunk.bytes_.size())));
             if (chunk.eof_) break; if (chunk.bytes_.empty()) throw Failure("ReadMadeNoProgress");
         }
         if (size != Entry.size_ || require(provider->Stat(bound.id_, ctx).get()).id_.revision_ != Entry.id_.revision_) throw Failure("DirectoryChanged");
-        return hash.result().toHex();
+        return hash.Result().toHex();
     }
     QJsonObject DirectoryCopyEvidence(const storage::EntrySnapshot& Entry, const Budget& Limits, storage::CopyOptions Copy)
     {
@@ -159,7 +159,7 @@ namespace hc::compare
             if (GetSecurityInfo(handle, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, nullptr, nullptr, &dacl, nullptr, &descriptor) != ERROR_SUCCESS) throw Failure("DirectoryAclReadFailed");
             const auto release = qScopeGuard([&] { LocalFree(descriptor); }); SECURITY_DESCRIPTOR_CONTROL control{}; DWORD revision = 0;
             if (!GetSecurityDescriptorControl(descriptor, &control, &revision)) throw Failure("DirectoryAclReadFailed");
-            result["dacl"] = dacl ? QString::fromLatin1(QCryptographicHash::hash(QByteArrayView(reinterpret_cast<const char*>(dacl), dacl->AclSize), QCryptographicHash::Sha256).toHex()) : "null";
+            result["dacl"] = dacl ? QString::fromLatin1(hc::crypto::Sha256::Hash(QByteArrayView(reinterpret_cast<const char*>(dacl), dacl->AclSize)).toHex()) : "null";
             result["protected"] = bool(control & SE_DACL_PROTECTED);
         }
         if (Copy.streams_)
@@ -180,13 +180,13 @@ namespace hc::compare
                 Limits.Check(); const auto streamPath = path + name;
                 const auto handle = CreateFileW(reinterpret_cast<const wchar_t*>(streamPath.utf16()), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
                 if (handle == INVALID_HANDLE_VALUE) throw Failure("DirectoryStreamsReadFailed"); const auto close = qScopeGuard([&] { CloseHandle(handle); });
-                QCryptographicHash hash(QCryptographicHash::Sha256); quint64 size = 0;
+                hc::crypto::Sha256 hash; quint64 size = 0;
                 for (;;)
                 {
                     Limits.Check(); DWORD read = 0; if (!ReadFile(handle, buffer.data(), DWORD(buffer.size()), &read, nullptr)) throw Failure("DirectoryStreamsReadFailed");
-                    if (!read) break; hash.addData(QByteArrayView(buffer.constData(), read)); size += read;
+                    if (!read) break; hash.AddData(QByteArrayView(buffer.constData(), read)); size += read;
                 }
-                streams.append(QJsonObject{{"name", name}, {"size", QString::number(size)}, {"sha256", QString::fromLatin1(hash.result().toHex())}});
+                streams.append(QJsonObject{{"name", name}, {"size", QString::number(size)}, {"sha256", QString::fromLatin1(hash.Result().toHex())}});
             }
             result["streams"] = streams;
         }

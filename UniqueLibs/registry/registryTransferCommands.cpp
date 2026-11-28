@@ -24,7 +24,7 @@
 #include <QMainWindow>
 #include <QFileDialog>
 #include <QSaveFile>
-#include <QCryptographicHash>
+#include "../../commonLibs/Qt/sha256.hpp"
 #include <QTemporaryDir>
 #include <QProcess>
 #include <QStatusBar>
@@ -48,7 +48,7 @@ void RegistryCommands::OpenImport(const QString& Path, std::shared_ptr<void> Kee
         QFile File(Path);
         if (!File.open(QIODevice::ReadOnly) || File.size() > RegFileParser::MaxFileBytes) { Error.applied.error = ERROR_READ_FAULT; return Error; }
         const auto Bytes = File.read(RegFileParser::MaxFileBytes + 1);
-        if (File.error() != QFile::NoError || QCryptographicHash::hash(Bytes, QCryptographicHash::Sha256) != Hash) {
+        if (File.error() != QFile::NoError || hc::crypto::Sha256::Hash(Bytes) != Hash) {
             Error.applied.error = ERROR_REVISION_MISMATCH; Error.applied.conflict = true; return Error;
         }
         return Mutation.ApplyPreview(Preview.operations, Preview.plan);

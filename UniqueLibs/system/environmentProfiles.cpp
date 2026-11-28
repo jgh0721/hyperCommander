@@ -14,7 +14,7 @@
 #include <QSaveFile>
 #include <QLockFile>
 #include <QJsonDocument>
-#include <QCryptographicHash>
+#include "../../commonLibs/Qt/sha256.hpp"
 #include <QDir>
 #include <QUuid>
 
@@ -23,7 +23,7 @@ Q_LOGGING_CATEGORY(lcEnvironmentProfiles, "hc.environment.profiles")
 namespace hc::environment {
 namespace {
 QByteArray Read(const QString& Path) { QFile File(Path); if (!File.open(QIODevice::ReadOnly) || File.size() > 16 * 1024 * 1024) return {}; return File.readAll(); }
-QByteArray Hash(const QByteArray& Bytes) { return QCryptographicHash::hash(Bytes, QCryptographicHash::Sha256); }
+QByteArray Hash(const QByteArray& Bytes) { return hc::crypto::Sha256::Hash(Bytes); }
 QJsonArray EncodeValues(const std::vector<Value>& Values)
 {
     QJsonArray Result; for (const auto& Item : Values) Result.append(registry::RegistryValueJson(EncodeEnvironmentValue(Item)));

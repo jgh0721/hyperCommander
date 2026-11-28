@@ -64,7 +64,7 @@
 #include <QToolButton>
 #include <QFontDatabase>
 #include <QBuffer>
-#include <QCryptographicHash>
+#include "../../commonLibs/Qt/sha256.hpp"
 #include <QTemporaryFile>
 #include <QPrinter>
 #include <QTimer>
@@ -158,7 +158,7 @@ namespace hc::document
         ShowLoadingPreview({});
         ImageTraceSpan LoadTrace("document.attach-view",Input.path_);
         QString RetryLocator;
-        if(epubEditor_ && !epubEditor_->IsModified() && Input.hash_==QCryptographicHash::hash(epubBytes_,QCryptographicHash::Sha256))RetryLocator=currentEpub()->ViewState()["locator"].toString();
+        if(epubEditor_ && !epubEditor_->IsModified() && Input.hash_==hc::crypto::Sha256::Hash(epubBytes_))RetryLocator=currentEpub()->ViewState()["locator"].toString();
         else if(epub_ && epubSourceHash_==Input.hash_) {
             const auto Last=epub_->ViewState()["lastReaderState"].toObject();
             if(!Last["profile"].toObject()["privateReading"].toBool() && Last["profile"].toObject()["resume"].toBool(hc::defaults::edit::EpubReading()["resume"].toBool()))RetryLocator=Last["locator"].toString();
@@ -776,7 +776,7 @@ namespace hc::document
         if(epub_)Result.bytes_="epub:"+(epubEditor_?epubEditor_->SessionIdentity():epubSourceHash_).toHex();
         else if(!image_)Result.bytes_=serializeContent(&Result.error_);
         else if(!image_->isModified())Result.bytes_="image:"+originalImageHash_.toHex();
-        else if(const auto Bytes=image_->SerializeContent();!Bytes.isEmpty())Result.bytes_="image:"+QCryptographicHash::hash(Bytes,QCryptographicHash::Sha256).toHex();
+        else if(const auto Bytes=image_->SerializeContent();!Bytes.isEmpty())Result.bytes_="image:"+hc::crypto::Sha256::Hash(Bytes).toHex();
         return Result;
     }
     std::optional<TextRecoveryState> DocumentViewPane::CaptureTextRecovery(QByteArray& Bytes, bool IncludeText) const

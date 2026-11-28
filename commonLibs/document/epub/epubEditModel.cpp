@@ -1,7 +1,7 @@
 ﻿#include "stdafx.h"
 #include "epubEditModel.hpp"
 #include "epubArchive.hpp"
-#include <QCryptographicHash>
+#include "../../Qt/sha256.hpp"
 #include <QJsonArray>
 #include <QBuffer>
 #include <QImageReader>
@@ -53,7 +53,7 @@ QByteArray EditModel::Read(const QString& Path)const {
     if(!media_.contains(Path))return {};if(replacements_.contains(Path))return replacements_[Path];
     try {const Cancellation Cancel;const auto Bytes=detail::Archive(edition_,Cancel,32*1024*1024).Read(Path);
         const auto Edition=publication_["sourceSha256"].toString();if(resourceHashEdition_!=Edition){resourceHashes_.clear();resourceHashEdition_=Edition;}
-        resourceHashes_[Path]=QCryptographicHash::hash(Bytes,QCryptographicHash::Sha256);return Bytes;
+        resourceHashes_[Path]=hc::crypto::Sha256::Hash(Bytes);return Bytes;
     }catch(const detail::Rejected&){return {};}
 }
 void EditModel::assign(const QString& Path,const QByteArray& Bytes) {
@@ -96,15 +96,15 @@ QByteArray EditModel::Fingerprint(const QMap<QString,QByteArray>& Draft)const {
         // Applying a saved draft back to the original resource must not change
         // its content identity. Read cached this small digest while opening it;
         // fingerprinting never reopens/decompresses the book on the GUI thread.
-        if(resourceHashEdition_==Edition && resourceHashes_.contains(I.key()) && resourceHashes_[I.key()]==QCryptographicHash::hash(I.value(),QCryptographicHash::Sha256))Changes.remove(I.key());
+        if(resourceHashEdition_==Edition && resourceHashes_.contains(I.key()) && resourceHashes_[I.key()]==hc::crypto::Sha256::Hash(I.value()))Changes.remove(I.key());
         else Changes[I.key()]=I.value();
     }
     // Content equality includes the immutable edition, resource paths and bytes;
     // undo, structural edits and drafts cannot inherit another revision's hash.
     fingerprintEdition_=Edition;fingerprintChanges_=replacements_;fingerprintDraft_=Draft;
     if(Changes.isEmpty()){fingerprint_=QByteArray::fromHex(Edition.toLatin1());return fingerprint_;}
-    QCryptographicHash Hash(QCryptographicHash::Sha256);Hash.addData(Edition.toLatin1());
-    for(auto I=Changes.begin();I!=Changes.end();++I){Hash.addData(I.key().toUtf8());Hash.addData(QByteArray(1,0));Hash.addData(QCryptographicHash::hash(I.value(),QCryptographicHash::Sha256).toHex());}fingerprint_=Hash.result();return fingerprint_;
+    hc::crypto::Sha256 Hash;Hash.AddData(Edition.toLatin1());
+    for(auto I=Changes.begin();I!=Changes.end();++I){Hash.AddData(I.key().toUtf8());Hash.AddData(QByteArray(1,0));Hash.AddData(hc::crypto::Sha256::Hash(I.value()).toHex());}fingerprint_=Hash.Result();return fingerprint_;
 }
 EditOutput EditModel::Export(const QMap<QString,QByteArray>& Draft,const Cancellation& Cancel)const {
     auto Changes=replacements_;for(auto I=Draft.begin();I!=Draft.end();++I){if(!media_.contains(I.key()) || I.value().isEmpty() || I.value().size()>(media_[I.key()].startsWith("image/")?8*1024*1024:2*1024*1024))return {{},"epub-edit-resource-budget",I.key()};Changes[I.key()]=I.value();}

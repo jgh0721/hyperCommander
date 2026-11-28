@@ -1,6 +1,6 @@
 ﻿#include "wcxHostService.hpp"
 #include "UniqueLibs/wcxBackend.hpp"
-#include <QCryptographicHash>
+#include "../commonLibs/Qt/sha256.hpp"
 #include <QJsonArray>
 #include <QJsonDocument>
 
@@ -120,7 +120,7 @@ namespace hc::plugins
             return QJsonObject{{"complete", true}};
         }
         upload_ = 0; auto Bytes = std::exchange(data_, {});
-        if (std::uint64_t(Bytes.size()) != uploadSize_ || QCryptographicHash::hash(Bytes, QCryptographicHash::Sha256).toHex() != hash_) return Invalid("host-archive-update-integrity");
+        if (std::uint64_t(Bytes.size()) != uploadSize_ || hc::crypto::Sha256::Hash(Bytes).toHex() != hash_) return Invalid("host-archive-update-integrity");
         QJsonParseError Error; const auto Document = QJsonDocument::fromJson(Bytes, &Error);
         if (Error.error != QJsonParseError::NoError || !Document.isObject()) return Invalid();
         auto Update = DecodeArchiveUpdate(Document.object()); if (!Update.HasValue()) return Update.Failure();

@@ -1,5 +1,5 @@
 ﻿#pragma once
-#include <QCryptographicHash>
+#include "../../commonLibs/Qt/sha256.hpp"
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFileInfo>
@@ -27,7 +27,7 @@ public:
         const auto Identity = (Canonical.isEmpty() ? QFileInfo(Directory).absoluteFilePath() : Canonical).toCaseFolded()
             + '|' + qEnvironmentVariable("USERDOMAIN") + '|' + qEnvironmentVariable("USERNAME")
             + '|' + qEnvironmentVariable("SESSIONNAME");
-        return "HyperCommander-" + QString::fromLatin1(QCryptographicHash::hash(Identity.toUtf8(), QCryptographicHash::Sha256).toHex());
+        return "HyperCommander-" + QString::fromLatin1(hc::crypto::Sha256::Hash(Identity.toUtf8()).toHex());
     }
     static QJsonArray Paths(const QStringList& Arguments) {
         QJsonArray Paths; QString Side = "active";

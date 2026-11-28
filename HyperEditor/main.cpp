@@ -16,7 +16,7 @@
 #include "UniqueLibs/productTheme.hpp"
 #include "UniqueLibs/qtTranslation.hpp"
 #include <QJsonArray>
-#include <QCryptographicHash>
+#include "../commonLibs/Qt/sha256.hpp"
 #include <QDir>
 #include <QSet>
 #include <QJsonDocument>
@@ -195,7 +195,7 @@ int main(int Argc, char** Argv)
     // Independent installations/configurations must not consume one another's editor sessions.
     const auto Profile = QJsonDocument(QJsonArray{QDir::cleanPath(QCoreApplication::applicationFilePath()).toCaseFolded(),
         QDir::cleanPath(Config.directory_).toCaseFolded()}).toJson(QJsonDocument::Compact);
-    const auto ProfileId = QString::fromLatin1(QCryptographicHash::hash(Profile, QCryptographicHash::Sha256).toHex());
+    const auto ProfileId = QString::fromLatin1(hc::crypto::Sha256::Hash(Profile).toHex());
     App.setProperty("documentRecoveryProfile", ProfileId);
     const auto RecoveryRoot = hc::defaults::edit::RecoveryDirectory(Config.directory_);
     hc::settings::JsonStore Settings(hc::settings::UnifiedConfig::FileName(Config.directory_),

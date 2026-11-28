@@ -1,6 +1,6 @@
 ﻿#include "hostedArchiveBackend.hpp"
 #include "archiveCodec.hpp"
-#include <QCryptographicHash>
+#include "../commonLibs/Qt/sha256.hpp"
 #include <QJsonDocument>
 #include <QJsonArray>
 #include <QScopeGuard>
@@ -138,7 +138,7 @@ namespace hc::plugins
                 }
                 const auto Bytes = QJsonDocument(EncodeArchiveUpdate(Request)).toJson(QJsonDocument::Compact);
                 if (Bytes.size() > 128 * 1024 * 1024) return Error{ErrorCategory::BudgetExceeded, "host-archive-update-budget", {"wcx"}};
-                auto Begun = process_->ArchiveCall(WireKind::ArchiveUpdateBegin, {{"size", QString::number(Bytes.size())}, {"sha256", QString::fromLatin1(QCryptographicHash::hash(Bytes, QCryptographicHash::Sha256).toHex())}, {"context", EncodeContext(Context)}}, Context);
+                auto Begun = process_->ArchiveCall(WireKind::ArchiveUpdateBegin, {{"size", QString::number(Bytes.size())}, {"sha256", QString::fromLatin1(hc::crypto::Sha256::Hash(Bytes).toHex())}, {"context", EncodeContext(Context)}}, Context);
                 if (!Begun.HasValue()) return Begun.Failure(); auto Id = WireUnsigned(Begun.Value()["upload"]); if (!Id.HasValue() || !Id.Value()) return Invalid();
                 auto Cleanup = qScopeGuard([&] { auto CleanContext = CleanupContext(); process_->ArchiveCall(WireKind::ArchiveRelease, {{"upload", QString::number(Id.Value())}, {"context", EncodeContext(CleanContext)}}, CleanContext); });
                 for (qsizetype Offset = 0; Offset < Bytes.size(); Offset += 48 * 1024)

@@ -16,7 +16,7 @@
 #include <QApplication>
 #include <QBuffer>
 #include <QContextMenuEvent>
-#include <QCryptographicHash>
+#include "../../commonLibs/Qt/sha256.hpp"
 #include <QDir>
 #include <QDoubleSpinBox>
 #include <QFile>
@@ -707,7 +707,7 @@ void ImageReadingView::rebuild(bool KeepAnchor)
 {
     const auto Old = State();
     displayColor_ = ImageDisplayColorSpace(screen());
-    displayColorKey_ = QString::fromLatin1(QCryptographicHash::hash(displayColor_.iccProfile(), QCryptographicHash::Sha256).toHex());
+    displayColorKey_ = QString::fromLatin1(hc::crypto::Sha256::Hash(displayColor_.iccProfile()).toHex());
     rebuilding_ = true;
     extent_ = 0;
     width_ = 0;

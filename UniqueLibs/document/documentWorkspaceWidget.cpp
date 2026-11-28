@@ -40,7 +40,7 @@
 #endif
 #include <Windows.h>
 #include <Psapi.h>
-#include <QCryptographicHash>
+#include "../../commonLibs/Qt/sha256.hpp"
 #include <QJsonDocument>
 #include <QMap>
 #include <QRegularExpression>
@@ -2231,7 +2231,7 @@ namespace hc::document
             Tab->pending_.reset(); Tab->pendingBytes_.clear(); return Error(QString::fromStdString(Failure.code_));
         }
         Tab->pendingToken_ = QUuid::createUuid().toString(QUuid::Id128);
-        Tab->pendingHash_ = QCryptographicHash::hash(Tab->pendingBytes_, QCryptographicHash::Sha256).toHex();
+        Tab->pendingHash_ = hc::crypto::Sha256::Hash(Tab->pendingBytes_).toHex();
         auto Result = QJsonObject{{"saveToken", Tab->pendingToken_}, {"sourceToken", Tab->sourceToken_},
             {"documentId", Tab->id_}, {"generation", QString::number(Tab->pending_->generation_)},
             {"revision", QString::number(Tab->pending_->revision_)}, {"byteLength", QString::number(Tab->pendingBytes_.size())},
@@ -2278,7 +2278,7 @@ namespace hc::document
                 Result.error_ = storage::Error{storage::ErrorCategory::BudgetExceeded, "document-save-byte-budget"};
             else if (!Cancellation->stop_requested()) {
                 Result.bytes_ = QByteArray::fromStdString(Snapshot.SerializedBytes());
-                Result.hash_ = QCryptographicHash::hash(Result.bytes_, QCryptographicHash::Sha256).toHex();
+                Result.hash_ = hc::crypto::Sha256::Hash(Result.bytes_).toHex();
             }
             return Result;
         }));

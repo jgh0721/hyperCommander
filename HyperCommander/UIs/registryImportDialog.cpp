@@ -23,7 +23,7 @@
 #include <QVBoxLayout>
 #include <QFile>
 #include <QFileInfo>
-#include <QCryptographicHash>
+#include "../../commonLibs/Qt/sha256.hpp"
 #include <QSysInfo>
 #include <QFutureWatcher>
 #include <QtConcurrent>
@@ -106,7 +106,7 @@ void RegistryImportDialog::reload(bool ReadFile)
             Bytes = File.read(RegFileParser::MaxFileBytes + 1);
             if (File.error() != QFile::NoError || Bytes.size() > RegFileParser::MaxFileBytes) { Result.preview.error = QObject::tr("파일을 끝까지 읽지 못했습니다."); return Result; }
         }
-        Result.bytes = Bytes; Result.hash = QCryptographicHash::hash(Bytes, QCryptographicHash::Sha256);
+        Result.bytes = Bytes; Result.hash = hc::crypto::Sha256::Hash(Bytes);
         QStringDecoder Decoder(Bytes.startsWith("\xff\xfe") || Bytes.startsWith("\xfe\xff") ? QStringConverter::Utf16 : Encoding == RegEncoding::Ansi ? QStringConverter::System : QStringConverter::Utf8);
         Result.text = Decoder(Bytes);
         if (Result.text.size() > 2 * 1024 * 1024) Result.text = Result.text.left(2 * 1024 * 1024) + QObject::tr("\n… 원문 표시는 2백만 자까지입니다. 전체 내용은 HyperEditor에서 확인하세요.");

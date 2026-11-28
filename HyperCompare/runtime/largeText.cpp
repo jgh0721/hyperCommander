@@ -9,7 +9,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QDir>
-#include <QCryptographicHash>
+#include "../../commonLibs/Qt/sha256.hpp"
 #include <algorithm>
 
 namespace hc::compare
@@ -117,7 +117,7 @@ namespace hc::compare
         LargeTextDocument result; result.original_.path_ = Path;
         if (AllowMissing) {
             const auto entry = require(storage::MakeNativeWritableStorage(at.kind_, provider)->Inspect(at, ctx));
-            if (!entry) { result.original_.exists_ = false; result.original_.encoding_ = Encoding.isEmpty() ? QString("UTF-8") : Encoding; result.rawHash_ = QCryptographicHash::hash(QByteArray{}, QCryptographicHash::Sha256); return result; }
+            if (!entry) { result.original_.exists_ = false; result.original_.encoding_ = Encoding.isEmpty() ? QString("UTF-8") : Encoding; result.rawHash_ = hc::crypto::Sha256::Hash(QByteArray{}); return result; }
             result.original_.entry_ = *entry;
         } else result.original_.entry_ = require(provider->Resolve(at, ctx).get());
         const auto& entry = result.original_.entry_;
@@ -125,14 +125,14 @@ namespace hc::compare
         if (entry.size_ > largeTextMaximum) throw Failure("LargeTextSizeLimit");
         const auto reservation = Limits.memoryReserve_ ? Limits.memoryReserve_(2 * 1024 * 1024) : std::shared_ptr<void>{};
         const auto stream = require(provider->OpenRead(entry.id_, ctx).get()); auto store = backing(); QByteArray pending; bool first = true;
-        std::uint64_t readBytes = 0; QCryptographicHash rawHash(QCryptographicHash::Sha256);
+        std::uint64_t readBytes = 0; hc::crypto::Sha256 rawHash;
         bool published = false;
         for (;;) {
             Limits.Check(); const auto chunk = require(stream->Read(64 * 1024, ctx).get());
             readBytes += chunk.bytes_.size(); if (readBytes > largeTextMaximum) throw Failure("LargeTextSizeLimit");
             if (chunk.bytes_.empty() && !chunk.eof_) throw Failure("ReadMadeNoProgress");
             pending.append(reinterpret_cast<const char*>(chunk.bytes_.data()), qsizetype(chunk.bytes_.size()));
-            rawHash.addData(QByteArrayView(reinterpret_cast<const char*>(chunk.bytes_.data()), qsizetype(chunk.bytes_.size())));
+            rawHash.AddData(QByteArrayView(reinterpret_cast<const char*>(chunk.bytes_.data()), qsizetype(chunk.bytes_.size())));
             if (first && (pending.size() >= 4 || chunk.eof_)) {
                 first = false; const auto detected = pending.startsWith("\xff\xfe") ? QString("UTF-16LE") : pending.startsWith("\xfe\xff") ? QString("UTF-16BE") : QString("UTF-8");
                 result.original_.encoding_ = Encoding.isEmpty() ? detected : Encoding;
@@ -154,7 +154,7 @@ namespace hc::compare
         if (readBytes != entry.size_ || current.id_.revision_ != entry.id_.revision_) throw Failure("ChangedDuringRead");
         if (!store->file_.flush()) throw Failure("LargeTextTemporaryWriteFailed");
         result.bytes_ = std::uint64_t(store->file_.size()); if (result.bytes_) result.pieces_.push_back({store, 0, result.bytes_});
-        result.rawHash_ = rawHash.result();
+        result.rawHash_ = rawHash.Result();
         return result;
     }
     LargeTextDocument IndexLargeText(LargeTextDocument Document, const Budget& Limits)
@@ -171,9 +171,9 @@ namespace hc::compare
         index->lineCount_ = CountLines(view, Limits);
         const auto reservation = Limits.memoryReserve_ ? Limits.memoryReserve_((index->lineCount_ + 1) * sizeof(std::uint64_t)) : std::shared_ptr<void>{};
         auto& lines = index->lines_; lines.reserve(index->lineCount_ + 1); lines.push_back(0);
-        QCryptographicHash hash(QCryptographicHash::Sha256);
+        hc::crypto::Sha256 hash;
         for (std::size_t offset = 0; offset < view.size(); offset += 64 * 1024) {
-            Limits.Check(); hash.addData(QByteArrayView(view.data() + offset, qsizetype(std::min<std::size_t>(64 * 1024, view.size() - offset))));
+            Limits.Check(); hash.AddData(QByteArrayView(view.data() + offset, qsizetype(std::min<std::size_t>(64 * 1024, view.size() - offset))));
         }
         for (std::size_t i = 0; i < view.size(); ++i) {
             if (!(i & 4095)) Limits.Check();
@@ -181,7 +181,7 @@ namespace hc::compare
             else if (view[i] == '\n') lines.push_back(i + 1);
         }
         if (lines.back() != view.size()) lines.push_back(view.size());
-        index->hash_ = hash.result(); Document.contentHash_ = index->hash_; Document.index_ = std::move(index); return Document;
+        index->hash_ = hash.Result(); Document.contentHash_ = index->hash_; Document.index_ = std::move(index); return Document;
     }
     LargeTextComparison CompareLargeText(std::array<LargeTextDocument, 2> Documents, const Budget& Limits)
     {
@@ -280,14 +280,14 @@ namespace hc::compare
                 for (const auto& path : parents) { Limits.Check(); require(writer->MakeDirectory(locator(path), ctx)); }
             }
             output = require(writer->BeginWrite(at, {Document.original_.exists_, Document.original_.entry_.id_.revision_}, ctx));
-            QByteArray pending; bool first = true; QCryptographicHash expectedHash(QCryptographicHash::Sha256);
+            QByteArray pending; bool first = true; hc::crypto::Sha256 expectedHash;
             const auto write = [&](bool Final) {
                 const auto count = completeBytes(pending, "UTF-8", Final); const auto text = decode(pending.left(count), "UTF-8");
                 if (count || Final) {
                     auto encoded = require(document::EncodeDocumentText(text, Document.original_.encoding_, false));
                     if (first && Document.original_.bom_) encoded.prepend(Document.original_.encoding_ == "UTF-8" ? QByteArray::fromHex("efbbbf") : Document.original_.encoding_ == "UTF-16LE" ? QByteArray::fromHex("fffe") : QByteArray::fromHex("feff"));
                     first = false;
-                    expectedHash.addData(encoded);
+                    expectedHash.AddData(encoded);
                     for (qsizetype offset = 0; offset < encoded.size(); offset += 64 * 1024) {
                         Limits.Check(); require(output->Append({reinterpret_cast<const std::byte*>(encoded.constData() + offset), std::size_t(std::min<qsizetype>(64 * 1024, encoded.size() - offset))}, ctx));
                     }
@@ -299,14 +299,15 @@ namespace hc::compare
             if (!receipt.destinationCommitted_) throw Failure("NotCommitted");
             committed = true;
             result.snapshot_ = Document.original_; result.snapshot_.exists_ = true; result.snapshot_.entry_ = require(provider->Resolve(at, ctx).get());
-            const auto stream = require(provider->OpenRead(result.snapshot_.entry_.id_, ctx).get()); QCryptographicHash actualHash(QCryptographicHash::Sha256);
+            const auto stream = require(provider->OpenRead(result.snapshot_.entry_.id_, ctx).get()); hc::crypto::Sha256 actualHash;
             for (;;) {
                 Limits.Check(); const auto bytes = require(stream->Read(64 * 1024, ctx).get());
-                actualHash.addData(QByteArrayView(reinterpret_cast<const char*>(bytes.bytes_.data()), qsizetype(bytes.bytes_.size())));
+                actualHash.AddData(QByteArrayView(reinterpret_cast<const char*>(bytes.bytes_.data()), qsizetype(bytes.bytes_.size())));
                 if (bytes.eof_) break; if (bytes.bytes_.empty()) throw Failure("ReadMadeNoProgress");
             }
-            if (expectedHash.result() != actualHash.result() || require(provider->Stat(result.snapshot_.entry_.id_, ctx).get()).id_.revision_ != result.snapshot_.entry_.id_.revision_) throw Failure("InputChangedAfterSave");
-            result.rawHash_ = actualHash.result();
+            const auto VerifiedHash = actualHash.Result();
+            if (expectedHash.Result() != VerifiedHash || require(provider->Stat(result.snapshot_.entry_.id_, ctx).get()).id_.revision_ != result.snapshot_.entry_.id_.revision_) throw Failure("InputChangedAfterSave");
+            result.rawHash_ = VerifiedHash;
             journal.Complete(receipt, result.warnings_, result.recovery_);
             return result;
         } catch (...) {

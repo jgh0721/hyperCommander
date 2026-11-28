@@ -8,7 +8,7 @@
 #include "UniqueLibs/settings/unifiedConfig.hpp"
 #include <QAction>
 #include <QApplication>
-#include <QCryptographicHash>
+#include "../../commonLibs/Qt/sha256.hpp"
 #include <QDateTime>
 #include <QDir>
 #include <QFile>
@@ -100,7 +100,7 @@ void EpubSourceEditor::modelLoaded(epub::EditModel Model) {
     report(ready_?tr("저장은 현재 EPUB을 갱신합니다. 다른 이름 저장으로 사본을 만들 수 있습니다. EPUBCheck 검사는 설정의 Java/JAR를 사용합니다."):error_);
     if(ready_) {
         if(!Restoring)sourceHashAtOpen_=QByteArray::fromHex(model_.Publication()["sourceSha256"].toString().toLatin1());
-        reference_=Restoring?QCryptographicHash::hash(pendingRecovery_->original_,QCryptographicHash::Sha256):model_.Fingerprint();
+        reference_=Restoring?hc::crypto::Sha256::Hash(pendingRecovery_->original_):model_.Fingerprint();
         QStringList SpinePaths;for(const auto& Value:model_.Publication()["spine"].toArray())SpinePaths.append(Value.toObject()["path"].toString());setProperty("epubEditionHash",model_.Publication()["sourceSha256"].toString());setProperty("epubSpinePaths",SpinePaths);
         refreshTree();if(First || !layoutRestored_)restoreLayout();
         // The first editable resource in reading order opens first.
@@ -111,7 +111,7 @@ void EpubSourceEditor::modelLoaded(epub::EditModel Model) {
         if(KeepSource){refreshTabs();markDiagnostics();}
         else if(!(First && !Restoring && !commitRestore_ && restoreWorkspace())){current_=Initial;select();}
         if(Restoring) {
-            const auto Snapshot=std::exchange(pendingRecovery_,std::nullopt).value();baseToken_=QCryptographicHash::hash(Snapshot.original_,QCryptographicHash::Sha256);
+            const auto Snapshot=std::exchange(pendingRecovery_,std::nullopt).value();baseToken_=hc::crypto::Sha256::Hash(Snapshot.original_);
             // The draft is written into the shown document, which stays locked until unlocked here.
             setSourceReadOnly(false);
             if(model_.IsEditable(Snapshot.currentResource_)){current_=Snapshot.currentResource_;select();}
@@ -186,10 +186,10 @@ void EpubSourceEditor::beginRecoveryRead(const QString& Path) {
     readingRecoveryPath_=Path;setSourceReadOnly(true);reportDraft(tr("보관된 초안을 검사하고 있습니다…"));recoveryDismissed_=true;recoveryBar_->hide();
     draftReader_.setFuture(QtConcurrent::run([Root=recoveryRoot_,Path,Source=sourcePath_,AtOpen=sourceHashAtOpen_]{
         auto Result=epub::DraftStore::Read(Root,Path);if(!Result)return Result;
-        const auto SavedHash=Result.snapshot_.diskHash_.isEmpty()?QCryptographicHash::hash(Result.snapshot_.original_,QCryptographicHash::Sha256):Result.snapshot_.diskHash_;
+        const auto SavedHash=Result.snapshot_.diskHash_.isEmpty()?hc::crypto::Sha256::Hash(Result.snapshot_.original_):Result.snapshot_.diskHash_;
         if(SavedHash!=AtOpen && QDir::cleanPath(Source).compare(QDir::cleanPath(Result.snapshot_.sourcePath_),Qt::CaseInsensitive)!=0)return epub::DraftRead{{},"epub-draft-book-mismatch"};
         QFile Current(Result.snapshot_.sourcePath_);
-        Result.sourceChanged_=!Current.open(QIODevice::ReadOnly) || Current.size()>64LL*1024*1024 || QCryptographicHash::hash(Current.read(64LL*1024*1024+1),QCryptographicHash::Sha256)!=SavedHash;
+        Result.sourceChanged_=!Current.open(QIODevice::ReadOnly) || Current.size()>64LL*1024*1024 || hc::crypto::Sha256::Hash(Current.read(64LL*1024*1024+1))!=SavedHash;
         return Result;
     }));
 }

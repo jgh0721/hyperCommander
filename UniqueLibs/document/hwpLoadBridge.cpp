@@ -1,6 +1,6 @@
 ﻿#include "hwpStartupTrace.hpp"
 #include "hwpLoadBridge.hpp"
-#include <QCryptographicHash>
+#include "../../commonLibs/Qt/sha256.hpp"
 #include <QJsonDocument>
 #include <QJsonParseError>
 #include <QUuid>
@@ -73,7 +73,7 @@ namespace hc::document
             || (Request.format_ != "hwp" && Request.format_ != "hwpx")
             || Bytes.isEmpty()
             || Request.sha256_.size() != 64
-            || QCryptographicHash::hash(Bytes, QCryptographicHash::Sha256).toHex() != Request.sha256_) {
+            || hc::crypto::Sha256::Hash(Bytes).toHex() != Request.sha256_) {
             Error = "rhwp-load-admission"; return false;
         }
         // Decimal strings retain all 64 identity bits across JavaScript.

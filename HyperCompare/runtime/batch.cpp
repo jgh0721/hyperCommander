@@ -5,7 +5,7 @@
 #include "decisionPlan.hpp"
 #include "directoryPlan.hpp"
 #include "UniqueLibs/storageProviders.hpp"
-#include <QCryptographicHash>
+#include "../../commonLibs/Qt/sha256.hpp"
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -63,7 +63,7 @@ namespace hc::compare
                 if (request.mode_ == "apply")
                 {
                     const auto bytes = ReadFileSnapshot(request.applyPlan_, directoryPlanLimit, Limits).raw_; const auto plan = ReadCompareJson(bytes, Limits);
-                    request.applyPlanDigest_ = QString::fromLatin1(QCryptographicHash::hash(QJsonDocument(plan).toJson(QJsonDocument::Compact), QCryptographicHash::Sha256).toHex());
+                    request.applyPlanDigest_ = QString::fromLatin1(hc::crypto::Sha256::Hash(QJsonDocument(plan).toJson(QJsonDocument::Compact)).toHex());
                     const auto output = plan["output"].toObject()["path"].toString(); if (output.isEmpty() || !plan["roots"].isArray()) throw Failure("InvalidBatchApplyPlan");
                     add(output, i, true); for (const auto& item : plan["roots"].toArray()) { const auto path = item.toObject()["path"].toString(); if (path.isEmpty()) throw Failure("InvalidBatchApplyPlan"); add(path, i, false); }
                     add(request.journal_.isEmpty() ? request.applyPlan_ + ".journal" : request.journal_, i, true);

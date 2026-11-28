@@ -8,7 +8,7 @@
 #include "nativeArchive.hpp"
 #include "controllerMemory.hpp"
 #include <Windows.h>
-#include <QCryptographicHash>
+#include "../../commonLibs/Qt/sha256.hpp"
 
 namespace hc::compare
 {
@@ -33,7 +33,7 @@ namespace hc::compare
             std::array<std::shared_ptr<storage::IReadStream>, 2> Streams;
             std::array<storage::EntrySnapshot, 2> Entries;
             const std::array<QString, 2> Paths{Input.file1_, Input.file2_};
-            std::array<QCryptographicHash, 2> Hashes{QCryptographicHash(QCryptographicHash::Sha256), QCryptographicHash(QCryptographicHash::Sha256)};
+            std::array<hc::crypto::Sha256, 2> Hashes;
             std::array<bool, 2> Eof{}; std::array<std::uint64_t, 2> Sizes{};
             for (int Side = 0; Side < 2; ++Side) {
                 const storage::Locator At{Paths[Side].startsWith("//") || Paths[Side].startsWith("\\\\") ? storage::LocatorKind::Smb : storage::LocatorKind::Local, Paths[Side].toUtf8().toStdString()};
@@ -59,7 +59,7 @@ namespace hc::compare
                         const auto Chunk = checked(Streams[Side]->Read(Count, Context).get());
                         if (Chunk.bytes_.size() > size_t(Count) || (Chunk.bytes_.empty() && !Chunk.eof_)) throw Failure("ReadMadeNoProgress");
                         const QByteArrayView Bytes(reinterpret_cast<const char*>(Chunk.bytes_.data()), qsizetype(Chunk.bytes_.size()));
-                        Hashes[Side].addData(Bytes); Blocks[Side].append(Bytes.data(), Bytes.size());
+                        Hashes[Side].AddData(Bytes); Blocks[Side].append(Bytes.data(), Bytes.size());
                         Sizes[Side] += Chunk.bytes_.size(); Eof[Side] = Chunk.eof_;
                         if (Sizes[Side] > Entries[Side].size_) throw Failure("ChangedDuringRead");
                     }
@@ -82,7 +82,7 @@ namespace hc::compare
             for (int Side = 0; Side < 2; ++Side) {
                 Limits.Check(); const auto After = checked(Readers[Side]->Stat(Entries[Side].id_, Context).get());
                 if (Sizes[Side] != Entries[Side].size_ || After.id_.revision_ != Entries[Side].id_.revision_) throw Failure("ChangedDuringRead");
-                Documents.append(QJsonObject{{"path", Paths[Side]}, {"size", QString::number(Sizes[Side])}, {"sha256", QString::fromLatin1(Hashes[Side].result().toHex())}});
+                Documents.append(QJsonObject{{"path", Paths[Side]}, {"size", QString::number(Sizes[Side])}, {"sha256", QString::fromLatin1(Hashes[Side].Result().toHex())}});
             }
             Value.operation_ = "compare-binary"; Value.exitCode_ = Different ? 1 : 0; Value.outcome_ = Different ? "Different" : "Equal";
             Value.extension_ = {{"engine", "binary.streaming"}, {"payloadSchema", "binary.offset.v1"}, {"scopeComplete", true},
@@ -117,7 +117,7 @@ namespace hc::compare
             for (int i = 0; i < documents.size(); ++i)
             {
                 const auto document = documents[i].toObject();
-                if (document["rawSha256"].toString() != QString::fromLatin1(QCryptographicHash::hash(Inputs[i].raw_, QCryptographicHash::Sha256).toHex())) throw Failure("ExtensionProtocol");
+                if (document["rawSha256"].toString() != QString::fromLatin1(hc::crypto::Sha256::Hash(Inputs[i].raw_).toHex())) throw Failure("ExtensionProtocol");
                 if (Engine.schema_ == "image.rgba.v1")
                 {
                     const auto width = document["width"].toInt(), height = document["height"].toInt();

@@ -7,12 +7,12 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QDir>
-#include <QCryptographicHash>
+#include "../../commonLibs/Qt/sha256.hpp"
 namespace hc::document {
 DocumentHandlerTarget BuildPluginViewerTarget(const QString& Name, hc::plugins::PluginViewerOptions Options,
     const QStringList& RegisteredExtensions) {
     DocumentHandlerTarget Target; Target.plugin_ = std::move(Options); auto& Descriptor = Target.descriptor_;
-    const auto Key = QCryptographicHash::hash(QFileInfo(Target.plugin_.binaryPath_).absoluteFilePath().toLower().toUtf8(), QCryptographicHash::Sha256).toHex().left(20);
+    const auto Key = hc::crypto::Sha256::Hash(QFileInfo(Target.plugin_.binaryPath_).absoluteFilePath().toLower().toUtf8()).toHex().left(20);
     Descriptor.stableId_ = "plugin." + Key.toStdString(); Descriptor.name_ = Name.toStdString();
     Descriptor.kind_ = HandlerKind::Plugin; Descriptor.view_ = true; Descriptor.maxFiles_ = 16;
     for (const auto& Extension : RegisteredExtensions) Descriptor.extensions_.push_back(Extension.toStdString());

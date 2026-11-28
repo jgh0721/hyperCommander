@@ -1,6 +1,6 @@
 ﻿#pragma once
 #include "archiveBackend.hpp"
-#include <QCryptographicHash>
+#include "../Qt/sha256.hpp"
 #include <QDir>
 #include <QFile>
 
@@ -17,9 +17,9 @@ namespace hc::plugins
             storage::AppendField(Fields, std::to_string(Header.size_));
             storage::AppendField(Fields, std::to_string(Header.crc_));
             storage::AppendField(Fields, Header.directory_ ? "1" : "0");
-            hash_.addData(QByteArrayView(Fields.data(), qsizetype(Fields.size())));
+            hash_.AddData(QByteArrayView(Fields.data(), qsizetype(Fields.size())));
         }
-        QByteArray Result() const { return hash_.result().toHex(); }
+        QByteArray Result() const { return hash_.Result().toHex(); }
         storage::Result<storage::Unit> Save(const QString& Directory) const
         {
             QFile File(QDir(Directory).filePath("selection.sha256"));
@@ -28,6 +28,6 @@ namespace hc::plugins
             return storage::Unit{};
         }
     private:
-        QCryptographicHash hash_{QCryptographicHash::Sha256};
+        hc::crypto::Sha256 hash_;
     };
 }

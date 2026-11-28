@@ -17,7 +17,7 @@
 #define NOMINMAX
 #include <Windows.h>
 #include <QApplication>
-#include <QCryptographicHash>
+#include "../../commonLibs/Qt/sha256.hpp"
 #include <QDeadlineTimer>
 #include <QEvent>
 #include <QElapsedTimer>
@@ -527,7 +527,7 @@ namespace hc::document
                     if(Reload) {
                         // The helper maps, checks and opens the copy off its GUI thread; this side keeps no handle.
                         QJsonObject Outcome{{"serial",Reload->serial_},{"status","preparing"}};
-                        const auto Sha=QString::fromLatin1(QCryptographicHash::hash(Reload->bytes_,QCryptographicHash::Sha256).toHex());
+                        const auto Sha=QString::fromLatin1(hc::crypto::Sha256::Hash(Reload->bytes_).toHex());
                         const auto Handle=Owner->SharePayload(Reload->bytes_,Error);
                         if(Handle.isEmpty())Outcome={{"serial",Reload->serial_},{"status","failed"},{"error",Error.code_}};
                         else {

@@ -11,7 +11,7 @@
 #include "commonLibs/document/documentHostProtocol.hpp"
 #include "commonLibs/layout/productLayout.hpp"
 #include "commonLibs/win/restrictedEnvironment.hpp"
-#include <QCryptographicHash>
+#include "../../commonLibs/Qt/sha256.hpp"
 #include <QDir>
 #include <QFileInfo>
 #include <QFile>
@@ -82,7 +82,7 @@ namespace hc::document
             const auto Bytes = Manifest.read(256 * 1024 + 1);
             if (Manifest.error() != QFileDevice::NoError || !Manifest.atEnd() || Bytes.size() > 256 * 1024)
                 return Fail("rhwp-runtime-inventory-budget");
-            if (QCryptographicHash::hash(Bytes, QCryptographicHash::Sha256).toHex() != Pin)
+            if (hc::crypto::Sha256::Hash(Bytes).toHex() != Pin)
                 return Fail("rhwp-runtime-inventory-hash");
             QJsonParseError Parse;
             const auto Document = QJsonDocument::fromJson(Bytes, &Parse);
@@ -547,7 +547,7 @@ namespace hc::document
             if(Remote.isEmpty()) { Error.kept_=true; return false; }
             Envelope=QJsonDocument(QJsonObject{{"protocolVersion",1},{"kind","payload"},{"requestId",qint64(S.sequence_+1)},
                 {"documentId",Identity->documentId_},{"generation",Identity->generation_},{"byteLength",Request.size()},
-                {"sha256",QString::fromLatin1(QCryptographicHash::hash(Request,QCryptographicHash::Sha256).toHex())},{"handle",Remote}}).toJson(QJsonDocument::Compact);
+                {"sha256",QString::fromLatin1(hc::crypto::Sha256::Hash(Request).toHex())},{"handle",Remote}}).toJson(QJsonDocument::Compact);
         }
         const auto& Payload=Envelope.isEmpty()?Request:Envelope;
         if(Payload.size()>HostPayloadLimit) return Refuse("web-owner-request-budget");

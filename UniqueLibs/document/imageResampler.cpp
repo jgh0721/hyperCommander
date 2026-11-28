@@ -2,7 +2,7 @@
 #include "imagePerformance.hpp"
 #include "imageColor.hpp"
 #include <QColorSpace>
-#include <QCryptographicHash>
+#include "../../commonLibs/Qt/sha256.hpp"
 #include <QMutex>
 #include <QMutexLocker>
 #include <algorithm>
@@ -268,7 +268,7 @@ namespace hc::document
         Key+=":"+QByteArray::number(Request.tile_.x())+":"+QByteArray::number(Request.tile_.y())+":"+QByteArray::number(Request.tile_.width())+":"+QByteArray::number(Request.tile_.height());
         if(!Request.sourceRect_.isNull()){const auto R=Request.sourceRect_;Key+=":"+QByteArray::number(R.x())+":"+QByteArray::number(R.y())+":"+QByteArray::number(R.width())+":"+QByteArray::number(R.height());}
         Key+=":linear-premultiplied-v1";Key+=Request.source_.colorSpace().iccProfile();Key+=Request.targetColor_.iccProfile(); Key+=Request.transparentBoundary_ ? ":transparent" : ":clamp";
-        return QString::fromLatin1(QCryptographicHash::hash(Key,QCryptographicHash::Sha256).toHex());
+        return QString::fromLatin1(hc::crypto::Sha256::Hash(Key).toHex());
     }
     ImageRenderResult ResampleImage(const ImageRenderRequest& Request) try
     {

@@ -12,7 +12,7 @@
 #include "UniqueLibs/nativeWritableStorage.hpp"
 #include "UniqueLibs/nativeStorageRevision.hpp"
 #include "UniqueLibs/storageProviders.hpp"
-#include <QCryptographicHash>
+#include "../../commonLibs/Qt/sha256.hpp"
 #include <QFile>
 #include <QFileInfo>
 #include <QDir>
@@ -43,7 +43,7 @@ namespace hc::document
             if(Native.startsWith("\\\\tsclient\\",Qt::CaseInsensitive)&&Source.id_.revision_)
                 Source.id_.revision_=native::MetadataRevision(*Source.id_.revision_);
         }
-        Result<QByteArray> Read(QFile& File, OperationContext Context, bool Image = false, QCryptographicHash* Digest = nullptr, QByteArray* Revision = nullptr, qint64 Limit = DocumentByteLimit, const std::function<void(QImage)>& Preview = {}, const std::function<void(QString)>& TextPreview = {}, const QByteArray& Prefix = {}, QSize PreviewBounds = {1024, 1024})
+        Result<QByteArray> Read(QFile& File, OperationContext Context, bool Image = false, hc::crypto::Sha256* Digest = nullptr, QByteArray* Revision = nullptr, qint64 Limit = DocumentByteLimit, const std::function<void(QImage)>& Preview = {}, const std::function<void(QString)>& TextPreview = {}, const QByteArray& Prefix = {}, QSize PreviewBounds = {1024, 1024})
         {
             const auto Path=File.fileName();
             ImageTraceSpan ReadTrace("file.read-and-hash",Path);
@@ -57,10 +57,10 @@ namespace hc::document
             QByteArray Bytes;if(FileSize>=0&&FileSize<=64*1024*1024)Bytes.reserve(FileSize);
             if (!Prefix.isEmpty()) {
                 if (Prefix.size() > FileSize || !File.seek(Prefix.size())) return Invalid("document-prefix-range");
-                Bytes = Prefix; if (Digest) Digest->addData(Prefix);
+                Bytes = Prefix; if (Digest) Digest->AddData(Prefix);
             }
             bool TextPublished = false;
-            while(!File.atEnd()) { if(auto Stop=Context.Check({"document"}))return *Stop;auto Chunk=File.read(256*1024);if(Chunk.isEmpty()&&!File.atEnd())return Error{ErrorCategory::Unavailable,"document-read-incomplete"};ReadTrace.AddBytes(Chunk.size());if(Context.reportProgress_)Context.reportProgress_({std::uint64_t(File.pos()),0,0,std::uint64_t(FileSize),Path.toStdString()});if(Digest)Digest->addData(Chunk);Bytes+=Chunk;
+            while(!File.atEnd()) { if(auto Stop=Context.Check({"document"}))return *Stop;auto Chunk=File.read(256*1024);if(Chunk.isEmpty()&&!File.atEnd())return Error{ErrorCategory::Unavailable,"document-read-incomplete"};ReadTrace.AddBytes(Chunk.size());if(Context.reportProgress_)Context.reportProgress_({std::uint64_t(File.pos()),0,0,std::uint64_t(FileSize),Path.toStdString()});if(Digest)Digest->AddData(Chunk);Bytes+=Chunk;
                 if (TextPreview && !TextPublished) {
                     TextPublished = true;
                     const auto Prefix = Bytes.first(std::min<qsizetype>(Bytes.size(), 64 * 1024));
@@ -94,7 +94,7 @@ namespace hc::document
             TextInput Input;Input.path_=QFileInfo(Path).absoluteFilePath();Input.viewId_="image";Input.book_=Book.Value();
             // Books are read-only page sources. A content hash of the complete
             // archive must not force an SMB download before its first page.
-            Input.hash_=QCryptographicHash::hash((Input.path_+Book.Value()->revision_).toUtf8(),QCryptographicHash::Sha256);
+            Input.hash_=hc::crypto::Sha256::Hash((Input.path_+Book.Value()->revision_).toUtf8());
             return Input;
         }
         const auto Canonical=QFileInfo(Path).canonicalFilePath();if(Canonical.isEmpty())return Error{ErrorCategory::NotFound,"document-file-missing"};
@@ -115,8 +115,8 @@ namespace hc::document
                     if(auto Stop=Context.Check({"document"}))return *Stop;
                     const QFileInfo Info(Canonical);
                     TextInput Input;Input.path_=Canonical;Input.source_=Before.Value();Input.viewId_="sqlite";
-                    Input.hash_=QCryptographicHash::hash((Canonical+QString::number(Info.size())+QLatin1Char('/')
-                        +QString::number(Info.lastModified().toMSecsSinceEpoch())).toUtf8(),QCryptographicHash::Sha256);
+                    Input.hash_=hc::crypto::Sha256::Hash((Canonical+QString::number(Info.size())+QLatin1Char('/')
+                        +QString::number(Info.lastModified().toMSecsSinceEpoch())).toUtf8());
                     return Input;
                 }
                 if(SqliteSuffix&&Header.kind_==hc::sqlite::FileKind::NotSqlite)return Invalid("document-sqlite-not-database");
@@ -184,7 +184,7 @@ namespace hc::document
             if(ImageContent&&Header.size()>=2&&Header[0]=='P'&&Header[1]>='1'&&Header[1]<='6')ImageContent=!Probe.size().isEmpty();
         }
         if (QStringList{"pdf", "hwp", "hwpx", "epub"}.contains(QFileInfo(Path).suffix().toLower())) TextPreview = {};
-        QCryptographicHash Digest(QCryptographicHash::Sha256);QByteArray Revision;
+        hc::crypto::Sha256 Digest;QByteArray Revision;
         // Metadata-only sources have no reliable per-handle identity to cache;
         // their exact version is rechecked by Stat and their bytes by SHA-256.
         const bool HasIdentity=Before.Value().id_.revision_&&Before.Value().id_.revision_->token_.find(":identity:")!=std::string::npos;
@@ -197,7 +197,7 @@ namespace hc::document
         auto After=Reader->Stat(Before.Value().id_,Context).get();if(!After.HasValue())return After.Failure();
         documentReadRevision(After.Value(),Canonical);
         TextInput Input;Input.path_=Canonical;Input.source_=After.Value();Input.bytes_=std::move(Bytes.Value());
-        Input.hash_=Digest.result();
+        Input.hash_=Digest.Result();
         // RHWP validates the container and renders in its isolated process.
         // Never decode an HWPX ZIP or binary HWP as text or an image book.
         if(Suffix=="epub"){Input.viewId_="epub";return Input;}
@@ -288,7 +288,7 @@ namespace hc::document
         documentReadRevision(After.Value(),Canonical);
         auto Bytes = std::move(ReadResult.Value());
         TextInput Input; Input.path_ = Canonical; Input.source_ = After.Value();
-        Input.hash_ = QCryptographicHash::hash(Bytes, QCryptographicHash::Sha256);
+        Input.hash_ = hc::crypto::Sha256::Hash(Bytes);
         Input.bom_ = Bytes.startsWith("\xef\xbb\xbf");
         if (Input.bom_) Bytes.remove(0, 3);
         QStringDecoder Decoder(QStringDecoder::Utf8); Input.text_ = Decoder(Bytes);
@@ -315,15 +315,15 @@ namespace hc::document
         if (Expected.exists_ && !ExpectedHash.isEmpty())
         {
             QFile Current(Path); if (!Current.open(QIODevice::ReadOnly)) return Error{ErrorCategory::AccessDenied, "document-open-denied"};
-            QCryptographicHash Hash(QCryptographicHash::Sha256);
+            hc::crypto::Sha256 Hash;
             while (!Current.atEnd()) {
                 if (auto Stop = Context.Check({"document"})) return *Stop;
                 const auto Chunk = Current.read(256 * 1024);
                 if (Chunk.isEmpty() && !Current.atEnd()) return Error{ErrorCategory::Unavailable, "document-read-incomplete"};
-                Hash.addData(Chunk);
+                Hash.AddData(Chunk);
             }
             if (Current.error() != QFileDevice::NoError) return Error{ErrorCategory::Unavailable, "document-read-incomplete"};
-            if (Hash.result() != ExpectedHash)
+            if (Hash.Result() != ExpectedHash)
                 return Error{ErrorCategory::StaleRevision, "document-external-content-change"};
         }
         const auto Location=nativeLocation(Path);
@@ -335,7 +335,7 @@ namespace hc::document
         // A successful commit remains successful even if the post-commit query fails.
         auto Fresh = Reader->Resolve(Location, Context).get();
         LocalSaveResult Result; Result.receipt_ = std::move(Saved.Value());
-        Result.hash_ = QCryptographicHash::hash(Bytes, QCryptographicHash::Sha256);
+        Result.hash_ = hc::crypto::Sha256::Hash(Bytes);
         if (Fresh.HasValue()) {documentReadRevision(Fresh.Value(),Path);Result.source_ = std::move(Fresh.Value());}
         else Result.receipt_.cleanupErrors_.push_back(Fresh.Failure());
         return Result;

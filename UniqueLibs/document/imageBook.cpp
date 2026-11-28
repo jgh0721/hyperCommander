@@ -14,7 +14,7 @@
 #include "HyperCommanderBuiltInPlugin/SevenZip/builtinSevenZip.hpp"
 #include "UniqueLibs/qtArchivePassword.hpp"
 #include <QCollator>
-#include <QCryptographicHash>
+#include "../../commonLibs/Qt/sha256.hpp"
 #include <QDir>
 #include <QDirIterator>
 #include <QFile>
@@ -493,9 +493,9 @@ void AnalyzeImageBook(const std::shared_ptr<ImageBook>& Book, storage::Operation
 {
     if(!Book || Book->pages_.size()<8 || Context.stopToken_.stop_requested())return;
     ImageTraceSpan Trace("comic.classify",Book->path_);QElapsedTimer Clock;Clock.start();
-    QCryptographicHash Hash(QCryptographicHash::Sha256);Hash.addData(Book->revision_.toUtf8());
-    if(!Book->archive_)for(const auto& Page:Book->pages_)Hash.addData(Page.id_.toUtf8());
-    const auto Identity=QString::fromLatin1(Hash.result().toHex());
+    hc::crypto::Sha256 Hash;Hash.AddData(Book->revision_.toUtf8());
+    if(!Book->archive_)for(const auto& Page:Book->pages_)Hash.AddData(Page.id_.toUtf8());
+    const auto Identity=QString::fromLatin1(Hash.Result().toHex());
     // Cache is persisted by the reader with its normal history transaction.
     AppSettings Settings;QFile History(hc::defaults::edit::ImageReadingFile(QFileInfo(Settings.fileName()).absolutePath()));
     if(History.open(QIODevice::ReadOnly) && History.size()<=16*1024*1024){

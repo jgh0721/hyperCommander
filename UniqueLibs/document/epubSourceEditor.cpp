@@ -12,7 +12,7 @@
 #include <Windows.h>
 #include <QAction>
 #include <QBuffer>
-#include <QCryptographicHash>
+#include "../../commonLibs/Qt/sha256.hpp"
 #include <QDir>
 #include <QFile>
 #include <QFileDialog>
@@ -46,7 +46,7 @@ bool raster(const QString& Media){return QStringList{"image/png","image/jpeg","i
 void EpubSourceEditor::protectSourcePath(const QString& Path){protectedPaths_.append(QFileInfo(Path).absoluteFilePath().toCaseFolded());const auto Id=identity(Path);if(!Id.isEmpty())identities_.append(Id);}
 EpubSourceEditor::EpubSourceEditor(QByteArray Bytes,const QString& Path,QWidget* Parent,const QByteArray& SourceHash):QWidget(Parent) {
     protectSourcePath(Path);
-    baseToken_=SourceHash.isEmpty()?QCryptographicHash::hash(Bytes,QCryptographicHash::Sha256):SourceHash;sourceHashAtOpen_=baseToken_;sourcePath_=Path;
+    baseToken_=SourceHash.isEmpty()?hc::crypto::Sha256::Hash(Bytes):SourceHash;sourceHashAtOpen_=baseToken_;sourcePath_=Path;
     setupLayout();setupActions();setupStatus();setupContextHints();
     connect(&identityWorker_, &QFutureWatcherBase::finished, this, [this] {
         const auto Done = identityWorker_.result(); identityWorkerActive_ = false;

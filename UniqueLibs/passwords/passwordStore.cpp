@@ -1,5 +1,6 @@
 ﻿#include "stdafx.h"
 #include "passwordStore.hpp"
+#include "../../commonLibs/Qt/sha256.hpp"
 
 /// Platform libraries
 #include <bcrypt.h>
@@ -54,7 +55,7 @@ namespace hc::passwords
             if (Status < 0) { erase(Output); return {}; }
             Output.resize(Written); return Output;
         }
-        QByteArray digest(const QByteArray& Data) { return QCryptographicHash::hash(Data, QCryptographicHash::Sha256); }
+        QByteArray digest(const QByteArray& Data) { return hc::crypto::Sha256::Hash(Data); }
     }
 
     Store::Store(QString Path) : path_(std::move(Path)) {}

@@ -1,6 +1,6 @@
 ﻿#include "hwpStartupTrace.hpp"
 #include "hwpPackageAdmission.hpp"
-#include <QCryptographicHash>
+#include "../../commonLibs/Qt/sha256.hpp"
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonArray>
@@ -23,7 +23,7 @@ namespace hc::document
         const auto Bytes = Manifest.read(256 * 1024 + 1);
         if (Manifest.error() != QFileDevice::NoError || !Manifest.atEnd() || Bytes.size() > 256 * 1024)
             return Fail("rhwp-package-manifest-budget");
-        if (QCryptographicHash::hash(Bytes, QCryptographicHash::Sha256).toHex() != ExpectedManifestSha256)
+        if (hc::crypto::Sha256::Hash(Bytes).toHex() != ExpectedManifestSha256)
             return Fail("rhwp-package-manifest-hash");
         QJsonParseError Parse;
         const auto Json = QJsonDocument::fromJson(Bytes, &Parse);

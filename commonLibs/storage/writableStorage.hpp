@@ -63,6 +63,9 @@ namespace hc::storage
         { return Options.acl_ || Options.streams_ ? Result<Unit>(Error{ErrorCategory::Unsupported, "copy-extras-unavailable"}) : Result<Unit>(Unit{}); }
         virtual Result<Unit> RecordSourceBytes(std::span<const std::byte>, OperationContext)
         { return Error{ErrorCategory::Unsupported, "copy-verification-unavailable"}; }
+        // The digest of bytes supplied to RecordSourceBytes, in lowercase hex.
+        virtual Result<std::string> RecordedSourceSha256() const
+        { return Error{ErrorCategory::Unsupported, "copy-verification-unavailable"}; }
         virtual Result<CopyExtraProgress> AdvanceCopyExtras(std::uint64_t, OperationContext) { return CopyExtraProgress{}; }
         virtual Result<bool> VerifyContent(OperationContext) { return Error{ErrorCategory::Unsupported, "copy-verification-unavailable"}; }
         virtual Result<WriteReceipt> Commit(OperationContext Context) = 0;

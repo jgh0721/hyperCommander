@@ -17,7 +17,7 @@
 #include "UniqueLibs/nativeWritableStorage.hpp"
 #include "UniqueLibs/document/documentTextCodec.hpp"
 #include "commonLibs/document/documentSaveCoordinator.hpp"
-#include <QCryptographicHash>
+#include "../../commonLibs/Qt/sha256.hpp"
 #include <QFile>
 #include <QBuffer>
 #include <QFileInfo>
@@ -565,7 +565,7 @@ namespace hc::compare
             unresolved = LargeTextUnresolved(*largeText_);
         }
         for (const auto& input : inputs_) inputs.append(QJsonObject{{"path", input.path_}, {"exists", input.exists_}, {"encoding", input.encoding_}, {"bom", input.bom_},
-            {"sha256", QString::fromLatin1(QCryptographicHash::hash(input.raw_, QCryptographicHash::Sha256).toHex())}});
+            {"sha256", QString::fromLatin1(hc::crypto::Sha256::Hash(input.raw_).toHex())}});
         if (extension_["payloadSchema"] == "binary.offset.v1") inputs = extension_["documents"].toArray();
         for (const auto& edit : edits_) changes.append(QJsonObject{{"begin", double(edit.begin_)}, {"end", double(edit.end_)},
             {"otherBegin", double(edit.otherBegin_)}, {"otherEnd", double(edit.otherEnd_)}});

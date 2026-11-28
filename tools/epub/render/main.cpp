@@ -40,7 +40,7 @@
 #include <QBuffer>
 #include <QCommandLineParser>
 #include <QComboBox>
-#include <QCryptographicHash>
+#include "../../../commonLibs/Qt/sha256.hpp"
 #include <QDir>
 #include <QFile>
 #include <QHBoxLayout>
@@ -129,7 +129,7 @@ namespace
             const auto Data = Decoded.decoded;
             Total += Data.size();
             if(Data.size() > 16 * 1024 * 1024 || Total > 32 * 1024 * 1024 || Data.size() != Item["bytes"].toInteger()
-                || QCryptographicHash::hash(Data, QCryptographicHash::Sha256).toHex() != Item["sha256"].toString().toLatin1())
+                || hc::crypto::Sha256::Hash(Data).toHex() != Item["sha256"].toString().toLatin1())
                 throw QString("Resource hash or budget mismatch");
             Result.insert("/book/" + Path, {Data, Type.toLatin1()});
             Item.remove("base64");
@@ -146,7 +146,7 @@ namespace
         if(Manifest["schemaVersion"].toInt() != 1 || Files.size() != 1) throw QString("Invalid bundle manifest");
         const auto Entry = Files[0].toObject();
         const auto Script = readBounded(Bundle + "/reader.js", 16 * 1024 * 1024);
-        if(Entry["path"] != "reader.js" || QCryptographicHash::hash(Script, QCryptographicHash::Sha256).toHex()
+        if(Entry["path"] != "reader.js" || hc::crypto::Sha256::Hash(Script).toHex()
             != Entry["sha256"].toString().toLatin1()) throw QString("Bundle hash mismatch");
         Result.insert("/app/reader.js", {Script, "text/javascript"});
         Result.insert("/app/index.html", {QByteArrayLiteral(
@@ -708,7 +708,7 @@ namespace
                 command("preview-chapter",Message);
             });
             Watcher->setFuture(QtConcurrent::run([Session=Asset.store->Session(),Path,Bytes=Source.bytes_,Rendered=Elements?Source.renderedSource_:QByteArray{}] {
-                PreviewWork Work;Work.sha256_=QCryptographicHash::hash(Bytes,QCryptographicHash::Sha256).toHex();
+                PreviewWork Work;Work.sha256_=hc::crypto::Sha256::Hash(Bytes).toHex();
                 Work.checked_=Session->PreviewChapter(Path,Bytes);if(!Work.checked_)return Work;
                 // A chapter that cannot be annotated is shown without source lines, as the first build serves it.
                 auto Lines=hc::document::epub::AnnotateSourceLines(Work.checked_.bytes_);const bool Annotated=Lines.skipped_.isEmpty();
@@ -913,7 +913,7 @@ namespace
             if(View) { try { Bytes = QByteArray(static_cast<const char*>(View), qsizetype(Length)); } catch(...) {} UnmapViewOfFile(View); }
             CloseHandle(Mapping);
             if(Bytes.size() != Length) { Reply["error"] = "epub-payload-mapping"; return Reply; }
-            if(QCryptographicHash::hash(Bytes, QCryptographicHash::Sha256).toHex() != Envelope["sha256"].toString().toLatin1()) { Reply["error"] = "epub-payload-integrity"; return Reply; }
+            if(hc::crypto::Sha256::Hash(Bytes).toHex() != Envelope["sha256"].toString().toLatin1()) { Reply["error"] = "epub-payload-integrity"; return Reply; }
             QJsonParseError Parse; const auto Inner = QJsonDocument::fromJson(Bytes, &Parse).object();
             if(Parse.error != QJsonParseError::NoError || Inner["kind"] != "reader-action"
                 || Inner["protocolVersion"] != QJsonValue(1) || Inner["documentId"] != Envelope["documentId"] || Inner["generation"] != Envelope["generation"])
@@ -1038,7 +1038,7 @@ namespace
                 CloseHandle(Mapping);
                 try {
                     if(Bytes.size() != Length) throw QString("epub-reload-mapping");
-                    if(QCryptographicHash::hash(Bytes, QCryptographicHash::Sha256).toHex() != Sha) throw QString("epub-reload-integrity");
+                    if(hc::crypto::Sha256::Hash(Bytes).toHex() != Sha) throw QString("epub-reload-integrity");
                     const auto Session = hc::document::epub::PublicationSession::Open(std::move(Bytes), [Cancel] { return Cancel->load(); });
                     const auto Index = Session->Index();
                     if(!Index) throw Index.error_ + ": " + Index.location_;

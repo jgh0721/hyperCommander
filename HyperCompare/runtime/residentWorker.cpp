@@ -2,7 +2,7 @@
 #include "workerHost.hpp"
 #include "workerFrames.hpp"
 #include "sourceTree.hpp"
-#include <QCryptographicHash>
+#include "../../commonLibs/Qt/sha256.hpp"
 #include <QJsonDocument>
 #include <condition_variable>
 #include <deque>
@@ -16,7 +16,7 @@ namespace hc::compare
 {
     namespace
     {
-        QString sha256(const QByteArray& Bytes) { return QString::fromLatin1(QCryptographicHash::hash(Bytes, QCryptographicHash::Sha256).toHex()); }
+        QString sha256(const QByteArray& Bytes) { return QString::fromLatin1(hc::crypto::Sha256::Hash(Bytes).toHex()); }
         struct Inbox
         {
             std::mutex mutex_; std::condition_variable ready_;

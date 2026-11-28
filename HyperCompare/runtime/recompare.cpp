@@ -2,7 +2,7 @@
 #include "session.hpp"
 #include "controllerMemory.hpp"
 #include "UniqueLibs/document/documentTextCodec.hpp"
-#include <QCryptographicHash>
+#include "../../commonLibs/Qt/sha256.hpp"
 #include <QHash>
 
 namespace hc::compare
@@ -11,9 +11,9 @@ namespace hc::compare
     {
         QByteArray signature(const Result& Session, const MergeBlock& Block)
         {
-            QCryptographicHash hash(QCryptographicHash::Sha256);
+            hc::crypto::Sha256 hash;
             const auto add = [&](QByteArrayView Bytes) {
-                hash.addData(QByteArray::number(Bytes.size()) + ':'); hash.addData(Bytes);
+                hash.AddData(QByteArray::number(Bytes.size()) + ':'); hash.AddData(Bytes);
             };
             const auto side = [&](int Index, std::size_t Begin, const std::string& Chunk) {
                 const auto& text = Session.inputs_.at(Index).utf8_;
@@ -27,7 +27,7 @@ namespace hc::compare
             };
             side(0, Block.leftBegin_, Block.left_); side(1, Block.rightBegin_, Block.right_);
             if (Session.plan_->hasBase_) side(2, Block.baseBegin_, Block.base_);
-            return hash.result();
+            return hash.Result();
         }
     }
     Result Recompare(const Request& Input, const Result& Previous, const std::vector<BlockState>& State,

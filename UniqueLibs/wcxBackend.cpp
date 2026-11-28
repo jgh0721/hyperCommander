@@ -1,4 +1,5 @@
 ﻿#include "wcxBackend.hpp"
+#include "../commonLibs/Qt/sha256.hpp"
 #include <cstring>
 #include <QtCore>
 #include "commonLibs/plugins/archiveSelectionDigest.hpp"
@@ -147,8 +148,8 @@ namespace hc::plugins
                 // omit encryption metadata and must be re-prepared before writes.
                 QFile Image(QString::fromStdString(Path));
                 if (!Image.open(QIODevice::ReadOnly)) return Invalid("wcx-binary-unreadable");
-                QCryptographicHash Hash(QCryptographicHash::Sha256); if (!Hash.addData(&Image)) return Invalid("wcx-binary-unreadable");
-                const auto Digest = Hash.result().toHex();
+                hc::crypto::Sha256 Hash; if (!Hash.AddData(&Image)) return Invalid("wcx-binary-unreadable");
+                const auto Digest = Hash.Result().toHex();
                 rebuildEncrypted_ = Digest == "af75ba9493b6ce04626cf9a7c2d4a74e8483e4c4363545af43d80fe9478b0cfb";
                 missingEncryptionMetadata_ = Digest == "a05f301e0c24df9dc7bbbea6472c1eb53bf4839ea92be62e27267fd84c754f85"
                     || Digest == "ab36c94e5d6850b3f1d86b6732fb9dd1871957abbb7abb788d9ab32b1b884452";

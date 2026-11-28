@@ -7,7 +7,7 @@
 #include "requestFile.hpp"
 #include "UniqueLibs/storageProviders.hpp"
 #include "UniqueLibs/nativeWritableStorage.hpp"
-#include <QCryptographicHash>
+#include "../../commonLibs/Qt/sha256.hpp"
 #include <QFile>
 #include <QRegularExpression>
 
@@ -81,9 +81,9 @@ namespace hc::compare
             if (!Input.decisions_.isEmpty()) {
                 const auto snapshot = Value.decisionsSnapshot_ ? *Value.decisionsSnapshot_ : ReadFileSnapshot(Input.decisions_, 1024 * 1024, Limits); if (snapshot.raw_.size() > 1024 * 1024) throw Failure("ArchiveMergePlanInvalid"); const auto plan = QJsonDocument::fromJson(snapshot.raw_).object(); const auto hashes = plan["inputSha256"].toArray(); side = plan["target"].toInt(-1);
                 if (plan["kind"] != "HyperCompareArchiveMerge" || plan["schemaVersion"] != 1 || hashes.size() != 2 || side < 0 || side > 1) throw Failure("ArchiveMergePlanInvalid");
-                for (int input = 0; input < 2; ++input) if (hashes[input].toString().toLatin1() != QCryptographicHash::hash(session->working_[input], QCryptographicHash::Sha256).toHex()) throw Failure("ArchiveMergePlanInputChanged");
+                for (int input = 0; input < 2; ++input) if (hashes[input].toString().toLatin1() != hc::crypto::Sha256::Hash(session->working_[input]).toHex()) throw Failure("ArchiveMergePlanInputChanged");
                 const auto rewritten = ArchiveOperation(Input, *session, {{"operation", "rewrite"}, {"target", side}, {"changes", plan["changes"]}}, Limits);
-                auto decoded = QByteArray::fromBase64Encoding(rewritten["bytes"].toString().toLatin1(), QByteArray::AbortOnBase64DecodingErrors); if (!decoded || decoded.decoded.size() > 16 * 1024 * 1024 || QCryptographicHash::hash(decoded.decoded, QCryptographicHash::Sha256).toHex() != rewritten["sha256"].toString().toLatin1()) throw Failure("ArchiveWorkerProtocol");
+                auto decoded = QByteArray::fromBase64Encoding(rewritten["bytes"].toString().toLatin1(), QByteArray::AbortOnBase64DecodingErrors); if (!decoded || decoded.decoded.size() > 16 * 1024 * 1024 || hc::crypto::Sha256::Hash(decoded.decoded).toHex() != rewritten["sha256"].toString().toLatin1()) throw Failure("ArchiveWorkerProtocol");
                 session->working_[side] = std::move(decoded.decoded); session->members_[side] = rewritten["members"].toArray(); session->comparison_ = ArchiveOperation(Input, *session, {}, Limits); Value.extension_ = session->comparison_;
             } else if (Input.takeAll_.isEmpty() || !QStringList{"left", "right"}.contains(Input.takeAll_)) { if (!Input.headless_) return true; throw Failure("ArchiveMergeChoicesRequired"); }
             auto expected = session->originals_[side]; expected.path_ = Input.output_;

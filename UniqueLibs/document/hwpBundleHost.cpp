@@ -7,7 +7,7 @@
 #include "hwpPrintBridge.hpp"
 #include <QApplication>
 #include <QBuffer>
-#include <QCryptographicHash>
+#include "../../commonLibs/Qt/sha256.hpp"
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -137,7 +137,7 @@ namespace hc::document
             Total += Bytes.size();
             if (File.error() != QFileDevice::NoError || !File.atEnd() || Bytes.size() != Size
                 || Total > 256LL * 1024 * 1024) return Fail("rhwp-bundle-budget");
-            if (QCryptographicHash::hash(Bytes, QCryptographicHash::Sha256).toHex() != At.value()) return Fail("rhwp-bundle-hash");
+            if (hc::crypto::Sha256::Hash(Bytes).toHex() != At.value()) return Fail("rhwp-bundle-hash");
             Bundle->files_.insert(At.key(), std::move(Bytes));
         }
         Verification.End(Total,Pins.size());

@@ -7,7 +7,7 @@
 /// Platform/framework headers
 #include <QApplication>
 #include <QDateTime>
-#include <QCryptographicHash>
+#include "../commonLibs/Qt/sha256.hpp"
 #include <QDir>
 #include <QEvent>
 #include <QFileInfo>
@@ -156,8 +156,8 @@ void FileIconService::pump()
         Watcher->setFuture(QtConcurrent::run(&pool_, [Load, Next] {
             QElapsedTimer Timer; Timer.start(); Result Output;
             try { Output = Load(Next.query_); } catch (...) { Output.state_ = State::TransientFailure; }
-            if (!Output.image_.isNull()) Output.digest_ = QCryptographicHash::hash(
-                QByteArrayView(reinterpret_cast<const char*>(Output.image_.constBits()), Output.image_.sizeInBytes()), QCryptographicHash::Sha256);
+            if (!Output.image_.isNull()) Output.digest_ = hc::crypto::Sha256::Hash(
+                QByteArrayView(reinterpret_cast<const char*>(Output.image_.constBits()), Output.image_.sizeInBytes()));
             return TimedResult{std::move(Output), Timer.elapsed()};
         }));
     }

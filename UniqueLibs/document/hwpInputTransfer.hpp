@@ -2,7 +2,7 @@
 #include <QByteArray>
 #include <QJsonObject>
 #include <QDeadlineTimer>
-#include <QCryptographicHash>
+#include "../../commonLibs/Qt/sha256.hpp"
 #include <optional>
 namespace hc::document
 {
@@ -31,7 +31,7 @@ namespace hc::document
         int timeoutMs_;
         qsizetype length_ = 0;
         QDeadlineTimer deadline_;
-        QCryptographicHash hash_{QCryptographicHash::Sha256};
+        hc::crypto::Sha256 hash_;
         HwpTransferredInput input_;
     };
 }

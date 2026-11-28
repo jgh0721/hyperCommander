@@ -3,7 +3,7 @@
 #include "UniqueLibs/settings/fileColorRules.hpp"
 #include "UniqueLibs/fileRulePaint.hpp"
 #include <QtWidgets>
-#include <QCryptographicHash>
+#include "../../commonLibs/Qt/sha256.hpp"
 #include "UniqueLibs/settings/appSettings.hpp"
 #include "UniqueLibs/cmnTypeDefs.hpp"
 #include <fmwidgets/Button.h>
@@ -427,7 +427,7 @@ public:
         if (!document_.contains("legacyBackup")) document_["legacyBackup"] = QJsonObject{{"fileSets", Files}, {"appearance", Appearance}};
         for (const auto V : Files) {
             const auto F = V.toObject(); const auto Name = F["name"].toString(); if (Name.isEmpty()) continue;
-            const auto Id = "legacy." + QString::fromLatin1(QCryptographicHash::hash(Name.toUtf8(), QCryptographicHash::Sha256).toHex().left(24));
+            const auto Id = "legacy." + QString::fromLatin1(hc::crypto::Sha256::Hash(Name.toUtf8()).toHex().left(24));
             if (Ids.contains(Id)) continue; const auto Flags = F["flags"].toInteger(); QJsonArray Conditions;
             const auto Add = [&](const QString& Type, const QString& Value) { Conditions.append(QJsonObject{{"type", Type}, {"value", Value}}); };
             bool Review = false;

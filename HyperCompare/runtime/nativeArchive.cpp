@@ -5,7 +5,7 @@
 #include "commonLibs/layout/productLayout.hpp"
 #include "hcCompareSevenZipManifest.hpp"
 #include <QCoreApplication>
-#include <QCryptographicHash>
+#include "../../commonLibs/Qt/sha256.hpp"
 #include <QDir>
 #include <QFile>
 #include <QJsonArray>
@@ -47,9 +47,9 @@ namespace hc::compare
             Codec() {
                 const auto path = QCoreApplication::applicationDirPath() + '/' + layout::SevenZipPackage + "/7z.dll";
                 QFile file(path); if (!file.open(QIODevice::ReadOnly)) throw Failure("ArchiveCodecUnavailable");
-                QCryptographicHash hash(QCryptographicHash::Sha256); if (!hash.addData(&file)) throw Failure("ArchiveCodecUnavailable");
+                hc::crypto::Sha256 hash; if (!hash.AddData(&file)) throw Failure("ArchiveCodecUnavailable");
                 const auto manifest = QJsonDocument::fromJson(QByteArray(HcBuiltinSevenZipManifest)).object();
-                if (hash.result().toHex() != manifest["sha256"].toString().toLatin1()) throw Failure("ArchiveCodecIdentityMismatch");
+                if (hash.Result().toHex() != manifest["sha256"].toString().toLatin1()) throw Failure("ArchiveCodecIdentityMismatch");
                 module_ = LoadLibraryExW(reinterpret_cast<const wchar_t*>(QDir::toNativeSeparators(path).utf16()), nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
                 if (!module_) throw Failure("ArchiveCodecUnavailable"); backend_ = plugins::MakeSevenZipBackend(module_);
             }
@@ -72,7 +72,7 @@ namespace hc::compare
                 if (!output.open(QIODevice::WriteOnly) || output.write(raw_) != raw_.size()) throw Failure("ArchiveTemporaryWriteFailed"); output.close();
                 context_.deadline_ = Limits.deadline_; context_.maxReadBytes_ = 64 * 1024;
                 if (!Password.isNull()) context_.passwordPrompt_ = [Password](const std::string&, unsigned Attempt, const storage::OperationContext&) -> storage::Result<storage::Password> { if (Attempt > 2) return storage::Error{storage::ErrorCategory::AccessDenied, "archive-password-invalid"}; return storage::Password(Password.toUtf8().toStdString()); };
-                digest_ = QString::fromLatin1(QCryptographicHash::hash(raw_, QCryptographicHash::Sha256).toHex());
+                digest_ = QString::fromLatin1(hc::crypto::Sha256::Hash(raw_).toHex());
                 const auto listing = require(backend_->Enumerate(path_.toStdString(), false, context_)); quint64 expanded = 0;
                 for (;;) {
                     Limits.Check(); const auto page = require(listing->Next(256, context_));
@@ -88,18 +88,18 @@ namespace hc::compare
                 auto stream = ordinals.empty() ? std::unique_ptr<plugins::IArchiveReadSession>{} : require(backend_->OpenReadSession(path_.toStdString(), ordinals, context_));
                 QMap<QString, int> occurrences;
                 for (std::size_t ordinal = 0; ordinal < headers_.size(); ++ordinal) {
-                    Limits.Check(); const auto& header = headers_[ordinal]; const auto name = QString::fromStdString(header.name_); QCryptographicHash hash(QCryptographicHash::Sha256);
+                    Limits.Check(); const auto& header = headers_[ordinal]; const auto name = QString::fromStdString(header.name_); hc::crypto::Sha256 hash;
                     if (!header.directory_) {
                         QFile file(Data(int(ordinal))); if (!file.open(QIODevice::WriteOnly)) throw Failure("ArchiveTemporaryWriteFailed"); quint64 received = 0;
                         for (;;) {
                             Limits.Check(); const auto chunk = require(stream->Read(std::uint32_t(ordinal), 64 * 1024, context_));
                             if (chunk.bytes_.size() > header.size_ - received || (chunk.bytes_.empty() && !chunk.eof_)) throw Failure("ArchiveContentInvalid");
-                            const QByteArrayView bytes(reinterpret_cast<const char*>(chunk.bytes_.data()), qsizetype(chunk.bytes_.size())); hash.addData(bytes);
+                            const QByteArrayView bytes(reinterpret_cast<const char*>(chunk.bytes_.data()), qsizetype(chunk.bytes_.size())); hash.AddData(bytes);
                             if (file.write(bytes.data(), bytes.size()) != bytes.size()) throw Failure("ArchiveTemporaryWriteFailed"); received += chunk.bytes_.size();
                             if (chunk.eof_) { if (received != header.size_) throw Failure("ArchiveContentInvalid"); break; }
                         }
                     }
-                    const auto contentHash = header.directory_ ? QString{} : QString::fromLatin1(hash.result().toHex());
+                    const auto contentHash = header.directory_ ? QString{} : QString::fromLatin1(hash.Result().toHex());
                     const QJsonObject location{{"schema", "archive.entry.v1"}, {"version", 1}, {"resourceRevision", "sha256:" + digest_}, {"payload", QJsonObject{{"ordinal", int(ordinal)}, {"path", name}, {"contentSha256", contentHash}}}};
                     const QJsonObject entry{{"path", name}, {"ordinal", int(ordinal)}, {"occurrence", occurrences[name]++}, {"directory", header.directory_}, {"size", QString::number(header.size_)}, {"sha256", contentHash}, {"encrypted", header.encrypted_}, {"location", location}};
                     entries_.append(entry);
@@ -168,7 +168,7 @@ namespace hc::compare
             if (Depth == Chain.size()) {
                 for (const auto& change : Changes) {
                     const auto found = std::find_if(verified.entries_.begin(), verified.entries_.end(), [&](const QJsonValue& Entry) { return Entry.toObject()["path"] == change.path_; });
-                    if (found == verified.entries_.end() || found->toObject()["directory"].toBool() != change.directory_ || (!change.directory_ && found->toObject()["sha256"].toString().toLatin1() != QCryptographicHash::hash(change.bytes_, QCryptographicHash::Sha256).toHex())) throw Failure("ArchiveRewriteVerificationFailed");
+                    if (found == verified.entries_.end() || found->toObject()["directory"].toBool() != change.directory_ || (!change.directory_ && found->toObject()["sha256"].toString().toLatin1() != hc::crypto::Sha256::Hash(change.bytes_).toHex())) throw Failure("ArchiveRewriteVerificationFailed");
                 }
                 for (const auto& name : Remove) if (std::none_of(Changes.begin(), Changes.end(), [&](const auto& Change) { return Change.path_.compare(name, Qt::CaseInsensitive) == 0; })) for (const auto& entry : verified.entries_) if (entry.toObject()["path"].toString().compare(name, Qt::CaseInsensitive) == 0) throw Failure("ArchiveRewriteVerificationFailed");
             }
@@ -221,7 +221,7 @@ namespace hc::compare
             auto decoded = QByteArray::fromBase64Encoding(resources[target].toString().toLatin1(), QByteArray::AbortOnBase64DecodingErrors); if (!decoded) throw Failure("InvalidInputEncoding");
             auto chain = item(Payload["members"].toArray(), target).toArray(); auto newChain = chain;
             const auto result = rewriteNested(codec, std::move(decoded.decoded), chain, item(Payload["passwords"].toArray(), target).toArray(), 0, replacements, remove, limits, newChain);
-            return {{"status", "Complete"}, {"bytes", QString::fromLatin1(result.toBase64())}, {"sha256", QString::fromLatin1(QCryptographicHash::hash(result, QCryptographicHash::Sha256).toHex())}, {"members", newChain}};
+            return {{"status", "Complete"}, {"bytes", QString::fromLatin1(result.toBase64())}, {"sha256", QString::fromLatin1(hc::crypto::Sha256::Hash(result).toHex())}, {"members", newChain}};
         }
         if (!operation.isEmpty() && operation != "compare") throw Failure("ArchiveOperationUnsupported");
         return compare(archives, preview);

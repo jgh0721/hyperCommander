@@ -11,7 +11,7 @@
 #include <algorithm>
 #include <QUuid>
 #include <stdexcept>
-#include <QCryptographicHash>
+#include "../../commonLibs/Qt/sha256.hpp"
 #include <QJsonArray>
 #include "hwpInputInspection.hpp"
 
@@ -157,7 +157,7 @@ namespace hc::document
             // Bind the reparsed native model to the verified recovery content.
             // The old saved baseline remains distinct when edits were unsaved.
             auto Record = std::move(*recovery_); recovery_.reset();
-            const auto Sha = QCryptographicHash::hash(QByteArray::fromStdString(Record.bytes_), QCryptographicHash::Sha256).toHex().toStdString();
+            const auto Sha = hc::crypto::Sha256::Hash(QByteArray::fromStdString(Record.bytes_)).toHex().toStdString();
             if (Loaded.Value().source_.inputSha256_ != Sha || Loaded.Value().model_.savepoint_ != Sha)
                 Applied = session_.CompleteLoad(Ticket, storage::Error{storage::ErrorCategory::InvalidRequest, "rhwp-recovery-input-mismatch"});
             else {
@@ -214,7 +214,7 @@ namespace hc::document
             || !ValidModel(Record.document_.model_) || !ValidModel(Record.document_.savedModel_)
             || Record.document_.savedModel_.changeSequence_ > Record.document_.model_.changeSequence_) return false;
         const auto Bytes = QByteArray::fromStdString(Record.bytes_);
-        const auto Sha = QCryptographicHash::hash(Bytes, QCryptographicHash::Sha256).toHex();
+        const auto Sha = hc::crypto::Sha256::Hash(Bytes).toHex();
         if (pending_ || State.revision_ || State.lifecycle_ != DocumentLifecycle::Opening || recovery_
             || !Record.document_.dirty_ || Record.document_.model_.epoch_ != Record.document_.savedModel_.epoch_
             || Record.document_.model_.savepoint_ == Record.document_.savedModel_.savepoint_
@@ -373,7 +373,7 @@ namespace hc::document
             auto Record = std::move(*checkpoint_); checkpoint_.reset(); export_.reset(); exportTicket_.reset();
             const QPointer<HwpSdiWindow> Guard(this); updateState(); if (!Guard) return;
             Record.bytes_ = std::move(Prepared.Value().bytes_);
-            Record.checksum_ = QCryptographicHash::hash(QByteArray::fromStdString(Record.bytes_), QCryptographicHash::Sha256).toHex().toStdString();
+            Record.checksum_ = hc::crypto::Sha256::Hash(QByteArray::fromStdString(Record.bytes_)).toHex().toStdString();
             emit CheckpointPrepared(std::move(Record)); return;
         }
         auto Prepared = export_->Admit(session_);

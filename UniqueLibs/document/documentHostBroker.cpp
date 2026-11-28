@@ -1,7 +1,7 @@
 ﻿#include "documentHostBroker.hpp"
 #include "archiveDraftDirectory.hpp"
 #include "commonLibs/document/documentHostProtocol.hpp"
-#include <QCryptographicHash>
+#include "../../commonLibs/Qt/sha256.hpp"
 #include <QUuid>
 #include <QFile>
 #include <QSaveFile>
@@ -48,7 +48,7 @@ namespace hc::document
         if (retiredSaves_.size() >= 4096) return Fail("p0-save-token-budget");
         auto& Binding = At->second;
         if (Prepared.contains("byteLength") && Prepared["byteLength"].toString() != QString::number(Bytes.size())) return Fail("document-save-length");
-        if (Prepared.contains("sha256") && Prepared["sha256"].toString().toLatin1() != QCryptographicHash::hash(Bytes, QCryptographicHash::Sha256).toHex()) return Fail("document-save-checksum");
+        if (Prepared.contains("sha256") && Prepared["sha256"].toString().toLatin1() != hc::crypto::Sha256::Hash(Bytes).toHex()) return Fail("document-save-checksum");
         // Replay is rejected even after an unsuccessful attempt. A retry captures
         // a fresh immutable revision and obtains a new save token in the helper.
         retiredSaves_.insert(SaveToken);
@@ -63,14 +63,14 @@ namespace hc::document
                 Binding.archiveHash_ = Binding.hash_;
                 if (Binding.archiveHash_.isEmpty() && Binding.lease_) {
                     QFile Original(QString::fromStdString(Binding.lease_->LocalPath()));
-                    QCryptographicHash Hash(QCryptographicHash::Sha256);
-                    if (!Original.open(QIODevice::ReadOnly) || !Hash.addData(&Original)) { Binding.draft_.reset(); return Fail("archive-draft-baseline"); }
-                    Binding.archiveHash_ = Hash.result();
+                    hc::crypto::Sha256 Hash;
+                    if (!Original.open(QIODevice::ReadOnly) || !Hash.AddData(&Original)) { Binding.draft_.reset(); return Fail("archive-draft-baseline"); }
+                    Binding.archiveHash_ = Hash.Result();
                 }
             }
             QSaveFile Draft(Binding.draftPath_);
             if (!Draft.open(QIODevice::WriteOnly) || Draft.write(Bytes) != Bytes.size() || !Draft.commit()) return Fail("archive-draft-save");
-            Binding.archivePending_ = QCryptographicHash::hash(Bytes, QCryptographicHash::Sha256) != Binding.archiveHash_;
+            Binding.archivePending_ = hc::crypto::Sha256::Hash(Bytes) != Binding.archiveHash_;
             // A failed update or helper crash must not delete the user's only edited copy.
             Binding.draft_->setAutoRemove(!Binding.archivePending_);
             const auto& Locator = Binding.source_.locator_;
@@ -88,15 +88,15 @@ namespace hc::document
         {
             QFile Current(QString::fromUtf8(Binding.source_.locator_.root_));
             if (!Current.open(QIODevice::ReadOnly)) return Fail("document-source-read");
-            QCryptographicHash Hash(QCryptographicHash::Sha256);
+            hc::crypto::Sha256 Hash;
             while (!Current.atEnd()) {
                 if (auto Stop = Context.Check({"document"})) return Fail(QString::fromStdString(Stop->code_), Stop->category_);
                 const auto Chunk = Current.read(256 * 1024);
                 if (Chunk.isEmpty() && !Current.atEnd()) return Fail("document-source-read");
-                Hash.addData(Chunk);
+                Hash.AddData(Chunk);
             }
             if (Current.error() != QFileDevice::NoError) return Fail("document-source-read");
-            if (Hash.result() != Binding.hash_) return Fail("document-external-content-change", storage::ErrorCategory::StaleRevision);
+            if (Hash.Result() != Binding.hash_) return Fail("document-external-content-change", storage::ErrorCategory::StaleRevision);
         }
         {
             Saved = SaveDocumentBytes(*Binding.writer_, Binding.source_.locator_, Expected,
@@ -106,7 +106,7 @@ namespace hc::document
             if (Fresh.HasValue() && Fresh.Value()) Binding.source_ = *Fresh.Value();
             else { Binding.source_.id_.revision_.reset(); Saved.Value().cleanupErrors_.push_back({storage::ErrorCategory::Unavailable, "document-post-commit-inspect"}); }
         }
-        Binding.hash_ = QCryptographicHash::hash(Bytes, QCryptographicHash::Sha256);
+        Binding.hash_ = hc::crypto::Sha256::Hash(Bytes);
         Reply["committed"] = Saved.Value().destinationCommitted_;
         Reply["cleanupWarning"] = !Saved.Value().cleanupErrors_.empty(); return Reply;
     }

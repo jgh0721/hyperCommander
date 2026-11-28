@@ -5,7 +5,7 @@
 #include <QSize>
 
 /// Framework headers
-#include <QCryptographicHash>
+#include "../../Qt/sha256.hpp"
 #include <QFile>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -28,7 +28,7 @@ namespace hc::document::epub
         const QString Ncx = "http://www.daisy.org/z3986/2005/ncx/";
         const QString Ocf = "urn:oasis:names:tc:opendocument:xmlns:container";
         QString key(const QString& Ns, const QString& Name) { return Ns.isEmpty() ? Name : "{" + Ns + "}" + Name; }
-        QString digest(const QByteArray& Bytes) { return QString::fromLatin1(QCryptographicHash::hash(Bytes, QCryptographicHash::Sha256).toHex()); }
+        QString digest(const QByteArray& Bytes) { return QString::fromLatin1(hc::crypto::Sha256::Hash(Bytes).toHex()); }
         QStringList tokens(const QString& Value) { return Value.split(QRegularExpression("\\s+"), Qt::SkipEmptyParts); }
 
         QString resolve(const QString& Base, const QString& Href)

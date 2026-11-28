@@ -10,7 +10,7 @@
 /// 외부 라이브러리
 /// 선언 헤더파일들
 /// 플랫폼/프레임워크 헤더파일( Windows, Boost, Qt, ... )
-#include <QCryptographicHash>
+#include "../../commonLibs/Qt/sha256.hpp"
 #include <QDateTime>
 #include <QJsonDocument>
 #include <QLoggingCategory>
@@ -22,7 +22,7 @@ Q_LOGGING_CATEGORY(lcRegistryProtocol, "hc.registry.protocol")
 namespace hc::registry {
 namespace {
 constexpr qsizetype ChunkBytes = 24 * 1024, TransferLimit = 256 * 1024 * 1024, MemoryLimit = 512 * 1024 * 1024;
-QByteArray Digest(const QByteArray& Bytes) { return QCryptographicHash::hash(Bytes, QCryptographicHash::Sha256).toHex(); }
+QByteArray Digest(const QByteArray& Bytes) { return hc::crypto::Sha256::Hash(Bytes).toHex(); }
 QJsonObject Reply(quint32 Error = 0) { return {{"outcome", Error ? "Failed" : "Completed"}, {"nativeCode", QString::number(Error)}}; }
 quint32 Code(const QJsonObject& Object)
 {

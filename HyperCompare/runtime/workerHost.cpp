@@ -2,7 +2,7 @@
 #include "workerHost.hpp"
 #include "controllerMemory.hpp"
 #include <QCoreApplication>
-#include <QCryptographicHash>
+#include "../../commonLibs/Qt/sha256.hpp"
 #include <QDir>
 #include <QJsonDocument>
 #include <QProcess>
@@ -30,7 +30,7 @@ namespace hc::compare
         };
         if (const auto reason = stopped(); !reason.isEmpty()) return unavailable(reason);
         const auto nonce = QUuid::createUuid().toString(QUuid::WithoutBraces);
-        const auto digest = QString::fromLatin1(QCryptographicHash::hash(QJsonDocument(Payload).toJson(QJsonDocument::Compact), QCryptographicHash::Sha256).toHex());
+        const auto digest = QString::fromLatin1(hc::crypto::Sha256::Hash(QJsonDocument(Payload).toJson(QJsonDocument::Compact)).toHex());
         const auto request = QJsonDocument(QJsonObject{{"schema", 1}, {"nonce", nonce}, {"engine", Engine}, {"digest", digest},
             {"request", Payload}, {"progress", bool(Progress)}}).toJson(QJsonDocument::Compact);
         if (request.size() > Policy.requestBytes_) return unavailable("WorkerInputLimit");
@@ -41,7 +41,7 @@ namespace hc::compare
             HANDLE handles_[2]{}; int held_ = -1;
             ~Slots() { if (held_ >= 0) ReleaseMutex(handles_[held_]); for (auto handle : handles_) if (handle) CloseHandle(handle); }
         } workerSlots;
-        const auto owner = QString::fromLatin1(QCryptographicHash::hash(QDir::homePath().toUtf8(), QCryptographicHash::Sha256).toHex());
+        const auto owner = QString::fromLatin1(hc::crypto::Sha256::Hash(QDir::homePath().toUtf8()).toHex());
         for (int i = 0; i < 2; ++i)
         {
             const auto name = QString("Local\\HyperCompare.Worker.%1.%2").arg(owner).arg(i);

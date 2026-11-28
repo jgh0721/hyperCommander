@@ -44,6 +44,7 @@
 #include <QFutureWatcher>
 #include <QTemporaryDir>
 #include <QCryptographicHash>
+#include "../commonLibs/Qt/sha256.hpp"
 #include <QStatusBar>
 #include <QHBoxLayout>
 #include <QMenuBar>
@@ -193,8 +194,8 @@ namespace
             Urls.append(Url.toString(QUrl::FullyEncoded));
         }
         if (Urls.isEmpty()) return {};
-        return QCryptographicHash::hash(QJsonDocument(QJsonObject{{"urls", Urls},
-            {"effect", QString::fromLatin1(Mime->data("application/x-qt-windows-mime;value=\"Preferred DropEffect\"").toBase64())}}).toJson(QJsonDocument::Compact), QCryptographicHash::Sha256);
+        return hc::crypto::Sha256::Hash(QJsonDocument(QJsonObject{{"urls", Urls},
+            {"effect", QString::fromLatin1(Mime->data("application/x-qt-windows-mime;value=\"Preferred DropEffect\"").toBase64())}}).toJson(QJsonDocument::Compact));
     }
     template<class T> std::shared_ptr<T> WorkerOwned(std::shared_ptr<T> Value)
     {
@@ -1734,17 +1735,17 @@ void CommandUiBridge::computeHashes(const QModelIndex& Index)
             Digest Item; Item.path_ = Path;
             QFile File(Path);
             if (!File.open(QIODevice::ReadOnly)) { Item.error_ = File.errorString(); Results << Item; continue; }
-            QCryptographicHash Md5(QCryptographicHash::Md5), Sha1(QCryptographicHash::Sha1), Sha256(QCryptographicHash::Sha256);
+            QCryptographicHash Md5(QCryptographicHash::Md5), Sha1(QCryptographicHash::Sha1); hc::crypto::Sha256 Sha256;
             for (;;) {
                 if (Promise.isCanceled()) return;
                 const auto Read = File.read(Buffer.data(), Buffer.size());
                 if (Read < 0) { Item.error_ = File.errorString(); break; }
                 if (Read == 0) break;
                 const QByteArrayView Chunk(Buffer.constData(), Read);
-                Md5.addData(Chunk); Sha1.addData(Chunk); Sha256.addData(Chunk);
+                Md5.addData(Chunk); Sha1.addData(Chunk); Sha256.AddData(Chunk);
                 Done += Read; Promise.setProgressValue(Total > 0 ? int(qMin<qint64>(1000, Done * 1000 / Total)) : 0);
             }
-            if (Item.error_.isEmpty()) { Item.md5_ = Md5.result(); Item.sha1_ = Sha1.result(); Item.sha256_ = Sha256.result(); }
+            if (Item.error_.isEmpty()) { Item.md5_ = Md5.result(); Item.sha1_ = Sha1.result(); Item.sha256_ = Sha256.Result(); }
             Results << Item;
         }
         Promise.setProgressValue(1000);

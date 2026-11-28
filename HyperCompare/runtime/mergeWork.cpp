@@ -3,7 +3,7 @@
 #include "decisionPlan.hpp"
 #include "compareLanguage.hpp"
 #include "UniqueLibs/document/documentTextCodec.hpp"
-#include <QCryptographicHash>
+#include "../../commonLibs/Qt/sha256.hpp"
 #include <QJsonDocument>
 
 namespace hc::compare
@@ -12,7 +12,7 @@ namespace hc::compare
     {
         constexpr qsizetype resultLimit = 32 * 1024 * 1024, chunkBytes = 512 * 1024;
         QString digest(QByteArrayView Bytes)
-        { return QString::fromLatin1(QCryptographicHash::hash(Bytes, QCryptographicHash::Sha256).toHex()); }
+        { return QString::fromLatin1(hc::crypto::Sha256::Hash(Bytes).toHex()); }
         qint64 integer(const QJsonValue& Value, qint64 Maximum)
         {
             const auto number = Value.toInteger(-1);

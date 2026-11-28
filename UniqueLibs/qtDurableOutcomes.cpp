@@ -1,7 +1,7 @@
 ﻿#include "qtItemOutcomeStore.hpp"
 #include "operationMetrics.hpp"
 #include "qtOutcomePointerIndex.hpp"
-#include <QCryptographicHash>
+#include "../commonLibs/Qt/sha256.hpp"
 #include <QDataStream>
 #include <QDir>
 #include <QFileInfo>
@@ -39,7 +39,7 @@ public:
             if (Tag != Magic || Row > index_.Count() || Length > MaxRecordBytes) return Failure("outcome-log-corrupt");
             if (Length > Size - end_ - HeaderBytes) break;
             auto Payload = readAt(end_ + HeaderBytes, Length); if (!Payload.HasValue()) return Payload.Failure();
-            if (QCryptographicHash::hash(Header.Value().left(20) + Payload.Value(), QCryptographicHash::Sha256) != Header.Value().right(32)) return Failure("outcome-log-checksum");
+            if (hc::crypto::Sha256::Hash(Header.Value().left(20) + Payload.Value()) != Header.Value().right(32)) return Failure("outcome-log-checksum");
             auto Decoded = DecodeOutcome(Payload.Value()); if (!Decoded.HasValue()) return Decoded.Failure();
             auto Indexed = index(Row, end_ + HeaderBytes, Length); if (!Indexed.HasValue()) return Indexed;
             end_ += HeaderBytes + Length;
@@ -99,7 +99,7 @@ private:
         if (uint64_t(Payload.size()) > MaxRecordBytes) return Failure("outcome-record-size");
         QByteArray Frame; QDataStream Out(&Frame, QIODevice::WriteOnly);
         Out << Magic << quint64(Row) << quint64(Payload.size());
-        Frame += QCryptographicHash::hash(Frame + Payload, QCryptographicHash::Sha256); Frame += Payload;
+        Frame += hc::crypto::Sha256::Hash(Frame + Payload); Frame += Payload;
         if (end_ > uint64_t(INT64_MAX) - uint64_t(Frame.size())) return Failure("outcome-log-offset-range");
         OperationMetric Timing("recovery.recordWrite.nested",Frame.size());
         LARGE_INTEGER At; At.QuadPart = LONGLONG(end_); DWORD Written = 0;

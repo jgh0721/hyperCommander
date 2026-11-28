@@ -1,6 +1,6 @@
 ﻿#include "manifestFile.hpp"
 #include "commonLibs/layout/productLayout.hpp"
-#include <QCryptographicHash>
+#include "../commonLibs/Qt/sha256.hpp"
 #include "commonLibs/plugins/contentSha256.hpp"
 #include <QDir>
 #include <QFile>
@@ -231,7 +231,7 @@ namespace hc::plugins
         PluginManifest Manifest;
         if (Previous && Previous->format_ == Format) Manifest = *Previous;
         else {
-            Manifest.id_ = "user." + QCryptographicHash::hash(Path.toCaseFolded().toUtf8(), QCryptographicHash::Sha256).toHex().left(24).toStdString();
+            Manifest.id_ = "user." + hc::crypto::Sha256::Hash(Path.toCaseFolded().toUtf8()).toHex().left(24).toStdString();
             Manifest.format_ = Format; Manifest.permissions_ = {Permission::ReadContent};
             switch (Format) {
             case PluginFormat::Wlx: case PluginFormat::DopusViewer: Manifest.extensions_ = {Extension::Viewer}; Manifest.permissions_.insert(Permission::UserInterface); break;
@@ -302,7 +302,7 @@ namespace hc::plugins
         if (!QDir().mkpath(Directory)) return Invalid("plugin-manifest-directory");
         // Content-addressed files keep a cancelled settings draft from replacing
         // the declaration referenced by the last committed approval.
-        const auto Path = QDir(Directory).filePath(QString::fromLatin1(QCryptographicHash::hash(Bytes, QCryptographicHash::Sha256).toHex()) + ".json");
+        const auto Path = QDir(Directory).filePath(QString::fromLatin1(hc::crypto::Sha256::Hash(Bytes).toHex()) + ".json");
         QSaveFile File(Path);
         if (!File.open(QIODevice::WriteOnly) || File.write(Bytes) != Bytes.size() || !File.commit()) return Invalid("plugin-manifest-save");
         return Path;

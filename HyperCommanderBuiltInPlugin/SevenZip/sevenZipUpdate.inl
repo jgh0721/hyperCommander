@@ -387,7 +387,7 @@ Result<Unit> UpdatePlainArchive(HMODULE Module, ArchiveUpdate Request, Operation
                 return Failure("automatic-content-budget", ErrorCategory::BudgetExceeded);
             Item.attributes_ = Metadata.attributes_;
             Item.modified_ = {DWORD(Metadata.writeTicks_), DWORD(Metadata.writeTicks_ >> 32)};
-            if (VerifyContents && !Item.size_) Item.digest_ = QCryptographicHash::hash({}, QCryptographicHash::Sha256);
+            if (VerifyContents && !Item.size_) Item.digest_ = hc::crypto::Sha256::Hash({});
             Items.push_back(std::move(Item));
             continue;
         }
@@ -467,9 +467,9 @@ Result<Unit> UpdatePlainArchive(HMODULE Module, ArchiveUpdate Request, Operation
                 Items.push_back(std::move(Item));
                 continue;
             }
-            QCryptographicHash Hash(QCryptographicHash::Sha256), Legacy(QCryptographicHash::Md5); QByteArray Buffer(1024 * 1024, Qt::Uninitialized);
-            for (;;) { UInt32 Done = 0; const auto Code = Item.input_->Read(Buffer.data(), UInt32(Buffer.size()), &Done); if (Code != S_OK) return Shared->Result(Code); if (!Done) break; const auto Bytes = QByteArrayView(Buffer.constData(), Done); Hash.addData(Bytes); if (Format == "zip" && Item.metadata_ != UINT32_MAX) Legacy.addData(Bytes); }
-            Item.digest_ = Hash.result();
+            QCryptographicHash Legacy(QCryptographicHash::Md5); hc::crypto::Sha256 Hash; QByteArray Buffer(1024 * 1024, Qt::Uninitialized);
+            for (;;) { UInt32 Done = 0; const auto Code = Item.input_->Read(Buffer.data(), UInt32(Buffer.size()), &Done); if (Code != S_OK) return Shared->Result(Code); if (!Done) break; const auto Bytes = QByteArrayView(Buffer.constData(), Done); Hash.AddData(Bytes); if (Format == "zip" && Item.metadata_ != UINT32_MAX) Legacy.addData(Bytes); }
+            Item.digest_ = Hash.Result();
             Item.legacyMd5_ = Legacy.result(); // ZIP compatibility checksum, never an authentication decision.
         } else Item.legacyMd5_ = QCryptographicHash::hash({}, QCryptographicHash::Md5);
         Items.push_back(std::move(Item));

@@ -21,7 +21,7 @@
 /// 선언 헤더파일들
 
 /// 플랫폼/프레임워크 헤더파일( Windows, Boost, Qt, ... )
-#include <QCryptographicHash>
+#include "../../commonLibs/Qt/sha256.hpp"
 #include <QDialogButtonBox>
 #include <QDir>
 #include <QFile>
@@ -82,7 +82,7 @@ namespace hc::document
         if( !File.exists() ) { Facts.missing_ = true; Facts.sourceChanged_ = true; return Facts; }
         if( File.size() > epub::InputLimit || !File.open( QIODevice::ReadOnly ) ) { Facts.sourceChanged_ = true; Facts.current_.size_ = File.size(); return Facts; }
         const auto Bytes = File.readAll();
-        Facts.sourceChanged_ = QCryptographicHash::hash( Bytes, QCryptographicHash::Sha256 ) != Draft.snapshot_.diskHash_;
+        Facts.sourceChanged_ = hc::crypto::Sha256::Hash( Bytes) != Draft.snapshot_.diskHash_;
         if( !Facts.sourceChanged_ ) return Facts;
         epub::EditModel Current;
         if( Current.Load( Bytes ) ) {

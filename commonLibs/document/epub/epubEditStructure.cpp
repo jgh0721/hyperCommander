@@ -2,7 +2,7 @@
 #include "epubEditModel.hpp"
 #include "epubArchive.hpp"
 #include <QBuffer>
-#include <QCryptographicHash>
+#include "../../Qt/sha256.hpp"
 #include <QDomDocument>
 #include <QDateTime>
 #include <QDir>
@@ -321,7 +321,7 @@ QDomDocument propertyXml(const QByteArray& Bytes,const QString& Path) {
     while(!Reader.atEnd()){const auto Token=Reader.readNext();if(Token==QXmlStreamReader::StartElement && (++Nodes>32768 || ++Depth>128))Reject("edit-property-xml-budget",Path);if(Token==QXmlStreamReader::EndElement)--Depth;if(Token==QXmlStreamReader::DTD && !PassiveDoctype(Reader))Reject("xml-dtd-or-entity",Path);}
     if(Reader.hasError())Reject("edit-xml-syntax",Path);return xml(Bytes,Path);
 }
-QString contentHash(const QByteArray& Bytes){return QString::fromLatin1(QCryptographicHash::hash(Bytes,QCryptographicHash::Sha256).toHex());}
+QString contentHash(const QByteArray& Bytes){return QString::fromLatin1(hc::crypto::Sha256::Hash(Bytes).toHex());}
 QDomElement atPath(QDomDocument& Document,const QJsonArray& Path) {
     auto Node=Document.documentElement();if(Path.size()>128)Reject("edit-image-position");
     for(const auto& Part:Path){if(!Part.isDouble() || Part.toDouble()!=Part.toInt(-1) || Part.toInt(-1)<0)Reject("edit-image-position");int I=0;auto Child=Node.firstChildElement();for(;!Child.isNull() && I<Part.toInt();++I)Child=Child.nextSiblingElement();if(Child.isNull())Reject("edit-image-position");Node=Child;}return Node;

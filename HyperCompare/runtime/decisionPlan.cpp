@@ -1,6 +1,6 @@
 ﻿#include "stdafx.h"
 #include "decisionPlan.hpp"
-#include <QCryptographicHash>
+#include "../../commonLibs/Qt/sha256.hpp"
 #include <QJsonDocument>
 #include <QSet>
 
@@ -10,7 +10,7 @@ namespace hc::compare
     {
         constexpr qsizetype replacementLimit = 1024 * 1024, resultLimit = 32 * 1024 * 1024;
         QString digest(QByteArrayView Bytes)
-        { return QString::fromLatin1(QCryptographicHash::hash(Bytes, QCryptographicHash::Sha256).toHex()); }
+        { return QString::fromLatin1(hc::crypto::Sha256::Hash(Bytes).toHex()); }
         QByteArray seed(const Result& Session)
         { return Session.plan_->hasBase_ ? QByteArray::fromStdString(Session.merged_.text_) : Session.inputs_[0].utf8_; }
         // Qt validates JSON syntax. This bounded lexical pass additionally rejects

@@ -1,6 +1,6 @@
 ﻿#include "stdafx.h"
 #include "zipArchive.hpp"
-#include <QCryptographicHash>
+#include "../../commonLibs/Qt/sha256.hpp"
 #include <QJsonArray>
 #include <QSet>
 #include <QStringConverter>
@@ -12,7 +12,7 @@ namespace hc::compare
         struct Extraction
         {
             const Budget& limits_; quint64 size_, received_ = 0; bool hashOnly_, stopped_ = false;
-            QCryptographicHash hash_{QCryptographicHash::Sha256}; QByteArray bytes_;
+            hc::crypto::Sha256 hash_; QByteArray bytes_;
         };
         size_t receive(void* Payload, mz_uint64 Offset, const void* Bytes, size_t Size)
         {
@@ -20,7 +20,7 @@ namespace hc::compare
             if ((state.limits_.canceled_ && state.limits_.canceled_->load()) || std::chrono::steady_clock::now() >= state.limits_.deadline_)
             { state.stopped_ = true; return 0; }
             if (Offset != state.received_ || state.received_ > state.size_ || Size > state.size_ - state.received_) return 0;
-            state.hash_.addData(QByteArrayView(static_cast<const char*>(Bytes), qsizetype(Size)));
+            state.hash_.AddData(QByteArrayView(static_cast<const char*>(Bytes), qsizetype(Size)));
             if (!state.hashOnly_) state.bytes_.append(static_cast<const char*>(Bytes), qsizetype(Size));
             state.received_ += Size; return Size;
         }
@@ -61,7 +61,7 @@ namespace hc::compare
                 if (!mz_zip_validate_file(&archive_, i, MZ_ZIP_FLAG_VALIDATE_HEADERS_ONLY)) throw Failure("ZipHeaderMismatch");
                 entries_.append({path, int(i), bool(stat.m_is_directory), stat.m_uncomp_size});
             }
-            digest_ = QString::fromLatin1(QCryptographicHash::hash(source_, QCryptographicHash::Sha256).toHex());
+            digest_ = QString::fromLatin1(hc::crypto::Sha256::Hash(source_).toHex());
         }
         catch (...) { mz_zip_reader_end(&archive_); throw; }
     }
@@ -72,7 +72,7 @@ namespace hc::compare
         Extraction state{Limits, entries_[Ordinal].size_, 0, HashOnly};
         if (!mz_zip_reader_extract_to_callback(&archive_, mz_uint(Ordinal), receive, &state, 0) || state.received_ != state.size_)
         { if (state.stopped_) { Limits.Check(); throw Failure("ArchiveTimeout"); } throw Failure("ZipContentInvalid"); }
-        Limits.Check(); return HashOnly ? state.hash_.result().toHex() : state.bytes_;
+        Limits.Check(); return HashOnly ? state.hash_.Result().toHex() : state.bytes_;
     }
     QByteArray ZipArchive::Read(int Ordinal, const Budget& Limits) { return extract(Ordinal, Limits, false); }
     QString ZipArchive::Hash(int Ordinal, const Budget& Limits) { return QString::fromLatin1(extract(Ordinal, Limits, true)); }

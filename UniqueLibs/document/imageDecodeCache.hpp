@@ -2,7 +2,7 @@
 #include "imagePerformance.hpp"
 #include <QBuffer>
 #include <QCache>
-#include <QCryptographicHash>
+#include "../../commonLibs/Qt/sha256.hpp"
 #include <QFile>
 #include <QImageReader>
 #include <QMutex>
@@ -118,14 +118,14 @@ namespace hc::document
                                 // This is a speculative cache budget; explicit opens
                                 // retain their existing unrestricted image path.
                                 if(!Input.signature_.isEmpty()&&File.size()<=64*1024*1024){
-                                    QCryptographicHash Hash(QCryptographicHash::Sha256);
+                                    hc::crypto::Sha256 Hash;
                                     while(!File.atEnd()&&!Cancelled()){
-                                        const auto Chunk=File.read(256*1024);if(Chunk.isEmpty())break;Hash.addData(Chunk);Input.bytes_+=Chunk;
+                                        const auto Chunk=File.read(256*1024);if(Chunk.isEmpty())break;Hash.AddData(Chunk);Input.bytes_+=Chunk;
                                     }
                                     if(!Cancelled()&&File.atEnd()&&File.error()==QFileDevice::NoError){
                                         const bool Stable=Signature(File)==Input.signature_;File.close();
                                         if(Stable){
-                                            Input.hash_=Hash.result();QBuffer Buffer(&Input.bytes_);Buffer.open(QIODevice::ReadOnly);QImageReader Reader(&Buffer);Reader.setAutoTransform(true);
+                                            Input.hash_=Hash.Result();QBuffer Buffer(&Input.bytes_);Buffer.open(QIODevice::ReadOnly);QImageReader Reader(&Buffer);Reader.setAutoTransform(true);
                                             const auto Size=Reader.size();
                                             const auto Original=Reader.effectiveSize();
                                             const bool Reduced=CanDeferOriginal(Reader.format().toLower()) && SetPreviewScale(Reader,Bounds);

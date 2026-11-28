@@ -1,5 +1,6 @@
 ﻿#pragma once
 #include "fileBatchOperations.hpp"
+#include "../commonLibs/Qt/sha256.hpp"
 #include <Aclapi.h>
 #include <Sddl.h>
 namespace hc::permissions::security {
@@ -16,7 +17,7 @@ inline QString Descriptor(HANDLE File,DWORD& Code) {
     if(!ConvertSecurityDescriptorToStringSecurityDescriptorW(SD,SDDL_REVISION_1,OWNER_SECURITY_INFORMATION|GROUP_SECURITY_INFORMATION|DACL_SECURITY_INFORMATION,&Text,nullptr))Code=GetLastError();
     const auto Value=Text?QString::fromWCharArray(Text):QString();if(Text)LocalFree(Text);LocalFree(SD);return Value;
 }
-inline QString Digest(const QString& SD){return QString::fromLatin1(QCryptographicHash::hash(SD.toUtf8(),QCryptographicHash::Sha256).toHex());}
+inline QString Digest(const QString& SD){return QString::fromLatin1(hc::crypto::Sha256::Hash(SD.toUtf8()).toHex());}
 inline DWORD Restore(HANDLE File,const QString& Original,bool Directory=false) {
     PSECURITY_DESCRIPTOR SD=nullptr;if(!ConvertStringSecurityDescriptorToSecurityDescriptorW(reinterpret_cast<LPCWSTR>(Original.utf16()),SDDL_REVISION_1,&SD,nullptr))return GetLastError();
     PSID Owner=nullptr,Group=nullptr;PACL Dacl=nullptr;BOOL Default=FALSE,Present=FALSE;SECURITY_DESCRIPTOR_CONTROL Control=0;DWORD Revision=0;

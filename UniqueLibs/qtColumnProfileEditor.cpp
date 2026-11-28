@@ -1,5 +1,6 @@
 ﻿#include "stdafx.h"
 #include "columnAutoSelection.hpp"
+#include "../commonLibs/Qt/sha256.hpp"
 #include "UniqueLibs/productDefaults.hpp"
 #include <QDir>
 #include <fmwidgets/DialogHeader.h>
@@ -1070,8 +1071,8 @@ void QtColumnProfileEditor::updatePreview()
     auto Samples = previewSamples(); QJsonArray Inputs, Columns;
     for (const auto& Sample : Samples) Inputs.append(Sample.identity_);
     for (const auto& Column : draft_.columns_) Columns.append(QJsonArray{Column.fieldId_, Column.template_, Column.sortField_});
-    const auto Signature = QCryptographicHash::hash(QJsonDocument(QJsonObject{{"inputs", Inputs}, {"columns", Columns}, {"scripts", EncodeProfile(draft_)["scripts"]},
-        {"mode", sampleMode_->currentIndex()}, {"extract", extractSamples_->isChecked()}}).toJson(QJsonDocument::Compact), QCryptographicHash::Sha256);
+    const auto Signature = hc::crypto::Sha256::Hash(QJsonDocument(QJsonObject{{"inputs", Inputs}, {"columns", Columns}, {"scripts", EncodeProfile(draft_)["scripts"]},
+        {"mode", sampleMode_->currentIndex()}, {"extract", extractSamples_->isChecked()}}).toJson(QJsonDocument::Compact));
     if (Signature != previewSignature_) { stopPreview(); previewSignature_ = Signature; previewQueries_->SetLoader(previewLoader(), false); previewQueries_->Cancel(); }
     const int SelectedRow = preview_->currentRow(); const QSignalBlocker Block(preview_);
     const auto SelectedId = row_ >= 0 && row_ < draft_.columns_.size() ? draft_.columns_[row_].id_ : QUuid{};

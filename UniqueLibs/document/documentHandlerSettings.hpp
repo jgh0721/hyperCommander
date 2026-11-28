@@ -1,7 +1,7 @@
 ﻿#pragma once
 #include <QJsonObject>
 #include <QJsonArray>
-#include <QCryptographicHash>
+#include "../../commonLibs/Qt/sha256.hpp"
 #include <QSet>
 namespace hc::document {
 inline QJsonObject MigrateEditors(QJsonValue Value) {
@@ -10,7 +10,7 @@ inline QJsonObject MigrateEditors(QJsonValue Value) {
     for (const auto& Value : Result["items"].toArray()) {
         auto Item = Value.toObject(); auto Id = Item["stableId"].toString();
         if (Id.isEmpty() || Ids.contains(Id) || Id.startsWith("builtin.")) {
-            const auto Digest = QCryptographicHash::hash((Item["program"].toString() + '\n' + Item["name"].toString()).toUtf8(), QCryptographicHash::Sha256).toHex().left(20);
+            const auto Digest = hc::crypto::Sha256::Hash((Item["program"].toString() + '\n' + Item["name"].toString()).toUtf8()).toHex().left(20);
             const auto Base = "external." + QString::fromLatin1(Digest); Id = Base; int Suffix = 1;
             while (Ids.contains(Id)) Id = Base + '.' + QString::number(Suffix++);
             Item["stableId"] = Id;

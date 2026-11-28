@@ -1,7 +1,7 @@
 ﻿#pragma once
 #include <QCoreApplication>
 #include "UniqueLibs/ProductContants.hpp"
-#include <QCryptographicHash>
+#include "../../commonLibs/Qt/sha256.hpp"
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -184,8 +184,8 @@ public:
             Output = Disk;
         }
         // Compare the bytes, including whitespace, under the same lock used by every writer.
-        else if (Exists != exists_ || QCryptographicHash::hash(Current, QCryptographicHash::Sha256)
-            != QCryptographicHash::hash(original_, QCryptographicHash::Sha256)) return fail("changed-on-disk");
+        else if (Exists != exists_ || hc::crypto::Sha256::Hash(Current)
+            != hc::crypto::Sha256::Hash(original_)) return fail("changed-on-disk");
         auto Bytes = QJsonDocument(Output).toJson(QJsonDocument::Indented);
         Bytes.replace("\n", "\r\n");
         if (Bytes.size() > maxBytes_) return fail("document-too-large");

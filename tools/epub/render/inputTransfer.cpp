@@ -1,5 +1,6 @@
 ﻿#include "stdafx.h"
 #include "inputTransfer.hpp"
+#include "../../../commonLibs/Qt/sha256.hpp"
 
 /// Platform/framework headers
 #include <cmath>
@@ -23,7 +24,7 @@ namespace hc::epub::poc
             && Request["documentId"] == input_.documentId && Request["generation"] == QJsonValue(input_.generation);
     }
     QJsonObject InputTransfer::fail(const char* Code)
-    { state_ = State::Failed; failure_ = QString::fromLatin1(Code); input_.bytes = {}; hash_.reset(); return reject(Code); }
+    { state_ = State::Failed; failure_ = QString::fromLatin1(Code); input_.bytes = {}; hash_.Reset(); return reject(Code); }
     void InputTransfer::Expire()
     {
         if((state_ == State::Receiving || state_ == State::Verified) && deadline_.hasExpired()) fail("epub-input-timeout");
@@ -60,7 +61,7 @@ namespace hc::epub::poc
             try { Snapshot=QByteArray(static_cast<const char*>(View),qsizetype(Length)); }
             catch(...) { UnmapViewOfFile(View); CloseHandle(Mapping); return fail("epub-mapping-memory"); }
             UnmapViewOfFile(View); CloseHandle(Mapping);
-            if(QCryptographicHash::hash(Snapshot,QCryptographicHash::Sha256).toHex()!=Request["sha256"].toString().toLatin1())
+            if(hc::crypto::Sha256::Hash(Snapshot).toHex()!=Request["sha256"].toString().toLatin1())
                 return fail("epub-mapping-integrity");
             input_={Request["documentId"].toString(),"epubjs",Generation,std::move(Snapshot),2};
             length_=received_=Length; deadline_=QDeadlineTimer(timeoutMs_,Qt::PreciseTimer); state_=State::Verified;
@@ -83,7 +84,7 @@ namespace hc::epub::poc
             if(!Matches(Request)) return reject("epub-input-stale");
             if(Kind == "input-status" && Request.size() == 4) return Status();
             if(Kind == "input-cancel" && Request.size() == 4 && (state_ == State::Receiving || state_ == State::Verified)) {
-                state_ = State::Cancelled; input_.bytes = {}; hash_.reset();
+                state_ = State::Cancelled; input_.bytes = {}; hash_.Reset();
             } else if(state_ != State::Receiving) return reject("epub-input-state");
             else if(Kind == "input-chunk") {
                 if(Request.size() != 6 || !Request["offset"].isDouble() || Request["offset"].toDouble(-1) != received_
@@ -94,9 +95,9 @@ namespace hc::epub::poc
                 const auto Data = QByteArray::fromBase64(Encoded, QByteArray::AbortOnBase64DecodingErrors);
                 if(Data.isEmpty() || Data.size()>ChunkBytes || Data.size() > length_ - received_ || Data.toBase64() != Encoded || QString::fromLatin1(Encoded) != Text)
                     return fail("epub-input-chunk");
-                input_.bytes.append(Data); hash_.addData(Data); received_ += Data.size();
+                input_.bytes.append(Data); hash_.AddData(Data); received_ += Data.size();
             } else if(Kind == "input-commit" && Request.size() == 4) {
-                if(received_ != length_ || hash_.result().toHex() != sha256_) return fail("epub-input-integrity");
+                if(received_ != length_ || hash_.Result().toHex() != sha256_) return fail("epub-input-integrity");
                 state_ = State::Verified;
             } else return reject("epub-input-schema");
         }

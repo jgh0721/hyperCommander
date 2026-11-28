@@ -70,10 +70,10 @@ namespace hc::document
             if(Bytes.isEmpty() || Bytes.size() > 192 * 1024 || Bytes.toBase64() != Encoded
                 || QString::fromLatin1(Encoded) != Text || Bytes.size() > length_ - input_.bytes_.size())
                 return fail("rhwp-input-chunk");
-            hash_.addData(Bytes); input_.bytes_.append(Bytes); return reply("InputChunkAccepted");
+            hash_.AddData(Bytes); input_.bytes_.append(Bytes); return reply("InputChunkAccepted");
         }
         if(Type == "InputCommit" && Request.size() == 3) {
-            if(input_.bytes_.size() != length_ || hash_.result().toHex() != input_.sha256_)
+            if(input_.bytes_.size() != length_ || hash_.Result().toHex() != input_.sha256_)
                 return fail("rhwp-input-integrity");
             state_ = State::Verified; return reply("InputVerified");
         }

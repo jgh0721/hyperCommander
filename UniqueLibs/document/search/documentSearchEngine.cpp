@@ -1,5 +1,6 @@
 ﻿#include "stdafx.h"
 #include "documentSearchEngine.hpp"
+#include "../../../commonLibs/Qt/sha256.hpp"
 #include "core/bodyProjection.hpp"
 #include "UniqueLibs/scratchSession.hpp"
 #include "UniqueLibs/document/sqlite/sqliteRuntime.hpp"
@@ -163,7 +164,7 @@ void Engine::searchFile(QJsonObject Source) {
     const auto Id = current_["id"].toString();
     if (current_.contains("text")) {
         const auto Text=current_["text"].toString();
-        workerSourceId_=QString::fromLatin1(QCryptographicHash::hash(QByteArrayView(reinterpret_cast<const char*>(Text.utf16()),Text.size()*2),QCryptographicHash::Sha256).toHex());
+        workerSourceId_=QString::fromLatin1(hc::crypto::Sha256::Hash(QByteArrayView(reinterpret_cast<const char*>(Text.utf16()),Text.size()*2)).toHex());
         worker_->RegisterSnapshot(workerSourceId_, Text);
     }
     else worker_->Search(Id, current_["path"].toString(), request_["query"].toString(), {request_["regex"].toBool(), request_["case"].toBool()}, generation_);
@@ -212,7 +213,7 @@ std::optional<QString> Engine::sourceText(const QJsonObject& Source) {
     else {
         QFile File(Source["path"].toString()); if (!File.open(QIODevice::ReadOnly) || File.size() > 32 * 1024 * 1024) return {};
         const auto Bytes = File.read(32 * 1024 * 1024 + 1);
-        if (File.error() != QFileDevice::NoError || QCryptographicHash::hash(Bytes, QCryptographicHash::Sha256).toHex() != Source["hash"].toString().toLatin1()) return {};
+        if (File.error() != QFileDevice::NoError || hc::crypto::Sha256::Hash(Bytes).toHex() != Source["hash"].toString().toLatin1()) return {};
         const auto Decoded = DecodeDocumentText(Bytes, Source["encoding"].toString()); if (!Decoded.HasValue()) return {};
         Text = Decoded.Value().text_;
     }
@@ -403,7 +404,7 @@ void Engine::commitEdit(QJsonObject Source, QString Before, QString After, qint6
     const auto Old = EncodeDocumentText(Before, Source["encoding"].toString(), Source["bom"].toBool());
     const auto New = EncodeDocumentText(After, Source["encoding"].toString(), Source["bom"].toBool());
     if (!Old.HasValue() || !New.HasValue()) { editFinished(tr("원래 인코딩으로 치환문을 저장할 수 없습니다.")); return; }
-    const auto Expected = QCryptographicHash::hash(Old.Value(), QCryptographicHash::Sha256);
+    const auto Expected = hc::crypto::Sha256::Hash(Old.Value());
     if (!Undo && Expected.toHex() != Source["hash"].toString().toLatin1()) { editFinished(tr("원문 인코딩의 무손실 왕복을 확인하지 못했습니다.")); return; }
     // A planned record may have been persisted immediately before a crash. If its
     // write never happened (or was already undone), recovery must be idempotent.
