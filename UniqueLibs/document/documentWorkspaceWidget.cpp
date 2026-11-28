@@ -397,8 +397,16 @@ namespace hc::document
             auto* Box = new hc::ui::MessageDialog(QMessageBox::Warning, tr("작업 실패"), Detail, QMessageBox::Close, this);
             Box->setAttribute(Qt::WA_DeleteOnClose); Box->setModal(false); Box->show();
         });
-        auto* StatusRefresh = new QTimer(this); StatusRefresh->setObjectName("documentStatusRefresh");StatusRefresh->setSingleShot(true);StatusRefresh->setInterval(50);
-        connect(StatusRefresh,&QTimer::timeout,this,[this]{update();tryFinishClose();});
+        statusRefresh_ = new QTimer(this);
+        statusRefresh_->setObjectName("documentStatusRefresh");
+        statusRefresh_->setSingleShot(true);
+        statusRefresh_->setInterval(50);
+        connect(statusRefresh_, &QTimer::timeout, this, [this] {
+            if (std::exchange(fullStatusRefresh_, false)) update();
+            else { refreshStatusFields(); emit StateChanged(); }
+            tryFinishClose();
+        });
+
         Layout->addWidget(menu_); Layout->addWidget(toolbar_); Layout->addWidget(docks_, 1); Layout->addWidget(StatusRow);
         chrome_ = new WorkspaceChromeController(menu_, toolbar_, this);
         chrome_->SetStatusWidget(StatusRow);
@@ -1786,10 +1794,16 @@ namespace hc::document
                     });
                     return;
                 }
+                const auto Before = Tab->session_->Capabilities();
+                const bool WasDirty = Tab->Dirty();
+                const auto PreviousError = Tab->error_;
                 const auto Result = Tab->session_->ApplyTextSnapshot(Capture);
                 Tab->error_ = Result.HasValue() ? QString{} : QString::fromStdString(Result.Failure().code_);
                 Tab->session_->SetHistoryState(Tab->pane_->CanUndo(), Tab->pane_->CanRedo());
-                verifyTextEquality(Tab); update();
+                verifyTextEquality(Tab);
+                const auto After = Tab->session_->Capabilities();
+                if (WasDirty != Tab->Dirty() || PreviousError != Tab->error_ || Before.undo_ != After.undo_ || Before.redo_ != After.redo_) update();
+                else if (!statusRefresh_->isActive()) statusRefresh_->start();
                 if (searchPanel_) searchPanel_->SourcesChanged();
                 return;
             }
@@ -1821,7 +1835,14 @@ namespace hc::document
             Tab->session_->SetHistoryState(Tab->pane_->CanUndo(),Tab->pane_->CanRedo());update();
             if(searchPanel_)searchPanel_->SourcesChanged();
         });
-        connect(Pane,&DocumentViewPane::ViewStateChanged,this,[this,Tab]{if(!Tab->closed_&&!Tab->loading_){auto* Timer=findChild<QTimer*>("documentStatusRefresh");if(!Timer->isActive())Timer->start();}});
+        connect(Pane,&DocumentViewPane::ViewStateChanged,this,[this,Tab]{
+            if (Tab->closed_ || Tab->loading_) return;
+            fullStatusRefresh_ = true;
+            if (!statusRefresh_->isActive()) statusRefresh_->start();
+        });
+        connect(Pane,&DocumentViewPane::TextMetricsChanged,this,[this,Tab]{
+            if (active() == Tab && !Tab->closed_ && !Tab->loading_ && !statusRefresh_->isActive()) statusRefresh_->start();
+        });
         connect(Pane,&DocumentViewPane::EscapeRequested,this,[this,Tab]{if(active()==Tab && !Tab->closed_){if(epubFullscreen_)toggleEpubFullscreen();else if(previewFullscreen_)togglePreviewFullscreen();else escapeViewer();}});
         connect(Pane,&DocumentViewPane::PreviewFullScreenRequested,this,[this,Tab]{if(active()==Tab && !Tab->closed_)togglePreviewFullscreen();});
         connect(Pane,&DocumentViewPane::WorkspaceCommandRequested,this,[this,Tab](const QString& Id){
@@ -2965,6 +2986,23 @@ namespace hc::document
                 Action->setEnabled(tabbed_ && Open > 1);
             }
         }
+        refreshStatusFields();
+        placeStartPage(); syncToolbarRow();
+        if (auto* Beside = findChild<QAction*>("view.previewBeside", Qt::FindDirectChildrenOnly))
+            Beside->setEnabled(Tab && !Tab->loading_ && tabbed_ && (Tab->pane_->CanTakePreview() || Tab->previewDock_));
+        findChild<ImageFullscreen*>("imageFullscreen")->UpdateStatus();
+        refreshExplorer();
+        fitInitialComicWindow();
+        emit StateChanged();
+    }
+    void DocumentWorkspaceWidget::refreshStatusFields()
+    {
+        const auto Tab = active();
+        auto Capability = Tab ? Tab->session_->Capabilities() : DocumentCapabilities{};
+        if (Tab && Tab->pane_->IsProcessDocument()) {
+            Capability.save_ = Tab->originalSave_ && Tab->pane_->CanEditEpub();
+            Capability.saveAs_ = Tab->pane_->CanEditEpub();
+        }
         QList<DocumentStatusField> Fields;
         // The overlay follows the active tab: a switch shows that tab's operation at once, or clears.
         if(const auto Current=Tab?Tab->id_:QString();progressOverlay_&&Current!=progressTab_){progressTab_=Current;progressOverlay_->ShowCurrent(Tab?Tab->progress_:DocumentProgress{});}
@@ -3019,14 +3057,8 @@ namespace hc::document
             if(!Hidden.isEmpty())Fields.erase(std::remove_if(Fields.begin(),Fields.end(),[&Hidden](const auto& Field){return Field.id_!="mode"&&Field.id_!="state"&&Hidden.contains(Field.id_);}),Fields.end());
         }
         statusBar_->SetFields(Fields);statusSlot_->show();
-        placeStartPage(); syncToolbarRow();
-        if (auto* Beside = findChild<QAction*>("view.previewBeside", Qt::FindDirectChildrenOnly))
-            Beside->setEnabled(Tab && !Tab->loading_ && tabbed_ && (Tab->pane_->CanTakePreview() || Tab->previewDock_));
-        findChild<ImageFullscreen*>("imageFullscreen")->UpdateStatus();
-        refreshExplorer();
-        fitInitialComicWindow();
-        emit StateChanged();
     }
+
     void DocumentWorkspaceWidget::refreshRecentMenu()
     {
         for (const auto& Action : std::exchange(recentActions_, {})) if (Action) { fileMenu_->removeAction(Action); Action->deleteLater(); }

@@ -27,6 +27,7 @@
 /// 플랫폼/프레임워크 헤더파일( Windows, Boost, Qt, ... )
 #include <QAbstractScrollArea>
 #include <QApplication>
+#include <QInputMethodEvent>
 #include <QScrollBar>
 #include <QTemporaryDir>
 #include <QtTest>
@@ -383,6 +384,62 @@ private slots:
         QCOMPARE(Finished.last().front().toInt(), Count);
         qInfo() << "first selection" << FirstUs << "us; completed count" << Clock.elapsed() << "ms";
     }
+    void longLineInputMetricsAndIme()
+    {
+        const QString Prefix = QStringLiteral("한😀").repeated(12000);
+        auto E = open(Prefix + QStringLiteral("tail"));
+        E.view_->setWordWrap(false);
+        const auto Bytes = Prefix.toUtf8();
+        E.Send(SCI_SETSEL, 0, Bytes.size());
+        QCOMPARE(E.view_->selectedCharacterCount(), Prefix.size());
+        E.Send(SCI_INSERTTEXT, 0, qintptr("x"));
+        QCOMPARE(E.Send(SCI_COUNTCODEUNITS, 0, Bytes.size() + 1), Prefix.size() + 1);
+        E.Send(SCI_GOTOPOS, Bytes.size() + 1);
+        QInputMethodQueryEvent Query(Qt::ImCursorPosition | Qt::ImSurroundingText | Qt::ImAbsolutePosition);
+        QApplication::sendEvent(E.backend_->widget(), &Query);
+        const auto Context = Query.value(Qt::ImSurroundingText).toString();
+        const int Caret = Query.value(Qt::ImCursorPosition).toInt();
+        QVERIFY(Context.size() <= 4100);
+        QVERIFY(!Context.contains(QChar::ReplacementCharacter));
+        QCOMPARE(Query.value(Qt::ImAbsolutePosition).toInt(), Prefix.size() + 1);
+        QCOMPARE(Context.mid(Caret), QStringLiteral("tail"));
+        QVERIFY(Context.left(Caret).endsWith(QStringLiteral("한😀")));
+
+        QInputMethodEvent Preedit(QStringLiteral("ㅎ"), {});
+        QApplication::sendEvent(E.backend_->widget(), &Preedit);
+        QInputMethodEvent Commit;
+        Commit.setCommitString(QStringLiteral("한"));
+        QApplication::sendEvent(E.backend_->widget(), &Commit);
+        QCOMPARE(E.backend_->text(), "x" + Prefix + QStringLiteral("한tail"));
+
+        auto Big = open(QString(4 * 1024 * 1024, 'a'));
+        Big.view_->setWordWrap(false);
+        Big.Send(SCI_GOTOPOS, Big.Send(SCI_GETLENGTH));
+        QApplication::processEvents();
+        QList<double> Samples;
+        for (int I = 0; I < 15; ++I) {
+            QElapsedTimer Clock; Clock.start();
+            QTest::keyClick(Big.backend_->widget(), Qt::Key_X);
+            QApplication::processEvents();
+            Samples.append(Clock.nsecsElapsed() / 1e6);
+        }
+        std::sort(Samples.begin(), Samples.end());
+        QCOMPARE(Big.Send(SCI_GETLENGTH), 4 * 1024 * 1024 + 15);
+        qInfo() << "4 MiB single line key + Qt events median/max ms" << Samples[7] << Samples.last();
+    }
+
+    void longSearchDiscardsStaleResults()
+    {
+        auto E = open(QString(400000, 'a') + QStringLiteral(" 이전 새검색"));
+        E.view_->showFindBar(false);
+        auto* Find = E.view_->findChild<FindReplaceWidget*>();
+        Find->SetSearchText(QStringLiteral("이전")); Find->optionsChanged();
+        Find->SetSearchText(QStringLiteral("새검색")); Find->optionsChanged();
+        QTRY_VERIFY(E.minimap_->Search().Complete());
+        QCOMPARE(E.minimap_->Search().Count(), 1);
+        QCOMPARE(E.backend_->selectedText(), QStringLiteral("새검색"));
+    }
+
     void previousFindIncludesAdjacentMatch()
     {
         auto E = open(QStringLiteral("한한한"));

@@ -152,6 +152,10 @@ namespace hc::sqlite
 
     void ValuePanel::SetCell(const QModelIndex& Index)
     {
+        if (const auto* Table = qobject_cast<const TableModel*>(Index.model()); Table && !Table->PrepareVisibleRow(Index.row())) {
+            SetCell({});
+            return;
+        }
         cell_ = Index;
         value_ = Index.isValid() ? Index.data(ValueRole) : QVariant();
         editable_ = Index.isValid() && (Index.flags() & Qt::ItemIsEditable);

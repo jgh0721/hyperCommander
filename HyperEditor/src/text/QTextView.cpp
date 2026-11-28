@@ -1,5 +1,6 @@
 ﻿#include "stdafx.h"
 #include "text/QTextView.h"
+#include <QScopedValueRollback>
 #include "UniqueLibs/startupTrace.hpp"
 #include "UniqueLibs/bundledFonts.hpp"
 #include "text/ScintillaQtDirectBackend.h"
@@ -1085,22 +1086,26 @@ bool QTextView::ensureEditorBackend()
             this, &QBaseView::modifiedChanged);
     connect(m_editor, &ITextEditorBackend::cursorPositionChanged, this,
             [this](int line, int index) {
+                const QScopedValueRollback Guard(updatingTextMetrics_, true);
                 m_cachedCurrentLine = line + 1;
                 m_cachedCurrentColumn = index + 1;
                 emit statusChanged();
             });
     connect(m_editor, &ITextEditorBackend::linesChanged, this, [this] {
+        const QScopedValueRollback Guard(updatingTextMetrics_, true);
         m_cachedLineCount = qMax(1, m_editor ? m_editor->lineCount() : 1);
         if (m_ruler && m_editor)
             m_ruler->setLeftMarginWidth(m_editor->leftMarginWidth());
         emit statusChanged();
     });
     connect(m_editor, &ITextEditorBackend::textChanged, this, [this] {
+        const QScopedValueRollback Guard(updatingTextMetrics_, true);
         updateMetrics();
         scheduleHotExitBackup();
         emit statusChanged();
     });
     connect(m_editor, &ITextEditorBackend::selectionChanged, this, [this] {
+        const QScopedValueRollback Guard(updatingTextMetrics_, true);
         updateMetrics();
         emit statusChanged();
         updateCopyAvailability();
@@ -1130,10 +1135,16 @@ bool QTextView::ensureEditorBackend()
 
     if (auto* Direct = dynamic_cast<ScintillaQtDirectBackend*>(m_editor.data())) {
         m_minimap = new TextMinimap(this, Direct);
+        connect(m_minimap, &TextMinimap::FirstMatchReady, this, [this](int Start, int Length) {
+            if (!std::exchange(pendingFirstMatch_, false) || !IsFindBarVisible()) return;
+            if (!m_findWidget->isSearchInSelection()) m_editor->setSelectionByPos(Start, Start + Length);
+            setCurrentMatchHighlight(Start, Length, true);
+        });
         // The find bar and minimap share the completed count.
         connect(m_minimap, &TextMinimap::SearchFinished, this, [this](int Count) {
             if (!m_findWidget || !m_findWidget->isVisible())
                 return;
+            pendingFirstMatch_ = false;
             m_findWidget->setMatchCount(Count);
             updateExcludedCount();
         });
@@ -1367,17 +1378,17 @@ void QTextView::setupFindWidget()
 
 void QTextView::connectFindWidgetSignals()
 {
-    // 검색 디바운스 타이머 (입력 후 400ms 대기)
+    // 검색어를 연속해서 입력하는 동안 중간 요청은 합친다.
     m_searchDebounceTimer = new QTimer(this);
     m_searchDebounceTimer->setSingleShot(true);
-    m_searchDebounceTimer->setInterval(400);
+    m_searchDebounceTimer->setInterval(100);
     connect(m_searchDebounceTimer, &QTimer::timeout, this, &QTextView::performSearch);
 
     connect(m_findWidget, &FindReplaceWidget::findTextChanged, this, [this](const QString&) {
         clearExcludedRanges();
         if (m_minimap) m_minimap->ClearSearch();
         m_findWidget->setMatchCount(-1);
-        m_searchDebounceTimer->start(); // 디바운스: 입력 멈춘 후 400ms 뒤 검색
+        m_searchDebounceTimer->start();
     });
     connect(m_findWidget, &FindReplaceWidget::findNext, this, &QTextView::performFindNext);
     connect(m_findWidget, &FindReplaceWidget::findPrev, this, &QTextView::performFindPrev);
@@ -1468,7 +1479,17 @@ void QTextView::performSearch()
     m_searchResumePos = -1;
 
     // 자동 스크롤 옵션이 켜져 있으면 첫 번째 매치로 이동
-    if (m_findWidget->isAutoScrollToFirst()) {
+    const auto RangeLength = m_findWidget->isSearchInSelection()
+        ? m_findWidget->selectionRangeEnd() - m_findWidget->selectionRangeStart() : m_editor->documentLength();
+    pendingFirstMatch_ = m_minimap && RangeLength >= 256 * 1024 && m_findWidget->isAutoScrollToFirst()
+        && static_cast<ScintillaQtDirectBackend*>(m_editor.data())->Send(SCI_GETCODEPAGE) == SC_CP_UTF8;
+    if (pendingFirstMatch_) {
+        const int Start = m_findWidget->isSearchInSelection() ? m_findWidget->selectionRangeStart() : 0;
+        auto* Direct = static_cast<ScintillaQtDirectBackend*>(m_editor.data());
+        const int End = Direct->positionFromLine(Direct->lineFromPosition(Start + 8192));
+        if (End > Start && findInRange(Start, End, true, false, true)) pendingFirstMatch_ = false;
+    }
+    else if (m_findWidget->isAutoScrollToFirst()) {
         if (m_findWidget->isSearchInSelection()) {
             findInSelectionRange(true, true, true);
         } else {
@@ -1484,6 +1505,7 @@ void QTextView::performSearch()
 
 void QTextView::performFindNext()
 {
+    pendingFirstMatch_ = false;
     if (!m_findWidget || !m_editor || m_findWidget->searchText().isEmpty())
         return;
 
@@ -1499,6 +1521,7 @@ void QTextView::performFindNext()
 
 void QTextView::performFindPrev()
 {
+    pendingFirstMatch_ = false;
     if (!m_findWidget || !m_editor || m_findWidget->searchText().isEmpty())
         return;
 
@@ -1772,6 +1795,18 @@ bool QTextView::findInRange(int rangeStart, int rangeEnd, bool forward, bool wra
     const auto clampToRange = [rangeStart, rangeEnd](int pos) {
         return qBound(rangeStart, pos, rangeEnd);
     };
+
+    // Repeated navigation after a completed, empty search must not scan the document again.
+    if (m_minimap && m_minimap->SearchIsCurrent()) {
+        const auto& Search = m_minimap->Search();
+        const auto& Key = Search.CurrentKey();
+        if (Search.Complete() && Search.Count() == 0 && Key.text_ == text.toUtf8() && Key.flags_ == flags &&
+            Key.start_ == rangeStart && (Key.end_ == rangeEnd || (Key.end_ < 0 && rangeEnd == m_editor->documentLength()))) {
+            clearCurrentMatchHighlight();
+            m_searchResumePos = -1;
+            return false;
+        }
+    }
 
     auto searchOnce = [&](int startPos, int endPos) -> bool {
         int nextStart = startPos;

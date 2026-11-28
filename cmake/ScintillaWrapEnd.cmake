@@ -7,7 +7,7 @@ file(GLOB _coreFiles CONFIGURE_DEPENDS "${MV_SCINTILLA_ROOT}/src/*")
 foreach(_source IN LISTS _coreFiles)
     if(NOT IS_DIRECTORY "${_source}")
         get_filename_component(_name "${_source}" NAME)
-        if(NOT _name MATCHES "^(Selection\\.h|Selection\\.cxx|Editor\\.cxx|EditView\\.cxx|CellBuffer\\.cxx|Document\\.cxx|PositionCache\\.cxx)$")
+        if(NOT _name MATCHES "^(Selection\\.h|Selection\\.cxx|Editor\\.cxx|EditView\\.cxx|CellBuffer\\.cxx|Document\\.cxx|PositionCache\\.h|PositionCache\\.cxx)$")
             configure_file("${_source}" "${MV_SCINTILLA_CORE_ROOT}/${_name}" COPYONLY)
         endif()
     endif()
@@ -21,7 +21,7 @@ macro(mrst_wrap_replace before after)
     string(REPLACE "${before}" "${after}" _text "${_text}")
 endmacro()
 
-foreach(_name Selection.h Selection.cxx Editor.cxx EditView.cxx CellBuffer.cxx Document.cxx PositionCache.cxx)
+foreach(_name Selection.h Selection.cxx Editor.cxx EditView.cxx CellBuffer.cxx Document.cxx PositionCache.h PositionCache.cxx)
     set(_source "${MV_SCINTILLA_ROOT}/src/${_name}")
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_source}")
     file(READ "${_source}" _text)
@@ -44,7 +44,22 @@ foreach(_name Selection.h Selection.cxx Editor.cxx EditView.cxx CellBuffer.cxx D
     elseif(_name STREQUAL "Document.cxx" AND MSVC AND CMAKE_CXX_COMPILER_ARCHITECTURE_ID STREQUAL "x64")
         mrst_wrap_replace([=[#include "Document.h"]=] [=[#include "Document.h"
 #include "BraceScan.hpp"
+#include "AsciiPositions.hpp"
 #include "ReverseSearch.hpp"]=])
+        mrst_wrap_replace([=[	for (Sci::Position i = cb.LineStart(line); i < pos;) {
+		const char ch = cb.CharAt(i);]=] [=[	const auto text = cb.AllView();
+	for (Sci::Position i = cb.LineStart(line); i < pos;) {
+		const auto run = hc::scintilla::PlainAsciiRun(text, i, pos, true);
+		if (run) { column += run; i += run; continue; }
+		const char ch = cb.CharAt(i);]=])
+        mrst_wrap_replace([=[	while (i < endPos) {
+		count++;
+		const Sci::Position next = NextPosition(i, 1);]=] [=[	const auto text = cb.AllView();
+	while (i < endPos) {
+		const auto run = hc::scintilla::PlainAsciiRun(text, i, endPos, false);
+		if (run) { count += run; i += run; continue; }
+		count++;
+		const Sci::Position next = NextPosition(i, 1);]=])
         mrst_wrap_replace([=[		if (forward && ((0 == dbcsCodePage)]=] [=[		if (!forward && (dbcsCodePage == 0 || (dbcsCodePage == CpUtf8 && !UTF8IsTrailByte(charStartSearch)))) {
 			const std::string_view needle(search, lengthFind);
 			return hc::scintilla::FindPreviousLiteral(cbView, endPos, limitPos, needle,
@@ -83,9 +98,57 @@ foreach(_name Selection.h Selection.cxx Editor.cxx EditView.cxx CellBuffer.cxx D
 	const SplitView view = cb.AllView();
 	return direction > 0 ? hc::scintilla::FindBrace<true>(view, position, chBrace, chSeek, matches)
 		: hc::scintilla::FindBrace<false>(view, position, chBrace, chSeek, matches);]=])
+    elseif(_name STREQUAL "PositionCache.h" AND MSVC AND CMAKE_CXX_COMPILER_ARCHITECTURE_ID STREQUAL "x64")
+        mrst_wrap_replace([=[class BreakFinder {]=] [=[class BreakFinder {
+	bool skipGraphicRuns = false;]=])
     elseif(_name STREQUAL "PositionCache.cxx" AND MSVC AND CMAKE_CXX_COMPILER_ARCHITECTURE_ID STREQUAL "x64")
         mrst_wrap_replace([=[#include "PositionCache.h"]=] [=[#include "PositionCache.h"
 #include "AsciiPositions.hpp"]=])
+        mrst_wrap_replace([=[	// Search for first visible break]=] [=[	if (lineRange.Last() - lineRange.First() >= 8192) {
+		skipGraphicRuns = true;
+		for (unsigned ch = ' '; ch <= '~'; ++ch)
+			if (preprs->MayContain(static_cast<unsigned char>(ch))) { skipGraphicRuns = false; break; }
+	}
+	// Search for first visible break]=])
+        mrst_wrap_replace([=[	// Now back to a style break]=] [=[	// Skip whole blocks of identical style, preserving the exact original break for shaping.
+	while (nextBreak - lineRange.First() >= 32 &&
+		!std::memcmp(ll->styles.get() + nextBreak - 32, ll->styles.get() + nextBreak - 31, 32))
+		nextBreak -= 32;
+	// Now back to a style break]=])
+        mrst_wrap_replace([=[			nextBreak += charWidth;
+		}
+
+		const int lengthSegment]=] [=[			nextBreak += charWidth;
+			if (skipGraphicRuns && saeNext - nextBreak >= 16)
+				nextBreak += hc::scintilla::GraphicStyleRun(ll->chars.get() + nextBreak,
+					ll->styles.get() + nextBreak, ll->styles[nextBreak - 1], saeNext - nextBreak);
+		}
+
+		const int lengthSegment]=])
+        mrst_wrap_replace([=[        const auto space = std::find_if(text.begin()]=] [=[        // For unspaced ASCII ending with a letter or digit, UTF-8 SafeSegment discards exactly its last base character.
+        if (encodingFamily == EncodingFamily::unicode && IsAlphaNumeric(text.back()) && hc::scintilla::IsGraphicAscii(text, false)) {
+            lengthSegment = lengthEachSubdivision - 1;
+        } else {
+        const auto space = std::find_if(text.begin()]=])
+        mrst_wrap_replace([=[? space - text.begin() : pdoc->SafeSegment(text));]=] [=[? space - text.begin() : pdoc->SafeSegment(text));
+        }]=])
+        # Reuse multi-megabyte layout buffers across adjacent keystrokes on the same long line.
+        mrst_wrap_replace([=[const size_t lineAllocation = maxLineLength_ + 1;]=] [=[if (maxLineLength_ >= 8192 && maxLineLength_ <= 0x7ffff000)
+			maxLineLength_ = (maxLineLength_ + 1023) & ~1023;
+		const size_t lineAllocation = static_cast<size_t>(maxLineLength_) + 1;]=])
+        # XPositions stores offsets from index * mean. Equal measured widths therefore need only zero offsets.
+        mrst_wrap_replace([=[	XYPOSITION widthAccurate = 0.0;]=] [=[	if (numCharsInLine >= 8192 && !std::memchr(chars.get(), '\t', numCharsInLine)) {
+		const XWidth *widths = PositionsFor(0);
+		const XWidth first = widths[0];
+		if (std::all_of(widths + 1, widths + numCharsInLine, [first](XWidth width) { return width == first; })) {
+			SetWidthMean(first);
+			Clear(static_cast<size_t>(numCharsInLine) + 1);
+			if (numCharsBeforeEOL > 0 && chars[numCharsBeforeEOL-1] != ' ' && vstyle.styles[styles[numCharsBeforeEOL-1]].italic)
+				SetPosition(numCharsInLine, static_cast<XYPOSITION>(first) * numCharsInLine + vstyle.lastSegItalicsOffset);
+			return;
+		}
+	}
+	XYPOSITION widthAccurate = 0.0;]=])
         mrst_wrap_replace([=[		if (AllGraphicASCII(sv)) {]=] [=[		if (sv.size() >= 16) {
 			if (hc::scintilla::MeasureAsciiPositions(sv, style.monospaceCharacterWidth, positions))
 				return;
@@ -145,6 +208,40 @@ foreach(_name Selection.h Selection.cxx Editor.cxx EditView.cxx CellBuffer.cxx D
         mrst_wrap_replace([=[return SelectionPosition(StartEndDisplayLine(spCaret.Position(), true));]=] [=[return SelectionPosition(StartEndDisplayLine(spCaret.AtWrapEnd()
 			? pdoc->NextPosition(spCaret.Position(), -1) : spCaret.Position(), true));]=])
     elseif(_name STREQUAL "EditView.cxx")
+        if(MSVC AND CMAKE_CXX_COMPILER_ARCHITECTURE_ID STREQUAL "x64")
+            mrst_wrap_replace([=[#include "EditView.h"]=] [=[#include "EditView.h"
+#include "AsciiPositions.hpp"]=])
+            # Style-clock checks can run more than once per keystroke. Compare the same characters and
+            # style bytes in blocks when the visible text does not need case conversion.
+            mrst_wrap_replace([=[			for (Sci::Position numCharsInLine = 0; numCharsInLine < lineLength; numCharsInLine++) {]=] [=[			if (lineLength >= 8192 && !vstyle.someStylesForceCase) {
+				std::array<char, 4096> text;
+				std::array<unsigned char, 4096> styles;
+				for (Sci::Position offset = 0; allSame && offset < lineLength; offset += text.size()) {
+					const auto count = std::min<Sci::Position>(lineLength - offset, text.size());
+					model.pdoc->GetCharRange(text.data(), posLineStart + offset, count);
+					model.pdoc->GetStyleRange(styles.data(), posLineStart + offset, count);
+					allSame = !std::memcmp(text.data(), ll->chars.get() + offset, count) &&
+						!std::memcmp(styles.data(), ll->styles.get() + offset, count);
+				}
+			} else for (Sci::Position numCharsInLine = 0; allSame && numCharsInLine < lineLength; numCharsInLine++) {]=])
+            mrst_wrap_replace([=[		if (singlesState == SinglesState::valid) {
+			while (bfLayout.More())]=] [=[		const Style &firstStyle = vstyle.styles[ll->styles[0]];
+		// Plain, single-style ASCII uses the same measured width in every segment.
+		// Preserve the normal path for custom representations, shaped text and hidden styles.
+		bool uniform = numCharsInLine >= 8192 && firstStyle.visible && firstStyle.monospaceASCII &&
+			firstStyle.spaceWidth == firstStyle.monospaceCharacterWidth &&
+			!std::memcmp(ll->styles.get(), ll->styles.get() + 1, numCharsInLine - 1) &&
+			hc::scintilla::IsGraphicAscii(std::string_view(ll->chars.get(), numCharsInLine));
+		if (uniform) {
+			for (unsigned char ch = ' '; ch <= '~'; ++ch) {
+				if (model.reprs->MayContain(ch)) { uniform = false; break; }
+			}
+		}
+		if (uniform) {
+			std::fill_n(ll->PositionsFor(0), numCharsInLine, static_cast<XWidth>(firstStyle.monospaceCharacterWidth));
+		} else if (singlesState == SinglesState::valid) {
+			while (bfLayout.More())]=])
+        endif()
         mrst_wrap_replace([=[				     const ViewStyle &vs, PointEnd pe, const PRectangle rcClient) {
 	Point pt;]=] [=[				     const ViewStyle &vs, PointEnd pe, const PRectangle rcClient) {
 	if (pos.AtWrapEnd())

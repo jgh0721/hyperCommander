@@ -76,6 +76,8 @@ namespace hc::sqlite
     {
         QStyleOptionViewItem Opt(Option);
         if (hasGrid_) Opt.font = grid_;
+        if (const auto* Table = qobject_cast<const TableModel*>(Index.model()); Table && !Table->PrepareVisibleRow(Index.row()))
+            return QSize(80, QFontMetrics(Opt.font).height() + 8);
         auto Size = QStyledItemDelegate::sizeHint(Opt, Index);
         Size.setHeight(qMax(Size.height(), QFontMetrics(Opt.font).height() + 8));
         Size.setWidth(qMin(Size.width(), 360));
@@ -84,6 +86,11 @@ namespace hc::sqlite
 
     void CellDelegate::paint(QPainter* Painter, const QStyleOptionViewItem& Option, const QModelIndex& Index) const
     {
+        if (const auto* Table = qobject_cast<const TableModel*>(Index.model()); Table && !Table->PrepareVisibleRow(Index.row())) {
+            auto* Style = Option.widget ? Option.widget->style() : QApplication::style();
+            Style->drawControl(QStyle::CE_ItemViewItem, &Option, Painter, Option.widget);
+            return;
+        }
         QStyleOptionViewItem Opt(Option);
         initStyleOption(&Opt, Index);
         if (hasGrid_) Opt.font = grid_;

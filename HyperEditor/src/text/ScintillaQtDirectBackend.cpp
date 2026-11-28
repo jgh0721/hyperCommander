@@ -28,6 +28,7 @@
 #include <Lexilla.h>
 #include <SciLexer.h>
 
+#include <array>
 #include <cmath>
 #include <functional>
 #include <utility>
@@ -42,13 +43,63 @@ class CurrentLineEditBase final : public ScintillaEditBase
 public:
 	using OverlayPainter = std::function<void(const QPaintEvent*)>;
 
-	explicit CurrentLineEditBase(QWidget* Parent) : ScintillaEditBase(Parent) {}
+	explicit CurrentLineEditBase(QWidget* Parent) : ScintillaEditBase(Parent)
+    {
+        connect(this, &ScintillaEditBase::modified, this, [this](Scintilla::ModificationFlags Flags, Scintilla::Position Position) {
+            if (static_cast<int>(Flags) & (SC_MOD_INSERTTEXT | SC_MOD_DELETETEXT))
+                for (auto& Entry : counts_) if (Entry.end_ + 4 >= Position) Entry = {};
+        });
+    }
+
+    sptr_t send(unsigned int Message, uptr_t W = 0, sptr_t L = 0) const override
+    {
+        if (Message == SCI_SETDOCPOINTER || Message == SCI_SETCODEPAGE) counts_ = {};
+        if (Message != SCI_COUNTCODEUNITS || L - static_cast<sptr_t>(W) < 8192)
+            return ScintillaEditBase::send(Message, W, L);
+        // Leave a small suffix around the moving caret. Typing or extending a selection there
+        // then reuses the unchanged prefix, including in non-ASCII documents.
+        auto* Entry = &counts_[nextCount_ % counts_.size()];
+        for (auto& Item : counts_) {
+            if (Item.end_ && Item.start_ == static_cast<sptr_t>(W)) { Entry = &Item; break; }
+        }
+        if (Entry->start_ != static_cast<sptr_t>(W) || !Entry->end_ || Entry->end_ > L || L - Entry->end_ > 4096) {
+            const auto End = ScintillaEditBase::send(SCI_POSITIONBEFORE, L - 128);
+            const bool Extend = Entry->end_ && Entry->start_ == static_cast<sptr_t>(W) && Entry->end_ <= End;
+            const auto Count = ScintillaEditBase::send(Message, Extend ? Entry->end_ : W, End) + (Extend ? Entry->units_ : 0);
+            *Entry = {static_cast<sptr_t>(W), End, Count};
+            ++nextCount_;
+        }
+        return Entry->units_ + ScintillaEditBase::send(Message, Entry->end_, L);
+    }
 	void SetOverlayPainter(OverlayPainter Painter) { overlayPainter_ = std::move(Painter); }
 	// setViewportMargins() is protected in QAbstractScrollArea. Widgets placed in the freed strip must be children of
 	// this scroll area, not of the viewport: ScintillaQt::ScrollText() blits the viewport with viewport()->scroll().
 	void SetViewportReserve(int Left, int Right) { setViewportMargins(qMax(0, Left), 0, qMax(0, Right), 0); }
 
 protected:
+    QVariant inputMethodQuery(Qt::InputMethodQuery Query) const override
+    {
+        if ((Query != Qt::ImSurroundingText && Query != Qt::ImCursorPosition &&
+             Query != Qt::ImAnchorPosition && Query != Qt::ImAbsolutePosition) || send(SCI_GETCODEPAGE) != SC_CP_UTF8)
+            return ScintillaEditBase::inputMethodQuery(Query);
+        const auto Caret = send(SCI_GETCURRENTPOS);
+        if (Query == Qt::ImAbsolutePosition) return int(send(SCI_COUNTCODEUNITS, 0, Caret));
+        const auto Line = send(SCI_LINEFROMPOSITION, Caret);
+        const auto LineStart = send(SCI_POSITIONFROMLINE, Line);
+        const auto LineEnd = send(SCI_GETLINEENDPOSITION, Line);
+        // PositionBefore(n + 1) returns the start of the UTF-8 character containing n.
+        const auto From = Caret - LineStart <= 2048 ? LineStart : send(SCI_POSITIONBEFORE, Caret - 2048 + 1);
+        const auto To = LineEnd - Caret <= 2048 ? LineEnd : send(SCI_POSITIONBEFORE, Caret + 2048 + 1);
+        if (Query != Qt::ImSurroundingText) {
+            const auto Position = Query == Qt::ImCursorPosition ? Caret : qBound(From, send(SCI_GETANCHOR), To);
+            return int(send(SCI_COUNTCODEUNITS, From, Position));
+        }
+        QByteArray Bytes(To - From + 1, Qt::Uninitialized);
+        Sci_TextRangeFull Range{{From, To}, Bytes.data()};
+        send(SCI_GETTEXTRANGEFULL, 0, reinterpret_cast<sptr_t>(&Range));
+        return QString::fromUtf8(Bytes.constData(), To - From);
+    }
+
 	void paintEvent(QPaintEvent* Event) override
 	{
 		ScintillaEditBase::paintEvent(Event);
@@ -64,6 +115,9 @@ protected:
 	}
 
 private:
+    struct PrefixCount { sptr_t start_ = 0, end_ = 0, units_ = 0; };
+    mutable std::array<PrefixCount, 4> counts_{};
+    mutable size_t nextCount_ = 0;
 	OverlayPainter overlayPainter_;
 };
 

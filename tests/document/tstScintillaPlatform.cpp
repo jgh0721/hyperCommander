@@ -113,6 +113,22 @@ void ScintillaTextMetricsTest::asciiPositionsMatchScalar()
 {
 #if defined(_M_X64) && !defined(_M_ARM64EC)
     using namespace hc::scintilla;
+    QByteArray TextBytes(80, 'A');
+    std::array<unsigned char, 80> Styles{};
+    for (int Split = 0; Split < 80; ++Split) {
+        Styles[Split] = 1;
+        QCOMPARE(GraphicStyleRun(TextBytes.constData(), Styles.data(), 0, 80), Split / 16 * 16);
+        Styles[Split] = 0;
+        for (unsigned char Ch : {9, 127, 128, 255}) {
+            TextBytes[Split] = static_cast<char>(Ch);
+            QCOMPARE(GraphicStyleRun(TextBytes.constData(), Styles.data(), 0, 80), Split / 16 * 16);
+        }
+        TextBytes[Split] = ' ';
+        QVERIFY(IsGraphicAscii(std::string_view(TextBytes.constData(), 80)));
+        QVERIFY(!IsGraphicAscii(std::string_view(TextBytes.constData(), 80), false));
+        TextBytes[Split] = 'A';
+    }
+
     for (const auto Measure : {MeasureAsciiPositionsSse2, MeasureAsciiPositionsAvx2, MeasureAsciiPositions}) {
         if (Measure == MeasureAsciiPositionsAvx2 && !IsProcessorFeaturePresent(PF_AVX2_INSTRUCTIONS_AVAILABLE)) continue;
         for (const int Length : {0, 1, 15, 16, 17, 31, 32, 33, 63, 64, 65, 8193}) {

@@ -32,6 +32,7 @@ class TextMinimapPeek;
 #include <QPointer>
 #include <QTimer>
 #include <memory>
+#include <atomic>
 
 class QMenu;
 
@@ -76,6 +77,7 @@ public:
     const TextMinimapOutline& Outline() const { return outline_; }
     const QVector<TextMinimapHeading>& Headings() const { return headings_.Headings(); }
     const TextMinimapSearch& Search() const { return search_; }
+    bool SearchIsCurrent() const { return search_.Active() && search_.CurrentKey().revision_ == revision_ && search_.CurrentKey().document_ == currentDocument_; }
     const QVector<ChangeMark>& Changes() const { return changes_; }
     const QVector<TextMinimapProblem>& Problems() const { return problems_; }
     QColor StyleColor(int Style) const;
@@ -98,6 +100,7 @@ public:
 
 signals:
     void SearchFinished(int Count);
+    void FirstMatchReady(int Start, int Length);
 
 protected:
     bool eventFilter(QObject* Watched, QEvent* Event) override;
@@ -132,6 +135,7 @@ private:
     TextMinimapOutline outline_;
     TextMinimapHeadings headings_;
     TextMinimapSearch search_;
+    std::shared_ptr<std::atomic_bool> searchStop_;
     QVector<ChangeMark> changes_;
     QVector<ChangeMark> changesPending_;
     QVector<TextMinimapProblem> problems_;

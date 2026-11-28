@@ -159,6 +159,7 @@ namespace hc::document
         void ContentChanged();
         void SearchRequested(const QString& Query);
         void ViewStateChanged();
+        void TextMetricsChanged();
         void OpenRequested(const QString& Path);
         void ArchiveImageStepRequested(int Direction);
         // 다른 파일을 열고 그 줄로 간다( reST 개요 · 진단 · 참조 · 미리보기 클릭 ).

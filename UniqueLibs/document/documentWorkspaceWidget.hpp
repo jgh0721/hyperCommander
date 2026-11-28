@@ -261,6 +261,9 @@ namespace hc::document
         QJsonObject prepareSave(const std::shared_ptr<Tab>& Tab);
         void prepareSaveAsync(const std::shared_ptr<Tab>& Tab);
         void update();
+        void refreshStatusFields();
+        QTimer* statusRefresh_ = nullptr;
+        bool fullStatusRefresh_ = false;
         QJsonObject editHwp(const std::shared_ptr<Tab>& Tab);
         QJsonObject editEpub(const std::shared_ptr<Tab>& Tab);
         void tryFinishClose();

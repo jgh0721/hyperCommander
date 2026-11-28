@@ -232,7 +232,7 @@ private:
     PdfRect mapImageRectToPdfRect(const QRectF& imageRect, int pageIndex, qreal scale) const;
     bool mapViewPointToPage(const QPoint& viewPos, int* pageIndex, QPointF* pdfPoint = nullptr) const;
     QVector<SearchResult> findSearchResultsOnPage(int pageIndex) const;
-    QVector<SearchResult> findAllSearchResults() const;
+    const QVector<SearchResult>& findAllSearchResults();
     int searchResultIndexFor(const QVector<SearchResult>& results, int pageIndex, int startIndex) const;
     void applySearchResultSelection(const QVector<SearchResult>& results, int resultIndex);
     void updateSearchHighlights(int pageIndex, int activeStartIndex);
@@ -311,6 +311,8 @@ private:
     int         m_searchResultIndex = -1;
     int         m_searchResultTotal = 0;
     QVector<SearchResult> m_searchHighlights;
+    QVector<SearchResult> cachedMatches_;
+    bool matchesValid_ = false;
     int         m_wheelRemainder = 0;
 
     bool        m_mouseSelecting = false;

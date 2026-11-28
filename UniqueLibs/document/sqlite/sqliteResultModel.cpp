@@ -160,6 +160,10 @@ namespace hc::sqlite
 
     void TableModel::Cancel()
     {
+        ++generation_;
+        for (auto& Job : pageJobs_) { Job->Cancel(); retired_.append(Job); }
+        pageJobs_.clear();
+        failedPages_.clear();
         if (job_) { job_->Cancel(); retired_.append(std::exchange(job_, {})); }
         retired_.erase(std::remove_if(retired_.begin(), retired_.end(), [](const auto& Job) { return Job->Done(); }), retired_.end());
         if (loading_) { loading_ = false; emit LoadingChanged(false); }
@@ -242,53 +246,99 @@ namespace hc::sqlite
 
     int TableModel::columnCount(const QModelIndex& Parent) const { return Parent.isValid() ? 0 : int(source_.columns_.size()); }
 
-    bool TableModel::fetchPage(int PageIndex) const
+    TableModel::ReadPage TableModel::pageReader(int PageIndex) const
     {
         const qint64 First = qint64(PageIndex) * PageRows;
-        if (First >= rows_) return false;
         const int Count = int(qMin<qint64>(PageRows, rows_ - First));
-        Page Fetched;
-        Fetched.rows_.resize(Count);
         const int Columns = int(source_.columns_.size());
+        const auto Keys = keyset_ ? keys_.sliced(First, Count) : QVector<qint64>{};
+        QString Sql;
         if (keyset_) {
             QStringList Marks;
-            for (int Index = 0; Index < Count; ++Index) Marks.append(QStringLiteral("?%1").arg(Index + 1));
-            Statement Query(reader_, QStringLiteral("SELECT rowid, %1 FROM %2 WHERE rowid IN (%3)").arg(selectList(), fromClause(), Marks.join(QLatin1Char(','))));
-            if (!Query.Valid()) { pageError_ = Query.Error(); return false; }
-            QHash<qint64, int> Position;
-            for (int Index = 0; Index < Count; ++Index) {
-                const auto Key = keys_[int(First) + Index];
-                Query.Bind(Index + 1, Key);
-                Position.insert(Key, Index);
-                Fetched.rows_[Index].rowid_ = Key;
-                Fetched.rows_[Index].values_.resize(Columns);
-            }
-            while (Query.Step() == SQLITE_ROW) {
-                const auto Found = Position.constFind(sqlite3_column_int64(Query.Handle(), 0));
-                if (Found == Position.cend()) continue;
-                auto& Target = Fetched.rows_[*Found].values_;
-                for (int Column = 0; Column < Columns; ++Column) Target[Column] = Query.Value(Column + 1);
-            }
+            for (int I = 0; I < Count; ++I) Marks.append("?");
+            Sql = QStringLiteral("SELECT rowid, %1 FROM %2 WHERE rowid IN (%3)").arg(selectList(), fromClause(), Marks.join(','));
         } else {
-            auto Sql = QStringLiteral("SELECT %1 FROM %2").arg(selectList(), fromClause());
+            Sql = QStringLiteral("SELECT %1 FROM %2").arg(selectList(), fromClause());
             if (!where_.isEmpty()) Sql += QStringLiteral(" WHERE ") + where_;
             if (!orderBy_.isEmpty()) Sql += QStringLiteral(" ORDER BY ") + orderBy_;
             Sql += QStringLiteral(" LIMIT %1 OFFSET %2").arg(Count).arg(First);
-            Statement Query(reader_, Sql);
-            if (!Query.Valid()) { pageError_ = Query.Error(); return false; }
-            int Index = 0;
-            while (Index < Count && Query.Step() == SQLITE_ROW) {
-                auto& Target = Fetched.rows_[Index++].values_;
-                Target.resize(Columns);
-                for (int Column = 0; Column < Columns && Column < Query.ColumnCount(); ++Column) Target[Column] = Query.Value(Column);
-            }
-            for (; Index < Count; ++Index) Fetched.rows_[Index].values_.resize(Columns);
         }
+        return [Sql, Keys, Count, Columns](Connection& Db, QString& Error) {
+            Page Fetched;
+            Statement Query(Db, Sql);
+            if (!Query.Valid()) { Error = Query.Error(); return Fetched; }
+            QHash<qint64, int> Positions;
+            Fetched.rows_.resize(Count);
+            for (int I = 0; I < Count; ++I) {
+                Fetched.rows_[I].values_.resize(Columns);
+                if (!Keys.isEmpty()) {
+                    Query.Bind(I + 1, Keys[I]);
+                    Positions.insert(Keys[I], I);
+                    Fetched.rows_[I].rowid_ = Keys[I];
+                }
+            }
+            int I = 0, Rc;
+            while ((Rc = Query.Step()) == SQLITE_ROW) {
+                const int At = Keys.isEmpty() ? I++ : Positions.value(sqlite3_column_int64(Query.Handle(), 0), -1);
+                if (At < 0 || At >= Count) continue;
+                for (int C = 0; C < Columns; ++C)
+                    Fetched.rows_[At].values_[C] = Query.Value(C + int(!Keys.isEmpty()));
+            }
+            if (Rc != SQLITE_DONE) Error = Query.Error();
+            return Fetched;
+        };
+    }
+
+    void TableModel::cachePage(int PageIndex, Page Fetched) const
+    {
         pages_.insert(PageIndex, std::move(Fetched));
         recent_.removeAll(PageIndex);
         recent_.append(PageIndex);
         while (recent_.size() > KeptPages) pages_.remove(recent_.takeFirst());
+    }
+
+    bool TableModel::fetchPage(int PageIndex) const
+    {
+        QString Error;
+        auto Page = pageReader(PageIndex)(reader_, Error);
+        if (!Error.isEmpty()) { pageError_ = Error; return false; }
+        cachePage(PageIndex, std::move(Page));
         return true;
+    }
+
+    bool TableModel::PrepareVisibleRow(int Index) const
+    {
+        const int N = Index / PageRows;
+        if (Index < 0 || Index >= rows_ || pages_.contains(N)) return true;
+        if (pageJobs_.contains(N) || failedPages_.contains(N)) return false;
+        auto Job = std::make_shared<WorkerJob>();
+        pageJobs_.insert(N, Job);
+        auto* Owner = const_cast<TableModel*>(this);
+        QThreadPool::globalInstance()->start([Owner, N, Job, Open = openWorker_, Read = pageReader(N), Generation = generation_] {
+            if (!Job->Begin()) return;
+            QString Error;
+            Page Fetched;
+            if (auto Db = Open(&Error); Db && Job->Attach(Db.get())) {
+                Fetched = Read(*Db, Error);
+                Job->Detach();
+            }
+            Job->Finish();
+            Job->Post([&] {
+                QMetaObject::invokeMethod(Owner, [Owner, N, Generation, Error, Fetched = std::move(Fetched)]() mutable {
+                    if (Generation != Owner->generation_) return;
+                    Owner->pageJobs_.remove(N);
+                    if (!Error.isEmpty() || Fetched.rows_.isEmpty()) {
+                        Owner->failedPages_.insert(N);
+                        emit Owner->Failed(Error);
+                        return;
+                    }
+                    if (!Owner->pages_.contains(N)) Owner->cachePage(N, std::move(Fetched));
+                    const int Last = qMin(Owner->rowCount(), (N + 1) * PageRows) - 1;
+                    emit Owner->dataChanged(Owner->index(N * PageRows, 0), Owner->index(Last, Owner->columnCount() - 1));
+                }, Qt::QueuedConnection);
+            });
+        });
+        return false;
     }
 
     const TableModel::Row* TableModel::row(int Index) const
@@ -520,7 +570,7 @@ namespace hc::sqlite
     {
         auto Flags = QAbstractTableModel::flags(Index);
         if (!Index.isValid() || !Editable()) return Flags;
-        if (data(Index, PendingRole).toInt() == int(PendingState::Deleted)) return Flags;
+        if (!edits_.isEmpty() && (!PrepareVisibleRow(Index.row()) || data(Index, PendingRole).toInt() == int(PendingState::Deleted))) return Flags;
         // 생성 열(GENERATED ALWAYS AS)은 값을 넣을 수 없다.
         if (Index.column() < source_.columns_.size() && source_.columns_[Index.column()].generated_) return Flags;
         return Flags | Qt::ItemIsEditable;

@@ -80,7 +80,7 @@ void EpubSourceEditor::ConfigurePreview(const WebProcessRuntime& Runtime,int Cha
     QTimer::singleShot(0,this,&EpubSourceEditor::alignPreview);
     reportPreview(tr("저장 전 미리보기 · 공통 읽기 설정 · 사용자 읽기 설정과 기록은 유지됩니다."));
     {AppSettings Settings;setPanelVisible("preview",Settings.value("epubEditor/layout/preview").toBool());}
-    previewTimer_.setSingleShot(true);previewTimer_.setInterval(650);
+    previewTimer_.setSingleShot(true);previewTimer_.setInterval(120);
     // Foreign Qt windows can receive activation while their HWND is reparented,
     // even with WS_EX_NOACTIVATE. Repair only a focus loss caused by our passive
     // candidate, or by the reader a reload replaces inside the shown preview's helper
@@ -137,13 +137,13 @@ void EpubSourceEditor::ConfigurePreview(const WebProcessRuntime& Runtime,int Cha
         const auto Identity=RevisionToken();
         if(Identity==previewEpochToken_) {
             // requestPreview() still settles a preview that is not current; it never retires one that is.
-            if(action("epubAutoPreview")->isChecked() && !previewClosing_ && !previewPanel_->isHidden())previewTimer_.start();
+            if(action("epubAutoPreview")->isChecked() && !previewClosing_ && !previewPanel_->isHidden() && !previewTimer_.isActive())previewTimer_.start();
             updateStatus();return;
         }
         previewEpochToken_=Identity;
         ++previewEpoch_;previewPending_=action("epubAutoPreview")->isChecked();if(previewCancel_ && (!nativeValidating_ || validationToken_!=RevisionToken() || previewCancel_!=validationCancel_))previewCancel_->store(true);
         if(previewCandidate_){auto* Old=std::exchange(previewCandidate_,nullptr);retirePreview(Old);}
-        if(action("epubAutoPreview")->isChecked() && !previewClosing_ && !previewPanel_->isHidden())previewTimer_.start();updateStatus();
+        if(action("epubAutoPreview")->isChecked() && !previewClosing_ && !previewPanel_->isHidden() && !previewTimer_.isActive())previewTimer_.start();updateStatus();
     });
     connect(&worker_,&QFutureWatcherBase::finished,this,[this]{if((action("epubAutoPreview")->isChecked() || previewMissing()) && !previewClosing_)previewTimer_.start();});
     connect(&previewWorker_,&QFutureWatcherBase::finished,this,[this]{

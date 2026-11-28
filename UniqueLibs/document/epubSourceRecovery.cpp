@@ -96,7 +96,7 @@ void EpubSourceEditor::modelLoaded(epub::EditModel Model) {
         pendingRecovery_.reset();ready_=!model_.Publication().isEmpty();setEnabled(true);setSourceReadOnly(false);recoveryError_=Error;reportDraft(tr("복구 내용 검사 실패: %1 · 현재 편집과 초안 파일을 유지합니다.").arg(Error));report(draftMessage_);emit StateChanged();return;
     }
     const bool First=model_.Publication().isEmpty();
-    model_=std::move(Model);ready_=!model_.Publication().isEmpty();error_=model_.Error();setEnabled(true);
+    model_=std::move(Model);refreshEditableResources();ready_=!model_.Publication().isEmpty();error_=model_.Error();setEnabled(true);
     report(ready_?tr("저장은 현재 EPUB을 갱신합니다. 다른 이름 저장으로 사본을 만들 수 있습니다. EPUBCheck 검사는 설정의 Java/JAR를 사용합니다."):error_);
     if(ready_) {
         if(!Restoring)sourceHashAtOpen_=QByteArray::fromHex(model_.Publication()["sourceSha256"].toString().toLatin1());

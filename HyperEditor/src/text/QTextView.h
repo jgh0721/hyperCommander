@@ -92,6 +92,7 @@ public:
     ScintillaEditorSettings::IndentGuideStyle indentGuideStyle() const;
     void setIndentGuideStyle(ScintillaEditorSettings::IndentGuideStyle style);
     int  selectedCharacterCount() const;
+    bool UpdatingTextMetrics() const { return updatingTextMetrics_; }
     int  lineCount() const;
     int  currentLine() const;
     int  currentColumn() const;
@@ -225,6 +226,7 @@ private:
     SearchOptions       m_searchOptions;
     std::atomic_int     m_openRequestId{0};
     int                 m_cachedLineCount = 1;
+    bool updatingTextMetrics_ = false;
     int                 m_cachedCurrentLine = 1;
     int                 m_cachedCurrentColumn = 1;
     class QTimer*       m_hotExitTimer = nullptr;
@@ -237,6 +239,7 @@ private:
     static constexpr int kExcludeStrikeIndicatorId = 22;
     static constexpr int kExcludeBorderIndicatorId = 23;
     QVector<QPair<int,int>> m_excludedRanges; // (startPos, length)
+    bool pendingFirstMatch_ = false;
     bool m_isSearching = false; // 검색 중 selectionChanged 무시 플래그
     class QTimer* m_searchDebounceTimer = nullptr;
     int m_currentMatchStart = -1;

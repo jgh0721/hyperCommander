@@ -267,7 +267,10 @@ MarkdownDocumentView::MarkdownDocumentView(QTextView *Source, const QString &Pat
         status_ = tr("갱신 대기");
         render_ = RenderState::Waiting;
         if (options_["autoPreview"].toBool(hc::defaults::edit::ViewValue("markdown/autoPreview").toBool()))
-            debounce_.start(renderDelay());
+            if (!debounce_.isActive()) {
+                deferredSince_.start();
+                debounce_.start(renderDelay());
+            }
         emit Changed();
     });
     connect(preview_, &MarkdownProcessView::Reported, this, &MarkdownDocumentView::report);

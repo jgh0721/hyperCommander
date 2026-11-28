@@ -196,6 +196,18 @@ namespace hc::sqlite
         barTimer_->setSingleShot(true);
         barTimer_->setInterval(120);
         connect(barTimer_, &QTimer::timeout, this, &QueryTab::updateStatementBar);
+        connect(editor_, &ITextEditorBackend::textEdited, this, [this](qint64 At) {
+            modifiedCache_.reset();
+            const auto First = std::lower_bound(statementRanges_.begin(), statementRanges_.end(), At,
+                [](const StatementRange& R, qint64 Pos) { return R.terminated_ && R.end_ < Pos; });
+            statementRanges_.erase(First, statementRanges_.end());
+            parsedEnd_ = statementRanges_.isEmpty() ? 0 : statementRanges_.back().end_;
+            markedFirst_ = -1;
+        });
+        connect(editor_, &ScintillaQtDirectBackend::DocumentReset, this, [this] {
+            modifiedCache_.reset();
+            statementRanges_.clear(); parsedEnd_ = 0; markedFirst_ = -1;
+        });
         connect(editor_, &ITextEditorBackend::cursorPositionChanged, this, [this] { barTimer_->start(); emit Changed(); });
         connect(editor_, &ITextEditorBackend::textChanged, this, [this] {
             barTimer_->start();
@@ -245,6 +257,18 @@ namespace hc::sqlite
         });
         connect(editor_, &ScintillaQtDirectBackend::charAdded, this, &QueryTab::charAdded);
         connect(editor_, &ScintillaQtDirectBackend::viewportScrolled, this, &QueryTab::hideCompletion);
+        connect(editor_, &ITextEditorBackend::textEdited, this, [this](qint64 At) {
+            modifiedCache_.reset();
+            const auto First = std::lower_bound(statementRanges_.begin(), statementRanges_.end(), At,
+                [](const StatementRange& R, qint64 Pos) { return R.terminated_ && R.end_ < Pos; });
+            statementRanges_.erase(First, statementRanges_.end());
+            parsedEnd_ = statementRanges_.isEmpty() ? 0 : statementRanges_.back().end_;
+            markedFirst_ = -1;
+        });
+        connect(editor_, &ScintillaQtDirectBackend::DocumentReset, this, [this] {
+            modifiedCache_.reset();
+            statementRanges_.clear(); parsedEnd_ = 0; markedFirst_ = -1;
+        });
         connect(editor_, &ITextEditorBackend::cursorPositionChanged, this, [this] {
             if (inserting_) return;
             if (CompletionVisible()) refreshCompletion();
@@ -393,7 +417,20 @@ namespace hc::sqlite
     }
 
     QString QueryTab::ToolTip() const { return file_.isEmpty() ? title_ : QDir::toNativeSeparators(file_); }
-    bool QueryTab::Modified() const { return !file_.isEmpty() ? Text() != savedText_ : !Text().trimmed().isEmpty() && Text() != savedText_; }
+    bool QueryTab::Modified() const
+    {
+        if (modifiedCache_) return *modifiedCache_;
+        const int Length = int(editor_->Send(SCI_GETLENGTH));
+        if (Length != savedBytes_ && (!file_.isEmpty() ||
+            !QString::fromUtf8(editor_->textRangeUtf8(0, int(editor_->Send(SCI_POSITIONBEFORE, qMin(Length, 256))))).trimmed().isEmpty()))
+        {
+            modifiedCache_ = true;
+            return true;
+        }
+        const auto Current = Text();
+        modifiedCache_ = Current != savedText_ && (!file_.isEmpty() || !Current.trimmed().isEmpty());
+        return *modifiedCache_;
+    }
     QString QueryTab::Text() const { return editor_->text(); }
 
     void QueryTab::SetText(const QString& Value)
@@ -432,12 +469,15 @@ namespace hc::sqlite
     void QueryTab::SetFile(const QString& Path)
     {
         file_ = Path;
+        modifiedCache_.reset();
         QFile File(Path);
         if (File.open(QIODevice::ReadOnly)) {
             const auto Bytes = File.readAll();
             const auto Text = QString::fromUtf8(Bytes.startsWith("\xEF\xBB\xBF") ? Bytes.mid(3) : Bytes);
             SetText(Text);
             savedText_ = Text;
+            savedBytes_ = int(Text.toUtf8().size());
+            modifiedCache_ = false;
         }
         emit Changed();
     }
@@ -451,6 +491,8 @@ namespace hc::sqlite
             return false;
         }
         savedText_ = Text();
+        savedBytes_ = int(editor_->Send(SCI_GETLENGTH));
+        modifiedCache_ = false;
         emit Changed();
         return true;
     }
@@ -694,13 +736,25 @@ namespace hc::sqlite
 
     void QueryTab::updateStatementBar()
     {
-        editor_->Send(SCI_MARKERDELETEALL, StatementMarker);
-        if (!preferences_.statementBar_) return;
-        const auto Ranges = SplitStatements(Text().toUtf8());
-        const int Index = StatementAt(Ranges, int(editor_->Send(SCI_GETCURRENTPOS)));
-        if (Index < 0) return;
+        if (!preferences_.statementBar_) {
+            editor_->Send(SCI_MARKERDELETEALL, StatementMarker);
+            markedFirst_ = markedLast_ = -1;
+            return;
+        }
+        const int Position = int(editor_->Send(SCI_GETCURRENTPOS));
+        ensureStatementAt(Position);
+        const auto& Ranges = statementRanges_;
+        const int Index = StatementAt(Ranges, Position);
+        if (Index < 0) {
+            editor_->Send(SCI_MARKERDELETEALL, StatementMarker);
+            markedFirst_ = markedLast_ = -1;
+            return;
+        }
         const int First = int(editor_->Send(SCI_LINEFROMPOSITION, Ranges[Index].bodyStart_));
         const int Last = int(editor_->Send(SCI_LINEFROMPOSITION, qMax(Ranges[Index].bodyStart_, Ranges[Index].bodyEnd_ - 1)));
+        if (First == markedFirst_ && Last == markedLast_) return;
+        editor_->Send(SCI_MARKERDELETEALL, StatementMarker);
+        markedFirst_ = First; markedLast_ = Last;
         for (int Line = First; Line <= Last; ++Line) editor_->Send(SCI_MARKERADD, Line, StatementMarker);
     }
 
@@ -829,21 +883,49 @@ namespace hc::sqlite
         return WorkTab::eventFilter(Watched, Event);
     }
 
+    void QueryTab::ensureStatementAt(int Caret) const
+    {
+        const int Length = int(editor_->Send(SCI_GETLENGTH));
+        if (parsedEnd_ >= Length || parsedEnd_ > Caret) return;
+        const int Start = parsedEnd_;
+        int End = int(qMin<qint64>(Length, qMax<qint64>(Start, Caret) + 4096));
+        for (;;) {
+            auto Parsed = SplitStatements(editor_->textRangeUtf8(Start, End));
+            // A quoted semicolon or an unfinished trigger at the window boundary cannot end a statement.
+            if (End != Length && !Parsed.isEmpty() && !Parsed.back().terminated_) Parsed.removeLast();
+            if (End == Length || (!Parsed.isEmpty() && Start + Parsed.back().end_ > Caret)) {
+                for (auto& Range : Parsed) {
+                    Range.start_ += Start; Range.end_ += Start;
+                    Range.bodyStart_ += Start; Range.bodyEnd_ += Start;
+                    statementRanges_.append(Range);
+                }
+                parsedEnd_ = End == Length ? Length : statementRanges_.back().end_;
+                return;
+            }
+            End = int(qMin<qint64>(Length, Start + 2LL * (End - Start)));
+        }
+    }
+
     QueryTab::StatementText QueryTab::statementAtCaret() const
     {
         // 커서가 든 문. ; 로 끝난 문 바로 뒤(공백)는 다음 문을 쓰는 중이다.
-        const auto Utf8 = Text().toUtf8();
         const int Caret = int(editor_->Send(SCI_GETCURRENTPOS));
-        int Start = 0, End = int(Utf8.size());
-        for (const auto& Range : SplitStatements(Utf8)) {
-            const bool Terminated = Range.bodyEnd_ > Range.bodyStart_ && Utf8[Range.bodyEnd_ - 1] == ';';
+        ensureStatementAt(Caret);
+        int Start = 0, End = int(editor_->Send(SCI_GETLENGTH));
+        const auto First = std::lower_bound(statementRanges_.cbegin(), statementRanges_.cend(), Caret,
+            [](const StatementRange& R, int Pos) { return R.terminated_ && R.end_ <= Pos; });
+        if (First != statementRanges_.cbegin()) Start = std::prev(First)->end_;
+        for (auto It = First; It != statementRanges_.cend(); ++It) {
+            const auto& Range = *It;
+            const bool Terminated = Range.terminated_;
             if (Terminated && Range.end_ <= Caret) { Start = Range.end_; continue; }
             if (Range.end_ >= Caret) { End = Range.end_; break; }
         }
         StatementText Result;
         Result.start_ = Start;
-        Result.text_ = QString::fromUtf8(Utf8.mid(Start, End - Start));
-        Result.caret_ = int(QString::fromUtf8(Utf8.mid(Start, Caret - Start)).size());
+        const auto Bytes = editor_->textRangeUtf8(Start, End);
+        Result.text_ = QString::fromUtf8(Bytes);
+        Result.caret_ = editor_->Send(SCI_COUNTCODEUNITS, Start, Caret);
         return Result;
     }
 

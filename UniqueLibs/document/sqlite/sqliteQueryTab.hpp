@@ -1,4 +1,5 @@
 ﻿#pragma once
+#include <optional>
 
 /// 고유 라이브러리
 #include "sqliteCompletion.hpp"
@@ -139,6 +140,10 @@ namespace hc::sqlite
         // 자동 완성 · 콜팁.
         struct StatementText { QString text_; int caret_ = 0, start_ = 0; };
         StatementText statementAtCaret() const;
+        void ensureStatementAt(int Caret) const;
+        mutable QVector<StatementRange> statementRanges_;
+        mutable int parsedEnd_ = 0;
+        int markedFirst_ = -1, markedLast_ = -1;
         void charAdded(int Character);
         void refreshCompletion();
         void hideCompletion();
@@ -164,6 +169,8 @@ namespace hc::sqlite
         QVector<StatementRange> runRanges_;
         QVector<RunStatement> running_Statements_;
         QString title_, file_, savedText_, lastNote_;
+        int savedBytes_ = 0;
+        mutable std::optional<bool> modifiedCache_;
         QStringList tables_, columns_, functions_;
         QList<HistoryEntry> executed_;
         QueryPreferences preferences_;

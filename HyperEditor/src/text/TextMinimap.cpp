@@ -20,6 +20,26 @@
 
 /// 외부 라이브러리
 #include <Scintilla.h>
+#include <forward_list>
+#include <map>
+#include "ScintillaTypes.h"
+#include "ILoader.h"
+#include "ILexer.h"
+#include "Debugging.h"
+#include "CharacterCategoryMap.h"
+#include "Position.h"
+#include "SplitVector.h"
+#include "Partitioning.h"
+#include "RunStyles.h"
+#include "CellBuffer.h"
+#include "PerLine.h"
+#include "CharClassify.h"
+#include "Decoration.h"
+#include "CaseFolder.h"
+#include "Document.h"
+#include <QFutureWatcher>
+#include <QPromise>
+#include <QtConcurrentRun>
 
 /// 선언 헤더파일들
 
@@ -84,7 +104,7 @@ TextMinimap::TextMinimap(QTextView* View, ScintillaQtDirectBackend* Backend)
     ReloadSettings();
 }
 
-TextMinimap::~TextMinimap() = default;
+TextMinimap::~TextMinimap() { if (searchStop_) searchStop_->store(true); }
 
 TextMinimapWidget* TextMinimap::Column() const { return column_; }
 TextOverviewRuler* TextMinimap::Ruler() const { return ruler_; }
@@ -283,6 +303,7 @@ void TextMinimap::documentReset()
 void TextMinimap::textEdited(qint64 Position, qint64 Removed, qint64 Inserted)
 {
     ++revision_;
+    if (searchStop_) searchStop_->store(true);
     renderer_.TextEdited(Position, Removed, Inserted);
     const int First = source_->LineFromPosition(Position);
     const int Last = source_->LineFromPosition(Position + Inserted);
@@ -437,7 +458,7 @@ void TextMinimap::work()
     QElapsedTimer Clock;
     Clock.start();
     bool More = false;
-    if (search_.Active() && !search_.Complete()) {
+    if (!searchStop_ && !searchTimer_.isActive() && search_.Active() && !search_.Complete()) {
         if (search_.Step(*source_, Clock, SliceMs)) {
             emit SearchFinished(search_.Count());
             repaint();
@@ -479,12 +500,59 @@ void TextMinimap::RunSearch(const QString& Text, int Flags, qint64 Start, qint64
     Key.end_ = End;
     const qint64 Length = source_->Length();
     search_.Start(Key, Length, source_->LineCount());
+    if (searchStop_) searchStop_->store(true);
+    searchStop_.reset();
+    const auto EndPosition = End < 0 ? Length : qMin(Length, End);
+    if (EndPosition - Start >= 256 * 1024 && backend_->Send(SCI_GETCODEPAGE) == SC_CP_UTF8) {
+        const auto Snapshot = backend_->CaptureTextSnapshot();
+        const auto Stop = searchStop_ = std::make_shared<std::atomic_bool>(false);
+        auto* Watcher = new QFutureWatcher<TextMinimapSearch>(this);
+        connect(Watcher, &QFutureWatcherBase::resultReadyAt, this, [this, Watcher, Stop, Key](int Index) {
+            if (Stop->load() || revision_ != Key.revision_ || source_->DocumentId() != Key.document_) return;
+            auto Result = Watcher->resultAt(Index);
+            if (!Result.Complete()) {
+                const auto Hit = Result.Hits().first();
+                emit FirstMatchReady(int(Hit.start_), int(Hit.end_ - Hit.start_));
+                return;
+            }
+            search_ = std::move(Result);
+            emit SearchFinished(search_.Count());
+            repaint();
+        });
+        connect(Watcher, &QFutureWatcherBase::finished, Watcher, &QObject::deleteLater);
+        Watcher->setFuture(QtConcurrent::run([Snapshot, Stop, Key, EndPosition, Result = search_](QPromise<TextMinimapSearch>& Promise) mutable {
+            if (Stop->load()) return;
+            Scintilla::Internal::Document Doc(Scintilla::DocumentOption::StylesNone);
+            Doc.SetDBCSCodePage(SC_CP_UTF8);
+            Doc.SetUndoCollection(false);
+            Doc.SetCaseFolder(std::make_unique<Scintilla::Internal::CaseFolderUnicode>());
+            Snapshot.ForEach([&](std::string_view Part) { if (!Stop->load()) Doc.InsertString(Doc.Length(), Part); });
+            for (Sci::Position At = Key.start_; !Stop->load() && At < EndPosition;) {
+                Sci::Position Size = Key.text_.size();
+                Sci::Position Found;
+                try {
+                    Found = Doc.FindText(At, EndPosition, Key.text_.constData(), static_cast<Scintilla::FindOption>(Key.flags_), &Size);
+                } catch (const Scintilla::Internal::RegexError&) {
+                    break;
+                }
+                if (Found < 0 || Found >= EndPosition) break;
+                if (Size <= 0) { At = Doc.NextPosition(Found, 1); continue; }
+                Result.RecordMatch(Found, Found + Size, int(Doc.SciLineFromPosition(Found)));
+                if (Result.Count() == 1) Promise.addResult(Result);
+                At = Found + Size;
+            }
+            Result.Finish();
+            if (!Stop->load()) Promise.addResult(std::move(Result));
+        }));
+    }
     scheduleWork();
     repaint();
 }
 
 void TextMinimap::ClearSearch()
 {
+    if (searchStop_) searchStop_->store(true);
+    searchStop_.reset();
     searchTimer_.stop();
     search_.Clear();
     repaint();

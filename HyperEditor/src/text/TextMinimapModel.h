@@ -168,6 +168,8 @@ public:
         bool operator==(const Key&) const = default;
     };
 
+    void RecordMatch(qint64 Start, qint64 End, int Line);
+    void Finish() { complete_ = true; }
     void Start(const Key& Search, qint64 DocumentLength, int LineCount);
     void Clear();
     // Returns true when the whole range was searched.

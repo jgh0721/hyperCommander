@@ -3147,6 +3147,17 @@ private slots:
         QTRY_COMPARE(View.State()["presentedPage"].toInt(),0); QTRY_VERIFY(!View.IsBusy());
         View.Cancel(); QTRY_VERIFY(!View.IsBusy());
     }
+    void pageKeysDuringBookOpen()
+    {
+        QTemporaryDir Root;
+        for (int I = 0; I < 4; ++I)
+            QVERIFY(Picture(Qt::red, {80, 120}).save(Root.filePath(QString::number(I) + ".png")));
+        ImageReadingView View; View.SetPrivate(true); View.resize(800, 600); View.show();
+        View.OpenPath(Root.path(), {}, ImageReadingView::Single);
+        View.Move(1, true); View.Move(1, true); View.Move(-1, true);
+        QTRY_COMPARE_WITH_TIMEOUT(View.State()["presentedPage"].toInt(-1), 1, 15000);
+    }
+
     void comicHeaderUsesTransformedDimensions()
     {
         QTemporaryDir Root;

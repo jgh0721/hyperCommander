@@ -93,6 +93,7 @@ namespace hc::sqlite
         };
         void SetReadOnly(bool ReadOnly);
         bool Editable() const;
+        bool PrepareVisibleRow(int Index) const;
         PendingSummary Pending() const;
         bool HasPending() const { return !edits_.isEmpty() || !inserted_.isEmpty(); }
         Qt::ItemFlags flags(const QModelIndex& Index) const override;
@@ -122,6 +123,11 @@ namespace hc::sqlite
         QString fromClause() const;
         const Row* row(int Index) const;
         bool fetchPage(int PageIndex) const;
+        using ReadPage = std::function<Page(Connection&, QString&)>;
+        ReadPage pageReader(int PageIndex) const;
+        void cachePage(int Index, Page Fetched) const;
+        mutable QHash<int, std::shared_ptr<WorkerJob>> pageJobs_;
+        mutable QSet<int> failedPages_;
         QString rowKey(const Row& Item) const;
         bool rowidAlias(int Column) const;
         QString tableText() const;

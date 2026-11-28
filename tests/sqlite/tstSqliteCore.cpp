@@ -941,6 +941,12 @@ private slots:
         QVERIFY(Loaded.wait(10000));
         QCOMPARE(Model.rowCount(), 5000);
         QCOMPARE(Model.columnCount(), 4);
+        QSignalSpy PageReady(&Model, &QAbstractItemModel::dataChanged);
+        QVERIFY(!Model.PrepareVisibleRow(4999));
+        QVERIFY(!Model.PrepareVisibleRow(4998));
+        QVERIFY(PageReady.wait(5000));
+        QCOMPARE(PageReady.size(), 1);
+        QVERIFY(Model.PrepareVisibleRow(4999));
         QCOMPARE(Model.index(4999, 0).data(ValueRole).toLongLong(), 5000);
         QCOMPARE(Model.index(2600, 1).data().toString(), QStringLiteral("track 2601"));
         QCOMPARE(Model.index(6, 2).data(MismatchRole).toBool(), true);

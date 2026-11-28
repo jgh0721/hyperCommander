@@ -19,6 +19,7 @@
 
 /// 플랫폼/프레임워크 헤더파일( Windows, Boost, Qt, ... )
 #include <QRegularExpression>
+#include <algorithm>
 
 namespace hc::sqlite
 {
@@ -58,8 +59,9 @@ namespace hc::sqlite
         const int Size = int(Utf8.size());
         const bool Complete = Runtime::Load();
         int Start = 0;
-        const auto Push = [&](int End) {
+        const auto Push = [&](int End, bool Terminated) {
             StatementRange Range;
+            Range.terminated_ = Terminated;
             Range.start_ = Start;
             Range.end_ = End;
             Range.bodyStart_ = SkipLeading(Utf8, Start, End);
@@ -87,21 +89,21 @@ namespace hc::sqlite
                 ++At;
             } else if (Ch == ';') {
                 const auto Chunk = Utf8.mid(Start, At + 1 - Start);
-                if (!Complete || sqlite3_complete(Chunk.constData())) Push(At + 1);
+                if (!Complete || sqlite3_complete(Chunk.constData())) Push(At + 1, true);
             }
         }
-        if (Start < Size) Push(Size);
+        if (Start < Size) Push(Size, false);
         return Result;
     }
 
     int StatementAt(const QVector<StatementRange>& Ranges, int Position)
     {
-        int Before = -1;
-        for (int Index = 0; Index < Ranges.size(); ++Index) {
-            if (Position >= Ranges[Index].bodyStart_ && Position <= Ranges[Index].end_) return Index;
-            if (Ranges[Index].end_ <= Position) Before = Index;
-        }
-        return Before >= 0 ? Before : (Ranges.isEmpty() ? -1 : 0);
+        if (Ranges.isEmpty()) return -1;
+        const auto It = std::lower_bound(Ranges.cbegin(), Ranges.cend(), Position,
+            [](const StatementRange& Range, int Pos) { return Range.end_ < Pos; });
+        if (It == Ranges.cend()) return int(Ranges.size()) - 1;
+        const int Index = int(It - Ranges.cbegin());
+        return Position >= It->bodyStart_ ? Index : qMax(0, Index - 1);
     }
 
     bool IsUnboundedWrite(const QString& Statement)

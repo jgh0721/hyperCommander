@@ -286,6 +286,13 @@ void TextMinimapSearch::Clear()
     complete_ = true;
 }
 
+void TextMinimapSearch::RecordMatch(qint64 Start, qint64 End, int Line)
+{
+    if (hits_.size() < StoredLimit) hits_.append({Start, End, Line});
+    ++density_[qBound(0, int(qint64(Line) * DensityBins / lines_), DensityBins - 1)];
+    ++count_;
+}
+
 bool TextMinimapSearch::Step(const TextMinimapSource& Source, const QElapsedTimer& Clock, qint64 BudgetMs)
 {
     if (complete_)
@@ -310,10 +317,7 @@ bool TextMinimapSearch::Step(const TextMinimapSource& Source, const QElapsedTime
             continue;
         }
         const int Line = Source.LineFromPosition(Found);
-        if (hits_.size() < StoredLimit)
-            hits_.append({Found, MatchEnd, Line});
-        ++density_[qBound(0, int(qint64(Line) * DensityBins / lines_), DensityBins - 1)];
-        ++count_;
+        RecordMatch(Found, MatchEnd, Line);
         cursor_ = MatchEnd;
     }
     complete_ = true;

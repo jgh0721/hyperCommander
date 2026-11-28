@@ -327,7 +327,10 @@ namespace hc::document
             });
             connect(Backend, &ScintillaQtDirectBackend::DocumentReset, this, [this] { textSnapshot_.reset(); });
             connect(text_,&QTextView::ContentChanged,this,[this]{emit ContentChanged();});
-            connect(text_,&QTextView::statusChanged,this,&DocumentViewPane::ViewStateChanged);
+            connect(text_, &QTextView::statusChanged, this, [this] {
+                if (text_->UpdatingTextMetrics()) emit TextMetricsChanged();
+                else emit ViewStateChanged();
+            });
             // Encoding, line ending and indentation are status-bar pickers and 텍스트(X) submenus (no toolbar combos).
             modeMenu_=new QMenu(contribution_.menuTitle_,this);modeMenu_->setObjectName("textModeMenu");
             buildTextChrome(modeMenu_,true);buildTextViewItems(true);contribution_.menu_=modeMenu_;

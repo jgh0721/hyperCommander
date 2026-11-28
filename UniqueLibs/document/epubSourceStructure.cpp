@@ -34,6 +34,7 @@ void EpubSourceEditor::setupStructure() {
     });
 }
 void EpubSourceEditor::refreshResources(const QString& Preferred) {
+    refreshEditableResources();
     const auto Publication=model_.Publication();const auto Spine=Publication["spine"].toArray();QStringList Paths;for(const auto& Value:Spine)Paths.append(Value.toObject()["path"].toString());
     const auto PreviousPaths=property("epubSpinePaths").toStringList();const int PreviousChapter=previewSnapshot()["state"].toObject()["chapterIndex"].toInt(previewRestoreChapter_);const auto PreviousPath=PreviousChapter>=0 && PreviousChapter<PreviousPaths.size()?PreviousPaths[PreviousChapter]:QString{};
     int Chapter=Paths.indexOf(Preferred);if(Chapter<0)Chapter=Paths.indexOf(PreviousPath);if(Chapter<0 && !Paths.isEmpty())Chapter=qBound(0,PreviousChapter,Paths.size()-1);

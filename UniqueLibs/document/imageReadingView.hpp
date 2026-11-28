@@ -174,6 +174,7 @@ class ImageReadingView final : public QAbstractScrollArea
     bool cover_ = hc::defaults::edit::ViewValue("imageView/comic/coverAlone").toBool();
     bool split_ = hc::defaults::edit::ImageReading()["split"].toBool();
     bool automaticNext_ = hc::defaults::edit::ImageReading()["automaticNext"].toBool();
+    QList<QPair<int, bool>> pendingMoves_;
     bool volumePending_ = false, rebuilding_ = false;
     double zoom_ = hc::defaults::edit::ImageReading()["zoom"].toDouble();
     double brightness_ = hc::defaults::edit::ImageReading()["brightness"].toDouble();

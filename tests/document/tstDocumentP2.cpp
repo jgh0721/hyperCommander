@@ -61,6 +61,20 @@ QJsonObject Native(HWND Viewer,HMODULE Module,const QJsonObject& Request){using 
 class DocumentP2Tests final:public QObject {
 Q_OBJECT
 private slots:
+void repeatedPdfSearchTracksDocumentAndTerm() {
+    QPDFView View;
+    QVERIFY(View.LoadContent(PdfFixture(200), "search.pdf"));
+    View.searchText("search");
+    QCOMPARE(View.totalSearchResultCount(), 200);
+    QElapsedTimer Clock; Clock.start();
+    for (int I = 0; I < 20; ++I) View.searchNext();
+    qInfo() << "200-page cached next, average ms" << Clock.nsecsElapsed() / 20e6;
+    QCOMPARE(View.currentPage(), 20);
+    View.searchPrev(); QCOMPARE(View.currentPage(), 19);
+    View.searchText("P2"); QCOMPARE(View.totalSearchResultCount(), 200);
+    QVERIFY(View.LoadContent(PdfFixture(2), "other.pdf"));
+    View.searchText("P2"); QCOMPARE(View.totalSearchResultCount(), 2);
+}
 void continuousPdfBeyondWidgetLimitReachesLastPage(){
     QPDFView View;View.resize(800,600);View.setSidebarPosition(QPDFView::SidebarHidden);
     QVERIFY(View.LoadContent(PdfFixture(1800,14400),"very-tall.pdf"));

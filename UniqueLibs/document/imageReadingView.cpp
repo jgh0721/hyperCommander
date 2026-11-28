@@ -210,6 +210,7 @@ ImageReadingView::~ImageReadingView()
 void ImageReadingView::OpenPath(const QString &Path, const QString &Entry, int RequestedMode)
 {
     Cancel();
+    pendingMoves_.clear();
     volumePending_ = true;
     const auto Generation = bookGeneration_;
     const auto Stop = bookStop_;
@@ -227,13 +228,16 @@ void ImageReadingView::OpenPath(const QString &Path, const QString &Entry, int R
                 volumePending_ = false;
                 if (!Result.HasValue())
                 {
+                    pendingMoves_.clear();
                     error_ = QString::fromStdString(Result.Failure().code_);
                     changed();
                     return;
                 }
+                const auto Moves = std::exchange(pendingMoves_, {});
                 Load(Result.Value().first, {}, Result.Value().second);
                 if (RequestedMode >= 0)
                     SetMode(Mode(RequestedMode));
+                for (const auto& MoveKey : Moves) Move(MoveKey.first, MoveKey.second);
             });
     Watcher->setFuture(QtConcurrent::run(imagePool_.get(),
         [Path, Entry, Stop]() -> OpenResult
@@ -376,7 +380,7 @@ void ImageReadingView::beginTransition()
 {
     if (!transitionPending_) transitionClock_.start();
     transitionPending_ = true;
-    QTimer::singleShot(150, this, [this] { if (transitionPending_) viewport()->update(); });
+    viewport()->update();
 }
 void ImageReadingView::invalidateRenders()
 {
@@ -403,6 +407,7 @@ void ImageReadingView::RetryPage()
 
 void ImageReadingView::Cancel()
 {
+    pendingMoves_.clear();
     adjustmentPreview_.reset();
     for (const auto& Stop : sourceStops_) Stop->request_stop();
     sourceStops_.clear();
@@ -909,24 +914,38 @@ bool ImageReadingView::paintGroup(QPainter &Painter)
             QTimer::singleShot(0,this,[this,Generation] { if(Generation==generation_){emit FramePresented(presentedPage_);emit Changed();} });
         }
     }
-    // On the initial open there is no previous group to preserve. Show the
-    // available pixels while high-quality tiles are prepared, for every codec.
-    // Page turns still keep the previous complete group until atomic replacement.
-    if(presentedTiles_.isEmpty() && layoutReady(index_)) {
-        for(const auto& P:Places) {
-            auto Preview=previews_.value(P.page_);
-            if(Preview.isNull())if(const auto* Page=pageSource(P.page_))Preview=Page->image_;
-            if(!Preview.isNull())Painter.drawImage(P.rect_,Preview);
+    bool PreviewShown = false;
+    const bool PreviewColorsMatch = brightness_ == 0 && contrast_ == 1 && gamma_ == 1 && sharpness_ == 0 && !grayscale_ && !invert_;
+    if (!Ready && PreviewColorsMatch && layoutReady(index_) && (presentedTiles_.isEmpty() || presentedPage_ != index_)) {
+        // Switch the whole spread together as soon as all its source previews are available.
+        QList<QImage> Frames;
+        for (const auto& P : Places) {
+            auto Frame = previews_.value(P.page_);
+            if (Frame.isNull()) if (const auto* Page = pageSource(P.page_)) Frame = Page->image_;
+            if (Frame.isNull()) break;
+            Frames.append(Frame);
+        }
+        if (!Frames.isEmpty() && Frames.size() == Places.size()) {
+            for (int I = 0; I < Frames.size(); ++I) {
+                const auto& P = Places[I];
+                const auto& Frame = Frames[I];
+                const auto Size = sizes_[P.page_];
+                const qreal X = qreal(Frame.width()) / qMax(1, Size.width());
+                const qreal Y = qreal(Frame.height()) / qMax(1, Size.height());
+                Painter.drawImage(P.rect_, Frame, QRectF(P.crop_.x()*X, P.crop_.y()*Y, P.crop_.width()*X, P.crop_.height()*Y));
+            }
+            PreviewShown = true;
         }
     }
-    for (const auto& Tile : presentedTiles_) Painter.drawImage(Tile.rect_,Tile.image_);
+    if (!PreviewShown)
+        for (const auto& Tile : presentedTiles_) Painter.drawImage(Tile.rect_,Tile.image_);
     if (!Error.isEmpty()) {
         transitionPending_=false;
         const QRect Banner(0,0,viewport()->width(),64);Painter.fillRect(Banner,palette().brush(QPalette::Base));
         Painter.setPen(palette().color(QPalette::Text));
         Painter.drawText(Banner.adjusted(8,2,-8,-2),Qt::AlignLeft|Qt::AlignVCenter|Qt::TextWordWrap,
             tr("%1 페이지를 읽지 못했습니다. 다시 읽거나 다른 페이지로 이동할 수 있습니다. %2").arg(index_+1).arg(Error));
-    } else if (transitionPending_ && transitionClock_.elapsed() >= 150) {
+    } else if (transitionPending_ && !PreviewShown && presentedPage_ != index_) {
         // A small centred capsule: the top edge belongs to the full screen controls.
         const auto Text = tr("%1 페이지 불러오는 중…").arg(index_+1);
         const QFontMetrics Metrics(Painter.font());
@@ -1205,8 +1224,11 @@ QStringList ImageReadingView::PageNames() const
 }
 void ImageReadingView::Move(int Direction, bool OnePage)
 {
-    if (!book_ || volumePending_)
+    if (volumePending_) {
+        pendingMoves_.append({Direction, OnePage});
         return;
+    }
+    if (!book_) return;
     if (mode_ == Webtoon && !OnePage)
     {
         const auto Before = verticalScrollBar()->value();
@@ -1280,6 +1302,7 @@ void ImageReadingView::OpenVolume(int Direction)
                 volumePending_ = false;
                 if (Candidates.isEmpty())
                 {
+                    pendingMoves_.clear();
                     error_ = tr("이어서 읽을 권이 없습니다.");
                     changed();
                     return;
@@ -1290,7 +1313,7 @@ void ImageReadingView::OpenVolume(int Direction)
                     bool Ok = false;
                     Path = hc::ui::InputDialog::getItem(this, Direction > 0 ? tr("다음 권 선택") : tr("이전 권 선택"), tr("같은 권의 후보가 여러 개입니다."),
                                                  Candidates, 0, false, &Ok);
-                    if (!Ok) { emit Changed(); return; }
+                    if (!Ok) { pendingMoves_.clear(); emit Changed(); return; }
                 }
                 openVolumePath(Path);
             });
@@ -1313,13 +1336,16 @@ void ImageReadingView::openVolumePath(const QString &Path)
                 volumePending_ = false;
                 if (!Result.HasValue())
                 {
+                    pendingMoves_.clear();
                     error_ = QString::fromStdString(Result.Failure().code_);
                     changed();
                     return;
                 }
+                const auto Moves = std::exchange(pendingMoves_, {});
                 Load(Result.Value());
                 GoTo(0);
                 emit VolumeChanged(Path);
+                for (const auto& MoveKey : Moves) Move(MoveKey.first, MoveKey.second);
             });
     Watcher->setFuture(QtConcurrent::run(imagePool_.get(),
         [Path, Stop]

@@ -593,6 +593,8 @@ QPDFView::RotationAngle QPDFView::currentPageRotation() const
 void QPDFView::setModifiedState(bool modified)
 {
     if(modified){renderSnapshot_.clear();renderHasEdits_=true;}
+    matchesValid_ = false;
+    cachedMatches_.clear();
     m_modified=modified; emit modifiedChanged(modified); emit ContentChanged();
 }
 
@@ -1297,6 +1299,7 @@ void QPDFView::loadBookmarkChildren(FPDF_BOOKMARK parent, QTreeWidgetItem* paren
 // ═══════════════════════════════════════════════════════════
 void QPDFView::searchText(const QString& text)
 {
+    if (m_searchText != text) matchesValid_ = false;
     m_searchText = text;
     m_searchPage = m_currentPage;
     m_searchMatchStart = -1;
@@ -1317,7 +1320,7 @@ void QPDFView::searchNext()
 {
     if (m_searchText.isEmpty() || !m_document) return;
 
-    const QVector<SearchResult> allResults = findAllSearchResults();
+    const auto& allResults = findAllSearchResults();
     if (allResults.isEmpty()) {
         clearSearchHighlights();
         m_searchMatchStart = -1;
@@ -1354,7 +1357,7 @@ void QPDFView::searchPrev()
 {
     if (m_searchText.isEmpty() || !m_document) return;
 
-    const QVector<SearchResult> allResults = findAllSearchResults();
+    const auto& allResults = findAllSearchResults();
     if (allResults.isEmpty()) {
         clearSearchHighlights();
         m_searchMatchStart = -1;
@@ -1435,32 +1438,27 @@ QVector<QPDFView::SearchResult> QPDFView::findSearchResultsOnPage(int pageIndex)
     return results;
 }
 
-QVector<QPDFView::SearchResult> QPDFView::findAllSearchResults() const
+const QVector<QPDFView::SearchResult>& QPDFView::findAllSearchResults()
 {
-    QVector<SearchResult> results;
-    if (!m_document || m_searchText.isEmpty() || m_pageCount <= 0)
-        return results;
-
-    for (int pageIndex = 0; pageIndex < m_pageCount; ++pageIndex) {
-        const QVector<SearchResult> pageResults = findSearchResultsOnPage(pageIndex);
-        results.reserve(results.size() + pageResults.size());
-        for (const SearchResult& result : pageResults)
-            results.append(result);
+    if (!matchesValid_) {
+        cachedMatches_.clear();
+        if (m_document && !m_searchText.isEmpty())
+            for (int Page = 0; Page < m_pageCount; ++Page)
+                cachedMatches_.append(findSearchResultsOnPage(Page));
+        matchesValid_ = true;
     }
-    return results;
+    return cachedMatches_;
 }
 
 int QPDFView::searchResultIndexFor(const QVector<SearchResult>& results, int pageIndex, int startIndex) const
 {
-    if (pageIndex < 0 || startIndex < 0)
-        return -1;
-
-    for (int i = 0; i < results.size(); ++i) {
-        const SearchResult& result = results.at(i);
-        if (result.pageIndex == pageIndex && result.startIndex == startIndex)
-            return i;
-    }
-    return -1;
+    const auto Key = std::pair{pageIndex, startIndex};
+    const auto It = std::lower_bound(results.cbegin(), results.cend(), Key,
+        [](const SearchResult& Item, const auto& Position) {
+            return std::pair{Item.pageIndex, Item.startIndex} < Position;
+        });
+    return It != results.cend() && It->pageIndex == pageIndex && It->startIndex == startIndex
+        ? int(It - results.cbegin()) : -1;
 }
 
 void QPDFView::applySearchResultSelection(const QVector<SearchResult>& results, int resultIndex)
@@ -1489,7 +1487,11 @@ void QPDFView::applySearchResultSelection(const QVector<SearchResult>& results, 
 
 void QPDFView::updateSearchHighlights(int pageIndex, int activeStartIndex)
 {
-    m_searchHighlights = findSearchResultsOnPage(pageIndex);
+    const auto First = std::lower_bound(cachedMatches_.cbegin(), cachedMatches_.cend(), pageIndex,
+        [](const SearchResult& Match, int Page) { return Match.pageIndex < Page; });
+    m_searchHighlights.clear();
+    for (auto It = First; It != cachedMatches_.cend() && It->pageIndex == pageIndex; ++It)
+        m_searchHighlights.append(*It);
     if (activeStartIndex >= 0)
         m_searchMatchStart = activeStartIndex;
 }

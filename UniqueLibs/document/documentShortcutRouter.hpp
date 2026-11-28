@@ -27,6 +27,19 @@ public:
         pending_ = {}; timeout_.stop();
         const auto Error = DocumentShortcutRegistry::Validate(Stored);
         bindings_ = DocumentShortcutRegistry::Bindings(Error.isEmpty() ? Stored : QJsonObject{});
+        candidates_.clear();
+        const auto Aliases = hc::defaults::edit::ShortcutAliases();
+        for (const auto& Item : DocumentShortcutRegistry::Commands()) {
+            const auto Binding = DocumentShortcutRegistry::NormalizeNavigationKeys(
+                QKeySequence::fromString(bindings_[Item.id_].toString(), QKeySequence::PortableText));
+            const auto Add = [&](const QKeySequence& Keys, bool Executes) {
+                if (!Keys.isEmpty()) candidates_[Keys[0].toCombined()].append(Candidate{Item.id_, Keys, Executes});
+            };
+            Add(Binding, true);
+            const auto Default = DocumentShortcutRegistry::NormalizeNavigationKeys(QKeySequence(Item.key_));
+            if (Binding != Default) Add(Default, false);
+            Add(QKeySequence(Aliases.value(Item.id_)), Binding == Default);
+        }
         for (auto It = actions_.begin(); It != actions_.end(); ++It) if (It.value())
             It.value()->setShortcut(QKeySequence::fromString(bindings_[It.key()].toString(), QKeySequence::PortableText));
         return Error;
@@ -48,19 +61,14 @@ protected:
         if (Combination.key() == Qt::Key_Backtab) Combination = QKeyCombination(Combination.keyboardModifiers() | Qt::ShiftModifier, Qt::Key_Tab);
         const auto Sequence = pending_.isEmpty() ? QKeySequence(Combination) : QKeySequence(pending_[0], Combination);
         QAction* Exact = nullptr; bool Partial = false, Owned = false;
-        for (const auto& Item : DocumentShortcutRegistry::Commands()) {
-            if (eligible_ && !eligible_(Item.id_, Widget)) continue;
-            const auto Binding = DocumentShortcutRegistry::NormalizeNavigationKeys(QKeySequence::fromString(bindings_[Item.id_].toString(), QKeySequence::PortableText));
-            const auto Match = Binding.isEmpty() ? QKeySequence::NoMatch : Sequence.matches(Binding);
-            if (Match == QKeySequence::ExactMatch) { Exact = actions_.value(Item.id_); Owned = true; }
-            if (Match == QKeySequence::PartialMatch) Partial = true;
-            // An unbound or rebound command must not fall through to Scintilla's
-            // control-character aliases or QTabWidget's built-in tab switching.
-            if (pending_.isEmpty() && Sequence == DocumentShortcutRegistry::NormalizeNavigationKeys(QKeySequence(Item.key_))) Owned = true;
-            const auto Aliases = hc::defaults::edit::ShortcutAliases();
-            if (pending_.isEmpty() && Aliases.contains(Item.id_) && Sequence == QKeySequence(Aliases[Item.id_])) {
-                Owned = true; if (Binding == QKeySequence(Item.key_)) Exact = actions_.value(Item.id_);
-            }
+        const auto Candidates = candidates_.constFind(Sequence[0].toCombined());
+        if (Candidates != candidates_.cend()) for (const auto& Item : *Candidates) {
+            const auto Match = Sequence.matches(Item.keys_);
+            if (Match == QKeySequence::NoMatch || (eligible_ && !eligible_(Item.id_, Widget))) continue;
+            if (Match == QKeySequence::ExactMatch) {
+                Owned = true;
+                if (Item.executes_) Exact = actions_.value(Item.id_);
+            } else if (Item.executes_) Partial = true;
         }
         if (!Owned && !Partial && pending_.isEmpty()) return false;
         if (Event->type() == QEvent::ShortcutOverride) { Event->accept(); return true; }
@@ -74,6 +82,8 @@ private:
     QMap<QString, QPointer<QAction>> actions_;
     QJsonObject bindings_;
     QKeySequence pending_;
+    struct Candidate { QString id_; QKeySequence keys_; bool executes_; };
+    QHash<int, QList<Candidate>> candidates_;
     QTimer timeout_;
     std::function<bool(const QString&, QWidget*)> eligible_;
 };

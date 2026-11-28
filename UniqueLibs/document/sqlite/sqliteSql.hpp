@@ -13,6 +13,7 @@ namespace hc::sqlite
     {
         int start_ = 0, end_ = 0;           // [start, end) — 끝의 ; 까지.
         int bodyStart_ = 0, bodyEnd_ = 0;   // 앞뒤 공백 · 주석을 뺀 범위(거터 막대 · 실행 범위).
+        bool terminated_ = false;
         bool Empty() const { return bodyEnd_ <= bodyStart_; }
     };
 

@@ -152,7 +152,9 @@ private:
     QFutureWatcher<StructureOutput> structureWorker_;std::shared_ptr<std::atomic_bool> structureCancel_;
     QString structureError_;bool structuring_=false;
     QJsonArray tocDraft_;QByteArray tocDraftToken_;
-    void setupStructure();bool structure(QJsonObject Request);void refreshResources(const QString& Preferred);
+    void setupStructure();bool structure(QJsonObject Request);QJsonArray editableResources_;
+    void refreshEditableResources();
+    void refreshResources(const QString& Preferred);
     void addImageResource(const QString& Chapter={});void convertImageResource(const QString& Path);void addChapterResource(const QString& After={});QString nextChapterPath()const;void editNavigation();
     void renameResource(const QString& Path);void removeResource(const QString& Path);void moveChapter(const QString& Path,int Delta);
     void setupValidation();void nativeDiagnostic(const epub::EditOutput& Result);
