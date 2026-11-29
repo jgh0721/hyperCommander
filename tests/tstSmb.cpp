@@ -11347,7 +11347,12 @@ private slots:
         // A held arrow continues across replacement editors without key releases.
         // Keep this traversal independent of asynchronous filesystem resorting.
         QTest::keyPress(Input(), Qt::Key_Down);
-        QTRY_VERIFY(Input() && Input()->text() == "b.txt");
+        QVERIFY(QApplication::focusWidget());
+        QTest::keyClick(QApplication::focusWidget(), Qt::Key_Home);
+        QVERIFY(Input() && Input()->hasFocus()); QCOMPARE(Input()->text(), QString("b.txt"));
+        QVERIFY(!Input()->hasSelectedText()); QCOMPARE(Input()->cursorPosition(), 0);
+        QTest::qWait(100); // Let deferred grid focus notifications and editor positioning run.
+        QVERIFY(Input() && Input()->hasFocus()); QCOMPARE(Input()->text(), QString("b.txt"));
         for (const auto& Name : {"c.txt"}) {
             qInfo() << "Repeat down from" << Input()->text() << "to" << Name;
             RepeatKey(Qt::Key_Down);
@@ -11368,8 +11373,12 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(Input() && Input()->text() == "b.txt", 15000);
         QCOMPARE(Input()->selectedText(), QString("b"));
         Input()->setText("b-renamed.txt"); QTest::keyClick(Input(), Qt::Key_Up);
+        QVERIFY(QApplication::focusWidget());
+        QTest::keyClick(QApplication::focusWidget(), Qt::Key_Home);
         QTRY_VERIFY_WITH_TIMEOUT(QFileInfo::exists(Directory.filePath("b-renamed.txt")), 15000);
         QTRY_VERIFY_WITH_TIMEOUT(Input() && Input()->text() == "0.txt", 15000);
+        QVERIFY(Input()->hasFocus()); QVERIFY(!Input()->hasSelectedText()); QCOMPARE(Input()->cursorPosition(), 0);
+        QCOMPARE(View->CaptureFocus(), hc::workspace::SelectionKey(*Model->GetFileInfo(IndexFor("0.txt"))->storageEntry_));
         QTest::keyClick(Input(), Qt::Key_Escape); QVERIFY(!View->IsEditing());
         QVERIFY(!QFileInfo::exists(Directory.filePath("a.tar.gz")));
         QVERIFY(QFileInfo::exists(Directory.filePath("c.txt")));

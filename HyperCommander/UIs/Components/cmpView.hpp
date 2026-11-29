@@ -264,11 +264,12 @@ private:
     void finishRename(bool Success, quint64 Generation);
     void continueRename();
     QPointer<QLineEdit> renameEditor_;
-    QPersistentModelIndex renameIndex_;
+    QPersistentModelIndex renameIndex_, renameNextIndex_;
     RenameHandler renameHandler_;
     QTimer renameTimer_;
     QString renameLocation_, renameOriginal_, renameNext_;
     bool renameSelectExtension_ = false, renameSubmitting_ = false, renameAwaitingRefresh_ = false, renameRetry_ = false;
+    bool renameHomePending_ = false;
     int renameDirection_ = 0;
     quint64 renameGeneration_ = 0;
     QModelIndex                     retrieveCursorIndex() const;

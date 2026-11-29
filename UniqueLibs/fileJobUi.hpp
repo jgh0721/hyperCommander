@@ -36,9 +36,9 @@ public:
     FileJobUi(QWidget* Main, std::shared_ptr<hc::commands::EventHub> Events);
     ~FileJobUi() override;
     hc::storage::Result<hc::operations::JobHandle> Submit(hc::operations::FileOperationRequest Request,
-        hc::storage::OperationContext Context, bool Deferred = false, bool Background = false);
+        hc::storage::OperationContext Context, bool Deferred = false, bool Background = false, bool ShowForeground = true);
     hc::storage::Result<hc::operations::JobHandle> Submit(hc::operations::ArchiveOperationRequest Request,
-        hc::storage::OperationContext Context, bool Deferred = false, bool Background = false);
+        hc::storage::OperationContext Context, bool Deferred = false, bool Background = false, bool ShowForeground = true);
     hc::operations::JobScheduler& Scheduler() { return scheduler_; }
     bool IsUiPending(const std::string& Id) const { return pending_.contains(Id); }
     using PreparedRetry = std::function<hc::storage::Result<hc::operations::PreparedJob>(const hc::operations::JobResult&, hc::storage::OperationContext)>;

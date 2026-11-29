@@ -1645,7 +1645,8 @@ void CGridView::CancelRename()
     if (renameEditor_) {
         renameEditor_->removeEventFilter(this); renameEditor_->hide(); renameEditor_->deleteLater(); renameEditor_ = nullptr;
     }
-    renameIndex_ = QPersistentModelIndex{}; renameHandler_ = {};
+    renameIndex_ = renameNextIndex_ = QPersistentModelIndex{};
+    renameHomePending_ = false; renameHandler_ = {};
     renameSubmitting_ = renameAwaitingRefresh_ = renameRetry_ = false;
 }
 
@@ -1685,6 +1686,7 @@ void CGridView::commitRename(int Direction)
     if (!renameEditor_ || renameSubmitting_ || renameAwaitingRefresh_ || !renameIndex_.isValid()) return;
     const auto Name = renameEditor_->text();
     renameDirection_ = Direction; renameNext_ = Name;
+    renameNextIndex_ = !Direction && Name == renameOriginal_ ? renameIndex_ : QPersistentModelIndex{};
     if (Direction) {
         renameNext_.clear();
         const auto Visible = proxy_ ? proxy_->mapFromSource(renameIndex_) : QModelIndex(renameIndex_);
@@ -1695,7 +1697,7 @@ void CGridView::commitRename(int Direction)
             auto At = ItemRow.modelIndex(0);
             if (proxy_) At = proxy_->mapToSource(At);
             const auto Entry = model_->GetFileInfo(At);
-            if (Entry && Entry->Name_ != "..") { renameNext_ = Entry->Name_; break; }
+            if (Entry && Entry->Name_ != "..") { renameNextIndex_ = At; renameNext_ = Entry->Name_; break; }
         }
     }
     renameSubmitting_ = true; renameEditor_->setReadOnly(true);
@@ -1712,9 +1714,10 @@ void CGridView::finishRename(bool Success, quint64 Generation)
 {
     if (Generation != renameGeneration_ || !renameEditor_) return;
     renameSubmitting_ = false; renameAwaitingRefresh_ = true; renameRetry_ = !Success;
-    if (!Success) renameNext_ = renameOriginal_;
-    renameEditor_->hide();
-    renameTimer_.start();
+    if (!Success) { renameNextIndex_ = renameIndex_; renameNext_ = renameOriginal_; }
+    // Keep keyboard focus during a refresh. If the listing is ready, hand it
+    // to the adjacent editor before the next key is dispatched.
+    continueRename();
 }
 
 void CGridView::continueRename()
@@ -1722,9 +1725,13 @@ void CGridView::continueRename()
     auto* Native = qobject_cast<CFSModel*>(model_);
     if (!Native || model_->GetCurrentPathWithRoot() != renameLocation_ || !isVisible()) { CancelRename(); return; }
     if (Native->IsLoading()) return;
-    QModelIndex Target;
-    for (int Row = 0; Row < model_->rowCount(); ++Row)
-        if (model_->GetName(model_->index(Row, 0)) == renameNext_) { Target = model_->index(Row, 0); break; }
+    QModelIndex Target = renameNextIndex_;
+    if (!Target.isValid() || model_->GetName(Target) != renameNext_) {
+        Target = {};
+        for (int Row = 0; !renameNext_.isEmpty() && Row < model_->rowCount(); ++Row)
+            if (model_->GetName(model_->index(Row, 0)) == renameNext_) { Target = model_->index(Row, 0); break; }
+    }
+    const bool MoveHome = renameHomePending_;
     const auto Handler = renameHandler_;
     const auto SelectExtension = renameSelectExtension_;
     const bool Continue = renameDirection_ != 0 && !renameRetry_;
@@ -1732,11 +1739,15 @@ void CGridView::continueRename()
     const auto Draft = renameEditor_ ? renameEditor_->text() : QString{};
     CancelRename();
     if (Target.isValid()) {
-        const auto Visible = proxy_ ? proxy_->mapFromSource(Target) : Target;
-        const auto Row = view_->getRow(Visible);
-        if (Row.isValid()) view_->setFocusedRowIndex(Row.rowIndex());
-        if ((Continue || Retry) && BeginRename(Target, SelectExtension, Handler) && Retry) {
-            renameEditor_->setText(Draft); selectRenameText(SelectExtension);
+        if (Continue || Retry) {
+            if (BeginRename(Target, SelectExtension, Handler)) {
+                if (Retry) { renameEditor_->setText(Draft); selectRenameText(SelectExtension); }
+                if (MoveHome) renameEditor_->home(false);
+            }
+        } else {
+            const auto Visible = proxy_ ? proxy_->mapFromSource(Target) : Target;
+            const auto Row = view_->getRow(Visible);
+            if (Row.isValid()) view_->setFocusedRowIndex(Row.rowIndex());
         }
     }
     if (!renameEditor_) EnsureKeyboardFocusOnView();
@@ -2147,6 +2158,7 @@ void CGridView::EnsureKeyboardFocusOnView() const
     if( view_ == nullptr )
         return;
 
+    if (renameEditor_ && renameEditor_->isVisible()) { renameEditor_->setFocus(Qt::OtherFocusReason); return; }
     if (IsThumbnailMode()) { thumbnails_->listView()->setFocus(Qt::MouseFocusReason); return; }
     grid_->setFocus( Qt::MouseFocusReason );
     grid_->viewport()->setFocus( Qt::MouseFocusReason );
@@ -2650,8 +2662,11 @@ void CGridView::oo_grid_rowFocusChanged( int OldRowIndex, int NewRowIndex )
 {
     hc::startup::Span InputTrace("input.commander.focusChanged");
     if (OldRowIndex != NewRowIndex) { resetRenameClicks(); emit sigPreviewSelectionChanged(); }
-    if (renameEditor_ && !renameSubmitting_ && !renameAwaitingRefresh_ && OldRowIndex != NewRowIndex)
-        CancelRename();
+    // Qtitan may report the row move after the destination editor has opened.
+    if (renameEditor_ && !renameSubmitting_ && !renameAwaitingRefresh_ && OldRowIndex != NewRowIndex) {
+        const auto Editing = proxy_ ? proxy_->mapFromSource(renameIndex_) : QModelIndex(renameIndex_);
+        if (!Editing.isValid() || retrieveCursorIndex() != Editing) CancelRename();
+    }
     UNREFERENCED_PARAMETER( OldRowIndex );
     UNREFERENCED_PARAMETER( NewRowIndex );
 
@@ -2922,6 +2937,12 @@ bool CGridView::eventFilter( QObject* Watched, QEvent* Event )
     if (renameEditor_ && Watched == renameEditor_) {
         if (Event->type() == QEvent::KeyPress || Event->type() == QEvent::ShortcutOverride) {
             auto* Key = static_cast<QKeyEvent*>(Event);
+            if ((renameSubmitting_ || renameAwaitingRefresh_) && renameDirection_ && Key->key() == Qt::Key_Home
+                && (Key->modifiers() & ~Qt::KeypadModifier) == Qt::NoModifier) {
+                if (Event->type() == QEvent::KeyPress) renameHomePending_ = true;
+                Event->accept();
+                return true;
+            }
             const bool RenameKey = hc::ui::CommandId(TyStCommandMgr::GetInstance()->Retrieve().value(Key->keyCombination())) == "hc.file.rename";
             const bool MoveKey = !RenameKey && (Key->key() == Qt::Key_Up || Key->key() == Qt::Key_Down);
             const bool Special = RenameKey || Key->key() == Qt::Key_Escape || MoveKey

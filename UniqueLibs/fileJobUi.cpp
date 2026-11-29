@@ -765,7 +765,7 @@ QString FileJobUi::SubmitSecurityJob(const QString& Path,bool Grant,const QJsonO
     return Started.HasValue()?QString():hc::ui::ErrorText(Started.Failure());
 }
 
-Result<JobHandle> FileJobUi::Submit(FileOperationRequest Request, OperationContext Context, bool Deferred, bool Background)
+Result<JobHandle> FileJobUi::Submit(FileOperationRequest Request, OperationContext Context, bool Deferred, bool Background, bool ShowForeground)
 {
     if (beforeMutation_ && (Request.operation_ == hc::operations::FileOperation::Move || Request.operation_ == hc::operations::FileOperation::Delete || Request.operation_ == hc::operations::FileOperation::Rename)) {
         QStringList Paths;
@@ -835,7 +835,7 @@ Result<JobHandle> FileJobUi::Submit(FileOperationRequest Request, OperationConte
         : Operation == hc::operations::FileOperation::Move ? JobKind::Move
         : Operation == hc::operations::FileOperation::Delete ? (Request.deleteMode_ == DeleteMode::Recycle ? JobKind::Recycle : JobKind::Delete)
         : Operation == hc::operations::FileOperation::Rename ? JobKind::Rename : JobKind::MakeDirectory;
-    auto Submitted = track(scheduler_.Submit(std::move(Prepared.Value().request_), std::move(Prepared.Value().task_)), Operation, Label);
+    auto Submitted = track(scheduler_.Submit(std::move(Prepared.Value().request_), std::move(Prepared.Value().task_)), Operation, Label, ShowForeground);
     if (Submitted.HasValue()) {
         if (!Request.selection_ && !Request.sources_.empty() && (Operation == hc::operations::FileOperation::Copy || Operation == hc::operations::FileOperation::Move)
             && std::ranges::all_of(Request.sources_, [](const auto& Source) { return !Source.entry_.directory_ && Source.entry_.locator_.kind_ == LocatorKind::Local; })) {
@@ -845,7 +845,7 @@ Result<JobHandle> FileJobUi::Submit(FileOperationRequest Request, OperationConte
     return Submitted;
 }
 
-Result<JobHandle> FileJobUi::Submit(ArchiveOperationRequest Request, OperationContext Context, bool Deferred, bool Background)
+Result<JobHandle> FileJobUi::Submit(ArchiveOperationRequest Request, OperationContext Context, bool Deferred, bool Background, bool ShowForeground)
 {
     Context.providerInteractions_ = true;
     Context.flushFileContents_ = !hc::settings::AppSettings().CommittedObject()["options"].toObject()["delayedFileWrites"].toBool(hc::defaults::DefaultValue("options/delayedFileWrites").toBool());
@@ -862,7 +862,7 @@ Result<JobHandle> FileJobUi::Submit(ArchiveOperationRequest Request, OperationCo
         : Operation == hc::operations::FileOperation::Move ? JobKind::ArchiveMove
         : Operation == hc::operations::FileOperation::Delete ? JobKind::ArchiveDelete
         : Operation == hc::operations::FileOperation::Rename ? JobKind::ArchiveRename : JobKind::ArchiveMakeDirectory;
-    auto Submitted = track(scheduler_.Submit(std::move(Prepared.Value().request_), std::move(Prepared.Value().task_)), Operation, Label);
+    auto Submitted = track(scheduler_.Submit(std::move(Prepared.Value().request_), std::move(Prepared.Value().task_)), Operation, Label, ShowForeground);
     if (Submitted.HasValue()) { endpoints_[Submitted.Value().id_] = Source + (Destination.isEmpty() ? QString{} : QStringLiteral(" → ") + Destination); updateSelection(); }
     return Submitted;
 }

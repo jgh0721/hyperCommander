@@ -3634,6 +3634,8 @@ Result<CommandOutcome> CommandUiBridge::executeFile(const CommandInvocation& Inv
     };
     const bool Deferred = Flag("queued");
     const bool Background = Flag("background");
+    // An inline rename keeps keyboard input in the panel editor while the foreground job runs.
+    const bool ShowForeground = !inlineRenameCompletions_.contains(Invocation.correlationId_);
     Result<JobHandle> Started = Error{ErrorCategory::Unsupported, "file-operation-unavailable"};
     const bool CrossMove = Request.operation_ == hc::operations::FileOperation::Move && (Kind == LocatorKind::Archive || Request.destination_.kind_ == LocatorKind::Archive)
         && !SameArchiveContainer(Request.destination_, Invocation.context_.location_);
@@ -3684,7 +3686,7 @@ Result<CommandOutcome> CommandUiBridge::executeFile(const CommandInvocation& Inv
         Archive.operation_ = Request.operation_; Archive.archive_ = Target.Value().root_; Archive.destination_ = Request.destination_;
         Archive.limits_ = Target.Value().limits_;
         Archive.sources_ = std::move(Request.sources_); Archive.reader_ = Target.Value().reader_; Archive.begin_ = std::move(Target.Value().begin_); Archive.correlationId_ = Request.correlationId_;
-        Started = fileJobs_->Submit(std::move(Archive), Invocation.operation_, Deferred, Background);
+        Started = fileJobs_->Submit(std::move(Archive), Invocation.operation_, Deferred, Background, ShowForeground);
     }
     else
     {
@@ -3692,7 +3694,7 @@ Result<CommandOutcome> CommandUiBridge::executeFile(const CommandInvocation& Inv
         {
             auto Writer = DestinationWriter(); if (!Writer.HasValue()) return Writer.Failure(); Request.destinationWriter_ = Writer.Value();
         }
-        Started = fileJobs_->Submit(std::move(Request), Invocation.operation_, Deferred, Background);
+        Started = fileJobs_->Submit(std::move(Request), Invocation.operation_, Deferred, Background, ShowForeground);
     }
     if (!Started.HasValue()) return Started.Failure();
     affectedLocations_.emplace(Started.Value().id_, std::move(Affected));
