@@ -2252,10 +2252,15 @@ bool CGridView::invertSelectionAlongNavigation(QKeyCombination Key)
     }
     const int After = Tiles ? thumbnails_->listView()->currentIndex().row() : view_->focusedRowIndex();
     if (After < 0 || Before == After) return true;
-    // Shift+End includes the destination. Other moves invert the rows they leave.
+    // Include the boundary row. Between pages the next move starts on the
+    // previous landing row, so leaving it for that move inverts it only once.
     const int Step = After > Before ? 1 : -1;
-    const bool IncludeLast = Key.key() == Qt::Key_End && Modifiers == Qt::ShiftModifier;
-    const int Stop = IncludeLast ? After + Step : After;
+    const int RowCount = Tiles ? thumbnailModel_->rowCount() : view_->getRowCount();
+    const bool IncludeDestination = Modifiers == Qt::ShiftModifier
+        && (Key.key() == Qt::Key_Home || Key.key() == Qt::Key_End
+            || (Key.key() == Qt::Key_PageUp && After == 0)
+            || (Key.key() == Qt::Key_PageDown && After == RowCount - 1));
+    const int Stop = IncludeDestination ? After + Step : After;
     const auto* FirstColumn = view_->getFirstColumn();
     const auto* LastColumn = view_->getLastColumn();
     int Start = -1, Last = -1;

@@ -397,7 +397,7 @@ private slots:
     {
         if (localOnly_)
         {
-            const QStringList Allowed{"multiTabNavigationCostUi", "firstPublicationColumnsUi", "environmentCommandsUi", "environmentViewUi", "registryRegDocumentUi", "registryImportUi", "registrySearchUi", "registryLinksUi", "registryRestartUi", "registryPolicyUi", "registryAutorunUi", "registryHistoryUi", "registryTreeUi", "registryMutationUi", "registryFocusUi", "registryEditorUi", "registryViewUi", "registryNavigationUi", "registryAsyncSelectionUi", "contentContainerNavigationUi", "flatViewUi", "zipDeleteAfterUseUi", "mappedDeleteFailureUi", "viewerPreparationBanner", "systemViewUi", "audioPreviewUi", "createdFolderFocusUi","fileCompareUi", "archiveNavigationPositionUi", "navigationProgressUi", "navigationEnterRepeatUi","navigationLargeFolderScrollUi","fileDeleteCursorUi", "itemSelectionUi", "itemSelectionRefreshUi", "selectionRefreshAndArchiveGuardUi", "driveRootNavigationUi", "folderSizesUi", "renameCancellationFocusUi", "hiddenViewerPreparationKeepsFocusUi", "dialogFocusReturnUi", "commandLineFocusReturnUi", "windowActivationStateRepairUi", "windowSwitchFocusUi", "shellMenuUi", "nativeCellEditingBlockedUi", "inlineRenameClicksUi", "inlineRenameUi", "inlineRenameGeometryUi", "pluginApplicationSelectionUi", "rhwpDownloadsTimingUi", "rhwpF4ProductUi", "rhwpF3ProductUi", "archiveImageNavigationUi", "documentProductSavesUi", "documentCommandsUi", "epubProductKeys", "epubStartupFailureUi", "r23FileWritesUi", "r23ArchiveBenchmark", "r22LaboratoryUi", "r22ArchiveBenchmark", "r21TransferProgressUi", "r21ArchiveBenchmark", "r20LaboratoryUi", "r20ArchiveBenchmark", "r19ArchiveBenchmark", "r18ManyFilesExtractUi", "r18LargeExtractUi", "r16ArchiveCommandsUi", "r15RenameQueueUi", "r15RenameRestartUi", "r14ThemeConsistencyUi", "r14ThemeRestartUi", "r14SettingsPolishUi", "r13SettingsOptionsUi", "r13AutomaticColumnsUi", "r13SingleInstanceUi", "r13RestartUi", "r12ReferenceMainUi", "r12RestartUi", "r11ResponsiveJobsUi", "r10PermissionChoicesUi", "r9FileMasksUi", "r9LargeRenameUi", "r9NewFileUi", "r8CopyDefaultsUi", "r8CopyCommandsUi", "r7JobHistoryRestartUi", "r7QueueAndRetryUi", "r6FileDialogsUi", "r6FileOperationsUi", "r6RecentRestartUi", "r5SettingsUi", "r5RestartUi", "menuBarSettingsUi", "thumbnailProviderUi", "thumbnailViewUi", "thumbnailSettingsUi", "thumbnailRestartUi", "listPresentationUi", "mainPanelChromeUi", "mainWindowEdgeResizeUi", "permissionsUi", "fileToolsUi", "fileColorSettingsUi", "fileColorLayoutUi", "fileColorAppearanceUi", "fileColorPreviewUi", "fileColorFinalReviewUi", "fileColorConditionsUi", "fileColorPatternModesUi", "fileColorFirstPaintUi", "fileColorLargeFolderUi", "settingsPagesCaptureUi", "favoritesCaptureUi", "favoritesShellAndReorderUi", "favoritesAddCurrentUi", "displayPreferencesPreserveStoredRulesUi", "foregroundJobsAndTimeoutUi", "backgroundJobManagerUi", "builtinNestedArchives", "sevenZipCreateUi", "builtinUnEggNavigation", "builtinSevenZipNavigation", "fileJobDesignUi", "fileJobResultPagesUi", "closingWindowCancelsWaitingFileJob", "activePanelAppearanceUi", "displayAndNavigationSettingsUi", "directoryHotListPlacementUi", "directoryHotListFocusUi", "navigationRefreshSettingsUi", "comboAndListPreferencesUi", "watercolorSettingsUi", "watercolorGridStateUi", "firstRunAppearanceUi", "appearanceInteractionUi", "columnWdxUi", "columnLuaUi", "columnsLargeListingUi", "columnWorkspaceSelectionUi", "columnPreviewAndScopesUi", "columnTemplatesAndAsyncUi", "columnFieldPickerUi", "fieldConditionColorsAndSelectionUi", "fieldConditionPrefetchAndGraceUi", "fieldConditionPreviewCaptureUi", "listLayoutSettingsUi", "listLayoutRestartUi", "jsonSettingsUi", "passwordAndNestedArchivesUi", "qtitanCacheAndSortUi", "qtitanFileManagerUi", "columnMetadataTextUi", "columnFitToPaneUi", "columnWidthLayoutAndSettings", "columnResizeVisibilityAndScrollbars", "automationCommandsUi", "scopedSearchUi", "workspaceBootUi", "workspaceRestoreUi", "workspaceWatchAndMetadataUi", "largeAutomaticRefreshPreservesViewUi", "protectedParentNavigationUi", "isoPluginUi", "dopusPluginsUi", "dataPluginsUi", "networkDriveStartup", "archiveCommandsAndBatchUi", "archiveCrossContainerMovesUi", "viewerCommandsAndPreviewUi", "wcxHostSettingsPersistence", "wcxHostApprovalUi", "configuredHostNavigation", "viewerLifetimeSoak", "wlxViewerCommandsUi"};
+            const QStringList Allowed{"multiTabNavigationCostUi", "firstPublicationColumnsUi", "environmentCommandsUi", "environmentViewUi", "registryRegDocumentUi", "registryImportUi", "registrySearchUi", "registryLinksUi", "registryRestartUi", "registryPolicyUi", "registryAutorunUi", "registryHistoryUi", "registryTreeUi", "registryMutationUi", "registryFocusUi", "registryEditorUi", "registryViewUi", "registryNavigationUi", "registryAsyncSelectionUi", "contentContainerNavigationUi", "flatViewUi", "zipDeleteAfterUseUi", "mappedDeleteFailureUi", "viewerPreparationBanner", "systemViewUi", "audioPreviewUi", "createdFolderFocusUi","fileCompareUi", "archiveNavigationPositionUi", "navigationProgressUi", "navigationEnterRepeatUi","navigationLargeFolderScrollUi","fileDeleteCursorUi", "shiftBoundarySelectionUi", "itemSelectionUi", "itemSelectionRefreshUi", "selectionRefreshAndArchiveGuardUi", "driveRootNavigationUi", "folderSizesUi", "renameCancellationFocusUi", "hiddenViewerPreparationKeepsFocusUi", "dialogFocusReturnUi", "commandLineFocusReturnUi", "windowActivationStateRepairUi", "windowSwitchFocusUi", "shellMenuUi", "nativeCellEditingBlockedUi", "inlineRenameClicksUi", "inlineRenameUi", "inlineRenameGeometryUi", "pluginApplicationSelectionUi", "rhwpDownloadsTimingUi", "rhwpF4ProductUi", "rhwpF3ProductUi", "archiveImageNavigationUi", "documentProductSavesUi", "documentCommandsUi", "epubProductKeys", "epubStartupFailureUi", "r23FileWritesUi", "r23ArchiveBenchmark", "r22LaboratoryUi", "r22ArchiveBenchmark", "r21TransferProgressUi", "r21ArchiveBenchmark", "r20LaboratoryUi", "r20ArchiveBenchmark", "r19ArchiveBenchmark", "r18ManyFilesExtractUi", "r18LargeExtractUi", "r16ArchiveCommandsUi", "r15RenameQueueUi", "r15RenameRestartUi", "r14ThemeConsistencyUi", "r14ThemeRestartUi", "r14SettingsPolishUi", "r13SettingsOptionsUi", "r13AutomaticColumnsUi", "r13SingleInstanceUi", "r13RestartUi", "r12ReferenceMainUi", "r12RestartUi", "r11ResponsiveJobsUi", "r10PermissionChoicesUi", "r9FileMasksUi", "r9LargeRenameUi", "r9NewFileUi", "r8CopyDefaultsUi", "r8CopyCommandsUi", "r7JobHistoryRestartUi", "r7QueueAndRetryUi", "r6FileDialogsUi", "r6FileOperationsUi", "r6RecentRestartUi", "r5SettingsUi", "r5RestartUi", "menuBarSettingsUi", "thumbnailProviderUi", "thumbnailViewUi", "thumbnailSettingsUi", "thumbnailRestartUi", "listPresentationUi", "mainPanelChromeUi", "mainWindowEdgeResizeUi", "permissionsUi", "fileToolsUi", "fileColorSettingsUi", "fileColorLayoutUi", "fileColorAppearanceUi", "fileColorPreviewUi", "fileColorFinalReviewUi", "fileColorConditionsUi", "fileColorPatternModesUi", "fileColorFirstPaintUi", "fileColorLargeFolderUi", "settingsPagesCaptureUi", "favoritesCaptureUi", "favoritesShellAndReorderUi", "favoritesAddCurrentUi", "displayPreferencesPreserveStoredRulesUi", "foregroundJobsAndTimeoutUi", "backgroundJobManagerUi", "builtinNestedArchives", "sevenZipCreateUi", "builtinUnEggNavigation", "builtinSevenZipNavigation", "fileJobDesignUi", "fileJobResultPagesUi", "closingWindowCancelsWaitingFileJob", "activePanelAppearanceUi", "displayAndNavigationSettingsUi", "directoryHotListPlacementUi", "directoryHotListFocusUi", "navigationRefreshSettingsUi", "comboAndListPreferencesUi", "watercolorSettingsUi", "watercolorGridStateUi", "firstRunAppearanceUi", "appearanceInteractionUi", "columnWdxUi", "columnLuaUi", "columnsLargeListingUi", "columnWorkspaceSelectionUi", "columnPreviewAndScopesUi", "columnTemplatesAndAsyncUi", "columnFieldPickerUi", "fieldConditionColorsAndSelectionUi", "fieldConditionPrefetchAndGraceUi", "fieldConditionPreviewCaptureUi", "listLayoutSettingsUi", "listLayoutRestartUi", "jsonSettingsUi", "passwordAndNestedArchivesUi", "qtitanCacheAndSortUi", "qtitanFileManagerUi", "columnMetadataTextUi", "columnFitToPaneUi", "columnWidthLayoutAndSettings", "columnResizeVisibilityAndScrollbars", "automationCommandsUi", "scopedSearchUi", "workspaceBootUi", "workspaceRestoreUi", "workspaceWatchAndMetadataUi", "largeAutomaticRefreshPreservesViewUi", "protectedParentNavigationUi", "isoPluginUi", "dopusPluginsUi", "dataPluginsUi", "networkDriveStartup", "archiveCommandsAndBatchUi", "archiveCrossContainerMovesUi", "viewerCommandsAndPreviewUi", "wcxHostSettingsPersistence", "wcxHostApprovalUi", "configuredHostNavigation", "viewerLifetimeSoak", "wlxViewerCommandsUi"};
             QVERIFY2(Allowed.contains(QString::fromLatin1(QTest::currentTestFunction()))
                 || QString::fromLatin1(QTest::currentTestFunction()) == "passwordManagerSettingsUi"
                 || QString::fromLatin1(QTest::currentTestFunction()) == "keyboardCommandColumnsUi"
@@ -2072,6 +2072,94 @@ private slots:
         QVERIFY(Completed);
     }
 
+    void shiftBoundarySelectionUi_data()
+    {
+        QTest::addColumn<bool>("Keypad");
+        QTest::addColumn<int>("Scan");
+        QTest::newRow("end") << false << 0x4f;
+        QTest::newRow("keypad-end") << true << 0x4f;
+        QTest::newRow("keypad-pagedown") << true << 0x51;
+        QTest::newRow("keypad-home") << true << 0x47;
+        QTest::newRow("keypad-pageup") << true << 0x49;
+    }
+
+    void shiftBoundarySelectionUi()
+    {
+        QFETCH(bool, Keypad);
+        QFETCH(int, Scan);
+        const bool Up = Scan == 0x47 || Scan == 0x49;
+        const auto Workspace = main_->CaptureWorkspace();
+        const auto Restore = qScopeGuard([&] { main_->RestoreWorkspace(Workspace); });
+        QTemporaryDir Directory; QVERIFY(Directory.isValid());
+        QStringList Expected;
+        for (int I = 1; I <= 19; ++I) {
+            const auto Name = QStringLiteral("묶음 %1%2.zip").arg(I, 2, 10, QLatin1Char('0'))
+                .arg(I == 19 ? QStringLiteral(" 완") : QString{});
+            QFile File(Directory.filePath(Name)); QVERIFY(File.open(QIODevice::WriteOnly));
+            Expected.append(Directory.filePath(Name));
+        }
+        auto* Panel = panels_.back();
+        Panel->ChangeCurrentPath(QDir::toNativeSeparators(Directory.path()), {});
+        QTRY_VERIFY(!model(Panel)->IsLoading());
+        auto* View = qobject_cast<CGridView*>(Panel->GetFocusView(Panel->CurrentTabIndex())); QVERIFY(View);
+        auto* Grid = View->BaseView();
+        QTRY_COMPARE(Grid->getRowCount(), 20);
+        Panel->sig_NotifyPanelActivated();
+        Grid->deselectAll();
+        Grid->setFocusedRowIndex(Up ? 19 : 1);
+        View->EnsureKeyboardFocusOnView();
+        QVERIFY(QApplication::focusWidget() && View->isAncestorOf(QApplication::focusWidget()));
+        QVERIFY(View->CaptureSelection().isEmpty());
+        QVERIFY(ActivateTestWindow(reinterpret_cast<HWND>(main_->winId())));
+        const bool RestoreNumLock = Keypad && (GetKeyState(VK_NUMLOCK) & 1);
+        const auto ToggleNumLock = [] {
+            INPUT Toggle[2]{};
+            for (auto& Key : Toggle) {
+                Key.type = INPUT_KEYBOARD;
+                Key.ki.wVk = VK_NUMLOCK;
+                Key.ki.dwFlags = KEYEVENTF_EXTENDEDKEY;
+            }
+            Toggle[1].ki.dwFlags |= KEYEVENTF_KEYUP;
+            return SendInput(2, Toggle, sizeof(INPUT)) == 2;
+        };
+        if (RestoreNumLock) QVERIFY(ToggleNumLock());
+        const auto RestoreLock = qScopeGuard([&] { if (RestoreNumLock) ToggleNumLock(); });
+        if (Keypad) QTRY_VERIFY(!(GetKeyState(VK_NUMLOCK) & 1));
+
+        INPUT Keys[4]{};
+        for (auto& Key : Keys) { Key.type = INPUT_KEYBOARD; Key.ki.dwFlags = KEYEVENTF_SCANCODE; }
+        Keys[0].ki.wScan = Keys[3].ki.wScan = 0x2a; // Left Shift
+        Keys[1].ki.wScan = Keys[2].ki.wScan = WORD(Scan);
+        if (!Keypad) { Keys[1].ki.dwFlags |= KEYEVENTF_EXTENDEDKEY; Keys[2].ki.dwFlags |= KEYEVENTF_EXTENDEDKEY; }
+        Keys[2].ki.dwFlags |= KEYEVENTF_KEYUP;
+        Keys[3].ki.dwFlags |= KEYEVENTF_KEYUP;
+        const int Boundary = Up ? 0 : 19;
+        while (Grid->focusedRowIndex() != Boundary) {
+            const int Before = Grid->focusedRowIndex();
+            QVERIFY(GetForegroundWindow() == reinterpret_cast<HWND>(main_->winId()));
+            QCOMPARE(SendInput(4, Keys, sizeof(INPUT)), UINT(4));
+            QTRY_VERIFY(Up ? Grid->focusedRowIndex() < Before : Grid->focusedRowIndex() > Before);
+        }
+        const int EdgeFile = Up ? 1 : 19;
+        QVERIFY(Grid->modelController()->isRowSelected(Grid->getRow(EdgeFile)));
+        QVERIFY(!Grid->modelController()->isRowSelected(Grid->getRow(0)));
+        auto Paths = View->ShellMenuPaths({}, true);
+        Paths.sort();
+        QCOMPARE(Paths, Expected);
+        auto* Widget = View->findChild<Qtitan::Grid*>(); QVERIFY(Widget);
+        QRect EdgeCell;
+        for (const auto& Hit : Widget->hitInfoAll())
+            if (Hit.info() == Qtitan::GridHitInfo::Cell && Hit.columnIndex() == 0 && Hit.row().rowIndex() == EdgeFile)
+                EdgeCell = Hit.rect();
+        QVERIFY(!EdgeCell.isEmpty());
+        const auto Image = Widget->viewport()->grab().toImage();
+        const auto& Appearance = View->ListAppearance();
+        using fm::style::Token;
+        const auto Fill = Appearance.invertCursor && EdgeFile == Boundary ? Token::InvCur : Appearance.invertSelection ? Token::InvSel : Token::Sel;
+        QCOMPARE(Image.pixelColor(qRound((EdgeCell.right() - 5) * Image.devicePixelRatio()),
+            qRound(EdgeCell.center().y() * Image.devicePixelRatio())), View->RecordColors()[Fill]);
+    }
+
     void itemSelectionUi()
     {
         auto& Settings = hc::settings::AppSettings();
@@ -2130,17 +2218,17 @@ private slots:
         QTest::keyClick(KeyTarget, Qt::Key_PageUp, Qt::ShiftModifier);
         QTRY_COMPARE(Grid->focusedRowIndex(), 0); QVERIFY(CheckMarks({2}));
         QTest::keyClick(KeyTarget, Qt::Key_PageDown, Qt::ShiftModifier);
-        QTRY_COMPARE(Grid->focusedRowIndex(), 6); QVERIFY(CheckMarks({1, 3, 4, 5}));
+        QTRY_COMPARE(Grid->focusedRowIndex(), 6); QVERIFY(CheckMarks({1, 3, 4, 5, 6}));
         QTest::keyClick(KeyTarget, Qt::Key_Home);
-        QTRY_COMPARE(Grid->focusedRowIndex(), 0); QVERIFY(CheckMarks({1, 3, 4, 5}));
-        QTest::keyClick(KeyTarget, Qt::Key_End, Qt::ControlModifier);
-        QTRY_COMPARE(Grid->focusedRowIndex(), 6); QVERIFY(CheckMarks({1, 3, 4, 5}));
-        QTest::keyClick(KeyTarget, Qt::Key_Home, Qt::ControlModifier);
-        QTRY_COMPARE(Grid->focusedRowIndex(), 0); QVERIFY(CheckMarks({1, 3, 4, 5}));
-        QTest::keyClick(KeyTarget, Qt::Key_End, Qt::ShiftModifier | Qt::ControlModifier);
-        QTRY_COMPARE(Grid->focusedRowIndex(), 6); QVERIFY(CheckMarks({2}));
-        QTest::keyClick(KeyTarget, Qt::Key_Home, Qt::ShiftModifier | Qt::ControlModifier);
         QTRY_COMPARE(Grid->focusedRowIndex(), 0); QVERIFY(CheckMarks({1, 3, 4, 5, 6}));
+        QTest::keyClick(KeyTarget, Qt::Key_End, Qt::ControlModifier);
+        QTRY_COMPARE(Grid->focusedRowIndex(), 6); QVERIFY(CheckMarks({1, 3, 4, 5, 6}));
+        QTest::keyClick(KeyTarget, Qt::Key_Home, Qt::ControlModifier);
+        QTRY_COMPARE(Grid->focusedRowIndex(), 0); QVERIFY(CheckMarks({1, 3, 4, 5, 6}));
+        QTest::keyClick(KeyTarget, Qt::Key_End, Qt::ShiftModifier | Qt::ControlModifier);
+        QTRY_COMPARE(Grid->focusedRowIndex(), 6); QVERIFY(CheckMarks({2, 6}));
+        QTest::keyClick(KeyTarget, Qt::Key_Home, Qt::ShiftModifier | Qt::ControlModifier);
+        QTRY_COMPARE(Grid->focusedRowIndex(), 0); QVERIFY(CheckMarks({1, 3, 4, 5}));
         Grid->deselectAll(); Grid->selectRow(Row("image.png"), Qtitan::Select);
         QCOMPARE(View->CaptureSelection().size(), 1);
         const auto DialogKey = [&](Qt::Key Key, Qt::KeyboardModifiers Mods, const QString& Capture, bool ApplyThenCancel = false) {
