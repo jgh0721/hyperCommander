@@ -1206,7 +1206,17 @@ void CGridView::SetModel( CFsModelT* Source, QAbstractProxyModel* Proxy, ColumnV
     // an invalid GridRow, and old row positions must not target different files.
     disconnect(selectionReset_);
     selectionReset_ = connect(Source, &QAbstractItemModel::modelAboutToBeReset,
-        this, [this] { automaticScroll_ = {}; if (!publishingDirectoryColumns_) captureListingReset(); }, Qt::DirectConnection);
+        this, [this] {
+            // A watcher can publish another listing after we have opened the adjacent editor.
+            // Keep the live editor until the grid has restored its cursor and sorted its rows.
+            if (renameEditor_ && !renameSubmitting_ && !renameAwaitingRefresh_ && renameResetKey_.isEmpty()) {
+                renameResetKey_ = sourceSelectionKey(renameIndex_);
+                if (!renameResetKey_.isEmpty())
+                    QTimer::singleShot(0, this, &CGridView::restoreRenameAfterReset);
+            }
+            automaticScroll_ = {};
+            if (!publishingDirectoryColumns_) captureListingReset();
+        }, Qt::DirectConnection);
     disconnect(automaticInsertScroll_); disconnect(automaticRemoveScroll_);
     automaticScroll_ = {};
     const auto CaptureAutomaticScroll = [this, Source] {
@@ -1606,21 +1616,7 @@ bool CGridView::BeginRename(const QModelIndex& Index, bool SelectExtension, Rena
     renameHandler_ = std::move(Handler); renameSelectExtension_ = SelectExtension;
     renameSubmitting_ = renameAwaitingRefresh_ = renameRetry_ = false; renameDirection_ = 0;
     ++renameGeneration_;
-    const auto Visible = proxy_ ? proxy_->mapFromSource(renameIndex_) : QModelIndex(renameIndex_);
-    const auto Row = view_->getRow(Visible);
-    if (!Row.isValid()) { CancelRename(); return false; }
-    if (view_->focusedRowIndex() != Row.rowIndex()) view_->setFocusedRowIndex(Row.rowIndex());
-    // Hit rectangles use viewport coordinates, whereas the rows mask is local to the rows panel.
-    // Only scroll to a clipped name, since scrollToIndex(false) bottom-aligns the row.
-    auto* RowsPanel = BaseView()->layout()->rowsPanel();
-    const auto Mask = RowsPanel->mask().rect();
-    const QRect RowsRect(RowsPanel->mapToSite(Mask.topLeft()), Mask.size());
-    bool NameVisible = false;
-    for (const auto& Hit : grid_->hitInfoAll()) {
-        if (Hit.info() == Qtitan::GridHitInfo::Cell && Hit.row().rowIndex() == Row.rowIndex() && Hit.modelIndex().column() == 0
-            && Hit.rect().top() >= RowsRect.top() && Hit.rect().bottom() <= RowsRect.bottom()) { NameVisible = true; break; }
-    }
-    if (!NameVisible) view_->scrollToIndex(Visible, false);
+    if (!focusRenameRow()) { CancelRename(); return false; }
     renameEditor_ = new QLineEdit(renameOriginal_, grid_->viewport());
     renameEditor_->setObjectName("hc.file.renameEditor");
     renameEditor_->setAccessibleName(tr("파일 이름 변경"));
@@ -1646,7 +1642,7 @@ void CGridView::CancelRename()
         renameEditor_->removeEventFilter(this); renameEditor_->hide(); renameEditor_->deleteLater(); renameEditor_ = nullptr;
     }
     renameIndex_ = renameNextIndex_ = QPersistentModelIndex{};
-    renameHomePending_ = false; renameHandler_ = {};
+    renameHomePending_ = false; renameHandler_ = {}; renameResetKey_.clear();
     renameSubmitting_ = renameAwaitingRefresh_ = renameRetry_ = false;
 }
 
@@ -1655,9 +1651,47 @@ void CGridView::selectRenameText(bool IncludeExtension)
     if (renameEditor_) hc::ui::SelectRenameText(renameEditor_, IncludeExtension);
 }
 
+bool CGridView::focusRenameRow()
+{
+    const auto Visible = proxy_ ? proxy_->mapFromSource(renameIndex_) : QModelIndex(renameIndex_);
+    if (!Visible.isValid()) return false;
+    const auto Row = view_->getRow(Visible);
+    if (!Row.isValid()) return false;
+    if (view_->focusedRowIndex() != Row.rowIndex()) view_->setFocusedRowIndex(Row.rowIndex());
+    // Hit rectangles use viewport coordinates, whereas the rows mask is local to the rows panel.
+    // Only scroll to a clipped name, since scrollToIndex(false) bottom-aligns the row.
+    auto* RowsPanel = BaseView()->layout()->rowsPanel();
+    const auto Mask = RowsPanel->mask().rect();
+    const QRect RowsRect(RowsPanel->mapToSite(Mask.topLeft()), Mask.size());
+    bool NameVisible = false;
+    for (const auto& Hit : grid_->hitInfoAll()) {
+        if (Hit.info() == Qtitan::GridHitInfo::Cell && Hit.row().rowIndex() == Row.rowIndex() && Hit.modelIndex().column() == 0
+            && Hit.rect().top() >= RowsRect.top() && Hit.rect().bottom() <= RowsRect.bottom()) { NameVisible = true; break; }
+    }
+    if (!NameVisible) view_->scrollToIndex(Visible, false);
+    return true;
+}
+
+void CGridView::restoreRenameAfterReset()
+{
+    if (renameResetKey_.isEmpty()) return;
+    if (model_->GetCurrentPathWithRoot() != renameLocation_) { CancelRename(); return; }
+    const auto* Native = qobject_cast<const CFSModel*>(model_);
+    QModelIndex Source;
+    if (Native && Native->HasSelectionRowLookup()) Source = Native->IndexForSelectionKey(renameResetKey_);
+    else for (int Row = 0; Row < model_->rowCount(); ++Row) {
+        const auto Index = model_->index(Row, 0);
+        if (sourceSelectionKey(Index) == renameResetKey_) { Source = Index; break; }
+    }
+    renameIndex_ = Source;
+    if (!focusRenameRow()) { CancelRename(); return; }
+    renameResetKey_.clear();
+    positionRenameEditor();
+}
+
 void CGridView::positionRenameEditor()
 {
-    if (!renameEditor_ || renameSubmitting_ || renameAwaitingRefresh_) return;
+    if (!renameEditor_ || renameSubmitting_ || renameAwaitingRefresh_ || !renameResetKey_.isEmpty()) return;
     if (!renameIndex_.isValid() || model_->GetCurrentPathWithRoot() != renameLocation_) { CancelRename(); return; }
     const auto Visible = proxy_ ? proxy_->mapFromSource(renameIndex_) : QModelIndex(renameIndex_);
     const auto Row = view_->getRow(Visible);
@@ -1683,6 +1717,7 @@ void CGridView::positionRenameEditor()
 
 void CGridView::commitRename(int Direction)
 {
+    if (!renameResetKey_.isEmpty()) restoreRenameAfterReset();
     if (!renameEditor_ || renameSubmitting_ || renameAwaitingRefresh_ || !renameIndex_.isValid()) return;
     const auto Name = renameEditor_->text();
     renameDirection_ = Direction; renameNext_ = Name;
@@ -2668,7 +2703,7 @@ void CGridView::oo_grid_rowFocusChanged( int OldRowIndex, int NewRowIndex )
     hc::startup::Span InputTrace("input.commander.focusChanged");
     if (OldRowIndex != NewRowIndex) { resetRenameClicks(); emit sigPreviewSelectionChanged(); }
     // Qtitan may report the row move after the destination editor has opened.
-    if (renameEditor_ && !renameSubmitting_ && !renameAwaitingRefresh_ && OldRowIndex != NewRowIndex) {
+    if (renameEditor_ && !renameSubmitting_ && !renameAwaitingRefresh_ && renameResetKey_.isEmpty() && OldRowIndex != NewRowIndex) {
         const auto Editing = proxy_ ? proxy_->mapFromSource(renameIndex_) : QModelIndex(renameIndex_);
         if (!Editing.isValid() || retrieveCursorIndex() != Editing) CancelRename();
     }

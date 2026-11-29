@@ -260,6 +260,8 @@ private:
     void resetRenameClicks();
     void selectRenameText(bool IncludeExtension);
     void positionRenameEditor();
+    bool focusRenameRow();
+    void restoreRenameAfterReset();
     void commitRename(int Direction);
     void finishRename(bool Success, quint64 Generation);
     void continueRename();
@@ -267,7 +269,7 @@ private:
     QPersistentModelIndex renameIndex_, renameNextIndex_;
     RenameHandler renameHandler_;
     QTimer renameTimer_;
-    QString renameLocation_, renameOriginal_, renameNext_;
+    QString renameLocation_, renameOriginal_, renameNext_, renameResetKey_;
     bool renameSelectExtension_ = false, renameSubmitting_ = false, renameAwaitingRefresh_ = false, renameRetry_ = false;
     bool renameHomePending_ = false;
     int renameDirection_ = 0;
