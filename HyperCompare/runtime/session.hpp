@@ -13,6 +13,8 @@
 #include <QStringList>
 #include <optional>
 
+class QIODevice;
+
 namespace hc::compare
 {
     struct BinaryComparison;
@@ -74,6 +76,8 @@ namespace hc::compare
     {
         QString path_, encoding_; QByteArray raw_, utf8_; bool bom_ = false, exists_ = true;
         storage::EntrySnapshot entry_;
+        QByteArray streamedHash_;
+        QByteArray RawHash() const;
     };
     struct PairChange
     {
@@ -161,6 +165,7 @@ namespace hc::compare
         const QJsonObject& ViewState, bool ReplaceExisting, const Budget& Limits);
     int WriteReport(const Request& Input, const Result& Value);
     QJsonObject Capabilities();
+    Snapshot StreamFileSnapshot(const QString& Path, qsizetype MaxBytes, QIODevice& Output, const Budget& Limits);
     Snapshot ReadTextSnapshot(const QString& Path, const QString& Encoding, const Budget& Limits);
     Snapshot ReadFileSnapshot(const QString& Path, qsizetype MaxBytes, const Budget& Limits);
 }

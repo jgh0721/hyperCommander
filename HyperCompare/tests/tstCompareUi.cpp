@@ -309,6 +309,63 @@ private slots:
         window.show(); QTRY_VERIFY_WITH_TIMEOUT(window.findChild<QWidget*>("archiveCompareView"), 20000); QVERIFY(prompts >= 2);
         closeOnPrompt = true; action(window, "다시 비교")->trigger(); QTRY_VERIFY_WITH_TIMEOUT(!window.isVisible(), 10000);
     }
+    void largeArchiveListsAndOpensSnapshotMembers()
+    {
+        QTemporaryDir Dir;
+        Request Input;
+        Input.file1_ = Dir.filePath("left.zip");
+        Input.file2_ = Dir.filePath("right.zip");
+        QImage Image(8, 8, QImage::Format_RGB32);
+        auto Page = [&](Qt::GlobalColor Color) {
+            Image.fill(Color);
+            QBuffer Buffer;
+            Buffer.open(QIODevice::WriteOnly);
+            Image.save(&Buffer, "PNG");
+            return Buffer.data();
+        };
+        const auto LeftPage = Page(Qt::red), RightPage = Page(Qt::blue);
+        QByteArray Large(33 * 1024 * 1024, 'a');
+        const auto Left = test::StoredZip({{"page.png", LeftPage}, {"large.bin", Large}, {"extra.txt", "left"}});
+        write(Input.file1_, Left);
+        write(Input.file2_, test::StoredZip({{"large.bin", Large}, {"page.png", RightPage}}));
+        const auto Canceled = std::make_shared<std::atomic_bool>(false);
+        const auto Result = Execute(Input, Canceled, false);
+        QVERIFY2(Result.archive_, qPrintable(Result.error_));
+        QCOMPARE(Result.outcome_, "Different");
+        QCOMPARE(Result.Json()["inputs"].toArray()[0].toObject()["sha256"].toString().toLatin1(),
+            QCryptographicHash::hash(Left, QCryptographicHash::Sha256).toHex());
+        ArchiveCompareView View(Input, Result.archive_);
+        QVERIFY(!View.CanSave());
+        auto* Table = View.findChild<QTableView*>("archiveTable");
+        QCOMPARE(Table->model()->rowCount(), 3);
+        Table->sortByColumn(0, Qt::AscendingOrder);
+        const auto Row = [&](int Index) { return Table->model()->index(Index, 0).data(Qt::UserRole).toJsonObject(); };
+        QCOMPARE(Row(0)["state"].toString(), "LeftOnly");
+        QCOMPARE(Row(1)["state"].toString(), "Equal");
+        QCOMPARE(Row(2)["state"].toString(), "Changed");
+
+        // The opened member must still belong to the comparison the user sees.
+        write(Input.file1_, "replaced after comparison");
+        Request Child;
+        View.open_ = [&](Request Value, QString) { Child = std::move(Value); };
+        Table->selectRow(2);
+        View.findChild<QPushButton*>("archiveOpen")->click();
+        QTRY_VERIFY_WITH_TIMEOUT(!View.Busy(), 20000);
+        QVERIFY2(Child.resourceLifetime_, qPrintable(View.findChild<QLabel*>("archiveSummary")->text()));
+        QCOMPARE(readBytes(Child.file1_), LeftPage);
+        QCOMPARE(readBytes(Child.file2_), RightPage);
+        const auto ImageResult = Execute(Child, Canceled, false);
+        QCOMPARE(ImageResult.operation_, "compare-image");
+        QCOMPARE(ImageResult.extension_["pairs"].toArray()[0].toObject()["differentPixels"].toInteger(), 64);
+
+        Child = {};
+        Table->selectRow(1);
+        View.OpenCurrent();
+        QTRY_VERIFY_WITH_TIMEOUT(!View.Busy(), 20000);
+        QVERIFY2(Child.resourceLifetime_, qPrintable(View.findChild<QLabel*>("archiveSummary")->text()));
+        QCOMPARE(readBytes(Child.file1_), Large);
+        QCOMPARE(readBytes(Child.file2_), Large);
+    }
     void nativeArchiveCopyUndoSaveAndNestedOpen()
     {
         try {

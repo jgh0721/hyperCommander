@@ -19,11 +19,22 @@ namespace hc::compare
         bool archiveFormat(const QString& Format) { return QStringList{"zip", "7z", "rar"}.contains(Format); }
     }
     QJsonObject RunArchiveWorker(const QVector<Snapshot>& Inputs, const QJsonArray& Passwords, const std::array<QJsonArray, 2>& Members,
-        const Budget& Limits, const QJsonObject& Operation, const WorkerProgress& Progress)
+        const Budget& Limits, const QJsonObject& Operation, const WorkerProgress& Progress,
+        const QTemporaryDir* SnapshotDirectory)
     {
         std::uint64_t inputBytes = 0; for (const auto& input : Inputs) inputBytes += std::uint64_t(input.raw_.size());
         auto preparation = Limits.memoryReserve_ ? Limits.memoryReserve_(inputBytes * 6 + 8 * 1024 * 1024) : std::shared_ptr<void>{};
-        QJsonArray resources; for (const auto& input : Inputs) { if (input.raw_.size() > 16 * 1024 * 1024) throw Failure("ArchiveInputLimit"); resources.append(QString::fromLatin1(input.raw_.toBase64())); }
+        QJsonArray resources;
+        for (int Side = 0; Side < Inputs.size(); ++Side) {
+            const auto& Source = Inputs[Side];
+            if (SnapshotDirectory) {
+                resources.append(QJsonObject{{"snapshot", SnapshotDirectory->filePath(QString::number(Side))},
+                    {"sha256", QString::fromLatin1(Source.streamedHash_.toHex())}});
+            } else {
+                if (Source.raw_.size() > archiveEditLimit) throw Failure("ArchiveInputLimit");
+                resources.append(QString::fromLatin1(Source.raw_.toBase64()));
+            }
+        }
         auto payload = Operation; payload["resources"] = resources; payload["passwords"] = Passwords; payload["members"] = QJsonArray{Members[0], Members[1]};
         preparation.reset();
         WorkerPolicy policy; policy.timeoutMs_ = 30000; policy.memoryBytes_ = 512 * 1024 * 1024; policy.requestBytes_ = policy.responseBytes_ = 48 * 1024 * 1024;
@@ -46,7 +57,7 @@ namespace hc::compare
                     auto update = Frame; update["reset"] = std::exchange(reset, false);
                     Input.preview_->ApplyWorkerFrame(update);
                 };
-            try { return RunArchiveWorker(inputs, Session.passwords_, Session.members_, Limits, Operation, progress); }
+            try { return RunArchiveWorker(inputs, Session.passwords_, Session.members_, Limits, Operation, progress, Session.snapshotDirectory_.get()); }
             catch (const Failure& error) {
                 const auto match = QRegularExpression("^ArchivePasswordRequired:([01]):([0-4])$").match(QString::fromStdString(error.code_));
                 if (!match.hasMatch() || !Input.archivePasswordPrompt_ || attempt >= 30 || ++prompts[match.captured(0)] > 3) throw;
@@ -62,8 +73,22 @@ namespace hc::compare
         if (!Input.base_.isEmpty() || !Input.file3_.isEmpty()) throw Failure("ArchiveThreeUnsupported");
         if (!archiveFormat(InspectResourceFormat(Input.file2_, Limits))) throw Failure("MixedInputFormats");
         auto session = std::make_shared<ArchiveSession>(); session->members_ = Input.archiveMembers_;
+        if (QFileInfo(Input.file1_).size() > archiveEditLimit || QFileInfo(Input.file2_).size() > archiveEditLimit) {
+            if (Input.mode_ == "merge") throw Failure("ArchiveMergeSizeLimit");
+            session->snapshotDirectory_ = std::make_shared<QTemporaryDir>();
+            if (!session->snapshotDirectory_->isValid()) throw Failure("ArchiveTemporaryWriteFailed");
+        }
         for (int side = 0; side < 2; ++side) {
-            session->originals_.append(ReadFileSnapshot(side ? Input.file2_ : Input.file1_, 16 * 1024 * 1024, Limits)); session->working_[side] = session->originals_.last().raw_;
+            const auto& Path = side ? Input.file2_ : Input.file1_;
+            if (session->snapshotDirectory_) {
+                QFile Output(session->snapshotDirectory_->filePath(QString::number(side)));
+                if (!Output.open(QIODevice::WriteOnly | QIODevice::NewOnly)) throw Failure("ArchiveTemporaryWriteFailed");
+                session->originals_.append(StreamFileSnapshot(Path, archiveCompareLimit, Output, Limits));
+                if (!Output.flush()) throw Failure("ArchiveTemporaryWriteFailed");
+            } else {
+                session->originals_.append(ReadFileSnapshot(Path, archiveEditLimit, Limits));
+                session->working_[side] = session->originals_.last().raw_;
+            }
             QJsonArray passwords;
             if (!Input.archivePasswordFiles_[side].isEmpty()) {
                 QFile file(Input.archivePasswordFiles_[side]); if (!file.open(QIODevice::ReadOnly) || file.size() > 16384) throw Failure("ArchivePasswordFileInvalid"); auto bytes = file.readAll(); if (!bytes.isValidUtf8() || bytes.contains('\0')) throw Failure("ArchivePasswordFileInvalid");

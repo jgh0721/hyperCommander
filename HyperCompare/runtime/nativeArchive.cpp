@@ -65,14 +65,26 @@ namespace hc::compare
             QJsonArray entries_;
             storage::OperationContext context_;
             std::shared_ptr<plugins::IArchiveBackend> backend_;
-            Archive(Codec& Codec, QByteArray Bytes, QString Password, const Budget& Limits, const WorkerProgress& OnEntry = {}, bool ListOnly = false)
+            Archive(Codec& Codec, QByteArray Bytes, QString Password, const Budget& Limits, const WorkerProgress& OnEntry = {}, bool ListOnly = false,
+                const QJsonObject& SnapshotFile = {})
                 : raw_(std::move(Bytes)), backend_(Codec.backend_) {
-                if (!directory_.isValid() || raw_.size() > qsizetype(entryLimit)) throw Failure("ArchiveInputLimit");
-                format_ = format(raw_); path_ = directory_.filePath("source." + format_); QFile output(path_);
-                if (!output.open(QIODevice::WriteOnly) || output.write(raw_) != raw_.size()) throw Failure("ArchiveTemporaryWriteFailed"); output.close();
+                if (SnapshotFile.isEmpty()) {
+                    if (!directory_.isValid() || raw_.size() > archiveEditLimit) throw Failure("ArchiveInputLimit");
+                    format_ = format(raw_); path_ = directory_.filePath("source." + format_); QFile output(path_);
+                    if (!output.open(QIODevice::WriteOnly) || output.write(raw_) != raw_.size() || !output.flush()) throw Failure("ArchiveTemporaryWriteFailed");
+                    if (!ListOnly) digest_ = QString::fromLatin1(hc::crypto::Sha256::Hash(raw_).toHex());
+                } else {
+                    path_ = SnapshotFile["snapshot"].toString();
+                    digest_ = SnapshotFile["sha256"].toString();
+                    QFile Source(path_);
+                    if (!Source.open(QIODevice::ReadOnly) || Source.size() > archiveCompareLimit || digest_.size() != 64)
+                        throw Failure("ArchiveSnapshotInvalid");
+                    format_ = format(Source.read(8));
+                }
                 context_.deadline_ = Limits.deadline_; context_.maxReadBytes_ = 64 * 1024;
                 if (!Password.isNull()) context_.passwordPrompt_ = [Password](const std::string&, unsigned Attempt, const storage::OperationContext&) -> storage::Result<storage::Password> { if (Attempt > 2) return storage::Error{storage::ErrorCategory::AccessDenied, "archive-password-invalid"}; return storage::Password(Password.toUtf8().toStdString()); };
-                if (!ListOnly) digest_ = QString::fromLatin1(hc::crypto::Sha256::Hash(raw_).toHex());
+                const quint64 MaxExpanded = SnapshotFile.isEmpty() ? expandedLimit : archiveCompareLimit;
+                const quint64 MaxEntry = SnapshotFile.isEmpty() ? entryLimit : archiveCompareLimit;
                 const auto listing = require(backend_->Enumerate(path_.toStdString(), false, context_)); quint64 expanded = 0;
                 for (;;) {
                     Limits.Check(); const auto page = require(listing->Next(256, context_));
@@ -80,7 +92,7 @@ namespace hc::compare
                         if (headers_.size() >= 10000) throw Failure("ArchiveEntryLimit");
                         if (header.attributes_ & FILE_ATTRIBUTE_REPARSE_POINT) throw Failure("ArchiveSpecialEntryUnsupported");
                         header.name_ = checkedName(QString::fromStdString(header.name_), header.directory_).toStdString();
-                        if (header.size_ > entryLimit || expanded > expandedLimit - header.size_) throw Failure("ArchiveExpandedLimit"); expanded += header.size_; headers_.push_back(std::move(header));
+                        if (header.size_ > MaxEntry || expanded > MaxExpanded - header.size_) throw Failure("ArchiveExpandedLimit"); expanded += header.size_; headers_.push_back(std::move(header));
                     }
                     if (page.end_) break;
                 }
@@ -107,21 +119,30 @@ namespace hc::compare
                     if (OnEntry) OnEntry(entry);
                 }
             }
-            QByteArray Read(int Ordinal) const {
+            QByteArray Read(int Ordinal, QFile* Output = nullptr) const {
                 if (Ordinal < 0 || Ordinal >= int(headers_.size()) || headers_[Ordinal].directory_) throw Failure("ArchiveEntryUnavailable");
                 const auto Index = std::uint32_t(Ordinal);
                 auto Stream = require(backend_->OpenReadSession(path_.toStdString(), {Index}, context_));
                 const auto Expected = headers_[Ordinal].size_;
-                QByteArray Bytes; Bytes.reserve(qsizetype(Expected));
+                if (!Output && Expected > entryLimit) throw Failure("ArchiveEntryReadLimit");
+                QByteArray Bytes;
+                if (!Output) Bytes.reserve(qsizetype(Expected));
+                quint64 Received = 0;
+                hc::crypto::Sha256 Hash;
                 for (;;) {
                     const auto Chunk = require(Stream->Read(Index, 64 * 1024, context_));
-                    if (Chunk.bytes_.size() > Expected - std::uint64_t(Bytes.size()) || (Chunk.bytes_.empty() && !Chunk.eof_))
+                    if (Chunk.bytes_.size() > Expected - Received || (Chunk.bytes_.empty() && !Chunk.eof_))
                         throw Failure("ArchiveContentInvalid");
-                    Bytes.append(reinterpret_cast<const char*>(Chunk.bytes_.data()), qsizetype(Chunk.bytes_.size()));
+                    const QByteArrayView Data(reinterpret_cast<const char*>(Chunk.bytes_.data()), qsizetype(Chunk.bytes_.size()));
+                    if (Output) {
+                        if (Output->write(Data.data(), Data.size()) != Data.size()) throw Failure("ArchiveTemporaryWriteFailed");
+                        Hash.AddData(Data);
+                    } else Bytes.append(Data.data(), Data.size());
+                    Received += Chunk.bytes_.size();
                     if (Chunk.eof_) break;
                 }
-                if (std::uint64_t(Bytes.size()) != Expected) throw Failure("ArchiveContentInvalid");
-                return Bytes;
+                if (Received != Expected) throw Failure("ArchiveContentInvalid");
+                return Output ? Hash.Result().toHex() : Bytes;
             }
         };
         QString entryKey(const QJsonObject& Entry)
@@ -145,7 +166,7 @@ namespace hc::compare
                 }
             }
             Preview.Flush();
-            return {{"status", "Complete"}, {"payloadSchema", "archive.entries.v1"}, {"documents", documents}, {"entries", rows}, {"contentsEqual", equal}, {"rawEqual", Archives.size() == 1 || Archives[0]->raw_ == Archives[1]->raw_}, {"coverage", "verified ordinal streams; bounded nested ZIP/7z/RAR"}, {"merge", true}};
+            return {{"status", "Complete"}, {"payloadSchema", "archive.entries.v1"}, {"documents", documents}, {"entries", rows}, {"contentsEqual", equal}, {"rawEqual", Archives.size() == 1 || Archives[0]->digest_ == Archives[1]->digest_}, {"coverage", "verified ordinal streams; bounded nested ZIP/7z/RAR"}, {"merge", true}};
         }
         struct Replacement { QString path_; QByteArray bytes_; bool directory_ = false; };
         QByteArray rewrite(Archive& Target, const std::vector<Replacement>& Changes, const QStringList& Remove, const Budget& Limits) {
@@ -195,18 +216,27 @@ namespace hc::compare
         Codec codec; Budget limits; limits.deadline_ = std::chrono::steady_clock::now() + std::chrono::seconds(25);
         const auto resources = Payload["resources"].toArray(); if (resources.isEmpty() || resources.size() > 2) throw Failure("ArchiveArityUnsupported");
         const auto operation = Payload["operation"].toString();
+        const bool FileBacked = resources.first().isObject();
+        if (FileBacked && operation == "rewrite") throw Failure("ArchiveMergeSizeLimit");
         ArchivePreview preview(Progress);
         QMap<QString, QJsonObject> leftEntries;
         const auto item = [](const QJsonArray& Array, int Index) { return Index >= 0 && Index < Array.size() ? Array[Index] : QJsonValue{}; };
         std::vector<std::unique_ptr<Archive>> archives, targetLevels;
         for (int side = 0; side < resources.size(); ++side) {
             if ((operation == "read-pair" && item(Payload["ordinals"].toArray(), side).isNull())
-                || (operation == "read" && side != Payload["side"].toInt(-1))) {
+                || ((operation == "read" || operation == "read-file") && side != Payload["side"].toInt(-1))) {
                 archives.emplace_back(); continue;
             }
-            if (resources[side].toString().size() > 24 * 1024 * 1024) throw Failure("ArchiveInputLimit");
-            auto decoded = QByteArray::fromBase64Encoding(resources[side].toString().toLatin1(), QByteArray::AbortOnBase64DecodingErrors); if (!decoded) throw Failure("InvalidInputEncoding");
-            auto bytes = std::move(decoded.decoded); const auto chain = item(Payload["members"].toArray(), side).toArray(); if (chain.size() > 4) throw Failure("ArchiveNestingLimit");
+            QByteArray bytes;
+            if (FileBacked) {
+                if (resources[side].toObject().isEmpty()) throw Failure("ArchiveSnapshotInvalid");
+            } else {
+                if (!resources[side].isString() || resources[side].toString().size() > 24 * 1024 * 1024) throw Failure("ArchiveInputLimit");
+                auto Decoded = QByteArray::fromBase64Encoding(resources[side].toString().toLatin1(), QByteArray::AbortOnBase64DecodingErrors);
+                if (!Decoded) throw Failure("InvalidInputEncoding");
+                bytes = std::move(Decoded.decoded);
+            }
+            const auto chain = item(Payload["members"].toArray(), side).toArray(); if (chain.size() > 4) throw Failure("ArchiveNestingLimit");
             const auto passwords = item(Payload["passwords"].toArray(), side).toArray();
             for (int depth = 0;; ++depth) {
                 try {
@@ -216,7 +246,8 @@ namespace hc::compare
                         if (side == 0) onEntry = [&](const QJsonObject& Entry) { leftEntries.insert(entryKey(Entry), Entry); };
                         else onEntry = [&](const QJsonObject& Entry) { preview.Add(ArchiveComparisonRow(leftEntries.value(entryKey(Entry)), Entry)); };
                     }
-                    auto archive = std::make_unique<Archive>(codec, std::move(bytes), password.isString() ? password.toString() : QString{}, limits, onEntry, depth < chain.size() || operation == "read" || operation == "read-pair" || operation == "rewrite");
+                    auto archive = std::make_unique<Archive>(codec, std::move(bytes), password.isString() ? password.toString() : QString{}, limits, onEntry, depth < chain.size() || operation == "read" || operation == "read-file" || operation == "read-pair" || operation == "rewrite",
+                        depth == 0 ? resources[side].toObject() : QJsonObject{});
                     if (depth == chain.size()) { archives.push_back(std::move(archive)); break; }
                     if (!chain[depth].isDouble() || chain[depth].toInt(-1) < 0) throw Failure("ArchiveMemberOrdinalInvalid"); bytes = archive->Read(chain[depth].toInt());
                     if (operation == "rewrite" && side == Payload["target"].toInt(-1)) { archive->raw_.clear(); targetLevels.push_back(std::move(archive)); }
@@ -225,8 +256,8 @@ namespace hc::compare
                 }
             }
         }
-        const auto readSide = [&](int Side, int Ordinal) {
-            try { return archives.at(Side)->Read(Ordinal); }
+        const auto readSide = [&](int Side, int Ordinal, QFile* Output = nullptr) {
+            try { return archives.at(Side)->Read(Ordinal, Output); }
             catch (const Failure& Error) {
                 if (Error.code_.find("password") != std::string::npos) {
                     const auto Depth = item(Payload["members"].toArray(), Side).toArray().size();
@@ -244,6 +275,17 @@ namespace hc::compare
                 else Results.append(QString::fromLatin1(readSide(Side, Ordinals[Side].toInt(-1)).toBase64()));
             }
             return {{"status", "Complete"}, {"contents", Results}};
+        }
+        if (operation == "read-file") {
+            const int Side = Payload["side"].toInt(-1);
+            if (Side < 0 || Side >= int(archives.size())) throw Failure("ArchiveSideInvalid");
+            QFile Output(Payload["destination"].toString());
+            if (!Output.open(QIODevice::WriteOnly | QIODevice::NewOnly)) throw Failure("ArchiveTemporaryWriteFailed");
+            try {
+                const auto Digest = readSide(Side, Payload["ordinal"].toInt(-1), &Output);
+                if (!Output.flush()) throw Failure("ArchiveTemporaryWriteFailed");
+                return {{"status", "Complete"}, {"sha256", QString::fromLatin1(Digest)}};
+            } catch (...) { Output.remove(); throw; }
         }
         if (operation == "read") {
             const int side = Payload["side"].toInt(-1), ordinal = Payload["ordinal"].toInt(-1); if (side < 0 || side >= int(archives.size())) throw Failure("ArchiveSideInvalid");
@@ -264,6 +306,8 @@ namespace hc::compare
             return {{"status", "Complete"}, {"bytes", QString::fromLatin1(result.toBase64())}, {"sha256", QString::fromLatin1(hc::crypto::Sha256::Hash(result).toHex())}, {"members", newChain}};
         }
         if (!operation.isEmpty() && operation != "compare") throw Failure("ArchiveOperationUnsupported");
-        return compare(archives, preview);
+        auto Result = compare(archives, preview);
+        if (FileBacked) Result["merge"] = false;
+        return Result;
     }
 }

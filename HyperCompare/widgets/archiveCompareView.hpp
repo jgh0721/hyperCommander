@@ -31,7 +31,7 @@ namespace hc::compare
         void Cancel() override { canceled_->store(true); }
         bool CanUndo(bool Redo) const override { return !busy_ && !(Redo ? redo_ : undo_).empty(); }
         void Undo(bool Redo) override;
-        bool CanSave() const override { return session_ && !busy_ && !input_.readOnlyInputs_; }
+        bool CanSave() const override { return session_ && !busy_ && !readOnly(); }
         void SaveActive() override { Save(input_.mode_ == "merge" ? 1 : activeSide_, input_.mode_ == "merge" ? input_.output_ : QString{}); }
         void CopySelected(int Source);
         void RemoveSelected(int Side);
@@ -45,6 +45,7 @@ namespace hc::compare
         struct Response { std::shared_ptr<ArchiveSession> session_; QString error_; int saved_ = -1; std::optional<Request> open_; QString title_; };
         void run(std::function<Response(const Budget&)> Work, bool Mutation = false);
         void refresh();
+        bool readOnly() const { return input_.readOnlyInputs_ || session_->snapshotDirectory_; }
         QJsonArray selectedChanges(int Side, bool Remove) const;
         QTableView* table_;
         ArchiveModel* model_ = nullptr;

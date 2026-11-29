@@ -106,7 +106,11 @@ namespace hc::compare
         if (!session_) return; model_->SetEntries(session_->comparison_["entries"].toArray());
         findChild<QLabel*>("archiveSummary")->setText(tr("ZIP·7z 작업본 · 항목은 순번으로 식별 · 중첩 깊이 %1/%2 · %3 · 원본 쓰기는 저장할 때만 수행")
             .arg(session_->members_[0].size()).arg(session_->members_[1].size()).arg(Dirty() ? tr("수정됨") : tr("저장됨")));
-        if (input_.readOnlyInputs_) { findChild<QLabel*>("archiveSummary")->setText(tr("읽기 전용 압축 항목 비교")); for (auto* button : findChildren<QPushButton*>()) if (!QStringList{"archiveOpen", "archiveParent", "archiveCancel"}.contains(button->objectName())) button->setEnabled(false); }
+        if (readOnly()) {
+            findChild<QLabel*>("archiveSummary")->setText(tr("읽기 전용 · 파일 항목을 두 번 클릭하면 내용을 비교합니다."));
+            for (auto* button : findChildren<QPushButton*>())
+                if (!QStringList{"archiveOpen", "archiveParent", "archiveCancel"}.contains(button->objectName())) button->setEnabled(false);
+        }
         else if (input_.mode_ == "merge") for (const auto& name : {"archiveCopyLeft", "archiveRemoveLeft", "archiveSaveLeft"}) findChild<QPushButton*>(name)->setEnabled(false);
     }
     void ArchiveCompareView::run(std::function<Response(const Budget&)> Work, bool Mutation)
@@ -117,7 +121,7 @@ namespace hc::compare
         connect(&watcher_, &QFutureWatcher<Response>::finished, this, [this, Mutation] {
             const auto result = watcher_.result(); busy_ = false;
             for (auto* button : findChildren<QPushButton*>()) button->setEnabled(true); table_->setEnabled(true);
-            if (!result.error_.isEmpty()) findChild<QLabel*>("archiveSummary")->setText(result.error_);
+            if (!result.error_.isEmpty()) { refresh(); findChild<QLabel*>("archiveSummary")->setText(result.error_); }
             else if (result.session_) {
                 if (Mutation) { undo_.push_back(session_); if (undo_.size() > 8) undo_.erase(undo_.begin()); redo_.clear(); }
                 session_ = result.session_; if (result.saved_ >= 0) { saved_[result.saved_] = session_->working_[result.saved_]; if (result.saved_) { input_.file2_ = session_->originals_[1].path_; outputNeverSaved_ = false; } else input_.file1_ = session_->originals_[0].path_; }
@@ -140,7 +144,7 @@ namespace hc::compare
     }
     void ArchiveCompareView::CopySelected(int Source)
     {
-        if (!session_ || Busy() || input_.readOnlyInputs_ || (input_.mode_ == "merge" && Source == 1)) return; const auto changes = selectedChanges(Source, false); if (changes.isEmpty()) return; activeSide_ = 1 - Source;
+        if (!session_ || Busy() || readOnly() || (input_.mode_ == "merge" && Source == 1)) return; const auto changes = selectedChanges(Source, false); if (changes.isEmpty()) return; activeSide_ = 1 - Source;
         run([input = input_, current = session_, changes, target = 1 - Source](const Budget& Limits) {
             auto next = std::make_shared<ArchiveSession>(*current); const auto rewritten = ArchiveOperation(input, *next, {{"operation", "rewrite"}, {"target", target}, {"changes", changes}}, Limits);
             auto decoded = QByteArray::fromBase64Encoding(rewritten["bytes"].toString().toLatin1(), QByteArray::AbortOnBase64DecodingErrors); if (!decoded || decoded.decoded.size() > 16 * 1024 * 1024 || hc::crypto::Sha256::Hash(decoded.decoded).toHex() != rewritten["sha256"].toString().toLatin1()) throw Failure("ArchiveWorkerProtocol");
@@ -149,7 +153,7 @@ namespace hc::compare
     }
     void ArchiveCompareView::RemoveSelected(int Side)
     {
-        if (!session_ || Busy() || input_.readOnlyInputs_ || (input_.mode_ == "merge" && Side == 0)) return; const auto changes = selectedChanges(Side, true); if (changes.isEmpty()) return; activeSide_ = Side;
+        if (!session_ || Busy() || readOnly() || (input_.mode_ == "merge" && Side == 0)) return; const auto changes = selectedChanges(Side, true); if (changes.isEmpty()) return; activeSide_ = Side;
         run([input = input_, current = session_, changes, Side](const Budget& Limits) {
             auto next = std::make_shared<ArchiveSession>(*current); const auto rewritten = ArchiveOperation(input, *next, {{"operation", "rewrite"}, {"target", Side}, {"changes", changes}}, Limits);
             const auto decoded = QByteArray::fromBase64Encoding(rewritten["bytes"].toString().toLatin1(), QByteArray::AbortOnBase64DecodingErrors); if (!decoded || decoded.decoded.size() > 16 * 1024 * 1024 || hc::crypto::Sha256::Hash(decoded.decoded).toHex() != rewritten["sha256"].toString().toLatin1()) throw Failure("ArchiveWorkerProtocol");
@@ -164,7 +168,7 @@ namespace hc::compare
     }
     void ArchiveCompareView::Save(int Side, const QString& Path)
     {
-        if (!session_ || Busy() || input_.readOnlyInputs_ || Side < 0 || Side > 1) return;
+        if (!session_ || Busy() || readOnly() || Side < 0 || Side > 1) return;
         run([input = input_, current = session_, Side, Path](const Budget& Limits) {
             const bool newDestination = !Path.isEmpty() && QFileInfo(Path).absoluteFilePath().compare(QFileInfo(current->originals_[Side].path_).absoluteFilePath(), Qt::CaseInsensitive) != 0;
             if (!newDestination) for (const auto& original : current->originals_) { const auto now = ReadFileSnapshot(original.path_, 16 * 1024 * 1024, Limits); if (now.entry_.id_.revision_ != original.entry_.id_.revision_ || now.raw_ != original.raw_) throw Failure("ArchiveInputChanged"); }
@@ -181,11 +185,40 @@ namespace hc::compare
         run([input = input_, current = session_, row](const Budget& Limits) {
             auto next = std::make_shared<ArchiveSession>(*current); std::array<QByteArray, 2> bytes; bool nested = true;
             if (QStringList{"docx", "xlsx", "pptx"}.contains(QFileInfo(row["path"].toString()).suffix().toLower())) nested = false;
+            auto files = std::make_shared<QTemporaryDir>();
+            if (!files->isValid()) throw Failure("ArchiveTemporaryWriteFailed");
+            Request child; child.mode_ = "compare"; child.theme_ = input.theme_; child.memoryMiB_ = input.memoryMiB_;
+            child.readOnlyInputs_ = true; child.resourceLifetime_ = files;
+            const auto suffix = QFileInfo(row["path"].toString()).suffix();
+            child.file1_ = files->filePath("LEFT." + suffix);
+            child.file2_ = files->filePath("RIGHT." + suffix);
+            child.protectedInputs_.append({child.file1_, child.file2_});
+            const auto OpenChild = [&] {
+                Response result{next}; result.open_ = std::move(child);
+                result.title_ = tr("HyperCompare — 압축 항목(읽기 전용): %1").arg(QDir::toNativeSeparators(row["path"].toString()));
+                return result;
+            };
             QJsonArray Ordinals;
+            bool StreamToDisk = false;
             for (int Side = 0; Side < 2; ++Side) {
                 const auto Entry = row[Side ? "right" : "left"].toObject();
                 if (Entry["directory"].toBool()) throw Failure("ArchiveDirectorySelectChildren");
+                StreamToDisk |= Entry["size"].toString().toULongLong() > archiveEditLimit;
                 Ordinals.append(Entry.isEmpty() ? QJsonValue(QJsonValue::Null) : Entry.value("ordinal"));
+            }
+            if (StreamToDisk) {
+                for (int Side = 0; Side < 2; ++Side) {
+                    const auto& Path = Side ? child.file2_ : child.file1_;
+                    if (Ordinals[Side].isNull()) {
+                        QFile Empty(Path);
+                        if (!Empty.open(QIODevice::WriteOnly | QIODevice::NewOnly)) throw Failure("ArchiveTemporaryWriteFailed");
+                        continue;
+                    }
+                    const auto Reply = ArchiveOperation(input, *next, {{"operation", "read-file"}, {"side", Side},
+                        {"ordinal", Ordinals[Side]}, {"destination", Path}}, Limits);
+                    if (Reply["sha256"] != row[Side ? "right" : "left"].toObject()["sha256"]) throw Failure("ArchiveContentInvalid");
+                }
+                return OpenChild();
             }
             const auto Reply = ArchiveOperation(input, *next, {{"operation", "read-pair"}, {"ordinals", Ordinals}}, Limits);
             const auto Contents = Reply["contents"].toArray();
@@ -195,16 +228,20 @@ namespace hc::compare
                 if (!Contents[Side].isString()) throw Failure("ArchiveWorkerProtocol");
                 auto Decoded = QByteArray::fromBase64Encoding(Contents[Side].toString().toLatin1(), QByteArray::AbortOnBase64DecodingErrors);
                 if (!Decoded) throw Failure("ArchiveWorkerProtocol");
+                if (current->snapshotDirectory_ && hc::crypto::Sha256::Hash(Decoded.decoded).toHex() != row[Side ? "right" : "left"].toObject()["sha256"].toString().toLatin1())
+                    throw Failure("ArchiveContentInvalid");
                 bytes[Side] = std::move(Decoded.decoded);
                 nested &= bytes[Side].startsWith("PK") || bytes[Side].startsWith("Rar!") || bytes[Side].startsWith(QByteArray::fromHex("377abcaf271c"));
             }
             if (nested) { for (int side = 0; side < 2; ++side) next->members_[side].append(row[side ? "right" : "left"].toObject()["ordinal"]); next->comparison_ = ArchiveOperation(input, *next, {}, Limits); return Response{next}; }
             const auto isArchive = [](const QByteArray& Bytes) { return Bytes.startsWith("PK") || Bytes.startsWith("Rar!") || Bytes.startsWith(QByteArray::fromHex("377abcaf271c")); };
             for (int side = 0; side < 2; ++side) if (row[side ? "right" : "left"].toObject().isEmpty() && isArchive(bytes[1 - side])) bytes[side] = QByteArray::fromHex("504b0506") + QByteArray(18, '\0');
-            auto files = std::make_shared<QTemporaryDir>(); if (!files->isValid()) throw Failure("ArchiveTemporaryWriteFailed"); Request child; child.mode_ = "compare"; child.theme_ = input.theme_; child.memoryMiB_ = input.memoryMiB_; child.readOnlyInputs_ = true; child.resourceLifetime_ = files;
-            const auto suffix = QFileInfo(row["path"].toString()).suffix();
-            for (int side = 0; side < 2; ++side) { const auto path = files->filePath(QString(side ? "RIGHT." : "LEFT.") + suffix); QFile file(path); if (!file.open(QIODevice::WriteOnly) || file.write(bytes[side]) != bytes[side].size()) throw Failure("ArchiveTemporaryWriteFailed"); if (side) child.file2_ = path; else child.file1_ = path; child.protectedInputs_.append(path); }
-            Response result{next}; result.open_ = std::move(child); result.title_ = tr("HyperCompare — 압축 항목(읽기 전용): %1").arg(QDir::toNativeSeparators(row["path"].toString())); return result;
+            for (int side = 0; side < 2; ++side) {
+                QFile file(side ? child.file2_ : child.file1_);
+                if (!file.open(QIODevice::WriteOnly | QIODevice::NewOnly) || file.write(bytes[side]) != bytes[side].size() || !file.flush())
+                    throw Failure("ArchiveTemporaryWriteFailed");
+            }
+            return OpenChild();
         });
     }
     void ArchiveCompareView::ExportReport(const QString& Path, bool ReplaceExisting)
@@ -212,7 +249,13 @@ namespace hc::compare
         if (!session_ || Busy()) return;
         run([input = input_, current = session_, Path, ReplaceExisting](const Budget& Limits) {
             QJsonArray files; auto protectedInput = input;
-            for (int side = 0; side < current->originals_.size(); ++side) { const auto& original = current->originals_[side]; protectedInput.protectedInputs_.append(original.path_); files.append(QJsonObject{{"path", original.path_}, {"inputSha256", QString::fromLatin1(hc::crypto::Sha256::Hash(original.raw_).toHex())}, {"workingSha256", QString::fromLatin1(hc::crypto::Sha256::Hash(current->working_[side]).toHex())}}); }
+            for (int Side = 0; Side < current->originals_.size(); ++Side) {
+                const auto& Original = current->originals_[Side];
+                protectedInput.protectedInputs_.append(Original.path_);
+                const auto InputHash = QString::fromLatin1(Original.RawHash().toHex());
+                const auto WorkingHash = current->snapshotDirectory_ ? InputHash : QString::fromLatin1(hc::crypto::Sha256::Hash(current->working_[Side]).toHex());
+                files.append(QJsonObject{{"path", Original.path_}, {"inputSha256", InputHash}, {"workingSha256", WorkingHash}});
+            }
             const auto bytes = QJsonDocument(QJsonObject{{"kind", "HyperCompareArchiveReport"}, {"schemaVersion", 1}, {"workingCopy", true}, {"files", files}, {"comparison", current->comparison_}}).toJson(); if (bytes.size() > 16 * 1024 * 1024) throw Failure("ArchiveReportLimit");
             Snapshot expected; expected.path_ = QFileInfo(Path).absoluteFilePath(); expected.exists_ = QFileInfo::exists(expected.path_);
             if (expected.exists_) { if (!ReplaceExisting) throw Failure("ArchiveReportOverwriteRequired"); expected = ReadFileSnapshot(expected.path_, 16 * 1024 * 1024, Limits); }

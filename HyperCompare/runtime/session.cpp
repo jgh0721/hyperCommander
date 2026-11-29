@@ -144,7 +144,7 @@ namespace hc::compare
             if (!AllowMissing) return require(provider->Resolve(locator(Path), context(Limits)).get());
             return require(storage::MakeNativeWritableStorage(locator(Path).kind_, provider)->Inspect(locator(Path), context(Limits)));
         }
-        Snapshot readSnapshot(const QString& Path, qsizetype MaxBytes, const Budget& Limits, bool AllowMissing = false)
+        Snapshot readSnapshot(const QString& Path, qsizetype MaxBytes, const Budget& Limits, bool AllowMissing = false, QIODevice* Output = nullptr)
         {
             Limits.Check(); const auto provider = reader(Path); auto ctx = context(Limits);
             Snapshot result; result.path_ = Path;
@@ -155,18 +155,27 @@ namespace hc::compare
             if (result.entry_.directory_) throw Failure("ExpectedFile");
             if (result.entry_.attributes_ & FILE_ATTRIBUTE_REPARSE_POINT) throw Failure("ReparseInputUnsupported");
             if (result.entry_.size_ > std::uint64_t(MaxBytes)) throw Failure("InputSizeLimit");
-            const auto reservation = ProcessControllerMemory()->ReserveController(result.entry_.size_ * 2 + 1024 * 1024);
+            const auto reservation = ProcessControllerMemory()->ReserveController(Output ? 2 * 1024 * 1024 : result.entry_.size_ * 2 + 1024 * 1024);
             const auto stream = require(provider->OpenRead(result.entry_.id_, ctx).get());
+            std::optional<hc::crypto::Sha256> Hash;
+            if (Output) Hash.emplace();
+            quint64 Received = 0;
             for (;;)
             {
                 Limits.Check(); const auto chunk = require(stream->Read(1024 * 1024, ctx).get());
-                if (chunk.bytes_.size() > std::size_t(MaxBytes - result.raw_.size())) throw Failure("InputSizeLimit");
-                result.raw_.append(reinterpret_cast<const char*>(chunk.bytes_.data()), qsizetype(chunk.bytes_.size()));
+                if (chunk.bytes_.size() > result.entry_.size_ - Received) throw Failure("ChangedDuringRead");
+                const QByteArrayView Bytes(reinterpret_cast<const char*>(chunk.bytes_.data()), qsizetype(chunk.bytes_.size()));
+                if (Output) {
+                    if (Output->write(Bytes.data(), Bytes.size()) != Bytes.size()) throw Failure("ArchiveTemporaryWriteFailed");
+                    Hash->AddData(Bytes);
+                } else result.raw_.append(Bytes.data(), Bytes.size());
+                Received += chunk.bytes_.size();
                 if (chunk.eof_) break;
                 if (chunk.bytes_.empty()) throw Failure("ReadMadeNoProgress");
             }
             const auto after = require(provider->Stat(result.entry_.id_, ctx).get());
-            if (after.id_.revision_ != result.entry_.id_.revision_) throw Failure("ChangedDuringRead");
+            if (Received != result.entry_.size_ || after.id_.revision_ != result.entry_.id_.revision_) throw Failure("ChangedDuringRead");
+            if (Hash) result.streamedHash_ = Hash->Result();
             return result;
         }
         Snapshot load(const QString& Path, const QString& Encoding, const Budget& Limits, bool AllowMissing = false)
@@ -238,6 +247,9 @@ namespace hc::compare
     }
 
     Snapshot ReadTextSnapshot(const QString& Path, const QString& Encoding, const Budget& Limits) { return load(Path, Encoding, Limits); }
+    QByteArray Snapshot::RawHash() const { return streamedHash_.isEmpty() ? hc::crypto::Sha256::Hash(raw_) : streamedHash_; }
+    Snapshot StreamFileSnapshot(const QString& Path, qsizetype MaxBytes, QIODevice& Output, const Budget& Limits)
+    { return readSnapshot(Path, MaxBytes, Limits, false, &Output); }
     Snapshot ReadFileSnapshot(const QString& Path, qsizetype MaxBytes, const Budget& Limits) { return readSnapshot(Path, MaxBytes, Limits); }
     QJsonObject Capabilities()
     {
@@ -565,7 +577,7 @@ namespace hc::compare
             unresolved = LargeTextUnresolved(*largeText_);
         }
         for (const auto& input : inputs_) inputs.append(QJsonObject{{"path", input.path_}, {"exists", input.exists_}, {"encoding", input.encoding_}, {"bom", input.bom_},
-            {"sha256", QString::fromLatin1(hc::crypto::Sha256::Hash(input.raw_).toHex())}});
+            {"sha256", QString::fromLatin1(input.RawHash().toHex())}});
         if (extension_["payloadSchema"] == "binary.offset.v1") inputs = extension_["documents"].toArray();
         for (const auto& edit : edits_) changes.append(QJsonObject{{"begin", double(edit.begin_)}, {"end", double(edit.end_)},
             {"otherBegin", double(edit.otherBegin_)}, {"otherEnd", double(edit.otherEnd_)}});

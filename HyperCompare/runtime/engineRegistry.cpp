@@ -63,8 +63,8 @@ namespace hc::compare
                 {{"maxPixels", imagePixelLimit}, {"maxDimension", imageDimensionLimit}, {"maxDisplayPixels", imageRasterLimit}, {"frameScope", "first-or-primary"}}},
             {"container.zip", "miniz-3.1.2/1", "comparison", {"zip"}, "miniz-memory-isolated", {}, "archive-entries", "archive.entry.v1", true, false, false, false, false, true, 16 * 1024 * 1024,
                 {{"maxEntries", 10000}, {"maxEntryBytes", 16 * 1024 * 1024}, {"maxExpandedBytes", 64 * 1024 * 1024}, {"encrypted", false}, {"duplicateNames", false}}},
-            {"container.7zip", "26.03/1", "comparison", {"zip", "7z", "rar"}, "7zip-ordinal-stream-isolated", "verified-archive-rewrite", "archive-entries", "archive.entry.v1", true, false, true, false, false, true, 16 * 1024 * 1024,
-                {{"maxEntries", 10000}, {"maxEntryBytes", 16 * 1024 * 1024}, {"maxExpandedBytes", 64 * 1024 * 1024}, {"maxNestingDepth", 4}, {"writeFormats", QJsonArray{"zip", "7z"}}, {"encrypted", true}, {"duplicateNames", "read-only-ordinal"}}},
+            {"container.7zip", "26.03/1", "comparison", {"zip", "7z", "rar"}, "7zip-ordinal-stream-isolated", "verified-archive-rewrite", "archive-entries", "archive.entry.v1", true, false, true, false, false, true, archiveCompareLimit,
+                {{"maxEntries", 10000}, {"maxEntryBytes", archiveCompareLimit}, {"maxExpandedBytes", archiveCompareLimit}, {"maxWritableInputBytes", archiveEditLimit}, {"maxNestingDepth", 4}, {"writeFormats", QJsonArray{"zip", "7z"}}, {"encrypted", true}, {"duplicateNames", "read-only-ordinal"}}},
             {"source.tree-sitter", "0.27.1/c-0.24.2/cpp-0.23.4/python-0.25.0", "annotation", {"c", "cpp", "python"}, "tree-sitter", {}, "function-relations", "text.bytes.v1", true, true, false, false, true, true, 16 * 1024 * 1024}
             ,{"office.docx", "1", "comparison", {"docx"}, "ooxml-main-body-isolated", {}, "office-paragraphs", "office.paragraph.v1", true, false, false, false, false, true, 16 * 1024 * 1024,
                 {{"maxParagraphs", 50000}, {"maxTextUnits", 4 * 1024 * 1024}, {"maxXmlDepth", 256}, {"scopeComplete", false}, {"projection", "main-body-text-v1"}}}
@@ -185,7 +185,8 @@ namespace hc::compare
             {
                 try
                 {
-                    const auto snapshot = ReadFileSnapshot(path, engine->maxInputBytes_, Limits);
+                    const auto ByteLimit = engine->id_ == "container.7zip" ? archiveEditLimit : engine->maxInputBytes_;
+                    const auto snapshot = ReadFileSnapshot(path, ByteLimit, Limits);
                     if (entry.id_.revision_ != snapshot.entry_.id_.revision_) throw Failure("ChangedDuringRead");
                     const auto validation = ProbeExtension(format, snapshot, Limits);
                     result["validation"] = validation["validation"]; result["document"] = validation["document"];
@@ -219,7 +220,7 @@ namespace hc::compare
             Result comparison; TryArchiveComparison(Input, comparison, Limits, false, firstFormat); auto documents = comparison.extension_["documents"].toArray();
             QJsonArray inputs; for (const auto& value : documents) { auto document = value.toObject(); document["available"] = true; document["validation"] = "all-archive-ordinal-streams-verified"; inputs.append(document); }
             const auto target = documents.size() == 2 ? documents[1].toObject()["format"].toString() : QString{};
-            return {{"schemaVersion", 1}, {"available", true}, {"inputs", inputs}, {"compareAvailable", true}, {"mergeTwoAvailable", target == "zip" || target == "7z"}, {"mergeBaseAvailable", false}, {"outputValidated", false}, {"engine", "container.7zip"}};
+            return {{"schemaVersion", 1}, {"available", true}, {"inputs", inputs}, {"compareAvailable", true}, {"mergeTwoAvailable", comparison.extension_["merge"].toBool() && (target == "zip" || target == "7z")}, {"mergeBaseAvailable", false}, {"outputValidated", false}, {"engine", "container.7zip"}};
         }
         QJsonArray inputs; QString format, engineFormat; bool compatible = true, large = false; int index = 0;
         for (const auto& path : {Input.file1_, Input.file2_, Input.base_.isEmpty() ? Input.file3_ : Input.base_})
