@@ -15,6 +15,7 @@
 #include <fmwidgets/SegmentedControl.h>
 #include <fmwidgets/PanelStatusBar.h>
 #include <fmwidgets/ProgressBar.h>
+#include <fmstyle/Glyphs.h>
 #include <fmstyle/ThemeManager.h>
 #include <QDir>
 #include <QtConcurrent>
@@ -2151,12 +2152,31 @@ void CmpPanel::syncPanelChrome()
     if (!tabs_) return;
     applySystemTitle(CurrentTabIndex());
     auto* Bar = tabs_->tabBar(); QSignalBlocker Blocker(Bar);
+    // 탭의 위치 종류 아이콘(시안3) — 경로 글자만 보고 정한다(UI 스레드에서 볼륨을 조회하지 않는다).
+    // 프로세스 · 서비스 · 레지스트리 · 환경 변수 보기는 파일 위치가 아니라 아이콘을 두지 않는다.
+    const auto TabGlyph = [this](int Index) {
+        const auto& State = *vecTabStates[Index];
+        if (State.SystemView || qobject_cast<const CRegistryDetailView*>(State.QuickView) || qobject_cast<const CEnvironmentDetailView*>(State.QuickView))
+            return fm::style::Glyph::None;
+        if (State.searchOrigin_ && !(State.Model && static_cast<const CFSModel*>(State.Model)->IsFlatListing()))
+            return fm::style::Glyph::Search;
+        const auto& Location = State.workspace_.location_;
+        const auto Root = QString::fromStdString(Location.root_);
+        const bool Unc = Root.startsWith(QStringLiteral("\\\\?\\UNC\\"), Qt::CaseInsensitive)
+            || ((Root.startsWith(QStringLiteral("\\\\")) || Root.startsWith(QStringLiteral("//"))) && !Root.startsWith(QStringLiteral("\\\\?\\")));
+        if (Location.kind_ == hc::storage::LocatorKind::Smb || Unc) return fm::style::Glyph::Network;
+        const bool DriveRoot = Root.size() >= 2 && Root.size() <= 3 && Root.at(1) == u':' && Root.at(0).isLetter()
+            && (Root.size() == 2 || Root.at(2) == u'\\' || Root.at(2) == u'/');
+        if (Location.kind_ == hc::storage::LocatorKind::Local && DriveRoot) return fm::style::Glyph::Drive;
+        return fm::style::Glyph::Folder;
+    };
     while (Bar->count() > vecTabStates.size()) Bar->removeTab(Bar->count() - 1);
     for (int Index = 0; Index < vecTabStates.size(); ++Index) {
         if (Index >= Bar->count()) Bar->addTab(ui.tabWidget->tabText(Index));
         if (Bar->tabText(Index) != ui.tabWidget->tabText(Index)) Bar->setTabText(Index, ui.tabWidget->tabText(Index));
         if (Bar->tabToolTip(Index) != ui.tabWidget->tabToolTip(Index)) Bar->setTabToolTip(Index, ui.tabWidget->tabToolTip(Index));
         if (Bar->tabData(Index) != vecTabStates[Index]->workspace_.id_) Bar->setTabData(Index, vecTabStates[Index]->workspace_.id_);
+        tabs_->setTabGlyph(Index, TabGlyph(Index));
         vecTabStates[Index]->Index = Index;
     }
     Bar->setCurrentIndex(ui.tabWidget->currentIndex());

@@ -19,6 +19,7 @@
 #include "cmnTypeDefs_Opts.hpp"
 #include "externalEditorMgr.hpp"
 #include "QtnPlatform.h"
+#include <fmstyle/StyleProps.h>
 #include <fmstyle/ThemeManager.h>
 #include "UniqueLibs/productTheme.hpp"
 #include "UniqueLibs/qtTranslation.hpp"
@@ -102,6 +103,16 @@ public:
         auto Size = Type >= CT_CustomBase ? Qtitan::CommonStyle::sizeFromContents(Type, Option, Contents, Widget) : QProxyStyle::sizeFromContents(Type, Option, Contents, Widget);
         if (Type == CT_ComboBox || Type == CT_LineEdit || Type == CT_SpinBox)
             Size.setHeight(qMax(Size.height(), Option->fontMetrics.height() + 12));
+        // 보통 크기 글자 단추도 입력칸과 같은 최소 높이 — 시안3은 단추 · 입력이 모두 28이지만 위 규칙으로 입력칸이
+        // 글자 + 12(앱 글꼴 29)가 되어, 찾기 칸 옆 단추가 1 px 낮고 짧아 보였다. 작은 단추(28 미만) · 아이콘만 있는
+        // 도구 단추 · 조각 단추는 디자인 높이를 그대로 둔다.
+        if ((Type == CT_PushButton || Type == CT_ToolButton) && Size.height() >= 28 && Widget
+            && Widget->property(fm::style::props::kSegment).toString().isEmpty()) {
+            const auto* Button = qstyleoption_cast<const QStyleOptionButton*>(Option);
+            const auto* Tool = qstyleoption_cast<const QStyleOptionToolButton*>(Option);
+            const bool HasText = (Button && !Button->text.isEmpty()) || (Tool && !Tool->text.isEmpty() && Tool->toolButtonStyle != Qt::ToolButtonIconOnly);
+            if (HasText) Size.setHeight(qMax(Size.height(), Option->fontMetrics.height() + 12));
+        }
         if (Type == CT_ComboBox)
             Size.setWidth(qMax(Size.width(), Contents.width() + 32));
         return Size;

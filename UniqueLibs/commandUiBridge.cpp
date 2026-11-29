@@ -2193,18 +2193,19 @@ void CommandUiBridge::createCommandUi()
     AdminIndicator->setAccessibleName(AdminIndicator->text());
     HeaderLayout->addWidget(AdminIndicator, 0, Qt::AlignVCenter);
     AdminIndicator->setVisible(hc::permissions::Elevated());
+    // 찾기 칸 옆 단추는 자기 높이(스타일이 입력칸과 같은 28로 준다)로 세로 가운데 — 줄 높이로 늘리면
+    // 입력칸보다 커져 튀어나와 보인다. 두 단추는 같은 글꼴이면 스타일이 같은 높이를 준다.
     if (auto* Indicator = Window->findChild<QPushButton*>("hc.jobs.indicator")) {
         Window->statusBar()->removeWidget(Indicator);
-        Indicator->setSizePolicy(QSizePolicy::Minimum, QSizePolicy::Preferred);
-        HeaderLayout->addWidget(Indicator);
+        Indicator->setSizePolicy(QSizePolicy::Minimum, QSizePolicy::Fixed);
+        HeaderLayout->addWidget(Indicator, 0, Qt::AlignVCenter);
         Indicator->show();
     }
     auto* SettingsButton = new QToolButton(HeaderActions); SettingsButton->setObjectName("hc.menuRecovery");
     SettingsButton->setText(tr("설정")); SettingsButton->setToolTip(tr("환경 설정 · 메뉴 파일 복구"));
     SettingsButton->setMenu(RecoveryMenu); SettingsButton->setPopupMode(QToolButton::InstantPopup);
-    // Share the tallest button's size hint, including after font changes.
-    SettingsButton->setSizePolicy(QSizePolicy::Minimum, QSizePolicy::Preferred);
-    HeaderLayout->addWidget(SettingsButton);
+    SettingsButton->setSizePolicy(QSizePolicy::Minimum, QSizePolicy::Fixed);
+    HeaderLayout->addWidget(SettingsButton, 0, Qt::AlignVCenter);
     MenuBar->setCornerWidget(HeaderActions, Qt::TopRightCorner);
     HeaderActions->show();
     SettingsButton->show();

@@ -48,6 +48,7 @@
 #include <fmwidgets/ProgressBar.h>
 #include <fmwidgets/PanelStatusBar.h>
 #include <fmwidgets/PanelTabStrip.h>
+#include <fmstyle/Glyphs.h>
 #include <fmwidgets/CommandLine.h>
 #include <fmwidgets/WindowChrome.h>
 #include <fmwidgets/FunctionKeyBar.h>
@@ -7964,6 +7965,23 @@ private slots:
         QVERIFY(Strip->geometry().top() < Left->findChild<QFrame*>("frmHDR")->geometry().top());
         QVERIFY(main_->findChild<fm::ui::WindowChrome*>());
         auto* Find = main_->findChild<fm::ui::FindBox*>("hc.mainFind"); QVERIFY(Find);
+        // 짧은 이름 탭 2개는 스크롤 단추용 최소 폭(139)보다 좁다 — 새 탭 단추는 그래도 마지막 탭 바로 뒤
+        // (시안3: 탭이 품은 틈 2 + 줄 간격 2). 폴더 탭에는 위치 종류 아이콘.
+        const int LastTabEdge = Tabs->geometry().left() + Tabs->tabRect(Tabs->count() - 1).right() + 1;
+        QTRY_COMPARE(Strip->newTabButton()->geometry().left(), LastTabEdge + 2);
+        QCOMPARE(Strip->tabGlyph(0), fm::style::Glyph::Folder); QVERIFY(!Tabs->tabIcon(0).isNull());
+        // 찾기 칸 옆 단추(파일 작업 · 설정)는 찾기 칸과 위아래가 같다 — 입력칸과 보통 단추가 같은 최소 높이(글자 + 12)
+        auto* Jobs = main_->findChild<QPushButton*>("hc.jobs.indicator"); QVERIFY(Jobs);
+        auto* Settings = main_->findChild<QToolButton*>("hc.menuRecovery"); QVERIFY(Settings);
+        const auto Describe = [this](QWidget* W) {
+            return QString("%1 y=%2 h=%3 hint=%4 font=%5").arg(W->objectName()).arg(W->mapTo(main_, QPoint()).y()).arg(W->height())
+                .arg(W->sizeHint().height()).arg(W->fontMetrics().height());
+        };
+        const auto Header = Describe(Find) + " | " + Describe(Jobs) + " | " + Describe(Settings) + " | row h=" + QString::number(Find->parentWidget()->height());
+        for (auto* Button : {static_cast<QWidget*>(Jobs), static_cast<QWidget*>(Settings)}) {
+            QVERIFY2(Button->mapTo(main_, QPoint()).y() == Find->mapTo(main_, QPoint()).y(), qPrintable(Header));
+            QVERIFY2(Button->height() == Find->height(), qPrintable(Header));
+        }
         Left->sig_NotifyPanelActivated(); Find->setText("ext:txt"); QCOMPARE(Left->Search(), QString("ext:txt")); QCOMPARE(Right->Search(), QString{});
         Tabs->setCurrentIndex(1); QTRY_VERIFY_WITH_TIMEOUT(!model(Left)->IsLoading(), 10000);
         QCOMPARE(Find->text(), QString{}); Find->setText("name:second");
