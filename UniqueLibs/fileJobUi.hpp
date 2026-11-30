@@ -113,17 +113,17 @@ private:
     QWidget *sourceBlock_ = nullptr, *destinationBlock_ = nullptr, *currentBlock_ = nullptr;
     QWidget* phaseBlock_ = nullptr;
     bool progressResizePending_ = false;
-    QWidget *axisBlock_ = nullptr, *pagesBlock_ = nullptr;
+    QWidget* pagesBlock_ = nullptr;
     QLabel *sourcePath_ = nullptr, *sourceName_ = nullptr, *destinationPath_ = nullptr, *destinationName_ = nullptr;
     QLabel *currentTitle_ = nullptr, *currentPercent_ = nullptr, *currentMetrics_ = nullptr;
     QLabel *overallTitle_ = nullptr, *overallPercent_ = nullptr, *overallMetrics_ = nullptr;
     QPushButton* graphToggle_ = nullptr;
-    QComboBox* graphAxis_ = nullptr;
     QWidget *footerLeft_ = nullptr, *footerRight_ = nullptr;
     QGridLayout* progressFooter_ = nullptr;
     QBoxLayout* metricsLayout_ = nullptr;
     QPlainTextEdit* details_ = nullptr;
     QPushButton* pause_ = nullptr;
+    QPushButton* forcePathWait_ = nullptr;
     QPushButton* cancel_ = nullptr;
     QPointer<hc::ui::FileJobInteraction> interaction_;
     std::string interactionPasswordRequest_;
@@ -155,6 +155,7 @@ private:
     QPushButton* startQueue_ = nullptr;
     QPushButton* managerProgress_ = nullptr;
     QPushButton* managerBlocker_ = nullptr;
+    QPushButton* managerForcePathWait_ = nullptr;
     QSpinBox* concurrency_ = nullptr;
     std::map<std::string, hc::operations::FileOperationRequest> retryRequests_;
     struct PreparedRetryRecord { PreparedRetry build_; std::function<void(const std::string&)> submitted_; };

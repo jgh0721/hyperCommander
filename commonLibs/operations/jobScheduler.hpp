@@ -76,13 +76,14 @@ namespace hc::operations
         std::string label_, source_, destination_, options_, retryOf_;
         JobKind kind_ = JobKind::Unknown;
     };
-    enum class JobControl { Start, Pause, Resume, Cancel };
+    enum class JobControl { Start, Pause, Resume, Cancel, ForcePathWait };
     enum class JobWaitReason { None, BackgroundLimit, Resource };
     struct JobWait
     {
         JobWaitReason reason_ = JobWaitReason::None;
         std::string jobId_, resource_;
         bool operator==(const JobWait&) const = default;
+        bool IsPathConflict() const;
     };
     struct JobSnapshot
     {
@@ -109,6 +110,7 @@ namespace hc::operations
         std::string retriedAs_;
         JobWait wait_;
     };
+    bool CanForcePathWait(const JobSnapshot& Snapshot);
     struct JobResult
     {
         JobSnapshot snapshot_;

@@ -235,6 +235,8 @@ void QMainOpts::LoadSettings()
         findChild<QCheckBox*>("hc.settings.delayedFileWrites")->setChecked(Options["delayedFileWrites"].toBool(hc::defaults::DefaultValue("options/delayedFileWrites").toBool()));
         defaultPattern_->setText(Options["copyPattern"].toString(hc::defaults::DefaultValue("options/copyPattern").toString())); defaultSpeed_->setValue(Options["copySpeedMiB"].toInt(hc::defaults::DefaultValue("options/copySpeedMiB").toInt()));
         defaultDetailed_->setChecked(Options["jobDetailed"].toBool(hc::defaults::DefaultValue("options/jobDetailed").toBool())); defaultClose_->setChecked(Options["jobCloseOnSuccess"].toBool(hc::defaults::DefaultValue("options/jobCloseOnSuccess").toBool()));
+        auto* GraphAxis = findChild<QComboBox*>("hc.settings.jobGraphAxis");
+        GraphAxis->setCurrentIndex(qMax(0, GraphAxis->findData(Options["jobGraphAxis"].toString())));
         findChild<QCheckBox*>("hc.settings.recycleDefault")->setChecked(Options["deleteToRecycle"].toBool(hc::defaults::DefaultValue("options/deleteToRecycle").toBool()));
         findChild<QCheckBox*>("hc.settings.deleteWhileListing")->setChecked(Options["deleteWhileListing"].toBool(hc::defaults::DefaultValue("options/deleteWhileListing").toBool()));
         findChild<QComboBox*>("hc.settings.jobNotification")->setCurrentIndex(qMax(0, QStringList{"none", "status", "attention", "sound"}.indexOf(Options["jobNotification"].toString(hc::defaults::DefaultValue("options/jobNotification").toString()))));
@@ -431,6 +433,7 @@ bool QMainOpts::SaveSettings()
     Options["delayedFileWrites"] = findChild<QCheckBox*>("hc.settings.delayedFileWrites")->isChecked();
     Options["copyPattern"] = defaultPattern_->text().trimmed(); Options["copySpeedMiB"] = defaultSpeed_->value();
     Options["jobDetailed"] = defaultDetailed_->isChecked(); Options["jobCloseOnSuccess"] = defaultClose_->isChecked();
+    Options["jobGraphAxis"] = findChild<QComboBox*>("hc.settings.jobGraphAxis")->currentData().toString();
     Options["deleteToRecycle"] = findChild<QCheckBox*>("hc.settings.recycleDefault")->isChecked();
     Options["deleteWhileListing"] = findChild<QCheckBox*>("hc.settings.deleteWhileListing")->isChecked();
     Options["jobNotification"] = QStringList{"none", "status", "attention", "sound"}.value(findChild<QComboBox*>("hc.settings.jobNotification")->currentIndex(), "attention");
@@ -1069,6 +1072,11 @@ void QMainOpts::initializeDesignPages()
     auto* ProgressForm = JobGroup(CommonRows, tr("진행 표시 · 완료 알림"));
     auto* Progress = ProgressForm->parentWidget();
     defaultDetailed_ = new QCheckBox(tr("처음 열 때 그래프 보이기"), Progress); defaultDetailed_->setObjectName("hc.settings.jobDetailed"); ProgressForm->addRow(SwitchRow(defaultDetailed_, Progress));
+    auto* GraphAxis = new QComboBox(Progress);
+    GraphAxis->setObjectName("hc.settings.jobGraphAxis");
+    GraphAxis->addItem(tr("진행률 축"), QStringLiteral("progress"));
+    GraphAxis->addItem(tr("시간 축 · 최근 60초"), QStringLiteral("time"));
+    ProgressForm->addRow(tr("처리 속도 그래프 축"), GraphAxis);
     defaultClose_ = new QCheckBox(tr("완료되면 창 닫기"), Progress); defaultClose_->setObjectName("hc.settings.jobCloseOnSuccess"); ProgressForm->addRow(SwitchRow(defaultClose_, Progress));
     auto* Notification = new QComboBox(Progress); Notification->setObjectName("hc.settings.jobNotification"); Notification->addItems({tr("알리지 않음"), tr("상태 표시줄"), tr("상태 표시줄 · 작업 표시줄"), tr("상태 표시줄 · 작업 표시줄 · 소리")}); ProgressForm->addRow(tr("백그라운드 작업 완료 알림"), Notification);
     auto* ManagerSize = new QComboBox(Progress);

@@ -81,6 +81,7 @@ namespace hc::operations
     }
     namespace
     {
+        bool IsPathLane(std::string_view Lane) { return Lane.starts_with("path:") || Lane.starts_with("digits:"); }
         struct Job
         {
             JobRequest request_;
@@ -98,6 +99,7 @@ namespace hc::operations
             bool itemsOpened_ = false;
             bool admitted_ = false;
             bool receiptSaved_ = false;
+            bool forcePathWait_ = false;
             std::uint64_t interactionSequence_ = 0;
             std::chrono::steady_clock::time_point readyAt_{};
         };
@@ -122,6 +124,13 @@ namespace hc::operations
             return storage::Unit{};
         }
         std::int64_t Number(std::uint64_t Value) { return static_cast<std::int64_t>(std::min(Value, static_cast<std::uint64_t>(INT64_MAX))); }
+    }
+    bool JobWait::IsPathConflict() const { return reason_ == JobWaitReason::Resource && IsPathLane(resource_); }
+    bool CanForcePathWait(const JobSnapshot& Snapshot)
+    {
+        return !IsTerminal(Snapshot.state_) && Snapshot.state_ != JobState::Paused && Snapshot.state_ != JobState::WaitingForUser
+            && !Snapshot.deferred_ && !Snapshot.pauseRequested_ && !Snapshot.cancelRequested_
+            && !Snapshot.wait_.jobId_.empty() && Snapshot.wait_.IsPathConflict();
     }
     namespace
     {
@@ -200,14 +209,16 @@ namespace hc::operations
             Current = std::move(Wait);
             notify(Value, "job.changed");
         }
-        static Job* blocker(const Claims& Occupied, const std::string& Lane, std::size_t Limit, Job* Self)
+        static Job* blocker(const Claims& Occupied, const std::string& Lane, std::size_t Limit, Job* Self, bool IgnoreForced = false)
         {
-            const auto Other = [Self](const auto& Owners) -> Job* {
-                const auto Found = std::find_if(Owners.begin(), Owners.end(), [Self](Job* Owner) { return Owner != Self; });
+            const auto Blocks = [Self, IgnoreForced](Job* Owner) { return Owner != Self && !(IgnoreForced && Owner->forcePathWait_); };
+            const auto Other = [&](const auto& Owners) -> Job* {
+                const auto Found = std::ranges::find_if(Owners, Blocks);
                 return Found == Owners.end() ? nullptr : *Found;
             };
             const auto Exact = Occupied.find(Lane);
-            if (Exact != Occupied.end() && Exact->second.size() - Exact->second.count(Self) >= Limit)
+            if (Exact != Occupied.end() && Exact->second.size() - Exact->second.count(Self) >= Limit
+                && (!IgnoreForced || static_cast<std::size_t>(std::ranges::count_if(Exact->second, Blocks)) >= Limit))
                 return Other(Exact->second);
             // A filename prefix covers numbered archive companions, including files
             // first created after the archive was opened.
@@ -241,15 +252,18 @@ namespace hc::operations
         {
             if (Value.lanesHeld_) return true;
             for (const auto& Lane : Value.request_.resourceLanes_) {
+                if (Value.forcePathWait_ && IsPathLane(Lane)) continue;
                 const auto Limit = laneLimits_.contains(Lane) ? laneLimits_.at(Lane) : 1;
                 auto* Owner = blocker(writers_, Lane, Limit, nullptr);
                 if (!Owner) Owner = blocker(readers_, Lane, 1, nullptr);
                 if (Owner) { setWait(Value, {JobWaitReason::Resource, Owner->result_.snapshot_.id_, Lane}); return false; }
             }
-            for (const auto& Lane : Value.request_.readLanes_)
+            if (!Value.forcePathWait_) for (const auto& Lane : Value.request_.readLanes_) {
                 if (auto* Owner = blocker(writers_, Lane, 1, nullptr)) {
                     setWait(Value, {JobWaitReason::Resource, Owner->result_.snapshot_.id_, Lane}); return false;
                 }
+            }
+            // Even a forced job blocks ordinary jobs from acquiring overlapping paths.
             for (const auto& Lane : Value.request_.resourceLanes_) writers_[Lane].insert(&Value);
             for (const auto& Lane : Value.request_.readLanes_) readers_[Lane].insert(&Value);
             Value.lanesHeld_ = true;
@@ -278,8 +292,12 @@ namespace hc::operations
             };
             if (!Value.lanesHeld_ || !Covered(Value.request_.resourceLanes_, Writes) || !Covered(Value.request_.readLanes_, Reads)) return false;
             if (Writes) for (const auto& Lane : *Writes) {
+                const bool Path = IsPathLane(Lane);
+                if (Path && Value.forcePathWait_) continue;
                 const auto Limit = laneLimits_.contains(Lane) ? laneLimits_.at(Lane) : 1;
-                if (blocker(writers_, Lane, Limit, &Value) || blocker(readers_, Lane, 1, &Value)) return false;
+                // A forced job can overlap a claim we already hold. Refining that claim
+                // cannot introduce an overlap with it that did not already exist.
+                if (blocker(writers_, Lane, Limit, &Value, Path) || blocker(readers_, Lane, 1, &Value, Path)) return false;
             }
             release(Value);
             if (Writes) Value.request_.resourceLanes_ = std::move(*Writes);
@@ -385,7 +403,7 @@ namespace hc::operations
     Result<storage::Unit> JobScheduler::Pause(const std::string& Id, bool Paused) { return Control({Id}, Paused ? JobControl::Pause : JobControl::Resume); }
     Result<storage::Unit> JobScheduler::Control(const std::vector<std::string>& Ids, JobControl Control)
     {
-        if (Ids.empty() || Ids.size() > 65536 || Control < JobControl::Start || Control > JobControl::Cancel)
+        if (Ids.empty() || Ids.size() > 65536 || Control < JobControl::Start || Control > JobControl::ForcePathWait)
             return Error{ErrorCategory::InvalidRequest, "invalid-job-batch"};
         std::vector<std::shared_ptr<Job>> Values;
         std::vector<std::stop_source> PauseSignals;
@@ -399,12 +417,18 @@ namespace hc::operations
                 const auto& Snapshot = Found->second->result_.snapshot_;
                 if (IsTerminal(Snapshot.state_) || Snapshot.cancelRequested_) return Closed();
                 if (Control == JobControl::Start && !Snapshot.deferred_) return Error{ErrorCategory::InvalidRequest, "job-not-deferred"};
+                if (Control == JobControl::ForcePathWait && !CanForcePathWait(Snapshot)) return Error{ErrorCategory::InvalidRequest, "job-not-waiting-for-path"};
                 Values.push_back(Found->second);
             }
             for (const auto& Value : Values) {
                 auto& Snapshot = Value->result_.snapshot_;
                 if (Control == JobControl::Cancel) Snapshot.cancelRequested_ = true;
                 else if (Control == JobControl::Start) Snapshot.deferred_ = false;
+                else if (Control == JobControl::ForcePathWait) {
+                    Value->forcePathWait_ = true;
+                    state_->setWait(*Value);
+                    continue;
+                }
                 else {
                     const bool Pause = Control == JobControl::Pause;
                     if (Pause && !Snapshot.pauseRequested_) PauseSignals.push_back(Value->pauseSignal_);

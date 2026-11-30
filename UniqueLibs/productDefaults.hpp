@@ -1558,6 +1558,7 @@ namespace hc::defaults
                  { "copySpeedMiB",            0 },
                  { "delayedFileWrites",       true },
                  { "jobDetailed",             false },
+                 { "jobGraphAxis",            "progress" },
                  { "jobCloseOnSuccess",       true },
                  { "deleteToRecycle",         ExistingInstallation },
                  { "deleteWhileListing",      true },

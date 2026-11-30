@@ -400,6 +400,7 @@ private slots:
         {
             const QStringList Allowed{"multiTabNavigationCostUi", "firstPublicationColumnsUi", "environmentCommandsUi", "environmentViewUi", "registryRegDocumentUi", "registryImportUi", "registrySearchUi", "registryLinksUi", "registryRestartUi", "registryPolicyUi", "registryAutorunUi", "registryHistoryUi", "registryTreeUi", "registryMutationUi", "registryFocusUi", "registryEditorUi", "registryViewUi", "registryNavigationUi", "registryAsyncSelectionUi", "contentContainerNavigationUi", "flatViewUi", "zipDeleteAfterUseUi", "mappedDeleteFailureUi", "viewerPreparationBanner", "systemViewUi", "audioPreviewUi", "createdFolderFocusUi","fileCompareUi", "archiveNavigationPositionUi", "navigationProgressUi", "navigationEnterRepeatUi","navigationLargeFolderScrollUi","fileDeleteCursorUi", "shiftBoundarySelectionUi", "itemSelectionUi", "itemSelectionRefreshUi", "selectionRefreshAndArchiveGuardUi", "driveRootNavigationUi", "folderSizesUi", "renameCancellationFocusUi", "hiddenViewerPreparationKeepsFocusUi", "dialogFocusReturnUi", "commandLineFocusReturnUi", "windowActivationStateRepairUi", "windowSwitchFocusUi", "shellMenuUi", "nativeCellEditingBlockedUi", "inlineRenameClicksUi", "inlineRenameResortUi", "inlineRenameUi", "inlineRenameGeometryUi", "pluginApplicationSelectionUi", "rhwpDownloadsTimingUi", "rhwpF4ProductUi", "rhwpF3ProductUi", "archiveImageNavigationUi", "documentProductSavesUi", "documentCommandsUi", "epubProductKeys", "epubStartupFailureUi", "r23FileWritesUi", "r23ArchiveBenchmark", "r22LaboratoryUi", "r22ArchiveBenchmark", "r21TransferProgressUi", "r21ArchiveBenchmark", "r20LaboratoryUi", "r20ArchiveBenchmark", "r19ArchiveBenchmark", "r18ManyFilesExtractUi", "r18LargeExtractUi", "r16ArchiveCommandsUi", "r15RenameQueueUi", "r15RenameRestartUi", "r14ThemeConsistencyUi", "r14ThemeRestartUi", "r14SettingsPolishUi", "r13SettingsOptionsUi", "r13AutomaticColumnsUi", "r13SingleInstanceUi", "r13RestartUi", "r12ReferenceMainUi", "r12RestartUi", "r11ResponsiveJobsUi", "r10PermissionChoicesUi", "r9FileMasksUi", "r9LargeRenameUi", "r9NewFileUi", "r8CopyDefaultsUi", "r8CopyCommandsUi", "r7JobHistoryRestartUi", "r7QueueAndRetryUi", "r6FileDialogsUi", "r6FileOperationsUi", "r6RecentRestartUi", "r5SettingsUi", "r5RestartUi", "menuBarSettingsUi", "thumbnailProviderUi", "thumbnailViewUi", "thumbnailSettingsUi", "thumbnailRestartUi", "listPresentationUi", "mainPanelChromeUi", "mainWindowEdgeResizeUi", "permissionsUi", "fileToolsUi", "fileColorSettingsUi", "fileColorLayoutUi", "fileColorAppearanceUi", "fileColorPreviewUi", "fileColorFinalReviewUi", "fileColorConditionsUi", "fileColorPatternModesUi", "fileColorFirstPaintUi", "fileColorLargeFolderUi", "settingsPagesCaptureUi", "favoritesCaptureUi", "favoritesShellAndReorderUi", "favoritesAddCurrentUi", "displayPreferencesPreserveStoredRulesUi", "foregroundJobsAndTimeoutUi", "backgroundJobManagerUi", "builtinNestedArchives", "sevenZipCreateUi", "builtinUnEggNavigation", "builtinSevenZipNavigation", "fileJobDesignUi", "fileJobResultPagesUi", "closingWindowCancelsWaitingFileJob", "activePanelAppearanceUi", "displayAndNavigationSettingsUi", "directoryHotListPlacementUi", "directoryHotListFocusUi", "navigationRefreshSettingsUi", "comboAndListPreferencesUi", "watercolorSettingsUi", "watercolorGridStateUi", "firstRunAppearanceUi", "appearanceInteractionUi", "columnWdxUi", "columnLuaUi", "columnsLargeListingUi", "columnWorkspaceSelectionUi", "columnPreviewAndScopesUi", "columnTemplatesAndAsyncUi", "columnFieldPickerUi", "fieldConditionColorsAndSelectionUi", "fieldConditionPrefetchAndGraceUi", "fieldConditionPreviewCaptureUi", "listLayoutSettingsUi", "listLayoutRestartUi", "jsonSettingsUi", "passwordAndNestedArchivesUi", "qtitanCacheAndSortUi", "qtitanFileManagerUi", "columnMetadataTextUi", "columnFitToPaneUi", "columnWidthLayoutAndSettings", "columnResizeVisibilityAndScrollbars", "automationCommandsUi", "scopedSearchUi", "workspaceBootUi", "workspaceRestoreUi", "workspaceWatchAndMetadataUi", "largeAutomaticRefreshPreservesViewUi", "protectedParentNavigationUi", "isoPluginUi", "dopusPluginsUi", "dataPluginsUi", "networkDriveStartup", "archiveCommandsAndBatchUi", "archiveCrossContainerMovesUi", "viewerCommandsAndPreviewUi", "wcxHostSettingsPersistence", "wcxHostApprovalUi", "configuredHostNavigation", "viewerLifetimeSoak", "wlxViewerCommandsUi"};
             QVERIFY2(Allowed.contains(QString::fromLatin1(QTest::currentTestFunction()))
+                || QString::fromLatin1(QTest::currentTestFunction()) == "forcePathWaitAndGraphAxisUi"
                 || QString::fromLatin1(QTest::currentTestFunction()) == "passwordManagerSettingsUi"
                 || QString::fromLatin1(QTest::currentTestFunction()) == "keyboardCommandColumnsUi"
                 || QString::fromLatin1(QTest::currentTestFunction()) == "keyboardGlobalShortcuts"
@@ -5935,6 +5936,82 @@ private slots:
           Check->setChecked(false); Dialog.reject(); }
         { Repository Reload(QFileInfo(Settings.FileName()).absolutePath()); QVERIFY(Reload.Read(Section::Options).toObject()["saveJobProgress"].toBool()); }
         { QMainOpts Dialog(main_); Dialog.LoadSettings(); QVERIFY(Dialog.findChild<QCheckBox*>("hc.settings.saveJobProgress")->isChecked()); Dialog.reject(); }
+    }
+    void forcePathWaitAndGraphAxisUi()
+    {
+        using namespace hc::operations;
+        using namespace hc::settings;
+        auto& Settings = AppSettings(); const auto Original = Settings.Object();
+        const auto Restore = qScopeGuard([&] { Settings.DiscardEdit(); Settings.Replace(Original); Settings.Commit(); });
+        auto Options = Settings.Read(Section::Options).toObject();
+        Options.remove("jobGraphAxis"); Options["jobDetailed"] = true; Options["enableJobRecovery"] = false;
+        QVERIFY(Settings.Put(Section::Options, Options));
+
+        class Task final : public IJobTask {
+        public:
+            JobStep Advance(JobStepContext) override {
+                JobStep Step{JobState::Running};
+                Step.progress_ = JobProgress{1, 10, "fixture.bin"};
+                Step.deferFor_ = std::chrono::milliseconds(25);
+                return Step;
+            }
+            std::vector<hc::storage::Error> Finalize(JobState) override { return {}; }
+        };
+        QWidget Window; Window.setAttribute(Qt::WA_QuitOnClose, false);
+        FileJobUi Jobs(&Window, std::make_shared<hc::commands::EventHub>());
+        auto* Progress = Window.findChild<QDialog*>("hc.fileJobs");
+        auto* Manager = Window.findChild<QDialog*>("hc.jobManager");
+        QVERIFY(Progress && Manager);
+        auto* Graph = Progress->findChild<fm::ui::TransferGraph*>("hc.jobs.graph");
+        auto* ProgressForce = Progress->findChild<QPushButton*>("hc.jobs.forcePathWait");
+        auto* ManagerForce = Manager->findChild<QPushButton*>("hc.jobs.managerForcePathWait");
+        auto* ManagerDetails = Manager->findChild<QPushButton*>("hc.jobs.managerOpen");
+        auto* List = Manager->findChild<QTreeWidget*>("hc.jobs.list");
+        QVERIFY(Graph && ProgressForce && ManagerForce && ManagerDetails && List);
+        QVERIFY(!Progress->findChild<QComboBox*>("hc.jobs.graphAxis"));
+        QCOMPARE(Graph->axis(), fm::ui::TransferGraph::Progress);
+        {
+            QMainOpts Dialog(main_); Dialog.LoadSettings();
+            auto* Axis = Dialog.findChild<QComboBox*>("hc.settings.jobGraphAxis"); QVERIFY(Axis);
+            QCOMPARE(Axis->currentData().toString(), QStringLiteral("progress"));
+            Axis->setCurrentIndex(Axis->findData(QStringLiteral("time")));
+            QVERIFY(Dialog.SaveSettings());
+        }
+        Repository Reload(QFileInfo(Settings.FileName()).absolutePath());
+        QCOMPARE(Reload.Read(Section::Options).toObject()["jobGraphAxis"].toString(), QStringLiteral("time"));
+        Jobs.ApplyDefaults(); QCOMPARE(Graph->axis(), fm::ui::TransferGraph::Time);
+
+        const auto Submit = [&](const char* Path, JobKind Kind, bool Background) {
+            PreparedJob Work;
+            Work.request_.metadata_.kind_ = Kind;
+            Work.request_.resourceLanes_ = {Path};
+            Work.task_ = std::make_unique<Task>();
+            return Jobs.Submit(std::move(Work), QString::fromLatin1(Path), {}, {}, Background);
+        };
+        auto Owner = Submit("path:D:/fixture", JobKind::Move, true); QVERIFY(Owner.HasValue());
+        const auto State = [&](const auto& Handle) { return Jobs.Scheduler().Snapshot(Handle.Value().id_).Value().state_; };
+        QTRY_COMPARE(State(Owner), JobState::Running);
+        for (const bool FromManager : {true, false}) {
+            auto Waiter = Submit("path:D:/fixture/file.txt", JobKind::Copy, false); QVERIFY(Waiter.HasValue());
+            QTRY_VERIFY(ProgressForce->isVisible());
+            Jobs.Show();
+            ManagerDetails->setChecked(true);
+            const auto Id = QString::fromStdString(Waiter.Value().id_);
+            for (int Index = 0; Index < List->topLevelItemCount(); ++Index) {
+                auto* Item = List->topLevelItem(Index);
+                if (Item->data(0, Qt::UserRole) == Id) { List->setCurrentItem(Item); break; }
+            }
+            QTRY_VERIFY(ManagerForce->isVisible());
+            (FromManager ? ManagerForce : ProgressForce)->click();
+            QTRY_COMPARE(State(Waiter), JobState::Running);
+            QCOMPARE(State(Owner), JobState::Running);
+            QTRY_VERIFY(!ManagerForce->isVisible() && !ProgressForce->isVisible());
+            QCOMPARE(Graph->axis(), fm::ui::TransferGraph::Time);
+            QVERIFY(Jobs.Scheduler().Cancel(Waiter.Value().id_).HasValue());
+            QTRY_COMPARE(State(Waiter), JobState::Cancelled);
+        }
+        QVERIFY(Jobs.Scheduler().Cancel(Owner.Value().id_).HasValue());
+        QTRY_COMPARE(State(Owner), JobState::Cancelled);
     }
     void todoBugJobConcurrencyUi()
     {

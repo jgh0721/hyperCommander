@@ -177,6 +177,48 @@ private slots:
         QVERIFY(Scheduler.Cancel(One.Value().id_).HasValue()); QVERIFY(Ready(One.Value())); QVERIFY(Ready(Two.Value()));
         QCOMPARE(Two.Value().completion_.get().snapshot_.state_, JobState::Completed);
     }
+    void forcePathWaitKeepsClaimsAndOtherResourceLimits()
+    {
+        JobScheduler Scheduler(std::make_shared<hc::commands::EventHub>(), 3);
+        const auto WaitForAnswer = [](auto) { return Prompt(); };
+        auto Original = Scheduler.Submit(Lane("path:D:/folder"), std::make_unique<ScriptTask>(std::make_shared<Probe>(),
+            [](const JobStepContext& Context) {
+                if (!Context.answer_) return Prompt();
+                JobStep Step = Prompt();
+                Step.narrowedWrites_ = std::vector<std::string>{"path:D:/folder/file.txt"};
+                return Step;
+            }));
+        auto Opaque = Scheduler.Submit(Lane("zz:processor"), std::make_unique<ScriptTask>(std::make_shared<Probe>(), WaitForAnswer));
+        QVERIFY(Original.HasValue() && Opaque.HasValue());
+        const auto Snapshot = [&](const auto& Handle) { return Scheduler.Snapshot(Handle.Value().id_).Value(); };
+        const auto Cancel = [&](const auto& Handle) { return Scheduler.Cancel(Handle.Value().id_).HasValue() && Ready(Handle.Value()); };
+        QTRY_COMPARE(Snapshot(Original).state_, JobState::WaitingForUser);
+        QTRY_COMPARE(Snapshot(Opaque).state_, JobState::WaitingForUser);
+
+        auto Request = Lane("path:D:/folder/file.txt");
+        Request.resourceLanes_.push_back("zz:processor");
+        auto Forced = Scheduler.Submit(Request, std::make_unique<ScriptTask>(std::make_shared<Probe>(), WaitForAnswer));
+        QVERIFY(Forced.HasValue());
+        QTRY_VERIFY(CanForcePathWait(Snapshot(Forced)));
+        QVERIFY(Scheduler.Control({Forced.Value().id_}, JobControl::ForcePathWait).HasValue());
+        QTRY_COMPARE(Snapshot(Forced).wait_.jobId_, Opaque.Value().id_);
+        QVERIFY(!Scheduler.Control({Forced.Value().id_}, JobControl::ForcePathWait).HasValue());
+        QVERIFY(Cancel(Opaque));
+        QTRY_COMPARE(Snapshot(Forced).state_, JobState::WaitingForUser);
+
+        const auto FirstPrompt = Snapshot(Original).interaction_->id_;
+        QVERIFY(Scheduler.Reply(Original.Value().id_, {FirstPrompt, InteractionChoice::Replace}).HasValue());
+        QTRY_VERIFY(Snapshot(Original).interaction_ && Snapshot(Original).interaction_->id_ != FirstPrompt);
+        QVERIFY(Cancel(Original));
+
+        auto Ordinary = Scheduler.Submit(Lane("path:D:/folder/file.txt"), std::make_unique<ScriptTask>(std::make_shared<Probe>()));
+        QVERIFY(Ordinary.HasValue());
+        QTRY_COMPARE(Snapshot(Ordinary).wait_.jobId_, Forced.Value().id_);
+        QVERIFY(Cancel(Forced));
+        QVERIFY(Ready(Ordinary.Value()));
+        QCOMPARE(Snapshot(Ordinary).state_, JobState::Completed);
+    }
+
     void foregroundBypassesBackgroundLimitAndDemotionIsBounded()
     {
         JobScheduler Scheduler(std::make_shared<hc::commands::EventHub>(), 3);
