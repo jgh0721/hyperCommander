@@ -11,7 +11,6 @@
 #include "qtPathRow.hpp"
 #include "commonLibs/Qt/elidedLabel.hpp"
 #include "UniqueLibs/qtArchivePassword.hpp"
-#include "folderSize.hpp"
 #include "HyperCommander/UIs/fileToolsDialogs.hpp"
 #include "HyperCommander/UIs/fileLockDialog.hpp"
 #include "nativeFileLocks.hpp"
@@ -86,20 +85,6 @@ namespace
         }
         return {};
     }
-    QString JobStatusText(const JobSnapshot& Snapshot)
-    {
-        if (Snapshot.error_ && Snapshot.error_->code_ == "job-interrupted") return QObject::tr("중단 · 확인 필요");
-        if (!IsTerminal(Snapshot.state_)) {
-            if (Snapshot.cancelRequested_) return QObject::tr("취소 후 정리 중");
-            if (Snapshot.deferred_) return Snapshot.pauseRequested_ ? QObject::tr("대기열 · 일시 정지 요청됨") : QObject::tr("대기열 · 시작 대기");
-            if (Snapshot.pauseRequested_ && Snapshot.state_ != JobState::Paused)
-                return StateText(Snapshot.state_) + QObject::tr(" · 일시 정지 요청 중");
-            if (Snapshot.wait_.reason_ == JobWaitReason::BackgroundLimit) return QObject::tr("실행 슬롯 대기");
-            if (Snapshot.wait_.reason_ == JobWaitReason::Resource)
-                return Snapshot.wait_.resource_.starts_with("path:") ? QObject::tr("경로 대기") : QObject::tr("처리기 대기");
-        }
-        return StateText(Snapshot.state_);
-    }
     QString DisplayPath(const std::string& Value)
     {
         if (Value == Serialize(Locator{})) return {};
@@ -147,7 +132,9 @@ namespace
     QString PhaseText(JobPhase Phase, JobKind Kind = JobKind::Unknown)
     {
         switch (Phase) {
-        case JobPhase::Preparing: return Kind == JobKind::Delete || Kind == JobKind::Recycle ? QObject::tr("삭제할 항목 확인") : QObject::tr("변경 준비");
+        case JobPhase::Preparing:
+            if (Kind == JobKind::Copy || Kind == JobKind::Move) return QObject::tr("원본 목록 확인");
+            return Kind == JobKind::Delete || Kind == JobKind::Recycle ? QObject::tr("삭제할 항목 확인") : QObject::tr("변경 준비");
         case JobPhase::Copying: return Kind == JobKind::Delete || Kind == JobKind::Recycle ? QObject::tr("삭제") : QObject::tr("대상에 복사");
         case JobPhase::Deleting: return Kind == JobKind::Recycle ? QObject::tr("휴지통으로 이동") : QObject::tr("삭제");
         case JobPhase::Verifying: return QObject::tr("결과 확인");
@@ -158,16 +145,40 @@ namespace
         case JobPhase::SavingOutput: return QObject::tr("대상 저장");
         case JobPhase::RewritingArchive: return QObject::tr("압축 재작성");
         case JobPhase::Committing: return QObject::tr("변경 확정");
-        case JobPhase::Inspecting: return QObject::tr("기록·파일 확인");
+        case JobPhase::Inspecting:
+            if (Kind == JobKind::Copy || Kind == JobKind::Move) return QObject::tr("대상 확인");
+            if (Kind == JobKind::Delete || Kind == JobKind::Recycle) return QObject::tr("삭제 대상 확인");
+            return QObject::tr("기록·파일 확인");
         case JobPhase::TemporaryNames: return QObject::tr("임시 이름 적용");
-        case JobPhase::ApplyingNames: return QObject::tr("최종 이름 적용");
+        case JobPhase::ApplyingNames: return Kind == JobKind::Move ? QObject::tr("파일·폴더 이동") : QObject::tr("최종 이름 적용");
         case JobPhase::RestoringNames: return QObject::tr("원래 이름 복원");
-        case JobPhase::Creating: return QObject::tr("생성");
+        case JobPhase::Creating: return Kind == JobKind::Copy || Kind == JobKind::Move ? QObject::tr("대상 폴더 생성") : QObject::tr("생성");
         case JobPhase::BackingUpSecurity: return QObject::tr("기존 권한 백업");
         case JobPhase::ApplyingSecurity: return QObject::tr("권한 변경");
         case JobPhase::RestoringSecurity: return QObject::tr("권한 복원");
         default: return {};
         }
+    }
+    QString JobStatusText(const JobSnapshot& Snapshot)
+    {
+        if (Snapshot.error_ && Snapshot.error_->code_ == "job-interrupted") return QObject::tr("중단 · 확인 필요");
+        if (!IsTerminal(Snapshot.state_)) {
+            if (Snapshot.cancelRequested_) return QObject::tr("취소 후 정리 중");
+            if (Snapshot.deferred_) return Snapshot.pauseRequested_ ? QObject::tr("대기열 · 일시 정지 요청됨") : QObject::tr("대기열 · 시작 대기");
+            if (Snapshot.pauseRequested_ && Snapshot.state_ != JobState::Paused)
+                return StateText(Snapshot.state_) + QObject::tr(" · 일시 정지 요청 중");
+            if (Snapshot.wait_.reason_ == JobWaitReason::BackgroundLimit) return QObject::tr("실행 슬롯 대기");
+            if (Snapshot.wait_.reason_ == JobWaitReason::Resource)
+                return Snapshot.wait_.resource_.starts_with("path:") ? QObject::tr("경로 대기") : QObject::tr("처리기 대기");
+        }
+        const auto Kind = Snapshot.metadata_.kind_;
+        if ((Kind == JobKind::Copy || Kind == JobKind::Move || Kind == JobKind::Delete || Kind == JobKind::Recycle)
+            && (Snapshot.state_ == JobState::Preparing || Snapshot.state_ == JobState::Running || Snapshot.state_ == JobState::Committing)) {
+            const auto Phase = Snapshot.progress_.phase_;
+            if (Phase == JobPhase::None) return QObject::tr("작업 대상 확인 중");
+            return QObject::tr("%1 중").arg(PhaseText(Phase, Kind));
+        }
+        return StateText(Snapshot.state_);
     }
     std::vector<JobPhase> JobPhases(JobKind Kind)
     {
@@ -777,22 +788,7 @@ Result<JobHandle> FileJobUi::Submit(FileOperationRequest Request, OperationConte
     if (Request.operation_ == hc::operations::FileOperation::Delete) Context.fileDeleteWorkers_ = 0;
     Request.fileLockInteractions_ = true;
     Request.calculateSizeBefore_ = hc::settings::AppSettings().CommittedObject()["options"].toObject()["folderSizeBeforeOperations"].toBool(hc::defaults::DefaultValue("options/folderSizeBeforeOperations").toBool());
-    if (!Request.calculateSizeBefore_ && Request.operation_ == hc::operations::FileOperation::Move) {
-        const auto Native = [](const Locator& At) { return At.kind_ == LocatorKind::Local || At.kind_ == LocatorKind::Smb; };
-        if (Native(Request.destination_)) {
-            const bool DestinationNetwork = hc::folders::IsNetwork(Request.destination_);
-            const auto CrossesNetwork = [&](const Locator& Source) {
-                return Native(Source) && hc::folders::IsNetwork(Source) != DestinationNetwork;
-            };
-            // A folder moving across the network boundary is copied and then removed.
-            // Finish its existing discovery plan before removal so progress has a whole-job denominator.
-            Request.calculateSizeBefore_ = Request.selection_ ? CrossesNetwork(Request.selectionRoot_)
-                : std::ranges::any_of(Request.sources_, [&](const auto& Source) {
-                    return Source.entry_.directory_ && CrossesNetwork(Source.entry_.locator_);
-                });
-        }
-    }
-    Request.deleteWhileListing_ = hc::settings::AppSettings().CommittedObject()["options"].toObject()["deleteWhileListing"].toBool(hc::defaults::DefaultValue("options/deleteWhileListing").toBool());
+    Request.deleteWhileListing_ = !Request.calculateSizeBefore_ || hc::settings::AppSettings().CommittedObject()["options"].toObject()["deleteWhileListing"].toBool(hc::defaults::DefaultValue("options/deleteWhileListing").toBool());
     Context.providerInteractions_ = true;
     const bool RemoteCopy = Request.destination_.kind_ == LocatorKind::Smb || Request.selectionRoot_.kind_ == LocatorKind::Smb
         || std::ranges::any_of(Request.sources_, [](const auto& Source) { return Source.entry_.locator_.kind_ == LocatorKind::Smb; });
@@ -1708,17 +1704,9 @@ void FileJobUi::updateProgressView(const JobSnapshot& Snapshot)
     else SetBar(progress_, overallPercent_, Done, Total);
     const bool PhaseTotal = ArchiveCreation || (!Media && Mode == RateMode::None && !Total);
     overallTitle_->setText(PhaseTotal ? tr("현재 단계 · %1").arg(ActivePhase.isEmpty() ? JobStatusText(Snapshot) : ActivePhase) : tr("전체 진행"));
-    const auto NetworkEndpoint = [](const std::string& Path) {
-        return !Path.empty() && hc::folders::IsNetwork({LocatorKind::Local, DisplayPath(Path).toStdString()});
-    };
-    // An unknown network total need not mean a size scan is running. Streaming
-    // transfers can deliberately omit preflight and still report real bytes.
-    const bool UnknownNetworkTransfer = Bytes && !Total && (Kind == JobKind::Copy || Kind == JobKind::Move)
-        && (NetworkEndpoint(Progress.source_) || NetworkEndpoint(Progress.destination_)
-            || NetworkEndpoint(Snapshot.metadata_.source_) || NetworkEndpoint(Snapshot.metadata_.destination_));
     QString Overall;
     if (Bytes) Overall = Total ? tr("처리량 %1 / %2").arg(SizeText(Done), SizeText(*Total))
-        : UnknownNetworkTransfer ? tr("처리량 %1").arg(SizeText(Done))
+        : (Kind == JobKind::Move || Kind == JobKind::Copy) ? tr("처리량 %1").arg(SizeText(Done))
         : tr("처리량 %1 · 전체 크기 집계 중").arg(SizeText(Done));
     else if (Total) Overall = tr("처리 항목 %1 / %2개").arg(Done).arg(*Total);
     else Overall = PhaseText(Progress.phase_, Kind).isEmpty() ? tr("전체 집계 중") : PhaseText(Progress.phase_, Kind) + tr(" 중입니다.");
@@ -1737,7 +1725,11 @@ void FileJobUi::updateProgressView(const JobSnapshot& Snapshot)
     if(Media && !Progress.mediaEncoding_.empty())Overall+=" · "+QString::fromStdString(Progress.mediaEncoding_);
     if(Media && Progress.mediaSpeed_>0)Overall+=tr(" · %1배").arg(Progress.mediaSpeed_,0,'f',1);
     if (Delete && Progress.deletedFiles_) Overall += tr(" · 삭제한 파일 %1개").arg(*Progress.deletedFiles_);
-    if (Delete && Progress.discoveredItems_ && !Progress.plannedItems_) Overall += tr(" · 확인한 항목 %1개 · 전체 집계 중").arg(*Progress.discoveredItems_);
+    if ((Kind == JobKind::Copy || Kind == JobKind::Move) && Progress.discoveredItems_ && Progress.discoveredBytes_ && !Total)
+        Overall += tr(" · 지금까지 확인한 항목 %1개 (%2)").arg(*Progress.discoveredItems_).arg(SizeText(*Progress.discoveredBytes_));
+    if (Delete && Progress.discoveredItems_ && !Progress.plannedItems_)
+        Overall += Progress.discoveredBytes_ ? tr(" · 확인한 항목 %1개 (%2) · 전체 집계 중").arg(*Progress.discoveredItems_).arg(SizeText(*Progress.discoveredBytes_))
+            : tr(" · 확인한 항목 %1개 · 전체 집계 중").arg(*Progress.discoveredItems_);
     static_cast<hc::qt::ElidedLabel*>(overallMetrics_)->SetText(Overall);
     const auto Rate = measuredRate(Snapshot);
     auto Remaining = RemainingTime(Snapshot, Rate);

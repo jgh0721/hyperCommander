@@ -150,6 +150,8 @@ namespace hc::storage
         // Present once the optional first listing finished.
         std::optional<std::uint64_t> countedBytes_, countedItems_;
         bool finished_ = false;
+        // Children queued by the live directory walk, excluding the selected root.
+        std::uint64_t listedItems_ = 0, listedBytes_ = 0;
     };
     class ITreeTransfer
     {

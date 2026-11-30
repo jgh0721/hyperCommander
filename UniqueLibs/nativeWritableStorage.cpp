@@ -935,6 +935,7 @@ namespace hc::storage
                     const auto Count = std::min(MaxItems, done_.size());
                     Batch.done_.assign(std::make_move_iterator(done_.begin()), std::make_move_iterator(done_.begin() + Count));
                     done_.erase(done_.begin(), done_.begin() + Count);
+                    Batch.listedItems_ = listedItems_; Batch.listedBytes_ = listedBytes_;
                     if (counted_) { Batch.countedBytes_ = countedBytes_; Batch.countedItems_ = countedItems_; }
                     if (finished_ && done_.empty() && !delivered_) {
                         delivered_ = true; Batch.finished_ = true;
@@ -1206,6 +1207,7 @@ namespace hc::storage
                 for (auto Known = transferBytes_.load(); FolderBytes > Known && !transferBytes_.compare_exchange_weak(Known, FolderBytes);) {}
                 {
                     std::lock_guard Lock(mutex_);
+                    listedItems_ += Folders.size() + Files.size(); listedBytes_ += FolderBytes;
                     for (auto& Folder : Folders) { ++Current->pending_; directories_.push_back(std::move(Folder)); }
                     Group Next{Current, {}}; std::uint64_t Bytes = 0;
                     for (auto& Item : Files) {
@@ -1498,7 +1500,7 @@ namespace hc::storage
             std::thread counter_;
             std::atomic<bool> complete_{false};
             bool counted_ = false;
-            std::uint64_t countedBytes_ = 0, countedItems_ = 0;
+            std::uint64_t countedBytes_ = 0, countedItems_ = 0, listedItems_ = 0, listedBytes_ = 0;
             std::atomic<std::uint64_t> bytes_{0};
             // Largest known bytes of the transfer: one folder's files, then the count.
             std::atomic<std::uint64_t> transferBytes_{0};

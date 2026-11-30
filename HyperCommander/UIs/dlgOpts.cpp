@@ -1120,7 +1120,7 @@ void QMainOpts::initializeDesignPages()
     auto* RecycleDefault = new QCheckBox(tr("삭제할 때 휴지통을 기본 선택"), Delete); RecycleDefault->setObjectName("hc.settings.recycleDefault"); DeleteForm->addRow(RecycleDefault);
     auto* IncrementalDelete = new QCheckBox(tr("파일 목록을 확인하는 중에도 삭제 시작(&L)"), Delete);
     IncrementalDelete->setObjectName("hc.settings.deleteWhileListing"); DeleteForm->addRow(IncrementalDelete);
-    IncrementalDelete->setToolTip(tr("기본값은 켜짐입니다. 확인한 파일부터 처리하며, 전체 목록 확인이 끝나기 전까지 총개수는 집계 중으로 표시합니다.\n끄면 전체 목록 확인 후 삭제합니다. 휴지통 삭제는 복원 구조를 유지하도록 선택 항목별로 확인 후 이동합니다.\n압축 파일 내부는 압축 파일을 갱신하는 일괄 작업으로 처리합니다."));
+    IncrementalDelete->setToolTip(tr("기본값은 켜짐입니다. 확인한 파일부터 처리하며, 전체 목록 확인이 끝나기 전까지 총개수는 집계 중으로 표시합니다.\n이 옵션을 끄고 사전 크기 계산을 켠 경우에만 전체 목록 확인 후 삭제합니다. 휴지통 삭제는 복원 구조를 유지하도록 선택 항목별로 확인 후 이동합니다.\n압축 파일 내부는 압축 파일을 갱신하는 일괄 작업으로 처리합니다."));
     auto* DeleteNote = new QLabel(tr("휴지통을 지원하지 않는 위치는 영구 삭제를 직접 선택해야 합니다."), Delete); DeleteNote->setWordWrap(true); DeleteForm->addRow(DeleteNote);
     DeleteRows->addStretch();
     auto* Laboratory = Page(tr("실험실"), tr("실험적인 기능을 선택합니다. 적용 시점은 각 항목의 설명을 확인하세요."));

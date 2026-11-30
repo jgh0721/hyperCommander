@@ -743,7 +743,10 @@ namespace hc::operations
                 auto Step = progress();
                 for (const auto& Copy : copies_) Step.progress_->bytesDone_ += Copy->bytes_.load();
                 Step.progress_->activeFiles_ = static_cast<uint32_t>(copies_.size());
-                if (!copies_.empty()) Step.progress_->currentBytes_ = copies_.front()->bytes_.load();
+                if (!copies_.empty()) {
+                    Step.progress_->phase_ = JobPhase::Copying;
+                    Step.progress_->currentBytes_ = copies_.front()->bytes_.load();
+                }
                 return Step;
             }
             JobStep advanceCopies(JobStepContext Context)
@@ -835,6 +838,7 @@ namespace hc::operations
                     return Step;
                 }
                 auto Step = copyProgress();
+                if (Barrier.progress_) Step.progress_->phase_ = Barrier.progress_->phase_;
                 Step.next_ = Barrier.next_ == JobState::Preparing ? JobState::Running : Barrier.next_;
                 Step.interaction_ = Barrier.interaction_; Step.error_ = Barrier.error_;
                 Step.retry_ = Barrier.retry_; Step.deferFor_ = Barrier.deferFor_;
@@ -862,15 +866,18 @@ namespace hc::operations
                 // They join the total as they join the done count, so enabling
                 // stream copy never hides the planned total.
                 Step.progress_ = JobProgress{bytesDone_, bytesTotal_ + extraBytes_, index_ < items_.size() ? current().source_.entry_.name_ : std::string{}};
-                if (phase_ == Phase::Preparing || !request_.calculateSizeBefore_ || (nativeMove_ && !planningFinished_)) Step.progress_->bytesTotal_.reset();
+                if (phase_ == Phase::Preparing || (!planningFinished_ && (!request_.calculateSizeBefore_ || nativeMove_))) Step.progress_->bytesTotal_.reset();
                 if (listedBytes_) {
                     Step.progress_->bytesTotal_ = (planningFinished_ ? bytesTotal_ : *listedBytes_) + extraBytes_;
                     Step.progress_->plannedItems_ = request_.sources_.size();
                 }
                 if (planningFinished_ || request_.operation_ == FileOperation::MakeDirectory) Step.progress_->plannedItems_ = request_.operation_ == FileOperation::Move
                     ? movePlannedItems() + treeItems_ : items_.size() + trimmedItems_ + treeItems_;
-                if (request_.operation_ == FileOperation::Delete) {
+                if (request_.operation_ == FileOperation::Copy || request_.operation_ == FileOperation::Move || request_.operation_ == FileOperation::Delete) {
                     Step.progress_->discoveredItems_ = verifiedItems_;
+                    Step.progress_->discoveredBytes_ = bytesTotal_ + extraBytes_;
+                }
+                if (request_.operation_ == FileOperation::Delete) {
                     Step.progress_->discoveredFiles_ = discoveredFiles_;
                     Step.progress_->deletedFiles_ = deletedFiles_;
                     // No partial tree size/count may be published as the total.
@@ -883,11 +890,12 @@ namespace hc::operations
                     if (!current().destination_.root_.empty()) Step.progress_->destination_ = Serialize(current().destination_);
                 }
                 Step.progress_->phase_ = phase_ == Phase::Preparing ? JobPhase::Preparing
+                    : phase_ == Phase::Begin || phase_ == Phase::Conflict || phase_ == Phase::AutomaticName || phase_ == Phase::PreserveDestination ? JobPhase::Inspecting
                     : phase_ == Phase::Rename ? JobPhase::ApplyingNames : phase_ == Phase::MakeDirectory ? JobPhase::Creating
                     : phase_ == Phase::Verify ? JobPhase::Verifying
                     : (phase_ == Phase::Remove || phase_ == Phase::RetryRemove) && request_.operation_ == FileOperation::Move ? JobPhase::RemovingSource
                     : request_.operation_ == FileOperation::Delete ? JobPhase::Deleting
-                    : phase_ == Phase::Commit ? JobPhase::Committing : JobPhase::Copying;
+                    : (phase_ == Phase::ReadyCommit || phase_ == Phase::Commit) ? JobPhase::Committing : JobPhase::Copying;
                 return Step;
             }
             std::uint64_t movePlannedItems()
@@ -1245,7 +1253,7 @@ namespace hc::operations
                     directories_.clear();
                     if (request_.deleteMode_ == DeleteMode::Recycle && request_.operation_ == FileOperation::Delete)
                         for (auto& Item : items_) for (const auto& At : readOnlySources_) if (SameOrWithin(At, Item.source_.entry_.locator_)) Item.readOnly_ = true;
-                    if (request_.operation_==FileOperation::Copy || request_.operation_==FileOperation::Move) {
+                    if (!streaming_ && (request_.operation_==FileOperation::Copy || request_.operation_==FileOperation::Move)) {
                         // Prepare selected archive members once in decoder order.
                         // Keep directory creation before contents and retain the
                         // normal per-file conflict, commit and recovery boundaries.
@@ -1675,6 +1683,7 @@ namespace hc::operations
                 if (!Started.HasValue()) return false;
                 transfer_ = std::move(Started.Value()); transferRoot_ = Item; transferMode_ = Mode;
                 transferAccepted_ = transferBytes_ = 0; transferItemsBase_ = treeItems_;
+                transferVerifiedBase_ = verifiedItems_; transferSizeBase_ = bytesTotal_;
                 transferCountedBytes_.reset(); transferCountedItems_.reset();
                 return true;
             }
@@ -1725,6 +1734,8 @@ namespace hc::operations
                     }
                 }
                 if (transfer_) {
+                    Step.progress_->discoveredItems_ = std::max(verifiedItems_, transferVerifiedBase_ + Batch.listedItems_);
+                    Step.progress_->discoveredBytes_ = std::max(bytesTotal_, transferSizeBase_ + Batch.listedBytes_) + extraBytes_;
                     // Bytes of files still being copied, and the listed totals.
                     Step.progress_->bytesDone_ += transferBytes_ > transferAccepted_ ? transferBytes_ - transferAccepted_ : 0;
                     if (request_.calculateSizeBefore_ && transferCountedBytes_)
@@ -2218,6 +2229,7 @@ namespace hc::operations
             // Active bulk copy/move of transferRoot_; its outcomes are not in items_.
             std::unique_ptr<ITreeTransfer> transfer_;
             PlannedItem transferRoot_;
+            std::uint64_t transferVerifiedBase_ = 0, transferSizeBase_ = 0;
             TreeTransferMode transferMode_ = TreeTransferMode::Copy;
             std::uint64_t transferAccepted_ = 0, transferBytes_ = 0, transferItemsBase_ = 0;
             std::optional<std::uint64_t> transferCountedBytes_, transferCountedItems_;
@@ -2388,12 +2400,24 @@ namespace hc::operations
                 if (Step.replaceItem_) *Step.replaceItem_ += outcomeBase_;
                 if (Step.progress_) {
                     innerBytes_ = Step.progress_->bytesDone_;
+                    if (Step.progress_->discoveredItems_) {
+                        latestItems_ = priorItems_ + *Step.progress_->discoveredItems_;
+                        Step.progress_->discoveredItems_ = latestItems_;
+                    }
+                    if (Step.progress_->discoveredBytes_) {
+                        latestSize_ = priorSize_ + *Step.progress_->discoveredBytes_;
+                        Step.progress_->discoveredBytes_ = latestSize_;
+                    }
                     if (listedBytes_ && innerListedBytes_ && Step.progress_->bytesTotal_ && *Step.progress_->bytesTotal_ >= *innerListedBytes_)
                         innerExtraBytes_ = *Step.progress_->bytesTotal_ - *innerListedBytes_;
-                    Step.progress_->bytesDone_ += completedBytes_; Step.progress_->bytesTotal_.reset();
+                    Step.progress_->bytesDone_ += completedBytes_;
+                    const bool LastRoot = offset_ == request_.selection_->Count() && priorRootsComplete_;
+                    if (LastRoot && Step.progress_->bytesTotal_) *Step.progress_->bytesTotal_ += priorSize_;
+                    else Step.progress_->bytesTotal_.reset();
                     // Delete uses one globally validated selection plan. Other
                     // operations still coordinate independent root batches.
-                    if (request_.operation_ != FileOperation::Delete) Step.progress_->plannedItems_.reset();
+                    if (LastRoot && Step.progress_->plannedItems_) *Step.progress_->plannedItems_ += outcomeBase_;
+                    else Step.progress_->plannedItems_.reset();
                     if (request_.operation_ != FileOperation::Delete && listedBytes_) {
                         // Child totals describe one root/page. Keep the full
                         // selection total and accumulate copied extra streams.
@@ -2410,7 +2434,9 @@ namespace hc::operations
                     if (Step.next_ == JobState::Failed && !Step.item_) {
                         Step.item_ = ItemOutcome{Serialize(current_.locator_), ItemOutcome::Status::Failed, Step.error_, false, false, current_}; ++emitted_;
                     }
+                    priorRootsComplete_ &= Step.next_ == JobState::Completed;
                     Step.next_ = JobState::Running; Context.answer_.reset();
+                    priorItems_ = latestItems_; priorSize_ = latestSize_;
                     completedBytes_ += innerBytes_; innerBytes_ = 0;
                     completedExtraBytes_ += innerExtraBytes_; innerExtraBytes_ = 0;
                 }
@@ -2472,6 +2498,8 @@ namespace hc::operations
             emitted_ += Effects.items_.size();
             if (Effects.progress_) {
                 Effects.progress_->bytesDone_ += completedBytes_;
+                if (Effects.progress_->discoveredItems_) *Effects.progress_->discoveredItems_ += priorItems_;
+                if (Effects.progress_->discoveredBytes_) *Effects.progress_->discoveredBytes_ += priorSize_;
                 if (listedBytes_) {
                     Effects.progress_->bytesTotal_ = *listedBytes_ + completedExtraBytes_ + innerExtraBytes_;
                     Effects.progress_->plannedItems_ = request_.selection_->Count();
@@ -2491,11 +2519,13 @@ namespace hc::operations
         EntrySnapshot current_;
         uint64_t offset_ = 0;
         uint64_t completedBytes_ = 0, innerBytes_ = 0;
+        uint64_t priorItems_ = 0, priorSize_ = 0, latestItems_ = 0, latestSize_ = 0;
         uint64_t summaryOffset_ = 0;
         uint64_t completedExtraBytes_ = 0, innerExtraBytes_ = 0;
         std::optional<uint64_t> listedBytes_ = 0;
         std::optional<uint64_t> innerListedBytes_;
         JobLanes selectionLanes_;
+        bool priorRootsComplete_ = true;
         bool selectionSummarized_ = false;
         bool destinationRootLane_ = false;
         size_t emitted_ = 0, outcomeBase_ = 0;

@@ -47,7 +47,7 @@ namespace hc::operations
         std::optional<std::uint64_t> currentTotal_, plannedItems_;
         // Confirmed discovery is a lower bound until plannedItems_ is present.
         // Deleted files exclude skipped items and directory-removal operations.
-        std::optional<std::uint64_t> discoveredItems_, discoveredFiles_, deletedFiles_;
+        std::optional<std::uint64_t> discoveredItems_, discoveredFiles_, deletedFiles_, discoveredBytes_;
         // Current paths and phase describe the actual bounded operation, not the selected root.
         std::string source_, destination_;
         JobPhase phase_ = JobPhase::None;

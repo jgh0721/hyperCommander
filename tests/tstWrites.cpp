@@ -3693,7 +3693,7 @@ private slots:
         QCOMPARE(read("tree-copy/tree-source/inner/b.txt"), QByteArray("beta"));
         QCOMPARE(Copied.snapshot_.progress_.bytesDone_, 9u);
         if (Prescan) QCOMPARE(Copied.snapshot_.progress_.plannedItems_.value_or(0), Copied.snapshot_.completedItems_);
-        else QVERIFY(!Copied.snapshot_.progress_.bytesTotal_);
+        else QCOMPARE(Copied.snapshot_.progress_.bytesTotal_.value_or(0), 9ull);
         Request.operation_ = hc::operations::FileOperation::Move;
         Source = writer_->Inspect(at("tree-copy/tree-source"), {});
         Request.sources_ = {{*Source.Value(), reader_, writer_}};

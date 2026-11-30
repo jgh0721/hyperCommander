@@ -5423,14 +5423,16 @@ private slots:
     void todoBugNetworkFolderProgressUi_data()
     {
         QTest::addColumn<bool>("Move"); QTest::addColumn<bool>("ToNetwork"); QTest::addColumn<bool>("Manifest");
+        QTest::addColumn<bool>("Prescan");
         for (const bool Move : {false, true}) for (const bool ToNetwork : {false, true}) for (const bool Manifest : {false, true})
-            QTest::newRow(qPrintable(QString("%1-%2-%3").arg(Move ? "move" : "copy").arg(ToNetwork ? "outbound" : "inbound").arg(Manifest ? "selection" : "direct")))
-                << Move << ToNetwork << Manifest;
+            for (const bool Prescan : {false, true})
+                QTest::newRow(qPrintable(QString("%1-%2-%3-%4").arg(Move ? "move" : "copy").arg(ToNetwork ? "outbound" : "inbound")
+                    .arg(Manifest ? "selection" : "direct").arg(Prescan ? "prescan" : "stream"))) << Move << ToNetwork << Manifest << Prescan;
     }
     void todoBugNetworkFolderProgressUi()
     {
         using namespace hc::operations; using namespace hc::storage; using namespace hc::settings;
-        QFETCH(bool, Move); QFETCH(bool, ToNetwork); QFETCH(bool, Manifest);
+        QFETCH(bool, Move); QFETCH(bool, ToNetwork); QFETCH(bool, Manifest); QFETCH(bool, Prescan);
         const auto NetworkRoot = qEnvironmentVariable("HC_NETWORK_PROGRESS_ROOT");
         if (NetworkRoot.isEmpty()) QSKIP("An explicit SMB or RDP redirected fixture root is required");
         qInfo().noquote() << "Network fixture root:" << NetworkRoot;
@@ -5445,7 +5447,7 @@ private slots:
         }
         auto& Settings = AppSettings(); const auto Original = Settings.Object();
         const auto Restore = qScopeGuard([&] { Settings.DiscardEdit(); Settings.Replace(Original); Settings.Commit(); });
-        auto Options = Settings.Read(Section::Options).toObject(); Options["folderSizeBeforeOperations"] = !Move;
+        auto Options = Settings.Read(Section::Options).toObject(); Options["folderSizeBeforeOperations"] = Prescan;
         Options["jobCloseOnSuccess"] = false; Options["saveJobProgress"] = false; Options["enableJobRecovery"] = false;
         QVERIFY(Settings.Put(Section::Options, Options)); QVERIFY(Settings.Commit());
         const auto Kind = [](const QString& Path) { return Path.startsWith("//") || Path.startsWith("\\\\") ? LocatorKind::Smb : LocatorKind::Local; };
@@ -5476,16 +5478,25 @@ private slots:
         const auto Snapshot = Jobs.Scheduler().Snapshot(Started.Value().id_).Value();
         QVERIFY2(Snapshot.progress_.bytesDone_ > 0, Snapshot.error_ ? Snapshot.error_->code_.c_str() : "no transfer progress");
         const auto Total = uint64_t(Payload.size()) * Names.size();
-        QCOMPARE(Snapshot.progress_.bytesTotal_.value_or(0), Total);
-        QCOMPARE(Snapshot.progress_.plannedItems_.value_or(0), 6ull);
-        QTRY_VERIFY(Bar->maximum() == 1000 && Bar->value() > 0 && Bar->value() < 1000);
-        QTRY_VERIFY(Dialog->windowTitle().contains(QStringLiteral("예정 6개")));
-        QVERIFY(!Overall->text().contains(QStringLiteral("집계 중")));
-        QTRY_VERIFY(Metrics->text().contains(QStringLiteral("남은 시간 약")));
+        if (Prescan) {
+            QCOMPARE(Snapshot.progress_.bytesTotal_.value_or(0), Total);
+            QCOMPARE(Snapshot.progress_.plannedItems_.value_or(0), 6ull);
+            QTRY_VERIFY(Bar->maximum() == 1000 && Bar->value() > 0 && Bar->value() < 1000);
+            QTRY_VERIFY(Dialog->windowTitle().contains(QStringLiteral("예정 6개")));
+            QTRY_VERIFY(Metrics->text().contains(QStringLiteral("남은 시간 약")));
+        } else {
+            QVERIFY(!Snapshot.progress_.bytesTotal_ && !Snapshot.progress_.plannedItems_);
+            QVERIFY(Snapshot.progress_.discoveredItems_.value_or(0) > 0);
+            const auto Discovered = Snapshot.progress_.discoveredBytes_.value_or(0);
+            QVERIFY(Discovered >= Snapshot.progress_.bytesDone_ && Discovered < Total);
+            QTRY_VERIFY(Overall->text().contains(QStringLiteral("지금까지 확인한 항목")));
+            QTRY_VERIFY(Dialog->windowTitle().contains(QStringLiteral("대상에 복사 중")));
+        }
         QTRY_VERIFY(Metrics->isVisible() && Metrics->width() >= Metrics->fontMetrics().horizontalAdvance(Metrics->text()));
         QVERIFY(SaveR9Dialog(*Dialog, "network-folder-" + QString::fromLatin1(QTest::currentDataTag())));
         QTRY_COMPARE_WITH_TIMEOUT(Jobs.Scheduler().Snapshot(Started.Value().id_).Value().state_, JobState::Completed, 20000);
         QCOMPARE(Jobs.Scheduler().Snapshot(Started.Value().id_).Value().progress_.bytesTotal_.value_or(0), Total);
+        QCOMPARE(Jobs.Scheduler().Snapshot(Started.Value().id_).Value().progress_.discoveredItems_.value_or(0), 6ull);
         for (const auto& Name : Names) {
             QFile File(QDir(To).filePath(Name)); QVERIFY(File.open(QIODevice::ReadOnly)); QCOMPARE(File.readAll(), Payload);
             QCOMPARE(QFileInfo::exists(QDir(From).filePath(Name)), !Move);
@@ -5765,6 +5776,7 @@ private slots:
         auto* Dialog = Window.findChild<QDialog*>("hc.fileJobs"); auto* Graph = Window.findChild<fm::ui::TransferGraph*>("hc.jobs.graph");
         auto* Metrics = Window.findChild<QLabel*>("hc.jobs.metrics"); auto* Pause = Window.findChild<QPushButton*>("hc.jobs.pause");
         auto* Bar = Window.findChild<QProgressBar*>("hc.jobs.overallProgress"); QVERIFY(Dialog && Graph && Metrics && Pause && Bar);
+        QTRY_VERIFY(Dialog->windowTitle().contains(QStringLiteral("대상 확인 중")));
         QTRY_VERIFY(Graph->bytesDone() > 0); QTRY_COMPARE(Bar->maximum(), 0); QCOMPARE(Graph->totalBytes(), 0ll);
         auto* Source = Dialog->findChild<QWidget*>("hc.jobs.source"); QVERIFY(Source);
         QTRY_COMPARE(QDir::fromNativeSeparators(Source->toolTip()), QStringLiteral("D:/Qt/한글 경로/qtbase"));
