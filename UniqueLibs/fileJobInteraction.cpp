@@ -431,8 +431,9 @@ namespace hc::ui
         if (Button && Event->type() == QEvent::KeyPress) {
             const auto* Key = static_cast<QKeyEvent*>(Event);
             const auto Code = Key->key();
-            if (Key->modifiers() == Qt::NoModifier && (Code == Qt::Key_Return || Code == Qt::Key_Enter)) { Button->click(); return true; }
-            if (Key->modifiers() == Qt::NoModifier && (Code == Qt::Key_Left || Code == Qt::Key_Right || Code == Qt::Key_Up || Code == Qt::Key_Down)) {
+            const auto Modifiers = Key->modifiers() & ~Qt::KeypadModifier;
+            if (Modifiers == Qt::NoModifier && (Code == Qt::Key_Return || Code == Qt::Key_Enter)) { Button->click(); return true; }
+            if (Modifiers == Qt::NoModifier && (Code == Qt::Key_Left || Code == Qt::Key_Right || Code == Qt::Key_Up || Code == Qt::Key_Down)) {
                 auto Buttons = actions_->findChildren<QPushButton*>();
                 Buttons.removeIf([this](auto* Candidate) { return !Candidate->isVisibleTo(this) || !Candidate->isEnabled(); });
                 std::ranges::sort(Buttons, [this](auto* A, auto* B) {
@@ -455,7 +456,11 @@ namespace hc::ui
                             }
                         }
                     }
-                    Buttons[Next]->setFocus(Qt::TabFocusReason); return true;
+                    auto* Focused = Buttons[Next];
+                    // Dialog-level Enter follows arrow navigation as well.
+                    // Name and password editors retain their Apply default.
+                    if (!apply_) Focused->setDefault(true);
+                    Focused->setFocus(Qt::TabFocusReason); return true;
                 }
             }
         }

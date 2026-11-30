@@ -4678,12 +4678,13 @@ private slots:
     void fileJobInteractionUi_data()
     {
         QTest::addColumn<int>("Mode");
-        for (int Mode = 0; Mode != 14; ++Mode) QTest::newRow(qPrintable(QString("interaction-%1").arg(Mode))) << Mode;
+        for (int Mode = 0; Mode != 15; ++Mode) QTest::newRow(qPrintable(QString("interaction-%1").arg(Mode))) << Mode;
     }
     void fileJobInteractionUi()
     {
         QFETCH(int, Mode);
         using namespace hc::operations;
+        const bool ReadOnly = Mode == 4 || Mode == 14;
         struct ReplyState { std::atomic<int> choice_{-1}; };
         class PromptTask final : public IJobTask {
         public:
@@ -4699,7 +4700,7 @@ private slots:
         const auto Source = Files.filePath("from/image.png"), Destination = Files.filePath("to/image.png");
         QImage Image(160, 90, QImage::Format_RGB32); Image.fill(QColor(60, 120, 180)); QVERIFY(Image.save(Source)); Image.fill(QColor(180, 120, 60)); QVERIFY(Image.save(Destination));
         const auto Kind = Mode == 1 ? InteractionKind::Rename : Mode == 2 ? InteractionKind::Password : Mode == 3 ? InteractionKind::DeleteConfirmation
-            : Mode == 4 ? InteractionKind::ReadOnlyRemoval : Mode == 5 || Mode >= 11 ? InteractionKind::Elevation : Mode == 6 || Mode == 7 || Mode >= 9 ? InteractionKind::RetryFailure : InteractionKind::Overwrite;
+            : ReadOnly ? InteractionKind::ReadOnlyRemoval : Mode == 5 || Mode >= 11 ? InteractionKind::Elevation : Mode == 6 || Mode == 7 || Mode >= 9 ? InteractionKind::RetryFailure : InteractionKind::Overwrite;
         InteractionRequest Request; Request.kind_ = Kind; Request.source_ = Source.toStdString(); Request.destination_ = Destination.toStdString();
         Request.reason_ = Kind == InteractionKind::DeleteConfirmation ? "confirm-permanent-delete" : Kind == InteractionKind::RetryFailure ? "file-in-use:win32:32" : Mode >= 11 ? "win32:5" : "destination-exists";
         Request.choices_ = Kind == InteractionKind::Overwrite ? std::vector{InteractionChoice::Replace, InteractionChoice::ReplaceAll, InteractionChoice::Skip, InteractionChoice::SkipAll, InteractionChoice::Rename, InteractionChoice::RenameIncoming, InteractionChoice::RenameExisting, InteractionChoice::Cancel}
@@ -4812,7 +4813,17 @@ private slots:
         }
         else if (Mode == 2) { QCOMPARE(Editor->echoMode(), QLineEdit::Password); Editor->setText("test-only-secret"); QTest::keyClick(Editor, Qt::Key_Return); }
         else if (Mode == 3) ChoiceButton(InteractionChoice::Confirm)->click();
-        else if (Mode == 4) { ChoiceButton(InteractionChoice::ConfirmAll)->click(); Expected = InteractionChoice::ConfirmAll; }
+        else if (ReadOnly) {
+            auto* All = ChoiceButton(InteractionChoice::ConfirmAll);
+            QTest::keyClick(Popup->focusWidget(), Qt::Key_Left);
+            QCOMPARE(Popup->focusWidget(), ChoiceButton(InteractionChoice::Confirm));
+            QTest::keyClick(Popup->focusWidget(), Qt::Key_Down);
+            QCOMPARE(Popup->focusWidget(), All);
+            QVERIFY(All->isDefault());
+            if (Mode == 14) QTest::keyClick(All, Qt::Key_Enter, Qt::KeypadModifier);
+            else QTest::keyClick(Popup, Qt::Key_Return);
+            Expected = InteractionChoice::ConfirmAll;
+        }
         else if (Mode == 5) { ChoiceButton(InteractionChoice::CopyOnly)->click(); Expected = InteractionChoice::CopyOnly; }
         else if (Mode == 13) { ChoiceButton(InteractionChoice::CopyOnly)->click(); Expected = InteractionChoice::CopyOnly; }
         else if (Mode >= 11) {
