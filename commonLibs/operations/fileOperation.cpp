@@ -9,6 +9,9 @@
 #include <deque>
 #include <mutex>
 #include "directoryPreparation.hpp"
+#ifdef _WIN32
+#include <Windows.h>
+#endif
 
 namespace hc::operations
 {
@@ -19,6 +22,14 @@ namespace hc::operations
         {
             return Code == "win32:32" || Code == "win32:33" || Code == "win32:1224";
         }
+        bool UnexpectedNetworkError(const Error& Failure)
+        {
+            // Win32 ERROR_UNEXP_NET_ERR. Copy extras can prefix the native code.
+            return Failure.code_ == "win32:59" || Failure.code_.ends_with(":win32:59");
+        }
+        constexpr unsigned NetworkRetryLimit = 3;
+        std::chrono::milliseconds NetworkRetryDelay(unsigned Attempt)
+        { return std::chrono::milliseconds(250u << Attempt); }
         std::u32string Scalars(const std::string& Text)
         {
             std::u32string Result;
@@ -95,6 +106,23 @@ namespace hc::operations
             while (!Path.empty() && Path.back() == '\\') Path.pop_back();
             for (auto& Letter : Path) if (Letter >= 'A' && Letter <= 'Z') Letter += 'a' - 'A';
             return Path;
+        }
+        bool NetworkLocation(const Locator& At)
+        {
+            if (At.kind_ == LocatorKind::Smb) return true;
+#ifdef _WIN32
+            auto Path = std::string_view(At.root_);
+            if (Path.starts_with("\\\\?\\")) {
+                Path.remove_prefix(4);
+                if (Path.starts_with("UNC\\") || Path.starts_with("unc\\")) return true;
+            }
+            if (Path.starts_with("\\\\") || Path.starts_with("//")) return true;
+            if (Path.size() >= 2 && Path[1] == ':') {
+                const wchar_t Root[]{wchar_t(Path[0]), L':', L'\\', L'\0'};
+                return GetDriveTypeW(Root) == DRIVE_REMOTE;
+            }
+#endif
+            return false;
         }
         bool SameOrWithin(const Locator& To, const Locator& From)
         {
@@ -368,10 +396,11 @@ namespace hc::operations
                     ReadContext.workerRead_ = true;
                     ReadContext.expectedWriteBytes_ = current().source_.entry_.size_;
                     if (Context.operation_.directContent_ && !request_.copyOptions_.verify_ && !request_.bytesPerSecondLimit_
+                        && !currentNetworkTransfer()
                         && request_.destinationWriter_->CanProduceContent(Context.operation_)) {
                         auto Prepared = current().source_.reader_->PrepareContent(current().source_.entry_.id_, ReadContext).get();
                         if (!Prepared.HasValue()) {
-                            if (Prepared.Failure().retryable_ && Context.retryAttempt_ < 3)
+                            if (Prepared.Failure().retryable_ && Context.retryAttempt_ < 3 && !retryableTransferError(Prepared.Failure()))
                             { JobStep Step{JobState::Running}; Step.error_ = Prepared.Failure(); Step.retry_ = true; return Step; }
                             return failed(Prepared.Failure());
                         }
@@ -392,7 +421,7 @@ namespace hc::operations
                             else Opened = current().source_.reader_->OpenRead(current().source_.entry_.id_, ReadContext).get();
                         }
                         if (!Opened.HasValue()) {
-                            if (Opened.Failure().retryable_ && Context.retryAttempt_ < 3)
+                            if (Opened.Failure().retryable_ && Context.retryAttempt_ < 3 && !retryableTransferError(Opened.Failure()))
                             { JobStep Step{JobState::Running}; Step.error_ = Opened.Failure(); Step.retry_ = true; return Step; }
                             return failed(Opened.Failure());
                         }
@@ -442,6 +471,22 @@ namespace hc::operations
                     producedReaders_.insert(Reader);
                     itemBytes_ = Size; bytesDone_ += Size;
                     chunk_ = {}; chunk_.eof_ = true; phase_ = Phase::Write;
+                    return progress();
+                }
+                if (phase_ == Phase::ResumeRead) {
+                    auto ReadContext = Context.operation_;
+                    ReadContext.denyConcurrentMutation_ = true;
+                    ReadContext.workerRead_ = true;
+                    const auto& Source = current().source_;
+                    auto Opened = Source.reader_->OpenRead(Source.entry_.id_, ReadContext).get();
+                    if (!Opened.HasValue()) return failed(Opened.Failure());
+                    if (itemBytes_) {
+                        if (!Source.entry_.id_.revision_ || !Opened.Value()->CanSeek())
+                            return failed({ErrorCategory::StaleRevision, "copy-resume-source-unverified"});
+                        auto Sought = Opened.Value()->Seek(itemBytes_, ReadContext).get();
+                        if (!Sought.HasValue()) return failed(Sought.Failure());
+                    }
+                    stream_ = std::move(Opened.Value()); phase_ = Phase::Read;
                     return progress();
                 }
                 if (phase_ == Phase::Read)
@@ -495,18 +540,20 @@ namespace hc::operations
                 }
                 if (phase_ == Phase::Write)
                 {
+                    const auto ChunkBytes = chunk_.bytes_.size();
                     if (!chunk_.bytes_.empty())
                     {
+                        auto Written = session_->Append(chunk_.bytes_, Context.operation_);
+                        if (!Written.HasValue()) return failed(Written.Failure());
                         if (request_.copyOptions_.verify_) {
                             auto Recorded = session_->RecordSourceBytes(chunk_.bytes_, Context.operation_);
                             if (!Recorded.HasValue()) return failed(Recorded.Failure());
                         }
-                        auto Written = session_->Append(chunk_.bytes_, Context.operation_);
-                        if (!Written.HasValue()) return failed(Written.Failure());
-                        bytesDone_ += chunk_.bytes_.size();
-                        itemBytes_ += chunk_.bytes_.size();
+                        bytesDone_ += ChunkBytes;
+                        itemBytes_ += ChunkBytes;
+                        chunk_.bytes_.clear();
                     }
-                    if (!chunk_.eof_) { phase_ = Phase::Read; return paced(chunk_.bytes_.size()); }
+                    if (!chunk_.eof_) { phase_ = Phase::Read; return paced(ChunkBytes); }
                     if (itemBytes_ != current().source_.entry_.size_) return failed({ErrorCategory::StaleRevision, "source-size-changed"});
                     auto Verified = current().source_.reader_->Stat(current().source_.entry_.id_, Context.operation_).get();
                     if (!Verified.HasValue()) return failed(Verified.Failure());
@@ -521,7 +568,7 @@ namespace hc::operations
                     stream_.reset();
                     producer_.reset();
                     phase_ = Phase::Extras;
-                    return paced(chunk_.bytes_.size());
+                    return paced(ChunkBytes);
                 }
                 if (phase_ == Phase::Extras) {
                     auto ExtraContext = Context.operation_;
@@ -856,7 +903,7 @@ namespace hc::operations
                 // page before destroying the cursor captured by its provider.
                 Task<EntryPage> readAhead_;
             };
-            enum class Phase { Preparing, PreparationPrompt, Confirm, ReadOnly, Begin, Conflict, AutomaticName, PreserveDestination, OpenRead, Produce, Read, Write, Extras, Verify, ReadyCommit, Commit, MakeDirectory, Remove, RemoveBatch, RetryRemove, Rename, ElevationPrompt, ElevationRun, LockPrompt };
+            enum class Phase { Preparing, PreparationPrompt, Confirm, ReadOnly, Begin, Conflict, AutomaticName, PreserveDestination, OpenRead, Produce, Read, ResumeRead, Write, Extras, Verify, ReadyCommit, Commit, MakeDirectory, Remove, RemoveBatch, RetryRemove, Rename, ElevationPrompt, ElevationRun, LockPrompt };
             PlannedItem& current() { return items_[index_]; }
             std::string itemLocator()
             { return Serialize(current().source_.entry_.locator_.root_.empty() ? current().destination_ : current().source_.entry_.locator_); }
@@ -916,8 +963,41 @@ namespace hc::operations
                 if (request_.bytesPerSecondLimit_ && Bytes) Step.deferFor_ = std::chrono::milliseconds((Bytes * 1000 + request_.bytesPerSecondLimit_ - 1) / request_.bytesPerSecondLimit_);
                 return Step;
             }
+            bool currentNetworkTransfer()
+            {
+                if (!networkTransfer_) {
+                    const auto& Source = current().source_.entry_.locator_;
+                    const auto& Target = current().destination_;
+                    networkTransfer_ = NativeFileKind(Source.kind_) && NativeFileKind(Target.kind_) && NetworkLocation(Source) != NetworkLocation(Target);
+                }
+                return *networkTransfer_;
+            }
+            bool retryableTransferError(const Error& Failure)
+            { return UnexpectedNetworkError(Failure) && (request_.operation_ == FileOperation::Copy || request_.operation_ == FileOperation::Move) && currentNetworkTransfer(); }
+            std::optional<JobStep> retryTransfer(const Error& Failure)
+            {
+                if (index_ >= items_.size() || transferRetries_ >= NetworkRetryLimit || destinationCommitted_
+                    || !retryableTransferError(Failure)) return {};
+                switch (phase_) {
+                case Phase::MakeDirectory: phase_ = Phase::Begin; break;
+                case Phase::Read: stream_.reset(); phase_ = Phase::ResumeRead; break;
+                case Phase::OpenRead:
+                    stream_.reset();
+                    if (session_) {
+                        auto Aborted = session_->Abort(); session_.reset();
+                        if (!Aborted.HasValue()) { cleanup_.push_back(Aborted.Failure()); return terminalFailure(Failure); }
+                    }
+                    break;
+                case Phase::Begin: case Phase::ResumeRead: case Phase::Write: break;
+                default: return {};
+                }
+                // Keep the stage and the acknowledged byte count. If the last
+                // write was inconclusive, replay only the buffered chunk.
+                auto Step = progress(); Step.deferFor_ = NetworkRetryDelay(transferRetries_++); return Step;
+            }
             JobStep failed(Error Error)
             {
+                if (auto Retry = retryTransfer(Error)) return std::move(*Retry);
                 if (!preservedDestinations_.empty()) preservedFailure_ = true;
                 // An automatic-name lookup or preservation failure must never
                 // turn into an elevated replacement of the original target.
@@ -1037,7 +1117,8 @@ namespace hc::operations
                 if (Step.item_) { if (partialOutcome_) Step.replaceItem_ = partialOutcome_; else ++outcomeIndex_; }
                 partialOutcome_.reset(); publishedDestination_.reset();
                 session_.reset(); stream_.reset(); producer_.reset(); chunk_ = {}; itemBytes_ = 0; destinationCommitted_ = false;
-                ++index_; readOnlyAnswered_ = false; sourceRemoveRetries_ = 0;
+                ++index_; readOnlyAnswered_ = false; sourceRemoveRetries_ = transferRetries_ = 0;
+                networkTransfer_.reset();
                 copyOptionsResolved_ = false;
                 phase_ = Phase::Begin;
                 if (index_ == items_.size()) {
@@ -2278,7 +2359,8 @@ namespace hc::operations
             bool incrementalDelete_ = false, deleteConfirmed_ = false;
             std::uint64_t verifiedItems_ = 0, discoveredFiles_ = 0, deletedFiles_ = 0;
             std::size_t index_ = 0;
-            std::uint32_t sourceRemoveRetries_ = 0;
+            std::uint32_t sourceRemoveRetries_ = 0, transferRetries_ = 0;
+            std::optional<bool> networkTransfer_;
             std::uint64_t bytesTotal_ = 0, bytesDone_ = 0, itemBytes_ = 0, extraBytes_ = 0;
             std::optional<std::uint64_t> listedBytes_;
             CopyOptions effectiveCopyOptions_;

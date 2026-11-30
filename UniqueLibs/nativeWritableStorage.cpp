@@ -1541,16 +1541,18 @@ namespace hc::storage
                         = initialTimes_.LastWriteTime.QuadPart = native::FileTimeTicks(Created);
                     return Unit{};
                 }
-                // Ordinary SMB streaming needs neither producer timestamps nor
-                // an initial journal identity. Commit queries the completed file.
-                if (destination_.kind_ != LocatorKind::Smb || checkpoint_ || Context.producingContent_ || !Context.expectedWriteBytes_) {
+                // An SMB write may need a fresh handle after a network error.
+                // RDP handles use session-local identities and retain their own path.
+                if (destination_.kind_ != LocatorKind::Smb || checkpoint_ || Context.producingContent_ || !Context.expectedWriteBytes_
+                    || !native::IsRedirectedPath(path_.path_)) {
                     BY_HANDLE_FILE_INFORMATION Info{};
                     if (!GetFileInformationByHandle(file_.value_, &Info)) return Failure(GetLastError(), id_);
                     const auto Time = [](FILETIME Value) { return LONGLONG((uint64_t(Value.dwHighDateTime) << 32) | Value.dwLowDateTime); };
                     initialTimes_.CreationTime.QuadPart = Time(Info.ftCreationTime);
                     initialTimes_.LastAccessTime.QuadPart = Time(Info.ftLastAccessTime);
                     initialTimes_.LastWriteTime.QuadPart = Time(Info.ftLastWriteTime);
-                    record_.stageIdentity_ = native::PersistentIdentity(file_.value_, Info);
+                    stageFileIdentity_ = native::PersistentIdentity(file_.value_, Info);
+                    record_.stageIdentity_ = stageFileIdentity_;
                     if (checkpoint_ && native::NeedsContentIdentity(file_.value_, path_.path_)) record_.stageIdentity_ = "content:writing";
                 }
                 if (Context.expectedWriteBytes_) {
@@ -1567,14 +1569,24 @@ namespace hc::storage
             {
                 operations::OperationMetric Timing("native.append", 0, true);
                 if (const auto Error = Context.Check(id_)) return *Error;
-                if (closed_ || failed_ || file_.value_ == INVALID_HANDLE_VALUE) return Error{ErrorCategory::InvalidRequest, "write-session-closed", id_};
+                if (closed_ || failed_) return Error{ErrorCategory::InvalidRequest, "write-session-closed", id_};
                 if (Bytes.empty() || Bytes.size() > (std::min)(Context.maxReadBytes_,
                     std::clamp<std::size_t>(Context.nativeCopyBufferBytes_, 1, 8 * 1024 * 1024)))
                     return Error{ErrorCategory::InvalidRequest, "write-chunk-budget", id_};
+                if (reopenAppend_) {
+                    auto Resumed = resumeAppend();
+                    if (!Resumed.HasValue()) return Resumed;
+                }
+                if (file_.value_ == INVALID_HANDLE_VALUE) return Error{ErrorCategory::InvalidRequest, "write-session-closed", id_};
                 DWORD Written = 0;
-                if (!WriteFile(file_.value_, Bytes.data(), static_cast<DWORD>(Bytes.size()), &Written, nullptr))
-                { failed_ = true; return Failure(GetLastError(), id_); }
+                if (!WriteFile(file_.value_, Bytes.data(), static_cast<DWORD>(Bytes.size()), &Written, nullptr)) {
+                    const auto Code = GetLastError();
+                    reopenAppend_ = Code == ERROR_UNEXP_NET_ERR && !stageFileIdentity_.empty();
+                    failed_ = !reopenAppend_;
+                    return Failure(Code, id_);
+                }
                 if (Written != Bytes.size()) { failed_ = true; return Error{ErrorCategory::Unavailable, "short-write", id_}; }
+                appendedBytes_ += Written;
                 Timing.SetBytes(Written);
                 return Unit{};
             }
@@ -1871,7 +1883,7 @@ namespace hc::storage
             {
                 operations::OperationMetric Timing("native.commit.total", 0, true);
                 if (const auto Error = Context.Check(id_)) return *Error;
-                if (closed_ || failed_ || file_.value_ == INVALID_HANDLE_VALUE) return Error{ErrorCategory::InvalidRequest, "write-session-closed", id_};
+                if (closed_ || failed_ || reopenAppend_ || file_.value_ == INVALID_HANDLE_VALUE) return Error{ErrorCategory::InvalidRequest, "write-session-closed", id_};
                 if (sourceHash_ && !verified_) return Error{ErrorCategory::InvalidRequest, "copy-verification-required", id_};
                 if (Context.flushFileContents_) { operations::OperationMetric Timing("payload.flush"); if (!FlushFileBuffers(file_.value_)) return Failure(GetLastError(), id_); }
                 else { operations::OperationMetric Skipped("payload.flush.skipped"); }
@@ -2027,9 +2039,11 @@ namespace hc::storage
                 const auto Restored = restoreBackup();
                 std::optional<Error> Error;
                 if (!Restored.HasValue()) Error = Restored.Failure();
-                if (file_.value_ == INVALID_HANDLE_VALUE && copyToNewStage_ && !record_.stageIdentity_.empty()) {
+                if (reopenAppend_) file_.Close();
+                const auto& StageIdentity = copyToNewStage_ ? record_.stageIdentity_ : stageFileIdentity_;
+                if (file_.value_ == INVALID_HANDLE_VALUE && (copyToNewStage_ || reopenAppend_) && !StageIdentity.empty()) {
                     BY_HANDLE_FILE_INFORMATION Info{};
-                    auto Opened = openDirectStage(FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES | DELETE, Info);
+                    auto Opened = openOwnedStage(FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES | DELETE, Info, StageIdentity);
                     if (Opened.HasValue()) file_ = std::move(Opened.Value());
                     else if (Opened.Failure().category_ != ErrorCategory::NotFound && Opened.Failure().category_ != ErrorCategory::StaleRevision && !Error) {
                         Error = Opened.Failure(); Error->userAction_ = "preserved-stage:" + Utf8(stagePath_);
@@ -2051,15 +2065,15 @@ namespace hc::storage
                 return Unit{};
             }
         private:
-            Result<Unit> checkDirectStage(HANDLE File, BY_HANDLE_FILE_INFORMATION& Info) const
+            Result<Unit> checkOwnedStage(HANDLE File, BY_HANDLE_FILE_INFORMATION& Info, std::string_view Identity) const
             {
                 if (!GetFileInformationByHandle(File, &Info)) return Failure(GetLastError(), id_);
                 if ((Info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) || Info.nNumberOfLinks != 1
-                    || native::PersistentIdentity(File, Info) != record_.stageIdentity_)
+                    || native::PersistentIdentity(File, Info) != Identity)
                     return Error{ErrorCategory::StaleRevision, "produced-stage-identity", id_};
                 return Unit{};
             }
-            Result<Handle> openDirectStage(DWORD Access, BY_HANDLE_FILE_INFORMATION& Info)
+            Result<Handle> openOwnedStage(DWORD Access, BY_HANDLE_FILE_INFORMATION& Info, std::string_view Identity)
             {
                 const auto Open = [&](DWORD Rights, DWORD Share) {
                     return Handle(CreateFileW(stagePath_.c_str(), Rights, Share, nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
@@ -2073,17 +2087,36 @@ namespace hc::storage
                 if (File.value_ == INVALID_HANDLE_VALUE && GetLastError() == ERROR_ACCESS_DENIED) {
                     auto Probe = Open(FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE);
                     if (Probe.value_ == INVALID_HANDLE_VALUE) return Failure(GetLastError(), id_);
-                    if (auto Checked = checkDirectStage(Probe.value_, Info); !Checked.HasValue()) return Checked.Failure();
+                    if (auto Checked = checkOwnedStage(Probe.value_, Info, Identity); !Checked.HasValue()) return Checked.Failure();
                     if (!(Info.dwFileAttributes & FILE_ATTRIBUTE_READONLY)) return Failure(ERROR_ACCESS_DENIED, id_);
                     if (auto Cleared = ClearReadOnly(Probe.value_); !Cleared.HasValue()) return Cleared.Failure();
                     Probe.Close();
                     File = Open(Access, FILE_SHARE_READ);
                 }
                 if (File.value_ == INVALID_HANDLE_VALUE) return Failure(GetLastError(), id_);
-                if (auto Checked = checkDirectStage(File.value_, Info); !Checked.HasValue()) return Checked.Failure();
+                if (auto Checked = checkOwnedStage(File.value_, Info, Identity); !Checked.HasValue()) return Checked.Failure();
                 if (Info.dwFileAttributes & FILE_ATTRIBUTE_READONLY)
                     if (auto Cleared = ClearReadOnly(File.value_); !Cleared.HasValue()) return Cleared.Failure();
                 return File;
+            }
+            Result<Unit> resumeAppend()
+            {
+                file_.Close();
+                BY_HANDLE_FILE_INFORMATION Info{};
+                const DWORD Access = GENERIC_WRITE | FILE_READ_ATTRIBUTES | DELETE | (options_.acl_ ? WRITE_DAC : 0)
+                    | (sourceHash_ || (checkpoint_ && record_.stageIdentity_ == "content:writing") ? GENERIC_READ : 0);
+                auto Opened = openOwnedStage(Access, Info, stageFileIdentity_);
+                if (!Opened.HasValue()) return Opened.Failure();
+                file_ = std::move(Opened.Value());
+                const auto Size = (uint64_t(Info.nFileSizeHigh) << 32) | Info.nFileSizeLow;
+                if (Size < appendedBytes_ || (expectedBytes_ && Size > *expectedBytes_))
+                    return Error{ErrorCategory::StaleRevision, "copy-resume-stage-size", id_};
+                // A failed WriteFile may have reached the server. Overwrite the
+                // same chunk from its last confirmed offset, even if EOF advanced.
+                LARGE_INTEGER Position{}; Position.QuadPart = LONGLONG(appendedBytes_);
+                if (!SetFilePointerEx(file_.value_, Position, nullptr, FILE_BEGIN)) return Failure(GetLastError(), id_);
+                reopenAppend_ = false;
+                return Unit{};
             }
             Result<Unit> produceDirectStage(const ContentProducer& Producer, OperationContext Context)
             {
@@ -2095,7 +2128,7 @@ namespace hc::storage
                 if (const auto Stop = Context.Check(id_)) return *Stop;
                 if (record_.stageIdentity_.empty()) return Error{ErrorCategory::StaleRevision, "produced-stage-identity", id_};
                 BY_HANDLE_FILE_INFORMATION Info{};
-                auto Opened = openDirectStage(GENERIC_WRITE | FILE_READ_ATTRIBUTES | DELETE | (options_.acl_ ? WRITE_DAC : 0), Info);
+                auto Opened = openOwnedStage(GENERIC_WRITE | FILE_READ_ATTRIBUTES | DELETE | (options_.acl_ ? WRITE_DAC : 0), Info, record_.stageIdentity_);
                 if (!Opened.HasValue()) return Opened.Failure();
                 file_ = std::move(Opened.Value());
                 if (((uint64_t(Info.nFileSizeHigh) << 32) | Info.nFileSizeLow) != *expectedBytes_)
@@ -2301,6 +2334,9 @@ namespace hc::storage
             bool closed_ = false;
             bool committed_ = false;
             bool failed_ = false;
+            bool reopenAppend_ = false;
+            std::uint64_t appendedBytes_ = 0;
+            std::string stageFileIdentity_;
         };
         std::optional<DWORD> SolidStateDisk(const NativePath& Path, bool RequireNvme = true)
         {

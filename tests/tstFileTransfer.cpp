@@ -193,7 +193,7 @@ private slots:
         QTemporaryDir Local(QDir(qEnvironmentVariable("HC_ADS_LOCAL_ROOT", QDir::tempPath())).filePath("hc-ads-XXXXXX"));
         QVERIFY(Remote.isValid() && Local.isValid());
 
-        // One byte above the buffered-copy cutoff selects the CopyFile2 producer.
+        // Keep this above the local CopyFile2 cutoff to exercise large SMB transfers.
         const auto Source = Remote.filePath("sample.bin");
         std::map<QString, QByteArray> Streams{{QString{}, Payload(MiB + 1, 17)}};
         if (Named) {
@@ -224,6 +224,145 @@ private slots:
             QVERIFY(Stream.open(QIODevice::ReadOnly));
             QCOMPARE(Stream.readAll(), Bytes);
         }
+    }
+    void smbTransferResumes_data()
+    {
+        QTest::addColumn<bool>("Persistent");
+        QTest::newRow("recovers") << false;
+        QTest::newRow("retry-limit") << true;
+    }
+    void smbTransferResumes()
+    {
+        QFETCH(bool, Persistent);
+        const auto Share = qEnvironmentVariable("HC_ADS_SMB_ROOT");
+        if (Share.isEmpty()) QSKIP("Requires a writable SMB fixture root");
+        QTemporaryDir Remote(QDir(Share).filePath("hc-resume-XXXXXX"));
+        QTemporaryDir Local;
+        QVERIFY(Remote.isValid() && Local.isValid());
+        const auto Input = Remote.filePath("resume.bin");
+        const auto Content = Payload(2 * MiB + 17, 71);
+        QFile Source(Input);
+        QVERIFY(Source.open(QIODevice::WriteOnly));
+        QCOMPARE(Source.write(Content), Content.size());
+        Source.close();
+
+        struct RetryAttempts { int reads_ = 0, opens_ = 0, seeks_ = 0; std::uint64_t offset_ = 0; bool persistent_ = false; } Attempts;
+        Attempts.persistent_ = Persistent;
+        class InterruptedStream final : public IReadStream {
+        public:
+            InterruptedStream(std::shared_ptr<IReadStream> Inner, RetryAttempts& State) : inner_(std::move(Inner)), state_(State) {}
+            bool CanSeek() const override { return inner_->CanSeek(); }
+            Task<ReadChunk> Read(std::size_t MaxBytes, OperationContext Context) override {
+                const auto Call = ++state_.reads_;
+                if (Call == 2 || (state_.persistent_ && Call > 2))
+                    return Ready<ReadChunk>(Error{ErrorCategory::Unavailable, "win32:59", {"smb"}});
+                return inner_->Read(MaxBytes, Context);
+            }
+            Task<Unit> Seek(std::uint64_t Offset, OperationContext Context) override {
+                ++state_.seeks_; state_.offset_ = Offset;
+                return inner_->Seek(Offset, Context);
+            }
+        private:
+            std::shared_ptr<IReadStream> inner_;
+            RetryAttempts& state_;
+        };
+        class InterruptedReader final : public IStorageProvider {
+        public:
+            explicit InterruptedReader(RetryAttempts& State) : state_(State) {}
+            std::shared_ptr<IStorageProvider> inner_ = MakeNativeReadProvider(LocatorKind::Smb);
+            ProviderId Id() const override { return inner_->Id(); }
+            Task<SupportDecision> Supports(Operation Op, OperationContext C) override { return inner_->Supports(Op, C); }
+            Task<std::unique_ptr<IEntryCursor>> Enumerate(Locator L, OperationContext C) override { return inner_->Enumerate(L, C); }
+            Task<EntrySnapshot> Stat(ResourceId R, OperationContext C) override { return inner_->Stat(R, C); }
+            Task<std::shared_ptr<IReadStream>> OpenRead(ResourceId R, OperationContext C) override {
+                ++state_.opens_;
+                auto Opened = inner_->OpenRead(R, C).get();
+                if (!Opened.HasValue()) return Ready<std::shared_ptr<IReadStream>>(Opened.Failure());
+                std::shared_ptr<IReadStream> Stream = std::make_shared<InterruptedStream>(std::move(Opened.Value()), state_);
+                return Ready<std::shared_ptr<IReadStream>>(std::move(Stream));
+            }
+        private:
+            RetryAttempts& state_;
+        };
+        auto Reader = std::make_shared<InterruptedReader>(Attempts);
+        auto Entry = Reader->inner_->Resolve({LocatorKind::Smb, QDir::toNativeSeparators(Input).toStdString()}, {}).get();
+        QVERIFY(Entry.HasValue());
+        FileOperationRequest Request;
+        Request.operation_ = FileOperation::Move;
+        Request.sources_ = {{Entry.Value(), Reader, MakeNativeWritableStorage(LocatorKind::Smb, Reader->inner_)}};
+        Request.destination_ = {LocatorKind::Local, Local.path().toStdString()};
+        Request.destinationWriter_ = target_;
+        Request.copyOptions_.verify_ = true;
+        const auto Done = run(std::move(Request), engine());
+        QCOMPARE(Done.snapshot_.state_, Persistent ? JobState::Failed : JobState::Completed);
+        QCOMPARE(Attempts.opens_, Persistent ? 4 : 2);
+        QCOMPARE(Attempts.seeks_, Persistent ? 3 : 1);
+        QCOMPARE(Attempts.offset_, uint64_t(MiB));
+        QCOMPARE(QFileInfo::exists(Input), Persistent);
+        QVERIFY(!StageArtifacts(Local.path()));
+        if (Persistent) {
+            QVERIFY(Done.snapshot_.error_ && Done.snapshot_.error_->code_ == "win32:59");
+            QVERIFY(QDir(Local.path()).isEmpty());
+        } else {
+            QFile Output(Local.filePath("resume.bin"));
+            QVERIFY(Output.open(QIODevice::ReadOnly));
+            QCOMPARE(Output.readAll(), Content);
+            QCOMPARE(Done.snapshot_.progress_.bytesDone_, uint64_t(Content.size()));
+        }
+    }
+    void smbWriteRetriesCurrentChunk()
+    {
+        const auto Share = qEnvironmentVariable("HC_ADS_SMB_ROOT");
+        if (Share.isEmpty()) QSKIP("Requires a writable SMB fixture root");
+        QTemporaryDir Target(QDir(Share).filePath("hc-write-retry-XXXXXX"));
+        QVERIFY(Target.isValid());
+        class InterruptedWriter final : public IWritableStorage {
+        public:
+            std::shared_ptr<IWritableStorage> inner_ = MakeNativeWritableStorage(LocatorKind::Smb, MakeNativeReadProvider(LocatorKind::Smb));
+            int stages_ = 0, appends_ = 0;
+            ProviderId Id() const override { return inner_->Id(); }
+            Result<SupportDecision> Supports(Mutation Change, Locator At, OperationContext C) override { return inner_->Supports(Change, At, C); }
+            Result<std::optional<EntrySnapshot>> Inspect(Locator At, OperationContext C) override { return inner_->Inspect(At, C); }
+            Result<Unit> MakeDirectory(Locator At, OperationContext C) override { return inner_->MakeDirectory(At, C); }
+            Result<Unit> Remove(EntrySnapshot Entry, OperationContext C) override { return inner_->Remove(Entry, C); }
+            Result<Unit> Rename(EntrySnapshot Entry, Locator At, OperationContext C) override { return inner_->Rename(Entry, At, C); }
+            Result<std::unique_ptr<IWriteSession>> BeginWrite(Locator At, DestinationExpectation Expected, OperationContext C) override {
+                class InterruptedSession final : public IWriteSession {
+                public:
+                    InterruptedSession(std::unique_ptr<IWriteSession> Inner, int& Appends) : inner_(std::move(Inner)), appends_(Appends) {}
+                    Result<Unit> Append(std::span<const std::byte> Bytes, OperationContext C) override {
+                        if (++appends_ == 2) return Error{ErrorCategory::Unavailable, "win32:59", {"smb"}};
+                        return inner_->Append(Bytes, C);
+                    }
+                    Result<Unit> SetMetadata(FileMetadata M, OperationContext C) override { return inner_->SetMetadata(M, C); }
+                    Result<WriteReceipt> Commit(OperationContext C) override { return inner_->Commit(C); }
+                    Result<Unit> Abort() override { return inner_->Abort(); }
+                private:
+                    std::unique_ptr<IWriteSession> inner_;
+                    int& appends_;
+                };
+                ++stages_;
+                auto Started = inner_->BeginWrite(At, Expected, C);
+                if (!Started.HasValue()) return Started.Failure();
+                std::unique_ptr<IWriteSession> Session = std::make_unique<InterruptedSession>(std::move(Started.Value()), appends_);
+                return Session;
+            }
+        };
+        const auto Writer = std::make_shared<InterruptedWriter>();
+        const auto Content = Payload(2 * MiB + 17, 72);
+        QVERIFY(write("retry-upload/source.bin", Content));
+        auto Request = request(FileOperation::Copy, "retry-upload/source.bin", "");
+        Request.destination_ = {LocatorKind::Smb, QDir::toNativeSeparators(Target.path()).toStdString()};
+        Request.destinationWriter_ = Writer;
+        const auto Done = run(std::move(Request), engine());
+        QVERIFY2(Done.snapshot_.state_ == JobState::Completed, Done.snapshot_.error_ ? Done.snapshot_.error_->code_.c_str() : "incomplete");
+        QCOMPARE(Writer->stages_, 1);
+        QCOMPARE(Writer->appends_, 4);
+        QFile Output(Target.filePath("source.bin"));
+        QVERIFY(Output.open(QIODevice::ReadOnly));
+        QCOMPARE(Output.readAll(), Content);
+        QCOMPARE(Done.snapshot_.progress_.bytesDone_, uint64_t(Content.size()));
+        QVERIFY(!StageArtifacts(Target.path()));
     }
     void copyFile2FileOnlyDestination_data()
     {
