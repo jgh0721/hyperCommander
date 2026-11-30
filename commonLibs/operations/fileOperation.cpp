@@ -400,6 +400,7 @@ namespace hc::operations
                     }
                     auto WriteContext = Context.operation_; WriteContext.expectedWriteBytes_ = current().source_.entry_.size_;
                     WriteContext.producingContent_ = producer_.has_value();
+                    WriteContext.copyToNewStage_ = producer_ && producer_->copyToNewFile_;
                     auto Created = request_.destinationWriter_->BeginCopy(current().destination_, expected_, effectiveCopyOptions_, WriteContext);
                     if (!Created.HasValue()) return failed(Created.Failure());
                     session_ = std::move(Created.Value());

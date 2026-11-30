@@ -10,6 +10,7 @@
 #include <QProcess>
 #include <QScopeGuard>
 #include <Windows.h>
+#include <Aclapi.h>
 #include <atomic>
 #include <thread>
 
@@ -223,6 +224,75 @@ private slots:
             QVERIFY(Stream.open(QIODevice::ReadOnly));
             QCOMPARE(Stream.readAll(), Bytes);
         }
+    }
+    void copyFile2FileOnlyDestination_data()
+    {
+        QTest::addColumn<bool>("Cancel");
+        QTest::newRow("copy-readonly") << false;
+        QTest::newRow("cancel-copy") << true;
+    }
+    void copyFile2FileOnlyDestination()
+    {
+        QFETCH(bool, Cancel);
+        QTemporaryDir Target;
+        QVERIFY(Target.isValid());
+        auto TargetPath = Wide(Target.path());
+        PACL Original = nullptr;
+        PSECURITY_DESCRIPTOR Descriptor = nullptr;
+        QCOMPARE(GetNamedSecurityInfoW(TargetPath.c_str(), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION,
+            nullptr, nullptr, &Original, nullptr, &Descriptor), DWORD(ERROR_SUCCESS));
+        const auto FreeDescriptor = qScopeGuard([&] { LocalFree(Descriptor); });
+        BYTE Everyone[SECURITY_MAX_SID_SIZE]{};
+        DWORD SidBytes = sizeof(Everyone);
+        QVERIFY(CreateWellKnownSid(WinWorldSid, nullptr, Everyone, &SidBytes));
+        EXPLICIT_ACCESSW Deny{};
+        Deny.grfAccessPermissions = FILE_ADD_SUBDIRECTORY;
+        Deny.grfAccessMode = DENY_ACCESS;
+        BuildTrusteeWithSidW(&Deny.Trustee, Everyone);
+        PACL Restricted = nullptr;
+        QCOMPARE(SetEntriesInAclW(1, &Deny, Original, &Restricted), DWORD(ERROR_SUCCESS));
+        const auto FreeAcl = qScopeGuard([&] { LocalFree(Restricted); });
+        const auto SetAcl = [&](PACL Acl) {
+            return SetNamedSecurityInfoW(TargetPath.data(), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, nullptr, nullptr, Acl, nullptr);
+        };
+        QCOMPARE(SetAcl(Restricted), DWORD(ERROR_SUCCESS));
+        const auto Restore = qScopeGuard([&] { SetAcl(Original); ClearReadOnly(Target.path()); });
+        const auto CreatedDirectory = CreateDirectoryW(Wide(Target.filePath("forbidden")).c_str(), nullptr);
+        const auto DirectoryError = GetLastError();
+        QVERIFY(!CreatedDirectory);
+        QCOMPARE(DirectoryError, DWORD(ERROR_ACCESS_DENIED));
+
+        const auto Source = Cancel ? "direct-stage/source/cancel.bin" : "direct-stage/source/readonly.bin";
+        const auto Bytes = Payload(4 * MiB + 1, 20);
+        const DWORD SourceAttributes = Cancel ? FILE_ATTRIBUTE_NORMAL : FILE_ATTRIBUTE_READONLY;
+        constexpr qint64 Modified = 1500000000000LL;
+        QVERIFY(write(Source, Bytes, SourceAttributes, Modified));
+        const auto ClearSource = qScopeGuard([&] { SetFileAttributesW(Wide(path(Source)).c_str(), FILE_ATTRIBUTE_NORMAL); });
+        const auto Final = Target.filePath(QFileInfo(path(Source)).fileName());
+        auto Request = request(FileOperation::Copy, Source, "");
+        Request.destination_ = {LocatorKind::Local, Target.path().toStdString()};
+        Request.copyOptions_.metadata_ = true;
+        auto Context = engine();
+        std::stop_source Stop;
+        Context.stopToken_ = Stop.get_token();
+        std::atomic<bool> SawStage = false;
+        Context.progress_ = [&](std::uint64_t) {
+            const auto Items = QDir(Target.path()).entryInfoList(QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot);
+            SawStage = Items.size() == 1 && Items.front().isFile() && Items.front().fileName().startsWith(".hc-stage-");
+            if (Cancel) Stop.request_stop();
+        };
+        const auto Result = run(std::move(Request), Context);
+        QVERIFY2(Result.snapshot_.state_ == (Cancel ? JobState::Cancelled : JobState::Completed),
+            Result.snapshot_.error_ ? Result.snapshot_.error_->code_.c_str() : "incomplete");
+        QVERIFY(SawStage.load());
+        QVERIFY(QFileInfo::exists(path(Source)));
+        QVERIFY(!StageArtifacts(Target.path()));
+        if (Cancel) { QVERIFY(!QFileInfo::exists(Final)); return; }
+        QFile Output(Final);
+        QVERIFY(Output.open(QIODevice::ReadOnly));
+        QCOMPARE(Output.readAll(), Bytes);
+        QCOMPARE(ModifiedMs(Final), Modified);
+        QVERIFY(Attributes(Final) & FILE_ATTRIBUTE_READONLY);
     }
     void moveMixedSelectionToParent_data()
     {

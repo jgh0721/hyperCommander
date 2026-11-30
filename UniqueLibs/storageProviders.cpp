@@ -703,31 +703,42 @@ namespace hc::storage
                 }();
                 if (!CopyAvailable) return Ready<Prepared>(Prepared{});
                 auto Entry = Stat(Resource, Context).get(); if (!Entry.HasValue()) return Ready<Prepared>(Entry.Failure());
-                // A single-buffer transfer avoids CopyFile2 setup and a second
-                // temporary file. Cold small/mixed trials favour this route.
+                // A single-buffer transfer avoids CopyFile2 setup.
+                // Cold small/mixed trials favour this route.
                 if (Entry.Value().size_ <= 1024 * 1024 || native::IsRedirectedPath(FilePath(Entry.Value().locator_.root_))) return Ready<Prepared>(Prepared{});
                 constexpr DWORD Special = FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_SPARSE_FILE | FILE_ATTRIBUTE_ENCRYPTED | FILE_ATTRIBUTE_COMPRESSED;
                 if (Entry.Value().directory_ || (Entry.Value().attributes_ & Special)) return Ready<Prepared>(Prepared{});
                 Context.denyConcurrentMutation_ = true;
                 auto Pin = OpenRead(Resource, Context).get(); if (!Pin.HasValue()) return Ready<Prepared>(Pin.Failure());
                 ContentProducer Producer;
-                Producer.produce_ = [Pin = std::move(Pin.Value()), Path = FilePath(Entry.Value().locator_.root_), Id = id_, Revision = *Resource.revision_]
-                    (const std::string& Output, OperationContext Context) -> Result<Unit> {
+                Producer.copyToNewFile_ = [Pin = std::move(Pin.Value()), Path = FilePath(Entry.Value().locator_.root_), Id = id_, Revision = *Resource.revision_]
+                    (const std::string& Output, OperationContext Context, std::string& OutputIdentity) -> Result<Unit> {
                     if (const auto Stop = Context.Check(Id)) return *Stop;
                     COPYFILE2_EXTENDED_PARAMETERS Parameters{}; Parameters.dwSize = sizeof(Parameters);
                     constexpr DWORD SkipAlternateStreams = 0x00008000;
                     Parameters.dwCopyFlags = COPY_FILE_FAIL_IF_EXISTS | SkipAlternateStreams;
-                    struct CallbackState { OperationContext* context_; const ResourceRevision* revision_; const std::wstring* path_; std::atomic<bool> changed_ = false; };
-                    CallbackState Callback{&Context, &Revision, &Path};
+                    struct CallbackState {
+                        OperationContext& context_;
+                        const ResourceRevision& revision_;
+                        const std::wstring& path_;
+                        std::string& outputIdentity_;
+                        bool sourceChanged_ = false;
+                        DWORD identityError_ = ERROR_SUCCESS;
+                    };
+                    CallbackState Callback{Context, Revision, Path, OutputIdentity};
                     Parameters.pvCallbackContext = &Callback;
                     Parameters.pProgressRoutine = [](const COPYFILE2_MESSAGE* Message, void* Opaque) -> COPYFILE2_MESSAGE_ACTION {
-                        auto& Callback = *static_cast<CallbackState*>(Opaque); const auto& Context = *Callback.context_;
+                        auto& Callback = *static_cast<CallbackState*>(Opaque); const auto& Context = Callback.context_;
                         try {
                             if (Message->Type == COPYFILE2_CALLBACK_STREAM_STARTED) {
                                 BY_HANDLE_FILE_INFORMATION Info{};
+                                if (!GetFileInformationByHandle(Message->Info.StreamStarted.hDestinationFile, &Info)) {
+                                    Callback.identityError_ = GetLastError(); return COPYFILE2_PROGRESS_CANCEL;
+                                }
+                                Callback.outputIdentity_ = native::PersistentIdentity(Message->Info.StreamStarted.hDestinationFile, Info);
                                 if (!GetFileInformationByHandle(Message->Info.StreamStarted.hSourceFile, &Info)
-                                    || !native::MatchesRevision(*Callback.revision_, Info, Message->Info.StreamStarted.hSourceFile, *Callback.path_)) {
-                                    Callback.changed_ = true; return COPYFILE2_PROGRESS_CANCEL;
+                                    || !native::MatchesRevision(Callback.revision_, Info, Message->Info.StreamStarted.hSourceFile, Callback.path_)) {
+                                    Callback.sourceChanged_ = true; return COPYFILE2_PROGRESS_CANCEL;
                                 }
                             }
                             while (Context.pauseRequested_ && Context.pauseRequested_()) {
@@ -742,7 +753,8 @@ namespace hc::storage
                     };
                     const auto Code = CopyFile2(Path.c_str(), FilePath(Output).c_str(), &Parameters);
                     if (const auto Stop = Context.Check(Id)) return *Stop;
-                    if (Callback.changed_) return Error{ErrorCategory::StaleRevision, "native-copy-source-changed", Id};
+                    if (Callback.sourceChanged_) return Error{ErrorCategory::StaleRevision, "native-copy-source-changed", Id};
+                    if (Callback.identityError_) return NativeError(Callback.identityError_, Id);
                     if (FAILED(Code)) return NativeError(HRESULT_CODE(Code), Id);
                     return Unit{};
                 };

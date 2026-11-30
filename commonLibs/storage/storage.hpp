@@ -204,6 +204,8 @@ namespace hc::storage
         std::size_t nativeCopyBufferBytes_ = 1024 * 1024;
         // The producer allocates its own output; do not reserve a second payload.
         bool producingContent_ = false;
+        // The selected producer creates the stage itself using create-new semantics.
+        bool copyToNewStage_ = false;
         // Keep an already published file protected from writes and deletion during source removal.
         bool pinPublishedFile_ = false;
         bool freshEnumerationMetadata_ = false;
@@ -352,6 +354,9 @@ namespace hc::storage
         // private directory on the supplied destination volume. The lease keeps
         // that directory pinned until the writer validates and adopts the file.
         std::function<Result<ProducedContent>(const std::string&, OperationContext)> take_;
+        // A native copy can create the stage itself. Report the output identity
+        // from its open handle, even if copying fails after the file is created.
+        std::function<Result<Unit>(const std::string&, OperationContext, std::string&)> copyToNewFile_;
     };
     class IStorageProvider
     {
