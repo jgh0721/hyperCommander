@@ -5129,9 +5129,9 @@ private slots:
             QTRY_VERIFY(Jobs.Scheduler().Snapshot(Started.Value().id_).Value().progress_.phase_ == Case.phase_);
             QTRY_VERIFY(Dialog->windowTitle().contains(QStringLiteral("예정 10개")));
             QTRY_COMPARE(Current->isVisibleTo(Dialog), Case.current_); QCOMPARE(Bar->height(), 9);
+            QVERIFY(!Dialog->findChild<QWidget*>("hc.jobs.phases"));
             if(Case.kind_==JobKind::ArchiveCreate||Case.kind_==JobKind::ArchiveSeparate||Case.kind_==JobKind::IsoCreate){
                 QVERIFY(Dialog->findChild<QLabel*>("hc.jobs.currentTitle")->text().contains("sample.bin"));
-                QVERIFY(!Dialog->findChild<QWidget*>("hc.jobs.phases")->isVisibleTo(Dialog));
             }
             for (const auto* Side : {"source", "destination"}) {
                 const auto Prefix = QString("hc.jobs.%1").arg(Side);

@@ -180,26 +180,6 @@ namespace
         }
         return StateText(Snapshot.state_);
     }
-    std::vector<JobPhase> JobPhases(JobKind Kind)
-    {
-        switch (Kind) {
-        case JobKind::Move: return {JobPhase::Copying, JobPhase::Verifying, JobPhase::RemovingSource};
-        case JobKind::ArchiveCreate: case JobKind::ArchiveSeparate: case JobKind::IsoCreate:
-            return {JobPhase::PreparingInputs, JobPhase::BuildingArchive, JobPhase::Verifying, JobPhase::SavingOutput, JobPhase::Committing};
-        case JobKind::ArchiveAdd: case JobKind::ArchiveMove: case JobKind::ArchiveDelete:
-        case JobKind::ArchiveRename: case JobKind::ArchiveMakeDirectory:
-            return {JobPhase::Preparing, JobPhase::RewritingArchive, JobPhase::Committing};
-        case JobKind::BatchRename: case JobKind::RenameUndo: case JobKind::RenameRedo:
-        case JobKind::RenameResume: case JobKind::RenameRestore:
-            return {JobPhase::Inspecting, JobPhase::TemporaryNames,
-                Kind == JobKind::RenameUndo || Kind == JobKind::RenameRestore ? JobPhase::RestoringNames : JobPhase::ApplyingNames};
-        case JobKind::MakeLink: case JobKind::MakeFile: case JobKind::MakeDirectory:
-            return {JobPhase::Preparing, JobPhase::Creating, JobPhase::Verifying};
-        case JobKind::SecurityChange: return {JobPhase::BackingUpSecurity, JobPhase::ApplyingSecurity, JobPhase::Verifying};
-        case JobKind::SecurityRestore: return {JobPhase::Inspecting, JobPhase::RestoringSecurity, JobPhase::Verifying};
-        default: return {};
-        }
-    }
     enum class RateMode { None, Bytes, Items, Files };
     RateMode ProgressRate(const JobSnapshot& Snapshot)
     {
@@ -407,9 +387,6 @@ FileJobUi::FileJobUi(QWidget* Main, std::shared_ptr<hc::commands::EventHub> Even
     };
     AddEndpoint("hc.jobs.source", sourceBlock_, sourcePath_, sourceName_);
     AddEndpoint("hc.jobs.destination", destinationBlock_, destinationPath_, destinationName_);
-    phaseBlock_ = new QWidget(dialog_); phaseBlock_->setObjectName("hc.jobs.phases");
-    auto* Phases = new fm::ui::WrapLayout(phaseBlock_); Phases->setContentsMargins(0, 0, 0, 0);
-    Layout->addWidget(phaseBlock_); phaseBlock_->hide();
     currentBlock_ = new QWidget(dialog_); currentBlock_->setObjectName("hc.jobs.current");
     auto* CurrentLayout = new QVBoxLayout(currentBlock_); CurrentLayout->setContentsMargins(0, 0, 0, 0); CurrentLayout->setSpacing(7);
     auto* CurrentTop = new QHBoxLayout;
@@ -1509,7 +1486,7 @@ void FileJobUi::updateSelection()
     notice_->setText(Notice); notice_->setVisible(Valid && !Notice.isEmpty());
     if (!Valid) {
         metrics_->clear(); graph_->hide(); graphToggle_->hide();
-        sourceBlock_->hide(); destinationBlock_->hide(); currentBlock_->hide(); phaseBlock_->hide();
+        sourceBlock_->hide(); destinationBlock_->hide(); currentBlock_->hide();
         status_->setText(tr("파일 작업이 없습니다.")); details_->clear(); overallMetrics_->clear(); overallPercent_->clear();
         progress_->setRange(0, 1); progress_->setValue(0); progress_->setFormat({}); return;
     }
@@ -1644,21 +1621,6 @@ void FileJobUi::updateProgressView(const JobSnapshot& Snapshot)
         : Kind == JobKind::ArchiveCreate || Kind == JobKind::ArchiveSeparate ? tr("압축") : Operation, Progress.source_, Snapshot.metadata_.source_, !Rename && !Security);
     if (HasDestination) Endpoint(destinationPath_, RestoreNames ? tr("복원 이름") : ResumeNames ? tr("최종 이름") : Rename ? tr("변경 후") : Create ? tr("생성 위치") : ArchiveCreation ? tr("생성") : tr("대상"),
         Progress.destination_, Snapshot.metadata_.destination_, !Rename && !Create && Kind != JobKind::ArchiveCreate && Kind != JobKind::ArchiveSeparate && Kind != JobKind::IsoCreate);
-    const auto Phases = ArchiveCreation || (Kind == JobKind::Move && Progress.phase_ == JobPhase::ApplyingNames) ? std::vector<JobPhase>{} : JobPhases(Kind);
-    phaseBlock_->setVisible(!Phases.empty());
-    const auto PhaseKey = QString::number(int(Kind)) + ':' + QString::number(int(Progress.phase_)) + ':' + QString::number(int(Snapshot.state_));
-    if (phaseBlock_->property("hc.jobs.phaseKey").toString() != PhaseKey) {
-        phaseBlock_->setProperty("hc.jobs.phaseKey", PhaseKey);
-        auto* Layout = phaseBlock_->layout();
-        while (auto* Item = Layout->takeAt(0)) { delete Item->widget(); delete Item; }
-        for (size_t Index = 0; Index < Phases.size(); ++Index) {
-            const bool Current = Phases[Index] == Progress.phase_;
-            auto* Label = new fm::ui::Label(QString::number(Index + 1) + ". " + (Kind == JobKind::IsoCreate && Phases[Index] == JobPhase::BuildingArchive ? tr("ISO 생성") : PhaseText(Phases[Index], Kind)), phaseBlock_);
-            Label->setTextRole(fm::ui::Label::Meta); Label->setTone(Current ? fm::ui::Label::Accent : fm::ui::Label::Secondary);
-            Label->setProperty("hc.jobs.activePhase", Current); Label->setMargin(5); Label->setFrameShape(QFrame::StyledPanel);
-            Layout->addWidget(Label);
-        }
-    }
     hc::columns::FormatOptions SizeFormat; SizeFormat.size_ = hc::columns::SizeFormat::Adaptive; SizeFormat.precision_ = 2;
     if (const auto It = sizeFormats_.find(Snapshot.id_); It != sizeFormats_.end()) {
         SizeFormat.size_ = hc::columns::SizeFormat(It->second["size"].toInt()); SizeFormat.precision_ = It->second["precision"].toInt(hc::defaults::DefaultValue("columnPresentation/precision").toInt()); SizeFormat.grouping_ = It->second["grouping"].toBool();
@@ -1766,7 +1728,7 @@ void FileJobUi::updateProgressView(const JobSnapshot& Snapshot)
     if (HasGraph) updateGraph(Snapshot);
     layoutProgressFooter();
     const auto Shape = QString::number(HasSource) + QString::number(HasDestination) + QString::number(Current)
-        + QString::number(!Phases.empty()) + QString::number(detailed_ && HasGraph);
+        + QString::number(detailed_ && HasGraph);
     if (dialog_->property("hc.jobs.presentationShape").toString() != Shape) {
         dialog_->setProperty("hc.jobs.presentationShape", Shape);
         if (dialog_->isVisible() && Kind != JobKind::Move) QTimer::singleShot(0, this, [this] { fitProgressDialog(); });
@@ -2124,9 +2086,8 @@ bool FileJobUi::eventFilter(QObject* Object, QEvent* Event)
     }
     if (Object == dialog_ && Event->type() == QEvent::Resize && progressFooter_ && metricsLayout_) {
         layoutProgressFooter();
-        // A queued child show can resize the dialog while that child's
-        // QWidget::setVisible is still on the stack. Rebuilding phase labels
-        // here would delete the widget currently being shown.
+        // Defer the progress refresh to avoid changing child visibility
+        // while a child show event is still being processed.
         if (!progressResizePending_) {
             progressResizePending_ = true;
             QTimer::singleShot(0, this, [this] {
