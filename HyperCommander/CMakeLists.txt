@@ -117,6 +117,8 @@ set(PROJECT_UI_SRC
         UIs/dlgMain.hpp
         UIs/dlgMain.ui
         UIs/dlgOpts.cpp
+        UIs/osIntegrationSettings.cpp
+        UIs/osIntegrationSettings.hpp
         UIs/columnProfileSync.cpp
         UIs/columnProfileSync.hpp
         UIs/dlgOpts.hpp

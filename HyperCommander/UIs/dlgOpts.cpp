@@ -16,6 +16,7 @@
 #include "menuBarSettingsPage.hpp"
 #include "themeSettingsPage.hpp"
 #include "keyboardSettingsPage.hpp"
+#include "osIntegrationSettings.hpp"
 #include "UniqueLibs/passwords/passwordUi.hpp"
 #include <QDir>
 #include <QStyleHints>
@@ -975,7 +976,8 @@ void QMainOpts::initializeDesignPages()
     auto* Tabs = Startup; auto* TabForm = StartupForm;
     auto* TabPosition = new QComboBox(Tabs); TabPosition->setObjectName("hc.settings.newTabPosition"); TabPosition->addItems({tr("마지막"), tr("현재 탭 오른쪽"), tr("현재 탭 왼쪽"), tr("처음")}); TabForm->addRow(tr("새 탭 위치"), TabPosition);
     auto* TabNote = new QLabel(tr("보기·열 설정은 탭별로 기억합니다. 전체 기본값과 현재 탭의 예외는 ‘파일 패널’에서 구분합니다."), Tabs); TabNote->setWordWrap(true); TabForm->addRow(TabNote);
-    GeneralGrid->setRowStretch(2, 1);
+    GeneralGrid->addWidget(hc::ui::CreateOsIntegrationSettings(GeneralBody), 2, 0, 1, 2);
+    GeneralGrid->setRowStretch(3, 1);
     auto* DisplayBody = ui.pgDisplay->findChild<QScrollArea*>("hc.settings.filePanelGeneral")->widget();
     auto* DisplayRows = qobject_cast<QVBoxLayout*>(DisplayBody->layout());
     listCard_ = new QWidget(DisplayBody); listCard_->setObjectName("hc.settings.listPresentation");
