@@ -5483,8 +5483,9 @@ private slots:
         const auto Cancel = qScopeGuard([&] { Jobs.Scheduler().Cancel(Started.Value().id_); });
         auto* Dialog = Window.findChild<QDialog*>("hc.fileJobs"); QVERIFY(Dialog); Dialog->resize(1040, Dialog->height());
         auto* Bar = Dialog->findChild<QProgressBar*>("hc.jobs.overallProgress");
+        auto* Title = Dialog->findChild<QLabel*>("hc.jobs.overallTitle");
         auto* Metrics = Dialog->findChild<QLabel*>("hc.jobs.metrics"); auto* Overall = Dialog->findChild<QLabel*>("hc.jobs.overallMetrics");
-        QVERIFY(Bar && Metrics && Overall);
+        QVERIFY(Bar && Title && Metrics && Overall);
         QTRY_VERIFY_WITH_TIMEOUT(Jobs.Scheduler().Snapshot(Started.Value().id_).Value().progress_.bytesDone_ > 0
             || IsTerminal(Jobs.Scheduler().Snapshot(Started.Value().id_).Value().state_), 10000);
         const auto Snapshot = Jobs.Scheduler().Snapshot(Started.Value().id_).Value();
@@ -5496,6 +5497,8 @@ private slots:
             QTRY_VERIFY(Bar->maximum() == 1000 && Bar->value() > 0 && Bar->value() < 1000);
             QTRY_VERIFY(Dialog->windowTitle().contains(QStringLiteral("예정 6개")));
             QTRY_VERIFY(Metrics->text().contains(QStringLiteral("남은 시간 약")));
+            QCOMPARE(Title->text(), QStringLiteral("전체 진행"));
+            QVERIFY(!Metrics->text().contains(QStringLiteral("확인한 항목 기준")));
         } else {
             QVERIFY(!Snapshot.progress_.bytesTotal_ && !Snapshot.progress_.plannedItems_);
             QVERIFY(Snapshot.progress_.discoveredItems_.value_or(0) > 0);
@@ -5503,6 +5506,10 @@ private slots:
             QVERIFY(Discovered >= Snapshot.progress_.bytesDone_ && Discovered < Total);
             QTRY_VERIFY(Overall->text().contains(QStringLiteral("지금까지 확인한 항목")));
             QTRY_VERIFY(Dialog->windowTitle().contains(QStringLiteral("대상에 복사 중")));
+            QTRY_VERIFY(Metrics->text().contains(QStringLiteral("남은 시간 약"))
+                && Metrics->text().contains(QStringLiteral("확인한 항목 기준")));
+            QCOMPARE(Title->text(), QStringLiteral("전체 진행 (확인한 항목 기준)"));
+            QVERIFY(Bar->maximum() == 1000 && Bar->value() > 0 && Bar->value() < 1000);
         }
         QTRY_VERIFY(Metrics->isVisible() && Metrics->width() >= Metrics->fontMetrics().horizontalAdvance(Metrics->text()));
         QVERIFY(SaveR9Dialog(*Dialog, "network-folder-" + QString::fromLatin1(QTest::currentDataTag())));

@@ -247,17 +247,29 @@ namespace
         return Mode == RateMode::Files ? Snapshot.progress_.deletedFiles_.value_or(0)
             : Mode == RateMode::Items ? ProcessedItems(Snapshot) : Snapshot.progress_.bytesDone_;
     }
+    std::optional<uint64_t> DiscoveredTransferTotal(const JobSnapshot& Snapshot, RateMode Mode)
+    {
+        const auto Kind = Snapshot.metadata_.kind_;
+        const auto& Progress = Snapshot.progress_;
+        if (Mode == RateMode::Bytes && (Kind == JobKind::Copy || Kind == JobKind::Move)
+            && !Progress.bytesTotal_ && Progress.discoveredBytes_.value_or(0) > 0 && !IsTerminal(Snapshot.state_))
+            return Progress.discoveredBytes_;
+        return {};
+    }
     QString RemainingTime(const JobSnapshot& Snapshot, double Rate)
     {
         if (IsTerminal(Snapshot.state_) || Snapshot.state_ == JobState::Paused || Rate <= 0) return {};
         const auto& Progress = Snapshot.progress_;
         const auto Mode = ProgressRate(Snapshot);
-        const auto Total = Mode == RateMode::Files ? (Progress.plannedItems_ ? Progress.discoveredFiles_ : std::optional<uint64_t>{})
+        auto Total = Mode == RateMode::Files ? (Progress.plannedItems_ ? Progress.discoveredFiles_ : std::optional<uint64_t>{})
             : Mode == RateMode::Items ? Progress.plannedItems_ : Progress.bytesTotal_;
+        const auto DiscoveredTotal = DiscoveredTransferTotal(Snapshot, Mode);
+        if (DiscoveredTotal) Total = DiscoveredTotal;
         const auto Done = RateValue(Snapshot);
         if (!Total || *Total <= Done) return {};
         const auto Seconds = std::round((*Total - Done) / Rate);
-        return Seconds < double(INT64_MAX) ? QObject::tr("약 %1").arg(DurationText(qint64(Seconds))) : QString{};
+        const auto Format = DiscoveredTotal ? QObject::tr("약 %1 (확인한 항목 기준)") : QObject::tr("약 %1");
+        return Seconds < double(INT64_MAX) ? Format.arg(DurationText(qint64(Seconds))) : QString{};
     }
     bool CloseFinishedJob(const JobResult& Result)
     {
@@ -401,7 +413,8 @@ FileJobUi::FileJobUi(QWidget* Main, std::shared_ptr<hc::commands::EventHub> Even
     CurrentLayout->addWidget(currentMetrics_); Layout->addWidget(currentBlock_);
     auto* Overall = new QWidget(dialog_); auto* OverallLayout = new QVBoxLayout(Overall); OverallLayout->setContentsMargins(0, 0, 0, 0); OverallLayout->setSpacing(7);
     auto* OverallTop = new QHBoxLayout;
-    overallTitle_ = new QLabel(tr("전체 진행"), Overall); overallPercent_ = new QLabel(Overall); overallPercent_->setObjectName("hc.jobs.overallPercent");
+    overallTitle_ = new QLabel(tr("전체 진행"), Overall); overallTitle_->setObjectName("hc.jobs.overallTitle");
+    overallPercent_ = new QLabel(Overall); overallPercent_->setObjectName("hc.jobs.overallPercent");
     OverallTop->addWidget(overallTitle_); OverallTop->addStretch(); OverallTop->addWidget(overallPercent_); OverallLayout->addLayout(OverallTop);
     progress_ = new fm::ui::ProgressBar(Overall); progress_->setObjectName("hc.jobs.overallProgress"); progress_->setTextVisible(false);
     progress_->setFixedHeight(9); progress_->setAccessibleName(tr("전체 작업 진행률")); OverallLayout->addWidget(progress_);
@@ -1664,6 +1677,7 @@ void FileJobUi::updateProgressView(const JobSnapshot& Snapshot)
         static_cast<hc::qt::ElidedLabel*>(currentMetrics_)->SetText(Text);
     }
     const auto Total = Bytes ? Progress.bytesTotal_ : Mode == RateMode::None ? std::optional<uint64_t>{} : Progress.plannedItems_;
+    const auto DiscoveredTotal = DiscoveredTransferTotal(Snapshot, Mode);
     const auto Done = Bytes ? Progress.bytesDone_ : ProcessedItems(Snapshot);
     if (Media) {
         const auto Fraction=JobFraction(Snapshot);
@@ -1676,9 +1690,10 @@ void FileJobUi::updateProgressView(const JobSnapshot& Snapshot)
             tr("%1 / %2").arg(DurationText(Progress.phaseItemsDone_.value_or(0)/1000000),DurationText(*Progress.phaseItemsTotal_/1000000)) : ActivePhase);
     } else if (ArchiveCreation && Progress.phaseItemsTotal_ && (!Bytes || (Total && !*Total)))
         SetBar(progress_, overallPercent_, Progress.phaseItemsDone_.value_or(0), Progress.phaseItemsTotal_);
-    else SetBar(progress_, overallPercent_, Done, Total);
+    else SetBar(progress_, overallPercent_, Done, Total ? Total : DiscoveredTotal);
     const bool PhaseTotal = ArchiveCreation || (!Media && Mode == RateMode::None && !Total);
-    overallTitle_->setText(PhaseTotal ? tr("현재 단계 · %1").arg(ActivePhase.isEmpty() ? JobStatusText(Snapshot) : ActivePhase) : tr("전체 진행"));
+    overallTitle_->setText(PhaseTotal ? tr("현재 단계 · %1").arg(ActivePhase.isEmpty() ? JobStatusText(Snapshot) : ActivePhase)
+        : DiscoveredTotal ? tr("전체 진행 (확인한 항목 기준)") : tr("전체 진행"));
     QString Overall;
     if (Bytes) Overall = Total ? tr("처리량 %1 / %2").arg(SizeText(Done), SizeText(*Total))
         : (Kind == JobKind::Move || Kind == JobKind::Copy) ? tr("처리량 %1").arg(SizeText(Done))
