@@ -407,7 +407,7 @@ bool CCommandMgr::GlobalShortcutEnabled(const QString& Id) const
 {
     const auto Values = hc::settings::AppSettings().Read(hc::settings::Section::General).toObject()["globalShortcuts"].toObject();
     const bool Default = Id == "hc.audio.next" || Id == "hc.audio.prev" || Id == "hc.audio.playPause"
-        || Id == "hc.audio.stop";
+        || Id == "hc.audio.stop" || Id == "hc.app.activate";
     return Values.value(Id).toBool(Default);
 }
 
@@ -421,9 +421,37 @@ void CCommandMgr::SetGlobalShortcutEnabled(const QString& Id, bool Enabled)
 
 QString CCommandMgr::GlobalShortcutError(const QString& Id) const { return globalErrors_.value(Id); }
 
+thread_local CCommandMgr* CCommandMgr::activationKeyOwner_ = nullptr;
+
+LRESULT CALLBACK CCommandMgr::activationKeyProc(int Code, WPARAM Message, LPARAM Data)
+{
+    auto* Owner = activationKeyOwner_;
+    if (Code == HC_ACTION && Owner && reinterpret_cast<const KBDLLHOOKSTRUCT*>(Data)->vkCode == 'E') {
+        if (Message == WM_KEYUP || Message == WM_SYSKEYUP) {
+            if (std::exchange(Owner->activationKeyDown_, false)) return 1;
+        } else if (Message == WM_KEYDOWN || Message == WM_SYSKEYDOWN) {
+            if (Owner->activationKeyDown_) return 1;
+            const auto Down = [](int Key) { return (GetAsyncKeyState(Key) & 0x8000) != 0; };
+            if (Down(VK_CONTROL) && (Down(VK_LWIN) || Down(VK_RWIN)) && !Down(VK_MENU) && !Down(VK_SHIFT)
+                && PostThreadMessageW(GetCurrentThreadId(), WM_HOTKEY, Owner->activationKeyId_, MAKELPARAM(MOD_CONTROL | MOD_WIN, 'E'))) {
+                Owner->activationKeyDown_ = true;
+                return 1;
+            }
+        }
+    }
+    return CallNextHookEx(nullptr, Code, Message, Data);
+}
+
 void CCommandMgr::clearGlobalShortcuts()
 {
-    for (auto It = globalKeys_.cbegin(); It != globalKeys_.cend(); ++It) UnregisterHotKey(nullptr, It.key());
+    if (activationKeyHook_) {
+        UnhookWindowsHookEx(std::exchange(activationKeyHook_, nullptr));
+        activationKeyOwner_ = nullptr;
+        activationKeyDown_ = false;
+    }
+    for (auto It = globalKeys_.cbegin(); It != globalKeys_.cend(); ++It)
+        if (It.key() != activationKeyId_) UnregisterHotKey(nullptr, It.key());
+    activationKeyId_ = 0;
     globalKeys_.clear();
 }
 
@@ -440,8 +468,25 @@ void CCommandMgr::refreshGlobalShortcuts()
             globalErrors_[Id] += tr("%1: 글로벌 등록을 지원하지 않는 키입니다. ").arg(QKeySequence(Key).toString()); continue;
         }
         const int Number = NextId++;
-        if (RegisterHotKey(nullptr, Number, Native.modifiers_ | MOD_NOREPEAT, Native.virtualKey_)) globalKeys_.insert(Number, {Id, Key, Native.modifiers_, Native.virtualKey_});
-        else globalErrors_[Id] += tr("%1: Windows 등록 실패(%2). 다른 앱의 사용 여부를 확인하세요. ").arg(QKeySequence(Key).toString()).arg(GetLastError());
+        const GlobalKey Binding{Id, Key, Native.modifiers_, Native.virtualKey_};
+        if (RegisterHotKey(nullptr, Number, Native.modifiers_ | MOD_NOREPEAT, Native.virtualKey_)) {
+            globalKeys_.insert(Number, Binding);
+            continue;
+        }
+        const auto Error = GetLastError();
+        // Windows can reserve this product default. Handle only its exact chord
+        // here and let all other shortcuts use their ordinary conflict reporting.
+        if (Error == ERROR_HOTKEY_ALREADY_REGISTERED && Id == "hc.app.activate"
+            && Native.modifiers_ == (MOD_CONTROL | MOD_WIN) && Native.virtualKey_ == 'E') {
+            activationKeyHook_ = SetWindowsHookExW(WH_KEYBOARD_LL, activationKeyProc, GetModuleHandleW(nullptr), 0);
+            if (activationKeyHook_) {
+                activationKeyId_ = Number;
+                activationKeyOwner_ = this;
+                globalKeys_.insert(Number, Binding);
+                continue;
+            }
+        }
+        globalErrors_[Id] += tr("%1: Windows 등록 실패(%2). 다른 앱의 사용 여부를 확인하세요. ").arg(QKeySequence(Key).toString()).arg(Error);
     }
 }
 
@@ -455,6 +500,15 @@ bool CCommandMgr::nativeEventFilter(const QByteArray&, void* Message, qintptr* R
     if (Result) *Result = 0;
     // 등록된 키도 설정의 키 캡처와 모달 대화상자에서는 정상 입력으로 전달한다.
     if (QApplication::activeModalWidget()) {
+        // 창 활성화는 다른 앱에서 돌아올 때 열린 대화상자에도 포커스를 준다.
+        if (Binding.command_ == "hc.app.activate") {
+            DWORD ForegroundProcess = 0;
+            GetWindowThreadProcessId(GetForegroundWindow(), &ForegroundProcess);
+            if (ForegroundProcess != GetCurrentProcessId()) {
+                if (bridge_) bridge_->ExecuteCommand(Binding.command_, {});
+                return true;
+            }
+        }
         if (auto* Focus = QApplication::focusWidget()) {
             QKeyEvent Key(QEvent::KeyPress, Binding.key_.key(), Binding.key_.keyboardModifiers());
             QCoreApplication::sendEvent(Focus, &Key);

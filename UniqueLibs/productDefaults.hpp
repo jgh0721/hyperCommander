@@ -320,6 +320,8 @@ DECLARE_CMD( BuiltInCMD_Viewer_ReturnFocus,       QObject::tr( "보기" ),    "h
              Qt::CTRL | Qt::ALT | Qt::Key_F12,                            QObject::tr( "미리 보기에서 파일 패널로" ) );
 DECLARE_CMD( BuiltInCMD_Menu_Edit,                QObject::tr( "기타" ),    "hc.menu.edit",
              Qt::Key_unknown,                                           QObject::tr( "메뉴 파일 열기" ) );
+DECLARE_CMD( BuiltInCMD_App_Activate,             QObject::tr( "기타" ),    "hc.app.activate",
+             Qt::ControlModifier | Qt::MetaModifier | Qt::Key_E,         QObject::tr( "HyperCommander 창 활성화" ) );
 DECLARE_CMD( BuiltInCMD_App_Exit,                 QObject::tr( "기타" ),    "hc.app.exit",
              Qt::Key_unknown,                                           QObject::tr( "종료" ) );
 DECLARE_CMD( BuiltInCMD_App_About,                QObject::tr( "기타" ),    "hc.app.about",
@@ -661,6 +663,7 @@ inline const QVector<TyHC_COMMAND> GlobalBuiltInCMDs = {
     BuiltInCMD_Viewer_Close,
     BuiltInCMD_Viewer_ReturnFocus,
     BuiltInCMD_Menu_Edit,
+    BuiltInCMD_App_Activate,
     BuiltInCMD_App_Exit,
     BuiltInCMD_App_About,
     BuiltInCMD_App_Update,

@@ -1992,6 +1992,23 @@ void CommandUiBridge::createCommandUi()
     Add("hc.file.edit", tr("문서 편집"), [this] { Dispatch("hc.file.edit", {}, "ui", commandIndex()); });
     Add("hc.media.convert",tr("포맷 변환기…"),[this]{PromptMedia({},false);});
     Add("hc.media.convertSelection",tr("포맷 변환기…"),[this]{PromptMedia(commandIndex());});
+    Add("hc.app.activate", tr("HyperCommander 창 활성화"), [Window] {
+        if (!Window->isVisible()) Window->show();
+        const auto Main = reinterpret_cast<HWND>(Window->winId());
+        if (IsIconic(Main)) ShowWindow(Main, SW_RESTORE);
+        auto* Modal = QApplication::activeModalWidget();
+        const auto Target = Modal ? reinterpret_cast<HWND>(Modal->winId()) : Main;
+        if (SetForegroundWindow(Target)) return;
+        // A chord handled by the keyboard hook may not grant foreground access.
+        const auto Foreground = GetForegroundWindow();
+        const auto Thread = GetCurrentThreadId();
+        const auto Other = GetWindowThreadProcessId(Foreground, nullptr);
+        if (Other && Other != Thread && !IsHungAppWindow(Foreground) && AttachThreadInput(Thread, Other, TRUE)) {
+            BringWindowToTop(Target);
+            SetForegroundWindow(Target);
+            AttachThreadInput(Thread, Other, FALSE);
+        }
+    });
     Add("hc.app.exit", tr("종료"), [Window] { Window->close(); });
     Add("hc.menu.reload", tr("메뉴 파일 다시 읽기"), [this] { QTimer::singleShot(0, this, [this] { if (userMenu_) userMenu_->Reload(); }); });
     Add("hc.menu.edit", tr("메뉴 파일 열기"), [this, Window] {
@@ -2144,7 +2161,7 @@ void CommandUiBridge::createCommandUi()
     Add("hc.search.everything", tr("Everything에서 찾기"), [QuickFind] { QuickFind->FocusEverything(); });
     Add("hc.search.openLocation", tr("검색 결과의 원본 위치 열기"), [this] { if (activePanel_) activePanel_->OpenSearchLocation(); });
     // 오디오 조작은 명령행·팝오버에 포커스가 있어도 동작한다.
-    for (const auto* Id : {"hc.search.focus", "hc.search.everything", "hc.navigate.back", "hc.navigate.forward", "hc.commandLine.activate",
+    for (const auto* Id : {"hc.search.focus", "hc.search.everything", "hc.navigate.back", "hc.navigate.forward", "hc.commandLine.activate", "hc.app.activate",
                            "hc.audio.playPause", "hc.audio.stop", "hc.audio.next", "hc.audio.prev", "hc.audio.seekForward", "hc.audio.seekBack", "hc.audio.locate"}) {
         auto* Key = new QShortcut(Window); Key->setContext(Qt::WindowShortcut);
         const auto Update = [Key, Id] { Key->setKeys(hc::ui::CommandKeys(TyStCommandMgr::GetInstance()->Retrieve(), Id)); };

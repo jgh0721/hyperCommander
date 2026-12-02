@@ -8,6 +8,7 @@ HyperCommander 변경 이력
 ----------------------------------------
 
 * OS 통합에서 Windows의 공유 App Paths를 조회할 때 오류 1920으로 실행 별칭을 등록할 수 없던 문제 수정.
+* 설정 → 키보드에 ``hc.app.activate`` 추가. 기본 글로벌 단축키 Ctrl+Win+E로 실행 중인 HyperCommander 창을 복원하고 포커스를 가져옴.
 * 설정의 일반 · 모양에 OS 통합을 추가. Win+R에서 ``hc``, ``he``, ``ho``로 HyperCommander, HyperEditor, HyperCompare를 실행할 수 있도록 별칭을 등록·해제.
 * 복사·이동의 전체 크기를 집계하는 동안 지금까지 확인한 용량을 기준으로 진행률과 남은 시간을 표시.
 * SMB와 로컬 사이에서 파일 전송 중 Windows 오류 59가 발생하면 확인된 위치부터 자동 재시도.

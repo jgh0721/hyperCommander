@@ -100,9 +100,14 @@ class CCommandMgr : public QObject, public QAbstractNativeEventFilter
     bool nativeEventFilter(const QByteArray& Type, void* Message, qintptr* Result) override;
     void refreshGlobalShortcuts();
     void clearGlobalShortcuts();
+    static LRESULT CALLBACK activationKeyProc(int Code, WPARAM Message, LPARAM Data);
     struct GlobalKey { QString command_; QKeyCombination key_; unsigned modifiers_; unsigned virtualKey_; };
     QHash<int, GlobalKey> globalKeys_;
     QHash<QString, QString> globalErrors_;
+    static thread_local CCommandMgr* activationKeyOwner_;
+    HHOOK activationKeyHook_ = nullptr;
+    int activationKeyId_ = 0;
+    bool activationKeyDown_ = false;
 
     TySpMapKeyToCMDStr SpMapKeyToCMDText_;
 

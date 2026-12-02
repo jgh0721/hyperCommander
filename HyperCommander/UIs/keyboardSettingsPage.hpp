@@ -233,7 +233,12 @@ public:
                 const int Row = table_->rowCount(); table_->insertRow(Row);
                 auto* Item = new QTableWidgetItem(Command); Item->setData(Qt::UserRole, Command); Item->setToolTip(Command); table_->setItem(Row, CommandColumn, Item);
                 auto* Description = new QTableWidgetItem(Label); Description->setToolTip(Label); table_->setItem(Row, DescriptionColumn, Description);
-                const auto Join = [&](const auto& Keys) { QStringList Labels; for (const auto& K : CommandKeys(Keys, Command)) Labels.append(K.toString()); return Labels.join(", "); };
+                const auto Join = [&](const auto& Keys) {
+                    QStringList Labels;
+                    for (const auto& Key : CommandKeys(Keys, Command))
+                        Labels.append(Key.toString().replace("Meta+Ctrl+", "Ctrl+Win+").replace("Meta+", "Win+"));
+                    return Labels.join(", ");
+                };
                 const bool CommandInput = IsCommandLineShortcut(Command);
                 const bool View = Scope == InputScope::ProcessView || Scope == InputScope::ServiceView || Scope == InputScope::RegistryView || Scope == InputScope::SystemEnvironmentView;
                 const auto Current = View ? M->RetrieveForScope(Scope) : CommandInput ? M->RetrieveForCommand(Command) : Values;

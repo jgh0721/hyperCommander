@@ -404,6 +404,7 @@ private slots:
                 || QString::fromLatin1(QTest::currentTestFunction()) == "passwordManagerSettingsUi"
                 || QString::fromLatin1(QTest::currentTestFunction()) == "keyboardCommandColumnsUi"
                 || QString::fromLatin1(QTest::currentTestFunction()) == "keyboardGlobalShortcuts"
+                || QString::fromLatin1(QTest::currentTestFunction()) == "appActivationGlobalShortcut"
                 || QString::fromLatin1(QTest::currentTestFunction()) == "startupShortcutLabelsUi"
                 || QString::fromLatin1(QTest::currentTestFunction()) == "workspaceBeforeShowUi"
                 || QString::fromLatin1(QTest::currentTestFunction()) == "driveListOrderUi"
@@ -574,6 +575,91 @@ private slots:
             Dialog.reject();
         }
         QVERIFY(Manager->GlobalShortcutEnabled("hc.audio.stop"));
+    }
+
+    void appActivationGlobalShortcut()
+    {
+        auto& Settings = hc::settings::AppSettings();
+        const auto Original = Settings.Object();
+        auto* Manager = TyStCommandMgr::GetInstance();
+        const auto Restore = qScopeGuard([&] { main_->showNormal(); Settings.Replace(Original); Manager->Refresh(); });
+        auto General = Settings.Read(hc::settings::Section::General).toObject();
+        General.remove("globalShortcuts");
+        General["useBuiltInShortcuts"] = true;
+        QVERIFY(Settings.Put(hc::settings::Section::General, General));
+        QVERIFY(Settings.Put(hc::settings::Section::Shortcuts, QJsonObject{}));
+        Manager->Refresh();
+
+        const QString Id = "hc.app.activate";
+        const QKeySequence Key(Qt::ControlModifier | Qt::MetaModifier | Qt::Key_E);
+        const QString KeyLabel = "Ctrl+Win+E";
+        QCOMPARE(Manager->Retrieve().value(Key[0]), Id);
+        QVERIFY(Manager->GlobalShortcutEnabled(Id));
+        QVERIFY2(Manager->GlobalShortcutError(Id).isEmpty(), qPrintable(Manager->GlobalShortcutError(Id)));
+        hc::ui::KeyboardSettingsPage Page;
+        auto* Table = Page.findChild<QTableWidget*>("hc.keys.commands");
+        QVERIFY(Table);
+        int Row = 0;
+        while (Row < Table->rowCount() && Table->item(Row, 1)->text() != Id) ++Row;
+        QVERIFY(Row < Table->rowCount());
+        QCOMPARE(Table->item(Row, 3)->text(), KeyLabel);
+        QCOMPARE(Table->item(Row, 3)->data(hc::ui::CombinedKeyDelegate::DefaultRole).toString(), KeyLabel);
+        QCOMPARE(Table->item(Row, 4)->checkState(), Qt::Checked);
+
+        const auto Root = reinterpret_cast<HWND>(main_->winId());
+        QVERIFY(ActivateTestWindow(Root));
+        auto* Panel = panels_.front();
+        auto* Grid = qobject_cast<CGridView*>(Panel->GetFocusView(Panel->CurrentTabIndex()));
+        QVERIFY(Grid);
+        Panel->sig_NotifyPanelActivated();
+        Grid->EnsureKeyboardFocusOnView();
+        QPointer<QWidget> Focus = QApplication::focusWidget();
+        QVERIFY(Focus && (Focus == Grid || Grid->isAncestorOf(Focus)));
+
+        QProcess Peer;
+        Peer.start(QCoreApplication::applicationFilePath(), {"--focus-peer"});
+        const auto StopPeer = qScopeGuard([&] { Peer.kill(); Peer.waitForFinished(); });
+        QTRY_VERIFY(Peer.canReadLine());
+        const auto Other = reinterpret_cast<HWND>(Peer.readLine().trimmed().toULongLong());
+        QVERIFY(IsWindow(Other));
+        const auto PressHotkey = [Other] {
+            if (!ActivateTestWindow(Other)) return false;
+            INPUT Inputs[6]{};
+            const WORD Codes[]{VK_CONTROL, VK_LWIN, 'E', 'E', VK_LWIN, VK_CONTROL};
+            for (int I = 0; I < 6; ++I) {
+                Inputs[I].type = INPUT_KEYBOARD;
+                Inputs[I].ki.wVk = Codes[I];
+                if (I >= 3) Inputs[I].ki.dwFlags |= KEYEVENTF_KEYUP;
+                if (Codes[I] == VK_LWIN) Inputs[I].ki.dwFlags |= KEYEVENTF_EXTENDEDKEY;
+            }
+            return SendInput(6, Inputs, sizeof(INPUT)) == 6;
+        };
+
+        QVERIFY(PressHotkey());
+        QTRY_COMPARE(GetForegroundWindow(), Root);
+        QTRY_COMPARE(QApplication::focusWidget(), Focus.data());
+        QVERIFY(NativeFocusReaches(Focus.data()));
+
+        main_->showMaximized();
+        main_->showMinimized();
+        QTRY_VERIFY(IsIconic(Root));
+        QVERIFY(PressHotkey());
+        QTRY_COMPARE(GetForegroundWindow(), Root);
+        QTRY_VERIFY(main_->isMaximized() && !main_->isMinimized());
+        QTRY_COMPARE(QApplication::focusWidget(), Focus.data());
+        QVERIFY(NativeFocusReaches(Focus.data()));
+
+        QDialog Dialog(main_);
+        QLineEdit Edit(&Dialog);
+        Dialog.setModal(true);
+        Dialog.show();
+        Edit.setFocus();
+        const auto Modal = reinterpret_cast<HWND>(Dialog.winId());
+        QTRY_COMPARE(GetForegroundWindow(), Modal);
+        QVERIFY(PressHotkey());
+        QTRY_COMPARE(GetForegroundWindow(), Modal);
+        QTRY_COMPARE(QApplication::focusWidget(), &Edit);
+        QVERIFY(NativeFocusReaches(&Edit));
     }
 
     void startupShortcutLabelsUi()
