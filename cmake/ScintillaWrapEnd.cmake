@@ -226,16 +226,28 @@ foreach(_name Selection.h Selection.cxx Editor.cxx EditView.cxx CellBuffer.cxx D
 			} else for (Sci::Position numCharsInLine = 0; allSame && numCharsInLine < lineLength; numCharsInLine++) {]=])
             mrst_wrap_replace([=[		if (singlesState == SinglesState::valid) {
 			while (bfLayout.More())]=] [=[		const Style &firstStyle = vstyle.styles[ll->styles[0]];
-		// Plain, single-style ASCII uses the same measured width in every segment.
-		// Preserve the normal path for custom representations, shaped text and hidden styles.
+		// Syntax colours may change within a line without changing any glyph advances.
 		bool uniform = numCharsInLine >= 8192 && firstStyle.visible && firstStyle.monospaceASCII &&
 			firstStyle.spaceWidth == firstStyle.monospaceCharacterWidth &&
-			!std::memcmp(ll->styles.get(), ll->styles.get() + 1, numCharsInLine - 1) &&
 			hc::scintilla::IsGraphicAscii(std::string_view(ll->chars.get(), numCharsInLine));
 		if (uniform) {
 			for (unsigned char ch = ' '; ch <= '~'; ++ch) {
 				if (model.reprs->MayContain(ch)) { uniform = false; break; }
 			}
+		}
+		const unsigned char *styles = ll->styles.get();
+		if (uniform && std::memcmp(styles, styles + 1, numCharsInLine - 1)) {
+			// Keep shaped, invisible and differently sized runs on the segment path.
+			std::array<bool, 256> sameWidth {};
+			const size_t count = std::min(sameWidth.size(), vstyle.styles.size());
+			for (size_t i = 0; i < count; ++i) {
+				const Style &style = vstyle.styles[i];
+				sameWidth[i] = style.visible && style.monospaceASCII &&
+					style.spaceWidth == firstStyle.monospaceCharacterWidth &&
+					style.monospaceCharacterWidth == firstStyle.monospaceCharacterWidth;
+			}
+			uniform = std::all_of(styles, styles + numCharsInLine,
+				[&sameWidth](unsigned char style) { return sameWidth[style]; });
 		}
 		if (uniform) {
 			std::fill_n(ll->PositionsFor(0), numCharsInLine, static_cast<XWidth>(firstStyle.monospaceCharacterWidth));

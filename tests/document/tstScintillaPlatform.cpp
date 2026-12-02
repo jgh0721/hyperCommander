@@ -67,6 +67,7 @@ private slots:
     void hiddenUnwrapUsesCurrentMode();
     void longMixedLineKeepsUnchangedMeasurements();
     void longMixedLineMatchesQtPositions();
+    void longStyledAsciiCaretPositions();
     void                                screenLineEnd_data();
     void                                screenLineEnd();
     void                                rectangularMultiCaret_data();
@@ -376,6 +377,52 @@ void ScintillaTextMetricsTest::measuredRunCacheExact()
             }
             Surface.Release();
         }
+    }
+}
+
+void ScintillaTextMetricsTest::longStyledAsciiCaretPositions()
+{
+    const QByteArray Token("int value = 42; ");
+    const QByteArray Text = Token.repeated(768);
+    QByteArray Styles(Text.size(), '\0');
+    for (qsizetype Offset = 0; Offset < Text.size(); Offset += Token.size())
+        std::fill_n(Styles.data() + Offset, 3, char(1));
+    Styles[Text.size() - 2] = char(2);
+
+    for (int Variant = 0; Variant < 3; ++Variant) {
+        ScintillaEditBase Candidate;
+        ScintillaEditBase Reference;
+        // An unused printable representation forces the reference through normal segment layout.
+        Reference.sends(SCI_SETREPRESENTATION, reinterpret_cast<uptr_t>("~"), "tilde");
+        for (auto *Editor : {&Candidate, &Reference}) {
+            Editor->sends(SCI_STYLESETFONT, STYLE_DEFAULT, "Consolas");
+            Editor->send(SCI_STYLESETCHECKMONOSPACED, STYLE_DEFAULT, 1);
+            Editor->send(SCI_STYLECLEARALL);
+            Editor->send(SCI_STYLESETFORE, 1, 0x800000);
+            if (Variant == 1)
+                Editor->send(SCI_STYLESETSIZE, 2, 24);
+            if (Variant == 2)
+                Editor->send(SCI_STYLESETVISIBLE, 2, 0);
+            Editor->send(SCI_SETWRAPMODE, SC_WRAP_NONE);
+            Editor->sends(SCI_SETTEXT, 0, Text.constData());
+            Editor->send(SCI_STARTSTYLING, 0);
+            Editor->sends(SCI_SETSTYLINGEX, Styles.size(), Styles.constData());
+        }
+        const auto ComparePositions = [&] {
+            const auto Length = Reference.send(SCI_GETLENGTH);
+            QCOMPARE(Candidate.send(SCI_GETLENGTH), Length);
+            for (const sptr_t At : std::vector<sptr_t>{0, 3, 16, 8191, 8192, Length - 2, Length - 1, Length})
+                QCOMPARE(Candidate.send(SCI_POINTXFROMPOSITION, 0, At), Reference.send(SCI_POINTXFROMPOSITION, 0, At));
+        };
+        ComparePositions();
+        for (auto *Editor : {&Candidate, &Reference}) {
+            Editor->send(SCI_GOTOPOS, 8192);
+            Editor->sends(SCI_REPLACESEL, 0, "x");
+        }
+        ComparePositions();
+        Candidate.send(SCI_UNDO);
+        Reference.send(SCI_UNDO);
+        ComparePositions();
     }
 }
 
