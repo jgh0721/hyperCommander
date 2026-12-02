@@ -122,6 +122,7 @@ private:
     void applySortMode();
     void applyFlat( bool Flat );
     void restoreTreeSort();
+    void expandProcessSearchResults();
     void updateAutoFlatTag();
     void fitColumns();
     void applyCursorColors();

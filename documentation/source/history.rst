@@ -7,6 +7,7 @@ HyperCommander 변경 이력
 다음 버전
 ----------------------------------------
 
+* 시스템 도구의 프로세스 검색에서 접힌 하위 프로세스도 일치하면 트리를 펼쳐 표시하도록 수정.
 * OS 통합에서 Windows의 공유 App Paths를 조회할 때 오류 1920으로 실행 별칭을 등록할 수 없던 문제 수정.
 * 설정 → 키보드에 ``hc.app.activate`` 추가. 기본 글로벌 단축키 Ctrl+Win+E로 실행 중인 HyperCommander 창을 복원하고 포커스를 가져옴.
 * 설정의 일반 · 모양에 OS 통합을 추가. Win+R에서 ``hc``, ``he``, ``ho``로 HyperCommander, HyperEditor, HyperCompare를 실행할 수 있도록 별칭을 등록·해제.

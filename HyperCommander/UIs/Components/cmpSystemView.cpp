@@ -40,6 +40,8 @@
 #include <QToolButton>
 #include <QTreeWidget>
 
+#include <limits>
+
 using hc::sys::ProcessTreeModel;
 using hc::sys::ServiceListModel;
 
@@ -200,14 +202,20 @@ CSystemView::CSystemView( Kind Value, QWidget* Parent )
         view_->setModel( processProxy_ );
         connect( searchScope_, &QComboBox::currentIndexChanged, this, [this] {
             processProxy_->SetScopes( searchScope_->currentData().toInt() );
+            expandProcessSearchResults();
             updateBar();
         } );
         connect( keepAncestors_, &QCheckBox::toggled, this, [this]( bool Keep ) {
             processProxy_->SetKeepAncestors( Keep );
-            view_->expandAll();
+            expandProcessSearchResults();
             updateBar();
         } );
         connect( processes_, &ProcessTreeModel::sigNodesInserted, this, [this]( const QVector<hc::system::ProcessKey>& Keys ) {
+            if( !processProxy_->Text().isEmpty() )
+            {
+                expandProcessSearchResults();
+                return;
+            }
             if( !expandedOnce_ )
                 return;
             // 새 프로세스가 보이도록 부모를 펼친다.
@@ -224,7 +232,7 @@ CSystemView::CSystemView( Kind Value, QWidget* Parent )
             if( processProxy_->Filtering() )
             {
                 processProxy_->Refilter();
-                if( !processProxy_->Text().isEmpty() ) view_->expandAll();
+                expandProcessSearchResults();
                 updateBar();
             }
             emit sigCursorChanged();
@@ -555,6 +563,7 @@ void CSystemView::ApplySettings()
     {
         processes_->SetSettings( settings_ );
         processProxy_->SetOwnOnly( !settings_.allUsers );
+        expandProcessSearchResults();
         if( branchStyle_ && branchStyle_->lines_ != settings_.treeLines )
         {
             branchStyle_->lines_ = settings_.treeLines;
@@ -668,11 +677,18 @@ void CSystemView::SetSearch( const QString& Text )
     if( processProxy_ )
     {
         processProxy_->SetText( Text );
-        view_->expandAll();
+        expandProcessSearchResults();
     }
     if( serviceProxy_ ) serviceProxy_->SetText( Text );
     updateBar();
     emit sigSummaryChanged();
+}
+
+void CSystemView::expandProcessSearchResults()
+{
+    // Qtitan의 expandAll()은 그룹만 펼친다. 검색에 남은 트리 가지를 모든 깊이에서 펼친다.
+    if( !processProxy_->Text().isEmpty() && !processes_->Flat() )
+        view_->expandToLevel( std::numeric_limits<int>::max() );
 }
 
 QString CSystemView::Search() const
@@ -702,6 +718,7 @@ void CSystemView::applyFlat( bool Flat )
     processes_->SetFlat( Flat );
     if( mode_ ) { QSignalBlocker Block( mode_ ); mode_->setCurrentIndex( Flat ? 1 : 0 ); }
     view_->expandAll();
+    expandProcessSearchResults();
     if( Current ) SelectProcess( Current->key.pid );
     emit sigSummaryChanged();
 }

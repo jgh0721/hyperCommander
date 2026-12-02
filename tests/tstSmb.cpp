@@ -448,6 +448,7 @@ private slots:
                 || QString::fromLatin1(QTest::currentTestFunction()) == "systemViewRefreshInputUi"
                 || QString::fromLatin1(QTest::currentTestFunction()) == "systemViewCloseTabUi"
                 || QString::fromLatin1(QTest::currentTestFunction()) == "directoryHotListFromSystemToolUi"
+                || QString::fromLatin1(QTest::currentTestFunction()) == "systemViewSearchCollapsedProcessUi"
                 || QString::fromLatin1(QTest::currentTestFunction()) == "systemViewProcessIconSizeUi"
                 || QString::fromLatin1(QTest::currentTestFunction()) == "systemViewSortModeUi"
                 || QString::fromLatin1(QTest::currentTestFunction()) == "systemViewTabSwitchUi"
@@ -7416,6 +7417,62 @@ private slots:
         }
         System->TogglePause();
     }
+    void systemViewSearchCollapsedProcessUi()
+    {
+        auto& Settings = hc::settings::AppSettings();
+        const auto Before = Settings.Object();
+        const auto Restore = qScopeGuard([&] { Settings.Replace(Before); });
+        auto General = Settings.Read(hc::settings::Section::General).toObject();
+        auto Process = General["processService"].toObject();
+        Process["autoStartHelper"] = false;
+        Process["allUsers"] = true;
+        General["processService"] = Process;
+        QVERIFY(Settings.Put(hc::settings::Section::General, General));
+
+        CSystemView System(CSystemView::Kind::Processes);
+        System.TogglePause();
+        auto* Model = System.findChild<hc::sys::ProcessTreeModel*>();
+        auto* Grid = System.findChild<Qtitan::TreeGrid*>("hc.system.grid");
+        auto* Scope = System.findChild<QComboBox*>("hc.system.searchScope");
+        QVERIFY(Model && Grid && Scope);
+        auto* Rows = Grid->view<Qtitan::GridTreeView>();
+        QVERIFY(Rows);
+
+        constexpr quint32 RootPid = 1000001, ParentPid = 1000002, TargetPid = 1000003, SiblingPid = 1000004;
+        hc::system::Snapshot Snapshot;
+        Snapshot.processes = {
+            { .sample = { .key = { RootPid, 1 }, .imageName = L"hc-search-root.exe" } },
+            { .sample = { .key = { ParentPid, 2 }, .parentPid = RootPid, .imageName = L"hc-search-parent.exe" } },
+            { .sample = { .key = { TargetPid, 3 }, .parentPid = ParentPid, .imageName = L"hc-search-result.exe" } },
+            { .sample = { .key = { SiblingPid, 4 }, .parentPid = ParentPid, .imageName = L"hc-search-sibling.exe" } },
+        };
+        Model->Apply(Snapshot);
+        Rows->expandToLevel(4);
+        QCOMPARE(System.VisibleRowCount(), 4);
+        Rows->collapse(Rows->getRow(0).modelIndex(0));
+        QCOMPARE(System.VisibleRowCount(), 1);
+
+        const auto LastPid = [&] {
+            return Rows->getRow(System.VisibleRowCount() - 1).modelIndex(0).data(hc::sys::ProcessTreeModel::PidRole).toUInt();
+        };
+        System.SetSearch("HC-SEARCH-RESULT.EXE");
+        QCOMPARE(System.VisibleRowCount(), 3);
+        QCOMPARE(LastPid(), TargetPid);
+
+        System.SetSearch(QString::number(TargetPid));
+        QCOMPARE(System.VisibleRowCount(), 0);
+        Scope->setCurrentIndex(Scope->findData(int(hc::sys::ProcessFilterProxy::ScopePid)));
+        QCOMPARE(System.VisibleRowCount(), 3);
+        QCOMPARE(LastPid(), TargetPid);
+
+        System.SetFlat(true);
+        QCOMPARE(System.VisibleRowCount(), 1);
+        QCOMPARE(LastPid(), TargetPid);
+        System.SetFlat(false);
+        QCOMPARE(System.VisibleRowCount(), 3);
+        QCOMPARE(LastPid(), TargetPid);
+    }
+
     void systemViewProcessIconSizeUi()
     {
         auto& Settings = hc::settings::AppSettings();
