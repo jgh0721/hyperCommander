@@ -119,29 +119,48 @@ QString Revision(const QString &Path)
 struct Volume
 {
     QString series_, unit_, edition_;
-    qlonglong number_ = -1;
+    // A whole issue sorts before its numbered parts.
+    std::pair<qlonglong, qlonglong> position_{-1, -1};
 };
 Volume ParseVolume(QString Name)
 {
-    Name = Name.normalized(QString::NormalizationForm_KC).toCaseFolded();
-    const QRegularExpression Explicit("^(.*?)(?:\\s*(?:vol\\.?|v)\\s*(\\d+)|\\s*(\\d+)\\s*(권|화|회))(.*)$");
+    Name = Name.normalized(QString::NormalizationForm_KC).toCaseFolded().simplified();
+    if (Name.endsWith(QStringLiteral(" 완결")))
+        Name.chop(3);
+    static const QRegularExpression Explicit(
+        R"(^(.*?)(?:\s*(?:vol\.?|v)\s*(\d+(?:\s*-\s*\d+)?)|\s*(\d+(?:\s*-\s*\d+)?)\s*(권|화|회))(.*)$)");
+    static const QRegularExpression Bare(R"(^(.*?\S)\s+(\d+(?:\s*-\s*\d+)?)$)");
     auto Match = Explicit.match(Name);
+    QString Number, Unit, Edition;
     if (!Match.hasMatch())
     {
-        Match = QRegularExpression("^(.*\\D)\\s+(\\d+)\\s*$").match(Name);
+        Match = Bare.match(Name);
         if (!Match.hasMatch())
             return {};
-        return {Match.captured(1).simplified(), "bare", {}, Match.captured(2).toLongLong()};
+        Number = Match.captured(2);
+        Unit = QStringLiteral("화");
     }
-    if (Match.captured(5).startsWith('.') || Match.captured(5).startsWith(','))
+    else
+    {
+        Edition = Match.captured(5);
+        if (Edition.startsWith('.') || Edition.startsWith(','))
+            return {};
+        Edition = Edition.trimmed();
+        Number = Match.captured(2).isEmpty() ? Match.captured(3) : Match.captured(2);
+        Unit = Match.captured(4);
+        if (Unit.isEmpty())
+            Unit = QStringLiteral("권");
+        if (Unit == QStringLiteral("회"))
+            Unit = QStringLiteral("화");
+    }
+    bool Ok = false;
+    const auto Major = Number.section('-', 0, 0).toLongLong(&Ok);
+    if (!Ok)
         return {};
-    const auto Number = Match.captured(2).isEmpty() ? Match.captured(3) : Match.captured(2);
-    auto Unit = Match.captured(4);
-    if (Unit.isEmpty())
-        Unit = "권";
-    if (Unit == "회")
-        Unit = "화";
-    return {Match.captured(1).simplified(), Unit, Match.captured(5).simplified(), Number.toLongLong()};
+    const auto Part = Number.contains('-') ? Number.section('-', 1).toLongLong(&Ok) : -1;
+    if (!Ok)
+        return {};
+    return {Match.captured(1).trimmed(), Unit, Edition, {Major, Part}};
 }
 } // namespace
 QStringList ImageExtensions()
@@ -473,8 +492,9 @@ QStringList NextImageBooks(const QString &Path, int Direction, std::stop_token S
 {
     const QFileInfo Current(Path);
     const auto Parsed = ParseVolume(Current.isDir() ? Current.fileName() : Current.completeBaseName());
-    if (Parsed.number_ < 0 || Parsed.series_.isEmpty())
+    if (Parsed.series_.isEmpty() || (Direction != 1 && Direction != -1))
         return {};
+    auto Best = Parsed.position_;
     QStringList Result;
     for (const auto &Entry : Current.dir().entryInfoList(QDir::Dirs | QDir::Files | QDir::NoDotAndDotDot))
     {
@@ -483,8 +503,21 @@ QStringList NextImageBooks(const QString &Path, int Direction, std::stop_token S
         if (!Entry.isDir() && !IsImageBook(Entry.fileName()))
             continue;
         const auto Candidate = ParseVolume(Entry.isDir() ? Entry.fileName() : Entry.completeBaseName());
-        if (Candidate.series_ == Parsed.series_ && Candidate.unit_ == Parsed.unit_ &&
-            Candidate.edition_ == Parsed.edition_ && Candidate.number_ == Parsed.number_ + Direction)
+        if (Candidate.series_ != Parsed.series_ || Candidate.unit_ != Parsed.unit_ ||
+            Candidate.edition_ != Parsed.edition_)
+            continue;
+        const auto Position = Candidate.position_;
+        // Only cross into the adjoining issue. Within that range choose the nearest
+        // numeric position, retaining all copies for the existing volume chooser.
+        if (qAbs(Position.first - Parsed.position_.first) > 1 ||
+            (Direction > 0 ? Position <= Parsed.position_ : Position >= Parsed.position_))
+            continue;
+        if (Result.isEmpty() || (Direction > 0 ? Position < Best : Position > Best))
+        {
+            Best = Position;
+            Result.clear();
+        }
+        if (Position == Best)
             Result << Entry.absoluteFilePath();
     }
     Result.sort();

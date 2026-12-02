@@ -827,6 +827,50 @@ private slots:
         Z.close();
         QCOMPARE(NextImageBooks(Root.filePath("1984 01권")).size(), 2);
     }
+    void splitEpisodeVolumeNavigation()
+    {
+        QTemporaryDir Root;
+        QVERIFY(Root.isValid());
+        QStringList Episodes{"1-1화", "1-2화", "1-3", "2-1", "2-2", "3-1", "3-2화",
+                             "4-1화", "4-2화", "5-1화", "5-2화"};
+        for (int Issue = 6; Issue <= 25; ++Issue)
+            Episodes << QStringLiteral("%1화").arg(Issue);
+        Episodes << QStringLiteral("26화 완결");
+        QStringList Paths;
+        for (const auto &Episode : Episodes)
+            Paths << Root.filePath(QStringLiteral("메이의 메이든 %1.zip").arg(Episode));
+        const auto Page = Png();
+        for (const auto &Path : Paths)
+        {
+            QZipWriter Zip(Path);
+            Zip.addFile("1.png", Page);
+            Zip.close();
+            QCOMPARE(Zip.status(), QZipWriter::NoError);
+        }
+        for (const auto &Name : {"다른 작품 1-2화.zip", "메이의 메이든 1-2권.zip",
+                                 "메이의 메이든 1-2화 특별판.zip", "메이의 메이든 1-2화.txt"})
+        {
+            QFile Other(Root.filePath(Name));
+            QVERIFY(Other.open(QIODevice::WriteOnly));
+        }
+        QVERIFY(NextImageBooks(Paths.first(), -1).isEmpty());
+        for (qsizetype Index = 1; Index < Paths.size(); ++Index)
+        {
+            QCOMPARE(NextImageBooks(Paths[Index - 1]), QStringList{Paths[Index]});
+            QCOMPARE(NextImageBooks(Paths[Index], -1), QStringList{Paths[Index - 1]});
+        }
+        QVERIFY(NextImageBooks(Paths.last()).isEmpty());
+
+        auto Book = OpenImageBook(Paths[2]);
+        QVERIFY(Book.HasValue());
+        ImageReadingView View;
+        View.Load(Book.Value(), Picture());
+        View.SetAutomaticNext(true);
+        View.Move(1, true);
+        QTRY_COMPARE_WITH_TIMEOUT(View.State()["book"].toString(), Paths[3], 20000);
+        View.OpenVolume(-1);
+        QTRY_COMPARE_WITH_TIMEOUT(View.State()["book"].toString(), Paths[2], 20000);
+    }
     void virtualScrollModeAndPosition()
     {
         QTemporaryDir Root;
