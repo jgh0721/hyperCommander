@@ -97,6 +97,7 @@ private:
     std::unique_ptr<hc::document::ImageTraceSpan> presentationTrace_;
     bool appearancePending_ = true;
     bool ready_ = false, preparing_ = false;
+    bool loadFailureReported_ = false;
     bool preview_ = false, interacted_ = false;
     std::optional<hc::plugins::PluginViewerOptions> previewOptions_;
     std::uint64_t preparedSequence_ = 0;

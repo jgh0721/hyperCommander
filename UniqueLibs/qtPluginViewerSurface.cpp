@@ -353,6 +353,7 @@ ViewerSnapshot QtPluginViewerSurface::Snapshot() const
 }
 void QtPluginViewerSurface::beginPreparation(const QString& Name)
 {
+    loadFailureReported_ = false;
     preparationImage_->clear(); preparationImage_->hide();
     status_->setText(tr("파일을 준비하는 중…\n%1").arg(Name));
     progress_->hide();
@@ -503,6 +504,8 @@ void QtPluginViewerSurface::poll()
             // Keep polling so the user can resolve it and save again.
             if (ready_ && Record["lifecycle"].toString() != "failed") continue;
             if (Failure.isEmpty() && Record["lifecycle"].toString() != "failed") continue;
+            if (loadFailureReported_) break;
+            loadFailureReported_ = true;
             preparedSequence_ = 0; timer_->stop(); progress_->hide(); preparationDetail_->clear();
             const auto Reason = Failure.isEmpty() ? tr("문서 읽기 실패") : Failure;
             status_->setText(tr("문서를 열 수 없습니다: %1").arg(hc::ui::ErrorText(Reason)));
@@ -648,6 +651,12 @@ void QtPluginViewerSurface::Search(const QString& Text, bool Backward)
 }
 
 Result<std::uint64_t> QtPluginViewerSurface::SendDocument(QJsonObject Request)
-{ if (!session_) return Error{ErrorCategory::Unavailable,"document-channel-not-ready"}; return session_->SendDocument(std::move(Request)); }
+{
+    if (!session_) return Error{ErrorCategory::Unavailable,"document-channel-not-ready"};
+    const bool Closing = Request["action"] == "requestViewerClose";
+    auto Sent = session_->SendDocument(std::move(Request));
+    if (Closing && Sent.HasValue()) timer_->start();
+    return Sent;
+}
 Result<std::uint64_t> QtPluginViewerSurface::OpenDocuments(std::vector<HostedViewerSession::DocumentInput> Inputs)
 { if (!session_) return Error{ErrorCategory::Unavailable,"document-channel-not-ready"}; return session_->OpenDocuments(std::move(Inputs)); }

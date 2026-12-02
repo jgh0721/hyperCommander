@@ -9717,7 +9717,8 @@ private slots:
         QVERIFY(Child); QVERIFY(IsChild(reinterpret_cast<HWND>(Panel.winId()), Child));
         Surface->SetReturnKey(QKeyCombination(Qt::ControlModifier | Qt::ShiftModifier, Qt::Key_F11));
         QSignalSpy Returned(Surface, &QtViewerSurface::ReturnFocusRequested);
-        Preview->setFocus();
+        Surface->Pin(); // Tab entry in CQuickView explicitly enables input in the native preview.
+        Preview->setFocus(Qt::TabFocusReason);
         const auto NativeFocused = [&] {
             GUITHREADINFO Info{sizeof(GUITHREADINFO)};
             return GetGUIThreadInfo(GetWindowThreadProcessId(Child, nullptr), &Info)
@@ -15206,6 +15207,8 @@ private slots:
         QVERIFY(Put("script.pl", "#!/usr/bin/perl\nuse strict;\nprint qq(hello\\n);\n"));
         QVERIFY(Put("README", "Text without an extension\n"));
         QVERIFY(Put("opaque.hcunknown", QByteArray(256, '\0')));
+        QVERIFY(Put("comic.zip", QByteArray::fromBase64("UEsDBBQAAAAAAHFrYl2sgj2NSQAAAEkAAAAIAAAAcGFnZS5wbmeJUE5HDQoaCgAAAA1JSERSAAAAAgAAAAMIAgAAADaISdYAAAAQSURBVHicYzAoWABEDCgUAEw1B4FUiYMjAAAAAElFTkSuQmCCUEsBAhQAFAAAAAAAcWtiXayCPY1JAAAASQAAAAgAAAAAAAAAAAAAAIABAAAAAHBhZ2UucG5nUEsFBgAAAAABAAEANgAAAG8AAAAAAA==")));
+        QVERIFY(Put("broken.cbz", "incomplete archive"));
         QImage Picture(160, 90, QImage::Format_RGB32); Picture.fill(QColor(40, 100, 180));
         QVERIFY(Picture.save(Directory.filePath("picture.png")));
         auto* SourcePanel = panels_.front(); auto* TargetPanel = panels_.back();
@@ -15233,6 +15236,55 @@ private slots:
             while (Future.wait_for(std::chrono::milliseconds(0)) != std::future_status::ready) { if (Wait.elapsed() > 5000) return false; QTest::qWait(10); }
             auto Result = Future.get(); if (!Result.HasValue()) qWarning() << QString::fromStdString(Result.Failure().code_); return Result.HasValue();
         };
+        const int TargetIndex = TargetPanel->CurrentTabIndex();
+        auto* System = TargetPanel->ShowSystemView(0); QVERIFY(System);
+        for (const auto& Scenario : {QString("cancel"), QString("ready"), QString("failed")}) {
+            const auto Index = Focus(Scenario == "failed" ? "broken.cbz" : "comic.zip"); QVERIFY(Index.isValid());
+            SourcePanel->sig_NotifyPanelActivated();
+            QElapsedTimer OpenTime; OpenTime.start();
+            QVERIFY(QApplication::focusWidget());
+            QTest::keyClick(QApplication::focusWidget(), Qt::Key_Q, Qt::ControlModifier);
+            QTRY_VERIFY_WITH_TIMEOUT(qobject_cast<CQuickView*>(TargetPanel->GetFocusView(TargetIndex)), 5000);
+            QPointer<CQuickView> Preview = qobject_cast<CQuickView*>(TargetPanel->GetFocusView(TargetIndex)); QVERIFY(Preview);
+            auto* Surface = Preview->findChild<QtViewerSurface*>(); QVERIFY(Surface);
+            if (Scenario == "ready") {
+                auto* Native = Surface->findChild<QtPluginViewerSurface*>(); QVERIFY(Native);
+                QSignalSpy Failed(Surface, &QtViewerSurface::Failed);
+                const auto Diagnostic = [&] {
+                    const auto Details = Native->Details();
+                    const auto Info = Preview->findChild<QLabel*>("hc.quickInformation");
+                    return QString("%1 stage=%2 state=%3 error=%4 %5").arg(Info ? Info->text() : QString{}, Details.preparationStage_,
+                        QString::number(int(Details.viewer_.status_)), Failed.isEmpty() ? QString{} : Failed.first().first().toString(),
+                        QString::fromUtf8(QJsonDocument(Details.documentState_).toJson(QJsonDocument::Compact)));
+                };
+                QTRY_VERIFY2_WITH_TIMEOUT(Surface->IsReady() || !Failed.isEmpty(), qPrintable(Diagnostic()), 20000);
+                QVERIFY2(Surface->IsReady(), qPrintable(Diagnostic()));
+                const auto FirstPagePresented = [&] {
+                    const auto Documents = Native->Details().documentState_["documents"].toArray();
+                    if (Documents.size() != 1) return false;
+                    const auto Document = Documents.first().toObject();
+                    return Document["imagePresentationReady"].toBool() && !Document["sourceToken"].toString().isEmpty();
+                };
+                QTRY_VERIFY2_WITH_TIMEOUT(FirstPagePresented(), qPrintable(Diagnostic()), 20000);
+                qInfo() << "Ctrl+Q comic first page (ms)" << OpenTime.elapsed();
+            } else if (Scenario == "failed") {
+                Surface->Pin();
+                QSignalSpy Failed(Surface, &QtViewerSurface::Failed);
+                QTRY_VERIFY_WITH_TIMEOUT(Failed.count(), 20000);
+            }
+            if (Scenario == "cancel") {
+                auto* Stop = Surface->findChild<QAction*>("hc.viewer.cancel"); QVERIFY(Stop && Stop->isEnabled());
+                Stop->trigger();
+            } else {
+                auto* Bar = Preview->findChild<QToolBar*>(QString{}, Qt::FindDirectChildrenOnly); QVERIFY(Bar);
+                auto* Close = Bar->actions().last();
+                QCOMPARE(Close->text(), CQuickView::tr("미리 보기 닫기"));
+                QTest::mouseClick(Bar->widgetForAction(Close), Qt::LeftButton);
+            }
+            QTRY_VERIFY_WITH_TIMEOUT(Preview.isNull(), 5000);
+            QCOMPARE(TargetPanel->GetFocusView(TargetIndex), static_cast<CViewT*>(System));
+        }
+        TargetPanel->HideSystemView(TargetIndex);
         auto First = Focus("first.txt"); QVERIFY(First.isValid());
         QVERIFY(QApplication::focusWidget()); QVERIFY(legacyOpen(Model, First));
         QTRY_VERIFY_WITH_TIMEOUT(main_->findChild<QDialog*>("hc.viewer.full"), 5000);
@@ -15302,7 +15354,8 @@ private slots:
         TargetPanel->CloseTab(); QTRY_VERIFY_WITH_TIMEOUT(Quick.isNull(), 15000); if (OriginalView) TargetPanel->CloseTab(); QVERIFY(OriginalView.isNull()); QCOMPARE(Tabs->count(), OriginalCount); QCOMPARE(Tabs->widget(0), FirstTab.data());
         SourcePanel->ChangeCurrentPath(QDir::toNativeSeparators(Directory.path()), {}); QTRY_VERIFY(!Model->IsLoading());
         auto* Host = static_cast<QtViewerHost*>(main_->findChild<QObject*>("hc.viewer.host")); QVERIFY(Host);
-        QTRY_VERIFY_WITH_TIMEOUT(Host->IsIdle(), 5000);
+        // A clean HyperViewer preview stays warm for 60 seconds after its tab closes.
+        QTRY_VERIFY_WITH_TIMEOUT(Host->IsIdle(), 75000);
         const auto AfterBytes = PrivateBytes(); PeakBytes = std::max(PeakBytes, AfterBytes); MemorySampler.stop();
         qInfo() << "Viewer product private bytes: before=" << BeforeBytes << "sampledPeak=" << PeakBytes << "afterIdle=" << AfterBytes;
     }

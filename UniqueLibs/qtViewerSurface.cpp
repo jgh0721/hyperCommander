@@ -447,7 +447,7 @@ bool QtViewerSurface::IsPinned() const
     // Entering the preview pins it (Pin: Tab, or a click into a child of another process; WasInteracted: a click or
     // key in the plugin host). A native focus inside the child is no evidence: the EPUB reader and a reopened host
     // take it themselves, and a host thread outside HyperCommander's input still reports its last own focus.
-    if (S.previewPinned_) S.status_->setText(tr("편집 보호를 위해 현재 파일 유지 · 닫을 때 변경 내용을 확인합니다."));
+    if (S.previewPinned_ && S.ready_) S.status_->setText(tr("편집 보호를 위해 현재 파일 유지 · 닫을 때 변경 내용을 확인합니다."));
     return S.previewPinned_;
 }
 void QtViewerSurface::Pin()
@@ -483,8 +483,11 @@ bool QtViewerSurface::RequestClose()
 {
     auto& S = *state_;
     if (S.closeApproved_ || !S.pluginViewer_) return true;
-    if (!S.pluginViewer_->Details().documentChannel_) {
-        const auto Details = S.pluginViewer_->Details();
+    const auto Details = S.pluginViewer_->Details();
+    // Loading and retired sessions cannot acknowledge document commands.
+    if (!Details.externalArchive_ && !Details.directOriginal_
+        && (Details.idle_ || Details.viewer_.status_ != ViewerStatus::Ready)) return true;
+    if (!Details.documentChannel_) {
         if (Details.externalArchive_ && Details.idle_) {
             hc::ui::MessageDialog::warning(this, tr("압축 편집본 보존"),
                 tr("플러그인이 종료되어 자동 반영을 완료하지 못했습니다. 편집본을 다른 위치에 복사하거나 다시 열어 복구할 수 있습니다.\n%1").arg(Details.externalArchiveDraft_));
@@ -609,7 +612,13 @@ void QtViewerSurface::find(bool Backward)
 void QtViewerSurface::Execute(const QString& Command)
 {
     auto& S = *state_;
-    if (Command == "cancel") { if (RequestClose()) Close(); return; }
+    if (Command == "cancel") {
+        if (RequestClose()) {
+            if (S.request_.purpose_ == ViewerPurpose::QuickPreview) emit CloseRequested();
+            else Close();
+        }
+        return;
+    }
     if (Command == "find") { S.searchBar_->show(); S.search_->setFocus(); S.search_->selectAll(); return; }
     if (Command == "previous-part" || Command == "next-part") { S.text_->Page(Command == "next-part"); return; }
     if (S.selectedPlugin_ && S.pluginViewer_) { S.pluginViewer_->Execute(Command); return; }

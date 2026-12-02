@@ -2722,15 +2722,22 @@ void CommandUiBridge::returnQuickFocus()
 void CommandUiBridge::closeQuick()
 {
     if (!quick_) return;
-    if (!quick_->RequestClose()) return;
-    auto* Quick = quick_.data(); Quick->CloseView();
+    auto* Quick = quick_.data();
     bool Restored = false;
     if (quickPanel_)
         if (auto* Tabs = quickPanel_->findChild<QTabWidget*>("tabWidget"))
             for (int Index = 0; Index < Tabs->count(); ++Index)
                 if (quickPanel_->GetFocusView(Index) == Quick)
-                { quickPanel_->CloseQuickView(Index); Restored = true; break; }
-    if (!Restored) Quick->deleteLater();
+                {
+                    if (!quickPanel_->CloseQuickView(Index)) return;
+                    Restored = true;
+                    break;
+                }
+    if (!Restored) {
+        if (!Quick->RequestClose()) return;
+        Quick->CloseView();
+        Quick->deleteLater();
+    }
     returnQuickFocus();
     quick_.clear(); quickPanel_.clear(); quickSource_.clear(); quickKey_.clear();
 }
@@ -2852,7 +2859,7 @@ Result<CommandOutcome> CommandUiBridge::executeViewer(const CommandInvocation& I
     {
         CmpPanel* Target = nullptr;
         for (auto* Panel : main_->findChildren<CmpPanel*>()) if (Panel != SourcePanel) { Target = Panel; break; }
-        if (!Target || !qobject_cast<CGridView*>(Target->GetFocusView(Target->CurrentTabIndex())))
+        if (!Target || !Target->GetFocusView(Target->CurrentTabIndex()))
             return Error{ErrorCategory::Unavailable, "preview-panel-unavailable"};
         Target->OpenQuickView(Target->CurrentTabIndex(), {});
         quick_ = qobject_cast<CQuickView*>(Target->GetFocusView(Target->CurrentTabIndex()));
@@ -2869,7 +2876,9 @@ Result<CommandOutcome> CommandUiBridge::executeViewer(const CommandInvocation& I
                 refreshPreview();
             });
         }
-        connect(quick_, &CQuickView::CloseRequested, this, [this] { Dispatch("hc.viewer.close", {}, "shortcut"); });
+        connect(quick_, &CQuickView::CloseRequested, this, [this, Preview = quick_] {
+            if (Preview && quick_ == Preview) closeQuick();
+        }, Qt::QueuedConnection);
         connect(quick_, &CQuickView::FollowSelectionRequested, this, [this] { quickKey_.clear(); refreshPreview(); });
         connect(quick_, &CQuickView::ReturnFocusRequested, this, &CommandUiBridge::returnQuickFocus);
     }

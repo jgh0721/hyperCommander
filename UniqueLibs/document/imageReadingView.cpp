@@ -1207,6 +1207,9 @@ void ImageReadingView::GoTo(int Index, double Relative)
     else
         setScrollPosition(qBound(0., Relative, 1.) * extent_);
     changed();
+    // Embedded previews wait for a page image before showing the native window.
+    // A hidden viewport never receives the paint event that normally starts this read.
+    requestSource(index_);
 }
 void ImageReadingView::SeekProgress(int Value)
 {
