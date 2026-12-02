@@ -1395,7 +1395,7 @@ hc::ui::CommandState CommandUiBridge::contextCommandState(const QString& Id, con
     if (!State.enabled_) State.reason_ = tr("이 위치나 지금 상태에서는 사용할 수 없습니다.");
     // 핸들러마다 흩어진 실행 조건을 메뉴에서 미리 보인다(설계 8.3절).
     if (Id == "hc.media.convertSelection") {
-        Allow((Native || Target.searchResults_) && Complete && Count > 0 && !Folders, tr("변환할 파일을 선택하세요."));
+        Allow((Native || Target.searchResults_) && Count > 0, tr("변환할 파일을 선택하세요."));
     } else if (Id == "hc.viewer.open" || Id == "hc.file.edit") {
         if (Id == "hc.file.edit" && Single && Cursor->directory_) Deny(tr("폴더는 편집할 수 없습니다."));
         else if (Target.selectAll_ || Count > 16) Deny(tr("16개 이하를 선택했을 때 사용할 수 있습니다."));
@@ -1558,7 +1558,7 @@ bool CommandUiBridge::ExecFileContextMenu(CGridView* View, const QModelIndex& Cu
         if (Now.selection_ != Ids) { statusMessage(tr("메뉴가 열린 동안 대상이 바뀌어 실행하지 않았습니다.")); return true; }
     }
     const auto& Id = Choice->commandId_;
-    if (Id == "hc.media.convertSelection") { PromptMedia(CursorView); return true; }
+    if (Id == "hc.media.convertSelection" || Id == "hc.media.convert") { PromptMedia(CursorView); return true; }
     if (Id == "hc.file.shellMenu") {
         const auto Paths = Target.background_ ? QStringList{QDir::fromNativeSeparators(Listing->GetCurrentPathWithRoot())} : Owner->ShellMenuPaths(CursorView, true);
         if (!Owner->OpenShellMenuAt(Paths, Anchor, CursorView)) statusMessage(tr("이 위치 또는 선택 항목에서는 탐색기 메뉴를 열 수 없습니다."));
@@ -1899,11 +1899,8 @@ void CommandUiBridge::refreshActionState()
     // 권한 확인은 로컬과 검색 결과만 지원한다. SMB에서 켜 둔 채 아무 안내 없이 끝나지 않게 한다.
     if (auto* Command = Action("hc.file.permissions"))
         Command->setEnabled(Ready && (Model->IsSearchResults() || Model->WorkspaceLocation().kind_ == LocatorKind::Local));
-    if(auto* Convert=Action("hc.media.convertSelection")){
-        const auto Index=SourceIndex(commandIndex());
-        const auto Entry=NativeLocation && Index.isValid()?Model->GetFileInfo(Index):nsHC::TySpFileSource{};
-        Convert->setVisible(Entry && !(Entry->Attributes_ & FILE_ATTRIBUTE_DIRECTORY) && hc::media::InputExtensions().contains(QFileInfo(Entry->Name_).suffix().toLower()));
-    }
+    if (auto* Convert = Action("hc.media.convertSelection"))
+        Convert->setVisible(NativeLocation);
     const bool ClipboardSource = Ready && Model->ProviderEnabled() && Model->SnapshotProvider();
     if (auto* Command = Action("hc.clipboard.copy")) Command->setEnabled(ClipboardSource);
     if (auto* Command = Action("hc.clipboard.cut")) Command->setEnabled(ClipboardSource
@@ -1990,7 +1987,7 @@ void CommandUiBridge::createCommandUi()
     };
     Add("hc.file.compare", tr("파일·폴더 비교"), [this] { Dispatch("hc.file.compare", {}, "ui", commandIndex()); });
     Add("hc.file.edit", tr("문서 편집"), [this] { Dispatch("hc.file.edit", {}, "ui", commandIndex()); });
-    Add("hc.media.convert",tr("포맷 변환기…"),[this]{PromptMedia({},false);});
+    Add("hc.media.convert",tr("포맷 변환기…"),[this]{PromptMedia(commandIndex());});
     Add("hc.media.convertSelection",tr("포맷 변환기…"),[this]{PromptMedia(commandIndex());});
     Add("hc.app.activate", tr("HyperCommander 창 활성화"), [Window] {
         if (!Window->isVisible()) Window->show();
@@ -2237,26 +2234,61 @@ void CommandUiBridge::createCommandUi()
     connect(Recovery, &QShortcut::activated, this, [this] { ExecuteCommand("hc.settings.show"); });
 }
 
-void CommandUiBridge::PromptMedia(const QModelIndex &Index, bool UseSelection)
+void CommandUiBridge::PromptMedia(const QModelIndex &Index)
 {
-    const auto Context = UseSelection ? captureFiles(Index, false) : CommandContext{};
-    auto *Model = findModel(Context.tabId_);
-    QStringList Paths;
+    const auto Context = captureFiles(Index, false);
     const auto Extensions = hc::media::InputExtensions();
-    if (UseSelection && Model && !Context.selectionManifest_ &&
-        (Model->IsSearchResults() || Context.location_.kind_ == LocatorKind::Local ||
-         Context.location_.kind_ == LocatorKind::Smb))
+    const auto Add = [Extensions](QStringList &Paths, const EntrySnapshot &Entry) {
+        const auto &At = Entry.locator_;
+        if (!Entry.directory_ && (At.kind_ == LocatorKind::Local || At.kind_ == LocatorKind::Smb) && At.nesting_.empty()
+            && Extensions.contains(QFileInfo(QString::fromStdString(Entry.name_)).suffix().toLower()))
+            Paths << QString::fromStdString(At.root_);
+    };
+    if (const auto Manifest = Context.selectionManifest_)
     {
+        using PathsResult = Result<QStringList>;
+        auto *Watch = new QFutureWatcher<PathsResult>(this);
+        connect(Watch, &QFutureWatcher<PathsResult>::finished, this, [this, Watch, Context] {
+            const auto Loaded = Watch->result();
+            Watch->deleteLater();
+            if (Loaded.HasValue())
+                showMediaDialog(Context, Loaded.Value());
+            else
+                hc::ui::MessageDialog::warning(main_, tr("포맷 변환기"), hc::ui::ErrorText(Loaded.Failure()));
+        });
+        Watch->setFuture(QtConcurrent::run([Manifest, Add]() -> PathsResult {
+            QStringList Paths;
+            for (uint64_t Offset = 0; Offset < Manifest->Count();)
+            {
+                const auto Page = Manifest->Read(Offset, 256);
+                if (!Page.HasValue())
+                    return Page.Failure();
+                if (Page.Value().entries_.empty())
+                    return Error{ErrorCategory::StaleRevision, "selection-changed"};
+                for (const auto &Entry : Page.Value().entries_)
+                    Add(Paths, Entry);
+                Offset += Page.Value().entries_.size();
+            }
+            return Paths;
+        }));
+        return;
+    }
+    QStringList Paths;
+    if (auto *Model = findModel(Context.tabId_))
         for (const auto &At : SelectedEntries(Model, Context))
         {
-            if (!At.isValid())
-                continue;
-            const auto Entry = Model->GetFileInfo(At);
-            if (Entry && Entry->storageEntry_ && !Entry->storageEntry_->directory_ &&
-                Extensions.contains(QFileInfo(Entry->Name_).suffix().toLower()))
+            const auto Entry = At.isValid() ? Model->GetFileInfo(At) : nsHC::TySpFileSource{};
+            if (Entry && Entry->storageEntry_)
+                Add(Paths, *Entry->storageEntry_);
+            else if (Entry && (Context.location_.kind_ == LocatorKind::Local || Context.location_.kind_ == LocatorKind::Smb)
+                && !(Entry->Attributes_ & FILE_ATTRIBUTE_DIRECTORY) && Extensions.contains(QFileInfo(Entry->Name_).suffix().toLower()))
                 Paths << Model->GetFileFullPath(At);
         }
-    }
+    showMediaDialog(Context, Paths);
+}
+
+void CommandUiBridge::showMediaDialog(const CommandContext &Context, const QStringList &Paths)
+{
     auto *Dialog = new hc::media::MediaDialog(Paths, main_);
     Dialog->setAttribute(Qt::WA_DeleteOnClose);
     Dialog->onStart_ = [this, Dialog, Context] {

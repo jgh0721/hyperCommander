@@ -48,7 +48,7 @@ public:
     void PromptFileTools(bool Rename, const QModelIndex& Index = {});
     void PromptFileAttributes(const QModelIndex& Index = {});
     void AllowInternetBlock(const QModelIndex& Index = {});
-    void PromptMedia(const QModelIndex& Index, bool UseSelection = true);
+    void PromptMedia(const QModelIndex& Index);
     void PromptArchive(bool Extract, const QModelIndex& Index = {});
     hc::storage::Result<QStringList> CompareArguments(const QModelIndex& Index = {});
     bool ExecuteCommand(const QString& Id, const QModelIndex& Index = {});
@@ -127,6 +127,7 @@ private:
     void playPauseAudio();
     QModelIndex commandIndex() const;
     void openDataPlugin(bool Metadata, bool Dopus = false);
+    void showMediaDialog(const hc::storage::CommandContext& Context, const QStringList& Paths);
     void openIso(bool Inspect);
     void openArchive(std::string InitialFormat = {});
     void extractArchive();

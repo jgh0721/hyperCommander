@@ -216,6 +216,7 @@ namespace hc::ui
         auto* Tools = addMenu(QObject::tr("도구(&I)")); Tools->setObjectName("hc.fileContext.toolsMenu"); Tools->setToolTipsVisible(true);
         addCommand(Tools, "hc.file.openWith", QObject::tr("연결 프로그램 선택…"), 'O', {});
         addCommand(Tools, "hc.file.properties", QObject::tr("Windows 속성…"), 'R', {});
+        addCommand(Tools, "hc.media.convert", QObject::tr("포맷 변환기…"), {}, {});
         addCommand(Tools, "hc.file.hash", QObject::tr("해시 계산…"), 'H', {});
         Tools->addSeparator();
         addCommand(Tools, "hc.file.compare", QObject::tr("파일 · 폴더 비교"), 'C', {});

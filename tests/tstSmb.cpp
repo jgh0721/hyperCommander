@@ -410,6 +410,7 @@ private slots:
                 || QString::fromLatin1(QTest::currentTestFunction()) == "driveListOrderUi"
                 || (QString::fromLatin1(QTest::currentTestFunction()) == "externalFileDragUi" || QString::fromLatin1(QTest::currentTestFunction()) == "externalFileDragNativeFormatsUi")
                 || QString::fromLatin1(QTest::currentTestFunction()) == "fileDropUi"
+                || QString::fromLatin1(QTest::currentTestFunction()) == "mediaMenuSelectionUi"
                 || QString::fromLatin1(QTest::currentTestFunction()) == "contextMenuUi"
                   || QString::fromLatin1(QTest::currentTestFunction()) == "backgroundMetadataNavigationUi"
                   || QString::fromLatin1(QTest::currentTestFunction()) == "archiveNavigationAndGroupingUi"
@@ -10784,6 +10785,67 @@ private slots:
         QVERIFY(!OpenShellContextMenuForObjects({Directory.filePath("first.txt"), Other.path()}, 0, 0, Owner));
         QVERIFY(!OpenShellContextMenuForObjects({Directory.path()}, 0, 0, nullptr));
         QCOMPARE(QDir(Directory.path()).entryList(QDir::Files).size(), 3);
+    }
+
+    void mediaMenuSelectionUi()
+    {
+        const auto Workspace = main_->CaptureWorkspace();
+        const auto Restore = qScopeGuard([&] { main_->RestoreWorkspace(Workspace); });
+        QTemporaryDir Directory;
+        QVERIFY(Directory.isValid());
+        QImage Image(8, 8, QImage::Format_RGB32);
+        Image.fill(Qt::blue);
+        for (const auto *Name : {"a.bmp", "b.bmp"})
+            QVERIFY(Image.save(Directory.filePath(Name)));
+        hc::workspace::TabState Tab;
+        Tab.id_ = "media-menu";
+        Tab.location_ = {hc::storage::LocatorKind::Local, Directory.path().toStdString()};
+        hc::workspace::PaneState Pane;
+        Pane.tabs_ = {Tab};
+        auto *Panel = panels_.front();
+        Panel->RestoreWorkspace(Pane);
+        auto *Model = model(Panel);
+        QTRY_VERIFY(!Model->IsLoading() && Model->rowCount() == 3);
+        auto *View = qobject_cast<CGridView*>(Panel->GetFocusView(0));
+        QVERIFY(View);
+        QStringList Keys;
+        QModelIndex Cursor;
+        for (int Row = 0; Row < Model->rowCount(); ++Row)
+        {
+            const auto Index = Model->index(Row, 0);
+            const auto Item = Model->GetFileInfo(Index);
+            if (Item && Item->Name_.endsWith(".bmp") && Item->storageEntry_)
+            {
+                Keys << hc::workspace::SelectionKey(*Item->storageEntry_);
+                Cursor = View->ViewIndex(Index);
+            }
+        }
+        QCOMPARE(Keys.size(), 2);
+        View->RestoreSelection(Keys, Keys.last());
+        Panel->sig_NotifyPanelActivated();
+        auto *Bridge = TyStCommandMgr::GetInstance()->Bridge();
+        const auto CheckInputs = [&] {
+            auto *Dialog = main_->findChild<QDialog *>("hc.media.convert");
+            QVERIFY(Dialog);
+            auto *Inputs = Dialog->findChild<QComboBox *>("hc.media.inputs");
+            QVERIFY(Inputs);
+            QTRY_COMPARE(Inputs->count(), 2);
+            QVERIFY(Inputs->findText("a.bmp") >= 0 && Inputs->findText("b.bmp") >= 0);
+            Dialog->close();
+            QTRY_VERIFY(!main_->findChild<QDialog *>("hc.media.convert"));
+        };
+        QVERIFY(Bridge->ExecuteCommand("hc.media.convert", Cursor));
+        CheckInputs();
+        bool ToolsHasConverter = false;
+        ContextMenuProbe Probe([&](QMenu *Menu) {
+            auto *Tools = Menu->findChild<QMenu *>("hc.fileContext.toolsMenu");
+            ToolsHasConverter = Tools && ContextMenuProbe::Find(Tools, "hc.fileContext.hc.media.convert");
+            return ContextMenuProbe::Find(Menu, "hc.fileContext.hc.media.convertSelection");
+        });
+        QTRY_VERIFY(Bridge->Action("hc.file.contextMenu")->isEnabled());
+        QVERIFY(Bridge->ExecuteCommand("hc.file.contextMenu", Cursor));
+        QVERIFY(ToolsHasConverter);
+        CheckInputs();
     }
 
     void contextMenuUi()

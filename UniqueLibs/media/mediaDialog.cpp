@@ -154,7 +154,15 @@ MediaDialog::MediaDialog(const QStringList &Paths, QWidget *Parent) : QDialog(Pa
         int I = source_->currentIndex();
         if (I < 0)
             return;
-        inputs_.erase(inputs_.begin() + I);
+        const auto Path = Id(source_);
+        inputPaths_.remove(Path);
+        profiles_.remove(Path);
+        operations_.remove(Path);
+        enabledTracks_.remove(Path);
+        cues_.remove(Path);
+        shownSource_.clear();
+        currentInputs().erase(currentInputs().begin() + I);
+        const QSignalBlocker Block(source_);
         source_->removeItem(I);
         setSource();
     });
@@ -220,6 +228,10 @@ bool MediaDialog::Deferred() const
 {
     return schedule_->currentIndex() == 1;
 }
+std::vector<Input> &MediaDialog::currentInputs()
+{
+    return inputsByTab_[tabs_->currentIndex()];
+}
 void MediaDialog::addFiles(const QStringList &Paths)
 {
     if (Paths.isEmpty())
@@ -244,6 +256,9 @@ void MediaDialog::addFiles(const QStringList &Paths)
         Watch->deleteLater();
         --pending_;
         QStringList Errors;
+        int FirstTab = -1;
+        const bool HadSource = source_->currentIndex() >= 0;
+        const QSignalBlocker Block(source_);
         for (auto &R : Results)
         {
             const auto Path = R.input_.path_;
@@ -252,19 +267,28 @@ void MediaDialog::addFiles(const QStringList &Paths)
                 Errors << QFileInfo(Path).fileName() + " · " + R.error_;
                 continue;
             }
-            if (source_->findData(Path) >= 0)
+            if (inputPaths_.contains(Path))
                 continue;
             if (!R.cue_.empty())
             {
                 cues_.insert(Path, std::move(R.cue_));
                 linkedInputs_.insert(R.audio_);
             }
-            inputs_.push_back(std::move(R.input_));
+            const int Tab = InputTab(R.input_);
+            if (FirstTab < 0)
+                FirstTab = Tab;
+            inputsByTab_[Tab].push_back(std::move(R.input_));
+            inputPaths_.insert(Path);
+            if (Tab != tabs_->currentIndex())
+                continue;
             source_->addItem(QFileInfo(Path).fileName(), Path);
             source_->setItemData(source_->count() - 1, Path, Qt::ToolTipRole);
         }
+        if (!HadSource && FirstTab >= 0 && FirstTab != tabs_->currentIndex())
+            tabs_->setCurrentIndex(FirstTab);
+        else
+            setSource();
         message_->setText(Errors.join('\n'));
-        setSource();
     });
     Watch->setFuture(QtConcurrent::run([Paths]() {
         Results List;
@@ -297,9 +321,9 @@ void MediaDialog::addFiles(const QStringList &Paths)
 void MediaDialog::setSource()
 {
     const int I = source_->currentIndex();
-    if (I >= 0 && I < int(inputs_.size()))
+    if (I >= 0 && I < int(currentInputs().size()))
     {
-        const auto &In = inputs_[I];
+        const auto &In = currentInputs()[I];
         const bool Changed = shownSource_ != In.path_;
         if (Changed && !shownSource_.isEmpty())
         {
@@ -307,7 +331,6 @@ void MediaDialog::setSource()
             operations_[shownSource_] = Id(action_);
         }
         shownSource_ = In.path_;
-        tabs_->setCurrentIndex(InputTab(In));
         if (IsCue(In.path_))
             action_->setCurrentIndex(action_->findData("cue"));
         else if (Id(action_) == "cue")
@@ -331,25 +354,18 @@ void MediaDialog::setSource()
 void MediaDialog::setMode()
 {
     int T = tabs_->currentIndex();
-    bool Switched = false;
-    const int Current = source_->currentIndex();
-    if (Current < 0 || InputTab(inputs_[Current]) != T)
+    if (!shownSource_.isEmpty())
     {
-        if (!shownSource_.isEmpty())
-        {
-            profiles_[shownSource_] = settings();
-            operations_[shownSource_] = Id(action_);
-            shownSource_.clear();
-        }
-        const QSignalBlocker Guard(source_);
-        source_->setCurrentIndex(-1);
-        for (int I = 0; I < int(inputs_.size()); ++I)
-            if (InputTab(inputs_[I]) == T)
-            {
-                source_->setCurrentIndex(I);
-                Switched = true;
-                break;
-            }
+        profiles_[shownSource_] = settings();
+        operations_[shownSource_] = Id(action_);
+        shownSource_.clear();
+    }
+    const QSignalBlocker Sources(source_);
+    source_->clear();
+    for (const auto &In : currentInputs())
+    {
+        source_->addItem(QFileInfo(In.path_).fileName(), In.path_);
+        source_->setItemData(source_->count() - 1, In.path_, Qt::ToolTipRole);
     }
     QSignalBlocker Block(action_);
     action_->clear();
@@ -368,11 +384,8 @@ void MediaDialog::setMode()
     if (T == 2)
         action_->addItem(tr("이미지 변환"), "image");
     setOperation();
-    if (Switched)
-    {
-        Block.unblock();
-        setSource();
-    }
+    Block.unblock();
+    setSource();
 }
 void MediaDialog::setOperation()
 {
@@ -453,7 +466,7 @@ QString MediaDialog::directory(const QString &Source) const
 void MediaDialog::showTracks()
 {
     const int I = source_->currentIndex();
-    const bool Valid = I >= 0 && I < int(inputs_.size());
+    const bool Valid = I >= 0 && I < int(currentInputs().size());
     const auto Path = Id(source_), Op = Id(action_);
     const bool Cue = Op == "cue";
     QSignalBlocker Block(tracks_);
@@ -535,7 +548,7 @@ void MediaDialog::showTracks()
     {
         tracks_->setColumnCount(2);
         tracks_->setHorizontalHeaderLabels({tr("파일"), tr("크기")});
-        for (const auto &In : inputs_)
+        for (const auto &In : currentInputs())
             if (IsImage(In.path_))
             {
                 const auto Size = QImageReader(In.path_).size();
@@ -547,7 +560,7 @@ void MediaDialog::showTracks()
     }
     else
     {
-        auto &List = inputs_[I].streams_;
+        auto &List = currentInputs()[I].streams_;
         if (Enabled.size() != qsizetype(List.size()))
             Enabled = QList<bool>(List.size(), true);
         tracks_->setColumnCount(6);
@@ -574,7 +587,7 @@ void MediaDialog::showTracks()
             Lang->setCurrentText(S.language_);
             tracks_->setCellWidget(R, 3, Lang);
             connect(Lang, &QComboBox::currentTextChanged, this,
-                    [this, I, K](const QString &Value) { inputs_[I].streams_[K].language_ = Value.trimmed(); });
+                    [this, I, K](const QString &Value) { currentInputs()[I].streams_[K].language_ = Value.trimmed(); });
             auto *Default = Cell({});
             Default->setCheckState(S.default_ ? Qt::Checked : Qt::Unchecked);
             tracks_->setItem(R, 4, Default);
@@ -597,7 +610,7 @@ void MediaDialog::showTracks()
                 MethodBox->setCurrentIndex(std::max(0, MethodBox->findData(S.encoder_)));
                 tracks_->setCellWidget(R, 5, MethodBox);
                 connect(MethodBox, &QComboBox::currentIndexChanged, this, [this, I, K, MethodBox] {
-                    auto &T = inputs_[I].streams_[K];
+                    auto &T = currentInputs()[I].streams_[K];
                     T.encoder_ = Id(MethodBox);
                     T.method_ = T.encoder_.isEmpty() ? Method::Copy : Method::Encode;
                 });
@@ -615,7 +628,7 @@ void MediaDialog::showTracks()
             }
             if (Item->column() != 4)
                 return;
-            auto &List = inputs_[I].streams_;
+            auto &List = currentInputs()[I].streams_;
             List[K].default_ = Item->checkState() == Qt::Checked;
             if (!List[K].default_)
                 return;
@@ -638,11 +651,11 @@ void MediaDialog::updateStart()
 {
     const auto Op = Id(action_);
     const bool Encodes = Op == "video" || Op == "audio" || Op == "audioExtract" || Op == "cue";
-    bool Ready = !pending_ && !inputs_.empty() && format_->count() && (!Encodes || encoder_->count());
+    bool Ready = !pending_ && !currentInputs().empty() && format_->count() && (!Encodes || encoder_->count());
     bool HasInput = false;
-    for (const auto &In : inputs_)
+    for (const auto &In : currentInputs())
     {
-        if (InputTab(In) != tabs_->currentIndex() || IsCue(In.path_) != (Op == "cue"))
+        if (IsCue(In.path_) != (Op == "cue"))
             continue;
         HasInput = true;
         const auto Checks = enabledTracks_.value(In.path_);
@@ -675,7 +688,7 @@ void MediaDialog::attach()
     const int I = source_->currentIndex();
     if (I < 0)
         return;
-    auto &In = inputs_[I];
+    auto &In = currentInputs()[I];
     auto &Enabled = enabledTracks_[In.path_];
     for (const auto &Path : QFileDialog::getOpenFileNames(this, tr("내장할 오디오·자막 선택")))
     {
@@ -727,12 +740,13 @@ void MediaDialog::submit()
     std::vector<Output> Plans;
     QSet<QString> Reserved;
     const auto Key = [](const QString &Path) { return QDir::cleanPath(QFileInfo(Path).absoluteFilePath()).toCaseFolded(); };
-    for (const auto &In : inputs_)
-    {
-        Reserved.insert(Key(In.path_));
-        for (const auto &S : In.streams_)
-            Reserved.insert(Key(S.path_));
-    }
+    for (const auto &Inputs : inputsByTab_)
+        for (const auto &In : Inputs)
+        {
+            Reserved.insert(Key(In.path_));
+            for (const auto &S : In.streams_)
+                Reserved.insert(Key(S.path_));
+        }
     for (const auto &List : cues_)
         for (const auto &T : List)
             Reserved.insert(Key(T.source_));
@@ -753,7 +767,7 @@ void MediaDialog::submit()
         auto Path = Dir.filePath(Base + '.' + Ext);
         for (int N = 2; Reserved.contains(Key(Path)); ++N)
             Path = Dir.filePath(Base + QString(" (%1).").arg(N) + Ext);
-        for (const auto &In : inputs_)
+        for (const auto &In : currentInputs())
             if (In.path_ == Root)
                 P.inputRevisions_.insert(Root, In.revision_);
         for (const auto &S : P.streams_)
@@ -764,10 +778,10 @@ void MediaDialog::submit()
         Plans.push_back(std::move(P));
         return true;
     };
-    for (const auto &In : inputs_)
+    for (const auto &In : currentInputs())
     {
         const auto Path = In.path_;
-        if (InputTab(In) != tabs_->currentIndex() || IsCue(Path) != (ActiveOp == "cue"))
+        if (IsCue(Path) != (ActiveOp == "cue"))
             continue;
         const bool Saved = Path != shownSource_ && profiles_.contains(Path);
         const auto Config = Saved ? profiles_.value(Path) : Current;

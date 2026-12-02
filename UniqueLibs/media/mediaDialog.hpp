@@ -1,6 +1,8 @@
 ﻿#pragma once
 #include "mediaConversion.hpp"
 #include <QDialog>
+#include <array>
+#include <QSet>
 class QComboBox;
 class QLineEdit;
 class QPushButton;
@@ -56,7 +58,9 @@ class MediaDialog final : public QDialog
     QTableWidget *tracks_;
     QSpinBox *quality_, *bitrate_;
     QCheckBox *lossless_;
-    std::vector<Input> inputs_;
+    std::array<std::vector<Input>, 3> inputsByTab_;
+    QSet<QString> inputPaths_;
+    std::vector<Input> &currentInputs();
     QMap<QString, std::vector<CueTrack>> cues_;
     QMap<QString, QList<bool>> enabledTracks_;
     std::vector<Output> outputs_;

@@ -293,7 +293,7 @@ DEFINE_HC_COMMAND( CCommandMgr, NavigateOpen )
     QMetaObject::invokeMethod( GetMainUIPtr(), __FUNCNAME__, Qt::QueuedConnection, Q_ARG( const QModelIndex&, CursorIndex ) );
 }
 
-DEFINE_HC_COMMAND(CCommandMgr, MediaConvert) { if (bridge_) bridge_->PromptMedia(CursorIndex,false); }
+DEFINE_HC_COMMAND(CCommandMgr, MediaConvert) { if (bridge_) bridge_->PromptMedia(CursorIndex); }
 DEFINE_HC_COMMAND(CCommandMgr, ArchiveCreate) { if (bridge_) bridge_->PromptArchive(false, CursorIndex); }
 DEFINE_HC_COMMAND(CCommandMgr, ArchiveExtract) { if (bridge_) bridge_->PromptArchive(true, CursorIndex); }
 

@@ -7,6 +7,7 @@
 #include <QComboBox>
 #include <QPushButton>
 #include <QTableWidget>
+#include <QTabBar>
 
 using namespace hc::media;
 namespace
@@ -255,12 +256,29 @@ class MediaTests final : public QObject
         QImage Image(20, 20, QImage::Format_RGB32);
         Image.fill(Qt::yellow);
         QVERIFY(Image.save(Picture));
-        MediaDialog Dialog({First, Second, Picture}, nullptr);
+        QFile Video(Dir.filePath("clip.y4m"));
+        QVERIFY(Video.open(QIODevice::WriteOnly));
+        Video.write("YUV4MPEG2 W2 H2 F25:1 Ip A1:1 C420jpeg\nFRAME\n");
+        Video.write(QByteArray(6, char(128)));
+        Video.close();
+        MediaDialog Dialog({First, Second, Picture, Video.fileName()}, nullptr);
         Dialog.show();
         auto *Sources = Dialog.findChild<QComboBox *>("hc.media.inputs");
         auto *Format = Dialog.findChild<QComboBox *>("hc.media.format");
         QVERIFY(Sources && Format);
-        QTRY_COMPARE(Sources->count(), 3);
+        auto *Tabs = Dialog.findChild<QTabBar *>();
+        QVERIFY(Tabs);
+        QTRY_COMPARE(Tabs->currentIndex(), 1);
+        QCOMPARE(Sources->count(), 2);
+        QCOMPARE(Sources->itemData(0).toString(), First);
+        QCOMPARE(Sources->itemData(1).toString(), Second);
+        Tabs->setCurrentIndex(2);
+        QCOMPARE(Sources->count(), 1);
+        QCOMPARE(Sources->currentData().toString(), Picture);
+        Tabs->setCurrentIndex(0);
+        QCOMPARE(Sources->count(), 1);
+        QCOMPARE(Sources->currentData().toString(), Video.fileName());
+        Tabs->setCurrentIndex(1);
         QCOMPARE(Format->currentData().toString(), "flac");
         Sources->setCurrentIndex(1);
         Format->setCurrentIndex(Format->findData("adts"));
