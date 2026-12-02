@@ -70,14 +70,12 @@ AliasStatus ReadAlias(const RegistryLocation& Location, const QString& Program)
     }
     if (!Missing(Existing.error)) return {AliasState::Error, Existing.error};
 
-    auto Machine = Location;
-    Machine.hive = Hive::LocalMachine;
-    for (const auto RegistryView : {View::Native64, View::Wow32}) {
-        Machine.view = RegistryView;
-        const auto Installed = Registry.QueryInfo(Machine);
-        if (Installed) return {AliasState::Conflict};
-        if (!Missing(Installed.error)) return {AliasState::Error, Installed.error};
-    }
+    // App Paths is shared between registry views. The 32-bit view can reach it
+    // through a Windows compatibility link that the registry backend rejects.
+    const RegistryLocation Machine{Hive::LocalMachine, Location.key, View::Native64};
+    const auto Installed = Registry.QueryInfo(Machine);
+    if (Installed) return {AliasState::Conflict};
+    if (!Missing(Installed.error)) return {AliasState::Error, Installed.error};
     const auto FileName = Location.key.section('\\', -1).toStdWString();
     if (SearchPathW(nullptr, FileName.c_str(), nullptr, 0, nullptr, nullptr)) return {AliasState::Conflict};
     return {AliasState::Available};
