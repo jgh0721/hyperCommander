@@ -636,12 +636,12 @@ namespace hc::document
         shortcutRouter_ = new DocumentShortcutRouter(this);
         // EPUB editing, image and PDF commands reach the active pane through window-level actions.
         for (const auto& Command : DocumentShortcutRegistry::Commands()) {
-            if (!QStringList{"epub-edit", "epub-edit.tree", "epub-edit.source", "image", "image.comic", "pdf", "markdown", "rst", "sqlite", "sqlite.query", "sqlite.grid", "sqlite.schema"}.contains(Command.scope_)
+            if (!QStringList{"epub-edit", "epub-edit.tree", "epub-edit.source", "image", "image.basic", "image.comic", "pdf", "markdown", "rst", "sqlite", "sqlite.query", "sqlite.grid", "sqlite.schema"}.contains(Command.scope_)
                 && !Command.id_.startsWith("view.zoom")) continue;
             auto* Action = new QAction(Command.label_, this); Action->setObjectName(Command.id_); addAction(Action);
             connect(Action, &QAction::triggered, this, [this, FullscreenAction, Id = Command.id_] {
                 if (auto Tab = active(); Tab && !Tab->loading_) {
-                    if (Id == "image.fullscreen" || Id == "pdf.fullscreen") FullscreenAction->trigger();
+                    if (Id == "image.fullscreen" || Id == "image.fullscreenAlternate" || Id == "pdf.fullscreen") FullscreenAction->trigger();
                     else Tab->pane_->RunViewCommand(Id);
                 }
             });
@@ -675,13 +675,13 @@ namespace hc::document
             if (Scope == "epub-edit") return EpubEditing;
             if (Scope == "epub-edit.tree") return EpubEditing && Within([](QWidget* Widget) { return Widget->objectName() == "epubResourceTree"; });
             if (Scope == "epub-edit.source") return EpubEditing && InText;
-            if (Id == "image.fullscreen") return Tab && !Tab->loading_ && Tab->pane_->ViewId() == "image";
+            if (Id == "image.fullscreen" || Id == "image.fullscreenAlternate") return Tab && !Tab->loading_ && Tab->pane_->ViewId() == "image";
             if (Id == "pdf.fullscreen") return Tab && !Tab->loading_ && Tab->pane_->ViewId() == "pdf";
             // 탐색기: 트리에 포커스가 있을 때만(필터 칸 · 이름 입력 칸은 뺀다). 워크스페이스 명령은 HyperEditor 만.
             if (Scope == "explorer") return explorer_ && explorer_->OwnsShortcutFocus(Focus);
             if (Id.startsWith(QLatin1String("workspace."))) return !hosted_;
             if (Id == QLatin1String("view.explorer")) return explorer_ != nullptr;
-            if (Scope == "image" || Scope == "image.comic" || Scope == "pdf") return Tab && !Tab->loading_ && Tab->pane_->isAncestorOf(Focus) && !qobject_cast<QLineEdit*>(Focus)
+            if (Scope == "image" || Scope.startsWith("image.") || Scope == "pdf") return Tab && !Tab->loading_ && Tab->pane_->isAncestorOf(Focus) && !qobject_cast<QLineEdit*>(Focus)
                 && !qobject_cast<QAbstractSpinBox*>(Focus) && !qobject_cast<QComboBox*>(Focus) && Tab->pane_->CanRunViewCommand(Id);
             // SQLite: 작업 창이 포커스 자리(쿼리 편집기 · 그리드 · 스키마 트리)로 범위를 판정한다.
             if (Scope == "sqlite" || Scope.startsWith(QLatin1String("sqlite."))) return Tab && !Tab->loading_ && Tab->pane_->OwnsSqliteScope(Scope, Focus) && Tab->pane_->CanRunViewCommand(Id);
@@ -816,6 +816,13 @@ namespace hc::document
         auto* ViewAnchor = viewMenu_->addSeparator();
         viewMenu_->addAction(scoped(A("view.previewBeside"), viewKinds::Markup));
         auto* Fullscreen = A("view.fullscreen"); Fullscreen->setText(tr("전체 화면") + QStringLiteral("\tF11"));
+        connect(viewMenu_, &QMenu::aboutToShow, this, [this, Fullscreen] {
+            const auto Tab = active();
+            const auto Keys = Tab && Tab->pane_->ViewId() == "image"
+                ? QKeySequence::listToString(DocumentShortcutRegistry::ImageFullscreenKeys(shortcutRouter_->Bindings()), QKeySequence::NativeText)
+                : QStringLiteral("F11");
+            Fullscreen->setText(Keys.isEmpty() ? tr("전체 화면") : tr("전체 화면") + QLatin1Char('\t') + Keys);
+        });
         viewMenu_->addAction(scoped(Fullscreen, All & ~viewKinds::Markup));
         chromeMenu_ = viewMenu_->addMenu(tr("화면 구성")); chromeMenu_->setObjectName("documentChromeMenu");
         chromeMenu_->menuAction()->setProperty("documentIconName", "view-preview");
@@ -2970,7 +2977,7 @@ namespace hc::document
             if(Scope=="epub")Action->setEnabled(Tab && !Tab->loading_ && Tab->pane_->IsEpub() && !Tab->pane_->IsEpubEditing());
             // Editor-owned actions retain their resource/selection eligibility during status polling.
             if(Scope.startsWith("epub-edit") && Action->parent()==this)Action->setEnabled(Tab && !Tab->loading_ && Tab->pane_->IsEpubEditing());
-            if(Scope=="image" || Scope=="image.comic" || Scope=="pdf")Action->setEnabled(Tab && !Tab->loading_);
+            if(Scope=="image" || Scope.startsWith("image.") || Scope=="pdf")Action->setEnabled(Tab && !Tab->loading_);
             // 쿼리 탭 · 그리드 상태는 키를 누를 때 판정한다(라우터 조건 · RunViewCommand). 상태 갱신 타이머를 기다리지 않게 켜 둔다.
             if(Scope=="sqlite" || Scope.startsWith(QLatin1String("sqlite.")))Action->setEnabled(Tab && !Tab->loading_ && Tab->pane_->IsSqlite());
             if (Id.startsWith("text.") || QStringList{"edit.cut", "edit.copy", "edit.paste", "edit.selectAll"}.contains(Id))

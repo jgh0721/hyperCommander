@@ -1747,6 +1747,8 @@ private slots:
         ImageReadingView View;
         View.SetPrivate(true);
         View.Load(Book);
+        QVERIFY(View.RunCommand("image.singlePage"));
+        QCOMPARE(View.State()["mode"].toInt(), int(ImageReadingView::Single));
         QVERIFY(View.RunCommand("image.comicRTL"));
         QVERIFY(View.State()["rtl"].toBool());
         QVERIFY(View.RunCommand("image.webtoon"));
@@ -1928,11 +1930,18 @@ private slots:
     }
     void comicVolumeUpdatesTabAndPersistsCover_data()
     {
-        QTest::addColumn<bool>("Hosted");QTest::newRow("editor")<<false;QTest::newRow("viewer")<<true;
+        QTest::addColumn<bool>("Hosted");
+        QTest::addColumn<int>("Mode");
+        QTest::newRow("editor-comic") << false << int(ImageReadingView::Comic);
+        QTest::newRow("editor-webtoon") << false << int(ImageReadingView::Webtoon);
+        QTest::newRow("viewer-comic") << true << int(ImageReadingView::Comic);
+        QTest::newRow("viewer-webtoon") << true << int(ImageReadingView::Webtoon);
     }
     void comicVolumeUpdatesTabAndPersistsCover()
     {
-        QFETCH(bool,Hosted);QTemporaryDir Root;
+        QFETCH(bool, Hosted);
+        QFETCH(int, Mode);
+        QTemporaryDir Root;
         const auto OldConfig=qApp->property("documentViewsConfigDir");qApp->setProperty("documentViewsConfigDir",Root.filePath("config"));
         const auto Restore=qScopeGuard([&]{qApp->setProperty("documentViewsConfigDir",OldConfig);});
         for(int V:{1,2}){QZipWriter Zip(Root.filePath(QString("comic %1.cbz").arg(V)));Zip.addFile("1.png",Png());Zip.addFile("2.png",Png(Qt::blue));Zip.close();}
@@ -1940,6 +1949,8 @@ private slots:
         W.Handle({{"action","open"},{"path",Root.filePath("comic 1.cbz")}});
         QTRY_VERIFY_WITH_TIMEOUT(Document(W)["lifecycle"]=="ready",20000);
         auto* Pane=W.findChild<DocumentViewPane*>();QVERIFY(Pane);auto* Reader=Pane->findChild<ImageReadingView*>();QVERIFY(Reader);
+        Reader->SetMode(static_cast<ImageReadingView::Mode>(Mode));
+        QCOMPARE(Reader->State()["mode"].toInt(), Mode);
         auto* Cover=Pane->findChild<QAction*>("imageCover");QVERIFY(Cover);Cover->setChecked(false);
         QCOMPARE(AppSettings().value("imageView/comic/coverAlone").toBool(),false);
         const auto Id=Document(W)["documentId"].toString();
@@ -2693,7 +2704,23 @@ private slots:
         auto* StatusRow = W.findChild<QWidget*>("documentStatusRow");
         QVERIFY(TitleBar && LeftTools && BottomTools && StatusRow);
         QTRY_VERIFY(TitleBar->isVisible() && LeftTools->isVisible() && StatusRow->isVisible());
+        if (Kind == "image") {
+            auto* Canvas = Pane->findChild<QImageView*>();
+            QVERIFY(Canvas);
+            QTest::keyClick(Canvas, Qt::Key_W);
+            QCOMPARE(Canvas->fitMode(), QImageView::FitWidth);
+            QTest::keyClick(Canvas, Qt::Key_S);
+            QVERIFY(Pane->SlideshowRunning());
+            QTest::keyClick(Canvas, Qt::Key_S);
+            QVERIFY(!Pane->SlideshowRunning());
+        }
         const bool BottomVisible = BottomTools->isVisible();
+        if (Kind != "pdf") {
+            QTest::keyClick(&W, Qt::Key_Return, Qt::AltModifier);
+            QTRY_VERIFY(Fullscreen->Active());
+            QTest::keyClick(&W, Qt::Key_Enter, Qt::AltModifier | Qt::KeypadModifier);
+            QTRY_VERIFY(!Fullscreen->Active());
+        }
         QTest::keyClick(&W, Qt::Key_F11);
         QTRY_VERIFY(Fullscreen->Active());
         QTRY_VERIFY(W.isFullScreen());
@@ -2946,7 +2973,8 @@ private slots:
         QCOMPARE(Key(Menu.get(), "readingContext.previous"), Native(Webtoon ? "Shift+Space" : "Backspace"));
         QCOMPARE(Key(Menu.get(), "readingContext.goTo"), Native("Ctrl+G"));
         QCOMPARE(Key(Menu.get(), "readingContext.bookmark"), Native("Ctrl+D"));
-        QCOMPARE(Key(Menu.get(), "readingContext.fullscreen"), Native("F11"));
+        QCOMPARE(Key(Menu.get(), "readingContext.fullscreen"),
+                 QKeySequence::listToString({QKeySequence("F11"), QKeySequence("Alt+Enter")}, QKeySequence::NativeText));
         QVERIFY(Menu->actions().contains(View.findChild<QAction *>("image.retryPage")));
         QVERIFY(!Menu->findChild<QAction *>("readingContext.openBookmark")->isEnabled());
         const auto Sub = [&Items](QMenu *Of, const char *Name) {

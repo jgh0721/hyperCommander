@@ -1,6 +1,7 @@
 ﻿#include "stdafx.h"
 #include "imageReadingView.hpp"
 #include "imageResolution.hpp"
+#include "documentShortcutRegistry.hpp"
 #include "UniqueLibs/ProductDefaults_Edit.hpp"
 #include "imageReadingNavigator.hpp"
 #include <QAction>
@@ -1382,6 +1383,9 @@ void ImageReadingView::wheelEvent(QWheelEvent *Event)
 bool ImageReadingView::RunCommand(const QString& Id)
 {
     if (Id == "image.webtoon") SetMode(Webtoon);
+    else if (Id == "image.singlePage") SetMode(Single);
+    else if (Id == "image.pageList") navigator_->ShowPages();
+    else if (Id == "image.retryPage") RetryPage();
     else if (Id == "image.comicRTL" || Id == "image.comicLTR") {
         SetRightToLeft(Id == "image.comicRTL");
         SetMode(Comic);
@@ -1657,10 +1661,10 @@ QMenu *ImageReadingView::CreateContextMenu(QWidget *Parent)
     auto *Menu = new QMenu(Parent);
     Menu->setObjectName("imageReadingContextMenu");
     const bool Strip = mode_ == Webtoon;
-    const auto Key = [](const char *Id)
-    {
-        return QKeySequence(hc::defaults::edit::Shortcut(QString::fromLatin1(Id)), QKeySequence::PortableText)
-            .toString(QKeySequence::NativeText);
+    const auto Stored = AppSettings().value(QStringLiteral("shortcuts/bindings")).toJsonObject();
+    const auto Bindings = DocumentShortcutRegistry::Bindings(DocumentShortcutRegistry::Validate(Stored).isEmpty() ? Stored : QJsonObject{});
+    const auto Key = [&Bindings](const char *Id) {
+        return QKeySequence::fromString(Bindings.value(Id).toString(), QKeySequence::PortableText).toString(QKeySequence::NativeText);
     };
     const auto Add = [this](QMenu *Into, const QString &Name, const QString &Text, const QString &Shortcut, std::function<void()> Run)
     {
@@ -1694,7 +1698,7 @@ QMenu *ImageReadingView::CreateContextMenu(QWidget *Parent)
     Menu->addSeparator();
     Add(Menu, "goTo", Strip ? tr("이미지로 이동…") : tr("쪽으로 이동…"), Key("image.goToPage"), Later([this] { emit GoToRequested(); }));
     if (!Strip)
-        Add(Menu, "pages", tr("페이지 목록…"), {}, Later([this] { navigator_->ShowPages(); }));
+        Add(Menu, "pages", tr("페이지 목록…"), Key("image.pageList"), Later([this] { navigator_->ShowPages(); }));
     Menu->addSeparator();
     if (!Strip)
     {
@@ -1719,9 +1723,11 @@ QMenu *ImageReadingView::CreateContextMenu(QWidget *Parent)
     }
     Menu->addSeparator();
     Add(Menu, "bookmark", tr("책갈피 저장"), Key("image.bookmarkSave"), [this] { Bookmark(); });
-    Add(Menu, "openBookmark", tr("책갈피로 이동…"), {}, [this] { OpenBookmark(); })->setEnabled(!bookmark_.isEmpty());
+    Add(Menu, "openBookmark", tr("책갈피로 이동…"), Key("image.bookmarkOpen"), [this] { OpenBookmark(); })->setEnabled(!bookmark_.isEmpty());
     Menu->addSeparator();
     retry_->setText(Strip ? tr("이 이미지 다시 읽기") : tr("이 쪽 다시 읽기"));
+    const auto RetryKey = Key("image.retryPage");
+    if (!RetryKey.isEmpty()) retry_->setText(retry_->text() + QLatin1Char('\t') + RetryKey);
     retry_->setEnabled(book_ != nullptr);
     Menu->addAction(retry_);
     auto *Correct = Sub("correct", tr("화질 보정"));
@@ -1730,7 +1736,8 @@ QMenu *ImageReadingView::CreateContextMenu(QWidget *Parent)
     if (!Strip)
         Add(Correct, "brightness", tr("밝기…"), {}, Later([this] { showAdjustmentDialog(numericAdjustments_.front(), tr("밝기")); }));
     // In full screen the same entry leaves it (F11 toggles).
-    Add(Menu, "fullscreen", window()->isFullScreen() ? tr("전체 화면 해제") : tr("전체 화면"), Key("image.fullscreen"),
+    Add(Menu, "fullscreen", window()->isFullScreen() ? tr("전체 화면 해제") : tr("전체 화면"),
+        QKeySequence::listToString(DocumentShortcutRegistry::ImageFullscreenKeys(Bindings), QKeySequence::NativeText),
         Later([this] { emit FullscreenRequested(); }));
     return Menu;
 }

@@ -16,7 +16,7 @@
 
 namespace hc::defaults::edit
 {
-    struct Command { QString id_, label_, key_, scope_; };
+    struct Command { QString id_, label_, key_, scope_; bool preserveExistingKeys_ = false; };
 
     inline QList<Command> Commands()
     {
@@ -130,7 +130,16 @@ namespace hc::defaults::edit
             {"epubSource.wrapLink", QObject::tr("태그로 감싸기 · a"), "", "epub-edit.source"},
             {"epubSource.wrapRuby", QObject::tr("태그로 감싸기 · ruby"), "", "epub-edit.source"},
             {"image.fullscreen", QObject::tr("전체 화면 전환"), "F11", "image"},
+            {"image.fullscreenAlternate", QObject::tr("전체 화면 전환 (보조 키)"), "Alt+Enter", "image", true},
             {"image.animation", QObject::tr("재생/정지"), "Alt+Pause", "image"},
+            {"image.basicFitWindow", QObject::tr("창에 맞춤"), "F", "image.basic", true},
+            {"image.basicFitWidth", QObject::tr("너비 맞춤"), "W", "image.basic", true},
+            {"image.basicFitHeight", QObject::tr("높이 맞춤"), "H", "image.basic", true},
+            {"image.basicStretch", QObject::tr("창 크기로 늘림"), "T", "image.basic", true},
+            {"image.slideshow", QObject::tr("슬라이드쇼 시작/정지"), "S", "image.basic", true},
+            {"image.singlePage", QObject::tr("한 쪽 보기"), "4", "image.comic", true},
+            {"image.pageList", QObject::tr("페이지 목록 열기"), "P", "image.comic", true},
+            {"image.retryPage", QObject::tr("현재 쪽 · 이미지 다시 읽기"), "R", "image.comic", true},
             {"image.previousSpace", QObject::tr("이전 쪽 (Shift+Space)"), "Shift+Space", "image.comic"},
             {"image.next", QObject::tr("다음 이미지 · 다음 쪽"), "Space", "image"},
             {"image.previous", QObject::tr("이전 이미지 · 이전 쪽"), "Backspace", "image"},
@@ -146,8 +155,8 @@ namespace hc::defaults::edit
             {"image.pagePreviousSingle", QObject::tr("한 쪽 뒤로"), "Shift+PgUp", "image.comic"},
             {"image.first", QObject::tr("첫 쪽"), "Home", "image.comic"},
             {"image.last", QObject::tr("마지막 쪽"), "End", "image.comic"},
-            {"image.volumeNext", QObject::tr("다음 권"), "]", "image.comic"},
-            {"image.volumePrevious", QObject::tr("이전 권"), "[", "image.comic"},
+            {"image.volumeNext", QObject::tr("다음 권(화)"), "]", "image.comic"},
+            {"image.volumePrevious", QObject::tr("이전 권(화)"), "[", "image.comic"},
             {"image.right", QObject::tr("오른쪽 쪽"), "Right", "image.comic"},
             {"image.left", QObject::tr("왼쪽 쪽"), "Left", "image.comic"},
             {"pdf.fullscreen", QObject::tr("PDF 전체 화면"), "F11", "pdf"},

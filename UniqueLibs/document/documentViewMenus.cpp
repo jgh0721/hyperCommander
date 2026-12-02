@@ -432,7 +432,7 @@ namespace hc::document
         Item(tr("쪽으로 이동…"), "comicMenu.goToPage", Comic, [this] { emit StatusPickerRequested("page"); }, "image.goToPage");
         // 페이지 목록: the navigator's page grid. The full screen capsule shares readingPageList.
         const auto OpenPages = [Reading] { if (auto* Pages = Reading->findChild<QToolButton*>("imageNavigatorPages")) Pages->click(); };
-        Item(tr("페이지 목록…"), "comicMenu.pages", Comic, OpenPages);
+        Item(tr("페이지 목록…"), "comicMenu.pages", Comic, OpenPages, "image.pageList");
         auto* PageList = Scoped(chromeAction(tr("페이지 목록"), "readingPageList", OpenPages), Books);
         PageList->setIcon(ToolbarIcons::iconByName("toc-toggle")); PageList->setProperty("documentIconName", "toc-toggle");
         Item(tr("다음 화면"), "webtoonMenu.next", Webtoon, [Reading] { Reading->RunCommand("image.next"); }, "image.next");
@@ -454,8 +454,8 @@ namespace hc::document
         Separator(Books);
         auto* Private = Item(tr("시크릿 읽기 (기록 안 함)"), "readingMenu.private", Books, {}); Private->setCheckable(true);
         connect(Private, &QAction::triggered, Reading, &ImageReadingView::SetPrivate);
-        Item(tr("이 쪽 다시 읽기"), "comicMenu.retry", Comic, [Reading] { Reading->RetryPage(); });
-        Item(tr("이 이미지 다시 읽기"), "webtoonMenu.retry", Webtoon, [Reading] { Reading->RetryPage(); });
+        Item(tr("이 쪽 다시 읽기"), "comicMenu.retry", Comic, [Reading] { Reading->RetryPage(); }, "image.retryPage");
+        Item(tr("이 이미지 다시 읽기"), "webtoonMenu.retry", Webtoon, [Reading] { Reading->RetryPage(); }, "image.retryPage");
         connect(Mode, &QMenu::aboutToShow, Private, [Book, AutoComic, AutoWebtoon, Private] {
             const auto State = Book();
             for (auto* Auto : {AutoComic, AutoWebtoon}) { const QSignalBlocker Block(Auto); Auto->setChecked(State["automaticNext"].toBool()); }

@@ -619,6 +619,8 @@ namespace hc::document
         if(Id.startsWith("epubEdit.") || Id.startsWith("epubTree.") || Id.startsWith("epubSource."))return IsEpubEditing() && epubEditor_->CanRunCommand(Id);
         // Every image pane owns a reading view; a single image steps through its folder while it is hidden.
         if(Id=="image.fullscreen" || Id=="image.animation")return image_ != nullptr;
+        if(DocumentShortcutRegistry::ScopeOf(Id) == "image.basic")
+            return image_ && reading_ && reading_->isHidden();
         if(Id.startsWith("image."))return image_ && reading_ && (!reading_->isHidden() || ((Id=="image.next" || Id=="image.previous") && !image_->IsEditing()));
         return Id.startsWith("pdf.") && pdf_ && QStringList{"pdf.pageNext","pdf.pagePrevious","pdf.first","pdf.last"}.contains(Id);
     }
@@ -673,7 +675,16 @@ namespace hc::document
         if(Id.startsWith("rst.")){rst_->Trigger(Id);return true;}
         if(Id.startsWith("epubEdit.") || Id.startsWith("epubTree.") || Id.startsWith("epubSource."))return epubEditor_->RunCommand(Id);
         if(Id=="image.animation"){if(auto* Play=findChild<QAction*>("imageAnimation"))Play->trigger();return true;}
-        if(Id.startsWith("image."))return reading_ && !reading_->isHidden()?reading_->RunCommand(Id):image_->StepImage(Id=="image.next"?1:-1);
+        if (Id == "image.slideshow") { SetSlideshow(!SlideshowRunning()); return true; }
+        if (Id == "image.basicFitWindow") { image_->setFitMode(QImageView::FitToWindow); return true; }
+        if (Id == "image.basicFitWidth") { image_->setFitMode(QImageView::FitWidth); return true; }
+        if (Id == "image.basicFitHeight") { image_->setFitMode(QImageView::FitHeight); return true; }
+        if (Id == "image.basicStretch") { image_->setFitMode(QImageView::StretchToWindow); return true; }
+        if (Id.startsWith("image.")) {
+            if (reading_ && !reading_->isHidden()) return reading_->RunCommand(Id);
+            if (Id == "image.next" || Id == "image.previous") return image_->StepImage(Id == "image.next" ? 1 : -1);
+            return false;
+        }
         if(Id=="pdf.pageNext")pdf_->nextPage();else if(Id=="pdf.pagePrevious")pdf_->previousPage();else if(Id=="pdf.first")pdf_->goToPage(0);else pdf_->goToPage(pdf_->totalPageCount()-1);return true;
     }
     void DocumentViewPane::SetShortcutBindings(const QJsonObject& Bindings){shortcutBindings_=Bindings;if(markdown_)markdown_->SetShortcutBindings(Bindings);if(rst_)rst_->SetShortcutBindings(Bindings);if(epubEditor_)epubEditor_->SetShortcutBindings(Bindings);}

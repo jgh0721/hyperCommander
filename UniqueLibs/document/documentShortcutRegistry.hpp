@@ -45,7 +45,8 @@ public:
             {"epub-edit.tree", QObject::tr("책 구조"), QObject::tr("EPUB 편집의 책 구조 트리에 포커스가 있을 때 동작합니다."), 1},
             {"epub-edit.source", QObject::tr("소스 편집기"), QObject::tr("EPUB 소스 편집기에 포커스가 있을 때 동작합니다."), 1},
             {"image", QObject::tr("이미지 뷰어"), QObject::tr("이미지 문서와 만화·웹툰 보기, 이미지 전체 화면에서 동작합니다.")},
-            {"image.comic", QObject::tr("코믹"), QObject::tr("코믹·웹툰 읽기 화면에서 동작합니다."), 1},
+            {"image.basic", QObject::tr("기본 이미지"), QObject::tr("일반 이미지 보기에서 동작합니다."), 1},
+            {"image.comic", QObject::tr("코믹 · 웹툰"), QObject::tr("코믹·웹툰 읽기 화면에서 동작합니다."), 1},
             {"pdf", QObject::tr("PDF 뷰어"), QObject::tr("PDF 문서에서 동작합니다.")},
             {"sqlite", QObject::tr("SQLite 작업 창"), QObject::tr("SQLite 데이터베이스 문서 안 어디에서나 동작합니다.")},
             {"sqlite.query", QObject::tr("쿼리 편집기"), QObject::tr("SQLite 쿼리 탭의 편집기에 포커스가 있을 때 동작합니다."), 1},
@@ -57,7 +58,7 @@ public:
     static QList<QStringList> FocusContexts()
     {
         return {{"common","edit","text","markdown"},{"common","edit","markdown"},{"common","edit","text","rst"},{"common","edit","rst"},{"common","edit","text"},{"common","edit","epub"},{"common","edit","epub-edit","epub-edit.tree"},
-            {"common","edit","text","epub-edit","epub-edit.source"},{"common","edit","epub-edit"},{"common","edit","image","image.comic"},{"common","edit","pdf"},
+            {"common","edit","text","epub-edit","epub-edit.source"},{"common","edit","epub-edit"},{"common","edit","image","image.basic"},{"common","edit","image","image.comic"},{"common","edit","pdf"},
             {"common","edit","text","sqlite","sqlite.query"},{"common","edit","sqlite","sqlite.grid"},{"common","edit","sqlite","sqlite.schema"},
             {"common","explorer"}};
     }
@@ -91,8 +92,33 @@ public:
         const auto Aliases = hc::defaults::edit::CommandAliases();
         for (auto It = Aliases.begin(); It != Aliases.end(); ++It)
             if (!Result.contains(It.value()) && Result.contains(It.key())) Result[It.value()] = Result.value(It.key());
-        for (const auto& Item : Commands()) if (!Result.contains(Item.id_)) Result[Item.id_] = Item.key_;
+        // New defaults yield to existing user shortcuts, including two-stroke prefixes.
+        const auto Overrides = Result;
+        for (const auto& Item : Commands()) {
+            if (Result.contains(Item.id_)) continue;
+            auto Key = Item.key_;
+            if (Item.preserveExistingKeys_ && !Overrides.isEmpty()) {
+                const auto Default = NormalizeNavigationKeys(QKeySequence(Key));
+                for (auto It = Overrides.begin(); It != Overrides.end(); ++It) {
+                    if (Overlaps(Default, NormalizeNavigationKeys(QKeySequence(It.value().toString())))
+                        && CoActive(Item.scope_, ScopeOf(It.key()))) {
+                        Key.clear();
+                        break;
+                    }
+                }
+            }
+            Result[Item.id_] = Key;
+        }
         return Result;
+    }
+    static QList<QKeySequence> ImageFullscreenKeys(const QJsonObject& Effective)
+    {
+        QList<QKeySequence> Keys;
+        for (const auto* Id : {"image.fullscreen", "image.fullscreenAlternate"}) {
+            const auto Key = QKeySequence::fromString(Effective.value(Id).toString(), QKeySequence::PortableText);
+            if (!Key.isEmpty()) Keys.append(Key);
+        }
+        return Keys;
     }
     static QStringList Unknown(const QJsonObject& Stored)
     {
@@ -128,7 +154,7 @@ public:
             if (!Known) { Result.append({Item.id_, {}, QObject::tr("%1: 인식할 수 없는 키입니다.").arg(Item.label_)}); continue; }
             const auto First = Key[0]; const auto Mods = First.keyboardModifiers() & ~Qt::KeypadModifier;
             const bool Modified = Mods & (Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier);
-            const bool Input = InputScope(Item.scope_), Printable = Item.scope_ == "image" || Item.scope_ == "image.comic" || Item.scope_ == "pdf";
+            const bool Input = InputScope(Item.scope_), Printable = Item.scope_ == "image" || Item.scope_.startsWith("image.") || Item.scope_ == "pdf";
             const bool Tab = (First.key() == Qt::Key_Tab || First.key() == Qt::Key_Backtab)
                 && (Mods == Qt::ControlModifier || Mods == (Qt::ControlModifier | Qt::ShiftModifier));
             // An input scope keeps its typing, movement and selection keys; only a modified Enter is free.

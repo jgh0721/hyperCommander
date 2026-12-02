@@ -2685,10 +2685,24 @@ private slots:
         {DocumentSettingsDialog Dialog(Path,{});auto* Cover=Dialog.findChild<QCheckBox*>(Key);QVERIFY(!Cover->isChecked());Cover->setChecked(true);Dialog.reject();}
         QCOMPARE(Read(Path),Saved);
         DocumentSettingsDialog Dialog(Path,{});
-        for(const auto* Id:{"image.volumePrevious","image.volumeNext","image.fullscreen","image.animation","image.previousSpace"})
+        for(const auto* Id:{"image.volumePrevious","image.volumeNext","image.fullscreen","image.fullscreenAlternate","image.animation","image.previousSpace","image.basicFitWidth","image.slideshow","image.singlePage","image.pageList","image.retryPage"})
             QVERIFY(Dialog.findChild<QKeySequenceEdit*>("documentViews/shortcuts/bindings/"+QString(Id)));
         QCOMPARE(DocumentShortcutRegistry::ScopeOf("image.volumeNext"),QString("image.comic"));
         QVERIFY(DocumentShortcutRegistry::CoActive("image","image.comic"));
+        QVERIFY(DocumentShortcutRegistry::CoActive("image","image.basic"));
+        QVERIFY(!DocumentShortcutRegistry::CoActive("image.basic","image.comic"));
+        const auto Defaults = DocumentShortcutRegistry::Bindings({});
+        QCOMPARE(Defaults["image.fullscreen"].toString(), QString("F11"));
+        QCOMPARE(Defaults["image.fullscreenAlternate"].toString(), QString("Alt+Enter"));
+        auto Assigned = Defaults;
+        Assigned["image.fullscreenAlternate"] = "Alt+Return";
+        Assigned["image.pageList"] = "Alt+Enter";
+        QVERIFY(!DocumentShortcutRegistry::Validate(Assigned).isEmpty());
+        Assigned["image.fullscreenAlternate"] = "";
+        QVERIFY(DocumentShortcutRegistry::Validate(Assigned).isEmpty());
+        const auto Legacy = DocumentShortcutRegistry::Bindings({{"image.previous", "Alt+Return, X"}});
+        QVERIFY(Legacy["image.fullscreenAlternate"].toString().isEmpty());
+        QCOMPARE(Legacy["image.previous"].toString(), QString("Alt+Return, X"));
         QVERIFY(!DocumentShortcutRegistry::Validate({{"image.volumeNext","Space"}}).isEmpty());
         QVERIFY(DocumentShortcutRegistry::Validate({{"image.volumeNext","Ctrl+Alt+N"}}).isEmpty());
     }

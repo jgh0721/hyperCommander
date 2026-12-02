@@ -1658,11 +1658,11 @@ QMenu* QImageView::CreateContextMenu(QWidget* Parent)
     auto* FitGroup = new QActionGroup(Fit);
     struct FitItem { const char* name_; QString text_; FitMode mode_; const char* key_; };
     const FitItem Fits[]{
-        {"imageContext.fitWindow", tr("창에 맞춤"), FitToWindow, nullptr},
-        {"imageContext.fitWidth", tr("너비 맞춤"), FitWidth, nullptr},
-        {"imageContext.fitHeight", tr("높이 맞춤"), FitHeight, nullptr},
+        {"imageContext.fitWindow", tr("창에 맞춤"), FitToWindow, "image.basicFitWindow"},
+        {"imageContext.fitWidth", tr("너비 맞춤"), FitWidth, "image.basicFitWidth"},
+        {"imageContext.fitHeight", tr("높이 맞춤"), FitHeight, "image.basicFitHeight"},
         {"imageContext.originalSize", tr("원본 크기"), OriginalSize, "image.zoomReset"},
-        {"imageContext.stretch", tr("늘림"), StretchToWindow, nullptr}};
+        {"imageContext.stretch", tr("늘림"), StretchToWindow, "image.basicStretch"}};
     for (const auto& Item : Fits) {
         // Original size means 100 %; a custom zoom also uses OriginalSize but checks nothing.
         const auto Mode = Item.mode_;
@@ -1725,8 +1725,9 @@ QMenu* QImageView::CreateContextMenu(QWidget* Parent)
         EditMode->setCheckable(true);
         EditMode->setChecked(*editModeChecked_);
     }
-    Add(Menu, "imageContext.fullscreen", tr("전체 화면"), nullptr, "image.fullscreen",
+    auto* Fullscreen = Add(Menu, "imageContext.fullscreen", tr("전체 화면"), nullptr, nullptr,
         [this] { emit ContextCommand(QStringLiteral("image.fullscreen")); });
+    Fullscreen->setShortcuts(hc::document::DocumentShortcutRegistry::ImageFullscreenKeys(Bindings));
     return Menu;
 }
 
