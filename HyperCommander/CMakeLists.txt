@@ -63,6 +63,8 @@ set(PROJECT_UI_SRC
         UIs/Components/registryLocationMenu.cpp
         UIs/Components/registryLocationMenu.hpp
         UIs/systemDialogs.cpp
+        UIs/processInspectionTabs.cpp
+        UIs/processInspectionTabs.hpp
         UIs/systemDialogs.hpp
         UIs/processServiceSettingsPage.hpp
         UIs/Components/thumbnailModel.cpp

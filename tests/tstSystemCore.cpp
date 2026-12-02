@@ -10,6 +10,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QScopeGuard>
+#include <QTemporaryFile>
 
 #include <atomic>
 #include <thread>
@@ -107,6 +108,57 @@ private slots:
         Sum += Second.totals.interruptCpu;
         QVERIFY2( Sum > 60.0 && Sum < 140.0, qPrintable( QString::number( Sum ) ) );
         QVERIFY( Second.totals.physicalTotal > 0 && Second.totals.commitLimit > 0 );
+    }
+
+    void measuredProcessIo()
+    {
+        ProcessCollector Collector;
+        Snapshot Before, After;
+        QTemporaryFile Temp;
+        QVERIFY( Temp.open() );
+        const ProcessKey Key{ GetCurrentProcessId(), ProcessCreateTime( GetCurrentProcess() ) };
+        const auto First = QueryProcessPerformance( Key );
+        QVERIFY( First.read && First.write );
+        QVERIFY( Collector.Sample( Before ) );
+        QVERIFY( Find( Before, Key.pid ) && Find( Before, Key.pid )->ioPerSec < 0 );
+        const QByteArray Payload( 128 * 1024, 'x' );
+        QCOMPARE( Temp.write( Payload ), Payload.size() );
+        QVERIFY( Temp.flush() && Temp.seek( 0 ) );
+        QCOMPARE( Temp.readAll(), Payload );
+        QVERIFY( Collector.Sample( After ) );
+        const auto* Entry = Find( After, Key.pid );
+        QVERIFY( Entry && Entry->ioPerSec > 0 );
+        QVERIFY( Entry->sample.ioBytes >= Find( Before, Key.pid )->sample.ioBytes + 2 * Payload.size() );
+        const auto Last = QueryProcessPerformance( Key );
+        QVERIFY( Last.write && Last.read );
+        QVERIFY( Last.write->bytes >= First.write->bytes + Payload.size() );
+        QVERIFY( Last.read->bytes >= First.read->bytes + Payload.size() );
+        QVERIFY( Last.privateBytes && Last.workingSet && Last.sharedWorkingSet );
+        QVERIFY( Last.peakHandles && Last.handles && *Last.peakHandles >= *Last.handles );
+    }
+
+    void inspectSelectedProcess()
+    {
+        Child Sleeper( "--sleep" );
+        QVERIFY( Sleeper.info.hProcess );
+        QVERIFY( WaitForSingleObject( Sleeper.info.hProcess, 150 ) == WAIT_TIMEOUT );
+        const auto Target = Sleeper.Target();
+        const ProcessKey Key{ Target.pid, Target.createTime };
+        const auto Modules = QueryProcessModules( Key );
+        QCOMPARE( Modules.error, 0u );
+        QVERIFY( std::any_of( Modules.rows.begin(), Modules.rows.end(), []( const auto& Row ) {
+            return _wcsicmp( Row.typeOrModule.c_str(), L"ntdll.dll" ) == 0 && !Row.nameOrPath.empty() && Row.value && Row.sizeOrAccess;
+        } ) );
+        const auto Handles = QueryProcessHandles( Key );
+        QCOMPARE( Handles.error, 0u );
+        QVERIFY( std::any_of( Handles.rows.begin(), Handles.rows.end(), []( const auto& Row ) {
+            return Row.value && !Row.typeOrModule.empty();
+        } ) );
+        const auto Security = QueryProcessSecurity( Key );
+        QVERIFY( Security.dep.value_or( false ) && Security.aslrFlags && Security.cfg.has_value() );
+        const ProcessKey Reused{ Key.pid, Key.createTime + 1 };
+        QVERIFY( QueryProcessModules( Reused ).error && QueryProcessHandles( Reused ).error && QueryProcessPerformance( Reused ).error );
+        QVERIFY( !QueryProcessSecurity( Reused ).aslrFlags );
     }
 
     void detailsOfCurrentProcess()

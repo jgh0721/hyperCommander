@@ -3,6 +3,7 @@
 
 /// UIs
 #include "UIs/Components/cmpSystemView.hpp"
+#include "UIs/processInspectionTabs.hpp"
 
 /// 내부 라이브러리
 #include "UniqueLibs/permissionService.hpp"
@@ -242,6 +243,7 @@ void ShowProcessProperties( QWidget* Parent, const ProcessRef& Process, const QS
     Form->addRow( QObject::tr("무결성" ), ValueLabel( hc::sys::IntegrityText( Details.integrity ) ) );
     Form->addRow( QObject::tr("관리자 권한" ), ValueLabel( Details.tokenRead ? ( Details.elevated ? QObject::tr("예" ) : QObject::tr("아니요" ) ) : QString{} ) );
     Form->addRow( QObject::tr("보호" ), ValueLabel( Details.protectedProcess ? QObject::tr("보호된 프로세스" ) : Details.critical ? QObject::tr("중요 프로세스" ) : QObject::tr("없음" ) ) );
+    AddProcessSecurityRows( Form, Process.key );
     if( !Details.tokenRead )
         Form->addRow( {}, ValueLabel( QObject::tr("표준 권한으로는 이 프로세스의 토큰을 읽을 수 없습니다." ) ) );
     if( !Services.isEmpty() )
@@ -250,6 +252,8 @@ void ShowProcessProperties( QWidget* Parent, const ProcessRef& Process, const QS
         for( const auto& Service : Services )
             Form->addRow( {}, ValueLabel( Service ) );
     }
+    auto* Inspection = new ProcessInspectionTabs( Tabs );
+    Inspection->SetProcess( Process.key, Process.basePriority );
     Dialog.BodyLayout()->addWidget( Tabs, 1 );
     Dialog.AcceptButton()->setText( QObject::tr("닫기" ) );
     Dialog.CancelButton()->hide();

@@ -136,7 +136,8 @@ QString FormatBytes( quint64 Bytes )
 
 QString FormatRate( double BytesPerSecond )
 {
-    if( BytesPerSecond < 1.0 ) return {};
+    if( BytesPerSecond < 0.0 ) return {};
+    if( BytesPerSecond > 0.0 && BytesPerSecond < 1.0 ) return QObject::tr( "< 1 B/s" );
     return FormatBytes( quint64( BytesPerSecond ) ) + QObject::tr( "/s" );
 }
 

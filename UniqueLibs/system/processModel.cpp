@@ -369,8 +369,10 @@ void ProcessTreeModel::Apply( const hc::system::Snapshot& Value )
         {
             Push( Node->cpuHistory, float( std::max( 0.0, Entry.cpu ) ) );
             Push( Node->privateHistory, float( Entry.sample.privateBytes ) );
-            Push( Node->ioHistory, float( Entry.ioPerSec ) );
+            if( Entry.ioPerSec >= 0 ) Push( Node->ioHistory, float( Entry.ioPerSec ) );
+            else Node->ioHistory.clear();
         }
+        else Node->ioHistory.clear();
         Seen.insert( Node );
         if( Entry.sample.imageName.size() == 12 && _wcsicmp( Entry.sample.imageName.c_str(), L"services.exe" ) == 0 )
             servicesPid_ = Key.pid;

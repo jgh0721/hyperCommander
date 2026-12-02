@@ -37,6 +37,7 @@ struct ProcessRef
     quint32                parentPid = 0;
     bool                   suspended = false, critical = false, opened = false;
     quint32                priorityClass = 0;
+    int                    basePriority = 0;
 };
 
 class CSystemView : public CViewT
@@ -193,6 +194,8 @@ private:
 };
 
 // 반대 패널의 상세 보기. 시스템 보기의 커서 행을 따라간다.
+namespace hc::ui { class ProcessInspectionTabs; }
+
 class CSystemDetailView : public CViewT
 {
     Q_OBJECT
@@ -216,6 +219,7 @@ private:
     QTabWidget*           tabs_ = nullptr;
     QFormLayout*          form_ = nullptr;
     QWidget*              graphs_ = nullptr;
+    hc::ui::ProcessInspectionTabs* inspection_ = nullptr;
     QTreeWidget*          dependencies_ = nullptr;
     QWidget*              actions_ = nullptr;
     QString               shownKey_;

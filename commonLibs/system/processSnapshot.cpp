@@ -275,7 +275,7 @@ bool ProcessCollector::Sample( Snapshot& Out, uint32_t* Error )
                 else if( TimeNow >= TimeBefore )
                     Entry.cpu = CpuPercentByTime( TimeNow - TimeBefore, Interval );
             }
-            if( Interval.elapsed100ns > 0.0 && Sample.ioBytes >= IoBefore )
+            if( ( Known || Sample.key.createTime >= previousSystemTime_ ) && Interval.elapsed100ns > 0.0 && Sample.ioBytes >= IoBefore )
                 Entry.ioPerSec = double( Sample.ioBytes - IoBefore ) * 1.0e7 / Interval.elapsed100ns;
         }
         Out.baseline = false;

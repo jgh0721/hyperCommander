@@ -49,7 +49,7 @@ struct ProcessEntry
 {
     ProcessSample sample;
     double        cpu        = -1.0; // 백분율. 직전 표본이 없으면 음수
-    double        ioPerSec   = 0.0;
+    double        ioPerSec   = -1.0; // 기준 표본 또는 카운터 초기화
 };
 
 struct SystemTotals

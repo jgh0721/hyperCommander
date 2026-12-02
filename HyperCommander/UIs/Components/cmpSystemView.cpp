@@ -5,6 +5,7 @@
 
 /// UIs
 #include "UIs/cmpPanel.hpp"
+#include "UIs/processInspectionTabs.hpp"
 
 /// 내부 라이브러리
 #include "UniqueLibs/commandMgr.hpp"
@@ -932,6 +933,7 @@ ProcessRef CSystemView::refOf( const hc::sys::ProcessNode& Node ) const
     Ref.image = Node.image;
     Ref.commandLine = Node.commandLine;
     Ref.parentPid = Node.sample.parentPid;
+    Ref.basePriority = Node.sample.basePriority;
     Ref.suspended = Node.sample.suspended;
     Ref.critical = Node.critical;
     Ref.opened = Node.opened;
@@ -1432,7 +1434,8 @@ CSystemDetailView::CSystemDetailView( QWidget* Parent ) : CViewT( Parent )
         GraphLayout->addWidget( Spark );
     }
     GraphLayout->addStretch( 1 );
-    tabs_->addTab( graphs_, tr( "성능" ) );
+    tabs_->addTab( graphs_, tr( "성능 그래프" ) );
+    inspection_ = new hc::ui::ProcessInspectionTabs( tabs_ );
     dependencies_ = new QTreeWidget( tabs_ );
     dependencies_->setObjectName( "hc.system.detail.dependencies" );
     dependencies_->setHeaderLabels( { tr( "구성 요소" ), tr( "상태" ) } );
@@ -1446,7 +1449,7 @@ CSystemDetailView::CSystemDetailView( QWidget* Parent ) : CViewT( Parent )
     clear( tr( "왼쪽 패널의 프로세스·서비스 보기에서 항목을 고르세요." ) );
 }
 
-void CSystemDetailView::CloseView() { source_ = nullptr; }
+void CSystemDetailView::CloseView() { SetSource( nullptr ); }
 
 void CSystemDetailView::SetSource( CSystemView* Source )
 {
@@ -1462,13 +1465,18 @@ void CSystemDetailView::SetSource( CSystemView* Source )
     }
     // 각 보기 종류에 맞는 탭만 보인다.
     const bool Processes = Source && Source->ViewKind() == CSystemView::Kind::Processes;
-    tabs_->setTabVisible( 1, Processes );
-    tabs_->setTabVisible( 2, !Processes );
+    inspection_->SetProcess( std::nullopt );
+    inspection_->SetVisible( Processes );
+    tabs_->setTabVisible( tabs_->indexOf( graphs_ ), Processes );
+    tabs_->setTabVisible( tabs_->indexOf( dependencies_ ), Source && !Processes );
     Update();
 }
 
 void CSystemDetailView::clear( const QString& Message )
 {
+    inspection_->SetProcess( std::nullopt );
+    for( auto* Child : graphs_->findChildren<QWidget*>( Qt::FindDirectChildrenOnly ) )
+        static_cast<Sparkline*>( Child )->SetValues( {}, {}, {} );
     icon_->clear();
     title_->setText( Message );
     subtitle_->clear();
@@ -1498,6 +1506,7 @@ void CSystemDetailView::Update()
 
 void CSystemDetailView::showProcess( const hc::sys::ProcessNode& Node )
 {
+    inspection_->SetProcess( Node.exiting || Node.pseudo ? std::nullopt : std::optional( Node.key ), Node.sample.basePriority );
     const auto Key = QString( "p:%1:%2" ).arg( Node.key.pid ).arg( Node.key.createTime );
     const auto& Colors = fm::style::ThemeManager::instance().colors();
     if( shownKey_ != Key )
@@ -1520,6 +1529,7 @@ void CSystemDetailView::showProcess( const hc::sys::ProcessNode& Node )
         Add( tr( "명령줄" ), Node.commandLine, true );
         Add( tr( "회사·버전" ), Node.company + ( Node.version.isEmpty() ? QString{} : " · " + Node.version ) );
         Add( tr( "보호" ), Node.protectedProcess ? tr( "보호된 프로세스" ) : Node.critical ? tr( "중요 프로세스" ) : tr( "없음" ) );
+        hc::ui::AddProcessSecurityRows( form_, Node.key );
         const auto Hosted = source_->Processes()->Services( Node.key.pid );
         if( !Hosted.isEmpty() ) Add( tr( "서비스" ), Hosted.join( ", " ) );
         if( Node.detailsLoaded && !Node.opened )
@@ -1575,7 +1585,7 @@ void CSystemDetailView::showProcess( const hc::sys::ProcessNode& Node )
     {
         Sparks[0]->SetValues( Node.cpuHistory, Node.cpu >= 0 ? hc::sys::FormatCpu( Node.cpu ) + " %" : QString{}, Colors[fm::style::Token::Accent] );
         Sparks[1]->SetValues( Node.privateHistory, hc::sys::FormatBytes( Node.sample.privateBytes ), Colors[fm::style::Token::KCode] );
-        Sparks[2]->SetValues( Node.ioHistory, hc::sys::FormatRate( Node.io ), Colors[fm::style::Token::Warn] );
+        Sparks[2]->SetValues( Node.ioHistory, Node.io < 0 ? tr( "표본 대기 중" ) : hc::sys::FormatRate( Node.io ), Colors[fm::style::Token::Warn] );
     }
 }
 

@@ -116,6 +116,7 @@
 #include "fileJobUi.hpp"
 #include "UniqueLibs/qtPathRow.hpp"
 #include <QTreeWidget>
+#include <QGroupBox>
 #include <QHeaderView>
 #include <fmwidgets/TransferGraph.h>
 #include <fmwidgets/DialogHeader.h>
@@ -1171,7 +1172,21 @@ private slots:
         }
         // Ctrl+Q: 반대 패널 상세 보기
         Bridge->System()->ToggleDetail();
-        QVERIFY(qobject_cast<CSystemDetailView*>(Right->GetFocusView(Right->CurrentTabIndex())));
+        auto* Detail = qobject_cast<CSystemDetailView*>(Right->GetFocusView(Right->CurrentTabIndex()));
+        QVERIFY(Detail);
+        auto* DetailTabs = Detail->findChild<QTabWidget*>("hc.system.detail.tabs");
+        QVERIFY(DetailTabs);
+        auto* Performance = Detail->findChild<QWidget*>("hc.process.performance");
+        QVERIFY(Performance);
+        DetailTabs->setCurrentWidget(Performance);
+        QTRY_COMPARE_WITH_TIMEOUT(Performance->findChildren<QGroupBox*>().size(), 5, 10000);
+        for (const auto& Name : {"hc.process.Handles", "hc.process.DLL"}) {
+            auto* Tree = Detail->findChild<QTreeWidget*>(Name);
+            QVERIFY(Tree);
+            for (int Index = 0; Index < DetailTabs->count(); ++Index)
+                if (DetailTabs->widget(Index)->isAncestorOf(Tree)) DetailTabs->setCurrentIndex(Index);
+            QTRY_VERIFY_WITH_TIMEOUT(Tree->topLevelItemCount() > 1, 10000);
+        }
         QVERIFY(Bridge->System()->CloseDetail());
         QVERIFY(qobject_cast<CGridView*>(Right->GetFocusView(Right->CurrentTabIndex())));
         // 작업공간에 시스템 보기 상태가 남는다.

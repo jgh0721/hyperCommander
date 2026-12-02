@@ -1,9 +1,13 @@
 ﻿#include "processInfo.hpp"
 
 #include "ntApi.hpp"
+#include "processSnapshot.hpp"
 
 #include <appmodel.h>
+#include <processsnapshot.h>
+#include <psapi.h>
 #include <sddl.h>
+#include <tlhelp32.h>
 
 #include <algorithm>
 #include <cwctype>
@@ -21,6 +25,55 @@ struct Handle
     Handle( const Handle& ) = delete;
     Handle& operator=( const Handle& ) = delete;
 };
+
+HANDLE OpenVerified( const ProcessKey& Key, DWORD Rights )
+{
+    HANDLE Process = OpenProcess( Rights | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, Key.pid );
+    if( Process && ( !Key.createTime || ProcessCreateTime( Process ) != Key.createTime ) )
+    {
+        CloseHandle( Process );
+        SetLastError( ERROR_NOT_FOUND );
+        return nullptr;
+    }
+    return Process;
+}
+
+// ProcessVmCounters uses the native VM_COUNTERS_EX layout, including the virtual address space.
+struct VmCounters
+{
+    SIZE_T peakVirtual, virtualSize;
+    ULONG faults;
+    SIZE_T peakWs, ws, peakPagedPool, pagedPool, peakNonPagedPool, nonPagedPool, pagefile, peakPagefile, privateBytes;
+};
+
+void ReadWorkingSet( HANDLE Process, ProcessPerformance& Out )
+{
+    SYSTEM_INFO System{};
+    GetSystemInfo( &System );
+    const auto PageSize = System.dwPageSize;
+    size_t Capacity = Out.workingSet.value_or( 0 ) / PageSize + 1024;
+    for( int Attempt = 0; Attempt < 3 && Capacity <= 8 * 1024 * 1024; ++Attempt )
+    {
+        std::vector<ULONG_PTR> Buffer( Capacity + 1 );
+        auto* Ws = reinterpret_cast<PSAPI_WORKING_SET_INFORMATION*>( Buffer.data() );
+        if( QueryWorkingSet( Process, Ws, DWORD( Buffer.size() * sizeof( ULONG_PTR ) ) ) )
+        {
+            uint64_t Shareable = 0, Shared = 0;
+            for( size_t Index = 0; Index < Ws->NumberOfEntries; ++Index )
+            {
+                const auto& Page = Ws->WorkingSetInfo[Index];
+                if( Page.Shared ) ++Shareable;
+                if( Page.Shared && Page.ShareCount > 1 ) ++Shared;
+            }
+            Out.privateWorkingSet = ( Ws->NumberOfEntries - Shareable ) * PageSize;
+            Out.shareableWorkingSet = Shareable * PageSize;
+            Out.sharedWorkingSet = Shared * PageSize;
+            return;
+        }
+        if( GetLastError() != ERROR_BAD_LENGTH ) return;
+        Capacity = std::max<size_t>( Capacity * 2, Ws->NumberOfEntries + 1024 );
+    }
+}
 
 std::wstring Lower( std::wstring Text )
 {
@@ -85,6 +138,168 @@ std::wstring CommandLine( HANDLE Process )
     return std::wstring( Text->Buffer, Text->Length / sizeof( wchar_t ) );
 }
 } // namespace
+
+ProcessSecurity QueryProcessSecurity( const ProcessKey& Key )
+{
+    ProcessSecurity Out;
+    Handle Process( OpenVerified( Key, PROCESS_QUERY_INFORMATION ) );
+    if( !Process.value ) return Out;
+    PROCESS_MITIGATION_DEP_POLICY Dep{};
+    if( GetProcessMitigationPolicy( Process.value, ProcessDEPPolicy, &Dep, sizeof( Dep ) ) )
+    {
+        Out.dep = Dep.Enable != 0;
+        Out.permanentDep = Dep.Permanent != 0;
+    }
+    else
+    {
+        USHORT Machine{}, Native{};
+        if( IsWow64Process2( Process.value, &Machine, &Native ) && Machine == IMAGE_FILE_MACHINE_UNKNOWN
+            && ( Native == IMAGE_FILE_MACHINE_AMD64 || Native == IMAGE_FILE_MACHINE_ARM64 ) )
+            Out.dep = Out.permanentDep = true;
+    }
+    PROCESS_MITIGATION_ASLR_POLICY Aslr{};
+    if( GetProcessMitigationPolicy( Process.value, ProcessASLRPolicy, &Aslr, sizeof( Aslr ) ) )
+        Out.aslrFlags = Aslr.Flags;
+    PROCESS_MITIGATION_CONTROL_FLOW_GUARD_POLICY Cfg{};
+    if( GetProcessMitigationPolicy( Process.value, ProcessControlFlowGuardPolicy, &Cfg, sizeof( Cfg ) ) )
+        Out.cfg = Cfg.EnableControlFlowGuard != 0;
+    PROCESS_MITIGATION_USER_SHADOW_STACK_POLICY Stack{};
+    if( GetProcessMitigationPolicy( Process.value, ProcessUserShadowStackPolicy, &Stack, sizeof( Stack ) ) )
+    {
+        Out.shadowStack = Stack.EnableUserShadowStack != 0;
+        Out.strictShadowStack = Stack.EnableUserShadowStackStrictMode != 0;
+    }
+    // Windows Information Protection is an optional OS component.
+    struct EdpContext { ULONG states, count; PCWSTR identity; };
+    static const HMODULE Edp = LoadLibraryExW( L"edputil.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32 );
+    static const auto Get = Edp ? reinterpret_cast<HRESULT (WINAPI*)( ULONG, EdpContext** )>( GetProcAddress( Edp, "EdpGetContextForProcess" ) ) : nullptr;
+    static const auto Free = Edp ? reinterpret_cast<void (WINAPI*)( EdpContext* )>( GetProcAddress( Edp, "EdpFreeContext" ) ) : nullptr;
+    EdpContext* Context = nullptr;
+    if( Get && Free && SUCCEEDED( Get( Key.pid, &Context ) ) && Context )
+    {
+        Out.enterprise = Context->identity ? Context->identity : L"";
+        if( Out.enterprise->empty() && Context->states )
+        {
+            wchar_t Flags[24]{};
+            swprintf_s( Flags, L"EDP (0x%lX)", Context->states );
+            Out.enterprise = Flags;
+        }
+        Free( Context );
+    }
+    return Out;
+}
+
+ProcessPerformance QueryProcessPerformance( const ProcessKey& Key )
+{
+    ProcessPerformance Out;
+    Handle Process( OpenVerified( Key, PROCESS_QUERY_INFORMATION | PROCESS_VM_READ ) );
+    const bool CanReadWs = Process.value != nullptr;
+    if( !Process.value ) Process.value = OpenVerified( Key, 0 );
+    if( !Process.value ) { Out.error = GetLastError(); return Out; }
+    FILETIME Created{}, Exited{}, Kernel{}, User{};
+    if( GetProcessTimes( Process.value, &Created, &Exited, &Kernel, &User ) )
+    {
+        Out.kernelTime = ( uint64_t( Kernel.dwHighDateTime ) << 32 ) | Kernel.dwLowDateTime;
+        Out.userTime = ( uint64_t( User.dwHighDateTime ) << 32 ) | User.dwLowDateTime;
+    }
+    ULONG64 Cycles{};
+    if( QueryProcessCycleTime( Process.value, &Cycles ) ) Out.cycles = Cycles;
+    IO_COUNTERS Io{};
+    if( GetProcessIoCounters( Process.value, &Io ) )
+    {
+        Out.read = { Io.ReadOperationCount, Io.ReadTransferCount };
+        Out.write = { Io.WriteOperationCount, Io.WriteTransferCount };
+        Out.other = { Io.OtherOperationCount, Io.OtherTransferCount };
+    }
+    const auto Query = nt::Functions().QueryInformationProcess;
+    VmCounters Vm{};
+    if( Query && nt::Succeeded( Query( Process.value, 3, &Vm, sizeof( Vm ), nullptr ) ) )
+    {
+        Out.privateBytes = Vm.privateBytes;
+        Out.peakPrivate = Vm.peakPagefile;
+        Out.virtualBytes = Vm.virtualSize;
+        Out.faults = Vm.faults;
+        Out.workingSet = Vm.ws;
+        Out.peakWorkingSet = Vm.peakWs;
+    }
+    ULONG IoPriority{}, Counts[2]{};
+    if( Query && nt::Succeeded( Query( Process.value, 33, &IoPriority, sizeof( IoPriority ), nullptr ) ) )
+        Out.ioPriority = IoPriority;
+    if( Query && nt::Succeeded( Query( Process.value, 20, Counts, sizeof( Counts ), nullptr ) ) )
+    {
+        Out.handles = Counts[0];
+        Out.peakHandles = Counts[1];
+    }
+    MEMORY_PRIORITY_INFORMATION Memory{};
+    if( GetProcessInformation( Process.value, ProcessMemoryPriority, &Memory, sizeof( Memory ) ) )
+        Out.memoryPriority = Memory.MemoryPriority;
+    const auto GuiCount = [&]( DWORD Kind ) -> std::optional<uint32_t> {
+        SetLastError( ERROR_SUCCESS );
+        const DWORD Count = GetGuiResources( Process.value, Kind );
+        if( Count || GetLastError() == ERROR_SUCCESS ) return Count;
+        return {};
+    };
+    Out.gdi = GuiCount( GR_GDIOBJECTS );
+    Out.user = GuiCount( GR_USEROBJECTS );
+    if( CanReadWs ) ReadWorkingSet( Process.value, Out );
+    return Out;
+}
+
+ProcessObjects QueryProcessHandles( const ProcessKey& Key )
+{
+    ProcessObjects Out;
+    Handle Process( OpenVerified( Key, PROCESS_QUERY_INFORMATION | PROCESS_VM_READ | PROCESS_DUP_HANDLE ) );
+    if( !Process.value ) { Out.error = GetLastError(); return Out; }
+    struct Capture
+    {
+        HPSS snapshot{};
+        HPSSWALK marker{};
+        ~Capture()
+        {
+            if( marker ) PssWalkMarkerFree( marker );
+            if( snapshot ) PssFreeSnapshot( GetCurrentProcess(), snapshot );
+        }
+    } Data;
+    Out.error = PssCaptureSnapshot( Process.value, PSS_CAPTURE_HANDLES | PSS_CAPTURE_HANDLE_BASIC_INFORMATION
+                                    | PSS_CAPTURE_HANDLE_NAME_INFORMATION, 0, &Data.snapshot );
+    if( Out.error ) return Out;
+    Out.error = PssWalkMarkerCreate( nullptr, &Data.marker );
+    if( Out.error ) return Out;
+    PSS_HANDLE_ENTRY Entry{};
+    while( ( Out.error = PssWalkSnapshot( Data.snapshot, PSS_WALK_HANDLES, Data.marker, &Entry, sizeof( Entry ) ) ) == ERROR_SUCCESS )
+    {
+        ProcessObject Row{ reinterpret_cast<uintptr_t>( Entry.Handle ), Entry.GrantedAccess };
+        if( Entry.TypeName ) Row.typeOrModule.assign( Entry.TypeName, Entry.TypeNameLength / sizeof( wchar_t ) );
+        if( Entry.ObjectName ) Row.nameOrPath.assign( Entry.ObjectName, Entry.ObjectNameLength / sizeof( wchar_t ) );
+        Out.rows.push_back( std::move( Row ) );
+    }
+    if( Out.error == ERROR_NO_MORE_ITEMS ) Out.error = 0;
+    return Out;
+}
+
+ProcessObjects QueryProcessModules( const ProcessKey& Key )
+{
+    ProcessObjects Out;
+    Handle Process( OpenVerified( Key, 0 ) );
+    if( !Process.value ) { Out.error = GetLastError(); return Out; }
+    Handle Modules;
+    for( int Attempt = 0; Attempt < 4; ++Attempt )
+    {
+        Modules.value = CreateToolhelp32Snapshot( TH32CS_SNAPMODULE | TH32CS_SNAPMODULE32, Key.pid );
+        if( Modules.value != INVALID_HANDLE_VALUE ) break;
+        Out.error = GetLastError();
+        if( Out.error != ERROR_BAD_LENGTH ) return Out;
+    }
+    if( Modules.value == INVALID_HANDLE_VALUE ) return Out;
+    MODULEENTRY32W Module{ sizeof( Module ) };
+    if( Module32FirstW( Modules.value, &Module ) ) do
+    {
+        Out.rows.push_back( { reinterpret_cast<uintptr_t>( Module.modBaseAddr ), Module.modBaseSize, Module.szModule, Module.szExePath } );
+    } while( Module32NextW( Modules.value, &Module ) );
+    Out.error = GetLastError();
+    if( Out.error == ERROR_NO_MORE_FILES ) Out.error = 0;
+    return Out;
+}
 
 std::wstring ProcessImagePath( void* Process )
 {
