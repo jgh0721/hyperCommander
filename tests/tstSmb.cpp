@@ -11662,8 +11662,17 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(QFileInfo::exists(Directory.filePath(New)) && !KeyFor(New).isEmpty(), 15000);
         QVERIFY(!QFileInfo::exists(Directory.filePath(Old)));
         QTRY_VERIFY_WITH_TIMEOUT(Input() && Input()->text() == Neighbor && View->CaptureFocus() == NeighborKey, 15000);
-        // The neighbor now occupies the original screen row after the renamed file crossed the list.
-        QTRY_COMPARE(View->BaseView()->focusedRowIndex(), SourceRow);
+        const auto RowOf = [&](const QString& Name) {
+            for (int Row = 0; Row < View->BaseView()->getRowCount(); ++Row) {
+                auto Index = View->BaseView()->getRow(Row).modelIndex(0);
+                while (const auto* Proxy = qobject_cast<const QAbstractProxyModel*>(Index.model())) Index = Proxy->mapToSource(Index);
+                if (Index.isValid() && Model->GetName(Index) == Name) return Row;
+            }
+            return -1;
+        };
+        const int NeighborRow = SourceRow + (Up ? -1 : 1);
+        QCOMPARE(View->BaseView()->focusedRowIndex(), NeighborRow);
+        QCOMPARE(RowOf(New), SourceRow);
         QCOMPARE(Input()->cursorPosition(), 0); QVERIFY(!Input()->hasSelectedText());
 
         // A later directory publication must preserve even a draft started on the neighbor.
@@ -11675,8 +11684,16 @@ private slots:
         QCOMPARE(View->CaptureFocus(), NeighborKey);
         QVERIFY(Input() && Input()->objectName() == "hc.file.renameEditor");
         QCOMPARE(Input()->text(), "2" + Neighbor); QCOMPARE(Input()->cursorPosition(), 1);
-        QTest::keyClick(Input(), Qt::Key_Return);
-        QTRY_VERIFY_WITH_TIMEOUT(QFileInfo::exists(Directory.filePath("2" + Neighbor)) && !View->IsEditing(), 15000);
+        QTest::keyClick(Input(), Up ? Qt::Key_Down : Qt::Key_Up);
+        QTRY_VERIFY_WITH_TIMEOUT(QFileInfo::exists(Directory.filePath("2" + Neighbor)) && Input() && Input()->text() == New, 15000);
+        QCOMPARE(RowOf("2" + Neighbor), NeighborRow);
+        QCOMPARE(View->BaseView()->focusedRowIndex(), SourceRow);
+        QTest::keyClicks(Input(), "cancelled");
+        QTest::keyClick(Input(), Qt::Key_Escape);
+        QTRY_VERIFY(!View->IsEditing());
+        QTRY_COMPARE(RowOf(New), Up ? 1 : 5);
+        QCOMPARE(View->CaptureFocus(), KeyFor(New));
+        QVERIFY(QFileInfo::exists(Directory.filePath(New)));
     }
 
     void inlineRenameUi()
@@ -11759,9 +11776,10 @@ private slots:
         QVERIFY(QApplication::focusWidget());
         QTest::keyClick(QApplication::focusWidget(), Qt::Key_Home);
         QTRY_VERIFY_WITH_TIMEOUT(QFileInfo::exists(Directory.filePath("b-renamed.txt")), 15000);
-        QTRY_VERIFY_WITH_TIMEOUT(Input() && Input()->text() == "0.txt", 15000);
+        // Up returns to the original adjacent row, now named z.tar.gz.
+        QTRY_VERIFY_WITH_TIMEOUT(Input() && Input()->text() == "z.tar.gz", 15000);
         QVERIFY(Input()->hasFocus()); QVERIFY(!Input()->hasSelectedText()); QCOMPARE(Input()->cursorPosition(), 0);
-        QCOMPARE(View->CaptureFocus(), hc::workspace::SelectionKey(*Model->GetFileInfo(IndexFor("0.txt"))->storageEntry_));
+        QCOMPARE(View->CaptureFocus(), hc::workspace::SelectionKey(*Model->GetFileInfo(IndexFor("z.tar.gz"))->storageEntry_));
         QTest::keyClick(Input(), Qt::Key_Escape); QVERIFY(!View->IsEditing());
         QVERIFY(!QFileInfo::exists(Directory.filePath("a.tar.gz")));
         QVERIFY(QFileInfo::exists(Directory.filePath("c.txt")));

@@ -254,6 +254,9 @@ void CFSModel::SetNowPlaying(const QString& Key, int State)
 hc::columns::GroupValue CFSModel::groupValue(const hc::columns::ColumnDefinition& Definition, const nsHC::TySpFileSource& Item) const
 {
     using namespace hc::columns;
+    if (const auto* Row = inlineRenameRow(Item))
+        if (const auto Group = Row->groups_.constFind(Definition.id_); Group != Row->groups_.cend())
+            return Group.value();
     const auto& Field = Definition.fieldId_;
     const auto Mode = groupingModes_.value(Definition.id_, QStringLiteral("value"));
     GroupValue Value;
@@ -336,10 +339,14 @@ void CFSModel::multiData( const QModelIndex& index, QModelRoleDataSpan roleDataS
                 RoleWith.setData(Role == GroupKeyRole ? QVariant(Value.key_) : Role == GroupOrderRole ? Value.order_ : QVariant(Value.text_));
             } break;
             case GridSortRole: {
-                if (columnSortRanks_.size() == vecNode_.size() && !columnSorts_.isEmpty()) {
+                const auto* Held = inlineRenameRow(Item);
+                const bool Holding = !inlineRenameOrder_.isEmpty() && !inlineRenamePath_.isEmpty() && GetCurrentPathWithRoot() == inlineRenamePath_;
+                if (Holding || (columnSortRanks_.size() == vecNode_.size() && !columnSorts_.isEmpty())) {
                     const auto Id = columnView_.VecColumns[Col].definition_.id_;
                     const auto It = std::find_if(columnSorts_.begin(), columnSorts_.end(), [&](const auto& Sort) { return Sort.columnId_ == Id; });
-                    RoleWith.setData(It != columnSorts_.end() && It->order_ == Qt::DescendingOrder ? -columnSortRanks_[Row] : columnSortRanks_[Row]);
+                    const auto Rank = Held ? Held->rank_ : Holding && Item->Name_ != ".." ? inlineRenameRowCount_ + Row
+                        : Holding ? 0 : columnSortRanks_[Row];
+                    RoleWith.setData(It != columnSorts_.end() && It->order_ == Qt::DescendingOrder ? -Rank : Rank);
                 } else RoleWith.setData(Row);
             } break;
             case ColumnStateRole: { RoleWith.setData(int(evaluateColumn(Item, columnView_.VecColumns[Col], false).State())); } break;
@@ -1614,8 +1621,17 @@ hc::storage::Result<hc::storage::PagedEntryIndex::Less> CFSModel::pageComparison
 {
     if (appendOrder_ && ParentPath.isEmpty() && !NameOnly) return hc::refresh::ArrivalOrder();
     const auto& View = Columns ? *Columns : columnView_;
-    return listingComparison(ParentPath.isEmpty() ? GetCurrentPathWithRoot() : ParentPath, View,
+    const auto Path = ParentPath.isEmpty() ? GetCurrentPathWithRoot() : ParentPath;
+    auto Compare = listingComparison(Path, View,
         Columns ? View.profile_.sorts_ : columnSorts_, sortTextOptions(), NameOnly);
+    if (!Compare.HasValue() || Columns || !columnSorts_.isEmpty() || inlineRenameOrder_.isEmpty() || Path != inlineRenamePath_) return Compare;
+    // Without a grid sort column, display order comes directly from the listing.
+    return hc::storage::PagedEntryIndex::Less([Order = inlineRenameOrder_, Less = std::move(Compare.Value())](const auto& A, const auto& B) {
+        const auto Left = Order.constFind(inlineRenameKey(A.locator_));
+        const auto Right = Order.constFind(inlineRenameKey(B.locator_));
+        if (Left == Order.cend()) return Right == Order.cend() && Less(A, B);
+        return Right == Order.cend() || Left->rank_ < Right->rank_;
+    });
 }
 
 hc::storage::Result<hc::storage::PagedEntryIndex::Less> CFSModel::listingComparison(const QString& Parent, const ColumnView& View,
@@ -3835,6 +3851,75 @@ void CFSModel::RefreshGroupingDate()
     relativeDateGroups_.clear();
     if (rowCount() && columnCount()) emit dataChanged(index(0, 0), index(rowCount() - 1, columnCount() - 1), {GroupKeyRole, GroupOrderRole, GroupTextRole});
     emit ColumnValuesChanged();
+}
+
+QString CFSModel::inlineRenameKey(hc::storage::Locator Location)
+{
+    if (Location.kind_ == hc::storage::LocatorKind::Local || Location.kind_ == hc::storage::LocatorKind::Smb)
+        Location.root_ = QDir::fromNativeSeparators(QString::fromStdString(Location.root_)).toStdString();
+    return hc::workspace::LocationKey(Location);
+}
+
+const CFSModel::InlineRenameRow* CFSModel::inlineRenameRow(const nsHC::TySpFileSource& Item) const
+{
+    if (inlineRenameOrder_.isEmpty() || !Item->storageEntry_ || GetCurrentPathWithRoot() != inlineRenamePath_) return nullptr;
+    const auto It = inlineRenameOrder_.constFind(inlineRenameKey(Item->storageEntry_->locator_));
+    return It == inlineRenameOrder_.cend() ? nullptr : &It.value();
+}
+
+void CFSModel::BeginInlineRenameOrder()
+{
+    if (!inlineRenameOrder_.isEmpty()) return;
+    inlineRenamePath_ = GetCurrentPathWithRoot();
+    inlineRenameRowCount_ = int(vecNode_.size());
+    const bool Ranked = columnSortRanks_.size() == vecNode_.size() && !columnSorts_.isEmpty();
+    QHash<QString, InlineRenameRow> Order;
+    Order.reserve(vecNode_.size());
+    for (int Row = 0; Row < vecNode_.size(); ++Row) {
+        const auto& Item = vecNode_[Row];
+        if (!Item->storageEntry_) continue;
+        InlineRenameRow Held{Ranked ? columnSortRanks_[Row] : Row, {}};
+        for (const auto& Binding : columnView_.VecColumns) {
+            const auto& Definition = Binding.definition_;
+            if (groupingModes_.contains(Definition.id_)) Held.groups_.insert(Definition.id_, groupValue(Definition, Item));
+        }
+        Order.insert(inlineRenameKey(Item->storageEntry_->locator_), std::move(Held));
+    }
+    inlineRenameOrder_ = std::move(Order);
+}
+
+std::function<void(bool)> CFSModel::TrackInlineRename(const QModelIndex& Index, const hc::storage::Locator& Destination)
+{
+    if (inlineRenameOrder_.isEmpty()) return {};
+    const auto Item = GetFileInfo(Index);
+    if (!Item || !Item->storageEntry_) return {};
+    const auto Before = inlineRenameKey(Item->storageEntry_->locator_);
+    const auto After = inlineRenameKey(Destination);
+    const auto Held = inlineRenameOrder_.constFind(Before);
+    if (Held == inlineRenameOrder_.cend() || inlineRenameOrder_.contains(After)) return {};
+    // Watcher publication can precede the job callback. Both paths resolve to the
+    // same slot until the result tells us which entry remains.
+    const auto Entry = Held.value();
+    inlineRenameOrder_.insert(After, Entry);
+    return [Model = QPointer<CFSModel>(this), Before, After, Generation = inlineRenameOrderGeneration_](bool Success) {
+        if (Model && Model->inlineRenameOrderGeneration_ == Generation)
+            Model->inlineRenameOrder_.remove(Success ? Before : After);
+    };
+}
+
+void CFSModel::EndInlineRenameOrder()
+{
+    if (inlineRenameOrder_.isEmpty()) return;
+    const bool SameDirectory = GetCurrentPathWithRoot() == inlineRenamePath_;
+    if (SameDirectory) emit ColumnValuesChanging();
+    ++inlineRenameOrderGeneration_;
+    inlineRenameOrder_.clear();
+    inlineRenamePath_.clear();
+    if (!SameDirectory) return;
+    if (rowCount() && columnCount())
+        emit dataChanged(index(0, 0), index(rowCount() - 1, columnCount() - 1), {GridSortRole, GroupKeyRole, GroupOrderRole, GroupTextRole});
+    emit ColumnValuesChanged();
+    if (columnSorts_.isEmpty() && !IsSearchResults()) Refresh();
 }
 
 void CFSModel::SetColumnSorts(const QVector<hc::columns::SortDefinition>& Sorts)

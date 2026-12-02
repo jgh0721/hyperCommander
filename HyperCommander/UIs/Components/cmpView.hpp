@@ -263,6 +263,7 @@ private:
     bool focusRenameRow();
     void restoreRenameAfterReset();
     void commitRename(int Direction);
+    void clearRenameEditor();
     void finishRename(bool Success, quint64 Generation);
     void continueRename();
     QPointer<QLineEdit> renameEditor_;

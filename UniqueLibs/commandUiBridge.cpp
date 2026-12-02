@@ -3153,6 +3153,13 @@ void CommandUiBridge::submitInlineRename(const QModelIndex& Index, const QString
     else Destination.root_ = QDir(QString::fromStdString(Destination.root_)).filePath(Name).toStdString();
     Invocation.parameters_["destination"] = Serialize(Destination);
     const auto Correlation = Invocation.correlationId_;
+    if (auto* Model = qobject_cast<const CFSModel*>(Index.model())) {
+        if (auto UpdateOrder = const_cast<CFSModel*>(Model)->TrackInlineRename(Index, Destination))
+            Completion = [UpdateOrder = std::move(UpdateOrder), Done = std::move(Completion)](bool Success) {
+                UpdateOrder(Success);
+                Done(Success);
+            };
+    }
     inlineRenameCompletions_[Correlation] = std::move(Completion);
     auto Future = std::make_shared<Task<CommandOutcome>>(DispatchInvocation(std::move(Invocation)));
     auto* Poll = new QTimer(this); Poll->setInterval(10);

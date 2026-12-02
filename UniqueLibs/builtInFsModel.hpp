@@ -143,6 +143,9 @@ public:
     bool UsesDetailedDirectoryWatch() const;
     bool ApplyWatchedFileJob(const QStringList& RemovedNames, bool ChangesMetadata);
     void SetSelectionInputActive(bool Active);
+    void BeginInlineRenameOrder();
+    std::function<void(bool)> TrackInlineRename(const QModelIndex& Index, const hc::storage::Locator& Destination);
+    void EndInlineRenameOrder();
     void ApplyRefreshSettings();
     bool IsAutomaticRefresh() const { return automaticRefresh_; }
     // An automatic rescan retains the published location and entry snapshot.
@@ -446,6 +449,16 @@ private:
     QMap<QUuid, QString> scriptRevisions_;
     mutable bool requestOnlyValues_ = false;
     QVector<int>                    nameSortRanks_, columnSortRanks_;
+    struct InlineRenameRow {
+        int rank_;
+        QHash<QUuid, hc::columns::GroupValue> groups_;
+    };
+    QHash<QString, InlineRenameRow> inlineRenameOrder_;
+    QString inlineRenamePath_;
+    int inlineRenameRowCount_ = 0;
+    quint64 inlineRenameOrderGeneration_ = 0;
+    static QString inlineRenameKey(hc::storage::Locator Location);
+    const InlineRenameRow* inlineRenameRow(const nsHC::TySpFileSource& Item) const;
     hc::columns::GroupingState grouping_;
     QHash<QUuid, QString> groupingModes_;
     mutable QHash<qint64, hc::columns::GroupValue> relativeDateGroups_;

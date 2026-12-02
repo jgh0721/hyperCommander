@@ -1635,6 +1635,12 @@ bool CGridView::BeginRename(const QModelIndex& Index, bool SelectExtension, Rena
 
 void CGridView::CancelRename()
 {
+    clearRenameEditor();
+    if (auto* Model = qobject_cast<CFSModel*>(model_)) Model->EndInlineRenameOrder();
+}
+
+void CGridView::clearRenameEditor()
+{
     resetRenameClicks();
     ++renameGeneration_;
     renameTimer_.stop();
@@ -1734,6 +1740,8 @@ void CGridView::commitRename(int Direction)
             const auto Entry = model_->GetFileInfo(At);
             if (Entry && Entry->Name_ != "..") { renameNextIndex_ = At; renameNext_ = Entry->Name_; break; }
         }
+        if (renameNextIndex_.isValid())
+            if (auto* Model = qobject_cast<CFSModel*>(model_)) Model->BeginInlineRenameOrder();
     }
     renameSubmitting_ = true; renameEditor_->setReadOnly(true);
     const auto Generation = renameGeneration_;
@@ -1772,7 +1780,7 @@ void CGridView::continueRename()
     const bool Continue = renameDirection_ != 0 && !renameRetry_;
     const bool Retry = renameRetry_;
     const auto Draft = renameEditor_ ? renameEditor_->text() : QString{};
-    CancelRename();
+    clearRenameEditor();
     if (Target.isValid()) {
         if (Continue || Retry) {
             if (BeginRename(Target, SelectExtension, Handler)) {
@@ -1785,7 +1793,10 @@ void CGridView::continueRename()
             if (Row.isValid()) view_->setFocusedRowIndex(Row.rowIndex());
         }
     }
-    if (!renameEditor_) EnsureKeyboardFocusOnView();
+    if (!renameEditor_) {
+        Native->EndInlineRenameOrder();
+        EnsureKeyboardFocusOnView();
+    }
 }
 
 void CGridView::AdjustSizeToContents() const
