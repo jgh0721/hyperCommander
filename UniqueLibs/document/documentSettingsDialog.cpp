@@ -32,7 +32,6 @@
 #include <QLabel>
 #include <QTimer>
 #include <QListWidget>
-#include <QMessageBox>
 #include <QPushButton>
 #include <QScrollArea>
 #include <QSpinBox>
@@ -839,7 +838,7 @@ DocumentSettingsDialog::DocumentSettingsDialog(QString Path, const QList<QAction
         {
             auto* Clear = new QPushButton(tr("기록 지우기…"), this); Clear->setObjectName("sqliteHistoryClear");
             connect(Clear, &QPushButton::clicked, this, [this] {
-                if (QMessageBox::question(this, tr("기록 지우기"), tr("모든 SQLite 데이터베이스의 실행 기록을 지울까요? 쿼리 탭 보관과 저장한 키는 그대로 둡니다."),
+                if (hc::ui::MessageDialog::question(this, tr("기록 지우기"), tr("모든 SQLite 데이터베이스의 실행 기록을 지울까요? 쿼리 탭 보관과 저장한 키는 그대로 둡니다."),
                         QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes) return;
                 hc::sqlite::ProfileStore::ClearAllHistory(QFileInfo(path_).absolutePath());
             });

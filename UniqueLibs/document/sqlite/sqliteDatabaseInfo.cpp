@@ -8,6 +8,7 @@
 /// 기타 헤더파일
 
 /// 고유 라이브러리
+#include "UniqueLibs/qtMessageDialog.hpp"
 #include "sqliteApi.hpp"
 #include "sqliteGlyphs.hpp"
 #include "sqliteResultModel.hpp"
@@ -34,7 +35,6 @@
 #include <QListWidget>
 #include <QLocale>
 #include <QMenu>
-#include <QMessageBox>
 #include <QPushButton>
 #include <QScrollArea>
 #include <QTime>
@@ -227,7 +227,7 @@ namespace hc::sqlite
                     Statement Query(gui_, QStringLiteral("PRAGMA main.journal_mode = %1").arg(Mode));
                     const auto Result = Query.Valid() && Query.Step() == SQLITE_ROW ? Query.Value(0).toString() : Query.Error();
                     if (Result.compare(Mode, Qt::CaseInsensitive) != 0)
-                        QMessageBox::warning(this, tr("저널 모드"), tr("바꾸지 못했습니다(%1). 다른 탭 · 프로그램이 이 파일을 쓰고 있으면 바꿀 수 없습니다.").arg(Result));
+                        hc::ui::MessageDialog::warning(this, tr("저널 모드"), tr("바꾸지 못했습니다(%1). 다른 탭 · 프로그램이 이 파일을 쓰고 있으면 바꿀 수 없습니다.").arg(Result));
                     emit DatabaseChanged();
                     refresh();
                 });
@@ -243,7 +243,7 @@ namespace hc::sqlite
             const int Value = QInputDialog::getInt(this, QStringLiteral("user_version"), tr("새 값"), pragma(QStringLiteral("user_version")).toInt(), INT_MIN, INT_MAX, 1, &Ok);
             if (!Ok) return;
             QString Error;
-            if (!gui_.Exec(QStringLiteral("PRAGMA main.user_version = %1").arg(Value), &Error)) QMessageBox::warning(this, QStringLiteral("user_version"), Error);
+            if (!gui_.Exec(QStringLiteral("PRAGMA main.user_version = %1").arg(Value), &Error)) hc::ui::MessageDialog::warning(this, QStringLiteral("user_version"), Error);
             refresh();
         });
         Row(Format, QStringLiteral("application_id"), pragma(QStringLiteral("application_id")));
@@ -257,7 +257,7 @@ namespace hc::sqlite
         const auto State = encryption_ ? encryption_() : Encryption{};
         if (State.change_)
             Row(Crypto, tr("방식"), State.method_.isEmpty() ? tr("없음 (평문 파일)") : State.method_, tr("암호화…"), [this, Change = State.change_] {
-                if (!running_.isEmpty()) { QMessageBox::information(this, tr("암호화"), tr("유지 관리가 끝난 뒤에 바꿀 수 있습니다.")); return; }
+                if (!running_.isEmpty()) { hc::ui::MessageDialog::information(this, tr("암호화"), tr("유지 관리가 끝난 뒤에 바꿀 수 있습니다.")); return; }
                 if (Change()) { emit DatabaseChanged(); refresh(); }
             });
         else Row(Crypto, tr("방식"), State.method_.isEmpty() ? tr("없음 (평문 파일)") : State.method_);

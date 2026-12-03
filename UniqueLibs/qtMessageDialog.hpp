@@ -75,6 +75,17 @@ protected:
         if (auto* Default = defaultButton(); Default && Default->isEnabled()) Default->setFocus(Qt::TabFocusReason);
     }
 
+    void changeEvent(QEvent* Event) override
+    {
+        // QMessageBox refreshes its icon on StyleChange by rebuilding its top-level
+        // grid. Once framed, that layout belongs to the product header, body and footer.
+        if (framed_ && Event->type() == QEvent::StyleChange) {
+            QDialog::changeEvent(Event);
+            return;
+        }
+        QMessageBox::changeEvent(Event);
+    }
+
     bool event(QEvent* Event) override
     {
         const auto Handled = QMessageBox::event(Event);

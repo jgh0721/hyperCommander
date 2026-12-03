@@ -8,6 +8,7 @@
 /// 기타 헤더파일
 
 /// 고유 라이브러리
+#include "UniqueLibs/qtMessageDialog.hpp"
 #include "sqliteApi.hpp"
 #include "sqliteCellDelegate.hpp"
 #include "sqliteDatabaseInfo.hpp"
@@ -52,7 +53,6 @@
 #include <QLabel>
 #include <QListWidget>
 #include <QLocale>
-#include <QMessageBox>
 #include <QPainter>
 #include <QPlainTextEdit>
 #include <QProgressDialog>
@@ -359,7 +359,7 @@ namespace hc::sqlite
         });
         connect(history_, &HistoryPanel::OpenRequested, this, [this](const QString& Sql) { NewQuery(Sql); });
         connect(history_, &HistoryPanel::ClearRequested, this, [this] {
-            if (QMessageBox::question(this, tr("기록 지우기"), tr("이 데이터베이스에서 실행한 문의 기록을 모두 지울까요?"), QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes) return;
+            if (hc::ui::MessageDialog::question(this, tr("기록 지우기"), tr("이 데이터베이스에서 실행한 문의 기록을 모두 지울까요?"), QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes) return;
             ProfileStore(profile_, path_).ClearHistory();
             history_->SetEntries({});
         });
@@ -632,7 +632,7 @@ namespace hc::sqlite
         if (Dialog.exec() != QDialog::Accepted) return false;
         auto Key = Dialog.TakeKey();
         if (Dialog.SaveKey() && !profile_.isEmpty() && !KeyStore(profile_).Save(path_, Key, Dialog.Format()))
-            QMessageBox::warning(this, tr("키 저장"), tr("키 저장소(sqlite-keys.dat)에 쓰지 못했습니다. 문서는 열었습니다."));
+            hc::ui::MessageDialog::warning(this, tr("키 저장"), tr("키 저장소(sqlite-keys.dat)에 쓰지 못했습니다. 문서는 열었습니다."));
         WipeKey(Key);
         return true;
     }
@@ -867,7 +867,7 @@ namespace hc::sqlite
     {
         // 커밋하지 않은 편집 · 열린 트랜잭션: 커밋 · 버리기 · 취소(설계 5.5).
         if (const int Pending = PendingTotal(); Pending > 0) {
-            QMessageBox Box(QMessageBox::Question, tr("커밋하지 않은 변경"),
+            hc::ui::MessageDialog Box(QMessageBox::Question, tr("커밋하지 않은 변경"),
                 tr("%1 에 커밋하지 않은 변경이 %2건 있습니다. 닫기 전에 파일에 쓸까요?").arg(QFileInfo(path_).fileName()).arg(Pending), QMessageBox::NoButton, this);
             auto* CommitButton = Box.addButton(tr("커밋"), QMessageBox::AcceptRole);
             auto* DiscardButton = Box.addButton(tr("버리기"), QMessageBox::DestructiveRole);
@@ -882,7 +882,7 @@ namespace hc::sqlite
         for (auto* Work : works_)
             if (auto* Query = qobject_cast<QueryTab*>(Work); Query && !Query->File().isEmpty() && Query->Modified()) Unsaved.append(Query->Title());
         if (Unsaved.isEmpty()) return true;
-        const auto Answer = QMessageBox::question(this, tr("쿼리 저장"),
+        const auto Answer = hc::ui::MessageDialog::question(this, tr("쿼리 저장"),
             tr("저장하지 않은 SQL 파일이 있습니다.\n\n%1\n\n저장할까요?").arg(Unsaved.join(QLatin1Char('\n'))),
             QMessageBox::Save | QMessageBox::Discard | QMessageBox::Cancel, QMessageBox::Save);
         if (Answer == QMessageBox::Cancel) return false;
@@ -1055,7 +1055,7 @@ namespace hc::sqlite
         if (Index < 0 || Index >= works_.size()) return false;
         auto* Tab = works_[Index];
         if (auto* Query = qobject_cast<QueryTab*>(Tab); Ask && Query && !Query->File().isEmpty() && Query->Modified()) {
-            const auto Answer = QMessageBox::question(this, tr("쿼리 저장"), tr("%1 의 바뀐 내용을 저장할까요?").arg(Query->Title()),
+            const auto Answer = hc::ui::MessageDialog::question(this, tr("쿼리 저장"), tr("%1 의 바뀐 내용을 저장할까요?").arg(Query->Title()),
                 QMessageBox::Save | QMessageBox::Discard | QMessageBox::Cancel, QMessageBox::Save);
             if (Answer == QMessageBox::Cancel || (Answer == QMessageBox::Save && !saveQuery(Query, false))) return false;
         }
@@ -1080,7 +1080,7 @@ namespace hc::sqlite
         }
         QString Error;
         if (!Tab->Save(&Error)) {
-            QMessageBox::warning(this, tr("쿼리 저장"), tr("저장하지 못했습니다: %1").arg(Error));
+            hc::ui::MessageDialog::warning(this, tr("쿼리 저장"), tr("저장하지 못했습니다: %1").arg(Error));
             return false;
         }
         refreshTabTitle(Tab);
@@ -1194,7 +1194,7 @@ namespace hc::sqlite
         Statement Attach(*db_, QStringLiteral("ATTACH DATABASE ?1 AS %1").arg(QuoteIdentifier(Name)));
         Attach.Bind(1, QDir::toNativeSeparators(File));
         if (!Attach.Valid() || Attach.Step() != SQLITE_DONE) {
-            QMessageBox::warning(this, tr("데이터베이스 첨부"), tr("첨부하지 못했습니다: %1").arg(Attach.Error()));
+            hc::ui::MessageDialog::warning(this, tr("데이터베이스 첨부"), tr("첨부하지 못했습니다: %1").arg(Attach.Error()));
             return;
         }
         readSchema();
@@ -1208,7 +1208,7 @@ namespace hc::sqlite
         for (int Index = int(works_.size()) - 1; Index >= 0; --Index)
             if (auto* Table = qobject_cast<TableTab*>(works_[Index]); Table && Table->Object().database_.compare(Name, Qt::CaseInsensitive) == 0) closeTab(Index, false);
         if (!db_->Exec(QStringLiteral("DETACH DATABASE %1").arg(QuoteIdentifier(Name)), &Error)) {
-            QMessageBox::warning(this, tr("데이터베이스 분리"), tr("분리하지 못했습니다: %1").arg(Error));
+            hc::ui::MessageDialog::warning(this, tr("데이터베이스 분리"), tr("분리하지 못했습니다: %1").arg(Error));
             return;
         }
         readSchema();
@@ -1298,7 +1298,7 @@ namespace hc::sqlite
             else Errors.append(QStringLiteral("%1 — %2").arg(Table->Title(), Error));
         }
         if (Wrote) dataWritten();
-        if (!Errors.isEmpty()) QMessageBox::warning(this, tr("커밋"), tr("쓰지 못한 변경이 있습니다. 보류 편집은 그대로 남아 있습니다.\n\n%1").arg(Errors.join(QLatin1Char('\n'))));
+        if (!Errors.isEmpty()) hc::ui::MessageDialog::warning(this, tr("커밋"), tr("쓰지 못한 변경이 있습니다. 보류 편집은 그대로 남아 있습니다.\n\n%1").arg(Errors.join(QLatin1Char('\n'))));
         emit StateChanged();
         return Errors.isEmpty();
     }
@@ -1309,7 +1309,7 @@ namespace hc::sqlite
         for (auto* Work : works_)
             if (auto* Query = qobject_cast<QueryTab*>(Work); Query && Query->InTransaction()) {
                 QString Error;
-                if (!Query->EndTransaction(true, Blocking, &Error)) { QMessageBox::warning(this, tr("커밋"), Error); return false; }
+                if (!Query->EndTransaction(true, Blocking, &Error)) { hc::ui::MessageDialog::warning(this, tr("커밋"), Error); return false; }
             }
         tablesAfterCommit_ = false;
         return commitTables();
@@ -1361,9 +1361,9 @@ namespace hc::sqlite
     bool DocumentView::structureBlocked()
     {
         // 구조를 바꾸기 전에 커밋하지 않은 편집 · 열린 트랜잭션을 정리한다(재작성이 쓰기 잠금을 얻어야 한다).
-        if (IsReadOnly()) { QMessageBox::information(this, tr("구조 바꾸기"), tr("읽기 전용으로 연 데이터베이스입니다.")); return true; }
+        if (IsReadOnly()) { hc::ui::MessageDialog::information(this, tr("구조 바꾸기"), tr("읽기 전용으로 연 데이터베이스입니다.")); return true; }
         if (!HasPending()) return false;
-        QMessageBox::information(this, tr("구조 바꾸기"), tr("커밋하지 않은 변경이 %1건 있습니다. 먼저 커밋(Ctrl+S)하거나 되돌린 뒤 구조를 바꾸세요.").arg(PendingTotal()));
+        hc::ui::MessageDialog::information(this, tr("구조 바꾸기"), tr("커밋하지 않은 변경이 %1건 있습니다. 먼저 커밋(Ctrl+S)하거나 되돌린 뒤 구조를 바꾸세요.").arg(PendingTotal()));
         return true;
     }
 
@@ -1398,7 +1398,7 @@ namespace hc::sqlite
         const bool Column = !Target.table_.isEmpty();
         if (!Column && Target.kind_ != QLatin1String("table")) {
             if (!Target.kind_.isEmpty() && Target.kind_ != QLatin1String("db") && Target.kind_ != QLatin1String("grp"))
-                QMessageBox::information(this, tr("이름 바꾸기"), tr("SQLite 는 뷰 · 색인 · 트리거의 이름을 바꾸지 못합니다. DDL 을 고쳐 다시 만드세요."));
+                hc::ui::MessageDialog::information(this, tr("이름 바꾸기"), tr("SQLite 는 뷰 · 색인 · 트리거의 이름을 바꾸지 못합니다. DDL 을 고쳐 다시 만드세요."));
             return false;
         }
         if (structureBlocked()) return false;
@@ -1413,7 +1413,7 @@ namespace hc::sqlite
                                 : QStringLiteral("ALTER TABLE %1 RENAME TO %2").arg(Qualified, QuoteIdentifier(NewName));
         stopCounting();
         QString Error;
-        if (!db_->Exec(Sql, &Error)) { QMessageBox::warning(this, tr("이름 바꾸기"), Error); startCounting(); return false; }
+        if (!db_->Exec(Sql, &Error)) { hc::ui::MessageDialog::warning(this, tr("이름 바꾸기"), Error); startCounting(); return false; }
         dataWritten();
         return true;
     }
@@ -1456,11 +1456,11 @@ namespace hc::sqlite
         const auto Database = Target.database_.isEmpty() ? QStringLiteral("main") : Target.database_;
         const auto Sql = QStringLiteral("DELETE FROM %1").arg(Qualified(Database, Target.name_));
         const auto Count = CountRows(*db_, Database, Target.name_);
-        if (QMessageBox::warning(this, tr("테이블 비우기"), tr("%1 의 행 %2개를 모두 지웁니다. 되돌릴 수 없습니다.\n\n%3;").arg(Target.name_, QLocale().toString(Count), Sql),
+        if (hc::ui::MessageDialog::warning(this, tr("테이블 비우기"), tr("%1 의 행 %2개를 모두 지웁니다. 되돌릴 수 없습니다.\n\n%3;").arg(Target.name_, QLocale().toString(Count), Sql),
                 QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes) return false;
         stopCounting();
         QString Error;
-        if (!db_->Exec(Sql, &Error)) { QMessageBox::warning(this, tr("테이블 비우기"), Error); startCounting(); return false; }
+        if (!db_->Exec(Sql, &Error)) { hc::ui::MessageDialog::warning(this, tr("테이블 비우기"), Error); startCounting(); return false; }
         dataWritten();
         return true;
     }
@@ -1478,11 +1478,11 @@ namespace hc::sqlite
         };
         const auto Sql = Column ? QStringLiteral("ALTER TABLE %1 DROP COLUMN %2").arg(Name(Target.table_), QuoteIdentifier(Target.name_))
                                 : QStringLiteral("DROP %1 %2").arg(Kinds.value(Target.kind_), Name(Target.name_));
-        if (QMessageBox::warning(this, tr("삭제"), tr("%1 을(를) 지웁니다. 되돌릴 수 없습니다.\n\n%2;").arg(Column ? Target.table_ + QLatin1Char('.') + Target.name_ : Target.name_, Sql),
+        if (hc::ui::MessageDialog::warning(this, tr("삭제"), tr("%1 을(를) 지웁니다. 되돌릴 수 없습니다.\n\n%2;").arg(Column ? Target.table_ + QLatin1Char('.') + Target.name_ : Target.name_, Sql),
                 QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes) return false;
         stopCounting();
         QString Error;
-        if (!db_->Exec(Sql, &Error)) { QMessageBox::warning(this, tr("삭제"), Error); startCounting(); return false; }
+        if (!db_->Exec(Sql, &Error)) { hc::ui::MessageDialog::warning(this, tr("삭제"), Error); startCounting(); return false; }
         dataWritten();
         return true;
     }
@@ -1603,8 +1603,8 @@ namespace hc::sqlite
         const auto Chosen = Dialog.Request();
         const auto Result = Export(Chosen);
         if (Result.canceled_) return false;
-        if (!Result.ok_) { QMessageBox::warning(this, tr("내보내기"), Result.error_); return false; }
-        QMessageBox::information(this, tr("내보내기"), tr("%1행을 내보냈습니다.\n%2").arg(QLocale().toString(Result.rows_), QDir::toNativeSeparators(Chosen.path_)));
+        if (!Result.ok_) { hc::ui::MessageDialog::warning(this, tr("내보내기"), Result.error_); return false; }
+        hc::ui::MessageDialog::information(this, tr("내보내기"), tr("%1행을 내보냈습니다.\n%2").arg(QLocale().toString(Result.rows_), QDir::toNativeSeparators(Chosen.path_)));
         return true;
     }
 
@@ -1631,8 +1631,8 @@ namespace hc::sqlite
         const auto Request = Dialog.Request();
         const auto Result = Import(Dialog.Source(), Request);
         if (Result.canceled_) return false;
-        if (!Result.ok_) { QMessageBox::warning(this, tr("가져오기"), Result.error_); return false; }
-        QMessageBox::information(this, tr("가져오기"), tr("%1 에 %2행을 넣었습니다.").arg(Request.table_, QLocale().toString(Result.rows_)));
+        if (!Result.ok_) { hc::ui::MessageDialog::warning(this, tr("가져오기"), Result.error_); return false; }
+        hc::ui::MessageDialog::information(this, tr("가져오기"), tr("%1 에 %2행을 넣었습니다.").arg(Request.table_, QLocale().toString(Result.rows_)));
         OpenObject(QStringLiteral("main"), Request.table_);
         return true;
     }
@@ -1680,10 +1680,10 @@ namespace hc::sqlite
 
     bool DocumentView::showEncryptDialog(QWidget* Parent)
     {
-        if (Runtime::See() != SeeState::Available) { QMessageBox::warning(Parent, tr("암호화"), Runtime::SeeText(Runtime::See())); return false; }
-        if (IsReadOnly()) { QMessageBox::information(Parent, tr("암호화"), tr("읽기 전용으로 열었습니다. 암호화를 바꾸려면 쓰기로 다시 여세요.")); return false; }
+        if (Runtime::See() != SeeState::Available) { hc::ui::MessageDialog::warning(Parent, tr("암호화"), Runtime::SeeText(Runtime::See())); return false; }
+        if (IsReadOnly()) { hc::ui::MessageDialog::information(Parent, tr("암호화"), tr("읽기 전용으로 열었습니다. 암호화를 바꾸려면 쓰기로 다시 여세요.")); return false; }
         if (HasPending()) {
-            if (QMessageBox::question(Parent, tr("암호화"), tr("커밋하지 않은 변경이 %1건 있습니다. 먼저 커밋할까요?").arg(PendingTotal()),
+            if (hc::ui::MessageDialog::question(Parent, tr("암호화"), tr("커밋하지 않은 변경이 %1건 있습니다. 먼저 커밋할까요?").arg(PendingTotal()),
                     QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Yes) != QMessageBox::Yes || !commitAll(true)) return false;
         }
         SeeEncryptDialog Dialog(path_, encrypted_, keyFormat_, queryPreferences_.seeFormat_, queryPreferences_.backupBeforeRekey_, Parent);
@@ -1692,7 +1692,7 @@ namespace hc::sqlite
         QString Error;
         const bool Ok = ChangeEncryption(Dialog.Chosen(), Key, Dialog.Format(), Dialog.Backup(), &Error);
         WipeKey(Key);
-        if (!Ok) QMessageBox::warning(Parent, tr("암호화"), Error);
+        if (!Ok) hc::ui::MessageDialog::warning(Parent, tr("암호화"), Error);
         return Ok;
     }
 
@@ -1700,7 +1700,7 @@ namespace hc::sqlite
     {
         DatabaseInfoDialog Dialog(*db_, [this](QString* Error) { return openWorker(Error); }, path_, [this] {
             if (!HasPending()) return true;
-            if (QMessageBox::question(this, QStringLiteral("VACUUM"), tr("커밋하지 않은 변경이 %1건 있습니다. 먼저 커밋할까요?").arg(PendingTotal()),
+            if (hc::ui::MessageDialog::question(this, QStringLiteral("VACUUM"), tr("커밋하지 않은 변경이 %1건 있습니다. 먼저 커밋할까요?").arg(PendingTotal()),
                     QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Yes) != QMessageBox::Yes) return false;
             return commitAll(true);
         }, IsReadOnly(), this);
@@ -1764,7 +1764,7 @@ namespace hc::sqlite
         if (Id == QLatin1String("sqlite.attach")) { attachDatabase(); return true; }
         if (Id == QLatin1String("sqlite.commit")) return Commit();
         if (Id == QLatin1String("sqlite.rollback")) {
-            if (QMessageBox::question(this, tr("롤백"), tr("커밋하지 않은 변경 %1건을 버릴까요? 열린 트랜잭션은 롤백하고 표의 보류 편집은 되돌립니다.").arg(PendingTotal()),
+            if (hc::ui::MessageDialog::question(this, tr("롤백"), tr("커밋하지 않은 변경 %1건을 버릴까요? 열린 트랜잭션은 롤백하고 표의 보류 편집은 되돌립니다.").arg(PendingTotal()),
                     QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes) return false;
             rollbackAll(false);
             return true;

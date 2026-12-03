@@ -30,6 +30,7 @@
 #include <QSpinBox>
 #include <QScrollArea>
 #include <QLabel>
+#include <QTextEdit>
 #include <QListView>
 #include <QInputMethodEvent>
 
@@ -257,6 +258,40 @@ private slots:
         }
         QVERIFY(QFileInfo::exists(Temp.filePath("sample.txt")));
     }
+    void messageFrameSurvivesStyleChange()
+    {
+        for (const auto Kind : {QMessageBox::Warning, QMessageBox::Information, QMessageBox::Critical, QMessageBox::Question}) {
+            hc::ui::MessageDialog Box(Kind, tr("Open folder"), tr("Connection failed"), QMessageBox::Retry | QMessageBox::Cancel);
+            Box.setInformativeText(tr("Check the connection and try again."));
+            Box.setDetailedText(tr("Network path unavailable"));
+            Box.setDefaultButton(QMessageBox::Cancel);
+            Box.open();
+            QVERIFY(QTest::qWaitForWindowExposed(&Box));
+            auto* Header = Box.findChild<QWidget*>("hc.dialog.header");
+            auto* Label = Box.findChild<QLabel*>("qt_msgbox_label");
+            auto* Icon = Box.findChild<QLabel*>("qt_msgboxex_icon_label");
+            auto* Details = Box.findChild<QTextEdit*>();
+            QVERIFY(Header && Label && Icon && Details);
+            QAbstractButton* Toggle = nullptr;
+            for (auto* Button : Box.buttons())
+                if (Box.buttonRole(Button) == QMessageBox::ActionRole) Toggle = Button;
+            QVERIFY(Toggle);
+            for (const bool Expanded : {false, true, false}) {
+                if (Details->isVisible() != Expanded) Toggle->click();
+                QEvent Change(QEvent::StyleChange);
+                QApplication::sendEvent(&Box, &Change);
+                QCoreApplication::processEvents();
+                QVERIFY(qobject_cast<QVBoxLayout*>(Box.layout()));
+                QVERIFY(Header->mapTo(&Box, QPoint(0, Header->height())).y() <= Label->mapTo(&Box, QPoint()).y());
+                QVERIFY(!Icon->isVisible());
+                QCOMPARE(Details->isVisible(), Expanded);
+                QCOMPARE(Box.defaultButton(), Box.button(QMessageBox::Cancel));
+            }
+            Box.button(QMessageBox::Retry)->click();
+            QCOMPARE(Box.clickedButton(), Box.button(QMessageBox::Retry));
+        }
+    }
+
     void standardMessageLetters()
     {
         for (const auto Key : {Qt::Key_Y, Qt::Key_N, Qt::Key_C}) {

@@ -8,6 +8,7 @@
 /// 기타 헤더파일
 
 /// 고유 라이브러리
+#include "UniqueLibs/qtMessageDialog.hpp"
 #include "sqliteCellDelegate.hpp"
 #include "sqliteConnection.hpp"
 #include "sqliteGlyphs.hpp"
@@ -41,7 +42,6 @@
 #include <QLabel>
 #include <QListWidget>
 #include <QLocale>
-#include <QMessageBox>
 #include <QPushButton>
 #include <QSaveFile>
 #include <QStackedWidget>
@@ -608,7 +608,7 @@ namespace hc::sqlite
             if (IsUnboundedWrite(Statements.last().sql_)) Unbounded.append(Summary(Statements.last().sql_, 60));
         }
         // WHERE 없는 UPDATE · DELETE 는 모든 행을 바꾼다. 실행 전에 확인한다(설계 6.3).
-        if (preferences_.confirmUnbounded_ && !Unbounded.isEmpty() && QMessageBox::question(top_, tr("모든 행 바꾸기"),
+        if (preferences_.confirmUnbounded_ && !Unbounded.isEmpty() && hc::ui::MessageDialog::question(top_, tr("모든 행 바꾸기"),
                 tr("WHERE 없는 UPDATE · DELETE 가 있습니다. 테이블의 모든 행이 바뀌고 되돌릴 수 없습니다.\n\n%1\n\n실행할까요?").arg(Unbounded.join(QLatin1Char('\n'))),
                 QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes) return;
         // 트랜잭션 안에서 실행할 수 없는 문(VACUUM · ATTACH · DETACH)은 열린 트랜잭션을 먼저 커밋할지 묻는다(설계 6.3).
@@ -616,7 +616,7 @@ namespace hc::sqlite
         if (inTransaction_)
             for (const auto& Each : Statements)
                 if (QueryRunner::NonTransactional(Each.sql_)) {
-                    if (QMessageBox::question(top_, tr("먼저 커밋"), tr("%1 은(는) 트랜잭션 안에서 실행할 수 없습니다. 열린 트랜잭션을 먼저 커밋할까요?").arg(Summary(Each.sql_, 40)),
+                    if (hc::ui::MessageDialog::question(top_, tr("먼저 커밋"), tr("%1 은(는) 트랜잭션 안에서 실행할 수 없습니다. 열린 트랜잭션을 먼저 커밋할까요?").arg(Summary(Each.sql_, 40)),
                             QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Yes) != QMessageBox::Yes) return;
                     CommitFirst = true;
                     break;

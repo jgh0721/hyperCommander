@@ -8,6 +8,7 @@
 /// 기타 헤더파일
 
 /// 고유 라이브러리
+#include "UniqueLibs/qtMessageDialog.hpp"
 
 /// 공통 라이브러리
 
@@ -31,7 +32,6 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QLocale>
-#include <QMessageBox>
 #include <QPushButton>
 #include <QTreeWidget>
 #include <QVBoxLayout>
@@ -196,7 +196,7 @@ namespace hc::sqlite
         connect(remove_, &QPushButton::clicked, this, [this] { RemoveSelected(true); });
         connect(clean_, &QPushButton::clicked, this, [this] {
             const int Removed = RemoveMissing();
-            QMessageBox::information(this, tr("없는 파일 정리"), Removed > 0 ? tr("없는 파일의 키 %1개를 지웠습니다. 연결 안 된 네트워크 경로는 그대로 둡니다.").arg(Removed)
+            hc::ui::MessageDialog::information(this, tr("없는 파일 정리"), Removed > 0 ? tr("없는 파일의 키 %1개를 지웠습니다. 연결 안 된 네트워크 경로는 그대로 둡니다.").arg(Removed)
                                                                              : tr("지울 항목이 없습니다. 연결 안 된 네트워크 경로는 정리하지 않습니다."));
         });
         connect(clear_, &QPushButton::clicked, this, [this] { RemoveAll(true); });
@@ -252,7 +252,7 @@ namespace hc::sqlite
         const auto Entry = store_.Find(Path);
         auto Key = Entry ? RevealKey(Entry->protected_) : QByteArray();
         if (Key.isEmpty()) {
-            QMessageBox::warning(this, tr("키 보기"), tr("키를 풀지 못했습니다. 다른 사용자 계정이나 다른 PC 에서 저장한 키일 수 있습니다."));
+            hc::ui::MessageDialog::warning(this, tr("키 보기"), tr("키를 풀지 못했습니다. 다른 사용자 계정이나 다른 PC 에서 저장한 키일 수 있습니다."));
             return;
         }
         auto* Dialog = new QDialog(this);
@@ -280,7 +280,7 @@ namespace hc::sqlite
     {
         const auto Current = selectedPath();
         if (Current.isEmpty() || Path.isEmpty()) return;
-        if (!store_.ChangePath(Current, Path)) QMessageBox::warning(this, tr("경로 바꾸기"), tr("키 저장소에 쓰지 못했습니다."));
+        if (!store_.ChangePath(Current, Path)) hc::ui::MessageDialog::warning(this, tr("경로 바꾸기"), tr("키 저장소에 쓰지 못했습니다."));
         Refresh();
         emit Changed();
     }
@@ -289,7 +289,7 @@ namespace hc::sqlite
     {
         const auto Path = selectedPath();
         if (Path.isEmpty()) return;
-        if (Ask && QMessageBox::question(this, tr("키 삭제"), tr("%1 의 저장한 키를 지울까요? 다음에 열 때 키를 다시 넣어야 합니다.").arg(QFileInfo(Path).fileName()),
+        if (Ask && hc::ui::MessageDialog::question(this, tr("키 삭제"), tr("%1 의 저장한 키를 지울까요? 다음에 열 때 키를 다시 넣어야 합니다.").arg(QFileInfo(Path).fileName()),
                                          QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes) return;
         store_.Remove(Path);
         Refresh();
@@ -308,7 +308,7 @@ namespace hc::sqlite
     {
         const auto Count = store_.Entries().size();
         if (Count == 0) return;
-        if (Ask && QMessageBox::warning(this, tr("모두 삭제"), tr("저장한 키 %1개를 모두 지울까요? 되돌릴 수 없습니다.").arg(Count),
+        if (Ask && hc::ui::MessageDialog::warning(this, tr("모두 삭제"), tr("저장한 키 %1개를 모두 지울까요? 되돌릴 수 없습니다.").arg(Count),
                                         QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes) return;
         store_.RemoveAll();
         Refresh();

@@ -8,6 +8,7 @@
 /// 기타 헤더파일
 
 /// 고유 라이브러리
+#include "UniqueLibs/qtMessageDialog.hpp"
 #include "sqliteConnection.hpp"
 #include "sqliteCellDelegate.hpp"
 #include "sqliteGlyphs.hpp"
@@ -33,7 +34,6 @@
 #include <QLineEdit>
 #include <QListWidget>
 #include <QLocale>
-#include <QMessageBox>
 #include <QPushButton>
 #include <QSplitter>
 #include <QStackedWidget>
@@ -431,7 +431,7 @@ namespace hc::sqlite
         bool Marking = false;
         for (const int Row : Rows)
             Marking |= model_->index(Row, 0).data(PendingRole).toInt() != int(TableModel::PendingState::Deleted);
-        if (Marking && confirmDelete_ && QMessageBox::question(grid_, tr("행 삭제"),
+        if (Marking && confirmDelete_ && hc::ui::MessageDialog::question(grid_, tr("행 삭제"),
                 tr("고른 행 %1개를 지우기로 표시할까요? 커밋할 때 파일에서 지웁니다.").arg(Rows.size()), QMessageBox::Yes | QMessageBox::No, QMessageBox::Yes) != QMessageBox::Yes)
             return false;
         model_->ToggleDelete(Rows);
