@@ -43,6 +43,10 @@ namespace hc::ui
             }
         }
         QString Summary() const { return recovery_.isEmpty() ? description_ : description_ + '\n' + recovery_; }
+        QString MessageWithCode() const
+        {
+            return code_.isEmpty() ? description_ : QObject::tr("오류: %1\n(%2)").arg(description_.simplified(), code_);
+        }
         QString Details() const
         {
             if (code_.isEmpty()) return {};

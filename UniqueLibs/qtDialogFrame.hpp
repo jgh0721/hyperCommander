@@ -4,11 +4,16 @@
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QHBoxLayout>
+#include <QImage>
 #include <QLayout>
 #include <QPainter>
 #include <QPushButton>
+#include <QScopeGuard>
+#include <QStyle>
 #include <QTimer>
 #include <QVBoxLayout>
+#include <qt_windows.h>
+#include <shellapi.h>
 
 #include <fmstyle/StyleProps.h>
 #include <fmstyle/ThemeManager.h>
@@ -154,6 +159,19 @@ inline void MoveToFooter( QHBoxLayout* Footer, QWidget* Buttons, bool Primary = 
             if( Role == QDialogButtonBox::AcceptRole || Role == QDialogButtonBox::YesRole ) { fm::style::setButtonRole( Button, fm::style::ButtonRole::Primary ); break; }
         }
     } else if( Primary ) fm::style::setButtonRole( Buttons, fm::style::ButtonRole::Primary );
+}
+
+/// Uses the Windows UAC shield as a button icon so the outline can show keyboard focus.
+inline void SetElevationButtonIcon( QPushButton* Button )
+{
+    SHSTOCKICONINFO Stock{};
+    Stock.cbSize = sizeof(Stock);
+    const auto Release = qScopeGuard([&] { if (Stock.hIcon) DestroyIcon(Stock.hIcon); });
+    QIcon Icon;
+    if (SUCCEEDED(SHGetStockIconInfo(SIID_SHIELD, SHGSI_ICON, &Stock)) && Stock.hIcon)
+        Icon = QIcon(QPixmap::fromImage(QImage::fromHICON(Stock.hIcon)));
+    if (Icon.isNull()) Icon = Button->style()->standardIcon(QStyle::SP_VistaShield, nullptr, Button);
+    Button->setIcon(Icon);
 }
 
 /// Wraps a dialog whose button box is already in its layout: header + body + footer with that box.

@@ -4857,9 +4857,12 @@ private slots:
                 auto* Toggle = Popup->findChild<QToolButton*>("hc.jobs.errorDetails.toggle");
                 auto* Details = Popup->findChild<QLabel*>("hc.jobs.errorDetails.text");
                 QVERIFY(!Toggle && Details && Details->isVisibleTo(Popup));
-                QCOMPARE(Details->text(), hc::ui::DescribeError(QStringLiteral("win32:5")).description_.simplified() + " (win32:5)");
-                QVERIFY(!Details->wordWrap()); QVERIFY(!Details->text().contains('\n'));
-                QCOMPARE(Details->toolTip(), Details->text());
+                QCOMPARE(Details->text(), QStringLiteral("오류: %1\n(win32:5)").arg(hc::ui::DescribeWin32Error(ERROR_ACCESS_DENIED).description_.simplified()));
+                QVERIFY(Details->wordWrap());
+                for (const auto Choice : {InteractionChoice::Elevate, InteractionChoice::ElevateAll}) {
+                    auto* Button = ChoiceButton(Choice);
+                    QVERIFY(Button && !Button->icon().isNull());
+                }
             }
             for (const auto Width : {520, 760}) {
                 Popup->resize(Width, Popup->height()); QTest::qWait(30);

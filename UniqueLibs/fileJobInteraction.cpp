@@ -11,7 +11,6 @@
 /// 고유 라이브러리
 #include "fileIconService.hpp"
 #include "fileBatchOperations.hpp"
-#include "commonLibs/Qt/elidedLabel.hpp"
 
 /// 플랫폼/프레임워크 헤더파일
 #include <QCheckBox>
@@ -166,28 +165,31 @@ namespace hc::ui
             for (const auto* Prefix : {"delete-failure:", "file-in-use:"})
                 if (Code.startsWith(QLatin1String(Prefix))) Code.remove(0, qsizetype(qstrlen(Prefix)));
             const auto Presented = DescribeError(Code);
-            messageText_.replace(Presented.Text(), Presented.Summary());
+            if (!Code.isEmpty()) {
+                ErrorDetails = Presented.MessageWithCode();
+                messageText_.replace(Presented.Text(), Presented.recovery_);
+            }
             if (snapshot_.metadata_.kind_ == JobKind::MakeLink) {
-                // Keep the native description in the wrapping body; the footer must not
-                // hide the diagnostic code behind an elided path or translated message.
-                messageText_ = Presented.Summary();
+                messageText_ = Presented.recovery_;
                 if (Presented.domain_ == ErrorDomain::Win32
                     && Presented.nativeCode_ == ERROR_CLOUD_FILE_INCOMPATIBLE_HARDLINKS)
                     messageText_ += tr("\n클라우드 동기화 정책과 호환되지 않는 하드링크입니다. 작업을 취소한 뒤 소프트링크를 선택하거나, 동기화 서비스가 허용하는 위치를 사용하세요.");
-                ErrorDetails = tr("오류 코드: %1").arg(Presented.code_);
-            } else ErrorDetails = tr("%1 (%2)").arg(Presented.description_.simplified(), Presented.code_);
+            }
         }
         auto* Layout = new QVBoxLayout(this); Layout->setSpacing(16); Layout->setAlignment(Qt::AlignTop);
         heading_ = new QLabel(headingText_, this); heading_->setObjectName("hc.jobs.interaction.heading"); heading_->setWordWrap(true); heading_->setTextFormat(Qt::PlainText);
         auto HeadingFont = Font; HeadingFont.setWeight(QFont::DemiBold); heading_->setFont(HeadingFont); Layout->addWidget(heading_);
-        message_ = new QLabel(messageText_, this); message_->setWordWrap(true); message_->setTextFormat(Qt::PlainText); Layout->addWidget(message_);
+        if (!ErrorDetails.isEmpty()) {
+            auto* Text = new QLabel(ErrorDetails, this); Text->setObjectName("hc.jobs.errorDetails.text");
+            Text->setTextFormat(Qt::PlainText); Text->setWordWrap(true);
+            Text->setTextInteractionFlags(Qt::TextSelectableByMouse); Text->setFocusPolicy(Qt::NoFocus);
+            Layout->addWidget(Text);
+        }
+        message_ = new QLabel(messageText_.trimmed(), this); message_->setWordWrap(true); message_->setTextFormat(Qt::PlainText);
+        Layout->addWidget(message_); message_->setVisible(!message_->text().isEmpty());
         content_ = new QWidget(this); body_ = new QVBoxLayout(content_); body_->setContentsMargins(0, 0, 0, 0); body_->setSpacing(14); Layout->addWidget(content_);
         if (!Source.empty()) endpoint(tr("원본"), Source, "source");
         if (!Destination.empty() && Source != Destination) endpoint(tr("대상"), Destination, "destination");
-        if (!ErrorDetails.isEmpty()) {
-            auto* Text = new hc::qt::ElidedLabel(content_); Text->setObjectName("hc.jobs.errorDetails.text");
-            Text->SetText(ErrorDetails); Text->SetElideMode(Qt::ElideMiddle); body_->addWidget(Text);
-        }
         if (snapshot_.progress_.plannedItems_ && Kind == InteractionKind::DeleteConfirmation) {
             auto* Count = new QLabel(tr("선택한 항목 %1개").arg(*snapshot_.progress_.plannedItems_), content_); body_->addWidget(Count);
         }
@@ -299,8 +301,12 @@ namespace hc::ui
             const auto Name = "hc.jobs.choice." + std::to_string(int(Choice));
             auto* Button = addButton(Row, Text, Name.c_str(), [this, Choice] { choose(Choice); });
             const auto Kind = snapshot_.interaction_->kind_;
+            if (Choice == InteractionChoice::Elevate || Choice == InteractionChoice::ElevateAll) {
+                SetElevationButtonIcon(Button);
+                Button->setMinimumWidth(qMax(Button->minimumWidth(), Button->sizeHint().width()));
+            }
             static_cast<ActionButton*>(Button)->SetCaution(Choice == InteractionChoice::Replace || Choice == InteractionChoice::ReplaceAll
-                || Choice == InteractionChoice::Elevate || Choice == InteractionChoice::ElevateAll || Choice == InteractionChoice::ConfirmAll
+                || Choice == InteractionChoice::ConfirmAll
                 || (Choice == InteractionChoice::Confirm && (Kind == InteractionKind::ReadOnlyRemoval || Kind == InteractionKind::DeleteConfirmation)));
             return Button;
         };

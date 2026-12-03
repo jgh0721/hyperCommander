@@ -1,5 +1,6 @@
 ﻿#pragma once
 
+#include "errorPresentation.hpp"
 #include "qtDialogFrame.hpp"
 
 #include <QCoreApplication>
@@ -116,6 +117,11 @@ private:
     {
         framed_ = true;
         if( objectName().isEmpty() ) setObjectName( QStringLiteral( "hc.messageDialog" ) );
+        const auto Text = text();
+        if (Text.startsWith(QLatin1String("win32:")) || Text.startsWith(QLatin1String("hresult:"))) {
+            const auto Error = DescribeError(Text);
+            if (Error.nativeCode_) setText(Error.MessageWithCode());
+        }
         fm::ui::glyph::Glyph Glyph = fm::ui::glyph::Info; auto Tone = fm::ui::DialogHeader::Info;
         if( icon() == Warning ) { Glyph = fm::ui::glyph::Warning; Tone = fm::ui::DialogHeader::Warn; }
         else if( icon() == Critical ) { Glyph = fm::ui::glyph::Warning; Tone = fm::ui::DialogHeader::Danger; }

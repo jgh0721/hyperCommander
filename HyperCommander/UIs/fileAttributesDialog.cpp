@@ -157,6 +157,7 @@ namespace hc::ui
                 .arg(QDir::toNativeSeparators(QString::fromStdString(Question->first.locator_.root_)), Question->second ? tr("하위 항목을 조회할 권한이 없습니다.") : tr("이 항목의 속성을 변경할 권한이 없습니다.")), QMessageBox::NoButton, this);
         Box.setTextFormat(Qt::PlainText);
         auto* Elevate = Box.addButton(tr("관리자로 계속"), QMessageBox::AcceptRole);
+        hc::ui::SetElevationButtonIcon(Elevate);
         auto* Skip = Box.addButton(tr("건너뛰기"), QMessageBox::RejectRole);
         auto* Stop = Box.addButton(tr("작업 중단"), QMessageBox::DestructiveRole);
         Box.setDefaultButton(Skip); Box.exec();

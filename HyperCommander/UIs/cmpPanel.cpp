@@ -321,6 +321,7 @@ void CmpPanel::materializeTab(int Index)
             && hc::settings::AppSettings().Read(hc::settings::Section::Options).toObject()["allowElevation"].toBool(hc::defaults::DefaultValue("options/allowElevation").toBool())) {
             Elevate = Dialog->addButton(tr("관리자 권한으로 재시도"), QMessageBox::ActionRole);
             Elevate->setObjectName("hc.navigationElevate");
+            hc::ui::SetElevationButtonIcon(Elevate);
             Dialog->setInformativeText(Dialog->informativeText() + tr("\nUAC 승인 후 이 탭에서 현재 폴더와 하위 폴더의 목록을 관리자 권한으로 조회합니다. 해당 범위를 벗어나거나 탭을 닫으면 조회 권한을 종료합니다."));
         }
         // QMessageBox recalculates its fixed size on show. Keep a readable

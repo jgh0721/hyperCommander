@@ -261,7 +261,7 @@ private slots:
     void messageFrameSurvivesStyleChange()
     {
         for (const auto Kind : {QMessageBox::Warning, QMessageBox::Information, QMessageBox::Critical, QMessageBox::Question}) {
-            hc::ui::MessageDialog Box(Kind, tr("Open folder"), tr("Connection failed"), QMessageBox::Retry | QMessageBox::Cancel);
+            hc::ui::MessageDialog Box(Kind, tr("Open folder"), QStringLiteral("win32:1314"), QMessageBox::Retry | QMessageBox::Cancel);
             Box.setInformativeText(tr("Check the connection and try again."));
             Box.setDetailedText(tr("Network path unavailable"));
             Box.setDefaultButton(QMessageBox::Cancel);
@@ -272,6 +272,8 @@ private slots:
             auto* Icon = Box.findChild<QLabel*>("qt_msgboxex_icon_label");
             auto* Details = Box.findChild<QTextEdit*>();
             QVERIFY(Header && Label && Icon && Details);
+            const auto Error = hc::ui::DescribeWin32Error(ERROR_PRIVILEGE_NOT_HELD);
+            QCOMPARE(Label->text(), QStringLiteral("오류: %1\n(win32:1314)").arg(Error.description_.simplified()));
             QAbstractButton* Toggle = nullptr;
             for (auto* Button : Box.buttons())
                 if (Box.buttonRole(Button) == QMessageBox::ActionRole) Toggle = Button;
