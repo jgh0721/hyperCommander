@@ -97,11 +97,47 @@ DocumentSettingsDialog::DocumentSettingsDialog(QString Path, const QList<QAction
     for (int Row = 0; Row < List->count(); ++Row) List->item(Row)->setSizeHint(QSize(0, 30));
     auto* Pages = new QStackedWidget(this); Body->addWidget(List); Body->addWidget(Pages, 1); Layout->addLayout(Body, 1);
     connect(List, &QListWidget::currentRowChanged, Pages, &QStackedWidget::setCurrentIndex); List->setCurrentRow(0);
+    auto AddCategory = [Pages](const QString& Title, const QString& Subtitle, QWidget* BodyWidget) {
+        auto* Category = new QWidget(Pages);
+        auto* Column = new QVBoxLayout(Category);
+        Column->setContentsMargins(0, 0, 8, 0);
+        Column->setSpacing(12);
+        auto* Header = new fm::ui::DialogHeader(Category);
+        Header->setTitle(Title);
+        Header->setSubtitle(Subtitle);
+        Header->setSubtitleWrap(true);
+        Column->addWidget(Header);
+        Column->addWidget(BodyWidget, 1);
+        Pages->addWidget(Category);
+    };
+    auto ScrollBody = [](QScrollArea* Scroll) {
+        Scroll->setWidgetResizable(true);
+        Scroll->setFrameShape(QFrame::NoFrame);
+        auto* Content = new QWidget(Scroll);
+        auto* Column = new QVBoxLayout(Content);
+        Column->setContentsMargins(0, 0, 4, 0);
+        Column->setSpacing(12);
+        Scroll->setWidget(Content);
+        return Column;
+    };
     auto Page = [&](const QString& Title, const QString& Subtitle) {
-        auto* Scroll = new QScrollArea(Pages); Scroll->setWidgetResizable(true); Scroll->setFrameShape(QFrame::NoFrame);
-        auto* Content = new QWidget(Scroll); auto* Column = new QVBoxLayout(Content); Column->setContentsMargins(0, 0, 8, 0); Column->setSpacing(12);
-        auto* Header = new fm::ui::DialogHeader(Content); Header->setTitle(Title); Header->setSubtitle(Subtitle); Header->setSubtitleWrap(true); Column->addWidget(Header);
-        Scroll->setWidget(Content); Pages->addWidget(Scroll); return Column;
+        auto* Scroll = new QScrollArea(Pages);
+        AddCategory(Title, Subtitle, Scroll);
+        return ScrollBody(Scroll);
+    };
+    auto TabbedPage = [&](const QString& Title, const QString& Subtitle, const QString& Name) {
+        auto* Tabs = new QTabWidget(Pages);
+        Tabs->setObjectName(Name);
+        Tabs->setDocumentMode(true);
+        AddCategory(Title, Subtitle, Tabs);
+        return Tabs;
+    };
+    auto Tab = [&](QTabWidget* Tabs, const QString& Title) {
+        auto* Scroll = new QScrollArea(Tabs);
+        auto* Column = ScrollBody(Scroll);
+        Column->setContentsMargins(0, 12, 4, 0);
+        Tabs->addTab(Scroll, Title);
+        return Column;
     };
     auto Card = [](QVBoxLayout* Column, const QString& Title) {
         auto* Group = new QGroupBox(Title, Column->parentWidget()); auto* Form = new QFormLayout(Group);
@@ -262,7 +298,8 @@ DocumentSettingsDialog::DocumentSettingsDialog(QString Path, const QList<QAction
     for (const auto* Key : {"documentViews/recovery/retentionDays", "documentViews/recovery/maxMiB"})
         connect(qobject_cast<QComboBox*>(controls_[Key]), &QComboBox::currentIndexChanged, this, [this] { refreshRecoveryUsage(); });
     RecoveryColumn->addStretch();
-    auto* Text = Page(tr("텍스트 편집기"), tr("글꼴과 편집 화면, 들여쓰기·줄바꿈, 새 문서 저장과 외부 파일 변경 처리를 설정합니다."));
+    auto* TextTabs = TabbedPage(tr("텍스트 편집기"), tr("글꼴과 편집 화면, 들여쓰기·줄바꿈, 새 문서 저장과 외부 파일 변경 처리를 설정합니다."), "textViewerTabs");
+    auto* Text = Tab(TextTabs, tr("공통"));
     auto* FileSearch = Card(Text, tr("파일에서 찾기·바꾸기"));
     Combo(FileSearch, "documentViews/textView/findInFiles/openLocation", tr("열기 위치(&L)"), {tr("하단 패널"), tr("콘텐츠 탭 (기본)")}, {"bottom", "tab"});
     auto* Fonts = Card(Text, tr("글꼴"));
@@ -327,11 +364,7 @@ DocumentSettingsDialog::DocumentSettingsDialog(QString Path, const QList<QAction
     };
     MaskSpin("gamma", tr("글자 마스크 감마"), 3.0); MaskSpin("strength", tr("글자 마스크 강도"), 2.0);
     Text->addStretch();
-    // The text editor page sits after 공통 and 세션 · 복구.
-    auto* TextCommon = Pages->widget(2); Pages->removeWidget(TextCommon);
-    auto* TextTabs = new QTabWidget(Pages); TextTabs->setObjectName("textViewerTabs");
-    TextTabs->addTab(TextCommon, tr("공통")); TextTabs->addTab(createTextColorPage(), tr("색상"));
-    Pages->insertWidget(2, TextTabs);
+    populateTextColorPage(Tab(TextTabs, tr("색상")));
     Q_UNUSED(Actions);
     auto* ShortcutPage = Page(tr("단축키"), tr("명령이 동작하는 범위별로 단축키를 바꿉니다. 함께 동작할 수 있는 범위끼리만 충돌을 검사합니다."));
     auto* Diagnostics = new QLabel(this); Diagnostics->setObjectName("shortcutDiagnostics"); Diagnostics->setWordWrap(true); ShortcutPage->addWidget(Diagnostics);
@@ -473,12 +506,7 @@ DocumentSettingsDialog::DocumentSettingsDialog(QString Path, const QList<QAction
     // ── reStructuredText: 보기 · 미리보기 / 자동완성 · 언어 서버 / Python 환경 ──
     {
         const QString RstPrefix = "documentViews/rst/", RstFonts = RstPrefix + "previewFonts/";
-        auto* RstTabs = new QTabWidget(Pages); RstTabs->setObjectName("rstSettingsTabs");
-        auto RstPage = [&](const QString& Title) {
-            auto* Scroll = new QScrollArea(RstTabs); Scroll->setWidgetResizable(true); Scroll->setFrameShape(QFrame::NoFrame);
-            auto* Content = new QWidget(Scroll); auto* Column = new QVBoxLayout(Content); Column->setContentsMargins(8, 12, 8, 8); Column->setSpacing(12);
-            Scroll->setWidget(Content); RstTabs->addTab(Scroll, Title); return Column;
-        };
+        auto* RstTabs = TabbedPage(tr("reStructuredText"), tr("Sphinx 미리보기와 개요, 자동완성과 언어 서버, Python 환경을 설정합니다."), "rstSettingsTabs");
         auto RstSpin = [&](QFormLayout* Form, const QString& Key, const QString& Label, int Low, int High, int Step = 1) {
             auto* Field = new QSpinBox(this); Field->setRange(Low, High); Field->setSingleStep(Step); Field->setObjectName(Key);
             Field->setProperty("defaultValue", hc::defaults::edit::SettingValue(Key)); controls_[Key] = Field; Form->addRow(Label, Field); return Field;
@@ -490,7 +518,7 @@ DocumentSettingsDialog::DocumentSettingsDialog(QString Path, const QList<QAction
             return Field;
         };
         // 1) 보기 · 미리보기
-        auto* ViewPage = RstPage(tr("보기 · 미리보기"));
+        auto* ViewPage = Tab(RstTabs, tr("보기 · 미리보기"));
         auto* RstView = Card(ViewPage, tr("보기 · 개요"));
         Combo(RstView, RstPrefix + "viewerMode", tr("HyperViewer 기본 보기"), {tr("미리보기"), tr("소스")}, {"preview", "source"});
         Combo(RstView, RstPrefix + "editorMode", tr("HyperEditor 기본 보기"), {tr("나란히 보기"), tr("소스"), tr("미리보기")}, {"split", "source", "preview"});
@@ -543,7 +571,7 @@ DocumentSettingsDialog::DocumentSettingsDialog(QString Path, const QList<QAction
         ViewPage->addStretch(); QTimer::singleShot(0, this, UpdateRstFonts);
 
         // 2) 자동완성 · 언어 서버
-        auto* ServerPage = RstPage(tr("자동완성 · 언어 서버"));
+        auto* ServerPage = Tab(RstTabs, tr("자동완성 · 언어 서버"));
         auto* RstComplete = Card(ServerPage, tr("자동완성"));
         Check(RstComplete, RstPrefix + "completion/autoTrigger", tr("입력 중 자동으로 제안"));
         Check(RstComplete, RstPrefix + "completion/imagePreview", tr("경로 제안에 이미지 미리보기 표시"));
@@ -559,7 +587,7 @@ DocumentSettingsDialog::DocumentSettingsDialog(QString Path, const QList<QAction
         ServerPage->addStretch();
 
         // 3) Python 환경
-        auto* EnvPage = RstPage(tr("Python 환경"));
+        auto* EnvPage = Tab(RstTabs, tr("Python 환경"));
         auto* Environment = hc::rst::RstWorkspace()->pythonEnvironment();
         auto* RstState = Card(EnvPage, tr("상태"));
         const auto Value = [this, RstState](const QString& Label, const char* Name) {
@@ -658,21 +686,12 @@ DocumentSettingsDialog::DocumentSettingsDialog(QString Path, const QList<QAction
             RefreshEnvironment();
         });
         QTimer::singleShot(0, this, RefreshEnvironment);
-        // 머리글( 제목 · 설명 )은 다른 페이지와 같은 모양으로 탭 위에 둔다.
-        auto* RstHolder = new QWidget(Pages); auto* RstColumn = new QVBoxLayout(RstHolder); RstColumn->setContentsMargins(0, 0, 8, 0); RstColumn->setSpacing(12);
-        auto* RstHeader = new fm::ui::DialogHeader(RstHolder); RstHeader->setTitle(tr("reStructuredText"));
-        RstHeader->setSubtitle(tr("Sphinx 미리보기와 개요, 자동완성과 언어 서버, Python 환경을 설정합니다.")); RstHeader->setSubtitleWrap(true);
-        RstColumn->addWidget(RstHeader); RstColumn->addWidget(RstTabs, 1);
-        Pages->addWidget(RstHolder);
     }
     auto* ImagePage = Page(tr("이미지 뷰어"), tr("이미지와 코믹 읽기 설정을 관리합니다."));
-    auto* ComicCard = Card(ImagePage, tr("읽기 설정"));
+    auto* ComicCard = Card(ImagePage, tr("코믹"));
     Check(ComicCard, "documentViews/imageView/comic/coverAlone", tr("표지 단독"));
     Note(ComicCard, tr("코믹 보기에서 첫 쪽을 단독으로 표시합니다. 읽기 설정 메뉴에서 바꾼 값도 함께 저장됩니다."));
     ImagePage->addStretch();
-    auto* ImageContent = Pages->widget(Pages->count()-1); Pages->removeWidget(ImageContent);
-    auto* ImageTabs = new QTabWidget(Pages); ImageTabs->setObjectName("imageViewerTabs");
-    ImageTabs->addTab(ImageContent, tr("코믹")); Pages->addWidget(ImageTabs);
     // 탐색기 · 워크스페이스(설계 8.2). 표시 설정은 탐색기 ‘더 보기’ 메뉴에서 바꾼 값과 같은 키다.
     auto* ExplorerPage = Page(tr("탐색기 · 워크스페이스"), tr("탐색기 도구 창의 표시와 폴더를 워크스페이스로 열 때의 동작을 정합니다."));
     auto* ExplorerCard = Card(ExplorerPage, tr("탐색기"));
@@ -714,12 +733,7 @@ DocumentSettingsDialog::DocumentSettingsDialog(QString Path, const QList<QAction
     {
         const QString SqliteFont = "documentViews/sqlite/font/";
         const QString SqliteEditor = "documentViews/sqlite/editor/", SqliteRun = "documentViews/sqlite/run/";
-        auto* SqliteTabs = new QTabWidget(Pages); SqliteTabs->setObjectName("sqliteSettingsTabs");
-        auto SqlitePage = [&](const QString& Title) {
-            auto* Scroll = new QScrollArea(SqliteTabs); Scroll->setWidgetResizable(true); Scroll->setFrameShape(QFrame::NoFrame);
-            auto* Content = new QWidget(Scroll); auto* Column = new QVBoxLayout(Content); Column->setContentsMargins(8, 12, 8, 8); Column->setSpacing(12);
-            Scroll->setWidget(Content); SqliteTabs->addTab(Scroll, Title); return Column;
-        };
+        auto* SqliteTabs = TabbedPage(tr("SQLite"), tr("SQLite 데이터베이스 작업 창의 쿼리 편집기 · 글꼴 · 실행과 암호화(SEE)를 설정합니다. F3 · F4 작업 창과 Ctrl+Q 빠른 보기가 같은 값을 읽습니다."), "sqliteSettingsTabs");
         auto SqliteFamily = [&](QFormLayout* Form, const QString& Key, const QString& Label) {
             auto* Field = new QFontComboBox(this); Field->setObjectName(Key); Field->setProperty("defaultValue", hc::defaults::edit::SettingValue(Key));
             Field->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon); Field->setMinimumContentsLength(12);
@@ -729,7 +743,7 @@ DocumentSettingsDialog::DocumentSettingsDialog(QString Path, const QList<QAction
             auto* Field = new QSpinBox(this); Field->setRange(6, 72); Field->setObjectName(Key); Field->setSuffix(tr(" pt"));
             Field->setProperty("defaultValue", hc::defaults::edit::SettingValue(Key)); controls_[Key] = Field; Form->addRow(Label, Field); return Field;
         };
-        auto* EditorPage = SqlitePage(tr("편집기"));
+        auto* EditorPage = Tab(SqliteTabs, tr("편집기"));
         const QString SqliteCompletion = "documentViews/sqlite/completion/";
         auto* CompletionCard = Card(EditorPage, tr("자동 완성"));
         Check(CompletionCard, SqliteCompletion + "auto", tr("입력 중 자동으로 제안"));
@@ -749,7 +763,7 @@ DocumentSettingsDialog::DocumentSettingsDialog(QString Path, const QList<QAction
         Check(HighlightCard, SqliteEditor + "statementBar", tr("Ctrl+Enter 로 실행할 현재 문을 거터에 표시"));
         Note(HighlightCard, tr("글꼴은 ‘글꼴’ 탭에서 정합니다. 들여쓰기 · 줄 번호는 텍스트 편집기 설정을 따르고, 색은 텍스트 편집기 › 색상에서 언어를 SQL 로 고르면 바꿀 수 있습니다."));
         EditorPage->addStretch();
-        auto* FontPage = SqlitePage(tr("글꼴"));
+        auto* FontPage = Tab(SqliteTabs, tr("글꼴"));
         auto* EditorCard = Card(FontPage, tr("쿼리 편집기 글꼴"));
         Check(EditorCard, SqliteFont + "editorFollowText", tr("텍스트 편집기 글꼴 따르기"));
         auto* EditorFamily = SqliteFamily(EditorCard, SqliteFont + "editorFamily", tr("글꼴"));
@@ -796,7 +810,7 @@ DocumentSettingsDialog::DocumentSettingsDialog(QString Path, const QList<QAction
         for (auto* Toggle : {FollowText, MonoValues}) connect(Toggle, &QCheckBox::toggled, this, RefreshFonts);
         QTimer::singleShot(0, this, RefreshFonts);
         FontPage->addStretch();
-        auto* RunPage = SqlitePage(tr("실행 · 기록"));
+        auto* RunPage = Tab(SqliteTabs, tr("실행 · 기록"));
         auto* RunCard = Card(RunPage, tr("실행"));
         Combo(RunCard, SqliteRun + "currentScope", tr("Ctrl+Enter 실행 범위"), {tr("선택 영역, 없으면 현재 문"), tr("언제나 현재 문")}, {"selection", "statement"});
         Combo(RunCard, SqliteRun + "commitMode", tr("SQL 쓰기 커밋 모드"),
@@ -835,7 +849,7 @@ DocumentSettingsDialog::DocumentSettingsDialog(QString Path, const QList<QAction
         RunPage->addStretch();
         // 결과 · 편집(설계 6.2 · 6.4).
         const QString SqliteGrid = "documentViews/sqlite/grid/", SqliteEdit = "documentViews/sqlite/edit/", SqliteOpen = "documentViews/sqlite/open/";
-        auto* GridPage = SqlitePage(tr("결과 · 편집"));
+        auto* GridPage = Tab(SqliteTabs, tr("결과 · 편집"));
         auto* CellCard = Card(GridPage, tr("셀 표시"));
         {
             const auto Key = SqliteGrid + "nullText";
@@ -859,7 +873,7 @@ DocumentSettingsDialog::DocumentSettingsDialog(QString Path, const QList<QAction
         Note(EditCard, tr("표 편집은 저장하기 전까지 파일에 쓰지 않습니다. 구조 변경은 이 설정과 관계없이 언제나 SQL 미리보기를 먼저 보입니다."));
         GridPage->addStretch();
         // 열기(설계 3 · 9절).
-        auto* OpenPage = SqlitePage(tr("열기"));
+        auto* OpenPage = Tab(SqliteTabs, tr("열기"));
         auto* OpenCard = Card(OpenPage, tr("열기"));
         {
             QStringList Extensions;
@@ -883,7 +897,7 @@ DocumentSettingsDialog::DocumentSettingsDialog(QString Path, const QList<QAction
         Note(QuickCard, tr("빠른 보기는 언제나 읽기 전용으로 열고 키를 묻지 않습니다. 보이는 쪽(256행씩)만 읽습니다. SQL 실행과 편집은 F3 · F4 에서 합니다."));
         OpenPage->addStretch();
         // 암호화 (SEE): 위쪽 세그먼트로 ‘SEE 설정’ 과 ‘비밀번호 관리’(저장한 키, 설계 8.3)를 바꾼다(시안).
-        auto* SeeTab = SqlitePage(tr("암호화 (SEE)"));
+        auto* SeeTab = Tab(SqliteTabs, tr("암호화 (SEE)"));
         auto* SeeSegments = new fm::ui::SegmentedControl(QStringList{tr("SEE 설정"), tr("비밀번호 관리")}, this);
         SeeSegments->setObjectName("sqliteSeeSegments"); SeeSegments->setSegmentSize(fm::ui::SegmentedControl::Small);
         SeeTab->addWidget(SeeSegments, 0, Qt::AlignLeft);
@@ -927,23 +941,22 @@ DocumentSettingsDialog::DocumentSettingsDialog(QString Path, const QList<QAction
             StoreCard->addRow(tr("보호"), new QLabel(tr("Windows DPAPI — 이 PC 의 현재 사용자만 풀 수 있음"), this));
         }
         Note(StoreCard, tr("설정 파일과 ‘기존 설정 가져오기’ 에는 들어가지 않습니다. 다른 PC · 다른 사용자 계정으로 옮기면 키를 다시 넣어야 합니다. ‘키 보기’ 는 Windows 로그인 확인 뒤에만 보입니다. 이 목록의 삭제 · 정리는 바로 저장되며 ‘취소’ 로 되돌리지 않습니다."));
-        auto* SqliteHolder = new QWidget(Pages); auto* SqliteColumn = new QVBoxLayout(SqliteHolder); SqliteColumn->setContentsMargins(0, 0, 8, 0); SqliteColumn->setSpacing(12);
-        auto* SqliteHeader = new fm::ui::DialogHeader(SqliteHolder); SqliteHeader->setTitle(tr("SQLite"));
-        SqliteHeader->setSubtitle(tr("SQLite 데이터베이스 작업 창의 쿼리 편집기 · 글꼴 · 실행과 암호화(SEE)를 설정합니다. F3 · F4 작업 창과 Ctrl+Q 빠른 보기가 같은 값을 읽습니다.")); SqliteHeader->setSubtitleWrap(true);
-        SqliteColumn->addWidget(SqliteHeader); SqliteColumn->addWidget(SqliteTabs, 1);
-        Pages->addWidget(SqliteHolder);
     }
     auto* Footer = new QFrame(this); Footer->setObjectName("settingsFooter"); Footer->setFrameShape(QFrame::StyledPanel); fm::style::setFooter(Footer);
     auto* FooterRow = new QHBoxLayout(Footer); FooterRow->setContentsMargins(16, 8, 16, 8); FooterRow->setSpacing(8); Layout->addWidget(Footer);
+    auto* Defaults = new QPushButton(tr("기본값"), Footer);
+    Defaults->setObjectName("settingsDefaults");
+    Defaults->setAutoDefault(false);
+    FooterRow->addWidget(Defaults);
     error_ = new QLabel(Footer); error_->setObjectName("settingsError"); error_->setWordWrap(true); error_->setTextInteractionFlags(Qt::TextSelectableByMouse); FooterRow->addWidget(error_, 1);
-    auto* Buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Apply | QDialogButtonBox::Cancel | QDialogButtonBox::RestoreDefaults, Footer); Buttons->setObjectName("settingsButtons"); FooterRow->addWidget(Buttons);
+    auto* Buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Apply | QDialogButtonBox::Cancel, Footer); Buttons->setObjectName("settingsButtons"); FooterRow->addWidget(Buttons);
     Buttons->button(QDialogButtonBox::Ok)->setText(tr("확인")); Buttons->button(QDialogButtonBox::Apply)->setText(tr("적용"));
-    Buttons->button(QDialogButtonBox::Cancel)->setText(tr("취소")); Buttons->button(QDialogButtonBox::RestoreDefaults)->setText(tr("기본값"));
+    Buttons->button(QDialogButtonBox::Cancel)->setText(tr("취소"));
     fm::style::setButtonRole(Buttons->button(QDialogButtonBox::Ok), fm::style::ButtonRole::Primary);
     connect(Buttons, &QDialogButtonBox::accepted, this, [this] { if (Apply()) accept(); });
     connect(Buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
     connect(Buttons->button(QDialogButtonBox::Apply), &QPushButton::clicked, this, [this] { Apply(); });
-    connect(Buttons->button(QDialogButtonBox::RestoreDefaults), &QPushButton::clicked, this, [this, List] {
+    connect(Defaults, &QPushButton::clicked, this, [this, List] {
         // Rows: 공통 0 · 세션 · 복구 1 · 텍스트 편집기 2 · 단축키 3 · EPUB 4 · 마크다운 5 · reStructuredText 6 · 이미지 뷰어 7 · 탐색기 · 워크스페이스 8 · SQLite 9.
         // SQLite: 이 범주의 값만. 저장한 키와 실행 기록은 건드리지 않는다(설계 4.5).
         if (List->currentRow() == 9) {
@@ -1020,10 +1033,9 @@ DocumentSettingsDialog::DocumentSettingsDialog(QString Path, const QList<QAction
         connect(Field, &QKeySequenceEdit::keySequenceChanged, this, &DocumentSettingsDialog::validateShortcuts);
     validateShortcuts();
 }
-QWidget* DocumentSettingsDialog::createTextColorPage()
+void DocumentSettingsDialog::populateTextColorPage(QVBoxLayout* Layout)
 {
-    auto* Page = new QWidget(this); auto* Layout = new QVBoxLayout(Page);
-    Layout->setContentsMargins(0, 12, 8, 0); Layout->setSpacing(8);
+    auto* Page = Layout->parentWidget();
     auto* Form = new QFormLayout; Layout->addLayout(Form);
     colorTheme_ = new QComboBox(Page); colorTheme_->setObjectName("textColorTheme");
     colorTheme_->addItem(tr("본체 따르기"), "product");
@@ -1054,7 +1066,6 @@ QWidget* DocumentSettingsDialog::createTextColorPage()
     connect(&fm::style::ThemeManager::instance(), &fm::style::ThemeManager::changed, this, [this] {
         if (colorTheme_->currentData().toString() == "product") refreshTextColorRows();
     });
-    return Page;
 }
 
 QString DocumentSettingsDialog::textColorMode() const

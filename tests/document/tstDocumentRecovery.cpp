@@ -304,7 +304,8 @@ private slots:
         QVERIFY(Dialog.Apply());
         QJsonObject Saved; QString Error; QVERIFY(hc::settings::UnifiedConfig::Load(Path, Saved, Error));
         QCOMPARE(recovery::PolicyFrom(Saved).retentionDays_, 7);
-        Dialog.findChild<QDialogButtonBox*>("settingsButtons")->button(QDialogButtonBox::RestoreDefaults)->click();
+        auto* Defaults = Dialog.findChild<QPushButton*>("settingsDefaults"); QVERIFY(Defaults);
+        Defaults->click();
         QCOMPARE(Days->currentData().toInt(), 30);
     }
     void scratchSessionsAndSweep()

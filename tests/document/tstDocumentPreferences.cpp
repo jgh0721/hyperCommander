@@ -33,6 +33,8 @@
 #include <QLockFile>
 #include <QtCore/private/qzipwriter_p.h>
 #include <QDoubleSpinBox>
+#include <QGroupBox>
+#include <QLayout>
 #include <QScrollArea>
 #include <QScrollBar>
 #include <QToolBar>
@@ -2673,12 +2675,65 @@ private slots:
         // Complete the reopened editor's initial timer before temporary directory cleanup.
         QTest::qWait(850);QTRY_VERIFY_WITH_TIMEOUT(!Reopened.Snapshot()["workspaceSaving"].toBool(),5000);
     }
+    void settingsCategoryLayout()
+    {
+        QTemporaryDir Temp;
+        DocumentSettingsDialog Dialog(Temp.filePath("HyperEditor.json"), {});
+        auto* Categories = Dialog.findChild<QListWidget*>("settingsCategories");
+        QVERIFY(Categories);
+        auto* Pages = Dialog.findChild<QStackedWidget*>(QString(), Qt::FindDirectChildrenOnly);
+        QVERIFY(Pages);
+        QCOMPARE(Pages->count(), Categories->count());
+        Dialog.show();
+        const QList<int> TabCounts{0, 0, 2, 0, 0, 0, 3, 0, 0, 6};
+        QCOMPARE(Categories->count(), TabCounts.size());
+        for (int Row = 0; Row < Categories->count(); ++Row) {
+            Categories->setCurrentRow(Row);
+            auto* Category = Pages->currentWidget();
+            QCOMPARE(Category, Pages->widget(Row));
+            auto* Layout = Category->layout();
+            QVERIFY(Layout);
+            QCOMPARE(Layout->count(), 2);
+            auto* Header = Layout->itemAt(0)->widget();
+            QVERIFY(Header);
+            QCOMPARE(Header->property("title").toString(), Categories->currentItem()->text());
+            auto* Body = Layout->itemAt(1)->widget();
+            const int TabCount = TabCounts.at(Row);
+            if (TabCount) {
+                auto* Tabs = qobject_cast<QTabWidget*>(Body);
+                QVERIFY(Tabs);
+                QCOMPARE(Tabs->count(), TabCount);
+                for (int Index = 0; Index < Tabs->count(); ++Index) {
+                    Tabs->setCurrentIndex(Index);
+                    auto* Scroll = qobject_cast<QScrollArea*>(Tabs->currentWidget());
+                    QVERIFY(Scroll);
+                    if (Row == 2 && Index == 0) {
+                        QTRY_VERIFY(Scroll->verticalScrollBar()->maximum() > 0);
+                        const QPoint HeaderPosition = Header->mapTo(&Dialog, QPoint());
+                        const QPoint TabsPosition = Tabs->mapTo(&Dialog, QPoint());
+                        Scroll->verticalScrollBar()->setValue(Scroll->verticalScrollBar()->maximum());
+                        QVERIFY(Header->isVisible());
+                        QCOMPARE(Header->mapTo(&Dialog, QPoint()), HeaderPosition);
+                        QCOMPARE(Tabs->mapTo(&Dialog, QPoint()), TabsPosition);
+                    }
+                }
+            } else {
+                QVERIFY(qobject_cast<QScrollArea*>(Body));
+            }
+        }
+    }
     void comicSettingsAndShortcutCatalog()
     {
         QTemporaryDir Temp; const auto Path=Temp.filePath("HyperEditor.json");
         const QString Key="documentViews/imageView/comic/coverAlone";
         {DocumentSettingsDialog Dialog(Path,{});
-            auto* Tabs=Dialog.findChild<QTabWidget*>("imageViewerTabs");QVERIFY(Tabs);QCOMPARE(Tabs->tabText(0),QString::fromUtf8("코믹"));
+            Dialog.ShowPage("image");
+            auto* CoverCard = Dialog.findChild<QCheckBox*>(Key);
+            QVERIFY(CoverCard);
+            auto* Group = CoverCard->parentWidget();
+            while (Group && !qobject_cast<QGroupBox*>(Group)) Group = Group->parentWidget();
+            QVERIFY(Group);
+            QCOMPARE(qobject_cast<QGroupBox*>(Group)->title(), QString("코믹"));
             auto* Cover=Dialog.findChild<QCheckBox*>(Key);QVERIFY(Cover);QVERIFY(!Cover->isChecked());
             Cover->setChecked(false);QVERIFY(Dialog.Apply());}
         const auto Saved=Read(Path);
@@ -2934,7 +2989,8 @@ private slots:
         // [기본값]은 이 페이지의 값만 되돌린다.
         Dialog.findChild<QSpinBox*>("documentViews/textView/tabWidth")->setValue(7);
         auto* Buttons = Dialog.findChild<QDialogButtonBox*>("settingsButtons"); QVERIFY(Buttons);
-        Buttons->button(QDialogButtonBox::RestoreDefaults)->click();
+        auto* Defaults = Dialog.findChild<QPushButton*>("settingsDefaults"); QVERIFY(Defaults);
+        Defaults->click();
         QVERIFY(Sync->isChecked()); QCOMPARE(Delay->value(), 600); QCOMPARE(Acquire->currentData().toString(), QString("ask")); QCOMPARE(Build->text(), QString("_build/hypereditor"));
         QCOMPARE(Dialog.findChild<QSpinBox*>("documentViews/textView/tabWidth")->value(), 7);
         // Ctrl+N 동작에 reStructuredText 문서 바로 만들기.

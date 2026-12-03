@@ -10,6 +10,7 @@ class QComboBox;
 class QProgressBar;
 class QPushButton;
 class QTableWidget;
+class QVBoxLayout;
 class ScintillaQtDirectBackend;
 namespace hc::epub::poc {class ReadingSettings;}
 namespace hc::document::recovery { struct Policy; }
@@ -31,7 +32,7 @@ private:
     void loadControls();
     void validateShortcuts();
     QJsonObject values() const;
-    QWidget* createTextColorPage();
+    void populateTextColorPage(QVBoxLayout* Layout);
     void loadTextColors();
     QString textColorMode() const;
     void refreshTextColorRows();
