@@ -615,7 +615,14 @@ namespace hc::plugins
                 });
                 const auto PreparedInput = [&]() -> Result<Unit> { return InputPreparation.valid() ? InputPreparation.get() : Materialize(Context); };
                 PreparationStage("host");
-                auto Started = UiCall([&](OperationContext Calls){hc::document::ImageTraceSpan Stage("viewer.host-start");return PluginProcess::Start(Options.executable_, Options.manifestPath_, Options.approval_, Options.limits_, Calls, Options.defaultIniPath_,ArchiveBroker?ArchiveBroker->Endpoint():QJsonObject{});});
+                auto Limits = Options.limits_;
+                if (!Dopus && Options.purpose_ == ViewerPurpose::FullViewer && Limits.purpose_ == HostPurpose::General)
+                    Limits.purpose_ = HostPurpose::InteractiveViewer;
+                auto Started = UiCall([&](OperationContext Calls) {
+                    hc::document::ImageTraceSpan Stage("viewer.host-start");
+                    return PluginProcess::Start(Options.executable_, Options.manifestPath_, Options.approval_, Limits, Calls,
+                        Options.defaultIniPath_, ArchiveBroker ? ArchiveBroker->Endpoint() : QJsonObject{});
+                });
                 if (!Started.HasValue()) return Started.Failure(); Host = std::move(Started.Value());
                 const auto StartedState = Host->Snapshot();if(ArchiveBroker)ArchiveBroker->BindClient(StartedState.processId_);
                 { std::lock_guard Lock(State->mutex_); State->details_.host_ = StartedState; State->observation_ = Host->Observe(); State->forceStop_ = Host->ForceStopSource(); }

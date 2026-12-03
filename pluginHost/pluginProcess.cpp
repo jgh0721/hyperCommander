@@ -429,10 +429,12 @@ namespace hc::plugins
         if (!UpdateProcThreadAttribute(Startup.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, &ParentRaw, sizeof(ParentRaw), nullptr, nullptr))
             return HostError("host-inherit-parent", GetLastError());
         // Windows applies STARTF_USESHOWWINDOW to the first native dialog too.
-        // An approved interactive WCX must not wait on an invisible password
-        // prompt. Keep the console hidden and preserve all Job UI restrictions.
-        if ((Inspected.Value().manifest_.format_ == PluginFormat::Wcx || Limits.purpose_ == HostPurpose::Configuration)
-            && Inspected.Value().manifest_.permissions_.contains(Permission::UserInterface)) Startup.StartupInfo.wShowWindow = SW_SHOWNOACTIVATE;
+        // A WLX can display a password prompt before ListLoadW returns. Let
+        // approved interactive hosts show that first dialog without activation.
+        const bool ShowsFirstDialog = Format == PluginFormat::Wcx || Limits.purpose_ == HostPurpose::Configuration
+            || (Format == PluginFormat::Wlx && Limits.purpose_ == HostPurpose::InteractiveViewer);
+        if (ShowsFirstDialog && Inspected.Value().manifest_.permissions_.contains(Permission::UserInterface))
+            Startup.StartupInfo.wShowWindow = SW_SHOWNOACTIVATE;
         PROCESS_INFORMATION Process{};
         // An elevated token's default DACL can grant only Administrators and
         // SYSTEM. Administrators is deny-only in the host token: its loader

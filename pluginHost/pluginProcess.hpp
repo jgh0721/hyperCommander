@@ -6,7 +6,7 @@
 
 namespace hc::plugins
 {
-    enum class HostPurpose { General, Configuration };
+    enum class HostPurpose { General, Configuration, InteractiveViewer };
     struct HostLimits
     {
         std::uint32_t startupMs_ = 5000, requestMs_ = 3000, heartbeatMs_ = 1000;
