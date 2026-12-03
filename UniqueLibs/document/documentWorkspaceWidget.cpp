@@ -1007,7 +1007,9 @@ namespace hc::document
         if (preferences_) { preferences_->showNormal(); preferences_->raise(); preferences_->activateWindow(); return; }
         // The DLL viewer owns its top-level window in the isolated host.
         // Preferences remain modeless so each viewer window accepts input independently.
-        auto* Dialog = new DocumentSettingsDialog(settingsPath_, findChildren<QAction*>(), hosted_ ? nullptr : this);
+        const auto Tab = active();
+        const auto Scope = Tab && Tab->pane_->ViewId() == "image" ? QStringLiteral("image") : QString{};
+        auto* Dialog = new DocumentSettingsDialog(settingsPath_, findChildren<QAction*>(), hosted_ ? nullptr : this, Scope);
         preferences_ = Dialog; Dialog->setAttribute(Qt::WA_DeleteOnClose);
         connect(Dialog, &DocumentSettingsDialog::PreferencesSaved, this, &DocumentWorkspaceWidget::refreshPreferences);
         connect(Dialog, &DocumentSettingsDialog::ClearRecentRequested, this, &DocumentWorkspaceWidget::clearRecent);

@@ -36,6 +36,9 @@ public:
     {
         return {
             {"common", QObject::tr("공통"), QObject::tr("문서 창 어디에서나 동작합니다.")},
+            {"image", QObject::tr("이미지 뷰어"), QObject::tr("이미지 문서와 만화·웹툰 보기, 이미지 전체 화면에서 동작합니다.")},
+            {"image.basic", QObject::tr("기본 이미지"), QObject::tr("일반 이미지 보기에서 동작합니다."), 1},
+            {"image.comic", QObject::tr("코믹 · 웹툰"), QObject::tr("코믹·웹툰 읽기 화면에서 동작합니다."), 1},
             {"edit", QObject::tr("편집 공통"), QObject::tr("문서의 입력 영역에서 동작합니다.")},
             {"text", QObject::tr("일반 텍스트 편집기"), QObject::tr("텍스트 문서와 EPUB 소스 편집기에서 동작합니다.")},
             {"markdown", QObject::tr("마크다운"), QObject::tr("마크다운 소스와 미리보기에서 동작합니다.")},
@@ -44,9 +47,6 @@ public:
             {"epub-edit", QObject::tr("EPUB 편집"), QObject::tr("EPUB 편집 모드의 편집기 안 어디에서나 동작합니다. 소스 편집기에서는 텍스트 편집기 단축키와 함께 동작합니다.")},
             {"epub-edit.tree", QObject::tr("책 구조"), QObject::tr("EPUB 편집의 책 구조 트리에 포커스가 있을 때 동작합니다."), 1},
             {"epub-edit.source", QObject::tr("소스 편집기"), QObject::tr("EPUB 소스 편집기에 포커스가 있을 때 동작합니다."), 1},
-            {"image", QObject::tr("이미지 뷰어"), QObject::tr("이미지 문서와 만화·웹툰 보기, 이미지 전체 화면에서 동작합니다.")},
-            {"image.basic", QObject::tr("기본 이미지"), QObject::tr("일반 이미지 보기에서 동작합니다."), 1},
-            {"image.comic", QObject::tr("코믹 · 웹툰"), QObject::tr("코믹·웹툰 읽기 화면에서 동작합니다."), 1},
             {"pdf", QObject::tr("PDF 뷰어"), QObject::tr("PDF 문서에서 동작합니다.")},
             {"sqlite", QObject::tr("SQLite 작업 창"), QObject::tr("SQLite 데이터베이스 문서 안 어디에서나 동작합니다.")},
             {"sqlite.query", QObject::tr("쿼리 편집기"), QObject::tr("SQLite 쿼리 탭의 편집기에 포커스가 있을 때 동작합니다."), 1},

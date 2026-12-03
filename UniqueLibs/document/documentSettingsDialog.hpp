@@ -18,7 +18,7 @@ namespace hc::document {
 class DocumentSettingsDialog final : public QDialog {
     Q_OBJECT
 public:
-    explicit DocumentSettingsDialog(QString Path, const QList<QAction*>& Actions, QWidget* Parent = nullptr);
+    explicit DocumentSettingsDialog(QString Path, const QList<QAction*>& Actions, QWidget* Parent = nullptr, const QString& InitialShortcutScope = {});
     bool Apply(bool ResolveConflicts = false);
     // Selects a category: "common", "recovery", "text", "shortcuts", "epub", "markdown", "rst", "image".
     void ShowPage(const QString& Key);

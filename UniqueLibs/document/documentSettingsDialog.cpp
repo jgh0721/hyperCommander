@@ -79,7 +79,7 @@ QWidget* SwitchRow(QCheckBox* Check, QWidget* Parent)
     return Row;
 }
 }
-DocumentSettingsDialog::DocumentSettingsDialog(QString Path, const QList<QAction*>& Actions, QWidget* Parent)
+DocumentSettingsDialog::DocumentSettingsDialog(QString Path, const QList<QAction*>& Actions, QWidget* Parent, const QString& InitialShortcutScope)
     : QDialog(Parent), path_(std::move(Path))
 {
     hc::fonts::RegisterBundledFonts();
@@ -403,27 +403,39 @@ DocumentSettingsDialog::DocumentSettingsDialog(QString Path, const QList<QAction
         Column->addWidget(Block); Rows.append({Command, Block});
     }
     auto* Footnote = new QLabel(tr("빈 값은 단축키 해제입니다. 최대 두 번의 키 조합을 사용할 수 있습니다. 입력 범위의 이동·선택 기본키와 입력기 키, Esc · Tab · F6, 트리 · 목록의 Enter는 유지됩니다."), Commands); Footnote->setWordWrap(true); Footnote->setForegroundRole(QPalette::PlaceholderText); Column->addWidget(Footnote);
-    auto Filter = [Search, Scopes, ChangedOnly, Rows, Title, Description, Related, Overlap, ScopeReset] {
+    const auto InScope = [](const QString& Scope, const QString& Selected) {
+        return Scope == Selected || (Selected == "image" && Scope.startsWith("image."));
+    };
+    auto Filter = [InScope, Search, Scopes, ChangedOnly, Rows, Title, Description, Related, Overlap, ScopeReset] {
         const auto Text = Search->text().trimmed(); const auto Selected = Scopes->currentItem() ? Scopes->currentItem()->data(Qt::UserRole).toString() : QStringLiteral("common");
         QMap<QString, int> Matches; QMap<QString, QStringList> Keys; int Visible = 0;
         for (const auto& Row : Rows) {
             auto* Field = Row.second->findChild<QKeySequenceEdit*>();
             const auto Current = Field->keySequence().toString(QKeySequence::NativeText);
-            const bool Match = !Text.isEmpty() && (Row.first.label_ + " " + Row.first.id_ + " " + Current + " " + QKeySequence(Row.first.key_).toString(QKeySequence::NativeText)).contains(Text, Qt::CaseInsensitive);
+            auto* Meta = Row.second->findChild<QLabel*>("shortcutMeta");
+            const auto ScopeLabel = Meta->property("scopeLabel").toString();
+            const bool ImageChild = Row.first.scope_.startsWith("image.");
+            const auto ScopeText = ImageChild ? QObject::tr("이미지 뷰어") + " " + ScopeLabel : ScopeLabel;
+            const bool Match = !Text.isEmpty() && (ScopeText + " " + Row.first.label_ + " " + Row.first.id_ + " " + Current + " " + QKeySequence(Row.first.key_).toString(QKeySequence::NativeText)).contains(Text, Qt::CaseInsensitive);
             const bool Changed = !ChangedOnly->isChecked() || Field->keySequence() != QKeySequence(Row.first.key_);
-            if (Match && Changed) { ++Matches[Row.first.scope_]; if (!Current.isEmpty()) Keys[Current].append(Row.first.scope_); }
-            const bool Show = (Text.isEmpty() ? Row.first.scope_ == Selected : Match) && Changed; Row.second->setVisible(Show); Visible += Show;
-            auto* Meta = Row.second->findChild<QLabel*>("shortcutMeta"); const auto Base = Meta->text().section(" · ", -1);
-            Meta->setText(Text.isEmpty() ? Base : Meta->property("scopeLabel").toString() + " · " + Base);
+            if (Match && Changed) {
+                ++Matches[Row.first.scope_];
+                if (ImageChild) ++Matches["image"];
+                if (!Current.isEmpty()) Keys[Current].append(Row.first.scope_);
+            }
+            const bool Show = (Text.isEmpty() ? InScope(Row.first.scope_, Selected) : Match) && Changed; Row.second->setVisible(Show); Visible += Show;
+            const auto Base = Meta->text().section(" · ", -1);
+            Meta->setText(Text.isEmpty() && Row.first.scope_ == Selected ? Base : ScopeLabel + " · " + Base);
         }
         bool Allowed = false; for (auto I = Keys.begin(); I != Keys.end(); ++I) for (const auto& A : I.value()) for (const auto& B : I.value()) Allowed |= A != B && !DocumentShortcutRegistry::CoActive(A, B);
         for (int Index = 0; Index < Scopes->count(); ++Index) {
-            auto* Entry = Scopes->item(Index); const auto Id = Entry->data(Qt::UserRole).toString(); int Count = 0; for (const auto& Row : Rows) Count += Row.first.scope_ == Id;
+            auto* Entry = Scopes->item(Index); const auto Id = Entry->data(Qt::UserRole).toString(); int Count = 0; for (const auto& Row : Rows) Count += InScope(Row.first.scope_, Id);
             const int Problems = Entry->data(Qt::UserRole + 2).toInt();
             Entry->setText(Entry->data(Qt::UserRole + 1).toString() + QStringLiteral("  ") + (Text.isEmpty() ? QString::number(Count) : QString::number(Matches.value(Id))) + (Problems ? QObject::tr("  ⚠ %1").arg(Problems) : QString{}));
             Entry->setForeground(!Text.isEmpty() && !Matches.value(Id) ? Scopes->palette().color(QPalette::PlaceholderText) : Scopes->palette().color(QPalette::Text));
         }
         if (Text.isEmpty()) {
+            ScopeReset->setText(Selected == "image" ? QObject::tr("이미지 공통 키만 기본값으로") : QObject::tr("이 범위 기본값으로"));
             for (const auto& Item : DocumentShortcutRegistry::Scopes()) if (Item.id_ == Selected) { Title->setText(Item.label_); Description->setText(Item.description_); }
             QStringList Names; for (const auto& Scope : DocumentShortcutRegistry::ConflictScopes(Selected)) Names.append(DocumentShortcutRegistry::ScopeLabel(Scope));
             Related->setText(QObject::tr("충돌 검사 대상: %1").arg(Names.join(" · ")));
@@ -439,7 +451,10 @@ DocumentSettingsDialog::DocumentSettingsDialog(QString Path, const QList<QAction
         const auto Other = Row.second->findChild<QPushButton*>("shortcutIssueJump/" + Row.first.id_)->property("otherId").toString();
         for (const auto& Target : Rows) if (Target.first.id_ == Other) { Search->clear(); for (int I = 0; I < Scopes->count(); ++I) if (Scopes->item(I)->data(Qt::UserRole) == Target.first.scope_) Scopes->setCurrentRow(I); Target.second->findChild<QKeySequenceEdit*>()->setFocus(); }
     });
-    Scopes->setCurrentRow(0);
+    int InitialRow = 0;
+    for (int Row = 0; Row < Scopes->count(); ++Row)
+        if (Scopes->item(Row)->data(Qt::UserRole).toString() == InitialShortcutScope) InitialRow = Row;
+    Scopes->setCurrentRow(InitialRow);
     ShortcutPage->addStretch();
     // EPUB edit drafts follow 세션 · 복구 (편집 중 복구 사본 만들기) like every other document.
     auto* EpubPage = Page(tr("EPUB"), tr("EPUBCheck 검사와 모든 책에 쓰는 읽기 기본값을 설정합니다."));

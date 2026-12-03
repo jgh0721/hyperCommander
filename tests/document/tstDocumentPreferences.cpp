@@ -2739,9 +2739,30 @@ private slots:
         const auto Saved=Read(Path);
         {DocumentSettingsDialog Dialog(Path,{});auto* Cover=Dialog.findChild<QCheckBox*>(Key);QVERIFY(!Cover->isChecked());Cover->setChecked(true);Dialog.reject();}
         QCOMPARE(Read(Path),Saved);
-        DocumentSettingsDialog Dialog(Path,{});
+        DocumentSettingsDialog Dialog(Path, {}, nullptr, "image");
         for(const auto* Id:{"image.volumePrevious","image.volumeNext","image.fullscreen","image.fullscreenAlternate","image.animation","image.previousSpace","image.basicFitWidth","image.slideshow","image.singlePage","image.pageList","image.retryPage"})
             QVERIFY(Dialog.findChild<QKeySequenceEdit*>("documentViews/shortcuts/bindings/"+QString(Id)));
+        Dialog.ShowPage("shortcuts");
+        auto* Scopes = Dialog.findChild<QListWidget*>("shortcutScopes");
+        QVERIFY(Scopes);
+        const auto Image = Scopes->findItems(QStringLiteral("이미지 뷰어"), Qt::MatchStartsWith);
+        QCOMPARE(Image.size(), 1);
+        QCOMPARE(Scopes->currentItem(), Image.first());
+        Scopes->setCurrentRow(0);
+        Dialog.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&Dialog));
+        QVERIFY(Scopes->viewport()->rect().contains(Scopes->visualItemRect(Image.first()).center()));
+        QTest::mouseClick(Scopes->viewport(), Qt::LeftButton, Qt::NoModifier, Scopes->visualItemRect(Image.first()).center());
+        QCOMPARE(Scopes->currentItem(), Image.first());
+        if (const auto Capture = qEnvironmentVariable("HC_UI_ARTIFACT_DIR"); !Capture.isEmpty()) {
+            QVERIFY(QDir().mkpath(Capture));
+            QVERIFY(Dialog.grab().save(QDir(Capture).filePath("viewer-image-shortcuts.png")));
+        }
+        for (const auto* Id : {"image.fullscreen", "image.basicFitWidth", "image.volumeNext"}) {
+            auto* Field = Dialog.findChild<QKeySequenceEdit*>("documentViews/shortcuts/bindings/" + QString(Id));
+            QVERIFY(Field && Field->isVisibleTo(&Dialog));
+            QCOMPARE(Field->keySequence(), QKeySequence(hc::defaults::edit::Shortcut(Id)));
+        }
         QCOMPARE(DocumentShortcutRegistry::ScopeOf("image.volumeNext"),QString("image.comic"));
         QVERIFY(DocumentShortcutRegistry::CoActive("image","image.comic"));
         QVERIFY(DocumentShortcutRegistry::CoActive("image","image.basic"));
