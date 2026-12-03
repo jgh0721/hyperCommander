@@ -182,7 +182,7 @@ namespace hc::ui
             Set(ErrorKind::AccessDenied, QObject::tr("플러그인에 필요한 권한이 승인되지 않았습니다."), QObject::tr("플러그인 설정의 승인 권한을 확인하세요."));
         else if (Code == "plugin-host-capability")
             Set(ErrorKind::Unsupported, QObject::tr("현재 호스트에서 이 플러그인의 형식 또는 기능을 지원하지 않습니다."));
-        else if (Code == "reparse-entry-denied") Set(ErrorKind::Unsupported, QObject::tr("연결 또는 재분석 지점은 안전을 위해 삭제하지 않습니다."));
+        else if (Code == "reparse-entry-denied") Set(ErrorKind::Unsupported, QObject::tr("이 작업에서는 해당 링크 또는 재분석 지점을 지원하지 않습니다."));
         else if (Code == "revision-changed" || Code == "SaveRecoveryPreviewChanged")
             Set(ErrorKind::Changed, QObject::tr("확인 이후 파일 또는 복구 기록이 변경되었습니다."), QObject::tr("목록이나 기록을 다시 읽고 현재 상태를 확인하세요."));
         else if (Code.startsWith("elevation-outcome-unknown"))

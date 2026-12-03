@@ -211,6 +211,9 @@ namespace hc::storage
         virtual Result<Unit> Remove(EntrySnapshot Entry, OperationContext Context) = 0;
         // Planning only: a later Rename still validates source identity and refuses replacement.
         virtual Result<bool> CanRenameTo(Locator, Locator, OperationContext) { return false; }
+        // Detect occupied names for a non-replacing rename, including links on native storage.
+        virtual Result<std::optional<EntrySnapshot>> InspectRenameTarget(Locator At, OperationContext Context)
+        { return Inspect(std::move(At), Context); }
         virtual Result<Unit> Rename(EntrySnapshot Entry, Locator To, OperationContext Context) = 0;
         // Providers must recycle or fail. Permanent removal is never a fallback.
         virtual Result<WriteReceipt> Recycle(EntrySnapshot, OperationContext) { return Error{ErrorCategory::Unsupported, "recycle-not-supported", Id()}; }

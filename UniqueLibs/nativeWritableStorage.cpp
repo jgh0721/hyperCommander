@@ -2386,6 +2386,15 @@ namespace hc::storage
                     {"access-checked-at-execution", "reparse-denied", "same-volume-rename", "replacement-backup-then-rename", "metadata-revision"}};
             }
             Result<std::optional<EntrySnapshot>> Inspect(Locator At, OperationContext Context) override
+            { return inspect(std::move(At), Context, false); }
+            Result<std::optional<EntrySnapshot>> InspectRenameTarget(Locator At, OperationContext Context) override
+            {
+                // Use the stored spelling so a case-only rename sees its own entry.
+                Context.directoryEntryName_ = true;
+                return inspect(std::move(At), Context, true);
+            }
+        private:
+            Result<std::optional<EntrySnapshot>> inspect(Locator At, OperationContext Context, bool AllowReparse)
             {
                 operations::OperationMetric Timing("native.inspect", 0, true);
                 if (const auto Error = Context.Check(id_)) return *Error;
@@ -2398,9 +2407,11 @@ namespace hc::storage
                     if (Entry.Failure().category_ == ErrorCategory::NotFound) return std::optional<EntrySnapshot>{};
                     return Entry.Failure();
                 }
-                if (Entry.Value().attributes_ & FILE_ATTRIBUTE_REPARSE_POINT) return Error{ErrorCategory::Unsupported, "reparse-entry-denied", id_};
+                if (!AllowReparse && (Entry.Value().attributes_ & FILE_ATTRIBUTE_REPARSE_POINT))
+                    return Error{ErrorCategory::Unsupported, "reparse-entry-denied", id_};
                 return std::optional<EntrySnapshot>{std::move(Entry.Value())};
             }
+        public:
             CopyCapabilities CopySupport() const override { return {true, true, true, true}; }
             Result<CopyCapabilities> CopySupportAt(Locator At, OperationContext Context) override {
                 if (const auto Error = Context.Check(id_)) return *Error;
@@ -2801,8 +2812,20 @@ namespace hc::storage
                 Handle File(CreateFileW(FromPath.Value().path_.c_str(), DELETE | FILE_READ_ATTRIBUTES, FILE_SHARE_READ, nullptr,
                     OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS, nullptr));
                 if (File.value_ == INVALID_HANDLE_VALUE) return Failure(GetLastError(), id_);
-                const auto Valid = CheckEntry(File.value_, Entry, id_);
+                const bool Link = (Entry.attributes_ & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
+                BY_HANDLE_FILE_INFORMATION Info{};
+                const auto Valid = CheckEntry(File.value_, Entry, id_, &Info, Link);
                 if (!Valid.HasValue()) return Valid.Failure();
+                if (Link) {
+                    // Rename the verified link handle without resolving its target.
+                    if (!(Info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT))
+                        return Error{ErrorCategory::StaleRevision, "revision-changed", id_, Entry.id_, false, "refresh"};
+                    FILE_ATTRIBUTE_TAG_INFO Tag{};
+                    if (!GetFileInformationByHandleEx(File.value_, FileAttributeTagInfo, &Tag, sizeof(Tag)))
+                        return Failure(GetLastError(), id_);
+                    if (Tag.ReparseTag != IO_REPARSE_TAG_SYMLINK && Tag.ReparseTag != IO_REPARSE_TAG_MOUNT_POINT)
+                        return Error{ErrorCategory::Unsupported, "reparse-entry-denied", id_};
+                }
                 return RenameHandle(File.value_, ToPath.Value().path_, id_);
             }
         private:

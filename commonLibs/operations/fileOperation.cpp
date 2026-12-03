@@ -98,6 +98,11 @@ namespace hc::operations
             return At;
         }
         bool NativeFileKind(LocatorKind Kind) { return Kind == LocatorKind::Local || Kind == LocatorKind::Smb; }
+        bool RejectReparse(const EntrySnapshot& Entry, FileOperation Operation)
+        {
+            return (Entry.attributes_ & 0x400) && Operation != FileOperation::Delete
+                && (Operation != FileOperation::Rename || !NativeFileKind(Entry.locator_.kind_));
+        }
         std::string NativeKey(std::string Path)
         {
             std::replace(Path.begin(), Path.end(), '/', '\\');
@@ -1537,7 +1542,7 @@ namespace hc::operations
                         return preparationFailure(std::move(Item), {ErrorCategory::Internal, "provider-returned-different-entry"});
                     Item.source_.entry_ = std::move(Fresh.Value());
                 }
-                if ((Item.source_.entry_.attributes_ & 0x400) && request_.operation_ != FileOperation::Delete)
+                if (RejectReparse(Item.source_.entry_, request_.operation_))
                     return preparationFailure(std::move(Item), {ErrorCategory::Unsupported, "reparse-entry-denied"});
                 ++verifiedItems_;
                 if (!Item.source_.entry_.directory_)
@@ -1552,7 +1557,7 @@ namespace hc::operations
                 Item.readOnly_ = (Item.source_.entry_.attributes_ & 1) != 0;
                 const bool Recycling = request_.operation_ == FileOperation::Delete && request_.deleteMode_ == DeleteMode::Recycle;
                 if (Item.readOnly_) readOnlySources_.push_back(Item.source_.entry_.locator_);
-                if (Item.source_.entry_.attributes_ & 0x400) {
+                if (request_.operation_ == FileOperation::Delete && (Item.source_.entry_.attributes_ & 0x400)) {
                     // Delete only the selected link/object, never enumerate its target.
                     Item.removeDirectory_ = Item.source_.entry_.directory_;
                     items_.push_back(std::move(Item));
@@ -1920,7 +1925,7 @@ namespace hc::operations
                     if (Fresh.Value().locator_ != current().source_.entry_.locator_ || Fresh.Value().id_.providerId_ != current().source_.reader_->Id()
                         || Fresh.Value().id_.key_ != current().source_.entry_.id_.key_ || !SafeName(Fresh.Value().name_))
                         return failed({ErrorCategory::Internal, "provider-returned-different-entry"});
-                    if ((Fresh.Value().attributes_ & 0x400) && request_.operation_ != FileOperation::Delete)
+                    if (RejectReparse(Fresh.Value(), request_.operation_))
                         return failed({ErrorCategory::Unsupported, "reparse-entry-denied"});
                     current().source_.entry_ = std::move(Fresh.Value()); current().readOnly_ = (current().source_.entry_.attributes_ & 1) != 0;
                     current().preparationError_.reset(); ++verifiedItems_;
@@ -1970,8 +1975,13 @@ namespace hc::operations
                         if (Existing.Value()) return failed({ErrorCategory::StaleRevision, "move-destination-appeared"});
                     }
                     else if (request_.fileLockInteractions_) {
-                        const auto Existing = Writer->Inspect(current().destination_, Context); if (!Existing.HasValue()) return failed(Existing.Failure());
-                        if (Existing.Value() && Existing.Value()->id_ != current().source_.entry_.id_) {
+                        const auto Existing = Writer->InspectRenameTarget(current().destination_, Context); if (!Existing.HasValue()) return failed(Existing.Failure());
+                        const auto& Source = current().source_.entry_;
+                        const bool SameNativeEntry = Existing.Value() && NativeFileKind(Source.locator_.kind_)
+                            && Source.locator_.kind_ == Existing.Value()->locator_.kind_
+                            && Source.id_.revision_ && Source.id_.revision_ == Existing.Value()->id_.revision_
+                            && NativeKey(Source.locator_.root_) == NativeKey(Existing.Value()->locator_.root_);
+                        if (Existing.Value() && Existing.Value()->id_ != Source.id_ && !SameNativeEntry) {
                             phase_ = Phase::Conflict; replaceAllowed_ = false;
                             releasePreparedMutations(); auto Step = progress(); Step.next_ = JobState::WaitingForUser;
                             Step.interaction_ = InteractionRequest{"", InteractionKind::Rename, "destination-exists",
@@ -2713,7 +2723,11 @@ namespace hc::operations
                 if (FixedOutputs && !PhasedOutputs && (Source.entry_.directory_ || Matches(Source.entry_.name_, Request.includePattern_)))
                     Job.resourceLanes_.push_back(LaneFor(Target));
             }
-            if (Request.operation_ == FileOperation::Rename && Source.entry_.directory_ && SameOrWithin(Request.destination_, Source.entry_.locator_)) return Error{ErrorCategory::InvalidRequest, "destination-inside-source"};
+            if (Request.operation_ == FileOperation::Rename && Source.entry_.directory_) {
+                // A native rename may change only the spelling of the leaf name.
+                const auto Target = NativeFileKind(Request.destination_.kind_) ? Parent(Request.destination_) : Request.destination_;
+                if (SameOrWithin(Target, Source.entry_.locator_)) return Error{ErrorCategory::InvalidRequest, "destination-inside-source"};
+            }
             auto& Sources = Request.operation_ == FileOperation::Copy && Source.entry_.locator_.kind_ != LocatorKind::Plugin
                 ? Job.readLanes_ : Job.resourceLanes_;
             Sources.push_back(LaneFor(Source.entry_.locator_));

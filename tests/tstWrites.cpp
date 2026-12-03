@@ -2239,6 +2239,96 @@ private slots:
         const auto Result = Started.Value().completion_.get(); QCOMPARE(Result.snapshot_.state_, JobState::Failed); QCOMPARE(Result.snapshot_.error_->code_, std::string("reparse-entry-denied"));
         QCOMPARE(read("r8-symlink-original.txt"), QByteArray("symlink content")); QVERIFY(!QFile::exists(root_->filePath("r8-symlink-target/r8-symlink.txt"))); QVERIFY(artifacts().isEmpty());
     }
+    void renameNativeLink_data()
+    {
+        QTest::addColumn<int>("LinkKind");
+        QTest::newRow("file-symlink") << 0;
+        QTest::newRow("directory-symlink") << 1;
+        QTest::newRow("dangling-symlink") << 2;
+        QTest::newRow("junction") << 3;
+    }
+    void renameNativeLink()
+    {
+        if (kind_ != LocatorKind::Local) QSKIP("Local link fixture required");
+        QFETCH(int, LinkKind);
+        const auto Folder = QStringLiteral("rename-link-%1/").arg(LinkKind);
+        QVERIFY(QDir().mkpath(root_->filePath(Folder)));
+        const auto Target = Folder + "target";
+        const auto Link = Folder + "link";
+        const auto OccupiedName = Folder + "occupied";
+        const auto RenamedName = Folder + "renamed";
+        const auto CaseOnlyName = Folder + "RENAMED";
+        const bool Directory = LinkKind == 1 || LinkKind == 3;
+        const auto CleanupLinks = qScopeGuard([&] {
+            // Qt's recursive cleanup cannot remove every dangling Windows link.
+            for (const auto& Name : {Link, OccupiedName, RenamedName, CaseOnlyName}) {
+                const auto Path = QDir::toNativeSeparators(root_->filePath(Name)).toStdWString();
+                if (Directory) RemoveDirectoryW(Path.c_str());
+                else DeleteFileW(Path.c_str());
+            }
+        });
+        if (Directory) {
+            QVERIFY(QDir().mkdir(root_->filePath(Target)));
+            QVERIFY(write(Target + "/marker.txt", "target content"));
+        } else if (LinkKind == 0) {
+            QVERIFY(write(Target, "target content"));
+        }
+        const auto MakeLink = [&] (const QString& Name) -> bool {
+            if (LinkKind == 3) return makeJunction(Name, Target);
+            const auto Path = QDir::toNativeSeparators(root_->filePath(Name)).toStdWString();
+            return CreateSymbolicLinkW(Path.c_str(), L"target", SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE
+                | (Directory ? SYMBOLIC_LINK_FLAG_DIRECTORY : 0));
+        };
+        if (!MakeLink(Link)) {
+            QVERIFY(LinkKind != 3 && GetLastError() == ERROR_PRIVILEGE_NOT_HELD);
+            QSKIP("Windows developer mode or symbolic-link privilege unavailable");
+        }
+        QVERIFY(MakeLink(OccupiedName));
+        const auto Source = reader_->Resolve(at(Link), {}).get();
+        QVERIFY(Source.HasValue());
+        QVERIFY(Source.Value().attributes_ & FILE_ATTRIBUTE_REPARSE_POINT);
+        FileOperationRequest Request;
+        Request.operation_ = hc::operations::FileOperation::Rename;
+        Request.sources_ = {{Source.Value(), reader_, writer_}};
+        Request.destination_ = at(OccupiedName);
+        Request.destinationWriter_ = writer_;
+        Request.fileLockInteractions_ = true;
+        JobScheduler Scheduler(std::make_shared<hc::commands::EventHub>());
+        auto Started = SubmitFileOperation(Scheduler, Request);
+        QVERIFY(Started.HasValue());
+        QTRY_COMPARE(Scheduler.Snapshot(Started.Value().id_).Value().state_, JobState::WaitingForUser);
+        auto Interaction = Scheduler.Snapshot(Started.Value().id_).Value().interaction_;
+        QVERIFY(Interaction);
+        QCOMPARE(Interaction->reason_, std::string("destination-exists"));
+        QVERIFY(Scheduler.Reply(Started.Value().id_, {Interaction->id_, InteractionChoice::Rename, "renamed"}).HasValue());
+        QVERIFY(Started.Value().completion_.wait_for(std::chrono::seconds(3)) == std::future_status::ready);
+        QCOMPARE(Started.Value().completion_.get().snapshot_.state_, JobState::Completed);
+        QVERIFY(!reader_->Resolve(at(Link), {}).get().HasValue());
+        const auto Renamed = reader_->Resolve(at(RenamedName), {}).get();
+        QVERIFY(Renamed.HasValue());
+        QCOMPARE(Renamed.Value().directory_, Directory);
+        QVERIFY(Renamed.Value().attributes_ & FILE_ATTRIBUTE_REPARSE_POINT);
+        const auto Occupied = reader_->Resolve(at(OccupiedName), {}).get();
+        QVERIFY(Occupied.HasValue());
+        QVERIFY(Occupied.Value().attributes_ & FILE_ATTRIBUTE_REPARSE_POINT);
+        if (LinkKind == 2) {
+            QVERIFY(!QFileInfo::exists(root_->filePath(Target)));
+        } else {
+            QCOMPARE(read(Directory ? Target + "/marker.txt" : Target), QByteArray("target content"));
+            QCOMPARE(read(Directory ? RenamedName + "/marker.txt" : RenamedName), QByteArray("target content"));
+        }
+        Request.sources_.front().entry_ = Renamed.Value();
+        Request.destination_ = at(CaseOnlyName);
+        auto CaseOnly = SubmitFileOperation(Scheduler, Request);
+        QVERIFY(CaseOnly.HasValue());
+        QVERIFY(CaseOnly.Value().completion_.wait_for(std::chrono::seconds(3)) == std::future_status::ready);
+        QCOMPARE(CaseOnly.Value().completion_.get().snapshot_.state_, JobState::Completed);
+        OperationContext Listing;
+        Listing.directoryEntryName_ = true;
+        const auto RenamedCase = reader_->Resolve(Request.destination_, Listing).get();
+        QVERIFY(RenamedCase.HasValue());
+        QCOMPARE(RenamedCase.Value().name_, std::string("RENAMED"));
+    }
     void r8PacingReleasesWorkerAndCancels()
     {
         QVERIFY(write("r8-paced.txt", QByteArray(32768, 'p'))); QVERIFY(QDir().mkpath(root_->filePath("r8-paced-target")));
