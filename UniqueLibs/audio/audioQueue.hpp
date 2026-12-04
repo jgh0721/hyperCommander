@@ -48,11 +48,15 @@ namespace hc::audio
         return Result;
     }
     inline QStringList DefaultExtensions() { return ParseExtensions( DefaultExtensionText() ); }
-    inline bool IsPlayable( const QString& FileName, const QStringList& Extensions )
+    inline bool IsCueSheet( const QString& FileName )
+    {
+        return FileName.size() > 4 && FileName.endsWith( QStringLiteral( ".cue" ), Qt::CaseInsensitive );
+    }
+    inline bool IsPlayable( const QString& FileName, const QStringList& Extensions, bool Native = true )
     {
         const auto Dot = FileName.lastIndexOf( '.' );
         if( Dot <= 0 || Dot + 1 >= FileName.size() ) return false;
-        return Extensions.contains( FileName.mid( Dot + 1 ).toLower() );
+        return ( Native || !IsCueSheet( FileName ) ) && Extensions.contains( FileName.mid( Dot + 1 ).toLower() );
     }
 
     // m:ss, 한 시간 이상은 h:mm:ss. 길이를 모르면 -:--.
@@ -64,6 +68,12 @@ namespace hc::audio
                          : QString( "%1:%2" ).arg( Total / 60 ).arg( Seconds, 2, 10, QChar( '0' ) );
     }
 
+    struct CueTrackInfo
+    {
+        QString number_, title_, artist_, album_;
+        qint64 beginMs_ = 0, endMs_ = -1;
+    };
+
     struct AudioTrack
     {
         QString                                         name_;          // 표시 이름(파일 이름)
@@ -73,6 +83,7 @@ namespace hc::audio
         QString                                         localPath_;     // Local·Smb 원본 경로. 비어 있으면 source_를 실체화한다
         std::shared_ptr<hc::storage::IContentSource>    source_;
         std::uint64_t                                   size_ = 0;
+        std::optional<CueTrackInfo>                     cue_;
     };
 
     // 재생 시작 시점의 패널 화면 순서 스냅샷. order_는 재생 순서(무작위 반영)이고

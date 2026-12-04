@@ -6,6 +6,7 @@
 #include <QApplication>
 #include <QComboBox>
 #include <QPushButton>
+#include <QStringConverter>
 #include <QTableWidget>
 #include <QTabBar>
 
@@ -64,6 +65,57 @@ class MediaTests final : public QObject
         QVERIFY(Encoders("missing-hc-codec").empty());
         QVERIFY(InputExtensions().contains("tak"));
     }
+    void cueEncodings_data()
+    {
+        QTest::addColumn<int>("Encoding");
+        QTest::addColumn<bool>("Bom");
+        QTest::newRow("ANSI") << int(QStringConverter::System) << false;
+        QTest::newRow("UTF-8") << int(QStringConverter::Utf8) << false;
+        QTest::newRow("UTF-8-BOM") << int(QStringConverter::Utf8) << true;
+        QTest::newRow("UTF-16LE") << int(QStringConverter::Utf16LE) << false;
+        QTest::newRow("UTF-16LE-BOM") << int(QStringConverter::Utf16LE) << true;
+        QTest::newRow("UTF-16BE") << int(QStringConverter::Utf16BE) << false;
+        QTest::newRow("UTF-16BE-BOM") << int(QStringConverter::Utf16BE) << true;
+        QTest::newRow("UTF-32LE-BOM") << int(QStringConverter::Utf32LE) << true;
+        QTest::newRow("UTF-32BE-BOM") << int(QStringConverter::Utf32BE) << true;
+    }
+    void cueEncodings()
+    {
+        QFETCH(int, Encoding);
+        QFETCH(bool, Bom);
+        QString Name = QStringLiteral("음반");
+        if (Encoding == QStringConverter::System)
+        {
+            Name.clear();
+            const QStringList Samples{QStringLiteral("음반"), QStringLiteral("Été"), QStringLiteral("日本語"),
+                                      QStringLiteral("中文"), QStringLiteral("Альбом")};
+            for (const auto& Sample : Samples)
+            {
+                const auto Local = Sample.toLocal8Bit();
+                if (Local != Sample.toUtf8() && Sample == QString::fromLocal8Bit(Local)) { Name = Sample; break; }
+            }
+            if (Name.isEmpty()) QSKIP("No distinct ANSI sample for this system code page");
+        }
+        QTemporaryDir Dir;
+        QVERIFY(Dir.isValid());
+        const auto Sheet = Dir.filePath("album.cue");
+        QFile File(Sheet);
+        QVERIFY(File.open(QIODevice::WriteOnly));
+        QStringEncoder Encode(static_cast<QStringConverter::Encoding>(Encoding),
+                              Bom ? QStringConverter::Flag::WriteBom : QStringConverter::Flag::Default);
+        const auto Contents = QStringLiteral("\r\nTITLE \"%1\"\r\nFILE \"%1.wav\" WAVE\r\n"
+                                             " TRACK 01 AUDIO\r\n TITLE \"%1 01\"\r\n INDEX 01 00:00:00\r\n").arg(Name);
+        const QByteArray Data = Encoding == QStringConverter::System ? Contents.toLocal8Bit() : QByteArray(Encode(Contents));
+        QCOMPARE(File.write(Data), Data.size());
+        File.close();
+        std::vector<CueTrack> Tracks;
+        QString Error;
+        QVERIFY2(ReadCue(Sheet, Tracks, Error, CueFilePaths::WithinSheetDirectory), qPrintable(Error));
+        QCOMPARE(Tracks.size(), size_t(1));
+        QCOMPARE(Tracks.front().source_, Dir.filePath(Name + ".wav"));
+        QCOMPARE(Tracks.front().album_, Name);
+        QCOMPARE(Tracks.front().title_, Name + " 01");
+    }
     void cueRoundTrip()
     {
         QTemporaryDir Dir;
@@ -81,6 +133,8 @@ class MediaTests final : public QObject
         QString Error;
         QVERIFY2(ReadCue(Cue, Tracks, Error), qPrintable(Error));
         QCOMPARE(Tracks.size(), size_t(3));
+        QVERIFY2(ReadCue(Cue, Tracks, Error, CueFilePaths::WithinSheetDirectory), qPrintable(Error));
+        QCOMPARE(Tracks.front().source_, Wav);
         MediaDialog Dialog({Cue}, nullptr);
         auto *Table = Dialog.findChild<QTableWidget *>();
         QVERIFY(Table);

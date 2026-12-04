@@ -11,7 +11,7 @@
 #include <memory>
 #include <stop_token>
 
-namespace hc::storage { class IMaterializer; class IMaterializedFileLease; }
+namespace hc::storage { struct EntrySnapshot; class IMaterializer; class IMaterializedFileLease; }
 
 namespace hc::audio
 {
@@ -65,6 +65,7 @@ namespace hc::audio
         bool                        AnimateNowPlaying() const { return animateNowPlaying_; }
         QString                     ErrorText() const { return error_; }
         QStringList                 Extensions() const { return extensions_; }
+        bool                        CanPlay( const hc::storage::EntrySnapshot& Entry ) const;
         bool                        OpenInternally() const;
         // 패널 행 표시: 0 없음, 1 재생, 2 일시정지.
         int                         NowPlayingState() const;
@@ -80,6 +81,7 @@ namespace hc::audio
     private:
         IAudioEngine*               engine();
         void                        openCurrent();
+        void                        resolveCue( const AudioTrack& Sheet );
         void                        playLocal( const QString& Path );
         void                        finishTrack();
         void                        fail( ErrorKind Kind, const QString& Detail );

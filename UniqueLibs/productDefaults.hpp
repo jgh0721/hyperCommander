@@ -1470,8 +1470,8 @@ namespace hc::defaults
     // 제목표시줄 오디오 미리 듣기. 확장자 목록은 audioQueue.hpp의 기본값과 같다.
     inline QJsonObject AudioPreview()
     {
-        return { { "version", 2 },
-                 { "extensions",              "mp3,m4a,aac,flac,wav,ogg,oga,opus,wma,ape,wv,aif,aiff,mka,mp2,ac3,dts,amr,caf,mpc,dsf,dff,tak" },
+        return { { "version", 3 },
+                 { "extensions",              "mp3,m4a,aac,flac,wav,ogg,oga,opus,wma,ape,wv,aif,aiff,mka,mp2,ac3,dts,amr,caf,mpc,dsf,dff,tak,cue" },
                  { "volume",                  70 },
                  { "muted",                   false },
                  { "autoNext",                true },
@@ -1482,10 +1482,13 @@ namespace hc::defaults
     }
     inline QJsonObject MigrateAudioPreview(QJsonObject Audio)
     {
-        if (Audio.isEmpty() || (Audio.contains("version") && Audio["version"] != QJsonValue(1))) return Audio;
+        const auto Version = Audio.value("version").toInt(1);
+        if (Audio.isEmpty() || Version < 1 || Version > 2) return Audio;
         // 기존 기본 목록을 저장한 프로필에는 새 형식을 추가하고 사용자 편집 목록은 보존한다.
         const auto Defaults = AudioPreview();
-        if (Audio.value("extensions") == QJsonValue("mp3,m4a,aac,flac,wav,ogg,oga,opus,wma,ape,wv,aif,aiff,mka,mp2,ac3,dts,amr,caf,mpc,dsf,dff"))
+        const auto Extensions = Audio.value("extensions").toString();
+        const auto Previous = QStringLiteral("mp3,m4a,aac,flac,wav,ogg,oga,opus,wma,ape,wv,aif,aiff,mka,mp2,ac3,dts,amr,caf,mpc,dsf,dff");
+        if ((Version == 1 && Extensions == Previous) || Extensions == Previous + QStringLiteral(",tak"))
             Audio["extensions"] = Defaults["extensions"];
         Audio["version"] = Defaults["version"];
         return Audio;

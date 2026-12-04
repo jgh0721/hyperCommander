@@ -248,7 +248,7 @@ namespace hc::ui
         connect( close_, &QToolButton::clicked, this, [ this ] { if( session_ ) session_->Stop(); } );
         connect( external_, &QToolButton::clicked, this, [ this ] {
             if( const auto* Track = session_ ? session_->Current() : nullptr; Track && !Track->localPath_.isEmpty() )
-                QDesktopServices::openUrl( QUrl::fromLocalFile( Track->localPath_ ) );
+                QDesktopServices::openUrl( QUrl::fromLocalFile( Track->cue_ ? Track->path_ : Track->localPath_ ) );
         } );
         connect( seek_, &AudioSeekBar::sigSeekRequested, this, [ this ]( qint64 Position ) { if( session_ ) session_->Seek( Position ); } );
         // Popup의 마우스 grab 없이 띄워 아이콘의 휠·음소거와 패널 입력 포커스를 유지한다.
@@ -409,7 +409,7 @@ namespace hc::ui
     {
         const auto* Track = session_ ? session_->Current() : nullptr;
         if( !Track ) { trackText_.clear(); track_->setText( {} ); return; }
-        const auto Base = QFileInfo( Track->name_ ).completeBaseName();
+        const auto Base = Track->cue_ ? Track->cue_->title_ : QFileInfo( Track->name_ ).completeBaseName();
         trackText_ = Base + QStringLiteral( " · " ) + FolderName( Track->folder_ );
         const auto& Meta = session_->Metadata();
         auto Tip = Track->path_;

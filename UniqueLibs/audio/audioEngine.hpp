@@ -9,7 +9,7 @@
 namespace hc::audio
 {
     enum class EngineState { Idle, Loading, Playing, Paused, Ended, Failed };
-    enum class ErrorKind { None, Unavailable, Unsupported, Io, Device, TooLarge, Cancelled };
+    enum class ErrorKind { None, Unavailable, Unsupported, Io, Device, TooLarge, Cancelled, Cue };
 
     struct AudioMetadata
     {
@@ -29,7 +29,8 @@ namespace hc::audio
         // 처음 부를 때 재생 기반을 올린다. N 에디션처럼 쓸 수 없으면 false.
         virtual bool                IsAvailable() = 0;
         virtual QString             UnavailableReason() const = 0;
-        virtual void                Open( const QString& LocalPath ) = 0;
+        // 한 트랙이 파일의 일부이면 재생 위치와 길이는 이 구간을 기준으로 전달한다.
+        virtual void                Open( const QString& LocalPath, qint64 BeginMs = 0, qint64 EndMs = -1 ) = 0;
         virtual void                Play() = 0;
         virtual void                Pause() = 0;
         // 파일 핸들까지 놓는다. 그 뒤에야 삭제·이동·임시 파일 정리가 된다.

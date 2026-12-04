@@ -52,6 +52,7 @@ struct CueTrack
     QString source_, number_, title_, artist_, album_, albumArtist_, date_, genre_;
     qint64 beginCd_ = 0, endCd_ = -1;
 };
+enum class CueFilePaths { Any, WithinSheetDirectory };
 struct Encoder
 {
     QString name_, description_;
@@ -60,7 +61,8 @@ bool LoadRuntime(QString &Error);
 QStringList InputExtensions();
 std::vector<Encoder> Encoders(const QString &Codec);
 bool Probe(const QString &Path, Input &Result, QString &Error);
-bool ReadCue(const QString &Path, std::vector<CueTrack> &Tracks, QString &Error);
+bool ReadCue(const QString &Path, std::vector<CueTrack> &Tracks, QString &Error,
+             CueFilePaths FilePaths = CueFilePaths::Any);
 QString SafeFileName(QString Name);
 
 class Conversion

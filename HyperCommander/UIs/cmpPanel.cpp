@@ -1138,7 +1138,7 @@ void CmpPanel::ReturnOnCurrentTab( const QModelIndex& SrcIndex )
 
         // 오디오는 옵션이 켜져 있으면 제목표시줄에서 재생한다. 엔진을 쓸 수 없으면 아래 실행으로 넘어간다.
         if (auto* Bridge = TyStCommandMgr::GetInstance()->Bridge(); Bridge && Bridge->Audio() && Bridge->Audio()->OpenInternally()
-            && hc::audio::IsPlayable(EntryInfo->Name_, Bridge->Audio()->Extensions()) && Bridge->StartAudioPreview(this, ModelIndex))
+            && Bridge->StartAudioPreview(this, ModelIndex))
             return;
 
         // TODO: 해당 항목이 내부 진입이 가능한 파일인지 확인한 후 아닐 때 실행한다.

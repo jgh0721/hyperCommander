@@ -11,6 +11,7 @@
 /// 고유 라이브러리
 #include "UniqueLibs/nativeMaterializer.hpp"
 #include "UniqueLibs/settings/appSettings.hpp"
+#include "UniqueLibs/media/cueSheet.hpp"
 
 /// 공통 라이브러리
 #include "commonLibs/storage/materializedContent.hpp"
@@ -41,6 +42,14 @@ namespace hc::audio
             QString error_;
             bool cancelled_ = false;
         };
+
+        struct CueAlbum
+        {
+            std::vector<AudioTrack> tracks_;
+            QString error_;
+        };
+
+        qint64 CueMilliseconds( qint64 Frames ) { return Frames < 0 ? -1 : ( Frames * 1000 + 37 ) / 75; }
 
         QString TemporaryBase() { return QDir( QDir::tempPath() ).filePath( "hc-audio-preview" ); }
 
@@ -87,6 +96,13 @@ namespace hc::audio
         return hc::settings::AppSettings().Read( hc::settings::Section::Options ).toObject().value( "audioOpenInternally" ).toBool(hc::defaults::DefaultValue("options/audioOpenInternally").toBool());
     }
 
+    bool AudioSession::CanPlay( const hc::storage::EntrySnapshot& Entry ) const
+    {
+        using hc::storage::LocatorKind;
+        return !Entry.directory_ && IsPlayable( QString::fromStdString( Entry.name_ ), extensions_,
+            Entry.locator_.kind_ == LocatorKind::Local || Entry.locator_.kind_ == LocatorKind::Smb );
+    }
+
     bool AudioSession::IsAvailable() { return engine() != nullptr; }
 
     IAudioEngine* AudioSession::engine()
@@ -121,7 +137,14 @@ namespace hc::audio
             duration_ = Duration > 0 ? Duration : -1; emit sigPositionChanged( position_ );
         } );
         connect( engine_.get(), &IAudioEngine::sigMetadataChanged, this, [ this ]( const AudioMetadata& Metadata ) {
-            metadata_ = Metadata; emit sigTrackChanged();
+            metadata_ = Metadata;
+            if( const auto* Track = Current(); Track && Track->cue_ )
+            {
+                metadata_.title_ = Track->cue_->title_;
+                if( !Track->cue_->artist_.isEmpty() ) metadata_.artist_ = Track->cue_->artist_;
+                if( !Track->cue_->album_.isEmpty() ) metadata_.album_ = Track->cue_->album_;
+            }
+            emit sigTrackChanged();
         } );
         connect( engine_.get(), &IAudioEngine::sigFailed, this, [ this ]( ErrorKind Kind, const QString& Detail ) {
             if( state_ != SessionState::Idle ) fail( Kind, Detail );
@@ -145,10 +168,17 @@ namespace hc::audio
         releaseCurrent();
         ++generation_;
         position_ = 0; duration_ = -1; metadata_ = {}; error_.clear();
+        if( Track->cue_ )
+        {
+            const auto& Cue = *Track->cue_;
+            metadata_.title_ = Cue.title_; metadata_.artist_ = Cue.artist_; metadata_.album_ = Cue.album_;
+            if( Cue.endMs_ >= 0 ) duration_ = Cue.endMs_ - Cue.beginMs_;
+        }
         // 엔진 상태 신호보다 먼저 세션 상태를 둔다. Idle에서는 엔진 신호를 무시한다.
         state_ = SessionState::Loading;
         emit sigTrackChanged(); emit sigPositionChanged( 0 );
         if( !engine() ) { fail( ErrorKind::Unavailable, unavailable_ ); return; }
+        if( !Track->cue_ && IsCueSheet( Track->name_ ) ) { resolveCue( *Track ); return; }
         if( !Track->localPath_.isEmpty() ) { playLocal( Track->localPath_ ); return; }
         if( !Track->source_ ) { fail( ErrorKind::Io, {} ); return; }
         if( Track->size_ > quint64( materializeLimitBytes_ ) ) { fail( ErrorKind::TooLarge, {} ); return; }
@@ -177,13 +207,45 @@ namespace hc::audio
         } ) );
     }
 
+    void AudioSession::resolveCue( const AudioTrack& Sheet )
+    {
+        setState( SessionState::Resolving );
+        const auto Generation = generation_;
+        auto* Watcher = new QFutureWatcher<CueAlbum>( this );
+        connect( Watcher, &QFutureWatcher<CueAlbum>::finished, this, [ this, Watcher, Generation ] {
+            auto Album = Watcher->result(); Watcher->deleteLater();
+            if( Generation != generation_ ) return;
+            if( Album.tracks_.empty() ) { fail( ErrorKind::Cue, Album.error_ ); return; }
+            queue_.Reset( std::move( Album.tracks_ ), 0 );
+            openCurrent();
+        } );
+        Watcher->setFuture( QtConcurrent::run( [ Sheet ] {
+            CueAlbum Album;
+            std::vector<hc::media::CueTrack> Parsed;
+            if( !hc::media::ReadCue( Sheet.localPath_, Parsed, Album.error_, hc::media::CueFilePaths::WithinSheetDirectory ) ) return Album;
+            Album.tracks_.reserve( Parsed.size() );
+            for( const auto& Entry : Parsed )
+            {
+                auto Track = Sheet;
+                Track.localPath_ = Entry.source_;
+                Track.size_ = 0;
+                Track.cue_ = CueTrackInfo{ Entry.number_, Entry.title_, Entry.artist_, Entry.album_,
+                    CueMilliseconds( Entry.beginCd_ ), CueMilliseconds( Entry.endCd_ ) };
+                Album.tracks_.push_back( std::move( Track ) );
+            }
+            return Album;
+        } ) );
+    }
+
     void AudioSession::playLocal( const QString& Path )
     {
         auto* Engine = engine();
         if( !Engine ) { fail( ErrorKind::Unavailable, unavailable_ ); return; }
         setState( SessionState::Loading );
-        Engine->Open( Path );
-        Engine->Play();
+        const auto* Track = Current();
+        const auto* Cue = Track && Track->cue_ ? &*Track->cue_ : nullptr;
+        Engine->Open( Path, Cue ? Cue->beginMs_ : 0, Cue ? Cue->endMs_ : -1 );
+        if( state_ != SessionState::Failed ) Engine->Play();
     }
 
     void AudioSession::finishTrack()
@@ -202,9 +264,12 @@ namespace hc::audio
         {
             case ErrorKind::Unavailable: error_ = Detail.isEmpty() ? unavailable_ : Detail; break;
             case ErrorKind::Unsupported: error_ = tr( "재생할 수 없는 형식입니다" ); break;
+            case ErrorKind::Cue: error_ = Detail; break;
             case ErrorKind::TooLarge: error_ = tr( "%1 MiB보다 큰 파일은 꺼내서 재생하지 않습니다" ).arg( materializeLimitBytes_ / 1024 / 1024 ); break;
             default: error_ = tr( "파일을 읽을 수 없습니다" ); break;
         }
+        if( ( Kind == ErrorKind::Io || Kind == ErrorKind::Unsupported ) && Current() && Current()->cue_ )
+            error_ = tr( "%1 · %2" ).arg( QFileInfo( Current()->localPath_ ).fileName(), error_ );
         qCWarning( sessionLog ).noquote() << "playback failed:" << error_ << Detail;
         setState( SessionState::Failed );
     }
@@ -274,8 +339,9 @@ namespace hc::audio
     void AudioSession::Seek( qint64 PositionMs )
     {
         if( !engine_ || ( state_ != SessionState::Playing && state_ != SessionState::Paused ) ) return;
-        const auto Target = std::clamp<qint64>( PositionMs, 0, duration_ > 0 ? duration_ : PositionMs );
-        engine_->Seek( Target ); position_ = Target; emit sigPositionChanged( position_ );
+        const auto Target = std::max<qint64>( 0, PositionMs );
+        position_ = duration_ > 0 ? std::min( Target, duration_ ) : Target;
+        engine_->Seek( position_ ); emit sigPositionChanged( position_ );
     }
 
     void AudioSession::SeekBy( qint64 DeltaMs ) { Seek( position_ + DeltaMs ); }

@@ -9,6 +9,7 @@
 #include "pluginHost/pluginProcess.hpp"
 #include "UniqueLibs/archiveExtractJob.hpp"
 #include <QDir>
+#include <QStringConverter>
 #include "UniqueLibs/fileJobInteraction.hpp"
 #include "UniqueLibs/media/mediaDialog.hpp"
 #include "UniqueLibs/media/mediaJob.hpp"
@@ -355,6 +356,25 @@ static bool SaveR9Dialog(QWidget& Dialog,const QString& Name) {
     }
     return true;
 }
+static QByteArray AudioWave(int Ms, const QByteArray& Title = {})
+{
+    const quint32 Rate = 44100, Bytes = Rate * 4 * quint32(Ms) / 1000;
+    QByteArray Info;
+    if (!Title.isEmpty()) {
+        QDataStream Tags(&Info, QIODevice::WriteOnly); Tags.setByteOrder(QDataStream::LittleEndian);
+        const auto Length = quint32(Title.size() + 1);
+        Tags.writeRawData("INFOINAM", 8); Tags << Length;
+        Tags.writeRawData(Title.constData(), Title.size());
+        Tags.writeRawData("\0\0", 1 + int(Length & 1));
+    }
+    QByteArray Data; QDataStream Out(&Data, QIODevice::WriteOnly); Out.setByteOrder(QDataStream::LittleEndian);
+    Out.writeRawData("RIFF", 4); Out << quint32(36 + Bytes + (Info.isEmpty() ? 0 : 8 + Info.size())); Out.writeRawData("WAVEfmt ", 8);
+    Out << quint32(16) << quint16(1) << quint16(2) << Rate << quint32(Rate * 4) << quint16(4) << quint16(16);
+    if (!Info.isEmpty()) { Out.writeRawData("LIST", 4); Out << quint32(Info.size()); Out.writeRawData(Info.constData(), Info.size()); }
+    Out.writeRawData("data", 4); Out << Bytes;
+    Data.append(QByteArray(int(Bytes), '\0')); return Data;
+}
+
 class SmbTests : public QObject
 {
     Q_OBJECT
@@ -399,7 +419,7 @@ private slots:
     {
         if (localOnly_)
         {
-            const QStringList Allowed{"multiTabNavigationCostUi", "firstPublicationColumnsUi", "environmentCommandsUi", "environmentViewUi", "registryRegDocumentUi", "registryImportUi", "registrySearchUi", "registryLinksUi", "registryRestartUi", "registryPolicyUi", "registryAutorunUi", "registryHistoryUi", "registryTreeUi", "registryMutationUi", "registryFocusUi", "registryEditorUi", "registryViewUi", "registryNavigationUi", "registryAsyncSelectionUi", "contentContainerNavigationUi", "flatViewUi", "zipDeleteAfterUseUi", "mappedDeleteFailureUi", "viewerPreparationBanner", "systemViewUi", "audioPreviewUi", "createdFolderFocusUi","fileCompareUi", "archiveNavigationPositionUi", "navigationProgressUi", "navigationEnterRepeatUi","navigationLargeFolderScrollUi","fileDeleteCursorUi", "shiftBoundarySelectionUi", "itemSelectionUi", "itemSelectionRefreshUi", "selectionRefreshAndArchiveGuardUi", "driveRootNavigationUi", "folderSizesUi", "renameCancellationFocusUi", "hiddenViewerPreparationKeepsFocusUi", "dialogFocusReturnUi", "commandLineFocusReturnUi", "windowActivationStateRepairUi", "windowSwitchFocusUi", "shellMenuUi", "nativeCellEditingBlockedUi", "inlineRenameClicksUi", "inlineRenameResortUi", "inlineRenameUi", "inlineRenameGeometryUi", "pluginApplicationSelectionUi", "rhwpDownloadsTimingUi", "rhwpF4ProductUi", "rhwpF3ProductUi", "archiveImageNavigationUi", "documentProductSavesUi", "documentCommandsUi", "epubProductKeys", "epubStartupFailureUi", "r23FileWritesUi", "r23ArchiveBenchmark", "r22LaboratoryUi", "r22ArchiveBenchmark", "r21TransferProgressUi", "r21ArchiveBenchmark", "r20LaboratoryUi", "r20ArchiveBenchmark", "r19ArchiveBenchmark", "r18ManyFilesExtractUi", "r18LargeExtractUi", "r16ArchiveCommandsUi", "r15RenameQueueUi", "r15RenameRestartUi", "r14ThemeConsistencyUi", "r14ThemeRestartUi", "r14SettingsPolishUi", "r13SettingsOptionsUi", "r13AutomaticColumnsUi", "r13SingleInstanceUi", "r13RestartUi", "r12ReferenceMainUi", "r12RestartUi", "r11ResponsiveJobsUi", "r10PermissionChoicesUi", "r9FileMasksUi", "r9LargeRenameUi", "r9NewFileUi", "r8CopyDefaultsUi", "r8CopyCommandsUi", "r7JobHistoryRestartUi", "r7QueueAndRetryUi", "r6FileDialogsUi", "r6FileOperationsUi", "r6RecentRestartUi", "r5SettingsUi", "r5RestartUi", "menuBarSettingsUi", "thumbnailProviderUi", "thumbnailViewUi", "thumbnailSettingsUi", "thumbnailRestartUi", "listPresentationUi", "mainPanelChromeUi", "mainWindowEdgeResizeUi", "permissionsUi", "fileToolsUi", "fileColorSettingsUi", "fileColorLayoutUi", "fileColorAppearanceUi", "fileColorPreviewUi", "fileColorFinalReviewUi", "fileColorConditionsUi", "fileColorPatternModesUi", "fileColorFirstPaintUi", "fileColorLargeFolderUi", "settingsPagesCaptureUi", "favoritesCaptureUi", "favoritesShellAndReorderUi", "favoritesAddCurrentUi", "displayPreferencesPreserveStoredRulesUi", "foregroundJobsAndTimeoutUi", "backgroundJobManagerUi", "builtinNestedArchives", "sevenZipCreateUi", "builtinUnEggNavigation", "builtinSevenZipNavigation", "fileJobDesignUi", "fileJobResultPagesUi", "closingWindowCancelsWaitingFileJob", "activePanelAppearanceUi", "displayAndNavigationSettingsUi", "directoryHotListPlacementUi", "directoryHotListFocusUi", "navigationRefreshSettingsUi", "comboAndListPreferencesUi", "watercolorSettingsUi", "watercolorGridStateUi", "firstRunAppearanceUi", "appearanceInteractionUi", "columnWdxUi", "columnLuaUi", "columnsLargeListingUi", "columnWorkspaceSelectionUi", "columnPreviewAndScopesUi", "columnTemplatesAndAsyncUi", "columnFieldPickerUi", "fieldConditionColorsAndSelectionUi", "fieldConditionPrefetchAndGraceUi", "fieldConditionPreviewCaptureUi", "listLayoutSettingsUi", "listLayoutRestartUi", "jsonSettingsUi", "passwordAndNestedArchivesUi", "qtitanCacheAndSortUi", "qtitanFileManagerUi", "columnMetadataTextUi", "columnFitToPaneUi", "columnWidthLayoutAndSettings", "columnResizeVisibilityAndScrollbars", "automationCommandsUi", "scopedSearchUi", "workspaceBootUi", "workspaceRestoreUi", "workspaceWatchAndMetadataUi", "largeAutomaticRefreshPreservesViewUi", "protectedParentNavigationUi", "isoPluginUi", "dopusPluginsUi", "dataPluginsUi", "networkDriveStartup", "archiveCommandsAndBatchUi", "archiveCrossContainerMovesUi", "viewerCommandsAndPreviewUi", "wcxHostSettingsPersistence", "wcxHostApprovalUi", "configuredHostNavigation", "viewerLifetimeSoak", "wlxViewerCommandsUi"};
+            const QStringList Allowed{"multiTabNavigationCostUi", "firstPublicationColumnsUi", "environmentCommandsUi", "environmentViewUi", "registryRegDocumentUi", "registryImportUi", "registrySearchUi", "registryLinksUi", "registryRestartUi", "registryPolicyUi", "registryAutorunUi", "registryHistoryUi", "registryTreeUi", "registryMutationUi", "registryFocusUi", "registryEditorUi", "registryViewUi", "registryNavigationUi", "registryAsyncSelectionUi", "contentContainerNavigationUi", "flatViewUi", "zipDeleteAfterUseUi", "mappedDeleteFailureUi", "viewerPreparationBanner", "systemViewUi", "audioPreviewUi", "cueAudioPreviewUi", "createdFolderFocusUi","fileCompareUi", "archiveNavigationPositionUi", "navigationProgressUi", "navigationEnterRepeatUi","navigationLargeFolderScrollUi","fileDeleteCursorUi", "shiftBoundarySelectionUi", "itemSelectionUi", "itemSelectionRefreshUi", "selectionRefreshAndArchiveGuardUi", "driveRootNavigationUi", "folderSizesUi", "renameCancellationFocusUi", "hiddenViewerPreparationKeepsFocusUi", "dialogFocusReturnUi", "commandLineFocusReturnUi", "windowActivationStateRepairUi", "windowSwitchFocusUi", "shellMenuUi", "nativeCellEditingBlockedUi", "inlineRenameClicksUi", "inlineRenameResortUi", "inlineRenameUi", "inlineRenameGeometryUi", "pluginApplicationSelectionUi", "rhwpDownloadsTimingUi", "rhwpF4ProductUi", "rhwpF3ProductUi", "archiveImageNavigationUi", "documentProductSavesUi", "documentCommandsUi", "epubProductKeys", "epubStartupFailureUi", "r23FileWritesUi", "r23ArchiveBenchmark", "r22LaboratoryUi", "r22ArchiveBenchmark", "r21TransferProgressUi", "r21ArchiveBenchmark", "r20LaboratoryUi", "r20ArchiveBenchmark", "r19ArchiveBenchmark", "r18ManyFilesExtractUi", "r18LargeExtractUi", "r16ArchiveCommandsUi", "r15RenameQueueUi", "r15RenameRestartUi", "r14ThemeConsistencyUi", "r14ThemeRestartUi", "r14SettingsPolishUi", "r13SettingsOptionsUi", "r13AutomaticColumnsUi", "r13SingleInstanceUi", "r13RestartUi", "r12ReferenceMainUi", "r12RestartUi", "r11ResponsiveJobsUi", "r10PermissionChoicesUi", "r9FileMasksUi", "r9LargeRenameUi", "r9NewFileUi", "r8CopyDefaultsUi", "r8CopyCommandsUi", "r7JobHistoryRestartUi", "r7QueueAndRetryUi", "r6FileDialogsUi", "r6FileOperationsUi", "r6RecentRestartUi", "r5SettingsUi", "r5RestartUi", "menuBarSettingsUi", "thumbnailProviderUi", "thumbnailViewUi", "thumbnailSettingsUi", "thumbnailRestartUi", "listPresentationUi", "mainPanelChromeUi", "mainWindowEdgeResizeUi", "permissionsUi", "fileToolsUi", "fileColorSettingsUi", "fileColorLayoutUi", "fileColorAppearanceUi", "fileColorPreviewUi", "fileColorFinalReviewUi", "fileColorConditionsUi", "fileColorPatternModesUi", "fileColorFirstPaintUi", "fileColorLargeFolderUi", "settingsPagesCaptureUi", "favoritesCaptureUi", "favoritesShellAndReorderUi", "favoritesAddCurrentUi", "displayPreferencesPreserveStoredRulesUi", "foregroundJobsAndTimeoutUi", "backgroundJobManagerUi", "builtinNestedArchives", "sevenZipCreateUi", "builtinUnEggNavigation", "builtinSevenZipNavigation", "fileJobDesignUi", "fileJobResultPagesUi", "closingWindowCancelsWaitingFileJob", "activePanelAppearanceUi", "displayAndNavigationSettingsUi", "directoryHotListPlacementUi", "directoryHotListFocusUi", "navigationRefreshSettingsUi", "comboAndListPreferencesUi", "watercolorSettingsUi", "watercolorGridStateUi", "firstRunAppearanceUi", "appearanceInteractionUi", "columnWdxUi", "columnLuaUi", "columnsLargeListingUi", "columnWorkspaceSelectionUi", "columnPreviewAndScopesUi", "columnTemplatesAndAsyncUi", "columnFieldPickerUi", "fieldConditionColorsAndSelectionUi", "fieldConditionPrefetchAndGraceUi", "fieldConditionPreviewCaptureUi", "listLayoutSettingsUi", "listLayoutRestartUi", "jsonSettingsUi", "passwordAndNestedArchivesUi", "qtitanCacheAndSortUi", "qtitanFileManagerUi", "columnMetadataTextUi", "columnFitToPaneUi", "columnWidthLayoutAndSettings", "columnResizeVisibilityAndScrollbars", "automationCommandsUi", "scopedSearchUi", "workspaceBootUi", "workspaceRestoreUi", "workspaceWatchAndMetadataUi", "largeAutomaticRefreshPreservesViewUi", "protectedParentNavigationUi", "isoPluginUi", "dopusPluginsUi", "dataPluginsUi", "networkDriveStartup", "archiveCommandsAndBatchUi", "archiveCrossContainerMovesUi", "viewerCommandsAndPreviewUi", "wcxHostSettingsPersistence", "wcxHostApprovalUi", "configuredHostNavigation", "viewerLifetimeSoak", "wlxViewerCommandsUi"};
             QVERIFY2(Allowed.contains(QString::fromLatin1(QTest::currentTestFunction()))
                 || QString::fromLatin1(QTest::currentTestFunction()) == "forcePathWaitAndGraphAxisUi"
                 || QString::fromLatin1(QTest::currentTestFunction()) == "passwordManagerSettingsUi"
@@ -1252,32 +1272,15 @@ private slots:
             Bridge->CancelClipboard(); QApplication::clipboard()->setMimeData(SavedClipboard.release());
             main_->RestoreWorkspace(Workspace);
         });
-        const auto Wave = [](int Ms, const QByteArray& Title = {}) {
-            const quint32 Rate = 44100, Bytes = Rate * 4 * quint32(Ms) / 1000;
-            QByteArray Info;
-            if (!Title.isEmpty()) {
-                QDataStream Tags(&Info, QIODevice::WriteOnly); Tags.setByteOrder(QDataStream::LittleEndian);
-                const auto Length = quint32(Title.size() + 1);
-                Tags.writeRawData("INFOINAM", 8); Tags << Length;
-                Tags.writeRawData(Title.constData(), Title.size());
-                Tags.writeRawData("\0\0", 1 + int(Length & 1));
-            }
-            QByteArray Data; QDataStream Out(&Data, QIODevice::WriteOnly); Out.setByteOrder(QDataStream::LittleEndian);
-            Out.writeRawData("RIFF", 4); Out << quint32(36 + Bytes + (Info.isEmpty() ? 0 : 8 + Info.size())); Out.writeRawData("WAVEfmt ", 8);
-            Out << quint32(16) << quint16(1) << quint16(2) << Rate << quint32(Rate * 4) << quint16(4) << quint16(16);
-            if (!Info.isEmpty()) { Out.writeRawData("LIST", 4); Out << quint32(Info.size()); Out.writeRawData(Info.constData(), Info.size()); }
-            Out.writeRawData("data", 4); Out << Bytes;
-            Data.append(QByteArray(int(Bytes), '\0')); return Data;
-        };
         QTemporaryDir Directory; QVERIFY(Directory.isValid());
         const QStringList Names{"01 first.wav", "02 second.wav", "03 third.wav"};
         for (const auto& Name : Names) {
             QFile File(Directory.filePath(Name)); QVERIFY(File.open(QIODevice::WriteOnly));
-            File.write(Wave(4000, Name == Names[1] ? QByteArray("Tagged second track") : QByteArray{}));
+            File.write(AudioWave(4000, Name == Names[1] ? QByteArray("Tagged second track") : QByteArray{}));
         }
         { QFile Text(Directory.filePath("notes.txt")); QVERIFY(Text.open(QIODevice::WriteOnly)); Text.write("not audio"); }
         const auto Probe = Directory.filePath("00 probe.wav");
-        { QFile File(Probe); QVERIFY(File.open(QIODevice::WriteOnly)); File.write(Wave(500)); }
+        { QFile File(Probe); QVERIFY(File.open(QIODevice::WriteOnly)); File.write(AudioWave(500)); }
         auto* Panel = panels_.front(); Panel->SetSearch({});
         Panel->ChangeCurrentPath(QDir::toNativeSeparators(Directory.path()), {}); Panel->sig_NotifyPanelActivated();
         auto* Model = static_cast<CFSModel*>(model(Panel));
@@ -1493,7 +1496,7 @@ private slots:
         QVERIFY(!Bridge->CancelAudioPreview());
         // 실체화한 임시 파일은 다음 곡·정지 때 바로 지운다(D20).
         auto Provider = std::make_shared<hc::storage::test::MemoryProvider>();
-        const auto Bytes = Wave(3000); std::vector<std::byte> Data(size_t(Bytes.size())); std::memcpy(Data.data(), Bytes.constData(), Data.size());
+        const auto Bytes = AudioWave(3000); std::vector<std::byte> Data(size_t(Bytes.size())); std::memcpy(Data.data(), Bytes.constData(), Data.size());
         const auto Id = Provider->Add(Provider->Root(), "archived.wav", std::move(Data));
         hc::audio::AudioTrack Archived; Archived.name_ = "archived.wav"; Archived.path_ = "memory:archived.wav"; Archived.folder_ = Directory.path();
         Archived.size_ = std::uint64_t(Bytes.size());
@@ -1515,9 +1518,101 @@ private slots:
         QVERIFY(QDir().mkpath(Stale));
         { QFile Owner(Stale + "/owner.lock"); QVERIFY(Owner.open(QIODevice::WriteOnly));
           Owner.write(QJsonDocument(QJsonObject{{"schema", 1}, {"directory", Name}, {"file", "content.wav"}}).toJson(QJsonDocument::Compact)); }
-        { QFile Content(Stale + "/content.wav"); QVERIFY(Content.open(QIODevice::WriteOnly)); Content.write(Wave(100)); }
+        { QFile Content(Stale + "/content.wav"); QVERIFY(Content.open(QIODevice::WriteOnly)); Content.write(AudioWave(100)); }
         Audio->RecoverTemporaryFiles();
         QTRY_VERIFY(!QFileInfo::exists(Stale));
+    }
+
+    void cueAudioPreviewUi()
+    {
+        using hc::audio::SessionState;
+        auto* Bridge = TyStCommandMgr::GetInstance()->Bridge(); QVERIFY(Bridge && Bridge->Audio());
+        auto* Audio = Bridge->Audio();
+        if (!Audio->IsAvailable()) QSKIP("No audio backend on this machine");
+        QTemporaryDir Directory; QVERIFY(Directory.isValid());
+        const auto Write = [&](const QString& Name, const QByteArray& Contents) {
+            QFile File(Directory.filePath(Name));
+            return File.open(QIODevice::WriteOnly) && File.write(Contents) == Contents.size();
+        };
+        QVERIFY(Write("disc one.wav", AudioWave(10000, "Source tag")));
+        const auto SecondDisc = QStringLiteral("두 번째 디스크.wav");
+        const auto FirstTitle = QStringLiteral("첫 번째 트랙");
+        QVERIFY(Write(SecondDisc, AudioWave(4000)));
+        QStringEncoder EncodeSheet(QStringConverter::Utf16LE);
+        const auto Contents = QStringLiteral("TITLE \"Test album\"\nPERFORMER \"Album artist\"\nFILE \"disc one.wav\" WAVE\n"
+            "  TRACK 01 AUDIO\n    TITLE \"%1\"\n    INDEX 01 00:06:00\n"
+            "  TRACK 02 AUDIO\n    TITLE \"Part two\"\n    PERFORMER \"Guest\"\n    INDEX 01 00:08:00\n"
+            "FILE \"%2\" WAVE\n  TRACK 03 AUDIO\n    INDEX 01 00:01:00\n").arg(FirstTitle, SecondDisc);
+        QVERIFY(Write("album.CUE", EncodeSheet(Contents)));
+        QVERIFY(Write("invalid.cue", "FILE \"disc one.wav\" WAVE\n  TRACK 01 AUDIO\n"));
+        QVERIFY(Write("missing.cue", "FILE \"missing.wav\" WAVE\n  TRACK 01 AUDIO\n    INDEX 01 00:00:00\n"));
+        const auto Workspace = main_->CaptureWorkspace();
+        auto& Settings = hc::settings::AppSettings(); const auto Before = Settings.Object();
+        const auto Restore = qScopeGuard([&] {
+            Audio->Stop(); Settings.Replace(Before); Audio->ReloadSettings(); main_->RestoreWorkspace(Workspace);
+        });
+        auto Options = Settings.Read(hc::settings::Section::Options).toObject(); Options["audioOpenInternally"] = true;
+        QVERIFY(Settings.Put(hc::settings::Section::Options, Options));
+        Audio->SetAutoNext(true); Audio->SetRepeat(hc::audio::RepeatMode::Off); Audio->SetShuffle(false);
+        auto* Panel = panels_.front(); Panel->SetSearch({});
+        Panel->ChangeCurrentPath(QDir::toNativeSeparators(Directory.path()), {}); Panel->sig_NotifyPanelActivated();
+        auto* Model = static_cast<CFSModel*>(model(Panel));
+        auto* View = static_cast<CGridView*>(Panel->GetFocusView(Panel->CurrentTabIndex()));
+        QTRY_VERIFY(!Model->IsLoading()); QTRY_COMPARE(Model->rowCount(), 6);
+        const auto IndexOf = [Model](const QString& Name) {
+            for (int Row = 0; Row < Model->rowCount(); ++Row)
+                if (const auto Item = Model->GetFileInfo(Model->index(Row, 0)); Item && Item->Name_ == Name) return Model->index(Row, 0);
+            return QModelIndex{};
+        };
+        const auto Album = IndexOf("album.CUE");
+        QVERIFY(Album.isValid());
+        QVERIFY(View->ViewIndex(Album).isValid());
+        Panel->ReturnOnCurrentTab(View->ViewIndex(Album));
+        QTRY_VERIFY(Audio->State() == SessionState::Playing);
+        QCOMPARE(Audio->Queue().Size(), qsizetype(3));
+        QCOMPARE(Audio->Queue().CurrentIndex(), qsizetype(0));
+        QCOMPARE(Audio->Metadata().title_, FirstTitle);
+        QCOMPARE(Audio->Metadata().artist_, QString("Album artist"));
+        QCOMPARE(Audio->Metadata().album_, QString("Test album"));
+        QCOMPARE(Audio->Duration(), qint64(2000));
+        QCOMPARE(Album.data(CFSModel::NowPlayingRole).toInt(), 1);
+        // 전체 파일의 8초 지점까지 기다리지 않고 첫 트랙의 2초 경계에서 넘어간다.
+        QTRY_COMPARE_WITH_TIMEOUT(Audio->Queue().CurrentIndex(), qsizetype(1), 5000);
+        QTRY_VERIFY(Audio->State() == SessionState::Playing);
+        QCOMPARE(Audio->Metadata().artist_, QString("Guest"));
+        QCOMPARE(Audio->Duration(), qint64(2000));
+        Audio->PlayPause();
+        QTRY_VERIFY(Audio->State() == SessionState::Paused);
+        Audio->Seek(1000);
+        QTRY_COMPARE(Audio->Position(), qint64(1000));
+        Audio->Next();
+        QTRY_VERIFY(Audio->State() == SessionState::Playing);
+        QCOMPARE(Audio->Queue().CurrentIndex(), qsizetype(2));
+        QCOMPARE(Audio->Metadata().title_, QString("Track 03"));
+        QCOMPARE(Audio->Duration(), qint64(3000));
+        QVERIFY(Audio->ReleaseIfTarget({Directory.filePath(SecondDisc)}));
+        QCOMPARE(Audio->State(), SessionState::Idle);
+
+        const auto Item = Model->GetFileInfo(Album);
+        QVERIFY(Item && Item->storageEntry_);
+        View->RestoreSelection({}, hc::workspace::SelectionKey(*Item->storageEntry_));
+        main_->activateWindow(); QApplication::setActiveWindow(main_); View->EnsureKeyboardFocusOnView();
+        QVERIFY(QApplication::focusWidget());
+        QTest::keyClick(QApplication::focusWidget(), Qt::Key_Q, Qt::ControlModifier);
+        QTRY_VERIFY(main_->findChild<CQuickView*>());
+        QPointer<CQuickView> Quick = main_->findChild<CQuickView*>();
+        QTRY_VERIFY(Audio->State() == SessionState::Playing);
+        auto* Label = Quick->findChild<QLabel*>("hc.quickInformation");
+        QVERIFY(Label && Label->text().contains(FirstTitle));
+        QTest::keyClick(QApplication::focusWidget(), Qt::Key_Q, Qt::ControlModifier);
+        QTRY_VERIFY(!Quick || !Quick->isVisible());
+
+        QVERIFY(Bridge->StartAudioPreview(Panel, IndexOf("invalid.cue")));
+        QTRY_VERIFY(Audio->State() == SessionState::Failed);
+        QVERIFY(Audio->ErrorText().contains("INDEX 01"));
+        QVERIFY(Bridge->StartAudioPreview(Panel, IndexOf("missing.cue")));
+        QTRY_VERIFY(Audio->State() == SessionState::Failed);
+        QVERIFY(Audio->ErrorText().contains("missing.wav"));
     }
 
     void todoBugModalDirectoryRefreshUi_data()

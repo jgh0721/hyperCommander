@@ -3,10 +3,11 @@
 
 /// 플랫폼/프레임워크 헤더파일
 #include <QStringConverter>
+#include <algorithm>
 
 namespace hc::media
 {
-bool ReadCue(const QString &Path, std::vector<CueTrack> &Tracks, QString &Error)
+bool ReadCue(const QString &Path, std::vector<CueTrack> &Tracks, QString &Error, CueFilePaths FilePaths)
 {
     QFile File(Path);
     if (!File.open(QIODevice::ReadOnly))
@@ -20,11 +21,27 @@ bool ReadCue(const QString &Path, std::vector<CueTrack> &Tracks, QString &Error)
         return false;
     }
     const auto Data = File.readAll();
-    const auto Encoding = QStringConverter::encodingForData(Data).value_or(QStringConverter::Utf8);
-    QStringDecoder Decoder(Encoding);
+    auto Encoding = QStringConverter::encodingForData(Data);
+    if (!Encoding && Data.size() >= 4)
+    {
+        // BOM 없는 UTF-16도 첫 CUE 명령 또는 앞쪽 공백은 ASCII 코드 단위로 시작한다.
+        const auto First = static_cast<unsigned char>(Data[Data[0] == '\0' ? 1 : 0]);
+        if ((First >= ' ' && First <= '~') || First == '\t' || First == '\r' || First == '\n')
+            Encoding = QStringConverter::encodingForData(Data, First);
+    }
+    QStringDecoder Decoder(Encoding.value_or(QStringConverter::Utf8), QStringConverter::Flag::Stateless);
     QString Text = Decoder.decode(Data);
-    if (Decoder.hasError())
+    if (!Encoding && Decoder.hasError())
+        // ANSI 큐시트에는 코드 페이지 표식이 없으므로 Windows의 시스템 코드 페이지를 따른다.
         Text = QString::fromLocal8Bit(Data);
+    const bool Utf16 = Encoding == QStringConverter::Utf16LE || Encoding == QStringConverter::Utf16BE;
+    const bool Utf32 = Encoding == QStringConverter::Utf32LE || Encoding == QStringConverter::Utf32BE;
+    if ((Encoding && Decoder.hasError()) || (Utf16 && Data.size() % 2) || (Utf32 && Data.size() % 4) ||
+        !Text.isValidUtf16() || Text.contains(QChar::Null))
+    {
+        Error = QObject::tr("큐시트의 문자 인코딩이 올바르지 않습니다.");
+        return false;
+    }
     struct Entry
     {
         CueTrack track_;
@@ -39,6 +56,7 @@ bool ReadCue(const QString &Path, std::vector<CueTrack> &Tracks, QString &Error)
         return false;
     };
     const QRegularExpression Tokens(QStringLiteral(R"cue("([^"]*)"|(\S+))cue"));
+    const QDir SheetDirectory = QFileInfo(Path).absoluteDir();
     for (const auto &Raw : Text.split('\n'))
     {
         ++Line;
@@ -57,7 +75,21 @@ bool ReadCue(const QString &Path, std::vector<CueTrack> &Tracks, QString &Error)
             if (Args.size() < 2)
                 return Fail(QObject::tr("FILE 경로가 없습니다."));
             Args.removeLast();
-            Source = QDir::cleanPath(QFileInfo(Path).dir().absoluteFilePath(Args.join(' ')));
+            const auto Reference = Args.join(' ');
+            if (FilePaths == CueFilePaths::WithinSheetDirectory)
+            {
+                // 빠른 보기에서 큐시트를 선택하는 것만으로 다른 위치의 파일을 열지 않는다.
+                const auto Relative = QDir::fromNativeSeparators(Reference);
+                const auto Clean = QDir::cleanPath(Relative);
+                const auto Parts = Relative.split('/', Qt::SkipEmptyParts);
+                if (Clean.isEmpty() || Clean == "." || Clean == ".." || Clean.startsWith("../") ||
+                    QDir::isAbsolutePath(Relative) || Relative.contains(':') || Relative.contains(QChar::Null) ||
+                    std::any_of(Parts.cbegin(), Parts.cend(), [](const QString &Part) {
+                        return Part != "." && Part != ".." && (Part.endsWith(' ') || Part.endsWith('.'));
+                    }))
+                    return Fail(QObject::tr("FILE 경로는 큐시트 폴더 안의 상대 경로여야 합니다."));
+            }
+            Source = QDir::cleanPath(SheetDirectory.absoluteFilePath(Reference));
             ++Group;
         }
         else if (Cmd == "TRACK")

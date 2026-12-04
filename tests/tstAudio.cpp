@@ -25,10 +25,21 @@ private slots:
         QVERIFY(Defaults.contains("flac") && Defaults.contains("dsf") && !Defaults.contains("mid") && !Defaults.contains("xm"));
         QVERIFY(IsPlayable("a.b.FLAC", Defaults));
         QVERIFY(IsPlayable("track.TAK", Defaults));
+        QVERIFY(IsPlayable("album.CUE", Defaults));
+        QVERIFY(!IsPlayable("album.CUE", Defaults, false));
         QVERIFY(!IsPlayable("flac", Defaults));
         QVERIFY(!IsPlayable(".flac", Defaults));
         QVERIFY(!IsPlayable("song.", Defaults));
         QVERIFY(!IsPlayable("song.mid", Defaults));
+    }
+    void cueExtensionMigration()
+    {
+        auto Old = hc::defaults::AudioPreview();
+        Old["version"] = 2;
+        Old["extensions"] = DefaultExtensionText().chopped(4);
+        QCOMPARE(hc::defaults::MigrateAudioPreview(Old)["extensions"].toString(), DefaultExtensionText());
+        Old["extensions"] = "flac,wav";
+        QCOMPARE(hc::defaults::MigrateAudioPreview(Old)["extensions"].toString(), QString("flac,wav"));
     }
     void durations()
     {

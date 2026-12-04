@@ -164,7 +164,7 @@ namespace hc::ui
         folder_->setText( folder_->fontMetrics().elidedText( Meta.artist_.isEmpty() ? Folder : Meta.artist_ + QStringLiteral( " · " ) + Folder, Qt::ElideMiddle, 300 ) );
         folder_->setToolTip( Track->path_ );
         QStringList Format;
-        Format << ( Meta.codec_.isEmpty() ? QFileInfo( Track->name_ ).suffix().toUpper() : Meta.codec_ );
+        Format << ( Meta.codec_.isEmpty() ? QFileInfo( Track->cue_ ? Track->localPath_ : Track->name_ ).suffix().toUpper() : Meta.codec_ );
         if( Meta.bitRate_ > 0 ) Format << tr( "%1 kbps" ).arg( Meta.bitRate_ / 1000 );
         if( Track->size_ ) Format << SizeText( Track->size_ );
         format_->setText( Format.join( QStringLiteral( " · " ) ) );
@@ -203,7 +203,7 @@ namespace hc::ui
         const auto Repeat = session_->Queue().Repeat();
         repeat_->setChecked( Repeat != RepeatMode::Off );
         repeat_->setIcon( MediaIcon( Repeat == RepeatMode::One ? MediaGlyph::RepeatOne : MediaGlyph::Repeat, Repeat == RepeatMode::Off ? Text : Accent, 14 ) );
-        repeat_->setAccessibleName( Repeat == RepeatMode::One ? tr( "한 곡 반복" ) : Repeat == RepeatMode::Folder ? tr( "폴더 반복" ) : tr( "반복 안 함" ) );
+        repeat_->setAccessibleName( Repeat == RepeatMode::One ? tr( "한 곡 반복" ) : Repeat == RepeatMode::Folder ? tr( "대기열 반복" ) : tr( "반복 안 함" ) );
         repeat_->setToolTip( repeat_->accessibleName() );
         shuffle_->setChecked( session_->Queue().Shuffle() );
         shuffle_->setIcon( MediaIcon( MediaGlyph::Shuffle, session_->Queue().Shuffle() ? Accent : Text, 14 ) );
@@ -217,19 +217,23 @@ namespace hc::ui
     {
         if( !session_ ) return;
         const auto& Queue = session_->Queue();
-        queueTitle_->setText( tr( "대기열 — 이 폴더의 오디오 %1개" ).arg( Queue.Size() ) );
+        const bool Cue = Queue.Current() && Queue.Current()->cue_;
+        queueTitle_->setText( ( Cue ? tr( "대기열 — 큐시트 트랙 %1개" ) : tr( "대기열 — 이 폴더의 오디오 %1개" ) ).arg( Queue.Size() ) );
         const auto Accent = palette().color( QPalette::Highlight );
         const bool Rebuild = queue_->count() != Queue.Size();
         if( Rebuild ) queue_->clear();
         for( qsizetype Index = 0; Index < Queue.Size(); ++Index )
         {
-            auto* Item = Rebuild ? new QListWidgetItem( QFileInfo( Queue.At( Index )->name_ ).completeBaseName(), queue_ ) : queue_->item( int( Index ) );
+            const auto& Track = *Queue.At( Index );
+            auto* Item = Rebuild ? new QListWidgetItem( queue_ ) : queue_->item( int( Index ) );
+            Item->setText( Track.cue_ ? QStringLiteral( "%1. %2" ).arg( Track.cue_->number_, Track.cue_->title_ )
+                                     : QFileInfo( Track.name_ ).completeBaseName() );
             Item->setData( Qt::UserRole, qlonglong( Index ) ); Item->setSizeHint( QSize( 0, 26 ) );
             const bool Current = Index == Queue.CurrentIndex();
             auto Font = queue_->font(); Font.setBold( Current ); Item->setFont( Font );
             Item->setIcon( Current ? MediaIcon( session_->State() == hc::audio::SessionState::Playing ? MediaGlyph::Volume : MediaGlyph::Pause, Accent, 14 ) : QIcon() );
             Item->setForeground( Current ? Accent : palette().color( QPalette::WindowText ) );
-            Item->setToolTip( Queue.At( Index )->path_ );
+            Item->setToolTip( Track.path_ );
             if( Current ) queue_->scrollToItem( Item );
         }
     }

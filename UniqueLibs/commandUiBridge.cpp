@@ -1197,8 +1197,7 @@ void CommandUiBridge::playPauseAudio()
         const auto Index = SourceIndex(commandIndex());
         const auto* Model = qobject_cast<const CFSModel*>(Index.model());
         const auto Item = Model && Index.isValid() ? Model->GetFileInfo(Index) : nullptr;
-        if (Item && Item->storageEntry_ && !(Item->Attributes_ & FILE_ATTRIBUTE_DIRECTORY)
-            && hc::audio::IsPlayable(Item->Name_, audio_->Extensions())) {
+        if (Item && Item->storageEntry_ && audio_->CanPlay(*Item->storageEntry_)) {
             const auto* Current = audio_->Current();
             if (!Current || Current->key_ != hc::workspace::SelectionKey(*Item->storageEntry_)
                 || Current->path_ != Model->GetFileFullPath(Index)) {
@@ -1217,27 +1216,36 @@ bool CommandUiBridge::StartAudioPreview(CmpPanel* Panel, const QModelIndex& Inde
     auto* Model = View ? qobject_cast<CFSModel*>(View->BaseModel()) : nullptr;
     if (!Model || !View->BaseView() || !Model->CanUseSnapshot()) return false;
     const auto Start = SourceIndex(Index);
-    if (!Start.isValid()) return false;
-    const auto Extensions = audio_->Extensions();
-    // 패널 화면 순서(그룹·정렬·필터 반영)의 스냅샷이 대기열이 된다(계획 D08).
-    std::vector<hc::audio::AudioTrack> Tracks; qsizetype StartAt = -1;
-    auto* Native = View->BaseView();
-    for (int Row = 0; Row < Native->getRowCount(); ++Row) {
-        const auto GridRow = Native->getRow(Row);
-        if (GridRow.type() != Qtitan::GridRow::DataRow) continue;
-        const auto Source = SourceIndex(GridRow.modelIndex(0));
-        const auto Item = Model->GetFileInfo(Source);
-        if (!Item || !Item->storageEntry_ || (Item->Attributes_ & FILE_ATTRIBUTE_DIRECTORY) || !hc::audio::IsPlayable(Item->Name_, Extensions)) continue;
-        const auto& Entry = *Item->storageEntry_;
+    const auto Selected = Start.isValid() && Start.model() == Model ? Model->GetFileInfo(Start) : nullptr;
+    if (!Selected || !Selected->storageEntry_ || !audio_->CanPlay(*Selected->storageEntry_)) return false;
+    const auto MakeTrack = [Model](const QModelIndex& Source, const QString& Name, const EntrySnapshot& Entry) {
         hc::audio::AudioTrack Track;
-        Track.name_ = Item->Name_; Track.path_ = Model->GetFileFullPath(Source); Track.key_ = hc::workspace::SelectionKey(Entry);
+        Track.name_ = Name; Track.path_ = Model->GetFileFullPath(Source); Track.key_ = hc::workspace::SelectionKey(Entry);
         Track.size_ = Entry.size_;
         const auto Cut = std::max(Track.path_.lastIndexOf('\\'), Track.path_.lastIndexOf('/'));
         Track.folder_ = Cut > 0 ? Track.path_.left(Cut) : Model->GetCurrentPathWithRoot();
         if (Entry.locator_.kind_ == LocatorKind::Local || Entry.locator_.kind_ == LocatorKind::Smb) Track.localPath_ = QString::fromStdString(Entry.locator_.root_);
         else Track.source_ = std::make_shared<ProviderContentSource>(Model->ProviderFor(Entry), Entry);
-        if (Source.row() == Start.row()) StartAt = qsizetype(Tracks.size());
-        Tracks.push_back(std::move(Track));
+        return Track;
+    };
+    std::vector<hc::audio::AudioTrack> Tracks;
+    qsizetype StartAt = -1;
+    if (hc::audio::IsCueSheet(Selected->Name_)) {
+        // 선택한 CUE는 세션에서 트랙 대기열로 펼친다. 일반 대기열에서는 원본 파일과 중복 재생하지 않는다.
+        Tracks.push_back(MakeTrack(Start, Selected->Name_, *Selected->storageEntry_));
+        StartAt = 0;
+    } else {
+        // 패널 화면 순서(그룹·정렬·필터 반영)의 스냅샷이 대기열이 된다(계획 D08).
+        auto* Native = View->BaseView();
+        for (int Row = 0; Row < Native->getRowCount(); ++Row) {
+            const auto GridRow = Native->getRow(Row);
+            if (GridRow.type() != Qtitan::GridRow::DataRow) continue;
+            const auto Source = SourceIndex(GridRow.modelIndex(0));
+            const auto Item = Model->GetFileInfo(Source);
+            if (!Item || !Item->storageEntry_ || hc::audio::IsCueSheet(Item->Name_) || !audio_->CanPlay(*Item->storageEntry_)) continue;
+            if (Source.row() == Start.row()) StartAt = qsizetype(Tracks.size());
+            Tracks.push_back(MakeTrack(Source, Item->Name_, *Item->storageEntry_));
+        }
     }
     if (StartAt < 0) return false;
     if (!audio_->IsAvailable()) {
@@ -1519,7 +1527,9 @@ bool CommandUiBridge::ExecFileContextMenu(CGridView* View, const QModelIndex& Cu
     ProbeInputs Inputs;
     if (audio_) {
         Inputs.audioOpensInternally_ = audio_->OpenInternally();
-        Inputs.playable_ = [Extensions = audio_->Extensions()](const QString& Name) { return hc::audio::IsPlayable(Name, Extensions); };
+        Inputs.playable_ = [Extensions = audio_->Extensions(), Native = IsNative(Target.place_)](const QString& Name) {
+            return hc::audio::IsPlayable(Name, Extensions, Native);
+        };
     }
     // 규칙 JSON을 매번 해석하는 함수이므로 이름마다 한 번만 부른다(5.1절).
     auto Archives = std::make_shared<QHash<QString, bool>>();
@@ -1928,7 +1938,7 @@ void CommandUiBridge::refreshActionState()
             // a modal command still carries its original source model.
             if (Index.isValid() && Index.model() == Model)
                 if (const auto Item = Model->GetFileInfo(Index))
-                    Playable = Item->storageEntry_ && !(Item->Attributes_ & FILE_ATTRIBUTE_DIRECTORY) && hc::audio::IsPlayable(Item->Name_, audio_->Extensions());
+                    Playable = Item->storageEntry_ && audio_->CanPlay(*Item->storageEntry_);
         }
         Command->setEnabled(Playable || (audio_ && audio_->IsActive()));
     }
@@ -2890,7 +2900,7 @@ Result<CommandOutcome> CommandUiBridge::executeViewer(const CommandInvocation& I
     if (Selected->directory_)
         quick_->SetInformation(tr("디렉터리 정보\n\n이름: %1\n위치: %2\n\n하위 항목 수와 전체 크기: 미계산")
             .arg(QString::fromStdString(Selected->name_), QString::fromStdString(Selected->locator_.root_)));
-    else if (audio_ && hc::audio::IsPlayable(QString::fromUtf8(Selected->name_), audio_->Extensions())) {
+    else if (audio_ && audio_->CanPlay(*Selected)) {
         const auto Path = Model->GetFileFullPath(SelectedIndex);
         quick_->SetAudioInformation(*audio_, *Selected, Path);
         if (Invocation.id_ == "hc.viewer.quick") {

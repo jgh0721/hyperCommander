@@ -2502,8 +2502,8 @@ QList<QPair<QString, std::function<void()>>> CGridView::shellExtras(const QStrin
     ShellMenuExtras Extras;
     auto* Bridge = TyStCommandMgr::GetInstance()->Bridge();
     if (Bridge && Bridge->Audio() && Paths.size() == 1 && Source.isValid() && Source.model() == model_)
-        if (const auto Item = model_->GetFileInfo(Source); Item && !(Item->Attributes_ & FILE_ATTRIBUTE_DIRECTORY)
-            && hc::audio::IsPlayable(Item->Name_, Bridge->Audio()->Extensions())) {
+        if (const auto Item = model_->GetFileInfo(Source); Item && Item->storageEntry_
+            && Bridge->Audio()->CanPlay(*Item->storageEntry_)) {
             CmpPanel* Panel = nullptr;
             for (auto* Parent = parent(); Parent && !Panel; Parent = Parent->parent()) Panel = qobject_cast<CmpPanel*>(Parent);
             if (Panel) Extras.append({tr("오디오 재생"), [Bridge = QPointer<CommandUiBridge>(Bridge), Panel = QPointer<CmpPanel>(Panel), Source = QPersistentModelIndex(Source)] {
@@ -3607,8 +3607,10 @@ void CQuickView::SetInformation(const QString& Information)
 void CQuickView::SetAudioInformation(hc::audio::AudioSession& Session, const hc::storage::EntrySnapshot& Entry, const QString& Path)
 {
     if (IsPinned()) return;
-    const auto File = tr("오디오 파일\n\n이름: %1\n위치: %2\n크기: %3")
-        .arg(QString::fromUtf8(Entry.name_), Path, QLocale().formattedDataSize(qint64(Entry.size_)));
+    const auto Name = QString::fromUtf8(Entry.name_);
+    const auto Kind = hc::audio::IsCueSheet(Name) ? tr("큐시트") : tr("오디오 파일");
+    const auto File = Kind + "\n\n" + tr("이름: %1\n위치: %2\n크기: %3")
+        .arg(Name, Path, QLocale().formattedDataSize(qint64(Entry.size_)));
     SetInformation(File);
     audioInformation_ = new QObject(this);
     const auto Refresh = [this, &Session, File, Path, Key = hc::workspace::SelectionKey(Entry)] {

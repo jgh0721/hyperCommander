@@ -49,21 +49,38 @@ namespace hc::audio
         public:
             bool IsAvailable() override { ensure(); return player_ && player_->isAvailable(); }
             QString UnavailableReason() const override { return unavailable_; }
-            void Open( const QString& LocalPath ) override
+            void Open( const QString& LocalPath, qint64 BeginMs, qint64 EndMs ) override
             {
                 if( !IsAvailable() ) { emit sigFailed( ErrorKind::Unavailable, unavailable_ ); return; }
+                ++sourceGeneration_;
+                beginMs_ = BeginMs; endMs_ = EndMs;
+                rangePending_ = beginMs_ > 0 || endMs_ >= 0;
+                playWhenReady_ = false;
                 ended_ = false; emit sigStateChanged( EngineState::Loading );
                 player_->setSource( QUrl::fromLocalFile( LocalPath ) );
             }
-            void Play() override { if( player_ ) player_->play(); }
+            void Play() override
+            {
+                if( !player_ ) return;
+                if( rangePending_ ) playWhenReady_ = true;
+                else player_->play();
+            }
             void Pause() override { if( player_ ) player_->pause(); }
             void Stop() override
             {
                 if( !player_ ) return;
+                ++sourceGeneration_;
+                rangePending_ = false;
                 // stop()만으로는 FFmpeg가 연 파일 핸들이 남는다(실측 S03). 소스를 비워야 놓는다.
                 stopping_ = true; player_->stop(); player_->setSource( QUrl() ); stopping_ = false;
             }
-            void Seek( qint64 PositionMs ) override { if( player_ && player_->isSeekable() ) player_->setPosition( std::max<qint64>( 0, PositionMs ) ); }
+            void Seek( qint64 PositionMs ) override
+            {
+                if( !player_ || !player_->isSeekable() || rangePending_ || ended_ ) return;
+                auto Target = beginMs_ + std::max<qint64>( 0, PositionMs );
+                if( endMs_ >= 0 ) Target = std::min( Target, endMs_ - 1 );
+                player_->setPosition( Target );
+            }
             void SetVolume( int Percent ) override
             {
                 volume_ = std::clamp( Percent, 0, 100 );
@@ -72,6 +89,39 @@ namespace hc::audio
             void SetMuted( bool Muted ) override { muted_ = Muted; if( output_ ) output_->setMuted( Muted ); }
 
         private:
+            qint64 trackDuration( qint64 SourceDuration ) const
+            {
+                const auto End = endMs_ < 0 ? SourceDuration : SourceDuration > 0 ? std::min( endMs_, SourceDuration ) : endMs_;
+                return End > beginMs_ ? End - beginMs_ : -1;
+            }
+
+            void prepareRange()
+            {
+                rangePending_ = false;
+                const auto Duration = player_->duration();
+                if( ( Duration > 0 && beginMs_ >= Duration ) || ( beginMs_ > 0 && !player_->isSeekable() ) )
+                {
+                    emit sigFailed( ErrorKind::Cue, QObject::tr( "CUE 트랙의 시작 위치로 이동할 수 없습니다." ) );
+                    return;
+                }
+                if( beginMs_ > 0 ) player_->setPosition( beginMs_ );
+                emit sigDurationChanged( trackDuration( Duration ) );
+                if( playWhenReady_ ) player_->play();
+            }
+
+            void reportPosition( qint64 Position )
+            {
+                if( stopping_ || rangePending_ || ended_ ) return;
+                const auto Relative = std::max<qint64>( 0, Position - beginMs_ );
+                emit sigPositionChanged( endMs_ < 0 ? Relative : std::min( Relative, endMs_ - beginMs_ ) );
+                if( endMs_ < 0 || Position < endMs_ || player_->playbackState() != QMediaPlayer::PlayingState ) return;
+                ended_ = true;
+                // 위치 신호 처리 중에 플레이어 소스를 교체하지 않는다. 곡이 바뀌면 예약 신호도 폐기한다.
+                QMetaObject::invokeMethod( this, [ this, Generation = sourceGeneration_ ] {
+                    if( Generation == sourceGeneration_ ) emit sigStateChanged( EngineState::Ended );
+                }, Qt::QueuedConnection );
+            }
+
             void ensure()
             {
                 if( attempted_ ) return;
@@ -93,7 +143,8 @@ namespace hc::audio
                 } );
                 connect( player_, &QMediaPlayer::mediaStatusChanged, this, [ this ]( QMediaPlayer::MediaStatus Status ) {
                     if( stopping_ ) return;
-                    if( Status == QMediaPlayer::EndOfMedia && !ended_ ) { ended_ = true; emit sigStateChanged( EngineState::Ended ); }
+                    if( Status == QMediaPlayer::LoadedMedia && rangePending_ ) prepareRange();
+                    else if( Status == QMediaPlayer::EndOfMedia && !ended_ ) { ended_ = true; emit sigStateChanged( EngineState::Ended ); }
                     else if( Status == QMediaPlayer::InvalidMedia ) emit sigFailed( ErrorKind::Unsupported, player_->errorString() );
                 } );
                 connect( player_, &QMediaPlayer::playbackStateChanged, this, [ this ]( QMediaPlayer::PlaybackState State ) {
@@ -106,9 +157,12 @@ namespace hc::audio
                     qCWarning( engineLog ).noquote() << "player error" << int( Error ) << Text;
                     emit sigFailed( Error == QMediaPlayer::FormatError ? ErrorKind::Unsupported : ErrorKind::Io, Text );
                 } );
-                connect( player_, &QMediaPlayer::positionChanged, this, &IAudioEngine::sigPositionChanged );
-                connect( player_, &QMediaPlayer::durationChanged, this, &IAudioEngine::sigDurationChanged );
+                connect( player_, &QMediaPlayer::positionChanged, this, &QtAudioEngine::reportPosition );
+                connect( player_, &QMediaPlayer::durationChanged, this, [ this ]( qint64 Duration ) {
+                    if( !stopping_ && !rangePending_ ) emit sigDurationChanged( trackDuration( Duration ) );
+                } );
                 connect( player_, &QMediaPlayer::metaDataChanged, this, [ this ] {
+                    if( stopping_ ) return;
                     const auto Meta = player_->metaData();
                     AudioMetadata Value;
                     Value.title_ = MetaText( Meta, QMediaMetaData::Title );
@@ -132,6 +186,9 @@ namespace hc::audio
             bool                attempted_ = false;
             bool                stopping_ = false;
             bool                ended_ = false;
+            bool                rangePending_ = false, playWhenReady_ = false;
+            quint64             sourceGeneration_ = 0;
+            qint64              beginMs_ = 0, endMs_ = -1;
         };
     }
 
