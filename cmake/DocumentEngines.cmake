@@ -3,8 +3,8 @@ include(FetchContent)
 include(${CMAKE_CURRENT_LIST_DIR}/TextEditorEngines.cmake)
 # PDFium is deliberately a DLL. Only its documented C API crosses the CRT boundary.
 FetchContent_Declare(hc_pdfium
-    URL "https://github.com/bblanchon/pdfium-binaries/releases/download/chromium/8179/pdfium-win-x64.tgz"
-    URL_HASH SHA256=836a77c9053f624839c66010cddea7b675628a36b8831d2330178bb169d241b6
+    URL "https://github.com/bblanchon/pdfium-binaries/releases/download/chromium/8193/pdfium-win-x64.tgz"
+    URL_HASH SHA256=7af887b8d1644395b5b2f536c67e58c8901e6cd5d3ae78b6d1aa94e6cb92017f
     DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
 FetchContent_MakeAvailable(hc_pdfium)
 add_library(hc_pdfium_runtime SHARED IMPORTED GLOBAL)

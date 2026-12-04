@@ -216,9 +216,9 @@
     "sha256": "713ada097b7da0594638e2c5723d8dea486653c23ec2e0c12631df7e5b7f0991"
   },
   "pdfium": {
-    "url": "https://github.com/bblanchon/pdfium-binaries/releases/download/chromium/8179/pdfium-win-x64.tgz",
-    "sha256": "836a77c9053f624839c66010cddea7b675628a36b8831d2330178bb169d241b6",
-    "version": "160.0.8179.0"
+    "url": "https://github.com/bblanchon/pdfium-binaries/releases/download/chromium/8193/pdfium-win-x64.tgz",
+    "sha256": "7af887b8d1644395b5b2f536c67e58c8901e6cd5d3ae78b6d1aa94e6cb92017f",
+    "version": "160.0.8193.0"
   },
   "policy": "MainWindow, application settings, direct writes and shadow backup are replaced by HC services; original vendor naming retained inside this isolated port.",
   "features": [
