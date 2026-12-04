@@ -2,6 +2,7 @@
 
 #include <QtWidgets>
 #include <QCache>
+#include <QtitanDef.h>
 #include <functional>
 #include <stop_token>
 #include <fmfilelist/RecordPainting.h>
@@ -245,6 +246,7 @@ private:
     void queueSelectionKey(QKeyCombination Key);
     void drainSelectionKeys();
     bool invertSelectionAlongNavigation(QKeyCombination Key);
+    void selectVisibleFileRange(int First, int Last, Qtitan::SelectionOperation Operation);
     bool forwardingSelectionNavigation_ = false;
     int pendingNavigationKey_ = 0;
     quint64 navigationKeyGeneration_ = 0;

@@ -2306,33 +2306,40 @@ bool CGridView::invertSelectionAlongNavigation(QKeyCombination Key)
         && (Key.key() == Qt::Key_Home || Key.key() == Qt::Key_End
             || (Key.key() == Qt::Key_PageUp && After == 0)
             || (Key.key() == Qt::Key_PageDown && After == RowCount - 1));
-    const int Stop = IncludeDestination ? After + Step : After;
+    selectVisibleFileRange(Before, IncludeDestination ? After : After - Step, Qtitan::Invert);
+    return true;
+}
+
+void CGridView::selectVisibleFileRange(int First, int Last, Qtitan::SelectionOperation Operation)
+{
+    const bool Tiles = IsThumbnailMode();
+    const int Step = Last >= First ? 1 : -1;
+    const int Stop = Last + Step;
     const auto* FirstColumn = view_->getFirstColumn();
     const auto* LastColumn = view_->getLastColumn();
-    int Start = -1, Last = -1;
+    int RangeStart = -1, RangeEnd = -1;
     const auto Flush = [&] {
-        if (Start < 0) return;
-        view_->selectRange(qMin(Start, Last), qMax(Start, Last),
-            FirstColumn ? FirstColumn->index() : -1, LastColumn ? LastColumn->index() : -1, Qtitan::Invert);
-        Start = Last = -1;
+        if (RangeStart < 0) return;
+        view_->selectRange(qMin(RangeStart, RangeEnd), qMax(RangeStart, RangeEnd),
+            FirstColumn ? FirstColumn->index() : -1, LastColumn ? LastColumn->index() : -1, Operation);
+        RangeStart = RangeEnd = -1;
     };
     view_->beginUpdate();
-    for (int I = Before; I != Stop; I += Step) {
+    for (int I = First; I != Stop; I += Step) {
         const auto Row = Tiles ? view_->getRow(thumbnailModel_->SourceIndex(I)) : view_->getRow(I);
         if (!Row.isValid() || Row.type() != Qtitan::GridRow::DataRow) { Flush(); continue; }
         const auto Index = Row.modelIndex(0);
         const auto Source = proxy_ ? proxy_->mapToSource(Index) : Index;
         const auto Info = model_->GetFileInfo(Source);
         if (!Info || Info->Name_ == "..") { Flush(); continue; }
-        if (Start >= 0 && Row.rowIndex() != Last + Step) Flush();
-        if (Start < 0) Start = Row.rowIndex();
-        Last = Row.rowIndex();
+        if (RangeStart >= 0 && Row.rowIndex() != RangeEnd + Step) Flush();
+        if (RangeStart < 0) RangeStart = Row.rowIndex();
+        RangeEnd = Row.rowIndex();
     }
     Flush();
     view_->endUpdate();
     model_->setProperty("hc.selectAllEntries", false);
     selectionSummaryTimer_.start(0);
-    return true;
 }
 
 void CGridView::queueSelectionKey(QKeyCombination Key)
@@ -2977,6 +2984,18 @@ bool CGridView::eventFilter( QObject* Watched, QEvent* Event )
         const auto Hit = grid_->hitInfo(renamePressPosition_);
         if (!plainLeftClick_ || Hit.info() != Qtitan::GridHitInfo::Cell
             || Hit.modelIndex() != lastNameClickIndex_) resetRenameClicks();
+        if (Event->type() == QEvent::MouseButtonPress && Mouse->button() == Qt::LeftButton
+            && Hit.info() == Qtitan::GridHitInfo::Cell && Hit.row().isValid() && !IsEditing()) {
+            // File-manager mode separates focus from selection. Use the old
+            // cursor as the range start before Qtitan moves it to the clicked row.
+            const auto Modifiers = Mouse->modifiers();
+            const int Row = Hit.row().rowIndex();
+            if (Modifiers == Qt::ControlModifier) selectVisibleFileRange(Row, Row, Qtitan::Invert);
+            else if (Modifiers == Qt::ShiftModifier) {
+                const int Focus = view_->focusedRowIndex();
+                selectVisibleFileRange(Focus >= 0 ? Focus : Row, Row, Qtitan::Select);
+            }
+        }
     }
     if (Watched == grid_->viewport() && Event->type() == QEvent::MouseMove && plainLeftClick_) {
         const auto* Mouse = static_cast<QMouseEvent*>(Event);

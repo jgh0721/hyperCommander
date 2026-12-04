@@ -2429,6 +2429,30 @@ private slots:
         QTRY_COMPARE(Grid->focusedRowIndex(), 6); QVERIFY(CheckMarks({2, 6}));
         QTest::keyClick(KeyTarget, Qt::Key_Home, Qt::ShiftModifier | Qt::ControlModifier);
         QTRY_COMPARE(Grid->focusedRowIndex(), 0); QVERIFY(CheckMarks({1, 3, 4, 5}));
+        Grid->deselectAll();
+        const auto CellAt = [&](int Position) {
+            for (const auto& Hit : KeyTarget->hitInfoAll())
+                if (Hit.info() == Qtitan::GridHitInfo::Cell && Hit.columnIndex() == 0 && Hit.row().rowIndex() == Position)
+                    return Hit.rect();
+            return QRect{};
+        };
+        QTRY_VERIFY(CellAt(0).isValid() && CellAt(2).isValid() && CellAt(3).isValid()
+            && CellAt(4).isValid() && CellAt(6).isValid());
+        const auto ClickRow = [&](int Position, Qt::KeyboardModifiers Modifiers) {
+            QTest::mouseClick(KeyTarget->viewport(), Qt::LeftButton, Modifiers, CellAt(Position).center());
+        };
+        ClickRow(6, Qt::ControlModifier);
+        QTRY_COMPARE(Grid->focusedRowIndex(), 6); QVERIFY(CheckMarks({6}));
+        ClickRow(2, Qt::NoModifier);
+        QTRY_COMPARE(Grid->focusedRowIndex(), 2); QVERIFY(CheckMarks({6}));
+        ClickRow(4, Qt::ShiftModifier);
+        QTRY_COMPARE(Grid->focusedRowIndex(), 4); QVERIFY(CheckMarks({2, 3, 4, 6}));
+        ClickRow(3, Qt::ControlModifier);
+        QTRY_COMPARE(Grid->focusedRowIndex(), 3); QVERIFY(CheckMarks({2, 4, 6}));
+        ClickRow(0, Qt::ShiftModifier);
+        QTRY_COMPARE(Grid->focusedRowIndex(), 0); QVERIFY(CheckMarks({1, 2, 3, 4, 6}));
+        ClickRow(0, Qt::ControlModifier);
+        QVERIFY(CheckMarks({1, 2, 3, 4, 6}));
         Grid->deselectAll(); Grid->selectRow(Row("image.png"), Qtitan::Select);
         QCOMPARE(View->CaptureSelection().size(), 1);
         const auto DialogKey = [&](Qt::Key Key, Qt::KeyboardModifiers Mods, const QString& Capture, bool ApplyThenCancel = false) {
