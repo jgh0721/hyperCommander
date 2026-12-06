@@ -166,7 +166,7 @@ private slots:
             Files.append(QJsonObject{{"path", Path}, {"sha256", Mode == "bad-sha" ? QString("x") : QString::fromLatin1(Hash("x"))}});
         }
         QJsonObject Manifest{{"schemaVersion", 1}, {"profile", Mode == "wrong-profile" ? "editor" : "native-read-only"},
-            {"sourceCommit", Mode == "wrong-source" ? "wrong" : "c9095c5f67632e6721e800ccc7fb43ea49d26682"},
+            {"sourceCommit", Mode == "wrong-source" ? "wrong" : "981ce66b4183b13c1a3b5907e04a8969c8c42034"},
             {"releaseEligible", Mode != "candidate"}, {"assetManifestSha256", QString::fromLatin1(Hash(Mode == "bundle-mismatch" ? "wrong" : "fixture bundle"))}, {"files", Files}};
         if(Epub) {
             Manifest = {{"schemaVersion", 2}, {"profile", Mode == "wrong-profile" ? "native-read-only" : "epub-passive-read-only-poc"},

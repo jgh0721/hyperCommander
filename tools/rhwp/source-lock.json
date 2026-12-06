@@ -3,9 +3,9 @@
   "purpose": "H0-01 diagnostic baseline; not a product release bundle",
   "upstream": {
     "repository": "https://github.com/edwardkim/rhwp.git",
-    "tag": "v0.9.0",
-    "commit": "c9095c5f67632e6721e800ccc7fb43ea49d26682",
-    "tree": "2602e8ea112ce1f205b5a89e9545128f035b9a0a"
+    "tag": "v0.9.1",
+    "commit": "981ce66b4183b13c1a3b5907e04a8969c8c42034",
+    "tree": "fd066bb4f6db75e02176ed5e5e2f98372f0c895d"
   },
   "toolchain": {
     "rust": "1.93.1",
@@ -70,15 +70,15 @@
   "criticalFiles": [
     {
       "path": "Cargo.toml",
-      "gitBlob": "decf1b4d333f67acb4d10bbdfd96953412050d2b",
-      "sha256": "f9b27a36d6feb82f66e456489398b6406b48e6ebbe1c8d2dc4c7f960edb5c505",
-      "bytes": 22398
+      "gitBlob": "67c6d8ce55d9af3701aafb9906623346e9e2f690",
+      "sha256": "b00948c9aa1b8801d8731908d2c80a4e9174ddb9e292729dd0e5cca2166db81e",
+      "bytes": 22890
     },
     {
       "path": "Cargo.lock",
-      "gitBlob": "349a7f70cde6316f25cc46599f9ee3c364e9c67e",
-      "sha256": "6184ebd0c4d86f71314b11e756f1e910001b8eac7f4fc7d4cbd2acfac393c86f",
-      "bytes": 98965
+      "gitBlob": "8febd98f5276adec5cdba874c2518374313c1604",
+      "sha256": "ae99dccf1a7c155ecfddd99b446dd0aa4a631b94e9a6404c653c9adde95c31eb",
+      "bytes": 99608
     },
     {
       "path": "rust-toolchain.toml",
@@ -106,21 +106,21 @@
     },
     {
       "path": "rhwp-studio/package.json",
-      "gitBlob": "7808379c7122d814927cdece9426d8e8e6c256ad",
-      "sha256": "adfec70989aec443f0471033f59706eb83afef53dbcac37aa90c185410926294",
-      "bytes": 10270
+      "gitBlob": "af5acf6e7239733a6f79db436363c5087d4b89a2",
+      "sha256": "4d1a9c29373ce7ecc41e5787f98c1ee3469f5416eda55d98f01e2ec95080043c",
+      "bytes": 10734
     },
     {
       "path": "rhwp-studio/package-lock.json",
-      "gitBlob": "319851ae3d914ff8d78fc845b1bd6848427a768d",
-      "sha256": "61993c57784ad01524554d9c637395a65f1a2430b945a34b59e25a3d501678a2",
-      "bytes": 247976
+      "gitBlob": "8527895c1e03644a657baa9c25c653fed8e90982",
+      "sha256": "31d9e0e9e4b641aaf60900695a4564461580890174e1233690573a0492a98b52",
+      "bytes": 251433
     },
     {
       "path": "rhwp-studio/src/main.ts",
-      "gitBlob": "7049ad6696200bdacb7c195a683d729b42db2875",
-      "sha256": "52bdd906913b711483a4aaa5e83d61fe5d0d7b9344a2598f2db281f072bb677e",
-      "bytes": 105580
+      "gitBlob": "50b4215d5119fced036097bb2ba5abf2fb06f832",
+      "sha256": "34bb7038bdbe4fcd51d8781e677575ef1f3b7515228c7c0a1c98fb29ca3455e6",
+      "bytes": 109696
     },
     {
       "path": "rhwp-studio/src/core/extension-settings.ts",
@@ -142,9 +142,9 @@
     },
     {
       "path": "THIRD_PARTY_LICENSES.md",
-      "gitBlob": "fbcccdef09dd1246aacaff422d535f1504d24c2e",
-      "sha256": "3360ab04d9f65a08366f0592f8299cfbd8b14588027f05c5dc3fc4e349892dba",
-      "bytes": 32997
+      "gitBlob": "14a304001c0575e5dfd1c109094a1ada851207c4",
+      "sha256": "900c15019183f40fad93be15b9a04dce0b274615638b755ae4ed542649caa94f",
+      "bytes": 34031
     },
     {
       "path": "assets/fonts/FONTS.md",

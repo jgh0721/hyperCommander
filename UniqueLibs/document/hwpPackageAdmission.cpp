@@ -30,7 +30,7 @@ namespace hc::document
         if (Parse.error != QJsonParseError::NoError || !Json.isObject()) return Fail("rhwp-package-manifest-json");
         const auto Object = Json.object();
         if (Object.value("schemaVersion") != QJsonValue(1)
-            || Object.value("sourceCommit") != QJsonValue("c9095c5f67632e6721e800ccc7fb43ea49d26682"))
+            || Object.value("sourceCommit") != QJsonValue("981ce66b4183b13c1a3b5907e04a8969c8c42034"))
             return Fail("rhwp-package-source");
         if (Object.value("releaseEligible") != QJsonValue(true)) return Fail("rhwp-package-not-release-eligible");
         if (!Object.value("files").isArray()) return Fail("rhwp-package-files");
