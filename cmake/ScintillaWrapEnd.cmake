@@ -99,11 +99,28 @@ foreach(_name Selection.h Selection.cxx Editor.cxx EditView.cxx CellBuffer.cxx D
 	return direction > 0 ? hc::scintilla::FindBrace<true>(view, position, chBrace, chSeek, matches)
 		: hc::scintilla::FindBrace<false>(view, position, chBrace, chSeek, matches);]=])
     elseif(_name STREQUAL "PositionCache.h" AND MSVC AND CMAKE_CXX_COMPILER_ARCHITECTURE_ID STREQUAL "x64")
+        mrst_wrap_replace([=[	XYPOSITION characterWidthMean = 0.0;]=] [=[	XYPOSITION characterWidthMean = 0.0;
+	size_t positionCapacity = 0;]=])
+        mrst_wrap_replace([=[	void ClearPositions();]=] [=[	void ClearPositions();
+	void UseUniformPositions(XYPOSITION advance) noexcept;]=])
         mrst_wrap_replace([=[class BreakFinder {]=] [=[class BreakFinder {
 	bool skipGraphicRuns = false;]=])
     elseif(_name STREQUAL "PositionCache.cxx" AND MSVC AND CMAKE_CXX_COMPILER_ARCHITECTURE_ID STREQUAL "x64")
         mrst_wrap_replace([=[#include "PositionCache.h"]=] [=[#include "PositionCache.h"
 #include "AsciiPositions.hpp"]=])
+        mrst_wrap_replace([=[	positions = std::make_unique<XWidth[]>(size);]=] [=[	positions.reset();
+	positionCapacity = size;]=])
+        mrst_wrap_replace([=[	std::fill(&positions[0], &positions[size], 0.0f);]=] [=[	if (!positions)
+		positions = std::make_unique_for_overwrite<XWidth[]>(positionCapacity);
+	std::fill_n(positions.get(), size, 0.0f);]=])
+        mrst_wrap_replace([=[	return positions[index] + (characterWidthMean * static_cast<XYPOSITION>(index));]=]
+            [=[	return (positions ? positions[index] : 0.0f) + (characterWidthMean * static_cast<XYPOSITION>(index));]=])
+        mrst_wrap_replace([=[void LineLayout::ClearPositions() {]=] [=[void LineLayout::UseUniformPositions(XYPOSITION advance) noexcept {
+	SetSize(static_cast<size_t>(maxLineLength) + 2);
+	SetWidthMean(advance);
+}
+
+void LineLayout::ClearPositions() {]=])
         mrst_wrap_replace([=[	// Search for first visible break]=] [=[	if (lineRange.Last() - lineRange.First() >= 8192) {
 		skipGraphicRuns = true;
 		for (unsigned ch = ' '; ch <= '~'; ++ch)
@@ -224,6 +241,9 @@ foreach(_name Selection.h Selection.cxx Editor.cxx EditView.cxx CellBuffer.cxx D
 						!std::memcmp(styles.data(), ll->styles.get() + offset, count);
 				}
 			} else for (Sci::Position numCharsInLine = 0; allSame && numCharsInLine < lineLength; numCharsInLine++) {]=])
+            mrst_wrap_replace([=[		ll->ClearPositions();]=] [=[		// Allocate per-byte positions only for lines that actually need shaping.]=])
+            mrst_wrap_replace([=[		ll->CalculatePositions(line, *this, vstyle);]=] [=[		if (!implicitPositions)
+			ll->CalculatePositions(line, *this, vstyle);]=])
             mrst_wrap_replace([=[		if (singlesState == SinglesState::valid) {
 			while (bfLayout.More())]=] [=[		const Style &firstStyle = vstyle.styles[ll->styles[0]];
 		// Syntax colours may change within a line without changing any glyph advances.
@@ -249,8 +269,15 @@ foreach(_name Selection.h Selection.cxx Editor.cxx EditView.cxx CellBuffer.cxx D
 			uniform = std::all_of(styles, styles + numCharsInLine,
 				[&sameWidth](unsigned char style) { return sameWidth[style]; });
 		}
+		const bool implicitPositions = uniform && (numCharsBeforeEOL == 0 ||
+			!vstyle.styles[styles[numCharsBeforeEOL-1]].italic);
+		if (implicitPositions)
+			ll->UseUniformPositions(static_cast<XWidth>(firstStyle.monospaceCharacterWidth));
+		else
+			ll->ClearPositions();
 		if (uniform) {
-			std::fill_n(ll->PositionsFor(0), numCharsInLine, static_cast<XWidth>(firstStyle.monospaceCharacterWidth));
+			if (!implicitPositions)
+				std::fill_n(ll->PositionsFor(0), numCharsInLine, static_cast<XWidth>(firstStyle.monospaceCharacterWidth));
 		} else if (singlesState == SinglesState::valid) {
 			while (bfLayout.More())]=])
         endif()

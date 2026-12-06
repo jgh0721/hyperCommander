@@ -779,8 +779,13 @@ void ImageReadingView::requestSource(int Page,bool Full)
         if(!Full || Source->originalSize_.isEmpty())return;
         Captured=Source->bytes_;Original=Source->originalSize_;
     }
-    const bool FitPage=mode_==Webtoon?webtoonFit_==1:fit_==1;
-    const QSize Bounds=!Full && FitPage && zoom_<=1 ? (viewport()->size()*devicePixelRatioF()).boundedTo(QSize(4096,4096)) : QSize{};
+    const bool FitPage = (mode_ == Webtoon ? webtoonFit_ : fit_) == 1;
+    QSize Bounds;
+    if (!Full && zoom_ <= 1) {
+        Bounds = (viewport()->size() * devicePixelRatioF()).expandedTo(QSize(512, 512))
+            .boundedTo(QSize(4096, 4096));
+        if (!FitPage) Bounds.setHeight(4096);
+    }
     if (sourceStops_.contains(Page) || sourceStops_.size() >= 2) return;
     auto Stop = std::make_shared<std::stop_source>(); sourceStops_.insert(Page, Stop);
     const auto Book = book_; const auto Generation = bookGeneration_;
@@ -807,7 +812,9 @@ void ImageReadingView::requestSource(int Page,bool Full)
             if(pageSource(Page))++contentVersions_[Page];
             if (!PageData.warning_.isEmpty()) pageWarnings_[Page] = PageData.warning_;
             if(Page==index_)currentSource_=PageData;
-            const auto Cost=(PageData.image_.sizeInBytes()+PageData.bytes_.size()+1023)/1024;
+            const auto PixelCost = PageData.fileBacked_ ? qMin(qsizetype(32 * 1024 * 1024), PageData.image_.sizeInBytes())
+                : PageData.image_.sizeInBytes();
+            const auto Cost=(PixelCost+PageData.bytes_.size()+1023)/1024;
             sources_.insert(Page,new ImagePageContent(std::move(PageData)),qMax(qsizetype(1),Cost));
             rememberSize(Page,LogicalSize);
         } else if (!Stop->stop_requested()) pageErrors_[Page] = QString::fromStdString(Result.Failure().code_);
@@ -816,7 +823,7 @@ void ImageReadingView::requestSource(int Page,bool Full)
     ++sourceReads_; Timer->start();
     Watcher->setFuture(QtConcurrent::run(imagePool_.get(), [Book, Page, Stop, Progress,Bounds,Captured,Original]() -> storage::Result<ImagePageContent> {
         if(!Captured.isEmpty()) {
-            ImagePageContent FullPage;FullPage.image_=DecodeCapturedOriginal(Captured,Original);
+            ImagePageContent FullPage;FullPage.image_=DecodeCapturedOriginal(Captured,Original,&FullPage.fileBacked_);
             if(FullPage.image_.isNull())return storage::Error{storage::ErrorCategory::InvalidRequest,"image-original-decode-failed"};
             return FullPage;
         }
@@ -837,10 +844,18 @@ void ImageReadingView::request(const Placement &P, const QRect &Tile)
     auto Crop=P.crop_;
     if(Page->originalSize_.isValid()) {
         const auto Output=(P.rect_.size()*devicePixelRatioF()).toSize();
-        if(Crop.size()!=Page->originalSize_ || Output.width()>Source.width()+1 || Output.height()>Source.height()+1) {
-            requestSource(P.page_,true);return;
+        const auto ScaleX = qreal(Source.width()) / Page->originalSize_.width();
+        const auto ScaleY = qreal(Source.height()) / Page->originalSize_.height();
+        const auto PreviewCrop =
+            QRectF(Crop.x() * ScaleX, Crop.y() * ScaleY, Crop.width() * ScaleX, Crop.height() * ScaleY)
+                .toAlignedRect().intersected(Source.rect());
+        const int Fit = mode_ == Webtoon ? webtoonFit_ : fit_;
+        if ((zoom_ > 1 || Fit == 0) &&
+            (Output.width() > PreviewCrop.width() + 1 || Output.height() > PreviewCrop.height() + 1)) {
+            requestSource(P.page_, true);
+            return;
         }
-        Crop=Source.rect();
+        Crop = PreviewCrop;
     }
     if (workers_ >= 2) return;
     pending_.insert(PendingKey); ++workers_; ++renderRequests_;

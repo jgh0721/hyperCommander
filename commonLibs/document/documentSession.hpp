@@ -40,6 +40,7 @@ namespace hc::document
         storage::Result<storage::Unit> Close(CloseDisposition Disposition) override;
         storage::Result<std::uint64_t> BeginOpen(bool Discard = false);
         bool CompleteOpen(std::uint64_t Generation, storage::Result<OpenedDocument> Result);
+        bool ResumeAfterCancelledOpen(std::uint64_t Generation);
         bool CompleteSave(const SaveTicket& Ticket, DocumentSaveResult Result);
         storage::Result<DocumentOperationTicket> BeginLoad(bool Discard = false);
         bool CompleteLoad(const DocumentOperationTicket& Ticket, storage::Result<LoadedExternalModel> Result);

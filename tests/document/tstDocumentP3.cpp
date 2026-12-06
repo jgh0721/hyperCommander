@@ -170,6 +170,44 @@ PluginViewerOptions Options(){PluginViewerOptions Result;Result.executable_=QCor
 class DocumentP3Tests final:public QObject{
     Q_OBJECT
 private slots:
+void largeTextConfirmation()
+{
+    QTemporaryDir Root;
+    const auto Path = Root.filePath("large-text.txt");
+    QVERIFY(Put(Path, QByteArray(32 * 1024 * 1024, 't')));
+    for (const bool Hosted : {false, true}) {
+        DocumentWorkspaceWidget Workspace(Root.filePath("recovery"), Hosted);
+        Workspace.resize(850, 600);
+        Workspace.show();
+        auto Open = [&] { return Workspace.Handle({{"action","open"},{"path",Path}})["documentId"].toString(); };
+        auto Prompt = [&]() -> QMessageBox* {
+            for (auto* Candidate : Workspace.findChildren<QMessageBox*>("largeTextOpenConfirmation"))
+                if (Candidate->isVisible()) return Candidate;
+            return nullptr;
+        };
+        QVERIFY(!Open().isEmpty());
+        QTRY_VERIFY_WITH_TIMEOUT(Prompt(), 10000);
+        Prompt()->button(QMessageBox::Cancel)->click();
+        QTRY_VERIFY_WITH_TIMEOUT(Workspace.Snapshot()["documents"].toArray().isEmpty(), 10000);
+
+        const auto Id = Open();
+        QVERIFY(!Id.isEmpty());
+        QTRY_VERIFY_WITH_TIMEOUT(Prompt(), 10000);
+        Prompt()->button(QMessageBox::Open)->click();
+        const bool Ready = Wait([&] {
+            const auto State = Doc(Workspace.Snapshot(), Id)["lifecycle"].toString();
+            return State == "ready" || State == "failed";
+        }, 20000);
+        const auto State = Doc(Workspace.Snapshot(), Id);
+        QVERIFY2(Ready && State["lifecycle"] == "ready", QJsonDocument(State).toJson(QJsonDocument::Compact).constData());
+        QVERIFY(!Prompt());
+        QVERIFY(!Doc(Workspace.Snapshot(), Id)["view"].toObject()["readOnly"].toBool());
+        QVERIFY(!Workspace.Handle({{"action","replaceText"},{"documentId",Id},{"text","edited"}}).contains("error"));
+        QVERIFY(Wait([&] { return Doc(Workspace.Snapshot(), Id)["dirty"].toBool(); }));
+        Workspace.SetClosePrompt([](const QString&) { return int(QMessageBox::Discard); });
+        QVERIFY(!Workspace.Handle({{"action","close"},{"documentId",Id},{"discard",true}}).contains("error"));
+    }
+}
 void quickPreviewBenchmark()
 {
     const int Size = qEnvironmentVariableIntValue("HC_PREVIEW_BENCH_BYTES");

@@ -8,6 +8,8 @@
 #include <QImage>
 #include <QJsonObject>
 
+class QTemporaryFile;
+
 namespace hc::document
 {
     // Captured on the GUI owner; called only by a worker, without live widgets.
@@ -18,7 +20,9 @@ namespace hc::document
         QString path_, text_;
         QByteArray hash_, bytes_, utf8_;
         std::optional<TextSnapshot> textSnapshot_;
+        qsizetype utf16Count_ = -1;
         QImage image_;
+        std::shared_ptr<QTemporaryFile> pdfBacking_;
         QSize deferredOriginalSize_;
         std::shared_ptr<ImageBook> book_;
         QString viewId_ = "text", encoding_ = "UTF-8";
@@ -37,12 +41,15 @@ namespace hc::document
         storage::EntrySnapshot source_;
         QByteArray hash_;
     };
-    storage::Result<TextInput> ReadDocumentFile(const QString& Path, storage::OperationContext Context = {}, bool Unlimited = false, std::function<void(QImage)> Preview = {}, QSize PreviewBounds = {1024,1024}, std::function<void(QString)> TextPreview = {}, QJsonObject ReadPrefix = {}, bool DeferOriginal = false, const QString& Encoding = {});
+    storage::Result<TextInput> ReadDocumentFile(const QString& Path, storage::OperationContext Context = {}, bool Unlimited = false, std::function<void(QImage)> Preview = {}, QSize PreviewBounds = {1024,1024}, std::function<void(QString)> TextPreview = {}, QJsonObject ReadPrefix = {}, bool DeferOriginal = false, const QString& Encoding = {}, bool ConfirmLargeText = false);
     storage::Result<TextInput> ReadTextFile(const QString& Path, storage::OperationContext Context = {});
     // Decodes Input.bytes_ (detected when Encoding is empty) into text_, encoding_, bom_ and eol_.
     storage::Result<TextInput> DecodeTextInput(TextInput Input, const QString& Encoding = {});
     storage::Result<LocalSaveResult> SaveTextFile(const QString& Path, const QByteArray& Bytes,
         storage::DestinationExpectation Expected, const QByteArray& ExpectedHash,
         storage::OperationContext Context = {}, bool Image = false, bool Unlimited = false, bool InspectOverwrite = false);
+    storage::Result<LocalSaveResult> SaveTextFile(const QString& Path, const TextSnapshot& Snapshot,
+        storage::DestinationExpectation Expected, const QByteArray& ExpectedHash,
+        storage::OperationContext Context = {}, bool InspectOverwrite = false);
     QByteArray EncodeText(const QString& Text, bool Bom, const QString& Eol);
 }

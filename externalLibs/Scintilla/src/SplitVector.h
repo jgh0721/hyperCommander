@@ -11,12 +11,12 @@
 
 namespace Scintilla::Internal {
 
-template <typename T>
+template <typename T, typename Storage = std::vector<T>>
 class SplitVector {
 	static constexpr size_t growthPortion = 6;
 	static constexpr size_t initialGrowSize = 8;
 protected:
-	std::vector<T> body;
+	Storage body;
 	T empty;	/// Returned as the result of out-of-bounds access.
 	ptrdiff_t lengthBody = 0;
 	ptrdiff_t part1Length = 0;
@@ -72,6 +72,8 @@ protected:
 	}
 
 public:
+	void ReserveInsertion(ptrdiff_t length) { RoomFor(length); }
+
 	/// Construct a split buffer.
 	explicit SplitVector(size_t growSize_=initialGrowSize) : empty(), growSize(growSize_) {
 	}
@@ -91,12 +93,11 @@ public:
 		if (newSize > body.size()) {
 			// Move the gap to the end
 			GapTo(lengthBody);
-			gapLength += newSize - body.size();
-			// RoomFor implements a growth strategy but so does vector::resize so
-			// ensure vector::resize allocates exactly the amount wanted by
-			// calling reserve first.
+			const auto previousSize = body.size();
+			// Keep the gap invariant if allocating either backing fails.
 			body.reserve(newSize);
 			body.resize(newSize);
+			gapLength += newSize - previousSize;
 		}
 	}
 

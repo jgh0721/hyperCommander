@@ -358,9 +358,6 @@ void QTextView::setEditorFont(const QFont& font)
         return;
 
     m_editor->setEditorFont(font);
-    applyEditorSettings();
-    m_editor->applyLanguage(m_document.language());
-    m_editor->applyThemeColors(currentTheme() == Dark);
     if (m_ruler)
         m_ruler->setEditorFont(font);
 

@@ -460,18 +460,25 @@ storage::Result<ImagePageContent> ReadImagePage(const std::shared_ptr<ImageBook>
         ImageTraceSpan DecodeTrace("comic.decode", Book->path_ + "#" + QString::number(Index));
         DecodeTrace.AddBytes(Content.bytes_.size());
         if((Preview || DisplayBounds.isValid()) && Page.subpage_==0) {
-            const auto Original=Reader.effectiveSize();
-            auto Scaled=ImagePartialDecoder::DecodeCompletePreview(Content.bytes_,DisplayBounds.isValid()?DisplayBounds:QSize(1024,1024));
-            if(!Scaled.isNull()) {
-                if(Preview)Preview(Scaled);
-                if(DisplayBounds.isValid() && CanDeferOriginal(Reader.format()) && Original.isValid() && Original!=Scaled.size()) {
-                    Content.originalSize_=Original;
-                    Content.image_=std::move(Scaled);
+            QSize Original;
+            auto Scaled = ImagePartialDecoder::DecodeCompletePreview(Content.bytes_,
+                DisplayBounds.isValid() ? DisplayBounds : QSize(1024, 1024), &Original);
+            if (!Scaled.isNull()) {
+                if (Preview) Preview(Scaled);
+                if (DisplayBounds.isValid() && Original.isValid() && Original != Scaled.size()) {
+                    Content.originalSize_ = Original;
+                    Content.image_ = std::move(Scaled);
                 }
             }
         }
         if(auto Stop=Context.Check({"image-book"}))return *Stop;
-        if(Content.image_.isNull())Content.image_=Reader.read();
+        if (Content.image_.isNull()) {
+            const auto Size = Reader.effectiveSize();
+            if (Page.subpage_ == 0 && Reader.format() == "png" &&
+                qint64(Size.width()) * Size.height() >= 16 * 1024 * 1024)
+                Content.image_ = DecodeCapturedOriginal(Content.bytes_, Size, &Content.fileBacked_);
+            else Content.image_ = Reader.read();
+        }
     }
     Content.format_ = QString::fromLatin1(Reader.format());
     if(Content.bytes_.startsWith(QByteArray("\xff\xd8",2)) && !HasCompleteJpeg(Content.bytes_))
@@ -640,7 +647,13 @@ ImageReadingAnalysis InspectImageBook(const std::shared_ptr<ImageBook>& Book, st
             QBuffer Buffer(&Probe.bytes_);Buffer.open(QIODevice::ReadOnly);QImageReader Reader(&Buffer);Reader.setAutoTransform(true);
             const auto Size=Reader.effectiveSize();if(!Size.isValid() || qint64(Size.width())*Size.height()>32*1024*1024)continue;
             const int Height=qRound(128.*Size.height()/Size.width());if(Height<8 || Height>4096)continue;
-            Reader.setScaledSize(QSize(128,Height));auto Image=Reader.read();if(Image.isNull())continue;
+            const QSize Bounds(128, Height);
+            auto Image = ImagePartialDecoder::DecodeCompletePreview(Probe.bytes_, Bounds);
+            if (Image.isNull() && qint64(Size.width()) * Size.height() <= 1024 * 1024) {
+                Reader.setScaledSize(Bounds);
+                Image = Reader.read();
+            }
+            if (Image.isNull()) continue;
             Image=Image.scaled(128,Height,Qt::IgnoreAspectRatio,Qt::SmoothTransformation);
             bool Found=false;for(auto& Sample:Samples)if(Sample.page_==Index){Sample.preview_=Image;Found=true;break;}
             if(!Found)Samples.append({Index,Size,Image,true});

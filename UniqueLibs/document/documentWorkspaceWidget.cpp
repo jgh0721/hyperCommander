@@ -310,6 +310,8 @@ namespace hc::document
         QString archiveNavigationToken_, navigationSourceToken_;
         QJsonObject archiveImageStep_;
         QByteArray pendingHash_;
+        bool largeTextConfirmed_ = false;
+        QPointer<QMessageBox> largeTextPrompt_;
         sqlite::ProtectedKey newSqliteKey_;
         std::shared_ptr<LocalSave> activeSave_, queuedSave_;
         bool composingSave_ = false;
@@ -318,7 +320,7 @@ namespace hc::document
         // Encoding verdict of the bytes the session holds. Updated only together with
         // the session text, never by a serialization that was rejected.
         std::optional<storage::Error> serializationError_;
-        bool rejectingEdit_ = false;
+
         bool comparingText_ = false;
         std::optional<SaveTicket> pending_;
         TextInput input_; QJsonObject readPrefix_;
@@ -344,6 +346,9 @@ namespace hc::document
         bool hotExitRestore_ = false;
         QJsonObject preparation_, loadingImage_;
         QByteArray pendingBytes_;
+        quint64 pendingSize() const {
+            return pending_ && pending_->textSnapshot_ ? pending_->textSnapshot_->SerializedSize() : quint64(pendingBytes_.size());
+        }
         bool Dirty() const { return session_->Snapshot().dirty_; }
         std::uint64_t Revision() const { return session_->Snapshot().revision_; }
     };
@@ -495,7 +500,7 @@ namespace hc::document
         });
         Add(tr("작업 취소"), "cancelDocument", [this] {
             if (hotExitClosing_) { cancelHotExitClose(); return; }
-            if (auto Tab = active()) { Tab->session_->Cancel(); Tab->cancellation_->request_stop();Tab->queuedSave_.reset();Tab->composingSave_=false;Tab->pane_->Cancel(); }
+            if (auto Tab = active()) { Tab->session_->Cancel(); Tab->cancellation_->request_stop();if (Tab->largeTextPrompt_) QMetaObject::invokeMethod(Tab->largeTextPrompt_.data(), &QDialog::reject, Qt::QueuedConnection);Tab->queuedSave_.reset();Tab->composingSave_=false;Tab->pane_->Cancel(); }
         });
         Add(tr("인쇄…"), "printDocument",[this]{if(auto Tab=active())Tab->pane_->Execute({{"action","print"}});});
         auto* EditHwp=Add(tr("편집"), "editHwpDocument",[this]{editHwp(active());});
@@ -1718,7 +1723,7 @@ namespace hc::document
             if (!Tab->session_->ResolveTextEquality(State.generation_, State.revision_, Baseline, Equal)) verifyTextEquality(Tab);
             update(); tryFinishClose();
         });
-        Watcher->setFuture(QtConcurrent::run([Current, Baseline] { return Current.SerializedBytes() == Baseline.SerializedBytes(); }));
+        Watcher->setFuture(QtConcurrent::run([Current, Baseline] { return Current.EqualSerialized(Baseline); }));
     }
     QJsonObject DocumentWorkspaceWidget::open(const QString& Path, bool HostSlot, const QString& SourceToken, bool Broker,
         const QString& RecoveryPath, const QString& DisplayName, QJsonObject ReadPrefix, UntitledKind Untitled)
@@ -1735,7 +1740,7 @@ namespace hc::document
                 return {{"replacing", true}, {"documentId", Tab->id_}};
             }
             if (Tab->Dirty()) {
-                if (!hosted_ && Tab->pane_->ViewId() != "pdf" && Tab->session_->ByteSize() > DocumentByteLimit) return Error("p0-text-byte-limit");
+                if (!hosted_ && Tab->pane_->ViewId() == "image" && Tab->session_->ByteSize() > DocumentByteLimit) return Error("document-recovery-budget");
                 // SDK owns one slot; a newer pending Load supersedes its predecessor.
                 pendingHostOpen_ = {{"path", Path}, {"sourceToken", SourceToken}, {"broker", Broker}, {"displayName", DisplayName}};
                 Tab->pane_->SetReadOnly(true); Checkpoint(); return {{"replacing", true}, {"documentId", Tab->id_}};
@@ -1791,18 +1796,6 @@ namespace hc::document
             if(Tab->loading_||Tab->closed_)return;
             if (Tab->pane_->ViewId() == "text" && Tab->session_->NativeText()) {
                 const auto Capture = Tab->pane_->CaptureTextSnapshot();
-                if (!hosted_ && Capture.SerializedSize() > TextByteLimit) {
-                    Tab->error_ = "p0-text-byte-limit"; update();
-                    if (std::exchange(Tab->rejectingEdit_, true)) return;
-                    QTimer::singleShot(0, this, [this, Tab] {
-                        Tab->rejectingEdit_ = false; if (Tab->closed_ || !Tab->pane_) return;
-                        { const QSignalBlocker Block(Tab->pane_); Tab->pane_->Undo(); }
-                        Tab->session_->ApplyTextSnapshot(Tab->pane_->CaptureTextSnapshot());
-                        Tab->session_->SetHistoryState(Tab->pane_->CanUndo(), Tab->pane_->CanRedo());
-                        verifyTextEquality(Tab); Tab->error_ = "p0-text-byte-limit"; update();
-                    });
-                    return;
-                }
                 const auto Before = Tab->session_->Capabilities();
                 const bool WasDirty = Tab->Dirty();
                 const auto PreviousError = Tab->error_;
@@ -1817,26 +1810,6 @@ namespace hc::document
                 return;
             }
             auto Serialized=Tab->pane_->SerializeSession();const auto& Bytes=Serialized.bytes_;
-            if(Tab->pane_->ViewId()=="text" && !hosted_ && Bytes.size()>TextByteLimit) {
-                Tab->error_="p0-text-byte-limit";update();
-                // This runs inside the editor's change notification, where Scintilla ignores
-                // undo; revert once the edit has returned. One revert per rejected edit.
-                if(std::exchange(Tab->rejectingEdit_,true))return;
-                QTimer::singleShot(0,this,[this,Tab]{
-                    Tab->rejectingEdit_=false;if(Tab->closed_||!Tab->pane_)return;
-                    {const QSignalBlocker Block(Tab->pane_);Tab->pane_->Undo();}
-                    // A replacement arrives as a deletion and then an insertion, and the
-                    // deletion has already reached the session. Resynchronise with the
-                    // restored text so a save never writes that intermediate state, and
-                    // keep the verdict of those bytes rather than the rejected ones.
-                    auto Restored=Tab->pane_->SerializeSession();
-                    if(Restored.bytes_.size()<=TextByteLimit && Tab->session_->Execute("document.setText",Restored.bytes_.toStdString()).HasValue())
-                        Tab->serializationError_=std::move(Restored.error_);
-                    Tab->error_="p0-text-byte-limit";
-                    Tab->session_->SetHistoryState(Tab->pane_->CanUndo(),Tab->pane_->CanRedo());update();
-                });
-                return;
-            }
             if(Tab->pane_->ViewId()!="text"&&Bytes.isEmpty()){Tab->error_="document-serialization-failed";update();return;}
             auto Result=Tab->session_->Execute("document.setText",Bytes.toStdString());
             if(!Result.HasValue())Tab->error_=QString::fromStdString(Result.Failure().code_);
@@ -1997,7 +1970,7 @@ namespace hc::document
         Watcher->setFuture(QtConcurrent::run([Path,Cancellation,Bounds,Viewer=hosted_]{
             storage::OperationContext Context;Context.stopToken_=Cancellation->get_token();
             Context.deadline_=std::chrono::steady_clock::now()+std::chrono::seconds(30);
-            return ReadDocumentFile(Path,Context,Viewer,{},Bounds,{},{},Viewer);
+            return ReadDocumentFile(Path,Context,Viewer,{},Bounds,{},{},true);
         }));
         update();
     }
@@ -2054,13 +2027,50 @@ namespace hc::document
         connect(FirstWatcher,&QFutureWatcherBase::finished,PreviewTimer,PublishPreview);
         FirstPreview->start();
         FirstWatcher->setFuture(FirstPreview->future());
-        connect(Watcher, &QFutureWatcherBase::finished, this, [this, Tab, Watcher, PreviewTimer, Progress, Generation] {
+        connect(Watcher, &QFutureWatcherBase::finished, this, [this, Tab, Watcher, PreviewTimer, Progress, Generation, Discard] {
             PreviewTimer->stop(); Tab->preparation_={};
             auto Result = Watcher->result();
             if(Result.HasValue()&&Result.Value().viewId_=="image")DeleteCompletedImageWork(Watcher);else Watcher->deleteLater();
             if (Tab->closed_ || Generation != Tab->session_->Snapshot().generation_) return;
             Tab->loading_ = false;
             Tab->loadingImage_ = {};
+            if (!Result.HasValue() && Result.Failure().code_ == "document-large-text-confirmation") {
+                auto* Prompt = new hc::ui::MessageDialog(QMessageBox::Warning, tr("대용량 텍스트 열기"),
+                    tr("%1은(는) %2입니다. 전체 문서를 열겠습니까?")
+                        .arg(documentName(*Tab), QLocale().formattedDataSize(
+                            QString::fromStdString(Result.Failure().userAction_).toLongLong())),
+                    QMessageBox::Open | QMessageBox::Cancel, Tab->pane_);
+                Prompt->setObjectName("largeTextOpenConfirmation");
+                Prompt->setTextFormat(Qt::PlainText);
+                Prompt->setDefaultButton(QMessageBox::Cancel);
+                Prompt->setAttribute(Qt::WA_DeleteOnClose);
+                Tab->loading_ = true;
+                Tab->largeTextPrompt_ = Prompt;
+                connect(Prompt, &QDialog::finished, this, [this, Tab, Generation, Discard](int Choice) {
+                    Tab->largeTextPrompt_.clear();
+                    if (Tab->closed_ || Generation != Tab->session_->Snapshot().generation_) return;
+                    Tab->loading_ = false;
+                    finishProgress(Tab, false);
+                    if (Choice == QMessageBox::Open
+                        && !Tab->cancellation_->stop_requested() && !Tab->closeRequested_) {
+                        Tab->largeTextConfirmed_ = true;
+                        load(Tab, Discard);
+                    } else if (Tab->everReady_) {
+                        Tab->session_->ResumeAfterCancelledOpen(Generation);
+                        Tab->pane_->SetReadOnly(false);
+                        Tab->pane_->ShowLoadingPreview({});
+                        update();
+                        tryFinishClose();
+                    } else {
+                        Tab->session_->CompleteOpen(Generation, storage::Error{storage::ErrorCategory::Cancelled, "cancelled"});
+                        retire(Tab, true);
+                        update();
+                        tryFinishClose();
+                    }
+                });
+                Prompt->open();
+                return;
+            }
             if(!Result.HasValue())finishProgress(Tab,false,Result.Failure().category_==storage::ErrorCategory::Cancelled?QString():QString::fromStdString(Result.Failure().code_));
             if (!Result.HasValue()) {
                 Tab->pane_->ShowLoadingPreview({});
@@ -2109,7 +2119,9 @@ namespace hc::document
                 else {
                     Tab->everReady_=true;finishProgress(Tab,true);
                     Tab->session_->SetBinaryContent(true);
-                    Tab->session_->SetUnlimitedBytes(hosted_ || Tab->pane_->ViewId() == "pdf");
+                    const bool NativeTextView = Tab->pane_->ViewId() == "text";
+                Tab->session_->SetUnlimitedBytes(hosted_ || NativeTextView || Tab->pane_->ViewId() == "pdf");
+                Tab->pane_->SetUnlimitedBytes(hosted_ || NativeTextView);
                     // D10: a preserved PDF opens dirty, against its original's bytes (reattached) or, as a copy, against nothing.
                     const bool PdfRecovery = Tab->input_.recoveryRecord_ && !Tab->input_.recoveryRecord_->text_;
                     {
@@ -2183,8 +2195,11 @@ namespace hc::document
             update(); tryFinishClose();
         });
         auto Recovery = recovery_;
-        const QSize PreviewBounds=(Tab->pane_->size()*Tab->pane_->devicePixelRatioF()).expandedTo(QSize(256,256));
-        Watcher->setFuture(QtConcurrent::run([Path, Cancellation, RecoveryPath, Recovery, Progress, FirstPreview, PreviewBounds, AutoRestore=Tab->hotExitRestore_, Baseline=Tab->recoveryBaseline_, Unlimited=hosted_, Override=Tab->encodingOverride_, ReadPrefix=std::exchange(Tab->readPrefix_, {})]()->storage::Result<TextInput> {
+        // The pane may still have its construction size while the worker starts.
+        // Size a fitted preview for the window it will actually be shown in.
+        const QSize PreviewBounds = (Tab->pane_->size().expandedTo(size()) * Tab->pane_->devicePixelRatioF())
+            .expandedTo(QSize(256, 256)).boundedTo(QSize(4096, 4096));
+        Watcher->setFuture(QtConcurrent::run([Path, Cancellation, RecoveryPath, Recovery, Progress, FirstPreview, PreviewBounds, AutoRestore=Tab->hotExitRestore_, Baseline=Tab->recoveryBaseline_, Unlimited=hosted_, Override=Tab->encodingOverride_, ConfirmLargeText=!Tab->largeTextConfirmed_, ReadPrefix=std::exchange(Tab->readPrefix_, {})]()->storage::Result<TextInput> {
             const auto Read=[&]()->storage::Result<TextInput> {
                 storage::OperationContext Context; Context.stopToken_ = Cancellation->get_token(); Context.deadline_ = std::chrono::steady_clock::now() + std::chrono::seconds(30);
                 Context.reportProgress_=[Progress](const storage::OperationContext::Progress& P){
@@ -2209,7 +2224,9 @@ namespace hc::document
                         auto Original = ReadDocumentFile(QString::fromStdString(Record.Value().document_.source_.localPath_), Context, Unlimited);
                         if (Original.HasValue() && Original.Value().viewId_ == "pdf" && QString::fromLatin1(Original.Value().hash_.toHex()) == Baseline) {
                             auto Preserved = Record.Value(); const auto Annotated = QByteArray::fromStdString(Preserved.bytes_);
-                            Preserved.bytes_ = Original.Value().bytes_.toStdString();
+                            Preserved.bytes_ = Original.Value().pdfBacking_ ?
+                                "pdf:" + Original.Value().hash_.toHex().toStdString() : Original.Value().bytes_.toStdString();
+                            Original.Value().pdfBacking_.reset();
                             Original.Value().bytes_ = Annotated;
                             Original.Value().recoveryRecord_ = std::move(Preserved); Original.Value().recoveryOriginalMatched_ = true; return Original;
                         }
@@ -2231,7 +2248,7 @@ namespace hc::document
                 return ReadDocumentFile(Path, Context, Unlimited,[Progress,FirstPreview,First=true](QImage Image) mutable {
                     {std::lock_guard Lock(Progress->mutex_);Progress->image_=std::move(Image);}
                     if(std::exchange(First,false))FirstPreview->finish();
-                },PreviewBounds,[Progress](QString Text){std::lock_guard Lock(Progress->mutex_);Progress->text_=std::move(Text);},ReadPrefix,Unlimited,Override);
+                },PreviewBounds,[Progress](QString Text){std::lock_guard Lock(Progress->mutex_);Progress->text_=std::move(Text);},ReadPrefix,true,Override,ConfirmLargeText);
             };
             return Read();
         })); update();
@@ -2251,7 +2268,7 @@ namespace hc::document
             if (!Native) return Tab->pane_->Export(Tab->path_);
             if (const auto Failure = Native->SerializationError(); !Failure.empty())
                 return storage::Error{storage::ErrorCategory::InvalidRequest, Failure};
-            return QByteArray::fromStdString(Native->SerializedBytes());
+            return QByteArray{};
         }();
         Tab->pendingBytes_ = Exported.HasValue() ? Exported.Value() : QByteArray{};
         if (!Exported.HasValue() || (!hosted_ && Tab->pane_->ViewId() != "pdf" && Tab->pendingBytes_.size() > DocumentByteLimit)) {
@@ -2260,12 +2277,22 @@ namespace hc::document
             Tab->pending_.reset(); Tab->pendingBytes_.clear(); return Error(QString::fromStdString(Failure.code_));
         }
         Tab->pendingToken_ = QUuid::createUuid().toString(QUuid::Id128);
-        Tab->pendingHash_ = hc::crypto::Sha256::Hash(Tab->pendingBytes_).toHex();
+        if (Native) {
+            hc::crypto::Sha256 Hash;
+            Native->ForEachSerialized([&](std::string_view Part) {
+                Hash.AddData(QByteArrayView(Part.data(), Part.size()));
+                return true;
+            });
+            Tab->pendingHash_ = Hash.Result().toHex();
+        } else Tab->pendingHash_ = hc::crypto::Sha256::Hash(Tab->pendingBytes_).toHex();
         auto Result = QJsonObject{{"saveToken", Tab->pendingToken_}, {"sourceToken", Tab->sourceToken_},
             {"documentId", Tab->id_}, {"generation", QString::number(Tab->pending_->generation_)},
-            {"revision", QString::number(Tab->pending_->revision_)}, {"byteLength", QString::number(Tab->pendingBytes_.size())},
+            {"revision", QString::number(Tab->pending_->revision_)}, {"byteLength", QString::number(Tab->pendingSize())},
             {"sha256", QString::fromLatin1(Tab->pendingHash_)}};
-        if (Tab->pendingBytes_.size() <= HostChunkLimit) Result["bytes"] = QString::fromLatin1(Tab->pendingBytes_.toBase64());
+        if (Tab->pendingSize() <= HostChunkLimit) {
+            const auto Bytes = Native ? QByteArray::fromStdString(Native->SerializedRange(0, HostChunkLimit)) : Tab->pendingBytes_;
+            Result["bytes"] = QString::fromLatin1(Bytes.toBase64());
+        }
         return Result;
     }
     void DocumentWorkspaceWidget::prepareSaveAsync(const std::shared_ptr<Tab>& Tab)
@@ -2284,7 +2311,7 @@ namespace hc::document
         Tab->pending_ = Ticket; Tab->saving_ = true; Tab->error_.clear();
         Tab->cancellation_ = std::make_shared<std::stop_source>();
         const auto Cancellation = Tab->cancellation_;
-        struct Prepared { QByteArray bytes_, hash_; std::optional<storage::Error> error_; };
+        struct Prepared { QByteArray hash_; std::optional<storage::Error> error_; };
         auto* Watcher = new QFutureWatcher<Prepared>(this);
         connect(Watcher, &QFutureWatcherBase::finished, this, [this, Tab, Watcher, Ticket, Cancellation] {
             auto Result = Watcher->result(); Watcher->deleteLater(); Tab->saving_ = false;
@@ -2294,20 +2321,24 @@ namespace hc::document
                 Tab->session_->CompleteSave(Ticket, {false, {}, Result.error_});
                 Tab->pending_.reset(); Tab->error_ = QString::fromStdString(Result.error_->code_);
             } else {
-                Tab->pendingBytes_ = std::move(Result.bytes_); Tab->pendingHash_ = std::move(Result.hash_);
+                Tab->pendingBytes_.clear(); Tab->pendingHash_ = std::move(Result.hash_);
                 Tab->pendingToken_ = QUuid::createUuid().toString(QUuid::Id128);
             }
             update(); tryFinishClose();
         });
-        Watcher->setFuture(QtConcurrent::run([Snapshot, Cancellation, Unlimited = hosted_] {
+        Watcher->setFuture(QtConcurrent::run([Snapshot, Cancellation] {
             Prepared Result;
             if (const auto Error = Snapshot.SerializationError(); !Error.empty())
                 Result.error_ = storage::Error{storage::ErrorCategory::InvalidRequest, Error};
-            else if (!Unlimited && Snapshot.SerializedSize() > DocumentByteLimit)
-                Result.error_ = storage::Error{storage::ErrorCategory::BudgetExceeded, "document-save-byte-budget"};
+
             else if (!Cancellation->stop_requested()) {
-                Result.bytes_ = QByteArray::fromStdString(Snapshot.SerializedBytes());
-                Result.hash_ = hc::crypto::Sha256::Hash(Result.bytes_).toHex();
+                hc::crypto::Sha256 Hash;
+                const bool Complete = Snapshot.ForEachSerialized([&](std::string_view Part) {
+                    if (Cancellation->stop_requested()) return false;
+                    Hash.AddData(QByteArrayView(Part.data(), Part.size()));
+                    return true;
+                });
+                if (Complete) Result.hash_ = Hash.Result().toHex();
             }
             return Result;
         }));
@@ -2457,6 +2488,12 @@ namespace hc::document
             try {
                 storage::OperationContext Context;Context.stopToken_=Cancellation->get_token();Context.deadline_=std::chrono::steady_clock::now()+std::chrono::seconds(150);
                 Context.reportProgress_=[Written](const storage::OperationContext::Progress& P){if(P.bytesTotal_){Written->total_=qint64(*P.bytesTotal_);Written->done_=qint64(P.bytesDone_);}};
+                if (Request->textSnapshot_) {
+                    auto Result = SaveTextFile(Request->destination_, *Request->textSnapshot_, Expected, Hash, Context, Request->overwrite_);
+                    const auto Fingerprint = Result.HasValue() ? mrst::ExternalChangeWatcher::fingerprintOf(Request->destination_)
+                        : mrst::ExternalChangeWatcher::Fingerprint{};
+                    return {std::move(Result), {}, Fingerprint};
+                }
                 auto Encoded=Request->encoder_(Context);if(!Encoded.HasValue())return {Encoded.Failure(),{}};
                 auto Bytes=std::move(Encoded.Value());
                 if(auto Stop=Context.Check({"document"}))return {*Stop,{}};
@@ -2502,7 +2539,7 @@ namespace hc::document
             if (Tab->loading_ || Tab->navigating_ || Tab->closed_ || Tab->checkpointing_ || !Tab->Dirty() || Tab->checkpointedRevision_ == Tab->Revision()) continue;
             const auto Native = Tab->session_->NativeText();
             auto Bytes = Native ? std::string{} : Tab->pane_->ViewId() == "image" ? Tab->pane_->Content().toStdString() : Tab->session_->Text();
-            if (!hosted_ && Tab->pane_->ViewId() != "pdf" && (Native ? qMax(Native->Size(), Native->SerializedSize()) : Bytes.size()) > DocumentByteLimit) { Tab->error_ = "document-recovery-budget"; continue; }
+            if (!hosted_ && !Native && Tab->pane_->ViewId() != "pdf" && Bytes.size() > DocumentByteLimit) { Tab->error_ = "document-recovery-budget"; continue; }
             RecoverySnapshot Record; Record.document_ = Tab->session_->Snapshot(); Record.bytes_ = std::move(Bytes);Record.viewId_=Tab->pane_->ViewId().toStdString();
             if (hotExitEligible(Tab)) {
                 QByteArray Utf8; Record.text_ = Tab->pane_->CaptureTextRecovery(Utf8, !Native);
@@ -2571,7 +2608,7 @@ namespace hc::document
                 {"preparation",Tab->preparation_}, {"sourceToken", Tab->sourceToken_}, {"canSave", Capability.save_}, {"canSaveAs", Capability.saveAs_}, {"hostSlot", Tab->hostSlot_}, {"view",Tab->pane_->ViewState()}});
             if (!Tab->pendingToken_.isEmpty()) Pending.append(QJsonObject{{"documentId", Tab->id_}, {"sourceToken", Tab->sourceToken_},
                 {"saveToken", Tab->pendingToken_}, {"generation", QString::number(Tab->pending_->generation_)},
-                {"revision", QString::number(Tab->pending_->revision_)}, {"byteLength", QString::number(Tab->pendingBytes_.size())},
+                {"revision", QString::number(Tab->pending_->revision_)}, {"byteLength", QString::number(Tab->pendingSize())},
                 {"sha256", QString::fromLatin1(Tab->pendingHash_)}});
         }
         const auto Active = active();
@@ -2741,7 +2778,7 @@ namespace hc::document
             return Reply;
         }
         if (Action == "chrome") { if (!ApplyChromeSettings(Request["settings"].toObject())) return Error("document-chrome-settings"); emit ChromeSettingsChanged(chrome_->Settings()); return {{"accepted", true}}; }
-        if (Action == "cancelHost") { for (const auto& Tab : documents_) if (Tab->hostSlot_) { Tab->session_->Cancel(); Tab->cancellation_->request_stop();Tab->queuedSave_.reset();Tab->composingSave_=false;Tab->pane_->Cancel(); } return {{"accepted", true}}; }
+        if (Action == "cancelHost") { for (const auto& Tab : documents_) if (Tab->hostSlot_) { Tab->session_->Cancel(); Tab->cancellation_->request_stop();if (Tab->largeTextPrompt_) QMetaObject::invokeMethod(Tab->largeTextPrompt_.data(), &QDialog::reject, Qt::QueuedConnection);Tab->queuedSave_.reset();Tab->composingSave_=false;Tab->pane_->Cancel(); } return {{"accepted", true}}; }
         if (hotExitClosing_ && Action == "cancel") { cancelHotExitClose(); return {{"accepted", true}}; }
         if (hotExitClosing_ && Action != "snapshot" && Action != "prepareClose") return Error("document-hotexit-closing");
         if (Action == "checkpoint") { Checkpoint(); return {{"accepted", true}}; }
@@ -2803,7 +2840,7 @@ namespace hc::document
             }
             return {{"accepted", true}};
         }
-        if (Action == "cancel") { Tab->session_->Cancel(); Tab->cancellation_->request_stop();Tab->queuedSave_.reset();Tab->composingSave_=false;Tab->pane_->Cancel(); return {{"accepted", true}}; }
+        if (Action == "cancel") { Tab->session_->Cancel(); Tab->cancellation_->request_stop();if (Tab->largeTextPrompt_) QMetaObject::invokeMethod(Tab->largeTextPrompt_.data(), &QDialog::reject, Qt::QueuedConnection);Tab->queuedSave_.reset();Tab->composingSave_=false;Tab->pane_->Cancel(); return {{"accepted", true}}; }
         if (Action == "reload") { if (Tab->Dirty() && !Request["discard"].toBool()) return Error("document-reload-dirty"); load(Tab, Request["discard"].toBool()); return {{"accepted", true}}; }
         if(Tab->pane_->IsProcessDocument()&& !(Tab->pane_->CanEditEpub() && (Action=="saveAs" || Action=="save")) && (Action=="save"||Action=="saveAs"||Action=="prepareSave"))return Error(Tab->pane_->IsEpub()?"epub-read-only":"document-edit-in-hypereditor");
         if (Action == "close") {
@@ -2818,7 +2855,7 @@ namespace hc::document
         else if (Action == "replaceText") {
             if (!Request["text"].toString().isValidUtf16()) return Error("p0-utf8-text-required");
             if(Tab->pane_->ViewId()!="text")return Error("document-text-command-on-binary");
-            if (!Request["text"].isString() || (!hosted_ && EncodeText(Request["text"].toString(), Tab->input_.bom_, Tab->input_.eol_).size() > TextByteLimit) || Request["text"].toString().contains(QChar::Null)) return Error("p0-text-byte-limit");
+            if (!Request["text"].isString() || Request["text"].toString().contains(QChar::Null)) return Error("p0-text-byte-limit");
             if (Tab->pane_->IsReadOnly()) return Error("document-edit-unavailable");
             auto Result=Tab->pane_->Execute(Request);if(Result.contains("error"))return Result;
         }
@@ -2837,10 +2874,12 @@ namespace hc::document
             bool Valid = false; const auto Offset = Request["offset"].toString().toULongLong(&Valid);
             const auto Count = Request["count"].toInt();
             if (!Tab->pending_ || Request["saveToken"].toString() != Tab->pendingToken_ || !Valid
-                || Offset > quint64(Tab->pendingBytes_.size()) || Count <= 0 || Count > int(HostChunkLimit)) return Error("document-save-stream-fields");
-            const auto Chunk = Tab->pendingBytes_.mid(qsizetype(Offset), Count);
+                || Offset > Tab->pendingSize() || Count <= 0 || Count > int(HostChunkLimit)) return Error("document-save-stream-fields");
+            const auto* Text = Tab->pending_->textSnapshot_ ? &*Tab->pending_->textSnapshot_ : nullptr;
+            const auto Chunk = Text ? QByteArray::fromStdString(Text->SerializedRange(std::size_t(Offset), Count))
+                : Tab->pendingBytes_.mid(qsizetype(Offset), Count);
             return {{"bytes", QString::fromLatin1(Chunk.toBase64())}, {"offset", QString::number(Offset)},
-                {"eof", Offset + quint64(Chunk.size()) == quint64(Tab->pendingBytes_.size())}};
+                {"eof", Offset + quint64(Chunk.size()) == Tab->pendingSize()}};
         }
         else if (Action == "archiveResult") {
             if (!Tab->archiveUpdating_) return Error("archive-update-not-pending");
@@ -3024,13 +3063,14 @@ namespace hc::document
             const auto Destination=Tab->pane_->IsEpub()?(Tab->originalSave_?tr("현재 EPUB에 저장"):tr("사본 · 다른 이름으로 저장")):Tab->broker_?tr("원본 공급자에 저장"):Tab->originalSave_?tr("로컬 파일"):tr("사본 · 다른 이름으로 저장");
             // Where a save goes only shows when it is not the file itself (prototype "편집 · 사본으로 저장").
             if(!ReadOnly && !Tab->originalSave_)Mode+=Tab->broker_?tr(" · 원본 공급자에 저장"):tr(" · 사본으로 저장");
-            if(!Tab->loading_ && !Tab->input_.bytes_.isEmpty()) {
-                const auto Size=QLocale().formattedDataSize(Tab->input_.bytes_.size());
+            const auto InputSize = Tab->input_.source_.size_;
+            if(!Tab->loading_ && InputSize) {
+                const auto Size=QLocale().formattedDataSize(qint64(InputSize));
                 const auto Format=std::find_if(Fields.begin(),Fields.end(),[](const auto& Field){return Field.id_=="format";});
                 if(Format!=Fields.end()){Format->text_+=" · "+Size;Format->detail_=tr("열 때의 파일 크기 %1").arg(Size);}
                 else Fields.append(DocumentStatusField{"fileSize",Size,{},tr("열 때의 파일 크기"),{},false});
             }
-            if(Tab->pane_->ViewId()=="text"&&Tab->input_.bytes_.size()>=qBound(1,appliedPreferences_["documentViews"].toObject()["textView"].toObject()["largeFileMB"].toInt(hc::defaults::edit::ViewValue("textView/largeFileMB").toInt()),16)*1024*1024)
+            if(Tab->pane_->ViewId()=="text"&&InputSize >= 32ull * 1024 * 1024)
                 Fields.append(DocumentStatusField{"largeFile",tr("대용량 문서"),{},tr("편집·검색에 시간이 걸릴 수 있습니다."),{},false});
             // SQLite 작업 창은 저장 대상이 없다(sqlite3 가 커밋으로 쓴다). 읽기 전용 표시는 작업 창이 낸다.
             if(!Tab->pane_->IsSqlite())Fields.append(DocumentStatusField{"mode",Mode,{},Destination,{},true,true});
@@ -3387,7 +3427,9 @@ namespace hc::document
         const auto Disposition = PreserveRecovery && hotExitReady_ && Tab->Dirty() && !Tab->pane_->IsEpub() ? CloseDisposition::PreserveSnapshot
             : Discard ? CloseDisposition::Discard : CloseDisposition::KeepChanges;
         if (!workspace_.Remove(Tab->id_.toStdString(), Disposition).HasValue()) return;
-        Tab->cancellation_->request_stop(); Tab->closed_ = true; Tab->pane_->Cancel();
+        Tab->cancellation_->request_stop(); Tab->closed_ = true;
+        if (Tab->largeTextPrompt_) Tab->largeTextPrompt_->reject();
+        Tab->pane_->Cancel();
         // 옆 미리보기 · 문서 도크를 닫아 탭을 바로 없앤다. 지우기는 나중에(칸과 함께).
         if (auto* Preview = Tab->previewDock_.data()) { Tab->previewDock_.clear(); Preview->toggleView(false); Preview->deleteLater(); }
         const bool WasCurrent = currentDock_ == Tab->dock_;
@@ -3720,7 +3762,7 @@ namespace hc::document
             if (!Text) { if (Closing && Tab->Dirty()) { cancelHotExitClose(tr("완전한 텍스트를 읽을 수 없습니다.")); return; } continue; }
             QJsonObject Item{{"documentId", Tab->id_}, {"path", Tab->temporarySource_.isEmpty() ? Tab->path_ : QString{}}};
             if (Tab->Dirty()) {
-                if ((Native ? Native->Size() : Bytes.size()) > DocumentByteLimit) { if (Closing) cancelHotExitClose(tr("복구 사본 크기 제한을 초과했습니다.")); return; }
+
                 if (Closing) {
                     // Caret/encoding are part of the final capture even without another content edit.
                     Tab->session_->AdvanceRecoveryRevision();

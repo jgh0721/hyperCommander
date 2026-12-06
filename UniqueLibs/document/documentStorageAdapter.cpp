@@ -16,6 +16,8 @@
 #include "../../commonLibs/Qt/sha256.hpp"
 #include <QFile>
 #include <QFileInfo>
+#include <QTemporaryFile>
+#include "UniqueLibs/scratchSession.hpp"
 #include <QDir>
 #include <QStringConverter>
 #include "documentTextCodec.hpp"
@@ -44,7 +46,7 @@ namespace hc::document
             if(Native.startsWith("\\\\tsclient\\",Qt::CaseInsensitive)&&Source.id_.revision_)
                 Source.id_.revision_=native::MetadataRevision(*Source.id_.revision_);
         }
-        Result<QByteArray> Read(QFile& File, OperationContext Context, bool Image = false, hc::crypto::Sha256* Digest = nullptr, QByteArray* Revision = nullptr, qint64 Limit = DocumentByteLimit, const std::function<void(QImage)>& Preview = {}, const std::function<void(QString)>& TextPreview = {}, const QByteArray& Prefix = {}, QSize PreviewBounds = {1024, 1024})
+        Result<QByteArray> Read(QFile& File, OperationContext Context, bool Image = false, hc::crypto::Sha256* Digest = nullptr, QByteArray* Revision = nullptr, qint64 Limit = DocumentByteLimit, const std::function<void(QImage)>& Preview = {}, const std::function<void(QString)>& TextPreview = {}, const QByteArray& Prefix = {}, QSize PreviewBounds = {1024, 1024}, QIODevice* Backing = nullptr)
         {
             const auto Path=File.fileName();
             ImageTraceSpan ReadTrace("file.read-and-hash",Path);
@@ -55,16 +57,24 @@ namespace hc::document
             if (!Image && FileSize > Limit) return Error{ErrorCategory::BudgetExceeded, "p0-text-byte-limit"};
             const auto Before=Revision?ImageDecodeCache::Signature(File):QByteArray{};
             ImagePartialDecoder Progressive(PreviewBounds);
-            QByteArray Bytes;if(FileSize>=0&&FileSize<=64*1024*1024)Bytes.reserve(FileSize);
+            QByteArray Bytes;
+            if(!Backing && FileSize>=0&&FileSize<=64*1024*1024)Bytes.reserve(FileSize);
+            const auto Append = [&](const QByteArray& Chunk) {
+                if (Backing) return Backing->write(Chunk) == Chunk.size();
+                Bytes += Chunk;
+                return true;
+            };
             if (!Prefix.isEmpty()) {
                 if (Prefix.size() > FileSize || !File.seek(Prefix.size())) return Invalid("document-prefix-range");
-                Bytes = Prefix; if (Digest) Digest->AddData(Prefix);
+                if (!Append(Prefix)) return Error{ErrorCategory::Unavailable,"document-backing-write"};
+                if (Digest) Digest->AddData(Prefix);
             }
             bool TextPublished = false;
-            while(!File.atEnd()) { if(auto Stop=Context.Check({"document"}))return *Stop;auto Chunk=File.read(256*1024);if(Chunk.isEmpty()&&!File.atEnd())return Error{ErrorCategory::Unavailable,"document-read-incomplete"};ReadTrace.AddBytes(Chunk.size());if(Context.reportProgress_)Context.reportProgress_({std::uint64_t(File.pos()),0,0,std::uint64_t(FileSize),Path.toStdString()});if(Digest)Digest->AddData(Chunk);Bytes+=Chunk;
+            while(!File.atEnd()) { if(auto Stop=Context.Check({"document"}))return *Stop;auto Chunk=File.read(256*1024);if(Chunk.isEmpty()&&!File.atEnd())return Error{ErrorCategory::Unavailable,"document-read-incomplete"};ReadTrace.AddBytes(Chunk.size());if(Context.reportProgress_)Context.reportProgress_({std::uint64_t(File.pos()),0,0,std::uint64_t(FileSize),Path.toStdString()});if(Digest)Digest->AddData(Chunk);if(!Append(Chunk))return Error{ErrorCategory::Unavailable,"document-backing-write"};
                 if (TextPreview && !TextPublished) {
                     TextPublished = true;
-                    const auto Prefix = Bytes.first(std::min<qsizetype>(Bytes.size(), 64 * 1024));
+                    const auto Available = Backing ? (Prefix.isEmpty() ? Chunk : Prefix) : Bytes;
+                    const auto Prefix = Available.first(std::min<qsizetype>(Available.size(), 64 * 1024));
                     const auto Encoding = Prefix.startsWith("\xff\xfe") ? QStringDecoder::Utf16LE
                         : Prefix.startsWith("\xfe\xff") ? QStringDecoder::Utf16BE : QStringDecoder::Utf8;
                     QStringDecoder Decoder(Encoding); QString Text = Decoder(Prefix);
@@ -75,14 +85,123 @@ namespace hc::document
                     }
                 }
                 if (!File.atEnd()) Progressive.Update(Bytes, Preview);
-                if(!Image && Bytes.size()>Limit)return Error{ErrorCategory::BudgetExceeded,"document-read-budget"}; }
-            if (File.error() != QFileDevice::NoError || (!Image && Bytes.size() > Limit) || !File.atEnd())
+                if(!Image && File.pos()>Limit)return Error{ErrorCategory::BudgetExceeded,"document-read-budget"}; }
+            if (File.error() != QFileDevice::NoError || (!Image && File.pos() > Limit) || !File.atEnd())
                 return Error{ErrorCategory::Unavailable, "document-read-incomplete"};
             if(Revision){const auto After=ImageDecodeCache::Signature(File);if(!Before.isEmpty()&&Before!=After)return Error{ErrorCategory::StaleRevision,"document-changed-during-read"};*Revision=After;}
             return Bytes;
         }
+
+        struct TextFileMapping {
+            std::shared_ptr<QTemporaryFile> file_;
+            uchar* data_ = nullptr;
+            qint64 size_ = 0;
+
+            explicit TextFileMapping(std::shared_ptr<QTemporaryFile> Backing) : file_(std::move(Backing))
+            {
+                size_ = file_->size();
+                if (size_ > 0 && file_->flush())
+                    data_ = file_->map(0, size_);
+            }
+            ~TextFileMapping() { if (data_) file_->unmap(data_); }
+        };
+
+        std::optional<TextInput> mappedUtf8(TextInput Input, const std::shared_ptr<TextFileMapping>& Mapping,
+            const QString& Encoding)
+        {
+            if (!Mapping->data_ || (!Encoding.isEmpty() && CanonicalEncodingName(Encoding) != "UTF-8"))
+                return {};
+            const auto Raw = QByteArray::fromRawData(reinterpret_cast<const char*>(Mapping->data_), Mapping->size_);
+            if (Encoding.isEmpty() && (Raw.startsWith("\xff\xfe") || Raw.startsWith("\xfe\xff")))
+                return {};
+            Input.bom_ = Raw.startsWith("\xef\xbb\xbf");
+            const auto Bytes = Input.bom_ ? QByteArray::fromRawData(Raw.constData() + 3, Raw.size() - 3) : Raw;
+            if (Bytes.contains('\0') || !Bytes.isValidUtf8())
+                return {};
+            Input.utf16Count_ = 0;
+            for (const unsigned char Byte : Bytes) {
+                Input.utf16Count_ += (Byte & 0xc0) != 0x80;
+                Input.utf16Count_ += Byte >= 0xf0;
+            }
+            Input.detection_ = !Encoding.isEmpty() ? TextDetection::Explicit : Input.bom_ ? TextDetection::Bom
+                : Input.utf16Count_ == Bytes.size() ? TextDetection::AsciiOnly : TextDetection::Utf8Strict;
+            Input.utf8_ = Bytes;
+            Input.textSnapshot_ = TextSnapshot::FromBacking(Mapping,
+                std::string_view(Bytes.constData(), static_cast<std::size_t>(Bytes.size())), Input.bom_ ? "\xef\xbb\xbf" : "");
+            Input.eol_ = QLatin1String(Input.textSnapshot_->LineEndingName("LF"));
+            return Input;
+        }
+
+        Result<TextInput> mappedLegacyText(TextInput Input, const std::shared_ptr<TextFileMapping>& Original,
+            const QString& Override, OperationContext Context)
+        {
+            if (!Original->data_) return Error{ErrorCategory::Unavailable, "document-backing-map"};
+            const auto Raw = QByteArray::fromRawData(reinterpret_cast<const char*>(Original->data_), Original->size_);
+            const bool Auto = Override.isEmpty();
+            const auto Encoding = Auto
+                ? (Raw.startsWith("\xff\xfe") ? QStringLiteral("UTF-16LE") :
+                    Raw.startsWith("\xfe\xff") ? QStringLiteral("UTF-16BE") : QStringLiteral("CP949"))
+                : CanonicalEncodingName(Override);
+            if (Encoding.isEmpty()) return Invalid("document-encoding-unavailable");
+            if (Encoding == "UTF-8" || (Auto && Raw.startsWith("\xef\xbb\xbf"))) {
+                if (Raw.contains('\0')) return Invalid("document-text-nul-or-surrogate");
+                return Invalid("document-decode-invalid");
+            }
+            const bool Wide = Encoding == "UTF-16LE" || Encoding == "UTF-16BE";
+            const bool Bom = (Encoding == "UTF-16LE" && Raw.startsWith("\xff\xfe")) ||
+                (Encoding == "UTF-16BE" && Raw.startsWith("\xfe\xff"));
+            if (Wide && Raw.size() % 2) return Invalid("document-decode-truncated-utf16");
+            const auto Guard = Encoding == "UTF-16LE" ? QByteArray("X\0", 2)
+                : Encoding == "UTF-16BE" ? QByteArray("\0X", 2) : QByteArray("X");
+            auto Decoded = std::make_shared<QTemporaryFile>(hc::scratch::Session::Current().Template("text-utf8"));
+            if (!Decoded->open()) return Error{ErrorCategory::Unavailable,"document-backing-open"};
+            std::vector<TextSnapshot::BackedSegment> Segments;
+            Input.utf16Count_ = 0;
+            constexpr qsizetype SegmentSize = 64 * 1024;
+            for (qsizetype Offset = Bom ? 2 : 0; Offset < Raw.size();) {
+                if (auto Stop = Context.Check({"document"})) return *Stop;
+                const auto Remaining = Raw.size() - Offset;
+                auto Count = std::min(Remaining, SegmentSize);
+                const auto Decode = [&](qsizetype Length) {
+                    QByteArray Block = Guard;
+                    Block.append(Raw.constData() + Offset, Length);
+                    return DecodeDocumentText(Block, Encoding);
+                };
+                auto Part = Decode(Count);
+                // A character can span the end of the current window. Retrying
+                // up to three trailing bytes preserves CRLF and scalar boundaries.
+                if (Count != Remaining) {
+                    const auto OriginalCount = Count;
+                    while (!Part.HasValue() && OriginalCount - Count < 3) Part = Decode(--Count);
+                }
+                if (!Part.HasValue()) return Part.Failure();
+                const auto Text = QStringView(Part.Value().text_).sliced(1);
+                const auto Utf8 = Text.toUtf8();
+                if (Decoded->write(Utf8) != Utf8.size()) return Error{ErrorCategory::Unavailable,"document-backing-write"};
+                Input.utf16Count_ += Text.size();
+                Segments.push_back({static_cast<std::size_t>(Utf8.size()),
+                    std::string_view(Raw.constData() + Offset, static_cast<std::size_t>(Count))});
+                Offset += Count;
+            }
+            auto Owner = std::make_shared<TextFileMapping>(Decoded);
+            if (!Owner->data_) return Error{ErrorCategory::Unavailable,"document-backing-map"};
+            Input.encoding_ = Encoding;
+            Input.bom_ = Bom;
+            Input.detection_ = !Auto ? TextDetection::Explicit : Bom ? TextDetection::Bom : TextDetection::Cp949Fallback;
+            Input.utf8_ = QByteArray::fromRawData(reinterpret_cast<const char*>(Owner->data_), Owner->size_);
+            const auto Encode = [Encoding](std::string_view Utf8) {
+                const auto Result = EncodeDocumentText(QString::fromUtf8(Utf8.data(), Utf8.size()), Encoding, false);
+                return Result.HasValue() ? TextSnapshot::EncodingResult{Result.Value().toStdString(), {}}
+                    : TextSnapshot::EncodingResult{{}, Result.Failure().code_};
+            };
+            Input.textSnapshot_ = TextSnapshot::FromBackedSegments(std::make_shared<decltype(std::pair(Original, Owner))>(Original, Owner),
+                std::string_view(Input.utf8_.constData(), static_cast<std::size_t>(Input.utf8_.size())), Segments, Encode,
+                Bom ? std::string(Raw.constData(), 2) : std::string{});
+            Input.eol_ = QLatin1String(Input.textSnapshot_->LineEndingName("LF"));
+            return Input;
+        }
     }
-    Result<TextInput> ReadDocumentFile(const QString& Path, OperationContext Context, bool Unlimited, std::function<void(QImage)> Preview, QSize PreviewBounds, std::function<void(QString)> TextPreview, QJsonObject ReadPrefix, bool DeferOriginal, const QString& Encoding)
+    Result<TextInput> ReadDocumentFile(const QString& Path, OperationContext Context, bool Unlimited, std::function<void(QImage)> Preview, QSize PreviewBounds, std::function<void(QString)> TextPreview, QJsonObject ReadPrefix, bool DeferOriginal, const QString& Encoding, bool ConfirmLargeText)
     {
         ImageTraceSpan Trace("document.read",Path);
         if(PreviewBounds.isEmpty())PreviewBounds=QSize(1024,1024);
@@ -194,7 +313,18 @@ namespace hc::document
         // their exact version is rechecked by Stat and their bytes by SHA-256.
         const bool HasIdentity=Before.Value().id_.revision_&&Before.Value().id_.revision_->token_.find(":identity:")!=std::string::npos;
         const bool Epub = Suffix == "epub";
-        auto Bytes=Read(ProbeFile,Context,(ImageContent||PdfContent||Unlimited)&&!Epub,&Digest,HasIdentity?&Revision:nullptr,Epub?epub::InputLimit:DocumentByteLimit,ImageContent?Preview:std::function<void(QImage)>{}, ImageContent?std::function<void(QString)>{}:TextPreview,Prefix,PreviewBounds);
+        std::shared_ptr<QTemporaryFile> Backing;
+        const bool TextContent = !ImageContent && !PdfContent && Suffix != "pdf" && !Epub;
+        if (TextContent && ConfirmLargeText && Before.Value().size_ >= 32ull * 1024 * 1024) {
+            auto Request = Error{ErrorCategory::InvalidRequest,"document-large-text-confirmation"};
+            Request.userAction_ = std::to_string(Before.Value().size_);
+            return Request;
+        }
+        if ((PdfContent || TextContent) && !Epub && Before.Value().size_ >= 8 * 1024 * 1024) {
+            Backing = std::make_shared<QTemporaryFile>(hc::scratch::Session::Current().Template(PdfContent ? "pdf-source" : "text-source"));
+            if (!Backing->open()) return Error{ErrorCategory::Unavailable,"document-backing-open"};
+        }
+        auto Bytes=Read(ProbeFile,Context,(ImageContent||PdfContent||TextContent||Unlimited)&&!Epub,&Digest,HasIdentity?&Revision:nullptr,Epub?epub::InputLimit:DocumentByteLimit,ImageContent?Preview:std::function<void(QImage)>{}, ImageContent||PdfContent?std::function<void(QString)>{}:TextPreview,Prefix,PreviewBounds,Backing.get());
         if(!Bytes.HasValue()) {
             if(Epub&&Bytes.Failure().category_==ErrorCategory::BudgetExceeded)return Error{ErrorCategory::BudgetExceeded,"epub-input-budget"};
             return Bytes.Failure();
@@ -203,6 +333,21 @@ namespace hc::document
         documentReadRevision(After.Value(),Canonical);
         TextInput Input;Input.path_=Canonical;Input.source_=After.Value();Input.bytes_=std::move(Bytes.Value());
         Input.hash_=Digest.Result();
+        if (Backing) {
+            if (Backing->size() != qint64(Before.Value().size_) || !Backing->flush())
+                return Error{ErrorCategory::Unavailable,"document-backing-incomplete"};
+            if (PdfContent) {
+                Backing->close();
+                Input.pdfBacking_ = std::move(Backing);
+                Input.viewId_ = "pdf";
+                return Input;
+            }
+
+            auto Mapping = std::make_shared<TextFileMapping>(Backing);
+            if (auto Mapped = mappedUtf8(Input, Mapping, Encoding))
+                return std::move(*Mapped);
+            return mappedLegacyText(std::move(Input), Mapping, Encoding, Context);
+        }
         // RHWP validates the container and renders in its isolated process.
         // Never decode an HWPX ZIP or binary HWP as text or an image book.
         if(Suffix=="epub"){Input.viewId_="epub";return Input;}
@@ -224,23 +369,21 @@ namespace hc::document
                 bool PreviewPublished=false;
                 if(Preview || DeferOriginal) {
                     ImageReader.setAutoTransform(true);
-                    auto Scaled=ImagePartialDecoder::DecodeCompletePreview(Input.bytes_,PreviewBounds);
-                    if(!Scaled.isNull()) {
-                        if(Preview){Preview(Scaled);PreviewPublished=true;}
-                        const auto Format=ImageReader.format().toLower();
-                        if(DeferOriginal && CanDeferOriginal(Format)) {
-                            if((Format=="jpeg" || Format=="jpg") && !HasCompleteJpeg(Input.bytes_))
+                    auto Scaled = ImagePartialDecoder::DecodeCompletePreview(Input.bytes_, PreviewBounds,
+                        DeferOriginal ? &Input.deferredOriginalSize_ : nullptr);
+                    if (!Scaled.isNull()) {
+                        if (Preview) { Preview(Scaled); PreviewPublished = true; }
+                        if (Input.deferredOriginalSize_.isValid() && Input.deferredOriginalSize_ != Scaled.size()) {
+                            if (Input.bytes_.startsWith(QByteArray("\xff\xd8", 2)) && !HasCompleteJpeg(Input.bytes_))
                                 return Invalid("document-image-incomplete");
-                            Input.deferredOriginalSize_=ImageReader.effectiveSize();
-                            if(Input.deferredOriginalSize_.isValid() && Input.deferredOriginalSize_!=Scaled.size()) {
-                                Input.image_=std::move(Scaled);
-                                if(auto Stop=Context.Check({"document"}))return *Stop;
-                                ImageDecodeCache::Remember(Canonical,{Input.bytes_,Input.hash_,Revision,Input.image_,Input.deferredOriginalSize_});
-                                Input.viewId_="image";
-                                return Input;
-                            }
-                            Input.deferredOriginalSize_={};
+                            Input.image_ = std::move(Scaled);
+                            if (auto Stop = Context.Check({"document"})) return *Stop;
+                            ImageDecodeCache::Remember(Canonical, {Input.bytes_, Input.hash_, Revision,
+                                Input.image_, Input.deferredOriginalSize_});
+                            Input.viewId_ = "image";
+                            return Input;
                         }
+                        Input.deferredOriginalSize_ = {};
                     }
                 }
                 if(auto Stop=Context.Check({"document"}))return *Stop;
@@ -266,7 +409,7 @@ namespace hc::document
             if(Preview){auto Partial=ImagePartialDecoder::Decode(Input.bytes_);if(!Partial.isNull())Preview(std::move(Partial));}
             return Invalid("document-image-codec-unavailable-or-corrupt");
         }
-        if(!Unlimited&&Input.bytes_.size()>TextByteLimit)return Error{ErrorCategory::BudgetExceeded,"document-text-byte-limit"};
+
         return DecodeTextInput(std::move(Input), Encoding);
     }
     Result<TextInput> DecodeTextInput(TextInput Input, const QString& Encoding)
@@ -312,10 +455,10 @@ namespace hc::document
         if (Eol == "CRLF") Output.replace("\n", "\r\n");
         return (Bom ? QByteArray("\xef\xbb\xbf") : QByteArray{}) + Output.toUtf8();
     }
-    Result<LocalSaveResult> SaveTextFile(const QString& Path, const QByteArray& Bytes,
-        DestinationExpectation Expected, const QByteArray& ExpectedHash, OperationContext Context, bool Image, bool Unlimited, bool InspectOverwrite)
+    static Result<LocalSaveResult> saveFrom(const QString& Path, std::uint64_t Size, const DocumentWriteSource& Source,
+        DestinationExpectation Expected, const QByteArray& ExpectedHash, OperationContext Context, bool InspectOverwrite)
     {
-        if (!QFileInfo(Path).isAbsolute() || (!Unlimited && !Image && Bytes.size() > DocumentByteLimit)) return Invalid("p0-save-target-or-budget");
+        if (!QFileInfo(Path).isAbsolute()) return Invalid("p0-save-target-or-budget");
         const auto Location=nativeLocation(Path);
         auto Reader = MakeNativeReadProvider(Location.kind_);
         std::shared_ptr<void> OverwritePin;
@@ -348,15 +491,41 @@ namespace hc::document
                 return Error{ErrorCategory::StaleRevision, "document-external-content-change"};
         }
         auto Writer = MakeNativeWritableStorage(Location.kind_, Reader);
-        auto Saved = SaveDocumentBytes(*Writer, Location, Expected,
-            std::as_bytes(std::span(Bytes.constData(), std::size_t(Bytes.size()))), Context);
+        hc::crypto::Sha256 OutputHash;
+        auto Saved = SaveDocumentStream(*Writer, Location, Expected, Size, [&](const DocumentWriteChunk& Write) {
+            return Source([&](std::span<const std::byte> Part) {
+                if (!Write(Part)) return false;
+                OutputHash.AddData(QByteArrayView(reinterpret_cast<const char*>(Part.data()), Part.size()));
+                return true;
+            });
+        }, Context);
         if (!Saved.HasValue()) return Saved.Failure();
         // A successful commit remains successful even if the post-commit query fails.
         auto Fresh = Reader->Resolve(Location, Context).get();
         LocalSaveResult Result; Result.receipt_ = std::move(Saved.Value());
-        Result.hash_ = hc::crypto::Sha256::Hash(Bytes);
+        Result.hash_ = OutputHash.Result();
         if (Fresh.HasValue()) {documentReadRevision(Fresh.Value(),Path);Result.source_ = std::move(Fresh.Value());}
         else Result.receipt_.cleanupErrors_.push_back(Fresh.Failure());
         return Result;
+    }
+    Result<LocalSaveResult> SaveTextFile(const QString& Path, const QByteArray& Bytes,
+        DestinationExpectation Expected, const QByteArray& ExpectedHash, OperationContext Context,
+        bool Image, bool Unlimited, bool InspectOverwrite)
+    {
+        if (!Unlimited && !Image && Bytes.size() > DocumentByteLimit) return Invalid("p0-save-target-or-budget");
+        return saveFrom(Path, Bytes.size(), [&](const DocumentWriteChunk& Write) {
+            return Write(std::as_bytes(std::span(Bytes.constData(), std::size_t(Bytes.size()))));
+        }, std::move(Expected), ExpectedHash, std::move(Context), InspectOverwrite);
+    }
+
+    Result<LocalSaveResult> SaveTextFile(const QString& Path, const TextSnapshot& Snapshot,
+        DestinationExpectation Expected, const QByteArray& ExpectedHash, OperationContext Context, bool InspectOverwrite)
+    {
+        if (const auto Failure = Snapshot.SerializationError(); !Failure.empty()) return Invalid(Failure.c_str());
+        return saveFrom(Path, Snapshot.SerializedSize(), [&](const DocumentWriteChunk& Write) {
+            return Snapshot.ForEachSerialized([&](std::string_view Bytes) {
+                return Write(std::as_bytes(std::span(Bytes.data(), Bytes.size())));
+            });
+        }, std::move(Expected), ExpectedHash, std::move(Context), InspectOverwrite);
     }
 }

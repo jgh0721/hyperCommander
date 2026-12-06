@@ -372,12 +372,17 @@ struct StreamingPreview
     std::unique_ptr<hc::document::JpegStreamPreview> jpeg_;
     WebPIDecoder* webp_ = nullptr;
     int width_ = 0, height_ = 0, nextRow_ = 0, rows_ = 0;
+    bool largePng_ = false, pngComplete_ = false;
+    QIODevice* pixelSink_ = nullptr;
     ~StreamingPreview() {
         if (png_) png_destroy_read_struct(&png_, &info_, nullptr);
         if (webp_) WebPIDelete(webp_);
     }
     bool allocate(int Width, int Height) {
-        if (Width<=0 || Height<=0 || Width>16384 || Height>16384 || qint64(Width)*Height>16*1024*1024) return false;
+        if (Width <= 0 || Height <= 0) return false;
+        if (largePng_) {
+            if (Width > 1024 * 1024 || Height > 1024 * 1024) return false;
+        } else if (Width > 16384 || Height > 16384 || qint64(Width)*Height > 16*1024*1024) return false;
         width_=Width; height_=Height;
         QSize Size(Width,Height);
         if(Size.width()>bounds_.width() || Size.height()>bounds_.height())Size.scale(bounds_,Qt::KeepAspectRatio);
@@ -399,7 +404,10 @@ struct StreamingPreview
         if(png_get_interlace_type(Reader,Info)!=PNG_INTERLACE_NONE ||
             !S.allocate(png_get_image_width(Reader,Info),png_get_image_height(Reader,Info)))
             png_error(Reader,"unsupported preview dimensions or interlace");
-        if(png_get_bit_depth(Reader,Info)==16)png_set_strip_16(Reader);
+        if (png_get_bit_depth(Reader, Info) == 16) {
+            if (S.pixelSink_) png_error(Reader,"native depth required for backing");
+            png_set_strip_16(Reader);
+        }
         if(Type==PNG_COLOR_TYPE_PALETTE)png_set_palette_to_rgb(Reader);
         if(Type==PNG_COLOR_TYPE_GRAY && png_get_bit_depth(Reader,Info)<8)png_set_expand_gray_1_2_4_to_8(Reader);
         if(Type==PNG_COLOR_TYPE_GRAY || Type==PNG_COLOR_TYPE_GRAY_ALPHA)png_set_gray_to_rgb(Reader);
@@ -407,9 +415,28 @@ struct StreamingPreview
         else if(!(Type & PNG_COLOR_MASK_ALPHA))png_set_add_alpha(Reader,255,PNG_FILLER_AFTER);
         png_read_update_info(Reader,Info);
         if(png_get_rowbytes(Reader,Info)!=png_size_t(S.width_)*4)png_error(Reader,"unexpected row format");
+        if (S.largePng_) {
+            png_charp Name = nullptr;
+            int Compression = 0;
+            png_bytep Data = nullptr;
+            png_uint_32 Length = 0;
+            int Intent = 0;
+            if (png_get_iCCP(Reader, Info, &Name, &Compression, &Data, &Length))
+                S.image_.setColorSpace(QColorSpace::fromIccProfile(
+                    QByteArray::fromRawData(reinterpret_cast<const char*>(Data), Length)));
+            else if (png_get_sRGB(Reader, Info, &Intent)) S.image_.setColorSpace(QColorSpace::SRgb);
+        }
     }
     static void row(png_structp Reader,png_bytep Pixels,png_uint_32 Y,int) {
-        if(Pixels)static_cast<StreamingPreview*>(png_get_progressive_ptr(Reader))->acceptRow(int(Y),Pixels);
+        if (!Pixels) return;
+        auto& State = *static_cast<StreamingPreview*>(png_get_progressive_ptr(Reader));
+        if (State.pixelSink_ && State.pixelSink_->write(reinterpret_cast<const char*>(Pixels), qint64(State.width_) * 4)
+            != qint64(State.width_) * 4)
+            png_error(Reader,"cannot write raster backing");
+        State.acceptRow(int(Y), Pixels);
+    }
+    static void end(png_structp Reader, png_infop) {
+        static_cast<StreamingPreview*>(png_get_progressive_ptr(Reader))->pngComplete_ = true;
     }
 };
 }
@@ -424,7 +451,7 @@ extern "C" Q_DECL_EXPORT void* HC_CreateStreamPreview(int Format,const QSize* Bo
         if(!S->png_)return nullptr;
         S->info_=png_create_info_struct(S->png_);
         if(!S->info_)return nullptr;
-        png_set_progressive_read_fn(S->png_,S.get(),StreamingPreview::header,StreamingPreview::row,nullptr);
+        png_set_progressive_read_fn(S->png_,S.get(),StreamingPreview::header,StreamingPreview::row,StreamingPreview::end);
     } else {
         S->webp_=WebPINewRGB(MODE_RGBA,nullptr,0,0);
         if(!S->webp_)return nullptr;
@@ -490,3 +517,33 @@ extern "C" Q_DECL_EXPORT bool HC_ReadAvifPreview(const QByteArray* Bytes,QImage*
 }
 
 #include "modernImagePlugin.moc"
+
+static bool readPngScaled(const QByteArray* Bytes,const QSize* Bounds,QImage* Output,QIODevice* PixelSink)
+{
+    if (!Bytes || !Bounds || !Output || Bounds->isEmpty()) return false;
+    auto State = std::unique_ptr<StreamingPreview>(static_cast<StreamingPreview*>(HC_CreateStreamPreview(0, Bounds)));
+    if (!State) return false;
+    State->largePng_ = true;
+    State->pixelSink_ = PixelSink;
+    if (!HC_AppendStreamPreview(State.get(), Bytes, 0, Output) || !State->pngComplete_ ||
+        State->nextRow_ != State->image_.height()) {
+        *Output = {};
+        return false;
+    }
+    return true;
+}
+
+extern "C" Q_DECL_EXPORT bool HC_ReadPngScaled(const QByteArray* Bytes,const QSize* Bounds,QImage* Output)
+{
+    return readPngScaled(Bytes, Bounds, Output, nullptr);
+}
+
+extern "C" Q_DECL_EXPORT bool HC_ReadPngRows(const QByteArray* Bytes,QIODevice* Output,QColorSpace* ColorSpace)
+{
+    if (!Output || !ColorSpace) return false;
+    const QSize Bounds(1, 1);
+    QImage Metadata;
+    if (!readPngScaled(Bytes, &Bounds, &Metadata, Output)) return false;
+    *ColorSpace = Metadata.colorSpace();
+    return true;
+}

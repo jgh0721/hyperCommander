@@ -54,6 +54,7 @@
 #include <QTreeWidgetItem>
 
 #include <algorithm>
+#include <QTemporaryFile>
 #include <climits>
 #include <cstring>
 #include <functional>
@@ -63,7 +64,9 @@
 // Progressive PDFium calls execute on the GUI/owner thread. Each render owns
 // an immutable document snapshot, so edits or close cannot invalidate a paused page.
 struct PdfRenderTask {
-    QByteArray bytes;FPDF_DOCUMENT document=nullptr;FPDF_PAGE page=nullptr;FPDF_BITMAP bitmap=nullptr;
+    QByteArray bytes;
+    std::shared_ptr<QTemporaryFile> backing;
+    FPDF_DOCUMENT document=nullptr;FPDF_PAGE page=nullptr;FPDF_BITMAP bitmap=nullptr;
     QImage image;QElapsedTimer budget;IFSDK_PAUSE pause{};int index=-1,status=FPDF_RENDER_FAILED;qreal scale=1;
     PdfRenderTask(){pause.version=1;pause.user=this;pause.NeedToPauseNow=[](IFSDK_PAUSE* p)->FPDF_BOOL{return static_cast<PdfRenderTask*>(p->user)->budget.elapsed()>=8;};}
     ~PdfRenderTask(){if(page)FPDF_RenderPage_Close(page);if(bitmap)FPDFBitmap_Destroy(bitmap);if(page)FPDF_ClosePage(page);if(document)FPDF_CloseDocument(document);}
@@ -347,6 +350,8 @@ void QPDFView::closeFileInternal(bool emitSignals)
     m_annotationManager.setDocument(nullptr);
     if (m_document) { FPDF_CloseDocument(m_document); m_document = nullptr; }
     m_fileData.clear();
+    pdfBacking_.reset();
+    originalHash_.clear();
     pageSizes_.clear();
     maxPageSize_ = {};
     continuousPages_.clear();continuousScale_=0;continuousHeight_=continuousTop_=0;continuousRotation_=-1;
@@ -2721,9 +2726,14 @@ void QPDFView::continuePageRender()
     if(!renderTask_){
         if(renderQueue_.isEmpty())return;
         const auto next=renderQueue_.takeFirst();auto task=std::make_shared<PdfRenderTask>();task->index=next.first;task->scale=next.second;
-        if(renderSnapshot_.isEmpty())renderSnapshot_=renderHasEdits_?SerializeContent():m_fileData;
-        task->bytes=renderSnapshot_;
-        task->document=FPDF_LoadMemDocument64(task->bytes.constData(),task->bytes.size(),nullptr);
+        if (pdfBacking_ && !renderHasEdits_) {
+            task->backing = pdfBacking_;
+            task->document = FPDF_LoadDocument(task->backing->fileName().toUtf8().constData(), nullptr);
+        } else {
+            if(renderSnapshot_.isEmpty())renderSnapshot_=renderHasEdits_?SerializeContent():m_fileData;
+            task->bytes=renderSnapshot_;
+            task->document=FPDF_LoadMemDocument64(task->bytes.constData(),task->bytes.size(),nullptr);
+        }
         if(task->document)task->page=FPDF_LoadPage(task->document,task->index);
         if(task->page){
             const double w=FPDF_GetPageWidth(task->page)*task->scale,h=FPDF_GetPageHeight(task->page)*task->scale;

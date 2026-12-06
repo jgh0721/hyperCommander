@@ -16,11 +16,12 @@
 #include <QColorSpace>
 #include <QSignalBlocker>
 #include <QToolBar>
+#include <QTemporaryFile>
 qintptr ScintillaQtDirectBackend::Send(unsigned int Message, quintptr W, qintptr L) const
 { return m_editor ? m_editor->send(Message,W,L) : 0; }
 ITextEditorBackend* QTextView::Backend() const { return m_editor; }
 QString QTextView::Content() const { return m_editor ? m_editor->text() : QString{}; }
-void QTextView::LoadContent(const QString& Text, const QString& Path, const QString& Encoding, const QByteArray& Utf8, const QString& Eol, std::optional<unsigned> KnownEndings)
+bool QTextView::LoadContent(const QString& Text, const QString& Path, const QString& Encoding, const QByteArray& Utf8, const QString& Eol, std::optional<unsigned> KnownEndings, qsizetype Utf16Count)
 {
     hc::document::ImageTraceSpan LoadTrace("text.attach",Path);
     closeFile(); m_hotExitEnabled=false; m_filePath=Path; m_encoding=m_detectedEncoding=Encoding;
@@ -39,8 +40,19 @@ void QTextView::LoadContent(const QString& Text, const QString& Path, const QStr
         Ending = Default == "LF" ? LineEnding::LF : Default == "CR" ? LineEnding::CR : LineEnding::CRLF;
     }
     m_document.setLineEnding(toDocumentLineEnding(Ending));
-    ensureEditorBackend();m_editor->setReadOnly(false);if(!Utf8.isEmpty()){if(auto* Direct=dynamic_cast<ScintillaQtDirectBackend*>(m_editor.data()))Direct->SetTextUtf8(Utf8);else m_editor->setText(Text);}else m_editor->setText(Text);m_editor->setLineEnding(m_document.lineEnding(),false);m_editor->setModified(false);
-    autoDetectLanguage(); updateMetrics();emit encodingChanged(Encoding);
+    ensureEditorBackend();
+    m_editor->setReadOnly(false);
+    if (auto* Direct = dynamic_cast<ScintillaQtDirectBackend*>(m_editor.data())) {
+        const auto Bytes = Utf8.isEmpty() ? Text.toUtf8() : Utf8;
+        if (!Direct->SetTextUtf8(Bytes, Utf16Count < 0 ? Text.size() : Utf16Count))
+            return false;
+    } else m_editor->setText(Text);
+    m_editor->setLineEnding(m_document.lineEnding(), false);
+    m_editor->setModified(false);
+    autoDetectLanguage();
+    updateMetrics();
+    emit encodingChanged(Encoding);
+    return true;
 }
 void QTextView::ReplaceContent(const QString& Text)
 {
@@ -55,12 +67,18 @@ void QTextView::AttachDocument(qintptr Document, const QString& Language)
     // Document-level settings (read-only, end of line, history) do not travel with the view.
     applyEditorSettings();setLanguage(Language);updateMetrics();emit statusChanged();
 }
-bool QPDFView::LoadContent(const QByteArray& Bytes, const QString& Path)
+bool QPDFView::LoadContent(const QByteArray& Bytes, const QString& Path,
+    std::shared_ptr<QTemporaryFile> Backing, const QByteArray& OriginalHash)
 {
     hc::document::ImageTraceSpan LoadTrace("pdf.open",Path);
-    closeFile();m_fileData=Bytes;m_filePath=Path;
-    m_document=FPDF_LoadMemDocument64(m_fileData.constData(),m_fileData.size(),nullptr);
-    if(!m_document) { m_fileData.clear();return false; }
+    closeFile();
+    m_fileData = Bytes;
+    m_filePath = Path;
+    pdfBacking_ = std::move(Backing);
+    originalHash_ = OriginalHash;
+    m_document = pdfBacking_ ? FPDF_LoadDocument(pdfBacking_->fileName().toUtf8().constData(), nullptr)
+        : FPDF_LoadMemDocument64(m_fileData.constData(), m_fileData.size(), nullptr);
+    if (!m_document) { closeFile(); return false; }
     m_pageCount=FPDF_GetPageCount(m_document);
     if(m_pageCount<=0) { closeFile();return false; }
     m_currentPage=0;m_annotationManager.setDocument(m_document);
@@ -70,12 +88,24 @@ bool QPDFView::LoadContent(const QByteArray& Bytes, const QString& Path)
     m_pageCache.setMaxCost(128*1024);renderCurrentPage();startThumbnailGeneration();endLoading();
     emit pageChanged(1,m_pageCount);return true;
 }
+QByteArray QPDFView::CleanSessionIdentity() const
+{
+    if (!renderHasEdits_ && !originalHash_.isEmpty())
+        return "pdf:" + originalHash_.toHex();
+    return {};
+}
 QByteArray QPDFView::SerializeContent() const
 {
     if (!m_document) return {};
     // The bytes backing an untouched document are already the exact save
     // snapshot. PDFium only has to write a copy after an actual document edit.
-    if (!renderHasEdits_) return m_fileData;
+    if (!renderHasEdits_) {
+        if (!pdfBacking_) return m_fileData;
+        QFile Source(pdfBacking_->fileName());
+        if (!Source.open(QIODevice::ReadOnly)) return {};
+        auto Bytes = Source.readAll();
+        return Bytes.size() == Source.size() ? Bytes : QByteArray{};
+    }
     if (!renderSnapshot_.isEmpty()) return renderSnapshot_;
     struct Writer:FPDF_FILEWRITE {
         QByteArray bytes_;

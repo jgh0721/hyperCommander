@@ -114,6 +114,15 @@ namespace hc::document
         snapshot_.saveState_ = DocumentSaveState::Idle; snapshot_.lifecycle_ = DocumentLifecycle::Ready;
         snapshot_.cancelRequested_ = false; undo_ = redo_ = false; return true;
     }
+    bool DocumentSession::ResumeAfterCancelledOpen(std::uint64_t Generation)
+    {
+        if (Generation != snapshot_.generation_ || snapshot_.lifecycle_ != DocumentLifecycle::Opening)
+            return false;
+        snapshot_.lifecycle_ = DocumentLifecycle::Ready;
+        snapshot_.cancelRequested_ = false;
+        snapshot_.error_.reset();
+        return true;
+    }
     Result<SaveTicket> DocumentSession::Save(SaveRequest Request)
     {
         // Generic byte writer compatibility; the GUI uses SaveTextSnapshot directly.

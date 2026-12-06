@@ -21,13 +21,43 @@ namespace hc::document
     public:
         explicit ImagePartialDecoder(QSize Bounds = {1024, 1024}) : bounds_(Bounds) {}
 
-        static QImage DecodeCompletePreview(const QByteArray& Bytes, QSize Bounds=QSize(1024,1024))
+        static QImage DecodeCompletePreview(const QByteArray& Bytes, QSize Bounds=QSize(1024,1024),
+            QSize* DeferredSize = nullptr)
         {
+            if (DeferredSize) *DeferredSize = {};
             QBuffer Input;Input.setData(Bytes);Input.open(QIODevice::ReadOnly);
             QImageReader Reader(&Input);Reader.setAutoTransform(true);
+            const auto Format = Reader.format().toLower();
+            if (Format == "png" && Reader.transformation() == QImageIOHandler::TransformationNone) {
+                const auto Size = Reader.size();
+                if (Size.isEmpty() || (Size.width() <= Bounds.width() && Size.height() <= Bounds.height())) return {};
+                using Decode = bool(*)(const QByteArray*, const QSize*, QImage*);
+                struct PngCodec {
+                    QLibrary library_{QCoreApplication::applicationDirPath() + "/Libs/imageformats/qhcmodern.dll"};
+                    Decode decode_ = nullptr;
+                    PngCodec() {
+                        library_.setLoadHints(QLibrary::PreventUnloadHint);
+                        decode_ = reinterpret_cast<Decode>(library_.resolve("HC_ReadPngScaled"));
+                    }
+                };
+                static PngCodec Codec;
+                QImage Image;
+                if (Codec.decode_ && Codec.decode_(&Bytes, &Bounds, &Image)) {
+                    ImageTraceSpan Trace("image.png-scaled");
+                    Trace.AddBytes(Image.sizeInBytes());
+                    if (DeferredSize) *DeferredSize = Size;
+                    return Image;
+                }
+                ImageTraceSpan Trace(Codec.decode_ ? "image.png-scaled-fallback" : "image.png-scaled-loader", Codec.library_.errorString());
+                return {};
+            }
+            const auto Original = Reader.effectiveSize();
             if(!SetPreviewScale(Reader,Bounds))return {};
             ImageTraceSpan Trace("image.decode-preview");
-            return Reader.read();
+            auto Image = Reader.read();
+            if (DeferredSize && CanDeferOriginal(Format) && !Image.isNull() && Image.size() != Original)
+                *DeferredSize = Original;
+            return Image;
         }
         static QImage Decode(const QByteArray& Bytes)
         {

@@ -21,7 +21,7 @@ class QTextView : public QBaseView
     Q_OBJECT
 
 public:
-    void LoadContent(const QString& Text, const QString& Path, const QString& Encoding, const QByteArray& Utf8 = {}, const QString& Eol = {}, std::optional<unsigned> KnownEndings = {});
+    bool LoadContent(const QString& Text, const QString& Path, const QString& Encoding, const QByteArray& Utf8 = {}, const QString& Eol = {}, std::optional<unsigned> KnownEndings = {}, qsizetype Utf16Count = -1);
     QString Content() const;
     ITextEditorBackend* Backend() const;
     // Switches to an externally owned Scintilla document and resets view-only search state.

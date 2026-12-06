@@ -62,7 +62,8 @@ public:
 
 	void applySettings(const ScintillaEditorSettings& settings) override;
 	void setText(const QString& text) override;
-    void SetTextUtf8(const QByteArray& Bytes);
+    bool SetTextUtf8(const QByteArray& Bytes, qsizetype Utf16Count = -1);
+    void AdoptTextSnapshot(hc::document::TextSnapshot Text);
     // Shows another Scintilla document in this view; the caller owns its reference.
     void AttachDocument(qintptr Document);
 	QString text() const override;
@@ -208,6 +209,7 @@ private:
     void paintCurrentLine(const QPaintEvent* Event);
 
     mutable int characterCount_ = -1;
+    bool replacingDocumentText_ = false;
     CurrentLineColors currentLineColors_;
     CurrentLineBand currentLineBand_;
 	int visibleAnchorLine(int line) const;

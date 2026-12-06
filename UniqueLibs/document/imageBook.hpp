@@ -38,6 +38,7 @@ struct ImagePageContent
     QByteArray bytes_;
     QString format_, warning_;
     QSize originalSize_;
+    bool fileBacked_ = false;
     QSize SourceSize() const {return originalSize_.isValid()?originalSize_:image_.size();}
 };
 QStringList ImageExtensions();

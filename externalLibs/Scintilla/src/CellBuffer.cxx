@@ -420,6 +420,9 @@ const char *CellBuffer::InsertString(Sci::Position position, const char *s, Sci:
 	// InsertString and DeleteChars are the bottleneck though which all changes occur
 	const char *data = s;
 	if (!readOnly) {
+		substance.ReserveInsertion(insertLength);
+		if (hasStyles)
+			style.ReserveInsertion(insertLength);
 		if (collectingUndo) {
 			// Save into the undo/redo stack, but only the characters - not the formatting
 			// This takes up about half load time
@@ -469,7 +472,8 @@ struct Lengths {
 	Sci::Position length2;
 };
 
-Lengths SplitUpdate(const SplitVector<char> &style, Sci::Position position, Sci::Position length) noexcept {
+template <typename Storage>
+Lengths SplitUpdate(const SplitVector<char, Storage> &style, Sci::Position position, Sci::Position length) noexcept {
 	length = std::min(length, style.Length() - position);
 
 	// Divide length into two parts if it overlaps the gap

@@ -31,6 +31,7 @@
 #include <array>
 #include <cmath>
 #include <functional>
+#include <limits>
 #include <utility>
 
 namespace {
@@ -307,7 +308,7 @@ ScintillaQtDirectBackend::ScintillaQtDirectBackend(QWidget* editorParent, QObjec
                 const int Line = static_cast<int>(Send(SCI_LINEFROMPOSITION, Position));
                 pendingMarkerLine_ = pendingMarkerLine_ < 0 ? Line : qMin(pendingMarkerLine_, Line); queueDecorationSignals();
             }
-            if (!Inserted && !Deleted) return;
+            if (replacingDocumentText_ || (!Inserted && !Deleted)) return;
             if (textSnapshot_) {
                 textSnapshot_ = textSnapshot_->Replace(static_cast<std::size_t>(Position),
                     Deleted ? static_cast<std::size_t>(Length) : 0,
@@ -455,19 +456,36 @@ void ScintillaQtDirectBackend::applySettings(const ScintillaEditorSettings& sett
 
 void ScintillaQtDirectBackend::setText(const QString& text)
 {
-    SetTextUtf8(text.toUtf8());
+    SetTextUtf8(text.toUtf8(), text.size());
 }
-void ScintillaQtDirectBackend::SetTextUtf8(const QByteArray& utf8)
+bool ScintillaQtDirectBackend::SetTextUtf8(const QByteArray& utf8, qsizetype Utf16Count)
 {
-	if (!m_editor)
-		return;
+	if (!m_editor || m_editor->send(sciMessage(SCI_GETREADONLY)) || utf8.size() >= std::numeric_limits<int>::max())
+		return false;
+	m_editor->send(sciMessage(SCI_SETSTATUS), SC_STATUS_OK);
 
 	const int changeHistoryFlags = static_cast<int>(m_editor->send(sciMessage(SCI_GETCHANGEHISTORY)));
 	if (changeHistoryFlags != SC_CHANGE_HISTORY_DISABLED)
 		m_editor->send(sciMessage(SCI_SETCHANGEHISTORY), SC_CHANGE_HISTORY_DISABLED);
 
-	characterCount_ = -1;
-	m_editor->sends(sciMessage(SCI_SETTEXT), 0, utf8.constData());
+	const auto PreviousLength = m_editor->send(sciMessage(SCI_GETLENGTH));
+	const bool RecordUndo = m_editor->send(sciMessage(SCI_GETUNDOCOLLECTION)) != 0;
+	if (RecordUndo)
+		m_editor->send(sciMessage(SCI_SETUNDOCOLLECTION), 0);
+	replacingDocumentText_ = true;
+	textSnapshot_.reset();
+	m_editor->send(sciMessage(SCI_CLEARALL));
+	if (!utf8.isEmpty()) {
+		m_editor->send(sciMessage(SCI_ALLOCATE), utf8.size());
+		m_editor->sends(sciMessage(SCI_ADDTEXT), utf8.size(), utf8.constData());
+		m_editor->send(sciMessage(SCI_SETEMPTYSELECTION), 0);
+	}
+	replacingDocumentText_ = false;
+	const auto LoadedLength = m_editor->send(sciMessage(SCI_GETLENGTH));
+	characterCount_ = LoadedLength == utf8.size() && Utf16Count <= std::numeric_limits<int>::max()
+		? static_cast<int>(Utf16Count) : -1;
+	if (RecordUndo)
+		m_editor->send(sciMessage(SCI_SETUNDOCOLLECTION), 1);
 	m_editor->send(sciMessage(SCI_EMPTYUNDOBUFFER));
 	m_editor->send(sciMessage(SCI_SETSAVEPOINT));
 	if (changeHistoryFlags != SC_CHANGE_HISTORY_DISABLED)
@@ -475,6 +493,15 @@ void ScintillaQtDirectBackend::SetTextUtf8(const QByteArray& utf8)
 	syncLineCountState(false);
 	m_forcedModified = false;
 	emit DocumentReset();
+	if (PreviousLength || LoadedLength)
+		emit textChanged();
+	return LoadedLength == utf8.size() && m_editor->send(sciMessage(SCI_GETSTATUS)) == SC_STATUS_OK;
+}
+
+void ScintillaQtDirectBackend::AdoptTextSnapshot(hc::document::TextSnapshot Text)
+{
+	if (Text.Size() == static_cast<std::size_t>(documentLength()))
+		textSnapshot_ = std::move(Text);
 }
 
 void ScintillaQtDirectBackend::SetViewportReserve(int Left, int Right)

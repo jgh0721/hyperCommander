@@ -1630,7 +1630,12 @@ void QImageView::wheelEvent(QWheelEvent* event)
 // ═══════════════════════════════════════════════════════════
 // Canvas context menu
 // ═══════════════════════════════════════════════════════════
-void QImageView::SetEditModeChecked(bool Checked) { editModeChecked_ = Checked;if(Checked)requestOriginal(); }
+void QImageView::SetEditModeChecked(bool Checked)
+{
+    // Showing the toolbars is independent of editing a pixel. A transform or
+    // selection acquires the original through adoptOriginal() when invoked.
+    editModeChecked_ = Checked;
+}
 
 QMenu* QImageView::CreateContextMenu(QWidget* Parent)
 {

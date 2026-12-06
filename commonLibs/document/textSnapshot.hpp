@@ -9,6 +9,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <span>
 #include <utility>
 
 namespace hc::document
@@ -18,14 +19,23 @@ namespace hc::document
     public:
         struct EncodingResult { std::string bytes_, error_; };
         using Encoder = std::function<EncodingResult(std::string_view)>;
+        struct BackedSegment {
+            std::size_t utf8Bytes_;
+            std::string_view encoded_;
+        };
     private:
+        struct Storage {
+            std::shared_ptr<const void> owner_;
+            std::string_view bytes_;
+        };
         struct Node;
         using Root = std::shared_ptr<const Node>;
         struct Node
         {
             Root left_, right_;
-            std::shared_ptr<const std::string> data_;
+            std::shared_ptr<const Storage> data_;
             std::shared_ptr<const std::string> encoded_;
+            std::string_view backedEncoded_;
             std::string error_;
             std::size_t offset_ = 0, size_ = 0;
             std::size_t encodedSize_ = 0;
@@ -43,25 +53,31 @@ namespace hc::document
         std::string emptyBytes_;
         static int height(const Root& Value) { return Value ? Value->height_ : 0; }
         static std::size_t size(const Root& Value) { return Value ? Value->size_ : 0; }
-        static Root leaf(std::shared_ptr<const std::string> Data, std::size_t Offset, std::size_t Length, const std::shared_ptr<const Encoder>& Encode)
+        static Root leaf(std::shared_ptr<const Storage> Data, std::size_t Offset, std::size_t Length,
+            const std::shared_ptr<const Encoder>& Encode, std::string_view BackedEncoded = {})
         {
             if (!Length) return {};
             auto Value = std::make_shared<Node>();
             Value->data_ = std::move(Data); Value->offset_ = Offset; Value->size_ = Length;
-            Value->first_ = static_cast<unsigned char>((*Value->data_)[Offset]);
-            for (const unsigned char Byte : std::string_view(*Value->data_).substr(Offset, Length)) {
+            Value->first_ = static_cast<unsigned char>(Value->data_->bytes_[Offset]);
+            for (const unsigned char Byte : Value->data_->bytes_.substr(Offset, Length)) {
                 Value->cr_ += Byte == '\r'; Value->lf_ += Byte == '\n';
                 Value->crlf_ += Value->last_ == '\r' && Byte == '\n'; Value->last_ = Byte;
                 Value->hash_ = Value->hash_ * Base + Byte + 1;
                 Value->power_ *= Base;
             }
             Value->encodedSize_ = Length; Value->encodedHash_ = Value->hash_; Value->encodedPower_ = Value->power_;
-            if (Encode) {
-                auto Encoded = (*Encode)(std::string_view(*Value->data_).substr(Offset, Length));
-                Value->error_ = std::move(Encoded.error_);
-                Value->encoded_ = std::make_shared<const std::string>(std::move(Encoded.bytes_));
-                Value->encodedSize_ = Value->encoded_->size(); Value->encodedHash_ = 0; Value->encodedPower_ = 1;
-                for (const unsigned char Byte : *Value->encoded_) {
+            if (Encode || !BackedEncoded.empty()) {
+                if (BackedEncoded.empty()) {
+                    auto Encoded = (*Encode)(Value->data_->bytes_.substr(Offset, Length));
+                    Value->error_ = std::move(Encoded.error_);
+                    Value->encoded_ = std::make_shared<const std::string>(std::move(Encoded.bytes_));
+                } else {
+                    Value->backedEncoded_ = BackedEncoded;
+                }
+                const auto Encoded = Value->encoded_ ? std::string_view(*Value->encoded_) : Value->backedEncoded_;
+                Value->encodedSize_ = Encoded.size(); Value->encodedHash_ = 0; Value->encodedPower_ = 1;
+                for (const unsigned char Byte : Encoded) {
                     Value->encodedHash_ = Value->encodedHash_ * Base + Byte + 1;
                     Value->encodedPower_ *= Base;
                 }
@@ -128,28 +144,48 @@ namespace hc::document
             auto [Before, After] = split(Value->right_, Position - LeftSize, Encode);
             return {join(Value->left_, std::move(Before)), std::move(After)};
         }
-        static Root build(const std::shared_ptr<const std::string>& Data, std::size_t Offset, std::size_t Length, const std::shared_ptr<const Encoder>& Encode)
+        static Root build(const std::shared_ptr<const Storage>& Data, std::size_t Offset, std::size_t Length, const std::shared_ptr<const Encoder>& Encode)
         {
             if (Length <= ChunkSize + 4) return leaf(Data, Offset, Length, Encode);
             auto LeftSize = ((Length / ChunkSize + 1) / 2) * ChunkSize;
             // Encoders consume complete UTF-8 scalars. Scintilla edit boundaries are scalar boundaries too.
-            while (LeftSize < Length && (static_cast<unsigned char>((*Data)[Offset + LeftSize]) & 0xc0) == 0x80) ++LeftSize;
+            while (LeftSize < Length && (static_cast<unsigned char>(Data->bytes_[Offset + LeftSize]) & 0xc0) == 0x80) ++LeftSize;
             if (LeftSize == Length) LeftSize = ((Length / ChunkSize + 1) / 2) * ChunkSize;
             return branch(build(Data, Offset, LeftSize, Encode), build(Data, Offset + LeftSize, Length - LeftSize, Encode));
         }
         template<typename Visitor> static void visit(const Root& Value, Visitor& Visit)
         {
             if (!Value) return;
-            if (Value->data_) Visit(std::string_view(*Value->data_).substr(Value->offset_, Value->size_));
+            if (Value->data_) Visit(Value->data_->bytes_.substr(Value->offset_, Value->size_));
             else { visit(Value->left_, Visit); visit(Value->right_, Visit); }
         }
-        static void appendEncoded(const Root& Value, std::string& Bytes)
+        static std::string_view encodedSpan(const Root& Value)
         {
-            if (!Value) return;
+            if (Value->encoded_) return *Value->encoded_;
+            if (!Value->backedEncoded_.empty()) return Value->backedEncoded_;
+            return Value->data_->bytes_.substr(Value->offset_, Value->size_);
+        }
+        template<typename Visitor> static bool visitEncoded(const Root& Value, Visitor& Visit)
+        {
+            if (!Value) return true;
+            if (Value->data_) return Visit(encodedSpan(Value));
+            return visitEncoded(Value->left_, Visit) && visitEncoded(Value->right_, Visit);
+        }
+        static void appendEncodedRange(const Root& Value, std::size_t Offset, std::size_t Count, std::string& Out)
+        {
+            if (!Value || !Count) return;
             if (Value->data_) {
-                if (Value->encoded_) Bytes.append(*Value->encoded_);
-                else Bytes.append(*Value->data_, Value->offset_, Value->size_);
-            } else { appendEncoded(Value->left_, Bytes); appendEncoded(Value->right_, Bytes); }
+                Out.append(encodedSpan(Value).substr(Offset, Count));
+                return;
+            }
+            const auto LeftSize = Value->left_->encodedSize_;
+            if (Offset >= LeftSize) {
+                appendEncodedRange(Value->right_, Offset - LeftSize, Count, Out);
+            } else {
+                const auto LeftCount = std::min(Count, LeftSize - Offset);
+                appendEncodedRange(Value->left_, Offset, LeftCount, Out);
+                appendEncodedRange(Value->right_, 0, Count - LeftCount, Out);
+            }
         }
         std::uint64_t serializedHash() const
         {
@@ -164,8 +200,37 @@ namespace hc::document
             : prefix_(std::move(Prefix)), emptyBytes_(std::move(EmptyBytes))
         {
             if (Encode) encoder_ = std::make_shared<const Encoder>(std::move(Encode));
-            auto Data = std::make_shared<const std::string>(std::move(Bytes));
-            root_ = build(Data, 0, Data->size(), encoder_);
+            auto Owned = std::make_shared<const std::string>(std::move(Bytes));
+            auto Data = std::make_shared<const Storage>(Storage{Owned, *Owned});
+            root_ = build(Data, 0, Data->bytes_.size(), encoder_);
+        }
+        static TextSnapshot FromBacking(std::shared_ptr<const void> Owner, std::string_view Bytes,
+            std::string Prefix = {})
+        {
+            TextSnapshot Result;
+            Result.prefix_ = Prefix;
+            Result.emptyBytes_ = std::move(Prefix);
+            auto Data = std::make_shared<const Storage>(Storage{std::move(Owner), Bytes});
+            Result.root_ = build(Data, 0, Bytes.size(), {});
+            return Result;
+        }
+        static TextSnapshot FromBackedSegments(std::shared_ptr<const void> Owner, std::string_view Bytes,
+            std::span<const BackedSegment> Segments, Encoder Encode, std::string Prefix = {})
+        {
+            TextSnapshot Result;
+            Result.encoder_ = std::make_shared<const Encoder>(std::move(Encode));
+            Result.prefix_ = Prefix;
+            Result.emptyBytes_ = std::move(Prefix);
+            auto Data = std::make_shared<const Storage>(Storage{std::move(Owner), Bytes});
+            std::size_t Offset = 0;
+            for (const auto& Segment : Segments) {
+                if (Segment.utf8Bytes_ > Bytes.size() - Offset)
+                    throw std::out_of_range("text snapshot backing range");
+                Result.root_ = join(std::move(Result.root_), leaf(Data, Offset, Segment.utf8Bytes_, {}, Segment.encoded_));
+                Offset += Segment.utf8Bytes_;
+            }
+            if (Offset != Bytes.size()) throw std::out_of_range("text snapshot backing length");
+            return Result;
         }
         std::size_t Size() const { return size(root_); }
         struct BreakCounts { std::size_t crlf_, lf_, cr_; };
@@ -204,8 +269,9 @@ namespace hc::document
             auto [Discarded, After] = split(Tail, Removed, encoder_);
             TextSnapshot Result;
             Result.encoder_ = encoder_; Result.prefix_ = prefix_; Result.emptyBytes_ = emptyBytes_;
-            auto Data = std::make_shared<const std::string>(std::move(Inserted));
-            Result.root_ = join(join(std::move(Before), build(Data, 0, Data->size(), encoder_)), std::move(After));
+            auto Owned = std::make_shared<const std::string>(std::move(Inserted));
+            auto Data = std::make_shared<const Storage>(Storage{Owned, *Owned});
+            Result.root_ = join(join(std::move(Before), build(Data, 0, Data->bytes_.size(), encoder_)), std::move(After));
             return Result;
         }
         template<typename Visitor> void ForEach(Visitor Visit) const { visit(root_, Visit); }
@@ -226,11 +292,49 @@ namespace hc::document
         {
             return SerializedSize() == Other.SerializedSize() && serializedHash() == Other.serializedHash();
         }
+        template<typename Visitor> bool ForEachSerialized(Visitor Visit) const
+        {
+            if (root_ && !root_->error_.empty()) return false;
+            const auto& Prefix = root_ ? prefix_ : emptyBytes_;
+            return (Prefix.empty() || Visit(std::string_view(Prefix))) && visitEncoded(root_, Visit);
+        }
+        std::string SerializedRange(std::size_t Offset, std::size_t Count) const
+        {
+            if ((root_ && !root_->error_.empty()) || Offset >= SerializedSize()) return {};
+            Count = std::min(Count, SerializedSize() - Offset);
+            std::string Out;
+            Out.reserve(Count);
+            const std::string_view Prefix = root_ ? prefix_ : emptyBytes_;
+            if (Offset < Prefix.size()) {
+                const auto PrefixCount = std::min(Count, Prefix.size() - Offset);
+                Out.append(Prefix.substr(Offset, PrefixCount));
+                Count -= PrefixCount;
+                Offset = 0;
+            } else {
+                Offset -= Prefix.size();
+            }
+            appendEncodedRange(root_, Offset, Count, Out);
+            return Out;
+        }
+        bool EqualSerialized(const TextSnapshot& Other) const
+        {
+            if (SameSerializedRoot(Other)) return true;
+            if (!MayEqualSerialized(Other)) return false;
+            if (!SerializationError().empty() || !Other.SerializationError().empty())
+                return Bytes() == Other.Bytes();
+            constexpr std::size_t ReadSize = 64 * 1024;
+            for (std::size_t Offset = 0; Offset < SerializedSize(); Offset += ReadSize)
+                if (SerializedRange(Offset, ReadSize) != Other.SerializedRange(Offset, ReadSize)) return false;
+            return true;
+        }
         std::string SerializedBytes() const
         {
             // Preserve all source on an encoding error; callers must check the paired verdict before writing.
             if (root_ && !root_->error_.empty()) return Bytes();
-            std::string Result = root_ ? prefix_ : emptyBytes_; Result.reserve(SerializedSize()); appendEncoded(root_, Result); return Result;
+            std::string Result;
+            Result.reserve(SerializedSize());
+            ForEachSerialized([&](std::string_view Part) { Result.append(Part); return true; });
+            return Result;
         }
     };
 }

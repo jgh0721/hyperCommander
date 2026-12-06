@@ -257,7 +257,7 @@ namespace hc::defaults::edit
             {"textView/recoveryEnabled", true}, {"textView/hotExitEnabled", true}, {"textView/hotExitPolicyVersion", 1}, {"textView/restoreCleanDocuments", true},
             // After an abnormal exit: ask · restore · keep (list only). Retention in days and the size cap in MiB; 0 = unlimited.
             {"recovery/startupAction", "ask"}, {"recovery/retentionDays", 30}, {"recovery/maxMiB", 1024},
-            {"textView/largeFileMB", 2}, {"textView/externalChangeAction", 1},
+            {"textView/externalChangeAction", 1},
             {"textView/externalChangeDetection", 0}, {"textView/externalChangePollSeconds", 3},
             {"textView/mask/enabled", true}, {"textView/mask/gamma", 1.2}, {"textView/mask/strength", 1.1},
             // Minimap: auto = document thumbnail, outline from largeLines lines or largeBytes bytes, scroll bar marks only

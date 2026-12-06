@@ -288,7 +288,7 @@ namespace hc::document
             return true;
         }
         bool Success=true;
-        if(viewId_=="pdf") {pdf_=new QPDFView(this);view_=pdf_;Success=pdf_->LoadContent(Input.bytes_,Input.path_);}
+        if(viewId_=="pdf") {pdf_=new QPDFView(this);view_=pdf_;Success=pdf_->LoadContent(Input.bytes_,Input.path_,Input.pdfBacking_,Input.pdfBacking_ ? Input.hash_ : QByteArray{});}
         else if(viewId_=="image") {
             image_=new QImageView(this);
             view_=image_;
@@ -301,8 +301,10 @@ namespace hc::document
         else {
             text_ = new QTextView(this); view_ = text_;
             const auto Endings = Input.textSnapshot_ ? std::optional(Input.textSnapshot_->LineEndings()) : std::nullopt;
-            text_->LoadContent(Input.text_, Input.path_, Input.encoding_, Input.utf8_, Input.eol_, Endings);
+            Success = text_->LoadContent(Input.text_, Input.path_, Input.encoding_, Input.utf8_, Input.eol_, Endings, Input.utf16Count_);
             textSnapshot_ = Input.textSnapshot_;
+            if (Success && textSnapshot_)
+                static_cast<ScintillaQtDirectBackend*>(text_->Backend())->AdoptTextSnapshot(*textSnapshot_);
             snapshotEncoding_ = encoding_;
             snapshotBom_ = bom_;
             readOnly_ = false;
@@ -788,6 +790,10 @@ namespace hc::document
         hc::startup::Span InputTrace("input.text.serialize");
         SessionSerialization Result;
         if(epub_)Result.bytes_="epub:"+(epubEditor_?epubEditor_->SessionIdentity():epubSourceHash_).toHex();
+        else if(pdf_) {
+            Result.bytes_ = pdf_->CleanSessionIdentity();
+            if (Result.bytes_.isEmpty()) Result.bytes_ = serializeContent(&Result.error_);
+        }
         else if(!image_)Result.bytes_=serializeContent(&Result.error_);
         else if(!image_->isModified())Result.bytes_="image:"+originalImageHash_.toHex();
         else if(const auto Bytes=image_->SerializeContent();!Bytes.isEmpty())Result.bytes_="image:"+hc::crypto::Sha256::Hash(Bytes).toHex();

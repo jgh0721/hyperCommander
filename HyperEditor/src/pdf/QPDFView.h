@@ -36,7 +36,9 @@ class QPDFView : public QBaseView
 
 public:
     bool IsRendering() const {return renderPending_ || bool(renderTask_) || !renderQueue_.isEmpty();}
-    bool LoadContent(const QByteArray& Bytes, const QString& Path);
+    bool LoadContent(const QByteArray& Bytes, const QString& Path,
+        std::shared_ptr<class QTemporaryFile> Backing = {}, const QByteArray& OriginalHash = {});
+    QByteArray CleanSessionIdentity() const;
     QByteArray SerializeContent() const;
     int PageRotation(int Page) const;
     bool AddAnnotation(int Page, const QString& Kind, const QRectF& Rect, const QString& Text = {});
@@ -332,6 +334,8 @@ private:
 
     QCache<int, QImage> m_pageCache{20};
     QByteArray  m_fileData;     // FPDF_LoadMemDocument 수명 보장용
+    std::shared_ptr<class QTemporaryFile> pdfBacking_;
+    QByteArray originalHash_;
     std::atomic_int m_openRequestId{0};
     int         m_nextThumbnailPage = 0;
     bool        m_closeFileInProgress = false;

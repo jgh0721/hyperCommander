@@ -8,6 +8,10 @@
 #ifndef CELLBUFFER_H
 #define CELLBUFFER_H
 
+#ifdef HC_SCINTILLA_FILE_BACKED
+#include "FileBackedByteArray.h"
+#endif
+
 namespace Scintilla::Internal {
 
 struct Failure : public std::runtime_error {
@@ -99,8 +103,13 @@ class CellBuffer {
 private:
 	bool hasStyles;
 	bool largeDocument;
+#ifdef HC_SCINTILLA_FILE_BACKED
+	SplitVector<char, FileBackedByteArray> substance;
+	SplitVector<char, FileBackedByteArray> style;
+#else
 	SplitVector<char> substance;
 	SplitVector<char> style;
+#endif
 	bool readOnly;
 	bool utf8Substance;
 	Scintilla::LineEndType utf8LineEnds;

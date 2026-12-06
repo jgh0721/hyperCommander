@@ -4,6 +4,7 @@
 #include <QElapsedTimer>
 #include <Windows.h>
 #include "UniqueLibs/document/documentTextCodec.hpp"
+#include "UniqueLibs/document/documentStorageAdapter.hpp"
 #include "UniqueLibs/document/textDocumentMetrics.hpp"
 #include "UniqueLibs/document/utf16AsciiPrefix.hpp"
 using namespace hc::document;
@@ -24,6 +25,48 @@ const QStringList ReadNames{"UTF-8","UTF-16LE","UTF-16BE","CP949","Shift_JIS","G
 class TextCodecTests final:public QObject {
 Q_OBJECT
 private slots:
+void mappedTextSurvivesEditsAndStreamSave()
+{
+    QTemporaryDir Root;
+    QVERIFY(Root.isValid());
+    const auto SourcePath = Root.filePath("mapped.txt");
+    const auto SavePath = Root.filePath("saved.txt");
+    const QByteArray Prefix("\xef\xbb\xbf");
+    const auto Row = QStringLiteral("한글🙂\r\n").toUtf8();
+    qint64 Size = 0;
+    {
+        QFile Source(SourcePath);
+        QVERIFY(Source.open(QIODevice::WriteOnly));
+        QCOMPARE(Source.write(Prefix), Prefix.size());
+        const QByteArray Block = Row.repeated(4096);
+        while (Source.size() < 32 * 1024 * 1024)
+            QCOMPARE(Source.write(Block), Block.size());
+        Size = Source.size();
+    }
+    const auto Threshold = ReadDocumentFile(SourcePath, {}, false, {}, {}, {}, {}, false, {}, true);
+    QCOMPARE(Code(Threshold), QStringLiteral("document-large-text-confirmation"));
+    auto Input = ReadDocumentFile(SourcePath);
+    QVERIFY2(Input.HasValue(), qPrintable(Code(Input)));
+    QVERIFY(Input.Value().text_.isEmpty());
+    QVERIFY(Input.Value().bom_);
+    QCOMPARE(Input.Value().utf16Count_, (Size - Prefix.size()) / Row.size() * 6);
+    QVERIFY(Input.Value().textSnapshot_.has_value());
+    auto Original = *Input.Value().textSnapshot_;
+    const auto Last = Original.Size() - std::size_t(Row.size());
+    auto Changed = Original.Replace(Last, Row.size(), "changed\r\n");
+    Input = hc::storage::Error{hc::storage::ErrorCategory::Cancelled, "test-release-input"};
+    QCOMPARE(QByteArray::fromStdString(Changed.SerializedRange(0, Prefix.size() + Row.size())), Prefix + Row);
+    QCOMPARE(QByteArray::fromStdString(Changed.SerializedRange(Last + Prefix.size(), 20)), QByteArray("changed\r\n"));
+    QVERIFY(!Original.EqualSerialized(Changed));
+    QVERIFY(Original.EqualSerialized(Changed.Replace(Last, 9, Row.toStdString())));
+    const auto Saved = SaveTextFile(SavePath, Changed, {}, {});
+    QVERIFY2(Saved.HasValue(), qPrintable(Code(Saved)));
+    QFile Result(SavePath);
+    QVERIFY(Result.open(QIODevice::ReadOnly));
+    QCOMPARE(Result.read(Prefix.size() + Row.size()), Prefix + Row);
+    QVERIFY(Result.seek(Result.size() - 9));
+    QCOMPARE(Result.readAll(), QByteArray("changed\r\n"));
+}
 void roundTripsEveryEncoding_data(){
     QTest::addColumn<QString>("encoding");QTest::addColumn<QString>("text");
     const auto Mixed=QStringLiteral("한글 日本語 中文 Ünïcödé 🙂 A\u00a0B\u2028C\r\nLF\nCR\rEND");
