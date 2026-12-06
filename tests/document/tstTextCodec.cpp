@@ -3,6 +3,7 @@
 #include <QtTest>
 #include <QElapsedTimer>
 #include <Windows.h>
+#include <QCryptographicHash>
 #include "UniqueLibs/document/documentTextCodec.hpp"
 #include "UniqueLibs/document/documentStorageAdapter.hpp"
 #include "UniqueLibs/document/textDocumentMetrics.hpp"
@@ -59,13 +60,26 @@ void mappedTextSurvivesEditsAndStreamSave()
     QCOMPARE(QByteArray::fromStdString(Changed.SerializedRange(Last + Prefix.size(), 20)), QByteArray("changed\r\n"));
     QVERIFY(!Original.EqualSerialized(Changed));
     QVERIFY(Original.EqualSerialized(Changed.Replace(Last, 9, Row.toStdString())));
-    const auto Saved = SaveTextFile(SavePath, Changed, {}, {});
+    hc::storage::OperationContext Context;
+    std::vector<std::uint64_t> Written;
+    Context.reportProgress_ = [&](const hc::storage::OperationContext::Progress& Progress) {
+        Written.push_back(Progress.bytesDone_);
+    };
+    const auto Saved = SaveTextFile(SavePath, Changed, {}, {}, Context);
+    constexpr std::uint64_t Chunk = 1024 * 1024;
+    QCOMPARE(Written.size(), (Changed.SerializedSize() + Chunk - 1) / Chunk);
+    for (std::size_t Index = 0; Index < Written.size(); ++Index)
+        QCOMPARE(Written[Index], std::min<std::uint64_t>((Index + 1) * Chunk, Changed.SerializedSize()));
     QVERIFY2(Saved.HasValue(), qPrintable(Code(Saved)));
     QFile Result(SavePath);
     QVERIFY(Result.open(QIODevice::ReadOnly));
     QCOMPARE(Result.read(Prefix.size() + Row.size()), Prefix + Row);
     QVERIFY(Result.seek(Result.size() - 9));
     QCOMPARE(Result.readAll(), QByteArray("changed\r\n"));
+    QVERIFY(Result.seek(0));
+    QCryptographicHash Digest(QCryptographicHash::Sha256);
+    QVERIFY(Digest.addData(&Result));
+    QCOMPARE(Saved.Value().hash_, Digest.result());
 }
 void roundTripsEveryEncoding_data(){
     QTest::addColumn<QString>("encoding");QTest::addColumn<QString>("text");

@@ -491,19 +491,14 @@ namespace hc::document
                 return Error{ErrorCategory::StaleRevision, "document-external-content-change"};
         }
         auto Writer = MakeNativeWritableStorage(Location.kind_, Reader);
-        hc::crypto::Sha256 OutputHash;
-        auto Saved = SaveDocumentStream(*Writer, Location, Expected, Size, [&](const DocumentWriteChunk& Write) {
-            return Source([&](std::span<const std::byte> Part) {
-                if (!Write(Part)) return false;
-                OutputHash.AddData(QByteArrayView(reinterpret_cast<const char*>(Part.data()), Part.size()));
-                return true;
-            });
-        }, Context);
+        // The write session already hashes and verifies these exact bytes.
+        std::string OutputHash;
+        auto Saved = SaveDocumentStream(*Writer, Location, Expected, Size, Source, Context, &OutputHash);
         if (!Saved.HasValue()) return Saved.Failure();
         // A successful commit remains successful even if the post-commit query fails.
         auto Fresh = Reader->Resolve(Location, Context).get();
         LocalSaveResult Result; Result.receipt_ = std::move(Saved.Value());
-        Result.hash_ = OutputHash.Result();
+        Result.hash_ = QByteArray::fromHex(QByteArray::fromStdString(OutputHash));
         if (Fresh.HasValue()) {documentReadRevision(Fresh.Value(),Path);Result.source_ = std::move(Fresh.Value());}
         else Result.receipt_.cleanupErrors_.push_back(Fresh.Failure());
         return Result;

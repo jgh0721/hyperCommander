@@ -1,11 +1,13 @@
 ﻿#include "documentSaveCoordinator.hpp"
 
+#include <vector>
+
 namespace hc::document
 {
     using namespace storage;
     Result<WriteReceipt> SaveDocumentStream(IWritableStorage& Writer, Locator Destination,
         DestinationExpectation Expected, std::uint64_t TotalBytes, const DocumentWriteSource& Source,
-        OperationContext Context)
+        OperationContext Context, std::string* VerifiedSha256)
     {
         if (auto Stop = Context.Check(Writer.Id())) return *Stop;
         auto Support = Writer.Supports(Mutation::CreateContent, Destination, Context);
@@ -27,24 +29,43 @@ namespace hc::document
         if (!ChunkSize) return Fail(Error{ErrorCategory::InvalidRequest, "document-write-chunk"});
         std::uint64_t Written = 0;
         std::optional<Error> WriteError;
+        const auto WriteChunk = [&](std::span<const std::byte> Chunk) {
+            if (auto Stop = Context.Check(Writer.Id())) { WriteError = *Stop; return false; }
+            auto Appended = Session.Append(Chunk, Context);
+            if (!Appended.HasValue()) { WriteError = Appended.Failure(); return false; }
+            auto Recorded = Session.RecordSourceBytes(Chunk, Context);
+            if (!Recorded.HasValue()) { WriteError = Recorded.Failure(); return false; }
+            Written += Chunk.size();
+            if (Context.reportProgress_) Context.reportProgress_({Written, 0, 0, TotalBytes, {}});
+            return true;
+        };
+        // Text snapshots expose small leaves. Batch those into the existing
+        // native write size so a save does not issue a system call per leaf.
+        std::vector<std::byte> Pending;
         const bool Supplied = Source([&](std::span<const std::byte> Bytes) {
-            if (WriteError || Bytes.size() > TotalBytes - Written) return false;
-            for (std::size_t Offset = 0; Offset < Bytes.size();) {
-                if (auto Stop = Context.Check(Writer.Id())) { WriteError = *Stop; return false; }
-                const auto Chunk = Bytes.subspan(Offset, std::min(ChunkSize, Bytes.size() - Offset));
-                auto Appended = Session.Append(Chunk, Context);
-                if (!Appended.HasValue()) { WriteError = Appended.Failure(); return false; }
-                auto Recorded = Session.RecordSourceBytes(Chunk, Context);
-                if (!Recorded.HasValue()) { WriteError = Recorded.Failure(); return false; }
-                Offset += Chunk.size();
-                Written += Chunk.size();
-                if (Context.reportProgress_) Context.reportProgress_({Written, 0, 0, TotalBytes, {}});
+            if (WriteError || Bytes.size() > TotalBytes - Written - Pending.size()) return false;
+            while (!Bytes.empty()) {
+                if (Pending.empty() && (Bytes.size() >= ChunkSize || Bytes.size() == TotalBytes - Written)) {
+                    const auto Chunk = Bytes.first(std::min(ChunkSize, Bytes.size()));
+                    if (!WriteChunk(Chunk)) return false;
+                    Bytes = Bytes.subspan(Chunk.size());
+                    continue;
+                }
+                const auto Part = Bytes.first(std::min(ChunkSize - Pending.size(), Bytes.size()));
+                Pending.reserve(ChunkSize);
+                Pending.insert(Pending.end(), Part.begin(), Part.end());
+                Bytes = Bytes.subspan(Part.size());
+                if (Pending.size() == ChunkSize) {
+                    if (!WriteChunk(Pending)) return false;
+                    Pending.clear();
+                }
             }
             return true;
         });
         if (WriteError) return Fail(*WriteError);
-        if (!Supplied || Written != TotalBytes)
+        if (!Supplied || Written + Pending.size() != TotalBytes)
             return Fail(Error{ErrorCategory::Unavailable, "document-source-incomplete", Writer.Id()});
+        if (!Pending.empty() && !WriteChunk(Pending)) return Fail(*WriteError);
         for (;;)
         {
             if (auto Stop = Context.Check(Writer.Id())) return Fail(*Stop);
@@ -57,9 +78,16 @@ namespace hc::document
             auto Verified = Session.VerifyContent(Context); if (!Verified.HasValue()) return Fail(Verified.Failure());
             if (Verified.Value()) break;
         }
+        std::string Digest;
+        if (VerifiedSha256) {
+            auto Recorded = Session.RecordedSourceSha256();
+            if (!Recorded.HasValue()) return Fail(Recorded.Failure());
+            Digest = std::move(Recorded.Value());
+        }
         auto Receipt = Session.Commit(Context);
         if (!Receipt.HasValue()) return Fail(Receipt.Failure());
         if (!Receipt.Value().destinationCommitted_) return Fail(Error{ErrorCategory::Unavailable, "document-not-committed"});
+        if (VerifiedSha256) *VerifiedSha256 = std::move(Digest);
         return std::move(Receipt.Value());
     }
     Result<WriteReceipt> SaveDocumentBytes(IWritableStorage& Writer, Locator Destination,

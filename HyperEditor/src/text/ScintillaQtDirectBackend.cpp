@@ -476,7 +476,11 @@ bool ScintillaQtDirectBackend::SetTextUtf8(const QByteArray& utf8, qsizetype Utf
 	textSnapshot_.reset();
 	m_editor->send(sciMessage(SCI_CLEARALL));
 	if (!utf8.isEmpty()) {
-		m_editor->send(sciMessage(SCI_ALLOCATE), utf8.size());
+		// Leave room for typing after the initial insert. An exact-size
+		// allocation would copy both document buffers on the first key.
+		const auto Headroom = std::clamp(utf8.size() / 64, qsizetype{8}, qsizetype{64 * 1024});
+		const auto Available = std::numeric_limits<int>::max() - utf8.size();
+		m_editor->send(sciMessage(SCI_ALLOCATE), utf8.size() + qMin(Headroom, Available));
 		m_editor->sends(sciMessage(SCI_ADDTEXT), utf8.size(), utf8.constData());
 		m_editor->send(sciMessage(SCI_SETEMPTYSELECTION), 0);
 	}
