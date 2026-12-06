@@ -744,8 +744,11 @@ void ImageReadingView::rebuild(bool KeepAnchor)
     }
     horizontalScrollBar()->setRange(0, qMax(0, qRound(width_ - viewport()->width())));
     horizontalScrollBar()->setPageStep(viewport()->width());
-    verticalScrollBar()->setRange(0, extent_ > viewport()->height() ? ScrollRange : 0);
-    verticalScrollBar()->setPageStep(extent_ > 0 ? qMax(1, int(viewport()->height() / extent_ * ScrollRange))
+    const auto Height = viewport()->height();
+    // A round-off error at fit height must not add a scrollbar that shrinks the viewport and changes the fit.
+    const auto OverflowPixels = qRound64((extent_ - Height) * devicePixelRatioF());
+    verticalScrollBar()->setRange(0, OverflowPixels > 0 ? ScrollRange : 0);
+    verticalScrollBar()->setPageStep(extent_ > 0 ? qMax(1, int(Height / extent_ * ScrollRange))
                                                  : ScrollRange);
     rebuilding_ = false;
     invalidateRenders();

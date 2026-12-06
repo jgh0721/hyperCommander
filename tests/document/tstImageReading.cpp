@@ -3184,6 +3184,56 @@ private slots:
         View.Move(1); QCOMPARE(View.State()["page"].toInt(),1); QCOMPARE(View.State()["part"].toInt(),1);
         View.Move(1); QTRY_COMPARE(View.State()["presentedPage"].toInt(),2);
     }
+    void comicFitToWindowKeepsViewportStable()
+    {
+        QTemporaryDir Root;
+        QVERIFY(Root.isValid());
+        const auto Path = Root.filePath("fit-boundary.cbz");
+        QZipWriter Zip(Path);
+        Zip.addFile("1.png", Png(Qt::red, {278, 403}));
+        Zip.addFile("2.png", Png(Qt::blue, {278, 403}));
+        Zip.close();
+        auto Book = OpenImageBook(Path);
+        QVERIFY(Book.HasValue());
+
+        ImageReadingView View;
+        View.setFrameShape(QFrame::NoFrame);
+        View.SetPrivate(true);
+        View.resize(663, 493);
+        View.Load(Book.Value());
+        View.SetMode(ImageReadingView::Comic);
+        View.SetCover(false);
+        View.SetFit(1);
+        View.show();
+        QTRY_COMPARE(View.State()["presentedLastPage"].toInt(), 1);
+
+        QSignalSpy VerticalRanges(View.verticalScrollBar(), &QScrollBar::rangeChanged);
+        // At this height the old comparison sees (493. / 403.) * 403. as taller than 493.
+        // At width 683, a visible vertical bar then makes the spread width-limited.
+        for (const int Width : {683, 703, 663, 683}) {
+            View.resize(Width, 493);
+            QCOMPARE(VerticalRanges.size(), 0);
+            QTRY_VERIFY(!View.IsBusy());
+            QCOMPARE(View.viewport()->size(), QSize(Width, 493));
+            QCOMPARE(View.horizontalScrollBar()->maximum(), 0);
+            QCOMPARE(View.verticalScrollBar()->maximum(), 0);
+        }
+
+        const auto Frames = View.State()["presentedFrames"].toInt();
+        QTest::qWait(150);
+        QCOMPARE(View.State()["presentedFrames"].toInt(), Frames);
+        QCOMPARE(VerticalRanges.size(), 0);
+        QVERIFY(!View.IsBusy());
+
+        View.Zoom(1.25);
+        QTRY_VERIFY(!View.IsBusy());
+        QVERIFY(View.verticalScrollBar()->maximum() > 0);
+        QVERIFY(View.horizontalScrollBar()->maximum() > 0);
+        View.SetFit(1);
+        QTRY_COMPARE(View.viewport()->size(), QSize(683, 493));
+        QTRY_VERIFY(!View.IsBusy());
+        QCOMPARE(View.verticalScrollBar()->maximum(), 0);
+    }
     void comicTransitionKeepsCompleteGroupAndReusesRenders()
     {
         QTemporaryDir Root;
