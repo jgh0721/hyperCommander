@@ -485,6 +485,7 @@ private:
     bool                            forceIconRefresh_ = false;
     QString                         forceIconLocation_;
     std::stop_source                directorySizeStop_;
+    bool                            directorySizePendingAutomatic_ = false;
     QHash<QString, QPersistentModelIndex> directorySizePending_;
     std::pair<QVector<int>, bool> directorySizePresentation() const;
     void notifyDirectorySizeRows(QVector<int> Rows, const QVector<int>& Columns, const QList<int>& Roles);

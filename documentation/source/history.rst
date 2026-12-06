@@ -8,6 +8,7 @@ HyperCommander 변경 이력
 ----------------------------------------
 
 * HyperViewer 코믹 보기에서 창에 맞춘 두 쪽이 특정 창 크기에서 반복해서 흔들리던 문제 수정.
+* SMB 파일 패널에서 여러 폴더를 스페이스바로 연속 선택하면 앞서 요청한 폴더의 크기 계산이 취소되던 문제 수정.
 * HyperViewer·HyperEditor의 HWP/HWPX 엔진과 편집기를 rhwp 0.9.1로 갱신.
 * HyperViewer·HyperEditor의 PDFium을 160.0.8179.0에서 160.0.8193.0으로 갱신.
 * HyperViewer·HyperEditor 설정 → 단축키에서 이미지 뷰어 범위를 공통 바로 아래에 표시. 기본 이미지와 코믹·웹툰의 현재 키를 함께 확인하고 변경할 수 있도록 개선.

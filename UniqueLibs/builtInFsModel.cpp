@@ -2783,8 +2783,10 @@ void CFSModel::RequestDirectorySizes(const QModelIndexList& Entries, bool Automa
     const auto Provider = SnapshotProvider();
     if (loading_ || !providerEnabled_ || !Provider) return;
     QVector<int> Indicators;
-    // An explicit request takes priority over an automatic index-only batch.
-    if (!Automatic && !directorySizePending_.isEmpty()) {
+    // Manual requests share the pending rows and stop token. Resume automatic
+    // work after the last manual result, so only automatic work is preempted.
+    if (Automatic && !directorySizePending_.isEmpty() && !directorySizePendingAutomatic_) return;
+    if (!Automatic && !directorySizePending_.isEmpty() && directorySizePendingAutomatic_) {
         for (const auto& Index : std::as_const(directorySizePending_))
             if (Index.isValid() && !vecNode_[Index.row()]->directorySize_) Indicators.append(Index.row());
         directorySizeStop_.request_stop(); directorySizeStop_ = std::stop_source{}; directorySizePending_.clear();
@@ -2823,6 +2825,7 @@ void CFSModel::RequestDirectorySizes(const QModelIndexList& Entries, bool Automa
         directorySizePending_.insert(Key, index(Row, 0));
         Targets.push_back(*Item->storageEntry_);
     }
+    if (!Targets.empty()) directorySizePendingAutomatic_ = Automatic;
     if (!Indicators.isEmpty() || !ClearedSizes.isEmpty()) {
         const auto Columns = directorySizePresentation().first;
         notifyDirectorySizeRows(std::move(Indicators), Columns, {Qt::DisplayRole});
@@ -2900,7 +2903,7 @@ void CFSModel::RequestDirectorySizes(const QModelIndexList& Entries, bool Automa
         if (Next == Future.resultCount()) Deferred.invalidate();
         if (Future.isFinished() && Next == Future.resultCount()) {
             Apply->stop(); Apply->deleteLater();
-            if (!Automatic && Generation == generation_ && !Token.stop_requested()) RequestDirectorySizes({}, true);
+            if (!Automatic && directorySizePending_.isEmpty() && Generation == generation_ && !Token.stop_requested()) RequestDirectorySizes({}, true);
         }
     });
     Apply->start();

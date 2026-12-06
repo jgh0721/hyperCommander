@@ -11310,7 +11310,7 @@ private slots:
         QTemporaryDir Directory(QDir(Share).filePath("hc-folder-sizes-XXXXXX")); QVERIFY(Directory.isValid());
         auto& Settings = AppSettings(); const auto Original = Settings.Object(); const auto Workspace = main_->CaptureWorkspace();
         const auto Restore = qScopeGuard([&] { Settings.DiscardEdit(); Settings.Replace(Original); TyStCommandMgr::GetInstance()->Refresh(); main_->RestoreWorkspace(Workspace); });
-        auto Options = Settings.Read(Section::Options).toObject(); Options["folderSizeMode"] = Mode; Options["folderSizeUseEverything"] = true;
+        auto Options = Settings.Read(Section::Options).toObject(); Options["folderSizeMode"] = Mode; Options["folderSizeUseEverything"] = true; Options["folderSizeOnSpace"] = true;
         QVERIFY(Settings.Put(Section::Options, Options));
         QVERIFY(QDir(Directory.path()).mkpath("alpha/nested")); QVERIFY(QDir(Directory.path()).mkpath("empty"));
         { QFile File(Directory.filePath("alpha/nested/data")); QVERIFY(File.open(QIODevice::WriteOnly)); QCOMPARE(File.write("network"), 7); }
@@ -11326,7 +11326,14 @@ private slots:
             View->RestoreSelection({}, hc::workspace::SelectionKey(*Item("alpha")->storageEntry_));
             main_->activateWindow(); SetForegroundWindow(reinterpret_cast<HWND>(main_->winId())); Panel->sig_NotifyPanelActivated(); Grid->setFocus();
             QCoreApplication::processEvents();
-            QTest::keyClick(Grid, Qt::Key_Return, Qt::AltModifier | Qt::ShiftModifier);
+            if (Mode == "everything") {
+                // Both requests must survive even when neither result has reached the UI.
+                QTest::keyClick(Grid, Qt::Key_Space);
+                QTest::keyClick(Grid, Qt::Key_Space);
+                QCOMPARE(View->CaptureSelection().size(), 2);
+            } else {
+                QTest::keyClick(Grid, Qt::Key_Return, Qt::AltModifier | Qt::ShiftModifier);
+            }
         }
         QTRY_VERIFY_WITH_TIMEOUT(Item("alpha")->directorySize_.has_value() && Item("empty")->directorySize_.has_value() && Model->PendingDirectorySizes() == 0, 10000);
         QCOMPARE(*Item("alpha")->directorySize_, 7u); QCOMPARE(*Item("empty")->directorySize_, 0u); QCOMPARE(Model->GetTotalSize(), 7u);
