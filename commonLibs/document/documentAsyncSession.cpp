@@ -1,4 +1,5 @@
 ﻿#include "documentSession.hpp"
+#include "commonLibs/document/documentFormatSupport.hpp"
 #include "documentRecovery.hpp"
 #include "documentHostProtocol.hpp"
 #include <limits>
@@ -136,7 +137,7 @@ namespace hc::document
             || !ValidModel(Loaded.model_) || Loaded.model_.savepoint_ != Saved.model_.savepoint_
             || !LowerHex(BundleSha256, 64) || Recovery.bundleSha256_ != BundleSha256
             || Recovery.engineSchema_ != RecoveryEngineSchema || Recovery.format_ != Format
-            || (Format != "hwp" && Format != "hwpx") || Recovery.bytes_.empty() || Recovery.bytes_.size() > DocumentByteLimit
+            || (!hc::document::IsWebDocumentFormat(Format)) || Recovery.bytes_.empty() || Recovery.bytes_.size() > DocumentByteLimit
             || Loaded.source_.originalWritable_ || !Loaded.source_.sourceToken_.empty()
             || Loaded.source_.lease_ != Ticket.lease_ || !CanAdvance(Saved.revision_) || !CanAdvance(snapshot_.revision_))
             return CompleteLoad(Ticket, Invalid("document-recovery-incompatible"));

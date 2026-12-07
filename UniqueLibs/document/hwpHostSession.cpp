@@ -1,4 +1,5 @@
 ﻿#include "hwpHostSession.hpp"
+#include "commonLibs/document/documentFormatSupport.hpp"
 #include <QFileInfo>
 #include <QUuid>
 #include <QTimer>
@@ -48,7 +49,7 @@ namespace hc::document
             if (window_) return Fail("rhwp-host-busy");
             const auto Path = Request.value("path").toString();
             const auto Format = QFileInfo(Path).suffix().toLower();
-            if (Path.contains(QChar(0)) || !QFileInfo(Path).isAbsolute() || (Format != "hwp" && Format != "hwpx")) return Fail("rhwp-host-path");
+            if (Path.contains(QChar(0)) || !QFileInfo(Path).isAbsolute() || (!hc::document::IsWebDocumentFormat(Format))) return Fail("rhwp-host-path");
             const auto Pin = runtime_.approvedInventorySha256_.value_or(QByteArray{});
             if (!runtime_.approvedInventorySha256_ || !runtime_.sha256_.isEmpty()
                 || Pin.size() != 64 || QByteArray::fromHex(Pin).toHex() != Pin) return Fail("rhwp-runtime-policy-unavailable");
@@ -88,7 +89,7 @@ namespace hc::document
         if (Legacy && Action == "openHost") {
             const auto Path = Request.value("path").toString();
             const auto Format = QFileInfo(Path).suffix().toLower();
-            if (Format == "hwp" || Format == "hwpx") {
+            if (hc::document::IsWebDocumentFormat(Format)) {
                 if (Request.size() != 2) return {{"error", "rhwp-host-schema"}};
                 return OpenHost(Path);
             }
@@ -103,7 +104,7 @@ namespace hc::document
     {
         // SDK load is latest-selection-wins, but retirement still owns the slot.
         const auto Format = QFileInfo(Path).suffix().toLower();
-        if (Path.contains(QChar(0)) || !QFileInfo(Path).isAbsolute() || (Format != "hwp" && Format != "hwpx"))
+        if (Path.contains(QChar(0)) || !QFileInfo(Path).isAbsolute() || (!hc::document::IsWebDocumentFormat(Format)))
             return {{"error", "rhwp-host-path"}};
         if (stopping_) return {{"error", "rhwp-host-stopping"}};
         if (window_) {

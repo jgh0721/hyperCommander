@@ -16,6 +16,8 @@
 #include <QTimer>
 #include <QBuffer>
 #include <QtCore/private/qzipwriter_p.h>
+#include <QtCore/private/qzipreader_p.h>
+#include <QXmlStreamReader>
 #include <QEventLoop>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -30,6 +32,9 @@
 #include "UniqueLibs/document/hwpPrintBridge.hpp"
 #include "UniqueLibs/document/hwpExportTransfer.hpp"
 #include <QWebEnginePage>
+#include <QWebEngineScript>
+#include <QWebEngineScriptCollection>
+#include "UniqueLibs/document/hwpInputInspection.hpp"
 #include <QtTest>
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -210,6 +215,180 @@ private slots:
         Input.seek(0);QCOMPARE(Input.readAll(),Bytes);
     }
 
+    void officeDocument_data()
+    {
+        QTest::addColumn<QString>("Format");
+        QTest::addColumn<bool>("Editing");
+        for (const QString Format : {"docx", "xlsx", "pptx"}) {
+            QTest::newRow(qPrintable(Format + "-view")) << Format << false;
+            QTest::newRow(qPrintable(Format + "-edit")) << Format << true;
+        }
+    }
+    void officeDocument()
+    {
+        QFETCH(QString, Format);
+        QFETCH(bool, Editing);
+        QTemporaryDir Root;
+        QVERIFY(Write(Root.filePath("index.html"), Html));
+        QString Error;
+        auto Bundle = HwpBundle::LoadPinned(Root.path(), {{"index.html", Hash(Html)}}, Error);
+        QVERIFY2(Bundle, qPrintable(Error));
+        QFile File(":/test-office/sample." + Format);
+        QVERIFY(File.open(QIODevice::ReadOnly));
+        const auto InputBytes = File.readAll();
+        QVERIFY(InspectHwpInput(InputBytes, Format).accepted_);
+        QVERIFY(!InspectHwpInput(InputBytes, Format == "docx" ? "xlsx" : "docx").accepted_);
+        HwpHelperDocument Document(Bundle, 0, 30000, Editing);
+        const QJsonObject Identity{{"documentId", "embedded-document"}, {"generation", "2"},
+            {"token", "3"}, {"bindingOwner", "4"}, {"bindingGeneration", "5"}, {"epoch", "4"}};
+        auto Command = [&](const char* Type) {
+            return QJsonObject{{"version", 1}, {"type", Type}, {"identity", Identity}};
+        };
+        auto Begin = Command("InputBegin"); Begin["format"] = Format; Begin["readOnly"] = true;
+        Begin["byteLength"] = InputBytes.size(); Begin["sha256"] = QString::fromLatin1(Hash(InputBytes));
+        QCOMPARE(Document.Handle(Begin)["type"].toString(), QString("InputAccepted"));
+        for (qsizetype Offset = 0; Offset < InputBytes.size(); Offset += 192 * 1024) {
+            auto Chunk = Command("InputChunk"); Chunk["offset"] = Offset;
+            Chunk["data"] = QString::fromLatin1(InputBytes.mid(Offset, 192 * 1024).toBase64());
+            QCOMPARE(Document.Handle(Chunk)["type"].toString(), QString("InputChunkAccepted"));
+        }
+        QCOMPARE(Document.Handle(Command("InputCommit"))["type"].toString(), QString("InputVerified"));
+        QElapsedTimer Timer; Timer.start();
+        const auto Started = Document.Handle(Command(Editing ? "DocumentStartEdit" : "DocumentStart"));
+        QVERIFY2(Started["state"] == "loading", QJsonDocument(Started).toJson().constData());
+        QWebEngineView* View = nullptr;
+        for (auto* Widget : QApplication::allWidgets())
+            if (auto* Candidate = qobject_cast<QWebEngineView*>(Widget)) View = Candidate;
+        QVERIFY(View);
+        // Observe the real mounted client inside this test page only.
+        QWebEngineScript Capture;
+        Capture.setInjectionPoint(QWebEngineScript::DocumentCreation);
+        Capture.setWorldId(QWebEngineScript::MainWorld);
+        Capture.setSourceCode(R"JS(Object.defineProperty(window,'OfficeEngine',{
+            configurable:true, set(engine){
+                const mount = engine.mount;
+                Object.defineProperty(window,'OfficeEngine',{value:{...engine,mount(el,props){
+                    return mount(el,{...props,onLoad(client){ window.testClient=client; props.onLoad(client); }});
+                }}});
+            }
+        });)JS");
+        View->page()->scripts().insert(Capture);
+        QJsonObject Status;
+        QTRY_VERIFY_WITH_TIMEOUT(([&] {
+            Status = Document.Handle(Command("DocumentStatus"));
+            return Status["state"] == "ready" || Status["state"] == "failed";
+        })(), 35000);
+        QVERIFY2(Status["state"] == "ready", QJsonDocument(Status).toJson().constData());
+        qInfo().noquote() << QString("office-load %1 edit=%2 native-ready-ms=%3").arg(Format).arg(Editing).arg(Timer.elapsed());
+        if (!Editing) return;
+        if (qEnvironmentVariableIsSet("HC_OFFICE_TEST_INPUT_TIMING")) {
+            auto Installed = std::make_shared<bool>(false);
+            View->page()->runJavaScript(R"JS((()=>{
+                window.officeTiming = {keydown:[],pointerdown:[]};
+                for(const name of Object.keys(officeTiming)){
+                    document.addEventListener(name,event=>{
+                        const started=performance.now();
+                        requestAnimationFrame(()=>requestAnimationFrame(()=>
+                            officeTiming[name].push([started-event.timeStamp,performance.now()-started])));
+                    },true);
+                }
+                return true;
+            })())JS",[Installed](const QVariant& V){*Installed=V.toBool();});
+            QTRY_VERIFY_WITH_TIMEOUT(*Installed,3000);
+            auto* Receiver = View->focusProxy() ? View->focusProxy() : View;
+            for (int Index=0; Index<30; ++Index) {
+                QTest::mouseClick(Receiver, Qt::LeftButton, Qt::NoModifier,
+                    QPoint(Receiver->width()/2, Receiver->height()/2 + Index%2));
+                QTest::keyClick(Receiver, Index%2 ? Qt::Key_Right : Qt::Key_Left);
+                QTest::qWait(65);
+            }
+            QTest::qWait(200);
+            auto Metrics=std::make_shared<QString>();
+            View->page()->runJavaScript("JSON.stringify(officeTiming)",[Metrics](const QVariant& V){*Metrics=V.toString();});
+            QTRY_VERIFY_WITH_TIMEOUT(!Metrics->isEmpty(),3000);
+            qInfo().noquote() << "office-input" << Format << *Metrics;
+        }
+        if (Format == "docx") {
+            // Give the browser a caret inside a real document paragraph.
+            auto Focused = std::make_shared<bool>(false);
+            View->page()->runJavaScript(R"JS((()=>{
+                const editor=document.querySelector('[contenteditable=true]');
+                const para=editor?.querySelector('[data-pa]');
+                if(!para) return false;
+                const text=document.createTreeWalker(para,NodeFilter.SHOW_TEXT).nextNode();
+                if(!text) return false;
+                editor.focus();
+                const range=document.createRange();
+                range.setStart(text,0); range.collapse(true);
+                getSelection().removeAllRanges(); getSelection().addRange(range);
+                return true;
+            })())JS",[Focused](const QVariant& Result){*Focused=Result.toBool();});
+            QTRY_VERIFY_WITH_TIMEOUT(*Focused,5000);
+            auto* Input = View->focusProxy() ? View->focusProxy() : View;
+            QTest::keyClicks(Input, "HC-EDIT", Qt::NoModifier, 25);
+        } else View->page()->runJavaScript(R"JS((async()=>{
+            if(testClient.kind==='xlsx') {
+                await testClient.call('xlsx.set',0,[{r:0,c:1,input:'HC-EDIT'}]);
+            } else {
+                const slide=await testClient.call('pptx.slide',0);
+                const shape=slide.els.find(el=>el.t==='shape' && el.top!==undefined);
+                await testClient.call('pptx.shapes',0,[{op:'fill',top:shape.top,color:'#CC4433'}]);
+            }
+        })())JS");
+        QTRY_VERIFY_WITH_TIMEOUT(([&] {
+            Status = Document.Handle(Command("DocumentStatus"));
+            return Status["editor"].toObject()["sequence"].toString().toULongLong() > 0;
+        })(),10000);
+        QTest::qWait(200);
+        Status = Document.Handle(Command("DocumentStatus"));
+        const auto Model = Status["editor"].toObject();
+        const DocumentOperationTicket ExportTicket{"embedded-document", 2, 4, 5, DocumentOperation::Exporting,
+            {4, Model["sequence"].toString().toULongLong(), Model["savepoint"].toString().toStdString()}, {}};
+        HwpExportTransfer Transfer(ExportTicket, 4, 5, Format);
+        auto Export = Command("DocumentEditorExport"); Export["format"] = Format;
+        Export["exportIdentity"] = Transfer.Identity();
+        Timer.restart();
+        const auto Accepted = Document.Handle(Export);
+        QVERIFY2(Accepted["ok"].toBool(), QJsonDocument(Accepted).toJson().constData());
+        QString ExportError;
+        QTRY_VERIFY_WITH_TIMEOUT(([&] {
+            const auto Reply = Document.Handle(Command("DocumentEditorPoll"));
+            ExportError = Reply["editor"].toObject()["error"].toString();
+            if (Reply["message"].isObject()) Transfer.Handle(Reply["message"].toObject());
+            return !ExportError.isEmpty() || Transfer.CurrentState() == HwpExportTransfer::State::Ready
+                || Transfer.CurrentState() == HwpExportTransfer::State::Failed;
+        })(), 30000);
+        QVERIFY2(ExportError.isEmpty(), qPrintable(ExportError));
+        QCOMPARE(Transfer.CurrentState(), HwpExportTransfer::State::Ready);
+        qInfo().noquote() << QString("office-export %1 native-transfer-ms=%2").arg(Format).arg(Timer.elapsed());
+        const auto Payload = Transfer.Take(); QVERIFY(Payload);
+        QVERIFY(!Payload->bytes_.empty());
+        const auto Output = QByteArray::fromStdString(Payload->bytes_);
+        QVERIFY(InspectHwpInput(Output, Format).accepted_);
+        QBuffer Package;
+        Package.setData(Output);
+        QVERIFY(Package.open(QIODevice::ReadOnly));
+        QZipReader Zip(&Package);
+        if (Format == "pptx") {
+            QVERIFY(Zip.fileData("ppt/slides/slide1.xml").toUpper().contains("CC4433"));
+        } else {
+            QString Text;
+            for (const auto& Part : Format == "docx" ? QStringList{"word/document.xml"}
+                 : QStringList{"xl/worksheets/sheet1.xml", "xl/sharedStrings.xml"}) {
+                const auto XmlBytes = Zip.fileData(Part);
+                if (XmlBytes.isEmpty()) continue;
+                QXmlStreamReader Xml(XmlBytes);
+                while (!Xml.atEnd()) { Xml.readNext(); if (Xml.isCharacters()) Text += Xml.text(); }
+                QVERIFY(!Xml.hasError());
+            }
+            QCOMPARE(Text.count("HC-EDIT"), 1);
+        }
+        QTemporaryDir Saved;
+        QVERIFY(Write(Saved.filePath("saved." + Format), Output));
+        const auto Evidence = qEnvironmentVariable("HC_OFFICE_TEST_OUTPUT");
+        if (!Evidence.isEmpty())
+            QVERIFY(QFile::copy(Saved.filePath("saved." + Format), Evidence + "/saved." + Format));
+    }
     void nativeEditorBundle_data()
     {
         QTest::addColumn<QString>("Fixture"); QTest::addColumn<QString>("Format");

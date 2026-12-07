@@ -61,7 +61,7 @@ namespace hc::document
         void cleanup();
         void finishClose();
         void fail(QString Error);
-        QString path_, cacheRoot_, error_;
+        QString path_, cacheRoot_, error_, protectedOfficePath_;
         WebProcessRuntime runtime_;
         BackendFactory factory_;
         std::optional<RecoverySnapshot> recovery_;

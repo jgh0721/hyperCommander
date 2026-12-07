@@ -1,0 +1,12 @@
+#pragma once
+#include <QMap>
+#include <QString>
+#include <QByteArray>
+
+namespace hc::document {
+    inline QMap<QString,QByteArray> OfficeAssetHashes()
+    {
+        return {
+@HC_OFFICE_PINS@        };
+    }
+}

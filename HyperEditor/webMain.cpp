@@ -8,6 +8,7 @@
 #include "UniqueLibs/document/hwpPackageAdmission.hpp"
 #include "commonLibs/layout/productLayout.hpp"
 #include "hwpRuntimePolicy.hpp"
+#include "officeBundlePolicy.hpp"
 #include "UniqueLibs/document/hwpHelperDocument.hpp"
 #include "UniqueLibs/document/hwpStartupTrace.hpp"
 #include <QApplication>
@@ -151,6 +152,18 @@ int main(int Argc, char** Argv)
     QStringList Args;
     for (int Index = 0; Index < Count; ++Index) Args.append(QString::fromWCharArray(Raw[Index]));
     LocalFree(Raw);
+    if (Args.size() == 2 && Args[1] == "--verify-office-assets") {
+        QCoreApplication App(Argc, Argv);
+        QString Error;
+        return HwpBundle::LoadPinned(App.applicationDirPath() + "/Libs/Office",
+            OfficeAssetHashes(), Error, true) ? 0 : 1;
+    }
+    if (Args.size()==2 && Args[1]=="--office-engine-version") {
+        constexpr char Version[]="0.20.0";
+        DWORD Written=0;
+        return WriteFile(GetStdHandle(STD_OUTPUT_HANDLE),Version,sizeof(Version)-1,&Written,nullptr)
+            && Written==sizeof(Version)-1 ? 0 : 1;
+    }
     if (Args.size() >= 2 && Args[1] == "--verify-bundle-resources") {
         if (Args.size() != 3) return 2;
         // Offline byte inspection only: no QApplication, scheme, page or IPC.

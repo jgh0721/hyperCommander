@@ -4,6 +4,7 @@
 #include "UniqueLibs/builtinPluginCatalog.hpp"
 #include "commonLibs/document/documentFormatSupport.hpp"
 #include "commonLibs/layout/productLayout.hpp"
+#include <algorithm>
 #include <QFile>
 #include <QFileInfo>
 #include <QDir>
@@ -46,7 +47,7 @@ DocumentHandlerCatalog BuildDocumentHandlerCatalog(hc::settings::Repository& Set
                 }
                 for (const auto& Ext : Rule.Value().ExcludedExtensions()) Descriptor.excludedExtensions_.push_back(Ext.toStdString());
             };
-            Apply(Descriptor.stableId_ == "builtin.rhwp-editor" ? QStringLiteral("builtin.hypereditor") : QString::fromStdString(Descriptor.stableId_));
+            Apply((Descriptor.stableId_ == "builtin.rhwp-editor" || Descriptor.stableId_ == "builtin.office-editor") ? QStringLiteral("builtin.hypereditor") : QString::fromStdString(Descriptor.stableId_));
             if (Descriptor.stableId_ == "builtin.rhwp-editor") Apply("builtin.rhwp");
             if (Descriptor.stableId_ == "builtin.hyperviewer") {
                 const auto Rhwp = hc::plugins::PluginApplicationRule::Parse(hc::plugins::BuiltinApplication(PluginConfig, "builtin.rhwp"));
@@ -78,6 +79,15 @@ DocumentHandlerCatalog BuildDocumentHandlerCatalog(hc::settings::Repository& Set
             Viewer.descriptor_.available_ = QFileInfo(Options.binaryPath_).isFile() && QFileInfo(Options.executable_).isFile();
         }
     }
+    const QDir OfficePackage(QDir(Directory).filePath("Libs/Office"));
+    const auto OfficeAssets = {"office-engine.embed.js", "office.js", "index.html", "editorAdapter.js", "LICENSE.txt", "THIRD_PARTY_LICENSES.txt"};
+    const bool OfficeAvailable = QFileInfo(RhwpInventory).isFile()
+        && QFileInfo(QDir(Directory).filePath("HyperEditorWeb.exe")).isFile()
+        && std::all_of(OfficeAssets.begin(), OfficeAssets.end(), [&](const char* Name) {
+            return QFileInfo(OfficePackage.filePath(Name)).isFile();
+        });
+    if (!OfficeAvailable)
+        for (auto Ext : {"docx", "xlsx", "pptx"}) Viewer.descriptor_.excludedExtensions_.emplace_back(Ext);
     Viewer.descriptor_.unavailableReason_ = "hyperviewer-package-unavailable"; Add(Viewer);
 #ifdef HC_RHWP_F4_RUNTIME
     DocumentHandlerTarget RhwpEditor;
@@ -87,13 +97,22 @@ DocumentHandlerCatalog BuildDocumentHandlerCatalog(hc::settings::Repository& Set
         FileDelivery::OnePerProcess, {"hwp", "hwpx"}, false, true, true,
         QFileInfo(RhwpEditor.executable_).isFile() && QFileInfo(RhwpInventory).isFile(), 16};
     RhwpEditor.descriptor_.unavailableReason_ = "rhwp-editor-runtime-unavailable";
+    auto OfficeEditor = RhwpEditor;
+    OfficeEditor.descriptor_.stableId_ = "builtin.office-editor";
+    OfficeEditor.descriptor_.name_ = "HyperEditor (Office)";
+    OfficeEditor.descriptor_.extensions_ = {"docx", "xlsx", "pptx"};
+    OfficeEditor.arguments_ = "--office-edit -- %FILE%";
+    OfficeEditor.descriptor_.available_ = OfficeEditor.descriptor_.available_
+        && OfficeAvailable;
+    OfficeEditor.descriptor_.unavailableReason_ = "office-editor-runtime-unavailable";
+    Add(std::move(OfficeEditor));
     Add(std::move(RhwpEditor));
 #endif
     DocumentHandlerTarget Editor; Editor.productEditor_ = true; Editor.plugin_ = Viewer.plugin_;
     Editor.executable_ = QDir(Directory).filePath("HyperEditor.exe");
     Editor.descriptor_ = {"builtin.hypereditor", "HyperEditor", HandlerKind::Executable, FileDelivery::ArgumentList, {"*"}, false, true, true, QFileInfo(Editor.executable_).isFile(), 16};
 #ifdef HC_RHWP_F4_RUNTIME
-    Editor.descriptor_.excludedExtensions_ = {"hwp", "hwpx"};
+    Editor.descriptor_.excludedExtensions_ = {"hwp", "hwpx", "docx", "xlsx", "pptx"};
 #endif
     Editor.descriptor_.unavailableReason_ = "hypereditor-executable-unavailable"; Add(Editor);
     for (const auto& Value : Editors["items"].toArray()) {

@@ -1,4 +1,5 @@
 ﻿#include "stdafx.h"
+#include "commonLibs/document/documentFormatSupport.hpp"
 #include "UniqueLibs/document/documentWorkspaceWidget.hpp"
 #include "UniqueLibs/document/workspace/workspaceDiscovery.hpp"
 #include "UniqueLibs/document/workspace/workspacePaths.hpp"
@@ -83,6 +84,9 @@ int main(int Argc, char** Argv)
     hc::document::DocumentStallTrace::Install();
     QCommandLineParser Parser; Parser.addHelpOption();
     Parser.addOption(QCommandLineOption("new-hwpx", "Create a new HWPX document in edit mode"));
+    Parser.addOption(QCommandLineOption("office-view", "Open one Office document read-only"));
+    Parser.addOption(QCommandLineOption("office-edit", "Edit one Office document"));
+    Parser.addOption(QCommandLineOption("office-edit-copy", "Edit a copy of an Office document"));
     Parser.addOption(QCommandLineOption("rhwp-edit", "Edit one HWP/HWPX document"));
     Parser.addOption(QCommandLineOption("rhwp-edit-copy", "Edit a provider copy with Save As only"));
     Parser.addOption(QCommandLineOption("rhwp-view", "Open one HWP/HWPX in the isolated read-only viewer"));
@@ -115,20 +119,30 @@ int main(int Argc, char** Argv)
     }
     if (Parser.isSet("verify-epub-runtime")) return VerifyEpubRuntime(QFileInfo(Parser.value("verify-epub-runtime")).absoluteFilePath());
     if (Parser.isSet("verify-runtime")) { hc::fonts::RegisterBundledFonts(); return VerifyDocumentRuntime(); }
+    const bool OfficeView = Parser.isSet("office-view");
+    const bool ViewWebDocument = OfficeView || Parser.isSet("rhwp-view");
+    if (OfficeView && Parser.isSet("rhwp-view")) return 10;
     const bool NewHwpx = Parser.isSet("new-hwpx");
     // Keep the template input alive until the dedicated editor has drained and closed. Only --new-hwpx needs
     // it; created unconditionally, every start left an empty %TEMP%\HyperEditor-XXXXXX after a crash.
     std::optional<QTemporaryDir> NewHwpxDirectory;
     if (NewHwpx) NewHwpxDirectory.emplace(hc::scratch::Session::Current().Template("new-hwpx"));
-    if (NewHwpx && (Parser.isSet("rhwp-edit") || Parser.isSet("rhwp-edit-copy") || Parser.isSet("rhwp-view")
+    if (NewHwpx && (Parser.isSet("rhwp-edit") || Parser.isSet("rhwp-edit-copy") || ViewWebDocument
         || Parser.isSet("epub-edit") || Parser.isSet("new-epub") || Parser.isSet("find-in-files")
         || Parser.isSet("document-copy") || Parser.isSet("epub-locator") || Parser.isSet("epub-chapter")
         || !Parser.positionalArguments().isEmpty())) return 10;
-    const bool RhwpEdit = NewHwpx || Parser.isSet("rhwp-edit") || Parser.isSet("rhwp-edit-copy");
+    const bool OfficeCopy = Parser.isSet("office-edit-copy");
+    const bool DirectOffice = Parser.positionalArguments().size() == 1
+        && hc::document::IsOfficeDocumentFormat(QFileInfo(Parser.positionalArguments().first()).suffix().toLower())
+        && !Parser.isSet("find-in-files") && !ViewWebDocument && !Parser.isSet("rhwp-edit") && !Parser.isSet("rhwp-edit-copy");
+    const bool OfficeEdit = DirectOffice || OfficeCopy || Parser.isSet("office-edit");
+    if (OfficeEdit && (NewHwpx || ViewWebDocument || Parser.isSet("rhwp-edit")
+        || Parser.isSet("rhwp-edit-copy") || (OfficeCopy && Parser.isSet("office-edit")))) return 10;
+    const bool RhwpEdit = OfficeEdit || NewHwpx || Parser.isSet("rhwp-edit") || Parser.isSet("rhwp-edit-copy");
     const bool EpubEdit=Parser.isSet("epub-edit");
     // HyperViewer's Ctrl+N › EPUB: HyperEditor shows the dialog and creates the file; no path is passed in.
     const bool NewEpub=Parser.isSet("new-epub");
-    if(NewEpub && (EpubEdit || RhwpEdit || Parser.isSet("rhwp-view") || Parser.isSet("find-in-files") || Parser.isSet("document-copy")
+    if(NewEpub && (EpubEdit || RhwpEdit || ViewWebDocument || Parser.isSet("find-in-files") || Parser.isSet("document-copy")
         || Parser.isSet("epub-locator") || Parser.isSet("epub-chapter") || !Parser.positionalArguments().isEmpty()))return 10;
     QJsonObject SearchContext;
     if(Parser.isSet("find-in-files")) {
@@ -140,12 +154,12 @@ int main(int Argc, char** Argv)
     const auto EpubLocator=Parser.value("epub-locator");bool ChapterValid=true;
     const int EpubChapter=Parser.isSet("epub-chapter")?Parser.value("epub-chapter").toInt(&ChapterValid):-1;
     if((!EpubEdit && (Parser.isSet("epub-locator") || Parser.isSet("epub-chapter"))) || (EpubEdit &&
-        (RhwpEdit || Parser.isSet("rhwp-view") || Parser.positionalArguments().size()!=1
+        (RhwpEdit || ViewWebDocument || Parser.positionalArguments().size()!=1
         || QFileInfo(Parser.positionalArguments().value(0)).suffix().compare("epub",Qt::CaseInsensitive)!=0
         || !ChapterValid || EpubChapter < -1 || EpubChapter>=4096 || EpubLocator.size()>4096
         || (!EpubLocator.isEmpty() && (!EpubLocator.startsWith("epubcfi(") || !EpubLocator.endsWith(')') || EpubLocator.contains(QChar::Null))))))return 10;
-    if (Parser.isSet("rhwp-view") || RhwpEdit) {
-        if ((Parser.isSet("rhwp-view") && RhwpEdit) || (Parser.isSet("rhwp-edit") && Parser.isSet("rhwp-edit-copy"))) return 10;
+    if (ViewWebDocument || RhwpEdit) {
+        if ((ViewWebDocument && RhwpEdit) || (Parser.isSet("rhwp-edit") && Parser.isSet("rhwp-edit-copy"))) return 10;
         if (!NewHwpx && Parser.positionalArguments().size() != 1) return 10;
         const auto Path = NewHwpx ? NewHwpxDirectory->filePath(QObject::tr("새 문서.hwpx"))
             : QFileInfo(Parser.positionalArguments().first()).absoluteFilePath();
@@ -154,7 +168,7 @@ int main(int Argc, char** Argv)
             return 11;
         }
         const auto Format = QFileInfo(Path).suffix().toLower();
-        if (Format != "hwp" && Format != "hwpx") return 10;
+        if ((OfficeEdit || OfficeView) ? !hc::document::IsOfficeDocumentFormat(Format) : (Format != "hwp" && Format != "hwpx")) return 10;
         if (Parser.isSet("theme") && !hc::document::DocumentThemeAdapter::SetMode(Parser.value("theme"))) return 9;
         auto Runtime = hc::document::MakeProductHwpRuntime(QCoreApplication::applicationDirPath(),
             QByteArray(HC_RHWP_APPROVED_INVENTORY_SHA256));
@@ -168,7 +182,7 @@ int main(int Argc, char** Argv)
             Window.Handle({{"action","open"},{"path",Path}});return App.exec();
         }
         hc::document::HwpOpenWindow Window(Path,
-            hc::defaults::edit::HwpCacheDirectory(), std::move(Runtime), {}, RhwpEdit, !NewHwpx && !Parser.isSet("rhwp-edit-copy"));
+            hc::defaults::edit::HwpCacheDirectory(), std::move(Runtime), {}, RhwpEdit, !NewHwpx && !OfficeCopy && !Parser.isSet("rhwp-edit-copy"));
         QObject::connect(&Window, &hc::document::HwpOpenWindow::Closed, &App, &QCoreApplication::quit);
         QObject::connect(&App,&QCoreApplication::aboutToQuit,&App,[] {
             // The Ready observation has completed; all owners drain before normal quit.

@@ -1,4 +1,5 @@
 ﻿#include "documentRecoveryStore.hpp"
+#include "commonLibs/document/documentFormatSupport.hpp"
 #include "commonLibs/document/documentHostProtocol.hpp"
 #include "../../commonLibs/Qt/sha256.hpp"
 #include <QDateTime>
@@ -73,7 +74,7 @@ namespace hc::document
             const bool Dirty = Document.model_.epoch_ != Document.savedModel_.epoch_
                 || Document.model_.savepoint_ != Document.savedModel_.savepoint_;
             return Document.contentMode_ == DocumentContentMode::ExternalModel
-                && Hex(Snapshot.bundleSha256_) && (Snapshot.format_ == "hwp" || Snapshot.format_ == "hwpx")
+                && Hex(Snapshot.bundleSha256_) && (hc::document::IsWebDocumentFormat(Snapshot.format_))
                 && Snapshot.engineSchema_ == RecoveryEngineSchema && !Snapshot.bytes_.empty()
                 && Document.generation_ && Document.revision_ && Document.savedRevision_ <= Document.revision_
                 && ModelValid(Document.model_) && ModelValid(Document.savedModel_)
@@ -390,7 +391,7 @@ namespace hc::document
         } else if (Json.contains("contentMode") || Json.contains("model") || Json.contains("savedModel")
             || Json.contains("bundleSha256") || Json.contains("engineSchema")
             || Json["viewId"] == QJsonValue("rhwp") || Json["viewId"] == QJsonValue("hwp")
-            || Json["viewId"] == QJsonValue("hwpx")) {
+            || hc::document::IsWebDocumentFormat(Json["viewId"].toString())) {
             return Failure("document-recovery-external-schema");
         }
         // Persisted identity is information, never a renewed provider authority.

@@ -1145,6 +1145,15 @@ if(HC_ENABLE_RHWP)
     set_target_properties(hc_hwp_load_fixture PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/rhwp-fixture/$<CONFIG>")
     hc_enable_qt_deployment(hc_hwp_load_fixture TEST PLUGINS)
     qt_add_executable(hc_hwp_bundle_tests document/tstHwpBundle.cpp)
+    qt_add_resources(hc_hwp_bundle_tests "office-fixtures" PREFIX "/test-office"
+        BASE "document/fixtures/office" FILES document/fixtures/office/sample.docx
+        document/fixtures/office/sample.xlsx document/fixtures/office/sample.pptx)
+    include("${PROJECT_SOURCE_DIR}/cmake/OfficeEngine.cmake")
+    foreach(Name Input IN ZIP_LISTS HC_OFFICE_NAMES HC_OFFICE_SOURCES)
+        add_custom_command(TARGET hc_hwp_bundle_tests POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:hc_hwp_bundle_tests>/Libs/Office"
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different "${Input}" "$<TARGET_FILE_DIR:hc_hwp_bundle_tests>/Libs/Office/${Name}" VERBATIM)
+    endforeach()
     hc_embed_rhwp_bundle(hc_hwp_bundle_tests)
     add_dependencies(hc_hwp_bundle_tests hc_web_process_fixture hc_hwp_load_fixture)
     target_compile_definitions(hc_hwp_bundle_tests PRIVATE HC_RETIREMENT_FIXTURE="$<TARGET_FILE:hc_web_process_fixture>" HC_LOAD_FIXTURE_DIR="$<TARGET_FILE_DIR:hc_hwp_load_fixture>")

@@ -1,4 +1,5 @@
 ﻿#include "hwpAsyncSave.hpp"
+#include "commonLibs/document/documentFormatSupport.hpp"
 #include <QUuid>
 namespace hc::document {
     namespace { QJsonObject Error(const char* Code) { return {{"ok",false},{"error",Code}}; } }
@@ -13,7 +14,7 @@ namespace hc::document {
         if(!NativeWriteAllowed || !PeerCapabilities.contains("asyncExportV1") || !PeerCapabilities.contains("saveStream"))
             return Error("rhwp-async-export-unsupported");
         if(operation_)return Error("rhwp-async-export-state");
-        if((Format!="hwp" && Format!="hwpx") || !BindingOwner || !BindingGeneration || TimeoutMs<1 || TimeoutMs>120000)
+        if((!hc::document::IsWebDocumentFormat(Format)) || !BindingOwner || !BindingGeneration || TimeoutMs<1 || TimeoutMs>120000)
             return Error("rhwp-async-export-policy");
         auto Ticket=Session.BeginExport(Request); if(!Ticket.HasValue())return Error("rhwp-async-export-unavailable");
         operation_=Ticket.Value(); transfer_=std::make_unique<HwpExportTransfer>(*operation_,BindingOwner,BindingGeneration,Format,TimeoutMs);

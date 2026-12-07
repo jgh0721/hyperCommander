@@ -1,4 +1,6 @@
 ﻿#include "hwpEditBridge.hpp"
+#include "hwpExportTransfer.hpp"
+#include "commonLibs/document/documentFormatSupport.hpp"
 #include <QJsonDocument>
 #include <QJsonArray>
 #include <QUuid>
@@ -89,7 +91,7 @@ namespace hc::document
             || !Decimal(Identity["revision"], Revision) || !Revision
             || !Decimal(Identity["token"], Token) || !Token
             || Identity["savepoint"].toString().toStdString() != model_.savepoint_
-            || (Format != "hwp" && Format != "hwpx") || TimeoutMs < 1 || TimeoutMs > 120000) return false;
+            || (!hc::document::IsWebDocumentFormat(Format)) || TimeoutMs < 1 || TimeoutMs > 120000) return false;
         command_ = {{"version", 1}, {"type", "Export"}, {"id", QUuid::createUuid().toString(QUuid::Id128)},
             {"identity", Identity}, {"format", Format}};
         deadline_ = QDeadlineTimer(TimeoutMs, Qt::PreciseTimer);
@@ -164,13 +166,10 @@ namespace hc::document
         if (Kind == "ExportBegin" && !exportBegun_ && Message.size() == 7) {
             const auto Size = Message["byteLength"].toDouble(-1);
             const auto Sha = Message["sha256"].toString().toLatin1();
-            const auto Loss = Message["loss"].toObject();
             if (!Message["byteLength"].isDouble() || Size < 1 || Size > 64 * 1024 * 1024
                 || !std::isfinite(Size) || std::floor(Size) != Size || Sha.size() != 64
                 || QByteArray::fromHex(Sha).toHex() != Sha || Message["format"] != command_["format"]
-                || Loss.size() != 4 || Loss["schemaVersion"] != QJsonValue(1)
-                || Loss["outputFormat"] != command_["format"] || Loss["count"] != QJsonValue(0)
-                || !Loss["losses"].isArray() || !Loss["losses"].toArray().isEmpty()) {
+                || !ValidDocumentExportLoss(command_["format"].toString(), Message["loss"])) {
                 error_ = "rhwp-edit-export-metadata-or-loss"; return false;
             }
             exportLength_ = quint64(Size); exportBegun_ = true;

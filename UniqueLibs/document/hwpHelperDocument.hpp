@@ -23,6 +23,7 @@ namespace hc::document
     protected:
         bool eventFilter(QObject* Object,QEvent* Event) override;
     private:
+        bool office_ = false;
         bool navigate(const QString& Key);
         QJsonObject status() const;
         void fail(const QString& Code);

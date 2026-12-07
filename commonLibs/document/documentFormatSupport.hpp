@@ -2,6 +2,16 @@
 #include <array>
 #include <string_view>
 namespace hc::document {
+template<class String>
+inline bool IsOfficeDocumentFormat(const String& Format)
+{
+    return Format == "docx" || Format == "xlsx" || Format == "pptx";
+}
+template<class String>
+inline bool IsWebDocumentFormat(const String& Format)
+{
+    return Format == "hwp" || Format == "hwpx" || IsOfficeDocumentFormat(Format);
+}
 inline constexpr auto ImageDocumentExtensions = std::to_array<std::string_view>({
     "png", "jpg", "jpeg", "jpe", "jfif", "bmp", "gif", "tif", "tiff", "webp", "ico", "svg", "svgz", "cur", "icns", "tga", "wbmp",
     "pbm", "pgm", "ppm", "xbm", "xpm", "heic", "heif", "avif", "jp2", "j2k", "jpf", "jxl", "qoi", "dds", "pcx", "psd", "psb"
@@ -10,7 +20,7 @@ inline constexpr auto ImageBookExtensions = std::to_array<std::string_view>({"cb
 inline constexpr auto DocumentExtensions = std::to_array<std::string_view>({
     "txt", "text", "smi", "srt", "rst", "md", "markdown", "log", "json", "cpp", "hpp", "h", "c", "cc", "cxx", "hxx", "cmake",
     "xml", "py", "js", "ts", "sql", "ini", "cfg", "conf", "csv", "tsv", "yaml", "yml", "html", "htm", "css", "ps1",
-    "go", "rs", "java", "cs", "qss", "qml", "ui", "bat", "cmd", "sh", "toml", "pdf", "hwp", "hwpx", "epub",
+    "go", "rs", "java", "cs", "qss", "qml", "ui", "bat", "cmd", "sh", "toml", "pdf", "hwp", "hwpx", "docx", "xlsx", "pptx", "epub",
     "png", "jpg", "jpeg", "jpe", "jfif", "bmp", "gif", "tif", "tiff", "webp", "ico", "svg", "svgz", "cur", "icns", "tga", "wbmp",
     "pbm", "pgm", "ppm", "xbm", "xpm", "heic", "heif", "avif", "jp2", "j2k", "jpf", "jxl", "qoi", "dds", "pcx", "psd", "psb",
     "cbz", "cbr", "cb7", "zip", "rar", "7z",

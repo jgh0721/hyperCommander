@@ -455,6 +455,35 @@ private slots:
         QVERIFY(!DocumentHandlerResolver::Supports(*Generic, DocumentIntent::Edit, {"a.HWP"}));
         QVERIFY(DocumentHandlerResolver::Supports(*Generic, DocumentIntent::Edit, {"source.unknown"}));
     }
+    void productOfficeCatalog() {
+        QTemporaryDir Temp;
+        hc::settings::Repository Settings(Temp.path());
+        const QDir Root(Temp.path());
+        QVERIFY(Root.mkpath("Libs/Office"));
+        for (const auto* Name : {"HyperEditor.exe", "HyperEditorWeb.exe", "runtime-inventory.json", "Libs/Office/index.html",
+            "Libs/Office/office-engine.embed.js", "Libs/Office/editorAdapter.js", "Libs/Office/LICENSE.txt", "Libs/Office/THIRD_PARTY_LICENSES.txt"}) {
+            QFile Asset(Root.filePath(Name));
+            QVERIFY(Asset.open(QIODevice::WriteOnly));
+        }
+        const auto Incomplete = BuildDocumentHandlerCatalog(Settings, Root.absolutePath());
+        const auto Missing = Incomplete.targets_.find("builtin.office-editor");
+        if (Missing == Incomplete.targets_.end()) QSKIP("Document helper not configured");
+        QVERIFY(!Missing->second.descriptor_.available_);
+        QFile Adapter(Root.filePath("Libs/Office/office.js"));
+        QVERIFY(Adapter.open(QIODevice::WriteOnly));
+        Adapter.close();
+        const auto Catalog = BuildDocumentHandlerCatalog(Settings, Root.absolutePath());
+        const auto Office = Catalog.targets_.find("builtin.office-editor");
+        QVERIFY(Office != Catalog.targets_.end());
+        QVERIFY(Office->second.descriptor_.available_);
+        const auto Generic = Catalog.registry_.Find("builtin.hypereditor");
+        QVERIFY(Generic);
+        for (const auto* Path : {"sheet.XLSX", "report.docx", "slides.Pptx"}) {
+            QVERIFY(!DocumentHandlerResolver::Supports(*Generic, DocumentIntent::Edit, {Path}));
+            QVERIFY(DocumentHandlerResolver::Supports(Office->second.descriptor_, DocumentIntent::Edit, {Path}));
+        }
+        QCOMPARE(Office->second.arguments_, QString("--office-edit -- %FILE%"));
+    }
     void productRhwpViewOnlyCatalog() {
         QTemporaryDir Temp; hc::settings::Repository Settings(Temp.path());
         const auto Result = BuildDocumentHandlerCatalog(Settings, QCoreApplication::applicationDirPath());

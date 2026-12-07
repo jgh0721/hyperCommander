@@ -1,4 +1,5 @@
 ﻿#include "hwpInputInspection.hpp"
+#include "commonLibs/document/documentFormatSupport.hpp"
 #include <QSet>
 #include <QXmlStreamReader>
 #include <QtEndian>
@@ -60,7 +61,8 @@ namespace hc::document {
             if(!Bytes.startsWith(QByteArray::fromHex("d0cf11e0a1b11ae1")))return Result;
             return Cfb(Bytes);
         }
-        if(Format!="hwpx" || !Bytes.startsWith(QByteArray::fromHex("504b0304")))return Result;
+        const bool Office = IsOfficeDocumentFormat(Format);
+        if((Format!="hwpx" && !Office) || !Bytes.startsWith(QByteArray::fromHex("504b0304")))return Result;
         Result.error_="rhwp-invalid-zip";
         qsizetype End=-1;
         for(qsizetype At=Bytes.size()-22; At>=qMax<qsizetype>(0,Bytes.size()-65557); --At) {
@@ -68,7 +70,7 @@ namespace hc::document {
         }
         if(End<0 || U16(Bytes,End+4) || U16(Bytes,End+6) || U16(Bytes,End+8)!=U16(Bytes,End+10))return Result;
         const auto Count=U16(Bytes,End+10); const quint64 Length=U32(Bytes,End+12), Offset=U32(Bytes,End+16);
-        if(!Count || Offset+Length!=static_cast<quint64>(End))return Result;
+        if(!Count || (Office && Count>16384) || Offset+Length!=static_cast<quint64>(End))return Result;
         struct Entry { QString name_; quint64 offset_, size_, compressed_; quint16 method_; quint32 crc_; bool directory_; };
         std::vector<Entry> Entries;
         std::vector<std::pair<quint64,quint64>> Ranges;
@@ -81,6 +83,11 @@ namespace hc::document {
             if(Next>static_cast<quint64>(End) || !NameLength || U16(Bytes,At+34) || (Method!=0 && Method!=8))return Result;
             if(Flags&(1|64)){Result.error_="rhwp-password-required";return Result;}
             if(Method==0 && Size!=Compressed)return Result;
+            if (Office) {
+                Expanded += Size;
+                if (Size > 64ULL*1024*1024 || Expanded > 256ULL*1024*1024)
+                    return {false,false,Format,"office-expanded-size"};
+            }
             const auto RawName=Bytes.mid(At+46,NameLength); const auto Name=QString::fromUtf8(RawName);
             const auto Parts=Name.split('/');
             if(Name.toUtf8()!=RawName || Name.contains(QChar(0)) || Name.contains('\\') || Name.contains(':')
@@ -109,7 +116,17 @@ namespace hc::document {
             if(Name.contains("signature",Qt::CaseInsensitive))Result.restricted_=true;
             At=static_cast<qsizetype>(Next);
         }
-        if(At!=End || !Names.contains("contents/content.hpf") || !Names.contains("contents/header.xml"))return Result;
+        if(At!=End)return Result;
+        const QString Main = Format=="docx" ? "word/document.xml"
+            : Format=="xlsx" ? "xl/workbook.xml" : "ppt/presentation.xml";
+        const QString ContentType = QStringLiteral("application/vnd.openxmlformats-officedocument.") +
+            (Format=="docx" ? "wordprocessingml.document" : Format=="xlsx" ? "spreadsheetml.sheet" : "presentationml.presentation")
+            + ".main+xml";
+        if (Office) {
+            if (!Names.contains(Main) || !Names.contains("[content_types].xml") || !Names.contains("_rels/.rels"))
+                return Result;
+        } else if (!Names.contains("contents/content.hpf") || !Names.contains("contents/header.xml")) return Result;
+        bool MainDeclared=false, MainRelated=false;
         std::sort(Ranges.begin(),Ranges.end());
         for(size_t Index=1;Index<Ranges.size();++Index)if(Ranges[Index-1].second>Ranges[Index].first)return Result;
         for(const auto& Entry:Entries) {
@@ -129,6 +146,29 @@ namespace hc::document {
                 Data.resize(static_cast<qsizetype>(Entry.size_));
             }
             if(Crc(Data)!=Entry.crc_)return Result;
+            if (Office && (Entry.name_=="[Content_Types].xml" || Entry.name_=="_rels/.rels")) {
+                QXmlStreamReader Xml(Data);
+                while (!Xml.atEnd()) {
+                    Xml.readNext();
+                    if (Xml.tokenType()==QXmlStreamReader::DTD) return Result;
+                    if (!Xml.isStartElement()) continue;
+                    const auto Attr=Xml.attributes();
+                    if (Entry.name_=="[Content_Types].xml" && Xml.name()==u"Override"
+                        && Xml.namespaceUri()==u"http://schemas.openxmlformats.org/package/2006/content-types") {
+                        if (Attr.value("PartName").toString()=="/"+Main && Attr.value("ContentType")==ContentType)
+                            MainDeclared=true;
+                    }
+                    if (Entry.name_=="_rels/.rels" && Xml.name()==u"Relationship"
+                        && Xml.namespaceUri()==u"http://schemas.openxmlformats.org/package/2006/relationships"
+                        && Attr.value("Type")==u"http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument"
+                        && Attr.value("TargetMode")!=u"External"
+                        && (Attr.value("Target")==Main || Attr.value("Target").toString()=="/"+Main)) MainRelated=true;
+                    const QString PartType=Attr.value("ContentType").toString();
+                    if (PartType.contains("vba",Qt::CaseInsensitive) || PartType.contains("signature",Qt::CaseInsensitive))
+                        Result.restricted_=true;
+                }
+                if (Xml.hasError()) return Result;
+            }
             if(Entry.name_=="META-INF/manifest.xml") {
                 QXmlStreamReader Xml(Data);
                 while(!Xml.atEnd()) { Xml.readNext();
@@ -139,6 +179,7 @@ namespace hc::document {
                 if(Xml.hasError())return Result;
             }
         }
+        if (Office && !(MainRelated && MainDeclared)) return Result;
         Result.accepted_=true;Result.error_.clear();return Result;
     }
 }

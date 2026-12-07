@@ -1,4 +1,5 @@
 ﻿#include "hwpStartupTrace.hpp"
+#include "commonLibs/document/documentFormatSupport.hpp"
 #include "UniqueLibs/nativeFilePath.hpp"
 #include "hwpInputSender.hpp"
 #include "hwpInputInspection.hpp"
@@ -26,9 +27,9 @@ namespace hc::document
         if (!Request.source_) return Error{ErrorCategory::InvalidRequest, "rhwp-source-required"};
         const auto Entry = Request.source_->Describe();
         const auto Format = QFileInfo(QString::fromUtf8(Entry.name_)).suffix().toLower();
-        if (Entry.directory_ || (Format != "hwp" && Format != "hwpx"))
+        if (Entry.directory_ || (!hc::document::IsWebDocumentFormat(Format)))
             return Error{ErrorCategory::InvalidRequest, "rhwp-source-format"};
-        if (!Entry.size_)
+        if (!Entry.size_ || (IsOfficeDocumentFormat(Format) && Entry.size_ > 64ULL*1024*1024))
             return Error{ErrorCategory::BudgetExceeded, "rhwp-input-budget"};
         // Native materialization verifies the captured revision before and after
         // copying and retains parent leases. Never lend the original file itself.
@@ -74,7 +75,7 @@ namespace hc::document
             || Id.isEmpty() || Id.size() > 128 || Id.toUtf8().toStdString() != Ticket.documentId_
             || !Ticket.lease_ || Ticket.lease_ != Source.lease_
             || !BindingOwner || !BindingGeneration || !Epoch
-            || (Format != "hwp" && Format != "hwpx")
+            || (!hc::document::IsWebDocumentFormat(Format))
             || Sha.size() != 64 || QByteArray::fromHex(Sha).toHex() != Sha) return {};
         const auto LeasePath = Ticket.lease_->LocalPath();
         if(LeasePath != Source.localPath_ || Ticket.lease_->Describe().directory_) return {};

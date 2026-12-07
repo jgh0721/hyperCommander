@@ -504,7 +504,7 @@ namespace hc::document
         });
         Add(tr("인쇄…"), "printDocument",[this]{if(auto Tab=active())Tab->pane_->Execute({{"action","print"}});});
         auto* EditHwp=Add(tr("편집"), "editHwpDocument",[this]{editHwp(active());});
-        EditHwp->setVisible(false);EditHwp->setToolTip(tr("HyperEditor에서 한글 문서 편집"));
+        EditHwp->setVisible(false);EditHwp->setToolTip(tr("HyperEditor에서 문서 편집"));
         Add(tr("인쇄 미리보기"), "previewDocument",[this]{if(auto Tab=active())Tab->pane_->Execute({{"action","printPreview"}});});
         Add(tr("화면 캡처"), "captureScreen",[this]{
             if(clipboardBroker_)return;const auto Captured=Capture::CaptureOverlay::run(this);if(!Captured.accepted||Captured.image.isNull())return;
@@ -2097,7 +2097,7 @@ namespace hc::document
                     if (!Tab->originalAuthority_) Tab->temporarySource_ = Tab->path_;
                 }
                 if (Tab->input_.recoveryOrigin_) Tab->recoveredName_ = tr("복구 · ") + QFileInfo(QString::fromStdString(Tab->input_.recoveryOrigin_->localPath_)).fileName();
-                const bool Hwp=Tab->input_.viewId_=="hwp"||Tab->input_.viewId_=="hwpx";
+                const bool Hwp=hc::document::IsWebDocumentFormat(Tab->input_.viewId_);
                 // SQLite 는 sqlite3 가 파일을 직접 쓴다(커밋). 문서 바이트 저장 · 중개 저장을 쓰지 않는다.
                 const bool Sqlite=Tab->input_.viewId_=="sqlite";
                 const bool CompositeOnly = Tab->input_.viewId_ == "image" && IsCompositeOnlyImage(Tab->input_.bytes_);
@@ -2585,7 +2585,7 @@ namespace hc::document
             auto InputHash = QString::fromLatin1(Tab->input_.hash_.toHex());
             if(Tab->pane_->IsProcessDocument()){
                 const auto View=Tab->pane_->ViewState();
-                if (Tab->pane_->IsHwp()) InputHash = View["inputSha256"].toString();
+                if (Tab->pane_->UsesDocumentWebHelper()) InputHash = View["inputSha256"].toString();
                 Capability.save_=Tab->originalSave_ && Tab->pane_->CanEditEpub();Capability.saveAs_=Tab->pane_->CanEditEpub();
                 if(!View["error"].toString().isEmpty())State.error_=storage::Error{storage::ErrorCategory::Unavailable,View["error"].toString().toStdString()};
                 if(State.error_)State.lifecycle_=DocumentLifecycle::Failed;
@@ -2920,14 +2920,14 @@ namespace hc::document
     }
     QJsonObject DocumentWorkspaceWidget::editHwp(const std::shared_ptr<Tab>& Tab)
     {
-        if(!Tab||!Tab->pane_->IsHwp()||Tab->loading_||Tab->pane_->IsBusy()||!Tab->pane_->ViewState()["ready"].toBool())return Error("document-edit-unavailable");
+        if(!Tab||!Tab->pane_->UsesDocumentWebHelper()||Tab->loading_||Tab->pane_->IsBusy()||!Tab->pane_->ViewState()["ready"].toBool())return Error("document-edit-unavailable");
         if(!editRequest_.isEmpty())return Error("document-edit-busy");
         if(hosted_){
             editRequest_={{"token",QUuid::createUuid().toString(QUuid::Id128)},{"documentId",Tab->id_},
                 {"generation",QString::number(Tab->session_->Snapshot().generation_)}};
         }else{
             const auto Program=QCoreApplication::applicationDirPath()+"/HyperEditor.exe";
-            if(!QProcess::startDetached(Program,{"--rhwp-edit","--config-dir",QFileInfo(settingsPath_).absolutePath(),"--",Tab->path_}))return Error("document-editor-start-failed");
+            if(!QProcess::startDetached(Program,{IsOfficeDocumentFormat(Tab->input_.viewId_) ? "--office-edit" : "--rhwp-edit","--config-dir",QFileInfo(settingsPath_).absolutePath(),"--",Tab->path_}))return Error("document-editor-start-failed");
         }
         update();return {{"accepted",true}};
     }
@@ -2996,8 +2996,9 @@ namespace hc::document
             if (auto* Action = findChild<QAction*>(Item.first)) Action->setEnabled(Item.second);
         }
         if(Tab && Tab->activeSave_)findChild<QAction*>("saveDocument")->setEnabled(true);
-        const bool Hwp=Tab&&Tab->pane_->IsHwp();
+        const bool Hwp=Tab&&Tab->pane_->UsesDocumentWebHelper();
         auto* EditHwp=findChild<QAction*>("editHwpDocument");EditHwp->setVisible(Hwp);
+        if (Hwp) EditHwp->setText(tr("%1 편집").arg(Tab->pane_->ViewId().toUpper()));
         EditHwp->setEnabled(Hwp&&!Tab->loading_&&!Tab->pane_->IsBusy()&&Tab->pane_->ViewState()["ready"].toBool()&&editRequest_.isEmpty());
         if(Hwp || (Tab && Tab->pane_->IsSqlite())){
             findChild<QAction*>("saveDocument")->setEnabled(!Hwp && !Tab->loading_ && Tab->pane_->SqliteDirty());findChild<QAction*>("saveDocumentAs")->setEnabled(false);
@@ -3009,7 +3010,7 @@ namespace hc::document
             findChild<QAction*>("saveDocument")->setEnabled(CanSave && Tab->originalSave_ || bool(Tab->activeSave_));findChild<QAction*>("saveDocumentAs")->setEnabled(CanSave);
         }
         if(auto* Reopen=findChild<QAction*>("epubReopenDocument"))Reopen->setVisible(Tab && Tab->pane_->IsEpub() && Tab->pane_->findChild<QAction*>("epubReopen"));
-        findChild<QAction*>("printDocument")->setEnabled(Tab&&(!Tab->pane_->HasPreview()||Tab->pane_->PreviewSourceVisible())&&!Tab->pane_->IsEpub()&&!Tab->loading_&&!Tab->pane_->IsBusy()&&(!Hwp||Tab->pane_->ViewState()["ready"].toBool()));
+        findChild<QAction*>("printDocument")->setEnabled(Tab&&!IsOfficeDocumentFormat(Tab->pane_->ViewId())&&(!Tab->pane_->HasPreview()||Tab->pane_->PreviewSourceVisible())&&!Tab->pane_->IsEpub()&&!Tab->loading_&&!Tab->pane_->IsBusy()&&(!Hwp||Tab->pane_->ViewState()["ready"].toBool()));
         findChild<QAction*>("previewDocument")->setEnabled(Tab&&(!Tab->pane_->HasPreview()||Tab->pane_->PreviewSourceVisible())&&!Tab->pane_->IsEpub()&&!Hwp&&!Tab->loading_&&!Tab->pane_->IsBusy());
         for (auto* Action : findChildren<QAction*>()) {
             const auto Id = Action->property("documentCommandId").toString();
@@ -3155,7 +3156,7 @@ namespace hc::document
             }
             case DocumentViewKind::EpubRead: case DocumentViewKind::EpubEdit:
                 Document.kind_ = "epub"; Document.epubMode_ = Tab->pane_->IsEpubEditing() ? "edit" : "read"; break;
-            case DocumentViewKind::Hwp: Document.kind_ = "hwp"; break;
+            case DocumentViewKind::Hwp: Document.kind_ = Tab->pane_->ViewId(); break;
             case DocumentViewKind::Sqlite: Document.kind_ = "sqlite"; break;
             default: Document.kind_ = "text"; break;
         }

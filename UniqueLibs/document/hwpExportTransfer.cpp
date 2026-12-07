@@ -1,4 +1,5 @@
 ﻿#include "hwpExportTransfer.hpp"
+#include "commonLibs/document/documentFormatSupport.hpp"
 #include "hwpInputInspection.hpp"
 #include "commonLibs/document/documentSession.hpp"
 #include "../../commonLibs/Qt/sha256.hpp"
@@ -7,6 +8,15 @@
 
 namespace hc::document
 {
+    bool ValidDocumentExportLoss(const QString& Format, const QJsonValue& Value)
+    {
+        // Office 0.20 supplies no loss report. Its first output must be a new copy.
+        if (IsOfficeDocumentFormat(Format)) return Value.isNull();
+        const auto Loss = Value.toObject();
+        return Value.isObject() && Loss.size() == 4 && Loss["schemaVersion"] == QJsonValue(1)
+            && Loss["outputFormat"] == Format && Loss["count"] == QJsonValue(0)
+            && Loss["losses"].isArray() && Loss["losses"].toArray().isEmpty();
+    }
     HwpExportTransfer::HwpExportTransfer(DocumentOperationTicket Ticket, quint64 BindingOwner,
         quint64 BindingGeneration, QString Format, int TimeoutMs)
         : ticket_(std::move(Ticket)), format_(std::move(Format))
@@ -18,7 +28,7 @@ namespace hc::document
             || Savepoint.isEmpty() || Savepoint.size() > 128 || Savepoint.toStdString() != ticket_.model_.savepoint_
             || !BindingOwner || !BindingGeneration || TimeoutMs < 1 || TimeoutMs > 120000
             || (ticket_.operation_ != DocumentOperation::Exporting && ticket_.operation_ != DocumentOperation::Checkpointing)
-            || (format_ != "hwp" && format_ != "hwpx")) { error_ = "rhwp-export-admission"; return; }
+            || (!hc::document::IsWebDocumentFormat(format_))) { error_ = "rhwp-export-admission"; return; }
         identity_ = {{"documentId", Id}, {"generation", QString::number(ticket_.generation_)},
             {"token", QString::number(ticket_.token_)}, {"revision", QString::number(ticket_.revision_)},
             {"epoch", QString::number(ticket_.model_.epoch_)},
@@ -50,14 +60,11 @@ namespace hc::document
         if (Type == "ExportBegin" && state_ == State::Waiting) {
             const auto Size = Request["byteLength"].toDouble(-1);
             const auto Sha = Request["sha256"].toString().toLatin1();
-            const auto Loss = Request["loss"].toObject();
             if (Request.size() != 7 || Request["format"] != QJsonValue(format_)
                 || !Request["byteLength"].isDouble() || !std::isfinite(Size) || Size < 1 || Size > 64 * 1024 * 1024
                 || std::floor(Size) != Size || !Request["sha256"].isString() || Sha.size() != 64
                 || QByteArray::fromHex(Sha).toHex() != Sha) return fail("rhwp-export-metadata");
-            if (!Request["loss"].isObject() || Loss.size() != 4 || Loss["schemaVersion"] != QJsonValue(1)
-                || Loss["outputFormat"] != QJsonValue(format_) || Loss["count"] != QJsonValue(0)
-                || !Loss["losses"].isArray() || !Loss["losses"].toArray().isEmpty()) return fail("rhwp-export-content-loss");
+            if (!ValidDocumentExportLoss(format_, Request["loss"])) return fail("rhwp-export-content-loss");
             length_ = static_cast<qsizetype>(Size); sha256_ = Sha; state_ = State::Receiving;
             return reply("ExportAccepted");
         }

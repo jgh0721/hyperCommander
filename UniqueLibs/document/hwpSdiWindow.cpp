@@ -1,4 +1,5 @@
 ﻿#include "hwpSdiWindow.hpp"
+#include "commonLibs/document/documentFormatSupport.hpp"
 #include <QCloseEvent>
 #include "documentStatusBar.hpp"
 #include <QFileInfo>
@@ -230,7 +231,7 @@ namespace hc::document
     bool HwpSdiWindow::Checkpoint(const QString& Format, const QByteArray& Pin)
     {
         if (closing_ || stopped_ || IsBusy() || !closeSync_.isEmpty() || export_
-            || (Format != "hwp" && Format != "hwpx") || Pin.size() != 64 || QByteArray::fromHex(Pin).toHex() != Pin) return false;
+            || (!hc::document::IsWebDocumentFormat(Format)) || Pin.size() != 64 || QByteArray::fromHex(Pin).toHex() != Pin) return false;
         const auto Captured = session_.Snapshot();
         auto Operation = session_.BeginCheckpoint(); if (!Operation.HasValue()) return false;
         checkpoint_.emplace(); checkpoint_->document_ = Captured;
@@ -255,7 +256,7 @@ namespace hc::document
     }
     bool HwpSdiWindow::beginSave(SaveRequest Request, const QString& Format)
     {
-        if (closing_ || stopped_ || !closeSync_.isEmpty() || discardPending_ || resumePending_ || export_ || (Format != "hwp" && Format != "hwpx")) return false;
+        if (closing_ || stopped_ || !closeSync_.isEmpty() || discardPending_ || resumePending_ || export_ || (!hc::document::IsWebDocumentFormat(Format))) return false;
         auto Operation = session_.BeginExport(std::move(Request));
         if (!Operation.HasValue()) return false;
         exportTicket_ = Operation.Value();
@@ -468,7 +469,7 @@ namespace hc::document
             auto* Bar=static_cast<DocumentStatusBar*>(Child);
             QList<DocumentStatusField> Fields;
             const auto Format=QFileInfo(QString::fromStdString(State.source_.localPath_)).suffix().toUpper();
-            Fields.append(DocumentStatusField{"format",Format=="HWP"||Format=="HWPX"?Format:QString("HWP/HWPX")});
+            Fields.append(DocumentStatusField{"format",IsWebDocumentFormat(Format.toLower()) ? Format : QString("HWP/HWPX")});
             Fields.append(DocumentStatusField{"mode",tr("편집"),{},{},{},true,true});
             QString Message;
             if(State.saveState_==DocumentSaveState::Conflict)Message=tr("⚠ 원본 변경 충돌");

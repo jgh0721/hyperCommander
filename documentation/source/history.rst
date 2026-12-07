@@ -7,6 +7,8 @@ HyperCommander 변경 이력
 다음 버전
 ----------------------------------------
 
+* HyperViewer에서 DOCX·XLSX·PPTX를 열고 HyperEditor에서 편집한 내용을 새 사본에 저장할 수 있도록 추가.
+* 개발 도구에 DOCX·XLSX·PPTX 열람·편집 엔진 비교 PoC와 저장본 왕복 검증 추가.
 * HyperViewer 코믹 보기에서 창에 맞춘 두 쪽이 특정 창 크기에서 반복해서 흔들리던 문제 수정.
 * SMB 파일 패널에서 여러 폴더를 스페이스바로 연속 선택하면 앞서 요청한 폴더의 크기 계산이 취소되던 문제 수정.
 * HyperViewer·HyperEditor의 HWP/HWPX 엔진과 편집기를 rhwp 0.9.1로 갱신.

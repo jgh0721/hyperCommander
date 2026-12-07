@@ -1,4 +1,5 @@
 ﻿#include "stdafx.h"
+#include "commonLibs/document/documentFormatSupport.hpp"
 #include "documentViewerClient.hpp"
 #include "commonLibs/document/documentHostProtocol.hpp"
 #include <QJsonDocument>
@@ -194,14 +195,14 @@ namespace hc::plugins
                 const auto Tab=Item.toObject();const auto View=Tab["view"].toObject();
                 if(Tab["documentId"]!=Edit["documentId"]||Tab["generation"]!=Edit["generation"]
                     ||Tab["lifecycle"]!="ready"||Tab["loading"].toBool()||!View["ready"].toBool()
-                    ||(Search?!QStringList{"text","epub"}.contains(View["viewId"].toString()):Epub?View["viewId"]!="epub":(View["viewId"]!="hwp"&&View["viewId"]!="hwpx")))continue;
+                    ||(Search?!QStringList{"text","epub"}.contains(View["viewId"].toString()):Epub?View["viewId"]!="epub":!hc::document::IsWebDocumentFormat(View["viewId"].toString())))continue;
                 const auto SourceToken=Tab["sourceToken"].toString();
                 if(!SourceToken.isEmpty())Input=broker_.ResolveEditorInput(SourceToken);
                 else if(!Tab["hostSlot"].toBool())Input=document::DocumentHostBroker::EditorInput{Tab["path"].toString(),true,{}};
                 break;
             }
             bool Started=false;
-            if(Input&&QFileInfo(Input->path_).isAbsolute()&&(Search|| (Epub?QFileInfo(Input->path_).suffix().compare("epub",Qt::CaseInsensitive)==0:QStringList{"hwp","hwpx"}.contains(QFileInfo(Input->path_).suffix().toLower())))){
+            if(Input&&QFileInfo(Input->path_).isAbsolute()&&(Search|| (Epub?QFileInfo(Input->path_).suffix().compare("epub",Qt::CaseInsensitive)==0:hc::document::IsWebDocumentFormat(QFileInfo(Input->path_).suffix().toLower())))){
                 const auto Program=QCoreApplication::applicationDirPath()+"/HyperEditor.exe";
                 QStringList Args{"--config-dir",hc::settings::DocumentPaths().directory_};
                 bool ArgumentsValid=true;
@@ -212,6 +213,8 @@ namespace hc::plugins
                     ArgumentsValid=Encoded.size()<=16384;
                     Args<<"--find-in-files"<<QString::fromLatin1(Encoded);
                     if(QFileInfo(Input->path_).suffix().compare("epub",Qt::CaseInsensitive)==0)Args<<"--epub-edit";
+                } else if (hc::document::IsOfficeDocumentFormat(QFileInfo(Input->path_).suffix().toLower())) {
+                    Args << (Input->original_ ? "--office-edit" : "--office-edit-copy");
                 } else Args<<(Epub?"--epub-edit":Input->original_?"--rhwp-edit":"--rhwp-edit-copy");
                 if(Epub) {
                     const auto Locator=Edit["locator"].toString();const auto Chapter=Edit["chapter"].toInt(-1);

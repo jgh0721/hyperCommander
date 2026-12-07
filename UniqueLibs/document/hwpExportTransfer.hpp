@@ -8,6 +8,7 @@
 namespace hc::document
 {
     class DocumentSession;
+    bool ValidDocumentExportLoss(const QString& Format, const QJsonValue& Value);
     // Owner-serialized native admission. No destination/path or writer capability
     // comes from the renderer. Failure/discard is not a worker retirement ACK.
     class HwpExportTransfer final

@@ -1,0 +1,11 @@
+{
+  "name": "hypercommander-office-poc",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@p10node/office-engine": "0.20.0",
+    "@silurus/ooxml": "0.91.2",
+    "playwright-core": "1.56.1",
+    "pngjs": "7.0.0"
+  }
+}

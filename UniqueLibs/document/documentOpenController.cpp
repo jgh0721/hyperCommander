@@ -32,7 +32,7 @@ struct PreparedOpen {
 };
 std::string PreferredBuiltin(const DocumentHandlerCatalog& Catalog, DocumentIntent Intent, const HandlerSelection& Selection) {
     if (Intent == DocumentIntent::View ? !Catalog.preferBuiltinView_ : !Catalog.preferBuiltinEdit_) return {};
-    for (const auto* Id : {"builtin.hyperviewer", "builtin.hypereditor", "builtin.rhwp-editor"}) {
+    for (const auto* Id : {"builtin.hyperviewer", "builtin.hypereditor", "builtin.rhwp-editor", "builtin.office-editor"}) {
         const auto* Handler = Catalog.registry_.Find(Id);
         if (Handler && DocumentHandlerResolver::Supports(*Handler, Intent, Selection.names_, Selection.textContent_)) return Id;
     }
@@ -334,7 +334,7 @@ void DocumentOpenController::prepare(const QString& Token, DocumentOpenRequest R
             connect(Process, &QProcess::finished, this, [Release](int, QProcess::ExitStatus) { Release(); });
             connect(Process, &QProcess::started, this, [this, Token, StartsLeft, StartFailed] { if (--*StartsLeft == 0 && !*StartFailed) report(Token, "started"); });
             auto Args = Arguments(Target.arguments_, Files);
-            if (Target.rhwpEditor_ && NonNative) Args.replaceInStrings("--rhwp-edit", "--rhwp-edit-copy");
+            if (Target.rhwpEditor_ && NonNative) { Args.replaceInStrings("--rhwp-edit", "--rhwp-edit-copy"); Args.replaceInStrings("--office-edit", "--office-edit-copy"); }
             if (Target.productEditor_) {
                 QStringList Prefix{"--config-dir", hc::settings::DocumentPaths().directory_};
                 if(std::any_of(Files.begin(),Files.end(),[](const QString& File){return QFileInfo(File).suffix().compare("epub",Qt::CaseInsensitive)==0;}))

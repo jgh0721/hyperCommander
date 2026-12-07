@@ -246,7 +246,7 @@ namespace hc::document
             },Qt::QueuedConnection);
             return epub_->Load(Input.bytes_, 1, {}, true, false, Input.hash_);
         }
-        if(IsHwp()) {
+        if(UsesDocumentWebHelper()) {
             hwpFocusPending_=true;
             hwp_=new HwpOpenWindow(Input.path_,hc::defaults::edit::HwpCacheDirectory(),hwpRuntime_,{},false,true,{},this);
             hwp_->setAttribute(Qt::WA_QuitOnClose,false);
@@ -254,7 +254,7 @@ namespace hc::document
             if(auto* Print=hwp_->findChild<QAction*>("rhwp.nativePrint")){Print->setShortcut({});hwp_->removeAction(Print);}
             hwp_->setContextMenuPolicy(Qt::NoContextMenu);
             layout()->addWidget(hwp_);hwp_->show();
-            contribution_={};contribution_.viewId_=viewId_;contribution_.menuTitle_=tr("한글 문서");
+            contribution_={};contribution_.viewId_=viewId_;contribution_.menuTitle_=IsOfficeDocumentFormat(viewId_) ? tr("Office 문서") : tr("한글 문서");
             connect(hwp_,&HwpOpenWindow::StateChanged,this,[this]{
                 emit ViewStateChanged();
                 if(hwpFocusPending_ && hwp_->Document() && hwp_->Document()->Snapshot().lifecycle_==DocumentLifecycle::Ready){
@@ -591,7 +591,7 @@ namespace hc::document
     DocumentViewKind DocumentViewPane::Kind() const
     {
         if (IsSqlite()) return DocumentViewKind::Sqlite;
-        if (IsHwp()) return DocumentViewKind::Hwp;
+        if (UsesDocumentWebHelper()) return DocumentViewKind::Hwp;
         if (IsEpub()) return IsEpubEditing() ? DocumentViewKind::EpubEdit : DocumentViewKind::EpubRead;
         if (markdown_) return markdown_->SourceVisible() ? DocumentViewKind::MarkdownEdit : DocumentViewKind::MarkdownPreview;
         if (rst_) return rst_->SourceVisible() ? DocumentViewKind::RstEdit : DocumentViewKind::RstPreview;

@@ -1,4 +1,5 @@
 ﻿#include "hwpStartupTrace.hpp"
+#include "commonLibs/document/documentFormatSupport.hpp"
 #include "hwpLoadBridge.hpp"
 #include "../../commonLibs/Qt/sha256.hpp"
 #include <QJsonDocument>
@@ -70,7 +71,7 @@ namespace hc::document
         Error.clear();
         if (TimeoutMs < 1 || TimeoutMs > 120000 || state_ != State::Idle || Request.documentId_.isEmpty() || Request.documentId_.size() > 128 || !Request.documentGeneration_
             || !Request.bindingOwner_ || !Request.bindingGeneration_ || !Request.epoch_
-            || (Request.format_ != "hwp" && Request.format_ != "hwpx")
+            || (!hc::document::IsWebDocumentFormat(Request.format_))
             || Bytes.isEmpty()
             || Request.sha256_.size() != 64
             || hc::crypto::Sha256::Hash(Bytes).toHex() != Request.sha256_) {

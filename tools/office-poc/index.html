@@ -1,0 +1,9 @@
+<!doctype html><html lang="ko"><meta charset="utf-8"><title>HyperCommander Office PoC</title>
+<style>body{font:16px system-ui;margin:12px}#surface{width:100%;height:calc(100vh - 100px);overflow:auto}canvas{display:block}output{display:block}</style>
+<label>엔진 <select id="engine"><option>Silurus</option><option>office-engine</option></select></label>
+<label><input id="edit" type="checkbox">편집 모드 (office-engine)</label>
+<label>문서 <input id="file" type="file" accept=".docx,.xlsx,.pptx"></label>
+<button id="reopen">선택한 문서 다시 열기</button>
+<span id="nav" hidden><button id="prev">이전</button> <button id="next">다음</button></span>
+<output id="status">문서를 선택하세요.</output><main id="surface"></main>
+<script type="module" src="/adapter.js"></script></html>

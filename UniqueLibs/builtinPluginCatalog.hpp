@@ -22,7 +22,7 @@ inline QStringList BuiltinExtensions(const QString& Id)
 
 inline QString BuiltinDocumentSupport()
 {
-    return QObject::tr("텍스트·소스 코드 · PDF · 이미지 · 만화/압축 이미지 · EPUB · HWP/HWPX (내용 감지)");
+    return QObject::tr("텍스트·소스 코드 · PDF · 이미지 · 만화/압축 이미지 · EPUB · HWP/HWPX · DOCX/XLSX/PPTX (내용 감지)");
 }
 
 inline QJsonValue BuiltinApplication(const QJsonObject& Plugins, const QString& Id)

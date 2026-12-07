@@ -11,6 +11,7 @@
 #include "UniqueLibs/fileBatchOperations.hpp"
 
 /// 공통 라이브러리
+#include "commonLibs/document/documentFormatSupport.hpp"
 
 /// 외부 라이브러리
 
@@ -239,7 +240,8 @@ namespace hc::document
             if( Document.epubMode_ == QLatin1String( "edit" ) ) return RecentDocumentStore::tr( "EPUB 편집 · %1" ).arg( Folder );
             return RecentDocumentStore::tr( "EPUB 읽기 · %1" ).arg( Folder );
         }
-        if( Kind == QLatin1String( "hwp" ) ) return RecentDocumentStore::tr( "한글 문서 · %1" ).arg( Folder );
+        if (hc::document::IsOfficeDocumentFormat(Kind)) return RecentDocumentStore::tr("%1 문서 · %2").arg(Kind.toUpper(), Folder);
+        if( Kind == QLatin1String( "hwp" ) || Kind == QLatin1String( "hwpx" ) ) return RecentDocumentStore::tr( "한글 문서 · %1" ).arg( Folder );
         if( Kind == QLatin1String( "sqlite" ) ) return RecentDocumentStore::tr( "SQLite 데이터베이스 · %1" ).arg( Folder );
         return Folder;
     }

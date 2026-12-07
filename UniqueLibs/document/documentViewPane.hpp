@@ -1,5 +1,6 @@
 ﻿#pragma once
 #include "viewUiContribution.hpp"
+#include "commonLibs/document/documentFormatSupport.hpp"
 #include "documentViewKind.hpp"
 #include "documentStatusBar.hpp"
 #include "documentStorageAdapter.hpp"
@@ -55,8 +56,8 @@ namespace hc::document
         // 다른 문서에서 넘어온 위치: 줄( 1부터 )로 간다. 텍스트 계열 보기에서만 뜻이 있다.
         void GoToLine(int Line);
         bool IsEpub() const { return viewId_ == "epub"; }
-        bool IsProcessDocument() const { return IsHwp() || IsEpub(); }
-        bool IsHwp() const { return viewId_ == "hwp" || viewId_ == "hwpx"; }
+        bool IsProcessDocument() const { return UsesDocumentWebHelper() || IsEpub(); }
+        bool UsesDocumentWebHelper() const { return hc::document::IsWebDocumentFormat(viewId_); }
         // SQLite 데이터베이스 작업 창(설계 261113). 저장 · 인쇄가 없고 문서 바이트를 읽지 않는다.
         bool IsSqlite() const { return viewId_ == "sqlite"; }
         // 설정 › SQLite › 글꼴을 다시 읽는다(문서 창의 설정 반영).

@@ -1,6 +1,8 @@
 ﻿#include "hwpStartupTrace.hpp"
+#include "commonLibs/document/documentFormatSupport.hpp"
 #include "hwpHelperDocument.hpp"
 #include "hwpInputInspection.hpp"
+#include "officeBundlePolicy.hpp"
 #include <QWebEngineView>
 #include <QWebEnginePage>
 #include <QJsonArray>
@@ -32,11 +34,21 @@ namespace hc::document
     {
         if(editing_ || state_!="ready" || !view_ || !print_.Idle())return false;
         const auto Script=NavigationScript(Key);if(Script.isEmpty())return false;
-        view_->View()->page()->runJavaScript(Script);return true;
+        if (office_) {
+            // The office surfaces have separate sheet, slide and page viewports.
+            auto* Receiver = view_->View()->focusProxy();
+            if (!Receiver) Receiver = view_->View();
+            const auto Code = QKeySequence::fromString(Key, QKeySequence::PortableText)[0].key();
+            QKeyEvent Press(QEvent::KeyPress, Code, Qt::NoModifier);
+            QKeyEvent Release(QEvent::KeyRelease, Code, Qt::NoModifier);
+            QApplication::sendEvent(Receiver, &Press);
+            QApplication::sendEvent(Receiver, &Release);
+        } else view_->View()->page()->runJavaScript(Script);
+        return true;
     }
     bool HwpHelperDocument::eventFilter(QObject* Object,QEvent* Event)
     {
-        if(!editing_ && view_ && state_=="ready" && print_.Idle()
+        if(!editing_ && !office_ && view_ && state_=="ready" && print_.Idle()
             && (Event->type()==QEvent::KeyPress || Event->type()==QEvent::ShortcutOverride)) {
             auto* Widget=qobject_cast<QWidget*>(Object);auto* Key=static_cast<QKeyEvent*>(Event);
             const auto Modifiers=Key->modifiers() & ~Qt::KeypadModifier;
@@ -109,7 +121,7 @@ namespace hc::document
             if(GetAncestor(GetForegroundWindow(),GA_ROOT)!=Root)return {{"ok",false}};
             auto* Input=view_->View()->focusProxy()?view_->View()->focusProxy():view_->View();
             SetFocus(reinterpret_cast<HWND>(Input->effectiveWinId()));Input->setFocus(Qt::OtherFocusReason);
-            view_->View()->page()->runJavaScript(R"JS((()=>{
+            if (!office_) view_->View()->page()->runJavaScript(R"JS((()=>{
                 if([...document.querySelectorAll('[role="dialog"],dialog')].some(e=>e.getClientRects().length))return;
                 document.querySelector('textarea[aria-label]')?.focus({preventScroll:true});
             })())JS");
@@ -186,14 +198,20 @@ namespace hc::document
         if(!Input) return Reject("rhwp-document-input");
         inputSha_=Input->sha256_;
         QString Error;
-        if (Type == "DocumentStartEdit") {
+        office_ = IsOfficeDocumentFormat(Input->format_);
+        if (office_ || Type == "DocumentStartEdit") {
             const auto Inspection = InspectHwpInput(Input->bytes_, Input->format_);
+            if (!Inspection.accepted_ || (Type == "DocumentStartEdit" && Inspection.restricted_)) {
+                fail(Inspection.accepted_ ? "rhwp-edit-input-denied" : Inspection.error_); return status();
+            }
+        }
+        if (Type == "DocumentStartEdit") {
             DocumentOperationTicket Load;
             Load.documentId_ = identity_["documentId"].toString().toStdString();
             Load.generation_ = identity_["generation"].toString().toULongLong();
             Load.token_ = identity_["token"].toString().toULongLong();
             Load.operation_ = DocumentOperation::Loading;
-            if (!allowEdit_ || !Inspection.accepted_ || Inspection.restricted_
+            if (!allowEdit_
                 || !editor_.Activate(Load, identity_["bindingOwner"].toString().toULongLong(),
                     identity_["bindingGeneration"].toString().toULongLong(), Input->sha256_, true)) {
                 fail("rhwp-edit-input-denied"); return status();
@@ -202,7 +220,13 @@ namespace hc::document
         }
         print_.Activate({{"documentId",identity_["documentId"]},{"generation",identity_["generation"]},
             {"bindingOwner",identity_["bindingOwner"]},{"bindingGeneration",identity_["bindingGeneration"]},{"epoch",identity_["epoch"]}});
-        view_ = HwpBundleView::Create(bundle_, Error, editing_ ? &editor_ : nullptr, &print_);
+        auto DocumentBundle = bundle_;
+        if (office_) {
+            DocumentBundle = HwpBundle::LoadPinned(QCoreApplication::applicationDirPath()+"/Libs/Office",
+                OfficeAssetHashes(), Error, true);
+            if (!DocumentBundle) { fail(Error); return status(); }
+        }
+        view_ = HwpBundleView::Create(DocumentBundle, Error, editing_ ? &editor_ : nullptr, office_ ? nullptr : &print_);
         if(!view_) { fail(Error); return status(); }
         qApp->installEventFilter(this);
         auto* Bridge = view_->LoadBridge();
@@ -220,7 +244,7 @@ namespace hc::document
             identity_["bindingGeneration"].toString().toULongLong(), identity_["epoch"].toString().toULongLong(),
             Input->format_, Input->sha256_};
         state_ = "loading";
-        if(!Bridge->Begin(Load, std::move(Input->bytes_), Error, timeoutMs_, !editing_)) { fail(Error); return status(); }
+        if(!Bridge->Begin(Load, std::move(Input->bytes_), Error, timeoutMs_, !editing_ && !office_)) { fail(Error); return status(); }
         view_->setWindowFlags(Qt::Window | Qt::FramelessWindowHint);
         if(parent_) {
             const auto Parent = reinterpret_cast<HWND>(parent_);

@@ -221,7 +221,7 @@ namespace hc::document
         auto Before=Reader->Resolve(Location,Context).get();if(!Before.HasValue())return Before.Failure();
         documentReadRevision(Before.Value(),Canonical);
         const auto Suffix = QFileInfo(Path).suffix().toLower();
-        if (Suffix == "hwp" || Suffix == "hwpx") {
+        if (hc::document::IsWebDocumentFormat(Suffix)) {
             if (!Unlimited && Before.Value().size_ > DocumentByteLimit) return Error{ErrorCategory::BudgetExceeded,"p0-text-byte-limit"};
             TextInput Input; Input.path_ = Canonical; Input.source_ = Before.Value(); Input.viewId_ = Suffix;
             return Input;
@@ -302,19 +302,19 @@ namespace hc::document
         if (!ImageContent && ProbeOpen) {
             ImageTraceSpan ProbeTrace("image.probe",Path);
             const auto Header = ProbeFile.peek(5);
-            PdfContent = Header == "%PDF-" && Suffix != "hwp" && Suffix != "hwpx";
+            PdfContent = Header == "%PDF-" && !hc::document::IsWebDocumentFormat(Suffix);
             QImageReader Probe(&ProbeFile); Probe.setDecideFormatFromContent(true);
             ImageContent = Probe.canRead() && DocumentImageFormatMatches(Probe.format().toStdString(), QFileInfo(Path).suffix().toLower().toStdString());
             if(ImageContent&&Header.size()>=2&&Header[0]=='P'&&Header[1]>='1'&&Header[1]<='6')ImageContent=!Probe.size().isEmpty();
         }
-        if (QStringList{"pdf", "hwp", "hwpx", "epub"}.contains(QFileInfo(Path).suffix().toLower())) TextPreview = {};
+        if (QStringList{"pdf", "hwp", "hwpx", "docx", "xlsx", "pptx", "epub"}.contains(QFileInfo(Path).suffix().toLower())) TextPreview = {};
         hc::crypto::Sha256 Digest;QByteArray Revision;
         // Metadata-only sources have no reliable per-handle identity to cache;
         // their exact version is rechecked by Stat and their bytes by SHA-256.
         const bool HasIdentity=Before.Value().id_.revision_&&Before.Value().id_.revision_->token_.find(":identity:")!=std::string::npos;
         const bool Epub = Suffix == "epub";
         std::shared_ptr<QTemporaryFile> Backing;
-        const bool TextContent = !ImageContent && !PdfContent && Suffix != "pdf" && !Epub;
+        const bool TextContent = !ImageContent && !PdfContent && Suffix != "pdf" && !IsWebDocumentFormat(Suffix) && !Epub;
         if (TextContent && ConfirmLargeText && Before.Value().size_ >= 32ull * 1024 * 1024) {
             auto Request = Error{ErrorCategory::InvalidRequest,"document-large-text-confirmation"};
             Request.userAction_ = std::to_string(Before.Value().size_);

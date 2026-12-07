@@ -8,9 +8,9 @@ export async function ConnectEditor(Channel, Hooks) {
     const State = await Call(Edit, 'State');
     if (State.version !== 1 || !State.binding || State.sequence !== '0' || State.error) throw Error('editor-grant');
     const Binding = State.binding;
-    const PrintModule=await import('./hostPrint.js');
+    const PrintModule=Hooks.office ? null : await import('./hostPrint.js');
     const PrintEngine=Hooks.printEngine;
-    const Printer=await PrintModule.ConnectPrint(Channel.objects.printBridge,PrintEngine,{
+    const Printer=PrintModule && await PrintModule.ConnectPrint(Channel.objects.printBridge,PrintEngine,{
         snapshot:async Identity=>{
             Hooks.setEnabled(false);
             try {
@@ -27,8 +27,9 @@ export async function ConnectEditor(Channel, Hooks) {
     const Report = (Type, Fields = {}) => Call(Edit, 'Report', JSON.stringify({version:1,binding:Binding,type:Type,...Fields}));
     const Hash = async Bytes => Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', Bytes)),
         Byte => Byte.toString(16).padStart(2,'0')).join('');
+    const Formats = Hooks.office ? ['docx','xlsx','pptx'] : ['hwp','hwpx'];
     const Meta = await Call(Load, 'PendingOpen');
-    if (Meta.version !== 1 || !['hwp','hwpx'].includes(Meta.format) || Meta.readOnly !== true
+    if (Meta.version !== 1 || !Formats.includes(Meta.format) || Meta.readOnly !== true
         || !Number.isInteger(Meta.byteLength) || Meta.byteLength < 1 || Meta.byteLength > 64*1024*1024
         || Meta.chunkSize !== 192*1024 || !/^[0-9a-f]{64}$/.test(Meta.sha256)
         || Meta.documentId !== Binding.documentId || Meta.documentGeneration !== Binding.generation
@@ -37,7 +38,7 @@ export async function ConnectEditor(Channel, Hooks) {
     const Identity = Object.fromEntries(['version','format','documentId','documentGeneration',
         'bindingOwner','bindingGeneration','epoch','operation'].map(Key => [Key,Meta[Key]]));
     const LoadReport = (Type, Fields={}) => Call(Load,'Report',JSON.stringify({...Identity,type:Type,...Fields}));
-    const Cancel = () => { Stopped = true; Printer.stop(); Hooks.setEnabled(false); };
+    const Cancel = () => { Stopped = true; Printer?.stop(); Hooks.setEnabled(false); };
     Load.CancelRequested.connect(Cancel);
     try {
         Hooks.setEnabled(false);
@@ -71,7 +72,7 @@ export async function ConnectEditor(Channel, Hooks) {
             Changes.catch(Cancel);
         });
         Hooks.onAction?.(Action => {
-            return Changes.then(() => { if (!Stopped) return Action==='print'?Printer.request():Report('UserAction',{action:Action}); }).catch(Cancel);
+            return Changes.then(() => { if (!Stopped) return Action==='print'?Printer?.request():Report('UserAction',{action:Action}); }).catch(Cancel);
         });
         Hooks.setEnabled(true);
         const Poll = async () => {
@@ -85,6 +86,7 @@ export async function ConnectEditor(Channel, Hooks) {
                 if(Command.version!==1) throw Error('editor-command');
                 await Changes;
                 if(Command.type==='Synchronize') {
+                    await Hooks.flush?.();
                     Hooks.setEnabled(false);
                     await new Promise(Resolve=>setTimeout(Resolve,0));
                     await Changes;
@@ -103,7 +105,7 @@ export async function ConnectEditor(Channel, Hooks) {
                     if(!await Report('SavedObserved',{id:Command.id})) throw Error('editor-saved');
                     return;
                 }
-                if(Command.type!=='Export' || !['hwp','hwpx'].includes(Command.format)
+                if(Command.type!=='Export' || !Formats.includes(Command.format) || (Hooks.office && Command.format!==Meta.format)
                     || Command.identity?.changeSequence!==Sequence.toString()) throw Error('editor-export-state');
                 Hooks.setSaving?.(true);
                 const Snapshot=Sequence;

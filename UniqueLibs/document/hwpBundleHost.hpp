@@ -21,10 +21,12 @@ namespace hc::document
     {
     public:
         static std::shared_ptr<const HwpBundle> LoadPinned(const QString& Root,
-            const QMap<QString, QByteArray>& Pins, QString& Error);
+            const QMap<QString, QByteArray>& Pins, QString& Error, bool Office = false);
+        bool IsOffice() const { return office_; }
         bool Allows(const QUrl& Url) const;
         QByteArray Bytes(const QUrl& Url) const;
     private:
+        bool office_ = false;
         QMap<QString, QByteArray> files_;
     };
     // Register before QApplication. No profile/page/renderer is created here.

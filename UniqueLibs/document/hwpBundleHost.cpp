@@ -60,9 +60,10 @@ namespace hc::document
                 if (Path.endsWith(".wasm")) Mime = "application/wasm";
                 const QByteArray Policy = QByteArray("default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; ")
                     + "style-src 'self' 'unsafe-inline'; "
-                    + (editor_ ? "img-src 'self' data: blob:; font-src 'self' data: blob:; "
+                    + ((editor_ || bundle_->IsOffice()) ? "img-src 'self' data: blob:; font-src 'self' data: blob:; "
                         : "img-src 'self'; font-src 'self'; ")
-                    + "connect-src 'self'; worker-src 'none'; object-src 'none'; "
+                    + (bundle_->IsOffice() ? "connect-src 'self'; worker-src blob:; object-src 'none'; "
+                        : "connect-src 'self'; worker-src 'none'; object-src 'none'; ") +
                       "base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
                 Job->setAdditionalResponseHeaders({{"Content-Security-Policy", Policy},
                     {"X-Content-Type-Options", "nosniff"}});
@@ -82,10 +83,11 @@ namespace hc::document
                 // Fail closed, including file/qrc/http/data/blob. Additional
                 // renderer capabilities need their own reviewed bridge policy.
                 const auto Scheme = Info.requestUrl().scheme();
-                const bool MemoryAsset = editor_ && (Scheme == "data" || Scheme == "blob")
+                const bool MemoryAsset = (editor_ || bundle_->IsOffice()) && (Scheme == "data" || Scheme == "blob")
                     && (Info.resourceType() == QWebEngineUrlRequestInfo::ResourceTypeImage
                         || Info.resourceType() == QWebEngineUrlRequestInfo::ResourceTypeFontResource);
-                if (Info.requestMethod() != "GET" || (!MemoryAsset && !bundle_->Allows(Info.requestUrl()))) Info.block(true);
+                if (Info.requestMethod() != "GET" || (!MemoryAsset && !bundle_->Allows(Info.requestUrl())
+                    && !(bundle_->IsOffice() && Scheme=="blob" && Info.resourceType()==QWebEngineUrlRequestInfo::ResourceTypeWorker))) Info.block(true);
             }
         private:
             std::shared_ptr<const HwpBundle> bundle_;
@@ -105,7 +107,7 @@ namespace hc::document
         };
     }
     std::shared_ptr<const HwpBundle> HwpBundle::LoadPinned(const QString& Root,
-        const QMap<QString, QByteArray>& Pins, QString& Error)
+        const QMap<QString, QByteArray>& Pins, QString& Error, bool Office)
     {
         startup::Scope Verification("helper.bundleReadAndHash");
         Error.clear();
@@ -116,6 +118,7 @@ namespace hc::document
         const auto Canonical = Resource ? Root : QFileInfo(Root).canonicalFilePath();
         if (Canonical.isEmpty() || !QFileInfo(Canonical).isDir()) return Fail("rhwp-bundle-root");
         auto Bundle = std::make_shared<HwpBundle>();
+        Bundle->office_=Office;
         QSet<QString> Seen; qint64 Total = 0;
         for (auto At = Pins.cbegin(); At != Pins.cend(); ++At) {
             if (!SafePath(At.key()) || Seen.contains(At.key().toCaseFolded()) || At.value().size() != 64
@@ -145,7 +148,7 @@ namespace hc::document
     }
     bool HwpBundle::Allows(const QUrl& Url) const
     {
-        if (!Url.isValid() || Url.scheme() != "rhwp" || Url.host() != "bundle"
+        if (!Url.isValid() || Url.scheme() != (office_ ? "office" : "rhwp") || Url.host() != "bundle"
             || !Url.userInfo().isEmpty() || Url.port() != -1 || Url.hasQuery() || Url.hasFragment()) return false;
         const auto Encoded = Url.path(QUrl::FullyEncoded);
         if (!Encoded.startsWith('/') || Encoded.contains('%')) return false;
@@ -164,6 +167,10 @@ namespace hc::document
         Scheme.setFlags(QWebEngineUrlScheme::SecureScheme | QWebEngineUrlScheme::CorsEnabled
             | QWebEngineUrlScheme::FetchApiAllowed);
         QWebEngineUrlScheme::registerScheme(Scheme);
+        QWebEngineUrlScheme Office("office");
+        Office.setSyntax(QWebEngineUrlScheme::Syntax::Host);
+        Office.setFlags(Scheme.flags());
+        QWebEngineUrlScheme::registerScheme(Office);
         Registered = true; return true;
     }
     bool HwpWebArgumentsAllowed(const QStringList& Arguments)
@@ -193,8 +200,8 @@ namespace hc::document
             || QThread::currentThread() != QCoreApplication::instance()->thread()) {
             Error = "rhwp-web-initialization"; return {};
         }
-        if (!Bundle || !Bundle->Allows(QUrl("rhwp://bundle/index.html"))) { Error = "rhwp-web-bundle"; return {}; }
-        if (Editor && (!Bundle->Allows(QUrl("rhwp://bundle/editor/index.html")) || Editor->State().isEmpty())) { Error = "rhwp-editor-not-admitted"; return {}; }
+        if (!Bundle || !Bundle->Allows(QUrl(Bundle->IsOffice() ? "office://bundle/index.html" : "rhwp://bundle/index.html"))) { Error = "rhwp-web-bundle"; return {}; }
+        if (Editor && ((!Bundle->IsOffice() && !Bundle->Allows(QUrl("rhwp://bundle/editor/index.html"))) || Editor->State().isEmpty())) { Error = "rhwp-editor-not-admitted"; return {}; }
         if (!HwpWebEnvironmentAllowed()) { Error = "rhwp-web-environment"; return {}; }
         QFile ChannelScript(":/qtwebchannel/qwebchannel.js");
         if (!ChannelScript.open(QIODevice::ReadOnly)) { Error = "rhwp-web-channel-resource"; return {}; }
@@ -207,11 +214,11 @@ namespace hc::document
         startup::Scope ViewSetup("helper.viewSetup");
         profile_->setHttpCacheType(QWebEngineProfile::MemoryHttpCache);
         profile_->setPersistentCookiesPolicy(QWebEngineProfile::NoPersistentCookies);
-        profile_->installUrlSchemeHandler("rhwp", new Handler(Bundle, profile_, Editor != nullptr));
+        profile_->installUrlSchemeHandler(Bundle->IsOffice() ? "office" : "rhwp", new Handler(Bundle, profile_, Editor != nullptr));
         profile_->setUrlRequestInterceptor(new Filter(Bundle, profile_, Editor != nullptr));
         connect(profile_, &QWebEngineProfile::downloadRequested, this,
             [](QWebEngineDownloadRequest* Request) { Request->cancel(); });
-        const QUrl Entry(Editor ? "rhwp://bundle/editor/index.html" : "rhwp://bundle/index.html");
+        const QUrl Entry(Bundle->IsOffice() ? "office://bundle/index.html" : Editor ? "rhwp://bundle/editor/index.html" : "rhwp://bundle/index.html");
         auto* Page = new hc::document::Page(profile_, view_, Entry);
         connect(Page, &QWebEnginePage::permissionRequested, this,
             [](QWebEnginePermission Permission) { Permission.deny(); });

@@ -1,4 +1,5 @@
 ﻿#include "hwpInputTransfer.hpp"
+#include "commonLibs/document/documentFormatSupport.hpp"
 #include <QJsonValue>
 #include <cmath>
 namespace hc::document
@@ -45,7 +46,8 @@ namespace hc::document
             const auto Format = Request["format"].toString();
             if(Request.size() != 7 || !IdentityValid(Identity) || Request["readOnly"] != QJsonValue(true)
                 || !Request["byteLength"].isDouble() || Size < 1 || Size > 9007199254740991.0
-                || std::floor(Size) != Size || (Format != "hwp" && Format != "hwpx")
+                || (IsOfficeDocumentFormat(Format) && Size > 64*1024*1024)
+                || std::floor(Size) != Size || (!hc::document::IsWebDocumentFormat(Format))
                 || !Request["sha256"].isString() || Sha.size() != 64 || QByteArray::fromHex(Sha).toHex() != Sha
                 || timeoutMs_ < 1 || timeoutMs_ > 120000) return reject("rhwp-input-admission");
             input_.identity_ = Identity; input_.format_ = Format; input_.sha256_ = Sha;

@@ -1,4 +1,5 @@
 ﻿#include "hwpStartupTrace.hpp"
+#include "commonLibs/document/documentFormatSupport.hpp"
 #include "UniqueLibs/ProductDefaults_Edit.hpp"
 #include "hwpOpenWindow.hpp"
 #include "documentWindowSize.hpp"
@@ -69,8 +70,12 @@ namespace hc::document
         QString error_;
     };
     HwpOpenWindow::HwpOpenWindow(QString Path, QString CacheRoot, WebProcessRuntime Runtime, BackendFactory Factory, bool Editable, bool OriginalWritable, PrintDialogFactory PrintDialog, QWidget* Parent)
-        : QWidget(Parent), path_(std::move(Path)), cacheRoot_(std::move(CacheRoot)), runtime_(std::move(Runtime)), factory_(std::move(Factory)), editable_(Editable), originalWritable_(Editable && OriginalWritable), printDialogFactory_(std::move(PrintDialog))
+        : QWidget(Parent), path_(std::move(Path)), cacheRoot_(std::move(CacheRoot)), runtime_(std::move(Runtime)), factory_(std::move(Factory)), editable_(Editable), originalWritable_(Editable && OriginalWritable && !IsOfficeDocumentFormat(QFileInfo(path_).suffix().toLower())), printDialogFactory_(std::move(PrintDialog))
     {
+        if (editable_ && IsOfficeDocumentFormat(QFileInfo(path_).suffix().toLower())) {
+            const QFileInfo Source(path_);
+            protectedOfficePath_ = QDir(Source.dir().canonicalPath()).filePath(Source.fileName());
+        }
         // Install the retirement filter before any owner decision filter.
         HwpProcessBackend::InitializeLifecycle();
         if(!editable_)setFocusPolicy(Qt::StrongFocus);
@@ -92,13 +97,20 @@ namespace hc::document
             if (!Error.isEmpty()) fail(Error);
             if (Guard && closing_) finishClose();
         });
-        connect(this, &HwpOpenWindow::StateChanged, this, [this] {
+        connect(this, &HwpOpenWindow::StateChanged, this, [this, ReadySeen = false]() mutable {
             const auto State = document_ ? document_->Snapshot() : DocumentSnapshot{};
             const auto Caption = !error_.isEmpty() || (document_ && State.lifecycle_ == DocumentLifecycle::Failed)
                 ? tr(" — 열기 실패") : !document_ || State.lifecycle_ != DocumentLifecycle::Ready
-                ? tr(" — 불러오는 중") : editable_ ? tr(" — 한글 문서 편집") : tr(" — 한글 문서 보기");
+                ? tr(" — 불러오는 중") : IsOfficeDocumentFormat(QFileInfo(path_).suffix().toLower())
+                ? (editable_ ? tr(" — Office 문서 편집") : tr(" — Office 문서 보기")) : editable_ ? tr(" — 한글 문서 편집") : tr(" — 한글 문서 보기");
             setWindowTitle(QFileInfo(path_).fileName() + (document_ && State.dirty_ ? " *" : "") + Caption);
             if(document_ && State.lifecycle_ == DocumentLifecycle::Ready) {
+                // The first activation can precede the creation of the embedded editor.
+                if (!ReadySeen && editable_ && IsOfficeDocumentFormat(QFileInfo(path_).suffix().toLower())
+                    && isActiveWindow() && !QApplication::activeModalWidget() && !QApplication::activePopupWidget()) {
+                    if (auto* Backend = dynamic_cast<HwpProcessBackend*>(document_->focusProxy())) Backend->FocusInput();
+                }
+                ReadySeen = true;
                 startup::Data().EndNamed("editor.publishReady");startup::Data().EndNamed("editor.entryToTitle");
             }
         });
@@ -143,6 +155,7 @@ namespace hc::document
         auto* PrintAction=new QAction(tr("인쇄"),this);PrintAction->setObjectName("rhwp.nativePrint");
         // Web content owns Ctrl+P when embedded; native action serves read-only/native focus.
         PrintAction->setShortcut(QKeySequence(hc::defaults::edit::Shortcut("file.print")));PrintAction->setShortcutContext(Qt::WidgetWithChildrenShortcut);
+        PrintAction->setVisible(!IsOfficeDocumentFormat(QFileInfo(path_).suffix().toLower()));
         addAction(PrintAction);connect(PrintAction,&QAction::triggered,this,&HwpOpenWindow::Print);
         setContextMenuPolicy(Qt::ActionsContextMenu);
         qApp->installEventFilter(this);
@@ -172,8 +185,8 @@ namespace hc::document
     {
         error_ = std::move(Error);
         status_->setText(error_ == "rhwp-runtime-policy-unavailable"
-            ? tr("현재 설치에서는 한글 문서 보기를 사용할 수 없습니다.")
-            : tr("한글 문서를 준비하지 못했습니다. 파일 위치와 접근 권한을 확인해 주세요."));
+            ? tr("현재 설치에서는 이 문서를 볼 수 없습니다.")
+            : tr("문서를 준비하지 못했습니다. 파일 위치와 접근 권한을 확인해 주세요."));
         status_->show(); emit StateChanged();
     }
     bool HwpOpenWindow::SetRecovery(RecoverySnapshot Record)
@@ -384,7 +397,7 @@ namespace hc::document
     }
     void HwpOpenWindow::Print()
     {
-        if(printJob_||!document_||closing_||saveTicket_||preparingDestination_||document_->IsBusy()||!document_->Capabilities().print_)return;
+        if(IsOfficeDocumentFormat(QFileInfo(path_).suffix().toLower())||printJob_||!document_||closing_||saveTicket_||preparingDestination_||document_->IsBusy()||!document_->Capabilities().print_)return;
         printJob_=std::make_shared<PrintJob>();const auto Job=printJob_;
         Job->printer_->setDocName(QFileInfo(path_).fileName());
         Job->printer_->setFullPage(true);
@@ -430,15 +443,29 @@ namespace hc::document
             // The native dialog runs a nested event loop. Gate queued menu and
             // shortcut requests before entering it, not after it returns.
             preparingDestination_ = true;
-            Destination = QFileDialog::getSaveFileName(this, tr("다른 이름으로 저장"), path_, tr("한글 문서 (*.hwp *.hwpx)"));
+            const QFileInfo SourceFile(path_);
+            const auto Format = SourceFile.suffix().toLower();
+            const auto Suggested = IsOfficeDocumentFormat(Format)
+                ? SourceFile.dir().filePath(tr("%1 - 사본.%2").arg(SourceFile.completeBaseName(), Format)) : path_;
+            Destination = QFileDialog::getSaveFileName(this, tr("다른 이름으로 저장"), Suggested,
+                IsOfficeDocumentFormat(Format) ? tr("Office 문서 (*.%1)").arg(Format) : tr("한글 문서 (*.hwp *.hwpx)"));
             if (!Guard) return;
+            const QFileInfo Chosen(Destination);
+            const auto TargetPath = QDir(Chosen.dir().canonicalPath()).filePath(Chosen.fileName());
+            if (!Destination.isEmpty() && IsOfficeDocumentFormat(Format)
+                && (Chosen.suffix().compare(Format, Qt::CaseInsensitive) != 0 || Chosen.exists()
+                    || TargetPath.compare(protectedOfficePath_, Qt::CaseInsensitive) == 0)) {
+                hc::ui::MessageDialog::warning(this, tr("사본 저장"), tr("같은 형식의 새 파일 이름을 선택해 주세요."));
+                if (!Guard) return;
+                Destination.clear();
+            }
             if (Destination.isEmpty()) { preparingDestination_ = false; emit StateChanged();
                 if (!Guard) return;
                 saveThenClose_ = false; quitPending_ = false; closeFrozen_ = false; document_->ResumeEditing(); return; }
             preparingDestination_ = true;
             // Capture before export; the atomic writer rechecks this revision at
             // commit so a file created or replaced during export is not overwritten.
-            destinationPreparation_.setFuture(QtConcurrent::run([Destination] {
+            destinationPreparation_.setFuture(QtConcurrent::run([Destination, RequireNew = IsOfficeDocumentFormat(Format)] {
                 using namespace storage;
                 auto Out = std::make_shared<SaveDestination>(); Out->path_ = Destination;
                 auto Reader = MakeNativeReadProvider(LocatorKind::Local);
@@ -449,6 +476,7 @@ namespace hc::document
                     return Out;
                 }
                 Out->expected_ = {true, Before.Value().id_.revision_};
+                if (RequireNew) { Out->error_ = "office-copy-target-exists"; return Out; }
                 QFile Existing(Destination);
                 if (!Existing.open(QIODevice::ReadOnly)) { Out->error_ = "rhwp-save-target-open"; return Out; }
                 const auto Bytes = Existing.read(64 * 1024 * 1024 + 1);
