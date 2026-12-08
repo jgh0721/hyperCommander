@@ -28,6 +28,7 @@
 #include <condition_variable>
 #include <deque>
 #include <thread>
+#include <tuple>
 #include <QCoreApplication>
 #include <Windows.h>
 
@@ -120,47 +121,96 @@ struct Volume
 {
     QString series_, unit_, edition_;
     // A whole issue sorts before its numbered parts.
-    std::pair<qlonglong, qlonglong> position_{-1, -1};
+    std::tuple<qlonglong, QString, qlonglong> position_{-1, {}, -1};
 };
 Volume ParseVolume(QString Name)
 {
     Name = Name.normalized(QString::NormalizationForm_KC).toCaseFolded().simplified();
+    if (Name.startsWith('[') && Name.endsWith(']'))
+        Name = Name.mid(1, Name.size() - 2).trimmed();
     if (Name.endsWith(QStringLiteral(" 완결")))
         Name.chop(3);
+    else if (Name.endsWith(QStringLiteral("(완결)")))
+        Name = Name.chopped(4).trimmed();
+    static const QRegularExpression Paired(R"(^(?:(.+)\s+)?(전권|후권)$)");
+    const auto Pair = Paired.match(Name);
+    if (Pair.hasMatch())
+        return {Pair.captured(1), QStringLiteral("전후권"), {}, {Pair.captured(2) == QStringLiteral("전권") ? 1 : 2, {}, -1}};
     static const QRegularExpression Explicit(
-        R"(^(.*?)(?:\s*(?:vol\.?|v)\s*(\d+(?:\s*-\s*\d+)?)|\s*(\d+(?:\s*-\s*\d+)?)\s*(권|화|회))(.*)$)");
-    static const QRegularExpression Bare(R"(^(.*?\S)\s+(\d+(?:\s*-\s*\d+)?)$)");
-    auto Match = Explicit.match(Name);
-    QString Number, Unit, Edition;
+        R"((?:vol\.?|v)\s*(\d+(?:\.\d+|\s*-\s*\d+)?)|(\d+(?:\.\d+|\s*-\s*\d+)?)\s*(권|화|회))");
+    static const QRegularExpression Bare(R"(^(?:(.*?\S)\s+)?(\d+(?:\.\d+|\s*-\s*\d+)?)$)");
+    // The series title itself may contain an earlier volume marker.
+    auto Matches = Explicit.globalMatch(Name);
+    QRegularExpressionMatch Match;
+    while (Matches.hasNext())
+        Match = Matches.next();
+    QString Series, Number, Unit, Edition;
     if (!Match.hasMatch())
     {
         Match = Bare.match(Name);
         if (!Match.hasMatch())
             return {};
+        Series = Match.captured(1);
         Number = Match.captured(2);
         Unit = QStringLiteral("화");
     }
     else
     {
-        Edition = Match.captured(5);
+        Series = Name.left(Match.capturedStart()).trimmed();
+        Edition = Name.mid(Match.capturedEnd());
         if (Edition.startsWith('.') || Edition.startsWith(','))
             return {};
         Edition = Edition.trimmed();
-        Number = Match.captured(2).isEmpty() ? Match.captured(3) : Match.captured(2);
-        Unit = Match.captured(4);
+        Number = Match.captured(1).isEmpty() ? Match.captured(2) : Match.captured(1);
+        Unit = Match.captured(3);
         if (Unit.isEmpty())
             Unit = QStringLiteral("권");
         if (Unit == QStringLiteral("회"))
             Unit = QStringLiteral("화");
     }
     bool Ok = false;
-    const auto Major = Number.section('-', 0, 0).toLongLong(&Ok);
+    const auto Major = Number.section('-', 0, 0).section('.', 0, 0).toLongLong(&Ok);
     if (!Ok)
         return {};
     const auto Part = Number.contains('-') ? Number.section('-', 1).toLongLong(&Ok) : -1;
     if (!Ok)
         return {};
-    return {Match.captured(1).trimmed(), Unit, Edition, {Major, Part}};
+    auto Fraction = Number.section('.', 1);
+    while (Fraction.endsWith('0')) Fraction.chop(1);
+    return {Series, Unit, Edition, {Major, Fraction, Part}};
+}
+
+// Index the first level with sibling folders. Common enclosing folders and
+// page subfolders inside each chapter do not create extra chapter stops.
+void IndexArchiveChapters(ImageBook& Book)
+{
+    QHash<QString, QStringList> Folders;
+    QStringList Longest;
+    for (const auto& Page : std::as_const(Book.pages_)) {
+        const auto End = Page.name_.lastIndexOf('/');
+        if (End < 0) continue;
+        const auto Parent = Page.name_.left(End);
+        if (Folders.contains(Parent)) continue;
+        auto Parts = Parent.split('/');
+        if (Parts.size() > Longest.size()) Longest = Parts;
+        Folders.insert(Parent, std::move(Parts));
+    }
+    auto Depth = Longest.size();
+    for (const auto& Parts : std::as_const(Folders)) {
+        for (qsizetype I = 0; I < qMin(Depth, Parts.size()); ++I) {
+            if (Parts[I] != Longest[I]) { Depth = I; break; }
+        }
+    }
+    if (Depth == Longest.size()) return;
+    QString Previous;
+    for (int I = 0; I < Book.pages_.size(); ++I) {
+        const auto& Name = Book.pages_[I].name_;
+        const auto Parent = Folders.constFind(Name.left(Name.lastIndexOf('/')));
+        if (Parent == Folders.cend() || Parent->size() <= Depth) continue;
+        const auto& Chapter = Parent->at(Depth);
+        if (Chapter != Previous) Book.chapterStarts_.append(I);
+        Previous = Chapter;
+    }
 }
 } // namespace
 QStringList ImageExtensions()
@@ -268,15 +318,39 @@ storage::Result<std::shared_ptr<ImageBook>> OpenImageBook(const QString &Path, s
     QCollator Sort;
     Sort.setNumericMode(true);
     Sort.setCaseSensitivity(Qt::CaseInsensitive);
+    QHash<QString, Volume> Folders;
+    for (const auto& Page : std::as_const(Book->pages_)) {
+        const auto Parts = Page.name_.split('/');
+        for (qsizetype I = 0; I + 1 < Parts.size(); ++I) {
+            if (Folders.contains(Parts[I])) continue;
+            auto Key = ParseVolume(Parts[I]);
+            if (std::get<0>(Key.position_) < 0) {
+                Key.series_ = Parts[I];
+                if (Key.series_.startsWith('[') && Key.series_.endsWith(']'))
+                    Key.series_ = Key.series_.mid(1, Key.series_.size() - 2);
+            }
+            Folders.insert(Parts[I], std::move(Key));
+        }
+    }
     std::sort(Book->pages_.begin(), Book->pages_.end(),
               [&](const auto &A, const auto &B)
               {
                   const auto Left = A.name_.split('/'), Right = B.name_.split('/');
                   for (int I = 0; I < qMin(Left.size(), Right.size()); ++I)
                   {
+                      const bool LeftFolder = I + 1 < Left.size(), RightFolder = I + 1 < Right.size();
+                      if (LeftFolder != RightFolder) return !LeftFolder;
+                      if (Left[I] == Right[I]) continue;
+                      if (LeftFolder) {
+                          const auto& L = *Folders.constFind(Left[I]);
+                          const auto& R = *Folders.constFind(Right[I]);
+                          if (const auto C = Sort.compare(L.series_, R.series_)) return C < 0;
+                          if (L.position_ != R.position_) return L.position_ < R.position_;
+                      }
                       const auto C = Sort.compare(Left[I], Right[I]);
                       if (C)
                           return C < 0;
+                      if (LeftFolder) return Left[I] < Right[I];
                   }
                   if (Left.size() != Right.size())
                       return Left.size() < Right.size();
@@ -324,6 +398,7 @@ storage::Result<std::shared_ptr<ImageBook>> OpenImageBook(const QString &Path, s
         }
     }
     Book->pages_ = std::move(Expanded);
+    if (!Folders.isEmpty()) IndexArchiveChapters(*Book);
     if (Book->pages_.isEmpty())
         return Error("image-book-no-images");
     return Book;
@@ -499,7 +574,7 @@ QStringList NextImageBooks(const QString &Path, int Direction, std::stop_token S
 {
     const QFileInfo Current(Path);
     const auto Parsed = ParseVolume(Current.isDir() ? Current.fileName() : Current.completeBaseName());
-    if (Parsed.series_.isEmpty() || (Direction != 1 && Direction != -1))
+    if (std::get<0>(Parsed.position_) < 0 || (Direction != 1 && Direction != -1))
         return {};
     auto Best = Parsed.position_;
     QStringList Result;
@@ -516,7 +591,7 @@ QStringList NextImageBooks(const QString &Path, int Direction, std::stop_token S
         const auto Position = Candidate.position_;
         // Only cross into the adjoining issue. Within that range choose the nearest
         // numeric position, retaining all copies for the existing volume chooser.
-        if (qAbs(Position.first - Parsed.position_.first) > 1 ||
+        if (qAbs(std::get<0>(Position) - std::get<0>(Parsed.position_)) > 1 ||
             (Direction > 0 ? Position <= Parsed.position_ : Position >= Parsed.position_))
             continue;
         if (Result.isEmpty() || (Direction > 0 ? Position < Best : Position > Best))

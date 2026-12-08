@@ -599,6 +599,7 @@ int ImageReadingView::groupCount(int Index) const
 {
     if (mode_ != Comic || split_ || (cover_ && Index == 0) || viewport()->width() < viewport()->height()
         || Index < 0 || Index + 1 >= sizes_.size() || !knownSizes_.contains(Index) || !knownSizes_.contains(Index+1)) return 1;
+    if (std::binary_search(book_->chapterStarts_.cbegin(), book_->chapterStarts_.cend(), Index + 1)) return 1;
     const auto Portrait = [this](int Page) { const auto S = sizes_[Page]; return S.width() < S.height(); };
     return Portrait(Index) && Portrait(Index+1) && !pageErrors_.contains(Index) && !pageErrors_.contains(Index+1) ? 2 : 1;
 }
@@ -1256,7 +1257,7 @@ void ImageReadingView::Move(int Direction, bool OnePage)
         const auto Before = verticalScrollBar()->value();
         setScrollPosition(scrollPosition() + Direction * viewport()->height() * .9);
         if (Before == verticalScrollBar()->value() && Direction > 0 && automaticNext_)
-            OpenVolume(1);
+            openSiblingBook(1);
         return;
     }
     if (split_ && knownSizes_.contains(index_) && sizes_[index_].width() >= sizes_[index_].height())
@@ -1294,7 +1295,7 @@ void ImageReadingView::Move(int Direction, bool OnePage)
     if (Next >= book_->pages_.size())
     {
         if (automaticNext_)
-            OpenVolume(1);
+            openSiblingBook(1);
         return;
     }
     if (Next < 0)
@@ -1305,6 +1306,21 @@ void ImageReadingView::Move(int Direction, bool OnePage)
 
 }
 void ImageReadingView::OpenVolume(int Direction)
+{
+    if (!book_ || volumePending_ || (Direction != 1 && Direction != -1)) return;
+    const auto& Starts = book_->chapterStarts_;
+    const auto Next = std::upper_bound(Starts.cbegin(), Starts.cend(), index_);
+    if (Direction > 0 && Next != Starts.cend()) {
+        GoTo(*Next);
+        return;
+    }
+    if (Direction < 0 && Next - Starts.cbegin() >= 2) {
+        GoTo(*(Next - 2));
+        return;
+    }
+    openSiblingBook(Direction);
+}
+void ImageReadingView::openSiblingBook(int Direction)
 {
     if (!book_ || volumePending_)
         return;
@@ -1390,7 +1406,7 @@ void ImageReadingView::wheelEvent(QWheelEvent *Event)
         const auto Before = scrollPosition();
         setScrollPosition(Before - Delta.y());
         if (Before == scrollPosition() && Delta.y() < 0 && automaticNext_)
-            OpenVolume(1);
+            openSiblingBook(1);
         if (Delta.x())
             horizontalScrollBar()->setValue(horizontalScrollBar()->value() - Delta.x());
     }

@@ -25,6 +25,7 @@ struct ImageBook
     ImageReadingAnalysis readingAnalysis_;
     bool subpagesPending_ = false;
     QList<ImagePage> pages_;
+    QList<int> chapterStarts_;
     std::shared_ptr<plugins::IArchiveBackend> archive_;
     // One consumer at a time retains decoder state across sequential pages.
     std::timed_mutex streamMutex_;

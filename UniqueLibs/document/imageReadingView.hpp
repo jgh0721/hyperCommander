@@ -147,6 +147,7 @@ class ImageReadingView final : public QAbstractScrollArea
     void invalidateRenders();
     void resetAnimation();
     void openVolumePath(const QString &Path);
+    void openSiblingBook(int Direction);
     qreal scrollPosition() const;
     void setScrollPosition(qreal Value);
     QString historyFile() const;

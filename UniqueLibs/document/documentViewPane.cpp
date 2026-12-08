@@ -1143,8 +1143,10 @@ namespace hc::document
             const QStringList Fits{tr("원본 크기"),tr("창에 맞춤"),tr("너비 맞춤"),tr("높이 맞춤")};
             Pick("fit",Fits.value(State["fit"].toInt()));
             Add("bookmark",State["bookmark"].toObject().isEmpty()?tr("책갈피 없음"):tr("책갈피 있음"),false);
-            const auto Error=State["pageError"].toString().isEmpty()?State["error"].toString():State["pageError"].toString();
-            if(!Error.isEmpty())Add("viewError",tr("⚠ 현재 이미지 표시 실패"),true,{},Error);
+            const auto PageError = State["pageError"].toString();
+            const auto ReaderError = State["error"].toString();
+            if (!PageError.isEmpty()) Add("viewError", tr("⚠ 현재 이미지 표시 실패"), true, {}, PageError);
+            else if (!ReaderError.isEmpty()) Add("viewError", ReaderError, true, {}, ReaderError);
             else if(!State["pageWarning"].toString().isEmpty()||!State["listingWarning"].toString().isEmpty())
                 Add("viewWarning",tr("⚠ 이미지 읽기 경고"),true,{},State["pageWarning"].toString()+"\n"+State["listingWarning"].toString());
         } else if(image_) {
