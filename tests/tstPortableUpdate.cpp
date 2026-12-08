@@ -148,7 +148,29 @@ void Transactions(const QString& Directory) {
         if (RemoveRetiredImages(Image) != 0) throw std::runtime_error("aside-removed-while-running");
         TerminateProcess(Running.hProcess, 0); WaitForSingleObject(Running.hProcess, 5000);
         if (RemoveRetiredImages(Image) != 1 || std::filesystem::exists(Prepared)) throw std::runtime_error("aside-cleanup"); ++Passed; }
-    std::cout << "Transactions: " << Passed << " passed (install root spelling, error paths, unapplied cleanup, lock wait, running image aside)\n";
+    {   // A standard token that may not delete a carrier (protected installation) fails at once instead of waiting
+        // the denial out for 5 s per file on every start; the elevated --promote retires there. A read-only
+        // carrier gives the same ERROR_ACCESS_DENIED without an ACL fixture.
+        const auto Carriers = Root / L"Libs/RootFiles"; std::filesystem::create_directories(Carriers);
+        std::string Listed;
+        for (const auto Name : {L"HyperCompare.exe", L"HyperCompareCli.exe"}) {
+            const auto Bytes = "carried " + Utf8(Name);
+            std::ofstream(Carriers / Name, std::ios::binary) << Bytes; std::ofstream(Root / Name, std::ios::binary) << Bytes;
+            Listed += std::string(Listed.empty() ? "" : ",") + "{\"path\":\"Libs/RootFiles/" + Utf8(Name) + "\",\"sha256\":\"" + HashBytes(Bytes)
+                + "\",\"size\":" + std::to_string(Bytes.size()) + '}';
+        }
+        std::ofstream(Root / L"product-inventory.json", std::ios::binary | std::ios::trunc) << "{\"files\":[" + Listed + "]}";
+        const auto Locked = Carriers / L"HyperCompare.exe";
+        if (!SetFileAttributesW(Locked.c_str(), FILE_ATTRIBUTE_READONLY)) throw std::runtime_error("retire-fixture-attributes");
+        const auto Started = GetTickCount64(); const auto Denied = RetireCarriers(Root); const auto Elapsed = GetTickCount64() - Started;
+        SetFileAttributesW(Locked.c_str(), FILE_ATTRIBUTE_NORMAL);
+        if (Elapsed >= 2000 || Denied.error_ != "update-retire-access-denied" || !std::filesystem::exists(Locked)
+            || Denied.removed_ != std::vector<std::string>{"Libs/RootFiles/HyperCompareCli.exe"})
+            throw std::runtime_error("retire-access-denied: " + std::to_string(Elapsed) + " ms, " + Denied.error_); ++Passed;
+        const auto Retired = RetireCarriers(Root);
+        if (!Retired.retired_ || !Retired.error_.empty() || Retired.removed_ != std::vector<std::string>{"Libs/RootFiles/HyperCompare.exe"}
+            || std::filesystem::exists(Carriers)) throw std::runtime_error("retire-after-access-denied: " + Retired.error_); ++Passed; }
+    std::cout << "Transactions: " << Passed << " passed (install root spelling, error paths, unapplied cleanup, lock wait, running image aside, carrier retirement without waiting on a denial)\n";
 }
 // Copies of carried root files (HyperCompare) to ROOT. Signed holds a signed Release
 // tree: its Libs/RootFiles carriers and HyperCommanderUpdater.exe as another product file.
@@ -346,6 +368,20 @@ int main(int Count, char** Arguments) {
                     if (PlanIndexImage(Plan.kind_, Plan.stopped_, Plan.own_, Plan.any_) != Plan.step_) throw std::runtime_error("index-image-plan");
                     ++Passed;
                 }
+                // SCM 명령은 언제나 '\\'로 등록되고, 업데이트 컨트롤러는 설치 경로를 '/'로 들고 있다. 표기(구분자·대소문자·
+                // 끝 구분자)만 다른 경로는 같은 설치다. 이것이 어긋나면 128 정지 없이 update-index-service-changed가 된다.
+                const std::wstring_view Registered = L"\"C:\\Program Files\\HC Test\\hc-indexd.exe\" service";
+                for (const auto Root : {L"C:\\Program Files\\HC Test", L"C:/Program Files/HC Test", L"c:/PROGRAM FILES/hc test/", L"C:/Program Files\\HC Test\\"}) {
+                    if (!MatchesServiceCommand(Path(Root), Registered)) throw std::runtime_error("index-service-command: " + Utf8(Root));
+                    ++Passed;
+                }
+                for (const auto Command : {L"\"C:\\Program Files\\HC Test2\\hc-indexd.exe\" service", L"\"C:\\Program Files\\HC Test\\hc-indexd.exe\" user",
+                         L"C:\\Program Files\\HC Test\\hc-indexd.exe service", L"\"C:\\Program Files\\HC Test\\hc-indexd.exe\" service "}) {
+                    if (MatchesServiceCommand(Path(L"C:/Program Files/HC Test"), Command)) throw std::runtime_error("index-service-command-accepted: " + Utf8(Command));
+                    ++Passed;
+                }
+                if (!MatchesServiceCommand(Path(L"D:/"), L"\"D:\\hc-indexd.exe\" service")) throw std::runtime_error("index-service-command-drive-root");
+                ++Passed;
             }
             std::cout << "Contract: " << Passed << " passed, 0 failed\n";
         } else if (Args.size() == 4 && Args[1] == "verify") VerifyTree(Native(Args[3]), Release(Args[2]), false);

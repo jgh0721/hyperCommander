@@ -660,10 +660,20 @@ private slots:
         QVERIFY(OwnsRunEntry(Run, Installed));
         QCOMPARE(RunEntryExecutable("not quoted user"), QString());
 
-        QVERIFY(IsolatedConfiguration({"HyperCommander.exe", "--config-dir", "C:/profile"}));
-        QVERIFY(IsolatedConfiguration({"HyperCommander.exe", "--config-dir=C:/profile"}));
-        QVERIFY(!IsolatedConfiguration({"HyperCommander.exe", "--", "--config-dir"}));
-        QVERIFY(!IsolatedConfiguration({"HyperCommander.exe", "--left", "D:/"}));
+        // Only another configuration folder isolates the start. The updater relaunches HC with --config-dir and the
+        // default folder (restart.json), and that start must sync the entry and launch the indexer again.
+        const QString Default = "C:/Program Files/HC Test";
+        QVERIFY(IsolatedConfiguration({"HyperCommander.exe", "--config-dir", "C:/profile"}, Default));
+        QVERIFY(IsolatedConfiguration({"HyperCommander.exe", "--config-dir=C:/profile"}, Default));
+        QVERIFY(IsolatedConfiguration({"HyperCommander.exe", "--config-dir", "C:/Program Files/HC Test2"}, Default));
+        QVERIFY(IsolatedConfiguration({"HyperCommander.exe", "--config-dir"}, Default));
+        QVERIFY(IsolatedConfiguration({"HyperCommander.exe", "--config-dir", "--left"}, Default));
+        QVERIFY(!IsolatedConfiguration({"HyperCommander.exe", "--config-dir", "C:/Program Files/HC Test"}, Default));
+        QVERIFY(!IsolatedConfiguration({"HyperCommander.exe", "--config-dir", "c:\\PROGRAM FILES\\hc test\\"}, Default));
+        QVERIFY(!IsolatedConfiguration({"HyperCommander.exe", "--config-dir=C:/Program Files/HC Test/."}, Default));
+        QVERIFY(!IsolatedConfiguration({"HyperCommander.exe", "--", "--config-dir"}, Default));
+        QVERIFY(!IsolatedConfiguration({"HyperCommander.exe", "--left", "D:/"}, Default));
+        QVERIFY(!IsolatedConfiguration({"HyperCommander.exe"}, Default));
     }
 
     void onDemandFollowsLastClient()

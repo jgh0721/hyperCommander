@@ -3,6 +3,7 @@
 #include "UniqueLibs/fonts/startupFontWarmup.hpp"
 #include "UniqueLibs/startupTrace.hpp"
 #include "UniqueLibs/indexStartup.hpp"
+#include "UniqueLibs/productDefaults.hpp"
 #include <QTimer>
 #include "HyperCommanderUpdater/updateTransaction.hpp"
 #include <QtWidgets/QApplication>
@@ -39,7 +40,8 @@ int main( int argc, char* argv[] )
             QTimer::singleShot(0, &app, [] {
                 if (!hc::index::UserCanLaunch() || !QFileInfo(hc::index::IndexExecutable()).isFile()) return;
                 const auto Mode = hc::index::UserStartupMode();
-                const auto Launch = hc::index::SyncStartupOnLaunch(Mode, QCoreApplication::arguments());
+                const auto Launch = hc::index::SyncStartupOnLaunch(Mode, QCoreApplication::arguments(),
+                    hc::defaults::ConfigDirectory(QCoreApplication::applicationDirPath()));
                 if (Launch == hc::index::LaunchIndexer::Resident) hc::index::StartUserIndexer(Mode);
                 else if (Launch == hc::index::LaunchIndexer::OnDemand) hc::index::StartUserIndexer(hc::index::StartupMode::OnDemand);
             });

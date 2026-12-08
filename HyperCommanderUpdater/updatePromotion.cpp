@@ -241,11 +241,16 @@ RetireResult RetireCarriers(const Path& InputRoot) {
             if (!std::filesystem::exists(Target) || HashFile(Target) != Hash) return Result;
             Carriers.push_back({Relative, Hash});
         }
+        // A protected installation (Program Files) denies a standard token at once and on every start; the elevated
+        // --promote retires its carriers there. Waiting the denial out like a scanner's lock cost about 5 s per
+        // carrier on each HC start, so only an elevated token retries ERROR_ACCESS_DENIED.
+        const bool Privileged = Elevated();
         for (const auto& Item : Carriers) {
             const auto Carrier = Root / Wide(Item.relative_); CheckPlainPath(Carrier);
             if (!std::filesystem::exists(Carrier) || HashFile(Carrier) != Item.hash_) continue;
             // A scanner holding the file briefly is waited for; a lasting lock leaves it for the next start.
-            if (Retried([&] { return DeleteFileW(Carrier.c_str()) != FALSE; })) Result.removed_.push_back(Item.relative_);
+            if (Retried([&] { return DeleteFileW(Carrier.c_str()) != FALSE; }, Privileged)) Result.removed_.push_back(Item.relative_);
+            else if (!Privileged && GetLastError() == ERROR_ACCESS_DENIED) Result.error_ = "update-retire-access-denied";
         }
         std::error_code Ignored;
         const auto Folder = Root / Wide(std::string(layout::RootCarrier));

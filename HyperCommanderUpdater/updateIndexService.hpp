@@ -38,6 +38,9 @@ namespace hc::update
 
     // The SCM registration is matched against the complete command registered by this product.
     // A registered installation that is neither protected nor an accepted writable one throws its index-service-* reason.
+    // Every function below takes Root in any spelling of the installation folder: '/' or '\\' separators, letter
+    // case and a trailing separator do not matter (the controller keeps its root with '/' separators).
+    bool MatchesServiceCommand(const Path& Root, std::wstring_view Registered);
     IndexServiceKind InstalledIndexService(const Path& Root);
     bool IndexServiceStopped(const Path& Root);
     PromotionResult UpdateStoppedIndexService(const Path& Root, const std::function<PromotionResult()>& Promote);
@@ -49,7 +52,8 @@ namespace hc::update
     // 그것도 실패하면 표식을 남긴 채 update-index-service-* 예외를 던진다.
     bool StopWritableIndexServiceForUpdate(const Path& Root);
     // 표식이 이 설치를 가리키면 서비스를 시작한다. 표식은 RUNNING을 확인한 뒤에만 지워, 실패하면 다음 HC
-    // 시작이 다시 시도한다(서비스 등록이 없어졌으면 지운다). 예외를 던지지 않는다.
+    // 시작이 다시 시도한다. 서비스가 없을 때(ERROR_SERVICE_DOES_NOT_EXIST)만 지운다: 다른 명령으로 등록된
+    // 서비스나 그 밖의 실패는 표식을 남긴다. 예외를 던지지 않는다.
     bool RestartIndexServiceAfterUpdate(const Path& Root);
     // HKCU 재시작 표식이 남아 있는지(시험·진단용).
     bool IndexRestartMarked();

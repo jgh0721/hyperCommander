@@ -74,13 +74,24 @@ namespace hc::index
         return UpdateRunEntry(Run, Mode, IndexExecutable());
     }
 
-    // HC started with --config-dir (update tests, isolated profiles) leaves per-user startup state alone.
-    inline bool IsolatedConfiguration(const QStringList& Arguments)
+    // HC started with --config-dir naming another folder than this installation's default configuration folder
+    // (update tests, isolated profiles) leaves per-user startup state alone. The updater relaunches HC with
+    // --config-dir and the folder it ran with (restart.json), which for a normal installation is the default
+    // one: that start is not isolated. DefaultDirectory is hc::defaults::ConfigDirectory(applicationDirPath()).
+    // Paths compare like settings::ConfigPaths::Resolve spells them (cleanPath of the absolute path), ignoring case.
+    inline bool IsolatedConfiguration(const QStringList& Arguments, const QString& DefaultDirectory)
     {
+        const auto Spelled = [](const QString& Path) { return QDir::cleanPath(QFileInfo(Path).absoluteFilePath()); };
         for (int Index = 1; Index < Arguments.size(); ++Index) {
             const auto& Arg = Arguments[Index];
             if (Arg == "--") break;
-            if (Arg == "--config-dir" || Arg.startsWith("--config-dir=")) return true;
+            if (Arg != "--config-dir" && !Arg.startsWith("--config-dir=")) continue;
+            QString Explicit;
+            if (Arg != "--config-dir") Explicit = Arg.mid(13);
+            else if (Index + 1 < Arguments.size() && !Arguments[Index + 1].startsWith("--")) Explicit = Arguments[Index + 1];
+            // A missing value is a start the settings refuse; stay out of the user's state.
+            if (Explicit.trimmed().isEmpty() || DefaultDirectory.trimmed().isEmpty()) return true;
+            return Spelled(Explicit).compare(Spelled(DefaultDirectory), Qt::CaseInsensitive) != 0;
         }
         return false;
     }
@@ -89,9 +100,9 @@ namespace hc::index
 
     // Called once when HC starts. Only the installation that owns the logon entry runs a resident
     // indexer; another copy in logon mode gets an on-demand one that exits with its last HC window.
-    inline LaunchIndexer SyncStartupOnLaunch(StartupMode Mode, const QStringList& Arguments)
+    inline LaunchIndexer SyncStartupOnLaunch(StartupMode Mode, const QStringList& Arguments, const QString& DefaultConfigDirectory)
     {
-        if (IsolatedConfiguration(Arguments)) return LaunchIndexer::None;
+        if (IsolatedConfiguration(Arguments, DefaultConfigDirectory)) return LaunchIndexer::None;
         QSettings Run("HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Run", QSettings::NativeFormat);
         UpdateRunEntry(Run, Mode, IndexExecutable(), RunEntryPolicy::KeepLiveOther);
         if (Mode != StartupMode::Logon) return LaunchIndexer::None;

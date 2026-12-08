@@ -8,8 +8,9 @@ namespace hc::update {
 /// A ROOT file copied from its carried copy (layout::RootCarrier), by name and SHA-256.
 struct RootCopy { std::string name_, hash_; };
 /// Runs Attempt until it succeeds, retrying sharing, lock and access errors for up to 5 seconds.
+/// RetryAccessDenied=false fails at once on ERROR_ACCESS_DENIED: a folder this token can never write.
 /// The last Win32 error stays set when it fails.
-bool Retried(const std::function<bool()>& Attempt);
+bool Retried(const std::function<bool()>& Attempt, bool RetryAccessDenied = true);
 void CheckInstallRoot(const Path& Root);
 /// The stored spelling of Launched when it differs only in letter case or 8.3 names.
 Path InstallRoot(const Path& Launched);

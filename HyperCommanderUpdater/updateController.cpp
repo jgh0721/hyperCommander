@@ -541,14 +541,25 @@ void UpdateController::restore() {
     if (!QFileInfo::exists(QDir(Root).filePath(".update/ready.json"))) return;
     automatic_ = true; stop_ = std::stop_source{};
     run([Root, Current](std::stop_token Stop) {
-        const auto Name = ParseJson(ReadBounded(Native(Root) / L".update/ready.json", 4096)).At("transaction", Json::Kind::String).text_;
+        const auto Ready = Native(Root) / L".update/ready.json";
+        const auto Name = ParseJson(ReadBounded(Ready, 4096)).At("transaction", Json::Kind::String).text_;
         CheckRelative(Name); Require(Name.size() == 36 && QUuid::fromString(Text(Name)).toString(QUuid::WithoutBraces) == Text(Name)
             && !QUuid::fromString(Text(Name)).isNull(), "update-ready-path");
         const auto Tx = Native(Root) / L".update" / Wide(Name); CheckPlainPath(Tx);
-        const auto Release = ParseManifest(AuthenticateManifest(Tx / L"update-manifest.cat", Tx / L"update-manifest.json")); Eligible(Release, Current);
+        const auto Release = ParseManifest(AuthenticateManifest(Tx / L"update-manifest.cat", Tx / L"update-manifest.json"));
+        // Not newer than this version: the update that installed it (its health check runs a minute after the start
+        // and removes the reference) or one a later installation overtook. Nothing to offer and nothing to report.
+        // While an applied update awaits its health check the reference stays, so a rollback offers it again.
+        if (ParseVersion(Release.version_) <= ParseVersion(Current)) {
+            if (!std::filesystem::exists(Native(Root) / L".update/active.json")
+                && ParseJson(ReadBounded(Ready, 4096)).At("transaction", Json::Kind::String).text_ == Name) DeleteFileW(Ready.c_str());
+            return Result{};
+        }
+        Eligible(Release, Current);
         VerifyTree(Tx / L"staging", Release, true, Stop); VerifyProductSignature(Tx / L"HyperCommanderUpdater.exe");
         return Result{Release, {}, QString::fromStdWString(Tx.wstring())};
     }, [this, Root](Result Value) {
+        if (Value.transaction_.isEmpty()) return;
         tx_ = std::move(Value.transaction_); release_ = std::move(Value.release_); ready_ = true;
         // A normal exit after a blocked restart must not leave the verified
         // update silently waiting for the user to rediscover the check command.

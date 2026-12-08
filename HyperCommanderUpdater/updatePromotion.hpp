@@ -27,7 +27,9 @@ struct RetireResult {
 /// update awaits its health check (which verifies every inventory file, carriers included) and every
 /// ROOT copy matches its carried file (promotion copies from them). Rollback restores from the
 /// transaction's backups and the next update brings its own carriers, so neither needs them.
-/// A carrier that differs from the inventory is a user's file and stays. Never throws.
+/// A carrier that differs from the inventory is a user's file and stays. A standard token that may not delete
+/// (protected installation) fails at once with update-retire-access-denied; the elevated --promote retires
+/// the carriers there after a successful promotion. Never throws.
 RetireResult RetireCarriers(const Path& Root);
 /// Moves the verified Prepared file over Target while another account still runs Target as an image:
 /// a running image cannot be replaced but can be renamed, so the old file moves aside to

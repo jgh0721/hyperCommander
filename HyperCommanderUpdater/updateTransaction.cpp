@@ -274,12 +274,13 @@ void DiscardUnapplied(const Path& Tx, std::optional<std::filesystem::file_time_t
 }
 // Antivirus and indexing scanners briefly open new files without sharing them.
 // Retry those errors for a few seconds before the transaction rolls back.
-bool Retried(const std::function<bool()>& Attempt) {
+bool Retried(const std::function<bool()>& Attempt, bool RetryAccessDenied) {
     const auto Until = GetTickCount64() + 5000; DWORD Delay = 50;
     for (;;) {
         if (Attempt()) return true;
         const auto Error = GetLastError();
-        if ((Error != ERROR_SHARING_VIOLATION && Error != ERROR_LOCK_VIOLATION && Error != ERROR_ACCESS_DENIED) || GetTickCount64() >= Until) { SetLastError(Error); return false; }
+        const bool Transient = Error == ERROR_SHARING_VIOLATION || Error == ERROR_LOCK_VIOLATION || (RetryAccessDenied && Error == ERROR_ACCESS_DENIED);
+        if (!Transient || GetTickCount64() >= Until) { SetLastError(Error); return false; }
         Sleep(Delay); Delay = std::min<DWORD>(Delay * 2, 500);
     }
 }

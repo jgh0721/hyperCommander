@@ -35,15 +35,24 @@ namespace hc::update
             return Writable ? IndexServiceKind::AcceptedWritable : IndexServiceKind::Protected;
         }
 
-        // True when the service is registered with exactly this installation's command.
-        bool OpenMatching(const Path& Root, ServiceHandle& Service, DWORD Access)
+        // The controller passes its root with '/' separators. The registered command always uses '\\' (hc-indexd and
+        // HyperCommanderAdmin write QDir::toNativeSeparators), so every entry point works on the lexically normal
+        // spelling without a trailing separator.
+        Path ServiceRoot(const Path& Root)
+        {
+            return Path(InstallRootText(Root));
+        }
+
+        // Missing: no service of that name (ERROR_SERVICE_DOES_NOT_EXIST). Other: registered with another command.
+        enum class Registration { Missing, Other, Matching };
+        Registration OpenRegistration(const Path& Root, ServiceHandle& Service, DWORD Access)
         {
             ServiceHandle Manager;
             Manager.value_ = OpenSCManagerW(nullptr, nullptr, SC_MANAGER_CONNECT);
             if (!Manager.value_) WinFailure("update-index-service-manager");
             Service.value_ = OpenServiceW(Manager.value_, ServiceName, SERVICE_QUERY_CONFIG | Access);
             if (!Service.value_) {
-                if (GetLastError() == ERROR_SERVICE_DOES_NOT_EXIST) return false;
+                if (GetLastError() == ERROR_SERVICE_DOES_NOT_EXIST) return Registration::Missing;
                 WinFailure("update-index-service-open");
             }
             DWORD Size = 0;
@@ -52,8 +61,13 @@ namespace hc::update
             std::vector<BYTE> Buffer(Size);
             auto* Config = reinterpret_cast<QUERY_SERVICE_CONFIGW*>(Buffer.data());
             if (!QueryServiceConfigW(Service.value_, Config, Size, &Size)) WinFailure("update-index-service-config");
-            const auto Command = L"\"" + (Root / L"hc-indexd.exe").wstring() + L"\" service";
-            return CompareStringOrdinal(Command.c_str(), -1, Config->lpBinaryPathName, -1, TRUE) == CSTR_EQUAL;
+            return Config->lpBinaryPathName && MatchesServiceCommand(Root, Config->lpBinaryPathName) ? Registration::Matching : Registration::Other;
+        }
+
+        // True when the service is registered with exactly this installation's command.
+        bool OpenMatching(const Path& Root, ServiceHandle& Service, DWORD Access)
+        {
+            return OpenRegistration(Root, Service, Access) == Registration::Matching;
         }
 
         IndexServiceKind MatchingService(const Path& Root, ServiceHandle& Service, DWORD Access)
@@ -163,19 +177,27 @@ namespace hc::update
         }
     }
 
-    IndexServiceKind InstalledIndexService(const Path& Root)
+    bool MatchesServiceCommand(const Path& Root, std::wstring_view Registered)
     {
-        ServiceHandle Service;
-        return MatchingService(Root, Service, 0);
-    }
-    bool IndexServiceStopped(const Path& Root)
-    {
-        ServiceHandle Service;
-        return OpenMatching(Root, Service, SERVICE_QUERY_STATUS) && State(Service.value_) == SERVICE_STOPPED;
+        // lexically_normal turns every '/' into '\\'; a drive root keeps its separator ("C:\\hc-indexd.exe").
+        const auto Command = L"\"" + (ServiceRoot(Root) / L"hc-indexd.exe").wstring() + L"\" service";
+        return CompareStringOrdinal(Command.c_str(), int(Command.size()), Registered.data(), int(Registered.size()), TRUE) == CSTR_EQUAL;
     }
 
-    PromotionResult UpdateStoppedIndexService(const Path& Root, const std::function<PromotionResult()>& Promote)
+    IndexServiceKind InstalledIndexService(const Path& InputRoot)
     {
+        ServiceHandle Service;
+        return MatchingService(ServiceRoot(InputRoot), Service, 0);
+    }
+    bool IndexServiceStopped(const Path& InputRoot)
+    {
+        ServiceHandle Service;
+        return OpenMatching(ServiceRoot(InputRoot), Service, SERVICE_QUERY_STATUS) && State(Service.value_) == SERVICE_STOPPED;
+    }
+
+    PromotionResult UpdateStoppedIndexService(const Path& InputRoot, const std::function<PromotionResult()>& Promote)
+    {
+        const auto Root = ServiceRoot(InputRoot);
         bool ControlSent = false, Protected = false;
         try {
             ServiceHandle Service;
@@ -212,8 +234,9 @@ namespace hc::update
     }
 
 
-    bool StopWritableIndexServiceForUpdate(const Path& Root)
+    bool StopWritableIndexServiceForUpdate(const Path& InputRoot)
     {
+        const auto Root = ServiceRoot(InputRoot);
         // A full update reaches this point only when this token can write the installation folder, so a
         // running service of this installation is a writable one. Its protection is not checked here:
         // an installation that lost it must not block the product update, and is refused at the next start.
@@ -241,17 +264,24 @@ namespace hc::update
         return !RestartMarker().empty();
     }
 
-    bool RestartIndexServiceAfterUpdate(const Path& Root)
+    bool RestartIndexServiceAfterUpdate(const Path& InputRoot)
     {
         try {
+            const auto Root = ServiceRoot(InputRoot);
             auto Marker = RestartMarker();
             const bool Protected = Marker.starts_with(L"protected|");
             if (Protected) Marker.erase(0, 10);
             if (Marker.empty() || !SameInstallRoot(Marker, InstallRootText(Root))) return false;
             ServiceHandle Service;
-            const auto Kind = MatchingService(Root, Service, SERVICE_QUERY_STATUS | SERVICE_START);
-            // Nothing left to restart: the registration is gone.
-            if (Kind == IndexServiceKind::None) { ClearRestart(); return false; }
+            switch (OpenRegistration(Root, Service, SERVICE_QUERY_STATUS | SERVICE_START)) {
+            // Nothing left to restart: the service was removed.
+            case Registration::Missing: ClearRestart(); return false;
+            // Registered with another command (re-registered elsewhere, or a spelling this build does not match):
+            // the service this update stopped may still be this installation's, so a later start retries.
+            case Registration::Other: return false;
+            case Registration::Matching: break;
+            }
+            const auto Kind = RequireServiceInstall(Root);
             if (Protected && Kind != IndexServiceKind::Protected) return false;
             // The marker goes only once the service is confirmed RUNNING; otherwise the next HC start retries.
             if (!StartAgain(Service.value_)) return false;

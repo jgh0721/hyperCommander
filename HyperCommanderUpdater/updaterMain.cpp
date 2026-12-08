@@ -56,6 +56,10 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         else if (Mode == L"--promote" && Count == 3) {
             const auto Result = PromoteRootFiles(Root);
             PromoteExit = Result.status_ == PromotionStatus::Done ? 0 : 10 + int(Result.status_);
+            // A protected installation denies the standard token's retirement, so the carriers stay unless this
+            // elevated run removes them. RetireCarriers deletes only while no applied update awaits its health check
+            // and every ROOT copy matches its carrier (verified where it landed); a failure keeps them.
+            if (Result.status_ == PromotionStatus::Done) RetireCarriers(Root);
         }
         else throw std::runtime_error("update-helper-arguments");
     } catch (const std::exception& Failure) { Error = Failure.what(); }
