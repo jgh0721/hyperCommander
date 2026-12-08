@@ -44,6 +44,7 @@
 #include <numeric>
 #include <future>
 #include <thread>
+#include <latch>
 #include <QElapsedTimer>
 #include <QUuid>
 #include <Windows.h>
@@ -916,14 +917,29 @@ private slots:
         measured = 1025 * mib; QVERIFY_EXCEPTION_THROWN(pool->TryWorker(256 * mib, 64 * mib, 64 * mib), Failure);
         measured = 100 * mib;
         // Concurrent reservations cannot each spend the same available bytes.
-        std::vector<std::future<bool>> futures; std::atomic_bool release{false}; std::atomic_int entered{0};
-        for (int i = 0; i < 16; ++i) futures.push_back(std::async(std::launch::async, [&] {
-            auto reservation = pool->TryWorker(128 * mib, 128 * mib, 32 * mib); ++entered;
-            while (!release.load()) std::this_thread::yield(); return bool(reservation.lease_);
-        }));
-        while (entered.load() != 16) std::this_thread::yield();
-        const auto reserved = pool->Reserved(); release = true; int admitted = 0; for (auto& future : futures) admitted += future.get();
-        QCOMPARE(admitted, 5); QCOMPARE(reserved, 800 * mib); QCOMPARE(pool->Reserved(), std::uint64_t(0));
+        constexpr int workers = 16;
+        std::latch entered(workers), release(1);
+        std::atomic_int admitted{0}, failures{0};
+        std::vector<std::jthread> threads;
+        for (int i = 0; i < workers; ++i) {
+            threads.emplace_back([&] {
+                try {
+                    auto reservation = pool->TryWorker(128 * mib, 128 * mib, 32 * mib);
+                    if (reservation.lease_) ++admitted;
+                    entered.count_down();
+                    release.wait();
+                } catch (const Failure&) {
+                    ++failures;
+                    entered.count_down();
+                }
+            });
+        }
+        entered.wait();
+        const auto reserved = pool->Reserved();
+        release.count_down();
+        threads.clear();
+        QCOMPARE(failures.load(), 0);
+        QCOMPARE(admitted.load(), 5); QCOMPARE(reserved, 800 * mib); QCOMPARE(pool->Reserved(), std::uint64_t(0));
         scope.reset(); QVERIFY_EXCEPTION_THROWN(pool->Enter(255 * mib), Failure);
     }
     void controllerReservationsAndStreamingReport()

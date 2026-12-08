@@ -1,5 +1,6 @@
 ﻿#pragma once
 #include "quickFindSettings.hpp"
+#include "indexSearchSession.hpp"
 #include "storageProviders.hpp"
 #include <QCoreApplication>
 #include <QElapsedTimer>
@@ -34,9 +35,19 @@ public:
         connect(&flush_, &QTimer::timeout, this, [this] { publish(); });
     }
     ~EverythingSession() override { Cancel(); }
-    void Start(const QString& Query, const QString& Match, int Interval, const QString& Helper = {})
+    void Start(const QString& Query, const QString& Match, int Interval, const QString& Helper = {}, const QString& Engine = "everything")
     {
         interval_ = Interval; query_ = Query; lastFlush_.start();
+        if (Helper.isEmpty() && Engine != "everything") {
+            native_ = true;
+            allowFallback_ = Engine == "auto";
+            next_ = Query.startsWith("content:", Qt::CaseInsensitive)
+                ? index::SearchRequest{Query.mid(8), "content", {}, 0, 256} : index::SearchRequest{Query, Match, {}, 0, 256};
+            fallbackMatch_ = Match;
+            readIndexPage();
+            updateStatus();
+            return;
+        }
         process_ = new QProcess(this);
         process_->setProgram(Helper.isEmpty() ? QCoreApplication::applicationDirPath() + "/hc-search-index.exe" : Helper);
         process_->setArguments({"--quick-find-stream", Query, Match});
@@ -65,6 +76,7 @@ public:
     {
         if (cancelled_) return;
         cancelled_ = true; stop_.request_stop(); flush_.stop();
+        connection_.reset();
         pending_.clear(); ready_.clear();
         if (process_) {
             auto* Process = std::exchange(process_, nullptr); Process->disconnect(this); Process->setParent(nullptr);
@@ -86,6 +98,41 @@ private:
         failure_ = Message; inputDone_ = true;
         if (process_ && process_->state() != QProcess::NotRunning) process_->kill();
         updateStatus();
+    }
+    void readIndexPage()
+    {
+        if (!native_ || fetching_ || inputDone_ || cancelled_ || pending_.size() >= 512 || ready_.size() >= 512) return;
+        fetching_ = true;
+        auto* Watcher = new QFutureWatcher<std::optional<index::SearchPage>>(this);
+        connect(Watcher, &QFutureWatcherBase::finished, this, [this, Watcher] {
+            fetching_ = false;
+            auto Page = Watcher->result();
+            Watcher->deleteLater();
+            if (cancelled_) return;
+            if (!Page && !snapshot_ && allowFallback_) {
+                native_ = false;
+                Start(query_, fallbackMatch_, interval_);
+                return;
+            }
+            if (!Page || (snapshot_ && (next_.revision_ != Page->revision_ || total_ != Page->total_))
+                || (Page->rows_.empty() && next_.offset_ < Page->total_)) {
+                fail(tr("HC 색인기에 연결할 수 없거나 색인이 변경되었습니다. 검색을 다시 실행하십시오."));
+                return;
+            }
+            snapshot_ = true;
+            total_ = Page->total_;
+            next_.revision_ = Page->revision_;
+            for (auto& Row : Page->rows_) {
+                pendingBytes_ += Row.path_.size() * 2;
+                pending_.push_back(std::move(Row.path_));
+            }
+            next_.offset_ += quint32(Page->rows_.size());
+            inputDone_ = next_.offset_ >= total_;
+            pump(); schedule(); updateStatus(); readIndexPage();
+        });
+        Watcher->setFuture(QtConcurrent::run(&workers(), [Connection = connection_, Query = next_, Token = stop_.get_token()] {
+            return index::ReadIndexPage(*Connection, Query, Token);
+        }));
     }
     void receive()
     {
@@ -132,6 +179,7 @@ private:
     }
     void acknowledge()
     {
+        if (native_) { readIndexPage(); return; }
         if (!process_ || pendingBytes_ > 4 * 1024 * 1024 || pending_.size() > 4096 || ready_.size() > 1024) return;
         while (!acknowledgements_.empty()) {
             const auto Seq = acknowledgements_.front(); acknowledgements_.pop_front();
@@ -192,12 +240,19 @@ private:
         if (!status_ || cancelled_) return;
         const auto Progress = !snapshot_ && !inputDone_ ? tr("Everything 검색 중…") : Running() ? tr("Everything 결과 추가 중…")
             : !failure_.isEmpty() ? tr("Everything 부분 결과") : tr("Everything 검색 완료");
-        auto Text = tr("%1 · 일치 %2개 · 표시 %3개").arg(Progress).arg(total_).arg(published_);
+        auto Source = Progress;
+        if (native_) Source = !snapshot_ && !inputDone_ ? tr("HC 색인기 검색 중…") : Running() ? tr("HC 색인기 결과 추가 중…")
+            : !failure_.isEmpty() ? tr("HC 색인기 검색 중단") : tr("HC 색인기 검색 완료");
+        auto Text = tr("%1 · 일치 %2개 · 표시 %3개").arg(Source).arg(total_).arg(published_);
         if (skipped_) Text += tr(" · 파일 확인 실패 %1개").arg(skipped_);
         if (!failure_.isEmpty()) Text += " · " + failure_;
         status_(Text);
     }
     std::shared_ptr<storage::IStorageProvider> local_, smb_;
+    index::SearchRequest next_;
+    std::shared_ptr<index::IndexClient::Connection> connection_ = std::make_shared<index::IndexClient::Connection>();
+    QString fallbackMatch_;
+    bool native_ = false, allowFallback_ = false, fetching_ = false;
     QProcess* process_ = nullptr;
     QTimer flush_;
     QElapsedTimer lastFlush_;

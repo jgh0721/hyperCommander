@@ -88,7 +88,7 @@ foreach ($Dll in Get-ChildItem -LiteralPath $RuntimeDir -Filter '*.dll' -File -R
 }
 Write-Host "Shared verified Qt runtime DLL snapshots: $SharedQtFiles"
 # Exes carry qt.conf as an embedded resource; plugins come from the copied Libs/ tree.
-foreach ($Name in @('hc_wcx_fixture.wcx64', 'hc_wlx_fixture.wlx64', 'hc-plugin-host-x64.exe', 'hc-search-index.exe')) {
+foreach ($Name in @('hc_wcx_fixture.wcx64', 'hc_wlx_fixture.wlx64', 'hc-plugin-host-x64.exe', 'hc-search-index.exe', 'hc-indexd.exe')) {
     Copy-Item -LiteralPath (Join-Path $RuntimeDir $Name) -Destination $RunDir
 }
 if (Test-Path -LiteralPath (Join-Path $RuntimeDir 'hc_wlx_sdk_fixture.wlx64')) {

@@ -1,0 +1,407 @@
+﻿#include "stdafx.h"
+#include "indexServer.hpp"
+#include "compat/sdk2.hpp"
+#include "compat/sdk3.hpp"
+#include "query/searchExpression.hpp"
+#include "service/queryAccess.hpp"
+#include "service/indexedPath.hpp"
+#include "service/bridgeLauncher.hpp"
+#include "UniqueLibs/indexClient.hpp"
+#include <QPointer>
+
+namespace hc::index
+{
+    IndexServer::IndexServer(IndexCatalog& Catalog, IndexConfig& Config, bool Service) : catalog_(Catalog), config_(Config), service_(Service)
+    {
+        configureCompatibility();
+        setSocketOptions(QLocalServer::UserAccessOption);
+        queries_.setMaxThreadCount(4);
+        connect(&catalog_, &IndexCatalog::Updated, this, [this](const QString& Root, const QStringList& Paths, bool Rescan) {
+            const auto Within = [](const QString& Path, const QString& Parent) {
+                return !Path.compare(Parent, Qt::CaseInsensitive) || Path.startsWith(Parent.endsWith('/') ? Parent : Parent + '/', Qt::CaseInsensitive);
+            };
+            const auto Subscriptions = subscriptions_;
+            for (auto Peer = Subscriptions.cbegin(); Peer != Subscriptions.cend(); ++Peer) {
+                auto* Client = Peer.key();
+                for (auto Sub = Peer.value().cbegin(); Sub != Peer.value().cend(); ++Sub) {
+                    if (!Within(Sub.value(), Root) && !Within(Root, Sub.value())) continue;
+                    QJsonArray Changed;
+                    bool RescanScope = Rescan;
+                    if (!Rescan) for (const auto& Path : Paths) {
+                        if (Within(Path, Sub.value())) Changed.append(Path);
+                        if (Changed.size() >= 128) { Changed = {}; RescanScope = true; break; }
+                    }
+                    if (!RescanScope && Changed.empty()) continue;
+                    auto Body = QJsonDocument(QJsonObject{{"scope", Sub.value()}, {"rescan", RescanScope}, {"paths", Changed}}).toJson(QJsonDocument::Compact);
+                    if (Body.size() > MaxPayload) Body = R"({"rescan":true})";
+                    if (Client->bytesToWrite() > MaxPayload) {
+                        QMetaObject::invokeMethod(Client, &QLocalSocket::abort, Qt::QueuedConnection);
+                        break;
+                    }
+                    Client->write(Frame(Message::Subscribe, Sub.key(), Partial, Body));
+                    Client->flush();
+                }
+            }
+        }, Qt::QueuedConnection);
+        connect(this, &QLocalServer::newConnection, this, &IndexServer::acceptClients);
+    }
+
+    void IndexServer::configureCompatibility()
+    {
+        sdk2_.reset();
+        sdk3_.reset();
+        const auto Options = config_.Value()["compatibility"].toObject();
+        const auto Instance = Options["instance"].toString();
+        if (!service_ && Options["sdk2"].toBool()) {
+            auto Server = std::make_unique<compat::Sdk2>(catalog_);
+            if (Server->Start(Instance)) sdk2_ = std::move(Server);
+        }
+        configureBridges();
+        if (Options["sdk3"].toBool()) {
+            auto Server = std::make_unique<compat::Sdk3>(catalog_, service_);
+            if (Server->Start(Instance)) sdk3_ = std::move(Server);
+        }
+    }
+
+    IndexServer::~IndexServer()
+    {
+        const auto Peers = findChildren<QLocalSocket*>(Qt::FindDirectChildrenOnly);
+        for (auto* Peer : Peers) {
+            Peer->disconnect(this);
+            QObject::disconnect(Peer, &QLocalSocket::readyRead, Peer, nullptr);
+            Peer->abort();
+        }
+        for (const auto& Requests : std::as_const(pending_))
+            for (const auto& Stop : Requests) *Stop = true;
+        queries_.waitForDone();
+    }
+
+    void IndexServer::configureBridges()
+    {
+        // 세션 0의 서비스 창은 사용자 앱이 찾지 못한다. 서비스 모드 SDK2는 사용자 세션마다 띄운 evbridge가
+        // 창을 열고 RelaySdk2로 넘긴다. 이 중계는 실제 Everything과 같이 호출자 권한으로 거르지 않는다.
+        if (!service_ || !bridges_) return;
+        const auto Options = config_.Value()["compatibility"].toObject();
+        bridges_->Configure(Options["sdk2"].toBool(), Options["instance"].toString(), config_.Value()["log"].toObject()["level"].toString());
+    }
+
+    void IndexServer::AttachBridges(service::BridgeLauncher* Bridges)
+    {
+        bridges_ = Bridges;
+        configureBridges();
+    }
+
+    bool IndexServer::relayAllowed(QLocalSocket* Client) const
+    {
+        // The relay answers without the caller-impersonation filter that native and SDK3 queries get.
+        // Only a bridge this service launched may ask: its PID, its session and this installation's image.
+        ULONG Pid = 0, Session = 0;
+        const auto Pipe = reinterpret_cast<HANDLE>(Client->socketDescriptor());
+        return service_ && bridges_ && GetNamedPipeClientProcessId(Pipe, &Pid) && GetNamedPipeClientSessionId(Pipe, &Session)
+            && bridges_->Allows(Pid, Session);
+    }
+
+    void IndexServer::AcceptServicePeer(HANDLE Handle)
+    {
+        auto* Peer = new QLocalSocket(this);
+        if (!Peer->setSocketDescriptor(reinterpret_cast<qintptr>(Handle))) {
+            CloseHandle(Handle);
+            delete Peer;
+            return;
+        }
+        attachClient(Peer);
+    }
+
+    void IndexServer::dispatchQuery(QLocalSocket* Client, const FrameHeader& Header, const SearchRequest& Query)
+    {
+        std::shared_ptr<service::QueryAccess> Caller;
+        QByteArray Context;
+        if (service_) {
+            Caller = service::QueryAccess::Capture(reinterpret_cast<HANDLE>(Client->socketDescriptor()));
+            if (Caller) Context = Caller->ContextId();
+            if (Context.isEmpty() || Query.match_ == "content") {
+                Client->write(Frame(Header.type_, Header.requestId_, Final | Error, "access"));
+                Client->flush();
+                return;
+            }
+        }
+        const bool First = Header.type_ == Message::Query;
+        if (First) cursors_.insert(Client, std::make_shared<QueryCursor>(Query, Header.requestId_, Context));
+        const auto Cursor = cursors_.value(Client);
+        if (!Cursor || (!First && (Query.revision_ != Cursor->id_ || Query.text_ != Cursor->query_.text_
+            || Query.scope_ != Cursor->query_.scope_ || Query.match_ != Cursor->query_.match_
+            || Query.sort_ != Cursor->query_.sort_ || Query.descending_ != Cursor->query_.descending_
+            || Context != Cursor->context_))) {
+            Client->write(Frame(Header.type_, Header.requestId_, Final | Error, "cursor"));
+            Client->flush();
+            return;
+        }
+        runRequest(Client, Header, [this, Query, Caller, Cursor, First](const std::atomic_bool& Stop) -> std::optional<QByteArray> {
+            std::unique_lock Lock(Cursor->mutex_, std::try_to_lock);
+            if (!Lock.owns_lock()) return {};
+            std::function<bool(const SearchRow&)> Visible;
+            if (Caller) Visible = [Caller](const SearchRow& Row) { return Caller->Allows(Row); };
+            if (First) {
+                if (Query.match_ == "content") {
+                    auto All = Query;
+                    All.offset_ = 0;
+                    All.limit_ = 200000;
+                    All.revision_ = 0;
+                    Cursor->content_ = catalog_.SearchContent(All, Stop);
+                    if (!Cursor->content_ || quint64(Cursor->content_->rows_.size()) != Cursor->content_->total_) return {};
+                } else if (!Cursor->names_.Build(catalog_.snapshot(), Stop, Visible)) return {};
+                Cursor->initialized_ = true;
+            }
+            if (!Cursor->initialized_ || Stop) return {};
+            SearchPage Page;
+            if (Cursor->content_) {
+                Page.total_ = Cursor->content_->total_;
+                if (Query.offset_ < Page.total_)
+                    Page.rows_ = Cursor->content_->rows_.sliced(Query.offset_, std::min<quint64>(Query.limit_, Page.total_ - Query.offset_));
+            } else {
+                auto Result = Cursor->names_.Read(Query.offset_, Query.limit_, Stop, First ? decltype(Visible){} : Visible);
+                if (!Result) return {};
+                Page = std::move(*Result);
+            }
+            Page.revision_ = Cursor->id_;
+            return wire::Encode(Page);
+        });
+    }
+
+    void IndexServer::runRequest(QLocalSocket* Client, const FrameHeader& Header,
+        std::function<std::optional<QByteArray>(const std::atomic_bool&)> Work, bool Chunked)
+    {
+        auto& Requests = pending_[Client];
+        if (Requests.contains(Header.requestId_) || Requests.size() >= 8) { Client->abort(); return; }
+        auto Stop = std::make_shared<std::atomic_bool>(false);
+        Requests.insert(Header.requestId_, Stop);
+        const QPointer<QLocalSocket> Guard(Client);
+        queries_.start([this, Guard, Header, Stop, Chunked, Work = std::move(Work)] {
+            auto Result = Work(*Stop);
+            QMetaObject::invokeMethod(this, [this, Guard, Header, Stop, Chunked, Result = std::move(Result)] {
+                if (!Guard || Guard->state() != QLocalSocket::ConnectedState) return;
+                pending_[Guard].remove(Header.requestId_);
+                if (Guard->bytesToWrite() > MaxPayload) { Guard->abort(); return; }
+                const bool Aborted = Stop->load();
+                QByteArrayView Body;
+                if (!Aborted && Result) Body = *Result;
+                if (Chunked) {
+                    while (Body.size() > qsizetype(MaxPayload)) {
+                        Guard->write(Frame(Header.type_, Header.requestId_, Partial, Body.first(MaxPayload).toByteArray()));
+                        Body = Body.sliced(MaxPayload);
+                    }
+                }
+                Guard->write(Frame(Header.type_, Header.requestId_, Aborted ? Final | Cancelled : Result ? Final : Final | Error,
+                    Body.toByteArray()));
+                Guard->flush();
+            }, Qt::QueuedConnection);
+        });
+    }
+
+    void IndexServer::acceptClients()
+    {
+        while (hasPendingConnections()) attachClient(nextPendingConnection());
+    }
+
+    void IndexServer::attachClient(QLocalSocket* Client)
+    {
+        const bool Full = clients_ >= (service_ ? 64 : 32);
+        const auto Account = service_ && !Full ? quota_.Acquire(reinterpret_cast<HANDLE>(Client->socketDescriptor()), 12) : QByteArray{};
+        if (Full || (service_ && Account.isEmpty())) {
+            Client->abort();
+            Client->deleteLater();
+            return;
+        }
+        ++clients_;
+        Client->setReadBufferSize(sizeof(FrameHeader) + MaxPayload);
+        connect(Client, &QLocalSocket::disconnected, this, [this, Client, Account] {
+            quota_.Release(Account);
+            subscriptions_.remove(Client);
+            cursors_.remove(Client);
+            for (const auto& Stop : pending_.take(Client)) *Stop = true;
+            --clients_;
+            Client->deleteLater();
+        });
+        connect(Client, &QLocalSocket::readyRead, Client, [this, Client] { readFrames(Client); });
+        readFrames(Client);
+    }
+
+    void IndexServer::readFrames(QLocalSocket* Client)
+    {
+        while (Client->bytesAvailable() >= sizeof(FrameHeader)) {
+            FrameHeader Header{};
+            if (Client->peek(reinterpret_cast<char*>(&Header), sizeof(Header)) != sizeof(Header)) return;
+            if (!ValidRequest(Header) || Client->bytesToWrite() > MaxPayload) { Client->abort(); return; }
+            if (Client->bytesAvailable() < qint64(sizeof(Header) + Header.length_)) return;
+            Client->read(sizeof(Header));
+            const auto Payload = Client->read(Header.length_);
+            QByteArray Response;
+            std::uint16_t Flags = Final;
+            bool Stop = false;
+            const bool SetServiceConfig = service_ && Header.type_ == Message::SetConfig;
+            const bool Maintenance = Header.type_ == Message::RebuildVolume || Header.type_ == Message::RefreshContent;
+            const auto Admin = (SetServiceConfig || (service_ && Maintenance)) ? service::QueryAccess::Capture(reinterpret_cast<HANDLE>(Client->socketDescriptor())) : nullptr;
+            if (service_ && !(Admin && Admin->Administrator()) && Header.type_ != Message::Ping && Header.type_ != Message::Hello && Header.type_ != Message::Stats
+                && Header.type_ != Message::Folder && Header.type_ != Message::FolderBatch && Header.type_ != Message::RelaySdk2
+                && Header.type_ != Message::Query && Header.type_ != Message::Page && Header.type_ != Message::Cancel && Header.type_ != Message::Close) {
+                Flags |= Error;
+                Response = "unsupported";
+            } else switch (Header.type_) {
+            case Message::Hello:
+                if (QJsonDocument::fromJson(Payload).object().value("version").toInt() != ProtocolVersion) {
+                    Flags |= Error;
+                    Response = "version";
+                } else {
+                    Response = QJsonDocument(QJsonObject{{"version", int(ProtocolVersion)}, {"mode", service_ ? "service" : "user"}}).toJson(QJsonDocument::Compact);
+                }
+                break;
+            case Message::Stats: {
+                auto Stats = catalog_.Stats();
+                if (service_) {
+                    QJsonArray Volumes;
+                    for (const auto& Item : Stats["volumes"].toArray()) {
+                        const auto V = Item.toObject();
+                        Volumes.append(QJsonObject{{"root", V["root"]}, {"state", V["state"]}, {"tracking", V["tracking"]}, {"filesystem", V["filesystem"]}, {"collector", V["collector"]}});
+                    }
+                    Stats = QJsonObject{{"volumes", Volumes}};
+                }
+                Stats.insert("mode", service_ ? "service" : "user");
+                Stats.insert("connections", clients_);
+                const int Bridges = service_ && bridges_ ? bridges_->Count() : 0;
+                Stats.insert("sdk2", service_ ? Bridges > 0 : bool(sdk2_));
+                if (service_) Stats.insert("sdk2Bridges", Bridges);
+                Stats.insert("sdk3", bool(sdk3_));
+                Response = QJsonDocument(Stats).toJson(QJsonDocument::Compact);
+                break;
+            }
+            case Message::RebuildVolume:
+                if (Payload.size() > 32768 || !catalog_.RequestRebuild(QString::fromUtf8(Payload))) Flags |= Error;
+                break;
+            case Message::RefreshContent:
+                if (!Payload.isEmpty() || !catalog_.RefreshContent()) Flags |= Error;
+                break;
+            case Message::GetConfig:
+                if (!Payload.isEmpty()) Flags |= Error;
+                else Response = QJsonDocument(config_.Value()).toJson(QJsonDocument::Compact);
+                break;
+            case Message::SetConfig: {
+                const auto Previous = config_.Value();
+                QByteArray Bytes = Payload;
+                if (SetServiceConfig) {
+                    const auto Object = QJsonDocument::fromJson(Payload).object();
+                    if (!Object["expected"].isObject() || Object["expected"].toObject() != Previous || !Object["config"].isObject()) {
+                        Flags |= Error; Response = "config-changed"; break;
+                    }
+                    Bytes = QJsonDocument(Object["config"].toObject()).toJson(QJsonDocument::Compact);
+                }
+                if (!config_.Save(Bytes)) { Flags |= Error; Response = "config"; }
+                else if (Previous != config_.Value()) {
+                    if (Previous["compatibility"] != config_.Value()["compatibility"]) configureCompatibility();
+                    catalog_.Reconfigure(config_.Value());
+                }
+                break;
+            }
+            case Message::Page:
+            case Message::Query: {
+                const auto Request = wire::DecodeRequest(Payload);
+                if (!Request || (Request->match_ == "syntax" && !SearchExpression(Request->text_).Valid())) { Flags |= Error; Response = "query"; break; }
+                dispatchQuery(Client, Header, *Request);
+                continue;
+            }
+            case Message::RelaySdk2:
+                // 서비스 모드 SDK2 중계: 사용자 결정에 따라 실제 Everything처럼 호출자 권한으로 거르지 않는다.
+                // 그래서 이 서비스가 띄운 evbridge만 보낼 수 있다. 다른 프로세스는 "access"로 거절한다.
+                if (!relayAllowed(Client)) { Flags |= Error; Response = "access"; break; }
+                runRequest(Client, Header, [this, Payload](const std::atomic_bool& Stop) -> std::optional<QByteArray> {
+                    auto Bytes = compat::AnswerSdk2Relay(catalog_, Payload, Stop);
+                    if (Bytes.isEmpty()) return {};
+                    return Bytes;
+                }, true);
+                continue;
+            case Message::Subscribe: {
+                const auto Folder = QDir::cleanPath(QDir::fromNativeSeparators(QString::fromUtf8(Payload)));
+                auto& Subs = subscriptions_[Client];
+                if (Payload.size() > 131072 || Folder.contains(QChar::Null) || !QDir::isAbsolutePath(Folder)
+                    || Subs.contains(Header.requestId_) || Subs.size() >= 16 || VolumeId(Folder).isEmpty()) { Flags |= Error; break; }
+                Subs.insert(Header.requestId_, Folder);
+                Flags = Partial; Response = R"({"subscribed":true})";
+                break;
+            }
+            case Message::Unsubscribe: {
+                QByteArrayView Data(Payload);
+                quint32 Target;
+                if (!wire::Take(Data, Target) || !Data.empty() || !subscriptions_[Client].remove(Target)) { Flags |= Error; break; }
+                Client->write(Frame(Message::Subscribe, Target, Final, {}));
+                break;
+            }
+            case Message::Close:
+            case Message::Cancel: {
+                QByteArrayView Data(Payload);
+                quint32 Target = 0;
+                if (!wire::Take(Data, Target) || !Data.empty()) { Flags |= Error; break; }
+                const auto Stop = pending_.value(Client).value(Target);
+                if (Stop) *Stop = true;
+                if (Header.type_ == Message::Close && cursors_.value(Client) && cursors_.value(Client)->id_ == Target)
+                    cursors_.remove(Client);
+                Response = Stop ? "found" : "finished";
+                break;
+            }
+            case Message::Folder:
+            case Message::FolderBatch: {
+                QStringList Targets;
+                if (Header.type_ == Message::Folder) {
+                    const auto Path = QDir::fromNativeSeparators(QString::fromUtf8(Payload));
+                    if (!QDir::isAbsolutePath(Path) || Path.contains(QChar::Null)) { Flags |= Error; break; }
+                    Targets.append(QDir::cleanPath(Path));
+                } else {
+                    QByteArrayView Remaining(Payload);
+                    quint32 Count = 0;
+                    QString Parent;
+                    if (!wire::TakeText(Remaining, Parent) || !QDir::isAbsolutePath(Parent) || !wire::Take(Remaining, Count) || Count > 256) { Flags |= Error; break; }
+                    for (quint32 I = 0; I < Count; ++I) {
+                        QString Name;
+                        if (!wire::TakeText(Remaining, Name) || Name.isEmpty() || Name == "." || Name == ".." || Name.contains('/') || Name.contains(QChar(92)) || Name.contains(':')) {
+                            Flags |= Error; break;
+                        }
+                        Targets.append(QDir(Parent).filePath(Name));
+                    }
+                    if (!Remaining.empty() || (Flags & Error)) { Flags |= Error; break; }
+                }
+                const auto Caller = service_ ? service::QueryAccess::Capture(reinterpret_cast<HANDLE>(Client->socketDescriptor())) : nullptr;
+                if (service_ && !Caller) { Flags |= Error; break; }
+                runRequest(Client, Header, [this, Targets, Caller, Batch = Header.type_ == Message::FolderBatch](const std::atomic_bool& Stop) -> std::optional<QByteArray> {
+                    QByteArray Bytes;
+                    for (const auto& Path : Targets) {
+                        if (Stop) return {};
+                        const auto Size = Caller ? IndexedPathValue(catalog_, Path, false, Caller, Stop) : catalog_.Folder(Path);
+                        if (Batch) wire::Append(Bytes, quint8(Size.has_value()));
+                        else if (!Size) return {};
+                        if (Size) wire::Append(Bytes, *Size);
+                    }
+                    return Bytes;
+                });
+                continue;
+            }
+            case Message::Ping:
+                break;
+            case Message::Shutdown:
+                Stop = Payload.isEmpty();
+                break;
+            default:
+                Flags |= Error;
+                Response = "unsupported";
+                break;
+            }
+            if ((Header.type_ == Message::Ping || Header.type_ == Message::Stats || Header.type_ == Message::Shutdown) && !Payload.isEmpty()) { Flags |= Error; Response = "payload"; }
+            const auto Bytes = Frame(Header.type_, Header.requestId_, Flags, Response);
+            if (Client->write(Bytes) != Bytes.size()) { Client->abort(); return; }
+            Client->flush();
+            if (Stop) {
+                close();
+                Client->disconnectFromServer();
+                QTimer::singleShot(0, qApp, &QCoreApplication::quit);
+                return;
+            }
+        }
+    }
+}

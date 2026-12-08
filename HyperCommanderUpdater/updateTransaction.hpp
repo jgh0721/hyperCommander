@@ -18,8 +18,9 @@ void CheckProductRelative(std::string_view Relative);
 bool StartupAllowed(const Path& Root);
 enum class ProductProcessCheck { Strict, BeforeRestart };
 bool OtherProductProcesses(const Path& Root, unsigned IgnorePid = 0, ProductProcessCheck Check = ProductProcessCheck::Strict);
-/// True when any process runs the executable File.
-bool ImageRunning(const Path& File);
+/// True when any process runs the executable File. Processes of other accounts cannot be queried and
+/// count by file name alone; IncludeUnqueryable=false counts only processes whose image path matched.
+bool ImageRunning(const Path& File, bool IncludeUnqueryable = true);
 /// While an applied update awaits its health check, records Copies in its journal so that
 /// any recovery restores the pre-update ROOT, then runs Place under the root lock.
 /// Returns false without running Place when no update is active. Throws

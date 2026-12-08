@@ -63,7 +63,7 @@ public:
     {
         setObjectName("hc.quickFind.progress");
         setAttribute(Qt::WA_TransparentForMouseEvents); setFocusPolicy(Qt::NoFocus);
-        setAccessibleName(tr("Everything 검색 결과를 가져오는 중"));
+        setAccessibleName(tr("색인 검색 결과를 가져오는 중"));
         animation_.setInterval(30);
         connect(&animation_, &QTimer::timeout, this, [this] { update(); });
         hide();
@@ -331,14 +331,14 @@ private:
         // 시스템 보기는 목록을 거르기만 한다(커서 이동·Everything 검색은 파일 목록 기능).
         if (systemView(source_)) { scope_ = "panel"; cursor_ = false; }
         observeSearchProgress();
-        find_->setPlaceholderText(scope_ == "everything" ? tr("Everything 빠른 찾기") : tr("현재 목록 빠른 찾기"));
+        find_->setPlaceholderText(scope_ == "everything" ? tr("색인 빠른 찾기") : tr("현재 목록 빠른 찾기"));
         updateModeHint();
         find_->clear(); find_->setFocus(Qt::ShortcutFocusReason);
     }
     void updateModeHint()
     {
-        const auto Hint = within_ ? tr("Everything 결과 안에서 %1 · 기준 검색: %2 · Ctrl+S: 표시 전환 · Ctrl+Alt+F: 전체 검색 · Esc: 결과 내 검색 해제").arg(cursor_ ? tr("커서 이동") : tr("필터링"), baseQuery_)
-            : scope_ == "everything" ? tr("Everything 검색 · Ctrl+S: 결과 안에서 커서 이동 · ↑/↓: 결과 이동 · Enter: 파일 패널 · Esc: 원래 폴더")
+        const auto Hint = within_ ? tr("색인 결과 안에서 %1 · 기준 검색: %2 · Ctrl+S: 표시 전환 · Ctrl+Alt+F: 전체 검색 · Esc: 결과 내 검색 해제").arg(cursor_ ? tr("커서 이동") : tr("필터링"), baseQuery_)
+            : scope_ == "everything" ? tr("색인 검색 · Ctrl+S: 결과 안에서 커서 이동 · ↑/↓: 결과 이동 · Enter: 파일 패널 · Esc: 원래 폴더")
             : cursor_ ? tr("커서 이동 · ↑/↓: 이전/다음 일치 항목 · Ctrl+S: 필터링으로 전환")
             : tr("필터링 · Ctrl+S: 커서 이동으로 전환");
         find_->setToolTip(Hint); find_->setAccessibleDescription(Hint);
@@ -346,7 +346,7 @@ private:
         mode_->setProperty("cursorMode", cursor_); mode_->update();
         if (leadingAction_) leadingAction_->setVisible(!quick_);
         mode_->setVisible(quick_); placeMode();
-        if (scope_ == "everything") find_->setPlaceholderText(within_ ? tr("결과 내 찾기 · %1").arg(baseQuery_) : tr("Everything 빠른 찾기"));
+        if (scope_ == "everything") find_->setPlaceholderText(within_ ? tr("결과 내 찾기 · %1").arg(baseQuery_) : tr("색인 빠른 찾기"));
     }
     void placeMode()
     {

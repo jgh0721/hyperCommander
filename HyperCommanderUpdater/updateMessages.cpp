@@ -29,8 +29,12 @@ std::wstring Explain(std::string_view Error, const Path& Root, TranslateAdvice T
         return Text(QT_TRANSLATE_NOOP("UpdateAdvice", "설치 경로에 정션·심볼릭 링크나 OneDrive 같은 클라우드 동기화 항목이 있거나 접근할 수 없는 폴더가 있어 자동 업데이트를 할 수 없습니다. 일반 폴더로 옮기거나 Portable ZIP을 직접 설치하십시오."));
     if (Is({"update-install-root"}))
         return Text(QT_TRANSLATE_NOOP("UpdateAdvice", "설치 폴더의 실제 경로를 확인할 수 없습니다. SUBST 드라이브나 링크된 경로가 아닌 실제 폴더에서 실행하십시오."));
+    if (Is({"index-service-"}))
+        return Text(QT_TRANSLATE_NOOP("UpdateAdvice", "색인 서비스의 설치 경로를 검증할 수 없습니다. 관리자가 설치 파일과 폴더의 소유자 및 권한을 복구한 뒤 다시 시도하십시오."));
+    if (Is({"update-index-service-"}))
+        return Text(QT_TRANSLATE_NOOP("UpdateAdvice", "색인 서비스의 업데이트를 완료하지 못했습니다. 서비스 상태를 확인한 뒤 다시 시도하십시오."));
     if (Is({"update-root-not-writable"}))
-        return Text(QT_TRANSLATE_NOOP("UpdateAdvice", "설치 폴더에 쓸 수 없습니다. Program Files처럼 보호된 위치라면 쓰기 가능한 폴더로 옮기거나 Portable ZIP을 직접 설치하십시오."));
+        return Text(QT_TRANSLATE_NOOP("UpdateAdvice", "설치 폴더에 쓸 수 없습니다. 보호된 위치에서 전체 제품을 갱신하려면 관리자가 Portable ZIP을 설치해야 합니다."));
     if (Is({"update-disk-space"}))
         return Text(QT_TRANSLATE_NOOP("UpdateAdvice", "설치 드라이브의 여유 공간이 부족합니다. 필요한 공간: ")) + Detail();
     if (Is({"update-download-"}))

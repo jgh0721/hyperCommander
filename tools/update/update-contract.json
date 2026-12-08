@@ -46,6 +46,10 @@
     {
       "since": "2026.11.12.2",
       "rootFiles": ["hc-rst-preview.exe"]
+    },
+    {
+      "since": "2026.12.03.2",
+      "rootFiles": ["hc-indexd.exe"]
     }
   ],
   "updaterFloorNote": "Every package must be accepted by the oldest released updater below: its path ownership, signer pins and required files. Root files owned only after this version ship under rootCarrier and are promoted to ROOT by newer code. Raising the floor strands older clients; change it deliberately.",

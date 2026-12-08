@@ -2,11 +2,13 @@
 #include "updatePromotion.hpp"
 
 /// 기타 헤더파일
+#include "updateIndexService.hpp"
 #include "updateOwnershipPolicy.hpp"
 #include "updateTransaction.hpp"
 
 /// 고유 라이브러리
 #include "commonLibs/layout/productLayout.hpp"
+#include "commonLibs/index/serviceProtection.hpp"
 
 /// 플랫폼/프레임워크 헤더파일( Windows, Boost, Qt, ... )
 #include <algorithm>
@@ -55,8 +57,9 @@ std::wstring MutexName(const Path& Root) {
     return L"Local\\HyperCommander.RootPromotion." + Wide(HashBytes(Utf8(Text)).substr(0, 32));
 }
 // The copy is verified again where it lands, so a carrier changed after the first
-// check never reaches ROOT. The rename is atomic on NTFS and ReFS.
-void Place(const Carried& Item) {
+// check never reaches ROOT. The rename is atomic on NTFS and ReFS. Aside: the target may
+// stay mapped by another account's user-mode indexer (accepted writable service installation).
+void Place(const Carried& Item, bool ProtectedService, bool Aside) {
     const auto Temp = Path(Item.target_.wstring() + L".hc-promote"); CheckPlainPath(Temp);
     if (std::filesystem::exists(Temp) && !Retried([&] { return DeleteFileW(Temp.c_str()) != FALSE; })) Fail("update-promote-temp", Temp);
     // A read-only folder fails at once instead of after the transient-lock retries.
@@ -65,12 +68,42 @@ void Place(const Carried& Item) {
     try {
         if (!Retried([&] { return CopyFileW(Item.carrier_.c_str(), Temp.c_str(), FALSE) != FALSE; })) Fail("update-promote-copy", Temp);
         VerifyCarried(Temp, Item, Item.name_);
+        if (ProtectedService) {
+            using namespace index::service;
+            if (const auto Reason = FailureAt(Temp, Check::Product)) throw std::runtime_error(Reason);
+        }
         { Handle Flush; Flush.value_ = CreateFileW(Temp.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
           if (Flush.value_ == INVALID_HANDLE_VALUE || !FlushFileBuffers(Flush.value_)) Fail("update-promote-flush", Temp); }
-        if (!Retried([&] { return MoveFileExW(Temp.c_str(), Item.target_.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != FALSE; }))
-            Fail("update-promote-move", Item.target_);
+        if (!Retried([&] { return MoveFileExW(Temp.c_str(), Item.target_.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != FALSE; })) {
+            if (!Aside || GetLastError() != ERROR_ACCESS_DENIED) Fail("update-promote-move", Item.target_);
+            MoveOverRunningImage(Temp, Item.target_);
+        }
     } catch (...) { DeleteFileW(Temp.c_str()); throw; }
 }
+}
+void MoveOverRunningImage(const Path& Prepared, const Path& Target) {
+    CheckPlainPath(Prepared); CheckPlainPath(Target);
+    wchar_t Id[32]{}; swprintf_s(Id, L"%08lx%016llx", GetCurrentProcessId(), GetTickCount64());
+    const auto Retired = Path(Target.wstring() + L".hc-retired-" + Id); CheckPlainPath(Retired);
+    if (!MoveFileExW(Target.c_str(), Retired.c_str(), MOVEFILE_WRITE_THROUGH)) Fail("update-promote-aside", Target);
+    if (!MoveFileExW(Prepared.c_str(), Target.c_str(), MOVEFILE_WRITE_THROUGH)) {
+        const auto Error = GetLastError();
+        MoveFileExW(Retired.c_str(), Target.c_str(), MOVEFILE_WRITE_THROUGH);
+        throw Failure("update-promote-move", Target, Error);
+    }
+    // Succeeds once the other process has exited; otherwise a later promotion removes it.
+    DeleteFileW(Retired.c_str());
+}
+std::size_t RemoveRetiredImages(const Path& Target) {
+    std::size_t Removed = 0;
+    std::error_code Error;
+    const auto Prefix = Target.filename().wstring() + L".hc-retired-";
+    for (std::filesystem::directory_iterator It(Target.parent_path(), Error), End; !Error && It != End; It.increment(Error)) {
+        const auto Name = It->path().filename().wstring();
+        if (Name.size() <= Prefix.size() || CompareStringOrdinal(Name.c_str(), int(Prefix.size()), Prefix.c_str(), int(Prefix.size()), TRUE) != CSTR_EQUAL) continue;
+        if (It->is_regular_file(Error) && !(GetFileAttributesW(It->path().c_str()) & FILE_ATTRIBUTE_REPARSE_POINT) && DeleteFileW(It->path().c_str())) ++Removed;
+    }
+    return Removed;
 }
 const char* PromotionStatusName(PromotionStatus Status) {
     switch (Status) {
@@ -97,6 +130,8 @@ PromotionResult PromoteRootFiles(const Path& InputRoot) {
         const auto Waited = WaitForSingleObject(Mutex.value_, 15000);
         if (Waited != WAIT_OBJECT_0 && Waited != WAIT_ABANDONED) return Stop(PromotionStatus::Busy);
         struct Release { HANDLE value_; ~Release() { ReleaseMutex(value_); } } Unlock{Mutex.value_};
+        // Old indexer images moved aside while another account still ran them.
+        RemoveRetiredImages(Root / L"hc-indexd.exe");
 
         const auto Inventory = ParseJson(ReadBounded(Root / L"product-inventory.json", 1048576));
         const auto& Files = Inventory.At("files", Json::Kind::Array).array_;
@@ -119,10 +154,41 @@ PromotionResult PromoteRootFiles(const Path& InputRoot) {
         if (Stale.empty()) return Result;
         for (const auto* Item : Stale)
             if (std::filesystem::exists(Item->target_) && !ProductSigned(Item->target_, Item->name_)) return Stop(PromotionStatus::Foreign);
-        for (const auto& Item : Bundle)
-            if (ImageRunning(Item.target_)) return Stop(PromotionStatus::Busy);
         for (const auto* Item : Stale) VerifyCarried(Item->carrier_, *Item, Item->relative_);
-        const auto PlaceAll = [&] { for (const auto* Item : Stale) Place(*Item); };
+        const auto Indexer = std::ranges::find_if(Stale, [](const Carried* Item) { return Item->name_ == "hc-indexd.exe"; });
+        const bool ChangesIndexer = Indexer != Stale.end();
+        const auto Service = ChangesIndexer ? InstalledIndexService(Root) : IndexServiceKind::None;
+        const bool ProtectedService = Service == IndexServiceKind::Protected;
+        if (ProtectedService) {
+            VerifyProductFile((*Indexer)->carrier_, (*Indexer)->relative_, (*Indexer)->hash_, (*Indexer)->size_);
+            if (std::filesystem::exists(Root / L".update/active.json")) return Stop(PromotionStatus::Pending);
+        }
+        // A protected service needs the elevated helper. An accepted writable installation is replaced with
+        // this token after the caller stopped the service with control code 128 (UpdateStoppedIndexService).
+        switch (PlanIndexServiceUpdate(Service, Service == IndexServiceKind::AcceptedWritable && !IndexServiceStopped(Root), Elevated())) {
+        case IndexServiceStep::Elevate: return {PromotionStatus::Pending, {}, "update-index-service-elevation"};
+        case IndexServiceStep::StopService: return {PromotionStatus::Pending, {}, "update-index-service-stop"};
+        case IndexServiceStep::Replace: break;
+        }
+        if (ProtectedService && CompareStringOrdinal(ExecutableRoot().c_str(), -1, Root.c_str(), -1, TRUE) != CSTR_EQUAL)
+            return {PromotionStatus::Failed, {}, "update-index-service-root"};
+        bool IndexerAside = false;
+        for (const auto& Item : Bundle) {
+            if (Item.name_ == "hc-indexd.exe") {
+                if (!ChangesIndexer) continue;
+                const bool Stopped = Service != IndexServiceKind::None && IndexServiceStopped(Root);
+                switch (PlanIndexImage(Service, Stopped, ImageRunning(Item.target_, false), ImageRunning(Item.target_))) {
+                case IndexImageStep::CloseUserInstance: return {PromotionStatus::Busy, {}, "update-index-user-running"};
+                case IndexImageStep::PlaceAside: IndexerAside = true; continue;
+                case IndexImageStep::Place: continue;
+                }
+            }
+            if (!ImageRunning(Item.target_)) continue;
+            return Stop(PromotionStatus::Busy);
+        }
+        // An accepted writable installation takes the same atomic placement as any portable copy: the new
+        // file belongs to this user, which its recorded acceptance covers (index-service-owner).
+        const auto PlaceAll = [&] { for (const auto* Item : Stale) Place(*Item, ProtectedService, IndexerAside && Item->name_ == "hc-indexd.exe"); };
         if (std::filesystem::exists(Root / L".update/active.json")) {
             // An elevated process never changes a transaction (update-contract.json elevatedInstall).
             if (Elevated()) return Stop(PromotionStatus::Pending);

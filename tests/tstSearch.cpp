@@ -19,6 +19,9 @@
 #include <QTreeWidget>
 #include <QDialog>
 #include <QLabel>
+#include <QComboBox>
+#include "UniqueLibs/indexEngine.hpp"
+#include "UniqueLibs/indexFolderSizes.hpp"
 
 using namespace hc::storage;
 class SearchTests : public QObject {
@@ -98,6 +101,39 @@ private slots:
         Cancelled.Start("검색", "starts", 50, QCoreApplication::applicationFilePath());
         QTRY_VERIFY_WITH_TIMEOUT(Appended > 0, 5000); Cancelled.Cancel(); const auto Before = Appended;
         QTest::qWait(250); QCOMPARE(Appended, Before); QVERIFY(!Cancelled.Running());
+    }
+    void nativeIndexConsumers() {
+        using namespace hc::index;
+        IndexClient Client;
+        if (Client.Request(Message::Ping)) QSKIP("The product instance is already in use");
+        QTemporaryDir Source, Data;
+        QVERIFY(Source.isValid() && Data.isValid());
+        QVERIFY(QDir(Source.path()).mkdir("nested"));
+        QFile File(Source.filePath("nested/item.txt"));
+        QVERIFY(File.open(QIODevice::WriteOnly)); QCOMPARE(File.write("abc"), 3); File.close();
+        QProcess Server;
+        Server.start(QCoreApplication::applicationDirPath() + "/hc-indexd.exe", {"user", "--root", Source.path(), "--data", Data.path()});
+        QVERIFY(Server.waitForStarted());
+        QTRY_VERIFY_WITH_TIMEOUT(ReadyForSearch(Client, Source.path()), 10000);
+        auto Reader = MakeNativeReadProvider(LocatorKind::Local);
+        for (const auto& Engine : {QString("auto"), QString("hcindex")}) {
+            hc::search::EverythingSession Session(nullptr, Reader, {});
+            int Rows = 0;
+            Session.append_ = [&](auto Items) { Rows += int(Items.size()); };
+            Session.Start("item", "starts", 50, {}, Engine);
+            QTRY_VERIFY_WITH_TIMEOUT(!Session.Running(), 5000);
+            QCOMPARE(Rows, 1);
+        }
+        EntrySnapshot Target;
+        Target.name_ = "nested";
+        const auto Sizes = hc::folders::NativeSizes(Source.path(), {Target}, {});
+        QVERIFY(Sizes && Sizes->value("nested") == 3);
+        auto Scope = hc::search::MakeHcIndexSearch(Reader)->Search({{LocatorKind::Local, Source.path().toStdString()}}, hc::search::Compile("ext:txt").Value());
+        QVERIFY(Scope.HasValue());
+        auto Page = Scope.Value()->Next(10, {}).get();
+        QVERIFY(Page.HasValue()); QCOMPARE(Page.Value().matches_.size(), size_t(1));
+        QVERIFY(Client.Request(Message::Shutdown));
+        QVERIFY(Server.waitForFinished());
     }
     void everythingStreamProtocolFailure() {
         QTemporaryDir Dir; QFile Fixture(Dir.filePath("input.json")); QVERIFY(Fixture.open(QIODevice::WriteOnly));
@@ -232,6 +268,12 @@ private slots:
         QWidget Parent; bool Activated = false;
         hc::search::Show(&Parent, Provider, Root, {}, [&](const auto&) { Activated = true; });
         auto* Dialog = Parent.findChild<QDialog*>("hc.searchDialog"); QVERIFY(Dialog);
+        auto* Engine = Dialog->findChild<QComboBox*>("hc.search.engine");
+        QVERIFY(Engine);
+        for (const auto* Choice : {"auto", "hcindex", "everything", "direct"}) QVERIFY(Engine->findData(Choice) >= 0);
+        QCOMPARE(hc::index::SearchEngine({{"engine", "index"}}), QString("hcindex"));
+        QCOMPARE(hc::index::SearchEngine({{"indexEngine", "everything"}, {"engine", "index"}}), QString("everything"));
+        Engine->setCurrentIndex(Engine->findData("direct"));
         Dialog->findChild<QLineEdit*>("hc.search.query")->setText("ext:txt");
         auto* Start = Dialog->findChild<QPushButton*>("hc.search.start"); Start->click();
         auto* Results = Dialog->findChild<QTreeWidget*>("hc.search.results");

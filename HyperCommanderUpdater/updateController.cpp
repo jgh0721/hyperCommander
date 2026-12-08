@@ -4,10 +4,12 @@
 #include "updateArchive.hpp"
 #include "updateMessages.hpp"
 #include "updatePromotion.hpp"
+#include "updateIndexService.hpp"
 #include "updateTransaction.hpp"
 #include "commonLibs/layout/productLayout.hpp"
 #include "UniqueLibs/settings/appSettings.hpp"
 #include "UniqueLibs/settings/updateSettings.hpp"
+#include "UniqueLibs/indexClient.hpp"
 #include "UniqueLibs/solTypeDefs_Ver.hpp"
 #include "UniqueLibs/qtMessageDialog.hpp"
 #include <QAction>
@@ -79,7 +81,7 @@ PromotionResult Promote(const Path& Root) {
     return Result;
 }
 // Runs the installed updater elevated for --promote and waits without blocking the window.
-PromotionResult PromoteElevated(const Path& Root, QWidget* Parent) {
+PromotionResult PromoteElevated(const Path& Root, HWND Parent, bool WaitForExit = false) {
     PromotionResult Result{PromotionStatus::Failed};
     const auto Helper = Root / L"HyperCommanderUpdater.exe";
     try { VerifyProductSignature(Helper); } catch (const std::exception& Error) { Result.error_ = Error.what(); return Result; }
@@ -87,21 +89,60 @@ PromotionResult PromoteElevated(const Path& Root, QWidget* Parent) {
     auto Folder = Root.wstring(); if (Folder.ends_with(L'\\')) Folder += L'\\';
     const auto Parameters = L"--promote \"" + Folder + L"\"";
     SHELLEXECUTEINFOW Info{sizeof(Info)}; Info.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC;
-    Info.hwnd = Parent ? HWND(Parent->window()->winId()) : nullptr; Info.lpVerb = L"runas";
+    Info.hwnd = Parent; Info.lpVerb = L"runas";
     Info.lpFile = Helper.c_str(); Info.lpParameters = Parameters.c_str(); Info.lpDirectory = Root.c_str(); Info.nShow = SW_HIDE;
     if (!ShellExecuteExW(&Info) || !Info.hProcess) {
         Result.win32_ = GetLastError(); Result.error_ = Result.win32_ == ERROR_CANCELLED ? "update-promote-elevation-cancelled" : "update-promote-elevation"; return Result;
     }
     const auto Close = qScopeGuard([&] { CloseHandle(Info.hProcess); });
-    QEventLoop Loop; QTimer Poll; QElapsedTimer Elapsed; Elapsed.start();
-    QObject::connect(&Poll, &QTimer::timeout, &Loop, [&] { if (WaitForSingleObject(Info.hProcess, 0) != WAIT_TIMEOUT || Elapsed.elapsed() >= 120000) Loop.quit(); });
-    Poll.start(50); Loop.exec(QEventLoop::ExcludeUserInputEvents);
+    if (WaitForExit) {
+        if (WaitForSingleObject(Info.hProcess, INFINITE) != WAIT_OBJECT_0) {
+            Result.error_ = "update-promote-elevation-wait"; return Result;
+        }
+    } else {
+        QEventLoop Loop; QTimer Poll; QElapsedTimer Elapsed; Elapsed.start();
+        QObject::connect(&Poll, &QTimer::timeout, &Loop, [&] {
+            if (WaitForSingleObject(Info.hProcess, 0) != WAIT_TIMEOUT || Elapsed.elapsed() >= 120000) Loop.quit();
+        });
+        Poll.start(50); Loop.exec(QEventLoop::ExcludeUserInputEvents);
+    }
     DWORD Code = STILL_ACTIVE;
     if (!GetExitCodeProcess(Info.hProcess, &Code) || Code == STILL_ACTIVE) { Result.error_ = "update-promote-elevation-timeout"; return Result; }
     if (Code == 0) { Result.status_ = PromotionStatus::Done; return Result; }
     if (Code >= 11 && Code <= 14) Result.status_ = PromotionStatus(Code - 10);
     Result.error_ = "update-promote-elevated: exit=" + std::to_string(Code);
     return Result;
+}
+
+// Waits for blocking service control work without freezing the window.
+PromotionResult RunResponsive(std::function<PromotionResult()> Work)
+{
+    QFutureWatcher<PromotionResult> Watcher;
+    QEventLoop Loop;
+    QObject::connect(&Watcher, &QFutureWatcher<PromotionResult>::finished, &Loop, &QEventLoop::quit);
+    Watcher.setFuture(QtConcurrent::run(std::move(Work)));
+    if (!Watcher.isFinished()) Loop.exec(QEventLoop::ExcludeUserInputEvents);
+    return Watcher.result();
+}
+
+PromotionResult PrepareIndexer(const Path& Root, QWidget* Window, PromotionResult Result)
+{
+    if (Result.error_ == "update-index-user-running") {
+        hc::index::IndexClient Client(hc::index::UserPipeName());
+        if (Client.Request(hc::index::Message::Shutdown)) return Promote(Root);
+        return Result;
+    }
+    // 위험 동의로 등록한 쓰기 가능 설치: 일반 권한으로 128 정지 → 일반 파일 교체 → 재시작.
+    if (Result.error_ == "update-index-service-stop")
+        return RunResponsive([Root] { return UpdateStoppedIndexService(Root, [Root] { return Promote(Root); }); });
+    if (Result.error_ != "update-index-service-elevation") return Result;
+    if (hc::ui::MessageDialog::question(Window, QObject::tr("파일 색인기 업데이트"),
+        QObject::tr("색인 서비스의 새 버전이 준비되었습니다. 서비스를 잠시 중지하고 관리자 권한으로 설치하시겠습니까?")) != QMessageBox::Yes)
+        return Result;
+    const HWND Parent = Window ? HWND(Window->window()->winId()) : nullptr;
+    return RunResponsive([Root, Parent] {
+        return UpdateStoppedIndexService(Root, [&] { return PromoteElevated(Root, Parent, true); });
+    });
 }
 }
 bool PrepareRootFiles(const QString& Program, QWidget* Parent) {
@@ -110,10 +151,11 @@ bool PrepareRootFiles(const QString& Program, QWidget* Parent) {
     QApplication::setOverrideCursor(Qt::WaitCursor);
     auto Result = Promote(Root);
     QApplication::restoreOverrideCursor();
+    Result = PrepareIndexer(Root, Parent, std::move(Result));
     if (Result.status_ == PromotionStatus::Failed && Result.win32_ == ERROR_ACCESS_DENIED
         && hc::ui::MessageDialog::question(Parent, QObject::tr("HyperCompare"), QObject::tr("설치 폴더에 쓸 권한이 없어 HyperCompare를 설치 폴더로 옮기지 못했습니다.\n"
             "관리자 권한으로 HyperCommanderUpdater를 실행해 옮기시겠습니까?")) == QMessageBox::Yes) {
-        Result = PromoteElevated(Root, Parent);
+        Result = PromoteElevated(Root, Parent ? HWND(Parent->window()->winId()) : nullptr);
         // The non-elevated check confirms the result and records it for later launches.
         if (Result.status_ == PromotionStatus::Done) Result = Promote(Root);
     }
@@ -151,9 +193,21 @@ UpdateController::UpdateController(QWidget* Window, std::function<bool()> CanRes
     // start, also while this update still awaits its health check.
     QTimer::singleShot(1500, this, [this] {
         const auto Root = root_;
-        auto* Watcher = new QFutureWatcher<void>(this);
-        connect(Watcher, &QFutureWatcher<void>::finished, Watcher, &QObject::deleteLater);
-        Watcher->setFuture(QtConcurrent::run([Root] { Promote(Native(Root)); }));
+        auto* Watcher = new QFutureWatcher<PromotionResult>(this);
+        connect(Watcher, &QFutureWatcher<PromotionResult>::finished, this, [this, Root, Watcher] {
+            auto Result = Watcher->result();
+            Watcher->deleteLater();
+            if (Result.error_ != "update-index-user-running" && Result.error_ != "update-index-service-elevation"
+                && Result.error_ != "update-index-service-stop") return;
+            Result = PrepareIndexer(Native(Root), window_, std::move(Result));
+            if (Result.status_ == PromotionStatus::Failed) fail(Text(Result.error_));
+        });
+        Watcher->setFuture(QtConcurrent::run([Root] {
+            auto Result = Promote(Native(Root));
+            // A writable installation's service stopped for the full update starts again after the promotion.
+            if (RestartIndexServiceAfterUpdate(Native(Root))) qCInfo(promoteLog) << "restarted the index service after the update";
+            return Result;
+        }));
     });
     QTimer::singleShot(10000, this, &UpdateController::checkAutomatically);
     auto* Automatic = new QTimer(this); Automatic->setObjectName("hc.update.schedule");
@@ -406,15 +460,46 @@ void UpdateController::offer() {
     if (Box.clickedButton() == Accept) {
         automatic_ = false;
         if (!ready_) { download(); return; }
+        const auto Root = Native(root_);
+        bool ServiceStopped = false;
+        // A refused update must not leave the writable installation's service stopped.
+        const auto RestartService = [&] {
+            if (ServiceStopped) RunResponsive([Root] { RestartIndexServiceAfterUpdate(Root); return PromotionResult{}; });
+            ServiceStopped = false;
+        };
         try {
-            if (!canRestart_() || OtherProductProcesses(Native(root_), 0, ProductProcessCheck::BeforeRestart)) {
+            const bool Ready = canRestart_();
+            if (Ready) {
+                // The user pipe belongs to this profile and installation. Service control is separate.
+                hc::index::IndexClient Client(hc::index::UserPipeName());
+                if (Client.Request(hc::index::Message::Ping)) {
+                    Require(Client.Request(hc::index::Message::Shutdown).has_value(), "update-close-product-processes");
+                }
+                // The SYSTEM service of a writable installation keeps product DLLs loaded, and the evbridge it
+                // launched in this session runs from this installation, so the process check below would always
+                // refuse. Stop it with code 128 first (the service ends its bridges before reporting STOPPED);
+                // the restarted HC starts it again from the HKCU marker.
+                const auto Stopped = RunResponsive([Root] {
+                    PromotionResult Outcome;
+                    try { if (!StopWritableIndexServiceForUpdate(Root)) Outcome.status_ = PromotionStatus::Pending; }
+                    catch (const std::exception& Error) { Outcome = {PromotionStatus::Failed, {}, Error.what()}; }
+                    return Outcome;
+                });
+                if (Stopped.status_ == PromotionStatus::Failed) throw std::runtime_error(Stopped.error_);
+                ServiceStopped = Stopped.status_ == PromotionStatus::Done;
+            }
+            if (!Ready || OtherProductProcesses(Root, 0, ProductProcessCheck::BeforeRestart)) {
+                RestartService();
                 hc::ui::MessageDialog(QMessageBox::Information, tr("업데이트"), tr("파일 작업·명령 실행을 마치고 다른 HyperCommander·편집기·플러그인 창을 닫으십시오.\n업데이트는 아직 적용되지 않았습니다. 정보창에서 ‘업데이트 확인’을 다시 선택하십시오."), QMessageBox::Ok, window_).exec(); return;
             }
-        } catch (const std::exception& Error) { fail(Error.what()); return; }
+        } catch (const std::exception& Error) { RestartService(); fail(Error.what()); return; }
         restartRequested_ = true;
         // The viewer host retries close after its background work drains. That
         // retry must still reach LaunchPending instead of becoming a normal exit.
-        if (!window_->close() && !window_->property("hc.viewer.closePending").toBool()) restartRequested_ = false;
+        if (!window_->close() && !window_->property("hc.viewer.closePending").toBool()) {
+            restartRequested_ = false;
+            RestartService();
+        }
     } else if (Skip && Box.clickedButton() == Skip) { if (!SaveOption("skippedVersion", Text(release_.version_))) fail(tr("건너뛰기 설정을 저장하지 못했습니다.")); }
 }
 void UpdateController::download() {

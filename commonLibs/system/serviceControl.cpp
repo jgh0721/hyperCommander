@@ -8,6 +8,7 @@
 #endif
 #include <Windows.h>
 #include <winsvc.h>
+#include <aclapi.h>
 
 #include <algorithm>
 #include <unordered_map>
@@ -432,6 +433,81 @@ uint32_t RestartServiceByName( const std::wstring& Name, uint32_t TimeoutMs )
         if( const auto Error = ControlServiceByName( Name, ServiceControl::Stop, {}, TimeoutMs / 2 ) )
             return Error;
     return ControlServiceByName( Name, ServiceControl::Start, {}, TimeoutMs / 2 );
+}
+
+namespace {
+DWORD GrantInteractiveStart( SC_HANDLE Service )
+{
+    PACL Existing = nullptr;
+    PSECURITY_DESCRIPTOR Descriptor = nullptr;
+    auto Error = GetSecurityInfo( Service, SE_SERVICE, DACL_SECURITY_INFORMATION, nullptr, nullptr, &Existing, nullptr, &Descriptor );
+    if( Error != ERROR_SUCCESS )
+        return Error;
+    const std::unique_ptr<void, decltype(&LocalFree)> FreeDescriptor( Descriptor, LocalFree );
+    if( !Existing || !IsValidAcl( Existing ) )
+        return ERROR_INVALID_ACL;
+    BYTE Interactive[SECURITY_MAX_SID_SIZE]{};
+    DWORD Size = sizeof( Interactive );
+    if( !CreateWellKnownSid( WinInteractiveSid, nullptr, Interactive, &Size ) )
+        return GetLastError();
+    EXPLICIT_ACCESSW Grant{};
+    Grant.grfAccessPermissions = SERVICE_START;
+    Grant.grfAccessMode = GRANT_ACCESS;
+    BuildTrusteeWithSidW( &Grant.Trustee, Interactive );
+    PACL Updated = nullptr;
+    Error = SetEntriesInAclW( 1, &Grant, Existing, &Updated );
+    if( Error != ERROR_SUCCESS )
+        return Error;
+    const std::unique_ptr<void, decltype(&LocalFree)> FreeAcl( Updated, LocalFree );
+    return SetSecurityInfo( Service, SE_SERVICE, DACL_SECURITY_INFORMATION, nullptr, nullptr, Updated, nullptr );
+}
+}
+
+uint32_t RegisterDelayedService( const std::wstring& Name, const std::wstring& DisplayName, const std::wstring& Command )
+{
+    ServiceHandle Manager( OpenSCManagerW( nullptr, nullptr, SC_MANAGER_CREATE_SERVICE ) );
+    if( !Manager ) return GetLastError();
+    ServiceHandle Service( CreateServiceW( Manager.value, Name.c_str(), DisplayName.c_str(),
+        SERVICE_CHANGE_CONFIG | READ_CONTROL | WRITE_DAC | DELETE, SERVICE_WIN32_OWN_PROCESS, SERVICE_DISABLED,
+        SERVICE_ERROR_NORMAL, Command.c_str(), nullptr, nullptr, nullptr, nullptr, nullptr ) );
+    if( !Service ) return GetLastError();
+    DWORD Error = ERROR_SUCCESS;
+    if( !ChangeServiceConfigW( Service.value, SERVICE_NO_CHANGE, SERVICE_AUTO_START, SERVICE_NO_CHANGE,
+        nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr ) )
+        Error = GetLastError();
+    SERVICE_DELAYED_AUTO_START_INFO Delayed{ TRUE };
+    if( !Error && !ChangeServiceConfig2W( Service.value, SERVICE_CONFIG_DELAYED_AUTO_START_INFO, &Delayed ) )
+        Error = GetLastError();
+    if( !Error ) Error = GrantInteractiveStart( Service.value );
+    if( Error && !DeleteService( Service.value ) )
+        return GetLastError();
+    return Error;
+}
+
+uint32_t RemoveMatchingService( const std::wstring& Name, const std::wstring& Command )
+{
+    ServiceHandle Manager( OpenSCManagerW( nullptr, nullptr, SC_MANAGER_CONNECT ) );
+    if( !Manager ) return GetLastError();
+    ServiceHandle Service( OpenServiceW( Manager.value, Name.c_str(), SERVICE_QUERY_CONFIG | SERVICE_QUERY_STATUS | SERVICE_STOP | DELETE ) );
+    if( !Service ) return GetLastError();
+    DWORD Size = 0;
+    if( QueryServiceConfigW( Service.value, nullptr, 0, &Size ) || GetLastError() != ERROR_INSUFFICIENT_BUFFER )
+        return ERROR_INVALID_DATA;
+    std::vector<BYTE> Buffer( Size );
+    const auto Config = reinterpret_cast<QUERY_SERVICE_CONFIGW*>( Buffer.data() );
+    if( !QueryServiceConfigW( Service.value, Config, Size, &Size ) ) return GetLastError();
+    if( !Config->lpBinaryPathName || _wcsicmp( Command.c_str(), Config->lpBinaryPathName ) != 0 )
+        return ERROR_SERVICE_NOT_IN_EXE;
+    SERVICE_STATUS Status{};
+    if( !QueryServiceStatus( Service.value, &Status ) ) return GetLastError();
+    if( Status.dwCurrentState != SERVICE_STOPPED ) {
+        if( Status.dwCurrentState != SERVICE_STOP_PENDING && !ControlService( Service.value, SERVICE_CONTROL_STOP, &Status ) ) {
+            const DWORD Error = GetLastError();
+            if( Error != ERROR_SERVICE_NOT_ACTIVE ) return Error;
+        }
+        if( const DWORD Error = WaitState( Service.value, SERVICE_STOPPED, 30000 ) ) return Error;
+    }
+    return DeleteService( Service.value ) ? ERROR_SUCCESS : GetLastError();
 }
 
 uint32_t ApplyServiceConfig( const std::wstring& Name, const ServiceConfigChange& Change )

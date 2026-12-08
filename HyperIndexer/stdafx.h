@@ -1,0 +1,9 @@
+﻿#pragma once
+#include <QCoreApplication>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QLocalServer>
+#include <QLocalSocket>
+#include <QTimer>
+#include <cstring>
+#include <cstdio>

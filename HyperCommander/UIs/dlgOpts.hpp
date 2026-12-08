@@ -1,4 +1,5 @@
 ﻿#pragma once
+namespace hc::index { class IndexOptions; }
 
 #include "cmnTypeDefs_Opts.hpp"
 #include "cmnUiUtils.hpp"
@@ -117,5 +118,6 @@ private:
     QCheckBox* explorerDefaultIcons_ = nullptr;
     QCheckBox* iconOverlays_ = nullptr;
     QButtonGroup* directoryStyles_ = nullptr;
+    hc::index::IndexOptions* indexOptions_ = nullptr;
     QPluginManagementPage* pluginManagement_ = nullptr;
 };

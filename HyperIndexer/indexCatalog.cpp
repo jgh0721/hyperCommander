@@ -1,0 +1,415 @@
+﻿#include "stdafx.h"
+#include "indexCatalog.hpp"
+#include "journal/directoryWatch.hpp"
+#include "indexLog.hpp"
+#include <QCryptographicHash>
+#include "query/nameOrder.hpp"
+#include <QDir>
+#include <QFileInfo>
+#include <QStorageInfo>
+#include <QThread>
+#include <QElapsedTimer>
+#include <queue>
+#include <winioctl.h>
+
+namespace hc::index
+{
+    namespace
+    {
+        void LogState(const QString& Data, const QString& Level, const QString& Root, const QString& State)
+        {
+            if (Level == "off" || (Level == "error" && State != "error" && State != "stale")) return;
+            AppendIndexLog(Data, QJsonObject{{"volume", Root.left(2)}, {"state", State}});
+        }
+        bool Within(const QString& Path, const QString& Root)
+        {
+            if (Path.isEmpty()) return false;
+            if (Path.compare(Root, Qt::CaseInsensitive) == 0) return true;
+            return Path.startsWith(Root.endsWith('/') ? Root : Root + '/', Qt::CaseInsensitive);
+        }
+    }
+
+    void VolumeView::Apply(const QList<DeltaRecord>& Records)
+    {
+        for (const auto& Record : Records) {
+            const auto Base = base_->Find(Record.id_);
+            for (const auto I : Base) hidden_.insert(I);
+            if (!Record.row_ && Base.empty()) changes_.remove(Record.id_);
+            else changes_.insert(Record.id_, Record.row_);
+        }
+        sorted_.clear();
+        for (const auto& Value : std::as_const(changes_)) if (Value) sorted_.append(*Value);
+        std::sort(sorted_.begin(), sorted_.end(), [](const SearchRow& A, const SearchRow& B) {
+            return order::FullName(A.path_, B.path_) < 0;
+        });
+    }
+    std::optional<quint64> VolumeView::Folder(const QString& Path) const
+    {
+        auto Bytes = base_->FolderSize(Path);
+        if (!Bytes) return {};
+        const auto Target = QDir::cleanPath(QDir::fromNativeSeparators(Path));
+        for (const auto I : hidden_) {
+            const auto Old = base_->Row(I);
+            if (Within(Old.path_, Target)) *Bytes -= std::min(*Bytes, Old.size_);
+        }
+        for (const auto& Row : sorted_) if (Within(Row.path_, Target)) *Bytes += Row.size_;
+        return Bytes;
+    }
+
+    IndexCatalog::~IndexCatalog() { stop(); }
+    void IndexCatalog::stop()
+    {
+        {
+            std::lock_guard Lock(mutex_);
+            stopping_ = true;
+            for (const auto Event : journalWakes_) if (Event) SetEvent(Event);
+        }
+        wake_.notify_all();
+        builder_.waitForDone();
+        std::shared_ptr<ContentIndex> Old;
+        {
+            std::lock_guard Lock(mutex_);
+            for (const auto Event : journalWakes_) if (Event) CloseHandle(Event);
+            journalWakes_.clear();
+            Old.swap(content_);
+        }
+    }
+    void IndexCatalog::Reconfigure(const QJsonObject& Config)
+    {
+        stop();
+        Start(explicitRoots_, data_, Config);
+    }
+    void IndexCatalog::Start(const QStringList& Requested, const QString& Data, const QJsonObject& Config)
+    {
+        explicitRoots_ = Requested;
+        data_ = Data;
+        config_ = Config;
+        const auto Options = Config["volumes"].toObject();
+        auto Roots = Requested;
+        if (Roots.empty()) {
+            const auto Include = Options["include"].toArray().toVariantList();
+            const auto Exclude = Options["exclude"].toArray().toVariantList();
+            for (const auto& Root : LocalRoots(Options["removable"].toBool())) {
+                const auto Guid = VolumeId(Root);
+                if (!Exclude.contains(Guid) && (Options["auto"].toBool() || Include.contains(Guid))) Roots.append(Root);
+            }
+        }
+        std::lock_guard Lock(mutex_);
+        const auto Content = Config["content"].toObject();
+        if (Content["enabled"].toBool()) {
+            content_ = std::make_shared<ContentIndex>(Data, Content);
+            content_->Refresh();
+        }
+        states_ = {};
+        rebuilds_.clear();
+        volumes_.clear();
+        stopping_ = false;
+        for (const auto& Root : Roots) states_.append(QJsonObject{{"root", Root}, {"state", "building"}});
+        volumes_.resize(Roots.size());
+        for (qsizetype I = 0; I < Roots.size(); ++I) journalWakes_.push_back(CreateEventW(nullptr, FALSE, FALSE, nullptr));
+        builder_.setThreadPriority(Config["initialPriority"] == "normal" ? QThread::NormalPriority : QThread::LowPriority);
+        builder_.setMaxThreadCount(std::max(1, int(Roots.size())));
+        for (qsizetype I = 0; I < Roots.size(); ++I)
+            builder_.start([this, I, Root = QDir::cleanPath(Roots[I]), Data] { track(I, Root, Data); });
+    }
+    void IndexCatalog::track(qsizetype Slot, const QString& Root, const QString& Data)
+    {
+        QString Guid;
+        bool Reconnected = false;
+        while (!stopping_) {
+            const auto Current = VolumeId(Root);
+            if (Guid.isEmpty()) Guid = Current;
+            if (!Current.isEmpty() && Guid == Current)
+                trackMounted(Slot, Root, Data, Guid, Reconnected);
+            if (stopping_) return;
+            std::unique_lock Lock(mutex_);
+            volumes_[Slot].reset();
+            if (Current.isEmpty() || VolumeId(Root) != Guid) {
+                states_[Slot] = QJsonObject{{"root", Root}, {"volume", Guid}, {"state", "offline"}};
+                Reconnected = true;
+            }
+            wake_.wait_for(Lock, std::chrono::seconds(1), [&] { return stopping_.load(); });
+        }
+    }
+
+    void IndexCatalog::trackMounted(qsizetype Slot, const QString& Root, const QString& Data, const QString& Guid, bool Reconnected)
+    {
+        const auto Scope = Root.size() <= 3 ? QString{} : "-" + QString::fromLatin1(QCryptographicHash::hash(Root.mid(2).toCaseFolded().toUtf8(), QCryptographicHash::Sha256).toHex().left(24));
+        const auto Rules = config_.value("exclude").toArray();
+        const auto Signature = QCryptographicHash::hash(QJsonDocument(Rules).toJson(QJsonDocument::Compact)
+            + QByteArray::number(int(config_["hiddenAndSystem"].toBool())), QCryptographicHash::Sha256).toHex().left(16);
+        const auto Prefix = QDir(Data).filePath("vol-" + Guid + Scope + "-" + QString::fromLatin1(Signature));
+        const auto File = [&](quint64 Generation) { return Prefix + "-g" + QString::number(Generation) + ".hcix"; };
+        QStringList Exclude{QDir::cleanPath(Data)};
+        for (const auto& Rule : Rules) Exclude.append(QDir::fromNativeSeparators(Rule.toString()));
+        const ScopeRules Filter(Exclude, config_["hiddenAndSystem"].toBool(), unsigned(config_["threads"].toInt()));
+        const auto Tracking = config_["tracking"].toObject();
+        auto Delay = std::chrono::milliseconds(Tracking["refsActiveMs"].toInt());
+        const auto Wait = [&] {
+            std::unique_lock Lock(mutex_);
+            wake_.wait_for(Lock, Delay, [&] { return stopping_.load() || rebuilds_.contains(Root); });
+        };
+        DeltaFile Log(Prefix + ".hcj");
+        ChangeJournal Journal(Root, service_, Tracking["ntfsWait"].toBool(), journalWakes_[Slot]);
+        Checkpoint Point{};
+        auto View = std::make_shared<VolumeView>();
+        const auto FileSystem = QString::fromLatin1(QStorageInfo(Root).fileSystemType());
+        bool Ready = false;
+        const auto Publish = [&](const QString& State) {
+            Ready = State == "ready";
+            std::lock_guard Lock(mutex_);
+            if (states_[Slot].toObject()["state"] != State) LogState(Data, config_["log"].toObject()["level"].toString(), Root, State);
+            states_[Slot] = QJsonObject{{"root", Root}, {"volume", Guid}, {"state", State}, {"generation", qint64(Point.generation_)},
+                {"filesystem", FileSystem}, {"collector", View->base_ ? View->base_->Collector() : QString{}},
+                {"segmentBytes", View->base_ ? QFileInfo(File(Point.generation_)).size() : 0},
+                {"tracking", Point.cursor_.id_ ? "usn" : "directory"}, {"entries", View->base_ ? qint64(View->base_->Count()) - View->hidden_.size() + View->sorted_.size() : 0}};
+            volumes_[Slot] = View;
+        };
+        if (Guid.isEmpty()) { Publish("error"); return; }
+        auto Position = Journal.Position();
+        QList<DeltaRecord> Saved;
+        if (Log.Load(Point, Saved) && !Reconnected && Point.generation_ && Position && Point.cursor_.id_ == Position->id_
+            && Point.cursor_.next_ >= Position->first_ && Point.cursor_.next_ <= Position->next_) {
+            auto Base = std::make_shared<NameIndex>();
+            if (Base->Open(File(Point.generation_), Root)) {
+                View->base_ = std::move(Base);
+                View->Apply(Saved);
+                Publish("catching-up");
+            }
+        }
+        Saved.clear();
+        std::unique_ptr<DirectoryWatch> Watch;
+        QStringList Retired;
+        bool Rebuild = !View->base_;
+        bool Merge = false;
+        qint64 SavedUsn = Point.cursor_.next_;
+        QElapsedTimer LastSave;
+        LastSave.start();
+        while (!stopping_) {
+            if (VolumeId(Root) != Guid) return;
+            {
+                std::lock_guard Lock(mutex_);
+                if (rebuilds_.remove(Root)) { Rebuild = true; Merge = false; }
+            }
+            if (Rebuild || Merge) {
+                if (View->base_ && !Merge) Publish("stale");
+                Position = Journal.Position();
+                if (!Position) Watch = std::make_unique<DirectoryWatch>(Root, Exclude);
+                const auto Old = Point.generation_;
+                quint64 Generation = Old;
+                do { if (++Generation == 0) { Publish("error"); return; } } while (QFileInfo::exists(File(Generation)));
+                auto Base = std::make_shared<NameIndex>();
+                if (Merge && !View->base_->Compact(File(Generation), View->hidden_, View->changes_, stopping_)) {
+                    Merge = false;
+                    Rebuild = true;
+                    continue;
+                }
+                if ((!Merge && !NameIndex::Build(Root, File(Generation), Filter, stopping_, service_)) || !Base->Open(File(Generation), Root)) {
+                    Publish("error"); return;
+                }
+                Point = {Generation, Merge ? Point.cursor_ : Position.value_or(JournalPosition{})};
+                SavedUsn = Point.cursor_.next_;
+                if (!Log.Reset(Point)) { Publish("error"); return; }
+                View = std::make_shared<VolumeView>();
+                View->base_ = std::move(Base);
+                if (Old) Retired.append(File(Old));
+                if (Old && !Merge) {
+                    if (content_) content_->Refresh();
+                    emit Updated(Root, {}, true);
+                }
+                Rebuild = Merge = false;
+                Publish(Position ? "catching-up" : "ready");
+            }
+            for (qsizetype I = Retired.size(); I-- > 0;)
+                if (!QFileInfo::exists(Retired[I]) || QFile::remove(Retired[I])) Retired.removeAt(I);
+            if (!Point.cursor_.id_) {
+                Wait();
+                // If change notifications fail, leave the snapshot visibly stale.
+                if (!Watch || !Watch->Active()) { Publish("stale"); return; }
+                Rebuild = Watch->Changed() || Journal.Position().has_value();
+                continue;
+            }
+            const auto Before = Point.cursor_.next_;
+            QList<FileChange> Changes;
+            if (!Journal.Read(Point.cursor_, Changes, Ready)) { Rebuild = true; continue; }
+            QHash<FileKey, FileChange> Folded;
+            for (const auto& Change : Changes) {
+                auto& Item = Folded[Change.id_];
+                Item.id_ = Change.id_;
+                Item.attributes_ = Change.attributes_;
+                Item.reason_ |= Change.reason_;
+            }
+            QList<DeltaRecord> Delta;
+            for (const auto& Change : std::as_const(Folded)) {
+                const auto Existing = View->base_->Find(Change.id_);
+                const bool Known = !Existing.empty() || View->changes_.contains(Change.id_);
+                bool MultipleLinks = false;
+                auto Current = Journal.Current(Change.id_, MultipleLinks);
+                if (Current && (!Within(Current->path_, Root) || !Current->path_.compare(Root, Qt::CaseInsensitive)
+                    || Filter.Excludes(Current->path_, QFileInfo(Current->path_).fileName(), Current->attributes_, true))) Current.reset();
+                if (!Current && !Known) continue;
+                if (MultipleLinks || Existing.size() > 1 || (Change.attributes_ & FILE_ATTRIBUTE_DIRECTORY)) {
+                    if (Change.reason_ & (USN_REASON_FILE_CREATE | USN_REASON_FILE_DELETE | USN_REASON_RENAME_OLD_NAME
+                        | USN_REASON_RENAME_NEW_NAME | USN_REASON_HARD_LINK_CHANGE | USN_REASON_SECURITY_CHANGE)) { Rebuild = true; break; }
+                    if (Change.attributes_ & FILE_ATTRIBUTE_DIRECTORY) continue;
+                }
+                Delta.append({Change.id_, std::move(Current)});
+            }
+            if (Rebuild) continue;
+            if (!Delta.empty()) {
+                if (!Log.Append(Point.cursor_.next_, Delta)) { Publish("error"); return; }
+                {
+                    QStringList Paths;
+                    for (const auto& Record : Delta) {
+                        for (const auto I : View->base_->Find(Record.id_)) Paths.append(View->base_->PathOf(I));
+                        const auto Previous = View->changes_.value(Record.id_);
+                        if (Previous) Paths.append(Previous->path_);
+                        if (Record.row_) Paths.append(Record.row_->path_);
+                    }
+                    if (content_) content_->Changed(Paths);
+                    emit Updated(Root, Paths, false);
+                }
+                auto New = std::make_shared<VolumeView>(*View);
+                New->Apply(Delta);
+                View = std::move(New);
+                SavedUsn = Point.cursor_.next_;
+                LastSave.restart();
+                Merge = View->changes_.size() >= config_["merge"].toObject()["deltaEntries"].toInt();
+            }
+            if (LastSave.elapsed() >= 60000 && SavedUsn != Point.cursor_.next_) {
+                if (!Log.Append(Point.cursor_.next_, {})) { Publish("error"); return; }
+                SavedUsn = Point.cursor_.next_;
+                LastSave.restart();
+            }
+            const auto End = Journal.Position();
+            Publish(End && End->id_ == Point.cursor_.id_ && End->next_ <= Point.cursor_.next_ ? "ready" : "catching-up");
+            Delay = std::chrono::milliseconds(Tracking[Changes.empty() ? "refsIdleMs" : "refsActiveMs"].toInt());
+            if (!Journal.WaitsForChanges() && (Before == Point.cursor_.next_ || Changes.empty())) Wait();
+        }
+        if (SavedUsn != Point.cursor_.next_) Log.Append(Point.cursor_.next_, {});
+    }
+    std::vector<std::shared_ptr<const VolumeView>> IndexCatalog::snapshot() const
+    {
+        std::lock_guard Lock(mutex_);
+        return volumes_;
+    }
+    bool IndexCatalog::RequestRebuild(const QString& Root)
+    {
+        std::lock_guard Lock(mutex_);
+        if (stopping_) return false;
+        for (qsizetype I = 0; I < states_.size(); ++I) {
+            const auto V = states_[I].toObject();
+            if (V["root"] == Root && (V["state"] == "ready" || V["state"] == "catching-up")) {
+                rebuilds_.insert(Root);
+                if (journalWakes_[I]) SetEvent(journalWakes_[I]);
+                wake_.notify_all();
+                return true;
+            }
+        }
+        return false;
+    }
+
+    bool IndexCatalog::RefreshContent()
+    {
+        std::lock_guard Lock(mutex_);
+        if (!content_) return false;
+        content_->Refresh();
+        return true;
+    }
+
+    QJsonObject IndexCatalog::Stats() const
+    {
+        std::lock_guard Lock(mutex_);
+        return {{"volumes", states_}, {"data", data_}, {"content", content_ ? content_->Status() : QJsonObject{{"state", "disabled"}}}};
+    }
+    std::optional<SearchPage> IndexCatalog::SearchContent(const SearchRequest& Request, const std::atomic_bool& Stop) const
+    {
+        if (service_) return {};
+        std::shared_ptr<ContentIndex> Content;
+        {
+            std::lock_guard Lock(mutex_);
+            Content = content_;
+        }
+        return Content ? Content->Search(Request, Stop) : std::nullopt;
+    }
+
+    void NameCursor::advance(size_t SourceIndex, bool Delta, const std::atomic_bool& Stop)
+    {
+        auto& Source = sources_[SourceIndex];
+        const auto& Selection = Source.selection_;
+        const auto& Index = *Source.view_->base_;
+        const auto Order = Selection.orderedRows_.empty() ? Index.Sorted(request_.sort_) : std::span<const quint32>(Selection.orderedRows_);
+        auto& At = Delta ? Source.deltaAt_ : Source.baseAt_;
+        const qsizetype Count = Delta ? Selection.delta_.size() : qsizetype(Order.size());
+        while (At < Count && !Stop) {
+            const auto Rank = request_.descending_ ? Count - 1 - At : At;
+            ++At;
+            if (Delta) { heads_.push({SourceIndex, true, Selection.delta_[Rank]}); return; }
+            if (Selection.nameRanks_ && !request_.descending_ && Rank % 8 == 0 && Rank + 8 <= Count
+                && !Selection.base_.bits()[Rank / 8]) { At += 7; continue; }
+            const auto I = Order[Rank];
+            if (I < Selection.base_.size() && Selection.base_.testBit(Selection.nameRanks_ ? Rank : I)) {
+                heads_.push({SourceIndex, false, Index.Row(I)});
+                return;
+            }
+        }
+    }
+
+    bool NameCursor::Build(const std::vector<std::shared_ptr<const VolumeView>>& Views, const std::atomic_bool& Stop,
+        const std::function<bool(const SearchRow&)>& Visible)
+    {
+        qsizetype Bytes = 0;
+        for (const auto& View : Views) {
+            if (Stop) return false;
+            if (!View || !View->base_) continue;
+            auto Selected = View->base_->Select(request_, Stop, View->hidden_, View->sorted_, Visible);
+            if (!Selected.count_) continue;
+            Bytes += (Selected.base_.size() + 7) / 8 + qsizetype(Selected.orderedRows_.capacity() * sizeof(quint32))
+                + Selected.delta_.capacity() * sizeof(SearchRow);
+            for (const auto& Row : Selected.delta_) Bytes += Row.path_.size() * sizeof(QChar);
+            if (Bytes > 32 * 1024 * 1024) return false;
+            total_ += Selected.count_;
+            sources_.push_back({View, std::move(Selected)});
+            advance(sources_.size() - 1, false, Stop);
+            advance(sources_.size() - 1, true, Stop);
+        }
+        return !Stop;
+    }
+
+    std::optional<SearchPage> NameCursor::Read(quint32 Offset, quint32 Limit, const std::atomic_bool& Stop,
+        const std::function<bool(const SearchRow&)>& Visible)
+    {
+        if (Offset < position_) return {};
+        SearchPage Page{total_};
+        if (Offset >= total_) return Page;
+        qsizetype Bytes = 20;
+        while (!heads_.empty() && Page.rows_.size() < Limit && !Stop) {
+            const auto Item = heads_.top();
+            if (position_ >= Offset) {
+                Bytes += 24 + Item.row_.path_.toUtf8().size();
+                if (Bytes > MaxPayload) break;
+                if (Visible && !Visible(Item.row_)) return {};
+                Page.rows_.append(Item.row_);
+            }
+            heads_.pop();
+            ++position_;
+            advance(Item.source_, Item.delta_, Stop);
+        }
+        return Stop ? std::nullopt : std::optional(std::move(Page));
+    }
+
+    SearchPage SearchVolumes(const std::vector<std::shared_ptr<const VolumeView>>& Views, const SearchRequest& Request,
+        const std::atomic_bool& Stop, const std::function<bool(const SearchRow&)>& Visible)
+    {
+        NameCursor Cursor(Request);
+        if (!Cursor.Build(Views, Stop, Visible)) return {};
+        return Cursor.Read(Request.offset_, Request.limit_, Stop).value_or(SearchPage{});
+    }
+    std::optional<quint64> IndexCatalog::Folder(const QString& Path) const
+    {
+        for (const auto& View : snapshot()) {
+            if (View && View->base_) if (const auto Size = View->Folder(Path)) return Size;
+        }
+        return {};
+    }
+}

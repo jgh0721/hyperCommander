@@ -1,3 +1,4 @@
 tools/js/vendor/*.js -text
 # Keep the fixed upstream bundle byte-identical, including whitespace inside JS literals.
 tools/js/vendor/office-engine-0.20.0.js -diff
+translations/*.ts text eol=lf

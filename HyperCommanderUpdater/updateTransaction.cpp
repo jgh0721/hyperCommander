@@ -354,7 +354,7 @@ bool OtherProductProcesses(const Path& Root, unsigned IgnorePid, ProductProcessC
         else if (Same(Entry.szExeFile, L"HyperCommander.exe") || Same(Entry.szExeFile, L"HyperCommanderAdmin.exe") || Same(Entry.szExeFile, L"HyperEditor.exe")) return true;
     } while (Process32NextW(Snapshot.value_, &Entry)); return false;
 }
-bool ImageRunning(const Path& File) {
+bool ImageRunning(const Path& File, bool IncludeUnqueryable) {
     Handle Snapshot; Snapshot.value_ = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0); Require(Snapshot.value_ != INVALID_HANDLE_VALUE, "update-process-list");
     const auto Expected = File.lexically_normal().wstring(), Base = File.filename().wstring();
     PROCESSENTRY32W Entry{sizeof(Entry)};
@@ -366,7 +366,7 @@ bool ImageRunning(const Path& File) {
             if (Same(Path(LongName(std::wstring(Name, Size))).lexically_normal().wstring(), Expected)) return true;
         }
         // An image another account runs cannot be queried; its name decides.
-        else if (Same(Entry.szExeFile, Base)) return true;
+        else if (IncludeUnqueryable && Same(Entry.szExeFile, Base)) return true;
     } while (Process32NextW(Snapshot.value_, &Entry)); return false;
 }
 bool PlaceWithinTransaction(const Path& Root, const std::vector<RootCopy>& Copies, const std::function<void()>& Place) {

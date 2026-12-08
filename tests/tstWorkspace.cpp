@@ -1,5 +1,6 @@
 ﻿#include <QtTest>
 #include <QTemporaryDir>
+#include <algorithm>
 #include <QJsonDocument>
 #include <QJsonArray>
 #include "UniqueLibs/qtWorkspaceState.hpp"
@@ -172,9 +173,10 @@ private slots:
     }
     void realDirectoryNotification() {
         QTemporaryDir Directory; QtDirectoryTracker Tracker; Tracker.SetIntervals(10, 10000);
-        QSignalSpy Refresh(&Tracker, &QtDirectoryTracker::RefreshRequired); Tracker.SetLocation("local", Directory.path());
+        QSignalSpy Names(&Tracker, &QtDirectoryTracker::NamesChanged); Tracker.SetLocation("local", Directory.path());
         QFile File(Directory.filePath("new.txt")); QVERIFY(File.open(QIODevice::WriteOnly)); File.write("new"); File.close();
-        QTRY_VERIFY_WITH_TIMEOUT(!Refresh.isEmpty(), 3000);
+        QTRY_VERIFY_WITH_TIMEOUT(!Names.isEmpty(), 3000);
+        QVERIFY(Names.constFirst().constFirst().toStringList().contains("new.txt"));
     }
     void refreshFallbackAndSuspension() {
         QtDirectoryTracker Tracker; Tracker.SetIntervals(5, 30);
@@ -202,17 +204,24 @@ private slots:
         Tracker.SetIntervals(5, 30); Tracker.SetLocation("local", Directory.path());
         QVERIFY(Tracker.NotificationsAvailable()); QVERIFY(!Tracker.PollingActive());
         QSignalSpy Refresh(&Tracker, &QtDirectoryTracker::RefreshRequired);
+        QSignalSpy Names(&Tracker, &QtDirectoryTracker::NamesChanged);
+        const auto changed = [&](const QString& name) {
+            return std::any_of(Names.cbegin(), Names.cend(), [&](const auto& signal) {
+                return signal.constFirst().toStringList().contains(name);
+            });
+        };
         QVERIFY(File.open(QIODevice::Append)); File.write("more"); File.close();
-        QTest::qWait(120); QVERIFY(Refresh.isEmpty());
+        QTest::qWait(120); QVERIFY(Refresh.isEmpty()); QVERIFY(Names.isEmpty());
         QVERIFY(QFile::rename(File.fileName(), Directory.filePath("renamed.txt")));
-        QTRY_VERIFY(!Refresh.isEmpty()); Refresh.clear();
+        QTRY_VERIFY(changed("existing.txt") && changed("renamed.txt")); Names.clear();
         Settings.names = false; Settings.metadata = true; Tracker.Configure(Settings);
+        QTRY_VERIFY(!Refresh.isEmpty()); Refresh.clear();
         QFile Renamed(Directory.filePath("renamed.txt")); QVERIFY(Renamed.open(QIODevice::Append)); Renamed.write("metadata"); Renamed.close();
-        QTRY_VERIFY(!Refresh.isEmpty());
-        Tracker.SetLocation({}); Refresh.clear();
+        QTRY_VERIFY(changed("renamed.txt"));
+        Tracker.SetLocation({}); Refresh.clear(); Names.clear();
         Settings.excludedDrives = "X:;Y:"; Tracker.Configure(Settings);
         Tracker.SetLocation("excluded", {}, "X:/folder");
-        QVERIFY(!Tracker.PollingActive()); Tracker.Invalidate(); QTest::qWait(60); QVERIFY(Refresh.isEmpty());
+        QVERIFY(!Tracker.PollingActive()); Tracker.Invalidate(); QTest::qWait(60); QVERIFY(Refresh.isEmpty()); QVERIFY(Names.isEmpty());
         QVERIFY(Settings.Excludes("x:/folder")); QVERIFY(!Settings.Excludes("Z:/folder"));
         Settings.excludedDrives = "\\\\server\\share";
         QVERIFY(Settings.Excludes("\\\\SERVER\\share\\child")); QVERIFY(!Settings.Excludes("\\\\server\\share-other"));

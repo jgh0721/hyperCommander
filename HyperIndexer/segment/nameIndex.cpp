@@ -1,0 +1,645 @@
+﻿#include "stdafx.h"
+#include "nameIndex.hpp"
+#include "collect/mftCollector.hpp"
+#include "query/searchExpression.hpp"
+#include "UniqueLibs/koreanSearchPattern.hpp"
+#include "query/nameOrder.hpp"
+#include <QDir>
+#include <QFileInfo>
+#include <QtCore/qt_windows.h>
+#include <numeric>
+
+namespace hc::index
+{
+    namespace
+    {
+        template<typename T>
+        QByteArrayView Bytes(const std::vector<T>& Values)
+        {
+            return {reinterpret_cast<const char*>(Values.data()), qsizetype(Values.size() * sizeof(T))};
+        }
+
+        template<typename T>
+        bool Column(const SegmentFile& File, const char* Name, qsizetype Count, std::span<const T>& Out)
+        {
+            const auto View = File.Section(Name);
+            if (!File.Contains(Name) || View.size() % sizeof(T) || View.size() / qsizetype(sizeof(T)) != Count) return false;
+            Out = {reinterpret_cast<const T*>(View.data()), size_t(Count)};
+            return true;
+        }
+
+        QString CleanPath(const QString& Path)
+        {
+            return QDir::cleanPath(QDir::fromNativeSeparators(Path));
+        }
+    }
+
+    bool NameIndex::Build(const QString& Root, const QString& Destination, const ScopeRules& Exclude, const std::atomic_bool& Stop, bool RawNtfs)
+    {
+        CollectedTree Tree;
+        bool UsedMft = false;
+        if (RawNtfs) {
+            try { UsedMft = CollectNtfs(Root, Exclude, Tree, Stop); }
+            catch (const std::bad_alloc&) { Tree = {}; }
+        }
+        if (!UsedMft) {
+            Tree = {};
+            if (Stop || !CollectDirectory(Root, Exclude, Tree, Stop)) return false;
+        }
+        return Pack(Root, Destination, Tree, Stop, UsedMft ? "mft" : "directory");
+    }
+
+    bool NameIndex::Compact(const QString& Destination, const QSet<quint32>& Hidden,
+        const QHash<FileKey, std::optional<SearchRow>>& Changes, const std::atomic_bool& Stop) const
+    {
+        CollectedTree Tree;
+        Tree.skippedDirectories_ = complete_ ? 0 : 1;
+        std::vector<quint32> Remap(Count(), VolumeRoot);
+        QHash<QString, quint32> Folders{{root_, VolumeRoot}};
+        const auto Append = [&](QByteArrayView Name, quint32 Parent, FileKey Id, quint32 Attrs, quint64 Size, quint64 Modified) {
+            if (Name.isEmpty() || quint64(Tree.names_.size()) + Name.size() + 1 > UINT32_MAX || Tree.entries_.size() >= VolumeRoot) return false;
+            Tree.entries_.push_back({Parent, quint32(Tree.names_.size()), Attrs, Size, Modified, Id});
+            Tree.names_.append(Name).append('\0');
+            return true;
+        };
+        for (quint32 I = 0; I < Count(); ++I) {
+            if (Stop) return false;
+            if (Hidden.contains(I)) continue;
+            const auto Parent = parents_[I];
+            if (Parent != VolumeRoot && (Parent >= I || Remap[Parent] == VolumeRoot)) return false;
+            Remap[I] = quint32(Tree.entries_.size());
+            if (Attributes(I) & FILE_ATTRIBUTE_DIRECTORY) Folders.insert(PathOf(I), Remap[I]);
+            if (incomplete(I)) Tree.incomplete_.push_back(Remap[I]);
+            if (!Append(name(I), Parent == VolumeRoot ? VolumeRoot : Remap[Parent], id(I), Attributes(I), sizes_[I], modified_[I])) return false;
+        }
+        for (auto It = Changes.cbegin(); It != Changes.cend(); ++It) {
+            if (Stop) return false;
+            if (!It.value()) continue;
+            const auto& Row = *It.value();
+            const auto Parent = Folders.constFind(QFileInfo(Row.path_).path());
+            if (Parent == Folders.cend() || (Row.attributes_ & FILE_ATTRIBUTE_DIRECTORY)) return false;
+            if (!Append(order::Leaf(Row.path_).toUtf8(), Parent.value(), It.key(), Row.attributes_, Row.size_, Row.modified_)) return false;
+        }
+        return Pack(root_, Destination, Tree, Stop, collector_);
+    }
+
+    bool NameIndex::Pack(const QString& Root, const QString& Destination, CollectedTree& Tree,
+        const std::atomic_bool& Stop, const QString& Collector)
+    {
+        const auto Count = Tree.entries_.size();
+        std::vector<quint32> Offsets, Parents, Attrs, ByName(Count);
+        std::vector<quint64> Sizes, Modified, FolderSizes(Count, 0);
+        std::vector<FileKey> Ids;
+        Offsets.reserve(Count + 1); Parents.reserve(Count); Attrs.reserve(Count);
+        Sizes.reserve(Count); Modified.reserve(Count); Ids.reserve(Count);
+        for (const auto& Entry : Tree.entries_) {
+            Offsets.push_back(Entry.nameOffset_); Parents.push_back(Entry.parent_); Attrs.push_back(Entry.attributes_);
+            Sizes.push_back(Entry.size_); Modified.push_back(Entry.modified_); Ids.push_back(Entry.id_);
+        }
+        std::vector<DirectoryEntry>().swap(Tree.entries_);
+        Offsets.push_back(quint32(Tree.names_.size()));
+        quint64 TotalSize = 0;
+        std::vector<quint8> Incomplete(Count, 0);
+        for (const auto I : Tree.incomplete_) Incomplete[I] = 1;
+        for (size_t I = Count; I-- > 0;) {
+            const auto Size = (Attrs[I] & FILE_ATTRIBUTE_DIRECTORY) ? FolderSizes[I] : Sizes[I];
+            if (Parents[I] == VolumeRoot) TotalSize += Size;
+            else {
+                FolderSizes[Parents[I]] += Size;
+                Incomplete[Parents[I]] |= Incomplete[I];
+            }
+        }
+        std::iota(ByName.begin(), ByName.end(), 0u);
+        const auto GetName = [&](quint32 I) { return QString::fromUtf8(Tree.names_.constData() + Offsets[I], Offsets[I + 1] - Offsets[I] - 1); };
+        QHash<quint32, QString> ParentPaths;
+        const auto ParentPath = [&](quint32 Parent) -> QString {
+            if (Parent == VolumeRoot) return {};
+            const auto Cached = ParentPaths.constFind(Parent);
+            if (Cached != ParentPaths.cend()) return Cached.value();
+            QStringList Parts;
+            for (auto P = Parent; P != VolumeRoot; P = Parents[P]) Parts.prepend(GetName(P));
+            return ParentPaths.insert(Parent, Parts.join('/')).value();
+        };
+        // Assign one rank per parent directory so sorting files compares only integer keys.
+        std::vector<quint32> DirectoryIds = Parents;
+        std::sort(DirectoryIds.begin(), DirectoryIds.end());
+        DirectoryIds.erase(std::unique(DirectoryIds.begin(), DirectoryIds.end()), DirectoryIds.end());
+        for (const auto P : DirectoryIds) ParentPath(P);
+        std::sort(DirectoryIds.begin(), DirectoryIds.end(), [&](quint32 A, quint32 B) {
+            return order::Parent(ParentPaths.value(A), ParentPaths.value(B)) < 0;
+        });
+        std::vector<quint32> DirectoryRank(Count);
+        for (size_t I = 0; I < DirectoryIds.size(); ++I)
+            if (DirectoryIds[I] != VolumeRoot) DirectoryRank[DirectoryIds[I]] = quint32(I + 1);
+        const auto Rank = [&](quint32 I) { return Parents[I] == VolumeRoot ? 0u : DirectoryRank[Parents[I]]; };
+        QByteArray Keys;
+        std::vector<quint64> KeyOffsets;
+        KeyOffsets.reserve(Count + 1);
+        for (quint32 I = 0; I < Count; ++I) {
+            if (Stop) return false;
+            KeyOffsets.push_back(Keys.size());
+            const auto Key = order::Key(GetName(I));
+            if (Key.isEmpty()) return false;
+            Keys.append(Key);
+        }
+        KeyOffsets.push_back(Keys.size());
+        const auto KeyAt = [&](quint32 I) { return QByteArrayView(Keys).sliced(KeyOffsets[I], KeyOffsets[I + 1] - KeyOffsets[I]); };
+        std::sort(ByName.begin(), ByName.end(), [&](quint32 A, quint32 B) {
+            if (const int C = KeyAt(A).compare(KeyAt(B))) return C < 0;
+            if (Rank(A) != Rank(B)) return Rank(A) < Rank(B);
+            return QByteArrayView(Tree.names_).sliced(Offsets[A], Offsets[A + 1] - Offsets[A] - 1)
+                < QByteArrayView(Tree.names_).sliced(Offsets[B], Offsets[B + 1] - Offsets[B] - 1);
+        });
+        auto ByPath = ByName;
+        std::stable_sort(ByPath.begin(), ByPath.end(), [&](quint32 A, quint32 B) { return Rank(A) < Rank(B); });
+        ParentPaths.clear();
+        auto BySize = ByName, ByModified = ByName;
+        std::stable_sort(BySize.begin(), BySize.end(), [&](quint32 A, quint32 B) { return Sizes[A] < Sizes[B]; });
+        std::stable_sort(ByModified.begin(), ByModified.end(), [&](quint32 A, quint32 B) { return Modified[A] < Modified[B]; });
+        // Store each consecutive equal name and kind once in natural-name order.
+        // The row-to-run column preserves the parent-first row IDs used by the journal.
+        QByteArray Names;
+        std::vector<quint32> LetterMasks;
+        std::vector<quint32> RunOffsets, RunStarts, RowRun(Count), Folders, IncompleteRows;
+        std::vector<quint64> Trees, LowIds;
+        QBitArray DirectoryBits(Count);
+        QByteArrayView Previous;
+        bool PreviousFolder = false;
+        GramBuilder Grams;
+        for (size_t I = 0; I < Count; ++I) {
+            if (Stop) return false;
+            const auto Row = ByName[I];
+            const auto Value = QByteArrayView(Tree.names_).sliced(Offsets[Row], Offsets[Row + 1] - Offsets[Row] - 1);
+            const bool Folder = Attrs[Row] & FILE_ATTRIBUTE_DIRECTORY;
+            if (!I || Previous != Value || Folder != PreviousFolder) {
+                RunStarts.push_back(quint32(I));
+                RunOffsets.push_back(quint32(Names.size()));
+                Names.append(Value);
+                quint32 Letters = 0;
+                for (const char C : Value) {
+                    if (quint8(C) >= 128) { Letters = UINT32_MAX; break; }
+                    const auto Lower = C | 0x20;
+                    if (Lower >= 'a' && Lower <= 'z') Letters |= 1u << (Lower - 'a');
+                }
+                LetterMasks.push_back(Letters);
+                Previous = Value;
+                PreviousFolder = Folder;
+                Grams.Add(GetName(Row));
+            } else if (I % GramBlockSize == 0) Grams.Add(GetName(Row));
+            RowRun[Row] = quint32(RunStarts.size() - 1);
+            if (Folder) DirectoryBits.setBit(I);
+            if ((I + 1) % GramBlockSize == 0 || I + 1 == Count) Grams.FinishBlock(quint32(I / GramBlockSize));
+        }
+        RunStarts.push_back(quint32(Count));
+        RunOffsets.push_back(quint32(Names.size()));
+        const auto High = Count ? Ids.front().high_ : 0;
+        const bool CommonHigh = std::all_of(Ids.begin(), Ids.end(), [High](FileKey Id) { return Id.high_ == High; });
+        if (CommonHigh) LowIds.reserve(Count);
+        for (quint32 I = 0; I < Count; ++I) {
+            if (CommonHigh) LowIds.push_back(Ids[I].low_);
+            if (Incomplete[I]) IncompleteRows.push_back(I);
+            if (Attrs[I] & FILE_ATTRIBUTE_DIRECTORY) {
+                Folders.push_back(I);
+                Trees.push_back(FolderSizes[I]);
+            }
+        }
+        QByteArray RowRuns24;
+        if (RunStarts.size() <= 0x1000001) {
+            RowRuns24.resize(qsizetype(Count) * 3);
+            auto* Out = RowRuns24.data();
+            for (const auto Id : RowRun) {
+                *Out++ = char(Id); *Out++ = char(Id >> 8); *Out++ = char(Id >> 16);
+            }
+        }
+        std::vector<PostingRange> Dict;
+        QByteArray Postings;
+        if (!Grams.Pack(Dict, Postings)) return false;
+        std::vector<quint32> ById(Count);
+        std::iota(ById.begin(), ById.end(), 0u);
+        std::sort(ById.begin(), ById.end(), [&](quint32 A, quint32 B) { return Ids[A] < Ids[B]; });
+        std::vector<quint32> AttrValues;
+        std::vector<quint8> AttrCodes;
+        QHash<quint32, quint8> AttrMap;
+        AttrCodes.reserve(Count);
+        for (const auto Value : Attrs) {
+            auto It = AttrMap.constFind(Value);
+            if (It == AttrMap.cend()) {
+                if (AttrValues.size() == 256) { AttrCodes.clear(); break; }
+                It = AttrMap.insert(Value, quint8(AttrValues.size()));
+                AttrValues.push_back(Value);
+            }
+            AttrCodes.push_back(It.value());
+        }
+        // All byte values have a valid table slot, including when opening damaged data.
+        if (!AttrCodes.empty()) AttrValues.resize(256);
+        if (Stop) return false;
+        const auto Meta = QJsonDocument(QJsonObject{{"root", CleanPath(Root)}, {"volume", VolumeId(Root)},
+            {"collector", Collector}, {"nlsVersion", QString::number(order::KeyVersion())}, {"nameOrder", 2}, {"idHigh", QString::number(High)}, {"count", qint64(Count)}, {"totalSize", QString::number(TotalSize)},
+            {"skippedDirectories", qint64(Tree.skippedDirectories_)}}).toJson(QJsonDocument::Compact);
+        return SegmentFile::Write(Destination, {{"meta.json", Meta}, {"names.u8", Names}, {RowRuns24.isEmpty() ? "row.run" : "row.run24", RowRuns24.isEmpty() ? Bytes(RowRun) : QByteArrayView(RowRuns24)},
+            {"run.off", Bytes(RunOffsets)}, {"run.rank", Bytes(RunStarts)}, {"run.letters", Bytes(LetterMasks)}, {"dir.bits", {DirectoryBits.bits(), qsizetype((Count + 7) / 8)}},
+            {"post.dict", Bytes(Dict)}, {"post.dat", Postings}, {"parent.u32", Bytes(Parents)}, {"attrs.u32", AttrCodes.empty() ? Bytes(Attrs) : Bytes(AttrValues)}, {"attrs.code", Bytes(AttrCodes)}, {"size.u64", Bytes(Sizes)}, {"mtime.u64", Bytes(Modified)},
+            {"tree.u64", Bytes(Trees)}, {"folders", Bytes(Folders)}, {"incomplete.rows", Bytes(IncompleteRows)},
+            {CommonHigh ? "id.low" : "id128", CommonHigh ? Bytes(LowIds) : Bytes(Ids)}, {"idsort", Bytes(ById)}, {"sort.name", Bytes(ByName)},
+            {"sort.path", Bytes(ByPath)}, {"sort.size", Bytes(BySize)}, {"sort.mtime", Bytes(ByModified)}});
+    }
+
+    bool NameIndex::Open(const QString& File, const QString& CurrentRoot)
+    {
+        if (!file_.Open(File)) return false;
+        const auto MetaBytes = file_.Section("meta.json");
+        if (MetaBytes.size() > 65536) return false;
+        const auto Meta = QJsonDocument::fromJson(MetaBytes.toByteArray()).object();
+        const auto Layout = Meta.value("nameOrder").toInt();
+        if (Layout != 1 && Layout != 2) return false;
+        grouped_ = Layout == 2;
+        const auto Count = Meta.value("count").toInteger(-1);
+        if (Count < 0 || Count >= VolumeRoot || !file_.Contains("names.u8")) return false;
+        if (Meta.contains("nlsVersion") && Meta["nlsVersion"].toString().toULongLong() != order::KeyVersion()) return false;
+        const auto Volume = VolumeId(CurrentRoot);
+        if (Volume.isEmpty() || Volume != Meta.value("volume").toString()) return false;
+        root_ = CleanPath(CurrentRoot);
+        // A drive-letter change preserves identity, but a different subdirectory on that volume does not.
+        if (root_.mid(2).compare(Meta.value("root").toString().mid(2), Qt::CaseInsensitive)) return false;
+        collector_ = Meta.value("collector").toString();
+        complete_ = Meta.value("skippedDirectories").toInteger(-1) == 0;
+        totalSize_ = Meta.value("totalSize").toString().toULongLong();
+        names_ = file_.Section("names.u8");
+        postings_ = file_.Section("post.dat");
+        idLow_ = {}; ids_ = {};
+        if (grouped_) {
+            const auto Runs = file_.Section("run.rank").size() / qsizetype(sizeof(quint32));
+            const auto Dirs = file_.Section("folders").size() / qsizetype(sizeof(quint32));
+            const auto Incomplete = file_.Section("incomplete.rows").size() / qsizetype(sizeof(quint32));
+            rowRuns24_ = file_.Section("row.run24");
+            directoryBits_ = file_.Section("dir.bits");
+            letterMasks_ = {};
+            if (file_.Contains("run.letters") && !Column(file_, "run.letters", Runs - 1, letterMasks_)) return false;
+            if (Runs < 1 || Runs > Count + 1 || !Column(file_, "run.rank", Runs, runStarts_) || runStarts_.front() || runStarts_.back() != Count
+                || !Column(file_, "run.off", Runs, runOffsets_) || runOffsets_.front() || runOffsets_.back() != names_.size()
+                || (rowRuns24_.empty() ? !Column(file_, "row.run", Count, offsets_) : rowRuns24_.size() != Count * 3) || directoryBits_.size() != (Count + 7) / 8
+                || !Column(file_, "folders", Dirs, folders_) || !Column(file_, "tree.u64", Dirs, folderSizes_)
+                || !Column(file_, "incomplete.rows", Incomplete, incompleteRows_)) return false;
+            idHigh_ = Meta["idHigh"].toString().toULongLong();
+        } else if (!Column(file_, "names.off", Count + 1, offsets_) || offsets_.front() || offsets_.back() != names_.size()
+            || !Column(file_, "tree.u64", Count, folderSizes_) || !Column(file_, "incomplete", Count, incomplete_)) return false;
+        if (grouped_ && file_.Contains("id.low")) {
+            if (!Column(file_, "id.low", Count, idLow_)) return false;
+        } else if (!Column(file_, "id128", Count, ids_)) return false;
+        attrCodes_ = {};
+        if (!file_.Section("attrs.code").empty() && !Column(file_, "attrs.code", Count, attrCodes_)) return false;
+        return file_.Contains("post.dat") && Column(file_, "post.dict", file_.Section("post.dict").size() / sizeof(PostingRange), dictionary_)
+            && Column(file_, "parent.u32", Count, parents_) && Column(file_, "attrs.u32", attrCodes_.empty() ? Count : 256, attributes_)
+            && Column(file_, "size.u64", Count, sizes_) && Column(file_, "mtime.u64", Count, modified_)
+            && Column(file_, "idsort", Count, byId_)
+            && Column(file_, "sort.name", Count, byName_)
+            && Column(file_, "sort.path", Count, byPath_) && Column(file_, "sort.size", Count, bySize_)
+            && Column(file_, "sort.mtime", Count, byModified_);
+    }
+
+    quint64 NameIndex::folderSize(quint32 Index) const
+    {
+        if (!grouped_) return folderSizes_[Index];
+        const auto It = std::lower_bound(folders_.begin(), folders_.end(), Index);
+        return It != folders_.end() && *It == Index ? folderSizes_[It - folders_.begin()] : 0;
+    }
+
+    bool NameIndex::incomplete(quint32 Index) const
+    {
+        return grouped_ ? std::binary_search(incompleteRows_.begin(), incompleteRows_.end(), Index) : incomplete_[Index] != 0;
+    }
+
+    quint32 NameIndex::runId(quint32 I) const
+    {
+        if (rowRuns24_.empty()) return offsets_[I];
+        const auto* Data = reinterpret_cast<const uchar*>(rowRuns24_.data()) + size_t(I) * 3;
+        return quint32(Data[0]) | (quint32(Data[1]) << 8) | (quint32(Data[2]) << 16);
+    }
+
+    QByteArrayView NameIndex::runName(quint32 Run) const
+    {
+        if (size_t(Run) + 1 >= runOffsets_.size()) return {};
+        const auto A = runOffsets_[Run], B = runOffsets_[Run + 1];
+        return A < B && B <= names_.size() ? names_.sliced(A, B - A) : QByteArrayView{};
+    }
+
+    QByteArrayView NameIndex::name(quint32 Index) const
+    {
+        if (Index >= Count()) return {};
+        if (grouped_) return runName(runId(Index));
+        const auto Start = offsets_[Index], End = offsets_[Index + 1];
+        if (Start >= End || End > names_.size() || names_[End - 1] != '\0') return {};
+        return names_.sliced(Start, End - Start - 1);
+    }
+
+    QString NameIndex::PathOf(quint32 Index) const
+    {
+        QStringList Parts;
+        while (Index != VolumeRoot) {
+            const auto Name = name(Index);
+            if (Name.empty() || Name.contains('/') || Name.contains('\\') || Name == "." || Name == ".." || Name.contains('\0')) return {};
+            Parts.prepend(QString::fromUtf8(Name));
+            const auto Parent = parents_[Index];
+            if (Parent != VolumeRoot && Parent >= Index) return {};
+            Index = Parent;
+        }
+        return QDir(root_).filePath(Parts.join('/'));
+    }
+
+    std::vector<quint32> NameIndex::Find(FileKey Id) const
+    {
+        std::vector<quint32> Result;
+        auto It = std::lower_bound(byId_.begin(), byId_.end(), Id, [&](quint32 I, FileKey Key) {
+            return I < Count() && id(I) < Key;
+        });
+        for (; It != byId_.end() && *It < Count() && id(*It) == Id; ++It) Result.push_back(*It);
+        return Result;
+    }
+
+    SearchRow NameIndex::Row(quint32 Index) const
+    {
+        return Index < parents_.size() ? SearchRow{PathOf(Index), sizes_[Index], modified_[Index], Attributes(Index)} : SearchRow{};
+    }
+
+    std::optional<quint32> NameIndex::Locate(const QString& Path) const
+    {
+        const auto Target = CleanPath(Path);
+        const auto Name = QFileInfo(Target).fileName();
+        const auto Compare = [&](quint32 I) {
+            return order::Name(QString::fromUtf8(name(I)), Name);
+        };
+        auto It = std::lower_bound(byName_.begin(), byName_.end(), Name, [&](quint32 I, const QString&) { return Compare(I) < 0; });
+        for (; It != byName_.end(); ++It) {
+            const auto I = *It;
+            if (I >= parents_.size() || Compare(I) != 0) break;
+            if (!PathOf(I).compare(Target, Qt::CaseInsensitive)) return I;
+        }
+        return {};
+    }
+
+    std::optional<quint64> NameIndex::FolderSize(const QString& Path) const
+    {
+        const auto Target = CleanPath(Path);
+        if (!Target.compare(root_, Qt::CaseInsensitive)) return complete_ ? std::optional(totalSize_) : std::nullopt;
+        const auto I = Locate(Target);
+        if (I && !incomplete(*I) && (Attributes(*I) & FILE_ATTRIBUTE_DIRECTORY) && !(Attributes(*I) & FILE_ATTRIBUTE_REPARSE_POINT)) return folderSize(*I);
+        return {};
+    }
+
+    std::span<const quint32> NameIndex::Sorted(SortColumn Column) const
+    {
+        switch (Column) {
+        case SortColumn::Size: return bySize_;
+        case SortColumn::Modified: return byModified_;
+        case SortColumn::Path: return byPath_;
+        default: return byName_;
+        }
+    }
+
+    NameIndex::Selection NameIndex::Select(const SearchRequest& Request, const std::atomic_bool& Stop,
+        const QSet<quint32>& Hidden, const QList<SearchRow>& Extra, const std::function<bool(const SearchRow&)>& Visible) const
+    {
+        const auto& Text = Request.text_;
+        const auto& Match = Request.match_;
+        const auto& Scope = Request.scope_;
+        Selection Result;
+        Result.base_.resize(Count());
+        const bool Syntax = Match == "syntax" || Match == "everything";
+        const std::optional<SearchExpression> Expression = Syntax ? std::optional<SearchExpression>(std::in_place, Text, Match == "everything", root_, Request.sdkFlags_) : std::nullopt;
+        const auto Normal = Text.normalized(QString::NormalizationForm_C);
+        const bool Korean = Match.startsWith("korean:");
+        const auto Kind = Korean ? Match.section(':', 1, 1) : Match;
+        bool Ok = false;
+        const auto Composing = Match.section(':', 2, 2).toInt(&Ok);
+        const auto Pattern = Korean ? quickfind::KoreanSearchPattern(Normal, Kind, Ok ? Composing : -1)
+            : (Kind == "starts" ? QStringLiteral("^") : QString{}) + QRegularExpression::escape(Normal)
+                + (Kind == "ends" ? QStringLiteral("$") : QString{});
+        QRegularExpression Matcher(Pattern, QRegularExpression::CaseInsensitiveOption);
+        Matcher.optimize();
+        const auto Prefix = Scope.isEmpty() ? QString{} : QDir(CleanPath(Scope)).filePath("");
+        const auto InScope = [&](const QString& Path) {
+            if (Prefix.isEmpty()) return true;
+            const auto Relative = QDir(Prefix).relativeFilePath(Path);
+            return !Path.isEmpty() && !QDir::isAbsolutePath(Relative) && Relative != ".." && !Relative.startsWith("../");
+        };
+        for (const auto& Row : Extra) {
+            if (Stop) return {};
+            const auto Name = order::Leaf(Row.path_).toString().normalized(QString::NormalizationForm_C);
+            if ((Expression ? Expression->Matches(Name, Row) : Matcher.match(Name).hasMatch())
+                && InScope(Row.path_) && (!Visible || Visible(Row))) Result.delta_.append(Row);
+        }
+        if (Request.sort_ != SortColumn::Name) {
+            std::sort(Result.delta_.begin(), Result.delta_.end(), [&](const SearchRow& A, const SearchRow& B) {
+                return order::Less(A, B, Request.sort_);
+            });
+        }
+        Result.count_ = Result.delta_.size();
+        if (Text.isEmpty() && Scope.isEmpty() && !Visible) {
+            Result.base_.fill(true);
+            for (const auto I : Hidden) Result.base_.clearBit(I);
+            Result.count_ += Count() - Hidden.size();
+            return Result;
+        }
+        const auto Parent = Expression ? Expression->ExactParent() : std::nullopt;
+        std::optional<quint32> ParentId;
+        if (Parent) {
+            ParentId = !Parent->compare(root_, Qt::CaseInsensitive) ? std::optional(VolumeRoot) : Locate(*Parent);
+            if (!ParentId) return Result;
+        }
+        if (ParentId) {
+            // sort.path groups equal parent directories, even for an empty parent (drive root).
+            const auto ParentPath = [&](quint32 I) {
+                if (I >= parents_.size()) return QString{};
+                return parents_[I] == VolumeRoot ? root_ : PathOf(parents_[I]);
+            };
+            const auto Target = *ParentId == VolumeRoot ? root_ : PathOf(*ParentId);
+            auto It = std::lower_bound(byPath_.begin(), byPath_.end(), Target,
+                [&](quint32 I, const QString& P) { return order::Parent(ParentPath(I), P) < 0; });
+            for (; It != byPath_.end() && *It < parents_.size() && parents_[*It] == *ParentId && !Stop; ++It) {
+                const auto I = *It;
+                if (Hidden.contains(I)) continue;
+                if (!Prefix.isEmpty() || Visible) {
+                    const auto R = Row(I);
+                    if (!InScope(R.path_) || (Visible && !Visible(R))) continue;
+                }
+                Result.base_.setBit(I);
+                if (Request.sort_ == SortColumn::Name) Result.orderedRows_.push_back(I);
+                ++Result.count_;
+            }
+            return Result;
+        }
+        const auto Blocks = Expression ? Expression->CandidateSet([&](const QString& Term, bool KoreanTerm) {
+            return CandidateBlocks(Term, KoreanTerm ? QStringLiteral("korean:contains") : QStringLiteral("contains"), dictionary_, postings_, byName_.size());
+        }) : CandidateBlocks(Normal, Match, dictionary_, postings_, byName_.size());
+        if (grouped_ && Request.sort_ == SortColumn::Name && Expression && Expression->NameGroups() && Scope.isEmpty() && !Visible) {
+            Result.nameRanks_ = true;
+            if (const auto Folder = Expression->DirectoryFilter()) {
+                Result.base_ = QBitArray::fromBits(directoryBits_.data(), Count());
+                if (!*Folder) Result.base_ = ~Result.base_;
+            } else if (const int Letter = Expression->SingleLetter(); Letter >= 0 && !letterMasks_.empty()) {
+                const quint32 Bit = 1u << Letter;
+                for (size_t Run = 0; Run < letterMasks_.size() && !Stop; ++Run) {
+                    const auto Mask = letterMasks_[Run];
+                    if (!(Mask & Bit)) continue;
+                    if (Mask == UINT32_MAX && !Expression->MatchesGroup(runName(quint32(Run)), false)) continue;
+                    const auto First = runStarts_[Run], End = runStarts_[Run + 1];
+                    if (First >= End || End > Count()) continue;
+                    if (End == First + 1) Result.base_.setBit(First);
+                    else Result.base_.fill(true, First, End);
+                }
+            } else {
+                const auto PathTerm = Expression->GroupPath();
+                std::optional<QSet<quint32>> ScopeParents;
+                if (PathTerm >= 0) {
+                    const auto Leaf = Expression->DirectoryLeaf(PathTerm);
+                    // A literal directory prefix must pass through a directory with this final component.
+                    // Use only a required ASCII gram with no special Unicode caseless equivalents.
+                    QString Guard, Word;
+                    for (const auto Ch : Leaf.toLower()) {
+                        if (Ch >= 'a' && Ch <= 'z' && Ch != 'k' && Ch != 's' && Ch != 'i') {
+                            Word += Ch;
+                            if (Word.size() > Guard.size()) Guard = Word;
+                        } else Word.clear();
+                    }
+                    if (!Leaf.isEmpty() && Expression->MatchesGroupPath(PathTerm, root_ + '/')) ScopeParents.emplace().insert(VolumeRoot);
+                    else if (Guard.size() >= 3) {
+                        const auto Candidates = CandidateBlocks(Guard, "contains", dictionary_, postings_, byName_.size());
+                        if (Candidates) {
+                            ScopeParents.emplace();
+                            const auto AsciiLeaf = Leaf.toLatin1();
+                            for (const auto Block : *Candidates) {
+                                const auto End = std::min<quint64>((quint64(Block) + 1) * GramBlockSize, Count());
+                                for (quint64 Rank = quint64(Block) * GramBlockSize; Rank < End && !Stop; ++Rank) {
+                                    if (!(quint8(directoryBits_[Rank / 8]) & (1u << (Rank % 8)))) continue;
+                                    const auto I = byName_[Rank];
+                                    const auto Name = name(I);
+                                    if (Name.compare(AsciiLeaf, Qt::CaseInsensitive)
+                                        && std::all_of(Name.begin(), Name.end(), [](char C) { return quint8(C) < 128; })) continue;
+                                    if (Expression->MatchesGroupPath(PathTerm, PathOf(I) + '/')) ScopeParents->insert(I);
+                                }
+                            }
+                            if (ScopeParents->empty()) return Result;
+                        }
+                    }
+                }
+                const auto MatchPath = [&](quint32 I) {
+                    if (!ScopeParents) return Expression->MatchesGroupPath(PathTerm, PathOf(I));
+                    while (I < parents_.size()) {
+                        const auto Parent = parents_[I];
+                        if (ScopeParents->contains(Parent)) return true;
+                        if (Parent >= I) break;
+                        I = Parent;
+                    }
+                    return false;
+                };
+                // Parent components form contiguous subtrees in sort.path. Filter a narrow subtree directly,
+                // then restore name order with the stored run ID (equal runs are already in parent order).
+                if (ScopeParents && !ScopeParents->contains(VolumeRoot) && ScopeParents->size() == 1) {
+                    const auto Directory = PathOf(*ScopeParents->cbegin());
+                    const auto Compare = [&](quint32 I) {
+                        if (I >= parents_.size()) return -1;
+                        const auto P = parents_[I] == VolumeRoot ? root_ : PathOf(parents_[I]);
+                        QStringView A(P), B(Directory);
+                        for (;;) {
+                            const auto X = A.indexOf('/'), Y = B.indexOf('/');
+                            if (const int C = order::Name(X < 0 ? A : A.first(X), Y < 0 ? B : B.first(Y))) return C;
+                            if (Y < 0) return 0;
+                            if (X < 0) return -1;
+                            A = A.sliced(X + 1); B = B.sliced(Y + 1);
+                        }
+                    };
+                    const auto First = std::partition_point(byPath_.begin(), byPath_.end(), [&](quint32 I) { return Compare(I) < 0; });
+                    const auto End = std::partition_point(First, byPath_.end(), [&](quint32 I) { return Compare(I) == 0; });
+                    if (quint64(End - First) <= std::min<quint64>(65536, Count() / 32 + 32)) {
+                        Result.nameRanks_ = false;
+                        for (auto It = First; It != End && !Stop; ++It) {
+                            const auto I = *It;
+                            if (I >= Count() || Hidden.contains(I) || !MatchPath(I)
+                                || !Expression->MatchesGroup(name(I), Attributes(I) & FILE_ATTRIBUTE_DIRECTORY)) continue;
+                            Result.base_.setBit(I);
+                            Result.orderedRows_.push_back(I);
+                        }
+                        std::stable_sort(Result.orderedRows_.begin(), Result.orderedRows_.end(), [&](quint32 A, quint32 B) {
+                            return runId(A) < runId(B);
+                        });
+                        Result.count_ += Result.orderedRows_.size();
+                        return Result;
+                    }
+                }
+                const auto Scan = [&](quint32 First, quint32 End) {
+                    auto It = std::upper_bound(runStarts_.begin(), runStarts_.end(), First);
+                    if (It == runStarts_.begin()) return;
+                    for (auto Run = size_t(It - runStarts_.begin() - 1); Run + 1 < runStarts_.size() && runStarts_[Run] < End; ++Run) {
+                        if (Stop) return;
+                        const auto A = std::max(First, runStarts_[Run]), B = std::min(End, runStarts_[Run + 1]);
+                        if (A >= B) continue;
+                        const bool Folder = quint8(directoryBits_[A / 8]) & (1u << (A % 8));
+                        if (!Expression->MatchesGroup(runName(quint32(Run)), Folder)) continue;
+                        if (PathTerm < 0) Result.base_.fill(true, A, B);
+                        else for (auto Rank = A; Rank < B && !Stop; ++Rank)
+                            if (MatchPath(byName_[Rank])) Result.base_.setBit(Rank);
+                    }
+                };
+                if (Blocks) {
+                    for (size_t I = 0; I < Blocks->size() && !Stop;) {
+                        const auto First = (*Blocks)[I++];
+                        auto Last = First;
+                        while (I < Blocks->size() && (*Blocks)[I] == Last + 1) Last = (*Blocks)[I++];
+                        Scan(First * GramBlockSize, quint32(std::min<quint64>(Count(), (quint64(Last) + 1) * GramBlockSize)));
+                    }
+                } else Scan(0, quint32(Count()));
+            }
+            if (!Hidden.empty()) {
+                QSet<quint32> Runs;
+                for (const auto I : Hidden) if (I < Count()) Runs.insert(runId(I));
+                for (const auto Run : Runs) {
+                    if (size_t(Run) + 1 >= runStarts_.size()) continue;
+                    const auto End = std::min<size_t>(runStarts_[Run + 1], byName_.size());
+                    for (size_t Rank = runStarts_[Run]; Rank < End && !Stop; ++Rank)
+                        if (Hidden.contains(byName_[Rank])) Result.base_.clearBit(Rank);
+                }
+            }
+            Result.count_ += Result.base_.count(true);
+            return Result;
+        }
+        auto Order = byName_;
+        if (!Blocks && Expression) {
+            if (const auto Range = Expression->SizeRange()) {
+                if (Range->first > Range->second) return Result;
+                const auto First = std::lower_bound(bySize_.begin(), bySize_.end(), Range->first,
+                    [&](quint32 I, quint64 Bytes) { return sizes_[I] < Bytes; });
+                const auto Last = std::upper_bound(First, bySize_.end(), Range->second,
+                    [&](quint64 Bytes, quint32 I) { return Bytes < sizes_[I]; });
+                Order = std::span(First, Last);
+            }
+        }
+        size_t BlockIndex = 0;
+        for (size_t Rank = 0; Rank < Order.size(); ++Rank) {
+            if (Blocks && Rank % GramBlockSize == 0) {
+                if (BlockIndex == Blocks->size()) break;
+                Rank = size_t((*Blocks)[BlockIndex++]) * GramBlockSize;
+            }
+            const auto I = Order[Rank];
+            if (Stop || I >= parents_.size()) break;
+            if (Hidden.contains(I)) continue;
+            QString Path;
+            {
+                QString Name;
+                if (!Expression || Expression->NeedsName()) Name = QString::fromUtf8(name(I)).normalized(QString::NormalizationForm_C);
+                if (Expression && Expression->NeedsPath()) Path = PathOf(I);
+                if (Expression ? !Expression->Matches(Name, {Path, sizes_[I], modified_[I], Attributes(I)}) : !Matcher.match(Name).hasMatch()) continue;
+            }
+            if (!Prefix.isEmpty()) {
+                if (Path.isEmpty()) Path = PathOf(I);
+                if (!InScope(Path)) continue;
+            }
+            if (Visible) {
+                if (Path.isEmpty()) Path = PathOf(I);
+                if (!Visible({Path, sizes_[I], modified_[I], Attributes(I)})) continue;
+            }
+            Result.base_.setBit(I);
+            ++Result.count_;
+        }
+        return Result;
+    }
+}

@@ -1,5 +1,6 @@
 ﻿#include "HyperCommanderUpdater/stdafx.h"
 #include "HyperCommanderUpdater/updateArchive.hpp"
+#include "HyperCommanderUpdater/updateIndexService.hpp"
 #include "HyperCommanderUpdater/updatePromotion.hpp"
 #include "HyperCommanderUpdater/updateTransaction.hpp"
 
@@ -127,7 +128,27 @@ void Transactions(const QString& Directory) {
         Reject([&] { PruneTransactions(Root, {}, std::chrono::hours(1)); }, "update-root-locked");
         const auto Started = GetTickCount64(); AcknowledgeTransaction(Root);
         if (GetTickCount64() - Started < 200) throw std::runtime_error("lock-wait-not-exercised"); ++Passed; }
-    std::cout << "Transactions: " << Passed << " passed (install root spelling, error paths, unapplied cleanup, lock wait)\n";
+    {   // Another account's indexer keeps hc-indexd.exe mapped: the image cannot be replaced, but it can be
+        // renamed aside so the new file takes its place without waiting for that process.
+        const auto Image = Root / L"held-image.exe", Prepared = Root / L"held-image.exe.hc-promote";
+        wchar_t System[MAX_PATH]{}; GetSystemDirectoryW(System, MAX_PATH);
+        if (!CopyFileW((Path(System) / L"PING.EXE").c_str(), Image.c_str(), FALSE)) throw std::runtime_error("aside-fixture-copy");
+        std::wstring Command = L"\"" + Image.wstring() + L"\" -n 60 127.0.0.1";
+        STARTUPINFOW Startup{sizeof(Startup)}; PROCESS_INFORMATION Running{};
+        if (!CreateProcessW(Image.c_str(), Command.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &Startup, &Running))
+            throw std::runtime_error("aside-fixture-start");
+        const auto EndFixture = qScopeGuard([&] { TerminateProcess(Running.hProcess, 0); WaitForSingleObject(Running.hProcess, 5000);
+            CloseHandle(Running.hThread); CloseHandle(Running.hProcess); });
+        std::ofstream(Prepared, std::ios::binary | std::ios::trunc) << "new indexer image";
+        if (MoveFileExW(Prepared.c_str(), Image.c_str(), MOVEFILE_REPLACE_EXISTING)) throw std::runtime_error("aside-running-image-replaced");
+        if (!ImageRunning(Image, false) || !ImageRunning(Image)) throw std::runtime_error("aside-image-not-running"); ++Passed;
+        MoveOverRunningImage(Prepared, Image);
+        if (ReadBounded(Image, 64) != "new indexer image" || WaitForSingleObject(Running.hProcess, 0) != WAIT_TIMEOUT)
+            throw std::runtime_error("aside-placement"); ++Passed;
+        if (RemoveRetiredImages(Image) != 0) throw std::runtime_error("aside-removed-while-running");
+        TerminateProcess(Running.hProcess, 0); WaitForSingleObject(Running.hProcess, 5000);
+        if (RemoveRetiredImages(Image) != 1 || std::filesystem::exists(Prepared)) throw std::runtime_error("aside-cleanup"); ++Passed; }
+    std::cout << "Transactions: " << Passed << " passed (install root spelling, error paths, unapplied cleanup, lock wait, running image aside)\n";
 }
 // Copies of carried root files (HyperCompare) to ROOT. Signed holds a signed Release
 // tree: its Libs/RootFiles carriers and HyperCommanderUpdater.exe as another product file.
@@ -287,8 +308,8 @@ int main(int Count, char** Arguments) {
             Reject([&] { ParseJson(std::string(25, '[') + "0" + std::string(25, ']')); });
             Reject([&] { Value.At("missing", Json::Kind::String); });
             for (const auto Text : {"../a", "C:/a", "a\\b", "a/file:stream", "a/NUL.txt", "a/CONIN$", "a/COM1", "a/file.", "a//b", "a/"}) Reject([&] { CheckRelative(Text); });
-            for (const auto Text : {"HyperCommander.json", "config/settings.json", "Addons/WCX/User/a.dll", ".update/active.json", "Plugins/User/a.dll", "HyperCompareOther.exe", "HyperCompareCli.exe.bak"}) Reject([&] { CheckProductRelative(Text); });
-            for (const auto Text : {"Addons/WCX/IsoImage/hc_isoimage_wcx.wcx64", "HyperCompare.exe", "HyperCompareCli.exe", "opengl32sw.dll", "Qt6Core.dll", "vcruntime140_1.dll", "d3dcompiler_47.dll", "Libs/platforms/qwindows.dll", "product-inventory.json"}) { CheckProductRelative(Text); ++Passed; }
+            for (const auto Text : {"HyperCommander.json", "HyperIndexer.json", "hc-indexd.exe.bak", "config/settings.json", "Addons/WCX/User/a.dll", ".update/active.json", "Plugins/User/a.dll", "HyperCompareOther.exe", "HyperCompareCli.exe.bak"}) Reject([&] { CheckProductRelative(Text); });
+            for (const auto Text : {"hc-indexd.exe", "Libs/RootFiles/hc-indexd.exe", "Addons/WCX/IsoImage/hc_isoimage_wcx.wcx64", "HyperCompare.exe", "HyperCompareCli.exe", "opengl32sw.dll", "Qt6Core.dll", "vcruntime140_1.dll", "d3dcompiler_47.dll", "Libs/platforms/qwindows.dll", "product-inventory.json"}) { CheckProductRelative(Text); ++Passed; }
             for (const auto Text : {"Qt6Core.exe", "opengl32sw.dll.bak", "Libs", "Qt6/Core.dll", "libs/platforms/qwindows.dll"}) Reject([&] { CheckProductRelative(Text); });
             for (const auto Text : {"HyperCompareOther.exe", "Addons/WCX/User/custom.dll"}) {
                 try { CheckProductRelative(Text); throw std::logic_error("unowned-path-accepted"); }
@@ -299,6 +320,33 @@ int main(int Count, char** Arguments) {
             }
             if (ParseVersion("2026.10.18.1") != std::array<unsigned, 4>{2026, 10, 18, 1}) throw std::runtime_error("valid-version"); ++Passed;
             for (const auto Text : {"2026.10.18", "2026.10.18.1a", "2026.10.18.65536", "2026.10.18.1.2"}) Reject([&] { ParseVersion(Text); });
+            {
+                // hc-indexd.exe 교체 경로: 보호 설치는 승격, 위험 동의한 쓰기 가능 설치는 일반 권한 128 정지 후 교체.
+                using Kind = IndexServiceKind; using Step = IndexServiceStep;
+                const struct { Kind kind_; bool running_, elevated_; Step step_; } Plans[]{
+                    {Kind::None, false, false, Step::Replace}, {Kind::None, true, false, Step::Replace}, {Kind::None, true, true, Step::Replace},
+                    {Kind::Protected, false, false, Step::Elevate}, {Kind::Protected, true, false, Step::Elevate},
+                    {Kind::Protected, false, true, Step::Replace}, {Kind::Protected, true, true, Step::Replace},
+                    {Kind::AcceptedWritable, true, false, Step::StopService}, {Kind::AcceptedWritable, true, true, Step::StopService},
+                    {Kind::AcceptedWritable, false, false, Step::Replace}, {Kind::AcceptedWritable, false, true, Step::Replace}};
+                for (const auto& Plan : Plans) {
+                    if (PlanIndexServiceUpdate(Plan.kind_, Plan.running_, Plan.elevated_) != Plan.step_) throw std::runtime_error("index-service-plan");
+                    ++Passed;
+                }
+                // 정지 뒤 이미지 처리: 이 사용자 인스턴스만 파이프로 닫고, 쓰기 가능 설치에서 다른 계정만 남으면 옆으로 옮긴다.
+                using Image = IndexImageStep;
+                const struct { Kind kind_; bool stopped_, own_, any_; Image step_; } Images[]{
+                    {Kind::None, false, false, false, Image::Place}, {Kind::None, false, true, true, Image::CloseUserInstance},
+                    {Kind::None, false, false, true, Image::CloseUserInstance},
+                    {Kind::Protected, true, false, true, Image::Place}, {Kind::Protected, true, true, true, Image::Place},
+                    {Kind::Protected, false, false, true, Image::CloseUserInstance}, {Kind::Protected, false, false, false, Image::Place},
+                    {Kind::AcceptedWritable, true, false, false, Image::Place}, {Kind::AcceptedWritable, true, false, true, Image::PlaceAside},
+                    {Kind::AcceptedWritable, true, true, true, Image::CloseUserInstance}};
+                for (const auto& Plan : Images) {
+                    if (PlanIndexImage(Plan.kind_, Plan.stopped_, Plan.own_, Plan.any_) != Plan.step_) throw std::runtime_error("index-image-plan");
+                    ++Passed;
+                }
+            }
             std::cout << "Contract: " << Passed << " passed, 0 failed\n";
         } else if (Args.size() == 4 && Args[1] == "verify") VerifyTree(Native(Args[3]), Release(Args[2]), false);
         else if (Args.size() == 6 && Args[1] == "stage") StageArchive(Args[3], Args[4], Args[5], Release(Args[2]));
@@ -315,6 +363,131 @@ int main(int Count, char** Arguments) {
             const auto Result = RetireCarriers(Native(Args[2]));
             std::cout << "Retire: " << (Result.retired_ ? "retired" : "kept") << ", " << Result.removed_.size() << " removed" << (Result.error_.empty() ? "" : ": " + Result.error_) << '\n';
             if (!Result.retired_) throw std::runtime_error("retire-kept");
+        }
+        else if (Args.size() == 4 && Args[1] == "index-service-writable") {
+            // 위험 동의로 등록한 쓰기 가능 설치: 일반 권한 프로세스가 128로 멈추고 직접 교체한 뒤 다시 시작한다.
+            const auto Root = InstallRoot(Native(Args[2]));
+            const auto Image = Root / L"hc-indexd.exe", Candidate = Native(Args[3]);
+            if (InstalledIndexService(Root) != IndexServiceKind::AcceptedWritable) throw std::runtime_error("writable-kind");
+            if (PlanIndexServiceUpdate(IndexServiceKind::AcceptedWritable, !IndexServiceStopped(Root), false) != IndexServiceStep::StopService)
+                throw std::runtime_error("writable-plan");
+            const auto Expected = HashFile(Candidate);
+            if (HashFile(Image) == Expected) throw std::runtime_error("replacement-fixture");
+            bool Aside = false;
+            const auto Result = UpdateStoppedIndexService(Root, [&] {
+                // The service's own process tree is gone. Another account's user-mode indexer may still map the image.
+                const auto Step = PlanIndexImage(IndexServiceKind::AcceptedWritable, IndexServiceStopped(Root), ImageRunning(Image, false), ImageRunning(Image));
+                if (Step == IndexImageStep::CloseUserInstance) throw std::runtime_error("service-image-still-running");
+                // PromoteRootFiles places a verified copy and renames it over the old file; the new file belongs
+                // to this user, which the recorded acceptance covers (signed carriers are not available here).
+                const auto Temp = Path(Image.wstring() + L".hc-promote");
+                if (!CopyFileW(Candidate.c_str(), Temp.c_str(), FALSE)) throw std::runtime_error("writable-copy");
+                if (!MoveFileExW(Temp.c_str(), Image.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+                    if (Step != IndexImageStep::PlaceAside || GetLastError() != ERROR_ACCESS_DENIED)
+                        throw std::runtime_error("writable-replace: win32=" + std::to_string(GetLastError()));
+                    MoveOverRunningImage(Temp, Image);
+                    Aside = true;
+                }
+                return PromotionResult{};
+            });
+            if (Result.status_ != PromotionStatus::Done) throw std::runtime_error(Result.error_);
+            if (HashFile(Image) != Expected) throw std::runtime_error("writable-hash");
+            std::cout << "Writable service update: stopped with 128, replaced with a user-owned file" << (Aside ? " (old image moved aside)" : "")
+                << ", restarted\n";
+        }
+        else if (Args.size() == 3 && Args[1] == "index-service-writable-recovery") {
+            // 128을 보낸 뒤의 실패: 교체가 실패하면 서비스를 바로 다시 시작하고, 재시작도 실패하면 HKCU 표식을 남긴다.
+            const auto Root = InstallRoot(Native(Args[2]));
+            const auto Config = Root / L"HyperIndexer.json";
+            const auto Original = std::filesystem::exists(Config) ? ReadBounded(Config, 1048576) : std::string{};
+            const auto Write = [&](const std::string& Bytes) { std::ofstream(Config, std::ios::binary | std::ios::trunc) << Bytes; };
+            auto Result = UpdateStoppedIndexService(Root, [] () -> PromotionResult { throw std::runtime_error("fixture-placement-failed"); });
+            if (Result.status_ != PromotionStatus::Failed || Result.error_ != "fixture-placement-failed" || IndexServiceStopped(Root) || IndexRestartMarked())
+                throw std::runtime_error("recovery-restart: " + Result.error_);
+            std::cout << "Failed placement after 128: service running again, no marker\n";
+            Result = UpdateStoppedIndexService(Root, [&] { Write("{"); return PromotionResult{}; });
+            if (Result.status_ != PromotionStatus::Failed || !IndexServiceStopped(Root) || !IndexRestartMarked())
+                throw std::runtime_error("recovery-marker: " + Result.error_);
+            std::cout << "Failed restart: " << Result.error_ << ", marker kept\n";
+            Write(Original);
+            if (!RestartIndexServiceAfterUpdate(Root) || IndexServiceStopped(Root) || IndexRestartMarked()) throw std::runtime_error("recovery-consume");
+            std::cout << "Next start: service running, marker consumed\n";
+        }
+        else if (Args.size() == 3 && Args[1] == "index-retired") {
+            std::cout << "Retired images removed: " << RemoveRetiredImages(InstallRoot(Native(Args[2])) / L"hc-indexd.exe") << '\n';
+        }
+        else if (Args.size() == 3 && Args[1] == "index-service-marker") {
+            // 전체 업데이트 표식: 재시작이 실패하면 남고, RUNNING을 확인한 뒤에만 지운다.
+            const auto Root = InstallRoot(Native(Args[2]));
+            const auto Config = Root / L"HyperIndexer.json";
+            const auto Original = std::filesystem::exists(Config) ? ReadBounded(Config, 1048576) : std::string{};
+            if (!StopWritableIndexServiceForUpdate(Root) || !IndexServiceStopped(Root) || !IndexRestartMarked()) throw std::runtime_error("marker-stop");
+            std::ofstream(Config, std::ios::binary | std::ios::trunc) << "{";
+            const bool Started = RestartIndexServiceAfterUpdate(Root);
+            std::ofstream(Config, std::ios::binary | std::ios::trunc) << Original;
+            if (Started || !IndexRestartMarked()) throw std::runtime_error("marker-consumed-on-failure");
+            std::cout << "Failed restart after the full update: marker kept\n";
+            if (!RestartIndexServiceAfterUpdate(Root) || IndexServiceStopped(Root) || IndexRestartMarked()) throw std::runtime_error("marker-consume");
+            std::cout << "Restart after the full update: service running, marker consumed\n";
+        }
+        else if (Args.size() == 4 && Args[1] == "index-service-full-update") {
+            // 전체 업데이트(서명 트랜잭션)에 가장 가까운 재현: 적용 전 128 정지와 HKCU 표식, 일반 권한으로 제품 파일을
+            // 새 파일로 바꿈(이 사용자 소유, 서비스가 적재하던 DLL 포함), 다시 시작한 HC가 하는 서비스 재시작.
+            const auto Root = InstallRoot(Native(Args[2]));
+            const auto Image = Root / L"hc-indexd.exe", Candidate = Native(Args[3]);
+            const auto Library = Root / L"Libs" / L"sqldrivers" / L"sqlite3.dll";
+            if (InstalledIndexService(Root) != IndexServiceKind::AcceptedWritable) throw std::runtime_error("full-kind");
+            const auto Expected = HashFile(Candidate);
+            if (HashFile(Image) == Expected) throw std::runtime_error("full-fixture");
+            const auto Replace = [](const Path& Source, const Path& Target) {
+                const auto Temp = Path(Target.wstring() + L".hc-full");
+                const bool Done = CopyFileW(Source.c_str(), Temp.c_str(), FALSE)
+                    && MoveFileExW(Temp.c_str(), Target.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
+                const auto Error = GetLastError();
+                DeleteFileW(Temp.c_str());
+                return Done ? DWORD(ERROR_SUCCESS) : Error;
+            };
+            // The running service holds the library: this is why the full update stops it first.
+            std::cout << "Loaded library replace while running: win32=" << Replace(Library, Library) << '\n';
+            const auto Marked = [] { return IndexRestartMarked(); };
+            // The evbridge the service launched in this session runs from this installation: before the stop the
+            // product process check refuses the update, after it nothing of this installation runs.
+            const bool BridgeBefore = OtherProductProcesses(Root, 0, ProductProcessCheck::BeforeRestart);
+            if (!StopWritableIndexServiceForUpdate(Root)) throw std::runtime_error("full-not-stopped");
+            if (!Marked()) throw std::runtime_error("full-marker-missing");
+            if (OtherProductProcesses(Root, 0, ProductProcessCheck::BeforeRestart)) throw std::runtime_error("full-product-processes-after-stop");
+            std::cout << "Product processes before the stop: " << (BridgeBefore ? "evbridge" : "none") << ", after: none\n";
+            if (ImageRunning(Image, false)) throw std::runtime_error("full-image-running");
+            if (const auto Error = Replace(Candidate, Image)) throw std::runtime_error("full-replace-image: win32=" + std::to_string(Error));
+            if (const auto Error = Replace(Library, Library)) throw std::runtime_error("full-replace-library: win32=" + std::to_string(Error));
+            if (!RestartIndexServiceAfterUpdate(Root)) throw std::runtime_error("full-restart");
+            if (Marked()) throw std::runtime_error("full-marker-left");
+            if (HashFile(Image) != Expected) throw std::runtime_error("full-hash");
+            std::cout << "Full update on a writable service: stopped with 128, user-owned files written, restarted from the marker\n";
+        }
+        else if (Args.size() == 4 && Args[1] == "index-service-replace") {
+            const auto Root = InstallRoot(Native(Args[2]));
+            const auto Image = Root / L"hc-indexd.exe";
+            const auto Expected = Args[3].toLower().toStdString();
+            if (Expected.size() != 64 || HashFile(Image) == Expected) throw std::runtime_error("replacement-fixture");
+            const auto Result = UpdateStoppedIndexService(Root, [&] {
+                // The VM controller replaces its two protected fixture builds while the service is stopped.
+                const auto Deadline = GetTickCount64() + 30000;
+                while (HashFile(Image) != Expected) {
+                    if (GetTickCount64() >= Deadline) throw std::runtime_error("fixture-replacement-timeout");
+                    Sleep(100);
+                }
+                return PromotionResult{};
+            });
+            if (Result.status_ != PromotionStatus::Done) throw std::runtime_error(Result.error_);
+        }
+        else if (Args.size() == 3 && Args[1] == "index-service-cancel") {
+            const auto Root = InstallRoot(Native(Args[2]));
+            const auto Result = UpdateStoppedIndexService(Root, [&] {
+                if (ImageRunning(Root / L"hc-indexd.exe")) throw std::runtime_error("service-image-still-running");
+                return PromotionResult{PromotionStatus::Failed, {}, "fixture-cancelled", ERROR_CANCELLED};
+            });
+            if (Result.error_ != "fixture-cancelled") throw std::runtime_error(Result.error_);
         }
         else if (Args.size() == 4 && Args[1] == "promotion") Promotion(Args[2], Args[3]);
         else throw std::runtime_error("test-arguments");

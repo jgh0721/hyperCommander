@@ -96,6 +96,11 @@ uint32_t ControlServiceByName( const std::wstring& Name, ServiceControl Control,
 uint32_t RestartServiceByName( const std::wstring& Name, uint32_t TimeoutMs = 30000 );
 uint32_t ApplyServiceConfig( const std::wstring& Name, const ServiceConfigChange& Change );
 
+// Creates a new LocalSystem service, sets delayed automatic start, then grants
+// interactive users start access. Existing registrations are never reconfigured.
+uint32_t RegisterDelayedService( const std::wstring& Name, const std::wstring& DisplayName, const std::wstring& Command );
+uint32_t RemoveMatchingService( const std::wstring& Name, const std::wstring& Command );
+
 // 상태 알림(NotifyServiceStatusChange)으로 변경을 감지한다. 알림이 실패하면 주기 열거로 대체한다.
 // Callback은 감시 스레드에서 전체 목록과 함께 불린다.
 class ServiceMonitor

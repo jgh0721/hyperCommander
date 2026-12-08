@@ -13,7 +13,8 @@
 #include "everythingSearchSession.hpp"
 #include "directoryRefreshOrder.hpp"
 #include "columnNativeFields.hpp"
-#include "folderSize.hpp"
+#include "indexFolderSizes.hpp"
+#include "indexEngine.hpp"
 #include "nativeFileElevation.hpp"
 #include "inputGate.hpp"
 #include <QPromise>
@@ -1912,7 +1913,8 @@ void CFSModel::StartEverythingSearch(const QString& Query, const QString& Match,
     everythingSession_ = std::make_unique<hc::search::EverythingSession>(this, searchLocal_, searchSmb_);
     everythingSession_->append_ = [this](auto Entries) { appendSearchResults(std::move(Entries)); };
     everythingSession_->status_ = [this](const QString& Text) { everythingStatus_ = Text; emit SearchResultsChanged(); };
-    everythingSession_->Start(Query, Match, Interval, property("hc.search.helper").toString());
+    const auto Engine = hc::index::SearchEngine();
+    everythingSession_->Start(Query, Match, Interval, property("hc.search.helper").toString(), Engine);
 }
 
 void CFSModel::StopEverythingSearch(bool Leave)
@@ -1920,7 +1922,7 @@ void CFSModel::StopEverythingSearch(bool Leave)
     if (everythingSession_) { everythingSession_->Cancel(); everythingSession_.reset(); }
     if (resultSource_ != ResultSource::Everything) return;
     if (Leave) { searchResults_ = false; resultSource_ = ResultSource::None; everythingQuery_.clear(); everythingStatus_.clear(); resetSortWorker(); }
-    else if (searchResults_) { everythingStatus_ = tr("Everything 검색 중단 · %1개 표시").arg(vecNode_.size()); emit SearchResultsChanged(); }
+    else if (searchResults_) { everythingStatus_ = tr("색인 검색 중단 · %1개 표시").arg(vecNode_.size()); emit SearchResultsChanged(); }
 }
 
 void CFSModel::StartFlatListing(hc::flat::ListingOptions Options)
@@ -2841,11 +2843,16 @@ void CFSModel::RequestDirectorySizes(const QModelIndexList& Entries, bool Automa
     const auto Token = directorySizeStop_.get_token();
     struct SizeResult { ResourceId id_; Result<std::uint64_t> bytes_; };
     const auto Parent = QString::fromStdString(Location.root_);
-    auto Future = QtConcurrent::run(DirectorySizePool(), [Targets = std::move(Targets), Provider, Parent, Token, UseIndex, IndexOnly, Automatic](QPromise<SizeResult>& Promise) {
+    const auto Engine = hc::index::SearchEngine();
+    auto Future = QtConcurrent::run(DirectorySizePool(), [Targets = std::move(Targets), Provider, Parent, Token, UseIndex, IndexOnly, Automatic, Engine](QPromise<SizeResult>& Promise) {
         OperationContext Context; Context.stopToken_ = Token;
         if (Automatic) { Context.maxEnumerationEntries_ = 1000000; Context.deadline_ = std::chrono::steady_clock::now() + std::chrono::minutes(2); }
         Result<QMap<QString, quint64>> Indexed = Error{ErrorCategory::Unavailable, "folder-size-index-disabled"};
-        if (UseIndex) Indexed = hc::folders::Indexed(Parent, Context);
+        if (UseIndex) {
+            const auto Native = Engine == "everything" ? std::nullopt : hc::folders::NativeSizes(Parent, Targets, Context);
+            if (Native) Indexed = *Native;
+            else if (Engine != "hcindex") Indexed = hc::folders::Indexed(Parent, Context);
+        }
         for (const auto& Entry : Targets) {
             if (Token.stop_requested()) break;
             Result<std::uint64_t> Bytes = Error{ErrorCategory::Unavailable, "folder-size-not-indexed"};

@@ -57,18 +57,25 @@ namespace hc::sqlite
             QString path_;
         };
 
-        const Loaded& LoadOnce()
+        QString InstalledPath()
         {
-            static const Loaded Result = [] {
+            return QDir(QCoreApplication::applicationDirPath()).filePath(QStringLiteral("Libs/sqldrivers/") + QLatin1String(DllName));
+        }
+        const Loaded& LoadOnce(bool InstalledOnly = false)
+        {
+            static const Loaded Result = [InstalledOnly] {
                 QStringList Candidates;
-                const auto AppDir = QCoreApplication::instance() ? QCoreApplication::applicationDirPath() : QString();
-                const auto ModuleDir = ModuleDirectory();
-                for (const auto& Base : {AppDir, ModuleDir, ModuleDir.isEmpty() ? QString() : QDir(ModuleDir).absoluteFilePath(QStringLiteral(".."))}) {
-                    if (Base.isEmpty()) continue;
-                    Candidates << QDir(Base).absoluteFilePath(QStringLiteral("Libs/sqldrivers/") + QLatin1String(DllName));
+                if (InstalledOnly) Candidates.append(InstalledPath());
+                else {
+                    const auto AppDir = QCoreApplication::instance() ? QCoreApplication::applicationDirPath() : QString();
+                    const auto ModuleDir = ModuleDirectory();
+                    for (const auto& Base : {AppDir, ModuleDir, ModuleDir.isEmpty() ? QString() : QDir(ModuleDir).absoluteFilePath(QStringLiteral(".."))}) {
+                        if (Base.isEmpty()) continue;
+                        Candidates << QDir(Base).absoluteFilePath(QStringLiteral("Libs/sqldrivers/") + QLatin1String(DllName));
+                    }
+                    for (const auto& Base : {ModuleDir, AppDir}) if (!Base.isEmpty()) Candidates << QDir(Base).absoluteFilePath(QLatin1String(DllName));
+                    Candidates.removeDuplicates();
                 }
-                for (const auto& Base : {ModuleDir, AppDir}) if (!Base.isEmpty()) Candidates << QDir(Base).absoluteFilePath(QLatin1String(DllName));
-                Candidates.removeDuplicates();
                 for (const auto& Path : Candidates) {
                     if (!QFileInfo::exists(Path)) continue;
                     // 프로세스가 끝날 때까지 내리지 않는다. 지연 로드 도우미와 QSQLITE 플러그인이 이름으로 같은 모듈을 찾는다.
@@ -112,6 +119,11 @@ namespace hc::sqlite
     }
 
     bool Runtime::Load() { return LoadOnce().ok_; }
+    bool Runtime::LoadInstalled()
+    {
+        const auto& Result = LoadOnce(true);
+        return Result.ok_ && !QDir::fromNativeSeparators(Result.path_).compare(InstalledPath(), Qt::CaseInsensitive);
+    }
 
     SeeState Runtime::See()
     {

@@ -1,0 +1,88 @@
+﻿#pragma once
+#include "UniqueLibs/ProductDefaults_Indexer.hpp"
+#include <QDir>
+#include <QFile>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QRegularExpression>
+#include <QSaveFile>
+
+namespace hc::index
+{
+    class IndexConfig
+    {
+    public:
+        explicit IndexConfig(QString File) : path_(std::move(File)) {}
+        bool Load()
+        {
+            QFile File(path_);
+            if (!File.exists()) return true;
+            return File.open(QIODevice::ReadOnly) && File.size() <= 131072 && parse(File.readAll(), value_);
+        }
+        bool Save(const QByteArray& Bytes)
+        {
+            QJsonObject Next;
+            if (!parse(Bytes, Next)) return false;
+            if (Next == value_) return true;
+            QSaveFile File(path_);
+            const auto Json = QJsonDocument(Next).toJson();
+            if (!File.open(QIODevice::WriteOnly) || File.write(Json) != Json.size() || !File.commit()) return false;
+            value_ = Next;
+            return true;
+        }
+        const QJsonObject& Value() const { return value_; }
+
+    private:
+        static bool valid(const QJsonObject& Values, const QJsonObject& Defaults)
+        {
+            for (auto It = Values.begin(); It != Values.end(); ++It) {
+                const auto Expected = Defaults.value(It.key());
+                const auto V = It.value();
+                if (Expected.type() != V.type()) return false;
+                if (V.isObject() && !valid(V.toObject(), Expected.toObject())) return false;
+                if (V.isArray()) {
+                    const auto Items = V.toArray();
+                    if (Items.size() > 256) return false;
+                    for (const auto& Item : Items)
+                        if (!Item.isString() || Item.toString().isEmpty() || Item.toString().size() > 32767 || Item.toString().contains(QChar::Null)) return false;
+                }
+                if (V.isDouble() && (V.toInteger(-1) < 0 || V.toDouble() != double(V.toInteger()))) return false;
+            }
+            return true;
+        }
+        static QJsonObject merge(QJsonObject Base, const QJsonObject& Edits)
+        {
+            for (auto It = Edits.begin(); It != Edits.end(); ++It)
+                Base.insert(It.key(), It.value().isObject() ? QJsonValue(merge(Base.value(It.key()).toObject(), It.value().toObject())) : It.value());
+            return Base;
+        }
+        static bool parse(const QByteArray& Bytes, QJsonObject& Out)
+        {
+            const auto Doc = QJsonDocument::fromJson(Bytes);
+            const auto Defaults = DefaultIndexerConfig();
+            if (Bytes.size() > 131072 || !Doc.isObject() || Doc.object().value("schema").toInt() != 1 || !valid(Doc.object(), Defaults)) return false;
+            const auto Next = merge(Defaults, Doc.object());
+            static const QRegularExpression InstanceName(QStringLiteral("\\A[A-Za-z0-9_.-]{0,64}\\z"));
+            if (!InstanceName.match(Next["compatibility"].toObject()["instance"].toString()).hasMatch()) return false;
+            const auto Level = Next["log"].toObject()["level"].toString();
+            if (Level != "normal" && Level != "error" && Level != "off") return false;
+            const auto Priority = Next["initialPriority"].toString();
+            if (Priority != "normal" && Priority != "low") return false;
+            const auto Tracking = Next["tracking"].toObject();
+            const int Active = Tracking["refsActiveMs"].toInt(), Idle = Tracking["refsIdleMs"].toInt();
+            const int Threshold = Next["merge"].toObject()["deltaEntries"].toInt();
+            const int Threads = Next["threads"].toInt(-1);
+            if (Active < 20 || Active > 60000 || Idle < Active || Idle > 300000 || Threshold < 1 || Threshold > 5000000 || Threads < 0 || Threads > 64) return false;
+            const auto Content = Next["content"].toObject();
+            if (Content["maxFileKb"].toInt() < 1 || Content["maxFileKb"].toInt() > 16384 || Content["tokenizer"].toString() != "hcko1") return false;
+            for (const auto& Item : Content["roots"].toArray()) {
+                const auto Root = QDir::fromNativeSeparators(Item.toString());
+                if (Root.size() < 3 || !Root[0].isLetter() || Root[1] != ':' || Root[2] != '/') return false;
+            }
+            Out = Next;
+            return true;
+        }
+        QString path_;
+        QJsonObject value_ = DefaultIndexerConfig();
+    };
+}

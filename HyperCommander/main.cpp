@@ -2,6 +2,8 @@
 #include "HyperCommander.hpp"
 #include "UniqueLibs/fonts/startupFontWarmup.hpp"
 #include "UniqueLibs/startupTrace.hpp"
+#include "UniqueLibs/indexStartup.hpp"
+#include <QTimer>
 #include "HyperCommanderUpdater/updateTransaction.hpp"
 #include <QtWidgets/QApplication>
 
@@ -32,7 +34,18 @@ int main( int argc, char* argv[] )
 
     do
     {
-        Ret = app.ShouldRun() ? app.exec() : app.StartupExitCode();
+        if (app.ShouldRun()) {
+            hc::index::ClientLifetime IndexLifetime;
+            QTimer::singleShot(0, &app, [] {
+                if (!hc::index::UserCanLaunch() || !QFileInfo(hc::index::IndexExecutable()).isFile()) return;
+                const auto Mode = hc::index::UserStartupMode();
+                hc::index::SyncRunEntry(Mode);
+                if (Mode == hc::index::StartupMode::Logon) hc::index::StartUserIndexer(Mode);
+            });
+            Ret = app.exec();
+        } else {
+            Ret = app.StartupExitCode();
+        }
 
     } while( false );
 

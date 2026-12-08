@@ -29,4 +29,10 @@ struct RetireResult {
 /// transaction's backups and the next update brings its own carriers, so neither needs them.
 /// A carrier that differs from the inventory is a user's file and stays. Never throws.
 RetireResult RetireCarriers(const Path& Root);
+/// Moves the verified Prepared file over Target while another account still runs Target as an image:
+/// a running image cannot be replaced but can be renamed, so the old file moves aside to
+/// Target.hc-retired-<id> first and goes back when the second rename fails. Throws on failure.
+void MoveOverRunningImage(const Path& Prepared, const Path& Target);
+/// Deletes the Target.hc-retired-* files whose last user has exited. Returns how many were removed.
+std::size_t RemoveRetiredImages(const Path& Target);
 }

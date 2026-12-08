@@ -3,7 +3,7 @@
 function(hc_classify_tests Directory)
     get_property(Tests DIRECTORY "${Directory}" PROPERTY TESTS)
     foreach(Test IN LISTS Tests)
-        if(Test MATCHES "^(hc\\.(ui_runtime_snapshot|path|commands|columns|workspace|lua_runtime|script_api|wlx_detection|plugin_manifest)|hc\\.epub\\.p0\\.(probe|render.prepare|package.native)|hc\\.epub\\.web\\.[A-Za-z]+|hypercompare.core)$")
+        if(Test MATCHES "^(hc\\.(index|ui_runtime_snapshot|path|commands|columns|workspace|lua_runtime|script_api|wlx_detection|plugin_manifest)|hc\\.epub\\.p0\\.(probe|render.prepare|package.native)|hc\\.epub\\.web\\.[A-Za-z]+|hypercompare.core)$")
             set_property(TEST "${Test}" DIRECTORY "${Directory}" APPEND PROPERTY LABELS fast)
             set_tests_properties("${Test}" DIRECTORY "${Directory}" PROPERTIES RUN_SERIAL FALSE)
         elseif(Test MATCHES "^(hc\\.document\\.p5|hc\\.deployment)$")

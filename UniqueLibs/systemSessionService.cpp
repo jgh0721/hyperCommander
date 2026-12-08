@@ -10,6 +10,9 @@
 #include "commonLibs/system/processActions.hpp"
 #include "commonLibs/system/processInfo.hpp"
 #include "commonLibs/system/serviceControl.hpp"
+#include "commonLibs/index/serviceProtection.hpp"
+#include "indexClient.hpp"
+#include <QJsonDocument>
 
 /// 플랫폼
 #include <QHash>
@@ -88,7 +91,7 @@ hc::system::ActionLimits Limits( quint32 CallerPid, bool AllowWarned )
     Value.callerPid = CallerPid;
     Value.blocked = { L"HyperCommander.exe", L"HyperCommanderAdmin.exe" };
     Value.product = { L"HyperCommanderUpdater.exe", L"hc-plugin-host-x64.exe", L"HyperViewer.exe", L"HyperEditor.exe", L"HyperEditorWeb.exe",
-                      L"HyperCompare.exe", L"hc-search-index.exe" };
+                      L"HyperCompare.exe", L"hc-search-index.exe", L"hc-indexd.exe" };
     Value.allowWarned = AllowWarned;
     return Value;
 }
@@ -143,6 +146,54 @@ QJsonObject Handle( const QString& Kind, const QJsonObject& Request, quint32 Cal
                  { "elevated", Details.elevated }, { "wow64", Details.wow64 }, { "priorityClass", qint64( Details.priorityClass ) },
                  { "critical", Details.critical }, { "protected", Details.protectedProcess }, { "packaged", Details.packaged },
                  { "package", Text( Details.packageName ) } };
+    }
+    if (Kind == "index.maintenance") {
+        const auto Action = Request["action"].toString();
+        if (Action != "rebuild" && Action != "content") return ErrorObject(ERROR_INVALID_PARAMETER);
+        const auto Type = Action == "rebuild" ? hc::index::Message::RebuildVolume : hc::index::Message::RefreshContent;
+        const auto Reply = hc::index::IndexClient(QStringLiteral("HyperCommander.Index")).Request(Type, Request["root"].toString().toUtf8(), 3000);
+        return ErrorObject(Reply ? ERROR_SUCCESS : ERROR_NOT_READY);
+    }
+    if (Kind == "index.settings") {
+        const auto Config = Request["config"];
+        const auto Expected = Request["expected"];
+        if (!Config.isObject() || !Expected.isObject()) return ErrorObject(ERROR_INVALID_DATA);
+        const auto Payload = QJsonDocument(QJsonObject{{"expected", Expected}, {"config", Config}}).toJson(QJsonDocument::Compact);
+        const auto Reply = hc::index::IndexClient(QStringLiteral("HyperCommander.Index")).Request(hc::index::Message::SetConfig, Payload, 30000);
+        return ErrorObject(Reply ? ERROR_SUCCESS : ERROR_WRITE_FAULT);
+    }
+    if (Kind == "index.serviceMode") {
+        const auto Enable = Request["enable"];
+        const auto AcceptRisk = Request["acceptWritableInstallRisk"];
+        if (!Enable.isBool() || !(AcceptRisk.isUndefined() || AcceptRisk.isBool())) return ErrorObject(ERROR_INVALID_PARAMETER);
+        const auto Root = std::filesystem::path(QDir::toNativeSeparators(QCoreApplication::applicationDirPath()).toStdWString());
+        const auto Command = L"\"" + (Root / L"hc-indexd.exe").wstring() + L"\" service";
+        constexpr auto Name = L"HyperCommanderIndex";
+        if (!Enable.toBool()) {
+            // Removal lowers privilege, so it needs no installation check; the command must name this root.
+            const auto Code = hc::system::RemoveMatchingService(Name, Command);
+            if (Code == ERROR_SUCCESS) hc::index::service::ClearWritableInstall();
+            return ErrorObject(Code == ERROR_SERVICE_DOES_NOT_EXIST ? ERROR_SUCCESS : Code);
+        }
+        // 일반 사용자가 바꿀 수 있는 설치(권한·소유자 사유만 있음)는 사용자가 위험 안내를 확인했을 때만 등록하고,
+        // 그 동의를 서비스의 HKLM Parameters 키에 남긴다. 연결 경로·해석할 수 없는 DACL 사유는 언제나 거절한다.
+        const auto Report = hc::index::service::ReportInstallation(Root);
+        const bool Writable = Report.reason_ && Report.overridable_;
+        if (Report.reason_ && !(Writable && AcceptRisk.toBool())) return ErrorObject(ERROR_ACCESS_DENIED);
+        const auto Created = hc::system::RegisterDelayedService(Name, L"HyperCommander File Index", Command);
+        if (Created == ERROR_SERVICE_EXISTS) {
+            hc::system::ServiceConfig Existing;
+            if (!hc::system::QueryServiceConfiguration(Name, Existing) || _wcsicmp(Existing.binaryPath.c_str(), Command.c_str()))
+                return ErrorObject(ERROR_SERVICE_NOT_IN_EXE);
+        } else if (Created) return ErrorObject(Created);
+        if (const auto Recorded = Writable ? hc::index::service::RecordWritableInstall(Root) : hc::index::service::ClearWritableInstall()) {
+            if (!Created) hc::system::RemoveMatchingService(Name, Command);
+            return ErrorObject(Recorded);
+        }
+        const auto Started = hc::system::ControlServiceByName(Name, hc::system::ServiceControl::Start, {}, 30000);
+        if (Started == ERROR_SERVICE_ALREADY_RUNNING) return ErrorObject(ERROR_SUCCESS);
+        if (Started && !Created) hc::system::RemoveMatchingService(Name, Command);
+        return ErrorObject(Started);
     }
     if( Kind == "service.control" )
     {

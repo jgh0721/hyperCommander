@@ -3,6 +3,8 @@
 #include <QDir>
 #include <QFileInfo>
 #include "qtSearch.hpp"
+#include "indexSearchSession.hpp"
+#include "indexEngine.hpp"
 #include "storageProviders.hpp"
 #include "qtDialogFrame.hpp"
 #include <QCheckBox>
@@ -62,8 +64,8 @@ Result<SearchMatcher> Compile(const QString& Query, MetadataSnapshot Metadata)
 namespace {
 class IndexCursor final : public ISearchCursor, public std::enable_shared_from_this<IndexCursor> {
 public:
-    IndexCursor(QString Executable, SearchScope Scope, SearchMatcher Matcher, std::shared_ptr<IStorageProvider> Reader)
-        : executable_(std::move(Executable)), scope_(std::move(Scope)), matcher_(std::move(Matcher)), reader_(Reader ? std::move(Reader) : MakeNativeReadProvider(LocatorKind::Local)) {}
+    IndexCursor(QString Executable, SearchScope Scope, SearchMatcher Matcher, std::shared_ptr<IStorageProvider> Reader, QString Fallback)
+        : executable_(std::move(Executable)), fallback_(std::move(Fallback)), scope_(std::move(Scope)), matcher_(std::move(Matcher)), reader_(Reader ? std::move(Reader) : MakeNativeReadProvider(LocatorKind::Local)) {}
     Task<SearchPage> Next(std::size_t MaxItems, OperationContext Context) override {
         auto Self = shared_from_this();
         return std::async(std::launch::async, [Self, MaxItems, Context] { return Self->next(MaxItems, Context); });
@@ -79,6 +81,20 @@ private:
         const auto Limit = std::min({MaxItems, Context.maxPageItems_, std::size_t(256), scope_.maxVisited_ - offset_});
         if (!Limit) { Page.end_ = Page.partial_ = ended_ = true; Page.visited_ = offset_;
             Page.warnings_.push_back({ErrorCategory::BudgetExceeded, "search-visit-limit"}); return Page; }
+        QJsonArray Paths;
+        quint64 Total = 0;
+        if (executable_.isEmpty()) {
+            const index::SearchRequest Request{{}, "contains", QString::fromStdString(scope_.root_.root_), quint32(offset_), quint32(Limit), revision_};
+            const auto Reply = index::ReadIndexPage(connection_, Request, Context.stopToken_);
+            if (Reply && (!revision_ || Reply->revision_ == revision_)) {
+                revision_ = Reply->revision_;
+                Total = Reply->total_;
+                for (const auto& Row : Reply->rows_) Paths.append(Row.path_);
+            } else if (!offset_ && !fallback_.isEmpty() && !Context.stopToken_.stop_requested()) {
+                executable_ = std::move(fallback_);
+            } else return Error{ErrorCategory::Unavailable, "search-index-unavailable", {"hc-indexd"}, {}, true};
+        }
+        if (!executable_.isEmpty()) {
         QProcess Process; Process.setProgram(executable_);
         Process.setArguments({QString::fromStdString(scope_.root_.root_), QString::number(offset_), QString::number(Limit)});
         Process.start();
@@ -99,7 +115,9 @@ private:
         const auto Doc = QJsonDocument::fromJson(Bytes, &Parse);
         if (Parse.error != QJsonParseError::NoError || !Doc.isObject() || !Doc["paths"].isArray() || !Doc["total"].isDouble())
             return Error{ErrorCategory::Internal, "search-index-protocol"};
-        const auto Paths = Doc["paths"].toArray();
+        Paths = Doc["paths"].toArray();
+        Total = quint64(Doc["total"].toDouble());
+        }
         if (Paths.size() > Limit) return Error{ErrorCategory::Internal, "search-index-page-size"};
         const auto Root = QDir::cleanPath(QDir::fromNativeSeparators(QString::fromStdString(scope_.root_.root_)));
         QString Prefix = Root; if (!Prefix.endsWith('/')) Prefix += '/';
@@ -116,32 +134,34 @@ private:
             if (matcher_(Entry.Value())) Page.matches_.push_back(std::move(Entry.Value()));
         }
         offset_ += Paths.size(); Page.visited_ = offset_;
-        ended_ = Paths.isEmpty() || offset_ >= Doc["total"].toDouble(); Page.end_ = ended_;
+        ended_ = Paths.isEmpty() || offset_ >= Total; Page.end_ = ended_;
         partial_ = Page.partial_;
         if (const auto Failure = Context.Check({"everything"})) return *Failure;
         return Page;
     }
-    QString executable_;
+    QString executable_, fallback_;
     SearchScope scope_;
     SearchMatcher matcher_;
     std::shared_ptr<IStorageProvider> reader_;
     std::size_t offset_ = 0;
+    quint64 revision_ = 0;
+    index::IndexClient::Connection connection_;
     bool ended_ = false, partial_ = false;
     std::set<QString> seen_;
     std::mutex mutex_;
 };
 class IndexSearch final : public ISearchProvider {
 public:
-    IndexSearch(QString Executable, std::shared_ptr<IStorageProvider> Reader) : executable_(std::move(Executable)), reader_(std::move(Reader)) {}
+    IndexSearch(QString Executable, std::shared_ptr<IStorageProvider> Reader, QString Fallback = {}) : executable_(std::move(Executable)), fallback_(std::move(Fallback)), reader_(std::move(Reader)) {}
     Result<std::shared_ptr<ISearchCursor>> Search(SearchScope Scope, SearchMatcher Matcher) override {
         if (Scope.root_.kind_ != LocatorKind::Local || !Scope.root_.nesting_.empty() || !QDir::isAbsolutePath(QString::fromStdString(Scope.root_.root_)))
             return Error{ErrorCategory::Unsupported, "search-index-local-only"};
         if (!Matcher || !Scope.maxVisited_ || Scope.maxVisited_ > 1000000 || Scope.maxDepth_ > 128)
             return Error{ErrorCategory::InvalidRequest, "search-scope"};
-        return std::shared_ptr<ISearchCursor>(new IndexCursor(executable_, std::move(Scope), std::move(Matcher), reader_));
+        return std::shared_ptr<ISearchCursor>(new IndexCursor(executable_, std::move(Scope), std::move(Matcher), reader_, fallback_));
     }
 private:
-    QString executable_;
+    QString executable_, fallback_;
     std::shared_ptr<IStorageProvider> reader_;
 };
 class SearchDialog final : public QDialog {
@@ -153,8 +173,13 @@ public:
         // Query, engine and the sub-folder switch share one row; the search location is the header subtitle.
         auto* QueryRow = new QHBoxLayout; QueryRow->setSpacing(8); Layout->addLayout(QueryRow);
         query_ = new QLineEdit(this); query_->setObjectName("hc.search.query"); query_->setClearButtonEnabled(true); query_->setPlaceholderText(tr("name:이름 ext:확장자 type:file · 공백으로 조건 조합")); QueryRow->addWidget(query_, 1);
-        engine_ = new QComboBox(this); engine_->addItem(tr("폴더 직접 검색"));
-        if (root_.kind_ == LocatorKind::Local) engine_->addItem(tr("Everything 인덱스 검색"));
+        engine_ = new QComboBox(this); engine_->addItem(tr("폴더 직접 검색"), "direct");
+        if (root_.kind_ == LocatorKind::Local) {
+            engine_->addItem(tr("자동 색인 검색"), "auto");
+            engine_->addItem(tr("HC 색인기 검색"), "hcindex");
+            engine_->addItem(tr("Everything 색인 검색"), "everything");
+            engine_->setCurrentIndex(engine_->findData(index::SearchEngine()));
+        }
         engine_->setObjectName("hc.search.engine"); QueryRow->addWidget(engine_);
         recursive_ = new QCheckBox(tr("하위 폴더 포함"), this); recursive_->setChecked(true); QueryRow->addWidget(recursive_);
         results_ = new QTreeWidget(this); results_->setObjectName("hc.search.results"); results_->setHeaderLabels({tr("이름"), tr("위치")}); results_->header()->setSectionResizeMode(QHeaderView::ResizeToContents); Layout->addWidget(results_);
@@ -180,7 +205,13 @@ private:
         if (busy_) return;
         cancel(); auto Matcher = Compile(query_->text(), metadata_);
         if (!Matcher.HasValue()) { status_->setText(hc::ui::ErrorText(Matcher.Failure())); return; }
-        auto Provider = engine_->currentIndex() == 0 ? MakeEnumeratingSearch(provider_) : MakeEverythingSearch(QCoreApplication::applicationDirPath() + "/hc-search-index.exe", provider_);
+        std::shared_ptr<ISearchProvider> Provider;
+        const auto Engine = engine_->currentData().toString();
+        const auto Helper = QCoreApplication::applicationDirPath() + "/hc-search-index.exe";
+        if (Engine == "direct") Provider = MakeEnumeratingSearch(provider_);
+        else if (Engine == "everything") Provider = MakeEverythingSearch(Helper, provider_);
+        else if (Engine == "hcindex") Provider = MakeHcIndexSearch(provider_);
+        else Provider = std::make_shared<IndexSearch>(QString{}, provider_, Helper);
         auto Open = Provider->Search({root_, recursive_->isChecked()}, Matcher.Value());
         if (!Open.HasValue()) { status_->setText(hc::ui::ErrorText(Open.Failure())); return; }
         cursor_ = std::move(Open.Value()); stop_ = std::stop_source(); entries_.clear(); results_->clear();
@@ -226,6 +257,7 @@ private:
     QPushButton* start_;
 };
 }
+std::shared_ptr<ISearchProvider> MakeHcIndexSearch(std::shared_ptr<IStorageProvider> Reader) { return std::make_shared<IndexSearch>(QString{}, std::move(Reader)); }
 std::shared_ptr<ISearchProvider> MakeEverythingSearch(const QString& Executable, std::shared_ptr<IStorageProvider> Reader) { return std::make_shared<IndexSearch>(Executable, std::move(Reader)); }
 void Show(QWidget* Parent, std::shared_ptr<IStorageProvider> Provider, Locator Root, MetadataSnapshot Metadata, std::function<void(const EntrySnapshot&)> Activate)
 { (new SearchDialog(Parent, std::move(Provider), std::move(Root), std::move(Metadata), std::move(Activate)))->show(); }

@@ -24,6 +24,8 @@ namespace hc::sqlite
     public:
         // Libs\sqldrivers\sqlite3(d).dll 을 경로로 불러 둔다. 한 번만 시도하고 결과를 기억한다. 스레드에 안전하다.
         static bool Load();
+        // 서비스 초기화 시 호출한다. 설치 폴더의 제품 DLL만 선택한다.
+        static bool LoadInstalled();
         // Load() 뒤 SEE 를 활성화하고 결과를 돌려준다. 처음 부를 때 한 번만 한다.
         static SeeState See();
         // 화면에 보일 SEE 상태 한 줄(설정 › SQLite › 암호화의 안내 띠, 키 대화).
