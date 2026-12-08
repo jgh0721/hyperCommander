@@ -9,6 +9,7 @@
 #include <QJsonObject>
 #include <QProcess>
 #include <QScopeGuard>
+#include <QUuid>
 #include <Windows.h>
 #include <Aclapi.h>
 #include <atomic>
@@ -122,7 +123,8 @@ class FileTransferTests : public QObject
         for (int Index = 0; Index < 50; ++Index) QVERIFY(QDir().mkpath(path(QStringLiteral("%1/f3/empty/%2").arg(Base).arg(Index))));
     }
     JobResult run(FileOperationRequest Request, OperationContext Context,
-        const std::function<InteractionChoice(const InteractionRequest&)>& Answer = {})
+        const std::function<InteractionChoice(const InteractionRequest&)>& Answer = {},
+        const std::function<void(const JobSnapshot&)>& Observe = {})
     {
         JobScheduler Scheduler(std::make_shared<hc::commands::EventHub>(), 2, 64);
         auto Job = SubmitFileOperation(Scheduler, std::move(Request), Context);
@@ -130,12 +132,14 @@ class FileTransferTests : public QObject
         QElapsedTimer Timer; Timer.start();
         while (Job.Value().completion_.wait_for(std::chrono::milliseconds(0)) != std::future_status::ready && Timer.elapsed() < 60000) {
             const auto State = Scheduler.Snapshot(Job.Value().id_);
+            if (State.HasValue() && Observe) Observe(State.Value());
             if (State.HasValue() && State.Value().interaction_ && Answer) {
                 const auto Query = *State.Value().interaction_;
                 Scheduler.Reply(Job.Value().id_, {Query.id_, Answer(Query), {}});
             }
             QTest::qWait(5);
         }
+        if (Timer.elapsed() >= 60000) Scheduler.Cancel(Job.Value().id_);
         return Job.Value().completion_.get();
     }
     FileOperationRequest request(FileOperation Operation, const QString& Source, const QString& Destination)
@@ -227,13 +231,14 @@ private slots:
     }
     void smbTransferResumes_data()
     {
-        QTest::addColumn<bool>("Persistent");
-        QTest::newRow("recovers") << false;
-        QTest::newRow("retry-limit") << true;
+        QTest::addColumn<QString>("Scenario");
+        for (const char* Name : {"automatic", "headless-limit", "reconnect", "cancel", "changed-source"})
+            QTest::newRow(Name) << QString::fromLatin1(Name);
     }
     void smbTransferResumes()
     {
-        QFETCH(bool, Persistent);
+        QFETCH(QString, Scenario);
+        const bool Interactive = Scenario != "headless-limit" && Scenario != "automatic";
         const auto Share = qEnvironmentVariable("HC_ADS_SMB_ROOT");
         if (Share.isEmpty()) QSKIP("Requires a writable SMB fixture root");
         QTemporaryDir Remote(QDir(Share).filePath("hc-resume-XXXXXX"));
@@ -247,7 +252,7 @@ private slots:
         Source.close();
 
         struct RetryAttempts { int reads_ = 0, opens_ = 0, seeks_ = 0; std::uint64_t offset_ = 0; bool persistent_ = false; } Attempts;
-        Attempts.persistent_ = Persistent;
+        Attempts.persistent_ = Scenario != "automatic";
         class InterruptedStream final : public IReadStream {
         public:
             InterruptedStream(std::shared_ptr<IReadStream> Inner, RetryAttempts& State) : inner_(std::move(Inner)), state_(State) {}
@@ -255,7 +260,7 @@ private slots:
             Task<ReadChunk> Read(std::size_t MaxBytes, OperationContext Context) override {
                 const auto Call = ++state_.reads_;
                 if (Call == 2 || (state_.persistent_ && Call > 2))
-                    return Ready<ReadChunk>(Error{ErrorCategory::Unavailable, "win32:59", {"smb"}});
+                    return Ready<ReadChunk>(Error{ErrorCategory::Unavailable, "win32:64", {"smb"}});
                 return inner_->Read(MaxBytes, Context);
             }
             Task<Unit> Seek(std::uint64_t Offset, OperationContext Context) override {
@@ -293,15 +298,31 @@ private slots:
         Request.destination_ = {LocatorKind::Local, Local.path().toStdString()};
         Request.destinationWriter_ = target_;
         Request.copyOptions_.verify_ = true;
-        const auto Done = run(std::move(Request), engine());
-        QCOMPARE(Done.snapshot_.state_, Persistent ? JobState::Failed : JobState::Completed);
-        QCOMPARE(Attempts.opens_, Persistent ? 4 : 2);
-        QCOMPARE(Attempts.seeks_, Persistent ? 3 : 1);
+        auto Context = engine(); Context.providerInteractions_ = Interactive;
+        int Questions = 0;
+        std::string Reason;
+        bool Changed = false;
+        const auto Done = run(std::move(Request), Context, [&](const InteractionRequest& Query) {
+            ++Questions; Reason = Query.reason_;
+            if (Scenario == "cancel" || Questions > 2) return InteractionChoice::Cancel;
+            if (Scenario == "changed-source") {
+                QFile Replacement(Input);
+                Changed = Replacement.open(QIODevice::Append) && Replacement.write("x", 1) == 1;
+            }
+            if (Questions == 2 || Changed) Attempts.persistent_ = false;
+            return InteractionChoice::Retry;
+        });
+        const bool Completed = Scenario == "automatic" || Scenario == "reconnect";
+        QCOMPARE(Done.snapshot_.state_, Completed ? JobState::Completed : Scenario == "cancel" ? JobState::Cancelled : JobState::Failed);
+        QCOMPARE(Questions, Scenario == "reconnect" ? 2 : Interactive ? 1 : 0);
+        if (Interactive) QCOMPARE(Reason, std::string("network-disconnected:win32:64"));
+        if (Scenario == "changed-source") QVERIFY(Changed);
+        QCOMPARE(Attempts.opens_, Scenario == "automatic" ? 2 : Scenario == "reconnect" ? 6 : Scenario == "changed-source" ? 5 : 4);
         QCOMPARE(Attempts.offset_, uint64_t(MiB));
-        QCOMPARE(QFileInfo::exists(Input), Persistent);
+        QCOMPARE(QFileInfo::exists(Input), !Completed);
         QVERIFY(!StageArtifacts(Local.path()));
-        if (Persistent) {
-            QVERIFY(Done.snapshot_.error_ && Done.snapshot_.error_->code_ == "win32:59");
+        if (!Completed) {
+            if (Scenario == "headless-limit") QVERIFY(Done.snapshot_.error_ && Done.snapshot_.error_->code_ == "win32:64");
             QVERIFY(QDir(Local.path()).isEmpty());
         } else {
             QFile Output(Local.filePath("resume.bin"));
@@ -331,7 +352,8 @@ private slots:
                 public:
                     InterruptedSession(std::unique_ptr<IWriteSession> Inner, int& Appends) : inner_(std::move(Inner)), appends_(Appends) {}
                     Result<Unit> Append(std::span<const std::byte> Bytes, OperationContext C) override {
-                        if (++appends_ == 2) return Error{ErrorCategory::Unavailable, "win32:59", {"smb"}};
+                        ++appends_;
+                        if (appends_ >= 2 && appends_ <= 5) return Error{ErrorCategory::Unavailable, "win32:121", {"smb"}};
                         return inner_->Append(Bytes, C);
                     }
                     Result<Unit> SetMetadata(FileMetadata M, OperationContext C) override { return inner_->SetMetadata(M, C); }
@@ -354,15 +376,105 @@ private slots:
         auto Request = request(FileOperation::Copy, "retry-upload/source.bin", "");
         Request.destination_ = {LocatorKind::Smb, QDir::toNativeSeparators(Target.path()).toStdString()};
         Request.destinationWriter_ = Writer;
-        const auto Done = run(std::move(Request), engine());
+        auto Context = engine(); Context.providerInteractions_ = true;
+        int Questions = 0;
+        const auto Done = run(std::move(Request), Context, [&](const InteractionRequest& Query) {
+            ++Questions;
+            return Query.reason_ == "network-disconnected:win32:121" && Questions == 1 ? InteractionChoice::Retry : InteractionChoice::Cancel;
+        });
+        QCOMPARE(Questions, 1);
         QVERIFY2(Done.snapshot_.state_ == JobState::Completed, Done.snapshot_.error_ ? Done.snapshot_.error_->code_.c_str() : "incomplete");
         QCOMPARE(Writer->stages_, 1);
-        QCOMPARE(Writer->appends_, 4);
+        QCOMPARE(Writer->appends_, 7);
         QFile Output(Target.filePath("source.bin"));
         QVERIFY(Output.open(QIODevice::ReadOnly));
         QCOMPARE(Output.readAll(), Content);
         QCOMPARE(Done.snapshot_.progress_.bytesDone_, uint64_t(Content.size()));
         QVERIFY(!StageArtifacts(Target.path()));
+    }
+    void smbShareDisconnect_data()
+    {
+        QTest::addColumn<bool>("Upload");
+        QTest::addColumn<bool>("DuringStream");
+        QTest::addColumn<bool>("BetweenShares");
+        QTest::newRow("upload") << true << false << false;
+        QTest::newRow("download") << false << false << false;
+        QTest::newRow("upload-stream") << true << true << false;
+        QTest::newRow("download-stream") << false << true << false;
+        QTest::newRow("copy-between-shares") << true << false << true;
+    }
+    void smbShareDisconnect()
+    {
+        if (!qEnvironmentVariableIsSet("HC_TEST_LOOPBACK_SMB")) QSKIP("Requires administrative loopback SMB fixtures");
+        QFETCH(bool, Upload);
+        QFETCH(bool, DuringStream);
+        QFETCH(bool, BetweenShares);
+        QTemporaryDir Shared, Local;
+        QVERIFY(Shared.isValid() && Local.isValid());
+        const auto Name = "hc-retry-" + QUuid::createUuid().toString(QUuid::Id128);
+        const auto Publish = [&] { return QProcess::execute("net.exe", {"share", Name + "=" + QDir::toNativeSeparators(Shared.path()),
+            "/GRANT:" + qEnvironmentVariable("USERNAME") + ",FULL"}); };
+        const auto Disconnect = [&] { return QProcess::execute("net.exe", {"share", Name, "/delete", "/y"}); };
+        QCOMPARE(Publish(), 0);
+        const auto Cleanup = qScopeGuard([&] { Disconnect(); });
+        const auto Input = (Upload ? Local : Shared).filePath("sample.bin");
+        const auto Content = Payload(3 * MiB, 33);
+        QFile Source(Input);
+        QVERIFY(Source.open(QIODevice::WriteOnly)); QCOMPARE(Source.write(Content), Content.size()); Source.close();
+        const auto Named = Payload(2 * MiB, 91);
+        QFile Stream(Input + ":notes");
+        QVERIFY(Stream.open(QIODevice::WriteOnly)); QCOMPARE(Stream.write(Named), Named.size()); Stream.close();
+        auto Remote = MakeNativeReadProvider(LocatorKind::Smb);
+        auto RemoteWriter = MakeNativeWritableStorage(LocatorKind::Smb, Remote);
+        const QString UNC = QStringLiteral("\\\\localhost\\") + Name;
+        const auto LocalInput = QDir::toNativeSeparators(Input);
+        Locator From{LocatorKind::Local, LocalInput.toStdString()};
+        if (BetweenShares) From = {LocatorKind::Smb, (QStringLiteral("\\\\localhost\\") + LocalInput.left(1) + '$' + LocalInput.mid(2)).toStdString()};
+        else if (!Upload) From = {LocatorKind::Smb, (UNC + "\\sample.bin").toStdString()};
+        const auto Reader = From.kind_ == LocatorKind::Local ? reader_ : Remote;
+        auto Entry = Reader->Resolve(From, {}).get();
+        QVERIFY(Entry.HasValue());
+        FileOperationRequest Request;
+        Request.operation_ = BetweenShares ? FileOperation::Copy : FileOperation::Move;
+        Request.sources_ = {{Entry.Value(), Reader, From.kind_ == LocatorKind::Local ? writer_ : RemoteWriter}};
+        Request.destination_ = Upload ? Locator{LocatorKind::Smb, UNC.toStdString()} : Locator{LocatorKind::Local, QDir::toNativeSeparators(Local.path()).toStdString()};
+        Request.destinationWriter_ = Upload ? RemoteWriter : target_;
+        Request.bytesPerSecondLimit_ = MiB;
+        Request.copyOptions_.verify_ = true; Request.copyOptions_.streams_ = true;
+        auto Context = engine(); Context.providerInteractions_ = true;
+        OperationMetrics::Instance().Reset(true);
+        int Down = -1, Up = -1;
+        std::uint64_t Confirmed = 0, AtPrompt = 0;
+        QStringList Reasons;
+        const auto Done = run(std::move(Request), Context, [&](const InteractionRequest& Query) {
+            Reasons.append(QString::fromStdString(Query.reason_));
+            if (Reasons.size() > 6 || !Query.reason_.starts_with("network-disconnected:")) return InteractionChoice::Cancel;
+            if (Up == -1) Up = Publish();
+            else QTest::qWait(1000); // The redirector may still cache the missing share.
+            return Up == 0 ? InteractionChoice::Retry : InteractionChoice::Cancel;
+        }, [&](const JobSnapshot& State) {
+            const auto Cutoff = (DuringStream ? Content.size() : 0) + MiB / 2;
+            if (Down == -1 && State.progress_.bytesDone_ >= std::uint64_t(Cutoff)) {
+                Confirmed = State.progress_.bytesDone_; Down = Disconnect();
+            }
+            if (State.interaction_) AtPrompt = State.progress_.bytesDone_;
+        });
+        QCOMPARE(Down, 0);
+        const auto Detail = Reasons.join(", ") + " / " + (Done.snapshot_.error_ ? QString::fromStdString(Done.snapshot_.error_->code_) : QString{});
+        QVERIFY2(Done.snapshot_.state_ == JobState::Completed, qPrintable(Detail));
+        QCOMPARE(Up, 0); QVERIFY(AtPrompt >= Confirmed && Confirmed > 0);
+        QCOMPARE(QFileInfo::exists(Input), BetweenShares);
+        QFile Output((Upload ? Shared : Local).filePath("sample.bin")); QVERIFY(Output.open(QIODevice::ReadOnly));
+        QCOMPARE(Output.readAll(), Content);
+        QFile CopiedStream(Output.fileName() + ":notes"); QVERIFY(CopiedStream.open(QIODevice::ReadOnly));
+        QCOMPARE(CopiedStream.readAll(), Named);
+        QCOMPARE(Done.snapshot_.progress_.bytesDone_, std::uint64_t(Content.size() + Named.size()));
+        const auto MetricsPath = Local.filePath("metrics.json");
+        QVERIFY(OperationMetrics::Instance().Save(MetricsPath, 1));
+        QFile Metrics(MetricsPath); QVERIFY(Metrics.open(QIODevice::ReadOnly));
+        const auto Writes = QJsonDocument::fromJson(Metrics.readAll()).object()["metrics"].toObject()["native.append"].toObject();
+        QCOMPARE(Writes["bytes"].toInteger(), Content.size());
+        QVERIFY(!StageArtifacts((Upload ? Shared : Local).path()));
     }
     void copyFile2FileOnlyDestination_data()
     {

@@ -141,7 +141,8 @@ namespace hc::ui
         const auto Source = !Request.source_.empty() ? Request.source_ : !snapshot_.progress_.source_.empty() ? snapshot_.progress_.source_ : snapshot_.metadata_.source_;
         const auto Destination = !Request.destination_.empty() ? Request.destination_ : !snapshot_.progress_.destination_.empty() ? snapshot_.progress_.destination_ : snapshot_.metadata_.destination_;
         originalName_ = QFileInfo(Display(Destination)).fileName();
-        headingText_ = Kind == InteractionKind::Overwrite ? tr("대상에 같은 이름의 항목이 있습니다.")
+        const bool Disconnected = Kind == InteractionKind::RetryFailure && Request.reason_.starts_with("network-disconnected:");
+        headingText_ = Disconnected ? tr("원격 위치와의 연결이 끊겼습니다.") : Kind == InteractionKind::Overwrite ? tr("대상에 같은 이름의 항목이 있습니다.")
             : Kind == InteractionKind::Rename ? Request.reason_ == "destination-reserved"
                 ? tr("다른 작업이 이 경로를 사용 중입니다. 다른 이름을 선택하거나 작업이 끝난 뒤 다시 입력하세요.")
                 : tr("사용할 이름이 이미 있습니다. 다른 이름을 지정하세요.")
@@ -150,7 +151,8 @@ namespace hc::ui
             : Kind == InteractionKind::ReadOnlyRemoval ? tr("읽기 전용 항목의 삭제를 허용하시겠습니까?")
             : Kind == InteractionKind::Elevation ? has(InteractionChoice::CopyOnly) ? tr("대상에 저장했지만 원본을 제거하지 못했습니다.") : Request.reason_ == "win32:5" ? tr("Windows에서 파일 접근을 거부했습니다.") : tr("작업을 완료하지 못했습니다.")
             : tr("작업을 계속할 수 없습니다.");
-        messageText_ = Kind == InteractionKind::Overwrite ? tr("원본과 기존 대상을 확인하고 처리 방법을 선택하세요.")
+        messageText_ = Disconnected ? tr("연결을 복구한 뒤 다시 시도를 누르면 중단된 지점부터 계속합니다.")
+            : Kind == InteractionKind::Overwrite ? tr("원본과 기존 대상을 확인하고 처리 방법을 선택하세요.")
             : Kind == InteractionKind::DeleteConfirmation ? Request.reason_ == "confirm-recycle-delete" ? tr("Windows 휴지통으로 이동합니다.") : tr("휴지통으로 이동하지 않습니다. 이미 삭제한 항목은 취소로 복원되지 않습니다.")
             : Kind == InteractionKind::ReadOnlyRemoval ? tr("삭제 허용은 현재 항목만 처리합니다. 건너뛰면 항목을 남겨두고 계속합니다.")
             : Password ? Request.passwordAttempt_ > 1 ? tr("암호가 맞지 않습니다. 다시 입력하거나 저장된 암호를 선택하세요.") : tr("입력한 암호는 작업 기록에 표시하지 않습니다.")
@@ -162,7 +164,7 @@ namespace hc::ui
         QString ErrorDetails;
         if (Kind == InteractionKind::Elevation || Kind == InteractionKind::RetryFailure) {
             auto Code = QString::fromStdString(Request.reason_);
-            for (const auto* Prefix : {"delete-failure:", "file-in-use:"})
+            for (const auto* Prefix : {"delete-failure:", "file-in-use:", "network-disconnected:"})
                 if (Code.startsWith(QLatin1String(Prefix))) Code.remove(0, qsizetype(qstrlen(Prefix)));
             const auto Presented = DescribeError(Code);
             if (!Code.isEmpty()) {

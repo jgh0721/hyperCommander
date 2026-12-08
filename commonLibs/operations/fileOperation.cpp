@@ -10,7 +10,7 @@
 #include <mutex>
 #include "directoryPreparation.hpp"
 #ifdef _WIN32
-#include <Windows.h>
+#include "../storage/nativeNetworkError.hpp"
 #endif
 
 namespace hc::operations
@@ -22,10 +22,13 @@ namespace hc::operations
         {
             return Code == "win32:32" || Code == "win32:33" || Code == "win32:1224";
         }
-        bool UnexpectedNetworkError(const Error& Failure)
+        bool ConnectionError(const Error& Failure)
         {
-            // Win32 ERROR_UNEXP_NET_ERR. Copy extras can prefix the native code.
-            return Failure.code_ == "win32:59" || Failure.code_.ends_with(":win32:59");
+#ifdef _WIN32
+            return native::IsConnectionError(Failure.code_);
+#else
+            return false;
+#endif
         }
         constexpr unsigned NetworkRetryLimit = 3;
         std::chrono::milliseconds NetworkRetryDelay(unsigned Attempt)
@@ -317,8 +320,20 @@ namespace hc::operations
                             ? Context.operation_.fileDeleteWorkers_
                             : request_.sources_.front().writer_->PreferredDeleteWorkers(request_.sources_.front().entry_.locator_), 1, 8);
                 }
+                interactiveTransfer_ = Context.operation_.providerInteractions_;
                 jobId_ = Context.jobId_;
                 if (const auto Error = Context.operation_.Check({})) return failed(*Error);
+                if (phase_ == Phase::NetworkPrompt) {
+                    if (!Context.answer_) {
+                        auto Step = progress(); Step.next_ = JobState::WaitingForUser;
+                        Step.interaction_ = networkQuestion_; return Step;
+                    }
+                    if (Context.answer_->choice_ != InteractionChoice::Retry) {
+                        JobStep Step{JobState::Cancelled}; Step.error_ = Error{ErrorCategory::Cancelled, "transfer-cancelled"}; return Step;
+                    }
+                    phase_ = resumePhase_; networkQuestion_.reset();
+                    return progress();
+                }
                 if (phase_ == Phase::PreparationPrompt) return preparationQuestion(Context);
                 if (phase_ == Phase::LockPrompt) return lockQuestion(Context);
                 if (phase_ == Phase::ElevationPrompt) return permission(Context);
@@ -333,6 +348,13 @@ namespace hc::operations
                         Step = prepare(Context.operation_);
                     }
                     return Step;
+                }
+                if (phase_ == Phase::CheckMoveDestination) {
+                    const auto Published = request_.destinationWriter_->Inspect(current().destination_, Context.operation_);
+                    if (!Published.HasValue()) return failed(Published.Failure());
+                    if (!Published.Value() || !publishedDestination_ || Published.Value()->id_ != publishedDestination_->id_)
+                        return terminalFailure({ErrorCategory::StaleRevision, "move-destination-changed"});
+                    phase_ = Phase::RetryRemove;
                 }
                 if (phase_ == Phase::RetryRemove)
                 {
@@ -556,6 +578,7 @@ namespace hc::operations
                         }
                         bytesDone_ += ChunkBytes;
                         itemBytes_ += ChunkBytes;
+                        transferRetries_ = 0;
                         chunk_.bytes_.clear();
                     }
                     if (!chunk_.eof_) { phase_ = Phase::Read; return paced(ChunkBytes); }
@@ -857,7 +880,7 @@ namespace hc::operations
                     // A user's rename/replace can change the meaning of another
                     // queued path, including aliases. Inspect those paths again
                     // after this file completes, before showing their questions.
-                    if (Context.answer_) {
+                    if (Context.answer_ && Context.answer_->choice_ != InteractionChoice::Retry) {
                         Copy.answered_ = true;
                         for (auto& Pending : copies_) if (Pending.get() != &Copy) Pending->recheck_ = true;
                     }
@@ -903,12 +926,12 @@ namespace hc::operations
                 std::unique_ptr<IEntryCursor> cursor_;
                 std::vector<EntrySnapshot> entries_;
                 std::size_t next_ = 0;
-                bool ended_ = false, verifiedChildren_ = false;
+                bool ended_ = false, verifiedChildren_ = false, replaying_ = false;
                 // Declared after cursor_: destruction joins the outstanding
                 // page before destroying the cursor captured by its provider.
                 Task<EntryPage> readAhead_;
             };
-            enum class Phase { Preparing, PreparationPrompt, Confirm, ReadOnly, Begin, Conflict, AutomaticName, PreserveDestination, OpenRead, Produce, Read, ResumeRead, Write, Extras, Verify, ReadyCommit, Commit, MakeDirectory, Remove, RemoveBatch, RetryRemove, Rename, ElevationPrompt, ElevationRun, LockPrompt };
+            enum class Phase { Preparing, PreparationPrompt, Confirm, ReadOnly, Begin, Conflict, AutomaticName, PreserveDestination, OpenRead, Produce, Read, ResumeRead, Write, Extras, Verify, ReadyCommit, Commit, MakeDirectory, Remove, RemoveBatch, RetryRemove, CheckMoveDestination, Rename, ElevationPrompt, ElevationRun, LockPrompt, NetworkPrompt };
             PlannedItem& current() { return items_[index_]; }
             std::string itemLocator()
             { return Serialize(current().source_.entry_.locator_.root_.empty() ? current().destination_ : current().source_.entry_.locator_); }
@@ -973,18 +996,43 @@ namespace hc::operations
                 if (!networkTransfer_) {
                     const auto& Source = current().source_.entry_.locator_;
                     const auto& Target = current().destination_;
-                    networkTransfer_ = NativeFileKind(Source.kind_) && NativeFileKind(Target.kind_) && NetworkLocation(Source) != NetworkLocation(Target);
+                    networkTransfer_ = NativeFileKind(Source.kind_) && NativeFileKind(Target.kind_) && (NetworkLocation(Source) || NetworkLocation(Target));
                 }
                 return *networkTransfer_;
             }
             bool retryableTransferError(const Error& Failure)
-            { return UnexpectedNetworkError(Failure) && (request_.operation_ == FileOperation::Copy || request_.operation_ == FileOperation::Move) && currentNetworkTransfer(); }
+            { return ConnectionError(Failure) && (request_.operation_ == FileOperation::Copy || request_.operation_ == FileOperation::Move) && currentNetworkTransfer(); }
+            bool canPromptNetwork(const PlannedItem& Item, const Error& Failure) const
+            {
+                return interactiveTransfer_ && ConnectionError(Failure)
+                    && (request_.operation_ == FileOperation::Copy || request_.operation_ == FileOperation::Move)
+                    && NativeFileKind(Item.source_.entry_.locator_.kind_) && NativeFileKind(Item.destination_.kind_)
+                    && (NetworkLocation(Item.source_.entry_.locator_) || NetworkLocation(Item.destination_));
+            }
+            JobStep pauseForNetwork(const PlannedItem& Item, const Error& Failure)
+            {
+                resumePhase_ = phase_; phase_ = Phase::NetworkPrompt;
+                networkQuestion_ = InteractionRequest{"", InteractionKind::RetryFailure, "network-disconnected:" + Failure.code_,
+                    {InteractionChoice::Retry, InteractionChoice::Cancel}, Item.source_.entry_.id_,
+                    Serialize(Item.source_.entry_.locator_), Serialize(Item.destination_)};
+                return progress();
+            }
             std::optional<JobStep> retryTransfer(const Error& Failure)
             {
-                if (index_ >= items_.size() || transferRetries_ >= NetworkRetryLimit || destinationCommitted_
-                    || !retryableTransferError(Failure)) return {};
+                if (index_ >= items_.size() || !retryableTransferError(Failure)) return {};
+                if (destinationCommitted_) {
+                    if (!interactiveTransfer_ || (phase_ != Phase::Remove && phase_ != Phase::CheckMoveDestination)
+                        || (!current().removeDirectory_ && !publishedDestination_)) return {};
+                    phase_ = current().removeDirectory_ ? Phase::RetryRemove : Phase::CheckMoveDestination;
+                    auto Step = pauseForNetwork(current(), Failure);
+                    if (!partialOutcome_ && !current().removeDirectory_) {
+                        Step.item_ = ItemOutcome{itemLocator(), ItemOutcome::Status::Failed, Failure, true, false, current().source_.entry_};
+                        partialOutcome_ = outcomeIndex_++;
+                    }
+                    return Step;
+                }
                 switch (phase_) {
-                case Phase::MakeDirectory: phase_ = Phase::Begin; break;
+                case Phase::Rename: case Phase::MakeDirectory: phase_ = Phase::Begin; break;
                 case Phase::Read: stream_.reset(); phase_ = Phase::ResumeRead; break;
                 case Phase::OpenRead:
                     stream_.reset();
@@ -993,11 +1041,23 @@ namespace hc::operations
                         if (!Aborted.HasValue()) { cleanup_.push_back(Aborted.Failure()); return terminalFailure(Failure); }
                     }
                     break;
+                // Only pre-publication native operations explicitly marked safe
+                // to replay can return here from verification or commit.
+                case Phase::Commit:
+                    if (Failure.userAction_ != "retry-staged-transfer") return {};
+                    phase_ = Phase::ReadyCommit; break;
+                case Phase::Extras: case Phase::Verify:
+                    if (Failure.userAction_ != "retry-staged-transfer") return {};
+                    break;
                 case Phase::Begin: case Phase::ResumeRead: case Phase::Write: break;
                 default: return {};
                 }
                 // Keep the stage and the acknowledged byte count. If the last
                 // write was inconclusive, replay only the buffered chunk.
+                if (transferRetries_ >= NetworkRetryLimit) {
+                    if (interactiveTransfer_) return pauseForNetwork(current(), Failure);
+                    return {};
+                }
                 auto Step = progress(); Step.deferFor_ = NetworkRetryDelay(transferRetries_++); return Step;
             }
             JobStep failed(Error Error)
@@ -1296,6 +1356,21 @@ namespace hc::operations
                 }
                 if (tree_) return collectTree();
                 if (transfer_) return collectTransfer();
+                if (retryDirectory_) {
+                    auto& Item = *retryDirectory_;
+                    auto Opened = reopenDirectory(Item, Context);
+                    if (!Opened.HasValue()) {
+                        if (canPromptNetwork(Item, Opened.Failure())) return pauseForNetwork(Item, Opened.Failure());
+                        return failed(Opened.Failure());
+                    }
+                    if (streaming_) enumerations_.push_back({std::move(Item), std::move(Opened.Value())});
+                    else { enumerating_ = std::move(Item); cursor_ = std::move(Opened.Value()); }
+                    retryDirectory_.reset(); return progress();
+                }
+                if (retryPlanningItem_) {
+                    auto Item = std::move(*retryPlanningItem_); retryPlanningItem_.reset();
+                    return prepareItem(std::move(Item), Context);
+                }
                 if (!enumerations_.empty()) return prepareIncremental(Context);
                 if (incrementalDelete_ && request_.deleteMode_ == DeleteMode::Recycle && index_ < items_.size()) {
                     // Recycle a selected directory as one unit, after its own
@@ -1405,6 +1480,15 @@ namespace hc::operations
                 for (auto& Frame : enumerations_) if (Frame.readAhead_.valid()) Frame.readAhead_.wait();
                 if (mutationScope_) mutationScope_->Clear();
             }
+            Result<std::unique_ptr<IEntryCursor>> reopenDirectory(const PlannedItem& Item, OperationContext Context)
+            {
+                const auto& Source = Item.source_;
+                auto Checked = Source.reader_->Stat(Source.entry_.id_, Context).get();
+                if (!Checked.HasValue()) return Checked.Failure();
+                if (Checked.Value().id_ != Source.entry_.id_ || !Checked.Value().directory_)
+                    return Error{ErrorCategory::StaleRevision, "copy-resume-directory-changed"};
+                return Source.reader_->Enumerate(Source.entry_.locator_, Context).get();
+            }
             JobStep prepareIncremental(OperationContext Context)
             {
                 auto& Frame = enumerations_.back();
@@ -1417,10 +1501,17 @@ namespace hc::operations
                     return prepareItem(std::move(Item), Context);
                 }
                 if (Frame.ended_) { enumerations_.pop_back(); return progress(); }
+                if (!Frame.cursor_) {
+                    auto Opened = reopenDirectory(Frame.parent_, Context);
+                    if (!Opened.HasValue()) return enumerationFailure(Opened.Failure());
+                    Frame.cursor_ = std::move(Opened.Value());
+                }
                 const bool Prefetched = Frame.readAhead_.valid();
                 auto Page = Prefetched ? Frame.readAhead_.get() : Frame.cursor_->Next(Context.maxPageItems_, Context).get();
                 if (!Page.HasValue()) return enumerationFailure(Page.Failure());
                 if (Page.Value().entries_.empty() && !Page.Value().end_) return failed({ErrorCategory::Internal, "cursor-no-progress"});
+                if (Frame.replaying_)
+                    std::erase_if(Page.Value().entries_, [&](const EntrySnapshot& Entry) { return seen_.contains(Serialize(Entry.locator_)); });
                 if (Page.Value().entries_.size() > request_.maxEntries_ - seen_.size()) return failed({ErrorCategory::BudgetExceeded, "operation-entry-budget"});
                 for (const auto& Entry : Page.Value().entries_) {
                     if (!SafeName(Entry.name_)) return failed({ErrorCategory::InvalidRequest, "unsafe-entry-name"});
@@ -1439,6 +1530,11 @@ namespace hc::operations
             }
             JobStep enumerationFailure(Error Error)
             {
+                if (!enumerations_.empty() && canPromptNetwork(enumerations_.back().parent_, Error)) {
+                    auto& Frame = enumerations_.back();
+                    Frame.cursor_.reset(); Frame.replaying_ = true;
+                    return pauseForNetwork(Frame.parent_, Error);
+                }
                 if (incrementalDelete_ && !enumerations_.empty()) {
                     auto Item = enumerations_.back().parent_; enumerations_.pop_back();
                     return preparationFailure(std::move(Item), std::move(Error), false);
@@ -1479,6 +1575,11 @@ namespace hc::operations
             }
             JobStep preparationFailure(PlannedItem Item, Error Error, bool Retry = true)
             {
+                if (Retry && canPromptNetwork(Item, Error)) {
+                    seen_.erase(Serialize(Item.source_.entry_.locator_));
+                    retryPlanningItem_ = std::move(Item);
+                    return pauseForNetwork(*retryPlanningItem_, Error);
+                }
                 // Protected entries can fail Stat or enumeration before Remove.
                 // Keep the captured revision for independent helper verification;
                 // an unscanned directory requires a bounded recursive delete.
@@ -1544,6 +1645,29 @@ namespace hc::operations
                 }
                 if (RejectReparse(Item.source_.entry_, request_.operation_))
                     return preparationFailure(std::move(Item), {ErrorCategory::Unsupported, "reparse-entry-denied"});
+                // Resolve the rename fast path before counting so a reconnect
+                // can retry the same planning item without counting it twice.
+                bool RenameOnVolume = false;
+                std::optional<EntrySnapshot> RenameTarget;
+                if (request_.operation_ == FileOperation::Move && Item.source_.writer_
+                    && NativeFileKind(Item.destination_.kind_) && Item.source_.entry_.locator_.kind_ == Item.destination_.kind_
+                    && (request_.includePattern_ == "*" || request_.includePattern_ == "*.*")
+                    && request_.maxBytes_ == std::numeric_limits<std::uint64_t>::max()
+                    && request_.copyOptions_.metadata_ && !request_.copyOptions_.verify_ && !request_.bytesPerSecondLimit_) {
+                    // Descendants share their root's volumes: links and mount
+                    // points are denied above, so query the volumes once per root.
+                    auto& Renamable = renameRoots_[Item.root_];
+                    if (!Renamable || Item.destination_.kind_ == LocatorKind::Smb) {
+                        const auto CanRename = Item.source_.writer_->CanRenameTo(Item.source_.entry_.locator_, Item.destination_, Context);
+                        if (!CanRename.HasValue()) return preparationFailure(std::move(Item), CanRename.Failure());
+                        Renamable = CanRename.Value();
+                    }
+                    if (*Renamable) {
+                        const auto Existing = request_.destinationWriter_->Inspect(Item.destination_, Context);
+                        if (!Existing.HasValue()) return preparationFailure(std::move(Item), Existing.Failure());
+                        RenameOnVolume = true; RenameTarget = Existing.Value();
+                    }
+                }
                 ++verifiedItems_;
                 if (!Item.source_.entry_.directory_)
                 {
@@ -1571,33 +1695,15 @@ namespace hc::operations
                 bool ReadyMerge = false;
                 // A whole-tree rename avoids enumerating or copying any descendants.
                 // Only an absent destination qualifies; existing folders still merge.
-                if (request_.operation_ == FileOperation::Move && Item.source_.writer_
-                    && NativeFileKind(Item.destination_.kind_) && Item.source_.entry_.locator_.kind_ == Item.destination_.kind_
-                    && (request_.includePattern_ == "*" || request_.includePattern_ == "*.*")
-                    && request_.maxBytes_ == std::numeric_limits<std::uint64_t>::max()
-                    && request_.copyOptions_.metadata_ && !request_.copyOptions_.verify_ && !request_.bytesPerSecondLimit_) {
-                    // Descendants share their root's volumes: links and mount
-                    // points are denied above, so query the volumes once per root.
-                    auto& Renamable = renameRoots_[Item.root_];
-                    if (!Renamable || Item.destination_.kind_ == LocatorKind::Smb) {
-                        const auto CanRename = Item.source_.writer_->CanRenameTo(Item.source_.entry_.locator_, Item.destination_, Context);
-                        if (!CanRename.HasValue()) return failed(CanRename.Failure());
-                        Renamable = CanRename.Value();
+                if (RenameOnVolume) {
+                    if (!RenameTarget) {
+                        Item.renameMove_ = true; items_.push_back(std::move(Item));
+                        if (streaming_ || (ReadyMove && (!pending_.empty() || !directories_.empty()))) phase_ = Phase::Begin;
+                        return progress();
                     }
-                    if (*Renamable) {
-                        const auto Existing = request_.destinationWriter_->Inspect(Item.destination_, Context);
-                        if (!Existing.HasValue()) return failed(Existing.Failure());
-                        if (!Existing.Value()) {
-                            Item.renameMove_ = true; items_.push_back(std::move(Item));
-                            if (streaming_ || (ReadyMove && (!pending_.empty() || !directories_.empty()))) phase_ = Phase::Begin;
-                            return progress();
-                        }
-                        // Into an existing folder on the same volume: rename the
-                        // children folder by folder instead of one planned item each.
-                        ReadyMerge = ReadyMove && Item.source_.entry_.directory_ && Existing.Value()->directory_;
-                        if (Existing.Value()->directory_ && transferAllowed(Item, Context) && startTransfer(Item, Context, TreeTransferMode::Merge))
-                            return progress();
-                    }
+                    ReadyMerge = ReadyMove && Item.source_.entry_.directory_ && RenameTarget->directory_;
+                    if (RenameTarget->directory_ && transferAllowed(Item, Context) && startTransfer(Item, Context, TreeTransferMode::Merge))
+                        return progress();
                 }
                 // A whole folder copied, or moved to another volume, into a new
                 // destination folder. The engine owns it until it reports back.
@@ -1629,6 +1735,10 @@ namespace hc::operations
                     if (request_.operation_ == FileOperation::Move || (request_.operation_ == FileOperation::Delete && !Recycling))
                     { auto Removed = Item; Removed.removeDirectory_ = true; directories_.push_back(std::move(Removed)); }
                     auto Cursor = Item.source_.reader_->Enumerate(Item.source_.entry_.locator_, Context).get();
+                    if (!Cursor.HasValue() && canPromptNetwork(Item, Cursor.Failure())) {
+                        retryDirectory_ = std::move(Item);
+                        return pauseForNetwork(*retryDirectory_, Cursor.Failure());
+                    }
                     if (!Cursor.HasValue()) return request_.operation_ == FileOperation::Delete
                         ? preparationFailure(std::move(Item), Cursor.Failure(), false) : failed(Cursor.Failure());
                     if (streaming_) {
@@ -1741,6 +1851,10 @@ namespace hc::operations
                 // recovery, filters, limits, verification and copy extras keep the
                 // per-item path and its per-file commit boundaries; so do folders
                 // the engine already returned.
+                // CopyFile2 discards its partial output on disconnect. Use staged
+                // file transfers when the user can resume a remote folder copy.
+                if (interactiveTransfer_ && Item.source_.entry_.directory_
+                    && (NetworkLocation(Item.source_.entry_.locator_) || NetworkLocation(Item.destination_))) return false;
                 if (Item.destination_.kind_ == LocatorKind::Smb && (Item.depth_ || request_.operation_ != FileOperation::Copy
                     || Context.flushFileContents_ || Context.pinPublishedFile_ || !Context.directContent_
                     || request_.maxEntries_ != std::numeric_limits<std::size_t>::max())) return false;
@@ -2173,7 +2287,7 @@ namespace hc::operations
                 auto Receipt = session_->Commit(Context);
                 if (!Receipt.HasValue()) return failed(Receipt.Failure());
                 destinationCommitted_ = true;
-                if (request_.operation_ == FileOperation::Move && (request_.elevation_ || request_.fileLockInteractions_)) {
+                if (request_.operation_ == FileOperation::Move && (request_.elevation_ || request_.fileLockInteractions_ || interactiveTransfer_)) {
                     auto Published = request_.destinationWriter_->Inspect(current().destination_, Context);
                     if (Published.HasValue() && Published.Value()) publishedDestination_ = *Published.Value();
                 }
@@ -2334,6 +2448,9 @@ namespace hc::operations
             std::set<std::pair<std::size_t, std::string>> sourceReadDirectories_;
             Phase phase_ = Phase::Preparing;
             Phase resumePhase_ = Phase::Remove;
+            bool interactiveTransfer_ = false;
+            std::optional<InteractionRequest> networkQuestion_;
+            std::optional<PlannedItem> retryPlanningItem_, retryDirectory_;
             Error lockError_;
             PlannedItem preparationItem_;
             bool preparationRetry_ = false, skipDeleteErrors_ = false;

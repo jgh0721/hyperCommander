@@ -9,6 +9,7 @@
 #include <winternl.h>
 #include "nativeStorageRevision.hpp"
 #include "nativeCopyCapabilities.hpp"
+#include "../commonLibs/storage/nativeNetworkError.hpp"
 #include <Aclapi.h>
 #include "../commonLibs/Qt/sha256.hpp"
 #include <QScopeGuard>
@@ -25,6 +26,7 @@
 #include <limits>
 #include <stdexcept>
 #include <stop_token>
+#include <set>
 #include <thread>
 
 #pragma comment(lib, "ole32")
@@ -1574,14 +1576,14 @@ namespace hc::storage
                     std::clamp<std::size_t>(Context.nativeCopyBufferBytes_, 1, 8 * 1024 * 1024)))
                     return Error{ErrorCategory::InvalidRequest, "write-chunk-budget", id_};
                 if (reopenAppend_) {
-                    auto Resumed = resumeAppend();
+                    auto Resumed = resumeAppend(Bytes.size());
                     if (!Resumed.HasValue()) return Resumed;
                 }
                 if (file_.value_ == INVALID_HANDLE_VALUE) return Error{ErrorCategory::InvalidRequest, "write-session-closed", id_};
                 DWORD Written = 0;
                 if (!WriteFile(file_.value_, Bytes.data(), static_cast<DWORD>(Bytes.size()), &Written, nullptr)) {
                     const auto Code = GetLastError();
-                    reopenAppend_ = Code == ERROR_UNEXP_NET_ERR && !stageFileIdentity_.empty();
+                    reopenAppend_ = native::IsConnectionError(Code);
                     failed_ = !reopenAppend_;
                     return Failure(Code, id_);
                 }
@@ -1755,15 +1757,21 @@ namespace hc::storage
                 Options.streams_ = Options.streams_ && Input.streams_ && Output.streams_;
                 options_ = Options;
                 if (!Options.acl_ && !Options.streams_) return Unit{};
-                auto Parents = PinParents(Path.Value(), Source.id_.providerId_, Context);
+                source_ = std::move(Source);
+                // The main stream pins the source while copying its data. Open and
+                // verify the ADS/ACL handle when those reads begin, after any reconnect.
+                if (!Context.producingContent_ && source_.id_.revision_) return Unit{};
+                return openExtrasSource(Path.Value(), Context);
+            }
+            Result<Unit> openExtrasSource(const NativePath& Path, const OperationContext& Context)
+            {
+                auto Parents = PinParents(Path, source_.id_.providerId_, Context);
                 if (!Parents.HasValue()) return Parents.Failure();
-                sourceParents_ = std::move(Parents.Value()); sourcePath_ = Path.Value().path_;
-                sourceFile_ = Handle(CreateFileW(sourcePath_.c_str(), GENERIC_READ | (Options.acl_ ? READ_CONTROL : 0), FILE_SHARE_READ, nullptr,
+                sourceParents_ = std::move(Parents.Value()); sourcePath_ = Path.path_;
+                sourceFile_ = Handle(CreateFileW(sourcePath_.c_str(), GENERIC_READ | (options_.acl_ ? READ_CONTROL : 0), FILE_SHARE_READ, nullptr,
                     OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
                 if (sourceFile_.value_ == INVALID_HANDLE_VALUE) return extraFailure(GetLastError(), "copy-source:");
-                auto Valid = CheckEntry(sourceFile_.value_, Source, Source.id_.providerId_);
-                if (!Valid.HasValue()) return Valid.Failure();
-                source_ = std::move(Source); return Unit{};
+                return CheckEntry(sourceFile_.value_, source_, source_.id_.providerId_);
             }
             Result<Unit> RecordSourceBytes(std::span<const std::byte> Bytes, OperationContext Context) override
             {
@@ -1774,6 +1782,33 @@ namespace hc::storage
             }
             Result<CopyExtraProgress> AdvanceCopyExtras(std::uint64_t Remaining, OperationContext Context) override
             {
+                if (const auto Stop = Context.Check(id_)) return *Stop;
+                auto Step = advanceExtras(Remaining, Context);
+                if (Step.HasValue() || !native::IsConnectionError(Step.Failure().code_)) return Step;
+                sourceStream_.Close(); destinationStream_.Close(); sourceFile_.Close(); sourceParents_.reset();
+                if (streamSearch_ != INVALID_HANDLE_VALUE) FindClose(std::exchange(streamSearch_, INVALID_HANDLE_VALUE));
+                pinnedStreamNames_.reset(); reconnectExtras_ = true;
+                auto Failure = Step.Failure(); Failure.userAction_ = "retry-staged-transfer"; return Failure;
+            }
+            Result<CopyExtraProgress> advanceExtras(std::uint64_t Remaining, OperationContext Context)
+            {
+                if (reconnectExtras_) {
+                    auto Stage = resumeAppend();
+                    if (!Stage.HasValue()) return Stage.Failure();
+                }
+                if (!extrasDone_ && (options_.streams_ || options_.acl_) && sourceFile_.value_ == INVALID_HANDLE_VALUE) {
+                    auto Path = Normalize(source_.locator_, source_.locator_.kind_, source_.id_.providerId_);
+                    if (!Path.HasValue()) return Path.Failure();
+                    auto Reopened = openExtrasSource(Path.Value(), Context);
+                    if (!Reopened.HasValue()) return Reopened.Failure();
+                }
+                if (reconnectExtras_) {
+                    if (streamPending_) {
+                        auto Stream = openExtraStream(true);
+                        if (!Stream.HasValue()) return Stream.Failure();
+                    }
+                    reconnectExtras_ = false;
+                }
                 if (const auto Error = Context.Check(id_)) return *Error;
                 if (closed_ || failed_ || file_.value_ == INVALID_HANDLE_VALUE)
                     return Error{ErrorCategory::InvalidRequest, "write-session-closed", id_};
@@ -1785,13 +1820,16 @@ namespace hc::storage
                         if (!ReadFile(sourceStream_.value_, Buffer.data(), DWORD(Buffer.size()), &Read, nullptr)) return extraFailure(GetLastError(), "copy-ads-read:");
                         if (Read > Remaining) return Error{ErrorCategory::BudgetExceeded, "copy-ads-byte-budget", id_};
                         if (Read) {
-                            if (!WriteFile(destinationStream_.value_, Buffer.data(), Read, &Written, nullptr) || Written != Read)
-                                return extraFailure(Written != Read ? ERROR_WRITE_FAULT : GetLastError(), "copy-ads-write:");
+                            if (!WriteFile(destinationStream_.value_, Buffer.data(), Read, &Written, nullptr))
+                                return extraFailure(GetLastError(), "copy-ads-write:");
+                            if (Written != Read) return extraFailure(ERROR_WRITE_FAULT, "copy-ads-write:");
+                            streamOffset_ += Written;
                             if (streamHash_) streamHash_->AddData(QByteArrayView(Buffer.data(), Read));
                             return CopyExtraProgress{false, Read};
                         }
                         if (Context.flushFileContents_ && !FlushFileBuffers(destinationStream_.value_)) return extraFailure(GetLastError(), "copy-ads-flush:");
                         if (streamHash_) streamHashes_.emplace_back(streamName_, streamHash_->Result());
+                        copiedStreams_.insert(streamName_); streamPending_ = false;
                         sourceStream_.Close(); destinationStream_.Close(); streamHash_.reset(); return CopyExtraProgress{false, 0};
                     }
                     const auto Code = nextStreamName();
@@ -1802,15 +1840,14 @@ namespace hc::storage
                         Error.nativePath_ = Utf8(sourcePath_);
                         return Error;
                     } else {
-                        if (streamName_ == L"::$DATA") return CopyExtraProgress{false, 0};
+                        if (streamName_ == L"::$DATA" || copiedStreams_.contains(streamName_)) return CopyExtraProgress{false, 0};
                         if (++streamCount_ > 65536 || !streamName_.starts_with(L":") || !streamName_.ends_with(L":$DATA")
                             || streamName_.find_first_of(L"/\\") != std::wstring::npos)
                             return Error{ErrorCategory::Unsupported, "copy-ads-name-or-count", id_};
-                        sourceStream_ = Handle(CreateFileW((sourcePath_ + streamName_).c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, nullptr));
-                        if (sourceStream_.value_ == INVALID_HANDLE_VALUE) return extraFailure(GetLastError(), "copy-ads-read:");
-                        destinationStream_ = Handle(CreateFileW((stagePath_ + streamName_).c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr));
-                        if (destinationStream_.value_ == INVALID_HANDLE_VALUE) return extraFailure(GetLastError(), "copy-ads-write:");
+                        streamPending_ = true; streamOffset_ = 0;
                         if (options_.verify_) streamHash_ = std::make_unique<hc::crypto::Sha256>();
+                        auto Stream = openExtraStream(false);
+                        if (!Stream.HasValue()) return Stream.Failure();
                         return CopyExtraProgress{false, 0};
                     }
                 }
@@ -1839,6 +1876,19 @@ namespace hc::storage
             }
             Result<bool> VerifyContent(OperationContext Context) override
             {
+                if (const auto Stop = Context.Check(id_)) return *Stop;
+                auto Step = verifyStage(Context);
+                if (Step.HasValue() || !native::IsConnectionError(Step.Failure().code_)) return Step;
+                verificationStream_.Close(); verificationStarted_ = false; verifyingMain_ = true; verifyStreamIndex_ = 0;
+                reopenAppend_ = true;
+                auto Failure = Step.Failure(); Failure.userAction_ = "retry-staged-transfer"; return Failure;
+            }
+            Result<bool> verifyStage(const OperationContext& Context)
+            {
+                if (reopenAppend_) {
+                    auto Stage = resumeAppend();
+                    if (!Stage.HasValue()) return Stage.Failure();
+                }
                 if (const auto Error = Context.Check(id_)) return *Error;
                 if (!sourceHash_ || !extrasDone_ || closed_) return Error{ErrorCategory::InvalidRequest, "copy-hash-state", id_};
                 if (verified_) return true;
@@ -1883,28 +1933,33 @@ namespace hc::storage
             {
                 operations::OperationMetric Timing("native.commit.total", 0, true);
                 if (const auto Error = Context.Check(id_)) return *Error;
+                if (retryPublication_) {
+                    auto Stage = resumeAppend();
+                    if (!Stage.HasValue()) return beforePublicationFailure(Stage.Failure());
+                    preparedStage_.reset(); retryPublication_ = false;
+                }
                 if (closed_ || failed_ || reopenAppend_ || file_.value_ == INVALID_HANDLE_VALUE) return Error{ErrorCategory::InvalidRequest, "write-session-closed", id_};
                 if (sourceHash_ && !verified_) return Error{ErrorCategory::InvalidRequest, "copy-verification-required", id_};
-                if (Context.flushFileContents_) { operations::OperationMetric Timing("payload.flush"); if (!FlushFileBuffers(file_.value_)) return Failure(GetLastError(), id_); }
+                if (Context.flushFileContents_) { operations::OperationMetric Timing("payload.flush"); if (!FlushFileBuffers(file_.value_)) return beforePublicationFailure(Failure(GetLastError(), id_)); }
                 else { operations::OperationMetric Skipped("payload.flush.skipped"); }
                 BY_HANDLE_FILE_INFORMATION StageInfo{};
                 const bool ContentIdentity = checkpoint_ && native::NeedsContentIdentity(file_.value_, path_.path_);
                 if (preparedStage_) StageInfo = *preparedStage_;
                 else {
                     auto Prepared = prepareStage(StageInfo, ContentIdentity);
-                    if (!Prepared.HasValue()) return Prepared.Failure();
+                    if (!Prepared.HasValue()) return beforePublicationFailure(Prepared.Failure());
                 }
                 if (expected_.exists_)
                 {
                     if (!expected_.revision_) return Error{ErrorCategory::InvalidRequest, "expected-revision-required", id_};
                     backup_ = Handle(CreateFileW(path_.path_.c_str(), DELETE | FILE_READ_ATTRIBUTES | (ContentIdentity ? GENERIC_READ : 0), FILE_SHARE_READ, nullptr,
                         OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS, nullptr));
-                    if (backup_.value_ == INVALID_HANDLE_VALUE) return Failure(GetLastError(), id_);
+                    if (backup_.value_ == INVALID_HANDLE_VALUE) return beforePublicationFailure(Failure(GetLastError(), id_));
                     EntrySnapshot Expected;
                     Expected.id_ = {id_, {}, IdentityScope::NavigationSession, expected_.revision_};
                     Expected.locator_ = destination_;
                     const auto Valid = CheckEntry(backup_.value_, Expected, id_);
-                    if (!Valid.HasValue()) { backup_.Close(); return Valid.Failure(); }
+                    if (!Valid.HasValue()) { backup_.Close(); return beforePublicationFailure(Valid.Failure()); }
                     BY_HANDLE_FILE_INFORMATION Original{};
                     if (!GetFileInformationByHandle(backup_.value_, &Original)) return Failure(GetLastError(), id_);
                     auto OriginalIdentity = RecoveryIdentity(backup_.value_, path_.path_, ContentIdentity, expectedBytes_ ? &Original : nullptr);
@@ -2039,9 +2094,9 @@ namespace hc::storage
                 const auto Restored = restoreBackup();
                 std::optional<Error> Error;
                 if (!Restored.HasValue()) Error = Restored.Failure();
-                if (reopenAppend_) file_.Close();
+                if (reopenAppend_ && stableStageIdentity()) file_.Close();
                 const auto& StageIdentity = copyToNewStage_ ? record_.stageIdentity_ : stageFileIdentity_;
-                if (file_.value_ == INVALID_HANDLE_VALUE && (copyToNewStage_ || reopenAppend_) && !StageIdentity.empty()) {
+                if (file_.value_ == INVALID_HANDLE_VALUE && (copyToNewStage_ || (reopenAppend_ && stableStageIdentity())) && !StageIdentity.empty()) {
                     BY_HANDLE_FILE_INFORMATION Info{};
                     auto Opened = openOwnedStage(FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES | DELETE, Info, StageIdentity);
                     if (Opened.HasValue()) file_ = std::move(Opened.Value());
@@ -2099,17 +2154,40 @@ namespace hc::storage
                     if (auto Cleared = ClearReadOnly(File.value_); !Cleared.HasValue()) return Cleared.Failure();
                 return File;
             }
-            Result<Unit> resumeAppend()
+            Error beforePublicationFailure(Error Failure)
             {
-                file_.Close();
+                if (native::IsConnectionError(Failure.code_)) {
+                    retryPublication_ = true;
+                    Failure.userAction_ = "retry-staged-transfer";
+                }
+                return Failure;
+            }
+            bool stableStageIdentity() const
+            {
+                return !stageFileIdentity_.empty() && !stageFileIdentity_.ends_with(":0:0")
+                    && !native::IsRedirectedPath(path_.path_);
+            }
+            Result<Unit> resumeAppend(std::size_t Unconfirmed = 0)
+            {
+                reopenAppend_ = true;
                 BY_HANDLE_FILE_INFORMATION Info{};
                 const DWORD Access = GENERIC_WRITE | FILE_READ_ATTRIBUTES | DELETE | (options_.acl_ ? WRITE_DAC : 0)
                     | (sourceHash_ || (checkpoint_ && record_.stageIdentity_ == "content:writing") ? GENERIC_READ : 0);
-                auto Opened = openOwnedStage(Access, Info, stageFileIdentity_);
-                if (!Opened.HasValue()) return Opened.Failure();
-                file_ = std::move(Opened.Value());
+                if (stableStageIdentity()) {
+                    file_.Close();
+                    // The disconnect can invalidate the original directory pins too.
+                    auto Parents = OpenParents(path_, id_);
+                    if (!Parents.HasValue()) return Parents.Failure();
+                    parents_ = std::move(Parents.Value());
+                    auto Opened = openOwnedStage(Access, Info, stageFileIdentity_);
+                    if (!Opened.HasValue()) return Opened.Failure();
+                    file_ = std::move(Opened.Value());
+                } else if (!GetFileInformationByHandle(file_.value_, &Info)) {
+                    // A provider without persistent IDs can only resume on its original handle.
+                    return Error{ErrorCategory::StaleRevision, "copy-resume-stage-unverified", id_};
+                }
                 const auto Size = (uint64_t(Info.nFileSizeHigh) << 32) | Info.nFileSizeLow;
-                if (Size < appendedBytes_ || (expectedBytes_ && Size > *expectedBytes_))
+                if (Size < appendedBytes_ || Size - appendedBytes_ > Unconfirmed || (expectedBytes_ && Size > *expectedBytes_))
                     return Error{ErrorCategory::StaleRevision, "copy-resume-stage-size", id_};
                 // A failed WriteFile may have reached the server. Overwrite the
                 // same chunk from its last confirmed offset, even if EOF advanced.
@@ -2228,8 +2306,28 @@ namespace hc::storage
             bool copyToNewStage_ = false;
             bool productionStarted_ = false;
             Handle productionPin_;
+            Result<Unit> openExtraStream(bool Resume)
+            {
+                sourceStream_ = Handle(CreateFileW((sourcePath_ + streamName_).c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, nullptr));
+                if (sourceStream_.value_ == INVALID_HANDLE_VALUE) return extraFailure(GetLastError(), "copy-ads-read:");
+                destinationStream_ = Handle(CreateFileW((stagePath_ + streamName_).c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_DELETE,
+                    nullptr, Resume ? OPEN_ALWAYS : CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr));
+                if (destinationStream_.value_ == INVALID_HANDLE_VALUE) return extraFailure(GetLastError(), "copy-ads-write:");
+                if (Resume) {
+                    LARGE_INTEGER Size{}, Position{}; Position.QuadPart = streamOffset_;
+                    if (!GetFileSizeEx(destinationStream_.value_, &Size)) return Failure(GetLastError(), id_);
+                    if (Size.QuadPart < Position.QuadPart) return Error{ErrorCategory::StaleRevision, "copy-resume-stage-size", id_};
+                    if (!SetFilePointerEx(sourceStream_.value_, Position, nullptr, FILE_BEGIN)
+                        || !SetFilePointerEx(destinationStream_.value_, Position, nullptr, FILE_BEGIN)
+                        || !SetEndOfFile(destinationStream_.value_)) return Failure(GetLastError(), id_);
+                }
+                return Unit{};
+            }
             Error extraFailure(DWORD Code, const char* Phase)
             { auto Error = Failure(Code, id_); Error.code_ = Phase + Error.code_; return Error; }
+            bool reconnectExtras_ = false, streamPending_ = false;
+            std::uint64_t streamOffset_ = 0;
+            std::set<std::wstring> copiedStreams_;
             CopyOptions options_;
             EntrySnapshot source_;
             std::wstring sourcePath_, streamName_;
@@ -2334,7 +2432,7 @@ namespace hc::storage
             bool closed_ = false;
             bool committed_ = false;
             bool failed_ = false;
-            bool reopenAppend_ = false;
+            bool reopenAppend_ = false, retryPublication_ = false;
             std::uint64_t appendedBytes_ = 0;
             std::string stageFileIdentity_;
         };
