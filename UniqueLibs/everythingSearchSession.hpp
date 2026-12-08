@@ -115,22 +115,25 @@ private:
     {
         if (!native_ || fetching_ || inputDone_ || cancelled_ || pending_.size() >= 512 || ready_.size() >= 512) return;
         fetching_ = true;
-        auto* Watcher = new QFutureWatcher<std::optional<index::SearchPage>>(this);
+        auto* Watcher = new QFutureWatcher<index::IndexPageResult>(this);
         connect(Watcher, &QFutureWatcherBase::finished, this, [this, Watcher] {
             fetching_ = false;
-            auto Page = Watcher->result();
+            auto Result = Watcher->result();
+            auto& Page = Result.page_;
             Watcher->deleteLater();
             if (cancelled_) return;
             if (!Page && !snapshot_ && allowFallback_) {
                 native_ = false;
+                coverage_ = tr("Everything으로 전환 · %1").arg(Result.detail_);
                 Start(query_, fallbackMatch_, interval_);
                 return;
             }
             if (!Page || (snapshot_ && (next_.revision_ != Page->revision_ || total_ != Page->total_))
                 || (Page->rows_.empty() && next_.offset_ < Page->total_)) {
-                fail(tr("HC 색인기에 연결할 수 없거나 색인이 변경되었습니다. 검색을 다시 실행하십시오."));
+                fail(Result.detail_.isEmpty() ? tr("HC 색인기의 결과 페이지가 변경되었습니다. 검색을 다시 실행하세요.") : Result.detail_);
                 return;
             }
+            if (!snapshot_) coverage_ = Result.detail_;
             snapshot_ = true;
             total_ = Page->total_;
             next_.revision_ = Page->revision_;
@@ -259,6 +262,7 @@ private:
             : !failure_.isEmpty() ? tr("HC 색인기 검색 중단") : tr("HC 색인기 검색 완료");
         auto Text = tr("%1 · 일치 %2개 · 표시 %3개").arg(Source).arg(total_).arg(published_);
         if (skipped_) Text += tr(" · 파일 확인 실패 %1개").arg(skipped_);
+        if (!coverage_.isEmpty()) Text += " · " + coverage_;
         if (!failure_.isEmpty()) Text += " · " + failure_;
         status_(Text);
     }
@@ -272,7 +276,7 @@ private:
     QElapsedTimer lastFlush_;
     std::stop_source stop_;
     QByteArray buffer_;
-    QString query_, failure_;
+    QString query_, failure_, coverage_;
     QSet<QString> seen_;
     std::deque<QString> pending_;
     std::deque<quint64> acknowledgements_;

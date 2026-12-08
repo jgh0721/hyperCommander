@@ -1,5 +1,6 @@
 ﻿#include "stdafx.h"
 #include "UniqueLibs/inputGate.hpp"
+#include "UniqueLibs/indexSearchSession.hpp"
 #include <QShortcut>
 #include <QAction>
 #include <QTabBar>
@@ -456,6 +457,7 @@ private slots:
                 || QString::fromLatin1(QTest::currentTestFunction()) == "keyboardBuiltInDefaultsUi"
                 || QString::fromLatin1(QTest::currentTestFunction()).startsWith("todoBug")
                 || QString::fromLatin1(QTest::currentTestFunction()) == "everythingPanelStreamingUi"
+                || QString::fromLatin1(QTest::currentTestFunction()) == "hcIndexQuickFindUi"
                 || QString::fromLatin1(QTest::currentTestFunction()) == "columnQueryOverlayUi"
                 || QString::fromLatin1(QTest::currentTestFunction()) == "zoneQueryBenchmark"
                 || QString::fromLatin1(QTest::currentTestFunction()) == "columnShellFolderConditionUi"
@@ -3889,6 +3891,53 @@ private slots:
             QVERIFY(Model->IsSearchResults()); QCOMPARE(View->CaptureFocus(), Key);
         }
         // The shared viewer service must stay usable by subsequent data rows.
+    }
+    void hcIndexQuickFindUi()
+    {
+        using namespace hc::index;
+        IndexClient Client;
+        if (SelectedPipeName() != UserPipeName() || Client.Request(Message::Ping)) QSKIP("Requires an isolated user-mode installation");
+        QTemporaryDir Source, Data;
+        QVERIFY(Source.isValid() && Data.isValid());
+        for (const auto& Name : QStringList{"alpha.txt", "한글문서.txt"}) {
+            QFile File(Source.filePath(Name)); QVERIFY(File.open(QIODevice::WriteOnly));
+        }
+        QProcess Server;
+        Server.start(QCoreApplication::applicationDirPath() + "/hc-indexd.exe",
+            {"user", "--root", Source.path(), "--root", Data.filePath("missing"), "--data", Data.path()});
+        QVERIFY(Server.waitForStarted());
+        const auto Close = qScopeGuard([&] {
+            if (Server.state() != QProcess::NotRunning) { Server.terminate(); if (!Server.waitForFinished(2000)) { Server.kill(); Server.waitForFinished(); } }
+        });
+        QTRY_VERIFY_WITH_TIMEOUT(ReadyForSearch(Client, Source.path()), 10000);
+        auto& Settings = hc::settings::AppSettings();
+        const auto Before = Settings.Object(); const auto Workspace = main_->CaptureWorkspace();
+        auto* Find = main_->findChild<QLineEdit*>("hc.mainFind"); QVERIFY(Find);
+        const auto Restore = qScopeGuard([&] { Find->clear(); Settings.Replace(Before); Settings.Commit(); main_->RestoreWorkspace(Workspace); });
+        auto General = Settings.Read(hc::settings::Section::General).toObject();
+        General["search"] = QJsonObject{{"indexEngine", "hcindex"}};
+        General["quickFind"] = QJsonObject{{"scope", "panel"}, {"match", "starts"}, {"everythingKorean", true}};
+        QVERIFY(Settings.Put(hc::settings::Section::General, General)); QVERIFY(Settings.Commit());
+        auto* Panel = panels_.front();
+        Panel->ChangeCurrentPath(Source.path(), {}); QTRY_VERIFY(!model(Panel)->IsLoading());
+        auto* Model = static_cast<CFSModel*>(model(Panel));
+        auto* View = static_cast<CGridView*>(Panel->GetFocusView(Panel->CurrentTabIndex()));
+        main_->raise(); main_->activateWindow(); QVERIFY(QTest::qWaitForWindowActive(main_));
+        View->EnsureKeyboardFocusOnView(); emit Panel->sig_NotifyPanelActivated();
+        QTest::keyClick(QApplication::focusWidget(), Qt::Key_F, Qt::ControlModifier | Qt::AltModifier);
+        QTRY_VERIFY(Find->hasFocus());
+        for (const auto& Query : QStringList{"alpha", "한글", "ㅎㄱ"}) {
+            Find->setText(Query);
+            QTRY_VERIFY_WITH_TIMEOUT(Model->EverythingQuery() == Query && !Model->IsEverythingRunning(), 10000);
+            QVERIFY2(Model->EverythingStatus().contains("HC 색인기 검색 완료"), qPrintable(Model->EverythingStatus()));
+            QCOMPARE(Model->rowCount(), 1);
+            QCOMPARE(QFileInfo(Model->GetFileFullPath(Model->index(0, 0))).fileName(),
+                Query == "alpha" ? QStringLiteral("alpha.txt") : QStringLiteral("한글문서.txt"));
+        }
+        Find->setText("content:alpha");
+        QTRY_VERIFY_WITH_TIMEOUT(Model->EverythingStatus().contains("본문 색인이 꺼져 있습니다"), 10000);
+        QVERIFY(Client.Request(Message::Shutdown));
+        QVERIFY(Server.state() == QProcess::NotRunning || Server.waitForFinished());
     }
     void everythingPanelStreamingUi()
     {

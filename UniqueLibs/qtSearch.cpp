@@ -86,14 +86,19 @@ private:
         quint64 Total = 0;
         if (executable_.isEmpty()) {
             const index::SearchRequest Request{{}, "contains", QString::fromStdString(scope_.root_.root_), quint32(offset_), quint32(Limit), revision_};
-            const auto Reply = index::ReadIndexPage(connection_, Request, Context.stopToken_);
+            const auto Result = index::ReadIndexPage(connection_, Request, Context.stopToken_);
+            const auto& Reply = Result.page_;
             if (Reply && (!revision_ || Reply->revision_ == revision_)) {
+                if (!Result.detail_.isEmpty()) Page.partial_ = true;
                 revision_ = Reply->revision_;
                 Total = Reply->total_;
                 for (const auto& Row : Reply->rows_) Paths.append(Row.path_);
             } else if (!offset_ && !fallback_.isEmpty() && !Context.stopToken_.stop_requested()) {
                 executable_ = std::move(fallback_);
-            } else return Error{ErrorCategory::Unavailable, "search-index-unavailable", {"hc-indexd"}, {}, true};
+            } else {
+                if (const auto Failure = Context.Check({"hc-indexd"})) return *Failure;
+                return Error{ErrorCategory::Unavailable, Result.errorCode_, {"hc-indexd"}, {}, true, {}, scope_.root_.root_};
+            }
         }
         if (!executable_.isEmpty()) {
         QProcess Process; Process.setProgram(executable_);
@@ -126,6 +131,7 @@ private:
         for (const auto& Value : Paths) {
             if (const auto Failure = Context.Check({"everything"})) return *Failure;
             const auto Path = QDir::cleanPath(QDir::fromNativeSeparators(Value.toString()));
+            if (!Path.compare(Root, Qt::CaseInsensitive)) continue;
             if (!Path.startsWith(Prefix, Qt::CaseInsensitive)) { Page.partial_ = true; continue; }
             const auto Relative = Path.mid(Prefix.size());
             if (!scope_.recursive_ && Relative.contains('/')) continue;

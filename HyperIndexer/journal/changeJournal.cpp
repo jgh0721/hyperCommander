@@ -162,7 +162,7 @@ namespace hc::index
     bool DeltaFile::Load(Checkpoint& Point, QList<DeltaRecord>& Records)
     {
         QFile File(path_);
-        if (!File.open(QIODevice::ReadWrite)) return false;
+        if (!File.open(QIODevice::ReadWrite | QIODevice::ExistingOnly)) return false;
         const auto Raw = File.read(64);
         if (Raw.size() != 64 || !Raw.startsWith("HCIJ0001") || Digest(QByteArrayView(Raw).first(32)) != Raw.last(32)) return false;
         QByteArrayView Header = QByteArrayView(Raw).sliced(8, 24);

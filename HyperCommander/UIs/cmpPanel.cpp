@@ -267,7 +267,7 @@ void CmpPanel::materializeTab(int Index)
     connect(Model, &CFSModel::SearchResultsChanged, this, [this, Model] {
         if (retrieveFocusState() && retrieveFocusState()->Model == Model) {
             processPanelStatusText();
-            if (Model->ResultSourceKind() == CFSModel::ResultSource::Everything) path_->setFullPath(tr("Everything · %1").arg(Model->EverythingQuery()));
+            if (Model->ResultSourceKind() == CFSModel::ResultSource::Everything) path_->setFullPath(tr("색인 검색 · %1").arg(Model->EverythingQuery()));
             syncFlatChrome();
         }
     });
@@ -2225,7 +2225,7 @@ void CmpPanel::syncPanelChrome()
         // Show every container boundary so even its root has a visible path.
         DisplayPath = ArchiveDisplayPath(SearchModel->WorkspaceLocation());
     }
-    path_->setFullPath(Everything ? tr("Everything · %1").arg(SearchModel->EverythingQuery()) : DisplayPath, !Everything);
+    path_->setFullPath(Everything ? tr("색인 검색 · %1").arg(SearchModel->EverythingQuery()) : DisplayPath, !Everything);
     syncFlatChrome();
     { QSignalBlocker ViewBlocker(viewMode_);
       auto* View = static_cast<CGridView*>(retrieveFocusState()->View);
@@ -2569,9 +2569,10 @@ void CmpPanel::processPanelStatusText()
             return;
         }
         if (SearchModel->IsSearchResults()) {
-            status_->setLeftText(SearchModel->EverythingStatus());
+            const auto Progress = SearchModel->EverythingStatus();
+            status_->setLeftText(Progress);
             status_->setRightText(tr("%1개 선택 · %2").arg(State->SelectedFileCount + State->SelectedDirectoryCount).arg(ColumnSource));
-            status_->setToolTip(ui.lblStatus->text());
+            status_->setToolTip(Progress + '\n' + ui.lblStatus->text());
             return;
         }
         const auto Model = static_cast<CFSModel*>(State->Model);

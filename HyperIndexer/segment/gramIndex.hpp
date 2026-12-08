@@ -102,9 +102,19 @@ namespace hc::index
             // A composing final syllable can split into two. Only committed initials constrain candidates.
             if (Match.count(':') > 1) return {};
             const auto Cho = Initials(Folded);
-            if (Cho.contains(char(0))) return {};
+            if (Cho.contains(char(0))) {
+                // The Korean matcher also accepts ordinary input. Literal ASCII
+                // runs still constrain its matches, even in mixed-script names.
+                QByteArray Literal;
+                for (const auto Ch : Folded) {
+                    const auto C = Ch.unicode();
+                    if (C >= 0x20 && C < 0x7f && C != 'i' && C != 'k' && C != 's') Literal.append(char(C));
+                    else { VisitGrams(Literal, 0, Select); Literal.clear(); }
+                }
+                VisitGrams(Literal, 0, Select);
+            }
             // Older segments lack pair postings. Keep their ordinary scan for two initials.
-            if (Cho.size() == 2 && !Dict.empty() && Dict.back().key_ >= InitialPairTag)
+            else if (Cho.size() == 2 && !Dict.empty() && Dict.back().key_ >= InitialPairTag)
                 Select(InitialPairTag | (quint32(quint8(Cho[0])) << 8) | quint8(Cho[1]));
             else VisitGrams(Cho, 1u << 24, Select);
         } else {

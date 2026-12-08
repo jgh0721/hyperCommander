@@ -362,6 +362,11 @@ void CFSModel::multiData( const QModelIndex& index, QModelRoleDataSpan roleDataS
                     ? hc::flat::RelativeParent(flatBase_, QString::fromStdString(Item->storageEntry_->locator_.root_)) : QString{});
             } break;
             case Qt::ToolTipRole: {
+                if (Item->storageEntry_ && hc::columns::DisplayField(columnView_.profile_, columnView_.VecColumns[Col].definition_) == "file.size") {
+                    const auto& Hints = Item->storageEntry_->hints_;
+                    const auto Reason = Hints.find("hcIndexFolderSizeNote");
+                    if (Reason != Hints.end()) { RoleWith.setData(QString::fromStdString(Reason->second)); break; }
+                }
                 if (recoveryLocation_ && navigationError_ && Item->Name_ == "..") {
                     const auto Text = hc::ui::DescribeNavigationError(*navigationError_, QString::fromStdString(recoveryLocation_->root_));
                     RoleWith.setData(tr("%1\n%2\n\nEnter 또는 두 번 클릭으로 상위 위치나 드라이브 목록으로 이동합니다.\n%3")
@@ -2841,27 +2846,30 @@ void CFSModel::RequestDirectorySizes(const QModelIndexList& Entries, bool Automa
     // of folders at once; per-result queued signals otherwise monopolize input.
     const auto Generation = generation_;
     const auto Token = directorySizeStop_.get_token();
-    struct SizeResult { ResourceId id_; Result<std::uint64_t> bytes_; };
+    struct SizeResult { ResourceId id_; Result<std::uint64_t> bytes_; QString indexNote_; };
     const auto Parent = QString::fromStdString(Location.root_);
     const auto Engine = hc::index::SearchEngine();
     auto Future = QtConcurrent::run(DirectorySizePool(), [Targets = std::move(Targets), Provider, Parent, Token, UseIndex, IndexOnly, Automatic, Engine](QPromise<SizeResult>& Promise) {
         OperationContext Context; Context.stopToken_ = Token;
         if (Automatic) { Context.maxEnumerationEntries_ = 1000000; Context.deadline_ = std::chrono::steady_clock::now() + std::chrono::minutes(2); }
         Result<QMap<QString, quint64>> Indexed = Error{ErrorCategory::Unavailable, "folder-size-index-disabled"};
+        QString IndexNote;
         if (UseIndex) {
-            const auto Native = Engine == "everything" ? std::nullopt : hc::folders::NativeSizes(Parent, Targets, Context);
+            const auto Native = Engine == "everything" ? std::nullopt : hc::folders::NativeSizes(Parent, Targets, Context, &IndexNote);
             if (Native) Indexed = *Native;
-            else if (Engine != "hcindex") Indexed = hc::folders::Indexed(Parent, Context);
+            else if (Engine != "hcindex") { IndexNote.clear(); Indexed = hc::folders::Indexed(Parent, Context); }
         }
         for (const auto& Entry : Targets) {
             if (Token.stop_requested()) break;
             Result<std::uint64_t> Bytes = Error{ErrorCategory::Unavailable, "folder-size-not-indexed"};
             const auto Name = QString::fromStdString(Entry.name_);
+            QString Note;
             try {
-                if (Indexed.HasValue() && Indexed.Value().contains(Name)) Bytes = Indexed.Value()[Name];
+                if (Indexed.HasValue() && Indexed.Value().contains(Name)) { Bytes = Indexed.Value()[Name]; Note = IndexNote; }
                 else if (!IndexOnly) Bytes = hc::folders::Measure(*Provider, Entry, Context);
+                else if (Engine == "hcindex") Note = IndexNote.isEmpty() ? tr("HC 색인기에서 이 폴더의 크기를 확인할 수 없습니다.") : IndexNote;
             } catch (const std::exception&) { Bytes = Error{ErrorCategory::Internal, "folder-size-provider-exception"}; }
-            Promise.addResult(SizeResult{Entry.id_, std::move(Bytes)});
+            Promise.addResult(SizeResult{Entry.id_, std::move(Bytes), std::move(Note)});
         }
     });
     auto* Apply = new QTimer(this); Apply->setInterval(16);
@@ -2888,6 +2896,9 @@ void CFSModel::RequestDirectorySizes(const QModelIndexList& Entries, bool Automa
                 const int Row = Index.row();
                 const auto& Item = vecNode_[Row];
                 if (!Item->storageEntry_ || Item->storageEntry_->id_ != Result.id_) continue;
+                auto& Hints = Item->storageEntry_->hints_;
+                if (!Result.indexNote_.isEmpty()) Hints["hcIndexFolderSizeNote"] = Result.indexNote_.toStdString();
+                else Hints.erase("hcIndexFolderSizeNote");
                 if (Result.bytes_.HasValue() && Item->directorySize_ != Result.bytes_.Value()) {
                     if (SortSizes && Changed.isEmpty()) emit ColumnValuesChanging();
                     Changed.append(Row);
@@ -2899,7 +2910,7 @@ void CFSModel::RequestDirectorySizes(const QModelIndexList& Entries, bool Automa
                 } else if (!Item->directorySize_) FinishedUnknown.append(Row);
                 if (Budget.elapsed() >= 4) { ++Next; break; }
             }
-            notifyDirectorySizeRows(std::move(FinishedUnknown), SizeColumns, {Qt::DisplayRole});
+            notifyDirectorySizeRows(std::move(FinishedUnknown), SizeColumns, {Qt::DisplayRole, Qt::ToolTipRole});
             if (!Changed.isEmpty()) {
                 notifyDirectorySizeRows(std::move(Changed), SizeColumns, {Qt::DisplayRole, Qt::ToolTipRole, ColumnStateRole, hc::columns::GroupSizeRole});
                 if (SortSizes) refreshColumnSortRanks();

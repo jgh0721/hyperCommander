@@ -17,10 +17,12 @@ namespace hc::index
 {
     namespace
     {
-        void LogState(const QString& Data, const QString& Level, const QString& Root, const QString& State)
+        void LogState(const QString& Data, const QString& Level, const QString& Root, const QString& State, const QString& Reason)
         {
             if (Level == "off" || (Level == "error" && State != "error" && State != "stale")) return;
-            AppendIndexLog(Data, QJsonObject{{"volume", Root.left(2)}, {"state", State}});
+            QJsonObject Item{{"volume", Root.left(2)}, {"state", State}};
+            if (!Reason.isEmpty()) Item.insert("reason", Reason);
+            AppendIndexLog(Data, Item);
         }
         bool Within(const QString& Path, const QString& Root)
         {
@@ -120,12 +122,13 @@ namespace hc::index
         while (!stopping_) {
             const auto Current = VolumeId(Root);
             if (Guid.isEmpty()) Guid = Current;
-            if (!Current.isEmpty() && Guid == Current)
+            const bool Mounted = !Current.isEmpty() && QStorageInfo(Root).isReady();
+            if (Mounted && Guid == Current)
                 trackMounted(Slot, Root, Data, Guid, Reconnected);
             if (stopping_) return;
             std::unique_lock Lock(mutex_);
             volumes_[Slot].reset();
-            if (Current.isEmpty() || VolumeId(Root) != Guid) {
+            if (!Mounted || VolumeId(Root) != Guid) {
                 states_[Slot] = QJsonObject{{"root", Root}, {"volume", Guid}, {"state", "offline"}};
                 Reconnected = true;
             }
@@ -157,16 +160,16 @@ namespace hc::index
         const auto FileSystem = QString::fromLatin1(QStorageInfo(Root).fileSystemType());
         bool Ready = false;
         qint64 BuildMs = 0;
-        const auto Publish = [&](const QString& State) {
+        const auto Publish = [&](const QString& State, const QString& Reason = {}) {
             Ready = State == "ready";
             std::lock_guard Lock(mutex_);
-            if (states_[Slot].toObject()["state"] != State) LogState(Data, config_["log"].toObject()["level"].toString(), Root, State);
+            if (states_[Slot].toObject()["state"] != State) LogState(Data, config_["log"].toObject()["level"].toString(), Root, State, Reason);
             states_[Slot] = QJsonObject{{"root", Root}, {"volume", Guid}, {"state", State}, {"generation", qint64(Point.generation_)},
                 {"filesystem", FileSystem}, {"collector", View->base_ ? View->base_->Collector() : QString{}},
                 {"buildMs", BuildMs}, {"waitJournal", Journal.WaitsForChanges()}, {"pollMs", qint64(Delay.count())},
                 {"segmentBytes", View->base_ ? QFileInfo(File(Point.generation_)).size() : 0},
                 {"tracking", Point.cursor_.id_ ? "usn" : "directory"}, {"entries", View->base_ ? qint64(View->base_->Count()) - View->hidden_.size() + View->sorted_.size() : 0}};
-            volumes_[Slot] = View;
+            volumes_[Slot] = State == "error" ? nullptr : View;
         };
         if (Guid.isEmpty()) { Publish("error"); return; }
         auto Position = Journal.Position();
@@ -185,6 +188,10 @@ namespace hc::index
         QStringList Retired;
         bool Rebuild = !View->base_;
         bool Merge = false;
+        QString RebuildReason;
+        // A subtree rename, a hard-link change or a gap in USN coverage needs a
+        // fresh walk. Coalesce bursts in proportion to the cost of that walk.
+        std::chrono::steady_clock::time_point NextAutomaticRebuild{};
         qint64 SavedUsn = Point.cursor_.next_;
         QElapsedTimer LastSave;
         LastSave.start();
@@ -192,10 +199,19 @@ namespace hc::index
             if (VolumeId(Root) != Guid) return;
             {
                 std::lock_guard Lock(mutex_);
-                if (rebuilds_.remove(Root)) { Rebuild = true; Merge = false; }
+                if (rebuilds_.remove(Root)) { Rebuild = true; Merge = false; NextAutomaticRebuild = {}; RebuildReason = "requested"; }
             }
             if (Rebuild || Merge) {
-                if (View->base_ && !Merge) Publish("stale");
+                if (View->base_ && !Merge) {
+                    Publish("stale", RebuildReason);
+                    std::unique_lock Lock(mutex_);
+                    wake_.wait_until(Lock, NextAutomaticRebuild, [&] { return stopping_.load() || rebuilds_.contains(Root); });
+                    if (stopping_) return;
+                    rebuilds_.remove(Root);
+                    Lock.unlock();
+                    if (VolumeId(Root) != Guid) return;
+                }
+                const auto Started = std::chrono::steady_clock::now();
                 Position = Journal.Position();
                 if (!Position) Watch = std::make_unique<DirectoryWatch>(Root, Exclude);
                 const auto Old = Point.generation_;
@@ -205,6 +221,7 @@ namespace hc::index
                 if (Merge && !View->base_->Compact(File(Generation), View->hidden_, View->changes_, stopping_)) {
                     Merge = false;
                     Rebuild = true;
+                    RebuildReason = "compact-failed";
                     continue;
                 }
                 QElapsedTimer Timer;
@@ -212,7 +229,12 @@ namespace hc::index
                 if ((!Merge && !NameIndex::Build(Root, File(Generation), Filter, stopping_, service_)) || !Base->Open(File(Generation), Root)) {
                     Publish("error"); return;
                 }
-                if (!Merge) BuildMs = Timer.elapsed();
+                if (!Merge) {
+                    BuildMs = Timer.elapsed();
+                    const auto Elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - Started);
+                    NextAutomaticRebuild = std::chrono::steady_clock::now() + std::clamp(4 * Elapsed,
+                        std::chrono::milliseconds(1000), std::chrono::milliseconds(300000));
+                }
                 Point = {Generation, Merge ? Point.cursor_ : Position.value_or(JournalPosition{})};
                 SavedUsn = Point.cursor_.next_;
                 if (!Log.Reset(Point)) { Publish("error"); return; }
@@ -230,14 +252,15 @@ namespace hc::index
                 if (!QFileInfo::exists(Retired[I]) || QFile::remove(Retired[I])) Retired.removeAt(I);
             if (!Point.cursor_.id_) {
                 Wait();
-                // If change notifications fail, leave the snapshot visibly stale.
-                if (!Watch || !Watch->Active()) { Publish("stale"); return; }
+                // The tracking loop drops its snapshot on failure. Report that it cannot serve this root.
+                if (!Watch || !Watch->Active()) { Publish("error"); return; }
                 Rebuild = Watch->Changed() || Journal.Position().has_value();
+                if (Rebuild) RebuildReason = "directory-watch";
                 continue;
             }
             const auto Before = Point.cursor_.next_;
             QList<FileChange> Changes;
-            if (!Journal.Read(Point.cursor_, Changes, Ready)) { Rebuild = true; continue; }
+            if (!Journal.Read(Point.cursor_, Changes, Ready)) { Rebuild = true; RebuildReason = "journal-read"; continue; }
             QHash<FileKey, FileChange> Folded;
             for (const auto& Change : Changes) {
                 auto& Item = Folded[Change.id_];
@@ -256,7 +279,11 @@ namespace hc::index
                 if (!Current && !Known) continue;
                 if (MultipleLinks || Existing.size() > 1 || (Change.attributes_ & FILE_ATTRIBUTE_DIRECTORY)) {
                     if (Change.reason_ & (USN_REASON_FILE_CREATE | USN_REASON_FILE_DELETE | USN_REASON_RENAME_OLD_NAME
-                        | USN_REASON_RENAME_NEW_NAME | USN_REASON_HARD_LINK_CHANGE | USN_REASON_SECURITY_CHANGE)) { Rebuild = true; break; }
+                        | USN_REASON_RENAME_NEW_NAME | USN_REASON_HARD_LINK_CHANGE | USN_REASON_SECURITY_CHANGE)) {
+                        Rebuild = true;
+                        RebuildReason = Change.attributes_ & FILE_ATTRIBUTE_DIRECTORY ? "directory-change" : "hard-link-change";
+                        break;
+                    }
                     if (Change.attributes_ & FILE_ATTRIBUTE_DIRECTORY) continue;
                 }
                 Delta.append({Change.id_, std::move(Current)});
@@ -293,7 +320,8 @@ namespace hc::index
             Delay = std::chrono::milliseconds(Tracking[Active ? "refsActiveMs" : "refsIdleMs"].toInt());
             if (!Journal.WaitsForChanges() && (Before == Point.cursor_.next_ || Changes.empty())) Wait();
         }
-        if (SavedUsn != Point.cursor_.next_) Log.Append(Point.cursor_.next_, {});
+        // A structural change advanced the reader but was never applied to this segment.
+        if (!Rebuild && SavedUsn != Point.cursor_.next_) Log.Append(Point.cursor_.next_, {});
     }
     std::vector<std::shared_ptr<const VolumeView>> IndexCatalog::snapshot() const
     {
@@ -306,7 +334,7 @@ namespace hc::index
         if (stopping_) return false;
         for (qsizetype I = 0; I < states_.size(); ++I) {
             const auto V = states_[I].toObject();
-            if (V["root"] == Root && (V["state"] == "ready" || V["state"] == "catching-up")) {
+            if (V["root"] == Root && (V["state"] == "ready" || V["state"] == "catching-up" || V["state"] == "stale")) {
                 rebuilds_.insert(Root);
                 if (journalWakes_[I]) SetEvent(journalWakes_[I]);
                 wake_.notify_all();

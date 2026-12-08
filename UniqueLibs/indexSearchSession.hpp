@@ -9,43 +9,86 @@
 
 namespace hc::index
 {
-    inline bool ReadyForSearch(const IndexClient& Client, const QString& Scope = {})
+    struct SearchAvailability {
+        bool searchable_ = false;
+        QString detail_;
+    };
+
+    inline SearchAvailability VolumeAvailability(const QJsonArray& Volumes, const QString& Scope)
     {
-        const auto Reply = Client.Request(Message::Stats, {}, 150);
-        if (!Reply) return false;
-        const auto Volumes = QJsonDocument::fromJson(*Reply).object()["volumes"].toArray();
-        if (Volumes.empty()) return false;
+        SearchAvailability Result;
+        QStringList Notes;
+        const auto Path = QDir::cleanPath(QDir::fromNativeSeparators(Scope));
+        bool Covered = Scope.isEmpty();
         for (const auto& Item : Volumes) {
             const auto Volume = Item.toObject();
-            const bool Ready = Volume["state"].toString() == "ready";
-            if (Scope.isEmpty()) {
-                if (!Ready) return false;
-            } else {
-                auto Root = Volume["root"].toString();
-                if (!Root.endsWith('/')) Root += '/';
-                const auto Path = QDir::fromNativeSeparators(Scope) + '/';
-                if (Path.startsWith(Root, Qt::CaseInsensitive)) return Ready;
+            const auto Root = QDir::cleanPath(QDir::fromNativeSeparators(Volume["root"].toString()));
+            const bool ContainsScope = !Path.compare(Root, Qt::CaseInsensitive)
+                || Path.startsWith(Root.endsWith('/') ? Root : Root + '/', Qt::CaseInsensitive);
+            if (!Scope.isEmpty() && !ContainsScope && !Root.startsWith(Path.endsWith('/') ? Path : Path + '/', Qt::CaseInsensitive)) continue;
+            const auto State = Volume["state"].toString();
+            // Catch-up and rebuild keep the previous immutable segment available to query cursors.
+            if (State == "ready" || State == "catching-up" || State == "stale") {
+                Result.searchable_ = true;
+                Covered |= ContainsScope;
             }
+            if (State == "ready") continue;
+            const auto Reason = State == "catching-up" || State == "stale" ? QObject::tr("색인 갱신 중")
+                : State == "building" ? QObject::tr("첫 색인 작성 중") : State == "offline" ? QObject::tr("연결 해제") : QObject::tr("색인 사용 불가");
+            Notes.append(Root + ' ' + Reason);
         }
-        return Scope.isEmpty();
+        if (Result.searchable_ && !Covered) Notes.append(QObject::tr("일부 하위 폴더만 색인됨"));
+        Result.detail_ = Notes.join(", ");
+        if (!Result.searchable_ && Notes.empty()) Result.detail_ = QObject::tr("검색 범위에 색인된 볼륨이 없습니다.");
+        return Result;
     }
 
+    inline bool ReadyForSearch(const IndexClient& Client, const QString& Scope = {}, std::stop_token Stop = {}, QString* Detail = nullptr)
+    {
+        const auto Stats = Client.Request(Message::Stats, {}, 500, Stop);
+        const auto Status = Stats ? VolumeAvailability(QJsonDocument::fromJson(*Stats).object()["volumes"].toArray(), Scope)
+            : SearchAvailability{false, QObject::tr("HC 색인기에 연결할 수 없습니다.")};
+        if (Detail) *Detail = Status.detail_;
+        return Status.searchable_;
+    }
+
+    struct IndexPageResult {
+        std::optional<SearchPage> page_;
+        QString detail_;
+        const char* errorCode_ = "hc-index-query-failed";
+    };
+
     // Called on the bounded search worker pool. Closing the pipe cancels its outstanding query.
-    inline std::optional<SearchPage> ReadIndexPage(IndexClient::Connection& Connection, const SearchRequest& Query, std::stop_token Stop)
+    inline IndexPageResult ReadIndexPage(IndexClient::Connection& Connection, const SearchRequest& Query, std::stop_token Stop)
     {
         IndexClient Client;
         if (Stop.stop_requested()) return {};
-        if (!Query.offset_ && Query.match_ == "content") {
-            const auto Stats = Client.Request(Message::Stats, {}, 200);
-            if (!Stats || QJsonDocument::fromJson(*Stats).object()["content"].toObject()["state"].toString() != "ready") return {};
-        } else if (Query.offset_ == 0 && !ReadyForSearch(Client, Query.scope_)) {
-            if (UserStartupMode() != StartupMode::OnDemand || !StartUserIndexer(StartupMode::OnDemand)) return {};
-            for (int Try = 0; Try < 5 && !Stop.stop_requested() && !ReadyForSearch(Client, Query.scope_); ++Try) QThread::msleep(40);
-            if (!ReadyForSearch(Client, Query.scope_)) return {};
+        QString Detail;
+        if (!Query.offset_) {
+            auto Stats = Client.Request(Message::Stats, {}, 500, Stop);
+            if (!Stats && !Stop.stop_requested() && UserStartupMode() == StartupMode::OnDemand && StartUserIndexer(StartupMode::OnDemand)) {
+                for (int Try = 0; Try < 10 && !Stats && !Stop.stop_requested(); ++Try) {
+                    QThread::msleep(50);
+                    Stats = Client.Request(Message::Stats, {}, 500, Stop);
+                }
+            }
+            if (!Stats) return {{}, QObject::tr("HC 색인기에 연결할 수 없습니다. 색인기 실행 상태를 확인하세요."), "hc-index-disconnected"};
+            const auto Status = QJsonDocument::fromJson(*Stats).object();
+            if (Query.match_ == "content") {
+                if (Status["mode"] == "service") return {{}, QObject::tr("본문 검색은 사용자 모드에서 사용할 수 있습니다.")};
+                const auto State = Status["content"].toObject().value("state").toString();
+                if (State == "disabled") return {{}, QObject::tr("본문 색인이 꺼져 있습니다.")};
+                if (State != "ready") return {{}, QObject::tr("본문 색인이 준비되지 않았습니다.")};
+            } else {
+                const auto Availability = VolumeAvailability(Status["volumes"].toArray(), Query.scope_);
+                if (!Availability.searchable_) return {{}, Availability.detail_, "hc-index-scope-unavailable"};
+                Detail = Availability.detail_;
+            }
         }
         const auto Reply = Client.Request(Connection, Query.offset_ ? Message::Page : Message::Query, wire::Encode(Query), 30000, Stop);
         auto Page = Reply ? wire::DecodePage(*Reply) : std::nullopt;
         if (!Page || Query.offset_ + quint64(Page->rows_.size()) >= Page->total_) Connection.Reset();
-        return Page;
+        if (!Page) Detail = QObject::tr("HC 색인기의 검색 응답을 읽지 못했습니다. 검색을 다시 실행하세요.");
+        return {std::move(Page), std::move(Detail)};
     }
 }

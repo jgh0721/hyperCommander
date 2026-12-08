@@ -165,6 +165,12 @@ namespace hc::ui
         // in code_ for diagnostics, journals, scripts and support.
         if (Code == "photoshop-composite-absent")
             Set(ErrorKind::Unsupported, QObject::tr("PSD·PSB 파일에 합성 이미지가 저장되어 있지 않습니다."));
+        else if (Code == "hc-index-scope-unavailable")
+            Set(ErrorKind::Unavailable, QObject::tr("이 폴더를 검색할 수 있는 HC 색인이 없습니다."), QObject::tr("파일 색인 설정에서 해당 볼륨의 색인 상태를 확인하세요."));
+        else if (Code == "hc-index-disconnected")
+            Set(ErrorKind::Unavailable, QObject::tr("HC 색인기에 연결할 수 없습니다."), QObject::tr("색인기 실행 상태를 확인하세요."));
+        else if (Code == "hc-index-query-failed")
+            Set(ErrorKind::Unavailable, QObject::tr("HC 색인기의 검색 응답을 읽지 못했습니다."), QObject::tr("검색을 다시 실행하세요."));
         else if (Code == "photoshop-composite-zip")
             Set(ErrorKind::Unsupported, QObject::tr("이 PSD·PSB 합성 이미지는 ZIP 압축을 사용합니다. 비압축 또는 RLE 합성 이미지를 지원합니다."));
         else if (Code == "job-journal-busy" || Code == "archive-create-settings-lock" || Code == "archive-create-settings-lock-wait")

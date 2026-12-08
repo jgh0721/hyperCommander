@@ -102,6 +102,19 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(Appended > 0, 5000); Cancelled.Cancel(); const auto Before = Appended;
         QTest::qWait(250); QCOMPARE(Appended, Before); QVERIFY(!Cancelled.Running());
     }
+    void indexCoverageByScope() {
+        using namespace hc::index;
+        const QJsonArray Volumes{QJsonObject{{"root", "C:/"}, {"state", "catching-up"}},
+            QJsonObject{{"root", "D:/docs"}, {"state", "stale"}}, QJsonObject{{"root", "I:/"}, {"state", "error"}}};
+        const auto Global = VolumeAvailability(Volumes, {});
+        QVERIFY(Global.searchable_); QVERIFY(Global.detail_.contains("I:/"));
+        QVERIFY(VolumeAvailability(Volumes, "c:/").searchable_);
+        QVERIFY(VolumeAvailability(Volumes, "D:\\docs\\nested").searchable_);
+        QVERIFY(VolumeAvailability(Volumes, "D:/").detail_.contains("일부 하위 폴더"));
+        QVERIFY(!VolumeAvailability(Volumes, "D:/docs-old").searchable_);
+        QVERIFY(!VolumeAvailability(Volumes, "I:/").searchable_);
+        QVERIFY(!VolumeAvailability({}, {}).searchable_);
+    }
     void nativeIndexConsumers() {
         using namespace hc::index;
         IndexClient Client;
@@ -112,7 +125,9 @@ private slots:
         QFile File(Source.filePath("nested/item.txt"));
         QVERIFY(File.open(QIODevice::WriteOnly)); QCOMPARE(File.write("abc"), 3); File.close();
         QProcess Server;
-        Server.start(QCoreApplication::applicationDirPath() + "/hc-indexd.exe", {"user", "--root", Source.path(), "--data", Data.path()});
+        // The absent second root stays unavailable even after the first root is searchable.
+        Server.start(QCoreApplication::applicationDirPath() + "/hc-indexd.exe",
+            {"user", "--root", Source.path(), "--root", Data.filePath("absent"), "--data", Data.path()});
         QVERIFY(Server.waitForStarted());
         QTRY_VERIFY_WITH_TIMEOUT(ReadyForSearch(Client, Source.path()), 10000);
         auto Reader = MakeNativeReadProvider(LocatorKind::Local);
@@ -132,6 +147,24 @@ private slots:
         QVERIFY(Scope.HasValue());
         auto Page = Scope.Value()->Next(10, {}).get();
         QVERIFY(Page.HasValue()); QCOMPARE(Page.Value().matches_.size(), size_t(1));
+        const auto Missing = Data.filePath("absent");
+        auto NoScope = hc::search::MakeHcIndexSearch(Reader)->Search({{LocatorKind::Local, Missing.toStdString()}}, hc::search::Compile("ext:txt").Value());
+        QVERIFY(NoScope.HasValue());
+        const auto Failure = NoScope.Value()->Next(10, {}).get();
+        QVERIFY(!Failure.HasValue()); QCOMPARE(Failure.Failure().code_, std::string("hc-index-scope-unavailable"));
+        QString Reason;
+        QVERIFY(!hc::folders::NativeSizes(Missing, {Target}, {}, &Reason));
+        QVERIFY(Reason.contains(Missing));
+        // Content indexing is disabled in this fixture. Auto must launch the
+        // regular Everything helper and explain the transition.
+        hc::search::EverythingSession Fallback(nullptr, Reader, {});
+        QString Status;
+        Fallback.status_ = [&](const QString& Text) { Status = Text; };
+        Fallback.Start("content:hc-test-8b7560a4", "starts", 50, {}, "auto");
+        QTRY_VERIFY_WITH_TIMEOUT(Fallback.findChild<QProcess*>(), 5000);
+        QVERIFY(Fallback.findChild<QProcess*>()->program().endsWith("/hc-search-index.exe"));
+        QVERIFY(Status.contains("Everything으로 전환"));
+        Fallback.Cancel();
         QVERIFY(Client.Request(Message::Shutdown));
         QVERIFY(Server.waitForFinished());
     }

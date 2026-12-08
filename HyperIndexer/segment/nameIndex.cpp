@@ -361,7 +361,7 @@ namespace hc::index
         return Index < parents_.size() ? SearchRow{PathOf(Index), sizes_[Index], modified_[Index], Attributes(Index)} : SearchRow{};
     }
 
-    std::optional<quint32> NameIndex::Locate(const QString& Path) const
+    std::optional<quint32> NameIndex::Locate(const QString& Path, QBitArray* Matches) const
     {
         const auto Target = CleanPath(Path);
         const auto Name = QFileInfo(Target).fileName();
@@ -369,12 +369,16 @@ namespace hc::index
             return order::Name(QString::fromUtf8(name(I)), Name);
         };
         auto It = std::lower_bound(byName_.begin(), byName_.end(), Name, [&](quint32 I, const QString&) { return Compare(I) < 0; });
+        std::optional<quint32> Found;
         for (; It != byName_.end(); ++It) {
             const auto I = *It;
             if (I >= parents_.size() || Compare(I) != 0) break;
-            if (!PathOf(I).compare(Target, Qt::CaseInsensitive)) return I;
+            if (PathOf(I).compare(Target, Qt::CaseInsensitive)) continue;
+            if (!Matches) return I;
+            Found = I;
+            Matches->setBit(I);
         }
-        return {};
+        return Found;
     }
 
     std::optional<quint64> NameIndex::FolderSize(const QString& Path) const
@@ -422,11 +426,14 @@ namespace hc::index
             const auto Dot = Name.lastIndexOf('.');
             return Stem && !(Attributes & FILE_ATTRIBUTE_DIRECTORY) && Dot > 0 ? Matcher.match(Name.left(Dot)).hasMatch() : Matcher.match(Name).hasMatch();
         };
-        const auto Prefix = Scope.isEmpty() ? QString{} : QDir(CleanPath(Scope)).filePath("");
+        const auto Prefix = Scope.isEmpty() ? QString{} : CleanPath(Scope);
+        const auto Under = [](const QString& Path, const QString& Root) {
+            return !Path.compare(Root, Qt::CaseInsensitive) || Path.startsWith(Root.endsWith('/') ? Root : Root + '/', Qt::CaseInsensitive);
+        };
+        if (!Prefix.isEmpty() && !Under(Prefix, root_) && !Under(root_, Prefix)) return Result;
         const auto InScope = [&](const QString& Path) {
             if (Prefix.isEmpty()) return true;
-            const auto Relative = QDir(Prefix).relativeFilePath(Path);
-            return !Path.isEmpty() && !QDir::isAbsolutePath(Relative) && Relative != ".." && !Relative.startsWith("../");
+            return Under(Path, Prefix);
         };
         for (const auto& Row : Extra) {
             if (Stop) return {};
@@ -440,6 +447,23 @@ namespace hc::index
             });
         }
         Result.count_ = Result.delta_.size();
+        // A scoped consumer applies its own matcher after resolving entries. Select
+        // descendants in parent-before-child segment order without reconstructing
+        // every absolute path on a multi-million-entry volume.
+        if (Text.isEmpty() && !Prefix.isEmpty() && !Syntax) {
+            const bool WholeVolume = Under(root_, Prefix);
+            QBitArray Descendants(Count());
+            if (!WholeVolume && !Locate(Prefix, &Descendants)) return Result;
+            for (quint32 I = 0; I < Count() && !Stop; ++I) {
+                const auto Parent = parents_[I];
+                if (!WholeVolume && !Descendants.testBit(I) && (Parent >= I || !Descendants.testBit(Parent))) continue;
+                Descendants.setBit(I);
+                if (Hidden.contains(I) || (Visible && !Visible(Row(I)))) continue;
+                Result.base_.setBit(I);
+                ++Result.count_;
+            }
+            return Result;
+        }
         if (Text.isEmpty() && Scope.isEmpty() && !Visible) {
             Result.base_.fill(true);
             for (const auto I : Hidden) Result.base_.clearBit(I);

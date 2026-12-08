@@ -33,7 +33,7 @@ namespace hc::index
         qsizetype Count() const { return parents_.size(); }
         const QString& Root() const { return root_; }
         QString PathOf(quint32 Index) const;
-        std::optional<quint32> Locate(const QString& Path) const;
+        std::optional<quint32> Locate(const QString& Path, QBitArray* Matches = nullptr) const;
         std::optional<quint64> FolderSize(const QString& Path) const;
         struct Selection {
             QBitArray base_;

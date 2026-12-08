@@ -675,6 +675,10 @@ private slots:
         QTemporaryDir Temp;
         const auto Path = Temp.filePath("changes.hcj");
         DeltaFile Log(Path);
+        Checkpoint Cursor{};
+        QList<DeltaRecord> Changes;
+        QVERIFY(!Log.Load(Cursor, Changes));
+        QVERIFY(!QFileInfo::exists(Path));
         QVERIFY(Log.Reset({3, {77, 0, 10}}));
         QVERIFY(Log.Append(23, {{{4, 2}, SearchRow{"C:/sample.txt", 7, 1, 0}}, {{9, 0}, std::nullopt}}));
         QFile File(Path);
@@ -682,8 +686,6 @@ private slots:
         QVERIFY(File.open(QIODevice::Append));
         QCOMPARE(File.write("xx"), 2);
         File.close();
-        Checkpoint Cursor{};
-        QList<DeltaRecord> Changes;
         QVERIFY(Log.Load(Cursor, Changes));
         QCOMPARE(File.size(), GoodSize);
         QCOMPARE(Cursor.generation_, quint64(3));

@@ -4,11 +4,12 @@
 
 namespace hc::folders
 {
-inline std::optional<QMap<QString, quint64>> NativeSizes(const QString& Parent, const std::vector<EntrySnapshot>& Targets, const OperationContext& Context)
+inline std::optional<QMap<QString, quint64>> NativeSizes(const QString& Parent, const std::vector<EntrySnapshot>& Targets, const OperationContext& Context,
+    QString* Reason = nullptr)
 {
     if (IsNetwork({LocatorKind::Local, Parent.toStdString()})) return {};
     index::IndexClient Client;
-    if (!index::ReadyForSearch(Client, Parent)) return {};
+    if (!index::ReadyForSearch(Client, Parent, Context.stopToken_, Reason)) return {};
     QMap<QString, quint64> Sizes;
     for (size_t First = 0; First < Targets.size(); First += 256) {
         const auto Count = std::min<size_t>(256, Targets.size() - First);
