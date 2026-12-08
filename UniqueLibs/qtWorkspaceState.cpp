@@ -136,11 +136,11 @@ void DirectoryIndex::PublishPrepared(Prepared Next) {
 void DirectoryIndex::Publish(const std::vector<storage::EntrySnapshot>& Entries) {
     PublishPrepared(Prepare(Entries));
 }
-void DirectoryIndex::Append(const std::vector<storage::EntrySnapshot>& Entries) {
+void DirectoryIndex::Append(const std::vector<storage::EntrySnapshot>& Entries, int FirstRow) {
     for (const auto& Entry : Entries) {
         const auto Key = SelectionKey(Entry);
         valued_.remove(Key);
-        records_.insert(Key, Record{Entry, {}});
+        records_.insert(Key, Record{Entry, {}, FirstRow++});
     }
 }
 void DirectoryIndex::Replace(const storage::EntrySnapshot& Entry) {

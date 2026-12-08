@@ -6,6 +6,7 @@
 #include "query/nameOrder.hpp"
 #include <QDir>
 #include <QFileInfo>
+#include <QLatin1StringMatcher>
 #include <QtCore/qt_windows.h>
 #include <numeric>
 
@@ -501,12 +502,12 @@ namespace hc::index
         const auto Blocks = Expression ? Expression->CandidateSet([&](const QString& Term, bool KoreanTerm) {
             return CandidateBlocks(Term, KoreanTerm ? QStringLiteral("korean:contains") : QStringLiteral("contains"), dictionary_, postings_, byName_.size());
         }) : CandidateBlocks(Normal, Match, dictionary_, postings_, byName_.size());
-        if (grouped_ && Request.sort_ == SortColumn::Name && Expression && Expression->NameGroups() && Scope.isEmpty() && !Visible) {
+        if (grouped_ && Request.sort_ == SortColumn::Name && (!Expression || Expression->NameGroups()) && Scope.isEmpty() && !Visible) {
             Result.nameRanks_ = true;
-            if (const auto Folder = Expression->DirectoryFilter()) {
+            if (const auto Folder = Expression ? Expression->DirectoryFilter() : std::nullopt) {
                 Result.base_ = QBitArray::fromBits(directoryBits_.data(), Count());
                 if (!*Folder) Result.base_ = ~Result.base_;
-            } else if (const int Letter = Expression->SingleLetter(); Letter >= 0 && !letterMasks_.empty()) {
+            } else if (const int Letter = Expression ? Expression->SingleLetter() : -1; Letter >= 0 && !letterMasks_.empty()) {
                 const quint32 Bit = 1u << Letter;
                 for (size_t Run = 0; Run < letterMasks_.size() && !Stop; ++Run) {
                     const auto Mask = letterMasks_[Run];
@@ -518,7 +519,7 @@ namespace hc::index
                     else Result.base_.fill(true, First, End);
                 }
             } else {
-                const auto PathTerm = Expression->GroupPath();
+                const auto PathTerm = Expression ? Expression->GroupPath() : -1;
                 std::optional<QSet<quint32>> ScopeParents;
                 if (PathTerm >= 0) {
                     const auto Leaf = Expression->DirectoryLeaf(PathTerm);
@@ -596,6 +597,24 @@ namespace hc::index
                         return Result;
                     }
                 }
+                // Each run contains one spelling and one file kind. Quick find can therefore
+                // match it once, including Korean composition and file-only stem matching.
+                const bool AsciiContains = !Expression && Kind == "contains" && !Normal.isEmpty()
+                    && std::all_of(Normal.cbegin(), Normal.cend(), [](QChar Ch) { return Ch.unicode() < 128; });
+                const auto Needle = AsciiContains ? Normal.toLatin1() : QByteArray{};
+                const QLatin1StringMatcher Literal(QLatin1StringView(Needle), Qt::CaseInsensitive);
+                quint32 RequiredLetters = 0;
+                for (const auto Ch : Needle.toLower())
+                    if (Ch >= 'a' && Ch <= 'z') RequiredLetters |= 1u << (Ch - 'a');
+                const auto MatchesRun = [&](quint32 Run, bool Folder) {
+                    const auto Bytes = runName(Run);
+                    if (Expression) return Expression->MatchesGroup(Bytes, Folder);
+                    if (AsciiContains && !letterMasks_.empty() && letterMasks_[Run] != UINT32_MAX)
+                        return (letterMasks_[Run] & RequiredLetters) == RequiredLetters
+                            && Literal.indexIn(QLatin1StringView(Bytes.data(), Bytes.size())) >= 0;
+                    return MatchesName(QString::fromUtf8(Bytes).normalized(QString::NormalizationForm_C),
+                        Folder ? FILE_ATTRIBUTE_DIRECTORY : 0);
+                };
                 const auto Scan = [&](quint32 First, quint32 End) {
                     auto It = std::upper_bound(runStarts_.begin(), runStarts_.end(), First);
                     if (It == runStarts_.begin()) return;
@@ -604,7 +623,7 @@ namespace hc::index
                         const auto A = std::max(First, runStarts_[Run]), B = std::min(End, runStarts_[Run + 1]);
                         if (A >= B) continue;
                         const bool Folder = quint8(directoryBits_[A / 8]) & (1u << (A % 8));
-                        if (!Expression->MatchesGroup(runName(quint32(Run)), Folder)) continue;
+                        if (!MatchesRun(quint32(Run), Folder)) continue;
                         if (PathTerm < 0) Result.base_.fill(true, A, B);
                         else for (auto Rank = A; Rank < B && !Stop; ++Rank)
                             if (MatchPath(byName_[Rank])) Result.base_.setBit(Rank);

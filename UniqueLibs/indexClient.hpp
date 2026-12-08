@@ -144,8 +144,9 @@ namespace hc::index
                 while (Socket.bytesAvailable() < Size) {
                     if (Stop.stop_requested() || DeadlineAt.hasExpired()) return false;
                     const auto Left = static_cast<int>(DeadlineAt.remainingTime());
+                    // On Windows an expired poll can return false without setting SocketTimeoutError.
                     if (!Socket.waitForReadyRead(Stop.stop_possible() ? std::min(50, Left) : Left)
-                        && Socket.error() != QLocalSocket::SocketTimeoutError) return false;
+                        && Socket.state() != QLocalSocket::ConnectedState && Socket.bytesAvailable() < Size) return false;
                 }
                 return true;
             };

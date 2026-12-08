@@ -3902,6 +3902,13 @@ private slots:
         for (const auto& Name : QStringList{"alpha.txt", "한글문서.txt"}) {
             QFile File(Source.filePath(Name)); QVERIFY(File.open(QIODevice::WriteOnly));
         }
+        const int BenchRows = qEnvironmentVariableIntValue("HC_INDEX_QUICK_FIND_ROWS");
+        const int HitCount = BenchRows > 0 ? qBound(1000, BenchRows, 100000) : 4000;
+        QVERIFY(QDir(Source.path()).mkdir("matches"));
+        for (int Row = 0; Row < HitCount; ++Row) {
+            QFile File(Source.filePath(QStringLiteral("matches/host-%1.txt").arg(Row)));
+            QVERIFY(File.open(QIODevice::WriteOnly));
+        }
         QProcess Server;
         Server.start(QCoreApplication::applicationDirPath() + "/hc-indexd.exe",
             {"user", "--root", Source.path(), "--root", Data.filePath("missing"), "--data", Data.path()});
@@ -3915,8 +3922,8 @@ private slots:
         auto* Find = main_->findChild<QLineEdit*>("hc.mainFind"); QVERIFY(Find);
         const auto Restore = qScopeGuard([&] { Find->clear(); Settings.Replace(Before); Settings.Commit(); main_->RestoreWorkspace(Workspace); });
         auto General = Settings.Read(hc::settings::Section::General).toObject();
-        General["search"] = QJsonObject{{"indexEngine", "hcindex"}};
-        General["quickFind"] = QJsonObject{{"scope", "panel"}, {"match", "starts"}, {"everythingKorean", true}};
+        General["search"] = QJsonObject{{"indexEngine", "hcindex"}, {"pageSize", 1000}, {"hideInaccessible", true}};
+        General["quickFind"] = QJsonObject{{"scope", "panel"}, {"match", "contains"}, {"everythingKorean", true}, {"everythingDisplayIntervalMs", 50}};
         QVERIFY(Settings.Put(hc::settings::Section::General, General)); QVERIFY(Settings.Commit());
         auto* Panel = panels_.front();
         Panel->ChangeCurrentPath(Source.path(), {}); QTRY_VERIFY(!model(Panel)->IsLoading());
@@ -3934,6 +3941,38 @@ private slots:
             QCOMPARE(QFileInfo(Model->GetFileFullPath(Model->index(0, 0))).fileName(),
                 Query == "alpha" ? QStringLiteral("alpha.txt") : QStringLiteral("한글문서.txt"));
         }
+        QElapsedTimer SearchTime;
+        SearchTime.start();
+        Find->setText("ost");
+        QTRY_VERIFY_WITH_TIMEOUT(Model->EverythingQuery() == "ost" && Model->rowCount() >= 20, 15000);
+        const auto FirstMs = SearchTime.elapsed();
+        QVERIFY(!View->BaseView()->options().showWaitCursor());
+        QTest::keyClick(Find, Qt::Key_Home);
+        QTest::keyClick(Find, Qt::Key_Down);
+        const auto Focus = View->CaptureFocus();
+        QVERIFY(!Focus.isEmpty());
+        QVERIFY(Model->IndexForSelectionKey(Focus).isValid());
+        View->RestoreSelection({Focus}, Focus);
+        qint64 LastTick = SearchTime.elapsed(), MaxGap = 0;
+        QTimer Heartbeat;
+        connect(&Heartbeat, &QTimer::timeout, this, [&] {
+            const auto Now = SearchTime.elapsed();
+            MaxGap = std::max(MaxGap, Now - LastTick);
+            LastTick = Now;
+        });
+        qint64 UpdateStart = 0, MaxUpdate = 0;
+        connect(Model, &CFSModel::ColumnValuesChanging, &Heartbeat, [&] { UpdateStart = SearchTime.elapsed(); });
+        connect(Model, &CFSModel::ColumnValuesChanged, &Heartbeat, [&] {
+            MaxUpdate = std::max(MaxUpdate, SearchTime.elapsed() - UpdateStart);
+        });
+        Heartbeat.start(16);
+        QTRY_VERIFY_WITH_TIMEOUT(!Model->IsEverythingRunning() && !Model->SortRanksPending(), 60000);
+        QTRY_COMPARE(View->CaptureFocus(), Focus);
+        QVERIFY(View->CaptureSelection().contains(Focus));
+        QCOMPARE(Model->rowCount(), HitCount);
+        qInfo() << "ost rows / first rows ms / complete ms / longest UI timer gap ms"
+                << HitCount << FirstMs << SearchTime.elapsed() << MaxGap << "max model/view update ms" << MaxUpdate;
+        Heartbeat.stop();
         Find->setText("content:alpha");
         QTRY_VERIFY_WITH_TIMEOUT(Model->EverythingStatus().contains("본문 색인이 꺼져 있습니다"), 10000);
         QVERIFY(Client.Request(Message::Shutdown));

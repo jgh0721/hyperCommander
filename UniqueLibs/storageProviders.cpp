@@ -475,7 +475,7 @@ namespace hc::storage
                     if (Found.cAlternateFileName[0]) Value.hints_["nativeAlternateName"] = Utf8(Found.cAlternateFileName);
                     Value.hints_["reparseTag"] = std::to_string(ReparseTag);
                     return Value;
-                });
+                }, Context.workerRead_);
             }
             Task<SupportDecision> Supports(Operation Request, OperationContext Context) override
             {

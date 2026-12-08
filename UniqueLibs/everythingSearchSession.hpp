@@ -2,6 +2,7 @@
 #include "quickFindSettings.hpp"
 #include "indexSearchSession.hpp"
 #include "indexEngine.hpp"
+#include "inputGate.hpp"
 #include "storageProviders.hpp"
 #include <QCoreApplication>
 #include <QElapsedTimer>
@@ -206,7 +207,8 @@ private:
         if (cancelled_) return;
         while (active_ < 4 && !pending_.empty() && ready_.size() < 1024) {
             QStringList Paths;
-            while (Paths.size() < 16 && !pending_.empty()) {
+            const int BatchSize = published_ ? 128 : 16;
+            while (Paths.size() < BatchSize && !pending_.empty()) {
                 pendingBytes_ -= pending_.front().size() * 2; Paths.append(std::move(pending_.front())); pending_.pop_front();
             }
             ++active_;
@@ -228,7 +230,7 @@ private:
                     const auto Native = QDir::toNativeSeparators(Path);
                     const bool Network = Native.startsWith("\\\\?\\UNC\\", Qt::CaseInsensitive)
                         || (Native.startsWith("\\\\") && !Native.startsWith("\\\\?\\"));
-                    storage::OperationContext Context; Context.stopToken_ = Stop;
+                    storage::OperationContext Context; Context.stopToken_ = Stop; Context.workerRead_ = true;
                     auto Value = (Network ? Smb : Local)->Resolve({Network ? storage::LocatorKind::Smb : storage::LocatorKind::Local, Native.toStdString()}, Context).get();
                     if (Value.HasValue()) {
                         Value.Value().hints_["filesystemPath"] = Native.toStdString();
@@ -248,9 +250,29 @@ private:
     void publish()
     {
         if (cancelled_ || ready_.empty()) return;
-        auto Items = std::move(ready_); ready_.clear(); published_ += Items.size();
+        // Keep the current rows stable through a sequence of arrow keys or wheel events.
+        // The producer already stops at its high-water mark while display is deferred.
+        if (published_ && lastFlush_.elapsed() < interval_ + 2000 && hc::ui::InputGate::Busy()) {
+            flush_.start(hc::ui::InputGate::DefaultQuietMs);
+            return;
+        }
+        // Yield between slices of the same display update to service input.
+        if (!displayRemaining_) {
+            displayRemaining_ = ready_.size();
+            lastFlush_.restart();
+        }
+        const auto Count = std::min<size_t>(displayRemaining_, 512);
+        Entries Items;
+        Items.reserve(Count);
+        for (size_t Row = 0; Row < Count; ++Row) {
+            Items.push_back(std::move(ready_.front()));
+            ready_.pop_front();
+        }
+        published_ += Count;
         if (append_) append_(std::move(Items));
-        lastFlush_.restart(); pump(); acknowledge(); schedule(); updateStatus();
+        displayRemaining_ -= Count;
+        if (displayRemaining_) flush_.start(0);
+        pump(); acknowledge(); schedule(); updateStatus();
     }
     void updateStatus()
     {
@@ -264,7 +286,7 @@ private:
         if (skipped_) Text += tr(" · 파일 확인 실패 %1개").arg(skipped_);
         if (!coverage_.isEmpty()) Text += " · " + coverage_;
         if (!failure_.isEmpty()) Text += " · " + failure_;
-        status_(Text);
+        if (Text != lastStatus_) { lastStatus_ = Text; status_(Text); }
     }
     std::shared_ptr<storage::IStorageProvider> local_, smb_;
     index::SearchRequest next_;
@@ -276,11 +298,12 @@ private:
     QElapsedTimer lastFlush_;
     std::stop_source stop_;
     QByteArray buffer_;
-    QString query_, failure_, coverage_;
+    QString query_, failure_, coverage_, lastStatus_;
     QSet<QString> seen_;
     std::deque<QString> pending_;
     std::deque<quint64> acknowledgements_;
-    Entries ready_;
+    std::deque<storage::EntrySnapshot> ready_;
+    size_t displayRemaining_ = 0;
     quint64 total_ = 0, received_ = 0, published_ = 0, skipped_ = 0, sequence_ = 0;
     qsizetype pendingBytes_ = 0;
     int active_ = 0, interval_ = 500;

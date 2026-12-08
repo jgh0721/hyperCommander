@@ -20,6 +20,7 @@
 #include <QTest>
 #include <QTemporaryDir>
 #include <QUuid>
+#include <future>
 #include <sddl.h>
 
 namespace
@@ -58,6 +59,38 @@ class IndexTest final : public QObject
 {
     Q_OBJECT
 private slots:
+    void delayedSearchPage()
+    {
+        using namespace hc::index;
+        QLocalServer Server;
+        const auto Pipe = "hc-delayed-page-" + QUuid::createUuid().toString(QUuid::WithoutBraces);
+        QVERIFY(Server.listen(Pipe));
+        std::stop_source Stop;
+        auto Reply = std::async(std::launch::async, [&] {
+            IndexClient::Connection Connection;
+            return IndexClient(Pipe).Request(Connection, Message::Query,
+                wire::Encode(SearchRequest{"ㅂㄱㅅ", "korean:contains", {}, 0, 1000}), 3000, Stop.get_token());
+        });
+        QVERIFY(Server.waitForNewConnection(2000));
+        auto* Peer = Server.nextPendingConnection();
+        QVERIFY(Peer);
+        QVERIFY(Peer->bytesAvailable() || Peer->waitForReadyRead(2000));
+        Peer->readAll();
+        const auto Body = wire::Encode(SearchPage{1, {SearchRow{"C:/보고서.txt", 123, 0, 0}}, 1});
+        const auto Bytes = Frame(Message::Query, 1, Final, Body);
+        // A cold index can take several cancellation polls both before and during a page.
+        QTest::qSleep(150);
+        constexpr qsizetype Split = sizeof(FrameHeader) + 1;
+        QCOMPARE(Peer->write(Bytes.first(Split)), Split);
+        Peer->flush();
+        QTest::qSleep(150);
+        QCOMPARE(Peer->write(Bytes.sliced(Split)), Bytes.size() - Split);
+        Peer->flush();
+        const auto Result = Reply.get();
+        QVERIFY(Result);
+        QCOMPARE(*Result, Body);
+    }
+
     void ntfsRecordBounds()
     {
         using namespace hc::index::ntfs;
@@ -891,7 +924,8 @@ private slots:
             QFile Duplicate(QDir(Dir).filePath("shared.zzz"));
             QVERIFY(Duplicate.open(QIODevice::WriteOnly));
         }
-        for (const auto& Leaf : {QStringLiteral("a\u0301.zzz"), QStringLiteral("한a.zzz")}) {
+        for (const auto& Leaf : {QStringLiteral("a\u0301.zzz"), QStringLiteral("한a.zzz"),
+                QStringLiteral("HOST.zzz"), QStringLiteral("ho\u017ft.zzz")}) {
             QFile NonAscii(Source.filePath("part2/sub/" + Leaf));
             QVERIFY(NonAscii.open(QIODevice::WriteOnly));
         }
@@ -909,6 +943,21 @@ private slots:
             return Reply ? wire::DecodePage(*Reply) : std::optional<SearchPage>{};
         };
         QTRY_VERIFY_WITH_TIMEOUT(Results().value_or(SearchPage{}).total_ == 1, 5000);
+        for (const auto& Match : QStringList{"contains", "korean:contains", "korean:starts", "korean:endstem", "korean:contains:0"}) {
+            for (const auto& Text : QStringList{"ost", "ㅂㄱㅅ", "보", "shared", "á"}) {
+                SearchRequest Request{Text, Match, {}, 0, 1000};
+                const auto Grouped = Client.Request(Message::Query, wire::Encode(Request), 2000);
+                Request.scope_ = Source.path(); // Scoped queries match individual rows.
+                const auto Scoped = Client.Request(Message::Query, wire::Encode(Request), 2000);
+                QVERIFY(Grouped && Scoped);
+                QCOMPARE(*Grouped, *Scoped);
+                if (Text == "ost" && Match.contains("contains")) {
+                    const auto Page = wire::DecodePage(*Grouped);
+                    QVERIFY(Page);
+                    QCOMPARE(Page->total_, 2ull); // HOST and hoſt must both survive the posting filter.
+                }
+            }
+        }
         const auto RegexCount = [&](const QString& Pattern) -> qint64 {
             const SearchRequest Request{QStringLiteral("\"regex:%1\"").arg(Pattern), "everything", Source.path(), 0, 10};
             const auto Reply = Client.Request(Message::Query, wire::Encode(Request), 2000);

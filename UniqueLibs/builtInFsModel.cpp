@@ -2226,6 +2226,7 @@ void CFSModel::applySortRanks(quint64 Generation, int Rows, QVector<int> Ranks)
     if (Ranks.isEmpty() || Rows > vecNode_.size()) { sortSubmitted_ = 0; refreshColumnSortRanks(); return; }
     // 그 사이 정렬 규칙이 바뀌었으면(취소로 되돌림 등) 지금 규칙으로 다시 계산한다.
     if (sortSubmittedSorts_ != columnSorts_) { sortSubmitted_ = 0; refreshColumnSortRanks(); return; }
+    if (resultSource_ == ResultSource::Everything && Rows < sortSubmitted_) return;
     sortRanked_ = Rows;
     const auto Previous = columnSortRanks_;
     // 순위가 바뀌면 그리드가 다시 정렬한다. 보기가 선택 · 커서 · 스크롤을 보존하도록 값 변경 구간으로 감싼다.
@@ -2300,9 +2301,10 @@ void CFSModel::appendSearchResults(std::vector<hc::storage::EntrySnapshot> Entri
     const bool Explorer = displaySettings_["explorerDefaultIcons"].toBool(hc::defaults::DefaultValue("general/explorerDefaultIcons").toBool());
     const auto FolderIcon = GenericIcon(true, iconPixels_, Explorer), FileIcon = GenericIcon(false, iconPixels_, Explorer);
     QVector<nsHC::TySpFileSource> Items; Items.reserve(Entries.size());
-    for (const auto& Entry : Entries) Items.push_back(makeDisplayItem(Entry, FolderIcon, FileIcon));
-    createBuiltFsValues(Items); index_.Append(Entries);
     const auto First = vecNode_.size();
+    index_.Append(Entries, int(First));
+    for (auto& Entry : Entries) Items.push_back(makeDisplayItem(std::move(Entry), FolderIcon, FileIcon));
+    createBuiltFsValues(Items);
     beginInsertRows({}, int(First), int(First + Items.size() - 1));
     for (auto& Item : Items) {
         if (Item->Attributes_ & FILE_ATTRIBUTE_DIRECTORY) ++directoryCount_;
@@ -2314,6 +2316,10 @@ void CFSModel::appendSearchResults(std::vector<hc::storage::EntrySnapshot> Entri
         vecNode_.push_back(std::move(Item));
     }
     // 여러 위치 결과의 순서는 열 정렬 순위가 정한다. 이름 순위(USR_ROLE_SORT)는 일반 폴더에서만 쓴다.
+    // Give the grid valid temporary ranks at insertion. Previously it saw every
+    // existing row revert to its source row until the new ranks were appended.
+    if (resultSource_ == ResultSource::Everything && !columnSorts_.isEmpty() && columnSortRanks_.size() == First)
+        for (int Row = int(First); Row < vecNode_.size(); ++Row) columnSortRanks_.append(Row);
     endInsertRows(); refreshColumnSortRanks(int(First)); refreshDisplayIcons(int(First));
     // 폴더 그룹의 "최근 수정 먼저": 새 행이 폴더의 최근 시각을 바꿨을 수 있으므로 앞쪽 행의 그룹 순서를 다시 읽게 한다.
     if (flatGroupRecent_ && IsFlatListing() && First > 0 && columnCount()) emit dataChanged(index(0, 0), index(int(First) - 1, columnCount() - 1), {GroupOrderRole});
@@ -2353,6 +2359,7 @@ bool CFSModel::hasPlainNameColumn(const ColumnView& View)
 
 bool CFSModel::HasSelectionRowLookup() const
 {
+    if (resultSource_ == ResultSource::Everything) return rowCount() == index_.Count();
     // Provider listings may have a synthetic parent. A duplicate selection key
     // (for example hard links) needs the view's existing full-row lookup.
     return UsesIndexedOrder() && pageView_ && !searchResults_ && pageView_->Count() == std::uint64_t(index_.Count())
@@ -4066,7 +4073,8 @@ void CFSModel::refreshColumnSortRanks(int First)
         columnQueries_->EndSnapshot();
         // 임시 순위를 같은 값 변경 구간 안에서 그리드에 알린다. Qtitan은 전체 알림을 받아야 행 위치를 바로 다시 계산한다
         // (부분 알림은 정렬을 미뤄, 구간 끝의 선택 복원이 행을 찾지 못한다). 이전 동기 병합 경로와 같은 알림이다.
-        if (vecNode_.size() && columnCount()) emit dataChanged(index(0, 0), index(int(vecNode_.size()) - 1, columnCount() - 1), {GridSortRole});
+        if ((!Merge || resultSource_ != ResultSource::Everything) && vecNode_.size() && columnCount())
+            emit dataChanged(index(0, 0), index(int(vecNode_.size()) - 1, columnCount() - 1), {GridSortRole});
         return;
     }
     const auto Previous = columnSortRanks_;

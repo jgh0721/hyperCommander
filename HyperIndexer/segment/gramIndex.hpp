@@ -108,7 +108,9 @@ namespace hc::index
                 QByteArray Literal;
                 for (const auto Ch : Folded) {
                     const auto C = Ch.unicode();
-                    if (C >= 0x20 && C < 0x7f && C != 'i' && C != 'k' && C != 's') Literal.append(char(C));
+                    // Both the stored NFC/folded name and a literal s use 's' for
+                    // the Unicode long s (ſ). Keep this gram for terms like "ost".
+                    if (C >= 0x20 && C < 0x7f && C != 'i' && C != 'k') Literal.append(char(C));
                     else { VisitGrams(Literal, 0, Select); Literal.clear(); }
                 }
                 VisitGrams(Literal, 0, Select);

@@ -836,7 +836,9 @@ bool CGridView::SetListMode(const QString& Mode)
 void CGridView::SetEverythingPresentation(bool Enabled)
 {
     if (everythingPresentation_ == Enabled) return;
-    everythingPresentation_ = Enabled; requestPresentation(); emit sigListPresentationChanged();
+    everythingPresentation_ = Enabled;
+    view_->options().setShowWaitCursor(!Enabled);
+    requestPresentation(); emit sigListPresentationChanged();
 }
 void CGridView::SetFlatPresentation(bool Enabled)
 {
