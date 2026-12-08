@@ -632,6 +632,40 @@ private slots:
         QCOMPARE(Run.value("anotherApp").toString(), "other");
     }
 
+    void logonEntryKeepsLiveInstallation()
+    {
+        using namespace hc::index;
+        QTemporaryDir Temp;
+        QVERIFY(QDir(Temp.path()).mkpath("installed") && QDir(Temp.path()).mkpath("unpacked"));
+        const auto Installed = Temp.filePath("installed/hc-indexd.exe");
+        const auto Unpacked = Temp.filePath("unpacked/hc-indexd.exe");
+        for (const auto& Path : {Installed, Unpacked}) { QFile File(Path); QVERIFY(File.open(QIODevice::WriteOnly)); }
+        QSettings Run(Temp.filePath("run.ini"), QSettings::IniFormat);
+        QVERIFY(UpdateRunEntry(Run, StartupMode::Logon, Installed, RunEntryPolicy::KeepLiveOther));
+        QVERIFY(OwnsRunEntry(Run, Installed));
+
+        // An unpacked copy started once neither captures nor removes the entry of a live installation.
+        QVERIFY(UpdateRunEntry(Run, StartupMode::Logon, Unpacked, RunEntryPolicy::KeepLiveOther));
+        QVERIFY(OwnsRunEntry(Run, Installed) && !OwnsRunEntry(Run, Unpacked));
+        QVERIFY(UpdateRunEntry(Run, StartupMode::OnDemand, Unpacked, RunEntryPolicy::KeepLiveOther));
+        QVERIFY(OwnsRunEntry(Run, Installed));
+
+        // Choosing logon start in the copy's settings moves the entry there.
+        QVERIFY(UpdateRunEntry(Run, StartupMode::Logon, Unpacked, RunEntryPolicy::TakeOver));
+        QVERIFY(OwnsRunEntry(Run, Unpacked));
+
+        // When the recorded installation is gone, the next automatic sync takes the entry over.
+        QVERIFY(QFile::remove(Unpacked));
+        QVERIFY(UpdateRunEntry(Run, StartupMode::Logon, Installed, RunEntryPolicy::KeepLiveOther));
+        QVERIFY(OwnsRunEntry(Run, Installed));
+        QCOMPARE(RunEntryExecutable("not quoted user"), QString());
+
+        QVERIFY(IsolatedConfiguration({"HyperCommander.exe", "--config-dir", "C:/profile"}));
+        QVERIFY(IsolatedConfiguration({"HyperCommander.exe", "--config-dir=C:/profile"}));
+        QVERIFY(!IsolatedConfiguration({"HyperCommander.exe", "--", "--config-dir"}));
+        QVERIFY(!IsolatedConfiguration({"HyperCommander.exe", "--left", "D:/"}));
+    }
+
     void onDemandFollowsLastClient()
     {
         using namespace hc::index;

@@ -29,12 +29,39 @@ namespace hc::index
         return Value == "onDemand" ? StartupMode::OnDemand : StartupMode::Logon;
     }
 
-    inline bool UpdateRunEntry(QSettings& Run, StartupMode Mode, const QString& Executable)
+    // TakeOver: the user picked the mode in this installation. KeepLiveOther: automatic sync at HC start,
+    // which must not move the entry away from another installation whose indexer still exists, so a copy
+    // that was only unpacked and started once does not capture the logon entry.
+    enum class RunEntryPolicy { TakeOver, KeepLiveOther };
+
+    // The executable of a Run command written below ("<path>" user); empty for any other form.
+    inline QString RunEntryExecutable(const QString& Command)
+    {
+        if (!Command.startsWith('"')) return {};
+        const auto End = Command.indexOf('"', 1);
+        return End > 1 ? Command.mid(1, End - 1) : QString{};
+    }
+
+    inline bool SameExecutable(const QString& Left, const QString& Right)
+    {
+        if (Left.isEmpty() || Right.isEmpty()) return false;
+        return QDir::cleanPath(QFileInfo(Left).absoluteFilePath()).compare(QDir::cleanPath(QFileInfo(Right).absoluteFilePath()), Qt::CaseInsensitive) == 0;
+    }
+
+    inline bool OwnsRunEntry(QSettings& Run, const QString& Executable)
+    {
+        return SameExecutable(RunEntryExecutable(Run.value("HyperCommanderIndex").toString()), Executable);
+    }
+
+    inline bool UpdateRunEntry(QSettings& Run, StartupMode Mode, const QString& Executable, RunEntryPolicy Policy = RunEntryPolicy::TakeOver)
     {
         const auto Command = '"' + QDir::toNativeSeparators(Executable) + "\" user";
+        const auto Target = RunEntryExecutable(Run.value("HyperCommanderIndex").toString());
+        const bool OtherLive = !Target.isEmpty() && !SameExecutable(Target, Executable) && QFileInfo(Target).isFile();
+        const bool MayChange = Policy == RunEntryPolicy::TakeOver || !OtherLive;
         if (Mode != StartupMode::Logon) {
-            if (Run.contains("HyperCommanderIndex")) Run.remove("HyperCommanderIndex");
-        } else if (Run.value("HyperCommanderIndex").toString() != Command) {
+            if (Run.contains("HyperCommanderIndex") && MayChange) Run.remove("HyperCommanderIndex");
+        } else if (Run.value("HyperCommanderIndex").toString() != Command && MayChange) {
             Run.setValue("HyperCommanderIndex", Command);
         }
         Run.sync();
@@ -45,6 +72,30 @@ namespace hc::index
     {
         QSettings Run("HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Run", QSettings::NativeFormat);
         return UpdateRunEntry(Run, Mode, IndexExecutable());
+    }
+
+    // HC started with --config-dir (update tests, isolated profiles) leaves per-user startup state alone.
+    inline bool IsolatedConfiguration(const QStringList& Arguments)
+    {
+        for (int Index = 1; Index < Arguments.size(); ++Index) {
+            const auto& Arg = Arguments[Index];
+            if (Arg == "--") break;
+            if (Arg == "--config-dir" || Arg.startsWith("--config-dir=")) return true;
+        }
+        return false;
+    }
+
+    enum class LaunchIndexer { None, Resident, OnDemand };
+
+    // Called once when HC starts. Only the installation that owns the logon entry runs a resident
+    // indexer; another copy in logon mode gets an on-demand one that exits with its last HC window.
+    inline LaunchIndexer SyncStartupOnLaunch(StartupMode Mode, const QStringList& Arguments)
+    {
+        if (IsolatedConfiguration(Arguments)) return LaunchIndexer::None;
+        QSettings Run("HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Run", QSettings::NativeFormat);
+        UpdateRunEntry(Run, Mode, IndexExecutable(), RunEntryPolicy::KeepLiveOther);
+        if (Mode != StartupMode::Logon) return LaunchIndexer::None;
+        return OwnsRunEntry(Run, IndexExecutable()) ? LaunchIndexer::Resident : LaunchIndexer::OnDemand;
     }
 
     inline bool UserCanLaunch()

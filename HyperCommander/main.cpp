@@ -39,8 +39,9 @@ int main( int argc, char* argv[] )
             QTimer::singleShot(0, &app, [] {
                 if (!hc::index::UserCanLaunch() || !QFileInfo(hc::index::IndexExecutable()).isFile()) return;
                 const auto Mode = hc::index::UserStartupMode();
-                hc::index::SyncRunEntry(Mode);
-                if (Mode == hc::index::StartupMode::Logon) hc::index::StartUserIndexer(Mode);
+                const auto Launch = hc::index::SyncStartupOnLaunch(Mode, QCoreApplication::arguments());
+                if (Launch == hc::index::LaunchIndexer::Resident) hc::index::StartUserIndexer(Mode);
+                else if (Launch == hc::index::LaunchIndexer::OnDemand) hc::index::StartUserIndexer(hc::index::StartupMode::OnDemand);
             });
             Ret = app.exec();
         } else {
