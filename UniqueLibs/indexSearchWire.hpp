@@ -82,7 +82,7 @@ namespace hc::index
             const auto Parts = R.match_.split(':');
             const bool Korean = Parts.front() == "korean";
             const auto Kind = Korean ? Parts.value(1) : Parts.front();
-            if ((Kind != "starts" && Kind != "contains" && Kind != "ends" && Kind != "content" && Kind != "syntax" && Kind != "everything") || Parts.size() > (Korean ? 3 : 1)) return {};
+            if ((Kind != "starts" && Kind != "contains" && Kind != "ends" && Kind != "endstem" && Kind != "content" && Kind != "syntax" && Kind != "everything") || Parts.size() > (Korean ? 3 : 1)) return {};
             if (Parts.size() == 3) {
                 bool Ok = false;
                 const int At = Parts[2].toInt(&Ok);

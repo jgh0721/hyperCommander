@@ -37,6 +37,15 @@ int main( int argc, char* argv[] )
     {
         if (app.ShouldRun()) {
             hc::index::ClientLifetime IndexLifetime;
+            HANDLE Active = nullptr;
+            const auto Mark = [&](Qt::ApplicationState State) {
+                if (State == Qt::ApplicationActive) {
+                    if (!Active) Active = CreateMutexExW(nullptr, hc::index::ActiveWindowMarker().c_str(), 0, SYNCHRONIZE);
+                } else if (Active) CloseHandle(std::exchange(Active, nullptr));
+            };
+            const auto Focus = QObject::connect(&app, &QGuiApplication::applicationStateChanged, &app, Mark);
+            const auto Release = qScopeGuard([&] { QObject::disconnect(Focus); if (Active) CloseHandle(Active); });
+            Mark(app.applicationState());
             QTimer::singleShot(0, &app, [] {
                 if (!hc::index::UserCanLaunch() || !QFileInfo(hc::index::IndexExecutable()).isFile()) return;
                 const auto Mode = hc::index::UserStartupMode();

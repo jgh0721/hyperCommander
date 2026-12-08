@@ -16,28 +16,29 @@ public:
         if (state_) Everything3_DestroySearchState(state_);
         if (client_) { Everything3_ShutdownClient(client_); Everything3_DestroyClient(client_); }
     }
-    bool Start(const QString& Pattern)
+    bool Start(const QString& Pattern, bool Regex = true, int PageSize = 200)
     {
+        pageSize_ = qBound(1, PageSize, 1000);
         const auto Text = Pattern.toStdWString();
         client_ = Everything3_ConnectW(nullptr);
         if (!client_) client_ = Everything3_ConnectW(L"1.5a");
         if (client_) {
             state_ = Everything3_CreateSearchState();
             if (!state_) return false;
-            if (!Everything3_SetSearchTextW(state_, Text.c_str()) || !Everything3_SetSearchRegex(state_, TRUE)
+            if (!Everything3_SetSearchTextW(state_, Text.c_str()) || !Everything3_SetSearchRegex(state_, Regex)
                 || !Everything3_SetSearchMatchPath(state_, FALSE) || !Everything3_SetSearchMatchCase(state_, FALSE)
                 || !Everything3_SetSearchSort(state_, EVERYTHING3_PROPERTY_ID_NAME, TRUE)
                 || !Everything3_AddSearchPropertyRequest(state_, EVERYTHING3_PROPERTY_ID_FULL_PATH)) return false;
             // SDK 3.0.1.12 setters assign successfully but return FALSE.
-            Everything3_SetSearchViewportCount(state_, 200);
-            if (Everything3_GetSearchViewportCount(state_) != 200) return false;
+            Everything3_SetSearchViewportCount(state_, pageSize_);
+            if (Everything3_GetSearchViewportCount(state_) != pageSize_) return false;
             list_ = Everything3_Search(client_, state_);
             if (!list_) return false;
             total_ = Everything3_GetResultListCount(list_);
         } else {
             if (!Everything_IsDBLoaded()) return false;
             Everything_Reset();
-            Everything_SetRegex(TRUE); Everything_SetMatchPath(FALSE); Everything_SetMatchCase(FALSE);
+            Everything_SetRegex(Regex); Everything_SetMatchPath(FALSE); Everything_SetMatchCase(FALSE);
             Everything_SetSearchW(Text.c_str()); Everything_SetMax(MAXDWORD);
             Everything_SetSort(EVERYTHING_SORT_NAME_ASCENDING);
             if (!Everything_QueryW(TRUE)) return false;
@@ -52,7 +53,7 @@ public:
     {
         Paths.clear();
         if (offset_ >= total_) return true;
-        quint64 Count = qMin<quint64>(200, total_ - offset_);
+        quint64 Count = qMin<quint64>(pageSize_, total_ - offset_);
         if (client_) {
             if (Everything3_IsResultListChange(client_)) return false;
             if (offset_) {
@@ -79,4 +80,5 @@ private:
     EVERYTHING3_SEARCH_STATE* state_ = nullptr;
     EVERYTHING3_RESULT_LIST* list_ = nullptr;
     quint64 total_ = 0, offset_ = 0;
+    int pageSize_ = 200;
 };

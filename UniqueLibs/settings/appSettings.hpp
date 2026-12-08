@@ -330,6 +330,17 @@ protected:
         if (!QStringList{"plain", "brackets", "suffix"}.contains(General["directoryStyle"].toString())) { General["directoryStyle"] = hc::defaults::DefaultValue("general/directoryStyle"); Report("general.directoryStyle"); }
         if (General.contains("singleInstance") && !General["singleInstance"].isBool()) { General["singleInstance"] = hc::defaults::DefaultValue("general/singleInstance"); Report("general.singleInstance"); }
         if (General.contains("newTabPosition") && !QStringList{"last", "right", "left", "first"}.contains(General["newTabPosition"].toString())) { General["newTabPosition"] = hc::defaults::DefaultValue("general/newTabPosition"); Report("general.newTabPosition"); }
+        auto Search = General["search"].toObject();
+        const auto Defaults = hc::defaults::IndexSearch();
+        const auto Repair = [&](const QString& Key) {
+            Search[Key] = Defaults[Key];
+            Report("general.search." + Key);
+        };
+        if (Search["syntax"] != "hc" && Search["syntax"] != "everything") Repair("syntax");
+        if (Search["endMatch"] != "full" && Search["endMatch"] != "stem") Repair("endMatch");
+        if (Search["pageSize"].toInt() < 1 || Search["pageSize"].toInt() > 1000) Repair("pageSize");
+        for (const auto* Key : {"composing", "hideInaccessible"}) if (!Search[Key].isBool()) Repair(Key);
+        General["search"] = Search;
         if (General.contains("refresh")) {
             auto Refresh = General["refresh"].toObject();
             const auto Seconds = Refresh["fallbackSeconds"].toDouble(-1);

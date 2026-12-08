@@ -1,5 +1,6 @@
 ﻿#include "stdafx.h"
 #include "sdk3.hpp"
+#include "commonLibs/index/compatibilityNames.hpp"
 #include "service/indexedPath.hpp"
 #include <QScopeGuard>
 #include <QFileInfo>
@@ -134,8 +135,7 @@ namespace hc::index::compat
     {
         stopEvent_ = CreateEventW(nullptr, TRUE, FALSE, nullptr);
         if (!stopEvent_) return false;
-        auto Name = QStringLiteral("\\\\.\\pipe\\Everything IPC");
-        if (!Instance.isEmpty()) Name += " (" + Instance + ')';
+        const auto Name = PipePath(Instance);
         PSECURITY_DESCRIPTOR Initial = nullptr;
         if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(L"D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;OW)", SDDL_REVISION_1, &Initial, nullptr)) return false;
         const auto Free = qScopeGuard([&] { LocalFree(Initial); });

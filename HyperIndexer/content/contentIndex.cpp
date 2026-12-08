@@ -56,7 +56,7 @@ namespace hc::index
 
     ContentIndex::ContentIndex(const QString& Data, const QJsonObject& Config)
         : dbPath_(QDir(Data).filePath("content.db")), data_(QDir::cleanPath(Data)),
-          documents_(Config["office"].toBool()), maxBytes_(std::clamp(Config["maxFileKb"].toInteger(512), qint64(1), qint64(16384)) * 1024)
+          documents_(Config["office"].toBool()), text_(Config["text"].toBool(true)), maxBytes_(std::clamp(Config["maxFileKb"].toInteger(512), qint64(1), qint64(16384)) * 1024)
     {
         pool_.setMaxThreadCount(1);
         revision_ = QRandomGenerator::global()->generate64() | 1;
@@ -79,10 +79,11 @@ namespace hc::index
             if (QDir::isAbsolutePath(Item) ? WithinFolder(Path, Item) : Parts.contains(Item, Qt::CaseInsensitive)) return false;
         return true;
     }
-    void ContentIndex::Refresh()
+    void ContentIndex::Refresh(bool Rebuild)
     {
         std::lock_guard Lock(mutex_);
         refresh_ = true;
+        rebuild_ |= Rebuild;
         schedule();
     }
     void ContentIndex::Changed(const QStringList& Paths)
@@ -108,7 +109,7 @@ namespace hc::index
             "CREATE VIRTUAL TABLE IF NOT EXISTS terms USING fts5(body,tokenize='hcko1');");
         for (;;) {
             QSet<QString> Paths;
-            bool Full;
+            bool Full, Rebuild;
             {
                 std::lock_guard Lock(mutex_);
                 if (!Ok || stop_ || (!refresh_ && paths_.empty())) {
@@ -119,8 +120,9 @@ namespace hc::index
                 }
                 Paths.swap(paths_);
                 Full = std::exchange(refresh_, false);
+                Rebuild = std::exchange(rebuild_, false);
             }
-            if (Full) Ok = scan(Db.get());
+            if (Full) Ok = scan(Db.get(), Rebuild);
             if (Ok && !Paths.empty()) {
                 Ok = Exec(Db.get(), "BEGIN IMMEDIATE");
                 for (const auto& Path : Paths) {
@@ -138,7 +140,7 @@ namespace hc::index
             }
         }
     }
-    bool ContentIndex::scan(sqlite3* Db)
+    bool ContentIndex::scan(sqlite3* Db, bool Rebuild)
     {
         if (!Exec(Db, "CREATE TEMP TABLE IF NOT EXISTS seen(path TEXT PRIMARY KEY);DELETE FROM seen;BEGIN IMMEDIATE;")) return false;
         bool Ok = false;
@@ -156,8 +158,9 @@ namespace hc::index
                 const auto Path = Child.absoluteFilePath();
                 if (!includes(Path) || Child.isJunction()) continue;
                 if (Child.isDir()) { Work.append(Path); continue; }
+                if (Child.size() == 0 || Child.size() > maxBytes_ || (DocumentFormat(Child.suffix().toLower()) ? !documents_ : !text_)) continue;
                 sqlite3_reset(Seen.get());
-                if (!Bind(Seen.get(), 1, Path.toUtf8()) || sqlite3_step(Seen.get()) != SQLITE_DONE || !update(Db, Path, false)) return false;
+                if (!Bind(Seen.get(), 1, Path.toUtf8()) || sqlite3_step(Seen.get()) != SQLITE_DONE || !update(Db, Path, Rebuild)) return false;
             }
         }
         Ok = !stop_ && Exec(Db, "DELETE FROM terms WHERE rowid IN (SELECT id FROM docs WHERE path NOT IN (SELECT path FROM seen));"
@@ -194,6 +197,7 @@ namespace hc::index
             Text = ExtractDocument(Format, Bytes, stop_);
             if (Text.isEmpty()) return true;
         } else {
+            if (!text_) return true;
             const auto Decoded = document::DecodeDocumentText(Bytes);
             if (!Decoded.HasValue()) return true;
             Text = Decoded.Value().text_;

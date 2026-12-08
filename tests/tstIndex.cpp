@@ -5,6 +5,7 @@
 #include "HyperIndexer/collect/mftRecord.hpp"
 #include "HyperIndexer/journal/changeJournal.hpp"
 #include "HyperIndexer/indexConfig.hpp"
+#include "commonLibs/index/compatibilityNames.hpp"
 #include "HyperIndexer/service/serviceAccess.hpp"
 #include "HyperIndexer/service/connectionQuota.hpp"
 #include "HyperIndexer/service/bridgeRegistry.hpp"
@@ -470,6 +471,107 @@ private slots:
         QVERIFY(!Restored.Save(QJsonDocument(Values).toJson()));
         QVERIFY(Restored.Load());
         QCOMPARE(Restored.Value()["threads"].toInt(), 3);
+    }
+
+    void concurrentConfigEdits()
+    {
+        using namespace hc::index;
+        QTemporaryDir Temp;
+        IndexConfig Config(Temp.filePath("HyperIndexer.json"));
+        const auto Base = Config.Value();
+        QCOMPARE(Base["compatibility"].toObject()["instance"].toString(), QString("1.5a"));
+        auto First = Base, Second = Base;
+        First["threads"] = 3;
+        Second["tracking"] = QJsonObject{{"ntfsWait", false}, {"refsActiveMs", 350}, {"refsIdleMs", 2000}};
+        QVERIFY(Config.ApplyEdits(Base, First).isEmpty());
+        QVERIFY(Config.ApplyEdits(Base, Second).isEmpty());
+        QCOMPARE(Config.Value()["threads"].toInt(), 3);
+        QCOMPARE(Config.Value()["tracking"].toObject()["refsActiveMs"].toInt(), 350);
+        Second["threads"] = 4;
+        QCOMPARE(Config.ApplyEdits(Base, Second), QString("conflict:threads"));
+        QCOMPARE(Config.Value()["threads"].toInt(), 3);
+    }
+
+    void offlineAndRunningConfig()
+    {
+        using namespace hc::index;
+        QTemporaryDir Temp;
+        const auto Install = Temp.filePath("app"), Tree = Temp.filePath("tree");
+        QVERIFY(QDir().mkpath(Install) && QDir().mkpath(Tree));
+        const auto Exe = QDir(Install).filePath("hc-indexd.exe");
+        const auto Runtime = QCoreApplication::applicationDirPath();
+        QVERIFY(QFile::copy(QDir(Runtime).filePath("hc-indexd.exe"), Exe));
+        IndexConfig Disk(QDir(Install).filePath("HyperIndexer.json"));
+        const auto Before = Disk.Value();
+        auto Offline = Before;
+        Offline["threads"] = 2;
+        QVERIFY(Disk.ApplyEdits(Before, Offline).isEmpty());
+        for (int I = 0; I < 1200; ++I) {
+            const auto Folder = QDir(Tree).filePath(QString::number(I));
+            QVERIFY(QDir().mkpath(Folder));
+            QFile File(QDir(Folder).filePath("document.txt"));
+            QVERIFY(File.open(QIODevice::WriteOnly));
+        }
+        const auto Pipe = "hc-reload-" + QUuid::createUuid().toString(QUuid::WithoutBraces);
+        QProcess Child;
+        auto Env = QProcessEnvironment::systemEnvironment();
+        Env.insert("PATH", QDir::toNativeSeparators(Runtime) + ';' + Env.value("PATH"));
+        Child.setProcessEnvironment(Env);
+        Child.start(Exe, {"user", "--pipe", Pipe, "--data", Temp.filePath("data"), "--root", Tree});
+        QVERIFY(Child.waitForStarted(5000));
+        IndexClient Client(Pipe);
+        const auto Current = [&] {
+            const auto Reply = Client.Request(Message::GetConfig, {}, 200);
+            return Reply ? QJsonDocument::fromJson(*Reply).object() : QJsonObject{};
+        };
+        QJsonArray Volumes;
+        QElapsedTimer Timer;
+        Timer.start();
+        while (Volumes.isEmpty() && Timer.elapsed() < 10000) {
+            const auto Reply = Client.Request(Message::Stats, {}, 200);
+            if (Reply) Volumes = QJsonDocument::fromJson(*Reply).object()["volumes"].toArray();
+            if (Volumes.isEmpty()) QTest::qWait(1);
+        }
+        QVERIFY(!Volumes.isEmpty());
+        QCOMPARE(Volumes.first().toObject()["state"].toString(), QString("building"));
+        auto Draft = Before;
+        Draft["log"] = QJsonObject{{"level", "off"}};
+        QVERIFY(Disk.ApplyEdits(Before, Draft).isEmpty());
+        QTRY_COMPARE_WITH_TIMEOUT(Current()["log"].toObject()["level"].toString(), QString("off"), 10000);
+        QCOMPARE(Current()["threads"].toInt(), 2);
+        // The shutdown client verifies that its own installation owns the pipe.
+        QProcess Stopper;
+        Stopper.setProcessEnvironment(Env);
+        Stopper.start(Exe, {"stop", "--pipe", Pipe});
+        QVERIFY(Stopper.waitForFinished(10000));
+        QCOMPARE(Stopper.exitCode(), 0);
+        QVERIFY(Child.state() == QProcess::NotRunning || Child.waitForFinished(5000));
+    }
+
+    void compatibilityOwners()
+    {
+        using namespace hc::index;
+        const auto Instance = "hc-test-" + QUuid::createUuid().toString(QUuid::WithoutBraces);
+        const auto Native = UserPipeName();
+        QVERIFY(!compat::WindowOwner(Instance).present_);
+        QVERIFY(!compat::PipeOwner(Instance).present_);
+        const auto Class = compat::WindowClass(Instance);
+        WNDCLASSW Wc{};
+        Wc.lpszClassName = Class.c_str(); Wc.hInstance = GetModuleHandleW(nullptr); Wc.lpfnWndProc = DefWindowProcW;
+        QVERIFY(RegisterClassW(&Wc));
+        const auto Release = qScopeGuard([&] { UnregisterClassW(Class.c_str(), Wc.hInstance); });
+        const auto Window = CreateWindowExW(0, Class.c_str(), L"", WS_POPUP, 0, 0, 0, 0, nullptr, nullptr, Wc.hInstance, nullptr);
+        QVERIFY(Window);
+        const auto CloseWindow = qScopeGuard([&] { DestroyWindow(Window); });
+        const auto Path = compat::PipePath(Instance).toStdWString();
+        const auto Pipe = CreateNamedPipeW(Path.c_str(), PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE,
+            PIPE_TYPE_BYTE | PIPE_REJECT_REMOTE_CLIENTS, 1, 512, 512, 0, nullptr);
+        QVERIFY(Pipe != INVALID_HANDLE_VALUE);
+        const auto ClosePipe = qScopeGuard([&] { CloseHandle(Pipe); });
+        QCOMPARE(compat::WindowOwner(Instance).pid_, GetCurrentProcessId());
+        QCOMPARE(compat::PipeOwner(Instance).pid_, GetCurrentProcessId());
+        QVERIFY(SameExecutable(compat::OwnerImage(GetCurrentProcessId()), QCoreApplication::applicationFilePath()));
+        QCOMPARE(UserPipeName(), Native);
     }
 
     void contentSearch()

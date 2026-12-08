@@ -21,7 +21,7 @@ int main(int Argc, char** Argv)
     if (Args.size() == 4 && Args[1] == "--quick-find-stream") {
         const auto Term = Args[2], Match = Args[3];
         if (Term.isEmpty() || Term.size() > 4096 || Term.contains(QChar::Null)
-            || (hc::quickfind::MatchKind(Match) != "starts" && hc::quickfind::MatchKind(Match) != "contains" && hc::quickfind::MatchKind(Match) != "ends")) return 2;
+            || !QStringList{"starts", "contains", "ends", "endstem", "everything"}.contains(hc::quickfind::MatchKind(Match))) return 2;
         QFile Output, Input;
         if (!Output.open(stdout, QIODevice::WriteOnly) || !Input.open(stdin, QIODevice::ReadOnly)) return 6;
         quint64 Sequence = 0;
@@ -32,7 +32,15 @@ int main(int Argc, char** Argv)
         };
         if (!Send({{"type", "started"}})) return 6;
         EverythingQuery Query;
-        if (!Query.Start(hc::quickfind::SearchPattern(Term, Match))) return 4;
+        const bool Raw = Match == "everything";
+        auto Pattern = Raw ? Term : hc::quickfind::SearchPattern(Term, Match);
+        if (hc::quickfind::MatchKind(Match) == "endstem") {
+            // Match the last part of a stem before the final extension, or an extensionless name.
+            Pattern = "(?:" + Pattern + R"((?=\.[^.]+$)|^(?=[^.]*$).*?)" + Pattern + "$)";
+        }
+        bool Ok = false;
+        const int PageSize = qEnvironmentVariableIntValue("HC_SEARCH_PAGE_SIZE", &Ok);
+        if (!Query.Start(Pattern, !Raw, Ok ? PageSize : 200)) return 4;
         const auto Count = Query.Total();
         if (!Send({{"type", "snapshot"}, {"total", QString::number(Count)}, {"sdk", Query.UsesSdk3() ? 3 : 2}})) return 6;
         QJsonArray Paths; qsizetype Bytes = 0;
@@ -112,7 +120,7 @@ int main(int Argc, char** Argv)
     const QString Root = QDir::toNativeSeparators(QDir::cleanPath(Args[1]));
     bool OffsetOk = false, LimitOk = false;
     const auto Offset = Args[2].toUInt(&OffsetOk), Limit = Args[3].toUInt(&LimitOk);
-    if (!QDir::isAbsolutePath(Root) || Root.contains('"') || Root.contains(QChar::Null) || !OffsetOk || !LimitOk || !Limit || Limit > 256) return 2;
+    if (!QDir::isAbsolutePath(Root) || Root.contains('"') || Root.contains(QChar::Null) || !OffsetOk || !LimitOk || !Limit || Limit > 1000) return 2;
     // The parent bounds this IPC call with process cancellation. SDK state is
     // private to this process, independent of the legacy directory-size query.
     if (!Everything_IsDBLoaded()) return 3;

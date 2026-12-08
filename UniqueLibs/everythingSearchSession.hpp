@@ -1,6 +1,7 @@
 ﻿#pragma once
 #include "quickFindSettings.hpp"
 #include "indexSearchSession.hpp"
+#include "indexEngine.hpp"
 #include "storageProviders.hpp"
 #include <QCoreApplication>
 #include <QElapsedTimer>
@@ -38,11 +39,19 @@ public:
     void Start(const QString& Query, const QString& Match, int Interval, const QString& Helper = {}, const QString& Engine = "everything")
     {
         interval_ = Interval; query_ = Query; lastFlush_.start();
+        const auto Options = index::SearchOptions();
+        const auto PageSize = qBound(1, Options["pageSize"].toInt(1000), 1000);
+        hideInaccessible_ = Options["hideInaccessible"].toBool(true);
+        auto Mode = Match;
+        if (Options["syntax"] == "everything") Mode = "everything";
+        else if (Options["endMatch"] != "full" && quickfind::MatchKind(Mode) == "ends") Mode.replace("ends", "endstem");
+        else if (Query.contains(QRegularExpression(QStringLiteral("(?:^|\\s)(?:ext|size|dm|path):"), QRegularExpression::CaseInsensitiveOption)))
+            Mode = "syntax";
         if (Helper.isEmpty() && Engine != "everything") {
             native_ = true;
             allowFallback_ = Engine == "auto";
             next_ = Query.startsWith("content:", Qt::CaseInsensitive)
-                ? index::SearchRequest{Query.mid(8), "content", {}, 0, 256} : index::SearchRequest{Query, Match, {}, 0, 256};
+                ? index::SearchRequest{Query.mid(8), "content", {}, 0, quint32(PageSize)} : index::SearchRequest{Query, Mode, {}, 0, quint32(PageSize)};
             fallbackMatch_ = Match;
             readIndexPage();
             updateStatus();
@@ -50,7 +59,10 @@ public:
         }
         process_ = new QProcess(this);
         process_->setProgram(Helper.isEmpty() ? QCoreApplication::applicationDirPath() + "/hc-search-index.exe" : Helper);
-        process_->setArguments({"--quick-find-stream", Query, Match});
+        process_->setArguments({"--quick-find-stream", Query, Mode == "syntax" ? Match : Mode});
+        auto Environment = QProcessEnvironment::systemEnvironment();
+        Environment.insert("HC_SEARCH_PAGE_SIZE", QString::number(PageSize));
+        process_->setProcessEnvironment(Environment);
         connect(process_, &QProcess::readyReadStandardOutput, this, [this] { receive(); });
         connect(process_, &QProcess::readyReadStandardError, this, [this] { process_->readAllStandardError(); });
         connect(process_, &QProcess::errorOccurred, this, [this](QProcess::ProcessError Error) {
@@ -204,10 +216,12 @@ private:
                 pump(); acknowledge(); schedule(); updateStatus();
             });
             const auto Local = local_, Smb = smb_; const auto Stop = stop_.get_token();
-            Watcher->setFuture(QtConcurrent::run(&workers(), [Paths = std::move(Paths), Local, Smb, Stop] {
+            Watcher->setFuture(QtConcurrent::run(&workers(), [Paths = std::move(Paths), Local, Smb, Stop, Hide = hideInaccessible_] {
                 Prepared Result;
+                QHash<QString, bool> Folders;
                 for (const auto& Path : Paths) {
                     if (Stop.stop_requested()) break;
+                    if (Hide && !index::CanListParent(Path, Folders)) { ++Result.failed_; continue; }
                     const auto Native = QDir::toNativeSeparators(Path);
                     const bool Network = Native.startsWith("\\\\?\\UNC\\", Qt::CaseInsensitive)
                         || (Native.startsWith("\\\\") && !Native.startsWith("\\\\?\\"));
@@ -266,6 +280,6 @@ private:
     quint64 total_ = 0, received_ = 0, published_ = 0, skipped_ = 0, sequence_ = 0;
     qsizetype pendingBytes_ = 0;
     int active_ = 0, interval_ = 500;
-    bool snapshot_ = false, ended_ = false, inputDone_ = false, cancelled_ = false;
+    bool snapshot_ = false, ended_ = false, inputDone_ = false, cancelled_ = false, hideInaccessible_ = true;
 };
 }

@@ -169,6 +169,23 @@ namespace hc::index
         return ("Global\\HC.Index.Clients." + QString::fromLatin1(QCryptographicHash::hash(Pipe.toUtf8(), QCryptographicHash::Sha256).toHex())).toStdWString();
     }
 
+    // The active-window marker is advisory. Its name is shared with the indexer in this installation,
+    // including a service in session zero. The last foreground HC releases it when focus leaves.
+    inline const std::wstring& ActiveWindowMarker()
+    {
+        static const auto Name = (QStringLiteral("Global\\HC.Index.Foreground.") + QString::fromLatin1(QCryptographicHash::hash(
+            QFileInfo(QCoreApplication::applicationDirPath()).canonicalFilePath().toCaseFolded().toUtf8(), QCryptographicHash::Sha256).toHex())).toStdWString();
+        return Name;
+    }
+
+    inline bool IndexWindowActive()
+    {
+        const auto Handle = OpenMutexW(SYNCHRONIZE, FALSE, ActiveWindowMarker().c_str());
+        if (!Handle) return false;
+        CloseHandle(Handle);
+        return true;
+    }
+
     // Existence tracks every HC process for this installation, including abnormal exits.
     class ClientLifetime
     {

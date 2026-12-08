@@ -1,5 +1,6 @@
 ﻿#include "stdafx.h"
 #include "sdk2.hpp"
+#include "commonLibs/index/compatibilityNames.hpp"
 #include "UniqueLibs/indexStartup.hpp"
 #include <QScopeGuard>
 
@@ -15,12 +16,6 @@ namespace hc::index::compat
             QString text_;
         };
         using Handle = std::shared_ptr<void>;
-
-        std::wstring WindowClass(const QString& Instance)
-        {
-            return (Instance.isEmpty() ? QStringLiteral("EVERYTHING_TASKBAR_NOTIFICATION") :
-                QStringLiteral("EVERYTHING_TASKBAR_NOTIFICATION_(%1)").arg(Instance)).toStdWString();
-        }
 
         // EVERYTHING_IPC_QUERYW(dwData 2) 또는 EVERYTHING_IPC_QUERY2W(dwData 18). 사용자 모드 창과
         // 서비스의 RelaySdk2가 같은 검사를 거친다.

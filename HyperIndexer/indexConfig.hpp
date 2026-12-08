@@ -1,9 +1,11 @@
 ﻿#pragma once
 #include "UniqueLibs/ProductDefaults_Indexer.hpp"
+#include "UniqueLibs/settings/unifiedConfig.hpp"
 #include <QDir>
 #include <QFile>
 #include <QJsonArray>
 #include <QJsonDocument>
+#include <QLockFile>
 #include <QRegularExpression>
 #include <QSaveFile>
 
@@ -16,7 +18,7 @@ namespace hc::index
         bool Load()
         {
             QFile File(path_);
-            if (!File.exists()) return true;
+            if (!File.exists()) { value_ = DefaultIndexerConfig(); return true; }
             return File.open(QIODevice::ReadOnly) && File.size() <= 131072 && parse(File.readAll(), value_);
         }
         bool Save(const QByteArray& Bytes)
@@ -29,6 +31,22 @@ namespace hc::index
             if (!File.open(QIODevice::WriteOnly) || File.write(Json) != Json.size() || !File.commit()) return false;
             value_ = Next;
             return true;
+        }
+        QString ApplyEdits(const QJsonObject& Before, const QJsonObject& Draft, bool UseRunningServiceConfig = false)
+        {
+            QJsonObject Base, Next;
+            if (!parse(QJsonDocument(Before).toJson(), Base) || !parse(QJsonDocument(Draft).toJson(), Next)) return "invalid";
+            QLockFile Lock(path_ + ".settings.lock");
+            if (!Lock.tryLock(3000)) return Lock.error() == QLockFile::PermissionError ? "write" : "locked";
+            IndexConfig Disk(path_);
+            if (UseRunningServiceConfig) Disk.value_ = value_;
+            else if (!Disk.Load()) return "read";
+            QStringList Conflicts;
+            const auto Merged = settings::UnifiedConfig::Changed(Base, Next, Disk.Value(), &Conflicts);
+            if (!Conflicts.isEmpty()) return "conflict:" + Conflicts.join(", ");
+            if (!Disk.Save(QJsonDocument(Merged).toJson())) return "write";
+            value_ = Disk.Value();
+            return {};
         }
         const QJsonObject& Value() const { return value_; }
 

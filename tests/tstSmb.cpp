@@ -3320,8 +3320,20 @@ private slots:
         Dialog.LoadSettings();
         const auto* Page = Dialog.findChild<QWidget*>("hc.settings.fileIndex");
         QVERIFY(Page);
-        const auto* Tabs = Page->findChild<QTabWidget*>();
+        auto* Tabs = Page->findChild<QTabWidget*>("hc.settings.fileIndex.tabs");
         QVERIFY(Tabs);
+        auto* Nav = Dialog.findChild<QListWidget*>("lstOptCate");
+        QVERIFY(Nav);
+        const auto Items = Nav->findItems(QStringLiteral("파일 색인"), Qt::MatchExactly);
+        QCOMPARE(Items.size(), 1);
+        Nav->setCurrentItem(Items.front());
+        QTRY_VERIFY(Page->isVisible());
+        QTest::qWait(100);
+        Dialog.resize(1100, 800);
+        auto& Theme = fm::style::ThemeManager::instance();
+        const auto PreviousDesign = Theme.design();
+        const auto RestoreDesign = qScopeGuard([&] { Theme.setDesign(PreviousDesign); });
+        Theme.setDesign(hc::theme::ProductDesign);
         QStringList Labels;
         for (int I = 0; I < Tabs->count(); ++I) Labels.append(Tabs->tabText(I));
         QCOMPARE(Labels, (QStringList{"상태", "색인 범위", "검색", "내용 색인", "고급"}));
@@ -3331,11 +3343,35 @@ private slots:
         QCOMPARE(Startup->count(), 3);
         QCOMPARE(Engine->count(), 3);
         QVERIFY(Engine->findData("hcindex") >= 0);
-        const auto Boxes = Tabs->widget(4)->findChildren<QCheckBox*>();
-        QVERIFY(std::any_of(Boxes.begin(), Boxes.end(), [](const QCheckBox* Box) { return Box->text().contains("SDK2"); }));
-        QVERIFY(std::any_of(Boxes.begin(), Boxes.end(), [](const QCheckBox* Box) { return Box->text().contains("SDK3"); }));
-        const auto Paths = Tabs->widget(0)->findChildren<QLabel*>();
-        QVERIFY(std::any_of(Paths.begin(), Paths.end(), [](const QLabel* Label) { return Label->text().endsWith("HyperIndexer.json"); }));
+        QVERIFY(Tabs->widget(4)->findChild<QCheckBox*>("hc.settings.fileIndex.sdk2"));
+        QVERIFY(Tabs->widget(4)->findChild<QCheckBox*>("hc.settings.fileIndex.sdk3"));
+        const auto* Config = Tabs->widget(4)->findChild<QLineEdit*>("hc.settings.fileIndex.configPath");
+        QVERIFY(Config && Config->isReadOnly() && Config->text().endsWith("HyperIndexer.json"));
+        auto* Instance = Tabs->widget(4)->findChild<QLineEdit*>("hc.settings.fileIndex.instance");
+        QVERIFY(Instance && !Instance->text().isEmpty());
+        QVERIFY(Tabs->widget(2)->findChild<QRadioButton*>("hc.settings.fileIndex.syntax.hc"));
+        QVERIFY(Tabs->widget(2)->findChild<QSpinBox*>("hc.settings.fileIndex.rows"));
+        const auto* OtherInterval = Dialog.findChild<QSpinBox*>("hc.navigation.quickFind.everythingDisplayIntervalMs");
+        auto* Interval = Tabs->widget(2)->findChild<QSpinBox*>("hc.settings.fileIndex.interval");
+        QVERIFY(Interval && OtherInterval);
+        const auto IntervalBefore = Interval->value();
+        Interval->setValue(350); QCOMPARE(OtherInterval->value(), 350);
+        Interval->setValue(IntervalBefore);
+        const QStringList Keys{"status", "scope", "search", "content", "advanced"};
+        for (int I = 0; I < Tabs->count(); ++I) {
+            Tabs->setCurrentIndex(I);
+            QVERIFY(SaveR9Dialog(Dialog, "index-" + Keys[I]));
+        }
+        const auto Before = hc::settings::AppSettings().Object();
+        const auto Restore = qScopeGuard([&] {
+            hc::settings::AppSettings().DiscardEdit();
+            hc::settings::AppSettings().Replace(Before);
+            hc::settings::AppSettings().Commit();
+        });
+        auto* Choice = Page->findChild<QComboBox*>("hc.settings.fileIndex.engine");
+        Choice->setCurrentIndex(Choice->findData("hcindex"));
+        QVERIFY(Dialog.SaveSettings());
+        QCOMPARE(hc::settings::AppSettings().CommittedObject()["general"].toObject()["search"].toObject()["indexEngine"].toString(), QString("hcindex"));
     }
 
     void passwordManagerSettingsUi()

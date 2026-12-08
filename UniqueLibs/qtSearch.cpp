@@ -5,6 +5,7 @@
 #include "qtSearch.hpp"
 #include "indexSearchSession.hpp"
 #include "indexEngine.hpp"
+#include "HyperIndexer/query/searchExpression.hpp"
 #include "storageProviders.hpp"
 #include "qtDialogFrame.hpp"
 #include <QCheckBox>
@@ -78,7 +79,7 @@ private:
         if (const auto Failure = Context.Check({"everything"})) return *Failure;
         SearchPage Page; Page.partial_ = partial_; Page.freshness_ = SearchFreshness::IndexUnverified; Page.observedAt_ = std::chrono::system_clock::now();
         if (ended_) { Page.end_ = true; Page.visited_ = offset_; return Page; }
-        const auto Limit = std::min({MaxItems, Context.maxPageItems_, std::size_t(256), scope_.maxVisited_ - offset_});
+        const auto Limit = std::min({MaxItems, Context.maxPageItems_, pageSize_, scope_.maxVisited_ - offset_});
         if (!Limit) { Page.end_ = Page.partial_ = ended_ = true; Page.visited_ = offset_;
             Page.warnings_.push_back({ErrorCategory::BudgetExceeded, "search-visit-limit"}); return Page; }
         QJsonArray Paths;
@@ -121,6 +122,7 @@ private:
         if (Paths.size() > Limit) return Error{ErrorCategory::Internal, "search-index-page-size"};
         const auto Root = QDir::cleanPath(QDir::fromNativeSeparators(QString::fromStdString(scope_.root_.root_)));
         QString Prefix = Root; if (!Prefix.endsWith('/')) Prefix += '/';
+        QHash<QString, bool> Folders;
         for (const auto& Value : Paths) {
             if (const auto Failure = Context.Check({"everything"})) return *Failure;
             const auto Path = QDir::cleanPath(QDir::fromNativeSeparators(Value.toString()));
@@ -129,6 +131,7 @@ private:
             if (!scope_.recursive_ && Relative.contains('/')) continue;
             if (Relative.count('/') > scope_.maxDepth_) { Page.partial_ = true; continue; }
             if (!seen_.insert(Path.toCaseFolded()).second) continue;
+            if (hideInaccessible_ && !index::CanListParent(Path, Folders)) continue;
             auto Entry = reader_->Resolve({LocatorKind::Local, QDir::toNativeSeparators(Path).toStdString()}, Context).get();
             if (!Entry.HasValue()) { Page.warnings_.push_back(Entry.Failure()); Page.partial_ = true; continue; }
             if (matcher_(Entry.Value())) Page.matches_.push_back(std::move(Entry.Value()));
@@ -143,6 +146,8 @@ private:
     SearchScope scope_;
     SearchMatcher matcher_;
     std::shared_ptr<IStorageProvider> reader_;
+    const std::size_t pageSize_ = std::size_t(qBound(1, index::SearchOptions()["pageSize"].toInt(1000), 1000));
+    const bool hideInaccessible_ = index::SearchOptions()["hideInaccessible"].toBool(true);
     std::size_t offset_ = 0;
     quint64 revision_ = 0;
     index::IndexClient::Connection connection_;
@@ -203,10 +208,20 @@ private:
     void cancel() { stop_.request_stop(); ++generation_; cursor_.reset(); next_->setEnabled(false); }
     void start() {
         if (busy_) return;
-        cancel(); auto Matcher = Compile(query_->text(), metadata_);
+        cancel();
+        const auto Engine = engine_->currentData().toString();
+        auto Matcher = Compile(query_->text(), metadata_);
+        if (Engine != "direct" && index::SearchOptions()["syntax"] == "everything") {
+            index::SearchExpression Expression(query_->text(), true, QString::fromStdString(root_.root_));
+            if (!Expression.Valid()) { status_->setText(tr("Everything 질의식을 확인하십시오.")); return; }
+            Matcher = SearchMatcher([Expression = std::move(Expression)](const EntrySnapshot& Entry) {
+                const auto Modified = quint64(Entry.modifiedUtcMs_ + 11644473600000LL) * 10000;
+                return Expression.Matches(QString::fromStdString(Entry.name_), {QString::fromStdString(Entry.locator_.root_),
+                    Entry.size_, Modified, Entry.attributes_});
+            });
+        }
         if (!Matcher.HasValue()) { status_->setText(hc::ui::ErrorText(Matcher.Failure())); return; }
         std::shared_ptr<ISearchProvider> Provider;
-        const auto Engine = engine_->currentData().toString();
         const auto Helper = QCoreApplication::applicationDirPath() + "/hc-search-index.exe";
         if (Engine == "direct") Provider = MakeEnumeratingSearch(provider_);
         else if (Engine == "everything") Provider = MakeEverythingSearch(Helper, provider_);
@@ -236,7 +251,10 @@ private:
             next_->setEnabled(!Page.end_); if (Page.end_) cursor_.reset();
         });
         OperationContext Context; Context.stopToken_ = stop_.get_token(); Context.deadline_ = deadline_; Context.freshEnumerationMetadata_ = true;
-        Watcher->setFuture(QtConcurrent::run([Cursor = cursor_, Context] { return Cursor->Next(128, Context).get(); }));
+        const bool Indexed = engine_->currentData() != "direct";
+        const auto Limit = Indexed ? size_t(qBound(1, index::SearchOptions()["pageSize"].toInt(1000), 1000)) : size_t(128);
+        Context.maxPageItems_ = Limit;
+        Watcher->setFuture(QtConcurrent::run([Cursor = cursor_, Context, Limit] { return Cursor->Next(Limit, Context).get(); }));
     }
     std::shared_ptr<IStorageProvider> provider_;
     Locator root_;

@@ -60,7 +60,7 @@ namespace hc::index
         void Reconfigure(const QJsonObject& Config);
         QJsonObject Stats() const;
         bool RequestRebuild(const QString& Root);
-        bool RefreshContent();
+        bool RefreshContent(bool Rebuild = false);
         std::vector<std::shared_ptr<const VolumeView>> snapshot() const;
         std::optional<SearchPage> SearchContent(const SearchRequest& Request, const std::atomic_bool& Stop) const;
         std::optional<quint64> Folder(const QString& Path) const;

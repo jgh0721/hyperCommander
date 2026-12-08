@@ -1505,6 +1505,10 @@ namespace hc::defaults
             {"everythingDisplayIntervalMs", 500}, {"activation", "ctrl-alt"}, {"scope", "panel"},
             {"match", "starts"}, {"result", "cursor"}};
     }
+    inline QJsonObject IndexSearch()
+    {
+        return {{"syntax", "hc"}, {"endMatch", "stem"}, {"composing", true}, {"pageSize", 1000}, {"hideInaccessible", true}};
+    }
     inline QJsonObject General( bool ExistingInstallation )
     {
         return { { "sizeInHeader", "adaptive2" },
@@ -1522,6 +1526,7 @@ namespace hc::defaults
                  { "directoryStyle",          ExistingInstallation ? "plain" : "brackets" },
                  { "focusPreviousDirectory",  true },
                  { "quickFind",               QuickFind() },
+                 { "search",                  IndexSearch() },
                  { "refresh",                 DirectoryRefresh() },
                  { "darkTitleBar",            true },
                  { "showMainToolbar",         false },

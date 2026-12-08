@@ -109,9 +109,10 @@ public:
         Result["schemaVersion"] = 2;
         return write(Path, Result, Error);
     }
-    static QJsonObject Changed(const QJsonObject& Base, const QJsonObject& Desired, const QJsonObject& Target)
+    static QJsonObject Changed(const QJsonObject& Base, const QJsonObject& Desired, const QJsonObject& Target, QStringList* Conflicts = nullptr)
     {
-        QStringList Unused; return merge(Base, Desired, Target, {}, Unused, true).toObject();
+        QStringList Unused;
+        return merge(Base, Desired, Target, {}, Conflicts ? *Conflicts : Unused, !Conflicts).toObject();
     }
 private:
     static QJsonValue merge(const QJsonValue& Base, const QJsonValue& Desired, const QJsonValue& Disk,

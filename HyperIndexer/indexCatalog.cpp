@@ -2,6 +2,7 @@
 #include "indexCatalog.hpp"
 #include "journal/directoryWatch.hpp"
 #include "indexLog.hpp"
+#include "UniqueLibs/indexStartup.hpp"
 #include <QCryptographicHash>
 #include "query/nameOrder.hpp"
 #include <QDir>
@@ -155,12 +156,14 @@ namespace hc::index
         auto View = std::make_shared<VolumeView>();
         const auto FileSystem = QString::fromLatin1(QStorageInfo(Root).fileSystemType());
         bool Ready = false;
+        qint64 BuildMs = 0;
         const auto Publish = [&](const QString& State) {
             Ready = State == "ready";
             std::lock_guard Lock(mutex_);
             if (states_[Slot].toObject()["state"] != State) LogState(Data, config_["log"].toObject()["level"].toString(), Root, State);
             states_[Slot] = QJsonObject{{"root", Root}, {"volume", Guid}, {"state", State}, {"generation", qint64(Point.generation_)},
                 {"filesystem", FileSystem}, {"collector", View->base_ ? View->base_->Collector() : QString{}},
+                {"buildMs", BuildMs}, {"waitJournal", Journal.WaitsForChanges()}, {"pollMs", qint64(Delay.count())},
                 {"segmentBytes", View->base_ ? QFileInfo(File(Point.generation_)).size() : 0},
                 {"tracking", Point.cursor_.id_ ? "usn" : "directory"}, {"entries", View->base_ ? qint64(View->base_->Count()) - View->hidden_.size() + View->sorted_.size() : 0}};
             volumes_[Slot] = View;
@@ -204,9 +207,12 @@ namespace hc::index
                     Rebuild = true;
                     continue;
                 }
+                QElapsedTimer Timer;
+                Timer.start();
                 if ((!Merge && !NameIndex::Build(Root, File(Generation), Filter, stopping_, service_)) || !Base->Open(File(Generation), Root)) {
                     Publish("error"); return;
                 }
+                if (!Merge) BuildMs = Timer.elapsed();
                 Point = {Generation, Merge ? Point.cursor_ : Position.value_or(JournalPosition{})};
                 SavedUsn = Point.cursor_.next_;
                 if (!Log.Reset(Point)) { Publish("error"); return; }
@@ -283,7 +289,8 @@ namespace hc::index
             }
             const auto End = Journal.Position();
             Publish(End && End->id_ == Point.cursor_.id_ && End->next_ <= Point.cursor_.next_ ? "ready" : "catching-up");
-            Delay = std::chrono::milliseconds(Tracking[Changes.empty() ? "refsIdleMs" : "refsActiveMs"].toInt());
+            const bool Active = FileSystem.compare("ReFS", Qt::CaseInsensitive) == 0 ? IndexWindowActive() : !Changes.empty();
+            Delay = std::chrono::milliseconds(Tracking[Active ? "refsActiveMs" : "refsIdleMs"].toInt());
             if (!Journal.WaitsForChanges() && (Before == Point.cursor_.next_ || Changes.empty())) Wait();
         }
         if (SavedUsn != Point.cursor_.next_) Log.Append(Point.cursor_.next_, {});
@@ -309,11 +316,11 @@ namespace hc::index
         return false;
     }
 
-    bool IndexCatalog::RefreshContent()
+    bool IndexCatalog::RefreshContent(bool Rebuild)
     {
         std::lock_guard Lock(mutex_);
         if (!content_) return false;
-        content_->Refresh();
+        content_->Refresh(Rebuild);
         return true;
     }
 

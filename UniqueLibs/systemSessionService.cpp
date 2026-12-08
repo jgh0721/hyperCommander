@@ -149,17 +149,24 @@ QJsonObject Handle( const QString& Kind, const QJsonObject& Request, quint32 Cal
     }
     if (Kind == "index.maintenance") {
         const auto Action = Request["action"].toString();
-        if (Action != "rebuild" && Action != "content") return ErrorObject(ERROR_INVALID_PARAMETER);
+        if (Action != "rebuild" && Action != "content" && Action != "contentRebuild") return ErrorObject(ERROR_INVALID_PARAMETER);
         const auto Type = Action == "rebuild" ? hc::index::Message::RebuildVolume : hc::index::Message::RefreshContent;
-        const auto Reply = hc::index::IndexClient(QStringLiteral("HyperCommander.Index")).Request(Type, Request["root"].toString().toUtf8(), 3000);
+        const auto Payload = Action == "contentRebuild" ? QByteArray("rebuild") : Request["root"].toString().toUtf8();
+        const auto Reply = hc::index::IndexClient(QStringLiteral("HyperCommander.Index")).Request(Type, Payload, 3000);
         return ErrorObject(Reply ? ERROR_SUCCESS : ERROR_NOT_READY);
     }
     if (Kind == "index.settings") {
         const auto Config = Request["config"];
         const auto Expected = Request["expected"];
         if (!Config.isObject() || !Expected.isObject()) return ErrorObject(ERROR_INVALID_DATA);
-        const auto Payload = QJsonDocument(QJsonObject{{"expected", Expected}, {"config", Config}}).toJson(QJsonDocument::Compact);
+        const auto Payload = QJsonDocument(QJsonObject{{"expected", Expected}, {"config", Config}, {"merge", Request["merge"].toBool()}}).toJson(QJsonDocument::Compact);
         const auto Reply = hc::index::IndexClient(QStringLiteral("HyperCommander.Index")).Request(hc::index::Message::SetConfig, Payload, 30000);
+        if (Reply && Request["merge"].toBool()) {
+            auto Result = QJsonDocument::fromJson(*Reply).object();
+            if (!Result.contains("problem")) return ErrorObject(ERROR_INVALID_DATA);
+            Result["outcome"] = "Completed";
+            return Result;
+        }
         return ErrorObject(Reply ? ERROR_SUCCESS : ERROR_WRITE_FAULT);
     }
     if (Kind == "index.serviceMode") {

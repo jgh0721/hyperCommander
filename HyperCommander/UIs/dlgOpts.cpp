@@ -224,6 +224,7 @@ void QMainOpts::LoadSettings()
         Startup->setCurrentIndex(Startup->findData(int(hc::index::UserStartupMode())));
     if (auto* Engine = findChild<QComboBox*>("hc.settings.fileIndex.engine")) {
         const auto Search = hc::settings::AppSettings().Read(hc::settings::Section::General).toObject()["search"].toObject();
+        indexOptions_->LoadSearch(Search);
         Engine->setCurrentIndex(std::max(0, Engine->findData(hc::index::SearchEngine(Search))));
     }
     int Value = 0;
@@ -408,9 +409,22 @@ void QMainOpts::ShowPluginSettingsPage(const QString& Binary, bool Review)
 bool QMainOpts::SaveSettings()
 {
     if (pluginManagement_ && !pluginManagement_->Validate()) return false;
-    if (indexOptions_ && !indexOptions_->Save()) {
-        hc::ui::MessageDialog::warning(this, tr("파일 색인"), tr("색인 설정을 저장할 수 없습니다. 연결 상태, 폴더 쓰기 권한, 입력 범위를 확인하세요."));
-        return false;
+    if (indexOptions_) {
+        const auto* Engine = findChild<QComboBox*>("hc.settings.fileIndex.engine");
+        const auto Search = hc::settings::AppSettings().Read(hc::settings::Section::General).toObject()["search"].toObject();
+        auto EditedSearch = Search;
+        indexOptions_->SaveSearch(EditedSearch);
+        const auto Quick = hc::settings::AppSettings().Read(hc::settings::Section::General).toObject()["quickFind"].toObject();
+        const auto Options = hc::settings::AppSettings().Read(hc::settings::Section::Options).toObject();
+        const bool HcChanged = EditedSearch != Search || (Engine && Engine->currentData().toString() != hc::index::SearchEngine(Search))
+            || findChild<QCheckBox*>("hc.settings.fileIndex.folderSize")->isChecked() != Options["folderSizeUseEverything"].toBool()
+            || findChild<QCheckBox*>("hc.settings.fileIndex.korean")->isChecked() != Quick["everythingKorean"].toBool()
+            || findChild<QSpinBox*>("hc.settings.fileIndex.interval")->value() != Quick["everythingDisplayIntervalMs"].toInt();
+        const auto Problem = indexOptions_->Save(HcChanged);
+        if (!Problem.isEmpty()) {
+            hc::ui::MessageDialog::warning(this, tr("파일 색인"), Problem);
+            return false;
+        }
     }
     const auto PreviousSettings = committedSettings_;
     if (menuSettings_ && !menuSettings_->Prepare()) {
@@ -519,6 +533,7 @@ bool QMainOpts::SaveSettings()
     General["quickFind"] = QuickFind;
     if (const auto* Engine = findChild<QComboBox*>("hc.settings.fileIndex.engine")) {
         auto Search = General["search"].toObject();
+        indexOptions_->SaveSearch(Search);
         Search.remove("engine");
         Search["indexEngine"] = Engine->currentData().toString();
         General["search"] = Search;
@@ -851,7 +866,7 @@ void QMainOpts::initialize()
     EverythingInterval->setSingleStep(50); EverythingInterval->setSuffix(tr(" ms")); EverythingInterval->setValue(500);
     EverythingInterval->setToolTip(tr("응답을 받은 뒤 파일 패널에 결과를 추가하는 간격입니다. 첫 결과와 마지막 결과는 준비되는 대로 표시합니다. 검색 요청 간격이나 색인 응답 대기 시간에는 영향을 주지 않습니다."));
     EverythingForm->addRow(tr("색인 응답 표시 주기(&E):"), EverythingInterval);
-    auto* QuickNote = new QLabel(tr("파일 목록에서 입력을 시작하면 상단 검색창으로 이동하여 첫 글자부터 이어서 입력합니다.\n커서 이동은 전체 목록을 유지하며 첫 일치 항목으로 이동합니다. 위·아래 화살표로 이전·다음 일치 항목을 찾습니다.\n검색창에서 Ctrl+S를 누르면 검색어를 유지한 채 필터링과 커서 이동을 전환합니다.\n색인 검색은 결과를 순차적으로 가져와 파일 패널에 누적 표시합니다. Ctrl+S로 기준 검색 결과 안에서 커서 이동·필터링을 전환하며, Ctrl+Alt+F로 전체 검색에 돌아갑니다. Ctrl+F는 설정 범위, Ctrl+Alt+F는 설정한 색인 엔진에서 검색합니다.\n색인 검색 한글 초성 검색은 완성형·분해형 파일명을 지원하고, 조합 중인 마지막 음절을 확장합니다. 이름 변경 중에는 빠른 찾기를 활성화하지 않습니다.\n자동 모드는 준비된 HC 색인기로 검색하고, 준비 중이면 Everything을 사용합니다. Esc를 누르면 빠른 찾기를 닫고 목록으로 돌아갑니다.\n‘검색어로 끝남’은 확장자를 포함한 전체 파일명을 기준으로 검색합니다. 예: ‘보고서.txt’는 ‘보고서’로 끝나지 않으므로 ‘보고서.txt’ 또는 ‘.txt’로 검색해야 합니다."), QuickPage);
+    auto* QuickNote = new QLabel(tr("파일 목록에서 입력을 시작하면 상단 검색창으로 이동하여 첫 글자부터 이어서 입력합니다.\n커서 이동은 전체 목록을 유지하며 첫 일치 항목으로 이동합니다. 위·아래 화살표로 이전·다음 일치 항목을 찾습니다.\n검색창에서 Ctrl+S를 누르면 검색어를 유지한 채 필터링과 커서 이동을 전환합니다.\n색인 검색은 결과를 순차적으로 가져와 파일 패널에 누적 표시합니다. Ctrl+S로 기준 검색 결과 안에서 커서 이동·필터링을 전환하며, Ctrl+Alt+F로 전체 검색에 돌아갑니다. Ctrl+F는 설정 범위, Ctrl+Alt+F는 설정한 색인 엔진에서 검색합니다.\n색인 검색 한글 초성 검색은 완성형·분해형 파일명을 지원하고, 조합 중인 마지막 음절을 확장합니다. 이름 변경 중에는 빠른 찾기를 활성화하지 않습니다.\n자동 모드는 준비된 HC 색인기로 검색하고, 준비 중이면 Everything을 사용합니다. Esc를 누르면 빠른 찾기를 닫고 목록으로 돌아갑니다.\n‘검색어로 끝남’의 확장자 처리 방식은 파일 색인의 검색 탭에서 설정합니다."), QuickPage);
     QuickNote->setWordWrap(true); QuickLayout->addWidget(QuickNote); QuickLayout->addStretch();
     connect(QuickEnabled, &QCheckBox::toggled, QuickOptions, &QWidget::setEnabled);
     auto* RefreshScroll = new QScrollArea(NavigationTabs); RefreshScroll->setWidgetResizable(true); RefreshScroll->setFrameShape(QFrame::NoFrame);
@@ -1206,35 +1221,17 @@ void QMainOpts::initializeDesignPages()
     auto* IndexLayout = new QVBoxLayout(IndexPage);
     auto* IndexHeader = new fm::ui::DialogHeader(IndexPage);
     IndexHeader->setTitle(tr("파일 색인"));
+    IndexHeader->setSubtitle(tr("HC 자체 색인기(hc-indexd)의 상태, 색인 범위, 검색 방식을 설정합니다. 색인기 설정은 설치 폴더의 HyperIndexer.json에 저장됩니다."));
+    IndexHeader->setSubtitleWrap(true);
     IndexLayout->addWidget(IndexHeader);
     auto* IndexTabs = new QTabWidget(IndexPage);
     IndexLayout->addWidget(IndexTabs);
-    auto* StatusPage = new QWidget(IndexTabs);
-    IndexTabs->addTab(StatusPage, tr("상태"));
-    auto* StatusForm = new QFormLayout(StatusPage);
-    auto* Status = new QLabel(StatusPage);
-    Status->setObjectName("hc.settings.fileIndex.status");
-    StatusForm->addRow(tr("색인기 상태"), Status);
-    auto* IndexStartup = new QComboBox(StatusPage);
-    IndexStartup->setObjectName("hc.settings.fileIndex.startup");
-    IndexStartup->addItem(tr("필요할 때 시작"), int(hc::index::StartupMode::OnDemand));
-    IndexStartup->addItem(tr("로그온할 때 시작"), int(hc::index::StartupMode::Logon));
-    IndexStartup->addItem(tr("서비스 모드 (모든 사용자)"), int(hc::index::StartupMode::Service));
-    StatusForm->addRow(tr("실행 방식"), IndexStartup);
-    auto* ConfigPath = new QLabel(QDir::toNativeSeparators(QDir(QCoreApplication::applicationDirPath()).filePath("HyperIndexer.json")), StatusPage);
-    ConfigPath->setTextInteractionFlags(Qt::TextSelectableByMouse);
-    StatusForm->addRow(tr("설정 파일"), ConfigPath);
-    auto* SearchPage = new QWidget(IndexTabs);
-    IndexTabs->addTab(SearchPage, tr("검색"));
-    auto* SearchForm = new QFormLayout(SearchPage);
-    auto* IndexEngine = new QComboBox(SearchPage);
-    IndexEngine->setObjectName("hc.settings.fileIndex.engine");
-    IndexEngine->addItem(tr("자동"), "auto");
-    IndexEngine->addItem(tr("HC 색인기"), "hcindex");
-    IndexEngine->addItem(tr("Everything"), "everything");
-    SearchForm->addRow(tr("검색 엔진"), IndexEngine);
-    indexOptions_ = new hc::index::IndexOptions(IndexTabs, StatusForm, [this] { ui.btnApply->setEnabled(true); });
-    connect(IndexEngine, &QComboBox::activated, this, [this] { ui.btnApply->setEnabled(true); });
+    IndexTabs->setObjectName("hc.settings.fileIndex.tabs");
+    indexOptions_ = new hc::index::IndexOptions(IndexTabs, [this] { ui.btnApply->setEnabled(true); });
+    auto* IndexStartup = IndexPage->findChild<QComboBox*>("hc.settings.fileIndex.startup");
+    indexOptions_->BindShared(findChild<QCheckBox*>("hc.settings.folderSizeUseEverything"),
+        findChild<QCheckBox*>("hc.navigation.quickFind.everythingKorean"),
+        findChild<QSpinBox*>("hc.navigation.quickFind.everythingDisplayIntervalMs"));
     connect(IndexStartup, &QComboBox::activated, this, [this, IndexStartup] {
         IndexStartup->setProperty("hc.acceptWritableInstallRisk", false);
         const auto Chosen = static_cast<hc::index::StartupMode>(IndexStartup->currentData().toInt());
@@ -1249,16 +1246,9 @@ void QMainOpts::initializeDesignPages()
         }
         ui.btnApply->setEnabled(true);
     });
-    connect(ui.stkOpts, &QStackedWidget::currentChanged, IndexPage, [this, IndexPage, Status](int Page) {
+    connect(ui.stkOpts, &QStackedWidget::currentChanged, IndexPage, [this, IndexPage](int Page) {
         if (ui.stkOpts->widget(Page) != IndexPage) return;
-        const auto Refresh = [this, Status] {
-            indexOptions_->Refresh();
-            const auto Stats = hc::index::IndexClient().Request(hc::index::Message::Stats);
-            Status->setText(!Stats ? tr("연결되지 않음") : QJsonDocument::fromJson(*Stats).object()["mode"] == "service" ? tr("서비스 모드 실행 중") : tr("사용자 모드 실행 중"));
-        };
-        if (hc::index::UserStartupMode() == hc::index::StartupMode::OnDemand) hc::index::StartUserIndexer(hc::index::StartupMode::OnDemand);
-        Refresh();
-        QTimer::singleShot(500, Status, Refresh);
+        indexOptions_->Refresh();
     });
     auto* Permissions=hc::ui::PermissionSettingsPage(ui.stkOpts); ui.stkOpts->addWidget(Permissions);
     passwordSettings_ = new hc::passwords::SettingsPage(ui.stkOpts); ui.stkOpts->addWidget(passwordSettings_);

@@ -408,7 +408,9 @@ namespace hc::index
         const std::optional<SearchExpression> Expression = Syntax ? std::optional<SearchExpression>(std::in_place, Text, Match == "everything", root_, Request.sdkFlags_) : std::nullopt;
         const auto Normal = Text.normalized(QString::NormalizationForm_C);
         const bool Korean = Match.startsWith("korean:");
-        const auto Kind = Korean ? Match.section(':', 1, 1) : Match;
+        auto Kind = Korean ? Match.section(':', 1, 1) : Match;
+        const bool Stem = Kind == "endstem";
+        if (Stem) Kind = "ends";
         bool Ok = false;
         const auto Composing = Match.section(':', 2, 2).toInt(&Ok);
         const auto Pattern = Korean ? quickfind::KoreanSearchPattern(Normal, Kind, Ok ? Composing : -1)
@@ -416,6 +418,10 @@ namespace hc::index
                 + (Kind == "ends" ? QStringLiteral("$") : QString{});
         QRegularExpression Matcher(Pattern, QRegularExpression::CaseInsensitiveOption);
         Matcher.optimize();
+        const auto MatchesName = [&](const QString& Name, quint32 Attributes) {
+            const auto Dot = Name.lastIndexOf('.');
+            return Stem && !(Attributes & FILE_ATTRIBUTE_DIRECTORY) && Dot > 0 ? Matcher.match(Name.left(Dot)).hasMatch() : Matcher.match(Name).hasMatch();
+        };
         const auto Prefix = Scope.isEmpty() ? QString{} : QDir(CleanPath(Scope)).filePath("");
         const auto InScope = [&](const QString& Path) {
             if (Prefix.isEmpty()) return true;
@@ -425,7 +431,7 @@ namespace hc::index
         for (const auto& Row : Extra) {
             if (Stop) return {};
             const auto Name = order::Leaf(Row.path_).toString().normalized(QString::NormalizationForm_C);
-            if ((Expression ? Expression->Matches(Name, Row) : Matcher.match(Name).hasMatch())
+            if ((Expression ? Expression->Matches(Name, Row) : MatchesName(Name, Row.attributes_))
                 && InScope(Row.path_) && (!Visible || Visible(Row))) Result.delta_.append(Row);
         }
         if (Request.sort_ != SortColumn::Name) {
@@ -627,7 +633,7 @@ namespace hc::index
                 QString Name;
                 if (!Expression || Expression->NeedsName()) Name = QString::fromUtf8(name(I)).normalized(QString::NormalizationForm_C);
                 if (Expression && Expression->NeedsPath()) Path = PathOf(I);
-                if (Expression ? !Expression->Matches(Name, {Path, sizes_[I], modified_[I], Attributes(I)}) : !Matcher.match(Name).hasMatch()) continue;
+                if (Expression ? !Expression->Matches(Name, {Path, sizes_[I], modified_[I], Attributes(I)}) : !MatchesName(Name, Attributes(I))) continue;
             }
             if (!Prefix.isEmpty()) {
                 if (Path.isEmpty()) Path = PathOf(I);

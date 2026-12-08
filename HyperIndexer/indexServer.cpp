@@ -8,12 +8,29 @@
 #include "service/bridgeLauncher.hpp"
 #include "UniqueLibs/indexClient.hpp"
 #include <QPointer>
+#include <QFileSystemWatcher>
+#include <QTimer>
+#include <psapi.h>
 
 namespace hc::index
 {
     IndexServer::IndexServer(IndexCatalog& Catalog, IndexConfig& Config, bool Service) : catalog_(Catalog), config_(Config), service_(Service)
     {
         configureCompatibility();
+        if (!service_) {
+            // QSaveFile replaces the directory entry. Watching the directory also covers first creation.
+            auto* Changes = new QFileSystemWatcher({QCoreApplication::applicationDirPath()}, this);
+            auto* Reload = new QTimer(this);
+            Reload->setSingleShot(true);
+            connect(Changes, &QFileSystemWatcher::directoryChanged, Reload, [Reload] { Reload->start(100); });
+            connect(Reload, &QTimer::timeout, this, [this] {
+                const auto Previous = config_.Value();
+                if (!config_.Load() || config_.Value() == Previous) return;
+                if (Previous["compatibility"] != config_.Value()["compatibility"]) configureCompatibility();
+                catalog_.Reconfigure(config_.Value());
+            });
+            Reload->start(0);
+        }
         setSocketOptions(QLocalServer::UserAccessOption);
         queries_.setMaxThreadCount(4);
         connect(&catalog_, &IndexCatalog::Updated, this, [this](const QString& Root, const QStringList& Paths, bool Rescan) {
@@ -257,16 +274,21 @@ namespace hc::index
                 break;
             case Message::Stats: {
                 auto Stats = catalog_.Stats();
-                if (service_) {
+                const auto Caller = service_ ? service::QueryAccess::Capture(reinterpret_cast<HANDLE>(Client->socketDescriptor())) : nullptr;
+                if (service_ && (!Caller || !Caller->Administrator())) {
                     QJsonArray Volumes;
                     for (const auto& Item : Stats["volumes"].toArray()) {
                         const auto V = Item.toObject();
-                        Volumes.append(QJsonObject{{"root", V["root"]}, {"state", V["state"]}, {"tracking", V["tracking"]}, {"filesystem", V["filesystem"]}, {"collector", V["collector"]}});
+                        Volumes.append(QJsonObject{{"root", V["root"]}, {"state", V["state"]}, {"tracking", V["tracking"]},
+                            {"filesystem", V["filesystem"]}, {"collector", V["collector"]}, {"waitJournal", V["waitJournal"]}, {"pollMs", V["pollMs"]}});
                     }
                     Stats = QJsonObject{{"volumes", Volumes}};
                 }
                 Stats.insert("mode", service_ ? "service" : "user");
                 Stats.insert("connections", clients_);
+                PROCESS_MEMORY_COUNTERS Memory{};
+                if (GetProcessMemoryInfo(GetCurrentProcess(), &Memory, sizeof(Memory)))
+                    Stats.insert("residentBytes", qint64(Memory.WorkingSetSize));
                 const int Bridges = service_ && bridges_ ? bridges_->Count() : 0;
                 Stats.insert("sdk2", service_ ? Bridges > 0 : bool(sdk2_));
                 if (service_) Stats.insert("sdk2Bridges", Bridges);
@@ -278,7 +300,7 @@ namespace hc::index
                 if (Payload.size() > 32768 || !catalog_.RequestRebuild(QString::fromUtf8(Payload))) Flags |= Error;
                 break;
             case Message::RefreshContent:
-                if (!Payload.isEmpty() || !catalog_.RefreshContent()) Flags |= Error;
+                if ((!Payload.isEmpty() && Payload != "rebuild") || !catalog_.RefreshContent(Payload == "rebuild")) Flags |= Error;
                 break;
             case Message::GetConfig:
                 if (!Payload.isEmpty()) Flags |= Error;
@@ -287,14 +309,22 @@ namespace hc::index
             case Message::SetConfig: {
                 const auto Previous = config_.Value();
                 QByteArray Bytes = Payload;
-                if (SetServiceConfig) {
+                const auto Request = QJsonDocument::fromJson(Payload).object();
+                const bool Merge = Request.value("merge") == true;
+                if (Merge) {
+                    const auto Problem = config_.ApplyEdits(Request.value("expected").toObject(), Request.value("config").toObject(), service_);
+                    Response = QJsonDocument(QJsonObject{{"problem", Problem}, {"config", config_.Value()}}).toJson(QJsonDocument::Compact);
+                    if (!Problem.isEmpty()) break;
+                } else if (SetServiceConfig) {
                     const auto Object = QJsonDocument::fromJson(Payload).object();
                     if (!Object["expected"].isObject() || Object["expected"].toObject() != Previous || !Object["config"].isObject()) {
                         Flags |= Error; Response = "config-changed"; break;
                     }
                     Bytes = QJsonDocument(Object["config"].toObject()).toJson(QJsonDocument::Compact);
                 }
-                if (!config_.Save(Bytes)) { Flags |= Error; Response = "config"; }
+                if (!Merge && !config_.ApplyEdits(Previous, QJsonDocument::fromJson(Bytes).object(), service_).isEmpty()) {
+                    Flags |= Error; Response = "config";
+                }
                 else if (Previous != config_.Value()) {
                     if (Previous["compatibility"] != config_.Value()["compatibility"]) configureCompatibility();
                     catalog_.Reconfigure(config_.Value());

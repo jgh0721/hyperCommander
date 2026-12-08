@@ -5,7 +5,15 @@
 #include "UniqueLibs/systemSessionService.hpp"
 #include "commonLibs/index/serviceProtection.hpp"
 #include "HyperIndexer/indexConfig.hpp"
+#include "indexOptionWidgets.hpp"
+#include "commonLibs/index/compatibilityNames.hpp"
+#include <fmwidgets/DialogCards.h>
 #include <QApplication>
+#include <QButtonGroup>
+#include <QRadioButton>
+#include <QProgressBar>
+#include <QStorageInfo>
+#include <QTimer>
 #include <QEventLoop>
 #include <QFutureWatcher>
 #include <QtConcurrent/QtConcurrentRun>
@@ -100,223 +108,556 @@ namespace hc::index
             return Box.clickedButton() == Register ? ServiceInstallChoice::Accepted : ServiceInstallChoice::Cancelled;
         }
 
-        IndexOptions(QTabWidget* Tabs, QFormLayout* Status, std::function<void()> Changed)
+        IndexOptions(QTabWidget* Tabs, std::function<void()> Changed)
             : QObject(Tabs), changed_(std::move(Changed))
         {
-            volumes_ = new QTableWidget(Tabs);
-            volumes_->setColumnCount(6);
-            volumes_->setHorizontalHeaderLabels({tr("볼륨"), tr("파일 시스템"), tr("항목"), tr("수집 방식"), tr("상태"), tr("변경 감지")});
+            auto* Status = OptionPage(Tabs, tr("상태"), "statusPage");
+            auto* Service = OptionCard(Status, tr("색인기"));
+            auto* Row = new QHBoxLayout;
+            dot_ = new fm::ui::Label(QStringLiteral("●"), fm::ui::Label::Meta);
+            dot_->setTone(fm::ui::Label::Muted);
+            Row->addWidget(dot_);
+            status_ = new fm::ui::Label({}, fm::ui::Label::SectionTitle);
+            status_->setObjectName(OptionName("status"));
+            Row->addWidget(status_, 1);
+            run_ = button(Row, "restart", tr("다시 시작"), [this] { control(true); });
+            stop_ = button(Row, "stop", tr("중지"), [this] { control(false); });
+            Service->addRow(Row);
+            details_ = OptionHint(Service, {});
+            auto* Startup = choice(Service, "startup", tr("실행 방식"));
+            Startup->addItem(tr("기본 (필요할 때 시작 · 유휴 종료)"), int(StartupMode::OnDemand));
+            Startup->addItem(tr("로그온할 때 시작 (사용자 모드)"), int(StartupMode::Logon));
+            Startup->addItem(tr("서비스 (모든 사용자 · 관리자 설치)"), int(StartupMode::Service));
+            auto* Admin = OptionHint(Service, tr("🛡 서비스 모드로 전환하거나 해제할 때 관리자 권한이 필요합니다."));
+            connect(Startup, &QComboBox::currentIndexChanged, this, [Startup, Admin] {
+                Admin->setVisible(Startup->currentData().toInt() == int(StartupMode::Service) || UserStartupMode() == StartupMode::Service);
+            });
+            Admin->setVisible(UserStartupMode() == StartupMode::Service);
+            auto* Volume = OptionCard(Status, tr("볼륨"));
+            volumes_ = new QTableWidget(0, 7);
+            volumes_->setObjectName(OptionName("volumes"));
+            volumes_->setHorizontalHeaderLabels({tr("볼륨"), tr("파일 시스템"), tr("항목"), tr("수집 방식"), tr("변경 반영"), tr("상태"), {}});
             volumes_->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
+            volumes_->horizontalHeader()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
+            volumes_->horizontalHeader()->setMinimumSectionSize(58);
             volumes_->setEditTriggers(QAbstractItemView::NoEditTriggers);
             volumes_->verticalHeader()->hide();
-            Status->addRow(volumes_);
-            auto* Rebuild = new QPushButton(tr("선택한 볼륨 다시 색인"), Tabs);
-            Status->addRow(Rebuild);
-            detail_ = new QLabel(Tabs);
-            detail_->setWordWrap(true);
-            detail_->setTextInteractionFlags(Qt::TextSelectableByMouse);
-            Status->addRow(tr("저장 공간"), detail_);
-            connect(Rebuild, &QPushButton::clicked, this, [this] {
-                const auto* Root = volumes_->item(volumes_->currentRow(), 0);
-                if (Root) maintenance("rebuild", Root->text());
+            Volume->addRow(volumes_);
+            auto* Storage = OptionCard(Status, tr("저장 공간"));
+            const auto Meter = [&](const QString& Label, const QString& Key, QLabel*& Value) {
+                auto* Line = new QHBoxLayout;
+                auto* Bar = new QProgressBar;
+                Bar->setObjectName(OptionName(Key));
+                Bar->setRange(0, 100); Bar->setValue(0); Bar->setTextVisible(false); Bar->setFixedHeight(8);
+                Value = new QLabel(QStringLiteral("—"));
+                Line->addWidget(Bar, 1); Line->addWidget(Value);
+                Storage->addRow(Label, Line);
+                return Bar;
+            };
+            nameBar_ = Meter(tr("이름 색인"), "nameBytes", nameSize_);
+            contentBar_ = Meter(tr("내용 색인"), "contentBytes", contentSize_);
+            dataPath_ = pathRow(Storage, "dataPath", tr("데이터 폴더"), tr("폴더 열기"), false);
+
+            auto* Scope = OptionPage(Tabs, tr("색인 범위"), "scope");
+            auto* Drives = OptionCard(Scope, tr("색인할 볼륨"));
+            driveList_ = new QListWidget;
+            driveList_->setObjectName(OptionName("drives"));
+            driveList_->setFixedHeight(106);
+            Drives->addRow(driveList_);
+            connect(driveList_, &QListWidget::itemChanged, this, [this](QListWidgetItem* Item) {
+                if (loading_) return;
+                const auto Guid = Item->data(Qt::UserRole).toString();
+                included_.removeAll(Guid); excludedVolumes_.removeAll(Guid);
+                (Item->checkState() == Qt::Checked ? included_ : excludedVolumes_).append(Guid);
+                changed_();
             });
-            auto* Scope = page(Tabs, tr("색인 범위"), 1);
-            automatic_ = check(Scope, tr("새 고정 볼륨 자동 추가"));
-            removable_ = check(Scope, tr("이동식 볼륨 포함"));
-            hidden_ = check(Scope, tr("숨김·시스템 파일 포함"));
-            included_ = list(Scope, tr("포함할 볼륨 GUID"));
-            excludedVolumes_ = list(Scope, tr("제외할 볼륨 GUID"));
-            excluded_ = list(Scope, tr("제외할 폴더 또는 패턴"));
-            auto* Content = page(Tabs, tr("내용 색인"), Tabs->count());
-            bodies_ = check(Content, tr("파일 내용 검색 사용"));
-            office_ = check(Content, tr("Office · PDF · HWP 문서 포함"));
-            roots_ = list(Content, tr("내용을 색인할 폴더"));
-            contentExclude_ = list(Content, tr("제외 폴더"));
-            maxKb_ = number(Content, tr("파일 크기 상한"), 1, 16384, tr(" KiB"));
-            auto* Refresh = new QPushButton(tr("지금 내용 색인 갱신"), Tabs);
-            Content->addRow(Refresh);
-            connect(Refresh, &QPushButton::clicked, this, [this] { maintenance("content", {}); });
-            auto* Advanced = page(Tabs, tr("고급"), Tabs->count());
-            wait_ = check(Advanced, tr("NTFS 변경 시 저널 바로 읽기"));
-            sdk2_ = check(Advanced, tr("Everything SDK2 창 사용"));
-            sdk3_ = check(Advanced, tr("Everything SDK3 파이프 사용"));
-            instance_ = new QLineEdit(Advanced->parentWidget());
-            instance_->setMaxLength(64);
-            Advanced->addRow(tr("Everything 인스턴스 이름"), instance_);
-            connect(instance_, &QLineEdit::textEdited, this, [this] { mark(); });
-            priority_ = new QComboBox(Advanced->parentWidget());
-            priority_->addItem(tr("낮음"), "low"); priority_->addItem(tr("보통"), "normal");
-            Advanced->addRow(tr("최초 색인 우선순위"), priority_);
-            connect(priority_, &QComboBox::activated, this, [this] { mark(); });
-            logLevel_ = new QComboBox(Advanced->parentWidget());
-            logLevel_->addItem(tr("보통"), "normal"); logLevel_->addItem(tr("오류만"), "error"); logLevel_->addItem(tr("기록 안 함"), "off");
-            Advanced->addRow(tr("로그 수준"), logLevel_);
-            connect(logLevel_, &QComboBox::activated, this, [this] { mark(); });
-            auto* Log = new QPushButton(tr("로그 열기"), Tabs);
-            Advanced->addRow(Log);
-            connect(Log, &QPushButton::clicked, this, [this] {
-                const auto Path = QDir(dataPath_).filePath("hc-indexd.log");
-                if (!dataPath_.isEmpty() && QFileInfo(Path).isFile()) QDesktopServices::openUrl(QUrl::fromLocalFile(Path));
-            });
-            threads_ = number(Advanced, tr("폴더 수집 스레드"), 0, 64);
+            automatic_ = toggle(Drives, "automatic", tr("새 고정 볼륨 자동 색인"));
+            removable_ = toggle(Drives, "removable", tr("이동식 볼륨 색인"));
+            connect(automatic_, &QCheckBox::toggled, this, [this] { syncDrives(); });
+            connect(removable_, &QCheckBox::toggled, this, [this] { syncDrives(); });
+            OptionHint(Drives, tr("네트워크 드라이브는 색인 대상에서 제외됩니다."));
+            auto* Exclude = OptionCard(Scope, tr("제외"));
+            excluded_ = new IndexPathList(Exclude, "exclude", true, changed_);
+            hidden_ = toggle(Exclude, "hidden", tr("숨김 · 시스템 파일 포함"));
+            folderSize_ = toggle(Exclude, "folderSize", tr("폴더 크기 열에 색인 사용"));
+
+            auto* Search = OptionPage(Tabs, tr("검색"), "search");
+            auto* Engines = OptionCard(Search, tr("검색 엔진"));
+            auto* Engine = choice(Engines, "engine", tr("빠른 찾기 · 범위 검색"));
+            Engine->addItem(tr("자동 (색인기, 없으면 Everything)"), "auto");
+            Engine->addItem(tr("HC 색인기"), "hcindex");
+            Engine->addItem(tr("Everything"), "everything");
+            OptionHint(Engines, tr("예전 ‘검색 범위 · Everything 검색’ 설정은 ‘자동’으로 옮겨집니다."));
+            auto* Syntax = OptionCard(Search, tr("질의 문법"));
+            auto* Choices = new QHBoxLayout;
+            auto* Group = new QButtonGroup(this);
+            const auto Radio = [&](const QString& Key, const QString& Title, const QString& Detail) {
+                auto* Card = new fm::ui::Card;
+                auto* Layout = new QVBoxLayout(Card);
+                auto* Option = new fm::ui::OptionRadio(Title, Detail);
+                Option->radio()->setObjectName(OptionName(Key));
+                Group->addButton(Option->radio());
+                connect(Option->radio(), &QRadioButton::clicked, this, changed_);
+                Layout->addWidget(Option); Choices->addWidget(Card, 1);
+                return Option->radio();
+            };
+            basic_ = Radio("syntax.hc", tr("HC 기본"), tr("빠른 찾기의 시작 · 끝 일치와 초성 검색을 사용합니다."));
+            compatible_ = Radio("syntax.everything", tr("Everything 호환"), tr("| ! < >, 와일드카드와 wfn: · ww: · parent: · attrib:를 해석합니다."));
+            Syntax->addRow(Choices);
+            auto* Hangul = OptionCard(Search, tr("한글"));
+            korean_ = toggle(Hangul, "korean", tr("한글 초성 검색    ㅂㄱㅅ → 보고서"));
+            composing_ = toggle(Hangul, "composing", tr("입력 중 받침을 다음 글자 초성으로도 보기    보곳 → 보고ㅅ"));
+            end_ = choice(Hangul, "endMatch", tr("‘끝 일치’ 기준"));
+            end_->addItem(tr("확장자를 뺀 이름의 끝"), "stem");
+            end_->addItem(tr("확장자를 포함한 전체 이름의 끝"), "full");
+            connect(compatible_, &QRadioButton::toggled, this, [this](bool Enabled) { end_->setEnabled(!Enabled); });
+            auto* Results = OptionCard(Search, tr("결과"));
+            rows_ = number(Results, "rows", tr("한 번에 받을 결과"), 1, 1000, tr(" 행"));
+            interval_ = number(Results, "interval", tr("결과 표시 주기"), 50, 5000, tr(" ms"));
+            accessible_ = toggle(Results, "accessible", tr("내가 열 수 없는 폴더의 항목 숨기기"));
+
+            auto* Content = OptionPage(Tabs, tr("내용 색인"), "content");
+            auto* Enable = OptionCard(Content, tr("내용 색인"));
+            bodies_ = toggle(Enable, "content.enabled", tr("파일 내용 색인 사용"));
+            OptionHint(Enable, tr("기본은 꺼짐입니다. 지정한 폴더의 본문을 읽어 두 글자 낱말과 초성으로도 찾습니다."));
+            auto* Roots = OptionCard(Content, tr("범위"));
+            roots_ = new IndexPathList(Roots, "content.roots", false, changed_);
+            OptionHint(Roots, tr("폴더를 끌어다 놓아 추가할 수 있습니다."));
+            contentExclude_ = new QLineEdit;
+            contentExclude_->setObjectName(OptionName("content.exclude"));
+            Roots->addRow(tr("제외 폴더"), contentExclude_);
+            connect(contentExclude_, &QLineEdit::textEdited, this, changed_);
+            auto* Files = OptionCard(Content, tr("대상 파일"));
+            text_ = toggle(Files, "content.text", tr("텍스트 · 코드    txt, md, rst, cpp, h, py, json, xml …"), false);
+            office_ = toggle(Files, "content.office", tr("Office · PDF · HWP    별도 추출 프로세스에서 읽기"), false);
+            maxKb_ = number(Files, "content.maxFileKb", tr("최대 파일 크기"), 1, 16384, tr(" KiB"));
+            auto* Summary = OptionCard(Content, tr("상태"));
+            auto* Actions = new QHBoxLayout;
+            contentStatus_ = new QLabel;
+            contentStatus_->setWordWrap(true);
+            Actions->addWidget(contentStatus_, 1);
+            refresh_ = button(Actions, "content.refresh", tr("지금 갱신"), [this] { maintenance("content"); });
+            rebuild_ = button(Actions, "content.rebuild", tr("다시 만들기"), [this] { maintenance("contentRebuild"); });
+            Summary->addRow(Actions);
+
+            auto* Advanced = OptionPage(Tabs, tr("고급"), "advanced");
+            auto* Tracking = OptionCard(Advanced, tr("변경 반영"));
+            wait_ = toggle(Tracking, "ntfsWait", tr("NTFS 변경이 생기면 바로 읽기 (대기형 저널 읽기)"));
+            active_ = number(Tracking, "refsActiveMs", tr("ReFS 읽기 주기 · HC 창이 활성일 때"), 20, 60000, tr(" ms"));
+            idle_ = number(Tracking, "refsIdleMs", tr("그 밖"), 20, 300000, tr(" ms"));
+            auto* Work = OptionCard(Advanced, tr("색인 작업"));
+            priority_ = choice(Work, "priority", tr("최초 색인 우선순위"));
+            priority_->addItem(tr("낮음 (백그라운드)"), "low"); priority_->addItem(tr("보통"), "normal");
+            threads_ = number(Work, "threads", tr("작업 스레드"), 0, 64);
             threads_->setSpecialValueText(tr("자동"));
-            active_ = number(Advanced, tr("활동 중 반영 주기"), 20, 60000, tr(" ms"));
-            idle_ = number(Advanced, tr("유휴 반영 주기"), 20, 300000, tr(" ms"));
-            merge_ = number(Advanced, tr("세그먼트 병합 기준"), 1, 5000000, tr("건"));
-            for (auto* Page : pages_) Page->setEnabled(false);
+            merge_ = number(Work, "merge", tr("델타 병합 기준"), 1, 5000000, tr(" 건"));
+            auto* Settings = OptionCard(Advanced, tr("설정 파일과 로그"));
+            pathRow(Settings, "configPath", tr("설정 파일"), tr("위치 열기"), true)->setText(QDir::toNativeSeparators(configPath()));
+            OptionHint(Settings, tr("HyperIndexer.json은 hc-indexd.exe와 같은 폴더에 있습니다. 서비스 설정을 적용할 때는 관리자 권한을 확인합니다."));
+            logLevel_ = choice(Settings, "log.level", tr("로그 수준"));
+            logLevel_->addItem(tr("보통"), "normal"); logLevel_->addItem(tr("오류만"), "error"); logLevel_->addItem(tr("기록 안 함"), "off");
+            auto* LogRow = new QHBoxLayout;
+            logButton_ = button(LogRow, "log.open", tr("로그 열기"), [this] {
+                QDesktopServices::openUrl(QUrl::fromLocalFile(QDir(dataPath_->text()).filePath("hc-indexd.log")));
+            });
+            LogRow->addStretch(); Settings->addRow(LogRow);
+            auto* Endpoints = OptionCard(Advanced, tr("Everything 호환 끝점"));
+            sdk2_ = toggle(Endpoints, "sdk2", tr("SDK2 창 사용"));
+            sdk3_ = toggle(Endpoints, "sdk3", tr("SDK3 파이프 사용"));
+            auto* InstanceRow = new QHBoxLayout;
+            instance_ = new QLineEdit;
+            instance_->setObjectName(OptionName("instance"));
+            instance_->setMaxLength(64);
+            owners_ = new QLabel;
+            owners_->setWordWrap(true); owners_->setObjectName(OptionName("instanceOwners"));
+            InstanceRow->addWidget(instance_, 1); InstanceRow->addWidget(owners_, 1);
+            Endpoints->addRow(tr("인스턴스 이름"), InstanceRow);
+            OptionHint(Endpoints, tr("인스턴스 이름은 호환 끝점에만 적용됩니다. HC 네이티브 파이프는 서비스에서 HyperCommander.Index, 사용자 모드에서 설치별 고정 이름을 사용합니다."));
+            OptionHint(Endpoints, tr("서비스 모드의 SDK2 창은 세션별 evbridge가 제공합니다. 이 창으로 검색하면 호출자의 접근 권한을 확인하지 않습니다. SDK3와 HC 서비스 검색은 호출자 권한으로 거릅니다."));
+            connect(instance_, &QLineEdit::textChanged, this, [this] { showOwners(); });
+            connect(instance_, &QLineEdit::textEdited, this, changed_);
+            for (auto* Form : {Drives, Enable, Roots, Files, Tracking, Work, Settings, Endpoints}) indexCards_ << Form->parentWidget();
+            indexCards_ << excluded_ << hidden_;
+            for (auto* Layout : {Status, Scope, Search, Content, Advanced}) Layout->addStretch();
+            auto* Poll = new QTimer(this);
+            connect(Poll, &QTimer::timeout, this, [this, Tabs] {
+                if (Tabs->isVisible() && (Tabs->currentIndex() == 0 || Tabs->currentIndex() == 3)) requestStats();
+            });
+            Poll->start(2500);
+        }
+        void BindShared(QCheckBox* FolderSize, QCheckBox* Korean, QSpinBox* Interval)
+        {
+            const auto Bind = [this](QCheckBox* A, QCheckBox* B) {
+                connect(A, &QCheckBox::toggled, B, &QCheckBox::setChecked);
+                connect(B, &QCheckBox::toggled, A, &QCheckBox::setChecked);
+            };
+            Bind(folderSize_, FolderSize);
+            Bind(korean_, Korean);
+            connect(interval_, &QSpinBox::valueChanged, Interval, &QSpinBox::setValue);
+            connect(Interval, &QSpinBox::valueChanged, interval_, &QSpinBox::setValue);
+        }
+        void LoadSearch(const QJsonObject& Search)
+        {
+            (Search["syntax"] == "everything" ? compatible_ : basic_)->setChecked(true);
+            end_->setCurrentIndex(Search["endMatch"] == "full" ? 1 : 0);
+            rows_->setValue(Search["pageSize"].toInt(1000));
+            composing_->setChecked(Search["composing"].toBool(true));
+            accessible_->setChecked(Search["hideInaccessible"].toBool(true));
+        }
+        void SaveSearch(QJsonObject& Search) const
+        {
+            Search["syntax"] = compatible_->isChecked() ? "everything" : "hc";
+            Search["endMatch"] = end_->currentData().toString();
+            Search["pageSize"] = rows_->value();
+            Search["composing"] = composing_->isChecked();
+            Search["hideInaccessible"] = accessible_->isChecked();
         }
         void Refresh()
         {
-            IndexClient Client;
-            const auto Stats = Client.Request(Message::Stats, {}, 200);
-            const auto StateData = Stats ? QJsonDocument::fromJson(*Stats).object() : QJsonObject{};
-            const auto Volumes = StateData["volumes"].toArray();
-            qint64 SegmentBytes = 0;
+            requestStats();
+            if (loaded_ && draft() != displayed_) return;
+            IndexConfig Disk(configPath());
+            if (!Disk.Load()) {
+                loaded_ = false;
+                details_->setText(tr("설정 파일을 읽을 수 없습니다. %1").arg(QDir::toNativeSeparators(configPath())));
+                for (auto* Page : indexCards_) Page->setEnabled(false);
+                return;
+            }
+            load(Disk.Value());
+        }
+    private:
+        void requestStats()
+        {
+            if (fetching_) return;
+            fetching_ = true;
+            auto* Watch = new QFutureWatcher<std::optional<QByteArray>>(this);
+            connect(Watch, &QFutureWatcherBase::finished, this, [this, Watch] {
+                fetching_ = false; showStats(Watch->result()); Watch->deleteLater();
+            });
+            Watch->setFuture(QtConcurrent::run([] { return IndexClient().Request(Message::Stats, {}, 1500); }));
+        }
+        void showStats(const std::optional<QByteArray>& Stats)
+        {
+            const auto State = Stats ? QJsonDocument::fromJson(*Stats).object() : QJsonObject{};
+            const bool Service = State["mode"] == "service";
+            const auto Volumes = State["volumes"].toArray();
+            const QLocale Locale;
+            dot_->setTone(Stats ? fm::ui::Label::Ok : fm::ui::Label::Muted);
+            status_->setText(Stats ? tr("실행 중 · %1").arg(Service ? tr("서비스 모드") : tr("사용자 모드")) : tr("연결되지 않음"));
+            run_->setText(Stats ? tr("다시 시작") : tr("시작"));
+            stop_->setEnabled(Stats.has_value());
+            qint64 Entries = 0, Bytes = 0;
+            bool HasCounts = Stats.has_value() && State.contains("data");
             volumes_->setRowCount(int(Volumes.size()));
             for (int I = 0; I < Volumes.size(); ++I) {
                 const auto V = Volumes[I].toObject();
-                const auto State = V["state"].toString();
-                const auto Label = State == "ready" ? tr("준비됨") : State == "building" ? tr("구축 중") : State == "stale" ? tr("갱신 필요")
-                    : State == "catching-up" ? tr("변경 반영 중") : State == "offline" ? tr("분리됨") : tr("오류");
-                SegmentBytes += V["segmentBytes"].toInteger();
+                const auto Root = V["root"].toString(), Track = V["tracking"].toString(), Phase = V["state"].toString();
                 const auto Collector = V["collector"].toString();
-                const QStringList Cells{V["root"].toString(), V["filesystem"].toString(), V.contains("entries") ? QString::number(V["entries"].toInteger()) : QStringLiteral("—"),
-                    Collector == "mft" ? QStringLiteral("MFT") : Collector.isEmpty() ? QString{} : tr("폴더 열거"), Label,
-                    V["tracking"].toString() == "usn" ? tr("USN 저널") : tr("디렉터리 알림")};
-                for (int J = 0; J < Cells.size(); ++J) volumes_->setItem(I, J, new QTableWidgetItem(Cells[J]));
+                Entries += V["entries"].toInteger(); Bytes += V["segmentBytes"].toInteger();
+                const auto Label = Phase == "ready" ? tr("● 추적 중") : Phase == "building" ? tr("구축 중") :
+                    Phase == "catching-up" ? tr("변경 반영 중") : Phase == "offline" ? tr("분리됨") : Phase == "stale" ? tr("갱신 필요") : tr("오류");
+                auto Method = Collector == "mft" ? QStringLiteral("MFT") : Collector.isEmpty() ? QStringLiteral("—") : tr("폴더 열거");
+                if (const auto Ms = V["buildMs"].toInteger(); Ms > 0) Method += tr(" · %1초").arg(Locale.toString(Ms / 1000.0, 'f', 1));
+                const auto Tracking = V["waitJournal"].toBool() ? tr("대기형 읽기") : Track == "usn" && V["pollMs"].toInt() ?
+                    tr("주기 읽기 %1 ms").arg(V["pollMs"].toInt()) : Track == "usn" ? tr("USN 저널") :
+                    Track.isEmpty() ? QStringLiteral("—") : tr("디렉터리 알림");
+                const QStringList Cells{QDir::toNativeSeparators(Root.left(3)), V["filesystem"].toString(),
+                    V.contains("entries") ? Locale.toString(V["entries"].toInteger()) : QStringLiteral("—"),
+                    Method, Tracking, Label};
+                for (int J = 0; J < Cells.size(); ++J) {
+                    if (auto* Cell = volumes_->item(I, J)) Cell->setText(Cells[J]);
+                    else volumes_->setItem(I, J, new QTableWidgetItem(Cells[J]));
+                }
+                volumes_->item(I, 0)->setToolTip(QDir::toNativeSeparators(Root));
+                auto* Button = qobject_cast<QPushButton*>(volumes_->cellWidget(I, 6));
+                if (!Button || Button->property("root").toString() != Root) {
+                    Button = new QPushButton(tr("다시 색인"));
+                    Button->setProperty("root", Root);
+                    Button->setObjectName(OptionName("rebuild." + Root.left(1)));
+                    volumes_->setCellWidget(I, 6, Button);
+                    connect(Button, &QPushButton::clicked, this, [this, Root] { maintenance("rebuild", Root); });
+                }
+                Button->setEnabled(Phase == "ready" || Phase == "catching-up");
             }
-            dataPath_ = StateData["data"].toString();
-            if (StateData.contains("data")) {
-                const auto Content = StateData["content"].toObject();
-                const auto Locale = QLocale();
-                detail_->setText(tr("이름 색인 %1 · 내용 색인 %2 (%3개 문서)\n%4")
-                    .arg(Locale.formattedDataSize(SegmentBytes), Locale.formattedDataSize(Content["bytes"].toInteger()),
-                        Locale.toString(Content["documents"].toInteger()), QDir::toNativeSeparators(StateData["data"].toString())));
-            } else detail_->setText(QStringLiteral("—"));
-            if (dirty_) return;
-            const bool ServiceMode = UserStartupMode() == StartupMode::Service;
-            auto Reply = Client.Request(Message::GetConfig, {}, 200);
-            if (ServiceMode && Stats) {
-                IndexConfig Config(QDir(QCoreApplication::applicationDirPath()).filePath("HyperIndexer.json"));
-                if (Config.Load()) Reply = QJsonDocument(Config.Value()).toJson(QJsonDocument::Compact);
+            volumes_->setFixedHeight(44 + qMin(5, qMax(1, volumes_->rowCount())) * volumes_->verticalHeader()->defaultSectionSize());
+            QStringList Details;
+            if (Stats) {
+                Details << (Service ? QStringLiteral("HyperCommanderIndex · LocalSystem") : tr("hc-indexd · 현재 사용자"));
+                if (State.contains("residentBytes")) Details << tr("상주 메모리 %1").arg(Locale.formattedDataSize(State["residentBytes"].toInteger()));
+                if (HasCounts) Details << tr("%1개 항목").arg(Locale.toString(Entries));
             }
-            sdk2_->setToolTip(ServiceMode
-                ? tr("서비스 모드에서는 로그온한 세션마다 도우미(hc-indexd evbridge)가 창을 엽니다. 실제 Everything과 같이 권한을 "
-                     "확인하지 않으므로 그 데스크톱의 프로그램은 색인된 모든 파일 이름을 받을 수 있습니다. "
-                     "SDK3 파이프와 HC 검색은 계속 호출한 사용자의 권한으로 거릅니다.")
-                : tr("같은 로그온 세션의 프로그램에 사용자 색인을 제공합니다."));
-            for (auto* Page : pages_) Page->setEnabled(Reply.has_value());
-            if (!Reply) return;
-            base_ = QJsonDocument::fromJson(*Reply).object();
-            loading_ = true;
-            const auto V = base_["volumes"].toObject(), C = base_["content"].toObject(), T = base_["tracking"].toObject();
-            automatic_->setChecked(V["auto"].toBool());
-            removable_->setChecked(V["removable"].toBool());
-            hidden_->setChecked(base_["hiddenAndSystem"].toBool());
-            put(included_, V["include"]); put(excludedVolumes_, V["exclude"]); put(excluded_, base_["exclude"]);
-            bodies_->setChecked(C["enabled"].toBool());
-            office_->setChecked(C["office"].toBool());
-            wait_->setChecked(T["ntfsWait"].toBool());
-            const auto Compat = base_["compatibility"].toObject();
-            sdk2_->setChecked(Compat["sdk2"].toBool());
-            sdk3_->setChecked(Compat["sdk3"].toBool());
-            instance_->setText(Compat["instance"].toString());
-            put(roots_, C["roots"]); put(contentExclude_, C["exclude"]); maxKb_->setValue(C["maxFileKb"].toInt());
-            logLevel_->setCurrentIndex(logLevel_->findData(base_["log"].toObject()["level"].toString()));
-            priority_->setCurrentIndex(priority_->findData(base_["initialPriority"].toString()));
-            threads_->setValue(base_["threads"].toInt()); active_->setValue(T["refsActiveMs"].toInt()); idle_->setValue(T["refsIdleMs"].toInt());
-            merge_->setValue(base_["merge"].toObject()["deltaEntries"].toInt());
-            loading_ = false;
+            if (loaded_) details_->setText(Details.join(tr(" · ")));
+            const auto C = State["content"].toObject();
+            const auto ContentBytes = C["bytes"].toInteger();
+            nameBar_->setValue(HasCounts && Bytes + ContentBytes ? int(100.0 * Bytes / (Bytes + ContentBytes)) : 0);
+            contentBar_->setValue(HasCounts && Bytes + ContentBytes ? 100 - nameBar_->value() : 0);
+            nameSize_->setText(HasCounts ? Locale.formattedDataSize(Bytes) : QStringLiteral("—"));
+            contentSize_->setText(HasCounts ? Locale.formattedDataSize(ContentBytes) : QStringLiteral("—"));
+            auto Data = State["data"].toString();
+            if (Data.isEmpty() && Service) {
+                const auto Paths = QStandardPaths::standardLocations(QStandardPaths::GenericDataLocation);
+                if (Paths.size() > 1) Data = QDir(Paths[1]).filePath("HyperCommander/Index");
+            }
+            dataPath_->setText(QDir::toNativeSeparators(Data));
+            logButton_->setEnabled(!dataPath_->text().isEmpty() && QFileInfo(QDir(dataPath_->text()).filePath("hc-indexd.log")).isFile());
+            refresh_->setEnabled(C.contains("state") && C["state"] != "disabled");
+            rebuild_->setEnabled(refresh_->isEnabled());
+            if (Service && !HasCounts) details_->setText(details_->text() + tr(" · 상세 통계는 관리자에게 표시됩니다."));
+            contentStatus_->setText(C.contains("documents") ? tr("%1개 문서 · %2 · %3").arg(Locale.toString(C["documents"].toInteger()),
+                Locale.formattedDataSize(ContentBytes), C["state"] == "ready" ? tr("준비됨") : C["state"] == "error" ? tr("오류") : tr("구축 중")) :
+                C["state"] == "disabled" ? tr("꺼짐") : tr("상태 정보 없음"));
+            if (C["updatedMs"].toInteger() > 0) contentStatus_->setText(contentStatus_->text() + tr(" · %1 갱신").arg(Locale.toString(QDateTime::fromMSecsSinceEpoch(C["updatedMs"].toInteger()), QLocale::ShortFormat)));
         }
-        bool Save()
+    public:
+        QString Save(bool HcChanged)
         {
-            if (!dirty_) return true;
-            IndexClient Client;
-            const bool ServiceMode = UserStartupMode() == StartupMode::Service;
-            if (!ServiceMode) {
-                const auto Actual = Client.Request(Message::GetConfig, {}, 500);
-                if (!Actual || QJsonDocument::fromJson(*Actual).object() != base_) return false;
+            if (!loaded_) return {};
+            const auto Draft = draft();
+            const bool OnlyHc = HcChanged && Draft == displayed_;
+            if (OnlyHc && UserStartupMode() == StartupMode::Service) return {};
+            auto Next = settings::UnifiedConfig::Changed(displayed_, Draft, base_);
+            auto Compat = Next["compatibility"].toObject();
+            if (Compat["instance"].toString().isEmpty()) Compat["instance"] = DefaultCompatibilityInstance;
+            Next["compatibility"] = Compat;
+            if (Next == base_) return {};
+            if (!QRegularExpression(QStringLiteral("\\A[A-Za-z0-9_.-]{1,64}\\z")).match(Compat["instance"].toString()).hasMatch())
+                return tr("인스턴스 이름에는 영문, 숫자, 밑줄, 마침표, 하이픈을 사용할 수 있습니다.");
+            if (idle_->value() < active_->value()) return tr("ReFS의 유휴 읽기 주기는 활성 읽기 주기 이상이어야 합니다.");
+            for (const auto& Item : roots_->Values()) {
+                const auto Path = QDir::fromNativeSeparators(Item.toString());
+                if (Path.size() < 3 || !Path.front().isLetter() || !Path.mid(1).startsWith(":/"))
+                    return tr("내용 색인 범위에는 로컬 드라이브의 절대 경로가 필요합니다. %1").arg(Item.toString());
             }
-            auto Next = base_;
-            auto V = Next["volumes"].toObject(), C = Next["content"].toObject(), T = Next["tracking"].toObject(), M = Next["merge"].toObject();
-            V["auto"] = automatic_->isChecked(); V["removable"] = removable_->isChecked();
-            V["include"] = lines(included_); V["exclude"] = lines(excludedVolumes_); Next["volumes"] = V;
-            Next["hiddenAndSystem"] = hidden_->isChecked(); Next["exclude"] = lines(excluded_);
-            C["enabled"] = bodies_->isChecked(); C["roots"] = lines(roots_); C["exclude"] = lines(contentExclude_); C["maxFileKb"] = maxKb_->value();
-            Next["log"] = QJsonObject{{"level", logLevel_->currentData().toString()}};
-            Next["initialPriority"] = priority_->currentData().toString();
-            C["office"] = office_->isChecked();
-            T["ntfsWait"] = wait_->isChecked();
-            Next["compatibility"] = QJsonObject{{"sdk2", sdk2_->isChecked()}, {"sdk3", sdk3_->isChecked()}, {"instance", instance_->text().trimmed()}};
-            Next["content"] = C; Next["threads"] = threads_->value();
-            T["refsActiveMs"] = active_->value(); T["refsIdleMs"] = idle_->value(); Next["tracking"] = T;
-            M["deltaEntries"] = merge_->value(); Next["merge"] = M;
-            if (ServiceMode) {
-                if (!ApplyIndexAdmin("index.settings", {{"expected", base_}, {"config", Next}})) return false;
-            } else if (!Client.Request(Message::SetConfig, QJsonDocument(Next).toJson(QJsonDocument::Compact), 3000)) return false;
-            base_ = Next;
-            dirty_ = false;
-            return true;
+            QString Problem;
+            QJsonObject Saved;
+            if (UserStartupMode() == StartupMode::Service) {
+                if (!AdminRequestAllowed("index.settings", {})) return tr("이 설치에서 서비스 설정 변경 권한을 확인할 수 없습니다.");
+                const auto Reply = adminRequest("index.settings", {{"expected", base_}, {"config", Next}, {"merge", true}});
+                if (Reply["outcome"] != "Completed" || !Reply.contains("problem")) return tr("서비스가 변경을 확인하지 못했습니다. 서비스 실행 상태와 관리자 승인 결과를 확인하십시오.");
+                Problem = Reply["problem"].toString(); Saved = Reply["config"].toObject();
+            } else {
+                IndexConfig Disk(configPath());
+                Problem = Disk.ApplyEdits(base_, Next);
+                // An optional legacy-name migration must never block independent HC preferences.
+                if (OnlyHc && !Problem.isEmpty()) return {};
+                Saved = Disk.Value();
+            }
+            if (Problem.startsWith("conflict:")) return tr("다른 창에서 같은 설정(%1)을 변경했습니다. 설정 창을 다시 열어 값을 확인하십시오.").arg(Problem.mid(9));
+            if (Problem == "locked") return tr("다른 프로세스가 설정 파일을 저장하고 있습니다. 잠시 후 다시 적용하십시오.");
+            if (Problem == "invalid") return tr("색인 범위의 폴더 경로, 목록의 길이 또는 숫자 범위를 확인하십시오.");
+            if (Problem == "read") return tr("현재 설정 파일을 읽을 수 없습니다. %1").arg(configPath());
+            if (!Problem.isEmpty()) return tr("설정 파일을 쓸 수 없습니다. 설치 폴더의 쓰기 권한과 남은 공간을 확인하십시오.\n%1").arg(configPath());
+            load(Saved);
+            return {};
         }
     private:
-        void maintenance(const QString& Action, const QString& Root)
+        static QString configPath() { return QDir(QCoreApplication::applicationDirPath()).filePath("HyperIndexer.json"); }
+        static QJsonObject adminRequest(QString Kind, QJsonObject Payload)
         {
+            QFutureWatcher<QJsonObject> Watch;
+            QEventLoop Loop;
+            connect(&Watch, &QFutureWatcherBase::finished, &Loop, &QEventLoop::quit);
+            Watch.setFuture(QtConcurrent::run([Kind, Payload] { return hc::sys::AdminSession().Request(Kind, Payload, 60000); }));
+            if (!Watch.isFinished()) Loop.exec(QEventLoop::ExcludeUserInputEvents);
+            return Watch.result();
+        }
+        void control(bool Start)
+        {
+            const auto Mode = UserStartupMode();
+            bool Ok;
+            if (Mode == StartupMode::Service) {
+                hc::system::ServiceConfig Config;
+                const auto Expected = L"\"" + (IndexInstallRoot() / L"hc-indexd.exe").wstring() + L"\" service";
+                Ok = hc::system::QueryServiceConfiguration(L"HyperCommanderIndex", Config) && !_wcsicmp(Config.binaryPath.c_str(), Expected.c_str())
+                    && ApplyIndexAdmin("service.control", {{"name", "HyperCommanderIndex"}, {"control", Start ? "restart" : "stop"}});
+            } else {
+                IndexClient Client(UserPipeName());
+                Ok = !stop_->isEnabled() || Client.Request(Message::Shutdown, {}, 30000).has_value();
+                if (Start && Ok) Ok = StartUserIndexer(Mode);
+            }
+            if (!Ok) hc::ui::MessageDialog::warning(parentWidget(), tr("파일 색인"), tr("색인기 실행 상태를 변경하지 못했습니다. 실행 권한과 설치 경로를 확인하십시오."));
+            Refresh();
+            QTimer::singleShot(750, this, [this] { Refresh(); });
+        }
+        QWidget* parentWidget() const { return qobject_cast<QWidget*>(parent()); }
+        void maintenance(const QString& Action, const QString& Root = {})
+        {
+            const auto Payload = Action == "contentRebuild" ? QByteArray("rebuild") : Root.toUtf8();
             const bool Applied = UserStartupMode() == StartupMode::Service ?
                 ApplyIndexAdmin("index.maintenance", {{"action", Action}, {"root", Root}}) :
-                IndexClient().Request(Action == "rebuild" ? Message::RebuildVolume : Message::RefreshContent, Root.toUtf8(), 3000).has_value();
-            detail_->setText(Applied ? tr("색인 갱신을 요청했습니다.") : tr("색인 갱신을 요청할 수 없습니다."));
+                IndexClient().Request(Action == "rebuild" ? Message::RebuildVolume : Message::RefreshContent, Payload, 5000).has_value();
+            if (!Applied) hc::ui::MessageDialog::warning(parentWidget(), tr("파일 색인"), tr("색인 갱신 요청을 받지 못했습니다. 상태를 확인하고 다시 시도하십시오."));
+            Refresh();
         }
-        void mark() { if (!loading_) { dirty_ = true; changed_(); } }
-        QFormLayout* page(QTabWidget* Tabs, const QString& Label, int At)
+        void showOwners()
         {
-            auto* Widget = new QWidget(Tabs);
-            Tabs->insertTab(At, Widget, Label);
-            pages_.append(Widget);
-            return new QFormLayout(Widget);
+            QStringList Found;
+            const auto Add = [&](compat::EndpointOwner Owner, const QString& Type) {
+                if (!Owner.present_) return;
+                const auto Image = compat::OwnerImage(Owner.pid_);
+                const auto Name = QFileInfo(Image).fileName();
+                if (SameExecutable(Image, IndexExecutable())) Found << tr("%1 · 이 설치의 색인기").arg(Type);
+                else Found << tr("%1 사용 중 · %2").arg(Type, !Name.isEmpty() ? Name : Owner.pid_ ? tr("PID %1").arg(Owner.pid_) : tr("소유 프로세스 확인 불가"));
+            };
+            const auto Instance = instance_->text().trimmed();
+            Add(compat::WindowOwner(Instance), "SDK2"); Add(compat::PipeOwner(Instance), "SDK3");
+            owners_->setText(Found.isEmpty() ? tr("사용 가능") : Found.join('\n'));
         }
-        QCheckBox* check(QFormLayout* Form, const QString& Label)
+        QPushButton* button(QHBoxLayout* Row, const QString& Key, const QString& Label, std::function<void()> Clicked)
         {
-            auto* Box = new QCheckBox(Label, Form->parentWidget()); Form->addRow(Box);
-            connect(Box, &QCheckBox::toggled, this, [this] { mark(); });
-            return Box;
+            auto* Button = new QPushButton(Label);
+            Button->setObjectName(OptionName(Key));
+            connect(Button, &QPushButton::clicked, this, std::move(Clicked));
+            Row->addWidget(Button);
+            return Button;
         }
-        QSpinBox* number(QFormLayout* Form, const QString& Label, int Min, int Max, const QString& Suffix = {})
+        QLineEdit* pathRow(QFormLayout* Form, const QString& Key, const QString& Label, const QString& Action, bool File)
         {
-            auto* Box = new QSpinBox(Form->parentWidget()); Box->setRange(Min, Max); Box->setSuffix(Suffix); Form->addRow(Label, Box);
-            connect(Box, &QSpinBox::valueChanged, this, [this] { mark(); });
-            return Box;
-        }
-        QPlainTextEdit* list(QFormLayout* Form, const QString& Label)
-        {
-            auto* Edit = new QPlainTextEdit(Form->parentWidget()); Edit->setMaximumHeight(78);
-            Edit->setPlaceholderText(tr("한 줄에 한 항목")); Form->addRow(Label, Edit);
-            connect(Edit, &QPlainTextEdit::textChanged, this, [this] { mark(); });
+            auto* Row = new QHBoxLayout;
+            auto* Edit = new QLineEdit;
+            Edit->setObjectName(OptionName(Key));
+            Edit->setReadOnly(true); Row->addWidget(Edit, 1);
+            auto* Open = button(Row, Key + ".open", Action, [Edit, File] {
+                if (!Edit->text().isEmpty()) QDesktopServices::openUrl(QUrl::fromLocalFile(File ? QFileInfo(Edit->text()).absolutePath() : Edit->text()));
+            });
+            Open->setEnabled(!Edit->text().isEmpty());
+            connect(Edit, &QLineEdit::textChanged, Open, [Open](const QString& Path) { Open->setEnabled(!Path.isEmpty()); });
+            Form->addRow(Label, Row);
             return Edit;
         }
-        static QJsonArray lines(QPlainTextEdit* Edit)
+        QCheckBox* toggle(QFormLayout* Form, const QString& Key, const QString& Label, bool Switch = true)
         {
-            QStringList Items;
-            for (const auto& Line : Edit->toPlainText().split('\n')) if (!Line.trimmed().isEmpty()) Items.append(Line.trimmed());
-            Items.removeDuplicates();
-            return QJsonArray::fromStringList(Items);
+            QCheckBox* Box;
+            if (Switch) {
+                auto* Row = new QHBoxLayout;
+                auto* Caption = new QLabel(Label);
+                Caption->setWordWrap(true);
+                Box = new fm::ui::Switch;
+                Caption->setBuddy(Box);
+                Row->addWidget(Caption, 1); Row->addWidget(Box);
+                Form->addRow(Row);
+            } else {
+                Box = new QCheckBox(Label); Form->addRow(Box);
+            }
+            Box->setAccessibleName(Label);
+            Box->setObjectName(OptionName(Key));
+            connect(Box, &QCheckBox::clicked, this, changed_);
+            return Box;
         }
-        static void put(QPlainTextEdit* Edit, const QJsonValue& Values)
+        QComboBox* choice(QFormLayout* Form, const QString& Key, const QString& Label)
         {
-            QStringList Lines;
-            for (const auto& V : Values.toArray()) Lines.append(V.toString());
-            Edit->setPlainText(Lines.join('\n'));
+            auto* Box = new QComboBox;
+            Box->setMinimumContentsLength(14);
+            Box->setMaximumWidth(330);
+            Box->setObjectName(OptionName(Key)); Form->addRow(Label, Box);
+            connect(Box, &QComboBox::activated, this, changed_);
+            return Box;
+        }
+        QSpinBox* number(QFormLayout* Form, const QString& Key, const QString& Label, int Min, int Max, const QString& Suffix = {})
+        {
+            auto* Box = new QSpinBox;
+            Box->setGroupSeparatorShown(true); Box->setMaximumWidth(145);
+            Box->setRange(Min, Max); Box->setSuffix(Suffix); Box->setObjectName(OptionName(Key));
+            Form->addRow(Label, Box);
+            connect(Box, &QSpinBox::valueChanged, this, [this] { if (!loading_) changed_(); });
+            return Box;
+        }
+        void syncDrives()
+        {
+            const QSignalBlocker Block(driveList_);
+            for (int I = 0; I < driveList_->count(); ++I) {
+                auto* Item = driveList_->item(I);
+                const auto Id = Item->data(Qt::UserRole).toString();
+                const bool Allowed = !Item->data(Qt::UserRole + 1).toBool() || removable_->isChecked();
+                Item->setFlags(Allowed ? Item->flags() | Qt::ItemIsEnabled : Item->flags() & ~Qt::ItemIsEnabled);
+                Item->setCheckState(Allowed && !excludedVolumes_.contains(Id) && (automatic_->isChecked() || included_.contains(Id))
+                    ? Qt::Checked : Qt::Unchecked);
+            }
+        }
+        void loadDrives()
+        {
+            driveList_->clear();
+            auto Mask = GetLogicalDrives();
+            for (int Drive = 0; Mask; ++Drive, Mask >>= 1) {
+                if (!(Mask & 1)) continue;
+                wchar_t Root[] = L"A:\\", Id[MAX_PATH]{};
+                Root[0] += wchar_t(Drive);
+                const auto Type = GetDriveTypeW(Root);
+                if ((Type != DRIVE_FIXED && Type != DRIVE_REMOVABLE) || !GetVolumeNameForVolumeMountPointW(Root, Id, MAX_PATH)) continue;
+                const auto Guid = QString::fromWCharArray(Id).section('{', 1).section('}', 0, 0);
+                if (Guid.isEmpty()) continue;
+                const auto Path = QString::fromWCharArray(Root);
+                QStorageInfo Info(Path);
+                auto* Item = new QListWidgetItem(tr("%1     %2 · %3 · %4").arg(Path, QString::fromLatin1(Info.fileSystemType()),
+                    Type == DRIVE_FIXED ? tr("고정") : tr("이동식"), QLocale().formattedDataSize(qMax<qint64>(0, Info.bytesTotal()))), driveList_);
+                Item->setData(Qt::UserRole, '{' + Guid + '}');
+                Item->setData(Qt::UserRole + 1, Type == DRIVE_REMOVABLE);
+            }
+            syncDrives();
+        }
+        QJsonObject draft() const
+        {
+            auto Next = base_;
+            auto V = Next["volumes"].toObject(), C = Next["content"].toObject(), T = Next["tracking"].toObject();
+            V["auto"] = automatic_->isChecked(); V["removable"] = removable_->isChecked();
+            V["include"] = QJsonArray::fromStringList(included_); V["exclude"] = QJsonArray::fromStringList(excludedVolumes_);
+            Next["volumes"] = V; Next["exclude"] = excluded_->Values(); Next["hiddenAndSystem"] = hidden_->isChecked();
+            C["enabled"] = bodies_->isChecked(); C["office"] = office_->isChecked(); C["text"] = text_->isChecked();
+            C["roots"] = roots_->Values(); C["maxFileKb"] = maxKb_->value();
+            QStringList Parts;
+            for (const auto& Part : contentExclude_->text().split(';', Qt::SkipEmptyParts)) if (!Part.trimmed().isEmpty()) Parts << Part.trimmed();
+            C["exclude"] = QJsonArray::fromStringList(Parts);
+            Next["content"] = C;
+            Next["initialPriority"] = priority_->currentData().toString(); Next["threads"] = threads_->value();
+            Next["log"] = QJsonObject{{"level", logLevel_->currentData().toString()}};
+            Next["merge"] = QJsonObject{{"deltaEntries", merge_->value()}};
+            T["refsActiveMs"] = active_->value(); T["refsIdleMs"] = idle_->value(); T["ntfsWait"] = wait_->isChecked();
+            Next["tracking"] = T;
+            Next["compatibility"] = QJsonObject{{"sdk2", sdk2_->isChecked()}, {"sdk3", sdk3_->isChecked()}, {"instance", instance_->text().trimmed()}};
+            return Next;
+        }
+        void load(const QJsonObject& Config)
+        {
+            loading_ = true;
+            base_ = Config;
+            const auto V = Config["volumes"].toObject(), C = Config["content"].toObject(), T = Config["tracking"].toObject();
+            automatic_->setChecked(V["auto"].toBool()); removable_->setChecked(V["removable"].toBool());
+            included_ = V["include"].toVariant().toStringList(); excludedVolumes_ = V["exclude"].toVariant().toStringList();
+            loadDrives();
+            hidden_->setChecked(Config["hiddenAndSystem"].toBool()); excluded_->Load(Config["exclude"].toArray());
+            bodies_->setChecked(C["enabled"].toBool()); text_->setChecked(C["text"].toBool(true)); office_->setChecked(C["office"].toBool());
+            roots_->Load(C["roots"].toArray()); contentExclude_->setText(C["exclude"].toVariant().toStringList().join("; "));
+            maxKb_->setValue(C["maxFileKb"].toInt()); wait_->setChecked(T["ntfsWait"].toBool());
+            active_->setValue(T["refsActiveMs"].toInt()); idle_->setValue(T["refsIdleMs"].toInt());
+            threads_->setValue(Config["threads"].toInt()); merge_->setValue(Config["merge"].toObject()["deltaEntries"].toInt());
+            priority_->setCurrentIndex(priority_->findData(Config["initialPriority"].toString()));
+            logLevel_->setCurrentIndex(logLevel_->findData(Config["log"].toObject()["level"].toString()));
+            const auto Compat = Config["compatibility"].toObject();
+            sdk2_->setChecked(Compat["sdk2"].toBool()); sdk3_->setChecked(Compat["sdk3"].toBool());
+            auto Instance = Compat["instance"].toString();
+            instance_->setText(Instance.isEmpty() ? DefaultCompatibilityInstance : Instance);
+            showOwners();
+            loaded_ = true; loading_ = false;
+            displayed_ = draft();
+            for (auto* Page : indexCards_) Page->setEnabled(true);
         }
         std::function<void()> changed_;
-        QList<QWidget*> pages_;
+        QList<QWidget*> indexCards_;
         QTableWidget* volumes_;
-        QCheckBox *automatic_, *removable_, *hidden_, *bodies_, *office_, *wait_, *sdk2_, *sdk3_;
-        QLineEdit* instance_;
-        QComboBox *priority_, *logLevel_;
-        QString dataPath_;
-        QLabel* detail_;
-        QPlainTextEdit *included_, *excludedVolumes_, *excluded_, *roots_, *contentExclude_;
-        QSpinBox *active_, *idle_, *merge_, *threads_, *maxKb_;
-        QJsonObject base_;
-        bool dirty_ = false, loading_ = false;
+        QListWidget* driveList_;
+        QStringList included_, excludedVolumes_;
+        QCheckBox *automatic_, *removable_, *hidden_, *folderSize_, *korean_, *composing_, *accessible_,
+            *bodies_, *text_, *office_, *wait_, *sdk2_, *sdk3_;
+        QRadioButton *basic_, *compatible_;
+        QLineEdit *instance_, *dataPath_, *contentExclude_;
+        QComboBox *end_, *priority_, *logLevel_;
+        QSpinBox *rows_, *interval_, *active_, *idle_, *merge_, *threads_, *maxKb_;
+        fm::ui::Label* dot_;
+        QLabel *status_, *details_, *owners_, *nameSize_, *contentSize_, *contentStatus_;
+        QProgressBar *nameBar_, *contentBar_;
+        QPushButton *run_, *stop_, *refresh_, *rebuild_, *logButton_;
+        IndexPathList *excluded_, *roots_;
+        QJsonObject base_, displayed_;
+        bool loaded_ = false, loading_ = false, fetching_ = false;
     };
 }
