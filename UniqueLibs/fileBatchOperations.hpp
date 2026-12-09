@@ -326,7 +326,8 @@ struct Rules {
     int digits_ = hc::defaults::DefaultValue("rename/digits").toInt();
 };
 struct RenameRow { Entry source_; QString target_, error_; };
-inline QList<RenameRow> Plan(const QList<Entry>& Sources, const Rules& Rule, const std::function<bool()>& Stop = {}) {
+inline QList<RenameRow> Plan(const QList<Entry>& Sources, const Rules& Rule, const std::function<bool()>& Stop = {},
+    const QString& ParentName = {}) {
     QList<RenameRow> Rows; QSet<QString> Original, Targets;
     for (const auto& E : Sources) Original.insert(E.path_.toCaseFolded());
     QRegularExpression Find(Rule.find_, Rule.caseSensitive_ ? QRegularExpression::NoPatternOption : QRegularExpression::CaseInsensitiveOption);
@@ -335,7 +336,7 @@ inline QList<RenameRow> Plan(const QList<Entry>& Sources, const Rules& Rule, con
         const QFileInfo File(E.path_); const auto Date = (Rule.dateSource_ == 1 ? E.captured_ : E.modified_).addSecs(Rule.dateOffsetSeconds_);
         const QMap<QString, QString> Values{{"N", E.directory_ ? File.fileName() : File.completeBaseName()}, {"E", E.directory_ ? QString() : File.suffix()},
             {"C", QString::number(qint64(Rule.start_) + qint64(Index) * Rule.step_).rightJustified(Rule.digits_, '0')},
-            {"P", File.dir().dirName()}, {"Y", Date.toString("yyyy")}, {"M", Date.toString("MM")}, {"D", Date.toString("dd")},
+            {"P", ParentName.isEmpty() ? File.dir().dirName() : ParentName}, {"Y", Date.toString("yyyy")}, {"M", Date.toString("MM")}, {"D", Date.toString("dd")},
             {"t", Date.toString("HHmmss")}, {"date", Date.toString(Rule.dateFormat_)}};
         QString Out; int Position = 0;
         while (Position < Mask.size()) {

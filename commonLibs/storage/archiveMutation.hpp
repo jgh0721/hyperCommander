@@ -3,7 +3,7 @@
 
 namespace hc::storage
 {
-    enum class ArchiveChangeKind { Put, Remove, Rename, MakeDirectory };
+    enum class ArchiveChangeKind { Put, Remove, Rename, MakeDirectory, BatchRename };
     struct ArchiveChange
     {
         ArchiveChangeKind kind_ = ArchiveChangeKind::Put;

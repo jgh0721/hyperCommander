@@ -7,6 +7,7 @@
 #include <QFutureWatcher>
 #include <functional>
 #include "commonLibs/storage/entryIndex.hpp"
+#include "commonLibs/operations/archiveOperation.hpp"
 namespace fm::ui { class RenameComparisonView; }
 namespace hc::ui {
 class NewFileDialog final : public DialogShell {
@@ -41,8 +42,13 @@ private:
 };
 class BatchRenameDialog final : public DialogShell {
 public:
+    struct ArchiveInput {
+        operations::ArchiveOperationRequest request_;
+        std::function<storage::Result<operations::JobHandle>(operations::ArchiveOperationRequest, bool)> submit_;
+    };
     explicit BatchRenameDialog(const QStringList& Paths, bool Supported, QWidget* Parent = nullptr,
-        std::shared_ptr<storage::ISelectionManifest> Selection = {}, filetools::RenameJobController* Jobs = nullptr);
+        std::shared_ptr<storage::ISelectionManifest> Selection = {}, filetools::RenameJobController* Jobs = nullptr,
+        std::optional<ArchiveInput> Archive = {});
     ~BatchRenameDialog() override;
     std::function<void()> onChanged_;
     std::function<void(const std::string&)> onSubmitted_;
@@ -60,6 +66,7 @@ private:
     void finish(const filetools::BatchResult& Result, const QList<filetools::RenameRow>& Plan, bool Undo);
     filetools::Rules rules() const;
     QList<filetools::Entry> sources_;
+    std::optional<ArchiveInput> archive_;
     QList<filetools::RenameRow> plan_, undo_;
     QSet<QString> existing_;
     QLineEdit *mask_, *extension_, *find_, *replace_, *date_;

@@ -845,7 +845,9 @@ Result<JobHandle> FileJobUi::Submit(ArchiveOperationRequest Request, OperationCo
     Context.providerInteractions_ = true;
     Context.flushFileContents_ = !hc::settings::AppSettings().CommittedObject()["options"].toObject()["delayedFileWrites"].toBool(hc::defaults::DefaultValue("options/delayedFileWrites").toBool());
     if (closing_) return Error{ErrorCategory::Cancelled, "window-closing"};
-    const auto Label = Request.sources_.empty() ? Request.destination_.nesting_.empty() ? Request.destination_.root_ : Request.destination_.nesting_.back().entry_ : Request.sources_.front().entry_.name_;
+    const auto Label = !Request.renameNames_.empty()
+        ? tr("압축 내부 다중 이름 변경 · %1개").arg(Request.renameNames_.size()).toStdString()
+        : Request.sources_.empty() ? Request.destination_.nesting_.empty() ? Request.destination_.root_ : Request.destination_.nesting_.back().entry_ : Request.sources_.front().entry_.name_;
     const auto Operation = Request.operation_;
     const auto Destination = DisplayPath(Serialize(Request.destination_));
     const auto Source = Request.sources_.empty() ? DisplayPath(Serialize(Request.selectionRoot_)) : DisplayPath(Serialize(Request.sources_.front().entry_.locator_));

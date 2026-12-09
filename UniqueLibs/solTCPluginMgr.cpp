@@ -337,13 +337,14 @@ CTCPlugInWCX::~CTCPlugInWCX()
     CloseWCX();
 }
 
-hc::storage::Result<hc::storage::Unit> CTCPlugInWCX::WritePolicy() const
+hc::storage::Result<hc::storage::Unit> CTCPlugInWCX::WritePolicy(bool BatchRename) const
 {
     if (!wcx_.hostEnabled_) return hc::storage::Unit{};
     if (!wcx_.hostApproval_.approved_) return hc::storage::Error{hc::storage::ErrorCategory::AccessDenied, "plugin-review-required", {"wcx"}};
     if (!wcx_.hostApproval_.granted_.contains(hc::plugins::Permission::WriteContent)) return hc::storage::Error{hc::storage::ErrorCategory::AccessDenied, "plugin-write-permission-denied", {"wcx"}};
     if (wcx_.hostApproval_.reviewed_.format_ == hc::plugins::PluginFormat::SevenZip
-        && !ArchiveFile.endsWith(".7z", Qt::CaseInsensitive) && !ArchiveFile.endsWith(".zip", Qt::CaseInsensitive))
+        && !ArchiveFile.endsWith(".7z", Qt::CaseInsensitive) && !ArchiveFile.endsWith(".zip", Qt::CaseInsensitive)
+        && !(BatchRename && ArchiveFile.endsWith(".zipx", Qt::CaseInsensitive)))
         return hc::storage::Error{hc::storage::ErrorCategory::Unsupported, "7zip-format-read-only", {"7zip"}};
     return hc::plugins::ArchiveWritePolicy(wcx_.hostApproval_.reviewed_);
 }

@@ -22,8 +22,14 @@ namespace hc::operations
             explicit ArchiveTask(ArchiveOperationRequest Request) : request_(std::move(Request))
             {
                 const auto Destination = request_.destination_.nesting_.empty() ? "/" : request_.destination_.nesting_.back().entry_;
-                for (const auto& Source : request_.sources_)
-                    pending_.push_back({Source, request_.operation_ == FileOperation::Rename ? Destination : Child(Destination, Source.entry_.name_)});
+                for (std::size_t Index = 0; Index < request_.sources_.size(); ++Index)
+                {
+                    const auto& Source = request_.sources_[Index];
+                    if (!request_.renameNames_.empty())
+                        pending_.push_back({Source, Child(Destination, request_.renameNames_[Index])});
+                    else
+                        pending_.push_back({Source, request_.operation_ == FileOperation::Rename ? Destination : Child(Destination, Source.entry_.name_)});
+                }
                 if (request_.operation_ == FileOperation::MakeDirectory) pending_.push_back({{}, Destination});
             }
             JobStep Advance(JobStepContext Context) override
@@ -212,6 +218,12 @@ namespace hc::operations
                     changes_.push_back({ArchiveChangeKind::Remove, current_.source_.entry_.locator_.nesting_.back().entry_, {}, {}, current_.source_.entry_.id_});
                     outcomes_.push_back(outcome()); return progress();
                 }
+                if (!request_.renameNames_.empty())
+                {
+                    changes_.push_back({ArchiveChangeKind::BatchRename, current_.source_.entry_.locator_.nesting_.back().entry_,
+                        current_.destination_, {}, current_.source_.entry_.id_});
+                    outcomes_.push_back(outcome()); return progress();
+                }
                 return destination(Context);
             }
             JobStep destination(OperationContext Context)
@@ -275,6 +287,10 @@ namespace hc::operations
     }
     Result<PreparedJob> PrepareArchiveOperation(ArchiveOperationRequest Request, OperationContext Context)
     {
+        const bool BatchRename = !Request.renameNames_.empty();
+        if (BatchRename && (Request.operation_ != FileOperation::Rename || Request.selection_
+            || Request.renameNames_.size() != Request.sources_.size()))
+            return Error{ErrorCategory::InvalidRequest, "invalid-archive-batch-rename"};
         if (Request.selection_) {
             if (!Request.sources_.empty() || !Request.selection_->Provider() || !Request.selection_->Count()
                 || Request.selection_->Count() > Request.limits_.maxEntries_ || Request.selectionRoot_.root_.empty()
@@ -298,15 +314,20 @@ namespace hc::operations
             || (Request.beginRemoval_ && Request.operation_ != FileOperation::Copy)
             || (Request.operation_ != FileOperation::Delete && !ValidLocation(Request.destination_))
             || (Request.operation_ == FileOperation::MakeDirectory ? !Request.sources_.empty() : Request.sources_.empty())
-            || (Request.operation_ == FileOperation::Rename && Request.sources_.size() != 1) || !Context.maxReadBytes_ || !Context.maxPageItems_)
+            || (Request.operation_ == FileOperation::Rename && !BatchRename && Request.sources_.size() != 1) || !Context.maxReadBytes_ || !Context.maxPageItems_)
             return Error{ErrorCategory::InvalidRequest, "invalid-archive-operation"};
-        for (const auto& Source : Request.sources_)
+        for (std::size_t Index = 0; Index < Request.sources_.size(); ++Index)
         {
+            const auto& Source = Request.sources_[Index];
             if (!Source.reader_ || !SafeName(Source.entry_.name_)) return Error{ErrorCategory::InvalidRequest, "invalid-archive-source"};
             if (Request.beginRemoval_ && (Source.entry_.locator_.kind_ != LocatorKind::Archive || Source.entry_.locator_.nesting_.empty()))
                 return Error{ErrorCategory::InvalidRequest, "invalid-joint-archive-source"};
             if (Request.operation_ != FileOperation::Copy && (!ValidLocation(Source.entry_.locator_) || Source.reader_ != Request.reader_))
                 return Error{ErrorCategory::InvalidRequest, "foreign-archive-source"};
+            if (BatchRename && (!SafeName(Request.renameNames_[Index]) || Request.renameNames_[Index] == Source.entry_.name_
+                || Source.entry_.locator_.nesting_.back().entry_ != Child(Request.destination_.nesting_.back().entry_, Source.entry_.name_)
+                || Source.entry_.hints_.contains("virtualArchiveRoot")))
+                return Error{ErrorCategory::InvalidRequest, "invalid-archive-batch-rename"};
             if ((Request.operation_ == FileOperation::Copy || Request.operation_ == FileOperation::Move) && ValidLocation(Source.entry_.locator_)
                 && Within(Child(Request.destination_.nesting_.back().entry_, Source.entry_.name_), Source.entry_.locator_.nesting_.back().entry_))
                 return Error{ErrorCategory::InvalidRequest, "destination-inside-source"};

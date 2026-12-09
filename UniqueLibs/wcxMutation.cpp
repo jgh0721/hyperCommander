@@ -226,10 +226,61 @@ namespace hc::storage
                     return Error{ErrorCategory::StaleRevision, "archive-destination-revision-changed"};
                 return Unit{};
             }
+            Result<Unit> planBatchRename(const std::vector<ArchiveChange>& Changes, OperationContext Context)
+            {
+                std::map<std::string, DraftEntry> Renamed;
+                std::set<std::string> Sources;
+                const auto Folder = Parent(Changes.front().path_);
+                for (const auto& Change : Changes)
+                {
+                    if (const auto Failure = Context.Check({"wcx"})) return *Failure;
+                    const auto From = SafePath(Change.path_, limits_.maxDepth_);
+                    if (!From.HasValue()) return From.Failure();
+                    const auto To = SafePath(Change.target_, limits_.maxDepth_);
+                    if (!To.HasValue()) return To.Failure();
+                    if (Change.kind_ != ArchiveChangeKind::BatchRename || Change.destination_.exists_
+                        || Parent(From.Value()) != Folder || Parent(To.Value()) != Folder || From.Value() == To.Value())
+                        return Invalid("invalid-archive-batch-rename");
+                    const auto Found = draft_.find(From.Value());
+                    if (!Change.source_ || Found == draft_.end() || Found->second.entry_.id_ != *Change.source_)
+                        return Error{ErrorCategory::StaleRevision, "archive-source-changed"};
+                    const auto Move = [&](const auto& Node) -> Result<Unit> {
+                        if (const auto Failure = Context.Check({"wcx"})) return *Failure;
+                        const auto& [Path, Original] = Node;
+                        if (Original.entry_.hints_.contains("virtualArchiveRoot") || !Sources.insert(Path).second)
+                            return Invalid("invalid-archive-batch-rename");
+                        auto Item = Original;
+                        Item.reuseData_ = Item.entry_.hints_.contains("metadataRename");
+                        if (!Item.reuseData_ && !Item.entry_.directory_)
+                            Item.content_ = std::make_shared<ProviderContentSource>(reader_, Item.entry_);
+                        // A synthesized folder follows its children without adding a directory record.
+                        Item.changed_ = !Item.entry_.directory_ || !Item.entry_.hints_.empty();
+                        if (!Renamed.emplace(To.Value() + Path.substr(From.Value().size()), std::move(Item)).second)
+                            return Invalid("archive-rename-collision");
+                        return Unit{};
+                    };
+                    auto Moved = Move(*Found); if (!Moved.HasValue()) return Moved;
+                    const auto Prefix = From.Value() + "/";
+                    for (auto It = draft_.lower_bound(Prefix); It != draft_.end() && It->first.starts_with(Prefix); ++It)
+                    {
+                        Moved = Move(*It); if (!Moved.HasValue()) return Moved;
+                    }
+                }
+                for (const auto& Path : Sources) draft_.erase(Path);
+                draft_.merge(Renamed);
+                if (!Renamed.empty()) return Invalid("archive-rename-collision");
+                return Unit{};
+            }
             Result<Unit> plan(const std::vector<ArchiveChange>& Changes, OperationContext Context)
             {
                 if (Changes.empty() || Changes.size() > limits_.maxEntries_) return Invalid("archive-change-count");
-                for (const auto& Change : Changes)
+                batchRename_ = Changes.front().kind_ == ArchiveChangeKind::BatchRename;
+                if (batchRename_)
+                {
+                    const auto Renamed = planBatchRename(Changes, Context);
+                    if (!Renamed.HasValue()) return Renamed;
+                }
+                else for (const auto& Change : Changes)
                 {
                     if (const auto Failure = Context.Check({"wcx"})) return *Failure;
                     const auto Valid = SafePath(Change.path_, limits_.maxDepth_); if (!Valid.HasValue()) return Valid.Failure();
@@ -367,7 +418,12 @@ namespace hc::storage
                         if (!QFile::remove(File)) Errors.push_back({ErrorCategory::Unavailable, "archive-input-cleanup", {}, {}, false, File.toStdString()}); }
                     std::sort(Directories.begin(), Directories.end(), [](const QString& A, const QString& B) { return A.size() > B.size(); });
                     Directories.removeDuplicates();
-                    for (const auto& Directory : Directories) if (QDir(Directory).exists() && !QDir().rmdir(Directory)) Errors.push_back({ErrorCategory::Unavailable, "archive-input-directory-cleanup", {}, {}, false, Directory.toStdString()});
+                    for (const auto& Directory : Directories) if (QDir(Directory).exists()) {
+                        const auto Attributes = GetFileAttributesW(Native(Directory).c_str());
+                        if (Attributes != INVALID_FILE_ATTRIBUTES && Attributes & FILE_ATTRIBUTE_READONLY)
+                            SetFileAttributesW(Native(Directory).c_str(), Attributes & ~FILE_ATTRIBUTE_READONLY);
+                        if (!QDir().rmdir(Directory)) Errors.push_back({ErrorCategory::Unavailable, "archive-input-directory-cleanup", {}, {}, false, Directory.toStdString()});
+                    }
                     return Errors;
                 };
                 auto Cleanup = qScopeGuard([&] { Clean(); });
@@ -392,6 +448,8 @@ namespace hc::storage
                 if (Rebuild && draft_.empty()) return Error{ErrorCategory::Unsupported, "archive-encrypted-empty-rebuild-unsupported"};
                 std::vector<std::string> Added, Removed, Origins;
                 std::vector<bool> Reused;
+                std::vector<std::pair<std::wstring, const EntrySnapshot*>> DirectoryMetadata;
+                constexpr auto PortableAttributes = FILE_ATTRIBUTE_ARCHIVE | FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM | FILE_ATTRIBUTE_READONLY;
                 for (auto& [Path, Item] : draft_)
                 {
                     if (Rebuild) {
@@ -420,12 +478,33 @@ namespace hc::storage
                         std::uint32_t Check = 0; const auto Copied = copySource(Item.content_, Name, Context, &Check); if (!Copied.HasValue()) return Copied;
                         Item.entry_.hints_["crc"] = std::to_string(Check);
                     }
+                    if (batchRename_ && !Item.reuseData_ && Item.entry_.directory_ && !Item.metadataOrigin_.empty())
+                        DirectoryMetadata.emplace_back(Native(InputRoot + QString::fromStdString(Path)), &Item.entry_);
                     auto Name = Path.substr(1); if (Item.entry_.directory_) Name += "/";
                     Added.push_back(std::move(Name));
                     Origins.push_back(Rebuild ? std::string{} : Item.metadataOrigin_); Reused.push_back(Item.reuseData_);
                 }
+                // Creating staged children can update their parent's timestamp.
+                for (const auto& [Path, Entry] : DirectoryMetadata)
+                {
+                    if (const auto Failure = Context.Check({"wcx"})) return *Failure;
+                    if (Entry->modifiedUtcMs_ && (!Entry->hints_.contains("isoHasTime") || Entry->hints_.at("isoHasTime") == "1"))
+                    {
+                        const auto Ticks = (static_cast<std::uint64_t>(Entry->modifiedUtcMs_) + 11644473600000ULL) * 10000;
+                        const FILETIME Time{DWORD(Ticks), DWORD(Ticks >> 32)};
+                        const auto Handle = CreateFileW(Path.c_str(), FILE_WRITE_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                            nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+                        if (Handle == INVALID_HANDLE_VALUE) return Error{ErrorCategory::Unavailable, "archive-input-metadata"};
+                        const auto Saved = SetFileTime(Handle, nullptr, nullptr, &Time); CloseHandle(Handle);
+                        if (!Saved) return Error{ErrorCategory::Unavailable, "archive-input-metadata"};
+                    }
+                    const auto Attributes = Entry->attributes_ & PortableAttributes;
+                    if (!SetFileAttributesW(Path.c_str(), Attributes ? Attributes : FILE_ATTRIBUTE_NORMAL))
+                        return Error{ErrorCategory::Unavailable, "archive-input-attributes"};
+                }
                 for (const auto& [Path, Item] : before_)
-                    if (!draft_.contains(Path) || draft_.at(Path).changed_)
+                    if (!draft_.contains(Path) || draft_.at(Path).changed_
+                        || draft_.at(Path).entry_.id_ != Item.entry_.id_)
                     {
                         // Navigation synthesizes missing parent directories;
                         // they are not records accepted by DeleteFilesW.
@@ -463,6 +542,15 @@ namespace hc::storage
                             && ((draft_.at(Path).changed_ && !draft_.at(Path).reuseData_) || Expected.hints_.at("crc") != "0");
                         if ((Expected.attributes_ & FILE_ATTRIBUTE_REPARSE_POINT) != (Header.attributes_ & FILE_ATTRIBUTE_REPARSE_POINT)) return Invalid("archive-output-special-kind-changed");
                         if (Expected.hints_.contains("encrypted") && !Header.encrypted_) return Invalid("archive-output-encryption-lost");
+                        if (batchRename_ && draft_.at(Path).changed_ && Expected.hints_.contains("isoAttributeMask"))
+                        {
+                            const auto Mask = static_cast<std::uint32_t>(std::stoul(Expected.hints_.at("isoAttributeMask"))) & PortableAttributes;
+                            if ((Header.attributeMask_.value_or(0) & Mask) != Mask
+                                || (Header.attributes_ & Mask) != (Expected.attributes_ & Mask)
+                                || (Expected.hints_.at("isoHasTime") == "1"
+                                    && (!Header.hasModified_ || Expected.modifiedUtcMs_ != Header.modifiedUtcMs_)))
+                                return Error{ErrorCategory::Unsupported, "archive-output-iso-metadata-not-preserved"};
+                        }
                         const auto Packed = Header.packedSize_ ? Header.packedSize_ : std::uint64_t(QFileInfo(Output).size());
                         if (Context.workload_.IsAutomatic() && !Expected.directory_ && Expected.size_ && (!Packed || (Expected.size_ - 1) / Packed >= Context.workload_.automaticExpansionRatio_))
                             return Error{ErrorCategory::BudgetExceeded, "archive-expansion-budget"};
@@ -602,6 +690,7 @@ namespace hc::storage
             std::unique_ptr<IArchiveMutationSession> parent_;
             std::map<std::string, DraftEntry> draft_, before_;
             State state_ = State::New;
+            bool batchRename_ = false;
         };
     }
     Result<std::unique_ptr<IArchiveMutationSession>> BeginWcxMutation(std::string PluginPath, Locator Root,

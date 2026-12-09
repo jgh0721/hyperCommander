@@ -23,6 +23,9 @@ namespace hc::operations
         bool confirmDelete_ = true;
         storage::ArchiveMutationLimits limits_;
         std::string correlationId_;
+        // For a batch Rename, destination_ is the shared parent and names
+        // correspond to sources_ in preview order.
+        std::vector<std::string> renameNames_;
     };
     Result<PreparedJob> PrepareArchiveOperation(ArchiveOperationRequest Request, storage::OperationContext Context = {});
     Result<JobHandle> SubmitArchiveOperation(JobScheduler& Scheduler, ArchiveOperationRequest Request,

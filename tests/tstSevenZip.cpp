@@ -9,6 +9,7 @@
 #include "HyperCommanderBuiltInPlugin/SevenZip/builtinSevenZip.hpp"
 #include "UniqueLibs/wcxStorage.hpp"
 #include "UniqueLibs/wcxMutation.hpp"
+#include "commonLibs/operations/archiveOperation.hpp"
 #include "HyperCommanderBuiltInPlugin/SevenZip/sevenZipBackend.hpp"
 #include "HyperCommanderBuiltInPlugin/SevenZip/sevenZipJob.hpp"
 #include "UniqueLibs/storageProviders.hpp"
@@ -773,7 +774,10 @@ private slots:
         auto Listing = Backend->Enumerate(Path.toStdString(), false, Context); QVERIFY2(Listing.HasValue(), Listing.HasValue() ? "" : Listing.Failure().code_.c_str());
         std::vector<ArchiveHeader> Headers;
         for (;;) { auto Page = Listing.Value()->Next(2, Context); QVERIFY(Page.HasValue());
-            for (const auto& Header : Page.Value().entries_) { QVERIFY(!Header.metadataRename_); Headers.push_back(Header); }
+            for (const auto& Header : Page.Value().entries_) {
+                QCOMPARE(Header.metadataRename_, Case["volumes"].toArray().size() == 1);
+                Headers.push_back(Header);
+            }
             if (Page.Value().end_) break;
         }
         Listing.Value().reset(); const auto Expected = ZipxFixtures()["files"].toObject();
@@ -808,6 +812,23 @@ private slots:
         Changed = Backend->Update({Path.toStdString(), Directory.path().toStdString(), {}, {"payload.bin"}}, Context);
         QVERIFY(!Changed.HasValue()); QCOMPARE(Changed.Failure().category_, ErrorCategory::Unsupported);
         for (auto I = Before.cbegin(); I != Before.cend(); ++I) QCOMPARE(Read(Directory.filePath(I.key())), I.value());
+        const auto Renamed = std::ranges::find_if(Headers, [](const auto& Header) { return Header.name_ == "payload.bin"; });
+        QVERIFY(Renamed != Headers.end());
+        ArchiveUpdate NameOnly{Path.toStdString(), Directory.path().toStdString(), {"이름.bin"}, {"payload.bin"}};
+        NameOnly.metadataOrigins_ = {"payload.bin"}; NameOnly.reuseData_ = {true};
+        auto NameChanged = Backend->Update(NameOnly, Context);
+        if (Case["volumes"].toArray().size() == 1) {
+            QVERIFY2(NameChanged.HasValue(), NameChanged.HasValue() ? "" : NameChanged.Failure().code_.c_str());
+            auto ExpectedHeader = *Renamed; ExpectedHeader.name_ = "이름.bin";
+            const auto Output = Individual.filePath("reused");
+            QVERIFY(Backend->Extract(Path.toStdString(), ExpectedHeader, Output.toStdString(), Context).HasValue());
+            QCOMPARE(QCryptographicHash::hash(Read(Output), QCryptographicHash::Sha256).toHex(),
+                Expected["payload.bin"].toObject()["sha256"].toString().toLatin1());
+            QVERIFY(Put(Path, Before[QFileInfo(Path).fileName()]));
+        } else {
+            QVERIFY(!NameChanged.HasValue());
+            for (auto I = Before.cbegin(); I != Before.cend(); ++I) QCOMPARE(Read(Directory.filePath(I.key())), I.value());
+        }
         std::stop_source Stop; Stop.request_stop(); OperationContext Cancelled; Cancelled.stopToken_ = Stop.get_token();
         auto Stopped = Backend->Enumerate(Path.toStdString(), false, Cancelled); QVERIFY(!Stopped.HasValue()); QCOMPARE(Stopped.Failure().category_, ErrorCategory::Cancelled);
         if (!Case["password"].toString().isEmpty()) {
@@ -1560,6 +1581,69 @@ private slots:
         auto Unsupported = Backend->Update(Change, {}); QVERIFY(!Unsupported.HasValue()); QCOMPARE(Unsupported.Failure().category_, ErrorCategory::Unsupported); QCOMPARE(Read(Target), Special);
         QVERIFY(Put(Target, Fixture)); Change.maxOutputBytes_ = 250;
         auto Limited = Backend->Update(Change, {}); QVERIFY(!Limited.HasValue()); QCOMPARE(Limited.Failure().category_, ErrorCategory::BudgetExceeded); QCOMPARE(Read(Target), Fixture);
+    }
+    void archiveBatchRename_data() {
+        QTest::addColumn<QString>("Suffix");
+        QTest::newRow("zip") << QString("zip");
+        QTest::newRow("7z") << QString("7z");
+    }
+    void archiveBatchRename() {
+        using namespace hc::operations;
+        QFETCH(QString, Suffix);
+        QTemporaryDir Directory;
+        const auto Target = Directory.filePath("batch." + Suffix);
+        QVERIFY(QDir().mkpath(Directory.filePath("사진")));
+        QVERIFY(QDir().mkpath(Directory.filePath("empty")));
+        QVERIFY(Put(Directory.filePath("a.txt"), "alpha"));
+        QVERIFY(Put(Directory.filePath("b.txt"), "bravo"));
+        QVERIFY(Put(Directory.filePath("사진/001.jpg"), "picture"));
+        const auto Backend = MakeApprovedWcxBackend(BuiltinSevenZipOptions());
+        auto Created = Backend->Update({Target.toStdString(), Directory.path().toStdString(),
+            {"a.txt", "b.txt", "사진/001.jpg", "empty/"}}, {});
+        QVERIFY2(Created.HasValue(), Created.HasValue() ? "" : Created.Failure().code_.c_str());
+        const auto Original = Read(Target);
+        Locator Root{LocatorKind::Archive, Target.toStdString(), {{"wcx", "/"}}};
+        const auto Reader = MakeWcxReadProvider({}, Root, Directory.path().toStdString(), Backend);
+        ArchiveOperationRequest Request;
+        Request.operation_ = hc::operations::FileOperation::Rename; Request.archive_ = Request.destination_ = Root; Request.reader_ = Reader;
+        Request.begin_ = [Root, Reader, Backend, Temporary = Directory.path().toStdString()](OperationContext Context) {
+            return BeginWcxMutation({}, Root, Reader, Temporary, {}, Context, {}, Backend);
+        };
+        for (const auto* Name : {"/a.txt", "/b.txt", "/사진", "/empty"}) {
+            auto At = Root; At.nesting_.back().entry_ = Name;
+            const auto Entry = Reader->Resolve(At, {}).get(); QVERIFY(Entry.HasValue());
+            Request.sources_.push_back({Entry.Value(), Reader, {}});
+        }
+        JobScheduler Scheduler(std::make_shared<hc::commands::EventHub>());
+        auto Conflict = Request;
+        Conflict.sources_.resize(1); Conflict.renameNames_ = {"b.txt"};
+        auto Started = SubmitArchiveOperation(Scheduler, std::move(Conflict)); QVERIFY(Started.HasValue());
+        QTRY_VERIFY_WITH_TIMEOUT(Started.Value().completion_.wait_for(std::chrono::seconds(0)) == std::future_status::ready, 30000);
+        QCOMPARE(Started.Value().completion_.get().snapshot_.state_, JobState::Failed);
+        QCOMPARE(Read(Target), Original);
+
+        Request.renameNames_ = {"b.txt", "a.txt", "그림", "EMPTY"};
+        Started = SubmitArchiveOperation(Scheduler, std::move(Request)); QVERIFY(Started.HasValue());
+        QTRY_VERIFY_WITH_TIMEOUT(Started.Value().completion_.wait_for(std::chrono::seconds(0)) == std::future_status::ready, 30000);
+        const auto Result = Started.Value().completion_.get();
+        QVERIFY2(Result.snapshot_.state_ == JobState::Completed, Result.snapshot_.error_ ? Result.snapshot_.error_->code_.c_str() : "");
+        QCOMPARE(Result.items_.size(), std::size_t(4));
+        auto Listed = Backend->Enumerate(Target.toStdString(), true, {}); QVERIFY(Listed.HasValue());
+        auto Page = Listed.Value()->Next(32, {}); QVERIFY(Page.HasValue()); QVERIFY(Page.Value().end_);
+        Listed.Value().reset();
+        const std::map<std::string, QByteArray> Expected{{"a.txt", "bravo"}, {"b.txt", "alpha"}, {"그림/001.jpg", "picture"}};
+        std::size_t Checked = 0;
+        for (const auto& Header : Page.Value().entries_) {
+            if (Header.directory_) {
+                QVERIFY(Header.name_ == "EMPTY" || Header.name_ == "EMPTY/");
+                continue;
+            }
+            QVERIFY(Expected.contains(Header.name_));
+            const auto Output = Directory.filePath("checked-" + QString::number(Checked++));
+            QVERIFY(Backend->Extract(Target.toStdString(), Header, Output.toStdString(), {}).HasValue());
+            QCOMPARE(Read(Output), Expected.at(Header.name_));
+        }
+        QCOMPARE(Checked, Expected.size());
     }
     void metadataRenameAndReplacement() {
         // Independently generated ZIP: file/archive comments and three NTFS times.

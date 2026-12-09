@@ -354,7 +354,7 @@ struct Archive {
             return Failure("7zip-special-entry", ErrorCategory::Unsupported);
         Header.name_ = Name.toStdString(); Header.size_ = Size.Number(); Header.packedSize_ = Packed.Number(); Header.directory_ = Dir.Boolean();
         if (const auto Found = nsisSizes_.find(Index); Found != nsisSizes_.end()) Header.size_ = Found->second;
-        Header.metadataRename_ = (format_ == "7z" || format_ == "zip") && !state_->volumeSet_ && !IsZipx(QString::fromStdString(state_->archive_));
+        Header.metadataRename_ = (format_ == "7z" || format_ == "zip") && !state_->volumeSet_;
         Header.encrypted_ = Encrypted.Boolean(); Header.attributes_ = uint32_t(Attr.Number()); Header.crc_ = uint32_t(Crc.Number());
         Property Posix; if (!Read(kpidPosixAttrib, Posix)) return Failure("7zip-entry-properties");
         const auto Mode = Posix.Number() ? Posix.Number() : (Attr.Number() & 0x8000) ? Attr.Number() >> 16 : 0;

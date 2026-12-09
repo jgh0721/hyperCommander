@@ -297,6 +297,21 @@ namespace
         const auto View = qobject_cast<CGridView*>(Panel->GetFocusView(Panel->CurrentTabIndex()));
         return View ? qobject_cast<CFSModel*>(View->BaseModel()) : nullptr;
     }
+    Result<hc::operations::ArchiveMoveEndpoint> ArchiveEndpoint(const CFSModel* ArchiveModel, bool BatchRename = false)
+    {
+        if (!ArchiveModel || !ArchiveModel->ProviderEnabled() || !ArchiveModel->CanUseSnapshot() || !ArchiveModel->SnapshotProvider() || !ArchiveModel->GetRoot())
+            return Error{ErrorCategory::Unsupported, "archive-destination-not-open"};
+        const auto Pack = dynamic_cast<nsHC::CFSPack*>(ArchiveModel->GetRoot().get());
+        if (!Pack || !Pack->GetWCX()) return Error{ErrorCategory::Unsupported, "archive-plugin-required"};
+        const auto Policy = Pack->GetWCX()->WritePolicy(BatchRename); if (!Policy.HasValue()) return Policy.Failure();
+        hc::operations::ArchiveMoveEndpoint Value{Pack->ReadLocation("/"), ArchiveModel->SnapshotProvider()};
+        const auto Plugin = Pack->GetWCX()->PluginPath().toStdString();
+        Value.begin_ = [Plugin, Root = Value.root_, Reader = Value.reader_, Limits = Value.limits_, Backend = Pack->GetWCX()->Backend()](OperationContext Context) {
+            return BeginWcxMutation(Plugin, Root, Reader, {}, Limits, std::move(Context), {}, Backend);
+        };
+        return Value;
+    }
+
     QVector<QModelIndex> SelectedEntries(CFSModel* Model, const CommandContext& Context)
     {
         QSet<QString> Pending;
@@ -1419,6 +1434,10 @@ hc::ui::CommandState CommandUiBridge::contextCommandState(const QString& Id, con
     } else if (Id == "hc.file.mklink") {
         if (!Native && !Target.searchResults_) Deny(tr("로컬 또는 SMB 파일 · 폴더에서 사용할 수 있습니다."));
         else if (Links) Deny(tr("기존 링크는 대상으로 쓸 수 없습니다."));
+    } else if (Id == "hc.file.batchRename" && Target.place_ == Place::Archive) {
+        const auto* Model = View ? qobject_cast<CFSModel*>(View->BaseModel()) : nullptr;
+        const auto Endpoint = ArchiveEndpoint(Model, true);
+        if (!Endpoint.HasValue()) Deny(tr("현재 압축 처리기에서 내부 이름 변경을 지원하지 않습니다."));
     } else if (Id == "hc.archive.extract") {
         if (!Native && Target.place_ != Place::Archive && !Target.searchResults_) Deny(tr("로컬 · SMB · 압축 내부 · 검색 결과에서 사용할 수 있습니다."));
     } else if (Id == "hc.iso.inspect") {
@@ -1892,7 +1911,7 @@ void CommandUiBridge::refreshActionState()
     if (auto* Command = Action("hc.file.folderSize")) Command->setEnabled(Ready && Model->ProviderEnabled());
     for (const auto* Id : {"hc.file.shellMenu"})
         if (auto* Command = Action(Id)) Command->setEnabled(Ready && (Model->WorkspaceLocation().kind_ == LocatorKind::Local || Model->WorkspaceLocation().kind_ == LocatorKind::Smb));
-    for (const auto* Id : {"hc.file.mklink", "hc.file.copy", "hc.file.move", "hc.file.rename", "hc.file.mkdir", "hc.file.delete", "hc.file.new", "hc.file.batchRename",
+    for (const auto* Id : {"hc.file.mklink", "hc.file.copy", "hc.file.move", "hc.file.rename", "hc.file.mkdir", "hc.file.delete", "hc.file.new",
         "hc.file.compare", "hc.file.edit", "hc.viewer.open", "hc.viewer.quick", "hc.file.permissions", "hc.archive.create", "hc.archive.extract", "hc.iso.create"})
         if (auto* Command = Action(Id)) Command->setEnabled(Ready);
     // These legacy handlers are still empty. Keep their IDs for old settings,
@@ -1903,6 +1922,9 @@ void CommandUiBridge::refreshActionState()
     // HC 문맥 메뉴는 모든 위치에서 열린다. 쓸 수 없는 항목은 메뉴가 항목마다 이유와 함께 끈다(설계 8.3절).
     const bool NativeLocation = Ready && (Model->IsSearchResults() || Model->WorkspaceLocation().kind_ == LocatorKind::Local
         || Model->WorkspaceLocation().kind_ == LocatorKind::Smb);
+    if (auto* Command = Action("hc.file.batchRename"))
+        Command->setEnabled(NativeLocation || (Ready && Model->WorkspaceLocation().kind_ == LocatorKind::Archive
+            && ArchiveEndpoint(Model, true).HasValue()));
     for (const auto* Id : {"hc.file.contextMenu", "hc.clipboard.copyPath"}) if (auto* Command = Action(Id)) Command->setEnabled(Ready);
     for (const auto* Id : {"hc.navigate.linkTarget", "hc.file.runAsAdmin", "hc.file.openWith", "hc.file.properties", "hc.file.hash"})
         if (auto* Command = Action(Id)) Command->setEnabled(NativeLocation);
@@ -3647,19 +3669,6 @@ Result<CommandOutcome> CommandUiBridge::executeFile(const CommandInvocation& Inv
             Destination.root_ = QFileInfo(QString::fromStdString(Destination.root_)).path().toStdString();
         Affected.push_back(std::move(Destination));
     }
-    const auto Endpoint = [](CFSModel* ArchiveModel) -> Result<ArchiveMoveEndpoint> {
-        if (!ArchiveModel || !ArchiveModel->ProviderEnabled() || !ArchiveModel->CanUseSnapshot() || !ArchiveModel->SnapshotProvider() || !ArchiveModel->GetRoot())
-            return Error{ErrorCategory::Unsupported, "archive-destination-not-open"};
-        const auto Pack = dynamic_cast<nsHC::CFSPack*>(ArchiveModel->GetRoot().get());
-        if (!Pack || !Pack->GetWCX()) return Error{ErrorCategory::Unsupported, "archive-plugin-required"};
-        const auto Policy = Pack->GetWCX()->WritePolicy(); if (!Policy.HasValue()) return Policy.Failure();
-        ArchiveMoveEndpoint Value{Pack->ReadLocation("/"), ArchiveModel->SnapshotProvider()};
-        const auto Plugin = Pack->GetWCX()->PluginPath().toStdString();
-        Value.begin_ = [Plugin, Root = Value.root_, Reader = Value.reader_, Limits = Value.limits_, Backend = Pack->GetWCX()->Backend()](OperationContext Context) {
-            return BeginWcxMutation(Plugin, Root, Reader, {}, Limits, std::move(Context), {}, Backend);
-        };
-        return Value;
-    };
     const auto DestinationModel = [&]() -> Result<CFSModel*> {
         CFSModel* Target = nullptr;
         if (Invocation.parameters_.contains("destinationTab"))
@@ -3729,12 +3738,12 @@ Result<CommandOutcome> CommandUiBridge::executeFile(const CommandInvocation& Inv
         for (const auto& Source : Request.sources_) Move.sources_.push_back(Source.entry_);
         if (Kind == LocatorKind::Archive)
         {
-            auto Source = Endpoint(Model); if (!Source.HasValue()) return Source.Failure(); Move.sourceArchive_ = std::move(Source.Value());
+            auto Source = ArchiveEndpoint(Model); if (!Source.HasValue()) return Source.Failure(); Move.sourceArchive_ = std::move(Source.Value());
         }
         if (Request.destination_.kind_ == LocatorKind::Archive)
         {
             auto Target = DestinationModel(); if (!Target.HasValue()) return Target.Failure();
-            auto Destination = Endpoint(Target.Value()); if (!Destination.HasValue()) return Destination.Failure(); Move.destinationArchive_ = std::move(Destination.Value());
+            auto Destination = ArchiveEndpoint(Target.Value()); if (!Destination.HasValue()) return Destination.Failure(); Move.destinationArchive_ = std::move(Destination.Value());
         }
         else
         {
@@ -3752,7 +3761,7 @@ Result<CommandOutcome> CommandUiBridge::executeFile(const CommandInvocation& Inv
             auto Target = DestinationModel(); if (!Target.HasValue()) return Target.Failure();
             if (Request.operation_ == hc::operations::FileOperation::Copy) ArchiveModel = Target.Value();
         }
-        auto Target = Endpoint(ArchiveModel); if (!Target.HasValue()) return Target.Failure();
+        auto Target = ArchiveEndpoint(ArchiveModel); if (!Target.HasValue()) return Target.Failure();
         if (Request.operation_ != hc::operations::FileOperation::Delete && !SameArchiveContainer(Request.destination_, Target.Value().root_))
             return Error{ErrorCategory::InvalidRequest, "archive-destination-container-mismatch"};
         ArchiveOperationRequest Archive;
@@ -3834,6 +3843,43 @@ void CommandUiBridge::PromptFileTools(bool Rename, const QModelIndex& Index)
             if (!hc::ui::StartChildProcess(Dialog.EditorProgram(), Dialog.EditorArguments(), QFileInfo(Dialog.CreatedPath()).absolutePath()))
                 hc::ui::MessageDialog::warning(main_, tr("편집기 열기 실패"), tr("파일은 생성되었으나 텍스트 편집기를 시작하지 못했습니다."));
         }
+        return;
+    }
+    if (Context.location_.kind_ == LocatorKind::Archive) {
+        using namespace hc::operations;
+        const auto Endpoint = ArchiveEndpoint(Model, true);
+        if (!Endpoint.HasValue() || !SameArchiveContainer(Context.location_, Endpoint.Value().root_)) {
+            hc::ui::MessageDialog::information(main_, tr("다중 이름 변경"), tr("현재 압축 처리기에서 내부 이름 변경을 지원하지 않습니다."));
+            return;
+        }
+        ArchiveOperationRequest Request;
+        Request.operation_ = hc::operations::FileOperation::Rename;
+        Request.archive_ = Endpoint.Value().root_;
+        Request.destination_ = Context.location_;
+        Request.reader_ = Endpoint.Value().reader_;
+        Request.begin_ = Endpoint.Value().begin_;
+        Request.limits_ = Endpoint.Value().limits_;
+        if (!Context.selectionManifest_) for (const auto& At : SelectedEntries(Model, Context)) {
+            const auto Item = At.isValid() ? Model->GetFileInfo(At) : nsHC::TySpFileSource{};
+            if (!Item || !Item->storageEntry_) {
+                hc::ui::MessageDialog::information(main_, tr("다중 이름 변경"), tr("선택 이후 압축 파일 목록이 변경되었습니다."));
+                return;
+            }
+            Request.sources_.push_back({*Item->storageEntry_, Request.reader_, {}});
+        }
+        auto Parent = Locator{Request.archive_.root_.starts_with("//") || Request.archive_.root_.starts_with("\\\\")
+            ? LocatorKind::Smb : LocatorKind::Local, QFileInfo(Folder).absolutePath().toStdString()};
+        hc::ui::BatchRenameDialog::ArchiveInput Input{std::move(Request),
+            [this, Location = Context.location_, Parent, RemoveSelection](ArchiveOperationRequest Job, bool Background) {
+                auto Started = fileJobs_->Submit(std::move(Job), {}, false, Background, true);
+                if (Started.HasValue()) {
+                    affectedLocations_[Started.Value().id_] = {Location, Parent};
+                    if (RemoveSelection) jobSelections_[Started.Value().id_] = RemoveSelection;
+                }
+                return Started;
+            }};
+        hc::ui::BatchRenameDialog Dialog({}, true, main_, Context.selectionManifest_, fileJobs_, std::move(Input));
+        Dialog.exec();
         return;
     }
     QStringList Paths;

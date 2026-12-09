@@ -420,7 +420,7 @@ private slots:
     {
         if (localOnly_)
         {
-            const QStringList Allowed{"multiTabNavigationCostUi", "firstPublicationColumnsUi", "environmentCommandsUi", "environmentViewUi", "registryRegDocumentUi", "registryImportUi", "registrySearchUi", "registryLinksUi", "registryRestartUi", "registryPolicyUi", "registryAutorunUi", "registryHistoryUi", "registryTreeUi", "registryMutationUi", "registryFocusUi", "registryEditorUi", "registryViewUi", "registryNavigationUi", "registryAsyncSelectionUi", "contentContainerNavigationUi", "flatViewUi", "zipDeleteAfterUseUi", "mappedDeleteFailureUi", "viewerPreparationBanner", "systemViewUi", "audioPreviewUi", "cueAudioPreviewUi", "createdFolderFocusUi","fileCompareUi", "archiveNavigationPositionUi", "navigationProgressUi", "navigationEnterRepeatUi","navigationLargeFolderScrollUi","fileDeleteCursorUi", "shiftBoundarySelectionUi", "itemSelectionUi", "itemSelectionRefreshUi", "selectionRefreshAndArchiveGuardUi", "driveRootNavigationUi", "folderSizesUi", "renameCancellationFocusUi", "hiddenViewerPreparationKeepsFocusUi", "dialogFocusReturnUi", "commandLineFocusReturnUi", "windowActivationStateRepairUi", "windowSwitchFocusUi", "shellMenuUi", "nativeCellEditingBlockedUi", "inlineRenameClicksUi", "inlineRenameResortUi", "inlineRenameUi", "inlineRenameGeometryUi", "pluginApplicationSelectionUi", "rhwpDownloadsTimingUi", "rhwpF4ProductUi", "rhwpF3ProductUi", "archiveImageNavigationUi", "documentProductSavesUi", "documentCommandsUi", "epubProductKeys", "epubStartupFailureUi", "r23FileWritesUi", "r23ArchiveBenchmark", "r22LaboratoryUi", "r22ArchiveBenchmark", "r21TransferProgressUi", "r21ArchiveBenchmark", "r20LaboratoryUi", "r20ArchiveBenchmark", "r19ArchiveBenchmark", "r18ManyFilesExtractUi", "r18LargeExtractUi", "r16ArchiveCommandsUi", "r15RenameQueueUi", "r15RenameRestartUi", "r14ThemeConsistencyUi", "r14ThemeRestartUi", "r14SettingsPolishUi", "r13SettingsOptionsUi", "r13AutomaticColumnsUi", "r13SingleInstanceUi", "r13RestartUi", "r12ReferenceMainUi", "r12RestartUi", "r11ResponsiveJobsUi", "r10PermissionChoicesUi", "r9FileMasksUi", "r9LargeRenameUi", "r9NewFileUi", "r8CopyDefaultsUi", "r8CopyCommandsUi", "r7JobHistoryRestartUi", "r7QueueAndRetryUi", "r6FileDialogsUi", "r6FileOperationsUi", "r6RecentRestartUi", "r5SettingsUi", "r5RestartUi", "menuBarSettingsUi", "thumbnailProviderUi", "thumbnailViewUi", "thumbnailSettingsUi", "thumbnailRestartUi", "listPresentationUi", "mainPanelChromeUi", "mainWindowEdgeResizeUi", "permissionsUi", "fileToolsUi", "fileColorSettingsUi", "fileColorLayoutUi", "fileColorAppearanceUi", "fileColorPreviewUi", "fileColorFinalReviewUi", "fileColorConditionsUi", "fileColorPatternModesUi", "fileColorFirstPaintUi", "fileColorLargeFolderUi", "settingsPagesCaptureUi", "favoritesCaptureUi", "favoritesShellAndReorderUi", "favoritesAddCurrentUi", "displayPreferencesPreserveStoredRulesUi", "foregroundJobsAndTimeoutUi", "backgroundJobManagerUi", "builtinNestedArchives", "sevenZipCreateUi", "builtinUnEggNavigation", "builtinSevenZipNavigation", "fileJobDesignUi", "fileJobResultPagesUi", "closingWindowCancelsWaitingFileJob", "activePanelAppearanceUi", "displayAndNavigationSettingsUi", "directoryHotListPlacementUi", "directoryHotListFocusUi", "navigationRefreshSettingsUi", "comboAndListPreferencesUi", "watercolorSettingsUi", "watercolorGridStateUi", "firstRunAppearanceUi", "appearanceInteractionUi", "columnWdxUi", "columnLuaUi", "columnsLargeListingUi", "columnWorkspaceSelectionUi", "columnPreviewAndScopesUi", "columnTemplatesAndAsyncUi", "columnFieldPickerUi", "fieldConditionColorsAndSelectionUi", "fieldConditionPrefetchAndGraceUi", "fieldConditionPreviewCaptureUi", "listLayoutSettingsUi", "listLayoutRestartUi", "jsonSettingsUi", "passwordAndNestedArchivesUi", "qtitanCacheAndSortUi", "qtitanFileManagerUi", "columnMetadataTextUi", "columnFitToPaneUi", "columnWidthLayoutAndSettings", "columnResizeVisibilityAndScrollbars", "automationCommandsUi", "scopedSearchUi", "workspaceBootUi", "workspaceRestoreUi", "workspaceWatchAndMetadataUi", "largeAutomaticRefreshPreservesViewUi", "protectedParentNavigationUi", "isoPluginUi", "dopusPluginsUi", "dataPluginsUi", "networkDriveStartup", "archiveCommandsAndBatchUi", "archiveCrossContainerMovesUi", "viewerCommandsAndPreviewUi", "wcxHostSettingsPersistence", "wcxHostApprovalUi", "configuredHostNavigation", "viewerLifetimeSoak", "wlxViewerCommandsUi"};
+            const QStringList Allowed{"multiTabNavigationCostUi", "firstPublicationColumnsUi", "environmentCommandsUi", "environmentViewUi", "registryRegDocumentUi", "registryImportUi", "registrySearchUi", "registryLinksUi", "registryRestartUi", "registryPolicyUi", "registryAutorunUi", "registryHistoryUi", "registryTreeUi", "registryMutationUi", "registryFocusUi", "registryEditorUi", "registryViewUi", "registryNavigationUi", "registryAsyncSelectionUi", "contentContainerNavigationUi", "flatViewUi", "zipDeleteAfterUseUi", "mappedDeleteFailureUi", "viewerPreparationBanner", "systemViewUi", "audioPreviewUi", "cueAudioPreviewUi", "createdFolderFocusUi","fileCompareUi", "archiveNavigationPositionUi", "navigationProgressUi", "navigationEnterRepeatUi","navigationLargeFolderScrollUi","fileDeleteCursorUi", "shiftBoundarySelectionUi", "itemSelectionUi", "itemSelectionRefreshUi", "selectionRefreshAndArchiveGuardUi", "driveRootNavigationUi", "folderSizesUi", "renameCancellationFocusUi", "hiddenViewerPreparationKeepsFocusUi", "dialogFocusReturnUi", "commandLineFocusReturnUi", "windowActivationStateRepairUi", "windowSwitchFocusUi", "shellMenuUi", "nativeCellEditingBlockedUi", "inlineRenameClicksUi", "inlineRenameResortUi", "inlineRenameUi", "inlineRenameGeometryUi", "pluginApplicationSelectionUi", "rhwpDownloadsTimingUi", "rhwpF4ProductUi", "rhwpF3ProductUi", "archiveImageNavigationUi", "documentProductSavesUi", "documentCommandsUi", "epubProductKeys", "epubStartupFailureUi", "r23FileWritesUi", "r23ArchiveBenchmark", "r22LaboratoryUi", "r22ArchiveBenchmark", "r21TransferProgressUi", "r21ArchiveBenchmark", "r20LaboratoryUi", "r20ArchiveBenchmark", "r19ArchiveBenchmark", "r18ManyFilesExtractUi", "r18LargeExtractUi", "r16ArchiveCommandsUi", "r15RenameQueueUi", "r15RenameRestartUi", "r14ThemeConsistencyUi", "r14ThemeRestartUi", "r14SettingsPolishUi", "r13SettingsOptionsUi", "r13AutomaticColumnsUi", "r13SingleInstanceUi", "r13RestartUi", "r12ReferenceMainUi", "r12RestartUi", "r11ResponsiveJobsUi", "r10PermissionChoicesUi", "r9FileMasksUi", "r9LargeRenameUi", "r9NewFileUi", "r8CopyDefaultsUi", "r8CopyCommandsUi", "r7JobHistoryRestartUi", "r7QueueAndRetryUi", "r6FileDialogsUi", "r6FileOperationsUi", "r6RecentRestartUi", "r5SettingsUi", "r5RestartUi", "menuBarSettingsUi", "thumbnailProviderUi", "thumbnailViewUi", "thumbnailSettingsUi", "thumbnailRestartUi", "listPresentationUi", "mainPanelChromeUi", "mainWindowEdgeResizeUi", "permissionsUi", "fileToolsUi", "fileColorSettingsUi", "fileColorLayoutUi", "fileColorAppearanceUi", "fileColorPreviewUi", "fileColorFinalReviewUi", "fileColorConditionsUi", "fileColorPatternModesUi", "fileColorFirstPaintUi", "fileColorLargeFolderUi", "settingsPagesCaptureUi", "favoritesCaptureUi", "favoritesShellAndReorderUi", "favoritesAddCurrentUi", "displayPreferencesPreserveStoredRulesUi", "foregroundJobsAndTimeoutUi", "backgroundJobManagerUi", "builtinNestedArchives", "sevenZipCreateUi", "builtinUnEggNavigation", "builtinSevenZipNavigation", "fileJobDesignUi", "fileJobResultPagesUi", "closingWindowCancelsWaitingFileJob", "activePanelAppearanceUi", "displayAndNavigationSettingsUi", "directoryHotListPlacementUi", "directoryHotListFocusUi", "navigationRefreshSettingsUi", "comboAndListPreferencesUi", "watercolorSettingsUi", "watercolorGridStateUi", "firstRunAppearanceUi", "appearanceInteractionUi", "columnWdxUi", "columnLuaUi", "columnsLargeListingUi", "columnWorkspaceSelectionUi", "columnPreviewAndScopesUi", "columnTemplatesAndAsyncUi", "columnFieldPickerUi", "fieldConditionColorsAndSelectionUi", "fieldConditionPrefetchAndGraceUi", "fieldConditionPreviewCaptureUi", "listLayoutSettingsUi", "listLayoutRestartUi", "jsonSettingsUi", "passwordAndNestedArchivesUi", "qtitanCacheAndSortUi", "qtitanFileManagerUi", "columnMetadataTextUi", "columnFitToPaneUi", "columnWidthLayoutAndSettings", "columnResizeVisibilityAndScrollbars", "automationCommandsUi", "scopedSearchUi", "workspaceBootUi", "workspaceRestoreUi", "workspaceWatchAndMetadataUi", "largeAutomaticRefreshPreservesViewUi", "protectedParentNavigationUi", "isoPluginUi", "dopusPluginsUi", "dataPluginsUi", "networkDriveStartup", "builtinArchiveBatchRenameUi", "archiveCommandsAndBatchUi", "archiveCrossContainerMovesUi", "viewerCommandsAndPreviewUi", "wcxHostSettingsPersistence", "wcxHostApprovalUi", "configuredHostNavigation", "viewerLifetimeSoak", "wlxViewerCommandsUi"};
             QVERIFY2(Allowed.contains(QString::fromLatin1(QTest::currentTestFunction()))
                 || QString::fromLatin1(QTest::currentTestFunction()) == "forcePathWaitAndGraphAxisUi"
                 || QString::fromLatin1(QTest::currentTestFunction()) == "fileIndexSettingsUi"
@@ -17003,6 +17003,95 @@ private slots:
         Model->ChangeDirectory(".."); QTRY_VERIFY(!Model->IsLoading() && names(Model).contains("outer.hcwcx"));
         QThreadPool::globalInstance()->waitForDone();
     }
+    void builtinArchiveBatchRenameUi_data()
+    {
+        QTest::addColumn<QString>("Format");
+        QTest::newRow("zip") << QString("zip");
+        QTest::newRow("iso") << QString("iso");
+    }
+    void builtinArchiveBatchRenameUi()
+    {
+        QFETCH(QString, Format);
+        using namespace hc::storage;
+        using namespace hc::operations;
+        QTemporaryDir Directory;
+        QVERIFY(Directory.isValid());
+        for (const auto* Name : {"page-a.txt", "page-b.txt"}) {
+            QFile File(Directory.filePath(Name)); QVERIFY(File.open(QIODevice::WriteOnly));
+            QVERIFY(File.write(Name) > 0);
+        }
+        const auto ArchiveName = "batch." + Format;
+        const auto ArchivePath = Directory.filePath(ArchiveName);
+        auto Backend = hc::plugins::MakeApprovedWcxBackend(Format == "iso" ? hc::plugins::BuiltinIsoOptions()
+            : hc::plugins::BuiltinSevenZipOptions());
+        auto Created = Backend->Update({ArchivePath.toStdString(), Directory.path().toStdString(), {"page-a.txt", "page-b.txt"}}, {});
+        QVERIFY2(Created.HasValue(), Created.HasValue() ? "" : Created.Failure().code_.c_str());
+        auto* Panel = panels_.front();
+        auto* Model = static_cast<CFSModel*>(model(Panel));
+        Model->SetProviderEnabled(true);
+        Panel->ChangeCurrentPath(QDir::toNativeSeparators(Directory.path()), {});
+        QTRY_VERIFY(!Model->IsLoading());
+        QModelIndex ArchiveIndex;
+        for (int Row = 0; Row < Model->rowCount(); ++Row) {
+            const auto Index = Model->index(Row, 0);
+            if (Model->GetName(Index) == ArchiveName) { ArchiveIndex = Index; break; }
+        }
+        QVERIFY(ArchiveIndex.isValid());
+        Model->ChangeDirectory(ArchiveIndex);
+        QTRY_VERIFY(!Model->IsLoading());
+        QCOMPARE(Model->WorkspaceLocation().kind_, LocatorKind::Archive);
+        QCOMPARE(names(Model), QStringList({"page-a.txt", "page-b.txt"}));
+        Panel->sig_NotifyPanelActivated();
+        auto* View = qobject_cast<CGridView*>(Panel->GetFocusView(Panel->CurrentTabIndex()));
+        QVERIFY(View);
+        QStringList Keys;
+        for (int Row = 0; Row < Model->rowCount(); ++Row) {
+            const auto Item = Model->GetFileInfo(Model->index(Row, 0));
+            if (Item && Item->storageEntry_ && Item->Name_ != "..") Keys.push_back(hc::workspace::SelectionKey(*Item->storageEntry_));
+        }
+        QCOMPARE(Keys.size(), 2);
+        View->RestoreSelection(Keys, Keys.first());
+        auto* Bridge = TyStCommandMgr::GetInstance()->Bridge();
+        auto* Command = Bridge->Action("hc.file.batchRename");
+        QVERIFY(Command);
+        QTRY_VERIFY(Command->isEnabled());
+        const auto Jobs = Bridge->FileJobs();
+        std::set<std::string> Before;
+        for (const auto& Job : Jobs->Scheduler().Snapshots()) Before.insert(Job.id_);
+
+        QTimer Driver, Timeout;
+        bool Submitted = false;
+        connect(&Driver, &QTimer::timeout, this, [&] {
+            auto* Dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+            if (!Dialog || Dialog->objectName() != "hc.batchRename") return;
+            auto* Mask = Dialog->findChild<QLineEdit*>("hc.rename.mask");
+            if (!Mask || !Mask->isEnabled()) return;
+            if (Mask->text() != "chapter_[C]") { Mask->setText("chapter_[C]"); return; }
+            auto* Shell = static_cast<hc::ui::BatchRenameDialog*>(Dialog);
+            if (!Shell->AcceptButton()->isEnabled()) return;
+            Submitted = true;
+            Shell->AcceptButton()->click();
+        });
+        connect(&Timeout, &QTimer::timeout, this, [] {
+            auto* Dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+            if (Dialog && Dialog->objectName() == "hc.batchRename") Dialog->reject();
+        });
+        Driver.start(20); Timeout.setSingleShot(true); Timeout.start(10000);
+        Command->trigger();
+        QTRY_VERIFY(Submitted);
+        Driver.stop(); Timeout.stop();
+        std::vector<std::string> SubmittedJobs;
+        for (const auto& Job : Jobs->Scheduler().Snapshots())
+            if (!Before.contains(Job.id_) && Job.metadata_.kind_ == JobKind::ArchiveRename) SubmittedJobs.push_back(Job.id_);
+        QCOMPARE(SubmittedJobs.size(), std::size_t(1));
+        const auto Job = [&] { return Jobs->Scheduler().Snapshot(SubmittedJobs.front()).Value(); };
+        QTRY_VERIFY_WITH_TIMEOUT(IsTerminal(Job().state_), 15000);
+        const auto Result = Job();
+        QVERIFY2(Result.state_ == JobState::Completed, Result.error_ ? Result.error_->code_.c_str() : "");
+        QTRY_COMPARE_WITH_TIMEOUT(names(Model), QStringList({"chapter_001.txt", "chapter_002.txt"}), 15000);
+        Panel->ChangeCurrentPath(unc_, {});
+        QTRY_VERIFY(!Model->IsLoading());
+    }
     void archiveCommandsAndBatchUi_data()
     { QTest::addColumn<bool>("Hosted"); QTest::newRow("legacy") << false; QTest::newRow("hosted") << true; }
     void archiveCommandsAndBatchUi()
@@ -17067,8 +17156,14 @@ private slots:
         QTest::qWait(150); QTRY_VERIFY(!Left->IsLoading());
         Job = Submit("hc.file.delete", {}, Left, "target"); QVERIFY(!Job.empty());
         QTRY_COMPARE(Scheduler.Snapshot(Job).Value().state_, JobState::WaitingForUser);
-        auto* Confirm = main_->findChild<QPushButton*>("hc.jobs.choice." + QString::number(static_cast<int>(InteractionChoice::Confirm))); QVERIFY(Confirm);
-        QTRY_VERIFY(Confirm->isVisible()); QTest::mouseClick(Confirm, Qt::LeftButton);
+        QPushButton* Confirm = nullptr;
+        QTRY_VERIFY(([&] {
+            const auto Name = "hc.jobs.choice." + QString::number(static_cast<int>(InteractionChoice::Confirm));
+            for (auto* Button : main_->findChildren<QPushButton*>(Name))
+                if (Button->isVisible()) { Confirm = Button; return true; }
+            return false;
+        })());
+        QTest::mouseClick(Confirm, Qt::LeftButton);
         QTRY_VERIFY(Finished(Job)); QVERIFY2(Scheduler.Snapshot(Job).Value().state_ == JobState::Completed, Scheduler.Snapshot(Job).Value().error_ ? Scheduler.Snapshot(Job).Value().error_->code_.c_str() : "archive delete failed");
         QTRY_VERIFY(!Left->IsLoading() && !names(Left).contains("target"));
         Target.nesting_[0].entry_ = "/";
