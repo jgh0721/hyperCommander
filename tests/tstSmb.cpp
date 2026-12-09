@@ -28,7 +28,8 @@
 #include "UniqueLibs/settings/singleInstance.hpp"
 #include "UniqueLibs/columnAutoSelection.hpp"
 #include "HyperCommander/UIs/fileToolsDialogs.hpp"
-#include "HyperCommander/UIs/batchRenameWidgets.hpp"
+#include <fmwidgets/MaskEdit.h>
+#include <fmwidgets/RenamePlanView.h>
 #include "HyperCommander/UIs/dialogShell.hpp"
 #include "HyperCommander/UIs/itemSelectionController.hpp"
 #include "UniqueLibs/itemSelection.hpp"
@@ -17661,8 +17662,8 @@ private slots:
         for (int I=0; I<12; ++I) { const auto Path=Temp.filePath(I == 11 ? QString("file_11.txt") : QString("sample_%1.txt").arg(I,2,10,QChar('0'))); QFile F(Path); QVERIFY(F.open(QIODevice::WriteOnly)); F.write(QByteArray::number(I)); Paths.append(Path); }
         { QFile Collision(Temp.filePath("file_10.txt")); QVERIFY(Collision.open(QIODevice::WriteOnly)); Collision.write("external"); }
         BatchRenameDialog Rename(Paths, true, main_); Rename.show();
-        using hc::ui::rename::PreviewModel;
-        auto* Mask=Rename.findChild<QLineEdit*>("hc.rename.mask"); auto* Preview=Rename.findChild<hc::ui::rename::PreviewView*>("hc.rename.preview");
+        using PreviewModel = fm::ui::RenamePlanModel;
+        auto* Mask=Rename.findChild<QLineEdit*>("hc.rename.mask"); auto* Preview=Rename.findChild<fm::ui::RenamePlanView*>("hc.rename.preview");
         QVERIFY(Mask && Preview); QTRY_VERIFY(Mask->isEnabled() && Preview->model()->rowCount()==12);
         Save(&Rename, "p5-rename-unchanged");
         auto* RenameModes = Rename.findChild<fm::ui::SegmentedControl*>("hc.rename.mode");
@@ -17718,14 +17719,14 @@ private slots:
     }
     void batchRenameMaskUi()
     {
-        using namespace hc::ui; using hc::ui::rename::PreviewModel;
+        using namespace hc::ui; using PreviewModel = fm::ui::RenamePlanModel;
         QTemporaryDir Temp; QVERIFY(Temp.isValid());
         const auto Before = hc::settings::AppSettings().Object(); const auto Restore = qScopeGuard([&] { hc::settings::AppSettings().Replace(Before); hc::settings::AppSettings().Commit(); });
         QStringList Paths;
         for (const auto* Name : {"c.jpg", "a.jpg", "a.raw", "b.jpg"}) { QFile File(Temp.filePath(Name)); QVERIFY(File.open(QIODevice::WriteOnly)); File.write(Name); Paths.append(File.fileName()); }
         BatchRenameDialog Dialog(Paths, true, main_); Dialog.SetSelectionOrder({Paths[3], Paths[0]}); Dialog.show();
         QVERIFY(ActivateTestWindow(reinterpret_cast<HWND>(Dialog.winId())));
-        auto* Mask = Dialog.findChild<rename::MaskEdit*>("hc.rename.mask"); auto* Preview = Dialog.findChild<rename::PreviewView*>("hc.rename.preview");
+        auto* Mask = Dialog.findChild<fm::ui::MaskEdit*>("hc.rename.mask"); auto* Preview = Dialog.findChild<fm::ui::RenamePlanView*>("hc.rename.preview");
         auto* Summary = Dialog.findChild<QLabel*>("hc.rename.summary"); auto* Order = Dialog.findChild<QComboBox*>("hc.rename.counterOrder");
         QVERIFY(Mask && Preview && Summary && Order);
         QTRY_VERIFY(Mask->isEnabled()); QTRY_COMPARE(Preview->model()->rowCount(), 4);
@@ -17750,7 +17751,7 @@ private slots:
         QVERIFY(SaveR9Dialog(Dialog, "rename-mask-order"));
         // '[' opens the token list, typing filters it, Enter inserts; Esc closes the list only.
         Mask->setFocus(); QTRY_VERIFY(Mask->hasFocus()); Mask->clear(); QTest::keyClicks(Mask, "y[da");
-        auto* Completion = Mask->CompletionList(); QTRY_VERIFY(Completion->isVisible());
+        auto* Completion = Mask->completionList(); QTRY_VERIFY(Completion->isVisible());
         QCOMPARE(Completion->currentItem()->data(Qt::UserRole).toString(), QString("date"));
         QVERIFY(SaveR9Dialog(Dialog, "rename-mask-completion"));
         QTest::keyClick(Mask, Qt::Key_Return); QCOMPARE(Mask->text(), QString("y[date]")); QVERIFY(!Completion->isVisible()); QVERIFY(Dialog.isVisible());
@@ -17761,15 +17762,15 @@ private slots:
         QVERIFY(SaveR9Dialog(Dialog, "rename-mask-diagnostic"));
         Fix->click(); QCOMPARE(Mask->text(), QString("[[foo]]")); Mask->undo(); QCOMPARE(Mask->text(), QString("[foo]"));
         // Tokens go into the last input field and the focus returns there.
-        auto* Find = Dialog.findChild<rename::MaskEdit*>("hc.rename.find"); Find->setFocus(); QTRY_VERIFY(Find->hasFocus());
+        auto* Find = Dialog.findChild<fm::ui::MaskEdit*>("hc.rename.find"); Find->setFocus(); QTRY_VERIFY(Find->hasFocus());
         auto* Tree = Dialog.findChild<QTreeWidget*>("hc.rename.tokens"); QTreeWidgetItem* Extension = nullptr;
         for (int Group = 0; Group < Tree->topLevelItemCount(); ++Group) for (int Child = 0; Child < Tree->topLevelItem(Group)->childCount(); ++Child)
-            if (Tree->topLevelItem(Group)->child(Child)->data(0, Qt::UserRole).toString() == "E") Extension = Tree->topLevelItem(Group)->child(Child);
+            if (Tree->topLevelItem(Group)->child(Child)->text(0).startsWith("[E] ")) Extension = Tree->topLevelItem(Group)->child(Child);
         QVERIFY(Extension); emit Tree->itemDoubleClicked(Extension, 0); QCOMPARE(Find->text(), QString("[E]")); QTRY_VERIFY(Find->hasFocus()); Find->clear();
         // F8 selects the next error row without taking the focus.
         Mask->setText("same"); QTRY_VERIFY(Summary->text().contains(QStringLiteral("충돌/오류 3"))); Mask->setFocus(); QTRY_VERIFY(Mask->hasFocus());
         QTest::keyClick(Mask, Qt::Key_F8); QTRY_VERIFY(Preview->currentIndex().isValid()); QVERIFY(Mask->hasFocus());
-        QTRY_VERIFY(PreviewModel::IsError(*Preview->Model()->At(Preview->currentIndex().row())));
+        QTRY_VERIFY(PreviewModel::isError(*Preview->planModel()->rowAt(Preview->currentIndex().row())));
         auto* Conflict = Dialog.findChild<QComboBox*>("hc.rename.conflict");
         Conflict->setCurrentIndex(1); QTRY_VERIFY(Summary->text().contains(QStringLiteral("번호 붙임 2"))); QTRY_VERIFY(Dialog.AcceptButton()->isEnabled());
         Conflict->setCurrentIndex(0);
@@ -18768,9 +18769,9 @@ private slots:
         Photo.findChild<QLineEdit*>("hc.rename.mask")->setText("[date]_[C]"); Photo.findChild<QLineEdit*>("hc.rename.date")->setText("yyyyMMdd_HHmmss");
         Photo.findChild<QSpinBox*>("hc.rename.dateOffset")->setValue(1); Photo.findChild<QComboBox*>("hc.rename.dateSource")->setCurrentIndex(1);
         QTRY_VERIFY(Photo.AcceptButton()->isEnabled());
-        auto* Preview = Photo.findChild<hc::ui::rename::PreviewView*>("hc.rename.preview");
-        QCOMPARE(Preview->model()->headerData(hc::ui::rename::PreviewModel::Date, Qt::Horizontal).toString(),QString("촬영 날짜"));
-        QVERIFY(Preview->model()->index(0,hc::ui::rename::PreviewModel::Date).data().toString().contains("2024"));
+        auto* Preview = Photo.findChild<fm::ui::RenamePlanView*>("hc.rename.preview");
+        QCOMPARE(Preview->model()->headerData(fm::ui::RenamePlanModel::Date, Qt::Horizontal).toString(),QString("촬영 날짜"));
+        QVERIFY(Preview->model()->index(0,fm::ui::RenamePlanModel::Date).data().toString().contains("2024"));
         QVERIFY(SaveR9Dialog(Photo,"r9-rename-exif")); Photo.AcceptButton()->click();
         QTRY_VERIFY(Photo.findChild<QPushButton*>("hc.rename.undo")->isEnabled()); QVERIFY(QFileInfo::exists(Directory.filePath("20240229_123457_001.tif")));
         Photo.findChild<QComboBox*>("hc.rename.dateSource")->setCurrentIndex(0); Photo.findChild<QComboBox*>("hc.rename.dateSource")->setCurrentIndex(1);
@@ -18861,12 +18862,12 @@ private slots:
         }
         BatchRenameDialog Dialog({},true,main_,Manifest); Dialog.show(); auto* Mask = Dialog.findChild<QLineEdit*>("hc.rename.mask"); QTRY_VERIFY_WITH_TIMEOUT(Mask->isEnabled(),30000);
         Mask->setText("renamed_[C]"); QTRY_VERIFY_WITH_TIMEOUT(Dialog.AcceptButton()->isEnabled(),30000);
-        auto* LargePreview = Dialog.findChild<hc::ui::rename::PreviewView*>("hc.rename.preview");
+        auto* LargePreview = Dialog.findChild<fm::ui::RenamePlanView*>("hc.rename.preview");
         QCOMPARE(Manifest->maxRead_.load(),std::size_t(256)); QCOMPARE(LargePreview->model()->rowCount(),2501);
         QVERIFY(Dialog.findChild<QLabel*>("hc.rename.summary")->text().startsWith("2501개 중 변경 2501")); QVERIFY(SaveR9Dialog(Dialog,"r9-rename-large-first"));
         // One virtual list instead of 256-row pages.
         QVERIFY(!Dialog.findChild<QPushButton*>("hc.rename.nextPage")); LargePreview->scrollToBottom(); QCoreApplication::processEvents();
-        QCOMPARE(LargePreview->model()->index(2500, hc::ui::rename::PreviewModel::Proposed).data().toString(), QString("renamed_2501.txt")); QVERIFY(SaveR9Dialog(Dialog,"r9-rename-large-last"));
+        QCOMPARE(LargePreview->model()->index(2500, fm::ui::RenamePlanModel::Proposed).data().toString(), QString("renamed_2501.txt")); QVERIFY(SaveR9Dialog(Dialog,"r9-rename-large-last"));
         Dialog.AcceptButton()->click(); auto* Undo = Dialog.findChild<QPushButton*>("hc.rename.undo"); QTRY_VERIFY_WITH_TIMEOUT(Undo->isEnabled(),45000);
         QVERIFY(QFileInfo::exists(Directory.filePath("renamed_001.txt"))); QVERIFY(QFileInfo::exists(Directory.filePath("renamed_2501.txt")));
         QCOMPARE(QDir(Directory.path()).entryList({"source_*"},QDir::Files).size(),0); QCOMPARE(QDir(Directory.path()).entryList({"renamed_*"},QDir::Files).size(),2501);

@@ -653,8 +653,37 @@ QList<MaskFunctionInfo> MaskFunctions() {
     return List;
 }
 
-QList<MaskCatalogItem> MaskCatalog() {
-    const auto Name = QObject::tr("이름 · 폴더"), Counter = QObject::tr("번호"), Date = QObject::tr("날짜 · 시간"), Function = QObject::tr("함수"),
+QString MaskFunctionHint(const QString& Text, int Cursor) {
+    struct Frame { QString name_; int commas_ = 0; };
+    QList<Frame> Stack; bool Quote = false;
+    for (int I = 0; I < Cursor && I < Text.size(); ++I) {
+        const auto C = Text[I];
+        if (C == '"') { Quote = !Quote; continue; }
+        if (Quote) continue;
+        if (C == '(') { int J = I; while (J > 0 && (Text[J - 1].isLetterOrNumber() || Text[J - 1] == '_')) --J; Stack.append({Text.mid(J, I - J), 0}); }
+        else if (C == ')') { if (!Stack.isEmpty()) Stack.removeLast(); }
+        else if (C == ',' && !Stack.isEmpty()) ++Stack.last().commas_;
+    }
+    if (Stack.isEmpty()) return {};
+    if (const auto* Def = FindFunction(Stack.last().name_))
+        return QObject::tr("%1 — %2 · %3번째 인수").arg(Def->signature_, Def->label_).arg(Stack.last().commas_ + 1);
+    return {};
+}
+
+QString MaskRangeToken(int First, int Last, int Count, bool FromEnd) {
+    if (First < 0 || Last < First || Last >= Count) return {};
+    if (!FromEnd) {
+        if (First == Last) return QStringLiteral("N%1").arg(First + 1);
+        if (Last == Count - 1) return QStringLiteral("N%1-").arg(First + 1);
+        return QStringLiteral("N%1-%2").arg(First + 1).arg(Last + 1);
+    }
+    const int Start = -(Count - First), End = -(Count - Last);
+    if (First == Last) return QStringLiteral("N%1").arg(Start);
+    if (End == -1) return QStringLiteral("N%1-").arg(Start);
+    return QStringLiteral("N%1-%2").arg(Start).arg(End);
+}
+
+QList<MaskCatalogItem> MaskCatalog() {    const auto Name = QObject::tr("이름 · 폴더"), Counter = QObject::tr("번호"), Date = QObject::tr("날짜 · 시간"), Function = QObject::tr("함수"),
         Case = QObject::tr("대소문자 전환"), Meta = QObject::tr("메타데이터 (패널 열)"), Escape = QObject::tr("괄호 글자");
     return {
         {"N", QObject::tr("이름 (확장자 제외)"), Name}, {"E", QObject::tr("확장자"), Name}, {"N1-8", QObject::tr("이름 1~8번째 글자"), Name},

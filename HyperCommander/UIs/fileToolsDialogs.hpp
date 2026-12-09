@@ -9,8 +9,7 @@
 #include <functional>
 #include "commonLibs/storage/entryIndex.hpp"
 #include "commonLibs/operations/archiveOperation.hpp"
-namespace fm::ui { class RenameComparisonView; class SegmentedControl; }
-namespace hc::ui::rename { class MaskEdit; class PreviewView; class TokenPalette; }
+namespace fm::ui { class RenameComparisonView; class SegmentedControl; class MaskEdit; class RenamePlanView; class TokenPalette; }
 namespace hc::ui {
 class NewFileDialog final : public DialogShell {
 public:
@@ -117,12 +116,20 @@ private:
     QSet<int> excluded_;
     QHash<int, QString> manual_;
     QHash<int, QPair<QString, QString>> affix_;
-    rename::MaskEdit *mask_, *extension_, *find_, *replace_;
-    QPointer<rename::MaskEdit> lastInput_, fixField_;
+    fm::ui::MaskEdit *mask_ = nullptr, *extension_ = nullptr, *find_ = nullptr, *replace_ = nullptr;
+    // Each field's compiled mask; the fields only paint the spans handed to them.
+    QHash<const QObject*, filetools::MaskProgram> programs_;
+    filetools::Entry sampleEntry_;
+    filetools::MaskEnvironment sampleEnvironment_;
+    QString sampleKey_;
+    QPointer<fm::ui::MaskEdit> lastInput_, fixField_;
     filetools::MaskFix fixValue_;
     int diagnosticAt_ = 0;
     QList<int> stemLengths_, planRow_;
     const filetools::RenameRow* planRowOf(int Source) const;
+    void compileField(fm::ui::MaskEdit* Field);
+    const filetools::MaskProgram& programOf(const fm::ui::MaskEdit* Field) const;
+    void showRows();
     QLineEdit* date_;
     QCheckBox *regex_, *sensitive_, *includeExtension_, *firstOnly_, *pairs_, *dateFallback_;
     fm::ui::SegmentedControl *nameCase_, *extensionCase_, *filter_, *modes_;
@@ -133,8 +140,8 @@ private:
     QLabel *description_, *presetState_;
     QPushButton *fix_, *recent_, *nextError_, *orderButton_, *nameList_, *presetMenu_, *tokenToggle_, *historyButton_;
     QPushButton *undoButton_, *redoButton_;
-    rename::PreviewView* comparison_;
-    rename::TokenPalette* tokens_;
+    fm::ui::RenamePlanView* comparison_;
+    fm::ui::TokenPalette* tokens_;
     QLabel* summary_;
     QList<QList<QWidget*>> zones_;
     QHash<int, QPointer<QWidget>> zoneFocus_;

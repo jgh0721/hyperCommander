@@ -78,6 +78,10 @@ QList<MaskCatalogItem> MaskCatalog();
 // Built-in functions for completion and the signature line under a mask field.
 struct MaskFunctionInfo { QString name_, signature_, label_; };
 QList<MaskFunctionInfo> MaskFunctions();
+// Signature of the function whose argument list holds Cursor ("Left(값, 글자 수) — 앞 n글자 · 2번째 인수"), or empty.
+QString MaskFunctionHint(const QString& Text, int Cursor);
+// Token body for a character range of a sample name (0-based First..Last of Count): [N3-5], [N3-], [N-4--2], [N-4-].
+QString MaskRangeToken(int First, int Last, int Count, bool FromEnd);
 QString MaskGroupName(MaskGroup Group);
 
 // Counter order. Selection: the order the panel handed over (panel selection order).

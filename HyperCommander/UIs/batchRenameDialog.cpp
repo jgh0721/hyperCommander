@@ -1,7 +1,6 @@
 ﻿#include "stdafx.h"
 #include "fileToolsDialogs.hpp"
 /// UIs
-#include "batchRenameWidgets.hpp"
 #include "permissionDialogs.hpp"
 /// 고유 라이브러리
 #include "UniqueLibs/errorPresentation.hpp"
@@ -13,6 +12,10 @@
 /// 외부 라이브러리
 #include <fmstyle/ThemeManager.h>
 #include <fmwidgets/Button.h>
+#include <fmwidgets/MaskEdit.h>
+#include <fmwidgets/OffsetSpinBox.h>
+#include <fmwidgets/RenamePlanView.h>
+#include <fmwidgets/TokenPalette.h>
 #include <fmwidgets/SegmentedControl.h>
 #include <fmwidgets/WrapLayout.h>
 /// 플랫폼/프레임워크 헤더파일
@@ -37,8 +40,44 @@ namespace hc::ui {
 namespace {
 using filetools::RenameRow;
 using filetools::RenameStatus;
-using rename::MaskEdit;
-using rename::PreviewModel;
+using fm::ui::MaskEdit;
+using PreviewModel = fm::ui::RenamePlanModel;
+using PreviewRow = fm::ui::RenamePlanRow;
+
+// Engine groups to the presentation tones of waterColorStyle (same meaning, kept apart so neither depends on the other).
+fm::ui::RenameTone ToneOf(filetools::MaskGroup Group) {
+    using filetools::MaskGroup; using fm::ui::RenameTone;
+    switch (Group) {
+    case MaskGroup::Name: return RenameTone::Name;
+    case MaskGroup::Folder: return RenameTone::Folder;
+    case MaskGroup::Counter: return RenameTone::Counter;
+    case MaskGroup::Date: return RenameTone::Date;
+    case MaskGroup::Case: return RenameTone::Case;
+    case MaskGroup::Meta: return RenameTone::Meta;
+    case MaskGroup::Function: return RenameTone::Function;
+    case MaskGroup::String: return RenameTone::String;
+    case MaskGroup::Escape: return RenameTone::Escape;
+    case MaskGroup::Replace: return RenameTone::Replace;
+    case MaskGroup::Manual: return RenameTone::Manual;
+    case MaskGroup::Error: return RenameTone::Error;
+    case MaskGroup::Literal: break;
+    }
+    return RenameTone::Plain;
+}
+bool IsErrorRow(const RenameRow& Row) { return Row.status_ == RenameStatus::Error || Row.status_ == RenameStatus::MaskError; }
+const QList<MaskEdit::Completion>& Completions(bool Find) {
+    // Find has no case switches; raw items ([[ ]]) are not offered after '['.
+    static const auto Build = [](bool Without) {
+        QList<MaskEdit::Completion> List;
+        for (const auto& Item : filetools::MaskCatalog()) {
+            if (Item.raw_ || (Without && Item.body_.size() == 1 && QStringLiteral("ULFn").contains(Item.body_))) continue;
+            List.append({Item.body_, Item.label_, Item.group_});
+        }
+        return List;
+    };
+    static const auto Mask = Build(false), ForFind = Build(true);
+    return Find ? ForFind : Mask;
+}
 
 void RestoreToolGeometry(QDialog* Dialog, const QString& Key) {
     const auto Stored = settings::AppSettings().Read(settings::Section::Options).toObject()[Key].toString();
@@ -49,12 +88,40 @@ void SaveToolGeometry(QDialog* Dialog, const QString& Key) {
     auto Options = Store.Read(settings::Section::Options).toObject(); Options[Key] = QString::fromLatin1(Dialog->saveGeometry().toBase64()); Store.Put(settings::Section::Options, Options);
 }
 QJsonObject Options() { return settings::AppSettings().Read(settings::Section::Options).toObject(); }
-QString Leaf(const QString& Path) { return QFileInfo(Path).fileName(); }
+QString Leaf(const QString& Path) { return Path.mid(qMax(Path.lastIndexOf('/'), Path.lastIndexOf('\\')) + 1); }
 QString Joined(const QList<filetools::MaskPart>& Parts) { QString Text; for (const auto& Part : Parts) Text += Part.text_; return Text; }
 constexpr int RecentLimit = 10;
 const QStringList& OrderNames() {
     static const QStringList Names{QObject::tr("선택한 순서"), QObject::tr("표시 순서"), QObject::tr("이름"), QObject::tr("날짜"), QObject::tr("크기"), QObject::tr("직접 정한 순서")};
     return Names;
+}
+QList<fm::ui::RenamePart> PartsOf(const RenameRow& Row) {
+    QList<fm::ui::RenamePart> Parts;
+    for (const auto& Part : Row.nameParts_) Parts.append({Part.text_, ToneOf(Part.group_)});
+    if (!Row.extParts_.isEmpty()) { Parts.append({QStringLiteral("."), fm::ui::RenameTone::Plain}); for (const auto& Part : Row.extParts_) Parts.append({Part.text_, ToneOf(Part.group_)}); }
+    return Parts;
+}
+QString StatusText(const RenameRow& Row) {
+    switch (Row.status_) {
+    case RenameStatus::Ok: {
+        auto Warnings = Row.warnings_; QString Text = Row.numbered_ ? QObject::tr("번호 붙임") : QObject::tr("정상");
+        Warnings.removeAll(QObject::tr("충돌 → 번호 붙임"));
+        if (!Warnings.isEmpty()) Text += " · " + Warnings.join(QStringLiteral(" · "));
+        return Text;
+    }
+    case RenameStatus::Unchanged: return Row.warnings_.isEmpty() ? QObject::tr("변경 없음") : QObject::tr("변경 없음 · %1").arg(Row.warnings_.join(QStringLiteral(" · ")));
+    case RenameStatus::Excluded: return QObject::tr("제외");
+    case RenameStatus::Skipped: return QObject::tr("건너뜀 · %1").arg(Row.error_);
+    case RenameStatus::Error: case RenameStatus::MaskError: break;
+    }
+    return Row.error_;
+}
+QString ToolTipOf(const RenameRow& Row) {
+    QStringList Lines;
+    if (!Row.error_.isEmpty()) Lines.append(Row.error_);
+    Lines.append(Row.warnings_);
+    if (Row.manual_) Lines.append(QObject::tr("직접 입력한 이름 (규칙을 바꿔도 유지)"));
+    return Lines.isEmpty() ? StatusText(Row) : Lines.join('\n');
 }
 QString PartsHtml(const RenameRow& Row) {
     QString Html;
@@ -64,7 +131,7 @@ QString PartsHtml(const RenameRow& Row) {
         const auto Text = Part.text_.toHtmlEscaped();
         if (Part.group_ == filetools::MaskGroup::Literal) Html += Text;
         else if (Part.group_ == filetools::MaskGroup::Manual) Html += QStringLiteral("<i>%1</i>").arg(Text);
-        else Html += QStringLiteral("<span style=\"color:%1\">%2</span>").arg(rename::GroupColor(Part.group_).name(), Text);
+        else Html += QStringLiteral("<span style=\"color:%1\">%2</span>").arg(fm::ui::renameToneColor(ToneOf(Part.group_)).name(), Text);
     }
     return Html;
 }
@@ -265,8 +332,8 @@ BatchRenameDialog::BatchRenameDialog(const QStringList& Paths, bool Supported, Q
 
 void BatchRenameDialog::buildMaskRow() {
     maskRow_ = new QWidget(controls_); auto* Grid = new QGridLayout(maskRow_); Grid->setContentsMargins(0, 0, 0, 0); Grid->setHorizontalSpacing(8); Grid->setVerticalSpacing(4);
-    mask_ = new MaskEdit(MaskEdit::Kind::Mask, maskRow_); mask_->setObjectName("hc.rename.mask"); mask_->setText(hc::defaults::DefaultValue("rename/name").toString());
-    extension_ = new MaskEdit(MaskEdit::Kind::Mask, maskRow_); extension_->setObjectName("hc.rename.extension"); extension_->setText(hc::defaults::DefaultValue("rename/extension").toString());
+    mask_ = new MaskEdit(maskRow_); mask_->setObjectName("hc.rename.mask"); mask_->setText(hc::defaults::DefaultValue("rename/name").toString());
+    extension_ = new MaskEdit(maskRow_); extension_->setObjectName("hc.rename.extension"); extension_->setText(hc::defaults::DefaultValue("rename/extension").toString());
     mask_->setAccessibleName(tr("이름 마스크")); extension_->setAccessibleName(tr("확장자 마스크"));
     for (auto* Edit : {mask_, extension_}) { Edit->setMinimumWidth(40); Edit->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed); }
     auto* MaskLabel = new QLabel(tr("이름 마스크(&M)"), maskRow_); MaskLabel->setBuddy(mask_);
@@ -284,14 +351,14 @@ void BatchRenameDialog::buildMaskRow() {
     Line->addWidget(description_, 1); Line->addWidget(fix_);
     Grid->addLayout(Line, 2, 0, 1, 3);
     controls_->layout()->addWidget(maskRow_);
-    connect(fix_, &QPushButton::clicked, this, [this] { if (fixField_) fixField_->ApplyFix(fixValue_); });
+    connect(fix_, &QPushButton::clicked, this, [this] { if (fixField_) fixField_->applyFix(fixValue_.begin_, fixValue_.end_, fixValue_.text_); });
     connect(recent_, &QPushButton::clicked, this, [this] {
         QMenu Menu(this); Menu.setObjectName("hc.rename.recentMenu"); QSet<QString> Seen;
         for (const auto& Value : Options()["renameRecent"].toArray()) {
             const auto Rule = RulesFromJson(Value.toObject()); const auto Key = Rule.name_ + '\n' + Rule.extension_;
             if (Seen.contains(Key)) continue; Seen.insert(Key);
             auto* Action = Menu.addAction(Rule.extension_ == "[E]" ? Rule.name_ : QStringLiteral("%1  ·  %2").arg(Rule.name_, Rule.extension_));
-            connect(Action, &QAction::triggered, this, [this, Rule] { mask_->ReplaceAll(Rule.name_); extension_->ReplaceAll(Rule.extension_); });
+            connect(Action, &QAction::triggered, this, [this, Rule] { mask_->replaceAll(Rule.name_); extension_->replaceAll(Rule.extension_); });
         }
         if (Menu.isEmpty()) Menu.addAction(tr("최근 마스크가 없습니다"))->setEnabled(false);
         Menu.exec(recent_->mapToGlobal(QPoint(0, recent_->height())));
@@ -309,8 +376,8 @@ void BatchRenameDialog::buildRules() {
     auto* Order = new QLabel(tr("적용 순서: ① 마스크 → ② 찾기·바꾸기 → ③ 대소문자 → 직접 입력·붙이기"), Panel); Order->setWordWrap(true); Order->setObjectName("hc.rename.applyOrder"); V->addWidget(Order);
     Title(tr("② 찾기 · 바꾸기"));
     auto* Search = new QFormLayout; Search->setRowWrapPolicy(QFormLayout::WrapLongRows); V->addLayout(Search);
-    find_ = new MaskEdit(MaskEdit::Kind::Find, Panel); find_->setObjectName("hc.rename.find");
-    replace_ = new MaskEdit(MaskEdit::Kind::Replace, Panel); replace_->setObjectName("hc.rename.replace");
+    find_ = new MaskEdit(Panel); find_->setObjectName("hc.rename.find");
+    replace_ = new MaskEdit(Panel); replace_->setObjectName("hc.rename.replace");
     find_->setAccessibleName(tr("찾기")); replace_->setAccessibleName(tr("바꾸기"));
     Search->addRow(tr("찾기(&F)"), find_); Search->addRow(tr("바꾸기(&R)"), replace_);
     auto* Flags = new QGridLayout; Flags->setHorizontalSpacing(8); V->addLayout(Flags);
@@ -323,7 +390,7 @@ void BatchRenameDialog::buildRules() {
     auto* Cases = new QFormLayout; Cases->setRowWrapPolicy(QFormLayout::WrapLongRows); V->addLayout(Cases);
     nameCase_ = new fm::ui::SegmentedControl({tr("그대로"), tr("소문자"), tr("대문자"), tr("단어 첫 글자")}, Panel); nameCase_->setObjectName("hc.rename.nameCase");
     extensionCase_ = new fm::ui::SegmentedControl({tr("그대로"), tr("소문자"), tr("대문자")}, Panel); extensionCase_->setObjectName("hc.rename.extensionCase");
-    for (auto* Control : {nameCase_, extensionCase_}) { Control->setSegmentSize(fm::ui::SegmentedControl::Small); Control->setExpanding(true); Control->setCurrentIndex(0); rename::SingleTabStop(Control); }
+    for (auto* Control : {nameCase_, extensionCase_}) { Control->setSegmentSize(fm::ui::SegmentedControl::Small); Control->setExpanding(true); Control->setCurrentIndex(0); Control->setSingleTabStop(true); }
     Cases->addRow(tr("이름"), nameCase_); Cases->addRow(tr("확장자"), extensionCase_);
     Title(tr("번호 [C]"));
     auto* Counter = new QFormLayout; Counter->setRowWrapPolicy(QFormLayout::WrapLongRows); V->addLayout(Counter);
@@ -344,15 +411,18 @@ void BatchRenameDialog::buildRules() {
     dateSource_->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon); dateSource_->setMinimumContentsLength(10);
     dateFallback_ = new QCheckBox(tr("촬영 날짜가 없으면 수정한 날짜(&K)"), Panel); dateFallback_->setObjectName("hc.rename.dateFallback");
     dateFallback_->setChecked(hc::defaults::DefaultValue("rename/dateFallback").toBool()); dateFallback_->setEnabled(false);
-    dateOffset_ = new rename::OffsetSpinBox(Panel); dateOffset_->setObjectName("hc.rename.dateOffset");
+    dateOffset_ = new fm::ui::OffsetSpinBox(Panel); dateOffset_->setObjectName("hc.rename.dateOffset");
     date_ = new QLineEdit(hc::defaults::DefaultValue("rename/date").toString(), Panel); date_->setObjectName("hc.rename.date");
     Dates->addRow(tr("기준(&T)"), dateSource_); Dates->addRow(dateFallback_); Dates->addRow(tr("보정(&Z)"), dateOffset_); Dates->addRow(tr("[date] 형식(&W)"), date_);
     V->addStretch();
     columns_->addWidget(rulesPanel_);
-    for (auto* Edit : {find_, replace_}) connect(Edit, &MaskEdit::programChanged, this, [this] { preview(); updateDescription(); });
-    for (auto* Edit : {mask_, extension_}) connect(Edit, &MaskEdit::programChanged, this, [this] { preview(); updateDescription(); });
-    for (auto* Edit : {mask_, extension_, find_, replace_}) connect(Edit, &MaskEdit::hintChanged, this, [this] { updateDescription(); });
-    connect(regex_, &QCheckBox::toggled, this, [this](bool On) { find_->SetRegex(On); replace_->SetRegex(On); });
+    // The fields only paint; each edit is compiled here and its spans handed back.
+    for (auto* Edit : {mask_, extension_, find_, replace_}) {
+        connect(Edit, &QLineEdit::textChanged, this, [this, Edit] { compileField(Edit); preview(); updateDescription(); });
+        connect(Edit, &MaskEdit::hintChanged, this, [this] { updateDescription(); });
+        compileField(Edit);
+    }
+    connect(regex_, &QCheckBox::toggled, this, [this] { compileField(find_); compileField(replace_); updateDescription(); });
     for (auto* Box : {regex_, sensitive_, includeExtension_, firstOnly_, pairs_, dateFallback_}) connect(Box, &QCheckBox::toggled, this, [this] { preview(); });
     for (auto* Control : {nameCase_, extensionCase_}) connect(Control, &fm::ui::SegmentedControl::currentIndexChanged, this, [this] { preview(); });
     for (auto* Spin : {start_, step_, digits_, dateOffset_}) connect(Spin, &QSpinBox::valueChanged, this, [this] { preview(); });
@@ -368,14 +438,17 @@ void BatchRenameDialog::buildPreview() {
     auto* V = new QVBoxLayout(previewPanel_); V->setContentsMargins(0, 0, 0, 0); V->setSpacing(6);
     auto* Bar = new fm::ui::WrapLayout; V->addLayout(Bar);
     filter_ = new fm::ui::SegmentedControl({tr("전체"), tr("변경"), tr("오류"), tr("경고"), tr("변경 없음")}, previewPanel_); filter_->setObjectName("hc.rename.filter");
-    filter_->setSegmentSize(fm::ui::SegmentedControl::Small); filter_->setCurrentIndex(0); rename::SingleTabStop(filter_);
+    filter_->setSegmentSize(fm::ui::SegmentedControl::Small); filter_->setCurrentIndex(0); filter_->setSingleTabStop(true);
     nextError_ = new fm::ui::Button(tr("다음 오류 (F8)"), previewPanel_); nextError_->setObjectName("hc.rename.nextError"); nextError_->setAutoDefault(false);
     modes_ = new fm::ui::SegmentedControl({tr("1줄"), tr("2줄"), tr("자동")}, previewPanel_); modes_->setObjectName("hc.rename.mode");
-    modes_->setSegmentSize(fm::ui::SegmentedControl::Small); modes_->setCurrentIndex(2); rename::SingleTabStop(modes_);
+    modes_->setSegmentSize(fm::ui::SegmentedControl::Small); modes_->setCurrentIndex(2); modes_->setSingleTabStop(true);
     orderButton_ = new fm::ui::Button(tr("번호 순서: %1 ▾").arg(OrderNames().value(hc::defaults::DefaultValue("rename/counterOrder").toInt())), previewPanel_);
     orderButton_->setObjectName("hc.rename.orderMenu"); orderButton_->setAutoDefault(false);
     Bar->addWidget(filter_); Bar->addWidget(nextError_); Bar->addWidget(modes_); Bar->addWidget(orderButton_);
-    comparison_ = new rename::PreviewView(previewPanel_); comparison_->setObjectName("hc.rename.preview"); comparison_->setMinimumHeight(120);
+    comparison_ = new fm::ui::RenamePlanView(previewPanel_); comparison_->setObjectName("hc.rename.preview"); comparison_->setMinimumHeight(120);
+    comparison_->planModel()->setPartsProvider([this](int Key) { const auto* Row = planRowOf(Key); return Row ? PartsOf(*Row) : QList<fm::ui::RenamePart>{}; });
+    comparison_->planModel()->setStatusProvider([this](int Key) { const auto* Row = planRowOf(Key); return Row ? StatusText(*Row) : QString(); });
+    comparison_->planModel()->setToolTipProvider([this](int Key) { const auto* Row = planRowOf(Key); return Row ? ToolTipOf(*Row) : QString(); });
     comparison_->setAccessibleName(tr("미리보기: Space 빼기 · Alt+↑↓ 순서 · F4 고치기"));
     V->addWidget(comparison_, 1);
     auto* Bottom = new QHBoxLayout; V->addLayout(Bottom);
@@ -383,11 +456,11 @@ void BatchRenameDialog::buildPreview() {
     nameList_ = new fm::ui::Button(tr("이름 목록 ▾"), previewPanel_); nameList_->setObjectName("hc.rename.nameList"); nameList_->setAutoDefault(false); Bottom->addWidget(nameList_);
     columns_->addWidget(previewPanel_, 1);
     connect(filter_, &fm::ui::SegmentedControl::currentIndexChanged, this, [this](int Index) {
-        const int Keep = comparison_->CurrentSource(); comparison_->Model()->SetFilter(PreviewModel::Filter(qBound(0, Index, 4)));
-        if (Keep >= 0) comparison_->SelectSource(Keep);
+        const int Keep = comparison_->currentKey(); comparison_->planModel()->setFilter(PreviewModel::Filter(qBound(0, Index, 4)));
+        if (Keep >= 0) comparison_->selectKey(Keep);
     });
     connect(nextError_, &QPushButton::clicked, this, [this] { nextError(1); });
-    connect(modes_, &fm::ui::SegmentedControl::currentIndexChanged, comparison_, &rename::PreviewView::SetMode);
+    connect(modes_, &fm::ui::SegmentedControl::currentIndexChanged, comparison_, &fm::ui::RenamePlanView::setMode);
     const auto OrderMenu = [this](const QPoint& At) {
         QMenu Menu(this); Menu.setObjectName("hc.rename.orderMenuPopup"); auto* Group = new QActionGroup(&Menu);
         for (int I = 0; I < OrderNames().size(); ++I) {
@@ -397,16 +470,16 @@ void BatchRenameDialog::buildPreview() {
         Menu.exec(At);
     };
     connect(orderButton_, &QPushButton::clicked, this, [this, OrderMenu] { OrderMenu(orderButton_->mapToGlobal(QPoint(0, orderButton_->height()))); orderButton_->setFocus(Qt::OtherFocusReason); });
-    connect(comparison_, &rename::PreviewView::orderMenuRequested, this, OrderMenu);
-    connect(comparison_, &rename::PreviewView::nameOrderRequested, this, [this] { setCounterOrder(int(filetools::CounterOrder::Name)); });
-    connect(comparison_, &rename::PreviewView::moveRequested, this, [this](int Source, int Delta) { moveRow(Source, Delta); });
-    connect(comparison_, &rename::PreviewView::returnRequested, this, [this] { (lastInput_ ? lastInput_.data() : mask_)->setFocus(Qt::OtherFocusReason); });
-    connect(comparison_, &rename::PreviewView::currentSourceChanged, this, [this] { updateDescription(); updateTokens(); });
-    connect(comparison_->Model(), &PreviewModel::excludeToggled, this, [this](int Source) {
+    connect(comparison_, &fm::ui::RenamePlanView::orderMenuRequested, this, OrderMenu);
+    connect(comparison_, &fm::ui::RenamePlanView::nameOrderRequested, this, [this] { setCounterOrder(int(filetools::CounterOrder::Name)); });
+    connect(comparison_, &fm::ui::RenamePlanView::moveRequested, this, [this](int Source, int Delta) { moveRow(Source, Delta); });
+    connect(comparison_, &fm::ui::RenamePlanView::returnRequested, this, [this] { (lastInput_ ? lastInput_.data() : mask_)->setFocus(Qt::OtherFocusReason); });
+    connect(comparison_, &fm::ui::RenamePlanView::currentKeyChanged, this, [this] { updateDescription(); updateTokens(); });
+    connect(comparison_->planModel(), &PreviewModel::includeToggled, this, [this](int Source) {
         if (excluded_.contains(Source)) excluded_.remove(Source); else excluded_.insert(Source);
         preview();
     });
-    connect(comparison_->Model(), &PreviewModel::edited, this, [this](int Source, const QString& Name, int Mode) {
+    connect(comparison_->planModel(), &PreviewModel::edited, this, [this](int Source, const QString& Name, int Mode) {
         QTimer::singleShot(0, this, [this, Source, Name, Mode] { exampleEdit(Source, Name, Mode); });
     });
     connect(nameList_, &QPushButton::clicked, this, [this] { showNameListMenu(); });
@@ -416,12 +489,27 @@ void BatchRenameDialog::buildTokens() {
     tokenPanel_ = new QWidget(controls_); tokenPanel_->setObjectName("hc.rename.tokenPanel");
     auto* V = new QVBoxLayout(tokenPanel_); V->setContentsMargins(0, 0, 0, 0); V->setSpacing(6);
     auto* Title = new QLabel(tr("토큰 · 누르면 마지막 입력 칸에 넣기"), tokenPanel_); Title->setWordWrap(true); V->addWidget(Title);
-    tokens_ = new rename::TokenPalette(tokenPanel_); V->addWidget(tokens_, 1);
+    tokens_ = new fm::ui::TokenPalette(tokenPanel_); V->addWidget(tokens_, 1);
+    tokens_->filterEdit()->setObjectName("hc.rename.tokenFilter"); tokens_->tokenTree()->setObjectName("hc.rename.tokens");
+    tokens_->rangePicker()->setObjectName("hc.rename.range"); tokens_->fromEndBox()->setObjectName("hc.rename.rangeFromEnd");
+    tokens_->insertButton()->setObjectName("hc.rename.rangeInsert"); tokens_->rangeInfo()->setObjectName("hc.rename.rangeInfo");
+    QList<fm::ui::TokenPalette::Item> Items;
+    for (const auto& Item : filetools::MaskCatalog()) Items.append({Item.body_, Item.raw_ ? Item.body_ : '[' + Item.body_ + ']', Item.label_, Item.group_, Item.raw_});
+    tokens_->setItems(Items);
+    tokens_->rangePicker()->setFormatter(&filetools::MaskRangeToken);
+    tokens_->setValueProvider([this](const fm::ui::TokenPalette::Item& Item) -> QString {
+        if (sampleEntry_.path_.isEmpty()) return {};
+        if (Item.raw) return Item.body == QStringLiteral("[[") ? QStringLiteral("[") : QStringLiteral("]");
+        filetools::MaskRow Row; Row.entry_ = &sampleEntry_;
+        const auto Name = Leaf(sampleEntry_.path_); const auto Dot = sampleEntry_.directory_ ? -1 : Name.lastIndexOf('.');
+        Row.stem_ = Dot >= 0 ? Name.left(Dot) : Name; Row.extension_ = Dot >= 0 ? Name.mid(Dot + 1) : QString();
+        return filetools::EvaluateTokenText(Item.body, Row, sampleEnvironment_);
+    });
     columns_->addWidget(tokenPanel_);
-    connect(tokens_, &rename::TokenPalette::insertRequested, this, [this](const QString& Body, bool Raw, bool Stay) {
+    connect(tokens_, &fm::ui::TokenPalette::insertRequested, this, [this](const QString& Body, bool Raw, bool Stay) {
         auto* Target = lastInput_ ? lastInput_.data() : mask_;
         auto* From = QApplication::focusWidget();
-        Target->InsertToken(Body, Raw);
+        Target->insertToken(Body, Raw);
         if (Stay && From) From->setFocus(Qt::OtherFocusReason);
     });
 }
@@ -563,18 +651,20 @@ void BatchRenameDialog::buildHeader() {
         if (!Rule.find_.isEmpty() && !Finds.contains(Rule.find_)) Finds.append(Rule.find_);
         if (!Rule.replace_.isEmpty() && !Replaces.contains(Rule.replace_)) Replaces.append(Rule.replace_);
     }
-    mask_->SetRecent(Names); extension_->SetRecent(Extensions); find_->SetRecent(Finds); replace_->SetRecent(Replaces);
+    mask_->setRecent(Names); extension_->setRecent(Extensions); find_->setRecent(Finds); replace_->setRecent(Replaces);
 }
 
 void BatchRenameDialog::setupTabOrder() {
     QList<QWidget*> Header{preset_, presetMenu_, tokenToggle_};
     QList<QWidget*> Mask{mask_, extension_, recent_, fix_};
     QList<QWidget*> Rules{find_, replace_, regex_, sensitive_, includeExtension_, firstOnly_};
-    Rules += rename::Segments(nameCase_); Rules += rename::Segments(extensionCase_);
+    for (auto* Button : nameCase_->segmentButtons()) Rules.append(Button);
+    for (auto* Button : extensionCase_->segmentButtons()) Rules.append(Button);
     Rules += QList<QWidget*>{start_, step_, digits_, counterOrder_, pairs_, dateSource_, dateFallback_, dateOffset_, date_};
-    QList<QWidget*> Preview = rename::Segments(filter_); Preview.append(nextError_); Preview += rename::Segments(modes_);
+    QList<QWidget*> Preview; for (auto* Button : filter_->segmentButtons()) Preview.append(Button);
+    Preview.append(nextError_); for (auto* Button : modes_->segmentButtons()) Preview.append(Button);
     Preview += QList<QWidget*>{orderButton_, comparison_, nameList_};
-    QList<QWidget*> Tokens{tokens_->Filter(), tokens_->Tree(), tokens_->Range(), tokens_->FromEnd(), tokens_->InsertRange()};
+    QList<QWidget*> Tokens{tokens_->filterEdit(), tokens_->tokenTree(), tokens_->rangePicker(), tokens_->fromEndBox(), tokens_->insertButton()};
     QList<QWidget*> Footer{undoButton_, redoButton_, historyButton_, conflict_, background_, AcceptButton(), CancelButton()};
     zones_ = {Header, Mask, Rules, Preview, Tokens, Footer};
     const auto Chain = Mask + Rules + Preview + Tokens + Footer + Header;
@@ -710,7 +800,7 @@ filetools::Rules BatchRenameDialog::rules() const {
 void BatchRenameDialog::preview() {
     planReady_ = false;
     if (applying_ || !ready_ || busy_ || metadataLoading_) return;
-    const bool Exif = !archive_ && (mask_->Program().UsesExif() || extension_->Program().UsesExif() || find_->Program().UsesExif() || replace_->Program().UsesExif());
+    const bool Exif = !archive_ && (programOf(mask_).UsesExif() || programOf(extension_).UsesExif() || programOf(find_).UsesExif() || programOf(replace_).UsesExif());
     if (Exif && !exifUsed_) { exifUsed_ = true; loadDates(); return; }
     exifUsed_ = Exif;
     allowExecute_ = true; ++generation_; planStop_.request_stop(); planStop_ = std::stop_source{}; SetAcceptEnabled(false);
@@ -719,13 +809,13 @@ void BatchRenameDialog::preview() {
 }
 
 void BatchRenameDialog::applyPlan(QList<RenameRow> Rows) {
-    const int Keep = comparison_->CurrentSource();
+    const int Keep = comparison_->currentKey();
     plan_ = std::move(Rows);
     planRow_.fill(-1, sources_.size());
     for (int I = 0; I < plan_.size(); ++I) if (plan_[I].sourceIndex_ >= 0 && plan_[I].sourceIndex_ < planRow_.size()) planRow_[plan_[I].sourceIndex_] = I;
     int Changes = 0, Errors = 0, Unchanged = 0, Warnings = 0, Excluded = 0, Skipped = 0, Numbered = 0;
     for (const auto& Row : plan_) {
-        if (PreviewModel::IsError(Row)) ++Errors;
+        if (IsErrorRow(Row)) ++Errors;
         else if (Row.status_ == RenameStatus::Ok) ++Changes;
         else if (Row.status_ == RenameStatus::Unchanged) ++Unchanged;
         else if (Row.status_ == RenameStatus::Excluded) ++Excluded;
@@ -740,12 +830,11 @@ void BatchRenameDialog::applyPlan(QList<RenameRow> Rows) {
     if (Skipped) Text += tr(" · 건너뜀 %1").arg(Skipped);
     if (Numbered) Text += tr(" · 번호 붙임 %1").arg(Numbered);
     static_cast<hc::qt::ElidedLabel*>(summary_)->SetText(Text);
-    auto* Model = comparison_->Model();
-    Model->SetDateSource(dateSource_->currentIndex(), dateOffset_->value()); Model->SetRows(plan_);
+    auto* Model = comparison_->planModel(); showRows();
     const QStringList Chips{tr("전체 %1"), tr("변경 %1"), tr("오류 %1"), tr("경고 %1"), tr("변경 없음 %1")};
-    for (int I = 0; I < Chips.size(); ++I) if (auto* Button = filter_->button(I)) Button->setText(Chips[I].arg(Model->Count(PreviewModel::Filter(I))));
-    if (Keep >= 0 && Model->RowOfSource(Keep) >= 0) comparison_->SelectSource(Keep, false);
-    else if (Model->rowCount()) comparison_->SelectSource(Model->At(0)->sourceIndex_, false);
+    for (int I = 0; I < Chips.size(); ++I) if (auto* Button = filter_->button(I)) Button->setText(Chips[I].arg(Model->count(PreviewModel::Filter(I))));
+    if (Keep >= 0 && Model->rowOfKey(Keep) >= 0) comparison_->selectKey(Keep, false);
+    else if (Model->rowCount()) comparison_->selectKey(Model->rowAt(0)->key, false);
     nextError_->setEnabled(Errors + Skipped > 0);
     SetAcceptEnabled(allowExecute_ && Changes > 0 && !Errors);
     if (allowExecute_) SetMessage(Errors ? tr("충돌·오류 %1개 때문에 실행할 수 없습니다. F8로 찾아 고치거나 처리 방식을 바꾸세요.").arg(Errors) : QString(), Errors > 0);
@@ -757,7 +846,7 @@ bool BatchRenameDialog::eventFilter(QObject* Watched, QEvent* Event) {
     if (Watched == description_ && Event->type() == QEvent::MouseButtonPress) {
         // Next error of the field the line describes; the cursor goes to it.
         auto* Field = fixField_ ? fixField_.data() : (lastInput_ ? lastInput_.data() : mask_);
-        const auto& Diagnostics = Field->Program().Diagnostics();
+        const auto& Diagnostics = programOf(Field).Diagnostics();
         if (!Diagnostics.isEmpty()) {
             diagnosticAt_ = (diagnosticAt_ + 1) % int(Diagnostics.size());
             Field->setFocus(Qt::OtherFocusReason); Field->setCursorPosition(Diagnostics[diagnosticAt_].begin_);
@@ -781,7 +870,7 @@ void BatchRenameDialog::updateDescription() {
     auto* Focus = lastInput_ ? lastInput_.data() : mask_;
     QList<MaskEdit*> Fields{Focus}; for (auto* Field : {mask_, extension_, find_, replace_}) if (Field != Focus) Fields.append(Field);
     for (auto* Field : Fields) {
-        const auto& Diagnostics = Field->Program().Diagnostics();
+        const auto& Diagnostics = programOf(Field).Diagnostics();
         if (Diagnostics.isEmpty() || (Field != Focus && !Diagnostics.first().error_)) continue;
         const auto& First = Diagnostics.first();
         QString Text = tr("%1 %2번째 글자: %3").arg(Where(Field)).arg(First.begin_ + 1).arg(First.message_);
@@ -795,13 +884,13 @@ void BatchRenameDialog::updateDescription() {
         return;
     }
     description_->unsetCursor(); description_->setToolTip({}); diagnosticAt_ = 0;
-    if (Focus->hasFocus()) if (const auto Hint = Focus->FunctionHint(); !Hint.isEmpty()) { description_->setText(Hint.toHtmlEscaped()); return; }
-    if (const auto* Found = planRowOf(comparison_->CurrentSource())) {
+    if (Focus->hasFocus()) if (const auto Hint = filetools::MaskFunctionHint(Focus->text(), Focus->cursorPosition()); !Hint.isEmpty()) { description_->setText(Hint.toHtmlEscaped()); return; }
+    if (const auto* Found = planRowOf(comparison_->currentKey())) {
         const auto& Row = *Found;
         QString Html = QStringLiteral("%1 → %2").arg(Leaf(Row.source_.path_).toHtmlEscaped(),
             Row.status_ == RenameStatus::Skipped || Row.status_ == RenameStatus::Excluded ? Leaf(Row.source_.path_).toHtmlEscaped() : PartsHtml(Row));
         QStringList Notes; if (!Row.error_.isEmpty()) Notes.append(Row.error_); Notes += Row.warnings_;
-        if (!Notes.isEmpty()) Html += QStringLiteral(" · <span style=\"color:%1\">%2</span>").arg(fm::style::ThemeManager::instance().colors()[PreviewModel::IsError(Row) ? fm::style::Token::Danger : fm::style::Token::Warn].name(), Notes.join(QStringLiteral(" · ")).toHtmlEscaped());
+        if (!Notes.isEmpty()) Html += QStringLiteral(" · <span style=\"color:%1\">%2</span>").arg(fm::style::ThemeManager::instance().colors()[IsErrorRow(Row) ? fm::style::Token::Danger : fm::style::Token::Warn].name(), Notes.join(QStringLiteral(" · ")).toHtmlEscaped());
         description_->setText(Html); return;
     }
     description_->setText(tr("[ 를 입력하면 토큰 목록이 열립니다 (Ctrl+Space). 토큰 패널에서 고르면 마지막 입력 칸에 들어갑니다.").toHtmlEscaped());
@@ -809,15 +898,24 @@ void BatchRenameDialog::updateDescription() {
 
 void BatchRenameDialog::updateTokens() {
     if (!tokenPanel_->isVisible() || sources_.isEmpty()) return;
-    const int Source = comparison_->CurrentSource();
+    const int Source = comparison_->currentKey();
     const auto& Entry = Source >= 0 && Source < sources_.size() ? sources_[Source] : sources_.first();
     const auto R = rules(); filetools::MaskEnvironment Environment;
-    const QFileInfo File(Entry.path_); auto Dir = File.dir();
-    Environment.parentName_ = Dir.dirName(); if (Dir.cdUp()) Environment.grandName_ = Dir.dirName();
+    const auto Dir = QFileInfo(Entry.path_).dir();
+    Environment.parentName_ = Dir.dirName(); if (!Dir.isRoot()) Environment.grandName_ = QDir(QFileInfo(Dir.path()).path()).dirName();
     Environment.start_ = R.start_; Environment.step_ = R.step_; Environment.digits_ = R.digits_; Environment.counterCount_ = qMax(1, int(sources_.size()));
     Environment.dateSource_ = R.dateSource_; Environment.dateFallback_ = R.dateFallback_; Environment.offsetSeconds_ = R.dateOffsetSeconds_;
     Environment.dateFormat_ = R.dateFormat_.isEmpty() ? QStringLiteral("yyyy-MM-dd") : R.dateFormat_;
-    tokens_->SetSample(Entry, Environment, stemLengths_);
+    // Plans and selection changes land here often; recompute the ~45 values only when the sample changed.
+    const auto Key = QStringList{Entry.path_, QString::number(Entry.captured_.toMSecsSinceEpoch()), QString::number(Entry.modified_.toMSecsSinceEpoch()),
+        Entry.cameraModel_, Entry.lensModel_, Environment.parentName_, Environment.grandName_, Environment.dateFormat_,
+        QStringLiteral("%1/%2/%3/%4/%5/%6/%7/%8").arg(Environment.start_).arg(Environment.step_).arg(Environment.digits_).arg(Environment.counterCount_)
+            .arg(Environment.dateSource_).arg(Environment.dateFallback_).arg(Environment.offsetSeconds_).arg(stemLengths_.size())}.join(QChar(0x1f));
+    if (Key == sampleKey_) return;
+    sampleKey_ = Key; sampleEntry_ = Entry; sampleEnvironment_ = Environment;
+    tokens_->refreshValues();
+    const auto Name = Leaf(Entry.path_); const auto Dot = Entry.directory_ ? -1 : Name.lastIndexOf('.');
+    tokens_->rangePicker()->setSample(Dot >= 0 ? Name.left(Dot) : Name, stemLengths_);
 }
 
 void BatchRenameDialog::reloadPresets(const QString& Select) {
@@ -876,8 +974,8 @@ bool BatchRenameDialog::ApplyStartRules() {
 void BatchRenameDialog::applyRules(const filetools::Rules& R) {
     {
         const QScopedValueRollback Guard(applying_, true);
-        mask_->ReplaceAll(R.name_); extension_->ReplaceAll(R.extension_);
-        regex_->setChecked(R.regex_); find_->ReplaceAll(R.find_); replace_->ReplaceAll(R.replace_);
+        mask_->replaceAll(R.name_); extension_->replaceAll(R.extension_);
+        regex_->setChecked(R.regex_); find_->replaceAll(R.find_); replace_->replaceAll(R.replace_);
         sensitive_->setChecked(R.caseSensitive_); includeExtension_->setChecked(R.includeExtension_); firstOnly_->setChecked(R.firstOnly_);
         nameCase_->setCurrentIndex(R.nameCase_); extensionCase_->setCurrentIndex(R.extensionCase_);
         start_->setValue(R.start_); step_->setValue(R.step_); digits_->setValue(R.digits_); counterOrder_->setCurrentIndex(R.counterOrder_); pairs_->setChecked(R.pairs_);
@@ -899,6 +997,39 @@ void BatchRenameDialog::rememberRules() {
     All["renameRecent"] = History; Store.Put(hc::settings::Section::Options, All);
 }
 
+void BatchRenameDialog::compileField(MaskEdit* Field) {
+    const bool Find = Field == find_, Replace = Field == replace_, Regex = regex_->isChecked();
+    auto& Program = programs_[Field];
+    // Find with regex is a plain regular expression: no mask, no completion. Replace with regex takes $n groups.
+    Program = Find && Regex ? filetools::MaskProgram{} : filetools::CompileMask(Field->text(), {Replace && Regex, Find});
+    QList<MaskEdit::Span> Spans;
+    for (const auto& Span : Program.Spans()) Spans.append({Span.begin_, Span.length_, ToneOf(Span.group_)});
+    Field->setSpans(Spans);
+    Field->setCompletions(Find && Regex ? QList<MaskEdit::Completion>{} : Completions(Find));
+    QString First; for (const auto& Diagnostic : Program.Diagnostics()) if (Diagnostic.error_) { First = Diagnostic.message_; break; }
+    Field->setAccessibleDescription(First);
+}
+const filetools::MaskProgram& BatchRenameDialog::programOf(const MaskEdit* Field) const {
+    static const filetools::MaskProgram Empty;
+    const auto Found = programs_.constFind(Field); return Found == programs_.cend() ? Empty : *Found;
+}
+void BatchRenameDialog::showRows() {
+    auto* Model = comparison_->planModel();
+    const int Source = dateSource_->currentIndex(), Offset = dateOffset_->value();
+    Model->setDateTitle(Source == 1 ? tr("촬영 날짜") : Source == 2 ? tr("만든 날짜") : tr("수정 날짜"));
+    QList<PreviewRow> Rows; Rows.reserve(plan_.size());
+    for (const auto& Row : plan_) {
+        PreviewRow Item; Item.key = Row.sourceIndex_; Item.original = Leaf(Row.source_.path_); Item.proposed = Leaf(Row.target_);
+        Item.state = Row.status_ == RenameStatus::Ok ? PreviewRow::State::Changed : Row.status_ == RenameStatus::Unchanged ? PreviewRow::State::Unchanged
+                   : Row.status_ == RenameStatus::Excluded ? PreviewRow::State::Excluded : Row.status_ == RenameStatus::Skipped ? PreviewRow::State::Skipped : PreviewRow::State::Error;
+        Item.warning = !Row.warnings_.isEmpty(); Item.manual = Row.manual_; Item.directory = Row.source_.directory_;
+        Item.size = Row.source_.directory_ ? -1 : qint64(Row.source_.size_);
+        const auto& E = Row.source_; const auto& Date = Source == 1 ? E.captured_ : Source == 2 ? E.created_ : E.modified_;
+        if (Date.isValid()) Item.date = Date.addSecs(Offset);
+        Rows.append(std::move(Item));
+    }
+    Model->setRows(std::move(Rows));
+}
 const RenameRow* BatchRenameDialog::planRowOf(int Source) const {
     const int Row = Source >= 0 && Source < planRow_.size() ? planRow_[Source] : -1;
     return Row >= 0 && Row < plan_.size() ? &plan_[Row] : nullptr;
@@ -918,12 +1049,12 @@ void BatchRenameDialog::moveRow(int Source, int Delta) {
     setCounterOrder(int(filetools::CounterOrder::Manual));
 }
 void BatchRenameDialog::nextError(int Direction) {
-    auto* Model = comparison_->Model(); const int Rows = Model->rowCount(); if (!Rows) return;
+    auto* Model = comparison_->planModel(); const int Rows = Model->rowCount(); if (!Rows) return;
     const int Start = comparison_->currentIndex().isValid() ? comparison_->currentIndex().row() : (Direction > 0 ? -1 : Rows);
     for (int Step = 1; Step <= Rows; ++Step) {
         const int Row = ((Start + Direction * Step) % Rows + Rows) % Rows;
-        const auto* Item = Model->At(Row);
-        if (Item && (PreviewModel::IsError(*Item) || Item->status_ == RenameStatus::Skipped)) { comparison_->SelectSource(Item->sourceIndex_); return; }
+        const auto* Item = Model->rowAt(Row);
+        if (Item && (Item->state == PreviewRow::State::Error || Item->state == PreviewRow::State::Skipped)) { comparison_->selectKey(Item->key); return; }
     }
     SetMessage(tr("오류가 있는 행이 없습니다."));
 }
@@ -936,13 +1067,17 @@ void BatchRenameDialog::exampleEdit(int Source, const QString& Name, int Mode) {
     if (!Extension.isEmpty() && !Name.endsWith('.' + Extension, Qt::CaseInsensitive)) { Pin(tr("확장자를 바꾸는 편집은 이 행만 적용했습니다.")); return; }
     const auto Derived = filetools::DeriveExampleRule(rules(), *Row, Name, Mode == 1);
     if (!Derived.ok_) { Pin(tr("모든 행 규칙으로 만들 수 없어 이 행만 직접 입력했습니다: %1").arg(Derived.message_)); return; }
-    if (Derived.mask_) mask_->ReplaceAll(Derived.name_);
-    else { regex_->setChecked(true); find_->ReplaceAll(Derived.find_); replace_->ReplaceAll(Derived.replace_); }
+    if (Derived.mask_) mask_->replaceAll(Derived.name_);
+    else { regex_->setChecked(true); find_->replaceAll(Derived.find_); replace_->replaceAll(Derived.replace_); }
     SetMessage(Derived.message_);
 }
 void BatchRenameDialog::showNameListMenu() {
-    QMenu Menu(this); Menu.setObjectName("hc.rename.nameListMenu"); auto* Model = comparison_->Model();
-    const auto Visible = [Model] { QList<const RenameRow*> Rows; for (int I = 0; I < Model->rowCount(); ++I) Rows.append(Model->At(I)); return Rows; };
+    QMenu Menu(this); Menu.setObjectName("hc.rename.nameListMenu"); auto* Model = comparison_->planModel();
+    const auto Visible = [this, Model] {
+        QList<const RenameRow*> Rows;
+        for (int I = 0; I < Model->rowCount(); ++I) if (const auto* Row = planRowOf(Model->rowAt(I)->key)) Rows.append(Row);
+        return Rows;
+    };
     auto* CopyOriginal = Menu.addAction(tr("원래 이름 복사(&O)")); CopyOriginal->setObjectName("hc.rename.copyOriginal");
     auto* CopyNew = Menu.addAction(tr("새 이름 복사(&N)")); CopyNew->setObjectName("hc.rename.copyNew");
     Menu.addSeparator();
@@ -981,9 +1116,9 @@ void BatchRenameDialog::editAffixes() {
     if (Editor.exec() != QDialog::Accepted) { nameList_->setFocus(Qt::OtherFocusReason); return; }
     const auto Split = [](const QString& Text) { auto Lines = Text.split('\n'); if (!Lines.isEmpty() && Lines.last().isEmpty()) Lines.removeLast(); return Lines; };
     const auto Before = Split(Prefix->toPlainText()), After = Split(Suffix->toPlainText());
-    auto* Model = comparison_->Model(); int Position = 0;
+    auto* Model = comparison_->planModel(); int Position = 0;
     for (int I = 0; I < Model->rowCount(); ++I) {
-        const auto* Row = Model->At(I); if (!Row || Row->status_ == RenameStatus::Excluded) continue;
+        const auto* Row = planRowOf(Model->rowAt(I)->key); if (!Row || Row->status_ == RenameStatus::Excluded) continue;
         const auto A = Before.isEmpty() ? QString() : Before[Position % Before.size()], B = After.isEmpty() ? QString() : After[Position % After.size()];
         if (A.isEmpty() && B.isEmpty()) affix_.remove(Row->sourceIndex_); else affix_[Row->sourceIndex_] = {A, B};
         ++Position;
@@ -1102,7 +1237,10 @@ void BatchRenameDialog::finish(const filetools::BatchResult& Result, const QList
                 RenameRow Row{Plan[I].source_, Result.current_[I].path_, tr("복구 결과 · 실제 경로: %1").arg(QDir::toNativeSeparators(Result.current_[I].path_))};
                 Row.status_ = RenameStatus::Error; Row.sourceIndex_ = Plan[I].sourceIndex_; Row.nameParts_ = {{Leaf(Result.current_[I].path_), filetools::MaskGroup::Literal}}; Rows.append(Row);
             }
-            comparison_->Model()->SetRows(Rows);
+            // Show where each file really is; nothing runs until the dialog is reopened (controls stay off).
+            plan_ = Rows; planRow_.fill(-1, sources_.size());
+            for (int I = 0; I < plan_.size(); ++I) if (plan_[I].sourceIndex_ >= 0 && plan_[I].sourceIndex_ < planRow_.size()) planRow_[plan_[I].sourceIndex_] = I;
+            showRows();
         }
     }
     undoButton_->setEnabled(!undo_.isEmpty() && !undone_); redoButton_->setEnabled(!undo_.isEmpty() && undone_); if (onChanged_) onChanged_();
