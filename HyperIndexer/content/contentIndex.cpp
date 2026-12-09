@@ -213,43 +213,90 @@ namespace hc::index
         return Insert && sqlite3_bind_int64(Insert.get(), 1, Id) == SQLITE_OK && Bind(Insert.get(), 2, Text.normalized(QString::NormalizationForm_C).toCaseFolded().toUtf8())
             && sqlite3_step(Insert.get()) == SQLITE_DONE;
     }
+    SearchPage ContentSnapshot::Page(quint32 Offset, quint32 Limit) const
+    {
+        SearchPage Result{total_};
+        const auto End = std::min<quint64>(rows_.size(), quint64(Offset) + Limit);
+        for (auto I = quint64(Offset); I < End; ++I) {
+            const auto& Row = rows_[I];
+            const auto EndOfPath = I + 1 < rows_.size() ? rows_[I + 1].offset_ : paths_.size();
+            Result.rows_.append({QString::fromUtf8(QByteArrayView(paths_).sliced(Row.offset_, EndOfPath - Row.offset_)),
+                Row.size_, Row.modified_, FILE_ATTRIBUTE_NORMAL});
+        }
+        return Result;
+    }
+
     std::optional<SearchPage> ContentIndex::Search(const SearchRequest& Request, const std::atomic_bool& Cancel) const
     {
         SearchPage Page;
-        if (!ready_ || Cancel) return {};
+        qsizetype Retained = 0;
+        if (!search(Request, Cancel, Page.total_, Page.revision_, [&](const QString& Path, QByteArrayView, quint64 Size, quint64 Modified) {
+            Retained += sizeof(SearchRow) + Path.size() * sizeof(QChar);
+            if (Retained > 32 * 1024 * 1024) return false;
+            Page.rows_.append({Path, Size, Modified, FILE_ATTRIBUTE_NORMAL});
+            return true;
+        })) return {};
+        return Page;
+    }
+
+    std::optional<ContentSnapshot> ContentIndex::Snapshot(const SearchRequest& Request, const std::atomic_bool& Cancel) const
+    {
+        auto All = Request;
+        All.offset_ = 0;
+        All.limit_ = 200000;
+        All.revision_ = 0;
+        ContentSnapshot Result;
+        quint64 Revision = 0;
+        if (!search(All, Cancel, Result.total_, Revision, [&](const QString&, QByteArrayView Path, quint64 Size, quint64 Modified) {
+            if (Result.paths_.size() + Path.size() + (Result.rows_.size() + 1) * sizeof(ContentSnapshot::Row) > 32 * 1024 * 1024) return false;
+            Result.rows_.push_back({Size, Modified, quint32(Result.paths_.size())});
+            Result.paths_.append(Path);
+            return true;
+        }) || Result.rows_.size() != Result.total_) return {};
+        return Result;
+    }
+
+    bool ContentIndex::search(const SearchRequest& Request, const std::atomic_bool& Cancel, quint64& Total, quint64& Revision,
+        const std::function<bool(const QString&, QByteArrayView, quint64, quint64)>& Append) const
+    {
+        if (!ready_ || Cancel) return false;
         auto Db = Open(dbPath_, false);
-        if (!Db) return {};
+        if (!Db) return false;
         sqlite3_progress_handler(Db.get(), 512, [](void* State) { return static_cast<const std::atomic_bool*>(State)->load() ? 1 : 0; }, const_cast<std::atomic_bool*>(&Cancel));
         auto Query = Request.text_.normalized(QString::NormalizationForm_C).toCaseFolded();
         const bool Start = Query.startsWith("startwith:"), End = Query.startsWith("endwith:");
         if (Start || End) Query.remove(0, Query.indexOf(':') + 1);
-        if (Query.size() < 2) return {};
+        if (Query.size() < 2) return false;
         auto Pattern = quickfind::KoreanSearchPattern(Query, "contains");
         if (Start) Pattern = QStringLiteral("(?<![^\\s\\p{P}])(?:") + Pattern + ')';
         if (End) Pattern = "(?:" + Pattern + QStringLiteral(")(?![^\\s\\p{P}])");
-        const QRegularExpression Match(Pattern);
-        auto Find = Prepare(Db.get(), "SELECT d.path,d.size,d.mtime,t.body FROM terms t JOIN docs d ON d.id=t.rowid WHERE terms MATCH ?1 ORDER BY d.path");
-        auto Phrase = Query;
-        Phrase.replace('"', "\"\"");
-        if (!Find || !Bind(Find.get(), 1, ('"' + Phrase + '"').toUtf8())) return {};
-        Page.revision_ = revision_;
-        if (Request.revision_ && Page.revision_ != Request.revision_) return {};
         const bool Mixed = std::any_of(Query.begin(), Query.end(), [](QChar C) { return quickfind::ChoseongIndex(C) >= 0; })
             && std::any_of(Query.begin(), Query.end(), [](QChar C) { return C.unicode() >= 0xac00 && C.unicode() <= 0xd7a3; });
+        const bool CheckBody = Start || End || Mixed;
+        const QRegularExpression Match(CheckBody ? Pattern : QString{});
+        auto Find = Prepare(Db.get(), CheckBody
+            ? "SELECT d.path,d.size,d.mtime,t.body FROM terms t JOIN docs d ON d.id=t.rowid WHERE terms MATCH ?1 ORDER BY d.path"
+            : "SELECT d.path,d.size,d.mtime FROM terms t JOIN docs d ON d.id=t.rowid WHERE terms MATCH ?1 ORDER BY d.path");
+        auto Phrase = Query;
+        Phrase.replace('"', "\"\"");
+        if (!Find || !Bind(Find.get(), 1, ('"' + Phrase + '"').toUtf8())) return false;
+        Revision = revision_;
+        if (Request.revision_ && Revision != Request.revision_) return false;
+        const auto Scope = QDir::fromNativeSeparators(Request.scope_);
         int Result;
-        qsizetype RetainedBytes = 0;
         while ((Result = sqlite3_step(Find.get())) == SQLITE_ROW) {
-            if (Cancel) return {};
-            const auto Path = Field(Find.get(), 0);
-            if ((!Request.scope_.isEmpty() && !WithinFolder(Path, QDir::fromNativeSeparators(Request.scope_))) || !includes(Path)) continue;
-            if ((Start || End || Mixed) && !Match.match(Field(Find.get(), 3)).hasMatch()) continue;
-            if (Page.total_++ < Request.offset_ || Page.rows_.size() >= Request.limit_) continue;
-            RetainedBytes += sizeof(SearchRow) + Path.size() * sizeof(QChar);
-            if (RetainedBytes > 32 * 1024 * 1024) return {};
+            if (Cancel) return false;
+            const auto* Bytes = reinterpret_cast<const char*>(sqlite3_column_text(Find.get(), 0));
+            const QByteArrayView Utf8(Bytes, sqlite3_column_bytes(Find.get(), 0));
+            const auto Path = QString::fromUtf8(Utf8);
+            if ((!Scope.isEmpty() && !WithinFolder(Path, Scope)) || !includes(Path)) continue;
+            if (CheckBody && !Match.match(Field(Find.get(), 3)).hasMatch()) continue;
+            const auto Position = Total++;
+            if (Position < Request.offset_ || Position - Request.offset_ >= Request.limit_) continue;
             const auto Modified = sqlite3_column_int64(Find.get(), 2);
-            Page.rows_.append({Path, quint64(sqlite3_column_int64(Find.get(), 1)), quint64(Modified + 11644473600000LL) * 10000, FILE_ATTRIBUTE_NORMAL});
+            if (!Append(Path, Utf8, quint64(sqlite3_column_int64(Find.get(), 1)), quint64(Modified + 11644473600000LL) * 10000)) return false;
         }
-        return Result == SQLITE_DONE ? std::optional(std::move(Page)) : std::nullopt;
+        return Result == SQLITE_DONE;
     }
     QJsonObject ContentIndex::Status() const
     {

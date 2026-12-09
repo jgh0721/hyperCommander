@@ -9,7 +9,7 @@ namespace hc::index
     {
     public:
         ScopeRules(const QStringList& Rules, bool Hidden, unsigned Threads)
-            : hidden_(Hidden), threads_(Threads == 0 ? 16 : Threads)
+            : hidden_(Hidden), threads_(Threads == 0 ? 4 : Threads)
         {
             for (const auto& Value : Rules) {
                 auto Pattern = QDir::fromNativeSeparators(Value.trimmed());

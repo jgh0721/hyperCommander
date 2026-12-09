@@ -73,13 +73,27 @@ namespace hc::index
             if (incomplete(I)) Tree.incomplete_.push_back(Remap[I]);
             if (!Append(name(I), Parent == VolumeRoot ? VolumeRoot : Remap[Parent], id(I), Attributes(I), sizes_[I], modified_[I])) return false;
         }
+        const auto AppendChange = [&](FileKey Key, const SearchRow& Row) {
+            const auto Parent = Folders.constFind(QFileInfo(Row.path_).path());
+            if (Parent == Folders.cend()) return false;
+            const auto RowId = quint32(Tree.entries_.size());
+            if (!Append(order::Leaf(Row.path_).toUtf8(), Parent.value(), Key, Row.attributes_, Row.size_, Row.modified_)) return false;
+            if (Row.attributes_ & FILE_ATTRIBUTE_DIRECTORY) Folders.insert(Row.path_, RowId);
+            return true;
+        };
+        std::vector<std::pair<FileKey, const SearchRow*>> Directories;
         for (auto It = Changes.cbegin(); It != Changes.cend(); ++It) {
             if (Stop) return false;
-            if (!It.value()) continue;
-            const auto& Row = *It.value();
-            const auto Parent = Folders.constFind(QFileInfo(Row.path_).path());
-            if (Parent == Folders.cend() || (Row.attributes_ & FILE_ATTRIBUTE_DIRECTORY)) return false;
-            if (!Append(order::Leaf(Row.path_).toUtf8(), Parent.value(), It.key(), Row.attributes_, Row.size_, Row.modified_)) return false;
+            if (It.value() && (It.value()->attributes_ & FILE_ATTRIBUTE_DIRECTORY)) Directories.emplace_back(It.key(), &*It.value());
+        }
+        std::sort(Directories.begin(), Directories.end(), [](const auto& A, const auto& B) {
+            return order::Parent(A.second->path_, B.second->path_) < 0;
+        });
+        for (const auto& [Key, Row] : Directories)
+            if (Stop || !AppendChange(Key, *Row)) return false;
+        for (auto It = Changes.cbegin(); It != Changes.cend(); ++It) {
+            if (Stop) return false;
+            if (It.value() && !(It.value()->attributes_ & FILE_ATTRIBUTE_DIRECTORY) && !AppendChange(It.key(), *It.value())) return false;
         }
         return Pack(root_, Destination, Tree, Stop, collector_);
     }
@@ -122,9 +136,9 @@ namespace hc::index
             return ParentPaths.insert(Parent, Parts.join('/')).value();
         };
         // Assign one rank per parent directory so sorting files compares only integer keys.
-        std::vector<quint32> DirectoryIds = Parents;
-        std::sort(DirectoryIds.begin(), DirectoryIds.end());
-        DirectoryIds.erase(std::unique(DirectoryIds.begin(), DirectoryIds.end()), DirectoryIds.end());
+        std::vector<quint32> DirectoryIds;
+        for (quint32 I = 0; I < Count; ++I)
+            if (Attrs[I] & FILE_ATTRIBUTE_DIRECTORY) DirectoryIds.push_back(I);
         for (const auto P : DirectoryIds) ParentPath(P);
         std::sort(DirectoryIds.begin(), DirectoryIds.end(), [&](quint32 A, quint32 B) {
             return order::Parent(ParentPaths.value(A), ParentPaths.value(B)) < 0;
@@ -151,9 +165,24 @@ namespace hc::index
             return QByteArrayView(Tree.names_).sliced(Offsets[A], Offsets[A + 1] - Offsets[A] - 1)
                 < QByteArrayView(Tree.names_).sliced(Offsets[B], Offsets[B + 1] - Offsets[B] - 1);
         });
-        auto ByPath = ByName;
-        std::stable_sort(ByPath.begin(), ByPath.end(), [&](quint32 A, quint32 B) { return Rank(A) < Rank(B); });
+        std::vector<quint32> ByPath(Count);
+        {
+            // Group by parent rank while retaining the name order inside each directory.
+            std::vector<quint32> Next(DirectoryIds.size() + 1);
+            for (const auto Parent : Parents) ++Next[Parent == VolumeRoot ? 0u : DirectoryRank[Parent]];
+            quint32 Offset = 0;
+            for (auto& Length : Next) {
+                const auto End = Offset + Length;
+                Length = Offset;
+                Offset = End;
+            }
+            for (const auto I : ByName) ByPath[Next[Rank(I)]++] = I;
+        }
         ParentPaths.clear();
+        Keys.clear();
+        std::vector<quint64>().swap(KeyOffsets);
+        std::vector<quint32>().swap(DirectoryRank);
+        std::vector<quint32>().swap(DirectoryIds);
         auto BySize = ByName, ByModified = ByName;
         std::stable_sort(BySize.begin(), BySize.end(), [&](quint32 A, quint32 B) { return Sizes[A] < Sizes[B]; });
         std::stable_sort(ByModified.begin(), ByModified.end(), [&](quint32 A, quint32 B) { return Modified[A] < Modified[B]; });
@@ -191,6 +220,9 @@ namespace hc::index
             if (Folder) DirectoryBits.setBit(I);
             if ((I + 1) % GramBlockSize == 0 || I + 1 == Count) Grams.FinishBlock(quint32(I / GramBlockSize));
         }
+        Previous = {};
+        Tree.names_.clear();
+        std::vector<quint32>().swap(Offsets);
         RunStarts.push_back(quint32(Count));
         RunOffsets.push_back(quint32(Names.size()));
         const auto High = Count ? Ids.front().high_ : 0;
@@ -204,6 +236,8 @@ namespace hc::index
                 Trees.push_back(FolderSizes[I]);
             }
         }
+        std::vector<quint64>().swap(FolderSizes);
+        std::vector<quint8>().swap(Incomplete);
         QByteArray RowRuns24;
         if (RunStarts.size() <= 0x1000001) {
             RowRuns24.resize(qsizetype(Count) * 3);
@@ -212,12 +246,14 @@ namespace hc::index
                 *Out++ = char(Id); *Out++ = char(Id >> 8); *Out++ = char(Id >> 16);
             }
         }
+        if (!RowRuns24.isEmpty()) std::vector<quint32>().swap(RowRun);
         std::vector<PostingRange> Dict;
         QByteArray Postings;
         if (!Grams.Pack(Dict, Postings)) return false;
         std::vector<quint32> ById(Count);
         std::iota(ById.begin(), ById.end(), 0u);
         std::sort(ById.begin(), ById.end(), [&](quint32 A, quint32 B) { return Ids[A] < Ids[B]; });
+        if (CommonHigh) std::vector<FileKey>().swap(Ids);
         std::vector<quint32> AttrValues;
         std::vector<quint8> AttrCodes;
         QHash<quint32, quint8> AttrMap;
@@ -362,6 +398,23 @@ namespace hc::index
         return Index < parents_.size() ? SearchRow{PathOf(Index), sizes_[Index], modified_[Index], Attributes(Index)} : SearchRow{};
     }
 
+    std::optional<std::vector<quint32>> NameIndex::Subtree(quint32 Root, size_t Limit, const std::atomic_bool& Stop) const
+    {
+        if (Root >= Count() || !Limit || incomplete(Root)) return {};
+        std::vector<quint32> Rows{Root};
+        QBitArray Members(Count() - Root);
+        Members.setBit(0);
+        for (quint32 I = Root + 1; I < Count(); ++I) {
+            if (Stop) return {};
+            const auto Parent = parents_[I];
+            if (Parent < Root || Parent >= I || !Members.testBit(Parent - Root)) continue;
+            if (Rows.size() == Limit || incomplete(I)) return {};
+            Members.setBit(I - Root);
+            Rows.push_back(I);
+        }
+        return Rows;
+    }
+
     std::optional<quint32> NameIndex::Locate(const QString& Path, QBitArray* Matches) const
     {
         const auto Target = CleanPath(Path);
@@ -408,6 +461,11 @@ namespace hc::index
         const auto& Match = Request.match_;
         const auto& Scope = Request.scope_;
         Selection Result;
+        const auto Prefix = Scope.isEmpty() ? QString{} : CleanPath(Scope);
+        const auto Under = [](const QString& Path, const QString& Root) {
+            return !Path.compare(Root, Qt::CaseInsensitive) || Path.startsWith(Root.endsWith('/') ? Root : Root + '/', Qt::CaseInsensitive);
+        };
+        if (!Prefix.isEmpty() && !Under(Prefix, root_) && !Under(root_, Prefix)) return Result;
         Result.base_.resize(Count());
         const bool Syntax = Match == "syntax" || Match == "everything";
         const std::optional<SearchExpression> Expression = Syntax ? std::optional<SearchExpression>(std::in_place, Text, Match == "everything", root_, Request.sdkFlags_) : std::nullopt;
@@ -427,11 +485,6 @@ namespace hc::index
             const auto Dot = Name.lastIndexOf('.');
             return Stem && !(Attributes & FILE_ATTRIBUTE_DIRECTORY) && Dot > 0 ? Matcher.match(Name.left(Dot)).hasMatch() : Matcher.match(Name).hasMatch();
         };
-        const auto Prefix = Scope.isEmpty() ? QString{} : CleanPath(Scope);
-        const auto Under = [](const QString& Path, const QString& Root) {
-            return !Path.compare(Root, Qt::CaseInsensitive) || Path.startsWith(Root.endsWith('/') ? Root : Root + '/', Qt::CaseInsensitive);
-        };
-        if (!Prefix.isEmpty() && !Under(Prefix, root_) && !Under(root_, Prefix)) return Result;
         const auto InScope = [&](const QString& Path) {
             if (Prefix.isEmpty()) return true;
             return Under(Path, Prefix);
@@ -502,11 +555,23 @@ namespace hc::index
         const auto Blocks = Expression ? Expression->CandidateSet([&](const QString& Term, bool KoreanTerm) {
             return CandidateBlocks(Term, KoreanTerm ? QStringLiteral("korean:contains") : QStringLiteral("contains"), dictionary_, postings_, byName_.size());
         }) : CandidateBlocks(Normal, Match, dictionary_, postings_, byName_.size());
-        if (grouped_ && Request.sort_ == SortColumn::Name && (!Expression || Expression->NameGroups()) && Scope.isEmpty() && !Visible) {
-            Result.nameRanks_ = true;
+        if (grouped_ && (!Expression || Expression->NameGroups()) && Scope.isEmpty() && !Visible
+            && (Request.sort_ == SortColumn::Name || !Expression || Expression->GroupPath() < 0)) {
+            Result.nameRanks_ = Request.sort_ == SortColumn::Name;
+            const auto MarkRange = [&](quint32 First, quint32 End) {
+                if (Result.nameRanks_) {
+                    if (End == First + 1) Result.base_.setBit(First);
+                    else Result.base_.fill(true, First, End);
+                } else {
+                    for (auto Rank = First; Rank < End && !Stop; ++Rank) Result.base_.setBit(byName_[Rank]);
+                }
+            };
             if (const auto Folder = Expression ? Expression->DirectoryFilter() : std::nullopt) {
-                Result.base_ = QBitArray::fromBits(directoryBits_.data(), Count());
-                if (!*Folder) Result.base_ = ~Result.base_;
+                auto Directories = QBitArray::fromBits(directoryBits_.data(), Count());
+                if (!*Folder) Directories = ~Directories;
+                if (Result.nameRanks_) Result.base_ = std::move(Directories);
+                else for (quint32 I = 0; I < Count() && !Stop; ++I)
+                    if (Directories.testBit(I)) Result.base_.setBit(byName_[I]);
             } else if (const int Letter = Expression ? Expression->SingleLetter() : -1; Letter >= 0 && !letterMasks_.empty()) {
                 const quint32 Bit = 1u << Letter;
                 for (size_t Run = 0; Run < letterMasks_.size() && !Stop; ++Run) {
@@ -515,8 +580,7 @@ namespace hc::index
                     if (Mask == UINT32_MAX && !Expression->MatchesGroup(runName(quint32(Run)), false)) continue;
                     const auto First = runStarts_[Run], End = runStarts_[Run + 1];
                     if (First >= End || End > Count()) continue;
-                    if (End == First + 1) Result.base_.setBit(First);
-                    else Result.base_.fill(true, First, End);
+                    MarkRange(First, End);
                 }
             } else {
                 const auto PathTerm = Expression ? Expression->GroupPath() : -1;
@@ -606,12 +670,16 @@ namespace hc::index
                 quint32 RequiredLetters = 0;
                 for (const auto Ch : Needle.toLower())
                     if (Ch >= 'a' && Ch <= 'z') RequiredLetters |= 1u << (Ch - 'a');
+                const bool SingleLetter = Needle.size() == 1 && RequiredLetters;
                 const auto MatchesRun = [&](quint32 Run, bool Folder) {
+                    if (AsciiContains && !letterMasks_.empty() && letterMasks_[Run] != UINT32_MAX) {
+                        if ((letterMasks_[Run] & RequiredLetters) != RequiredLetters) return false;
+                        if (SingleLetter) return true;
+                        const auto Bytes = runName(Run);
+                        return Literal.indexIn(QLatin1StringView(Bytes.data(), Bytes.size())) >= 0;
+                    }
                     const auto Bytes = runName(Run);
                     if (Expression) return Expression->MatchesGroup(Bytes, Folder);
-                    if (AsciiContains && !letterMasks_.empty() && letterMasks_[Run] != UINT32_MAX)
-                        return (letterMasks_[Run] & RequiredLetters) == RequiredLetters
-                            && Literal.indexIn(QLatin1StringView(Bytes.data(), Bytes.size())) >= 0;
                     return MatchesName(QString::fromUtf8(Bytes).normalized(QString::NormalizationForm_C),
                         Folder ? FILE_ATTRIBUTE_DIRECTORY : 0);
                 };
@@ -624,7 +692,7 @@ namespace hc::index
                         if (A >= B) continue;
                         const bool Folder = quint8(directoryBits_[A / 8]) & (1u << (A % 8));
                         if (!MatchesRun(quint32(Run), Folder)) continue;
-                        if (PathTerm < 0) Result.base_.fill(true, A, B);
+                        if (PathTerm < 0) MarkRange(A, B);
                         else for (auto Rank = A; Rank < B && !Stop; ++Rank)
                             if (MatchPath(byName_[Rank])) Result.base_.setBit(Rank);
                     }
@@ -638,7 +706,9 @@ namespace hc::index
                     }
                 } else Scan(0, quint32(Count()));
             }
-            if (!Hidden.empty()) {
+            if (!Result.nameRanks_) {
+                for (const auto I : Hidden) if (I < Count()) Result.base_.clearBit(I);
+            } else if (!Hidden.empty()) {
                 QSet<quint32> Runs;
                 for (const auto I : Hidden) if (I < Count()) Runs.insert(runId(I));
                 for (const auto Run : Runs) {

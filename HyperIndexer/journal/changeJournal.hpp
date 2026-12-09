@@ -41,7 +41,7 @@ namespace hc::index
         explicit DeltaFile(QString File) : path_(std::move(File)) {}
         bool Reset(const Checkpoint& Point);
         bool Load(Checkpoint& Point, QList<DeltaRecord>& Records);
-        bool Append(qint64 NextUsn, const QList<DeltaRecord>& Records);
+        bool Append(qint64 NextUsn, const QList<DeltaRecord>& Records, bool IncludesSubtree = false);
     private:
         QString path_;
     };

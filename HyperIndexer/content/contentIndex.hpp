@@ -5,10 +5,23 @@
 #include <QSet>
 #include <atomic>
 #include <mutex>
+#include <functional>
+#include <vector>
 
 struct sqlite3;
 namespace hc::index
 {
+    class ContentSnapshot
+    {
+        struct Row { quint64 size_, modified_; quint32 offset_; };
+        std::vector<Row> rows_;
+        QByteArray paths_;
+        quint64 total_ = 0;
+        friend class ContentIndex;
+    public:
+        SearchPage Page(quint32 Offset, quint32 Limit) const;
+    };
+
     class ContentIndex
     {
     public:
@@ -17,8 +30,11 @@ namespace hc::index
         void Refresh(bool Rebuild = false);
         void Changed(const QStringList& Paths);
         std::optional<SearchPage> Search(const SearchRequest& Request, const std::atomic_bool& Cancel) const;
+        std::optional<ContentSnapshot> Snapshot(const SearchRequest& Request, const std::atomic_bool& Cancel) const;
         QJsonObject Status() const;
     private:
+        bool search(const SearchRequest& Request, const std::atomic_bool& Cancel, quint64& Total, quint64& Revision,
+            const std::function<bool(const QString&, QByteArrayView, quint64, quint64)>& Append) const;
         void schedule();
         void work();
         bool update(sqlite3* Db, const QString& Path, bool Force);

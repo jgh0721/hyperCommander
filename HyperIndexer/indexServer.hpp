@@ -43,7 +43,7 @@ namespace hc::index
             SearchRequest query_;
             quint32 id_;
             NameCursor names_;
-            std::optional<SearchPage> content_;
+            std::optional<ContentSnapshot> content_;
             QByteArray context_;
             bool initialized_ = false;
             std::mutex mutex_;

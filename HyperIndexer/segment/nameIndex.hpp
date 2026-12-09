@@ -22,6 +22,9 @@ namespace hc::index
             const QHash<FileKey, std::optional<SearchRow>>& Changes, const std::atomic_bool& Stop) const;
         std::vector<quint32> Find(FileKey Id) const;
         SearchRow Row(quint32 Index) const;
+        QByteArrayView FileName(quint32 Index) const { return name(Index); }
+        std::optional<std::vector<quint32>> Subtree(quint32 Root, size_t Limit, const std::atomic_bool& Stop) const;
+        FileKey FileId(quint32 Index) const { return id(Index); }
         bool Open(const QString& File, const QString& CurrentRoot);
         quint32 Attributes(quint32 I) const
         {

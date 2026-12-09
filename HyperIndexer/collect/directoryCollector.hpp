@@ -31,7 +31,8 @@ namespace hc::index
         quint64 skippedDirectories_ = 0;
     };
 
-    bool CollectDirectory(const QString& Root, const ScopeRules& Exclude, CollectedTree& Tree, const std::atomic_bool& Stop);
+    bool CollectDirectory(const QString& Root, const ScopeRules& Exclude, CollectedTree& Tree, const std::atomic_bool& Stop,
+        quint32 EntryLimit = VolumeRoot, unsigned WorkerLimit = UINT_MAX);
     QStringList LocalRoots(bool Removable);
     QString VolumeId(const QString& Root);
 }

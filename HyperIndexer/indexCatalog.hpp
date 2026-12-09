@@ -17,6 +17,10 @@ namespace hc::index
         QHash<FileKey, std::optional<SearchRow>> changes_;
         QSet<quint32> hidden_;
         QList<SearchRow> sorted_;
+        struct FolderDelta { quint64 added_ = 0, removed_ = 0; };
+        QHash<QString, FolderDelta> folderDeltas_;
+        QHash<QString, quint32> changedDirectories_;
+        QSet<QString> removedDirectories_;
         void Apply(const QList<DeltaRecord>& Records);
         std::optional<quint64> Folder(const QString& Path) const;
     };
@@ -62,7 +66,7 @@ namespace hc::index
         bool RequestRebuild(const QString& Root);
         bool RefreshContent(bool Rebuild = false);
         std::vector<std::shared_ptr<const VolumeView>> snapshot() const;
-        std::optional<SearchPage> SearchContent(const SearchRequest& Request, const std::atomic_bool& Stop) const;
+        std::optional<ContentSnapshot> SnapshotContent(const SearchRequest& Request, const std::atomic_bool& Stop) const;
         std::optional<quint64> Folder(const QString& Path) const;
     signals:
         void Updated(const QString& Root, const QStringList& Paths, bool Rescan);
@@ -82,6 +86,7 @@ namespace hc::index
         QSet<QString> rebuilds_;
         std::vector<HANDLE> journalWakes_;
         QThreadPool builder_;
+        unsigned activeBuilds_ = 0;
         std::atomic_bool stopping_ = false;
     };
 }

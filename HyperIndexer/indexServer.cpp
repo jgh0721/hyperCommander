@@ -160,21 +160,15 @@ namespace hc::index
             if (Caller) Visible = [Caller](const SearchRow& Row) { return Caller->Allows(Row); };
             if (First) {
                 if (Query.match_ == "content") {
-                    auto All = Query;
-                    All.offset_ = 0;
-                    All.limit_ = 200000;
-                    All.revision_ = 0;
-                    Cursor->content_ = catalog_.SearchContent(All, Stop);
-                    if (!Cursor->content_ || quint64(Cursor->content_->rows_.size()) != Cursor->content_->total_) return {};
+                    Cursor->content_ = catalog_.SnapshotContent(Query, Stop);
+                    if (!Cursor->content_) return {};
                 } else if (!Cursor->names_.Build(catalog_.snapshot(), Stop, Visible)) return {};
                 Cursor->initialized_ = true;
             }
             if (!Cursor->initialized_ || Stop) return {};
             SearchPage Page;
             if (Cursor->content_) {
-                Page.total_ = Cursor->content_->total_;
-                if (Query.offset_ < Page.total_)
-                    Page.rows_ = Cursor->content_->rows_.sliced(Query.offset_, std::min<quint64>(Query.limit_, Page.total_ - Query.offset_));
+                Page = Cursor->content_->Page(Query.offset_, Query.limit_);
             } else {
                 auto Result = Cursor->names_.Read(Query.offset_, Query.limit_, Stop, First ? decltype(Visible){} : Visible);
                 if (!Result) return {};

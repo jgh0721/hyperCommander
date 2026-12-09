@@ -133,7 +133,8 @@ namespace hc::index
         return Text.mid(Text.indexOf('{'), 38);
     }
 
-    bool CollectDirectory(const QString& Root, const ScopeRules& Exclude, CollectedTree& Tree, const std::atomic_bool& Stop)
+    bool CollectDirectory(const QString& Root, const ScopeRules& Exclude, CollectedTree& Tree, const std::atomic_bool& Stop,
+        quint32 EntryLimit, unsigned WorkerLimit)
     {
         if (VolumeId(Root).isEmpty() || !Tree.entries_.empty() || !Tree.names_.isEmpty()) return false;
         std::vector<Directory> Work{{QDir::cleanPath(Root), VolumeRoot}};
@@ -169,7 +170,7 @@ namespace hc::index
                         const auto Path = QDir(Current.path_).filePath(Entry.name_);
                         if (Exclude.Excludes(Path, Entry.name_, Entry.attributes_, false)) continue;
                         const auto Name = Entry.name_.toUtf8();
-                        if (Tree.entries_.size() >= VolumeRoot || Tree.names_.size() + Name.size() + 1 > UINT32_MAX) { Failed = true; break; }
+                        if (Tree.entries_.size() >= EntryLimit || Tree.names_.size() + Name.size() + 1 > UINT32_MAX) { Failed = true; break; }
                         const auto Index = quint32(Tree.entries_.size());
                         const bool Folder = Entry.attributes_ & FILE_ATTRIBUTE_DIRECTORY;
                         Tree.entries_.push_back({Current.parent_, quint32(Tree.names_.size()), Entry.attributes_,
@@ -186,8 +187,9 @@ namespace hc::index
         };
         {
             std::vector<std::jthread> Workers;
-            Workers.reserve(Exclude.Threads());
-            for (unsigned I = 0; I < Exclude.Threads(); ++I) Workers.emplace_back(Worker);
+            const auto Count = std::min(Exclude.Threads(), WorkerLimit);
+            Workers.reserve(Count);
+            for (unsigned I = 0; I < Count; ++I) Workers.emplace_back(Worker);
         }
         return !Failed && !Stop;
     }

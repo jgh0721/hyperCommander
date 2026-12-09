@@ -835,6 +835,105 @@ private slots:
         QCOMPARE(Server.exitCode(), 0);
     }
 
+    void directoryDeltaAndRestart()
+    {
+        using namespace hc::index;
+        QTemporaryDir Source, Data;
+        QVERIFY(Source.isValid() && Data.isValid());
+        QVERIFY(QDir(Source.path()).mkdir("old"));
+        QFile Item(Source.filePath("old/fixture.txt"));
+        QVERIFY(Item.open(QIODevice::WriteOnly));
+        QCOMPARE(Item.write("abcd"), 4);
+        Item.close();
+
+        const auto Pipe = "hc-index-delta-" + QUuid::createUuid().toString(QUuid::WithoutBraces);
+        IndexClient Client(Pipe);
+        QProcess Server;
+        const auto Exe = QCoreApplication::applicationDirPath() + "/hc-indexd.exe";
+        const QStringList Args{"user", "--pipe", Pipe, "--data", Data.path(), "--root", Source.path()};
+        const auto Volume = [&] {
+            const auto Reply = Client.Request(Message::Stats, {}, 2000);
+            return Reply ? QJsonDocument::fromJson(*Reply).object()["volumes"].toArray().at(0).toObject() : QJsonObject{};
+        };
+        const auto Bytes = [&](const QString& Path) -> std::optional<quint64> {
+            const auto Reply = Client.Request(Message::Folder, Path.toUtf8(), 2000);
+            if (!Reply) return {};
+            QByteArrayView Input(*Reply);
+            quint64 Size = 0;
+            if (!wire::Take(Input, Size) || !Input.empty()) return {};
+            return Size;
+        };
+        const auto Find = [&] {
+            const auto Reply = Client.Request(Message::Query, wire::Encode(SearchRequest{"fixture.txt", "contains", Source.path()}), 2000);
+            return Reply ? wire::DecodePage(*Reply).value_or(SearchPage{}) : SearchPage{};
+        };
+
+        Server.start(Exe, Args);
+        QVERIFY(Server.waitForStarted());
+        QTRY_COMPARE_WITH_TIMEOUT(Volume()["state"].toString(), QString("ready"), 10000);
+        const auto Initial = Volume();
+        const auto Original = Source.filePath("old");
+        const auto Renamed = Source.filePath("new");
+        QVERIFY(Bytes(Original) == 4);
+        QVERIFY(QDir(Source.path()).rename("old", "new"));
+        QTRY_VERIFY_WITH_TIMEOUT(Bytes(Renamed) == 4, 10000);
+        QVERIFY(!Bytes(Original));
+        QCOMPARE(Find().total_, 1ull);
+        QCOMPARE(Find().rows_.front().path_, Renamed + "/fixture.txt");
+        if (Initial["tracking"] == "usn") QCOMPARE(Volume()["generation"], Initial["generation"]);
+
+        Item.setFileName(Renamed + "/fixture.txt");
+        QVERIFY(Item.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        QCOMPARE(Item.write("abcdef"), 6);
+        Item.close();
+        QTRY_VERIFY_WITH_TIMEOUT(Bytes(Renamed) == 6, 10000);
+        QVERIFY(Bytes(Source.path()) == 6);
+        QVERIFY(Client.Request(Message::Shutdown));
+        QVERIFY(Server.waitForFinished());
+        Server.start(Exe, Args);
+        QVERIFY(Server.waitForStarted());
+        QTRY_VERIFY_WITH_TIMEOUT(Bytes(Renamed) == 6, 10000);
+        QCOMPARE(Find().rows_.front().path_, Renamed + "/fixture.txt");
+        if (Initial["tracking"] == "usn") QCOMPARE(Volume()["generation"], Initial["generation"]);
+        QVERIFY(Client.Request(Message::Shutdown));
+        QVERIFY(Server.waitForFinished());
+    }
+
+    void contentSnapshotPages()
+    {
+        using namespace hc::index;
+        QTemporaryDir Source, Data;
+        QVERIFY(Source.isValid() && Data.isValid());
+        for (const auto& Leaf : {QStringLiteral("보고서.txt"), QStringLiteral("z.txt")}) {
+            QFile Text(Source.filePath(Leaf));
+            QVERIFY(Text.open(QIODevice::WriteOnly));
+            QCOMPARE(Text.write("shared needle text"), 18);
+        }
+        auto Options = DefaultIndexerConfig()["content"].toObject();
+        Options["roots"] = QJsonArray{Source.path()};
+        ContentIndex Index(Data.path(), Options);
+        Index.Refresh();
+        QTRY_COMPARE_WITH_TIMEOUT(Index.Status()["state"].toString(), QString("ready"), 10000);
+        const std::atomic_bool Cancel{false};
+        SearchRequest Request{"needle", "content", Source.path(), 0, 1};
+        const auto Snapshot = Index.Snapshot(Request, Cancel);
+        QVERIFY(Snapshot);
+        const auto First = Snapshot->Page(0, 1);
+        const auto Second = Snapshot->Page(1, 1);
+        QCOMPARE(First.total_, 2ull);
+        QCOMPARE(Second.total_, First.total_);
+        QCOMPARE(First.rows_.size(), 1);
+        QCOMPARE(Second.rows_.size(), 1);
+        QCOMPARE(First.rows_.front().path_, Source.filePath("z.txt"));
+        QCOMPARE(Second.rows_.front().path_, Source.filePath(QStringLiteral("보고서.txt")));
+        QCOMPARE(Second.rows_.front().size_, 18ull);
+        QVERIFY(Snapshot->Page(2, 1).rows_.empty());
+        QVERIFY(QFile::remove(First.rows_.front().path_));
+        Index.Changed({First.rows_.front().path_});
+        QTRY_COMPARE_WITH_TIMEOUT(Index.Search(Request, Cancel).value_or(SearchPage{}).total_, 1ull, 10000);
+        QCOMPARE(Snapshot->Page(0, 1).rows_.front().path_, First.rows_.front().path_);
+    }
+
     void sortedPagesAcrossRoots()
     {
         using namespace hc::index;
@@ -945,16 +1044,19 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(Results().value_or(SearchPage{}).total_ == 1, 5000);
         for (const auto& Match : QStringList{"contains", "korean:contains", "korean:starts", "korean:endstem", "korean:contains:0"}) {
             for (const auto& Text : QStringList{"ost", "ㅂㄱㅅ", "보", "shared", "á"}) {
-                SearchRequest Request{Text, Match, {}, 0, 1000};
-                const auto Grouped = Client.Request(Message::Query, wire::Encode(Request), 2000);
-                Request.scope_ = Source.path(); // Scoped queries match individual rows.
-                const auto Scoped = Client.Request(Message::Query, wire::Encode(Request), 2000);
-                QVERIFY(Grouped && Scoped);
-                QCOMPARE(*Grouped, *Scoped);
-                if (Text == "ost" && Match.contains("contains")) {
-                    const auto Page = wire::DecodePage(*Grouped);
-                    QVERIFY(Page);
-                    QCOMPARE(Page->total_, 2ull); // HOST and hoſt must both survive the posting filter.
+                for (const auto Column : {SortColumn::Name, SortColumn::Path, SortColumn::Size, SortColumn::Modified}) {
+                    SearchRequest Request{Text, Match, {}, 0, 1000};
+                    Request.sort_ = Column;
+                    const auto Grouped = Client.Request(Message::Query, wire::Encode(Request), 2000);
+                    Request.scope_ = Source.path(); // Scoped queries match individual rows.
+                    const auto Scoped = Client.Request(Message::Query, wire::Encode(Request), 2000);
+                    QVERIFY(Grouped && Scoped);
+                    QCOMPARE(*Grouped, *Scoped);
+                    if (Text == "ost" && Match.contains("contains")) {
+                        const auto Page = wire::DecodePage(*Grouped);
+                        QVERIFY(Page);
+                        QCOMPARE(Page->total_, 2ull); // HOST and hoſt must both survive the posting filter.
+                    }
                 }
             }
         }

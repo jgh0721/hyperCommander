@@ -146,6 +146,7 @@ namespace hc::index
             return QCryptographicHash::hash(Data, QCryptographicHash::Sha256);
         }
         constexpr quint32 MaxBatch = 32u << 20;
+        constexpr quint32 SubtreeBatch = 1u << 31;
     }
 
     bool DeltaFile::Reset(const Checkpoint& Point)
@@ -179,7 +180,9 @@ namespace hc::index
             QByteArrayView Input(Data);
             qint64 Next = 0;
             quint32 Count = 0;
-            if (!wire::Take(Input, Next) || Next < Point.cursor_.next_ || !wire::Take(Input, Count) || Count > Length / 17) return false;
+            if (!wire::Take(Input, Next) || Next < Point.cursor_.next_ || !wire::Take(Input, Count)) return false;
+            Count &= ~SubtreeBatch;
+            if (Count > Length / 17) return false;
             for (quint32 I = 0; I < Count; ++I) {
                 DeltaRecord Record{};
                 quint8 Present = 0;
@@ -198,11 +201,12 @@ namespace hc::index
         return true;
     }
 
-    bool DeltaFile::Append(qint64 NextUsn, const QList<DeltaRecord>& Records)
+    bool DeltaFile::Append(qint64 NextUsn, const QList<DeltaRecord>& Records, bool IncludesSubtree)
     {
         QByteArray Body;
         wire::Append(Body, NextUsn);
-        wire::Append(Body, quint32(Records.size()));
+        // Readers that cannot replay directory deltas reject this count and rebuild the volume.
+        wire::Append(Body, quint32(Records.size()) | (IncludesSubtree ? SubtreeBatch : 0));
         for (const auto& Record : Records) {
             wire::Append(Body, Record.id_);
             wire::Append(Body, quint8(Record.row_.has_value()));
