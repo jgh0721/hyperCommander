@@ -399,6 +399,71 @@ namespace hc::storage
             StringFromGUID2(Id, Text, 40);
             return Parent + L"\\.hc-" + Kind + L"-" + Text;
         }
+        constexpr std::wstring_view StagePrefix = L".hc-stage-";
+        std::wstring CopyStageTag(const NativePath& Target, const CopyResumeSource& Source)
+        {
+            // Provider resource keys are scoped to the instance of the reader.
+            // A stage name must be reproducible in a new process.
+            const auto Identity = Serialize(Source.locator_) + '\0' + Source.revision_.token_ + '\0' + Utf8(Target.path_);
+            const auto Tag = hc::crypto::Sha256::Hash(QByteArrayView(Identity.data(), qsizetype(Identity.size()))).toHex();
+            return std::wstring(Tag.begin(), Tag.end()) + L"-";
+        }
+        std::uint64_t FileSize(DWORD High, DWORD Low) { return (std::uint64_t(High) << 32) | Low; }
+        std::vector<std::wstring> FindCopyStages(const NativePath& Target, std::wstring_view Tag, std::uint64_t Size, bool FirstOnly = false)
+        {
+            const auto Parent = std::filesystem::path(Target.path_).parent_path().wstring() + L"\\";
+            WIN32_FIND_DATAW Data{};
+            const auto Search = FindFirstFileExW((Parent + L".hc-stage-*").c_str(),
+                FindExInfoBasic, &Data, FindExSearchNameMatch, nullptr, 0);
+            if (Search == INVALID_HANDLE_VALUE) return {};
+            const auto CloseSearch = qScopeGuard([&] { FindClose(Search); });
+            struct Candidate { std::wstring path_; std::uint64_t size_; bool tagged_; };
+            std::vector<Candidate> Candidates;
+            const auto DestinationName = std::filesystem::path(Target.path_).filename().wstring();
+            do {
+                const std::wstring_view Name(Data.cFileName);
+                const auto Bytes = FileSize(Data.nFileSizeHigh, Data.nFileSizeLow);
+                if (!Name.starts_with(StagePrefix) || !Bytes || Bytes > Size
+                    || !(Data.dwFileAttributes & FILE_ATTRIBUTE_TEMPORARY)
+                    || (Data.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_READONLY))
+                    || _wcsicmp(Data.cFileName, DestinationName.c_str()) == 0)
+                    continue;
+                auto Suffix = Name.substr(StagePrefix.size());
+                const bool Tagged = Suffix.starts_with(Tag);
+                if (Tagged) Suffix.remove_prefix(Tag.size());
+                // The GUID-only format has no source identity. Only the complete
+                // matching prefix can prove that its bytes are safe to reuse.
+                if (Suffix.size() != 38 || Suffix.front() != L'{' || Suffix.back() != L'}') continue;
+                GUID Id{};
+                if (FAILED(CLSIDFromString(Suffix.data(), &Id))) continue;
+                if (FirstOnly) return {Parent + std::wstring(Name)};
+                Candidates.push_back({Parent + std::wstring(Name), Bytes, Tagged});
+            } while (FindNextFileW(Search, &Data));
+            std::sort(Candidates.begin(), Candidates.end(), [](const Candidate& A, const Candidate& B) {
+                // The session consumes this list from the back.
+                return std::pair(A.tagged_, A.size_) < std::pair(B.tagged_, B.size_);
+            });
+            std::vector<std::wstring> Paths;
+            for (auto& Candidate : Candidates) Paths.push_back(std::move(Candidate.path_));
+            return Paths;
+        }
+        Handle CreateCopyStage(const std::wstring& Path, DWORD Access)
+        {
+            return Handle(CreateFileW(Path.c_str(), Access, FILE_SHARE_READ, nullptr,
+                CREATE_NEW, FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_SEQUENTIAL_SCAN, nullptr));
+        }
+        bool HasOnlyMainStream(const std::wstring& Path)
+        {
+            WIN32_FIND_STREAM_DATA Data{};
+            const auto Search = FindFirstStreamW(Path.c_str(), FindStreamInfoStandard, &Data, 0);
+            if (Search == INVALID_HANDLE_VALUE) {
+                const auto Code = GetLastError();
+                return Code == ERROR_HANDLE_EOF || Code == ERROR_INVALID_FUNCTION || Code == ERROR_NOT_SUPPORTED;
+            }
+            const auto CloseSearch = qScopeGuard([&] { FindClose(Search); });
+            return std::wstring_view(Data.cStreamName) == L"::$DATA"
+                && !FindNextStreamW(Search, &Data) && GetLastError() == ERROR_HANDLE_EOF;
+        }
         Result<Unit> RenameHandle(HANDLE File, const std::wstring& To, const ProviderId& Id)
         {
             const auto NameBytes = To.size() * sizeof(wchar_t);
@@ -1526,16 +1591,22 @@ namespace hc::storage
             {
                 if (Enabled) sourceHash_ = std::make_unique<hc::crypto::Sha256>();
             }
-            Result<Unit> Initialize(OperationContext Context)
+            Result<Unit> Initialize(OperationContext Context, DWORD StageAccess, std::vector<std::wstring> ResumeStages)
             {
                 expectedBytes_ = Context.expectedWriteBytes_;
                 checkpoint_ = std::move(Context.writeCheckpoint_);
-                record_.transaction_ = Utf8(std::filesystem::path(stagePath_).filename().wstring());
-                record_.destination_ = destination_; record_.stage_ = {destination_.kind_, Utf8(stagePath_)};
-                record_.backup_ = {destination_.kind_, Utf8(TemporaryName(std::filesystem::path(path_.path_).parent_path().wstring(), L"backup"))};
                 if (expectedBytes_ && *expectedBytes_ > uint64_t(INT64_MAX))
                     return Error{ErrorCategory::Unsupported, "native-file-size-range", id_};
                 copyToNewStage_ = Context.copyToNewStage_;
+                stageAccess_ = StageAccess;
+                resumeStages_ = std::move(ResumeStages);
+                return resumeStages_.empty() ? initializeStage(Context) : Result<Unit>(Unit{});
+            }
+            Result<Unit> initializeStage(const OperationContext& Context)
+            {
+                record_.transaction_ = Utf8(std::filesystem::path(stagePath_).filename().wstring());
+                record_.destination_ = destination_; record_.stage_ = {destination_.kind_, Utf8(stagePath_)};
+                record_.backup_ = {destination_.kind_, Utf8(TemporaryName(std::filesystem::path(path_.path_).parent_path().wstring(), L"backup"))};
                 if (copyToNewStage_) {
                     // Use the same default timestamps as a newly opened stage.
                     FILETIME Created{}; GetSystemTimeAsFileTime(&Created);
@@ -1545,7 +1616,7 @@ namespace hc::storage
                 }
                 // An SMB write may need a fresh handle after a network error.
                 // RDP handles use session-local identities and retain their own path.
-                if (destination_.kind_ != LocatorKind::Smb || checkpoint_ || Context.producingContent_ || !Context.expectedWriteBytes_
+                if (destination_.kind_ != LocatorKind::Smb || checkpoint_ || Context.producingContent_ || !expectedBytes_
                     || !native::IsRedirectedPath(path_.path_)) {
                     BY_HANDLE_FILE_INFORMATION Info{};
                     if (!GetFileInformationByHandle(file_.value_, &Info)) return Failure(GetLastError(), id_);
@@ -1557,7 +1628,7 @@ namespace hc::storage
                     record_.stageIdentity_ = stageFileIdentity_;
                     if (checkpoint_ && native::NeedsContentIdentity(file_.value_, path_.path_)) record_.stageIdentity_ = "content:writing";
                 }
-                if (Context.expectedWriteBytes_) {
+                if (expectedBytes_ && !appendedBytes_) {
                     FILE_ALLOCATION_INFO Allocation{}; Allocation.AllocationSize.QuadPart = LONGLONG(*Context.expectedWriteBytes_);
                     // A single remote write already allocates the payload. An allocation
                     // request of its own adds a round trip before the first byte.
@@ -1566,6 +1637,74 @@ namespace hc::storage
                     if (!Context.producingContent_ && !SingleRemoteWrite && !SetFileInformationByHandle(file_.value_, FileAllocationInfo, &Allocation, sizeof(Allocation))) return Failure(GetLastError(), id_);
                 }
                 return checkpoint(WritePhase::Writing);
+            }
+            Result<CopyResumeProgress> AdvanceCopyResume(IReadStream& Source, OperationContext Context) override
+            {
+                if (const auto Stop = Context.Check(id_)) return *Stop;
+                if (file_.value_ != INVALID_HANDLE_VALUE) return CopyResumeProgress{true, appendedBytes_};
+                if (resumeFile_.value_ == INVALID_HANDLE_VALUE) {
+                    if (resumeStages_.empty()) {
+                        file_ = CreateCopyStage(stagePath_, stageAccess_);
+                        if (file_.value_ == INVALID_HANDLE_VALUE) return Failure(GetLastError(), id_);
+                        auto Initialized = initializeStage(Context);
+                        if (!Initialized.HasValue()) return Initialized.Failure();
+                        return CopyResumeProgress{};
+                    }
+                    resumePath_ = std::move(resumeStages_.back());
+                    resumeStages_.pop_back();
+                    // Hold the candidate against writes and deletion during
+                    // validation and publication. An active stage cannot open.
+                    resumeFile_ = Handle(CreateFileW(resumePath_.c_str(), stageAccess_ | GENERIC_READ, FILE_SHARE_READ,
+                        nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_SEQUENTIAL_SCAN, nullptr));
+                    BY_HANDLE_FILE_INFORMATION Info{};
+                    if (resumeFile_.value_ == INVALID_HANDLE_VALUE) return CopyResumeProgress{false};
+                    if (!GetFileInformationByHandle(resumeFile_.value_, &Info)) {
+                        resumeFile_.Close();
+                        return CopyResumeProgress{false};
+                    }
+                    resumeSize_ = FileSize(Info.nFileSizeHigh, Info.nFileSizeLow);
+                    if (!resumeSize_ || resumeSize_ > *expectedBytes_ || Info.nNumberOfLinks != 1
+                        || !(Info.dwFileAttributes & FILE_ATTRIBUTE_TEMPORARY)
+                        || (Info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_READONLY))
+                        || !HasOnlyMainStream(resumePath_)) {
+                        resumeFile_.Close();
+                        return CopyResumeProgress{false};
+                    }
+                }
+                const auto Capacity = std::min<std::size_t>(Context.maxReadBytes_, 1024 * 1024);
+                const auto Remaining = std::min<std::uint64_t>(resumeSize_ - resumeCompared_, Capacity);
+                auto Chunk = Source.Read(static_cast<std::size_t>(Remaining), Context).get();
+                if (!Chunk.HasValue()) return Chunk.Failure();
+                const auto& Bytes = Chunk.Value().bytes_;
+                resumeBuffer_.resize(Bytes.size());
+                DWORD Read = 0;
+                if (Bytes.empty() || Bytes.size() > Remaining
+                    || !ReadFile(resumeFile_.value_, resumeBuffer_.data(), DWORD(Bytes.size()), &Read, nullptr)
+                    || Read != Bytes.size() || Bytes != resumeBuffer_) {
+                    resumeFile_.Close();
+                    resumeCompared_ = 0;
+                    if (sourceHash_) sourceHash_->Reset();
+                    auto Rewound = Source.Seek(0, Context).get();
+                    if (!Rewound.HasValue()) return Rewound.Failure();
+                    return CopyResumeProgress{false};
+                }
+                if (sourceHash_) {
+                    auto Recorded = RecordSourceBytes(Bytes, Context);
+                    if (!Recorded.HasValue()) return Recorded.Failure();
+                }
+                resumeCompared_ += Read;
+                if (resumeCompared_ < resumeSize_) return CopyResumeProgress{false, resumeCompared_};
+                file_ = std::move(resumeFile_);
+                stagePath_ = std::move(resumePath_);
+                appendedBytes_ = resumeCompared_;
+                resumeStages_.clear();
+                resumeBuffer_ = {};
+                auto Initialized = initializeStage(Context);
+                if (!Initialized.HasValue()) {
+                    file_.Close();
+                    return Initialized.Failure();
+                }
+                return CopyResumeProgress{true, appendedBytes_};
             }
             Result<Unit> Append(std::span<const std::byte> Bytes, OperationContext Context) override
             {
@@ -2104,6 +2243,7 @@ namespace hc::storage
                         Error = Opened.Failure(); Error->userAction_ = "preserved-stage:" + Utf8(stagePath_);
                     }
                 }
+                resumeFile_.Close();
                 if (file_.value_ != INVALID_HANDLE_VALUE)
                 {
                     const auto Deleted = DeleteHandle(file_.value_, id_);
@@ -2435,6 +2575,12 @@ namespace hc::storage
             bool reopenAppend_ = false, retryPublication_ = false;
             std::uint64_t appendedBytes_ = 0;
             std::string stageFileIdentity_;
+            DWORD stageAccess_ = 0;
+            std::vector<std::wstring> resumeStages_;
+            std::wstring resumePath_;
+            Handle resumeFile_;
+            std::uint64_t resumeSize_ = 0, resumeCompared_ = 0;
+            std::vector<std::byte> resumeBuffer_;
         };
         std::optional<DWORD> SolidStateDisk(const NativePath& Path, bool RequireNvme = true)
         {
@@ -2699,6 +2845,13 @@ namespace hc::storage
             }
             Result<std::unique_ptr<IWriteSession>> BeginWrite(Locator At, DestinationExpectation Expected, OperationContext Context) override
             { return BeginCopy(std::move(At), std::move(Expected), {}, Context); }
+            bool HasCopyResumeCandidate(const Locator& At, const OperationContext& Context) const override
+            {
+                if (!Context.copyResumeSource_ || !Context.expectedWriteBytes_) return false;
+                const auto Path = Normalize(At, kind_, id_);
+                return Path.HasValue() && !FindCopyStages(Path.Value(), CopyStageTag(Path.Value(), *Context.copyResumeSource_),
+                    *Context.expectedWriteBytes_, true).empty();
+            }
             Result<std::unique_ptr<IWriteSession>> BeginCopy(Locator At, DestinationExpectation Expected, CopyOptions Options, OperationContext Context) override
             {
                 if (Context.mutationScope_) Context.mutationScope_->Clear();
@@ -2709,26 +2862,36 @@ namespace hc::storage
                 if (!Path.HasValue()) return Path.Failure();
                 auto Parents = PinParents(Path.Value(), id_, Context);
                 if (!Parents.HasValue()) return Parents.Failure();
-                const auto Temp = TemporaryName(std::filesystem::path(Path.Value().path_).parent_path().wstring(), L"stage");
+                const auto Parent = std::filesystem::path(Path.Value().path_).parent_path().wstring();
+                std::vector<std::wstring> ResumeStages;
+                std::wstring StageKind = L"stage";
+                if (Context.copyResumeSource_ && Context.expectedWriteBytes_
+                    && !Context.producingContent_ && !Context.copyToNewStage_) {
+                    const auto Tag = CopyStageTag(Path.Value(), *Context.copyResumeSource_);
+                    ResumeStages = FindCopyStages(Path.Value(), Tag, *Context.expectedWriteBytes_);
+                    StageKind += L"-" + Tag.substr(0, Tag.size() - 1);
+                }
+                const auto Temp = TemporaryName(Parent, StageKind.c_str());
                 if (Options.acl_ || Options.streams_) {
                     const auto Extras = native::CopyExtrasAt(Path.Value().root_, Context);
                     Options.acl_ = Options.acl_ && Extras.acl_; Options.streams_ = Options.streams_ && Extras.streams_;
                 }
                 const bool RecoveryRead = Context.writeCheckpoint_ && native::NeedsContentIdentity(Parents.Value()->back().value_, Path.Value().path_);
+                const DWORD Access = GENERIC_WRITE | FILE_READ_ATTRIBUTES | READ_CONTROL | DELETE
+                    | ((Options.verify_ || RecoveryRead) ? GENERIC_READ : 0) | (Options.acl_ ? WRITE_DAC : 0);
                 Handle File;
                 if (Context.copyToNewStage_) {
                     if (kind_ != LocatorKind::Local || Context.writeCheckpoint_ || Options.verify_ || !Context.expectedWriteBytes_
                         || native::IsRedirectedPath(Path.Value().path_))
                         return Error{ErrorCategory::InvalidRequest, "copy-direct-stage-state", id_};
-                } else {
-                    File = Handle(CreateFileW(Temp.c_str(), GENERIC_WRITE | FILE_READ_ATTRIBUTES | READ_CONTROL | DELETE | ((Options.verify_ || RecoveryRead) ? GENERIC_READ : 0) | (Options.acl_ ? WRITE_DAC : 0), FILE_SHARE_READ, nullptr,
-                        CREATE_NEW, FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_SEQUENTIAL_SCAN, nullptr));
+                } else if (ResumeStages.empty()) {
+                    File = CreateCopyStage(Temp, Access);
                     if (File.value_ == INVALID_HANDLE_VALUE) return Failure(GetLastError(), id_);
                 }
                 auto Session = std::make_unique<NativeWriteSession>(id_, At, std::move(Path.Value()), std::move(Expected),
                     std::move(Parents.Value()), std::move(File), Temp);
                 Session->EnableVerification(Options.verify_);
-                auto Initialized = Session->Initialize(Context); if (!Initialized.HasValue()) return Initialized.Failure();
+                auto Initialized = Session->Initialize(Context, Access, std::move(ResumeStages)); if (!Initialized.HasValue()) return Initialized.Failure();
                 return std::unique_ptr<IWriteSession>(std::move(Session));
             }
             Result<Unit> MakeDirectory(Locator At, OperationContext Context) override

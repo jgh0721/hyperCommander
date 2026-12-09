@@ -156,6 +156,11 @@ namespace hc::storage
         virtual ~MutationScope() = default;
         virtual void Clear() = 0;
     };
+    struct CopyResumeSource
+    {
+        Locator locator_;
+        ResourceRevision revision_;
+    };
     struct OperationContext
     {
         std::string requestId_;
@@ -170,6 +175,8 @@ namespace hc::storage
         bool allowReadOnlyRemoval_ = false;
         // Known output size reserves physical staging space, not total work.
         std::optional<std::uint64_t> expectedWriteBytes_;
+        // Only native file transfers with a pinned, seekable source may reuse a stage.
+        std::optional<CopyResumeSource> copyResumeSource_;
         // Applies to final payload and alternate streams at each commit.
         bool flushFileContents_ = true;
         WriteCheckpoint writeCheckpoint_;

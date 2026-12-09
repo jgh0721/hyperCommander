@@ -42,6 +42,16 @@ namespace
         return qint64(((std::uint64_t(Data.ftLastWriteTime.dwHighDateTime) << 32) | Data.ftLastWriteTime.dwLowDateTime) / 10000) - 11644473600000LL;
     }
     DWORD Attributes(const QString& Path) { return GetFileAttributesW(Wide(Path).c_str()); }
+    std::uint64_t FileIndex(const QString& Path)
+    {
+        const auto File = CreateFileW(Wide(Path).c_str(), FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            nullptr, OPEN_EXISTING, 0, nullptr);
+        if (File == INVALID_HANDLE_VALUE) return 0;
+        const auto Close = qScopeGuard([&] { CloseHandle(File); });
+        BY_HANDLE_FILE_INFORMATION Info{};
+        if (!GetFileInformationByHandle(File, &Info)) return 0;
+        return (std::uint64_t(Info.nFileIndexHigh) << 32) | Info.nFileIndexLow;
+    }
     // Relative path -> content, for every file below Root.
     std::map<QString, QByteArray> Snapshot(const QString& Root)
     {
@@ -475,6 +485,80 @@ private slots:
         const auto Writes = QJsonDocument::fromJson(Metrics.readAll()).object()["metrics"].toObject()["native.append"].toObject();
         QCOMPARE(Writes["bytes"].toInteger(), Content.size());
         QVERIFY(!StageArtifacts((Upload ? Shared : Local).path()));
+    }
+    void resumesStageFromPreviousProcess_data()
+    {
+        QTest::addColumn<QString>("Scenario");
+        for (const char* Name : {"legacy-copy", "legacy-move", "complete", "wrong-content", "locked", "streams", "process-exit", "smb-move"})
+            QTest::newRow(Name) << QString::fromLatin1(Name);
+    }
+    void resumesStageFromPreviousProcess()
+    {
+        QFETCH(QString, Scenario);
+        const auto Base = "resume-stage/" + Scenario;
+        const auto Input = Base + "/source/긴 이름.bin";
+        const auto Output = Base + "/target/긴 이름.bin";
+        const auto Target = Base + "/target";
+        auto Stage = Target + "/.hc-stage-{04FBF001-DCD1-4D99-8F0A-2471D5D2DC42}";
+        const auto Bytes = Payload(4 * MiB + 17, 71);
+        auto Prefix = Scenario == "complete" ? Bytes : Bytes.first(2 * MiB + 3);
+        if (Scenario == "wrong-content") Prefix[MiB + 23] = ~Prefix[MiB + 23];
+        QVERIFY(QDir().mkpath(path(Target)));
+        QVERIFY(write(Input, Bytes));
+
+        if (Scenario == "process-exit") {
+            QProcess Worker;
+            Worker.start(QCoreApplication::applicationFilePath(),
+                {"--write-unfinished-stage", path(Input), path(Output)});
+            QVERIFY(Worker.waitForFinished(15000));
+            QCOMPARE(Worker.exitCode(), 0);
+            const auto Stages = QDir(path(Target)).entryList({".hc-stage-*"}, QDir::Files);
+            QCOMPARE(Stages.size(), 1);
+            Stage = Target + "/" + Stages.front();
+            QVERIFY(Stages.front().size() > sizeof(".hc-stage-{04FBF001-DCD1-4D99-8F0A-2471D5D2DC42}") - 1);
+            QCOMPARE(QFileInfo(path(Stage)).size(), qint64(MiB));
+        } else {
+            QVERIFY(write(Stage, Prefix, FILE_ATTRIBUTE_TEMPORARY));
+        }
+        if (Scenario == "streams") {
+            const auto Stream = CreateFileW(Wide(path(Stage) + ":old").c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, 0, nullptr);
+            QVERIFY(Stream != INVALID_HANDLE_VALUE);
+            CloseHandle(Stream);
+        }
+        const auto OriginalIndex = FileIndex(path(Stage));
+        QVERIFY(OriginalIndex);
+        HANDLE Live = INVALID_HANDLE_VALUE;
+        if (Scenario == "locked") {
+            Live = CreateFileW(Wide(path(Stage)).c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+            QVERIFY(Live != INVALID_HANDLE_VALUE);
+        }
+        const auto Unlock = qScopeGuard([&] { if (Live != INVALID_HANDLE_VALUE) CloseHandle(Live); });
+        const bool Move = Scenario == "legacy-move" || Scenario == "smb-move";
+        auto Request = request(Move ? FileOperation::Move : FileOperation::Copy, Input, Target);
+        Request.copyOptions_.verify_ = Scenario != "legacy-copy" && Scenario != "process-exit";
+        std::unique_ptr<QTemporaryDir> Remote;
+        QString RemoteInput;
+        if (Scenario == "smb-move") {
+            const auto Share = qEnvironmentVariable("HC_ADS_SMB_ROOT");
+            if (Share.isEmpty()) QSKIP("Requires a writable SMB fixture root");
+            Remote = std::make_unique<QTemporaryDir>(QDir(Share).filePath("hc-restart-XXXXXX"));
+            QVERIFY(Remote->isValid());
+            RemoteInput = Remote->filePath("긴 이름.bin");
+            QVERIFY(QFile::copy(path(Input), RemoteInput));
+            auto Reader = MakeNativeReadProvider(LocatorKind::Smb);
+            auto Entry = Reader->Resolve({LocatorKind::Smb, QDir::toNativeSeparators(RemoteInput).toStdString()}, {}).get();
+            QVERIFY(Entry.HasValue());
+            Request.sources_ = {{Entry.Value(), Reader, MakeNativeWritableStorage(LocatorKind::Smb, Reader)}};
+        }
+        const auto Done = run(std::move(Request), engine());
+        QVERIFY2(Done.snapshot_.state_ == JobState::Completed, Done.snapshot_.error_ ? Done.snapshot_.error_->code_.c_str() : "incomplete");
+        const bool Reused = Scenario != "wrong-content" && Scenario != "locked" && Scenario != "streams";
+        QCOMPARE(FileIndex(path(Output)) == OriginalIndex, Reused);
+        QCOMPARE(QFileInfo::exists(path(Stage)), !Reused);
+        QFile Final(path(Output));
+        QVERIFY(Final.open(QIODevice::ReadOnly));
+        QCOMPARE(Final.readAll(), Bytes);
+        QCOMPARE(QFileInfo::exists(Scenario == "smb-move" ? RemoteInput : path(Input)), !Move);
     }
     void copyFile2FileOnlyDestination_data()
     {
@@ -1144,5 +1228,31 @@ private slots:
         QVERIFY(root_->remove());
     }
 };
-QTEST_GUILESS_MAIN(FileTransferTests)
+int main(int Argc, char** Argv)
+{
+    QCoreApplication Application(Argc, Argv);
+    const auto Args = Application.arguments();
+    if (Args.size() == 4 && Args[1] == "--write-unfinished-stage") {
+        const Locator Input{LocatorKind::Local, QDir::toNativeSeparators(Args[2]).toStdString()};
+        const Locator Output{LocatorKind::Local, QDir::toNativeSeparators(Args[3]).toStdString()};
+        const auto Reader = MakeNativeReadProvider(LocatorKind::Local);
+        const auto Entry = Reader->Resolve(Input, {}).get();
+        if (!Entry.HasValue() || !Entry.Value().id_.revision_) return 1;
+        OperationContext Context;
+        Context.expectedWriteBytes_ = Entry.Value().size_;
+        Context.copyResumeSource_ = CopyResumeSource{Entry.Value().locator_, *Entry.Value().id_.revision_};
+        auto Writer = MakeNativeWritableStorage(LocatorKind::Local, Reader);
+        auto Stage = Writer->BeginCopy(Output, {}, {}, Context);
+        QFile Source(Args[2]);
+        if (!Stage.HasValue() || !Source.open(QIODevice::ReadOnly)) return 2;
+        const auto Bytes = Source.read(MiB);
+        if (Bytes.size() != MiB || !Stage.Value()->Append(std::as_bytes(std::span(Bytes.constData(), std::size_t(Bytes.size()))), Context).HasValue())
+            return 3;
+        // Bypass the write-session destructor as forced process termination does.
+        TerminateProcess(GetCurrentProcess(), 0);
+        return 4;
+    }
+    FileTransferTests Tests;
+    return QTest::qExec(&Tests, Argc, Argv);
+}
 #include "tstFileTransfer.moc"

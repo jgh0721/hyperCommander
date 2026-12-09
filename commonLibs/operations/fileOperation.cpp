@@ -422,9 +422,14 @@ namespace hc::operations
                     ReadContext.orderedBatchRead_=current().source_.reader_->UsesOrderedReads();
                     ReadContext.workerRead_ = true;
                     ReadContext.expectedWriteBytes_ = current().source_.entry_.size_;
+                    const auto& Source = current().source_.entry_;
+                    if (Source.size_ && Source.id_.revision_ && NativeFileKind(Source.locator_.kind_)
+                        && NativeFileKind(current().destination_.kind_))
+                        ReadContext.copyResumeSource_ = CopyResumeSource{Source.locator_, *Source.id_.revision_};
                     if (Context.operation_.directContent_ && !request_.copyOptions_.verify_ && !request_.bytesPerSecondLimit_
                         && !currentNetworkTransfer()
-                        && request_.destinationWriter_->CanProduceContent(Context.operation_)) {
+                        && request_.destinationWriter_->CanProduceContent(Context.operation_)
+                        && !request_.destinationWriter_->HasCopyResumeCandidate(current().destination_, ReadContext)) {
                         auto Prepared = current().source_.reader_->PrepareContent(current().source_.entry_.id_, ReadContext).get();
                         if (!Prepared.HasValue()) {
                             if (Prepared.Failure().retryable_ && Context.retryAttempt_ < 3 && !retryableTransferError(Prepared.Failure()))
@@ -457,13 +462,30 @@ namespace hc::operations
                     auto WriteContext = Context.operation_; WriteContext.expectedWriteBytes_ = current().source_.entry_.size_;
                     WriteContext.producingContent_ = producer_.has_value();
                     WriteContext.copyToNewStage_ = producer_ && producer_->copyToNewFile_;
+                    if (stream_ && stream_->CanSeek()) WriteContext.copyResumeSource_ = ReadContext.copyResumeSource_;
                     auto Created = request_.destinationWriter_->BeginCopy(current().destination_, expected_, effectiveCopyOptions_, WriteContext);
                     if (!Created.HasValue()) return failed(Created.Failure());
                     session_ = std::move(Created.Value());
                     auto Configured = session_->ConfigureCopy(current().source_.entry_, effectiveCopyOptions_, WriteContext);
                     if (!Configured.HasValue()) return failed(Configured.Failure());
-                    phase_ = producer_ ? Phase::Produce : Phase::Read;
+                    phase_ = producer_ ? Phase::Produce : WriteContext.copyResumeSource_ ? Phase::ResumeCopy : Phase::Read;
                     return progress();
+                }
+                if (phase_ == Phase::ResumeCopy) {
+                    auto ReadContext = Context.operation_;
+                    ReadContext.workerRead_ = true;
+                    auto Resumed = session_->AdvanceCopyResume(*stream_, ReadContext);
+                    if (!Resumed.HasValue()) return failed(Resumed.Failure());
+                    if (Resumed.Value().done_) {
+                        itemBytes_ = Resumed.Value().matchedBytes_;
+                        if (itemBytes_ > request_.maxBytes_ - bytesDone_)
+                            return failed({ErrorCategory::BudgetExceeded, "copy-byte-budget"});
+                        bytesDone_ += itemBytes_;
+                        phase_ = Phase::Read;
+                    }
+                    auto Step = progress();
+                    Step.progress_->currentBytes_ = Resumed.Value().matchedBytes_;
+                    return Step;
                 }
                 if (phase_ == Phase::Produce) {
                     const auto Size = current().source_.entry_.size_;
@@ -931,7 +953,7 @@ namespace hc::operations
                 // page before destroying the cursor captured by its provider.
                 Task<EntryPage> readAhead_;
             };
-            enum class Phase { Preparing, PreparationPrompt, Confirm, ReadOnly, Begin, Conflict, AutomaticName, PreserveDestination, OpenRead, Produce, Read, ResumeRead, Write, Extras, Verify, ReadyCommit, Commit, MakeDirectory, Remove, RemoveBatch, RetryRemove, CheckMoveDestination, Rename, ElevationPrompt, ElevationRun, LockPrompt, NetworkPrompt };
+            enum class Phase { Preparing, PreparationPrompt, Confirm, ReadOnly, Begin, Conflict, AutomaticName, PreserveDestination, OpenRead, Produce, Read, ResumeCopy, ResumeRead, Write, Extras, Verify, ReadyCommit, Commit, MakeDirectory, Remove, RemoveBatch, RetryRemove, CheckMoveDestination, Rename, ElevationPrompt, ElevationRun, LockPrompt, NetworkPrompt };
             PlannedItem& current() { return items_[index_]; }
             std::string itemLocator()
             { return Serialize(current().source_.entry_.locator_.root_.empty() ? current().destination_ : current().source_.entry_.locator_); }
@@ -968,7 +990,7 @@ namespace hc::operations
                 Step.progress_->phase_ = phase_ == Phase::Preparing ? JobPhase::Preparing
                     : phase_ == Phase::Begin || phase_ == Phase::Conflict || phase_ == Phase::AutomaticName || phase_ == Phase::PreserveDestination ? JobPhase::Inspecting
                     : phase_ == Phase::Rename ? JobPhase::ApplyingNames : phase_ == Phase::MakeDirectory ? JobPhase::Creating
-                    : phase_ == Phase::Verify ? JobPhase::Verifying
+                    : phase_ == Phase::Verify || phase_ == Phase::ResumeCopy ? JobPhase::Verifying
                     : (phase_ == Phase::Remove || phase_ == Phase::RetryRemove) && request_.operation_ == FileOperation::Move ? JobPhase::RemovingSource
                     : request_.operation_ == FileOperation::Delete ? JobPhase::Deleting
                     : (phase_ == Phase::ReadyCommit || phase_ == Phase::Commit) ? JobPhase::Committing : JobPhase::Copying;
@@ -1034,7 +1056,8 @@ namespace hc::operations
                 switch (phase_) {
                 case Phase::Rename: case Phase::MakeDirectory: phase_ = Phase::Begin; break;
                 case Phase::Read: stream_.reset(); phase_ = Phase::ResumeRead; break;
-                case Phase::OpenRead:
+                case Phase::ResumeCopy: case Phase::OpenRead:
+                    phase_ = Phase::OpenRead;
                     stream_.reset();
                     if (session_) {
                         auto Aborted = session_->Abort(); session_.reset();

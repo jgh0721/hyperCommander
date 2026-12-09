@@ -21,6 +21,7 @@ namespace hc::storage
         bool metadata_ = true, verify_ = false, acl_ = false, streams_ = false;
     };
     struct CopyExtraProgress { bool done_ = true; std::uint64_t bytes_ = 0; };
+    struct CopyResumeProgress { bool done_ = true; std::uint64_t matchedBytes_ = 0; };
     struct FileMetadata
     {
         std::optional<std::int64_t> modifiedUtcMs_;
@@ -61,6 +62,10 @@ namespace hc::storage
         // Source identity is immutable. Each extra/verification advance is bounded.
         virtual Result<Unit> ConfigureCopy(EntrySnapshot, CopyOptions Options, OperationContext)
         { return Options.acl_ || Options.streams_ ? Result<Unit>(Error{ErrorCategory::Unsupported, "copy-extras-unavailable"}) : Result<Unit>(Unit{}); }
+        // Pending while checking a stage. On completion the source cursor and
+        // the stage are positioned at the returned byte offset.
+        virtual Result<CopyResumeProgress> AdvanceCopyResume(IReadStream&, OperationContext)
+        { return CopyResumeProgress{}; }
         virtual Result<Unit> RecordSourceBytes(std::span<const std::byte>, OperationContext)
         { return Error{ErrorCategory::Unsupported, "copy-verification-unavailable"}; }
         // The digest of bytes supplied to RecordSourceBytes, in lowercase hex.
@@ -200,6 +205,7 @@ namespace hc::storage
         virtual Result<std::unique_ptr<ITreeTransfer>> BeginTreeTransfer(EntrySnapshot, Locator, TreeTransferOptions, OperationContext)
         { return Error{ErrorCategory::Unsupported, "tree-transfer-unavailable", Id()}; }
         virtual bool CanProduceContent(OperationContext) const { return false; }
+        virtual bool HasCopyResumeCandidate(const Locator&, const OperationContext&) const { return false; }
         virtual Result<std::unique_ptr<IWriteSession>> BeginCopy(Locator At, DestinationExpectation Expected, CopyOptions Options, OperationContext Context)
         {
             if (Options.verify_ || Options.acl_ || Options.streams_) return Error{ErrorCategory::Unsupported, "copy-options-unavailable", Id()};
