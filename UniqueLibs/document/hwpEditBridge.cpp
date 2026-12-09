@@ -85,8 +85,10 @@ namespace hc::document
     bool HwpEditBridge::BeginExport(const QJsonObject& Identity, const QString& Format, int TimeoutMs)
     {
         quint64 Sequence = 0, Revision = 0, Token = 0;
-        if (!active_ || !Error().isEmpty() || !command_.isEmpty() || exporting_ || !message_.isEmpty()
-            || !sameBinding(Identity) || Identity.size() != 9
+        // The renderer can still acknowledge a previous save while the next export starts.
+        // Export identities remain bound to the current model and savepoint.
+        if (!active_ || !Error().isEmpty() || (!command_.isEmpty() && command_["type"] != "Saved")
+            || exporting_ || !message_.isEmpty() || !sameBinding(Identity) || Identity.size() != 9
             || !Decimal(Identity["changeSequence"], Sequence) || Sequence != model_.changeSequence_
             || !Decimal(Identity["revision"], Revision) || !Revision
             || !Decimal(Identity["token"], Token) || !Token

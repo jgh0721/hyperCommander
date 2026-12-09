@@ -1,13 +1,13 @@
 {
   "schemaVersion": 1,
   "package": "@rhwp/core",
-  "version": "0.9.1",
-  "sourceCommit": "981ce66b4183b13c1a3b5907e04a8969c8c42034",
-  "tarball": "https://registry.npmjs.org/@rhwp/core/-/core-0.9.1.tgz",
-  "integrity": "sha512-jMLOubFHp5MocnbyYNoPwcUDAIqzF47hBv420i0prnN4+hk0iX/f4RPv0NotDOtQcANaFjJe8/mo64aQsZ73XA==",
+  "version": "0.9.2",
+  "sourceCommit": "c5208776a4d6c53eb228ad240a5253f79934eb19",
+  "tarball": "https://registry.npmjs.org/@rhwp/core/-/core-0.9.2.tgz",
+  "integrity": "sha512-MfhSvPyY/O2aR3Q3Dr65my65EapHRUbkn7kZIvA1UtiQmMyk9sE7AJHvWSW5BtfG35VVmeZKBYFYHTxPvZ8OZA==",
   "files": {
-    "rhwp.js": "75eaf7070854c66d31b2223558a4128d05d00dff46b51051ec943cfe250c6365",
-    "rhwp_bg.wasm": "e2e56dfd387ffee5b0995d23e4a0086001407f12a045820eb61bd6a506c9abc1"
+    "rhwp.js": "ad677db3d85c6c1142e65fd374c2f0d5853c0e4fbf580c608098ac24c4b2b7a0",
+    "rhwp_bg.wasm": "a26dc0eace2b4b4a59844eb334c9efacb31e4be4483e20c73aa0360c7db7ecb5"
   },
   "releaseEligible": false
 }

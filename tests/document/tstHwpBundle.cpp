@@ -628,6 +628,15 @@ private slots:
         HwpExportTransfer Transfer(ExportTicket, 4, 5, Format);
         auto Export = Command("DocumentEditorExport"); Export["format"] = Format;
         Export["exportIdentity"] = Transfer.Identity();
+        auto StaleExport = Export;
+        auto StaleIdentity = Transfer.Identity(); StaleIdentity["changeSequence"] = "0";
+        StaleExport["exportIdentity"] = StaleIdentity;
+        const auto Rejected = Document.Handle(StaleExport);
+        QCOMPARE(Rejected["ok"], QJsonValue(false));
+        QCOMPARE(Rejected["editor"].toObject()["sequence"], Model["sequence"]);
+        auto Saved = Command("DocumentEditorSaved");
+        Saved["sequence"] = Model["sequence"]; Saved["savepoint"] = Model["savepoint"];
+        QCOMPARE(Document.Handle(Saved)["ok"], QJsonValue(true));
         const auto Accepted = Document.Handle(Export);
         QVERIFY2(Accepted["ok"].toBool(), QJsonDocument(Accepted).toJson().constData());
         QString ExportError;
@@ -900,7 +909,7 @@ private slots:
             for (auto At = Runtime.sha256_.cbegin(); At != Runtime.sha256_.cend(); ++At)
                 Entries.append(QJsonObject{{"path", At.key()}, {"sha256", QString::fromLatin1(At.value())}});
             const QJsonObject Inventory{{"schemaVersion", 1}, {"profile", "native-read-only"},
-                {"sourceCommit", "981ce66b4183b13c1a3b5907e04a8969c8c42034"}, {"releaseEligible", true},
+                {"sourceCommit", "c5208776a4d6c53eb228ad240a5253f79934eb19"}, {"releaseEligible", true},
                 {"assetManifestSha256", QString::fromLatin1(Hash(BundleManifest))}, {"files", Entries}};
             const auto InventoryBytes = QJsonDocument(Inventory).toJson(QJsonDocument::Compact);
             QVERIFY(Write(Dir.filePath("runtime-inventory.json"), InventoryBytes));
@@ -1212,7 +1221,7 @@ private slots:
     {
         QTemporaryDir Dir; QString Error; QVERIFY(Write(Dir.filePath("index.html"), Html));
         QJsonObject Manifest{{"schemaVersion", 1}, {"releaseEligible", false},
-            {"sourceCommit", "981ce66b4183b13c1a3b5907e04a8969c8c42034"},
+            {"sourceCommit", "c5208776a4d6c53eb228ad240a5253f79934eb19"},
             {"files", QJsonArray{QJsonObject{{"path", "index.html"}, {"sha256", QString::fromLatin1(Hash(Html))}}}}};
         auto Bytes = QJsonDocument(Manifest).toJson(QJsonDocument::Compact);
         QVERIFY(Write(Dir.filePath("asset-manifest.json"), Bytes));

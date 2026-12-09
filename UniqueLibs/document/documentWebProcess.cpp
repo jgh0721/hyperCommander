@@ -114,7 +114,7 @@ namespace hc::document
                     return Fail("rhwp-runtime-not-approved");
             } else if (Object.value("schemaVersion") != QJsonValue(1)
                 || (Object.value("profile") != QJsonValue("native-read-only") && Object.value("profile") != QJsonValue("native-editor"))
-                || Object.value("sourceCommit") != QJsonValue("981ce66b4183b13c1a3b5907e04a8969c8c42034")
+                || Object.value("sourceCommit") != QJsonValue("c5208776a4d6c53eb228ad240a5253f79934eb19")
                 || Object.value("releaseEligible") != QJsonValue(true))
                 return Fail("rhwp-runtime-not-approved");
             const auto EpubBundle = ProductEpub ? QStringLiteral("Libs/epub-bundle/") : QStringLiteral("bundle/");

@@ -30,10 +30,10 @@ new QWebChannel(qt.webChannelTransport, channel => {
             QByteArray(Hang?"document.title='deferred-running';while(true){}":"bridge.Report(JSON.stringify({...identity,type:'ViewFailed'}));") + "});},600);})");
         return Result;
     }
-    // Official @rhwp/core 0.9.1 npm assets, gitHead 981ce66b4183b13c1a3b5907e04a8969c8c42034.
+    // Official @rhwp/core 0.9.2 npm assets, gitHead c5208776a4d6c53eb228ad240a5253f79934eb19.
     // Test-only pins; package integrity receipt is tools/rhwp/engine-lock.json.
-    inline const QByteArray EngineJsSha("75eaf7070854c66d31b2223558a4128d05d00dff46b51051ec943cfe250c6365");
-    inline const QByteArray EngineWasmSha("e2e56dfd387ffee5b0995d23e4a0086001407f12a045820eb61bd6a506c9abc1");
+    inline const QByteArray EngineJsSha("ad677db3d85c6c1142e65fd374c2f0d5853c0e4fbf580c608098ac24c4b2b7a0");
+    inline const QByteArray EngineWasmSha("a26dc0eace2b4b4a59844eb334c9efacb31e4be4483e20c73aa0360c7db7ecb5");
     // Local adapter updated by 34539d6 (tabbed HWP viewer); upstream engine pins stay unchanged.
     inline const QByteArray AdapterSha("ebf883b5f6ac9d40c2ee43803cda8adc70cc0499cc538470be17b7f10043214a");
     inline const QByteArray EnginePage("<!doctype html><script type='module' src='app.js'></script>");

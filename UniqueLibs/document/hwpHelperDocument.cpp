@@ -168,7 +168,8 @@ namespace hc::document
             if (Type == "DocumentEditorResume" && Request.size() == 3) return {{"ok", editor_.Resume()}};
             if (Type == "DocumentEditorDiscard" && Request.size() == 3) { editor_.DiscardExport(); return {{"ok", true}}; }
             if (Type == "DocumentEditorExport" && Request.size() == 5)
-                return {{"ok", editor_.BeginExport(Request["exportIdentity"].toObject(), Request["format"].toString())}};
+                return {{"ok", editor_.BeginExport(Request["exportIdentity"].toObject(), Request["format"].toString())},
+                    {"editor", editor_.State()}};
             if (Type == "DocumentEditorSaved" && Request.size() == 5) {
                 auto Model = editor_.Model();
                 if (Request["sequence"] != QString::number(Model.changeSequence_)

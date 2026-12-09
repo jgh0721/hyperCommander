@@ -182,7 +182,7 @@ async function Build(Directory) {
                         "[...EMBED_HIDDEN_FILE_COMMAND_IDS.filter(id => id !== 'file:save' && id !== 'file:save-as' && id !== 'file:print'), ...EMBED_HIDDEN_EDIT_COMMAND_IDS]");
                     Text = ReplaceOnce(Text,'const initPromise = initialize();',
                         "const HcStudioInit=(globalThis as any).__hcRhwpStartupTrace?.begin();\nconst initPromise = initialize();\nif((globalThis as any).__hcRhwpStartupTrace)void initPromise.then(()=>(globalThis as any).__hcRhwpStartupTrace.end('js.studioInitialize',HcStudioInit),()=>{});");
-                    Text = ReplaceOnce(Text, 'documentState.installBeforeUnload(window);' , '// Native owner confirms close.');
+                    Text = ReplaceOnce(Text, 'if (!desktopTransport) documentState.installBeforeUnload(window);' , '// Native owner confirms close.');
                     Text = ReplaceOnce(Text, 'recoveryEnabled: settings.recoveryEnabled,', 'recoveryEnabled: false,');
                     Text = ReplaceOnce(Text, 'idleEnabled: settings.idleSaveEnabled,', 'idleEnabled: false,');
                     Text += `
