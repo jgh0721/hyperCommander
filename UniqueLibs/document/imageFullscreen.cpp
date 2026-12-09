@@ -435,6 +435,7 @@ void ImageFullscreen::Leave()
     active_ = false;
     idle_.stop();
     edge_.stop();
+    edgeSide_ = 0;
     unbind();
     workspace_->unsetCursor();
     top_->hide();
@@ -716,6 +717,7 @@ void ImageFullscreen::timeout()
         idle_.start();
         return;
     }
+    edgeSide_ = 0;
     if (!pinTop_)
         top_->hide();
     if (!pinBottom_)
@@ -812,16 +814,21 @@ bool ImageFullscreen::eventFilter(QObject *Object, QEvent *Event)
         workspace_->unsetCursor();
         idle_.start(2000);
     }
-    if (Event->type() == QEvent::WindowDeactivate || Event->type() == QEvent::Hide)
+    if (Widget == workspace_)
     {
-        workspace_->unsetCursor();
-        idle_.stop();
-        edge_.stop();
+        // Child controls can hide during layout and while their own idle timer expires.
+        if (Event->type() == QEvent::WindowDeactivate || Event->type() == QEvent::Hide)
+        {
+            workspace_->unsetCursor();
+            idle_.stop();
+            edge_.stop();
+            edgeSide_ = 0;
+        }
+        if (Event->type() == QEvent::WindowActivate)
+            reveal(true, true);
+        if (Event->type() == QEvent::Resize)
+            place();
     }
-    if (Event->type() == QEvent::WindowActivate)
-        reveal(true, true);
-    if (Event->type() == QEvent::Resize && Object == workspace_)
-        place();
     return false;
 }
 QJsonObject ImageFullscreen::State() const

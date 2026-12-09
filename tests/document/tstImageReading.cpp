@@ -3022,16 +3022,33 @@ private slots:
             Reader=new ImageReadingView(&W);Layout->addWidget(Reader);Reader->SetPrivate(true);
             Reader->Load(Book.Value(),Picture());Reader->SetMode(ImageReadingView::Comic);
         }
-        W.show();W.activateWindow();
-        QVERIFY(QTest::qWaitForWindowActive(&W));ImageFullscreen F(&W,[Reader]{return Reader;});F.Enter();W.setFocus();
-        auto* Nav=Reader?Reader->findChild<ImageReadingNavigator*>():nullptr;
-        if(Nav)Nav->SetPinned(false);
-        const auto Cursor=QCursor::pos();const auto Cleanup=qScopeGuard([&]{F.Leave();QCursor::setPos(Cursor);});QCursor::setPos(W.mapToGlobal(W.rect().center()));
-        QTest::mouseMove(&W,W.rect().center());
-        QTRY_VERIFY_WITH_TIMEOUT(!F.State()["toolbar"].toBool()&&!F.State()["status"].toBool()&&!F.State()["navigator"].toBool(),6000);
+        QWidget Child(&W);
+        Child.resize(1, 1);
+        W.show();
+        W.activateWindow();
+        QVERIFY(QTest::qWaitForWindowActive(&W));
+        const auto Cursor = QCursor::pos();
+        QCursor::setPos(W.mapToGlobal(W.rect().center()));
+        ImageFullscreen F(&W, [Reader] { return Reader; });
+        const auto Cleanup = qScopeGuard([&] { F.Leave(); QCursor::setPos(Cursor); });
+        F.Enter();
+        W.setFocus();
+        if (auto* Nav = Reader ? Reader->findChild<ImageReadingNavigator*>() : nullptr)
+            Nav->SetPinned(false);
+        QTRY_VERIFY(F.State()["toolbar"].toBool() && (!Reading || F.State()["navigator"].toBool()));
+        QTest::qWait(100);
+        QVERIFY(Child.isVisible());
+        // Fullscreen layouts may hide a child after entry. The bars must still time out without mouse input.
+        Child.hide();
+        QTRY_VERIFY_WITH_TIMEOUT(!F.State()["toolbar"].toBool() && !F.State()["status"].toBool() &&
+                                 !F.State()["navigator"].toBool(), 6000);
         QVERIFY(F.State()["cursorHidden"].toBool());
-        const QPointF Local(W.width()/2,1),Global=W.mapToGlobal(Local.toPoint());
-        QMouseEvent Edge(QEvent::MouseMove,Local,Global,Qt::NoButton,Qt::NoButton,Qt::NoModifier);QCoreApplication::sendEvent(&W,&Edge);
+        const auto MoveAtTopEdge = [&W](int X) {
+            const QPoint Local(X, 1);
+            QMouseEvent Edge(QEvent::MouseMove, Local, W.mapToGlobal(Local), Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+            QCoreApplication::sendEvent(&W, &Edge);
+        };
+        MoveAtTopEdge(W.width() / 2);
         QTRY_VERIFY_WITH_TIMEOUT(F.State()["toolbar"].toBool(),1000);QVERIFY(!F.State()["cursorHidden"].toBool());
         if(Reading){
             // Reading: the navigator comes with the capsule and the status line stays away.
@@ -3039,6 +3056,8 @@ private slots:
             auto* Top=W.findChild<QWidget*>("imageFullscreenControls");QVERIFY(Top);
             QVERIFY(qAbs(Top->geometry().center().x()-W.width()/2)<=1);
             QTRY_VERIFY_WITH_TIMEOUT(!F.State()["toolbar"].toBool()&&!F.State()["navigator"].toBool(),6000);
+            MoveAtTopEdge(W.width() / 2 + 10);
+            QTRY_VERIFY_WITH_TIMEOUT(F.State()["toolbar"].toBool() && F.State()["navigator"].toBool(), 1000);
         }
         auto* Pin=W.findChild<QAction*>("fullscreenPinTop");QVERIFY(Pin);Pin->setChecked(true);W.setFocus();
         F.Leave();QCursor::setPos(Cursor);QVERIFY(!F.Active());QVERIFY(W.cursor().shape()!=Qt::BlankCursor);

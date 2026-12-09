@@ -7,6 +7,8 @@ HyperCommander 변경 이력
 다음 버전
 ----------------------------------------
 
+* HyperViewer·HyperEditor의 코믹·웹툰 전체 화면에서 상단 도구모음과 하단 탐색 막대의 자동 숨김이 멈추는 문제 수정.
+
 * HyperViewer·HyperEditor의 HWP/HWPX 엔진과 편집기를 rhwp 0.9.2로 갱신.
 
 * 텍스트 편집 엔진 Scintilla를 5.7.0으로, 구문 강조 엔진 Lexilla를 5.6.0으로 갱신.
