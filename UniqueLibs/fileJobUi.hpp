@@ -89,8 +89,9 @@ private:
     void layoutProgressFooter();
     void fitProgressDialog();
     void loadResultPage(const std::string& Id);
-    void answer(hc::operations::InteractionChoice Choice);
-    void updateInteraction(const hc::operations::JobSnapshot* Snapshot);
+    void answerWithSavedPassword(const std::string& Id, const std::string& Request);
+    void updateInteractions(const std::vector<hc::operations::JobSnapshot>& Snapshots);
+    void showInteraction(const hc::operations::JobSnapshot& Snapshot);
     void replyInteraction(const std::string& Id, const std::string& Request, hc::operations::InteractionChoice Choice, const QString& Value);
     void showInteractionDetails(const hc::operations::JobSnapshot& Snapshot);
     std::string selectedId() const;
@@ -126,7 +127,7 @@ private:
     QPushButton* cancel_ = nullptr;
     QPointer<hc::ui::FileJobInteraction> interaction_;
     std::string interactionPasswordRequest_;
-    std::string repliedInteraction_;
+    std::string attentionRequest_;
     QTimer* timer_ = nullptr;
     bool closing_ = false;
     QDialog* manager_ = nullptr;

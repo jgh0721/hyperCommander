@@ -224,7 +224,14 @@ namespace hc::ui
     }
 
     bool FileJobInteraction::Matches(const JobSnapshot& Snapshot) const
-    { return !replied_ && !dismissed_ && Snapshot.id_ == snapshot_.id_ && Snapshot.interaction_ && Snapshot.interaction_->id_ == snapshot_.interaction_->id_ && !Snapshot.cancelRequested_ && !IsTerminal(Snapshot.state_); }
+    {
+        return !replied_ && !dismissed_ && Snapshot.state_ == JobState::WaitingForUser && !Snapshot.cancelRequested_
+            && Snapshot.interaction_ && IsRequest(Snapshot.id_, Snapshot.interaction_->id_);
+    }
+    bool FileJobInteraction::IsRequest(const std::string& Id, const std::string& Request) const
+    {
+        return snapshot_.id_ == Id && snapshot_.interaction_->id_ == Request;
+    }
     bool FileJobInteraction::has(InteractionChoice Choice) const
     { return std::ranges::find(snapshot_.interaction_->choices_, Choice) != snapshot_.interaction_->choices_.end(); }
     void FileJobInteraction::Dismiss() { dismissed_ = true; if (editor_) editor_->clear(); close(); }

@@ -19,6 +19,7 @@
 #include <QDir>
 #include <QEvent>
 #include <QFocusEvent>
+#include <QMouseEvent>
 #include <QLineEdit>
 #include <QLabel>
 #include "UniqueLibs/commandLineExecution.hpp"
@@ -715,10 +716,17 @@ bool QMainUI::eventFilter( QObject* Object, QEvent* Event )
             }
         }
     }
-    // A click that activates the window can explicitly choose the other pane.
-    if (activationFocusPanel_ && Event->type() == QEvent::MouseButtonPress && Widget && Widget->window() == this) {
-        if (ui.cmpLeftPanel->isAncestorOf(Widget)) activationFocusPanel_ = ui.cmpLeftPanel;
-        else if (ui.cmpRightPanel->isAncestorOf(Widget)) activationFocusPanel_ = ui.cmpRightPanel;
+    if (Event->type() == QEvent::MouseButtonPress && Widget && Widget->window() == this) {
+        auto* Panel = Widget == ui.cmpLeftPanel || ui.cmpLeftPanel->isAncestorOf(Widget) ? ui.cmpLeftPanel
+            : Widget == ui.cmpRightPanel || ui.cmpRightPanel->isAncestorOf(Widget) ? ui.cmpRightPanel : nullptr;
+        if (Panel) {
+            // A click that activates the window can explicitly choose the other pane.
+            if (activationFocusPanel_) activationFocusPanel_ = Panel;
+            const auto Button = static_cast<QMouseEvent*>(Event)->button();
+            if (Button == Qt::LeftButton || Button == Qt::RightButton)
+                if (const auto Bridge = TyStCommandMgr::GetInstance()->Bridge(); Bridge && Bridge->FileJobs())
+                    Bridge->FileJobs()->Background();
+        }
     }
     if (Event->type() == QEvent::FocusIn) {
         if (Widget && Widget != this && Widget->window() == this) {

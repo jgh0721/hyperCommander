@@ -18,6 +18,7 @@ namespace hc::ui
         FileJobInteraction(operations::JobSnapshot Snapshot, QString Operation, Reply Answer,
             std::function<void()> SavedPasswords, std::function<void()> Details, QWidget* Parent);
         bool Matches(const operations::JobSnapshot& Snapshot) const;
+        bool IsRequest(const std::string& Id, const std::string& Request) const;
         void Dismiss();
         void SetError(const QString& Message);
     protected:

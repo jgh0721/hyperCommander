@@ -923,7 +923,7 @@ Result<JobHandle> FileJobUi::track(Result<JobHandle> Submitted, hc::operations::
     const auto Defaults = hc::settings::AppSettings().CommittedObject()["options"].toObject();
     notifications_[Handle.id_] = Defaults["jobNotification"].toString(hc::defaults::DefaultValue("options/jobNotification").toString());
     const auto Snapshot = scheduler_.Snapshot(Handle.id_);
-    if (!dialog_->isVisible() || !Snapshot.HasValue() || Snapshot.Value().foreground_ || Snapshot.Value().deferred_)
+    if (!dialog_->isVisible() || !Snapshot.HasValue() || (ShowForeground && Snapshot.Value().foreground_) || Snapshot.Value().deferred_)
         jobs_->setCurrentIndex(jobs_->count() - 1);
     if (Defaults["queueInsertion"] == "first" && Snapshot.HasValue() && Snapshot.Value().deferred_) {
         auto Queue = scheduler_.Snapshots();
@@ -1115,7 +1115,7 @@ void FileJobUi::ApplyDefaults()
 
 void FileJobUi::Background()
 {
-    backgroundJob(selectedId());
+    if (dialog_->isVisible()) backgroundJob(selectedId());
 }
 
 bool FileJobUi::backgroundJob(const std::string& Id)
@@ -1139,7 +1139,13 @@ bool FileJobUi::backgroundJob(const std::string& Id)
 void FileJobUi::Show() { updateManager(); manager_->show(); manager_->raise(); manager_->activateWindow(); updateSelection(); }
 void FileJobUi::showProgress(bool Foreground) {
     const auto Snapshot = scheduler_.Snapshot(selectedId());
-    if (Foreground && Snapshot.HasValue() && !IsTerminal(Snapshot.Value().state_)) scheduler_.SetForeground(Snapshot.Value().id_, true);
+    if (Snapshot.HasValue() && !IsTerminal(Snapshot.Value().state_)) {
+        if (Foreground) scheduler_.SetForeground(Snapshot.Value().id_, true);
+        else if (Snapshot.Value().state_ == JobState::WaitingForUser) {
+            showInteraction(Snapshot.Value());
+            return;
+        }
+    }
     const bool Opening = !dialog_->isVisible();
     updateSelection(); fitProgressDialog(); dialog_->show(); dialog_->raise(); dialog_->activateWindow(); updateSelection();
     if (Opening) cancel_->setFocus(Qt::OtherFocusReason);
@@ -1470,6 +1476,7 @@ void FileJobUi::updateJobs()
     updateManager();
     // Snapshot polling recovers even when a bounded event subscriber drops progress.
     if (dialog_->isVisible() || manager_->isVisible()) updateSelection();
+    updateInteractions(Snapshots);
     if (closing_ && pending_.empty() && main_ && !passwordDialogOpen_) { timer_->stop(); main_->close(); }
 }
 
@@ -1487,7 +1494,6 @@ void FileJobUi::updateSelection()
     if (managerPause_) updateManagerSelection(Valid ? &Snapshot : nullptr);
     cancel_->setEnabled(Valid && (!Active || !Snapshot.cancelRequested_));
     cancel_->setText(Active ? tr("취소(&C)") : tr("닫기(&C)"));
-    updateInteraction(Valid ? &Snapshot : nullptr);
     const bool Password = Active && Snapshot.interaction_ && Snapshot.interaction_->kind_ == InteractionKind::Password;
     const bool FileInUse = Active && Snapshot.interaction_ && Snapshot.interaction_->kind_ == InteractionKind::RetryFailure
         && Snapshot.interaction_->reason_.starts_with("file-in-use:");
@@ -1953,16 +1959,50 @@ void FileJobUi::loadResultPage(const std::string& Id)
     Watcher->setFuture(QtConcurrent::run([Store, Offset] { return Store->Read(Offset, 200); }));
 }
 
-void FileJobUi::updateInteraction(const JobSnapshot* Snapshot)
+void FileJobUi::updateInteractions(const std::vector<JobSnapshot>& Snapshots)
 {
     if (passwordDialogOpen_) return;
-    if (interaction_ && (!Snapshot || !interaction_->Matches(*Snapshot) || !dialog_->isVisible())) {
+    if (interaction_) {
+        if (!closing_ && std::ranges::any_of(Snapshots, [this](const auto& Snapshot) { return interaction_->Matches(Snapshot); })) return;
         interaction_->Dismiss(); interaction_.clear();
     }
-    if (!Snapshot || !Snapshot->interaction_ || Snapshot->state_ != JobState::WaitingForUser
-        || Snapshot->cancelRequested_ || !dialog_->isVisible() || closing_ || interaction_
-        || Snapshot->id_ + "\n" + Snapshot->interaction_->id_ == repliedInteraction_) return;
-    const auto Id = Snapshot->id_; const auto Request = *Snapshot->interaction_;
+    if (closing_ || !main_ || !main_->isVisible() || main_->isMinimized()) return;
+
+    // Conversion has a separate prompt on its dedicated progress page.
+    const JobSnapshot* Next = nullptr;
+    for (const auto& Snapshot : Snapshots) {
+        if (!pending_.contains(Snapshot.id_) || Snapshot.state_ != JobState::WaitingForUser || !Snapshot.interaction_
+            || Snapshot.cancelRequested_ || Snapshot.metadata_.kind_ == JobKind::MediaConvert) continue;
+        if (!Next || (Snapshot.foreground_ != Next->foreground_ ? Snapshot.foreground_ : Snapshot.queueOrder_ < Next->queueOrder_))
+            Next = &Snapshot;
+    }
+    if (!Next) { attentionRequest_.clear(); return; }
+
+    const auto* Active = QApplication::activeWindow();
+    if (QGuiApplication::applicationState() != Qt::ApplicationActive) {
+        if (attentionRequest_ != Next->interaction_->id_) {
+            attentionRequest_ = Next->interaction_->id_;
+            QApplication::alert(main_, 3000);
+        }
+        return;
+    }
+    if ((Active == main_.data() || Active == dialog_ || Active == manager_)
+        && !QApplication::activeModalWidget() && !QApplication::activePopupWidget())
+        showInteraction(*Next);
+}
+
+void FileJobUi::showInteraction(const JobSnapshot& Snapshot)
+{
+    if (closing_ || passwordDialogOpen_ || Snapshot.state_ != JobState::WaitingForUser
+        || !Snapshot.interaction_ || Snapshot.cancelRequested_) return;
+    if (interaction_) {
+        if (interaction_->Matches(Snapshot)) {
+            interaction_->raise(); interaction_->activateWindow();
+            return;
+        }
+        interaction_->Dismiss(); interaction_.clear();
+    }
+    const auto Id = Snapshot.id_; const auto Request = *Snapshot.interaction_;
     if (Request.kind_ == InteractionKind::Password && interactionPasswordRequest_ != Id + "\n" + Request.id_) {
         interactionPasswordRequest_ = Id + "\n" + Request.id_;
         hc::storage::OperationContext Context; Context.stopToken_ = passwordScopes_[Id].get_token();
@@ -1971,37 +2011,35 @@ void FileJobUi::updateInteraction(const JobSnapshot* Snapshot)
         }
     }
     std::function<void()> SavedPasswords;
-    if (Request.kind_ == InteractionKind::Password) SavedPasswords = [this, Id, Key = Request.id_] {
-        const auto Now = scheduler_.Snapshot(Id);
-        if (Now.HasValue() && selectedId() == Id && Now.Value().interaction_ && Now.Value().interaction_->id_ == Key) answer(InteractionChoice::Confirm);
-    };
+    if (Request.kind_ == InteractionKind::Password) SavedPasswords = [this, Id, Key = Request.id_] { answerWithSavedPassword(Id, Key); };
     std::function<void()> Details;
     if (Request.kind_ == InteractionKind::Elevation || (Request.kind_ == InteractionKind::RetryFailure
         && Request.reason_.starts_with("file-in-use:") && hc::filelocks::IsLocalLockPath(QString::fromStdString(Request.source_))))
-        Details = [this, Saved = *Snapshot] { showInteractionDetails(Saved); };
-    interaction_ = new hc::ui::FileJobInteraction(*Snapshot, OperationText(Snapshot->metadata_.kind_),
+        Details = [this, Snapshot] { showInteractionDetails(Snapshot); };
+    interaction_ = new hc::ui::FileJobInteraction(Snapshot, OperationText(Snapshot.metadata_.kind_),
         [this, Id, Key = Request.id_](InteractionChoice Choice, const QString& Value) { replyInteraction(Id, Key, Choice, Value); },
-        std::move(SavedPasswords), std::move(Details), dialog_);
+        std::move(SavedPasswords), std::move(Details), main_);
     interaction_->show(); interaction_->raise(); interaction_->activateWindow();
 }
 
 void FileJobUi::replyInteraction(const std::string& Id, const std::string& Request, InteractionChoice Choice, const QString& Value)
 {
+    const bool OwnsPrompt = interaction_ && interaction_->IsRequest(Id, Request);
     const auto Now = scheduler_.Snapshot(Id);
     if (!Now.HasValue() || Now.Value().state_ != JobState::WaitingForUser || Now.Value().cancelRequested_
         || !Now.Value().interaction_ || Now.Value().interaction_->id_ != Request) {
-        if (interaction_) { interaction_->Dismiss(); interaction_.clear(); } return;
+        if (OwnsPrompt) { interaction_->Dismiss(); interaction_.clear(); }
+        return;
     }
     if (Choice != InteractionChoice::Cancel && std::ranges::find(Now.Value().interaction_->choices_, Choice) == Now.Value().interaction_->choices_.end()) return;
     const auto Replied = Choice == InteractionChoice::Cancel ? scheduler_.Cancel(Id)
         : scheduler_.Reply(Id, {Request, Choice, Value.toStdString()});
-    if (!Replied.HasValue()) { if (interaction_) interaction_->SetError(tr("응답을 적용할 수 없습니다: %1").arg(hc::ui::ErrorText(Replied.Failure()))); return; }
+    if (!Replied.HasValue()) { if (OwnsPrompt) interaction_->SetError(tr("응답을 적용할 수 없습니다: %1").arg(hc::ui::ErrorText(Replied.Failure()))); return; }
     if (Choice == InteractionChoice::Confirm && Now.Value().interaction_->kind_ == InteractionKind::Password) {
         hc::storage::OperationContext Context; Context.stopToken_ = passwordScopes_[Id].get_token();
         hc::passwords::RememberArchivePasswordForJob(Now.Value().interaction_->source_, Value, Context);
     }
-    repliedInteraction_ = Id + "\n" + Request;
-    if (interaction_) { interaction_->Dismiss(); interaction_.clear(); }
+    if (OwnsPrompt) { interaction_->Dismiss(); interaction_.clear(); }
     updateSelection();
 }
 
@@ -2021,7 +2059,7 @@ void FileJobUi::showInteractionDetails(const JobSnapshot& Snapshot)
             if (!Owner) return false; const auto Now = Owner->Scheduler().Snapshot(Id);
             return Now.HasValue() && !Now.Value().cancelRequested_ && Now.Value().interaction_ && Now.Value().interaction_->id_ == Key;
         };
-        hc::ui::FileLockDialog Dialog(std::move(Request), dialog_); Dialog.exec();
+        hc::ui::FileLockDialog Dialog(std::move(Request), main_); Dialog.exec();
         using Reply = hc::ui::FileLockDialog::Reply;
         if (Dialog.SelectedReply() == Reply::Retry || Dialog.SelectedReply() == Reply::Skip || Dialog.SelectedReply() == Reply::CancelJob)
             replyInteraction(Snapshot.id_, Query.id_, Dialog.SelectedReply() == Reply::Retry ? InteractionChoice::Retry
@@ -2033,7 +2071,7 @@ void FileJobUi::showInteractionDetails(const JobSnapshot& Snapshot)
         Request.reason_ = QString::fromStdString(Query.reason_); Request.jobId_ = QString::fromStdString(Snapshot.id_);
         Request.canSkip_ = Has(InteractionChoice::Skip); Request.canRetry_ = Has(InteractionChoice::Retry); Request.canCopyOnly_ = Has(InteractionChoice::CopyOnly);
         Request.canElevate_ = Has(InteractionChoice::Elevate); Request.canApplyAll_ = Has(InteractionChoice::ElevateAll) || Has(InteractionChoice::SkipAll);
-        hc::ui::PermissionDialog Dialog(Request, dialog_); Dialog.exec();
+        hc::ui::PermissionDialog Dialog(Request, main_); Dialog.exec();
         switch (Dialog.ResultDecision()) {
         case hc::ui::PermissionDialog::Elevate: replyInteraction(Snapshot.id_, Query.id_, Dialog.ApplyAll() ? InteractionChoice::ElevateAll : InteractionChoice::Elevate, {}); break;
         case hc::ui::PermissionDialog::Skip: replyInteraction(Snapshot.id_, Query.id_, Dialog.ApplyAll() ? InteractionChoice::SkipAll : InteractionChoice::Skip, {}); break;
@@ -2044,31 +2082,25 @@ void FileJobUi::showInteractionDetails(const JobSnapshot& Snapshot)
     }
 }
 
-void FileJobUi::answer(InteractionChoice Choice)
+void FileJobUi::answerWithSavedPassword(const std::string& Id, const std::string& Request)
 {
-    const auto Current = scheduler_.Snapshot(selectedId());
-    if (!Current.HasValue() || !Current.Value().interaction_) return;
-    if (Choice == InteractionChoice::Confirm && Current.Value().interaction_->kind_ == InteractionKind::Password) {
-        if (passwordDialogOpen_) return;
-        passwordDialogOpen_ = true; auto Reset = qScopeGuard([this] { passwordDialogOpen_ = false; });
-        const auto Id = Current.Value().id_; const auto Query = *Current.Value().interaction_;
-        auto Source = passwordScopes_[Id];
-        hc::storage::OperationContext Context; Context.stopToken_ = Source.get_token();
-        QTimer Cancellation;
-        connect(&Cancellation, &QTimer::timeout, this, [this, Id, Query, Source]() mutable {
-            const auto Now = scheduler_.Snapshot(Id);
-            if (!Now.HasValue() || Now.Value().cancelRequested_ || !Now.Value().interaction_ || Now.Value().interaction_->id_ != Query.id_)
-                Source.request_stop();
-        });
-        Cancellation.start(50);
-        auto Reply = hc::plugins::PromptArchivePassword(Query.source_, Query.passwordAttempt_, Context);
-        auto Fresh = scheduler_.Snapshot(Id);
-        if (!Fresh.HasValue() || Fresh.Value().cancelRequested_ || !Fresh.Value().interaction_ || Fresh.Value().interaction_->id_ != Query.id_) return;
-        if (Reply.HasValue()) replyInteraction(Id, Query.id_, InteractionChoice::Confirm, QString::fromStdString(Reply.Value().Value()));
-        else replyInteraction(Id, Query.id_, InteractionChoice::Cancel, {});
-        updateSelection(); return;
-    }
-
+    const auto Current = scheduler_.Snapshot(Id);
+    if (passwordDialogOpen_ || !Current.HasValue() || Current.Value().cancelRequested_
+        || !Current.Value().interaction_ || Current.Value().interaction_->id_ != Request) return;
+    const auto Query = *Current.Value().interaction_;
+    passwordDialogOpen_ = true; auto Reset = qScopeGuard([this] { passwordDialogOpen_ = false; });
+    auto Source = passwordScopes_[Id];
+    hc::storage::OperationContext Context; Context.stopToken_ = Source.get_token();
+    QTimer Cancellation;
+    connect(&Cancellation, &QTimer::timeout, this, [this, Id, Request, Source]() mutable {
+        const auto Now = scheduler_.Snapshot(Id);
+        if (!Now.HasValue() || Now.Value().cancelRequested_ || !Now.Value().interaction_ || Now.Value().interaction_->id_ != Request)
+            Source.request_stop();
+    });
+    Cancellation.start(50);
+    auto Reply = hc::plugins::PromptArchivePassword(Query.source_, Query.passwordAttempt_, Context);
+    if (Reply.HasValue()) replyInteraction(Id, Request, InteractionChoice::Confirm, QString::fromStdString(Reply.Value().Value()));
+    else replyInteraction(Id, Request, InteractionChoice::Cancel, {});
 }
 
 bool FileJobUi::eventFilter(QObject* Object, QEvent* Event)
@@ -2093,7 +2125,6 @@ bool FileJobUi::eventFilter(QObject* Object, QEvent* Event)
             }
         }
     }
-    if (Object == dialog_ && Event->type() == QEvent::Hide && interaction_ && !passwordDialogOpen_) { interaction_->Dismiss(); interaction_.clear(); }
     if (Object == dialog_ && Event->type() == QEvent::FontChange && progressFooter_) {
         // Child font metrics settle after the parent's FontChange. Recompute the
         // minimum height once; progress text updates must not resize the window.
