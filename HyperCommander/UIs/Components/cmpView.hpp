@@ -183,6 +183,9 @@ public:
     QModelIndexList SelectionCandidates() const;
     QModelIndexList SelectedSourceIndexes() const;
     bool IsSourceSelected(const QModelIndex& Index) const;
+    // Selection keys in the order they were selected: one press appends one file, select-all · patterns ·
+    // Shift ranges append their batch in display order. Empty for very large selections (display order).
+    QStringList SelectionOrderKeys() const { return selectionOrder_; }
 
 signals:
     void                           sigViewSettingsChanged();
@@ -236,6 +239,8 @@ private:
     int automaticColumnRule_ = -1;
     QJsonObject unsupportedGrouping_, groupExpansion_;
     QSet<QString> groupedSelection_;
+    QStringList selectionOrder_;
+    void trackSelectionOrder();
     QHash<QString, QString> groupLastFocus_;
     QString groupingContext_;
     bool groupingProjection_ = false, groupingReset_ = false, userGroupCollapse_ = false;

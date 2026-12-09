@@ -16,6 +16,7 @@ class QTabWidget;
 class QPushButton;
 
 class QVBoxLayout;
+class QHBoxLayout;
 class QLabel;
 class QComboBox;
 class QCheckBox;
@@ -50,6 +51,9 @@ protected:
     bool eventFilter(QObject* Watched, QEvent* Event) override;
     void ResetBody();
     QPushButton* AddBackgroundButton(const QString& ObjectName, std::function<void()> Submit);
+    // Footer row (message, buttons) and a trailing slot in the header band beside the title.
+    QHBoxLayout* FooterLayout() const;
+    void AddHeaderWidget(QWidget* Widget);
     static void SetBackgroundShortcut(QAbstractButton* Button);
 
 private:
@@ -63,6 +67,7 @@ private:
     QScrollArea* bodyScroll_ = nullptr;
     QWidget* body_ = nullptr;
     QWidget* headerContainer_ = nullptr;
+    QHBoxLayout* headerRow_ = nullptr;
     QWidget* footer_ = nullptr;
     bool compact_ = false;
 };

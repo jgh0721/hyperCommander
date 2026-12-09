@@ -682,7 +682,7 @@ private slots:
         QCOMPARE(QFileInfo(Plan({E}, R)[0].target_).suffix(), QString("md"));
         R.includeExtension_ = false; QCOMPARE(QFileInfo(Plan({E}, R)[0].target_).suffix(), QString("TXT"));
         for (const auto& Bad : {"[N:0:2]", "[N:99:2]", "[N3-1]", "[N", "N]", "[C:999999999999999]"}) { R.name_ = Bad; QVERIFY(!Plan({E}, R)[0].error_.isEmpty()); }
-        R = Rules{}; R.name_ = "[date]"; R.dateSource_ = 1; QVERIFY(!Plan({E}, R)[0].error_.isEmpty());
+        R = Rules{}; R.name_ = "[date]"; R.dateSource_ = 1; R.dateFallback_ = false; QVERIFY(!Plan({E}, R)[0].error_.isEmpty());
         E.captured_ = E.modified_; QVERIFY(Plan({E}, R)[0].error_.isEmpty());
         QList<Entry> Many; for (int I = 0; I < 2501; ++I) { auto Item = E; Item.path_ = QString("C:/sample/source%1.txt").arg(I); Many.append(Item); }
         R = Rules{}; R.name_ = "item_[C]"; P = Plan(Many, R); QCOMPARE(P.size(), 2501); QCOMPARE(QFileInfo(P.last().target_).fileName(), QString("item_2501.txt"));

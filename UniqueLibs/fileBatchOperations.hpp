@@ -21,8 +21,10 @@ inline QString NativePath(const QString& Path) {
 inline QString NameError(const QString& Name) {
     if (Name.isEmpty() || Name.size() > 255 || Name == "." || Name == ".." || Name.endsWith('.') || Name.endsWith(' ')) return QObject::tr("이름이 비었거나 끝 문자·길이가 올바르지 않습니다.");
     for (const auto C : Name) if (C.unicode() < 32 || QStringLiteral("<>:\"/\\|?*").contains(C)) return QObject::tr("파일명에 사용할 수 없는 문자가 있습니다.");
-    const auto Base = Name.section('.', 0, 0).toUpper();
-    if (QRegularExpression("^(CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³])$").match(Base).hasMatch()) return QObject::tr("Windows 예약 이름입니다.");
+    // Reserved device names have 3 or 4 letters; the pattern is compiled once (a batch rename checks every row).
+    static const QRegularExpression Reserved("^(CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³])$");
+    const auto Dot = Name.indexOf('.'); const auto Stem = Dot < 0 ? QStringView(Name) : QStringView(Name).left(Dot);
+    if ((Stem.size() == 3 || Stem.size() == 4) && Reserved.match(Stem.toString().toUpper()).hasMatch()) return QObject::tr("Windows 예약 이름입니다.");
     return {};
 }
 inline bool LocalFolder(const QString& Folder) {
@@ -67,7 +69,11 @@ inline DWORD RenameHandle(HANDLE& File, const QString& Destination) {
     if (!SetFileInformationByHandle(File, FileRenameInfo, Info, DWORD(Buffer.size()))) return GetLastError();
     return storage::native::RefreshRenamedHandle(File, Path.toStdWString(), DELETE | FILE_READ_ATTRIBUTES, Before);
 }
-struct Entry { QString path_; QByteArray identity_; QDateTime modified_; bool directory_ = false; quint64 size_ = 0; QDateTime captured_; };
+struct Entry {
+    QString path_; QByteArray identity_; QDateTime modified_; bool directory_ = false; quint64 size_ = 0; QDateTime captured_;
+    // Rename tokens only ([=file.created] …, [=exif.model]); never part of the identity checks.
+    QDateTime created_, accessed_; quint64 attributes_ = 0; QString cameraModel_, lensModel_;
+};
 // Callers that already hold the mutation handle must inspect that same object.
 // Reopening its pathname adds I/O and can inspect a different object on rename.
 inline Entry InspectOpened(const QString& Path, HANDLE File) {
@@ -77,8 +83,12 @@ inline Entry InspectOpened(const QString& Path, HANDLE File) {
     if (!GetFileInformationByHandle(File, &Info) || (Info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) return E;
     E.size_ = (quint64(Info.nFileSizeHigh) << 32) | Info.nFileSizeLow;
     E.identity_ = Identity(File, Info); E.directory_ = Info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY;
-    const quint64 Ticks = (quint64(Info.ftLastWriteTime.dwHighDateTime) << 32) | Info.ftLastWriteTime.dwLowDateTime;
-    E.modified_ = QDateTime::fromMSecsSinceEpoch(qint64(Ticks / 10000) - 11644473600000LL).toLocalTime();
+    const auto Time = [](const FILETIME& Value) {
+        const quint64 Ticks = (quint64(Value.dwHighDateTime) << 32) | Value.dwLowDateTime;
+        return Ticks ? QDateTime::fromMSecsSinceEpoch(qint64(Ticks / 10000) - 11644473600000LL).toLocalTime() : QDateTime{};
+    };
+    E.modified_ = Time(Info.ftLastWriteTime); E.created_ = Time(Info.ftCreationTime); E.accessed_ = Time(Info.ftLastAccessTime);
+    E.attributes_ = Info.dwFileAttributes;
     return E;
 }
 inline Entry Inspect(const QString& Path) {
@@ -196,6 +206,71 @@ inline QDateTime ReadExifDate(const QString& Path) {
     QFile File(Path); if (!File.open(QIODevice::ReadOnly)) return {};
     return ExifDate(File.read(1024 * 1024));
 }
+// Camera Model (IFD0 0x0110) and LensModel (Exif IFD 0xA434) for [=exif.model] · [=exif.lens].
+// Same bounded walk as ExifDate; malformed blocks yield empty strings, never a guess.
+struct ExifText { QString model_, lens_; };
+inline ExifText ExifStrings(const QByteArray& Data) {
+    QByteArray Tiff;
+    if (Data.startsWith("II") || Data.startsWith("MM")) Tiff = Data;
+    else if (Data.startsWith(QByteArray::fromHex("ffd8"))) {
+        qsizetype Pos = 2;
+        while (Pos + 4 <= Data.size()) {
+            if (uchar(Data[Pos++]) != 0xff) return {};
+            while (Pos < Data.size() && uchar(Data[Pos]) == 0xff) ++Pos;
+            if (Pos >= Data.size()) return {};
+            const auto Marker = uchar(Data[Pos++]);
+            if (Marker == 0xda || Marker == 0xd9) break;
+            if (Marker == 0x01 || (Marker >= 0xd0 && Marker <= 0xd7)) continue;
+            if (Pos + 2 > Data.size()) return {};
+            const auto Length = (uchar(Data[Pos]) << 8) | uchar(Data[Pos+1]);
+            if (Length < 2 || Length > Data.size() - Pos) return {};
+            if (Marker == 0xe1 && Data.mid(Pos+2, 6) == QByteArray("Exif\0\0", 6)) { Tiff = Data.mid(Pos+8, Length-8); break; }
+            Pos += Length;
+        }
+    }
+    if (Tiff.size() < 8 || (Tiff.left(2) != "II" && Tiff.left(2) != "MM")) return {};
+    const bool Little = Tiff.startsWith("II");
+    const auto U16 = [&](quint64 At) -> quint32 {
+        if (At > quint64(Tiff.size()) || quint64(Tiff.size()) - At < 2) return 0;
+        return Little ? uchar(Tiff[At]) | (uchar(Tiff[At+1]) << 8) : (uchar(Tiff[At]) << 8) | uchar(Tiff[At+1]);
+    };
+    const auto U32 = [&](quint64 At) -> quint32 { return Little ? U16(At) | (U16(At+2) << 16) : (U16(At) << 16) | U16(At+2); };
+    if (U16(2) != 42) return {};
+    const auto Ascii = [&](quint64 At, quint32 Size) -> QString {
+        if (Size == 0 || Size > 256) return {};
+        const quint64 Value = Size <= 4 ? At + 8 : U32(At + 8);
+        if (Value > quint64(Tiff.size()) || quint64(Tiff.size()) - Value < Size) return {};
+        auto Bytes = Tiff.mid(qsizetype(Value), qsizetype(Size));
+        const auto Nul = Bytes.indexOf('\0'); if (Nul >= 0) Bytes.truncate(Nul);
+        return QString::fromUtf8(Bytes).trimmed();
+    };
+    ExifText Result; quint64 Offset = U32(4), Exif = 0;
+    for (int Pass = 0; Pass < 2; ++Pass) {
+        if (!Offset || Offset > quint64(Tiff.size()) || quint64(Tiff.size()) - Offset < 2) return Result;
+        const auto Count = U16(Offset);
+        if (Count > 512 || quint64(Tiff.size()) - Offset < 2 + quint64(Count) * 12) return Result;
+        for (quint32 I = 0; I < Count; ++I) {
+            const auto At = Offset + 2 + quint64(I) * 12; const auto Tag = U16(At), Type = U16(At+2), Size = U32(At+4);
+            if (Pass == 0 && Tag == 0x8769 && Type == 4 && Size == 1) Exif = U32(At+8);
+            if (Pass == 0 && Tag == 0x0110 && Type == 2) Result.model_ = Ascii(At, Size);
+            if (Pass == 1 && Tag == 0xa434 && Type == 2) Result.lens_ = Ascii(At, Size);
+        }
+        Offset = Exif;
+    }
+    return Result;
+}
+// Capture date and camera strings in one read. A JPEG keeps EXIF in its first APP1 segment (at most 64 KiB) and
+// a TIFF usually near the start, so read 64 KiB first, skip files without either header, and read up to the
+// former 1 MiB only when the date is still missing.
+inline void ReadExif(Entry& Item) {
+    Item.captured_ = {}; Item.cameraModel_.clear(); Item.lensModel_.clear();
+    QFile File(Item.path_); if (!File.open(QIODevice::ReadOnly)) return;
+    auto Data = File.read(64 * 1024);
+    if (!Data.startsWith(QByteArray::fromHex("ffd8")) && !Data.startsWith(QByteArray("II*\0", 4)) && !Data.startsWith(QByteArray("MM\0*", 4))) return;
+    Item.captured_ = ExifDate(Data);
+    if (!Item.captured_.isValid() && File.size() > Data.size()) { Data += File.read(1024 * 1024 - Data.size()); Item.captured_ = ExifDate(Data); }
+    const auto Text = ExifStrings(Data); Item.cameraModel_ = Text.model_; Item.lensModel_ = Text.lens_;
+}
 // Provider capability, staging and commit run on the scheduler, never the UI.
 // Commit is entered only after the content is complete; cancellation before it
 // aborts the private stage and cannot expose a partially written destination.
@@ -310,6 +385,9 @@ inline storage::Result<operations::PreparedJob> PrepareCreate(std::shared_ptr<st
     Job.request_.metadata_.kind_ = JobKind::MakeFile;
     Job.task_ = std::make_unique<CreateTask>(std::move(Writer), std::move(Target), Data, std::move(Elevation), AskForName); return Job;
 }
+enum class MaskGroup : quint8 { Literal, Name, Folder, Counter, Date, Case, Meta, Function, String, Escape, Replace, Manual, Error };
+struct MaskPart { QString text_; MaskGroup group_ = MaskGroup::Literal; };
+enum class RenameStatus : quint8 { Ok, Unchanged, Error, MaskError, Excluded, Skipped };
 struct Rules {
     QString name_ = hc::defaults::DefaultValue("rename/name").toString();
     QString extension_ = hc::defaults::DefaultValue("rename/extension").toString(), find_, replace_;
@@ -317,83 +395,28 @@ struct Rules {
     bool regex_ = hc::defaults::DefaultValue("rename/regex").toBool();
     bool caseSensitive_ = hc::defaults::DefaultValue("rename/sensitive").toBool();
     bool includeExtension_ = hc::defaults::DefaultValue("rename/includeExtension").toBool();
-    int dateSource_ = hc::defaults::DefaultValue("rename/dateSource").toInt();
+    bool firstOnly_ = hc::defaults::DefaultValue("rename/firstOnly").toBool();
+    int dateSource_ = hc::defaults::DefaultValue("rename/dateSource").toInt();   // 0 modified · 1 captured (EXIF) · 2 created
+    bool dateFallback_ = hc::defaults::DefaultValue("rename/dateFallback").toBool();
     int dateOffsetSeconds_ = hc::defaults::DefaultValue("rename/dateOffset").toInt();
-    int nameCase_ = hc::defaults::DefaultValue("rename/nameCase").toInt();
+    int nameCase_ = hc::defaults::DefaultValue("rename/nameCase").toInt();       // 0 keep · 1 lower · 2 upper · 3 title
     int extensionCase_ = hc::defaults::DefaultValue("rename/extensionCase").toInt();
     int start_ = hc::defaults::DefaultValue("rename/start").toInt();
     int step_ = hc::defaults::DefaultValue("rename/step").toInt();
-    int digits_ = hc::defaults::DefaultValue("rename/digits").toInt();
+    int digits_ = hc::defaults::DefaultValue("rename/digits").toInt();           // 0 = automatic width
+    // Files that differ only by extension (RAW+JPG, sidecars) share one counter value.
+    bool pairs_ = hc::defaults::DefaultValue("rename/pairs").toBool();
+    int conflict_ = hc::defaults::DefaultValue("rename/conflict").toInt();       // 0 block · 1 number · 2 skip
+    int counterOrder_ = hc::defaults::DefaultValue("rename/counterOrder").toInt(); // CounterOrder
 };
-struct RenameRow { Entry source_; QString target_, error_; };
-inline QList<RenameRow> Plan(const QList<Entry>& Sources, const Rules& Rule, const std::function<bool()>& Stop = {},
-    const QString& ParentName = {}) {
-    QList<RenameRow> Rows; QSet<QString> Original, Targets;
-    for (const auto& E : Sources) Original.insert(E.path_.toCaseFolded());
-    QRegularExpression Find(Rule.find_, Rule.caseSensitive_ ? QRegularExpression::NoPatternOption : QRegularExpression::CaseInsensitiveOption);
-    QString MaskError;
-    const auto Expand = [&](const QString& Mask, const Entry& E, int Index) {
-        const QFileInfo File(E.path_); const auto Date = (Rule.dateSource_ == 1 ? E.captured_ : E.modified_).addSecs(Rule.dateOffsetSeconds_);
-        const QMap<QString, QString> Values{{"N", E.directory_ ? File.fileName() : File.completeBaseName()}, {"E", E.directory_ ? QString() : File.suffix()},
-            {"C", QString::number(qint64(Rule.start_) + qint64(Index) * Rule.step_).rightJustified(Rule.digits_, '0')},
-            {"P", ParentName.isEmpty() ? File.dir().dirName() : ParentName}, {"Y", Date.toString("yyyy")}, {"M", Date.toString("MM")}, {"D", Date.toString("dd")},
-            {"t", Date.toString("HHmmss")}, {"date", Date.toString(Rule.dateFormat_)}};
-        QString Out; int Position = 0;
-        while (Position < Mask.size()) {
-            if (Mask[Position] != '[') { if (Mask[Position] == ']') MaskError = QObject::tr("닫는 괄호 앞에 여는 괄호가 없습니다."); Out += Mask[Position++]; continue; }
-            const auto End = Mask.indexOf(']', Position+1);
-            if (End < 0) { MaskError = QObject::tr("마스크 괄호를 닫으세요."); break; }
-            const auto Token = Mask.mid(Position+1, End-Position-1); QString Value;
-            const auto Slice = QRegularExpression("^([NE]):(-?[1-9][0-9]*):([1-9][0-9]*)$").match(Token);
-            const auto Range = QRegularExpression("^([NE])([1-9][0-9]*)-([1-9][0-9]*)$").match(Token);
-            const auto Counter = QRegularExpression("^C:([+-]?[0-9]+)$").match(Token);
-            if (Values.contains(Token)) Value = Values.value(Token);
-            else if (Slice.hasMatch() || Range.hasMatch()) {
-                const auto Match = Slice.hasMatch() ? Slice : Range; const auto Chars = Values.value(Match.captured(1)).toUcs4();
-                bool ValidStart = false, ValidLength = false;
-                const auto Start = Match.captured(2).toInt(&ValidStart), Last = Match.captured(3).toInt(&ValidLength);
-                const qint64 At = Start > 0 ? qint64(Start)-1 : qint64(Chars.size())+Start;
-                const qint64 Count = Slice.hasMatch() ? Last : qint64(Last)-Start+1;
-                if (!ValidStart || !ValidLength || Count <= 0 || At < 0 || At >= Chars.size()) MaskError = QObject::tr("부분 문자열 범위를 확인하세요.");
-                else { const auto Part = Chars.mid(At, Count); Value = QString::fromUcs4(Part.constData(), Part.size()); }
-            } else if (Counter.hasMatch()) {
-                bool Valid = false; const auto Offset = Counter.captured(1).toInt(&Valid);
-                if (!Valid) MaskError = QObject::tr("카운터 오프셋 범위를 확인하세요.");
-                else Value = QString::number(qint64(Rule.start_) + qint64(Index) * Rule.step_ + Offset).rightJustified(Rule.digits_, '0');
-            } else MaskError = QObject::tr("알 수 없는 마스크 토큰: [%1]").arg(Token);
-            if (QStringList{"Y", "M", "D", "t", "date"}.contains(Token) && !Date.isValid()) MaskError = QObject::tr("선택한 날짜 메타데이터가 없습니다.");
-            Out += Value; Position = End+1;
-        }
-        return Out;
-    };
-    for (int I = 0; I < Sources.size(); ++I) {
-        if (Stop && Stop()) return {};
-        RenameRow Row; Row.source_ = Sources[I]; const QFileInfo File(Row.source_.path_);
-        MaskError.clear();
-        auto Name = Expand(Rule.name_, Row.source_, I), Ext = Expand(Rule.extension_, Row.source_, I);
-        if (!Rule.find_.isEmpty()) {
-            if (Rule.regex_ && !Find.isValid()) Row.error_ = QObject::tr("정규식 오류: %1").arg(Find.errorString());
-            else {
-                auto Subject = Name + (Rule.includeExtension_ && !Ext.isEmpty() ? '.' + Ext : QString());
-                if (Rule.regex_) Subject.replace(Find, Rule.replace_);
-                else Subject.replace(Rule.find_, Rule.replace_, Rule.caseSensitive_ ? Qt::CaseSensitive : Qt::CaseInsensitive);
-                if (Rule.includeExtension_ && !Row.source_.directory_) { const auto Dot = Subject.lastIndexOf('.'); Name = Dot > 0 ? Subject.left(Dot) : Subject; Ext = Dot > 0 ? Subject.mid(Dot+1) : QString(); }
-                else Name = Subject;
-            }
-        }
-        if (Rule.nameCase_ == 1) Name = Name.toLower(); else if (Rule.nameCase_ == 2) Name = Name.toUpper();
-        if (Rule.extensionCase_ == 1) Ext = Ext.toLower(); else if (Rule.extensionCase_ == 2) Ext = Ext.toUpper();
-        const auto Leaf = Name + (Ext.isEmpty() ? QString() : '.' + Ext); Row.target_ = File.dir().filePath(Leaf);
-        if (Row.error_.isEmpty()) Row.error_ = NameError(Leaf);
-        if (Row.source_.identity_.isEmpty()) Row.error_ = QObject::tr("원본 확인 실패 또는 링크 미지원");
-        if (!MaskError.isEmpty()) Row.error_ = MaskError;
-        if (Targets.contains(Row.target_.toCaseFolded())) Row.error_ = QObject::tr("충돌 · 중복 대상 이름");
-        Targets.insert(Row.target_.toCaseFolded()); Rows.append(Row);
-    }
-    QHash<QString, int> Counts; for (const auto& Row : Rows) ++Counts[Row.target_.toCaseFolded()];
-    for (auto& Row : Rows) if (Counts[Row.target_.toCaseFolded()] > 1) Row.error_ = QObject::tr("충돌 · 중복 대상 이름");
-    return Rows;
-}
+struct RenameRow {
+    Entry source_; QString target_, error_;
+    QStringList warnings_;
+    QList<MaskPart> nameParts_, extParts_;
+    int sourceIndex_ = -1;
+    RenameStatus status_ = RenameStatus::Ok;
+    bool numbered_ = false, manual_ = false, affixed_ = false;
+};
 struct BatchResult { QList<Entry> current_; QString error_; bool complete_ = false; };
 // All sources are pinned before mutation. File IDs are checked again at execution
 // and undo, and every rename refuses replacement, including rollback operations.

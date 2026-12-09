@@ -77,6 +77,9 @@ set(PROJECT_UI_SRC
         UIs/thumbnailSettingsPage.hpp
         UIs/Components/filePanelSettings.hpp
         UIs/fileToolsDialogs.cpp
+        UIs/batchRenameDialog.cpp
+        UIs/batchRenameWidgets.cpp
+        UIs/batchRenameWidgets.hpp
         UIs/renameHistoryDialog.cpp
         UIs/fileToolsDialogs.hpp
         UIs/permissionDialogs.hpp

@@ -957,6 +957,13 @@ Result<CommandOutcome> CommandUiBridge::execute(const CommandInvocation& Invocat
     { closeQuick(); return CommandOutcome{}; }
     auto* Model = findModel(Invocation.context_.tabId_);
     if (!Model) return Error{ErrorCategory::Cancelled, "tab-closed"};
+    if (Invocation.id_ == "hc.file.batchRename") {
+        // The dialog runs a nested event loop: open it after the dispatcher has returned.
+        const auto Found = Invocation.parameters_.find("preset");
+        const auto Preset = Found == Invocation.parameters_.end() ? QString() : QString::fromStdString(std::get<std::string>(Found->second));
+        QTimer::singleShot(0, this, [Guard = QPointer<CommandUiBridge>(this), Preset] { if (Guard) Guard->PromptFileTools(true, {}, Preset); });
+        return CommandOutcome{};
+    }
     if ((!Model->GetRoot() || Model->HasNavigationFallback())
         && (Invocation.id_.starts_with("hc.file.") || Invocation.id_.starts_with("hc.viewer.") || Invocation.id_.starts_with("hc.clipboard.")))
         return Error{ErrorCategory::Unavailable, "tab-not-ready"};
@@ -3804,7 +3811,7 @@ Result<CommandOutcome> CommandUiBridge::executeFile(const CommandInvocation& Inv
 }
 
 
-void CommandUiBridge::PromptFileTools(bool Rename, const QModelIndex& Index)
+void CommandUiBridge::PromptFileTools(bool Rename, const QModelIndex& Index, const QString& Preset)
 {
     const auto Context = captureFiles(Index, false);
     auto* Model = findModel(Context.tabId_);
@@ -3812,7 +3819,12 @@ void CommandUiBridge::PromptFileTools(bool Rename, const QModelIndex& Index)
     if (!Rename && Model->IsSearchResults()) return;
     const auto RemoveSelection = captureSelectionRemoval(Context);
     const auto Folder = QString::fromStdString(Context.location_.root_);
-    const bool Supported = Model->IsSearchResults() || Context.location_.kind_ == LocatorKind::Local || Context.location_.kind_ == LocatorKind::Smb;
+    // preset=… plans without the dialog and opens it only for conflicts, errors or nothing to rename.
+    const auto StartRename = [&Preset](hc::ui::BatchRenameDialog& Dialog) {
+        if (!Preset.isEmpty()) { if (Dialog.ApplyPreset(Preset) && Dialog.RunWithoutDialog()) return; }
+        else Dialog.ApplyStartRules();
+        Dialog.exec();
+    };    const bool Supported = Model->IsSearchResults() || Context.location_.kind_ == LocatorKind::Local || Context.location_.kind_ == LocatorKind::Smb;
     // The location and selection are immutable across the nested dialog loop.
     const auto Refresh = [Guard = QPointer<CommandUiBridge>(this), Folder, Kind = Context.location_.kind_] {
         if (!Guard || !Guard->main_) return;
@@ -3879,14 +3891,24 @@ void CommandUiBridge::PromptFileTools(bool Rename, const QModelIndex& Index)
                 return Started;
             }};
         hc::ui::BatchRenameDialog Dialog({}, true, main_, Context.selectionManifest_, fileJobs_, std::move(Input));
-        Dialog.exec();
+        StartRename(Dialog);
         return;
     }
-    QStringList Paths;
-    for (const auto& At : SelectedEntries(Model, Context)) if (At.isValid()) Paths.append(Model->GetFileFullPath(At));
+    QStringList Paths, Order;
+    QHash<QString, QString> PathOf;
+    for (const auto& At : SelectedEntries(Model, Context)) {
+        if (!At.isValid()) continue;
+        const auto Path = Model->GetFileFullPath(At); Paths.append(Path);
+        if (const auto Item = Model->GetFileInfo(At); Item && Item->storageEntry_) PathOf.insert(hc::workspace::SelectionKey(*Item->storageEntry_), Path);
+    }
+    // [C] numbers follow the order the files were picked in the panel (Space · Insert · Ctrl+click).
+    if (auto* Panel = PanelOf(Model))
+        if (auto* View = qobject_cast<CGridView*>(Panel->GetFocusView(Panel->CurrentTabIndex())); View && View->BaseModel() == Model)
+            for (const auto& Key : View->SelectionOrderKeys()) if (const auto It = PathOf.constFind(Key); It != PathOf.cend()) Order.append(*It);
     hc::ui::BatchRenameDialog Dialog(Paths, Supported, main_, Context.selectionManifest_, fileJobs_);
     Dialog.onSubmitted_ = [this, RemoveSelection](const std::string& Id) { if (RemoveSelection) jobSelections_[Id] = RemoveSelection; };
-    Dialog.onChanged_ = Refresh; Dialog.exec();
+    Dialog.onChanged_ = Refresh; Dialog.SetSelectionOrder(Order);
+    StartRename(Dialog);
 }
 
 void CommandUiBridge::PromptLinkCreation(const QModelIndex& Index)

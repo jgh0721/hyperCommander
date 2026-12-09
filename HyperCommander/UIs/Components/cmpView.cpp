@@ -597,6 +597,7 @@ CGridView::CGridView( QWidget* Parent, Qt::WindowFlags f )
     recordPainter_ = new ProductRecordPainter(this); view_->setRecordPainter(recordPainter_);
     selectionSummaryTimer_.setObjectName("selectionSummaryTimer_");
     selectionSummaryTimer_.setSingleShot(true);
+    connect(&selectionSummaryTimer_, &QTimer::timeout, this, &CGridView::trackSelectionOrder);
     connect(&selectionSummaryTimer_, &QTimer::timeout, this, &CGridView::sigThumbnailSelectionChanged);
     iconViewportTimer_.setObjectName("iconViewportTimer_");
     iconViewportTimer_.setSingleShot(true); iconViewportTimer_.setInterval(0);

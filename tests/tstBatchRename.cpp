@@ -2,6 +2,7 @@
 #include <QProcess>
 #include <QScopeGuard>
 #include "UniqueLibs/batchRenameJournal.hpp"
+#include "UniqueLibs/renameMask.hpp"
 #include "UniqueLibs/qtJobJournal.hpp"
 
 using namespace hc::filetools;
@@ -45,6 +46,200 @@ private:
 class BatchRenameTests : public QObject {
     Q_OBJECT
 private slots:
+    // ---- Mask engine (renameMask.cpp) -------------------------------------------------------
+    void maskDiagnostics() {
+        const auto Errors = [](const QString& Mask) { return CompileMask(Mask).HasError(); };
+        const auto FirstFix = [](const QString& Mask) {
+            const auto Program = CompileMask(Mask); // Diagnostics() refers into the program
+            for (const auto& D : Program.Diagnostics()) if (!D.fixes_.isEmpty()) return D.fixes_.first().text_;
+            return QString();
+        };
+        for (const auto* Good : {"[N]_[C]", "[[x]]", "[N5-12]", "[N14-]", "[N-6-]", "[N5,8]", "[N-6--3]", "[N:5:8]", "[C10+5:3]", "[C:a]", "[C+1/5]",
+                 "[C1+1%5:2]", "[C:3@date]", "[C:+5]", "[C:5]", "[Y][y][M][D][h][m][s][t]", "[date:yyyyMMdd]", "[U][N][L][E][F][n]",
+                 "[=file.size|#8]", "[=file.modified|yyyy-MM-dd]", "[=exif.model]", "[ToUpper([E])]", "[Left([N], 8)]", "[IfEmpty([=exif.lens], \"x\")]",
+                 "[Mid([N], -2)]", "[Replace([N], \"_\", \" \")]", "[Pad([C], 5, \"0\")]"})
+            QVERIFY2(!Errors(QString::fromUtf8(Good)), Good);
+        for (const auto* Bad : {"[N", "N]", "[]", "[foo]", "[n0]", "[N0-2]", "[C:99]", "[C:999999999999999]", "[ToUpper([E])", "[ToUpperr([E])]",
+                 "[Left([N], \"a\")]", "[Left([N])]", "[date:yyyy/MM]", "[=file.nope]", "[=file.name|#8]", "a:b", "[ToUpper([U])]", "[RegexReplace([N], \"(\", \"\")]"})
+            QVERIFY2(Errors(QString::fromUtf8(Bad)), Bad);
+        QCOMPARE(FirstFix("[foo]"), QString("[[foo]]"));
+        QCOMPARE(FirstFix("[ToUpperr([E])]"), QString("ToUpper"));
+        QCOMPARE(FirstFix("[date:yyyy/MM]"), QString("[date:yyyy-MM]"));
+        QCOMPARE(FirstFix("[n]"), QString("[N]"));
+        QCOMPARE(FirstFix("[c]"), QString("[C]"));
+        QCOMPARE(FirstFix("[C:5]"), QString("[C:+5]"));
+        QCOMPARE(FirstFix("[N-6-3]"), QString("[N-6--3]"));
+        QCOMPARE(FirstFix("ToUpper([E])"), QString("[ToUpper([E])]"));
+        QVERIFY(!CompileMask("ToUpper([E])").HasError());   // a hint only: the text goes in literally
+        QVERIFY(CompileMask("[U]", {false, true}).HasError()); // find: no case switches
+        QVERIFY(!CompileMask("[ToUpper($1)]", {true, false}).HasError());
+        QVERIFY(CompileMask("[ToUpper($1)]").HasError());
+        const auto Program = CompileMask("[C:2@date]_[=exif.model]");
+        QCOMPARE(Program.CounterKeys(), QStringList{"date"}); QVERIFY(Program.UsesExif());
+    }
+    void maskEvaluation() {
+        Entry E; E.path_ = QString::fromUtf8("C:/sample/가😀나다.TXT"); E.identity_ = "stable";
+        E.modified_ = QDateTime(QDate(2025, 12, 31), QTime(23, 59, 59)); E.cameraModel_ = "Cam/One:2";
+        const auto Leaf = [&](const QString& Mask, Rules R = {}) { R.name_ = Mask; return QFileInfo(Plan({E}, R)[0].target_).fileName(); };
+        QCOMPARE(Leaf("[N2-3]"), QString::fromUtf8("😀나.TXT"));
+        QCOMPARE(Leaf("[N-2-]"), QString::fromUtf8("나다.TXT"));
+        QCOMPARE(Leaf("[N2,2]"), QString::fromUtf8("😀나.TXT"));
+        QCOMPARE(Leaf("[N-3--2]"), QString::fromUtf8("😀나.TXT"));
+        QCOMPARE(Leaf("[N:-2:2]"), QString::fromUtf8("나다.TXT"));
+        QCOMPARE(Leaf("[[[N1]]]"), QString::fromUtf8("[가].TXT"));
+        QCOMPARE(Leaf("[U]ab[L]CD[n]Ef"), QString("ABcdEf.TXT"));
+        QCOMPARE(Leaf("[N1]_[ToLower([E])]"), QString::fromUtf8("가_txt.TXT"));
+        QCOMPARE(Leaf("[Mid(\"abcdef\", -2)][Left(\"abcdef\", 2)][Right(\"abcdef\", 1)][Mid(\"abcdef\", 2, 3)]"), QString("efabfbcd.TXT"));
+        QCOMPARE(Leaf("[Replace(\"a_b\", \"_\", \" \")]x[Pad(\"7\", 3)][Title(\"hello wORLD\")]"), QString("a bx007Hello World.TXT"));
+        QCOMPARE(Leaf("[Trim(\"__a__\", \"_\")][Capitalize(\"abc\")][RegexReplace(\"a1b22\", \"\\d+\", \"#\")]"), QString("aAbca#b#.TXT"));
+        QCOMPARE(Leaf("[date:yyyyMMdd]_[Y][M][D]_[t]"), QString("20251231_20251231_235959.TXT"));
+        QCOMPARE(Leaf("[=file.modified|yyyy]_[=file.extension]"), QString("2025_TXT.TXT"));
+        auto Row = Plan({E}, [] { Rules R; R.name_ = "[=exif.model]"; return R; }())[0];
+        QCOMPARE(QFileInfo(Row.target_).fileName(), QString("Cam-One-2.TXT")); QVERIFY(!Row.warnings_.isEmpty());
+        Row = Plan({E}, [] { Rules R; R.name_ = "[IfEmpty([=exif.lens], \"lens\")]"; return R; }())[0];
+        QCOMPARE(QFileInfo(Row.target_).fileName(), QString("lens.TXT")); QVERIFY(Row.warnings_.isEmpty());
+        Row = Plan({E}, [] { Rules R; R.name_ = "[N]_[N9]"; return R; }())[0];
+        QCOMPARE(QFileInfo(Row.target_).fileName(), QString::fromUtf8("가😀나다_.TXT")); QVERIFY(!Row.warnings_.isEmpty()); QVERIFY(Row.error_.isEmpty());
+        Row = Plan({E}, [] { Rules R; R.name_ = "[N9]"; return R; }())[0];
+        QCOMPARE(Row.status_, RenameStatus::Error);
+        Row = Plan({E}, [] { Rules R; R.name_ = "[foo]"; return R; }())[0];
+        QCOMPARE(Row.status_, RenameStatus::MaskError);
+        Row = Plan({E}, Rules{})[0]; QCOMPARE(Row.status_, RenameStatus::Unchanged);
+        // Capture date: fallback to modified with a warning, or an error when the fallback is off.
+        Rules R; R.name_ = "[date]"; R.dateSource_ = 1; R.dateFormat_ = "yyyyMMdd";
+        Row = Plan({E}, R)[0]; QVERIFY(Row.error_.isEmpty()); QVERIFY(!Row.warnings_.isEmpty()); QCOMPARE(QFileInfo(Row.target_).completeBaseName(), QString("20251231"));
+        R.dateFallback_ = false; QVERIFY(!Plan({E}, R)[0].error_.isEmpty());
+        // Find/replace with tokens, regex groups as function arguments.
+        R = Rules{}; R.name_ = "[N]"; R.find_ = QString::fromUtf8("나"); R.replace_ = "[E]";
+        QCOMPARE(QFileInfo(Plan({E}, R)[0].target_).fileName(), QString::fromUtf8("가😀TXT다.TXT"));
+        E.path_ = "C:/sample/track7.mp3";
+        R = Rules{}; R.regex_ = true; R.find_ = "(\\d+)"; R.replace_ = "[Pad($1, 3)]";
+        QCOMPARE(QFileInfo(Plan({E}, R)[0].target_).fileName(), QString("track007.mp3"));
+        R.replace_ = "\\1-$1-$$"; QCOMPARE(QFileInfo(Plan({E}, R)[0].target_).fileName(), QString("track7-7-$.mp3"));
+        R = Rules{}; R.find_ = "k"; R.replace_ = "K"; R.caseSensitive_ = true; R.firstOnly_ = true; E.path_ = "C:/sample/kick.mp3";
+        QCOMPARE(QFileInfo(Plan({E}, R)[0].target_).fileName(), QString("Kick.mp3"));
+    }
+    void maskCountersAndOrder() {
+        const auto Make = [](const QStringList& Names) {
+            QList<Entry> List; int Minute = 0;
+            for (const auto& Name : Names) { Entry E; E.path_ = "C:/sample/" + Name; E.identity_ = "id"; E.size_ = quint64(100 - Minute); E.modified_ = QDateTime(QDate(2026, 1, 1 + Minute / 2), QTime(0, Minute)); ++Minute; List.append(E); }
+            return List;
+        };
+        const auto Leaves = [](const QList<RenameRow>& Rows) { QStringList Out; for (const auto& Row : Rows) Out.append(QFileInfo(Row.target_).fileName()); return Out; };
+        RenamePlanInput In; In.sources_ = Make({"c.txt", "a.txt", "b.txt"});
+        Rules R; R.name_ = "[C]-[C10+5:3]-[C:a]";
+        QCOMPARE(Leaves(PlanRename(In, R)), (QStringList{"001-010-1.txt", "002-015-2.txt", "003-020-3.txt"}));
+        R.name_ = "[C+1/2:1][C1+1%2:1]"; QCOMPARE(Leaves(PlanRename(In, R)), (QStringList{"11.txt", "12.txt", "21.txt"}));
+        R.name_ = "[N]_[C:+4]"; QCOMPARE(Leaves(PlanRename(In, R)).first(), QString("c_005.txt"));
+        R.name_ = "[N]_[C:2@date]"; R.dateFormat_ = "dd";
+        QCOMPARE(Leaves(PlanRename(In, R)), (QStringList{"c_01.txt", "a_02.txt", "b_01.txt"}));
+        // Orders: rows come back in counter order.
+        R = Rules{}; R.name_ = "[N][C:1]"; R.counterOrder_ = int(CounterOrder::Name);
+        QCOMPARE(Leaves(PlanRename(In, R)), (QStringList{"a1.txt", "b2.txt", "c3.txt"}));
+        R.counterOrder_ = int(CounterOrder::Size); QCOMPARE(Leaves(PlanRename(In, R)), (QStringList{"b1.txt", "a2.txt", "c3.txt"}));
+        R.counterOrder_ = int(CounterOrder::Display); In.displayOrder_ = {2, 0, 1};
+        QCOMPARE(Leaves(PlanRename(In, R)), (QStringList{"b1.txt", "c2.txt", "a3.txt"}));
+        In.displayOrder_ = {2, 2, 1}; QCOMPARE(Leaves(PlanRename(In, R)), (QStringList{"c1.txt", "a2.txt", "b3.txt"})); // invalid → selection
+        R.counterOrder_ = int(CounterOrder::Selection);
+        // Excluded rows take no number and keep their name.
+        In.excluded_ = {1}; auto Rows = PlanRename(In, R);
+        QCOMPARE(Leaves(Rows), (QStringList{"c1.txt", "a.txt", "b2.txt"})); QCOMPARE(Rows[1].status_, RenameStatus::Excluded);
+        In.excluded_.clear();
+        // Pairs share a number; off, every file counts.
+        In.sources_ = Make({"a.jpg", "a.raw", "b.jpg"}); R.name_ = "x[C:1]";
+        QCOMPARE(Leaves(PlanRename(In, R)), (QStringList{"x1.jpg", "x1.raw", "x2.jpg"}));
+        R.pairs_ = false; QCOMPARE(Leaves(PlanRename(In, R)), (QStringList{"x1.jpg", "x2.raw", "x3.jpg"}));
+        // 12 rows → automatic width 2.
+        QStringList Twelve; for (int I = 0; I < 12; ++I) Twelve.append(QString("f%1.txt").arg(I));
+        In.sources_ = Make(Twelve); R = Rules{}; R.name_ = "[C]"; R.digits_ = 0; QCOMPARE(Leaves(PlanRename(In, R)).last(), QString("12.txt"));
+        QCOMPARE(Leaves(PlanRename(In, R)).first(), QString("01.txt"));
+        // Manual rows and affixes.
+        In.sources_ = Make({"a.txt", "b.txt"}); R = Rules{}; In.manual_ = {{1, "hand.md"}}; In.affix_ = {{0, {"pre-", "-post"}}};
+        Rows = PlanRename(In, R); QCOMPARE(Leaves(Rows), (QStringList{"pre-a-post.txt", "hand.md"})); QVERIFY(Rows[0].affixed_ && Rows[1].manual_);
+    }
+    void maskConflictPolicies() {
+        const auto Make = [](const QStringList& Names) { QList<Entry> List; for (const auto& Name : Names) { Entry E; E.path_ = "C:/sample/" + Name; E.identity_ = "id"; List.append(E); } return List; };
+        const auto Leaves = [](const QList<RenameRow>& Rows) { QStringList Out; for (const auto& Row : Rows) Out.append(QFileInfo(Row.target_).fileName()); return Out; };
+        RenamePlanInput In; In.sources_ = Make({"a.txt", "b.txt"}); In.existing_ = {"a.txt", "b.txt", "x (2).txt", "keep.txt"};
+        Rules R; R.name_ = "x";
+        auto Rows = PlanRename(In, R);
+        QCOMPARE(Rows[0].error_, QString("충돌 · 중복 대상 이름")); QCOMPARE(Rows[1].error_, QString("충돌 · 중복 대상 이름"));
+        R.conflict_ = int(RenameConflict::Number); Rows = PlanRename(In, R);
+        QCOMPARE(Leaves(Rows), (QStringList{"x.txt", "x (3).txt"})); QVERIFY(Rows[1].numbered_ && Rows[1].error_.isEmpty());
+        R.conflict_ = int(RenameConflict::Skip); Rows = PlanRename(In, R);
+        QCOMPARE(Rows[0].status_, RenameStatus::Skipped); QCOMPARE(Leaves(Rows), (QStringList{"a.txt", "b.txt"}));
+        R.conflict_ = int(RenameConflict::Block); R.name_ = "keep"; In.sources_ = Make({"a.txt"});
+        QCOMPARE(PlanRename(In, R)[0].error_, QString("충돌 · 이미 있음"));
+        // Skip cascades: b cannot move, so a cannot take b's name.
+        In.sources_ = Make({"a.txt", "b.txt"}); In.manual_ = {{0, "b.txt"}, {1, "keep.txt"}}; R.name_ = "[N]";
+        Rows = PlanRename(In, R); QCOMPARE(Rows[0].status_, RenameStatus::Ok); QCOMPARE(Rows[1].error_, QString("충돌 · 이미 있음"));
+        R.conflict_ = int(RenameConflict::Skip); Rows = PlanRename(In, R);
+        QCOMPARE(Rows[0].status_, RenameStatus::Skipped); QCOMPARE(Rows[1].status_, RenameStatus::Skipped);
+        // Swapping names is not a conflict.
+        In.manual_ = {{0, "b.txt"}, {1, "a.txt"}}; R.conflict_ = int(RenameConflict::Block); Rows = PlanRename(In, R);
+        QCOMPARE(Rows[0].status_, RenameStatus::Ok); QCOMPARE(Rows[1].status_, RenameStatus::Ok);
+    }
+    void maskExampleAndMigration() {
+        RenameRow Row; Row.nameParts_ = {{"IMG_1234", MaskGroup::Name}}; Row.extParts_ = {{"jpg", MaskGroup::Name}};
+        Rules R;
+        auto X = DeriveExampleRule(R, Row, "IMG_1234_final.jpg", false); QVERIFY(X.ok_ && X.mask_); QCOMPARE(X.name_, QString("[N]_final"));
+        X = DeriveExampleRule(R, Row, "trip_IMG_1234.jpg", false); QCOMPARE(X.name_, QString("trip_[N]"));
+        X = DeriveExampleRule(R, Row, "IMG-1234.jpg", false); QCOMPARE(X.name_, QString("[N1-3]-[N5-]"));
+        X = DeriveExampleRule(R, Row, "IMG-1234.jpg", true); QCOMPARE(X.name_, QString("[N1--6]-[N-4-]"));
+        X = DeriveExampleRule(R, Row, "IMG_1234[1].jpg", false); QCOMPARE(X.name_, QString("[N][[1]]"));
+        QVERIFY(!DeriveExampleRule(R, Row, "IMG_1234.png", false).ok_);
+        QVERIFY(!DeriveExampleRule(R, Row, "IMG_1234.jpg", false).ok_);
+        R.name_ = "[N]_[C]"; Row.nameParts_ = {{"IMG_001", MaskGroup::Name}};
+        X = DeriveExampleRule(R, Row, "IMG_001x.jpg", false); QVERIFY(X.ok_ && !X.mask_); QCOMPARE(X.find_, QString("$")); QCOMPARE(X.replace_, QString("x"));
+        X = DeriveExampleRule(R, Row, "IMG-001.jpg", false); QCOMPARE(X.find_, QString("^(.{3}).{1}")); QCOMPARE(X.replace_, QString("$1-"));
+        // The derived regex reproduces the edit through the engine.
+        Entry E; E.path_ = "C:/sample/IMG.jpg"; E.identity_ = "id"; Rules Apply = R; Apply.regex_ = true; Apply.find_ = X.find_; Apply.replace_ = X.replace_; Apply.name_ = "IMG_001";
+        QCOMPARE(QFileInfo(Plan({E}, Apply)[0].target_).fileName(), QString("IMG-001.jpg"));
+        R.find_ = "a"; QVERIFY(!DeriveExampleRule(R, Row, "IMG-001.jpg", false).ok_);
+        auto P = MigrateRenamePreset({{"name", "[N]_[C:5]"}, {"find", "[a]"}, {"replace", "[b]$1"}, {"regex", false}});
+        QCOMPARE(P["name"].toString(), QString("[N]_[C:+5]")); QCOMPARE(P["find"].toString(), QString("[[a]]")); QCOMPARE(P["replace"].toString(), QString("[[b]]$1"));
+        QCOMPARE(P["grammar"].toInt(), 2); QCOMPARE(MigrateRenamePreset(P), P);
+        P = MigrateRenamePreset({{"find", "(\\d)"}, {"replace", "\\1$x"}, {"regex", true}});
+        QCOMPARE(P["find"].toString(), QString("(\\d)")); QCOMPARE(P["replace"].toString(), QString("\\1$$x"));
+    }
+    void planBenchmark() {
+        // The dialog replans on every edit, so one plan of 100,000 rows is the latency of one keystroke.
+        QList<Entry> Sources; Sources.reserve(100000);
+        const QDateTime Base(QDate(2026, 1, 1), QTime(8, 0));
+        for (int I = 0; I < 100000; ++I) {
+            Entry E; E.path_ = QStringLiteral("C:/bench/IMG_%1.jpg").arg(I, 6, 10, QChar('0')); E.identity_ = "id"; E.size_ = quint64(I); E.modified_ = Base.addSecs(qint64(I) * 37);
+            Sources.append(E);
+        }
+        bool Within = true;
+        const auto Measure = [&](const char* Name, const Rules& Rule, int Count) -> QList<RenameRow> {
+            RenamePlanInput Input; Input.sources_ = Sources.mid(0, Count);
+            QElapsedTimer Timer; Timer.start(); const auto Rows = PlanRename(Input, Rule); const auto Elapsed = Timer.elapsed();
+            qInfo("plan %-22s %6d rows %6lld ms", Name, Count, Elapsed);
+            if (Rows.size() != Count || Elapsed >= 20000) { qWarning("plan %s: %d rows in %lld ms", Name, int(Rows.size()), Elapsed); Within = false; }
+            return Rows;
+        };
+        Rules R; R.name_ = "[N]_[C]"; Measure("counter", R, 100000);
+        R = Rules{}; R.name_ = "[N2-5]_[date]_[C:3@date]"; R.dateFormat_ = "yyyyMMdd"; Measure("range+date+key", R, 100000);
+        R = Rules{}; R.name_ = "[ToUpper([N])]"; R.find_ = "IMG_"; R.replace_ = "[Y]-"; Measure("function+find", R, 100000);
+        R = Rules{}; R.regex_ = true; R.find_ = "(\\d+)$"; R.replace_ = "[Pad($1, 8)]"; Measure("regex+groups", R, 100000);
+        R = Rules{}; R.name_ = "[N]_[C]"; R.counterOrder_ = int(CounterOrder::Name); Measure("name order", R, 100000);
+        R = Rules{}; R.name_ = "x"; R.conflict_ = int(RenameConflict::Number);
+        const int NumberedRows = 100000; const auto Numbered = Measure("numbered conflicts", R, NumberedRows);
+        QVERIFY(Within); QCOMPARE(QFileInfo(Numbered.last().target_).fileName(), QString("x (%1).jpg").arg(NumberedRows));
+    }
+    void exifCameraStrings() {
+        // Minimal little-endian TIFF: IFD0 {Model, ExifIFD}, Exif IFD {LensModel}.
+        QByteArray T("II*\0\x08\0\0\0", 8);
+        const auto U16 = [&](quint16 V) { T.append(char(V & 0xff)); T.append(char(V >> 8)); };
+        const auto U32 = [&](quint32 V) { U16(quint16(V & 0xffff)); U16(quint16(V >> 16)); };
+        U16(2); U16(0x0110); U16(2); U32(6); U32(38); U16(0x8769); U16(4); U32(1); U32(44); U32(0);
+        T.append("Cam 1\0", 6);
+        U16(1); U16(0xa434); U16(2); U32(4); U32(0); U32(0);
+        T.replace(T.size() - 8, 4, QByteArray("L35\0", 4));
+        const auto Text = ExifStrings(T); QCOMPARE(Text.model_, QString("Cam 1")); QCOMPARE(Text.lens_, QString("L35"));
+        QVERIFY(ExifStrings(QByteArray("II*\0\xff\xff\0\0", 8)).model_.isEmpty());
+        QVERIFY(ExifStrings(QByteArray(3, 'x')).lens_.isEmpty());
+    }
     void preservesVisibilityThroughRenameAndUndo() {
         const auto Remote = qEnvironmentVariable("HC_MUTATION_ROOT");
         QVERIFY(Remote.isEmpty() || Remote.compare("\\\\DEVTESTER-QTS\\Public", Qt::CaseInsensitive) == 0

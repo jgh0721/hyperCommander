@@ -848,6 +848,9 @@ qt_add_executable(hc_dialog_foundation_tests
     ../UniqueLibs/linkCreation.cpp
     tstDialogFoundation.cpp
     ../HyperCommander/UIs/fileToolsDialogs.cpp
+    ../HyperCommander/UIs/batchRenameDialog.cpp
+    ../HyperCommander/UIs/batchRenameWidgets.cpp
+    ../HyperCommander/UIs/batchRenameWidgets.hpp
     ../HyperCommander/UIs/fileToolsDialogs.hpp
     ../HyperCommander/UIs/dialogShell.cpp
     ../HyperCommander/UIs/dialogShell.hpp

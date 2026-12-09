@@ -45,7 +45,7 @@ public:
     bool DispatchFolder(const QModelIndex& Index);
     void PromptFileOperation(const QString& Id, const QString& Source, const QModelIndex& Index = {});
     void PromptLinkCreation(const QModelIndex& Index = {});
-    void PromptFileTools(bool Rename, const QModelIndex& Index = {});
+    void PromptFileTools(bool Rename, const QModelIndex& Index = {}, const QString& Preset = {});
     void PromptFileAttributes(const QModelIndex& Index = {});
     void AllowInternetBlock(const QModelIndex& Index = {});
     void PromptMedia(const QModelIndex& Index);

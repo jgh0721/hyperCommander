@@ -110,6 +110,8 @@ target_compile_options(hc_viewer_core PRIVATE $<$<COMPILE_LANG_AND_ID:CXX,MSVC>:
 qt_add_library(hc_viewer_qt STATIC
     UniqueLibs/batchRenameJournal.cpp
     UniqueLibs/batchRenameJournal.hpp
+    UniqueLibs/renameMask.cpp
+    UniqueLibs/renameMask.hpp
     UniqueLibs/qtJobJournal.cpp
     UniqueLibs/qtJobJournal.hpp
     UniqueLibs/qtDurableOutcomes.cpp

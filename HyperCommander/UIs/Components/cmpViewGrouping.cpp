@@ -71,7 +71,28 @@ QModelIndexList CGridView::SelectedSourceIndexes() const
         if (groupedSelection_.contains(sourceSelectionKey(Index))) Result.append(Index);
     return Result;
 }
-bool CGridView::IsSourceSelected(const QModelIndex& Index) const
+void CGridView::trackSelectionOrder()
+{
+    // The batch rename dialog numbers files in the order they were picked. Kept keys keep their place and new
+    // keys go last; only the new ones are ordered by display row, so one Space press costs one key per selected
+    // file and no row lookups. Very large selections fall back to display order.
+    const auto Indexes = SelectedSourceIndexes();
+    if (Indexes.isEmpty() || Indexes.size() > 20000) { selectionOrder_.clear(); return; }
+    QStringList Keys; Keys.reserve(Indexes.size()); QSet<QString> Current; Current.reserve(Indexes.size());
+    for (const auto& Index : Indexes) { auto Key = sourceSelectionKey(Index); if (!Key.isEmpty() && !Current.contains(Key)) { Current.insert(Key); Keys.append(std::move(Key)); } else Keys.append(QString()); }
+    QStringList Next; Next.reserve(Current.size()); QSet<QString> Kept; Kept.reserve(selectionOrder_.size());
+    for (const auto& Key : std::as_const(selectionOrder_)) if (Current.contains(Key) && !Kept.contains(Key)) { Next.append(Key); Kept.insert(Key); }
+    QList<std::pair<int, int>> Added;
+    for (int I = 0; I < Keys.size(); ++I) if (!Keys[I].isEmpty() && !Kept.contains(Keys[I])) Added.append({I, I});
+    if (Added.size() > 1)
+        for (auto& Item : Added) {
+            const auto Row = view_->getRow(proxy_ ? proxy_->mapFromSource(Indexes[Item.second]) : Indexes[Item.second]);
+            Item.first = Row.isValid() ? Row.rowIndex() : INT_MAX;
+        }
+    std::stable_sort(Added.begin(), Added.end(), [](const auto& A, const auto& B) { return A.first < B.first; });
+    for (const auto& Item : Added) Next.append(Keys[Item.second]);
+    selectionOrder_ = std::move(Next);
+}bool CGridView::IsSourceSelected(const QModelIndex& Index) const
 {
     if (GroupingActive()) return groupedSelection_.contains(sourceSelectionKey(Index));
     const auto Visible = proxy_ ? proxy_->mapFromSource(Index) : Index;

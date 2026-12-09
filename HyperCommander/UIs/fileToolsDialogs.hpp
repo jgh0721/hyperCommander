@@ -1,6 +1,7 @@
 ﻿#pragma once
 #include "dialogShell.hpp"
 #include "UniqueLibs/fileBatchOperations.hpp"
+#include "UniqueLibs/renameMask.hpp"
 #include "UniqueLibs/batchRenameJournal.hpp"
 #include "UniqueLibs/renameJobController.hpp"
 #include <QtWidgets>
@@ -8,7 +9,8 @@
 #include <functional>
 #include "commonLibs/storage/entryIndex.hpp"
 #include "commonLibs/operations/archiveOperation.hpp"
-namespace fm::ui { class RenameComparisonView; }
+namespace fm::ui { class RenameComparisonView; class SegmentedControl; }
+namespace hc::ui::rename { class MaskEdit; class PreviewView; class TokenPalette; }
 namespace hc::ui {
 class NewFileDialog final : public DialogShell {
 public:
@@ -52,33 +54,91 @@ public:
     ~BatchRenameDialog() override;
     std::function<void()> onChanged_;
     std::function<void(const std::string&)> onSubmitted_;
+    // Panel selection order, first selected first. Entries it does not list follow in the scanned (display) order.
+    void SetSelectionOrder(const QStringList& Paths);
+    // A stored preset by name, or "!last" for the most recent rule set. False when there is none.
+    bool ApplyPreset(const QString& Name);
+    // rename/restoreLast: the most recent rule set when the setting is on.
+    bool ApplyStartRules();
+    // Command preset=…: plans without showing the dialog and submits in the background when the plan has
+    // changes and no errors. False means the caller shows the dialog (errors, conflicts or nothing to do).
+    bool RunWithoutDialog();
+    static QJsonObject RulesToJson(const filetools::Rules& Rule);
+    static filetools::Rules RulesFromJson(const QJsonObject& Object);
 protected:
     void accept() override;
     void reject() override;
     void closeEvent(QCloseEvent* Event) override;
     void showEvent(QShowEvent* Event) override;
+    void resizeEvent(QResizeEvent* Event) override;
+    bool eventFilter(QObject* Watched, QEvent* Event) override;
 private:
+    void buildMaskRow();
+    void buildRules();
+    void buildPreview();
+    void buildTokens();
+    void buildFooter();
+    void buildHeader();
+    void setupTabOrder();
+    void moveZone(int Delta);
+    void updateLayout();
+    void setControlsEnabled(bool Enabled);
+    void applySelectionOrder();
+    void computeStemLengths();
+    void updateSummaryHeader();
     void preview();
-    void showPage();
+    void applyPlan(QList<filetools::RenameRow> Rows);
     void loadDates();
+    void updateDescription();
+    void updateTokens();
+    void updatePresetState();
+    void reloadPresets(const QString& Select = {});
+    void savePreset(bool Overwrite);
+    void applyRules(const filetools::Rules& Rule);
+    void rememberRules();
+    void nextError(int Direction);
+    void setCounterOrder(int Order);
+    void moveRow(int Source, int Delta);
+    void exampleEdit(int Source, const QString& Leaf, int Mode);
+    void showNameListMenu();
+    void editAffixes();
     void done(int Result) override;
     void run(bool Undo, bool Background = false);
     void finish(const filetools::BatchResult& Result, const QList<filetools::RenameRow>& Plan, bool Undo);
+    void notifyAuto();
+    QList<int> currentOrder() const;
     filetools::Rules rules() const;
     QList<filetools::Entry> sources_;
     std::optional<ArchiveInput> archive_;
     QList<filetools::RenameRow> plan_, undo_;
     QSet<QString> existing_;
-    QLineEdit *mask_, *extension_, *find_, *replace_, *date_;
-    QCheckBox *regex_, *sensitive_, *includeExtension_;
-    QComboBox *nameCase_, *extensionCase_, *preset_, *dateSource_;
+    QStringList selectionOrder_;
+    QList<int> displayOrder_, manualOrder_;
+    QSet<int> excluded_;
+    QHash<int, QString> manual_;
+    QHash<int, QPair<QString, QString>> affix_;
+    rename::MaskEdit *mask_, *extension_, *find_, *replace_;
+    QPointer<rename::MaskEdit> lastInput_, fixField_;
+    filetools::MaskFix fixValue_;
+    int diagnosticAt_ = 0;
+    QList<int> stemLengths_, planRow_;
+    const filetools::RenameRow* planRowOf(int Source) const;
+    QLineEdit* date_;
+    QCheckBox *regex_, *sensitive_, *includeExtension_, *firstOnly_, *pairs_, *dateFallback_;
+    fm::ui::SegmentedControl *nameCase_, *extensionCase_, *filter_, *modes_;
+    QComboBox *preset_, *dateSource_, *counterOrder_, *conflict_;
     QSpinBox *start_, *step_, *digits_, *dateOffset_;
-    QWidget* controls_;
+    QWidget *controls_, *maskRow_, *rulesPanel_, *previewPanel_, *tokenPanel_;
+    QBoxLayout* columns_;
+    QLabel *description_, *presetState_;
+    QPushButton *fix_, *recent_, *nextError_, *orderButton_, *nameList_, *presetMenu_, *tokenToggle_, *historyButton_;
     QPushButton *undoButton_, *redoButton_;
+    rename::PreviewView* comparison_;
+    rename::TokenPalette* tokens_;
     QLabel* summary_;
-    QLabel* pageLabel_;
-    QPushButton *previousPage_, *nextPage_;
-    int page_ = 0;
+    QList<QList<QWidget*>> zones_;
+    QHash<int, QPointer<QWidget>> zoneFocus_;
+    QJsonObject loadedPreset_;
     quint64 generation_ = 0;
     std::stop_source scanStop_, planStop_, metadataStop_;
     filetools::RenameJobController* jobs_;
@@ -86,11 +146,13 @@ private:
     QString recordId_, pendingRecordId_;
     std::string jobId_;
     QPushButton* background_;
+    QEventLoop* autoLoop_ = nullptr;
     bool cancelWhenReady_ = false;
-    bool metadataLoading_ = false;
+    bool metadataLoading_ = false, exifUsed_ = false;
+    bool scanStarted_ = false, scanFailed_ = false, planReady_ = false, finished_ = false;
+    bool tokenForced_ = false, tokenHidden_ = false;
     QTimer* previewTimer_;
-    fm::ui::RenameComparisonView* comparison_;
-    bool ready_ = false, busy_ = false, undone_ = false, allowExecute_ = true;
+    bool ready_ = false, busy_ = false, undone_ = false, allowExecute_ = true, applying_ = false;
 };
 class RenameHistoryDialog final : public DialogShell {
 public:

@@ -230,6 +230,16 @@ QPushButton* DialogShell::AddBackgroundButton(const QString& ObjectName, std::fu
     qobject_cast<QHBoxLayout*>(footer_->layout())->insertWidget(0, backgroundButton_);
     return backgroundButton_;
 }
+QHBoxLayout* DialogShell::FooterLayout() const { return qobject_cast<QHBoxLayout*>(footer_->layout()); }
+void DialogShell::AddHeaderWidget(QWidget* Widget)
+{
+    if (!headerRow_) {
+        auto* Layout = qobject_cast<QVBoxLayout*>(headerContainer_->layout());
+        headerRow_ = new QHBoxLayout; headerRow_->setSpacing(8);
+        Layout->removeWidget(header_); headerRow_->addWidget(header_, 1); Layout->addLayout(headerRow_);
+    }
+    Widget->setParent(headerContainer_); headerRow_->addWidget(Widget, 0, Qt::AlignVCenter);
+}
 void DialogShell::SetInitialInput(QLineEdit* Input)
 {
     if (initialInput_) initialInput_->removeEventFilter(this);

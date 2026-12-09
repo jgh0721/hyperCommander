@@ -28,6 +28,7 @@
 #include "UniqueLibs/settings/singleInstance.hpp"
 #include "UniqueLibs/columnAutoSelection.hpp"
 #include "HyperCommander/UIs/fileToolsDialogs.hpp"
+#include "HyperCommander/UIs/batchRenameWidgets.hpp"
 #include "HyperCommander/UIs/dialogShell.hpp"
 #include "HyperCommander/UIs/itemSelectionController.hpp"
 #include "UniqueLibs/itemSelection.hpp"
@@ -420,7 +421,7 @@ private slots:
     {
         if (localOnly_)
         {
-            const QStringList Allowed{"multiTabNavigationCostUi", "firstPublicationColumnsUi", "environmentCommandsUi", "environmentViewUi", "registryRegDocumentUi", "registryImportUi", "registrySearchUi", "registryLinksUi", "registryRestartUi", "registryPolicyUi", "registryAutorunUi", "registryHistoryUi", "registryTreeUi", "registryMutationUi", "registryFocusUi", "registryEditorUi", "registryViewUi", "registryNavigationUi", "registryAsyncSelectionUi", "contentContainerNavigationUi", "flatViewUi", "zipDeleteAfterUseUi", "mappedDeleteFailureUi", "viewerPreparationBanner", "systemViewUi", "audioPreviewUi", "cueAudioPreviewUi", "createdFolderFocusUi","fileCompareUi", "archiveNavigationPositionUi", "navigationProgressUi", "navigationEnterRepeatUi","navigationLargeFolderScrollUi","fileDeleteCursorUi", "shiftBoundarySelectionUi", "itemSelectionUi", "itemSelectionRefreshUi", "selectionRefreshAndArchiveGuardUi", "driveRootNavigationUi", "folderSizesUi", "renameCancellationFocusUi", "hiddenViewerPreparationKeepsFocusUi", "dialogFocusReturnUi", "commandLineFocusReturnUi", "windowActivationStateRepairUi", "windowSwitchFocusUi", "shellMenuUi", "nativeCellEditingBlockedUi", "inlineRenameClicksUi", "inlineRenameResortUi", "inlineRenameUi", "inlineRenameGeometryUi", "pluginApplicationSelectionUi", "rhwpDownloadsTimingUi", "rhwpF4ProductUi", "rhwpF3ProductUi", "archiveImageNavigationUi", "documentProductSavesUi", "documentCommandsUi", "epubProductKeys", "epubStartupFailureUi", "r23FileWritesUi", "r23ArchiveBenchmark", "r22LaboratoryUi", "r22ArchiveBenchmark", "r21TransferProgressUi", "r21ArchiveBenchmark", "r20LaboratoryUi", "r20ArchiveBenchmark", "r19ArchiveBenchmark", "r18ManyFilesExtractUi", "r18LargeExtractUi", "r16ArchiveCommandsUi", "r15RenameQueueUi", "r15RenameRestartUi", "r14ThemeConsistencyUi", "r14ThemeRestartUi", "r14SettingsPolishUi", "r13SettingsOptionsUi", "r13AutomaticColumnsUi", "r13SingleInstanceUi", "r13RestartUi", "r12ReferenceMainUi", "r12RestartUi", "r11ResponsiveJobsUi", "r10PermissionChoicesUi", "r9FileMasksUi", "r9LargeRenameUi", "r9NewFileUi", "r8CopyDefaultsUi", "r8CopyCommandsUi", "r7JobHistoryRestartUi", "r7QueueAndRetryUi", "r6FileDialogsUi", "r6FileOperationsUi", "r6RecentRestartUi", "r5SettingsUi", "r5RestartUi", "menuBarSettingsUi", "thumbnailProviderUi", "thumbnailViewUi", "thumbnailSettingsUi", "thumbnailRestartUi", "listPresentationUi", "mainPanelChromeUi", "mainWindowEdgeResizeUi", "permissionsUi", "fileToolsUi", "fileColorSettingsUi", "fileColorLayoutUi", "fileColorAppearanceUi", "fileColorPreviewUi", "fileColorFinalReviewUi", "fileColorConditionsUi", "fileColorPatternModesUi", "fileColorFirstPaintUi", "fileColorLargeFolderUi", "settingsPagesCaptureUi", "favoritesCaptureUi", "favoritesShellAndReorderUi", "favoritesAddCurrentUi", "displayPreferencesPreserveStoredRulesUi", "foregroundJobsAndTimeoutUi", "backgroundJobManagerUi", "builtinNestedArchives", "sevenZipCreateUi", "builtinUnEggNavigation", "builtinSevenZipNavigation", "fileJobDesignUi", "fileJobResultPagesUi", "closingWindowCancelsWaitingFileJob", "activePanelAppearanceUi", "displayAndNavigationSettingsUi", "directoryHotListPlacementUi", "directoryHotListFocusUi", "navigationRefreshSettingsUi", "comboAndListPreferencesUi", "watercolorSettingsUi", "watercolorGridStateUi", "firstRunAppearanceUi", "appearanceInteractionUi", "columnWdxUi", "columnLuaUi", "columnsLargeListingUi", "columnWorkspaceSelectionUi", "columnPreviewAndScopesUi", "columnTemplatesAndAsyncUi", "columnFieldPickerUi", "fieldConditionColorsAndSelectionUi", "fieldConditionPrefetchAndGraceUi", "fieldConditionPreviewCaptureUi", "listLayoutSettingsUi", "listLayoutRestartUi", "jsonSettingsUi", "passwordAndNestedArchivesUi", "qtitanCacheAndSortUi", "qtitanFileManagerUi", "columnMetadataTextUi", "columnFitToPaneUi", "columnWidthLayoutAndSettings", "columnResizeVisibilityAndScrollbars", "automationCommandsUi", "scopedSearchUi", "workspaceBootUi", "workspaceRestoreUi", "workspaceWatchAndMetadataUi", "largeAutomaticRefreshPreservesViewUi", "protectedParentNavigationUi", "isoPluginUi", "dopusPluginsUi", "dataPluginsUi", "networkDriveStartup", "builtinArchiveBatchRenameUi", "archiveCommandsAndBatchUi", "archiveCrossContainerMovesUi", "viewerCommandsAndPreviewUi", "wcxHostSettingsPersistence", "wcxHostApprovalUi", "configuredHostNavigation", "viewerLifetimeSoak", "wlxViewerCommandsUi"};
+            const QStringList Allowed{"multiTabNavigationCostUi", "firstPublicationColumnsUi", "environmentCommandsUi", "environmentViewUi", "registryRegDocumentUi", "registryImportUi", "registrySearchUi", "registryLinksUi", "registryRestartUi", "registryPolicyUi", "registryAutorunUi", "registryHistoryUi", "registryTreeUi", "registryMutationUi", "registryFocusUi", "registryEditorUi", "registryViewUi", "registryNavigationUi", "registryAsyncSelectionUi", "contentContainerNavigationUi", "flatViewUi", "zipDeleteAfterUseUi", "mappedDeleteFailureUi", "viewerPreparationBanner", "systemViewUi", "audioPreviewUi", "cueAudioPreviewUi", "createdFolderFocusUi","fileCompareUi", "archiveNavigationPositionUi", "navigationProgressUi", "navigationEnterRepeatUi","navigationLargeFolderScrollUi","fileDeleteCursorUi", "shiftBoundarySelectionUi", "itemSelectionUi", "itemSelectionRefreshUi", "selectionRefreshAndArchiveGuardUi", "driveRootNavigationUi", "folderSizesUi", "renameCancellationFocusUi", "hiddenViewerPreparationKeepsFocusUi", "dialogFocusReturnUi", "commandLineFocusReturnUi", "windowActivationStateRepairUi", "windowSwitchFocusUi", "shellMenuUi", "nativeCellEditingBlockedUi", "inlineRenameClicksUi", "inlineRenameResortUi", "inlineRenameUi", "inlineRenameGeometryUi", "pluginApplicationSelectionUi", "rhwpDownloadsTimingUi", "rhwpF4ProductUi", "rhwpF3ProductUi", "archiveImageNavigationUi", "documentProductSavesUi", "documentCommandsUi", "epubProductKeys", "epubStartupFailureUi", "r23FileWritesUi", "r23ArchiveBenchmark", "r22LaboratoryUi", "r22ArchiveBenchmark", "r21TransferProgressUi", "r21ArchiveBenchmark", "r20LaboratoryUi", "r20ArchiveBenchmark", "r19ArchiveBenchmark", "r18ManyFilesExtractUi", "r18LargeExtractUi", "r16ArchiveCommandsUi", "r15RenameQueueUi", "r15RenameRestartUi", "r14ThemeConsistencyUi", "r14ThemeRestartUi", "r14SettingsPolishUi", "r13SettingsOptionsUi", "r13AutomaticColumnsUi", "r13SingleInstanceUi", "r13RestartUi", "r12ReferenceMainUi", "r12RestartUi", "r11ResponsiveJobsUi", "r10PermissionChoicesUi", "r9FileMasksUi", "r9LargeRenameUi", "r9NewFileUi", "r8CopyDefaultsUi", "r8CopyCommandsUi", "r7JobHistoryRestartUi", "r7QueueAndRetryUi", "r6FileDialogsUi", "r6FileOperationsUi", "r6RecentRestartUi", "r5SettingsUi", "r5RestartUi", "menuBarSettingsUi", "thumbnailProviderUi", "thumbnailViewUi", "thumbnailSettingsUi", "thumbnailRestartUi", "listPresentationUi", "mainPanelChromeUi", "mainWindowEdgeResizeUi", "permissionsUi", "fileToolsUi", "batchRenameMaskUi", "batchRenamePanelOrderUi", "fileColorSettingsUi", "fileColorLayoutUi", "fileColorAppearanceUi", "fileColorPreviewUi", "fileColorFinalReviewUi", "fileColorConditionsUi", "fileColorPatternModesUi", "fileColorFirstPaintUi", "fileColorLargeFolderUi", "settingsPagesCaptureUi", "favoritesCaptureUi", "favoritesShellAndReorderUi", "favoritesAddCurrentUi", "displayPreferencesPreserveStoredRulesUi", "foregroundJobsAndTimeoutUi", "backgroundJobManagerUi", "builtinNestedArchives", "sevenZipCreateUi", "builtinUnEggNavigation", "builtinSevenZipNavigation", "fileJobDesignUi", "fileJobResultPagesUi", "closingWindowCancelsWaitingFileJob", "activePanelAppearanceUi", "displayAndNavigationSettingsUi", "directoryHotListPlacementUi", "directoryHotListFocusUi", "navigationRefreshSettingsUi", "comboAndListPreferencesUi", "watercolorSettingsUi", "watercolorGridStateUi", "firstRunAppearanceUi", "appearanceInteractionUi", "columnWdxUi", "columnLuaUi", "columnsLargeListingUi", "columnWorkspaceSelectionUi", "columnPreviewAndScopesUi", "columnTemplatesAndAsyncUi", "columnFieldPickerUi", "fieldConditionColorsAndSelectionUi", "fieldConditionPrefetchAndGraceUi", "fieldConditionPreviewCaptureUi", "listLayoutSettingsUi", "listLayoutRestartUi", "jsonSettingsUi", "passwordAndNestedArchivesUi", "qtitanCacheAndSortUi", "qtitanFileManagerUi", "columnMetadataTextUi", "columnFitToPaneUi", "columnWidthLayoutAndSettings", "columnResizeVisibilityAndScrollbars", "automationCommandsUi", "scopedSearchUi", "workspaceBootUi", "workspaceRestoreUi", "workspaceWatchAndMetadataUi", "largeAutomaticRefreshPreservesViewUi", "protectedParentNavigationUi", "isoPluginUi", "dopusPluginsUi", "dataPluginsUi", "networkDriveStartup", "builtinArchiveBatchRenameUi", "archiveCommandsAndBatchUi", "archiveCrossContainerMovesUi", "viewerCommandsAndPreviewUi", "wcxHostSettingsPersistence", "wcxHostApprovalUi", "configuredHostNavigation", "viewerLifetimeSoak", "wlxViewerCommandsUi"};
             QVERIFY2(Allowed.contains(QString::fromLatin1(QTest::currentTestFunction()))
                 || QString::fromLatin1(QTest::currentTestFunction()) == "forcePathWaitAndGraphAxisUi"
                 || QString::fromLatin1(QTest::currentTestFunction()) == "fileIndexSettingsUi"
@@ -5391,6 +5392,9 @@ private slots:
         QCOMPARE(Selected.size(), 2); View->RestoreSelection(Selected, Selected.front()); emit Panel->sig_NotifyPanelActivated();
         auto* Bridge = TyStCommandMgr::GetInstance()->Bridge(); auto& Scheduler = Bridge->FileJobs()->Scheduler();
         std::set<std::string> BeforeJobs; for (const auto& Job : Scheduler.Snapshots()) BeforeJobs.insert(Job.id_);
+        auto& RenameStore = hc::settings::AppSettings(); auto RenameOptions = RenameStore.Read(hc::settings::Section::Options).toObject();
+        RenameOptions["renameRestoreLast"] = false; QVERIFY(RenameStore.Put(hc::settings::Section::Options, RenameOptions));
+        const auto RestoreRename = qScopeGuard([&] { auto Current = RenameStore.Read(hc::settings::Section::Options).toObject(); Current.remove("renameRestoreLast"); RenameStore.Put(hc::settings::Section::Options, Current); });
         const QStringList DialogNames{"hc.fileAttributes", "hc.newFile", "hc.mklink.dialog", "hc.batchRename"};
         bool Opened = false, Done = false, TimedOut = false; int Step = 0; QElapsedTimer Elapsed; Elapsed.start();
         QTimer Driver; Driver.setInterval(15);
@@ -17051,6 +17055,9 @@ private slots:
         }
         QCOMPARE(Keys.size(), 2);
         View->RestoreSelection(Keys, Keys.first());
+        auto& RenameStore = hc::settings::AppSettings(); auto RenameOptions = RenameStore.Read(hc::settings::Section::Options).toObject();
+        RenameOptions["renameRestoreLast"] = false; QVERIFY(RenameStore.Put(hc::settings::Section::Options, RenameOptions));
+        const auto RestoreRename = qScopeGuard([&] { auto Current = RenameStore.Read(hc::settings::Section::Options).toObject(); Current.remove("renameRestoreLast"); RenameStore.Put(hc::settings::Section::Options, Current); });
         auto* Bridge = TyStCommandMgr::GetInstance()->Bridge();
         auto* Command = Bridge->Action("hc.file.batchRename");
         QVERIFY(Command);
@@ -17641,25 +17648,31 @@ private slots:
         for (int I=0; I<12; ++I) { const auto Path=Temp.filePath(I == 11 ? QString("file_11.txt") : QString("sample_%1.txt").arg(I,2,10,QChar('0'))); QFile F(Path); QVERIFY(F.open(QIODevice::WriteOnly)); F.write(QByteArray::number(I)); Paths.append(Path); }
         { QFile Collision(Temp.filePath("file_10.txt")); QVERIFY(Collision.open(QIODevice::WriteOnly)); Collision.write("external"); }
         BatchRenameDialog Rename(Paths, true, main_); Rename.show();
-        auto* Mask=Rename.findChild<QLineEdit*>("hc.rename.mask"); auto* Preview=static_cast<fm::ui::RenameComparisonView*>(Rename.findChild<QTableWidget*>("hc.rename.preview"));
-        QVERIFY(Mask && Preview); QTRY_VERIFY(Mask->isEnabled() && Preview->rowCount()==12);
+        using hc::ui::rename::PreviewModel;
+        auto* Mask=Rename.findChild<QLineEdit*>("hc.rename.mask"); auto* Preview=Rename.findChild<hc::ui::rename::PreviewView*>("hc.rename.preview");
+        QVERIFY(Mask && Preview); QTRY_VERIFY(Mask->isEnabled() && Preview->model()->rowCount()==12);
         Save(&Rename, "p5-rename-unchanged");
         auto* RenameModes = Rename.findChild<fm::ui::SegmentedControl*>("hc.rename.mode");
         QVERIFY(RenameModes); QCOMPARE(RenameModes->currentIndex(), 2);
         auto* Body = Rename.findChild<QScrollArea*>(QString{}, Qt::FindDirectChildrenOnly);
-        auto* DeletePreset = Rename.findChild<QPushButton*>("hc.rename.presetDelete");
-        QVERIFY(Body && DeletePreset);
+        auto* RulesPanel = Rename.findChild<QWidget*>("hc.rename.rulesScroll"); auto* PreviewPanel = Rename.findChild<QWidget*>("hc.rename.previewPanel");
+        QVERIFY(Body && RulesPanel && PreviewPanel);
+        // A narrow window stacks the rules above the preview and hides the token panel.
         Rename.resize(720, Rename.height());
         QTRY_COMPARE(Body->horizontalScrollBar()->maximum(), 0);
-        QVERIFY(DeletePreset->mapTo(Body->viewport(), DeletePreset->rect().topRight()).x() < Body->viewport()->width());
+        QTRY_VERIFY(RulesPanel->geometry().bottom() <= PreviewPanel->geometry().top());
+        QVERIFY(!Rename.findChild<QWidget*>("hc.rename.tokenPanel")->isVisible());
+        Save(&Rename, "p5-rename-narrow");
+        Rename.resize(1150, Rename.height());
+        QTRY_VERIFY(Rename.findChild<QWidget*>("hc.rename.tokenPanel")->isVisible());
         Mask->setText(QString(140, QChar('W')) + "_[C]");
         QTRY_VERIFY(Rename.AcceptButton()->isEnabled());
-        QTRY_VERIFY(Preview->isColumnHidden(1));
-        QVERIFY(Preview->item(0, 0)->text().contains('\n'));
+        QTRY_VERIFY(Preview->isColumnHidden(PreviewModel::Proposed));
+        QVERIFY(Preview->model()->index(0, PreviewModel::Original).data().toString().contains('\n'));
         RenameModes->setCurrentIndex(0);
-        QVERIFY(!Preview->isColumnHidden(1));
+        QVERIFY(!Preview->isColumnHidden(PreviewModel::Proposed));
         RenameModes->setCurrentIndex(2);
-        QVERIFY(Preview->isColumnHidden(1));
+        QVERIFY(Preview->isColumnHidden(PreviewModel::Proposed));
         Mask->setText("[N]");
         Rename.findChild<QLineEdit*>("hc.rename.find")->setText("sample_"); Rename.findChild<QLineEdit*>("hc.rename.replace")->setText("file_");
         QVERIFY(!Rename.AcceptButton()->isEnabled()); Save(&Rename, "p5-rename-mixed");
@@ -17667,18 +17680,156 @@ private slots:
         Rename.findChild<QLineEdit*>("hc.rename.find")->clear(); Rename.findChild<QLineEdit*>("hc.rename.replace")->clear();
         Mask->setText("file_[C]"); QTRY_VERIFY(Rename.AcceptButton()->isEnabled());
         auto* Preset = Rename.findChild<QComboBox*>("hc.rename.preset"); Preset->setEditText("p5-fixture");
-        Rename.findChild<QPushButton*>("hc.rename.presetSave")->click();
+        Rename.findChild<QAction*>("hc.rename.presetSave")->trigger();
         hc::settings::Repository Reopened(QFileInfo(hc::settings::AppSettings().FileName()).absolutePath());
         QVERIFY(Reopened.Read(hc::settings::Section::Options).toObject()["renamePresets"].toObject().contains("p5-fixture"));
-        Mask->setText("temporary"); Rename.findChild<QPushButton*>("hc.rename.presetLoad")->click(); QCOMPARE(Mask->text(), QString("file_[C]"));
-        Rename.findChild<QPushButton*>("hc.rename.presetDelete")->click();
+        // Choosing a preset applies it at once; editing a rule marks it modified.
+        auto* PresetState = Rename.findChild<QLabel*>("hc.rename.presetState");
+        Mask->setText("temporary"); const int PresetIndex = Preset->findData("p5-fixture"); QVERIFY(PresetIndex >= 0);
+        emit Preset->activated(PresetIndex); QCOMPARE(Mask->text(), QString("file_[C]")); QTRY_VERIFY(PresetState->isHidden());
+        Mask->setText("file_[C]x"); QTRY_VERIFY(!PresetState->isHidden()); Mask->setText("file_[C]"); QTRY_VERIFY(PresetState->isHidden());
+        Rename.findChild<QAction*>("hc.rename.presetDelete")->trigger();
         QVERIFY(!hc::settings::AppSettings().Read(hc::settings::Section::Options).toObject()["renamePresets"].toObject().contains("p5-fixture"));
         auto* Modes=Rename.findChild<fm::ui::SegmentedControl*>("hc.rename.mode"); Modes->setCurrentIndex(0); Save(&Rename, "p5-rename-one"); Modes->setCurrentIndex(1); Save(&Rename, "p5-rename-two");
         Mask->setText("same"); QVERIFY(!Rename.AcceptButton()->isEnabled()); Save(&Rename, "p5-rename-conflict");
+        // Conflict handling: numbers instead of blocking, or skip the rows that cannot be renamed.
+        auto* ConflictMode = Rename.findChild<QComboBox*>("hc.rename.conflict"); auto* Summary = Rename.findChild<QLabel*>("hc.rename.summary");
+        ConflictMode->setCurrentIndex(1); QTRY_VERIFY(Summary->text().contains(QStringLiteral("번호 붙임 11"))); QTRY_VERIFY(Rename.AcceptButton()->isEnabled());
+        Save(&Rename, "p5-rename-numbered");
+        ConflictMode->setCurrentIndex(2); QTRY_VERIFY(Summary->text().contains(QStringLiteral("건너뜀 12"))); QVERIFY(!Rename.AcceptButton()->isEnabled());
+        ConflictMode->setCurrentIndex(0);
         Mask->setText("file_[C]"); QTRY_VERIFY(Rename.AcceptButton()->isEnabled()); Rename.AcceptButton()->click(); auto* Undo=Rename.findChild<QPushButton*>("hc.rename.undo"); auto* Redo=Rename.findChild<QPushButton*>("hc.rename.redo");
         QTRY_VERIFY(Undo->isEnabled()); QVERIFY(QFileInfo::exists(Temp.filePath("file_001.txt"))); QVERIFY(!QFileInfo::exists(Paths[0])); Save(&Rename, "p5-rename-done");
         Undo->click(); QTRY_VERIFY(Redo->isEnabled()); QVERIFY(QFileInfo::exists(Paths[0])); Save(&Rename, "p5-rename-undo");
         Redo->click(); QTRY_VERIFY(Undo->isEnabled()); QVERIFY(QFileInfo::exists(Temp.filePath("file_012.txt"))); QTest::keyClick(&Rename, Qt::Key_Escape);
+    }
+    void batchRenameMaskUi()
+    {
+        using namespace hc::ui; using hc::ui::rename::PreviewModel;
+        QTemporaryDir Temp; QVERIFY(Temp.isValid());
+        const auto Before = hc::settings::AppSettings().Object(); const auto Restore = qScopeGuard([&] { hc::settings::AppSettings().Replace(Before); hc::settings::AppSettings().Commit(); });
+        QStringList Paths;
+        for (const auto* Name : {"c.jpg", "a.jpg", "a.raw", "b.jpg"}) { QFile File(Temp.filePath(Name)); QVERIFY(File.open(QIODevice::WriteOnly)); File.write(Name); Paths.append(File.fileName()); }
+        BatchRenameDialog Dialog(Paths, true, main_); Dialog.SetSelectionOrder({Paths[3], Paths[0]}); Dialog.show();
+        QVERIFY(ActivateTestWindow(reinterpret_cast<HWND>(Dialog.winId())));
+        auto* Mask = Dialog.findChild<rename::MaskEdit*>("hc.rename.mask"); auto* Preview = Dialog.findChild<rename::PreviewView*>("hc.rename.preview");
+        auto* Summary = Dialog.findChild<QLabel*>("hc.rename.summary"); auto* Order = Dialog.findChild<QComboBox*>("hc.rename.counterOrder");
+        QVERIFY(Mask && Preview && Summary && Order);
+        QTRY_VERIFY(Mask->isEnabled()); QTRY_COMPARE(Preview->model()->rowCount(), 4);
+        // Narrow list at 1150 px: size and date give way first, the names stay on one line.
+        QTRY_VERIFY(Preview->isColumnHidden(PreviewModel::Size)); QVERIFY(!Preview->isColumnHidden(PreviewModel::Proposed));
+        const auto Names = [&](int Column) { QStringList List; for (int Row = 0; Row < Preview->model()->rowCount(); ++Row) List.append(Preview->model()->index(Row, Column).data().toString()); return List; };
+        const auto Select = [&](int Row) { Preview->setFocus(); Preview->selectionModel()->setCurrentIndex(Preview->model()->index(Row, PreviewModel::Original), QItemSelectionModel::ClearAndSelect | QItemSelectionModel::Rows); };
+        // The panel selection order comes first, the rest follows in display order; RAW+JPG share a number.
+        Mask->setText("x[C:1]"); QTRY_VERIFY(Dialog.AcceptButton()->isEnabled());
+        QTRY_COMPARE(Names(PreviewModel::Original), (QStringList{"b.jpg", "c.jpg", "a.jpg", "a.raw"}));
+        QCOMPARE(Names(PreviewModel::Proposed), (QStringList{"x1.jpg", "x2.jpg", "x3.jpg", "x3.raw"}));
+        // Space leaves a row out; it keeps its name and takes no number.
+        Select(0); QTest::keyClick(Preview, Qt::Key_Space); QTRY_VERIFY(Summary->text().contains(QStringLiteral("제외 1")));
+        QTRY_COMPARE(Names(PreviewModel::Proposed), (QStringList{"b.jpg", "x1.jpg", "x2.jpg", "x2.raw"}));
+        Select(0); QTest::keyClick(Preview, Qt::Key_Space); QTRY_VERIFY(!Summary->text().contains(QStringLiteral("제외")));
+        // The name header orders by name; Alt+Down switches to a manual order.
+        emit Preview->horizontalHeader()->sectionClicked(PreviewModel::Original);
+        QTRY_COMPARE(Order->currentIndex(), 2); QTRY_COMPARE(Names(PreviewModel::Original), (QStringList{"a.jpg", "a.raw", "b.jpg", "c.jpg"}));
+        Select(0); QTest::keyClick(Preview, Qt::Key_Down, Qt::AltModifier);
+        QTRY_COMPARE(Order->currentIndex(), 5); QTRY_COMPARE(Names(PreviewModel::Original).mid(0, 2), (QStringList{"a.raw", "a.jpg"}));
+        Order->setCurrentIndex(0); QTRY_COMPARE(Names(PreviewModel::Original).first(), QString("b.jpg"));
+        QVERIFY(SaveR9Dialog(Dialog, "rename-mask-order"));
+        // '[' opens the token list, typing filters it, Enter inserts; Esc closes the list only.
+        Mask->setFocus(); QTRY_VERIFY(Mask->hasFocus()); Mask->clear(); QTest::keyClicks(Mask, "y[da");
+        auto* Completion = Mask->CompletionList(); QTRY_VERIFY(Completion->isVisible());
+        QCOMPARE(Completion->currentItem()->data(Qt::UserRole).toString(), QString("date"));
+        QVERIFY(SaveR9Dialog(Dialog, "rename-mask-completion"));
+        QTest::keyClick(Mask, Qt::Key_Return); QCOMPARE(Mask->text(), QString("y[date]")); QVERIFY(!Completion->isVisible()); QVERIFY(Dialog.isVisible());
+        QTest::keyClicks(Mask, "["); QTRY_VERIFY(Completion->isVisible()); QTest::keyClick(Mask, Qt::Key_Escape); QVERIFY(!Completion->isVisible()); QVERIFY(Dialog.isVisible());
+        QTest::keyClick(Mask, Qt::Key_Space, Qt::ControlModifier); QTRY_VERIFY(Completion->isVisible()); QTest::keyClick(Mask, Qt::Key_Escape); QVERIFY(Dialog.isVisible());
+        // A quick fix is one undo step of the field.
+        Mask->setText("[foo]"); auto* Fix = Dialog.findChild<QPushButton*>("hc.rename.fix"); QTRY_VERIFY(Fix->isVisible());
+        QVERIFY(SaveR9Dialog(Dialog, "rename-mask-diagnostic"));
+        Fix->click(); QCOMPARE(Mask->text(), QString("[[foo]]")); Mask->undo(); QCOMPARE(Mask->text(), QString("[foo]"));
+        // Tokens go into the last input field and the focus returns there.
+        auto* Find = Dialog.findChild<rename::MaskEdit*>("hc.rename.find"); Find->setFocus(); QTRY_VERIFY(Find->hasFocus());
+        auto* Tree = Dialog.findChild<QTreeWidget*>("hc.rename.tokens"); QTreeWidgetItem* Extension = nullptr;
+        for (int Group = 0; Group < Tree->topLevelItemCount(); ++Group) for (int Child = 0; Child < Tree->topLevelItem(Group)->childCount(); ++Child)
+            if (Tree->topLevelItem(Group)->child(Child)->data(0, Qt::UserRole).toString() == "E") Extension = Tree->topLevelItem(Group)->child(Child);
+        QVERIFY(Extension); emit Tree->itemDoubleClicked(Extension, 0); QCOMPARE(Find->text(), QString("[E]")); QTRY_VERIFY(Find->hasFocus()); Find->clear();
+        // F8 selects the next error row without taking the focus.
+        Mask->setText("same"); QTRY_VERIFY(Summary->text().contains(QStringLiteral("충돌/오류 3"))); Mask->setFocus(); QTRY_VERIFY(Mask->hasFocus());
+        QTest::keyClick(Mask, Qt::Key_F8); QTRY_VERIFY(Preview->currentIndex().isValid()); QVERIFY(Mask->hasFocus());
+        QTRY_VERIFY(PreviewModel::IsError(*Preview->Model()->At(Preview->currentIndex().row())));
+        auto* Conflict = Dialog.findChild<QComboBox*>("hc.rename.conflict");
+        Conflict->setCurrentIndex(1); QTRY_VERIFY(Summary->text().contains(QStringLiteral("번호 붙임 2"))); QTRY_VERIFY(Dialog.AcceptButton()->isEnabled());
+        Conflict->setCurrentIndex(0);
+        // Editing one row's name becomes a rule for every row; Ctrl+Enter pins one row.
+        Mask->setText("[N]"); QTRY_VERIFY(Summary->text().contains(QStringLiteral("변경 없음 4")));
+        Preview->model()->setData(Preview->model()->index(0, PreviewModel::Proposed), QVariantList{"b_final.jpg", 0}, Qt::EditRole);
+        QTRY_COMPARE(Mask->text(), QString("[N]_final"));
+        QTRY_COMPARE(Preview->model()->index(1, PreviewModel::Proposed).data().toString(), QString("c_final.jpg"));
+        Preview->model()->setData(Preview->model()->index(1, PreviewModel::Proposed), QVariantList{"hand.jpg", 2}, Qt::EditRole);
+        QTRY_COMPARE(Preview->model()->index(1, PreviewModel::Proposed).data().toString(), QString("hand.jpg"));
+        QVERIFY(Preview->model()->index(1, PreviewModel::Proposed).data(PreviewModel::ManualRole).toBool());
+        QVERIFY(SaveR9Dialog(Dialog, "rename-mask-manual"));
+        // Tab: the mask row, then the rules panel from find onwards (segmented controls stop once).
+        QStringList Stops; QWidget* Walk = Mask;
+        for (int I = 0; I < 10; ++I) {
+            do Walk = Walk->nextInFocusChain(); while (!(Walk->isVisible() && Walk->isEnabled() && (Walk->focusPolicy() & Qt::TabFocus)));
+            Stops.append(Walk->objectName().isEmpty() ? Walk->parentWidget()->objectName() : Walk->objectName());
+        }
+        QCOMPARE(Stops, (QStringList{"hc.rename.extension", "hc.rename.recent", "hc.rename.find", "hc.rename.replace", "hc.rename.regex", "hc.rename.sensitive",
+            "hc.rename.includeExtension", "hc.rename.firstOnly", "hc.rename.nameCase", "hc.rename.extensionCase"}));
+        // After the last stop (token panel toggle in the header) Tab comes back to the name mask.
+        Walk = Dialog.findChild<QWidget*>("hc.rename.tokenToggle"); QVERIFY(Walk);
+        do Walk = Walk->nextInFocusChain(); while (!(Walk->isVisible() && Walk->isEnabled() && (Walk->focusPolicy() & Qt::TabFocus)));
+        QCOMPARE(Walk, static_cast<QWidget*>(Mask));        // F6 · Shift+F6 move between zones and come back to the zone's last control.
+        Mask->setFocus(); QTRY_VERIFY(Mask->hasFocus());
+        QTest::keyClick(Mask, Qt::Key_F6); QTRY_COMPARE(QApplication::focusWidget(), static_cast<QWidget*>(Find));
+        QTest::keyClick(Find, Qt::Key_F6); QTRY_COMPARE(QApplication::focusWidget(), static_cast<QWidget*>(Preview));
+        QTest::keyClick(Preview, Qt::Key_F6, Qt::ShiftModifier); QTRY_COMPARE(QApplication::focusWidget(), static_cast<QWidget*>(Find));
+        QTest::keyClick(Find, Qt::Key_F6, Qt::ShiftModifier); QTRY_COMPARE(QApplication::focusWidget(), static_cast<QWidget*>(Mask));
+        Dialog.CancelButton()->click();
+    }
+    void batchRenamePanelOrderUi()
+    {
+        using namespace hc::ui;
+        const auto Workspace = main_->CaptureWorkspace(); QTemporaryDir Temp; QVERIFY(Temp.isValid());
+        const auto Before = hc::settings::AppSettings().Object();
+        const auto Restore = qScopeGuard([&] { main_->RestoreWorkspace(Workspace); hc::settings::AppSettings().Replace(Before); hc::settings::AppSettings().Commit(); });
+        for (const auto* Name : {"a.txt", "b.txt", "c.txt"}) { QFile File(Temp.filePath(Name)); QVERIFY(File.open(QIODevice::WriteOnly)); File.write(Name); }
+        auto* Panel = panels_.front(); Panel->ChangeCurrentPath(QDir::toNativeSeparators(Temp.path()), {}); QTRY_VERIFY(!model(Panel)->IsLoading());
+        emit Panel->sig_NotifyPanelActivated();
+        auto* Model = model(Panel); auto* View = qobject_cast<CGridView*>(Panel->GetFocusView(Panel->CurrentTabIndex())); QVERIFY(View);
+        const auto KeyOf = [&](const QString& Name) {
+            for (int Row = 0; Row < Model->rowCount(); ++Row) { const auto Item = Model->GetFileInfo(Model->index(Row, 0)); if (Item && Item->storageEntry_ && Item->Name_ == Name) return hc::workspace::SelectionKey(*Item->storageEntry_); }
+            return QString();
+        };
+        QTRY_VERIFY(!KeyOf("c.txt").isEmpty());
+        const auto Toggle = [&](const QString& Name) {
+            View->RestoreSelection(View->CaptureSelection(), KeyOf(Name)); QCoreApplication::processEvents();
+            bool Selected = false; View->SelectRowOnCurrentTab(View->BaseView()->focusedRow().modelIndex(0), false, Selected); return Selected;
+        };
+        // Space · Ctrl+click order: c, then a. Unselecting and selecting again moves to the end.
+        QVERIFY(Toggle("c.txt")); QVERIFY(Toggle("a.txt"));
+        QTRY_COMPARE(View->SelectionOrderKeys(), (QStringList{KeyOf("c.txt"), KeyOf("a.txt")}));
+        QVERIFY(!Toggle("c.txt")); QVERIFY(Toggle("c.txt"));
+        QTRY_COMPARE(View->SelectionOrderKeys(), (QStringList{KeyOf("a.txt"), KeyOf("c.txt")}));
+        // A batch (select all, pattern, Shift range) appends the new files in display order.
+        View->RestoreSelection({KeyOf("a.txt"), KeyOf("b.txt"), KeyOf("c.txt")}, KeyOf("a.txt"));
+        QTRY_COMPARE(View->SelectionOrderKeys(), (QStringList{KeyOf("a.txt"), KeyOf("c.txt"), KeyOf("b.txt")}));
+        // preset=… plans and runs without the dialog; [C] follows the panel order.
+        auto Options = hc::settings::AppSettings().Read(hc::settings::Section::Options).toObject(); auto Presets = Options["renamePresets"].toObject();
+        Presets["p-order"] = QJsonObject{{"grammar", 2}, {"name", "n[C:1]"}, {"extension", "[E]"}}; Options["renamePresets"] = Presets;
+        QVERIFY(hc::settings::AppSettings().Put(hc::settings::Section::Options, Options));
+        bool Shown = false; QTimer Watch;
+        connect(&Watch, &QTimer::timeout, this, [&] { if (auto* Modal = QApplication::activeModalWidget(); Modal && Modal->objectName() == "hc.batchRename") { Shown = true; qobject_cast<QDialog*>(Modal)->reject(); } });
+        Watch.start(20);
+        auto* Bridge = TyStCommandMgr::GetInstance()->Bridge();
+        const auto Outcome = Bridge->Dispatch("hc.file.batchRename", QVariantMap{{"preset", QString("p-order")}}, "test", {}); Q_UNUSED(Outcome);
+        QTRY_VERIFY_WITH_TIMEOUT(QFileInfo::exists(Temp.filePath("n1.txt")) && QFileInfo::exists(Temp.filePath("n2.txt")) && QFileInfo::exists(Temp.filePath("n3.txt")), 15000);
+        Watch.stop(); QVERIFY(!Shown);
+        // The names appear before the job closes the files; read once it has finished.
+        QTRY_VERIFY_WITH_TIMEOUT(([&] { for (const auto& Snapshot : Bridge->FileJobs()->Scheduler().Snapshots()) if (Snapshot.metadata_.source_ == Temp.path().toStdString() && !hc::operations::IsTerminal(Snapshot.state_)) return false; return true; })(), 15000);
+        const auto Read = [&](const QString& Name) { QFile File(Temp.filePath(Name)); return File.open(QIODevice::ReadOnly) ? File.readAll() : QByteArray(); };
+        QTRY_COMPARE(Read("n1.txt"), QByteArray("a.txt")); QCOMPARE(Read("n2.txt"), QByteArray("c.txt")); QCOMPARE(Read("n3.txt"), QByteArray("b.txt"));
     }
     void fileColorFinalReviewUi()
     {
@@ -18591,9 +18742,12 @@ private slots:
         QVERIFY(SaveR9Dialog(Dialog,"r9-rename-masks"));
         Dialog.findChild<QLineEdit*>("hc.rename.find")->setText(".TXT"); Dialog.findChild<QLineEdit*>("hc.rename.replace")->setText(".md"); Dialog.findChild<QCheckBox*>("hc.rename.includeExtension")->setChecked(true);
         QTRY_VERIFY(Dialog.AcceptButton()->isEnabled()); QVERIFY(SaveR9Dialog(Dialog,"r9-rename-extension"));
+        // Without the fallback a missing capture date blocks the row; with it the row uses the modified date and warns.
+        auto* Fallback = Dialog.findChild<QCheckBox*>("hc.rename.dateFallback"); Fallback->setChecked(false);
         Mask->setText("[date]_[C]"); Dialog.findChild<QComboBox*>("hc.rename.dateSource")->setCurrentIndex(1);
         QVERIFY(!Dialog.AcceptButton()->isEnabled()); QTRY_VERIFY(Dialog.findChild<QLabel*>("hc.rename.summary")->text().contains("충돌/오류 1"));
         QVERIFY(!Dialog.AcceptButton()->isEnabled()); QVERIFY(SaveR9Dialog(Dialog,"r9-rename-exif-missing"));
+        Fallback->setChecked(true); QTRY_VERIFY(Dialog.findChild<QLabel*>("hc.rename.summary")->text().contains("경고 1")); QTRY_VERIFY(Dialog.AcceptButton()->isEnabled());
         Dialog.findChild<QComboBox*>("hc.rename.dateSource")->setCurrentIndex(0); Mask->setText("[N]_[C]"); QTRY_VERIFY(Dialog.AcceptButton()->isEnabled());
         Mask->setText("[N1"); QTRY_VERIFY(Dialog.findChild<QLabel*>("hc.rename.summary")->text().contains("충돌/오류 2")); QVERIFY(!Dialog.AcceptButton()->isEnabled());
         Dialog.CancelButton()->click();
@@ -18601,7 +18755,9 @@ private slots:
         Photo.findChild<QLineEdit*>("hc.rename.mask")->setText("[date]_[C]"); Photo.findChild<QLineEdit*>("hc.rename.date")->setText("yyyyMMdd_HHmmss");
         Photo.findChild<QSpinBox*>("hc.rename.dateOffset")->setValue(1); Photo.findChild<QComboBox*>("hc.rename.dateSource")->setCurrentIndex(1);
         QTRY_VERIFY(Photo.AcceptButton()->isEnabled());
-        auto* Preview = Photo.findChild<QTableWidget*>("hc.rename.preview"); QCOMPARE(Preview->horizontalHeaderItem(3)->text(),QString("촬영 날짜")); QVERIFY(Preview->item(0,3)->text().contains("2024"));
+        auto* Preview = Photo.findChild<hc::ui::rename::PreviewView*>("hc.rename.preview");
+        QCOMPARE(Preview->model()->headerData(hc::ui::rename::PreviewModel::Date, Qt::Horizontal).toString(),QString("촬영 날짜"));
+        QVERIFY(Preview->model()->index(0,hc::ui::rename::PreviewModel::Date).data().toString().contains("2024"));
         QVERIFY(SaveR9Dialog(Photo,"r9-rename-exif")); Photo.AcceptButton()->click();
         QTRY_VERIFY(Photo.findChild<QPushButton*>("hc.rename.undo")->isEnabled()); QVERIFY(QFileInfo::exists(Directory.filePath("20240229_123457_001.tif")));
         Photo.findChild<QComboBox*>("hc.rename.dateSource")->setCurrentIndex(0); Photo.findChild<QComboBox*>("hc.rename.dateSource")->setCurrentIndex(1);
@@ -18692,10 +18848,12 @@ private slots:
         }
         BatchRenameDialog Dialog({},true,main_,Manifest); Dialog.show(); auto* Mask = Dialog.findChild<QLineEdit*>("hc.rename.mask"); QTRY_VERIFY_WITH_TIMEOUT(Mask->isEnabled(),30000);
         Mask->setText("renamed_[C]"); QTRY_VERIFY_WITH_TIMEOUT(Dialog.AcceptButton()->isEnabled(),30000);
-        QCOMPARE(Manifest->maxRead_.load(),std::size_t(256)); QCOMPARE(Dialog.findChild<QTableWidget*>("hc.rename.preview")->rowCount(),256);
+        auto* LargePreview = Dialog.findChild<hc::ui::rename::PreviewView*>("hc.rename.preview");
+        QCOMPARE(Manifest->maxRead_.load(),std::size_t(256)); QCOMPARE(LargePreview->model()->rowCount(),2501);
         QVERIFY(Dialog.findChild<QLabel*>("hc.rename.summary")->text().startsWith("2501개 중 변경 2501")); QVERIFY(SaveR9Dialog(Dialog,"r9-rename-large-first"));
-        auto* Next = Dialog.findChild<QPushButton*>("hc.rename.nextPage"); for (int Page = 0; Page < 9; ++Page) { QVERIFY(Next->isEnabled()); Next->click(); }
-        QCOMPARE(Dialog.findChild<QTableWidget*>("hc.rename.preview")->rowCount(),197); QVERIFY(!Next->isEnabled()); QVERIFY(SaveR9Dialog(Dialog,"r9-rename-large-last"));
+        // One virtual list instead of 256-row pages.
+        QVERIFY(!Dialog.findChild<QPushButton*>("hc.rename.nextPage")); LargePreview->scrollToBottom(); QCoreApplication::processEvents();
+        QCOMPARE(LargePreview->model()->index(2500, hc::ui::rename::PreviewModel::Proposed).data().toString(), QString("renamed_2501.txt")); QVERIFY(SaveR9Dialog(Dialog,"r9-rename-large-last"));
         Dialog.AcceptButton()->click(); auto* Undo = Dialog.findChild<QPushButton*>("hc.rename.undo"); QTRY_VERIFY_WITH_TIMEOUT(Undo->isEnabled(),45000);
         QVERIFY(QFileInfo::exists(Directory.filePath("renamed_001.txt"))); QVERIFY(QFileInfo::exists(Directory.filePath("renamed_2501.txt")));
         QCOMPARE(QDir(Directory.path()).entryList({"source_*"},QDir::Files).size(),0); QCOMPARE(QDir(Directory.path()).entryList({"renamed_*"},QDir::Files).size(),2501);
