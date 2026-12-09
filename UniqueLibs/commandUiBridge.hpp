@@ -28,7 +28,7 @@ namespace hc::ui { class UserMenu; }
 namespace hc::sys { class SystemCommands; }
 namespace hc::registry { class RegistryCommands; }
 namespace hc::environment { class EnvironmentCommands; }
-namespace hc::ui { struct CommandState; }
+namespace hc::ui { struct CommandState; enum class InlineRenameResult; }
 namespace hc::filecontext { struct ContextTarget; }
 
 std::shared_ptr<hc::commands::IExecutor> MakeQtExecutor(QObject* Owner);
@@ -123,7 +123,7 @@ private:
     void refreshActionState();
     void finishCreatedFolderNavigation();
     void finishCreatedFileFocus();
-    void submitInlineRename(const QModelIndex& Index, const QString& Name, std::function<void(bool)> Completion);
+    void submitInlineRename(const QModelIndex& Index, const QString& Name, std::function<void(hc::ui::InlineRenameResult)> Completion);
     void playPauseAudio();
     QModelIndex commandIndex() const;
     void openDataPlugin(bool Metadata, bool Dopus = false);
@@ -176,7 +176,7 @@ private:
     QPersistentModelIndex commandIndex_;
     std::map<std::string, std::vector<hc::storage::Locator>> affectedLocations_;
     std::map<std::string, std::function<void()>> jobSelections_;
-    std::map<std::string, std::function<void(bool)>> inlineRenameCompletions_;
+    std::map<std::string, std::function<void(hc::ui::InlineRenameResult)>> inlineRenameCompletions_;
     struct CreatedFolderNavigation { std::string tab_; hc::storage::Locator source_, target_; QPointer<CFSModel> model_; bool ready_ = false; };
     std::map<std::string, CreatedFolderNavigation> createdFolderNavigation_;
     struct CreatedFileFocus { std::string tab_; hc::storage::Locator source_; QPointer<CFSModel> model_; QString name_; bool ready_ = false; };

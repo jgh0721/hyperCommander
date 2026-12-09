@@ -1651,7 +1651,7 @@ void CGridView::clearRenameEditor()
         renameEditor_->removeEventFilter(this); renameEditor_->hide(); renameEditor_->deleteLater(); renameEditor_ = nullptr;
     }
     renameIndex_ = renameNextIndex_ = QPersistentModelIndex{};
-    renameHomePending_ = false; renameHandler_ = {}; renameResetKey_.clear();
+    renameHomePending_ = false; renameHandler_ = {}; renameResetKey_.clear(); renameDraft_.clear();
     renameSubmitting_ = renameAwaitingRefresh_ = renameRetry_ = false;
 }
 
@@ -1748,19 +1748,24 @@ void CGridView::commitRename(int Direction)
     }
     renameSubmitting_ = true; renameEditor_->setReadOnly(true);
     const auto Generation = renameGeneration_;
-    if (Name == renameOriginal_) { finishRename(true, Generation); return; }
-    // Freeze the source index before dispatch; never use whichever row gains focus later.
+    if (Name == renameOriginal_) { finishRename(hc::ui::InlineRenameResult::Completed, Generation); return; }
+    // Keep the displayed name in sync with the listing while the new name is pending.
+    renameDraft_ = Name;
+    renameEditor_->setText(renameOriginal_);
     const auto Handler = renameHandler_;
-    Handler(renameIndex_, Name, [Guard = QPointer<CGridView>(this), Generation](bool Success) {
-        if (Guard) Guard->finishRename(Success, Generation);
+    Handler(renameIndex_, Name, [Guard = QPointer<CGridView>(this), Generation](hc::ui::InlineRenameResult Result) {
+        if (Guard) Guard->finishRename(Result, Generation);
     });
 }
 
-void CGridView::finishRename(bool Success, quint64 Generation)
+void CGridView::finishRename(hc::ui::InlineRenameResult Result, quint64 Generation)
 {
+    using hc::ui::InlineRenameResult;
     if (Generation != renameGeneration_ || !renameEditor_) return;
-    renameSubmitting_ = false; renameAwaitingRefresh_ = true; renameRetry_ = !Success;
-    if (!Success) { renameNextIndex_ = renameIndex_; renameNext_ = renameOriginal_; }
+    renameSubmitting_ = false; renameAwaitingRefresh_ = true;
+    renameRetry_ = Result == InlineRenameResult::Failed;
+    if (Result != InlineRenameResult::Completed) { renameNextIndex_ = renameIndex_; renameNext_ = renameOriginal_; }
+    if (Result == InlineRenameResult::Cancelled) renameDirection_ = 0;
     // Keep keyboard focus during a refresh. If the listing is ready, hand it
     // to the adjacent editor before the next key is dispatched.
     continueRename();
@@ -1782,7 +1787,7 @@ void CGridView::continueRename()
     const auto SelectExtension = renameSelectExtension_;
     const bool Continue = renameDirection_ != 0 && !renameRetry_;
     const bool Retry = renameRetry_;
-    const auto Draft = renameEditor_ ? renameEditor_->text() : QString{};
+    const auto Draft = renameDraft_;
     clearRenameEditor();
     if (Target.isValid()) {
         if (Continue || Retry) {

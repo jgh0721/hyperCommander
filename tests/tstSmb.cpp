@@ -444,6 +444,7 @@ private slots:
                 || QString::fromLatin1(QTest::currentTestFunction()) == "firstRunProductDefaultsUi"
                 || QString::fromLatin1(QTest::currentTestFunction()) == "mediaConversionFileJobUi"
                 || QString::fromLatin1(QTest::currentTestFunction()) == "fileJobInteractionUi"
+                || QString::fromLatin1(QTest::currentTestFunction()) == "inlineRenameWhileTransferringUi"
                 || QString::fromLatin1(QTest::currentTestFunction()) == "promptKeyboardFocusUi"
                 || QString::fromLatin1(QTest::currentTestFunction()) == "archiveCreationProgressUi"
                 || QString::fromLatin1(QTest::currentTestFunction()) == "archiveCreationLayoutUi"
@@ -12126,6 +12127,114 @@ private slots:
         QTRY_COMPARE(RowOf(New), Up ? 1 : 5);
         QCOMPARE(View->CaptureFocus(), KeyFor(New));
         QVERIFY(QFileInfo::exists(Directory.filePath(New)));
+    }
+
+    void inlineRenameWhileTransferringUi_data()
+    {
+        QTest::addColumn<bool>("Move");
+        QTest::newRow("copy-cancel") << false;
+        QTest::newRow("move-rename") << true;
+    }
+
+    void inlineRenameWhileTransferringUi()
+    {
+        QFETCH(bool, Move);
+        using namespace hc::operations;
+        using namespace hc::settings;
+        QTemporaryDir Files; QVERIFY(Files.isValid());
+        QVERIFY(QDir(Files.path()).mkpath("target"));
+        for (const auto* Name : {"target/a.txt", "target/b.txt", "target/c.txt", "large.bin"}) {
+            QFile File(Files.filePath(Name)); QVERIFY(File.open(QIODevice::WriteOnly));
+            if (File.fileName().endsWith(".bin")) QVERIFY(File.resize(2 * 1024 * 1024));
+            else QCOMPARE(File.write(QFileInfo(File.fileName()).fileName().toUtf8()), qint64(5));
+        }
+
+        auto& Settings = AppSettings(); const auto Original = Settings.Object();
+        const auto Workspace = main_->CaptureWorkspace();
+        auto* Commands = TyStCommandMgr::GetInstance();
+        auto* Bridge = Commands->Bridge(); auto* Jobs = Bridge->FileJobs();
+        auto& Scheduler = Jobs->Scheduler();
+        std::set<std::string> ExistingIds;
+        for (const auto& Job : Scheduler.Snapshots()) ExistingIds.insert(Job.id_);
+        const auto Restore = qScopeGuard([&] {
+            for (const auto& Job : Scheduler.Snapshots())
+                if (!ExistingIds.contains(Job.id_) && !IsTerminal(Job.state_)) Scheduler.Cancel(Job.id_);
+            QTest::qWaitFor([&] {
+                return std::ranges::none_of(Scheduler.Snapshots(), [&](const auto& Job) {
+                    return !ExistingIds.contains(Job.id_) && Jobs->IsUiPending(Job.id_);
+                });
+            }, 5000);
+            Jobs->Background();
+            for (auto* View : main_->findChildren<CGridView*>()) View->CancelRename();
+            Settings.Replace(Original); Commands->Refresh(); main_->RestoreWorkspace(Workspace);
+        });
+        auto Options = Settings.Read(Section::Options).toObject();
+        Options["renameInDialog"] = false;
+        Options["jobConcurrency"] = 2;
+        QVERIFY(Settings.Put(Section::Options, Options)); Commands->Refresh();
+
+        auto* Left = panels_.front(); auto* Right = panels_.back();
+        Left->ChangeCurrentPath(QDir::toNativeSeparators(Files.path()), {});
+        Right->ChangeCurrentPath(QDir::toNativeSeparators(Files.filePath("target")), {});
+        auto* Source = model(Left); auto* Target = model(Right);
+        const auto IndexFor = [](auto* Model, const QString& Name) {
+            for (int Row = 0; Row < Model->rowCount(); ++Row)
+                if (Model->GetName(Model->index(Row, 0)) == Name) return Model->index(Row, 0);
+            return QModelIndex{};
+        };
+        QTRY_VERIFY(!Source->IsLoading() && !Target->IsLoading()
+            && IndexFor(Source, "large.bin").isValid() && IndexFor(Target, "a.txt").isValid());
+        auto* View = qobject_cast<CGridView*>(Right->GetFocusView(Right->CurrentTabIndex())); QVERIFY(View);
+        QVERIFY(View->SetListMode("one-line"));
+        auto* Grid = View->findChild<Qtitan::Grid*>(); QVERIFY(Grid);
+        Left->sig_NotifyPanelActivated();
+        main_->activateWindow(); SetForegroundWindow(reinterpret_cast<HWND>(main_->winId()));
+        auto Started = Bridge->Dispatch(Move ? "hc.file.move" : "hc.file.copy",
+            {{"destination", Files.filePath("target")}, {"copySpeed", qlonglong(64 * 1024)}},
+            "test", IndexFor(Source, "large.bin"));
+        QTRY_VERIFY(Started.wait_for(std::chrono::milliseconds(0)) == std::future_status::ready);
+        const auto Submitted = Started.get(); QVERIFY(Submitted.HasValue());
+        const auto Transfer = [&] { return Scheduler.Snapshot(Submitted.Value().jobId_).Value(); };
+        auto* Progress = main_->findChild<QDialog*>("hc.fileJobs"); QVERIFY(Progress);
+        QTRY_VERIFY(Progress->isVisible() && Transfer().progress_.bytesDone_ > 0);
+        QVERIFY(Transfer().foreground_);
+
+        QTest::mouseClick(Grid->viewport(), Qt::LeftButton);
+        QTRY_VERIFY(!Progress->isVisible() && !Transfer().foreground_);
+        Right->sig_NotifyPanelActivated();
+        const auto SourceItem = Target->GetFileInfo(IndexFor(Target, "a.txt"));
+        QVERIFY(SourceItem && SourceItem->storageEntry_);
+        View->RestoreSelection({}, hc::workspace::SelectionKey(*SourceItem->storageEntry_));
+        main_->activateWindow(); SetForegroundWindow(reinterpret_cast<HWND>(main_->winId()));
+        Grid->setFocus();
+        QTRY_COMPARE(QApplication::activeWindow(), static_cast<QWidget*>(main_));
+        QTest::keyClick(Grid, Qt::Key_F2);
+        auto* Editor = View->findChild<QLineEdit*>("hc.file.renameEditor"); QVERIFY(Editor && Editor->isVisible());
+        Editor->setText("b.txt"); QTest::keyClick(Editor, Qt::Key_Return);
+        QCOMPARE(Editor->text(), QString("a.txt"));
+
+        QPointer<QDialog> Popup;
+        QTRY_VERIFY((Popup = main_->findChild<QDialog*>("hc.jobs.interaction")) && Popup->isVisible());
+        QTRY_COMPARE(QApplication::activeWindow(), static_cast<QWidget*>(Popup.data()));
+        QVERIFY(!Progress->isVisible());
+        QVERIFY(QFile::exists(Files.filePath("target/a.txt")));
+        QVERIFY(QFile::exists(Files.filePath("target/b.txt")));
+        const auto Bytes = Transfer().progress_.bytesDone_;
+
+        if (Move) {
+            auto* Name = Popup->findChild<QLineEdit*>("hc.jobs.newName"); QVERIFY(Name);
+            Name->setText("d.txt");
+            auto* Apply = Popup->findChild<QPushButton*>("hc.jobs.renameApply"); QVERIFY(Apply && Apply->isEnabled());
+            QTest::mouseClick(Apply, Qt::LeftButton);
+        } else QTest::keyClick(Popup, Qt::Key_Escape);
+        QTRY_VERIFY(!View->IsEditing());
+        QVERIFY(!Popup || !Popup->isVisible());
+        QCOMPARE(QFile::exists(Files.filePath("target/a.txt")), !Move);
+        QCOMPARE(QFile::exists(Files.filePath("target/d.txt")), Move);
+        QFile Existing(Files.filePath("target/b.txt"));
+        QVERIFY(Existing.open(QIODevice::ReadOnly)); QCOMPARE(Existing.readAll(), QByteArray("b.txt"));
+        QTRY_VERIFY(Transfer().progress_.bytesDone_ > Bytes);
+        QVERIFY(!Progress->isVisible());
     }
 
     void inlineRenameUi()

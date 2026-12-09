@@ -29,6 +29,7 @@ namespace fm::filelist { class ThumbnailView; }
 namespace hc::audio { class AudioSession; }
 namespace hc::storage { struct EntrySnapshot; class IContentSource; class IWritableStorage; }
 namespace hc::document { struct DocumentHandlerCatalog; }
+namespace hc::ui { enum class InlineRenameResult { Completed, Cancelled, Failed }; }
 
 class CViewT : public QWidget
 {
@@ -108,7 +109,7 @@ public:
     void SetNowPlayingAnimated(bool On);
     bool NowPlayingAnimating() const;
     QPoint ListContentTopLeft() const;
-    using RenameCompletion = std::function<void(bool)>;
+    using RenameCompletion = std::function<void(hc::ui::InlineRenameResult)>;
     using RenameHandler = std::function<void(const QModelIndex&, const QString&, RenameCompletion)>;
     bool BeginRename(const QModelIndex& Index, bool SelectExtension, RenameHandler Handler);
     void CancelRename();
@@ -271,13 +272,13 @@ private:
     void restoreRenameAfterReset();
     void commitRename(int Direction);
     void clearRenameEditor();
-    void finishRename(bool Success, quint64 Generation);
+    void finishRename(hc::ui::InlineRenameResult Result, quint64 Generation);
     void continueRename();
     QPointer<QLineEdit> renameEditor_;
     QPersistentModelIndex renameIndex_, renameNextIndex_;
     RenameHandler renameHandler_;
     QTimer renameTimer_;
-    QString renameLocation_, renameOriginal_, renameNext_, renameResetKey_;
+    QString renameLocation_, renameOriginal_, renameDraft_, renameNext_, renameResetKey_;
     bool renameSelectExtension_ = false, renameSubmitting_ = false, renameAwaitingRefresh_ = false, renameRetry_ = false;
     bool renameHomePending_ = false;
     int renameDirection_ = 0;

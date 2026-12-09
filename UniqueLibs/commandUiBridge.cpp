@@ -465,8 +465,11 @@ CommandUiBridge::CommandUiBridge(QWidget* Main) : QObject(Main), main_(Main), ex
             auto Completion = std::move(It->second); Guard->inlineRenameCompletions_.erase(It);
             const bool Success = Result.snapshot_.state_ == hc::operations::JobState::Completed
                 && Result.snapshot_.completedItems_ > 0 && Result.snapshot_.skippedItems_ == 0 && Result.snapshot_.failedItems_ == 0;
+            using hc::ui::InlineRenameResult;
+            auto Outcome = Success ? InlineRenameResult::Completed : InlineRenameResult::Failed;
+            if (Result.snapshot_.state_ == hc::operations::JobState::Cancelled) Outcome = InlineRenameResult::Cancelled;
             // Deliver after the refresh below has entered its loading state.
-            QTimer::singleShot(0, Guard, [Completion = std::move(Completion), Success] { Completion(Success); });
+            QTimer::singleShot(0, Guard, [Completion = std::move(Completion), Outcome] { Completion(Outcome); });
         }
         const auto Navigation = Guard->createdFolderNavigation_.find(Result.snapshot_.id_);
         if (Navigation != Guard->createdFolderNavigation_.end()) {
@@ -3078,7 +3081,7 @@ void CommandUiBridge::PromptFileOperation(const QString& Id, const QString& Sour
             View->BeginRename(Index, Options["renameSelectExtension"].toBool(hc::defaults::DefaultValue("options/renameSelectExtension").toBool()),
                 [Guard = QPointer<CommandUiBridge>(this)](const QModelIndex& At, const QString& Name, CGridView::RenameCompletion Completion) {
                     if (Guard) Guard->submitInlineRename(At, Name, std::move(Completion));
-                    else Completion(false);
+                    else Completion(hc::ui::InlineRenameResult::Failed);
                 });
             return;
         }
@@ -3214,12 +3217,12 @@ void CommandUiBridge::PromptFileOperation(const QString& Id, const QString& Sour
     Poll->start();
 }
 
-void CommandUiBridge::submitInlineRename(const QModelIndex& Index, const QString& Name, std::function<void(bool)> Completion)
+void CommandUiBridge::submitInlineRename(const QModelIndex& Index, const QString& Name, std::function<void(hc::ui::InlineRenameResult)> Completion)
 {
     const auto Error = hc::filetools::NameError(Name);
     if (!Error.isEmpty()) {
         if (auto* Window = qobject_cast<QMainWindow*>(main_.data())) Window->statusBar()->showMessage(Error, 6000);
-        Completion(false); return;
+        Completion(hc::ui::InlineRenameResult::Failed); return;
     }
     CommandInvocation Invocation;
     Invocation.id_ = "hc.file.rename"; Invocation.source_ = "inline";
@@ -3235,9 +3238,9 @@ void CommandUiBridge::submitInlineRename(const QModelIndex& Index, const QString
     const auto Correlation = Invocation.correlationId_;
     if (auto* Model = qobject_cast<const CFSModel*>(Index.model())) {
         if (auto UpdateOrder = const_cast<CFSModel*>(Model)->TrackInlineRename(Index, Destination))
-            Completion = [UpdateOrder = std::move(UpdateOrder), Done = std::move(Completion)](bool Success) {
-                UpdateOrder(Success);
-                Done(Success);
+            Completion = [UpdateOrder = std::move(UpdateOrder), Done = std::move(Completion)](hc::ui::InlineRenameResult Result) {
+                UpdateOrder(Result == hc::ui::InlineRenameResult::Completed);
+                Done(Result);
             };
     }
     inlineRenameCompletions_[Correlation] = std::move(Completion);
@@ -3252,7 +3255,7 @@ void CommandUiBridge::submitInlineRename(const QModelIndex& Index, const QString
         }
         if (!Result.HasValue() || Result.Value().jobId_.empty()) {
             if (auto It = inlineRenameCompletions_.find(Correlation); It != inlineRenameCompletions_.end()) {
-                auto Done = std::move(It->second); inlineRenameCompletions_.erase(It); Done(false);
+                auto Done = std::move(It->second); inlineRenameCompletions_.erase(It); Done(hc::ui::InlineRenameResult::Failed);
             }
         }
     });
@@ -3726,7 +3729,7 @@ Result<CommandOutcome> CommandUiBridge::executeFile(const CommandInvocation& Inv
     };
     const bool Deferred = Flag("queued");
     const bool Background = Flag("background");
-    // An inline rename keeps keyboard input in the panel editor while the foreground job runs.
+    // An inline rename opens a window only if the job needs a reply.
     const bool ShowForeground = !inlineRenameCompletions_.contains(Invocation.correlationId_);
     Result<JobHandle> Started = Error{ErrorCategory::Unsupported, "file-operation-unavailable"};
     const bool CrossMove = Request.operation_ == hc::operations::FileOperation::Move && (Kind == LocatorKind::Archive || Request.destination_.kind_ == LocatorKind::Archive)
