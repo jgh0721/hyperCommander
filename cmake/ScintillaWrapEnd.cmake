@@ -171,6 +171,16 @@ void LineLayout::ClearPositions() {]=])
 				return;
 		} else if (AllGraphicASCII(sv)) {]=])
     elseif(_name STREQUAL "Selection.h")
+        # Wrap affinity only affects drawing. Range comparisons still use the document position and virtual space.
+        mrst_wrap_replace([=[	auto operator<=>(const SelectionPosition &) const = default;]=] [=[
+	[[nodiscard]] constexpr bool operator==(const SelectionPosition &other) const noexcept {
+		return position == other.position && virtualSpace == other.virtualSpace;
+	}
+	[[nodiscard]] constexpr auto operator<=>(const SelectionPosition &other) const noexcept {
+		if (const auto order = position <=> other.position; order != 0)
+			return order;
+		return virtualSpace <=> other.virtualSpace;
+	}]=])
         mrst_wrap_replace([=[Sci::Position virtualSpace = 0;]=] [=[Sci::Position virtualSpace = 0;
 	bool atWrapEnd = false;]=])
         mrst_wrap_replace([=[	explicit SelectionPosition(std::string_view &sv);]=] [=[	explicit SelectionPosition(std::string_view &sv);
