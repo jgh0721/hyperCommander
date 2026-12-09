@@ -32,11 +32,11 @@ set_tests_properties(hc.update.close_retry PROPERTIES TIMEOUT 15 ENVIRONMENT "QT
 hc_enable_qt_deployment(hc_update_service_tests TEST PLUGINS)
 
 find_package(Qt6 6.12 REQUIRED COMPONENTS Test)
-qt_add_executable(hc_index_tests tstIndex.cpp ../HyperIndexer/segment/segmentFile.cpp
+qt_add_executable(hc_index_tests tstIndex.cpp ../HyperIndexer/segment/segmentFile.cpp ../HyperIndexer/segment/nameIndex.cpp
     ../HyperIndexer/journal/changeJournal.cpp ../HyperIndexer/collect/directoryCollector.cpp
-    ../HyperIndexer/collect/mftCollector.cpp ../HyperIndexer/service/serviceAccess.cpp)
+    ../HyperIndexer/collect/mftCollector.cpp)
 target_include_directories(hc_index_tests PRIVATE "${PROJECT_SOURCE_DIR}/HyperIndexer")
-target_link_libraries(hc_index_tests PRIVATE Qt6::Core Qt6::Network Qt6::Test hc_index_content advapi32 shell32 ole32)
+target_link_libraries(hc_index_tests PRIVATE Qt6::Core Qt6::Network Qt6::Test hc_index_content hc_index_storage advapi32 shell32 ole32)
 target_compile_options(hc_index_tests PRIVATE $<$<COMPILE_LANG_AND_ID:CXX,MSVC>:/utf-8>)
 add_dependencies(hc_index_tests hc-indexd)
 add_test(NAME hc.index COMMAND hc_index_tests)

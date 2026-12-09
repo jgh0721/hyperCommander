@@ -236,7 +236,7 @@ namespace hc::index
                 struct Directory { QString path_; quint64 id_; quint32 row_; };
                 std::vector<Directory> Pending{{Root, (quint64(RootFile->sequence_) << 48) | 5, VolumeRoot}};
                 QSet<quint64> Visited;
-                Tree.entries_.reserve(links_.size());
+                Tree.Reserve(links_.size());
                 Tree.names_.reserve(names_.size());
                 while (!Pending.empty() && !Stop) {
                     const auto Parent = std::move(Pending.back());
@@ -253,10 +253,9 @@ namespace hc::index
                         const auto Path = QDir(Parent.path_).filePath(Name);
                         const auto Attr = File.attributes_ | (File.directory_ ? FILE_ATTRIBUTE_DIRECTORY : 0);
                         if (Rules.Excludes(Path, Name, Attr, false)) continue;
-                        const auto Row = quint32(Tree.entries_.size());
-                        Tree.entries_.push_back({Parent.row_, quint32(Tree.names_.size()), Attr,
-                            File.directory_ ? 0 : File.hasData_ ? File.bytes_ : It->fallbackSize_, File.modified_, {It->id_, 0}});
-                        Tree.names_.append(Bytes).append('\0');
+                        const auto Row = quint32(Tree.Count());
+                        if (!Tree.Append(Bytes, Parent.row_, Attr, File.directory_ ? 0 : File.hasData_ ? File.bytes_ : It->fallbackSize_,
+                            File.modified_, {It->id_, 0})) return false;
                         if (File.directory_ && !(Attr & FILE_ATTRIBUTE_REPARSE_POINT)) Pending.push_back({Path, It->id_, Row});
                     }
                 }

@@ -9,6 +9,7 @@
 #include "commonLibs/system/serviceControl.hpp"
 #include "UniqueLibs/document/sqlite/sqliteRuntime.hpp"
 #include <QScopeGuard>
+#include <QLockFile>
 #include <condition_variable>
 #include <functional>
 #include <mutex>
@@ -96,6 +97,9 @@ namespace hc::index::service
             if (!hc::sqlite::Runtime::LoadInstalled()) return ERROR_MOD_NOT_FOUND;
             const auto Data = PrivateDataDirectory();
             if (Data.isEmpty()) return ERROR_ACCESS_DENIED;
+            QLockFile Writer(QDir(Data).filePath("writer.lock"));
+            Writer.setStaleLockTime(0);
+            if (!Writer.tryLock() || ConfiguredDataDirectory().compare(Data, Qt::CaseInsensitive)) return ERROR_LOCK_VIOLATION;
             if (Accepted) WarnWritableInstall(Data, Root, Writable);
             IndexConfig Config(QDir(Root).filePath("HyperIndexer.json"));
             if (!Config.Load()) return ERROR_INVALID_DATA;

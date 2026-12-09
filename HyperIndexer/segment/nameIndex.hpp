@@ -20,8 +20,9 @@ namespace hc::index
         static bool Build(const QString& Root, const QString& Destination, const ScopeRules& Exclude, const std::atomic_bool& Stop, bool RawNtfs = false);
         bool Compact(const QString& Destination, const QSet<quint32>& Hidden,
             const QHash<FileKey, std::optional<SearchRow>>& Changes, const std::atomic_bool& Stop) const;
-        std::vector<quint32> Find(FileKey Id) const;
+        std::span<const quint32> Find(FileKey Id) const;
         SearchRow Row(quint32 Index) const;
+        bool MatchesRow(quint32 Index, const SearchRow& Row) const;
         QByteArrayView FileName(quint32 Index) const { return name(Index); }
         std::optional<std::vector<quint32>> Subtree(quint32 Root, size_t Limit, const std::atomic_bool& Stop) const;
         FileKey FileId(quint32 Index) const { return id(Index); }
@@ -36,7 +37,7 @@ namespace hc::index
         qsizetype Count() const { return parents_.size(); }
         const QString& Root() const { return root_; }
         QString PathOf(quint32 Index) const;
-        std::optional<quint32> Locate(const QString& Path, QBitArray* Matches = nullptr) const;
+        std::optional<quint32> Locate(const QString& Path, QBitArray* Matches = nullptr, Qt::CaseSensitivity Case = Qt::CaseInsensitive) const;
         std::optional<quint64> FolderSize(const QString& Path) const;
         struct Selection {
             QBitArray base_;
@@ -52,6 +53,7 @@ namespace hc::index
         static bool Pack(const QString& Root, const QString& Destination, CollectedTree& Tree,
             const std::atomic_bool& Stop, const QString& Collector);
         QByteArrayView name(quint32 Index) const;
+        std::span<const quint32> subtreeCandidates(QStringView Directory) const;
         SegmentFile file_;
         QString root_, collector_;
         quint64 folderSize(quint32 Index) const;

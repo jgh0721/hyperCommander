@@ -6,8 +6,10 @@
 #include <functional>
 #include <fmwidgets/Switch.h>
 #include <QDesktopServices>
+#include <QDir>
 #include <QDragEnterEvent>
 #include <QDropEvent>
+#include <QEvent>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QFormLayout>
@@ -16,6 +18,7 @@
 #include <QLabel>
 #include <QListWidget>
 #include <QMimeData>
+#include <QPalette>
 #include <QPushButton>
 #include <QScrollArea>
 #include <QTabWidget>
@@ -101,13 +104,30 @@ namespace hc::index
             clear();
             for (const auto& Path : Paths) addItem(Path.toString());
         }
+        void ShowExcludedFolders(const QStringList& Paths)
+        {
+            for (auto I = count(), First = includedCount(); I > First; --I) delete takeItem(I - 1);
+            for (const auto& Path : Paths) {
+                auto* Item = new QListWidgetItem(tr("제외 · %1").arg(QDir::toNativeSeparators(Path)), this, ExcludedItem);
+                Item->setFlags(Qt::ItemIsEnabled);
+                Item->setForeground(palette().brush(QPalette::PlaceholderText));
+            }
+        }
         QJsonArray Values() const
         {
             QJsonArray Paths;
-            for (int I = 0; I < count(); ++I) Paths.append(item(I)->text());
+            const auto Count = includedCount();
+            for (int I = 0; I < Count; ++I) Paths.append(item(I)->text());
             return Paths;
         }
     protected:
+        void changeEvent(QEvent* Event) override
+        {
+            QListWidget::changeEvent(Event);
+            if (Event->type() == QEvent::PaletteChange)
+                for (int I = includedCount(); I < count(); ++I)
+                    item(I)->setForeground(palette().brush(QPalette::PlaceholderText));
+        }
         void dragEnterEvent(QDragEnterEvent* Event) override
         {
             if (Event->mimeData()->hasUrls()) Event->acceptProposedAction();
@@ -123,11 +143,18 @@ namespace hc::index
             Event->acceptProposedAction();
         }
     private:
+        enum { ExcludedItem = QListWidgetItem::UserType };
+        int includedCount() const
+        {
+            auto Count = count();
+            while (Count > 0 && item(Count - 1)->type() == ExcludedItem) --Count;
+            return Count;
+        }
         void appendPath(const QString& Path)
         {
             const auto Clean = Path.trimmed();
             if (Clean.isEmpty() || !findItems(Clean, Qt::MatchFixedString).isEmpty()) return;
-            addItem(Clean);
+            insertItem(includedCount(), Clean);
             changed_();
         }
         std::function<void()> changed_;

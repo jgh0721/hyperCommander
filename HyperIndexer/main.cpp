@@ -2,6 +2,7 @@
 #include "indexServer.hpp"
 #include "compat/sdk2.hpp"
 #include "content/extract.hpp"
+#include "indexDataStorage.hpp"
 #include "service/serviceAccess.hpp"
 #include "service/indexService.hpp"
 #include "commonLibs/index/serviceProtection.hpp"
@@ -57,9 +58,9 @@ int main(int argc, char** argv)
     const auto Pipe = Parser.value("pipe").isEmpty() ? hc::index::UserPipeName() : Parser.value("pipe");
     if (Args.front() == "user") {
         if (!hc::index::UserCanLaunch()) return 5;
-        const auto Base = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation);
-        const auto Data = Parser.isSet("data") ? Parser.value("data") : QDir(Base).filePath("HyperCommander/Index");
-        if (Base.isEmpty() || !QDir::isAbsolutePath(Data) || !QDir().mkpath(Data)) return 3;
+        const bool OverrideData = Parser.isSet("data");
+        const auto Data = OverrideData ? Parser.value("data") : hc::index::UserDataDirectory();
+        if (!QDir::isAbsolutePath(Data) || !QDir().mkpath(Data)) return 3;
         const auto Hash = QCryptographicHash::hash(Pipe.toUtf8(), QCryptographicHash::Sha256).toHex();
         QLockFile Lock(QDir(QStandardPaths::writableLocation(QStandardPaths::TempLocation)).filePath("hc-indexd-" + QString::fromLatin1(Hash) + ".lock"));
         Lock.setStaleLockTime(0);
@@ -67,6 +68,7 @@ int main(int argc, char** argv)
         QLockFile Writer(QDir(Data).filePath("writer.lock"));
         Writer.setStaleLockTime(0);
         if (!Writer.tryLock()) return 3;
+        if (!OverrideData && hc::index::UserDataDirectory().compare(Data, Qt::CaseInsensitive)) return 3;
         hc::index::IndexConfig Config(QDir(App.applicationDirPath()).filePath("HyperIndexer.json"));
         if (!Config.Load()) return 6;
         hc::index::IndexCatalog Catalog;

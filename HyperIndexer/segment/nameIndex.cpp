@@ -55,45 +55,51 @@ namespace hc::index
     {
         CollectedTree Tree;
         Tree.skippedDirectories_ = complete_ ? 0 : 1;
-        std::vector<quint32> Remap(Count(), VolumeRoot);
-        QHash<QString, quint32> Folders{{root_, VolumeRoot}};
-        const auto Append = [&](QByteArrayView Name, quint32 Parent, FileKey Id, quint32 Attrs, quint64 Size, quint64 Modified) {
-            if (Name.isEmpty() || quint64(Tree.names_.size()) + Name.size() + 1 > UINT32_MAX || Tree.entries_.size() >= VolumeRoot) return false;
-            Tree.entries_.push_back({Parent, quint32(Tree.names_.size()), Attrs, Size, Modified, Id});
-            Tree.names_.append(Name).append('\0');
-            return true;
-        };
-        for (quint32 I = 0; I < Count(); ++I) {
-            if (Stop) return false;
-            if (Hidden.contains(I)) continue;
-            const auto Parent = parents_[I];
-            if (Parent != VolumeRoot && (Parent >= I || Remap[Parent] == VolumeRoot)) return false;
-            Remap[I] = quint32(Tree.entries_.size());
-            if (Attributes(I) & FILE_ATTRIBUTE_DIRECTORY) Folders.insert(PathOf(I), Remap[I]);
-            if (incomplete(I)) Tree.incomplete_.push_back(Remap[I]);
-            if (!Append(name(I), Parent == VolumeRoot ? VolumeRoot : Remap[Parent], id(I), Attributes(I), sizes_[I], modified_[I])) return false;
-        }
-        const auto AppendChange = [&](FileKey Key, const SearchRow& Row) {
-            const auto Parent = Folders.constFind(QFileInfo(Row.path_).path());
-            if (Parent == Folders.cend()) return false;
-            const auto RowId = quint32(Tree.entries_.size());
-            if (!Append(order::Leaf(Row.path_).toUtf8(), Parent.value(), Key, Row.attributes_, Row.size_, Row.modified_)) return false;
-            if (Row.attributes_ & FILE_ATTRIBUTE_DIRECTORY) Folders.insert(Row.path_, RowId);
-            return true;
-        };
-        std::vector<std::pair<FileKey, const SearchRow*>> Directories;
-        for (auto It = Changes.cbegin(); It != Changes.cend(); ++It) {
-            if (Stop) return false;
-            if (It.value() && (It.value()->attributes_ & FILE_ATTRIBUTE_DIRECTORY)) Directories.emplace_back(It.key(), &*It.value());
-        }
-        std::sort(Directories.begin(), Directories.end(), [](const auto& A, const auto& B) {
-            return order::Parent(A.second->path_, B.second->path_) < 0;
-        });
-        for (const auto& [Key, Row] : Directories)
-            if (Stop || !AppendChange(Key, *Row)) return false;
-        for (auto It = Changes.cbegin(); It != Changes.cend(); ++It) {
-            if (Stop) return false;
-            if (It.value() && !(It.value()->attributes_ & FILE_ATTRIBUTE_DIRECTORY) && !AppendChange(It.key(), *It.value())) return false;
+        const auto Retained = Count() - std::min(Count(), Hidden.size());
+        Tree.Reserve(size_t(Retained + std::count_if(Changes.cbegin(), Changes.cend(), [](const auto& Row) { return Row.has_value(); })));
+        {
+            std::vector<quint32> Remap(Count(), VolumeRoot);
+            QHash<QString, quint32> Folders{{root_, VolumeRoot}};
+            for (quint32 I = 0; I < Count(); ++I) {
+                if (Stop) return false;
+                if (Hidden.contains(I)) continue;
+                const auto Parent = parents_[I];
+                if (Parent != VolumeRoot && (Parent >= I || Remap[Parent] == VolumeRoot)) return false;
+                Remap[I] = quint32(Tree.Count());
+                if (incomplete(I)) Tree.incomplete_.push_back(Remap[I]);
+                if (!Tree.Append(name(I), Parent == VolumeRoot ? VolumeRoot : Remap[Parent], Attributes(I), sizes_[I], modified_[I], id(I))) return false;
+            }
+            const auto AppendChange = [&](FileKey Key, const SearchRow& Row) {
+                const auto ParentPath = QFileInfo(Row.path_).path();
+                const auto Existing = Folders.constFind(ParentPath);
+                quint32 Parent;
+                if (Existing != Folders.cend()) Parent = Existing.value();
+                else {
+                    // Only materialize paths that a changed row needs as its parent.
+                    const auto Base = Locate(ParentPath, nullptr, Qt::CaseSensitive);
+                    if (!Base || Remap[*Base] == VolumeRoot || !(Attributes(*Base) & FILE_ATTRIBUTE_DIRECTORY)) return false;
+                    Parent = Remap[*Base];
+                    Folders.insert(ParentPath, Parent);
+                }
+                const auto RowId = quint32(Tree.Count());
+                if (!Tree.Append(order::Leaf(Row.path_).toUtf8(), Parent, Row.attributes_, Row.size_, Row.modified_, Key)) return false;
+                if (Row.attributes_ & FILE_ATTRIBUTE_DIRECTORY) Folders.insert(Row.path_, RowId);
+                return true;
+            };
+            std::vector<std::pair<FileKey, const SearchRow*>> Directories;
+            for (auto It = Changes.cbegin(); It != Changes.cend(); ++It) {
+                if (Stop) return false;
+                if (It.value() && (It.value()->attributes_ & FILE_ATTRIBUTE_DIRECTORY)) Directories.emplace_back(It.key(), &*It.value());
+            }
+            std::sort(Directories.begin(), Directories.end(), [](const auto& A, const auto& B) {
+                return order::Parent(A.second->path_, B.second->path_) < 0;
+            });
+            for (const auto& [Key, Row] : Directories)
+                if (Stop || !AppendChange(Key, *Row)) return false;
+            for (auto It = Changes.cbegin(); It != Changes.cend(); ++It) {
+                if (Stop) return false;
+                if (It.value() && !(It.value()->attributes_ & FILE_ATTRIBUTE_DIRECTORY) && !AppendChange(It.key(), *It.value())) return false;
+            }
         }
         return Pack(root_, Destination, Tree, Stop, collector_);
     }
@@ -101,31 +107,39 @@ namespace hc::index
     bool NameIndex::Pack(const QString& Root, const QString& Destination, CollectedTree& Tree,
         const std::atomic_bool& Stop, const QString& Collector)
     {
-        const auto Count = Tree.entries_.size();
-        std::vector<quint32> Offsets, Parents, Attrs, ByName(Count);
-        std::vector<quint64> Sizes, Modified, FolderSizes(Count, 0);
-        std::vector<FileKey> Ids;
-        Offsets.reserve(Count + 1); Parents.reserve(Count); Attrs.reserve(Count);
-        Sizes.reserve(Count); Modified.reserve(Count); Ids.reserve(Count);
-        for (const auto& Entry : Tree.entries_) {
-            Offsets.push_back(Entry.nameOffset_); Parents.push_back(Entry.parent_); Attrs.push_back(Entry.attributes_);
-            Sizes.push_back(Entry.size_); Modified.push_back(Entry.modified_); Ids.push_back(Entry.id_);
-        }
-        std::vector<DirectoryEntry>().swap(Tree.entries_);
-        Offsets.push_back(quint32(Tree.names_.size()));
+        const auto Count = Tree.Count();
+        auto& Parents = Tree.parents_;
+        auto& Attrs = Tree.attributes_;
+        auto& Sizes = Tree.sizes_;
+        auto& Modified = Tree.modified_;
+        auto& Ids = Tree.ids_;
+        std::vector<quint32> Folders, IncompleteRows;
+        std::vector<quint64> Trees;
         quint64 TotalSize = 0;
-        std::vector<quint8> Incomplete(Count, 0);
-        for (const auto I : Tree.incomplete_) Incomplete[I] = 1;
-        for (size_t I = Count; I-- > 0;) {
-            const auto Size = (Attrs[I] & FILE_ATTRIBUTE_DIRECTORY) ? FolderSizes[I] : Sizes[I];
-            if (Parents[I] == VolumeRoot) TotalSize += Size;
-            else {
-                FolderSizes[Parents[I]] += Size;
-                Incomplete[Parents[I]] |= Incomplete[I];
+        {
+            std::vector<quint64> FolderSizes(Count, 0);
+            std::vector<quint8> Incomplete(Count, 0);
+            for (const auto I : Tree.incomplete_) Incomplete[I] = 1;
+            std::vector<quint32>().swap(Tree.incomplete_);
+            for (size_t I = Count; I-- > 0;) {
+                const auto Size = (Attrs[I] & FILE_ATTRIBUTE_DIRECTORY) ? FolderSizes[I] : Sizes[I];
+                if (Parents[I] == VolumeRoot) TotalSize += Size;
+                else {
+                    FolderSizes[Parents[I]] += Size;
+                    Incomplete[Parents[I]] |= Incomplete[I];
+                }
+            }
+            for (quint32 I = 0; I < Count; ++I) {
+                if (Incomplete[I]) IncompleteRows.push_back(I);
+                if (Attrs[I] & FILE_ATTRIBUTE_DIRECTORY) {
+                    Folders.push_back(I);
+                    Trees.push_back(FolderSizes[I]);
+                }
             }
         }
+        std::vector<quint32> ByName(Count);
         std::iota(ByName.begin(), ByName.end(), 0u);
-        const auto GetName = [&](quint32 I) { return QString::fromUtf8(Tree.names_.constData() + Offsets[I], Offsets[I + 1] - Offsets[I] - 1); };
+        const auto GetName = [&](quint32 I) { return QString::fromUtf8(Tree.Name(I)); };
         QHash<quint32, QString> ParentPaths;
         const auto ParentPath = [&](quint32 Parent) -> QString {
             if (Parent == VolumeRoot) return {};
@@ -136,9 +150,7 @@ namespace hc::index
             return ParentPaths.insert(Parent, Parts.join('/')).value();
         };
         // Assign one rank per parent directory so sorting files compares only integer keys.
-        std::vector<quint32> DirectoryIds;
-        for (quint32 I = 0; I < Count; ++I)
-            if (Attrs[I] & FILE_ATTRIBUTE_DIRECTORY) DirectoryIds.push_back(I);
+        auto DirectoryIds = Folders;
         for (const auto P : DirectoryIds) ParentPath(P);
         std::sort(DirectoryIds.begin(), DirectoryIds.end(), [&](quint32 A, quint32 B) {
             return order::Parent(ParentPaths.value(A), ParentPaths.value(B)) < 0;
@@ -162,8 +174,7 @@ namespace hc::index
         std::sort(ByName.begin(), ByName.end(), [&](quint32 A, quint32 B) {
             if (const int C = KeyAt(A).compare(KeyAt(B))) return C < 0;
             if (Rank(A) != Rank(B)) return Rank(A) < Rank(B);
-            return QByteArrayView(Tree.names_).sliced(Offsets[A], Offsets[A + 1] - Offsets[A] - 1)
-                < QByteArrayView(Tree.names_).sliced(Offsets[B], Offsets[B + 1] - Offsets[B] - 1);
+            return Tree.Name(A) < Tree.Name(B);
         });
         std::vector<quint32> ByPath(Count);
         {
@@ -190,8 +201,10 @@ namespace hc::index
         // The row-to-run column preserves the parent-first row IDs used by the journal.
         QByteArray Names;
         std::vector<quint32> LetterMasks;
-        std::vector<quint32> RunOffsets, RunStarts, RowRun(Count), Folders, IncompleteRows;
-        std::vector<quint64> Trees, LowIds;
+        std::vector<quint32> RunOffsets, RunStarts;
+        QByteArray RowRuns24(Count <= 0x1000000 ? qsizetype(Count) * 3 : 0, Qt::Uninitialized);
+        auto* Runs24 = RowRuns24.isEmpty() ? nullptr : RowRuns24.data();
+        std::vector<quint32> RowRun(Runs24 ? 0 : Count);
         QBitArray DirectoryBits(Count);
         QByteArrayView Previous;
         bool PreviousFolder = false;
@@ -199,7 +212,7 @@ namespace hc::index
         for (size_t I = 0; I < Count; ++I) {
             if (Stop) return false;
             const auto Row = ByName[I];
-            const auto Value = QByteArrayView(Tree.names_).sliced(Offsets[Row], Offsets[Row + 1] - Offsets[Row] - 1);
+            const auto Value = Tree.Name(Row);
             const bool Folder = Attrs[Row] & FILE_ATTRIBUTE_DIRECTORY;
             if (!I || Previous != Value || Folder != PreviousFolder) {
                 RunStarts.push_back(quint32(I));
@@ -216,30 +229,27 @@ namespace hc::index
                 PreviousFolder = Folder;
                 Grams.Add(GetName(Row));
             } else if (I % GramBlockSize == 0) Grams.Add(GetName(Row));
-            RowRun[Row] = quint32(RunStarts.size() - 1);
+            const auto Run = quint32(RunStarts.size() - 1);
+            if (Runs24) {
+                auto* Out = Runs24 + qsizetype(Row) * 3;
+                *Out++ = char(Run); *Out++ = char(Run >> 8); *Out = char(Run >> 16);
+            } else RowRun[Row] = Run;
             if (Folder) DirectoryBits.setBit(I);
             if ((I + 1) % GramBlockSize == 0 || I + 1 == Count) Grams.FinishBlock(quint32(I / GramBlockSize));
         }
         Previous = {};
         Tree.names_.clear();
-        std::vector<quint32>().swap(Offsets);
+        std::vector<quint32>().swap(Tree.nameOffsets_);
         RunStarts.push_back(quint32(Count));
         RunOffsets.push_back(quint32(Names.size()));
         const auto High = Count ? Ids.front().high_ : 0;
         const bool CommonHigh = std::all_of(Ids.begin(), Ids.end(), [High](FileKey Id) { return Id.high_ == High; });
-        if (CommonHigh) LowIds.reserve(Count);
-        for (quint32 I = 0; I < Count; ++I) {
-            if (CommonHigh) LowIds.push_back(Ids[I].low_);
-            if (Incomplete[I]) IncompleteRows.push_back(I);
-            if (Attrs[I] & FILE_ATTRIBUTE_DIRECTORY) {
-                Folders.push_back(I);
-                Trees.push_back(FolderSizes[I]);
-            }
+        std::vector<quint64> LowIds;
+        if (CommonHigh) {
+            LowIds.reserve(Count);
+            for (const auto Id : Ids) LowIds.push_back(Id.low_);
         }
-        std::vector<quint64>().swap(FolderSizes);
-        std::vector<quint8>().swap(Incomplete);
-        QByteArray RowRuns24;
-        if (RunStarts.size() <= 0x1000001) {
+        if (!Runs24 && RunStarts.size() <= 0x1000001) {
             RowRuns24.resize(qsizetype(Count) * 3);
             auto* Out = RowRuns24.data();
             for (const auto Id : RowRun) {
@@ -383,14 +393,14 @@ namespace hc::index
         return QDir(root_).filePath(Parts.join('/'));
     }
 
-    std::vector<quint32> NameIndex::Find(FileKey Id) const
+    std::span<const quint32> NameIndex::Find(FileKey Id) const
     {
-        std::vector<quint32> Result;
-        auto It = std::lower_bound(byId_.begin(), byId_.end(), Id, [&](quint32 I, FileKey Key) {
+        const auto First = std::lower_bound(byId_.begin(), byId_.end(), Id, [&](quint32 I, FileKey Key) {
             return I < Count() && id(I) < Key;
         });
-        for (; It != byId_.end() && *It < Count() && id(*It) == Id; ++It) Result.push_back(*It);
-        return Result;
+        auto Last = First;
+        while (Last != byId_.end() && *Last < Count() && id(*Last) == Id) ++Last;
+        return {First, Last};
     }
 
     SearchRow NameIndex::Row(quint32 Index) const
@@ -398,10 +408,52 @@ namespace hc::index
         return Index < parents_.size() ? SearchRow{PathOf(Index), sizes_[Index], modified_[Index], Attributes(Index)} : SearchRow{};
     }
 
+    bool NameIndex::MatchesRow(quint32 Index, const SearchRow& Row) const
+    {
+        return Index < Count() && sizes_[Index] == Row.size_ && modified_[Index] == Row.modified_
+            && Attributes(Index) == Row.attributes_ && PathOf(Index) == Row.path_;
+    }
+
+    std::span<const quint32> NameIndex::subtreeCandidates(QStringView Directory) const
+    {
+        const auto Compare = [&](quint32 I) {
+            if (I >= parents_.size()) return -1;
+            const auto Path = parents_[I] == VolumeRoot ? root_ : PathOf(parents_[I]);
+            QStringView A(Path), B(Directory);
+            for (;;) {
+                const auto X = A.indexOf('/'), Y = B.indexOf('/');
+                if (const int C = order::Name(X < 0 ? A : A.first(X), Y < 0 ? B : B.first(Y))) return C;
+                if (Y < 0) return 0;
+                if (X < 0) return -1;
+                A = A.sliced(X + 1); B = B.sliced(Y + 1);
+            }
+        };
+        const auto First = std::partition_point(byPath_.begin(), byPath_.end(), [&](quint32 I) { return Compare(I) < 0; });
+        const auto Last = std::partition_point(First, byPath_.end(), [&](quint32 I) { return Compare(I) == 0; });
+        return {First, Last};
+    }
+
     std::optional<std::vector<quint32>> NameIndex::Subtree(quint32 Root, size_t Limit, const std::atomic_bool& Stop) const
     {
-        if (Root >= Count() || !Limit || incomplete(Root)) return {};
+        if (Root >= Count() || !Limit || Stop || incomplete(Root)) return {};
         std::vector<quint32> Rows{Root};
+        if (grouped_) {
+            const auto Directory = PathOf(Root);
+            if (Directory.isEmpty()) return {};
+            for (const auto I : subtreeCandidates(Directory)) {
+                if (Stop) return {};
+                // Natural collation can place a similarly named sibling in the same range.
+                // Confirm membership by parent row number before applying a structural delta.
+                for (auto At = I; At > Root && At < Count() && parents_[At] < At; At = parents_[At]) {
+                    if (parents_[At] != Root) continue;
+                    if (Rows.size() == Limit || incomplete(I)) return {};
+                    Rows.push_back(I);
+                    break;
+                }
+            }
+            std::sort(Rows.begin() + 1, Rows.end());
+            return Rows;
+        }
         QBitArray Members(Count() - Root);
         Members.setBit(0);
         for (quint32 I = Root + 1; I < Count(); ++I) {
@@ -415,7 +467,7 @@ namespace hc::index
         return Rows;
     }
 
-    std::optional<quint32> NameIndex::Locate(const QString& Path, QBitArray* Matches) const
+    std::optional<quint32> NameIndex::Locate(const QString& Path, QBitArray* Matches, Qt::CaseSensitivity Case) const
     {
         const auto Target = CleanPath(Path);
         const auto Name = QFileInfo(Target).fileName();
@@ -427,7 +479,7 @@ namespace hc::index
         for (; It != byName_.end(); ++It) {
             const auto I = *It;
             if (I >= parents_.size() || Compare(I) != 0) break;
-            if (PathOf(I).compare(Target, Qt::CaseInsensitive)) continue;
+            if (PathOf(I).compare(Target, Case)) continue;
             if (!Matches) return I;
             Found = I;
             Matches->setBit(I);
@@ -631,24 +683,11 @@ namespace hc::index
                 // then restore name order with the stored run ID (equal runs are already in parent order).
                 if (ScopeParents && !ScopeParents->contains(VolumeRoot) && ScopeParents->size() == 1) {
                     const auto Directory = PathOf(*ScopeParents->cbegin());
-                    const auto Compare = [&](quint32 I) {
-                        if (I >= parents_.size()) return -1;
-                        const auto P = parents_[I] == VolumeRoot ? root_ : PathOf(parents_[I]);
-                        QStringView A(P), B(Directory);
-                        for (;;) {
-                            const auto X = A.indexOf('/'), Y = B.indexOf('/');
-                            if (const int C = order::Name(X < 0 ? A : A.first(X), Y < 0 ? B : B.first(Y))) return C;
-                            if (Y < 0) return 0;
-                            if (X < 0) return -1;
-                            A = A.sliced(X + 1); B = B.sliced(Y + 1);
-                        }
-                    };
-                    const auto First = std::partition_point(byPath_.begin(), byPath_.end(), [&](quint32 I) { return Compare(I) < 0; });
-                    const auto End = std::partition_point(First, byPath_.end(), [&](quint32 I) { return Compare(I) == 0; });
-                    if (quint64(End - First) <= std::min<quint64>(65536, Count() / 32 + 32)) {
+                    const auto Candidates = subtreeCandidates(Directory);
+                    if (Candidates.size() <= std::min<quint64>(65536, Count() / 32 + 32)) {
                         Result.nameRanks_ = false;
-                        for (auto It = First; It != End && !Stop; ++It) {
-                            const auto I = *It;
+                        for (const auto I : Candidates) {
+                            if (Stop) break;
                             if (I >= Count() || Hidden.contains(I) || !MatchPath(I)
                                 || !Expression->MatchesGroup(name(I), Attributes(I) & FILE_ATTRIBUTE_DIRECTORY)) continue;
                             Result.base_.setBit(I);

@@ -1,10 +1,12 @@
 ﻿#include "HyperIndexer/stdafx.h"
 #include "UniqueLibs/indexStartup.hpp"
 #include "HyperIndexer/segment/segmentFile.hpp"
+#include "HyperIndexer/segment/nameIndex.hpp"
 #include "HyperIndexer/collect/mftCollector.hpp"
 #include "HyperIndexer/collect/mftRecord.hpp"
 #include "HyperIndexer/journal/changeJournal.hpp"
 #include "HyperIndexer/indexConfig.hpp"
+#include "HyperIndexer/indexDataStorage.hpp"
 #include "commonLibs/index/compatibilityNames.hpp"
 #include "HyperIndexer/service/serviceAccess.hpp"
 #include "HyperIndexer/service/connectionQuota.hpp"
@@ -128,11 +130,12 @@ private slots:
         QVERIFY(CollectNtfs(Root, ScopeRules({}, false, 1), Tree, Stop));
         QSet<QByteArray> Names;
         QSet<FileKey> Ids;
-        for (const auto& Row : Tree.entries_) {
+        for (size_t I = 0; I < Tree.Count(); ++I) {
+            const auto Row = Tree.Row(I);
             if (Row.parent_ == VolumeRoot) continue;
-            const auto& Parent = Tree.entries_.at(Row.parent_);
-            if (QByteArrayView(Tree.names_.constData() + Parent.nameOffset_) != "HCIndexFixture") continue;
-            Names.insert(QByteArray(Tree.names_.constData() + Row.nameOffset_));
+            QVERIFY(Row.parent_ < Tree.Count());
+            if (Tree.Name(Row.parent_) != "HCIndexFixture") continue;
+            Names.insert(Tree.Name(I).toByteArray());
             Ids.insert(Row.id_);
             QCOMPARE(Row.size_, quint64(137));
         }
@@ -487,6 +490,97 @@ private slots:
         QVERIFY(!Segment.Contains("names.u8"));
     }
 
+    void subtreeAndCompaction()
+    {
+        using namespace hc::index;
+        QTemporaryDir Source, Data;
+        QVERIFY(Source.isValid() && Data.isValid());
+        const QDir Root(Source.path());
+        QVERIFY(Root.mkpath("folder1/nested"));
+        QVERIFY(Root.mkpath("folder01"));
+        QVERIFY(Root.mkpath("folder10"));
+        for (const auto* Path : {"folder1/keep.txt", "folder1/nested/old.txt", "folder01/peer.txt", "folder10/peer.txt"}) {
+            QFile File(Root.filePath(Path));
+            QVERIFY(File.open(QIODevice::WriteOnly));
+            QCOMPARE(File.write("x"), 1);
+        }
+        std::atomic_bool Stop{false};
+        const auto BaseFile = Data.filePath("base.hcix");
+        QVERIFY(NameIndex::Build(Source.path(), BaseFile, ScopeRules({}, true, 1), Stop));
+        NameIndex Base;
+        QVERIFY(Base.Open(BaseFile, Source.path()));
+        const auto Folder = Base.Locate(Root.filePath("folder1"));
+        QVERIFY(Folder);
+        const auto Rows = Base.Subtree(*Folder, 4, Stop);
+        QVERIFY(Rows);
+        QCOMPARE(Rows->size(), size_t(4));
+        QSet<QString> Paths;
+        for (const auto I : *Rows) Paths.insert(Root.relativeFilePath(Base.PathOf(I)));
+        QCOMPARE(Paths, (QSet<QString>{"folder1", "folder1/keep.txt", "folder1/nested", "folder1/nested/old.txt"}));
+        QVERIFY(!Base.Subtree(*Folder, 3, Stop));
+
+        const auto Removed = Base.Locate(Root.filePath("folder1/nested/old.txt"));
+        QVERIFY(Removed);
+        const auto NewFolder = Root.filePath("folder1/nested/new");
+        const auto NewFile = NewFolder + "/new.txt";
+        const QHash<FileKey, std::optional<SearchRow>> Changes{
+            {Base.FileId(*Removed), {}},
+            {{1, 1}, SearchRow{NewFolder, 0, 0, FILE_ATTRIBUTE_DIRECTORY}},
+            {{2, 1}, SearchRow{NewFile, 7, 0, FILE_ATTRIBUTE_ARCHIVE}}
+        };
+        const auto CompactFile = Data.filePath("compact.hcix");
+        QVERIFY(Base.Compact(CompactFile, QSet<quint32>{*Removed}, Changes, Stop));
+        NameIndex Compacted;
+        QVERIFY(Compacted.Open(CompactFile, Source.path()));
+        QVERIFY(!Compacted.Locate(Root.filePath("folder1/nested/old.txt")));
+        QVERIFY(Compacted.Locate(NewFile));
+        QCOMPARE(Compacted.FolderSize(Root.filePath("folder1")), std::optional<quint64>(8));
+        QCOMPARE(Compacted.FolderSize(Root.filePath("folder01")), std::optional<quint64>(1));
+    }
+
+    void dataFolderMove()
+    {
+        using namespace hc::index;
+        QTemporaryDir Fixture, Target(QDir::current().filePath("hc-index-move-XXXXXX"));
+        QVERIFY(Fixture.isValid() && Target.isValid());
+        const QDir Root(Fixture.path());
+        QVERIFY(Root.mkdir("old index"));
+        const QDir Source(Root.filePath("old index"));
+        const auto Destination = Target.path();
+        const QStringList Moved{
+            "vol-{00000000-0000-0000-0000-000000000000}-0123456789abcdef-g1.hcix",
+            "vol-{00000000-0000-0000-0000-000000000000}-0123456789abcdef.hcj",
+            "content.db", "content.db-wal", "hc-indexd.log.1"
+        };
+        for (const auto& Name : Moved + QStringList{"user.txt"}) {
+            QFile File(Source.filePath(Name));
+            QVERIFY(File.open(QIODevice::WriteOnly));
+            QCOMPARE(File.write(Name.toUtf8()), Name.toUtf8().size());
+        }
+        const auto Rejected = MoveIndexData(Source.path(), Destination, [](const QString&) { return ERROR_WRITE_FAULT; });
+        QCOMPARE(Rejected.error_, quint32(ERROR_WRITE_FAULT));
+        QVERIFY(QDir(Destination).isEmpty());
+        for (const auto& Name : Moved) QVERIFY(QFileInfo::exists(Source.filePath(Name)));
+
+        QString Recorded;
+        const auto Result = MoveIndexData(Source.path(), Destination, [&](const QString& Path) {
+            Recorded = Path;
+            return ERROR_SUCCESS;
+        });
+        QCOMPARE(Result.error_, 0u);
+        QCOMPARE(Result.path_, Recorded);
+        QCOMPARE(Result.remainingFiles_, 0);
+        QCOMPARE(QFileInfo(Result.path_).path(), Destination);
+        for (const auto& Name : Moved) {
+            QFile File(QDir(Result.path_).filePath(Name));
+            QVERIFY(File.open(QIODevice::ReadOnly));
+            QCOMPARE(File.readAll(), Name.toUtf8());
+            QVERIFY(!QFileInfo::exists(Source.filePath(Name)));
+        }
+        QVERIFY(QFileInfo::exists(Source.filePath("user.txt")));
+        QVERIFY(!QFileInfo::exists(QDir(Result.path_).filePath("user.txt")));
+    }
+
     void configRoundTrip()
     {
         using namespace hc::index;
@@ -610,13 +704,15 @@ private slots:
     void contentSearch()
     {
         using namespace hc::index;
-        QTemporaryDir Source, Data;
+        QTemporaryDir Source(QDir::current().filePath("hc-content-XXXXXX")), Data;
+        QVERIFY(Source.isValid() && Data.isValid());
         QFile Text(Source.filePath("report.txt"));
         QVERIFY(Text.open(QIODevice::WriteOnly));
         Text.write(QStringLiteral("일일 보고서 작성").toUtf8());
         Text.close();
         auto Options = DefaultIndexerConfig()["content"].toObject();
         Options["roots"] = QJsonArray{Source.path()};
+        Options["exclude"] = QJsonArray{};
         Options["office"] = true;
         // A ZIP containing word/document.xml with one paragraph of text.
         QFile Office(Source.filePath("valid.docx"));
@@ -670,6 +766,48 @@ private slots:
         QVERIFY(Text.remove());
         Index.Changed({Text.fileName()});
         QTRY_COMPARE_WITH_TIMEOUT(Count("문서"), 0, 10000);
+    }
+
+    void contentScope()
+    {
+        using namespace hc::index;
+        // The CTest build directory itself may be named _build, one of the defaults under test.
+        auto FixtureParent = QDir::currentPath();
+        const auto Build = (FixtureParent + '/').indexOf("/_build/", Qt::CaseInsensitive);
+        if (Build >= 0) FixtureParent.truncate(Build);
+        QTemporaryDir Source(QDir(FixtureParent).filePath("hc-content-scope-XXXXXX")), Data;
+        QVERIFY(Source.isValid() && Data.isValid());
+        auto Options = DefaultIndexerConfig()["content"].toObject();
+        auto Exclusions = Options["exclude"].toArray();
+        Exclusions.append("LocalIgnore");
+        Options["exclude"] = Exclusions;
+        const QDir Root(Source.path());
+        for (const auto* Folder : {"Selected/Inside", "Sibling", "Selected/tEmP", "Sibling/$RECYCLE.BIN",
+            "System Volume Information", "Selected/LocalIgnore", "Selected/.git", "Sibling/_build", "node_modules"}) {
+            QVERIFY(Root.mkpath(Folder));
+            QFile File(Root.filePath(QString(Folder) + "/report.txt"));
+            QVERIFY(File.open(QIODevice::WriteOnly));
+            QCOMPARE(File.write("scope marker"), 12);
+        }
+        const QStringList IndexedRoots{Source.path()};
+        const std::atomic_bool Cancel{false};
+        const SearchRequest Search{"marker", "content", {}, 0, 10};
+        {
+            ContentIndex Index(Data.path(), Options, IndexedRoots);
+            Index.Refresh();
+            QTRY_COMPARE_WITH_TIMEOUT(Index.Status()["state"].toString(), QString("ready"), 10000);
+            const auto Page = Index.Search(Search, Cancel);
+            QVERIFY(Page);
+            QCOMPARE(Page->total_, 2ull);
+        }
+        Options["roots"] = QJsonArray{Root.filePath("Selected")};
+        ContentIndex Index(Data.path(), Options, IndexedRoots);
+        Index.Refresh();
+        QTRY_COMPARE_WITH_TIMEOUT(Index.Status()["state"].toString(), QString("ready"), 10000);
+        const auto Page = Index.Search(Search, Cancel);
+        QVERIFY(Page);
+        QCOMPARE(Page->total_, 1ull);
+        QCOMPARE(Page->rows_.front().path_, Root.filePath("Selected/Inside/report.txt"));
     }
 
     void contentLockingModes()
@@ -902,7 +1040,7 @@ private slots:
     void contentSnapshotPages()
     {
         using namespace hc::index;
-        QTemporaryDir Source, Data;
+        QTemporaryDir Source(QDir::current().filePath("hc-content-pages-XXXXXX")), Data;
         QVERIFY(Source.isValid() && Data.isValid());
         for (const auto& Leaf : {QStringLiteral("보고서.txt"), QStringLiteral("z.txt")}) {
             QFile Text(Source.filePath(Leaf));
@@ -911,6 +1049,7 @@ private slots:
         }
         auto Options = DefaultIndexerConfig()["content"].toObject();
         Options["roots"] = QJsonArray{Source.path()};
+        Options["exclude"] = QJsonArray{};
         ContentIndex Index(Data.path(), Options);
         Index.Refresh();
         QTRY_COMPARE_WITH_TIMEOUT(Index.Status()["state"].toString(), QString("ready"), 10000);

@@ -3,6 +3,7 @@
 #include "extract.hpp"
 #include "hangulTokenizer.hpp"
 #include "collect/directoryCollector.hpp"
+#include "UniqueLibs/ProductDefaults_Indexer.hpp"
 #include "UniqueLibs/document/sqlite/sqliteRuntime.hpp"
 #include "UniqueLibs/document/documentTextCodec.hpp"
 #include "UniqueLibs/koreanSearchPattern.hpp"
@@ -54,17 +55,18 @@ namespace hc::index
         }
     }
 
-    ContentIndex::ContentIndex(const QString& Data, const QJsonObject& Config)
+    ContentIndex::ContentIndex(const QString& Data, const QJsonObject& Config, const QStringList& IndexedRoots)
         : dbPath_(QDir(Data).filePath("content.db")), data_(QDir::cleanPath(Data)),
+          excluded_(ContentExcludedFolders(Config["exclude"].toVariant().toStringList())),
           documents_(Config["office"].toBool()), text_(Config["text"].toBool(true)), maxBytes_(std::clamp(Config["maxFileKb"].toInteger(512), qint64(1), qint64(16384)) * 1024)
     {
         pool_.setMaxThreadCount(1);
         revision_ = QRandomGenerator::global()->generate64() | 1;
-        for (const auto& Item : Config["roots"].toArray()) {
-            const auto Root = QDir::cleanPath(QDir::fromNativeSeparators(Item.toString()));
+        const auto ConfiguredRoots = Config["roots"].toVariant().toStringList();
+        for (const auto& Path : ConfiguredRoots.isEmpty() ? IndexedRoots : ConfiguredRoots) {
+            const auto Root = QDir::cleanPath(QDir::fromNativeSeparators(Path));
             if (!VolumeId(Root).isEmpty() && !roots_.contains(Root, Qt::CaseInsensitive)) roots_.append(Root);
         }
-        for (const auto& Item : Config["exclude"].toArray()) excluded_.append(QDir::fromNativeSeparators(Item.toString()));
     }
     ContentIndex::~ContentIndex()
     {

@@ -5,6 +5,8 @@
 #include "UniqueLibs/systemSessionService.hpp"
 #include "commonLibs/index/serviceProtection.hpp"
 #include "HyperIndexer/indexConfig.hpp"
+#include "HyperIndexer/indexDataStorage.hpp"
+#include "HyperIndexer/service/serviceAccess.hpp"
 #include "indexOptionWidgets.hpp"
 #include "commonLibs/index/compatibilityNames.hpp"
 #include <fmwidgets/DialogCards.h>
@@ -12,6 +14,7 @@
 #include <QButtonGroup>
 #include <QRadioButton>
 #include <QProgressBar>
+#include <QProgressDialog>
 #include <QStorageInfo>
 #include <QTimer>
 #include <QEventLoop>
@@ -156,7 +159,7 @@ namespace hc::index
             };
             nameBar_ = Meter(tr("이름 색인"), "nameBytes", nameSize_);
             contentBar_ = Meter(tr("내용 색인"), "contentBytes", contentSize_);
-            dataPath_ = pathRow(Storage, "dataPath", tr("데이터 폴더"), tr("폴더 열기"), false);
+            dataPath_ = pathRow(Storage, "dataPath", tr("데이터 폴더"), tr("폴더 열기"), false, [this] { moveDataFolder(); });
 
             auto* Scope = OptionPage(Tabs, tr("색인 범위"), "scope");
             auto* Drives = OptionCard(Scope, tr("색인할 볼륨"));
@@ -219,14 +222,18 @@ namespace hc::index
             auto* Content = OptionPage(Tabs, tr("내용 색인"), "content");
             auto* Enable = OptionCard(Content, tr("내용 색인"));
             bodies_ = toggle(Enable, "content.enabled", tr("파일 내용 색인 사용"));
-            OptionHint(Enable, tr("기본은 꺼짐입니다. 지정한 폴더의 본문을 읽어 두 글자 낱말과 초성으로도 찾습니다."));
+            OptionHint(Enable, tr("기본은 꺼짐입니다. 색인한 본문에서 두 글자 낱말과 초성으로도 찾습니다."));
             auto* Roots = OptionCard(Content, tr("범위"));
             roots_ = new IndexPathList(Roots, "content.roots", false, changed_);
-            OptionHint(Roots, tr("폴더를 끌어다 놓아 추가할 수 있습니다."));
+            roots_->setFixedHeight(184);
+            OptionHint(Roots, tr("포함 폴더를 비워 두면 색인 대상 볼륨 전체를 사용합니다. 폴더를 추가하면 해당 폴더와 하위 폴더만 색인합니다."));
             contentExclude_ = new QLineEdit;
             contentExclude_->setObjectName(OptionName("content.exclude"));
-            Roots->addRow(tr("제외 폴더"), contentExclude_);
-            connect(contentExclude_, &QLineEdit::textEdited, this, changed_);
+            Roots->addRow(tr("추가 제외 폴더"), contentExclude_);
+            connect(contentExclude_, &QLineEdit::textEdited, this, [this] {
+                roots_->ShowExcludedFolders(ContentExcludedFolders(contentExclusions()));
+                changed_();
+            });
             auto* Files = OptionCard(Content, tr("대상 파일"));
             text_ = toggle(Files, "content.text", tr("텍스트 · 코드    txt, md, rst, cpp, h, py, json, xml …"), false);
             office_ = toggle(Files, "content.office", tr("Office · PDF · HWP    별도 추출 프로세스에서 읽기"), false);
@@ -394,10 +401,7 @@ namespace hc::index
             nameSize_->setText(HasCounts ? Locale.formattedDataSize(Bytes) : QStringLiteral("—"));
             contentSize_->setText(HasCounts ? Locale.formattedDataSize(ContentBytes) : QStringLiteral("—"));
             auto Data = State["data"].toString();
-            if (Data.isEmpty() && Service) {
-                const auto Paths = QStandardPaths::standardLocations(QStandardPaths::GenericDataLocation);
-                if (Paths.size() > 1) Data = QDir(Paths[1]).filePath("HyperCommander/Index");
-            }
+            if (Data.isEmpty()) Data = Service || UserStartupMode() == StartupMode::Service ? service::ConfiguredDataDirectory() : UserDataDirectory();
             dataPath_->setText(QDir::toNativeSeparators(Data));
             logButton_->setEnabled(!dataPath_->text().isEmpty() && QFileInfo(QDir(dataPath_->text()).filePath("hc-indexd.log")).isFile());
             refresh_->setEnabled(C.contains("state") && C["state"] != "disabled");
@@ -452,12 +456,12 @@ namespace hc::index
         }
     private:
         static QString configPath() { return QDir(QCoreApplication::applicationDirPath()).filePath("HyperIndexer.json"); }
-        static QJsonObject adminRequest(QString Kind, QJsonObject Payload)
+        static QJsonObject adminRequest(QString Kind, QJsonObject Payload, int Timeout = 60000)
         {
             QFutureWatcher<QJsonObject> Watch;
             QEventLoop Loop;
             connect(&Watch, &QFutureWatcherBase::finished, &Loop, &QEventLoop::quit);
-            Watch.setFuture(QtConcurrent::run([Kind, Payload] { return hc::sys::AdminSession().Request(Kind, Payload, 60000); }));
+            Watch.setFuture(QtConcurrent::run([Kind, Payload, Timeout] { return hc::sys::AdminSession().Request(Kind, Payload, Timeout); }));
             if (!Watch.isFinished()) Loop.exec(QEventLoop::ExcludeUserInputEvents);
             return Watch.result();
         }
@@ -480,6 +484,53 @@ namespace hc::index
             QTimer::singleShot(750, this, [this] { Refresh(); });
         }
         QWidget* parentWidget() const { return qobject_cast<QWidget*>(parent()); }
+        void moveDataFolder()
+        {
+            const auto Parent = QFileDialog::getExistingDirectory(parentWidget(), tr("새 색인 데이터 폴더를 만들 위치 선택"),
+                QFileInfo(dataPath_->text()).absolutePath());
+            if (Parent.isEmpty()) return;
+            const auto Mode = UserStartupMode();
+            QProgressDialog Progress(tr("색인 데이터를 이동하는 중…"), {}, 0, 0, parentWidget());
+            Progress.setWindowModality(Qt::WindowModal);
+            Progress.setCancelButton(nullptr);
+            Progress.setMinimumDuration(0);
+            Progress.show();
+            DataMoveResult Result;
+            if (Mode == StartupMode::Service) {
+                const auto Reply = adminRequest("index.moveData", {{"parent", Parent}}, 600000);
+                bool Ok = false;
+                Result.error_ = Reply["nativeCode"].toString().toUInt(&Ok);
+                if (!Ok) Result.error_ = ERROR_NOT_READY;
+                Result.path_ = Reply["path"].toString();
+                Result.remainingFiles_ = Reply["remainingFiles"].toInt();
+                Result.restartError_ = quint32(Reply["restartError"].toInteger());
+            } else {
+                QFutureWatcher<DataMoveResult> Watch;
+                QEventLoop Loop;
+                connect(&Watch, &QFutureWatcherBase::finished, &Loop, &QEventLoop::quit);
+                Watch.setFuture(QtConcurrent::run([Parent] { return RelocateUserData(Parent); }));
+                if (!Watch.isFinished()) Loop.exec(QEventLoop::ExcludeUserInputEvents);
+                Result = Watch.result();
+                if (Result.restart_ && !StartUserIndexer(Mode)) Result.restartError_ = ERROR_NOT_READY;
+            }
+            Progress.hide();
+            if (Result.error_) {
+                QString Detail;
+                if (Result.error_ == ERROR_ACCESS_DENIED && Mode == StartupMode::Service)
+                    Detail = tr("관리자가 보호하는 로컬 드라이브의 위치를 선택하십시오.");
+                hc::ui::MessageDialog::warning(parentWidget(), tr("파일 색인"),
+                    tr("데이터 폴더를 이동하지 못했습니다. Windows 오류 %1. %2").arg(Result.error_).arg(Detail).trimmed());
+            }
+            if (!Result.path_.isEmpty()) dataPath_->setText(QDir::toNativeSeparators(Result.path_));
+            if (Result.remainingFiles_ || Result.restartError_) {
+                QStringList Notices;
+                if (Result.remainingFiles_) Notices.append(tr("이전 데이터 폴더에 %1개 파일이 남았습니다.").arg(Result.remainingFiles_));
+                if (Result.restartError_) Notices.append(tr("색인기를 다시 시작하지 못했습니다. Windows 오류 %1.").arg(Result.restartError_));
+                hc::ui::MessageDialog::warning(parentWidget(), tr("파일 색인"), Notices.join('\n'));
+            }
+            Refresh();
+            QTimer::singleShot(750, this, [this] { Refresh(); });
+        }
         void maintenance(const QString& Action, const QString& Root = {})
         {
             const auto Payload = Action == "contentRebuild" ? QByteArray("rebuild") : Root.toUtf8();
@@ -511,7 +562,8 @@ namespace hc::index
             Row->addWidget(Button);
             return Button;
         }
-        QLineEdit* pathRow(QFormLayout* Form, const QString& Key, const QString& Label, const QString& Action, bool File)
+        QLineEdit* pathRow(QFormLayout* Form, const QString& Key, const QString& Label, const QString& Action, bool File,
+            std::function<void()> Move = {})
         {
             auto* Row = new QHBoxLayout;
             auto* Edit = new QLineEdit;
@@ -522,6 +574,7 @@ namespace hc::index
             });
             Open->setEnabled(!Edit->text().isEmpty());
             connect(Edit, &QLineEdit::textChanged, Open, [Open](const QString& Path) { Open->setEnabled(!Path.isEmpty()); });
+            if (Move) button(Row, Key + ".move", tr("폴더 이동…"), std::move(Move));
             Form->addRow(Label, Row);
             return Edit;
         }
@@ -595,6 +648,13 @@ namespace hc::index
             }
             syncDrives();
         }
+        QStringList contentExclusions() const
+        {
+            QStringList Parts;
+            for (const auto& Part : contentExclude_->text().split(';', Qt::SkipEmptyParts))
+                if (!Part.trimmed().isEmpty()) Parts << Part.trimmed();
+            return Parts;
+        }
         QJsonObject draft() const
         {
             auto Next = base_;
@@ -604,9 +664,7 @@ namespace hc::index
             Next["volumes"] = V; Next["exclude"] = excluded_->Values(); Next["hiddenAndSystem"] = hidden_->isChecked();
             C["enabled"] = bodies_->isChecked(); C["office"] = office_->isChecked(); C["text"] = text_->isChecked();
             C["roots"] = roots_->Values(); C["maxFileKb"] = maxKb_->value();
-            QStringList Parts;
-            for (const auto& Part : contentExclude_->text().split(';', Qt::SkipEmptyParts)) if (!Part.trimmed().isEmpty()) Parts << Part.trimmed();
-            C["exclude"] = QJsonArray::fromStringList(Parts);
+            C["exclude"] = QJsonArray::fromStringList(contentExclusions());
             Next["content"] = C;
             Next["initialPriority"] = priority_->currentData().toString(); Next["threads"] = threads_->value();
             Next["log"] = QJsonObject{{"level", logLevel_->currentData().toString()}};
@@ -627,6 +685,7 @@ namespace hc::index
             hidden_->setChecked(Config["hiddenAndSystem"].toBool()); excluded_->Load(Config["exclude"].toArray());
             bodies_->setChecked(C["enabled"].toBool()); text_->setChecked(C["text"].toBool(true)); office_->setChecked(C["office"].toBool());
             roots_->Load(C["roots"].toArray()); contentExclude_->setText(C["exclude"].toVariant().toStringList().join("; "));
+            roots_->ShowExcludedFolders(ContentExcludedFolders(contentExclusions()));
             maxKb_->setValue(C["maxFileKb"].toInt()); wait_->setChecked(T["ntfsWait"].toBool());
             active_->setValue(T["refsActiveMs"].toInt()); idle_->setValue(T["refsIdleMs"].toInt());
             threads_->setValue(Config["threads"].toInt()); merge_->setValue(Config["merge"].toObject()["deltaEntries"].toInt());

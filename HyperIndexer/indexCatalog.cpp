@@ -130,13 +130,14 @@ namespace hc::index
                 CollectedTree Tree;
                 if (!CollectDirectory(Current->path_, Filter, Tree, Stop, SubtreeLimit, 2) || Tree.skippedDirectories_) return false;
                 QStringList Paths;
-                Paths.reserve(qsizetype(Tree.entries_.size()));
+                Paths.reserve(qsizetype(Tree.Count()));
                 const auto Directory = Current->path_;
                 Records.append({Change.id_, std::move(Current)});
                 PreviousIds.remove(Change.id_);
                 QSet<FileKey> Seen{Change.id_};
                 qsizetype PathUnits = Directory.size();
-                for (const auto& Item : Tree.entries_) {
+                for (size_t I = 0; I < Tree.Count(); ++I) {
+                    const auto Item = Tree.Row(I);
                     if (Stop || Seen.contains(Item.id_)) return false;
                     Seen.insert(Item.id_);
                     const bool WasHere = PreviousIds.remove(Item.id_);
@@ -145,7 +146,7 @@ namespace hc::index
                     if (BaseRows.size() > 1 || (!WasHere && (Existing || (!BaseRows.empty() && !View.hidden_.contains(BaseRows.front())))))
                         return false;
                     const auto Parent = Item.parent_ == VolumeRoot ? Directory : Paths.at(Item.parent_);
-                    auto Path = Parent + '/' + QString::fromUtf8(Tree.names_.constData() + Item.nameOffset_);
+                    auto Path = Parent + '/' + QString::fromUtf8(Tree.Name(I));
                     PathUnits += Path.size();
                     if (PathUnits > 4 * 1024 * 1024) return false;
                     Paths.append(Path);
@@ -201,7 +202,7 @@ namespace hc::index
         std::lock_guard Lock(mutex_);
         const auto Content = Config["content"].toObject();
         if (Content["enabled"].toBool()) {
-            content_ = std::make_shared<ContentIndex>(Data, Content);
+            content_ = std::make_shared<ContentIndex>(Data, Content, Roots);
             content_->Refresh();
         }
         states_ = {};
@@ -380,10 +381,15 @@ namespace hc::index
                 Item.reason_ |= Change.reason_;
             }
             QList<DeltaRecord> Delta, Structural;
+            QStringList BodyOnly;
+            constexpr auto DataChanged = USN_REASON_DATA_OVERWRITE | USN_REASON_DATA_EXTEND | USN_REASON_DATA_TRUNCATION;
+            constexpr auto KnownMetadataReasons = DataChanged | USN_REASON_BASIC_INFO_CHANGE | USN_REASON_CLOSE;
             bool HaveStructuralChange = false;
             for (const auto& Change : std::as_const(Folded)) {
                 const auto Existing = View->base_->Find(Change.id_);
-                const bool Known = !Existing.empty() || View->changes_.contains(Change.id_);
+                const auto Previous = View->changes_.constFind(Change.id_);
+                const bool HasDelta = Previous != View->changes_.cend();
+                const bool Known = !Existing.empty() || HasDelta;
                 bool MultipleLinks = false;
                 auto Current = Journal.Current(Change.id_, MultipleLinks);
                 const bool Resolved = Current.has_value();
@@ -404,6 +410,20 @@ namespace hc::index
                         break;
                     }
                     if (Change.attributes_ & FILE_ATTRIBUTE_DIRECTORY) continue;
+                }
+                if (!MultipleLinks && Existing.size() <= 1 && !(Change.reason_ & ~KnownMetadataReasons)) {
+                    if (!Current && HasDelta && !Previous.value()) continue;
+                    if (Current) {
+                        const bool Same = HasDelta ? Previous.value() && Previous.value()->path_ == Current->path_
+                            && Previous.value()->size_ == Current->size_ && Previous.value()->modified_ == Current->modified_
+                            && Previous.value()->attributes_ == Current->attributes_
+                            : !Existing.empty() && View->base_->MatchesRow(Existing.front(), *Current);
+                        if (Same) {
+                            // A write can change the text while preserving size and last-write time.
+                            if (content_ && (Change.reason_ & DataChanged)) BodyOnly.append(Current->path_);
+                            continue;
+                        }
+                    }
                 }
                 Delta.append({Change.id_, std::move(Current)});
             }
@@ -435,6 +455,7 @@ namespace hc::index
                 LastSave.restart();
                 Merge = View->changes_.size() >= config_["merge"].toObject()["deltaEntries"].toInt();
             }
+            if (!BodyOnly.empty()) content_->Changed(BodyOnly);
             if (LastSave.elapsed() >= 60000 && SavedUsn != Point.cursor_.next_) {
                 if (!Log.Append(Point.cursor_.next_, {})) { Publish("error"); return; }
                 SavedUsn = Point.cursor_.next_;

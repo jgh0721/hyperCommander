@@ -25,7 +25,7 @@ namespace hc::index
     class ContentIndex
     {
     public:
-        ContentIndex(const QString& Data, const QJsonObject& Config);
+        ContentIndex(const QString& Data, const QJsonObject& Config, const QStringList& IndexedRoots = {});
         ~ContentIndex();
         void Refresh(bool Rebuild = false);
         void Changed(const QStringList& Paths);

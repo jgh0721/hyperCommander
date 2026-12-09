@@ -3346,6 +3346,7 @@ private slots:
         QCOMPARE(Startup->count(), 3);
         QCOMPARE(Engine->count(), 3);
         QVERIFY(Engine->findData("hcindex") >= 0);
+        QVERIFY(Tabs->widget(0)->findChild<QPushButton*>("hc.settings.fileIndex.dataPath.move"));
         QVERIFY(Tabs->widget(4)->findChild<QCheckBox*>("hc.settings.fileIndex.sdk2"));
         QVERIFY(Tabs->widget(4)->findChild<QCheckBox*>("hc.settings.fileIndex.sdk3"));
         const auto* Config = Tabs->widget(4)->findChild<QLineEdit*>("hc.settings.fileIndex.configPath");
@@ -3360,6 +3361,18 @@ private slots:
         const auto IntervalBefore = Interval->value();
         Interval->setValue(350); QCOMPARE(OtherInterval->value(), 350);
         Interval->setValue(IntervalBefore);
+        const auto* ContentRoots = Tabs->widget(3)->findChild<QListWidget*>("hc.settings.fileIndex.content.roots");
+        QVERIFY(ContentRoots);
+        const auto SystemFolders = ContentRoots->findItems("System Volume Information", Qt::MatchContains);
+        QCOMPARE(SystemFolders.size(), 1);
+        QVERIFY(!(SystemFolders.front()->flags() & Qt::ItemIsSelectable));
+        QCOMPARE(SystemFolders.front()->foreground(), ContentRoots->palette().brush(QPalette::PlaceholderText));
+        QVERIFY(!(ContentRoots->item(ContentRoots->count() - 1)->flags() & Qt::ItemIsSelectable));
+        for (const auto* Folder : {".git", "_build", "node_modules"}) {
+            const auto Items = ContentRoots->findItems(QStringLiteral("제외 · %1").arg(Folder), Qt::MatchExactly);
+            QCOMPARE(Items.size(), 1);
+            QVERIFY(!(Items.front()->flags() & Qt::ItemIsSelectable));
+        }
         const QStringList Keys{"status", "scope", "search", "content", "advanced"};
         for (int I = 0; I < Tabs->count(); ++I) {
             Tabs->setCurrentIndex(I);

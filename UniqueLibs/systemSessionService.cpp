@@ -12,6 +12,7 @@
 #include "commonLibs/system/serviceControl.hpp"
 #include "commonLibs/index/serviceProtection.hpp"
 #include "indexClient.hpp"
+#include "HyperIndexer/indexDataStorage.hpp"
 #include <QJsonDocument>
 
 /// 플랫폼
@@ -168,6 +169,16 @@ QJsonObject Handle( const QString& Kind, const QJsonObject& Request, quint32 Cal
             return Result;
         }
         return ErrorObject(Reply ? ERROR_SUCCESS : ERROR_WRITE_FAULT);
+    }
+    if (Kind == "index.moveData") {
+        const auto Parent = Request["parent"];
+        if (!Parent.isString() || Parent.toString().isEmpty()) return ErrorObject(ERROR_INVALID_PARAMETER);
+        const auto Move = hc::index::RelocateServiceData(Parent.toString(), QCoreApplication::applicationDirPath());
+        auto Result = ErrorObject(Move.error_);
+        Result["path"] = Move.path_;
+        Result["remainingFiles"] = Move.remainingFiles_;
+        Result["restartError"] = qint64(Move.restartError_);
+        return Result;
     }
     if (Kind == "index.serviceMode") {
         const auto Enable = Request["enable"];
