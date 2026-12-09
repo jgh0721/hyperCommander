@@ -110,6 +110,44 @@ private slots:
         QTimer::singleShot(0, qApp, [] { if (auto* Dialog = qobject_cast<QDialog*>(qApp->activeModalWidget())) Dialog->reject(); });
         auto Create = AcquireArchivePassword(Dir.filePath("new.zip").toStdString(), 1, {}); QVERIFY(!Create.HasValue()); QCOMPARE(Create.Failure().category_, ErrorCategory::Cancelled);
     }
+    void archivePromptMnemonics()
+    {
+        QTemporaryDir Dir;
+        Store Value(Dir.filePath("passwords"));
+        QVERIFY(Value.Load());
+        RuntimeStore() = Value;
+
+        ArchivePasswordDialog Dialog(Dir.filePath("test.7z"), 1);
+        Dialog.show();
+        QCoreApplication::processEvents();
+        QApplication::setActiveWindow(&Dialog);
+        QTest::keyClick(&Dialog, Qt::Key_R, Qt::AltModifier);
+        QTRY_COMPARE(Dialog.Scope(), 1);
+        QTest::keyClick(&Dialog, Qt::Key_V, Qt::AltModifier);
+        QTRY_COMPARE(Dialog.Scope(), 2);
+        QTest::keyClick(&Dialog, Qt::Key_T, Qt::AltModifier);
+        QTRY_COMPARE(Dialog.Scope(), 0);
+
+        QTest::keyClick(&Dialog, Qt::Key_M, Qt::AltModifier);
+        QTRY_VERIFY(Dialog.findChild<QDialog*>("hc.passwords.manager"));
+        Dialog.findChild<QDialog*>("hc.passwords.manager")->reject();
+        QApplication::setActiveWindow(&Dialog);
+
+        QSignalSpy Finished(&Dialog, &QDialog::finished);
+        QTest::keyClick(&Dialog, Qt::Key_C, Qt::AltModifier);
+        QTRY_COMPARE(Finished.size(), 1);
+        QCOMPARE(Finished.takeFirst().at(0).toInt(), int(QDialog::Rejected));
+
+        Dialog.show();
+        QCoreApplication::processEvents();
+        QApplication::setActiveWindow(&Dialog);
+        auto* Input = Dialog.findChild<QLineEdit*>("hc.archive.passwordValue");
+        QVERIFY(Input);
+        Input->setText("test password");
+        QTest::keyClick(Input, Qt::Key_O, Qt::AltModifier);
+        QTRY_COMPARE(Finished.size(), 1);
+        QCOMPARE(Finished.takeFirst().at(0).toInt(), int(QDialog::Accepted));
+    }
     void settingsMasterControls()
     {
         QTemporaryDir Dir; Store Value(Dir.filePath("passwords")); QVERIFY(Value.Load()); QVERIFY(Value.Add("backup", "secret")); QVERIFY(Value.Save()); RuntimeStore() = Value;

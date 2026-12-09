@@ -301,14 +301,17 @@ namespace hc::passwords
         value_ = secretInput(this, "hc.archive.passwordValue"); Form->addRow(tr("비밀번호(&P)"), value_); Rows->addLayout(Form);
         unlock_ = new QPushButton(tr("저장소 잠금 해제…"), this); Rows->addWidget(unlock_);
         scope_ = new QButtonGroup(this);
-        int Index = 0; for (const auto& Text : {tr("이번 작업에만 사용"), tr("이번 실행 동안 기억"), tr("비밀번호 관리자에 저장")}) {
+        int Index = 0; for (const auto& Text : {tr("이번 작업에만 사용(&T)"), tr("이번 실행 동안 기억(&R)"), tr("비밀번호 관리자에 저장(&V)")}) {
             auto* Radio = new QRadioButton(Text, this); Radio->setObjectName("hc.archive.passwordScope" + QString::number(Index)); scope_->addButton(Radio, Index++); Rows->addWidget(Radio);
         }
         scope_->button(0)->setChecked(true); name_ = new QLineEdit(this); name_->setObjectName("hc.archive.passwordName"); name_->setPlaceholderText(tr("저장할 이름")); name_->setText(QFileInfo(archive_).completeBaseName()); name_->setMaxLength(100); name_->hide(); Rows->addWidget(name_);
-        auto* Manage = new QPushButton(tr("비밀번호 관리…"), this); Manage->setObjectName("hc.archive.managePasswords"); Manage->setFlat(true); Rows->addWidget(Manage, 0, Qt::AlignLeft);
+        auto* Manage = new QPushButton(tr("비밀번호 관리(&M)…"), this); Manage->setObjectName("hc.archive.managePasswords"); Manage->setFlat(true); Rows->addWidget(Manage, 0, Qt::AlignLeft);
         error_ = new QLabel(this); error_->setObjectName("hc.archive.passwordError"); error_->setWordWrap(true); error_->hide(); Rows->addWidget(error_);
         if (Attempt > 1) { error_->setText(tr("비밀번호가 맞지 않습니다. 다시 입력하거나 다른 항목을 선택하세요.")); error_->show(); }
-        auto* Buttons = buttons(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, this); Buttons->button(QDialogButtonBox::Ok)->setText(tr("열기")); Rows->addWidget(Buttons); footer(*this, Buttons);
+        auto* Buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, this);
+        Buttons->button(QDialogButtonBox::Ok)->setText(tr("열기(&O)"));
+        Buttons->button(QDialogButtonBox::Cancel)->setText(tr("취소(&C)"));
+        Rows->addWidget(Buttons); footer(*this, Buttons);
         connect(Buttons, &QDialogButtonBox::accepted, this, &ArchivePasswordDialog::accept); connect(Buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
         connect(scope_, &QButtonGroup::idToggled, this, [this](int Id, bool Checked) { if (Checked) name_->setVisible(Id == 2); });
         connect(saved_, &QComboBox::currentIndexChanged, this, [this](int Index) {
