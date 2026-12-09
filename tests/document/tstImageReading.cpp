@@ -830,27 +830,37 @@ private slots:
     void numberedZipVolumeNavigation_data()
     {
         QTest::addColumn<QString>("Pattern");
-        QTest::addColumn<int>("Count");
-        QTest::newRow("numbers") << QStringLiteral("%1.zip") << 16;
-        QTest::newRow("series-part") << QStringLiteral("쿵후보이 친미 3부 레전드 %1권.zip") << 28;
-        QTest::newRow("years-and-title-digit") << QStringLiteral("1992-1999 H2 %1.ZIP") << 34;
-        QTest::newRow("marker-in-title") << QStringLiteral("제1화의 비밀 %1권.zip") << 3;
+        QTest::addColumn<QStringList>("Numbers");
+        const auto Sequential = [](int Count) {
+            QStringList Numbers;
+            for (int Number = 1; Number <= Count; ++Number)
+                Numbers << QStringLiteral("%1").arg(Number, 2, 10, QLatin1Char('0'));
+            return Numbers;
+        };
+        QTest::newRow("numbers") << QStringLiteral("%1.zip") << Sequential(16);
+        QTest::newRow("series-part") << QStringLiteral("쿵후보이 친미 3부 레전드 %1권.zip") << Sequential(28);
+        QTest::newRow("years-and-title-digit") << QStringLiteral("1992-1999 H2 %1.ZIP") << Sequential(34);
+        QTest::newRow("marker-in-title") << QStringLiteral("제1화의 비밀 %1권.zip") << Sequential(3);
+        QTest::newRow("dot-separated-ebook") << QStringLiteral("의룡.v%1.(eBook).zip") << Sequential(25);
+        QTest::newRow("ebook-fractions") << QStringLiteral("의룡.v%1.(ebook).zip")
+                                        << QStringList{"01", "01.1", "02", "03.0"};
     }
     void numberedZipVolumeNavigation()
     {
         QFETCH(QString, Pattern);
-        QFETCH(int, Count);
+        QFETCH(QStringList, Numbers);
         QTemporaryDir Root;
         QVERIFY(Root.isValid());
         QStringList Volumes;
-        for (int Number = 1; Number <= Count; ++Number) {
-            const auto Path = Root.filePath(Pattern.arg(Number, 2, 10, QLatin1Char('0')));
+        for (const auto &Number : Numbers) {
+            const auto Path = Root.filePath(Pattern.arg(Number));
             QFile File(Path);
             QVERIFY(File.open(QIODevice::WriteOnly));
             Volumes << Path;
         }
         for (const auto* Name : {"other 10.zip", "10.txt", "notes.zip", "쿵후보이 친미 2부 레전드 10권.zip",
-                                 "1992-1999 H1 10.ZIP", "1991-1999 H2 10.ZIP"}) {
+                                 "1992-1999 H1 10.ZIP", "1991-1999 H2 10.ZIP",
+                                 "의룡.v02.(Scan).zip", "다른 작품.v02.(eBook).zip"}) {
             QFile File(Root.filePath(Name));
             QVERIFY(File.open(QIODevice::WriteOnly));
         }
@@ -2031,19 +2041,27 @@ private slots:
     {
         QTest::addColumn<bool>("Hosted");
         QTest::addColumn<int>("Mode");
-        QTest::newRow("editor-comic") << false << int(ImageReadingView::Comic);
-        QTest::newRow("editor-webtoon") << false << int(ImageReadingView::Webtoon);
-        QTest::newRow("viewer-comic") << true << int(ImageReadingView::Comic);
-        QTest::newRow("viewer-webtoon") << true << int(ImageReadingView::Webtoon);
+        QTest::addColumn<QString>("Pattern");
+        const auto Bare = QStringLiteral("%1.zip");
+        const auto Ebook = QStringLiteral("의룡.v%1.(eBook).zip");
+        QTest::newRow("editor-comic") << false << int(ImageReadingView::Comic) << Bare;
+        QTest::newRow("editor-webtoon") << false << int(ImageReadingView::Webtoon) << Bare;
+        QTest::newRow("viewer-comic") << true << int(ImageReadingView::Comic) << Bare;
+        QTest::newRow("viewer-webtoon") << true << int(ImageReadingView::Webtoon) << Bare;
+        QTest::newRow("editor-comic-ebook") << false << int(ImageReadingView::Comic) << Ebook;
+        QTest::newRow("viewer-comic-ebook") << true << int(ImageReadingView::Comic) << Ebook;
     }
     void comicVolumeUpdatesTabAndPersistsCover()
     {
         QFETCH(bool, Hosted);
         QFETCH(int, Mode);
+        QFETCH(QString, Pattern);
+        const auto First = Pattern.arg(QStringLiteral("09"));
+        const auto Last = Pattern.arg(QStringLiteral("10"));
         QTemporaryDir Root;
         const auto OldConfig=qApp->property("documentViewsConfigDir");qApp->setProperty("documentViewsConfigDir",Root.filePath("config"));
         const auto Restore=qScopeGuard([&]{qApp->setProperty("documentViewsConfigDir",OldConfig);});
-        for (const auto* Name : {"09.zip", "10.zip"}) {
+        for (const auto& Name : {First, Last}) {
             QZipWriter Zip(Root.filePath(Name));
             Zip.addFile("1.png", Png());
             Zip.addFile("2.png", Png(Qt::blue));
@@ -2051,7 +2069,7 @@ private slots:
             QCOMPARE(Zip.status(), QZipWriter::NoError);
         }
         DocumentWorkspaceWidget W(Root.filePath("recovery"),Hosted);W.resize(800,600);W.show();
-        W.Handle({{"action","open"},{"path",Root.filePath("09.zip")}});
+        W.Handle({{"action","open"},{"path",Root.filePath(First)}});
         QTRY_VERIFY_WITH_TIMEOUT(Document(W)["lifecycle"]=="ready",20000);
         auto* Pane=W.findChild<DocumentViewPane*>();QVERIFY(Pane);auto* Reader=Pane->findChild<ImageReadingView*>();QVERIFY(Reader);
         Reader->SetMode(static_cast<ImageReadingView::Mode>(Mode));
@@ -2060,7 +2078,7 @@ private slots:
         QCOMPARE(AppSettings().value("imageView/comic/coverAlone").toBool(),false);
         const auto Id=Document(W)["documentId"].toString();
         Pane->Focus();QTest::keyClick(Reader,Qt::Key_BracketRight);
-        QTRY_COMPARE_WITH_TIMEOUT(Document(W)["path"].toString(),Root.filePath("10.zip"),20000);
+        QTRY_COMPARE_WITH_TIMEOUT(Document(W)["path"].toString(),Root.filePath(Last),20000);
         QTRY_COMPARE_WITH_TIMEOUT(Reader->State()["presentedPage"].toInt(-1), 0, 20000);
         QVERIFY(Reader->State()["pageError"].toString().isEmpty());
         QCOMPARE(Document(W)["documentId"].toString(),Id);QVERIFY(!Reader->State()["cover"].toBool());
@@ -2070,19 +2088,19 @@ private slots:
         QVERIFY(std::any_of(Fields.cbegin(), Fields.cend(), [](const DocumentStatusField& Field) {
             return Field.id_ == "viewError" && Field.text_ == QStringLiteral("이어서 읽을 권이 없습니다.");
         }));
-        test::DocumentTabs Tabs(&W);if(Tabs)QCOMPARE(Tabs.tabText(Tabs.currentIndex()),QString("10.zip"));
+        test::DocumentTabs Tabs(&W);if(Tabs)QCOMPARE(Tabs.tabText(Tabs.currentIndex()),Last);
         QTest::keyClick(Reader,Qt::Key_BracketLeft);
-        QTRY_COMPARE_WITH_TIMEOUT(Document(W)["path"].toString(),Root.filePath("09.zip"),20000);
-        if(Tabs)QCOMPARE(Tabs.tabText(Tabs.currentIndex()),QString("09.zip"));
-        ImageReadingView Reopened;auto Book=OpenImageBook(Root.filePath("09.zip"));QVERIFY(Book.HasValue());Reopened.Load(Book.Value());
+        QTRY_COMPARE_WITH_TIMEOUT(Document(W)["path"].toString(),Root.filePath(First),20000);
+        if(Tabs)QCOMPARE(Tabs.tabText(Tabs.currentIndex()),First);
+        ImageReadingView Reopened;auto Book=OpenImageBook(Root.filePath(First));QVERIFY(Book.HasValue());Reopened.Load(Book.Value());
         QVERIFY(!Reopened.State()["cover"].toBool());
         {AppSettings Settings;Settings.setValue("shortcuts/bindings/image.volumeNext","Ctrl+Alt+N");Settings.sync();}
         auto* Next=W.findChild<QAction*>("image.volumeNext");QVERIFY(Next);
         QTRY_COMPARE(Next->shortcut(),QKeySequence("Ctrl+Alt+N"));
         Pane->Focus();QTest::keyClick(Reader,Qt::Key_BracketRight);
-        QCOMPARE(Document(W)["path"].toString(),Root.filePath("09.zip"));
+        QCOMPARE(Document(W)["path"].toString(),Root.filePath(First));
         QTest::keyClick(Reader,Qt::Key_N,Qt::ControlModifier|Qt::AltModifier);
-        QTRY_COMPARE_WITH_TIMEOUT(Document(W)["path"].toString(),Root.filePath("10.zip"),20000);
+        QTRY_COMPARE_WITH_TIMEOUT(Document(W)["path"].toString(),Root.filePath(Last),20000);
         Reopened.Cancel();QTRY_VERIFY_WITH_TIMEOUT(W.RequestClose(),20000);
     }
     void imageKeysOpenSiblingAndReturnToPrevious()

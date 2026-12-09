@@ -158,7 +158,14 @@ Volume ParseVolume(QString Name)
     {
         Series = Name.left(Match.capturedStart()).trimmed();
         Edition = Name.mid(Match.capturedEnd());
-        if (Edition.startsWith('.') || Edition.startsWith(','))
+        if (Edition.startsWith('.'))
+        {
+            // A dot before a bracketed edition label (v01.(eBook)) separates the fields.
+            Edition = Edition.mid(1).trimmed();
+            if (!Edition.startsWith('(') && !Edition.startsWith('['))
+                return {};
+        }
+        else if (Edition.startsWith(','))
             return {};
         Edition = Edition.trimmed();
         Number = Match.captured(1).isEmpty() ? Match.captured(2) : Match.captured(1);

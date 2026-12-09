@@ -7,6 +7,8 @@ HyperCommander 변경 이력
 다음 버전
 ----------------------------------------
 
+* HyperViewer·HyperEditor의 코믹·웹툰 모드에서 ``의룡.v01.(eBook).zip`` 형식의 파일도 이전 권과 다음 권으로 이동할 수 있도록 수정.
+
 * HyperViewer·HyperEditor의 코믹·웹툰 전체 화면에서 상단 도구모음과 하단 탐색 막대의 자동 숨김이 멈추는 문제 수정.
 
 * HyperViewer·HyperEditor의 HWP/HWPX 엔진과 편집기를 rhwp 0.9.2로 갱신.
