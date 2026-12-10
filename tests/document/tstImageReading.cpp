@@ -2103,6 +2103,75 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(Document(W)["path"].toString(),Root.filePath(Last),20000);
         Reopened.Cancel();QTRY_VERIFY_WITH_TIMEOUT(W.RequestClose(),20000);
     }
+    void restoredWorkspaceComicAcceptsSpace_data()
+    {
+        QTest::addColumn<bool>("OtherComic");
+        QTest::newRow("one-tab") << false;
+        QTest::newRow("background-comic-tab") << true;
+    }
+    void restoredWorkspaceComicAcceptsSpace()
+    {
+        QFETCH(bool, OtherComic);
+        QTemporaryDir Root;
+        QVERIFY(Root.isValid());
+        const auto Config = Root.filePath("config");
+        QVERIFY(QDir().mkpath(Config));
+        const auto OldConfig = qApp->property("documentViewsConfigDir");
+        qApp->setProperty("documentViewsConfigDir", Config);
+        const auto RestoreConfig = qScopeGuard([&] { qApp->setProperty("documentViewsConfigDir", OldConfig); });
+        const auto Folder = Root.filePath("comics");
+        QVERIFY(QDir().mkpath(Folder));
+        const auto Path = Folder + "/comic.zip";
+        QZipWriter Zip(Path);
+        for (int Page = 1; Page <= 5; ++Page)
+            Zip.addFile(QString::number(Page) + ".png", Png(QColor::fromHsv(Page * 50, 220, 200)));
+        Zip.close();
+        QCOMPARE(Zip.status(), QZipWriter::NoError);
+        const auto OtherPath = Folder + "/other.zip";
+        if (OtherComic) QVERIFY(QFile::copy(Path, OtherPath));
+        const auto ReadyReader = [](DocumentWorkspaceWidget& Window) {
+            for (auto* Reader : Window.findChildren<ImageReadingView*>())
+                if (Reader->isVisible() && Reader->HasPresentationImage()) return Reader;
+            return static_cast<ImageReadingView*>(nullptr);
+        };
+        {
+            DocumentWorkspaceWidget Window(Root.filePath("recovery"));
+            Window.resize(900, 650);
+            Window.show();
+            Window.activateWindow();
+            QVERIFY(QTest::qWaitForWindowActive(&Window));
+            QVERIFY(Window.OpenWorkspace(Folder));
+            const auto Opened = Window.Handle({{"action", "open"}, {"path", Path}});
+            QVERIFY(!Opened.contains("error"));
+            QTRY_VERIFY_WITH_TIMEOUT(ReadyReader(Window), 20000);
+            auto* Reader = ReadyReader(Window);
+            Reader->SetMode(ImageReadingView::Comic);
+            Reader->GoTo(1);
+            QTRY_COMPARE(Reader->State()["presentedPage"].toInt(-1), 1);
+            if (OtherComic) {
+                QVERIFY(!Window.Handle({{"action", "open"}, {"path", OtherPath}}).contains("error"));
+                QTRY_VERIFY_WITH_TIMEOUT(Window.IsIdle(), 20000);
+                Window.Handle({{"action", "activate"}, {"documentId", Opened["documentId"]}});
+            }
+            QTRY_VERIFY_WITH_TIMEOUT(Window.IsIdle(), 20000);
+            Window.RequestClose();
+            QTRY_VERIFY_WITH_TIMEOUT(Window.Snapshot()["documents"].toArray().isEmpty(), 20000);
+        }
+        DocumentWorkspaceWidget Restored(Root.filePath("recovery"));
+        Restored.show();
+        Restored.activateWindow();
+        QVERIFY(Restored.OpenWorkspace(Folder, DocumentWorkspaceWidget::WorkspaceOrigin::Startup));
+        QCOMPARE(Restored.Snapshot()["documents"].toArray().size(), OtherComic ? 2 : 1);
+        QVERIFY(QTest::qWaitForWindowActive(&Restored));
+        QTRY_VERIFY_WITH_TIMEOUT(Restored.IsIdle(), 20000);
+        QCOMPARE(Restored.Snapshot()["activeDocumentId"], Document(Restored)["documentId"]);
+        QTRY_VERIFY_WITH_TIMEOUT(ReadyReader(Restored), 20000);
+        auto* Reader = ReadyReader(Restored);
+        QCOMPARE(Reader->State()["mode"].toInt(), int(ImageReadingView::Comic));
+        QTRY_COMPARE(Reader->State()["presentedPage"].toInt(-1), 1);
+        QTest::keyClick(Restored.windowHandle(), Qt::Key_Space);
+        QTRY_VERIFY(Reader->State()["presentedPage"].toInt(-1) > 1);
+    }
     void imageKeysOpenSiblingAndReturnToPrevious()
     {
         QTemporaryDir Root;

@@ -371,7 +371,12 @@ namespace hc::document
                     if(Book)reading_->Load(Book,First);
                     else reading_->OpenPath(readingPath_.isEmpty()?Path:readingPath_,readingEntry_,Value);
                 }
-                animation_->Clear();image_->setEditTool(QImageView::None);image_->hide();EditBar->hide();Edit->setEnabled(false);reading_->show();Fit->removeItem(4);reading_->SetMode(Value==2?ImageReadingView::Webtoon:Value==1?ImageReadingView::Comic:ImageReadingView::Single,!Mode->property("automaticSelection").toBool());reading_->setFocus();emit ViewStateChanged();
+                animation_->Clear();image_->setEditTool(QImageView::None);image_->hide();EditBar->hide();Edit->setEnabled(false);reading_->show();Fit->removeItem(4);
+                const bool UserSelected = !Mode->property("automaticSelection").toBool();
+                reading_->SetMode(Value==2?ImageReadingView::Webtoon:Value==1?ImageReadingView::Comic:ImageReadingView::Single, UserSelected);
+                // The workspace gives the active tab focus after loading. A restored background book can finish later.
+                if (UserSelected) reading_->setFocus();
+                emit ViewStateChanged();
             });
             connect(reading_,&ImageReadingView::VolumeChanged,this,[this](const QString& Path){readingPath_=Path;readingEntry_.clear();emit ReadingVolumeChanged(Path);});
             connect(reading_,&ImageReadingView::Changed,this,[this]{if(!reading_->isHidden())emit ReadingSelected();emit ViewStateChanged();});
