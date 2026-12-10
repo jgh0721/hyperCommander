@@ -178,6 +178,7 @@ namespace hc::index
             journalWakes_.clear();
             Old.swap(content_);
         }
+        if (Old) Old->Stop();
     }
     void IndexCatalog::Reconfigure(const QJsonObject& Config)
     {
@@ -381,6 +382,7 @@ namespace hc::index
                 Item.reason_ |= Change.reason_;
             }
             QList<DeltaRecord> Delta, Structural;
+            QHash<FileKey, ContentRelocation> Relocations;
             QStringList BodyOnly;
             constexpr auto DataChanged = USN_REASON_DATA_OVERWRITE | USN_REASON_DATA_EXTEND | USN_REASON_DATA_TRUNCATION;
             constexpr auto KnownMetadataReasons = DataChanged | USN_REASON_BASIC_INFO_CHANGE | USN_REASON_CLOSE;
@@ -425,6 +427,17 @@ namespace hc::index
                         }
                     }
                 }
+                constexpr auto Renamed = USN_REASON_RENAME_OLD_NAME | USN_REASON_RENAME_NEW_NAME;
+                if (content_ && Current && !MultipleLinks && Existing.size() <= 1
+                    && !(Change.attributes_ & FILE_ATTRIBUTE_DIRECTORY)
+                    && !(Change.reason_ & ~(Renamed | USN_REASON_BASIC_INFO_CHANGE | USN_REASON_CLOSE))) {
+                    std::optional<SearchRow> Before;
+                    if (HasDelta) Before = Previous.value();
+                    else if (!Existing.empty()) Before = View->base_->Row(Existing.front());
+                    if (Before && Before->size_ == Current->size_
+                        && (Before->path_ == Current->path_ || (Change.reason_ & Renamed) == Renamed))
+                        Relocations.insert(Change.id_, {Before->path_, Current->path_, Current->size_, Before->modified_, Current->modified_});
+                }
                 Delta.append({Change.id_, std::move(Current)});
             }
             if (Rebuild) continue;
@@ -439,13 +452,27 @@ namespace hc::index
                 if (!Log.Append(Point.cursor_.next_, Delta, IncludesSubtree)) { Publish("error"); return; }
                 {
                     QStringList Paths;
+                    QList<ContentRelocation> Moves;
                     for (const auto& Record : Delta) {
-                        for (const auto I : View->base_->Find(Record.id_)) Paths.append(View->base_->PathOf(I));
+                        const auto Move = IncludesSubtree ? Relocations.cend() : Relocations.constFind(Record.id_);
+                        for (const auto I : View->base_->Find(Record.id_)) {
+                            const auto Path = View->base_->PathOf(I);
+                            Paths.append(Path);
+                            if (content_ && (Move == Relocations.cend() || (Path != Move->from_ && Path != Move->to_))) BodyOnly.append(Path);
+                        }
                         const auto Previous = View->changes_.value(Record.id_);
-                        if (Previous) Paths.append(Previous->path_);
-                        if (Record.row_) Paths.append(Record.row_->path_);
+                        if (Previous) {
+                            Paths.append(Previous->path_);
+                            if (content_ && Move == Relocations.cend()) BodyOnly.append(Previous->path_);
+                        }
+                        if (Record.row_) {
+                            Paths.append(Record.row_->path_);
+                            if (content_ && Move == Relocations.cend()) BodyOnly.append(Record.row_->path_);
+                        }
+                        if (Move != Relocations.cend()) Moves.append(Move.value());
                     }
-                    if (content_) content_->Changed(Paths);
+                    if (content_) content_->Changed(BodyOnly, Moves);
+                    BodyOnly.clear();
                     emit Updated(Root, Paths, false);
                 }
                 auto New = std::make_shared<VolumeView>(*View);

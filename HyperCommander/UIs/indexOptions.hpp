@@ -236,7 +236,7 @@ namespace hc::index
             });
             auto* Files = OptionCard(Content, tr("대상 파일"));
             text_ = toggle(Files, "content.text", tr("텍스트 · 코드    txt, md, rst, cpp, h, py, json, xml …"), false);
-            office_ = toggle(Files, "content.office", tr("Office · PDF · HWP    별도 추출 프로세스에서 읽기"), false);
+            office_ = toggle(Files, "content.office", tr("Office · PDF · HWP · EPUB · FB2    별도 추출 프로세스에서 읽기"), false);
             maxKb_ = number(Files, "content.maxFileKb", tr("최대 파일 크기"), 1, 16384, tr(" KiB"));
             auto* Summary = OptionCard(Content, tr("상태"));
             auto* Actions = new QHBoxLayout;

@@ -2,7 +2,7 @@ qt_add_library(hc_index_content STATIC content/extract.cpp content/contentIndex.
 target_include_directories(hc_index_content PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
 target_precompile_headers(hc_index_content PRIVATE stdafx.h)
 target_compile_options(hc_index_content PRIVATE $<$<COMPILE_LANG_AND_ID:CXX,MSVC>:/utf-8>)
-target_link_libraries(hc_index_content PUBLIC hc_document_search_core PRIVATE Qt6::Network Qt6::CorePrivate hc_pdfium_runtime shlwapi ole32 uuid advapi32 delayimp)
+target_link_libraries(hc_index_content PUBLIC hc_document_search_core PRIVATE Qt6::Network Qt6::CorePrivate hc_pdfium_runtime hc_epub_package shlwapi ole32 uuid advapi32 delayimp)
 target_link_options(hc_index_content INTERFACE "/DELAYLOAD:pdfium.dll")
 
 qt_add_library(hc_index_storage STATIC indexDataStorage.cpp indexDataStorage.hpp service/serviceAccess.cpp)

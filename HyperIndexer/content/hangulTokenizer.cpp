@@ -1,7 +1,7 @@
 ﻿#include "stdafx.h"
 #include "hangulTokenizer.hpp"
 #include <array>
-#include <QList>
+#include <QByteArrayView>
 
 namespace hc::index
 {
@@ -20,53 +20,95 @@ namespace hc::index
         {
             return QChar::isSpace(C) || QChar::isPunct(C) ? U' ' : Initial(C);
         }
+        struct Character
+        {
+            char32_t value_ = 0, initial_ = 0;
+            int offset_ = 0;
+        };
+
+        char32_t Decode(const char* Input, int& Offset)
+        {
+            const auto Lead = static_cast<unsigned char>(Input[Offset++]);
+            if (Lead < 0x80) return Lead;
+            const int Extra = Lead < 0xe0 ? 1 : Lead < 0xf0 ? 2 : 3;
+            char32_t Value = Lead & (0x7f >> (Extra + 1));
+            for (int I = 0; I < Extra; ++I)
+                Value = (Value << 6) | (static_cast<unsigned char>(Input[Offset++]) & 0x3f);
+            return Value;
+        }
+
+        char* Encode(char* Out, char32_t Value)
+        {
+            if (Value >= 0x10000) {
+                *Out++ = char(0xf0 | (Value >> 18));
+                *Out++ = char(0x80 | ((Value >> 12) & 0x3f));
+            } else if (Value >= 0x800) {
+                *Out++ = char(0xe0 | (Value >> 12));
+            } else if (Value >= 0x80) {
+                *Out++ = char(0xc0 | (Value >> 6));
+            }
+            if (Value >= 0x800) *Out++ = char(0x80 | ((Value >> 6) & 0x3f));
+            *Out++ = char(Value < 0x80 ? Value : 0x80 | (Value & 0x3f));
+            return Out;
+        }
+
         using Emit = int(*)(void*, int, const char*, int, int, int);
         int Tokenize(Fts5Tokenizer*, void* Target, int Flags, const char* Input, int Size, Emit Write)
         {
-            const auto Text = QString::fromUtf8(Input, Size).toStdU32String();
-            const qsizetype Count = qsizetype(Text.size());
-            if (Count == 0) return SQLITE_OK;
-            QList<int> Offsets;
-            Offsets.reserve(Count + 1);
-            int Offset = 0;
-            for (const auto C : Text) {
-                Offsets.append(Offset);
-                Offset += C < 0x80 ? 1 : C < 0x800 ? 2 : C < 0x10000 ? 3 : 4;
-            }
-            if (Offset != Size) return SQLITE_ERROR;
-            Offsets.append(Size);
-            const auto Token = [&](const char32_t* Chars, int N, qsizetype From, qsizetype To, bool Synonym) {
-                const auto Bytes = QString::fromUcs4(Chars, N).toUtf8();
-                return Write(Target, Synonym ? FTS5_TOKEN_COLOCATED : 0, Bytes.constData(), int(Bytes.size()), Offsets[From], Offsets[To]);
-            };
+            if (!Size) return SQLITE_OK;
+            if (!QByteArrayView(Input, Size).isValidUtf8()) return SQLITE_ERROR;
             const bool Query = Flags & FTS5_TOKENIZE_QUERY;
-            const bool WithInitial = Query && std::any_of(Text.begin(), Text.end(), Jamo);
+            bool WithInitial = false;
+            if (Query) {
+                for (int Offset = 0; Offset < Size && !WithInitial;)
+                    WithInitial = Jamo(Decode(Input, Offset));
+            }
+            const auto Token = [&](const char32_t* Chars, int Count, int From, int To, bool Synonym) {
+                char Bytes[12];
+                auto* End = Bytes;
+                for (int I = 0; I < Count; ++I) End = Encode(End, Chars[I]);
+                return Write(Target, Synonym ? FTS5_TOKEN_COLOCATED : 0, Bytes, int(End - Bytes), From, To);
+            };
+            const auto Read = [&](int& Offset) -> Character {
+                if (Offset == Size) return {0, 0, Size};
+                const int Start = Offset;
+                const auto Value = Decode(Input, Offset);
+                return {Value, BoundaryInitial(Value), Start};
+            };
+            int Next = 0;
+            std::array<Character, 3> Window{Read(Next), Read(Next), Read(Next)};
             int Rc = SQLITE_OK;
-            if (!Query && Count >= 2 && Syllable(Text.front())) {
-                const char32_t Start[]{U' ', Initial(Text[0]), Initial(Text[1])};
-                Rc = Token(Start, 3, 0, 2, false);
+            if (!Query && Window[1].offset_ < Size && Syllable(Window[0].value_)) {
+                const char32_t Start[]{U' ', Initial(Window[0].value_), Initial(Window[1].value_)};
+                Rc = Token(Start, 3, 0, Window[2].offset_, false);
             }
-            for (qsizetype I = 0; I < Count && Rc == SQLITE_OK; ++I) {
-                const int Width = int(std::min<qsizetype>(3, Count - I));
-                if (Query && I && Width < 3) break;
-                const auto* Source = Text.data() + I;
-                std::array<char32_t, 3> Cho{};
-                std::transform(Source, Source + Width, Cho.begin(), BoundaryInitial);
-                if (Query) {
-                    Rc = Token(WithInitial ? Cho.data() : Source, Width, I, I + Width, false);
-                    continue;
+            Character Previous;
+            while (Window[0].offset_ < Size && Rc == SQLITE_OK) {
+                const int Width = Window[2].offset_ < Size ? 3 : Window[1].offset_ < Size ? 2 : 1;
+                const int From = Window[0].offset_;
+                if (Query && From && Width < 3) break;
+                const char32_t Cho[]{Window[0].initial_, Window[1].initial_, Window[2].initial_};
+                const auto Original = [&](int End, bool Synonym) {
+                    return Write(Target, Synonym ? FTS5_TOKEN_COLOCATED : 0, Input + From, End - From, From, End);
+                };
+                Rc = WithInitial ? Token(Cho, Width, From, Next, false) : Original(Next, false);
+                if (!Query && Rc == SQLITE_OK) {
+                    if (Window[0].value_ != Cho[0] || (Width >= 2 && Window[1].value_ != Cho[1])
+                        || (Width == 3 && Window[2].value_ != Cho[2]))
+                        Rc = Token(Cho, Width, From, Next, true);
+                    const auto First = Window[0].value_, Second = Window[1].value_;
+                    if (Width == 3 && Rc == SQLITE_OK && (Syllable(First) || Syllable(Second) || Jamo(First) || Jamo(Second))) {
+                        const int End = Window[2].offset_;
+                        Rc = Original(End, true);
+                        if (Rc == SQLITE_OK && (First != Cho[0] || Second != Cho[1])) Rc = Token(Cho, 2, From, End, true);
+                    }
+                    if (Width == 1 && From && Rc == SQLITE_OK && Syllable(First)) {
+                        const char32_t End[]{Initial(Previous.value_), Initial(First), U' '};
+                        Rc = Token(End, 3, Previous.offset_, Size, false);
+                    }
                 }
-                Rc = Token(Source, Width, I, I + Width, false);
-                if (Rc == SQLITE_OK && !std::equal(Source, Source + Width, Cho.begin()))
-                    Rc = Token(Cho.data(), Width, I, I + Width, true);
-                if (Width == 3 && Rc == SQLITE_OK && (Syllable(Source[0]) || Syllable(Source[1]) || Jamo(Source[0]) || Jamo(Source[1]))) {
-                    Rc = Token(Source, 2, I, I + 2, true);
-                    if (Rc == SQLITE_OK && (Source[0] != Cho[0] || Source[1] != Cho[1])) Rc = Token(Cho.data(), 2, I, I + 2, true);
-                }
-            }
-            if (!Query && Rc == SQLITE_OK && Count >= 2 && Syllable(Text.back())) {
-                const char32_t End[]{Initial(Text[Count - 2]), Initial(Text.back()), U' '};
-                Rc = Token(End, 3, Count - 2, Count, false);
+                Previous = Window[0];
+                Window = {Window[1], Window[2], Read(Next)};
             }
             return Rc;
         }

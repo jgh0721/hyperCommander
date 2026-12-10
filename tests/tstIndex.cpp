@@ -15,6 +15,7 @@
 #include "HyperIndexer/query/searchExpression.hpp"
 #include "HyperIndexer/content/contentIndex.hpp"
 #include "HyperIndexer/content/hangulTokenizer.hpp"
+#include "commonLibs/document/epub/epubArchive.hpp"
 #include "UniqueLibs/document/sqlite/sqliteRuntime.hpp"
 #include <QElapsedTimer>
 #include "UniqueLibs/indexSearchWire.hpp"
@@ -740,6 +741,34 @@ private slots:
         QVERIFY(GoodPdf.open(QIODevice::WriteOnly)); QCOMPARE(GoodPdf.write(Pdf), Pdf.size()); GoodPdf.close();
         QFile Broken(Source.filePath("damaged.pdf"));
         QVERIFY(Broken.open(QIODevice::WriteOnly)); Broken.write("%PDF-1.4 invalid"); Broken.close();
+        hc::document::epub::detail::StoredZipWriter Book({});
+        Book.Add("mimetype", "application/epub+zip");
+        Book.Add("META-INF/container.xml", "<container xmlns='urn:oasis:names:tc:opendocument:xmlns:container' version='1.0'>"
+            "<rootfiles><rootfile full-path='book.opf' media-type='application/oebps-package+xml'/></rootfiles></container>");
+        Book.Add("book.opf", "<package xmlns='http://www.idpf.org/2007/opf' version='3.0' unique-identifier='id'>"
+            "<metadata xmlns:dc='http://purl.org/dc/elements/1.1/'><dc:identifier id='id'>urn:uuid:fixture</dc:identifier>"
+            "<dc:title>Book fixture</dc:title><dc:language>ko</dc:language><meta property='dcterms:modified'>2026-12-10T00:00:00Z</meta></metadata>"
+            "<manifest><item id='nav' href='nav.xhtml' media-type='application/xhtml+xml' properties='nav'/>"
+            "<item id='chapter' href='chapter.xhtml' media-type='application/xhtml+xml'/></manifest>"
+            "<spine><itemref idref='chapter'/></spine></package>");
+        Book.Add("nav.xhtml", "<html xmlns='http://www.w3.org/1999/xhtml' xmlns:epub='http://www.idpf.org/2007/ops'>"
+            "<head><title>Contents</title></head><body><nav epub:type='toc'><ol><li><a href='chapter.xhtml'>tocmarker</a></li></ol></nav></body></html>");
+        Book.Add("chapter.xhtml", QStringLiteral("<html xmlns='http://www.w3.org/1999/xhtml'><head><title>headmarker</title></head>"
+            "<body><h1>푸른별 <em>여행기</em></h1><p>첫 장</p></body></html>").toUtf8());
+        const auto BookBytes = Book.Finish();
+        QFile Epub(Source.filePath("valid.epub"));
+        QVERIFY(Epub.open(QIODevice::WriteOnly)); QCOMPARE(Epub.write(BookBytes), BookBytes.size()); Epub.close();
+        QFile Fb2(Source.filePath("valid.fb2"));
+        QVERIFY(Fb2.open(QIODevice::WriteOnly));
+        Fb2.write(QStringLiteral("<?xml version='1.0' encoding='utf-8'?><FictionBook xmlns='http://www.gribuser.ru/xml/fictionbook/2.0'>"
+            "<description><title-info><book-title>descriptiveonly</book-title></title-info></description>"
+            "<body><section><p>달빛 <emphasis>이야기</emphasis></p><p>stellar 🌓 orbit</p></section></body>"
+            "<binary id='payload'>attachmentonly</binary></FictionBook>").toUtf8());
+        Fb2.close();
+        QFile BrokenBook(Source.filePath("broken.fb2"));
+        QVERIFY(BrokenBook.open(QIODevice::WriteOnly));
+        BrokenBook.write("<!DOCTYPE FictionBook [<!ENTITY bad 'forbiddenmarker'>]><FictionBook><body><p>&bad;</p></body></FictionBook>");
+        BrokenBook.close();
         ContentIndex Index(Data.path(), Options);
         Index.Refresh();
         QTRY_COMPARE_WITH_TIMEOUT(Index.Status()["state"].toString(), QString("ready"), 10000);
@@ -750,6 +779,14 @@ private slots:
         };
         QCOMPARE(Count("연필"), 1);
         QCOMPARE(Count("pencilcase"), 1);
+        QCOMPARE(Count("푸른별 여행기"), 1);
+        QCOMPARE(Count("tocmarker"), 0);
+        QCOMPARE(Count("headmarker"), 0);
+        QCOMPARE(Count("달빛 이야기"), 1);
+        QCOMPARE(Count("🌓 orbit"), 1);
+        QCOMPARE(Count("attachmentonly"), 0);
+        QCOMPARE(Count("descriptiveonly"), 0);
+        QCOMPARE(Count("forbiddenmarker"), 0);
         QCOMPARE(Count("startwith:ㅂㄱ"), 1);
         QCOMPARE(Count("endwith:ㄱㅅ"), 1);
         QCOMPARE(Count("endwith:ㅂㄱ"), 0);
@@ -757,15 +794,87 @@ private slots:
         QCOMPARE(Count("ㅂㄱㅅ"), 1);
         QCOMPARE(Count("보ㄱ서"), 1);
         QCOMPARE(Count("비ㄱ서"), 0);
+        const auto SourceName = Text.fileName();
+        const auto DestinationName = Source.filePath("renamed.txt");
+        const auto FileTime = [](const QString& Path) {
+            return quint64(QFileInfo(Path).lastModified().toMSecsSinceEpoch() + 11644473600000LL) * 10000;
+        };
+        const auto SourceTime = FileTime(SourceName);
+        QVERIFY(Text.rename(DestinationName));
+        Index.Changed({}, {{SourceName, DestinationName, quint64(Text.size()), SourceTime, FileTime(DestinationName)}});
+        const SearchRequest Renamed{"보고", "content", Source.path(), 0, 10};
+        QTRY_VERIFY_WITH_TIMEOUT([&] {
+            const auto Page = Index.Search(Renamed, Cancel);
+            return Page && Page->rows_.size() == 1 && Page->rows_.front().path_ == DestinationName;
+        }(), 10000);
+        const QFileInfo BeforeEdit(Text.fileName());
+        const auto OriginalSize = BeforeEdit.size();
+        const auto OriginalModified = BeforeEdit.lastModified();
         QVERIFY(Text.open(QIODevice::WriteOnly | QIODevice::Truncate));
-        Text.write(QStringLiteral("새로운 문서").toUtf8());
+        QCOMPARE(Text.write(QStringLiteral("신규 문서를 작성").toUtf8()), OriginalSize);
+        QVERIFY(Text.flush());
+        QVERIFY(Text.setFileTime(OriginalModified, QFileDevice::FileModificationTime));
         Text.close();
+        QCOMPARE(FileTime(Text.fileName()), quint64(OriginalModified.toMSecsSinceEpoch() + 11644473600000LL) * 10000);
+        QCOMPARE(Text.size(), OriginalSize);
         Index.Changed({Text.fileName()});
         QTRY_COMPARE_WITH_TIMEOUT(Count("문서"), 1, 10000);
         QCOMPARE(Count("보고"), 0);
         QVERIFY(Text.remove());
         Index.Changed({Text.fileName()});
         QTRY_COMPARE_WITH_TIMEOUT(Count("문서"), 0, 10000);
+    }
+
+    void contentRebuildAndSchemaUpgrade()
+    {
+        using namespace hc::index;
+        QTemporaryDir Source(QDir::current().filePath("hc-content-rebuild-XXXXXX")), Data;
+        QVERIFY(Source.isValid() && Data.isValid());
+        const auto Path = Data.filePath("content.db");
+        QVERIFY(hc::sqlite::Runtime::Load());
+        sqlite3* Legacy = nullptr;
+        QCOMPARE(sqlite3_open_v2(Path.toUtf8(), &Legacy, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, nullptr), SQLITE_OK);
+        QVERIFY(RegisterHangulTokenizer(Legacy));
+        QCOMPARE(sqlite3_exec(Legacy, "CREATE TABLE docs(id INTEGER PRIMARY KEY,path TEXT NOT NULL UNIQUE,mtime INTEGER NOT NULL,size INTEGER NOT NULL);"
+            "CREATE VIRTUAL TABLE terms USING fts5(body,tokenize='hcko1');", nullptr, nullptr, nullptr), SQLITE_OK);
+        QCOMPARE(sqlite3_close_v2(Legacy), SQLITE_OK);
+        QFile Text(Source.filePath("report.txt"));
+        QVERIFY(Text.open(QIODevice::WriteOnly)); Text.write("retained exact phrase"); Text.close();
+
+        auto Options = DefaultIndexerConfig()["content"].toObject();
+        Options["roots"] = QJsonArray{Source.path()};
+        ContentIndex Index(Data.path(), Options);
+        Index.Refresh();
+        QTRY_COMPARE_WITH_TIMEOUT(Index.Status()["state"].toString(), QString("ready"), 10000);
+        QVERIFY(!QFileInfo::exists(Path + ".build"));
+        const auto HasDocSize = [&](int Expected) {
+            sqlite3* Db = nullptr;
+            QCOMPARE(sqlite3_open_v2(Path.toUtf8(), &Db, SQLITE_OPEN_READONLY, nullptr), SQLITE_OK);
+            const auto Close = qScopeGuard([&] { sqlite3_close_v2(Db); });
+            sqlite3_stmt* Schema = nullptr;
+            QCOMPARE(sqlite3_prepare_v2(Db, "SELECT count(*) FROM sqlite_schema WHERE name='terms_docsize'", -1, &Schema, nullptr), SQLITE_OK);
+            const auto Finish = qScopeGuard([&] { sqlite3_finalize(Schema); });
+            QCOMPARE(sqlite3_step(Schema), SQLITE_ROW);
+            QCOMPARE(sqlite3_column_int(Schema, 0), Expected);
+        };
+        HasDocSize(1);
+        const std::atomic_bool Cancel{false};
+        const SearchRequest Query{"exact phrase", "content", Source.path(), 0, 10};
+        auto Original = Index.Search(Query, Cancel);
+        QVERIFY(Original && Original->total_ == 1);
+        Index.Refresh(true);
+        QTRY_VERIFY_WITH_TIMEOUT([&] {
+            const auto Page = Index.Search(Query, Cancel);
+            return Page && Page->total_ == 1 && Page->revision_ != Original->revision_;
+        }(), 10000);
+        HasDocSize(0);
+        QVERIFY(!QFileInfo::exists(Path + ".build"));
+        QVERIFY(Text.remove());
+        Index.Refresh();
+        QTRY_VERIFY_WITH_TIMEOUT([&] {
+            const auto Page = Index.Search(Query, Cancel);
+            return Page && Page->total_ == 0;
+        }(), 10000);
     }
 
     void contentScope()

@@ -2,13 +2,14 @@
 #include "UniqueLibs/indexSearchWire.hpp"
 #include <QJsonObject>
 #include <QThreadPool>
-#include <QSet>
+#include <QHash>
 #include <atomic>
 #include <mutex>
+#include <shared_mutex>
 #include <functional>
 #include <vector>
 
-struct sqlite3;
+class QFileInfo;
 namespace hc::index
 {
     class ContentSnapshot
@@ -22,13 +23,20 @@ namespace hc::index
         SearchPage Page(quint32 Offset, quint32 Limit) const;
     };
 
+    struct ContentRelocation
+    {
+        QString from_, to_;
+        quint64 size_, previousModified_, modified_;
+    };
+
     class ContentIndex
     {
     public:
         ContentIndex(const QString& Data, const QJsonObject& Config, const QStringList& IndexedRoots = {});
         ~ContentIndex();
+        void Stop();
         void Refresh(bool Rebuild = false);
-        void Changed(const QStringList& Paths);
+        void Changed(const QStringList& Paths, const QList<ContentRelocation>& Relocations = {});
         std::optional<SearchPage> Search(const SearchRequest& Request, const std::atomic_bool& Cancel) const;
         std::optional<ContentSnapshot> Snapshot(const SearchRequest& Request, const std::atomic_bool& Cancel) const;
         QJsonObject Status() const;
@@ -37,17 +45,22 @@ namespace hc::index
             const std::function<bool(const QString&, QByteArrayView, quint64, quint64)>& Append) const;
         void schedule();
         void work();
-        bool update(sqlite3* Db, const QString& Path, bool Force);
-        bool scan(sqlite3* Db, bool Rebuild);
+        struct Writer;
+        bool update(Writer& Db, const QFileInfo& Info, bool Force);
+        bool relocate(Writer& Db, const ContentRelocation& Change);
+        bool scan(Writer& Db, bool Fresh, bool UpgradeBooks = false);
+        bool rebuild();
         bool includes(const QString& Path) const;
         QString dbPath_, data_;
-        QStringList roots_, excluded_;
+        QStringList roots_, excludedPaths_, excludedNames_;
         bool documents_ = false, text_ = true;
         qint64 maxBytes_ = 0;
         QThreadPool pool_;
         mutable std::mutex mutex_;
-        QSet<QString> paths_;
-        bool refresh_ = false, rebuild_ = false, running_ = false;
+        mutable std::shared_mutex databaseMutex_;
+        QHash<QString, bool> paths_;
+        QList<ContentRelocation> relocations_;
+        bool refresh_ = false, rebuild_ = false, running_ = false, cleanupStage_ = true;
         std::atomic_bool stop_ = false, ready_ = false, failed_ = false;
         std::atomic<qint64> documentsCount_ = 0, updatedMs_ = 0;
         std::atomic<quint64> revision_ = 1;

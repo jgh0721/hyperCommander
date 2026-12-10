@@ -1,6 +1,8 @@
 ﻿#include "stdafx.h"
 #include "extract.hpp"
 #include "commonLibs/win/restrictedEnvironment.hpp"
+#include "commonLibs/document/epub/epubArchive.hpp"
+#include <QJsonArray>
 #include <QBuffer>
 #include <QElapsedTimer>
 #include <QScopeGuard>
@@ -13,6 +15,7 @@
 #include <wrl/client.h>
 #include <fpdfview.h>
 #include <fpdf_text.h>
+#include <iterator>
 #include <vector>
 
 namespace hc::index
@@ -59,6 +62,70 @@ namespace hc::index
                     if (Text.size() > MaxOutput / 2) return {};
                 }
                 if (Xml.hasError()) return {};
+            }
+            return Text.trimmed();
+        }
+
+        bool ReadBookText(const QByteArray& Bytes, bool Epub, QString& Text)
+        {
+            using namespace document::epub::detail;
+            XhtmlEntities Entities;
+            QXmlStreamReader Xml(Bytes);
+            if (Epub) Xml.setEntityResolver(&Entities);
+            while (!Xml.atEnd() && !Xml.isStartElement()) {
+                Xml.readNext();
+                if (Xml.isDTD()) {
+                    if (!Epub || !PassiveDoctype(Xml)) return false;
+                    Entities.enabled_ = true;
+                }
+            }
+            if (!Xml.isStartElement() || Xml.name() != (Epub ? u"html" : u"FictionBook")) return false;
+            int Depth = 1, Body = 0, Skip = 0;
+            bool FoundBody = false;
+            while (!Xml.atEnd()) {
+                Xml.readNext();
+                if (Xml.isDTD()) return false;
+                if (Xml.isStartElement()) {
+                    ++Depth;
+                    const auto Name = Xml.name();
+                    if (Depth == 2 && Name == u"body") {
+                        Body = Depth;
+                        FoundBody = true;
+                    }
+                    if (!Body || Skip) continue;
+                    if (Name == u"script" || Name == u"style") Skip = Depth;
+                    if (Name == u"br") Text += u'\n';
+                } else if (Xml.isEndElement()) {
+                    if (Body && !Skip) {
+                        const auto Name = Xml.name();
+                        if (Name == u"p" || Name == u"div" || Name == u"section" || Name == u"title" || Name == u"li"
+                            || Name == u"v" || Name == u"stanza" || Name == u"td" || Name == u"th"
+                            || Name == u"h1" || Name == u"h2" || Name == u"h3" || Name == u"h4" || Name == u"h5" || Name == u"h6")
+                            Text += u'\n';
+                    }
+                    if (Depth == Body) { Text += u'\n'; Body = 0; }
+                    if (Depth == Skip) Skip = 0;
+                    --Depth;
+                } else if (Body && !Skip && Xml.isCharacters()) {
+                    Text += Xml.text();
+                }
+                if (Text.size() > MaxOutput / 2) return false;
+            }
+            return FoundBody && !Xml.hasError();
+        }
+
+        QString BookBody(const QByteArray& Bytes, bool Epub)
+        {
+            QString Text;
+            if (!Epub) return ReadBookText(Bytes, false, Text) ? Text.trimmed() : QString{};
+            const auto Book = document::epub::PublicationSession::Open(Bytes);
+            const auto Index = Book->Index();
+            if (!Index) return {};
+            qint64 Total = 0;
+            for (const auto& Item : Index.publication_["spine"].toArray()) {
+                const auto Resource = Book->ReadValidatedResource(Item.toObject()["path"].toString());
+                if (!Resource || Resource.bytes_.size() > MaxInput || (Total += Resource.bytes_.size()) > 4ull * MaxInput
+                    || !ReadBookText(Resource.bytes_, true, Text)) return {};
             }
             return Text.trimmed();
         }
@@ -128,7 +195,10 @@ namespace hc::index
 
     bool DocumentFormat(const QString& Extension)
     {
-        return QStringList{"docx","xlsx","pptx","hwpx","hwp","doc","xls","ppt","pdf"}.contains(Extension);
+        static constexpr QStringView Formats[]{
+            u"docx", u"xlsx", u"pptx", u"hwpx", u"hwp", u"doc", u"xls", u"ppt", u"pdf", u"epub", u"fb2"
+        };
+        return std::find(std::begin(Formats), std::end(Formats), Extension) != std::end(Formats);
     }
 
     int RunExtract(quintptr Section, quint32 InputSize, const QString& Extension)
@@ -140,6 +210,7 @@ namespace hc::index
         const auto Unmap = qScopeGuard([&] { UnmapViewOfFile(Data); });
         const auto Bytes = QByteArray::fromRawData(Data + sizeof(DWORD), InputSize);
         const auto Text = Extension == "pdf" ? PdfBody(Bytes)
+            : Extension == "epub" || Extension == "fb2" ? BookBody(Bytes, Extension == "epub")
             : Extension.endsWith('x') ? XmlBody(Bytes, Extension) : FilterBody(Bytes, Extension);
         const auto Utf8 = Text.toUtf8();
         if (Utf8.isEmpty() || Utf8.size() > MaxOutput) return 4;

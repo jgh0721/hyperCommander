@@ -282,8 +282,8 @@ Do you understand the risk and want to register the service from this folder?</t
             <translation>Text and code    txt, md, rst, cpp, h, py, json, xml …</translation>
         </message>
         <message>
-            <source>Office · PDF · HWP    별도 추출 프로세스에서 읽기</source>
-            <translation>Office, PDF and HWP    Read in a separate extraction process</translation>
+            <source>Office · PDF · HWP · EPUB · FB2    별도 추출 프로세스에서 읽기</source>
+            <translation>Office, PDF, HWP, EPUB and FB2    Read in a separate extraction process</translation>
         </message>
         <message>
             <source>최대 파일 크기</source>
