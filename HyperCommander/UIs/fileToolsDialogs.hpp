@@ -9,7 +9,7 @@
 #include <functional>
 #include "commonLibs/storage/entryIndex.hpp"
 #include "commonLibs/operations/archiveOperation.hpp"
-namespace fm::ui { class RenameComparisonView; class SegmentedControl; class MaskEdit; class RenamePlanView; class TokenPalette; }
+namespace fm::ui { class RenameComparisonView; class SegmentedControl; class MaskEdit; class RenamePlanView; class RenameStepStrip; class TokenPalette; }
 namespace hc::ui {
 class NewFileDialog final : public DialogShell {
 public:
@@ -81,6 +81,7 @@ private:
     void setupTabOrder();
     void moveZone(int Delta);
     void updateLayout();
+    void fitDefaultSize();
     void setControlsEnabled(bool Enabled);
     void applySelectionOrder();
     void computeStemLengths();
@@ -136,6 +137,7 @@ private:
     QComboBox *preset_, *dateSource_, *counterOrder_, *conflict_;
     QSpinBox *start_, *step_, *digits_, *dateOffset_;
     QWidget *controls_, *maskRow_, *rulesPanel_, *previewPanel_, *tokenPanel_;
+    fm::ui::RenameStepStrip* applyOrder_ = nullptr;
     QBoxLayout* columns_;
     QLabel *description_, *presetState_;
     QPushButton *fix_, *recent_, *nextError_, *orderButton_, *nameList_, *presetMenu_, *tokenToggle_, *historyButton_;
@@ -158,6 +160,8 @@ private:
     bool metadataLoading_ = false, exifUsed_ = false;
     bool scanStarted_ = false, scanFailed_ = false, planReady_ = false, finished_ = false;
     bool tokenForced_ = false, tokenHidden_ = false;
+    // The size saved under the current key is the user's; otherwise the first show grows the window to its default.
+    bool geometryRestored_ = false, defaultSized_ = false;
     QTimer* previewTimer_;
     bool ready_ = false, busy_ = false, undone_ = false, allowExecute_ = true, applying_ = false;
 };

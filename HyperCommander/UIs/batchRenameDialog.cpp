@@ -12,9 +12,11 @@
 /// 외부 라이브러리
 #include <fmstyle/ThemeManager.h>
 #include <fmwidgets/Button.h>
+#include <fmwidgets/Card.h>
 #include <fmwidgets/MaskEdit.h>
 #include <fmwidgets/OffsetSpinBox.h>
 #include <fmwidgets/RenamePlanView.h>
+#include <fmwidgets/RenameSteps.h>
 #include <fmwidgets/TokenPalette.h>
 #include <fmwidgets/SegmentedControl.h>
 #include <fmwidgets/WrapLayout.h>
@@ -25,6 +27,7 @@
 #include <QEventLoop>
 #include <QScopedValueRollback>
 #include <QScrollArea>
+#include <QScrollBar>
 #include <QDialogButtonBox>
 #include <QFileDialog>
 #include <QInputDialog>
@@ -79,10 +82,15 @@ const QList<MaskEdit::Completion>& Completions(bool Find) {
     return Find ? ForFind : Mask;
 }
 
-void RestoreToolGeometry(QDialog* Dialog, const QString& Key) {
+bool RestoreToolGeometry(QDialog* Dialog, const QString& Key) {
     const auto Stored = settings::AppSettings().Read(settings::Section::Options).toObject()[Key].toString();
-    if (!Stored.isEmpty()) Dialog->restoreGeometry(QByteArray::fromBase64(Stored.toLatin1()));
+    return !Stored.isEmpty() && Dialog->restoreGeometry(QByteArray::fromBase64(Stored.toLatin1()));
 }
+// Sizes saved before the default size was measured (1150 × 820 era) keep only their place: the window grows once to the
+// default and is saved under the current key from then on.
+constexpr auto GeometryKey = "batchRenameGeometry2";
+constexpr auto LegacyGeometryKey = "batchRenameGeometry";
+constexpr int RulesWidth = 300, TokensWidth = 262;     // rules: the floor; the cards' own minimum may widen it
 void SaveToolGeometry(QDialog* Dialog, const QString& Key) {
     auto& Store = settings::AppSettings(); if (Store.Editing()) return;
     auto Options = Store.Read(settings::Section::Options).toObject(); Options[Key] = QString::fromLatin1(Dialog->saveGeometry().toBase64()); Store.Put(settings::Section::Options, Options);
@@ -164,7 +172,8 @@ BatchRenameDialog::BatchRenameDialog(const QStringList& Paths, bool Supported, Q
     const bool InArchive = archive_.has_value();
     setObjectName("hc.batchRename"); resize(1150, 820);
     SetSummary(tr("%1개 · %2").arg(Selection ? Selection->Count() : Paths.size()).arg(Paths.isEmpty() ? QString() : QDir::toNativeSeparators(QFileInfo(Paths.first()).absolutePath())));
-    RestoreToolGeometry(this, "batchRenameGeometry");
+    geometryRestored_ = RestoreToolGeometry(this, GeometryKey);
+    if (!geometryRestored_) RestoreToolGeometry(this, LegacyGeometryKey);
     previewTimer_ = new QTimer(this); previewTimer_->setSingleShot(true); previewTimer_->setInterval(80);
     controls_ = new QWidget(this); auto* Layout = new QVBoxLayout(controls_); Layout->setContentsMargins(0, 0, 0, 0); Layout->setSpacing(8);
     BodyLayout()->setSpacing(6); BodyLayout()->addWidget(controls_, 1);
@@ -177,7 +186,7 @@ BatchRenameDialog::BatchRenameDialog(const QStringList& Paths, bool Supported, Q
     Note->setWordWrap(true); Note->setObjectName("hc.rename.note"); BodyLayout()->addWidget(Note);
     buildFooter(); buildHeader();
     for (auto* Button : {undoButton_, redoButton_, historyButton_}) Button->setVisible(!InArchive);
-    AcceptButton()->setText(tr("이름 바꾸기(&S)")); CancelButton()->setText(tr("닫기")); SetAcceptEnabled(false);
+    AcceptButton()->setText(tr("이름 바꾸기(&S)")); CancelButton()->setText(tr("닫기(&C)")); SetAcceptEnabled(false);
     setControlsEnabled(false);
     setupTabOrder();
     const auto Shortcut = [this](const QKeySequence& Key, auto Slot) { auto* S = new QShortcut(Key, this); S->setContext(Qt::WindowShortcut); connect(S, &QShortcut::activated, this, Slot); };
@@ -340,7 +349,13 @@ void BatchRenameDialog::buildMaskRow() {
     auto* ExtensionLabel = new QLabel(tr("확장자(&E)"), maskRow_); ExtensionLabel->setBuddy(extension_);
     recent_ = new fm::ui::Button(tr("최근 ▾"), maskRow_); recent_->setObjectName("hc.rename.recent"); recent_->setAutoDefault(false);
     recent_->setToolTip(tr("최근에 쓴 마스크 (마스크 칸에서 Ctrl+↑ · Ctrl+↓)"));
-    Grid->addWidget(MaskLabel, 0, 0); Grid->addWidget(ExtensionLabel, 0, 1);
+    // The apply order sits beside the mask label, on its line and vertically centred; steps 2 and 3 are the rule cards' badges.
+    applyOrder_ = new fm::ui::RenameStepStrip(maskRow_); applyOrder_->setObjectName("hc.rename.applyOrder"); applyOrder_->setLead(tr("적용 순서"));
+    applyOrder_->setSteps({{QStringLiteral("1"), tr("마스크")}, {QStringLiteral("2"), tr("찾기·바꾸기")}, {QStringLiteral("3"), tr("대소문자")},
+                           {QStringLiteral("✎"), tr("직접 입력·붙이기"), true}});
+    auto* MaskHead = new QHBoxLayout; MaskHead->setSpacing(12);
+    MaskHead->addWidget(MaskLabel, 0, Qt::AlignVCenter); MaskHead->addWidget(applyOrder_, 0, Qt::AlignVCenter); MaskHead->addStretch(1);
+    Grid->addLayout(MaskHead, 0, 0); Grid->addWidget(ExtensionLabel, 0, 1, Qt::AlignVCenter);
     Grid->addWidget(mask_, 1, 0); Grid->addWidget(extension_, 1, 1); Grid->addWidget(recent_, 1, 2);
     Grid->setColumnStretch(0, 4); Grid->setColumnStretch(1, 1);
     auto* Line = new QHBoxLayout; Line->setSpacing(6);
@@ -371,29 +386,40 @@ void BatchRenameDialog::buildRules() {
     Scroll->setFocusPolicy(Qt::NoFocus); Scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     rulesPanel_ = Scroll;
     auto* Panel = new QWidget(Scroll); Panel->setObjectName("hc.rename.rules"); Scroll->setWidget(Panel);
-    auto* V = new QVBoxLayout(Panel); V->setContentsMargins(0, 0, 8, 0); V->setSpacing(6);
-    const auto Title = [&](const QString& Text) { auto* Label = new QLabel(Text, Panel); QFont Bold = Label->font(); Bold.setBold(true); Label->setFont(Bold); V->addWidget(Label); return Label; };
-    auto* Order = new QLabel(tr("적용 순서: ① 마스크 → ② 찾기·바꾸기 → ③ 대소문자 → 직접 입력·붙이기"), Panel); Order->setWordWrap(true); Order->setObjectName("hc.rename.applyOrder"); V->addWidget(Order);
-    Title(tr("② 찾기 · 바꾸기"));
-    auto* Search = new QFormLayout; Search->setRowWrapPolicy(QFormLayout::WrapLongRows); V->addLayout(Search);
+    auto* V = new QVBoxLayout(Panel); V->setContentsMargins(0, 0, 8, 0); V->setSpacing(8);
+    // Four cards keep the groups apart: the apply steps carry the number of the strip beside the mask in front of the
+    // title, the token settings a chip in the token's own colour after it. The cards share one label column.
+    using fm::ui::RenameBadge; using fm::ui::RenameTone;
+    const int LabelWidth = qMax(fontMetrics().horizontalAdvance(tr("바꾸기(R)")), fontMetrics().horizontalAdvance(tr("자릿수(D)"))) + 4;
+    const auto Card = [&](const QString& Title, const char* Object, RenameBadge* Badge, const QString& Meta) {
+        auto* Box = new fm::ui::Card(Title, Panel); Box->setObjectName(Object); Box->setCompact(true); Box->setMeta(Meta);
+        if (Badge->kind() == RenameBadge::Kind::Token) Box->setTitleWidget(Badge); else Box->setLeadingWidget(Badge);
+        auto* Grid = new QGridLayout(Box); Grid->setContentsMargins(10, 8, 10, 8); Grid->setHorizontalSpacing(8); Grid->setVerticalSpacing(6);
+        Grid->setColumnMinimumWidth(0, LabelWidth); V->addWidget(Box);
+        return Grid;
+    };
+    const auto Label = [&](const QString& Text, QWidget* Buddy) { auto* Name = new QLabel(Text, Panel); Name->setBuddy(Buddy); return Name; };
+    auto* Search = Card(tr("찾기 · 바꾸기"), "hc.rename.searchCard", new RenameBadge(RenameBadge::Kind::Step, QStringLiteral("2")), tr("적용 2단계"));
     find_ = new MaskEdit(Panel); find_->setObjectName("hc.rename.find");
     replace_ = new MaskEdit(Panel); replace_->setObjectName("hc.rename.replace");
     find_->setAccessibleName(tr("찾기")); replace_->setAccessibleName(tr("바꾸기"));
-    Search->addRow(tr("찾기(&F)"), find_); Search->addRow(tr("바꾸기(&R)"), replace_);
-    auto* Flags = new QGridLayout; Flags->setHorizontalSpacing(8); V->addLayout(Flags);
+    Search->addWidget(Label(tr("찾기(&F)"), find_), 0, 0); Search->addWidget(find_, 0, 1);
+    Search->addWidget(Label(tr("바꾸기(&R)"), replace_), 1, 0); Search->addWidget(replace_, 1, 1);
+    auto* Flags = new QGridLayout; Flags->setHorizontalSpacing(8); Flags->setVerticalSpacing(6); Flags->setColumnStretch(0, 1); Flags->setColumnStretch(1, 1);
+    Search->addLayout(Flags, 2, 0, 1, 2);
     regex_ = new QCheckBox(tr("정규식(&X)"), Panel); regex_->setObjectName("hc.rename.regex");
     sensitive_ = new QCheckBox(tr("대소문자 구분(&A)"), Panel); sensitive_->setObjectName("hc.rename.sensitive");
     includeExtension_ = new QCheckBox(tr("확장자 포함(&I)"), Panel); includeExtension_->setObjectName("hc.rename.includeExtension");
     firstOnly_ = new QCheckBox(tr("첫 번째만(&1)"), Panel); firstOnly_->setObjectName("hc.rename.firstOnly");
     Flags->addWidget(regex_, 0, 0); Flags->addWidget(sensitive_, 0, 1); Flags->addWidget(includeExtension_, 1, 0); Flags->addWidget(firstOnly_, 1, 1);
-    Title(tr("③ 대소문자"));
-    auto* Cases = new QFormLayout; Cases->setRowWrapPolicy(QFormLayout::WrapLongRows); V->addLayout(Cases);
+    auto* Cases = Card(tr("대소문자"), "hc.rename.caseCard", new RenameBadge(RenameBadge::Kind::Step, QStringLiteral("3")), tr("적용 3단계"));
     nameCase_ = new fm::ui::SegmentedControl({tr("그대로"), tr("소문자"), tr("대문자"), tr("단어 첫 글자")}, Panel); nameCase_->setObjectName("hc.rename.nameCase");
     extensionCase_ = new fm::ui::SegmentedControl({tr("그대로"), tr("소문자"), tr("대문자")}, Panel); extensionCase_->setObjectName("hc.rename.extensionCase");
     for (auto* Control : {nameCase_, extensionCase_}) { Control->setSegmentSize(fm::ui::SegmentedControl::Small); Control->setExpanding(true); Control->setCurrentIndex(0); Control->setSingleTabStop(true); }
-    Cases->addRow(tr("이름"), nameCase_); Cases->addRow(tr("확장자"), extensionCase_);
-    Title(tr("번호 [C]"));
-    auto* Counter = new QFormLayout; Counter->setRowWrapPolicy(QFormLayout::WrapLongRows); V->addLayout(Counter);
+    Cases->addWidget(new QLabel(tr("이름"), Panel), 0, 0); Cases->addWidget(nameCase_, 0, 1);
+    Cases->addWidget(new QLabel(tr("확장자"), Panel), 1, 0); Cases->addWidget(extensionCase_, 1, 1);
+    // Start · step and digits · order share a line each, so the four cards fit the default height without scrolling.
+    auto* Counter = Card(tr("번호"), "hc.rename.counterCard", new RenameBadge(QStringLiteral("[C]"), RenameTone::Counter), tr("토큰 설정"));
     start_ = new QSpinBox(Panel); step_ = new QSpinBox(Panel); digits_ = new QSpinBox(Panel);
     start_->setRange(0, 100000000); step_->setRange(0, 100000); digits_->setRange(0, 12); digits_->setSpecialValueText(tr("자동"));
     start_->setValue(hc::defaults::DefaultValue("rename/start").toInt()); step_->setValue(hc::defaults::DefaultValue("rename/step").toInt()); digits_->setValue(hc::defaults::DefaultValue("rename/digits").toInt());
@@ -401,11 +427,15 @@ void BatchRenameDialog::buildRules() {
     counterOrder_ = new QComboBox(Panel); counterOrder_->setObjectName("hc.rename.counterOrder"); counterOrder_->addItems(OrderNames());
     counterOrder_->setCurrentIndex(hc::defaults::DefaultValue("rename/counterOrder").toInt());
     counterOrder_->setToolTip(tr("[C] 번호를 매기는 순서. 기본은 파일 패널에서 고른 순서입니다."));
+    // The order combo keeps its longest item whole (the column widens for it); the spin boxes take what is left.
+    counterOrder_->setSizeAdjustPolicy(QComboBox::AdjustToContents); counterOrder_->setMinimumWidth(counterOrder_->sizeHint().width());
+    // The spin boxes' hints follow their ranges (nine digits); the columns share the card's width instead.
+    for (QSpinBox* Field : {start_, step_, digits_}) { Field->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed); Field->setMinimumWidth(56); }
     pairs_ = new QCheckBox(tr("확장자만 다른 파일은 같은 번호(&J)"), Panel); pairs_->setObjectName("hc.rename.pairs"); pairs_->setChecked(hc::defaults::DefaultValue("rename/pairs").toBool());
-    Counter->addRow(tr("시작(&B)"), start_); Counter->addRow(tr("증가(&G)"), step_); Counter->addRow(tr("자릿수(&D)"), digits_); Counter->addRow(tr("순서(&O)"), counterOrder_);
-    V->addWidget(pairs_);
-    Title(tr("날짜"));
-    auto* Dates = new QFormLayout; Dates->setRowWrapPolicy(QFormLayout::WrapLongRows); V->addLayout(Dates);
+    Counter->addWidget(Label(tr("시작(&B)"), start_), 0, 0); Counter->addWidget(start_, 0, 1); Counter->addWidget(Label(tr("증가(&G)"), step_), 0, 2); Counter->addWidget(step_, 0, 3);
+    Counter->addWidget(Label(tr("자릿수(&D)"), digits_), 1, 0); Counter->addWidget(digits_, 1, 1); Counter->addWidget(Label(tr("순서(&O)"), counterOrder_), 1, 2); Counter->addWidget(counterOrder_, 1, 3);
+    Counter->addWidget(pairs_, 2, 0, 1, 4); Counter->setColumnStretch(1, 1); Counter->setColumnStretch(3, 1);
+    auto* Dates = Card(tr("날짜 · 시간"), "hc.rename.dateCard", new RenameBadge(QStringLiteral("[Y] [M] [D] [date]"), RenameTone::Date), tr("토큰 설정"));
     dateSource_ = new QComboBox(Panel); dateSource_->setObjectName("hc.rename.dateSource"); dateSource_->addItem(tr("수정한 날짜"));
     if (!archive_) { dateSource_->addItem(tr("촬영한 날짜(EXIF · JPEG/TIFF)")); dateSource_->addItem(tr("만든 날짜")); }
     dateSource_->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon); dateSource_->setMinimumContentsLength(10);
@@ -413,7 +443,10 @@ void BatchRenameDialog::buildRules() {
     dateFallback_->setChecked(hc::defaults::DefaultValue("rename/dateFallback").toBool()); dateFallback_->setEnabled(false);
     dateOffset_ = new fm::ui::OffsetSpinBox(Panel); dateOffset_->setObjectName("hc.rename.dateOffset");
     date_ = new QLineEdit(hc::defaults::DefaultValue("rename/date").toString(), Panel); date_->setObjectName("hc.rename.date");
-    Dates->addRow(tr("기준(&T)"), dateSource_); Dates->addRow(dateFallback_); Dates->addRow(tr("보정(&Z)"), dateOffset_); Dates->addRow(tr("[date] 형식(&W)"), date_);
+    Dates->addWidget(Label(tr("기준(&T)"), dateSource_), 0, 0); Dates->addWidget(dateSource_, 0, 1);
+    Dates->addWidget(dateFallback_, 1, 0, 1, 2);
+    Dates->addWidget(Label(tr("보정(&Z)"), dateOffset_), 2, 0); Dates->addWidget(dateOffset_, 2, 1);
+    Dates->addWidget(Label(tr("[date] 형식(&W)"), date_), 3, 0); Dates->addWidget(date_, 3, 1);
     V->addStretch();
     columns_->addWidget(rulesPanel_);
     // The fields only paint; each edit is compiled here and its spans handed back.
@@ -694,8 +727,16 @@ void BatchRenameDialog::updateLayout() {
     const int Width = width(); const bool Narrow = Width < 760;
     columns_->setDirection(Narrow ? QBoxLayout::TopToBottom : QBoxLayout::LeftToRight);
     if (Narrow) { rulesPanel_->setMinimumWidth(0); rulesPanel_->setMaximumWidth(QWIDGETSIZE_MAX); rulesPanel_->setMaximumHeight(240); tokenPanel_->setMinimumWidth(0); tokenPanel_->setMaximumWidth(QWIDGETSIZE_MAX); tokenPanel_->setMaximumHeight(300); }
-    else { rulesPanel_->setFixedWidth(288); rulesPanel_->setMaximumHeight(QWIDGETSIZE_MAX); tokenPanel_->setFixedWidth(262); tokenPanel_->setMaximumHeight(QWIDGETSIZE_MAX); }
+    else {
+        // The cards' minimum (labels, the four-part case switch, the start/step line) sets the column so nothing is cut,
+        // also when a capped window shows the scroll bar (it takes its whole width from the viewport).
+        auto* Rules = static_cast<QScrollArea*>(rulesPanel_);
+        const int Need = Rules->widget()->minimumSizeHint().width() + Rules->verticalScrollBar()->sizeHint().width() + 2 * Rules->frameWidth();
+        rulesPanel_->setFixedWidth(qMax(RulesWidth, Need)); rulesPanel_->setMaximumHeight(QWIDGETSIZE_MAX);
+        tokenPanel_->setFixedWidth(TokensWidth); tokenPanel_->setMaximumHeight(QWIDGETSIZE_MAX);
+    }
     const bool Tokens = tokenForced_ ? !tokenHidden_ : Width >= 980;
+    applyOrder_->setVisible(Width >= 980);     // beside the mask label only while the mask column has room for it
     tokenPanel_->setVisible(Tokens);
     { const QSignalBlocker Block(tokenToggle_); tokenToggle_->setChecked(Tokens); }
     const bool Compact = Width < 900;
@@ -711,6 +752,7 @@ void BatchRenameDialog::setControlsEnabled(bool Enabled) {
 
 void BatchRenameDialog::showEvent(QShowEvent* Event) {
     DialogShell::showEvent(Event);
+    if (!defaultSized_) { defaultSized_ = true; if (!geometryRestored_) fitDefaultSize(); }
     const auto Area = screen()->availableGeometry();
     resize(size().boundedTo(Area.size() - (frameGeometry().size() - size())));
     const auto Frame = frameGeometry();
@@ -719,10 +761,25 @@ void BatchRenameDialog::showEvent(QShowEvent* Event) {
     updateLayout();
     if (!Event->spontaneous()) QTimer::singleShot(0, this, [this] { if (isVisible()) { mask_->setFocus(Qt::OtherFocusReason); mask_->deselect(); mask_->end(false); } });
 }
+// Grows (never shrinks) the window so the preview shows all six columns on one line for an everyday name and the rule
+// cards need no scroll bar. Measured after a layout pass, so every part's own chrome counts; showEvent then fits the
+// result to the screen. The window keeps its centre.
+void BatchRenameDialog::fitDefaultSize() {
+    updateLayout();
+    for (int Pass = 0; Pass < 3; ++Pass) QCoreApplication::sendPostedEvents(nullptr, QEvent::LayoutRequest);
+    static const QString EverydayName = QStringLiteral("가나.v09.(eBook)_001.zip");
+    const int Wide = qMax(0, comparison_->preferredWidth(comparison_->fontMetrics().horizontalAdvance(EverydayName)) - comparison_->width());
+    auto* Rules = static_cast<QScrollArea*>(rulesPanel_);
+    const int Tall = qMax(0, Rules->widget()->sizeHint().height() - Rules->viewport()->height());
+    if (!Wide && !Tall) return;
+    const auto Centre = frameGeometry().center();
+    resize(width() + Wide, height() + Tall);
+    auto Frame = frameGeometry(); Frame.moveCenter(Centre); move(Frame.topLeft());
+}
 BatchRenameDialog::~BatchRenameDialog() { scanStop_.request_stop(); planStop_.request_stop(); metadataStop_.request_stop(); }
 void BatchRenameDialog::done(int Result) {
     scanStop_.request_stop(); planStop_.request_stop(); metadataStop_.request_stop();
-    if (isVisible()) SaveToolGeometry(this, "batchRenameGeometry");
+    if (isVisible()) SaveToolGeometry(this, GeometryKey);
     finished_ = true; QDialog::done(Result); notifyAuto();
 }
 void BatchRenameDialog::notifyAuto() { if (autoLoop_) autoLoop_->quit(); }

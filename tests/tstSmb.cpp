@@ -30,6 +30,7 @@
 #include "HyperCommander/UIs/fileToolsDialogs.hpp"
 #include <fmwidgets/MaskEdit.h>
 #include <fmwidgets/RenamePlanView.h>
+#include <fmwidgets/Card.h>
 #include "HyperCommander/UIs/dialogShell.hpp"
 #include "HyperCommander/UIs/itemSelectionController.hpp"
 #include "UniqueLibs/itemSelection.hpp"
@@ -43,6 +44,7 @@
 #include <QAccessible>
 #include <QScrollArea>
 #include <QScrollBar>
+#include <QScreen>
 #include <QToolBar>
 #include "HyperCommander/UIs/permissionDialogs.hpp"
 #include <fmwidgets/RenameComparisonView.h>
@@ -17833,13 +17835,51 @@ private slots:
         const auto Before = hc::settings::AppSettings().Object(); const auto Restore = qScopeGuard([&] { hc::settings::AppSettings().Replace(Before); hc::settings::AppSettings().Commit(); });
         QStringList Paths;
         for (const auto* Name : {"c.jpg", "a.jpg", "a.raw", "b.jpg"}) { QFile File(Temp.filePath(Name)); QVERIFY(File.open(QIODevice::WriteOnly)); File.write(Name); Paths.append(File.fileName()); }
+        // No saved size: the first show measures the default.
+        { auto Saved = hc::settings::AppSettings().Read(hc::settings::Section::Options).toObject(); Saved.remove("batchRenameGeometry"); Saved.remove("batchRenameGeometry2");
+          QVERIFY(hc::settings::AppSettings().Put(hc::settings::Section::Options, Saved)); }
         BatchRenameDialog Dialog(Paths, true, main_); Dialog.SetSelectionOrder({Paths[3], Paths[0]}); Dialog.show();
         QVERIFY(ActivateTestWindow(reinterpret_cast<HWND>(Dialog.winId())));
         auto* Mask = Dialog.findChild<fm::ui::MaskEdit*>("hc.rename.mask"); auto* Preview = Dialog.findChild<fm::ui::RenamePlanView*>("hc.rename.preview");
         auto* Summary = Dialog.findChild<QLabel*>("hc.rename.summary"); auto* Order = Dialog.findChild<QComboBox*>("hc.rename.counterOrder");
         QVERIFY(Mask && Preview && Summary && Order);
         QTRY_VERIFY(Mask->isEnabled()); QTRY_COMPARE(Preview->model()->rowCount(), 4);
-        // Narrow list at 1150 px: size and date give way first, the names stay on one line.
+        QCOMPARE(Dialog.CancelButton()->text(), QStringLiteral("닫기(&C)"));
+        // Default size: all six columns on one line and the rule cards without a scroll bar, unless the screen caps the
+        // window (the VM at DPR 1.5); then it fills the screen in that direction.
+        {
+            const auto Area = Dialog.screen()->availableGeometry(); const auto Frame = Dialog.frameGeometry();
+            auto* RulesScroll = Dialog.findChild<QScrollArea*>("hc.rename.rulesScroll"); QVERIFY(RulesScroll);
+            QVERIFY(Frame.width() > 1150 || Frame.width() >= Area.width() - 1);
+            if (Frame.width() < Area.width() - 1)
+                QTRY_VERIFY(!Preview->isColumnHidden(PreviewModel::Size) && !Preview->isColumnHidden(PreviewModel::Date) && !Preview->isColumnHidden(PreviewModel::Proposed));
+            if (Frame.height() < Area.height() - 1) QVERIFY(!RulesScroll->verticalScrollBar()->isVisible());
+            QCOMPARE(Dialog.findChildren<fm::ui::Card*>().size(), 4);
+            for (auto* Card : Dialog.findChildren<fm::ui::Card*>()) QVERIFY(Card->isCompact() && (Card->leadingWidget() || Card->titleWidget()));
+            // Nothing in the rule cards is cut at the right.
+            QVERIFY2(RulesScroll->widget()->width() <= RulesScroll->viewport()->width(),
+                     qPrintable(QStringLiteral("%1 > %2").arg(RulesScroll->widget()->width()).arg(RulesScroll->viewport()->width())));
+            // The apply order sits right of the mask label on its line, vertically centred on it.
+            auto* ApplyOrder = Dialog.findChild<QWidget*>("hc.rename.applyOrder"); QLabel* MaskLabel = nullptr;
+            for (auto* Label : Dialog.findChildren<QLabel*>()) if (Label->buddy() == Mask) MaskLabel = Label;
+            QVERIFY(ApplyOrder && MaskLabel); QVERIFY(ApplyOrder->accessibleName().startsWith(QStringLiteral("적용 순서")));
+            if (Dialog.width() >= 980) {
+                QVERIFY(ApplyOrder->isVisible());
+                const auto Centre = [&](QWidget* Widget) { return Widget->mapTo(&Dialog, Widget->rect().center()); };
+                QVERIFY2(qAbs(Centre(ApplyOrder).y() - Centre(MaskLabel).y()) <= 1, qPrintable(QStringLiteral("%1 vs %2").arg(Centre(ApplyOrder).y()).arg(Centre(MaskLabel).y())));
+                QVERIFY(ApplyOrder->mapTo(&Dialog, QPoint()).x() > MaskLabel->mapTo(&Dialog, QPoint(MaskLabel->width(), 0)).x());
+                QVERIFY(ApplyOrder->mapTo(&Dialog, QPoint(0, ApplyOrder->height())).y() <= Mask->mapTo(&Dialog, QPoint()).y());
+            }
+            // Order, size, date and status are centred like every header; the two names stay left.
+            for (const int Column : {int(PreviewModel::Order), int(PreviewModel::Size), int(PreviewModel::Date), int(PreviewModel::Status)})
+                QCOMPARE(Preview->model()->index(0, Column).data(Qt::TextAlignmentRole).toInt(), int(Qt::AlignCenter));
+            QVERIFY(!Preview->model()->index(0, PreviewModel::Original).data(Qt::TextAlignmentRole).isValid());
+            for (int Section = 0; Section < Preview->model()->columnCount(); ++Section)
+                QCOMPARE(Preview->model()->headerData(Section, Qt::Horizontal, Qt::TextAlignmentRole).toInt(), int(Qt::AlignCenter));
+            QVERIFY(SaveR9Dialog(Dialog, "rename-mask-default-size"));
+        }
+        // A narrow list (1000 px): size and date give way first, the names stay on one line.
+        Dialog.resize(1000, Dialog.height());
         QTRY_VERIFY(Preview->isColumnHidden(PreviewModel::Size)); QVERIFY(!Preview->isColumnHidden(PreviewModel::Proposed));
         const auto Names = [&](int Column) { QStringList List; for (int Row = 0; Row < Preview->model()->rowCount(); ++Row) List.append(Preview->model()->index(Row, Column).data().toString()); return List; };
         const auto Select = [&](int Row) { Preview->setFocus(); Preview->selectionModel()->setCurrentIndex(Preview->model()->index(Row, PreviewModel::Original), QItemSelectionModel::ClearAndSelect | QItemSelectionModel::Rows); };
