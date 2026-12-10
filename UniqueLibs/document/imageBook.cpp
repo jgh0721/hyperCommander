@@ -11,7 +11,6 @@
 #include "imageZipRecovery.hpp"
 #include "pluginHost/imageArchiveTransport.hpp"
 #include <QJsonDocument>
-#include "HyperCommanderBuiltInPlugin/SevenZip/builtinSevenZip.hpp"
 #include "UniqueLibs/qtArchivePassword.hpp"
 #include <QCollator>
 #include "../../commonLibs/Qt/sha256.hpp"
@@ -230,7 +229,7 @@ bool IsImageFile(const QString &Path)
 }
 bool IsImageBook(const QString &Path)
 {
-    return QStringList{"zip", "cbz", "rar", "cbr", "7z", "cb7"}.contains(QFileInfo(Path).suffix().toLower());
+    return plugins::ImageArchiveKindForPath(Path) != plugins::ImageArchiveKind::None;
 }
 storage::Result<std::shared_ptr<ImageBook>> OpenImageBook(const QString &Path, storage::OperationContext Context, bool ExpandTiff)
 {
@@ -242,16 +241,15 @@ storage::Result<std::shared_ptr<ImageBook>> OpenImageBook(const QString &Path, s
     if (!Info.exists())
         return Error("image-book-not-found");
     auto Book = std::make_shared<ImageBook>();
-    Book->path_ = Info.isDir()        ? Info.absoluteFilePath()
-                  : IsImageBook(Path) ? Info.absoluteFilePath()
-                                      : Info.absolutePath();
+    const auto ArchiveKind = Info.isDir() ? plugins::ImageArchiveKind::None : plugins::ImageArchiveKindForPath(Path);
+    Book->path_ = Info.isDir() || ArchiveKind != plugins::ImageArchiveKind::None ? Info.absoluteFilePath() : Info.absolutePath();
     Book->title_ = QFileInfo(Book->path_).completeBaseName();
     Book->revision_ = Revision(Book->path_);
     const auto Suffixes = ImageExtensions();
     const auto IsPage = [&Suffixes](const QString& Name) {
         return Suffixes.contains(QFileInfo(Name).suffix().toLower()) && !Ignored(Name);
     };
-    if (Info.isDir() || !IsImageBook(Path))
+    if (ArchiveKind == plugins::ImageArchiveKind::None)
     {
         const QDir Dir(Book->path_);
         for (const auto &Entry : Dir.entryInfoList(QDir::Files | QDir::NoDotAndDotDot))
@@ -271,17 +269,16 @@ storage::Result<std::shared_ptr<ImageBook>> OpenImageBook(const QString &Path, s
     }
     else
     {
-        auto Options = plugins::BuiltinSevenZipOptions();
-        Options.passwordPrompt_ = Context.passwordPrompt_;
         const auto EndpointBytes=QByteArray::fromBase64(qgetenv("HC_IMAGE_ARCHIVE_BROKER"));const auto Endpoint=QJsonDocument::fromJson(EndpointBytes);
         if(!EndpointBytes.isEmpty()){
             if(!Endpoint.isObject()||Endpoint.object()["address"].toString().isEmpty()||Endpoint.object()["token"].toString().size()!=32)return Error("image-archive-endpoint");
             Book->archive_=plugins::MakeImageArchiveClient(Endpoint.object());
-        }else Book->archive_ = plugins::MakeApprovedWcxBackend(std::move(Options));
+        } else Book->archive_ = plugins::MakeBuiltinImageArchiveBackend(ArchiveKind, Context.passwordPrompt_);
+        if (!Book->archive_) return Error("image-book-backend-unavailable");
         auto Listing = Book->archive_->Enumerate(Book->path_.toUtf8().toStdString(), false, Context);
         if (!Listing.HasValue()) {
             if(auto Stop=Context.Check({"image-book"}))return *Stop;
-            if(!QStringList{"zip","cbz"}.contains(Info.suffix().toLower()) || Listing.Failure().category_==storage::ErrorCategory::AccessDenied)return Listing.Failure();
+            if(!QStringList{"zip","cbz","zipx"}.contains(Info.suffix().toLower()) || Listing.Failure().category_==storage::ErrorCategory::AccessDenied)return Listing.Failure();
             auto Recovered=zipRecovery::Scan(Book->path_,Context);if(!Recovered.HasValue())return Listing.Failure();
             for(const auto& E:Recovered.Value())if(IsPage(E.name_)){
                 ImagePage Page;Page.name_=E.name_;Page.ordinal_=Book->pages_.size();Page.id_=Book->revision_+":recovered:"+QString::number(E.offset_);

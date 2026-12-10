@@ -44,7 +44,7 @@ namespace hc::plugins
         bool IsDirectBook(const EntrySnapshot& Entry)
         {
             return (Entry.locator_.kind_==LocatorKind::Local || Entry.locator_.kind_==LocatorKind::Smb) && !Entry.directory_
-                && QStringList{"zip","cbz","rar","cbr","7z","cb7"}.contains(QFileInfo(QString::fromUtf8(Entry.locator_.root_)).suffix().toLower());
+                && ImageArchiveKindForPath(QString::fromUtf8(Entry.locator_.root_)) != ImageArchiveKind::None;
         }
         bool IsDirectNative(const EntrySnapshot& Entry)
         {

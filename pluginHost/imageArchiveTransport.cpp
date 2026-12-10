@@ -1,5 +1,12 @@
 ﻿#include "imageArchiveTransport.hpp"
 #include "archiveCodec.hpp"
+#include "HyperCommanderBuiltInPlugin/AlzEgg/builtinUnEgg.hpp"
+#include "HyperCommanderBuiltInPlugin/IsoImage/builtinIso.hpp"
+#include "HyperCommanderBuiltInPlugin/SevenZip/builtinSevenZip.hpp"
+#include "commonLibs/document/documentFormatSupport.hpp"
+#include "commonLibs/plugins/archiveVolumeNames.hpp"
+#include <QFileInfo>
+#include <QSaveFile>
 #include <QLocalSocket>
 #include <QJsonDocument>
 #include <QJsonArray>
@@ -9,6 +16,41 @@
 namespace hc::plugins
 {
 using namespace storage;
+
+ImageArchiveKind ImageArchiveKindForPath(const QString &Path)
+{
+    const QFileInfo File(Path);
+    const auto Suffix = File.suffix().toLower().toStdString();
+    if (Suffix == "iso") return ImageArchiveKind::Iso;
+    if (Suffix == "alz" || Suffix == "egg") return ImageArchiveKind::AlzEgg;
+    const auto &Extensions = document::ImageBookExtensions;
+    if (std::find(Extensions.begin(), Extensions.end(), Suffix) != Extensions.end() || IsArchiveVolumeName(File.fileName()))
+        return ImageArchiveKind::SevenZip;
+    return ImageArchiveKind::None;
+}
+
+std::shared_ptr<IArchiveBackend> MakeBuiltinImageArchiveBackend(ImageArchiveKind Kind, PasswordPrompt Prompt)
+{
+    ApprovedWcxOptions Options;
+    switch (Kind) {
+        case ImageArchiveKind::SevenZip: Options = BuiltinSevenZipOptions(); break;
+        case ImageArchiveKind::Iso: Options = BuiltinIsoOptions(); break;
+        case ImageArchiveKind::AlzEgg: Options = BuiltinUnEggOptions(); break;
+        case ImageArchiveKind::None: return {};
+    }
+    if (!Options.approval_.approved_) return {};
+    Options.passwordPrompt_ = std::move(Prompt);
+    return MakeApprovedWcxBackend(std::move(Options));
+}
+
+void ConfigureImagePreviewRead(OperationContext &Context)
+{
+    Context.workload_.intent_ = WorkloadIntent::Automatic;
+    Context.passwordPrompt_ = [](const std::string &, unsigned, const OperationContext &) -> Result<Password> {
+        return Error{ErrorCategory::AccessDenied, "image-preview-password-required"};
+    };
+}
+
 namespace
 {
 Error Failure(const char *Code)
@@ -131,9 +173,28 @@ class Backend final : public IArchiveBackend
             return Reply.Failure();
         return std::unique_ptr<IArchiveReadSession>(new Stream(endpoint_, Reply.Value().json_["id"].toString()));
     }
-    Result<Unit> Extract(std::string, ArchiveHeader, std::string, OperationContext) override
+    Result<Unit> Extract(std::string Path, ArchiveHeader Expected, std::string Output, OperationContext Context) override
     {
-        return Error{ErrorCategory::Unsupported, "image-archive-read-only"};
+        auto Reply = CallImageArchive(endpoint_, {{"op", "extract"}, {"path", QString::fromStdString(Path)},
+                                                   {"expected", EncodeArchiveHeader(Expected)}}, Context);
+        if (!Reply.HasValue()) return Reply.Failure();
+        Stream Input(endpoint_, Reply.Value().json_["id"].toString());
+        QSaveFile File(QString::fromStdString(Output));
+        if (!File.open(QIODevice::WriteOnly)) return Failure("image-archive-stage-open");
+        std::uint64_t Written = 0;
+        for (;;) {
+            auto Chunk = Input.Read(0, 192 * 1024, Context);
+            if (!Chunk.HasValue()) return Chunk.Failure();
+            const auto &Bytes = Chunk.Value().bytes_;
+            if (Bytes.size() > Expected.size_ - Written ||
+                File.write(reinterpret_cast<const char *>(Bytes.data()), qsizetype(Bytes.size())) != qsizetype(Bytes.size()))
+                return Failure("image-archive-stage-write");
+            Written += Bytes.size();
+            if (Chunk.Value().eof_) break;
+            if (Bytes.empty()) return Failure("image-archive-stage-progress");
+        }
+        if (Written != Expected.size_ || !File.commit()) return Failure("image-archive-stage-size");
+        return Unit{};
     }
     Result<Unit> Update(ArchiveUpdate, OperationContext) override
     {
@@ -160,6 +221,7 @@ Result<ImageArchiveReply> CallImageArchive(const QJsonObject &Endpoint, QJsonObj
     }
     Request["token"] = Endpoint["token"];
     Request["context"] = EncodeContext(Context, 30000);
+    if (Context.workload_.IsAutomatic()) Request["automatic"] = true;
     const auto Json = QJsonDocument(Request).toJson(QJsonDocument::Compact);
     if (Json.size() > 64 * 1024)
         return Failure("image-archive-request");
@@ -187,8 +249,11 @@ Result<ImageArchiveReply> CallImageArchive(const QJsonObject &Endpoint, QJsonObj
     if (!Doc.isObject())
         return Failure("image-archive-response");
     const auto Reply = Doc.object();
-    if (Reply.contains("error"))
-        return Error{ErrorCategory::Unavailable, Reply["error"].toString().toStdString(), {"image-archive"}};
+    if (Reply.contains("error")) {
+        const int Category = Reply["category"].toInt(int(ErrorCategory::Unavailable));
+        return Error{ErrorCategory(qBound(int(ErrorCategory::InvalidRequest), Category, int(ErrorCategory::Internal))),
+                     Reply["error"].toString().toStdString(), {"image-archive"}};
+    }
     const int BinarySize = Reply["bytes"].toInt();
     if (BinarySize < 0 || BinarySize > 192 * 1024)
         return Failure("image-archive-response");

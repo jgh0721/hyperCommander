@@ -3,6 +3,11 @@
 #include <QJsonObject>
 namespace hc::plugins
 {
+enum class ImageArchiveKind { None, SevenZip, Iso, AlzEgg };
+ImageArchiveKind ImageArchiveKindForPath(const QString &Path);
+std::shared_ptr<IArchiveBackend> MakeBuiltinImageArchiveBackend(ImageArchiveKind Kind, storage::PasswordPrompt Prompt);
+void ConfigureImagePreviewRead(storage::OperationContext &Context);
+
 struct ImageArchiveReply
 {
     QJsonObject json_;

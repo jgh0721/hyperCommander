@@ -1,10 +1,13 @@
 ﻿#include "stdafx.h"
 #include "imageReadingNavigator.hpp"
 #include "UniqueLibs/ProductDefaults_Edit.hpp"
+#include "imageAsync.hpp"
 #include "imageReadingView.hpp"
 #include "core/AppSettings.h"
+#include "pluginHost/imageArchiveTransport.hpp"
 #include <QApplication>
 #include <QComboBox>
+#include <QFutureWatcher>
 #include <QHash>
 #include <QHBoxLayout>
 #include <QKeyEvent>
@@ -21,17 +24,55 @@
 #include <QToolButton>
 #include <QVBoxLayout>
 #include <QWidgetAction>
+#include <QtConcurrentRun>
+#include <functional>
+#include <optional>
 
 namespace hc::document
 {
 namespace
 {
+constexpr int PreviewPadding = 10;
+constexpr int PreviewGap = 8;
+constexpr int PreviewMargin = 8;
+constexpr int PreviewTail = 6;
+const QColor PreviewAccent("#86b7e7");
+}
+
 class ReadingProgressSlider final : public QSlider
 {
 public:
-    explicit ReadingProgressSlider(QWidget *Parent) : QSlider(Qt::Horizontal, Parent) {}
+    ReadingProgressSlider(QWidget *Parent, std::function<void()> PreviewChanged)
+        : QSlider(Qt::Horizontal, Parent), previewChanged_(std::move(PreviewChanged))
+    {
+        setMouseTracking(true);
+    }
+
+    bool HasPointer() const { return pointerX_.has_value(); }
+    int PreviewValue() const { return isSliderDown() ? sliderPosition() : valueAt(*pointerX_); }
+    int PreviewAnchor() const { return isSliderDown() ? handleRect().center().x() : *pointerX_; }
+
+    void ResetPointer()
+    {
+        const QSignalBlocker Block(this);
+        setSliderDown(false);
+        pointerX_.reset();
+        update();
+    }
 
 protected:
+    void enterEvent(QEnterEvent *Event) override
+    {
+        QSlider::enterEvent(Event);
+        updatePointer(Event->position().toPoint());
+    }
+
+    void leaveEvent(QEvent *Event) override
+    {
+        QSlider::leaveEvent(Event);
+        if (!isSliderDown()) updatePointer(QPoint(-1, -1));
+    }
+
     void mousePressEvent(QMouseEvent *Event) override
     {
         if (Event->button() != Qt::LeftButton || Event->buttons() != Qt::LeftButton || minimum() == maximum()) {
@@ -39,24 +80,159 @@ protected:
             return;
         }
 
+        const auto Point = Event->position().toPoint();
+        const auto Handle = handleRect();
+        const bool OnHandle = Handle.contains(Point);
+        dragOffset_ = OnHandle ? Point.x() - Handle.center().x() : 0;
+        pressX_ = Point.x();
+        setSliderDown(true);
+        // Starting on the groove also supports scrub dragging. A click commits on release.
+        if (!OnHandle) setSliderPosition(valueAt(Point.x()));
+        Event->accept();
+        updatePointer(Point);
+    }
+
+    void mouseMoveEvent(QMouseEvent *Event) override
+    {
+        const auto Point = Event->position().toPoint();
+        if (isSliderDown() && Event->buttons().testFlag(Qt::LeftButton)) {
+            setSliderPosition(valueAt(Point.x() - dragOffset_));
+            Event->accept();
+        } else {
+            QSlider::mouseMoveEvent(Event);
+        }
+        updatePointer(Point);
+    }
+
+    void mouseReleaseEvent(QMouseEvent *Event) override
+    {
+        const auto Point = Event->position().toPoint();
+        if (isSliderDown() && Event->button() == Qt::LeftButton) {
+            if (Point.x() != pressX_) setSliderPosition(valueAt(Point.x() - dragOffset_));
+            setSliderDown(false);
+            Event->accept();
+        } else {
+            QSlider::mouseReleaseEvent(Event);
+        }
+        updatePointer(Point);
+    }
+
+    void paintEvent(QPaintEvent *Event) override
+    {
+        QSlider::paintEvent(Event);
+        if (!pointerX_ || isSliderDown() || !isEnabled() || minimum() == maximum()) return;
+        QPainter Painter(this);
+        Painter.setPen(QPen(PreviewAccent, 2, Qt::SolidLine, Qt::RoundCap));
+        const int Y = rect().center().y();
+        Painter.drawLine(*pointerX_, Y - 9, *pointerX_, Y - 4);
+    }
+
+private:
+    QRect handleRect() const
+    {
         QStyleOptionSlider Option;
         initStyleOption(&Option);
-        const auto Point = Event->position().toPoint();
-        const auto Handle = style()->subControlRect(QStyle::CC_Slider, &Option, QStyle::SC_SliderHandle, this);
-        if (Handle.contains(Point)) {
-            QSlider::mousePressEvent(Event);
-            return;
-        }
-
-        const auto Groove = style()->subControlRect(QStyle::CC_Slider, &Option, QStyle::SC_SliderGroove, this);
-        const int Offset = Point.x() - Groove.left() - (Handle.center().x() - Handle.left());
-        const int Span = qMax(1, Groove.width() - Handle.width());
-        // The whole control is clickable, including the padding around the thin groove.
-        Event->accept();
-        setValue(QStyle::sliderValueFromPosition(minimum(), maximum(), Offset, Span, Option.upsideDown));
+        return style()->subControlRect(QStyle::CC_Slider, &Option, QStyle::SC_SliderHandle, this);
     }
+
+    int valueAt(int X) const
+    {
+        QStyleOptionSlider Option;
+        initStyleOption(&Option);
+        const auto Handle = style()->subControlRect(QStyle::CC_Slider, &Option, QStyle::SC_SliderHandle, this);
+        const auto Groove = style()->subControlRect(QStyle::CC_Slider, &Option, QStyle::SC_SliderGroove, this);
+        const int Offset = X - Groove.left() - (Handle.center().x() - Handle.left());
+        const int Span = qMax(1, Groove.width() - Handle.width());
+        return QStyle::sliderValueFromPosition(minimum(), maximum(), Offset, Span, Option.upsideDown);
+    }
+
+    void updatePointer(const QPoint &Point)
+    {
+        if (isSliderDown() || rect().contains(Point))
+            pointerX_ = Point.x();
+        else
+            pointerX_.reset();
+        update();
+        previewChanged_();
+    }
+
+    std::function<void()> previewChanged_;
+    std::optional<int> pointerX_;
+    int dragOffset_ = 0, pressX_ = 0;
 };
 
+class ReadingPreviewStrip final : public QWidget
+{
+public:
+    struct Frame
+    {
+        QImage image_;
+        QString label_;
+    };
+
+    explicit ReadingPreviewStrip(QWidget *Parent) : QWidget(Parent)
+    {
+        setObjectName("imageNavigatorPreview");
+        setAccessibleName(ImageReadingNavigator::tr("읽기 위치 미리보기"));
+        setAttribute(Qt::WA_TransparentForMouseEvents);
+        setFocusPolicy(Qt::NoFocus);
+        hide();
+    }
+
+    void ShowFrames(QList<Frame> Frames, int Current, QSize Card, int Anchor, int NavigatorTop)
+    {
+        const int Width = 2 * PreviewPadding + int(Frames.size()) * Card.width()
+            + int(Frames.size() - 1) * PreviewGap;
+        const int Height = 2 * PreviewPadding + Card.height() + fontMetrics().height() + PreviewTail;
+        const int CurrentCenter = PreviewPadding + Current * (Card.width() + PreviewGap) + Card.width() / 2;
+        const int Left = qBound(PreviewMargin, Anchor - CurrentCenter, parentWidget()->width() - PreviewMargin - Width);
+        tailX_ = qBound(PreviewPadding, Anchor - Left, Width - PreviewPadding);
+        frames_ = std::move(Frames);
+        current_ = Current;
+        card_ = Card;
+        setAccessibleDescription(frames_[current_].label_);
+        setGeometry(Left, NavigatorTop - PreviewTail - Height, Width, Height);
+        show();
+        raise();
+        update();
+    }
+
+protected:
+    void paintEvent(QPaintEvent *) override
+    {
+        QPainter Painter(this);
+        const QRect Body = rect().adjusted(0, 0, 0, -PreviewTail);
+        ImageReadingNavigator::PaintOverlay(Painter, Body, 14);
+        Painter.setRenderHint(QPainter::Antialiasing);
+        Painter.setPen(Qt::NoPen);
+        Painter.setBrush(QColor(29, 33, 39, 238));
+        const QPolygon Tail{QPoint(tailX_ - PreviewTail, Body.bottom() - 1),
+                            QPoint(tailX_ + PreviewTail, Body.bottom() - 1), QPoint(tailX_, rect().bottom())};
+        Painter.drawPolygon(Tail);
+        Painter.setRenderHint(QPainter::SmoothPixmapTransform);
+        for (int I = 0; I < frames_.size(); ++I) {
+            const auto &Frame = frames_[I];
+            const QRect Card(QPoint(PreviewPadding + I * (card_.width() + PreviewGap), PreviewPadding), card_);
+            Painter.fillRect(Card, QColor("#272e37"));
+            if (!Frame.image_.isNull()) Painter.drawImage(Card, Frame.image_);
+            const bool Selected = I == current_;
+            Painter.setBrush(Qt::NoBrush);
+            Painter.setPen(QPen(Selected ? PreviewAccent : QColor("#545960"), Selected ? 2 : 1));
+            Painter.drawRoundedRect(QRectF(Card).adjusted(.5, .5, -.5, -.5), 3, 3);
+            Painter.setPen(Selected ? PreviewAccent : QColor("#f1f4f8"));
+            Painter.drawText(QRect(Card.left(), Card.bottom() + 4, Card.width(), fontMetrics().height()),
+                             Qt::AlignCenter, Frame.label_);
+        }
+    }
+
+private:
+    QList<Frame> frames_;
+    QSize card_;
+    int current_ = 0, tailX_ = 0;
+};
+
+namespace
+{
 enum class Glyph { Previous, Next, Up, Down, PreviousVolume, NextVolume, Pages, Minus, Plus, Pin, More, ExitFullscreen };
 QIcon NavigatorIcon(Glyph Value)
 {
@@ -125,7 +301,8 @@ ImageReadingNavigator::ImageReadingNavigator(ImageReadingView *Reader) : QWidget
     Layout->setContentsMargins(20, 9, 20, 10); Layout->setSpacing(4);
     Layout->setSizeConstraint(QLayout::SetNoConstraint);
     auto *Top = new QHBoxLayout;
-    progress_ = new ReadingProgressSlider(this);
+    preview_ = new ReadingPreviewStrip(Reader->viewport());
+    progress_ = new ReadingProgressSlider(this, [this] { updatePreview(); });
     progress_->setObjectName("imageNavigatorProgress");
     progress_->setAccessibleName(tr("읽기 위치")); progress_->setMinimumWidth(20);
     position_ = new QLabel(this); position_->setMinimumWidth(88); position_->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
@@ -187,12 +364,19 @@ ImageReadingNavigator::ImageReadingNavigator(ImageReadingView *Reader) : QWidget
     connect(Reader, &ImageReadingView::FramePresented, this, [this] { Sync(); });
     idle_.setSingleShot(true); idle_.setInterval(2200);
     message_.setSingleShot(true); message_.setInterval(5000);
+    previewLoad_.setSingleShot(true); previewLoad_.setInterval(35);
+    connect(&previewLoad_, &QTimer::timeout, this, &ImageReadingNavigator::loadPreviewPage);
     connect(&message_, &QTimer::timeout, this, &ImageReadingNavigator::Sync);
     connect(&idle_, &QTimer::timeout, this, &ImageReadingNavigator::HideIdle);
     qApp->installEventFilter(this);
     hide();
 }
-ImageReadingNavigator::~ImageReadingNavigator() { qApp->removeEventFilter(this); }
+ImageReadingNavigator::~ImageReadingNavigator()
+{
+    qApp->removeEventFilter(this);
+    closePreview();
+    delete preview_;
+}
 void ImageReadingNavigator::FocusControls()
 {
     Reveal();
@@ -270,6 +454,13 @@ void ImageReadingNavigator::Sync()
 {
     const auto S = reader_->State();
     const int Mode = S["mode"].toInt(), Count = S["pageCount"].toInt();
+    if (previewGeneration_ != reader_->bookGeneration_) {
+        resetPreview();
+        previewImages_.clear();
+        previewBook_.reset();
+        previewGeneration_ = reader_->bookGeneration_;
+    }
+    if (lastMode_ != Mode) resetPreview();
     const bool WasEligible = eligible_;
     eligible_ = reader_->isVisible() && Count > 0 && Mode != ImageReadingView::Single;
     if (!eligible_) { idle_.stop(); hide(); return; }
@@ -317,6 +508,158 @@ void ImageReadingNavigator::Sync()
     position();
     if (!WasEligible || lastMode_ != Mode || NewError) Reveal();
     lastMode_ = Mode;
+    if (progress_->isEnabled()) updatePreview();
+    else resetPreview();
+}
+void ImageReadingNavigator::updatePreview()
+{
+    auto *Viewport = reader_->viewport();
+    const bool Webtoon = reader_->mode_ == ImageReadingView::Webtoon;
+    const int AvailableWidth = Viewport->width() - 2 * (PreviewMargin + PreviewPadding);
+    const int AvailableHeight = y() - 2 * (PreviewPadding + PreviewTail) - preview_->fontMetrics().height();
+    if (!isVisible() || !progress_->HasPointer() || !progress_->isEnabled() || !reader_->book_ ||
+        reader_->suspended_ || reader_->volumePending_ || progress_->minimum() == progress_->maximum() ||
+        AvailableWidth < 24 || AvailableHeight < 24) {
+        closePreview();
+        return;
+    }
+
+    QSize Card = Webtoon ? QSize(100, 74) : QSize(62, 86);
+    Card.scale(Card.boundedTo(QSize(AvailableWidth, AvailableHeight)), Qt::KeepAspectRatio);
+    const int Columns = (AvailableWidth + PreviewGap) / (Card.width() + PreviewGap);
+    const int Radius = qBound(0, (Columns - 1) / 2, 2);
+    const int Value = progress_->PreviewValue();
+    const int Anchor = progress_->mapTo(Viewport, QPoint(progress_->PreviewAnchor(), 0)).x();
+    const qreal Target = Webtoon ? reader_->scrollPositionForProgress(Value) : Value;
+    const qreal Last = Webtoon ? reader_->scrollPositionForProgress(progress_->maximum()) : progress_->maximum();
+    const qreal Step = Webtoon ? Viewport->height() * .9 : 1.;
+    QList<qreal> Samples;
+    int Current = 0;
+    for (int Offset = -Radius; Offset <= Radius; ++Offset) {
+        const qreal Sample = Target + Offset * Step;
+        if (Sample < 0 || Sample > Last) continue;
+        if (Offset == 0) Current = int(Samples.size());
+        Samples.append(Sample);
+    }
+
+    const auto ImageForPage = [this](int Page) -> QImage {
+        if (const auto *Source = reader_->pageSource(Page); Source && !Source->image_.isNull())
+            return Source->image_;
+        if (const auto *Cached = previewImages_.object(Page)) return *Cached;
+        if (!reader_->sourceStops_.contains(Page) && !reader_->pageErrors_.contains(Page) && !previewWanted_.contains(Page))
+            previewWanted_.append(Page);
+        return {};
+    };
+    previewWanted_.clear();
+    const QSize FrameSize = Card * qMin(2., devicePixelRatioF());
+    QList<ReadingPreviewStrip::Frame> Frames(Samples.size());
+    const auto Render = [&](int Slot) {
+        const auto Sample = Samples[Slot];
+        auto &Frame = Frames[Slot];
+        QImage Thumbnail(FrameSize, QImage::Format_RGB32);
+        Thumbnail.fill(QColor("#272e37"));
+        QPainter Painter(&Thumbnail);
+        Painter.setRenderHint(QPainter::SmoothPixmapTransform);
+        if (!Webtoon) {
+            Frame.label_ = QString::number(int(Sample) + 1);
+            const auto Image = ImageForPage(int(Sample));
+            if (!Image.isNull()) {
+                const auto Size = Image.size().scaled(FrameSize, Qt::KeepAspectRatio);
+                Painter.drawImage(QRect(QPoint((FrameSize.width() - Size.width()) / 2,
+                                               (FrameSize.height() - Size.height()) / 2), Size), Image);
+            }
+        } else {
+            if (Slot == Current) Frame.label_ = QString::number(qRound(100. * Value / progress_->maximum())) + '%';
+            const auto Places = reader_->webtoonPlacements(Sample, Sample, Sample + Viewport->height(), Viewport->width());
+            const QRectF VisibleViewport(QPointF(), QSizeF(Viewport->size()));
+            QRectF Content;
+            for (const auto &Place : Places) Content = Content.united(Place.rect_.intersected(VisibleViewport));
+            if (!Content.isEmpty()) {
+                // Fit the vertical viewport and omit the side gutters around narrow webtoons.
+                const QRectF Region(Content.left(), 0, Content.width(), VisibleViewport.height());
+                const qreal Scale = qMin(FrameSize.width() / Region.width(), FrameSize.height() / Region.height());
+                Painter.translate(QPointF(FrameSize.width() / 2., FrameSize.height() / 2.) - Region.center() * Scale);
+                Painter.scale(Scale, Scale);
+                for (const auto &Place : Places) {
+                    const auto Visible = Place.rect_.intersected(Region);
+                    if (Visible.isEmpty()) continue;
+                    const auto Image = ImageForPage(Place.page_);
+                    if (Image.isNull()) continue;
+                    const qreal XScale = Image.width() / Place.rect_.width();
+                    const qreal YScale = Image.height() / Place.rect_.height();
+                    const QRectF Source((Visible.left() - Place.rect_.left()) * XScale,
+                                        (Visible.top() - Place.rect_.top()) * YScale,
+                                        Visible.width() * XScale, Visible.height() * YScale);
+                    Painter.drawImage(Visible, Image, Source);
+                }
+            }
+        }
+        Painter.end();
+        Frame.image_ = std::move(Thumbnail);
+    };
+    // Decode the highlighted frame first even when its surrounding frames are uncached.
+    Render(Current);
+    for (int Distance = 1; Distance <= Radius; ++Distance) {
+        if (Current - Distance >= 0) Render(Current - Distance);
+        if (Current + Distance < Frames.size()) Render(Current + Distance);
+    }
+    preview_->ShowFrames(std::move(Frames), Current, Card, Anchor, y());
+
+    if (previewStop_ && !previewWanted_.contains(previewPage_)) previewStop_->request_stop();
+    if (!previewStop_ && !previewWanted_.isEmpty() && !previewLoad_.isActive()) previewLoad_.start();
+}
+void ImageReadingNavigator::closePreview()
+{
+    preview_->hide();
+    previewLoad_.stop();
+    previewWanted_.clear();
+    if (previewStop_) previewStop_->request_stop();
+}
+void ImageReadingNavigator::resetPreview()
+{
+    progress_->ResetPointer();
+    closePreview();
+}
+void ImageReadingNavigator::loadPreviewPage()
+{
+    if (previewStop_ || previewWanted_.isEmpty() || !preview_->isVisible()) return;
+    if (!previewBook_) {
+        // Leave the reader's sequential archive stream in place when scrubbing elsewhere in the book.
+        previewBook_ = std::make_shared<ImageBook>();
+        previewBook_->path_ = reader_->book_->path_;
+        previewBook_->revision_ = reader_->book_->revision_;
+        previewBook_->pages_ = reader_->book_->pages_;
+        previewBook_->archive_ = reader_->book_->archive_;
+    }
+    const int Page = previewPage_ = previewWanted_.front();
+    const auto Generation = previewGeneration_;
+    const auto Stop = previewStop_ = std::make_shared<std::stop_source>();
+    auto *Watcher = new QFutureWatcher<QImage>(this);
+    connect(Watcher, &QFutureWatcherBase::finished, this, [this, Watcher, Generation, Stop, Page] {
+        auto Image = Watcher->result();
+        DeleteCompletedImageWork(Watcher);
+        previewStop_.reset();
+        previewPage_ = -1;
+        if (Generation == reader_->bookGeneration_ && !Stop->stop_requested()) {
+            const auto Cost = qMax(qsizetype(1), (Image.sizeInBytes() + 1023) / 1024);
+            previewImages_.insert(Page, new QImage(std::move(Image)), Cost);
+        }
+        if (preview_->isVisible()) updatePreview();
+    });
+    Watcher->setFuture(QtConcurrent::run(reader_->imagePool_.get(), [Book = previewBook_, Page, Stop] {
+        storage::OperationContext Context;
+        Context.stopToken_ = Stop->get_token();
+        plugins::ConfigureImagePreviewRead(Context);
+        // Retain vertical detail for a viewport slice of a tall webtoon without caching the original.
+        const QSize Bounds(192, 4096);
+        auto Result = ReadImagePage(Book, Page, Context, {}, {}, Bounds);
+        if (!Result.HasValue() || Stop->stop_requested()) return QImage{};
+        auto Image = std::move(Result.Value().image_);
+        if (Image.width() > Bounds.width() || Image.height() > Bounds.height())
+            Image = Image.scaled(Image.size().scaled(Bounds, Qt::KeepAspectRatio).expandedTo(QSize(1, 1)),
+                                 Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+        return Image;
+    }));
 }
 void ImageReadingNavigator::position()
 {
@@ -347,12 +690,23 @@ void ImageReadingNavigator::HideIdle()
 }
 bool ImageReadingNavigator::eventFilter(QObject *Object, QEvent *Event)
 {
+    if (Event->type() == QEvent::WindowDeactivate && Object == reader_->window()) {
+        resetPreview();
+        Sync();
+    }
     auto *Widget = qobject_cast<QWidget *>(Object);
     if (!Widget || (Widget != reader_ && !reader_->isAncestorOf(Widget))) return false;
     if (Object == reader_ && (Event->type() == QEvent::Show || Event->type() == QEvent::Resize))
         QTimer::singleShot(0, this, [this] { Sync(); });
     if (Object == reader_ && Event->type() == QEvent::Hide) { eligible_ = false; idle_.stop(); hide(); }
     if (!eligible_) return false;
+    if (Object == progress_) {
+        if (Event->type() == QEvent::ToolTip && preview_->isVisible()) return true;
+        if (Event->type() == QEvent::UngrabMouse && progress_->isSliderDown()) {
+            resetPreview();
+            Sync();
+        }
+    }
     if (Event->type() == QEvent::ShortcutOverride) {
         auto *Key = static_cast<QKeyEvent *>(Event);
         if (Key->key() == hc::defaults::edit::AuxiliaryShortcut("image.focusNavigator").key() || (Key->key() == Qt::Key_Escape && isAncestorOf(Widget))) {
@@ -368,10 +722,17 @@ bool ImageReadingNavigator::eventFilter(QObject *Object, QEvent *Event)
         auto *Key = static_cast<QKeyEvent *>(Event);
         if (Key->key() == hc::defaults::edit::AuxiliaryShortcut("image.focusNavigator").key()) { FocusControls(); return true; }
         if (Key->key() == Qt::Key_Escape && isAncestorOf(Widget) && !QApplication::activePopupWidget()) {
+            resetPreview();
+            Sync();
             reader_->setFocus(); idle_.start(); return true;
         }
     }
     return false;
+}
+void ImageReadingNavigator::hideEvent(QHideEvent *Event)
+{
+    resetPreview();
+    QWidget::hideEvent(Event);
 }
 void ImageReadingNavigator::paintEvent(QPaintEvent *)
 {

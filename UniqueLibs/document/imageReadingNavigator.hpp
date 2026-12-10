@@ -1,6 +1,10 @@
 ﻿#pragma once
+#include <QCache>
+#include <QImage>
 #include <QWidget>
 #include <QTimer>
+#include <memory>
+#include <stop_token>
 
 class QComboBox;
 class QIcon;
@@ -8,11 +12,13 @@ class QLabel;
 class QMenu;
 class QPainter;
 class QRectF;
-class QSlider;
 class QToolButton;
 namespace hc::document
 {
 class ImageReadingView;
+struct ImageBook;
+class ReadingProgressSlider;
+class ReadingPreviewStrip;
 class ImageReadingNavigator final : public QWidget
 {
     Q_OBJECT
@@ -38,16 +44,30 @@ class ImageReadingNavigator final : public QWidget
     void PinnedChanged(bool Pinned);
   protected:
     bool eventFilter(QObject *Object, QEvent *Event) override;
+    void hideEvent(QHideEvent *Event) override;
     void paintEvent(QPaintEvent *) override;
   private:
+    friend class ImageReadingView;
     void position();
     void showPages();
+    void updatePreview();
+    void closePreview();
+    void resetPreview();
+    void loadPreviewPage();
     ImageReadingView *reader_;
-    QSlider *progress_;
+    ReadingProgressSlider *progress_;
+    ReadingPreviewStrip *preview_;
     QLabel *position_;
     QComboBox *mode_, *fit_;
     QToolButton *pages_, *previousVolume_, *previous_, *next_, *nextVolume_, *minus_, *plus_, *pin_, *more_;
     QTimer idle_, message_;
+    QTimer previewLoad_;
+    QCache<int, QImage> previewImages_{12 * 1024}; // KiB, decoded and in memory for this reader only.
+    QList<int> previewWanted_;
+    std::shared_ptr<ImageBook> previewBook_;
+    std::shared_ptr<std::stop_source> previewStop_;
+    quint64 previewGeneration_ = 0;
+    int previewPage_ = -1;
     bool eligible_ = false;
     int lastMode_ = -1;
     QString lastError_;

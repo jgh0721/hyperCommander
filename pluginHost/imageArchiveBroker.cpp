@@ -1,12 +1,14 @@
 ﻿#include "imageArchiveBroker.hpp"
 #include "archiveCodec.hpp"
-#include "HyperCommanderBuiltInPlugin/SevenZip/builtinSevenZip.hpp"
+#include "approvedWcxBackend.hpp"
 #include "UniqueLibs/qtArchivePassword.hpp"
 #include <QLocalServer>
 #include <QLocalSocket>
 #include <QJsonDocument>
 #include <QJsonArray>
+#include <QFile>
 #include <QFileInfo>
+#include <QTemporaryDir>
 #include <QUuid>
 #include <QtEndian>
 #include <Windows.h>
@@ -44,6 +46,43 @@ struct ImageArchiveBroker::State
 };
 namespace
 {
+class ExtractedPage final : public IArchiveReadSession
+{
+public:
+    Result<Unit> Open(IArchiveBackend &Backend, const QString &Path, const ArchiveHeader &Header, OperationContext Context)
+    {
+        if (Header.directory_ || Header.size_ > std::uint64_t(INT64_MAX))
+            return Error{ErrorCategory::InvalidRequest, "image-archive-entry"};
+        if (Context.workload_.IsAutomatic() && Header.size_ > Context.workload_.automaticFileBytes_)
+            return Error{ErrorCategory::BudgetExceeded, "image-archive-preview-size"};
+        if (!temporary_.isValid()) return Error{ErrorCategory::Unavailable, "image-archive-stage-directory"};
+        const auto Output = temporary_.filePath("entry.bin");
+        auto Extracted = Backend.Extract(Path.toStdString(), Header, Output.toStdString(), Context);
+        if (!Extracted.HasValue()) return Extracted.Failure();
+        file_.setFileName(Output);
+        if (!file_.open(QIODevice::ReadOnly) || std::uint64_t(file_.size()) != Header.size_)
+            return Error{ErrorCategory::Unavailable, "image-archive-stage-size"};
+        return Unit{};
+    }
+
+    Result<ReadChunk> Read(std::uint32_t Ordinal, std::size_t Count, OperationContext Context) override
+    {
+        if (auto Stop = Context.Check({"image-archive"})) return *Stop;
+        if (Ordinal != 0) return Error{ErrorCategory::InvalidRequest, "image-archive-ordinal"};
+        ReadChunk Chunk;
+        Chunk.bytes_.resize(Count);
+        const auto Read = file_.read(reinterpret_cast<char *>(Chunk.bytes_.data()), qint64(Count));
+        if (Read < 0) return Error{ErrorCategory::Unavailable, "image-archive-stage-read"};
+        Chunk.bytes_.resize(std::size_t(Read));
+        Chunk.eof_ = file_.atEnd();
+        return Chunk;
+    }
+
+private:
+    QTemporaryDir temporary_;
+    QFile file_;
+};
+
 Result<QByteArray> Read(QLocalSocket &Socket, qsizetype Count, OperationContext C)
 {
     QByteArray Bytes;
@@ -80,18 +119,21 @@ Result<std::unique_ptr<ImageArchiveBroker>> ImageArchiveBroker::Start()
             if (!Listening)
                 return;
             // Text previews need only the endpoint; initialize archive support on its first use.
-            std::shared_ptr<hc::plugins::IArchiveBackend> Backend;
+            std::map<ImageArchiveKind, std::shared_ptr<IArchiveBackend>> Backends;
             std::map<QString, std::unique_ptr<IArchiveListing>> Listings;
             struct PageStream {std::unique_ptr<IArchiveReadSession> session_;std::uint32_t last_;};
             std::map<QString,PageStream> Streams;
             std::map<QString, std::chrono::steady_clock::time_point> Expiry;
+            const auto Clear = [&] {
+                Streams.clear();
+                Listings.clear();
+                Expiry.clear();
+                for (const auto &[Kind, Backend] : Backends) CloseApprovedWcxBackend(Backend);
+                Backends.clear();
+            };
             while (!Stop.stop_requested())
             {
-                if (Shared->clear_.exchange(false)) {
-                    Streams.clear(); Listings.clear(); Expiry.clear();
-                    if (Backend) CloseApprovedWcxBackend(Backend);
-                    Backend.reset();
-                }
+                if (Shared->clear_.exchange(false)) Clear();
                 for (auto At = Expiry.begin(); At != Expiry.end();)
                     if (At->second < std::chrono::steady_clock::now())
                     {
@@ -148,6 +190,7 @@ Result<std::unique_ptr<ImageArchiveBroker>> ImageArchiveBroker::Start()
                 const auto Request = Doc.object();
                 if (Request["token"].toString() != Shared->token_)
                     continue;
+                if (Request["automatic"].toBool()) ConfigureImagePreviewRead(C);
                 QJsonObject Reply;
                 QByteArray Bytes;
                 QString Resource;
@@ -161,55 +204,71 @@ Result<std::unique_ptr<ImageArchiveBroker>> ImageArchiveBroker::Start()
                             Expiry.erase(Resource);
                         }
                     });
-                const auto Fail = [&](const Error &E) { Reply = {{"error", QString::fromStdString(E.code_)}}; };
+                const auto Fail = [&](const Error &E) {
+                    Reply = {{"error", QString::fromStdString(E.code_)}, {"category", int(E.category_)}};
+                };
                 const auto Op = Request["op"].toString(), Id = Request["id"].toString(),
                            Path = Request["path"].toString();
-                if (Op == "open" || Op == "stream")
+                if (Op == "open" || Op == "stream" || Op == "extract")
                 {
-                    const auto Ext = QFileInfo(Path).suffix().toLower();
-                    if (!Backend && Shared->allowed(Path) && QStringList{"zip", "cbz", "rar", "cbr", "7z", "cb7"}.contains(Ext)) {
-                        auto Options = BuiltinSevenZipOptions(); Options.passwordPrompt_ = PromptArchivePassword;
-                        Backend = MakeApprovedWcxBackend(std::move(Options));
-                    }
-                    if (!Shared->allowed(Path) || !QStringList{"zip", "cbz", "rar", "cbr", "7z", "cb7"}.contains(Ext) ||
+                    const auto Kind = ImageArchiveKindForPath(Path);
+                    if (!Shared->allowed(Path) || Kind == ImageArchiveKind::None ||
                         Listings.size() + Streams.size() >= 32)
                         Reply = {{"error", "image-archive-source-denied"}};
-                    else if (Op == "open")
-                    {
-                        auto Value = Backend->Enumerate(Path.toUtf8().toStdString(), false, C);
-                        if (!Value.HasValue())
-                            Fail(Value.Failure());
-                        else
-                        {
-                            const auto Key = QUuid::createUuid().toString(QUuid::Id128);
-                            Listings.emplace(Key, std::move(Value.Value()));
-                            Resource = Key;
-                            Reply["id"] = Key;
-                        }
-                    }
-                    else
-                    {
-                        auto Indices=Request["ordinals"].toArray();
-                        if(Indices.isEmpty() && Request.contains("ordinal"))Indices.append(Request["ordinal"]);
-                        std::vector<std::uint32_t> Ordinals;bool Valid=!Indices.isEmpty() && Indices.size()<=128;
-                        for(const auto& Item:Indices){auto Ordinal=WireUnsigned(Item);
-                            if(!Ordinal.HasValue() || Ordinal.Value()>UINT32_MAX || (!Ordinals.empty() && Ordinal.Value()<=Ordinals.back())){Valid=false;break;}
-                            Ordinals.push_back(std::uint32_t(Ordinal.Value()));}
-                        if (!Valid)
-                            Reply = {{"error", "image-archive-ordinal"}};
-                        else
-                        {
-                            const auto Last=Ordinals.back();
-                            auto Value = Backend->OpenReadSession(Path.toUtf8().toStdString(),
-                                                                  std::move(Ordinals), C);
+                    else {
+                        auto &Backend = Backends[Kind];
+                        if (!Backend) Backend = MakeBuiltinImageArchiveBackend(Kind, PromptArchivePassword);
+                        if (!Backend) {
+                            Fail(Error{ErrorCategory::Unavailable, "image-book-backend-unavailable"});
+                        } else if (Op == "open") {
+                            auto Value = Backend->Enumerate(Path.toUtf8().toStdString(), false, C);
                             if (!Value.HasValue())
                                 Fail(Value.Failure());
                             else
                             {
                                 const auto Key = QUuid::createUuid().toString(QUuid::Id128);
-                                Streams.emplace(Key,PageStream{std::move(Value.Value()),Last});
+                                Listings.emplace(Key, std::move(Value.Value()));
                                 Resource = Key;
                                 Reply["id"] = Key;
+                            }
+                        } else if (Op == "extract") {
+                            auto Header = DecodeArchiveHeader(Request["expected"].toObject());
+                            if (!Header.HasValue()) Fail(Header.Failure());
+                            else {
+                                // WCX/UnEGG may offer only whole-entry extraction. The viewer receives bytes
+                                // through the pipe; it never chooses the host's private output path.
+                                auto Stream = std::make_unique<ExtractedPage>();
+                                auto Opened = Stream->Open(*Backend, Path, Header.Value(), C);
+                                if (!Opened.HasValue()) Fail(Opened.Failure());
+                                else {
+                                    Resource = QUuid::createUuid().toString(QUuid::Id128);
+                                    Streams.emplace(Resource, PageStream{std::move(Stream), 0});
+                                    Reply["id"] = Resource;
+                                }
+                            }
+                        } else {
+                            auto Indices=Request["ordinals"].toArray();
+                            if(Indices.isEmpty() && Request.contains("ordinal"))Indices.append(Request["ordinal"]);
+                            std::vector<std::uint32_t> Ordinals;bool Valid=!Indices.isEmpty() && Indices.size()<=128;
+                            for(const auto& Item:Indices){auto Ordinal=WireUnsigned(Item);
+                                if(!Ordinal.HasValue() || Ordinal.Value()>UINT32_MAX || (!Ordinals.empty() && Ordinal.Value()<=Ordinals.back())){Valid=false;break;}
+                                Ordinals.push_back(std::uint32_t(Ordinal.Value()));}
+                            if (!Valid)
+                                Reply = {{"error", "image-archive-ordinal"}};
+                            else
+                            {
+                                const auto Last=Ordinals.back();
+                                auto Value = Backend->OpenReadSession(Path.toUtf8().toStdString(),
+                                                                      std::move(Ordinals), C);
+                                if (!Value.HasValue())
+                                    Fail(Value.Failure());
+                                else
+                                {
+                                    const auto Key = QUuid::createUuid().toString(QUuid::Id128);
+                                    Streams.emplace(Key,PageStream{std::move(Value.Value()),Last});
+                                    Resource = Key;
+                                    Reply["id"] = Key;
+                                }
                             }
                         }
                     }
@@ -299,10 +358,7 @@ Result<std::unique_ptr<ImageArchiveBroker>> ImageArchiveBroker::Start()
                 Rollback.dismiss();
                 Socket->disconnectFromServer();
             }
-            Streams.clear();
-            Listings.clear();
-            if (Backend) CloseApprovedWcxBackend(Backend);
-            Backend.reset();
+            Clear();
             Server.close();
         });
     if (!Ready.get())

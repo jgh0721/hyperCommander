@@ -92,6 +92,7 @@ class ImageReadingView final : public QAbstractScrollArea
     void mouseReleaseEvent(QMouseEvent *) override;
 
   private:
+    friend class ImageReadingNavigator;
     struct Placement
     {
         int page_;
@@ -109,6 +110,7 @@ class ImageReadingView final : public QAbstractScrollArea
     void showAdjustmentDialog(const NumericAdjustment &Adjustment, const QString &Label);
     bool paintAdjustmentPreview(QPainter &Painter);
     QSizeF webtoonPageSize(const QSize &SourceSize) const;
+    QList<Placement> webtoonPlacements(qreal Position, qreal Begin, qreal End, qreal Width) const;
     QList<Placement> placements(int Index = -1, bool FullWidth = false) const;
     int groupCount(int Index) const;
     bool layoutReady(int Index) const;
@@ -149,6 +151,7 @@ class ImageReadingView final : public QAbstractScrollArea
     void openVolumePath(const QString &Path);
     void openSiblingBook(int Direction);
     qreal scrollPosition() const;
+    qreal scrollPositionForProgress(int Value) const;
     void setScrollPosition(qreal Value);
     QString historyFile() const;
     std::shared_ptr<ImageBook> book_;

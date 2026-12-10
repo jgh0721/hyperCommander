@@ -204,7 +204,7 @@ ImageReadingView::ImageReadingView(QWidget *Parent) : QAbstractScrollArea(Parent
 }
 ImageReadingView::~ImageReadingView()
 {
-    delete navigator_;
+    delete std::exchange(navigator_, nullptr);
     SavePosition();
     Cancel();
 }
@@ -341,6 +341,8 @@ void ImageReadingView::Load(std::shared_ptr<ImageBook> Book, const QImage &First
     modeOrigin_=Entry["modeOrigin"].toString()=="user"?"user":"legacy";
     if(modeOrigin_=="user")mode_=Mode(qBound(0,Entry["mode"].toInt(hc::defaults::edit::ImageReading()["mode"].toInt()),2));
     else if(book_->readingAnalysis_.mode_>=0){mode_=Mode(book_->readingAnalysis_.mode_);modeOrigin_="auto";}
+    // Formats such as solid 7z skip speculative analysis, but still open as comics by default.
+    else if(book_->archive_ && mode_==Single){mode_=Comic;modeOrigin_="auto";}
     cover_ = AppSettings().value("imageView/comic/coverAlone").toBool();
     if (index_ != Start)
         currentSource_ = {};
@@ -408,6 +410,7 @@ void ImageReadingView::RetryPage()
 
 void ImageReadingView::Cancel()
 {
+    if (navigator_) navigator_->resetPreview();
     pendingMoves_.clear();
     adjustmentPreview_.reset();
     for (const auto& Stop : sourceStops_) Stop->request_stop();
@@ -588,7 +591,11 @@ void ImageReadingView::showAdjustmentDialog(const NumericAdjustment &Adjustment,
 }
 qreal ImageReadingView::scrollPosition() const
 {
-    return qMax(qreal(0), extent_ - viewport()->height()) * verticalScrollBar()->value() / ScrollRange;
+    return scrollPositionForProgress(verticalScrollBar()->value());
+}
+qreal ImageReadingView::scrollPositionForProgress(int Value) const
+{
+    return qMax(qreal(0), extent_ - viewport()->height()) * Value / ScrollRange;
 }
 void ImageReadingView::setScrollPosition(qreal Value)
 {
@@ -644,6 +651,29 @@ std::optional<int> ImageReadingView::InitialComicHeightDelta() const
     if (fit_ == 1) Height = qMin(Height, View.height());
     return Height - View.height();
 }
+QList<ImageReadingView::Placement> ImageReadingView::webtoonPlacements(qreal Position, qreal Begin, qreal End, qreal Width) const
+{
+    QList<Placement> Out;
+    const auto First = std::lower_bound(webtoonTops_.cbegin(), webtoonTops_.cend(), Begin);
+    const qreal Dpr = devicePixelRatioF();
+    const auto Scroll = qRound64(Position * Dpr);
+    const qreal XScroll = horizontalScrollBar()->value();
+    for (int I = qMax(0, int(First - webtoonTops_.cbegin()) - 1);
+         I < webtoonTops_.size() && webtoonTops_[I] <= End; ++I)
+    {
+        const qreal Y = webtoonTops_[I];
+        const auto Size = webtoonPageSize(sizes_[I]);
+        if (Y + Size.height() < Begin) continue;
+
+        // Round shared document edges before scrolling so the tiles stay aligned at fractional DPI.
+        const auto Top = qRound64(Y * Dpr), Bottom = qRound64((Y + Size.height()) * Dpr);
+        const auto Overflow = qMax(qreal(0), Size.width() - Width);
+        const auto Left = qRound64((qMax(qreal(0), (Width - Size.width()) / 2) - qMin(XScroll, Overflow)) * Dpr);
+        Out << Placement{I, QRectF(Left / Dpr, (Top - Scroll) / Dpr, qRound64(Size.width() * Dpr) / Dpr,
+                                  (Bottom - Top) / Dpr), QRect(QPoint(), sizes_[I])};
+    }
+    return Out;
+}
 QList<ImageReadingView::Placement> ImageReadingView::placements(int Index, bool FullWidth) const
 {
     if (Index < 0) Index = index_;
@@ -656,27 +686,7 @@ QList<ImageReadingView::Placement> ImageReadingView::placements(int Index, bool 
     {
         const qreal Begin = YScroll - H * (direction_ < 0 ? webtoonLookahead_ : 1.);
         const qreal End = YScroll + H * (direction_ > 0 ? 1. + webtoonLookahead_ : 2.);
-        const auto First = std::lower_bound(webtoonTops_.cbegin(), webtoonTops_.cend(), Begin);
-        for (int I = qMax(0, int(First - webtoonTops_.cbegin()) - 1);
-             I < webtoonTops_.size() && webtoonTops_[I] <= End; ++I)
-        {
-            const qreal Y = webtoonTops_[I];
-            const auto S = sizes_[I];
-            const auto Size = webtoonPageSize(S);
-            const qreal Width = Size.width(), Height = Size.height();
-            if (Y + Height >= Begin && Y <= End)
-            {
-                // Round shared document edges before scrolling. Adjacent images
-                // then share one physical pixel boundary and scrolling never
-                // changes the render size/cache key by a pixel.
-                const qreal Dpr=devicePixelRatioF();
-                const auto Top=qRound64(Y*Dpr),Bottom=qRound64((Y+Height)*Dpr),Scroll=qRound64(YScroll*Dpr);
-                const auto Overflow = qMax(qreal(0), Width - W);
-                const auto Left=qRound64((qMax(qreal(0),(W-Width)/2)-qMin(XScroll, Overflow))*Dpr);
-                Out << Placement{I,QRectF(Left/Dpr,(Top-Scroll)/Dpr,qRound64(Width*Dpr)/Dpr,(Bottom-Top)/Dpr),QRect(QPoint(),S)};
-            }
-        }
-        return Out;
+        return webtoonPlacements(YScroll, Begin, End, W);
     }
     const auto S = sizes_[Index];
     const bool Wide = S.width() >= S.height();

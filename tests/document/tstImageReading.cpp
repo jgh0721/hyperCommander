@@ -2541,8 +2541,9 @@ private slots:
         const auto Progress = [&] { return Webtoon ? Reader->verticalScrollBar()->value() : Reader->State()["page"].toInt(); };
         const QPoint Target(Slider->width() * 4 / 5, Slider->rect().center().y());
         QTest::mousePress(Slider, Qt::LeftButton, Qt::NoModifier, Target);
-        const int Clicked = Progress();
+        QCOMPARE(Progress(), 0);
         QTest::mouseRelease(Slider, Qt::LeftButton, Qt::NoModifier, Target);
+        const int Clicked = Progress();
         if (Webtoon) QVERIFY(Clicked > Slider->maximum() * 78 / 100 && Clicked < Slider->maximum() * 82 / 100);
         else QCOMPARE(Clicked, 4);
         QCOMPARE(Progress(), Clicked);
@@ -2607,6 +2608,185 @@ private slots:
             if (!Artifacts.isEmpty()) QVERIFY(W.grab().save(Artifacts + "/navigator-narrow-" + QTest::currentDataTag() + ".png"));
         }
         Reader->SetMode(ImageReadingView::Single); QTRY_VERIFY(!Nav->isVisible());
+    }
+
+    void readingNavigatorArchivePreviews_data()
+    {
+        QTest::addColumn<bool>("Webtoon");
+        QTest::addColumn<QString>("Extension");
+        QTest::newRow("comic-zip") << false << QStringLiteral("zip");
+        QTest::newRow("comic-7z") << false << QStringLiteral("7z");
+        QTest::newRow("comic-split-7z") << false << QStringLiteral("7z.001");
+        QTest::newRow("comic-zipx") << false << QStringLiteral("zipx");
+        QTest::newRow("comic-iso") << false << QStringLiteral("iso");
+        QTest::newRow("webtoon-cbz") << true << QStringLiteral("cbz");
+    }
+
+    void readingNavigatorArchivePreviews()
+    {
+        QFETCH(bool, Webtoon);
+        QFETCH(QString, Extension);
+        QTemporaryDir Root;
+        QVERIFY(Root.isValid());
+        const auto Path = Root.filePath("reader." + Extension);
+        const auto TallPage = [] {
+            QImage Image(QSize(200, 3840), QImage::Format_RGB32);
+            QPainter Painter(&Image);
+            Painter.fillRect(QRect(0, 0, 200, 960), Qt::red);
+            Painter.fillRect(QRect(0, 960, 200, 960), Qt::green);
+            Painter.fillRect(QRect(0, 1920, 200, 960), Qt::blue);
+            Painter.fillRect(QRect(0, 2880, 200, 960), Qt::yellow);
+            Painter.end();
+            return Image;
+        };
+        const auto PageBytes = [](int Page) { return Png(Page == 5 ? Qt::green : Page == 7 ? Qt::blue : Qt::red); };
+        if (Extension == "zip" || Extension == "cbz") {
+            QZipWriter Zip(Path);
+            Zip.setCompressionPolicy(QZipWriter::AlwaysCompress);
+            if (Webtoon) {
+                QByteArray Bytes;
+                QBuffer Buffer(&Bytes);
+                QVERIFY(Buffer.open(QIODevice::WriteOnly));
+                QVERIFY(TallPage().save(&Buffer, "PNG"));
+                Zip.addFile("01.png", Bytes);
+            } else {
+                // The target pages lie outside the reader's initial source prefetch window.
+                for (int I = 0; I < 10; ++I)
+                    Zip.addFile(QString::number(I) + ".png", PageBytes(I));
+            }
+            Zip.close();
+            QCOMPARE(Zip.status(), QZipWriter::NoError);
+        } else {
+            const bool Zipx = Extension == "zipx", Split = Extension == "7z.001";
+            const auto CreatedPath = Zipx ? Root.filePath("source.zip") : Split ? Root.filePath("source.7z") : Path;
+            plug::ArchiveUpdate Update{CreatedPath.toStdString(), Root.path().toStdString()};
+            for (int I = 0; I < 10; ++I) {
+                const auto Name = QString::number(I) + ".png";
+                QFile File(Root.filePath(Name));
+                QVERIFY(File.open(QIODevice::WriteOnly));
+                if (Zipx) {
+                    QImageWriter Writer(&File, "png");
+                    Writer.setCompression(0);
+                    QVERIFY(Writer.write(Picture(I == 5 ? Qt::green : I == 7 ? Qt::blue : Qt::red)));
+                } else {
+                    const auto Bytes = PageBytes(I);
+                    QCOMPARE(File.write(Bytes), Bytes.size());
+                }
+                Update.add_.push_back(Name.toStdString());
+            }
+            const auto Backend = plug::MakeBuiltinImageArchiveBackend(plug::ImageArchiveKindForPath(CreatedPath), {});
+            QVERIFY(Backend);
+            if (Zipx) {
+                plug::SevenZipCreateSettings Settings;
+                Settings.method_ = plug::SevenZipMethod::Bzip2;
+                Settings.solid_ = plug::ArchiveSolidMode::Off;
+                Update.creation_ = plug::ArchiveCreationOptions{5, false, Settings};
+            } else if (Extension != "iso") {
+                Update.creation_ = plug::ArchiveCreationOptions{1, true};
+            }
+            const auto Created = Backend->Update(std::move(Update), {});
+            QVERIFY2(Created.HasValue(), Created.HasValue() ? "" : Created.Failure().code_.c_str());
+            if (Zipx) {
+                QFile Archive(CreatedPath);
+                QVERIFY(Archive.open(QIODevice::ReadOnly));
+                const auto Header = Archive.read(10);
+                QCOMPARE(Header.size(), 10);
+                QCOMPARE(qFromLittleEndian<quint16>(Header.constData() + 8), quint16(12)); // BZIP2
+                Archive.close();
+                QVERIFY(QFile::rename(CreatedPath, Path));
+            } else if (Split) {
+                QFile Archive(CreatedPath);
+                QVERIFY(Archive.open(QIODevice::ReadOnly));
+                const auto Bytes = Archive.readAll();
+                QVERIFY(Bytes.size() > 64);
+                QFile First(Path), Second(Root.filePath("reader.7z.002"));
+                QVERIFY(First.open(QIODevice::WriteOnly) && Second.open(QIODevice::WriteOnly));
+                const auto Half = Bytes.size() / 2;
+                QCOMPARE(First.write(Bytes.first(Half)), Half);
+                QCOMPARE(Second.write(Bytes.sliced(Half)), Bytes.size() - Half);
+            }
+        }
+
+        auto Started = plug::ImageArchiveBroker::Start();
+        QVERIFY(Started.HasValue());
+        auto Broker = std::move(Started.Value());
+        Broker->Allow(Path);
+        Broker->BindClient(std::uint32_t(QCoreApplication::applicationPid()));
+        const auto Endpoint = qgetenv("HC_IMAGE_ARCHIVE_BROKER");
+        qputenv("HC_IMAGE_ARCHIVE_BROKER", QJsonDocument(Broker->Endpoint()).toJson(QJsonDocument::Compact).toBase64());
+        const auto Restore = qScopeGuard([&] {
+            if (Endpoint.isNull()) qunsetenv("HC_IMAGE_ARCHIVE_BROKER");
+            else qputenv("HC_IMAGE_ARCHIVE_BROKER", Endpoint);
+        });
+        auto Book = OpenImageBook(Path);
+        QVERIFY2(Book.HasValue(), Book.HasValue() ? "" : Book.Failure().code_.c_str());
+        QVERIFY(Book.Value()->archive_);
+        ImageReadingView Reader;
+        Reader.SetPrivate(true);
+        Reader.resize(900, 600);
+        Reader.Load(Book.Value());
+        QCOMPARE(Reader.State()["mode"].toInt(), int(ImageReadingView::Comic));
+        if (Webtoon) Reader.SetMode(ImageReadingView::Webtoon);
+        Reader.SetFit(0);
+        Reader.show();
+        Reader.activateWindow();
+        QVERIFY(QTest::qWaitForWindowActive(&Reader));
+        auto *Nav = Reader.findChild<ImageReadingNavigator *>();
+        auto *Slider = Reader.findChild<QSlider *>("imageNavigatorProgress");
+        auto *Preview = Reader.findChild<QWidget *>("imageNavigatorPreview");
+        QVERIFY(Nav && Slider && Preview);
+        QTRY_VERIFY(Slider->isVisible() && Slider->isEnabled());
+        QTRY_COMPARE(Reader.CurrentImage().size(), Webtoon ? QSize(200, 3840) : QSize(80, 120));
+
+        const auto PointAt = [Slider](int Value) {
+            QStyleOptionSlider Option;
+            Option.initFrom(Slider);
+            Option.orientation = Qt::Horizontal;
+            Option.minimum = Slider->minimum();
+            Option.maximum = Slider->maximum();
+            Option.sliderPosition = Slider->sliderPosition();
+            const int HandleWidth = Slider->style()->subControlRect(QStyle::CC_Slider, &Option, QStyle::SC_SliderHandle, Slider).width();
+            const auto Groove = Slider->style()->subControlRect(QStyle::CC_Slider, &Option, QStyle::SC_SliderGroove, Slider);
+            const int X = QStyle::sliderPositionFromValue(Option.minimum, Option.maximum, Value, Groove.width() - HandleWidth);
+            return QPoint(Groove.left() + (HandleWidth - 1) / 2 + X, Groove.center().y());
+        };
+        const auto MovePointer = [Slider](const QPoint &Position, Qt::MouseButtons Buttons = Qt::NoButton) {
+            QMouseEvent Move(QEvent::MouseMove, Position, Slider->mapToGlobal(Position), Qt::NoButton, Buttons, Qt::NoModifier);
+            QApplication::sendEvent(Slider, &Move);
+        };
+        const auto PreviewPixel = [Preview, Slider](const QPoint &Position) {
+            const auto Image = Preview->grab().toImage();
+            const int X = Preview->mapFromGlobal(Slider->mapToGlobal(Position)).x();
+            return Image.pixelColor(qRound(X * Image.devicePixelRatio()), Image.height() / 3);
+        };
+        const auto Progress = [&] { return Webtoon ? Reader.verticalScrollBar()->value() : Reader.State()["page"].toInt(); };
+        const auto Hover = PointAt(Webtoon ? Slider->maximum() * 45 / 100 : 5);
+        MovePointer(Hover);
+        QTRY_VERIFY(Preview->isVisible());
+        QVERIFY(Reader.viewport()->rect().contains(Preview->geometry()));
+        QCOMPARE(Preview->accessibleDescription(), Webtoon ? QStringLiteral("45%") : QStringLiteral("6"));
+        QTRY_COMPARE(PreviewPixel(Hover), QColor(Qt::green));
+        QCOMPARE(Progress(), 0);
+
+        QTest::mousePress(Slider, Qt::LeftButton, Qt::NoModifier, Hover);
+        const auto Drag = PointAt(Webtoon ? Slider->maximum() * 68 / 100 : 7);
+        MovePointer(Drag, Qt::LeftButton);
+        QVERIFY(Slider->isSliderDown() && Preview->isVisible());
+        QVERIFY(Webtoon ? Preview->accessibleDescription().startsWith("68") : Preview->accessibleDescription() == "8");
+        QTRY_COMPARE(PreviewPixel(Drag), QColor(Qt::blue));
+        QCOMPARE(Progress(), 0);
+        const int Commit = Slider->sliderPosition();
+        const QPoint Outside(Drag.x(), -10);
+        QTest::mouseRelease(Slider, Qt::LeftButton, Qt::NoModifier, Outside);
+        QVERIFY(!Preview->isVisible());
+        QCOMPARE(Progress(), Commit);
+
+        MovePointer(PointAt(Slider->maximum()));
+        QTRY_VERIFY(Preview->isVisible());
+        QVERIFY(Reader.viewport()->rect().contains(Preview->geometry()));
+        QVERIFY(Preview->geometry().bottom() < Nav->geometry().top());
+        Reader.SetMode(ImageReadingView::Single);
+        QVERIFY(!Preview->isVisible());
     }
     void readingNavigatorPaneControls()
     {
