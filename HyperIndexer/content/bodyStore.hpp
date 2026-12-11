@@ -10,6 +10,7 @@
 #include <QIODevice>
 #include <QString>
 #include <array>
+#include <atomic>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -77,11 +78,15 @@ namespace hc::index::content
         std::optional<QString> Read(DocumentId Id, Cache& Cache, QByteArrayView Body) const;
         using ReadBytes = std::function<QByteArrayView(uint64_t, uint32_t)>;
         std::optional<QString> Read(DocumentId Id, Cache& Cache, const ReadBytes& Load) const;
+        // 반환 뷰는 다음 읽기 전까지 Cache 또는 Scratch에 유효하다.
+        std::optional<QByteArrayView> ReadUtf8(DocumentId Id, Cache& Cache, QByteArray& Scratch,
+            const ReadBytes& Load, const std::atomic_bool* Cancel) const;
     private:
         template<typename Loader>
         QByteArrayView readBlock(uint32_t Id, Cache& Cache, const Loader& Load) const;
         template<typename Loader>
-        std::optional<QString> read(DocumentId Id, Cache& Cache, const Loader& Load) const;
+        std::optional<QByteArrayView> readUtf8(DocumentId Id, Cache& Cache, QByteArray& Scratch,
+            const Loader& Load, const std::atomic_bool* Cancel) const;
         QByteArrayView documents_;
         QByteArrayView blocks_;
         QByteArrayView body_;

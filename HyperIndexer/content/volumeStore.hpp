@@ -57,6 +57,7 @@ namespace hc::index::content
         bool VisitCandidates(const std::function<bool(FileKey)>& Visit) const;
         std::optional<VolumePage> Page(uint64_t Offset, uint32_t Limit, const std::atomic_bool* Cancel = nullptr) const;
         std::optional<uint64_t> ExactCount(const std::atomic_bool* Cancel = nullptr) const;
+        // 대기 중 검색 객체가 사라지면 알림에는 nullopt를 전달한다.
         std::future<void> CountAsync(std::shared_ptr<const std::atomic_bool> Cancel,
             std::function<void(std::optional<uint64_t>)> Notify) const;
     private:

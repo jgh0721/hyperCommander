@@ -68,7 +68,8 @@ namespace hc::index
         // 본문 색인 파일을 Location으로 옮기거나(Move) 지운다. 본문 색인은 멈춘 채로 남으므로 호출자가 설정을 바꿔 다시 구성한다.
         bool RelocateContent(const QString& Location, bool Move);
         std::vector<std::shared_ptr<const VolumeView>> snapshot() const;
-        std::optional<ContentSnapshot> SnapshotContent(const SearchRequest& Request, const std::atomic_bool& Stop) const;
+        std::optional<ContentSnapshot> SnapshotContent(const SearchRequest& Request, const std::atomic_bool& Stop,
+            std::shared_ptr<std::atomic_bool> CursorCancel) const;
         std::optional<quint64> Folder(const QString& Path) const;
     signals:
         void Updated(const QString& Root, const QStringList& Paths, bool Rescan);

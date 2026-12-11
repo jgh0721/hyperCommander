@@ -141,39 +141,52 @@ namespace hc::index::content
 
     std::optional<QString> BodyStore::Read(DocumentId Id, Cache& Cache, QByteArrayView Body) const
     {
-        return read(Id, Cache, [&](uint64_t Offset, uint32_t Bytes) {
+        QByteArray Scratch;
+        const auto Text = readUtf8(Id, Cache, Scratch, [&](uint64_t Offset, uint32_t Bytes) {
             return Offset <= uint64_t(Body.size()) && Bytes <= uint64_t(Body.size()) - Offset
                 ? Body.sliced(Offset, Bytes) : QByteArrayView{};
-        });
+        }, nullptr);
+        return Text ? std::optional(QString::fromUtf8(*Text)) : std::nullopt;
     }
 
     std::optional<QString> BodyStore::Read(DocumentId Id, Cache& Cache, const ReadBytes& Load) const
     {
-        return read(Id, Cache, Load);
+        QByteArray Scratch;
+        const auto Text = ReadUtf8(Id, Cache, Scratch, Load, nullptr);
+        return Text ? std::optional(QString::fromUtf8(*Text)) : std::nullopt;
+    }
+
+    std::optional<QByteArrayView> BodyStore::ReadUtf8(DocumentId Id, Cache& Cache, QByteArray& Scratch,
+        const ReadBytes& Load, const std::atomic_bool* Cancel) const
+    {
+        return readUtf8(Id, Cache, Scratch, Load, Cancel);
     }
 
     template<typename Loader>
-    std::optional<QString> BodyStore::read(DocumentId Id, Cache& Cache, const Loader& Load) const
+    std::optional<QByteArrayView> BodyStore::readUtf8(DocumentId Id, Cache& Cache, QByteArray& Scratch,
+        const Loader& Load, const std::atomic_bool* Cancel) const
     {
         const auto Row = Document(Id);
         if (!Row) return std::nullopt;
-        if (!Row->bytes_) return QString{};
+        if (!Row->bytes_) return QByteArrayView{};
         auto Block = readBlock(Row->block_, Cache, Load);
         if (Block.size() <= Row->start_) return std::nullopt;
         Block = Block.sliced(Row->start_);
         if (quint64(Block.size()) >= Row->bytes_) {
             const auto Text = Block.first(Row->bytes_);
-            return Text.isValidUtf8() ? std::optional(QString::fromUtf8(Text)) : std::nullopt;
+            return Text.isValidUtf8() ? std::optional(Text) : std::nullopt;
         }
         // UTF-8 문자 하나가 블록 경계를 걸칠 수 있어 모든 바이트를 이은 다음 디코딩한다.
-        auto Text = Block.toByteArray();
+        Scratch.resize(0);
+        Scratch.append(Block);
         uint64_t Next = quint64(Row->block_) + 1;
-        while (Text.size() < Row->bytes_ && Next < UINT32_MAX) {
+        while (Scratch.size() < Row->bytes_ && Next < UINT32_MAX) {
+            if (Cancel && Cancel->load(std::memory_order_relaxed)) return std::nullopt;
             Block = readBlock(uint32_t(Next++), Cache, Load);
             if (Block.isEmpty()) return std::nullopt;
-            Text.append(Block.first(std::min<qsizetype>(Row->bytes_ - Text.size(), Block.size())));
+            Scratch.append(Block.first(std::min<qsizetype>(Row->bytes_ - Scratch.size(), Block.size())));
         }
-        if (Text.size() != Row->bytes_ || !Text.isValidUtf8()) return std::nullopt;
-        return QString::fromUtf8(Text);
+        const QByteArrayView Text(Scratch);
+        return Text.size() == Row->bytes_ && Text.isValidUtf8() ? std::optional(Text) : std::nullopt;
     }
 }

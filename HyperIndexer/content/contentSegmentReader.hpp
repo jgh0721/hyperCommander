@@ -36,6 +36,8 @@ namespace hc::index::content
             bool ReadPostings(const Term& Row, Postings& Output);
             bool VisitPositionRows(const Term& Row, const std::function<bool(uint32_t, QByteArrayView)>& Visit);
             std::optional<QString> ReadBody(DocumentId Id, BodyStore::Cache& Cache);
+            std::optional<QByteArrayView> ReadBodyUtf8(DocumentId Id, BodyStore::Cache& Cache, QByteArray& Scratch,
+                const std::atomic_bool* Cancel);
             void ReleaseBody() { bodyWindow_ = {}; }
         private:
             friend class ContentSegmentReader;
@@ -58,6 +60,7 @@ namespace hc::index::content
         bool VerifySections() const;
         uint64_t PostingRows() const { return meta_.postings_; }
         std::optional<ContentId> ContentOf(DocumentId Id) const;
+        std::optional<BodyDocument> BodyLocation(DocumentId Id) const { return body_.Document(Id); }
         QByteArrayView Section(const QByteArray& Name) const;
         std::optional<QString> ReadBody(DocumentId Id, BodyStore::Cache& Cache) const;
         void ReleaseIdleCache() const;

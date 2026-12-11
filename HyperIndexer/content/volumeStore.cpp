@@ -13,6 +13,7 @@
 #include <QFileInfo>
 #include <QScopeGuard>
 #include <QTemporaryFile>
+#include <QThreadPool>
 #include <QtCore/qt_windows.h>
 #include <algorithm>
 #include <chrono>
@@ -30,6 +31,22 @@ namespace hc::index::content
         using Reader = std::shared_ptr<ContentSegmentReader>;
 
         bool cancelled(const std::atomic_bool* Cancel) { return Cancel && Cancel->load(std::memory_order_relaxed); }
+
+        class CountPool : public QThreadPool
+        {
+        public:
+            CountPool()
+            {
+                setMaxThreadCount(int(std::clamp(std::thread::hardware_concurrency() / 2, 1u, 8u)));
+                setThreadPriority(QThread::LowPriority);
+            }
+        };
+
+        CountPool& countPool()
+        {
+            static CountPool Pool;
+            return Pool;
+        }
 
         bool flushFile(QFileDevice& File)
         {
@@ -160,8 +177,11 @@ namespace hc::index::content
         QueryPlan plan_;
         std::vector<Reader> indices_;
         std::vector<Row> rows_;
+        mutable std::mutex pageMutex_;
         mutable std::mutex verifiedMutex_;
+        mutable std::timed_mutex countMutex_;
         mutable QHash<ContentId, bool> verified_;
+        mutable std::optional<uint64_t> exactCount_;
         mutable std::vector<size_t> confirmedRows_;
         mutable size_t nextCandidate_ = 0;
         bool exact_ = true;
@@ -204,28 +224,222 @@ namespace hc::index::content
         std::optional<bool> confirm(const Row& Row) const
         {
             if (Row.exact_) return true;
-            const auto Known = verified_.constFind(Row.content_);
-            if (Known != verified_.cend()) return *Known;
+            {
+                std::lock_guard Lock(verifiedMutex_);
+                const auto Known = verified_.constFind(Row.content_);
+                if (Known != verified_.cend()) return *Known;
+            }
             const auto Confirmed = ConfirmCandidate(*indices_[Row.index_], plan_, Row.document_);
-            if (Confirmed) verified_.insert(Row.content_, *Confirmed);
+            if (Confirmed) {
+                std::lock_guard Lock(verifiedMutex_);
+                verified_.insert(Row.content_, *Confirmed);
+            }
             return Confirmed;
         }
 
         bool scanTo(size_t Wanted, const std::atomic_bool* Cancel) const
         {
-            for (;;) {
-                // 백그라운드 건수 확인도 잠금을 묶음마다 풀어 페이지가 이어서 읽게 한다.
-                std::lock_guard Lock(verifiedMutex_);
+            while (nextCandidate_ < rows_.size() && confirmedRows_.size() < Wanted) {
                 if (cancelled(Cancel)) return false;
-                for (int I = 0; I < 64 && nextCandidate_ < rows_.size() && confirmedRows_.size() < Wanted; ++I) {
-                    if (cancelled(Cancel)) return false;
-                    const auto Match = confirm(rows_[nextCandidate_]);
-                    if (!Match) return false;
-                    if (*Match) confirmedRows_.push_back(nextCandidate_);
-                    ++nextCandidate_;
-                }
-                if (nextCandidate_ == rows_.size() || confirmedRows_.size() >= Wanted) return true;
+                const auto Match = confirm(rows_[nextCandidate_]);
+                if (!Match) return false;
+                if (*Match) confirmedRows_.push_back(nextCandidate_);
+                ++nextCandidate_;
             }
+            if (nextCandidate_ == rows_.size()) {
+                std::lock_guard Lock(verifiedMutex_);
+                exactCount_ = confirmedRows_.size();
+            }
+            return true;
+        }
+
+        std::optional<uint64_t> knownCount() const
+        {
+            std::lock_guard Lock(verifiedMutex_);
+            return exactCount_;
+        }
+
+        std::optional<uint64_t> countRange(const ContentSegmentReader& Index, ContentSegmentReader::Stream& Stream,
+            std::span<const uint64_t> Keys, QByteArrayView Needle, BodyStore::Cache& Cache, QByteArray& Scratch,
+            const std::atomic_bool* Cancel) const
+        {
+            struct Document
+            {
+                ContentId content_ = 0;
+                DocumentId document_ = 0;
+                size_t references_ = 0;
+                std::optional<bool> match_;
+            };
+            std::array<Document, 64> Batch;
+            uint64_t Count = 0;
+            auto At = Keys.begin();
+            while (At != Keys.end()) {
+                if (cancelled(Cancel)) return std::nullopt;
+                size_t Size = 0;
+                while (Size < Batch.size() && At != Keys.end()) {
+                    const auto Key = *At;
+                    const auto Document = DocumentId(Key);
+                    const auto Content = Index.ContentOf(Document);
+                    if (!Content) return std::nullopt;
+                    auto Next = At + 1;
+                    if (Next != Keys.end() && *Next == Key) Next = std::upper_bound(Next, Keys.end(), Key);
+                    Batch[Size++] = {*Content, Document, size_t(Next - At), std::nullopt};
+                    At = Next;
+                }
+                const auto Documents = std::span(Batch).first(Size);
+                {
+                    std::lock_guard Lock(verifiedMutex_);
+                    for (auto& Doc : Documents) {
+                        if (const auto Known = verified_.constFind(Doc.content_); Known != verified_.cend()) Doc.match_ = *Known;
+                    }
+                }
+                for (auto& Doc : Documents) {
+                    if (cancelled(Cancel)) return std::nullopt;
+                    if (!Doc.match_) {
+                        const auto Text = Stream.ReadBodyUtf8(Doc.document_, Cache, Scratch, Cancel);
+                        if (!Text || cancelled(Cancel)) return std::nullopt;
+                        // 양쪽 모두 NFC와 case folding을 이미 거쳤다. 유효한 UTF-8의 바이트 일치는 코드 포인트 일치다.
+                        // QString 변환이 앞쪽 BOM을 처리하는 경우와 정규식·초성은 페이지와 같은 판정기를 쓴다.
+                        Doc.match_ = !Needle.empty() && !Text->startsWith(QByteArrayView("\xef\xbb\xbf", 3))
+                            ? Text->contains(Needle) : MatchCandidate(QString::fromUtf8(*Text), plan_);
+                    }
+                    if (*Doc.match_) Count += Doc.references_;
+                }
+                {
+                    std::lock_guard Lock(verifiedMutex_);
+                    for (const auto& Doc : Documents) verified_.insert(Doc.content_, *Doc.match_);
+                }
+            }
+            return Count;
+        }
+
+        std::optional<uint64_t> countSorted(std::vector<uint64_t>& Keys, QByteArrayView Needle,
+            const std::atomic_bool* Cancel) const
+        {
+            struct CancelSort {};
+            if (Cancel) {
+                try {
+                    size_t Compared = 0;
+                    std::sort(Keys.begin(), Keys.end(), [&](uint64_t A, uint64_t B) {
+                        if ((++Compared & 4095) == 0 && cancelled(Cancel)) throw CancelSort{};
+                        return A < B;
+                    });
+                } catch (const CancelSort&) { return std::nullopt; }
+            } else {
+                std::sort(Keys.begin(), Keys.end());
+            }
+
+            // 작성기와 병합기는 본문을 문서 번호 순서로 쓴다. 블록을 공유하는 후보는 같은 작업에 둔다.
+            constexpr size_t RangeRows = 512;
+            struct Range { size_t first_, last_; };
+            std::vector<Range> Ranges;
+            for (size_t First = 0; First < Keys.size();) {
+                if (cancelled(Cancel)) return std::nullopt;
+                const auto Segment = Keys[First] >> 32;
+                const auto End = size_t(std::upper_bound(Keys.begin() + First, Keys.end(), (Segment << 32) | UINT32_MAX) - Keys.begin());
+                auto Last = std::min(End, First + RangeRows);
+                if (Last != End) {
+                    const auto& Index = *indices_[Segment];
+                    auto Body = Index.BodyLocation(DocumentId(Keys[Last - 1]));
+                    if (!Body) return std::nullopt;
+                    while (Last != End) {
+                        if (cancelled(Cancel)) return std::nullopt;
+                        const auto Tail = uint64_t(Body->block_) + (uint64_t(Body->start_) + std::max(1u, Body->bytes_) - 1)
+                            / format::BodyBlockBytes;
+                        const auto Key = Keys[Last];
+                        Body = Index.BodyLocation(DocumentId(Key));
+                        if (!Body) return std::nullopt;
+                        if (Body->block_ > Tail) break;
+                        ++Last;
+                        if (Last != End && Keys[Last] == Key)
+                            Last = size_t(std::upper_bound(Keys.begin() + Last, Keys.begin() + End, Key) - Keys.begin());
+                    }
+                }
+                Ranges.push_back({First, Last});
+                First = Last;
+            }
+
+            std::atomic_size_t Next = 0;
+            std::atomic_uint64_t Total = 0;
+            std::atomic_bool Failed = false;
+            const auto Work = [&] {
+                BodyStore::Cache Cache;
+                QByteArray Scratch;
+                std::optional<ContentSegmentReader::Stream> Stream;
+                uint32_t Previous = UINT32_MAX;
+                uint64_t Count = 0;
+                while (!cancelled(Cancel) && !Failed.load(std::memory_order_relaxed)) {
+                    const auto I = Next.fetch_add(1, std::memory_order_relaxed);
+                    if (I >= Ranges.size()) break;
+                    const auto [First, Last] = Ranges[I];
+                    const auto Segment = uint32_t(Keys[First] >> 32);
+                    const auto& Index = *indices_[Segment];
+                    if (Segment != Previous) {
+                        Cache = {};
+                        Stream.emplace(Index);
+                        Previous = Segment;
+                    }
+                    const auto Result = countRange(Index, *Stream, std::span(Keys).subspan(First, Last - First), Needle, Cache, Scratch, Cancel);
+                    if (!Result) { Failed.store(true, std::memory_order_relaxed); break; }
+                    Count += *Result;
+                }
+                Total.fetch_add(Count, std::memory_order_relaxed);
+            };
+
+            auto& Pool = countPool();
+            const auto Workers = std::min<size_t>(Ranges.size(), Pool.maxThreadCount());
+            std::vector<std::future<void>> Helpers;
+            Helpers.reserve(Workers);
+            const auto Join = qScopeGuard([&] { for (auto& Helper : Helpers) if (Helper.valid()) Helper.wait(); });
+            for (size_t I = 1; I < Workers; ++I) {
+                std::packaged_task<void()> Helper(Work);
+                auto Complete = Helper.get_future();
+                // 대기열에 넣으면 모든 스레드가 다른 개수 작업의 도움 스레드를 기다릴 수 있다.
+                if (!Pool.tryStart(std::move(Helper))) break;
+                Helpers.push_back(std::move(Complete));
+            }
+            Work();
+            for (auto& Helper : Helpers) Helper.get();
+            if (Failed.load(std::memory_order_relaxed) || cancelled(Cancel)) return std::nullopt;
+            return Total.load(std::memory_order_relaxed);
+        }
+
+        std::optional<uint64_t> count(const std::atomic_bool* Cancel) const
+        {
+            if (const auto Known = knownCount()) return Known;
+            std::unique_lock Lock(countMutex_, std::defer_lock);
+            while (!Lock.try_lock_for(std::chrono::milliseconds(5))) if (cancelled(Cancel)) return std::nullopt;
+            if (cancelled(Cancel)) return std::nullopt;
+            if (const auto Known = knownCount()) return Known;
+
+            const auto Needle = plan_.initialPattern_.empty() && !plan_.boundaryPattern_ && QStringView(plan_.text_).isValidUtf16()
+                ? plan_.text_.toUtf8() : QByteArray{};
+            // 파일 참조가 많은 질의도 한 배열에서 정렬하고, UCS-4 변환을 하는 초성 질의에는 여유를 남긴다.
+            // 작업 하나당 순서 배열은 각각 최대 16 MiB와 8 MiB다.
+            constexpr size_t MaxKeys = 2 * 1024 * 1024;
+            const auto MaxRows = plan_.initialPattern_.empty() ? MaxKeys : MaxKeys / 2;
+            std::vector<uint64_t> Keys;
+            Keys.reserve(std::min(rows_.size(), MaxRows));
+            uint64_t Total = 0;
+            for (const auto& Row : rows_) {
+                if (cancelled(Cancel)) return std::nullopt;
+                if (Row.exact_) { ++Total; continue; }
+                Keys.push_back((uint64_t(Row.index_) << 32) | Row.document_);
+                if (Keys.size() < MaxRows) continue;
+                const auto Count = countSorted(Keys, Needle, Cancel);
+                if (!Count) return std::nullopt;
+                Total += *Count;
+                Keys.clear();
+            }
+            if (!Keys.empty()) {
+                const auto Count = countSorted(Keys, Needle, Cancel);
+                if (!Count) return std::nullopt;
+                Total += *Count;
+            }
+            if (cancelled(Cancel)) return std::nullopt;
+            std::lock_guard CacheLock(verifiedMutex_);
+            exactCount_ = Total;
+            return Total;
         }
     };
 
@@ -252,11 +466,11 @@ namespace hc::index::content
             }
             return Page;
         }
+        std::lock_guard Lock(state_->pageMutex_);
         if (Limit && !state_->scanTo(End, Cancel)) return std::nullopt;
-        std::lock_guard Lock(state_->verifiedMutex_);
-        Page.approximate_ = state_->nextCandidate_ != Candidates;
+        if (const auto Count = state_->knownCount()) Page.count_ = *Count;
+        else Page.approximate_ = true;
         const auto Confirmed = state_->confirmedRows_.size();
-        if (!Page.approximate_) Page.count_ = Confirmed;
         const auto Ready = std::min(End, Confirmed);
         for (auto I = Start; I < Ready; ++I) {
             if (cancelled(Cancel)) return std::nullopt;
@@ -269,17 +483,20 @@ namespace hc::index::content
     {
         if (cancelled(Cancel)) return std::nullopt;
         if (state_->exact_) return state_->rows_.size();
-        if (!state_->scanTo(state_->rows_.size(), Cancel)) return std::nullopt;
-        std::lock_guard Lock(state_->verifiedMutex_);
-        return state_->confirmedRows_.size();
+        return state_->count(Cancel);
     }
 
     std::future<void> VolumeSearch::CountAsync(std::shared_ptr<const std::atomic_bool> Cancel,
         std::function<void(std::optional<uint64_t>)> Notify) const
     {
-        return std::async(std::launch::async, [Search = shared_from_this(), Cancel = std::move(Cancel), Notify = std::move(Notify)] {
-            Notify(Search->ExactCount(Cancel.get()));
+        std::packaged_task<void()> Count([Weak = weak_from_this(), Cancel = std::move(Cancel), Notify = std::move(Notify)] {
+            // 대기 중에 커서가 닫혀도 후보 배열과 매핑을 붙들어 두지 않는다.
+            const auto Search = Weak.lock();
+            Notify(Search ? Search->ExactCount(Cancel.get()) : std::nullopt);
         });
+        auto Done = Count.get_future();
+        countPool().start(std::move(Count));
+        return Done;
     }
 
     struct VolumeStore::State

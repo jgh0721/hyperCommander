@@ -245,16 +245,35 @@ namespace hc::index
         SortColumn sort_ = SortColumn::Name;
         bool descending_ = false;
         quint64 revision_ = 0;
-        std::vector<std::unique_ptr<Source>> sources_;
-        std::shared_ptr<std::atomic_bool> cancel_ = std::make_shared<std::atomic_bool>(false);
-        std::vector<std::future<void>> counts_;
+        std::vector<std::shared_ptr<Source>> sources_;
+        std::shared_ptr<std::atomic_bool> cancel_;
         mutable std::mutex mutex_;
         quint64 position_ = 0;
+        bool counting_ = false;
+
+        explicit State(std::shared_ptr<std::atomic_bool> CursorCancel)
+            : cancel_(CursorCancel ? std::move(CursorCancel) : std::make_shared<std::atomic_bool>(false)) {}
 
         ~State()
         {
             cancel_->store(true);
-            for (auto& Count : counts_) if (Count.valid()) Count.wait();
+        }
+
+        void beginCounts()
+        {
+            if (counting_ || Stopped(*cancel_)) return;
+            counting_ = true;
+            for (const auto& From : sources_) {
+                if (From->counted_) continue;
+                // 취소한 커서는 대기열의 개수 작업을 기다리지 않는다.
+                From->search_->CountAsync(cancel_, [Weak = std::weak_ptr<Source>(From)](std::optional<uint64_t> Exact) {
+                    if (!Exact) return;
+                    if (const auto Target = Weak.lock()) {
+                        Target->confirmed_ = *Exact;
+                        Target->counted_ = true;
+                    }
+                });
+            }
         }
 
         SearchPage count() const
@@ -326,7 +345,6 @@ namespace hc::index
         // 끝까지 읽으면 건수가 내보낸 행 수로 확정된다.
         SearchPage page(quint32 Offset, quint32 Limit)
         {
-            std::lock_guard Lock(mutex_);
             bool Failed = false;
             if (Offset < position_) reset();
             while (position_ < Offset && !Failed) {
@@ -362,13 +380,19 @@ namespace hc::index
 
     SearchPage ContentSnapshot::Page(quint32 Offset, quint32 Limit) const
     {
-        return state_ ? state_->page(Offset, Limit) : SearchPage{};
+        if (!state_) return {};
+        std::lock_guard Lock(state_->mutex_);
+        auto Page = state_->page(Offset, Limit);
+        // 첫 페이지에서 조회에 필요한 본문을 확인한 뒤 백그라운드 개수 작업을 시작한다.
+        state_->beginCounts();
+        return Page;
     }
 
     SearchPage ContentSnapshot::Count() const
     {
         if (!state_) return {};
         std::lock_guard Lock(state_->mutex_);
+        state_->beginCounts();
         return state_->count();
     }
 
@@ -1359,10 +1383,11 @@ namespace hc::index
         S.wake_.notify_all();
     }
 
-    std::optional<ContentSnapshot> ContentIndex::Snapshot(const SearchRequest& Request, const std::atomic_bool& Cancel) const
+    std::optional<ContentSnapshot> ContentIndex::Snapshot(const SearchRequest& Request, const std::atomic_bool& Cancel,
+        std::shared_ptr<std::atomic_bool> CursorCancel) const
     {
         auto& S = *state_;
-        if (!S.ready_ || Stopped(Cancel) || Stopped(S.stop_)) return std::nullopt;
+        if (!S.ready_ || Stopped(Cancel) || Stopped(S.stop_) || (CursorCancel && Stopped(*CursorCancel))) return std::nullopt;
         if (Request.revision_ && Request.revision_ != S.revision_) return std::nullopt;
         QString Query = Request.text_;
         // v1과 같은 접두: startwith:는 낱말 시작, endwith:는 낱말 끝에서 일치(엔진 본문 확인의 경계 조건).
@@ -1372,7 +1397,7 @@ namespace hc::index
         if (NormalizeText(Query).size() < 2) return std::nullopt;
         const auto Scope = QDir::cleanPath(QDir::fromNativeSeparators(Request.scope_));
         const bool Scoped = !Request.scope_.isEmpty();
-        auto Snapshot = std::make_shared<ContentSnapshot::State>();
+        auto Snapshot = std::make_shared<ContentSnapshot::State>(std::move(CursorCancel));
         Snapshot->sort_ = Request.sort_;
         Snapshot->descending_ = Request.descending_;
         Snapshot->revision_ = S.revision_;
@@ -1391,7 +1416,7 @@ namespace hc::index
                 const auto Row = Names->Row(File.key_);
                 return Row && WithinFolder(Row->path_, Scope);
             };
-            auto Source = std::make_unique<ContentSnapshot::State::Source>();
+            auto Source = std::make_shared<ContentSnapshot::State::Source>();
             Source->names_ = Names;
             QElapsedTimer Timer;
             Timer.start();
@@ -1441,16 +1466,6 @@ namespace hc::index
             if (Complete) S.shadow_->Compare(Query, Boundary, Keys, Current);
         }
 #endif
-        // 건수 확정기: 근사 볼륨마다 나머지 후보를 백그라운드에서 확인한다. 커서가 사라지면 취소한다.
-        for (auto& Source : Snapshot->sources_) {
-            if (Source->counted_) continue;
-            auto* Target = Source.get();
-            Snapshot->counts_.push_back(Target->search_->CountAsync(Snapshot->cancel_, [Target](std::optional<uint64_t> Exact) {
-                if (!Exact) return;
-                Target->confirmed_ = *Exact;
-                Target->counted_ = true;
-            }));
-        }
         ContentSnapshot Result;
         Result.state_ = std::move(Snapshot);
         return Result;

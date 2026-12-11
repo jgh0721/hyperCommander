@@ -168,6 +168,8 @@ namespace hc::index
         }
         for (const auto& Requests : std::as_const(pending_))
             for (const auto& Stop : Requests) *Stop = true;
+        for (const auto& Cursor : std::as_const(cursors_))
+            if (Cursor->contentCancel_) Cursor->contentCancel_->store(true);
         queries_.waitForDone();
     }
 
@@ -221,7 +223,10 @@ namespace hc::index
             }
         }
         const bool First = Header.type_ == Message::Query;
-        if (First) cursors_.insert(Client, std::make_shared<QueryCursor>(Query, Header.requestId_, Context));
+        if (First) {
+            closeCursor(Client);
+            cursors_.insert(Client, std::make_shared<QueryCursor>(Query, Header.requestId_, Context));
+        }
         const auto Cursor = cursors_.value(Client);
         if (!Cursor || (!First && (Query.revision_ != Cursor->id_ || Query.text_ != Cursor->query_.text_
             || Query.scope_ != Cursor->query_.scope_ || Query.match_ != Cursor->query_.match_
@@ -238,7 +243,7 @@ namespace hc::index
             if (Caller) Visible = [Caller](const SearchRow& Row) { return Caller->Allows(Row); };
             if (First) {
                 if (Query.match_ == "content") {
-                    Cursor->content_ = catalog_.SnapshotContent(Query, Stop);
+                    Cursor->content_ = catalog_.SnapshotContent(Query, Stop, Cursor->contentCancel_);
                     if (!Cursor->content_) return {};
                 } else if (!Cursor->names_.Build(catalog_.snapshot(), Stop, Visible)) return {};
                 Cursor->initialized_ = true;
@@ -255,6 +260,13 @@ namespace hc::index
             Page.revision_ = Cursor->id_;
             return wire::Encode(Page);
         });
+    }
+
+    void IndexServer::closeCursor(QLocalSocket* Client)
+    {
+        const auto Cursor = cursors_.take(Client);
+        // 페이지 요청이 이전 커서를 보유 중이어도 개수 작업은 즉시 취소한다.
+        if (Cursor && Cursor->contentCancel_) Cursor->contentCancel_->store(true);
     }
 
     void IndexServer::runRequest(QLocalSocket* Client, const FrameHeader& Header,
@@ -306,7 +318,7 @@ namespace hc::index
         connect(Client, &QLocalSocket::disconnected, this, [this, Client, Account] {
             quota_.Release(Account);
             subscriptions_.remove(Client);
-            cursors_.remove(Client);
+            closeCursor(Client);
             for (const auto& Stop : pending_.take(Client)) *Stop = true;
             --clients_;
             Client->deleteLater();
@@ -451,7 +463,7 @@ namespace hc::index
                 const auto Stop = pending_.value(Client).value(Target);
                 if (Stop) *Stop = true;
                 if (Header.type_ == Message::Close && cursors_.value(Client) && cursors_.value(Client)->id_ == Target)
-                    cursors_.remove(Client);
+                    closeCursor(Client);
                 Response = Stop ? "found" : "finished";
                 break;
             }

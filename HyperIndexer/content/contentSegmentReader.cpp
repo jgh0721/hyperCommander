@@ -444,4 +444,15 @@ namespace hc::index::content
             return read(index_.file_->bulk_[BodySection], bodyWindow_, Offset, Bytes);
         });
     }
+
+    std::optional<QByteArrayView> ContentSegmentReader::Stream::ReadBodyUtf8(DocumentId Id, BodyStore::Cache& Cache,
+        QByteArray& Scratch, const std::atomic_bool* Cancel)
+    {
+        const QByteArrayView Body = index_.file_ ? QByteArrayView{} : index_.Section("body");
+        return index_.body_.ReadUtf8(Id, Cache, Scratch, [&](uint64_t Offset, uint32_t Bytes) {
+            if (index_.file_) return read(index_.file_->bulk_[BodySection], bodyWindow_, Offset, Bytes);
+            return Offset <= uint64_t(Body.size()) && Bytes <= uint64_t(Body.size()) - Offset
+                ? Body.sliced(Offset, Bytes) : QByteArrayView{};
+        }, Cancel);
+    }
 }

@@ -533,7 +533,8 @@ namespace hc::index
         std::lock_guard Lock(mutex_);
         return {{"volumes", states_}, {"data", data_}, {"content", content_ ? content_->Status() : QJsonObject{{"state", "disabled"}}}};
     }
-    std::optional<ContentSnapshot> IndexCatalog::SnapshotContent(const SearchRequest& Request, const std::atomic_bool& Stop) const
+    std::optional<ContentSnapshot> IndexCatalog::SnapshotContent(const SearchRequest& Request, const std::atomic_bool& Stop,
+        std::shared_ptr<std::atomic_bool> CursorCancel) const
     {
         if (service_) return {};
         std::shared_ptr<ContentIndex> Content;
@@ -541,7 +542,7 @@ namespace hc::index
             std::lock_guard Lock(mutex_);
             Content = content_;
         }
-        return Content ? Content->Snapshot(Request, Stop) : std::nullopt;
+        return Content ? Content->Snapshot(Request, Stop, std::move(CursorCancel)) : std::nullopt;
     }
 
     void NameCursor::advance(size_t SourceIndex, bool Delta, const std::atomic_bool& Stop)

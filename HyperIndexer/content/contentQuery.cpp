@@ -158,9 +158,14 @@ namespace hc::index::content
     {
         const auto Text = Index.ReadBody(Id);
         if (!Text) return std::nullopt;
-        if (Plan.boundaryPattern_) return Plan.boundaryPattern_->match(*Text).hasMatch();
-        if (Plan.initialPattern_.empty()) return Text->contains(Plan.text_);
-        const auto Points = Text->toUcs4();
+        return MatchCandidate(*Text, Plan);
+    }
+
+    bool MatchCandidate(QStringView Text, const QueryPlan& Plan)
+    {
+        if (Plan.boundaryPattern_) return Plan.boundaryPattern_->matchView(Text).hasMatch();
+        if (Plan.initialPattern_.empty()) return Text.contains(Plan.text_);
+        const auto Points = Text.toUcs4();
         const auto Match = std::search(Points.begin(), Points.end(), Plan.initialPattern_.begin(), Plan.initialPattern_.end(),
             [](CodePoint Actual, CodePoint Want) { return Actual == Want || (IsInitial(Want) && InitialOf(Actual) == Want); });
         return Match != Points.end();

@@ -738,6 +738,126 @@ private slots:
         QCOMPARE(Search->ExactCount(&Cancel), Count);
     }
 
+    void contentCountBodyOrder()
+    {
+        using namespace hc::index;
+        using namespace content;
+        QTemporaryDir Folder;
+        QVERIFY(Folder.isValid());
+        VolumeOptions Options;
+        Options.commitSeconds_ = 0;
+        VolumeStore Store(Folder.path(), "vol-count", Options);
+        QVERIFY(Store.Open());
+        const auto Add = [&](uint64_t Id, QStringView Text) {
+            const auto Normalized = NormalizeText(Text);
+            return Store.Upsert({Id, 1}, {uint64_t(Text.size()), 1}, syntheticContentKey(Normalized), Normalized);
+        };
+        // 검색어의 UTF-8 문자가 블록 사이에 걸치고, 본문은 그 뒤에도 여러 블록을 차지한다.
+        const auto Large = QString(format::BodyBlockBytes - 1, u'~')
+            + QStringLiteral("🚲InClUdE return\t value 설정 함수") + QString(3 * format::BodyBlockBytes, u'~');
+        QVERIFY(Add(4000, Large));
+        QVERIFY(Add(4001, Large));
+        QVERIFY(Add(4002, u"\ufeffinclude include하기 return value"));
+        QVERIFY(Add(4003, u"index \ufeffinclude settings"));
+        QVERIFY(Add(4004, u"include cafe\u0301 설정 함수 I/O"));
+        for (uint64_t Id = 1; Id <= 1400; ++Id) {
+            const auto Text = (Id % 3 ? QStringLiteral("InClUdE") : QStringLiteral("preinclude"))
+                + QStringLiteral(" return value 설정 query 함수 io %1 ").arg(Id) + QString(210, u'x');
+            QVERIFY(Add(1401 - Id, Text));
+            if (Id == 700) QVERIFY(Store.RebuildBase());
+        }
+
+        const auto NameOrder = [](FileKey A, FileKey B) { return B < A; };
+        const std::pair<QStringView, ContentBoundary> Queries[]{
+            {u"include", ContentBoundary::None}, {u"IO", ContentBoundary::None}, {u"설정", ContentBoundary::None},
+            {u"return   value", ContentBoundary::None}, {u"함ㅅ", ContentBoundary::None}, {u"함수 io", ContentBoundary::None},
+            {u"🚲include", ContentBoundary::None}, {u"\ufeffinclude", ContentBoundary::None}, {u"café 설정", ContentBoundary::None},
+            {u"include", ContentBoundary::WordStart}, {u"include", ContentBoundary::WordEnd}
+        };
+        for (const auto& [Query, Boundary] : Queries) {
+            const auto Serial = Store.Search(Query, {}, NameOrder, nullptr, Boundary);
+            const auto Parallel = Store.Search(Query, {}, NameOrder, nullptr, Boundary);
+            QVERIFY(Serial && Parallel);
+            const auto Expected = Serial->Page(0, UINT32_MAX);
+            QVERIFY(Expected && !Expected->approximate_ && !Expected->rows_.empty());
+            std::optional<uint64_t> Count;
+            auto Job = Parallel->CountAsync({}, [&](auto Result) { Count = Result; });
+            const auto First = Parallel->Page(0, 4);
+            QVERIFY(First);
+            const auto End = std::min<size_t>(4, Expected->rows_.size());
+            QCOMPARE(First->rows_, (std::vector<FileKey>(Expected->rows_.begin(), Expected->rows_.begin() + End)));
+            Job.get();
+            QCOMPARE(Count, std::optional<uint64_t>(Expected->count_));
+            const auto Cached = Parallel->Page(0, 0);
+            QVERIFY(Cached && !Cached->approximate_);
+            QCOMPARE(Cached->count_, Expected->count_);
+            const auto All = Parallel->Page(0, UINT32_MAX);
+            QVERIFY(All && !All->approximate_);
+            QCOMPARE(All->rows_, Expected->rows_);
+        }
+    }
+
+    void contentCountInvalidUtf8()
+    {
+        using namespace hc::index;
+        using namespace content;
+        QTemporaryDir Folder;
+        QVERIFY(Folder.isValid());
+        QString Path;
+        {
+            VolumeStore Store(Folder.path(), "vol-invalid");
+            QVERIFY(Store.Open());
+            QVERIFY(Store.Upsert({1, 1}, {7, 1}, syntheticContentKey(u"include"), QStringLiteral("include")));
+            QVERIFY(Store.RebuildBase());
+            Path = Folder.filePath(QStringLiteral("vol-invalid-c%1.hcci").arg(Store.Stats().generation_));
+        }
+        {
+            QFile File(Path);
+            QVERIFY(File.open(QIODevice::ReadWrite));
+            const auto Header = File.read(format::SectionAlignment);
+            const auto Ranges = ReadSegmentRanges(Header, File.size(), format::SectionAlignment);
+            const auto Body = std::ranges::find(Ranges, QByteArray("body"), &SegmentSectionRange::name_);
+            QVERIFY(Body != Ranges.end());
+            QCOMPARE(Body->bytes_, quint64(7));
+            QVERIFY(File.seek(Body->offset_));
+            QCOMPARE(File.read(7), QByteArray("include"));
+            QVERIFY(File.seek(Body->offset_));
+            QCOMPARE(File.write("\xff", 1), qint64(1));
+        }
+        VolumeStore Reopened(Folder.path(), "vol-invalid");
+        QVERIFY(Reopened.Open());
+        const auto Serial = Reopened.Search(u"include");
+        const auto Parallel = Reopened.Search(u"include");
+        QVERIFY(Serial && Parallel);
+        QVERIFY(!Serial->Page(0, 1));
+        QVERIFY(!Parallel->ExactCount());
+    }
+
+    void contentCountCancelWhileReadingBody()
+    {
+        using namespace hc::index::content;
+        QBuffer Documents, Blocks, Body;
+        QVERIFY(Documents.open(QIODevice::ReadWrite));
+        QVERIFY(Blocks.open(QIODevice::ReadWrite));
+        QVERIFY(Body.open(QIODevice::ReadWrite));
+        BodyWriter Writer(Documents, Blocks, Body);
+        const QByteArray Text(3 * format::BodyBlockBytes, 'x');
+        QVERIFY(Writer.Add(1, Text));
+        QVERIFY(Writer.Finish());
+        BodyStore Store;
+        QVERIFY(Store.Open(Documents.data(), Blocks.data(), Body.size()));
+        int Loads = 0;
+        std::atomic_bool Cancel = false;
+        BodyStore::Cache Cache;
+        QByteArray Scratch;
+        QVERIFY(!Store.ReadUtf8(0, Cache, Scratch, [&](uint64_t At, uint32_t Size) {
+            ++Loads;
+            Cancel = true;
+            return QByteArrayView(Body.data()).sliced(At, Size);
+        }, &Cancel));
+        QCOMPARE(Loads, 1);
+    }
+
     void contentFileLookup()
     {
         using namespace hc::index;

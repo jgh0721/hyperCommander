@@ -51,12 +51,17 @@ namespace hc::index
             quint32 id_;
             NameCursor names_;
             std::optional<ContentSnapshot> content_;
+            std::shared_ptr<std::atomic_bool> contentCancel_;
             QByteArray context_;
             bool initialized_ = false;
             std::mutex mutex_;
             QueryCursor(SearchRequest Query, quint32 Id, QByteArray Context)
-                : query_(std::move(Query)), id_(Id), names_(query_), context_(std::move(Context)) {}
+                : query_(std::move(Query)), id_(Id), names_(query_), context_(std::move(Context))
+            {
+                if (query_.match_ == "content") contentCancel_ = std::make_shared<std::atomic_bool>(false);
+            }
         };
         QHash<QLocalSocket*, std::shared_ptr<QueryCursor>> cursors_;
+        void closeCursor(QLocalSocket* Client);
     };
 }

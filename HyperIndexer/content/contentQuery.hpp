@@ -70,6 +70,7 @@ namespace hc::index::content
     QueryPlan PlanQuery(QStringView Input, ContentBoundary Boundary = ContentBoundary::None);
     std::optional<Candidates> FindCandidates(const QueryIndex& Index, const QueryPlan& Plan, const std::atomic_bool* Cancel = nullptr);
     std::optional<bool> ConfirmCandidate(const QueryIndex& Index, const QueryPlan& Plan, DocumentId Id);
+    bool MatchCandidate(QStringView Text, const QueryPlan& Plan);
     // 호출자가 원하는 순서로 후보를 넘기며, 거짓 후보는 페이지 오프셋에도 포함하지 않는다.
     std::optional<QueryPage> VerifyPage(const QueryIndex& Index, const QueryPlan& Plan, const Candidates& Hits,
         uint64_t Offset, uint32_t Limit, const std::atomic_bool* Cancel = nullptr);

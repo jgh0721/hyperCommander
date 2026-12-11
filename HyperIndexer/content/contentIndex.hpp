@@ -104,7 +104,8 @@ namespace hc::index
         // Rebuilt면 그 볼륨만 스냅샷 전체와 카탈로그를 비교(Reconcile)해 차이만 다시 읽는다.
         void NamesChanged(const QString& NameRoot, std::shared_ptr<const ContentNames> Names, const QList<ContentKeyChange>& Changes, bool Rebuilt);
         std::optional<SearchPage> Search(const SearchRequest& Request, const std::atomic_bool& Cancel) const;
-        std::optional<ContentSnapshot> Snapshot(const SearchRequest& Request, const std::atomic_bool& Cancel) const;
+        std::optional<ContentSnapshot> Snapshot(const SearchRequest& Request, const std::atomic_bool& Cancel,
+            std::shared_ptr<std::atomic_bool> CursorCancel = {}) const;
         QJsonObject Status() const;
         // 첫 실행 전환(hcko1 → v2)이 끝나 content.db를 지운 뒤 한 번 부른다. 설정에 tokenizer = hcko2를 적는 일은 호출자 몫이다.
         void SetMigrationDone(std::function<void()> Done);
