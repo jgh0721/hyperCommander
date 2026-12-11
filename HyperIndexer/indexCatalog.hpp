@@ -65,11 +65,15 @@ namespace hc::index
         QJsonObject Stats() const;
         bool RequestRebuild(const QString& Root);
         bool RefreshContent(bool Rebuild = false);
+        // 본문 색인 파일을 Location으로 옮기거나(Move) 지운다. 본문 색인은 멈춘 채로 남으므로 호출자가 설정을 바꿔 다시 구성한다.
+        bool RelocateContent(const QString& Location, bool Move);
         std::vector<std::shared_ptr<const VolumeView>> snapshot() const;
         std::optional<ContentSnapshot> SnapshotContent(const SearchRequest& Request, const std::atomic_bool& Stop) const;
         std::optional<quint64> Folder(const QString& Path) const;
     signals:
         void Updated(const QString& Root, const QStringList& Paths, bool Rescan);
+        // 본문 색인 첫 실행 전환(hcko1 → v2)이 끝났다. 서버가 설정의 content.tokenizer를 hcko2로 적는다.
+        void ContentMigrated();
     private:
         void stop();
         const bool service_;

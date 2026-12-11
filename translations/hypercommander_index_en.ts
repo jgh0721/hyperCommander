@@ -603,6 +603,156 @@ Do you understand the risk and want to register the service from this folder?</t
             <source>이동식</source>
             <translation>Removable</translation>
         </message>
+        <message>
+            <source>색인 파일</source>
+            <translation>Index files</translation>
+        </message>
+        <message>
+            <source>색인 파일 위치</source>
+            <translation>Index file location</translation>
+        </message>
+        <message>
+            <source>HTML 태그 제거    html, htm, xhtml</source>
+            <translation>Strip HTML tags    html, htm, xhtml</translation>
+        </message>
+        <message>
+            <source>태그 제거를 켜면 색인이 약 10% 작아지고, 태그와 속성 안의 글자는 찾지 않습니다. 바꾸면 내용 색인을 처음부터 다시 만듭니다.</source>
+            <translation>Stripping tags makes the index about 10% smaller, and text inside tags and attributes is no longer found. Changing this rebuilds the content index from scratch.</translation>
+        </message>
+        <message>
+            <source>HTML 태그 제거</source>
+            <translation>Strip HTML tags</translation>
+        </message>
+        <message>
+            <source>이 설정을 바꾸면 적용할 때 내용 색인을 처음부터 다시 만듭니다. 계속하시겠습니까?</source>
+            <translation>Changing this setting rebuilds the content index from scratch when you apply it. Continue?</translation>
+        </message>
+        <message>
+            <source>Microsoft Defender 예외</source>
+            <translation>Microsoft Defender exclusion</translation>
+        </message>
+        <message>
+            <source>예외 등록</source>
+            <translation>Add exclusion</translation>
+        </message>
+        <message>
+            <source>예외 해제</source>
+            <translation>Remove exclusion</translation>
+        </message>
+        <message>
+            <source>⚠ 이 설치 폴더는 일반 사용자도 바꿀 수 있습니다. 예외로 등록한 hc-indexd.exe가 바뀌면 그 프로그램이 검사 없이 파일을 읽게 됩니다.</source>
+            <translation>⚠ Standard users can modify this installation folder. If the excluded hc-indexd.exe is replaced, that program reads files without being scanned.</translation>
+        </message>
+        <message>
+            <source>Defender는 색인기가 파일을 열 때마다 검사합니다(파일당 수 ms). 예외는 설치된 hc-indexd.exe 한 프로세스에만 적용하며 관리자 권한이 필요합니다.</source>
+            <translation>Defender scans every file the indexer opens (a few ms per file). The exclusion applies only to the installed hc-indexd.exe process and requires administrator rights.</translation>
+        </message>
+        <message>
+            <source>내용 색인 버퍼</source>
+            <translation>Content index buffers</translation>
+        </message>
+        <message>
+            <source>갱신 버퍼 상한</source>
+            <translation>Update buffer limit</translation>
+        </message>
+        <message>
+            <source>최초 구축 버퍼 상한</source>
+            <translation>Initial build buffer limit</translation>
+        </message>
+        <message>
+            <source> 포스팅</source>
+            <translation> postings</translation>
+        </message>
+        <message>
+            <source>메모리에 모은 변경이 이 상한에 이르면 색인 파일에 기록합니다. 포스팅 100만 개당 약 17.5 MB입니다(기본: 갱신 200만, 구축 400만).</source>
+            <translation>Changes collected in memory are written to the index files when they reach this limit. One million postings take about 17.5 MB (default: 2,000,000 for updates, 4,000,000 for the initial build).</translation>
+        </message>
+        <message>
+            <source>새 형식으로 전환 중</source>
+            <translation>Converting to the new format</translation>
+        </message>
+        <message>
+            <source> · 실패 %1 · 잘림 %2</source>
+            <translation> · failed %1 · truncated %2</translation>
+        </message>
+        <message>
+            <source> · 디스크 공간이 부족해 병합을 미룸</source>
+            <translation> · merge postponed for lack of disk space</translation>
+        </message>
+        <message>
+            <source>내용 색인 파일을 둘 폴더 선택</source>
+            <translation>Choose a folder for the content index files</translation>
+        </message>
+        <message>
+            <source>로컬 고정 드라이브의 폴더를 선택하십시오.</source>
+            <translation>Choose a folder on a local fixed drive.</translation>
+        </message>
+        <message>
+            <source>지금 있는 내용 색인 파일을 새 위치로 옮길까요, 새 위치에서 처음부터 다시 만들까요?
+
+옮기기: 색인을 잠시 멈추고 파일을 복사한 뒤 원래 파일을 지웁니다.
+다시 만들기: 원래 파일을 지우고 새 위치에서 다시 색인합니다.
+
+새 위치: %1</source>
+            <translation>Move the existing content index files to the new location, or rebuild them there from scratch?
+
+Move: pauses indexing, copies the files and then deletes the originals.
+Rebuild: deletes the original files and indexes again in the new location.
+
+New location: %1</translation>
+        </message>
+        <message>
+            <source>옮기기</source>
+            <translation>Move</translation>
+        </message>
+        <message>
+            <source>내용 색인 파일을 옮기는 중…</source>
+            <translation>Moving the content index files…</translation>
+        </message>
+        <message>
+            <source>Defender 상태를 확인하는 중…</source>
+            <translation>Checking Defender status…</translation>
+        </message>
+        <message>
+            <source>Defender 실시간 검사가 꺼져 있거나 다른 백신이 대신하고 있어 예외를 등록할 수 없습니다.</source>
+            <translation>Defender real-time scanning is off or another antivirus product is active, so no exclusion can be added.</translation>
+        </message>
+        <message>
+            <source>Microsoft Defender가 없습니다(다른 백신을 쓰는 중이거나 제거됨).</source>
+            <translation>Microsoft Defender is not available (another antivirus product is in use, or it was removed).</translation>
+        </message>
+        <message>
+            <source>Defender 상태를 확인할 수 없습니다. 오류 0x%1</source>
+            <translation>Cannot read the Defender status. Error 0x%1</translation>
+        </message>
+        <message>
+            <source>등록됨 · 서비스가 확인함</source>
+            <translation>Added · verified by the service</translation>
+        </message>
+        <message>
+            <source>등록 안 됨 · 서비스가 확인함</source>
+            <translation>Not added · verified by the service</translation>
+        </message>
+        <message>
+            <source>마지막 등록: 성공 · %1</source>
+            <translation>Last added: succeeded · %1</translation>
+        </message>
+        <message>
+            <source>마지막 해제: 성공 · %1</source>
+            <translation>Last removed: succeeded · %1</translation>
+        </message>
+        <message>
+            <source>마지막 요청: 실패 · %1</source>
+            <translation>Last request: failed · %1</translation>
+        </message>
+        <message>
+            <source>등록 기록 없음 · 일반 권한으로는 등록 여부를 읽을 수 없습니다.</source>
+            <translation>No record · whether the exclusion exists cannot be read without administrator rights.</translation>
+        </message>
+        <message>
+            <source>예외를 바꾸지 못했습니다. 관리자 승인과 Defender 상태를 확인하십시오. 오류 %1</source>
+            <translation>Could not change the exclusion. Check the administrator approval and the Defender status. Error %1</translation>
+        </message>
     </context>
     <context>
         <name>hc::index::IndexPathList</name>

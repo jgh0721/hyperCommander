@@ -9,6 +9,7 @@
 #include "HyperIndexer/service/serviceAccess.hpp"
 #include "indexOptionWidgets.hpp"
 #include "commonLibs/index/compatibilityNames.hpp"
+#include "commonLibs/system/defenderExclusion.hpp"
 #include <fmwidgets/DialogCards.h>
 #include <QApplication>
 #include <QButtonGroup>
@@ -33,6 +34,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QPlainTextEdit>
+#include <QSettings>
 #include <QSpinBox>
 #include <QTabWidget>
 #include <QTableWidget>
@@ -238,6 +240,27 @@ namespace hc::index
             text_ = toggle(Files, "content.text", tr("텍스트 · 코드    txt, md, rst, cpp, h, py, json, xml …"), false);
             office_ = toggle(Files, "content.office", tr("Office · PDF · HWP · EPUB · FB2    별도 추출 프로세스에서 읽기"), false);
             maxKb_ = number(Files, "content.maxFileKb", tr("최대 파일 크기"), 1, 16384, tr(" KiB"));
+            auto* IndexFiles = OptionCard(Content, tr("색인 파일"));
+            contentPath_ = pathRow(IndexFiles, "content.location", tr("색인 파일 위치"), tr("폴더 열기"), false, [this] { moveContentFolder(); });
+            stripHtml_ = toggle(IndexFiles, "content.stripHtml", tr("HTML 태그 제거    html, htm, xhtml"));
+            OptionHint(IndexFiles, tr("태그 제거를 켜면 색인이 약 10% 작아지고, 태그와 속성 안의 글자는 찾지 않습니다. 바꾸면 내용 색인을 처음부터 다시 만듭니다."));
+            connect(stripHtml_, &QCheckBox::clicked, this, [this](bool On) {
+                if (hc::ui::MessageDialog::question(parentWidget(), tr("HTML 태그 제거"),
+                    tr("이 설정을 바꾸면 적용할 때 내용 색인을 처음부터 다시 만듭니다. 계속하시겠습니까?")) != QMessageBox::Yes)
+                    stripHtml_->setChecked(!On);
+            });
+            auto* Defender = OptionCard(Content, tr("Microsoft Defender 예외"));
+            auto* DefenderRow = new QHBoxLayout;
+            defenderStatus_ = new QLabel;
+            defenderStatus_->setWordWrap(true);
+            defenderStatus_->setObjectName(OptionName("content.defender.status"));
+            DefenderRow->addWidget(defenderStatus_, 1);
+            defenderAdd_ = button(DefenderRow, "content.defender.add", tr("예외 등록"), [this] { defender(true); });
+            defenderRemove_ = button(DefenderRow, "content.defender.remove", tr("예외 해제"), [this] { defender(false); });
+            Defender->addRow(DefenderRow);
+            defenderWarning_ = OptionHint(Defender, tr("⚠ 이 설치 폴더는 일반 사용자도 바꿀 수 있습니다. 예외로 등록한 hc-indexd.exe가 바뀌면 그 프로그램이 검사 없이 파일을 읽게 됩니다."));
+            defenderWarning_->setVisible(false);
+            OptionHint(Defender, tr("Defender는 색인기가 파일을 열 때마다 검사합니다(파일당 수 ms). 예외는 설치된 hc-indexd.exe 한 프로세스에만 적용하며 관리자 권한이 필요합니다."));
             auto* Summary = OptionCard(Content, tr("상태"));
             auto* Actions = new QHBoxLayout;
             contentStatus_ = new QLabel;
@@ -258,6 +281,12 @@ namespace hc::index
             threads_ = number(Work, "threads", tr("작업 스레드"), 0, 64);
             threads_->setSpecialValueText(tr("자동"));
             merge_ = number(Work, "merge", tr("델타 병합 기준"), 1, 5000000, tr(" 건"));
+            auto* Buffers = OptionCard(Advanced, tr("내용 색인 버퍼"));
+            updatePostings_ = number(Buffers, "content.updatePostings", tr("갱신 버퍼 상한"), int(MinContentPostings), int(MaxContentPostings), tr(" 포스팅"));
+            buildPostings_ = number(Buffers, "content.buildPostings", tr("최초 구축 버퍼 상한"), int(MinContentPostings), int(MaxContentPostings), tr(" 포스팅"));
+            updatePostings_->setSingleStep(100000);
+            buildPostings_->setSingleStep(100000);
+            OptionHint(Buffers, tr("메모리에 모은 변경이 이 상한에 이르면 색인 파일에 기록합니다. 포스팅 100만 개당 약 17.5 MB입니다(기본: 갱신 200만, 구축 400만)."));
             auto* Settings = OptionCard(Advanced, tr("설정 파일과 로그"));
             pathRow(Settings, "configPath", tr("설정 파일"), tr("위치 열기"), true)->setText(QDir::toNativeSeparators(configPath()));
             OptionHint(Settings, tr("HyperIndexer.json은 hc-indexd.exe와 같은 폴더에 있습니다. 서비스 설정을 적용할 때는 관리자 권한을 확인합니다."));
@@ -283,7 +312,7 @@ namespace hc::index
             OptionHint(Endpoints, tr("서비스 모드의 SDK2 창은 세션별 evbridge가 제공합니다. 이 창으로 검색하면 호출자의 접근 권한을 확인하지 않습니다. SDK3와 HC 서비스 검색은 호출자 권한으로 거릅니다."));
             connect(instance_, &QLineEdit::textChanged, this, [this] { showOwners(); });
             connect(instance_, &QLineEdit::textEdited, this, changed_);
-            for (auto* Form : {Drives, Enable, Roots, Files, Tracking, Work, Settings, Endpoints}) indexCards_ << Form->parentWidget();
+            for (auto* Form : {Drives, Enable, Roots, Files, IndexFiles, Tracking, Work, Buffers, Settings, Endpoints}) indexCards_ << Form->parentWidget();
             indexCards_ << excluded_ << hidden_;
             for (auto* Layout : {Status, Scope, Search, Content, Advanced}) Layout->addStretch();
             auto* Poll = new QTimer(this);
@@ -403,13 +432,25 @@ namespace hc::index
             auto Data = State["data"].toString();
             if (Data.isEmpty()) Data = Service || UserStartupMode() == StartupMode::Service ? service::ConfiguredDataDirectory() : UserDataDirectory();
             dataPath_->setText(QDir::toNativeSeparators(Data));
+            serviceMode_ = Service;
             logButton_->setEnabled(!dataPath_->text().isEmpty() && QFileInfo(QDir(dataPath_->text()).filePath("hc-indexd.log")).isFile());
             refresh_->setEnabled(C.contains("state") && C["state"] != "disabled");
             rebuild_->setEnabled(refresh_->isEnabled());
             if (Service && !HasCounts) details_->setText(details_->text() + tr(" · 상세 통계는 관리자에게 표시됩니다."));
+            QString Phase = C["state"] == "ready" ? tr("준비됨") : C["state"] == "error" ? tr("오류") : C["migrating"].toBool() ? tr("새 형식으로 전환 중") : tr("구축 중");
+            if (const auto Progress = C["progress"].toObject(); C["state"] == "building" && Progress["total"].toInteger() > 0)
+                Phase += QStringLiteral(" %1%").arg(std::clamp<qint64>(Progress["done"].toInteger() * 100 / Progress["total"].toInteger(), 0, 99));
             contentStatus_->setText(C.contains("documents") ? tr("%1개 문서 · %2 · %3").arg(Locale.toString(C["documents"].toInteger()),
-                Locale.formattedDataSize(ContentBytes), C["state"] == "ready" ? tr("준비됨") : C["state"] == "error" ? tr("오류") : tr("구축 중")) :
-                C["state"] == "disabled" ? tr("꺼짐") : tr("상태 정보 없음"));
+                Locale.formattedDataSize(ContentBytes), Phase) : C["state"] == "disabled" ? tr("꺼짐") : tr("상태 정보 없음"));
+            if (C.contains("failed") || C.contains("truncated"))
+                contentStatus_->setText(contentStatus_->text() + tr(" · 실패 %1 · 잘림 %2").arg(Locale.toString(C["failed"].toInteger()), Locale.toString(C["truncated"].toInteger())));
+            if (C["foldDeferred"].toBool()) contentStatus_->setText(contentStatus_->text() + tr(" · 디스크 공간이 부족해 병합을 미룸"));
+            auto Folder = C["folder"].toString();
+            if (Folder.isEmpty()) Folder = base_["content"].toObject()["location"].toString();
+            if (Folder.isEmpty()) Folder = Data;
+            contentPath_->setText(QDir::toNativeSeparators(Folder));
+            serviceDefender_ = Service ? State["defender"].toObject() : QJsonObject{};
+            showDefender();
             if (C["updatedMs"].toInteger() > 0) contentStatus_->setText(contentStatus_->text() + tr(" · %1 갱신").arg(Locale.toString(QDateTime::fromMSecsSinceEpoch(C["updatedMs"].toInteger()), QLocale::ShortFormat)));
         }
     public:
@@ -531,12 +572,121 @@ namespace hc::index
             Refresh();
             QTimer::singleShot(750, this, [this] { Refresh(); });
         }
+        // 본문 색인 파일 위치: 새 폴더를 고른 뒤 옮길지(색인을 잠시 멈추고 복사) 새로 만들지 묻는다. 실제 이동은 색인기가 한다.
+        void moveContentFolder()
+        {
+            const auto Folder = QFileDialog::getExistingDirectory(parentWidget(), tr("내용 색인 파일을 둘 폴더 선택"), contentPath_->text());
+            if (Folder.isEmpty()) return;
+            const auto Clean = QDir::cleanPath(QDir::fromNativeSeparators(Folder));
+            if (Clean.size() < 3 || !Clean.front().isLetter() || Clean.mid(1, 2) != ":/" || GetDriveTypeW(QDir::toNativeSeparators(Clean.left(3)).toStdWString().c_str()) != DRIVE_FIXED) {
+                hc::ui::MessageDialog::warning(parentWidget(), tr("색인 파일 위치"), tr("로컬 고정 드라이브의 폴더를 선택하십시오."));
+                return;
+            }
+            hc::ui::MessageDialog Box(QMessageBox::Question, tr("색인 파일 위치"),
+                tr("지금 있는 내용 색인 파일을 새 위치로 옮길까요, 새 위치에서 처음부터 다시 만들까요?\n\n"
+                   "옮기기: 색인을 잠시 멈추고 파일을 복사한 뒤 원래 파일을 지웁니다.\n다시 만들기: 원래 파일을 지우고 새 위치에서 다시 색인합니다.\n\n새 위치: %1")
+                    .arg(QDir::toNativeSeparators(Clean)), QMessageBox::NoButton, parentWidget());
+            auto* Move = Box.addButton(tr("옮기기"), QMessageBox::AcceptRole);
+            auto* Recreate = Box.addButton(tr("다시 만들기"), QMessageBox::DestructiveRole);
+            auto* Cancel = Box.addButton(tr("취소"), QMessageBox::RejectRole);
+            Box.setDefaultButton(Move);
+            Box.setEscapeButton(Cancel);
+            Box.exec();
+            if (Box.clickedButton() != Move && Box.clickedButton() != Recreate) return;
+            QProgressDialog Progress(tr("내용 색인 파일을 옮기는 중…"), {}, 0, 0, parentWidget());
+            Progress.setWindowModality(Qt::WindowModal);
+            Progress.setCancelButton(nullptr);
+            Progress.setMinimumDuration(0);
+            Progress.show();
+            maintenance(Box.clickedButton() == Move ? "contentMove" : "contentRecreate", Clean);
+            Progress.hide();
+        }
+
+        static QSettings indexerSettings() { return QSettings(QStringLiteral("HKEY_CURRENT_USER\\Software\\HyperCommander\\Indexer"), QSettings::NativeFormat); }
+
+        // Defender 상태: 가능 여부는 일반 권한으로 읽힌다(MSFT_MpComputerStatus). 등록 여부는 서비스 모드면 서비스가 직접 읽어
+        // 상태에 싣고, 기본·로그온 모드는 일반 권한으로 읽을 수 없으므로 마지막 등록 결과와 시각을 보인다.
+        void refreshDefender()
+        {
+            if (defenderFetching_) return;
+            defenderFetching_ = true;
+            auto* Watch = new QFutureWatcher<std::pair<hc::system::DefenderStatus, bool>>(this);
+            connect(Watch, &QFutureWatcherBase::finished, this, [this, Watch] {
+                defenderFetching_ = false;
+                const auto [Status, Writable] = Watch->result();
+                Watch->deleteLater();
+                defender_ = Status;
+                defenderWritable_ = Writable;
+                defenderKnown_ = true;
+                showDefender();
+            });
+            Watch->setFuture(QtConcurrent::run([] {
+                // 서비스 모드의 쓰기 가능 설치 경고와 같은 판정(관리자가 보호하지 않는 설치 폴더)
+                const auto Report = service::ReportInstallation(IndexInstallRoot());
+                return std::pair{hc::system::QueryDefenderStatus(), Report.reason_ != nullptr};
+            }));
+        }
+
+        void showDefender()
+        {
+            if (!defenderKnown_) { defenderStatus_->setText(tr("Defender 상태를 확인하는 중…")); defenderAdd_->setEnabled(false); defenderRemove_->setEnabled(false); return; }
+            using hc::system::DefenderAvailability;
+            const bool Active = defender_.availability == DefenderAvailability::Active;
+            defenderAdd_->setEnabled(Active);
+            defenderRemove_->setEnabled(Active);
+            defenderWarning_->setVisible(Active && defenderWritable_);
+            if (!Active) {
+                defenderStatus_->setText(defender_.availability == DefenderAvailability::Passive
+                    ? tr("Defender 실시간 검사가 꺼져 있거나 다른 백신이 대신하고 있어 예외를 등록할 수 없습니다.")
+                    : defender_.availability == DefenderAvailability::Absent ? tr("Microsoft Defender가 없습니다(다른 백신을 쓰는 중이거나 제거됨).")
+                    : tr("Defender 상태를 확인할 수 없습니다. 오류 0x%1").arg(defender_.error, 8, 16, QLatin1Char('0')));
+                return;
+            }
+            if (serviceMode_ && serviceDefender_.contains("excluded")) {
+                defenderStatus_->setText(serviceDefender_["excluded"].toBool() ? tr("등록됨 · 서비스가 확인함") : tr("등록 안 됨 · 서비스가 확인함"));
+                return;
+            }
+            auto Settings = indexerSettings();
+            const auto Result = Settings.value("DefenderExclusion").toString();
+            const auto When = QDateTime::fromMSecsSinceEpoch(Settings.value("DefenderExclusionTime").toLongLong());
+            const auto Time = QLocale().toString(When, QLocale::ShortFormat);
+            defenderStatus_->setText(Result == "added" ? tr("마지막 등록: 성공 · %1").arg(Time) : Result == "removed" ? tr("마지막 해제: 성공 · %1").arg(Time)
+                : Result == "failed" ? tr("마지막 요청: 실패 · %1").arg(Time)
+                : tr("등록 기록 없음 · 일반 권한으로는 등록 여부를 읽을 수 없습니다."));
+        }
+
+        void defender(bool Add)
+        {
+            // 관리자 도우미가 이 설치의 hc-indexd.exe인지 다시 확인한다(다른 경로는 거부). UAC는 한 번이다.
+            const auto Image = QDir::toNativeSeparators(QFileInfo(QDir(QCoreApplication::applicationDirPath()).filePath("hc-indexd.exe")).absoluteFilePath());
+            const auto Reply = adminRequest("index.defender", {{"action", Add ? "add" : "remove"}, {"path", Image}});
+            const bool Ok = Reply["outcome"] == "Completed";
+            auto Settings = indexerSettings();
+            Settings.setValue("DefenderExclusion", Ok ? (Add ? "added" : "removed") : "failed");
+            Settings.setValue("DefenderExclusionTime", QDateTime::currentMSecsSinceEpoch());
+            if (!Ok) hc::ui::MessageDialog::warning(parentWidget(), tr("Microsoft Defender 예외"),
+                tr("예외를 바꾸지 못했습니다. 관리자 승인과 Defender 상태를 확인하십시오. 오류 %1").arg(Reply["nativeCode"].toString()));
+            if (Ok && Reply.contains("excluded")) serviceDefender_["excluded"] = Reply["excluded"];
+            refreshDefender();
+            requestStats();
+        }
+
         void maintenance(const QString& Action, const QString& Root = {})
         {
-            const auto Payload = Action == "contentRebuild" ? QByteArray("rebuild") : Root.toUtf8();
-            const bool Applied = UserStartupMode() == StartupMode::Service ?
-                ApplyIndexAdmin("index.maintenance", {{"action", Action}, {"root", Root}}) :
-                IndexClient().Request(Action == "rebuild" ? Message::RebuildVolume : Message::RefreshContent, Payload, 5000).has_value();
+            const bool Relocate = Action == "contentMove" || Action == "contentRecreate";
+            auto Payload = Action == "contentRebuild" ? QByteArray("rebuild") : Root.toUtf8();
+            if (Relocate) Payload.prepend(Action == "contentMove" ? "move:" : "recreate:");
+            bool Applied;
+            if (UserStartupMode() == StartupMode::Service) Applied = ApplyIndexAdmin("index.maintenance", {{"action", Action}, {"root", Root}});
+            else if (Relocate) {
+                // 옮기기는 파일 크기만큼 걸린다. 대기 중에도 창이 다시 그려지도록 작업 스레드에서 기다린다.
+                QFutureWatcher<bool> Watch;
+                QEventLoop Loop;
+                connect(&Watch, &QFutureWatcherBase::finished, &Loop, &QEventLoop::quit);
+                Watch.setFuture(QtConcurrent::run([Payload] { return IndexClient().Request(Message::RefreshContent, Payload, 3600000).has_value(); }));
+                if (!Watch.isFinished()) Loop.exec(QEventLoop::ExcludeUserInputEvents);
+                Applied = Watch.result();
+            } else Applied = IndexClient().Request(Action == "rebuild" ? Message::RebuildVolume : Message::RefreshContent, Payload, 5000).has_value();
             if (!Applied) hc::ui::MessageDialog::warning(parentWidget(), tr("파일 색인"), tr("색인 갱신 요청을 받지 못했습니다. 상태를 확인하고 다시 시도하십시오."));
             Refresh();
         }
@@ -664,6 +814,8 @@ namespace hc::index
             Next["volumes"] = V; Next["exclude"] = excluded_->Values(); Next["hiddenAndSystem"] = hidden_->isChecked();
             C["enabled"] = bodies_->isChecked(); C["office"] = office_->isChecked(); C["text"] = text_->isChecked();
             C["roots"] = roots_->Values(); C["maxFileKb"] = maxKb_->value();
+            C["stripHtml"] = stripHtml_->isChecked();
+            C["updatePostings"] = updatePostings_->value(); C["buildPostings"] = buildPostings_->value();
             C["exclude"] = QJsonArray::fromStringList(contentExclusions());
             Next["content"] = C;
             Next["initialPriority"] = priority_->currentData().toString(); Next["threads"] = threads_->value();
@@ -687,6 +839,8 @@ namespace hc::index
             roots_->Load(C["roots"].toArray()); contentExclude_->setText(C["exclude"].toVariant().toStringList().join("; "));
             roots_->ShowExcludedFolders(ContentExcludedFolders(contentExclusions()));
             maxKb_->setValue(C["maxFileKb"].toInt()); wait_->setChecked(T["ntfsWait"].toBool());
+            stripHtml_->setChecked(C["stripHtml"].toBool());
+            updatePostings_->setValue(C["updatePostings"].toInt()); buildPostings_->setValue(C["buildPostings"].toInt());
             active_->setValue(T["refsActiveMs"].toInt()); idle_->setValue(T["refsIdleMs"].toInt());
             threads_->setValue(Config["threads"].toInt()); merge_->setValue(Config["merge"].toObject()["deltaEntries"].toInt());
             priority_->setCurrentIndex(priority_->findData(Config["initialPriority"].toString()));
@@ -699,6 +853,7 @@ namespace hc::index
             loaded_ = true; loading_ = false;
             displayed_ = draft();
             for (auto* Page : indexCards_) Page->setEnabled(true);
+            refreshDefender();
         }
         std::function<void()> changed_;
         QList<QWidget*> indexCards_;
@@ -706,15 +861,18 @@ namespace hc::index
         QListWidget* driveList_;
         QStringList included_, excludedVolumes_;
         QCheckBox *automatic_, *removable_, *hidden_, *folderSize_, *korean_, *composing_, *accessible_,
-            *bodies_, *text_, *office_, *wait_, *sdk2_, *sdk3_;
+            *bodies_, *text_, *office_, *wait_, *sdk2_, *sdk3_, *stripHtml_;
         QRadioButton *basic_, *compatible_;
-        QLineEdit *instance_, *dataPath_, *contentExclude_;
+        QLineEdit *instance_, *dataPath_, *contentExclude_, *contentPath_;
         QComboBox *end_, *priority_, *logLevel_;
-        QSpinBox *rows_, *interval_, *active_, *idle_, *merge_, *threads_, *maxKb_;
+        QSpinBox *rows_, *interval_, *active_, *idle_, *merge_, *threads_, *maxKb_, *updatePostings_, *buildPostings_;
         fm::ui::Label* dot_;
-        QLabel *status_, *details_, *owners_, *nameSize_, *contentSize_, *contentStatus_;
+        QLabel *status_, *details_, *owners_, *nameSize_, *contentSize_, *contentStatus_, *defenderStatus_, *defenderWarning_;
         QProgressBar *nameBar_, *contentBar_;
-        QPushButton *run_, *stop_, *refresh_, *rebuild_, *logButton_;
+        QPushButton *run_, *stop_, *refresh_, *rebuild_, *logButton_, *defenderAdd_, *defenderRemove_;
+        hc::system::DefenderStatus defender_;
+        QJsonObject serviceDefender_;
+        bool defenderKnown_ = false, defenderFetching_ = false, defenderWritable_ = false, serviceMode_ = false;
         IndexPathList *excluded_, *roots_;
         QJsonObject base_, displayed_;
         bool loaded_ = false, loading_ = false, fetching_ = false;

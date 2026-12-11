@@ -10,10 +10,12 @@
 #include "commonLibs/system/processActions.hpp"
 #include "commonLibs/system/processInfo.hpp"
 #include "commonLibs/system/serviceControl.hpp"
+#include "commonLibs/system/defenderExclusion.hpp"
 #include "commonLibs/index/serviceProtection.hpp"
 #include "indexClient.hpp"
 #include "HyperIndexer/indexDataStorage.hpp"
 #include <QJsonDocument>
+#include <QFileInfo>
 
 /// 플랫폼
 #include <QHash>
@@ -150,11 +152,48 @@ QJsonObject Handle( const QString& Kind, const QJsonObject& Request, quint32 Cal
     }
     if (Kind == "index.maintenance") {
         const auto Action = Request["action"].toString();
-        if (Action != "rebuild" && Action != "content" && Action != "contentRebuild") return ErrorObject(ERROR_INVALID_PARAMETER);
+        // contentMove·contentRecreate: 본문 색인 파일 위치 변경(root = 새 폴더). 옮기기는 복사 시간이 걸리므로 오래 기다린다.
+        const bool Relocate = Action == "contentMove" || Action == "contentRecreate";
+        if (Action != "rebuild" && Action != "content" && Action != "contentRebuild" && !Relocate) return ErrorObject(ERROR_INVALID_PARAMETER);
         const auto Type = Action == "rebuild" ? hc::index::Message::RebuildVolume : hc::index::Message::RefreshContent;
-        const auto Payload = Action == "contentRebuild" ? QByteArray("rebuild") : Request["root"].toString().toUtf8();
-        const auto Reply = hc::index::IndexClient(QStringLiteral("HyperCommander.Index")).Request(Type, Payload, 3000);
+        auto Payload = Action == "contentRebuild" ? QByteArray("rebuild") : Request["root"].toString().toUtf8();
+        if (Relocate) Payload.prepend(Action == "contentMove" ? "move:" : "recreate:");
+        const auto Reply = hc::index::IndexClient(QStringLiteral("HyperCommander.Index")).Request(Type, Payload, Relocate ? 3600000 : 3000);
         return ErrorObject(Reply ? ERROR_SUCCESS : ERROR_NOT_READY);
+    }
+    if (Kind == "index.defender") {
+        // Microsoft Defender 프로세스 예외: 이 설치(관리자 도우미와 같은 폴더)의 hc-indexd.exe 전체 경로만 넣고 뺀다.
+        // 요청이 준 경로가 그 파일과 다르면(다른 폴더, 다른 이름, 연결 경로로 가리킨 파일) 거부한다.
+        const auto Action = Request["action"].toString();
+        if (Action != "add" && Action != "remove" && Action != "query") return ErrorObject(ERROR_INVALID_PARAMETER);
+        const QFileInfo Expected(QDir(QCoreApplication::applicationDirPath()).filePath("hc-indexd.exe"));
+        const QFileInfo Given(Request["path"].toString());
+        const auto Canonical = Expected.canonicalFilePath();
+        if (Canonical.isEmpty() || !Expected.isFile() || Expected.isSymLink() || Given.canonicalFilePath().compare(Canonical, Qt::CaseInsensitive)
+            || !SameImage(Given.absoluteFilePath(), Expected.absoluteFilePath()))
+            return ErrorObject(ERROR_ACCESS_DENIED);
+        const auto Image = QDir::toNativeSeparators(Canonical).toStdWString();
+        const auto Status = hc::system::QueryDefenderStatus();
+        const auto Availability = Status.availability == hc::system::DefenderAvailability::Active ? "active"
+            : Status.availability == hc::system::DefenderAvailability::Passive ? "passive"
+            : Status.availability == hc::system::DefenderAvailability::Absent ? "absent" : "unknown";
+        if (Status.availability != hc::system::DefenderAvailability::Active) {
+            auto Result = ErrorObject(Status.error ? Status.error : ERROR_SERVICE_DISABLED);
+            Result["defender"] = Availability;
+            return Result;
+        }
+        if (Action != "query")
+            if (const auto Code = hc::system::SetDefenderProcessExclusion(Image, Action == "add")) {
+                auto Result = ErrorObject(Code);
+                Result["defender"] = Availability;
+                return Result;
+            }
+        uint32_t Error = 0;
+        const auto Excluded = hc::system::DefenderProcessExcluded(Image, &Error);
+        QJsonObject Result{{"outcome", "Completed"}, {"defender", Availability}, {"path", QDir::toNativeSeparators(Canonical)}};
+        if (Excluded) Result["excluded"] = *Excluded;
+        else Result["queryError"] = QString::number(Error);
+        return Result;
     }
     if (Kind == "index.settings") {
         const auto Config = Request["config"];

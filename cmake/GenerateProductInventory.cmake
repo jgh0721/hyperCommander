@@ -113,7 +113,7 @@ foreach(GROUP IN ITEMS helpers dependencies)
         list(APPEND FILES "${NAME}")
     endforeach()
 endforeach()
-foreach(REQUIRED IN ITEMS pdfium.dll Licenses/Scintilla/License.txt Licenses/Lexilla/License.txt Licenses/PDFium/LICENSE Licenses/waterColorStyle/LICENSE
+foreach(REQUIRED IN ITEMS pdfium.dll Licenses/Scintilla/License.txt Licenses/Lexilla/License.txt Licenses/PDFium/LICENSE Licenses/waterColorStyle/LICENSE Licenses/lz4/LICENSE
         Licenses/Lua/ThirdPartyNotices.txt Licenses/IsoImage/COPYING Licenses/SevenZip/License.txt
         Licenses/EverythingSDK2/License.txt Licenses/EverythingSDK3/License.txt Licenses/FFmpeg/LICENSE.html Licenses/FFmpeg/README.txt)
     if(NOT REQUIRED IN_LIST FILES)

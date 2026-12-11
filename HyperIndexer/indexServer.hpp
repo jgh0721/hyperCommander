@@ -31,6 +31,13 @@ namespace hc::index
         void runRequest(QLocalSocket* Client, const FrameHeader& Header,
             std::function<std::optional<QByteArray>(const std::atomic_bool&)> Work, bool Chunked = false);
         void dispatchQuery(QLocalSocket* Client, const FrameHeader& Header, const SearchRequest& Query);
+        // 설정을 바꾸고 필요할 때만 카탈로그를 다시 구성한다(본문 tokenizer 표시만 바뀐 것은 다시 구성하지 않는다).
+        void applyConfig(const QJsonObject& Previous);
+        // 본문 색인 파일 위치 변경(옮기기 또는 새로 만들기). 색인을 멈추고 파일을 옮긴 뒤 설정을 바꿔 새 위치에서 다시 연다.
+        void relocateContent(QLocalSocket* Client, const FrameHeader& Header, const QString& Location, bool Move);
+        // 서비스 모드: 서비스(SYSTEM)가 직접 읽은 Defender 상태와 이 설치 hc-indexd.exe의 예외 등록 여부(일반 권한으로는 읽을 수 없다).
+        void refreshDefender();
+        QJsonObject defender_;
         IndexCatalog& catalog_;
         IndexConfig& config_;
         bool service_;

@@ -31,6 +31,8 @@ target_compile_definitions(hc_hypereditor PRIVATE MV_DIRECT_SCINTILLA_HAS_LEXILL
 target_compile_options(hc_hypereditor PRIVATE $<$<COMPILE_LANG_AND_ID:CXX,MSVC>:/utf-8>)
 
 add_custom_target(hc_document_licenses ALL
+    COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_BINARY_DIR}/$<CONFIG>/Licenses/lz4"
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${PROJECT_SOURCE_DIR}/externalLibs/lz4/LICENSE" "${CMAKE_BINARY_DIR}/$<CONFIG>/Licenses/lz4/LICENSE"
     COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_BINARY_DIR}/$<CONFIG>/Licenses/Scintilla"
     COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${SCI_PATCH_ROOT}/LICENSE.txt" "${CMAKE_BINARY_DIR}/$<CONFIG>/Licenses/Scintilla/MultiRoot-LICENSE.txt"
     COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_BINARY_DIR}/$<CONFIG>/Licenses/Scintilla" "${CMAKE_BINARY_DIR}/$<CONFIG>/Licenses/Lexilla" "${CMAKE_BINARY_DIR}/$<CONFIG>/Licenses/PDFium" "${CMAKE_BINARY_DIR}/$<CONFIG>/Licenses/waterColorStyle"

@@ -28,6 +28,8 @@ namespace hc::index
         quint64 total_ = 0;
         QList<SearchRow> rows_;
         quint64 revision_ = 0;
+        // 본문 검색의 건수가 아직 후보 기준 추정치인가("약 N건"). 추정치도 total_ ≥ 이 페이지 행 수를 지킨다.
+        bool approximate_ = false;
     };
     namespace wire
     {
@@ -90,6 +92,8 @@ namespace hc::index
             }
             return R;
         }
+        // 페이지 꼬리의 선택 필드. 근사 건수일 때만 붙이므로 정확한 페이지는 예전과 바이트가 같다.
+        inline constexpr quint8 PageApproximate = 0x01;
         inline QByteArray Encode(const SearchPage& Page)
         {
             QByteArray Out;
@@ -97,14 +101,16 @@ namespace hc::index
             const auto CountAt = Out.size();
             Append(Out, quint32(0));
             quint32 Written = 0;
+            const qsizetype Tail = Page.approximate_ ? qsizetype(sizeof(quint8)) : 0;
             for (const auto& Row : Page.rows_) {
                 const auto Path = Row.path_.toUtf8();
-                if (Out.size() + Path.size() + 24 > MaxPayload) break;
+                if (Out.size() + Path.size() + 24 + Tail > MaxPayload) break;
                 Append(Out, quint32(Path.size())); Out.append(Path);
                 Append(Out, Row.size_); Append(Out, Row.modified_); Append(Out, Row.attributes_);
                 ++Written;
             }
             std::memcpy(Out.data() + CountAt, &Written, sizeof(Written));
+            if (Page.approximate_) Append(Out, PageApproximate);
             return Out;
         }
         inline std::optional<SearchPage> DecodePage(QByteArrayView Bytes)
@@ -117,7 +123,12 @@ namespace hc::index
                 if (!TakeText(Bytes, Row.path_) || !Take(Bytes, Row.size_) || !Take(Bytes, Row.modified_) || !Take(Bytes, Row.attributes_)) return {};
                 Page.rows_.append(std::move(Row));
             }
-            if (!Bytes.empty()) return {};
+            if (!Bytes.empty()) {
+                // 알려진 꼬리는 1바이트 표시 하나뿐이다. 모르는 비트나 남는 바이트는 손상으로 본다.
+                quint8 Flags = 0;
+                if (!Take(Bytes, Flags) || !Bytes.empty() || (Flags & ~PageApproximate) || !Flags) return {};
+                Page.approximate_ = Flags & PageApproximate;
+            }
             return Page;
         }
     }

@@ -6,6 +6,10 @@
 namespace hc::index
 {
     inline constexpr int DefaultIdleTimeoutMs = 30000;
+    // 본문 색인 메모리 델타의 포스팅 상한(content.updatePostings·buildPostings) 허용 범위.
+    // 10만 미만이면 델타 레코드가 너무 잘게 쪼개지고, 3,200만이면 엔진 델타가 GB 단위가 되므로 그 사이만 받는다.
+    inline constexpr qint64 MinContentPostings = 100000, MaxContentPostings = 32000000;
+    inline constexpr bool ContentPostingLimitValid(qint64 Value) { return Value >= MinContentPostings && Value <= MaxContentPostings; }
     inline const QString DefaultCompatibilityInstance = QStringLiteral("1.5a");
     inline QStringList ContentExcludedFolders(const QStringList& Additional)
     {
@@ -27,8 +31,10 @@ namespace hc::index
             {"exclude", QJsonArray{"System Volume Information", "$RECYCLE.BIN"}}, {"hiddenAndSystem", true},
             {"tracking", QJsonObject{{"ntfsWait", true}, {"refsActiveMs", 250}, {"refsIdleMs", 2000}}},
             {"merge", QJsonObject{{"deltaEntries", 100000}}}, {"initialPriority", "low"}, {"threads", 0},
+            // 본문 색인 v2: tokenizer hcko2, 메모리 델타 포스팅 상한(갱신·구축), HTML 태그 제거(기본 끔), 색인 파일 위치(빈 값 = 데이터 폴더).
             {"content", QJsonObject{{"enabled", false}, {"roots", QJsonArray{}}, {"exclude", QJsonArray{".git", "_build", "node_modules"}},
-                {"maxFileKb", 512}, {"text", true}, {"office", false}, {"tokenizer", "hcko1"}}},
+                {"maxFileKb", 512}, {"text", true}, {"office", false}, {"tokenizer", "hcko2"},
+                {"updatePostings", 2000000}, {"buildPostings", 4000000}, {"stripHtml", false}, {"location", ""}}},
             {"compatibility", QJsonObject{{"sdk2", false}, {"sdk3", false}, {"instance", DefaultCompatibilityInstance}}}, {"log", QJsonObject{{"level", "normal"}}}};
     }
 }

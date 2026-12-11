@@ -17,6 +17,7 @@ endif()
 # qt_add_executable applies the selected kit's Hybrid CRT policy.
 
 option(BUILD_TESTING "Build product validation targets" OFF)
+option(HC_BUILD_CONTENT_BENCH "Build the content index measurement tool" OFF)
 option(HC_ENABLE_LOCAL_TEST_TOOLS "Register tests using local PowerShell tools" OFF)
 include(CTest)
 if(NOT BUILD_TESTING)
@@ -207,6 +208,8 @@ qt_add_library(hc_system STATIC
     commonLibs/system/imageInfo.hpp
     commonLibs/system/serviceControl.cpp
     commonLibs/system/serviceControl.hpp
+    commonLibs/system/defenderExclusion.cpp
+    commonLibs/system/defenderExclusion.hpp
 )
 target_sources(hc_system PUBLIC
     commonLibs/system/environmentTypes.hpp
@@ -219,7 +222,7 @@ set_target_properties(hc_system PROPERTIES AUTOMOC OFF AUTOUIC OFF)
 target_include_directories(hc_system PUBLIC ${PROJECT_SOURCE_DIR})
 target_compile_definitions(hc_system PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN
     _WIN32_WINNT=0x0A00 WINVER=0x0A00 NTDDI_VERSION=0x0A000006)
-target_link_libraries(hc_system PUBLIC advapi32 wintrust crypt32 version user32 shell32)
+target_link_libraries(hc_system PUBLIC advapi32 wintrust crypt32 version user32 shell32 ole32 oleaut32 wbemuuid)
 target_compile_options(hc_system PRIVATE $<$<COMPILE_LANG_AND_ID:CXX,MSVC>:/utf-8>)
 qt_add_library(hc_file_locks STATIC
     UniqueLibs/nativeFileLocks.cpp
@@ -258,6 +261,8 @@ if(HC_BUILD_EPUB_POC OR HC_BUILD_EPUB_PRODUCT)
 endif()
 if(BUILD_TESTING)
     add_subdirectory(tests)
+elseif(HC_BUILD_CONTENT_BENCH)
+    add_subdirectory(tests/contentBench)
 endif()
 add_subdirectory(HyperCompare)
 if(BUILD_TESTING)

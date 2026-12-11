@@ -1,0 +1,21 @@
+qt_add_library(hc_content_oracle STATIC contentOracle.cpp contentMemoryIndex.cpp)
+target_include_directories(hc_content_oracle PRIVATE "${PROJECT_SOURCE_DIR}" "${PROJECT_SOURCE_DIR}/HyperIndexer")
+target_link_libraries(hc_content_oracle PUBLIC Qt6::Core Qt6::Network hc_index_content_engine)
+target_compile_options(hc_content_oracle PRIVATE $<$<COMPILE_LANG_AND_ID:CXX,MSVC>:/utf-8>)
+
+function(hc_add_content_fixture TARGET)
+    set(FixtureDir "${PROJECT_SOURCE_DIR}/tests/fixtures/content")
+    qt_add_resources(${TARGET} hc_content_fixtures PREFIX "/hc/content" BASE "${FixtureDir}"
+        FILES "${FixtureDir}/corpus.json" "${FixtureDir}/queries.json")
+endfunction()
+
+if(HC_BUILD_CONTENT_BENCH)
+    qt_add_executable(hc_content_bench main.cpp)
+    set_target_properties(hc_content_bench PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/$<CONFIG>")
+    target_include_directories(hc_content_bench PRIVATE "${PROJECT_SOURCE_DIR}" "${PROJECT_SOURCE_DIR}/HyperIndexer")
+    target_link_libraries(hc_content_bench PRIVATE hc_content_oracle hc_index_content psapi)
+    target_compile_options(hc_content_bench PRIVATE $<$<COMPILE_LANG_AND_ID:CXX,MSVC>:/utf-8>)
+    hc_add_content_fixture(hc_content_bench)
+    hc_enable_qt_deployment(hc_content_bench TEST PLUGINS)
+    hc_deploy_document_engine(hc_content_bench)
+endif()

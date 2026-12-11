@@ -35,6 +35,15 @@ public:
         setObjectName("hc.everything.session");
         flush_.setSingleShot(true);
         connect(&flush_, &QTimer::timeout, this, [this] { publish(); });
+        // 본문 검색의 근사 건수("약 N건"): 결과 표시가 밀려 페이지 받기를 쉬는 동안에도 건수 확정을 알 수 있게, 한 행짜리 페이지를
+        // 이 간격으로 받아 건수만 새로 본다(250 ms보다 촘촘하게 묻지 않는다). 확정되거나 검색이 바뀌거나 취소되면 멈춘다.
+        count_.setSingleShot(true);
+        count_.setInterval(500);
+        connect(&count_, &QTimer::timeout, this, [this] {
+            if (cancelled_ || !approximate_ || inputDone_) return;
+            probe_ = true;
+            readIndexPage();
+        });
     }
     ~EverythingSession() override { Cancel(); }
     void Start(const QString& Query, const QString& Match, int Interval, const QString& Helper = {}, const QString& Engine = "everything")
@@ -88,7 +97,7 @@ public:
     void Cancel()
     {
         if (cancelled_) return;
-        cancelled_ = true; stop_.request_stop(); flush_.stop();
+        cancelled_ = true; stop_.request_stop(); flush_.stop(); count_.stop();
         connection_.reset();
         pending_.clear(); ready_.clear();
         if (process_) {
@@ -114,7 +123,12 @@ private:
     }
     void readIndexPage()
     {
-        if (!native_ || fetching_ || inputDone_ || cancelled_ || pending_.size() >= 512 || ready_.size() >= 512) return;
+        if (!native_ || fetching_ || inputDone_ || cancelled_) return;
+        const bool Probe = std::exchange(probe_, false);
+        if (!Probe && (pending_.size() >= 512 || ready_.size() >= 512)) {
+            if (approximate_ && !count_.isActive()) count_.start();
+            return;
+        }
         fetching_ = true;
         auto* Watcher = new QFutureWatcher<index::IndexPageResult>(this);
         connect(Watcher, &QFutureWatcherBase::finished, this, [this, Watcher] {
@@ -129,7 +143,8 @@ private:
                 Start(query_, fallbackMatch_, interval_);
                 return;
             }
-            if (!Page || (snapshot_ && (next_.revision_ != Page->revision_ || total_ != Page->total_))
+            // 근사 건수는 확정될 때까지 페이지마다 달라질 수 있다. 정확한 건수가 바뀌면 결과 목록이 바뀐 것이다.
+            if (!Page || (snapshot_ && (next_.revision_ != Page->revision_ || (!approximate_ && !Page->approximate_ && total_ != Page->total_)))
                 || (Page->rows_.empty() && next_.offset_ < Page->total_)) {
                 fail(Result.detail_.isEmpty() ? tr("HC 색인기의 결과 페이지가 변경되었습니다. 검색을 다시 실행하세요.") : Result.detail_);
                 return;
@@ -137,16 +152,20 @@ private:
             if (!snapshot_) coverage_ = Result.detail_;
             snapshot_ = true;
             total_ = Page->total_;
+            approximate_ = Page->approximate_;
             next_.revision_ = Page->revision_;
             for (auto& Row : Page->rows_) {
                 pendingBytes_ += Row.path_.size() * 2;
                 pending_.push_back(std::move(Row.path_));
             }
             next_.offset_ += quint32(Page->rows_.size());
-            inputDone_ = next_.offset_ >= total_;
+            inputDone_ = next_.offset_ >= total_ && !approximate_;
+            if (inputDone_ || !approximate_) count_.stop();
             pump(); schedule(); updateStatus(); readIndexPage();
         });
-        Watcher->setFuture(QtConcurrent::run(&workers(), [Connection = connection_, Query = next_, Token = stop_.get_token()] {
+        auto Query = next_;
+        if (Probe) Query.limit_ = 1;
+        Watcher->setFuture(QtConcurrent::run(&workers(), [Connection = connection_, Query, Token = stop_.get_token()] {
             return index::ReadIndexPage(*Connection, Query, Token);
         }));
     }
@@ -282,7 +301,7 @@ private:
         auto Source = Progress;
         if (native_) Source = !snapshot_ && !inputDone_ ? tr("HC 색인기 검색 중…") : Running() ? tr("HC 색인기 결과 추가 중…")
             : !failure_.isEmpty() ? tr("HC 색인기 검색 중단") : tr("HC 색인기 검색 완료");
-        auto Text = tr("%1 · 일치 %2개 · 표시 %3개").arg(Source).arg(total_).arg(published_);
+        auto Text = (approximate_ ? tr("%1 · 일치 약 %2개 · 표시 %3개") : tr("%1 · 일치 %2개 · 표시 %3개")).arg(Source).arg(total_).arg(published_);
         if (skipped_) Text += tr(" · 파일 확인 실패 %1개").arg(skipped_);
         if (!coverage_.isEmpty()) Text += " · " + coverage_;
         if (!failure_.isEmpty()) Text += " · " + failure_;
@@ -294,7 +313,7 @@ private:
     QString fallbackMatch_;
     bool native_ = false, allowFallback_ = false, fetching_ = false;
     QProcess* process_ = nullptr;
-    QTimer flush_;
+    QTimer flush_, count_;
     QElapsedTimer lastFlush_;
     std::stop_source stop_;
     QByteArray buffer_;
@@ -307,6 +326,6 @@ private:
     quint64 total_ = 0, received_ = 0, published_ = 0, skipped_ = 0, sequence_ = 0;
     qsizetype pendingBytes_ = 0;
     int active_ = 0, interval_ = 500;
-    bool snapshot_ = false, ended_ = false, inputDone_ = false, cancelled_ = false, hideInaccessible_ = true;
+    bool snapshot_ = false, ended_ = false, inputDone_ = false, cancelled_ = false, hideInaccessible_ = true, approximate_ = false, probe_ = false;
 };
 }

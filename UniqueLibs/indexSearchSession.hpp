@@ -76,8 +76,17 @@ namespace hc::index
             const auto Status = QJsonDocument::fromJson(*Stats).object();
             if (Query.match_ == "content") {
                 if (Status["mode"] == "service") return {{}, QObject::tr("본문 검색은 사용자 모드에서 사용할 수 있습니다.")};
-                const auto State = Status["content"].toObject().value("state").toString();
+                const auto Content = Status["content"].toObject();
+                const auto State = Content.value("state").toString();
                 if (State == "disabled") return {{}, QObject::tr("본문 색인이 꺼져 있습니다.")};
+                if (State == "building") {
+                    // 최초 구축·첫 실행 전환(v1 → v2) 중에는 진행률과 함께 "색인 중"을 알린다.
+                    const auto Progress = Content["progress"].toObject();
+                    const auto Total = Progress["total"].toInteger(), Done = Progress["done"].toInteger();
+                    const auto Percent = Total > 0 ? QStringLiteral(" %1%").arg(std::clamp<qint64>(Done * 100 / Total, 0, 99)) : QString{};
+                    return {{}, Content["migrating"].toBool() ? QObject::tr("본문 색인을 새 형식으로 다시 만드는 중입니다.%1").arg(Percent)
+                        : QObject::tr("본문 색인 중입니다.%1").arg(Percent), "hc-index-content-building"};
+                }
                 if (State != "ready") return {{}, QObject::tr("본문 색인이 준비되지 않았습니다.")};
             } else {
                 const auto Availability = VolumeAvailability(Status["volumes"].toArray(), Query.scope_);

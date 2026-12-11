@@ -7,6 +7,8 @@
 #include "service/indexedPath.hpp"
 #include "service/bridgeLauncher.hpp"
 #include "UniqueLibs/indexClient.hpp"
+#include "commonLibs/system/defenderExclusion.hpp"
+#include <QFileInfo>
 #include <QPointer>
 #include <QFileSystemWatcher>
 #include <QTimer>
@@ -14,20 +16,33 @@
 
 namespace hc::index
 {
+    namespace
+    {
+        // 본문 색인 첫 실행 전환은 끝날 때 content.tokenizer를 hcko1 → hcko2로 적는다. 그 표시만 바뀐 것은 색인을 다시 띄울 일이 아니다.
+        bool OnlyTokenizerChanged(QJsonObject Previous, QJsonObject Next)
+        {
+            auto A = Previous["content"].toObject(), B = Next["content"].toObject();
+            A.remove("tokenizer");
+            B.remove("tokenizer");
+            Previous["content"] = A;
+            Next["content"] = B;
+            return Previous == Next;
+        }
+    }
+
     IndexServer::IndexServer(IndexCatalog& Catalog, IndexConfig& Config, bool Service) : catalog_(Catalog), config_(Config), service_(Service)
     {
         configureCompatibility();
         if (!service_) {
             // QSaveFile replaces the directory entry. Watching the directory also covers first creation.
-            auto* Changes = new QFileSystemWatcher({QCoreApplication::applicationDirPath()}, this);
+            auto* Changes = new QFileSystemWatcher({QFileInfo(config_.Path()).absolutePath()}, this);
             auto* Reload = new QTimer(this);
             Reload->setSingleShot(true);
             connect(Changes, &QFileSystemWatcher::directoryChanged, Reload, [Reload] { Reload->start(100); });
             connect(Reload, &QTimer::timeout, this, [this] {
                 const auto Previous = config_.Value();
                 if (!config_.Load() || config_.Value() == Previous) return;
-                if (Previous["compatibility"] != config_.Value()["compatibility"]) configureCompatibility();
-                catalog_.Reconfigure(config_.Value());
+                applyConfig(Previous);
             });
             Reload->start(0);
         }
@@ -61,6 +76,69 @@ namespace hc::index
             }
         }, Qt::QueuedConnection);
         connect(this, &QLocalServer::newConnection, this, &IndexServer::acceptClients);
+        if (service_) {
+            auto* Defender = new QTimer(this);
+            connect(Defender, &QTimer::timeout, this, [this] { refreshDefender(); });
+            Defender->start(5 * 60 * 1000);
+            QTimer::singleShot(0, this, [this] { refreshDefender(); });
+        }
+        connect(&catalog_, &IndexCatalog::ContentMigrated, this, [this] {
+            // v1 content.db를 지운 뒤에만 온다. 같은 설정 파일을 다른 창이 고치고 있으면 다음 시작 때 다시 시도한다.
+            const auto Previous = config_.Value();
+            auto Next = Previous;
+            auto Content = Next["content"].toObject();
+            if (Content["tokenizer"] == "hcko2") return;
+            Content["tokenizer"] = "hcko2";
+            Next["content"] = Content;
+            if (config_.ApplyEdits(Previous, Next, service_).isEmpty()) applyConfig(Previous);
+        }, Qt::QueuedConnection);
+    }
+
+    void IndexServer::refreshDefender()
+    {
+        // WMI 조회는 수백 ms가 걸릴 수 있어 질의 스레드에서 하고, 결과만 주 스레드에 넣는다.
+        queries_.start([this] {
+            const auto Image = QDir::toNativeSeparators(QCoreApplication::applicationFilePath()).toStdWString();
+            const auto Status = hc::system::QueryDefenderStatus();
+            QJsonObject Result{{"availability", Status.availability == hc::system::DefenderAvailability::Active ? "active"
+                : Status.availability == hc::system::DefenderAvailability::Passive ? "passive"
+                : Status.availability == hc::system::DefenderAvailability::Absent ? "absent" : "unknown"},
+                {"checkedMs", QDateTime::currentMSecsSinceEpoch()}};
+            if (Status.availability == hc::system::DefenderAvailability::Active)
+                if (const auto Excluded = hc::system::DefenderProcessExcluded(Image)) Result["excluded"] = *Excluded;
+            QMetaObject::invokeMethod(this, [this, Result] { defender_ = Result; }, Qt::QueuedConnection);
+        });
+    }
+
+    void IndexServer::applyConfig(const QJsonObject& Previous)
+    {
+        if (Previous == config_.Value()) return;
+        if (Previous["compatibility"] != config_.Value()["compatibility"]) configureCompatibility();
+        if (!OnlyTokenizerChanged(Previous, config_.Value())) catalog_.Reconfigure(config_.Value());
+    }
+
+    void IndexServer::relocateContent(QLocalSocket* Client, const FrameHeader& Header, const QString& Location, bool Move)
+    {
+        const QPointer<QLocalSocket> Guard(Client);
+        queries_.start([this, Guard, Header, Location, Move] {
+            const bool Ok = catalog_.RelocateContent(Location, Move);
+            QMetaObject::invokeMethod(this, [this, Guard, Header, Location, Ok] {
+                bool Applied = false;
+                if (Ok) {
+                    const auto Previous = config_.Value();
+                    auto Next = Previous;
+                    auto Content = Next["content"].toObject();
+                    Content["location"] = Location;
+                    Next["content"] = Content;
+                    Applied = config_.ApplyEdits(Previous, Next, service_).isEmpty();
+                }
+                // 옮기기에 실패했거나 설정을 쓰지 못했으면 원래 설정으로 색인을 다시 띄운다.
+                catalog_.Reconfigure(config_.Value());
+                if (!Guard || Guard->state() != QLocalSocket::ConnectedState) return;
+                Guard->write(Frame(Header.type_, Header.requestId_, Applied ? Final : Final | Error, Applied ? QByteArray{} : QByteArray("relocate")));
+                Guard->flush();
+            }, Qt::QueuedConnection);
+        });
     }
 
     void IndexServer::configureCompatibility()
@@ -279,6 +357,7 @@ namespace hc::index
                     Stats = QJsonObject{{"volumes", Volumes}};
                 }
                 Stats.insert("mode", service_ ? "service" : "user");
+                if (service_ && !defender_.isEmpty()) Stats.insert("defender", defender_);
                 Stats.insert("connections", clients_);
                 PROCESS_MEMORY_COUNTERS Memory{};
                 if (GetProcessMemoryInfo(GetCurrentProcess(), &Memory, sizeof(Memory)))
@@ -294,6 +373,15 @@ namespace hc::index
                 if (Payload.size() > 32768 || !catalog_.RequestRebuild(QString::fromUtf8(Payload))) Flags |= Error;
                 break;
             case Message::RefreshContent:
+                // "move:<폴더>" / "recreate:<폴더>": 본문 색인 파일 위치를 바꾼다(옮기기 / 버리고 새 위치에서 다시 만들기).
+                if (Payload.startsWith("move:") || Payload.startsWith("recreate:")) {
+                    const bool Move = Payload.startsWith("move:");
+                    const auto Location = QDir::cleanPath(QDir::fromNativeSeparators(QString::fromUtf8(Payload.mid(Move ? 5 : 9))));
+                    if (Payload.size() > 32768 || Location.size() < 3 || !Location[0].isLetter() || Location.mid(1, 2) != ":/"
+                        || Location.contains(QChar::Null) || !catalog_.Stats()["content"].toObject().contains("folder")) { Flags |= Error; break; }
+                    relocateContent(Client, Header, Location, Move);
+                    continue;
+                }
                 if ((!Payload.isEmpty() && Payload != "rebuild") || !catalog_.RefreshContent(Payload == "rebuild")) Flags |= Error;
                 break;
             case Message::GetConfig:
@@ -319,10 +407,7 @@ namespace hc::index
                 if (!Merge && !config_.ApplyEdits(Previous, QJsonDocument::fromJson(Bytes).object(), service_).isEmpty()) {
                     Flags |= Error; Response = "config";
                 }
-                else if (Previous != config_.Value()) {
-                    if (Previous["compatibility"] != config_.Value()["compatibility"]) configureCompatibility();
-                    catalog_.Reconfigure(config_.Value());
-                }
+                else applyConfig(Previous);
                 break;
             }
             case Message::Page:

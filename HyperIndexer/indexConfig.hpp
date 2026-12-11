@@ -49,6 +49,7 @@ namespace hc::index
             return {};
         }
         const QJsonObject& Value() const { return value_; }
+        const QString& Path() const { return path_; }
 
     private:
         static bool valid(const QJsonObject& Values, const QJsonObject& Defaults)
@@ -92,11 +93,20 @@ namespace hc::index
             const int Threads = Next["threads"].toInt(-1);
             if (Active < 20 || Active > 60000 || Idle < Active || Idle > 300000 || Threshold < 1 || Threshold > 5000000 || Threads < 0 || Threads > 64) return false;
             const auto Content = Next["content"].toObject();
-            if (Content["maxFileKb"].toInt() < 1 || Content["maxFileKb"].toInt() > 16384 || Content["tokenizer"].toString() != "hcko1") return false;
+            if (Content["maxFileKb"].toInt() < 1 || Content["maxFileKb"].toInt() > 16384) return false;
+            // hcko1은 v1(FTS5) 설정이다. 거부하면 기존 설정 파일 때문에 색인기가 뜨지 못하므로 받아들이고,
+            // 본문 색인이 새 형식으로 다시 만든 뒤 hcko2로 바꿔 적는다(ContentIndex의 첫 실행 전환).
+            const auto Tokenizer = Content["tokenizer"].toString();
+            if (Tokenizer != "hcko1" && Tokenizer != "hcko2") return false;
+            if (!ContentPostingLimitValid(Content["updatePostings"].toInteger(-1)) || !ContentPostingLimitValid(Content["buildPostings"].toInteger(-1)))
+                return false;
             for (const auto& Item : Content["roots"].toArray()) {
                 const auto Root = QDir::fromNativeSeparators(Item.toString());
                 if (Root.size() < 3 || !Root[0].isLetter() || Root[1] != ':' || Root[2] != '/') return false;
             }
+            const auto Location = QDir::fromNativeSeparators(Content["location"].toString());
+            if (!Location.isEmpty() && (Location.size() < 3 || !Location[0].isLetter() || Location[1] != ':' || Location[2] != '/'
+                || Location.size() > 32767 || Location.contains(QChar::Null))) return false;
             Out = Next;
             return true;
         }

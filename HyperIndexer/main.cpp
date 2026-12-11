@@ -2,6 +2,7 @@
 #include "indexServer.hpp"
 #include "compat/sdk2.hpp"
 #include "content/extract.hpp"
+#include "content/extractWorker.hpp"
 #include "indexDataStorage.hpp"
 #include "service/serviceAccess.hpp"
 #include "service/indexService.hpp"
@@ -12,6 +13,7 @@
 #include <QLockFile>
 #include <QElapsedTimer>
 #include <QTemporaryDir>
+#include <QThread>
 #include <QCryptographicHash>
 #include <QJsonArray>
 
@@ -27,6 +29,7 @@ int main(int argc, char** argv)
     Parser.addOption({QStringLiteral("instance"), QStringLiteral("evbridge의 Everything 인스턴스 이름"), QStringLiteral("name")});
     Parser.addOption({QStringLiteral("pipe"), QStringLiteral("사용자 모드 파이프 이름"), QStringLiteral("name")});
     Parser.addOption({QStringLiteral("data"), QStringLiteral("사용자 색인 데이터 폴더"), QStringLiteral("directory")});
+    Parser.addOption({QStringLiteral("config"), QStringLiteral("설정 파일(사용자 모드, 시험·측정용). 없으면 실행 파일 옆 HyperIndexer.json"), QStringLiteral("file")});
     Parser.addOption({QStringLiteral("on-demand"), QStringLiteral("마지막 HC가 닫힌 뒤 유휴 종료")});
     Parser.addOption({QStringLiteral("idle-ms"), QStringLiteral("유휴 확인 간격"), QStringLiteral("milliseconds"),
         QString::number(hc::index::DefaultIdleTimeoutMs)});
@@ -40,13 +43,23 @@ int main(int argc, char** argv)
     Parser.addOption({QStringLiteral("queries"), QStringLiteral("한 줄에 한 질의를 담은 UTF-8 파일 (bench에서 -는 표준 입력)"), QStringLiteral("file")});
     Parser.addOption({QStringLiteral("sort"), QStringLiteral("정렬 기준 (name, path, size, modified)"), QStringLiteral("column"), QStringLiteral("name")});
     Parser.addOption({QStringLiteral("descending"), QStringLiteral("내림차순 정렬")});
+    Parser.addOption({QStringLiteral("exact"), QStringLiteral("bench: 첫 페이지가 근사 건수면 같은 커서로 다시 물어 정확 건수가 나올 때까지 시간을 잰다")});
     Parser.addOption({QStringLiteral("section"), QStringLiteral("추출용 공유 메모리 핸들"), QStringLiteral("handle")});
     Parser.addOption({QStringLiteral("bytes"), QStringLiteral("추출 입력 길이"), QStringLiteral("length")});
     Parser.addOption({QStringLiteral("format"), QStringLiteral("추출할 문서 형식"), QStringLiteral("extension")});
+    Parser.addOption({QStringLiteral("worker"), QStringLiteral("상주 추출 워커로 요청을 계속 받는다")});
+    Parser.addOption({QStringLiteral("request"), QStringLiteral("추출 워커 요청 이벤트 핸들"), QStringLiteral("handle")});
+    Parser.addOption({QStringLiteral("response"), QStringLiteral("추출 워커 응답 이벤트 핸들"), QStringLiteral("handle")});
+    Parser.addOption({QStringLiteral("test-hooks"), QStringLiteral("시험 빌드 전용 고장 주입을 켠다")});
     Parser.process(App);
     const auto Args = Parser.positionalArguments();
     if (Args.size() != 1) return 2;
-    if (Args.front() == "extract") return hc::index::RunExtract(Parser.value("section").toULongLong(), Parser.value("bytes").toUInt(), Parser.value("format"));
+    if (Args.front() == "extract") {
+        if (Parser.isSet("worker"))
+            return hc::index::content::RunExtractWorker(Parser.value("section").toULongLong(), Parser.value("request").toULongLong(),
+                Parser.value("response").toULongLong(), Parser.isSet("test-hooks"));
+        return hc::index::RunExtract(Parser.value("section").toULongLong(), Parser.value("bytes").toUInt(), Parser.value("format"));
+    }
     if (Args.front() == "service") return hc::index::service::RunService();
     if (Args.front() == "install" || Args.front() == "uninstall")
         return hc::index::service::ChangeRegistration(Args.front() == "install", Parser.isSet("accept-writable-install-risk"));
@@ -69,7 +82,11 @@ int main(int argc, char** argv)
         Writer.setStaleLockTime(0);
         if (!Writer.tryLock()) return 3;
         if (!OverrideData && hc::index::UserDataDirectory().compare(Data, Qt::CaseInsensitive)) return 3;
-        hc::index::IndexConfig Config(QDir(App.applicationDirPath()).filePath("HyperIndexer.json"));
+        // --config는 개발 빌드를 설치본과 따로 띄워 재는 용도다(설치본 설정·데이터를 건드리지 않게). --data와 --pipe를 함께 준다.
+        const auto ConfigFile = Parser.isSet("config") ? QDir::cleanPath(QDir::fromNativeSeparators(Parser.value("config")))
+            : QDir(App.applicationDirPath()).filePath("HyperIndexer.json");
+        if (Parser.isSet("config") && (!QDir::isAbsolutePath(ConfigFile) || !OverrideData)) return 2;
+        hc::index::IndexConfig Config(ConfigFile);
         if (!Config.Load()) return 6;
         hc::index::IndexCatalog Catalog;
         hc::index::IndexServer Server(Catalog, Config);
@@ -200,6 +217,29 @@ int main(int argc, char** argv)
                 Times.append(double(Timer.nsecsElapsed()) / 1000000.0);
             }
             QJsonObject Output{{"query", Text}, {"count", qint64(Page.total_)}, {"returned", Page.rows_.size()}};
+            if (Views.empty()) Output["approximate"] = Page.approximate_;
+            // 정확 건수 확정 시간: 새 커서로 첫 페이지를 받고, 근사면 같은 연결·같은 커서로 1행 페이지를 다시 물어 근사 표시가 꺼질 때까지 잰다.
+            if (Bench && Views.empty() && Parser.isSet("exact")) {
+                hc::index::IndexClient::Connection Session;
+                QElapsedTimer Timer;
+                Timer.start();
+                auto Reply = Client.Request(Session, hc::index::Message::Query, hc::index::wire::Encode(Query), 30000);
+                auto Current = Reply ? hc::index::wire::DecodePage(*Reply) : std::nullopt;
+                auto Next = Query;
+                Next.offset_ = 0;
+                Next.limit_ = 1;
+                while (Current && Current->approximate_ && Timer.elapsed() < 600000) {
+                    QThread::msleep(20);
+                    Next.revision_ = Current->revision_;
+                    Reply = Client.Request(Session, hc::index::Message::Page, hc::index::wire::Encode(Next), 30000);
+                    Current = Reply ? hc::index::wire::DecodePage(*Reply) : std::nullopt;
+                }
+                if (Current && !Current->approximate_) {
+                    Output["exactMs"] = double(Timer.nsecsElapsed()) / 1000000.0;
+                    Output["exactCount"] = qint64(Current->total_);
+                } else Output["exactMs"] = QJsonValue::Null;
+                // 연결(Session)이 닫히면 서버가 그 커서를 지운다.
+            }
             if (Bench) {
                 QCryptographicHash Digest(QCryptographicHash::Sha256);
                 for (const auto& Row : Page.rows_) {

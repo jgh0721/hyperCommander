@@ -1,0 +1,1045 @@
+﻿#include "HyperIndexer/stdafx.h"
+#include "tstContentIndex.hpp"
+
+/// 모듈
+#include "HyperIndexer/content/contentIndex.hpp"
+#include "HyperIndexer/content/contentTestHooks.hpp"
+#include "HyperIndexer/content/textNormalize.hpp"
+#include "HyperIndexer/content/volumeStore.hpp"
+#include "HyperIndexer/content/contentNames.hpp"
+#include "HyperIndexer/indexCatalog.hpp"
+#include "HyperIndexer/indexConfig.hpp"
+#include "HyperIndexer/indexDataStorage.hpp"
+#include "HyperIndexer/query/nameOrder.hpp"
+#include "contentBench/contentOracle.hpp"
+
+/// 고유 라이브러리
+#include "UniqueLibs/ProductDefaults_Indexer.hpp"
+#include "UniqueLibs/indexSearchWire.hpp"
+
+/// 공통 라이브러리
+#include "commonLibs/system/defenderExclusion.hpp"
+
+/// 플랫폼/프레임워크 헤더파일( Windows, Boost, Qt, ... )
+#include <QCoreApplication>
+#include <QDir>
+#include <QElapsedTimer>
+#include <QFile>
+#include <QJsonArray>
+#include <QMap>
+#include <QProcess>
+#include <QRandomGenerator>
+#include <QScopeGuard>
+#include <QTemporaryDir>
+#include <QTest>
+#include <QThread>
+#include <QtEndian>
+#include <psapi.h>
+#include <atomic>
+#include <iostream>
+#include <numeric>
+#include <random>
+#include <thread>
+
+namespace hc::index::tests
+{
+    namespace
+    {
+        // 시험 원본 폴더는 현재 폴더 아래에 만든다. 기본 제외 목록이 임시 폴더(%TEMP%)를 늘 빼기 때문이다.
+        QString SourceTemplate(const char* Name) { return QDir::current().filePath(QString::fromLatin1(Name) + "-XXXXXX"); }
+
+        QJsonObject Options(const QStringList& Roots, QJsonObject Extra = {})
+        {
+            auto Value = DefaultIndexerConfig()["content"].toObject();
+            Value["roots"] = QJsonArray::fromStringList(Roots);
+            Value["exclude"] = QJsonArray{};
+            for (auto It = Extra.begin(); It != Extra.end(); ++It) Value[It.key()] = It.value();
+            return Value;
+        }
+
+        bool Write(const QString& Path, const QByteArray& Bytes)
+        {
+            QDir().mkpath(QFileInfo(Path).absolutePath());
+            QFile File(Path);
+            return File.open(QIODevice::WriteOnly | QIODevice::Truncate) && File.write(Bytes) == Bytes.size();
+        }
+
+        qint64 Count(const ContentIndex& Index, const QString& Text, const QString& Scope = {})
+        {
+            const std::atomic_bool Cancel{false};
+            const auto Snapshot = Index.Snapshot({Text, "content", Scope, 0, 1000}, Cancel);
+            if (!Snapshot) return -1;
+            // 끝까지 읽으면 건수가 확정된다.
+            qint64 Rows = 0;
+            for (quint32 Offset = 0;;) {
+                const auto Page = Snapshot->Page(Offset, 1000);
+                Rows += Page.rows_.size();
+                Offset += quint32(Page.rows_.size());
+                if (Page.rows_.isEmpty()) return Page.approximate_ ? -2 : Rows;
+            }
+        }
+
+        QStringList Paths(const ContentIndex& Index, const QString& Text)
+        {
+            const std::atomic_bool Cancel{false};
+            const auto Page = Index.Search({Text, "content", {}, 0, 1000}, Cancel);
+            QStringList Result;
+            if (Page) for (const auto& Row : Page->rows_) Result.append(Row.path_);
+            return Result;
+        }
+
+        QString State(const ContentIndex& Index) { return Index.Status()["state"].toString(); }
+
+        // 시험용 이름 원본: 파일 키 → 행. 이름 색인 스냅샷과 같이 만든 뒤 바뀌지 않는다.
+        class FakeNames final : public ContentNames
+        {
+        public:
+            explicit FakeNames(QHash<FileKey, SearchRow> Rows) : rows_(std::move(Rows)) {}
+            std::optional<SearchRow> Row(FileKey Key) const override
+            {
+                const auto It = rows_.constFind(Key);
+                return It == rows_.cend() ? std::nullopt : std::optional(*It);
+            }
+            bool Visit(const std::function<bool(FileKey, const SearchRow&)>& Visit, const std::atomic_bool& Stop) const override
+            {
+                for (auto It = rows_.cbegin(); It != rows_.cend(); ++It) if (Stop || !Visit(It.key(), It.value())) return false;
+                return true;
+            }
+            quint64 Count() const override { return quint64(rows_.size()); }
+        private:
+            QHash<FileKey, SearchRow> rows_;
+        };
+
+        SearchRow RowFor(const QString& Path)
+        {
+            const QFileInfo Info(Path);
+            return {QDir::cleanPath(Info.absoluteFilePath()), quint64(Info.size()),
+                quint64(Info.lastModified().toMSecsSinceEpoch() + 11644473600000LL) * 10000, FILE_ATTRIBUTE_NORMAL};
+        }
+
+        struct HookReset
+        {
+            ~HookReset()
+            {
+                testing::SetContentReader({});
+                testing::SetContentReadObserver({});
+                testing::SetContentBuildStopAfter(0);
+                testing::SetContentCommitSeconds(0);
+            }
+        };
+
+        QStringList Journals(const QString& Folder) { return QDir(Folder).entryList({"vol-*.hccj"}, QDir::Files); }
+    }
+
+    void ContentMigration()
+    {
+        HookReset Reset;
+        QTemporaryDir Source(SourceTemplate("hc-content-migrate")), Data;
+        QVERIFY(Source.isValid() && Data.isValid());
+        QVERIFY(Write(Source.filePath("report.txt"), "retained exact phrase"));
+        for (int I = 0; I < 30; ++I) QVERIFY(Write(Source.filePath(QStringLiteral("part%1.txt").arg(I)), QStringLiteral("migration body %1 common marker").arg(I).toUtf8()));
+        // v1 색인 파일(내용은 상관없다): 전환이 끝나기 전에는 남고, 끝나면 모두 지워져야 한다.
+        const QStringList Legacy{"content.db", "content.db-wal", "content.db-shm", "content.db-journal"};
+        for (const auto& Name : Legacy) QVERIFY(Write(Data.filePath(Name), "legacy fts5"));
+        auto Config = Options({Source.path()}, {{"tokenizer", "hcko1"}});
+
+        // 1) 구축 도중 멈춤(비정상 종료와 같은 상태): 델타만 저널에 남고 content.db는 그대로다.
+        testing::SetContentBuildStopAfter(5);
+        {
+            ContentIndex Index(Data.path(), Config);
+            Index.Refresh();
+            QTRY_COMPARE_WITH_TIMEOUT(State(Index), QString("error"), 20000);
+            QVERIFY(Index.Status()["migrating"].toBool());
+            QVERIFY(!Index.Search({"common marker", "content", {}, 0, 10}, std::atomic_bool{false}));
+        }
+        testing::SetContentBuildStopAfter(0);
+        for (const auto& Name : Legacy) QVERIFY2(QFileInfo::exists(Data.filePath(Name)), qPrintable(Name));
+        QCOMPARE(Journals(Data.path()).size(), 1);
+        QVERIFY(QFileInfo(Data.filePath(Journals(Data.path()).front())).size() > 64);
+
+        // 2) 다시 시작: 이미 넣은 파일은 다시 읽지 않고 나머지만 넣어 완성한 뒤 v1 파일을 지운다.
+        std::atomic<int> Reads = 0;
+        testing::SetContentReadObserver([&](const QString&) { ++Reads; });
+        std::atomic_bool Migrated = false;
+        ContentIndex Index(Data.path(), Config);
+        Index.SetMigrationDone([&] { Migrated = true; });
+        Index.Refresh();
+        QTRY_COMPARE_WITH_TIMEOUT(State(Index), QString("ready"), 20000);
+        QTRY_VERIFY_WITH_TIMEOUT(Migrated.load(), 5000);
+        QVERIFY2(Reads.load() <= 31 - 5, qPrintable(QString::number(Reads.load())));
+        for (const auto& Name : Legacy) QVERIFY2(!QFileInfo::exists(Data.filePath(Name)), qPrintable(Name));
+        QVERIFY(!Index.Status().contains("migrating"));
+        QCOMPARE(Count(Index, "exact phrase"), 1);
+        QCOMPARE(Count(Index, "common marker"), 30);
+
+        // 3) 다시 만들기: 새 세대 키로 처음부터 만들고 옛 파일은 지운다.
+        const std::atomic_bool Cancel{false};
+        const SearchRequest Query{"exact phrase", "content", Source.path(), 0, 10};
+        const auto Original = Index.Search(Query, Cancel);
+        QVERIFY(Original && Original->total_ == 1);
+        const auto Before = Journals(Data.path());
+        Index.Refresh(true);
+        QTRY_VERIFY_WITH_TIMEOUT([&] {
+            const auto Page = Index.Search(Query, Cancel);
+            return Page && Page->total_ == 1 && Page->revision_ != Original->revision_;
+        }(), 20000);
+        QTRY_VERIFY_WITH_TIMEOUT(Journals(Data.path()).size() == 1 && Journals(Data.path()) != Before, 5000);
+
+        // 4) 지운 파일은 다음 갱신에서 빠진다.
+        QVERIFY(QFile::remove(Source.filePath("report.txt")));
+        Index.Refresh();
+        QTRY_COMPARE_WITH_TIMEOUT(Count(Index, "exact phrase"), 0, 10000);
+
+        // 기존 hcko1 설정은 검증에서 거부되지 않는다(색인기가 뜨지 못하면 안 된다).
+        QTemporaryDir ConfigDir;
+        auto Full = DefaultIndexerConfig();
+        auto Content = Full["content"].toObject();
+        Content["tokenizer"] = "hcko1";
+        Full["content"] = Content;
+        QVERIFY(Write(ConfigDir.filePath("HyperIndexer.json"), QJsonDocument(Full).toJson()));
+        IndexConfig Loaded(ConfigDir.filePath("HyperIndexer.json"));
+        QVERIFY(Loaded.Load());
+        QCOMPARE(Loaded.Value()["content"].toObject()["tokenizer"].toString(), QString("hcko1"));
+    }
+
+    void ContentBuildResumeAfterMerge()
+    {
+        // 구축 중 엔진이 세대를 게시(E4: 카탈로그 오버레이가 바이트 예산에 닿으면)한 뒤 중단되면 기본 파일 세대는 1 이상이지만
+        // 구축은 끝나지 않았다. 다시 시작하면 이미 넣은 파일은 다시 읽지 않고 나머지를 넣어 완성해야 한다
+        // (세대만 보고 완성으로 보면 나머지가 갱신 모드로 늦게 들어간다). 바이트 예산 = 구축 포스팅 상한 × 17.5 B이므로
+        // 상한을 최소(10만 → 1.75 MB)로 두고, 파일은 만들지 않고 이름 원본과 읽기 훅으로 6만 개를 넣는다.
+        HookReset Reset;
+        QTemporaryDir Source(SourceTemplate("hc-content-merge-resume")), Data;
+        QVERIFY(Source.isValid() && Data.isValid());
+        const auto Root = QDir::cleanPath(Source.path());
+        constexpr int Files = 60000, StopAfter = 50000;
+        QHash<FileKey, SearchRow> Rows;
+        for (int I = 0; I < Files; ++I)
+            Rows.insert({quint64(I + 1), 0xBEEFull}, {Root + QStringLiteral("/g%1/m%2.txt").arg(I / 1000).arg(I), 40, 133000000000000000ull, FILE_ATTRIBUTE_NORMAL});
+        testing::SetContentReader([Root](const QString& Path) -> std::optional<QByteArray> {
+            if (!Path.startsWith(Root + "/g")) return std::nullopt;
+            return QStringLiteral("merge resume body %1").arg(Path.section('/', -1)).toUtf8();
+        });
+        const auto Config = Options({Root}, {{"buildPostings", 100000}});
+        testing::SetContentBuildStopAfter(StopAfter);
+        {
+            ContentIndex Index(Data.path(), Config, {}, {Root});
+            Index.NamesChanged(Root, std::make_shared<FakeNames>(Rows), {}, true);
+            QTRY_COMPARE_WITH_TIMEOUT(State(Index), QString("error"), 120000);
+        }
+        testing::SetContentBuildStopAfter(0);
+        QVERIFY2(!QDir(Data.path()).entryList({"vol-*-c*.hcci"}, QDir::Files).isEmpty(), "엔진이 구축 중 세대를 게시하지 않았다");
+        std::atomic<int> Reads = 0;
+        testing::SetContentReadObserver([&](const QString&) { ++Reads; });
+        ContentIndex Index(Data.path(), Config, {}, {Root});
+        Index.NamesChanged(Root, std::make_shared<FakeNames>(Rows), {}, true);
+        QTRY_COMPARE_WITH_TIMEOUT(State(Index), QString("ready"), 120000);
+        QCOMPARE(Index.Status()["files"].toInteger(), qint64(Files));
+        QCOMPARE(Count(Index, "merge resume body m59999"), 1);
+        QVERIFY2(Reads.load() <= Files - StopAfter + 64, qPrintable(QString::number(Reads.load())));
+        QFile Saved(Data.filePath("content-state.json"));
+        QVERIFY(Saved.open(QIODevice::ReadOnly));
+        QCOMPARE(QJsonDocument::fromJson(Saved.readAll()).object()["built"].toArray().size(), 1);
+    }
+
+    void ContentConcurrentSearch()
+    {
+        HookReset Reset;
+        // 커밋 주기를 1초로 줄이면 델타가 곧 저널에 기록되고, 작은 기본 파일에서는 델타가 기본의 10%를 넘어 기본 병합도 일어난다.
+        testing::SetContentCommitSeconds(1);
+        QTemporaryDir Source(SourceTemplate("hc-content-concurrent")), Data;
+        QVERIFY(Source.isValid() && Data.isValid());
+        constexpr int Files = 120;
+        for (int I = 0; I < Files; ++I)
+            QVERIFY(Write(Source.filePath(QStringLiteral("doc%1.txt").arg(I)), QStringLiteral("stable lantern %1 version zero").arg(I).toUtf8()));
+        ContentIndex Index(Data.path(), Options({Source.path()}));
+        Index.Refresh();
+        QTRY_COMPARE_WITH_TIMEOUT(State(Index), QString("ready"), 20000);
+        const auto StartBytes = Index.Status()["bytes"].toInteger();
+
+        std::atomic_bool Done = false;
+        std::atomic<int> Searches = 0, Wrong = 0;
+        std::thread Reader([&] {
+            while (!Done) {
+                const auto Total = Count(Index, "stable lantern");
+                ++Searches;
+                if (Total != Files) ++Wrong;
+            }
+        });
+        auto Join = qScopeGuard([&] { Done = true; Reader.join(); });
+        // 고칠 때마다 크기가 달라지도록 판 번호를 늘린다. 저장 → 알림 → 커밋(1 s) → 병합이 검색과 겹친다.
+        for (int Round = 1; Round <= 6; ++Round) {
+            QStringList Changed;
+            for (int I = Round % 3; I < Files; I += 3) {
+                const auto Path = Source.filePath(QStringLiteral("doc%1.txt").arg(I));
+                QVERIFY(Write(Path, QStringLiteral("stable lantern %1 version %2 %3").arg(I).arg(Round).arg(QString(Round, u'x')).toUtf8()));
+                Changed.append(Path);
+            }
+            Index.Changed(Changed);
+            QTest::qWait(700);
+        }
+        QTRY_COMPARE_WITH_TIMEOUT(Count(Index, "version 6"), Files / 3, 10000);
+        QTest::qWait(2500);
+        Done = true;
+        Join.dismiss();
+        Reader.join();
+        QVERIFY(Searches.load() > 10);
+        QCOMPARE(Wrong.load(), 0);
+        QVERIFY(Index.Status()["bytes"].toInteger() != StartBytes);
+        QCOMPARE(Count(Index, "stable lantern"), Files);
+    }
+
+    void ContentLargeSnapshot()
+    {
+        HookReset Reset;
+        QTemporaryDir Source(SourceTemplate("hc-content-large")), Data;
+        QVERIFY(Source.isValid() && Data.isValid());
+        // 파일을 만들지 않고 이름 원본과 읽기 훅으로 21만 행을 만든다(v1 스냅샷 상한 20만 행·32 MB를 넘는다).
+        constexpr int Rows = 210000;
+        const auto Root = QDir::cleanPath(Source.path());
+        QHash<FileKey, SearchRow> Names;
+        Names.reserve(Rows);
+        for (int I = 0; I < Rows; ++I)
+            Names.insert({quint64(I + 1), 0xC0DEull}, {Root + QStringLiteral("/fake/d%1/f%2.txt").arg(I / 1000).arg(I), 40, 133000000000000000ull, FILE_ATTRIBUTE_NORMAL});
+        testing::SetContentReader([Root](const QString& Path) -> std::optional<QByteArray> {
+            if (!Path.startsWith(Root + "/fake/")) return std::nullopt;
+            return QByteArray("generated shared needle body for paging");
+        });
+        ContentIndex Index(Data.path(), Options({Root}), {}, {Root});
+        Index.NamesChanged(Root, std::make_shared<FakeNames>(Names), {}, true);
+        QTRY_COMPARE_WITH_TIMEOUT(State(Index), QString("ready"), 120000);
+        QCOMPARE(Index.Status()["files"].toInteger(), qint64(Rows));
+
+        const std::atomic_bool Cancel{false};
+        const auto Snapshot = Index.Snapshot({"shared needle", "content", {}, 0, 1000}, Cancel);
+        QVERIFY(Snapshot);
+        const auto First = Snapshot->Page(0, 1000);
+        QCOMPARE(First.rows_.size(), 1000);
+        QVERIFY(First.total_ >= quint64(First.rows_.size()));
+        // 여러 낱말 질의는 본문 확인이 필요하므로 처음에는 근사일 수 있다. 와이어는 그 표시를 그대로 옮긴다.
+        const auto Decoded = wire::DecodePage(wire::Encode(First));
+        QVERIFY(Decoded);
+        QCOMPARE(Decoded->approximate_, First.approximate_);
+        quint64 Seen = First.rows_.size();
+        auto Previous = First.rows_.back();
+        for (int I = 1; I < First.rows_.size(); ++I) QVERIFY(!order::Less(First.rows_[I], First.rows_[I - 1], SortColumn::Name));
+        for (;;) {
+            const auto Page = Snapshot->Page(quint32(Seen), 1000);
+            QVERIFY(Page.total_ >= Seen + Page.rows_.size());
+            if (Page.rows_.isEmpty()) {
+                QVERIFY(!Page.approximate_);
+                QCOMPARE(Page.total_, quint64(Rows));
+                break;
+            }
+            QVERIFY(!order::Less(Page.rows_.front(), Previous, SortColumn::Name));
+            Previous = Page.rows_.back();
+            Seen += Page.rows_.size();
+        }
+        QCOMPARE(Seen, quint64(Rows));
+        // 건수 확정기가 끝나면 커서의 건수도 정확해진다.
+        QTRY_VERIFY_WITH_TIMEOUT(!Snapshot->Count().approximate_ && Snapshot->Count().total_ == quint64(Rows), 10000);
+        // 앞 페이지로 돌아가도 같은 행을 다시 낸다.
+        QCOMPARE(Snapshot->Page(0, 1000).rows_.front().path_, First.rows_.front().path_);
+    }
+
+    void ContentRelocateKeys()
+    {
+        HookReset Reset;
+        QTemporaryDir Source(SourceTemplate("hc-content-relocate")), Data;
+        QVERIFY(Source.isValid() && Data.isValid());
+        const auto Root = QDir::cleanPath(Source.path());
+        QVERIFY(Write(Root + "/a.txt", "alpha relocate token"));
+        QVERIFY(Write(Root + "/b.txt", "bravo relocate token"));
+        const FileKey A{1, 7}, B{2, 7};
+        QHash<FileKey, SearchRow> Rows{{A, RowFor(Root + "/a.txt")}, {B, RowFor(Root + "/b.txt")}};
+        ContentIndex Index(Data.path(), Options({Root}), {}, {Root});
+        Index.NamesChanged(Root, std::make_shared<FakeNames>(Rows), {}, true);
+        QTRY_COMPARE_WITH_TIMEOUT(State(Index), QString("ready"), 20000);
+        QCOMPARE(Count(Index, "relocate token"), 2);
+
+        // 이름 바꾸기: 같은 볼륨 안에서는 파일 키가 그대로이므로 엔진은 바뀌지 않고 경로만 새 스냅샷에서 온다.
+        QVERIFY(QFile::rename(Root + "/a.txt", Root + "/renamed.txt"));
+        Rows[A] = RowFor(Root + "/renamed.txt");
+        Index.NamesChanged(Root, std::make_shared<FakeNames>(Rows), {{A, false}}, false);
+        QTRY_VERIFY_WITH_TIMEOUT(Paths(Index, "alpha relocate").value(0) == Root + "/renamed.txt", 10000);
+
+        // 하위 폴더로 이동
+        QVERIFY(QDir(Root).mkdir("sub"));
+        QVERIFY(QFile::rename(Root + "/b.txt", Root + "/sub/b.txt"));
+        Rows[B] = RowFor(Root + "/sub/b.txt");
+        Index.NamesChanged(Root, std::make_shared<FakeNames>(Rows), {{B, false}}, false);
+        QTRY_VERIFY_WITH_TIMEOUT(Paths(Index, "bravo relocate").value(0) == Root + "/sub/b.txt", 10000);
+        QCOMPARE(Count(Index, "relocate token", Root + "/sub"), 1);
+
+        // 삭제
+        QVERIFY(QFile::remove(Root + "/renamed.txt"));
+        Rows.remove(A);
+        Index.NamesChanged(Root, std::make_shared<FakeNames>(Rows), {{A, true}}, false);
+        QTRY_COMPARE_WITH_TIMEOUT(Count(Index, "relocate token"), 1, 10000);
+        QCOMPARE(Count(Index, "alpha relocate"), 0);
+    }
+
+    void ContentSharedBodies()
+    {
+        HookReset Reset;
+        QTemporaryDir Source(SourceTemplate("hc-content-shared")), Data;
+        QVERIFY(Source.isValid() && Data.isValid());
+        for (const auto* Name : {"one.txt", "two.txt", "three.txt"}) QVERIFY(Write(Source.filePath(Name), "shared refcount marker body"));
+        QVERIFY(Write(Source.filePath("other.txt"), "different refcount marker body"));
+        ContentIndex Index(Data.path(), Options({Source.path()}));
+        Index.Refresh();
+        QTRY_COMPARE_WITH_TIMEOUT(State(Index), QString("ready"), 20000);
+        QCOMPARE(Count(Index, "shared refcount"), 3);
+        QCOMPARE(Count(Index, "refcount marker"), 4);
+        QCOMPARE(Index.Status()["files"].toInteger(), 4);
+        QVERIFY(QFile::remove(Source.filePath("two.txt")));
+        Index.Changed({Source.filePath("two.txt")});
+        QTRY_COMPARE_WITH_TIMEOUT(Count(Index, "shared refcount"), 2, 10000);
+        QVERIFY(Write(Source.filePath("three.txt"), "rewritten refcount marker"));
+        Index.Changed({Source.filePath("three.txt")});
+        QTRY_COMPARE_WITH_TIMEOUT(Count(Index, "shared refcount"), 1, 10000);
+        QCOMPARE(Count(Index, "rewritten refcount"), 1);
+        // 남은 하나도 지워지면 그 본문은 검색되지 않는다(공간은 다음 병합 때 회수).
+        QVERIFY(QFile::remove(Source.filePath("one.txt")));
+        Index.Changed({Source.filePath("one.txt")});
+        QTRY_COMPARE_WITH_TIMEOUT(Count(Index, "shared refcount"), 0, 10000);
+        QCOMPARE(Index.Status()["files"].toInteger(), 2);
+    }
+
+    void ContentStatusCounts()
+    {
+        HookReset Reset;
+        QTemporaryDir Source(SourceTemplate("hc-content-status")), Data;
+        QVERIFY(Source.isValid() && Data.isValid());
+        QVERIFY(Write(Source.filePath("damaged.docx"), "PK truncated archive"));
+        // 출력 상한(2M UTF-16 단위)을 넘는 FB2: 앞부분은 색인되고 상태는 "잘림"이다.
+        QByteArray Book("<?xml version='1.0' encoding='utf-8'?><FictionBook xmlns='http://www.gribuser.ru/xml/fictionbook/2.0'><body><section><p>truncated head marker ");
+        const QByteArray Line = QStringLiteral("가나다라마바사아자차카타파하 ").toUtf8();
+        while (Book.size() < 7 * 1024 * 1024) Book += Line;
+        Book += "tail never indexed</p></section></body></FictionBook>";
+        QVERIFY(Write(Source.filePath("long.fb2"), Book));
+        QVERIFY(Write(Source.filePath("plain.txt"), "plain status marker"));
+        ContentIndex Index(Data.path(), Options({Source.path()}, {{"office", true}, {"maxFileKb", 16384}}));
+        Index.Refresh();
+        QTRY_COMPARE_WITH_TIMEOUT(State(Index), QString("ready"), 60000);
+        const auto Status = Index.Status();
+        QCOMPARE(Status["failed"].toInteger(), 1);
+        QCOMPARE(Status["truncated"].toInteger(), 1);
+        QCOMPARE(Count(Index, "truncated head marker"), 1);
+        QCOMPARE(Count(Index, "tail never indexed"), 0);
+        QCOMPARE(Count(Index, "plain status"), 1);
+    }
+
+    void ContentNameRebuildNoReads()
+    {
+        HookReset Reset;
+        QTemporaryDir Source(SourceTemplate("hc-content-norebuild")), Data;
+        QVERIFY(Source.isValid() && Data.isValid());
+        const auto Root = QDir::cleanPath(Source.path());
+        QHash<FileKey, SearchRow> Rows;
+        for (int I = 0; I < 8; ++I) {
+            const auto Path = Root + QStringLiteral("/n%1.txt").arg(I);
+            QVERIFY(Write(Path, QStringLiteral("rebuild quiet %1 marker").arg(I).toUtf8()));
+            Rows.insert({quint64(100 + I), 9}, RowFor(Path));
+        }
+        std::atomic<int> Reads = 0;
+        testing::SetContentReadObserver([&](const QString&) { ++Reads; });
+        ContentIndex Index(Data.path(), Options({Root}), {}, {Root});
+        Index.NamesChanged(Root, std::make_shared<FakeNames>(Rows), {}, true);
+        QTRY_COMPARE_WITH_TIMEOUT(State(Index), QString("ready"), 20000);
+        QCOMPARE(Reads.load(), 8);
+        // 이름 색인을 다시 만들어도(같은 파일 키, 같은 크기·수정 시각) 본문 쪽은 파일을 하나도 열지 않는다.
+        Reads = 0;
+        Index.NamesChanged(Root, std::make_shared<FakeNames>(Rows), {}, true);
+        QTest::qWait(1500);
+        QCOMPARE(Reads.load(), 0);
+        QCOMPARE(Count(Index, "rebuild quiet"), 8);
+        // 하나만 바뀐 채 다시 만들면 그 하나만 연다.
+        const auto Changed = Root + "/n3.txt";
+        QVERIFY(Write(Changed, "rebuild quiet changed marker with more text"));
+        Rows[{103, 9}] = RowFor(Changed);
+        Index.NamesChanged(Root, std::make_shared<FakeNames>(Rows), {}, true);
+        QTRY_COMPARE_WITH_TIMEOUT(Count(Index, "changed marker"), 1, 10000);
+        QCOMPARE(Reads.load(), 1);
+
+        // 다른 볼륨(HC_TEST_SECOND_VOLUME=<다른 고정 볼륨의 폴더>가 있을 때만): 한 볼륨의 이름 색인을 다시 만들면 다른 볼륨의
+        // 본문 쪽 파일은 하나도 열지 않는다(v1은 모든 본문 루트를 다시 훑었다).
+        const auto Second = qEnvironmentVariable("HC_TEST_SECOND_VOLUME");
+        if (Second.isEmpty() || VolumeId(Second) == VolumeId(Root)) return;
+        QTemporaryDir Other(QDir(Second).filePath("hc-content-second-XXXXXX")), OtherData;
+        QVERIFY(Other.isValid() && OtherData.isValid());
+        const auto OtherRoot = QDir::cleanPath(Other.path());
+        QHash<FileKey, SearchRow> OtherRows;
+        for (int I = 0; I < 4; ++I) {
+            const auto Path = OtherRoot + QStringLiteral("/o%1.txt").arg(I);
+            QVERIFY(Write(Path, QStringLiteral("second volume %1 marker").arg(I).toUtf8()));
+            OtherRows.insert({quint64(500 + I), 9}, RowFor(Path));
+        }
+        std::atomic<int> OtherReads = 0;
+        testing::SetContentReadObserver([&](const QString& Path) { ++(Path.startsWith(OtherRoot, Qt::CaseInsensitive) ? OtherReads : Reads); });
+        ContentIndex Both(OtherData.path(), Options({Root, OtherRoot}), {}, {Root, OtherRoot});
+        Both.NamesChanged(Root, std::make_shared<FakeNames>(Rows), {}, true);
+        Both.NamesChanged(OtherRoot, std::make_shared<FakeNames>(OtherRows), {}, true);
+        QTRY_COMPARE_WITH_TIMEOUT(State(Both), QString("ready"), 20000);
+        QCOMPARE(Count(Both, "second volume"), 4);
+        Reads = 0;
+        OtherReads = 0;
+        QVERIFY(Write(Changed, "rebuild quiet changed again with a different length"));
+        Rows[{103, 9}] = RowFor(Changed);
+        Both.NamesChanged(Root, std::make_shared<FakeNames>(Rows), {}, true);
+        QTRY_COMPARE_WITH_TIMEOUT(Count(Both, "changed again"), 1, 10000);
+        QCOMPARE(Reads.load(), 1);
+        QCOMPARE(OtherReads.load(), 0);
+    }
+
+    void ContentRestartReconcile()
+    {
+        HookReset Reset;
+        QTemporaryDir Source(SourceTemplate("hc-content-restart")), Data;
+        QVERIFY(Source.isValid() && Data.isValid());
+        for (int I = 0; I < 6; ++I) QVERIFY(Write(Source.filePath(QStringLiteral("r%1.txt").arg(I)), QStringLiteral("restart keeper %1").arg(I).toUtf8()));
+        QVERIFY(Write(Source.filePath("gone.txt"), "restart vanished text"));
+        {
+            ContentIndex Index(Data.path(), Options({Source.path()}));
+            Index.Refresh();
+            QTRY_COMPARE_WITH_TIMEOUT(State(Index), QString("ready"), 20000);
+            QCOMPARE(Count(Index, "restart keeper"), 6);
+        }
+        // 꺼져 있는 동안: 하나 고치고, 하나 지우고, 하나 더한다.
+        QVERIFY(Write(Source.filePath("r2.txt"), "restart keeper 2 edited while stopped"));
+        QVERIFY(QFile::remove(Source.filePath("gone.txt")));
+        QVERIFY(Write(Source.filePath("added.txt"), "restart newcomer text"));
+        std::atomic<int> Reads = 0;
+        testing::SetContentReadObserver([&](const QString&) { ++Reads; });
+        ContentIndex Index(Data.path(), Options({Source.path()}));
+        Index.Refresh();
+        QTRY_COMPARE_WITH_TIMEOUT(Count(Index, "restart newcomer"), 1, 20000);
+        QCOMPARE(Count(Index, "edited while stopped"), 1);
+        QCOMPARE(Count(Index, "restart vanished"), 0);
+        QCOMPARE(Count(Index, "restart keeper"), 6);
+        QCOMPARE(Reads.load(), 2);
+    }
+
+    void ContentCrashChild()
+    {
+        const auto Spec = qEnvironmentVariable("HC_TEST_CONTENT_CRASH").split('|');
+        if (Spec.size() != 2) QSKIP("ContentCrashRestart가 띄운 자식에서만 돈다");
+        testing::SetContentCommitSeconds(1);
+        ContentIndex Index(Spec[0], Options({Spec[1]}));
+        Index.Refresh();
+        QTRY_COMPARE_WITH_TIMEOUT(State(Index), QString("ready"), 60000);
+        Write(QDir(Spec[0]).filePath("child.ready"), "1");
+        // 부모가 강제로 끝낼 때까지 파일을 고치고 알린다(커밋·병합이 계속 일어난다).
+        for (int Round = 1; Round < 100000; ++Round) {
+            QStringList Changed;
+            for (int I = Round % 4; I < 40; I += 4) {
+                const auto Path = QDir(Spec[1]).filePath(QStringLiteral("c%1.txt").arg(I));
+                Write(Path, QStringLiteral("crash item %1 round %2 %3").arg(I).arg(Round).arg(QString(Round % 7, u'z')).toUtf8());
+                Changed.append(Path);
+            }
+            Index.Changed(Changed);
+            QTest::qWait(150);
+        }
+    }
+
+    void ContentCrashRestart()
+    {
+        HookReset Reset;
+        QTemporaryDir Source(SourceTemplate("hc-content-crash")), Data;
+        QVERIFY(Source.isValid() && Data.isValid());
+        for (int I = 0; I < 40; ++I) QVERIFY(Write(Source.filePath(QStringLiteral("c%1.txt").arg(I)), QStringLiteral("crash item %1 round 0").arg(I).toUtf8()));
+        for (int Attempt = 0; Attempt < 3; ++Attempt) {
+            QFile::remove(Data.filePath("child.ready"));
+            QProcess Child;
+            auto Environment = QProcessEnvironment::systemEnvironment();
+            Environment.insert("HC_TEST_CONTENT_CRASH", QDir::cleanPath(Data.path()) + '|' + QDir::cleanPath(Source.path()));
+            Child.setProcessEnvironment(Environment);
+            Child.start(QCoreApplication::applicationFilePath(), {"contentCrashChild"});
+            QVERIFY(Child.waitForStarted(10000));
+            QTRY_VERIFY_WITH_TIMEOUT(QFileInfo::exists(Data.filePath("child.ready")), 60000);
+            // 커밋·병합이 도는 중 아무 때나 강제 종료(TerminateProcess)
+            QTest::qWait(400 + QRandomGenerator::global()->bounded(1600));
+            Child.kill();
+            QVERIFY(Child.waitForFinished(10000));
+            // 남은 추출 워커가 있으면 Job이 함께 끝낸다. 다시 열면 저널 끝을 잘라 내고 Reconcile로 디스크와 맞춘다.
+            ContentIndex Index(Data.path(), Options({Source.path()}));
+            Index.Refresh();
+            QTRY_COMPARE_WITH_TIMEOUT(State(Index), QString("ready"), 30000);
+            for (int I = 0; I < 40; ++I) {
+                QFile File(Source.filePath(QStringLiteral("c%1.txt").arg(I)));
+                QVERIFY(File.open(QIODevice::ReadOnly));
+                const auto Text = QString::fromUtf8(File.readAll());
+                const auto Round = Text.section(' ', 4, 4);
+                QTRY_COMPARE_WITH_TIMEOUT(Count(Index, QStringLiteral("item %1 round %2").arg(I).arg(Round)), 1, 10000);
+            }
+            QCOMPARE(Count(Index, "crash item"), 40);
+        }
+    }
+
+    void ContentNameRanks()
+    {
+        QTemporaryDir Source(SourceTemplate("hc-content-ranks")), Data;
+        QVERIFY(Source.isValid() && Data.isValid());
+        const QStringList Names{"b.txt", "a.txt", "C.md", "sub/a2.txt", "sub/z.txt", "10.txt", "9.txt"};
+        for (int I = 0; I < Names.size(); ++I) QVERIFY(Write(Source.filePath(Names[I]), QByteArray(I + 1, 'x')));
+        std::atomic_bool Stop{false};
+        const auto File = Data.filePath("ranks.hcix");
+        QVERIFY(NameIndex::Build(Source.path(), File, ScopeRules({}, true, 1), Stop));
+        auto Base = std::make_shared<NameIndex>();
+        QVERIFY(Base->Open(File, Source.path()));
+        auto View = std::make_shared<VolumeView>();
+        View->base_ = Base;
+        // 델타 행 하나(기본 파일 뒤에 생긴 파일)와 지워진 행 하나를 더한다.
+        std::vector<FileKey> Keys;
+        QHash<FileKey, SearchRow> Rows;
+        for (quint32 I = 0; I < quint32(Base->Count()); ++I) {
+            const auto Row = Base->Row(I);
+            if (Row.attributes_ & FILE_ATTRIBUTE_DIRECTORY) continue;
+            Keys.push_back(Base->FileId(I));
+            Rows.insert(Keys.back(), Row);
+        }
+        QCOMPARE(Keys.size(), size_t(Names.size()));
+        const FileKey Added{0xADDull, 0xADDull};
+        const SearchRow AddedRow{QDir::cleanPath(Source.path()) + "/aa.txt", 3, Rows.value(Keys.front()).modified_, FILE_ATTRIBUTE_NORMAL};
+        const auto Gone = Keys.back();
+        // VolumeView::Apply(indexCatalog.cpp)와 같은 결과를 직접 만든다: 델타 행 추가, 지운 기본 행 숨김.
+        View->changes_.insert(Added, AddedRow);
+        View->changes_.insert(Gone, std::nullopt);
+        for (const auto I : Base->Find(Gone)) View->hidden_.insert(I);
+        Keys.push_back(Added);
+        Rows.insert(Added, AddedRow);
+        // 후보 행을 찾는 두 길(파일 키로 찾기·이름 색인 전체 훑기)이 같은 순위를 내야 한다. 같은 키가 두 번 와도 같은 순위다.
+        Keys.push_back(Keys.front());
+        Rows.insert(Keys.back(), Rows.value(Keys.front()));
+        for (const auto Path : {ContentRankPath::Scan, ContentRankPath::Lookup})
+        for (const auto Column : {SortColumn::Name, SortColumn::Path, SortColumn::Size, SortColumn::Modified}) {
+            const auto Snapshot = ContentNamesOf(View, Path);
+            QVERIFY(Snapshot);
+            for (const bool Descending : {false, true}) {
+                std::vector<quint64> Ranks(Keys.size());
+                QVERIFY(Snapshot->Ranks(Column, Descending)(Keys, Ranks));
+                QCOMPARE(Ranks.back(), Ranks.front());
+                // 지워진 행은 끝(UINT64_MAX), 나머지는 order::Less와 같은 순서여야 한다.
+                std::vector<size_t> Order(Keys.size());
+                std::iota(Order.begin(), Order.end(), size_t(0));
+                std::sort(Order.begin(), Order.end(), [&](size_t A, size_t B) { return Ranks[A] != Ranks[B] ? Ranks[A] < Ranks[B] : Keys[A] < Keys[B]; });
+                QCOMPARE(Ranks[size_t(std::find(Keys.begin(), Keys.end(), Gone) - Keys.begin())], UINT64_MAX);
+                QCOMPARE(Keys[Order.back()], Gone);
+                for (size_t I = 1; I + 1 < Order.size(); ++I) {
+                    const auto& Before = Rows[Keys[Order[I - 1]]];
+                    const auto& After = Rows[Keys[Order[I]]];
+                    QVERIFY2(!(Descending ? order::Less(Before, After, Column) : order::Less(After, Before, Column)),
+                        qPrintable(QStringLiteral("%1 %2 %3 > %4").arg(int(Column)).arg(Descending).arg(order::Leaf(Before.path_).toString(), order::Leaf(After.path_).toString())));
+                }
+            }
+        }
+    }
+
+    void ContentNameCandidates()
+    {
+        // 이름 색인 스냅샷의 폴더 단위 후보 판정이 행마다 경로를 만드는 판정(기본 구현)과 같은 집합을 내는지 본다.
+        QTemporaryDir Source(SourceTemplate("hc-content-candidates")), Data;
+        QVERIFY(Source.isValid() && Data.isValid());
+        const QStringList Files{"a.txt", "b.bin", "empty.txt", "big.txt", "sub/c.md", "sub/.git/config.txt", "sub/.GIT/x.txt",
+            "node_modules/p/q.js", "keep/node_modules.txt", "data/idx.txt", "data2/d.txt", "skip/me/s.txt", "skip/mex.txt", "deep/1/2/3/e.txt"};
+        for (const auto& Name : Files) {
+            const QByteArray Body = Name == "empty.txt" ? QByteArray{} : Name == "big.txt" ? QByteArray(5000, 'x') : Name.toUtf8();
+            QVERIFY(Write(Source.filePath(Name), Body));
+        }
+        std::atomic_bool Stop{false};
+        const auto File = Data.filePath("candidates.hcix");
+        QVERIFY(NameIndex::Build(Source.path(), File, ScopeRules({}, true, 1), Stop));
+        auto Base = std::make_shared<NameIndex>();
+        QVERIFY(Base->Open(File, Source.path()));
+        auto View = std::make_shared<VolumeView>();
+        View->base_ = Base;
+        const auto RootPath = QDir::cleanPath(Source.path());
+        // 델타 행 하나(기본 뒤에 생긴 파일)와 숨긴 기본 행 하나(지워진 파일).
+        const FileKey Added{0xADDull, 0xADDull};
+        View->changes_.insert(Added, SearchRow{RootPath + "/sub/new.txt", 4, 133000000000000000ull, FILE_ATTRIBUTE_NORMAL});
+        const auto Gone = Base->Locate(RootPath + "/deep/1/2/3/e.txt");
+        QVERIFY(Gone);
+        View->hidden_.insert(*Gone);
+        const auto Within = [](const QString& Path, const QString& Folder) {
+            const auto Base = QDir::cleanPath(Folder);
+            return Path.startsWith(Base, Qt::CaseInsensitive) && (Path.size() == Base.size() || Path.at(Base.size()) == u'/');
+        };
+        for (const auto& Roots : {QStringList{RootPath}, QStringList{RootPath + "/sub", RootPath + "/deep"}}) {
+            ContentNames::CandidateRules Rules;
+            Rules.leaf_ = [](QByteArrayView Leaf, quint32 Attributes) { return !(Attributes & FILE_ATTRIBUTE_DIRECTORY) && !Leaf.endsWith(".bin"); };
+            Rules.file_ = [](QStringView Leaf, quint64 Size, quint32 Attributes) {
+                return !(Attributes & FILE_ATTRIBUTE_DIRECTORY) && Size && Size <= 4096 && !Leaf.endsWith(u".bin");
+            };
+            Rules.excludedName_ = [](QStringView Name) { return !Name.compare(u".git", Qt::CaseInsensitive) || !Name.compare(u"node_modules", Qt::CaseInsensitive); };
+            Rules.excludedFolders_ = {RootPath + "/data", RootPath + "/skip/me", "Z:/elsewhere"};
+            Rules.roots_ = Roots;
+            Rules.row_ = [&](const SearchRow& Row) {
+                if (!Rules.file_(order::Leaf(Row.path_), Row.size_, Row.attributes_)) return false;
+                if (!std::any_of(Rules.roots_.cbegin(), Rules.roots_.cend(), [&](const QString& Item) { return Within(Row.path_, Item); })) return false;
+                if (std::any_of(Rules.excludedFolders_.cbegin(), Rules.excludedFolders_.cend(), [&](const QString& Item) { return Within(Row.path_, Item); })) return false;
+                for (const auto Part : qTokenize(QStringView(Row.path_), u'/')) if (Rules.excludedName_(Part)) return false;
+                return true;
+            };
+            const auto Names = ContentNamesOf(View);
+            QVERIFY(Names);
+            QMap<FileKey, QString> Fast, Slow;
+            const auto Collect = [](QMap<FileKey, QString>& Into) {
+                return [&Into](FileKey Key, QStringView Leaf, quint64 Size, quint64 Modified, quint32 Attributes) {
+                    Into.insert(Key, QStringLiteral("%1|%2|%3|%4").arg(Leaf).arg(Size).arg(Modified).arg(Attributes));
+                    return true;
+                };
+            };
+            QVERIFY(Names->VisitCandidates(Rules, Collect(Fast), Stop));
+            QVERIFY(Names->ContentNames::VisitCandidates(Rules, Collect(Slow), Stop));
+            QCOMPARE(Fast, Slow);
+            QStringList Leaves;
+            for (const auto& Value : Fast) Leaves.append(Value.section('|', 0, 0));
+            Leaves.sort();
+            if (Roots.size() == 1) QCOMPARE(Leaves, (QStringList{"a.txt", "c.md", "d.txt", "mex.txt", "new.txt", "node_modules.txt"}));
+            else QCOMPARE(Leaves, (QStringList{"c.md", "new.txt"}));
+        }
+    }
+
+    void ContentRankMeasure()
+    {
+        // HC_CONTENT_RANK_DATA=<색인 데이터 폴더>|<루트>: 그 폴더의 이름 색인(.hcix)으로 일괄 순위 콜백만 후보 수별로 잰다.
+        // 두 길(Lookup·Scan)의 순서가 같은지도 본다. 경로·이름은 출력하지 않는다.
+        const auto Existing = qEnvironmentVariable("HC_CONTENT_RANK_DATA").split('|');
+        if (Existing.size() != 2) QSKIP("HC_CONTENT_RANK_DATA가 있을 때만 돈다");
+        const auto NameFiles = QDir(Existing[0]).entryList({"vol-*-g*.hcix"}, QDir::Files);
+        QCOMPARE(NameFiles.size(), 1);
+        auto Base = std::make_shared<NameIndex>();
+        QVERIFY(Base->Open(QDir(Existing[0]).filePath(NameFiles.front()), Existing[1]));
+        auto View = std::make_shared<VolumeView>();
+        View->base_ = Base;
+        std::vector<FileKey> All;
+        for (quint32 I = 0; I < quint32(Base->Count()); ++I)
+            if (!(Base->Attributes(I) & FILE_ATTRIBUTE_DIRECTORY)) All.push_back(Base->FileId(I));
+        std::mt19937_64 Random(7);
+        std::shuffle(All.begin(), All.end(), Random);
+        std::cout << "rows " << Base->Count() << " files " << All.size() << std::endl;
+        for (const size_t K : {size_t(100), size_t(1000), size_t(3000), size_t(10000), size_t(30000), size_t(100000), size_t(300000), size_t(1000000)}) {
+            if (K > All.size()) break;
+            const std::span<const FileKey> Files(All.data(), K);
+            for (const auto Column : {SortColumn::Name, SortColumn::Size}) {
+                std::vector<quint64> Expected;
+                QString Line = QStringLiteral("rank-ms k %1 column %2").arg(K).arg(int(Column));
+                for (const auto Path : {ContentRankPath::Scan, ContentRankPath::Lookup, ContentRankPath::Auto}) {
+                    const auto Ranks = ContentNamesOf(View, Path)->Ranks(Column, false);
+                    std::vector<quint64> Got(K);
+                    QList<double> Times;
+                    for (int Rep = 0; Rep < 5; ++Rep) {
+                        QElapsedTimer Timer;
+                        Timer.start();
+                        QVERIFY(Ranks(Files, Got));
+                        Times.append(double(Timer.nsecsElapsed()) / 1e6);
+                    }
+                    std::sort(Times.begin(), Times.end());
+                    if (Expected.empty()) Expected = Got;
+                    else QVERIFY(Got == Expected);
+                    Line += QStringLiteral(" %1 %2").arg(Path == ContentRankPath::Scan ? "scan" : Path == ContentRankPath::Lookup ? "lookup" : "auto")
+                        .arg(Times[2], 0, 'f', 2);
+                }
+                std::cout << Line.toStdString() << std::endl;
+            }
+        }
+    }
+
+    void ContentPageWire()
+    {
+        SearchPage Exact{3, {{"C:/a.txt", 1, 2, 3}}, 9};
+        const auto Bytes = wire::Encode(Exact);
+        // 정확한 페이지는 꼬리가 없다(예전 바이트와 같다): 8 + 8 + 4 + (4 + 8 + 8 + 8 + 4)
+        QCOMPARE(Bytes.size(), 8 + 8 + 4 + 4 + 8 + 8 + 8 + 4);
+        auto Decoded = wire::DecodePage(Bytes);
+        QVERIFY(Decoded && !Decoded->approximate_ && Decoded->total_ == 3 && Decoded->rows_.size() == 1);
+        auto Approximate = Exact;
+        Approximate.approximate_ = true;
+        const auto Tail = wire::Encode(Approximate);
+        QCOMPARE(Tail.size(), Bytes.size() + 1);
+        Decoded = wire::DecodePage(Tail);
+        QVERIFY(Decoded && Decoded->approximate_ && Decoded->rows_.front().path_ == "C:/a.txt");
+        // 모르는 꼬리 비트, 남는 바이트, 0 표시는 거부한다. 건수 < 행 수도 거부한다.
+        auto Bad = Tail;
+        Bad.back() = char(0x02);
+        QVERIFY(!wire::DecodePage(Bad));
+        QVERIFY(!wire::DecodePage(Tail + QByteArray(1, '\0')));
+        QVERIFY(!wire::DecodePage(Bytes + QByteArray(1, '\0')));
+        SearchPage Short{0, {{"C:/a.txt", 1, 2, 3}}, 9, true};
+        QVERIFY(!wire::DecodePage(wire::Encode(Short)));
+    }
+
+    void ContentShadowMeasure()
+    {
+        // HC_CONTENT_SHADOW_PACK=<표본 팩 폴더> 또는 HC_CONTENT_SHADOW_DATA=<색인 데이터 폴더>|<본문 루트>, 작업 폴더 HC_CONTENT_SHADOW_WORK.
+        // 경로·본문은 출력하지 않고 질의와 개수만 낸다. 그림자 로그(compare.log)는 데이터 폴더 안에 남는다(로컬 전용).
+        const auto Pack = qEnvironmentVariable("HC_CONTENT_SHADOW_PACK");
+        const auto Existing = qEnvironmentVariable("HC_CONTENT_SHADOW_DATA").split('|');
+        const auto Work = qEnvironmentVariable("HC_CONTENT_SHADOW_WORK");
+        if ((Pack.isEmpty() && Existing.size() != 2) || Work.isEmpty()) QSKIP("HC_CONTENT_SHADOW_PACK 또는 HC_CONTENT_SHADOW_DATA와 HC_CONTENT_SHADOW_WORK가 있을 때만 돈다");
+        HookReset Reset;
+        const auto All = content::bench::LoadQueries();
+        QVERIFY(All && !All->isEmpty());
+        // 제품 본문 검색은 정규화한 질의가 2자 이상이어야 한다(v1과 같음). 그보다 짧은 질의(한 글자·공백·빈 질의)는 비교에서 뺀다.
+        QStringList Eligible;
+        for (const auto& Query : *All) if (content::NormalizeText(Query).size() >= 2) Eligible.append(Query);
+        const auto* Queries = &Eligible;
+        std::cout << "queries " << All->size() << " eligible " << Eligible.size() << std::endl;
+        // 질의 × (보통·startwith·endwith)를 모아 본문을 한 번만 훑어 비교한다.
+        qputenv("HC_CONTENT_SHADOW", "1");
+        qputenv("HC_CONTENT_SHADOW_BATCH", QByteArray::number(Queries->size() * 3));
+        const auto Unset = qScopeGuard([] { qunsetenv("HC_CONTENT_SHADOW"); qunsetenv("HC_CONTENT_SHADOW_BATCH"); });
+        std::unique_ptr<ContentIndex> Index;
+        QElapsedTimer Timer;
+        Timer.start();
+        if (!Pack.isEmpty()) {
+            // 팩 문서를 파일로 풀지 않는다: 이름 원본에 가짜 경로를, 읽기 훅에 팩 안 위치를 준다.
+            const auto Root = QDir::cleanPath(QDir(Work).filePath("pack-root"));
+            QVERIFY(QDir().mkpath(Root));
+            struct Slice { int part_; qint64 offset_; quint32 bytes_; };
+            auto Slices = std::make_shared<QHash<QString, Slice>>();
+            auto Parts = std::make_shared<QStringList>();
+            QHash<FileKey, SearchRow> Rows;
+            for (const auto& Info : QDir(Pack).entryInfoList({"*.bin"}, QDir::Files, QDir::Name)) {
+                QFile Part(Info.absoluteFilePath());
+                QVERIFY(Part.open(QIODevice::ReadOnly));
+                Parts->append(Info.absoluteFilePath());
+                while (Part.pos() < Part.size()) {
+                    const auto Header = Part.read(16);
+                    QCOMPARE(Header.size(), 16);
+                    const auto NameBytes = qFromLittleEndian<quint32>(Header.constData());
+                    const auto BodyBytes = qFromLittleEndian<quint32>(Header.constData() + 12);
+                    QVERIFY(Part.seek(Part.pos() + NameBytes));
+                    const auto Id = quint64(Rows.size() + 1);
+                    const auto Path = Root + QStringLiteral("/d%1/p%2.txt").arg(Id / 1000).arg(Id);
+                    Slices->insert(Path, {int(Parts->size() - 1), Part.pos(), BodyBytes});
+                    Rows.insert({Id, 0x5EEDull}, {Path, quint64(BodyBytes ? BodyBytes : 1), 133000000000000000ull, FILE_ATTRIBUTE_NORMAL});
+                    QVERIFY(Part.seek(Part.pos() + BodyBytes));
+                }
+            }
+            testing::SetContentReader([Slices, Parts](const QString& Path) -> std::optional<QByteArray> {
+                const auto It = Slices->constFind(Path);
+                if (It == Slices->cend()) return std::nullopt;
+                QFile Part(Parts->at(It->part_));
+                if (!Part.open(QIODevice::ReadOnly) || !Part.seek(It->offset_)) return QByteArray{};
+                return Part.read(It->bytes_);
+            });
+            auto Config = Options({Root}, {{"maxFileKb", 16384}});
+            Index = std::make_unique<ContentIndex>(QDir(Work).filePath("pack-data"), Config, QStringList{}, QStringList{Root});
+            Index->NamesChanged(Root, std::make_shared<FakeNames>(std::move(Rows)), {}, true);
+        } else {
+            // 이미 만든 색인(D: 실측): 같은 데이터 폴더의 이름 색인(.hcix)을 열어 제품과 같은 이름 원본으로 붙인다.
+            // 폴더를 다시 훑지 않으므로 경로 수백만 개를 메모리에 들지 않는다.
+            const auto NameFiles = QDir(Existing[0]).entryList({"vol-*-g*.hcix"}, QDir::Files);
+            QCOMPARE(NameFiles.size(), 1);
+            auto Base = std::make_shared<NameIndex>();
+            QVERIFY(Base->Open(QDir(Existing[0]).filePath(NameFiles.front()), Existing[1]));
+            auto View = std::make_shared<VolumeView>();
+            View->base_ = std::move(Base);
+            const auto Root = QDir::cleanPath(Existing[1]);
+            // 엔진 유휴 병합(기본 전체 재작성, 작업 집합 수 GB)이 비교와 겹치지 않게 타이머를 끈다. Reconcile 변경은 ContentIndex가 커밋한다.
+            testing::SetContentCommitSeconds(-1);
+            Index = std::make_unique<ContentIndex>(Existing[0], Options({}, {{"exclude", QJsonArray{".git", "_build", "node_modules"}}}),
+                QStringList{Root}, QStringList{Root});
+            Index->NamesChanged(Root, ContentNamesOf(View), {}, true);
+        }
+        QTRY_COMPARE_WITH_TIMEOUT(State(*Index), QString("ready"), 6 * 3600 * 1000);
+        FILETIME Created{}, Exited{}, Kernel{}, User{};
+        GetProcessTimes(GetCurrentProcess(), &Created, &Exited, &Kernel, &User);
+        const auto Ticks = [](FILETIME Time) { return (quint64(Time.dwHighDateTime) << 32) | Time.dwLowDateTime; };
+        std::cout << "ready-ms " << Timer.elapsed() << " process-cpu-ms " << (Ticks(Kernel) + Ticks(User)) / 10000
+                  << " files " << Index->Status()["files"].toInteger() << std::endl;
+        const std::atomic_bool Cancel{false};
+        Timer.restart();
+        int Issued = 0;
+        for (const auto* Prefix : {"", "startwith:", "endwith:"}) {
+            for (const auto& Query : *Queries) {
+                const auto Snapshot = Index->Snapshot({QString::fromLatin1(Prefix) + Query, "content", {}, 0, 100}, Cancel);
+                if (!Snapshot) std::cout << "skip " << Prefix << "(query " << Queries->indexOf(Query) << ")" << std::endl;
+                else ++Issued;
+            }
+        }
+        const auto Shadow = Index->Status()["shadow"].toObject();
+        std::cout << "shadow queries " << Shadow["queries"].toInteger() << " mismatches " << Shadow["mismatches"].toInteger()
+                  << " stale " << Shadow["stale"].toInteger() << " unjudged " << Shadow["unjudged"].toInteger()
+                  << " compare-ms " << Timer.elapsed() << std::endl;
+        QCOMPARE(Issued, int(Queries->size() * 3));
+        QCOMPARE(Shadow["queries"].toInteger(), qint64(Issued));
+        QCOMPARE(Shadow["mismatches"].toInteger(), 0);
+        // 처음부터 그림자를 켠 팩 실행에는 그림자와 다른 파일이 없어야 한다. 이미 만든 색인(D:)은 그림자를 끈 실행에서 반영된
+        // 변경이 있을 수 있어 그 수만 보고한다.
+        if (!Pack.isEmpty()) {
+            QCOMPARE(Shadow["stale"].toInteger(), 0);
+            QCOMPARE(Shadow["unjudged"].toInteger(), 0);
+        }
+    }
+
+    void ContentUpdateMeasure()
+    {
+        // 파일 읽기는 훅이 메모리에서 주므로(Defender·디스크 제외) 재는 값은 해시 → 디코딩 → 정규화 → 토큰화 → 델타 → 커밋의 CPU다.
+        const auto Pack = qEnvironmentVariable("HC_CONTENT_UPDATE_PACK");
+        const auto Work = qEnvironmentVariable("HC_CONTENT_SHADOW_WORK");
+        if (Pack.isEmpty() || Work.isEmpty()) QSKIP("HC_CONTENT_UPDATE_PACK과 HC_CONTENT_SHADOW_WORK가 있을 때만 돈다");
+        HookReset Reset;
+        const auto Root = QDir::cleanPath(QDir(Work).filePath("update-root"));
+        QVERIFY(QDir().mkpath(Root));
+        // 본문은 메모리에 올리지 않고 팩 안 위치만 들고 읽는다(표본 1.1 GB).
+        QHash<FileKey, SearchRow> Rows;
+        struct Slice { int part_; qint64 offset_; quint32 bytes_; };
+        auto Slices = std::make_shared<QHash<QString, Slice>>();
+        auto Parts = std::make_shared<QStringList>();
+        auto Revision = std::make_shared<std::atomic<int>>(0);
+        for (const auto& Info : QDir(Pack).entryInfoList({"*.bin"}, QDir::Files, QDir::Name)) {
+            QFile Part(Info.absoluteFilePath());
+            QVERIFY(Part.open(QIODevice::ReadOnly));
+            Parts->append(Info.absoluteFilePath());
+            while (Part.pos() < Part.size()) {
+                const auto Header = Part.read(16);
+                QCOMPARE(Header.size(), 16);
+                const auto NameBytes = qFromLittleEndian<quint32>(Header.constData());
+                const auto BodyBytes = qFromLittleEndian<quint32>(Header.constData() + 12);
+                QVERIFY(Part.seek(Part.pos() + NameBytes));
+                const auto Id = quint64(Rows.size() + 1);
+                const auto Path = Root + QStringLiteral("/d%1/p%2.txt").arg(Id / 1000).arg(Id);
+                Slices->insert(Path, {int(Parts->size() - 1), Part.pos(), BodyBytes});
+                Rows.insert({Id, 0xF00Dull}, {Path, quint64(BodyBytes ? BodyBytes : 1), 133000000000000000ull, FILE_ATTRIBUTE_NORMAL});
+                QVERIFY(Part.seek(Part.pos() + BodyBytes));
+            }
+        }
+        testing::SetContentReader([Slices, Parts, Revision](const QString& Path) -> std::optional<QByteArray> {
+            const auto It = Slices->constFind(Path);
+            if (It == Slices->cend()) return std::nullopt;
+            QFile Part(Parts->at(It->part_));
+            if (!Part.open(QIODevice::ReadOnly) || !Part.seek(It->offset_)) return QByteArray{};
+            auto Body = Part.read(It->bytes_);
+            const int Round = Revision->load();
+            return Round ? Body + "\nupdate revision " + QByteArray::number(Round) : Body;
+        });
+        ContentIndex Index(QDir(Work).filePath("update-data"), Options({Root}, {{"maxFileKb", 16384}}), {}, {Root});
+        Index.NamesChanged(Root, std::make_shared<FakeNames>(Rows), {}, true);
+        QTRY_COMPARE_WITH_TIMEOUT(State(Index), QString("ready"), 3600 * 1000);
+        std::atomic<int> Reads = 0;
+        testing::SetContentReadObserver([&](const QString&) { ++Reads; });
+        const auto Cpu = [] {
+            FILETIME Create{}, Exit{}, Kernel{}, User{};
+            GetProcessTimes(GetCurrentProcess(), &Create, &Exit, &Kernel, &User);
+            return (quint64(Kernel.dwHighDateTime) << 32 | Kernel.dwLowDateTime) + (quint64(User.dwHighDateTime) << 32 | User.dwLowDateTime);
+        };
+        constexpr int Files = 10000;
+        std::vector<FileKey> Keys;
+        for (auto It = Rows.cbegin(); It != Rows.cend() && int(Keys.size()) < Files; ++It) Keys.push_back(It.key());
+        for (int Round = 1; Round <= 2; ++Round) {
+            *Revision = Round;
+            QList<ContentKeyChange> Changes;
+            for (const auto Key : Keys) {
+                auto& Row = Rows[Key];
+                Row.modified_ += 10000000;
+                Row.size_ += 20;
+                Changes.append({Key, true});
+            }
+            const auto Before = Cpu();
+            QElapsedTimer Wall;
+            Wall.start();
+            Index.NamesChanged(Root, std::make_shared<FakeNames>(Rows), Changes, false);
+            // 처리 완료는 읽기 훅 횟수로 본다(검색으로 확인하면 그 CPU가 섞인다). 마지막 파일의 Upsert가 끝나도록 잠깐 더 기다린다.
+            QTRY_VERIFY_WITH_TIMEOUT(Reads.load() >= Files * Round, 600000);
+            QTest::qWait(300);
+            const auto Used = Cpu() - Before;
+            QCOMPARE(Count(Index, QStringLiteral("update revision %1").arg(Round)), qint64(Files));
+            std::cout << "update round " << Round << " files " << Files << " cpu-ms-per-file " << double(Used) / 1e4 / Files
+                      << " wall-ms " << Wall.elapsed() << std::endl;
+        }
+    }
+
+    void ContentMemoryMeasure()
+    {
+        const auto Folder = qEnvironmentVariable("HC_CONTENT_MEMORY_DATA");
+        if (Folder.isEmpty()) QSKIP("HC_CONTENT_MEMORY_DATA가 있을 때만 돈다");
+        const auto Private = [] {
+            PROCESS_MEMORY_COUNTERS_EX Counters{};
+            GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&Counters), sizeof(Counters));
+            return qint64(Counters.PrivateUsage);
+        };
+        for (const auto& Journal : QDir(Folder).entryList({"vol-*.hccj"}, QDir::Files)) {
+            const auto Key = Journal.chopped(5);
+            const auto Start = Private();
+            content::VolumeOptions Options;
+            Options.commitSeconds_ = 0;   // 타이머(커밋·병합) 없이 연 상태만 잰다
+            auto Store = std::make_unique<content::VolumeStore>(Folder, Key, Options);
+            QVERIFY(Store->Open());
+            const auto Opened = Private();
+            const auto Stats = Store->Stats();
+            const std::atomic_bool Cancel{false};
+            {
+                const auto Search = Store->Search(u"include", {}, {}, &Cancel);
+                QVERIFY(Search);
+                const auto During = Private();
+                QVERIFY(Search->Page(0, 100, &Cancel));
+                std::cout << "search-include-private-mb " << double(During - Opened) / 1048576 << std::endl;
+            }
+            const auto After = Private();
+            Store.reset();
+            const auto Closed = Private();
+            std::cout << "engine-open-private-mb " << double(Opened - Start) / 1048576 << " after-search-mb " << double(After - Start) / 1048576
+                      << " after-close-mb " << double(Closed - Start) / 1048576 << " files " << Stats.catalog_.files_ << " contents " << Stats.catalog_.contents_ << std::endl;
+        }
+    }
+
+    void ContentDefenderStatus()
+    {
+        // 등록·해제는 관리자 권한이 필요해 자동 시험에서 하지 않는다(설정 화면 → 관리자 도우미 index.defender).
+        const auto Status = hc::system::QueryDefenderStatus();
+        if (Status.availability == hc::system::DefenderAvailability::Unknown) QSKIP("Defender 상태를 읽을 수 없는 환경");
+        if (Status.availability != hc::system::DefenderAvailability::Active) return;
+        HANDLE Token = nullptr;
+        TOKEN_ELEVATION Elevation{};
+        DWORD Size = 0;
+        QVERIFY(OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &Token));
+        GetTokenInformation(Token, TokenElevation, &Elevation, sizeof(Elevation), &Size);
+        CloseHandle(Token);
+        uint32_t Error = 0;
+        const auto Excluded = hc::system::DefenderProcessExcluded(L"C:\\hc-content-test\\not-installed\\hc-indexd.exe", &Error);
+        // 일반 권한으로는 목록이 가려진다(설정 화면이 마지막 등록 결과를 보이는 이유). 관리자면 이 가짜 경로는 목록에 없다.
+        if (!Elevation.TokenIsElevated) QVERIFY(!Excluded);
+        else QVERIFY(Excluded && !*Excluded);
+    }
+
+    void ContentDataFiles()
+    {
+        const QString Guid = "{0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0}";
+        for (const auto& Name : {"vol-" + Guid + "-0123456789abcdef-g4.hcix", "vol-" + Guid + "-0123456789abcdef.hcj",
+            "vol-" + Guid + "-0123456789abcdef01234567-0123456789abcdef.hcj",
+            "vol-" + Guid + "-0123456789abcdef-c12.hcci", "vol-" + Guid.toUpper() + "-0123456789ABCDEF.hccj",
+            "vol-" + Guid + "-0123456789abcdef.fold-base-a1B2c3", "vol-" + Guid + "-0123456789abcdef.fold-delta-zzzzzz",
+            "vol-" + Guid + "-0123456789abcdef.fold-pos-000000", "vol-" + Guid + "-0123456789abcdef.hccj.swap-Ab12Cd",
+            QString("content-state.json"), QString("content.db"), QString("content.db-wal"), QString("hc-indexd.log.1")})
+            QVERIFY2(IndexDataFile(Name), qPrintable(Name));
+        for (const auto& Name : {"vol-" + Guid + "-0123456789abcde-c1.hcci", "vol-" + Guid + "-0123456789abcdef-c.hcci",
+            "vol-" + Guid + "-0123456789abcdef.fold-base-12345", "vol-" + Guid + "-0123456789abcdef.hccj.swap-1234567",
+            "vol-" + Guid + "-0123456789abcdef-c1.hcci.tmp", QString("content-state.json.bak"), QString("notes.txt"),
+            QString("..\\content.db"), "vol-" + Guid + "-0123456789abcdef.fold-other-123456"})
+            QVERIFY2(!IndexDataFile(Name), qPrintable(Name));
+
+        // 설정 검증: tokenizer hcko1·hcko2, 포스팅 상한 범위, 색인 파일 위치(빈 값 또는 로컬 절대 경로).
+        QTemporaryDir Folder;
+        const auto Check = [&](const std::function<void(QJsonObject&)>& Edit) {
+            auto Full = DefaultIndexerConfig();
+            auto Content = Full["content"].toObject();
+            Edit(Content);
+            Full["content"] = Content;
+            const auto Path = Folder.filePath("HyperIndexer.json");
+            Write(Path, QJsonDocument(Full).toJson());
+            IndexConfig Config(Path);
+            return Config.Load();
+        };
+        QVERIFY(Check([](QJsonObject&) {}));
+        QCOMPARE(DefaultIndexerConfig()["content"].toObject()["tokenizer"].toString(), QString("hcko2"));
+        QVERIFY(!Check([](QJsonObject& C) { C["tokenizer"] = "hcko3"; }));
+        QVERIFY(Check([](QJsonObject& C) { C["updatePostings"] = 100000; C["buildPostings"] = 32000000; }));
+        QVERIFY(!Check([](QJsonObject& C) { C["updatePostings"] = 99999; }));
+        QVERIFY(!Check([](QJsonObject& C) { C["buildPostings"] = 32000001; }));
+        QVERIFY(Check([](QJsonObject& C) { C["location"] = "D:/Index"; }));
+        QVERIFY(!Check([](QJsonObject& C) { C["location"] = "relative/index"; }));
+        QVERIFY(!Check([](QJsonObject& C) { C["stripHtml"] = "yes"; }));
+    }
+}

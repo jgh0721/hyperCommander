@@ -3377,6 +3377,19 @@ private slots:
             QCOMPARE(Items.size(), 1);
             QVERIFY(!(Items.front()->flags() & Qt::ItemIsSelectable));
         }
+        // 본문 색인 v2: 색인 파일 위치(읽기 전용 + 폴더 이동), HTML 태그 제거, Defender 예외, 버퍼 상한(고급)
+        const auto* ContentPath = Tabs->widget(3)->findChild<QLineEdit*>("hc.settings.fileIndex.content.location");
+        QVERIFY(ContentPath && ContentPath->isReadOnly());
+        QVERIFY(Tabs->widget(3)->findChild<QPushButton*>("hc.settings.fileIndex.content.location.move"));
+        QVERIFY(Tabs->widget(3)->findChild<QCheckBox*>("hc.settings.fileIndex.content.stripHtml"));
+        QVERIFY(Tabs->widget(3)->findChild<QPushButton*>("hc.settings.fileIndex.content.defender.add"));
+        QVERIFY(Tabs->widget(3)->findChild<QPushButton*>("hc.settings.fileIndex.content.defender.remove"));
+        QVERIFY(Tabs->widget(3)->findChild<QLabel*>("hc.settings.fileIndex.content.defender.status"));
+        const auto* UpdatePostings = Tabs->widget(4)->findChild<QSpinBox*>("hc.settings.fileIndex.content.updatePostings");
+        const auto* BuildPostings = Tabs->widget(4)->findChild<QSpinBox*>("hc.settings.fileIndex.content.buildPostings");
+        QVERIFY(UpdatePostings && BuildPostings);
+        QCOMPARE(UpdatePostings->minimum(), 100000);
+        QCOMPARE(BuildPostings->maximum(), 32000000);
         const QStringList Keys{"status", "scope", "search", "content", "advanced"};
         for (int I = 0; I < Tabs->count(); ++I) {
             Tabs->setCurrentIndex(I);

@@ -1,0 +1,987 @@
+﻿#include "stdafx.h"
+#include "volumeStore.hpp"
+
+/// 모듈
+#include "contentSegmentReader.hpp"
+#include "contentSegmentMerge.hpp"
+#include "contentSegmentWriter.hpp"
+
+/// 플랫폼/프레임워크 헤더파일
+#include <QBuffer>
+#include <QDateTime>
+#include <QDir>
+#include <QFileInfo>
+#include <QScopeGuard>
+#include <QTemporaryFile>
+#include <QtCore/qt_windows.h>
+#include <algorithm>
+#include <chrono>
+#include <condition_variable>
+#include <mutex>
+#include <thread>
+#include <io.h>
+
+namespace hc::index::content
+{
+    namespace
+    {
+        using Clock = std::chrono::steady_clock;
+        using format::RecordKind;
+        using Reader = std::shared_ptr<ContentSegmentReader>;
+
+        bool cancelled(const std::atomic_bool* Cancel) { return Cancel && Cancel->load(std::memory_order_relaxed); }
+
+        bool flushFile(QFileDevice& File)
+        {
+            return File.flush() && FlushFileBuffers(reinterpret_cast<HANDLE>(_get_osfhandle(File.handle())));
+        }
+
+        uint64_t baseFoldTime(const QFileInfo& Base)
+        {
+            const auto Modified = Base.lastModified();
+            return Modified.isValid() ? uint64_t(std::max<qint64>(0, Modified.toSecsSinceEpoch())) : 0;
+        }
+
+        template<typename T>
+        void append(QByteArray& Bytes, const T& Value)
+        {
+            Bytes.append(reinterpret_cast<const char*>(&Value), sizeof(Value));
+        }
+
+        struct Sections
+        {
+            explicit Sections(const CatalogSections& Catalog)
+            {
+                const std::array Data{&Catalog.files_, &Catalog.refs_, &Catalog.contents_, &Catalog.hashes_, &Catalog.tomb_};
+                for (size_t I = 0; I < buffers_.size(); ++I) {
+                    const auto Name = format::CatalogSections[I];
+                    buffers_[I].setData(*Data[I]);
+                    buffers_[I].open(QIODevice::ReadOnly);
+                    sources_[I] = {QByteArray(Name.data(), Name.size()), &buffers_[I]};
+                }
+            }
+            std::array<QBuffer, format::CatalogSections.size()> buffers_;
+            std::array<SegmentStreamSection, format::CatalogSections.size()> sources_;
+        };
+
+        Reader openRecord(const ContentJournalRecord& Record)
+        {
+            auto Index = std::make_shared<ContentSegmentReader>();
+            return Index->OpenMapped(Record.mapping_, Record.start_ + sizeof(Record.header_),
+                Record.header_.payloadBytes_, format::RecordAlignment) ? Index : Reader{};
+        }
+
+        struct Delta
+        {
+            ContentJournalRecord record_;
+            Reader reader_;
+            std::shared_ptr<std::atomic_bool> retired_;
+
+            void Retire() const
+            {
+                if (retired_) retired_->store(true, std::memory_order_relaxed);
+            }
+        };
+
+        bool writeRun(QTemporaryFile& File, const QString& Scratch, std::span<const Reader> Inputs,
+            const std::atomic_bool* Cancel)
+        {
+            CatalogSections Tables;
+            QHash<FileKey, CatalogFile> Edits;
+            for (const auto& Index : Inputs) {
+                const auto Contents = Index->Section("contents");
+                const auto Files = Index->Section("files");
+                if (Contents.size() % sizeof(CatalogContent) || Files.size() % sizeof(CatalogFile)) return false;
+                Tables.contents_.append(Contents);
+                for (qsizetype At = 0; At < Files.size(); At += sizeof(CatalogFile)) {
+                    CatalogFile Row;
+                    std::memcpy(&Row, Files.data() + At, sizeof(Row));
+                    Edits.insert(Row.key_, Row);
+                }
+            }
+            for (const auto& Row : Edits) append(Tables.files_, Row);
+            Sections Extras(Tables);
+            // 참조가 0인 본문도 나중 레코드에서 재사용할 수 있다. 제거는 기본 병합에서만 한다.
+            return File.open() && MergeContentSegments(File, format::SectionAlignment, Scratch, Inputs,
+                [](ContentId) { return true; }, Extras.sources_, Cancel) && flushFile(File)
+                && VerifySegmentImage(File, format::SectionAlignment) && !cancelled(Cancel);
+        }
+
+        bool writeBase(QIODevice& Output, const QString& Scratch, const ContentCatalog& Catalog,
+            std::span<const Reader> Indices, const std::atomic_bool* Cancel)
+        {
+            DocumentId Documents = 0;
+            for (const auto& Index : Indices) {
+                for (DocumentId Doc = 0; Doc < Index->DocumentCount(); ++Doc) {
+                    if (cancelled(Cancel)) return false;
+                    const auto Content = Index->ContentOf(Doc);
+                    if (!Content) return false;
+                    if (Catalog.RefCount(*Content)) ++Documents;
+                }
+            }
+            std::array<QTemporaryFile, format::CatalogSections.size()> Spools;
+            std::array<QFile*, format::CatalogSections.size()> Files{};
+            std::array<SegmentStreamSection, format::CatalogSections.size()> Extras;
+            for (size_t I = 0; I < Spools.size(); ++I) {
+                Spools[I].setFileTemplate(Scratch + ".fold-catalog-XXXXXX");
+                if (!Spools[I].open()) return false;
+                Files[I] = &Spools[I];
+                const auto Name = format::CatalogSections[I];
+                Extras[I] = {QByteArray(Name.data(), Name.size()), Files[I]};
+            }
+            return Catalog.WriteBase(Files, Documents, Cancel)
+                && MergeContentSegments(Output, format::SectionAlignment, Scratch, Indices,
+                    [&](ContentId Id) { return Catalog.RefCount(Id) != 0; }, Extras, Cancel);
+        }
+
+        struct PreparedBody
+        {
+            ContentId id_ = NoContent;
+            PreparedContent content_;
+        };
+
+        struct Pending
+        {
+            bool Empty() const { return files_.isEmpty() && contents_.empty(); }
+            void Touch() { image_.reset(); reader_.reset(); }
+            QHash<FileKey, CatalogFile> files_;
+            std::vector<CatalogContent> contents_;
+            std::vector<PreparedBody> bodies_;
+            std::shared_ptr<QByteArray> image_;
+            Reader reader_;
+            uint64_t rows_ = 0, bytes_ = 0;
+            Clock::time_point since_{};
+        };
+    }
+
+    struct VolumeSearch::State
+    {
+        struct Row { FileKey file_; ContentId content_; DocumentId document_; uint32_t index_; bool exact_; };
+        QueryPlan plan_;
+        std::vector<Reader> indices_;
+        std::vector<Row> rows_;
+        mutable std::mutex verifiedMutex_;
+        mutable QHash<ContentId, bool> verified_;
+        mutable std::vector<size_t> confirmedRows_;
+        mutable size_t nextCandidate_ = 0;
+        bool exact_ = true;
+
+        bool rankRows(const ContentRanks& Callback, const std::atomic_bool* Cancel)
+        {
+            struct RankedRow { quint64 rank_; size_t row_; };
+            std::vector<RankedRow> Ranked;
+            {
+                if (cancelled(Cancel)) return false;
+                std::vector<FileKey> Files;
+                Files.reserve(rows_.size());
+                for (const auto& Row : rows_) Files.push_back(Row.file_);
+                std::vector<quint64> Ranks(rows_.size());
+                if (!Callback(Files, Ranks) || cancelled(Cancel)) return false;
+                Ranked.reserve(Ranks.size());
+                for (size_t I = 0; I < Ranks.size(); ++I) Ranked.push_back({Ranks[I], I});
+            }
+            std::sort(Ranked.begin(), Ranked.end(), [&](const RankedRow& A, const RankedRow& B) {
+                if (A.rank_ != B.rank_) return A.rank_ < B.rank_;
+                return rows_[A.row_].file_ < rows_[B.row_].file_;
+            });
+            // 순열의 각 순환만 옮겨 큰 결과 행 배열을 한 번 더 할당하지 않는다.
+            for (size_t I = 0; I < Ranked.size(); ++I) {
+                if (Ranked[I].row_ == I) continue;
+                const auto First = rows_[I];
+                auto At = I;
+                while (Ranked[At].row_ != I) {
+                    const auto Source = Ranked[At].row_;
+                    rows_[At] = rows_[Source];
+                    Ranked[At].row_ = At;
+                    At = Source;
+                }
+                rows_[At] = First;
+                Ranked[At].row_ = At;
+            }
+            return !cancelled(Cancel);
+        }
+
+        std::optional<bool> confirm(const Row& Row) const
+        {
+            if (Row.exact_) return true;
+            const auto Known = verified_.constFind(Row.content_);
+            if (Known != verified_.cend()) return *Known;
+            const auto Confirmed = ConfirmCandidate(*indices_[Row.index_], plan_, Row.document_);
+            if (Confirmed) verified_.insert(Row.content_, *Confirmed);
+            return Confirmed;
+        }
+
+        bool scanTo(size_t Wanted, const std::atomic_bool* Cancel) const
+        {
+            for (;;) {
+                // 백그라운드 건수 확인도 잠금을 묶음마다 풀어 페이지가 이어서 읽게 한다.
+                std::lock_guard Lock(verifiedMutex_);
+                if (cancelled(Cancel)) return false;
+                for (int I = 0; I < 64 && nextCandidate_ < rows_.size() && confirmedRows_.size() < Wanted; ++I) {
+                    if (cancelled(Cancel)) return false;
+                    const auto Match = confirm(rows_[nextCandidate_]);
+                    if (!Match) return false;
+                    if (*Match) confirmedRows_.push_back(nextCandidate_);
+                    ++nextCandidate_;
+                }
+                if (nextCandidate_ == rows_.size() || confirmedRows_.size() >= Wanted) return true;
+            }
+        }
+    };
+
+    VolumeSearch::VolumeSearch(std::unique_ptr<State> State) : state_(std::move(State)) {}
+    VolumeSearch::~VolumeSearch() = default;
+
+    bool VolumeSearch::VisitCandidates(const std::function<bool(FileKey)>& Visit) const
+    {
+        return std::all_of(state_->rows_.begin(), state_->rows_.end(), [&](const State::Row& Row) { return Visit(Row.file_); });
+    }
+
+    std::optional<VolumePage> VolumeSearch::Page(uint64_t Offset, uint32_t Limit, const std::atomic_bool* Cancel) const
+    {
+        if (cancelled(Cancel)) return std::nullopt;
+        const auto Candidates = state_->rows_.size();
+        const auto Start = size_t(std::min<uint64_t>(Offset, Candidates));
+        const auto End = Start + std::min<size_t>(Limit, Candidates - Start);
+        VolumePage Page{{}, Candidates, false};
+        if (state_->exact_) {
+            Page.rows_.reserve(End - Start);
+            for (auto I = Start; I < End; ++I) {
+                if (cancelled(Cancel)) return std::nullopt;
+                Page.rows_.push_back(state_->rows_[I].file_);
+            }
+            return Page;
+        }
+        if (Limit && !state_->scanTo(End, Cancel)) return std::nullopt;
+        std::lock_guard Lock(state_->verifiedMutex_);
+        Page.approximate_ = state_->nextCandidate_ != Candidates;
+        const auto Confirmed = state_->confirmedRows_.size();
+        if (!Page.approximate_) Page.count_ = Confirmed;
+        const auto Ready = std::min(End, Confirmed);
+        for (auto I = Start; I < Ready; ++I) {
+            if (cancelled(Cancel)) return std::nullopt;
+            Page.rows_.push_back(state_->rows_[state_->confirmedRows_[I]].file_);
+        }
+        return Page;
+    }
+
+    std::optional<uint64_t> VolumeSearch::ExactCount(const std::atomic_bool* Cancel) const
+    {
+        if (cancelled(Cancel)) return std::nullopt;
+        if (state_->exact_) return state_->rows_.size();
+        if (!state_->scanTo(state_->rows_.size(), Cancel)) return std::nullopt;
+        std::lock_guard Lock(state_->verifiedMutex_);
+        return state_->confirmedRows_.size();
+    }
+
+    std::future<void> VolumeSearch::CountAsync(std::shared_ptr<const std::atomic_bool> Cancel,
+        std::function<void(std::optional<uint64_t>)> Notify) const
+    {
+        return std::async(std::launch::async, [Search = shared_from_this(), Cancel = std::move(Cancel), Notify = std::move(Notify)] {
+            Notify(Search->ExactCount(Cancel.get()));
+        });
+    }
+
+    struct VolumeStore::State
+    {
+        State(QString Folder, QString Key, VolumeOptions Options)
+            : folder_(std::move(Folder)), key_(std::move(Key)), options_(Options),
+            journal_(QDir(folder_).filePath(key_ + ".hccj")) {}
+
+        ~State()
+        {
+            timer_.request_stop();
+            tick_.notify_all();
+        }
+
+        QString basePath(uint64_t Generation) const
+        {
+            return QDir(folder_).filePath(key_ + "-c" + QString::number(Generation) + ".hcci");
+        }
+
+        QString scratchPrefix() const { return QDir(folder_).filePath(key_); }
+
+        Reader openBase(uint64_t Generation, const std::shared_ptr<std::atomic_bool>& Retired) const
+        {
+            const auto Path = basePath(Generation);
+            Reader Index(new ContentSegmentReader, [Path, Retired](ContentSegmentReader* Index) {
+                delete Index;
+                if (Retired->load(std::memory_order_relaxed)) QFile::remove(Path);
+            });
+            return Index->Open(Path) ? Index : Reader{};
+        }
+
+        Delta openDelta(const ContentJournalRecord& Record) const
+        {
+            if (!Record.run_) return {Record, openRecord(Record), {}};
+            auto Retired = std::make_shared<std::atomic_bool>(false);
+            const auto Path = journal_.RunPath(Record.run_->file_);
+            Reader Index(new ContentSegmentReader, [Path, Retired](ContentSegmentReader* Index) {
+                delete Index;
+                if (Retired->load(std::memory_order_relaxed)) QFile::remove(Path);
+            });
+            if (!Index->Open(Path)) Index.reset();
+            return {Record, std::move(Index), std::move(Retired)};
+        }
+
+        void removeOrphans() const
+        {
+            const QDir Root(folder_);
+            const auto Prefix = key_ + "-c";
+            QSet<uint64_t> Live;
+            for (const auto& Item : deltas_)
+                if (Item.record_.run_) Live.insert(Item.record_.run_->file_);
+            for (const auto& Name : Root.entryList({Prefix + "*.hcci"}, QDir::Files | QDir::NoSymLinks)) {
+                const auto Digits = QStringView(Name).mid(Prefix.size(), Name.size() - Prefix.size() - 5);
+                if (Digits.isEmpty() || std::any_of(Digits.begin(), Digits.end(), [](QChar C) { return C < u'0' || C > u'9'; }))
+                    continue;
+                bool Ok = false;
+                const auto Found = Digits.toULongLong(&Ok);
+                if (Ok && Found != generation_ && !Live.contains(Found)) QFile::remove(Root.filePath(Name));
+            }
+            for (const auto& Name : Root.entryList({key_ + ".fold-base-??????", key_ + ".fold-delta-??????",
+                key_ + ".fold-pos-??????", key_ + ".fold-catalog-??????", key_ + ".fold-docs-??????",
+                key_ + ".fold-blocks-??????", key_ + ".hccj.swap-??????"}, QDir::Files | QDir::NoSymLinks | QDir::Hidden))
+                QFile::remove(Root.filePath(Name));
+        }
+
+        bool renderPending()
+        {
+            if (pending_.image_) return true;
+            if (pending_.rows_ > UINT32_MAX) return false;
+            ContentSegmentWriter Writer(uint32_t(std::max<uint64_t>(1, pending_.rows_)));
+            for (const auto& Body : pending_.bodies_)
+                if (!Writer.AddPrepared(Body.id_, Body.content_)) return false;
+            CatalogSections Catalog;
+            for (const auto& File : pending_.files_) append(Catalog.files_, File);
+            for (const auto& Content : pending_.contents_) append(Catalog.contents_, Content);
+            for (auto Id : pendingTombs_)
+                if (!catalog_.RefCount(Id)) append(Catalog.tomb_, Id);
+            Sections Extras(Catalog);
+            auto Payload = std::make_shared<QByteArray>();
+            QBuffer Buffer(Payload.get());
+            if (!Buffer.open(QIODevice::ReadWrite) || !Writer.WriteImage(Buffer, format::RecordAlignment, Extras.sources_))
+                return false;
+            Reader Index(new ContentSegmentReader, [Payload](ContentSegmentReader* Index) { delete Index; });
+            if (!Index->OpenView(*Payload, format::RecordAlignment)) return false;
+            pending_.image_ = std::move(Payload);
+            pending_.reader_ = std::move(Index);
+            return true;
+        }
+
+        bool commit(ContentCursor Cursor)
+        {
+            if (!opened_) return false;
+            const auto Previous = journal_.Cursor();
+            if (Cursor.journalId_ == Previous.journalId_ && Cursor.usn_ < Previous.usn_) return false;
+            if (pending_.Empty() && Cursor == Previous) return true;
+            while (base_ && deltas_.size() >= JournalRunLimit) {
+                const auto Plan = planCompaction();
+                if (!Plan) return false;
+                VolumeStats Cost;
+                Cost.nextCompactBytes_ = Plan->bytes_;
+                if (ChooseContentFold(Cost, ReadFoldConditions(folder_)) != FoldAction::CompactJournal) return false;
+                const auto Inputs = compactInputs(*Plan);
+                QTemporaryFile Staged(scratchPrefix() + ".fold-delta-XXXXXX");
+                if (!writeRun(Staged, scratchPrefix(), Inputs, nullptr)
+                    || publishRun(*Plan, Inputs, Staged, nullptr) != FoldAction::CompactJournal) return false;
+            }
+            if (!renderPending()) return false;
+            auto Record = journal_.Append(RecordKind::Delta, generation_, Cursor, *pending_.image_, observer_);
+            if (!Record) return false;
+            auto Index = openRecord(*Record);
+            if (!Index) return false;
+            deltas_.push_back({std::move(*Record), std::move(Index), {}});
+            pending_ = {};
+            pendingTombs_.clear();
+            ++revision_;
+            return true;
+        }
+
+        std::vector<Reader> indices(bool IncludePending)
+        {
+            std::vector<Reader> Result;
+            if (base_) Result.push_back(base_);
+            for (const auto& Item : deltas_) Result.push_back(Item.reader_);
+            if (IncludePending && pending_.reader_) Result.push_back(pending_.reader_);
+            return Result;
+        }
+
+        void note(const CatalogFile& Row)
+        {
+            if (pending_.Empty()) pending_.since_ = Clock::now();
+            if (const auto Old = catalog_.File(Row.key_); Old && Old->content_ && Old->content_ != Row.content_)
+                pendingTombs_.insert(Old->content_);
+            if (!pending_.files_.contains(Row.key_)) pending_.bytes_ += sizeof(CatalogFile);
+            pending_.files_.insert(Row.key_, Row);
+            pending_.Touch();
+            catalog_.Apply(Row);
+            ++revision_;
+        }
+
+        bool quota(uint64_t Rows, uint64_t Bytes)
+        {
+            return pending_.Empty() || (pending_.rows_ + Rows <= options_.updateRows_
+                && pending_.bytes_ + Bytes <= options_.updateBytes_) || commit(journal_.Cursor());
+        }
+
+        bool commitIfFull()
+        {
+            return (pending_.rows_ < options_.updateRows_ && pending_.bytes_ < options_.updateBytes_) || commit(journal_.Cursor());
+        }
+
+        std::unique_lock<std::mutex> lockBuildEdits()
+        {
+            std::unique_lock Lock(buildEdits_, std::defer_lock);
+            if (!options_.commitSeconds_) Lock.lock();
+            return Lock;
+        }
+
+        bool rewriteJournal()
+        {
+            std::vector<ContentJournalRecord> Records;
+            Records.reserve(deltas_.size());
+            for (const auto& Item : deltas_) Records.push_back(Item.record_);
+            if (!journal_.Rewrite(Records)) return false;
+            for (size_t I = 0; I < Records.size(); ++I) {
+                deltas_[I].record_ = std::move(Records[I]);
+                if (deltas_[I].record_.run_) continue;
+                auto Index = openRecord(deltas_[I].record_);
+                if (!Index) return false;
+                deltas_[I].reader_ = std::move(Index);
+            }
+            return true;
+        }
+
+        std::optional<JournalCompaction> planCompaction() const
+        {
+            if (!base_) return std::nullopt;
+            std::vector<JournalRunCost> Costs;
+            Costs.reserve(deltas_.size());
+            for (const auto& Item : deltas_) {
+                const auto& Record = Item.record_;
+                Costs.push_back(Record.run_ ? JournalRunCost{Record.run_->weight_, Record.run_->bytes_}
+                    : JournalRunCost{Record.extent_, Record.extent_});
+            }
+            return ChooseJournalCompaction(Costs);
+        }
+
+        std::vector<Reader> compactInputs(JournalCompaction Plan) const
+        {
+            std::vector<Reader> Inputs;
+            Inputs.reserve(Plan.count_);
+            for (size_t I = Plan.first_; I < size_t(Plan.first_) + Plan.count_; ++I)
+                Inputs.push_back(deltas_[I].reader_);
+            return Inputs;
+        }
+
+        FoldAction publishRun(JournalCompaction Plan, std::span<const Reader> Inputs, QTemporaryFile& File,
+            const std::atomic_bool* Cancel)
+        {
+            const auto Fingerprint = JournalRunFingerprint(File);
+            if (!Fingerprint || journal_.Sequence() >= format::JournalRunFileBit - 1) return FoldAction::Failed;
+            if (size_t(Plan.first_) + Plan.count_ > deltas_.size() || cancelled(Cancel)) return FoldAction::None;
+            auto First = deltas_.begin() + Plan.first_;
+            const auto End = First + Plan.count_;
+            uint64_t Written = File.size();
+            for (auto It = First; It != End; ++It) {
+                if (It->reader_ != Inputs[It - First]) return FoldAction::None;
+                if (const auto& Run = It->record_.run_) Written += std::min(Run->written_, UINT64_MAX - Written);
+            }
+            const auto Id = format::JournalRunFileBit | (journal_.Sequence() + 1);
+            const auto Cursor = (End - 1)->record_.EndCursor();
+            const format::JournalRun Run{Id, uint64_t(File.size()), Plan.weight_, Written, Cursor.journalId_, Cursor.usn_,
+                Plan.first_, Plan.count_, *Fingerprint, 0};
+            const auto Path = journal_.RunPath(Id);
+            if (!File.rename(Path)) return FoldAction::Failed;
+            File.setAutoRemove(false);
+            auto RemoveUnpublished = qScopeGuard([&] { QFile::remove(Path); });
+            const QByteArrayView Payload(reinterpret_cast<const char*>(&Run), sizeof(Run));
+            auto Next = openDelta({{}, {}, {}, {}, Run});
+            if (!Next.reader_) return FoldAction::Failed;
+            if (observer_) observer_(CommitStage::RunWritten);
+            if (cancelled(Cancel)) return FoldAction::None;
+            // 실패가 flush 이후 발생했을 수도 있으므로 저널을 다시 열 때 게시 여부를 판정한다.
+            RemoveUnpublished.dismiss();
+            const auto Record = journal_.Append(RecordKind::Run, generation_, journal_.Cursor(), Payload, observer_);
+            if (!Record) return FoldAction::Failed;
+            Next.record_ = *Record;
+            for (auto It = First; It != End; ++It) It->Retire();
+            deltas_.insert(deltas_.erase(First, End), std::move(Next));
+            ++revision_;
+            return FoldAction::CompactJournal;
+        }
+
+        QString folder_, key_;
+        VolumeOptions options_;
+        ContentJournal journal_;
+        ContentCatalog catalog_;
+        Reader base_;
+        std::shared_ptr<std::atomic_bool> retired_ = std::make_shared<std::atomic_bool>(false);
+        std::vector<Delta> deltas_;
+        Pending pending_;
+        QSet<ContentId> pendingTombs_;
+        CommitObserver observer_;
+        uint64_t generation_ = 0, revision_ = 0, baseBytes_ = 0, lastBaseFoldSeconds_ = 0;
+        bool opened_ = false;
+        bool catalogCheckpoint_ = false;
+        bool foldDeferredForSpace_ = false;
+        std::atomic_bool stopFold_ = false;
+        std::mutex mutex_, foldMutex_, buildEdits_;
+        std::condition_variable_any tick_;
+        std::jthread timer_, foldTimer_;
+    };
+
+    VolumeStore::VolumeStore(QString DataFolder, QString VolumeKey, VolumeOptions Options)
+        : state_(std::make_unique<State>(std::move(DataFolder), std::move(VolumeKey), Options)) {}
+
+    VolumeStore::~VolumeStore()
+    {
+        state_->stopFold_.store(true);
+        state_->timer_.request_stop();
+        state_->foldTimer_.request_stop();
+        state_->tick_.notify_all();
+        if (state_->timer_.joinable()) state_->timer_.join();
+        if (state_->foldTimer_.joinable()) state_->foldTimer_.join();
+    }
+
+    bool VolumeStore::Open()
+    {
+        auto& S = *state_;
+        std::lock_guard Lock(S.mutex_);
+        if (S.opened_) return true;
+        if (!S.options_.updateRows_ || !S.options_.buildRows_ || !S.options_.updateBytes_
+            || !S.key_.startsWith("vol-") || std::any_of(S.key_.begin(), S.key_.end(), [](QChar C) {
+                return !C.isLetterOrNumber() && C != u'-' && C != u'{' && C != u'}';
+            }) || !QDir().mkpath(S.folder_)) return false;
+        ContentSegmentWriter::CleanupAbandoned(S.folder_);
+        const auto Records = S.journal_.Open();
+        if (!Records || Records->empty()) return false;
+        auto First = Records->begin();
+        for (auto It = First; It != Records->end(); ++It)
+            if (It->header_.kind_ == RecordKind::SwitchBase) First = It;
+        auto CatalogMarker = First;
+        for (auto It = First + 1; It != Records->end(); ++It)
+            if (It->header_.kind_ == RecordKind::SwitchCatalog) CatalogMarker = It;
+        S.catalogCheckpoint_ = CatalogMarker != First;
+        S.generation_ = CatalogMarker->header_.generation_;
+        Reader CatalogBase;
+        if (S.generation_) {
+            CatalogBase = S.openBase(S.generation_, S.retired_);
+            if (!CatalogBase) return false;
+            const QFileInfo Published(S.basePath(S.generation_));
+            S.baseBytes_ = Published.size();
+            if (S.catalogCheckpoint_) {
+                if (First->header_.generation_ || CatalogBase->DocumentCount() || CatalogBase->PostingRows()) return false;
+            } else {
+                S.base_ = CatalogBase;
+                S.lastBaseFoldSeconds_ = baseFoldTime(Published);
+            }
+        }
+        if (!S.catalog_.Open(CatalogBase, S.catalogCheckpoint_)) return false;
+        S.deltas_.clear();
+        for (const auto I : ActiveContentRecords(*Records)) {
+            const auto It = Records->begin() + I;
+            auto Item = S.openDelta(*It);
+            if (!Item.reader_ || (It > CatalogMarker
+                && !S.catalog_.Replay(Item.reader_->Section("files"), Item.reader_->Section("contents"))))
+                return false;
+            S.deltas_.push_back(std::move(Item));
+        }
+        S.removeOrphans();
+        S.opened_ = true;
+        if (S.options_.commitSeconds_) {
+            S.timer_ = std::jthread([&S](std::stop_token Stop) {
+                std::unique_lock Lock(S.mutex_);
+                while (!Stop.stop_requested()) {
+                    S.tick_.wait_for(Lock, Stop, std::chrono::seconds(1), [] { return false; });
+                    if (!Stop.stop_requested() && !S.pending_.Empty()
+                        && Clock::now() - S.pending_.since_ >= std::chrono::seconds(S.options_.commitSeconds_))
+                        S.commit(S.journal_.Cursor());
+                }
+            });
+            S.foldTimer_ = std::jthread([this, &S](std::stop_token Stop) {
+                std::unique_lock Lock(S.mutex_);
+                while (!Stop.stop_requested()) {
+                    S.tick_.wait_for(Lock, Stop, std::chrono::seconds(1), [] { return false; });
+                    if (Stop.stop_requested()) continue;
+                    const auto Readers = S.indices(true);
+                    const bool HasJournalData = S.journal_.Bytes() > format::RecordAlignment;
+                    // 기본 파일을 쓰는 동안에도 별도의 커밋 타이머는 계속 실행한다.
+                    Lock.unlock();
+                    for (const auto& Reader : Readers) Reader->ReleaseIdleCache();
+                    if (HasJournalData) FoldIfNeeded(ReadFoldConditions(S.folder_), &S.stopFold_);
+                    Lock.lock();
+                }
+            });
+        }
+        return true;
+    }
+
+    bool VolumeStore::HasContent(const ContentKey& Key) const
+    {
+        auto& S = *state_;
+        std::lock_guard Lock(S.mutex_);
+        return S.opened_ && S.catalog_.Find(Key).has_value();
+    }
+
+    std::optional<VolumeFile> VolumeStore::File(FileKey Key) const
+    {
+        auto& S = *state_;
+        std::lock_guard Lock(S.mutex_);
+        if (!S.opened_) return std::nullopt;
+        const auto Row = S.catalog_.File(Key);
+        if (!Row) return std::nullopt;
+        VolumeFile Result{Row->meta_, std::nullopt, Row->status_};
+        if (Row->content_) {
+            const auto Content = S.catalog_.Content(Row->content_);
+            if (!Content) return std::nullopt;
+            Result.content_ = Content->key_;
+        }
+        return Result;
+    }
+
+    bool VolumeStore::ensureBuildCatalogRoom()
+    {
+        auto& S = *state_;
+        if (S.options_.commitSeconds_) return true;
+        {
+            std::lock_guard Lock(S.mutex_);
+            if (!S.opened_) return false;
+            const auto Budget = std::min<uint64_t>(S.options_.updateBytes_, 70'000'000);
+            if (S.catalog_.OverlayBytes() < Budget) return true;
+        }
+        // 구축 중 편집을 잠시 멈춰 큰 오버레이가 쌓이기 전에 세대를 매핑 파일로 옮긴다.
+        return rebuildBase(nullptr, true);
+    }
+
+    bool VolumeStore::Upsert(FileKey File, FileMeta Meta, const ContentKey& Key, std::optional<QString> NormalizedBody, DocStatus Status)
+    {
+        auto& S = *state_;
+        std::optional<PreparedContent> Prepared;
+        for (;;) {
+            auto Edits = S.lockBuildEdits();
+            if (!ensureBuildCatalogRoom()) return false;
+            std::unique_lock Lock(S.mutex_);
+            if (!S.opened_ || Status.state_ >= DocState::Removed || Status.reserved_) return false;
+            ContentId Id = NoContent;
+            bool Added = false;
+            if (Status.state_ != DocState::Excluded) {
+                if (const auto Existing = S.catalog_.Find(Key)) {
+                    Id = Existing->id_;
+                    Status = Existing->status_;
+                } else {
+                    if (Status.Searchable() && !Prepared) {
+                        if (!NormalizedBody) return false;
+                        Lock.unlock();
+                        if (Edits.owns_lock()) Edits.unlock();
+                        Prepared = PrepareContent(*NormalizedBody);
+                        if (!Prepared) return false;
+                        // 그동안 같은 해시가 들어올 수 있으므로 저장 직전에 다시 찾는다.
+                        continue;
+                    }
+                    const auto BodyBytes = Prepared ? uint64_t(Prepared->body_.capacity()) + uint64_t(Prepared->terms_.capacity())
+                        + sizeof(PreparedBody) : 0;
+                    const auto PostingRows = Prepared ? Prepared->rows_ : 0;
+                    const auto Bytes = BodyBytes + sizeof(CatalogContent) + sizeof(CatalogFile);
+                    if (!S.quota(PostingRows, Bytes)) return false;
+                    Id = S.catalog_.NextId();
+                    const CatalogContent Item{Key, 0, Id, 0, Status, 0};
+                    if (!S.catalog_.Add(Item)) return false;
+                    Added = true;
+                    if (S.pending_.Empty()) S.pending_.since_ = Clock::now();
+                    S.pending_.contents_.push_back(Item);
+                    S.pending_.rows_ += PostingRows;
+                    S.pending_.bytes_ += Bytes - sizeof(CatalogFile);
+                    if (Prepared) S.pending_.bodies_.push_back({Id, std::move(*Prepared)});
+                }
+            }
+            const CatalogFile Row{File, Meta, Id, Status};
+            if (S.catalog_.File(File) == Row) return true;
+            if (!Added && !S.quota(0, sizeof(CatalogFile))) return false;
+            S.note(Row);
+            return S.commitIfFull();
+        }
+    }
+
+    bool VolumeStore::Remove(FileKey File)
+    {
+        auto& S = *state_;
+        const auto Edits = S.lockBuildEdits();
+        if (!ensureBuildCatalogRoom()) return false;
+        std::lock_guard Lock(S.mutex_);
+        if (!S.opened_) return false;
+        if (!S.catalog_.File(File)) return true;
+        if (!S.quota(0, sizeof(CatalogFile))) return false;
+        S.note({File, {}, NoContent, {DocState::Removed}});
+        return S.commitIfFull();
+    }
+
+    bool VolumeStore::Relocate(FileKey File, FileMeta Meta)
+    {
+        auto& S = *state_;
+        const auto Edits = S.lockBuildEdits();
+        if (!ensureBuildCatalogRoom()) return false;
+        std::lock_guard Lock(S.mutex_);
+        if (!S.opened_) return false;
+        auto From = S.catalog_.File(File);
+        if (!From) return false;
+        if (From->meta_ == Meta) return true;
+        if (!S.quota(0, sizeof(CatalogFile))) return false;
+        From->meta_ = Meta;
+        S.note(*From);
+        return S.commitIfFull();
+    }
+
+    bool VolumeStore::Commit(std::optional<ContentCursor> Cursor)
+    {
+        auto& S = *state_;
+        const auto Edits = S.lockBuildEdits();
+        std::lock_guard Lock(S.mutex_);
+        return S.commit(Cursor.value_or(S.journal_.Cursor()));
+    }
+
+    ContentCursor VolumeStore::Cursor() const
+    {
+        auto& S = *state_;
+        std::lock_guard Lock(S.mutex_);
+        return S.journal_.Cursor();
+    }
+
+    VolumeStats VolumeStore::Stats() const
+    {
+        auto& S = *state_;
+        std::lock_guard Lock(S.mutex_);
+        VolumeStats Result{S.catalog_.Stats(), S.generation_, S.baseBytes_, S.journal_.Bytes(),
+            S.base_ ? S.base_->PostingRows() : 0, S.pending_.rows_, 0, uint32_t(S.deltas_.size()), S.foldDeferredForSpace_,
+            S.lastBaseFoldSeconds_};
+        Result.liveJournalBytes_ = format::RecordAlignment;
+        for (const auto& Item : S.deltas_) {
+            Result.deltaPostings_ += Item.reader_->PostingRows();
+            Result.liveJournalBytes_ += Item.record_.extent_;
+            if (const auto& Run = Item.record_.run_) {
+                Result.runBytes_ += Run->bytes_;
+                Result.compactBytesWritten_ += std::min(Run->written_, UINT64_MAX - Result.compactBytesWritten_);
+            }
+        }
+        Result.activeRecordBytes_ = Result.liveJournalBytes_ - format::RecordAlignment + Result.runBytes_;
+        Result.journalBytes_ += Result.runBytes_;
+        if (const auto Plan = S.planCompaction()) Result.nextCompactBytes_ = Plan->bytes_;
+        return Result;
+    }
+
+    std::optional<std::vector<ReconcileChange>> VolumeStore::Reconcile(const NameSnapshot& Snapshot) const
+    {
+        auto& S = *state_;
+        ContentCatalog Catalog;
+        {
+            std::lock_guard Lock(S.mutex_);
+            if (!S.opened_) return std::nullopt;
+            Catalog = S.catalog_;
+        }
+        return Catalog.Reconcile(Snapshot);
+    }
+
+    std::shared_ptr<VolumeSearch> VolumeStore::Search(QStringView Query, const ContentFilter& Filter, const ContentOrder& Order,
+        const std::atomic_bool* Cancel, ContentBoundary Boundary, const ContentRanks& Ranks) const
+    {
+        auto& S = *state_;
+        auto Search = std::make_unique<VolumeSearch::State>();
+        Search->plan_ = PlanQuery(Query, Boundary);
+        ContentCatalog Catalog;
+        {
+            std::lock_guard Lock(S.mutex_);
+            if (!S.opened_ || cancelled(Cancel)) return {};
+            if (!S.pending_.bodies_.empty() && !S.renderPending()) return {};
+            Search->indices_ = S.indices(true);
+            Catalog = S.catalog_;
+        }
+        size_t FirstSegmentRows = 0;
+        for (size_t I = 0; I < Search->indices_.size(); ++I) {
+            const auto& Index = Search->indices_[I];
+            const auto Hits = FindCandidates(*Index, Search->plan_, Cancel);
+            if (!Hits) return {};
+            const auto Start = Search->rows_.size();
+            VolumeSearch::State::Row Row{{}, NoContent, 0, uint32_t(I), Hits->exact_};
+            const auto Append = [&](FileKey Key) {
+                Row.file_ = Key;
+                Search->rows_.push_back(Row);
+                return true;
+            };
+            std::function<bool(const CatalogFile&)> Accept;
+            if (Filter) Accept = [&](const CatalogFile& File) {
+                return !File.status_.Searchable() || !Filter(File) || Append(File.key_);
+            };
+            for (auto Doc : Hits->documents_) {
+                if (cancelled(Cancel)) return {};
+                const auto Content = Index->ContentOf(Doc);
+                if (!Content) return {};
+                Row.content_ = *Content;
+                Row.document_ = Doc;
+                if (Accept) {
+                    if (!Catalog.VisitRefs(*Content, Accept)) return {};
+                    continue;
+                }
+                const auto Keys = Catalog.RefKeys(*Content);
+                if (!Keys) return {};
+                for (auto Key : Keys->base_)
+                    if (!Keys->edited_ || !Catalog.RefChanged(Key)) Append(Key);
+                for (auto Key = Keys->overlayFirst_; Key != Keys->overlayEnd_; ++Key) Append(*Key);
+            }
+            if (Search->rows_.size() != Start) Search->exact_ &= Hits->exact_;
+            if (I == 0) FirstSegmentRows = Search->rows_.size();
+        }
+        if (Ranks) {
+            if (!Search->rankRows(Ranks, Cancel)) return {};
+        } else if (Order) {
+            std::sort(Search->rows_.begin(), Search->rows_.end(), [&](const auto& A, const auto& B) { return Order(A.file_, B.file_); });
+        } else {
+            const auto Less = [](const auto& A, const auto& B) { return A.file_ < B.file_; };
+            const auto Begin = Search->rows_.begin(), End = Search->rows_.end();
+            const auto Middle = Begin + FirstSegmentRows;
+            // 기본과 델타의 키 순서를 각각 정렬한 뒤 선형으로 병합한다.
+            std::sort(Begin, Middle, Less);
+            std::sort(Middle, End, Less);
+            if (Begin != Middle && Middle != End && Less(*Middle, *(Middle - 1)))
+                std::inplace_merge(Begin, Middle, End, Less);
+        }
+        return std::shared_ptr<VolumeSearch>(new VolumeSearch(std::move(Search)));
+    }
+
+    bool VolumeStore::RebuildBase(const std::atomic_bool* Cancel)
+    {
+        const auto Edits = state_->lockBuildEdits();
+        return rebuildBase(Cancel, false);
+    }
+
+    bool VolumeStore::rebuildBase(const std::atomic_bool* Cancel, bool BuildCheckpoint)
+    {
+        auto& S = *state_;
+        std::unique_lock Fold(S.foldMutex_, std::defer_lock);
+        if (BuildCheckpoint) Fold.lock();
+        else if (!Fold.try_lock()) return false;
+        ContentCatalog Catalog;
+        std::vector<Reader> Indices;
+        uint64_t Generation, Revision;
+        bool CatalogOnly;
+        {
+            std::lock_guard Lock(S.mutex_);
+        if (!S.opened_ || cancelled(Cancel) || S.generation_ >= format::JournalRunFileBit - 1 || !S.commit(S.journal_.Cursor())) return false;
+            Catalog = S.catalog_;
+            CatalogOnly = BuildCheckpoint && !S.base_;
+            if (!CatalogOnly) Indices = S.indices(false);
+            Generation = S.generation_ + 1;
+            Revision = S.revision_;
+        }
+        const auto NewPath = S.basePath(Generation);
+        QTemporaryFile Staged(S.scratchPrefix() + ".fold-base-XXXXXX");
+        if (!Staged.open()) return false;
+        const bool Written = CatalogOnly
+            ? ContentSegmentWriter(1).WriteImage(Staged, format::SectionAlignment, Catalog.CheckpointSections(Cancel))
+            : writeBase(Staged, S.scratchPrefix(), Catalog, Indices, Cancel);
+        if (!Written || !flushFile(Staged) || !VerifySegmentImage(Staged, format::SectionAlignment) || cancelled(Cancel))
+            return false;
+        // 게시 세대의 수정 시각을 볼륨 메타데이터로 사용해 저널 축소와 재시작 때도 간격을 지킨다.
+        Staged.setFileTime(QDateTime::currentDateTimeUtc(), QFileDevice::FileModificationTime);
+        if (!Staged.rename(NewPath)) return false;
+        Staged.setAutoRemove(false);
+        auto RemoveUnpublished = qScopeGuard([&] { QFile::remove(NewPath); });
+        const auto Retired = std::make_shared<std::atomic_bool>(false);
+        auto NewBase = S.openBase(Generation, Retired);
+        ContentCatalog NewCatalog;
+        if (!NewBase || !NewCatalog.Open(NewBase, CatalogOnly)) return false;
+        Indices.clear();
+        std::lock_guard Lock(S.mutex_);
+        if (Revision != S.revision_ || cancelled(Cancel)) {
+            Retired->store(true);
+            return false;
+        }
+        if (S.observer_) S.observer_(CommitStage::BaseWritten);
+        if (cancelled(Cancel)) return false;
+        RemoveUnpublished.dismiss();
+        const auto Kind = CatalogOnly ? RecordKind::SwitchCatalog : RecordKind::SwitchBase;
+        if (!S.journal_.Append(Kind, Generation, S.journal_.Cursor())) return false;
+        S.retired_->store(true);
+        S.retired_ = Retired;
+        S.catalog_ = std::move(NewCatalog);
+        S.generation_ = Generation;
+        S.catalogCheckpoint_ = CatalogOnly;
+        const QFileInfo Published(NewPath);
+        S.baseBytes_ = Published.size();
+        ++S.revision_;
+        if (CatalogOnly) return true;
+        S.base_ = std::move(NewBase);
+        S.lastBaseFoldSeconds_ = baseFoldTime(Published);
+        for (const auto& Item : S.deltas_) Item.Retire();
+        S.deltas_.clear();
+        // 교체 기록 자체가 커밋 지점이다. 오래 열린 읽기가 있으면 재작성은 나중에 재시도할 수 있다.
+        S.rewriteJournal();
+        return true;
+    }
+
+    FoldAction VolumeStore::FoldIfNeeded(FoldConditions Conditions, const std::atomic_bool* Cancel)
+    {
+        auto& S = *state_;
+        if (cancelled(Cancel)) return FoldAction::None;
+        auto Action = ChooseContentFold(Stats(), Conditions);
+        {
+            std::lock_guard Lock(S.mutex_);
+            // 구축 체크포인트 앞의 저널 레코드는 여전히 본문과 포스팅을 보유한다.
+            if (S.catalogCheckpoint_) return FoldAction::None;
+            S.foldDeferredForSpace_ = Action == FoldAction::DeferredSpace;
+        }
+        if (Action == FoldAction::None || Action == FoldAction::DeferredSpace) return Action;
+        const bool Background = SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN);
+        const auto Restore = qScopeGuard([&] {
+            if (Background) SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_END);
+        });
+        if (Action == FoldAction::MergeBase) {
+            if (RebuildBase(Cancel)) return Action;
+            return cancelled(Cancel) ? FoldAction::None : FoldAction::Failed;
+        }
+        std::unique_lock Fold(S.foldMutex_, std::try_to_lock);
+        if (!Fold.owns_lock()) return FoldAction::None;
+        if (Action == FoldAction::RewriteJournal) {
+            std::lock_guard Lock(S.mutex_);
+            if (S.catalogCheckpoint_) return FoldAction::None;
+            VolumeStats Cost;
+            Cost.journalBytes_ = S.journal_.Bytes();
+            Cost.liveJournalBytes_ = format::RecordAlignment;
+            for (const auto& Item : S.deltas_) Cost.liveJournalBytes_ += Item.record_.extent_;
+            const auto Current = ChooseContentFold(Cost, Conditions);
+            if (Current != Action) {
+                S.foldDeferredForSpace_ = Current == FoldAction::DeferredSpace;
+                return Current;
+            }
+            return S.rewriteJournal() ? Action : FoldAction::Failed;
+        }
+
+        std::vector<Reader> Deltas;
+        std::optional<JournalCompaction> Plan;
+        {
+            std::lock_guard Lock(S.mutex_);
+            if (!S.opened_ || S.catalogCheckpoint_) return FoldAction::None;
+            Plan = S.planCompaction();
+            if (!Plan) return FoldAction::None;
+            VolumeStats Cost;
+            Cost.nextCompactBytes_ = Plan->bytes_;
+            if (ChooseContentFold(Cost, Conditions) == FoldAction::DeferredSpace) {
+                S.foldDeferredForSpace_ = true;
+                return FoldAction::DeferredSpace;
+            }
+            Deltas = S.compactInputs(*Plan);
+        }
+        QTemporaryFile Staged(S.scratchPrefix() + ".fold-delta-XXXXXX");
+        if (!writeRun(Staged, S.scratchPrefix(), Deltas, Cancel))
+            return cancelled(Cancel) ? FoldAction::None : FoldAction::Failed;
+        std::lock_guard Lock(S.mutex_);
+        return S.publishRun(*Plan, Deltas, Staged, Cancel);
+    }
+
+    void VolumeStore::SetCommitObserver(CommitObserver Observer)
+    {
+        auto& S = *state_;
+        std::lock_guard Lock(S.mutex_);
+        S.observer_ = std::move(Observer);
+    }
+}

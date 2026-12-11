@@ -32,16 +32,20 @@ set_tests_properties(hc.update.close_retry PROPERTIES TIMEOUT 15 ENVIRONMENT "QT
 hc_enable_qt_deployment(hc_update_service_tests TEST PLUGINS)
 
 find_package(Qt6 6.12 REQUIRED COMPONENTS Test)
-qt_add_executable(hc_index_tests tstIndex.cpp ../HyperIndexer/segment/segmentFile.cpp ../HyperIndexer/segment/nameIndex.cpp
+add_subdirectory(contentBench)
+find_package(Qt6 6.12.1 REQUIRED COMPONENTS ZlibPrivate)
+qt_add_executable(hc_index_tests tstIndex.cpp tstContentExtract.cpp tstContentExtract.hpp tstContentIndex.cpp tstContentIndex.hpp ../HyperIndexer/segment/nameIndex.cpp ../HyperIndexer/content/contentNames.cpp
     ../HyperIndexer/journal/changeJournal.cpp ../HyperIndexer/collect/directoryCollector.cpp
     ../HyperIndexer/collect/mftCollector.cpp)
 target_include_directories(hc_index_tests PRIVATE "${PROJECT_SOURCE_DIR}/HyperIndexer")
-target_link_libraries(hc_index_tests PRIVATE Qt6::Core Qt6::Network Qt6::Test hc_index_content hc_index_storage advapi32 shell32 ole32)
+# Qt6::ZlibPrivate: 시험이 HWP 본문을 raw deflate로 직접 만든다. hc_epub_package: ZIP 픽스처(StoredZipWriter).
+target_link_libraries(hc_index_tests PRIVATE Qt6::Core Qt6::Network Qt6::Test Qt6::ZlibPrivate hc_index_content hc_index_storage hc_index_segments hc_content_oracle hc_epub_package hc_system advapi32 shell32 ole32)
+hc_add_content_fixture(hc_index_tests)
 target_compile_options(hc_index_tests PRIVATE $<$<COMPILE_LANG_AND_ID:CXX,MSVC>:/utf-8>)
 add_dependencies(hc_index_tests hc-indexd)
 add_test(NAME hc.index COMMAND hc_index_tests)
 set_tests_properties(hc.index PROPERTIES TIMEOUT 60)
-hc_enable_qt_deployment(hc_index_tests TEST)
+hc_enable_qt_deployment(hc_index_tests TEST PLUGINS)
 qt_add_executable(hc_registry_core_tests tstRegistryCore.cpp tstRegistryCore.hpp)
 target_include_directories(hc_registry_core_tests PRIVATE "${PROJECT_SOURCE_DIR}" "${PROJECT_SOURCE_DIR}/commonLibs" "${PROJECT_SOURCE_DIR}/HyperCommanderAdmin")
 target_precompile_headers(hc_registry_core_tests PRIVATE "${PROJECT_SOURCE_DIR}/commonLibs/system/registry/stdafx.h")

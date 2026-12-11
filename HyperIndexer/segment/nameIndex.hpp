@@ -26,6 +26,10 @@ namespace hc::index
         QByteArrayView FileName(quint32 Index) const { return name(Index); }
         std::optional<std::vector<quint32>> Subtree(quint32 Root, size_t Limit, const std::atomic_bool& Stop) const;
         FileKey FileId(quint32 Index) const { return id(Index); }
+        // 경로를 만들지 않고 행을 훑는 쪽(본문 색인 Reconcile)용. 부모 행 번호는 자식보다 작다(볼륨 루트 바로 아래면 VolumeRoot).
+        quint32 Parent(quint32 Index) const { return Index < parents_.size() ? parents_[Index] : VolumeRoot; }
+        quint64 Size(quint32 Index) const { return Index < sizes_.size() ? sizes_[Index] : 0; }
+        quint64 Modified(quint32 Index) const { return Index < modified_.size() ? modified_[Index] : 0; }
         bool Open(const QString& File, const QString& CurrentRoot);
         quint32 Attributes(quint32 I) const
         {

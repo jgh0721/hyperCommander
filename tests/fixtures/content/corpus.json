@@ -1,0 +1,40 @@
+{
+  "documents": [
+    "The rabbit found an amber cabin. abc",
+    "The crab said AB",
+    "return nullptr; // include",
+    "return:nullptr; // include",
+    "검색으로 각설탕을 찾았다.",
+    "한국어 문장을 검색했다.",
+    "ㄱㅅ   각설",
+    "Cafe\u0301 🐰\t모자",
+    "#include <rabbit.h>\ninclude SQL\n",
+    "가설 문장, 검색 끝."
+  ],
+  "queries": [
+    {"text": "ab", "hits": [1, 2, 9]},
+    {"text": "ABC", "hits": [1]},
+    {"text": "rabbit", "hits": [1, 9]},
+    {"text": "include", "hits": [3, 4, 9]},
+    {"text": "return nullptr", "hits": [3]},
+    {"text": "return:null", "hits": [4]},
+    {"text": "#include <", "hits": [9]},
+    {"text": "wartwort", "hits": []},
+    {"text": "검", "hits": [5, 6, 10]},
+    {"text": "검색", "hits": [5, 6, 10]},
+    {"text": "각설탕", "hits": [5]},
+    {"text": "검색으로", "hits": [5]},
+    {"text": "ㄱㅅ", "hits": [5, 6, 7, 10]},
+    {"text": "ㄱㅅㅌ", "hits": [5]},
+    {"text": "ㄱㅅㅌㅇ", "hits": [5]},
+    {"text": "ㄱ색", "hits": [5, 6, 10]},
+    {"text": "ㄱㅅ ㄱㅅ", "hits": [7]},
+    {"text": "ㅅ ", "hits": [7, 10]},
+    {"text": "각설", "hits": [5, 7]},
+    {"text": "CAFÉ", "hits": [8]},
+    {"text": "🐰 모자", "hits": [8]},
+    {"text": "🐰 ㅁ자", "hits": [8]},
+    {"text": " \t", "hits": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]},
+    {"text": "", "hits": []}
+  ]
+}

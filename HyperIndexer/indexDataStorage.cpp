@@ -45,13 +45,7 @@ namespace hc::index
             return GetDriveTypeW(Drive.c_str()) == DRIVE_FIXED;
         }
 
-        bool DataFile(const QString& Name)
-        {
-            static const QRegularExpression Owned(QStringLiteral(
-                R"(\A(?:vol-\{[0-9a-f-]{36}\}(?:-[0-9a-f]{24})?-[0-9a-f]{16}(?:-g[0-9]+\.hcix|\.hcj)|content\.db(?:-wal|-shm|-journal)?|hc-indexd\.log(?:\.1)?)\z)"),
-                QRegularExpression::CaseInsensitiveOption);
-            return Owned.match(Name).hasMatch();
-        }
+        bool DataFile(const QString& Name) { return IndexDataFile(Name); }
 
         quint32 StoreUserDataDirectory(const QString& Path)
         {
@@ -63,6 +57,21 @@ namespace hc::index
             return RegSetValueExW(Key, L"DataDirectory", 0, REG_SZ, reinterpret_cast<const BYTE*>(Path.utf16()),
                 DWORD((Path.size() + 1) * sizeof(wchar_t)));
         }
+    }
+
+    bool IndexDataFile(const QString& Name)
+    {
+        // 본문 색인 v2 이름은 content/volumeStore·contentJournal·contentSegmentMerge가 실제로 쓰는 것이다.
+        //   vol-{GUID}-<16 hex>-c<세대>.hcci   기본 파일          vol-{GUID}-<16 hex>.hccj   저널
+        //   <키>.fold-base|fold-delta|fold-pos-XXXXXX   병합 임시   <키>.hccj.swap-XXXXXX   저널 다시 쓰기 임시
+        //   content-state.json   본문 색인 세대(다시 만들기 번호)
+        // QTemporaryFile의 XXXXXX는 영숫자 6자다. v1 content.db와 저널은 전환이 끝나면 지우지만, 전환 중 옮기기에도 따라가야 한다.
+        static const QRegularExpression Owned(QStringLiteral(
+            R"(\A(?:vol-\{[0-9a-f-]{36}\}(?:-[0-9a-f]{24})?-[0-9a-f]{16}(?:-g[0-9]+\.hcix|\.hcj)|)"
+            R"(vol-\{[0-9a-f-]{36}\}-[0-9a-f]{16}(?:-c[0-9]+\.hcci|\.hccj|\.fold-(?:base|delta|pos)-[0-9a-z]{6}|\.hccj\.swap-[0-9a-z]{6})|)"
+            R"(content-state\.json|content\.db(?:-wal|-shm|-journal)?|hc-indexd\.log(?:\.1)?)\z)"),
+            QRegularExpression::CaseInsensitiveOption);
+        return Owned.match(Name).hasMatch();
     }
 
     QString UserDataDirectory()

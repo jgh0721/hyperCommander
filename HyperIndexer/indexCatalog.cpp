@@ -1,5 +1,6 @@
 ﻿#include "stdafx.h"
 #include "indexCatalog.hpp"
+#include "content/contentNames.hpp"
 #include "journal/directoryWatch.hpp"
 #include "indexLog.hpp"
 #include "UniqueLibs/indexStartup.hpp"
@@ -161,6 +162,11 @@ namespace hc::index
         }
     }
 
+    namespace
+    {
+        std::shared_ptr<const ContentNames> NamesOf(const std::shared_ptr<const VolumeView>& View) { return ContentNamesOf(View); }
+    }
+
     IndexCatalog::~IndexCatalog() { stop(); }
     void IndexCatalog::stop()
     {
@@ -203,7 +209,9 @@ namespace hc::index
         std::lock_guard Lock(mutex_);
         const auto Content = Config["content"].toObject();
         if (Content["enabled"].toBool()) {
-            content_ = std::make_shared<ContentIndex>(Data, Content, Roots);
+            // 이름 색인 볼륨의 본문은 이름 색인 스냅샷과 변경 키를 받아 쓴다(NamesChanged). 덮이지 않은 루트만 폴더를 훑는다.
+            content_ = std::make_shared<ContentIndex>(Data, Content, Roots, Roots);
+            content_->SetMigrationDone([this] { emit ContentMigrated(); });
             content_->Refresh();
         }
         states_ = {};
@@ -284,6 +292,8 @@ namespace hc::index
                 View->base_ = std::move(Base);
                 View->Apply(Saved);
                 Publish("catching-up");
+                // 시작할 때: 꺼져 있던 동안·비정상 종료 뒤의 변경을 본문 쪽이 이 볼륨만 맞춘다(Reconcile).
+                if (content_) content_->NamesChanged(Root, NamesOf(View), {}, true);
             }
         }
         Saved.clear();
@@ -354,10 +364,10 @@ namespace hc::index
                 View = std::make_shared<VolumeView>();
                 View->base_ = std::move(Base);
                 if (Old) Retired.append(File(Old));
-                if (Old && !Merge) {
-                    if (content_) content_->Refresh();
-                    emit Updated(Root, {}, true);
-                }
+                // 다시 만든 볼륨만 본문 쪽에 알린다(v1은 여기서 본문 루트 전체를 다시 훑었다). 파일 키는 그대로이므로 본문 쪽은
+                // 크기·수정 시각이 다른 파일만 다시 읽는다. 병합(Merge)은 내용이 같으므로 이름 스냅샷만 바꾼다.
+                if (content_) content_->NamesChanged(Root, NamesOf(View), {}, !Merge);
+                if (Old && !Merge) emit Updated(Root, {}, true);
                 Rebuild = Merge = false;
                 Publish(Position ? "catching-up" : "ready");
             }
@@ -382,8 +392,7 @@ namespace hc::index
                 Item.reason_ |= Change.reason_;
             }
             QList<DeltaRecord> Delta, Structural;
-            QHash<FileKey, ContentRelocation> Relocations;
-            QStringList BodyOnly;
+            QList<ContentKeyChange> ContentKeys;
             constexpr auto DataChanged = USN_REASON_DATA_OVERWRITE | USN_REASON_DATA_EXTEND | USN_REASON_DATA_TRUNCATION;
             constexpr auto KnownMetadataReasons = DataChanged | USN_REASON_BASIC_INFO_CHANGE | USN_REASON_CLOSE;
             bool HaveStructuralChange = false;
@@ -422,21 +431,10 @@ namespace hc::index
                             : !Existing.empty() && View->base_->MatchesRow(Existing.front(), *Current);
                         if (Same) {
                             // A write can change the text while preserving size and last-write time.
-                            if (content_ && (Change.reason_ & DataChanged)) BodyOnly.append(Current->path_);
+                            if (content_ && (Change.reason_ & DataChanged)) ContentKeys.append({Change.id_, true});
                             continue;
                         }
                     }
-                }
-                constexpr auto Renamed = USN_REASON_RENAME_OLD_NAME | USN_REASON_RENAME_NEW_NAME;
-                if (content_ && Current && !MultipleLinks && Existing.size() <= 1
-                    && !(Change.attributes_ & FILE_ATTRIBUTE_DIRECTORY)
-                    && !(Change.reason_ & ~(Renamed | USN_REASON_BASIC_INFO_CHANGE | USN_REASON_CLOSE))) {
-                    std::optional<SearchRow> Before;
-                    if (HasDelta) Before = Previous.value();
-                    else if (!Existing.empty()) Before = View->base_->Row(Existing.front());
-                    if (Before && Before->size_ == Current->size_
-                        && (Before->path_ == Current->path_ || (Change.reason_ & Renamed) == Renamed))
-                        Relocations.insert(Change.id_, {Before->path_, Current->path_, Current->size_, Before->modified_, Current->modified_});
                 }
                 Delta.append({Change.id_, std::move(Current)});
             }
@@ -452,27 +450,20 @@ namespace hc::index
                 if (!Log.Append(Point.cursor_.next_, Delta, IncludesSubtree)) { Publish("error"); return; }
                 {
                     QStringList Paths;
-                    QList<ContentRelocation> Moves;
                     for (const auto& Record : Delta) {
-                        const auto Move = IncludesSubtree ? Relocations.cend() : Relocations.constFind(Record.id_);
-                        for (const auto I : View->base_->Find(Record.id_)) {
-                            const auto Path = View->base_->PathOf(I);
-                            Paths.append(Path);
-                            if (content_ && (Move == Relocations.cend() || (Path != Move->from_ && Path != Move->to_))) BodyOnly.append(Path);
+                        for (const auto I : View->base_->Find(Record.id_)) Paths.append(View->base_->PathOf(I));
+                        if (const auto Previous = View->changes_.value(Record.id_)) Paths.append(Previous->path_);
+                        if (Record.row_) Paths.append(Record.row_->path_);
+                        // 본문 쪽은 파일 키로 받는다. 같은 볼륨 안의 이름 변경·이동은 키가 같으므로 경로 없이도 따라간다.
+                        // 내용이 바뀌지 않은 변경(이름 바꾸기·이동·특성)은 본문 쪽이 카탈로그 메타와 같으면 파일을 열지 않는다.
+                        if (content_) {
+                            constexpr auto Content = DataChanged | USN_REASON_FILE_CREATE | USN_REASON_FILE_DELETE | USN_REASON_STREAM_CHANGE
+                                | USN_REASON_NAMED_DATA_OVERWRITE | USN_REASON_NAMED_DATA_EXTEND | USN_REASON_NAMED_DATA_TRUNCATION;
+                            const auto Folding = Folded.constFind(Record.id_);
+                            // 하위 트리 변경으로 함께 들어온 항목(USN 사유 없음)은 내용 변경으로 본다.
+                            ContentKeys.append({Record.id_, Folding == Folded.cend() || (Folding->reason_ & Content)});
                         }
-                        const auto Previous = View->changes_.value(Record.id_);
-                        if (Previous) {
-                            Paths.append(Previous->path_);
-                            if (content_ && Move == Relocations.cend()) BodyOnly.append(Previous->path_);
-                        }
-                        if (Record.row_) {
-                            Paths.append(Record.row_->path_);
-                            if (content_ && Move == Relocations.cend()) BodyOnly.append(Record.row_->path_);
-                        }
-                        if (Move != Relocations.cend()) Moves.append(Move.value());
                     }
-                    if (content_) content_->Changed(BodyOnly, Moves);
-                    BodyOnly.clear();
                     emit Updated(Root, Paths, false);
                 }
                 auto New = std::make_shared<VolumeView>(*View);
@@ -482,7 +473,8 @@ namespace hc::index
                 LastSave.restart();
                 Merge = View->changes_.size() >= config_["merge"].toObject()["deltaEntries"].toInt();
             }
-            if (!BodyOnly.empty()) content_->Changed(BodyOnly);
+            // 바뀐 뷰를 함께 넘겨, 본문 쪽이 공개(Publish) 전에도 새 경로로 키를 풀게 한다.
+            if (content_ && !ContentKeys.empty()) content_->NamesChanged(Root, NamesOf(View), ContentKeys, false);
             if (LastSave.elapsed() >= 60000 && SavedUsn != Point.cursor_.next_) {
                 if (!Log.Append(Point.cursor_.next_, {})) { Publish("error"); return; }
                 SavedUsn = Point.cursor_.next_;
@@ -524,6 +516,16 @@ namespace hc::index
         if (!content_) return false;
         content_->Refresh(Rebuild);
         return true;
+    }
+
+    bool IndexCatalog::RelocateContent(const QString& Location, bool Move)
+    {
+        std::shared_ptr<ContentIndex> Content;
+        {
+            std::lock_guard Lock(mutex_);
+            Content = content_;
+        }
+        return Content && Content->Relocate(Location, Move);
     }
 
     QJsonObject IndexCatalog::Stats() const

@@ -14,20 +14,50 @@
 #include "commonLibs/index/serviceProtection.hpp"
 #include "HyperIndexer/query/searchExpression.hpp"
 #include "HyperIndexer/content/contentIndex.hpp"
-#include "HyperIndexer/content/hangulTokenizer.hpp"
+#include "HyperIndexer/content/contentSegmentMerge.hpp"
+#include "HyperIndexer/content/contentSegmentReader.hpp"
+#include "HyperIndexer/content/contentSegmentWriter.hpp"
+#include "HyperIndexer/content/postingCodec.hpp"
+#include "HyperIndexer/content/textNormalize.hpp"
+#include "HyperIndexer/content/volumeStore.hpp"
+#include "commonLibs/storage/crc32c.hpp"
+#include "commonLibs/win/cngSha256.hpp"
+#include "contentBench/contentMemoryIndex.hpp"
+#include "contentBench/contentOracle.hpp"
+#include "tstContentExtract.hpp"
+#include "tstContentIndex.hpp"
 #include "commonLibs/document/epub/epubArchive.hpp"
-#include "UniqueLibs/document/sqlite/sqliteRuntime.hpp"
+#include <QBuffer>
 #include <QElapsedTimer>
 #include "UniqueLibs/indexSearchWire.hpp"
 #include <QProcess>
 #include <QTest>
 #include <QTemporaryDir>
 #include <QUuid>
+#include <barrier>
 #include <future>
 #include <sddl.h>
 
 namespace
 {
+    hc::index::content::ContentKey syntheticContentKey(QStringView Text, uint32_t Version = 1)
+    {
+        hc::index::content::ContentKey Key;
+        const auto Bytes = Text.toUtf8();
+        Key.originalBytes_ = Bytes.size();
+        Key.extractor_ = 1;
+        Key.version_ = Version;
+        hc::crypto::CngSha256::Hash(Bytes.data(), size_t(Bytes.size()), Key.sha256_);
+        return Key;
+    }
+
+    std::optional<std::vector<hc::index::FileKey>> volumeRows(const hc::index::content::VolumeStore& Store, QStringView Query)
+    {
+        const auto Search = Store.Search(Query);
+        const auto Page = Search ? Search->Page(0, UINT32_MAX) : std::nullopt;
+        return Page && !Page->approximate_ ? std::optional(Page->rows_) : std::nullopt;
+    }
+
     // 서비스 파이프에 일반 클라이언트로 한 프레임을 보내고 응답 머리글과 본문을 받는다.
     std::optional<std::pair<hc::index::FrameHeader, QByteArray>> ServiceExchange(const QByteArray& Request, int TimeoutMs)
     {
@@ -62,6 +92,1198 @@ class IndexTest final : public QObject
 {
     Q_OBJECT
 private slots:
+    void contentOracle()
+    {
+        using namespace hc::index::content::bench;
+        const auto Fixture = LoadCorpus();
+        QVERIFY(Fixture);
+        QVERIFY(!Fixture->documents_.isEmpty());
+        QVERIFY(!Fixture->queries_.isEmpty());
+        const auto Actual = Oracle(Fixture->queries_, Fixture->documents_);
+        QCOMPARE(Actual.size(), Fixture->expected_.size());
+        for (size_t I = 0; I < Actual.size(); ++I) {
+            QVERIFY2(Actual[I] == Fixture->expected_[I], qPrintable(Fixture->queries_[I]));
+        }
+    }
+
+    void contentTokenizer()
+    {
+        using namespace hc::index::content;
+        QCOMPARE(NormalizeText(u"A\t\x00a0\nCafe\u0301  🐰"), QStringLiteral("a café 🐰"));
+        QCOMPARE(NormalizeText(u"A  B", {.collapseWhitespace_ = false}), QStringLiteral("a  b"));
+        QCOMPARE(NormalizeText(u"<p>Caf&eacute;&nbsp; &amp; 🐰</p><style>x {color:red}</style><script>abc</script>",
+            {.stripHtml_ = true}).trimmed(), QStringLiteral("café & 🐰"));
+        QCOMPARE(NormalizeText(u"<pre data-x='>'>one <code>&#x1f430;</code></pre><!-- hidden --><p>two &unknown;</p>",
+            {.stripHtml_ = true}).trimmed(), QStringLiteral("one 🐰 two &unknown;"));
+        QCOMPARE(NormalizeText(u"<b>A</b>"), QStringLiteral("<b>a</b>"));
+
+        std::vector<Occurrence> Output;
+        Tokenize(u"return:null", Output);
+        QCOMPARE(Output.size(), size_t(11));
+        QVERIFY(std::none_of(Output.begin(), Output.end(), [](auto Hit) { return Hit.gram_ & InitialGram; }));
+        Tokenize(u"x🐰검색", Output);
+        const std::array<CodePoint, 3> Literal{U'x', U'🐰', U'검'};
+        const std::array<CodePoint, 2> Initial{U'ㄱ', U'ㅅ'};
+        QCOMPARE(Output.front().gram_, MakeGram(Literal));
+        QVERIFY(std::any_of(Output.begin(), Output.end(), [&](auto Hit) {
+            return Hit.gram_ == MakeGram(Initial, true) && Hit.position_ == 2;
+        }));
+        Tokenize(u"abc", Output);
+        QCOMPARE(Output.front().mask_, quint16(1));
+        Tokenize(u"abcd", Output);
+        QCOMPARE(Output.front().mask_, quint16(1 | NextCharacterBit(U'd')));
+    }
+
+    void contentHtmlEntities()
+    {
+        using namespace hc::index::content;
+        const NormalizeOptions PreserveSpaces{.stripHtml_ = true, .collapseWhitespace_ = false};
+        QCOMPARE(NormalizeText(u"&AElig; &OElig; &Omega; &there4; &mdash; &nbsp; &zwnj; &amp; &lt; &quot;", PreserveSpaces),
+            QStringLiteral("æ œ ω ∴ — \u00a0 \u200c & < \""));
+        QCOMPARE(NormalizeText(u"&#65; &#X41; &#128032; &#x1F420; &#x80;", PreserveSpaces),
+            QStringLiteral("a a 🐠 🐠 \u0080"));
+        QCOMPARE(NormalizeText(u"&amp &#65 &#x41 &unknown; &apos; &AMP; &#; &#x; &#xg; &#-1; &", PreserveSpaces),
+            QStringLiteral("&amp &#65 &#x41 &unknown; &apos; &amp; &#; &#x; &#xg; &#-1; &"));
+        QCOMPARE(NormalizeText(u"&#0; &#55296; &#xDFFF; &#1114112; &#x110000; &#999999999999999999999999999999999999;", PreserveSpaces),
+            QStringLiteral("� � � � � �"));
+        QCOMPARE(NormalizeText(u"&#00000000000000000000000000000000000065;", PreserveSpaces), QStringLiteral("a"));
+        QCOMPARE(NormalizeText(u"<b>&AElig; &#65;</b>"), QStringLiteral("<b>&aelig; &#65;</b>"));
+    }
+
+    void contentQueryOracle()
+    {
+        using namespace hc::index::content;
+        using namespace bench;
+        const auto Fixture = LoadCorpus();
+        QVERIFY(Fixture);
+        MemoryIndex Index;
+        for (const auto& Text : Fixture->documents_) Index.Add(NormalizeText(Text));
+        Index.Seal();
+        for (qsizetype I = 0; I < Fixture->queries_.size(); ++I) {
+            const auto Plan = PlanQuery(Fixture->queries_[I]);
+            const auto Hits = FindCandidates(Index, Plan);
+            QVERIFY(Hits);
+            const auto Page = VerifyPage(Index, Plan, *Hits, 0, Index.DocumentCount() + 1);
+            QVERIFY(Page);
+            QVERIFY(!Page->approximate_);
+            auto Rows = Page->rows_;
+            for (auto& Id : Rows) ++Id;
+            QVERIFY2(Rows == Fixture->expected_[I], qPrintable(Fixture->queries_[I]));
+            const auto Count = CountExact(Index, Plan, *Hits);
+            QVERIFY(Count);
+            QCOMPARE(*Count, Fixture->expected_[I].size());
+        }
+        const auto Initial = PlanQuery(u"ㄱㅅㅌㅇ");
+        const auto Reads = Index.BodyReads();
+        const auto Exact = FindCandidates(Index, Initial);
+        QVERIFY(Exact && Exact->exact_);
+        QCOMPARE(Exact->documents_.size(), size_t(1));
+        QCOMPARE(Index.BodyReads(), Reads);
+
+        const auto Common = PlanQuery(u"include");
+        const auto Hits = FindCandidates(Index, Common);
+        QVERIFY(Hits && !Hits->exact_);
+        const auto First = VerifyPage(Index, Common, *Hits, 1, 1);
+        QVERIFY(First && First->approximate_);
+        QCOMPARE(First->rows_, DocumentIds{3});
+        QCOMPARE(First->count_, uint64_t(3));
+        const std::atomic_bool Cancel = true;
+        QVERIFY(!FindCandidates(Index, Common, &Cancel));
+        QVERIFY(!VerifyPage(Index, Common, *Hits, 0, 1, &Cancel));
+        QVERIFY(!CountExact(Index, Common, *Hits, &Cancel));
+    }
+
+    void contentSegmentRoundTrip()
+    {
+        using namespace hc::index::content;
+        using namespace bench;
+        QTemporaryDir Folder;
+        QVERIFY(Folder.isValid());
+        const auto Fixture = LoadCorpus();
+        QVERIFY(Fixture);
+        ContentSegmentWriter Writer(Folder.path(), 64);
+        ContentSegmentWriter Compact(4096);
+        const auto AppendCompact = [&](ContentId Id, QStringView Text) {
+            const auto Prepared = PrepareContent(Text);
+            return Prepared && Compact.AddPrepared(Id, *Prepared);
+        };
+        qsizetype BodyBytes = 0;
+        for (qsizetype I = 0; I < Fixture->documents_.size(); ++I) {
+            const auto Text = NormalizeText(Fixture->documents_[I]);
+            BodyBytes += Text.toUtf8().size();
+            QVERIFY(Writer.Add(ContentId(I + 100), Text));
+            QVERIFY(AppendCompact(ContentId(I + 100), Text));
+        }
+        const auto Pad = format::BodyBlockBytes - (1 + BodyBytes) % format::BodyBlockBytes;
+        const auto Long = QString(Pad, u'z') + QStringLiteral("🚲") + QString(format::BodyBlockBytes, u'z');
+        QVERIFY(Writer.Add(99, Long));
+        QVERIFY(AppendCompact(99, Long));
+        const auto Path = Folder.filePath("index.hcci");
+        QVERIFY(Writer.Finish(Path));
+        ContentSegmentReader Index;
+        QVERIFY(Index.Open(Path, true));
+        QBuffer CompactImage;
+        QVERIFY(CompactImage.open(QIODevice::ReadWrite));
+        QVERIFY(Compact.WriteImage(CompactImage, format::RecordAlignment));
+        ContentSegmentReader DecodedCompact;
+        QVERIFY(DecodedCompact.OpenView(CompactImage.data(), format::RecordAlignment, true));
+        for (const auto* Section : {"dict", "pm", "cpos", "docs", "blocks", "body", "meta"})
+            QVERIFY2(Index.Section(Section) == DecodedCompact.Section(Section), Section);
+        QCOMPARE(Index.DocumentCount(), Fixture->documents_.size() + 1);
+        QCOMPARE(Index.ReadBody(Index.DocumentCount() - 1).value_or(QString{}), Long);
+        ContentSegmentReader::Stream Stream(Index);
+        BodyStore::Cache StreamCache;
+        QCOMPARE(Stream.ReadBody(Index.DocumentCount() - 1, StreamCache).value_or(QString{}), Long);
+        QCOMPARE(Index.ContentOf(Index.DocumentCount() - 1).value_or(0), ContentId(99));
+        for (qsizetype I = 0; I < Fixture->queries_.size(); ++I) {
+            const auto Plan = PlanQuery(Fixture->queries_[I]);
+            const auto Hits = FindCandidates(Index, Plan);
+            QVERIFY(Hits);
+            const auto Page = VerifyPage(Index, Plan, *Hits, 0, Index.DocumentCount() + 1);
+            QVERIFY(Page && !Page->approximate_);
+            auto Rows = Page->rows_;
+            for (auto& Id : Rows) ++Id;
+            QVERIFY2(Rows == Fixture->expected_[I], qPrintable(Fixture->queries_[I]));
+        }
+
+        Postings Rows;
+        PositionWriter PositionCodec;
+        for (uint32_t I = 0; I < 513; ++I) {
+            Rows.push_back({2 * I, 1});
+            PositionCodec.Append(std::array<uint32_t, 2>{I, I + 9});
+        }
+        const auto EncodedPositions = PositionCodec.Finish();
+        for (const uint32_t Documents : {1200u, 5000u}) {
+            const auto Encoded = EncodePostings(Rows, Documents);
+            QVERIFY(Encoded);
+            QCOMPARE(Encoded->bitmap_, Documents == 1200);
+            Postings Decoded;
+            QVERIFY(DecodePostings(Encoded->bytes_, uint32_t(Rows.size()), Documents, Encoded->bitmap_, Decoded));
+            QCOMPARE(Decoded.size(), Rows.size());
+            for (size_t I = 0; I < Rows.size(); ++I) {
+                QCOMPARE(Decoded[I].document_, Rows[I].document_);
+                QCOMPARE(Decoded[I].mask_, Rows[I].mask_);
+            }
+            for (const uint32_t I : {0u, 127u, 128u, 129u, 256u, 512u}) {
+                const auto Ordinal = PostingOrdinal(Encoded->bytes_, uint32_t(Rows.size()), Documents, Encoded->bitmap_, 2 * I);
+                QVERIFY(Ordinal);
+                QCOMPARE(*Ordinal, I);
+                std::vector<uint32_t> Positions;
+                QVERIFY(DecodePositions(EncodedPositions, uint32_t(Rows.size()), *Ordinal, Positions));
+                QCOMPARE(Positions.size(), size_t(2));
+                QCOMPARE(Positions[0], I);
+                QCOMPARE(Positions[1], I + 9);
+            }
+            QVERIFY(!PostingOrdinal(Encoded->bytes_, uint32_t(Rows.size()), Documents, Encoded->bitmap_, 1));
+        }
+    }
+
+    void contentSegmentCorrupt()
+    {
+        using namespace hc::index;
+        using namespace content;
+        QCOMPARE(hc::storage::Crc32c("123456789", 9), 0xe3069283u);
+        const auto Seed = hc::storage::Crc32c("1234", 4);
+        QCOMPARE(hc::storage::Crc32c("56789", 5, Seed), 0xe3069283u);
+        QCOMPARE(~hc::storage::crc32c_detail::software(reinterpret_cast<const uint8_t*>("123456789"), 9, UINT32_MAX), 0xe3069283u);
+        QTemporaryDir Folder;
+        QVERIFY(Folder.isValid());
+        ContentSegmentWriter Writer(Folder.path(), 32);
+        QVERIFY(Writer.Add(1, u"synthetic red bird"));
+        const auto Path = Folder.filePath("index.hcci");
+        QVERIFY(Writer.Finish(Path));
+        QFile File(Path);
+        QVERIFY(File.open(QIODevice::ReadOnly));
+        const auto Original = File.readAll();
+        File.close();
+        SegmentImage Image;
+        QVERIFY(Image.Open(Original, format::SectionAlignment));
+        QVERIFY(Image.VerifySections());
+        auto Corrupt = Original;
+        const auto Offset = Image.Section("body").data() - Original.constData();
+        Corrupt[Offset] = char(Corrupt.at(Offset) ^ 1);
+        ContentSegmentReader Reader;
+        QVERIFY(Reader.OpenView(Corrupt, format::SectionAlignment));
+        QVERIFY(!Reader.VerifySections());
+        QVERIFY(!Reader.OpenView(Corrupt, format::SectionAlignment, true));
+        Corrupt = Original;
+        Corrupt[100] = char(Corrupt.at(100) ^ 1);
+        QVERIFY(!Reader.OpenView(Corrupt, format::SectionAlignment));
+
+        QBuffer Embedded;
+        QVERIFY(Embedded.open(QIODevice::ReadWrite));
+        QVERIFY(Writer.WriteImage(Embedded, format::RecordAlignment));
+        QVERIFY(Reader.OpenView(Embedded.data(), format::RecordAlignment, true));
+        QCOMPARE(Reader.ReadBody(0).value_or(QString{}), QStringLiteral("synthetic red bird"));
+    }
+
+    void contentBuildMemory()
+    {
+        using namespace hc::index::content;
+        QTemporaryDir Folder;
+        QVERIFY(Folder.isValid());
+        const QDir Root(Folder.path());
+        QVERIFY(Root.mkdir(".hc-content-run-orphan"));
+        QVERIFY(Root.mkdir(".hc-content-run-custom"));
+        QFile Marker(Folder.filePath(".hc-content-run-orphan/owner"));
+        QVERIFY(Marker.open(QIODevice::WriteOnly));
+        QCOMPARE(Marker.write("HCCIRUN1"), 8);
+        Marker.close();
+        constexpr uint32_t Limit = 31;
+        ContentSegmentWriter Writer(Folder.path(), Limit);
+        QVERIFY(!Root.exists(".hc-content-run-orphan"));
+        QVERIFY(Root.exists(".hc-content-run-custom"));
+        // 많은 작은 run을 만들어 병합 팬인 제한도 통과하게 한다.
+        for (uint32_t I = 0; I < 200; ++I) {
+            const auto Text = QStringLiteral("token %1 바다새 가나다라마 가나다라마").arg(I);
+            QVERIFY(Writer.Add(I, Text));
+        }
+        ContentSegmentWriter::CleanupAbandoned(Folder.path());
+        const auto Path = Folder.filePath("bounded.hcci");
+        QVERIFY(Writer.Finish(Path));
+        QCOMPARE(Writer.PeakBufferedRows(), Limit);
+        auto Index = std::make_shared<ContentSegmentReader>();
+        QVERIFY(Index->Open(Path, true));
+        const auto Plan = PlanQuery(u"ㄱㄴㄷㄹㅁ");
+        const auto Hits = FindCandidates(*Index, Plan);
+        QVERIFY(Hits && Hits->exact_);
+        QCOMPARE(Hits->documents_.size(), size_t(200));
+        QVERIFY(Index->PostingRows() > 32 * Limit);
+        const auto MergedPath = Folder.filePath("merged.hcci");
+        QFile Merged(MergedPath);
+        QVERIFY(Merged.open(QIODevice::WriteOnly));
+        QVERIFY(MergeContentSegments(Merged, format::SectionAlignment, Folder.filePath("fold"),
+            std::array{Index}, [](ContentId Id) { return Id % 2 == 0; }, {}));
+        Merged.close();
+        ContentSegmentReader Result;
+        QVERIFY(Result.Open(MergedPath, true));
+        const auto After = FindCandidates(Result, Plan);
+        QVERIFY(After && After->exact_);
+        QCOMPARE(After->documents_.size(), size_t(100));
+        for (auto Id : After->documents_)
+            QCOMPARE(Result.ContentOf(Id).value_or(UINT32_MAX), Id * 2);
+    }
+
+    void contentIncremental()
+    {
+        using namespace hc::index;
+        using namespace content;
+        QTemporaryDir Folder;
+        QVERIFY(Folder.isValid());
+        VolumeOptions Options;
+        Options.commitSeconds_ = 0;
+        Options.buildRows_ = 1024;
+        VolumeStore Updated(Folder.path(), "vol-updated", Options);
+        VolumeStore Fresh(Folder.path(), "vol-fresh", Options);
+        QVERIFY(Updated.Open());
+        QVERIFY(Fresh.Open());
+        const QStringList Texts{"amber rabbit", "scarlet chair", "purple rabbit", "black table", "red fox"};
+        std::vector<ContentKey> Keys;
+        for (const auto& Text : Texts) Keys.push_back(syntheticContentKey(Text));
+        constexpr uint64_t Count = 10'000;
+        for (uint64_t I = 0; I < Count; ++I) {
+            const auto K = I % 2;
+            QVERIFY(Updated.Upsert({I + 1, 5}, {24, 53}, Keys[K], Texts[K]));
+        }
+        QVERIFY(Updated.Commit(ContentCursor{7, 120}));
+        QVERIFY(Updated.RebuildBase());
+        const auto Before = Updated.Search(u"amber rabbit");
+        QVERIFY(Before);
+        QCOMPARE(Before->ExactCount().value_or(0), Count / 2);
+        for (uint64_t I = 0; I < Count; ++I) {
+            // 크기와 수정 시각이 같아도 다른 원본 해시를 전달하면 문서가 바뀐다.
+            const auto K = (I % 3) + 2;
+            QVERIFY(Updated.Upsert({I + 1, 5}, {24, 53}, Keys[K], Texts[K]));
+            QVERIFY(Fresh.Upsert({I + 1, 5}, {24, 53}, Keys[K], Texts[K]));
+        }
+        QVERIFY(Updated.Commit(ContentCursor{7, 121}));
+        QVERIFY(!Updated.Commit(ContentCursor{7, 119}));
+        QVERIFY(Fresh.RebuildBase());
+        for (const auto& Query : QStringList{"rabbit", "table", "amber", "red fox", "absent"}) {
+            const auto A = volumeRows(Updated, Query);
+            const auto B = volumeRows(Fresh, Query);
+            QVERIFY(A && B);
+            QCOMPARE(*A, *B);
+        }
+        QCOMPARE(Before->ExactCount().value_or(0), Count / 2);
+        QCOMPARE(Updated.Stats().catalog_.contents_, uint64_t(3));
+    }
+
+    void contentRelocate()
+    {
+        using namespace hc::index;
+        using namespace content;
+        QTemporaryDir Folder;
+        QVERIFY(Folder.isValid());
+        VolumeStore Source(Folder.path(), "vol-source");
+        VolumeStore Target(Folder.path(), "vol-target");
+        QVERIFY(Source.Open());
+        QVERIFY(Target.Open());
+        const QString Text = "sample envelope";
+        const auto Hash = syntheticContentKey(Text);
+        QVERIFY(Source.Upsert({1, 7}, {20, 30}, Hash, Text));
+        QVERIFY(Source.Upsert({2, 7}, {20, 30}, Hash, std::nullopt));
+        QVERIFY(Source.Upsert({4, 7}, {20, 30}, Hash, std::nullopt));
+        QVERIFY(Source.Relocate({1, 7}, {20, 30, 3, 4}));
+        QVERIFY(Source.RebuildBase());
+        const auto Changes = Source.Reconcile([](const NameVisitor& Visit) {
+            return Visit({1, 7}, {20, 30}) && Visit({3, 7}, {30, 40}) && Visit({4, 7}, {20, 31});
+        });
+        QVERIFY(Changes);
+        QCOMPARE(Changes->size(), size_t(3));
+        QCOMPARE((*Changes)[0].key_.low_, quint64(2));
+        QVERIFY((*Changes)[0].removed_);
+        QCOMPARE((*Changes)[1].key_.low_, quint64(3));
+        QVERIFY(!(*Changes)[1].removed_);
+        QCOMPARE((*Changes)[2].key_.low_, quint64(4));
+        QVERIFY(!(*Changes)[2].removed_);
+
+        QVERIFY(Source.Remove({1, 7}));
+        QVERIFY(!Target.HasContent(Hash));
+        QVERIFY(Target.Upsert({71, 9}, {20, 30}, Hash, Text));
+        const auto SourceRows = volumeRows(Source, u"envelope"), TargetRows = volumeRows(Target, u"envelope");
+        QVERIFY(SourceRows && TargetRows);
+        QCOMPARE(SourceRows->size(), size_t(2));
+        QCOMPARE(TargetRows->size(), size_t(1));
+        QCOMPARE(TargetRows->front().low_, quint64(71));
+    }
+
+    void contentDedupe()
+    {
+        using namespace hc::index;
+        using namespace content;
+        QTemporaryDir Folder;
+        QVERIFY(Folder.isValid());
+        VolumeStore Store(Folder.path(), "vol-dedupe");
+        QVERIFY(Store.Open());
+        const QString Text = "example violet";
+        const auto Hash = syntheticContentKey(Text);
+        QVERIFY(Store.Upsert({1, 0}, {10, 12}, Hash, Text, {DocState::Truncated}));
+        QVERIFY(Store.HasContent(Hash));
+        QVERIFY(Store.Upsert({2, 0}, {10, 13}, Hash, std::nullopt));
+        QCOMPARE(Store.Stats().catalog_.truncated_, uint64_t(2));
+        QCOMPARE(Store.Stats().catalog_.contents_, uint64_t(1));
+        const auto Before = Store.Search(u"violet");
+        QVERIFY(Before);
+        auto Ordered = Store.Search(u"example violet", {}, [](FileKey A, FileKey B) { return A > B; });
+        QVERIFY(Ordered);
+        const auto Page = Ordered->Page(0, 1);
+        QVERIFY(Page && Page->approximate_);
+        QCOMPARE(Page->rows_.front().low_, quint64(2));
+        std::optional<uint64_t> Exact;
+        auto Verify = Ordered->CountAsync({}, [&](auto Count) { Exact = Count; });
+        Verify.get();
+        QCOMPARE(Exact.value_or(0), uint64_t(2));
+        QVERIFY(Store.Remove({1, 0}));
+        const auto Current = volumeRows(Store, u"violet");
+        QVERIFY(Current);
+        QCOMPARE(Current->size(), size_t(1));
+        QCOMPARE(Current->front().low_, quint64(2));
+        QCOMPARE(Before->ExactCount().value_or(0), uint64_t(2));
+        QVERIFY(Store.Upsert({3, 0}, {10, 12}, syntheticContentKey(Text, 2), std::nullopt, {DocState::Failed, 9}));
+        QVERIFY(Store.Upsert({4, 0}, {10, 13}, syntheticContentKey(Text, 2), std::nullopt));
+        QCOMPARE(Store.Stats().catalog_.failed_, uint64_t(2));
+        QVERIFY(Store.RebuildBase());
+        const auto Base = Folder.filePath("vol-dedupe-c1.hcci");
+        auto Hold = Store.Search(u"violet");
+        QVERIFY(Hold);
+        QVERIFY(Store.RebuildBase());
+        QVERIFY(QFileInfo::exists(Base));
+        Hold.reset();
+        QTRY_VERIFY_WITH_TIMEOUT(!QFileInfo::exists(Base), 500);
+
+        // 기본 콘텐츠의 참조가 모두 사라져도 같은 본문을 다시 참조하면 검색에 복귀한다.
+        QVERIFY(Store.Remove({2, 0}));
+        const auto Removed = volumeRows(Store, u"violet");
+        QVERIFY(Removed && Removed->empty());
+        QVERIFY(Store.Upsert({5, 0}, {10, 14}, Hash, std::nullopt));
+        const auto Restored = volumeRows(Store, u"violet");
+        QVERIFY(Restored);
+        QCOMPARE(*Restored, (std::vector<FileKey>{{5, 0}}));
+        const auto Filtered = Store.Search(u"violet", [](const CatalogFile& File) { return File.key_.low_ == 5; });
+        QVERIFY(Filtered);
+        QCOMPARE(Filtered->ExactCount().value_or(0), uint64_t(1));
+    }
+
+    void contentWordBoundary()
+    {
+        using namespace hc::index;
+        using namespace content;
+        QTemporaryDir Folder;
+        QVERIFY(Folder.isValid());
+        VolumeOptions Options;
+        Options.commitSeconds_ = 0;
+        VolumeStore Store(Folder.path(), "vol-boundary", Options);
+        QVERIFY(Store.Open());
+        const QStringList Documents{"봉구메모", "메모봉구", "x봉구y", "x、보광！y", "x🙂봉구🙂y", "x (봉구) y",
+            "x  봉구y", "x봉구 y", "봉구", "x검은말y", "x𐄀봉구𐄀y", "abacus", "crab"};
+        for (qsizetype I = 0; I < Documents.size(); ++I) {
+            const auto Text = NormalizeText(Documents[I]);
+            QVERIFY(Store.Upsert({quint64(I + 1), 1}, {quint64(Text.size()), 1}, syntheticContentKey(Text), Text));
+            if (I == 4) QVERIFY(Store.RebuildBase());
+        }
+        const auto Check = [&](QStringView Query, ContentBoundary Boundary, std::initializer_list<uint64_t> Expected) {
+            const auto Search = Store.Search(Query, {}, {}, nullptr, Boundary);
+            QVERIFY(Search);
+            const auto Estimate = Search->Page(0, 0);
+            QVERIFY(Estimate && Estimate->approximate_);
+            const auto First = Search->Page(0, 1);
+            QVERIFY(First);
+            if (Expected.size()) {
+                QCOMPARE(First->rows_.size(), size_t(1));
+                QCOMPARE(First->rows_.front().low_, *Expected.begin());
+            } else QVERIFY(First->rows_.empty());
+            QCOMPARE(Search->ExactCount().value_or(UINT64_MAX), uint64_t(Expected.size()));
+            const auto All = Search->Page(0, UINT32_MAX);
+            QVERIFY(All && !All->approximate_);
+            std::vector<uint64_t> Keys;
+            for (const auto Key : All->rows_) Keys.push_back(Key.low_);
+            QCOMPARE(Keys, std::vector<uint64_t>(Expected));
+        };
+        Check(u"봉구", ContentBoundary::WordStart, {1, 6, 7, 9, 11});
+        Check(u"봉구", ContentBoundary::WordEnd, {2, 6, 8, 9, 11});
+        Check(u"ㅂㄱ", ContentBoundary::WordStart, {1, 4, 6, 7, 9, 11});
+        Check(u"ㅂ구", ContentBoundary::WordEnd, {2, 6, 8, 9, 11});
+        Check(u"검은말", ContentBoundary::WordStart, {});
+        Check(u"ab", ContentBoundary::WordStart, {12});
+        QVERIFY(Store.Commit());
+        Check(u"ㅂㄱ", ContentBoundary::WordEnd, {2, 4, 6, 8, 9, 11});
+        Check(u"ab", ContentBoundary::WordEnd, {13});
+        QCOMPARE(Store.Search(u"봉구")->ExactCount().value_or(0), uint64_t(9));
+
+        using namespace content::bench;
+        const auto Start = Oracle({"ㅂㄱ", "ab"}, Documents, ContentBoundary::WordStart);
+        const auto End = Oracle({"ㅂㄱ", "ab"}, Documents, ContentBoundary::WordEnd);
+        QCOMPARE(Start, (Answers{{1, 4, 6, 7, 9, 11}, {12}}));
+        QCOMPARE(End, (Answers{{2, 4, 6, 8, 9, 11}, {13}}));
+    }
+
+    void contentBatchRanks()
+    {
+        using namespace hc::index;
+        using namespace content;
+        QTemporaryDir Folder;
+        QVERIFY(Folder.isValid());
+        VolumeOptions Options;
+        Options.commitSeconds_ = 0;
+        VolumeStore Store(Folder.path(), "vol-ranks", Options);
+        QVERIFY(Store.Open());
+        const auto Rank = [](FileKey Key) -> quint64 { return Key.low_ == 1 ? UINT64_MAX : 2 - Key.low_ % 3; };
+        const ContentOrder Order = [&](FileKey A, FileKey B) { return std::pair(Rank(A), A) < std::pair(Rank(B), B); };
+        const auto Check = [&] {
+            unsigned Calls = 0;
+            const ContentRanks Ranks = [&](std::span<const FileKey> Files, std::span<quint64> Output) {
+                ++Calls;
+                if (Files.size() != Output.size()) return false;
+                std::transform(Files.begin(), Files.end(), Output.begin(), Rank);
+                return true;
+            };
+            constexpr auto Boundary = ContentBoundary::WordStart;
+            const auto A = Store.Search(u"amber rabbit", {}, Order, nullptr, Boundary);
+            const auto B = Store.Search(u"amber rabbit", {}, [](FileKey, FileKey) { return false; }, nullptr, Boundary, Ranks);
+            QVERIFY(A && B);
+            QCOMPARE(Calls, 1u);
+            const auto Estimate = B->Page(0, 0);
+            QVERIFY(Estimate && Estimate->approximate_);
+            for (const auto Offset : {0u, 1u}) {
+                const auto Before = A->Page(Offset, 2), After = B->Page(Offset, 2);
+                QVERIFY(Before && After);
+                QCOMPARE(After->rows_, Before->rows_);
+                QCOMPARE(After->approximate_, Before->approximate_);
+            }
+            const auto Before = A->Page(0, UINT32_MAX), After = B->Page(0, UINT32_MAX);
+            QVERIFY(Before && After);
+            QCOMPARE(After->rows_, Before->rows_);
+            QCOMPARE(B->ExactCount(), A->ExactCount());
+        };
+        const auto Add = [&](FileKey Key, const QString& Text) {
+            return Store.Upsert(Key, {quint64(Text.size()), 1}, syntheticContentKey(Text), Text);
+        };
+        QVERIFY(Add({8, 4}, "amber rabbit trail"));
+        QVERIFY(Add({1, 9}, "amber rabbit trail"));
+        QVERIFY(Add({4, 1}, "midamber rabbit trail"));
+        QVERIFY(Store.RebuildBase());
+        Check();
+        QVERIFY(Add({2, 3}, "amber rabbit fresh"));
+        QVERIFY(Add({5, 4}, "amber rabbit trail"));
+        Check();
+        QVERIFY(Store.Commit());
+        Check();
+        QVERIFY(Store.RebuildBase());
+        Check();
+
+        unsigned Calls = 0;
+        std::atomic_bool Cancel = false;
+        const ContentRanks Reject = [&](auto, auto) { ++Calls; return false; };
+        QVERIFY(!Store.Search(u"amber rabbit", {}, {}, &Cancel, ContentBoundary::None, Reject));
+        QCOMPARE(Calls, 1u);
+        const ContentRanks Stop = [&](auto, auto) { ++Calls; Cancel.store(true); return true; };
+        QVERIFY(!Store.Search(u"amber rabbit", {}, {}, &Cancel, ContentBoundary::None, Stop));
+        QCOMPARE(Calls, 2u);
+        QVERIFY(!Store.Search(u"amber rabbit", {}, {}, &Cancel, ContentBoundary::None, Reject));
+        QCOMPARE(Calls, 2u);
+    }
+
+    void contentCatalogBuildBudget()
+    {
+        using namespace hc::index;
+        using namespace content;
+        QTemporaryDir Folder;
+        QVERIFY(Folder.isValid());
+        VolumeOptions Options;
+        Options.commitSeconds_ = 0;
+        Options.updateBytes_ = 8192;
+        const auto Removed = syntheticContentKey(QStringLiteral("budget marker 2"));
+        uint64_t Generation = 0, Postings = 0, CatalogBytes = 0;
+        {
+            VolumeStore Store(Folder.path(), "vol-budget", Options);
+            QVERIFY(Store.Open());
+            for (uint64_t I = 1; I <= 60; ++I) {
+                const auto Text = QStringLiteral("budget marker %1").arg(I);
+                QVERIFY(Store.Upsert({I, 1}, {20, 1}, syntheticContentKey(Text), Text));
+            }
+            QVERIFY(Store.Stats().generation_ >= 2);
+            QCOMPARE(Store.Stats().basePostings_, uint64_t(0));
+            QVERIFY(Store.Remove({2, 1}));
+            QVERIFY(Store.Relocate({3, 1}, {20, 2}));
+            QVERIFY(Store.Commit(ContentCursor{9, 60}));
+            const auto BeforeCheckpoint = Store.Stats().generation_;
+            for (uint64_t I = 61; Store.Stats().generation_ == BeforeCheckpoint && I < 200; ++I)
+                QVERIFY(Store.Upsert({I, 1}, {0, 0}, {}, {}, {DocState::Excluded}));
+            const auto Stats = Store.Stats();
+            QCOMPARE(Stats.generation_, BeforeCheckpoint + 1);
+            Generation = Stats.generation_;
+            Postings = Stats.deltaPostings_;
+            CatalogBytes = Stats.baseBytes_;
+            QVERIFY(Postings);
+            QVERIFY(CatalogBytes);
+            QCOMPARE(Stats.catalog_.contents_, uint64_t(59));
+            const auto Rows = volumeRows(Store, u"budget marker");
+            QVERIFY(Rows);
+            QCOMPARE(Rows->size(), size_t(59));
+            QVERIFY(std::find(Rows->begin(), Rows->end(), FileKey{2, 1}) == Rows->end());
+        }
+        {
+            VolumeStore Resumed(Folder.path(), "vol-budget", Options);
+            QVERIFY(Resumed.Open());
+            QCOMPARE(Resumed.Cursor().usn_, uint64_t(60));
+            QCOMPARE(Resumed.Stats().generation_, Generation);
+            QCOMPARE(Resumed.Stats().baseBytes_, CatalogBytes);
+            QCOMPARE(Resumed.Stats().deltaPostings_, Postings);
+            QCOMPARE(Resumed.Stats().catalog_.contents_, uint64_t(59));
+            QVERIFY(Resumed.HasContent(syntheticContentKey(QStringLiteral("budget marker 30"))));
+            QVERIFY(Resumed.Upsert({500, 1}, {20, 3}, Removed, std::nullopt));
+            const auto Rows = volumeRows(Resumed, u"budget marker");
+            QVERIFY(Rows);
+            QCOMPARE(Rows->size(), size_t(60));
+            QVERIFY(std::find(Rows->begin(), Rows->end(), FileKey{500, 1}) != Rows->end());
+            QVERIFY(Resumed.Remove({500, 1}));
+            QVERIFY(Resumed.RebuildBase());
+            QCOMPARE(Resumed.Stats().generation_, Generation + 1);
+            QVERIFY(Resumed.Stats().basePostings_);
+            QVERIFY(!Resumed.Stats().deltaPostings_);
+        }
+        VolumeStore Published(Folder.path(), "vol-budget", Options);
+        QVERIFY(Published.Open());
+        QCOMPARE(Published.Cursor().usn_, uint64_t(60));
+        QVERIFY(!Published.HasContent(Removed));
+        const auto Rows = volumeRows(Published, u"budget marker");
+        QVERIFY(Rows);
+        QCOMPARE(Rows->size(), size_t(59));
+    }
+
+    void contentPagedVerification()
+    {
+        using namespace hc::index;
+        using namespace content;
+        QTemporaryDir Folder;
+        QVERIFY(Folder.isValid());
+        VolumeOptions Options;
+        Options.commitSeconds_ = 0;
+        VolumeStore Store(Folder.path(), "vol-paged", Options);
+        QVERIFY(Store.Open());
+        std::vector<FileKey> Expected;
+        for (uint64_t I = 1; I <= 96; ++I) {
+            const QString Text = I % 3 ? QStringLiteral("include modular example") : QStringLiteral("preinclude modular example");
+            QVERIFY(Store.Upsert({I, 1}, {24, 1}, syntheticContentKey(Text), Text));
+            if (I % 3) Expected.push_back({I, 1});
+            if (I == 32) QVERIFY(Store.RebuildBase());
+        }
+        const auto Search = Store.Search(u"include", {}, {}, nullptr, ContentBoundary::WordStart);
+        QVERIFY(Search);
+        const auto Estimate = Search->Page(0, 0);
+        QVERIFY(Estimate && Estimate->approximate_ && Estimate->count_ == 96);
+        const auto Check = [&](size_t Offset, uint32_t Limit) {
+            const auto Page = Search->Page(Offset, Limit);
+            QVERIFY(Page);
+            const auto Start = std::min(Offset, Expected.size());
+            const auto End = Start + std::min<size_t>(Limit, Expected.size() - Start);
+            QCOMPARE(Page->rows_, (std::vector<FileKey>(Expected.begin() + Start, Expected.begin() + End)));
+        };
+        Check(0, 7);
+        Check(12, 9);
+        Check(3, 4);
+        std::optional<uint64_t> Count;
+        auto Exact = Search->CountAsync({}, [&](auto Total) { Count = Total; });
+        Check(40, 18);
+        Check(100, 9);
+        Exact.get();
+        QCOMPARE(Count, std::optional<uint64_t>(Expected.size()));
+        const auto Final = Search->Page(0, 0);
+        QVERIFY(Final && !Final->approximate_ && Final->count_ == Expected.size());
+        std::atomic_bool Cancel = true;
+        QVERIFY(!Search->Page(0, 4, &Cancel));
+        QVERIFY(!Search->ExactCount(&Cancel));
+        Cancel = false;
+        QCOMPARE(Search->ExactCount(&Cancel), Count);
+    }
+
+    void contentFileLookup()
+    {
+        using namespace hc::index;
+        using namespace content;
+        QTemporaryDir Folder;
+        QVERIFY(Folder.isValid());
+        VolumeOptions Options;
+        Options.commitSeconds_ = 0;
+        const QString Old = "lookup original", New = "lookup changed";
+        const auto OldKey = syntheticContentKey(Old), NewKey = syntheticContentKey(New);
+        constexpr FileKey File{7, 1}, Removed{9, 1}, Excluded{11, 1};
+        constexpr FileMeta Initial{14, 4, 1, 2}, Updated{14, 5, 1, 3};
+        constexpr DocStatus Truncated{DocState::Truncated, 2};
+        const auto Check = [&](const VolumeStore& Store, FileKey Ref, const FileMeta& Meta, const ContentKey& Key, DocStatus Status) {
+            const auto Found = Store.File(Ref);
+            QVERIFY(Found);
+            QCOMPARE(Found->meta_, Meta);
+            QCOMPARE(Found->content_, std::optional(Key));
+            QCOMPARE(Found->status_, Status);
+        };
+        {
+            VolumeStore Store(Folder.path(), "vol-lookup", Options);
+            QVERIFY(!Store.File(File));
+            QVERIFY(Store.Open());
+            QVERIFY(Store.Upsert(File, Initial, OldKey, Old));
+            QVERIFY(Store.Upsert(Removed, Initial, OldKey, std::nullopt));
+            QVERIFY(Store.RebuildBase());
+            Check(Store, File, Initial, OldKey, {});
+            Check(Store, Removed, Initial, OldKey, {});
+            QVERIFY(Store.Upsert(File, Updated, NewKey, New, Truncated));
+            QVERIFY(Store.Remove(Removed));
+            QVERIFY(Store.Upsert(Excluded, Updated, NewKey, std::nullopt, {DocState::Excluded}));
+            Check(Store, File, Updated, NewKey, Truncated);
+            QVERIFY(!Store.File(Removed));
+            const auto NoBody = Store.File(Excluded);
+            QVERIFY(NoBody && !NoBody->content_ && NoBody->status_.state_ == DocState::Excluded);
+            QVERIFY(Store.Commit());
+            Check(Store, File, Updated, NewKey, Truncated);
+            QVERIFY(!Store.File(Removed));
+            QVERIFY(Store.RebuildBase());
+            Check(Store, File, Updated, NewKey, Truncated);
+        }
+        VolumeStore Reopened(Folder.path(), "vol-lookup", Options);
+        QVERIFY(Reopened.Open());
+        Check(Reopened, File, Updated, NewKey, Truncated);
+        QVERIFY(!Reopened.File(Removed));
+    }
+
+    void contentParallelUpsert()
+    {
+        using namespace hc::index;
+        using namespace content;
+        QTemporaryDir Folder;
+        QVERIFY(Folder.isValid());
+        VolumeOptions Options;
+        Options.commitSeconds_ = 0;
+        Options.updateBytes_ = 16 * 1024;
+        VolumeStore Store(Folder.path(), "vol-parallel", Options);
+        QVERIFY(Store.Open());
+        const QString Text = "shared cooperative sample";
+        const auto Hash = syntheticContentKey(Text);
+        std::barrier<> Start(4);
+        std::array<std::future<bool>, 4> Workers;
+        for (size_t Worker = 0; Worker < Workers.size(); ++Worker) {
+            Workers[Worker] = std::async(std::launch::async, [&, Worker] {
+                Start.arrive_and_wait();
+                for (uint64_t I = 1; I <= 32; ++I)
+                    if (!Store.Upsert({Worker * 32 + I, 1}, {24, I}, Hash, Text)) return false;
+                return true;
+            });
+        }
+        for (auto& Worker : Workers) QVERIFY(Worker.get());
+        QVERIFY(Store.RebuildBase());
+        const auto Rows = volumeRows(Store, u"cooperative");
+        QVERIFY(Rows);
+        QCOMPARE(Rows->size(), size_t(128));
+        for (size_t I = 0; I < Rows->size(); ++I) QCOMPARE((*Rows)[I], (FileKey{I + 1, 1}));
+        QCOMPARE(Store.Stats().catalog_.contents_, uint64_t(1));
+    }
+
+    void contentCrashRecovery()
+    {
+        using namespace hc::index;
+        using namespace content;
+        const auto Stage = qEnvironmentVariable("HC_CONTENT_TEST_CRASH_STAGE");
+        const auto ChildFolder = qEnvironmentVariable("HC_CONTENT_TEST_FOLDER");
+        VolumeOptions Options;
+        Options.commitSeconds_ = 0;
+        Options.buildRows_ = 256;
+        const QString Original = "durable violet", Updated = "uncommitted orange";
+        const auto A = syntheticContentKey(Original), B = syntheticContentKey(Updated);
+        if (!Stage.isEmpty()) {
+            VolumeStore Child(ChildFolder, "vol-crash", Options);
+            QVERIFY(Child.Open());
+            Child.SetCommitObserver([&](CommitStage At) {
+                const bool Hit = (Stage == "header" && At == CommitStage::HeaderWritten)
+                    || (Stage == "base" && At == CommitStage::BaseWritten)
+                    || (Stage == "run" && At == CommitStage::RunWritten);
+                if (!Hit) return;
+                QFile Marker(QDir(ChildFolder).filePath("ready"));
+                if (!Marker.open(QIODevice::WriteOnly) || Marker.write("1") != 1 || !Marker.flush()) return;
+                Marker.close();
+                Sleep(INFINITE);
+            });
+            if (Stage == "header") {
+                QVERIFY(Child.Upsert({1, 1}, {35, 46}, B, Updated));
+                Child.Commit(ContentCursor{5, 101});
+            } else if (Stage == "base") {
+                Child.RebuildBase();
+            } else {
+                Child.FoldIfNeeded({UINT64_MAX, 0, false});
+            }
+            QFAIL("The configured writer injection did not run");
+        }
+
+        QTemporaryDir Folder;
+        QVERIFY(Folder.isValid());
+        const auto Journal = Folder.filePath("vol-crash.hccj");
+        qint64 CommittedSize = 0;
+        {
+            VolumeStore Store(Folder.path(), "vol-crash", Options);
+            QVERIFY(Store.Open());
+            QVERIFY(Store.Upsert({1, 1}, {34, 45}, A, Original));
+            for (uint64_t I = 10; I < 310; ++I) {
+                const auto Text = QStringLiteral("stable canopy marker %1").arg(I);
+                QVERIFY(Store.Upsert({I, 1}, {23, 42}, syntheticContentKey(Text), Text));
+            }
+            QVERIFY(Store.Commit(ContentCursor{5, 100}));
+            QVERIFY(Store.RebuildBase());
+            CommittedSize = QFileInfo(Journal).size();
+            QCOMPARE(CommittedSize, qint64(format::RecordAlignment));
+        }
+        QFile Torn(Journal);
+        QVERIFY(Torn.open(QIODevice::Append));
+        QCOMPARE(Torn.write("partial-tail"), 12);
+        Torn.close();
+        {
+            VolumeStore Store(Folder.path(), "vol-crash", Options);
+            QVERIFY(Store.Open());
+            QCOMPARE(QFileInfo(Journal).size(), CommittedSize);
+        }
+        for (const auto& Injection : {"header", "base", "run"}) {
+            const bool Run = QByteArrayView(Injection) == "run";
+            if (Run) {
+                VolumeStore Store(Folder.path(), "vol-crash", Options);
+                QVERIFY(Store.Open());
+                for (uint64_t I = 1; I <= 3; ++I) {
+                    const auto Text = QStringLiteral("journal sparrow %1").arg(I);
+                    QVERIFY(Store.Upsert({I + 500, 1}, {23, 42}, syntheticContentKey(Text), Text));
+                    QVERIFY(Store.Commit(ContentCursor{5, 100 + I}));
+                }
+            }
+            const auto Marker = Folder.filePath("ready");
+            if (QFileInfo::exists(Marker)) QVERIFY(QFile::remove(Marker));
+            QProcess Process;
+            auto Env = QProcessEnvironment::systemEnvironment();
+            Env.insert("HC_CONTENT_TEST_CRASH_STAGE", Injection);
+            Env.insert("HC_CONTENT_TEST_FOLDER", Folder.path());
+            Process.setProcessEnvironment(Env);
+            Process.start(QCoreApplication::applicationFilePath(), {"contentCrashRecovery"});
+            QVERIFY(Process.waitForStarted(1000));
+            QTRY_VERIFY_WITH_TIMEOUT(QFileInfo(Marker).size() == 1, 1500);
+            Process.kill();
+            QVERIFY(Process.waitForFinished(1000));
+            QCOMPARE(Process.exitStatus(), QProcess::CrashExit);
+            if (Run) QCOMPARE(QDir(Folder.path()).entryList({"vol-crash-c*.hcci"}, QDir::Files).size(), 2);
+            VolumeStore Recovered(Folder.path(), "vol-crash", Options);
+            QVERIFY(Recovered.Open());
+            QCOMPARE(Recovered.Stats().generation_, uint64_t(1));
+            QCOMPARE(Recovered.Cursor().usn_, uint64_t(Run ? 103 : 100));
+            const auto Old = volumeRows(Recovered, u"violet"), New = volumeRows(Recovered, u"orange");
+            QVERIFY(Old && New);
+            QCOMPARE(Old->size(), size_t(1));
+            QCOMPARE(New->size(), size_t(0));
+            QVERIFY(!QFileInfo::exists(Folder.filePath("vol-crash-c2.hcci")));
+            QCOMPARE(QDir(Folder.path()).entryList({"vol-crash-c*.hcci"}, QDir::Files).size(), 1);
+            if (Run) {
+                const auto Saved = volumeRows(Recovered, u"journal sparrow");
+                QVERIFY(Saved);
+                QCOMPARE(Saved->size(), size_t(3));
+                QCOMPARE(Recovered.Stats().runBytes_, uint64_t(0));
+            }
+        }
+    }
+
+    void contentFoldPolicy()
+    {
+        using namespace hc::index;
+        using namespace content;
+        VolumeStats Sample;
+        Sample.baseBytes_ = 1000;
+        Sample.basePostings_ = 1000;
+        Sample.deltaPostings_ = 19;
+        Sample.activeRecordBytes_ = 100;
+        Sample.journalBytes_ = 164;
+        Sample.deltaRecords_ = 1;
+        Sample.lastBaseFoldSeconds_ = 1000;
+        Sample.compactBytesWritten_ = 1000;
+        const auto At11 = Sample.lastBaseFoldSeconds_ + 11 * 3600;
+        const auto At12 = Sample.lastBaseFoldSeconds_ + 12 * 3600;
+        const auto At13 = Sample.lastBaseFoldSeconds_ + 13 * 3600;
+        QCOMPARE(ChooseContentFold(Sample, {2000, 600, true, At13}), FoldAction::None);
+        Sample.deltaPostings_ = 20;
+        Sample.compactBytesWritten_ = 999;
+        QCOMPARE(ChooseContentFold(Sample, {2000, 600, true, At13}), FoldAction::None);
+        Sample.compactBytesWritten_ = 1000;
+        QCOMPARE(ChooseContentFold(Sample, {2000, 600, false, At13}), FoldAction::None);
+        QCOMPARE(ChooseContentFold(Sample, {2000, 599, true, At13}), FoldAction::None);
+        QCOMPARE(ChooseContentFold(Sample, {2000, 600, true, At11}), FoldAction::None);
+        QCOMPARE(ChooseContentFold(Sample, {2000, 600, true, At12 - 1}), FoldAction::None);
+        QCOMPARE(ChooseContentFold(Sample, {1209, 600, true, At12}), FoldAction::DeferredSpace);
+        QCOMPARE(ChooseContentFold(Sample, {1210, 600, true, At12}), FoldAction::MergeBase);
+        Sample.deltaPostings_ = 21;
+        QCOMPARE(ChooseContentFold(Sample, {1210, 600, true, At13}), FoldAction::MergeBase);
+        Sample.deltaPostings_ = 99;
+        QCOMPARE(ChooseContentFold(Sample, {1210, 600, true, At11}), FoldAction::None);
+        Sample.deltaPostings_ = 100;
+        QCOMPARE(ChooseContentFold(Sample, {1210, 0, false, At11}), FoldAction::MergeBase);
+        Sample.basePostings_ = 1'250'000'000;
+        for (const auto Files : {1, 2008}) {
+            Sample.deltaPostings_ = uint64_t(Files) * 2000;
+            QCOMPARE(ChooseContentFold(Sample, {2000, 600, true, At13}), FoldAction::None);
+        }
+        Sample.deltaRecords_ = 10;
+        Sample.nextCompactBytes_ = 100;
+        QCOMPARE(ChooseContentFold(Sample, {2000, 600, true, At13}), FoldAction::CompactJournal);
+        Sample.deltaRecords_ = 1;
+        Sample.nextCompactBytes_ = 0;
+        Sample.liveJournalBytes_ = 164;
+        Sample.journalBytes_ = JournalReclaimMinimum + 164;
+        QCOMPARE(ChooseContentFold(Sample, {2000, 600, true, At13}), FoldAction::RewriteJournal);
+        Sample.journalBytes_ = 164;
+        QCOMPARE(ChooseContentFold(Sample, {2000, 600, true, At13}), FoldAction::None);
+
+        QTemporaryDir Folder;
+        QVERIFY(Folder.isValid());
+        VolumeOptions Options;
+        Options.commitSeconds_ = 0;
+        VolumeStore Store(Folder.path(), "vol-fold", Options);
+        QVERIFY(Store.Open());
+        for (uint64_t I = 1; I <= 40; ++I) {
+            const auto Text = QStringLiteral("river sample wave %1").arg(I);
+            QVERIFY(Store.Upsert({I, 1}, {20, 1}, syntheticContentKey(Text), Text));
+        }
+        QVERIFY(Store.RebuildBase());
+        for (uint64_t I = 1; I <= 10; ++I) {
+            const auto Text = QStringLiteral("river changed shore %1").arg(I);
+            QVERIFY(Store.Upsert({I, 1}, {20, 2}, syntheticContentKey(Text), Text));
+        }
+        QVERIFY(Store.Commit());
+        QCOMPARE(Store.FoldIfNeeded({0, 0, true}), FoldAction::DeferredSpace);
+        QVERIFY(Store.Stats().foldDeferredForSpace_);
+        QCOMPARE(Store.Stats().generation_, uint64_t(1));
+        std::atomic_bool Cancel = false;
+        Store.SetCommitObserver([&](CommitStage Stage) {
+            if (Stage == CommitStage::BaseWritten) Cancel.store(true);
+        });
+        QCOMPARE(Store.FoldIfNeeded({UINT64_MAX, 0, true}, &Cancel), FoldAction::None);
+        QVERIFY(Cancel.load());
+        QCOMPARE(Store.Stats().generation_, uint64_t(1));
+        QVERIFY(!QFileInfo::exists(Folder.filePath("vol-fold-c2.hcci")));
+
+        const auto Held = Store.Search(u"river");
+        QVERIFY(Held);
+        std::promise<void> Reached, Release;
+        const auto Gate = Release.get_future().share();
+        auto Ready = Reached.get_future();
+        Store.SetCommitObserver([&](CommitStage Stage) {
+            if (Stage == CommitStage::BaseWritten) {
+                Reached.set_value();
+                Gate.wait();
+            }
+        });
+        auto Job = std::async(std::launch::async, [&] { return Store.FoldIfNeeded({UINT64_MAX, 0, true}); });
+        auto OpenGate = qScopeGuard([&] { Release.set_value(); });
+        QCOMPARE(Ready.wait_for(std::chrono::seconds(3)), std::future_status::ready);
+        QCOMPARE(Held->ExactCount().value_or(0), uint64_t(40));
+        Release.set_value();
+        OpenGate.dismiss();
+        QCOMPARE(Job.get(), FoldAction::MergeBase);
+        QCOMPARE(Store.Stats().generation_, uint64_t(2));
+        QCOMPARE(Store.Stats().journalBytes_, uint64_t(format::RecordAlignment));
+        QVERIFY(!Store.Stats().foldDeferredForSpace_);
+        const auto After = volumeRows(Store, u"changed shore");
+        QVERIFY(After);
+        QCOMPARE(After->size(), size_t(10));
+    }
+
+    void contentFoldTimeSurvivesRestart()
+    {
+        using namespace hc::index::content;
+        QTemporaryDir Folder;
+        QVERIFY(Folder.isValid());
+        VolumeOptions Options;
+        Options.commitSeconds_ = 0;
+        uint64_t Published = 0;
+        {
+            VolumeStore Store(Folder.path(), "vol-fold-time", Options);
+            QVERIFY(Store.Open());
+            for (uint64_t I = 1; I <= 25; ++I) {
+                const auto Text = QStringLiteral("checkpoint sample %1").arg(I);
+                QVERIFY(Store.Upsert({I, 1}, {20, 1}, syntheticContentKey(Text), Text));
+            }
+            QVERIFY(Store.RebuildBase());
+            Published = Store.Stats().lastBaseFoldSeconds_;
+            QVERIFY(Published > 0);
+            const QString Changed = "checkpoint changed";
+            QVERIFY(Store.Upsert({1, 1}, {20, 2}, syntheticContentKey(Changed), Changed));
+            QVERIFY(Store.Commit());
+        }
+        VolumeStore Reopened(Folder.path(), "vol-fold-time", Options);
+        QVERIFY(Reopened.Open());
+        QCOMPARE(Reopened.Stats().lastBaseFoldSeconds_, Published);
+        QCOMPARE(Reopened.FoldIfNeeded({UINT64_MAX, 600, true, Published + 11 * 3600}), FoldAction::None);
+        QCOMPARE(Reopened.FoldIfNeeded({UINT64_MAX, 600, true, Published + 13 * 3600}), FoldAction::None);
+    }
+
+    void contentJournalRunSelection()
+    {
+        using namespace hc::index::content;
+        constexpr uint64_t KiB = 1024, MiB = 1024 * KiB;
+        const std::array Mixed{
+            JournalRunCost{40 * MiB, 38 * MiB}, JournalRunCost{12 * KiB, 12 * KiB},
+            JournalRunCost{16 * KiB, 16 * KiB}, JournalRunCost{24 * KiB, 24 * KiB}
+        };
+        const auto Selected = ChooseJournalCompaction(Mixed);
+        QVERIFY(Selected);
+        QCOMPARE(Selected->first_, 1u);
+        QCOMPARE(Selected->count_, 3u);
+        QCOMPARE(Selected->weight_, 52 * KiB);
+        QCOMPARE(Selected->bytes_, 52 * KiB);
+        const std::array Sealed{Mixed[0], Mixed[0], Mixed[0]};
+        QVERIFY(!ChooseJournalCompaction(Sealed));
+        std::vector<JournalRunCost> Full;
+        for (uint32_t I = 0; I < JournalRunLimit - 1; ++I)
+            Full.push_back(I % 2 ? Mixed.front() : Mixed.back());
+        QVERIFY(!ChooseJournalCompaction(Full));
+        Full[Full.size() - 2] = Mixed.front();
+        Full.back() = Mixed.back();
+        Full.push_back(Mixed[1]);
+        const auto ForRoom = ChooseJournalCompaction(Full);
+        QVERIFY(ForRoom);
+        QCOMPARE(ForRoom->first_, JournalRunLimit - 2);
+        QCOMPARE(ForRoom->count_, 2u);
+    }
+
+    void contentJournalCompact()
+    {
+        using namespace hc::index;
+        using namespace content;
+        QTemporaryDir Folder;
+        QVERIFY(Folder.isValid());
+        VolumeOptions Options;
+        Options.commitSeconds_ = 0;
+        uint64_t Active = 0, RunBytes = 0;
+        {
+            VolumeStore Store(Folder.path(), "vol-journal", Options);
+            QVERIFY(Store.Open());
+            for (uint64_t I = 1; I <= 300; ++I) {
+                const auto Text = QStringLiteral("marigold painted horizon lantern %1").arg(I);
+                QVERIFY(Store.Upsert({I, 1}, {24, 1}, syntheticContentKey(Text), Text));
+            }
+            QVERIFY(Store.RebuildBase());
+            for (uint64_t I = 1; I <= 10; ++I) {
+                const auto Text = QStringLiteral("purple twig %1").arg(I);
+                QVERIFY(Store.Upsert({I, 1}, {12, 2}, syntheticContentKey(Text), Text));
+                QVERIFY(Store.Commit(ContentCursor{11, I}));
+            }
+            const auto Before = Store.Stats();
+            QCOMPARE(Before.deltaRecords_, 10u);
+            const auto Old = Store.Search(u"purple twig");
+            QVERIFY(Old);
+            QVERIFY(Store.Remove({1, 1}));
+            QCOMPARE(Store.FoldIfNeeded({UINT64_MAX, 0, false}), FoldAction::CompactJournal);
+            const auto After = Store.Stats();
+            QCOMPARE(After.deltaRecords_, 8u);
+            QCOMPARE(After.generation_, uint64_t(1));
+            QVERIFY(After.runBytes_ > 0);
+            QCOMPARE(After.compactBytesWritten_, After.runBytes_);
+            QCOMPARE(After.journalBytes_, uint64_t(QFileInfo(Folder.filePath("vol-journal.hccj")).size()) + After.runBytes_);
+            QCOMPARE(Old->ExactCount().value_or(0), uint64_t(10));
+            QCOMPARE(Store.Search(u"purple twig")->ExactCount().value_or(0), uint64_t(9));
+            for (unsigned I = 0; I < 10 && Store.Stats().nextCompactBytes_; ++I)
+                QCOMPARE(Store.FoldIfNeeded({UINT64_MAX, 0, false}), FoldAction::CompactJournal);
+            QVERIFY(Store.Stats().deltaRecords_ < After.deltaRecords_);
+            QVERIFY(Store.Commit(ContentCursor{11, 11}));
+            const auto Key = syntheticContentKey(QStringLiteral("purple twig 1"));
+            QVERIFY(Store.Upsert({501, 1}, {12, 2}, Key, std::nullopt));
+            QVERIFY(Store.Commit(ContentCursor{11, 12}));
+            Active = Store.Stats().deltaRecords_;
+            RunBytes = Store.Stats().runBytes_;
+        }
+        VolumeStore Restored(Folder.path(), "vol-journal", Options);
+        QVERIFY(Restored.Open());
+        QCOMPARE(Restored.Cursor().usn_, uint64_t(12));
+        const auto Rows = volumeRows(Restored, u"purple twig");
+        QVERIFY(Rows);
+        QCOMPARE(Rows->size(), size_t(10));
+        QVERIFY(std::find(Rows->begin(), Rows->end(), FileKey{501, 1}) != Rows->end());
+        QVERIFY(std::find(Rows->begin(), Rows->end(), FileKey{1, 1}) == Rows->end());
+        QCOMPARE(uint64_t(Restored.Stats().deltaRecords_), Active);
+        QCOMPARE(Restored.Stats().runBytes_, RunBytes);
+        auto Snapshot = Restored.Search(u"purple twig");
+        QVERIFY(Snapshot);
+        QVERIFY(Restored.RebuildBase());
+        QVERIFY(QDir(Folder.path()).entryList({"vol-journal-c*.hcci"}, QDir::Files).size() > 1);
+        QCOMPARE(Snapshot->ExactCount().value_or(0), uint64_t(10));
+        Snapshot.reset();
+        QCOMPARE(QDir(Folder.path()).entryList({"vol-journal-c*.hcci"}, QDir::Files).size(), 1);
+    }
+
+    void contentJournalRunLimit()
+    {
+        using namespace hc::index;
+        using namespace content;
+        QTemporaryDir Folder;
+        QVERIFY(Folder.isValid());
+        VolumeOptions Options;
+        Options.commitSeconds_ = 0;
+        VolumeStore Store(Folder.path(), "vol-limit", Options);
+        QVERIFY(Store.Open());
+        QVERIFY(Store.RebuildBase());
+        constexpr uint32_t Count = JournalRunLimit + 15;
+        for (uint32_t I = 1; I <= Count; ++I) {
+            const auto Body = QStringLiteral("bounded journal write %1").arg(I);
+            QVERIFY(Store.Upsert({I, 1}, {20, 1}, syntheticContentKey(Body), Body));
+            QVERIFY(Store.Commit(ContentCursor{11, I}));
+            QVERIFY(Store.Stats().deltaRecords_ <= JournalRunLimit);
+        }
+        const auto Stats = Store.Stats();
+        QVERIFY(Stats.runBytes_);
+        QVERIFY(QDir(Folder.path()).entryList({"vol-limit-c*.hcci"}, QDir::Files).size() <= JournalRunLimit + 1);
+        const auto Rows = volumeRows(Store, u"bounded journal write");
+        QVERIFY(Rows);
+        QCOMPARE(Rows->size(), size_t(Count));
+    }
+
+    void contentJournalRunRecovery()
+    {
+        using namespace hc::index;
+        using namespace content;
+        for (const bool Rewritten : {false, true}) {
+            QTemporaryDir Folder;
+            QVERIFY(Folder.isValid());
+            VolumeOptions Options;
+            Options.commitSeconds_ = 0;
+            {
+                VolumeStore Store(Folder.path(), "vol-recover", Options);
+                QVERIFY(Store.Open());
+                for (uint64_t I = 1; I <= 80; ++I) {
+                    const auto Text = QStringLiteral("cedar branch fixture %1").arg(I);
+                    QVERIFY(Store.Upsert({I, 1}, {24, 1}, syntheticContentKey(Text), Text));
+                }
+                QVERIFY(Store.Commit(ContentCursor{10, 90}));
+                QVERIFY(Store.RebuildBase());
+                for (uint64_t I = 1; I <= 3; ++I) {
+                    const auto Text = QStringLiteral("yellow strand %1").arg(I);
+                    QVERIFY(Store.Upsert({80 + I, 1}, {18, 2}, syntheticContentKey(Text), Text));
+                    QVERIFY(Store.Commit(ContentCursor{10, 90 + I}));
+                }
+                QCOMPARE(Store.FoldIfNeeded({UINT64_MAX, 0, false}), FoldAction::CompactJournal);
+            }
+            QString RunPath;
+            {
+                ContentJournal Journal(Folder.filePath("vol-recover.hccj"));
+                const auto Records = Journal.Open();
+                QVERIFY(Records);
+                const auto Active = ActiveContentRecords(*Records);
+                QCOMPARE(Active.size(), size_t(1));
+                auto Record = (*Records)[Active[0]];
+                QVERIFY(Record.run_);
+                RunPath = Journal.RunPath(Record.run_->file_);
+                if (Rewritten) QVERIFY(Journal.Rewrite(std::span(&Record, 1)));
+            }
+            if (Rewritten) {
+                {
+                    VolumeStore Healthy(Folder.path(), "vol-recover", Options);
+                    QVERIFY(Healthy.Open());
+                    QCOMPARE(Healthy.Cursor().usn_, uint64_t(93));
+                    QCOMPARE(Healthy.Stats().deltaRecords_, 1u);
+                    QCOMPARE(Healthy.Stats().compactBytesWritten_, uint64_t(QFileInfo(RunPath).size()));
+                    const auto Hits = volumeRows(Healthy, u"yellow strand");
+                    QVERIFY(Hits);
+                    QCOMPARE(Hits->size(), size_t(3));
+                }
+                QFile Wrong(RunPath);
+                QVERIFY(Wrong.open(QIODevice::ReadWrite));
+                const auto Size = Wrong.size();
+                QCOMPARE(Wrong.write("X"), 1);
+                QCOMPARE(Wrong.size(), Size);
+            } else {
+                QVERIFY(QFile::remove(RunPath));
+            }
+            VolumeStore Recovered(Folder.path(), "vol-recover", Options);
+            QVERIFY(Recovered.Open());
+            QCOMPARE(Recovered.Cursor().usn_, uint64_t(Rewritten ? 0 : 93));
+            QCOMPARE(Recovered.Stats().runBytes_, uint64_t(0));
+            const auto Hits = volumeRows(Recovered, u"yellow strand");
+            QVERIFY(Hits);
+            QCOMPARE(Hits->size(), size_t(Rewritten ? 0 : 3));
+            QVERIFY(!QFileInfo::exists(RunPath));
+        }
+    }
+
+    void contentLegacyCompactReplay()
+    {
+        using namespace hc::index;
+        using namespace content;
+        QTemporaryDir Folder;
+        QVERIFY(Folder.isValid());
+        VolumeOptions Options;
+        Options.commitSeconds_ = 0;
+        {
+            VolumeStore Store(Folder.path(), "vol-legacy", Options);
+            QVERIFY(Store.Open());
+            QVERIFY(Store.RebuildBase());
+            const QString Text = "legacy yellow strand";
+            QVERIFY(Store.Upsert({1, 1}, {20, 1}, syntheticContentKey(Text), Text));
+            QVERIFY(Store.Commit(ContentCursor{9, 1}));
+        }
+        {
+            ContentJournal Journal(Folder.filePath("vol-legacy.hccj"));
+            const auto Records = Journal.Open();
+            QVERIFY(Records && Records->size() == 2);
+            const auto& Delta = Records->back();
+            const auto Payload = Delta.mapping_->Map(Delta.start_ + sizeof(Delta.header_), Delta.header_.payloadBytes_);
+            QVERIFY(Payload.owner_);
+            QVERIFY(Journal.Append(format::RecordKind::Compact, 1, {9, 1}, Payload.bytes_));
+        }
+        VolumeStore Restored(Folder.path(), "vol-legacy", Options);
+        QVERIFY(Restored.Open());
+        QCOMPARE(Restored.Stats().deltaRecords_, 1u);
+        QCOMPARE(Restored.Cursor().usn_, uint64_t(1));
+        const auto Hits = volumeRows(Restored, u"yellow strand");
+        QVERIFY(Hits);
+        QCOMPARE(*Hits, (std::vector<FileKey>{{1, 1}}));
+    }
+
+    // 본문 추출 파이프라인(P4): tstContentExtract.cpp
+    void contentSniff() { hc::index::tests::ContentSniff(); }
+    void contentExtractLegacy() { hc::index::tests::ContentExtractLegacy(); }
+    void contentExtractMalformed() { hc::index::tests::ContentExtractMalformed(); }
+    void contentWorkerCrash() { hc::index::tests::ContentWorkerCrash(); }
+    void contentTruncate() { hc::index::tests::ContentTruncate(); }
+    void contentWorkerToken() { hc::index::tests::ContentWorkerToken(); }
+    void contentExtractMeasure() { hc::index::tests::ContentExtractMeasure(); }
     void delayedSearchPage()
     {
         using namespace hc::index;
@@ -825,57 +2047,8 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(Count("문서"), 0, 10000);
     }
 
-    void contentRebuildAndSchemaUpgrade()
-    {
-        using namespace hc::index;
-        QTemporaryDir Source(QDir::current().filePath("hc-content-rebuild-XXXXXX")), Data;
-        QVERIFY(Source.isValid() && Data.isValid());
-        const auto Path = Data.filePath("content.db");
-        QVERIFY(hc::sqlite::Runtime::Load());
-        sqlite3* Legacy = nullptr;
-        QCOMPARE(sqlite3_open_v2(Path.toUtf8(), &Legacy, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, nullptr), SQLITE_OK);
-        QVERIFY(RegisterHangulTokenizer(Legacy));
-        QCOMPARE(sqlite3_exec(Legacy, "CREATE TABLE docs(id INTEGER PRIMARY KEY,path TEXT NOT NULL UNIQUE,mtime INTEGER NOT NULL,size INTEGER NOT NULL);"
-            "CREATE VIRTUAL TABLE terms USING fts5(body,tokenize='hcko1');", nullptr, nullptr, nullptr), SQLITE_OK);
-        QCOMPARE(sqlite3_close_v2(Legacy), SQLITE_OK);
-        QFile Text(Source.filePath("report.txt"));
-        QVERIFY(Text.open(QIODevice::WriteOnly)); Text.write("retained exact phrase"); Text.close();
-
-        auto Options = DefaultIndexerConfig()["content"].toObject();
-        Options["roots"] = QJsonArray{Source.path()};
-        ContentIndex Index(Data.path(), Options);
-        Index.Refresh();
-        QTRY_COMPARE_WITH_TIMEOUT(Index.Status()["state"].toString(), QString("ready"), 10000);
-        QVERIFY(!QFileInfo::exists(Path + ".build"));
-        const auto HasDocSize = [&](int Expected) {
-            sqlite3* Db = nullptr;
-            QCOMPARE(sqlite3_open_v2(Path.toUtf8(), &Db, SQLITE_OPEN_READONLY, nullptr), SQLITE_OK);
-            const auto Close = qScopeGuard([&] { sqlite3_close_v2(Db); });
-            sqlite3_stmt* Schema = nullptr;
-            QCOMPARE(sqlite3_prepare_v2(Db, "SELECT count(*) FROM sqlite_schema WHERE name='terms_docsize'", -1, &Schema, nullptr), SQLITE_OK);
-            const auto Finish = qScopeGuard([&] { sqlite3_finalize(Schema); });
-            QCOMPARE(sqlite3_step(Schema), SQLITE_ROW);
-            QCOMPARE(sqlite3_column_int(Schema, 0), Expected);
-        };
-        HasDocSize(1);
-        const std::atomic_bool Cancel{false};
-        const SearchRequest Query{"exact phrase", "content", Source.path(), 0, 10};
-        auto Original = Index.Search(Query, Cancel);
-        QVERIFY(Original && Original->total_ == 1);
-        Index.Refresh(true);
-        QTRY_VERIFY_WITH_TIMEOUT([&] {
-            const auto Page = Index.Search(Query, Cancel);
-            return Page && Page->total_ == 1 && Page->revision_ != Original->revision_;
-        }(), 10000);
-        HasDocSize(0);
-        QVERIFY(!QFileInfo::exists(Path + ".build"));
-        QVERIFY(Text.remove());
-        Index.Refresh();
-        QTRY_VERIFY_WITH_TIMEOUT([&] {
-            const auto Page = Index.Search(Query, Cancel);
-            return Page && Page->total_ == 0;
-        }(), 10000);
-    }
+    // v1(FTS5) 스키마 승격 시험을 hcko1 → v2 전환 시험으로 바꿨다(tstContentIndex.cpp).
+    void contentRebuildAndSchemaUpgrade() { hc::index::tests::ContentMigration(); }
 
     void contentScope()
     {
@@ -919,35 +2092,8 @@ private slots:
         QCOMPARE(Page->rows_.front().path_, Root.filePath("Selected/Inside/report.txt"));
     }
 
-    void contentLockingModes()
-    {
-        QVERIFY(hc::sqlite::Runtime::Load());
-        QTemporaryDir Data;
-        for (bool Exclusive : {false, true}) {
-            const auto Path = Data.filePath(Exclusive ? "exclusive.db" : "normal.db").toUtf8();
-            sqlite3* Writer = nullptr;
-            QCOMPARE(sqlite3_open(Path.constData(), &Writer), SQLITE_OK);
-            const auto Close = qScopeGuard([&] { sqlite3_close(Writer); });
-            const auto Run = [&](const char* Sql) { return sqlite3_exec(Writer, Sql, nullptr, nullptr, nullptr); };
-            QCOMPARE(Run(Exclusive ? "PRAGMA locking_mode=EXCLUSIVE" : "PRAGMA locking_mode=NORMAL"), SQLITE_OK);
-            QCOMPARE(Run("PRAGMA journal_mode=WAL;CREATE VIRTUAL TABLE terms USING fts5(body);INSERT INTO terms VALUES('needle');BEGIN IMMEDIATE;INSERT INTO terms VALUES('other');"), SQLITE_OK);
-            sqlite3* Readers[4]{};
-            const auto Release = qScopeGuard([&] { for (auto Db : Readers) if (Db) sqlite3_close(Db); });
-            QElapsedTimer Elapsed;
-            Elapsed.start();
-            int Success = 0;
-            for (auto& Db : Readers) {
-                QCOMPARE(sqlite3_open_v2(Path.constData(), &Db, SQLITE_OPEN_READONLY, nullptr), SQLITE_OK);
-                sqlite3_busy_timeout(Db, 25);
-                const int Rc = sqlite3_exec(Db, "SELECT count(*) FROM terms WHERE terms MATCH 'needle'", nullptr, nullptr, nullptr);
-                if (Rc == SQLITE_OK) ++Success;
-                else QCOMPARE(Rc, SQLITE_BUSY);
-            }
-            qInfo() << "WAL" << (Exclusive ? "exclusive" : "normal") << "readers" << Success << "elapsed-us" << Elapsed.nsecsElapsed() / 1000;
-            QCOMPARE(Success, Exclusive ? 0 : 4);
-            QCOMPARE(Run("ROLLBACK"), SQLITE_OK);
-        }
-    }
+    // v1의 SQLite 잠금 방식 비교 시험을 커밋·병합 중 동시 검색 시험으로 바꿨다(SQLite가 본문 경로에서 빠졌다).
+    void contentLockingModes() { hc::index::tests::ContentConcurrentSearch(); }
 
     void deltaRecovery()
     {
@@ -1180,7 +2326,28 @@ private slots:
         Index.Changed({First.rows_.front().path_});
         QTRY_COMPARE_WITH_TIMEOUT(Index.Search(Request, Cancel).value_or(SearchPage{}).total_, 1ull, 10000);
         QCOMPARE(Snapshot->Page(0, 1).rows_.front().path_, First.rows_.front().path_);
+        // v2: 근사 건수와 페이지 이어 받기(20만 행 초과)
+        hc::index::tests::ContentLargeSnapshot();
     }
+
+    // 본문 색인 v2 제품 전환(P6): tstContentIndex.cpp
+    void contentBuildResumeAfterMerge() { hc::index::tests::ContentBuildResumeAfterMerge(); }
+    void contentRelocateKeys() { hc::index::tests::ContentRelocateKeys(); }
+    void contentSharedBodies() { hc::index::tests::ContentSharedBodies(); }
+    void contentStatusCounts() { hc::index::tests::ContentStatusCounts(); }
+    void contentNameRebuildNoReads() { hc::index::tests::ContentNameRebuildNoReads(); }
+    void contentRestartReconcile() { hc::index::tests::ContentRestartReconcile(); }
+    void contentCrashRestart() { hc::index::tests::ContentCrashRestart(); }
+    void contentCrashChild() { hc::index::tests::ContentCrashChild(); }
+    void contentPageWire() { hc::index::tests::ContentPageWire(); }
+    void contentNameRanks() { hc::index::tests::ContentNameRanks(); }
+    void contentNameCandidates() { hc::index::tests::ContentNameCandidates(); }
+    void contentDataFiles() { hc::index::tests::ContentDataFiles(); }
+    void contentDefenderStatus() { hc::index::tests::ContentDefenderStatus(); }
+    void contentShadowMeasure() { hc::index::tests::ContentShadowMeasure(); }
+    void contentUpdateMeasure() { hc::index::tests::ContentUpdateMeasure(); }
+    void contentMemoryMeasure() { hc::index::tests::ContentMemoryMeasure(); }
+    void contentRankMeasure() { hc::index::tests::ContentRankMeasure(); }
 
     void sortedPagesAcrossRoots()
     {
