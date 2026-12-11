@@ -32,6 +32,16 @@ namespace hc::index
             if (Path.compare(Root, Qt::CaseInsensitive) == 0) return true;
             return Path.startsWith(Root.endsWith('/') ? Root : Root + '/', Qt::CaseInsensitive);
         }
+        // 변경 알림으로 깨운 읽기. 첫 알림 뒤 잠깐 모아, 저장 하나가 남기는 만들기·쓰기·닫기 기록을 한 번에 읽는다.
+        // 계속 바뀌는 볼륨에서는 읽기 사이를 WakeInterval만큼 띄운다. 변경을 적용할 때마다 VolumeView를 복사(분리)하므로
+        // 읽기 빈도는 활성 주기 읽기(refsActiveMs 250 ms)의 2.5배까지만 늘린다.
+        constexpr auto WakeGather = std::chrono::milliseconds(20);
+        constexpr auto WakeInterval = std::chrono::milliseconds(100);
+        // 쓰기·닫기에는 디렉터리 알림이 오지 않는다(실측: 만들기 알림만 오고, 연 채 쓰다 닫아도 크기·수정 시각 알림 없음 — NTFS·ReFS).
+        // 그래서 읽은 기록에서 쓰는 중(마지막 기록에 닫힘 없음)인 파일을 보면 OpenWindow 동안 주기 읽기를 OpenPoll로 당겨 닫힘 기록을
+        // 빨리 읽는다. 연 채 오래 쓰는 파일은 새 기록을 남기지 않으므로 OpenWindow가 지나면 놓는다(본문 쪽 상한 MaxPendingTime과 같다).
+        constexpr auto OpenPoll = std::chrono::milliseconds(100);
+        constexpr auto OpenWindow = std::chrono::milliseconds(2000);
     }
 
     void VolumeView::Apply(const QList<DeltaRecord>& Records)
@@ -266,21 +276,55 @@ namespace hc::index
         };
         DeltaFile Log(Prefix + ".hcj");
         ChangeJournal Journal(Root, service_, Tracking["ntfsWait"].toBool(), journalWakes_[Slot]);
+        // 대기 읽기를 못 하는 경로(일반 권한 전부, 서비스의 ReFS)는 루트를 재귀 감시해 알림이 오면 바로 읽는다. 진실의 원천은 계속
+        // 변경 기록이고 알림은 깨우기 신호로만 쓴다(경로를 색인에 넣지 않는다). 주기 읽기(refsActiveMs/refsIdleMs)는 놓친 알림의
+        // 안전망으로 남는다. 색인기가 스스로 쓰는 데이터·본문 색인 폴더와 제외 규칙에 걸린 알림으로는 깨지 않는다(자기 쓰기 고리).
+        // 감시 핸들은 Journal의 루트 핸들(volume_)과 같은 볼륨 루트 디렉터리이고 수명도 같다: 이 함수가 끝날 때(마운트 변경·오류·
+        // 멈춤) 닫는다. 그래서 볼륨 잠금·꺼내기를 막는 정도는 지금과 같다(이미 volume_가 열려 있다). 볼륨이 강제로 분리되면 걸어 둔
+        // 읽기가 실패로 끝나 바로 깨어나고, 이어지는 변경 기록 읽기 실패·VolumeId 재확인이 루프를 끝낸다.
+        const bool NotifyWake = Tracking["notifyWake"].toBool(true) && !Journal.WaitsForChanges();
+        QStringList NotifyExclude = Exclude;
+        if (content_) NotifyExclude.append(QDir::cleanPath(QDir::fromNativeSeparators(content_->Folder())));
+        std::unique_ptr<DirectoryWatch> Notify;
+        bool NotifyTried = false, Woken = false;
+        quint64 Wakes = 0, Polls = 0, IgnoredWakes = 0;
+        std::chrono::steady_clock::time_point LastRead{};
+        QHash<FileKey, std::chrono::steady_clock::time_point> Writing;   // 쓰는 중으로 본 파일 → 그 기록을 읽은 시각(OpenPoll)
         Checkpoint Point{};
         auto View = std::make_shared<VolumeView>();
         const auto FileSystem = QString::fromLatin1(QStorageInfo(Root).fileSystemType());
         bool Ready = false;
         qint64 BuildMs = 0;
+        QString Published;
         const auto Publish = [&](const QString& State, const QString& Reason = {}) {
             Ready = State == "ready";
+            Published = State;
             std::lock_guard Lock(mutex_);
             if (states_[Slot].toObject()["state"] != State) LogState(Data, config_["log"].toObject()["level"].toString(), Root, State, Reason);
             states_[Slot] = QJsonObject{{"root", Root}, {"volume", Guid}, {"state", State}, {"generation", qint64(Point.generation_)},
                 {"filesystem", FileSystem}, {"collector", View->base_ ? View->base_->Collector() : QString{}},
                 {"buildMs", BuildMs}, {"waitJournal", Journal.WaitsForChanges()}, {"pollMs", qint64(Delay.count())},
                 {"segmentBytes", View->base_ ? QFileInfo(File(Point.generation_)).size() : 0},
-                {"tracking", Point.cursor_.id_ ? "usn" : "directory"}, {"entries", View->base_ ? qint64(View->base_->Count()) - View->hidden_.size() + View->sorted_.size() : 0}};
+                {"tracking", Point.cursor_.id_ ? "usn" : "directory"}, {"entries", View->base_ ? qint64(View->base_->Count()) - View->hidden_.size() + View->sorted_.size() : 0},
+                // 알림 깨우기: notify = 감시가 걸려 있음, wakes = 알림으로 깨어 읽은 수, polls = 주기 읽기 수, ignoredWakes = 제외 경로만 바뀐 알림.
+                {"notify", Notify && Notify->Active()}, {"wakes", qint64(Wakes)}, {"polls", qint64(Polls)}, {"ignoredWakes", qint64(IgnoredWakes)}};
             volumes_[Slot] = State == "error" ? nullptr : View;
+        };
+        // 다음 주기 읽기(Delay)까지 기다린다. 제외되지 않은 변경 알림이 오면 참, 시간이 다 됐거나 멈춤·재구축 요청(journalWakes_)이면 거짓.
+        const auto WaitForJournal = [&] {
+            const auto Until = std::chrono::steady_clock::now() + Delay;
+            for (;;) {
+                const auto Remaining = std::chrono::ceil<std::chrono::milliseconds>(Until - std::chrono::steady_clock::now()).count();
+                if (Remaining <= 0) { ++Polls; return false; }
+                const HANDLE Events[]{journalWakes_[Slot], Notify ? Notify->Event() : nullptr};
+                const auto Result = WaitForMultipleObjects(Notify && Notify->Active() ? 2 : 1, Events, FALSE, DWORD(Remaining));
+                if (Result == WAIT_TIMEOUT) { ++Polls; return false; }
+                if (Result != WAIT_OBJECT_0 + 1) return false;
+                if (Notify->Changed()) { ++Wakes; return true; }
+                ++IgnoredWakes;
+                // 상태(Stats)의 셈을 바로 보이게 한다. 상태 문자열은 마지막으로 알린 것 그대로다.
+                Publish(Published);
+            }
         };
         if (Guid.isEmpty()) { Publish("error"); return; }
         auto Position = Journal.Position();
@@ -383,17 +427,29 @@ namespace hc::index
             }
             const auto Before = Point.cursor_.next_;
             QList<FileChange> Changes;
+            LastRead = std::chrono::steady_clock::now();
             if (!Journal.Read(Point.cursor_, Changes, Ready)) { Rebuild = true; RebuildReason = "journal-read"; continue; }
             QHash<FileKey, FileChange> Folded;
+            // 마지막 기록이 닫힘(USN_REASON_CLOSE)인 파일: 쓰기가 끝났으므로 본문 쪽이 바로 읽어도 된다. 닫힘 뒤에 다시 열려 쓰는
+            // 중이면(이어지는 기록에 닫힘이 없으면) 빠진다. USN 사유는 열린 동안 누적되므로 닫힘 기록이 그 세션의 사유를 모두 담는다.
+            QSet<FileKey> Closed;
             for (const auto& Change : Changes) {
                 auto& Item = Folded[Change.id_];
                 Item.id_ = Change.id_;
                 Item.attributes_ = Change.attributes_;
                 Item.reason_ |= Change.reason_;
+                if (Change.reason_ & USN_REASON_CLOSE) Closed.insert(Change.id_);
+                else Closed.remove(Change.id_);
             }
+            constexpr auto DataChanged = USN_REASON_DATA_OVERWRITE | USN_REASON_DATA_EXTEND | USN_REASON_DATA_TRUNCATION;
+            // 닫혔거나 지워진 파일은 놓고, 오래된 것은 버린다. 새로 쓰는 중인 파일은 아래에서 색인 대상일 때만 넣는다.
+            Writing.removeIf([&](const auto& Entry) {
+                const auto Folding = Folded.constFind(Entry.key());
+                return Entry.value() + OpenWindow <= LastRead
+                    || (Folding != Folded.cend() && (Closed.contains(Entry.key()) || (Folding->reason_ & USN_REASON_FILE_DELETE)));
+            });
             QList<DeltaRecord> Delta, Structural;
             QList<ContentKeyChange> ContentKeys;
-            constexpr auto DataChanged = USN_REASON_DATA_OVERWRITE | USN_REASON_DATA_EXTEND | USN_REASON_DATA_TRUNCATION;
             constexpr auto KnownMetadataReasons = DataChanged | USN_REASON_BASIC_INFO_CHANGE | USN_REASON_CLOSE;
             bool HaveStructuralChange = false;
             for (const auto& Change : std::as_const(Folded)) {
@@ -407,6 +463,8 @@ namespace hc::index
                 if (Current && (!Within(Current->path_, Root) || !Current->path_.compare(Root, Qt::CaseInsensitive)
                     || Filter.Excludes(Current->path_, QFileInfo(Current->path_).fileName(), Current->attributes_, true))) Current.reset();
                 if (!Current && !Known) continue;
+                if (Notify && Current && !Closed.contains(Change.id_) && (Change.reason_ & (DataChanged | USN_REASON_FILE_CREATE))
+                    && !(Change.attributes_ & FILE_ATTRIBUTE_DIRECTORY)) Writing.insert(Change.id_, LastRead);
                 if (MultipleLinks || Existing.size() > 1 || (Change.attributes_ & FILE_ATTRIBUTE_DIRECTORY)) {
                     if (Change.reason_ & (USN_REASON_FILE_CREATE | USN_REASON_FILE_DELETE | USN_REASON_RENAME_OLD_NAME
                         | USN_REASON_RENAME_NEW_NAME | USN_REASON_HARD_LINK_CHANGE | USN_REASON_SECURITY_CHANGE)) {
@@ -431,7 +489,7 @@ namespace hc::index
                             : !Existing.empty() && View->base_->MatchesRow(Existing.front(), *Current);
                         if (Same) {
                             // A write can change the text while preserving size and last-write time.
-                            if (content_ && (Change.reason_ & DataChanged)) ContentKeys.append({Change.id_, true});
+                            if (content_ && (Change.reason_ & DataChanged)) ContentKeys.append({Change.id_, true, Closed.contains(Change.id_)});
                             continue;
                         }
                     }
@@ -460,8 +518,9 @@ namespace hc::index
                             constexpr auto Content = DataChanged | USN_REASON_FILE_CREATE | USN_REASON_FILE_DELETE | USN_REASON_STREAM_CHANGE
                                 | USN_REASON_NAMED_DATA_OVERWRITE | USN_REASON_NAMED_DATA_EXTEND | USN_REASON_NAMED_DATA_TRUNCATION;
                             const auto Folding = Folded.constFind(Record.id_);
-                            // 하위 트리 변경으로 함께 들어온 항목(USN 사유 없음)은 내용 변경으로 본다.
-                            ContentKeys.append({Record.id_, Folding == Folded.cend() || (Folding->reason_ & Content)});
+                            // 하위 트리 변경으로 함께 들어온 항목(USN 사유 없음)은 내용 변경으로 보고, 폴더를 훑어 얻었으므로 닫힌 것으로 본다.
+                            ContentKeys.append({Record.id_, Folding == Folded.cend() || (Folding->reason_ & Content),
+                                Folding == Folded.cend() || Closed.contains(Record.id_)});
                         }
                     }
                     emit Updated(Root, Paths, false);
@@ -482,9 +541,30 @@ namespace hc::index
             }
             const auto End = Journal.Position();
             Publish(End && End->id_ == Point.cursor_.id_ && End->next_ <= Point.cursor_.next_ ? "ready" : "catching-up");
+            // 깨운 읽기 뒤에도 주기는 그대로 둔다. 변경 기록은 알림과 같은 때 남고(실측 0.1~0.6 ms), 쓰는 중인 파일은 OpenPoll이 맡는다.
+            // 깨울 때마다 다음 주기를 당기면 D: 유휴 10분에 주기 읽기가 300 → 453회로 늘었다.
             const bool Active = FileSystem.compare("ReFS", Qt::CaseInsensitive) == 0 ? IndexWindowActive() : !Changes.empty();
             Delay = std::chrono::milliseconds(Tracking[Active ? "refsActiveMs" : "refsIdleMs"].toInt());
-            if (!Journal.WaitsForChanges() && (Before == Point.cursor_.next_ || Changes.empty())) Wait();
+            if (!Writing.empty()) Delay = std::min<std::chrono::milliseconds>(Delay, OpenPoll);
+            if (!Journal.WaitsForChanges() && (Before == Point.cursor_.next_ || Changes.empty())) {
+                if (NotifyWake && !std::exchange(NotifyTried, true)) {
+                    // 감시는 볼륨 루트(Journal의 volume_와 같은 디렉터리)에 건다. 루트가 하위 폴더면 그 폴더 밖 알림은 거른다.
+                    auto Mount = QDir::cleanPath(QStorageInfo(Root).rootPath());
+                    if (Mount.isEmpty()) Mount = Root;
+                    Notify = std::make_unique<DirectoryWatch>(Mount, NotifyExclude, Mount.compare(Root, Qt::CaseInsensitive) ? Root : QString{});
+                    if (!Notify->Active()) Notify.reset();
+                    // 감시를 건 뒤 한 번 더 읽는다. 앞선 읽기와 감시 사이의 변경은 알림이 오지 않기 때문이다.
+                    else { Woken = false; continue; }
+                }
+                Woken = Notify ? WaitForJournal() : (Wait(), false);
+                if (!Notify) ++Polls;
+                if (Woken) {
+                    const auto Now = std::chrono::steady_clock::now();
+                    const auto At = std::max(Now + WakeGather, LastRead + WakeInterval);
+                    // 모으는 동안에도 멈춤·재구축 요청은 받는다(루프 머리에서 다시 확인한다).
+                    WaitForSingleObject(journalWakes_[Slot], DWORD(std::chrono::ceil<std::chrono::milliseconds>(At - Now).count()));
+                }
+            }
         }
         // A structural change advanced the reader but was never applied to this segment.
         if (!Rebuild && SavedUsn != Point.cursor_.next_) Log.Append(Point.cursor_.next_, {});

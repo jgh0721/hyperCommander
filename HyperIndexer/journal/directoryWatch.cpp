@@ -4,7 +4,8 @@
 
 namespace hc::index
 {
-    DirectoryWatch::DirectoryWatch(const QString& Root, QStringList Excluded) : root_(Root), excluded_(std::move(Excluded))
+    DirectoryWatch::DirectoryWatch(const QString& Root, QStringList Excluded, QString Within)
+        : root_(Root), within_(std::move(Within)), excluded_(std::move(Excluded))
     {
         const auto Path = QDir::toNativeSeparators(Root).toStdWString();
         directory_ = CreateFileW(Path.c_str(), FILE_LIST_DIRECTORY, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
@@ -45,8 +46,9 @@ namespace hc::index
             const auto Relative = QDir::fromNativeSeparators(QString::fromWCharArray(Entry.FileName, Entry.FileNameLength / 2));
             const auto Path = QDir(root_).filePath(Relative);
             const auto Parts = Relative.split('/');
-            bool Skip = false;
+            bool Skip = !within_.isEmpty() && Path.compare(within_, Qt::CaseInsensitive) && !Path.startsWith(within_ + '/', Qt::CaseInsensitive);
             for (const auto& Exclude : excluded_) {
+                if (Skip) break;
                 if (QDir::isAbsolutePath(Exclude)) Skip = !Path.compare(Exclude, Qt::CaseInsensitive) || Path.startsWith(Exclude + '/', Qt::CaseInsensitive);
                 else Skip = Parts.contains(Exclude, Qt::CaseInsensitive);
                 if (Skip) break;

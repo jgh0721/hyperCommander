@@ -9,6 +9,7 @@ namespace hc::index::tests
     void ContentBuildResumeAfterMerge(); // 구축 중 기본 병합 뒤 중단 → 재시작해서 이어 완성
     void ContentLargeSnapshot();        // 근사 건수와 페이지 이어 받기(20만 행 초과, 생성 데이터)
     void ContentRelocateKeys();         // 이름 색인 키로 받는 이름 바꾸기·이동·삭제
+    void ContentKeyDebounce();          // 파일 단위 디바운스: 닫힌 변경 즉시, 쓰는 중이면 대기, 계속 바뀌는 파일은 상한마다, 굶주림 없음
     void ContentSharedBodies();         // 같은 내용 파일 여럿(참조 수)
     void ContentStatusCounts();         // 실패·잘림이 상태에 보임
     void ContentNameRebuildNoReads();   // 이름 색인 재구축 때 바뀌지 않은 파일은 열지 않음
@@ -28,4 +29,8 @@ namespace hc::index::tests
     void ContentMemoryMeasure();
     // 로컬 전용 일괄 순위 실측(HC_CONTENT_RANK_DATA=<색인 폴더>|<루트>): 후보 수별 순위 콜백 시간(두 길)과 두 길의 순서 일치.
     void ContentRankMeasure();
+    // 로컬 전용 변경 반영 지연 실측(HC_INDEX_LATENCY_PIPE·HC_INDEX_LATENCY_DIR·HC_INDEX_LATENCY_OUT이 없으면 건너뜀).
+    // 떠 있는 hc-indexd에 파이프로 묻고, 자기 소유 폴더에서 만들기·고치기·이름 바꾸기·지우기 뒤 이름·본문 검색에 보일 때까지를 잰다.
+    // 결과 파일에는 집계와 시간 표본만 쓴다(경로·검색 결과 없음).
+    void IndexLatencyMeasure();
 }

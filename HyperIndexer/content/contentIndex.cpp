@@ -50,8 +50,17 @@ namespace hc::index
     namespace
     {
 
-        // 디바운스: 같은 파일이 저장 중에 여러 번 바뀌어도 한 번만 읽는다. 갱신 지연(읽기·추출 시간 외)은 이 값과 같다.
+        // 디바운스는 파일(키) 단위다. v1·v2 첫판은 볼륨 전체의 후행 500 ms였는데, 같은 볼륨에 500 ms보다 짧은 간격으로
+        // 변경이 이어지면(로그 덧붙이기) 대기열이 FlushCount에 닿을 때까지 아무것도 처리하지 않았다(굶주림).
+        // - 닫힌 변경(마지막 USN 기록이 닫힘)·내용이 아닌 변경(이름·특성)·삭제: CloseGather만 모은 뒤 처리한다.
+        // - 닫힘 없는 내용 변경(아직 쓰는 중): 닫힘이 오거나 그 파일이 DebounceTime 동안 조용해질 때까지 기다린다.
+        // - 방금(DebounceTime 안에) 처리한 파일이 또 바뀌면 처리 시각 + DebounceTime까지 미룬다(계속 쓰이는 파일을 쉬지 않고 다시 읽지 않게).
+        // - 어떤 경우든 처음 대기열에 들어온 뒤 MaxPendingTime이 지나면 처리한다(계속 쓰이는 파일도 이 간격으로는 반영).
         constexpr auto DebounceTime = std::chrono::milliseconds(500);
+        constexpr auto CloseGather = std::chrono::milliseconds(30);
+        constexpr auto MaxPendingTime = std::chrono::milliseconds(2000);
+        // 대기 키·경로가 이만큼 쌓이면 디바운스와 관계없이 그 볼륨의 대기열을 모두 처리한다.
+        constexpr qsizetype FlushCount = 10000;
         // 키 대기열이 이만큼 쌓이면 개별 처리 대신 그 볼륨을 이름 색인과 맞춘다(Reconcile).
         constexpr qsizetype QueueLimit = 1'000'000;
         // 설계의 포스팅당 메모리(17.5 B, v1 연구 실측 100만당 16.6 MB + 여유)로 바이트 상한을 유도한다.
@@ -153,6 +162,16 @@ namespace hc::index
             QHash<QString, FileKey> byPath_;
         };
 
+        using Clock = std::chrono::steady_clock;
+
+        // 대기 중인 파일 키 하나(위 디바운스 규칙).
+        struct PendingKey
+        {
+            bool data_ = false;                                 // 내용 변경이 한 번이라도 있었다
+            bool closed_ = false;                               // 마지막 알림이 닫힘 뒤였다(쓰기가 끝났다)
+            Clock::time_point first_, last_;                    // 대기열에 처음 들어온 시각, 마지막 알림 시각
+        };
+
         struct Volume
         {
             QString guid_, key_;
@@ -162,10 +181,20 @@ namespace hc::index
             std::shared_ptr<VolumeStore> store_;                // 검색은 storeMutex_ 공유, 교체는 단독
             mutable std::shared_mutex storeMutex_;
             bool built_ = false, reconcile_ = true, broken_ = false;   // broken_: 쓰기 실패 뒤 다음 갱신 요청까지 쉰다
-            QHash<FileKey, bool> keys_;                         // 대기 중인 파일 키(값 = 내용 변경 여부)
-            QStringList paths_;                                 // 대기 중인 경로(폴더 순회 볼륨)
-            std::chrono::steady_clock::time_point touched_{};
+            QHash<FileKey, PendingKey> keys_;                   // 대기 중인 파일 키
+            QHash<FileKey, Clock::time_point> recent_;          // DebounceTime 안에 처리한 키와 그 시각
+            QStringList paths_;                                 // 대기 중인 경로(폴더 순회 볼륨, 닫힘 정보 없음 → 볼륨 단위 디바운스 + 상한)
+            Clock::time_point touched_{}, pathsSince_{};        // 경로가 마지막으로 / 처음 들어온 시각
             bool Walks() const { return nameRoot_.isEmpty(); }
+
+            Clock::time_point Due(FileKey Key, const PendingKey& Item) const
+            {
+                if (!Item.data_) return Item.last_ + CloseGather;
+                auto At = Item.closed_ ? Item.last_ + CloseGather : Item.last_ + DebounceTime;
+                if (const auto Done = recent_.constFind(Key); Done != recent_.cend()) At = std::max(At, *Done + DebounceTime);
+                return std::min(At, Item.first_ + MaxPendingTime);
+            }
+            Clock::time_point PathsDue() const { return std::min(touched_ + DebounceTime, pathsSince_ + MaxPendingTime); }
         };
 
         struct Progress
@@ -1089,7 +1118,7 @@ namespace hc::index
         }
 
         // ------------------------------------------------ 작업 스레드
-        bool pendingWork(std::chrono::steady_clock::time_point Now, std::chrono::steady_clock::time_point& Next) const
+        bool pendingWork(Clock::time_point Now, Clock::time_point& Next) const
         {
             if (refresh_ || rebuild_) return true;
             bool Work = false;
@@ -1098,11 +1127,33 @@ namespace hc::index
                 if (!Available || Item->broken_) continue;
                 if (!Item->built_ || Item->reconcile_) return true;
                 if (Item->keys_.isEmpty() && Item->paths_.isEmpty()) continue;
-                const auto Due = Item->touched_ + DebounceTime;
-                if (Due <= Now || Item->keys_.size() + Item->paths_.size() >= 10000) Work = true;
-                else Next = std::min(Next, Due);
+                if (Item->keys_.size() + Item->paths_.size() >= FlushCount) { Work = true; continue; }
+                for (auto It = Item->keys_.cbegin(); It != Item->keys_.cend(); ++It) {
+                    const auto Due = Item->Due(It.key(), *It);
+                    if (Due <= Now) { Work = true; break; }
+                    Next = std::min(Next, Due);
+                }
+                if (!Item->paths_.isEmpty()) {
+                    const auto Due = Item->PathsDue();
+                    if (Due <= Now) Work = true;
+                    else Next = std::min(Next, Due);
+                }
             }
             return Work;
+        }
+
+        // 처리할 때가 된 키·경로만 꺼낸다(mutex_). 대기열이 FlushCount 이상이면 모두 꺼낸다.
+        static void takeDue(Volume& Item, Clock::time_point Now, QHash<FileKey, bool>& Keys, QStringList& Paths)
+        {
+            Item.recent_.removeIf([&](const auto& Entry) { return Entry.value() + DebounceTime <= Now; });
+            const bool All = Item.keys_.size() + Item.paths_.size() >= FlushCount;
+            for (auto It = Item.keys_.begin(); It != Item.keys_.end();) {
+                if (All || Item.Due(It.key(), *It) <= Now) {
+                    Keys.insert(It.key(), It->data_);
+                    It = Item.keys_.erase(It);
+                } else ++It;
+            }
+            if (!Item.paths_.isEmpty() && (All || Item.PathsDue() <= Now)) Paths.swap(Item.paths_);
         }
 
         void run()
@@ -1167,8 +1218,9 @@ namespace hc::index
                         Names = Item->names_;
                         Reconcile = Item->reconcile_;
                         if ((!Item->Walks() && !Names) || Item->broken_) continue;
-                        Keys.swap(Item->keys_);
-                        Paths.swap(Item->paths_);
+                        // 맞추기(Reconcile)는 대기 키를 모두 덮는다. 아니면 처리할 때가 된 것만 꺼내고 나머지는 남겨 둔다.
+                        if (Reconcile) Item->keys_.clear();
+                        takeDue(*Item, Clock::now(), Keys, Paths);
                         Item->reconcile_ = false;
                     }
                     if (!store(*Item) && !openStore(*Item, !Item->built_)) {
@@ -1193,6 +1245,11 @@ namespace hc::index
                             Keys.clear();
                         }
                         if (Ok && !Keys.isEmpty()) Ok = processKeys(*Item, Names, Keys);
+                        if (Ok && !Keys.isEmpty()) {
+                            const auto Done = Clock::now();
+                            std::lock_guard Lock(mutex_);
+                            for (auto It = Keys.cbegin(); It != Keys.cend(); ++It) if (It.value()) Item->recent_.insert(It.key(), Done);
+                        }
                         if (Ok && !Paths.isEmpty()) Ok = processPaths(*Item, Paths);
                     }
                     if (!Ok && !Stopped(stop_)) {
@@ -1341,6 +1398,7 @@ namespace hc::index
                 const auto Path = QDir::cleanPath(QDir::fromNativeSeparators(Raw));
                 auto* Target = S.volumeOf(Path);
                 if (!Target || !Target->Walks()) return;
+                if (Target->paths_.isEmpty()) Target->pathsSince_ = Now;
                 Target->paths_.append(Path);
                 Target->touched_ = Now;
                 if (Target->paths_.size() > QueueLimit) { Target->paths_.clear(); Target->reconcile_ = true; }
@@ -1373,10 +1431,12 @@ namespace hc::index
                 if (Rebuilt || First) { Item->reconcile_ = true; Item->keys_.clear(); continue; }
                 if (Item->reconcile_) continue;
                 for (const auto& Change : Changes) {
-                    auto& Data = Item->keys_[Change.key_];
-                    Data = Data || Change.data_;
+                    auto It = Item->keys_.find(Change.key_);
+                    if (It == Item->keys_.end()) It = Item->keys_.insert(Change.key_, PendingKey{false, false, Now, Now});
+                    It->data_ = It->data_ || Change.data_;
+                    It->closed_ = Change.closed_;
+                    It->last_ = Now;
                 }
-                if (!Changes.isEmpty()) Item->touched_ = Now;
                 if (Item->keys_.size() > QueueLimit) { Item->keys_.clear(); Item->reconcile_ = true; }
             }
         }

@@ -2412,6 +2412,101 @@ private slots:
         QVERIFY(Server.waitForFinished());
     }
 
+    void journalNotifyWake()
+    {
+        // 일반 권한(비대기 변경 기록 읽기)은 루트 변경 알림으로 깨어 바로 읽는다. 주기 읽기를 20 s로 늘려 알림만으로 반영되는지 본다.
+        // 데이터 폴더를 루트 안에 두어, 그 안의 쓰기(색인기 자신의 쓰기와 같은 경로)로는 깨어나지 않는지도 본다.
+        using namespace hc::index;
+        QTemporaryDir Source, Settings;
+        QVERIFY(Source.isValid() && Settings.isValid());
+        const auto Root = QDir::cleanPath(Source.path());
+        const auto Data = Root + "/index-data";
+        const auto ConfigFile = QDir::cleanPath(Settings.filePath("HyperIndexer.json"));
+        const auto WriteConfig = [&](bool Notify) {
+            QFile File(ConfigFile);
+            const auto Json = QJsonDocument(QJsonObject{{"schema", 1},
+                {"tracking", QJsonObject{{"refsActiveMs", 20000}, {"refsIdleMs", 20000}, {"notifyWake", Notify}}}}).toJson();
+            return File.open(QIODevice::WriteOnly | QIODevice::Truncate) && File.write(Json) == Json.size();
+        };
+        const auto Pipe = "hc-index-wake-" + QUuid::createUuid().toString(QUuid::WithoutBraces);
+        IndexClient Client(Pipe);
+        const auto Volume = [&] {
+            const auto Reply = Client.Request(Message::Stats, {}, 2000);
+            return Reply ? QJsonDocument::fromJson(*Reply).object()["volumes"].toArray().at(0).toObject() : QJsonObject{};
+        };
+        const auto Found = [&](const QString& Leaf) -> qint64 {
+            const auto Reply = Client.Request(Message::Query, wire::Encode(SearchRequest{Leaf, "contains", Root}), 2000);
+            const auto Page = Reply ? wire::DecodePage(*Reply) : std::nullopt;
+            return Page ? qint64(Page->total_) : -1;
+        };
+        const auto Touch = [](const QString& Path) {
+            QFile File(Path);
+            return File.open(QIODevice::WriteOnly) && File.write("wake probe") == 10;
+        };
+        const auto Exe = QCoreApplication::applicationDirPath() + "/hc-indexd.exe";
+        const QStringList Args{"user", "--pipe", Pipe, "--data", Data, "--config", ConfigFile, "--root", Root};
+        QProcess Server;
+        const auto Stop = [&] {
+            QVERIFY(Client.Request(Message::Shutdown));
+            QVERIFY(Server.waitForFinished());
+        };
+
+        QVERIFY(WriteConfig(true));
+        Server.start(Exe, Args);
+        QVERIFY(Server.waitForStarted());
+        QTRY_COMPARE_WITH_TIMEOUT(Volume()["state"].toString(), QString("ready"), 10000);
+        if (Volume()["tracking"] != "usn" || Volume()["waitJournal"].toBool()) {
+            Stop();
+            QSKIP("이 볼륨은 변경 기록을 비대기로 읽지 않는다");
+        }
+        QTRY_VERIFY_WITH_TIMEOUT(Volume()["notify"].toBool(), 5000);
+        // 감시를 건 직후의 한 번 더 읽기가 끝나기를 기다린다.
+        QTest::qWait(300);
+        const auto Wakes = Volume()["wakes"].toInteger();
+
+        // 1) 제외 경로(데이터 폴더) 안의 쓰기로는 깨지 않는다.
+        for (int I = 0; I < 10; ++I) QVERIFY(Touch(Data + QStringLiteral("/probe-%1.tmp").arg(I)));
+        QTRY_VERIFY_WITH_TIMEOUT(Volume()["ignoredWakes"].toInteger() > 0, 5000);
+        QCOMPARE(Volume()["wakes"].toInteger(), Wakes);
+
+        // 2) 루트의 만들기·이름 바꾸기·지우기는 주기 읽기(20 s)를 기다리지 않고 반영된다.
+        QVERIFY(Touch(Root + "/wake-probe.txt"));
+        QTRY_COMPARE_WITH_TIMEOUT(Found("wake-probe"), 1, 3000);
+        QVERIFY(Volume()["wakes"].toInteger() > Wakes);
+        QVERIFY(QFile::rename(Root + "/wake-probe.txt", Root + "/wake-renamed.txt"));
+        QTRY_VERIFY_WITH_TIMEOUT(Found("wake-renamed") == 1 && Found("wake-probe") == 0, 3000);
+        QVERIFY(QFile::remove(Root + "/wake-renamed.txt"));
+        QTRY_COMPARE_WITH_TIMEOUT(Found("wake-renamed"), 0, 3000);
+
+        // 3) 연 채 쓰다 닫은 파일: 쓰기·닫기에는 알림이 오지 않지만, 쓰는 중으로 본 파일이 있는 동안 당긴 읽기가 닫힌 뒤 크기를 읽는다.
+        const auto SizeOf = [&](const QString& Leaf) -> qint64 {
+            const auto Reply = Client.Request(Message::Query, wire::Encode(SearchRequest{Leaf, "contains", Root}), 2000);
+            const auto Page = Reply ? wire::DecodePage(*Reply) : std::nullopt;
+            return Page && Page->rows_.size() == 1 ? qint64(Page->rows_.front().size_) : -1;
+        };
+        {
+            QFile Open(Root + "/open-probe.txt");
+            QVERIFY(Open.open(QIODevice::WriteOnly | QIODevice::Unbuffered));
+            QCOMPARE(Open.write("first"), 5);
+            QTRY_COMPARE_WITH_TIMEOUT(Found("open-probe"), 1, 3000);
+            QTest::qWait(300);
+            QCOMPARE(Open.write(" second line"), 12);
+        }
+        QTRY_COMPARE_WITH_TIMEOUT(SizeOf("open-probe"), 17, 1500);
+        Stop();
+
+        // 4) notifyWake를 끄면 주기 읽기만 한다: 같은 만들기가 1.5 s 안에 보이지 않는다.
+        QVERIFY(WriteConfig(false));
+        Server.start(Exe, Args);
+        QVERIFY(Server.waitForStarted());
+        QTRY_COMPARE_WITH_TIMEOUT(Volume()["state"].toString(), QString("ready"), 10000);
+        QVERIFY(!Volume()["notify"].toBool());
+        QVERIFY(Touch(Root + "/poll-probe.txt"));
+        QTest::qWait(1500);
+        QCOMPARE(Found("poll-probe"), 0);
+        Stop();
+    }
+
     void contentSnapshotPages()
     {
         using namespace hc::index;
@@ -2453,6 +2548,7 @@ private slots:
     // 본문 색인 v2 제품 전환(P6): tstContentIndex.cpp
     void contentBuildResumeAfterMerge() { hc::index::tests::ContentBuildResumeAfterMerge(); }
     void contentRelocateKeys() { hc::index::tests::ContentRelocateKeys(); }
+    void contentKeyDebounce() { hc::index::tests::ContentKeyDebounce(); }
     void contentSharedBodies() { hc::index::tests::ContentSharedBodies(); }
     void contentStatusCounts() { hc::index::tests::ContentStatusCounts(); }
     void contentNameRebuildNoReads() { hc::index::tests::ContentNameRebuildNoReads(); }
@@ -2468,6 +2564,7 @@ private slots:
     void contentUpdateMeasure() { hc::index::tests::ContentUpdateMeasure(); }
     void contentMemoryMeasure() { hc::index::tests::ContentMemoryMeasure(); }
     void contentRankMeasure() { hc::index::tests::ContentRankMeasure(); }
+    void indexLatencyMeasure() { hc::index::tests::IndexLatencyMeasure(); }
 
     void sortedPagesAcrossRoots()
     {

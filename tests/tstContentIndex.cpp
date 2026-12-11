@@ -15,6 +15,7 @@
 
 /// 고유 라이브러리
 #include "UniqueLibs/ProductDefaults_Indexer.hpp"
+#include "UniqueLibs/indexClient.hpp"
 #include "UniqueLibs/indexSearchWire.hpp"
 
 /// 공통 라이브러리
@@ -36,7 +37,9 @@
 #include <QtEndian>
 #include <psapi.h>
 #include <atomic>
+#include <cmath>
 #include <iostream>
+#include <mutex>
 #include <numeric>
 #include <random>
 #include <thread>
@@ -377,6 +380,65 @@ namespace hc::index::tests
         Index.NamesChanged(Root, std::make_shared<FakeNames>(Rows), {{A, true}}, false);
         QTRY_COMPARE_WITH_TIMEOUT(Count(Index, "relocate token"), 1, 10000);
         QCOMPARE(Count(Index, "alpha relocate"), 0);
+    }
+
+    void ContentKeyDebounce()
+    {
+        // 본문 디바운스는 파일 단위다. 볼륨 전체 후행 500 ms였을 때는 아래 busy처럼 같은 볼륨에 계속 바뀌는 파일이 있으면
+        // 다른 파일(other)도 busy가 멈출 때까지 읽지 않았다. 시각 비교 대신 순서로 판정한다(바쁜 시험 기계에서 흔들리지 않게):
+        // busy를 100 ms마다 계속 알리는 동안 other와 busy가 모두 읽혀야 하고, 닫힌 other가 상한(2 s)을 기다린 busy보다 먼저다.
+        HookReset Reset;
+        QTemporaryDir Source(SourceTemplate("hc-content-debounce")), Data;
+        QVERIFY(Source.isValid() && Data.isValid());
+        const auto Root = QDir::cleanPath(Source.path());
+        QVERIFY(Write(Root + "/busy.log", "busy append line"));
+        QVERIFY(Write(Root + "/other.txt", "other quiet body"));
+        QVERIFY(Write(Root + "/open.txt", "open writer body"));
+        const FileKey Busy{1, 9}, Other{2, 9}, Open{3, 9};
+        const auto Names = std::make_shared<FakeNames>(QHash<FileKey, SearchRow>{{Busy, RowFor(Root + "/busy.log")},
+            {Other, RowFor(Root + "/other.txt")}, {Open, RowFor(Root + "/open.txt")}});
+        ContentIndex Index(Data.path(), Options({Root}), {}, {Root});
+        Index.NamesChanged(Root, Names, {}, true);
+        QTRY_COMPARE_WITH_TIMEOUT(State(Index), QString("ready"), 20000);
+
+        std::mutex Mutex;
+        QHash<QString, QList<qint64>> Reads;
+        QElapsedTimer Clock;
+        Clock.start();
+        testing::SetContentReadObserver([&](const QString& Path) {
+            std::lock_guard Lock(Mutex);
+            Reads[QFileInfo(Path).fileName()].append(Clock.elapsed());
+        });
+        const auto ReadsOf = [&](const QString& Leaf) {
+            std::lock_guard Lock(Mutex);
+            return Reads.value(Leaf);
+        };
+
+        // 1) busy: 쓰는 중(닫힘 없음) 알림을 100 ms마다. other: 닫힌 변경 한 번.
+        bool OtherSent = false;
+        qint64 Stopped = -1;
+        for (QElapsedTimer Run; !Run.isValid() || Run.elapsed() < 20000;) {
+            if (!Run.isValid()) Run.start();
+            Index.NamesChanged(Root, Names, {{Busy, true, false}}, false);
+            if (!OtherSent && Run.elapsed() >= 300) {
+                Index.NamesChanged(Root, Names, {{Other, true, true}}, false);
+                OtherSent = true;
+            }
+            if (!ReadsOf("other.txt").isEmpty() && !ReadsOf("busy.log").isEmpty()) { Stopped = Clock.elapsed(); break; }
+            QThread::msleep(100);
+        }
+        QVERIFY2(Stopped >= 0, "busy가 계속 바뀌는 동안 other 또는 busy가 반영되지 않았다(굶주림 또는 상한 없음)");
+        const auto OtherReads = ReadsOf("other.txt"), BusyReads = ReadsOf("busy.log");
+        QVERIFY(OtherReads.front() < BusyReads.front());
+        // 계속 바뀌는 파일은 알림마다가 아니라 상한마다 읽는다.
+        QVERIFY2(BusyReads.size() <= 2, qPrintable(QString::number(BusyReads.size())));
+
+        // 2) open: 쓰는 중이면 조용해지기(500 ms) 전에는 읽지 않고, 닫힘이 오면 읽는다.
+        Index.NamesChanged(Root, Names, {{Open, true, false}}, false);
+        QThread::msleep(250);
+        QVERIFY(ReadsOf("open.txt").isEmpty());
+        Index.NamesChanged(Root, Names, {{Open, true, true}}, false);
+        QTRY_VERIFY_WITH_TIMEOUT(!ReadsOf("open.txt").isEmpty(), 10000);
     }
 
     void ContentSharedBodies()
@@ -1041,5 +1103,286 @@ namespace hc::index::tests
         QVERIFY(Check([](QJsonObject& C) { C["location"] = "D:/Index"; }));
         QVERIFY(!Check([](QJsonObject& C) { C["location"] = "relative/index"; }));
         QVERIFY(!Check([](QJsonObject& C) { C["stripHtml"] = "yes"; }));
+    }
+
+    void IndexLatencyMeasure()
+    {
+        // 환경 변수: HC_INDEX_LATENCY_PIPE(떠 있는 hc-indexd 파이프), HC_INDEX_LATENCY_DIR(자기 소유 폴더, 색인 루트 안),
+        // HC_INDEX_LATENCY_OUT(결과 JSON), HC_INDEX_LATENCY_SCENARIOS(basic,busy,bulk,idle), HC_INDEX_LATENCY_REPS(25),
+        // HC_INDEX_LATENCY_IDLE_S(600), HC_INDEX_LATENCY_CONTENT(1 = 본문도 잰다), HC_INDEX_LATENCY_TAG(결과 표시).
+        // 오래 도는 시험이므로 QTEST_FUNCTION_TIMEOUT을 늘려 부른다.
+        const auto Pipe = qEnvironmentVariable("HC_INDEX_LATENCY_PIPE");
+        const auto Output = qEnvironmentVariable("HC_INDEX_LATENCY_OUT");
+        const auto Folder = QDir::cleanPath(QDir::fromNativeSeparators(qEnvironmentVariable("HC_INDEX_LATENCY_DIR")));
+        if (Pipe.isEmpty() || Output.isEmpty() || qEnvironmentVariable("HC_INDEX_LATENCY_DIR").isEmpty())
+            QSKIP("HC_INDEX_LATENCY_PIPE·HC_INDEX_LATENCY_DIR·HC_INDEX_LATENCY_OUT이 있을 때만 돈다");
+        const auto Scenarios = qEnvironmentVariable("HC_INDEX_LATENCY_SCENARIOS", "basic").split(',', Qt::SkipEmptyParts);
+        const int Reps = std::max(1, qEnvironmentVariableIntValue("HC_INDEX_LATENCY_REPS") > 0 ? qEnvironmentVariableIntValue("HC_INDEX_LATENCY_REPS") : 25);
+        const int IdleSeconds = qEnvironmentVariableIntValue("HC_INDEX_LATENCY_IDLE_S") > 0 ? qEnvironmentVariableIntValue("HC_INDEX_LATENCY_IDLE_S") : 600;
+        const bool Bodies = qEnvironmentVariable("HC_INDEX_LATENCY_CONTENT", "1") != "0";
+        QVERIFY(QFileInfo(Folder).isDir());
+        IndexClient Client(Pipe);
+        QVERIFY(Client.Request(Message::Ping, {}, 2000).has_value());
+        const auto Run = QString::number(QRandomGenerator::global()->generate() | 0x10000000u, 16);
+        // 확인 간격(수 ms)을 기본 타이머 틱(15.6 ms)으로 늘리지 않도록 고해상도 대기 타이머를 쓴다.
+        const auto NapTimer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+        QVERIFY(NapTimer);
+        const auto CloseNapTimer = qScopeGuard([&] { CloseHandle(NapTimer); });
+        const auto Nap = [&](int Milliseconds) {
+            LARGE_INTEGER Due{};
+            Due.QuadPart = -10000LL * Milliseconds;
+            if (SetWaitableTimer(NapTimer, &Due, 0, nullptr, nullptr, FALSE)) WaitForSingleObject(NapTimer, INFINITE);
+        };
+        std::mt19937 Random(QRandomGenerator::global()->generate());
+        const auto Pause = [&](int Low, int High) { QThread::msleep(std::uniform_int_distribution<int>(Low, High)(Random)); };
+
+        QList<double> QueryMs;
+        const auto Ask = [&](const SearchRequest& Request) -> std::optional<SearchPage> {
+            QElapsedTimer Timer;
+            Timer.start();
+            const auto Reply = Client.Request(Message::Query, wire::Encode(Request), 10000);
+            QueryMs.append(double(Timer.nsecsElapsed()) / 1e6);
+            return Reply ? wire::DecodePage(*Reply) : std::nullopt;
+        };
+        const auto NameCount = [&](const QString& Text, const QString& Scope) -> qint64 {
+            const auto Page = Ask(SearchRequest{Text, "contains", Scope, 0, 1});
+            return Page ? qint64(Page->total_) : -1;
+        };
+        // 한 파일짜리 본문 질의: 확인된 행이 있으면 보인 것이다(근사 건수와 관계없이).
+        const auto BodyRows = [&](const QString& Text, const QString& Scope) -> qint64 {
+            const auto Page = Ask(SearchRequest{Text, "content", Scope, 0, 10});
+            return Page ? qint64(Page->rows_.size()) : -1;
+        };
+        // 많은 파일의 본문 질의: 같은 커서로 근사 표시가 꺼질 때까지 다시 물어 정확 건수를 받는다(hc-indexd bench --exact와 같다).
+        const auto BodyExact = [&](const QString& Text, const QString& Scope) -> qint64 {
+            IndexClient::Connection Session;
+            SearchRequest Request{Text, "content", Scope, 0, 1};
+            auto Reply = Client.Request(Session, Message::Query, wire::Encode(Request), 30000);
+            auto Page = Reply ? wire::DecodePage(*Reply) : std::nullopt;
+            QElapsedTimer Timer;
+            Timer.start();
+            while (Page && Page->approximate_ && Timer.elapsed() < 60000) {
+                QThread::msleep(20);
+                Request.revision_ = Page->revision_;
+                Reply = Client.Request(Session, Message::Page, wire::Encode(Request), 30000);
+                Page = Reply ? wire::DecodePage(*Reply) : std::nullopt;
+            }
+            return Page && !Page->approximate_ ? qint64(Page->total_) : -1;
+        };
+        const auto Put = [](const QString& Path, const QByteArray& Bytes) {
+            QFile File(Path);
+            if (!File.open(QIODevice::WriteOnly | QIODevice::Truncate) || File.write(Bytes) != Bytes.size()) return false;
+            File.close();
+            return true;
+        };
+        // 볼륨 상태에서 숫자 항목만 남긴다(데이터 폴더 경로 등은 결과에 쓰지 않는다).
+        const auto VolumeCounters = [&] {
+            QJsonArray Result;
+            const auto Reply = Client.Request(Message::Stats, {}, 5000);
+            if (!Reply) return Result;
+            for (const auto& Item : QJsonDocument::fromJson(*Reply).object()["volumes"].toArray()) {
+                const auto V = Item.toObject();
+                QJsonObject Kept;
+                for (const auto* Key : {"filesystem", "state", "waitJournal", "pollMs", "notify", "wakes", "polls", "ignoredWakes", "generation", "entries"})
+                    if (V.contains(QLatin1String(Key))) Kept.insert(QLatin1String(Key), V[QLatin1String(Key)]);
+                Result.append(Kept);
+            }
+            return Result;
+        };
+
+        struct Metric { QList<double> samples_; int timeouts_ = 0; };
+        QMap<QString, Metric> Metrics;
+        // Checks를 함께 돌려 각각 처음 참이 된 시각(Start부터 ms)을 표본으로 적는다. TimeoutMs가 지나면 시간 초과로 센다.
+        using Check = std::pair<QString, std::function<bool()>>;
+        const auto Watch = [&](const QElapsedTimer& Start, int TimeoutMs, int PollMs, const std::vector<Check>& Checks) {
+            std::vector<double> At(Checks.size(), -1);
+            for (size_t Left = Checks.size(); Left;) {
+                for (size_t I = 0; I < Checks.size(); ++I)
+                    if (At[I] < 0 && Checks[I].second()) { At[I] = double(Start.nsecsElapsed()) / 1e6; --Left; }
+                if (!Left || Start.elapsed() > TimeoutMs) break;
+                Nap(PollMs);
+            }
+            for (size_t I = 0; I < Checks.size(); ++I) {
+                auto& Item = Metrics[Checks[I].first];
+                if (At[I] < 0) ++Item.timeouts_;
+                else Item.samples_.append(At[I]);
+            }
+        };
+        const auto Number = [](int Value, int Width) { return QStringLiteral("%1").arg(Value, Width, 10, QChar('0')); };
+        QJsonObject Result{{"tag", qEnvironmentVariable("HC_INDEX_LATENCY_TAG")}, {"reps", Reps}, {"scenarios", QJsonArray::fromStringList(Scenarios)},
+            {"countersBefore", VolumeCounters()}};
+
+        if (Scenarios.contains("basic")) {
+            // 만들기 → 고치기 → 이름 바꾸기 → 지우기. 사이에 0.4~1.6 s를 쉬어 주기 읽기의 위상을 고르게 섞는다.
+            for (int I = 0; I < Reps; ++I) {
+                const auto N = Number(I, 3);
+                const auto Created = "hclat-" + Run + "-" + N, Renamed = "hclatr-" + Run + "-" + N;
+                const auto First = "qzx" + Run + "c" + N, Second = "qzx" + Run + "m" + N;
+                const auto Path = Folder + "/" + Created + ".txt", Moved = Folder + "/" + Renamed + ".txt";
+                QVERIFY(Put(Path, "latency probe " + First.toUtf8() + "\r\n"));
+                QElapsedTimer Start;
+                Start.start();
+                std::vector<Check> Checks{{"create.name", [&] { return NameCount(Created, Folder) == 1; }}};
+                if (Bodies) Checks.push_back({"create.content", [&] { return BodyRows(First, Folder) >= 1; }});
+                Watch(Start, 15000, 5, Checks);
+                Pause(400, 1600);
+                QVERIFY(Put(Path, "latency probe " + Second.toUtf8() + "\r\n"));
+                Start.restart();
+                if (Bodies) Watch(Start, 15000, 5, {{"modify.content", [&] { return BodyRows(Second, Folder) >= 1; }}});
+                Pause(400, 1600);
+                QVERIFY(QFile::rename(Path, Moved));
+                Start.restart();
+                Watch(Start, 15000, 5, {{"rename.name", [&] { return NameCount(Renamed, Folder) == 1 && NameCount(Created, Folder) == 0; }}});
+                Pause(400, 1600);
+                QVERIFY(QFile::remove(Moved));
+                Start.restart();
+                Checks = {{"delete.name", [&] { return NameCount(Renamed, Folder) == 0; }}};
+                if (Bodies) Checks.push_back({"delete.content", [&] { return BodyRows(Second, Folder) == 0; }});
+                Watch(Start, 15000, 5, Checks);
+                Pause(400, 1600);
+            }
+        }
+
+        if (Scenarios.contains("busy")) {
+            // 로그처럼 200 ms마다 열고-덧붙이고-닫는 파일이 있는 동안 다른 파일 만들기의 반영 시간.
+            const auto Log = Folder + "/hclat-busy-" + Run + ".log";
+            std::atomic_bool Writing = true;
+            std::atomic<int> Appends = 0;
+            std::thread Writer([&] {
+                while (Writing) {
+                    QFile File(Log);
+                    if (File.open(QIODevice::WriteOnly | QIODevice::Append) && File.write("busy probe line\r\n") > 0) ++Appends;
+                    File.close();
+                    QThread::msleep(200);
+                }
+            });
+            QThread::sleep(2);
+            QStringList Created;
+            for (int I = 0; I < Reps && !QTest::currentTestFailed(); ++I) {
+                const auto N = Number(I, 3);
+                const auto Leaf = "hclatb-" + Run + "-" + N, Token = "qzx" + Run + "b" + N;
+                Created.append(Folder + "/" + Leaf + ".txt");
+                if (!Put(Created.back(), "busy neighbour " + Token.toUtf8() + "\r\n")) break;
+                QElapsedTimer Start;
+                Start.start();
+                std::vector<Check> Checks{{"busy.name", [&] { return NameCount(Leaf, Folder) == 1; }}};
+                if (Bodies) Checks.push_back({"busy.content", [&] { return BodyRows(Token, Folder) >= 1; }});
+                Watch(Start, 10000, 5, Checks);
+                Pause(1000, 1600);
+            }
+            Writing = false;
+            Writer.join();
+            Result["busyAppends"] = Appends.load();
+            for (const auto& Path : Created) QFile::remove(Path);
+            QFile::remove(Log);
+            QThread::sleep(3);
+        }
+
+        if (Scenarios.contains("bulk")) {
+            // 파일 1만 개를 한 폴더에 바로 만든 뒤 모두 보일 때까지(쓰기 시작부터와 쓰기가 끝난 뒤부터). 이름은 이 스레드가 20 ms마다,
+            // 본문 정확 건수는 다른 스레드가 묻는다(무거운 건수 질의가 이름 확인 간격을 벌리지 않게). 폴더 만들기(구조 변경)는 재기 전에
+            // 반영을 기다린다. HC_INDEX_LATENCY_BULK_REPS번 되풀이한다(기본 1).
+            constexpr int Files = 10000;
+            const int Rounds = std::max(1, qEnvironmentVariableIntValue("HC_INDEX_LATENCY_BULK_REPS"));
+            const auto Record = [&](const QString& Name, double Value) {
+                if (Value < 0) ++Metrics[Name].timeouts_;
+                else Metrics[Name].samples_.append(Value);
+            };
+            for (int Round = 0; Round < Rounds; ++Round) {
+                const auto Leaf = "hclatk-" + Run + "-" + Number(Round, 2), Bulk = Folder + "/" + Leaf, Token = "qzx" + Run + "bulk" + Number(Round, 2);
+                QVERIFY(QDir().mkdir(Bulk));
+                QElapsedTimer Settle;
+                Settle.start();
+                while (NameCount(Leaf, Folder) < 1 && Settle.elapsed() < 600000) QThread::msleep(100);
+                QThread::sleep(3);
+                QElapsedTimer Start;
+                Start.start();
+                for (int I = 0; I < Files; ++I)
+                    QVERIFY(Put(Bulk + "/" + Leaf + "-" + Number(I, 5) + ".txt", "bulk probe " + Token.toUtf8() + " " + QByteArray::number(I) + "\r\n"));
+                const double Written = double(Start.nsecsElapsed()) / 1e6;
+                Metrics["bulk.write"].samples_.append(Written);
+                std::atomic<double> BodyAt = -1;
+                std::atomic_bool Quit = false;
+                std::thread Counter;
+                if (Bodies) Counter = std::thread([&] {
+                    while (!Quit && Start.elapsed() < 900000) {
+                        if (BodyExact(Token, Bulk) == Files) { BodyAt = double(Start.nsecsElapsed()) / 1e6; return; }
+                        QThread::msleep(100);
+                    }
+                });
+                double NameAt = -1;
+                while (Start.elapsed() < 900000) {
+                    if (NameCount(Leaf + "-", Bulk) == Files) { NameAt = double(Start.nsecsElapsed()) / 1e6; break; }
+                    Nap(20);
+                }
+                if (Counter.joinable()) Counter.join();
+                Quit = true;
+                Record("bulk.name", NameAt);
+                Record("bulk.name.afterWrite", NameAt < 0 ? -1 : NameAt - Written);
+                if (Bodies) {
+                    Record("bulk.content", BodyAt);
+                    Record("bulk.content.afterWrite", BodyAt < 0 ? -1 : BodyAt - Written);
+                }
+                Start.restart();
+                QVERIFY(QDir(Bulk).removeRecursively());
+                Watch(Start, 900000, 50, {{"bulk.delete.name", [&] { return NameCount(Leaf, Folder) == 0; }}});
+                QThread::sleep(10);
+            }
+        }
+
+        if (Scenarios.contains("idle")) {
+            // 변경 없는 IdleSeconds 동안 색인기 프로세스의 CPU 시간과 깨어난 횟수.
+            const auto Name = (QStringLiteral("\\\\.\\pipe\\") + Pipe).toStdWString();
+            WaitNamedPipeW(Name.c_str(), 5000);
+            const auto PipeHandle = CreateFileW(Name.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+            QVERIFY(PipeHandle != INVALID_HANDLE_VALUE);
+            ULONG Pid = 0;
+            const bool Known = GetNamedPipeServerProcessId(PipeHandle, &Pid);
+            CloseHandle(PipeHandle);
+            QVERIFY(Known && Pid);
+            const auto Process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, Pid);
+            QVERIFY(Process);
+            const auto Close = qScopeGuard([&] { CloseHandle(Process); });
+            const auto Cpu = [&] {
+                FILETIME Create{}, Exit{}, Kernel{}, User{};
+                GetProcessTimes(Process, &Create, &Exit, &Kernel, &User);
+                return (quint64(Kernel.dwHighDateTime) << 32 | Kernel.dwLowDateTime) + (quint64(User.dwHighDateTime) << 32 | User.dwLowDateTime);
+            };
+            QThread::sleep(5);
+            const auto Before = VolumeCounters();
+            const auto CpuBefore = Cpu();
+            QElapsedTimer Idle;
+            Idle.start();
+            QThread::sleep(unsigned(IdleSeconds));
+            const auto CpuAfter = Cpu();
+            Result["idle"] = QJsonObject{{"seconds", double(Idle.elapsed()) / 1000.0}, {"cpuMs", double(CpuAfter - CpuBefore) / 1e4},
+                {"countersBefore", Before}, {"countersAfter", VolumeCounters()}};
+        }
+
+        // 표본 집계: 중앙값과 95번째 백분위(최근접 순위).
+        QJsonObject Summary;
+        const auto Percentile = [](QList<double> Sorted, double P) {
+            if (Sorted.isEmpty()) return QJsonValue(QJsonValue::Null);
+            const auto Rank = std::clamp(qsizetype(std::ceil(P * double(Sorted.size()))) - 1, qsizetype(0), Sorted.size() - 1);
+            return QJsonValue(Sorted[Rank]);
+        };
+        for (auto It = Metrics.begin(); It != Metrics.end(); ++It) {
+            auto Sorted = It->samples_;
+            std::sort(Sorted.begin(), Sorted.end());
+            QJsonArray Samples;
+            for (const auto Value : It->samples_) Samples.append(std::round(Value * 10.0) / 10.0);
+            Summary[It.key()] = QJsonObject{{"n", Sorted.size()}, {"timeouts", It->timeouts_}, {"medianMs", Percentile(Sorted, 0.5)},
+                {"p95Ms", Percentile(Sorted, 0.95)}, {"minMs", Sorted.isEmpty() ? QJsonValue() : Sorted.front()},
+                {"maxMs", Sorted.isEmpty() ? QJsonValue() : Sorted.back()}, {"samples", Samples}};
+            std::cout << qPrintable(It.key()) << " n=" << Sorted.size() << " timeouts=" << It->timeouts_ << " median="
+                << Percentile(Sorted, 0.5).toDouble() << " p95=" << Percentile(Sorted, 0.95).toDouble() << std::endl;
+        }
+        std::sort(QueryMs.begin(), QueryMs.end());
+        Result["metrics"] = Summary;
+        Result["queryMs"] = QJsonObject{{"n", QueryMs.size()}, {"median", Percentile(QueryMs, 0.5)}, {"p95", Percentile(QueryMs, 0.95)}};
+        Result["countersAfter"] = VolumeCounters();
+        QFile File(Output);
+        QVERIFY(File.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        File.write(QJsonDocument(Result).toJson());
     }
 }

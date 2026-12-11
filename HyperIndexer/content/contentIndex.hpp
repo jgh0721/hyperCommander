@@ -58,10 +58,13 @@ namespace hc::index
     };
 
     // 이름 색인이 본문 쪽에 넘기는 파일 변경. Data는 USN에 내용 변경(덮어쓰기·늘이기·자르기·생성)이 있었는가.
+    // Closed는 그 파일의 마지막 USN 기록이 닫힘(USN_REASON_CLOSE)인가 — 쓰기가 끝났으면 본문 쪽이 짧게 모은 뒤 바로 읽고,
+    // 아직 쓰는 중이면 닫힘이 오거나 조용해질 때까지(상한 있음) 기다린다. 경로로 알 수 없는 호출자는 닫힌 것으로 둔다.
     struct ContentKeyChange
     {
         FileKey key_;
         bool data_ = true;
+        bool closed_ = true;
     };
 
     struct ContentRelocation
