@@ -554,6 +554,63 @@ namespace hc::index::tests
         QCOMPARE(OtherReads.load(), 0);
     }
 
+    void ContentFolderSubtreeChanges()
+    {
+        HookReset Reset;
+        QTemporaryDir Source(SourceTemplate("hc-content-subtree")), Data;
+        QVERIFY(Source.isValid() && Data.isValid());
+        QDir Scope(Source.path());
+        QVERIFY(Write(Scope.filePath("included/source/one.txt"), "folder transfer plain marker"));
+        QVERIFY(Scope.mkpath("outside"));
+        const std::atomic_bool Stop{false};
+        const auto Segment = Data.filePath("names.hcix");
+        QVERIFY(NameIndex::Build(Scope.path(), Segment, ScopeRules({}, true, 1), Stop));
+        auto Base = std::make_shared<NameIndex>();
+        QVERIFY(Base->Open(Segment, Scope.path()));
+        const auto Folder = Base->Locate(Scope.filePath("included/source"));
+        const auto Included = Base->Locate(Scope.filePath("included"));
+        const auto Outside = Base->Locate(Scope.filePath("outside"));
+        QVERIFY(Folder && Included && Outside);
+        const auto Key = Base->FileId(*Folder);
+        const auto MakeView = [&](quint32 Parent, QByteArray Leaf) {
+            auto View = std::make_shared<VolumeView>();
+            View->base_ = Base;
+            View->ApplyTree({{Key, {Base->FileId(Parent), std::move(Leaf), 0, Base->Modified(*Folder), FILE_ATTRIBUTE_DIRECTORY}}});
+            return ContentNamesOf(View);
+        };
+        auto Original = std::make_shared<VolumeView>();
+        Original->base_ = Base;
+        std::atomic<int> Reads = 0;
+        testing::SetContentReadObserver([&](const QString&) { ++Reads; });
+        const auto Under = Scope.filePath("included");
+        ContentIndex Index(Data.path(), Options({Under}), {}, {Scope.path()});
+        Index.NamesChanged(Scope.path(), ContentNamesOf(Original), {}, true);
+        QTRY_COMPARE_WITH_TIMEOUT(State(Index), QString("ready"), 20000);
+        QCOMPARE(Count(Index, "plain marker"), 1);
+        QCOMPARE(Reads.exchange(0), 1);
+
+        QVERIFY(Scope.rename("included/source", "included/same"));
+        Index.NamesChanged(Scope.path(), MakeView(*Included, "same"), {{Key, false, true, true}}, false);
+        QTest::qWait(1100);
+        QCOMPARE(Count(Index, "plain marker"), 1);
+        QCOMPARE(Reads.load(), 0);
+        const auto Hit = Index.Search({"plain marker", "content", {}}, Stop);
+        QVERIFY(Hit && Hit->rows_.size() == 1);
+        QCOMPARE(Hit->rows_.first().path_, Scope.filePath("included/same/one.txt"));
+
+        QVERIFY(Scope.rename("included/same", "outside/moved"));
+        Index.NamesChanged(Scope.path(), MakeView(*Outside, "moved"), {{Key, false, true, true}}, false);
+        QTRY_COMPARE_WITH_TIMEOUT(Count(Index, "plain marker"), 0, 10000);
+        // The pending-scope filter hides the hit before the store removes it.
+        QTRY_COMPARE_WITH_TIMEOUT(Index.Status()["files"].toInteger(), 0, 10000);
+        QCOMPARE(Reads.load(), 0);
+
+        QVERIFY(Scope.rename("outside/moved", "included/back"));
+        Index.NamesChanged(Scope.path(), MakeView(*Included, "back"), {{Key, false, true, true}}, false);
+        QTRY_COMPARE_WITH_TIMEOUT(Count(Index, "plain marker"), 1, 10000);
+        QCOMPARE(Reads.load(), 1);
+    }
+
     void ContentRestartReconcile()
     {
         HookReset Reset;
@@ -664,10 +721,8 @@ namespace hc::index::tests
         const FileKey Added{0xADDull, 0xADDull};
         const SearchRow AddedRow{QDir::cleanPath(Source.path()) + "/aa.txt", 3, Rows.value(Keys.front()).modified_, FILE_ATTRIBUTE_NORMAL};
         const auto Gone = Keys.back();
-        // VolumeView::Apply(indexCatalog.cpp)와 같은 결과를 직접 만든다: 델타 행 추가, 지운 기본 행 숨김.
-        View->changes_.insert(Added, AddedRow);
-        View->changes_.insert(Gone, std::nullopt);
-        for (const auto I : Base->Find(Gone)) View->hidden_.insert(I);
+        View->ApplyTree({{Added, {ScopeRootKey, "aa.txt", AddedRow.size_, AddedRow.modified_, AddedRow.attributes_}},
+            {Gone, {{}, {}, 0, 0, 0, EntryKind::Deleted}}});
         Keys.push_back(Added);
         Rows.insert(Added, AddedRow);
         // 후보 행을 찾는 두 길(파일 키로 찾기·이름 색인 전체 훑기)이 같은 순위를 내야 한다. 같은 키가 두 번 와도 같은 순위다.
@@ -718,10 +773,11 @@ namespace hc::index::tests
         const auto RootPath = QDir::cleanPath(Source.path());
         // 델타 행 하나(기본 뒤에 생긴 파일)와 숨긴 기본 행 하나(지워진 파일).
         const FileKey Added{0xADDull, 0xADDull};
-        View->changes_.insert(Added, SearchRow{RootPath + "/sub/new.txt", 4, 133000000000000000ull, FILE_ATTRIBUTE_NORMAL});
+        const auto Sub = Base->Locate(RootPath + "/sub");
         const auto Gone = Base->Locate(RootPath + "/deep/1/2/3/e.txt");
-        QVERIFY(Gone);
-        View->hidden_.insert(*Gone);
+        QVERIFY(Sub && Gone);
+        View->ApplyTree({{Added, {Base->FileId(*Sub), "new.txt", 4, 133000000000000000ull, FILE_ATTRIBUTE_NORMAL}},
+            {Base->FileId(*Gone), {{}, {}, 0, 0, 0, EntryKind::Deleted}}});
         const auto Within = [](const QString& Path, const QString& Folder) {
             const auto Base = QDir::cleanPath(Folder);
             return Path.startsWith(Base, Qt::CaseInsensitive) && (Path.size() == Base.size() || Path.at(Base.size()) == u'/');

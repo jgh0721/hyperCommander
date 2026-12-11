@@ -48,7 +48,7 @@ namespace hc::index
         }
         setSocketOptions(QLocalServer::UserAccessOption);
         queries_.setMaxThreadCount(4);
-        connect(&catalog_, &IndexCatalog::Updated, this, [this](const QString& Root, const QStringList& Paths, bool Rescan) {
+        connect(&catalog_, &IndexCatalog::Updated, this, [this](const QString& Root, const QStringList& Paths, bool Rescan, const QStringList& Subtrees) {
             const auto Within = [](const QString& Path, const QString& Parent) {
                 return !Path.compare(Parent, Qt::CaseInsensitive) || Path.startsWith(Parent.endsWith('/') ? Parent : Parent + '/', Qt::CaseInsensitive);
             };
@@ -58,8 +58,10 @@ namespace hc::index
                 for (auto Sub = Peer.value().cbegin(); Sub != Peer.value().cend(); ++Sub) {
                     if (!Within(Sub.value(), Root) && !Within(Root, Sub.value())) continue;
                     QJsonArray Changed;
-                    bool RescanScope = Rescan;
-                    if (!Rescan) for (const auto& Path : Paths) {
+                    bool RescanScope = Rescan || std::any_of(Subtrees.cbegin(), Subtrees.cend(), [&](const QString& Path) {
+                        return Within(Sub.value(), Path) || Within(Path, Sub.value());
+                    });
+                    if (!RescanScope) for (const auto& Path : Paths) {
                         if (Within(Path, Sub.value())) Changed.append(Path);
                         if (Changed.size() >= 128) { Changed = {}; RescanScope = true; break; }
                     }

@@ -69,7 +69,7 @@ namespace hc::index
             DirectoryHandle Owned(Handle, [](HANDLE Value) { CloseHandle(Value); });
             BY_HANDLE_FILE_INFORMATION Info{};
             if (!GetFileInformationByHandle(Handle, &Info) || (Info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) return {};
-            if (Item.containing_) {
+            if (Item.containing_ || Item.id_ != FileKey{}) {
                 struct FileId { quint64 serial_; FileKey id_; } Actual{};
                 if (!GetFileInformationByHandleEx(Handle, static_cast<FILE_INFO_BY_HANDLE_CLASS>(18), &Actual, sizeof(Actual))
                     || Actual.id_ != Item.id_) return {};
@@ -134,10 +134,10 @@ namespace hc::index
     }
 
     bool CollectDirectory(const QString& Root, const ScopeRules& Exclude, CollectedTree& Tree, const std::atomic_bool& Stop,
-        quint32 EntryLimit, unsigned WorkerLimit)
+        quint32 EntryLimit, unsigned WorkerLimit, FileKey ExpectedRoot)
     {
         if (VolumeId(Root).isEmpty() || Tree.Count() || !Tree.names_.isEmpty()) return false;
-        std::vector<Directory> Work{{QDir::cleanPath(Root), VolumeRoot}};
+        std::vector<Directory> Work{{QDir::cleanPath(Root), VolumeRoot, {}, {}, ExpectedRoot}};
         std::condition_variable Ready;
         std::mutex Mutex;
         size_t Active = 0;

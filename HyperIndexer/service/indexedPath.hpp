@@ -14,12 +14,8 @@ namespace hc::index
             if (!AtRoot && !Path.startsWith(Root.endsWith('/') ? Root : Root + '/', Qt::CaseInsensitive)) continue;
             std::optional<SearchRow> Row;
             if (AtRoot) Row = SearchRow{Root, 0, 0, FILE_ATTRIBUTE_DIRECTORY};
-            else {
-                for (const auto& R : View->sorted_) if (!Path.compare(R.path_, Qt::CaseInsensitive)) { Row = R; break; }
-                if (!Row) {
-                    const auto I = View->base_->Locate(Path);
-                    if (I && !View->hidden_.contains(*I)) Row = View->base_->Row(*I);
-                }
+            else if (const auto Node = View->Locate(Path)) {
+                Row = Node->baseRow_ == VolumeRoot ? View->ActualRow(Node->key_) : std::optional(View->ActualRow(Node->baseRow_));
             }
             if (!Row || (Caller && !(AtRoot ? Caller->CanList(Path) : Caller->Allows(*Row)))) continue;
             if (Attributes) return Row->attributes_;
@@ -31,7 +27,7 @@ namespace hc::index
             quint64 Bytes = 0;
             // Filter each descendant before adding its bytes to a service-mode folder size.
             SearchRequest Under{"", "everything", Path};
-            View->base_->Select(Under, Stop, View->hidden_, View->sorted_, [&](const SearchRow& R) {
+            View->Select(Under, Stop, [&](const SearchRow& R) {
                 if (!(R.attributes_ & FILE_ATTRIBUTE_DIRECTORY) && Caller->Allows(R)) Bytes += R.size_;
                 return false;
             });

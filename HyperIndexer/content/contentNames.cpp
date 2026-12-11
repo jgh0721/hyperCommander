@@ -34,30 +34,30 @@ namespace hc::index
         class ViewNames final : public ContentNames
         {
         public:
-            ViewNames(std::shared_ptr<const VolumeView> View, ContentRankPath Path) : view_(std::move(View)), path_(Path) {}
+            ViewNames(std::shared_ptr<const VolumeView> View, ContentRankPath Path,
+                QHash<FileKey, std::optional<SearchRow>> Files = {})
+                : view_(std::move(View)), path_(Path), interim_(std::move(Files)) {}
             std::optional<SearchRow> Row(FileKey Key) const override
             {
-                if (const auto It = view_->changes_.constFind(Key); It != view_->changes_.cend()) return It.value();
-                for (const auto I : view_->base_->Find(Key))
-                    if (!view_->hidden_.contains(I)) return view_->base_->Row(I);
-                return std::nullopt;
+                if (const auto File = interim_.constFind(Key); File != interim_.cend()) return File.value();
+                auto Row = view_->ActualRow(Key);
+                if (Row && !(Row->attributes_ & FILE_ATTRIBUTE_DIRECTORY)) return Row;
+                return {};
             }
+            QString SubtreePath(FileKey Key) const override { return view_->ActualPath(Key); }
+
+            bool VisitSubtree(FileKey Key, const std::function<bool(FileKey)>& Visit, const std::atomic_bool& Stop) const override
+            {
+                return view_->VisitTree(Key, [&](VolumeView::Node Item) {
+                    const auto Attributes = Item.baseRow_ == VolumeRoot ? view_->entries_.constFind(Item.key_)->attributes_
+                        : view_->base_->Attributes(Item.baseRow_);
+                    return (Attributes & FILE_ATTRIBUTE_DIRECTORY) || Visit(Item.key_);
+                }, Stop);
+            }
+
             bool Visit(const std::function<bool(FileKey, const SearchRow&)>& Visit, const std::atomic_bool& Stop) const override
             {
-                // 기본 행은 경로 순(이름 색인의 경로 정렬)으로, 델타 행은 그 뒤에 넘긴다.
-                const auto& Index = *view_->base_;
-                for (const auto I : Index.Sorted(SortColumn::Path)) {
-                    if (Stop) return false;
-                    if ((Index.Attributes(I) & FILE_ATTRIBUTE_DIRECTORY) || view_->hidden_.contains(I)) continue;
-                    const auto Key = Index.FileId(I);
-                    if (view_->changes_.contains(Key)) continue;
-                    if (!Visit(Key, Index.Row(I))) return false;
-                }
-                for (auto It = view_->changes_.cbegin(); It != view_->changes_.cend(); ++It) {
-                    if (Stop) return false;
-                    if (It.value() && !(It.value()->attributes_ & FILE_ATTRIBUTE_DIRECTORY) && !Visit(It.key(), *It.value())) return false;
-                }
-                return true;
+                return VisitFiltered({}, Visit, Stop);
             }
             bool VisitFiltered(const LeafFilter& Keep, const std::function<bool(FileKey, const SearchRow&)>& Visit, const std::atomic_bool& Stop) const override
             {
@@ -66,24 +66,29 @@ namespace hc::index
                 for (const auto I : Index.Sorted(SortColumn::Path)) {
                     if (Stop) return false;
                     const auto Attributes = Index.Attributes(I);
-                    if ((Attributes & FILE_ATTRIBUTE_DIRECTORY) || view_->hidden_.contains(I)) continue;
+                    if ((Attributes & FILE_ATTRIBUTE_DIRECTORY) || view_->Suppressed(I)) continue;
                     if (Keep && !Keep(Index.FileName(I), Attributes)) continue;
                     const auto Key = Index.FileId(I);
-                    if (view_->changes_.contains(Key)) continue;
-                    if (!Visit(Key, Index.Row(I))) return false;
+                    if (!interim_.contains(Key) && !Visit(Key, view_->ActualRow(I))) return false;
                 }
-                for (auto It = view_->changes_.cbegin(); It != view_->changes_.cend(); ++It) {
+                for (auto It = view_->entries_.cbegin(); It != view_->entries_.cend(); ++It) {
                     if (Stop) return false;
-                    if (It.value() && !(It.value()->attributes_ & FILE_ATTRIBUTE_DIRECTORY) && !Visit(It.key(), *It.value())) return false;
+                    if (interim_.contains(It.key()) || (Keep && !Keep(It->name_, It->attributes_))) continue;
+                    if (!VisitEntry(It.key(), It.value(), Visit)) return false;
                 }
-                return true;
+                for (auto It = interim_.cbegin(); It != interim_.cend(); ++It) {
+                    if (Stop) return false;
+                    if (!It.value() || (Keep && !Keep(order::Leaf(It.value()->path_).toUtf8(), It.value()->attributes_))) continue;
+                    if (!Visit(It.key(), *It.value())) return false;
+                }
+                return !Stop;
             }
             bool VisitCandidates(const CandidateRules& Rules, const CandidateVisitor& Visit, const std::atomic_bool& Stop) const override
             {
                 const auto& Index = *view_->base_;
                 // 루트 제한이 이름 색인 루트보다 좁으면(일부 폴더만 본문 색인) 행마다 판정하는 기본 구현으로 간다.
                 const auto Root = QDir::cleanPath(Index.Root());
-                if (!std::any_of(Rules.roots_.cbegin(), Rules.roots_.cend(), [&](const QString& Item) { return Within(Root, Item); }))
+                if (!interim_.isEmpty() || view_->displacedCount_ || !std::any_of(Rules.roots_.cbegin(), Rules.roots_.cend(), [&](const QString& Item) { return Within(Root, Item); }))
                     return ContentNames::VisitCandidates(Rules, Visit, Stop);
                 if (std::any_of(Rules.excludedFolders_.cbegin(), Rules.excludedFolders_.cend(), [&](const QString& Item) {
                     return !Item.isEmpty() && Within(Root, Item); })) return true;
@@ -109,25 +114,27 @@ namespace hc::index
                         continue;
                     }
                     // 파일 행: 잎 이름 거르기를 먼저 하고(문자열을 만들지 않음), 남은 것만 제외 이름·파일 판정을 한다.
-                    if (view_->hidden_.contains(I) || (Rules.leaf_ && !Rules.leaf_(Name, Attributes))) continue;
+                    if (view_->Suppressed(I) || (Rules.leaf_ && !Rules.leaf_(Name, Attributes))) continue;
                     const auto Leaf = QString::fromUtf8(Name);
                     if (Rules.excludedName_ && Rules.excludedName_(Leaf)) continue;
                     const auto Key = Index.FileId(I);
-                    if (view_->changes_.contains(Key) || !Rules.file_(Leaf, Index.Size(I), Attributes)) continue;
+                    if (view_->entries_.contains(Key) || !Rules.file_(Leaf, Index.Size(I), Attributes)) continue;
                     if (!Visit(Key, Leaf, Index.Size(I), Index.Modified(I), Attributes)) return false;
                 }
                 // 델타 행(이름 색인 기본 파일 뒤의 변경)은 경로가 있으므로 행 판정을 그대로 쓴다.
-                for (auto It = view_->changes_.cbegin(); It != view_->changes_.cend(); ++It) {
+                for (auto It = view_->entries_.cbegin(); It != view_->entries_.cend(); ++It) {
                     if (Stop) return false;
-                    const auto& Row = It.value();
-                    if (!Row || (Row->attributes_ & FILE_ATTRIBUTE_DIRECTORY) || !Rules.row_(*Row)) continue;
+                    if (It->attributes_ & FILE_ATTRIBUTE_DIRECTORY) continue;
+                    const auto Row = view_->ActualRow(It.key());
+                    if (!Row || !Rules.row_(*Row)) continue;
                     if (!Visit(It.key(), order::Leaf(Row->path_), Row->size_, Row->modified_, Row->attributes_)) return false;
                 }
                 return true;
             }
-            quint64 Count() const override { return quint64(view_->base_->Count()) + quint64(view_->changes_.size()); }
+            quint64 Count() const override { return quint64(view_->EntryCount()) + quint64(interim_.size()); }
             RankFunction Ranks(SortColumn Column, bool Descending) const override
             {
+                if (!interim_.isEmpty()) return ContentNames::Ranks(Column, Descending);
                 return [View = view_, Column, Descending, Path = path_](std::span<const FileKey> Files, std::span<quint64> Ranks) {
                     const auto& Index = *View->base_;
                     std::fill(Ranks.begin(), Ranks.end(), UINT64_MAX);
@@ -145,10 +152,22 @@ namespace hc::index
                         const auto At = Find(Files[I]);
                         if (Slots[At] == UINT32_MAX) Slots[At] = uint32_t(I);
                     }
-                    // 기본 행의 순위는 요청한 열의 정렬 배열 안 위치다(하드 링크는 앞선 행). 기본 행은 짝수 2(P+1),
-                    // 그 앞에 끼어드는 델타 행은 홀수 2P+1이라 같은 자리의 기본 행보다 앞선다.
+                    // Preserve enough room between neighbouring base ranks for
+                    // multiple delta candidates in the same insertion gap.
+                    constexpr quint64 RankStep = quint64(1) << 32;
                     const auto Count = size_t(Index.Count());
                     const auto Sorted = Index.Sorted(Column);
+                    const bool UseParts = Column == SortColumn::Path && !View->PathParts().empty();
+                    const auto WalkOrder = [&](const auto& Visit) {
+                        if (!UseParts) {
+                            for (size_t P = 0; P < Sorted.size(); ++P) if (!Visit(P, Sorted[P])) break;
+                            return;
+                        }
+                        for (const auto& Part : View->PathParts()) {
+                            for (size_t I = Part.first_; I < Part.end_; ++I)
+                                if (!Visit(Part.rank_ + I - Part.first_, Sorted[I])) return;
+                        }
+                    };
                     const bool Lookup = Path == ContentRankPath::Lookup || (Path == ContentRankPath::Auto && Files.size() * LookupRatio <= Count);
                     if (Lookup) {
                         // 후보가 적으면 이름 색인 행을 처음부터 훑지 않는다. 1) 후보마다 파일 키로 기본 행을 찾아 (행, 후보 번호)를 모으고
@@ -158,9 +177,9 @@ namespace hc::index
                         Marked.reserve(Files.size());
                         for (size_t I = 0; I < Files.size(); ++I) {
                             const auto Key = Files[I];
-                            if (Slots[Find(Key)] != uint32_t(I) || View->changes_.contains(Key)) continue;
+                            if (Slots[Find(Key)] != uint32_t(I) || View->entries_.contains(Key)) continue;
                             for (const auto Row : Index.Find(Key)) {
-                                if (Row >= Count || (Index.Attributes(Row) & FILE_ATTRIBUTE_DIRECTORY) || View->hidden_.contains(Row)) continue;
+                                if (Row >= Count || (Index.Attributes(Row) & FILE_ATTRIBUTE_DIRECTORY) || View->Suppressed(Row)) continue;
                                 Marked.push_back({Row, uint32_t(I)});
                             }
                         }
@@ -168,15 +187,15 @@ namespace hc::index
                         std::vector<quint64> Bits((Count + 63) / 64);
                         for (const auto& Item : Marked) Bits[Item.first >> 6] |= quint64(1) << (Item.first & 63);
                         auto Left = Marked.size();
-                        for (size_t P = 0; P < Sorted.size() && Left; ++P) {
-                            const auto Row = Sorted[P];
-                            if (Row >= Count || !((Bits[Row >> 6] >> (Row & 63)) & 1)) continue;
+                        if (Left) WalkOrder([&](size_t P, quint32 Row) {
+                            if (Row >= Count || !((Bits[Row >> 6] >> (Row & 63)) & 1)) return true;
                             const auto It = std::lower_bound(Marked.begin(), Marked.end(), std::pair<quint32, uint32_t>{Row, 0});
                             for (auto At = It; At != Marked.end() && At->first == Row; ++At, --Left) {
                                 auto& Rank = Ranks[At->second];
-                                if (Rank == UINT64_MAX) Rank = 2 * (quint64(P) + 1);
+                                if (Rank == UINT64_MAX) Rank = RankStep * (quint64(P) + 1);
                             }
-                        }
+                            return Left != 0;
+                        });
                     } else {
                         // 1) 이름 색인 행을 번호 순서로 훑어(파일 키를 순서대로 읽음) 후보인 행에 후보 번호를 적는다.
                         std::vector<uint32_t> RowCandidate(Count, UINT32_MAX);
@@ -184,26 +203,38 @@ namespace hc::index
                             if (Index.Attributes(quint32(I)) & FILE_ATTRIBUTE_DIRECTORY) continue;
                             const auto Key = Index.FileId(quint32(I));
                             const auto Slot = Slots[Find(Key)];
-                            if (Slot != UINT32_MAX && !View->changes_.contains(Key) && !View->hidden_.contains(quint32(I))) RowCandidate[I] = Slot;
+                            if (Slot != UINT32_MAX && !View->entries_.contains(Key) && !View->Suppressed(quint32(I))) RowCandidate[I] = Slot;
                         }
                         // 2) 요청한 열의 정렬 배열을 한 번 훑어 위치를 순위로 준다.
-                        for (size_t P = 0; P < Sorted.size(); ++P) {
-                            const auto Row = Sorted[P];
-                            if (Row >= Count || RowCandidate[Row] == UINT32_MAX) continue;
-                            auto& Rank = Ranks[RowCandidate[Row]];
-                            if (Rank == UINT64_MAX) Rank = 2 * (quint64(P) + 1);
-                        }
+                        WalkOrder([&](size_t P, quint32 Row) {
+                            if (Row < Count && RowCandidate[Row] != UINT32_MAX) {
+                                auto& Rank = Ranks[RowCandidate[Row]];
+                                if (Rank == UINT64_MAX) Rank = RankStep * (quint64(P) + 1);
+                            }
+                            return true;
+                        });
                     }
-                    // 3) 델타 행(이름 색인 기본 파일 뒤의 변경)은 정렬 배열 안 삽입 위치(홀수)로 준다.
-                    for (auto It = View->changes_.cbegin(); It != View->changes_.cend(); ++It) {
-                        if (!It.value()) continue;
+                    struct AddedRow { uint32_t slot_; SearchRow row_; };
+                    std::vector<AddedRow> Added;
+                    for (auto It = View->entries_.cbegin(); It != View->entries_.cend(); ++It) {
+                        if (It->kind_ != EntryKind::Present || (It->attributes_ & FILE_ATTRIBUTE_DIRECTORY)) continue;
                         const auto Slot = Slots[Find(It.key())];
                         if (Slot == UINT32_MAX) continue;
-                        const auto& Target = *It.value();
-                        const auto At = std::lower_bound(Sorted.begin(), Sorted.end(), Target, [&](quint32 I, const SearchRow& Value) {
-                            return order::Less(Index.Row(I), Value, Column);
-                        });
-                        Ranks[Slot] = 2 * quint64(At - Sorted.begin()) + 1;
+                        if (auto Row = View->ActualRow(It.key())) Added.push_back({Slot, std::move(*Row)});
+                    }
+                    std::sort(Added.begin(), Added.end(), [&](const AddedRow& A, const AddedRow& B) {
+                        return order::Less(A.row_, B.row_, Column);
+                    });
+                    for (size_t I = 0; I < Added.size(); ++I) {
+                        const auto& Target = Added[I];
+                        size_t First = 0, Last = Sorted.size();
+                        while (First < Last) {
+                            const auto Middle = First + (Last - First) / 2;
+                            const auto Row = UseParts ? View->OrderedPathRowAt(Middle) : Index.Row(Sorted[Middle]);
+                            if (order::Less(Row, Target.row_, Column)) First = Middle + 1;
+                            else Last = Middle;
+                        }
+                        Ranks[Target.slot_] = RankStep * quint64(First) + I + 1;
                     }
                     for (size_t I = 0; I < Files.size(); ++I) {
                         const auto First = Slots[Find(Files[I])];
@@ -215,15 +246,29 @@ namespace hc::index
                 };
             }
         private:
+            bool VisitEntry(FileKey Key, const TreeEntry& Entry, const std::function<bool(FileKey, const SearchRow&)>& Visit) const
+            {
+                if (Entry.kind_ != EntryKind::Present || (Entry.attributes_ & FILE_ATTRIBUTE_DIRECTORY)) return true;
+                const auto Row = view_->ActualRow(Key);
+                return !Row || Visit(Key, *Row);
+            }
+
             // 후보 수 × 이 값이 이름 색인 행 수 이하이면 Lookup 길로 간다(D: 실측으로 정함).
             static constexpr size_t LookupRatio = 64;
             std::shared_ptr<const VolumeView> view_;
             ContentRankPath path_;
+            QHash<FileKey, std::optional<SearchRow>> interim_;
         };
     }
 
     std::shared_ptr<const ContentNames> ContentNamesOf(const std::shared_ptr<const VolumeView>& View, ContentRankPath Path)
     {
         return View && View->base_ ? std::make_shared<ViewNames>(View, Path) : nullptr;
+    }
+
+    std::shared_ptr<const ContentNames> ContentNamesOf(const std::shared_ptr<const VolumeView>& View,
+        QHash<FileKey, std::optional<SearchRow>> Files)
+    {
+        return View && View->base_ ? std::make_shared<ViewNames>(View, ContentRankPath::Auto, std::move(Files)) : nullptr;
     }
 }

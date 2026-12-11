@@ -27,6 +27,11 @@ namespace hc::index
         virtual std::optional<SearchRow> Row(FileKey Key) const = 0;
         // 스냅샷의 파일을 경로 순으로 넘긴다(폴더 제외). Visit이 거짓을 돌려주거나 Stop이 켜지면 멈추고 거짓을 돌려준다.
         virtual bool Visit(const std::function<bool(FileKey, const SearchRow&)>& Visit, const std::atomic_bool& Stop) const = 0;
+        virtual QString SubtreePath(FileKey Key) const { Q_UNUSED(Key); return {}; }
+        virtual bool VisitSubtree(FileKey Key, const std::function<bool(FileKey)>& Visit, const std::atomic_bool& Stop) const
+        {
+            Q_UNUSED(Key); Q_UNUSED(Visit); return !Stop;
+        }
         // Visit과 같되, 잎 이름(UTF-8)과 속성만 보고 Keep이 거짓이면 행(경로)을 만들지 않고 건너뛴다. Keep은 걸러 낼 수 있는 것만
         // 거르고(확장자·폴더), 최종 판정은 호출자가 행으로 다시 한다. 기본 구현은 거르지 않는다.
         using LeafFilter = std::function<bool(QByteArrayView Leaf, quint32 Attributes)>;
@@ -65,6 +70,7 @@ namespace hc::index
         FileKey key_;
         bool data_ = true;
         bool closed_ = true;
+        bool subtree_ = false;
     };
 
     struct ContentRelocation

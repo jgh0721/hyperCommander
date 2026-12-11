@@ -41,7 +41,7 @@ target_precompile_headers(hc_index_storage PRIVATE stdafx.h)
 target_compile_options(hc_index_storage PRIVATE $<$<COMPILE_LANG_AND_ID:CXX,MSVC>:/utf-8>)
 target_link_libraries(hc_index_storage PUBLIC Qt6::Core PRIVATE Qt6::Network hc_system advapi32 shell32 ole32)
 
-qt_add_executable(hc-indexd compat/sdk2.cpp compat/sdk3.cpp main.cpp indexServer.cpp indexServer.hpp segment/nameIndex.cpp content/contentNames.cpp collect/directoryCollector.cpp collect/mftCollector.cpp indexCatalog.cpp journal/changeJournal.cpp journal/directoryWatch.cpp
+qt_add_executable(hc-indexd compat/sdk2.cpp compat/sdk3.cpp main.cpp indexServer.cpp indexServer.hpp segment/nameIndex.cpp content/contentNames.cpp collect/directoryCollector.cpp collect/mftCollector.cpp indexCatalog.cpp volumeView.cpp journal/changeJournal.cpp journal/directoryWatch.cpp
     service/indexService.cpp service/servicePipe.cpp service/queryAccess.cpp service/bridgeLauncher.cpp)
 set_target_properties(hc-indexd PROPERTIES
     WIN32_EXECUTABLE TRUE

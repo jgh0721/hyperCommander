@@ -820,7 +820,9 @@ namespace hc::index
             Next["content"] = C;
             Next["initialPriority"] = priority_->currentData().toString(); Next["threads"] = threads_->value();
             Next["log"] = QJsonObject{{"level", logLevel_->currentData().toString()}};
-            Next["merge"] = QJsonObject{{"deltaEntries", merge_->value()}};
+            auto Merge = Next["merge"].toObject();
+            Merge["deltaEntries"] = merge_->value();
+            Next["merge"] = Merge;
             T["refsActiveMs"] = active_->value(); T["refsIdleMs"] = idle_->value(); T["ntfsWait"] = wait_->isChecked();
             Next["tracking"] = T;
             Next["compatibility"] = QJsonObject{{"sdk2", sdk2_->isChecked()}, {"sdk3", sdk3_->isChecked()}, {"instance", instance_->text().trimmed()}};

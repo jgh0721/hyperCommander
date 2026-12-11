@@ -13,6 +13,7 @@
 #include <QThread>
 #include <QElapsedTimer>
 #include <queue>
+#include <limits>
 #include <winioctl.h>
 
 namespace hc::index
@@ -44,131 +45,101 @@ namespace hc::index
         constexpr auto OpenWindow = std::chrono::milliseconds(2000);
     }
 
-    void VolumeView::Apply(const QList<DeltaRecord>& Records)
-    {
-        const auto Account = [&](const SearchRow& Row, bool Base, bool Add) {
-            if ((Row.attributes_ & FILE_ATTRIBUTE_DIRECTORY) || !Row.size_) return;
-            for (auto Parent = order::Directory(Row.path_); Parent.size() >= 2; Parent = order::Directory(Parent)) {
-                auto Key = Parent.toString().toCaseFolded();
-                if (Key.size() == 2) Key += '/';
-                if (!Within(Key, base_->Root())) break;
-                auto& Delta = folderDeltas_[Key];
-                auto& Bytes = Base ? Delta.removed_ : Delta.added_;
-                if (Add) Bytes += Row.size_; else Bytes -= Row.size_;
-                if (!Delta.added_ && !Delta.removed_) folderDeltas_.remove(Key);
-            }
-        };
-        QSet<QString> RemovedPaths;
-        QSet<FileKey> Updated;
-        for (const auto& Record : Records) {
-            const auto Base = base_->Find(Record.id_);
-            for (const auto I : Base) if (!hidden_.contains(I)) {
-                hidden_.insert(I);
-                const auto Old = base_->Row(I);
-                Account(Old, true, true);
-                if (Old.attributes_ & FILE_ATTRIBUTE_DIRECTORY) removedDirectories_.insert(Old.path_.toCaseFolded());
-            }
-            if (const auto Previous = changes_.value(Record.id_)) {
-                RemovedPaths.insert(Previous->path_);
-                Account(*Previous, false, false);
-                if (Previous->attributes_ & FILE_ATTRIBUTE_DIRECTORY) changedDirectories_.remove(Previous->path_.toCaseFolded());
-            }
-            if (Record.row_) {
-                Account(*Record.row_, false, true);
-                if (Record.row_->attributes_ & FILE_ATTRIBUTE_DIRECTORY)
-                    changedDirectories_.insert(Record.row_->path_.toCaseFolded(), Record.row_->attributes_);
-            }
-            if (!Record.row_ && Base.empty()) changes_.remove(Record.id_);
-            else changes_.insert(Record.id_, Record.row_);
-            Updated.insert(Record.id_);
-        }
-        if (!RemovedPaths.empty()) sorted_.removeIf([&](const SearchRow& Row) { return RemovedPaths.contains(Row.path_); });
-        const auto Existing = sorted_.size();
-        for (const auto& Key : Updated) if (const auto Value = changes_.value(Key)) sorted_.append(*Value);
-        if (sorted_.size() == Existing) return;
-        const auto Less = [](const SearchRow& A, const SearchRow& B) { return order::FullName(A.path_, B.path_) < 0; };
-        auto EndOfExisting = sorted_.begin() + Existing;
-        std::sort(EndOfExisting, sorted_.end(), Less);
-        std::inplace_merge(sorted_.begin(), EndOfExisting, sorted_.end(), Less);
-    }
-
-    std::optional<quint64> VolumeView::Folder(const QString& Path) const
-    {
-        auto Bytes = base_->FolderSize(Path);
-        if (changes_.empty()) return Bytes;
-        const auto Target = QDir::cleanPath(QDir::fromNativeSeparators(Path));
-        const auto Key = Target.toCaseFolded();
-        if (const auto Attributes = changedDirectories_.constFind(Key); Attributes != changedDirectories_.cend()) {
-            if (Attributes.value() & FILE_ATTRIBUTE_REPARSE_POINT) return {};
-            if (!Bytes) Bytes = 0;
-        } else if (removedDirectories_.contains(Key)) return {};
-        if (!Bytes) return {};
-        const auto Delta = folderDeltas_.value(Key);
-        return *Bytes - std::min(*Bytes, Delta.removed_) + Delta.added_;
-    }
-
     namespace
     {
-        // Bound the journal record and the cost of falling back when a subtree is too large.
-        constexpr quint32 SubtreeLimit = 4096;
+        constexpr auto DataChanged = USN_REASON_DATA_OVERWRITE | USN_REASON_DATA_EXTEND | USN_REASON_DATA_TRUNCATION;
+        constexpr auto ContentChanged = DataChanged | USN_REASON_FILE_CREATE | USN_REASON_FILE_DELETE | USN_REASON_STREAM_CHANGE
+            | USN_REASON_NAMED_DATA_OVERWRITE | USN_REASON_NAMED_DATA_EXTEND | USN_REASON_NAMED_DATA_TRUNCATION;
+        constexpr auto RenameReasons = USN_REASON_RENAME_OLD_NAME | USN_REASON_RENAME_NEW_NAME;
 
-        bool AppendSubtreeChange(const VolumeView& View, const FileChange& Change, std::optional<SearchRow> Current,
-            const ScopeRules& Filter, const std::atomic_bool& Stop, QList<DeltaRecord>& Records)
+        QString ParentPath(const QString& Path)
         {
-            if (Change.reason_ & (USN_REASON_SECURITY_CHANGE | USN_REASON_HARD_LINK_CHANGE)) return false;
-            const auto PreviousRows = View.base_->Find(Change.id_);
-            if (PreviousRows.size() > 1) return false;
-            auto Previous = View.changes_.value(Change.id_);
-            if (!Previous && !PreviousRows.empty() && !View.hidden_.contains(PreviousRows.front()))
-                Previous = View.base_->Row(PreviousRows.front());
-            if (!Current && !Previous) return true;
+            auto Parent = order::Directory(Path).toString();
+            if (Parent.size() == 2 && Parent[1] == ':') Parent += '/';
+            return Parent;
+        }
 
-            QSet<FileKey> PreviousIds;
-            if (Previous) {
-                PreviousIds.insert(Change.id_);
-                if (const auto OldRoot = View.base_->Locate(Previous->path_)) {
-                    auto Descendants = View.base_->Subtree(*OldRoot, SubtreeLimit, Stop);
-                    if (!Descendants) return false;
-                    for (const auto I : *Descendants) if (!View.hidden_.contains(I)) PreviousIds.insert(View.base_->FileId(I));
+        bool HasHiddenAncestor(const QString& Path, const QString& Root, QHash<QString, bool>& Known)
+        {
+            QStringList Checked;
+            bool Hidden = false;
+            for (auto Parent = ParentPath(Path); Within(Parent, Root) && Parent.compare(Root, Qt::CaseInsensitive);
+                Parent = ParentPath(Parent)) {
+                const auto Cached = Known.constFind(Parent);
+                if (Cached != Known.cend()) {
+                    Hidden = *Cached;
+                    break;
                 }
-                for (auto It = View.changes_.cbegin(); It != View.changes_.cend(); ++It)
-                    if (It.value() && Within(It.value()->path_, Previous->path_)) PreviousIds.insert(It.key());
-                if (PreviousIds.size() > SubtreeLimit) return false;
-            }
-
-            if (Current) {
-                if (Current->attributes_ & FILE_ATTRIBUTE_REPARSE_POINT) return false;
-                CollectedTree Tree;
-                if (!CollectDirectory(Current->path_, Filter, Tree, Stop, SubtreeLimit, 2) || Tree.skippedDirectories_) return false;
-                QStringList Paths;
-                Paths.reserve(qsizetype(Tree.Count()));
-                const auto Directory = Current->path_;
-                Records.append({Change.id_, std::move(Current)});
-                PreviousIds.remove(Change.id_);
-                QSet<FileKey> Seen{Change.id_};
-                qsizetype PathUnits = Directory.size();
-                for (size_t I = 0; I < Tree.Count(); ++I) {
-                    const auto Item = Tree.Row(I);
-                    if (Stop || Seen.contains(Item.id_)) return false;
-                    Seen.insert(Item.id_);
-                    const bool WasHere = PreviousIds.remove(Item.id_);
-                    const auto BaseRows = View.base_->Find(Item.id_);
-                    const auto Existing = View.changes_.value(Item.id_);
-                    if (BaseRows.size() > 1 || (!WasHere && (Existing || (!BaseRows.empty() && !View.hidden_.contains(BaseRows.front())))))
-                        return false;
-                    const auto Parent = Item.parent_ == VolumeRoot ? Directory : Paths.at(Item.parent_);
-                    auto Path = Parent + '/' + QString::fromUtf8(Tree.Name(I));
-                    PathUnits += Path.size();
-                    if (PathUnits > 4 * 1024 * 1024) return false;
-                    Paths.append(Path);
-                    Records.append({Item.id_, SearchRow{std::move(Path), Item.size_, Item.modified_, Item.attributes_}});
+                Checked.append(Parent);
+                const auto Native = QStringLiteral("\\\\?\\") + QDir::toNativeSeparators(Parent);
+                const auto Attributes = GetFileAttributesW(reinterpret_cast<LPCWSTR>(Native.utf16()));
+                if (Attributes != INVALID_FILE_ATTRIBUTES && (Attributes & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM))) {
+                    Hidden = true;
+                    break;
                 }
             }
-            for (const auto& Key : PreviousIds) {
-                if (View.base_->Find(Key).size() > 1) return false;
-                Records.append({Key, {}});
+            for (const auto& Parent : Checked) Known.insert(Parent, Hidden);
+            return Hidden;
+        }
+
+        TreeEntry EntryOf(const SearchRow& Row, FileKey Parent, EntryKind Kind = EntryKind::Present)
+        {
+            return {Parent, order::Leaf(Row.path_).toUtf8(), Row.size_, Row.modified_, Row.attributes_, Kind};
+        }
+
+        struct PendingEntry {
+            FileChange event_;
+            std::optional<SearchRow> old_, current_;
+            bool directory_ = false, excluded_ = false, inheritedExclusion_ = false;
+        };
+
+        bool AddEnumeration(const VolumeView& View, const PendingEntry& Folder, const ScopeRules& Filter, const ChangeJournal& Journal,
+            QHash<FileKey, DeltaRecord>& Delta, const QHash<FileKey, QString>& CurrentPaths, const std::atomic_bool& Stop)
+        {
+            const auto Key = Folder.event_.id_;
+            const auto& Path = Folder.current_->path_;
+            CollectedTree Tree;
+            const bool Read = (Folder.current_->attributes_ & FILE_ATTRIBUTE_REPARSE_POINT)
+                || CollectDirectory(Path, Filter, Tree, Stop, VolumeRoot, UINT_MAX, Key);
+            if (!Read && (Stop || Tree.Count())) return false;
+            if (!Read) {
+                bool MultipleLinks = false;
+                const auto Current = Journal.Current(Key, MultipleLinks);
+                if (Current && Current->path_ != Path) {
+                    // The old pathname can name a different directory now.
+                    // Preserve children for the next update of this subtree.
+                    Delta[Key].entry_.size_ = IncompleteFolder;
+                    return true;
+                }
             }
-            return true;
+            if (Read && Tree.skippedDirectories_ && !Stop) {
+                // A child can be renamed after its parent listed it. Retry
+                // the incomplete walk once before dropping unseen rows.
+                CollectedTree Retry;
+                if (CollectDirectory(Path, Filter, Retry, Stop, VolumeRoot, UINT_MAX, Key)
+                    && Retry.skippedDirectories_ < Tree.skippedDirectories_)
+                    Tree = std::move(Retry);
+            }
+            Delta[Key].entry_.size_ = Read ? 0 : IncompleteFolder;
+            for (const auto I : Tree.incomplete_) Tree.sizes_[I] = IncompleteFolder;
+            QSet<FileKey> Seen{Key};
+            for (size_t I = 0; I < Tree.Count(); ++I) {
+                const auto Item = Tree.Row(I);
+                if (Stop || Seen.contains(Item.id_) || View.base_->Find(Item.id_).size() > 1) return false;
+                Seen.insert(Item.id_);
+                const auto Current = CurrentPaths.constFind(Item.id_);
+                if (Current != CurrentPaths.cend() && !Within(Current.value(), Path)) continue;
+                const auto Parent = Item.parent_ == VolumeRoot ? Key : Tree.Row(Item.parent_).id_;
+                Delta.insert(Item.id_, {Item.id_, {Parent, Tree.Name(I).toByteArray(), Item.size_, Item.modified_, Item.attributes_}});
+            }
+            return View.VisitTree(Key, [&](VolumeView::Node Child) {
+                if (!Seen.contains(Child.key_) && !Delta.contains(Child.key_)) {
+                    const auto Current = CurrentPaths.constFind(Child.key_);
+                    if (Current == CurrentPaths.cend() || Within(*Current, Path))
+                        Delta.insert(Child.key_, {Child.key_, {{}, {}, 0, 0, 0, EntryKind::Deleted}});
+                }
+                return !Stop;
+            }, Stop, true);
         }
     }
 
@@ -267,7 +238,8 @@ namespace hc::index
         const auto File = [&](quint64 Generation) { return Prefix + "-g" + QString::number(Generation) + ".hcix"; };
         QStringList Exclude{QDir::cleanPath(Data)};
         for (const auto& Rule : Rules) Exclude.append(QDir::fromNativeSeparators(Rule.toString()));
-        const ScopeRules Filter(Exclude, config_["hiddenAndSystem"].toBool(), unsigned(config_["threads"].toInt()));
+        const bool IncludeHidden = config_["hiddenAndSystem"].toBool();
+        const ScopeRules Filter(Exclude, IncludeHidden, unsigned(config_["threads"].toInt()));
         const auto Tracking = config_["tracking"].toObject();
         auto Delay = std::chrono::milliseconds(Tracking["refsActiveMs"].toInt());
         const auto Wait = [&] {
@@ -305,7 +277,7 @@ namespace hc::index
                 {"filesystem", FileSystem}, {"collector", View->base_ ? View->base_->Collector() : QString{}},
                 {"buildMs", BuildMs}, {"waitJournal", Journal.WaitsForChanges()}, {"pollMs", qint64(Delay.count())},
                 {"segmentBytes", View->base_ ? QFileInfo(File(Point.generation_)).size() : 0},
-                {"tracking", Point.cursor_.id_ ? "usn" : "directory"}, {"entries", View->base_ ? qint64(View->base_->Count()) - View->hidden_.size() + View->sorted_.size() : 0},
+                {"tracking", Point.cursor_.id_ ? "usn" : "directory"}, {"entries", View->base_ ? qint64(View->EntryCount()) : 0},
                 // 알림 깨우기: notify = 감시가 걸려 있음, wakes = 알림으로 깨어 읽은 수, polls = 주기 읽기 수, ignoredWakes = 제외 경로만 바뀐 알림.
                 {"notify", Notify && Notify->Active()}, {"wakes", qint64(Wakes)}, {"polls", qint64(Polls)}, {"ignoredWakes", qint64(IgnoredWakes)}};
             volumes_[Slot] = State == "error" ? nullptr : View;
@@ -334,7 +306,7 @@ namespace hc::index
             auto Base = std::make_shared<NameIndex>();
             if (Base->Open(File(Point.generation_), Root)) {
                 View->base_ = std::move(Base);
-                View->Apply(Saved);
+                View->ApplyTree(Saved);
                 Publish("catching-up");
                 // 시작할 때: 꺼져 있던 동안·비정상 종료 뒤의 변경을 본문 쪽이 이 볼륨만 맞춘다(Reconcile).
                 if (content_) content_->NamesChanged(Root, NamesOf(View), {}, true);
@@ -385,7 +357,7 @@ namespace hc::index
                 quint64 Generation = Old;
                 do { if (++Generation == 0) { Publish("error"); return; } } while (QFileInfo::exists(File(Generation)));
                 auto Base = std::make_shared<NameIndex>();
-                if (Merge && !View->base_->Compact(File(Generation), View->hidden_, View->changes_, stopping_)) {
+                if (Merge && !View->Compact(File(Generation), stopping_)) {
                     Merge = false;
                     Rebuild = true;
                     RebuildReason = "compact-failed";
@@ -411,7 +383,7 @@ namespace hc::index
                 // 다시 만든 볼륨만 본문 쪽에 알린다(v1은 여기서 본문 루트 전체를 다시 훑었다). 파일 키는 그대로이므로 본문 쪽은
                 // 크기·수정 시각이 다른 파일만 다시 읽는다. 병합(Merge)은 내용이 같으므로 이름 스냅샷만 바꾼다.
                 if (content_) content_->NamesChanged(Root, NamesOf(View), {}, !Merge);
-                if (Old && !Merge) emit Updated(Root, {}, true);
+                if (Old && !Merge) emit Updated(Root, {}, true, {});
                 Rebuild = Merge = false;
                 Publish(Position ? "catching-up" : "ready");
             }
@@ -437,100 +409,299 @@ namespace hc::index
                 auto& Item = Folded[Change.id_];
                 Item.id_ = Change.id_;
                 Item.attributes_ = Change.attributes_;
+                if (Change.parent_ != ScopeRootKey && (!(Change.reason_ & USN_REASON_RENAME_OLD_NAME)
+                    || (Change.reason_ & USN_REASON_RENAME_NEW_NAME) || Item.parent_ == ScopeRootKey))
+                    Item.parent_ = Change.parent_;
                 Item.reason_ |= Change.reason_;
                 if (Change.reason_ & USN_REASON_CLOSE) Closed.insert(Change.id_);
                 else Closed.remove(Change.id_);
             }
-            constexpr auto DataChanged = USN_REASON_DATA_OVERWRITE | USN_REASON_DATA_EXTEND | USN_REASON_DATA_TRUNCATION;
             // 닫혔거나 지워진 파일은 놓고, 오래된 것은 버린다. 새로 쓰는 중인 파일은 아래에서 색인 대상일 때만 넣는다.
             Writing.removeIf([&](const auto& Entry) {
                 const auto Folding = Folded.constFind(Entry.key());
                 return Entry.value() + OpenWindow <= LastRead
                     || (Folding != Folded.cend() && (Closed.contains(Entry.key()) || (Folding->reason_ & USN_REASON_FILE_DELETE)));
             });
-            QList<DeltaRecord> Delta, Structural;
+
+            QList<PendingEntry> Pending;
             QList<ContentKeyChange> ContentKeys;
-            constexpr auto KnownMetadataReasons = DataChanged | USN_REASON_BASIC_INFO_CHANGE | USN_REASON_CLOSE;
-            bool HaveStructuralChange = false;
+            QHash<QString, FileKey> CurrentDirectories;
+            QHash<FileKey, QString> CurrentPaths;
+            QHash<QString, bool> HiddenAncestors;
             for (const auto& Change : std::as_const(Folded)) {
-                const auto Existing = View->base_->Find(Change.id_);
-                const auto Previous = View->changes_.constFind(Change.id_);
-                const bool HasDelta = Previous != View->changes_.cend();
-                const bool Known = !Existing.empty() || HasDelta;
+                if (stopping_) return;
+                const auto BaseRows = View->base_->Find(Change.id_);
+                const auto Prior = View->entries_.constFind(Change.id_);
+                const auto Known = !BaseRows.empty() || Prior != View->entries_.cend();
                 bool MultipleLinks = false;
                 auto Current = Journal.Current(Change.id_, MultipleLinks);
-                const bool Resolved = Current.has_value();
-                if (Current && (!Within(Current->path_, Root) || !Current->path_.compare(Root, Qt::CaseInsensitive)
-                    || Filter.Excludes(Current->path_, QFileInfo(Current->path_).fileName(), Current->attributes_, true))) Current.reset();
-                if (!Current && !Known) continue;
-                if (Notify && Current && !Closed.contains(Change.id_) && (Change.reason_ & (DataChanged | USN_REASON_FILE_CREATE))
-                    && !(Change.attributes_ & FILE_ATTRIBUTE_DIRECTORY)) Writing.insert(Change.id_, LastRead);
-                if (MultipleLinks || Existing.size() > 1 || (Change.attributes_ & FILE_ATTRIBUTE_DIRECTORY)) {
-                    if (Change.reason_ & (USN_REASON_FILE_CREATE | USN_REASON_FILE_DELETE | USN_REASON_RENAME_OLD_NAME
-                        | USN_REASON_RENAME_NEW_NAME | USN_REASON_HARD_LINK_CHANGE | USN_REASON_SECURITY_CHANGE)) {
-                        const bool Directory = Change.attributes_ & FILE_ATTRIBUTE_DIRECTORY;
-                        if (Directory && !HaveStructuralChange && (Resolved || (Change.reason_ & USN_REASON_FILE_DELETE))
-                            && AppendSubtreeChange(*View, Change, std::move(Current), Filter, stopping_, Structural)) {
-                            HaveStructuralChange = true;
-                            continue;
-                        }
-                        Rebuild = true;
-                        RebuildReason = Directory ? "directory-change" : "hard-link-change";
-                        break;
-                    }
-                    if (Change.attributes_ & FILE_ATTRIBUTE_DIRECTORY) continue;
+                if (!Current && (Change.reason_ & (USN_REASON_FILE_CREATE | USN_REASON_RENAME_NEW_NAME))
+                    && !(Change.reason_ & USN_REASON_FILE_DELETE))
+                    Current = Journal.Current(Change.id_, MultipleLinks);
+                auto Old = Known ? View->ActualRow(Change.id_) : std::nullopt;
+                if (Current && !Current->path_.compare(Root, Qt::CaseInsensitive)) continue;
+                const bool Directory = (Change.attributes_ & FILE_ATTRIBUTE_DIRECTORY)
+                    || (Current && (Current->attributes_ & FILE_ATTRIBUTE_DIRECTORY))
+                    || (Old && (Old->attributes_ & FILE_ATTRIBUTE_DIRECTORY));
+                if (!Current && Old && Directory && (Change.reason_ & USN_REASON_SECURITY_CHANGE)
+                    && !(Change.reason_ & USN_REASON_FILE_DELETE))
+                    Current = Old;
+                const bool InRoot = Current && Within(Current->path_, Root);
+                bool Excluded = Current && (!InRoot
+                    || Filter.Excludes(Current->path_, order::Leaf(Current->path_).toString(), Current->attributes_, true)
+                    || (!IncludeHidden && HasHiddenAncestor(Current->path_, Root, HiddenAncestors)));
+                bool InheritedExclusion = false;
+                if (Excluded && InRoot && (!Directory || !Known)
+                    && (Change.reason_ & (USN_REASON_FILE_CREATE | RenameReasons | DataChanged))) {
+                    const auto Leaf = order::Leaf(Current->path_).toUtf8();
+                    const auto Parent = Prior != View->entries_.cend() ? Prior->parent_
+                        : BaseRows.empty() ? ScopeRootKey : View->BaseParent(BaseRows.front());
+                    const auto PreviousLeaf = Prior != View->entries_.cend() ? QByteArrayView(Prior->name_)
+                        : BaseRows.empty() ? QByteArrayView{} : View->base_->FileName(BaseRows.front());
+                    const bool Changed = !Known || (Change.reason_ & (USN_REASON_FILE_CREATE | DataChanged))
+                        || (Parent != Change.parent_ || PreviousLeaf != Leaf);
+                    // If only an ancestor excludes a newly observed child, keep its
+                    // parent link. A later move of that ancestor can reveal the child
+                    // without a second journal record for the child itself.
+                    InheritedExclusion = Changed
+                        && !Filter.Excludes(Current->path_, order::Leaf(Current->path_).toString(), Current->attributes_, false);
+                    if (InheritedExclusion) Excluded = false;
                 }
-                if (!MultipleLinks && Existing.size() <= 1 && !(Change.reason_ & ~KnownMetadataReasons)) {
-                    if (!Current && HasDelta && !Previous.value()) continue;
-                    if (Current) {
-                        const bool Same = HasDelta ? Previous.value() && Previous.value()->path_ == Current->path_
-                            && Previous.value()->size_ == Current->size_ && Previous.value()->modified_ == Current->modified_
-                            && Previous.value()->attributes_ == Current->attributes_
-                            : !Existing.empty() && View->base_->MatchesRow(Existing.front(), *Current);
-                        if (Same) {
-                            // A write can change the text while preserving size and last-write time.
-                            if (content_ && (Change.reason_ & DataChanged)) ContentKeys.append({Change.id_, true, Closed.contains(Change.id_)});
-                            continue;
-                        }
-                    }
+                // A rename or an open handle can make the ID temporarily
+                // unavailable. Only the deletion record can retire a missing row.
+                if (!Current && !(Change.reason_ & (USN_REASON_FILE_DELETE | USN_REASON_HARD_LINK_CHANGE))) continue;
+                if (!Known && (!Current || Excluded)) continue;
+                if (Excluded && !Old) {
+                    if (Prior != View->entries_.cend() && Prior->kind_ != EntryKind::Present) continue;
+                    const auto Parent = Prior != View->entries_.cend() ? Prior->parent_ : View->BaseParent(BaseRows.front());
+                    // Suppression inherited from a parent can disappear later in this
+                    // batch. Keep an explicit record for a child that moved or is
+                    // excluded by its own current attributes, name or path.
+                    if (Parent != ScopeRootKey && Parent == Change.parent_ && !(Change.reason_ & RenameReasons)
+                        && !Filter.Excludes(Current->path_, order::Leaf(Current->path_).toString(), Current->attributes_, false))
+                        continue;
                 }
-                Delta.append({Change.id_, std::move(Current)});
+                const bool FileClosed = Closed.contains(Change.id_);
+                if (Notify && Current && !Excluded && !InheritedExclusion && !Directory && !FileClosed
+                    && (Change.reason_ & (DataChanged | USN_REASON_FILE_CREATE))) Writing.insert(Change.id_, LastRead);
+                if (!Directory && content_ && (Change.reason_ & ContentChanged))
+                    ContentKeys.append({Change.id_, true, FileClosed});
+                // ReFS can report HARD_LINK_CHANGE for data changes on a
+                // single-link file. Rebuild only when aliases are observed.
+                const bool Aliases = MultipleLinks || BaseRows.size() > 1;
+                if (Aliases && (Change.reason_ & (USN_REASON_HARD_LINK_CHANGE | USN_REASON_FILE_CREATE
+                    | USN_REASON_FILE_DELETE | RenameReasons))) {
+                    Rebuild = true;
+                    RebuildReason = "hard-link-change";
+                    continue;
+                }
+                // Metadata shared by multiple existing names still requires a new base to preserve all aliases.
+                if ((MultipleLinks || BaseRows.size() > 1) && Current && Old &&
+                    (Old->size_ != Current->size_ || Old->modified_ != Current->modified_ || Old->attributes_ != Current->attributes_)) {
+                    Rebuild = true;
+                    RebuildReason = "hard-link-change";
+                    continue;
+                }
+                if (MultipleLinks || BaseRows.size() > 1) continue;
+                if (Current) {
+                    CurrentPaths.insert(Change.id_, Current->path_);
+                    if (Directory && !Excluded) CurrentDirectories.insert(Current->path_, Change.id_);
+                }
+                const bool RetryWalk = Directory && (Change.reason_ & (RenameReasons | USN_REASON_FILE_CREATE))
+                    && View->HasIncompleteTree(Change.id_);
+                if (Current && Old && !Excluded && Current->path_ == Old->path_ && Current->size_ == Old->size_
+                    && Current->modified_ == Old->modified_ && Current->attributes_ == Old->attributes_
+                    && !RetryWalk && (!Directory || !(Change.reason_ & USN_REASON_SECURITY_CHANGE))) continue;
+                Pending.append({Change, std::move(Old), std::move(Current), Directory, Excluded, InheritedExclusion});
             }
-            if (Rebuild) continue;
-            const bool IncludesSubtree = !Structural.empty();
-            if (IncludesSubtree) {
-                QSet<FileKey> Covered;
-                for (const auto& Record : std::as_const(Structural)) Covered.insert(Record.id_);
-                Delta.removeIf([&](const auto& Record) { return Covered.contains(Record.id_); });
-                Delta.append(std::move(Structural));
+            const auto PublishInterim = [&] {
+                if (!content_) return;
+                QHash<FileKey, std::optional<SearchRow>> Files;
+                for (const auto& Item : std::as_const(Pending)) {
+                    if (Item.directory_) continue;
+                    const auto Key = Item.event_.id_;
+                    Files.insert(Key, (Item.excluded_ || Item.inheritedExclusion_) ? std::nullopt : Item.current_);
+                    ContentKeys.append({Key, false, Closed.contains(Key)});
+                }
+                if (ContentKeys.isEmpty()) return;
+                // A pending full rebuild can wait several minutes. Give content the
+                // current file metadata, including files in new directories, while
+                // the journal and public name view remain at their checkpoint.
+                content_->NamesChanged(Root, ContentNamesOf(View, std::move(Files)), ContentKeys, false);
+            };
+            if (Rebuild) {
+                PublishInterim();
+                continue;
             }
-            if (!Delta.empty()) {
-                if (!Log.Append(Point.cursor_.next_, Delta, IncludesSubtree)) { Publish("error"); return; }
-                {
-                    QStringList Paths;
-                    for (const auto& Record : Delta) {
-                        for (const auto I : View->base_->Find(Record.id_)) Paths.append(View->base_->PathOf(I));
-                        if (const auto Previous = View->changes_.value(Record.id_)) Paths.append(Previous->path_);
-                        if (Record.row_) Paths.append(Record.row_->path_);
-                        // 본문 쪽은 파일 키로 받는다. 같은 볼륨 안의 이름 변경·이동은 키가 같으므로 경로 없이도 따라간다.
-                        // 내용이 바뀌지 않은 변경(이름 바꾸기·이동·특성)은 본문 쪽이 카탈로그 메타와 같으면 파일을 열지 않는다.
-                        if (content_) {
-                            constexpr auto Content = DataChanged | USN_REASON_FILE_CREATE | USN_REASON_FILE_DELETE | USN_REASON_STREAM_CHANGE
-                                | USN_REASON_NAMED_DATA_OVERWRITE | USN_REASON_NAMED_DATA_EXTEND | USN_REASON_NAMED_DATA_TRUNCATION;
-                            const auto Folding = Folded.constFind(Record.id_);
-                            // 하위 트리 변경으로 함께 들어온 항목(USN 사유 없음)은 내용 변경으로 보고, 폴더를 훑어 얻었으므로 닫힌 것으로 본다.
-                            ContentKeys.append({Record.id_, Folding == Folded.cend() || (Folding->reason_ & Content),
-                                Folding == Folded.cend() || Closed.contains(Record.id_)});
+
+            std::stable_sort(Pending.begin(), Pending.end(), [](const PendingEntry& A, const PendingEntry& B) {
+                const auto Depth = [](const PendingEntry& Item) {
+                    return Item.directory_ && Item.current_ ? Item.current_->path_.count('/') : std::numeric_limits<qsizetype>::max();
+                };
+                return Depth(A) < Depth(B);
+            });
+            QHash<QString, QString> ExcludedBranches;
+            for (const auto& Item : std::as_const(Pending))
+                if (Item.directory_ && Item.excluded_ && Item.old_)
+                    ExcludedBranches.insert(Item.old_->path_.toCaseFolded(), Item.current_->path_);
+
+            QHash<FileKey, DeltaRecord> ChangesById;
+            QList<const PendingEntry*> Enumerations;
+            QSet<FileKey> Structural;
+            for (const auto& Item : std::as_const(Pending)) {
+                const auto Key = Item.event_.id_;
+                const auto& Row = Item.current_;
+                const bool AtNewPath = Row && (!Item.old_ || Row->path_ != Item.old_->path_);
+                if (!Row || Item.excluded_) {
+                    // A shell move into an excluded tree can also produce records for
+                    // its descendants. The folder already hides their old rows, and a
+                    // later return enumerates the directory as it then exists.
+                    bool Covered = false;
+                    if (Item.old_ && !ExcludedBranches.isEmpty()) {
+                        for (auto Parent = ParentPath(Item.old_->path_); Within(Parent, Root) && Parent.compare(Root, Qt::CaseInsensitive);
+                            Parent = ParentPath(Parent)) {
+                            const auto Branch = ExcludedBranches.constFind(Parent.toCaseFolded());
+                            if (Branch != ExcludedBranches.cend() && (!Row || Within(Row->path_, *Branch))) {
+                                Covered = true;
+                                break;
+                            }
                         }
                     }
-                    emit Updated(Root, Paths, false);
+                    if (Covered) continue;
+
+                    TreeEntry Entry;
+                    Entry.kind_ = Item.excluded_ ? EntryKind::Excluded : EntryKind::Deleted;
+                    Entry.attributes_ = Item.event_.attributes_;
+                    ChangesById.insert(Key, {Key, std::move(Entry)});
+                    if (Item.directory_) Structural.insert(Key);
+                    continue;
                 }
-                auto New = std::make_shared<VolumeView>(*View);
-                New->Apply(Delta);
-                View = std::move(New);
+                const auto Directory = ParentPath(Row->path_);
+                FileKey Parent = ScopeRootKey;
+                if (Directory.compare(Root, Qt::CaseInsensitive)) {
+                    const auto BatchParent = CurrentDirectories.constFind(Directory);
+                    if (BatchParent != CurrentDirectories.cend()) Parent = *BatchParent;
+                    else if (Item.event_.parent_ != ScopeRootKey
+                        && !View->ActualPath(Item.event_.parent_).compare(Directory, Qt::CaseInsensitive))
+                        Parent = Item.event_.parent_;
+                    // The old snapshot can still resolve a different directory at
+                    // this pathname after a move or replacement in the same batch.
+                    else if (const auto CurrentParent = Journal.KeyAt(Directory)) Parent = *CurrentParent;
+                    else if (const auto Found = View->Locate(Directory)) Parent = Found->key_;
+                    else Parent = Item.event_.parent_;
+                    // A zero key is reserved for the configured root, never an unresolved parent.
+                    if (Parent == ScopeRootKey) continue;
+                }
+                auto Entry = EntryOf(*Row, Parent);
+                if (Item.directory_) {
+                    const auto Previous = View->entries_.constFind(Key);
+                    if (Previous != View->entries_.cend() && Previous->Incomplete()) Entry.size_ = IncompleteFolder;
+                    else {
+                        const auto BaseRows = View->base_->Find(Key);
+                        const auto& Incomplete = View->base_->IncompleteFolders();
+                        if (!BaseRows.empty() && std::binary_search(Incomplete.begin(), Incomplete.end(), BaseRows.front()))
+                            Entry.size_ = IncompleteFolder;
+                    }
+                }
+                const bool IncompleteMove = (AtNewPath || (Item.event_.reason_ & RenameReasons))
+                    && (Entry.Incomplete() || View->HasIncompleteTree(Key));
+                ChangesById.insert(Key, {Key, std::move(Entry)});
+                if (!Item.directory_) continue;
+
+                const auto OldPath = Item.old_ ? Item.old_->path_ : QString{};
+                const auto Prior = View->entries_.constFind(Key);
+                const bool Rediscovered = !Item.old_ && ((Item.event_.reason_ & (RenameReasons | USN_REASON_BASIC_INFO_CHANGE))
+                    || (Prior != View->entries_.cend() && Prior->kind_ != EntryKind::Present));
+                const bool RuleChanged = AtNewPath && !OldPath.isEmpty() &&
+                    (Filter.RulesBelow(OldPath) || Filter.RulesBelow(Row->path_));
+                const bool WildcardReveal = AtNewPath && Filter.WildcardBelow(OldPath);
+                const bool ReparseChanged = Item.old_ && ((Item.old_->attributes_ ^ Row->attributes_) & FILE_ATTRIBUTE_REPARSE_POINT);
+                // A directory can move again between reading its journal record and
+                // opening it for enumeration. A following rename can complete that walk.
+                const bool Walk = Rediscovered || RuleChanged || WildcardReveal || ReparseChanged || IncompleteMove
+                    || (Item.event_.reason_ & USN_REASON_SECURITY_CHANGE);
+                if (AtNewPath || Walk) Structural.insert(Key);
+                if (Walk) {
+                    Enumerations.append(&Item);
+                } else if (AtNewPath && !OldPath.isEmpty() && Filter.HasWildcards()) {
+                    View->VisitTree(Key, [&](VolumeView::Node Child) {
+                        if (ChangesById.contains(Child.key_) || CurrentPaths.contains(Child.key_)) return !stopping_;
+                        const auto Old = Child.baseRow_ == VolumeRoot ? View->ActualRow(Child.key_)
+                            : std::optional(View->ActualRow(Child.baseRow_));
+                        if (!Old) return !stopping_;
+                        const auto Path = Row->path_ + Old->path_.mid(OldPath.size());
+                        if (Filter.Excludes(Path, order::Leaf(Path).toString(), Old->attributes_, true))
+                            ChangesById.insert(Child.key_, {Child.key_, {{}, {}, 0, 0, Old->attributes_, EntryKind::Excluded}});
+                        return !stopping_;
+                    }, stopping_);
+                }
+            }
+            if (!Enumerations.empty()) {
+                // Leave the committed cursor at the batch read before enumeration.
+                // The next read replays every event that occurred during the walk.
+                const auto Fence = Journal.Position();
+                if (!Fence || Fence->id_ != Point.cursor_.id_ || Fence->first_ > Point.cursor_.next_) {
+                    Rebuild = true;
+                    RebuildReason = "journal-read";
+                    PublishInterim();
+                    continue;
+                }
+                for (const auto* Item : Enumerations) {
+                    if (AddEnumeration(*View, *Item, Filter, Journal, ChangesById, CurrentPaths, stopping_)) continue;
+                    if (stopping_) return;
+                    Rebuild = true;
+                    RebuildReason = "hard-link-change";
+                    break;
+                }
+                if (Rebuild) {
+                    PublishInterim();
+                    continue;
+                }
+            }
+            // A walk proves which children still exist. Retain their unchanged
+            // base rows so a restored subtree does not become a large query delta.
+            ChangesById.removeIf([&](const auto& Change) {
+                const auto& Record = Change.value();
+                const auto& Entry = Record.entry_;
+                if (Entry.kind_ != EntryKind::Present || (Entry.attributes_ & FILE_ATTRIBUTE_DIRECTORY)) return false;
+                const auto Prior = View->entries_.constFind(Record.id_);
+                if (Prior != View->entries_.cend()) {
+                    return Prior->kind_ == EntryKind::Present && Prior->parent_ == Entry.parent_ && Prior->name_ == Entry.name_
+                        && Prior->size_ == Entry.size_ && Prior->modified_ == Entry.modified_ && Prior->attributes_ == Entry.attributes_;
+                }
+                const auto Rows = View->base_->Find(Record.id_);
+                if (Rows.size() != 1) return false;
+                const auto I = Rows.front();
+                return View->BaseParent(I) == Entry.parent_ && View->base_->FileName(I) == Entry.name_
+                    && View->base_->Size(I) == Entry.size_ && View->base_->Modified(I) == Entry.modified_
+                    && View->base_->Attributes(I) == Entry.attributes_;
+            });
+            QStringList Paths, Subtrees;
+            if (!ChangesById.empty()) {
+                QList<DeltaRecord> Delta = ChangesById.values();
+                auto NextView = std::make_shared<VolumeView>(*View);
+                NextView->ApplyTree(Delta);
+                if (!Log.Append(Point.cursor_.next_, Delta)) { Publish("error"); return; }
+
+                for (const auto& Record : std::as_const(Delta)) {
+                    const auto Key = Record.id_;
+                    const bool Subtree = Structural.contains(Key);
+                    // The enclosing folder notification covers enumerated descendants.
+                    if (!Subtree && !Folded.contains(Key)) continue;
+                    auto& Changed = Subtree ? Subtrees : Paths;
+                    if (const auto Before = View->ActualPath(Key); !Before.isEmpty()) Changed.append(Before);
+                    if (const auto After = NextView->ActualPath(Key); !After.isEmpty()) Changed.append(After);
+                    if (content_) ContentKeys.append({Key, false, Subtree || Closed.contains(Key), Subtree});
+                }
+                Paths.removeDuplicates();
+                Subtrees.removeDuplicates();
+                View = std::move(NextView);
                 SavedUsn = Point.cursor_.next_;
                 LastSave.restart();
-                Merge = View->changes_.size() >= config_["merge"].toObject()["deltaEntries"].toInt();
+                const auto Policy = config_["merge"].toObject();
+                Merge = View->entries_.size() >= Policy["deltaEntries"].toInt(100000)
+                    || (View->displacedCount_ && quint64(View->displacedCount_) * 100
+                        >= quint64(View->base_->Count()) * Policy["displacedPercent"].toInt(20));
             }
             // 바뀐 뷰를 함께 넘겨, 본문 쪽이 공개(Publish) 전에도 새 경로로 키를 풀게 한다.
             if (content_ && !ContentKeys.empty()) content_->NamesChanged(Root, NamesOf(View), ContentKeys, false);
@@ -541,6 +712,7 @@ namespace hc::index
             }
             const auto End = Journal.Position();
             Publish(End && End->id_ == Point.cursor_.id_ && End->next_ <= Point.cursor_.next_ ? "ready" : "catching-up");
+            if (!Paths.isEmpty() || !Subtrees.isEmpty()) emit Updated(Root, Paths, false, Subtrees);
             // 깨운 읽기 뒤에도 주기는 그대로 둔다. 변경 기록은 알림과 같은 때 남고(실측 0.1~0.6 ms), 쓰는 중인 파일은 OpenPoll이 맡는다.
             // 깨울 때마다 다음 주기를 당기면 D: 유휴 10분에 주기 읽기가 300 → 453회로 늘었다.
             const bool Active = FileSystem.compare("ReFS", Qt::CaseInsensitive) == 0 ? IndexWindowActive() : !Changes.empty();
@@ -639,9 +811,11 @@ namespace hc::index
             if (Delta) { heads_.push({SourceIndex, true, Selection.delta_[Rank]}); return; }
             if (Selection.nameRanks_ && !request_.descending_ && Rank % 8 == 0 && Rank + 8 <= Count
                 && !Selection.base_.bits()[Rank / 8]) { At += 7; continue; }
-            const auto I = Order[Rank];
+            const auto I = request_.sort_ == SortColumn::Path && Selection.orderedRows_.empty() && !Source.view_->PathParts().empty()
+                ? Source.view_->PathRowAt(size_t(Rank)) : Order[Rank];
             if (I < Selection.base_.size() && Selection.base_.testBit(Selection.nameRanks_ ? Rank : I)) {
-                heads_.push({SourceIndex, false, Index.Row(I)});
+                auto Row = Source.view_->displacedCount_ ? Source.view_->ActualRow(I) : Index.Row(I);
+                heads_.push({SourceIndex, false, std::move(Row)});
                 return;
             }
         }
@@ -654,7 +828,7 @@ namespace hc::index
         for (const auto& View : Views) {
             if (Stop) return false;
             if (!View || !View->base_) continue;
-            auto Selected = View->base_->Select(request_, Stop, View->hidden_, View->sorted_, Visible);
+            auto Selected = View->Select(request_, Stop, Visible);
             if (!Selected.count_) continue;
             Bytes += (Selected.base_.size() + 7) / 8 + qsizetype(Selected.orderedRows_.capacity() * sizeof(quint32))
                 + Selected.delta_.capacity() * sizeof(SearchRow);

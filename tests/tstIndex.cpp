@@ -2,6 +2,8 @@
 #include "UniqueLibs/indexStartup.hpp"
 #include "HyperIndexer/segment/segmentFile.hpp"
 #include "HyperIndexer/segment/nameIndex.hpp"
+#include "volumeView.hpp"
+#include "HyperIndexer/query/nameOrder.hpp"
 #include "HyperIndexer/collect/mftCollector.hpp"
 #include "HyperIndexer/collect/mftRecord.hpp"
 #include "HyperIndexer/journal/changeJournal.hpp"
@@ -26,9 +28,11 @@
 #include "contentBench/contentOracle.hpp"
 #include "tstContentExtract.hpp"
 #include "tstContentIndex.hpp"
+#include "tstFolderDelta.hpp"
 #include "commonLibs/document/epub/epubArchive.hpp"
 #include <QBuffer>
 #include <QElapsedTimer>
+#include <QCryptographicHash>
 #include "UniqueLibs/indexSearchWire.hpp"
 #include <QProcess>
 #include <QTest>
@@ -1850,8 +1854,9 @@ private slots:
         std::atomic_bool Stop{false};
         const auto BaseFile = Data.filePath("base.hcix");
         QVERIFY(NameIndex::Build(Source.path(), BaseFile, ScopeRules({}, true, 1), Stop));
-        NameIndex Base;
-        QVERIFY(Base.Open(BaseFile, Source.path()));
+        auto Shared = std::make_shared<NameIndex>();
+        QVERIFY(Shared->Open(BaseFile, Source.path()));
+        const auto& Base = *Shared;
         const auto Folder = Base.Locate(Root.filePath("folder1"));
         QVERIFY(Folder);
         const auto Rows = Base.Subtree(*Folder, 4, Stop);
@@ -1866,19 +1871,229 @@ private slots:
         QVERIFY(Removed);
         const auto NewFolder = Root.filePath("folder1/nested/new");
         const auto NewFile = NewFolder + "/new.txt";
-        const QHash<FileKey, std::optional<SearchRow>> Changes{
-            {Base.FileId(*Removed), {}},
-            {{1, 1}, SearchRow{NewFolder, 0, 0, FILE_ATTRIBUTE_DIRECTORY}},
-            {{2, 1}, SearchRow{NewFile, 7, 0, FILE_ATTRIBUTE_ARCHIVE}}
-        };
+        VolumeView View;
+        View.base_ = Shared;
+        View.ApplyTree({
+            {Base.FileId(*Removed), {{}, {}, 0, 0, 0, EntryKind::Deleted}},
+            {{1, 1}, {Base.Parent(*Removed) == VolumeRoot ? ScopeRootKey : Base.FileId(Base.Parent(*Removed)),
+                "new", 0, 0, FILE_ATTRIBUTE_DIRECTORY}},
+            {{2, 1}, {{1, 1}, "new.txt", 7, 0, FILE_ATTRIBUTE_ARCHIVE}}
+        });
         const auto CompactFile = Data.filePath("compact.hcix");
-        QVERIFY(Base.Compact(CompactFile, QSet<quint32>{*Removed}, Changes, Stop));
+        QVERIFY(View.Compact(CompactFile, Stop));
         NameIndex Compacted;
         QVERIFY(Compacted.Open(CompactFile, Source.path()));
         QVERIFY(!Compacted.Locate(Root.filePath("folder1/nested/old.txt")));
         QVERIFY(Compacted.Locate(NewFile));
         QCOMPARE(Compacted.FolderSize(Root.filePath("folder1")), std::optional<quint64>(8));
         QCOMPARE(Compacted.FolderSize(Root.filePath("folder01")), std::optional<quint64>(1));
+    }
+
+    void parentPointerSnapshots()
+    {
+        using namespace hc::index;
+        QTemporaryDir Source, Data;
+        QVERIFY(Source.isValid() && Data.isValid());
+        QDir Root(Source.path());
+        QVERIFY(Root.mkpath("alpha/nested"));
+        QVERIFY(Root.mkpath("target"));
+        for (const auto* Path : {"alpha/a.txt", "alpha/nested/b.txt", "target/c.txt"}) {
+            QFile File(Root.filePath(Path));
+            QVERIFY(File.open(QIODevice::WriteOnly));
+            QCOMPARE(File.write("xxx"), 3);
+        }
+        const std::atomic_bool Stop{false};
+        const auto Segment = Data.filePath("base.hcix");
+        QVERIFY(NameIndex::Build(Root.path(), Segment, ScopeRules({}, true, 1), Stop));
+        auto Base = std::make_shared<NameIndex>();
+        QVERIFY(Base->Open(Segment, Root.path()));
+        VolumeView View;
+        View.base_ = Base;
+        QHash<FileKey, TreeEntry> Oracle;
+        QList<FileKey> Folders{ScopeRootKey};
+        QList<FileKey> Keys;
+        for (quint32 I = 0; I < Base->Count(); ++I) {
+            const auto Key = Base->FileId(I);
+            Oracle.insert(Key, {View.BaseParent(I), Base->FileName(I).toByteArray(), Base->Size(I), Base->Modified(I), Base->Attributes(I)});
+            if (Base->Attributes(I) & FILE_ATTRIBUTE_DIRECTORY) Folders.append(Key);
+            Keys.append(Key);
+        }
+        for (quint64 I = 1; I <= 12; ++I) {
+            const FileKey Key{I, UINT64_MAX};
+            const bool Directory = I <= 4;
+            Oracle.insert(Key, {ScopeRootKey, "generated-" + QByteArray::number(I), I, 0,
+                Directory ? quint32(FILE_ATTRIBUTE_DIRECTORY) : quint32(FILE_ATTRIBUTE_ARCHIVE), EntryKind::Deleted});
+            if (Directory) Folders.append(Key);
+            Keys.append(Key);
+        }
+        const auto PathOf = [&](FileKey Key) {
+            QSet<FileKey> Seen;
+            QStringList Parts;
+            while (Key != ScopeRootKey) {
+                if (Seen.contains(Key)) return QString{};
+                Seen.insert(Key);
+                const auto& Entry = Oracle.constFind(Key).value();
+                if (Entry.kind_ != EntryKind::Present) return QString{};
+                Parts.prepend(QString::fromUtf8(Entry.name_));
+                Key = Entry.parent_;
+            }
+            return Root.filePath(Parts.join('/'));
+        };
+        quint32 Random = 0xAD832152;
+        const auto Next = [&](qsizetype Count) {
+            Random = Random * 1664525u + 1013904223u;
+            return qsizetype((Random >> 8) % Count);
+        };
+        for (int Batch = 0; Batch < 1200; ++Batch) {
+            QList<DeltaRecord> Changes;
+            QSet<FileKey> Used;
+            for (int I = 0; I < 3; ++I) {
+                const auto Key = Keys[Next(Keys.size())];
+                if (Used.contains(Key)) continue;
+                Used.insert(Key);
+                auto& Entry = Oracle[Key];
+                Entry.kind_ = static_cast<EntryKind>(Next(3));
+                Entry.parent_ = Folders[Next(Folders.size())];
+                Entry.name_ = "row-" + QByteArray::number(Keys.indexOf(Key)) + '-' + QByteArray::number(Next(8));
+                Changes.prepend({Key, Entry});
+            }
+            View.ApplyTree(Changes);
+            QSet<QString> ExpectedPaths, SeenPaths;
+            QHash<QString, quint64> Sizes;
+            for (auto It = Oracle.cbegin(); It != Oracle.cend(); ++It) {
+                const auto Expected = PathOf(It.key());
+                QCOMPARE(View.ActualPath(It.key()), Expected);
+                if (Expected.isEmpty()) continue;
+                ExpectedPaths.insert(Expected);
+                const auto Located = View.Locate(Expected);
+                QVERIFY(Located);
+                QCOMPARE(Located->key_, It.key());
+                if (It->attributes_ & FILE_ATTRIBUTE_DIRECTORY) continue;
+                auto Parent = It->parent_;
+                while (Parent != ScopeRootKey) {
+                    Sizes[PathOf(Parent)] += It->size_;
+                    Parent = Oracle.constFind(Parent)->parent_;
+                }
+                Sizes[Root.path()] += It->size_;
+            }
+            QVERIFY(View.VisitTree(ScopeRootKey, [&](VolumeView::Node Item) {
+                SeenPaths.insert(View.ActualPath(Item.key_));
+                return true;
+            }, Stop));
+            QCOMPARE(SeenPaths, ExpectedPaths);
+            QCOMPARE(View.Folder(Root.path()), std::optional<quint64>(Sizes.value(Root.path())));
+            for (const auto Key : Folders) if (Key != ScopeRootKey) {
+                const auto Path = PathOf(Key);
+                if (!Path.isEmpty()) QCOMPARE(View.Folder(Path), std::optional<quint64>(Sizes.value(Path)));
+            }
+        }
+    }
+
+    void parentPointerDepthLimit()
+    {
+        using namespace hc::index;
+        QTemporaryDir Source, Data;
+        QVERIFY(Source.isValid() && Data.isValid());
+        const std::atomic_bool Stop{false};
+        const auto Segment = Data.filePath("base.hcix");
+        QVERIFY(NameIndex::Build(Source.path(), Segment, ScopeRules({}, true, 1), Stop));
+        auto Base = std::make_shared<NameIndex>();
+        QVERIFY(Base->Open(Segment, Source.path()));
+        VolumeView View;
+        View.base_ = Base;
+        QList<DeltaRecord> Entries;
+        FileKey Parent = ScopeRootKey;
+        for (quint64 I = 1; I <= 600; ++I) {
+            const FileKey Key{I, UINT64_MAX};
+            Entries.append({Key, {Parent, "sub", 0, 0, FILE_ATTRIBUTE_DIRECTORY}});
+            Parent = Key;
+        }
+        View.ApplyTree(Entries);
+        QVERIFY(!View.ActualPath(FileKey{2, UINT64_MAX}).isEmpty());
+        QVERIFY(View.ActualPath(Parent).isEmpty());
+        QVERIFY(!View.ActualRow(Parent));
+    }
+
+    void movedFolderQueriesAndCompaction()
+    {
+        using namespace hc::index;
+        QTemporaryDir Source, Data;
+        QVERIFY(Source.isValid() && Data.isValid());
+        QDir Root(Source.path());
+        QVERIFY(Root.mkpath("alpha/nested"));
+        QVERIFY(Root.mkpath("middle/keep"));
+        QVERIFY(Root.mkpath("zulu"));
+        for (const auto* Path : {"alpha/one.txt", "alpha/nested/two.txt", "middle/keep/three.txt", "zulu/four.txt"}) {
+            QFile File(Root.filePath(Path));
+            QVERIFY(File.open(QIODevice::WriteOnly));
+            QCOMPARE(File.write("abcd"), 4);
+        }
+        const auto BasePath = Data.filePath("before.hcix"), CompactPath = Data.filePath("compact.hcix"),
+            RebuiltPath = Data.filePath("rebuilt.hcix");
+        const ScopeRules Filter({}, true, 1);
+        const std::atomic_bool Stop{false};
+        QVERIFY(NameIndex::Build(Root.path(), BasePath, Filter, Stop));
+        auto Base = std::make_shared<NameIndex>();
+        QVERIFY(Base->Open(BasePath, Root.path()));
+        VolumeView Changed;
+        Changed.base_ = Base;
+        const auto Alpha = Base->Locate(Root.filePath("alpha")), Nested = Base->Locate(Root.filePath("alpha/nested")),
+            Zulu = Base->Locate(Root.filePath("zulu"));
+        QVERIFY(Alpha && Nested && Zulu);
+        QVERIFY(Root.rename("alpha/nested", "new-nested"));
+        QVERIFY(Root.rename("alpha", "zulu/renamed"));
+        Changed.ApplyTree({
+            {Base->FileId(*Nested), {ScopeRootKey, "new-nested", 0, Base->Modified(*Nested), FILE_ATTRIBUTE_DIRECTORY}},
+            {Base->FileId(*Alpha), {Base->FileId(*Zulu), "renamed", 0, Base->Modified(*Alpha), FILE_ATTRIBUTE_DIRECTORY}}
+        });
+        QVERIFY(Changed.PathParts().size() >= 2);
+        const auto One = Base->Locate(Root.filePath("alpha/one.txt"));
+        QVERIFY(One);
+        const auto OneKey = Base->FileId(*One);
+        const auto MovedFolder = Root.filePath("zulu/renamed");
+        auto Later = Changed;
+        Later.ApplyTree({{OneKey, {Base->FileId(*Alpha), "resized.txt", 9, 0, FILE_ATTRIBUTE_ARCHIVE}}});
+        QCOMPARE(Later.Folder(MovedFolder), std::optional<quint64>(9));
+        QCOMPARE(Later.ActualPath(OneKey), MovedFolder + "/resized.txt");
+        Later.ApplyTree({{OneKey, {Base->FileId(*Alpha), "resized.txt", 2, 0, FILE_ATTRIBUTE_ARCHIVE}}});
+        QCOMPARE(Later.Folder(MovedFolder), std::optional<quint64>(2));
+        QCOMPARE(Changed.Folder(MovedFolder), std::optional<quint64>(4));
+        QCOMPARE(Changed.ActualPath(OneKey), MovedFolder + "/one.txt");
+        QVERIFY(Changed.Compact(CompactPath, Stop));
+        QVERIFY(NameIndex::Build(Root.path(), RebuiltPath, Filter, Stop));
+        auto Compact = std::make_shared<NameIndex>(), Rebuilt = std::make_shared<NameIndex>();
+        QVERIFY(Compact->Open(CompactPath, Root.path()) && Rebuilt->Open(RebuiltPath, Root.path()));
+        VolumeView Merged, Fresh;
+        Merged.base_ = Compact;
+        Fresh.base_ = Rebuilt;
+        const auto Rows = [&](const VolumeView& View, SearchRequest Request) {
+            Request.sort_ = SortColumn::Path;
+            const auto Result = View.Select(Request, Stop);
+            QList<SearchRow> Selected;
+            for (qsizetype I = 0; I < View.base_->Count(); ++I) {
+                const auto Row = View.PathRowAt(I);
+                if (Row < Result.base_.size() && Result.base_.testBit(Row)) Selected.append(View.ActualRow(Row));
+            }
+            const auto BaseCount = Selected.size();
+            Selected.append(Result.delta_);
+            std::inplace_merge(Selected.begin(), Selected.begin() + BaseCount, Selected.end(),
+                [](const SearchRow& A, const SearchRow& B) { return order::Less(A, B, SortColumn::Path); });
+            QStringList Paths;
+            for (const auto& Row : Selected) Paths.append(Row.path_);
+            return Paths;
+        };
+        const auto New = Root.filePath("zulu/renamed");
+        for (const auto& Request : {SearchRequest{"", "contains", {}}, SearchRequest{"txt", "contains", {}},
+            SearchRequest{"", "contains", New}, SearchRequest{"txt", "contains", New},
+            SearchRequest{QStringLiteral("parent:\"%1\"").arg(New), "everything", {}},
+            SearchRequest{QStringLiteral("path:\"%1\"").arg(New), "syntax", {}}}) {
+            QCOMPARE(Rows(Changed, Request), Rows(Fresh, Request));
+            QCOMPARE(Rows(Merged, Request), Rows(Fresh, Request));
+        }
+        for (const auto& Path : {Root.path(), New, Root.filePath("zulu"), Root.filePath("new-nested"), Root.filePath("alpha")}) {
+            QCOMPARE(Changed.Folder(Path), Fresh.Folder(Path));
+            QCOMPARE(Merged.Folder(Path), Fresh.Folder(Path));
+        }
     }
 
     void dataFolderMove()
@@ -2226,7 +2441,7 @@ private slots:
         QVERIFY(!Log.Load(Cursor, Changes));
         QVERIFY(!QFileInfo::exists(Path));
         QVERIFY(Log.Reset({3, {77, 0, 10}}));
-        QVERIFY(Log.Append(23, {{{4, 2}, SearchRow{"C:/sample.txt", 7, 1, 0}}, {{9, 0}, std::nullopt}}));
+        QVERIFY(Log.Append(23, {{{4, 2}, {{5, 2}, "sample.txt", 7, 1, 0}}, {{9, 0}, {{}, {}, 0, 0, 0, EntryKind::Deleted}}}));
         QFile File(Path);
         const auto GoodSize = File.size();
         QVERIFY(File.open(QIODevice::Append));
@@ -2237,8 +2452,9 @@ private slots:
         QCOMPARE(Cursor.generation_, quint64(3));
         QCOMPARE(Cursor.cursor_.next_, qint64(23));
         QCOMPARE(Changes.size(), 2);
-        QCOMPARE(Changes[0].row_->path_, "C:/sample.txt");
-        QVERIFY(!Changes[1].row_);
+        QCOMPARE(Changes[0].entry_.name_, "sample.txt");
+        QCOMPARE(Changes[0].entry_.parent_, (FileKey{5, 2}));
+        QCOMPARE(Changes[1].entry_.kind_, EntryKind::Deleted);
         QVERIFY(File.open(QIODevice::ReadWrite));
         QVERIFY(File.seek(GoodSize - 1));
         const auto Tail = File.read(1);
@@ -2247,6 +2463,54 @@ private slots:
         File.close();
         Changes.clear();
         QVERIFY(!Log.Load(Cursor, Changes));
+    }
+
+    void deltaBlocksAndLegacyHeader()
+    {
+        using namespace hc::index;
+        QTemporaryDir Temp;
+        QVERIFY(Temp.isValid());
+        const auto Path = Temp.filePath("changes.hcj");
+        DeltaFile Log(Path);
+        const Checkpoint Beginning{3, {77, 0, 10}};
+        QVERIFY(Log.Reset(Beginning));
+        QVERIFY(Log.Append(20, {{{5, 8}, {ScopeRootKey, "before.txt"}}}));
+        QFile File(Path);
+        const auto PreviousSize = File.size();
+        const QByteArray Leaf(255, 'x');
+        QList<DeltaRecord> Large;
+        for (quint64 I = 1; I <= 110000; ++I)
+            Large.append({{I, 15}, {{91, 15}, Leaf, I, 0, FILE_ATTRIBUTE_ARCHIVE}});
+        QVERIFY(Log.Append(30, Large));
+        QVERIFY(File.size() > PreviousSize + (32 << 20));
+        Checkpoint Point{};
+        QList<DeltaRecord> Records;
+        QVERIFY(Log.Load(Point, Records));
+        QCOMPARE(Point.cursor_.next_, qint64(30));
+        QCOMPARE(Records.size(), Large.size() + 1);
+        QCOMPARE(Records.back().id_, Large.back().id_);
+        QVERIFY(File.resize(File.size() - 1));
+        Records.clear();
+        QVERIFY(Log.Load(Point, Records));
+        QCOMPARE(Point.cursor_.next_, qint64(20));
+        QCOMPARE(Records.size(), 1);
+        QCOMPARE(File.size(), PreviousSize);
+        QVERIFY(Log.Append(30, Large));
+        Records.clear();
+        QVERIFY(Log.Load(Point, Records));
+        QCOMPARE(Records.size(), Large.size() + 1);
+
+        QVERIFY(File.open(QIODevice::ReadWrite));
+        auto Header = File.read(32);
+        QCOMPARE(Header.size(), 32);
+        Header.replace(0, 8, "HCIJ0001");
+        QVERIFY(File.seek(0));
+        QCOMPARE(File.write(Header), 32);
+        QCOMPARE(File.write(QCryptographicHash::hash(Header, QCryptographicHash::Sha256)), 32);
+        File.close();
+        Records.clear();
+        QVERIFY(!Log.Load(Point, Records));
+        QVERIFY(Records.empty());
     }
 
     void frameLimits()
@@ -2354,6 +2618,7 @@ private slots:
         QTemporaryDir Source, Data;
         QVERIFY(Source.isValid() && Data.isValid());
         QVERIFY(QDir(Source.path()).mkdir("old"));
+        QVERIFY(QDir(Source.path()).mkdir("destination"));
         QFile Item(Source.filePath("old/fixture.txt"));
         QVERIFY(Item.open(QIODevice::WriteOnly));
         QCOMPARE(Item.write("abcd"), 4);
@@ -2363,7 +2628,15 @@ private slots:
         IndexClient Client(Pipe);
         QProcess Server;
         const auto Exe = QCoreApplication::applicationDirPath() + "/hc-indexd.exe";
-        const QStringList Args{"user", "--pipe", Pipe, "--data", Data.path(), "--root", Source.path()};
+        const auto ConfigPath = Data.filePath("fixture-config.json");
+        IndexConfig Config(ConfigPath);
+        auto Settings = DefaultIndexerConfig();
+        Settings["merge"] = QJsonObject{{"deltaEntries", 100000}, {"displacedPercent", 100}};
+        Settings["hiddenAndSystem"] = false;
+        Settings["exclude"] = QJsonArray{"excluded-name", Source.filePath("absolute-block/fixture.txt"),
+            Source.filePath("wild-block/*")};
+        QVERIFY(Config.Save(QJsonDocument(Settings).toJson()));
+        const QStringList Args{"user", "--pipe", Pipe, "--data", Data.path(), "--root", Source.path(), "--config", ConfigPath};
         const auto Volume = [&] {
             const auto Reply = Client.Request(Message::Stats, {}, 2000);
             return Reply ? QJsonDocument::fromJson(*Reply).object()["volumes"].toArray().at(0).toObject() : QJsonObject{};
@@ -2386,13 +2659,107 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(Volume()["state"].toString(), QString("ready"), 10000);
         const auto Initial = Volume();
         const auto Original = Source.filePath("old");
-        const auto Renamed = Source.filePath("new");
+        const auto Renamed = Source.filePath("destination/new");
         QVERIFY(Bytes(Original) == 4);
-        QVERIFY(QDir(Source.path()).rename("old", "new"));
+        if (Initial["tracking"] == "usn" && Initial["filesystem"].toString().compare("NTFS", Qt::CaseInsensitive) == 0
+            && VolumeId(Data.path()) == VolumeId(Source.path())) {
+            QFile Outside(Data.filePath("out-of-scope.txt"));
+            QVERIFY(Outside.open(QIODevice::WriteOnly));
+            Outside.close();
+            const auto Alias = QDir::toNativeSeparators(Data.filePath("alias.txt")).toStdWString();
+            const auto OriginalPath = QDir::toNativeSeparators(Outside.fileName()).toStdWString();
+            QVERIFY(CreateHardLinkW(Alias.c_str(), OriginalPath.c_str(), nullptr));
+        }
+        QVERIFY(QDir(Source.path()).rename("old", "destination/new"));
         QTRY_VERIFY_WITH_TIMEOUT(Bytes(Renamed) == 4, 10000);
         QVERIFY(!Bytes(Original));
         QCOMPARE(Find().total_, 1ull);
         QCOMPARE(Find().rows_.front().path_, Renamed + "/fixture.txt");
+        QCOMPARE(Bytes(Source.filePath("destination")), std::optional<quint64>(4));
+        if (Initial["tracking"] == "usn") QCOMPARE(Volume()["generation"], Initial["generation"]);
+
+        for (int I = 0; I < 100; ++I) QVERIFY(QDir(Source.path()).mkdir(QStringLiteral("batch-%1").arg(I)));
+        QTRY_VERIFY_WITH_TIMEOUT(Bytes(Source.filePath("batch-99")) == 0, 10000);
+        if (Initial["tracking"] == "usn") QCOMPARE(Volume()["generation"], Initial["generation"]);
+
+        const auto Native = [&](const QString& Path) { return QDir::toNativeSeparators(Path).toStdWString(); };
+        const auto FolderAttributes = GetFileAttributesW(Native(Renamed).c_str());
+        QVERIFY(FolderAttributes != INVALID_FILE_ATTRIBUTES);
+        QVERIFY(SetFileAttributesW(Native(Renamed).c_str(), FolderAttributes | FILE_ATTRIBUTE_HIDDEN));
+        QTRY_COMPARE_WITH_TIMEOUT(Find().total_, 0ull, 10000);
+        QVERIFY(!Bytes(Renamed));
+        QDir Scope(Source.path());
+        QVERIFY(Scope.mkpath(Renamed + "/hidden-new"));
+        QVERIFY(Scope.mkpath("visible-move"));
+        const auto Write = [](const QString& Path, QByteArrayView Body) {
+            QFile File(Path);
+            return File.open(QIODevice::WriteOnly) && File.write(Body.data(), Body.size()) == Body.size();
+        };
+        QVERIFY(Write(Renamed + "/hidden-new/child.txt", "ab"));
+        QVERIFY(Write(Source.filePath("visible-move/child.txt"), "abc"));
+        QVERIFY(Scope.rename("visible-move", Renamed + "/hidden-moved"));
+        const auto Barrier = Source.filePath("scope-barrier.dat");
+        QVERIFY(Write(Barrier, "barrier"));
+        QTRY_VERIFY_WITH_TIMEOUT(Bytes(Source.path()) == 7, 10000);
+        QVERIFY(!Bytes(Renamed + "/hidden-new"));
+        QVERIFY(!Bytes(Renamed + "/hidden-moved"));
+
+        QVERIFY(SetFileAttributesW(Native(Renamed).c_str(), FolderAttributes));
+        QTRY_VERIFY_WITH_TIMEOUT(Bytes(Renamed) == 9, 10000);
+        QVERIFY(QDir(Renamed + "/hidden-new").removeRecursively());
+        QVERIFY(QDir(Renamed + "/hidden-moved").removeRecursively());
+        QVERIFY(QFile::remove(Barrier));
+        QTRY_VERIFY_WITH_TIMEOUT(Bytes(Renamed) == 4, 10000);
+
+        QVERIFY(Scope.rename(Renamed, Source.filePath("excluded-name")));
+        QTRY_COMPARE_WITH_TIMEOUT(Find().total_, 0ull, 10000);
+        QVERIFY(!Bytes(Source.filePath("excluded-name")));
+        QVERIFY(Scope.rename("excluded-name", Renamed));
+        QTRY_VERIFY_WITH_TIMEOUT(Bytes(Renamed) == 4, 10000);
+
+        for (const auto* Block : {"absolute-block", "wild-block"}) {
+            QVERIFY(Scope.rename(Renamed, Source.filePath(Block)));
+            QTRY_VERIFY_WITH_TIMEOUT(Bytes(Source.filePath(Block)) == 0, 10000);
+            QCOMPARE(Find().total_, 0ull);
+            QVERIFY(Scope.rename(Block, Renamed));
+            QTRY_VERIFY_WITH_TIMEOUT(Bytes(Renamed) == 4, 10000);
+        }
+        if (Initial["tracking"] == "usn") QCOMPARE(Volume()["generation"], Initial["generation"]);
+
+        auto AclPath = Native(Renamed);
+        PSECURITY_DESCRIPTOR Descriptor = nullptr;
+        PACL OriginalDacl = nullptr;
+        QCOMPARE(GetNamedSecurityInfoW(AclPath.data(), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION,
+            nullptr, nullptr, &OriginalDacl, nullptr, &Descriptor), DWORD(ERROR_SUCCESS));
+        const auto FreeDescriptor = qScopeGuard([&] { LocalFree(Descriptor); });
+        QVERIFY(OriginalDacl);
+        SECURITY_DESCRIPTOR_CONTROL Control{};
+        DWORD Revision = 0;
+        QVERIFY(GetSecurityDescriptorControl(Descriptor, &Control, &Revision));
+        const DWORD RestoreFlags = DACL_SECURITY_INFORMATION |
+            (Control & SE_DACL_PROTECTED ? PROTECTED_DACL_SECURITY_INFORMATION : UNPROTECTED_DACL_SECURITY_INFORMATION);
+        auto Restore = qScopeGuard([&] {
+            SetNamedSecurityInfoW(AclPath.data(), SE_FILE_OBJECT, RestoreFlags, nullptr, nullptr, OriginalDacl, nullptr);
+        });
+        alignas(DWORD) std::byte Everyone[SECURITY_MAX_SID_SIZE];
+        DWORD SidSize = sizeof(Everyone);
+        QVERIFY(CreateWellKnownSid(WinWorldSid, nullptr, Everyone, &SidSize));
+        QByteArray Acl(OriginalDacl->AclSize + sizeof(ACCESS_DENIED_ACE) + SidSize, Qt::Uninitialized);
+        auto* Limited = reinterpret_cast<PACL>(Acl.data());
+        QVERIFY(InitializeAcl(Limited, DWORD(Acl.size()), ACL_REVISION_DS));
+        QVERIFY(AddAccessDeniedAceEx(Limited, ACL_REVISION_DS, 0, FILE_LIST_DIRECTORY, Everyone));
+        for (DWORD I = 0; I < OriginalDacl->AceCount; ++I) {
+            void* Ace = nullptr;
+            QVERIFY(GetAce(OriginalDacl, I, &Ace));
+            QVERIFY(AddAce(Limited, ACL_REVISION_DS, MAXDWORD, Ace, static_cast<ACE_HEADER*>(Ace)->AceSize));
+        }
+        QCOMPARE(SetNamedSecurityInfoW(AclPath.data(), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+            nullptr, nullptr, Limited, nullptr), DWORD(ERROR_SUCCESS));
+        QTRY_COMPARE_WITH_TIMEOUT(Find().total_, 0ull, 10000);
+        QVERIFY(!Bytes(Renamed));
+        QCOMPARE(SetNamedSecurityInfoW(AclPath.data(), SE_FILE_OBJECT, RestoreFlags, nullptr, nullptr, OriginalDacl, nullptr), DWORD(ERROR_SUCCESS));
+        QTRY_VERIFY_WITH_TIMEOUT(Bytes(Renamed) == 4, 10000);
+        Restore.dismiss();
         if (Initial["tracking"] == "usn") QCOMPARE(Volume()["generation"], Initial["generation"]);
 
         Item.setFileName(Renamed + "/fixture.txt");
@@ -2410,6 +2777,35 @@ private slots:
         if (Initial["tracking"] == "usn") QCOMPARE(Volume()["generation"], Initial["generation"]);
         QVERIFY(Client.Request(Message::Shutdown));
         QVERIFY(Server.waitForFinished());
+
+        if (Initial["tracking"] == "usn") {
+            const QDir Output(Data.path());
+            const auto Journals = Output.entryList({"*.hcj"}, QDir::Files);
+            QCOMPARE(Journals.size(), 1);
+            QFile Journal(Output.filePath(Journals.front()));
+            QVERIFY(Journal.open(QIODevice::ReadWrite));
+            auto Header = Journal.read(32);
+            QCOMPARE(Header.size(), 32);
+            Header.replace(0, 8, "HCIJ0001");
+            QVERIFY(Journal.seek(0));
+            QCOMPARE(Journal.write(Header), 32);
+            QCOMPARE(Journal.write(QCryptographicHash::hash(Header, QCryptographicHash::Sha256)), 32);
+            Journal.close();
+
+            Server.start(Exe, Args);
+            QVERIFY(Server.waitForStarted());
+            QTRY_COMPARE_WITH_TIMEOUT(Volume()["state"].toString(), QString("ready"), 10000);
+            QCOMPARE(Volume()["generation"].toInteger(), Initial["generation"].toInteger() + 1);
+            QVERIFY(Bytes(Renamed) == 6);
+            QVERIFY(Client.Request(Message::Shutdown));
+            QVERIFY(Server.waitForFinished());
+            Server.start(Exe, Args);
+            QVERIFY(Server.waitForStarted());
+            QTRY_COMPARE_WITH_TIMEOUT(Volume()["state"].toString(), QString("ready"), 10000);
+            QCOMPARE(Volume()["generation"].toInteger(), Initial["generation"].toInteger() + 1);
+            QVERIFY(Client.Request(Message::Shutdown));
+            QVERIFY(Server.waitForFinished());
+        }
     }
 
     void journalNotifyWake()
@@ -2552,6 +2948,7 @@ private slots:
     void contentSharedBodies() { hc::index::tests::ContentSharedBodies(); }
     void contentStatusCounts() { hc::index::tests::ContentStatusCounts(); }
     void contentNameRebuildNoReads() { hc::index::tests::ContentNameRebuildNoReads(); }
+    void contentFolderSubtreeChanges() { hc::index::tests::ContentFolderSubtreeChanges(); }
     void contentRestartReconcile() { hc::index::tests::ContentRestartReconcile(); }
     void contentCrashRestart() { hc::index::tests::ContentCrashRestart(); }
     void contentCrashChild() { hc::index::tests::ContentCrashChild(); }
@@ -2565,6 +2962,11 @@ private slots:
     void contentMemoryMeasure() { hc::index::tests::ContentMemoryMeasure(); }
     void contentRankMeasure() { hc::index::tests::ContentRankMeasure(); }
     void indexLatencyMeasure() { hc::index::tests::IndexLatencyMeasure(); }
+
+    // 폴더 변경 증분 반영(부모 포인터 변경분) 검증: tstFolderDelta.cpp
+    void folderDeltaRebuildKeepsContent() { hc::index::tests::FolderDeltaRebuildKeepsContent(); }
+    void folderDeltaRandom() { hc::index::tests::FolderDeltaRandom(); }
+    void folderDeltaScenario() { hc::index::tests::FolderDeltaScenario(); }
 
     void sortedPagesAcrossRoots()
     {

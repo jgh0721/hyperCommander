@@ -90,6 +90,8 @@ namespace hc::index
             const auto Tracking = Next["tracking"].toObject();
             const int Active = Tracking["refsActiveMs"].toInt(), Idle = Tracking["refsIdleMs"].toInt();
             const int Threshold = Next["merge"].toObject()["deltaEntries"].toInt();
+            const int DisplacedPercent = Next["merge"].toObject()["displacedPercent"].toInt();
+            if (DisplacedPercent < 1 || DisplacedPercent > 100) return false;
             const int Threads = Next["threads"].toInt(-1);
             if (Active < 20 || Active > 60000 || Idle < Active || Idle > 300000 || Threshold < 1 || Threshold > 5000000 || Threads < 0 || Threads > 64) return false;
             const auto Content = Next["content"].toObject();

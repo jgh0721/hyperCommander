@@ -1,5 +1,6 @@
 ﻿#include "stdafx.h"
 #include "nameIndex.hpp"
+#include "volumeView.hpp"
 #include "collect/mftCollector.hpp"
 #include "query/searchExpression.hpp"
 #include "UniqueLibs/koreanSearchPattern.hpp"
@@ -48,60 +49,6 @@ namespace hc::index
             if (Stop || !CollectDirectory(Root, Exclude, Tree, Stop)) return false;
         }
         return Pack(Root, Destination, Tree, Stop, UsedMft ? "mft" : "directory");
-    }
-
-    bool NameIndex::Compact(const QString& Destination, const QSet<quint32>& Hidden,
-        const QHash<FileKey, std::optional<SearchRow>>& Changes, const std::atomic_bool& Stop) const
-    {
-        CollectedTree Tree;
-        Tree.skippedDirectories_ = complete_ ? 0 : 1;
-        const auto Retained = Count() - std::min(Count(), Hidden.size());
-        Tree.Reserve(size_t(Retained + std::count_if(Changes.cbegin(), Changes.cend(), [](const auto& Row) { return Row.has_value(); })));
-        {
-            std::vector<quint32> Remap(Count(), VolumeRoot);
-            QHash<QString, quint32> Folders{{root_, VolumeRoot}};
-            for (quint32 I = 0; I < Count(); ++I) {
-                if (Stop) return false;
-                if (Hidden.contains(I)) continue;
-                const auto Parent = parents_[I];
-                if (Parent != VolumeRoot && (Parent >= I || Remap[Parent] == VolumeRoot)) return false;
-                Remap[I] = quint32(Tree.Count());
-                if (incomplete(I)) Tree.incomplete_.push_back(Remap[I]);
-                if (!Tree.Append(name(I), Parent == VolumeRoot ? VolumeRoot : Remap[Parent], Attributes(I), sizes_[I], modified_[I], id(I))) return false;
-            }
-            const auto AppendChange = [&](FileKey Key, const SearchRow& Row) {
-                const auto ParentPath = QFileInfo(Row.path_).path();
-                const auto Existing = Folders.constFind(ParentPath);
-                quint32 Parent;
-                if (Existing != Folders.cend()) Parent = Existing.value();
-                else {
-                    // Only materialize paths that a changed row needs as its parent.
-                    const auto Base = Locate(ParentPath, nullptr, Qt::CaseSensitive);
-                    if (!Base || Remap[*Base] == VolumeRoot || !(Attributes(*Base) & FILE_ATTRIBUTE_DIRECTORY)) return false;
-                    Parent = Remap[*Base];
-                    Folders.insert(ParentPath, Parent);
-                }
-                const auto RowId = quint32(Tree.Count());
-                if (!Tree.Append(order::Leaf(Row.path_).toUtf8(), Parent, Row.attributes_, Row.size_, Row.modified_, Key)) return false;
-                if (Row.attributes_ & FILE_ATTRIBUTE_DIRECTORY) Folders.insert(Row.path_, RowId);
-                return true;
-            };
-            std::vector<std::pair<FileKey, const SearchRow*>> Directories;
-            for (auto It = Changes.cbegin(); It != Changes.cend(); ++It) {
-                if (Stop) return false;
-                if (It.value() && (It.value()->attributes_ & FILE_ATTRIBUTE_DIRECTORY)) Directories.emplace_back(It.key(), &*It.value());
-            }
-            std::sort(Directories.begin(), Directories.end(), [](const auto& A, const auto& B) {
-                return order::Parent(A.second->path_, B.second->path_) < 0;
-            });
-            for (const auto& [Key, Row] : Directories)
-                if (Stop || !AppendChange(Key, *Row)) return false;
-            for (auto It = Changes.cbegin(); It != Changes.cend(); ++It) {
-                if (Stop) return false;
-                if (It.value() && !(It.value()->attributes_ & FILE_ATTRIBUTE_DIRECTORY) && !AppendChange(It.key(), *It.value())) return false;
-            }
-        }
-        return Pack(root_, Destination, Tree, Stop, collector_);
     }
 
     bool NameIndex::Pack(const QString& Root, const QString& Destination, CollectedTree& Tree,
@@ -335,13 +282,26 @@ namespace hc::index
         } else if (!Column(file_, "id128", Count, ids_)) return false;
         attrCodes_ = {};
         if (!file_.Section("attrs.code").empty() && !Column(file_, "attrs.code", Count, attrCodes_)) return false;
-        return file_.Contains("post.dat") && Column(file_, "post.dict", file_.Section("post.dict").size() / sizeof(PostingRange), dictionary_)
+        const bool Valid = file_.Contains("post.dat") && Column(file_, "post.dict", file_.Section("post.dict").size() / sizeof(PostingRange), dictionary_)
             && Column(file_, "parent.u32", Count, parents_) && Column(file_, "attrs.u32", attrCodes_.empty() ? Count : 256, attributes_)
             && Column(file_, "size.u64", Count, sizes_) && Column(file_, "mtime.u64", Count, modified_)
             && Column(file_, "idsort", Count, byId_)
             && Column(file_, "sort.name", Count, byName_)
             && Column(file_, "sort.path", Count, byPath_) && Column(file_, "sort.size", Count, bySize_)
             && Column(file_, "sort.mtime", Count, byModified_);
+        if (!Valid) return false;
+        incompleteFolders_.clear();
+        if (!complete_) {
+            std::vector<quint32> Incomplete;
+            if (grouped_) Incomplete.assign(incompleteRows_.begin(), incompleteRows_.end());
+            else for (quint32 I = 0; I < Count; ++I) if (incomplete(I)) Incomplete.push_back(I);
+            QSet<quint32> Ancestors;
+            for (const auto I : Incomplete) if (I < Count) Ancestors.insert(parents_[I]);
+            // The collector emits no children for an inaccessible directory.
+            // The mapped completeness column also marks its ancestors.
+            for (const auto I : Incomplete) if (I < Count && !Ancestors.contains(I)) incompleteFolders_.push_back(I);
+        }
+        return true;
     }
 
     quint64 NameIndex::folderSize(quint32 Index) const
@@ -408,12 +368,6 @@ namespace hc::index
         return Index < parents_.size() ? SearchRow{PathOf(Index), sizes_[Index], modified_[Index], Attributes(Index)} : SearchRow{};
     }
 
-    bool NameIndex::MatchesRow(quint32 Index, const SearchRow& Row) const
-    {
-        return Index < Count() && sizes_[Index] == Row.size_ && modified_[Index] == Row.modified_
-            && Attributes(Index) == Row.attributes_ && PathOf(Index) == Row.path_;
-    }
-
     std::span<const quint32> NameIndex::subtreeCandidates(QStringView Directory) const
     {
         const auto Compare = [&](quint32 I) {
@@ -431,6 +385,32 @@ namespace hc::index
         const auto First = std::partition_point(byPath_.begin(), byPath_.end(), [&](quint32 I) { return Compare(I) < 0; });
         const auto Last = std::partition_point(First, byPath_.end(), [&](quint32 I) { return Compare(I) == 0; });
         return {First, Last};
+    }
+
+    std::span<const quint32> NameIndex::Children(quint32 Parent) const
+    {
+        const auto Target = PathOf(Parent);
+        if (Target.isEmpty()) return {};
+        const auto First = std::lower_bound(byPath_.begin(), byPath_.end(), Target, [&](quint32 I, const QString& P) {
+            return order::Parent(PathOf(parents_[I]), P) < 0;
+        });
+        const auto Last = std::partition_point(First, byPath_.end(), [&](quint32 I) { return parents_[I] == Parent; });
+        return {First, Last};
+    }
+
+    std::span<const quint32> NameIndex::DescendantCandidates(quint32 Parent) const
+    {
+        if (Parent == VolumeRoot) return byPath_;
+        const auto Path = PathOf(Parent);
+        return Path.isEmpty() ? std::span<const quint32>{} : subtreeCandidates(Path);
+    }
+
+    bool NameIndex::IsDescendant(quint32 Row, quint32 Parent) const
+    {
+        if (Parent == VolumeRoot) return Row < Count();
+        for (auto I = Row; I < Count() && I > Parent && parents_[I] < I; I = parents_[I])
+            if (parents_[I] == Parent) return true;
+        return false;
     }
 
     std::optional<std::vector<quint32>> NameIndex::Subtree(quint32 Root, size_t Limit, const std::atomic_bool& Stop) const
@@ -507,8 +487,10 @@ namespace hc::index
     }
 
     NameIndex::Selection NameIndex::Select(const SearchRequest& Request, const std::atomic_bool& Stop,
-        const QSet<quint32>& Hidden, const QList<SearchRow>& Extra, const std::function<bool(const SearchRow&)>& Visible) const
+        const VolumeView& View, const std::function<bool(const SearchRow&)>& Visible) const
     {
+        const auto& Hidden = View.overridden_;
+        const bool PathChanged = View.displacedCount_ != 0;
         const auto& Text = Request.text_;
         const auto& Match = Request.match_;
         const auto& Scope = Request.scope_;
@@ -541,30 +523,62 @@ namespace hc::index
             if (Prefix.isEmpty()) return true;
             return Under(Path, Prefix);
         };
-        for (const auto& Row : Extra) {
+        const bool AllNames = Text.isEmpty() && !Syntax && !Korean;
+        for (auto It = View.entries_.cbegin(); It != View.entries_.cend(); ++It) {
             if (Stop) return {};
-            const auto Name = order::Leaf(Row.path_).toString().normalized(QString::NormalizationForm_C);
-            if ((Expression ? Expression->Matches(Name, Row) : MatchesName(Name, Row.attributes_))
-                && InScope(Row.path_) && (!Visible || Visible(Row))) Result.delta_.append(Row);
+            if (It->kind_ != EntryKind::Present || View.unreachable_.contains(It.key())) continue;
+            const auto Name = AllNames ? QString{} : QString::fromUtf8(It->name_).normalized(QString::NormalizationForm_C);
+            if (!Expression && !AllNames && !MatchesName(Name, It->attributes_)) continue;
+            auto Row = View.ActualRow(It.key());
+            if (Row && InScope(Row->path_) && (!Expression || Expression->Matches(Name, *Row)) && (!Visible || Visible(*Row)))
+                Result.delta_.append(std::move(*Row));
         }
-        if (Request.sort_ != SortColumn::Name) {
-            std::sort(Result.delta_.begin(), Result.delta_.end(), [&](const SearchRow& A, const SearchRow& B) {
-                return order::Less(A, B, Request.sort_);
-            });
-        }
+        std::sort(Result.delta_.begin(), Result.delta_.end(), [&](const SearchRow& A, const SearchRow& B) {
+            return order::Less(A, B, Request.sort_);
+        });
         Result.count_ = Result.delta_.size();
         // A scoped consumer applies its own matcher after resolving entries. Select
         // descendants in parent-before-child segment order without reconstructing
         // every absolute path on a multi-million-entry volume.
         if (Text.isEmpty() && !Prefix.isEmpty() && !Syntax) {
             const bool WholeVolume = Under(root_, Prefix);
+            if (PathChanged && !WholeVolume) {
+                const auto ScopeNode = View.Locate(Prefix);
+                if (!ScopeNode) return Result;
+                const auto Add = [&](quint32 Row) {
+                    if (!Visible || Visible(View.ActualRow(Row))) {
+                        Result.base_.setBit(Row);
+                        ++Result.count_;
+                    }
+                };
+                if (ScopeNode->baseRow_ != VolumeRoot) Add(ScopeNode->baseRow_);
+                if (!Visible && !View.PathParts().empty()) {
+                    Result.count_ += View.MarkBaseScope(Prefix, Result.base_, Stop);
+                    return Result;
+                }
+                View.VisitTree(ScopeNode->key_, [&](VolumeView::Node Item) {
+                    if (Item.baseRow_ != VolumeRoot) Add(Item.baseRow_);
+                    return !Stop;
+                }, Stop);
+                return Result;
+            }
             QBitArray Descendants(Count());
             if (!WholeVolume && !Locate(Prefix, &Descendants)) return Result;
+            if (!Visible) {
+                if (WholeVolume) Result.base_.fill(true);
+                else Result.base_ = std::move(Descendants);
+                if (View.orphanedCount_) Result.base_ &= ~View.orphaned_;
+                for (const auto I : Hidden) Result.base_.clearBit(I);
+                Result.count_ += Result.base_.count(true);
+                if (!WholeVolume) Result.count_ += View.MarkBaseScope(Prefix, Result.base_, Stop);
+                return Result;
+            }
             for (quint32 I = 0; I < Count() && !Stop; ++I) {
                 const auto Parent = parents_[I];
                 if (!WholeVolume && !Descendants.testBit(I) && (Parent >= I || !Descendants.testBit(Parent))) continue;
                 Descendants.setBit(I);
-                if (Hidden.contains(I) || (Visible && !Visible(Row(I)))) continue;
+                if (Hidden.contains(I) || (View.orphanedCount_ && View.orphaned_.testBit(I))
+                    || (Visible && !Visible(View.ActualRow(I)))) continue;
                 Result.base_.setBit(I);
                 ++Result.count_;
             }
@@ -572,12 +586,30 @@ namespace hc::index
         }
         if (Text.isEmpty() && Scope.isEmpty() && !Visible) {
             Result.base_.fill(true);
+            if (View.orphanedCount_) Result.base_ &= ~View.orphaned_;
             for (const auto I : Hidden) Result.base_.clearBit(I);
-            Result.count_ += Count() - Hidden.size();
+            Result.count_ += Count() - Hidden.size() - View.orphanedCount_;
             return Result;
         }
         const auto Parent = Expression ? Expression->ExactParent() : std::nullopt;
         std::optional<quint32> ParentId;
+        if (Parent && !View.entries_.isEmpty()) {
+            if (const auto Node = View.Locate(*Parent)) {
+                View.VisitChildren(Node->key_, [&](VolumeView::Node Child) {
+                    const auto I = Child.baseRow_;
+                    if (I == VolumeRoot) return !Stop;
+                    if (!Prefix.isEmpty() || Visible) {
+                        const auto R = View.ActualRow(I);
+                        if (!InScope(R.path_) || (Visible && !Visible(R))) return !Stop;
+                    }
+                    Result.base_.setBit(I);
+                    if (Request.sort_ == SortColumn::Name) Result.orderedRows_.push_back(I);
+                    ++Result.count_;
+                    return !Stop;
+                });
+            }
+            return Result;
+        }
         if (Parent) {
             ParentId = !Parent->compare(root_, Qt::CaseInsensitive) ? std::optional(VolumeRoot) : Locate(*Parent);
             if (!ParentId) return Result;
@@ -608,6 +640,7 @@ namespace hc::index
             return CandidateBlocks(Term, KoreanTerm ? QStringLiteral("korean:contains") : QStringLiteral("contains"), dictionary_, postings_, byName_.size());
         }) : CandidateBlocks(Normal, Match, dictionary_, postings_, byName_.size());
         if (grouped_ && (!Expression || Expression->NameGroups()) && Scope.isEmpty() && !Visible
+            && (!PathChanged || !Expression || Expression->GroupPath() < 0)
             && (Request.sort_ == SortColumn::Name || !Expression || Expression->GroupPath() < 0)) {
             Result.nameRanks_ = Request.sort_ == SortColumn::Name;
             const auto MarkRange = [&](quint32 First, quint32 End) {
@@ -745,6 +778,11 @@ namespace hc::index
                     }
                 } else Scan(0, quint32(Count()));
             }
+            if (View.orphanedCount_) {
+                if (!Result.nameRanks_) Result.base_ &= ~View.orphaned_;
+                else for (qsizetype Rank = 0; Rank < Count() && !Stop; ++Rank)
+                    if (View.orphaned_.testBit(byName_[Rank])) Result.base_.clearBit(Rank);
+            }
             if (!Result.nameRanks_) {
                 for (const auto I : Hidden) if (I < Count()) Result.base_.clearBit(I);
             } else if (!Hidden.empty()) {
@@ -779,20 +817,20 @@ namespace hc::index
             }
             const auto I = Order[Rank];
             if (Stop || I >= parents_.size()) break;
-            if (Hidden.contains(I)) continue;
+            if (View.Suppressed(I)) continue;
             QString Path;
             {
                 QString Name;
                 if (!Expression || Expression->NeedsName()) Name = QString::fromUtf8(name(I)).normalized(QString::NormalizationForm_C);
-                if (Expression && Expression->NeedsPath()) Path = PathOf(I);
+                if (Expression && Expression->NeedsPath()) Path = View.ActualPath(I);
                 if (Expression ? !Expression->Matches(Name, {Path, sizes_[I], modified_[I], Attributes(I)}) : !MatchesName(Name, Attributes(I))) continue;
             }
             if (!Prefix.isEmpty()) {
-                if (Path.isEmpty()) Path = PathOf(I);
+                if (Path.isEmpty()) Path = View.ActualPath(I);
                 if (!InScope(Path)) continue;
             }
             if (Visible) {
-                if (Path.isEmpty()) Path = PathOf(I);
+                if (Path.isEmpty()) Path = View.ActualPath(I);
                 if (!Visible({Path, sizes_[I], modified_[I], Attributes(I)})) continue;
             }
             Result.base_.setBit(I);

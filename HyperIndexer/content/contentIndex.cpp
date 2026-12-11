@@ -181,6 +181,9 @@ namespace hc::index
             std::shared_ptr<VolumeStore> store_;                // 검색은 storeMutex_ 공유, 교체는 단독
             mutable std::shared_mutex storeMutex_;
             bool built_ = false, reconcile_ = true, broken_ = false;   // broken_: 쓰기 실패 뒤 다음 갱신 요청까지 쉰다
+            QSet<FileKey> subtrees_;
+            bool applyingSubtrees_ = false;
+            std::shared_ptr<const ContentNames> beforeSubtrees_;
             QHash<FileKey, PendingKey> keys_;                   // 대기 중인 파일 키
             QHash<FileKey, Clock::time_point> recent_;          // DebounceTime 안에 처리한 키와 그 시각
             QStringList paths_;                                 // 대기 중인 경로(폴더 순회 볼륨, 닫힘 정보 없음 → 볼륨 단위 디바운스 + 상한)
@@ -526,17 +529,23 @@ namespace hc::index
 #endif
 
         // ------------------------------------------------ 범위
-        bool includes(const QString& Path) const
+        static bool IncludesPath(const QString& Path, const QStringList& Roots, const QStringList& ExcludedPaths,
+            const QStringList& ExcludedNames, const QString& Data, const QString& Store)
         {
-            if (WithinFolder(Path, data_) || WithinFolder(Path, folder_)
-                || !std::any_of(roots_.begin(), roots_.end(), [&](const QString& Root) { return WithinFolder(Path, Root); })) return false;
-            for (const auto& Folder : excludedPaths_) if (WithinFolder(Path, Folder)) return false;
+            if (WithinFolder(Path, Data) || WithinFolder(Path, Store)
+                || !std::any_of(Roots.cbegin(), Roots.cend(), [&](const QString& Root) { return WithinFolder(Path, Root); })) return false;
+            for (const auto& Folder : ExcludedPaths) if (WithinFolder(Path, Folder)) return false;
             for (const auto Part : qTokenize(QStringView(Path), u'/')) {
-                if (std::any_of(excludedNames_.cbegin(), excludedNames_.cend(), [&](const QString& Name) {
+                if (std::any_of(ExcludedNames.cbegin(), ExcludedNames.cend(), [&](const QString& Name) {
                     return Part.compare(Name, Qt::CaseInsensitive) == 0;
                 })) return false;
             }
             return true;
+        }
+
+        bool includes(const QString& Path) const
+        {
+            return IncludesPath(Path, roots_, excludedPaths_, excludedNames_, data_, folder_);
         }
 
         // 파일 자체(경로 제외)가 후보인가: 일반 파일, 0 < 크기 ≤ 상한, 형식이 켜져 있고 이진 확장자 거부 목록에 없음.
@@ -1126,6 +1135,7 @@ namespace hc::index
                 const bool Available = Item->names_ || Item->Walks();
                 if (!Available || Item->broken_) continue;
                 if (!Item->built_ || Item->reconcile_) return true;
+                if (!Item->subtrees_.isEmpty()) return true;
                 if (Item->keys_.isEmpty() && Item->paths_.isEmpty()) continue;
                 if (Item->keys_.size() + Item->paths_.size() >= FlushCount) { Work = true; continue; }
                 for (auto It = Item->keys_.cbegin(); It != Item->keys_.cend(); ++It) {
@@ -1209,8 +1219,10 @@ namespace hc::index
                 }
                 for (auto& Item : volumes_) {
                     if (Stopped(stop_)) break;
-                    std::shared_ptr<const ContentNames> Names;
+                    std::shared_ptr<const ContentNames> Names, BeforeSubtrees;
                     QHash<FileKey, bool> Keys;
+                    QHash<FileKey, PendingKey> Deferred;
+                    QSet<FileKey> Subtrees;
                     QStringList Paths;
                     bool Reconcile;
                     {
@@ -1221,8 +1233,17 @@ namespace hc::index
                         // 맞추기(Reconcile)는 대기 키를 모두 덮는다. 아니면 처리할 때가 된 것만 꺼내고 나머지는 남겨 둔다.
                         if (Reconcile) Item->keys_.clear();
                         takeDue(*Item, Clock::now(), Keys, Paths);
+                        Subtrees.swap(Item->subtrees_);
+                        BeforeSubtrees.swap(Item->beforeSubtrees_);
+                        Item->applyingSubtrees_ = !Subtrees.isEmpty();
+                        if (!Subtrees.isEmpty()) Deferred = Item->keys_;
                         Item->reconcile_ = false;
                     }
+                    const auto FinishSubtrees = qScopeGuard([&] {
+                        if (Subtrees.isEmpty()) return;
+                        std::lock_guard Lock(mutex_);
+                        Item->applyingSubtrees_ = false;
+                    });
                     if (!store(*Item) && !openStore(*Item, !Item->built_)) {
                         // 열지 못한 볼륨은 다음 갱신 요청까지 쉰다(같은 실패를 되풀이하지 않게).
                         failed_ = true;
@@ -1243,6 +1264,18 @@ namespace hc::index
                         if (Reconcile) {
                             Ok = reconcile(*Item, Names);
                             Keys.clear();
+                        } else if (!Subtrees.isEmpty()) {
+                            const auto Add = [&](FileKey Key) {
+                                // A subtree update cannot read a file ahead of its write debounce.
+                                if (!Keys.contains(Key) && !Deferred.contains(Key)) Keys.insert(Key, false);
+                                return !stop_;
+                            };
+                            // The old view finds files that left scope and the new view
+                            // finds files that entered it. Keep any explicit write signal.
+                            for (const auto Key : Subtrees) {
+                                if ((BeforeSubtrees && !BeforeSubtrees->VisitSubtree(Key, Add, stop_))
+                                    || !Names->VisitSubtree(Key, Add, stop_)) { Ok = false; break; }
+                            }
                         }
                         if (Ok && !Keys.isEmpty()) Ok = processKeys(*Item, Names, Keys);
                         if (Ok && !Keys.isEmpty()) {
@@ -1425,19 +1458,34 @@ namespace hc::index
                     Item->reconcile_ = true;
                     continue;
                 }
-                const bool First = !Item->names_;
-                Item->names_ = Names;
-                // 다른 볼륨의 이름 색인이 다시 만들어져도 이 볼륨은 건드리지 않는다(v1의 전체 Refresh 제거).
-                if (Rebuilt || First) { Item->reconcile_ = true; Item->keys_.clear(); continue; }
+                const auto Previous = std::exchange(Item->names_, Names);
+                const auto Reconcile = [&] {
+                    Item->reconcile_ = true;
+                    Item->keys_.clear();
+                    Item->subtrees_.clear();
+                    Item->beforeSubtrees_.reset();
+                };
+                if (Rebuilt || !Previous) { Reconcile(); continue; }
                 if (Item->reconcile_) continue;
+                const auto Overlaps = [&](const QString& Path) {
+                    return !Path.isEmpty() && std::any_of(Item->roots_.cbegin(), Item->roots_.cend(), [&](const QString& Root) {
+                        return WithinFolder(Path, Root) || WithinFolder(Root, Path);
+                    });
+                };
                 for (const auto& Change : Changes) {
-                    auto It = Item->keys_.find(Change.key_);
-                    if (It == Item->keys_.end()) It = Item->keys_.insert(Change.key_, PendingKey{false, false, Now, Now});
-                    It->data_ = It->data_ || Change.data_;
-                    It->closed_ = Change.closed_;
-                    It->last_ = Now;
+                    if (Change.subtree_) {
+                        if (!Overlaps(Previous->SubtreePath(Change.key_)) && !Overlaps(Names->SubtreePath(Change.key_))) continue;
+                        Item->subtrees_.insert(Change.key_);
+                        if (!Item->beforeSubtrees_) Item->beforeSubtrees_ = Previous;
+                    } else {
+                        auto It = Item->keys_.find(Change.key_);
+                        if (It == Item->keys_.end()) It = Item->keys_.insert(Change.key_, PendingKey{false, false, Now, Now});
+                        It->data_ = It->data_ || Change.data_;
+                        It->closed_ = Change.closed_;
+                        It->last_ = Now;
+                    }
                 }
-                if (Item->keys_.size() > QueueLimit) { Item->keys_.clear(); Item->reconcile_ = true; }
+                if (Item->keys_.size() + Item->subtrees_.size() > QueueLimit) Reconcile();
             }
         }
         S.wake_.notify_all();
@@ -1463,16 +1511,27 @@ namespace hc::index
         Snapshot->revision_ = S.revision_;
         for (const auto& Item : S.volumes_) {
             std::shared_ptr<const ContentNames> Names;
+            bool SubtreePending;
             {
                 std::lock_guard Lock(S.mutex_);
                 Names = Item->names_;
+                SubtreePending = Item->applyingSubtrees_ || !Item->subtrees_.isEmpty();
             }
             if (!Names) continue;
             const bool Inside = !Scoped || std::all_of(Item->roots_.begin(), Item->roots_.end(), [&](const QString& Root) { return WithinFolder(Root, Scope); });
             const bool Overlaps = Inside || std::any_of(Item->roots_.begin(), Item->roots_.end(), [&](const QString& Root) { return WithinFolder(Scope, Root); });
             if (!Overlaps) continue;
             ContentFilter Filter;
-            if (!Inside) Filter = [Names, Scope](const CatalogFile& File) {
+            if (SubtreePending) {
+                // The new name snapshot becomes visible before the old content
+                // membership is erased. Apply the live scope during that window.
+                Filter = [Names, Scope, Inside, Roots = Item->roots_, ExcludedPaths = S.excludedPaths_,
+                    ExcludedNames = S.excludedNames_, Data = S.data_, Store = S.folder_](const CatalogFile& File) {
+                    const auto Row = Names->Row(File.key_);
+                    return Row && (Inside || WithinFolder(Row->path_, Scope))
+                        && State::IncludesPath(Row->path_, Roots, ExcludedPaths, ExcludedNames, Data, Store);
+                };
+            } else if (!Inside) Filter = [Names, Scope](const CatalogFile& File) {
                 const auto Row = Names->Row(File.key_);
                 return Row && WithinFolder(Row->path_, Scope);
             };

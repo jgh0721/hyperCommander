@@ -32,7 +32,7 @@ namespace hc::index
             // notifyWake: 대기형 변경 기록 읽기를 못 하는 볼륨(일반 권한, ReFS)에서 루트 변경 알림으로 바로 읽는다.
             // 끄면 refsActiveMs/refsIdleMs 주기 읽기만 한다(알림은 그 주기 읽기의 안전망 위에 얹은 깨우기 신호다).
             {"tracking", QJsonObject{{"ntfsWait", true}, {"refsActiveMs", 250}, {"refsIdleMs", 2000}, {"notifyWake", true}}},
-            {"merge", QJsonObject{{"deltaEntries", 100000}}}, {"initialPriority", "low"}, {"threads", 0},
+            {"merge", QJsonObject{{"deltaEntries", 100000}, {"displacedPercent", 20}}}, {"initialPriority", "low"}, {"threads", 0},
             // 본문 색인 v2: tokenizer hcko2, 메모리 델타 포스팅 상한(갱신·구축), HTML 태그 제거(기본 끔), 색인 파일 위치(빈 값 = 데이터 폴더).
             {"content", QJsonObject{{"enabled", false}, {"roots", QJsonArray{}}, {"exclude", QJsonArray{".git", "_build", "node_modules"}},
                 {"maxFileKb", 512}, {"text", true}, {"office", false}, {"tokenizer", "hcko2"},

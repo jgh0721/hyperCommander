@@ -13,6 +13,7 @@ namespace hc::index::tests
     void ContentSharedBodies();         // 같은 내용 파일 여럿(참조 수)
     void ContentStatusCounts();         // 실패·잘림이 상태에 보임
     void ContentNameRebuildNoReads();   // 이름 색인 재구축 때 바뀌지 않은 파일은 열지 않음
+    void ContentFolderSubtreeChanges();
     void ContentRestartReconcile();     // 꺼져 있던 동안의 변경을 재시작 뒤 Reconcile로 따라잡음
     void ContentCrashRestart();         // 커밋 중 강제 종료 뒤 재시작 일관성(자식 프로세스)
     void ContentCrashChild();           // 위 시험의 자식 쪽(환경 변수가 없으면 건너뜀)

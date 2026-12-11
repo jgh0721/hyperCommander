@@ -5,6 +5,7 @@
 
 /// 플랫폼/프레임워크 헤더파일( Windows, Boost, Qt, ... )
 #include <memory>
+#include <QHash>
 
 namespace hc::index
 {
@@ -15,4 +16,8 @@ namespace hc::index
     enum class ContentRankPath { Auto, Lookup, Scan };
     // 이름 색인 스냅샷 하나를 본문 색인이 쓰는 이름 원본으로 감싼다(경로·순회·정렬 순위). 바뀌지 않는 뷰를 붙잡는다.
     std::shared_ptr<const ContentNames> ContentNamesOf(const std::shared_ptr<const VolumeView>& View, ContentRankPath Path = ContentRankPath::Auto);
+    // Used only while a full rebuild is pending. The current file paths can
+    // include directories that have yet to enter the public name snapshot.
+    std::shared_ptr<const ContentNames> ContentNamesOf(const std::shared_ptr<const VolumeView>& View,
+        QHash<FileKey, std::optional<SearchRow>> Files);
 }

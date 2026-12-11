@@ -14,15 +14,14 @@
 namespace hc::index
 {
 
+    struct VolumeView;
+
     class NameIndex
     {
     public:
         static bool Build(const QString& Root, const QString& Destination, const ScopeRules& Exclude, const std::atomic_bool& Stop, bool RawNtfs = false);
-        bool Compact(const QString& Destination, const QSet<quint32>& Hidden,
-            const QHash<FileKey, std::optional<SearchRow>>& Changes, const std::atomic_bool& Stop) const;
         std::span<const quint32> Find(FileKey Id) const;
         SearchRow Row(quint32 Index) const;
-        bool MatchesRow(quint32 Index, const SearchRow& Row) const;
         QByteArrayView FileName(quint32 Index) const { return name(Index); }
         std::optional<std::vector<quint32>> Subtree(quint32 Root, size_t Limit, const std::atomic_bool& Stop) const;
         FileKey FileId(quint32 Index) const { return id(Index); }
@@ -37,6 +36,12 @@ namespace hc::index
             return attrCodes_.empty() ? attributes_[I] : attributes_[attrCodes_[I]];
         }
         quint64 TreeSize(quint32 I) const { return I < Count() && !incomplete(I) ? folderSize(I) : 0; }
+        quint64 StoredTreeSize(quint32 I) const { return I == VolumeRoot ? totalSize_ : folderSize(I); }
+        const std::vector<quint32>& IncompleteFolders() const { return incompleteFolders_; }
+        bool CompleteTree(quint32 I) const { return I == VolumeRoot ? complete_ : !incomplete(I); }
+        std::span<const quint32> Children(quint32 Parent) const;
+        std::span<const quint32> DescendantCandidates(quint32 Parent) const;
+        bool IsDescendant(quint32 Row, quint32 Parent) const;
         const QString& Collector() const { return collector_; }
         qsizetype Count() const { return parents_.size(); }
         const QString& Root() const { return root_; }
@@ -50,10 +55,11 @@ namespace hc::index
             QList<SearchRow> delta_;
             quint64 count_ = 0;
         };
-        Selection Select(const SearchRequest& Request, const std::atomic_bool& Stop, const QSet<quint32>& Hidden,
-            const QList<SearchRow>& Extra, const std::function<bool(const SearchRow&)>& Visible) const;
+        Selection Select(const SearchRequest& Request, const std::atomic_bool& Stop, const VolumeView& View,
+            const std::function<bool(const SearchRow&)>& Visible) const;
         std::span<const quint32> Sorted(SortColumn Column) const;
     private:
+        friend struct VolumeView;
         static bool Pack(const QString& Root, const QString& Destination, CollectedTree& Tree,
             const std::atomic_bool& Stop, const QString& Collector);
         QByteArrayView name(quint32 Index) const;
@@ -77,6 +83,7 @@ namespace hc::index
         std::span<const quint32> byId_;
         std::span<const quint64> sizes_, modified_, folderSizes_;
         std::span<const quint8> incomplete_, attrCodes_;
+        std::vector<quint32> incompleteFolders_;
         bool complete_ = false;
         quint64 totalSize_ = 0;
     };

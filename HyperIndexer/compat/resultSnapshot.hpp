@@ -32,10 +32,10 @@ namespace hc::index::compat
         SearchRow row(const Source& Volume, quint32 Index) const
         {
             const auto Count = quint32(Volume.view_->base_->Count());
-            auto Result = Index < Count ? Volume.view_->base_->Row(Index) : Volume.delta_[Index - Count];
+            auto Result = Index < Count ? Volume.view_->ActualRow(Index) : Volume.delta_[Index - Count];
             if (Result.attributes_ & FILE_ATTRIBUTE_DIRECTORY) {
                 if (service_) Result.size_ = 0;
-                else Result.size_ = Volume.view_->changes_.empty() && Index < Count
+                else Result.size_ = Volume.view_->entries_.empty() && Index < Count
                     ? Volume.view_->base_->TreeSize(Index) : Volume.view_->Folder(Result.path_).value_or(0);
             }
             return Result;
@@ -79,7 +79,7 @@ namespace hc::index::compat
                 SearchRequest Request{Text, "everything", {}};
                 Request.sort_ = column_;
                 Request.sdkFlags_ = Flags;
-                auto Selected = View->base_->Select(Request, Stop, View->hidden_, View->sorted_, Visible);
+                auto Selected = View->Select(Request, Stop, Visible);
                 if (Stop || Selected.count_ > 8000000 - total_) return false;
                 if (!Selected.count_) continue;
                 const auto BaseCount = quint32(View->base_->Count());
@@ -88,10 +88,16 @@ namespace hc::index::compat
                 auto& Hits = Volume.hits_;
                 Hits.reserve(Selected.count_);
                 qsizetype Rank = 0;
-                for (const auto I : View->base_->Sorted(column_)) {
-                    if (I < Selected.base_.size() && Selected.base_.testBit(Selected.nameRanks_ ? Rank : I)) Hits.push_back(I);
-                    ++Rank;
-                }
+                const auto Order = View->base_->Sorted(column_);
+                const auto Append = [&](std::span<const quint32> Rows) {
+                    for (const auto I : Rows) {
+                        if (I < Selected.base_.size() && Selected.base_.testBit(Selected.nameRanks_ ? Rank : I)) Hits.push_back(I);
+                        ++Rank;
+                    }
+                };
+                if (column_ == SortColumn::Path && !View->PathParts().empty())
+                    for (const auto& Part : View->PathParts()) Append(Order.subspan(Part.first_, Part.end_ - Part.first_));
+                else Append(Order);
                 const auto Split = Hits.size();
                 for (qsizetype I = 0; I < Volume.delta_.size(); ++I) Hits.push_back(BaseCount + quint32(I));
                 const auto Attributes = [&](quint32 I) {

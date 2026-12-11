@@ -1,7 +1,6 @@
 ﻿#pragma once
-#include "segment/nameIndex.hpp"
+#include "volumeView.hpp"
 #include "content/contentIndex.hpp"
-#include "journal/changeJournal.hpp"
 #include <QThreadPool>
 #include <QJsonArray>
 #include <mutex>
@@ -12,18 +11,6 @@
 
 namespace hc::index
 {
-    struct VolumeView {
-        std::shared_ptr<const NameIndex> base_;
-        QHash<FileKey, std::optional<SearchRow>> changes_;
-        QSet<quint32> hidden_;
-        QList<SearchRow> sorted_;
-        struct FolderDelta { quint64 added_ = 0, removed_ = 0; };
-        QHash<QString, FolderDelta> folderDeltas_;
-        QHash<QString, quint32> changedDirectories_;
-        QSet<QString> removedDirectories_;
-        void Apply(const QList<DeltaRecord>& Records);
-        std::optional<quint64> Folder(const QString& Path) const;
-    };
     class NameCursor
     {
         struct Source {
@@ -72,7 +59,7 @@ namespace hc::index
             std::shared_ptr<std::atomic_bool> CursorCancel) const;
         std::optional<quint64> Folder(const QString& Path) const;
     signals:
-        void Updated(const QString& Root, const QStringList& Paths, bool Rescan);
+        void Updated(const QString& Root, const QStringList& Paths, bool Rescan, const QStringList& Subtrees);
         // 본문 색인 첫 실행 전환(hcko1 → v2)이 끝났다. 서버가 설정의 content.tokenizer를 hcko2로 적는다.
         void ContentMigrated();
     private:

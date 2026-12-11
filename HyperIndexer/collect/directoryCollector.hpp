@@ -65,7 +65,7 @@ namespace hc::index
     };
 
     bool CollectDirectory(const QString& Root, const ScopeRules& Exclude, CollectedTree& Tree, const std::atomic_bool& Stop,
-        quint32 EntryLimit = VolumeRoot, unsigned WorkerLimit = UINT_MAX);
+        quint32 EntryLimit = VolumeRoot, unsigned WorkerLimit = UINT_MAX, FileKey ExpectedRoot = {});
     QStringList LocalRoots(bool Removable);
     QString VolumeId(const QString& Root);
 }

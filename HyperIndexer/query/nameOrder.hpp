@@ -32,6 +32,7 @@ namespace hc::index::order
 
     inline int Name(QStringView A, QStringView B)
     {
+        if (A == B) return 0;
         if (A.isEmpty() || B.isEmpty()) return int(B.isEmpty()) - int(A.isEmpty());
         const int Result = CompareStringEx(LOCALE_NAME_INVARIANT, NORM_IGNORECASE | SORT_DIGITSASNUMBERS,
             reinterpret_cast<LPCWSTR>(A.utf16()), int(A.size()), reinterpret_cast<LPCWSTR>(B.utf16()), int(B.size()), nullptr, nullptr, 0);
@@ -41,6 +42,7 @@ namespace hc::index::order
     // Both the collector and journal store paths with forward slashes.
     inline int Parent(QStringView A, QStringView B)
     {
+        if (A == B) return 0;
         auto Left = A, Right = B;
         for (;;) {
             const auto X = Left.indexOf(u'/'), Y = Right.indexOf(u'/');

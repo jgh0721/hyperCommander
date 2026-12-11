@@ -1,5 +1,6 @@
 ﻿#pragma once
 #include <QDir>
+#include <algorithm>
 #include <QRegularExpression>
 #include <QtCore/qt_windows.h>
 
@@ -40,6 +41,24 @@ namespace hc::index
                 if (names_.contains(Current.section('/', -1), Qt::CaseInsensitive)) return true;
             }
             return false;
+        }
+        bool HasWildcards() const { return !patterns_.empty(); }
+        bool RulesBelow(const QString& Directory) const
+        {
+            if (Directory.isEmpty()) return false;
+            const auto Prefix = Directory.endsWith('/') ? Directory : Directory + '/';
+            return std::any_of(paths_.cbegin(), paths_.cend(), [&](const QString& Rule) {
+                return Rule.startsWith(Prefix, Qt::CaseInsensitive);
+            });
+        }
+        bool WildcardBelow(const QString& Directory) const
+        {
+            if (Directory.isEmpty()) return false;
+            const auto Prefix = Directory.endsWith('/') ? Directory : Directory + '/';
+            return std::any_of(patterns_.cbegin(), patterns_.cend(), [&](const QRegularExpression& Pattern) {
+                const auto Match = Pattern.match(Prefix, 0, QRegularExpression::PartialPreferCompleteMatch);
+                return Match.hasPartialMatch() || Match.hasMatch();
+            });
         }
         unsigned Threads() const { return threads_; }
     private:
