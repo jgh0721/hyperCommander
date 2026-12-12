@@ -305,10 +305,17 @@ namespace hc::index::content
         QSet<FileKey> SeenOverlay, Changed;
         const bool Ok = Snapshot([&](FileKey Key, const FileMeta& Meta) {
             const auto Base = baseFile(Key);
-            if (Base != files_.end() && Base->key_ == Key) SeenBase[size_t(Base - files_.begin())] = true;
-            if (changes_.contains(Key)) SeenOverlay.insert(Key);
-            const auto Existing = File(Key);
-            if (!Existing || Existing->meta_.size_ != Meta.size_ || Existing->meta_.modified_ != Meta.modified_)
+            const CatalogFile* Existing = nullptr;
+            if (Base != files_.end() && Base->key_ == Key) {
+                SeenBase[size_t(Base - files_.begin())] = true;
+                Existing = &*Base;
+            }
+            if (const auto Edit = changes_.constFind(Key); Edit != changes_.cend()) {
+                SeenOverlay.insert(Key);
+                Existing = Edit->status_.state_ == DocState::Removed ? nullptr : &*Edit;
+            }
+            if (!Existing || Existing->meta_.size_ != Meta.size_ || Existing->meta_.modified_ != Meta.modified_
+                || Existing->meta_.format_ != Meta.format_)
                 Changed.insert(Key);
             return true;
         });

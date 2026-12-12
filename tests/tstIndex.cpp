@@ -32,6 +32,7 @@
 #include "commonLibs/document/epub/epubArchive.hpp"
 #include <QBuffer>
 #include <QElapsedTimer>
+#include <QRandomGenerator>
 #include <QCryptographicHash>
 #include "UniqueLibs/indexSearchWire.hpp"
 #include <QProcess>
@@ -368,6 +369,194 @@ private slots:
             QCOMPARE(Result.ContentOf(Id).value_or(UINT32_MAX), Id * 2);
     }
 
+    void contentPendingReplay()
+    {
+        using namespace hc::index;
+        using namespace content;
+        QTemporaryDir Folder;
+        QVERIFY(Folder.isValid());
+        const FileKey Original{1, 0}, Copy{2, 0};
+        const auto Text = QString(260000, QChar(0xac00)) + " keepword";
+        const auto Key = syntheticContentKey(Text);
+        const ContentCursor Cursor{22, 410};
+        std::shared_ptr<VolumeSearch> Held;
+        {
+            VolumeStore Store(Folder.path(), "vol-slices");
+            QVERIFY(Store.Open());
+            QVERIFY(Store.Upsert(Original, {42, 1}, Key, Text));
+            Held = Store.Search(u"keepword");
+            QVERIFY(Held);
+            QVERIFY(Store.Remove(Original));
+            QVERIFY(Store.Upsert(Copy, {42, 2}, Key, std::nullopt));
+            const auto New = QString("changedword");
+            QVERIFY(Store.Upsert(Original, {11, 3}, syntheticContentKey(New), New));
+            const auto Page = volumeRows(Store, u"keepword");
+            QVERIFY(Page && Page->size() == 1 && Page->front() == Copy);
+            QVERIFY(Store.Commit(Cursor));
+            QVERIFY(Store.Stats().deltaRecords_ >= 2);
+        }
+        const auto Old = Held->Page(0, 10);
+        QVERIFY(Old && Old->rows_.size() == 1 && Old->rows_.front() == Original);
+        // 마지막 묶음만 유실된 저널은 앞 묶음을 볼 수 있으나 USN을 건너뛰면 안 된다.
+        {
+            const auto Path = Folder.filePath("vol-interrupted.hccj");
+            QVERIFY(QFile::copy(Folder.filePath("vol-slices.hccj"), Path));
+            qint64 Length = 0;
+            {
+                ContentJournal Journal(Path);
+                const auto Records = Journal.Open();
+                QVERIFY(Records && Records->size() >= 3);
+                Length = qint64(Records->back().start_);
+            }
+            QVERIFY(QFile::resize(Path, Length));
+            VolumeStore Prefix(Folder.path(), "vol-interrupted");
+            QVERIFY(Prefix.Open());
+            QCOMPARE(Prefix.Cursor().usn_, quint64(0));
+            const auto First = volumeRows(Prefix, u"keepword");
+            QVERIFY(First && First->size() == 1 && First->front() == Original);
+        }
+        VolumeStore Reopened(Folder.path(), "vol-slices");
+        QVERIFY(Reopened.Open());
+        QVERIFY(Reopened.Cursor() == Cursor);
+        const auto Kept = volumeRows(Reopened, u"keepword");
+        const auto Changed = volumeRows(Reopened, u"changedword");
+        QVERIFY(Kept && Kept->size() == 1 && Kept->front() == Copy);
+        QVERIFY(Changed && Changed->size() == 1 && Changed->front() == Original);
+    }
+
+    void contentPendingSearchMeasure()
+    {
+        if (!qEnvironmentVariableIsSet("HC_INDEX_PERF")) QSKIP("HC_INDEX_PERF=1");
+        using namespace hc::index;
+        using namespace content;
+        QTemporaryDir Folder;
+        QVERIFY(Folder.isValid());
+        VolumeStore Store(Folder.path(), "vol-latency");
+        QVERIFY(Store.Open());
+        QRandomGenerator Random(44);
+        QElapsedTimer Total, Timer;
+        Total.start();
+        std::shared_ptr<VolumeSearch> Held;
+        for (quint64 I = 1; I <= 364; ++I) {
+            QString Body = "testmarker ";
+            for (int J = 0; J < 4096; ++J) Body += QChar(ushort('a' + Random.bounded(26)));
+            QVERIFY(Store.Upsert({I, 0}, {4107, 1}, syntheticContentKey(Body), Body));
+            if (I % 40 && I <= 360) continue;
+            Timer.start();
+            const auto Miss = Store.Search(u"missingxyz");
+            QVERIFY(Miss && Miss->ExactCount() == 0);
+            qInfo() << "pending docs" << I << "search-us" << Timer.nsecsElapsed() / 1000;
+            const auto Hit = Store.Search(u"testmarker");
+            QVERIFY(Hit && Hit->ExactCount() == I);
+            if (I == 360) Held = Hit;
+        }
+        QVERIFY(Store.Remove({1, 0}));
+        QVERIFY(Held && Held->ExactCount() == 360);
+        const auto Before = Store.Search(u"testmarker");
+        QVERIFY(Before && Before->ExactCount() == 363);
+        Timer.start();
+        QVERIFY(Store.Commit());
+        qInfo() << "commit-us" << Timer.nsecsElapsed() / 1000 << "total-ms" << Total.elapsed()
+                << "journal" << Store.Stats().journalBytes_;
+        const auto After = Store.Search(u"testmarker");
+        QVERIFY(After && After->ExactCount() == 363);
+    }
+
+    void directoryCollectBatches()
+    {
+        using namespace hc::index;
+        QTemporaryDir Root, Data;
+        QVERIFY(Root.isValid() && Data.isValid());
+        const bool Measure = qEnvironmentVariableIsSet("HC_INDEX_PERF");
+        const int Groups = Measure ? 500 : 6;
+        const int PerGroup = Measure ? 100 : 4;
+        // NTFS가 새 파일의 마지막 쓰기 시각을 닫은 뒤에 반영해도 두 번의 열거가 같은 입력을 보도록 한다.
+        const auto Epoch = QDateTime::fromSecsSinceEpoch(1700000000, QTimeZone::UTC);
+        const std::atomic_bool Stop = false;
+        for (int I = 0; I < Groups; ++I) {
+            const auto Dir = Root.filePath(QStringLiteral("폴더-%1").arg(I));
+            QVERIFY(QDir().mkpath(Dir));
+            for (int J = 0; J < PerGroup; ++J) {
+                QFile File(Dir + QStringLiteral("/item-%1.txt").arg(J));
+                QVERIFY(File.open(QIODevice::WriteOnly));
+                QVERIFY(File.setFileTime(Epoch.addSecs(J), QFileDevice::FileModificationTime));
+            }
+            const auto Handle = CreateFileW(QDir::toNativeSeparators(Dir).toStdWString().c_str(), FILE_WRITE_ATTRIBUTES,
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+            QVERIFY(Handle != INVALID_HANDLE_VALUE);
+            ULARGE_INTEGER Ticks{};
+            Ticks.QuadPart = (Epoch.toSecsSinceEpoch() + I + 11644473600LL) * 10000000;
+            const FILETIME Modified{Ticks.LowPart, Ticks.HighPart};
+            const auto Ok = SetFileTime(Handle, nullptr, nullptr, &Modified);
+            CloseHandle(Handle);
+            QVERIFY(Ok);
+        }
+        for (int I = 0; I < 520; ++I) {
+            QFile File(Root.filePath(QStringLiteral("ignore-%1.tmp").arg(I)));
+            QVERIFY(File.open(QIODevice::WriteOnly));
+        }
+        NameIndex Serial;
+        for (int I = 0; I < (Measure ? 6 : 2); ++I) {
+            const auto Path = Data.filePath(QString::number(I) + ".hcix");
+            QElapsedTimer Timer;
+            Timer.start();
+            QVERIFY(NameIndex::Build(Root.path(), Path, ScopeRules({"*.tmp"}, true, I ? 4 : 1), Stop));
+            if (Measure) qInfo() << "directory-build" << I << "us" << Timer.nsecsElapsed() / 1000;
+            NameIndex Parallel;
+            auto& Index = I ? Parallel : Serial;
+            QVERIFY(Index.Open(Path, Root.path()));
+            QCOMPARE(Index.Count(), Groups * (PerGroup + 1));
+            QVERIFY(Index.IncompleteFolders().empty());
+            if (!I) continue;
+            for (quint32 Row = 0; Row < Index.Count(); ++Row) {
+                const auto Old = Serial.Find(Index.FileId(Row));
+                QCOMPARE(Old.size(), size_t(1));
+                QCOMPARE(Index.PathOf(Row), Serial.PathOf(Old.front()));
+                QCOMPARE(Index.Size(Row), Serial.Size(Old.front()));
+                QCOMPARE(Index.Modified(Row), Serial.Modified(Old.front()));
+                QCOMPARE(Index.Attributes(Row), Serial.Attributes(Old.front()));
+                QVERIFY(Index.Parent(Row) == VolumeRoot || Index.Parent(Row) < Row);
+            }
+        }
+    }
+
+    void folderLeafInsertion()
+    {
+        using namespace hc::index;
+        QTemporaryDir Root, Data;
+        QVERIFY(Root.isValid() && Data.isValid());
+        std::atomic_bool Stop = false;
+        const auto Path = Data.filePath("base.hcix");
+        QVERIFY(NameIndex::Build(Root.path(), Path, ScopeRules({}, true, 1), Stop));
+        auto Base = std::make_shared<NameIndex>();
+        QVERIFY(Base->Open(Path, Root.path()));
+        VolumeView View;
+        View.base_ = Base;
+        QList<DeltaRecord> Rows;
+        const int N = qEnvironmentVariableIsSet("HC_INDEX_PERF") ? 90000 : 20;
+        for (int I = 0; I < N; ++I)
+            Rows.append(DeltaRecord{{quint64(I + 1), 44}, {{}, QByteArray::number(100000 + I), 1, 1, FILE_ATTRIBUTE_NORMAL}});
+        View.ApplyTree(Rows);
+        const FileKey New{999999, 44};
+        const DeltaRecord Folder{New, {{}, "folder", 0, 1, FILE_ATTRIBUTE_DIRECTORY}};
+        QElapsedTimer Timer;
+        Timer.start();
+        VolumeView Next = View;
+        Next.ApplyTree({Folder});
+        if (N > 20) qInfo() << "folder-add-us" << Timer.nsecsElapsed() / 1000;
+        QCOMPARE(Next.EntryCount(), View.EntryCount() + 1);
+        QCOMPARE(Next.ActualPath(New), Root.filePath("folder"));
+        QVERIFY(View.ActualPath(New).isEmpty());
+        QCOMPARE(Next.Folder(Root.path()), View.Folder(Root.path()));
+        // 뒤늦게 나타난 부모는 숨은 자식의 경로와 합계까지 복원해야 한다.
+        const FileKey Child{999998, 44};
+        View.ApplyTree({{Child, {New, "child", 9, 1, FILE_ATTRIBUTE_NORMAL}}});
+        QVERIFY(View.ActualPath(Child).isEmpty());
+        View.ApplyTree({Folder});
+        QCOMPARE(View.ActualPath(Child), Root.filePath("folder/child"));
+        QCOMPARE(View.Folder(Root.path()).value_or(0), quint64(N + 9));
+    }
+
     void contentIncremental()
     {
         using namespace hc::index;
@@ -431,7 +620,8 @@ private slots:
         QVERIFY(Source.Relocate({1, 7}, {20, 30, 3, 4}));
         QVERIFY(Source.RebuildBase());
         const auto Changes = Source.Reconcile([](const NameVisitor& Visit) {
-            return Visit({1, 7}, {20, 30}) && Visit({3, 7}, {30, 40}) && Visit({4, 7}, {20, 31});
+            // 속성만 바뀌면 다시 읽지 않는다. 추출 형식 변경은 별도로 확인한다.
+            return Visit({1, 7}, {20, 30, 3, 0}) && Visit({3, 7}, {30, 40}) && Visit({4, 7}, {20, 31});
         });
         QVERIFY(Changes);
         QCOMPARE(Changes->size(), size_t(3));
@@ -441,6 +631,12 @@ private slots:
         QVERIFY(!(*Changes)[1].removed_);
         QCOMPARE((*Changes)[2].key_.low_, quint64(4));
         QVERIFY(!(*Changes)[2].removed_);
+
+        const auto Reformatted = Source.Reconcile([](const NameVisitor& Visit) {
+            return Visit({1, 7}, {20, 30, 0, 4}) && Visit({2, 7}, {20, 30}) && Visit({4, 7}, {20, 30});
+        });
+        QVERIFY(Reformatted && Reformatted->size() == 1 && !Reformatted->front().removed_);
+        QCOMPARE(Reformatted->front().key_.low_, quint64(1));
 
         QVERIFY(Source.Remove({1, 7}));
         QVERIFY(!Target.HasContent(Hash));
@@ -2944,6 +3140,9 @@ private slots:
     // 본문 색인 v2 제품 전환(P6): tstContentIndex.cpp
     void contentBuildResumeAfterMerge() { hc::index::tests::ContentBuildResumeAfterMerge(); }
     void contentRelocateKeys() { hc::index::tests::ContentRelocateKeys(); }
+    void contentPreparationBudget() { hc::index::tests::ContentPreparationBudget(); }
+    void contentFormatChange() { hc::index::tests::ContentFormatChange(); }
+    void contentWorkerReuse() { hc::index::tests::ContentWorkerReuse(); }
     void contentKeyDebounce() { hc::index::tests::ContentKeyDebounce(); }
     void contentSharedBodies() { hc::index::tests::ContentSharedBodies(); }
     void contentStatusCounts() { hc::index::tests::ContentStatusCounts(); }

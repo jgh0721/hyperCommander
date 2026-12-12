@@ -180,6 +180,7 @@ namespace hc::index
             std::shared_ptr<const ContentNames> names_;         // 최신 이름 스냅샷(State::mutex_)
             std::shared_ptr<VolumeStore> store_;                // 검색은 storeMutex_ 공유, 교체는 단독
             mutable std::shared_mutex storeMutex_;
+            bool searchable_ = false; // State::mutex_ 아래에서 성공한 구축 또는 대조 결과만 게시한다.
             bool built_ = false, reconcile_ = true, broken_ = false;   // broken_: 쓰기 실패 뒤 다음 갱신 요청까지 쉰다
             QSet<FileKey> subtrees_;
             bool applyingSubtrees_ = false;
@@ -459,6 +460,35 @@ namespace hc::index
             std::atomic<quint64> read_ = 0, hash_ = 0, decode_ = 0, normalize_ = 0, upsert_ = 0, texts_ = 0;
         };
         StageTimes stages_;
+
+        // 준비 중인 토큰/정렬 버퍼의 추정치다. 저장소나 작업 큐 잠금을 잡은 채 기다리지 않는다.
+        std::mutex prepareMutex_;
+        std::condition_variable prepareReady_;
+        quint64 preparing_ = 0;
+#ifdef HC_CONTENT_TEST_HOOKS
+        std::atomic<quint64> peakPreparing_ = 0;
+#endif
+        bool reservePreparation(quint64 Bytes)
+        {
+            MEMORYSTATUSEX Memory{sizeof(Memory)};
+            constexpr quint64 MiB = 1024 * 1024;
+            auto Budget = GlobalMemoryStatusEx(&Memory)
+                ? std::clamp<quint64>(std::min(Memory.ullAvailPhys, Memory.ullAvailPageFile) / 8, 32 * MiB, 512 * MiB)
+                : 128 * MiB;
+#ifdef HC_CONTENT_TEST_HOOKS
+            if (const auto Limit = qEnvironmentVariableIntValue("HC_CONTENT_TEST_PREPARE_MIB"); Limit > 0)
+                Budget = quint64(Limit) * MiB;
+#endif
+            std::unique_lock Lock(prepareMutex_);
+            // 한 문서만으로 예산을 넘는 경우에도 단독 진행을 허용한다.
+            prepareReady_.wait(Lock, [&] { return stop_ || !preparing_ || preparing_ + Bytes <= Budget; });
+            if (stop_) return false;
+            preparing_ += Bytes;
+#ifdef HC_CONTENT_TEST_HOOKS
+            peakPreparing_ = std::max(peakPreparing_.load(), preparing_);
+#endif
+            return true;
+        }
         // 개발 빌드 실측 전용(최종 D: 실측의 추출 통계, HC_CONTENT_MEASURE면 Status에 낸다): 개수·바이트·시간만 모은다.
         struct Measure
         {
@@ -608,14 +638,17 @@ namespace hc::index
 #endif
         }
 
-        static FileMeta metaOf(QStringView Leaf, quint64 Size, quint64 Modified, quint32 Attributes)
+        FileMeta metaOf(QStringView Leaf, quint64 Size, quint64 Modified, quint32 Attributes) const
         {
-            return {Size, Modified, quint32(FormatFromExtension(Suffix(Leaf))), Attributes};
+            const auto Extension = Suffix(Leaf);
+            const auto Format = FormatFromExtension(Extension);
+            const bool Html = Format == ExtractFormat::None && stripHtml_ && HtmlSuffix(Extension);
+            return {Size, Modified, Html ? HtmlTextExtractor : quint32(Format), Attributes};
         }
 
-        static FileMeta metaOf(const SearchRow& Row)
+        FileMeta metaOf(const SearchRow& Row) const
         {
-            return {Row.size_, Row.modified_, quint32(FormatFromExtension(Suffix(Row.path_))), Row.attributes_};
+            return metaOf(Row.path_, Row.size_, Row.modified_, Row.attributes_);
         }
 
         // ------------------------------------------------ 볼륨 키·세대
@@ -736,7 +769,7 @@ namespace hc::index
         }
 
         // 읽기 → SHA-256 → 같은 내용이 있으면 참조만 → 없으면 추출·디코딩 → 정규화 → Upsert.
-        Outcome process(VolumeStore& Store, ExtractSupervisor& Extractor, FileKey Key, const std::optional<SearchRow>& Row)
+        Outcome process(VolumeStore& Store, ExtractSupervisor* BuildExtractor, FileKey Key, const std::optional<SearchRow>& Row)
         {
             if (!Row || !candidate(*Row)) return remove(Store, Key);
 #ifdef HC_CONTENT_TEST_HOOKS
@@ -796,7 +829,9 @@ namespace hc::index
             KindTimer.start();
             if (Format != ExtractFormat::None) {
                 const QByteArrayView KeyBytes(reinterpret_cast<const char*>(Content.sha256_.data()), qsizetype(Content.sha256_.size()));
+                auto& Extractor = BuildExtractor ? *BuildExtractor : updateExtractor();
                 auto Result = Extractor.Extract(Bytes, Format, MaxExtractChars, stop_, KeyBytes);
+                if (!BuildExtractor) extractorDue_ = Clock::now() + std::chrono::milliseconds(ExtractSupervisor::Options{}.idleExitMs_);
                 Kind.extractUs_ += quint64(KindTimer.nsecsElapsed() / 1000);
                 Kind.workerCpuUs_ += Result.cpu100ns_ / 10;
                 if (size_t(Result.failure_) < measure_.failures_.size()) ++measure_.failures_[size_t(Result.failure_)];
@@ -821,10 +856,36 @@ namespace hc::index
             Mark(stages_.decode_);
             auto Body = NormalizeText(Text, {.collapseWhitespace_ = true, .stripHtml_ = Html});
             Mark(stages_.normalize_);
+            // UTF-16 단위당 토큰 최대 네 개와 벡터 여유 공간을 감안한다.
+            const quint64 Charge = BuildExtractor && Body.size() >= 32768 ? quint64(Body.size()) * 96 : 0;
+            if (Charge && !reservePreparation(Charge)) return Outcome::Skipped;
+            const auto Release = qScopeGuard([&] {
+                if (!Charge) return;
+                {
+                    std::lock_guard Lock(prepareMutex_);
+                    preparing_ -= Charge;
+                }
+                prepareReady_.notify_all();
+            });
             const auto Result = upsert(Store, Key, Meta, Content, std::move(Body), Status);
             Mark(stages_.upsert_);
             ++stages_.texts_;
             return Result;
+        }
+
+        // 갱신 스레드에서만 접근한다. 일반 텍스트 변경은 추출 워커의 수명을 연장하지 않는다.
+        Clock::time_point extractorDue_ = Clock::time_point::max();
+
+        void releaseExtractor()
+        {
+            std::unique_ptr<ExtractSupervisor> Retired;
+            {
+                std::lock_guard Lock(extractorMutex_);
+                if (extractor_) retireExtractor(*extractor_);
+                Retired = std::move(extractor_);
+            }
+            extractorDue_ = Clock::time_point::max();
+            // 자식 종료 대기는 통계 잠금 밖에서 한다.
         }
 
         ExtractSupervisor& updateExtractor()
@@ -901,7 +962,7 @@ namespace hc::index
 
         // 구축 슬롯 수: 문서 추출 워커 하나가 Job 한도 192 MB까지 쓸 수 있으므로 슬롯 3개(최악 576 MB)로 묶는다.
         // 읽기 스레드는 따로 센다: 텍스트 파일은 추출 없이 디코딩만 하고, 파일 열기마다 Defender 검사(4–6 ms) 동안 기다리므로
-        // 코어 절반(최대 8)까지 둔다. 토큰화는 엔진 Upsert 안에서 직렬이다. 근거는 P6 D: 실측(진행 기록).
+        // 코어 절반(최대 8)까지 둔다. 큰 본문의 동시 준비량은 가용 메모리에 맞춰 제한한다.
         int buildThreads() const
         {
             return std::clamp(int(std::thread::hardware_concurrency()) / 2, buildSlots_ + 1, 8);
@@ -965,7 +1026,7 @@ namespace hc::index
                         Queue.pop_front();
                     }
                     QueueSpace.notify_one();
-                    if (process(*Store, Extractor, Item.first, Item.second) == Outcome::Failed) Broken = true;
+                    if (process(*Store, &Extractor, Item.first, Item.second) == Outcome::Failed) Broken = true;
                     ++progress_.done_;
 #ifdef HC_CONTENT_TEST_HOOKS
                     if (const auto Limit = Hooks().stopAfter_.load(); Limit && ++Processed >= Limit) Interrupted = true;
@@ -1027,10 +1088,9 @@ namespace hc::index
             const auto Changes = Store->Reconcile(snapshotOf(Names));
             if (!Changes) return false;
             timing(QStringLiteral("reconcile-ms %1 changes %2").arg(Timer.elapsed()).arg(Changes->size()));
-            auto& Extractor = updateExtractor();
             for (const auto& Change : *Changes) {
                 if (Stopped(stop_)) return false;
-                const auto Result = Change.removed_ ? remove(*Store, Change.key_) : process(*Store, Extractor, Change.key_, Names->Row(Change.key_));
+                const auto Result = Change.removed_ ? remove(*Store, Change.key_) : process(*Store, nullptr, Change.key_, Names->Row(Change.key_));
                 if (Result == Outcome::Failed) return false;
             }
             if (!Changes->empty()) touch();
@@ -1041,23 +1101,23 @@ namespace hc::index
         {
             auto Store = store(Target);
             if (!Store) return false;
-            auto& Extractor = updateExtractor();
             qint64 Skipped = 0;
             for (auto It = Keys.cbegin(); It != Keys.cend(); ++It) {
                 if (Stopped(stop_)) return false;
                 const auto Row = Names->Row(It.key());
-                // 내용 변경이 없는 알림(이름 바꾸기·이동·특성)은 카탈로그의 크기·수정 시각이 같으면 열지 않는다(엔진 File 조회).
+                // 내용 변경이 없는 알림(이름 바꾸기·이동·특성)은 카탈로그의 크기·수정 시각·추출 형식이 같으면 열지 않는다(엔진 File 조회).
                 // 엔진은 경로를 모르므로 바뀔 것이 없고, 특성만 다르면 메타만 고친다.
                 if (!It.value() && Row && candidate(*Row)) {
                     const auto Known = Store->File(It.key());
                     const auto Meta = metaOf(*Row);
-                    if (Known && Known->meta_.size_ == Meta.size_ && Known->meta_.modified_ == Meta.modified_) {
+                    if (Known && Known->meta_.size_ == Meta.size_ && Known->meta_.modified_ == Meta.modified_
+                        && Known->meta_.format_ == Meta.format_) {
                         if (Known->meta_ != Meta && !Store->Relocate(It.key(), Meta)) return false;
                         ++Skipped;
                         continue;
                     }
                 }
-                if (process(*Store, Extractor, It.key(), Row) == Outcome::Failed) return false;
+                if (process(*Store, nullptr, It.key(), Row) == Outcome::Failed) return false;
             }
             timing(QStringLiteral("keys %1 unopened %2 texts %3 read-us %4 hash-us %5 decode-us %6 normalize-us %7 upsert-us %8")
                 .arg(Keys.size()).arg(Skipped).arg(stages_.texts_.exchange(0)).arg(stages_.read_.exchange(0) / 1000)
@@ -1097,10 +1157,9 @@ namespace hc::index
                 std::lock_guard Lock(mutex_);
                 Target.names_ = Next;
             }
-            auto& Extractor = updateExtractor();
             for (auto It = Work.cbegin(); It != Work.cend(); ++It) {
                 if (Stopped(stop_)) return false;
-                if (process(*Store, Extractor, It.key(), It.value()) == Outcome::Failed) return false;
+                if (process(*Store, nullptr, It.key(), It.value()) == Outcome::Failed) return false;
             }
             if (!Work.isEmpty()) touch();
             return true;
@@ -1186,7 +1245,13 @@ namespace hc::index
                     std::unique_lock Lock(mutex_);
                     for (;;) {
                         if (stop_) break;
-                        auto Next = std::chrono::steady_clock::now() + std::chrono::hours(1);
+                        if (Clock::now() >= extractorDue_) {
+                            Lock.unlock();
+                            releaseExtractor();
+                            Lock.lock();
+                            continue;
+                        }
+                        auto Next = std::min(extractorDue_, Clock::now() + std::chrono::hours(1));
                         if (pendingWork(std::chrono::steady_clock::now(), Next)) break;
                         updateReady();
                         wake_.wait_until(Lock, Next);
@@ -1200,8 +1265,13 @@ namespace hc::index
                     }
                 }
                 if (Rebuild) {
+                    releaseExtractor();
                     rebuilding_ = true;
                     ready_ = false;
+                    {
+                        std::lock_guard Lock(mutex_);
+                        for (auto& Item : volumes_) Item->searchable_ = false;
+                    }
                     ++epoch_;
                     builtKeys_.clear();
                     saveEpoch();
@@ -1285,7 +1355,13 @@ namespace hc::index
                         }
                         if (Ok && !Paths.isEmpty()) Ok = processPaths(*Item, Paths);
                     }
-                    if (!Ok && !Stopped(stop_)) {
+                    if (Ok) {
+                        std::lock_guard Lock(mutex_);
+                        if (!Item->searchable_) {
+                            Item->searchable_ = true;
+                            touch();
+                        }
+                    } else if (!Stopped(stop_)) {
                         // 쓰기 실패(디스크 부족 등)는 오류로 알리고, 다음 갱신 요청 때 그 볼륨을 다시 맞춘다.
                         failed_ = true;
                         std::lock_guard Lock(mutex_);
@@ -1294,11 +1370,6 @@ namespace hc::index
                     }
                 }
                 if (Stopped(stop_)) break;
-                // 갱신용 추출 감독은 다음 일감까지 들고 있지 않는다(상주 메모리). 문서 변경은 디바운스로 묶여 다시 띄우는 일이 드물다.
-                {
-                    std::lock_guard Lock(extractorMutex_);
-                    if (extractor_) { extractor_->Shutdown(); retireExtractor(*extractor_); extractor_.reset(); }
-                }
                 rebuilding_ = false;
                 {
                     std::lock_guard Lock(mutex_);
@@ -1307,12 +1378,12 @@ namespace hc::index
                 if (ready_ && migrating_) finishMigration();
             }
             for (auto& Item : volumes_) closeStore(*Item, true);
-            if (extractor_) extractor_->Shutdown();
+            releaseExtractor();
         }
 
         void updateReady()
         {
-            const bool All = std::all_of(volumes_.begin(), volumes_.end(), [](const auto& Item) { return Item->built_; });
+            const bool All = std::all_of(volumes_.begin(), volumes_.end(), [](const auto& Item) { return Item->searchable_; });
             if (All && !ready_) touch();
             ready_ = All && !rebuilding_;
             if (All && !failed_) progress_.done_ = progress_.total_.load();
@@ -1396,6 +1467,7 @@ namespace hc::index
             S.stop_ = true;
         }
         S.wake_.notify_all();
+        S.prepareReady_.notify_all();
         if (S.worker_.joinable()) S.worker_.join();
         // 작업 스레드가 끝나며 저장소를 닫았다. 다른 ContentIndex가 같은 파일을 열기 전에 남은 저장소도 닫는다.
         for (auto& Item : S.volumes_) S.closeStore(*Item, true);
@@ -1495,7 +1567,8 @@ namespace hc::index
         std::shared_ptr<std::atomic_bool> CursorCancel) const
     {
         auto& S = *state_;
-        if (!S.ready_ || Stopped(Cancel) || Stopped(S.stop_) || (CursorCancel && Stopped(*CursorCancel))) return std::nullopt;
+        const bool AllReady = S.ready_;
+        if ((!AllReady && Request.scope_.isEmpty()) || S.rebuilding_ || Stopped(Cancel) || Stopped(S.stop_) || (CursorCancel && Stopped(*CursorCancel))) return std::nullopt;
         if (Request.revision_ && Request.revision_ != S.revision_) return std::nullopt;
         QString Query = Request.text_;
         // v1과 같은 접두: startwith:는 낱말 시작, endwith:는 낱말 끝에서 일치(엔진 본문 확인의 경계 조건).
@@ -1510,17 +1583,20 @@ namespace hc::index
         Snapshot->descending_ = Request.descending_;
         Snapshot->revision_ = S.revision_;
         for (const auto& Item : S.volumes_) {
+            const bool Inside = !Scoped || std::all_of(Item->roots_.begin(), Item->roots_.end(), [&](const QString& Root) { return WithinFolder(Root, Scope); });
+            const bool ContainsScope = Scoped && std::any_of(Item->roots_.begin(), Item->roots_.end(), [&](const QString& Root) { return WithinFolder(Scope, Root); });
+            const bool Overlaps = Inside || ContainsScope || std::any_of(Item->roots_.begin(), Item->roots_.end(), [&](const QString& Root) { return WithinFolder(Root, Scope); });
+            if (!Overlaps) continue;
+            if (!AllReady && !ContainsScope) return std::nullopt;
             std::shared_ptr<const ContentNames> Names;
             bool SubtreePending;
             {
                 std::lock_guard Lock(S.mutex_);
+                if (!Item->searchable_ || S.rebuilding_) return std::nullopt;
                 Names = Item->names_;
                 SubtreePending = Item->applyingSubtrees_ || !Item->subtrees_.isEmpty();
             }
-            if (!Names) continue;
-            const bool Inside = !Scoped || std::all_of(Item->roots_.begin(), Item->roots_.end(), [&](const QString& Root) { return WithinFolder(Root, Scope); });
-            const bool Overlaps = Inside || std::any_of(Item->roots_.begin(), Item->roots_.end(), [&](const QString& Root) { return WithinFolder(Scope, Root); });
-            if (!Overlaps) continue;
+            if (!Names) return std::nullopt;
             ContentFilter Filter;
             if (SubtreePending) {
                 // The new name snapshot becomes visible before the old content
@@ -1541,7 +1617,7 @@ namespace hc::index
             Timer.start();
             {
                 std::shared_lock Lock(Item->storeMutex_);
-                if (!Item->store_) continue;
+                if (!Item->store_ || S.rebuilding_) return std::nullopt;
                 // 정렬은 엔진이 후보마다 비교 함수를 부르지 않도록 순위를 한 번에 받아 정수로 한다(이름 색인 정렬 배열을 한 번 훑음).
                 auto Ranks = Names->Ranks(Request.sort_, Request.descending_);
 #ifdef HC_CONTENT_TEST_HOOKS
@@ -1567,6 +1643,7 @@ namespace hc::index
             if (Source->exact_) { Source->confirmed_ = First->count_; Source->counted_ = true; }
             Snapshot->sources_.push_back(std::move(Source));
         }
+        if (!AllReady && Snapshot->sources_.empty()) return std::nullopt;
 #ifdef HC_CONTENT_SHADOW
         if (S.shadow_ && !Scoped) {
             std::vector<FileKey> Keys;
@@ -1644,6 +1721,9 @@ namespace hc::index
                 {"basePostings", qint64(BasePostings)}, {"baseBytes", qint64(BaseBytes)}, {"runBytes", qint64(RunBytes)},
                 {"liveJournalBytes", qint64(LiveJournalBytes)}, {"compactBytesWritten", qint64(CompactWritten)}, {"nextCompactBytes", qint64(NextCompact)}});
         }
+#endif
+#ifdef HC_CONTENT_TEST_HOOKS
+        Result.insert("peakPrepareEstimate", qint64(S.peakPreparing_.load()));
 #endif
         if (!S.ready_) Result.insert("progress", QJsonObject{{"done", qint64(S.progress_.done_.load())}, {"total", qint64(S.progress_.total_.load())}});
         return Result;

@@ -104,9 +104,8 @@ namespace hc::index::content
         Output.clear();
         if (Normalized.isEmpty() || quint64(Normalized.size()) > std::numeric_limits<uint32_t>::max()) return;
         Output.reserve(size_t(Normalized.size()));
-        const auto Bytes = Normalized.toUtf8();
-        if (std::none_of(Bytes.begin(), Bytes.end(), [](char Byte) { return static_cast<unsigned char>(Byte) & 0x80; })) {
-            tokenizeAscii(Bytes.size(), [&](qsizetype At) { return static_cast<unsigned char>(Bytes.at(At)); }, Output);
+        if (std::all_of(Normalized.cbegin(), Normalized.cend(), [](QChar C) { return C.unicode() < 128; })) {
+            tokenizeAscii(Normalized.size(), [&](qsizetype At) { return Normalized.at(At).unicode(); }, Output);
             return;
         }
         // QStringView의 UTF-16에서 쌍을 결합한 코드포인트 번호를 마스크와 cpos 양쪽에 쓴다.

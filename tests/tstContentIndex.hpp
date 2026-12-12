@@ -9,6 +9,9 @@ namespace hc::index::tests
     void ContentBuildResumeAfterMerge(); // 구축 중 기본 병합 뒤 중단 → 재시작해서 이어 완성
     void ContentLargeSnapshot();        // 근사 건수와 페이지 이어 받기(20만 행 초과, 생성 데이터)
     void ContentRelocateKeys();         // 이름 색인 키로 받는 이름 바꾸기·이동·삭제
+    void ContentPreparationBudget();
+    void ContentFormatChange();
+    void ContentWorkerReuse();
     void ContentKeyDebounce();          // 파일 단위 디바운스: 닫힌 변경 즉시, 쓰는 중이면 대기, 계속 바뀌는 파일은 상한마다, 굶주림 없음
     void ContentSharedBodies();         // 같은 내용 파일 여럿(참조 수)
     void ContentStatusCounts();         // 실패·잘림이 상태에 보임

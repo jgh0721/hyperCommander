@@ -60,7 +60,9 @@ namespace hc::index::content
         void sortOccurrences(std::vector<Occurrence>& Occurrences)
         {
             std::sort(Occurrences.begin(), Occurrences.end(), [](const Occurrence& A, const Occurrence& B) {
-                return std::tie(A.gram_, A.position_) < std::tie(B.gram_, B.position_);
+                if (A.gram_ != B.gram_) return A.gram_ < B.gram_;
+                // 초성 외에는 위치가 아닌 마스크의 합집합만 기록한다.
+                return HasInitialPositions(A.gram_) && A.position_ < B.position_;
             });
         }
 

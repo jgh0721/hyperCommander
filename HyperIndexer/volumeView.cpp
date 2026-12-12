@@ -254,6 +254,22 @@ namespace hc::index
             return;
         }
 
+        // 단독으로 추가된 빈 폴더는 기존 행의 경로·순서·합계를 바꾸지 않는다.
+        // 이전에 부모보다 먼저 도착한 자식이 있다면 도달 가능성과 합계를 모두 다시 계산한다.
+        if (Records.size() == 1) {
+            const auto& Record = Records.front();
+            const auto& Entry = Record.entry_;
+            if (Entry.kind_ == EntryKind::Present && FolderAttributes(Entry.attributes_)
+                && !(Entry.attributes_ & FILE_ATTRIBUTE_REPARSE_POINT) && !Entry.size_
+                && !entries_.contains(Record.id_) && !children_.contains(Record.id_)
+                && base_->Find(Record.id_).empty() && NameComponent(Entry.name_)
+                && (Entry.parent_ == ScopeRootKey || !ActualPath(Entry.parent_).isEmpty())) {
+                if (entries_.isEmpty() && !base_->IncompleteFolders().empty()) rebuildCompleteness();
+                applyFile(Record, {});
+                return;
+            }
+        }
+
         bool Topology = false;
         for (const auto& Record : Records) {
             if (Record.id_ == ScopeRootKey) continue;

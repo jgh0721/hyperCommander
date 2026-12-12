@@ -146,6 +146,10 @@ namespace hc::index
         const auto Worker = [&] {
             SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN);
             const auto Restore = qScopeGuard([] { SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_END); });
+            struct Prepared { const Child* entry_; QByteArray name_; QString descend_; };
+            std::vector<Prepared> Batch;
+            constexpr size_t BatchSize = 512;
+            Batch.reserve(BatchSize);
             std::vector<Child> Children;
             for (;;) {
                 Directory Current;
@@ -160,22 +164,37 @@ namespace hc::index
                 Children.clear();
                 const auto Handle = OpenDirectory(Current);
                 const bool Read = Handle && ReadChildren(Handle.get(), Children, Stop);
+                // 경로와 제외 규칙, UTF-8 변환은 작업자별로 준비한다. 부모 핸들은 모든 묶음이 끝날 때까지 유지한다.
+                const QDir Parent(Current.path_);
+                for (size_t First = 0; Read && !Stop && First < Children.size(); First += BatchSize) {
+                    Batch.clear();
+                    for (size_t I = First; I < std::min(First + BatchSize, Children.size()); ++I) {
+                        const auto& Entry = Children[I];
+                        auto Path = Parent.filePath(Entry.name_);
+                        if (Exclude.Excludes(Path, Entry.name_, Entry.attributes_, false)) continue;
+                        const bool Descend = (Entry.attributes_ & FILE_ATTRIBUTE_DIRECTORY)
+                            && !(Entry.attributes_ & FILE_ATTRIBUTE_REPARSE_POINT);
+                        Batch.push_back({&Entry, Entry.name_.toUtf8(), Descend ? std::move(Path) : QString()});
+                    }
+                    std::lock_guard Lock(Mutex);
+                    if (Failed || Stop) break;
+                    for (auto& Item : Batch) {
+                        const auto& Entry = *Item.entry_;
+                        const auto Index = quint32(Tree.Count());
+                        const bool Folder = Entry.attributes_ & FILE_ATTRIBUTE_DIRECTORY;
+                        if (Index >= EntryLimit || !Tree.Append(Item.name_, Current.parent_, Entry.attributes_,
+                            Folder ? 0 : Entry.size_, Entry.modified_, Entry.id_)) { Failed = true; break; }
+                        if (!Item.descend_.isEmpty())
+                            Work.push_back({std::move(Item.descend_), Index, Handle, Entry.name_, Entry.id_});
+                    }
+                    if (Failed) break;
+                }
                 {
                     std::lock_guard Lock(Mutex);
                     if (!Read) {
                         ++Tree.skippedDirectories_;
                         if (Current.parent_ != VolumeRoot) Tree.incomplete_.push_back(Current.parent_);
                         if (Current.parent_ == VolumeRoot) Failed = true;
-                    } else for (const auto& Entry : Children) {
-                        const auto Path = QDir(Current.path_).filePath(Entry.name_);
-                        if (Exclude.Excludes(Path, Entry.name_, Entry.attributes_, false)) continue;
-                        const auto Name = Entry.name_.toUtf8();
-                        const auto Index = quint32(Tree.Count());
-                        const bool Folder = Entry.attributes_ & FILE_ATTRIBUTE_DIRECTORY;
-                        if (Index >= EntryLimit || !Tree.Append(Name, Current.parent_, Entry.attributes_,
-                            Folder ? 0 : Entry.size_, Entry.modified_, Entry.id_)) { Failed = true; break; }
-                        if (Folder && !(Entry.attributes_ & FILE_ATTRIBUTE_REPARSE_POINT))
-                            Work.push_back({Path, Index, Handle, Entry.name_, Entry.id_});
                     }
                     --Active;
                     Done = Stop || Failed || (!Active && Work.empty());

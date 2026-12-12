@@ -19,7 +19,7 @@ namespace hc::index::content
         uint64_t nowSeconds_ = 0;
     };
 
-    // 검색은 게시된 델타 외에 메모리 델타를 하나 더 볼 수 있다.
+    // 디스크에 게시된 델타의 상한이다. 검색용 메모리 묶음은 별도로 제한한다.
     inline constexpr uint32_t JournalRunLimit = 29;
     inline constexpr uint64_t JournalRunTarget = 96 * 1024 * 1024;
     inline constexpr uint64_t JournalReclaimMinimum = 1024 * 1024;

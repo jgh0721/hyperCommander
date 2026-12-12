@@ -382,6 +382,93 @@ namespace hc::index::tests
         QCOMPARE(Count(Index, "alpha relocate"), 0);
     }
 
+    void ContentPreparationBudget()
+    {
+        HookReset Reset;
+        QTemporaryDir Source(SourceTemplate("hc-prepare")), Data;
+        QVERIFY(Source.isValid() && Data.isValid());
+        const auto Root = QDir::cleanPath(Source.path());
+        constexpr auto Setting = "HC_CONTENT_TEST_PREPARE_MIB";
+        const auto Previous = qgetenv(Setting);
+        qputenv(Setting, "4");
+        const auto Restore = qScopeGuard([&] {
+            if (Previous.isNull()) qunsetenv(Setting);
+            else qputenv(Setting, Previous);
+        });
+        QHash<FileKey, SearchRow> Rows;
+        for (int I = 0; I < 12; ++I) {
+            const auto Path = Root + QStringLiteral("/doc%1.txt").arg(I);
+            const auto Body = QString(I ? 35000 : 60000, QChar(0xac00)) + QStringLiteral(" marker %1").arg(I);
+            QVERIFY(Write(Path, Body.toUtf8()));
+            Rows.insert({quint64(I + 1), 7}, RowFor(Path));
+        }
+        ContentIndex Index(Data.path(), Options({Root}), {}, {Root});
+        Index.NamesChanged(Root, std::make_shared<FakeNames>(Rows), {}, true);
+        QTRY_COMPARE_WITH_TIMEOUT(State(Index), QString("ready"), 30000);
+        QCOMPARE(Count(Index, "marker"), 12);
+        QCOMPARE(Index.Status()["peakPrepareEstimate"].toInteger(), qint64(60009 * 96));
+    }
+
+    void ContentFormatChange()
+    {
+        HookReset Reset;
+        QTemporaryDir Source(SourceTemplate("hc-format")), Data;
+        QVERIFY(Source.isValid() && Data.isValid());
+        const auto Root = QDir::cleanPath(Source.path());
+        const auto Plain = Root + "/a.txt", Html = Root + "/a.html";
+        QVERIFY(Write(Plain, "<div title=\"hiddenword\">visibleword</div>"));
+        const FileKey Key{11, 9};
+        QHash<FileKey, SearchRow> Rows{{Key, RowFor(Plain)}};
+        ContentIndex Index(Data.path(), Options({Root}, {{"stripHtml", true}}), {}, {Root});
+        Index.NamesChanged(Root, std::make_shared<FakeNames>(Rows), {}, true);
+        QTRY_COMPARE_WITH_TIMEOUT(Count(Index, "hiddenword"), 1, 20000);
+        QVERIFY(QFile::rename(Plain, Html));
+        Rows[Key].path_ = Html;
+        Index.NamesChanged(Root, std::make_shared<FakeNames>(Rows), {{Key, false}}, false);
+        QTRY_COMPARE_WITH_TIMEOUT(Count(Index, "hiddenword"), 0, 10000);
+        QCOMPARE(Count(Index, "visibleword"), 1);
+        QVERIFY(QFile::rename(Html, Plain));
+        Rows[Key].path_ = Plain;
+        Index.NamesChanged(Root, std::make_shared<FakeNames>(Rows), {}, true);
+        QTRY_COMPARE_WITH_TIMEOUT(Count(Index, "hiddenword"), 1, 10000);
+    }
+
+    void ContentWorkerReuse()
+    {
+        QTemporaryDir Source(SourceTemplate("hc-content-worker")), Data;
+        QVERIFY(Source.isValid() && Data.isValid());
+        const auto Previous = qgetenv("HC_CONTENT_MEASURE");
+        qputenv("HC_CONTENT_MEASURE", "1");
+        const auto Restore = qScopeGuard([&] {
+            if (Previous.isNull()) qunsetenv("HC_CONTENT_MEASURE");
+            else qputenv("HC_CONTENT_MEASURE", Previous);
+        });
+        const auto Root = Source.path();
+        ContentIndex Index(Data.path(), Options({Root}, {{"office", true}}), {}, {Root});
+        QHash<FileKey, SearchRow> Rows;
+        Index.NamesChanged(Root, std::make_shared<FakeNames>(Rows), {}, true);
+        QTRY_COMPARE_WITH_TIMEOUT(State(Index), QString("ready"), 10000);
+        const auto Started = [&] {
+            return Index.Status().value("measure").toObject().value("extractor").toObject().value("started").toInteger();
+        };
+        const bool Measure = qEnvironmentVariableIsSet("HC_INDEX_PERF");
+        const int N = Measure ? 20 : 3;
+        for (int I = 1; I <= N + 1; ++I) {
+            if (I > N) {
+                if (!Measure) break;
+                QTest::qWait(31000);
+            }
+            const FileKey Key{quint64(I), 22};
+            const auto Word = "article" + QString::number(I) + "marker";
+            const auto Path = Source.filePath(Word + ".fb2");
+            QVERIFY(Write(Path, "<FictionBook><body><section><p>" + Word.toUtf8() + "</p></section></body></FictionBook>"));
+            Rows.insert(Key, RowFor(Path));
+            Index.NamesChanged(Root, std::make_shared<FakeNames>(Rows), {{Key, true}}, false);
+            QTRY_COMPARE_WITH_TIMEOUT(Count(Index, Word), 1, 5000);
+            QCOMPARE(Started(), I <= N ? 1 : 2);
+        }
+    }
+
     void ContentKeyDebounce()
     {
         // 본문 디바운스는 파일 단위다. 볼륨 전체 후행 500 ms였을 때는 아래 busy처럼 같은 볼륨에 계속 바뀌는 파일이 있으면
@@ -541,6 +628,10 @@ namespace hc::index::tests
         testing::SetContentReadObserver([&](const QString& Path) { ++(Path.startsWith(OtherRoot, Qt::CaseInsensitive) ? OtherReads : Reads); });
         ContentIndex Both(OtherData.path(), Options({Root, OtherRoot}), {}, {Root, OtherRoot});
         Both.NamesChanged(Root, std::make_shared<FakeNames>(Rows), {}, true);
+        // 두 번째 볼륨의 이름을 주기 전에는 첫 번째 볼륨 안의 검색만 완전하다.
+        QTRY_COMPARE_WITH_TIMEOUT(Count(Both, "rebuild quiet", Root), 8, 20000);
+        QCOMPARE(Count(Both, "second volume", OtherRoot), -1);
+        QCOMPARE(Count(Both, "rebuild quiet"), -1);
         Both.NamesChanged(OtherRoot, std::make_shared<FakeNames>(OtherRows), {}, true);
         QTRY_COMPARE_WITH_TIMEOUT(State(Both), QString("ready"), 20000);
         QCOMPARE(Count(Both, "second volume"), 4);

@@ -19,6 +19,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <mutex>
+#include <deque>
 #include <thread>
 #include <io.h>
 
@@ -160,14 +161,51 @@ namespace hc::index::content
         struct Pending
         {
             bool Empty() const { return files_.isEmpty() && contents_.empty(); }
-            void Touch() { image_.reset(); reader_.reset(); }
             QHash<FileKey, CatalogFile> files_;
             std::vector<CatalogContent> contents_;
             std::vector<PreparedBody> bodies_;
-            std::shared_ptr<QByteArray> image_;
-            Reader reader_;
             uint64_t rows_ = 0, bytes_ = 0;
             Clock::time_point since_{};
+        };
+
+        // 조회와 저널이 같은 불변 입력을 공유한다. 같은 세대에서 동시에 들어온 검색은
+        // 한 번만 인코딩한다. 저장소 잠금 없이도 이전 세대의 검색을 끝낼 수 있다.
+        struct Batch
+        {
+            Pending input_;
+            QByteArray tombs_;
+            std::mutex renderMutex_;
+            bool scheduled_ = false;  // 저장소 잠금 아래에서만 접근
+            std::shared_ptr<QByteArray> image_;
+            Reader reader_;
+
+            bool Render()
+            {
+                std::lock_guard Lock(renderMutex_);
+                if (reader_) return true;
+                if (input_.rows_ > UINT32_MAX) return false;
+                ContentSegmentWriter Writer(uint32_t(std::max<uint64_t>(1, input_.rows_)));
+                for (const auto& Body : input_.bodies_)
+                    if (!Writer.AddPrepared(Body.id_, Body.content_)) return false;
+                CatalogSections Catalog;
+                for (const auto& File : std::as_const(input_.files_)) append(Catalog.files_, File);
+                for (const auto& Content : input_.contents_) append(Catalog.contents_, Content);
+                Catalog.tomb_ = tombs_;
+                Sections Extras(Catalog);
+                auto Payload = std::make_shared<QByteArray>();
+                QBuffer Buffer(Payload.get());
+                if (!Buffer.open(QIODevice::ReadWrite) || !Writer.WriteImage(Buffer, format::RecordAlignment, Extras.sources_))
+                    return false;
+                Reader Index(new ContentSegmentReader, [Payload](ContentSegmentReader* Index) { delete Index; });
+                if (!Index->OpenView(*Payload, format::RecordAlignment)) return false;
+                image_ = std::move(Payload);
+                reader_ = std::move(Index);
+                input_.files_ = {};
+                input_.contents_ = {};
+                input_.bodies_ = {};
+                tombs_.clear();
+                return true;
+            }
         };
     }
 
@@ -562,36 +600,44 @@ namespace hc::index::content
                 QFile::remove(Root.filePath(Name));
         }
 
-        bool renderPending()
+        // 수정 가능한 끝부분만 복사한다. 확정한 묶음은 이후 편집과 무관하게 유지한다.
+        std::shared_ptr<Batch> snapshotBatch(bool Seal)
         {
-            if (pending_.image_) return true;
-            if (pending_.rows_ > UINT32_MAX) return false;
-            ContentSegmentWriter Writer(uint32_t(std::max<uint64_t>(1, pending_.rows_)));
-            for (const auto& Body : pending_.bodies_)
-                if (!Writer.AddPrepared(Body.id_, Body.content_)) return false;
-            CatalogSections Catalog;
-            for (const auto& File : pending_.files_) append(Catalog.files_, File);
-            for (const auto& Content : pending_.contents_) append(Catalog.contents_, Content);
-            for (auto Id : pendingTombs_)
-                if (!catalog_.RefCount(Id)) append(Catalog.tomb_, Id);
-            Sections Extras(Catalog);
-            auto Payload = std::make_shared<QByteArray>();
-            QBuffer Buffer(Payload.get());
-            if (!Buffer.open(QIODevice::ReadWrite) || !Writer.WriteImage(Buffer, format::RecordAlignment, Extras.sources_))
-                return false;
-            Reader Index(new ContentSegmentReader, [Payload](ContentSegmentReader* Index) { delete Index; });
-            if (!Index->OpenView(*Payload, format::RecordAlignment)) return false;
-            pending_.image_ = std::move(Payload);
-            pending_.reader_ = std::move(Index);
-            return true;
+            if (!preview_) {
+                preview_ = std::make_shared<Batch>();
+                if (Seal) preview_->input_ = std::move(pending_);
+                else preview_->input_ = pending_;
+                for (auto Id : pendingTombs_)
+                    if (!catalog_.RefCount(Id)) append(preview_->tombs_, Id);
+            }
+            if (Seal) {
+                sealed_.push_back(std::move(preview_));
+                pending_ = {};
+                pendingTombs_.clear();
+                tick_.notify_all();
+                return sealed_.back();
+            }
+            return preview_;
         }
 
-        bool commit(ContentCursor Cursor)
+        bool hasPending() const { return !sealed_.empty() || !pending_.Empty(); }
+
+        Clock::time_point deadline() const
         {
-            if (!opened_) return false;
-            const auto Previous = journal_.Cursor();
-            if (Cursor.journalId_ == Previous.journalId_ && Cursor.usn_ < Previous.usn_) return false;
-            if (pending_.Empty() && Cursor == Previous) return true;
+            const auto Since = sealed_.empty() ? pending_.since_ : sealed_.front()->input_.since_;
+            return Since + std::chrono::seconds(options_.commitSeconds_);
+        }
+
+        // 최초 구축과 검색이 없는 쓰기에는 원래의 큰 레코드를 쓴다. 최근 검색이 있었을
+        // 때만 미리 정렬한다. 한도가 큰 설정에서도 한 커밋의 레코드 수는 제한한다.
+        bool sliceReady() const
+        {
+            return !pending_.bodies_.empty() && sealed_.size() < 16
+                && (pending_.rows_ >= 245000 || pending_.bytes_ >= 2 * 1024 * 1024);
+        }
+
+        bool appendBatch(ContentCursor Cursor)
+        {
             while (base_ && deltas_.size() >= JournalRunLimit) {
                 const auto Plan = planCompaction();
                 if (!Plan) return false;
@@ -603,48 +649,76 @@ namespace hc::index::content
                 if (!writeRun(Staged, scratchPrefix(), Inputs, nullptr)
                     || publishRun(*Plan, Inputs, Staged, nullptr) != FoldAction::CompactJournal) return false;
             }
-            if (!renderPending()) return false;
-            auto Record = journal_.Append(RecordKind::Delta, generation_, Cursor, *pending_.image_, observer_);
+            const auto& Item = sealed_.front();
+            if (!Item->Render()) return false;
+            auto Record = journal_.Append(RecordKind::Delta, generation_, Cursor, *Item->image_, observer_);
             if (!Record) return false;
             auto Index = openRecord(*Record);
             if (!Index) return false;
             deltas_.push_back({std::move(*Record), std::move(Index), {}});
-            pending_ = {};
-            pendingTombs_.clear();
+            bufferedRows_ -= Item->input_.rows_;
+            bufferedBytes_ -= Item->input_.bytes_;
+            sealed_.pop_front();
             ++revision_;
             return true;
         }
 
-        std::vector<Reader> indices(bool IncludePending)
+        bool commit(ContentCursor Cursor)
+        {
+            if (!opened_) return false;
+            const auto Previous = journal_.Cursor();
+            if (Cursor.journalId_ == Previous.journalId_ && Cursor.usn_ < Previous.usn_) return false;
+            if (!hasPending() && Cursor == Previous) return true;
+            if (!pending_.Empty() || sealed_.empty()) snapshotBatch(true);
+            // 앞 묶음까지만 내구화된 상태로 중단돼도 나머지 변경을 다시 읽도록,
+            // 마지막 레코드에서만 요청한 USN으로 전진한다.
+            while (!sealed_.empty())
+                if (!appendBatch(sealed_.size() == 1 ? Cursor : Previous)) return false;
+            return true;
+        }
+
+        std::vector<Reader> indices() const
         {
             std::vector<Reader> Result;
             if (base_) Result.push_back(base_);
             for (const auto& Item : deltas_) Result.push_back(Item.reader_);
-            if (IncludePending && pending_.reader_) Result.push_back(pending_.reader_);
             return Result;
+        }
+
+        void startPending()
+        {
+            if (!pending_.Empty()) return;
+            pending_.since_ = Clock::now();
+            tick_.notify_all();
         }
 
         void note(const CatalogFile& Row)
         {
-            if (pending_.Empty()) pending_.since_ = Clock::now();
+            startPending();
             if (const auto Old = catalog_.File(Row.key_); Old && Old->content_ && Old->content_ != Row.content_)
                 pendingTombs_.insert(Old->content_);
-            if (!pending_.files_.contains(Row.key_)) pending_.bytes_ += sizeof(CatalogFile);
+            if (!pending_.files_.contains(Row.key_)) {
+                pending_.bytes_ += sizeof(CatalogFile);
+                bufferedBytes_ += sizeof(CatalogFile);
+            }
+            preview_.reset();
             pending_.files_.insert(Row.key_, Row);
-            pending_.Touch();
             catalog_.Apply(Row);
             ++revision_;
         }
 
         bool quota(uint64_t Rows, uint64_t Bytes)
         {
-            return pending_.Empty() || (pending_.rows_ + Rows <= options_.updateRows_
-                && pending_.bytes_ + Bytes <= options_.updateBytes_) || commit(journal_.Cursor());
+            return !hasPending() || (bufferedRows_ + Rows <= options_.updateRows_
+                && bufferedBytes_ + Bytes <= options_.updateBytes_) || commit(journal_.Cursor());
         }
 
         bool commitIfFull()
         {
-            return (pending_.rows_ < options_.updateRows_ && pending_.bytes_ < options_.updateBytes_) || commit(journal_.Cursor());
+            if (bufferedRows_ >= options_.updateRows_ || bufferedBytes_ >= options_.updateBytes_)
+                return commit(journal_.Cursor());
+            if (options_.commitSeconds_ && sliceReady() && Clock::now() < prepareUntil_) snapshotBatch(true);
+            return true;
         }
 
         std::unique_lock<std::mutex> lockBuildEdits()
@@ -737,6 +811,10 @@ namespace hc::index::content
         std::shared_ptr<std::atomic_bool> retired_ = std::make_shared<std::atomic_bool>(false);
         std::vector<Delta> deltas_;
         Pending pending_;
+        std::shared_ptr<Batch> preview_;
+        std::deque<std::shared_ptr<Batch>> sealed_;
+        uint64_t bufferedRows_ = 0, bufferedBytes_ = 0;
+        Clock::time_point prepareUntil_{};
         QSet<ContentId> pendingTombs_;
         CommitObserver observer_;
         uint64_t generation_ = 0, revision_ = 0, baseBytes_ = 0, lastBaseFoldSeconds_ = 0;
@@ -811,23 +889,53 @@ namespace hc::index::content
             S.timer_ = std::jthread([&S](std::stop_token Stop) {
                 std::unique_lock Lock(S.mutex_);
                 while (!Stop.stop_requested()) {
-                    S.tick_.wait_for(Lock, Stop, std::chrono::seconds(1), [] { return false; });
-                    if (!Stop.stop_requested() && !S.pending_.Empty()
-                        && Clock::now() - S.pending_.since_ >= std::chrono::seconds(S.options_.commitSeconds_))
-                        S.commit(S.journal_.Cursor());
+                    S.tick_.wait(Lock, Stop, [&] { return S.hasPending(); });
+                    if (Stop.stop_requested()) break;
+                    const auto Due = S.deadline();
+                    if (Clock::now() >= Due) {
+                        if (S.sealed_.empty()) S.snapshotBatch(true);
+                        // 기한까지 들어온 묶음만 처리한다. 정렬 중 새 편집과 동시에 실행하거나
+                        // 다른 커밋이 앞서 끝난 경우에는 같은 묶음을 두 번 기록하지 않는다.
+                        const auto Next = S.sealed_.front();
+                        Lock.unlock();
+                        const bool Ready = Next->Render();
+                        Lock.lock();
+                        if (Stop.stop_requested() || S.sealed_.empty() || S.sealed_.front() != Next) continue;
+                        if (!Ready || !S.appendBatch(S.journal_.Cursor()))
+                            S.tick_.wait_for(Lock, Stop, std::chrono::seconds(1), [] { return false; });
+                        continue;
+                    }
+                    const auto Unprepared = [&] {
+                        return std::find_if(S.sealed_.begin(), S.sealed_.end(), [](const auto& Item) { return !Item->scheduled_; });
+                    };
+                    const auto It = Unprepared();
+                    if (It != S.sealed_.end()) {
+                        const auto Next = *It;
+                        Next->scheduled_ = true;
+                        Lock.unlock();
+                        Next->Render();
+                        Lock.lock();
+                        continue;
+                    }
+                    S.tick_.wait_until(Lock, Stop, Due, [&] {
+                        return !S.hasPending() || S.deadline() != Due || Unprepared() != S.sealed_.end();
+                    });
                 }
             });
             S.foldTimer_ = std::jthread([this, &S](std::stop_token Stop) {
                 std::unique_lock Lock(S.mutex_);
                 while (!Stop.stop_requested()) {
-                    S.tick_.wait_for(Lock, Stop, std::chrono::seconds(1), [] { return false; });
+                    S.tick_.wait_for(Lock, Stop, std::chrono::seconds(5), [] { return false; });
                     if (Stop.stop_requested()) continue;
-                    const auto Readers = S.indices(true);
+                    const auto Readers = S.indices();
                     const bool HasJournalData = S.journal_.Bytes() > format::RecordAlignment;
                     // 기본 파일을 쓰는 동안에도 별도의 커밋 타이머는 계속 실행한다.
                     Lock.unlock();
                     for (const auto& Reader : Readers) Reader->ReleaseIdleCache();
-                    if (HasJournalData) FoldIfNeeded(ReadFoldConditions(S.folder_), &S.stopFold_);
+                    // 유휴·전원·공간이 모두 충분하다고 가정해도 후보가 없으면 OS 조회를 생략한다.
+                    if (HasJournalData && ChooseContentFold(Stats(), {UINT64_MAX, UINT32_MAX, true,
+                        uint64_t(QDateTime::currentSecsSinceEpoch())}) != FoldAction::None)
+                        FoldIfNeeded(ReadFoldConditions(S.folder_), &S.stopFold_);
                     Lock.lock();
                 }
             });
@@ -906,7 +1014,9 @@ namespace hc::index::content
                     const CatalogContent Item{Key, 0, Id, 0, Status, 0};
                     if (!S.catalog_.Add(Item)) return false;
                     Added = true;
-                    if (S.pending_.Empty()) S.pending_.since_ = Clock::now();
+                    S.startPending();
+                    S.bufferedRows_ += PostingRows;
+                    S.bufferedBytes_ += Bytes - sizeof(CatalogFile);
                     S.pending_.contents_.push_back(Item);
                     S.pending_.rows_ += PostingRows;
                     S.pending_.bytes_ += Bytes - sizeof(CatalogFile);
@@ -954,7 +1064,23 @@ namespace hc::index::content
     {
         auto& S = *state_;
         const auto Edits = S.lockBuildEdits();
-        std::lock_guard Lock(S.mutex_);
+        std::unique_lock Lock(S.mutex_);
+        if (S.options_.commitSeconds_ && S.hasPending()) {
+            if (!S.pending_.Empty()) S.snapshotBatch(true);
+            const auto Batches = S.sealed_;
+            Lock.unlock();
+            for (const auto& Item : Batches)
+                if (!Item->Render()) return false;
+            Lock.lock();
+            // 준비 중 도착한 편집은 다음 커밋 몫이다. 타이머가 이미 기록한 묶음은 건너뛴다.
+            const auto Previous = S.journal_.Cursor();
+            if (Cursor && Cursor->journalId_ == Previous.journalId_ && Cursor->usn_ < Previous.usn_) return false;
+            for (const auto& Item : Batches) {
+                if (S.sealed_.empty() || S.sealed_.front() != Item) continue;
+                if (!S.appendBatch(Item == Batches.back() ? Cursor.value_or(Previous) : Previous)) return false;
+            }
+            if (!Cursor || S.journal_.Cursor() == *Cursor) return true;
+        }
         return S.commit(Cursor.value_or(S.journal_.Cursor()));
     }
 
@@ -970,7 +1096,7 @@ namespace hc::index::content
         auto& S = *state_;
         std::lock_guard Lock(S.mutex_);
         VolumeStats Result{S.catalog_.Stats(), S.generation_, S.baseBytes_, S.journal_.Bytes(),
-            S.base_ ? S.base_->PostingRows() : 0, S.pending_.rows_, 0, uint32_t(S.deltas_.size()), S.foldDeferredForSpace_,
+            S.base_ ? S.base_->PostingRows() : 0, S.bufferedRows_, 0, uint32_t(S.deltas_.size()), S.foldDeferredForSpace_,
             S.lastBaseFoldSeconds_};
         Result.liveJournalBytes_ = format::RecordAlignment;
         for (const auto& Item : S.deltas_) {
@@ -1006,12 +1132,20 @@ namespace hc::index::content
         auto Search = std::make_unique<VolumeSearch::State>();
         Search->plan_ = PlanQuery(Query, Boundary);
         ContentCatalog Catalog;
+        std::vector<std::shared_ptr<Batch>> Batches;
         {
             std::lock_guard Lock(S.mutex_);
             if (!S.opened_ || cancelled(Cancel)) return {};
-            if (!S.pending_.bodies_.empty() && !S.renderPending()) return {};
-            Search->indices_ = S.indices(true);
+            S.prepareUntil_ = Clock::now() + std::chrono::seconds(30);
+            if (S.sliceReady()) S.snapshotBatch(true);
+            Search->indices_ = S.indices();
+            Batches.assign(S.sealed_.begin(), S.sealed_.end());
+            if (!S.pending_.bodies_.empty()) Batches.push_back(S.snapshotBatch(false));
             Catalog = S.catalog_;
+        }
+        for (const auto& Item : Batches) {
+            if (cancelled(Cancel) || !Item->Render()) return {};
+            Search->indices_.push_back(Item->reader_);
         }
         size_t FirstSegmentRows = 0;
         for (size_t I = 0; I < Search->indices_.size(); ++I) {
@@ -1086,7 +1220,7 @@ namespace hc::index::content
         if (!S.opened_ || cancelled(Cancel) || S.generation_ >= format::JournalRunFileBit - 1 || !S.commit(S.journal_.Cursor())) return false;
             Catalog = S.catalog_;
             CatalogOnly = BuildCheckpoint && !S.base_;
-            if (!CatalogOnly) Indices = S.indices(false);
+            if (!CatalogOnly) Indices = S.indices();
             Generation = S.generation_ + 1;
             Revision = S.revision_;
         }
