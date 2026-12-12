@@ -2535,7 +2535,9 @@ void CommandUiBridge::openArchive(std::string InitialFormat)
     const auto Saved = Dialog.SavePreferences();
     if (!Saved.HasValue()) hc::ui::MessageDialog::warning(main_, tr("압축 설정 저장"), hc::ui::ErrorText(Saved.Failure()));
     OperationContext Operation; Operation.passwordPrompt_ = hc::plugins::AskArchivePassword;
-    auto Prepared = hc::archive::PrepareCreation(Request, Operation);
+    auto Secret = Dialog.TakePassword();
+    const bool Protected = Secret.has_value();
+    auto Prepared = hc::archive::PrepareCreation(Request, Operation, std::move(Secret));
     if (!Prepared.HasValue()) { hc::ui::MessageDialog::warning(main_, tr("파일 압축"), hc::ui::ErrorText(Prepared.Failure())); return; }
     auto Affected = Request.value_.output_; const auto Path = QString::fromStdString(Affected.root_);
     if (!Request.value_.composition_.separateArchives_) Affected.root_ = QFileInfo(Path).absolutePath().toStdString();
@@ -2551,9 +2553,15 @@ void CommandUiBridge::openArchive(std::string InitialFormat)
     }
     const auto Label = Request.value_.composition_.separateArchives_ ? tr("압축 파일 개별 생성") : tr("압축 파일 생성 · %1").arg(QFileInfo(Path).fileName());
     auto Submitted = fileJobs_->Submit(std::move(Prepared.Value()), Label,
-        [Request](const hc::operations::JobResult& Result, OperationContext RetryContext) mutable {
+        [Request, Protected](const hc::operations::JobResult& Result, OperationContext RetryContext) mutable -> hc::storage::Result<hc::operations::PreparedJob> {
             Request = hc::archive::RetryCreation(std::move(Request), Result);
-            return hc::archive::PrepareCreation(Request, std::move(RetryContext));
+            std::optional<Password> NewSecret;
+            if (Protected) {
+                auto Answer = hc::archive::CreationDialog::ConfirmPassword(QApplication::activeWindow(), Request.value_.format_);
+                if (!Answer.HasValue()) return Answer.Failure();
+                NewSecret.emplace(std::move(Answer.Value()));
+            }
+            return hc::archive::PrepareCreation(Request, std::move(RetryContext), std::move(NewSecret));
         }, [Guard = QPointer<CommandUiBridge>(this), AffectedLocations](const std::string& Id) { if (Guard) Guard->affectedLocations_[Id] = AffectedLocations; },
         Dialog.Background());
     if (!Submitted.HasValue()) { hc::ui::MessageDialog::warning(main_, tr("파일 압축"), hc::ui::ErrorText(Submitted.Failure())); return; }

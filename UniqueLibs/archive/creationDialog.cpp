@@ -17,6 +17,43 @@ namespace hc::archive {
 using namespace plugins;
 using namespace storage;
 namespace {
+QLineEdit* NewPasswordField(QWidget* Parent, const QString& Name)
+{
+    auto* Field = new QLineEdit(Parent);
+    Field->setObjectName(Name);
+    Field->setEchoMode(QLineEdit::Password);
+    Field->setInputMethodHints(Qt::ImhSensitiveData | Qt::ImhNoPredictiveText);
+    return Field;
+}
+
+void WipeField(QLineEdit* Field)
+{
+    const QSignalBlocker Block(Field);
+    Field->setEchoMode(QLineEdit::Password);
+    Field->setText(QString(Field->text().size(), QChar::Null));
+    Field->setText({});
+}
+
+Password ConsumePassword(QLineEdit* Field, QLineEdit* Confirmation)
+{
+    auto Bytes = Field->text().toUtf8();
+    WipeField(Field);
+    WipeField(Confirmation);
+    Password Result(std::string(Bytes.constData(), size_t(Bytes.size())));
+    SecureZeroMemory(Bytes.data(), size_t(Bytes.size()));
+    return Result;
+}
+
+QString CheckPassword(const std::string& Format, QLineEdit* Field, QLineEdit* Confirmation)
+{
+    if (Field->text().isEmpty() || Confirmation->text().isEmpty()) return QObject::tr("비밀번호와 확인 값을 모두 입력하세요.");
+    if (Field->text() != Confirmation->text()) return QObject::tr("두 비밀번호가 일치하지 않습니다.");
+    if (!ValidCreationPassword(Field->text(), Format))
+        return Format == "zip" ? QObject::tr("ZIP 비밀번호는 공백 포함 인쇄 가능한 ASCII 1~99자만 사용할 수 있습니다.")
+                               : QObject::tr("비밀번호의 문자와 길이(최대 4096)를 확인하세요.");
+    return {};
+}
+
 class OptionLabel final : public QLabel {
 public:
     OptionLabel(const QString& Text, QCheckBox* Check, QWidget* Parent) : QLabel(Text, Parent), check_(Check) { setBuddy(Check); }
@@ -71,6 +108,38 @@ CreationDialog::CreationDialog(settings::Repository& Settings, Locator SourceRoo
     individual_ = AddOption(tr("선택한 파일·폴더를 각각의 압축 파일로 만들기(&A)"),"hc.archive.create.individual",Options.separateArchives_);
     omitRoot_ = AddOption(tr("폴더 압축 시 기본 폴더 빼기(&B)"),"hc.archive.create.omitRoot",Options.omitSelectedFolderRoot_);
     deleteSources_ = AddOption(tr("검증 및 저장 후 원본 영구 삭제(&D)"), "hc.archive.create.deleteSources", false);
+    encrypt_ = AddOption(tr("비밀번호 설정(&E)"), "hc.archive.create.encrypt", false);
+    passwordPanel_ = new QWidget(Content);
+    passwordPanel_->setObjectName("hc.archive.create.passwordPanel");
+    auto* Security = new QFormLayout(passwordPanel_);
+    Security->setContentsMargins(24, 2, 4, 4);
+    Security->setRowWrapPolicy(QFormLayout::WrapLongRows);
+    password_ = NewPasswordField(passwordPanel_, "hc.archive.create.password");
+    confirmation_ = NewPasswordField(passwordPanel_, "hc.archive.create.confirm");
+    Security->addRow(tr("비밀번호(&W)"), password_);
+    Security->addRow(tr("비밀번호 확인(&V)"), confirmation_);
+    showPassword_ = new QCheckBox(tr("비밀번호 표시(&L)"), passwordPanel_);
+    showPassword_->setObjectName("hc.archive.create.showPassword");
+    Security->addRow(showPassword_);
+    encryptHeaders_ = new QCheckBox(tr("파일 이름도 암호화(&H)"), passwordPanel_);
+    encryptHeaders_->setObjectName("hc.archive.create.encryptHeaders");
+    encryptHeaders_->setChecked(true);
+    Security->addRow(encryptHeaders_);
+    directWcx_ = new QCheckBox(tr("WCX에 비밀번호 직접 전달"), passwordPanel_);
+    directWcx_->setObjectName("hc.archive.create.directWcx");
+    Security->addRow(directWcx_);
+    protectionHint_ = new QLabel(passwordPanel_);
+    protectionHint_->setWordWrap(true);
+    Security->addRow(protectionHint_);
+    confirmPublic_ = new QCheckBox(tr("파일 이름 공개 확인"), passwordPanel_);
+    confirmPublic_->setObjectName("hc.archive.create.confirmPublic");
+    Security->addRow(confirmPublic_);
+    OptionRows->addWidget(passwordPanel_);
+    sfx_ = AddOption(tr("자동 풀림 파일 만들기(&X) · Windows x64 (.exe)"), "hc.archive.create.sfx", false);
+    adapterHint_ = new QLabel(Content);
+    adapterHint_->setWordWrap(true);
+    adapterHint_->setContentsMargins(24, 0, 0, 0);
+    OptionRows->addWidget(adapterHint_);
     preview_ = new hc::qt::ElidedLabel(Content); preview_->setObjectName("hc.archive.create.preview"); Rows->addWidget(preview_);
     filesToggle_ = new QPushButton(tr("생성 파일명 확인 · 이름 수정"),Content); filesToggle_->setObjectName("hc.archive.create.filesToggle"); filesToggle_->setCheckable(true); filesToggle_->setAutoDefault(false); Rows->addWidget(filesToggle_,0,Qt::AlignLeft);
     files_ = new QTableWidget(Content); files_->setObjectName("hc.archive.create.files"); files_->setColumnCount(2); files_->setHorizontalHeaderLabels({tr("선택 항목"),tr("생성 파일명")});
@@ -82,6 +151,26 @@ CreationDialog::CreationDialog(settings::Repository& Settings, Locator SourceRoo
     create_ = Buttons->button(QDialogButtonBox::Ok); create_->setObjectName("hc.archive.create.submit"); create_->setText(tr("생성(&S)")); create_->setDefault(true); Buttons->button(QDialogButtonBox::Cancel)->setText(tr("취소(&C)"));
     auto* Band = hc::ui::ApplyDialogFrame(this,{{},Selection->text(),fm::ui::glyph::File});
     queue_->setParent(Band->parentWidget()); Band->insertWidget(0,queue_); error_->setParent(Band->parentWidget()); Band->insertWidget(1,error_,1); hc::ui::MoveToFooter(Band,Buttons);
+    connect(encrypt_, &QCheckBox::toggled, this, [this](bool On) {
+        if (!On) {
+            clearPassword();
+            confirmDisclosure_ = false;
+        }
+        validate();
+        if (On && password_->isEnabled()) password_->setFocus();
+    });
+    connect(showPassword_, &QCheckBox::toggled, this, [this](bool Show) {
+        for (auto* Field : {password_, confirmation_}) Field->setEchoMode(Show ? QLineEdit::Normal : QLineEdit::Password);
+    });
+    for (auto* Field : {password_, confirmation_}) connect(Field, &QLineEdit::textChanged, this, &CreationDialog::validate);
+    for (auto* Check : {encryptHeaders_, confirmPublic_}) connect(Check, &QCheckBox::toggled, this, &CreationDialog::validate);
+    connect(directWcx_, &QCheckBox::toggled, this, [this] {
+        WipeField(password_); WipeField(confirmation_); showPassword_->setChecked(false); validate();
+    });
+    connect(sfx_, &QCheckBox::toggled, this, [this](bool On) {
+        changeExtension(On ? QString::fromStdString(format_) : QStringLiteral("exe"));
+        validate();
+    });
     connect(Buttons,&QDialogButtonBox::rejected,this,&QDialog::reject);
     connect(Buttons,&QDialogButtonBox::accepted,this,[this] { create_->setFocus(Qt::OtherFocusReason); validate(); if(create_->isEnabled()){ queued_=false;remember();accept(); } });
     connect(queue_,&QPushButton::clicked,this,[this] { queue_->setFocus(Qt::ShortcutFocusReason); validate(); if(queue_->isEnabled()){ queued_=true;remember();accept(); } });
@@ -103,7 +192,47 @@ CreationDialog::CreationDialog(settings::Repository& Settings, Locator SourceRoo
     qApp->installEventFilter(this);
     output_->setFocus(); output_->selectAll();
 }
-CreationDialog::~CreationDialog() { stop_->request_stop(); }
+CreationDialog::~CreationDialog() { stop_->request_stop(); clearPassword(); }
+void CreationDialog::clearPassword()
+{
+    WipeField(password_); WipeField(confirmation_);
+    showPassword_->setChecked(false);
+    const QSignalBlocker Direct(directWcx_), Public(confirmPublic_);
+    directWcx_->setChecked(false);
+    confirmPublic_->setChecked(false);
+}
+std::optional<Password> CreationDialog::TakePassword()
+{
+    if (!encrypt_->isChecked()) return {};
+    return ConsumePassword(password_, confirmation_);
+}
+Result<Password> CreationDialog::ConfirmPassword(QWidget* Parent, const std::string& Format)
+{
+    QDialog Dialog(Parent);
+    Dialog.setWindowTitle(tr("압축 재시도 · 새 비밀번호 설정"));
+    auto* Form = new QFormLayout(&Dialog);
+    auto* Field = NewPasswordField(&Dialog, "hc.archive.retry.password");
+    auto* Confirmation = NewPasswordField(&Dialog, "hc.archive.retry.confirm");
+    Form->addRow(tr("비밀번호"), Field);
+    Form->addRow(tr("비밀번호 확인"), Confirmation);
+    auto* Hint = new QLabel(&Dialog);
+    Form->addRow(Hint);
+    auto* Buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &Dialog);
+    Form->addRow(Buttons);
+    const auto Check = [&] {
+        Hint->setText(CheckPassword(Format, Field, Confirmation));
+        Buttons->button(QDialogButtonBox::Ok)->setEnabled(Hint->text().isEmpty());
+    };
+    for (auto* Edit : {Field, Confirmation}) connect(Edit, &QLineEdit::textChanged, &Dialog, Check);
+    connect(Buttons, &QDialogButtonBox::accepted, &Dialog, &QDialog::accept);
+    connect(Buttons, &QDialogButtonBox::rejected, &Dialog, &QDialog::reject);
+    Check();
+    if (Dialog.exec() != QDialog::Accepted) {
+        WipeField(Field); WipeField(Confirmation);
+        return Error{ErrorCategory::Cancelled, "archive-password-cancelled"};
+    }
+    return ConsumePassword(Field, Confirmation);
+}
 bool CreationDialog::eventFilter(QObject* Object,QEvent* Event)
 {
     if (Object == bodyScroll_->widget() && Event->type() == QEvent::LayoutRequest) scheduleFit();
@@ -181,12 +310,12 @@ void CreationDialog::remember()
 }
 void CreationDialog::formatChanged()
 {
-    remember(); const auto Previous = QString::fromStdString(format_); format_ = formats_->currentData().toString().toStdString();
-    if (!Previous.isEmpty()) {
-        const auto Change = [&](QString Name){if(Name.endsWith('.'+Previous,Qt::CaseInsensitive)){Name.chop(Previous.size());Name+=QString::fromStdString(format_);}return Name;};
-        filename_->setText(Change(filename_->text()));const QSignalBlocker Block(files_);
-        for(int Row=0;Row<files_->rowCount();++Row)files_->item(Row,1)->setText(Change(files_->item(Row,1)->text()));
-    }
+    remember();
+    const auto Previous = QString::fromStdString(format_);
+    if (Previous == "7z" && encrypt_->isChecked() && encryptHeaders_->isChecked()) confirmDisclosure_ = true;
+    format_ = formats_->currentData().toString().toStdString();
+    if (format_ == "7z") confirmDisclosure_ = false;
+    if (!Previous.isEmpty() && !sfx_->isChecked()) changeExtension(Previous);
     creators_->blockSignals(true); creators_->clear(); const auto Last = preferences_["lastCreatorByFormat"].toObject()[QString::fromStdString(format_)].toString(); int Choice = -1;
     for (size_t I = 0; I < catalog_.size(); ++I) {
         const auto& C = catalog_[I]; if (std::ranges::none_of(C.descriptor_.formats_, [&](const auto& F) { return F.format_ == format_; })) continue;
@@ -207,7 +336,35 @@ void CreationDialog::creatorChanged()
         auto Settings = ReadCreatorSettings(preferences_, catalog_[creator_], format_);
         if (Settings.HasValue()) value_ = std::move(Settings.Value()); else settingsUnsupported_ = Settings.Failure().category_ == ErrorCategory::Unsupported;
     }
+    clearPassword();
+    {
+        const QSignalBlocker Encrypt(encrypt_), Headers(encryptHeaders_);
+        const auto* Seven = value_ ? std::get_if<SevenZipCreateSettings>(&*value_) : nullptr;
+        if (Seven && Seven->encrypt_) encrypt_->setChecked(true);
+        if (format_ == "7z" && !encrypt_->isChecked()) encryptHeaders_->setChecked(!Seven || Seven->encryptHeaders_);
+        else if (format_ == "7z" && Seven && Seven->encrypt_) encryptHeaders_->setChecked(Seven->encryptHeaders_);
+    }
     validate();
+}
+QString CreationDialog::extension() const
+{
+    return sfx_->isChecked() ? QStringLiteral("exe") : formats_->currentData().toString();
+}
+void CreationDialog::changeExtension(const QString& Previous)
+{
+    const auto Change = [&](QString Name) {
+        if (Name.endsWith('.' + Previous, Qt::CaseInsensitive)) {
+            Name.chop(Previous.size());
+            Name += extension();
+        }
+        return Name;
+    };
+    const QSignalBlocker NameBlock(filename_), FilesBlock(files_);
+    filename_->setText(Change(filename_->text()));
+    for (int Row = 0; Row < files_->rowCount(); ++Row) {
+        auto* Item = files_->item(Row, 1);
+        Item->setText(Change(Item->text()));
+    }
 }
 void CreationDialog::separateChanged()
 {
@@ -218,6 +375,52 @@ QString CreationDialog::outputPath() const
     auto Path=ResolveArchiveDestination(output_->text(),directory_);if(Path.isEmpty()||individual_->isChecked())return Path;
     return QDir(Path).filePath(filename_->text());
 }
+QString CreationDialog::updateProtection()
+{
+    const bool On = encrypt_->isChecked(), Sfx = sfx_->isChecked(), SevenFormat = format_ == "7z";
+    const bool External = value_ && std::holds_alternative<ExternalArchiveCreateSettings>(*value_);
+    bool Available = value_ && std::holds_alternative<SevenZipCreateSettings>(*value_);
+    bool NativeWcx = false;
+    if (External && creator_ >= 0) {
+        const auto& Formats = catalog_[creator_].descriptor_.formats_;
+        const auto It = std::ranges::find(Formats, format_, &ArchiveCreateCapabilities::format_);
+        if (It != Formats.end()) {
+            Available = It->verifiedRepack_;
+            NativeWcx = It->verifiedWcxPassword_;
+        }
+    }
+    encrypt_->parentWidget()->setEnabled(Available || On);
+    sfx_->parentWidget()->setEnabled((Available && SevenFormat) || Sfx);
+    passwordPanel_->setVisible(On);
+    passwordPanel_->setEnabled(On && Available);
+    encryptHeaders_->setVisible(SevenFormat);
+    const bool Headers = On && SevenFormat && encryptHeaders_->isChecked();
+    const bool Direct = On && NativeWcx && directWcx_->isChecked();
+    directWcx_->setVisible(NativeWcx);
+    directWcx_->setEnabled(Direct || (!Sfx && !Headers));
+    confirmPublic_->setVisible(confirmDisclosure_ && !SevenFormat);
+    QString Hint = SevenFormat ? (Headers ? tr("파일 목록도 비밀번호로 보호합니다.") : tr("파일 이름은 공개됩니다."))
+                              : tr("ZIP 비밀번호는 공백 포함 인쇄 가능한 ASCII 1~99자입니다. 파일 이름은 공개됩니다.");
+    if (individual_->isChecked() && selectionCount_ > 1) Hint += tr(" 모든 결과에 같은 비밀번호를 사용합니다.");
+    protectionHint_->setText(Hint);
+    QString Adapter;
+    if (External && !Available) Adapter = tr("7z·ZIP 보호 기능은 플러그인 관리에서 생성 지원을 다시 확인하세요.");
+    else if (Direct) Adapter = tr("선택한 WCX 플러그인이 비밀번호를 받습니다. 암호화 방식은 플러그인에 따릅니다.");
+    else if (External && (On || Sfx)) Adapter = tr("플러그인이 만든 임시 압축 파일은 평문일 수 있습니다. 내용을 대조한 뒤 내장 7-Zip으로 다시 압축합니다.");
+    adapterHint_->setText(Adapter);
+    adapterHint_->setVisible(!Adapter.isEmpty());
+    if (!value_) return {};
+    if (auto* Seven = std::get_if<SevenZipCreateSettings>(&*value_)) {
+        Seven->encrypt_ = On;
+        Seven->encryptHeaders_ = SevenFormat && encryptHeaders_->isChecked();
+        if (Sfx && SevenFormat && !SupportsSfxMethod(*Seven)) return tr("자동 풀림에는 LZMA2, LZMA, PPMd, 저장 방식만 사용할 수 있습니다.");
+    } else if (External) *value_ = ExternalArchiveCreateSettings{On, Headers, Direct};
+    if (On && !Available) return tr("비밀번호 설정을 해제하거나 지원하는 플러그인을 선택하세요.");
+    if (Sfx && (!Available || !SevenFormat)) return tr("자동 풀림을 해제하거나 지원하는 7z 작성기를 선택하세요.");
+    if (Direct && (Sfx || Headers)) return tr("자동 풀림과 파일 이름 보호를 사용하려면 WCX 직접 전달을 해제하세요.");
+    if (On && confirmDisclosure_ && !SevenFormat && !confirmPublic_->isChecked()) return tr("파일 이름 공개 여부를 확인하세요.");
+    return On ? CheckPassword(format_, password_, confirmation_) : QString{};
+}
 void CreationDialog::validate()
 {
     omitRoot_->parentWidget()->setEnabled(individual_->isChecked()&&paths_->isChecked()&&(selection_.empty()||std::ranges::any_of(selection_,[](const auto& Entry){return Entry.directory_;})));
@@ -227,7 +430,7 @@ void CreationDialog::validate()
     else if (!checked_[creator_]) { Valid = false; Error = tr("플러그인을 확인하고 있습니다…"); }
     else if (!catalog_[creator_].available_) { Valid = false; Error = catalog_[creator_].status_; }
     if (!value_ || preferences_["schemaVersion"] != 1) { Valid = false; Error = tr("저장된 설정을 읽을 수 없습니다. 플러그인 설정을 확인하십시오."); }
-    const auto ValidName=[&](const QString& Name){return IsSafeArchiveName(Name)&&QFileInfo(Name).suffix().compare(QString::fromStdString(format_),Qt::CaseInsensitive)==0;};
+    const auto ValidName=[&](const QString& Name){return IsSafeArchiveName(Name)&&QFileInfo(Name).suffix().compare(extension(),Qt::CaseInsensitive)==0;};
     if(!individual_->isChecked()||selectionCount_==1){if(!ValidName(filename_->text())){Valid=false;Error=tr("올바른 생성 파일명과 확장자를 입력하십시오.");}}
     else{std::set<QString> Names;for(int Row=0;Row<files_->rowCount();++Row){const auto Name=files_->item(Row,1)->text();if(!ValidName(Name)||!Names.insert(ArchivePathKey(Name)).second){Valid=false;Error=tr("생성 파일명이 올바르지 않거나 서로 겹칩니다.");}}}
     const ArchiveCompositionOptions Composition{paths_->isChecked(), recursive_->isChecked()};
@@ -245,7 +448,9 @@ void CreationDialog::validate()
     deleteSources_->parentWidget()->setToolTip(RemovalHint);
     const auto Path = outputPath();
     if (Path.isEmpty()) { Valid = false; Error = tr("저장할 경로를 입력하십시오."); }
-    else if (!individual_->isChecked() && QFileInfo(Path).suffix().compare(QString::fromStdString(format_), Qt::CaseInsensitive)) { Valid = false; Error = tr("선택한 형식의 확장자 .%1을 사용하십시오.").arg(QString::fromStdString(format_)); }
+    else if (!individual_->isChecked() && QFileInfo(Path).suffix().compare(extension(), Qt::CaseInsensitive)) { Valid = false; Error = tr("선택한 형식의 확장자 .%1을 사용하십시오.").arg(extension()); }
+    const auto SecurityError = updateProtection();
+    if (Valid && !SecurityError.isEmpty()) { Valid = false; Error = SecurityError; }
     error_->setText(Error); error_->setToolTip(Error); create_->setEnabled(Valid); queue_->setEnabled(Valid);
     configure_->setEnabled(creator_ >= 0 && checked_[creator_] && catalog_[creator_].available_ && !settingsUnsupported_
         && catalog_[creator_].descriptor_.configuration_ != ArchiveConfigurationKind::None && preferences_["schemaVersion"] == 1);
@@ -268,12 +473,12 @@ ArchiveCreateRequest CreationDialog::Request() const
     const auto Path = outputPath(); R.output_ = {Path.startsWith("//") ? LocatorKind::Smb : LocatorKind::Local, Path.toStdString()};
     R.composition_ = {paths_->isChecked(), recursive_->isChecked(), individual_->isChecked(), omitRoot_->isChecked()}; R.composition_.omitSelectedFolderRoot_ = R.composition_.OmitSelectedFolderRoot();
     if(individual_->isChecked())for(int Row=0;Row<files_->rowCount();++Row)R.outputNames_[Serialize(selection_[Row].id_)]=(selectionCount_==1?filename_->text():files_->item(Row,1)->text()).toStdString();
-    R.deleteSources_ = deleteSources_->isChecked();
+    R.deleteSources_ = deleteSources_->isChecked(); R.selfExtracting_ = sfx_->isChecked();
     R.settings_ = *value_; R.schedule_ = ArchiveCreateSchedule::Immediate; R.correlationId_ = QUuid::createUuid().toString(QUuid::Id128).toStdString(); return R;
 }
 QString CreationDialog::suggestedName() const
 {
-    const auto Format = formats_->currentData().toString();
+    const auto Format = extension();
     if (selection_.size() == selectionCount_ && !selection_.empty()) {
         const auto First = SuggestedArchiveName(selection_.front(),Format);
         if (std::ranges::all_of(selection_,[&](const auto& Entry){return SuggestedArchiveName(Entry,Format).compare(First,Qt::CaseInsensitive)==0;})) return First;
@@ -292,8 +497,8 @@ void CreationDialog::refreshPreview()
     if(files_->rowCount()!=int(selection_.size())){
         const QSignalBlocker Block(files_);files_->setRowCount(int(selection_.size()));std::set<QString> Names;
         for(int Row=0;Row<int(selection_.size());++Row){
-            auto Name=SuggestedArchiveName(selection_[Row],formats_->currentData().toString());const auto Base=QFileInfo(Name).completeBaseName();unsigned Number=2;
-            while(!Names.insert(ArchivePathKey(Name)).second)Name=Base+QString(" (%1).").arg(Number++)+formats_->currentData().toString();
+            auto Name=SuggestedArchiveName(selection_[Row],extension());const auto Base=QFileInfo(Name).completeBaseName();unsigned Number=2;
+            while(!Names.insert(ArchivePathKey(Name)).second)Name=Base+QString(" (%1).").arg(Number++)+extension();
             auto* Source=new QTableWidgetItem(QString::fromStdString(selection_[Row].name_));Source->setFlags(Source->flags()&~Qt::ItemIsEditable);files_->setItem(Row,0,Source);files_->setItem(Row,1,new QTableWidgetItem(Name));
         }
     }

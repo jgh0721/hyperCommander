@@ -155,6 +155,10 @@ extern "C" __declspec(dllexport) int __stdcall PackFilesW(wchar_t* Archive, wcha
 {
     ArchiveState State;
     if (GetFileAttributesW(Archive) != INVALID_FILE_ATTRIBUTES && !Load(Archive, State)) return E_UNKNOWN_FORMAT;
+    if ((Flags & PK_PACK_ENCRYPT) && wcscmp(List, L"callback.txt") == 0) {
+        const auto Code = CheckPassword(Archive);
+        if (Code) return Code;
+    }
     if (State.mode_ == 'M' && !CommitLargeDictionary()) return E_NO_MEMORY;
     if (State.mode_ == 'R' || (State.mode_ == 'Q' && !(Flags & PK_PACK_ENCRYPT))) State.mode_ = 0;
     for (auto Name = List; *Name; Name += wcslen(Name) + 1) {
@@ -167,7 +171,9 @@ extern "C" __declspec(dllexport) int __stdcall PackFilesW(wchar_t* Archive, wcha
     }
     if (!Save(Archive, State)) return E_EWRITE;
     if (State.mode_ == 'L') Sleep(1000); // Synchronous writer exceeding an ordinary RPC budget.
-    if (State.mode_ == 'E' || State.mode_ == 'F' || State.mode_ == 'G')
+    // Lowercase fault codes reach PackFilesW. Uppercase G/H already
+    // fail or delay OpenArchiveW during content probing.
+    if (State.mode_ == 'E' || State.mode_ == 'F' || State.mode_ == 'g')
     {
         HMODULE Module = nullptr;
         GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
@@ -178,15 +184,15 @@ extern "C" __declspec(dllexport) int __stdcall PackFilesW(wchar_t* Archive, wcha
         STARTUPINFOW Startup{}; Startup.cb = sizeof(Startup); PROCESS_INFORMATION Child{};
         if (!CreateProcessW(Helper.c_str(), Command.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &Startup, &Child)) return E_ECREATE;
         CloseHandle(Child.hThread); CloseHandle(Child.hProcess);
-        if (State.mode_ == 'G') { Sleep(200); RaiseException(EXCEPTION_ACCESS_VIOLATION, EXCEPTION_NONCONTINUABLE, 0, nullptr); }
+        if (State.mode_ == 'g') { Sleep(200); RaiseException(EXCEPTION_ACCESS_VIOLATION, EXCEPTION_NONCONTINUABLE, 0, nullptr); }
     }
     // Host-only fault cases occur after the staged archive has been written.
-    if (State.mode_ == 'H' || State.mode_ == 'J') {
+    if (State.mode_ == 'h' || State.mode_ == 'J') {
         const auto Name = L"Local\\hc-wcx-stage-" + std::to_wstring(GetCurrentProcessId());
         const auto Signal = OpenEventW(EVENT_MODIFY_STATE, FALSE, Name.c_str());
         if (Signal) { SetEvent(Signal); CloseHandle(Signal); }
     }
-    if (State.mode_ == 'H') Sleep(INFINITE);
+    if (State.mode_ == 'h') Sleep(INFINITE);
     if (State.mode_ == 'J') RaiseException(EXCEPTION_ACCESS_VIOLATION, EXCEPTION_NONCONTINUABLE, 0, nullptr);
     if (PackingProgress && !PackingProgress(nullptr, 0)) return E_EABORTED;
     return State.mode_ == 'P' ? E_EWRITE : 0;

@@ -17,7 +17,8 @@ using namespace operations;
 namespace {
 class CreateTask final : public IJobTask {
 public:
-    CreateTask(CreateJobRequest Request, JobLanes Sources) : request_(std::move(Request)), sourceLanes_(std::move(Sources)) { if (qEnvironmentVariableIsSet("HC_ARCHIVE_TIMINGS")) elapsed_.start(); }
+    CreateTask(CreateJobRequest Request, JobLanes Sources, std::optional<Password> Secret)
+        : sourceLanes_(std::move(Sources)), request_(std::move(Request)), secret_(std::move(Secret)) { if (qEnvironmentVariableIsSet("HC_ARCHIVE_TIMINGS")) elapsed_.start(); }
     JobStep Advance(JobStepContext Context) override
     {
         const auto StartPhase = phase_;
@@ -81,7 +82,7 @@ public:
         if (phase_ == Phase::Admission) {
             auto Checked = RevalidateCreator(request_.creator_, Context.operation_); if (!Checked.HasValue()) return failed(Checked.Failure());
             PlanRequest Plan{request_.sources_, request_.selection_, request_.value_.sourceRoot_, request_.value_.output_,
-                request_.value_.format_, request_.value_.composition_, request_.completedOutputs_, request_.value_.outputNames_, request_.value_.deleteSources_};
+                request_.value_.FinalExtension(), request_.value_.composition_, request_.completedOutputs_, request_.value_.outputNames_, request_.value_.deleteSources_};
             planner_ = std::make_unique<CreationPlanner>(std::move(Plan), request_.value_.composition_.separateArchives_ && !request_.value_.deleteSources_); phase_ = Phase::Plan;
         }
         if (phase_ == Phase::Initialize && planner_ && group_ == outputs_.size()) phase_ = Phase::Plan;
@@ -151,7 +152,14 @@ public:
             const bool AutoStage = !qEnvironmentVariableIsSet("HC_ARCHIVE_LOCAL_STAGE");
             localBuild_ = Remote && (AutoStage || qEnvironmentVariableIntValue("HC_ARCHIVE_LOCAL_STAGE") == 1)
                 && TempRoot.size() == 3 && TempRoot[1] == ':' && GetDriveTypeW(TempRoot.c_str()) == DRIVE_FIXED;
-            if (localBuild_ && AutoStage) {
+            // Never put a plaintext intermediate on a destination share.
+            const bool PrivateStage = secret_.has_value();
+            if (PrivateStage) {
+                if (TempRoot.size() != 3 || TempRoot[1] != ':' || GetDriveTypeW(TempRoot.c_str()) != DRIVE_FIXED)
+                    return failed({ErrorCategory::Unavailable, "archive-create-staging-directory"});
+                localBuild_ = true;
+            }
+            if (localBuild_ && AutoStage && !PrivateStage) {
                 // Reserve a conservative estimate for the candidate and any staged inputs.
                 auto Available = QStorageInfo(LocalTemp).bytesAvailable() - 16 * 1024 * 1024;
                 for (const auto& Entry : Plan.entries_) {
@@ -161,7 +169,7 @@ public:
                 }
             }
             temp_ = std::make_shared<native::TemporaryDirectory>(localBuild_ ? LocalTemp : DestinationParent, ".hc-archive-");
-            if (localBuild_ && !temp_->IsValid()) {
+            if (localBuild_ && !PrivateStage && !temp_->IsValid()) {
                 localBuild_ = false;
                 temp_ = std::make_shared<native::TemporaryDirectory>(DestinationParent, ".hc-archive-");
             }
@@ -281,7 +289,7 @@ public:
             if (!sevenZip_ && request_.creator_.descriptor_.kind_ == plugins::ArchiveCreatorKind::BuiltinSevenZip)
                 sevenZip_ = plugins::MakeApprovedWcxBackend(request_.creator_.options_);
             auto Settings = request_.value_.settings_;
-            if (auto* Seven = std::get_if<plugins::SevenZipCreateSettings>(&Settings); Seven && (request_.value_.deleteSources_ || expected_.exists_)) Seven->verifyContents_ = true;
+            if (auto* Seven = std::get_if<plugins::SevenZipCreateSettings>(&Settings); Seven && (request_.value_.selfExtracting_ || request_.value_.deleteSources_ || expected_.exists_)) Seven->verifyContents_ = true;
             if (auto* Iso = std::get_if<plugins::IsoCreateSettings>(&Settings); Iso && (request_.value_.deleteSources_ || expected_.exists_)) Iso->verifyContents_ = true;
             // Native separate outputs have disjoint plans. While the encoder
             // owns the current output, discover at most one subsequent output.
@@ -305,7 +313,7 @@ public:
                     } catch (...) { aheadFailure_ = Error{ErrorCategory::Internal, "archive-create-prefetch"}; }
                 });
             }
-            auto Prepared = CreatePreparedArchive(request_.creator_, Settings, request_.value_.format_, Plan, temp_->FilePath("input"), temp_->Path(), Operation, sevenZip_, true);
+            auto Prepared = CreatePreparedArchive(request_.creator_, Settings, request_.value_.format_, Plan, temp_->FilePath("input"), temp_->Path(), Operation, sevenZip_, true, request_.value_.selfExtracting_, secret_ ? &*secret_ : nullptr);
             if (!Prepared.HasValue() && Prepared.Failure().code_ == "archive-create-settings-busy") {
                 auto Step = progress("압축 플러그인 대기");
                 Step.deferFor_ = std::chrono::milliseconds(50);
@@ -386,7 +394,7 @@ public:
     }
     std::vector<Error> Finalize(JobState State) override
     {
-        file_.reset(); planner_.reset();
+        secret_.reset(); file_.reset(); planner_.reset();
         if (copy_) { auto Errors = copy_->Finalize(State); cleanup_.insert(cleanup_.end(), Errors.begin(), Errors.end()); copy_.reset(); }
         if (output_) { auto Aborted = output_->Abort(); if (!Aborted.HasValue()) cleanup_.push_back(Aborted.Failure()); output_.reset(); }
         cleanStage();
@@ -500,7 +508,9 @@ private:
     }
     QElapsedTimer elapsed_;
     std::array<qint64, size_t(Phase::RemoveSources) + 1> phaseNs_{};
-    CreateJobRequest request_; Phase phase_ = Phase::Admission;
+    CreateJobRequest request_;
+    std::optional<Password> secret_;
+    Phase phase_ = Phase::Admission;
     std::unique_ptr<CreationPlanner> planner_; std::vector<OutputPlan> outputs_; size_t group_ = 0, index_ = 0;
     std::shared_ptr<native::TemporaryDirectory> temp_; std::unique_ptr<IJobTask> copy_; bool innerCommitting_ = false;
     std::shared_ptr<plugins::IArchiveBackend> sevenZip_;
@@ -516,12 +526,15 @@ private:
     std::vector<uint64_t> inputBytes_;
 };
 }
-Result<PreparedJob> PrepareCreation(CreateJobRequest Request, OperationContext Context)
+Result<PreparedJob> PrepareCreation(CreateJobRequest Request, OperationContext Context, std::optional<Password> Secret)
 {
     auto Checked = plugins::ValidateArchiveCreateSelection(Request.creator_.descriptor_, Request.value_.creator_.identity_, Request.value_.format_); if (!Checked.HasValue()) return Checked.Failure();
     if (!Request.creator_.available_ || Request.creator_.descriptor_.id_ != Request.value_.creator_.id_) return Error{ErrorCategory::Unavailable, "archive-create-creator-unavailable"};
     if ((!Request.selection_ || !Request.selection_->Count()) && Request.sources_.empty()) return Error{ErrorCategory::InvalidRequest, "archive-create-empty-selection"};
+    const auto Capability = Checked.Value();
     Checked = plugins::ValidateArchiveCreateSelection(Request.value_.creator_, Request.creator_.descriptor_.identity_, Request.value_.format_); if (!Checked.HasValue()) return Checked.Failure();
+    if (Capability != Checked.Value() || Request.creator_.descriptor_.kind_ != Request.value_.creator_.kind_)
+        return Error{ErrorCategory::StaleRevision, "archive-creator-identity-changed"};
     const auto Kind = Request.creator_.descriptor_.kind_;
     if ((Kind == plugins::ArchiveCreatorKind::BuiltinSevenZip && !std::holds_alternative<plugins::SevenZipCreateSettings>(Request.value_.settings_))
         || (Kind == plugins::ArchiveCreatorKind::BuiltinIso && !std::holds_alternative<plugins::IsoCreateSettings>(Request.value_.settings_))
@@ -529,6 +542,29 @@ Result<PreparedJob> PrepareCreation(CreateJobRequest Request, OperationContext C
         return Error{ErrorCategory::InvalidRequest, "archive-create-settings-kind-mismatch"};
     if (const auto* Settings = std::get_if<plugins::SevenZipCreateSettings>(&Request.value_.settings_)) { auto Valid = plugins::ValidateSevenZipSettings(Request.value_.format_, *Settings); if (!Valid.HasValue()) return Valid.Failure(); }
     if (const auto* Settings = std::get_if<plugins::IsoCreateSettings>(&Request.value_.settings_)) { auto Valid = ValidateIsoSettings(*Settings); if (!Valid.HasValue()) return Valid.Failure(); }
+    const auto& R = Request.value_;
+    const auto* Seven = std::get_if<plugins::SevenZipCreateSettings>(&R.settings_);
+    const auto* External = std::get_if<plugins::ExternalArchiveCreateSettings>(&R.settings_);
+    const bool Encrypt = Seven ? Seven->encrypt_ : External && External->encrypt_;
+    if (External && (((Encrypt || R.selfExtracting_) && !Capability.verifiedRepack_)
+        || (External->encryptHeaders_ && (!Encrypt || R.format_ != "7z"))
+        || (External->useWcxPassword_ && (!Capability.verifiedWcxPassword_ || !Encrypt || External->encryptHeaders_ || R.selfExtracting_))))
+        return Error{ErrorCategory::Unsupported, "archive-create-invalid-protection"};
+    if (R.selfExtracting_ && (R.format_ != "7z" || (Seven && !plugins::SupportsSfxMethod(*Seven))))
+        return Error{ErrorCategory::Unsupported, "archive-create-sfx-method"};
+    if (!R.composition_.separateArchives_ && QFileInfo(QString::fromStdString(R.output_.root_)).suffix().compare(
+            QString::fromStdString(R.FinalExtension()), Qt::CaseInsensitive))
+        return Error{ErrorCategory::InvalidRequest, "archive-create-invalid-output-name"};
+    if ((Secret && !Encrypt) || (External && Encrypt && !Secret))
+        return Error{ErrorCategory::InvalidRequest, "archive-create-invalid-protection"};
+    if (Secret) {
+        const auto& Bytes = Secret->Value();
+        auto Text = QString::fromUtf8(Bytes.data(), qsizetype(Bytes.size()));
+        const bool ValidPassword = QByteArrayView(Bytes.data(), qsizetype(Bytes.size())).isValidUtf8()
+            && ValidCreationPassword(Text, R.format_);
+        Text.fill(QChar::Null);
+        if (!ValidPassword) return Error{ErrorCategory::InvalidRequest, "archive-create-invalid-password"};
+    }
     auto Valid = ValidateOutputLocation(Request.value_.output_, Request.sources_); if (!Valid.HasValue()) return Valid.Failure();
     Request.value_.composition_.omitSelectedFolderRoot_ = Request.value_.composition_.OmitSelectedFolderRoot();
     // A retried job has no live lease over previously completed outputs.
@@ -538,7 +574,7 @@ Result<PreparedJob> PrepareCreation(CreateJobRequest Request, OperationContext C
     if (Request.value_.composition_.separateArchives_ && !Request.selection_) {
         std::set<QString> Names;
         for (const auto& Source : Request.sources_) {
-            auto Output = SeparateArchiveOutput(Source.entry_, Request.value_.output_, Request.value_.format_, Request.value_.outputNames_, Names);
+            auto Output = SeparateArchiveOutput(Source.entry_, Request.value_.output_, Request.value_.FinalExtension(), Request.value_.outputNames_, Names);
             if (!Output.HasValue()) return Output.Failure();
             if (Request.value_.deleteSources_ && !Request.completedOutputs_.contains(Serialize(Output.Value()))) Job.resourceLanes_.push_back(FileOperationLane(Output.Value()));
         }
@@ -550,13 +586,13 @@ Result<PreparedJob> PrepareCreation(CreateJobRequest Request, OperationContext C
     if (!Request.selection_) {
         for (const auto& Source : Request.sources_) ReserveSource(Source.entry_.locator_);
     }
-    Job.metadata_.destination_ = Request.value_.output_.root_; Job.metadata_.options_ = Request.value_.format_ + " · " + Request.value_.creator_.displayName_;
+    Job.metadata_.destination_ = Request.value_.output_.root_; Job.metadata_.options_ = R.format_ + (R.selfExtracting_ ? " SFX" : "") + " · " + Request.value_.creator_.displayName_;
     Job.metadata_.source_ = Request.sources_.size() == 1 ? Serialize(Request.sources_.front().entry_.locator_) : Request.value_.sourceRoot_.root_;
     Job.metadata_.kind_ = Request.value_.composition_.separateArchives_ ? JobKind::ArchiveSeparate
         : Request.value_.format_ == "iso" ? JobKind::IsoCreate : JobKind::ArchiveCreate;
     JobLanes Sources;
     if (Request.value_.composition_.separateArchives_ && !Request.value_.deleteSources_) Sources = {Job.resourceLanes_, Job.readLanes_};
-    return PreparedJob{std::move(Job), std::make_unique<CreateTask>(std::move(Request), std::move(Sources))};
+    return PreparedJob{std::move(Job), std::make_unique<CreateTask>(std::move(Request), std::move(Sources), std::move(Secret))};
 }
 CreateJobRequest RetryCreation(CreateJobRequest Request, const JobResult& Result)
 {

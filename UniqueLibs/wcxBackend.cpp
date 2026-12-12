@@ -138,7 +138,7 @@ namespace hc::plugins
             int (__stdcall* isoUpdate_)(wchar_t*, wchar_t*, wchar_t*, wchar_t*) = nullptr;
             int (__stdcall* remove_)(wchar_t*, wchar_t*) = nullptr;
             int background_ = 0, caps_ = 0;
-            bool rebuildEncrypted_ = false, missingEncryptionMetadata_ = false;
+            bool rebuildEncrypted_ = false, missingEncryptionMetadata_ = false, cryptCallback_ = false;
             ~Module() { std::lock_guard Lock(WcxCallMutex()); if (module_) FreeLibrary(module_); }
             Result<Unit> Load(const std::string& Path, bool Background)
             {
@@ -166,6 +166,7 @@ namespace hc::plugins
                 background_ = Flags ? Flags() : 0; caps_ = Caps ? Caps() : 0;
                 const auto CryptWide = reinterpret_cast<void(__stdcall*)(tPkCryptProcW, int, int)>(GetProcAddress(module_, "PkSetCryptCallbackW"));
                 const auto CryptAnsi = reinterpret_cast<void(__stdcall*)(tPkCryptProc, int, int)>(GetProcAddress(module_, "PkSetCryptCallback"));
+                cryptCallback_ = CryptWide || CryptAnsi;
                 if (CryptWide) CryptWide(&CryptW, 1, 0);
                 else if (CryptAnsi) CryptAnsi(&CryptA, 1, 0);
                 if (!open_ || !header_ || !process_ || !close_ || !progress_ || !volume_ || (Background && !(background_ & BACKGROUND_UNPACK)))
@@ -354,7 +355,10 @@ namespace hc::plugins
                 } else if (!Plugin->pack_ || !Plugin->remove_ || (Plugin->caps_ & (PK_CAPS_MODIFY | PK_CAPS_DELETE)) != (PK_CAPS_MODIFY | PK_CAPS_DELETE))
                     return Error{ErrorCategory::Unsupported, "wcx-background-mutation-required", {"wcx"}};
                 if (background_ && !(Plugin->background_ & BACKGROUND_PACK)) return Error{ErrorCategory::Unsupported, "wcx-background-mutation-required", {"wcx"}};
-                if (Request.encrypt_ && !Request.add_.empty() && !(Plugin->caps_ & PK_CAPS_ENCRYPT))
+                // Some packers advertise encryption but only open their own modal
+                // dialog. Never invoke those during a creation capability probe.
+                if (Request.encrypt_ && !Request.add_.empty()
+                    && (!(Plugin->caps_ & PK_CAPS_ENCRYPT) || (Request.createNew_ && !Plugin->cryptCallback_)))
                     return Error{ErrorCategory::Unsupported, "wcx-encrypted-write-unsupported", {"wcx"}};
                 const auto Multi = [](const std::vector<std::string>& Names) -> Result<std::wstring> {
                     std::wstring Out;
@@ -385,6 +389,8 @@ namespace hc::plugins
                 State.attempts_ = 0;
                 if (const auto Stop = Context.Check({"wcx"})) return *Stop;
                 if (!Combined && !Request.add_.empty()) { auto Checked = Check(Plugin->pack_(Archive.data(), nullptr, Input.data(), Added.Value().data(), PK_PACK_SAVE_PATHS | (Request.encrypt_ ? PK_PACK_ENCRYPT : 0)), State); if (!Checked.HasValue()) return Checked; }
+                if (Request.createNew_ && Request.encrypt_ && !State.attempts_)
+                    return Error{ErrorCategory::Unsupported, "wcx-encrypted-write-unsupported", {"wcx"}};
                 if (std::uint64_t(QFileInfo(QString::fromStdString(Request.archive_)).size()) > Request.maxOutputBytes_) return Error{ErrorCategory::BudgetExceeded, "archive-output-budget", {"wcx"}};
                 return Check(0, State);
             }

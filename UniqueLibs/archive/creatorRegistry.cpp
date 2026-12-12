@@ -11,6 +11,7 @@
 #include "pluginHost/hostedDataProviders.hpp"
 #include "pluginHost/pluginApplicationRule.hpp"
 #include "commonLibs/storage/materializedContent.hpp"
+#include "externalLibs/TotalCommander/wcxhead.h"
 
 namespace hc::archive {
 using namespace storage;
@@ -33,7 +34,7 @@ Result<Unit> CompareFile(const QString& Left, const QString& Right, OperationCon
     return Unit{};
 }
 Result<Unit> VerifyWcx(const std::shared_ptr<IArchiveBackend>& Backend, const QString& Archive, const OutputPlan& Plan,
-    const QString& Input, const QString& Temporary, OperationContext Context)
+    const QString& Input, const QString& Temporary, OperationContext Context, bool RequireEncrypted = false)
 {
     std::map<QString, const PlannedEntry*> Expected;
     for (const auto& Entry : Plan.entries_) Expected.emplace(Entry.member_, &Entry);
@@ -56,6 +57,8 @@ Result<Unit> VerifyWcx(const std::shared_ptr<IArchiveBackend>& Backend, const QS
     }
     for (size_t I = 0; I < Headers.size(); ++I) {
         const auto& Header = Headers[I];
+        if (RequireEncrypted && !Header.directory_ && Header.size_ && !Header.encrypted_)
+            return Failure("archive-create-security-verification");
         auto Name = QString::fromStdString(Header.name_); Name.replace('\\', '/'); if (Name.endsWith('/')) Name.chop(1);
         const auto Found = Expected.find(Name); if (Found == Expected.end() || Found->second->source_.entry_.directory_ != Header.directory_) return Failure("archive-create-verification-path");
         if (!Header.directory_ && Session) {
@@ -119,6 +122,76 @@ Result<Unit> VerifyDopus(std::shared_ptr<PluginProcess> Process, const QString& 
     return Expected.empty() ? Result<Unit>(Unit{}) : Result<Unit>(Failure("archive-create-verification-missing-entry"));
 }
 }
+bool ValidCreationPassword(QStringView Text, std::string_view Format)
+{
+    if (Text.isEmpty() || Text.size() > 4096 || Text.contains(QChar::Null) || !Text.isValidUtf16()) return false;
+    return Format == "7z" || (Format == "zip" && Text.size() <= 99
+        && std::ranges::all_of(Text, [](QChar C) { return C.unicode() >= 32 && C.unicode() <= 126; }));
+}
+
+namespace {
+void BindPassword(OperationContext& Context, const QString& Target, const Password& Secret)
+{
+    // This context is local to a synchronous output call. Session clients
+    // prefer interactionStart over passwordPrompt, including on queued jobs.
+    Context.interactionStart_ = {};
+    Context.interactionPrompt_ = {};
+    Context.passwordPrompt_ = [Target, &Secret](const std::string& Subject, unsigned Attempt, const OperationContext& C) -> Result<Password> {
+        if (const auto Stop = C.Check({"archive-create"})) return *Stop;
+        if (Attempt != 1 || QDir::fromNativeSeparators(QString::fromStdString(Subject)) != QDir::fromNativeSeparators(Target))
+            return Error{ErrorCategory::AccessDenied, "archive-create-security-verification"};
+        return Password(Secret.Value());
+    };
+}
+
+Result<Unit> VerifyStandard(const QString& Target, const std::string& Format, const OutputPlan& Plan,
+    const QString& Input, const QString& Temporary, OperationContext Context, const Password* Secret = nullptr)
+{
+    QFile File(Target);
+    if (QFileInfo(Target).isSymLink() || !File.open(QIODevice::ReadOnly)
+        || (Format == "7z" ? File.read(6) != QByteArray::fromHex("377abcaf271c")
+            : Format != "zip" || File.read(4) != QByteArray::fromHex("504b0304")))
+        return Failure("archive-create-security-verification");
+    Context.interactionStart_ = {};
+    Context.interactionPrompt_ = {};
+    Context.passwordPrompt_ = {};
+    if (Secret) BindPassword(Context, Target, *Secret);
+    // Always use a fresh, independent decoder. A successful plugin read alone
+    // does not establish that the advertised format or encryption is real.
+    return VerifyWcx(MakeApprovedWcxBackend(BuiltinSevenZipOptions()), Target, Plan, Input, Temporary, Context, Secret != nullptr);
+}
+
+Result<PreparedArchiveOutput> MakeSfx(const PreparedArchiveOutput& Payload, const QString& Temporary, OperationContext Context)
+{
+    QFile Module(":/hc/archive/7z.sfx");
+    if (!Module.open(QIODevice::ReadOnly)) return Failure("archive-create-sfx-module");
+    const auto Prefix = Module.readAll();
+    if (hc::crypto::Sha256::Hash(Prefix).toHex() != HC_SFX_SHA256) return Failure("archive-create-sfx-module");
+    QFile Source(Payload.path_), Output(QDir(Temporary).filePath("archive.exe"));
+    if (!Source.open(QIODevice::ReadOnly) || Source.peek(6) != QByteArray::fromHex("377abcaf271c")
+        || !Output.open(QIODevice::ReadWrite | QIODevice::NewOnly) || Output.write(Prefix) != Prefix.size())
+        return Failure("archive-create-sfx-write");
+    hc::crypto::Sha256 Written, Checked;
+    const auto Size = Source.size();
+    if (Size < 32 || Size > std::numeric_limits<qint64>::max() - Prefix.size()) return Failure("archive-create-sfx-write");
+    while (!Source.atEnd()) {
+        if (const auto Stop = Context.Check({"archive-create"})) return *Stop;
+        const auto Chunk = Source.read(1024 * 1024);
+        if (Chunk.isEmpty() || Output.write(Chunk) != Chunk.size()) return Failure("archive-create-sfx-write");
+        Written.AddData(Chunk);
+    }
+    if (!Output.flush() || Output.size() != Prefix.size() + Size || !Output.seek(0) || Output.read(Prefix.size()) != Prefix)
+        return Failure("archive-create-sfx-write");
+    while (!Output.atEnd()) {
+        if (const auto Stop = Context.Check({"archive-create"})) return *Stop;
+        const auto Chunk = Output.read(1024 * 1024);
+        if (Chunk.isEmpty()) return Failure("archive-create-sfx-write");
+        Checked.AddData(Chunk);
+    }
+    if (Checked.Result() != Written.Result()) return Failure("archive-create-sfx-write");
+    return PreparedArchiveOutput{Output.fileName(), Payload.lifetime_};
+}
+}
 QByteArray CreatorManifestIdentity(const PluginManifest& Manifest)
 { return hc::crypto::Sha256::Hash(EncodeManifest(Manifest)).toHex(); }
 CreatorRuntime ExternalCreator(const QJsonObject& Record, PluginFormat Format, const QString& SettingsDirectory)
@@ -136,9 +209,14 @@ CreatorRuntime ExternalCreator(const QJsonObject& Record, PluginFormat Format, c
     Descriptor.kind_ = Format == PluginFormat::Wcx ? ArchiveCreatorKind::Wcx : ArchiveCreatorKind::DopusVfs;
     Descriptor.identity_ = {Reviewed.Value().sha256_, Reviewed.Value()};
     const auto Evidence = Record["archiveCreation"].toObject();
-    if (Evidence["version"] == 1 && Evidence["identity"].toString().toLatin1() == CreatorManifestIdentity(Reviewed.Value())) {
+    if ((Evidence["version"] == 1 || Evidence["version"] == 2) && Evidence["identity"].toString().toLatin1() == CreatorManifestIdentity(Reviewed.Value())) {
         Descriptor.configuration_ = Evidence["configure"].toBool() && Reviewed.Value().permissions_.contains(Permission::UserInterface) ? ArchiveConfigurationKind::PluginDialog : ArchiveConfigurationKind::None;
-        for (const auto Value : Evidence["formats"].toArray()) { const auto Name = Value.toString().toStdString(); Descriptor.formats_.push_back({Name, Name, ArchiveSettingsKind::External, ArchiveCreationEvidence::VerifiedPackage}); }
+        for (const auto Value : Evidence["formats"].toArray()) {
+            const auto Name = Value.toString().toStdString();
+            const bool Standard = Evidence["version"] == 2 && Evidence["repack"].toArray().contains(Value);
+            Descriptor.formats_.push_back({Name, Name, ArchiveSettingsKind::External, ArchiveCreationEvidence::VerifiedPackage,
+                0, Standard, Standard && Evidence["wcxPassword"].toArray().contains(Value)});
+        }
     }
     const auto Rule = PluginApplicationRule::Parse(Record["application"]);
     Out.available_ = Record["hostEnabled"].toBool(hc::defaults::DefaultValue("pluginRecord/hostEnabled").toBool()) && Rule.HasValue() && Rule.Value().Enabled() && ValidateArchiveCreator(Descriptor).HasValue();
@@ -178,7 +256,7 @@ Result<Unit> RevalidateCreator(const CreatorRuntime& Creator, OperationContext C
     if (Identity != Creator.descriptor_.identity_) return Error{ErrorCategory::StaleRevision, "archive-creator-identity-changed", {"archive-create"}};
     return Unit{};
 }
-Result<PreparedArchiveOutput> CreatePreparedArchive(const CreatorRuntime& Creator, const ArchiveCreateSettings& Settings,
+static Result<PreparedArchiveOutput> CreatePayload(const CreatorRuntime& Creator, const ArchiveCreateSettings& Settings,
     std::string Format, const OutputPlan& Plan, const QString& Input, const QString& Temporary, OperationContext Context, std::shared_ptr<IArchiveBackend> Backend, bool TrySettings)
 {
     auto SettingsLease = AcquireCreatorSettings(Creator, Context, TrySettings); if (!SettingsLease.HasValue()) return SettingsLease.Failure();
@@ -214,7 +292,10 @@ Result<PreparedArchiveOutput> CreatePreparedArchive(const CreatorRuntime& Creato
             for (const auto& Path : Plan.inputPaths_) Update.sourcePaths_.push_back(Path.toStdString());
             const auto& Value = std::get<SevenZipCreateSettings>(Settings); Update.encrypt_ = Value.encrypt_;
             Update.creation_ = ArchiveCreationOptions{Value.level_, Value.solid_ != ArchiveSolidMode::Off, Value};
-        } else Update.createNew_ = true;
+        } else {
+            Update.createNew_ = true;
+            Update.encrypt_ = std::get<ExternalArchiveCreateSettings>(Settings).useWcxPassword_;
+        }
         if (Creator.descriptor_.kind_ == ArchiveCreatorKind::BuiltinSevenZip && !Update.encrypt_
             && Creator.options_.approval_.granted_.contains(Permission::WriteContent)
             && Creator.options_.manifestPath_ == BuiltinSevenZipOptions().manifestPath_) {
@@ -242,6 +323,63 @@ Result<PreparedArchiveOutput> CreatePreparedArchive(const CreatorRuntime& Creato
         if (Creator.descriptor_.kind_ == ArchiveCreatorKind::Wcx) { auto Verified = VerifyWcx(Backend, Target, Plan, Plan.inputDirectory_.isEmpty() ? Input : Plan.inputDirectory_, Temporary, Context); if (!Verified.HasValue()) return Verified.Failure(); }
     }
     return PreparedArchiveOutput{Target, {}};
+}
+Result<PreparedArchiveOutput> CreatePreparedArchive(const CreatorRuntime& Creator, const ArchiveCreateSettings& Settings,
+    std::string Format, const OutputPlan& Plan, const QString& Input, const QString& Temporary, OperationContext Context,
+    std::shared_ptr<IArchiveBackend> Backend, bool TrySettings, bool SelfExtracting, const Password* Secret)
+{
+    const auto* External = std::get_if<ExternalArchiveCreateSettings>(&Settings);
+    const auto* Seven = std::get_if<SevenZipCreateSettings>(&Settings);
+    const bool Direct = External && External->useWcxPassword_;
+    const bool Encrypt = Seven ? Seven->encrypt_ : External && External->encrypt_;
+    if (SelfExtracting && (Format != "7z" || (Seven && !SupportsSfxMethod(*Seven))))
+        return Failure("archive-create-sfx-method");
+    if (External && (Encrypt || SelfExtracting || Direct || External->encryptHeaders_)) {
+        const auto& Formats = Creator.descriptor_.formats_;
+        const auto It = std::ranges::find(Formats, Format, &ArchiveCreateCapabilities::format_);
+        if (It == Formats.end() || !It->verifiedRepack_ || (Encrypt && !Secret)
+            || (External->encryptHeaders_ && (!Encrypt || Format != "7z"))
+            || (Direct && (!It->verifiedWcxPassword_ || !Encrypt || External->encryptHeaders_ || SelfExtracting
+                || Creator.descriptor_.kind_ != ArchiveCreatorKind::Wcx
+                || !Creator.options_.approval_.granted_.contains(Permission::UserInterface))))
+            return Failure("archive-create-invalid-protection");
+        Context.interactionStart_ = {}; Context.interactionPrompt_ = {}; Context.passwordPrompt_ = {};
+    }
+    if (Encrypt && (Direct || !(Format == "7z" && (Seven ? Seven->encryptHeaders_ : External->encryptHeaders_)))
+        && std::ranges::none_of(Plan.entries_, [](const PlannedEntry& Entry) {
+            return !Entry.source_.entry_.directory_ && Entry.source_.entry_.size_ > 0;
+        })) return Failure("archive-create-security-verification");
+    const auto Target = QDir(Temporary).filePath("archive." + QString::fromStdString(Format));
+    if (Secret && Encrypt && (Seven || Direct)) BindPassword(Context, Target, *Secret);
+    auto Payload = CreatePayload(Creator, Settings, Format, Plan, Input, Temporary, Context, std::move(Backend), TrySettings);
+    if (!Payload.HasValue()) return Payload.Failure();
+    if (External && (Encrypt || SelfExtracting)) {
+        const auto Root = Plan.inputDirectory_.isEmpty() ? Input : Plan.inputDirectory_;
+        auto Verified = VerifyStandard(Target, Format, Plan, Root, Temporary, Context, Direct ? Secret : nullptr);
+        if (!Verified.HasValue()) return Verified.Failure();
+        if (Direct) return Payload;
+        // Encode the exact inputs just compared against the plugin output.
+        // This avoids another plaintext extraction tree and never embeds
+        // an untrusted plugin's executable prefix or unsupported filters.
+        SevenZipCreateSettings Options;
+        Options.encrypt_ = Encrypt;
+        Options.encryptHeaders_ = External->encryptHeaders_;
+        if (Format == "zip") Options.solid_ = ArchiveSolidMode::Off;
+        const auto Protected = QDir(Temporary).filePath("final." + QString::fromStdString(Format));
+        ArchiveUpdate Update;
+        Update.archive_ = Protected.toStdString();
+        Update.inputDirectory_ = Root.toStdString();
+        Update.creation_ = ArchiveCreationOptions{Options.level_, Format == "7z", Options};
+        Update.encrypt_ = Encrypt;
+        for (const auto& Entry : Plan.entries_)
+            Update.add_.push_back(Entry.member_.toStdString() + (Entry.source_.entry_.directory_ ? "/" : ""));
+        if (Encrypt) BindPassword(Context, Protected, *Secret);
+        auto Saved = MakeApprovedWcxBackend(BuiltinSevenZipOptions())->Update(std::move(Update), Context);
+        if (!Saved.HasValue()) return Saved.Failure();
+        Payload.Value().path_ = Protected;
+    }
+    if (SelfExtracting) return MakeSfx(Payload.Value(), Temporary, Context);
+    return Payload;
 }
 Result<std::shared_ptr<void>> AcquireCreatorSettings(const CreatorRuntime& Creator, OperationContext Context, bool TryOnly)
 {
@@ -274,15 +412,47 @@ Result<QJsonObject> VerifyCreationFormats(CreatorRuntime Creator, const QStringL
     for (const auto& Name : {QString("first.txt"), QString("폴더/한글.txt")}) { QFile File(Temporary.filePath("input/" + Name)); if (!File.open(QIODevice::WriteOnly | QIODevice::NewOnly) || File.write(Bytes) != Bytes.size()) return Failure("archive-create-probe-input"); }
     OutputPlan Plan;
     for (const auto& Name : {QString("first.txt"), QString("폴더"), QString("폴더/empty"), QString("폴더/한글.txt")}) { EntrySnapshot Entry; Entry.name_ = Name.toStdString(); Entry.directory_ = !Name.endsWith(".txt"); Entry.size_ = Entry.directory_ ? 0 : Bytes.size(); Plan.entries_.push_back({{Entry, {}, {}}, Name}); }
-    QJsonArray Verified; std::optional<Error> FirstFailure;
+    QJsonArray Verified, Repack, WcxPassword;
+    std::optional<Error> FirstFailure;
     for (const auto& Format : Formats) {
         if (!IsSafeArchiveName(Format) || Format.contains('.') || Format != Format.toLower()) return Error{ErrorCategory::InvalidRequest, "archive-create-probe-format"};
         QTemporaryDir Output(Temporary.filePath("format-XXXXXX")); if (!Output.isValid()) return Failure("archive-create-probe-output");
         auto Prepared = CreatePreparedArchive(Creator, ExternalArchiveCreateSettings{}, Format.toStdString(), Plan, Temporary.filePath("input"), Output.path(), Context);
-        if (Prepared.HasValue()) Verified.append(Format); else { if (Prepared.Failure().category_ == ErrorCategory::Cancelled) return Prepared.Failure(); if (!FirstFailure) FirstFailure = Prepared.Failure(); }
+        if (!Prepared.HasValue()) {
+            if (Prepared.Failure().category_ == ErrorCategory::Cancelled) return Prepared.Failure();
+            if (!FirstFailure) FirstFailure = Prepared.Failure();
+            continue;
+        }
+        Verified.append(Format);
+        if (Format != "7z" && Format != "zip") continue;
+        const auto Input = Temporary.filePath("input");
+        const auto Name = Format.toStdString();
+        if (!VerifyStandard(Prepared.Value().path_, Name, Plan, Input, Output.path(), Context).HasValue()) continue;
+
+        // Probe the same verified re-encoding path used at run time, including
+        // the embedded module for 7z. Passwords are per-probe and never saved.
+        const Password Test(QUuid::createUuid().toString(QUuid::Id128).toStdString());
+        auto Candidate = Creator;
+        Candidate.descriptor_.formats_ = {{Name, Name, ArchiveSettingsKind::External, ArchiveCreationEvidence::VerifiedPackage, 0, true}};
+        QTemporaryDir Wrapped(Temporary.filePath("protected-XXXXXX"));
+        if (!Wrapped.isValid()) return Failure("archive-create-probe-output");
+        auto Secured = CreatePreparedArchive(Candidate, ExternalArchiveCreateSettings{true, Format == "7z"},
+            Name, Plan, Input, Wrapped.path(), Context, {}, false, Format == "7z", &Test);
+        if (!Secured.HasValue()) continue;
+        Repack.append(Format);
+        if (Creator.descriptor_.kind_ != ArchiveCreatorKind::Wcx || !(Probe.Value()["caps"].toInt() & PK_CAPS_ENCRYPT)
+            || !Creator.options_.approval_.granted_.contains(Permission::UserInterface)) continue;
+        QTemporaryDir Native(Temporary.filePath("wcx-XXXXXX"));
+        if (!Native.isValid()) return Failure("archive-create-probe-output");
+        Candidate.descriptor_.formats_.front().verifiedWcxPassword_ = true;
+        auto Encrypted = CreatePreparedArchive(Candidate, ExternalArchiveCreateSettings{true, false, true},
+            Name, Plan, Input, Native.path(), Context, {}, false, false, &Test);
+        if (Encrypted.HasValue()) WcxPassword.append(Format);
     }
+    if (const auto Stop = Context.Check({"archive-create"})) return *Stop;
     if (Verified.isEmpty()) return FirstFailure ? *FirstFailure : Error{ErrorCategory::Unsupported, "archive-create-no-verified-formats"};
-    return QJsonObject{{"version", 1}, {"identity", QString::fromLatin1(CreatorManifestIdentity(Creator.options_.approval_.reviewed_))},
+    return QJsonObject{{"version", 2}, {"repack", Repack}, {"wcxPassword", WcxPassword},
+        {"identity", QString::fromLatin1(CreatorManifestIdentity(Creator.options_.approval_.reviewed_))},
         {"configure", Probe.Value()["configure"].toBool()}, {"formats", Verified}};
 }
 }

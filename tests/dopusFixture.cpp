@@ -20,7 +20,13 @@ namespace
     bool Fail(const wchar_t* Path) { if (wcsstr(Path, L"hang")) Sleep(INFINITE); if (wcsstr(Path, L"crash")) RaiseException(0xc0000005, 0, 0, nullptr); return false; }
     Instance& State(HANDLE Handle) { Require(Initialized && Handle); return *static_cast<Instance*>(Handle); }
     BOOL Result(HANDLE Handle, BOOL Good) { State(Handle).error_ = Good ? 0 : GetLastError(); return Good; }
-    bool ArchivePath(const std::wstring& Path) { return Path.ends_with(L".hcvfs"); }
+    bool StandardArchiveFixture()
+    {
+        wchar_t Binary[1024]{};
+        GetModuleFileNameW(Module, Binary, 1024);
+        return std::filesystem::path(Binary).filename() == L"archive-standard.dll";
+    }
+    bool ArchivePath(const std::wstring& Path) { return Path.ends_with(L".hcvfs") || (StandardArchiveFixture() && Path.ends_with(L".7z")); }
     std::filesystem::path ContentRoot(const std::wstring& Path)
     {
         wchar_t Binary[1024]{}; GetModuleFileNameW(Module, Binary, 1024); if (!wcsstr(Binary, L"content")) return {};
@@ -51,7 +57,12 @@ namespace
     }
     std::wstring Mapped(HANDLE Handle, const wchar_t* Path)
     {
-        const std::wstring Value(Path); const auto End = Value.find(L".hcvfs"); const auto Content = ContentRoot(Value);
+        std::wstring Value(Path);
+        if (StandardArchiveFixture()) {
+            const auto Pos = Value.rfind(L".7z");
+            if (Pos != Value.npos) Value.insert(Pos + 3, L".hcvfs");
+        }
+        const auto End = Value.find(L".hcvfs"); const auto Content = ContentRoot(Value);
         if (End == std::wstring::npos && Content.empty()) return Value;
         const auto Root = Content.empty() ? Value.substr(0, End + 6) : Content.wstring(); if (!std::filesystem::is_regular_file(Root)) return Value;
         auto& Cache = State(Handle).cache_;
@@ -234,7 +245,7 @@ API BOOL HC_DocumentCommand(HWND Window, const char* Request, UINT Length, char*
 API BOOL VFS_IdentifyW(VfsInfo<wchar_t>* Info)
 {
     Require(Initialized && Info->size_ == sizeof(*Info));
-    wcscpy_s(Info->name_, Info->nameCapacity_, L"HC DOpus fixture"); wcscpy_s(Info->extensions_, Info->extensionsCapacity_, L".hcvfs");
+    wcscpy_s(Info->name_, Info->nameCapacity_, L"HC DOpus fixture"); wcscpy_s(Info->extensions_, Info->extensionsCapacity_, StandardArchiveFixture() ? L".7z" : L".hcvfs");
     Info->id_ = {0x11223344, 0x5566, 0x7788, {1,2,3,4,5,6,7,8}};
     wchar_t Path[1024]{}; GetModuleFileNameW(Module, Path, 1024);
     Info->flags_ = wcsstr(Path, L"multi") ? 5 : 1;
@@ -249,12 +260,16 @@ API HWND VFS_Configure(HWND Owner, HWND Notify, DWORD Data)
     Require(Window); SetTimer(Window, 1, 650, nullptr); PostMessageW(Notify, WM_APP + 0xfff, Data, 0); return Window;
 }
 API HANDLE VFS_Create(GUID*, HWND) { Require(Initialized); ++Instances; return new Instance; }
-API BOOL VFS_QueryPathW(wchar_t* Extension, BOOL Prefix, GUID* Id) { if (Prefix || wcscmp(Extension, L".hcvfs")) return FALSE; *Id = {0x12345678, 0, 0, {}}; return TRUE; }
+API BOOL VFS_QueryPathW(wchar_t* Extension, BOOL Prefix, GUID* Id) { if (Prefix || wcscmp(Extension, StandardArchiveFixture() ? L".7z" : L".hcvfs")) return FALSE; *Id = {0x12345678, 0, 0, {}}; return TRUE; }
 API BOOL VFS_PropGetW(HANDLE Handle, int Property, void* Out, void*, void*, void*)
 {
     State(Handle); if (Property != VfsBatchProperty) return FALSE;
     wchar_t Path[1024]{}; GetModuleFileNameW(Module, Path, 1024);
-    *static_cast<DWORD*>(Out) = wcsstr(Path, L"batch") || wcsstr(Path, L"archive") ? 2 : 0; return TRUE;
+    // Only the fixture filename selects batch mode. The test runner's
+    // temporary parent directory can itself contain "archive".
+    const auto Name = std::filesystem::path(Path).filename().wstring();
+    *static_cast<DWORD*>(Out) = Name.find(L"batch") != Name.npos || Name.find(L"archive") != Name.npos ? 2 : 0;
+    return TRUE;
 }
 API UINT VFS_BatchOperationW(HANDLE Handle, void*, wchar_t* Path, VfsBatchData* Data)
 {
@@ -262,7 +277,15 @@ API UINT VFS_BatchOperationW(HANDLE Handle, void*, wchar_t* Path, VfsBatchData* 
     if (Data->operation_ == 1 && ArchivePath(Path)) {
         std::vector<std::filesystem::path> Sources; const auto* Name = Data->files_;
         for (int I = 0; I < Data->count_; ++I) { Sources.emplace_back(Name); Data->results_[I] = 0; Name += wcslen(Name) + 1; }
-        StoreArchive(Path, Sources); return 4;
+        if (StandardArchiveFixture()) {
+            // Deliberately separate what the VFS claims from the real bytes on
+            // disk. The independent reader must catch a stale canned payload.
+            StoreArchive(std::wstring(Path) + L".hcvfs", Sources);
+            wchar_t Binary[1024]{};
+            GetModuleFileNameW(Module, Binary, 1024);
+            Require(CopyFileW((std::wstring(Binary) + L".7z").c_str(), Path, FALSE));
+        } else StoreArchive(Path, Sources);
+        return 4;
     }
     const auto* File = Data->files_;
     for (int Index = 0; Index < Data->count_; ++Index)

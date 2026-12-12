@@ -156,12 +156,10 @@ bool EditBuiltinCreationSettings(QWidget* Parent, const std::string& Format, Arc
         auto* Solid = new QComboBox(Content); Solid->setObjectName("hc.archive.settings.solid"); Solid->addItems({QObject::tr("사용 안 함"), QObject::tr("전체"), QObject::tr("블록 크기 지정")}); Solid->setCurrentIndex(Format == "7z" ? int(S->solid_) : 0); Solid->setEnabled(Format == "7z"); Form->addRow(QObject::tr("솔리드 압축(&S)"), Solid);
         auto* Block = new QComboBox(Content); Block->setObjectName("hc.archive.settings.solidBlock"); for (uint64_t Size : {2ull << 20, 64ull << 20, 512ull << 20, 1ull << 30, 2ull << 30, 4ull << 30, 8ull << 30, 16ull << 30, 64ull << 30}) Block->addItem(Bytes(Size), QVariant::fromValue<qulonglong>(Size)); Form->addRow(QObject::tr("솔리드 블록 크기"), Block);
         if (S->solidBlockBytes_) { const auto At = Block->findData(QVariant::fromValue<qulonglong>(*S->solidBlockBytes_)); if (At >= 0) Block->setCurrentIndex(At); }
-        auto* Encrypt = new QCheckBox(QObject::tr("AES-256 암호화(&E)"), Content); Encrypt->setObjectName("hc.archive.settings.encrypt"); Encrypt->setChecked(S->encrypt_); Form->addRow(Encrypt);
         auto* Verify = new QCheckBox(QObject::tr("새 압축 파일의 본문을 다시 풀어 원본과 대조"), Content);
         Verify->setChecked(S->verifyContents_);
         Verify->setToolTip(QObject::tr("원본 삭제, 기존 파일 교체, 암호화 시에는 항상 대조합니다."));
         Form->addRow(Verify);
-        auto* Header = new QCheckBox(QObject::tr("파일 이름도 암호화(&H)"), Content); Header->setObjectName("hc.archive.settings.encryptHeaders"); Header->setChecked(S->encryptHeaders_); Header->setVisible(Format == "7z"); Form->addRow(Header);
         const auto Refresh = [=] {
             SevenZipCreateSettings Current; Current.level_ = Level->currentData().toUInt(); Current.method_ = SevenZipMethod(Method->currentData().toInt()); const auto Codec = EffectiveSevenZipMethod(Format, Current);
             Dictionary->clear(); Dictionary->addItem(QObject::tr("자동"), QVariant::fromValue<qulonglong>(0));
@@ -175,19 +173,19 @@ bool EditBuiltinCreationSettings(QWidget* Parent, const std::string& Format, Arc
             WordLabel->setText(Codec == SevenZipMethod::Ppmd ? QObject::tr("모델 차수(&W)") : QObject::tr("워드 크기(&W)"));
             const auto MaxWord = Codec == SevenZipMethod::Ppmd ? (Format == "zip" ? 16 : 32) : Codec == SevenZipMethod::Deflate ? 258 : Codec == SevenZipMethod::Deflate64 ? 257 : Codec == SevenZipMethod::Lzma || Codec == SevenZipMethod::Lzma2 ? 273 : 0;
             Word->setRange(0, MaxWord); Word->setValue(0); Word->setEnabled(MaxWord > 0); Threads->setRange(0, int(SevenZipThreadLimit(Format, Codec))); Threads->setValue(0);
-            Method->setEnabled(Current.level_ != 0); Block->setEnabled(Format == "7z" && Solid->currentIndex() == 2); Header->setEnabled(Encrypt->isChecked());
+            Method->setEnabled(Current.level_ != 0); Block->setEnabled(Format == "7z" && Solid->currentIndex() == 2);
         };
         Refresh(); if (S->dictionaryBytes_) { auto At = Dictionary->findData(QVariant::fromValue<qulonglong>(*S->dictionaryBytes_)); if (At < 0) { Dictionary->addItem(Bytes(*S->dictionaryBytes_), QVariant::fromValue<qulonglong>(*S->dictionaryBytes_)); At = Dictionary->count() - 1; } Dictionary->setCurrentIndex(At); }
         Word->setValue(int(S->wordSize_.value_or(0))); Threads->setValue(int(S->threads_.value_or(0)));
         QObject::connect(Level, &QComboBox::currentIndexChanged, &Dialog, Refresh); QObject::connect(Method, &QComboBox::currentIndexChanged, &Dialog, Refresh);
-        QObject::connect(Solid, &QComboBox::currentIndexChanged, &Dialog, [=] { Block->setEnabled(Format == "7z" && Solid->currentIndex() == 2); }); QObject::connect(Encrypt, &QCheckBox::toggled, Header, &QWidget::setEnabled);
-        QObject::connect(Buttons, &QDialogButtonBox::accepted, &Dialog, [&, S, Level, Method, Dictionary, Word, Threads, Solid, Block, Encrypt, Header, Verify] {
+        QObject::connect(Solid, &QComboBox::currentIndexChanged, &Dialog, [=] { Block->setEnabled(Format == "7z" && Solid->currentIndex() == 2); });
+        QObject::connect(Buttons, &QDialogButtonBox::accepted, &Dialog, [&, S, Level, Method, Dictionary, Word, Threads, Solid, Block, Verify] {
             S->level_ = Level->currentData().toUInt(); S->method_ = SevenZipMethod(Method->currentData().toInt()); const auto Codec = EffectiveSevenZipMethod(Format, *S);
             S->dictionaryBytes_.reset(); if (Codec != SevenZipMethod::Copy && Dictionary->currentData().toULongLong()) S->dictionaryBytes_ = Dictionary->currentData().toULongLong();
             S->wordSize_ = Word->isEnabled() && Word->value() ? std::optional<unsigned>(unsigned(Word->value())) : std::nullopt; S->threads_ = Threads->value() ? std::optional<unsigned>(unsigned(Threads->value())) : std::nullopt;
             S->solid_ = ArchiveSolidMode(Solid->currentIndex()); S->solidBlockBytes_ = S->solid_ == ArchiveSolidMode::BlockSize ? std::optional<uint64_t>(Block->currentData().toULongLong()) : std::nullopt;
             S->verifyContents_ = Verify->isChecked();
-            S->encrypt_ = Encrypt->isChecked(); S->encryptHeaders_ = Format == "7z" && Header->isChecked(); auto Checked = ValidateSevenZipSettings(Format, *S);
+            auto Checked = ValidateSevenZipSettings(Format, *S);
             if (!Checked.HasValue()) { ErrorLabel->SetText(QObject::tr("알고리즘에 맞는 사전 크기·워드 크기·스레드를 확인하십시오.")); return; } Dialog.accept();
         });
     } else if (auto* S = std::get_if<IsoCreateSettings>(&Draft)) {

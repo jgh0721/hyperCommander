@@ -27,6 +27,9 @@ namespace hc::plugins
         // Zero is the current legacy codec. Typed options require explicit
         // negotiation before any v1, v2 or streamed update is sent.
         std::uint32_t optionsVersion_ = 0;
+        // External writers must independently round-trip a standard archive.
+        bool verifiedRepack_ = false;
+        bool verifiedWcxPassword_ = false;
         bool operator==(const ArchiveCreateCapabilities&) const = default;
     };
     struct ArchiveCreatorDescriptor
@@ -129,6 +132,9 @@ namespace hc::plugins
     // configuration at execution time, including when a request is queued.
     struct ExternalArchiveCreateSettings
     {
+        bool encrypt_ = false;
+        bool encryptHeaders_ = false;
+        bool useWcxPassword_ = false;
         bool operator==(const ExternalArchiveCreateSettings&) const = default;
     };
     using ArchiveCreateSettings = std::variant<SevenZipCreateSettings, IsoCreateSettings, ExternalArchiveCreateSettings>;
@@ -147,7 +153,18 @@ namespace hc::plugins
         std::string correlationId_;
         std::map<std::string, std::string> outputNames_;
         bool deleteSources_ = false;
+        bool selfExtracting_ = false;
+        std::string FinalExtension() const { return selfExtracting_ ? "exe" : format_; }
     };
+
+    inline bool SupportsSfxMethod(const SevenZipCreateSettings& Settings)
+    {
+        switch (EffectiveSevenZipMethod("7z", Settings)) {
+        case SevenZipMethod::Copy: case SevenZipMethod::Lzma:
+        case SevenZipMethod::Lzma2: case SevenZipMethod::Ppmd: return true;
+        default: return false;
+        }
+    }
 
     inline storage::Result<storage::Unit> ValidateArchiveCreator(const ArchiveCreatorDescriptor& Creator)
     {
@@ -196,6 +213,10 @@ namespace hc::plugins
         for (const auto& Format : Creator.formats_) {
             if (!Token(Format.format_) || !Token(Format.extension_) || Format.extension_.find('.') != std::string::npos
                 || !Formats.insert(Format.format_).second) return Invalid("archive-create-invalid-format");
+            if ((Format.verifiedRepack_ && (Settings != ArchiveSettingsKind::External || (Format.format_ != "7z" && Format.format_ != "zip")))
+                || (Format.verifiedWcxPassword_ && (!Format.verifiedRepack_ || Creator.kind_ != ArchiveCreatorKind::Wcx
+                    || !Creator.identity_.plugin_->permissions_.contains(Permission::UserInterface))))
+                return Invalid("archive-create-invalid-protection");
             if (Format.settings_ != Settings || (Settings == ArchiveSettingsKind::External && Format.optionsVersion_ != 0))
                 return Invalid("archive-create-settings-kind-mismatch");
             if (Format.evidence_ != (Builtin ? ArchiveCreationEvidence::BuiltinAdapter : ArchiveCreationEvidence::VerifiedPackage))

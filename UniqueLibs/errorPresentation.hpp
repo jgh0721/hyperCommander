@@ -177,6 +177,14 @@ namespace hc::ui
             Set(ErrorKind::InUse, QObject::tr("다른 작업이 기록 또는 설정을 사용하고 있습니다."), QObject::tr("진행 중인 작업이 끝난 뒤 다시 시도하세요."));
         else if (Code == "job-journal-remove" || Code == "job-outcomes-remove" || Code == "job-writes-remove")
             Set(ErrorKind::Unavailable, QObject::tr("작업 이력 파일을 삭제하지 못했습니다."), QObject::tr("이력 폴더의 접근 권한과 파일 사용 상태를 확인하세요."));
+        else if (Code == "archive-create-invalid-protection" || Code == "archive-create-security-verification")
+            Set(ErrorKind::Unavailable, QObject::tr("플러그인의 압축 형식 또는 암호화 결과를 검증할 수 없습니다."), QObject::tr("생성 지원을 다시 확인하거나 내장 7-Zip을 선택하세요."));
+        else if (Code == "archive-create-invalid-password")
+            Set(ErrorKind::InvalidInput, QObject::tr("비밀번호 길이와 허용 문자를 확인하세요."));
+        else if (Code == "archive-create-sfx-method")
+            Set(ErrorKind::InvalidInput, QObject::tr("자동 풀림 파일은 7z의 LZMA2, LZMA, PPMd, 저장 방식만 지원합니다."));
+        else if (Code == "archive-create-sfx-module" || Code == "archive-create-sfx-write")
+            Set(ErrorKind::Unavailable, QObject::tr("자동 풀림 파일을 만들거나 검증할 수 없습니다."), QObject::tr("저장 공간과 설치 파일을 확인하세요."));
         else if (Code == "archive-create-output-inside-input")
             Set(ErrorKind::InvalidInput, QObject::tr("압축 파일의 저장 위치가 압축할 폴더 안에 있습니다."), QObject::tr("압축 대상 폴더 밖의 저장 위치를 선택하세요."));
         else if (Code == "archive-create-sources-kept-incomplete")

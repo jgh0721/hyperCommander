@@ -213,6 +213,61 @@ private slots:
         Lease.Value().reset();
         QTRY_COMPARE_WITH_TIMEOUT(Scheduler.Snapshot(Job.Value().id_).Value().state_, JobState::Completed, 15000);
     }
+    void dopusVerifiedSfx()
+    {
+        QTemporaryDir Dir;
+        const auto Binary = Dir.filePath("archive-standard.dll");
+        QVERIFY(QFile::copy(QCoreApplication::applicationDirPath() + "/hc_dopus_fixture.dll", Binary));
+        const auto Input = Dir.filePath("input");
+        QVERIFY(QDir().mkpath(Input + "/폴더/empty"));
+        const QByteArray Bytes("HyperCommander archive creation verification\r\n");
+        QVERIFY(Put(Input + "/first.txt", Bytes));
+        QVERIFY(Put(Input + "/폴더/한글.txt", Bytes));
+        QProcess Tool;
+        Tool.setWorkingDirectory(Input);
+        const auto Cli = QDir(QCoreApplication::applicationDirPath()).filePath("../sevenzip-tools/official/7z.exe");
+        Tool.start(Cli, {"a", Binary + ".7z", "first.txt", "폴더"});
+        QVERIFY(Tool.waitForFinished()); QCOMPARE(Tool.exitCode(), 0);
+        auto Inspected = InspectPluginBinary(Binary, PluginFormat::DopusVfs); QVERIFY(Inspected.HasValue());
+        auto Saved = SavePluginManifest(Inspected.Value(), Dir.path()); QVERIFY(Saved.HasValue());
+        QJsonObject Record{{"path", Binary}, {"hostManifest", Saved.Value()}, {"hostReviewed", hc::settings::JsonObject(EncodeManifest(Inspected.Value().manifest_))}, {"hostEnabled", true}};
+        auto Creator = ExternalCreator(Record, PluginFormat::DopusVfs, Dir.path());
+        auto Verified = VerifyCreationFormats(Creator, {"7z"}, {});
+        QVERIFY2(Verified.HasValue(), Verified.HasValue() ? "" : Verified.Failure().code_.c_str());
+        QCOMPARE(Verified.Value()["repack"].toArray(), QJsonArray({"7z"}));
+        QVERIFY(Verified.Value()["wcxPassword"].toArray().isEmpty());
+        Record["archiveCreation"] = Verified.Value();
+        Creator = ExternalCreator(Record, PluginFormat::DopusVfs, Dir.path());
+        const auto Target = Dir.filePath("dopus.exe");
+        const auto Make = [&] {
+            auto Reader = MakeNativeReadProvider(LocatorKind::Local);
+            CreateJobRequest R;
+            R.sources_ = {Source(Reader, Input + "/first.txt"), Source(Reader, Input + "/폴더")};
+            R.creator_ = Creator; R.value_.creator_ = Creator.descriptor_;
+            R.value_.format_ = "7z"; R.value_.selfExtracting_ = true;
+            R.value_.settings_ = ExternalArchiveCreateSettings{true, true};
+            R.value_.output_ = {LocatorKind::Local, Target.toStdString()};
+            return R;
+        };
+        auto Prepared = PrepareCreation(Make(), {}, Password("fixture-only"));
+        QVERIFY(Prepared.HasValue());
+        const auto Result = Run(std::move(Prepared.Value()));
+        QVERIFY2(Result.snapshot_.state_ == JobState::Completed, Result.snapshot_.error_ ? Result.snapshot_.error_->code_.c_str() : "dopus");
+        Tool.start(Cli, {"t", "-pfixture-only", Target});
+        QVERIFY(Tool.waitForFinished()); QCOMPARE(Tool.exitCode(), 0);
+        Tool.start(Cli, {"l", "-pwrong", Target});
+        QVERIFY(Tool.waitForFinished()); QVERIFY(Tool.exitCode() != 0);
+        QVERIFY(QFile::remove(Target));
+        QVERIFY(Put(Input + "/first.txt", QByteArray(Bytes.size(), 'x')));
+        auto Stale = PrepareCreation(Make(), {}, Password("fixture-only"));
+        QVERIFY(Stale.HasValue());
+        QCOMPARE(Run(std::move(Stale.Value())).snapshot_.state_, JobState::Failed);
+        QVERIFY(!QFileInfo::exists(Target));
+        auto Legacy = Verified.Value(); Legacy["version"] = 1;
+        Record["archiveCreation"] = Legacy;
+        Creator = ExternalCreator(Record, PluginFormat::DopusVfs, Dir.path());
+        QVERIFY(!PrepareCreation(Make(), {}, Password("fixture-only")).HasValue());
+    }
     void actualTotal7zip()
     {
         const auto Binary = qEnvironmentVariable("HC_ARCHIVE_CREATOR_WCX"); if (Binary.isEmpty()) QSKIP("Set HC_ARCHIVE_CREATOR_WCX for the original Total7zip package");
@@ -223,6 +278,27 @@ private slots:
         auto Verified = VerifyCreationFormats(Creator, {"7z", "zip"}, {}); QVERIFY2(Verified.HasValue(), Verified.HasValue() ? "" : Verified.Failure().code_.c_str());
         QCOMPARE(Verified.Value()["formats"].toArray(), QJsonArray({"7z", "zip"})); QVERIFY(Verified.Value()["configure"].toBool());
         Record["archiveCreation"] = Verified.Value(); Creator = ExternalCreator(Record, PluginFormat::Wcx, Dir.path()); QVERIFY(Creator.available_); QCOMPARE(Creator.descriptor_.formats_.size(), 2u);
+        QVERIFY(Verified.Value()["repack"].toArray().contains("7z"));
+        QVERIFY(Verified.Value()["repack"].toArray().contains("zip"));
+        const auto File = Dir.filePath("payload.txt");
+        QVERIFY(Put(File, "verified total7zip payload"));
+        for (const auto& Format : {QString("7z"), QString("zip")}) {
+            const auto Target = Dir.filePath(Format == "7z" ? "verified.exe" : "verified.zip");
+            CreateJobRequest R;
+            R.sources_ = {Source(MakeNativeReadProvider(LocatorKind::Local), File)};
+            R.creator_ = Creator; R.value_.creator_ = Creator.descriptor_;
+            R.value_.format_ = Format.toStdString(); R.value_.selfExtracting_ = Format == "7z";
+            R.value_.settings_ = ExternalArchiveCreateSettings{true, Format == "7z"};
+            R.value_.output_ = {LocatorKind::Local, Target.toStdString()};
+            auto Prepared = PrepareCreation(R, {}, Password("fixture-only"));
+            QVERIFY(Prepared.HasValue());
+            auto Result = Run(std::move(Prepared.Value()));
+            QVERIFY2(Result.snapshot_.state_ == JobState::Completed, Result.snapshot_.error_ ? Result.snapshot_.error_->code_.c_str() : "wcx");
+            QProcess Test;
+            auto Cli = QDir(QCoreApplication::applicationDirPath()).filePath("../sevenzip-tools/official/7z.exe");
+            Test.start(Cli, {"t", "-pfixture-only", Target}); QVERIFY(Test.waitForFinished()); QCOMPARE(Test.exitCode(), 0);
+            Test.start(Cli, {"t", "-pwrong", Target}); QVERIFY(Test.waitForFinished()); QVERIFY(Test.exitCode() != 0);
+        }
         auto Altered = Verified.Value(); Altered["identity"] = "wrong"; Record["archiveCreation"] = Altered; QVERIFY(ExternalCreator(Record, PluginFormat::Wcx, Dir.path()).descriptor_.formats_.empty());
     }
     void composition_data()
@@ -876,6 +952,173 @@ private slots:
         auto Prepared = PrepareCreation(R); QVERIFY(Prepared.HasValue()); auto Result = Run(std::move(Prepared.Value()));
         QVERIFY2(Result.snapshot_.state_ == JobState::Completed, Result.snapshot_.error_ ? Result.snapshot_.error_->code_.c_str() : "failed"); QVERIFY(Result.cleanupErrors_.empty());
         QCOMPARE(GetFileAttributesW(Native.c_str()) & (FILE_ATTRIBUTE_READONLY | FILE_ATTRIBUTE_HIDDEN), DWORD(FILE_ATTRIBUTE_READONLY | FILE_ATTRIBUTE_HIDDEN));
+    }
+    void passwordPanelAndFinalNames()
+    {
+        QTemporaryDir Dir;
+        hc::settings::Repository Settings(Dir.filePath("settings"));
+        auto Reader = MakeNativeReadProvider(LocatorKind::Local);
+        std::vector<EntrySnapshot> Entries;
+        for (const auto* Name : {"one.txt", "two.txt"}) {
+            QVERIFY(Put(Dir.filePath(Name), "bytes"));
+            Entries.push_back(Source(Reader, Dir.filePath(Name)).entry_);
+        }
+        CreationDialog Dialog(Settings, {LocatorKind::Local, Dir.path().toStdString()}, Dir.path(), 2, nullptr, "7z", Entries);
+        Dialog.show();
+        auto* Create = Dialog.findChild<QPushButton*>("hc.archive.create.submit");
+        auto* Queue = Dialog.findChild<QPushButton*>("hc.archive.create.queue");
+        auto* Encrypt = Dialog.findChild<QCheckBox*>("hc.archive.create.encrypt");
+        auto* Names = Dialog.findChild<QCheckBox*>("hc.archive.create.encryptHeaders");
+        auto* Show = Dialog.findChild<QCheckBox*>("hc.archive.create.showPassword");
+        auto* Sfx = Dialog.findChild<QCheckBox*>("hc.archive.create.sfx");
+        auto* Pass = Dialog.findChild<QLineEdit*>("hc.archive.create.password");
+        auto* Confirm = Dialog.findChild<QLineEdit*>("hc.archive.create.confirm");
+        auto* File = Dialog.findChild<QLineEdit*>("hc.archive.create.filename");
+        auto* Format = Dialog.findChild<QComboBox*>("hc.archive.create.format");
+        auto* Separate = Dialog.findChild<QCheckBox*>("hc.archive.create.individual");
+        QVERIFY(Create && Queue && Encrypt && Names && Show && Sfx && Pass && Confirm && File && Format && Separate);
+        QTRY_VERIFY_WITH_TIMEOUT(Create->isEnabled(), 15000);
+        QVERIFY(!Pass->isVisible() && !Names->isVisible());
+        Encrypt->click();
+        QVERIFY(Pass->isVisible() && Confirm->isVisible() && Names->isVisible() && Names->isChecked());
+        QVERIFY(!Create->isEnabled() && !Queue->isEnabled());
+        Pass->setText("한글-Test-2412"); Confirm->setText("other");
+        QVERIFY(!Create->isEnabled());
+        Confirm->setText(Pass->text());
+        QVERIFY(Create->isEnabled() && Queue->isEnabled());
+        Show->click(); QCOMPARE(Pass->echoMode(), QLineEdit::Normal);
+        File->setText("custom.name.7z"); Sfx->click();
+        QCOMPARE(File->text(), QString("custom.name.exe"));
+        QVERIFY(Dialog.Request().selfExtracting_); QCOMPARE(Dialog.Request().format_, std::string("7z"));
+        Separate->setChecked(true);
+        const auto Individual = Dialog.Request();
+        QCOMPARE(Individual.outputNames_.size(), size_t(2));
+        for (const auto& [Key, Name] : Individual.outputNames_) QVERIFY(Name.ends_with(".exe"));
+        Separate->setChecked(false);
+        QVERIFY(Dialog.SavePreferences().HasValue());
+        QVERIFY(!QJsonDocument(CreationPreferences(Settings)).toJson().contains(QString("한글-Test-2412").toUtf8()));
+        Encrypt->click();
+        QVERIFY(Pass->text().isEmpty() && Confirm->text().isEmpty() && !Names->isVisible() && !Pass->isVisible());
+        QVERIFY(Sfx->isChecked() && Create->isEnabled());
+        Encrypt->click(); QCOMPARE(Pass->echoMode(), QLineEdit::Password);
+        Format->setCurrentIndex(Format->findData("zip"));
+        QVERIFY(!Names->isVisible() && !Create->isEnabled() && Sfx->isChecked());
+        Sfx->click(); QCOMPARE(File->text(), QString("custom.name.zip"));
+        Dialog.findChild<QCheckBox*>("hc.archive.create.confirmPublic")->setChecked(true);
+        for (const auto& Bad : {QString(100, 'x'), QString("한글"), QString("line\nbreak")}) {
+            Pass->setText(Bad); Confirm->setText(Bad); QVERIFY(!Create->isEnabled());
+        }
+        Pass->setText(QString(99, ' ')); Confirm->setText(Pass->text());
+        QVERIFY(Create->isEnabled());
+        auto Secret = Dialog.TakePassword();
+        QVERIFY(Secret && Secret->Value().size() == 99 && Pass->text().isEmpty() && Confirm->text().isEmpty());
+        Encrypt->click();
+        Format->setCurrentIndex(Format->findData("iso"));
+        QVERIFY(!Encrypt->isEnabled() && !Sfx->isEnabled());
+    }
+
+    void protectedOutput_data()
+    {
+        QTest::addColumn<QString>("Format");
+        QTest::addColumn<bool>("Sfx");
+        QTest::addColumn<bool>("Protect");
+        QTest::addColumn<bool>("Headers");
+        QTest::newRow("zip") << "zip" << false << true << false;
+        QTest::newRow("visible") << "7z" << false << true << false;
+        QTest::newRow("hidden") << "7z" << false << true << true;
+        QTest::newRow("sfx") << "7z" << true << false << false;
+        QTest::newRow("sfx-body") << "7z" << true << true << false;
+        QTest::newRow("sfx-hidden") << "7z" << true << true << true;
+    }
+    void protectedOutput()
+    {
+        QFETCH(QString, Format); QFETCH(bool, Sfx); QFETCH(bool, Protect); QFETCH(bool, Headers);
+        QTemporaryDir Dir;
+        hc::settings::Repository Settings(Dir.filePath("settings"));
+        const auto File = Dir.filePath("문서.txt"), Target = Dir.filePath("output." + (Sfx ? QString("exe") : Format));
+        const QByteArray Original(8192, 'z');
+        QVERIFY(Put(File, Original));
+        const auto Key = Format == "zip" ? QString("test-only-writer") : QString("한글-test-only-writer");
+        auto R = Request(Settings, {Source(MakeNativeReadProvider(LocatorKind::Local), File)}, Target, Format.toStdString());
+        R.value_.selfExtracting_ = Sfx;
+        auto& Options = std::get<SevenZipCreateSettings>(R.value_.settings_);
+        Options.encrypt_ = Protect; Options.encryptHeaders_ = Headers;
+        std::optional<Password> Secret;
+        if (Protect) Secret.emplace(Key.toStdString());
+        auto Prepared = PrepareCreation(R, {}, std::move(Secret));
+        QVERIFY(Prepared.HasValue());
+        Prepared.Value().request_.operation_.providerInteractions_ = true;
+        const auto Result = Run(std::move(Prepared.Value()));
+        QVERIFY2(Result.snapshot_.state_ == JobState::Completed, Result.snapshot_.error_ ? Result.snapshot_.error_->code_.c_str() : "unexpected state");
+        const auto Tool = QDir(QCoreApplication::applicationDirPath()).filePath("../sevenzip-tools/official/7z.exe");
+        auto Check = [&](const QString& Action, const QString& Password) {
+            QProcess Process;
+            Process.start(Tool, {Action, "-p" + Password, Target});
+            return Process.waitForFinished(15000) && Process.exitCode() == 0;
+        };
+        QVERIFY(Check("t", Key));
+        QCOMPARE(Check("t", "wrong"), !Protect);
+        QCOMPARE(Check("l", "wrong"), !Headers);
+        if (Sfx) {
+            const auto Extract = Dir.filePath("extract");
+            QProcess Process;
+            Process.start(Target, {"-y", "-p" + Key, "-o" + Extract});
+            QVERIFY(Process.waitForFinished(20000)); QCOMPARE(Process.exitCode(), 0);
+            QFile Output(QDir(Extract).filePath("문서.txt"));
+            QVERIFY(Output.open(QIODevice::ReadOnly)); QCOMPARE(Output.readAll(), Original);
+        }
+    }
+    void separateProtectedSfx()
+    {
+        QTemporaryDir Dir;
+        hc::settings::Repository Settings(Dir.filePath("settings"));
+        auto Reader = MakeNativeReadProvider(LocatorKind::Local);
+        const auto Output = Dir.filePath("out");
+        QVERIFY(QDir().mkpath(Output));
+        QVERIFY(Put(Dir.filePath("one.txt"), "one"));
+        QVERIFY(Put(Dir.filePath("two.txt"), "two"));
+        auto R = Request(Settings, {Source(Reader, Dir.filePath("one.txt")), Source(Reader, Dir.filePath("two.txt"))}, Output, "7z");
+        R.value_.composition_.separateArchives_ = true;
+        R.value_.selfExtracting_ = true;
+        auto& Options = std::get<SevenZipCreateSettings>(R.value_.settings_);
+        Options.encrypt_ = Options.encryptHeaders_ = true;
+        auto Prepared = PrepareCreation(R, {}, Password("fixture-only"));
+        QVERIFY(Prepared.HasValue());
+        auto Result = Run(std::move(Prepared.Value()));
+        QVERIFY2(Result.snapshot_.state_ == JobState::Completed, Result.snapshot_.error_ ? Result.snapshot_.error_->code_.c_str() : "separate");
+        const auto Tool = QDir(QCoreApplication::applicationDirPath()).filePath("../sevenzip-tools/official/7z.exe");
+        for (const auto& Name : {"one", "two"}) {
+            const auto Target = QDir(Output).filePath(QString(Name) + ".exe");
+            QProcess Test;
+            Test.start(Tool, {"x", "-so", "-pfixture-only", Target});
+            QVERIFY(Test.waitForFinished()); QCOMPARE(Test.exitCode(), 0);
+            QCOMPARE(Test.readAllStandardOutput(), QByteArray(Name));
+            Test.start(Tool, {"l", "-pwrong", Target});
+            QVERIFY(Test.waitForFinished()); QVERIFY(Test.exitCode() != 0);
+        }
+    }
+    void rejectUnsupportedProtection()
+    {
+        QTemporaryDir Dir;
+        hc::settings::Repository Settings(Dir.filePath("settings"));
+        const auto File = Dir.filePath("plain.txt");
+        QVERIFY(Put(File, "data"));
+        const auto Item = Source(MakeNativeReadProvider(LocatorKind::Local), File);
+        auto R = Request(Settings, {Item}, Dir.filePath("wrong.exe"), "zip");
+        R.value_.selfExtracting_ = true;
+        QVERIFY(!PrepareCreation(R).HasValue());
+        R = Request(Settings, {Item}, Dir.filePath("wrong.exe"), "7z");
+        QVERIFY(!PrepareCreation(R).HasValue());
+        R.value_.selfExtracting_ = true;
+        for (auto Method : {SevenZipMethod::Bzip2, SevenZipMethod::Deflate, SevenZipMethod::Deflate64}) {
+            std::get<SevenZipCreateSettings>(R.value_.settings_).method_ = Method;
+            QVERIFY(!PrepareCreation(R).HasValue());
+        }
+        R = Request(Settings, {Item}, Dir.filePath("wrong.zip"), "zip");
+        std::get<SevenZipCreateSettings>(R.value_.settings_).encrypt_ = true;
+        QVERIFY(!PrepareCreation(R, {}, Password("한글")).HasValue());
+        QVERIFY(!PrepareCreation(R, {}, Password(std::string(100, 'x'))).HasValue());
+        QVERIFY(!PrepareCreation(R, {}, Password("")).HasValue());
     }
     void encryptedCreation()
     {

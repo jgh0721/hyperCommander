@@ -181,7 +181,7 @@ void QPluginHostSettings::verifyCreation()
     }
     bool Accepted = false;
     const auto Text = hc::ui::InputDialog::getText(this, tr("압축 생성 지원 확인"),
-        tr("확인할 생성 형식의 확장자를 입력하십시오 (예: 7z, zip).\n임시 파일을 생성하고 다시 읽어 내용과 경로가 일치하는 형식만 등록합니다."), QLineEdit::Normal,
+        tr("확인할 생성 형식의 확장자를 입력하십시오 (예: 7z, zip).\n임시 파일을 생성하고 다시 읽어 내용과 경로가 일치하는 형식만 등록합니다.\n7z와 ZIP은 암호화도 시험합니다. 플러그인이 암호를 요청하면 실제 비밀번호를 입력하지 말고 취소하세요."), QLineEdit::Normal,
         table_->item(At, 1)->text().replace('|', ", "), &Accepted);
     if (!Accepted) return;
     const auto Formats = Text.toLower().split(QRegularExpression("[,;|\\s]+"), Qt::SkipEmptyParts);
@@ -192,7 +192,15 @@ void QPluginHostSettings::verifyCreation()
     if (!Result.HasValue()) { if (Result.Failure().category_ != hc::storage::ErrorCategory::Cancelled) hc::ui::MessageDialog::warning(this, tr("압축 생성 지원 확인"), hc::ui::ErrorText(Result.Failure())); return; }
     rows_[At].creation_ = Result.Value(); updateState(At);
     QStringList Verified; for (const auto& Format : Result.Value()["formats"].toArray()) Verified << Format.toString().toUpper();
-    hc::ui::MessageDialog::information(this, tr("압축 생성 지원 확인"), tr("생성 가능한 형식: %1").arg(Verified.join(", ")));
+    QStringList Details;
+    for (const auto& Format : Verified) {
+        auto Line = Format;
+        if (Result.Value()["repack"].toArray().contains(Format.toLower()))
+            Line += Format == "7Z" ? tr(" · 내장 재압축으로 암호화 및 자동 풀림") : tr(" · 내장 재압축으로 암호화");
+        if (Result.Value()["wcxPassword"].toArray().contains(Format.toLower())) Line += tr(" · WCX 직접 암호화");
+        Details << Line;
+    }
+    hc::ui::MessageDialog::information(this, tr("압축 생성 지원 확인"), Details.join('\n'));
 }
 QString QPluginHostSettings::resolvedBinary(const QString& Path) const
 {

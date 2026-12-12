@@ -11,6 +11,8 @@ public:
     ~CreationDialog() override;
     plugins::ArchiveCreateRequest Request() const;
     CreatorRuntime Creator() const;
+    std::optional<storage::Password> TakePassword();
+    static storage::Result<storage::Password> ConfirmPassword(QWidget* Parent, const std::string& Format);
     bool Background() const { return queued_; }
     storage::Result<storage::Unit> SavePreferences();
 protected:
@@ -20,6 +22,10 @@ protected:
     void showEvent(QShowEvent* Event) override;
 private:
     void scheduleFit();
+    void clearPassword();
+    QString extension() const;
+    void changeExtension(const QString& Previous);
+    QString updateProtection();
     void fitToContents();
     void formatChanged();
     void creatorChanged();
@@ -44,6 +50,11 @@ private:
     bool separate_ = false, queued_ = false, settingsUnsupported_ = false, fitPending_ = false;
     QScrollArea* bodyScroll_ = nullptr;
     QComboBox *formats_, *creators_;
+    QCheckBox *encrypt_, *showPassword_, *encryptHeaders_, *sfx_, *confirmPublic_, *directWcx_;
+    QLineEdit *password_, *confirmation_;
+    QLabel *protectionHint_, *adapterHint_;
+    QWidget* passwordPanel_;
+    bool confirmDisclosure_ = false;
     QLineEdit *output_, *filename_;
     QTableWidget* files_;
     QLabel *filenameLabel_, *preview_;

@@ -14609,8 +14609,17 @@ hc.events.unsubscribe(sub)
             auto* CreatePath=Dialog->findChild<QLineEdit*>("hc.archive.create.path"); QCOMPARE(Dialog->focusWidget(),CreatePath); CreatePath->setText(Directory.path()); Dialog->findChild<QLineEdit*>("hc.archive.create.filename")->setText(BaseName+"."+Format); Dialog->findChild<QComboBox*>("hc.archive.create.format")->setCurrentIndex(Format=="7z"?0:1);
             QVERIFY(Dialog->findChild<QLabel*>("hc.archive.create.preview"));
             QTRY_VERIFY(Dialog->findChild<QPushButton*>("hc.archive.create.settings")->isEnabled());
-            QTimer::singleShot(0,Dialog,[&] { auto* Settings=Dialog->findChild<QDialog*>("hc.archive.settings."+Format); QVERIFY(Settings); Settings->findChild<QCheckBox*>("hc.archive.settings.encrypt")->setChecked(Encrypted); Settings->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Ok)->click(); });
-            Dialog->findChild<QPushButton*>("hc.archive.create.settings")->click();
+            auto* Encrypt = Dialog->findChild<QCheckBox*>("hc.archive.create.encrypt");
+            auto* Password = Dialog->findChild<QLineEdit*>("hc.archive.create.password");
+            auto* Confirm = Dialog->findChild<QLineEdit*>("hc.archive.create.confirm");
+            QVERIFY(Encrypt && Password && Confirm);
+            Encrypt->setChecked(Encrypted);
+            QCOMPARE(Password->isVisible(), Encrypted);
+            if (Encrypted) {
+                QVERIFY(!Dialog->findChild<QPushButton*>("hc.archive.create.queue")->isEnabled());
+                Password->setText("r17-password");
+                Confirm->setText(Password->text());
+            }
             QVERIFY(SaveR9Dialog(*Dialog,"r17-compress-"+Format+(Encrypted?"-encrypted":""))); QTRY_VERIFY(Dialog->findChild<QPushButton*>("hc.archive.create.queue")->isEnabled()); Dialog->findChild<QPushButton*>("hc.archive.create.queue")->click();
         });
         QTest::keyClick(QApplication::focusWidget(),Qt::Key_A,Qt::ControlModifier); QVERIFY(Seen);

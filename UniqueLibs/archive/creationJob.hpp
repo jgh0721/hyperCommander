@@ -9,6 +9,7 @@ struct CreateJobRequest {
     std::shared_ptr<storage::ISelectionManifest> selection_;
     std::set<std::string> completedOutputs_;
 };
-storage::Result<operations::PreparedJob> PrepareCreation(CreateJobRequest Request, storage::OperationContext Context = {});
+storage::Result<operations::PreparedJob> PrepareCreation(CreateJobRequest Request, storage::OperationContext Context = {},
+    std::optional<storage::Password> Secret = {});
 CreateJobRequest RetryCreation(CreateJobRequest Request, const operations::JobResult& Result);
 }

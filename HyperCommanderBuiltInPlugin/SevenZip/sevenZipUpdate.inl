@@ -82,6 +82,7 @@ public:
         const auto Code = state_->Password(Value); if (Code != S_OK) return Code;
         bool Valid = SysStringLen(*Value) != 0;
         // This pinned ZIP handler accepts printable ASCII passwords only.
+        if (zip_ && SysStringLen(*Value) > 99) Valid = false;
         if (zip_) for (UINT I = 0; I < SysStringLen(*Value); ++I) if ((*Value)[I] < 32 || (*Value)[I] > 126) Valid = false;
         if (Valid) return S_OK;
         SecureZeroMemory(*Value, SysStringByteLen(*Value)); SysFreeString(*Value); *Value = nullptr;
@@ -586,6 +587,9 @@ Result<Unit> UpdatePlainArchive(HMODULE Module, ArchiveUpdate Request, Operation
     }
     auto Checked = Open(Module, Prepared.fileName().toStdString(), VerifyContext, 0, Format); if (!Checked.HasValue()) return Checked.Failure(); auto& Verified = *Checked.Value();
     if (Verified.count_ != Items.size() || Verified.format_ != Format) return Failure("7zip-output-entry-count");
+    if (!Original && Format == "7z" && Request.creation_ && Request.creation_->advanced_ && Request.encrypt_
+        && Verified.state_->password_.has_value() != Request.creation_->advanced_->encryptHeaders_)
+        return Failure("archive-create-security-verification");
     std::map<UInt32, const UpdateItem*> NewItems;
     if (Original) for (const auto Id : {kpidComment}) { Property Before, After; if (Original->archive_->GetArchiveProperty(Id, &Before) != S_OK || Verified.archive_->GetArchiveProperty(Id, &After) != S_OK || !SameProperty(Before, After)) return Failure("7zip-archive-metadata-not-preserved", ErrorCategory::Unsupported); }
     for (UInt32 I = 0; I < Verified.count_; ++I) {

@@ -233,6 +233,33 @@ private slots:
         QVERIFY(Timer.elapsed() >= 500); QVERIFY(Progress > 0); QCOMPARE(Read(Directory.filePath("out")), QByteArray("alpha"));
         QVERIFY(Started.Value()->Ping().HasValue());
     }
+    void creationPasswordCallback()
+    {
+        // The fixture emulates only the WCX callback protocol. Actual
+        // encryption is independently checked by the archive creator.
+        for (const bool Responds : {false, true}) {
+            QTemporaryDir Directory;
+            auto Started = Start(Directory); QVERIFY(Started.HasValue());
+            auto Backend = MakeHostedArchiveBackend(Started.Value());
+            const auto Target = Directory.filePath("new.hct");
+            const auto Input = Responds ? "callback.txt" : "ignored.txt";
+            QVERIFY(Put(Directory.filePath(Input), "fixture"));
+            ArchiveUpdate Update{Target.toStdString(), Directory.path().toStdString()};
+            Update.add_ = {Input}; Update.createNew_ = Update.encrypt_ = true;
+            unsigned Prompts = 0;
+            OperationContext Context;
+            Context.passwordPrompt_ = [&](const std::string& Subject, unsigned Attempt, const OperationContext&) -> Result<Password> {
+                if (Attempt != 1 || QDir::fromNativeSeparators(QString::fromStdString(Subject)) != Target)
+                    return Error{ErrorCategory::AccessDenied, "wrong-target"};
+                ++Prompts;
+                return Password("비밀-pass");
+            };
+            const auto Result = Backend->Update(std::move(Update), Context);
+            QCOMPARE(Result.HasValue(), Responds);
+            QCOMPARE(Prompts, Responds ? 1u : 0u);
+            if (!Responds) QCOMPARE(Result.Failure().code_, std::string("wcx-encrypted-write-unsupported"));
+        }
+    }
     void passwordCallbacks()
     {
         for (const bool Hosted : {false, true}) for (const char Mode : {'U', 'Q'}) {
@@ -744,8 +771,8 @@ private slots:
         QTest::newRow("pack-error") << QByteArray("P") << false;
         QTest::newRow("integrity-error") << QByteArray("K") << false;
         QTest::newRow("crash-after-stage-write") << QByteArray("J") << false;
-        QTest::newRow("hang-after-stage-write") << QByteArray("H") << false;
-        QTest::newRow("cancel-after-stage-write") << QByteArray("H") << true;
+        QTest::newRow("hang-after-stage-write") << QByteArray("h") << false;
+        QTest::newRow("cancel-after-stage-write") << QByteArray("h") << true;
     }
     void failurePreservesOriginal()
     {
@@ -761,7 +788,7 @@ private slots:
         QElapsedTimer Timer; Timer.start(); auto Prepared = Session.Value()->Prepare({{ArchiveChangeKind::Put, "/new.txt", {}, Content(Input)}}, Context);
         QVERIFY(!Prepared.HasValue()); QVERIFY(Timer.elapsed() < 4000); QCOMPARE(Read(Path), Original);
         if (Cancel) QCOMPARE(Prepared.Failure().category_, ErrorCategory::Cancelled);
-        if (Mode == "H" || Mode == "J") {
+        if (Mode == "h" || Mode == "J") {
             QCOMPARE(WaitForSingleObject(Staged.Get(), 0), DWORD(WAIT_OBJECT_0));
             QTRY_VERIFY_WITH_TIMEOUT(!Started.Value()->Snapshot().running_, 2000); QVERIFY(Started.Value()->Snapshot().failure_.has_value());
             if (Mode == "J") QCOMPARE(Started.Value()->Snapshot().exitCode_.value(), DWORD(EXCEPTION_ACCESS_VIOLATION));
@@ -797,7 +824,7 @@ private slots:
         QTest::newRow("completion") << QByteArray("F") << false;
         QTest::newRow("timeout") << QByteArray("E") << false;
         QTest::newRow("cancel") << QByteArray("E") << true;
-        QTest::newRow("host-crash") << QByteArray("G") << false;
+        QTest::newRow("host-crash") << QByteArray("g") << false;
     }
     void helperLifetime()
     {
