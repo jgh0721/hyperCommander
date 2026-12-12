@@ -40,6 +40,13 @@ async function OpenDocument(Bridge, Engine, CreateCanvas, AllPages, Options = {}
         if(AllPages && Meta.renderMode!=='viewport-v1')throw new Error('render-mode');
         Identity = Object.fromEntries(['version','format','documentId','documentGeneration',
             'bindingOwner','bindingGeneration','epoch','operation'].map(Key => [Key, Meta[Key]]));
+        // Compile the trusted engine while the native endpoint supplies the input.
+        // Observe failures even if the transfer is cancelled before the join.
+        const InitStart=Trace?.begin();
+        const Initialized=Promise.resolve().then(()=>Engine.default()).then(()=>{
+            Trace?.end('js.wasmInit',InitStart);
+            return true;
+        },()=>false);
         Bytes = new Uint8Array(Meta.byteLength);
         for (let Offset = 0; Offset < Bytes.length; Offset += Meta.chunkSize) {
             const Text = atob(await Call('ReadChunk', Meta.operation, Offset));
@@ -54,9 +61,7 @@ async function OpenDocument(Bridge, Engine, CreateCanvas, AllPages, Options = {}
         Check();
         if (Digest !== Meta.sha256) throw new Error('hash');
         Trace?.end('js.inputHash',HashStart);
-        const InitStart=Trace?.begin();
-        await Engine.default();
-        Trace?.end('js.wasmInit',InitStart);
+        if(!await Initialized)throw new Error('wasm-init');
         Check();
         const ParseStart=Trace?.begin();
         Doc = new Engine.HwpDocument(Bytes);
@@ -86,12 +91,16 @@ async function OpenDocument(Bridge, Engine, CreateCanvas, AllPages, Options = {}
             Sizes.push({width:Width, height:Height});
         }
         Trace?.end('js.preflight',PreflightStart);
-        const Frame=()=>new Promise((Resolve,Reject)=>{
+        const Frame=(FirstPaint=false)=>new Promise((Resolve,Reject)=>{
             let Handle;
             const Stop=()=>{if(Handle!==undefined)globalThis.cancelAnimationFrame?.(Handle);Wakes.delete(Stop);Reject(new Error('cancelled'));};
             Wakes.add(Stop);
-            Handle=requestAnimationFrame(()=>{if(Cancelled){Stop();return;}
-                Handle=requestAnimationFrame(()=>{Wakes.delete(Stop);if(Cancelled)Reject(new Error('cancelled'));else Resolve();});});
+            const Done=()=>{Wakes.delete(Stop);if(Cancelled)Reject(new Error('cancelled'));else Resolve();};
+            Handle=requestAnimationFrame(()=>{
+                if(Cancelled){Stop();return;}
+                if(FirstPaint)Handle=requestAnimationFrame(Done);
+                else Done();
+            });
         });
         const ReserveStart=Trace?.begin();
         const Canvases=Sizes.map((Size,Page)=>{
@@ -121,7 +130,7 @@ async function OpenDocument(Bridge, Engine, CreateCanvas, AllPages, Options = {}
             Options.onPaint?.(Page);
             Trace?.end('js.page0Render',RenderStart);
             const FrameStart=Trace?.begin();
-            await Frame();
+            await Frame(true);
             Trace?.end('js.frameWait',FrameStart);
             Check();
         }

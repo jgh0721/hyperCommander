@@ -11,6 +11,15 @@ async function connect(channel) {
     const editing = !!channel.objects.editBridge;
     let mounted, documentClient, snapshot, changed, action;
     let busy = false, enabled = false, disposed = false;
+    // One synchronous edit can trigger the interceptor, input and dirty callbacks.
+    // Publish the first change immediately, including before a same-turn save.
+    let reported = false;
+    function noteChange() {
+        if (!changed || reported || disposed) return;
+        reported = true;
+        queueMicrotask(() => { reported = false; });
+        changed();
+    }
     function dispose() {
         disposed = true;
         mounted?.destroy();
@@ -38,7 +47,7 @@ async function connect(channel) {
                 allowOpen:false, allowDownload:false, fileMenu:false, comments:false,
                 style:{height:'100%'},
                 onLoad:resolve, onError:reject,
-                onDirtyChange:dirty => { if (dirty) changed?.(); },
+                onDirtyChange:dirty => { if (dirty) noteChange(); },
                 onSave: blob => {
                     if (snapshot) snapshot(blob);
                     else void action?.('save');
@@ -56,11 +65,11 @@ async function connect(channel) {
             ]);
             const previous = documentClient.interceptor;
             documentClient.interceptor = (method, args) => {
-                if (writes.has(method)) changed?.();
+                if (writes.has(method)) noteChange();
                 return previous?.(method, args);
             };
             surface.addEventListener('input', event => {
-                if (event.target.isContentEditable || event.target.matches('textarea,input')) changed?.();
+                if (event.target.isContentEditable || event.target.matches('textarea,input')) noteChange();
             });
         }
         const state=mounted.controller.snapshot();
@@ -103,9 +112,12 @@ async function connect(channel) {
             || meta.byteLength<=0 || meta.byteLength>64*1024*1024 || meta.chunkSize!==192*1024) throw Error('문서 크기 또는 형식 오류');
         const bytes=new Uint8Array(meta.byteLength);
         for (let offset=0;offset<bytes.length;offset+=meta.chunkSize) {
-            const data=atob(await call(load,'ReadChunk',meta.operation,offset));
+            const encoded=await call(load,'ReadChunk',meta.operation,offset);
+            const data=Uint8Array.fromBase64 ? Uint8Array.fromBase64(encoded) : atob(encoded);
             if (disposed || data.length!==Math.min(meta.chunkSize,bytes.length-offset)) throw Error('문서 전송 중단');
-            for (let i=0;i<data.length;i++) bytes[offset+i]=data.charCodeAt(i);
+            if (typeof data==='string') {
+                for (let i=0;i<data.length;i++) bytes[offset+i]=data.charCodeAt(i);
+            } else bytes.set(data,offset);
         }
         const hash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),v=>v.toString(16).padStart(2,'0')).join('');
         if (hash!==meta.sha256) throw Error('문서 무결성 확인 실패');

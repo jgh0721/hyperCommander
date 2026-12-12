@@ -50,7 +50,8 @@ public:
 
     bool HasPointer() const { return pointerX_.has_value(); }
     int PreviewValue() const { return isSliderDown() ? sliderPosition() : valueAt(*pointerX_); }
-    int PreviewAnchor() const { return isSliderDown() ? handleRect().center().x() : *pointerX_; }
+    // The handle snaps to a page. The strip follows every pixel of the pointer.
+    int PreviewAnchor() const { return qBound(0, *pointerX_, qMax(0, width() - 1)); }
 
     void ResetPointer()
     {
@@ -168,6 +169,7 @@ public:
     {
         QImage image_;
         QString label_;
+        qint64 sourceKey_ = 0;
     };
 
     explicit ReadingPreviewStrip(QWidget *Parent) : QWidget(Parent)
@@ -179,22 +181,44 @@ public:
         hide();
     }
 
+    QImage ComicCard(qint64 SourceKey, const QSize &Size) const
+    {
+        for (const auto &Item : frames_)
+            if (Item.sourceKey_ == SourceKey && Item.image_.size() == Size) return Item.image_;
+        return {};
+    }
+
     void ShowFrames(QList<Frame> Frames, int Current, QSize Card, int Anchor, int NavigatorTop)
     {
-        const int Width = 2 * PreviewPadding + int(Frames.size()) * Card.width()
-            + int(Frames.size() - 1) * PreviewGap;
-        const int Height = 2 * PreviewPadding + Card.height() + fontMetrics().height() + PreviewTail;
-        const int CurrentCenter = PreviewPadding + Current * (Card.width() + PreviewGap) + Card.width() / 2;
-        const int Left = qBound(PreviewMargin, Anchor - CurrentCenter, parentWidget()->width() - PreviewMargin - Width);
-        tailX_ = qBound(PreviewPadding, Anchor - Left, Width - PreviewPadding);
         frames_ = std::move(Frames);
         current_ = Current;
         card_ = Card;
         setAccessibleDescription(frames_[current_].label_);
-        setGeometry(Left, NavigatorTop - PreviewTail - Height, Width, Height);
+        Follow(Anchor, NavigatorTop);
         show();
         raise();
         update();
+    }
+
+    void Follow(int Anchor, int NavigatorTop)
+    {
+        // Clip neighbours at the viewport edges instead of pushing the selected
+        // thumbnail away from the pointer or jumping when the slot count changes.
+        const int Stride = card_.width() + PreviewGap;
+        const int RightLimit = parentWidget()->width() - PreviewMargin;
+        const int SelectedLeft = qBound(PreviewMargin + PreviewPadding, Anchor - card_.width() / 2,
+                                        RightLimit - PreviewPadding - card_.width());
+        const int First = SelectedLeft - current_ * Stride;
+        const int Left = qMax(PreviewMargin, First - PreviewPadding);
+        const int Right = qMin(RightLimit, First + int(frames_.size()) * Stride - PreviewGap + PreviewPadding);
+        const int Height = 2 * PreviewPadding + card_.height() + fontMetrics().height() + PreviewTail;
+        const int Tail = qBound(PreviewPadding, Anchor - Left, Right - Left - PreviewPadding);
+        const int Offset = First - Left;
+        const bool Repaint = Offset != cardOffset_ || Tail != tailX_;
+        cardOffset_ = Offset;
+        tailX_ = Tail;
+        setGeometry(Left, NavigatorTop - PreviewTail - Height, Right - Left, Height);
+        if (Repaint) update();
     }
 
 protected:
@@ -210,11 +234,16 @@ protected:
                             QPoint(tailX_ + PreviewTail, Body.bottom() - 1), QPoint(tailX_, rect().bottom())};
         Painter.drawPolygon(Tail);
         Painter.setRenderHint(QPainter::SmoothPixmapTransform);
+        Painter.setClipRect(Body.adjusted(PreviewPadding - 1, 0, 1 - PreviewPadding, 0));
         for (int I = 0; I < frames_.size(); ++I) {
             const auto &Frame = frames_[I];
-            const QRect Card(QPoint(PreviewPadding + I * (card_.width() + PreviewGap), PreviewPadding), card_);
+            const QRect Card(QPoint(cardOffset_ + I * (card_.width() + PreviewGap), PreviewPadding), card_);
             Painter.fillRect(Card, QColor("#272e37"));
             if (!Frame.image_.isNull()) Painter.drawImage(Card, Frame.image_);
+            else {
+                Painter.setPen(PreviewAccent);
+                Painter.drawText(Card, Qt::AlignCenter, Frame.label_);
+            }
             const bool Selected = I == current_;
             Painter.setBrush(Qt::NoBrush);
             Painter.setPen(QPen(Selected ? PreviewAccent : QColor("#545960"), Selected ? 2 : 1));
@@ -228,7 +257,7 @@ protected:
 private:
     QList<Frame> frames_;
     QSize card_;
-    int current_ = 0, tailX_ = 0;
+    int current_ = 0, tailX_ = 0, cardOffset_ = 0;
 };
 
 namespace
@@ -302,7 +331,7 @@ ImageReadingNavigator::ImageReadingNavigator(ImageReadingView *Reader) : QWidget
     Layout->setSizeConstraint(QLayout::SetNoConstraint);
     auto *Top = new QHBoxLayout;
     preview_ = new ReadingPreviewStrip(Reader->viewport());
-    progress_ = new ReadingProgressSlider(this, [this] { updatePreview(); });
+    progress_ = new ReadingProgressSlider(this, [this] { updatePreview(true); });
     progress_->setObjectName("imageNavigatorProgress");
     progress_->setAccessibleName(tr("읽기 위치")); progress_->setMinimumWidth(20);
     position_ = new QLabel(this); position_->setMinimumWidth(88); position_->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
@@ -364,7 +393,7 @@ ImageReadingNavigator::ImageReadingNavigator(ImageReadingView *Reader) : QWidget
     connect(Reader, &ImageReadingView::FramePresented, this, [this] { Sync(); });
     idle_.setSingleShot(true); idle_.setInterval(2200);
     message_.setSingleShot(true); message_.setInterval(5000);
-    previewLoad_.setSingleShot(true); previewLoad_.setInterval(35);
+    previewLoad_.setSingleShot(true);
     connect(&previewLoad_, &QTimer::timeout, this, &ImageReadingNavigator::loadPreviewPage);
     connect(&message_, &QTimer::timeout, this, &ImageReadingNavigator::Sync);
     connect(&idle_, &QTimer::timeout, this, &ImageReadingNavigator::HideIdle);
@@ -460,7 +489,10 @@ void ImageReadingNavigator::Sync()
         previewBook_.reset();
         previewGeneration_ = reader_->bookGeneration_;
     }
-    if (lastMode_ != Mode) resetPreview();
+    if (lastMode_ != Mode) {
+        resetPreview();
+        previewImages_.clear();
+    }
     const bool WasEligible = eligible_;
     eligible_ = reader_->isVisible() && Count > 0 && Mode != ImageReadingView::Single;
     if (!eligible_) { idle_.stop(); hide(); return; }
@@ -511,7 +543,7 @@ void ImageReadingNavigator::Sync()
     if (progress_->isEnabled()) updatePreview();
     else resetPreview();
 }
-void ImageReadingNavigator::updatePreview()
+void ImageReadingNavigator::updatePreview(bool PointerOnly)
 {
     auto *Viewport = reader_->viewport();
     const bool Webtoon = reader_->mode_ == ImageReadingView::Webtoon;
@@ -530,6 +562,12 @@ void ImageReadingNavigator::updatePreview()
     const int Radius = qBound(0, (Columns - 1) / 2, 2);
     const int Value = progress_->PreviewValue();
     const int Anchor = progress_->mapTo(Viewport, QPoint(progress_->PreviewAnchor(), 0)).x();
+    if (PointerOnly && previewValue_ == Value && preview_->isVisible()) {
+        preview_->Follow(Anchor, y());
+        return;
+    }
+    if (previewValue_ >= 0 && Value != previewValue_) previewDirection_ = Value > previewValue_ ? 1 : -1;
+    previewValue_ = Value;
     const qreal Target = Webtoon ? reader_->scrollPositionForProgress(Value) : Value;
     const qreal Last = Webtoon ? reader_->scrollPositionForProgress(progress_->maximum()) : progress_->maximum();
     const qreal Step = Webtoon ? Viewport->height() * .9 : 1.;
@@ -546,6 +584,7 @@ void ImageReadingNavigator::updatePreview()
         if (const auto *Source = reader_->pageSource(Page); Source && !Source->image_.isNull())
             return Source->image_;
         if (const auto *Cached = previewImages_.object(Page)) return *Cached;
+        if (const auto Partial = reader_->previews_.value(Page); !Partial.isNull()) return Partial;
         if (!reader_->sourceStops_.contains(Page) && !reader_->pageErrors_.contains(Page) && !previewWanted_.contains(Page))
             previewWanted_.append(Page);
         return {};
@@ -556,18 +595,23 @@ void ImageReadingNavigator::updatePreview()
     const auto Render = [&](int Slot) {
         const auto Sample = Samples[Slot];
         auto &Frame = Frames[Slot];
+        QImage Comic;
+        if (!Webtoon) {
+            Frame.label_ = QString::number(int(Sample) + 1);
+            Comic = ImageForPage(int(Sample));
+            if (Comic.isNull()) return;
+            Frame.sourceKey_ = Comic.cacheKey();
+            Frame.image_ = preview_->ComicCard(Frame.sourceKey_, FrameSize);
+            if (!Frame.image_.isNull()) return;
+        }
         QImage Thumbnail(FrameSize, QImage::Format_RGB32);
         Thumbnail.fill(QColor("#272e37"));
         QPainter Painter(&Thumbnail);
         Painter.setRenderHint(QPainter::SmoothPixmapTransform);
         if (!Webtoon) {
-            Frame.label_ = QString::number(int(Sample) + 1);
-            const auto Image = ImageForPage(int(Sample));
-            if (!Image.isNull()) {
-                const auto Size = Image.size().scaled(FrameSize, Qt::KeepAspectRatio);
-                Painter.drawImage(QRect(QPoint((FrameSize.width() - Size.width()) / 2,
-                                               (FrameSize.height() - Size.height()) / 2), Size), Image);
-            }
+            const auto Size = Comic.size().scaled(FrameSize, Qt::KeepAspectRatio);
+            Painter.drawImage(QRect(QPoint((FrameSize.width() - Size.width()) / 2,
+                                           (FrameSize.height() - Size.height()) / 2), Size), Comic);
         } else {
             if (Slot == Current) Frame.label_ = QString::number(qRound(100. * Value / progress_->maximum())) + '%';
             const auto Places = reader_->webtoonPlacements(Sample, Sample, Sample + Viewport->height(), Viewport->width());
@@ -599,18 +643,33 @@ void ImageReadingNavigator::updatePreview()
     };
     // Decode the highlighted frame first even when its surrounding frames are uncached.
     Render(Current);
+    const bool MissingCenter = !previewWanted_.isEmpty();
     for (int Distance = 1; Distance <= Radius; ++Distance) {
-        if (Current - Distance >= 0) Render(Current - Distance);
-        if (Current + Distance < Frames.size()) Render(Current + Distance);
+        const int Ahead = previewDirection_ < 0 ? -Distance : Distance;
+        for (int Slot : {Current + Ahead, Current - Ahead})
+            if (Slot >= 0 && Slot < Frames.size()) Render(Slot);
     }
     preview_->ShowFrames(std::move(Frames), Current, Card, Anchor, y());
 
-    if (previewStop_ && !previewWanted_.contains(previewPage_)) previewStop_->request_stop();
-    if (!previewStop_ && !previewWanted_.isEmpty() && !previewLoad_.isActive()) previewLoad_.start();
+    // A timer for a neighbour must never delay a newly highlighted page.
+    // Coalesce pointer moves within one event turn and keep only one archive read in flight.
+    if (previewStop_ && (!previewWanted_.contains(previewPage_)
+        || (MissingCenter && previewBackground_ && previewPage_ != previewWanted_.front())))
+        previewStop_->request_stop();
+    if (!previewStop_) previewBackground_ = !MissingCenter;
+    if (previewStop_ || previewWanted_.isEmpty()) previewLoad_.stop();
+    else {
+        // Give the next page in the pointer's direction a short head start.
+        const bool Ahead = !Webtoon && previewDirection_ && previewWanted_.front() == Value + previewDirection_;
+        const int Delay = MissingCenter ? 0 : Ahead ? 12 : 35;
+        if (!previewLoad_.isActive() || previewLoad_.remainingTime() > Delay) previewLoad_.start(Delay);
+    }
 }
 void ImageReadingNavigator::closePreview()
 {
     preview_->hide();
+    previewValue_ = -1;
+    previewDirection_ = 0;
     previewLoad_.stop();
     previewWanted_.clear();
     if (previewStop_) previewStop_->request_stop();
@@ -646,12 +705,12 @@ void ImageReadingNavigator::loadPreviewPage()
         }
         if (preview_->isVisible()) updatePreview();
     });
-    Watcher->setFuture(QtConcurrent::run(reader_->imagePool_.get(), [Book = previewBook_, Page, Stop] {
+    // Webtoons need vertical detail for viewport slices. A comic card never exceeds 2x DPR.
+    const QSize Bounds = reader_->mode_ == ImageReadingView::Webtoon ? QSize(192, 4096) : QSize(124, 172);
+    Watcher->setFuture(QtConcurrent::run(reader_->imagePool_.get(), [Book = previewBook_, Page, Stop, Bounds] {
         storage::OperationContext Context;
         Context.stopToken_ = Stop->get_token();
         plugins::ConfigureImagePreviewRead(Context);
-        // Retain vertical detail for a viewport slice of a tall webtoon without caching the original.
-        const QSize Bounds(192, 4096);
         auto Result = ReadImagePage(Book, Page, Context, {}, {}, Bounds);
         if (!Result.HasValue() || Stop->stop_requested()) return QImage{};
         auto Image = std::move(Result.Value().image_);

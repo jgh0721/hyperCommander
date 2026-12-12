@@ -33,6 +33,15 @@ namespace hc::document
             return Error{ErrorCategory::BudgetExceeded, "rhwp-input-budget"};
         // Native materialization verifies the captured revision before and after
         // copying and retains parent leases. Never lend the original file itself.
+        // Compute the expected digest in the copy pass, including on SMB. The
+        // independent read under a non-writable handle still verifies the lease.
+        struct CopyDigest { hc::crypto::Sha256 hash_; quint64 bytes_ = 0; };
+        const auto Digest = std::make_shared<CopyDigest>();
+        Request.onWritten_ = [Digest, Previous = std::move(Request.onWritten_)](const std::vector<std::byte>& Bytes) {
+            if (Previous) Previous(Bytes);
+            Digest->hash_.AddData(QByteArrayView(reinterpret_cast<const char*>(Bytes.data()), qsizetype(Bytes.size())));
+            Digest->bytes_ += Bytes.size();
+        };
         startup::Scope Copy("source.materialize");
         auto Copied = Materializer.Materialize(std::move(Request), Context).get();Copy.End(Entry.size_,1);
         if (!Copied.HasValue()) return Copied.Failure();
@@ -44,6 +53,12 @@ namespace hc::document
         if (!File.open(QIODevice::ReadOnly)) return Error{ErrorCategory::AccessDenied, "rhwp-input-open"};
         if (File.size() != static_cast<qint64>(Entry.size_))
             return Error{ErrorCategory::StaleRevision, "rhwp-source-size"};
+        if (Digest->bytes_ == Entry.size_) {
+            if (auto Stop = Context.Check({"rhwp"})) return *Stop;
+            Source.inputSha256_ = Digest->hash_.Result().toHex().toStdString();
+            return Source;
+        }
+        // Other materializers may deliver a complete lease without streaming it.
         startup::Scope Hashing("source.snapshotReadAndHash");
         hc::crypto::Sha256 Hash;
         quint64 Total = 0;

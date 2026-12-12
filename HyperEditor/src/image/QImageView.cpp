@@ -334,9 +334,9 @@ void QImageView::setTheme(Theme theme)
 
 // ═══════════════════════════════════════════════════════════
 // 줌/맞춤
-void QImageView::setFitMode(FitMode mode) { m_fitMode = mode; if(mode!=FitToWindow)requestOriginal(); renderTimer_.start(); emit viewStateChanged(); }
+void QImageView::setFitMode(FitMode mode) { m_fitMode = mode; if(mode!=FitToWindow)requestOriginal(); if (!renderTimer_.isActive()) renderTimer_.start(); emit viewStateChanged(); }
 QImageView::FitMode QImageView::fitMode() const { return m_fitMode; }
-void QImageView::setZoomLevel(qreal pct)  { m_zoomLevel = qBound(10.0, pct, 1600.0); m_fitMode = OriginalSize; requestOriginal(); renderTimer_.start(); emit viewStateChanged(); }
+void QImageView::setZoomLevel(qreal pct)  { m_zoomLevel = qBound(10.0, pct, 1600.0); m_fitMode = OriginalSize; requestOriginal(); if (!renderTimer_.isActive()) renderTimer_.start(); emit viewStateChanged(); }
 qreal QImageView::zoomLevel() const       { return m_zoomLevel; }
 void QImageView::ZoomBy(double Factor)
 {
@@ -1783,7 +1783,8 @@ bool QImageView::adoptOriginal()
     deferred_.reset();
     m_displayImage=Full;m_originalImage=std::move(Full);
     renderStop_->request_stop();previewStop_->request_stop();++contentRevision_;
-    renderTimer_.start();emit viewStateChanged();
+    if (!renderTimer_.isActive()) renderTimer_.start();
+    emit viewStateChanged();
     return true;
 }
 void QImageView::requestOriginal()

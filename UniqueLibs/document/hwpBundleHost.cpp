@@ -55,9 +55,10 @@ namespace hc::document
                 Buffer->setData(bundle_->Bytes(Job->requestUrl()));
                 Buffer->open(QIODevice::ReadOnly);
                 const auto Path = Job->requestUrl().path();
-                auto Mime = QMimeDatabase().mimeTypeForFile(Path).name().toLatin1();
+                QByteArray Mime;
                 if (Path.endsWith(".js") || Path.endsWith(".mjs")) Mime = "text/javascript";
-                if (Path.endsWith(".wasm")) Mime = "application/wasm";
+                else if (Path.endsWith(".wasm")) Mime = "application/wasm";
+                else Mime = QMimeDatabase().mimeTypeForFile(Path, QMimeDatabase::MatchExtension).name().toLatin1();
                 const QByteArray Policy = QByteArray("default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; ")
                     + "style-src 'self' 'unsafe-inline'; "
                     + ((editor_ || bundle_->IsOffice()) ? "img-src 'self' data: blob:; font-src 'self' data: blob:; "
@@ -120,6 +121,7 @@ namespace hc::document
         auto Bundle = std::make_shared<HwpBundle>();
         Bundle->office_=Office;
         QSet<QString> Seen; qint64 Total = 0;
+        QHash<QByteArray,QByteArray> Modules;
         for (auto At = Pins.cbegin(); At != Pins.cend(); ++At) {
             if (!SafePath(At.key()) || Seen.contains(At.key().toCaseFolded()) || At.value().size() != 64
                 || QByteArray::fromHex(At.value()).toHex() != At.value()) return Fail("rhwp-bundle-entry");
@@ -141,6 +143,13 @@ namespace hc::document
             if (File.error() != QFileDevice::NoError || !File.atEnd() || Bytes.size() != Size
                 || Total > 256LL * 1024 * 1024) return Fail("rhwp-bundle-budget");
             if (hc::crypto::Sha256::Hash(Bytes).toHex() != At.value()) return Fail("rhwp-bundle-hash");
+            // Studio and viewer ship the same large WASM under several URLs.
+            // Verify every input, but retain just one implicitly shared copy.
+            if (At.key().endsWith(".wasm")) {
+                const auto Same = Modules.constFind(At.value());
+                if (Same != Modules.cend()) Bytes = Same.value();
+                else Modules.insert(At.value(), Bytes);
+            }
             Bundle->files_.insert(At.key(), std::move(Bytes));
         }
         Verification.End(Total,Pins.size());

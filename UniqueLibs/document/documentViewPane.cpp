@@ -119,7 +119,14 @@ namespace hc::document
     }
     bool DocumentViewPane::HasTextLoadingPreview() const { return textLoadingPreview_ && !textLoadingPreview_->isHidden(); }
     void DocumentViewPane::ShowLoadingPreview(const QImage& Image,bool Partial){
-        if(Image.isNull()){if(loadingPreview_)loadingPreview_->hide();ShowTextLoadingPreview({});return;}
+        if (Image.isNull()) {
+            if (loadingPreview_) {
+                loadingPreview_->hide();
+                static_cast<LoadingImagePreview*>(loadingPreview_)->image_ = {};
+            }
+            ShowTextLoadingPreview({});
+            return;
+        }
         if(!loadingPreview_)loadingPreview_=new LoadingImagePreview(this);
         auto* Preview=static_cast<LoadingImagePreview*>(loadingPreview_);
         if(!Preview->isHidden() && Preview->image_.cacheKey()==Image.cacheKey() && Preview->partial_==Partial)return;

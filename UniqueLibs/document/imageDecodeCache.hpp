@@ -9,9 +9,11 @@
 #include <QMutexLocker>
 #include <QHash>
 #include <QWaitCondition>
+#include <QScopeGuard>
 #include <atomic>
 #include "imageJpegStructure.hpp"
 #include "imageResolution.hpp"
+#include "imagePartialDecoder.hpp"
 #include <QtConcurrent>
 #include <optional>
 #include <memory>
@@ -28,8 +30,11 @@ namespace hc::document
     {
         struct PrefetchJob
         {
-            std::atomic_bool claimed_{false}, foreground_{false};
-            std::function<void(std::stop_token,std::chrono::steady_clock::time_point)> work_;
+            std::atomic_bool claimed_{false};
+            std::atomic_uint foreground_{0}, previews_{0};
+            using Publish = std::function<void(QImage)>;
+            QImage preview_; // Protected by State::mutex_, never stored in items_.
+            std::function<void(std::stop_token,std::chrono::steady_clock::time_point,const Publish&)> work_;
         };
         struct State
         {
@@ -67,24 +72,42 @@ namespace hc::document
         // An explicit open can execute a queued job itself, even when the
         // speculative pool is saturated. Running jobs keep one decoder.
         static std::optional<CachedImageInput> JoinPrefetch(const QString& Path, std::stop_token Stop,
-            std::chrono::steady_clock::time_point Deadline)
+            std::chrono::steady_clock::time_point Deadline, const PrefetchJob::Publish& Preview = {})
         {
             const auto S=state();
             std::shared_ptr<PrefetchJob> Job;
             {
                 QMutexLocker Guard(&S->mutex_);
                 Job=S->pending_.value(Path);
-                if(Stop.stop_requested())return {};
+                if (Stop.stop_requested() || std::chrono::steady_clock::now() >= Deadline) return {};
                 if(!Job){Guard.unlock();return Find(Path); }
-                Job->foreground_=true;
+                ++Job->foreground_;
+                if (Preview) ++Job->previews_;
             }
-            if (!Job->claimed_.exchange(true)) Job->work_(Stop,Deadline);
+            // Do not keep a cancelled navigation alive on a slow share. Other
+            // waiters may still need the same job or its progressive frames.
+            const auto Release = qScopeGuard([&] {
+                if (Preview) --Job->previews_;
+                --Job->foreground_;
+            });
+            if (!Job->claimed_.exchange(true)) Job->work_(Stop,Deadline,Preview);
             else {
                 QMutexLocker Guard(&S->mutex_);
+                // A running SMB read can outlive the caller. Deliver only on the
+                // waiting thread, without retaining its callback in the job.
+                qint64 Last = 0;
                 while (S->pending_.value(Path)==Job && !Stop.stop_requested()
-                    && std::chrono::steady_clock::now()<Deadline)
-                    S->finished_.wait(&S->mutex_,20);
+                    && std::chrono::steady_clock::now()<Deadline) {
+                    if (Preview && !Job->preview_.isNull() && Job->preview_.cacheKey() != Last) {
+                        auto Image = Job->preview_;
+                        Last = Image.cacheKey();
+                        Guard.unlock();
+                        Preview(std::move(Image));
+                        Guard.relock();
+                    } else S->finished_.wait(&S->mutex_,20);
+                }
             }
+            if (Stop.stop_requested() || std::chrono::steady_clock::now() >= Deadline) return {};
             return Find(Path);
         }
         static void Remember(const QString& Path,CachedImageInput Input)
@@ -108,7 +131,7 @@ namespace hc::document
             const auto S=state();
             for(const auto& Path:Paths){
                 auto Job=std::make_shared<PrefetchJob>();
-                Job->work_=[Path,S,Stop,Bounds,Owner=Job.get()](std::stop_token ExplicitStop,std::chrono::steady_clock::time_point Deadline){
+                Job->work_=[Path,S,Stop,Bounds,Owner=Job.get()](std::stop_token ExplicitStop,std::chrono::steady_clock::time_point Deadline, const PrefetchJob::Publish& Direct){
                     const auto Cancelled=[&]{return ExplicitStop.stop_requested() || std::chrono::steady_clock::now()>=Deadline || (Stop.stop_requested() && !Owner->foreground_.load());};
                     try{
                         if(!Cancelled()){
@@ -119,8 +142,19 @@ namespace hc::document
                                 // retain their existing unrestricted image path.
                                 if(!Input.signature_.isEmpty()&&File.size()<=64*1024*1024){
                                     hc::crypto::Sha256 Hash;
+                                    ImagePartialDecoder Decoder(Bounds.isEmpty() ? QSize(1024,1024) : Bounds.boundedTo({4096,4096}));
+                                    const auto Publish = [&](QImage Image) {
+                                        {
+                                            QMutexLocker Guard(&S->mutex_);
+                                            Owner->preview_ = Image;
+                                            S->finished_.wakeAll();
+                                        }
+                                        if (Direct) Direct(std::move(Image));
+                                    };
                                     while(!File.atEnd()&&!Cancelled()){
                                         const auto Chunk=File.read(256*1024);if(Chunk.isEmpty())break;Hash.AddData(Chunk);Input.bytes_+=Chunk;
+                                        if (Owner->previews_.load() && !File.atEnd() && !Cancelled())
+                                            Decoder.Update(Input.bytes_, Publish);
                                     }
                                     if(!Cancelled()&&File.atEnd()&&File.error()==QFileDevice::NoError){
                                         const bool Stable=Signature(File)==Input.signature_;File.close();
@@ -150,7 +184,7 @@ namespace hc::document
                     if(S->pending_.contains(Path)||S->items_.contains(Path))continue;
                     S->pending_.insert(Path,Job);
                 }
-                Pool->start([Job]{if(!Job->claimed_.exchange(true))Job->work_({},std::chrono::steady_clock::time_point::max());},-1);
+                Pool->start([Job]{if(!Job->claimed_.exchange(true))Job->work_({},std::chrono::steady_clock::time_point::max(),{});},-1);
             }
         }
     };

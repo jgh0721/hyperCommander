@@ -45,9 +45,12 @@ export async function ConnectEditor(Channel, Hooks) {
         const TransferStart=Trace?.begin();
         const Bytes = new Uint8Array(Meta.byteLength);
         for (let Offset=0; Offset<Bytes.length; Offset+=Meta.chunkSize) {
-            const Chunk=atob(await Call(Load,'ReadChunk',Meta.operation,Offset));
+            const Encoded=await Call(Load,'ReadChunk',Meta.operation,Offset);
+            const Chunk=Uint8Array.fromBase64 ? Uint8Array.fromBase64(Encoded) : atob(Encoded);
             if (Stopped || Chunk.length !== Math.min(Meta.chunkSize,Bytes.length-Offset)) throw Error('editor-chunk');
-            for(let I=0;I<Chunk.length;++I) Bytes[Offset+I]=Chunk.charCodeAt(I);
+            if (typeof Chunk==='string') {
+                for(let I=0;I<Chunk.length;++I) Bytes[Offset+I]=Chunk.charCodeAt(I);
+            } else Bytes.set(Chunk,Offset);
         }
         Trace?.end('js.inputTransfer',TransferStart);
         const HashStart=Trace?.begin();

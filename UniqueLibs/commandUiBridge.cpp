@@ -285,6 +285,33 @@ namespace
         while (const auto Proxy = qobject_cast<const QAbstractProxyModel*>(Index.model())) Index = Proxy->mapToSource(Index);
         return Index;
     }
+    // Two ordinary arrow-key repeats fit within this window. Only preview
+    // follows selection this quickly. Background folder updates keep their own gate.
+    constexpr int PreviewQuietMs = 80;
+
+    // A row number is only a hint. Sorting, live updates and a queued dispatch may
+    // all change it. Check the captured identity before borrowing a provider.
+    QList<QModelIndex> DocumentRows(CFSModel* Model, const CommandContext& Context, const QModelIndex& Cursor)
+    {
+        const auto& Ids = Context.selection_;
+        QList<QModelIndex> Rows(qsizetype(Ids.size()));
+        auto Remaining = Rows.size();
+        const auto Match = [&](const QModelIndex& Index) {
+            if (!Index.isValid() || Index.model() != Model) return;
+            const auto Entry = Model->GetFileInfo(Index);
+            if (!Entry || !Entry->storageEntry_) return;
+            for (qsizetype I = 0; I < Rows.size(); ++I) {
+                if (!Rows[I].isValid() && Ids[I] == Entry->storageEntry_->id_) {
+                    Rows[I] = Index;
+                    --Remaining;
+                }
+            }
+        };
+        Match(SourceIndex(Cursor));
+        for (int Row = 0, Count = Model->rowCount(); Remaining && Row < Count; ++Row)
+            Match(Model->index(Row, 0));
+        return Rows;
+    }
     CmpPanel* PanelOf(QObject* Object)
     {
         for (auto* Parent = Object; Parent; Parent = Parent->parent())
@@ -2788,7 +2815,7 @@ void CommandUiBridge::refreshPreview()
 {
     // Both selection changes and the 500 ms polling fallback reach this path.
     // Neither may replace an embedded viewer while navigation is still active.
-    if (hc::ui::InputGate::Busy()) return;
+    if (hc::ui::InputGate::Busy(PreviewQuietMs)) return;
     if (!quick_ || !quickSource_ || !quickPanel_ || !quick_->isVisible()) return;
     if (quick_->IsPinned()) return;
     if (quickPanel_->GetFocusView(quickPanel_->CurrentTabIndex()) != quick_) return;
@@ -2824,17 +2851,13 @@ Result<std::string> CommandUiBridge::captureDocument(const CommandInvocation& In
         Writer = Kind == LocatorKind::Plugin ? Model->GetRoot()->WriteProvider()
             : Kind == LocatorKind::Local || Kind == LocatorKind::Smb ? MakeNativeWritableStorage(Kind, Reader) : nullptr;
     }
-    for (const auto& Id : Invocation.context_.selection_) {
-        bool Found = false;
-        for (int Row = 0; Row < Model->rowCount(); ++Row) {
-            const auto Entry = Model->GetFileInfo(Model->index(Row, 0));
-            if (Entry && Entry->storageEntry_ && Entry->storageEntry_->id_ == Id) {
-                auto EntryReader = Model->ProviderFor(*Entry->storageEntry_);
-                auto EntryWriter = Model->IsSearchResults() ? MakeNativeWritableStorage(Entry->storageEntry_->locator_.kind_, EntryReader) : Writer;
-                Request.documents_.push_back({std::make_shared<ProviderContentSource>(EntryReader, *Entry->storageEntry_), EntryWriter}); Found = true; break;
-            }
-        }
-        if (!Found) return Error{ErrorCategory::StaleRevision, "document-selection-changed"};
+    const auto Rows = DocumentRows(Model, Invocation.context_, commandIndex());
+    for (const auto& Index : Rows) {
+        const auto Entry = Index.isValid() ? Model->GetFileInfo(Index) : nsHC::TySpFileSource{};
+        if (!Entry || !Entry->storageEntry_) return Error{ErrorCategory::StaleRevision, "document-selection-changed"};
+        auto EntryReader = Model->ProviderFor(*Entry->storageEntry_);
+        auto EntryWriter = Model->IsSearchResults() ? MakeNativeWritableStorage(Entry->storageEntry_->locator_.kind_, EntryReader) : Writer;
+        Request.documents_.push_back({std::make_shared<ProviderContentSource>(EntryReader, *Entry->storageEntry_), EntryWriter});
     }
     const auto Context = Invocation.context_;
     Request.stillCurrent_ = [Guard = QPointer<CFSModel>(Model), Context, Reader] {
@@ -2859,16 +2882,10 @@ Result<CommandOutcome> CommandUiBridge::executeViewer(const CommandInvocation& I
     auto Reader = Model->SnapshotProvider();
     if (!Model->ProviderEnabled() || !Reader) return Error{ErrorCategory::Unsupported, "provider-snapshot-required"};
     if (Invocation.context_.selection_.size() != 1) return Error{ErrorCategory::InvalidRequest, "single-selection-required"};
-    std::optional<EntrySnapshot> Selected;
-    QModelIndex SelectedIndex;
-    for (int Row = 0; Row < Model->rowCount(); ++Row)
-    {
-        const auto Index = Model->index(Row, 0);
-        const auto Entry = Model->GetFileInfo(Index);
-        if (Entry && Entry->storageEntry_ && Entry->storageEntry_->id_ == Invocation.context_.selection_.front())
-        { Selected = *Entry->storageEntry_; SelectedIndex = Index; break; }
-    }
-    if (!Selected) return Error{ErrorCategory::StaleRevision, "selection-changed"};
+    const auto SelectedIndex = DocumentRows(Model, Invocation.context_, commandIndex()).front();
+    const auto File = SelectedIndex.isValid() ? Model->GetFileInfo(SelectedIndex) : nsHC::TySpFileSource{};
+    if (!File || !File->storageEntry_) return Error{ErrorCategory::StaleRevision, "selection-changed"};
+    const auto Selected = File->storageEntry_;
     if (Selected->directory_ && Invocation.id_ == "hc.viewer.open") return Error{ErrorCategory::Unsupported, "viewer-directory"};
     Reader = Model->ProviderFor(*Selected);
     auto Writer = Selected->locator_.kind_ == LocatorKind::Plugin ? Model->GetRoot()->WriteProvider()
@@ -2908,13 +2925,20 @@ Result<CommandOutcome> CommandUiBridge::executeViewer(const CommandInvocation& I
         if (!quick_) return Error{ErrorCategory::Internal, "preview-surface-unavailable"};
         quickPanel_ = Target; quickSource_ = SourcePanel;
         if (auto* Grid = qobject_cast<CGridView*>(SourcePanel->GetFocusView(SourcePanel->CurrentTabIndex()))) {
-            auto* SelectionTimer = new QTimer(quick_); SelectionTimer->setSingleShot(true); SelectionTimer->setInterval(35);
-            connect(Grid, &CGridView::sigPreviewSelectionChanged, SelectionTimer, [SelectionTimer]() { SelectionTimer->start(); });
+            auto* SelectionTimer = new QTimer(quick_);
+            SelectionTimer->setSingleShot(true);
+            SelectionTimer->setTimerType(Qt::PreciseTimer);
+            connect(Grid, &CGridView::sigPreviewSelectionChanged, SelectionTimer, [SelectionTimer]() { SelectionTimer->start(35); });
             connect(SelectionTimer, &QTimer::timeout, this, [this, SelectionTimer] {
                 // A 35 ms selection debounce alone launches a new viewer for
                 // every 40 ms navigation tap. Keep the last preview while input
                 // continues, then open only the final selection after quiet.
-                if (hc::ui::InputGate::Busy()) { SelectionTimer->start(); return; }
+                if (hc::ui::InputGate::Busy(PreviewQuietMs)) {
+                    const auto Elapsed = hc::ui::InputGate::SinceInput();
+                    const int Remaining = Elapsed < 0 ? 0 : PreviewQuietMs - int(qMin<qint64>(Elapsed, PreviewQuietMs));
+                    SelectionTimer->start(Remaining > 0 ? Remaining : 10);
+                    return;
+                }
                 refreshPreview();
             });
         }

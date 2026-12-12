@@ -50,7 +50,7 @@ class ImageReadingNavigator final : public QWidget
     friend class ImageReadingView;
     void position();
     void showPages();
-    void updatePreview();
+    void updatePreview(bool PointerOnly = false);
     void closePreview();
     void resetPreview();
     void loadPreviewPage();
@@ -68,6 +68,8 @@ class ImageReadingNavigator final : public QWidget
     std::shared_ptr<std::stop_source> previewStop_;
     quint64 previewGeneration_ = 0;
     int previewPage_ = -1;
+    int previewValue_ = -1, previewDirection_ = 0;
+    bool previewBackground_ = false;
     bool eligible_ = false;
     int lastMode_ = -1;
     QString lastError_;

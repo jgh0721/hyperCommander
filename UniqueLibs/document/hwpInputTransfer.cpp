@@ -51,7 +51,9 @@ namespace hc::document
                 || !Request["sha256"].isString() || Sha.size() != 64 || QByteArray::fromHex(Sha).toHex() != Sha
                 || timeoutMs_ < 1 || timeoutMs_ > 120000) return reject("rhwp-input-admission");
             input_.identity_ = Identity; input_.format_ = Format; input_.sha256_ = Sha;
-            length_ = static_cast<qsizetype>(Size); deadline_ = QDeadlineTimer(timeoutMs_, Qt::PreciseTimer);
+            length_ = static_cast<qsizetype>(Size);
+            input_.bytes_.reserve(qMin<qsizetype>(length_, 8 * 1024 * 1024));
+            deadline_ = QDeadlineTimer(timeoutMs_, Qt::PreciseTimer);
             state_ = State::Receiving; return reply("InputAccepted");
         }
         if(Identity != input_.identity_) return reject("rhwp-input-stale");

@@ -94,6 +94,26 @@ private slots:
         QCOMPARE(Bytes, Html);
         QVERIFY2(Bytes.capacity() < 4096, "Small resources must not retain the 64 MiB per-file ceiling");
     }
+    void identicalWasmAliasesAreVerifiedAndShared()
+    {
+        QTemporaryDir Root;
+        const QByteArray Bytes(65536, 'x');
+        QVERIFY(Write(Root.filePath("index.html"), Html));
+        QVERIFY(Write(Root.filePath("first.wasm"), Bytes));
+        QVERIFY(Write(Root.filePath("second.wasm"), Bytes));
+        const QMap<QString, QByteArray> Pins{{"index.html", Hash(Html)},
+            {"first.wasm", Hash(Bytes)}, {"second.wasm", Hash(Bytes)}};
+        QString Error;
+        auto Bundle = HwpBundle::LoadPinned(Root.path(), Pins, Error);
+        QVERIFY2(Bundle, qPrintable(Error));
+        const auto First = Bundle->Bytes(QUrl("rhwp://bundle/first.wasm"));
+        const auto Second = Bundle->Bytes(QUrl("rhwp://bundle/second.wasm"));
+        QCOMPARE(First, Bytes);
+        QVERIFY(First.constData() == Second.constData());
+        QVERIFY(Write(Root.filePath("second.wasm"), QByteArray(Bytes.size(), 'y')));
+        QVERIFY(!HwpBundle::LoadPinned(Root.path(), Pins, Error));
+        QCOMPARE(Error, QStringLiteral("rhwp-bundle-hash"));
+    }
     void embeddedBundle()
     {
 #ifndef HC_RHWP_EMBEDDED_BUNDLE
@@ -219,7 +239,11 @@ private slots:
     {
         QTest::addColumn<QString>("Format");
         QTest::addColumn<bool>("Editing");
-        for (const QString Format : {"docx", "xlsx", "pptx"}) {
+        QStringList Formats{"docx", "xlsx", "pptx"};
+#ifdef HC_RHWP_EMBEDDED_BUNDLE
+        if (!qEnvironmentVariableIsEmpty("HC_RHWP_PERF_ROOT")) Formats << "hwp" << "hwpx";
+#endif
+        for (const auto& Format : Formats) {
             QTest::newRow(qPrintable(Format + "-view")) << Format << false;
             QTest::newRow(qPrintable(Format + "-edit")) << Format << true;
         }
@@ -233,7 +257,21 @@ private slots:
         QString Error;
         auto Bundle = HwpBundle::LoadPinned(Root.path(), {{"index.html", Hash(Html)}}, Error);
         QVERIFY2(Bundle, qPrintable(Error));
-        QFile File(":/test-office/sample." + Format);
+        const bool Hangul = Format == "hwp" || Format == "hwpx";
+        if (Hangul) {
+            const QString Resources = ":/hc/rhwp/bundle";
+            QFile Manifest(Resources + "/asset-manifest.json");
+            QVERIFY(Manifest.open(QIODevice::ReadOnly));
+            QMap<QString, QByteArray> Pins;
+            const auto Files = QJsonDocument::fromJson(Manifest.readAll()).object().value("files").toArray();
+            for (const auto& Item : Files) {
+                const auto Entry = Item.toObject();
+                Pins.insert(Entry["path"].toString(), Entry["sha256"].toString().toLatin1());
+            }
+            Bundle = HwpBundle::LoadPinned(Resources, Pins, Error);
+            QVERIFY2(Bundle, qPrintable(Error));
+        }
+        QFile File((Hangul ? qEnvironmentVariable("HC_RHWP_PERF_ROOT") + "/case." : QString(":/test-office/sample.")) + Format);
         QVERIFY(File.open(QIODevice::ReadOnly));
         const auto InputBytes = File.readAll();
         QVERIFY(InspectHwpInput(InputBytes, Format).accepted_);
@@ -280,7 +318,23 @@ private slots:
         })(), 35000);
         QVERIFY2(Status["state"] == "ready", QJsonDocument(Status).toJson().constData());
         qInfo().noquote() << QString("office-load %1 edit=%2 native-ready-ms=%3").arg(Format).arg(Editing).arg(Timer.elapsed());
-        if (!Editing) return;
+        if (Hangul && !Editing) {
+            // Jump beyond the prefetch window and check actual pixels were scheduled
+            // after resizing, including documents whose pages have different sizes.
+            View->resize(740, 520);
+            View->page()->runJavaScript("document.querySelector('.rhwp-page:last-child').scrollIntoView()");
+            auto Painted = std::make_shared<bool>(false);
+            QTRY_VERIFY_WITH_TIMEOUT(([&] {
+                View->page()->runJavaScript(R"JS((()=>{
+                    const last = document.querySelector('.rhwp-page:last-child');
+                    const canvas = last?.querySelector('canvas');
+                    return last?.dataset.painted === 'true' && canvas.width > 0 && !canvas.hidden
+                        && last.getBoundingClientRect().top < innerHeight;
+                })())JS", [Painted](const QVariant& Value) { *Painted = Value.toBool(); });
+                return *Painted;
+            })(), 15000);
+        }
+        if (!Editing || Hangul) return;
         if (qEnvironmentVariableIsSet("HC_OFFICE_TEST_INPUT_TIMING")) {
             auto Installed = std::make_shared<bool>(false);
             View->page()->runJavaScript(R"JS((()=>{
@@ -818,12 +872,16 @@ private slots:
         MaterializationRequest Request;
         if (Mode != "missing") Request.source_ = std::make_shared<ProviderContentSource>(Provider, Entry.Value());
         OperationContext Context; std::stop_source Stop;
+        quint64 Observed = 0;
+        Request.onWritten_ = [&](const std::vector<std::byte>& Chunk) { Observed += Chunk.size(); };
         if (Mode == "cancelled") { Context.stopToken_ = Stop.get_token(); Stop.request_stop(); }
         if (Mode == "deadline") Context.deadline_ = std::chrono::steady_clock::now();
         if (Mode == "stale") QVERIFY(Write(Path, "changed before acquisition"));
         auto Prepared = PrepareHwpSource(*Store.Value(), std::move(Request), Context);
         if (Mode == "protected-copy") {
             QVERIFY(Prepared.HasValue()); auto Source = std::move(Prepared.Value());
+            QCOMPARE(Observed, quint64(Bytes.size()));
+            QCOMPARE(Source.inputSha256_, Hash(Bytes).toStdString());
             // The native lease itself prevents replacement for its whole lifetime.
             QVERIFY(!Write(QString::fromUtf8(Source.localPath_), "replaced after acquisition"));
             Source.inputSha256_ = Hash("wrong expected bytes").toStdString();

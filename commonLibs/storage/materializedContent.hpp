@@ -127,6 +127,9 @@ namespace hc::storage
         std::vector<std::shared_ptr<IMaterializedFileLease>> parents_;
         std::optional<std::uint64_t> compressedBytes_;
         std::vector<MaterializationAuxiliary> auxiliaries_;
+        // Optional observer for a streaming materializer. Called in write order;
+        // use the result only after a successful lease and a complete byte count.
+        std::function<void(const std::vector<std::byte>&)> onWritten_;
     };
     struct MaterializationCleanup
     {

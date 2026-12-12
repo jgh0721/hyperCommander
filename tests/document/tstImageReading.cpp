@@ -1383,6 +1383,55 @@ private slots:
         QCOMPARE(Joined->image_,QImage(Path));
         QVERIFY(Picture(Qt::red,{102,84}).save(Path));QVERIFY(!ImageDecodeCache::Find(Path));
     }
+    void slowImageOpenAndCachedReopen()
+    {
+        QTemporaryDir Root;
+        QVERIFY(Root.isValid());
+        auto Path = Root.filePath("slow.jpg");
+        QImage Source(2400, 1600, QImage::Format_RGB32);
+        quint32 Seed = 42;
+        for (int Y = 0; Y < Source.height(); ++Y) {
+            auto* Line = reinterpret_cast<QRgb*>(Source.scanLine(Y));
+            for (int X = 0; X < Source.width(); ++X) {
+                Seed = 1664525 * Seed + 1013904223;
+                Line[X] = 0xff000000u | (Seed >> 8);
+            }
+        }
+        QVERIFY(Source.save(Path, "JPEG", 95));
+        if (qEnvironmentVariableIsSet("HC_READER_LOOPBACK_UNC")) {
+            QVERIFY(Path.size() > 3 && Path.at(1) == ':');
+            Path = "//localhost/" + Path.left(1) + "$" + Path.mid(2);
+        }
+        const auto Size = QFileInfo(Path).size();
+        QVERIFY(Size > 1024 * 1024);
+        ImageDecodeCache::Clear();
+        hc::storage::OperationContext Context;
+        qint64 Read = 0, First = 0, FirstMs = 0;
+        QElapsedTimer Timer;
+        Timer.start();
+        Context.reportProgress_ = [&](const auto& Progress) {
+            Read = qint64(Progress.bytesDone_);
+            if (!First) QThread::msleep(20);
+        };
+        const auto Open = ReadDocumentFile(Path, Context, true, [&](QImage Image) {
+            if (!First && !Image.isNull()) {
+                First = Read;
+                FirstMs = Timer.elapsed();
+            }
+        }, QSize(600, 400), {}, {}, true);
+        QVERIFY(Open.HasValue());
+        QVERIFY(First > 0 && First < Size);
+        QCOMPARE(Read, Size);
+        const auto TotalMs = Timer.restart();
+        Read = 0;
+        const auto Again = ReadDocumentFile(Path, Context, true, {}, QSize(600, 400), {}, {}, true);
+        QVERIFY(Again.HasValue());
+        QCOMPARE(Again.Value().hash_, Open.Value().hash_);
+        QCOMPARE(Again.Value().image_, Open.Value().image_);
+        QCOMPARE(Read, 0);
+        qInfo() << "stream-ms first" << FirstMs << "bytes" << First << "complete" << TotalMs
+                << "reopen" << Timer.elapsed();
+    }
     void incrementalImageChunks_data()
     {
         QTest::addColumn<QByteArray>("Format");
@@ -2779,7 +2828,12 @@ private slots:
         auto Started = plug::ImageArchiveBroker::Start();
         QVERIFY(Started.HasValue());
         auto Broker = std::move(Started.Value());
-        Broker->Allow(Path);
+        auto SourcePath = Path;
+        if (Extension == "zip" && qEnvironmentVariableIsSet("HC_READER_LOOPBACK_UNC")) {
+            QVERIFY(Path.size() > 3 && Path.at(1) == ':');
+            SourcePath = "//localhost/" + Path.left(1) + "$" + Path.mid(2);
+        }
+        Broker->Allow(SourcePath);
         Broker->BindClient(std::uint32_t(QCoreApplication::applicationPid()));
         const auto Endpoint = qgetenv("HC_IMAGE_ARCHIVE_BROKER");
         qputenv("HC_IMAGE_ARCHIVE_BROKER", QJsonDocument(Broker->Endpoint()).toJson(QJsonDocument::Compact).toBase64());
@@ -2787,7 +2841,7 @@ private slots:
             if (Endpoint.isNull()) qunsetenv("HC_IMAGE_ARCHIVE_BROKER");
             else qputenv("HC_IMAGE_ARCHIVE_BROKER", Endpoint);
         });
-        auto Book = OpenImageBook(Path);
+        auto Book = OpenImageBook(SourcePath);
         QVERIFY2(Book.HasValue(), Book.HasValue() ? "" : Book.Failure().code_.c_str());
         QVERIFY(Book.Value()->archive_);
         ImageReadingView Reader;
@@ -2830,19 +2884,42 @@ private slots:
         };
         const auto Progress = [&] { return Webtoon ? Reader.verticalScrollBar()->value() : Reader.State()["page"].toInt(); };
         const auto Hover = PointAt(Webtoon ? Slider->maximum() * 45 / 100 : 5);
+        QElapsedTimer Latency;
+        Latency.start();
         MovePointer(Hover);
         QTRY_VERIFY(Preview->isVisible());
         QVERIFY(Reader.viewport()->rect().contains(Preview->geometry()));
         QCOMPARE(Preview->accessibleDescription(), Webtoon ? QStringLiteral("45%") : QStringLiteral("6"));
-        QTRY_COMPARE(PreviewPixel(Hover), QColor(Qt::green));
+        while (Latency.elapsed() < 5000 && PreviewPixel(Hover) != QColor(Qt::green)) QTest::qWait(1);
+        QCOMPARE(PreviewPixel(Hover), QColor(Qt::green));
+        const auto HoverMs = Latency.elapsed();
+        const auto CheckFollow = [&](Qt::MouseButtons Buttons) {
+            const int Start = Preview->x();
+            for (int Delta : {1, 4, 9, 3, -2, -8, -4, 0}) {
+                const auto Point = Hover + QPoint(Delta, 0);
+                MovePointer(Point, Buttons);
+                QCOMPARE(Preview->x(), Start + Delta);
+                QCOMPARE(PreviewPixel(Point), QColor(Qt::green));
+                QCOMPARE(Progress(), 0);
+            }
+        };
+        if (!Webtoon) CheckFollow(Qt::NoButton);
         QCOMPARE(Progress(), 0);
 
         QTest::mousePress(Slider, Qt::LeftButton, Qt::NoModifier, Hover);
+        if (!Webtoon) CheckFollow(Qt::LeftButton);
         const auto Drag = PointAt(Webtoon ? Slider->maximum() * 68 / 100 : 7);
+        Latency.restart();
         MovePointer(Drag, Qt::LeftButton);
         QVERIFY(Slider->isSliderDown() && Preview->isVisible());
         QVERIFY(Webtoon ? Preview->accessibleDescription().startsWith("68") : Preview->accessibleDescription() == "8");
-        QTRY_COMPARE(PreviewPixel(Drag), QColor(Qt::blue));
+        while (Latency.elapsed() < 5000 && PreviewPixel(Drag) != QColor(Qt::blue)) QTest::qWait(1);
+        QCOMPARE(PreviewPixel(Drag), QColor(Qt::blue));
+        qInfo() << "preview-ms hover" << HoverMs << "drag" << Latency.elapsed();
+        MovePointer(Hover, Qt::LeftButton);
+        QCOMPARE(PreviewPixel(Hover), QColor(Qt::green));
+        MovePointer(Drag, Qt::LeftButton);
+        QCOMPARE(PreviewPixel(Drag), QColor(Qt::blue));
         QCOMPARE(Progress(), 0);
         const int Commit = Slider->sliderPosition();
         const QPoint Outside(Drag.x(), -10);
@@ -2850,7 +2927,11 @@ private slots:
         QVERIFY(!Preview->isVisible());
         QCOMPARE(Progress(), Commit);
 
-        MovePointer(PointAt(Slider->maximum()));
+        for (int Value : {Slider->maximum(), 0, Slider->maximum() / 2, 0, Slider->maximum()}) {
+            MovePointer(PointAt(Value));
+            QVERIFY(Reader.viewport()->rect().contains(Preview->geometry()));
+            QCOMPARE(Progress(), Commit);
+        }
         QTRY_VERIFY(Preview->isVisible());
         QVERIFY(Reader.viewport()->rect().contains(Preview->geometry()));
         QVERIFY(Preview->geometry().bottom() < Nav->geometry().top());

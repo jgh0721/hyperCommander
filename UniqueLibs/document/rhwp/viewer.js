@@ -17,11 +17,21 @@ function Schedule(){
     if(Stopped||!Controller||Frame!==undefined)return;
     Frame=requestAnimationFrame(()=>{Frame=undefined;if(Stopped||Controller.disposed)return;
         const Height=window.innerHeight;
-        const Visible=Frames.map((Element,Page)=>({Page,Rect:Element.getBoundingClientRect()}))
-            .filter(Item=>Item.Rect.bottom>0&&Item.Rect.top<Height);
-        const Priorities=Visible.map(Item=>Item.Page);
-        for(const Item of Visible)for(const Page of [Item.Page-1,Item.Page+1])if(Page>=0&&Page<Frames.length)Priorities.push(Page);
-        Controller.requestPages([...new Set(Priorities)]);
+        // Pages are non-overlapping flex rows. Read current geometry so a resize,
+        // variable page sizes and a jump to the end all use the same lookup.
+        let First=0, End=Frames.length;
+        while(First<End){
+            const Middle=First+Math.floor((End-First)/2);
+            if(Frames[Middle].getBoundingClientRect().bottom<=0) First=Middle+1;
+            else End=Middle;
+        }
+        const Priorities=[];
+        let After=First;
+        while(After<Frames.length && Frames[After].getBoundingClientRect().top<Height)
+            Priorities.push(After++);
+        if(After<Frames.length)Priorities.push(After);
+        if(First>0)Priorities.push(First-1);
+        Controller.requestPages(Priorities);
     });
 }
 try {
@@ -51,7 +61,7 @@ try {
                 Event.preventDefault();Event.stopImmediatePropagation();void Printer.request();}};
             document.addEventListener('keydown',Shortcut,true);
             Pages.setAttribute('aria-busy','false');
-            Observer=new IntersectionObserver(Schedule,{rootMargin:'100% 0px'});Frames.forEach(Element=>Observer.observe(Element));
+            Observer=new ResizeObserver(Schedule);Observer.observe(Pages);
             window.addEventListener('scroll',Schedule,{passive:true});window.addEventListener('resize',Schedule,{passive:true});Schedule();
         }).catch(()=>{
             if(Stopped)return;Status.hidden=false;Dispose();Pages.replaceChildren();Pages.setAttribute('aria-busy','false');

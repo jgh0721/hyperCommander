@@ -206,8 +206,9 @@ namespace hc::document
         ImageTraceSpan Trace("document.read",Path);
         if(PreviewBounds.isEmpty())PreviewBounds=QSize(1024,1024);
         PreviewBounds=PreviewBounds.boundedTo(QSize(4096,4096));
-        if(!QFileInfo(Path).isAbsolute())return Invalid("document-absolute-path-required");
-        if(IsImageBook(Path)||QFileInfo(Path).isDir()) {
+        const QFileInfo FileInfo(Path);
+        if(!FileInfo.isAbsolute())return Invalid("document-absolute-path-required");
+        if(IsImageBook(Path)||FileInfo.isDir()) {
             auto Book=OpenImageBook(Path,Context,false);if(!Book.HasValue())return Book.Failure();
             if(auto Stop=Context.Check({"image-book"}))return *Stop;
             TextInput Input;Input.path_=QFileInfo(Path).absoluteFilePath();Input.viewId_="image";Input.book_=Book.Value();
@@ -216,7 +217,7 @@ namespace hc::document
             Input.hash_=hc::crypto::Sha256::Hash((Input.path_+Book.Value()->revision_).toUtf8());
             return Input;
         }
-        const auto Canonical=QFileInfo(Path).canonicalFilePath();if(Canonical.isEmpty())return Error{ErrorCategory::NotFound,"document-file-missing"};
+        const auto Canonical=FileInfo.canonicalFilePath();if(Canonical.isEmpty())return Error{ErrorCategory::NotFound,"document-file-missing"};
         const auto Location=nativeLocation(Canonical);auto Reader=MakeNativeReadProvider(Location.kind_);
         auto Before=Reader->Resolve(Location,Context).get();if(!Before.HasValue())return Before.Failure();
         documentReadRevision(Before.Value(),Canonical);
@@ -247,8 +248,7 @@ namespace hc::document
                 if(SqliteSuffix&&Header.kind_==hc::sqlite::FileKind::NotSqlite)return Invalid("document-sqlite-not-database");
             }
         }
-        auto Cached=ImageDecodeCache::Find(Canonical);
-        if(!Cached)Cached=ImageDecodeCache::JoinPrefetch(Canonical,Context.stopToken_,Context.deadline_);
+        auto Cached=ImageDecodeCache::JoinPrefetch(Canonical,Context.stopToken_,Context.deadline_,Preview);
         if(const auto Stop=Context.Check({"document"}))return *Stop;
         if(Cached){
             auto After=Reader->Stat(Before.Value().id_,Context).get();if(!After.HasValue())return After.Failure();

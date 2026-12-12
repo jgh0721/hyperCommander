@@ -564,6 +564,7 @@ namespace hc::storage
                 if (!Chunk.Value().bytes_.empty() && (!WriteFile(item_->file_.value_, Chunk.Value().bytes_.data(),
                     static_cast<DWORD>(Chunk.Value().bytes_.size()), &Written, nullptr) || Written != Chunk.Value().bytes_.size()))
                     return fail(WinError(item_->content_));
+                if (Written && request_.onWritten_) request_.onWritten_(Chunk.Value().bytes_);
                 written_ += Written;
                 if (Context.operation_.reportProgress_)
                     Context.operation_.reportProgress_({written_, 0, 0, entry_.size_, entry_.name_});

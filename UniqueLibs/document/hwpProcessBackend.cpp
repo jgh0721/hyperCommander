@@ -19,6 +19,7 @@
 #include <deque>
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <system_error>
 #include <thread>
 #include <mutex>
@@ -37,7 +38,9 @@ namespace hc::document
         ExternalModelRevision model_;
         bool editable_ = false;
         std::mutex editorMutex_;
+        std::condition_variable wake_;
         QJsonObject command_, reply_;
+        bool drainMessages_ = false;
         std::deque<QString> navigation_;
         bool focusRequested_=false;
         std::atomic<bool> documentReady_ = false;
@@ -97,6 +100,7 @@ namespace hc::document
         {
             if(!Entry || !Entry->valid_) return;
             Entry->valid_ = false; ++Entry->token_.generation_; Entry->work_->cancel_.store(true);
+            Entry->work_->wake_.notify_one();
             // This never changes the helper's immediate parent HWND. If external
             // destruction has already removed the proxy, do not touch its reuse.
             if(owns(*Entry)) { ShowWindow(Entry->proxy_, SW_HIDE); SetParent(Entry->proxy_, parking_); }
@@ -293,6 +297,7 @@ namespace hc::document
             && !work_->cancel_.load() && !work_->done_.load()) {
             std::lock_guard Lock(work_->editorMutex_);
             work_->navigation_.push_back(QKeySequence(Event->key()).toString(QKeySequence::PortableText));
+            work_->wake_.notify_one();
             Event->accept();return;
         }
         HwpSdiBackend::keyPressEvent(Event);
@@ -302,6 +307,7 @@ namespace hc::document
         if(!editable_ || !work_ || !loadReported_ || !IsCurrentBinding(work_->native_)
             || work_->cancel_.load() || work_->done_.load())return;
         std::lock_guard Lock(work_->editorMutex_);work_->focusRequested_=true;
+        work_->wake_.notify_one();
     }
     bool HwpProcessBackend::EditorCommand(const QJsonObject& Request)
     {
@@ -311,7 +317,9 @@ namespace hc::document
         if (Type != "DocumentPrint" && Type != "DocumentPrintCancel" && Type != "DocumentEditorExport" && Type != "DocumentEditorSaved" && Type != "DocumentEditorDiscard" && Type != "DocumentEditorSynchronize" && Type != "DocumentEditorResume") return false;
         std::lock_guard Lock(work_->editorMutex_);
         if (!work_->command_.isEmpty()) return false;
-        work_->command_ = Request; return true;
+        work_->command_ = Request;
+        work_->wake_.notify_one();
+        return true;
     }
     void HwpProcessBackend::run(const std::shared_ptr<Work>& State, WebProcessRuntime Runtime, WebProcessLimits Limits)
     {
@@ -446,6 +454,7 @@ namespace hc::document
                                             std::lock_guard Lock(State->editorMutex_);
                                             CanPoll = State->reply_.isEmpty();
                                             if (CanPoll) {
+                                                State->drainMessages_ = false;
                                                 EditorRequest = std::exchange(State->command_, {});
                                                 if(EditorRequest.isEmpty() && std::exchange(State->focusRequested_,false))EditorRequest={{"type","DocumentFocus"}};
                                                 if(EditorRequest.isEmpty() && !State->navigation_.empty()) {
@@ -488,8 +497,15 @@ namespace hc::document
                                                 }
                                             }
                                         }
-                                    for(int Tick = 0; Tick < 10 && Active(); ++Tick)
-                                        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                                    // Never queue another request behind an undelivered reply.
+                                    // Wake immediately for navigation and save commands; idle health
+                                    // polls stay infrequent after the first frame has been published.
+                                    std::unique_lock Lock(State->editorMutex_);
+                                    State->wake_.wait_for(Lock, std::chrono::milliseconds(
+                                        State->documentReady_.load() ? 100 : 16), [&] {
+                                        return State->cancel_.load() || (State->reply_.isEmpty()
+                                            && (State->drainMessages_ || !State->command_.isEmpty() || State->focusRequested_ || !State->navigation_.empty()));
+                                    });
                                 }
                             }
                         }
@@ -526,8 +542,15 @@ namespace hc::document
         if (loadReported_ && !work_->done_.load() && !work_->cancel_.load()
             && IsCurrentBinding(work_->native_)) {
             ExternalModelRevision Model; QJsonObject Reply;
-            { std::lock_guard Lock(work_->editorMutex_); Model = work_->model_; Reply = std::exchange(work_->reply_, {}); }
+            {
+                std::lock_guard Lock(work_->editorMutex_);
+                Model = work_->model_;
+                Reply = std::exchange(work_->reply_, {});
+                // Continue an active export without paying an idle poll per chunk.
+                if (Reply.contains("message") || Reply.contains("printMessage")) work_->drainMessages_ = true;
+            }
             const QPointer<HwpProcessBackend> Guard(this);
+            if (!Reply.isEmpty()) work_->wake_.notify_one();
             if (Model.changeSequence_ > reportedSequence_) {
                 reportedSequence_ = Model.changeSequence_; emit ModelChanged(binding_, Model);
                 if (!Guard) return;

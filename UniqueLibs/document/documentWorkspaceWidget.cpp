@@ -1924,13 +1924,30 @@ namespace hc::document
         Tab->navigationSourceToken_ = SourceToken;
         Tab->cancellation_=std::make_shared<std::stop_source>();const auto Cancellation=Tab->cancellation_;
         auto* Watcher=new QFutureWatcher<storage::Result<TextInput>>(this);
-        connect(Watcher,&QFutureWatcherBase::finished,this,[this,Tab,Watcher,Revision,DisplayName=std::move(DisplayName),ReadingEntry=std::move(ReadingEntry)]{
+        // Only the overlay follows a slow read. Keep the old document and its undo history
+        // authoritative until the new file has passed all revision and format checks.
+        struct PendingFrame { std::mutex mutex_; QImage image_; };
+        const auto Frame = std::make_shared<PendingFrame>();
+        auto* PreviewTimer = new QTimer(Watcher);
+        connect(PreviewTimer, &QTimer::timeout, this, [Tab, Cancellation, Frame, Revision] {
+            if (Tab->closed_ || !Tab->navigating_ || Tab->cancellation_ != Cancellation
+                || Cancellation->stop_requested() || Tab->Revision() != Revision) return;
+            QImage Image;
+            { std::lock_guard Lock(Frame->mutex_); Image = std::exchange(Frame->image_, {}); }
+            if (!Image.isNull()) Tab->pane_->ShowLoadingPreview(Image);
+        });
+        PreviewTimer->start(16);
+        connect(Watcher,&QFutureWatcherBase::finished,this,[this,Tab,Watcher,Revision,PreviewTimer,Cancellation,DisplayName=std::move(DisplayName),ReadingEntry=std::move(ReadingEntry)]{
+            PreviewTimer->stop();
             auto Result=Watcher->result();DeleteCompletedImageWork(Watcher);
-            if(Tab->closed_)return;
+            if(Tab->closed_ || Tab->cancellation_ != Cancellation)return;
+            Tab->pane_->ShowLoadingPreview({});
             Tab->navigating_=false;Tab->pane_->setEnabled(true);
             const auto Token = std::exchange(Tab->navigationSourceToken_, {});
             const bool Archive = !Token.isEmpty();
-            if(!Result.HasValue()||Result.Value().viewId_!="image"||Result.Value().image_.isNull()||Result.Value().book_){
+            if (Cancellation->stop_requested()) {
+                Tab->error_.clear();
+            }else if(!Result.HasValue()||Result.Value().viewId_!="image"||Result.Value().image_.isNull()||Result.Value().book_){
                 Tab->error_=Result.HasValue()?"document-image-navigation-format":QString::fromStdString(Result.Failure().code_);
             }else if(Tab->Revision()!=Revision||Tab->saving_||!Tab->pendingToken_.isEmpty()){
                 Tab->error_="document-image-navigation-changed";
@@ -1967,10 +1984,13 @@ namespace hc::document
             update();tryFinishClose();
         });
         const QSize Bounds=(Tab->pane_->size()*Tab->pane_->devicePixelRatioF()).expandedTo(QSize(256,256));
-        Watcher->setFuture(QtConcurrent::run([Path,Cancellation,Bounds,Viewer=hosted_]{
+        Watcher->setFuture(QtConcurrent::run([Path,Cancellation,Bounds,Frame,Viewer=hosted_]{
             storage::OperationContext Context;Context.stopToken_=Cancellation->get_token();
             Context.deadline_=std::chrono::steady_clock::now()+std::chrono::seconds(30);
-            return ReadDocumentFile(Path,Context,Viewer,{},Bounds,{},{},true);
+            return ReadDocumentFile(Path,Context,Viewer,[Frame](QImage Image) {
+                std::lock_guard Lock(Frame->mutex_);
+                Frame->image_ = std::move(Image);
+            },Bounds,{},{},true);
         }));
         update();
     }
