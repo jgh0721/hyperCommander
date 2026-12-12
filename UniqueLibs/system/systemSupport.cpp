@@ -1,11 +1,15 @@
 ﻿#include "stdafx.h"
 #include "systemSupport.hpp"
+#include <QTimer>
+#include <QPushButton>
+#include <QStyle>
 
 /// 내부 라이브러리
 #include "UniqueLibs/productDefaults.hpp"
 #include "UniqueLibs/settings/appSettings.hpp"
 #include "UniqueLibs/permissionService.hpp"
 #include "UniqueLibs/systemSessionService.hpp"
+#include "commonLibs/system/processSnapshot.hpp"
 
 /// 플랫폼
 #include <winsvc.h>
@@ -260,6 +264,8 @@ QString OutcomeText( const QString& Outcome, const QString& Reason, quint32 Nati
         if( Reason == "no-window" ) return QObject::tr( "닫을 창이 없습니다" );
         return QObject::tr( "거부되었습니다" );
     }
+    if( Outcome == "Unknown" ) return QObject::tr( "처리 결과를 확인할 수 없습니다. 다시 실행하기 전에 현재 상태를 확인하세요." );
+    if( NativeCode == ERROR_CANCELLED ) return QObject::tr( "관리자 권한 요청을 취소했습니다." );
     if( Outcome == "Unavailable" ) return QObject::tr( "관리자 도우미에 연결할 수 없습니다" ) + ( NativeCode ? " · " + Win32ErrorText( NativeCode ) : QString{} );
     return NativeCode ? Win32ErrorText( NativeCode ) : QObject::tr( "결과를 확인할 수 없습니다" );
 }
@@ -305,21 +311,100 @@ bool AdminSessionConnected()
     return AdminSession().Connected();
 }
 
+bool ReadProcessDetails( const hc::system::ProcessKey& Key, hc::system::ProcessDetails& Details )
+{
+    const bool Found = hc::system::QueryProcessDetails( Key.pid, Key.createTime, Details );
+    if( ( Found && Details.opened && Details.tokenRead ) || !AdminSessionConnected() ) return Found;
+    const auto Reply = AdminSession().RequestIfConnected( "process.details",
+        { { "pid", qint64( Key.pid ) }, { "created", QString::number( Key.createTime ) } } );
+    if( Reply["outcome"] != "Completed" ) return Found;
+    Details.opened = Reply["opened"].toBool();
+    Details.imagePath = Reply["image"].toString().toStdWString();
+    Details.commandLine = Reply["commandLine"].toString().toStdWString();
+    Details.userName = Reply["user"].toString().toStdWString();
+    Details.userSid = Reply["userSid"].toString().toStdWString();
+    Details.tokenRead = !Details.userSid.empty();
+    Details.integrity = hc::system::Integrity( Reply["integrity"].toInt() );
+    Details.elevated = Reply["elevated"].toBool();
+    Details.wow64 = Reply["wow64"].toBool();
+    Details.priorityClass = quint32( Reply["priorityClass"].toInteger() );
+    Details.critical = Reply["critical"].toBool();
+    Details.protectedProcess = Reply["protected"].toBool();
+    Details.packaged = Reply["packaged"].toBool();
+    Details.packageName = Reply["package"].toString().toStdWString();
+    return true;
+}
+
 AdminSessionEvents& AdminEvents()
 {
     static AdminSessionEvents Events;
     return Events;
 }
 
-void NotifyAdminConnected()
+AdminSessionEvents::AdminSessionEvents()
 {
-    emit AdminEvents().sigConnected();
+    auto* Timer = new QTimer( this );
+    connect( Timer, &QTimer::timeout, this, &AdminSessionEvents::Refresh );
+    Timer->start( 500 );
 }
 
-void EnsureAdminHelper()
+void AdminSessionEvents::Refresh()
+{
+    auto& Session = AdminSession();
+
+    const bool Live = Session.Connected(), Pending = Session.Starting();
+    const auto Generation = Session.Generation();
+    const bool NewSession = Live && generation_ != Generation;
+    if( !NewSession && connected_ == Live && starting_ == Pending ) return;
+    connected_ = Live;
+    starting_ = Pending;
+    if( Live || Pending ) feedback_.clear();
+    if( Live ) generation_ = Generation;
+    emit sigStateChanged();
+    if( NewSession ) emit sigConnected();
+}
+
+void NotifyAdminConnected()
+{
+    AdminEvents().Refresh();
+}
+
+QString AdminStatus()
+{
+    if( hc::permissions::Elevated() ) return QObject::tr( "관리자 권한으로 실행 중입니다." );
+    if( AdminSession().Starting() ) return QObject::tr( "관리자 승인을 기다리는 중입니다…" );
+    if( AdminSessionConnected() ) return QObject::tr( "관리자 도우미가 연결되었습니다." );
+    if( !AdminEvents().Feedback().isEmpty() ) return AdminEvents().Feedback();
+    return QObject::tr( "표준 권한으로 실행 중입니다." );
+}
+
+void BindAdminButton( QPushButton* Button )
+{
+    if( hc::permissions::Elevated() ) { Button->hide(); return; }
+    const auto Update = [Button] {
+        const bool Live = AdminSessionConnected();
+        Button->setText( Live ? QObject::tr( "도우미 연결 종료" ) : AdminSession().Starting()
+            ? QObject::tr( "승인 대기 중…" ) : QObject::tr( "관리자 도우미 시작" ) );
+        Button->setIcon( Live ? QIcon{} : Button->style()->standardIcon( QStyle::SP_VistaShield ) );
+        Button->setToolTip( AdminStatus() );
+        Button->setEnabled( !AdminSession().Starting() && !AdminSession().Disconnecting() );
+    };
+    QObject::connect( &AdminEvents(), &AdminSessionEvents::sigStateChanged, Button, Update );
+    QObject::connect( Button, &QPushButton::clicked, Button, [Button] {
+        if( !AdminSessionConnected() ) { EnsureAdminHelper( true ); return; }
+        Button->setEnabled( false );
+        AdminSession().Disconnect();
+        RunAsync( &AdminEvents(), [] { AdminSession().Close(); return true; },
+            []( bool ) { AdminEvents().Refresh(); emit AdminEvents().sigStateChanged(); } );
+    } );
+    Update();
+}
+
+void EnsureAdminHelper( bool Manual )
 {
     static bool Starting = false, Declined = false;
-    if( hc::permissions::Elevated() || Starting || Declined || AdminSessionConnected() )
+    if( hc::permissions::Elevated() || Starting || ( Declined && !Manual ) || AdminSessionConnected()
+        || AdminSession().Starting() || AdminSession().Disconnecting() )
         return;
     Starting = true;
     RunAsync( &AdminEvents(), [] { return AdminSession().Request( "ping", {}, 120000 ); },
@@ -327,8 +412,14 @@ void EnsureAdminHelper()
                   Starting = false;
                   if( Reply["outcome"].toString() == "Completed" )
                       NotifyAdminConnected();
-                  else if( Reply["nativeCode"].toString().toUInt() == ERROR_CANCELLED )
-                      Declined = true;
+                  else
+                  {
+                      const auto Code = Reply["nativeCode"].toString().toUInt();
+                      if( Code == ERROR_CANCELLED ) Declined = true;
+                      AdminEvents().SetFeedback( Code == ERROR_CANCELLED ? QObject::tr( "관리자 승인을 취소했습니다. 표준 권한으로 계속합니다." )
+                          : QObject::tr( "관리자 도우미 연결 실패 · %1" ).arg( Win32ErrorText( Code ) ) );
+                  }
+                  AdminEvents().Refresh();
               } );
 }
 

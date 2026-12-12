@@ -75,6 +75,11 @@ CEnvironmentView::CEnvironmentView(QWidget* Parent, EnvironmentSession* Session)
     AddButton(QStringLiteral("←"), [this] { Back(); }); AddButton(QStringLiteral("→"), [this] { Forward(); });
     AddButton(tr("범위 트리"), [this] { ToggleTree(); });
     address_ = new fm::ui::BreadcrumbBar(this); address_->setObjectName("hc.environment.address"); Navigation->addWidget(address_, 1);
+    auto* Helper = new fm::ui::Button(QString{}, this);
+    Helper->setObjectName("hc.environment.adminHelper");
+    Helper->setCompact(true);
+    hc::sys::BindAdminButton(Helper);
+    Navigation->addWidget(Helper);
     auto* Bar = new fm::ui::FlowLayout(4, 4); Layout->addLayout(Bar);
     modes_ = new fm::ui::SegmentedControl({tr("원문"), tr("확장값")}, this); modes_->setSegmentSize(fm::ui::SegmentedControl::Compact); modes_->setCurrentIndex(0); Bar->addWidget(modes_);
     connect(modes_, &fm::ui::SegmentedControl::currentIndexChanged, this, [this](int Index) { expanded_ = Index == 1; rebuild(); });
@@ -236,7 +241,15 @@ void CEnvironmentView::Select(const QString& Name, std::optional<int> Entry)
 void CEnvironmentView::SetProcess(const hc::system::ProcessKey& Key, const ProcessEnvironment& Process)
 {
     processKey_ = Key; processValues_ = Process.values_; other_ = processValues_; processDirectory_ = Process.currentDirectory_;
-    processError_ = Process.status_ == ProcessReadStatus::Ok ? QString() : tr("프로세스 환경을 읽지 못했습니다 (상태 %1, 오류 %2).").arg(int(Process.status_)).arg(Process.nativeError_);
+    processDenied_ = Process.status_ == ProcessReadStatus::Denied || Process.nativeError_ == ERROR_CANCELLED;
+    processError_ = Process.nativeError_ == ERROR_CANCELLED ? tr("관리자 권한 요청을 취소했습니다.")
+        : processDenied_ ? tr("접근이 거부되었습니다. 바로 가기 메뉴에서 관리자 도우미로 환경을 다시 읽을 수 있습니다.")
+        : Process.status_ == ProcessReadStatus::Exited || Process.status_ == ProcessReadStatus::InvalidTarget
+            ? tr("대상 프로세스가 종료되었거나 바뀌었습니다. 프로세스 목록에서 다시 선택하세요.")
+        : Process.status_ == ProcessReadStatus::Unstable ? tr("읽는 동안 환경이 바뀌었습니다. 새로 고침으로 다시 시도하세요.")
+        : Process.status_ == ProcessReadStatus::InvalidBlock || Process.status_ == ProcessReadStatus::TooLarge
+            ? tr("대상의 환경 데이터 형식 또는 크기를 지원하지 않습니다.")
+        : Process.status_ == ProcessReadStatus::Ok ? QString() : tr("프로세스 환경을 읽지 못했습니다 (상태 %1, 오류 %2).").arg(int(Process.status_)).arg(Process.nativeError_);
     SetScope(EnvironmentViewScope::Process); if (!processError_.isEmpty()) ShowNotice(processError_);
 }
 void CEnvironmentView::SetProfile(QString Id, const std::vector<Value>& Values)
@@ -404,7 +417,7 @@ bool CEnvironmentView::eventFilter(QObject* Watched, QEvent* Event)
             });
             Menu.addSeparator();
         }
-        if (scope_ == EnvironmentViewScope::Process && !processError_.isEmpty()) {
+        if (scope_ == EnvironmentViewScope::Process && processDenied_) {
             auto* Retry = Menu.addAction(tr("관리자 도우미로 환경 다시 읽기"));
             connect(Retry, &QAction::triggered, this, [this] { emit sigCommandRequested("hc.environment.elevateProcess"); });
             Menu.addSeparator();

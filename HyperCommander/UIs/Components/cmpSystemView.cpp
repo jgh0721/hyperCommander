@@ -1,5 +1,6 @@
 ﻿#include "stdafx.h"
 #include "cmpSystemView.hpp"
+#include "UniqueLibs/systemSessionService.hpp"
 #include "treeBranchStyle.hpp"
 #include "UniqueLibs/productDefaults.hpp"
 
@@ -132,7 +133,7 @@ private:
 //////////////////////////////////////////////////////////////////////////////
 /// CSystemView
 
-CSystemView::CSystemView( Kind Value, QWidget* Parent )
+CSystemView::CSystemView( Kind Value, QWidget* Parent, bool Restoring )
     : CViewT( Parent ), kind_( Value ), settings_( hc::sys::Settings::Load() ), alive_( std::make_shared<std::atomic_bool>( true ) )
 {
     viewMode_ = VM_SYSTEM;
@@ -155,7 +156,8 @@ CSystemView::CSystemView( Kind Value, QWidget* Parent )
     notice_->setTextFormat( Qt::PlainText );
     auto* Helper = new QPushButton( tr( "관리자 도우미 미리 시작" ), noticeRow_ );
     Helper->setObjectName( "hc.system.startHelper" );
-    connect( Helper, &QPushButton::clicked, this, [] { if( auto* B = Bridge() ) B->ExecuteCommand( "hc.system.startAdminHelper" ); } );
+    hc::sys::BindAdminButton( Helper );
+    connect( &hc::sys::AdminEvents(), &hc::sys::AdminSessionEvents::sigStateChanged, this, &CSystemView::updateNotice );
     NoticeLayout->addWidget( notice_, 1 );
     NoticeLayout->addWidget( Helper );
     Layout->addWidget( noticeRow_ );
@@ -214,7 +216,12 @@ CSystemView::CSystemView( Kind Value, QWidget* Parent )
         connect( processes_, &ProcessTreeModel::sigNodesInserted, this, [this]( const QVector<hc::system::ProcessKey>& Keys ) {
             if( !processProxy_->Text().isEmpty() )
             {
-                expandProcessSearchResults();
+                for( const auto& Key : Keys )
+                    if( processProxy_->mapFromSource( processes_->IndexOf( Key ) ).isValid() )
+                    {
+                        expandProcessSearchResults();
+                        break;
+                    }
                 return;
             }
             if( !expandedOnce_ )
@@ -228,15 +235,15 @@ CSystemView::CSystemView( Kind Value, QWidget* Parent )
                         view_->expand( Index );
                 }
         } );
-        connect( processes_, &ProcessTreeModel::sigDetailsLoaded, this, [this] {
+        connect( processes_, &ProcessTreeModel::sigDetailsLoaded, this, [this]( const QVector<hc::system::ProcessKey>& Keys ) {
             // 사용자·설명·명령줄이 들어오면 찾기·사용자 거르기만 다시 한다.
-            if( processProxy_->Filtering() )
+            if( processProxy_->RefreshDetails( Keys ) )
             {
-                processProxy_->Refilter();
                 expandProcessSearchResults();
                 updateBar();
             }
-            emit sigCursorChanged();
+            const auto Current = CurrentProcess();
+            if( Current && Keys.contains( Current->key ) ) emit sigCursorChanged();
         } );
         // 한 표본의 행 추가·삭제·값 변경을 Qtitan이 한 번에 처리하게 한다.
         connect( processes_, &ProcessTreeModel::sigBatchStarted, this, [this] { view_->beginUpdate(); } );
@@ -297,6 +304,8 @@ CSystemView::CSystemView( Kind Value, QWidget* Parent )
         QTimer::singleShot( 0, this, &CSystemView::sample );
         servicesTimer_.setInterval( 5000 );
         const auto LoadServices = [this] {
+            if( serviceMapping_ || paused_ || ( !shown_ && settings_.pauseWhenHidden ) ) return;
+            serviceMapping_ = true;
             hc::sys::RunAsync( this,
                                [] {
                                    std::vector<hc::system::ServiceStatusInfo> List;
@@ -306,7 +315,10 @@ CSystemView::CSystemView( Kind Value, QWidget* Parent )
                                        if( Item.pid ) Result[Item.pid].append( QString::fromStdWString( Item.name ) );
                                    return Result;
                                },
-                               [this]( const QHash<quint32, QStringList>& Map ) { processes_->SetServices( Map ); } );
+                               [this, Generation = refreshGeneration_]( const QHash<quint32, QStringList>& Map ) {
+                                   serviceMapping_ = false;
+                                   if( Generation == refreshGeneration_ ) processes_->SetServices( Map );
+                               } );
         };
         connect( &servicesTimer_, &QTimer::timeout, this, LoadServices );
         servicesTimer_.start();
@@ -316,18 +328,16 @@ CSystemView::CSystemView( Kind Value, QWidget* Parent )
     {
         monitor_ = std::make_unique<hc::system::ServiceMonitor>();
         startMonitor();
-        timer_.setInterval( 1000 );
-        connect( &timer_, &QTimer::timeout, this, &CSystemView::updateNotice );
-        timer_.start();
+
     }
     // 관리자 도우미가 연결되면 표준 권한으로 읽지 못한 정보를 다시 읽는다(자동·수동 시작 모두).
     connect( &hc::sys::AdminEvents(), &hc::sys::AdminSessionEvents::sigConnected, this, [this] {
         if( processes_ ) processes_->RequeryRestricted();
-        if( services_ ) services_->ReloadMissingConfig();
+        if( services_ ) { services_->ReloadMissingConfig(); emit sigServiceInvalidated( {} ); }
         updateNotice();
     } );
-    if( settings_.autoStartHelper )
-        QTimer::singleShot( 0, this, [] { hc::sys::EnsureAdminHelper(); } );
+    if( !Restoring && settings_.autoStartHelper )
+        QTimer::singleShot( 0, this, [this] { if( shown_ && isVisible() ) hc::sys::EnsureAdminHelper(); } );
     updateNotice();
     updateBar();
 }
@@ -538,11 +548,30 @@ void CSystemView::SetPanelActive( bool Active )
     grid_->viewport()->update();
 }
 
+void CSystemView::updateBackgroundWork()
+{
+    const bool Pause = paused_ || ( !shown_ && settings_.pauseWhenHidden );
+    if( services_ ) services_->SetConfigPaused( Pause );
+    if( !processes_ ) return;
+    processes_->SetDetailsPaused( Pause );
+    if( Pause )
+    {
+        timer_.stop();
+        servicesTimer_.stop();
+    }
+    else
+    {
+        if( !timer_.isActive() ) timer_.start();
+        if( !servicesTimer_.isActive() ) servicesTimer_.start();
+    }
+}
+
 void CSystemView::SetShown( bool Shown )
 {
     if( shown_ == Shown )
         return;
     shown_ = Shown;
+    updateBackgroundWork();
     if( !Shown && settings_.pauseWhenHidden ) clearPendingRefresh();
     if( kind_ == Kind::Services && monitor_ )
     {
@@ -560,6 +589,7 @@ void CSystemView::SetShown( bool Shown )
 void CSystemView::ApplySettings()
 {
     settings_ = hc::sys::Settings::Load();
+    updateBackgroundWork();
     if( processes_ )
     {
         processes_->SetSettings( settings_ );
@@ -628,7 +658,6 @@ void CSystemView::sample()
                                        view_->setFocusedRowIndex( 0 );
                                }
                                updateBar();
-                               updateNotice();
                                emit sigSummaryChanged();
                            } );
                        } );
@@ -636,11 +665,12 @@ void CSystemView::sample()
 
 void CSystemView::updateNotice()
 {
-    const bool Show = !hc::permissions::Elevated() && !hc::sys::AdminSessionConnected();
-    if( Show )
-        notice_->setText( kind_ == Kind::Processes ? tr( "표준 권한으로 실행 중입니다. 관리자 프로세스의 상세 정보와 제어는 관리자 도우미가 권한을 요청합니다." )
-                                                   : tr( "표준 권한으로 실행 중입니다. 시작·중지·설정 변경은 실행할 때 관리자 도우미가 권한을 요청합니다." ) );
-    noticeRow_->setVisible( Show );
+    noticeRow_->setVisible( !hc::permissions::Elevated() );
+    auto Text = hc::sys::AdminStatus();
+    if( !hc::sys::AdminSessionConnected() )
+        Text += kind_ == Kind::Processes ? tr( " 일부 프로세스의 상세 정보와 제어가 제한될 수 있습니다." )
+                                         : tr( " 서비스 제어와 설정 변경에 필요한 경우 승인을 요청합니다." );
+    notice_->setText( Text );
 }
 
 void CSystemView::updateBar()
@@ -674,11 +704,11 @@ void CSystemView::updateBar()
 
 void CSystemView::SetSearch( const QString& Text )
 {
+    if( Search() == Text.trimmed() ) return;
     lastInput_.start();
     if( processProxy_ )
     {
-        processProxy_->SetText( Text );
-        expandProcessSearchResults();
+        if( processProxy_->SetText( Text ) ) expandProcessSearchResults();
     }
     if( serviceProxy_ ) serviceProxy_->SetText( Text );
     updateBar();
@@ -720,7 +750,7 @@ void CSystemView::applyFlat( bool Flat )
     if( mode_ ) { QSignalBlocker Block( mode_ ); mode_->setCurrentIndex( Flat ? 1 : 0 ); }
     view_->expandAll();
     expandProcessSearchResults();
-    if( Current ) SelectProcess( Current->key.pid );
+    if( Current ) SelectProcessKey( Current->key );
     emit sigSummaryChanged();
 }
 
@@ -881,6 +911,7 @@ void CSystemView::startMonitor()
 void CSystemView::TogglePause()
 {
     paused_ = !paused_;
+    updateBackgroundWork();
     if( paused_ ) clearPendingRefresh();
     if( !paused_ && collector_ )
     {
@@ -907,7 +938,16 @@ void CSystemView::Refresh()
     {
         if( monitor_ ) monitor_->RequestRefresh();
         services_->ReloadConfig();
+        emit sigServiceInvalidated( {} );
     }
+}
+
+void CSystemView::RefreshServices( const QStringList& Names, bool Configuration )
+{
+    if( !services_ || Names.isEmpty() ) return;
+    if( monitor_ ) monitor_->RequestRefresh();
+    if( Configuration ) services_->ReloadConfig( Names );
+    emit sigServiceInvalidated( Names );
 }
 
 QModelIndex CSystemView::sourceIndex( const QModelIndex& ViewIndex ) const
@@ -1003,16 +1043,13 @@ void CSystemView::SelectProcess( quint32 Pid )
 {
     if( !processes_ )
         return;
-    std::function<QModelIndex( const QModelIndex& )> Find = [&]( const QModelIndex& Parent ) -> QModelIndex {
-        for( int Row = 0; Row < processes_->rowCount( Parent ); ++Row )
-        {
-            const auto Index = processes_->index( Row, 0, Parent );
-            if( Index.data( ProcessTreeModel::PidRole ).toULongLong() == Pid ) return Index;
-            if( const auto Child = Find( Index ); Child.isValid() ) return Child;
-        }
-        return {};
-    };
-    const auto Proxy = processProxy_->mapFromSource( Find( {} ) );
+    const auto* Node = processes_->FindPid( Pid );
+    if( Node ) SelectProcessKey( Node->key );
+}
+
+void CSystemView::SelectProcessKey( const hc::system::ProcessKey& Key )
+{
+    const auto Proxy = processProxy_->mapFromSource( processes_->IndexOf( Key ) );
     if( !Proxy.isValid() )
         return;
     for( auto Parent = Proxy.parent(); Parent.isValid(); Parent = Parent.parent() )
@@ -1457,9 +1494,17 @@ void CSystemDetailView::SetSource( CSystemView* Source )
         return;
     if( source_ ) disconnect( source_, nullptr, this, nullptr );
     source_ = Source;
+    ++queryGeneration_;
     shownKey_.clear();
     if( Source )
     {
+        connect( Source, &CSystemView::sigServiceInvalidated, this, [this]( const QStringList& Names ) {
+            if( Names.isEmpty() || Names.contains( source_->CurrentService(), Qt::CaseInsensitive ) )
+            {
+                shownKey_.clear();
+                Update();
+            }
+        } );
         connect( Source, &CSystemView::sigCursorChanged, this, &CSystemDetailView::Update );
         connect( Source, &CSystemView::sigSummaryChanged, this, &CSystemDetailView::Update );
     }
@@ -1507,7 +1552,7 @@ void CSystemDetailView::Update()
 void CSystemDetailView::showProcess( const hc::sys::ProcessNode& Node )
 {
     inspection_->SetProcess( Node.exiting || Node.pseudo ? std::nullopt : std::optional( Node.key ), Node.sample.basePriority );
-    const auto Key = QString( "p:%1:%2" ).arg( Node.key.pid ).arg( Node.key.createTime );
+    const auto Key = QString( "p:%1:%2:%3" ).arg( Node.key.pid ).arg( Node.key.createTime ).arg( Node.detailsRevision );
     const auto& Colors = fm::style::ThemeManager::instance().colors();
     if( shownKey_ != Key )
     {
@@ -1599,22 +1644,23 @@ void CSystemDetailView::showService( const QString& Name )
     {
         shownKey_ = Key;
         configFor_.clear();
-        const QString Service = Name;
+        renderedStatus_.clear();
+        while( form_->rowCount() ) form_->removeRow( 0 );
+        dependencies_->clear();
+        form_->addRow( new QLabel( tr( "서비스 정보를 읽는 중…" ) ) );
+        const auto Generation = ++queryGeneration_;
         hc::sys::RunAsync( this,
-                           [Service] {
-                               std::pair<hc::system::ServiceConfig, std::vector<hc::system::ServiceStatusInfo>> Result;
-                               hc::system::QueryServiceConfiguration( Service.toStdWString(), Result.first );
-                               hc::system::QueryDependents( Service.toStdWString(), Result.second );
-                               return Result;
-                           },
-                           [this, Service]( const std::pair<hc::system::ServiceConfig, std::vector<hc::system::ServiceStatusInfo>>& Result ) {
-                               if( shownKey_ != "s:" + Service.toLower() ) return;
-                               config_ = Result.first;
-                               dependents_ = Result.second;
-                               configFor_ = Service;
-                               shownKey_.clear();
-                               Update();
-                           } );
+            [Name] { return hc::admin::ReadServiceDetails( Name, &hc::sys::AdminSession() ); },
+            [this, Name, Key, Generation]( const hc::admin::ServiceDetails& Result ) {
+                if( Generation != queryGeneration_ || shownKey_ != Key ) return;
+                config_ = Result.config;
+                dependents_ = Result.dependents;
+                configError_ = Result.configError;
+                dependentError_ = Result.dependentError;
+                configFor_ = Name;
+                Update();
+                emit sigServiceLoaded( Name );
+            } );
         auto* Layout = actions_->layout();
         while( auto* Item = Layout->takeAt( 0 ) ) { delete Item->widget(); delete Item; }
         for( const auto& [Id, Label] : { std::pair{ "hc.service.properties", tr( "속성(F3)" ) }, std::pair{ "hc.service.openLocation", tr( "파일 위치(F4)" ) },
@@ -1634,8 +1680,10 @@ void CSystemDetailView::showService( const QString& Name )
     if( Row->configLoaded ) Badges << hc::sys::StartTypeText( Row->start, Row->trigger ) << hc::sys::AccountText( Row->account );
     badges_->setText( Badges.join( "   " ) );
     icon_->setPixmap( QApplication::style()->standardIcon( QStyle::SP_ComputerIcon ).pixmap( 32, 32 ) );
-    if( !Changed && configFor_ != Name )
-        return;
+    if( configFor_ != Name ) return;
+    const auto StatusKey = QStringLiteral( "%1/%2/%3" ).arg( Row->status.pid ).arg( Row->status.win32ExitCode ).arg( Row->status.serviceExitCode );
+    if( renderedStatus_ == StatusKey ) return;
+    renderedStatus_ = StatusKey;
     while( form_->rowCount() ) form_->removeRow( 0 );
     const auto Add = [this]( const QString& Label, const QString& Value, bool Mono = false ) {
         auto* Text = new QLabel( Value.isEmpty() ? tr( "—" ) : Value );
@@ -1645,6 +1693,11 @@ void CSystemDetailView::showService( const QString& Name )
         form_->addRow( Label, Text );
     };
     Add( tr( "프로세스" ), Row->status.pid ? tr( "PID %1 · 바로 가기 메뉴의 ‘프로세스 보기로 이동’" ).arg( Row->status.pid ) : QString{} );
+    if( configError_ )
+    {
+        Add( tr( "서비스 구성" ), hc::sys::Win32ErrorText( configError_ ) );
+        return;
+    }
     Add( tr( "실행 파일" ), QString::fromStdWString( config_.resolvedImage ), true );
     Add( tr( "명령줄" ), QString::fromStdWString( config_.binaryPath ), true );
     Add( tr( "설명" ), QString::fromStdWString( config_.description ) );
@@ -1659,6 +1712,7 @@ void CSystemDetailView::showService( const QString& Name )
         new QTreeWidgetItem( Needs, { Text.startsWith( '+' ) ? tr( "%1 (그룹)" ).arg( Text.mid( 1 ) ) : Text, Other ? hc::sys::ServiceStateText( Other->status.state ) : QString{} } );
     }
     auto* Users = new QTreeWidgetItem( dependencies_, { tr( "이 서비스를 필요로 하는 구성 요소" ) } );
+    if( dependentError_ ) new QTreeWidgetItem( Users, { hc::sys::Win32ErrorText( dependentError_ ) } );
     for( const auto& Dependent : dependents_ )
         new QTreeWidgetItem( Users, { QString::fromStdWString( Dependent.name ) + " — " + QString::fromStdWString( Dependent.displayName ), hc::sys::ServiceStateText( Dependent.state ) } );
     dependencies_->expandAll();

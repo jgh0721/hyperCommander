@@ -95,6 +95,7 @@ private:
     hc::environment::EnvironmentViewScope scope_ = hc::environment::EnvironmentViewScope::User;
     hc::environment::ValueMap other_, processValues_;
     std::optional<hc::system::ProcessKey> processKey_;
+    bool processDenied_ = false;
     QString profileId_, processError_, pendingSelection_;
     QList<hc::environment::EnvironmentProfile> profiles_;
     std::optional<std::wstring> processDirectory_;

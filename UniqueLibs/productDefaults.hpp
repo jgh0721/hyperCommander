@@ -1097,7 +1097,7 @@ namespace hc::defaults
                  { "followDebounceMs",              300 },
                  { "serviceProblemExcludesDelayed", true },
                  { "helperIdleMinutes",             10 },
-                 { "autoStartHelper",               true },
+                 { "autoStartHelper",               false },
                  { "allUsers",                      true },
                  { "colors",                        QJsonObject{} } };
     }

@@ -77,20 +77,48 @@ QJsonObject StepJson(const RegistryStep& Step)
     if (Step.sensitive) Result["sensitive"] = true;
     return Result;
 }
+quint32 WriteObject(const QString& Path, const QJsonObject& Object, bool Protected)
+{
+    auto Bytes = JsonBytes(Object);
+    if (Protected) {
+        const auto Encrypted = hc::system::ProtectUserData(Bytes);
+        if (Encrypted.isEmpty()) return ERROR_ENCRYPTION_FAILED;
+        Bytes = JsonBytes({{"protection", "dpapi-user-v1"}, {"payload", QString::fromLatin1(Encrypted.toBase64())}});
+    }
+    return Bytes.size() > PlanLimit ? ERROR_FILE_TOO_LARGE : WriteDurable(Path, Bytes);
+}
+quint32 ReadObject(const QString& Path, QJsonObject& Object, bool& Protected)
+{
+    QFile File(Path);
+    if (QFileInfo(Path).isSymLink() || !File.open(QIODevice::ReadOnly) || File.size() > PlanLimit) return ERROR_READ_FAULT;
+    QJsonParseError Parse;
+    Object = QJsonDocument::fromJson(File.readAll(), &Parse).object();
+    Protected = Object["protection"] == "dpapi-user-v1";
+    if (Protected) {
+        const auto Plain = hc::system::RevealUserData(QByteArray::fromBase64(Object["payload"].toString().toLatin1()));
+        if (Plain.isEmpty()) return ERROR_ACCESS_DENIED;
+        Object = QJsonDocument::fromJson(Plain, &Parse).object();
+    }
+    return Parse.error == QJsonParseError::NoError && !Object.isEmpty() ? 0 : ERROR_INVALID_DATA;
+}
 RegistryResult<RegistryHistoryRecord> ReadRecord(const QString& Directory)
 {
     RegistryResult<RegistryHistoryRecord> Result;
-    QFile File(QDir(Directory).filePath("manifest.json"));
-    if (!File.open(QIODevice::ReadOnly) || File.size() > PlanLimit) { Result.error = ERROR_READ_FAULT; return Result; }
-    QJsonParseError Parse; auto Object = QJsonDocument::fromJson(File.readAll(), &Parse).object();
-    if (Parse.error == QJsonParseError::NoError && Object["protection"].toString() == "dpapi-user-v1") {
-        const auto Plain = hc::system::RevealUserData(QByteArray::fromBase64(Object["payload"].toString().toLatin1()));
-        if (Plain.isEmpty()) { Result.error = ERROR_ACCESS_DENIED; return Result; }
-        Object = QJsonDocument::fromJson(Plain, &Parse).object();
-    }
-    if (Parse.error != QJsonParseError::NoError || Object["version"].toInt() != 1) { Result.error = ERROR_INVALID_DATA; return Result; }
-    auto Plan = RegistryPlan::FromJson(Object["plan"].toObject());
-    if (!Plan || Plan.value.Hash() != Object["planHash"].toString().toLatin1()) { Result.error = ERROR_INVALID_DATA; return Result; }
+    QJsonObject Object, PlanObject;
+    bool Protected = false, PlanProtected = false;
+    Result.error = ReadObject(QDir(Directory).filePath("manifest.json"), Object, Protected);
+    if (Result.error) return Result;
+    const auto Version = Object["version"].toInt();
+    if (Version == 2) {
+        Result.value.separatePlan = true;
+        Result.error = ReadObject(QDir(Directory).filePath("plan.json"), PlanObject, PlanProtected);
+        if (Result.error) return Result;
+        if (Protected != PlanProtected) { Result.error = ERROR_INVALID_DATA; return Result; }
+    } else if (Version == 1) PlanObject = Object["plan"].toObject();
+    else { Result.error = ERROR_INVALID_DATA; return Result; }
+    auto Plan = RegistryPlan::FromJson(PlanObject);
+    if (!Plan || (Version == 2 && (SensitivePlan(Plan.value) != Protected || !QFileInfo(Directory).fileName().endsWith('-' + Plan.value.id)))
+        || Plan.value.Hash() != Object["planHash"].toString().toLatin1()) { Result.error = ERROR_INVALID_DATA; return Result; }
     Result.value.plan = std::move(Plan.value); Result.value.state = Object["state"].toString();
     Result.value.completed = Object["completed"].toInt(-1); Result.value.inFlight = Object["inFlight"].toInt(-2);
     Result.value.error = quint32(Object["error"].toInteger()); Result.value.redoAllowed = Object["redoAllowed"].toBool();
@@ -496,19 +524,17 @@ RegistryStep RegistryTransaction::Reverse(const RegistryStep& Step)
 }
 
 RegistryChangeStore::RegistryChangeStore(QString BackupDirectory) : directory_(std::move(BackupDirectory)) {}
-quint32 RegistryChangeStore::save(const RegistryHistoryRecord& Record) const
+quint32 RegistryChangeStore::save(const RegistryHistoryRecord& Record, const QByteArray& VerifiedHash, bool Protected) const
 {
     const QFileInfo Path(Record.directory);
     if (Path.absolutePath().compare(QDir(directory_).absolutePath(), Qt::CaseInsensitive) || Path.isSymLink()
         || !Path.fileName().endsWith('-' + Record.plan.id) || !ValidId(Record.plan.id)) return ERROR_INVALID_NAME;
-    const QJsonObject Object{{"version", 1}, {"plan", Record.plan.ToJson()}, {"planHash", QString::fromLatin1(Record.plan.Hash())},
+    const auto Hash = VerifiedHash.isEmpty() ? Record.plan.Hash() : VerifiedHash;
+    if (VerifiedHash.isEmpty()) Protected = SensitivePlan(Record.plan);
+    QJsonObject Object{{"version", Record.separatePlan ? 2 : 1}, {"planHash", QString::fromLatin1(Hash)},
         {"state", Record.state}, {"completed", Record.completed}, {"inFlight", Record.inFlight}, {"error", qint64(Record.error)}, {"redoAllowed", Record.redoAllowed}, {"sequence", QString::number(Record.sequence)}};
-    if (SensitivePlan(Record.plan)) {
-        const auto Protected = hc::system::ProtectUserData(JsonBytes(Object));
-        if (Protected.isEmpty()) return ERROR_ENCRYPTION_FAILED;
-        return WriteDurable(QDir(Record.directory).filePath("manifest.json"), JsonBytes({{"protection", "dpapi-user-v1"}, {"payload", QString::fromLatin1(Protected.toBase64())}}));
-    }
-    return WriteDurable(QDir(Record.directory).filePath("manifest.json"), JsonBytes(Object));
+    if (!Record.separatePlan) Object["plan"] = Record.plan.ToJson();
+    return WriteObject(QDir(Record.directory).filePath("manifest.json"), Object, Protected);
 }
 RegistryResult<RegistryHistoryRecord> RegistryChangeStore::SavePrepared(const RegistryPlan& Plan)
 {
@@ -519,8 +545,15 @@ RegistryResult<RegistryHistoryRecord> RegistryChangeStore::SavePrepared(const Re
     Result.value.plan = Plan;
     Result.value.directory = QDir(directory_).filePath(QDateTime::currentDateTimeUtc().toString("yyyyMMddTHHmmsszzzZ") + '-' + Plan.id);
     if (QFileInfo::exists(Result.value.directory) || !QDir().mkdir(Result.value.directory)) { Result.error = ERROR_ALREADY_EXISTS; return Result; }
-    Result.value.state = "preparing"; Result.error = save(Result.value); if (Result.error) return Result;
+    // 큰 계획은 한 번만 기록한다. 모든 단계 전후의 진행 정보는 기존처럼 별도로 동기화한다.
     const bool Protected = SensitivePlan(Plan);
+    const auto Hash = Plan.Hash();
+    Result.value.separatePlan = Plan.steps.size() >= 8;
+    if (Result.value.separatePlan) {
+        Result.error = WriteObject(QDir(Result.value.directory).filePath("plan.json"), Plan.ToJson(), Protected);
+        if (Result.error) return Result;
+    }
+    Result.value.state = "preparing"; Result.error = save(Result.value, Hash, Protected); if (Result.error) return Result;
     for (const bool Before : {true, false}) {
         if (Result.error) break;
         auto Bytes = RegFileWriter::Write(ExportSteps(Plan.steps, Before));
@@ -532,7 +565,7 @@ RegistryResult<RegistryHistoryRecord> RegistryChangeStore::SavePrepared(const Re
         Result.error = WriteDurable(QDir(Result.value.directory).filePath(QString("policy-%1-before.pol").arg(I)), Step.before->bytes);
         if (!Result.error) Result.error = WriteDurable(QDir(Result.value.directory).filePath(QString("policy-%1-after.pol").arg(I)), Step.after->bytes);
     }
-    if (!Result.error) { Result.value.state = "prepared"; Result.error = save(Result.value); }
+    if (!Result.error) { Result.value.state = "prepared"; Result.error = save(Result.value, Hash, Protected); }
     return Result;
 }
 RegistryApplyResult RegistryChangeStore::Apply(RegistryHistoryRecord& Record, const StepExecutor& Execute)
@@ -540,23 +573,26 @@ RegistryApplyResult RegistryChangeStore::Apply(RegistryHistoryRecord& Record, co
     QLockFile Lock(QDir(directory_).filePath("writer.lock")); if (!Lock.tryLock(1000)) return {ERROR_BUSY};
     if (Record.state != "prepared" || Record.completed != 0 || Record.inFlight != -1 || !Execute) return {ERROR_INVALID_STATE};
     auto Disk = ReadRecord(Record.directory);
-    if (!Disk || Disk.value.state != "prepared" || Disk.value.plan.Hash() != Record.plan.Hash()) return {ERROR_INVALID_DATA};
+    const auto Hash = Record.plan.Hash();
+    if (!Disk || Disk.value.state != "prepared" || Disk.value.completed || Disk.value.inFlight != -1 || Disk.value.plan.Hash() != Hash) return {ERROR_INVALID_DATA};
+    Record.separatePlan = Disk.value.separatePlan;
+    const bool Protected = SensitivePlan(Record.plan);
     for (int Index = 0; Index < Record.plan.steps.size(); ++Index) {
         Record.state = "applying"; Record.inFlight = Index;
-        if (const auto Error = save(Record)) return {Error, Record.completed};
+        if (const auto Error = save(Record, Hash, Protected)) return {Error, Record.completed};
         const auto Applied = Execute(Record.plan.steps[Index], Index);
         if (Applied.error || Applied.uncertain || Applied.completed != 1) {
             Record.error = Applied.error ? Applied.error : ERROR_WRITE_FAULT;
             Record.state = Applied.uncertain ? "recovery-required" : Applied.conflict ? "conflict" : "partial";
             if (!Applied.uncertain) Record.inFlight = -1;
-            const auto Error = save(Record);
+            const auto Error = save(Record, Hash, Protected);
             return {Error ? Error : Record.error, Record.completed, Applied.conflict, Applied.uncertain || bool(Error)};
         }
         ++Record.completed; Record.inFlight = -1;
-        if (const auto Error = save(Record)) return {Error, Record.completed, false, true};
+        if (const auto Error = save(Record, Hash, Protected)) return {Error, Record.completed, false, true};
     }
     Record.state = "committed"; Record.error = 0; Record.sequence = nextSequence();
-    const auto Error = save(Record); return {Error, Record.completed, false, bool(Error)};
+    const auto Error = save(Record, Hash, Protected); return {Error, Record.completed, false, bool(Error)};
 }
 RegistryResult<QList<RegistryHistoryRecord>> RegistryChangeStore::History() const
 {

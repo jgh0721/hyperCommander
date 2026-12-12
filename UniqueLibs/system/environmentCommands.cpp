@@ -108,7 +108,7 @@ void EnvironmentCommands::change(CEnvironmentView* View, QList<EnvironmentChange
     busy_ = true;
     const auto Directory = directory(); const auto Sid = Caller(), MachineId = Machine();
     const auto Saved = Changes.size() == 1 ? Changes[0].after_ : std::optional<Value>();
-    hc::sys::RunAsync(this, [Changes, Directory, Sid, MachineId, Backend = EnvironmentApplication::Shared()->Backend(), Notify = EnvironmentApplication::Shared()->Notification(), Native = EnvironmentApplication::Shared()->Native()] {
+    hc::sys::RunAsync(this, [Changes, Directory, Sid, MachineId, Backend = EnvironmentApplication::Shared()->Backend(), Native = EnvironmentApplication::Shared()->Native()] {
         hc::registry::RegistryChangeStore Store(Directory); EnvironmentStorage Storage(*Backend, Store, Sid, MachineId);
         return Storage.Preview(Changes);
     }, [this, View = QPointer<CEnvironmentView>(View), Detail = QPointer<CEnvironmentDetailView>(Detail), Saved](const EnvironmentPreview& Preview) {
@@ -123,7 +123,7 @@ void EnvironmentCommands::apply(CEnvironmentView* View, EnvironmentPreview Previ
     if (!hc::ui::ConfirmSystemChanges(main_, Preview.plan_, tr("환경 변수 변경 미리 보기"))) return;
     busy_ = true; if (Detail) Detail->SetBusy(true);
     const auto Directory = directory(), Sid = Caller(), MachineId = Machine();
-    hc::sys::RunAsync(this, [Preview, Directory, Sid, MachineId, Backend = EnvironmentApplication::Shared()->Backend(), Notify = EnvironmentApplication::Shared()->Notification(), Native = EnvironmentApplication::Shared()->Native()] {
+    hc::sys::RunAsync(this, [Preview, Directory, Sid, MachineId, Backend = EnvironmentApplication::Shared()->Backend(), Native = EnvironmentApplication::Shared()->Native()] {
         hc::registry::RegistryChangeStore Store(Directory);
         bool First = true;
         hc::registry::RegistryRemoteSession Remote([&First](const QString& Kind, QJsonObject Request) {
@@ -131,16 +131,34 @@ void EnvironmentCommands::apply(CEnvironmentView* View, EnvironmentPreview Previ
             return hc::sys::AdminSession().RequestIfConnected(Kind, std::move(Request), 60000);
         });
         EnvironmentStorage Storage(*Backend, Store, Sid, MachineId, Native ? &Remote : nullptr);
-        auto Result = Storage.Commit(Preview);
-        if (Result.applied_.completed) Notify();
-        return Result;
+        return Storage.Commit(Preview);
     }, [this, View = QPointer<CEnvironmentView>(View), Detail = QPointer<CEnvironmentDetailView>(Detail), Saved](const EnvironmentCommit& Result) {
         busy_ = false;
-        if (Result.applied_.completed) EnvironmentApplication::Shared()->Refresh();
-        const auto Error = Result.applied_.error ? hc::sys::Win32ErrorText(Result.applied_.error) : QString();
+        const auto& Applied = Result.applied_;
+        if (Applied.completed || Applied.uncertain) EnvironmentApplication::Shared()->Refresh();
+        if (Applied.completed) notifyPrograms();
+        QString Error;
+        if (Applied.uncertain) Error = tr("적용 결과를 확인할 수 없습니다. 다시 저장하기 전에 변경 기록을 확인하세요.");
+        else if (Result.restored_) Error = tr("저장에 실패해 이전 값으로 복원했습니다. %1").arg(hc::sys::Win32ErrorText(Applied.error));
+        else if (Result.recoveryError_) Error = tr("자동 복원 실패 · %1. 변경 기록에서 복구 상태를 확인하세요.").arg(hc::sys::Win32ErrorText(Result.recoveryError_));
+        else if (Applied.error && Applied.completed) Error = tr("%1단계까지 적용했습니다. 변경 기록을 확인하세요. %2").arg(Applied.completed).arg(hc::sys::Win32ErrorText(Applied.error));
+        else if (Applied.error == ERROR_CANCELLED) Error = tr("관리자 승인을 취소했습니다. 변경한 값이 없습니다.");
+        else if (Applied.conflict || Applied.error == ERROR_REVISION_MISMATCH) Error = tr("원본이 바뀌었습니다. 다시 읽고 확인하세요.");
+        else if (Applied.error) Error = tr("저장 실패 · %1").arg(hc::sys::Win32ErrorText(Applied.error));
         if (Detail && Saved) Detail->SaveFinished(*Saved, Error);
-        if (View) { View->ShowNotice(Error.isEmpty() ? tr("저장했습니다. 실행 중인 프로그램은 새 환경을 받으려면 다시 시작해야 할 수 있습니다.") : tr("저장 실패: %1 · 적용된 단계 %2개. 변경 기록에서 복구 상태를 확인하세요.").arg(Error).arg(Result.applied_.completed)); View->Refresh(); }
+        if (View) {
+            View->Refresh();
+            View->ShowNotice(Error.isEmpty() ? tr("저장했습니다. 실행 중인 프로그램은 다시 시작해야 할 수 있습니다.") : Error);
+        }
         if (hc::sys::AdminSessionConnected()) hc::sys::NotifyAdminConnected();
+    });
+}
+void EnvironmentCommands::notifyPrograms()
+{
+    // 응답하지 않는 창의 브로드캐스트 제한 시간이 저장 완료 표시를 지연시키지 않도록 한다.
+    hc::sys::RunAsync(this, EnvironmentApplication::Shared()->Notification(), [this](quint32 Error) {
+        if (Error && main_) main_->statusBar()->showMessage(
+            tr("환경 변수 변경을 일부 프로그램에 알리지 못했습니다. 필요한 프로그램을 다시 시작하세요. (%1)").arg(Error), 12000);
     });
 }
 void EnvironmentCommands::profile(CEnvironmentView* View, const QString& Operation)
@@ -188,7 +206,7 @@ void EnvironmentCommands::profile(CEnvironmentView* View, const QString& Operati
         quint32 error_ = 0;
         bool apply_ = false;
     };
-    hc::sys::RunAsync(this, [File, Directory, Sid, MachineId, Definition, Original, Operation, Edit, Backend = EnvironmentApplication::Shared()->Backend(), Notify = EnvironmentApplication::Shared()->Notification(), Native = EnvironmentApplication::Shared()->Native()] {
+    hc::sys::RunAsync(this, [File, Directory, Sid, MachineId, Definition, Original, Operation, Edit, Backend = EnvironmentApplication::Shared()->Backend(), Native = EnvironmentApplication::Shared()->Native()] {
         Prepared Result; Result.profiles_ = std::make_shared<EnvironmentProfiles>(File);
         hc::registry::RegistryChangeStore Store(Directory);
         EnvironmentStorage Recovery(*Backend, Store, Sid, MachineId); Result.error_ = Recovery.RecoverLocalHistory();
@@ -218,14 +236,14 @@ void EnvironmentCommands::profile(CEnvironmentView* View, const QString& Operati
         }
         if (!hc::ui::ConfirmSystemChanges(main_, Result.preview_.plan_, tr("프로필 변경 미리 보기"))) return;
         busy_ = true;
-        hc::sys::RunAsync(this, [Result, Directory, Sid, MachineId, Backend = EnvironmentApplication::Shared()->Backend(), Notify = EnvironmentApplication::Shared()->Notification(), Native = EnvironmentApplication::Shared()->Native()] {
+        hc::sys::RunAsync(this, [Result, Directory, Sid, MachineId, Backend = EnvironmentApplication::Shared()->Backend(), Native = EnvironmentApplication::Shared()->Native()] {
             hc::registry::RegistryChangeStore Store(Directory);
             EnvironmentStorage Storage(*Backend, Store, Sid, MachineId);
-            const auto Applied = Result.profiles_->Toggle(Result.id_, Result.preview_, Storage);
-            if (Applied.applied_.completed) Notify();
-            return Applied;
+            return Result.profiles_->Toggle(Result.id_, Result.preview_, Storage);
         }, [this, View, Profiles = Result.profiles_](const EnvironmentCommit& Applied) {
-            busy_ = false; if (Applied.applied_.completed) EnvironmentApplication::Shared()->Refresh();
+            busy_ = false;
+            if (Applied.applied_.completed || Applied.applied_.uncertain) EnvironmentApplication::Shared()->Refresh();
+            if (Applied.applied_.completed) notifyPrograms();
             if (!View) return;
             View->SetProfiles(Profiles->Items()); View->Refresh();
             View->ShowNotice(Applied.applied_.error ? tr("프로필 적용 실패: %1").arg(hc::sys::Win32ErrorText(Applied.applied_.error))
@@ -250,7 +268,7 @@ void EnvironmentCommands::undoRedo(CEnvironmentView* View, bool Redo)
     const auto Directory = directory(), Sid = Caller(), MachineId = Machine();
     const auto Selected = View->CurrentHistory();
     busy_ = true;
-    hc::sys::RunAsync(this, [Directory, Sid, MachineId, Redo, Selected, Backend = EnvironmentApplication::Shared()->Backend(), Notify = EnvironmentApplication::Shared()->Notification(), Native = EnvironmentApplication::Shared()->Native()] {
+    hc::sys::RunAsync(this, [Directory, Sid, MachineId, Redo, Selected, Backend = EnvironmentApplication::Shared()->Backend(), Native = EnvironmentApplication::Shared()->Native()] {
         hc::registry::RegistryChangeStore Store(Directory);
         EnvironmentStorage Recovery(*Backend, Store, Sid, MachineId);
         if (const auto Error = Recovery.RecoverLocalHistory()) return EnvironmentPreview{{}, Error};

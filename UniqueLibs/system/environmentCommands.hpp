@@ -33,6 +33,7 @@ private:
     CmpPanel* detailPanel() const;
     void change(CEnvironmentView* View, QList<EnvironmentChange> Changes, CEnvironmentDetailView* Detail = nullptr);
     void apply(CEnvironmentView* View, EnvironmentPreview Preview, CEnvironmentDetailView* Detail = nullptr, std::optional<Value> Saved = {});
+    void notifyPrograms();
     void history(CEnvironmentView* View);
     void profile(CEnvironmentView* View, const QString& Operation);
     void undoRedo(CEnvironmentView* View, bool Redo);

@@ -202,7 +202,7 @@ bool EnumerateServices( bool IncludeDrivers, std::vector<ServiceStatusInfo>& Out
 bool QueryServiceStatusInfo( const std::wstring& Name, ServiceStatusInfo& Out, uint32_t* Error )
 {
     ServiceHandle Manager( OpenSCManagerW( nullptr, nullptr, SC_MANAGER_CONNECT ) );
-    ServiceHandle Service( Manager ? OpenServiceW( Manager.value, Name.c_str(), SERVICE_QUERY_STATUS | SERVICE_QUERY_CONFIG ) : nullptr );
+    ServiceHandle Service( Manager ? OpenServiceW( Manager.value, Name.c_str(), SERVICE_QUERY_STATUS ) : nullptr );
     if( !Service )
     {
         if( Error ) *Error = GetLastError();
@@ -390,6 +390,22 @@ std::wstring ReadServiceDll( const std::wstring& Name )
     return {};
 }
 
+uint32_t CheckServiceStop( const std::wstring& Name, ServiceState Expected, bool Restart )
+{
+    if( Expected != ServiceState::Running && Expected != ServiceState::Paused ) return ERROR_INVALID_STATE;
+    ServiceHandle Manager( OpenSCManagerW( nullptr, nullptr, SC_MANAGER_CONNECT ) );
+    if( !Manager ) return GetLastError();
+    DWORD Access = SERVICE_QUERY_STATUS | SERVICE_STOP;
+    if( Restart ) Access |= SERVICE_START | ( Expected == ServiceState::Paused ? SERVICE_PAUSE_CONTINUE : 0 );
+    ServiceHandle Service( OpenServiceW( Manager.value, Name.c_str(), Access ) );
+    if( !Service ) return GetLastError();
+    SERVICE_STATUS Status{};
+    if( !QueryServiceStatus( Service.value, &Status ) ) return GetLastError();
+    if( ServiceStateFromNative( Status.dwCurrentState ) != Expected ) return ERROR_RETRY;
+    if( !( Status.dwControlsAccepted & SERVICE_ACCEPT_STOP ) ) return ERROR_SERVICE_CANNOT_ACCEPT_CTRL;
+    return ERROR_SUCCESS;
+}
+
 uint32_t ControlServiceByName( const std::wstring& Name, ServiceControl Control, const std::vector<std::wstring>& Arguments, uint32_t TimeoutMs )
 {
     ServiceHandle Manager( OpenSCManagerW( nullptr, nullptr, SC_MANAGER_CONNECT ) );
@@ -424,6 +440,41 @@ uint32_t ControlServiceByName( const std::wstring& Name, ServiceControl Control,
             return GetLastError();
     }
     return WaitState( Service.value, TargetState( Control ), TimeoutMs );
+}
+
+std::vector<ServiceControlFailure> StopServiceGroup( const std::vector<ServiceStatusInfo>& Ordered, bool Restart,
+    const std::function<uint32_t( const std::wstring&, ServiceControl )>& Execute )
+{
+    std::vector<ServiceControlFailure> Errors;
+    std::vector<const ServiceStatusInfo*> Stopped;
+    for( const auto& Item : Ordered )
+    {
+        if( Item.state == ServiceState::Stopped ) continue;
+        const auto Error = Execute( Item.name, ServiceControl::Stop );
+        if( Error == ERROR_SERVICE_NOT_ACTIVE ) continue;
+        if( Error )
+        {
+            Errors.push_back( { Item.name, ServiceControl::Stop, Error } );
+            break;
+        }
+        Stopped.push_back( &Item );
+    }
+    if( !Restart && Errors.empty() ) return Errors;
+
+    // 모든 종속 서비스를 시작한 다음 일시 중지 상태를 복원한다.
+    std::vector<const ServiceStatusInfo*> Pause;
+    for( auto It = Stopped.rbegin(); It != Stopped.rend(); ++It )
+    {
+        const auto& Item = **It;
+        if( const auto Error = Execute( Item.name, ServiceControl::Start ) )
+            Errors.push_back( { Item.name, ServiceControl::Start, Error } );
+        else if( Item.state == ServiceState::Paused )
+            Pause.push_back( &Item );
+    }
+    for( auto It = Pause.rbegin(); It != Pause.rend(); ++It )
+        if( const auto Error = Execute( (*It)->name, ServiceControl::Pause ) )
+            Errors.push_back( { (*It)->name, ServiceControl::Pause, Error } );
+    return Errors;
 }
 
 uint32_t RestartServiceByName( const std::wstring& Name, uint32_t TimeoutMs )
@@ -510,8 +561,9 @@ uint32_t RemoveMatchingService( const std::wstring& Name, const std::wstring& Co
     return DeleteService( Service.value ) ? ERROR_SUCCESS : GetLastError();
 }
 
-uint32_t ApplyServiceConfig( const std::wstring& Name, const ServiceConfigChange& Change )
+uint32_t ApplyServiceConfig( const std::wstring& Name, const ServiceConfigChange& Change, bool* OpenDenied )
 {
+    if( OpenDenied ) *OpenDenied = false;
     ServiceHandle Manager( OpenSCManagerW( nullptr, nullptr, SC_MANAGER_CONNECT ) );
     if( !Manager )
         return GetLastError();
@@ -522,7 +574,11 @@ uint32_t ApplyServiceConfig( const std::wstring& Name, const ServiceConfigChange
                 Access |= SERVICE_START;
     ServiceHandle Service( OpenServiceW( Manager.value, Name.c_str(), Access ) );
     if( !Service )
-        return GetLastError();
+    {
+        const auto Error = GetLastError();
+        if( OpenDenied ) *OpenDenied = Error == ERROR_ACCESS_DENIED;
+        return Error;
+    }
     const bool Basic = Change.start || Change.displayName || Change.errorControl || Change.account;
     if( Basic )
     {
@@ -663,6 +719,10 @@ void ServiceMonitor::run( std::stop_token Stop )
     std::unordered_map<std::wstring, std::unique_ptr<Watch>> Watches;
     std::vector<std::unique_ptr<Watch>> Retired;
     Watch ManagerWatch;
+    // 종료 시 알림 대기를 즉시 깨운다. APC 정리와 핸들 해제는 계속 감시 스레드가 맡는다.
+    const auto Wake = CreateEventW( nullptr, TRUE, FALSE, nullptr );
+    const auto CloseWake = std::unique_ptr<void, decltype(&CloseHandle)>( Wake, &CloseHandle );
+    std::stop_callback Signal( Stop, [Wake] { if( Wake ) SetEvent( Wake ); } );
     auto LastFull = std::chrono::steady_clock::now() - std::chrono::hours( 1 );
     while( !Stop.stop_requested() )
     {
@@ -715,7 +775,9 @@ void ServiceMonitor::run( std::stop_token Stop )
                     changed_( std::move( List ) );
             }
         }
-        SleepEx( 250, TRUE );
+        if( Wake ) WaitForSingleObjectEx( Wake, 250, TRUE );
+        else SleepEx( 250, TRUE );
+        if( Stop.stop_requested() ) break;
         if( ManagerWatch.dirty )
         {
             ManagerWatch.dirty = false;

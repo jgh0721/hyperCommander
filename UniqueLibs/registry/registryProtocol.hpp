@@ -12,7 +12,7 @@ public:
     QJsonObject Handle(const QString& Kind, const QJsonObject& Request);
 private:
     struct Blob { QByteArray bytes, hash; qsizetype expected = 0; bool upload = false; qint64 touched = 0; };
-    struct Prepared { RegistryPlan plan; int next = 0; QJsonObject failure; qint64 touched = 0; qsizetype bytes = 0; };
+    struct Prepared { RegistryPlan plan; int next = 0; QJsonObject failure; qint64 touched = 0; qsizetype bytes = 0; QString hash; };
     RegistryResult<RegistryLocation> bind(const QJsonObject& Object) const;
     QJsonObject publish(const QJsonObject& Object);
     void prune();

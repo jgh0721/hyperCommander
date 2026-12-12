@@ -237,13 +237,15 @@ void EnvironmentStorageTests::environmentScopeIsolation()
     using namespace hc::ui;
     QCOMPARE(ScopeKey(InputScope::SystemEnvironmentView), QString("systemEnvironmentView"));
     QCOMPARE(ScopeFromKey(ScopeKey(InputScope::SystemEnvironmentView)), InputScope::SystemEnvironmentView);
-    int Count = 0;
+    QSet<QString> Names;
     for (const auto& Command : hc::defaults::Commands()) if (QString(Command.Name).startsWith("hc.systemEnvironment.")) {
-        ++Count; QVERIFY(ScopeAccepts(InputScope::SystemEnvironmentView, Command.Name));
+        Names.insert(QString(Command.Name).sliced(QStringLiteral("hc.systemEnvironment.").size())); QVERIFY(ScopeAccepts(InputScope::SystemEnvironmentView, Command.Name));
         QVERIFY(!ScopeAccepts(InputScope::RegistryView, Command.Name)); QVERIFY(!ScopeAccepts(InputScope::Global, Command.Name));
         QCOMPARE(HomeScope(Command.Name), InputScope::SystemEnvironmentView);
     }
-    QCOMPARE(Count, 16);
+    const QSet<QString> Expected{"addEntry", "copy", "delete", "describe", "edit", "findCommand", "focusTreeOrItems", "follow",
+        "moveDown", "moveScope", "moveUp", "new", "profileToggle", "redo", "rename", "scopeTree", "undo"};
+    QCOMPARE(Names, Expected);
     const auto Environment = DefaultScopeShortcuts(InputScope::SystemEnvironmentView), Registry = DefaultScopeShortcuts(InputScope::RegistryView);
     QCOMPARE(CommandId(Environment.value(QKeyCombination(Qt::AltModifier, Qt::Key_F10))), QString("hc.systemEnvironment.scopeTree"));
     QCOMPARE(CommandId(Registry.value(QKeyCombination(Qt::AltModifier, Qt::Key_F10))), QString("hc.registry.tree"));

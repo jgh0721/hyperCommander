@@ -76,9 +76,9 @@ EnvironmentApplication::~EnvironmentApplication()
 {
     if (QCoreApplication::instance()) QCoreApplication::instance()->removeNativeEventFilter(this);
 }
-std::function<void()> EnvironmentApplication::Notification() const
+std::function<quint32()> EnvironmentApplication::Notification() const
 {
-    return native_ ? std::function<void()>([] { hc::system::NotifyEnvironmentChanged(); }) : std::function<void()>([] {});
+    return [Native = native_] { return Native ? hc::system::NotifyEnvironmentChanged() : quint32(0); };
 }
 void EnvironmentApplication::Refresh() { debounce_.start(); }
 QProcessEnvironment EnvironmentApplication::ChildEnvironment() const

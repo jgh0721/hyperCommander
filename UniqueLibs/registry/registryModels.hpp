@@ -50,6 +50,7 @@ private:
         KeyInfo info;
         RegistryValue value;
         QString id, status;
+        mutable std::optional<QString> preview, description;
         quint32 error = 0;
         bool loaded = false;
         qlonglong sortRank = 0;

@@ -10,6 +10,7 @@
 /// 프레임워크
 #include <QApplication>
 #include <QIconEngine>
+#include <QFileInfo>
 #include <QStyle>
 
 #include <algorithm>
@@ -350,8 +351,9 @@ void ProcessTreeModel::Apply( const hc::system::Snapshot& Value )
             const auto Mark = [Node]( Column Key, bool Changed ) {
                 if( Changed ) Node->changedColumns |= quint32( 1 ) << Key;
             };
-            Mark( Cpu, std::abs( Node->cpu - Entry.cpu ) >= 0.05 );
-            Mark( Io, std::abs( Node->io - Entry.ioPerSec ) >= 1.0 );
+            // 작은 변화도 누적되면 표시 경계를 넘는다. 정렬은 표시 문자열과 무관하게 원시 값을 쓴다.
+            Mark( Cpu, Node->cpu != Entry.cpu );
+            Mark( Io, Node->io != Entry.ioPerSec );
             Mark( PrivateBytes, Old.privateBytes != Entry.sample.privateBytes );
             Mark( WorkingSet, Old.workingSet != Entry.sample.workingSet );
             Mark( Threads, Old.threadCount != Entry.sample.threadCount );
@@ -418,7 +420,7 @@ void ProcessTreeModel::Apply( const hc::system::Snapshot& Value )
             interrupts_->description = tr( "하드웨어 인터럽트·DPC" );
         }
         const double CpuValue = Value.baseline ? -1.0 : totals_.interruptCpu;
-        if( std::abs( interrupts_->cpu - CpuValue ) >= 0.05 ) interrupts_->changedColumns |= quint32( 1 ) << Cpu;
+        if( interrupts_->cpu != CpuValue ) interrupts_->changedColumns |= quint32( 1 ) << Cpu;
         interrupts_->cpu = CpuValue;
         if( !Value.baseline )
             Push( interrupts_->cpuHistory, float( totals_.interruptCpu ) );
@@ -449,7 +451,7 @@ void ProcessTreeModel::emitDirty( const ProcessNode* Parent )
         if( !Mask ) { ++First; continue; }
         int Last = First;
         while( Last + 1 < List.size() && List[Last + 1]->changedColumns == Mask ) ++Last;
-        // Numeric samples do not invalidate the process name or unrelated sort keys.
+        // 숫자 표본이 바뀐 열만 다시 그린다. 이름과 다른 정렬 키는 유지한다.
         for( int Col = 0; Col < ColumnCount; )
         {
             if( !( Mask & ( quint32( 1 ) << Col ) ) ) { ++Col; continue; }
@@ -497,7 +499,7 @@ void ProcessTreeModel::RequestDetails( const QVector<hc::system::ProcessKey>& Ke
 
 void ProcessTreeModel::startDetails()
 {
-    if( detailsRunning_ || pendingDetails_.isEmpty() )
+    if( detailsPaused_ || detailsRunning_ || pendingDetails_.isEmpty() )
         return;
     detailsRunning_ = true;
     const auto Batch = pendingDetails_.mid( 0, 48 );
@@ -506,42 +508,28 @@ void ProcessTreeModel::startDetails()
     for( auto It = icons_.cbegin(); It != icons_.cend(); ++It )
         KnownIcons.insert( It.key() );
     RunAsync( this,
-              [Batch, KnownIcons, Helper = AdminSessionConnected()] {
+              [Batch, KnownIcons, Versions = versions_] {
                   QVector<DetailResult> Results;
                   QSet<QString> Extracted = KnownIcons;
                   for( const auto& Key : Batch )
                   {
                       DetailResult Result;
                       Result.key = Key;
-                      Result.found = hc::system::QueryProcessDetails( Key.pid, Key.createTime, Result.details );
-                      // 표준 권한으로 열지 못했거나 토큰을 읽지 못했으면 연결된 관리자 도우미에 묻는다(도우미를 새로 띄우지 않는다).
-                      if( Helper && ( !Result.found || !Result.details.opened || !Result.details.tokenRead ) )
-                      {
-                          const auto Reply = AdminSession().RequestIfConnected( "process.details", { { "pid", qint64( Key.pid ) }, { "created", QString::number( Key.createTime ) } } );
-                          if( Reply["outcome"].toString() == "Completed" )
-                          {
-                              auto& Details = Result.details;
-                              Details.opened = true;
-                              Details.imagePath = Reply["image"].toString().toStdWString();
-                              Details.commandLine = Reply["commandLine"].toString().toStdWString();
-                              Details.userName = Reply["user"].toString().toStdWString();
-                              Details.userSid = Reply["userSid"].toString().toStdWString();
-                              Details.tokenRead = !Details.userSid.empty();
-                              Details.integrity = hc::system::Integrity( Reply["integrity"].toInt() );
-                              Details.elevated = Reply["elevated"].toBool();
-                              Details.wow64 = Reply["wow64"].toBool();
-                              Details.priorityClass = quint32( Reply["priorityClass"].toInteger() );
-                              Details.critical = Reply["critical"].toBool();
-                              Details.protectedProcess = Reply["protected"].toBool();
-                              Details.packaged = Reply["packaged"].toBool();
-                              Details.packageName = Reply["package"].toString().toStdWString();
-                              Result.found = true;
-                          }
-                      }
+                      Result.found = ReadProcessDetails( Key, Result.details );
                       if( Result.found && !Result.details.imagePath.empty() )
                       {
-                          hc::system::ReadVersionInfo( Result.details.imagePath, Result.version );
                           const auto Path = QString::fromStdWString( Result.details.imagePath );
+                          // 모델마다 작업자가 한 번에 한 배치만 읽는다. 탭을 닫아도 마지막 배치까지 캐시를 유지한다.
+                          const QFileInfo File( Path );
+                          const auto Modified = File.lastModified().toMSecsSinceEpoch();
+                          const auto Cached = Versions->constFind( Path );
+                          if( Cached != Versions->cend() && Modified && Cached->modified == Modified && Cached->size == File.size() )
+                              Result.version = Cached->info;
+                          else if( hc::system::ReadVersionInfo( Result.details.imagePath, Result.version ) && Modified )
+                          {
+                              if( Versions->size() >= 1024 ) Versions->clear();
+                              Versions->insert( Path, CachedVersion{ File.size(), Modified, Result.version } );
+                          }
                           if( !Extracted.contains( Path.toLower() ) )
                           {
                               hc::icons::Request Request;
@@ -556,8 +544,9 @@ void ProcessTreeModel::startDetails()
                   }
                   return Results;
               },
-              [this]( const QVector<DetailResult>& Results ) {
+              [this, Generation = AdminSession().Generation()]( const QVector<DetailResult>& Results ) {
                   applyDetails( Results );
+                  if( Generation != AdminSession().Generation() && AdminSessionConnected() ) RequeryRestricted();
                   detailsRunning_ = false;
                   startDetails();
               } );
@@ -566,12 +555,15 @@ void ProcessTreeModel::startDetails()
 void ProcessTreeModel::applyDetails( const QVector<DetailResult>& Results )
 {
     emit sigBatchStarted();
+    QVector<hc::system::ProcessKey> Updated;
     for( const auto& Result : Results )
     {
         auto Found = nodes_.find( Result.key );
         if( Found == nodes_.end() )
             continue;
         auto* Node = Found->second.get();
+        Updated.append( Node->key );
+        ++Node->detailsRevision;
         Node->detailsLoaded = true;
         Node->opened = Result.found && Result.details.opened;
         if( Result.found )
@@ -606,7 +598,7 @@ void ProcessTreeModel::applyDetails( const QVector<DetailResult>& Results )
             emit dataChanged( indexOfNode( Node, 0 ), indexOfNode( Node, ColumnCount - 1 ) );
     }
     emit sigBatchFinished();
-    emit sigDetailsLoaded();
+    if( !Updated.isEmpty() ) emit sigDetailsLoaded( Updated );
 }
 
 QVariant ProcessTreeModel::headerData( int Section, Qt::Orientation Orientation, int Role ) const
@@ -732,16 +724,99 @@ QVariant ProcessTreeModel::data( const QModelIndex& Index, int Role ) const
 ProcessFilterProxy::ProcessFilterProxy( QObject* Parent ) : QSortFilterProxyModel( Parent )
 {
     setRecursiveFilteringEnabled( true );
-    // 매 표본의 값 변경으로 다시 거르지 않는다. 글자·범위·상세 정보가 바뀔 때만 Refilter한다.
+    // 매 표본의 값 변경으로 다시 거르지 않는다. 입력이나 일치하는 행이 바뀔 때만 다시 거른다.
     setDynamicSortFilter( false );
 }
 
-void ProcessFilterProxy::SetText( const QString& Text )
+void ProcessFilterProxy::setSourceModel( QAbstractItemModel* Model )
 {
-    if( text_ == Text.trimmed() )
-        return;
-    text_ = Text.trimmed();
+    for( const auto& Connection : connections_ ) disconnect( Connection );
+    connections_.clear();
+    matches_.clear();
+    visibleCount_ = -1;
+    if( Model )
+    {
+        // 프록시가 새 행을 평가하기 전에 캐시를 채운다. 노드 삭제 시 주소도 즉시 지운다.
+        connections_ << connect( Model, &QAbstractItemModel::rowsInserted, this,
+            [this, Model]( const QModelIndex& Parent, int First, int Last ) {
+                visibleCount_ = -1;
+                if( !Filtering() ) return;
+                for( int I = First; I <= Last; ++I ) topologyChanged_ |= updateMatch( Model->index( I, 0, Parent ) );
+            } );
+        connections_ << connect( Model, &QAbstractItemModel::rowsAboutToBeRemoved, this,
+            [this, Model]( const QModelIndex& Parent, int First, int Last ) {
+                visibleCount_ = -1;
+                for( int I = First; I <= Last; ++I )
+                    topologyChanged_ |= matches_.remove( static_cast<const ProcessNode*>( Model->index( I, 0, Parent ).internalPointer() ) );
+            } );
+        if( auto* Processes = qobject_cast<ProcessTreeModel*>( Model ) )
+            connections_ << connect( Processes, &ProcessTreeModel::sigBatchFinished, this, [this] {
+                if( std::exchange( topologyChanged_, false ) && Filtering() && keepAncestors_ ) invalidateFilter();
+            } );
+        connections_ << connect( Model, &QAbstractItemModel::modelReset, this, &ProcessFilterProxy::rebuild );
+        connections_ << connect( Model, &QObject::destroyed, this, [this] { matches_.clear(); visibleCount_ = -1; } );
+    }
+    QSortFilterProxyModel::setSourceModel( Model );
+    rebuild();
     invalidateFilter();
+}
+
+bool ProcessFilterProxy::updateMatch( const QModelIndex& Index )
+{
+    const auto* Node = static_cast<const ProcessNode*>( Index.internalPointer() );
+    if( !Node ) return false;
+    if( owned( Index ) && Matches( Index ) )
+    {
+        if( matches_.contains( Node ) ) return false;
+        matches_.insert( Node );
+        return true;
+    }
+    return matches_.remove( Node );
+}
+
+void ProcessFilterProxy::rebuild()
+{
+    visibleCount_ = -1;
+    matches_.clear();
+    if( !Filtering() || !sourceModel() ) return;
+    const auto Walk = [&]( auto&& Self, const QModelIndex& Parent ) -> void {
+        const int Rows = sourceModel()->rowCount( Parent );
+        for( int Row = 0; Row < Rows; ++Row )
+        {
+            const auto Index = sourceModel()->index( Row, 0, Parent );
+            updateMatch( Index );
+            Self( Self, Index );
+        }
+    };
+    Walk( Walk, {} );
+}
+
+bool ProcessFilterProxy::RefreshDetails( const QVector<hc::system::ProcessKey>& Keys )
+{
+    if( !Filtering() || ( !ownOnly_ && !( scopes_ & ( ScopeDescription | ScopeCommandLine | ScopeUser ) ) ) ) return false;
+    auto* Model = qobject_cast<ProcessTreeModel*>( sourceModel() );
+    if( !Model ) return false;
+    bool Changed = false;
+    for( const auto& Key : Keys ) Changed |= updateMatch( Model->IndexOf( Key ) );
+    if( Changed )
+    {
+        visibleCount_ = -1;
+        invalidateFilter();
+    }
+    return Changed;
+}
+
+bool ProcessFilterProxy::SetText( const QString& Text )
+{
+    const auto Next = Text.trimmed();
+    if( text_ == Next ) return false;
+    const bool PreviouslyFiltered = Filtering();
+    const auto Old = std::move( matches_ );
+    text_ = Next;
+    rebuild();
+    if( PreviouslyFiltered == Filtering() && Old == matches_ ) return false;
+    invalidateFilter();
+    return true;
 }
 
 void ProcessFilterProxy::SetScopes( int Scopes )
@@ -749,6 +824,7 @@ void ProcessFilterProxy::SetScopes( int Scopes )
     if( scopes_ == Scopes )
         return;
     scopes_ = Scopes ? Scopes : ScopeName;
+    rebuild();
     invalidateFilter();
 }
 
@@ -757,6 +833,7 @@ void ProcessFilterProxy::SetKeepAncestors( bool Keep )
     if( keepAncestors_ == Keep )
         return;
     keepAncestors_ = Keep;
+    visibleCount_ = -1;
     setRecursiveFilteringEnabled( Keep );
     invalidateFilter();
 }
@@ -777,21 +854,21 @@ bool ProcessFilterProxy::Matches( const QModelIndex& SourceIndex ) const
     return false;
 }
 
+int ProcessFilterProxy::visibleMatches( const QModelIndex& Parent ) const
+{
+    int Count = rowCount( Parent );
+    const int Rows = Count;
+    for( int I = 0; I < Rows; ++I ) Count += visibleMatches( index( I, 0, Parent ) );
+    return Count;
+}
+
 int ProcessFilterProxy::MatchCount() const
 {
-    if( text_.isEmpty() || !sourceModel() )
-        return 0;
-    int Count = 0;
-    std::function<void( const QModelIndex& )> Walk = [&]( const QModelIndex& Parent ) {
-        for( int Row = 0; Row < sourceModel()->rowCount( Parent ); ++Row )
-        {
-            const auto Child = sourceModel()->index( Row, 0, Parent );
-            if( Matches( Child ) ) ++Count;
-            Walk( Child );
-        }
-    };
-    Walk( {} );
-    return Count;
+    if( text_.isEmpty() || !sourceModel() ) return 0;
+    if( keepAncestors_ ) return int( matches_.size() );
+    // 상위 유지 끔에서는 일치해도 탈락한 부모 아래의 행은 보이지 않는다.
+    if( visibleCount_ < 0 ) visibleCount_ = visibleMatches( {} );
+    return visibleCount_;
 }
 
 void ProcessFilterProxy::SetOwnOnly( bool OwnOnly )
@@ -799,6 +876,7 @@ void ProcessFilterProxy::SetOwnOnly( bool OwnOnly )
     if( ownOnly_ == OwnOnly )
         return;
     ownOnly_ = OwnOnly;
+    rebuild();
     invalidateFilter();
 }
 
@@ -817,14 +895,13 @@ bool ProcessFilterProxy::owned( const QModelIndex& SourceIndex ) const
 
 bool ProcessFilterProxy::filterAcceptsRow( int Row, const QModelIndex& Parent ) const
 {
-    const auto Index = sourceModel()->index( Row, 0, Parent );
-    return owned( Index ) && Matches( Index );
+    return !Filtering() || matches_.contains( static_cast<const ProcessNode*>( sourceModel()->index( Row, 0, Parent ).internalPointer() ) );
 }
 
 QVariant ProcessFilterProxy::data( const QModelIndex& Index, int Role ) const
 {
     if( ( !text_.isEmpty() || ownOnly_ ) && keepAncestors_ && ( Role == Qt::ForegroundRole || Role == Qt::BackgroundRole )
-        && !( owned( mapToSource( Index ) ) && Matches( mapToSource( Index ) ) ) )
+        && !matches_.contains( static_cast<const ProcessNode*>( mapToSource( Index ).internalPointer() ) ) )
         return Role == Qt::ForegroundRole ? QVariant( DimColor() ) : QVariant();
     return QSortFilterProxyModel::data( Index, Role );
 }

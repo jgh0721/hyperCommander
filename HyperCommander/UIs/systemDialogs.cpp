@@ -7,6 +7,7 @@
 
 /// 내부 라이브러리
 #include "UniqueLibs/permissionService.hpp"
+#include "UniqueLibs/systemSessionService.hpp"
 #include "UniqueLibs/qtMessageDialog.hpp"
 #include "UniqueLibs/system/systemSupport.hpp"
 
@@ -206,16 +207,13 @@ bool PromptRun( QWidget* Parent, hc::system::RunRequest& Request, const QString&
 //////////////////////////////////////////////////////////////////////////////
 /// 프로세스 속성
 
-void ShowProcessProperties( QWidget* Parent, const ProcessRef& Process, const QStringList& Services )
+void ShowProcessProperties( QWidget* Parent, const ProcessRef& Process, const QStringList& Services,
+                            const hc::system::ProcessDetails& Details, const hc::system::VersionInfo& Version, bool Found )
 {
     DialogShell Dialog( QObject::tr("프로세스 속성" ), Parent );
     Dialog.setObjectName( "hc.process.propertiesDialog" );
     Dialog.SetTitle( QObject::tr("%1 (PID %2)" ).arg( Process.name ).arg( Process.key.pid ) );
-    hc::system::ProcessDetails Details;
-    const bool Found = hc::system::QueryProcessDetails( Process.key.pid, Process.key.createTime, Details );
     const auto Image = Details.imagePath.empty() ? Process.image : QString::fromStdWString( Details.imagePath );
-    hc::system::VersionInfo Version;
-    if( !Image.isEmpty() ) hc::system::ReadVersionInfo( Image.toStdWString(), Version );
     Dialog.SetSummary( Found ? QString::fromStdWString( Version.description ) : QObject::tr("프로세스가 끝났거나 PID가 다른 프로세스에 재사용되었습니다." ) );
     auto* Tabs = new QTabWidget( &Dialog );
     Tabs->setObjectName( "hc.process.propertiesTabs" );
@@ -234,7 +232,7 @@ void ShowProcessProperties( QWidget* Parent, const ProcessRef& Process, const QS
     Form->addRow( QObject::tr("부모 PID" ), ValueLabel( QString::number( Process.parentPid ) ) );
     Form->addRow( QObject::tr("시작 시각" ), ValueLabel( hc::sys::FileTimeText( Process.key.createTime ) ) );
     Form->addRow( QObject::tr("우선순위" ), ValueLabel( hc::sys::PriorityText( Details.priorityClass ? Details.priorityClass : Process.priorityClass ) ) );
-    Form->addRow( QObject::tr("아키텍처" ), ValueLabel( Details.wow64 ? QObject::tr("32비트(WOW64)" ) : QObject::tr("64비트" ) ) );
+    Form->addRow( QObject::tr("아키텍처" ), ValueLabel( !Details.opened ? QString{} : Details.wow64 ? QObject::tr("32비트(WOW64)" ) : QObject::tr("64비트" ) ) );
     Form->addRow( QObject::tr("상태" ), ValueLabel( Process.suspended ? QObject::tr("일시 중단됨" ) : QObject::tr("실행 중" ) ) );
     if( Details.packaged ) Form->addRow( QObject::tr("패키지" ), ValueLabel( QString::fromStdWString( Details.packageName ) ) );
     FormPage( Tabs, QObject::tr("보안" ), Form );
@@ -285,29 +283,31 @@ class ServiceDialog final : public DialogShell
 public:
     ServiceDialog( const QString& Title, QWidget* Parent ) : DialogShell( Title, Parent ) {}
     std::function<bool()> apply_;
+    bool saving_ = false;
+    void Finish( const QString& Failure )
+    {
+        saving_ = false;
+        setEnabled( true );
+        if( Failure.isEmpty() ) DialogShell::accept();
+        else SetMessage( Failure, true );
+    }
+    void reject() override { if( !saving_ ) DialogShell::reject(); }
 
 protected:
     void accept() override
     {
-        if( apply_ && !apply_() )
+        if( saving_ || ( apply_ && !apply_() ) )
             return;
         DialogShell::accept();
     }
 };
 } // namespace
 
-void ShowServiceProperties( QWidget* Parent, const QString& Name, ServiceApply Apply, ServiceControlRequest Control )
+void ShowServiceProperties( QWidget* Parent, const QString& Name, const hc::admin::ServiceDetails& Info, const QHash<QString, QString>& States, ServiceApply Apply, ServiceControlRequest Control )
 {
     using namespace hc::system;
-    ServiceConfig Config;
-    uint32_t Error = 0;
-    if( !QueryServiceConfiguration( Name.toStdWString(), Config, &Error ) )
-    {
-        hc::ui::MessageDialog::warning( Parent, QObject::tr("서비스 속성" ), QObject::tr("서비스 구성을 읽을 수 없습니다: %1" ).arg( hc::sys::Win32ErrorText( Error ) ) );
-        return;
-    }
-    ServiceStatusInfo Status;
-    QueryServiceStatusInfo( Name.toStdWString(), Status );
+    const auto& Config = Info.config;
+    const auto& Status = Info.status;
     ServiceDialog Dialog( QObject::tr("서비스 속성" ), Parent );
     Dialog.setObjectName( "hc.service.propertiesDialog" );
     Dialog.SetTitle( QString::fromStdWString( Config.displayName ) );
@@ -436,15 +436,12 @@ void ShowServiceProperties( QWidget* Parent, const QString& Name, ServiceApply A
     for( const auto& Dependency : Config.dependencies )
     {
         const auto Text = QString::fromStdWString( Dependency );
-        ServiceStatusInfo Other;
         const bool Group = Text.startsWith( '+' );
-        const bool Known = !Group && QueryServiceStatusInfo( Dependency, Other );
-        new QTreeWidgetItem( Needs, { Group ? QObject::tr("%1 (그룹)" ).arg( Text.mid( 1 ) ) : Text, Known ? hc::sys::ServiceStateText( Other.state ) : QString{} } );
+        new QTreeWidgetItem( Needs, { Group ? QObject::tr("%1 (그룹)" ).arg( Text.mid( 1 ) ) : Text, States.value( Text.toLower() ) } );
     }
     auto* Users = new QTreeWidgetItem( Dependencies, { QObject::tr("이 서비스를 필요로 하는 구성 요소" ) } );
-    std::vector<ServiceStatusInfo> Dependents;
-    QueryDependents( Name.toStdWString(), Dependents );
-    for( const auto& Dependent : Dependents )
+    if( Info.dependentError ) new QTreeWidgetItem( Users, { hc::sys::Win32ErrorText( Info.dependentError ) } );
+    for( const auto& Dependent : Info.dependents )
         new QTreeWidgetItem( Users, { QString::fromStdWString( Dependent.name ) + " — " + QString::fromStdWString( Dependent.displayName ), hc::sys::ServiceStateText( Dependent.state ) } );
     Dependencies->expandAll();
     Dependencies->header()->setSectionResizeMode( 0, QHeaderView::Stretch );
@@ -543,13 +540,17 @@ void ShowServiceProperties( QWidget* Parent, const QString& Name, ServiceApply A
         }
         if( Json.isEmpty() )
             return true;
-        const auto Failure = Apply ? Apply( Change, Json ) : QString{};
-        // 암호는 이 함수가 끝나면 사라진다. 입력란도 비운다.
+        Dialog.saving_ = true;
+        Dialog.SetMessage( QObject::tr( "서비스 설정을 저장하는 중…" ) );
+        Dialog.setEnabled( false );
         Password->clear();
         Confirm->clear();
-        if( Failure.isEmpty() )
-            return true;
-        Dialog.SetMessage( Failure, true );
+        hc::sys::RunAsync( &Dialog, [Apply, Change = std::move( Change ), Json = std::move( Json )]() mutable {
+            const auto Failure = Apply( Change, Json );
+            if( Change.password ) SecureZeroMemory( Change.password->data(), Change.password->size() * sizeof( wchar_t ) );
+            Json.remove( "password" );
+            return Failure;
+        }, [&Dialog]( const QString& Failure ) { Dialog.Finish( Failure ); } );
         return false;
     };
     Dialog.exec();

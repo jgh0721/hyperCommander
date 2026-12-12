@@ -81,6 +81,7 @@ struct RegistryHistoryRecord
     quint64 sequence = 0;
     bool redoAllowed = false;
     QString directory;
+    bool separatePlan = false;
 };
 class RegistryChangeStore
 {
@@ -97,7 +98,7 @@ public:
     quint32 SetState(RegistryHistoryRecord& Record, const QString& State, bool RedoAllowed = false);
     QString Directory() const { return directory_; }
 private:
-    quint32 save(const RegistryHistoryRecord& Record) const;
+    quint32 save(const RegistryHistoryRecord& Record, const QByteArray& VerifiedHash = {}, bool Protected = false) const;
     quint64 nextSequence() const;
     QString directory_;
 };

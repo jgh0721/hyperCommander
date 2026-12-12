@@ -142,7 +142,7 @@ QJsonObject RegistrySessionServer::Handle(const QString& Kind, const QJsonObject
         const auto Bytes = QJsonDocument(Plan.value.ToJson()).toJson(QJsonDocument::Compact).size();
         if (prepared_.size() >= 16 || memory() + Bytes * 2 > MemoryLimit) return Reply(ERROR_NOT_ENOUGH_MEMORY);
         if (prepared_.contains(Plan.value.id)) return Reply(ERROR_ALREADY_EXISTS);
-        prepared_.insert(Plan.value.id, {Plan.value, 0, {}, Now(), Bytes});
+        prepared_.insert(Plan.value.id, {Plan.value, 0, {}, Now(), Bytes, QString::fromLatin1(Plan.value.Hash())});
         return publish(Plan.value.ToJson());
     }
     if (Kind == "registry.status" || Kind == "registry.apply") {
@@ -150,9 +150,9 @@ QJsonObject RegistrySessionServer::Handle(const QString& Kind, const QJsonObject
         if (Found == prepared_.end()) { auto Result = Reply(ERROR_NOT_FOUND); Result["outcome"] = "Unknown"; return Result; }
         Found->touched = Now();
         if (Kind == "registry.status") {
-            auto Result = Reply(); Result["next"] = Found->next; Result["hash"] = QString::fromLatin1(Found->plan.Hash()); Result["failure"] = Found->failure; return Result;
+            auto Result = Reply(); Result["next"] = Found->next; Result["hash"] = Found->hash; Result["failure"] = Found->failure; return Result;
         }
-        const int Index = Request["index"].toInt(-1); const auto Hash = QString::fromLatin1(Found->plan.Hash());
+        const int Index = Request["index"].toInt(-1); const auto Hash = Found->hash;
         if (Request["hash"] != Hash || Request["backupHash"] != Hash || Index < 0 || Index >= Found->plan.steps.size() || Index > Found->next) return Reply(ERROR_INVALID_PARAMETER);
         if (Index < Found->next) { auto Result = Reply(); Result["completed"] = 1; return Result; }
         if (!Found->failure.isEmpty()) return Found->failure;

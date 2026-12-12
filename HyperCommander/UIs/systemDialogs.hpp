@@ -11,8 +11,11 @@
 
 #include "UIs/dialogShell.hpp"
 #include "commonLibs/system/processActions.hpp"
+#include "commonLibs/system/imageInfo.hpp"
+#include "commonLibs/system/processInfo.hpp"
 #include "commonLibs/system/serviceControl.hpp"
 
+namespace hc::admin { struct ServiceDetails; }
 struct ProcessRef;
 class QCheckBox;
 class QComboBox;
@@ -39,11 +42,12 @@ TerminateChoice ConfirmTerminate( QWidget* Parent, const QVector<ProcessRef>& Ta
 bool PromptRun( QWidget* Parent, hc::system::RunRequest& Request, const QString& InitialDirectory );
 
 // 프로세스 속성(F3). 모델의 정보를 바탕으로 상세 정보를 다시 읽어 보인다.
-void ShowProcessProperties( QWidget* Parent, const ProcessRef& Process, const QStringList& Services );
+void ShowProcessProperties( QWidget* Parent, const ProcessRef& Process, const QStringList& Services,
+                            const hc::system::ProcessDetails& Details, const hc::system::VersionInfo& Version, bool Found );
 
 // 서비스 속성(F3). 바꾼 값은 Apply로 넘긴다(로컬 시도 후 관리자 도우미). Apply가 오류 문구를 돌려주면 창을 닫지 않는다.
 using ServiceApply = std::function<QString( const hc::system::ServiceConfigChange& Change, const QJsonObject& Json )>;
 using ServiceControlRequest = std::function<void( const QString& Control )>;
-void ShowServiceProperties( QWidget* Parent, const QString& Name, ServiceApply Apply, ServiceControlRequest Control );
+void ShowServiceProperties( QWidget* Parent, const QString& Name, const hc::admin::ServiceDetails& Info, const QHash<QString, QString>& States, ServiceApply Apply, ServiceControlRequest Control );
 
 } // namespace hc::ui

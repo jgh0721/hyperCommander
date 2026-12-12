@@ -8,6 +8,8 @@
 #include <QIcon>
 #include <QSortFilterProxyModel>
 #include <QVector>
+#include <QTimer>
+#include <array>
 
 #include "commonLibs/system/serviceControl.hpp"
 #include "systemSupport.hpp"
@@ -21,6 +23,7 @@ struct ServiceRow
     hc::system::StartType         start        = hc::system::StartType::Unknown;
     bool                          trigger      = false;
     QString                       account, description, image, binaryPath;
+    mutable QString               search;
 };
 
 class ServiceListModel : public QAbstractTableModel
@@ -49,7 +52,8 @@ public:
     void ReloadConfig( const QStringList& Names = {} );
     // 구성을 읽지 못한 서비스만 다시 읽는다(관리자 도우미가 연결된 뒤).
     void ReloadMissingConfig();
-    void SetSettings( const Settings& Value ) { settings_ = Value; }
+    void SetConfigPaused( bool Pause ) { configPaused_ = Pause; if( !Pause ) startConfig(); }
+    void SetSettings( const Settings& Value ) { settings_ = Value; countsValid_ = false; }
     const ServiceRow* Row( int Index ) const { return Index >= 0 && Index < rows_.size() ? &rows_[Index] : nullptr; }
     int  IndexOfName( const QString& Name ) const;
     bool IsProblem( const ServiceRow& Row ) const;
@@ -69,8 +73,11 @@ private:
     QVector<ServiceRow> rows_;
     QHash<QString, int> index_;   // 소문자 이름 → 행
     Settings            settings_;
-    bool                configRunning_ = false;
+    mutable std::array<int, 5> counts_{};
+    mutable bool        countsValid_ = false;
+    bool                configRunning_ = false, configPaused_ = false;
     QStringList         pendingConfig_;
+    QTimer              configNotice_;
 };
 
 class ServiceFilterProxy : public QSortFilterProxyModel

@@ -21,6 +21,12 @@ using hc::system::StartType;
 
 ServiceListModel::ServiceListModel( QObject* Parent ) : QAbstractTableModel( Parent ), settings_( Settings::Load() )
 {
+    configNotice_.setSingleShot( true );
+    configNotice_.setInterval( 300 );
+    connect( &configNotice_, &QTimer::timeout, this, [this] {
+        emit sigCountsChanged();
+        emit sigConfigLoaded();
+    } );
 }
 
 int ServiceListModel::rowCount( const QModelIndex& Parent ) const { return Parent.isValid() ? 0 : int( rows_.size() ); }
@@ -39,19 +45,20 @@ bool ServiceListModel::IsProblem( const ServiceRow& Row ) const
 
 int ServiceListModel::Count( Filter Value ) const
 {
-    int Result = 0;
-    for( const auto& Row : rows_ )
+    if( !countsValid_ )
     {
-        switch( Value )
+        counts_.fill( 0 );
+        counts_[int( Filter::All )] = int( rows_.size() );
+        for( const auto& Row : rows_ )
         {
-            case Filter::All:      ++Result; break;
-            case Filter::Running:  Result += Row.status.state == ServiceState::Running; break;
-            case Filter::Stopped:  Result += Row.status.state == ServiceState::Stopped; break;
-            case Filter::Problem:  Result += IsProblem( Row ); break;
-            case Filter::Disabled: Result += Row.start == StartType::Disabled; break;
+            counts_[int( Filter::Running )] += Row.status.state == ServiceState::Running;
+            counts_[int( Filter::Stopped )] += Row.status.state == ServiceState::Stopped;
+            counts_[int( Filter::Problem )] += IsProblem( Row );
+            counts_[int( Filter::Disabled )] += Row.start == StartType::Disabled;
         }
+        countsValid_ = true;
     }
-    return Result;
+    return size_t( Value ) < counts_.size() ? counts_[size_t( Value )] : 0;
 }
 
 QHash<quint32, QStringList> ServiceListModel::ServicesByPid() const
@@ -78,6 +85,7 @@ void ServiceListModel::Apply( std::vector<hc::system::ServiceStatusInfo> List )
             Added.append( QString::fromStdWString( Item.status.name ) );
             rows_.append( std::move( Item ) );
         }
+        countsValid_ = false;
         endResetModel();
         if( !Added.isEmpty() )
             ReloadConfig( Added );
@@ -117,6 +125,7 @@ void ServiceListModel::Apply( std::vector<hc::system::ServiceStatusInfo> List )
             const bool DriverChanged = Current.driver != Info.driver;
             Changed |= NameChanged || StateChanged || PidChanged || TypeChanged || DriverChanged
                 || Current.controlsAccepted != Info.controlsAccepted || Current.serviceExitCode != Info.serviceExitCode;
+            if( NameChanged || Current.name != Info.name ) rows_[Row].search.clear();
             Current = std::move( Info );
             if( NameChanged )
                 emit dataChanged( index( Row, DisplayName ), index( Row, DisplayName ), { Qt::DisplayRole, SortRole, SearchRole } );
@@ -141,6 +150,7 @@ void ServiceListModel::Apply( std::vector<hc::system::ServiceStatusInfo> List )
         endInsertRows();
         Added.append( QString::fromStdWString( rows_.last().status.name ) );
     }
+    if( Changed || !Added.isEmpty() ) countsValid_ = false;
     emit sigBatchFinished();
     if( !Added.isEmpty() )
         ReloadConfig( Added );
@@ -164,16 +174,17 @@ void ServiceListModel::ReloadConfig( const QStringList& Names )
             pendingConfig_.append( QString::fromStdWString( Row.status.name ) );
     else
         pendingConfig_.append( Names );
+    pendingConfig_.removeDuplicates();
     startConfig();
 }
 
 void ServiceListModel::startConfig()
 {
-    if( configRunning_ || pendingConfig_.isEmpty() )
+    if( configPaused_ || configRunning_ || pendingConfig_.isEmpty() )
         return;
     configRunning_ = true;
-    const auto Batch = pendingConfig_;
-    pendingConfig_.clear();
+    const auto Batch = pendingConfig_.mid( 0, 48 );
+    pendingConfig_.remove( 0, Batch.size() );
     RunAsync( this,
               [Batch, Helper = AdminSessionConnected()] {
                   QVector<QPair<QString, hc::system::ServiceConfig>> Result;
@@ -227,6 +238,8 @@ void ServiceListModel::applyConfig( const QVector<QPair<QString, hc::system::Ser
         if( Item.configLoaded && Item.start == Config.start && Item.trigger == Config.triggerStart
             && Item.account == Account && Item.description == Description && Item.image == Image && Item.binaryPath == Binary ) continue;
         Changed = true;
+        Item.search.clear();
+        countsValid_ = false;
         Item.configLoaded = true;
         Item.start = Config.start;
         Item.trigger = Config.triggerStart;
@@ -237,10 +250,14 @@ void ServiceListModel::applyConfig( const QVector<QPair<QString, hc::system::Ser
         emit dataChanged( index( Row, State ), index( Row, ImagePath ), { Qt::DisplayRole, Qt::ToolTipRole, Qt::ForegroundRole, SortRole, SearchRole, StartTypeRole, ProblemRole } );
     }
     emit sigBatchFinished();
-    if( Changed ) {
+    // 행은 즉시 표시하고 전체 건수와 상세 창 갱신은 묶는다. 마지막 배치는 바로 알린다.
+    if( pendingConfig_.isEmpty() && ( Changed || configNotice_.isActive() ) )
+    {
+        configNotice_.stop();
         emit sigCountsChanged();
         emit sigConfigLoaded();
     }
+    else if( Changed && !configNotice_.isActive() ) configNotice_.start();
 }
 
 QVariant ServiceListModel::headerData( int Section, Qt::Orientation Orientation, int Role ) const
@@ -322,7 +339,9 @@ QVariant ServiceListModel::data( const QModelIndex& Index, int Role ) const
         case ProblemRole:   return IsProblem( Row );
         case StartTypeRole: return int( Row.start );
         case SearchRole:
-            return QString::fromStdWString( Row.status.name ) + '\n' + QString::fromStdWString( Row.status.displayName ) + '\n' + Row.description + '\n' + Row.image;
+            if( Row.search.isNull() )
+                Row.search = QString::fromStdWString( Row.status.name ) + '\n' + QString::fromStdWString( Row.status.displayName ) + '\n' + Row.description + '\n' + Row.image;
+            return Row.search;
         default: return {};
     }
 }

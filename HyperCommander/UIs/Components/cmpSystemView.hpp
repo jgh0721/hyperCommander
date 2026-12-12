@@ -45,7 +45,7 @@ class CSystemView : public CViewT
     Q_OBJECT
 public:
     enum class Kind { Processes = 0, Services = 1 };
-    explicit CSystemView( Kind Value, QWidget* Parent = nullptr );
+    explicit CSystemView( Kind Value, QWidget* Parent = nullptr, bool Restoring = false );
     ~CSystemView() override;
 
     Kind                ViewKind() const { return kind_; }
@@ -85,6 +85,8 @@ public:
     void SelectService( const QString& Name );
     void SelectServiceByPid( quint32 Pid );
     void Refresh();
+    void RefreshServices( const QStringList& Names, bool Configuration );
+    void SelectProcessKey( const hc::system::ProcessKey& Key );
     void TogglePause();
     bool Paused() const { return paused_; }
     // 사용자가 고른 보기 방식. 트리로 돌아갈 때 숫자 열 정렬은 트리에서 쓰던 정렬로 되돌린다.
@@ -106,6 +108,7 @@ public:
 signals:
     void sigCursorChanged();
     void sigSummaryChanged();
+    void sigServiceInvalidated( const QStringList& Names );
 
 protected:
     bool eventFilter( QObject* Watched, QEvent* Event ) override;
@@ -119,6 +122,8 @@ private:
     void buildProcessBar( QWidget* Bar );
     void buildServiceBar( QWidget* Bar );
     void configureGrid();
+    void updateBackgroundWork();
+    bool serviceMapping_ = false;
     SortKey primarySort() const;
     void applySortMode();
     void applyFlat( bool Flat );
@@ -206,6 +211,9 @@ public:
     void Update();
     void CloseView() override;
 
+signals:
+    void sigServiceLoaded( const QString& Name );
+
 private:
     void showProcess( const hc::sys::ProcessNode& Node );
     void showService( const QString& Name );
@@ -226,6 +234,8 @@ private:
     QString               signature_;
     QString               signatureFor_;
     hc::system::ServiceConfig config_;
-    QString               configFor_;
+    QString               configFor_, renderedStatus_;
+    quint64               queryGeneration_ = 0;
+    quint32               configError_ = 0, dependentError_ = 0;
     std::vector<hc::system::ServiceStatusInfo> dependents_;
 };

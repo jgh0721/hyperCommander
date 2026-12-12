@@ -108,13 +108,18 @@ QVariant RegistryTreeModel::data(const QModelIndex& Index, int Role) const
         switch (Index.column()) {
         case Name: return Item->kind == Kind::Key ? Item->info.name : (Item->value.name.isEmpty() ? tr("(기본값)") : Item->value.name);
         case Type: return Item->kind == Kind::Key ? (Item->info.link ? tr("링크 키") : tr("키")) : TypeName(Item->value.type);
-        case Data: return Item->kind == Kind::Value ? Preview(Item->value) : QVariant();
+        case Data:
+            if (Item->kind != Kind::Value) return {};
+            if (!Item->preview) Item->preview = Preview(Item->value);
+            return *Item->preview;
         case Description: {
+            if (Item->description) return *Item->description;
             const auto Warning = Item->kind == Kind::Value ? Item->value.Warning() : QString();
             const auto DescriptionText = description_ ? description_(Item->location,
                 Item->kind == Kind::Value ? std::optional<QString>(Item->value.name) : std::nullopt,
                 Item->kind == Kind::Value ? std::optional<quint32>(Item->value.type) : std::nullopt) : QString();
-            return Warning.isEmpty() ? DescriptionText : DescriptionText.isEmpty() ? Warning : DescriptionText + " · " + Warning;
+            Item->description = Warning.isEmpty() ? DescriptionText : DescriptionText.isEmpty() ? Warning : DescriptionText + " · " + Warning;
+            return *Item->description;
         }
         }
     }
@@ -172,6 +177,7 @@ void RegistryTreeModel::removeLookup(Node* Item)
 void RegistryTreeModel::SetDescriptions(DescriptionProvider Provider)
 {
     description_ = std::move(Provider);
+    for (auto* Item : nodes_) Item->description.reset();
     emit BatchAboutToChange();
     for (auto* Item : nodes_) if (Item->kind == Kind::Key && !Item->children.empty()) {
         const auto Parent = indexOf(Item);
@@ -205,8 +211,13 @@ void RegistryTreeModel::updateRanks(Node* Parent)
         if (Compared != 0) return sortOrder_ == Qt::AscendingOrder ? Compared < 0 : Compared > 0;
         return A->id < B->id;
     });
-    for (int I = 0; I < Sorted.size(); ++I) Sorted[I]->sortRank = sortOrder_ == Qt::AscendingOrder ? I : -I;
-    if (!Sorted.isEmpty()) emit dataChanged(index(0, 0, indexOf(Parent)), index(int(Sorted.size()) - 1, columnCount() - 1, indexOf(Parent)), {GridSortRole});
+    bool Changed = false;
+    for (int I = 0; I < Sorted.size(); ++I) {
+        const auto Rank = sortOrder_ == Qt::AscendingOrder ? I : -I;
+        Changed |= Sorted[I]->sortRank != Rank;
+        Sorted[I]->sortRank = Rank;
+    }
+    if (Changed) emit dataChanged(index(0, 0, indexOf(Parent)), index(int(Sorted.size()) - 1, columnCount() - 1, indexOf(Parent)), {GridSortRole});
 }
 void RegistryTreeModel::apply(const QString& Id)
 {
@@ -251,7 +262,14 @@ void RegistryTreeModel::apply(const QString& Id)
                 auto Moving = std::move(Parent->children[Existing]); Parent->children.erase(Parent->children.begin() + Existing);
                 Parent->children.insert(Parent->children.begin() + I, std::move(Moving)); endMoveRows();
             }
-            auto* Current = Parent->children[I].get(); Current->info = Item->info; Current->value = Item->value;
+            auto* Current = Parent->children[I].get();
+            const bool Changed = Current->info.name != Item->info.name || Current->info.link != Item->info.link
+                || Current->value != Item->value || Current->location != Item->location || Current->status != Item->status || Current->error != Item->error;
+            Current->info = Item->info;
+            if (!Changed) continue;
+            Current->preview.reset();
+            Current->description.reset();
+            Current->value = Item->value;
             Current->location = Item->location; Current->status = Item->status; Current->error = Item->error;
             emit dataChanged(index(I, 0, ParentIndex), index(I, columnCount() - 1, ParentIndex));
         }

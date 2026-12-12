@@ -823,7 +823,7 @@ CSystemView* CmpPanel::ShowSystemView( int Kind )
     }
     if (State->SystemView) HideSystemView(Index);
     StopEverythingSearch( false );
-    auto* View = new CSystemView( Kind == 1 ? CSystemView::Kind::Services : CSystemView::Kind::Processes );
+    auto* View = new CSystemView( Kind == 1 ? CSystemView::Kind::Services : CSystemView::Kind::Processes, nullptr, restoringSystem_ );
     View->SetPanelActive( activePanel_ );
     connect( View, &CViewT::sig_NotifyViewActivated, this, &CmpPanel::sig_NotifyPanelActivated );
     const auto Refresh = [this, View] {

@@ -59,7 +59,7 @@ private:
     void copyProcess( CSystemView* View, const QVariant& Argument );
     void processProperties( CSystemView* View );
 
-    void serviceControl( CSystemView* View, const QString& Control );
+    void serviceControl( CSystemView* View, const QString& Control, QStringList Names = {} );
     void serviceStartType( CSystemView* View, const QVariant& Argument );
     void serviceProperties( CSystemView* View );
     void copyService( CSystemView* View, const QVariant& Argument );

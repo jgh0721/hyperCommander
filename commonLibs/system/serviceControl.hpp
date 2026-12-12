@@ -92,9 +92,20 @@ std::wstring ResolveServiceImage( const std::wstring& BinaryPath );
 std::wstring ReadServiceDll( const std::wstring& Name );
 
 // 반환값은 Win32 오류 코드(0이면 성공). 상태 전환을 TimeoutMs까지 기다린다.
+// 중지 전에 실행 상태와 필요한 권한을 확인한다. 상태를 바꾸지 않는다.
+uint32_t CheckServiceStop( const std::wstring& Name, ServiceState Expected, bool Restart );
 uint32_t ControlServiceByName( const std::wstring& Name, ServiceControl Control, const std::vector<std::wstring>& Arguments = {}, uint32_t TimeoutMs = 15000 );
+struct ServiceControlFailure
+{
+    std::wstring name;
+    ServiceControl control;
+    uint32_t error;
+};
+// 하위 서비스부터 정렬한 목록을 받는다. 실패하면 이미 중지한 서비스의 원상 복구를 시도한다.
+std::vector<ServiceControlFailure> StopServiceGroup( const std::vector<ServiceStatusInfo>& Ordered, bool Restart,
+    const std::function<uint32_t( const std::wstring&, ServiceControl )>& Execute );
 uint32_t RestartServiceByName( const std::wstring& Name, uint32_t TimeoutMs = 30000 );
-uint32_t ApplyServiceConfig( const std::wstring& Name, const ServiceConfigChange& Change );
+uint32_t ApplyServiceConfig( const std::wstring& Name, const ServiceConfigChange& Change, bool* OpenDenied = nullptr );
 
 // Creates a new LocalSystem service, sets delayed automatic start, then grants
 // interactive users start access. Existing registrations are never reconfigured.

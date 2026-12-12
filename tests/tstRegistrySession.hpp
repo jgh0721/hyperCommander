@@ -8,6 +8,7 @@ private slots:
     void subtreeLinksAndRename();
     void conflictAndBackupFailure();
     void uncertainRecoveryAndPartialUndo();
+    void compactProgress();
     void serializationRejectsTampering();
     void redoAndBranchAfterRestart();
     void chunkedProtocolAndIdentity();

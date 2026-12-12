@@ -14,12 +14,13 @@
 #include "commonLibs/index/serviceProtection.hpp"
 #include "indexClient.hpp"
 #include "HyperIndexer/indexDataStorage.hpp"
-#include <QJsonDocument>
 #include <QFileInfo>
+#include <utility>
 
 /// 플랫폼
 #include <QHash>
 #include <QJsonArray>
+#include <QJsonDocument>
 #include <QUuid>
 #include <QSysInfo>
 
@@ -39,7 +40,7 @@ bool IsAction( const QString& Kind )
 {
     if (Kind == "process.environment" || Kind.startsWith("process.environment.")) return false;
     if (Kind.startsWith("registry.")) return Kind == "registry.apply" || Kind == "registry.policyApply";
-    return Kind != "ping" && Kind != "process.details" && Kind != "service.query";
+    return Kind != "ping" && Kind != "process.details" && Kind != "service.query" && Kind != "service.details" && Kind != "service.preflight";
 }
 
 hc::system::ProcessTarget TargetFrom( const QJsonObject& Object )
@@ -129,6 +130,41 @@ QJsonObject Handle( const QString& Kind, const QJsonObject& Request, quint32 Cal
         return ResultObject( hc::system::SetPriorityTarget( TargetFrom( Request["target"].toObject() ), quint32( Request["priorityClass"].toInteger() ), Limits( CallerPid, AllowWarned ) ) );
     if( Kind == "process.efficiency" )
         return ResultObject( hc::system::SetEfficiencyTarget( TargetFrom( Request["target"].toObject() ), Request["enable"].toBool(), Limits( CallerPid, AllowWarned ) ) );
+    if( Kind == "service.details" )
+    {
+        const auto Info = ReadServiceDetails( Request["name"].toString() );
+        const auto& Config = Info.config;
+        const auto& Failure = Config.failure;
+        QJsonArray Dependencies, Privileges, Actions, Dependents;
+        for( const auto& Item : Config.dependencies ) Dependencies.append( Text( Item ) );
+        for( const auto& Item : Config.privileges ) Privileges.append( Text( Item ) );
+        for( const auto& Item : Failure.actions )
+            Actions.append( QJsonObject{ { "type", qint64( Item.type ) }, { "delay", qint64( Item.delayMs ) } } );
+        for( const auto& Item : Info.dependents )
+            Dependents.append( QJsonObject{ { "name", Text( Item.name ) }, { "displayName", Text( Item.displayName ) }, { "state", int( Item.state ) } } );
+        QJsonObject Result{
+            { "outcome", "Completed" }, { "configError", qint64( Info.configError ) }, { "dependentError", qint64( Info.dependentError ) },
+            { "statusError", qint64( Info.statusError ) }, { "state", int( Info.status.state ) }, { "controls", qint64( Info.status.controlsAccepted ) },
+            { "start", StartTypeName( Config.start ) }, { "trigger", Config.triggerStart },
+            { "binaryPath", Text( Config.binaryPath ) },
+            { "account", Text( Config.account ) },
+            { "displayName", Text( Config.displayName ) },
+            { "description", Text( Config.description ) },
+            { "resolvedImage", Text( Config.resolvedImage ) },
+            { "serviceDll", Text( Config.serviceDll ) },
+            { "loadOrderGroup", Text( Config.loadOrderGroup ) },
+            { "type", qint64( Config.type ) },
+            { "triggerCount", qint64( Config.triggerCount ) },
+            { "errorControl", qint64( Config.errorControl ) },
+            { "sidType", qint64( Config.sidType ) },
+            { "launchProtected", qint64( Config.launchProtected ) },
+            { "dependencies", Dependencies }, { "privileges", Privileges }, { "dependents", Dependents },
+            { "actions", Actions }, { "reset", qint64( Failure.resetPeriodSec ) }, { "reboot", Text( Failure.rebootMessage ) },
+            { "command", Text( Failure.command ) }, { "nonCrash", Failure.onNonCrashFailures }
+        };
+        if( QJsonDocument( Result ).toJson( QJsonDocument::Compact ).size() > 64000 ) return ErrorObject( ERROR_MORE_DATA );
+        return Result;
+    }
     if( Kind == "service.query" )
     {
         hc::system::ServiceConfig Config;
@@ -144,7 +180,7 @@ QJsonObject Handle( const QString& Kind, const QJsonObject& Request, quint32 Cal
         hc::system::ProcessDetails Details;
         if( !hc::system::QueryProcessDetails( quint32( Request["pid"].toInteger() ), Request["created"].toString().toULongLong(), Details ) )
             return { { "outcome", "Failed" }, { "nativeCode", QString::number( GetLastError() ) } };
-        return { { "outcome", "Completed" }, { "image", Text( Details.imagePath ) }, { "commandLine", Text( Details.commandLine ) },
+        return { { "outcome", "Completed" }, { "opened", Details.opened }, { "image", Text( Details.imagePath ) }, { "commandLine", Text( Details.commandLine ) },
                  { "user", Text( Details.userName ) }, { "userSid", Text( Details.userSid ) }, { "integrity", int( Details.integrity ) },
                  { "elevated", Details.elevated }, { "wow64", Details.wow64 }, { "priorityClass", qint64( Details.priorityClass ) },
                  { "critical", Details.critical }, { "protected", Details.protectedProcess }, { "packaged", Details.packaged },
@@ -252,6 +288,9 @@ QJsonObject Handle( const QString& Kind, const QJsonObject& Request, quint32 Cal
         if (Started && !Created) hc::system::RemoveMatchingService(Name, Command);
         return ErrorObject(Started);
     }
+    if( Kind == "service.preflight" )
+        return ErrorObject( hc::system::CheckServiceStop( Wide( Request["name"].toString() ),
+            hc::system::ServiceState( Request["expected"].toInt() ), Request["restart"].toBool() ) );
     if( Kind == "service.control" )
     {
         const auto Name = Wide( Request["name"].toString() );
@@ -316,42 +355,148 @@ SystemSessionClient::~SystemSessionClient() = default;
 
 bool SystemSessionClient::Connected() const
 {
-    std::lock_guard Lock( mutex_ );
-    return channel_ && channel_->Connected() && !channel_->Cancelled() && channel_->HelperAlive();
+    // UI 타이머와 표본 반영은 실행기나 전송 완료를 기다리지 않는다.
+    std::unique_lock Lock( mutex_, std::try_to_lock );
+    if( Lock.owns_lock() )
+        connected_ = channel_ && channel_->Connected() && !channel_->Cancelled() && channel_->HelperAlive();
+    return connected_.load() && !disconnect_.load();
 }
 
 void SystemSessionClient::Close()
 {
     std::lock_guard Lock( mutex_ );
     channel_.reset();
+    connected_ = false;
+    disconnect_ = false;
 }
 
 QJsonObject SystemSessionClient::RequestIfConnected( const QString& Kind, QJsonObject Payload, unsigned long Timeout )
 {
     // 확인과 전송을 한 잠금 안에서 한다. 그 사이 도우미가 끝나도 새로 띄우지 않는다.
     std::lock_guard Lock( mutex_ );
-    if( !channel_ || !channel_->Connected() || channel_->Cancelled() || !channel_->HelperAlive() )
+    if( disconnect_ || !channel_ || !channel_->Connected() || channel_->Cancelled() || !channel_->HelperAlive() )
         return { { "outcome", "Unavailable" }, { "nativeCode", QString::number( ERROR_NOT_CONNECTED ) } };
     Payload["kind"] = Kind;
     Payload["requestId"] = NewId();
-    return channel_->Exchange( std::move( Payload ), Timeout, IsAction( Kind ) );
+    auto Reply = channel_->Exchange( std::move( Payload ), Timeout, IsAction( Kind ) );
+    if( channel_->Cancelled() ) connected_ = false;
+    return Reply;
 }
 
 QJsonObject SystemSessionClient::Request( const QString& Kind, QJsonObject Payload, unsigned long Timeout )
 {
+    const auto Failures = failedStarts_.load();
     std::lock_guard Lock( mutex_ );
+    if( disconnect_ ) return TransportError( false, ERROR_CANCELLED );
+    // 동시에 같은 승인을 기다리던 요청은 그 거절을 공유한다.
+    if( Failures != failedStarts_ ) return lastFailure_;
     if( channel_ && ( channel_->Cancelled() || ( channel_->Connected() && !channel_->HelperAlive() ) ) )
         channel_.reset();
-    if( !channel_ )
+    const bool Opening = !channel_;
+    if( Opening )
     {
+        connected_ = false;
+        starting_ = true;
         channel_ = std::make_unique<ChannelClient>( Spec(), elevated_, helper_, launcher_ );
-        channel_->SetBootstrap( { { "idleMs", idleMs_ } } );
+        channel_->SetBootstrap( { { "idleMs", idleMs_.load() } } );
     }
     Payload["kind"] = Kind;
     Payload["requestId"] = NewId();
     auto Reply = channel_->Exchange( std::move( Payload ), Timeout, IsAction( Kind ) );
+    connected_ = !channel_->Cancelled() && channel_->Connected() && channel_->HelperAlive();
+    if( Opening )
+    {
+        if( connected_ ) ++generation_;
+        else
+        {
+            // 다른 요청의 결과나 민감한 데이터는 공유하지 않는다.
+            lastFailure_ = TransportError( false, Reply["nativeCode"].toString().toUInt() );
+            ++failedStarts_;
+        }
+        starting_ = false;
+    }
     // 비밀번호가 담긴 요청 객체는 이 함수가 끝나면 사라진다. 응답에는 비밀번호를 넣지 않는다.
     return Reply;
+}
+
+QJsonObject SystemCommandSession::Request( const QString& Kind, QJsonObject Payload )
+{
+    if( stopped_ ) return TransportError( false, ERROR_CANCELLED );
+    const bool Existing = std::exchange( attempted_, true );
+    auto Reply = Existing ? client_.RequestIfConnected( Kind, std::move( Payload ), 60000 )
+                          : client_.Request( Kind, std::move( Payload ) );
+    stopped_ = Reply["outcome"] == "Unavailable" || Reply["outcome"] == "Unknown"
+        || Reply["nativeCode"].toString().toUInt() == ERROR_CANCELLED;
+    return Reply;
+}
+
+ServiceDetails ReadServiceDetails( const QString& Name, SystemSessionClient* Client, SystemCommandSession* Command )
+{
+    ServiceDetails Info;
+    const auto Service = Wide( Name );
+    if( !hc::system::QueryServiceConfiguration( Service, Info.config, &Info.configError ) && !Info.configError ) Info.configError = ERROR_GEN_FAILURE;
+    if( !hc::system::QueryServiceStatusInfo( Service, Info.status, &Info.statusError ) && !Info.statusError ) Info.statusError = ERROR_GEN_FAILURE;
+    if( !hc::system::QueryDependents( Service, Info.dependents, &Info.dependentError ) && !Info.dependentError ) Info.dependentError = ERROR_GEN_FAILURE;
+    if( Command ? ( Info.dependentError != ERROR_ACCESS_DENIED && Info.statusError != ERROR_ACCESS_DENIED )
+                : ( !Client || !Client->Connected() || ( Info.configError != ERROR_ACCESS_DENIED && Info.dependentError != ERROR_ACCESS_DENIED
+                    && Info.statusError != ERROR_ACCESS_DENIED ) ) )
+        return Info;
+    const QJsonObject Payload{ { "name", Name } };
+    const auto Reply = Command ? Command->Request( "service.details", Payload ) : Client->RequestIfConnected( "service.details", Payload );
+    if( Reply["outcome"] != "Completed" || !Reply.contains( "dependentError" ) )
+    {
+        const auto Code = Reply["nativeCode"].toString().toUInt();
+        if( Code && Info.dependentError ) Info.dependentError = Code;
+        if( Code && Info.configError ) Info.configError = Code;
+        return Info;
+    }
+    if( Info.dependentError )
+    {
+        Info.dependentError = quint32( Reply["dependentError"].toInteger( ERROR_INVALID_DATA ) );
+        Info.dependents.clear();
+        for( const auto& Value : Reply["dependents"].toArray() )
+        {
+            const auto Item = Value.toObject();
+            Info.dependents.push_back( { Wide( Item["name"].toString() ), Wide( Item["displayName"].toString() ), 0,
+                                        hc::system::ServiceState( Item["state"].toInt() ) } );
+        }
+    }
+    if( Info.statusError )
+    {
+        Info.statusError = quint32( Reply["statusError"].toInteger( ERROR_INVALID_DATA ) );
+        Info.status.state = hc::system::ServiceState( Reply["state"].toInt() );
+        Info.status.controlsAccepted = quint32( Reply["controls"].toInteger() );
+    }
+    if( !Info.configError ) return Info;
+    Info.configError = quint32( Reply["configError"].toInteger( ERROR_INVALID_DATA ) );
+    auto& Config = Info.config;
+    Config = {};
+    Config.start = StartTypeFrom( Reply["start"].toString() );
+    Config.triggerStart = Reply["trigger"].toBool();
+    Config.binaryPath = Wide( Reply["binaryPath"].toString() );
+    Config.account = Wide( Reply["account"].toString() );
+    Config.displayName = Wide( Reply["displayName"].toString() );
+    Config.description = Wide( Reply["description"].toString() );
+    Config.resolvedImage = Wide( Reply["resolvedImage"].toString() );
+    Config.serviceDll = Wide( Reply["serviceDll"].toString() );
+    Config.loadOrderGroup = Wide( Reply["loadOrderGroup"].toString() );
+    Config.type = quint32( Reply["type"].toInteger() );
+    Config.triggerCount = quint32( Reply["triggerCount"].toInteger() );
+    Config.errorControl = quint32( Reply["errorControl"].toInteger() );
+    Config.sidType = quint32( Reply["sidType"].toInteger() );
+    Config.launchProtected = quint32( Reply["launchProtected"].toInteger() );
+    for( const auto& Item : Reply["dependencies"].toArray() ) Config.dependencies.push_back( Wide( Item.toString() ) );
+    for( const auto& Item : Reply["privileges"].toArray() ) Config.privileges.push_back( Wide( Item.toString() ) );
+    Config.failure.resetPeriodSec = quint32( Reply["reset"].toInteger() );
+    Config.failure.command = Wide( Reply["command"].toString() );
+    Config.failure.rebootMessage = Wide( Reply["reboot"].toString() );
+    Config.failure.onNonCrashFailures = Reply["nonCrash"].toBool();
+    for( const auto& Value : Reply["actions"].toArray() )
+    {
+        const auto Item = Value.toObject();
+        Config.failure.actions.push_back( { quint32( Item["type"].toInteger() ), quint32( Item["delay"].toInteger() ) } );
+    }
+    return Info;
 }
 
 unsigned long ExecuteSystemSession( const QJsonObject& Bootstrap, const QString& ExpectedCaller, bool RequireElevation, const QString& RegistryTestRoot )

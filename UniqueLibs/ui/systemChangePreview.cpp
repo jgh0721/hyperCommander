@@ -26,7 +26,13 @@ bool ConfirmSystemChanges(QWidget* Parent, const hc::registry::RegistryPlan& Pla
     fm::ui::ContentDialog Dialog(Parent); Dialog.setObjectName("hc.system.changePreview"); Dialog.setTitle(Title);
     Dialog.setPrimaryButtonText(QObject::tr("백업하고 적용")); Dialog.setCloseButtonText(QObject::tr("취소"));
     auto* Body = new QWidget; auto* Layout = new QVBoxLayout(Body);
-    auto* Notice = new fm::ui::Label(QObject::tr("변경 전 원본을 백업합니다. 미리 보기 이후 원본이 바뀌면 적용을 중단합니다."), fm::ui::Label::Help, Body);
+    int User = 0, System = 0;
+    for (const auto& Step : Plan.steps)
+        if (Step.kind == hc::registry::StepKind::Value)
+            Step.location.hive == hc::registry::Hive::LocalMachine ? ++System : ++User;
+    auto Message = QObject::tr("사용자 변수 %1개 · 시스템 변수 %2개. 원본을 백업하고, 미리 보기 이후 바뀐 값이 있으면 중단합니다.").arg(User).arg(System);
+    if (System) Message += QObject::tr(" 시스템 변수 변경에는 관리자 승인이 필요할 수 있습니다.");
+    auto* Notice = new fm::ui::Label(Message, fm::ui::Label::Help, Body);
     Notice->setWordWrap(true); Layout->addWidget(Notice);
     auto* Grid = new Qtitan::TreeGrid(Body); Grid->setObjectName("hc.system.changePreview.grid"); Grid->setViewType(Qtitan::TreeGrid::TreeView);
     Grid->setMinimumSize(660, 260); Layout->addWidget(Grid, 1);

@@ -350,8 +350,10 @@ void RegistryCommands::runMutation(CRegistryView* View, std::function<RegistryMu
         RefreshState(); QString Error;
         if (Result.applied.error) {
             Error = Result.applied.conflict ? tr("원본이나 대상이 바뀌었습니다. 다시 읽고 확인하세요.") : hc::sys::Win32ErrorText(Result.applied.error);
-            if (Result.applied.error == ERROR_CANCELLED) Error = tr("정책 작업을 취소했습니다. 변경 기록에서 적용 상태를 확인하세요.");
-            if (Result.applied.error == ERROR_TIMEOUT) Error = tr("정책 새로 고침 대기 시간이 지났습니다. 변경 기록에서 적용 상태를 확인하세요.");
+            const auto& Steps = Result.record.plan.steps;
+            const bool Policy = std::any_of(Steps.cbegin(), Steps.cend(), [](const auto& Step) { return Step.kind == StepKind::PolicyFile; });
+            if (Result.applied.error == ERROR_CANCELLED) Error = Policy ? tr("정책 작업을 취소했습니다. 변경 기록에서 적용 상태를 확인하세요.") : tr("레지스트리 작업을 취소했습니다.");
+            if (Policy && Result.applied.error == ERROR_TIMEOUT) Error = tr("정책 새로 고침 대기 시간이 지났습니다. 변경 기록에서 적용 상태를 확인하세요.");
             if (Result.applied.error == ERROR_CANCELLED && Result.elevated && Result.record.directory.isEmpty())
                 Error = tr("관리자 권한 요청(UAC)이 취소되었습니다. 레지스트리를 변경하지 않았습니다.");
             if (!Result.record.directory.isEmpty()) Error += tr("\n백업: %1").arg(Result.record.directory);

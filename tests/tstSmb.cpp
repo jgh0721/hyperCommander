@@ -99,6 +99,8 @@
 #include <QStyleOptionSlider>
 #include "UniqueLibs/system/systemCommands.hpp"
 #include "HyperCommander/UIs/Components/cmpSystemView.hpp"
+#include "HyperCommander/UIs/systemDialogs.hpp"
+#include "UniqueLibs/systemSessionService.hpp"
 #include "ui/registryViewUi.hpp"
 #include "ui/environmentViewUi.hpp"
 #include "ui/environmentCommandsUi.hpp"
@@ -475,6 +477,7 @@ private slots:
                 || QString::fromLatin1(QTest::currentTestFunction()) == "remoteDirectoryChangesUi"
                 || QString::fromLatin1(QTest::currentTestFunction()) == "gridPopulationSortCacheUi"
                 || QString::fromLatin1(QTest::currentTestFunction()) == "qtitanPartialDataUi"
+                || QString::fromLatin1(QTest::currentTestFunction()) == "systemViewServiceDetailUi"
                 || QString::fromLatin1(QTest::currentTestFunction()) == "systemViewRefreshInputUi"
                 || QString::fromLatin1(QTest::currentTestFunction()) == "systemViewCloseTabUi"
                 || QString::fromLatin1(QTest::currentTestFunction()) == "directoryHotListFromSystemToolUi"
@@ -7598,10 +7601,12 @@ private slots:
         if (!ActivateTestWindow(reinterpret_cast<HWND>(main_->winId()))) QSKIP("Another window keeps the foreground");
         Widget->setFocus(Qt::OtherFocusReason); View->setFocusedRowIndex(0);
         QTRY_VERIFY(Widget->hasFocus());
-        const auto Identity = [View] {
-            const auto Row = View->focusedRow(); QStringList Parts;
-            for (int Column = 0; Row.isValid() && Column < 3; ++Column) Parts.append(Row.modelIndex(Column).data().toString());
-            return Parts.join('|');
+        const auto Identity = [View, Kind] {
+            const auto Row = View->focusedRow();
+            if (!Row.isValid()) return QString();
+            const auto Index = Row.modelIndex(0);
+            if (Kind == int(CSystemView::Kind::Services)) return Index.data(hc::sys::ServiceListModel::NameRole).toString();
+            return Index.data(hc::sys::ProcessTreeModel::PidRole).toString() + '|' + Index.data(hc::sys::ProcessTreeModel::CreateTimeRole).toString();
         };
         int Lost = 0;
         qint64 MaxMove = 0;
@@ -7739,6 +7744,84 @@ private slots:
         }
         System->TogglePause();
     }
+    void systemViewServiceDetailUi()
+    {
+        auto& Settings = hc::settings::AppSettings();
+        const auto Before = Settings.Object();
+        const auto Restore = qScopeGuard([&] { Settings.Replace(Before); });
+        auto General = Settings.Read(hc::settings::Section::General).toObject();
+        auto Process = General["processService"].toObject();
+        Process.remove("autoStartHelper");
+        General["processService"] = Process;
+        QVERIFY(Settings.Put(hc::settings::Section::General, General));
+        QVERIFY(!hc::sys::Settings::Load().autoStartHelper);
+        CSystemView System(CSystemView::Kind::Services);
+        System.SetShown(true);
+        QTRY_VERIFY_WITH_TIMEOUT(System.Services()->rowCount() > 20, 15000);
+        System.SelectService("EventLog");
+        QTRY_COMPARE(System.CurrentService().toLower(), QString("eventlog"));
+        CSystemDetailView Detail;
+        QSignalSpy Loaded(&Detail, &CSystemDetailView::sigServiceLoaded);
+        Detail.SetSource(&System);
+        QTRY_COMPARE_WITH_TIMEOUT(Loaded.size(), 1, 5000);
+        for (int I = 0; I < 20; ++I) { Detail.Update(); QTest::qWait(500); }
+        QCOMPARE(Loaded.size(), 1);
+        System.RefreshServices({"RpcSs"}, false);
+        Detail.Update();
+        QCOMPARE(Loaded.size(), 1);
+        System.SelectService("RpcSs"); Detail.Update();
+        System.SelectService("EventLog"); Detail.Update();
+        QTRY_COMPARE_WITH_TIMEOUT(Loaded.size(), 2, 5000);
+        QCOMPARE(Loaded.last().first().toString().toLower(), QString("eventlog"));
+        System.RefreshServices({"EventLog"}, true);
+        QTRY_COMPARE_WITH_TIMEOUT(Loaded.size(), 3, 5000);
+        Detail.CloseView();
+        System.RefreshServices({"EventLog"}, false);
+        QTest::qWait(100);
+        QCOMPARE(Loaded.size(), 3);
+
+        // 실제 SCM은 건드리지 않는다. 저장 지연과 거부 뒤에도 초안을 유지하고 중복 저장을 막는다.
+        hc::admin::ServiceDetails Info;
+        Info.config.account = L"LocalSystem";
+        Info.config.displayName = L"Test";
+        Info.config.start = hc::system::StartType::Manual;
+        std::atomic_int Saves{0};
+        bool Submitted = false, Preserved = false;
+        int Ticks = 0;
+        QTimer Probe;
+        Probe.setInterval(15);
+        connect(&Probe, &QTimer::timeout, &Probe, [&] {
+            auto* Dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+            if (!Dialog || Dialog->objectName() != "hc.service.propertiesDialog") return;
+            auto* Field = Dialog->findChild<QLineEdit*>("hc.service.displayName");
+            if (!Field) { Dialog->reject(); return; }
+            if (!Submitted) {
+                Submitted = true;
+                Field->setText("Draft");
+                Dialog->accept();
+                Dialog->accept();
+            } else if (!Dialog->isEnabled()) ++Ticks;
+            else {
+                Preserved = Field->text() == "Draft";
+                Dialog->reject();
+            }
+        });
+        Probe.start();
+        QTimer::singleShot(5000, &Probe, [] {
+            if (auto* Dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+                Dialog && Dialog->objectName() == "hc.service.propertiesDialog") Dialog->reject();
+        });
+        hc::ui::ShowServiceProperties(main_, "FakeService", Info, {}, [&](const auto&, const auto&) {
+            ++Saves;
+            QThread::msleep(350);
+            return QStringLiteral("Cancelled");
+        }, {});
+        Probe.stop();
+        QCOMPARE(Saves.load(), 1);
+        QVERIFY(Preserved);
+        QVERIFY(Ticks > 3);
+    }
+
     void systemViewSearchCollapsedProcessUi()
     {
         auto& Settings = hc::settings::AppSettings();
@@ -7793,6 +7876,42 @@ private slots:
         System.SetFlat(false);
         QCOMPARE(System.VisibleRowCount(), 3);
         QCOMPARE(LastPid(), TargetPid);
+
+        auto* Proxy = System.findChild<hc::sys::ProcessFilterProxy*>();
+        QVERIFY(Proxy);
+        QCOMPARE(Proxy->MatchCount(), 1);
+        int CpuSignals = 0;
+        const auto Changed = connect(Model, &QAbstractItemModel::dataChanged, Model,
+            [&](const QModelIndex& First, const QModelIndex& Last, const QList<int>& Roles) {
+                const int Cpu = hc::sys::ProcessTreeModel::Cpu;
+                if (First.column() <= Cpu && Last.column() >= Cpu && Roles.contains(hc::sys::ProcessTreeModel::SortRole)) ++CpuSignals;
+            });
+        for (int I = 1; I <= 8; ++I) {
+            Snapshot.processes[2].cpu = I * 0.04;
+            Model->Apply(Snapshot);
+            QCOMPARE(Proxy->MatchCount(), 1);
+        }
+        disconnect(Changed);
+        QCOMPARE(CpuSignals, 8);
+        auto* Node = const_cast<hc::sys::ProcessNode*>(Model->Find({TargetPid, 3}));
+        QVERIFY(Node);
+        Node->detailsLoaded = true;
+        Node->userSid = "other";
+        Proxy->SetOwnOnly(true);
+        QCOMPARE(Proxy->MatchCount(), 0);
+        QCOMPARE(Proxy->rowCount(), 0);
+        Proxy->SetOwnOnly(false);
+        QCOMPARE(Proxy->MatchCount(), 1);
+        System.SetSearch("1000005");
+        QCOMPARE(Proxy->rowCount(), 0);
+        Snapshot.processes.push_back({ .sample = { .key = { 1000005, 5 }, .parentPid = ParentPid, .imageName = L"new.exe" } });
+        Model->Apply(Snapshot);
+        QCOMPARE(Proxy->MatchCount(), 1);
+        QCOMPARE(Proxy->rowCount(), 1);
+        Snapshot.processes.pop_back();
+        for (int I = 0; I < 12; ++I) Model->Apply(Snapshot);
+        QCOMPARE(Proxy->MatchCount(), 0);
+        QCOMPARE(Proxy->rowCount(), 0);
     }
 
     void systemViewProcessIconSizeUi()

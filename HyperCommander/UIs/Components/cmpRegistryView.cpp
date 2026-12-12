@@ -161,11 +161,16 @@ CRegistryView::CRegistryView(QWidget* Parent) : CViewT(Parent)
     notice_->setObjectName("hc.registry.notice"); notice_->setWordWrap(true); NoticeRow->addWidget(notice_, 1);
     auto* Helper = new fm::ui::Button(tr("관리자 도우미 미리 시작"), this); Helper->setCompact(true); Helper->setEnabled(!Elevated);
     Helper->setObjectName("hc.registry.adminHelper"); NoticeRow->addWidget(Helper);
-    connect(Helper, &QPushButton::clicked, this, [this] { emit sigCommandRequested("hc.system.startAdminHelper"); });
-    connect(&hc::sys::AdminEvents(), &hc::sys::AdminSessionEvents::sigConnected, this, [this] {
-        permissionNotice_ = tr("관리자 도우미가 연결되었습니다. 변경 전 백업과 권한 확인을 수행합니다.");
-        notice_->setText(permissionNotice_); notice_->setTone(fm::ui::Label::Default);
-    });
+    hc::sys::BindAdminButton(Helper);
+    const auto UpdateAccess = [this, Elevated] {
+        const auto Previous = permissionNotice_;
+        permissionNotice_ = hc::sys::AdminStatus();
+        if (!Elevated && !hc::sys::AdminSessionConnected())
+            permissionNotice_ += tr(" 시스템 키와 다른 사용자 키를 변경할 때 승인을 요청합니다.");
+        if (notice_->text() == Previous) notice_->setText(permissionNotice_);
+    };
+    connect(&hc::sys::AdminEvents(), &hc::sys::AdminSessionEvents::sigStateChanged, this, UpdateAccess);
+    UpdateAccess();
     Layout->addLayout(NoticeRow);
     splitter_ = new QSplitter(this); splitter_->setObjectName("hc.registry.splitter");
     treeGrid_ = new Qtitan::TreeGrid(splitter_); itemPages_ = new QStackedWidget(splitter_);
@@ -249,7 +254,9 @@ CRegistryView::CRegistryView(QWidget* Parent) : CViewT(Parent)
     connect(navigation_, &RegistryNavigation::Navigated, this, &CRegistryView::navigated);
     connect(navigation_, &RegistryNavigation::Failed, this, [this](const QString& Path, quint32 Error) {
         if (!navigation_->Current()) navigated();
-        notice_->setText(tr("%1을(를) 열 수 없습니다 (오류 %2).").arg(Path).arg(Error)); notice_->setTone(fm::ui::Label::Danger);
+        notice_->setText(Error == ERROR_CANT_ACCESS_FILE
+            ? tr("%1 경로의 링크를 안전하게 확인할 수 없습니다. 링크 대상의 실제 키를 여세요.").arg(Path)
+            : tr("%1을(를) 열 수 없습니다 (오류 %2).").arg(Path).arg(Error)); notice_->setTone(fm::ui::Label::Danger);
     });
     connect(items_, &RegistryTreeModel::BatchAboutToChange, this, [this] { saveCursor(); ++modelBatchDepth_; itemsView_->beginUpdate(); });
     connect(items_, &RegistryTreeModel::BatchChanged, this, [this] { itemsView_->endUpdate(); --modelBatchDepth_; restoreCursor(); emit sigSummaryChanged(); });

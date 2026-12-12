@@ -27,7 +27,7 @@ public:
     ValueMap OwnEnvironment() const { return inputs_.read_(); }
     auto ProcessReader() const { return inputs_.process_; }
     bool Native() const { return native_; }
-    std::function<void()> Notification() const;
+    std::function<quint32()> Notification() const;
     EnvironmentSession* Session() const { return session_; }
     void Refresh();
     QProcessEnvironment ChildEnvironment() const;

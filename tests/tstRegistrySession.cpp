@@ -17,6 +17,7 @@
 /// 선언 헤더파일들
 /// 플랫폼/프레임워크 헤더파일( Windows, Boost, Qt, ... )
 #include <QFile>
+#include <QElapsedTimer>
 #include <QJsonDocument>
 #include <QTemporaryDir>
 #include <QTest>
@@ -120,6 +121,50 @@ void RegistrySessionTests::uncertainRecoveryAndPartialUndo()
     auto UndoRecord = Store.SavePrepared(Undo.value); QVERIFY(UndoRecord); QCOMPARE(Apply(Store, UndoRecord.value, Transaction).error, quint32(0));
     QCOMPARE(Backend.Read(Root, "x").value.bytes, QByteArray("new")); QCOMPARE(Backend.Read(Root, "y").value.bytes, QByteArray("old"));
 }
+void RegistrySessionTests::compactProgress()
+{
+    FakeRegistryBackend Backend; Backend.Seed(Root); RegistryTransaction Transaction(Backend);
+    QTemporaryDir Directory; RegistryChangeStore Store(Directory.filePath("registry-backup"));
+    QList<RegistryOperation> Operations;
+    for (int I = 0; I < 300; ++I)
+        Operations.append({OperationKind::SetValue, Root, {QString::number(I), REG_BINARY, QByteArray(128, 'x')}});
+    auto Plan = Transaction.Prepare(Operations, "caller", "machine"); QVERIFY(Plan);
+    auto Record = Store.SavePrepared(Plan.value); QVERIFY(Record);
+    const QDir Path(Record.value.directory);
+    QVERIFY(QFileInfo(Path.filePath("plan.json")).size() > 10000);
+    bool InFlight = false;
+    QElapsedTimer Timer; Timer.start();
+    const auto Applied = Store.Apply(Record.value, [&](const RegistryStep& Step, int Index) {
+        if (Index == 100) {
+            const auto Progress = Store.Read(Plan.value.id);
+            InFlight = Progress && Progress.value.completed == 100 && Progress.value.inFlight == 100
+                && Progress.value.state == "applying" && QFileInfo(Path.filePath("manifest.json")).size() < 1024;
+        }
+        return Transaction.ApplyStep(Step);
+    });
+    qInfo() << "300 steps Apply (ms)" << Timer.elapsed();
+    QCOMPARE(Applied.error, quint32(0)); QVERIFY(InFlight);
+    const auto Saved = Store.Read(Plan.value.id); QVERIFY(Saved);
+    QCOMPARE(Saved.value.completed, 300); QCOMPARE(Saved.value.plan.Hash(), Plan.value.Hash());
+    QFile Sidecar(Path.filePath("plan.json")); QVERIFY(Sidecar.open(QIODevice::WriteOnly));
+    Sidecar.write("{}"); Sidecar.close(); QVERIFY(!Store.Read(Plan.value.id));
+
+    Operations = Operations.mid(0, 8);
+    for (auto& Op : Operations) Op.value.bytes = "sensitive-test-payload";
+    Plan = Transaction.Prepare(Operations, "caller", "machine"); QVERIFY(Plan);
+    Plan.value.steps[0].sensitive = true;
+    Record = Store.SavePrepared(Plan.value); QVERIFY(Record);
+    QFile Protected(QDir(Record.value.directory).filePath("plan.json")); QVERIFY(Protected.open(QIODevice::ReadOnly));
+    const auto Envelope = Protected.readAll(); QVERIFY(Envelope.contains("dpapi-user-v1")); Protected.close();
+    QVERIFY(Store.Read(Plan.value.id));
+    const auto Partial = Store.Apply(Record.value, [&](const RegistryStep& Step, int Index) {
+        return Index == 2 ? RegistryApplyResult{ERROR_WRITE_FAULT, 0, false, true} : Transaction.ApplyStep(Step);
+    });
+    QVERIFY(Partial.uncertain);
+    const auto Recovery = Store.Read(Plan.value.id); QVERIFY(Recovery);
+    QCOMPARE(Recovery.value.completed, 2); QCOMPARE(Recovery.value.inFlight, 2);
+}
+
 void RegistrySessionTests::serializationRejectsTampering()
 {
     auto Value = RegistryValueJson({"v", 0x1234, QByteArray::fromHex("010002")}); QVERIFY(RegistryValueFromJson(Value));

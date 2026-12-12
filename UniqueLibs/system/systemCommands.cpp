@@ -81,20 +81,26 @@ QString ServiceError( quint32 Code )
     return Code == 0 ? QString{} : Win32ErrorText( Code );
 }
 
+quint32 ServiceReplyCode( const QJsonObject& Reply )
+{
+    if( Reply["outcome"] == "Completed" ) return 0;
+    const auto Code = Reply["nativeCode"].toString().toUInt();
+    return Code ? Code : ERROR_GEN_FAILURE;
+}
+
 // 로컬로 시도하고, 접근 거부면 관리자 도우미에 같은 동작을 요청한다. 반환은 Win32 오류 코드.
-quint32 ServiceRequest( const QString& Name, const QString& Control )
+quint32 ServiceRequest( hc::admin::SystemCommandSession& Session, const QString& Name, const QString& Control )
 {
     using hc::system::ServiceControl;
     const auto Wide = Name.toStdWString();
-    const quint32 Code = Control == "restart"  ? hc::system::RestartServiceByName( Wide )
-                         : Control == "start"  ? hc::system::ControlServiceByName( Wide, ServiceControl::Start )
+    const quint32 Code = Control == "start"  ? hc::system::ControlServiceByName( Wide, ServiceControl::Start )
                          : Control == "stop"   ? hc::system::ControlServiceByName( Wide, ServiceControl::Stop )
                          : Control == "pause"  ? hc::system::ControlServiceByName( Wide, ServiceControl::Pause )
                                                : hc::system::ControlServiceByName( Wide, ServiceControl::Continue );
     if( Code != ERROR_ACCESS_DENIED || hc::permissions::Elevated() )
         return Code;
-    const auto Reply = AdminSession().Request( "service.control", { { "name", Name }, { "control", Control } } );
-    return Reply["outcome"].toString() == "Completed" ? 0u : Reply["nativeCode"].toString().toUInt();
+    const auto Reply = Session.Request( "service.control", { { "name", Name }, { "control", Control } } );
+    return ServiceReplyCode( Reply );
 }
 
 } // namespace
@@ -353,56 +359,39 @@ void SystemCommands::revealIn( CmpPanel* Panel, const QString& Path, bool NewTab
 
 void SystemCommands::openLocation( CSystemView* View, bool NewTab )
 {
-    QString Path;
-    if( View->ViewKind() == CSystemView::Kind::Processes )
-    {
-        const auto Current = View->CurrentProcess();
-        if( !Current ) return;
-        Path = Current->image;
-        if( Path.isEmpty() )
+    const auto Process = View->CurrentProcess();
+    const auto Service = View->CurrentService();
+    if( !Process && Service.isEmpty() ) return;
+    RunAsync( this, [Process, Service] {
+        QString Path;
+        if( Process )
         {
+            Path = Process->image;
             hc::system::ProcessDetails Details;
-            if( hc::system::QueryProcessDetails( Current->key.pid, Current->key.createTime, Details ) )
-                Path = QString::fromStdWString( Details.imagePath );
+            if( Path.isEmpty() && ReadProcessDetails( Process->key, Details ) ) Path = QString::fromStdWString( Details.imagePath );
         }
-        if( Path.isEmpty() )
+        else
         {
-            status( QObject::tr("%1의 실행 파일 경로를 읽을 수 없습니다. 관리자 권한이 필요할 수 있습니다." ).arg( Current->name ) );
-            return;
+            const auto Info = hc::admin::ReadServiceDetails( Service, &AdminSession() );
+            if( !Info.configError )
+                Path = QString::fromStdWString( Info.config.serviceDll.empty() ? Info.config.resolvedImage : Info.config.serviceDll );
         }
-    }
-    else
-    {
-        const auto Name = View->CurrentService();
-        if( Name.isEmpty() ) return;
-        hc::system::ServiceConfig Config;
-        if( hc::system::QueryServiceConfiguration( Name.toStdWString(), Config ) )
-            // svchost에 들어가는 서비스는 실제 코드가 있는 ServiceDll 위치를 연다.
-            Path = QString::fromStdWString( Config.serviceDll.empty() ? Config.resolvedImage : Config.serviceDll );
-        if( Path.isEmpty() )
-        {
-            status( QObject::tr("%1 서비스의 실행 파일을 확인할 수 없습니다." ).arg( Name ) );
-            return;
-        }
-    }
-    if( !QFileInfo::exists( Path ) )
-    {
-        status( QObject::tr("파일이 없습니다: %1" ).arg( QDir::toNativeSeparators( Path ) ) );
-        return;
-    }
-    revealIn( opposite( panelOf( View ) ), Path, NewTab, true );
+        return std::pair{ Path, !Path.isEmpty() && QFileInfo::exists( Path ) };
+    }, [this, Guard = QPointer<CSystemView>( View ), NewTab]( const std::pair<QString, bool>& Result ) {
+        if( !Guard || !Guard->isVisible() ) return;
+        if( Result.first.isEmpty() ) status( QObject::tr( "실행 파일 경로를 읽을 수 없습니다. 관리자 권한이 필요할 수 있습니다." ) );
+        else if( !Result.second ) status( QObject::tr( "파일이 없습니다: %1" ).arg( QDir::toNativeSeparators( Result.first ) ) );
+        else revealIn( opposite( panelOf( Guard ) ), Result.first, NewTab, true );
+    } );
 }
 
 void SystemCommands::selectLater( CSystemView* View, std::function<bool( CSystemView* )> Select, int Tries )
 {
     const QPointer<CSystemView> Guard( View );
-    auto Attempt = std::make_shared<std::function<void( int )>>();
-    *Attempt = [this, Guard, Select, Attempt]( int Left ) {
-        if( !Guard ) return;
-        if( Select( Guard ) || Left <= 0 ) return;
-        QTimer::singleShot( 100, this, [Attempt, Left] { ( *Attempt )( Left - 1 ); } );
-    };
-    ( *Attempt )( Tries );
+    if( !Guard || Select( Guard ) || Tries <= 0 ) return;
+    QTimer::singleShot( 100, this, [this, Guard, Select = std::move( Select ), Tries] {
+        if( Guard ) selectLater( Guard, Select, Tries - 1 );
+    } );
 }
 
 void SystemCommands::setFollow( bool Follow, bool Announce )
@@ -485,7 +474,22 @@ void SystemCommands::processProperties( CSystemView* View )
     const auto Current = View->CurrentProcess();
     if( !Current )
         return;
-    hc::ui::ShowProcessProperties( main_, *Current, View->Processes()->Services( Current->key.pid ) );
+    struct Properties
+    {
+        hc::system::ProcessDetails details;
+        hc::system::VersionInfo version;
+        bool found = false;
+    };
+    RunAsync( this, [Current] {
+        Properties Result;
+        Result.found = ReadProcessDetails( Current->key, Result.details );
+        const auto Image = Result.details.imagePath.empty() ? Current->image.toStdWString() : Result.details.imagePath;
+        if( !Image.empty() ) hc::system::ReadVersionInfo( Image, Result.version );
+        return Result;
+    }, [this, Guard = QPointer<CSystemView>( View ), Current, Services = View->Processes()->Services( Current->key.pid )]( const Properties& Result ) {
+        if( Guard && Guard->isVisible() )
+            hc::ui::ShowProcessProperties( main_, *Current, Services, Result.details, Result.version, Result.found );
+    } );
 }
 
 void SystemCommands::terminate( CSystemView* View, bool Tree, bool Restart )
@@ -576,11 +580,17 @@ void SystemCommands::suspend( CSystemView* View )
     RunAsync( this,
               [Targets, Resume, Limits] {
                   QVector<Attempt> Attempts;
+                  hc::admin::SystemCommandSession Session( AdminSession() );
                   for( const auto& Ref : Targets )
                   {
+                      if( Session.Stopped() )
+                      {
+                          Attempts.append( { Ref.name, Ref.key.pid, "Failed", {}, ERROR_CANCELLED } );
+                          continue;
+                      }
                       const auto Result = hc::system::SuspendProcessTarget( TargetOf( Ref ), !Resume, Limits );
                       if( NeedsHelper( Result ) )
-                          Attempts.append( FromReply( Ref.name, Ref.key.pid, AdminSession().Request( "process.suspend", { { "target", TargetJson( Ref ) }, { "resume", Resume } } ) ) );
+                          Attempts.append( FromReply( Ref.name, Ref.key.pid, Session.Request( "process.suspend", { { "target", TargetJson( Ref ) }, { "resume", Resume } } ) ) );
                       else
                           Attempts.append( FromResult( Ref, Result ) );
                   }
@@ -623,11 +633,17 @@ void SystemCommands::priority( CSystemView* View, const QVariant& Argument )
     RunAsync( this,
               [Targets, Class, Limits] {
                   QVector<Attempt> Attempts;
+                  hc::admin::SystemCommandSession Session( AdminSession() );
                   for( const auto& Ref : Targets )
                   {
+                      if( Session.Stopped() )
+                      {
+                          Attempts.append( { Ref.name, Ref.key.pid, "Failed", {}, ERROR_CANCELLED } );
+                          continue;
+                      }
                       const auto Result = hc::system::SetPriorityTarget( TargetOf( Ref ), Class, Limits );
                       if( NeedsHelper( Result ) )
-                          Attempts.append( FromReply( Ref.name, Ref.key.pid, AdminSession().Request( "process.priority", { { "target", TargetJson( Ref ) }, { "priorityClass", qint64( Class ) } } ) ) );
+                          Attempts.append( FromReply( Ref.name, Ref.key.pid, Session.Request( "process.priority", { { "target", TargetJson( Ref ) }, { "priorityClass", qint64( Class ) } } ) ) );
                       else
                           Attempts.append( FromResult( Ref, Result ) );
                   }
@@ -650,11 +666,17 @@ void SystemCommands::efficiency( CSystemView* View )
     RunAsync( this,
               [Targets, Enable, Limits] {
                   QVector<Attempt> Attempts;
+                  hc::admin::SystemCommandSession Session( AdminSession() );
                   for( const auto& Ref : Targets )
                   {
+                      if( Session.Stopped() )
+                      {
+                          Attempts.append( { Ref.name, Ref.key.pid, "Failed", {}, ERROR_CANCELLED } );
+                          continue;
+                      }
                       const auto Result = hc::system::SetEfficiencyTarget( TargetOf( Ref ), Enable, Limits );
                       if( NeedsHelper( Result ) )
-                          Attempts.append( FromReply( Ref.name, Ref.key.pid, AdminSession().Request( "process.efficiency", { { "target", TargetJson( Ref ) }, { "enable", Enable } } ) ) );
+                          Attempts.append( FromReply( Ref.name, Ref.key.pid, Session.Request( "process.efficiency", { { "target", TargetJson( Ref ) }, { "enable", Enable } } ) ) );
                       else
                           Attempts.append( FromResult( Ref, Result ) );
                   }
@@ -725,9 +747,9 @@ void SystemCommands::copyProcess( CSystemView* View, const QVariant& Argument )
 //////////////////////////////////////////////////////////////////////////////
 /// 서비스 동작
 
-void SystemCommands::serviceControl( CSystemView* View, const QString& Requested )
+void SystemCommands::serviceControl( CSystemView* View, const QString& Requested, QStringList Names )
 {
-    const auto Names = View->SelectedServices();
+    if( Names.isEmpty() ) Names = View->SelectedServices();
     if( Names.isEmpty() )
         return;
     QString Control = Requested;
@@ -736,43 +758,90 @@ void SystemCommands::serviceControl( CSystemView* View, const QString& Requested
         const auto* Row = View->ServiceRow( Names.front() );
         Control = Row && Row->status.state == hc::system::ServiceState::Paused ? "continue" : "pause";
     }
-    // 실행 중인 종속 서비스가 있으면 함께 중지됨을 알리고 확인을 받는다.
-    QStringList Dependents;
-    if( Control == "stop" || Control == "restart" )
-    {
-        for( const auto& Name : Names )
-        {
-            std::vector<hc::system::ServiceStatusInfo> List;
-            hc::system::QueryDependents( Name.toStdWString(), List );
-            for( const auto& Item : List )
-                if( Item.state != hc::system::ServiceState::Stopped ) Dependents << QString::fromStdWString( Item.name );
-        }
-        Dependents.removeDuplicates();
-        QString Text = Names.size() == 1 ? QObject::tr("%1 서비스를 %2하시겠습니까?" ).arg( Names.front(), Control == "stop" ? QObject::tr("중지" ) : QObject::tr("다시 시작" ) )
-                                         : QObject::tr("서비스 %1개를 %2하시겠습니까?" ).arg( Names.size() ).arg( Control == "stop" ? QObject::tr("중지" ) : QObject::tr("다시 시작" ) );
-        if( !Dependents.isEmpty() ) Text += QObject::tr("\n\n다음 종속 서비스도 중지됩니다:\n%1" ).arg( Dependents.join( '\n' ) );
-        if( hc::ui::MessageDialog::warning( main_, QObject::tr("서비스 제어" ), Text, QMessageBox::Yes | QMessageBox::No, QMessageBox::No ) != QMessageBox::Yes )
-            return;
-    }
-    status( QObject::tr("서비스 %1 요청을 보냈습니다…" ).arg( Control ) );
     const QPointer<CSystemView> Guard( View );
-    RunAsync( this,
-              [Names, Control, Dependents] {
-                  QStringList Problems;
-                  // 종속 서비스를 먼저 중지한다(EnumDependentServices 순서).
-                  if( Control == "stop" || Control == "restart" )
-                      for( const auto& Name : Dependents )
-                          if( const auto Code = ServiceRequest( Name, "stop" ); Code && Code != ERROR_SERVICE_NOT_ACTIVE )
-                              Problems << QObject::tr( "%1: %2" ).arg( Name, ServiceError( Code ) );
-                  for( const auto& Name : Names )
-                      if( const auto Code = ServiceRequest( Name, Control ); Code && Code != ERROR_SERVICE_ALREADY_RUNNING && Code != ERROR_SERVICE_NOT_ACTIVE )
-                          Problems << QObject::tr( "%1: %2" ).arg( Name, ServiceError( Code ) );
-                  return Problems;
-              },
-              [this, Guard, Names]( const QStringList& Problems ) {
-                  if( Guard ) Guard->Refresh();
-                  report( QObject::tr("서비스 제어" ), Problems, QObject::tr("서비스 %1개를 처리했습니다." ).arg( Names.size() ) );
-              } );
+    const auto Session = std::make_shared<hc::admin::SystemCommandSession>( AdminSession() );
+    using namespace hc::system;
+    struct Plan
+    {
+        std::vector<ServiceStatusInfo> ordered;
+        QStringList names;
+        QString error;
+    };
+    const bool Stop = Control == "stop" || Control == "restart";
+    status( QObject::tr( "서비스 상태를 확인하는 중…" ) );
+    RunAsync( this, [Names, Session, Stop] {
+        Plan Result;
+        if( !Stop ) { Result.names = Names; return Result; }
+        QSet<QString> Seen;
+        std::function<bool( const QString& )> Visit = [&]( const QString& Name ) {
+            const auto Key = Name.toLower();
+            if( Seen.contains( Key ) ) return true;
+            Seen.insert( Key );
+            auto Info = hc::admin::ReadServiceDetails( Name, nullptr, Session.get() );
+            const auto Error = Info.dependentError ? Info.dependentError : Info.statusError;
+            if( Error || ( Info.status.state != ServiceState::Running && Info.status.state != ServiceState::Paused ) )
+            {
+                Result.error = QObject::tr( "%1 상태 또는 종속 서비스 확인 실패 · %2" ).arg( Name,
+                    Error ? ServiceError( Error ) : ServiceStateText( Info.status.state ) );
+                return false;
+            }
+            for( const auto& Item : Info.dependents )
+                if( Item.state != ServiceState::Stopped && !Visit( QString::fromStdWString( Item.name ) ) ) return false;
+            Info.status.name = Name.toStdWString();
+            Result.ordered.push_back( std::move( Info.status ) );
+            Result.names << Name;
+            return true;
+        };
+        for( const auto& Name : Names ) if( !Visit( Name ) ) break;
+        return Result;
+    }, [this, Guard, Session, Control, Stop]( const Plan& Result ) {
+        if( !Guard || !Guard->isVisible() ) return;
+        status( {} );
+        if( !Result.error.isEmpty() ) { report( QObject::tr( "서비스 제어" ), { Result.error }, {} ); return; }
+        if( Stop )
+        {
+            const auto Text = ( Control == "restart"
+                ? QObject::tr( "종속 관계에 따라 다음 서비스를 중지한 뒤 역순으로 시작합니다. 일시 중지 상태도 복원합니다.\n\n%1\n\n계속하시겠습니까?" )
+                : QObject::tr( "종속 관계에 따라 다음 서비스를 중지하시겠습니까?\n\n%1" ) ).arg( Result.names.join( '\n' ) );
+            if( hc::ui::MessageDialog::warning( main_, QObject::tr( "서비스 제어" ), Text, QMessageBox::Yes | QMessageBox::No,
+                                                 QMessageBox::No ) != QMessageBox::Yes || !Guard ) return;
+        }
+        status( QObject::tr( "서비스 제어 요청을 처리하는 중…" ) );
+        RunAsync( this, [Session, Control, Result, Stop] {
+            QStringList Problems;
+            if( Stop )
+            {
+                // 대상마다 권한이 다를 수 있다. UAC 취소 시 앞선 서비스까지 중지되는 것을 막는다.
+                const bool Restart = Control == "restart";
+                for( const auto& Item : Result.ordered )
+                {
+                    const auto Name = QString::fromStdWString( Item.name );
+                    auto Code = CheckServiceStop( Item.name, Item.state, Restart );
+                    if( Code == ERROR_ACCESS_DENIED && !hc::permissions::Elevated() )
+                        Code = ServiceReplyCode( Session->Request( "service.preflight",
+                            { { "name", Name }, { "expected", int( Item.state ) }, { "restart", Restart } } ) );
+                    if( Code ) return QStringList{ QObject::tr( "%1 · 중지 전 확인 실패 · %2" ).arg( Name, ServiceError( Code ) ) };
+                }
+                const auto Errors = StopServiceGroup( Result.ordered, Restart, [&]( const std::wstring& Name, ServiceControl Action ) {
+                    return ServiceRequest( *Session, QString::fromStdWString( Name ),
+                        Action == ServiceControl::Stop ? "stop" : Action == ServiceControl::Start ? "start" : "pause" );
+                } );
+                for( const auto& Error : Errors )
+                    Problems << QObject::tr( "%1 · %2 실패 · %3" ).arg( QString::fromStdWString( Error.name ),
+                        Error.control == ServiceControl::Stop ? QObject::tr( "중지" ) : QObject::tr( "상태 복원" ), ServiceError( Error.error ) );
+            }
+            else for( const auto& Name : Result.names )
+            {
+                if( Session->Stopped() ) { Problems << QObject::tr( "나머지 서비스는 처리하지 않았습니다." ); break; }
+                if( const auto Code = ServiceRequest( *Session, Name, Control ) )
+                    Problems << QObject::tr( "%1 · %2" ).arg( Name, ServiceError( Code ) );
+            }
+            return Problems;
+        }, [this, Guard, Names = Result.names]( const QStringList& Problems ) {
+            if( Guard ) Guard->RefreshServices( Names, false );
+            report( QObject::tr( "서비스 제어" ), Problems, QObject::tr( "서비스 %1개를 처리했습니다." ).arg( Names.size() ) );
+        } );
+    } );
 }
 
 void SystemCommands::serviceStartType( CSystemView* View, const QVariant& Argument )
@@ -798,25 +867,25 @@ void SystemCommands::serviceStartType( CSystemView* View, const QVariant& Argume
     RunAsync( this,
               [Names, Start, Type] {
                   QStringList Problems;
+                  hc::admin::SystemCommandSession Session( AdminSession() );
                   for( const auto& Name : Names )
                   {
+                      if( Session.Stopped() ) { Problems << QObject::tr( "나머지 서비스는 처리하지 않았습니다." ); break; }
                       hc::system::ServiceConfigChange Change;
                       Change.start = Start;
-                      quint32 Code = hc::system::ApplyServiceConfig( Name.toStdWString(), Change );
-                      if( Code == ERROR_ACCESS_DENIED && !hc::permissions::Elevated() )
+                      bool OpenDenied = false;
+                      quint32 Code = hc::system::ApplyServiceConfig( Name.toStdWString(), Change, &OpenDenied );
+                      if( OpenDenied && !hc::permissions::Elevated() )
                       {
-                          const auto Reply = AdminSession().Request( "service.config", { { "name", Name }, { "changes", QJsonObject{ { "startType", Type } } } } );
-                          Code = Reply["outcome"].toString() == "Completed" ? 0u : Reply["nativeCode"].toString().toUInt();
+                          const auto Reply = Session.Request( "service.config", { { "name", Name }, { "changes", QJsonObject{ { "startType", Type } } } } );
+                          Code = ServiceReplyCode( Reply );
                       }
                       if( Code ) Problems << QObject::tr( "%1: %2" ).arg( Name, ServiceError( Code ) );
                   }
                   return Problems;
               },
               [this, Guard, Names]( const QStringList& Problems ) {
-                  if( Guard )
-                  {
-                      Guard->Refresh();
-                  }
+                  if( Guard ) Guard->RefreshServices( Names, true );
                   report( QObject::tr("시작 유형 변경" ), Problems, QObject::tr("서비스 %1개의 시작 유형을 바꿨습니다." ).arg( Names.size() ) );
               } );
 }
@@ -827,24 +896,45 @@ void SystemCommands::serviceProperties( CSystemView* View )
     if( Name.isEmpty() )
         return;
     const QPointer<CSystemView> Guard( View );
-    hc::ui::ShowServiceProperties(
-        main_, Name,
-        [Name]( const hc::system::ServiceConfigChange& Change, const QJsonObject& Json ) -> QString {
-            // 설정 변경은 짧으므로 대화 상자 안에서 바로 처리한다(도우미 UAC 확인 포함).
-            quint32 Code = hc::system::ApplyServiceConfig( Name.toStdWString(), Change );
-            if( Code == ERROR_ACCESS_DENIED && !hc::permissions::Elevated() )
-            {
-                QApplication::setOverrideCursor( Qt::WaitCursor );
-                const auto Reply = AdminSession().Request( "service.config", { { "name", Name }, { "changes", Json } } );
-                QApplication::restoreOverrideCursor();
-                Code = Reply["outcome"].toString() == "Completed" ? 0u : Reply["nativeCode"].toString().toUInt();
-            }
-            return Code ? QObject::tr( "설정을 바꾸지 못했습니다: %1" ).arg( ServiceError( Code ) ) : QString{};
-        },
-        [this, Guard]( const QString& Control ) {
-            if( Guard ) serviceControl( Guard, Control );
-        } );
-    if( Guard ) Guard->Refresh();
+    status( QObject::tr( "서비스 속성을 읽는 중…" ) );
+    RunAsync( this, [Name] { return hc::admin::ReadServiceDetails( Name, &AdminSession() ); },
+        [this, Name, Guard]( const hc::admin::ServiceDetails& Info ) {
+        if( !Guard || !Guard->isVisible() ) return;
+        status( {} );
+        if( Info.configError )
+        {
+            auto Message = ServiceError( Info.configError );
+            if( Info.configError == ERROR_ACCESS_DENIED && !AdminSessionConnected() )
+                Message += QObject::tr( " 관리자 도우미를 연결한 후 다시 시도하세요." );
+            report( QObject::tr( "서비스 속성" ), { Message }, {} );
+            return;
+        }
+        QHash<QString, QString> States;
+        for( const auto& Dependency : Info.config.dependencies )
+        {
+            const auto Key = QString::fromStdWString( Dependency );
+            if( const auto* Row = Guard->ServiceRow( Key ) ) States.insert( Key.toLower(), ServiceStateText( Row->status.state ) );
+        }
+        hc::ui::ShowServiceProperties(
+            main_, Name, Info, States,
+            [Name]( const hc::system::ServiceConfigChange& Change, const QJsonObject& Json ) -> QString {
+                bool OpenDenied = false;
+                quint32 Code = hc::system::ApplyServiceConfig( Name.toStdWString(), Change, &OpenDenied );
+                if( OpenDenied && !hc::permissions::Elevated() )
+                {
+                    const auto Reply = AdminSession().Request( "service.config", { { "name", Name }, { "changes", Json } } );
+                    if( Reply["outcome"] == "Unknown" )
+                        return QObject::tr( "저장 결과를 확인할 수 없습니다. 다시 적용하기 전에 속성을 다시 여세요." );
+                    Code = ServiceReplyCode( Reply );
+                }
+                if( Code == ERROR_CANCELLED ) return QObject::tr( "관리자 승인을 취소했습니다. 암호는 다시 입력하세요." );
+                return Code ? QObject::tr( "설정을 바꾸지 못했습니다: %1" ).arg( ServiceError( Code ) ) : QString{};
+            },
+            [this, Guard, Name]( const QString& Control ) {
+                if( Guard ) serviceControl( Guard, Control, { Name } );
+            } );
+        if( Guard ) Guard->RefreshServices( { Name }, true );
+    } );
 }
 
 void SystemCommands::copyService( CSystemView* View, const QVariant& Argument )

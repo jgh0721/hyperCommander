@@ -5,6 +5,9 @@
 #include "commonLibs/system/processSnapshot.hpp"
 #include "commonLibs/system/serviceControl.hpp"
 #include "UniqueLibs/systemSessionService.hpp"
+#include <QElapsedTimer>
+#include <QSemaphore>
+#include <thread>
 
 #include <QtTest>
 #include <QJsonArray>
@@ -265,7 +268,62 @@ private slots:
         Monitor.Start( false, [&] ( std::vector<ServiceStatusInfo> List ) { Count = List.size(); ++Calls; } );
         QTRY_VERIFY_WITH_TIMEOUT( Calls.load() > 0, 10000 );
         QVERIFY( Count.load() > 20 );
+        QElapsedTimer Timer;
+        Timer.start();
         Monitor.Stop();
+        qInfo() << "ServiceMonitor stop ms" << Timer.elapsed();
+    }
+
+    void serviceGroupRestart()
+    {
+        const std::vector<ServiceStatusInfo> Group{
+            { L"child", {}, 0, ServiceState::Paused }, { L"parent", {}, 0, ServiceState::Running } };
+        QStringList Calls;
+        bool Fail = false;
+        const auto Execute = [&]( const std::wstring& Name, ServiceControl Control ) -> uint32_t {
+            const auto Op = Control == ServiceControl::Start ? "start " : Control == ServiceControl::Stop ? "stop " : "pause ";
+            Calls << ( Op + QString::fromStdWString( Name ) );
+            return Fail && Name == L"parent" ? ERROR_ACCESS_DENIED : ERROR_SUCCESS;
+        };
+        QVERIFY( StopServiceGroup( Group, true, Execute ).empty() );
+        QCOMPARE( Calls, QStringList( { "stop child", "stop parent", "start parent", "start child", "pause child" } ) );
+        Calls.clear();
+        QVERIFY( StopServiceGroup( Group, false, Execute ).empty() );
+        QCOMPARE( Calls, QStringList( { "stop child", "stop parent" } ) );
+        Calls.clear();
+        Fail = true;
+        const auto Errors = StopServiceGroup( Group, true, Execute );
+        QCOMPARE( Errors.size(), size_t( 1 ) );
+        QCOMPARE( Calls, QStringList( { "stop child", "stop parent", "start child", "pause child" } ) );
+    }
+
+    void sessionStatusDuringApproval()
+    {
+        QSemaphore Entered, Release;
+        std::atomic_int Launches{ 0 };
+        hc::admin::SystemSessionClient Client( QCoreApplication::applicationFilePath(),
+            [&]( const QString&, const QString&, bool ) -> void* {
+                if( ++Launches == 1 ) { Entered.release(); Release.tryAcquire( 1, 1500 ); }
+                SetLastError( ERROR_CANCELLED );
+                return nullptr;
+            }, false );
+        hc::admin::SystemCommandSession Batch( Client );
+        std::jthread Pending( [&] { Batch.Request( "ping", {} ); } );
+        QVERIFY( Entered.tryAcquire( 1, 5000 ) );
+        QVERIFY( Client.Starting() );
+        QElapsedTimer Timer;
+        Timer.start();
+        for( int I = 0; I < 1000; ++I ) QVERIFY( !Client.Connected() );
+        qInfo() << "1000 status calls during approval (us)" << Timer.nsecsElapsed() / 1000;
+        QVERIFY( Timer.elapsed() < 500 );
+        Release.release();
+        Pending.join();
+        QVERIFY( Batch.Stopped() );
+        for( int I = 0; I < 10; ++I ) Batch.Request( "ping", {} );
+        QCOMPARE( Launches.load(), 1 );
+        hc::admin::SystemCommandSession Next( Client );
+        Next.Request( "ping", {} );
+        QCOMPARE( Launches.load(), 2 );
     }
 
     void imageInformation()
@@ -299,6 +357,11 @@ private slots:
         hc::admin::SystemSessionClient Client( QCoreApplication::applicationFilePath(), Launcher, false );
         QCOMPARE( Client.Request( "ping", {} )["outcome"].toString(), QString( "Completed" ) );
         QVERIFY( Client.Connected() );
+        const auto Details = Client.RequestIfConnected( "service.details", { { "name", "EventLog" } } );
+        QCOMPARE( Details["outcome"].toString(), QString( "Completed" ) );
+        QCOMPARE( Details["configError"].toInt( -1 ), 0 );
+        QVERIFY( !Details["displayName"].toString().isEmpty() );
+        QVERIFY( Details["dependents"].isArray() );
         Child Sleeper( "--sleep" );
         const auto Target = Sleeper.Target();
         const QJsonObject TargetJson{ { "pid", qint64( Target.pid ) }, { "created", QString::number( Target.createTime ) }, { "image", QString::fromStdWString( Target.image ) } };
@@ -314,14 +377,30 @@ private slots:
         QCOMPARE( Reply["nativeCode"].toString(), QString::number( ERROR_SERVICE_DOES_NOT_EXIST ) );
         Reply = Client.Request( "unknown.kind", {} );
         QCOMPARE( Reply["outcome"].toString(), QString( "Rejected" ) );
-        // 도우미가 끝나면 다음 요청은 새 세션을 연다.
+        Reply = Client.RequestIfConnected( "service.preflight",
+            { { "name", "HcNoSuchService-0F3B" }, { "expected", int( ServiceState::Running ) }, { "restart", true } } );
+        QCOMPARE( Reply["nativeCode"].toString(), QString::number( ERROR_SERVICE_DOES_NOT_EXIST ) );
+        hc::admin::SystemCommandSession Batch( Client );
+        QCOMPARE( Batch.Request( "ping", {} )["outcome"].toString(), QString( "Completed" ) );
+        const auto FirstGeneration = Client.Generation();
+        // 도우미가 끝나면 진행 중인 명령은 멈추고 새 명령만 세션을 연다.
         QVERIFY( Observed );
         TerminateProcess( Observed, 0 );
         WaitForSingleObject( Observed, 5000 );
         CloseHandle( Observed );
         Observed = nullptr;
         QVERIFY( !Client.Connected() );
+        QCOMPARE( Batch.Request( "ping", {} )["outcome"].toString(), QString( "Unavailable" ) );
+        QVERIFY( Batch.Stopped() );
+        QVERIFY( !Observed );
+        QCOMPARE( Client.Generation(), FirstGeneration );
         QCOMPARE( Client.Request( "ping", {} )["outcome"].toString(), QString( "Completed" ) );
+        QCOMPARE( Client.Generation(), FirstGeneration + 1 );
+        Client.Disconnect();
+        QVERIFY( !Client.Connected() );
+        QCOMPARE( Client.RequestIfConnected( "ping", {} )["outcome"].toString(), QString( "Unavailable" ) );
+        Client.Close();
+        QVERIFY( !Client.Disconnecting() );
     }
 
     void systemSessionRejectsUntrustedCaller()
