@@ -102,6 +102,90 @@ QImage Picture(QColor Color = Qt::red, QSize Size = {80, 120})
     I.fill(Color);
     return I;
 }
+QImage StampPage(int Index, bool Marked = true)
+{
+    auto Page = Picture(Qt::white, {500, 720});
+    Page.setPixelColor(200, 20 + Index, Qt::black);
+    for (int Y = 0; Y < 100; ++Y)
+        for (int X = 0; X < 100; ++X)
+        {
+            const int Tone = Index == 2 && X > 25 && Y > 30 ? 128 : ((X + Index * 11) % 60 < 8 ? 0 : 255);
+            const int Offset = X >= 97 || Y < 3 ? 0 : (X * 7 / 13 + Y * 5 / 11 + X * Y / 97) % 4 * 11;
+            const int V = Marked ? qRound(Tone * 209. / 255.) + Offset : Tone;
+            Page.setPixel(X, Y + 620, qRgb(V, V, V));
+        }
+    return Page;
+}
+QImage BadgePage(int Index, bool Disc = true, bool Lines = true)
+{
+    auto Page = Picture(Qt::white, {750, 1080}).convertToFormat(QImage::Format_ARGB32);
+    QPainter Draw(&Page);
+    Draw.translate(582, 940);
+    Draw.fillRect(0, 0, 15, 15, QColor(155, 155, 155));
+    Draw.setPen(Qt::NoPen);
+    if (Disc)
+    {
+        Draw.setBrush(QColor(207, 207, 207));
+        Draw.drawEllipse(QPoint(84, 70), 66, 66);
+        Draw.setBrush(Qt::white);
+        Draw.drawEllipse(QPoint(82, 46), 22, 18);
+    }
+    if (Lines)
+    {
+        for (int Y : {74, 94, 115})
+            for (int X = 6; X < 157; X += 11)
+            {
+                Draw.fillRect(X, Y, 10, 15, Qt::white);
+                Draw.fillRect(X, Y, 8, 12, QColor(132, 132, 132));
+                Draw.fillRect(X + 2, Y + 2, 4, 7, Qt::white);
+            }
+    }
+    Draw.fillRect(32 + 10 * Index, 0, 3, 135, Qt::black);
+    Draw.end();
+    return Page;
+}
+QImage LetteringPage(int Index, bool Left = true, bool Right = true)
+{
+    auto Page = Picture(Qt::white, {800, 1135}).convertToFormat(QImage::Format_ARGB32);
+    QPainter Pen(&Page);
+    Pen.fillRect(120 + Index, 52, 20, 40, Qt::black);
+    for (bool Faint : {false, true})
+    {
+        if (Faint ? !Right : !Left)
+            continue;
+        Pen.save();
+        Pen.translate(Faint ? QPoint(718, 93) : QPoint(4, 5));
+        const int W = Faint ? 10 : 9, H = Faint ? 12 : 11;
+        const auto Ink = Faint ? QColor(209, 219, 217) : QColor(Qt::black);
+        const auto Stroke = [&](int X, int Y, int Width, int Height) { Pen.fillRect(X, Y, Width, Height, Ink); };
+        for (int X : {0, 12, Faint ? 24 : 22, Faint ? 36 : 34})
+        {
+            Stroke(X + W - 2, 0, 2, H);
+            if (X < 30)
+                Stroke(X, 0, Faint ? 2 : (X == 12 ? 2 : 3), H - 1);
+            if (X)
+                Stroke(X + 1, 0, W - 2, 2);
+            if (X != 12)
+                Stroke(X + 1, H - 2, W - 2, 2);
+            if (X > 30)
+            {
+                Stroke(X, 6, 2, 4);
+                Stroke(X + 2, 4, W - 2, 2);
+            }
+        }
+        const int G = Faint ? 24 : 22, S = Faint ? 48 : 45;
+        Stroke(G + W - 2, H, 2, 3);
+        Stroke(G + 1, H + 2, W - 3, 2);
+        Stroke(S, 0, 8, 2);
+        Stroke(S, 1, 2, 4);
+        Stroke(S + 1, 5, 5, 2);
+        Stroke(S + 6, 6, 2, 4);
+        Stroke(S, H - 2, 7, 2);
+        Pen.restore();
+    }
+    Pen.end();
+    return Page;
+}
 QByteArray Png(QColor Color = Qt::red, QSize Size = {80, 120})
 {
     QByteArray Bytes;
@@ -338,6 +422,562 @@ class ImageReadingTests : public QObject
         QTRY_VERIFY(View.findChild<QDialog *>("watermarkReview"));
         View.Cancel();
         QTRY_VERIFY(!View.findChild<QDialog *>("watermarkReview"));
+    }
+    void watermarkChapterScope_data()
+    {
+        QTest::addColumn<int>("Policy");
+        QTest::addColumn<bool>("Multiple");
+        QTest::newRow("manual") << 0 << true;
+        QTest::newRow("suggest") << 1 << true;
+        QTest::newRow("single") << 1 << false;
+    }
+    void watermarkChapterScope()
+    {
+        QFETCH(int, Policy);
+        QFETCH(bool, Multiple);
+        QTemporaryDir Root, Config;
+        const auto Previous = qApp->property("documentViewsConfigDir");
+        qApp->setProperty("documentViewsConfigDir", Config.path());
+        const auto Restore = qScopeGuard([&] { qApp->setProperty("documentViewsConfigDir", Previous); });
+        AppSettings Settings;
+        Settings.setValue("imageView/watermark/policy", Policy);
+        Settings.sync();
+        const auto Blank = Picture(Qt::white, {480, 720});
+        auto Source = Blank.copy();
+        for (int Y = 645; Y < 695; ++Y)
+            for (int X = 10; X < 72; ++X)
+                if ((X / 3 + Y / 4) % 2)
+                    Source.setPixel(X, Y, qRgb(203, 203, 203));
+        for (int I = 0; I < 30; ++I)
+            QVERIFY((I == 19 ? Blank : Source).save(Root.filePath(QString("%1.png").arg(I, 2, 10, QChar('0')))));
+        auto Book = OpenImageBook(Root.path());
+        QVERIFY(Book.HasValue());
+        Book.Value()->chapterStarts_ = {0, 23};
+        ImageReadingView View;
+        View.resize(620, 760);
+        View.Load(Book.Value(), Source, 2);
+        View.SetMode(ImageReadingView::Single);
+        View.show();
+        QTRY_COMPARE(View.State()["presentedPage"].toInt(-1), 2);
+        std::unique_ptr<QMenu> Menu(View.CreateContextMenu());
+        auto *Region = Menu->findChild<QAction *>("watermark.region");
+        QVERIFY(Region && Region->isEnabled());
+        Region->trigger();
+        QTRY_VERIFY(View.findChild<QDialog *>("watermarkReview"));
+        auto *Panel = View.findChild<QDialog *>("watermarkReview");
+        QVERIFY(Panel);
+        auto *Scope = Panel->findChild<QCheckBox *>("watermarkScope");
+        QVERIFY(Scope && Scope->isChecked());
+        Scope->setChecked(Multiple);
+        int I = 0;
+        for (int V : {8, 642, 68, 56})
+            Panel->findChild<QSpinBox *>("watermarkCoord" + QString::number(I++))->setValue(V);
+        auto *Apply = Panel->findChild<QPushButton *>("watermarkApply");
+        QTRY_VERIFY(Apply->isEnabled());
+        Apply->click();
+        QTRY_VERIFY(View.WatermarkLabel().contains("적용"));
+        // Beyond the review panel's twelve-page sampling radius.
+        View.GoTo(18);
+        QTRY_COMPARE(View.State()["presentedPage"].toInt(-1), 18);
+        if (Multiple)
+        {
+            QTRY_VERIFY(View.WatermarkLabel().contains("적용"));
+            QVERIFY(View.WatermarkStatus().contains("이번 화"));
+            View.GoTo(19);
+            QTRY_COMPARE(View.State()["presentedPage"].toInt(-1), 19);
+            QTRY_VERIFY(View.WatermarkStatus().contains(" · "));
+            QVERIFY(!View.WatermarkLabel().contains("적용"));
+            View.GoTo(26);
+            QTRY_COMPARE(View.State()["presentedPage"].toInt(-1), 26);
+            if (Policy)
+                QTRY_VERIFY(View.WatermarkStatus().contains(" · "));
+            QVERIFY(!View.WatermarkLabel().contains("적용"));
+            View.GoTo(18);
+            QTRY_VERIFY(View.WatermarkLabel().contains("적용"));
+            QVERIFY(View.RunCommand("image.watermarkUndo"));
+            QVERIFY(!View.WatermarkLabel().contains("적용"));
+            View.GoTo(20);
+            QTRY_COMPARE(View.State()["presentedPage"].toInt(-1), 20);
+            if (Policy)
+                QTRY_VERIFY(View.WatermarkStatus().contains(" · "));
+        }
+        else
+            QTRY_VERIFY(View.WatermarkStatus().contains(" · "));
+        QVERIFY(!View.WatermarkLabel().contains("적용"));
+    }
+    void watermarkRoundBadge()
+    {
+        using namespace watermark;
+        const auto Page = BadgePage(0);
+        const auto Peer = BadgePage(1);
+        const auto Other = BadgePage(2);
+        const auto Blank = Picture(Qt::white, Page.size());
+        auto Rule = LearnStamp({Page, Peer, Other});
+        QVERIFY(Rule.badge_);
+        QVERIFY(Check(Page, Rule).safe_);
+        QVERIFY(!LearnStamp({Page, Peer, Peer}).badge_);
+        QVERIFY(!LearnStamp({Blank, Peer, Other}).badge_);
+        QVERIFY(!Check(Blank, Rule).safe_);
+        QVERIFY(!Check(BadgePage(0, true, false), Rule).safe_);
+        QVERIFY(!Check(BadgePage(0, false, true), Rule).safe_);
+        QVERIFY(!Check(Page.flipped(Qt::Horizontal), Rule).safe_);
+        std::stop_source Stop;
+        Stop.request_stop();
+        QVERIFY(!LearnStamp({Page, Peer, Other}, Stop.get_token()).badge_);
+        Rule.strength_ = 100;
+        Rule.id_ = "round";
+        Rule.name_ = "Round";
+        Rule = Pattern::Decode(Rule.Encode());
+        QVERIFY(Rule.badge_);
+        const auto Out = Display(Page, Rule);
+        QCOMPARE(Out.pixel(590, 946), Page.pixel(590, 946));
+        QCOMPARE(Out.pixelColor(710, 990), QColor(Qt::white));
+        QCOMPARE(Out.pixelColor(588, 1014), QColor(Qt::white));
+        QCOMPARE(Out.pixelColor(615, 1014), QColor(Qt::black));
+        QCOMPARE(Out.pixel(100, 100), Page.pixel(100, 100));
+        Rule.protect_ = QRect(700, 986, 20, 24);
+        QCOMPARE(Display(Page, Rule).copy(Rule.protect_), Page.copy(Rule.protect_));
+    }
+    void watermarkLettering()
+    {
+        using namespace watermark;
+        const auto Source = LetteringPage(0);
+        const auto Left = LetteringPage(1, true, false);
+        const auto Blank = LetteringPage(2, false, false);
+        auto Rule = LearnLettering({Source, Left, LetteringPage(3)});
+        QVERIFY(Rule.ungas_);
+        const auto Small = Left.scaledToWidth(536, Qt::SmoothTransformation);
+        const auto Next = LetteringPage(4).scaledToWidth(620, Qt::SmoothTransformation);
+        QVERIFY(LearnLettering({Source, Small, Next}).ungas_);
+        QVERIFY(Check(Small, Rule).safe_);
+        QVERIFY(!LearnLettering({Source, Source, Source}).ungas_);
+        QVERIFY(!LearnLettering({Blank, Source, Left}).ungas_);
+        QVERIFY(!Check(Blank, Rule).safe_);
+        QVERIFY(!Check(Picture(Qt::black, Source.size()), Rule).safe_);
+        QVERIFY(!Check(Source.flipped(Qt::Horizontal), Rule).safe_);
+        Rule.strength_ = 100;
+        Rule.id_ = "letters";
+        Rule.name_ = "letters";
+        QVERIFY(Pattern::Decode(Rule.Encode()).ungas_);
+        const auto Out = Display(Source, Rule);
+        QCOMPARE(Out.pixelColor(5, 7), QColor(Qt::white));
+        QCOMPARE(Out.pixelColor(718, 94), QColor(Qt::white));
+        QCOMPARE(Out.pixel(120, 52), Source.pixel(120, 52));
+        Rule.protect_ = QRect(4, 5, 5, 10);
+        QCOMPARE(Display(Source, Rule).pixel(5, 7), Source.pixel(5, 7));
+        auto Line = Left.copy();
+        Line.setPixelColor(718, 94, Qt::black);
+        QCOMPARE(Display(Line, Rule).pixel(718, 94), Line.pixel(718, 94));
+        auto Mixed = Source.copy();
+        Mixed.setPixelColor(718, 94, Qt::black);
+        QCOMPARE(Display(Mixed, Rule).pixel(718, 94), Mixed.pixel(718, 94));
+    }
+    void watermarkRepeatedStamp()
+    {
+        using namespace watermark;
+        const auto Target = StampPage(2);
+        const auto Original = StampPage(2, false);
+        const QList<QImage> Samples{Target, StampPage(0), StampPage(1), StampPage(3)};
+        auto Rule = LearnStamp(Samples);
+        QCOMPARE(Rule.transmission_, 209);
+        QCOMPARE(Rule.area_, QRect(0, 620, 100, 100));
+        QVERIFY(Check(Target, Rule).safe_);
+        QVERIFY(!Check(Original, Rule).safe_);
+        QVERIFY(!Check(Picture(Qt::white, Target.size()), Rule).safe_);
+        QVERIFY(!Check(Picture(Qt::black, Target.size()), Rule).safe_);
+        QVERIFY(!LearnStamp({Target, Samples[1], Samples[1]}).transmission_);
+        std::stop_source Stop;
+        Stop.request_stop();
+        QVERIFY(!LearnStamp(Samples, Stop.get_token()).transmission_);
+        Rule.strength_ = 100;
+        const auto Corrected = Display(Target, Rule);
+        for (int Y = 620; Y < 720; ++Y)
+            for (int X = 0; X < 100; ++X)
+                QVERIFY(qAbs(qGreen(Corrected.pixel(X, Y)) - qGreen(Original.pixel(X, Y))) <= 1);
+        QCOMPARE(Corrected.pixel(100, 630), Target.pixel(100, 630));
+        Rule.protect_ = QRect(10, 622, 20, 20);
+        QCOMPARE(Display(Target, Rule).copy(Rule.protect_), Target.copy(Rule.protect_).convertToFormat(QImage::Format_ARGB32));
+        Rule.id_ = "repeat";
+        Rule.name_ = "Repeat";
+        QCOMPARE(Pattern::Decode(Rule.Encode()).transmission_, 209);
+    }
+    void watermarkStampModes_data()
+    {
+        QTest::addColumn<int>("Policy");
+        QTest::addColumn<int>("Kind");
+        QTest::newRow("suggest") << 1 << 0;
+        QTest::newRow("profiles-only") << 2 << 0;
+        QTest::newRow("repeated") << 3 << 0;
+        QTest::newRow("letters-suggest") << 1 << 1;
+        QTest::newRow("letters-profiles-only") << 2 << 1;
+        QTest::newRow("letters-repeated") << 3 << 1;
+        QTest::newRow("badge-suggest") << 1 << 2;
+        QTest::newRow("badge-profiles-only") << 2 << 2;
+        QTest::newRow("badge-repeated") << 3 << 2;
+    }
+    void watermarkStampModes()
+    {
+        QFETCH(int, Policy);
+        QFETCH(int, Kind);
+        const bool Letters = Kind == 1;
+        const auto Frame = [=](int I) { return Kind == 2 ? BadgePage(I) : Letters ? LetteringPage(I) : StampPage(I); };
+        QTemporaryDir Root, Config;
+        const auto Previous = qApp->property("documentViewsConfigDir");
+        qApp->setProperty("documentViewsConfigDir", Config.path());
+        const auto Restore = qScopeGuard([&] { qApp->setProperty("documentViewsConfigDir", Previous); });
+        AppSettings Settings;
+        Settings.setValue("imageView/watermark/policy", Policy);
+        Settings.sync();
+        for (int I = 0; I < 8; ++I)
+            QVERIFY(Frame(I).save(Root.filePath(QString::number(I) + ".png")));
+        auto Book = OpenImageBook(Root.path());
+        QVERIFY(Book.HasValue());
+        const auto Source = Frame(2);
+        if (Letters)
+        {
+            const auto A = ReadImagePage(Book.Value(), 1, {}, {}, {}, {620, 760});
+            const auto B = ReadImagePage(Book.Value(), 3, {}, {}, {}, {620, 760});
+            QVERIFY(A.HasValue() && B.HasValue());
+            QVERIFY2(watermark::LearnLettering({Source, A.Value().image_, B.Value().image_}).ungas_,
+                     qPrintable(QString("Preview width %1").arg(A.Value().image_.width())));
+        }
+        ImageReadingView View;
+        View.resize(620, 760);
+        View.Load(Book.Value(), Source, 2);
+        View.SetMode(ImageReadingView::Single);
+        View.show();
+        QTRY_COMPARE(View.State()["presentedPage"].toInt(-1), 2);
+        if (Policy == 3)
+        {
+            QTRY_VERIFY(View.WatermarkLabel().contains("적용"));
+            View.RunCommand("image.watermarkExclude");
+            QVERIFY(!View.WatermarkLabel().contains("적용"));
+            View.RunCommand("image.watermarkUndo");
+            QTRY_VERIFY(View.WatermarkLabel().contains("적용"));
+            View.SetPrivate(true);
+            QVERIFY(!View.WatermarkLabel().contains("적용"));
+        }
+        else
+        {
+            QTRY_VERIFY(View.WatermarkLabel().contains("확인"));
+            QVERIFY(!View.WatermarkLabel().contains("적용"));
+        }
+        QCOMPARE(View.CurrentImage(), Source);
+    }
+    void watermarkVolumePolicy()
+    {
+        QTemporaryDir Root, Config;
+        const auto Previous = qApp->property("documentViewsConfigDir");
+        qApp->setProperty("documentViewsConfigDir", Config.path());
+        const auto Restore = qScopeGuard([&] { qApp->setProperty("documentViewsConfigDir", Previous); });
+        const auto First = Root.filePath("Series 12권"), Second = Root.filePath("Series 13권");
+        for (const auto &Dir : {First, Second})
+        {
+            QVERIFY(QDir().mkpath(Dir));
+            for (int I = 0; I < 8; ++I)
+            {
+                auto Page = Picture(Qt::white, {I % 2 ? 840 : 827, 1200});
+                QPainter Draw(&Page);
+                Draw.drawImage(0, 0, LetteringPage(I));
+                Draw.end();
+                QVERIFY(Page.save(Dir + QString("/%1.png").arg(I)));
+            }
+        }
+        const auto Book = OpenImageBook(First);
+        QVERIFY(Book.HasValue());
+        ImageReadingView View;
+        View.resize(1450, 910);
+        View.Load(Book.Value());
+        View.SetMode(ImageReadingView::Comic);
+        View.SetRightToLeft(true);
+        View.SetCover(false);
+        View.GoTo(2);
+        View.show();
+        QTRY_COMPARE(View.State()["presentedLastPage"].toInt(), 3);
+        const auto Policy = [&](int Id, bool Select = false) {
+            std::unique_ptr<QMenu> Menu(View.CreateContextMenu());
+            auto *Action = Menu->findChild<QAction *>("watermark.policy." + QString::number(Id));
+            if (!Action || !Action->isEnabled())
+                return false;
+            if (Select)
+                Action->trigger();
+            return Action->isChecked();
+        };
+        QVERIFY(Policy(1));
+        QVERIFY(Policy(3, true));
+        QTRY_VERIFY(View.WatermarkLabel().contains("2/2"));
+        View.RunCommand("image.watermarkExclude");
+        QTRY_VERIFY(View.WatermarkLabel().contains("1/2"));
+        View.OpenVolume(1);
+        QTRY_COMPARE_WITH_TIMEOUT(View.State()["book"].toString(), Second, 20000);
+        View.SetMode(ImageReadingView::Comic);
+        View.SetRightToLeft(true);
+        View.GoTo(2);
+        QTRY_COMPARE(View.State()["presentedLastPage"].toInt(), 3);
+        QVERIFY(Policy(3));
+        QTRY_VERIFY(View.WatermarkLabel().contains("2/2"));
+        QVERIFY(Policy(0, true));
+        View.OpenVolume(-1);
+        QTRY_COMPARE_WITH_TIMEOUT(View.State()["book"].toString(), First, 20000);
+        QVERIFY(Policy(0));
+        View.Load(Book.Value());
+        QVERIFY(Policy(1));
+        QCOMPARE(AppSettings().value("imageView/watermark/policy").toInt(), 1);
+    }
+    void optionalBadgeSpread()
+    {
+        const auto Path = qEnvironmentVariable("HC_BADGE_BOOK");
+        const int Start = qEnvironmentVariableIntValue("HC_BADGE_PAGE");
+        if (Path.isEmpty() || Start < 1)
+            QSKIP("Set HC_BADGE_BOOK and HC_BADGE_PAGE to test a known two-page spread");
+        QTemporaryDir Config;
+        const auto Previous = qApp->property("documentViewsConfigDir");
+        qApp->setProperty("documentViewsConfigDir", Config.path());
+        const auto Restore = qScopeGuard([&] { qApp->setProperty("documentViewsConfigDir", Previous); });
+        AppSettings Settings;
+        Settings.setValue("imageView/watermark/policy", 3);
+        Settings.sync();
+        const auto Book = OpenImageBook(Path, {}, false);
+        QVERIFY(Book.HasValue());
+        QList<QImage> Samples;
+        for (int I : {Start, Start + 1, Start - 1, Start + 2, Start - 2, Start + 3})
+        {
+            const auto Page = ReadImagePage(Book.Value(), I);
+            QVERIFY(Page.HasValue());
+            Samples << Page.Value().image_.convertToFormat(QImage::Format_ARGB32);
+        }
+        for (int I = 0; I < 2; ++I)
+        {
+            const auto Rule = watermark::LearnStamp(Samples);
+            const auto Page = Samples.front();
+            QVERIFY(Rule.badge_);
+            QVERIFY(!watermark::Check(Page.flipped(Qt::Horizontal), Rule).safe_);
+            const auto Out = watermark::Display(Page, Rule);
+            int Dark = 0, Kept = 0, Lightened = 0;
+            for (int Y = Rule.area_.top(); Y <= Rule.area_.bottom(); ++Y)
+                for (int X = Rule.area_.left(); X <= Rule.area_.right(); ++X)
+                {
+                    const int V = qGreen(Page.pixel(X, Y));
+                    if (V < 70)
+                    {
+                        ++Dark;
+                        Kept += Out.pixel(X, Y) == Page.pixel(X, Y);
+                    }
+                    Lightened += qGreen(Out.pixel(X, Y)) > V + 15;
+                }
+            qInfo() << "Badge page / lifted / dark / kept" << Start + I << Lightened << Dark << Kept;
+            QCOMPARE(Kept, Dark);
+            QVERIFY(Lightened > 3000);
+            Samples.swapItemsAt(0, 1);
+        }
+        const auto Size = Samples.front().size();
+        QCOMPARE(Size, Samples[1].size());
+        bool Complete = true;
+        for (int Height : {1133, 920, 760})
+        {
+            ImageReadingView View;
+            View.resize(1840, Height);
+            View.Load(Book.Value(), {}, Start);
+            View.SetMode(ImageReadingView::Comic);
+            View.SetRightToLeft(false);
+            View.SetCover(false);
+            View.SetFit(1);
+            View.show();
+            QTRY_COMPARE_WITH_TIMEOUT(View.State()["presentedLastPage"].toInt(-1), Start + 1, 15000);
+            QTRY_VERIFY_WITH_TIMEOUT(View.State()["sourceReads"].toInt() >= 4, 10000);
+            QTRY_VERIFY_WITH_TIMEOUT(View.WatermarkLabel().contains("2/2") &&
+                                         !View.State()["transitioning"].toBool(), 10000);
+            const auto Frame = View.viewport()->grab().toImage();
+            const auto Scale = qMin(Frame.width() / (2. * Size.width()), double(Frame.height()) / Size.height());
+            for (int Side = 0; Side < 2; ++Side)
+            {
+                const int X0 = qRound(Frame.width() / 2. + Side * Size.width() * Scale);
+                const int Y0 = qRound((Frame.height() + Size.height() * Scale) / 2.);
+                int Gray = 0, Total = 0;
+                for (int Y = 7; Y < 130 * Scale; ++Y)
+                    for (int X = 4; X < 160 * Scale; ++X)
+                    {
+                        const int V = qGreen(Frame.pixel(X0 - X, Y0 - Y));
+                        Gray += V >= 100 && V < 231;
+                        ++Total;
+                    }
+                qInfo() << "Badge height / side / residual percent" << Height << Side << 100 * Gray / Total << View.WatermarkLabel();
+                Complete &= Gray * 100 < Total * 20;
+            }
+        }
+        QVERIFY(Complete);
+    }
+    void optionalLetteringSpread()
+    {
+        const auto Path = qEnvironmentVariable("HC_LETTERING_BOOK");
+        const int Start = qEnvironmentVariableIntValue("HC_LETTERING_SPREAD");
+        if (Path.isEmpty() || Start < 1)
+            QSKIP("Set HC_LETTERING_BOOK and HC_LETTERING_SPREAD for a known pair of marked pages");
+        QTemporaryDir Config;
+        const auto Previous = qApp->property("documentViewsConfigDir");
+        qApp->setProperty("documentViewsConfigDir", Config.path());
+        const auto Restore = qScopeGuard([&] { qApp->setProperty("documentViewsConfigDir", Previous); });
+        AppSettings Settings;
+        Settings.setValue("imageView/watermark/policy", 3);
+        Settings.sync();
+        const auto Book = OpenImageBook(Path, {}, false);
+        QVERIFY(Book.HasValue());
+        const auto First = ReadImagePage(Book.Value(), Start);
+        const auto Second = ReadImagePage(Book.Value(), Start + 1);
+        QVERIFY(First.HasValue() && Second.HasValue());
+        const auto Left = Second.Value().image_.size(), Right = First.Value().image_.size();
+        QCOMPARE(Left.height(), Right.height());
+        bool Complete = true;
+        for (int Height : {1115, 1135, 920, 760})
+        {
+            ImageReadingView View;
+            View.resize(1840, Height);
+            View.Load(Book.Value(), {}, Start);
+            View.SetMode(ImageReadingView::Comic);
+            View.SetRightToLeft(true);
+            View.SetCover(false);
+            View.SetFit(1);
+            View.show();
+            QTRY_COMPARE_WITH_TIMEOUT(View.State()["presentedLastPage"].toInt(-1), Start+1, 15000);
+            QTRY_VERIFY_WITH_TIMEOUT(View.State()["sourceReads"].toInt() >= 4, 10000);
+            QTest::qWait(600);
+            const auto Image = View.viewport()->grab().toImage();
+            const auto Width = Left.width() + Right.width();
+            const auto Scale = qMin(double(Image.width()) / Width, double(Image.height()) / Left.height());
+            Complete &= View.WatermarkLabel().contains("2/2");
+            for (int Half = 0; Half < 2; ++Half)
+            {
+                const int X0 = qRound((Image.width() - Width * Scale) / 2. + Half * Left.width() * Scale);
+                const int Y0 = qRound((Image.height() - Left.height() * Scale) / 2.);
+                int Dark = 0;
+                for (int Y=Y0+1; Y < Y0+21*Scale; ++Y)
+                    for (int X=X0+1; X < X0+60*Scale; ++X)
+                        Dark += qGreen(Image.pixel(X, Y)) < 150;
+                Complete &= Dark < 20;
+                qInfo() << "Spread" << Start << Image.size() << Half << Dark << View.WatermarkLabel() << View.WatermarkStatus();
+            }
+        }
+        QVERIFY(Complete);
+    }
+    void optionalLetteringBook()
+    {
+        const auto Path = qEnvironmentVariable("HC_LETTERING_BOOK");
+        if (Path.isEmpty())
+            QSKIP("Set HC_LETTERING_BOOK to a read-only lettering test book");
+        const auto Book = OpenImageBook(Path, {}, false);
+        QVERIFY(Book.HasValue());
+        QList<QImage> Recent;
+        int Left = 0, Right = 0, Both = 0, Controls = 0, Detected = 0, Tested = 0, Spread = -1;
+        bool LastBoth = false;
+        const QRect Black(4, 5, 53, 15), Pale(718, 93, 56, 16);
+        for (int I = 0; I < Book.Value()->pages_.size(); ++I)
+        {
+            const auto Data = ReadImagePage(Book.Value(), I);
+            QVERIFY(Data.HasValue());
+            const auto Image = Data.Value().image_.convertToFormat(QImage::Format_ARGB32);
+            if (Image.width() < 780 || Image.width() > 850)
+                continue;
+            Recent.prepend(Image);
+            if (Recent.size() > 8)
+                Recent.removeLast();
+            if (Recent.size() < 3)
+                continue;
+            ++Tested;
+            auto Rule = watermark::LearnLettering(Recent);
+            if (!Rule.ungas_)
+            {
+                LastBoth = false;
+                continue;
+            }
+            ++Detected;
+            const auto Out = watermark::Display(Image, Rule);
+            const bool A = Out.copy(Black) != Image.copy(Black), B = Out.copy(Pale) != Image.copy(Pale);
+            Left += A;
+            Right += B;
+            Both += A && B;
+            if (A && B && LastBoth && (I % 2))
+                Spread = I - 1;
+            LastBoth = A && B;
+            Controls += watermark::Check(Image.flipped(Qt::Vertical), Rule).safe_;
+            QVERIFY(A || B);
+            if (I == 50 || I == 170 || I == 171)
+                qInfo() << "Lettering sample" << I << A << B << Out.pixelColor(5, 7) << Out.pixelColor(718, 94);
+        }
+        qInfo() << "Lettering tested / matched / left / right / both / controls" << Tested << Detected << Left << Right << Both << Controls;
+        QVERIFY(Both > 0 && Spread > 0);
+        QCOMPARE(Controls, 0);
+        QTemporaryDir Config;
+        const auto Previous = qApp->property("documentViewsConfigDir");
+        qApp->setProperty("documentViewsConfigDir", Config.path());
+        const auto Restore = qScopeGuard([&] { qApp->setProperty("documentViewsConfigDir", Previous); });
+        AppSettings Settings;
+        Settings.setValue("imageView/watermark/policy", 3);
+        Settings.sync();
+        ImageReadingView View;
+        View.resize(1600, 1140);
+        const auto Start = ReadImagePage(Book.Value(), Spread);
+        QVERIFY(Start.HasValue());
+        View.Load(Book.Value(), Start.Value().image_, Spread);
+        View.SetMode(ImageReadingView::Comic);
+        View.SetCover(false);
+        View.show();
+        QTRY_COMPARE_WITH_TIMEOUT(View.State()["presentedPage"].toInt(-1), Spread, 15000);
+        QTRY_COMPARE_WITH_TIMEOUT(View.State()["presentedLastPage"].toInt(-1), Spread + 1, 15000);
+        QTRY_VERIFY_WITH_TIMEOUT(View.WatermarkLabel().contains("적용"), 15000);
+        QVERIFY(View.WatermarkStatus().contains("ungas"));
+        QCOMPARE(View.CurrentImage(), Start.Value().image_);
+        qInfo() << "Lettering spread" << Spread << View.WatermarkStatus();
+    }
+    void optionalRepeatWatermarkBook()
+    {
+        const auto Path = qEnvironmentVariable("HC_REPEAT_BOOK");
+        if (Path.isEmpty())
+            QSKIP("Set HC_REPEAT_BOOK to a read-only test book with a repeated stamp");
+        auto Book = OpenImageBook(Path, {}, false);
+        QVERIFY(Book.HasValue());
+        auto Starts = Book.Value()->chapterStarts_;
+        if (Starts.isEmpty())
+            Starts.append(0);
+        Starts.append(int(Book.Value()->pages_.size()));
+        int Tested = 0, Matched = 0, Overlap = 0, Controls = 0;
+        for (int C = 0; C + 1 < Starts.size() && C < 5; ++C)
+        {
+            QList<QImage> Pages;
+            for (int I = Starts[C]; I < Starts[C + 1] && Pages.size() < 12; ++I)
+            {
+                auto Page = ReadImagePage(Book.Value(), I);
+                QVERIFY(Page.HasValue());
+                Pages << Page.Value().image_;
+            }
+            watermark::Pattern Previous;
+            for (int I = 1; I < Pages.size(); ++I)
+            {
+                QList<QImage> Samples{Pages[I]};
+                for (int D = 1; D <= 8 && Samples.size() < 8; ++D)
+                    for (int J : {I + D, I - D})
+                        if (J >= 0 && J < Pages.size() && Samples.size() < 8)
+                            Samples << Pages[J];
+                ++Tested;
+                if (!watermark::Check(Pages[I], Previous).safe_)
+                    Previous = watermark::LearnStamp(Samples);
+                if (!Previous.transmission_)
+                    continue;
+                ++Matched;
+                const auto Area = Previous.Map(Previous.area_, Pages[I].size());
+                const auto Display = watermark::Display(Pages[I], Previous);
+                QVERIFY(Display != Pages[I]);
+                int Dark = 0;
+                for (int Y = Area.top(); Y <= Area.bottom(); ++Y)
+                    for (int X = Area.left(); X <= Area.right(); ++X)
+                        Dark += qGreen(Pages[I].pixel(X, Y)) < 100;
+                Overlap += Dark > Area.width() * Area.height() / 100;
+                Controls += watermark::Check(Pages[I].flipped(Qt::Horizontal), Previous).safe_;
+            }
+            qInfo() << "Repeat sample" << C << Pages.size() << Previous.area_ << Previous.transmission_ << Matched << Tested;
+        }
+        qInfo() << "Repeat totals" << Tested << Matched << Overlap << Controls;
+        QVERIFY(Matched > 0);
+        QCOMPARE(Controls, 0);
     }
     void watermarkAutomatic_data()
     {

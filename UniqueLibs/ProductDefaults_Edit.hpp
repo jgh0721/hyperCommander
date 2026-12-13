@@ -311,7 +311,7 @@ namespace hc::defaults::edit
             {"rst/build/lastBuilder", "html"}, {"rst/build/openWhenDone", true},
             {"epubEditor/javaPath", ""}, {"epubEditor/epubcheckJar", ""},
             {"epubEditor/requireEpubCheck", false},
-            {"imageView/watermark/policy", 0}, {"imageView/watermark/defaultScope", 0},
+            {"imageView/watermark/policy", 1}, {"imageView/watermark/defaultScope", 1},
             {"imageView/watermark/defaultStrength", 90}, {"imageView/watermark/showTool", true},
             {"imageView/comic/coverAlone", false}, {"imageView/fullscreenRemember", true},
             {"imageView/fullscreenPinTop", false}, {"imageView/fullscreenPinBottom", false},

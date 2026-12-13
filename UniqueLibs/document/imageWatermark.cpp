@@ -23,6 +23,7 @@
 #include <QLockFile>
 #include <QSaveFile>
 #include <algorithm>
+#include <array>
 #include <cmath>
 
 #ifdef DECLARE_CMNLIBSV2_NAMESPACE
@@ -77,6 +78,13 @@ QRect Pattern::Map(const QRect &Rect, QSize Size) const
 {
     if (canvas_.isEmpty() || Size.isEmpty() || Rect.isEmpty())
         return {};
+    if (badge_)
+    {
+        const double Ratio = double(Size.height()) / canvas_.height();
+        return QRectF(Size.width() - (canvas_.width() - Rect.x()) * Ratio,
+                      Size.height() - (canvas_.height() - Rect.y()) * Ratio, Rect.width() * Ratio, Rect.height() * Ratio)
+            .toRect();
+    }
     const double Scale = double(Size.width()) / canvas_.width();
     const double Offset = area_.center().y() > canvas_.height() / 2 ? Size.height() - Scale * canvas_.height() : 0;
     return QRectF(Rect.x() * Scale, Rect.y() * Scale + Offset, Rect.width() * Scale, Rect.height() * Scale).toRect();
@@ -102,6 +110,193 @@ Pattern Sample(const QImage &Image, QRect Area)
                                  Result.area_.y() + int((Y + .5) * Result.area_.height() / Size.height()));
     }
     return Result;
+}
+
+namespace
+{
+// The two "ungas" wordmarks use different type weights. Test both strokes
+// and counters so an unrelated caption or a solid panel never qualifies.
+struct Lettering
+{
+    int x_, y_, width_, height_;
+    const char *mask_;
+    bool pale_;
+    bool stroke(int X, int Y) const
+    {
+        return X >= 0 && X < width_ && Y >= 0 && Y < height_ && mask_[Y * width_ + X] == '#';
+    }
+};
+constexpr Lettering Black{4,
+                          5,
+                          53,
+                          15,
+                          "###....##...##.####......#######...######......#####."
+                          "###....##...########....########...#######....#######"
+                          "###....##...###...###..###...###.........##..###....#"
+                          "###....##...##.....##..##....###.........##..##......"
+                          "###....##...##.....##.###....###....#######..#####..."
+                          "###....##...##.....##.###....###...########...######."
+                          "###....##...##.....##.###....###..###....##......####"
+                          "###....##...##.....##..##....###..##.....##........##"
+                          ".##...###...##.....##..###...###..###...###..##...###"
+                          ".########...##.....##...########...########..########"
+                          "..####.##...##.....##...########...#####.##...#####.."
+                          ".............................###....................."
+                          "............................###......................"
+                          ".......................########......................"
+                          "........................######.......................",
+                          false};
+constexpr Lettering Pale{718,
+                         93,
+                         56,
+                         16,
+                         "##......##..##..####.......####.##....######......#####."
+                         "##......##..#########.....########....#######....#######"
+                         "##......##..###....###...###....##.........###..##.....#"
+                         "##......##..##......##..##......##..........##..##......"
+                         "##......##..##......##..##......##.....#######..###....."
+                         "##......##..##......##..##......##....####..##...#####.."
+                         "##......##..##......##..##......##...##.....##....#####."
+                         "##......##..##......##..##......##..##......##.......###"
+                         "##......##..##......##..##......##..##......##........##"
+                         "###....###..##......##...##....###...##....###..#.....##"
+                         ".#########..##......##....########....########..#######."
+                         "..####..##..##......##.....####.##.....####.##...#####.."
+                         "................................###....................."
+                         "...............................###......................"
+                         ".........................########......................."
+                         ".........................######.........................",
+                         true};
+
+struct LetterScale
+{
+    double x_ = 0, y_ = 0;
+    explicit operator bool() const { return x_ > 0; }
+    QRect area(const Lettering &Mark) const
+    {
+        return QRectF(Mark.x_ * x_, Mark.y_ * y_, Mark.width_ * x_, Mark.height_ * y_).toAlignedRect();
+    }
+};
+
+bool LetterMatch(const QImage &Page, const Lettering &Mark, LetterScale Scale)
+{
+    if (Scale.x_ < .45 || Scale.y_ < .45 || !Page.rect().contains(Scale.area(Mark)))
+        return false;
+    int Strokes = 0, Hits = 0, Noise = 0, Color = 0, Paper = 0;
+    int StrokeSum = 0, GapSum = 0;
+    for (int Y = 0; Y < Mark.height_; ++Y)
+        for (int X = 0; X < Mark.width_; ++X)
+        {
+            const auto P = Page.pixel(int((Mark.x_ + X + .5) * Scale.x_), int((Mark.y_ + Y + .5) * Scale.y_));
+            const int G = qGreen(P);
+            const bool Tint = G - qRed(P) >= 3 && qBlue(P) - qRed(P) >= 2 && qAbs(G - qBlue(P)) <= 12;
+            const bool InkHere = Mark.pale_ ? ((G >= 194 && G <= 238) || (G >= 30 && G <= 68)) : G <= 161;
+            if (qAlpha(P) != 255)
+                return false;
+            if (Mark.stroke(X, Y))
+            {
+                ++Strokes;
+                StrokeSum += G;
+                Hits += InkHere;
+                Color += Tint;
+            }
+            else
+            {
+                GapSum += G;
+                Noise += InkHere;
+                Paper += G >= 225;
+            }
+        }
+    const int Gaps = Mark.width_ * Mark.height_ - Strokes;
+    if (Mark.pale_)
+        return Color * 100 >= Strokes * 40 && Hits * 100 >= Strokes * 49 &&
+               Hits * Gaps - Noise * Strokes >= Strokes * Gaps * .25;
+    // A scaled preview combines paper and ink in one pixel. Keep the contrast
+    // test in glyph coordinates even if neighbours use different decode sizes.
+    if (Scale.x_ < 1.)
+        return GapSum / Gaps >= 180 && GapSum / Gaps - StrokeSum / Strokes >= 85 && Hits * 100 >= Strokes * 61;
+    return Hits * 100 >= Strokes * 80 && Noise * 100 <= Gaps * 16 && Paper * 100 >= Gaps * 77;
+}
+
+LetterScale LocateLetters(const QImage &Page, const Lettering &Mark, QSize Original)
+{
+    if (Page.width() < 400 || Page.width() > 3200 || Page.height() < Page.width() / 2)
+        return {};
+    if (Original.isEmpty())
+        Original = Page.size();
+    // Some editions stamp the same pixel coordinates on differently cropped pages.
+    // Only the decoder's actual resize affects these marks. Also try editions
+    // resized after stamping, where both the page and lettering scale together.
+    const LetterScale Native{double(Page.width()) / Original.width(), double(Page.height()) / Original.height()};
+    if (LetterMatch(Page, Mark, Native))
+        return Native;
+    const LetterScale Relative{Page.width() / 800., Page.width() / 800.};
+    if (Original.width() != 800 && LetterMatch(Page, Mark, Relative))
+        return Relative;
+    return {};
+}
+
+void RestoreLetters(QImage &Out, const Lettering &Mark, LetterScale Scale, QRect Protect, int Strength)
+{
+    const auto Area = Scale.area(Mark);
+    for (int Y = Area.top(); Y <= Area.bottom(); ++Y)
+    {
+        auto *Row = reinterpret_cast<QRgb *>(Out.scanLine(Y));
+        for (int X = Area.left(); X <= Area.right(); ++X)
+        {
+            if (Protect.contains(X, Y))
+                continue;
+            const int U = int((X + .5) / Scale.x_) - Mark.x_, V = int((Y + .5) / Scale.y_) - Mark.y_;
+            const bool Core = Mark.stroke(U, V);
+            if (!Core && !Mark.stroke(U - 1, V) && !Mark.stroke(U + 1, V) && !Mark.stroke(U, V - 1) &&
+                !Mark.stroke(U, V + 1))
+                continue;
+            const auto P = Row[X];
+            const int G = qGreen(P);
+            if (qAlpha(P) != 255 || Distance(P, qRgb(G, G, G)) > 20)
+                continue;
+            if (Mark.pale_)
+            {
+                // Only lift the tinted stroke on paper or undo its lightening on solid black ink.
+                // Keep intermediate tones and unrelated contours untouched.
+                if (G - qRed(P) < 2 || !((G >= 194 && G <= 244) || (G >= 30 && G <= 68)))
+                    continue;
+            }
+            else if (Scale.x_ >= 1. && !Core && G < 65)
+                continue;
+            const int Goal = Mark.pale_ && G < 100 ? 0 : 255;
+            auto Blend = [&](int Value) { return Value + qRound((Goal - Value) * Strength / 100.); };
+            Row[X] = qRgb(Blend(qRed(P)), Blend(G), Blend(qBlue(P)));
+        }
+    }
+}
+}
+
+Pattern LearnLettering(const QList<QImage> &Samples, const SourceSizes &Sizes)
+{
+    if (Samples.size() < 3)
+        return {};
+    const auto &Page = Samples.front();
+    const auto Original = Sizes.value(Page.cacheKey());
+    const auto Left = LocateLetters(Page, Black, Original);
+    const auto Right = LocateLetters(Page, Pale, Original);
+    if (!Left && !Right)
+        return {};
+    QSet<qint64> Seen;
+    for (const auto &Peer : Samples)
+    {
+        if (Seen.contains(Peer.cacheKey()))
+            continue;
+        const auto Size = Sizes.value(Peer.cacheKey());
+        if ((Left && LocateLetters(Peer, Black, Size)) || (Right && LocateLetters(Peer, Pale, Size)))
+            Seen.insert(Peer.cacheKey());
+        if (Seen.size() < 3)
+            continue;
+        auto Rule = Sample(Page, Left ? Left.area(Black) : Right.area(Pale));
+        Rule.ungas_ = true;
+        return Rule;
+    }
+    return {};
 }
 
 Pattern Discover(const QList<QImage> &Samples, std::stop_token Stop)
@@ -183,14 +378,332 @@ Pattern Discover(const QList<QImage> &Samples, std::stop_token Stop)
     return Best;
 }
 
-Decision Check(const QImage &Image, const Pattern &Rule)
+namespace
+{
+// With a constant-opacity stamp the same logo pixel has two observable values:
+// D on black ink and D + Base on white paper. Estimate Base at the outer edge
+// and D from other pages, never from the page being corrected.
+int Residual(QRgb Pixel, int Base)
+{
+    const int Gray = qGreen(Pixel);
+    if (qAlpha(Pixel) != 255 || qAbs(Gray - qBlue(Pixel)) > 6 || qAbs(Gray - qRed(Pixel)) > 6)
+        return -1;
+    if (Gray >= Base - 3)
+        return qMax(0, Gray - Base);
+    if (Gray <= 255 - Base + 3)
+        return qMin(255 - Base, Gray);
+    return -1;
+}
+
+Decision CheckStamp(const QImage &Image, const Pattern &Rule, QRect Area, const QImage &Ref)
+{
+    // A blank margin can match the plain background of the logo. Require
+    // spatial detail in several cells and compare against a displaced control.
+    int Evidence = 0, Aligned = 0, Shifted = 0, Color = 0, Details = 0;
+    std::array<int, 16> Cells{};
+    const int Base = Rule.transmission_;
+    const int Step = qMax(1, Area.width() / 150);
+    for (int Y = 0; Y < Area.height(); Y += Step)
+        for (int X = 0; X < Area.width(); X += Step)
+        {
+            const auto Pixel = Image.pixel(Area.x() + X, Area.y() + Y);
+            if (Distance(Pixel, qRgb(qGreen(Pixel), qGreen(Pixel), qGreen(Pixel))) > 8)
+                ++Color;
+            const int A = qRed(Ref.pixel(X, Y)) - Base;
+            const int B = qRed(Ref.pixel((X + Area.width() / 7) % Area.width(), Y)) - Base;
+            const int D = Residual(Pixel, Base);
+            if (A < 0 || B < 0 || D < 0 || qAbs(A - B) < 12)
+                continue;
+            ++Evidence;
+            if (qAbs(A - D) <= 5)
+            {
+                ++Aligned;
+                if (A >= 10 && A < 250 - Base)
+                    ++Details;
+                ++Cells[4 * (4 * Y / Area.height()) + 4 * X / Area.width()];
+            }
+            if (qAbs(B - D) <= 5)
+                ++Shifted;
+        }
+    const int Sectors = int(std::count_if(Cells.cbegin(), Cells.cend(), [](int N) { return N >= 5; }));
+    if (Color * Step * Step * 50 > Area.width() * Area.height() || Evidence < 100 || Details < 40 || Sectors < 5 ||
+        Aligned * 100 < Evidence * 66 || Aligned - Shifted < Evidence * .32)
+        return {false, QObject::tr("반복 로고의 명암 또는 위치 불일치")};
+    return {true, QObject::tr("반복 반투명 로고 일치"), 100};
+}
+}
+
+namespace
+{
+// The round badge and its outlined caption have different opacities.
+// Align the lower right corners by page height, independent of gutter width.
+QRect BadgeArea(QSize Size)
+{
+    const int W = qRound(Size.height() * 168. / 1080), H = qRound(Size.height() * 140. / 1080);
+    if (W < 72 || W > Limit || W > Size.width() / 3)
+        return {};
+    return {Size.width() - W, Size.height() - H, W, H};
+}
+
+bool BadgeShape(const QImage &Patch, QRect Area)
+{
+    // Check both sides of the gray disc above the lettering. A repeated
+    // footer or a page number alone must not qualify.
+    int Bands[2]{}, Samples = 0;
+    for (int Y = Area.height() / 4; Y < Area.height() * 46 / 100; Y += 2)
+        for (int X = Area.width() / 5; X < Area.width() * 28 / 100; X += 2)
+        {
+            ++Samples;
+            for (int Side = 0; Side < 2; ++Side)
+            {
+                const int G = qGreen(Patch.pixel(Area.left() + (Side ? Area.width() - 1 - X : X), Area.top() + Y));
+                Bands[Side] += G >= 181 && G <= 225;
+            }
+        }
+    return Samples > 0 && qMax(Bands[0], Bands[1]) * 3 >= Samples && (Bands[0] + Bands[1]) * 2 >= Samples;
+}
+
+Decision CheckBadge(const QImage &Image, QRect Area, const QImage &Ref)
+{
+    int Detail = 0, Hits = 0, Shifted = 0, Color = 0, Header = 0, Text = 0;
+    std::array<int, 6> Cells{};
+    const int W = Area.width(), H = Area.height();
+    for (int Y = 0; Y < H; ++Y)
+        for (int X = 0; X < W; ++X)
+        {
+            const auto P = Image.pixel(Area.x() + X, Area.y() + Y);
+            const int G = qGreen(P);
+            if (qAlpha(P) != 255 || Distance(P, qRgb(G, G, G)) > 10)
+                ++Color;
+            const int A = qGreen(Ref.pixel(X, Y));
+            const int B = qGreen(Ref.pixel((X + W / 6) % W, Y));
+            if (A < 90 || A > 236 || qAbs(A - B) < 26)
+                continue;
+            if (Y < H / 2)
+            {
+                Header += qAbs(A - G) <= 12;
+                continue;
+            }
+            ++Detail;
+            if (qAbs(A - G) <= 12)
+            {
+                ++Hits;
+                Text += A < 181;
+                ++Cells[3 * qMin(1, (Y - H / 2) * 4 / H) + 3 * X / W];
+            }
+            Shifted += qAbs(B - G) <= 12;
+        }
+    const int Sectors = int(std::count_if(Cells.cbegin(), Cells.cend(), [](int N) { return N >= 8; }));
+    if (Color * 50 > W * H || Header * 200 < W * H || Text * 100 < W * H || Detail * 40 < W * H || Sectors < 4 ||
+        Hits * 100 < Detail * 30 || (Hits - Shifted) * 100 < Detail * 22)
+        return {false, QObject::tr("오른쪽 아래 로고 또는 문구 불일치")};
+    return {true, QObject::tr("오른쪽 아래 원형 로고와 문구 일치"), 100};
+}
+
+Pattern LearnBadge(const QList<QImage> &Samples, std::stop_token Stop)
+{
+    const auto &Page = Samples.front();
+    const auto Area = BadgeArea(Page.size());
+    if (Area.isEmpty() || !BadgeShape(Page, Area))
+        return {};
+    QList<QImage> Peers;
+    QSet<qint64> Keys{Page.cacheKey()};
+    bool Matched = false;
+    for (const auto &Peer : Samples)
+    {
+        if (Stop.stop_requested())
+            return {};
+        const auto Box = BadgeArea(Peer.size());
+        if (Box.isEmpty() || Keys.contains(Peer.cacheKey()))
+            continue;
+        Keys.insert(Peer.cacheKey());
+        if (BadgeShape(Peer, Box))
+        {
+            Peers << Peer.copy(Box).scaled(Area.size(), Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+            // Require an independent match before the current image participates in the estimate.
+            Matched = Matched || CheckBadge(Page, Area, Peers.back()).safe_;
+        }
+        if (Peers.size() == 7)
+            break;
+    }
+    if (!Matched || Peers.size() < 2)
+        return {};
+    Pattern Rule;
+    Rule.badge_ = true;
+    Rule.canvas_ = Page.size();
+    Rule.area_ = Area;
+    Rule.reference_ = QImage(Area.size(), QImage::Format_RGB32);
+    // Strokes can only darken the impression on white paper. Use the
+    // brightest observation supported by another page, ignoring outliers.
+    for (int Y = 0; Y < Area.height(); ++Y)
+    {
+        if (Stop.stop_requested())
+            return {};
+        auto *Row = reinterpret_cast<QRgb *>(Rule.reference_.scanLine(Y));
+        for (int X = 0; X < Area.width(); ++X)
+        {
+            const double Dx = (X + .5) * 168 / Area.width() - 84;
+            const double Dy = (Y + .5) * 140 / Area.height() - 70;
+            if (Dy > 67 || (Dy < -5 && Dx * Dx + Dy * Dy > 69 * 69))
+            {
+                Row[X] = qRgb(255, 255, 255);
+                continue;
+            }
+            const int Current = qGreen(Page.pixel(Area.x() + X, Area.y() + Y));
+            int White = 0;
+            for (int I = 0; I < Peers.size(); ++I)
+            {
+                const int Value = qGreen(Peers[I].pixel(X, Y));
+                if (Value <= White || Value < 90)
+                    continue;
+                bool Supported = qAbs(Current - Value) <= 12;
+                for (int J = 0; J < Peers.size() && !Supported; ++J)
+                    Supported = J != I && qAbs(qGreen(Peers[J].pixel(X, Y)) - Value) <= 12;
+                if (Supported)
+                    White = Value;
+            }
+            if (!White)
+                White = 255;
+            Row[X] = qRgb(White, White, White);
+        }
+    }
+    if (!CheckBadge(Page, Area, Rule.reference_).safe_)
+        return {};
+    int Support = 0;
+    for (const auto &Peer : std::as_const(Peers))
+        if (CheckBadge(Peer, Peer.rect(), Rule.reference_).safe_ && ++Support == 2)
+            return Rule;
+    return {};
+}
+}
+
+bool HasBadgeBands(const QImage &Image)
+{
+    const auto Area = BadgeArea(Image.size());
+    return Area.isValid() && BadgeShape(Image, Area);
+}
+
+Pattern LearnStamp(const QList<QImage> &Samples, std::stop_token Stop)
+{
+    if (Samples.size() < 3 || Samples.front().width() < 200 || Stop.stop_requested())
+        return {};
+    if (auto Badge = LearnBadge(Samples, Stop); Badge.badge_)
+        return Badge;
+    const QSize Size = Samples.front().size();
+    const int Low = qMax(40, Size.width() / 10);
+    const int High = std::min({Size.width() / 3, Size.height() / 2, Limit});
+    if (High < Low)
+        return {};
+    QList<QImage> Peers;
+    std::array<int, Limit + 1> Votes{};
+    std::array<int, 256> Tones{};
+    QSet<qint64> Keys{Samples.front().cacheKey()};
+    for (const auto &Page : Samples)
+    {
+        if (Page.size() != Size || Keys.contains(Page.cacheKey()))
+            continue;
+        Keys.insert(Page.cacheKey());
+        Peers << Page;
+        // Find the horizontal and vertical steps from a tinted square to white
+        // paper. A stroke crossing one edge need not hide the other edge.
+        for (int K = 2; K < Low; K += qMax(1, Low / 36))
+        {
+            if (Stop.stop_requested())
+                return {};
+            for (bool Vertical : {false, true})
+            {
+                const auto At = [&](int I) {
+                    return qGreen(Page.pixel(Vertical ? K : I, Size.height() - 1 - (Vertical ? I : K)));
+                };
+                for (int Side = Low; Side <= High; ++Side)
+                {
+                    const int Inside = At(Side - 2);
+                    if (Inside < 185 || Inside > 231 || At(Side + 1) < 249 || At(Side) - At(Side - 1) < 12)
+                        continue;
+                    ++Votes[Side];
+                    ++Tones[Inside];
+                }
+            }
+        }
+        if (Peers.size() == 7)
+            break;
+    }
+    const int Span = int(std::max_element(Votes.begin(), Votes.end()) - Votes.begin());
+    const int Base = int(std::max_element(Tones.begin(), Tones.end()) - Tones.begin());
+    if (Peers.size() < 2 || Votes[Span] < 12 || Tones[Base] < 6)
+        return {};
+
+    Pattern Rule;
+    Rule.transmission_ = Base;
+    Rule.canvas_ = Size;
+    Rule.area_ = QRect(0, Size.height() - Span, Span, Span);
+    Rule.reference_ = QImage(Span, Span, QImage::Format_RGB32);
+    int Known = 0;
+    for (int Y = 0; Y < Span; ++Y)
+    {
+        if (Stop.stop_requested())
+            return {};
+        auto *Row = reinterpret_cast<QRgb *>(Rule.reference_.scanLine(Y));
+        for (int X = 0; X < Span; ++X)
+        {
+            std::array<int, 7> Values{};
+            int N = 0;
+            for (const auto &Page : std::as_const(Peers))
+            {
+                const int D = Residual(Page.pixel(X, Rule.area_.top() + Y), Base);
+                if (D >= 0)
+                    Values[N++] = D;
+            }
+            // Use the densest agreeing group. Unobserved pixels remain masked.
+            int Best = 0, Mean = 0;
+            for (int I = 0; I < N; ++I)
+            {
+                int Count = 0, Sum = 0;
+                for (int J = 0; J < N; ++J)
+                    if (qAbs(Values[I] - Values[J]) <= 5)
+                    {
+                        ++Count;
+                        Sum += Values[J];
+                    }
+                if (Count > Best)
+                {
+                    Best = Count;
+                    Mean = (Sum + Count / 2) / Count;
+                }
+            }
+            const int Value = Best >= 2 ? Base + Mean : 0;
+            if (Value)
+                ++Known;
+            Row[X] = qRgb(Value, Value, Value);
+        }
+    }
+    if (Known * 100 < Span * Span * 60 || !Check(Samples.front(), Rule).safe_)
+        return {};
+    int Support = 0;
+    for (const auto &Peer : std::as_const(Peers))
+        if (Check(Peer, Rule).safe_ && ++Support >= 2)
+            return Rule;
+    return {};
+}
+
+Decision Check(const QImage &Image, const Pattern &Rule, QSize Original)
 {
     const auto Area = Rule.Map(Rule.area_, Image.size());
-    if (Rule.reference_.isNull() || !Image.rect().contains(Area) || Area.width() < 10 || Area.height() < 10 ||
-        Area.width() > Image.width() * .4 || Area.height() > Image.width() * .4 ||
+    if (Rule.reference_.isNull() || !Image.rect().contains(Area) || Area.width() < 10 ||
+        Area.height() < (Rule.ungas_ ? 7 : 10) || Area.width() > Image.width() * .4 || Area.height() > Image.width() * .4 ||
         qint64(Area.width()) * Area.height() > 1024 * 1024)
         return {false, QObject::tr("위치 또는 크기 불일치")};
     const auto Ref = Rule.reference_.scaled(Area.size(), Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+    if (Rule.ungas_)
+    {
+        if (LocateLetters(Image, Black, Original) || LocateLetters(Image, Pale, Original))
+            return {true, QObject::tr("ungas 글자 일치"), 100};
+        return {false, QObject::tr("ungas 글자 불일치")};
+    }
+    if (Rule.badge_)
+        return CheckBadge(Image, Area, Ref);
+    if (Rule.transmission_)
+        return CheckStamp(Image, Rule, Area, Ref);
     int Signals = 0, Matches = 0, Edges = 0, Unrelated = 0;
     bool Opaque = false;
     int Color = 0;
@@ -224,7 +737,7 @@ Decision Check(const QImage &Image, const Pattern &Rule)
     return {true, QObject::tr("여백의 반복 패턴 일치"), Score};
 }
 
-QImage Display(const QImage &Image, const Pattern &Rule, std::stop_token Stop)
+QImage Display(const QImage &Image, const Pattern &Rule, std::stop_token Stop, QSize Original)
 {
     const auto Area = Rule.Map(Rule.area_, Image.size());
     if (Stop.stop_requested() || Rule.strength_ <= 0 || !Image.rect().contains(Area) ||
@@ -238,6 +751,13 @@ QImage Display(const QImage &Image, const Pattern &Rule, std::stop_token Stop)
     auto Out = Image.convertToFormat(QImage::Format_ARGB32);
     if (Out.isNull())
         return Image;
+    if (Rule.ungas_)
+    {
+        for (const auto &Mark : {Black, Pale})
+            if (const auto Scale = LocateLetters(Image, Mark, Original))
+                RestoreLetters(Out, Mark, Scale, Protected, Rule.strength_);
+        return Out;
+    }
     for (int Y = 0; Y < Area.height(); ++Y)
     {
         if (Stop.stop_requested())
@@ -249,6 +769,33 @@ QImage Display(const QImage &Image, const Pattern &Rule, std::stop_token Stop)
                 continue;
             const auto Pixel = Row[X];
             const auto R = Fill ? 0u : Ref.pixel(X, Y);
+            if (!Fill && Rule.badge_)
+            {
+                // Only lift pixels consistent with the impression on paper.
+                // Dark strokes, midtones under the mark and color stay intact.
+                const int White = qGreen(R), G = qGreen(Pixel);
+                if (White < 90 || White > 249 || qAlpha(Pixel) != 255 || qAbs(G - White) > 16 ||
+                    Distance(Pixel, qRgb(G, G, G)) > 10)
+                    continue;
+                const int Clean = 255 - qMax(0, White - G);
+                auto Lift = [&](int Channel) { return Channel + qRound((Clean - Channel) * Rule.strength_ / 100.); };
+                Row[X] = qRgb(Lift(qRed(Pixel)), Lift(G), Lift(qBlue(Pixel)));
+                continue;
+            }
+            if (!Fill && Rule.transmission_)
+            {
+                const int Base = Rule.transmission_;
+                const int Offset = qRed(R) - Base;
+                if (Offset < 0 || qAlpha(Pixel) != 255 ||
+                    Distance(Pixel, qRgb(qGreen(Pixel), qGreen(Pixel), qGreen(Pixel))) > 8)
+                    continue;
+                const auto Undo = [&](int Value) {
+                    const int Clean = qBound(0, qRound((Value - Offset) * 255. / Base), 255);
+                    return Value + qRound((Clean - Value) * Rule.strength_ / 100.);
+                };
+                Row[X] = qRgb(Undo(qRed(Pixel)), Undo(qGreen(Pixel)), Undo(qBlue(Pixel)));
+                continue;
+            }
             if (!Fill && (ColoredFringe(R) || ColoredFringe(Pixel) || Ink(R) < 8 || Ink(R) > 128 || Ink(Pixel) > 155 ||
                           Distance(Pixel, R) > 28))
                 continue;
@@ -274,6 +821,9 @@ QJsonObject Pattern::Encode() const
             {"name", name_},
             {"allowed", allowed_},
             {"strength", strength_},
+            {"transmission", transmission_},
+            {"badge", badge_},
+            {"ungas", ungas_},
             {"area", Bounds(area_)},
             {"protect", Bounds(protect_)},
             {"canvas", Bounds(QRect(QPoint(), canvas_))},
@@ -291,6 +841,13 @@ Pattern Pattern::Decode(const QJsonObject &Data)
     P.name_ = Data["name"].toString();
     P.allowed_ = Data["allowed"].toBool();
     P.strength_ = Data["strength"].toInt();
+    P.badge_ = Data["badge"].toBool();
+    P.ungas_ = Data["ungas"].toBool();
+    P.transmission_ = Data["transmission"].toInt();
+    if (P.badge_ && (P.ungas_ || P.transmission_))
+        return {};
+    if (P.transmission_ && (P.transmission_ < 185 || P.transmission_ > 231))
+        return {};
     P.area_ = Restore(Data["area"]);
     P.protect_ = Restore(Data["protect"]);
     P.canvas_ = Restore(Data["canvas"]).size();

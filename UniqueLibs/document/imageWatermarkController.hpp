@@ -17,6 +17,8 @@ class ImageWatermarkController final : public QObject
   public:
     explicit ImageWatermarkController(ImageReadingView *View);
     void Reset();
+    int TabPolicy() const { return tabPolicy_; }
+    void RestoreTabPolicy(int Policy);
     void Process();
     void Run(const QString &Id);
     QMenu *Menu(QWidget *Parent, std::optional<QPoint> Point = {}, bool Context = false);
@@ -32,6 +34,7 @@ class ImageWatermarkController final : public QObject
     struct State
     {
         QHash<int, Pattern> applied_;
+        QHash<int, Pattern> chapterRules_; // Explicit session scope, also checked when a page is opened later.
         QSet<int> automatic_;
         QSet<QString> excluded_;
         QJsonObject assigned_;
@@ -66,6 +69,9 @@ class ImageWatermarkController final : public QObject
     State state_;
     std::optional<State> undo_;
     bool initialized_ = false, private_ = false, busy_ = false, compare_ = false, storeOk_ = true;
+    int defaultStrength_ = 90;
+    QCache<int, Pattern> stamps_{4};
+    int tabPolicy_ = -1; // Only explicit per-tab choices follow sibling volumes.
     int policy_ = 0, preferred_ = -1, draftPage_ = -1;
     quint64 serial_ = 0;
     QPointer<QDialog> dialog_;

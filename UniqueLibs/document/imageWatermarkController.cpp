@@ -61,11 +61,12 @@ struct Result
     watermark::Pattern rule_;
     QString reason_;
     QImage display_;
-    bool automatic_ = false;
+    bool automatic_ = false, verified_ = false;
 };
 QStringList Policies()
 {
-    return {QObject::tr("수동"), QObject::tr("자동 찾기"), QObject::tr("자동 보정 · 허용 프로필만")};
+    return {QObject::tr("수동"), QObject::tr("자동 찾기"), QObject::tr("자동 보정 · 허용 프로필만"),
+            QObject::tr("자동 보정 · 반복 로고 포함")};
 }
 }
 
@@ -96,6 +97,7 @@ void ImageWatermarkController::Reset()
     initialized_ = compare_ = false;
     storeOk_ = true;
     policy_ = 0;
+    tabPolicy_ = -1;
     store_ = {};
     profiles_.clear();
     proposals_.clear();
@@ -103,8 +105,21 @@ void ImageWatermarkController::Reset()
     checked_.clear();
     sampleCount_.clear();
     patches_.clear();
+    stamps_.clear();
     undo_.reset();
     message_.clear();
+}
+
+void ImageWatermarkController::RestoreTabPolicy(int Policy)
+{
+    if (Policy < 0 || Policy >= Policies().size() || isPrivate() || !storeOk_)
+        return;
+    tabPolicy_ = Policy;
+    if (initialized_ && policy_ != Policy)
+    {
+        policy_ = Policy;
+        refresh();
+    }
 }
 
 int ImageWatermarkController::chapter(int Page) const
@@ -144,7 +159,10 @@ void ImageWatermarkController::initialize()
     if (private_)
         return;
     AppSettings Settings;
-    policy_ = qBound(0, Settings.value("imageView/watermark/policy").toInt(), 2);
+    policy_ = tabPolicy_ >= 0 ? tabPolicy_ : Settings.value("imageView/watermark/policy").toInt();
+    if (policy_ < 0 || policy_ >= Policies().size())
+        policy_ = 0;
+    defaultStrength_ = qBound(0, Settings.value("imageView/watermark/defaultStrength").toInt(), 100);
     path_ = QFileInfo(Settings.fileName()).absoluteDir().filePath("comic-watermarks-v1.json");
     bookId_ = Digest(view_->book_->path_ + "\n" + view_->book_->revision_);
     storeOk_ = watermark::Read(path_, store_);
@@ -248,6 +266,7 @@ void ImageWatermarkController::refresh()
     stop_.request_stop();
     stop_ = std::stop_source();
     patches_.clear();
+    stamps_.clear();
     checked_.clear();
     sampleCount_.clear();
     reasons_.clear();
@@ -261,7 +280,8 @@ void ImageWatermarkController::Process()
         return;
     initialize();
     if (busy_ || compare_ ||
-        (draftPage_ < 0 && (state_.blocked_ || state_.paused_ || (!policy_ && state_.applied_.isEmpty()))))
+        (draftPage_ < 0 &&
+         (state_.blocked_ || state_.paused_ || (!policy_ && state_.applied_.isEmpty() && state_.chapterRules_.isEmpty()))))
         return;
 
     // Only decoded pages participate. Never seek the archive, show a password prompt or wait for SMB.
@@ -293,10 +313,14 @@ void ImageWatermarkController::Process()
         if (!Preview && (state_.paused_ || state_.blocked_ || draftPage_ >= 0))
             continue;
         const bool Fixed = Preview || (state_.applied_.contains(Page) && !state_.automatic_.contains(Page));
-        if (!Fixed && !policy_)
-            continue;
         const int First = chapter(Page);
-        if (checked_.value(Page) == Key && !state_.applied_.contains(Page) && !Fixed && sampleCount_.value(Page) >= 4)
+        const Pattern Scoped = Page == First ? Pattern{} : state_.chapterRules_.value(First);
+        const bool Scan = policy_ != 0;
+        if (!Fixed && !Scan && Scoped.reference_.isNull())
+            continue;
+        const int SampleLimit = (policy_ == 1 || policy_ == 3) ? 8 : 4;
+        if (checked_.value(Page) == Key && !state_.applied_.contains(Page) && !Fixed &&
+            sampleCount_.value(Page) >= SampleLimit)
             continue;
         if (Image.sizeInBytes() > 96 * 1024 * 1024 || qint64(Image.width()) * Image.height() > 24000000 ||
             view_->pageWarnings_.contains(Page))
@@ -304,10 +328,13 @@ void ImageWatermarkController::Process()
             reasons_[Page] = tr("손상 또는 크기 제한");
             continue;
         }
+        const auto Original = Data->SourceSize();
+        watermark::SourceSizes Sizes{{Key, Original}};
+        QList<int> SamplePages{Page};
         QList<QImage> Samples{Image};
         if (!Fixed)
         {
-            for (int Delta = 1; Delta <= 8 && Samples.size() < 4; ++Delta)
+            for (int Delta = 1; Scan && Delta <= 8 && Samples.size() < SampleLimit; ++Delta)
                 for (int Other : {Page + Delta, Page - Delta})
                 {
                     if (Other < First || Other >= view_->book_->pages_.size() || chapter(Other) != First ||
@@ -315,24 +342,57 @@ void ImageWatermarkController::Process()
                         continue;
                     const auto *Neighbor = view_->pageSource(Other);
                     if (Neighbor && !Neighbor->image_.isNull())
+                    {
+                        SamplePages << Other;
                         Samples << Neighbor->image_;
-                    if (Samples.size() >= 4)
+                        Sizes.insert(Neighbor->image_.cacheKey(), Neighbor->SourceSize());
+                    }
+                    if (Samples.size() >= SampleLimit)
                         break;
                 }
             if (checked_.value(Page) == Key && !state_.automatic_.contains(Page) &&
                 sampleCount_.value(Page) >= Samples.size())
                 continue;
         }
+        // Mixing original and downsampled lettering leaves outline fragments.
+        // Refine at most four small candidates using bytes already held by the
+        // reader. Never fetch another page to satisfy watermark detection.
+        if (policy_ == 3 && Samples.size() >= 3 && watermark::HasBadgeBands(Image))
+        {
+            QList<int> Candidates{Page};
+            for (int I = 1; I < Samples.size() && Candidates.size() < 4; ++I)
+                if (watermark::HasBadgeBands(Samples[I]))
+                    Candidates << SamplePages[I];
+            if (Candidates.size() >= 3)
+            {
+                bool Refining = false;
+                for (const int Index : std::as_const(Candidates))
+                {
+                    const auto *Source = view_->pageSource(Index);
+                    if (!Source || !Source->originalSize_.isValid() || Source->bytes_.isEmpty() ||
+                        view_->pageErrors_.contains(Index) ||
+                        qint64(Source->originalSize_.width()) * Source->originalSize_.height() > 2 * 1024 * 1024)
+                        continue;
+                    view_->requestSource(Index, true);
+                    Refining |= view_->sourceStops_.contains(Index);
+                }
+                if (Refining)
+                    return;
+            }
+        }
         const auto Profiles = profiles_;
         const auto Rule = Preview ? draft_ : state_.applied_.value(Page);
         const auto Serial = serial_;
         const int ActivePage = view_->index_;
         const auto Token = stop_.get_token();
-        const bool Allow = policy_ == 2 && Page != First;
+        const bool Allow = policy_ >= 2 && Page != First;
+        const bool Repeated = policy_ == 3;
+        const int Strength = defaultStrength_;
+        const Pattern Previous = stamps_.contains(First) ? *stamps_.object(First) : Pattern{};
         auto *Watcher = new QFutureWatcher<Result>(this);
         busy_ = true;
         connect(Watcher, &QFutureWatcher<Result>::finished, this,
-                [this, Watcher, Page, Key, ActivePage, Serial, Fixed, Count = Samples.size()] {
+                [this, Watcher, Page, Key, ActivePage, Serial, First, Fixed, Count = Samples.size()] {
                     Watcher->deleteLater();
                     busy_ = false;
                     if (Serial != serial_ || isPrivate() != private_ || !view_->book_ || view_->suspended_ ||
@@ -351,6 +411,8 @@ void ImageWatermarkController::Process()
                         if (state_.automatic_.remove(Page))
                             state_.applied_.remove(Page);
                         proposals_.remove(Page);
+                        if (Output.verified_ && Output.rule_.id_.isEmpty())
+                            stamps_.insert(First, new Pattern(Output.rule_));
                         if (Output.rule_.area_.isValid())
                         {
                             if (proposals_.size() >= 24)
@@ -376,16 +438,35 @@ void ImageWatermarkController::Process()
             Result Out;
             if (Fixed)
             {
-                Out.display_ = watermark::Display(Image, Rule, Token);
+                Out.display_ = watermark::Display(Image, Rule, Token, Original);
                 Out.reason_ = QObject::tr("직접 지정");
                 return Out;
+            }
+            // A user-approved chapter rule applies independently of discovery mode.
+            // Check the actual decoded pixels on first display, including after cache eviction.
+            if (!Scoped.reference_.isNull())
+            {
+                const auto Decision = watermark::Check(Image, Scoped, Original);
+                if (Decision.safe_)
+                {
+                    Out.rule_ = Scoped;
+                    Out.reason_ = QObject::tr("이번 화에 지정한 패턴 일치");
+                    Out.automatic_ = true;
+                    Out.display_ = watermark::Display(Image, Scoped, Token, Original);
+                    return Out;
+                }
+                if (!Scan)
+                {
+                    Out.reason_ = Decision.reason_;
+                    return Out;
+                }
             }
             int Matches = 0;
             for (const auto &Profile : Profiles)
             {
                 if (Token.stop_requested())
                     return Result{};
-                const auto Decision = watermark::Check(Image, Profile);
+                const auto Decision = watermark::Check(Image, Profile, Original);
                 if (Decision.score_ < 85)
                     continue;
                 ++Matches;
@@ -398,7 +479,7 @@ void ImageWatermarkController::Process()
                 {
                     int Confirmed = 0;
                     for (const auto &Sample : Samples)
-                        if (watermark::Check(Sample, Profile).score_ >= 97)
+                        if (watermark::Check(Sample, Profile, Sizes.value(Sample.cacheKey())).score_ >= 97)
                             ++Confirmed;
                     if (Confirmed < 3)
                     {
@@ -409,8 +490,37 @@ void ImageWatermarkController::Process()
             }
             if (!Matches)
             {
-                Out.rule_ = watermark::Discover(Samples, Token);
-                Out.reason_ = Out.rule_.area_.isValid() ? QObject::tr("미등록 후보 · 직접 확인") : QObject::tr("일치 없음");
+                Out.rule_ = watermark::LearnLettering(Samples, Sizes);
+                if (Out.rule_.ungas_)
+                {
+                    Out.rule_.strength_ = Strength;
+                    Out.automatic_ = Allow && Repeated && Strength > 0;
+                    Out.reason_ = Out.automatic_ ? QObject::tr("ungas · 일치한 글자 보정")
+                                                 : QObject::tr("ungas · 반복 로고 포함 모드에서 자동 보정");
+                }
+                else
+                {
+                    if (Samples.size() >= 3 && (Previous.transmission_ || Previous.badge_) &&
+                        watermark::Check(Image, Previous).safe_)
+                        Out.rule_ = Previous;
+                    else
+                        Out.rule_ = watermark::LearnStamp(Samples, Token);
+                    if (Out.rule_.transmission_ || Out.rule_.badge_)
+                    {
+                        Out.verified_ = true;
+                        Out.rule_.strength_ = Strength;
+                        Out.automatic_ = Allow && Repeated && Strength > 0;
+                        Out.reason_ = Out.automatic_ ? (Out.rule_.badge_ ? QObject::tr("오른쪽 아래 원형 로고 · 문구 보정")
+                                                                         : QObject::tr("반복 반투명 로고 · 원화 명암 복원"))
+                                                     : QObject::tr("반복 로고 확인 · 자동 보정에서 반복 로고 포함 선택");
+                    }
+                    else
+                    {
+                        Out.rule_ = watermark::Discover(Samples, Token);
+                        Out.reason_ =
+                            Out.rule_.area_.isValid() ? QObject::tr("미등록 후보 · 직접 확인") : QObject::tr("일치 없음");
+                    }
+                }
             }
             if (Samples.size() < 3)
                 Out.reason_ = QObject::tr("표본 부족 · 3장 필요");
@@ -422,7 +532,7 @@ void ImageWatermarkController::Process()
             else if (Page == First)
                 Out.reason_ += QObject::tr(" · 첫 장 보호");
             if (Out.automatic_)
-                Out.display_ = watermark::Display(Image, Out.rule_, Token);
+                Out.display_ = watermark::Display(Image, Out.rule_, Token, Original);
             return Out;
         }));
         return;
@@ -435,6 +545,15 @@ QString ImageWatermarkController::Label() const
         return tr("워터마크 · 중지");
     if (draftPage_ >= 0)
         return tr("워터마크 · 비교");
+    if (view_->book_ && view_->groupCount(view_->index_) == 2)
+    {
+        const int First = view_->index_;
+        const int Count = int(Version(First) != 0) + int(Version(First + 1) != 0);
+        if (Count)
+            return tr("워터마크 · 적용 %1/2").arg(Count);
+        if (proposals_.contains(First + 1))
+            return tr("워터마크 · 확인");
+    }
     if (Version(view_->index_))
         return tr("워터마크 · 적용");
     if (proposals_.contains(view_->index_))
@@ -443,6 +562,17 @@ QString ImageWatermarkController::Label() const
 }
 QString ImageWatermarkController::Status(bool Detail) const
 {
+    if (Detail && view_->book_ && view_->groupCount(view_->index_) == 2)
+    {
+        const int Left = view_->index_ + int(view_->rtl_), Right = view_->index_ + int(!view_->rtl_);
+        const auto Describe = [this](int Page) {
+            if (excluded(Page))
+                return tr("제외");
+            const auto Result = Version(Page) ? tr("적용") : tr("원본");
+            return reasons_.contains(Page) ? Result + " · " + reasons_.value(Page) : Result;
+        };
+        return Status(false) + tr(" · 왼쪽 %1 | 오른쪽 %2").arg(Describe(Left), Describe(Right));
+    }
     if (Detail && reasons_.contains(view_->index_))
         return Status(false) + " · " + reasons_.value(view_->index_);
     if (dialog_)
@@ -596,14 +726,16 @@ void ImageWatermarkController::populate(QMenu *Menu, const Target &Item)
     Menu->addSeparator();
     auto *Options = Menu->addMenu(tr("이 탭 자동 모드 · %1").arg(Policies().value(policy_)));
     Options->setEnabled(!private_ && storeOk_ && !dialog_);
-    for (int I = 0; I < 3; ++I)
+    for (int I = 0; I < Policies().size(); ++I)
     {
         auto *Action = Options->addAction(Policies()[I]);
         Action->setCheckable(true);
+        Action->setObjectName("watermark.policy." + QString::number(I));
         Action->setChecked(I == policy_);
         connect(Action, &QAction::triggered, this, [this, I, Generation] {
             if (view_->bookGeneration_ != Generation || private_ || isPrivate() || dialog_)
                 return;
+            tabPolicy_ = I;
             policy_ = I;
             for (int Page : std::as_const(state_.automatic_))
                 state_.applied_.remove(Page);
@@ -663,7 +795,8 @@ void ImageWatermarkController::manage()
     Panel->setWindowTitle(tr("워터마크 프로필 관리"));
     auto *Layout = new QVBoxLayout(Panel);
     auto *List = new QListWidget(Panel);
-    Layout->addWidget(new QLabel(tr("체크한 패턴만 자동 보정에 사용합니다. 이름은 두 번 클릭해 변경하세요.")));
+    Layout->addWidget(
+        new QLabel(tr("체크한 프로필만 자동 보정에 사용합니다. 반복 로고 탐색은 이 탭 자동 모드에서 설정하세요.")));
     Layout->addWidget(List);
     for (int I = 0; I < profiles_.size(); ++I)
     {
@@ -705,6 +838,11 @@ void ImageWatermarkController::manage()
             state_.assigned_ = Previous;
             return;
         }
+        for (auto It = state_.chapterRules_.begin(); It != state_.chapterRules_.end();)
+            if (!It->id_.isEmpty() && !Ids.contains(It->id_))
+                It = state_.chapterRules_.erase(It);
+            else
+                ++It;
         for (auto It = state_.applied_.begin(); It != state_.applied_.end();)
             if (state_.automatic_.contains(It.key()) || (!It->id_.isEmpty() && !Ids.contains(It->id_)))
                 It = state_.applied_.erase(It);
@@ -891,7 +1029,8 @@ void ImageWatermarkController::review(const Target &Item, bool Direct)
     AppSettings Settings;
     Strength->setValue(Settings.value("imageView/watermark/defaultStrength").toInt());
     Form->addRow(tr("강도"), Strength);
-    auto *Scope = new QCheckBox(tr("이번 화에서 확인된 장도 적용"));
+    auto *Scope = new QCheckBox(tr("이번 화에서 확인된 장도 적용 (나중에 여는 장 포함)"));
+    Scope->setObjectName("watermarkScope");
     Scope->setChecked(Settings.value("imageView/watermark/defaultScope").toInt() == 1);
     Form->addRow(Scope);
     auto *Count = new QLabel;
@@ -949,6 +1088,7 @@ void ImageWatermarkController::review(const Target &Item, bool Direct)
     });
 
     // Freeze the decoded sample set while the user is editing. No archive reads on slider changes.
+    watermark::SourceSizes Sizes{{Original.cacheKey(), Canvas}};
     QMap<int, QImage> Samples;
     Samples.insert(Page, Original);
     const int First = chapter(Page);
@@ -966,7 +1106,10 @@ void ImageWatermarkController::review(const Target &Item, bool Direct)
                 continue;
             const auto *Neighbor = view_->pageSource(Other);
             if (Neighbor && !Neighbor->image_.isNull() && Neighbor->image_.sizeInBytes() <= 96 * 1024 * 1024)
+            {
                 Samples.insert(Other, Neighbor->image_);
+                Sizes.insert(Neighbor->image_.cacheKey(), Neighbor->SourceSize());
+            }
         }
 
     auto *Delay = new QTimer(Panel);
@@ -1074,13 +1217,14 @@ void ImageWatermarkController::review(const Target &Item, bool Direct)
                                       .arg(Safe.size())
                                       .arg(Samples.size() - 1 - Safe.size())
                                       .arg(End - First - Samples.size()));
-            Apply->setText(tr("%1장 적용").arg(Matches->size()));
+            Apply->setText(Multiple ? tr("이번 화 적용 · 현재 %1장 일치").arg(Matches->size()) : tr("1장 적용"));
             Apply->setEnabled(true);
         });
-        Watcher->setFuture(QtConcurrent::run([Samples, Page, Rule, First, Token] {
+        Watcher->setFuture(QtConcurrent::run([Samples, Sizes, Page, Rule, First, Token] {
             QList<int> Safe;
             for (auto It = Samples.cbegin(); It != Samples.cend() && !Token.stop_requested(); ++It)
-                if (It.key() != Page && It.key() != First && watermark::Check(It.value(), Rule).safe_)
+                if (It.key() != Page && It.key() != First &&
+                    watermark::Check(It.value(), Rule, Sizes.value(It.value().cacheKey())).safe_)
                     Safe.append(It.key());
             return Safe;
         }));
@@ -1101,6 +1245,9 @@ void ImageWatermarkController::review(const Target &Item, bool Direct)
         }
         undo_ = state_;
         state_.blocked_ = state_.paused_ = false;
+        const bool Multiple = Scope->isChecked() && !Rule.reference_.isNull();
+        if (Multiple)
+            state_.chapterRules_.insert(First, Rule);
         for (int Index : std::as_const(*Matches))
         {
             if (excluded(Index))
@@ -1110,7 +1257,10 @@ void ImageWatermarkController::review(const Target &Item, bool Direct)
             else
                 state_.assigned_.remove(identity(Index));
             state_.applied_[Index] = Rule;
-            state_.automatic_.remove(Index);
+            if (Index == Page)
+                state_.automatic_.remove(Index);
+            else
+                state_.automatic_.insert(Index);
         }
         const bool Saved = (!Persist && !undo_->blocked_ && undo_->assigned_ == state_.assigned_) || save();
         if (!Saved && Persist)
@@ -1120,12 +1270,15 @@ void ImageWatermarkController::review(const Target &Item, bool Direct)
         }
         Panel->accept();
         if (Saved)
-            notify(tr("%1장에 적용했습니다 · 워터마크 메뉴에서 실행 취소").arg(Matches->size()));
+            notify(Multiple ? tr("이번 화에 적용했습니다. 나중에 여는 장도 일치하면 보정합니다.")
+                            : tr("1장에 적용했습니다 · 워터마크 메뉴에서 실행 취소"));
     });
 
     const bool Existing = state_.applied_.contains(Page);
     const auto SetCandidate = [=](Pattern Rule) {
         *Candidate = Rule;
+        if (Rule.ungas_)
+            Method->setItemText(0, tr("ungas · 양쪽에서 일치하는 글자만"));
         const auto Area = Rule.Map(Rule.area_, Canvas);
         if (Item.crop_.contains(Area))
         {
@@ -1158,10 +1311,14 @@ void ImageWatermarkController::review(const Target &Item, bool Direct)
         if (dialog_ == Panel && valid(Item) && !Token.stop_requested() && !Preview->selecting_)
             SetCandidate(Watcher->result());
     });
-    Watcher->setFuture(QtConcurrent::run([Samples, Token, Page] {
+    Watcher->setFuture(QtConcurrent::run([Samples, Sizes, Token, Page] {
         auto Images = Samples.values();
         Images.move(Samples.keys().indexOf(Page), 0);
-        return watermark::Discover(Images, Token);
+        auto Text = watermark::LearnLettering(Images, Sizes);
+        if (Text.ungas_)
+            return Text;
+        auto Stamp = watermark::LearnStamp(Images, Token);
+        return (Stamp.transmission_ || Stamp.badge_) ? Stamp : watermark::Discover(Images, Token);
     }));
 }
 }

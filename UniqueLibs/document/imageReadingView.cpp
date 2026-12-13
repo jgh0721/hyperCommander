@@ -372,7 +372,9 @@ void ImageReadingView::expandSubpages()
         int Index=0;for(int I=0;I<Result.Value()->pages_.size();++I)if(Result.Value()->pages_[I].name_==Name){Index=I;break;}
         // Replace the immutable catalog; outstanding readers retain the old one.
         Result.Value()->readingAnalysis_=book_->readingAnalysis_;
+        const int TabPolicy = watermarks_->TabPolicy();
         Cancel();book_=std::move(Result.Value());index_=Index;currentSource_=Page;
+        watermarks_->RestoreTabPolicy(TabPolicy);
         sources_.clear();tiles_.clear();pageErrors_.clear();pageWarnings_.clear();
         knownSizes_.clear(); contentVersions_.clear(); previousGroups_.clear();
         presentedTiles_.clear(); presentedPage_ = presentedLastPage_ = -1;
@@ -871,7 +873,12 @@ void ImageReadingView::request(const Placement &P, const QRect &Tile)
             QRectF(Crop.x() * ScaleX, Crop.y() * ScaleY, Crop.width() * ScaleX, Crop.height() * ScaleY)
                 .toAlignedRect().intersected(Source.rect());
         const int Fit = mode_ == Webtoon ? webtoonFit_ : fit_;
-        if ((zoom_ > 1 || Fit == 0) &&
+        // A hidden reader can start a spread using the initial, much smaller
+        // viewport. Refine small comic pages from the captured bytes so both
+        // sides have enough detail for fine lettering after the window opens.
+        const bool SmallComic = mode_ == Comic && !Page->bytes_.isEmpty() &&
+            qint64(Page->originalSize_.width()) * Page->originalSize_.height() <= 2 * 1024 * 1024;
+        if ((zoom_ > 1 || Fit == 0 || SmallComic) &&
             (Output.width() > PreviewCrop.width() + 1 || Output.height() > PreviewCrop.height() + 1)) {
             requestSource(P.page_, true);
             return;
@@ -1402,7 +1409,9 @@ void ImageReadingView::openVolumePath(const QString &Path)
                     return;
                 }
                 const auto Moves = std::exchange(pendingMoves_, {});
+                const int TabPolicy = watermarks_->TabPolicy();
                 Load(Result.Value());
+                watermarks_->RestoreTabPolicy(TabPolicy);
                 GoTo(0);
                 emit VolumeChanged(Path);
                 for (const auto& MoveKey : Moves) Move(MoveKey.first, MoveKey.second);

@@ -2732,13 +2732,16 @@ private slots:
         auto *Strength = Dialog.findChild<QSpinBox *>(Prefix + "defaultStrength");
         auto *Show = Dialog.findChild<QCheckBox *>(Prefix + "showTool");
         QVERIFY(Mode && Scope && Strength && Show);
-        Mode->setCurrentIndex(2);
-        Scope->setCurrentIndex(1);
+        QCOMPARE(Mode->currentData().toInt(), 1);
+        QCOMPARE(Scope->currentData().toInt(), 1);
+        QCOMPARE(Mode->count(), 4);
+        Mode->setCurrentIndex(3);
+        Scope->setCurrentIndex(0);
         Strength->setValue(10);
         Show->setChecked(false);
         Dialog.findChild<QPushButton *>("settingsDefaults")->click();
-        QCOMPARE(Mode->currentData().toInt(), 0);
-        QCOMPARE(Scope->currentData().toInt(), 0);
+        QCOMPARE(Mode->currentData().toInt(), 1);
+        QCOMPARE(Scope->currentData().toInt(), 1);
         QCOMPARE(Strength->value(), 90);
         QVERIFY(Show->isChecked());
         for (const auto *Id : {"Toggle", "Review", "Exclude", "Undo"})

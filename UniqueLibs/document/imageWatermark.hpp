@@ -1,5 +1,6 @@
 ﻿#pragma once
 
+#include <QHash>
 #include <QImage>
 #include <QJsonObject>
 #include <QSet>
@@ -14,7 +15,10 @@ struct Pattern
     QSize canvas_;
     QImage reference_;
     int strength_ = 90;
+    int transmission_ = 0; // White minus black in a constant-opacity overlay, 0 for ordinary templates.
     bool allowed_ = false;
+    bool ungas_ = false;
+    bool badge_ = false;
     QRect Map(const QRect &Rect, QSize Size) const;
     QJsonObject Encode() const;
     static Pattern Decode(const QJsonObject &Data);
@@ -38,9 +42,13 @@ struct Decision
 
 QPoint SourcePoint(QRectF Placement, QRect Crop, QPointF Point);
 Pattern Sample(const QImage &Image, QRect Area);
+using SourceSizes = QHash<qint64, QSize>;
+Pattern LearnLettering(const QList<QImage> &Samples, const SourceSizes &Sizes = {});
+bool HasBadgeBands(const QImage &Image);
+Pattern LearnStamp(const QList<QImage> &Samples, std::stop_token Stop = {});
 Pattern Discover(const QList<QImage> &Samples, std::stop_token Stop = {});
-Decision Check(const QImage &Image, const Pattern &Rule);
-QImage Display(const QImage &Image, const Pattern &Rule, std::stop_token Stop = {});
+Decision Check(const QImage &Image, const Pattern &Rule, QSize Original = {});
+QImage Display(const QImage &Image, const Pattern &Rule, std::stop_token Stop = {}, QSize Original = {});
 
 // Compare the revision under the file lock so that another reader's exclusions cannot be lost.
 bool Read(const QString &Path, QJsonObject &Data);
