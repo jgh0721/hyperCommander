@@ -705,6 +705,19 @@ DocumentSettingsDialog::DocumentSettingsDialog(QString Path, const QList<QAction
     auto* ComicCard = Card(ImagePage, tr("코믹"));
     Check(ComicCard, "documentViews/imageView/comic/coverAlone", tr("표지 단독"));
     Note(ComicCard, tr("코믹 보기에서 첫 쪽을 단독으로 표시합니다. 읽기 설정 메뉴에서 바꾼 값도 함께 저장됩니다."));
+    auto *MarkCard=Card(ImagePage,tr("워터마크 보정"));
+    const QString MarkKey="documentViews/imageView/watermark/";
+    Combo(MarkCard,MarkKey+"policy",tr("새 책을 열 때"),{tr("수동"),tr("자동 찾기"),tr("자동 보정 · 허용 프로필만")},{0,1,2});
+    Combo(MarkCard,MarkKey+"defaultScope",tr("기본 범위"),{tr("현재 한 장"),tr("이번 화에서 확인된 장")},{0,1});
+    auto *Strength=new QSpinBox(this);
+    Strength->setRange(0,100);
+    Strength->setSuffix("%");
+    Strength->setObjectName(MarkKey+"defaultStrength");
+    Strength->setProperty("defaultValue",hc::defaults::edit::SettingValue(Strength->objectName()));
+    controls_[Strength->objectName()]=Strength;
+    MarkCard->addRow(tr("기본 강도"),Strength);
+    Check(MarkCard,MarkKey+"showTool",tr("읽기 도구 모음에 표시"));
+    Note(MarkCard,tr("원본은 변경하지 않습니다. 자동 찾기는 후보만 표시하며, 시크릿 읽기에서는 수동 보정만 가능합니다."));
     ImagePage->addStretch();
     // 탐색기 · 워크스페이스(설계 8.2). 표시 설정은 탐색기 ‘더 보기’ 메뉴에서 바꾼 값과 같은 키다.
     auto* ExplorerPage = Page(tr("탐색기 · 워크스페이스"), tr("탐색기 도구 창의 표시와 폴더를 워크스페이스로 열 때의 동작을 정합니다."));
@@ -1019,7 +1032,16 @@ DocumentSettingsDialog::DocumentSettingsDialog(QString Path, const QList<QAction
             }
             return;
         }
-        if(List->currentRow()==7){qobject_cast<QCheckBox*>(controls_["documentViews/imageView/comic/coverAlone"])->setChecked(hc::defaults::edit::ViewValue("imageView/comic/coverAlone").toBool());return;}
+        if (List->currentRow()==7) {
+            for (auto It=controls_.cbegin(); It!=controls_.cend(); ++It) {
+                if (!It.key().startsWith("documentViews/imageView/")) continue;
+                const auto Value=hc::defaults::edit::SettingValue(It.key());
+                if (auto *CheckBox=qobject_cast<QCheckBox*>(It.value())) CheckBox->setChecked(Value.toBool());
+                if (auto *ListBox=qobject_cast<QComboBox*>(It.value())) ListBox->setCurrentIndex(ListBox->findData(Value));
+                if (auto *Number=qobject_cast<QSpinBox*>(It.value())) Number->setValue(Value.toInt());
+            }
+            return;
+        }
         // reStructuredText: 이 페이지의 값만 기본값으로. 프로젝트별 Python 지정과 추가 패키지 · 창 배치는 남긴다.
         if(List->currentRow()==6){
             for(auto I=controls_.begin();I!=controls_.end();++I)if(I.key().startsWith("documentViews/rst/")){

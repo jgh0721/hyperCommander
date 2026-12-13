@@ -1,0 +1,83 @@
+﻿#pragma once
+
+#include "imageWatermark.hpp"
+#include <QCache>
+#include <QPointer>
+#include <optional>
+
+class QDialog;
+class QMenu;
+class QWidget;
+
+namespace hc::document
+{
+class ImageReadingView;
+class ImageWatermarkController final : public QObject
+{
+  public:
+    explicit ImageWatermarkController(ImageReadingView *View);
+    void Reset();
+    void Process();
+    void Run(const QString &Id);
+    QMenu *Menu(QWidget *Parent, std::optional<QPoint> Point = {}, bool Context = false);
+    QString Label() const;
+    QString Status(bool Detail = false) const;
+    bool Reviewing() const { return draftPage_ >= 0; }
+    QImage Source(int Page, const QImage &Original) const;
+    qint64 Version(int Page) const;
+
+  private:
+    using Pattern = watermark::Pattern;
+    using Target = watermark::Target;
+    struct State
+    {
+        QHash<int, Pattern> applied_;
+        QSet<int> automatic_;
+        QSet<QString> excluded_;
+        QJsonObject assigned_;
+        bool blocked_ = false, paused_ = false;
+    };
+    struct Patch
+    {
+        qint64 source_;
+        QImage image_;
+    };
+    void initialize();
+    bool save();
+    bool isPrivate() const;
+    int chapter(int Page) const;
+    QString identity(int Page) const;
+    QString chapterKey(int Page) const;
+    bool excluded(int Page) const;
+    Target target(std::optional<QPoint> Point = {}) const;
+    bool valid(const Target &Item) const;
+    void refresh();
+    void toggle(const Target &Item);
+    void exclude(int Page, bool Chapter);
+    void undo();
+    void review(const Target &Item, bool Direct);
+    void populate(QMenu *Menu, const Target &Item);
+    void report();
+    void manage();
+    void notify(const QString &Text);
+    bool eventFilter(QObject *Object, QEvent *Event) override;
+
+    ImageReadingView *view_;
+    State state_;
+    std::optional<State> undo_;
+    bool initialized_ = false, private_ = false, busy_ = false, compare_ = false, storeOk_ = true;
+    int policy_ = 0, preferred_ = -1, draftPage_ = -1;
+    quint64 serial_ = 0;
+    QPointer<QDialog> dialog_;
+    Pattern draft_;
+    QJsonObject store_;
+    QString path_, bookId_, message_;
+    QList<Pattern> profiles_;
+    QHash<int, Pattern> proposals_;
+    QHash<int, QString> reasons_;
+    QHash<int, qint64> checked_;
+    QHash<int, int> sampleCount_;
+    mutable QCache<int, Patch> patches_{128 * 1024};
+    std::stop_source stop_;
+};
+}

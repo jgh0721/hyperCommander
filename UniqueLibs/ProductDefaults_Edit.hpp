@@ -171,6 +171,10 @@ namespace hc::defaults::edit
             {"image.goToPage", QObject::tr("쪽 · 이미지로 이동"), "Ctrl+G", "image.comic"},
             {"image.bookmarkSave", QObject::tr("책갈피 저장"), "Ctrl+D", "image.comic"},
             {"image.bookmarkOpen", QObject::tr("책갈피로 이동"), "", "image.comic"},
+            {"image.watermarkToggle", QObject::tr("워터마크 찾기 · 보정 전환"), "", "image.comic"},
+            {"image.watermarkReview", QObject::tr("워터마크 보정 검토"), "", "image.comic"},
+            {"image.watermarkExclude", QObject::tr("워터마크 현재 장 제외 · 다시 포함"), "", "image.comic"},
+            {"image.watermarkUndo", QObject::tr("워터마크 최근 변경 실행 취소"), "", "image.comic"},
             // Zoom follows the active view (text, PDF, image, Markdown preview, EPUB reading text size).
             // Zoom keys belong to the views that zoom; in text the editor keeps its own zoom keys (reserved).
             {"pdf.zoomIn", QObject::tr("PDF 확대"), "Ctrl++", "pdf"},
@@ -307,6 +311,8 @@ namespace hc::defaults::edit
             {"rst/build/lastBuilder", "html"}, {"rst/build/openWhenDone", true},
             {"epubEditor/javaPath", ""}, {"epubEditor/epubcheckJar", ""},
             {"epubEditor/requireEpubCheck", false},
+            {"imageView/watermark/policy", 0}, {"imageView/watermark/defaultScope", 0},
+            {"imageView/watermark/defaultStrength", 90}, {"imageView/watermark/showTool", true},
             {"imageView/comic/coverAlone", false}, {"imageView/fullscreenRemember", true},
             {"imageView/fullscreenPinTop", false}, {"imageView/fullscreenPinBottom", false},
             {"imageView/fullscreenHideCursor", true}, {"imageView/normalMaximized", false},

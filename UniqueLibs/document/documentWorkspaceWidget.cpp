@@ -1175,7 +1175,11 @@ namespace hc::document
         if (externalWatcher_) externalWatcher_->reloadSettings();
         if (!Chrome.isEmpty() && !ApplyChromeSettings(Chrome)) ShowShellError(tr("문서 표시 설정이 올바르지 않습니다."));
         const bool Cover = Views["imageView"].toObject()["comic"].toObject()["coverAlone"].toBool(hc::defaults::edit::ViewValue("imageView/comic/coverAlone").toBool());
-        for(auto* Reader:findChildren<ImageReadingView*>())if(Reader->State()["cover"].toBool()!=Cover)Reader->SetCover(Cover);
+        const bool ShowWatermark=Views["imageView"].toObject()["watermark"].toObject()["showTool"].toBool(true);
+        for (auto *Reader : findChildren<ImageReadingView*>()) {
+            if (Reader->State()["cover"].toBool()!=Cover) Reader->SetCover(Cover);
+            Reader->SetWatermarkToolVisible(ShowWatermark);
+        }
         for (auto* View : findChildren<QTextView*>()) View->ReloadPreferences();
         for(auto* Markdown:findChildren<MarkdownDocumentView*>())Markdown->ReloadPreferences();
         for(auto* Rst:findChildren<RstDocumentView*>())Rst->ReloadPreferences();

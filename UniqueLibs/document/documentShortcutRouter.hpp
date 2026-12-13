@@ -54,7 +54,8 @@ protected:
         bool InScope = Widget && (Widget == scope_ || scope_->isAncestorOf(Widget));
         for (const auto& Extra : extraScopes_) if (Extra && Widget && (Extra == Widget || Extra->isAncestorOf(Widget))) InScope = true;
         if (!Widget || !scope_->isVisible() || !InScope
-            || QApplication::activeModalWidget() || QApplication::activePopupWidget()) return false;
+            || QApplication::activeModalWidget() || QApplication::activePopupWidget()
+            || Widget->window()->objectName()==QStringLiteral("watermarkReview")) return false;
         auto* Key = static_cast<QKeyEvent*>(Event);
         if (Key->key() == Qt::Key_Control || Key->key() == Qt::Key_Shift || Key->key() == Qt::Key_Alt || Key->key() == Qt::Key_Meta) return false;
         auto Combination = DocumentShortcutRegistry::NormalizeKey(Key->keyCombination());
@@ -67,7 +68,8 @@ protected:
             if (Match == QKeySequence::NoMatch || (eligible_ && !eligible_(Item.id_, Widget))) continue;
             if (Match == QKeySequence::ExactMatch) {
                 Owned = true;
-                if (Item.executes_) Exact = actions_.value(Item.id_);
+                if (Item.executes_ && !(Key->isAutoRepeat() && Item.id_.startsWith("image.watermark")))
+                    Exact = actions_.value(Item.id_);
             } else if (Item.executes_) Partial = true;
         }
         if (!Owned && !Partial && pending_.isEmpty()) return false;

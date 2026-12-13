@@ -1,5 +1,6 @@
 ﻿#include "stdafx.h"
 #include "imageReadingView.hpp"
+#include "imageWatermarkController.hpp"
 #include "imageResolution.hpp"
 #include "documentShortcutRegistry.hpp"
 #include "UniqueLibs/ProductDefaults_Edit.hpp"
@@ -146,6 +147,8 @@ ImageReadingView::ImageReadingView(QWidget *Parent) : QAbstractScrollArea(Parent
                 changed();
             });
     connect(animation_, &ImageFramePlayer::Changed, this, &ImageReadingView::Changed);
+    watermarks_=new ImageWatermarkController(this);
+    watermarkToolVisible_=AppSettings().value("imageView/watermark/showTool").toBool();
     setObjectName("imageReadingView");
     setFocusPolicy(Qt::StrongFocus);
     viewport()->setMouseTracking(true);
@@ -415,6 +418,7 @@ void ImageReadingView::RetryPage()
 
 void ImageReadingView::Cancel()
 {
+    watermarks_->Reset();
     if (navigator_) navigator_->resetPreview();
     pendingMoves_.clear();
     adjustmentPreview_.reset();
@@ -779,6 +783,7 @@ QString ImageReadingView::renderKey(const Placement &P, const QRect &Tile) const
     for (const int Value : {P.crop_.x(), P.crop_.y(), P.crop_.width(), P.crop_.height(), Output.width(), Output.height(),
                            Tile.x(), Tile.y(), Tile.width(), Tile.height()}) Key += ':' + QString::number(Value);
     for (const double Value : {devicePixelRatioF(), brightness_, contrast_, gamma_, sharpness_}) Key += ':' + QString::number(Value, 'g', 17);
+    Key += ":wm" + QString::number(watermarks_->Version(P.page_));
     return Key + ':' + filter_ + ':' + displayColorKey_ + (grayscale_ ? ":gray" : ":rgb") + (invert_ ? ":invert" : ":normal");
 }
 const ImagePageContent* ImageReadingView::pageSource(int Page) const
@@ -856,7 +861,7 @@ void ImageReadingView::request(const Placement &P, const QRect &Tile)
     if (suspended_ || pending_.contains(PendingKey) || pageErrors_.contains(P.page_) || tiles_.contains(CacheKey)) return;
     const auto* Page=pageSource(P.page_);
     if(!Page){requestSource(P.page_);return;}
-    const QImage Source=Page->image_;
+    const QImage Source=watermarks_->Source(P.page_,Page->image_);
     auto Crop=P.crop_;
     if(Page->originalSize_.isValid()) {
         const auto Output=(P.rect_.size()*devicePixelRatioF()).toSize();
@@ -956,7 +961,7 @@ bool ImageReadingView::paintGroup(QPainter &Painter)
         QList<QImage> Frames;
         for (const auto& P : Places) {
             auto Frame = previews_.value(P.page_);
-            if (Frame.isNull()) if (const auto* Page = pageSource(P.page_)) Frame = Page->image_;
+            if (Frame.isNull()) if (const auto* Page = pageSource(P.page_)) Frame = watermarks_->Source(P.page_,Page->image_);
             if (Frame.isNull()) break;
             Frames.append(Frame);
         }
@@ -1030,6 +1035,7 @@ void ImageReadingView::startReadingAnalysis()
 void ImageReadingView::prefetch()
 {
     if (suspended_ || !book_ || animation_->Playing()) return;
+    watermarks_->Process();
     startReadingAnalysis();
     // Network reads must not wait for CPU tile refinement. Start nearby pages
     // before they enter the viewport; requestSource still limits I/O to two jobs.
@@ -1100,7 +1106,8 @@ bool ImageReadingView::paintAdjustmentPreview(QPainter &Painter)
         const auto Visible = Place.rect_.intersected(Bounds);
         if (Visible.isEmpty()) continue;
         const auto* Data=pageSource(Place.page_);
-        const auto* Source=Data?&Data->image_:nullptr;
+        const auto Display=Data ? watermarks_->Source(Place.page_,Data->image_) : QImage{};
+        const auto* Source=&Display;
         if (!Source || Source->isNull() || pageErrors_.contains(Place.page_)) return false;
 
         const auto X = Place.crop_.width() / Place.rect_.width();
@@ -1160,7 +1167,7 @@ void ImageReadingView::paintEvent(QPaintEvent *)
         if (Visible.isEmpty()) continue;
         if (pageErrors_.contains(P.page_)) { Errors.append(P); continue; }
         auto Preview = previews_.value(P.page_);
-        if (Preview.isNull()) if (auto* Source = sources_.object(P.page_)) Preview = Source->image_;
+        if (Preview.isNull()) if (auto* Source = sources_.object(P.page_)) Preview = watermarks_->Source(P.page_,Source->image_);
         if (!Preview.isNull()) Next.append({P.rect_, Preview});
         for (const auto &Tile : visibleTiles(P, viewport()->rect()))
         {
@@ -1431,6 +1438,7 @@ void ImageReadingView::wheelEvent(QWheelEvent *Event)
 }
 bool ImageReadingView::RunCommand(const QString& Id)
 {
+    if (Id.startsWith("image.watermark")) { watermarks_->Run(Id); return true; }
     if (Id == "image.webtoon") SetMode(Webtoon);
     else if (Id == "image.singlePage") SetMode(Single);
     else if (Id == "image.pageList") navigator_->ShowPages();
@@ -1673,6 +1681,7 @@ void ImageReadingView::SetGap(int Value)
 }
 void ImageReadingView::SetPrivate(bool Enabled)
 {
+    if (private_!=Enabled) { watermarks_->Reset(); invalidateRenders(); }
     private_ = Enabled;
     if (Enabled)
         saveTimer_.stop();
@@ -1699,11 +1708,21 @@ void ImageReadingView::contextMenuEvent(QContextMenuEvent *E)
     E->accept();
     if (!book_)
         return;
-    auto *Menu = CreateContextMenu(this);
+    auto *Menu = CreateContextMenu(this, E->reason()==QContextMenuEvent::Keyboard ? std::nullopt : std::optional<QPoint>(E->pos()));
     connect(Menu, &QMenu::aboutToHide, Menu, &QObject::deleteLater);
     Menu->popup(E->globalPos());
 }
-QMenu *ImageReadingView::CreateContextMenu(QWidget *Parent)
+void ImageReadingView::SetWatermarkToolVisible(bool Visible)
+{
+    if (watermarkToolVisible_==Visible) return;
+    watermarkToolVisible_=Visible;
+    emit Changed();
+}
+bool ImageReadingView::ReviewingWatermark() const { return watermarks_->Reviewing(); }
+QMenu *ImageReadingView::WatermarkMenu(QWidget *Parent) { return watermarks_->Menu(Parent); }
+QString ImageReadingView::WatermarkStatus() const { return watermarks_->Status(true); }
+QString ImageReadingView::WatermarkLabel() const { return watermarks_->Label(); }
+QMenu *ImageReadingView::CreateContextMenu(QWidget *Parent, std::optional<QPoint> Point)
 {
     // Prototype reading menus (comic and webtoon). Keys are display text only:
     // the window-level commands own the bindings.
@@ -1784,6 +1803,7 @@ QMenu *ImageReadingView::CreateContextMenu(QWidget *Parent)
     addAdjustmentToggle(Correct, QStringLiteral("invert"), tr("색 반전"), &ImageReadingView::invert_)->setObjectName("readingContext.invert");
     if (!Strip)
         Add(Correct, "brightness", tr("밝기…"), {}, Later([this] { showAdjustmentDialog(numericAdjustments_.front(), tr("밝기")); }));
+    watermarks_->Menu(Menu,Point,true);
     // In full screen the same entry leaves it (F11 toggles).
     Add(Menu, "fullscreen", window()->isFullScreen() ? tr("전체 화면 해제") : tr("전체 화면"),
         QKeySequence::listToString(DocumentShortcutRegistry::ImageFullscreenKeys(Bindings), QKeySequence::NativeText),

@@ -551,6 +551,8 @@ namespace hc::document
         auto* Correct = new QMenu(tr("화질 보정"), modeMenu_); Correct->menuAction()->setProperty("documentIconName", "adjust");
         Reading->AddAdjustmentActions(Correct);
         View << Scoped(Correct->menuAction(), Books);
+        auto *Watermark=Reading->WatermarkMenu(modeMenu_);
+        View << Scoped(Watermark->menuAction(), Books);
         View << Scoped(Quality()->menuAction(), Books);
         contribution_.viewActions_ = View;
         contribution_.menu_ = modeMenu_;
@@ -597,6 +599,10 @@ namespace hc::document
         Line(Comic);
         auto* CorrectButton = Tool("adjust", tr("화질 보정"), Books, {}, tr("화질 보정")); CorrectButton->setMenu(Correct); CorrectButton->setObjectName("readingCorrectButton");
         if (auto* Button = qobject_cast<QToolButton*>(toolbar_->widgetForAction(CorrectButton))) Button->setPopupMode(QToolButton::InstantPopup);
+        auto *Mark=Tool("adjust", Reading->WatermarkStatus(), Books, [Reading] { Reading->RunCommand("image.watermarkToggle"); }, tr("워터마크"));
+        Mark->setObjectName("readingWatermarkButton");
+        Mark->setMenu(Watermark);
+        if (auto *Button=qobject_cast<QToolButton*>(toolbar_->widgetForAction(Mark))) Button->setPopupMode(QToolButton::MenuButtonPopup);
         Tool("bookmark", tr("책갈피 저장"), Books, [Reading] { Reading->Bookmark(); })->setObjectName("readingBookmarkButton");
         // 이미지 간격 ▾ (webtoon): used by the full screen capsule; the status bar has the same chips.
         auto* GapMenu = new QMenu(modeMenu_);
@@ -627,6 +633,12 @@ namespace hc::document
         QList<QAction*> Scoped = modeMenu_->actions() + toolbar_->actions() + contribution_.viewActions_ + contribution_.editActions_;
         for (auto* Action : Scoped) if (viewKinds::Has(Action)) Action->setVisible(viewKinds::Applies(Action, Kind));
         const auto State = reading_->isHidden() ? QJsonObject{} : reading_->State();
+        if (auto *Mark=chromeOwner_->findChild<QAction*>("readingWatermarkButton")) {
+            Mark->setVisible(viewKinds::Applies(Mark,Kind) && reading_->WatermarkToolVisible());
+            Mark->setText(reading_->WatermarkLabel());
+            Mark->setToolTip(reading_->WatermarkStatus());
+            if (auto *Button=toolbar_->widgetForAction(Mark)) Button->setAccessibleName(Mark->toolTip());
+        }
         if (auto* Gap = chromeOwner_->findChild<QAction*>("readingGapButton")) Gap->setText(tr("간격 %1 px").arg(State["gap"].toInt()));
         for (auto* Action : toolbar_->actions()) {
             const QSignalBlocker Block(Action);

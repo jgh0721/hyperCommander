@@ -191,6 +191,8 @@ qt_add_library(hc_document_widgets STATIC
     ../UniqueLibs/document/epubResourceTree.cpp ../UniqueLibs/document/epubResourceTree.hpp
     ../UniqueLibs/document/imageBook.cpp ../UniqueLibs/document/imageBook.hpp
     ../UniqueLibs/document/imageFramePlayer.cpp ../UniqueLibs/document/imageFramePlayer.hpp
+    ../UniqueLibs/document/imageWatermark.cpp ../UniqueLibs/document/imageWatermark.hpp
+    ../UniqueLibs/document/imageWatermarkController.cpp ../UniqueLibs/document/imageWatermarkController.hpp
     ../UniqueLibs/document/imageReadingView.cpp ../UniqueLibs/document/imageReadingView.hpp
     ../UniqueLibs/document/imageReadingNavigator.cpp ../UniqueLibs/document/imageReadingNavigator.hpp
     ../UniqueLibs/document/imageFullscreen.cpp ../UniqueLibs/document/imageFullscreen.hpp

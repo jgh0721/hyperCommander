@@ -415,6 +415,7 @@ namespace hc::document
             const auto AllActions=toolbar_->actions();for(int I=int(ReadingOptionsStart)-2;I<AllActions.size();++I){toolbar_->removeAction(AllActions[I]);ReadingOptions->addAction(AllActions[I]);}
             ReadingOptions->addSeparator();
             reading_->AddAdjustmentActions(ReadingOptions);
+            ReadingOptions->addMenu(reading_->WatermarkMenu(ReadingOptions));
             ReadingOptions->addSeparator();
             
             connect(image_,&QImageView::ContentChanged,this,&DocumentViewPane::ContentChanged);connect(image_,&QImageView::viewStateChanged,this,&DocumentViewPane::ViewStateChanged);
@@ -646,7 +647,7 @@ namespace hc::document
         if(Id=="view.zoomIn" || Id=="view.zoomOut" || Id=="view.zoomReset")return text_ || pdf_ || image_;
         // 쪽으로 이동 · 찾기 open the status picker and the toolbar field.
         if(Id=="pdf.goToPage" || Id=="pdf.find" || Id=="pdf.findNext" || Id=="pdf.findPrev")return pdf_ != nullptr;
-        if(Id=="image.goToPage" || Id=="image.bookmarkSave" || Id=="image.bookmarkOpen")return reading_ && !reading_->isHidden();
+        if(Id.startsWith("image.watermark") || Id=="image.goToPage" || Id=="image.bookmarkSave" || Id=="image.bookmarkOpen")return reading_ && !reading_->isHidden();
         // Copy of a PDF selection, the displayed image or the current reading page.
         if(Id=="edit.copy" && sqlite_)return sqlite_->HasSelection();
         if(Id.startsWith("sqlite."))return sqlite_ && sqlite_->CanRunCommand(Id);

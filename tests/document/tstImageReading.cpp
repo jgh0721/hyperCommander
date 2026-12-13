@@ -55,6 +55,9 @@
 #include "UniqueLibs/document/imagePartialDecoder.hpp"
 #include "UniqueLibs/document/loadingImageFrame.hpp"
 #include "UniqueLibs/document/imageReadingView.hpp"
+#include "UniqueLibs/document/imageWatermark.hpp"
+#include <QCheckBox>
+#include <QLockFile>
 #include "UniqueLibs/document/imageReadingNavigator.hpp"
 #include "UniqueLibs/document/imageFullscreen.hpp"
 #include "UniqueLibs/document/epubProcessView.hpp"
@@ -159,6 +162,338 @@ class ImageReadingTests : public QObject
         QCoreApplication::instance()->setProperty("documentViewsConfigDir",
                                                   settings_.path());
         QVERIFY(settings_.isValid());
+    }
+    void watermarkCoordinatesAndPixels()
+    {
+        using namespace watermark;
+        const QRectF Screen(-50, 8, 400, 600);
+        const QRect Crop(800, 0, 800, 1200);
+        QCOMPARE(SourcePoint(Screen, Crop, {150, 308}), QPoint(1200, 600));
+        QCOMPARE(SourcePoint(Screen, Crop, {150, 609}), QPoint(-1, -1));
+        QCOMPARE(SourcePoint(Screen, Crop, {350, 608}), QPoint(1599, 1199));
+        auto Source = Picture(Qt::white, {480, 720}).convertToFormat(QImage::Format_ARGB32);
+        for (int Y = 645; Y < 695; ++Y)
+            for (int X = 10; X < 72; ++X)
+                if ((X / 3 + Y / 4) % 2)
+                    Source.setPixelColor(X, Y, QColor(203, 203, 203));
+        const auto Original = Source.copy();
+        auto Rule = Sample(Source, QRect(8, 642, 68, 56));
+        Rule.strength_ = 100;
+        Rule.protect_ = QRect(8, 642, 15, 56);
+        const auto Output = Display(Source, Rule);
+        QCOMPARE(Source, Original);
+        QVERIFY(Output != Original);
+        for (int Y = 0; Y < Source.height(); ++Y)
+            for (int X = 0; X < Source.width(); ++X)
+                if (!Rule.area_.contains(X, Y) || Rule.protect_.contains(X, Y))
+                    QVERIFY(Original.pixel(X, Y) == Output.pixel(X, Y));
+                else
+                    QVERIFY(Output.pixel(X, Y) == qRgb(255, 255, 255));
+        Rule.strength_ = 0;
+        QCOMPARE(Display(Source, Rule).cacheKey(), Source.cacheKey());
+        Rule.strength_ = 100;
+        std::stop_source Stop;
+        Stop.request_stop();
+        QCOMPARE(Display(Source, Rule, Stop.get_token()).cacheKey(), Source.cacheKey());
+        QCOMPARE(Rule.Map(Rule.area_, QSize(960, 3100)), QRect(16, 2944, 136, 112));
+        QVERIFY(!Check(Source, Rule).safe_);
+        Rule.protect_ = {};
+        QVERIFY(Check(Source, Rule).safe_);
+        auto Lines = Original.copy();
+        for (int I = 0; I < 100; ++I)
+            Lines.setPixelColor(I, 677, Qt::black);
+        QVERIFY(!Check(Lines, Rule).safe_);
+        QCOMPARE(Display(Lines, Rule).pixel(35, 677), qRgb(0, 0, 0));
+        QVERIFY(!Check(Picture(Qt::white, Source.size()), Rule).safe_);
+        auto Red = Original.copy();
+        for (int Y = 645; Y < 695; ++Y)
+            for (int X = 10; X < 72; ++X)
+                if ((X / 3 + Y / 4) % 2)
+                    Red.setPixelColor(X, Y, QColor(255, 185, 185));
+        QVERIFY(Check(Red, Sample(Red, Rule.area_)).safe_);
+        for (const auto Color : {QColor(Qt::black), QColor(150, 224, 150)})
+        {
+            auto Mark = Original.copy();
+            for (int Y = 645; Y < 695; ++Y)
+                for (int X = 10; X < 72; ++X)
+                    if ((X / 3 + Y / 4) % 2)
+                        Mark.setPixelColor(X, Y, Color);
+            QVERIFY(!Check(Mark, Sample(Mark, Rule.area_)).safe_);
+        }
+        QVERIFY(Discover({Original, Original}).reference_.isNull());
+        auto Detected = Discover({Original, Original, Original});
+        QVERIFY(Detected.area_.contains(QPoint(32, 664)));
+        QVERIFY(Check(Original, Detected).safe_);
+    }
+    void watermarkProfileTransaction()
+    {
+        using namespace watermark;
+        QTemporaryDir Root;
+        auto Rule = Sample(Picture(Qt::gray), QRect(3, 5, 30, 36));
+        Rule.name_ = "Test";
+        Rule.id_ = "a";
+        Rule.allowed_ = true;
+        const auto Copy = Pattern::Decode(Rule.Encode());
+        QCOMPARE(Copy.reference_, Rule.reference_);
+        QCOMPARE(Copy.area_, Rule.area_);
+        QVERIFY(Copy.allowed_);
+        const auto Path = Root.filePath("settings.json");
+        const QJsonObject Data{{"version", 1}, {"books", QJsonObject{}}, {"profiles", QJsonArray{Rule.Encode()}}};
+        QJsonObject Stored;
+        QVERIFY(Write(Path, {}, Data));
+        QVERIFY(Read(Path, Stored));
+        QCOMPARE(Stored, Data);
+        QVERIFY(!Write(Path, {}, Data));
+        QLockFile Lock(Path + ".lock");
+        QVERIFY(Lock.tryLock());
+        QVERIFY(!Write(Path, Data, Data));
+        Lock.unlock();
+        auto Bad = Rule.Encode();
+        Bad["w"] = INT_MAX;
+        QVERIFY(Pattern::Decode(Bad).reference_.isNull());
+        QFile Broken(Path);
+        QVERIFY(Broken.open(QIODevice::WriteOnly));
+        Broken.write("{");
+        Broken.close();
+        QVERIFY(!Read(Path, Stored));
+        QVERIFY(!Write(Path, {}, Data));
+    }
+    void watermarkReadingFlow()
+    {
+        QTemporaryDir Root, Config;
+        const auto Previous = qApp->property("documentViewsConfigDir");
+        qApp->setProperty("documentViewsConfigDir", Config.path());
+        const auto Restore = qScopeGuard([&] { qApp->setProperty("documentViewsConfigDir", Previous); });
+        const auto Store = Config.filePath("comic-watermarks-v1.json");
+        auto Original = Picture(Qt::white, {480, 720});
+        for (int Y = 645; Y < 695; ++Y)
+            for (int X = 10; X < 72; ++X)
+                if ((X / 3 + Y / 4) % 2)
+                    Original.setPixelColor(X, Y, QColor(203, 203, 203));
+        for (int I = 0; I < 7; ++I)
+        {
+            auto Page = Original.copy();
+            Page.setPixelColor(300, 100 + I, Qt::black);
+            QVERIFY(Page.save(Root.filePath(QString::number(I) + ".png")));
+        }
+        auto Book = OpenImageBook(Root.path());
+        QVERIFY(Book.HasValue());
+        ImageReadingView View;
+        View.resize(940, 630);
+        View.SetPrivate(true);
+        View.Load(Book.Value(), Original);
+        View.SetMode(ImageReadingView::Single);
+        View.show();
+        QTRY_COMPARE(View.State()["presentedPage"].toInt(-1), 0);
+        const auto Before = View.CurrentImage();
+        const auto Pos = View.State()["relative"].toDouble();
+        QVERIFY(View.RunCommand("image.watermarkReview"));
+        auto *Panel = View.findChild<QDialog *>("watermarkReview");
+        QVERIFY(Panel);
+        QVERIFY(!Panel->findChild<QCheckBox *>("watermarkSave")->isEnabled());
+        int I = 0;
+        for (int V : {8, 642, 68, 56})
+            Panel->findChild<QSpinBox *>("watermarkCoord" + QString::number(I++))->setValue(V);
+        auto *Apply = Panel->findChild<QPushButton *>("watermarkApply");
+        QTRY_VERIFY(Apply->isEnabled());
+        auto *Compare = Panel->findChild<QPushButton *>("watermarkCompare");
+        QTest::mousePress(Compare, Qt::LeftButton);
+        QTest::mouseRelease(Compare, Qt::LeftButton);
+        QCOMPARE(View.State()["relative"].toDouble(), Pos);
+        Apply->click();
+        QTRY_VERIFY(View.WatermarkLabel().contains("적용"));
+        QCOMPARE(View.CurrentImage(), Before);
+        QVERIFY(View.RunCommand("image.watermarkToggle"));
+        QVERIFY(View.WatermarkLabel().contains("중지"));
+        QVERIFY(View.RunCommand("image.watermarkToggle"));
+        QTRY_VERIFY(View.WatermarkLabel().contains("적용"));
+        QVERIFY(View.RunCommand("image.watermarkExclude"));
+        QVERIFY(!View.WatermarkLabel().contains("적용"));
+        View.RunCommand("image.watermarkUndo");
+        QTRY_VERIFY(View.WatermarkLabel().contains("적용"));
+        QVERIFY(!QFile::exists(Store));
+        View.SetPrivate(false);
+        QVERIFY(!View.WatermarkLabel().contains("적용"));
+        View.SetMode(ImageReadingView::Comic);
+        View.SetCover(false);
+        View.SetRightToLeft(true);
+        QTRY_COMPARE(View.State()["presentedLastPage"].toInt(), 1);
+        std::unique_ptr<QMenu> Left(View.CreateContextMenu(nullptr, QPoint(200, 240)));
+        auto *Region = Left->findChild<QAction *>("watermark.region");
+        QVERIFY(Region && Region->isEnabled());
+        Region->trigger();
+        QTRY_VERIFY(View.findChild<QDialog *>("watermarkReview"));
+        auto *Other = View.findChild<QDialog *>("watermarkReview");
+        QVERIFY(Other->windowTitle().contains("2장"));
+        Other->reject();
+        std::unique_ptr<QMenu> Gap(View.CreateContextMenu(nullptr, QPoint(0, 0)));
+        QVERIFY(!Gap->findChild<QAction *>("watermark.region")->isEnabled());
+        View.GoTo(4);
+        Region->trigger();
+        QTRY_COMPARE(View.State()["presentedPage"].toInt(), 4);
+        QVERIFY(!View.findChild<QDialog *>("watermarkReview"));
+        View.SetMode(ImageReadingView::Webtoon);
+        QTRY_VERIFY(View.HasPresentationImage() && View.State()["presentedPage"].toInt(-1) == View.State()["page"].toInt());
+        View.RunCommand("image.watermarkReview");
+        QTRY_VERIFY(View.findChild<QDialog *>("watermarkReview"));
+        View.Cancel();
+        QTRY_VERIFY(!View.findChild<QDialog *>("watermarkReview"));
+    }
+    void watermarkAutomatic_data()
+    {
+        QTest::addColumn<int>("Policy");
+        QTest::addColumn<bool>("Allowed");
+        QTest::newRow("suggest") << 1 << true;
+        QTest::newRow("unapproved") << 2 << false;
+        QTest::newRow("approved") << 2 << true;
+    }
+    void watermarkAutomatic()
+    {
+        QFETCH(int, Policy);
+        QFETCH(bool, Allowed);
+        QTemporaryDir Root, Config;
+        const auto Previous = qApp->property("documentViewsConfigDir");
+        qApp->setProperty("documentViewsConfigDir", Config.path());
+        const auto Restore = qScopeGuard([&] { qApp->setProperty("documentViewsConfigDir", Previous); });
+        const auto Store = Config.filePath("comic-watermarks-v1.json");
+        AppSettings Settings;
+        Settings.setValue("imageView/watermark/policy", Policy);
+        Settings.sync();
+        auto Original = Picture(Qt::white, {480, 720});
+        for (int Y = 645; Y < 695; ++Y)
+            for (int X = 10; X < 72; ++X)
+                if ((X / 3 + Y / 4) % 2)
+                    Original.setPixelColor(X, Y, QColor(203, 203, 203));
+        auto Rule = watermark::Sample(Original, QRect(8, 642, 68, 56));
+        Rule.allowed_ = Allowed;
+        Rule.name_ = "Local";
+        Rule.id_ = "fixture";
+        QVERIFY(watermark::Write(
+            Store, {}, QJsonObject{{"version", 1}, {"books", QJsonObject{}}, {"profiles", QJsonArray{Rule.Encode()}}}));
+        for (int I = 0; I < 7; ++I)
+        {
+            auto Page = Original.copy();
+            Page.setPixelColor(210, 90 + I, Qt::black);
+            QVERIFY(Page.save(Root.filePath(QString::number(I) + ".png")));
+        }
+        auto Book = OpenImageBook(Root.path());
+        QVERIFY(Book.HasValue());
+        ImageReadingView View;
+        View.resize(620, 760);
+        View.Load(Book.Value(), Original, 2);
+        View.SetMode(ImageReadingView::Single);
+        View.show();
+        QTRY_COMPARE(View.State()["presentedPage"].toInt(-1), 2);
+        QTRY_VERIFY(View.State()["sourceReads"].toInt() >= 2);
+        if (Allowed && Policy == 2)
+        {
+            QTRY_VERIFY(View.WatermarkLabel().contains("적용"));
+            View.RunCommand("image.watermarkExclude");
+            View.Load(Book.Value(), Original, 2);
+            QTRY_COMPARE(View.State()["presentedPage"].toInt(-1), 2);
+            std::unique_ptr<QMenu> Menu(View.CreateContextMenu());
+            QVERIFY(Menu->findChild<QAction *>("readingContext.watermarkExclude"));
+            View.RunCommand("image.watermarkExclude");
+            QTRY_VERIFY(View.WatermarkLabel().contains("적용"));
+            View.SetPrivate(true);
+            QVERIFY(!View.WatermarkLabel().contains("적용"));
+        }
+        else
+        {
+            QTRY_VERIFY(View.WatermarkLabel().contains("확인"));
+            QVERIFY(!View.WatermarkLabel().contains("적용"));
+        }
+        QCOMPARE(View.CurrentImage(), Original);
+    }
+    void optionalWatermarkBenchmark()
+    {
+        const auto Path = qEnvironmentVariable("HC_WATERMARK_BENCH");
+        if (Path.isEmpty())
+            QSKIP("Set HC_WATERMARK_BENCH to synthetic or a read-only comic path");
+        QTemporaryDir Root;
+        auto Original = Picture(Qt::white, {850, 1200});
+        for (int Y = 1080; Y < 1190; ++Y)
+            for (int X = 5; X < 120; ++X)
+                if ((X / 4 + Y / 6) % 2)
+                    Original.setPixelColor(X, Y, QColor(218, 218, 218));
+        if (Path == "synthetic")
+            for (int I = 0; I < 20; ++I)
+            {
+                QImage Frame = Original;
+                QPainter Draw(&Frame);
+                Draw.setPen(QPen(Qt::black, 3));
+                Draw.drawRect(30, 30, 790, 950);
+                Draw.drawEllipse(QPoint(420, 450), 190 + I, 180);
+                Draw.end();
+                QVERIFY(Frame.save(Root.filePath(QString::number(I) + ".png")));
+            }
+        const auto Previous = qApp->property("documentViewsConfigDir");
+        const auto Restore = qScopeGuard([&] { qApp->setProperty("documentViewsConfigDir", Previous); });
+        for (int Policy : {0, 1, 2})
+        {
+            QTemporaryDir Config;
+            qApp->setProperty("documentViewsConfigDir", Config.path());
+            AppSettings Settings;
+            Settings.setValue("imageView/watermark/policy", Policy);
+            Settings.sync();
+            auto Rule = watermark::Sample(Original, QRect(0, 1070, 125, 125));
+            Rule.allowed_ = true;
+            Rule.id_ = "benchmark";
+            Rule.name_ = "Synthetic";
+            QVERIFY(watermark::Write(
+                Config.filePath("comic-watermarks-v1.json"), {},
+                QJsonObject{{"version", 1}, {"books", QJsonObject{}}, {"profiles", QJsonArray{Rule.Encode()}}}));
+            ImageReadingView View;
+            View.resize(800, 900);
+            View.show();
+            if (Path=="synthetic") QVERIFY(watermark::Check(Original,Rule).safe_);
+            QElapsedTimer Watch;
+            Watch.start();
+            auto Book = OpenImageBook(Path == "synthetic" ? Root.path() : Path, {}, false);
+            QVERIFY(Book.HasValue());
+            const int Last = qMin(16, int(Book.Value()->pages_.size() - 1));
+            QVERIFY(Last >= 4);
+            View.Load(Book.Value());
+            View.SetMode(ImageReadingView::Single);
+            if (Path=="synthetic") View.SetFit(0);
+            const auto Wait = [&](int Page) {
+                while (Watch.elapsed() < 20000)
+                {
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 3);
+                    const auto State = View.State();
+                    if (State["presentedPage"].toInt(-1) == Page && !State["transitioning"].toBool())
+                        return true;
+                    QThread::msleep(1);
+                }
+                return false;
+            };
+            QVERIFY(Wait(0));
+            const auto OpenMs = Watch.elapsed();
+            for (int Pass : {0, 1})
+            {
+                const auto Before = View.State()["sourceReads"].toInt();
+                QList<double> Times;
+                int Applied = 0;
+                for (int I = 1; I <= Last; ++I)
+                {
+                    const int Page = Pass ? Last - I : I;
+                    Watch.restart();
+                    View.GoTo(Page);
+                    QVERIFY(Wait(Page));
+                    Times.append(Watch.nsecsElapsed() / 1e6);
+                    QTest::qWait(80);
+                    if (View.WatermarkLabel().contains("적용"))
+                        ++Applied;
+                }
+                std::sort(Times.begin(), Times.end());
+                if (Path=="synthetic" && Policy==2) QVERIFY2(Applied>0, qPrintable(View.WatermarkStatus()));
+                if (Policy!=2) QCOMPARE(Applied,0);
+                qInfo() << "P5Measure policy" << Policy << "warm" << Pass << "firstMs" << OpenMs << "n" << Last
+                        << "medianMs" << Times[Last / 2] << "p95Ms" << Times[qCeil(Last * .95) - 1] << "sourceReads"
+                        << View.State()["sourceReads"].toInt() - Before << "applied" << Applied;
+            }
+            View.Cancel();
+        }
     }
     void contentModeDistributionsAndShortCuts()
     {
@@ -2759,18 +3094,31 @@ private slots:
         QCOMPARE(Progress(), Clicked);
 
         QTest::keyClick(Slider, Qt::Key_Home);
+        QTRY_COMPARE(Slider->sliderPosition(), 0);
         QStyleOptionSlider Option;
         Option.initFrom(Slider);
         Option.orientation = Qt::Horizontal;
         Option.minimum = Slider->minimum();
         Option.maximum = Slider->maximum();
         Option.sliderPosition = Slider->sliderPosition();
+        Option.state |= QStyle::State_Horizontal;
+        Option.sliderValue = Slider->value();
+        Option.pageStep = Slider->pageStep();
+        Option.singleStep = Slider->singleStep();
+        Option.tickPosition = Slider->tickPosition();
+        Option.tickInterval = Slider->tickInterval();
         const auto Handle = Slider->style()->subControlRect(QStyle::CC_Slider, &Option, QStyle::SC_SliderHandle, Slider);
-        QTest::mousePress(Slider, Qt::LeftButton, Qt::NoModifier, Handle.center());
+        // Use one local coordinate system for the full drag, including fractional desktop scaling.
+        const auto SendButton = [Slider](QEvent::Type Type, QPoint Position) {
+            QMouseEvent Event(Type, Position, Slider->mapToGlobal(Position), Qt::LeftButton,
+                              Type==QEvent::MouseButtonPress ? Qt::LeftButton : Qt::NoButton, Qt::NoModifier);
+            QApplication::sendEvent(Slider, &Event);
+        };
+        SendButton(QEvent::MouseButtonPress, Handle.center());
         QMouseEvent Drag(QEvent::MouseMove, Target, Slider->mapToGlobal(Target), Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
         QApplication::sendEvent(Slider, &Drag);
         const int WhileDragging = Progress();
-        QTest::mouseRelease(Slider, Qt::LeftButton, Qt::NoModifier, Target);
+        SendButton(QEvent::MouseButtonRelease, Target);
         QCOMPARE(WhileDragging, 0);
         QCOMPARE(Progress(), Clicked);
         QTest::keyClick(Slider, Qt::Key_Home);
@@ -3401,8 +3749,8 @@ private slots:
         QVERIFY(Top->geometry().top() >= 0 && Top->geometry().top() < 24);
         QVERIFY(Top->geometry().bottom() < Nav->mapTo(&W, QPoint(0, 0)).y());
         const QStringList Tools = Mode == 1
-            ? QStringList{"readingPageList", "readingSpreadButton", "readingDirectionButton", "readingCorrectButton", "readingBookmarkButton"}
-            : QStringList{"readingPageList", "readingGapButton", "readingCorrectButton", "readingBookmarkButton"};
+            ? QStringList{"readingPageList", "readingSpreadButton", "readingDirectionButton", "readingCorrectButton", "readingWatermarkButton", "readingBookmarkButton"}
+            : QStringList{"readingPageList", "readingGapButton", "readingCorrectButton", "readingWatermarkButton", "readingBookmarkButton"};
         QTRY_COMPARE(Fullscreen->State()["tools"].toVariant().toStringList(), Tools);
         const auto Buttons = Top->findChildren<QToolButton *>();
         for (const auto &Name : Tools) {
@@ -3534,11 +3882,11 @@ private slots:
         const QStringList Expected = Webtoon
             ? QStringList{QStringLiteral("다음 화면"), QStringLiteral("이전 화면"), "|", QStringLiteral("이미지로 이동…"), "|",
                           QStringLiteral("맞춤"), QStringLiteral("이미지 간격"), "|", QStringLiteral("책갈피 저장"), QStringLiteral("책갈피로 이동…"), "|",
-                          QStringLiteral("이 이미지 다시 읽기"), QStringLiteral("화질 보정"), QStringLiteral("전체 화면")}
+                          QStringLiteral("이 이미지 다시 읽기"), QStringLiteral("화질 보정"), QStringLiteral("워터마크 보정"), QStringLiteral("전체 화면")}
             : QStringList{QStringLiteral("다음 쪽"), QStringLiteral("이전 쪽"), "|", QStringLiteral("쪽으로 이동…"), QStringLiteral("페이지 목록…"), "|",
                           QStringLiteral("두 쪽 보기"), QStringLiteral("왼쪽←오른쪽"), QStringLiteral("맞춤"), "|",
                           QStringLiteral("책갈피 저장"), QStringLiteral("책갈피로 이동…"), "|",
-                          QStringLiteral("이 쪽 다시 읽기"), QStringLiteral("화질 보정"), QStringLiteral("전체 화면")};
+                          QStringLiteral("이 쪽 다시 읽기"), QStringLiteral("화질 보정"), QStringLiteral("워터마크 보정"), QStringLiteral("전체 화면")};
         std::unique_ptr<QMenu> Menu(View.CreateContextMenu());
         QCOMPARE(Items(Menu.get()), Expected);
         QCOMPARE(Key(Menu.get(), "readingContext.next"), Native("Space"));
@@ -3721,7 +4069,11 @@ private slots:
         auto Book=OpenImageBook(Root.path()); QVERIFY(Book.HasValue());
         ImageReadingView View; View.SetPrivate(true); View.resize(1000,700);
         View.Load(Book.Value()); View.SetMode(ImageReadingView::Comic);
-        QVERIFY(!View.isVisible()); QVERIFY(!View.IsBusy());
+        QVERIFY(!View.isVisible());
+        // A hidden reader decodes its first source for the host, but cannot present a frame or start watermark analysis.
+        QTRY_VERIFY_WITH_TIMEOUT(View.HasPresentationImage() && !View.IsBusy(), 20000);
+        QCOMPARE(View.State()["presentedPage"].toInt(), -1);
+        QCOMPARE(View.State()["sourceReads"].toInt(), 1);
         QVERIFY(View.State()["transitioning"].toBool());
         View.show();
         QTRY_COMPARE_WITH_TIMEOUT(View.State()["presentedPage"].toInt(-1),0,20000);

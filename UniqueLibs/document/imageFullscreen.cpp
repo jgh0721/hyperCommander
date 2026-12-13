@@ -622,8 +622,8 @@ void ImageFullscreen::syncTools(int Mode)
     // Reading tools are the document pane's shared actions, so text, checks, menus and visibility
     // follow the window toolbar. Without a pane (or an action) the tool is left out.
     static const QStringList ComicTools{"readingPageList", "readingSpreadButton", "readingDirectionButton",
-                                        "readingCorrectButton", "readingBookmarkButton"};
-    static const QStringList WebtoonTools{"readingPageList", "readingGapButton", "readingCorrectButton",
+                                        "readingCorrectButton", "readingWatermarkButton", "readingBookmarkButton"};
+    static const QStringList WebtoonTools{"readingPageList", "readingGapButton", "readingCorrectButton", "readingWatermarkButton",
                                           "readingBookmarkButton"};
     QList<QAction *> Wanted;
     if (auto *Pane = Mode >= 0 && bound_ ? bound_->parentWidget() : nullptr)
@@ -710,7 +710,7 @@ void ImageFullscreen::timeout()
         idle_.start();
         return;
     }
-    if (QApplication::activePopupWidget() || QApplication::activeModalWidget() ||
+    if ((reader() && reader()->ReviewingWatermark()) || QApplication::activePopupWidget() || QApplication::activeModalWidget() ||
         QApplication::mouseButtons() != Qt::NoButton || (Focus && (Focus == top_ || top_->isAncestorOf(Focus))) ||
         (Hover && (Hover == top_ || top_->isAncestorOf(Hover) || Hover == bottom_)))
     {
@@ -745,6 +745,7 @@ bool ImageFullscreen::eventFilter(QObject *Object, QEvent *Event)
     auto *Widget = qobject_cast<QWidget *>(Object);
     if (!active_ || !Widget || (Widget != workspace_ && !workspace_->isAncestorOf(Widget)))
         return false;
+    if (Widget->window()->objectName()==QStringLiteral("watermarkReview")) return false;
     if (Event->type() == QEvent::ShortcutOverride)
     {
         auto *Key = static_cast<QKeyEvent *>(Event);

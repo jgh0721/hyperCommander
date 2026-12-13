@@ -17,6 +17,7 @@ class QMenu;
 class QPainter;
 namespace hc::document
 {
+class ImageWatermarkController;
 class ImageFramePlayer;
 class ImageReadingNavigator;
 class ImageReadingView final : public QAbstractScrollArea
@@ -71,7 +72,13 @@ class ImageReadingView final : public QAbstractScrollArea
     void ToggleAnimation();
     void StepAnimation(int Direction);
     // The right-click menu for the current mode (comic or webtoon terms); the caller owns the menu.
-    QMenu *CreateContextMenu(QWidget *Parent = nullptr);
+    QMenu *CreateContextMenu(QWidget *Parent = nullptr, std::optional<QPoint> Point = {});
+    QMenu *WatermarkMenu(QWidget *Parent);
+    QString WatermarkStatus() const;
+    QString WatermarkLabel() const;
+    bool WatermarkToolVisible() const { return watermarkToolVisible_; }
+    void SetWatermarkToolVisible(bool Visible);
+    bool ReviewingWatermark() const;
   signals:
     void Changed();
     void VolumeChanged(const QString &Path);
@@ -93,6 +100,9 @@ class ImageReadingView final : public QAbstractScrollArea
 
   private:
     friend class ImageReadingNavigator;
+    friend class ImageWatermarkController;
+    ImageWatermarkController *watermarks_ = nullptr;
+    bool watermarkToolVisible_ = true;
     struct Placement
     {
         int page_;

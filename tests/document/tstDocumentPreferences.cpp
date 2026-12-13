@@ -2722,6 +2722,34 @@ private slots:
             }
         }
     }
+    void watermarkDefaults()
+    {
+        QTemporaryDir Root;
+        DocumentSettingsDialog Dialog(Root.filePath("prefs.json"), {}, nullptr, "image");
+        const QString Prefix = "documentViews/imageView/watermark/";
+        auto *Mode = Dialog.findChild<QComboBox *>(Prefix + "policy");
+        auto *Scope = Dialog.findChild<QComboBox *>(Prefix + "defaultScope");
+        auto *Strength = Dialog.findChild<QSpinBox *>(Prefix + "defaultStrength");
+        auto *Show = Dialog.findChild<QCheckBox *>(Prefix + "showTool");
+        QVERIFY(Mode && Scope && Strength && Show);
+        Mode->setCurrentIndex(2);
+        Scope->setCurrentIndex(1);
+        Strength->setValue(10);
+        Show->setChecked(false);
+        Dialog.findChild<QPushButton *>("settingsDefaults")->click();
+        QCOMPARE(Mode->currentData().toInt(), 0);
+        QCOMPARE(Scope->currentData().toInt(), 0);
+        QCOMPARE(Strength->value(), 90);
+        QVERIFY(Show->isChecked());
+        for (const auto *Id : {"Toggle", "Review", "Exclude", "Undo"})
+        {
+            const auto *Field =
+                Dialog.findChild<QKeySequenceEdit *>("documentViews/shortcuts/bindings/image.watermark" + QString(Id));
+            QVERIFY(Field && Field->keySequence().isEmpty());
+        }
+        const auto Conflict = DocumentShortcutRegistry::Validate({{"image.watermarkToggle", "Ctrl+D"}});
+        QVERIFY(!Conflict.isEmpty());
+    }
     void comicSettingsAndShortcutCatalog()
     {
         QTemporaryDir Temp; const auto Path=Temp.filePath("HyperEditor.json");
