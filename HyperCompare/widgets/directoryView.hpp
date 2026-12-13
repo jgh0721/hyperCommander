@@ -52,6 +52,9 @@ namespace hc::compare
         explicit DirectoryView(QWidget* Parent = nullptr);
         ~DirectoryView() override;
         void RenameCurrent(int Side, const QString& Name);
+        int Differences() const;
+        int Conflicts() const;
+        bool Streaming() const { return streaming_; }
         bool Busy() const { return working_; }
         void Cancel() { canceled_->store(true); }
         const Result& LastMutation() const { return mutation_; }
@@ -61,7 +64,7 @@ namespace hc::compare
         void ApplyProgress(const DirectoryProgress& Progress);
         void EndProgress(bool PreserveRows = true);
         void SetListFont(const QFont& Font);
-        void NavigateDifference(int Direction);
+        bool NavigateDifference(int Direction, bool FilesOnly = false);
         void OpenCurrent();
         std::function<void(Request)> open_;
         std::function<void(QString)> levelChanged_;
@@ -94,6 +97,12 @@ namespace hc::compare
         QTableView* table_ = nullptr;
         QLabel* roots_ = nullptr;
         QLabel* summary_ = nullptr;
+        QString savedPath_;
+        QStringList savedSelection_;
+        QSet<QString> savedExpansion_;
+        bool filtering_ = false, validatedStream_ = false;
+        int savedScroll_ = 0;
+        QPushButton* priority_ = nullptr;
         QPushButton* openButton_ = nullptr;
         QAction* renameActions_[3]{};
         QAction* deleteActions_[3]{};

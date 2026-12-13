@@ -65,6 +65,7 @@ namespace hc::compare
         std::shared_ptr<BinaryProgressChannel> binaryProgress_;
         std::shared_ptr<ComparisonPreviewChannel> preview_;
         std::shared_ptr<ComparisonProgress> progress_;
+        bool preferDirectorySetting_ = false;
         bool timeoutExplicit_ = false;
         int timeoutMs_ = 60000, memoryMiB_ = 2048;
     };

@@ -61,6 +61,9 @@
 #include <QToolBar>
 #include <QTimer>
 #include <QTreeWidget>
+#include <QTableView>
+#include <QHeaderView>
+#include <QDebug>
 #include <QTabWidget>
 #include <QTextBlock>
 #include <QVBoxLayout>
@@ -94,6 +97,34 @@ namespace hc::compare
             return effective == "dark" ? Scheme::Dark : effective == "light" ? Scheme::Light : Scheme::System;
         }
     }
+    class ChangeRows final : public QAbstractTableModel
+    {
+    public:
+        explicit ChangeRows(QObject* Parent) : QAbstractTableModel(Parent) {}
+        void SetPair(std::shared_ptr<const PairComparison> Pair)
+        {
+            beginResetModel();
+            pair_ = std::move(Pair);
+            endResetModel();
+        }
+        int rowCount(const QModelIndex& Parent = {}) const override
+        { return !Parent.isValid() && pair_ ? int(pair_->changes_.size()) : 0; }
+        int columnCount(const QModelIndex& = {}) const override { return 3; }
+        QVariant data(const QModelIndex& Index, int Role) const override
+        {
+            if (!Index.isValid() || Role != Qt::DisplayRole || Index.row() >= rowCount()) return {};
+            const auto& Change = pair_->changes_[Index.row()];
+            return QString::number(1 + (Index.column() == 0 ? std::size_t(Index.row()) :
+                Index.column() == 1 ? Change.begin_ : Change.otherBegin_));
+        }
+        QVariant headerData(int Section, Qt::Orientation Orientation, int Role) const override
+        {
+            if (!pair_ || Role != Qt::DisplayRole || Orientation != Qt::Horizontal || Section < 0 || Section > 2) return {};
+            return Section ? QString("FILE %1").arg(pair_->inputs_[Section - 1] + 1) : tr("차이");
+        }
+    private:
+        std::shared_ptr<const PairComparison> pair_;
+    };
     class ComparisonPreviewView final : public QWidget
     {
     public:
@@ -136,6 +167,33 @@ namespace hc::compare
             entries_->setUniformRowHeights(true);
             root->addWidget(entries_, 1);
             entries_->hide();
+        }
+        bool Restore(const QVector<ScintillaEditBase*>& Editors) const
+        {
+            bool Moved = false;
+            for (int Side = 0; Side < Editors.size() && Side < int(text_.size()); ++Side)
+            {
+                auto* Preview = text_[Side];
+                if (!Preview || Preview->isHidden()) continue;
+                const auto Cursor = Preview->textCursor();
+                const int Top = Preview->verticalScrollBar()->value(), X = Preview->horizontalScrollBar()->value();
+                if (!Top && !X && !Cursor.position() && !Cursor.anchor() && !Preview->hasFocus()) continue;
+                Moved = true;
+                auto* Editor = Editors[Side];
+                // QTextCursor counts UTF-16 code units. Resolve each endpoint
+                // relative to its logical line so CRLF and UTF-8 remain intact.
+                const auto Byte = [&](int Position) {
+                    const auto Block = Preview->document()->findBlock(Position);
+                    if (!Block.isValid()) return sptr_t(0);
+                    return Editor->send(SCI_POSITIONFROMLINE, Block.blockNumber()) +
+                        Block.text().left(Position - Block.position()).toUtf8().size();
+                };
+                Editor->send(SCI_SETSEL, Byte(Cursor.anchor()), Byte(Cursor.position()));
+                Editor->send(SCI_SETFIRSTVISIBLELINE, Editor->send(SCI_VISIBLEFROMDOCLINE, Top));
+                Editor->send(SCI_SETXOFFSET, X);
+                if (Preview->hasFocus()) Editor->setFocus(Qt::OtherFocusReason);
+            }
+            return Moved;
         }
         void Apply(const ComparisonPreview& Preview, const QFont& Font)
         {
@@ -201,6 +259,7 @@ namespace hc::compare
             status_->setText(Preview.compared_[0] || Preview.compared_[1]
                 ? tr("비교된 줄 %1 / %2 · 차이 %3구간").arg(Preview.compared_[0]).arg(Preview.compared_[1]).arg(Preview.different_)
                 : tr("원본 읽는 중…"));
+            status_->setText(tr("읽기 전용 미리보기 · 앞부분만 표시 · %1").arg(status_->text()));
         }
     private:
         QLabel* status_ = nullptr;
@@ -216,6 +275,8 @@ namespace hc::compare
     {
         setWindowTitle("HyperCompare"); resize(1280, 800);
         Preferences settings;
+        if (request_.preferDirectorySetting_ && !request_.headless_ && request_.mode_ == "directory")
+            request_.directory_.level_ = settings.Value("directory/level").toString();
         SetActiveCompareSettings(CompareSettings::Load());
         // The former bool is read once: a saved dark choice stays dark, anything else follows the product.
         themeMode_ = ActiveCompareSettings().theme_;
@@ -259,13 +320,25 @@ namespace hc::compare
         panes_->setChildrenCollapsible(false); layout->setChildrenCollapsible(false);
         changes_->setHeaderLabels({tr("차이 / 경로"), tr("왼쪽"), tr("오른쪽")});
         changes_->setObjectName("compareChanges");
+        virtualChanges_ = new QTableView(details_);
+        virtualChanges_->setObjectName("compareChangeRows");
+        virtualChanges_->setModel(new ChangeRows(virtualChanges_));
+        virtualChanges_->setSelectionBehavior(QAbstractItemView::SelectRows);
+        virtualChanges_->setSelectionMode(QAbstractItemView::SingleSelection);
+        virtualChanges_->verticalHeader()->hide();
+        virtualChanges_->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
+        details_->addTab(virtualChanges_, tr("줄 차이"));
+        details_->setTabVisible(2, false);
+        connect(virtualChanges_->selectionModel(), &QItemSelectionModel::currentChanged, this,
+            [this](const QModelIndex& Index) { selectVirtualChange(Index.row()); });
         changes_->setRootIsDecorated(false); changes_->setUniformRowHeights(true);
         layout->setStretchFactor(0, 4); layout->setStretchFactor(1, 1); layout->setSizes({560, 140}); setCentralWidget(layout);
         auto* tools = addToolBar(tr("비교")); tools->setObjectName("comparisonToolbar");
         tools->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
         openFiles_ = tools->addAction(tr("파일 열기"), this, &CompareWindow::openInputs);
         openFolders_ = tools->addAction(tr("디렉터리 열기"), this, &CompareWindow::openDirectories);
-        auto* compareAgain = tools->addAction(tr("다시 비교"), this, [this] { start(true); });
+        auto* compareAgain = tools->addAction(tr("다시 비교"), this, [this] { if (!busy()) start(true); });
+        compareAgain->setObjectName("compareAgain");
         reintegrate_ = tools->addAction(tr("원본 변경 재통합"), this, [this] { if (merge_ && !busy()) start(true, true); });
         reintegrate_->setObjectName("reintegrateResult"); reintegrate_->setEnabled(false);
         reintegrate_->setToolTip(tr("수동 RESULT와 새 원본의 변경을 재통합합니다. 겹치는 수정은 적용하지 않으며, 성공 후 전체 재검토가 필요합니다. 실행 취소할 수 있습니다."));
@@ -512,6 +585,8 @@ namespace hc::compare
         statusBar()->addPermanentWidget(inlineStatus_); inlineStatus_->hide();
         alignmentStatus_ = new QLabel(this); alignmentStatus_->setObjectName("alignmentStatus");
         statusBar()->addPermanentWidget(alignmentStatus_); alignmentStatus_->hide();
+        directoryPump_.setSingleShot(true);
+        connect(&directoryPump_, &QTimer::timeout, this, &CompareWindow::drainDirectory);
         directoryTimer_.setInterval(30);
         connect(&directoryTimer_, &QTimer::timeout, this, [this] {
             if (closing_) return;
@@ -524,6 +599,11 @@ namespace hc::compare
                         delete extensionView_;
                         hexPreview_ = new HexCompareView(request_, std::move(Preview), centralWidget());
                         extensionView_ = hexPreview_;
+                        // The prefix page can outlive the comparison worker.
+                        // Whichever finishes last must retry a deferred close.
+                        hexPreview_->stateChanged_ = [this] {
+                            if (closing_ && !busy()) QTimer::singleShot(0, this, [this] { if (closing_) close(); });
+                        };
                         auto* Layout = qobject_cast<QSplitter*>(centralWidget());
                         Layout->addWidget(hexPreview_);
                         sources_->hide(); details_->hide(); directory_->hide(); hexPreview_->show();
@@ -534,6 +614,7 @@ namespace hc::compare
             }
             if (request_.preview_ && !canceled_->load()) if (auto preview = request_.preview_->Take()) {
                 if (!comparisonPreview_) {
+                    tracePhase("preview");
                     comparisonPreview_ = new ComparisonPreviewView(request_, centralWidget());
                     auto* layout = qobject_cast<QSplitter*>(centralWidget());
                     layout->addWidget(comparisonPreview_);
@@ -543,69 +624,12 @@ namespace hc::compare
                 }
                 comparisonPreview_->Apply(*preview, textFont_);
             }
-            if (!request_.directoryProgress_) return;
-            if (auto progress = request_.directoryProgress_->Take())
-            {
-                if (!directoryStreaming_)
-                {
-                    directory_->BeginComparison(request_); directoryStreaming_ = true;
-                    sources_->hide(); details_->hide(); directory_->show(); updateMerge();
-                }
-                directory_->ApplyProgress(*progress);
-                state_->setText(progress->phase_ == "scan" ? tr("폴더 열거 중 — 발견 %1개").arg(progress->processed_) :
-                    progress->phase_ == "compare" ? tr("파일 내용 비교 중 — %1 / %2").arg(progress->processed_).arg(progress->total_) : tr("디렉터리 변경 여부 재확인 중…"));
-            }
         });
         connect(&watcher_, &QFutureWatcher<Result>::finished, this, [this] {
-            // The producer is finished and the channel holds at most four batches.
-            // Keep their final statuses before reusing the populated tree.
-            if (directoryStreaming_ && !closing_ && request_.directoryProgress_)
-                while (auto progress = request_.directoryProgress_->Take()) directory_->ApplyProgress(*progress);
-            directoryTimer_.stop(); directoryStreaming_ = false;
-            request_.binaryProgress_.reset();
-            request_.preview_.reset();
-            cancel_->setEnabled(false);
-            if (refreshing_)
-            {
-                refreshing_ = false; refresh(watcher_.result());
-                if (closing_) close();
-                return;
-            }
-            result_ = watcher_.result();
-            if (saving_)
-            {
-                saving_ = false;
-                if (output_) output_->send(SCI_SETREADONLY, 0);
-                updateMerge();
-                if (result_.exitCode_ == 0)
-                {
-                    if (merge_) merge_->MarkSaved();
-                    dirty_ = false; exitCode_ = 0;
-                    state_->setText(result_.warnings_.isEmpty() && result_.recovery_.isEmpty() ? tr("저장 완료") : tr("저장 완료 — 임시 파일 정리 확인 필요"));
-                    state_->setToolTip(QString::fromUtf8(QJsonDocument(result_.Json()).toJson()));
-                }
-                else { exitCode_ = 2; state_->setText(tr("저장 실패: ") + hc::ui::ErrorText(result_.error_)); }
-                state_->setToolTip(QString::fromUtf8(QJsonDocument(result_.Json()).toJson()));
-                if (closing_) close();
-                return;
-            }
-            if (closing_) { close(); return; }
-            const bool Notify = std::exchange(notifyEqual_, false);
-            try {
-                display();
-                if (Notify && !canceled_->load() && exitCode_ == 0 && result_.completion_ == "Complete"
-                    && (result_.outcome_ == "Equal" || result_.outcome_ == "Equivalent")) {
-                    auto* Dialog = new hc::ui::MessageDialog(QMessageBox::Information, tr("비교 완료"),
-                        tr("현재 비교 기준에서 모든 항목이 동일합니다."), QMessageBox::Ok, this);
-                    Dialog->setAttribute(Qt::WA_DeleteOnClose);
-                    Dialog->TranslateStandardButtons();
-                    Dialog->open();
-                }
-            }
-            catch (const std::exception& error) {
-                result_.error_ = QString::fromUtf8(error.what()); exitCode_ = 2;
-                state_->setText(tr("화면 구성 중단 — 입력은 보존됨: %1").arg(hc::ui::ErrorText(result_.error_)));
-            }
+            awaitingResult_ = false;
+            tracePhase("worker-done");
+            finishing_ = true;
+            finishComparison();
         });
         connect(&workWatcher_, &QFutureWatcher<WorkTransfer>::finished, this, [this] {
             cancel_->setEnabled(false); if (output_) output_->send(SCI_SETREADONLY, 0);
@@ -690,7 +714,166 @@ namespace hc::compare
         if (!request_.file1_.isEmpty()) QTimer::singleShot(0, this, [this] { if (!canceled_->load()) { notifyEqual_ = true; start(); } });
         else state_->setText(tr("파일 열기 또는 -file1/-file2로 비교를 시작하십시오."));
     }
-    CompareWindow::~CompareWindow() { sourceEditing_ = false; bufferTimer_.stop(); if (bufferCanceled_) bufferCanceled_->store(true); bufferWatcher_.waitForFinished(); inputSaveWatcher_.waitForFinished(); canceled_->store(true); watcher_.waitForFinished(); workWatcher_.waitForFinished(); reportWatcher_.waitForFinished(); delete multi_; multi_ = nullptr; }
+    void CompareWindow::drainDirectory()
+    {
+        if (!request_.directoryProgress_ || closing_) return;
+        QElapsedTimer Slice; Slice.start();
+        do
+        {
+            auto progress = request_.directoryProgress_->Take(128);
+            if (!progress) break;
+            if (!directoryStreaming_)
+            {
+                tracePhase("first-rows");
+                directory_->BeginComparison(request_); directoryStreaming_ = true;
+                sources_->hide(); details_->hide(); directory_->show(); updateMerge();
+            }
+            if (progress->phase_ == "validate") tracePhase("validate");
+            directory_->ApplyProgress(*progress);
+            if (!canceled_->load()) state_->setText(progress->phase_ == "scan" ? tr("폴더 열거 중 — 발견 %1개").arg(progress->processed_) :
+                progress->phase_ == "compare" ? tr("파일 내용 비교 중 — %1 / %2").arg(progress->processed_).arg(progress->total_) : tr("디렉터리 변경 여부 재확인 중…"));
+        } while (Slice.elapsed() < 6);
+        if (request_.directoryProgress_->HasRows()) directoryPump_.start(1);
+    }
+    void CompareWindow::finishComparison()
+    {
+        directoryPump_.stop();
+        drainDirectory();
+        if (directoryPump_.isActive()) {
+            directoryPump_.stop();
+            QTimer::singleShot(1, this, [this] { finishComparison(); });
+            return;
+        }
+        directoryTimer_.stop(); directoryStreaming_ = false;
+        if (request_.directoryProgress_) request_.directoryProgress_->ready_ = {};
+        request_.binaryProgress_.reset();
+        request_.preview_.reset();
+        finishing_ = false;
+        if (refreshing_ || saving_) cancel_->setEnabled(false);
+        if (refreshing_)
+        {
+            refreshing_ = false; refresh(watcher_.result());
+            if (closing_) close();
+            return;
+        }
+        // Queued marker slices must never address the next pair through old panes.
+        if (!saving_) ++decorationGeneration_;
+        result_ = watcher_.result();
+        if (saving_)
+        {
+            saving_ = false;
+            if (output_) output_->send(SCI_SETREADONLY, 0);
+            updateMerge();
+            if (result_.exitCode_ == 0)
+            {
+                if (merge_) merge_->MarkSaved();
+                dirty_ = false; exitCode_ = 0;
+                state_->setText(result_.warnings_.isEmpty() && result_.recovery_.isEmpty() ? tr("저장 완료") : tr("저장 완료 — 임시 파일 정리 확인 필요"));
+                state_->setToolTip(QString::fromUtf8(QJsonDocument(result_.Json()).toJson()));
+            }
+            else { exitCode_ = 2; state_->setText(tr("저장 실패: ") + hc::ui::ErrorText(result_.error_)); }
+            state_->setToolTip(QString::fromUtf8(QJsonDocument(result_.Json()).toJson()));
+            if (closing_) close();
+            return;
+        }
+        if (closing_) { close(); return; }
+        finishing_ = true;
+        cancel_->setEnabled(true);
+        prepareEditors();
+    }
+    void CompareWindow::prepareEditors()
+    {
+        if (closing_ || canceled_->load())
+        {
+            qDeleteAll(prepared_); prepared_.clear(); loadingOffset_ = 0;
+            editorReservation_.reset();
+            result_.completion_ = "Canceled"; result_.error_ = "Canceled"; result_.exitCode_ = 3;
+        }
+        else try
+        {
+            if (result_.completion_ == "Complete" && !result_.largeText_ && result_.extension_.isEmpty()
+                && !result_.inputs_.isEmpty() && !result_.operation_.startsWith("directory"))
+            {
+                if (!editorReservation_)
+                {
+                    Budget Native;
+                    ConfigureMemoryBudget(Native, request_.memoryMiB_);
+                    std::uint64_t Bytes = 1024 * 1024;
+                    const auto Count = [&](const QByteArray& Text, int Side) {
+                        const auto& Pair = result_.pairViews_[0];
+                        const auto Lines = Side < 2 && Pair && Pair->alignment_ ? Pair->alignment_->LineCount(Side)
+                            : CountLines({Text.constData(), std::size_t(Text.size())}, Native);
+                        Bytes += std::uint64_t(Text.size()) * 8 + Lines * 128;
+                    };
+                    for (int Side = 0; Side < result_.inputs_.size(); ++Side) Count(result_.inputs_.at(Side).utf8_, Side);
+                    if (request_.mode_ == "merge") Count(result_.error_ == "DecisionsRequired" ? result_.inputs_.at(0).utf8_ : result_.output_, 3);
+                    editorReservation_ = ProcessControllerMemory()->ReserveController(Bytes);
+                }
+                const auto& Inputs = std::as_const(result_.inputs_);
+                if (std::any_of(Inputs.begin(), Inputs.end(), [](const auto& Item) { return Item.utf8_.size() >= 1024 * 1024; }))
+                {
+                    QElapsedTimer Slice; Slice.start();
+                    while (prepared_.size() < Inputs.size() || loadingOffset_)
+                    {
+                        if (!loadingOffset_)
+                        {
+                            auto* Editor = new BoundedEditor(this, request_.memoryMiB_, 16 * 1024 * 1024);
+                            Editor->hide(); prepared_.append(Editor);
+                            Editor->send(SCI_SETCODEPAGE, SC_CP_UTF8);
+                            Editor->send(SCI_SETUNDOCOLLECTION, 0);
+                            Editor->send(SCI_ALLOCATE, Inputs.at(prepared_.size() - 1).utf8_.size());
+                        }
+                        const auto& Text = Inputs.at(prepared_.size() - 1).utf8_;
+                        auto End = std::min(Text.size(), loadingOffset_ + 256 * 1024);
+                        while (End < Text.size() && (uchar(Text.at(End)) & 0xc0) == 0x80) --End;
+                        auto* Editor = prepared_.last();
+                        Editor->send(SCI_APPENDTEXT, End - loadingOffset_, reinterpret_cast<sptr_t>(Text.constData() + loadingOffset_));
+                        if (Editor->send(SCI_GETLENGTH) != End) throw Failure("EditorSizeLimit");
+                        loadingOffset_ = End == Text.size() ? 0 : End;
+                        if (!loadingOffset_) Editor->send(SCI_SETUNDOCOLLECTION, 1);
+                        if (Slice.elapsed() >= 6)
+                        {
+                            QTimer::singleShot(0, this, [this] { prepareEditors(); });
+                            return;
+                        }
+                    }
+                    tracePhase("editors-loaded");
+                }
+            }
+        }
+        catch (const std::exception& Error)
+        {
+            qDeleteAll(prepared_); prepared_.clear(); loadingOffset_ = 0;
+            editorReservation_.reset(); finishing_ = false; cancel_->setEnabled(false);
+            result_.completion_ = "Failed"; result_.error_ = QString::fromUtf8(Error.what());
+            notifyEqual_ = false;
+            updateMerge();
+            exitCode_ = 2; state_->setText(tr("화면 구성 중단 — 입력은 보존됨: %1").arg(hc::ui::ErrorText(result_.error_)));
+            return;
+        }
+        finishing_ = false; cancel_->setEnabled(false);
+        if (closing_) { close(); return; }
+        const bool Notify = std::exchange(notifyEqual_, false);
+        try {
+            display();
+            tracePhase("model-ready");
+            if (Notify && !canceled_->load() && exitCode_ == 0 && result_.completion_ == "Complete"
+                && (result_.outcome_ == "Equal" || result_.outcome_ == "Equivalent")) {
+                auto* Dialog = new hc::ui::MessageDialog(QMessageBox::Information, tr("비교 완료"),
+                    tr("현재 비교 기준에서 모든 항목이 동일합니다."), QMessageBox::Ok, this);
+                Dialog->setAttribute(Qt::WA_DeleteOnClose);
+                Dialog->TranslateStandardButtons();
+                Dialog->open();
+            }
+        }
+        catch (const std::exception& error) {
+            result_.error_ = QString::fromUtf8(error.what()); exitCode_ = 2;
+            state_->setText(tr("화면 구성 중단 — 입력은 보존됨: %1").arg(hc::ui::ErrorText(result_.error_)));
+        }
+        editorReservation_.reset();
+        qDeleteAll(prepared_); prepared_.clear();
+    }
+    CompareWindow::~CompareWindow() { if (traceId_) qApp->removeEventFilter(this); sourceEditing_ = false; bufferTimer_.stop(); if (bufferCanceled_) bufferCanceled_->store(true); bufferWatcher_.waitForFinished(); inputSaveWatcher_.waitForFinished(); canceled_->store(true); watcher_.waitForFinished(); workWatcher_.waitForFinished(); reportWatcher_.waitForFinished(); delete multi_; multi_ = nullptr; }
     void CompareWindow::openDirectories(bool Three)
     {
         if (busy()) return;
@@ -698,7 +881,7 @@ namespace hc::compare
         const auto left = QFileDialog::getExistingDirectory(this, tr("왼쪽 디렉터리")); if (left.isEmpty()) return;
         const auto right = QFileDialog::getExistingDirectory(this, tr("오른쪽 디렉터리")); if (right.isEmpty()) return;
         const auto third = Three ? QFileDialog::getExistingDirectory(this, tr("FILE 3 디렉터리(BASE 아님)")) : QString{}; if (Three && third.isEmpty()) return;
-        Request request; request.mode_ = "directory"; request.timeoutMs_ = 0; request.directory_.level_ = Preferences{}.Value("directory/level").toString(); request.file1_ = left; request.file2_ = right; request.file3_ = third; request_ = request; dirty_ = false; notifyEqual_ = true; start();
+        Request request; request.readOnlyInputs_ = request_.readOnlyInputs_; request.mode_ = "directory"; request.timeoutMs_ = 0; request.directory_.level_ = Preferences{}.Value("directory/level").toString(); request.file1_ = left; request.file2_ = right; request.file3_ = third; request_ = request; dirty_ = false; notifyEqual_ = true; start();
     }
     void CompareWindow::openInputs()
     {
@@ -706,8 +889,29 @@ namespace hc::compare
         if (dirty_ && hc::ui::MessageDialog::question(this, tr("수정 결과"), tr("저장하지 않은 결과를 버리고 파일을 여시겠습니까?")) != QMessageBox::Yes) return;
         const auto left = QFileDialog::getOpenFileName(this, tr("왼쪽 파일")); if (left.isEmpty()) return;
         const auto right = QFileDialog::getOpenFileName(this, tr("오른쪽 파일")); if (right.isEmpty()) return;
-        request_.file1_ = left; request_.file2_ = right; request_.base_.clear(); request_.file3_.clear();
+        Request Next;
+        Next.theme_ = themeMode_; Next.memoryMiB_ = request_.memoryMiB_;
+        Next.readOnlyInputs_ = request_.readOnlyInputs_;
+        request_ = std::move(Next);
+        request_.file1_ = left; request_.file2_ = right;
         request_.output_.clear(); request_.timeoutMs_ = 60000; request_.allowMissingInputs_ = {}; request_.mode_ = "compare"; notifyEqual_ = true; start();
+    }
+    void CompareWindow::tracePhase(const char* Phase) const
+    {
+        if (traceId_) qInfo("HyperCompare id=%llu phase=%s elapsed_us=%lld", traceId_, Phase, elapsed_.nsecsElapsed() / 1000);
+    }
+    bool CompareWindow::eventFilter(QObject* Watched, QEvent* Event)
+    {
+        if (tracePaint_ && Watched == this && Event->type() == QEvent::Paint) {
+            tracePaint_ = false; tracePhase("paint");
+        }
+        if (traceInput_ && (Event->type() == QEvent::KeyPress || Event->type() == QEvent::Wheel ||
+                            Event->type() == QEvent::MouseButtonPress)) {
+            if (auto* Target = qobject_cast<QWidget*>(Watched); Target && Target->window() == this) {
+                traceInput_ = false; tracePhase("input");
+            }
+        }
+        return QMainWindow::eventFilter(Watched, Event);
     }
     void CompareWindow::start(bool Preserve, bool Reintegrate)
     {
@@ -715,6 +919,11 @@ namespace hc::compare
         if (Preserve && extensionView_ && extensionView_->Dirty()) { state_->setText(tr("수정한 작업본을 먼저 저장하거나 실행 취소하십시오.")); return; }
         if (Preserve) if (auto* large = dynamic_cast<LargeTextView*>(extensionView_); large && large->Dirty()) {
             state_->setText(tr("대용량 편집 내용을 보존했습니다. 양쪽 파일을 저장한 뒤 다시 비교하십시오.")); return;
+        }
+        if (qEnvironmentVariableIsSet("HC_COMPARE_TIMINGS")) {
+            static std::atomic<quint64> Next{0};
+            traceId_ = ++Next; elapsed_.start(); tracePhase("requested");
+            traceInput_ = tracePaint_ = true; qApp->installEventFilter(this);
         }
         if (extensionView_) extensionView_->setEnabled(false);
         if (Preserve && sourceEditing_ && dirty_) { invalidateInputComparison(); return; }
@@ -736,7 +945,15 @@ namespace hc::compare
         };
         request_.progress_ = std::make_shared<ComparisonProgress>();
         request_.binaryProgress_ = std::make_shared<BinaryProgressChannel>();
-        request_.directoryProgress_ = std::make_shared<DirectoryProgressChannel>(); directoryStreaming_ = false; directoryTimer_.start();
+        request_.directoryProgress_ = std::make_shared<DirectoryProgressChannel>();
+        request_.directoryProgress_->traceId_ = traceId_;
+        request_.directoryProgress_->ready_ = [this, Channel = std::weak_ptr(request_.directoryProgress_)] {
+            QMetaObject::invokeMethod(this, [this, Channel] {
+                if (!closing_ && !finishing_ && watcher_.isRunning() && Channel.lock() == request_.directoryProgress_ && !directoryPump_.isActive())
+                    directoryPump_.start(0);
+            }, Qt::QueuedConnection);
+        };
+        directoryStreaming_ = false; directoryTimer_.start();
         refreshing_ = Preserve && merge_;
         request_.preview_ = refreshing_ ? nullptr : std::make_shared<ComparisonPreviewChannel>();
         if (!refreshing_) { dirty_ = false; exitCode_ = 3; }
@@ -744,6 +961,7 @@ namespace hc::compare
         cancel_->setEnabled(true);
         for (auto* editor : editors_) editor->send(SCI_SETREADONLY, 1);
         if (output_) output_->send(SCI_SETREADONLY, 1);
+        awaitingResult_ = true;
         if (refreshing_)
             watcher_.setFuture(QtConcurrent::run([input = request_, previous = result_, states = merge_->Model().State(),
                 bytes = std::size_t(output_->send(SCI_GETLENGTH)), manual = Reintegrate ? std::optional<QByteArray>(contents(output_)) : std::nullopt,
@@ -822,11 +1040,14 @@ namespace hc::compare
         format->setTextFormat(Qt::PlainText); labels->addWidget(format, 1); formatLabels_.push_back(format);
         auto* function = new QLabel(pane); function->setObjectName("function_" + Title); function->setTextFormat(Qt::PlainText);
         function->setAlignment(Qt::AlignRight | Qt::AlignVCenter); labels->addWidget(function); functionLabels_.push_back(function);
-        auto* editor = new BoundedEditor(pane, request_.memoryMiB_, Title == "RESULT" ? 32 * 1024 * 1024 : 16 * 1024 * 1024); editor->setObjectName(Title); box->addWidget(editor); editors_.push_back(editor);
+        const bool Prepared = !prepared_.isEmpty();
+        auto* editor = Prepared ? static_cast<BoundedEditor*>(prepared_.takeFirst()) : new BoundedEditor(pane, request_.memoryMiB_, Title == "RESULT" ? 32 * 1024 * 1024 : 16 * 1024 * 1024); editor->setObjectName(Title); box->addWidget(editor); editors_.push_back(editor);
         panes_->addWidget(pane); pane->setMinimumWidth(120);
         editor->send(SCI_SETCODEPAGE, SC_CP_UTF8); editor->send(SCI_SETWRAPMODE, SC_WRAP_NONE);
         editor->send(SCI_SETMARGINTYPEN, 0, SC_MARGIN_NUMBER); editor->send(SCI_SETMARGINWIDTHN, 0, 56);
-        editor->send(SCI_SETTEXT, 0, reinterpret_cast<sptr_t>(Text.constData())); editor->send(SCI_EMPTYUNDOBUFFER);
+        if (!Prepared) editor->send(SCI_SETTEXT, 0, reinterpret_cast<sptr_t>(Text.constData()));
+        else editor->show();
+        editor->send(SCI_EMPTYUNDOBUFFER);
         editor->send(SCI_SETSAVEPOINT); editor->send(SCI_SETREADONLY, ReadOnly);
         setPaneLanguage(editor, Language);
         editor->send(SCI_MARKERDEFINE, 8, SC_MARK_BACKGROUND);
@@ -914,19 +1135,10 @@ namespace hc::compare
     }
     void CompareWindow::display()
     {
-        delete std::exchange(comparisonPreview_, nullptr);
-        // Admit native editor/style/line storage before replacing any existing pane.
-        Budget nativeBudget; std::shared_ptr<void> nativeReservation;
-        if (result_.extension_.isEmpty() && !result_.operation_.startsWith("directory") && !result_.inputs_.isEmpty()) {
-            ConfigureMemoryBudget(nativeBudget, request_.memoryMiB_);
-            std::uint64_t bytes = 1024 * 1024;
-            const auto count = [&](const QByteArray& Text) {
-                bytes += std::uint64_t(Text.size()) * 8 + CountLines({Text.constData(), std::size_t(Text.size())}, nativeBudget) * 128;
-            };
-            for (const auto& input : result_.inputs_) count(input.utf8_);
-            if (request_.mode_ == "merge") count(result_.error_ == "DecisionsRequired" ? result_.inputs_[0].utf8_ : result_.output_);
-            nativeReservation = ProcessControllerMemory()->ReserveController(bytes);
-        }
+        std::unique_ptr<ComparisonPreviewView> Preview(std::exchange(comparisonPreview_, nullptr));
+        ++decorationGeneration_;
+        static_cast<ChangeRows*>(virtualChanges_->model())->SetPair({});
+        details_->setTabVisible(0, true); details_->setTabVisible(2, false);
         sourceEditing_ = false; sourcePending_ = false; bufferTimer_.stop(); ++bufferGeneration_;
         if (bufferCanceled_) bufferCanceled_->store(true);
         save_->setText(tr("결과 저장"));
@@ -937,7 +1149,7 @@ namespace hc::compare
         }
         if (result_.operation_ != "compare3") pairIndex_ = 0;
         { const QSignalBlocker blocker(pairSelector_); pairSelector_->setCurrentIndex(pairIndex_); }
-        const bool directoryResult = result_.operation_.startsWith("directory");
+        const bool directoryResult = result_.operation_.startsWith("directory") || directory_->Streaming();
         if (!directoryResult) { directory_->hide(); sources_->show(); details_->show(); }
         semantic_->SetResult(result_.semantic_, !request_.base_.isEmpty());
         details_->setTabVisible(1, !result_.semantic_["pairs"].toArray().isEmpty());
@@ -997,7 +1209,8 @@ namespace hc::compare
         }
         if (result_.operation_.startsWith("directory"))
         {
-            directory_->SetComparison(request_, result_); sources_->hide(); details_->hide(); directory_->show();
+            tracePhase("tree-finalize");
+            directory_->SetComparison(request_, result_); tracePhase("tree-ready"); sources_->hide(); details_->hide(); directory_->show();
             if (request_.mode_ == "directory-merge" && result_.directoryComplete_)
             {
                 auto* dialog = new DirectoryMergeDialog(request_, result_, this); directoryMerge_ = dialog; exitCode_ = 3;
@@ -1016,7 +1229,8 @@ namespace hc::compare
                     QString(i == 0 ? "LEFT" : "RIGHT") : QString("FILE %1").arg(i + 1);
                 addPane(name, input.path_, input.utf8_, true, languages(input.path_, input.utf8_));
             }
-            applyPairView();
+            tracePhase("panes");
+            applyPairView(); tracePhase("pair");
             if (request_.mode_ == "merge")
             {
                 const auto initial = result_.error_ == "DecisionsRequired" ? result_.inputs_[0].utf8_ : result_.output_;
@@ -1033,10 +1247,7 @@ namespace hc::compare
         updateFormats();
         if (result_.operation_.startsWith("directory"))
         {
-            qsizetype differences = 0, conflicts = 0;
-            for (const auto& item : result_.entries_)
-            { const auto status = item.Status(); differences += !DirectoryContentEqual(status); conflicts += status == "Conflict" || status == "TypeConflict"; }
-            state_->setText((result_.directoryComplete_ ? tr("디렉터리 비교 — 차이 %1개 · 충돌 %2개") : tr("디렉터리 일부 비교 — 미확인 항목 포함 %1개 · 충돌 %2개")).arg(differences).arg(conflicts));
+            state_->setText((result_.directoryComplete_ ? tr("디렉터리 비교 — 차이 %1개 · 충돌 %2개") : tr("디렉터리 일부 비교 — 확인한 차이 %1개 · 충돌 %2개")).arg(directory_->Differences()).arg(directory_->Conflicts()));
         }
         if (request_.mode_ == "merge") exitCode_ = 3;
         bindInputEditors();
@@ -1048,6 +1259,11 @@ namespace hc::compare
         find_->SetEditors(editors_);
         applyAppearance();
         updateMerge();
+        if (Preview && !editors_.isEmpty()) {
+            if (scroll_) scroll_->SetEnabled(false);
+            Preview->Restore(editors_);
+            if (scroll_) scroll_->SetEnabled(syncScroll_->isChecked() && !multi_);
+        }
     }
     void CompareWindow::applyPairView()
     {
@@ -1064,7 +1280,13 @@ namespace hc::compare
             changes_->clear();
             changes_->setHeaderLabels({tr("차이"), first->objectName(), second->objectName(), tr("해결")});
         }
-        for (std::size_t i = 0; i < pair->changes_.size(); ++i)
+        const bool Virtual = request_.mode_ != "merge" && pair->changes_.size() >= 512;
+        static_cast<ChangeRows*>(virtualChanges_->model())->SetPair(Virtual ? result_.pairViews_[pairIndex_] : nullptr);
+        const bool ShowChanges = details_->currentIndex() != 1;
+        details_->setTabVisible(Virtual ? 2 : 0, true);
+        details_->setTabVisible(Virtual ? 0 : 2, false);
+        if (ShowChanges) details_->setCurrentIndex(Virtual ? 2 : 0);
+        if (!Virtual && request_.mode_ != "merge") for (std::size_t i = 0; i < pair->changes_.size(); ++i)
         {
             const auto& edit = pair->changes_[i];
             if (!merge_)
@@ -1072,10 +1294,8 @@ namespace hc::compare
                 auto* item = new QTreeWidgetItem(changes_, {QString::number(i + 1), QString::number(edit.begin_ + 1), QString::number(edit.otherBegin_ + 1)});
                 item->setData(1, Qt::UserRole, qulonglong(edit.begin_)); item->setData(2, Qt::UserRole, qulonglong(edit.otherBegin_));
             }
-            const auto marker = CompareEditMarker(edit.begin_, edit.end_, edit.otherBegin_, edit.otherEnd_);
-            for (auto line = edit.begin_; line < edit.end_; ++line) first->send(SCI_MARKERADD, uptr_t(line), marker);
-            for (auto line = edit.otherBegin_; line < edit.otherEnd_; ++line) second->send(SCI_MARKERADD, uptr_t(line), marker);
         }
+        markChanges(++decorationGeneration_, 0, 0);
         scroll_ = new ScrollSynchronizer(first, second, pair->alignment_, this);
         scroll_->SetAligned(alignRows_->isChecked()); overview_->SetAligned(alignRows_->isChecked());
         overview_->SetSourceNumbers(unsigned(pair->inputs_[0] + 1), unsigned(pair->inputs_[1] + 1));
@@ -1084,6 +1304,39 @@ namespace hc::compare
         // Include initial insertion gaps without changing caret/selection bytes.
         first->send(SCI_SETFIRSTVISIBLELINE, 0); second->send(SCI_SETFIRSTVISIBLELINE, 0);
         syncScroll_->setToolTip(tr("%1 / %2의 대응 줄과 가로 위치를 함께 이동합니다.").arg(first->objectName(), second->objectName()));
+    }
+    void CompareWindow::markChanges(std::uint64_t Generation, std::size_t Change, std::size_t Offset)
+    {
+        if (Generation != decorationGeneration_) return;
+        const auto* Pair = currentPair();
+        if (!Pair) return;
+        QElapsedTimer Slice; Slice.start();
+        for (; Change < Pair->changes_.size(); ++Change, Offset = 0)
+        {
+            const auto& Edit = Pair->changes_[Change];
+            const auto Marker = CompareEditMarker(Edit.begin_, Edit.end_, Edit.otherBegin_, Edit.otherEnd_);
+            const auto Left = Edit.end_ - Edit.begin_;
+            const auto Total = Left + Edit.otherEnd_ - Edit.otherBegin_;
+            while (Offset < Total)
+            {
+                const auto Side = Offset < Left ? 0 : 1;
+                const auto Line = Side ? Edit.otherBegin_ + Offset - Left : Edit.begin_ + Offset;
+                editors_[Pair->inputs_[Side]]->send(SCI_MARKERADD, Line, Marker);
+                if ((++Offset % 128 == 0 || Offset == Total) && Slice.elapsed() >= 4)
+                {
+                    QTimer::singleShot(0, this, [this, Generation, Change, Offset] { markChanges(Generation, Change, Offset); });
+                    return;
+                }
+            }
+        }
+    }
+    void CompareWindow::selectVirtualChange(int Row)
+    {
+        const auto* Pair = currentPair();
+        if (busy() || !Pair || Row < 0 || std::size_t(Row) >= Pair->changes_.size()) return;
+        const auto& Change = Pair->changes_[Row];
+        if (multi_ && multi_->Ready()) multi_->Reveal(editors_[Pair->inputs_[0]], Change.begin_);
+        else if (scroll_) scroll_->Reveal(Change.begin_, Change.otherBegin_);
     }
     void CompareWindow::rebuildMultiAlignment()
     {
@@ -1128,6 +1381,7 @@ namespace hc::compare
     void CompareWindow::rebuildGutters()
     {
         for (auto* gutter : gutters_) delete gutter; gutters_.clear();
+        tracePhase("gutters");
         const auto* pair = currentPair(); if (!pair || editors_.size() < 2) return;
         const auto create = [this](ScintillaEditBase* Left, ScintillaEditBase* Right, int Side, int Position) {
             auto* gutter = new ChunkGutter(Left, Right, Side, panes_);
@@ -1245,13 +1499,15 @@ namespace hc::compare
     }
     void CompareWindow::updateMerge()
     {
+        if (auto* Again = findChild<QAction*>("compareAgain")) Again->setEnabled(!busy() && !request_.file1_.isEmpty());
+        if (!completed_) { openFiles_->setEnabled(!busy()); openFolders_->setEnabled(!busy()); }
         recoveryAction_->setEnabled(!busy());
         exportReport_->setEnabled(!busy() && !result_.largeText_ && result_.completion_ == "Complete" && (!sourceEditing_ || (!sourcePending_ && sourceValid_)));
         for (auto* action : encodingActions_)
         {
             const int role = action->data().toInt();
             const auto path = role == 0 ? request_.file1_ : role == 1 ? request_.file2_ : request_.base_.isEmpty() ? request_.file3_ : request_.base_;
-            action->setEnabled(!busy() && !path.isEmpty() && (!QFileInfo(path).isDir() || request_.directory_.level_ == "text") && result_.extension_.isEmpty());
+            action->setEnabled(!busy() && !path.isEmpty() && (!result_.operation_.startsWith("directory") || request_.directory_.level_ == "text") && result_.extension_.isEmpty());
             const auto codec = InputEncoding(request_, role);
             action->setChecked(action->property("codec").toString() == (codec.isEmpty() ? "auto" : codec));
         }
@@ -1371,8 +1627,15 @@ namespace hc::compare
     void CompareWindow::navigateBlock(int Direction)
     {
         if (auto* Hex = dynamic_cast<HexCompareView*>(extensionView_)) { Hex->NavigateDifference(Direction); return; }
+        if (directory_->isVisible() && (directoryStreaming_ || !busy())) { directory_->NavigateDifference(Direction); return; }
         if (busy()) return;
-        if (directory_->isVisible()) { directory_->NavigateDifference(Direction); return; }
+        if (const int Count = virtualChanges_->model()->rowCount()) {
+            const int At = virtualChanges_->currentIndex().row();
+            const int Target = At < 0 ? (Direction > 0 ? 0 : Count - 1) : (At + Direction + Count) % Count;
+            if (At == Target) selectVirtualChange(Target);
+            else virtualChanges_->setCurrentIndex(virtualChanges_->model()->index(Target, 0));
+            return;
+        }
         const auto count = changes_->topLevelItemCount(); if (!count) return;
         const auto at = changes_->indexOfTopLevelItem(changes_->currentItem());
         auto* target = changes_->topLevelItem(at < 0 ? (Direction > 0 ? 0 : count - 1) : (at + Direction + count) % count);
@@ -1388,6 +1651,7 @@ namespace hc::compare
         if (unresolved_) { hc::ui::MessageDialog::information(this, tr("충돌 해결"), tr("충돌을 검토하고 ‘수동 해결 완료’를 선택하십시오.")); return; }
         const auto text = contents(output_);
         output_->send(SCI_SETREADONLY, 1); save_->setEnabled(false); saving_ = true; state_->setText(tr("저장 중…"));
+        awaitingResult_ = true;
         watcher_.setFuture(QtConcurrent::run([request = request_, result = result_, text]() mutable {
             try { SaveResult(request, result, text); }
             catch (const std::exception& error) { result.exitCode_ = 2; result.error_ = QString::fromUtf8(error.what()); }
@@ -1461,6 +1725,7 @@ namespace hc::compare
     void CompareWindow::applyInlineHighlights()
     {
         const auto* pair = currentPair();
+        tracePhase("inline");
         const bool enabled = inlineHighlights_->isChecked() && pair;
         inlineHighlights_->setEnabled(pair != nullptr);
         const auto* detail = pair ? &pair->inline_ : nullptr;
@@ -1498,7 +1763,8 @@ namespace hc::compare
         dark_ = theme.colors().isDark();
         for (auto* action : findChildren<QAction*>()) if (action->property("compareIcon").isValid())
             action->setIcon(style()->standardIcon(QStyle::StandardPixmap(action->property("compareIcon").toInt())));
-        qApp->setFont(uiFont_); changes_->setFont(listFont_); find_->SetListFont(listFont_); directory_->SetListFont(listFont_); semantic_->SetListFont(listFont_);
+        if (qApp->font() != uiFont_) qApp->setFont(uiFont_);
+        virtualChanges_->setFont(listFont_); changes_->setFont(listFont_); find_->SetListFont(listFont_); directory_->SetListFont(listFont_); semantic_->SetListFont(listFont_);
         if (extensionView_) { if (auto* large = dynamic_cast<LargeTextView*>(extensionView_)) large->SetDark(dark_); extensionView_->SetListFont(listFont_); extensionView_->SetTextFont(textFont_); }
         // Surface, text, caret, gutter, selections and the changed-line marker follow the product tokens; the
         // syntax hues stay per light/dark so comments, keywords and strings keep their meaning.
@@ -1525,7 +1791,7 @@ namespace hc::compare
             editor->send(SCI_MARKERSETBACK, 8, color(tokens[fm::style::Token::WarnBg]));
             ApplyCompareEditorColors(editor, dark_);
         }
-        applyInlineHighlights(); applyFunctionMarks(); overview_->SetDark(dark_);
+        applyInlineHighlights(); applyFunctionMarks(); overview_->SetDark(dark_); tracePhase("appearance");
         ApplyCompareShortcuts(this); find_->RefreshAppearance();
         for (auto* gutter : gutters_) gutter->update();
         if (extensionView_) { extensionView_->update(); for (auto* child : extensionView_->findChildren<QWidget*>()) child->update(); }
@@ -1571,8 +1837,8 @@ namespace hc::compare
         completed_ = std::move(Completed); openFiles_->setEnabled(false); openFolders_->setEnabled(false);
         setWindowTitle("HyperCompare — " + QFileInfo(request_.file1_).fileName() + " ↔ " + QFileInfo(request_.file2_).fileName());
     }
-    bool CompareWindow::busy() const { return (extensionView_ && extensionView_->Busy()) || (directory_ && directory_->Busy()) || watcher_.isRunning() || workWatcher_.isRunning() || reportWatcher_.isRunning() || inputSaveWatcher_.isRunning() || (directoryMerge_ && directoryMerge_->Busy()) || (recoveryDialog_ && recoveryDialog_->Busy()); }
-    void CompareWindow::CancelRemoteRequest() { canceled_->store(true); if (extensionView_) extensionView_->Cancel(); if (directory_) directory_->Cancel(); if (directoryMerge_) directoryMerge_->Cancel(); if (recoveryDialog_) recoveryDialog_->Cancel(); }
+    bool CompareWindow::busy() const { return awaitingResult_ || finishing_ || (extensionView_ && extensionView_->Busy()) || (directory_ && directory_->Busy()) || watcher_.isRunning() || workWatcher_.isRunning() || reportWatcher_.isRunning() || inputSaveWatcher_.isRunning() || (directoryMerge_ && directoryMerge_->Busy()) || (recoveryDialog_ && recoveryDialog_->Busy()); }
+    void CompareWindow::CancelRemoteRequest() { canceled_->store(true); if (request_.directoryProgress_) request_.directoryProgress_->Wake(); tracePhase("cancel"); if (extensionView_) extensionView_->Cancel(); if (directory_) directory_->Cancel(); if (directoryMerge_) directoryMerge_->Cancel(); if (recoveryDialog_) recoveryDialog_->Cancel(); }
     void CompareWindow::closeEvent(QCloseEvent* Event)
     {
         if (busy()) { CancelRemoteRequest(); closing_ = true; Event->ignore(); return; }

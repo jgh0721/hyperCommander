@@ -198,6 +198,7 @@ namespace hc::compare
             for (auto it = missing.crbegin(); it != missing.crend(); ++it)
             {
                 auto item = std::make_unique<Node>(); item->path_ = *it; item->parent_ = parent;
+                item->matched_ = item->visible_ = false;
                 item->order_ = int(order_.size()); auto* added = item.get(); order_.push_back(added);
                 if (!additions.contains(parent)) parents.push_back(parent);
                 additions[parent].push_back(added);
@@ -207,14 +208,29 @@ namespace hc::compare
             if (parent == &root_) continue;
             const auto PreviousIssues = parent->entry_ < 0 ? std::array<int, 4>{} : directoryIssues(entries_.at(parent->entry_));
             if (parent->entry_ < 0)
-            { parent->entry_ = int(entries_.size()); entries_.append(row); entriesToNodes_.push_back(parent); ++visibleEntries_; }
+            { parent->entry_ = int(entries_.size()); entries_.append(row); entriesToNodes_.push_back(parent); }
             else if (Progress.side_ == -2)
             {
                 for (int side = 0; side < 3; ++side) if (row.sides_[side].present_) entries_[parent->entry_].sides_[side] = row.sides_[side];
             }
             else if (Progress.side_ >= 0) entries_[parent->entry_].sides_[Progress.side_] = row.sides_[Progress.side_];
             else entries_[parent->entry_] = row;
-            const auto& entry = entries_.at(parent->entry_); parent->matched_ = true;
+            const auto& entry = entries_.at(parent->entry_);
+            const bool Matches = DirectoryEntryMatches(entry, query_, filterStatus_);
+            if (Matches != parent->matched_)
+            {
+                const int Delta = Matches ? 1 : -1;
+                parent->matched_ = Matches;
+                visibleEntries_ += Delta;
+                for (auto* Item = parent; Item; Item = Item->parent_)
+                {
+                    Item->matchedCount_ += Delta;
+                    const bool Visible = Item->matchedCount_ != 0;
+                    if (Item->visible_ != Visible) { Item->visible_ = Visible; changed.insert(Item); }
+                }
+            }
+            if (Matches && DirectoryConfirmedDifference(entry.Status())) differences_.insert(parent->order_);
+            else differences_.erase(parent->order_);
             const auto CurrentIssues = directoryIssues(entry);
             for (const auto& side : entry.sides_) parent->folder_ |= side.directory_ && !side.reparse_;
             changed.insert(parent);
@@ -240,7 +256,7 @@ namespace hc::compare
             if (it == ranges.end()) ranges.insert(item->parent_, {item->row_, item->row_});
             else { it->first = std::min(it->first, item->row_); it->second = std::max(it->second, item->row_); }
         }
-        const QList<int> roles{Qt::DisplayRole, Qt::AccessibleTextRole, Qt::FontRole, Qt::ForegroundRole, Qt::DecorationRole, Qt::ToolTipRole, Qt::UserRole, MutableSidesRole};
+        const QList<int> roles{Qt::DisplayRole, Qt::AccessibleTextRole, Qt::FontRole, Qt::ForegroundRole, Qt::DecorationRole, Qt::ToolTipRole, Qt::UserRole, MutableSidesRole, VisibleRole};
         for (auto it = ranges.cbegin(); it != ranges.cend(); ++it)
             emit dataChanged(index(it->first, 0, indexFor(it.key())), index(it->second, columnCount() - 1, indexFor(it.key())), roles);
     }
@@ -254,59 +270,110 @@ namespace hc::compare
         return model && (QSortFilterProxyModel::hasChildren(Parent) ||
             (!(Parent.isValid() && Parent.column()) && model->AwaitingChildren(mapToSource(Parent))));
     }
-    void DirectoryTreeModel::FinishProgress()
+    void DirectoryTreeModel::FinishProgress(const DirectoryEntries* Sorted)
     {
         streaming_ = false;
-        std::vector<bool> previous; previous.reserve(nodes_.size());
-        for (const auto& item : nodes_)
-        { previous.push_back(item->different_); item->different_ = item->entry_ >= 0 && !DirectoryContentEqual(entries_.at(item->entry_).Status()); }
-        // Sort existing nodes without resetting the model or losing persistent
-        // selections/expanded branches. Preserve the established folder-first order.
-        emit layoutAboutToBeChanged({}, QAbstractItemModel::VerticalSortHint);
-        const auto before = persistentIndexList();
-        const auto sort = [](Node* Parent) {
-            auto& children = Parent->children_;
-            std::sort(children.begin(), children.end(), [](const Node* A, const Node* B) {
-                if (A->folder_ != B->folder_) return A->folder_;
-                return QString::compare(A->path_, B->path_, Qt::CaseInsensitive) < 0;
-            });
-            for (std::size_t i = 0; i < children.size(); ++i) children[i]->row_ = int(i);
+        // ApplyProgress has already propagated all four issue counts. Avoid
+        // resetting the proxy and its selections for an already ordered stream.
+        const auto Earlier = [](const Node* A, const Node* B) {
+            if (A->folder_ != B->folder_) return A->folder_;
+            return QString::compare(A->path_, B->path_, Qt::CaseInsensitive) < 0;
         };
-        sort(&root_); for (const auto& item : nodes_) sort(item.get());
-        QModelIndexList after; after.reserve(before.size());
-        for (const auto& index : before) after.append(createIndex(node(index)->row_, index.column(), node(index)));
-        changePersistentIndexList(before, after);
-        emit layoutChanged({}, QAbstractItemModel::VerticalSortHint);
-        // Keep difference navigation in visible tree order after streamed inserts.
-        order_.clear(); std::vector<Node*> pending(root_.children_.rbegin(), root_.children_.rend());
-        while (!pending.empty())
+        std::vector<Node*> Unsorted;
+        QHash<Node*, std::pair<int, int>> Ranges;
+        const auto Check = [&](Node* Parent) {
+            if (!std::is_sorted(Parent->children_.begin(), Parent->children_.end(), Earlier)) Unsorted.push_back(Parent);
+        };
+        Check(&root_);
+        for (const auto& Item : nodes_) if (Item->folder_)
         {
-            auto* item = pending.back(); pending.pop_back(); item->order_ = int(order_.size()); order_.push_back(item);
-            pending.insert(pending.end(), item->children_.rbegin(), item->children_.rend());
+            Check(Item.get());
+            auto It = Ranges.find(Item->parent_);
+            if (It == Ranges.end()) Ranges.insert(Item->parent_, {Item->row_, Item->row_});
+            else { It->first = std::min(It->first, Item->row_); It->second = std::max(It->second, Item->row_); }
         }
-        root_.different_ = false;
-        for (auto it = nodes_.rbegin(); it != nodes_.rend(); ++it) if ((*it)->different_) (*it)->parent_->different_ = true;
-        QHash<Node*, std::pair<int, int>> ranges;
-        for (std::size_t i = 0; i < nodes_.size(); ++i) if (previous[i] != nodes_[i]->different_ || nodes_[i]->folder_)
+        if (!Unsorted.empty())
         {
-            auto* item = nodes_[i].get(); auto it = ranges.find(item->parent_);
-            if (it == ranges.end()) ranges.insert(item->parent_, {item->row_, item->row_});
-            else { it->first = std::min(it->first, item->row_); it->second = std::max(it->second, item->row_); }
+            // The coordinator has already sorted the union by folded path.
+            // For wide parents project that order into the two sibling groups
+            // before opening the layout transaction. Synthetic streams can
+            // lack the final inventory, so keep a checked fallback.
+            struct Group { std::vector<Node*> folders_, files_; };
+            QHash<Node*, Group> Groups;
+            if (Sorted) {
+                for (auto* Parent : Unsorted)
+                    if (Parent->children_.size() >= 4096) Groups.insert(Parent, Group{});
+                if (!Groups.isEmpty()) for (const auto& Row : *Sorted) {
+                    auto* Item = paths_.value(Row.path_.toCaseFolded());
+                    if (!Item) continue;
+                    auto It = Groups.find(Item->parent_);
+                    if (It != Groups.end()) (Item->folder_ ? It->folders_ : It->files_).push_back(Item);
+                }
+            }
+            emit layoutAboutToBeChanged({}, QAbstractItemModel::VerticalSortHint);
+            const auto Before = persistentIndexList();
+            for (auto* Parent : Unsorted)
+            {
+                auto& Children = Parent->children_;
+                const auto It = Groups.constFind(Parent);
+                if (It != Groups.cend() && It->folders_.size() + It->files_.size() == Children.size()
+                    && std::is_sorted(It->folders_.begin(), It->folders_.end(), Earlier)
+                    && std::is_sorted(It->files_.begin(), It->files_.end(), Earlier)) {
+                    auto Out = std::copy(It->folders_.begin(), It->folders_.end(), Children.begin());
+                    std::copy(It->files_.begin(), It->files_.end(), Out);
+                } else std::sort(Children.begin(), Children.end(), Earlier);
+                for (std::size_t I = 0; I < Children.size(); ++I) Children[I]->row_ = int(I);
+                if (Ranges.contains(Parent)) Ranges[Parent] = {0, int(Children.size()) - 1};
+            }
+            QModelIndexList After; After.reserve(Before.size());
+            for (const auto& Index : Before) After.append(createIndex(node(Index)->row_, Index.column(), node(Index)));
+            changePersistentIndexList(Before, After);
+            emit layoutChanged({}, QAbstractItemModel::VerticalSortHint);
         }
-        for (auto it = ranges.cbegin(); it != ranges.cend(); ++it)
-            emit dataChanged(index(it->first, 0, indexFor(it.key())), index(it->second, columnCount() - 1, indexFor(it.key())), {Qt::DisplayRole, Qt::AccessibleTextRole, Qt::FontRole, Qt::DecorationRole, Qt::ToolTipRole});
+        // Retain the existing navigation index for an already depth-first
+        // stream. Only a changed traversal requires remapping differences.
+        bool Reordered = false;
+        int Position = 0;
+        std::vector<Node*> Pending(root_.children_.rbegin(), root_.children_.rend());
+        while (!Pending.empty())
+        {
+            auto* Item = Pending.back(); Pending.pop_back();
+            if (Item->order_ != Position) {
+                Reordered = true;
+                Item->order_ = Position;
+                order_[size_t(Position)] = Item;
+            }
+            ++Position;
+            Pending.insert(Pending.end(), Item->children_.rbegin(), Item->children_.rend());
+        }
+        if (Reordered) {
+            differences_.clear();
+            for (const auto* Item : order_)
+                if (Item->matched_ && Item->entry_ >= 0 && DirectoryConfirmedDifference(entries_.at(Item->entry_).Status()))
+                    differences_.insert(differences_.end(), Item->order_);
+        }
+        for (auto It = Ranges.cbegin(); It != Ranges.cend(); ++It)
+            emit dataChanged(index(It->first, 0, indexFor(It.key())), index(It->second, columnCount() - 1, indexFor(It.key())),
+                {Qt::DisplayRole, Qt::AccessibleTextRole, Qt::FontRole, Qt::DecorationRole, Qt::ToolTipRole});
     }
     void DirectoryTreeModel::SetFilter(const QString& Query, int Status)
     {
-        visibleEntries_ = 0;
+        query_ = Query; filterStatus_ = Status;
+        root_.matchedCount_ = 0;
+        visibleEntries_ = 0; differences_.clear();
         for (const auto& n : nodes_)
         {
             n->matched_ = n->entry_ >= 0 && DirectoryEntryMatches(entries_.at(n->entry_), Query, Status);
-            n->visible_ = n->matched_; if (n->matched_) ++visibleEntries_;
+            if (n->matched_ && DirectoryConfirmedDifference(entries_.at(n->entry_).Status()))
+                differences_.insert(differences_.end(), n->order_);
+            n->matchedCount_ = int(n->matched_); n->visible_ = n->matched_; if (n->matched_) ++visibleEntries_;
         }
         // Parents precede children in storage; a reverse pass retains ancestor context.
         for (auto it = nodes_.rbegin(); it != nodes_.rend(); ++it)
-            if ((*it)->visible_) (*it)->parent_->visible_ = true;
+            if ((*it)->visible_) {
+                (*it)->parent_->matchedCount_ += (*it)->matchedCount_;
+                (*it)->parent_->visible_ = true;
+            }
     }
     QVariant DirectoryTreeModel::data(const QModelIndex& Index, int Role) const
     {
@@ -333,7 +400,7 @@ namespace hc::compare
         else if (status == "RightOnly") Folder = FolderState::RightOnly;
         else if (n->issues_[3]) Folder = FolderState::Different;
         else if (DirectoryContentEqual(status)) Folder = FolderState::Equal;
-        auto DisplayStatus = DirectoryStatusName(status);
+        auto DisplayStatus = metadata_ && status == "Equal" && !side.directory_ ? tr("메타데이터 일치") : DirectoryStatusName(status);
         if (present && side.directory_)
         {
             if (Folder == FolderState::Error && status != "Error") DisplayStatus = tr("하위 항목 비교 불가");
@@ -381,15 +448,14 @@ namespace hc::compare
     }
     QModelIndex DirectoryTreeModel::NextDifference(const QModelIndex& Current, int Direction) const
     {
-        const int count = int(order_.size()); if (!count || !Direction) return {};
-        const int current = Current.isValid() ? node(Current)->order_ : -1;
-        for (int offset = 1; offset <= count; ++offset)
-        {
-            const auto row = current < 0 ? (Direction > 0 ? offset - 1 : count - offset) : (current + (Direction > 0 ? offset : -offset) + count) % count;
-            const auto* n = order_[std::size_t(row)];
-            if (n->matched_ && n->entry_ >= 0 && !DirectoryContentEqual(entries_.at(n->entry_).Status())) return indexFor(n);
-        }
-        return {};
+        if (!Direction || differences_.empty()) return {};
+        const int At = Current.isValid() ? node(Current)->order_ : -1;
+        auto It = Direction > 0 ? differences_.upper_bound(At) : differences_.lower_bound(At);
+        if (Direction < 0) {
+            if (It == differences_.begin()) It = differences_.end();
+            --It;
+        } else if (It == differences_.end()) It = differences_.begin();
+        return indexFor(order_[size_t(*It)]);
     }
     void DirectoryTreeFilter::SetQuery(const QString& Query, int Status)
     {

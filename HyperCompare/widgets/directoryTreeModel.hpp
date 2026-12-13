@@ -9,6 +9,7 @@
 #include <QStyle>
 #include <memory>
 #include <vector>
+#include <set>
 
 namespace hc::compare
 {
@@ -27,9 +28,14 @@ namespace hc::compare
         void SetEntries(DirectoryEntries Entries);
         DirectoryEntries Entries() const { return entries_; }
         void ApplyProgress(const DirectoryProgress& Progress);
-        void FinishProgress();
+        void FinishProgress(const DirectoryEntries* Sorted = nullptr);
         bool AwaitingChildren(const QModelIndex& Index) const;
         bool hasChildren(const QModelIndex& Parent = {}) const override;
+        void SetMetadata(bool Value) { metadata_ = Value; }
+        int Pending() const { return root_.issues_[2]; }
+        int Conflicts() const { return root_.issues_[1]; }
+        int Errors() const { return root_.issues_[0]; }
+        int Differences() const { return root_.issues_[1] + root_.issues_[3]; }
         void SetFilter(const QString& Query, int Status);
         QModelIndex index(int Row, int Column, const QModelIndex& Parent = {}) const override;
         QModelIndex parent(const QModelIndex& Child) const override;
@@ -48,6 +54,7 @@ namespace hc::compare
             QString path_;
             Node* parent_ = nullptr;
             std::vector<Node*> children_;
+            int matchedCount_ = 0;
             int row_ = 0, entry_ = -1, order_ = -1;
             bool visible_ = true, matched_ = true, different_ = false, folder_ = false;
             // Counts include this node and descendants: error, conflict, pending, difference.
@@ -59,9 +66,12 @@ namespace hc::compare
         Node root_;
         std::vector<std::unique_ptr<Node>> nodes_;
         std::vector<Node*> order_, entriesToNodes_;
+        std::set<int> differences_;
         DirectoryEntries entries_;
         int visibleEntries_ = 0;
-        bool streaming_ = false;
+        bool streaming_ = false, metadata_ = false;
+        QString query_;
+        int filterStatus_ = 0;
         mutable QPointer<QStyle> iconStyle_;
         mutable qint64 iconPalette_ = 0;
         mutable QIcon fileIcon_;

@@ -129,6 +129,7 @@ namespace hc::compare
                 if (pattern.isEmpty() || pattern.size() > 256 || pattern.contains('\\')) return fail("Invalid directory filter.");
             (QString(name) == "include" ? request.directory_.include_ : request.directory_.exclude_) = patterns;
         }
+        request.preferDirectorySetting_ = !Console && !parser.isSet("directory-level");
         if (parser.isSet("directory-level")) request.directory_.level_ = parser.value("directory-level");
         if (request.directory_.level_ != "bytes" && request.directory_.level_ != "metadata" && request.directory_.level_ != "text") return fail("Invalid directory-level.");
         if ((parser.isSet("include") || parser.isSet("exclude") || parser.isSet("directory-level")) &&

@@ -49,6 +49,7 @@ namespace hc::compare
                 // Only working-text metadata is replaced; disk revisions/encoding
                 // remain the independently saved snapshots for each input.
                 for (int i = 0; i < result_.inputs_.size(); ++i) result_.inputs_[i].utf8_ = computed.result_.inputs_[i].utf8_;
+                changedInputs_.fill(false);
                 result_.pairViews_ = computed.result_.pairViews_; result_.edits_ = computed.result_.edits_;
                 result_.semantic_ = computed.result_.semantic_; result_.textComparison_ = computed.result_.textComparison_;
                 result_.outcome_ = computed.result_.outcome_; result_.exitCode_ = computed.result_.exitCode_;
@@ -84,6 +85,7 @@ namespace hc::compare
     }
     void CompareWindow::bindInputEditors()
     {
+        changedInputs_.fill(false);
         sourceEditing_ = !request_.readOnlyInputs_ && !merge_ && result_.extension_.isEmpty() && !result_.operation_.startsWith("directory") && result_.inputs_.size() >= 2;
         sourcePending_ = false; sourceValid_ = true; activeInput_ = 0; inputError_.clear(); inputSaveError_.clear(); ++bufferGeneration_;
         if (!sourceEditing_) return;
@@ -93,13 +95,13 @@ namespace hc::compare
             connect(editor, &ScintillaEditBase::focusChanged, this, [this, i](bool Focused) {
                 if (Focused && sourceEditing_) { activeInput_ = i; updateMerge(); }
             });
-            connect(editor, &ScintillaEditBase::modified, this, [this](Scintilla::ModificationFlags Flags) {
+            connect(editor, &ScintillaEditBase::modified, this, [this, i](Scintilla::ModificationFlags Flags) {
                 if (!sourceEditing_) return;
                 if (int(Flags) & (SC_MOD_BEFOREINSERT | SC_MOD_BEFOREDELETE))
                 {
                     if (scroll_) { scroll_->SetEnabled(false); scroll_->ClearPadding(); }
                 }
-                if (int(Flags) & (SC_MOD_INSERTTEXT | SC_MOD_DELETETEXT)) invalidateInputComparison();
+                if (int(Flags) & (SC_MOD_INSERTTEXT | SC_MOD_DELETETEXT)) { changedInputs_[i] = true; invalidateInputComparison(); }
             });
             connect(editor, &ScintillaEditBase::updateUi, this, [this] { if (sourceEditing_) updateInputState(); });
         }
@@ -107,10 +109,12 @@ namespace hc::compare
     void CompareWindow::invalidateInputComparison()
     {
         ++bufferGeneration_; if (bufferCanceled_) bufferCanceled_->store(true);
+        const bool AlreadyPending = sourcePending_;
         sourcePending_ = true; inputError_.clear(); inputSaveError_.clear();
         if (scroll_) { scroll_->SetEnabled(false); scroll_->ClearPadding(); }
         // Keep the previous raster while the edited buffers are being compared.
         overview_->setEnabled(false);
+        if (AlreadyPending) { bufferTimer_.start(); updateInputState(); return; }
         for (auto* editor : editors_)
         {
             ClearCompareMarks(editor);
@@ -126,7 +130,9 @@ namespace hc::compare
         if (bufferWatcher_.isRunning()) return;
         QVector<QByteArray> texts;
         try {
-            for (auto* editor : editors_) {
+            for (int Side = 0; Side < editors_.size(); ++Side) {
+                if (!changedInputs_[Side]) { texts.push_back(result_.inputs_.at(Side).utf8_); continue; }
+                auto* editor = editors_[Side];
                 const auto* bounded = dynamic_cast<BoundedEditor*>(editor);
                 const auto snapshot = bounded ? bounded->ReserveSnapshot() : BoundedEditor::Admission{};
                 texts.push_back(bytes(editor));

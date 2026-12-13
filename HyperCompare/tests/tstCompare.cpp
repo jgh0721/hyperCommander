@@ -3578,6 +3578,8 @@ private slots:
         }
         r.directoryProgress_ = std::make_shared<DirectoryProgressChannel>();
         r.directoryProgress_->Prioritize("ztarget/deep/child/first.txt");
+        r.directoryProgress_->SetVisible({"a001/sub/other.txt"});
+        r.directoryProgress_->SetVisible({"A079/sub/other.txt", "a078/sub/other.txt", "a077/sub/other.txt"});
         const auto cancel = std::make_shared<std::atomic_bool>(false);
         auto task = std::async(std::launch::async, [&] { return Execute(r, cancel, false); });
         QStringList scanned[2], compared; bool bothRootsBeforeChildren = true; bool roots[2]{};
@@ -3608,8 +3610,31 @@ private slots:
             QVERIFY(scanned[side].indexOf("ztarget/deep/child/first.txt") < scanned[side].indexOf("a000/sub/other.txt"));
         }
         QVERIFY(!compared.isEmpty()); QCOMPARE(compared.first(), QString("ztarget/deep/child/first.txt"));
+        QCOMPARE(compared.at(1), QString("a079/sub/other.txt"));
+        QCOMPARE(compared.at(2), QString("a078/sub/other.txt"));
+        QCOMPARE(compared.at(3), QString("a000"));
+        QCOMPARE(compared.at(4), QString("a077/sub/other.txt"));
         r.directoryProgress_.reset(); const auto ordinary = Execute(r, cancel, false);
         QCOMPARE(result.entries_.Json(), ordinary.entries_.Json());
+    }
+    void directoryProgressSlices()
+    {
+        DirectoryProgressChannel Channel;
+        int Notifications = 0;
+        Channel.ready_ = [&] { ++Notifications; };
+        DirectoryProgress Batch; Batch.phase_ = "compare"; Batch.processed_ = 300;
+        for (int I = 0; I < 300; ++I) { DirectoryRow Row; Row.path_ = QString::number(I); Batch.rows_.append(Row); }
+        Channel.Push(Batch, {}); Channel.Push({}, {});
+        QCOMPARE(Notifications, 1);
+        int Count = 0;
+        while (auto Part = Channel.Take(128)) {
+            QVERIFY(Part->rows_.size() <= 128);
+            for (const auto& Row : Part->rows_) QCOMPARE(Row.path_, QString::number(Count++));
+            if (!Part->rows_.isEmpty()) QCOMPARE(Part->processed_, Count);
+        }
+        QCOMPARE(Count, 300); Channel.Push({}, {}); QCOMPARE(Notifications, 2);
+        Channel.Prioritize("a"); Channel.Prioritize("b"); Channel.Prioritize("A");
+        QCOMPARE(Channel.TakePriorities(), QStringList({"a", "b"}));
     }
     void directoryProgressQueueCancellation()
     {
@@ -3619,6 +3644,91 @@ private slots:
         QVERIFY(waiting.wait_for(std::chrono::milliseconds(30)) == std::future_status::timeout);
         canceled.store(true); QVERIFY(waiting.wait_for(std::chrono::seconds(2)) == std::future_status::ready); QCOMPARE(waiting.get(), std::string("Canceled"));
         for (int i = 0; i < 4; ++i) QVERIFY(channel.Take()); QVERIFY(!channel.Take());
+    }
+    void directoryWorkerParity()
+    {
+        const auto Old = qgetenv("HC_COMPARE_DIRECTORY_JOBS");
+        const auto Restore = qScopeGuard([&] {
+            if (Old.isNull()) qunsetenv("HC_COMPARE_DIRECTORY_JOBS"); else qputenv("HC_COMPARE_DIRECTORY_JOBS", Old);
+        });
+        QTemporaryDir Dir;
+        Request Input; Input.mode_ = "directory"; Input.directory_.level_ = "text";
+        Input.file1_ = Dir.filePath("left"); Input.file2_ = Dir.filePath("right");
+        const auto Cancel = std::make_shared<std::atomic_bool>(false);
+        for (const auto& Root : {Input.file1_, Input.file2_}) {
+            QVERIFY(QDir().mkpath(Root + "/sub"));
+            const bool Left = Root == Input.file1_;
+            write(Root + "/a", QByteArray(1024 * 1024, 'x') + (Left ? "L" : "R"));
+            write(Root + "/b", (Left ? QByteArray("L") : QByteArray("R")) + QByteArray(1024 * 1024, 'x'));
+            write(Root + "/sub/binary", QByteArray(Left ? "a\0b" : "a\0c", 3));
+            write(Root + "/sub/bom", QByteArray::fromHex(Left ? "fffe00ac" : "feffac00"));
+            write(Root + "/sub/empty", {});
+            write(Root + "/sub/size", Left ? "x" : "xyz");
+            for (int I = 0; I < 80; ++I)
+                write(Root + QString("/sub/%1").arg(I), Left || I % 3 ? "aaa" : "aab");
+        }
+        write(Input.file1_ + "/only", "left");
+        for (const auto& Third : {QString{}, Input.file1_ + "_third"}) {
+            if (!Third.isEmpty()) {
+                QVERIFY(QDir().mkpath(Third + "/sub"));
+                write(Third + "/sub/bom", QByteArray::fromHex("fffe00ac"));
+            }
+            Input.base_ = Third;
+            QJsonArray Expected;
+            for (int Jobs : {1, 2, 4}) {
+                qputenv("HC_COMPARE_DIRECTORY_JOBS", QByteArray::number(Jobs));
+                const auto Value = Execute(Input, Cancel, false);
+                QCOMPARE(Value.exitCode_, 1); QVERIFY(Value.directoryComplete_);
+                const auto Rows = Value.entries_.Json();
+                if (Jobs == 1) Expected = Rows; else QCOMPARE(Rows, Expected);
+                QCOMPARE(DirectoryEntries(Rows).Json(), Rows);
+                for (const auto& Row : Value.entries_) {
+                    if (Row.path_ == "sub/bom") QCOMPARE(Row.Status(1), QString("Equivalent"));
+                    if (Row.path_ == "a" || Row.path_ == "b" || Row.path_ == "sub/binary") QCOMPARE(Row.Status(1), QString("Different"));
+                }
+            }
+        }
+    }
+    void directoryWorkerBenchmark()
+    {
+        if (!qEnvironmentVariableIsSet("HC_COMPARE_UX_BENCH")) QSKIP("Opt-in directory throughput measurement");
+        const auto Old = qgetenv("HC_COMPARE_DIRECTORY_JOBS");
+        const auto Restore = qScopeGuard([&] {
+            if (Old.isNull()) qunsetenv("HC_COMPARE_DIRECTORY_JOBS"); else qputenv("HC_COMPARE_DIRECTORY_JOBS", Old);
+        });
+        for (const auto& Root : {QDir::tempPath(), qEnvironmentVariable("HC_COMPARE_SMB_ROOT")}) {
+            if (Root.isEmpty()) continue;
+            const bool Remote = QDir::fromNativeSeparators(Root).startsWith("//");
+            QTemporaryDir Dir(QDir(Root).filePath("workers-XXXXXX")); QVERIFY(Dir.isValid());
+            Request Input; Input.mode_ = "directory"; Input.file1_ = Dir.filePath("l"); Input.file2_ = Dir.filePath("r");
+            QVERIFY(QDir().mkpath(Input.file1_) && QDir().mkpath(Input.file2_));
+            const auto Count = Remote ? 128 : 512;
+            for (int I = 0; I < Count; ++I) {
+                const auto Path = QString("/%1.txt").arg(I);
+                write(Input.file1_ + Path, "abc"); write(Input.file2_ + Path, I % 16 ? "abc" : "abd");
+            }
+            QJsonArray Expected;
+            const auto Cancel = std::make_shared<std::atomic_bool>(false);
+            std::array<QList<qint64>, 3> Times;
+            for (int Run = 0; Run <= 20; ++Run) {
+                for (int Offset = 0; Offset < 3; ++Offset) {
+                    const auto Index = (Run + Offset) % 3;
+                    qputenv("HC_COMPARE_DIRECTORY_JOBS", QByteArray::number(1 << Index));
+                    QElapsedTimer Time; Time.start();
+                    const auto Value = Execute(Input, Cancel, false);
+                    Times[Index].append(Time.elapsed());
+                    QCOMPARE(Value.exitCode_, 1);
+                    if (Expected.isEmpty()) Expected = Value.entries_.Json();
+                    else QCOMPARE(Value.entries_.Json(), Expected);
+                }
+            }
+            for (int I = 0; I < 3; ++I) {
+                auto& Samples = Times[I]; const auto First = Samples.takeFirst();
+                std::sort(Samples.begin(), Samples.end());
+                qInfo("rows=%d remote=%d jobs=%d cold=%lld median=%lld p95=%lld", Count, int(Remote), 1 << I,
+                    First, (Samples[9] + Samples[10]) / 2, Samples[18]);
+            }
+        }
     }
     void directoryTextEquivalenceAndPlan()
     {

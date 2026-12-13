@@ -6,6 +6,7 @@
 #include <QList>
 #include <array>
 #include <mutex>
+#include <condition_variable>
 #include <deque>
 #include <QMap>
 #include <QStringList>
@@ -13,6 +14,8 @@
 namespace hc::compare
 {
     inline bool DirectoryContentEqual(const QString& Status) { return Status == "Equal" || Status == "Equivalent"; }
+    inline bool DirectoryConfirmedDifference(const QString& Status)
+    { return !Status.isEmpty() && Status != "Pending" && Status != "Error" && !DirectoryContentEqual(Status); }
     struct Request;
     struct Result;
     struct DirectoryPolicy
@@ -67,13 +70,25 @@ namespace hc::compare
     {
     public:
         void Push(DirectoryProgress Value, const Budget& Limits);
-        std::optional<DirectoryProgress> Take();
+        std::optional<DirectoryProgress> Take(qsizetype Limit = 512);
+        // Installed before the worker starts. Only an empty-to-nonempty
+        // transition posts a notification to the owning window.
+        std::function<void()> ready_;
+        void Wake() { space_.notify_all(); }
+        bool HasRows();
+        quint64 traceId_ = 0;
+        void SetVisible(QStringList Paths);
+        QStringList TakePriorities(std::optional<QStringList>* Visible = nullptr);
         void Prioritize(const QString& Path);
         QString Priority();
     private:
         std::mutex mutex_;
         std::deque<DirectoryProgress> queue_;
+        std::condition_variable space_;
         QString priority_;
+        QStringList priorities_;
+        std::optional<QStringList> visible_;
+        qsizetype offset_ = 0;
     };
     struct DirectorySnapshot
     {

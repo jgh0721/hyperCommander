@@ -143,13 +143,13 @@ namespace hc::compare
     {
         const auto status = Entry["status"].toString();
         return Entry["path"].toString().contains(Query, Qt::CaseInsensitive) &&
-            (Status == 0 || (Status == 1 && !DirectoryContentEqual(status)) || (Status == 2 && (status == "Conflict" || status == "TypeConflict")) || (Status == 3 && status == "Error"));
+            (Status == 0 || (Status == 1 && DirectoryConfirmedDifference(status)) || (Status == 2 && (status == "Conflict" || status == "TypeConflict")) || (Status == 3 && status == "Error") || (Status == 4 && status == "Pending"));
     }
     bool DirectoryEntryMatches(const DirectoryRow& Entry, const QString& Query, int Status)
     {
         const auto status = Entry.Status();
         return Entry.path_.contains(Query, Qt::CaseInsensitive) &&
-            (Status == 0 || (Status == 1 && !DirectoryContentEqual(status)) || (Status == 2 && (status == "Conflict" || status == "TypeConflict")) || (Status == 3 && status == "Error"));
+            (Status == 0 || (Status == 1 && DirectoryConfirmedDifference(status)) || (Status == 2 && (status == "Conflict" || status == "TypeConflict")) || (Status == 3 && status == "Error") || (Status == 4 && status == "Pending"));
     }
     QString DirectoryStatusName(const QString& Status) { return statusName(Status); }
     void DirectoryModel::SetEntries(DirectoryEntries Entries) { beginResetModel(); entries_ = std::move(Entries); endResetModel(); }
@@ -198,7 +198,7 @@ namespace hc::compare
         auto* searchRow = new QHBoxLayout(); auto* query = new QLineEdit(this); query->setObjectName("directoryQuery");
         query->setPlaceholderText(tr("경로에서 찾기")); query->setAccessibleName(tr("디렉터리 경로 검색")); query->setClearButtonEnabled(true);
         auto* status = new QComboBox(this); status->setObjectName("directoryStatusFilter"); status->setAccessibleName(tr("디렉터리 상태 필터"));
-        status->addItems({tr("모든 항목"), tr("차이만"), tr("충돌만"), tr("비교 불가만")});
+        status->addItems({tr("모든 항목"), tr("차이만"), tr("충돌만"), tr("비교 불가만"), tr("미확인만")});
         openButton_ = new QPushButton(tr("파일 비교 열기"), this); openButton_->setObjectName("directoryOpenFile");
         openButton_->setToolTip(tr("한쪽에만 있는 파일은 반대편을 빈 문서로 열어 비교·병합합니다. 저장할 때 해당 경로에 파일을 만듭니다."));
         auto* merge = new QPushButton(tr("병합 계획…"), this); merge->setObjectName("directoryMergePlan");
@@ -251,6 +251,17 @@ namespace hc::compare
         auto* level = new QComboBox(this); level->setObjectName("directoryComparisonLevel"); level->setAccessibleName(tr("디렉터리 비교 기준"));
         level->addItem(tr("텍스트 내용"), "text"); level->addItem(tr("바이트"), "bytes"); level->addItem(tr("크기·시각"), "metadata");
         level->setToolTip(tr("기준을 변경하면 다시 비교합니다. 텍스트 기준은 인코딩/BOM만 다른 파일을 내용 동일로 판정합니다."));
+        priority_ = new QPushButton(tr("먼저 비교"), this);
+        priority_->setObjectName("directoryPrioritize"); priority_->hide();
+        priority_->setToolTip(tr("선택한 파일이나 폴더 아래 항목을 먼저 비교합니다."));
+        connect(priority_, &QPushButton::clicked, this, [this] {
+            if (!streaming_ || !request_.directoryProgress_) return;
+            const auto Path = currentEntry()["path"].toString();
+            if (Path.isEmpty()) return;
+            request_.directoryProgress_->Prioritize(Path);
+            priority_->setText(tr("우선 요청됨"));
+        });
+        searchRow->addWidget(priority_);
         searchRow->addWidget(level);
         connect(level, &QComboBox::currentIndexChanged, this, [this, level] { if (!streaming_ && levelChanged_) levelChanged_(level->currentData().toString()); });
         searchRow->addWidget(query, 1); searchRow->addWidget(status); searchRow->addWidget(openButton_); box->addLayout(searchRow);
@@ -304,7 +315,7 @@ namespace hc::compare
                 if (Expanded)
                 {
                     expandedPaths_.insert(path);
-                    if (streaming_ && request_.directoryProgress_) request_.directoryProgress_->Prioritize(path);
+                    if (streaming_ && !filtering_ && request_.directoryProgress_) request_.directoryProgress_->Prioritize(path);
                 }
                 else expandedPaths_.remove(path);
                 QScopedValueRollback guard(syncing_, true); for (int other = 0; other < activeSides(); ++other) if (trees_[other] != tree) trees_[other]->setExpanded(Index, Expanded);
@@ -331,15 +342,68 @@ namespace hc::compare
                 updateSelection();
             });
         }
+        // The trees share expansion and scrolling. Coalesce fast wheel
+        // events and send only paths, never model indexes, to the worker.
+        auto* Viewport = new QTimer(this);
+        Viewport->setSingleShot(true); Viewport->setInterval(70);
+        connect(trees_[0]->verticalScrollBar(), &QScrollBar::valueChanged, this,
+            [this, Viewport] { if (streaming_) Viewport->start(); });
+        connect(Viewport, &QTimer::timeout, this, [this] {
+            if (!streaming_ || !request_.directoryProgress_) return;
+            auto* Tree = trees_[0];
+            QStringList Paths;
+            for (auto At = Tree->indexAt(QPoint(2, 2)); At.isValid() && Paths.size() < 64; At = Tree->indexBelow(At)) {
+                if (Tree->visualRect(At).top() >= Tree->viewport()->height()) break;
+                Paths.append(At.data(DirectoryTreeModel::PathRole).toString());
+            }
+            request_.directoryProgress_->SetVisible(std::move(Paths));
+        });
         connect(viewMode_, &QComboBox::currentIndexChanged, this, [this](int Index) { switchView(Index == 0); });
         box->addWidget(treeBox_, 1); summary_ = new QLabel(this); summary_->setTextFormat(Qt::PlainText); box->addWidget(summary_);
         const auto change = [this, query, status] {
+            const bool Filtering = !query->text().isEmpty() || status->currentIndex();
+            if (Filtering && !filtering_ && treeMode_) {
+                savedPath_ = currentEntry()["path"].toString();
+                savedExpansion_ = expandedPaths_;
+                savedScroll_ = trees_[0]->verticalScrollBar()->value();
+                savedSelection_.clear();
+                for (const auto& Row : trees_[0]->selectionModel()->selectedRows())
+                    savedSelection_.append(Row.data(DirectoryTreeModel::PathRole).toString());
+            }
+            const bool Restore = !Filtering && filtering_ && treeMode_;
+            filtering_ = Filtering;
             filter_->SetQuery(query->text(), status->currentIndex()); treeFilter_->SetQuery(query->text(), status->currentIndex());
             if ((!query->text().isEmpty() || status->currentIndex()) && treeModel_->VisibleEntries() <= 2000)
                 for (int side = 0; side < activeSides(); ++side) trees_[side]->expandAll();
+            if (Restore) {
+                for (const auto& Path : expandedPaths_ - savedExpansion_)
+                    trees_[0]->collapse(treeFilter_->mapFromSource(treeModel_->ForPath(Path)));
+                for (const auto& Path : savedExpansion_)
+                    trees_[0]->expand(treeFilter_->mapFromSource(treeModel_->ForPath(Path)));
+                selectTree(treeFilter_->mapFromSource(treeModel_->ForPath(savedPath_)));
+                if (!savedSelection_.isEmpty()) {
+                    QItemSelection Selection;
+                    for (const auto& Path : savedSelection_) {
+                        const auto Index = treeFilter_->mapFromSource(treeModel_->ForPath(Path));
+                        if (Index.isValid()) Selection.select(Index, Index);
+                    }
+                    trees_[0]->selectionModel()->select(Selection, QItemSelectionModel::ClearAndSelect | QItemSelectionModel::Rows);
+                }
+                trees_[0]->verticalScrollBar()->setValue(savedScroll_);
+            }
             updateSelection();
         };
-        connect(query, &QLineEdit::textChanged, this, change); connect(status, &QComboBox::currentIndexChanged, this, change);
+        auto* Delay = new QTimer(this);
+        Delay->setSingleShot(true); Delay->setInterval(90);
+        connect(Delay, &QTimer::timeout, this, change);
+        connect(query, &QLineEdit::textEdited, this, [this, Delay] {
+            if (treeModel_->Entries().size() > 10000) Delay->start();
+        });
+        connect(query, &QLineEdit::textChanged, this, [Delay, change](const QString& Text) {
+            if (Text.isEmpty()) Delay->stop();
+            if (!Delay->isActive()) change();
+        });
+        connect(status, &QComboBox::currentIndexChanged, this, [Delay, change] { Delay->stop(); change(); });
         connect(table_->selectionModel(), &QItemSelectionModel::currentChanged, this, [this] { updateSelection(); });
         connect(table_->selectionModel(), &QItemSelectionModel::selectionChanged, this, [this] { updateSelection(); });
         connect(table_, &QTableView::doubleClicked, this, [this] { OpenCurrent(); });
@@ -347,6 +411,8 @@ namespace hc::compare
         updateSelection();
     }
     DirectoryView::~DirectoryView() { Cancel(); mutationWatcher_.waitForFinished(); }
+    int DirectoryView::Differences() const { return treeModel_->Differences(); }
+    int DirectoryView::Conflicts() const { return treeModel_->Conflicts(); }
     bool DirectoryView::canMutate() const
     { return !Busy() && !streaming_ && comparison_.directoryComplete_ && !request_.readOnlyInputs_; }
     int DirectoryView::selectedSides() const
@@ -512,13 +578,14 @@ namespace hc::compare
     {
         Result pending; pending.directoryComplete_ = false; pending.directoryLevel_ = Input.directory_.level_;
         SetComparison(Input, pending); streaming_ = true; findChild<QComboBox*>("directoryComparisonLevel")->setEnabled(false); viewMode_->setCurrentIndex(0); viewMode_->setEnabled(false);
-        findChild<QLineEdit*>("directoryQuery")->clear(); findChild<QLineEdit*>("directoryQuery")->setEnabled(false);
-        findChild<QComboBox*>("directoryStatusFilter")->setCurrentIndex(0); findChild<QComboBox*>("directoryStatusFilter")->setEnabled(false);
+        validatedStream_ = false;
+        priority_->show(); priority_->setEnabled(false);
         roots_->setText(tr("폴더를 찾는 대로 표시합니다. 비교 대기 항목은 존재 여부와 내용을 확인 중입니다."));
     }
     void DirectoryView::ApplyProgress(const DirectoryProgress& Progress)
     {
         if (!streaming_) return;
+        if (Progress.phase_ == "validate") validatedStream_ = true;
         if (!Progress.rows_.isEmpty()) treeModel_->ApplyProgress(Progress);
         if (!Progress.currentPath_.isEmpty()) {
             roots_->setText(tr("파일 비교 중 · %1% (%2 / %3) · %4")
@@ -529,6 +596,8 @@ namespace hc::compare
         const auto phase = Progress.phase_ == "scan" ? tr("폴더 열거 중") : Progress.phase_ == "compare" ? tr("파일 내용 비교 중") : tr("변경 여부 재확인 중");
         summary_->setText(Progress.total_ ? tr("%1 — %2 / %3 · 표시 %4개").arg(phase).arg(Progress.processed_).arg(Progress.total_).arg(treeModel_->VisibleEntries()) :
             tr("%1 — 발견 %2개 · 표시 %3개").arg(phase).arg(Progress.processed_).arg(treeModel_->VisibleEntries()));
+        summary_->setText(summary_->text() + tr(" · 차이 %1 · 오류 %2 · 미확인 %3")
+            .arg(treeModel_->Differences()).arg(treeModel_->Errors()).arg(treeModel_->Pending()));
         openButton_->setEnabled(openable(currentEntry()));
     }
     void DirectoryView::EndProgress(bool PreserveRows)
@@ -540,6 +609,10 @@ namespace hc::compare
             listDeferred_ = treeMode_ && treeModel_->Entries().size() > 10000;
             if (!listDeferred_) model_->SetEntries(treeModel_->Entries());
         }
+        priority_->hide();
+        if (streaming_ && PreserveRows)
+            summary_->setText(tr("중단됨 · 검증 미완료 · 차이 %1 · 오류 %2 · 미확인 %3")
+                .arg(treeModel_->Differences()).arg(treeModel_->Errors()).arg(treeModel_->Pending()));
         streaming_ = false; viewMode_->setEnabled(true); findChild<QComboBox*>("directoryComparisonLevel")->setEnabled(true);
         findChild<QLineEdit*>("directoryQuery")->setEnabled(true); findChild<QComboBox*>("directoryStatusFilter")->setEnabled(true);
     }
@@ -547,7 +620,9 @@ namespace hc::compare
     {
         const bool wasStreaming = streaming_;
         const auto selectedPath = wasStreaming ? currentEntry()["path"].toString() : QString{};
-        const bool reuse = wasStreaming && Value.directoryComplete_ && Value.completion_ == "Complete" && treeModel_->Entries().size() == Value.entries_.size();
+        const bool reuse = wasStreaming && Value.completion_ == "Complete" && treeModel_->Entries().size() == Value.entries_.size()
+            && Input.directoryProgress_ == request_.directoryProgress_ && (!Input.directoryProgress_ ||
+                (validatedStream_ && !treeModel_->Pending() && !Input.directoryProgress_->HasRows()));
         const auto expanded = expandedPaths_; if (!reuse) expandedPaths_.clear();
         if (Input.file1_ != request_.file1_ || Input.file2_ != request_.file2_ || Input.file3_ != request_.file3_) mutationNotice_.clear();
         EndProgress(false); request_ = Input; comparison_ = Value;
@@ -558,13 +633,17 @@ namespace hc::compare
         { const QSignalBlocker blocker(pair_); pair_->setCurrentIndex(Input.directoryPair_ == std::array{0, 2} ? 1 : Input.directoryPair_ == std::array{1, 2} ? 2 : 0); }
         renameActions_[2]->setVisible(independent);
         deleteActions_[2]->setVisible(independent);
-        findChild<QPushButton*>("directoryMergePlan")->setEnabled(Value.directoryComplete_); table_->setColumnHidden(4, Input.base_.isEmpty() && !independent);
-        if (reuse) treeModel_->FinishProgress(); else treeModel_->SetEntries(Value.entries_);
+        auto* Plan = findChild<QPushButton*>("directoryMergePlan");
+        Plan->setEnabled(Value.directoryComplete_ && Input.directory_.level_ != "metadata" && !Input.readOnlyInputs_);
+        Plan->setToolTip(Input.directory_.level_ == "metadata" ? tr("병합 계획은 바이트 또는 텍스트 내용 비교 후 사용할 수 있습니다.") : QString{});
+        table_->setColumnHidden(4, Input.base_.isEmpty() && !independent);
+        treeModel_->SetMetadata(Input.directory_.level_ == "metadata");
+        if (reuse) treeModel_->FinishProgress(validatedStream_ ? &Value.entries_ : nullptr); else treeModel_->SetEntries(Value.entries_);
         // A hidden flat proxy sorts every row when populated. Build it only when
         // requested for large trees, using the same entry order for selection mapping.
         listDeferred_ = treeMode_ && Value.entries_.size() > 10000;
         model_->SetEntries(listDeferred_ ? DirectoryEntries{} : treeModel_->Entries());
-        treeFilter_->SetQuery(findChild<QLineEdit*>("directoryQuery")->text(), findChild<QComboBox*>("directoryStatusFilter")->currentIndex());
+        if (!reuse) treeFilter_->SetQuery(findChild<QLineEdit*>("directoryQuery")->text(), findChild<QComboBox*>("directoryStatusFilter")->currentIndex());
         for (int side = 0; side < 3; ++side)
         {
             const auto path = QDir::toNativeSeparators(rootPath(Input, side));
@@ -605,6 +684,7 @@ namespace hc::compare
     }
     void DirectoryView::SetListFont(const QFont& Font)
     {
+        if (table_->font() == Font && trees_[0]->font() == Font) return;
         table_->setFont(Font); table_->verticalHeader()->setDefaultSectionSize(std::max(28, QFontMetrics(Font).height() + 10));
         for (auto* tree : trees_) { tree->setFont(Font); tree->doItemsLayout(); }
     }
@@ -653,7 +733,11 @@ namespace hc::compare
             renameActions_[side]->setEnabled(Enabled);
             deleteActions_[side]->setEnabled(Enabled);
         }
-        if (streaming_) { openButton_->setEnabled(openable(item)); return; }
+        if (streaming_) {
+            priority_->setEnabled(!item.isEmpty() && request_.directoryProgress_ != nullptr);
+            priority_->setText(tr("먼저 비교"));
+            openButton_->setEnabled(openable(item)); return;
+        }
         openButton_->setEnabled(openable(item));
         const auto Counts = tr("표시 %1 / 전체 %2개 · 다음·이전 차이 명령으로 이동").arg(treeMode_ ? treeModel_->VisibleEntries() : filter_->rowCount()).arg(treeModel_->Entries().size());
         summary_->setText(mutationNotice_.isEmpty() ? Counts : mutationNotice_ + " · " + Counts);
@@ -664,7 +748,8 @@ namespace hc::compare
         if (!openable(item) || !open_) return;
         if (streaming_ && request_.directoryProgress_) request_.directoryProgress_->Prioritize(item["path"].toString());
         Request next; next.mode_ = "compare"; next.encoding_ = request_.encoding_; next.theme_ = request_.theme_;
-        next.nextDifferenceFile_ = [View = QPointer<DirectoryView>(this)](int Direction) { if (View && !View->Busy()) { View->NavigateDifference(Direction); View->OpenCurrent(); } };
+        next.readOnlyInputs_ = request_.readOnlyInputs_; next.resourceLifetime_ = request_.resourceLifetime_;
+        next.nextDifferenceFile_ = [View = QPointer<DirectoryView>(this)](int Direction) { if (View && !View->Busy() && View->NavigateDifference(Direction, true)) View->OpenCurrent(); };
         if (!request_.file3_.isEmpty()) {
             const auto path = [&](int Side) { return QDir(rootPath(request_, Side)).filePath(item[sideKeys[Side]].toObject()["path"].toString(item["path"].toString())); };
             if (file(item["left"].toObject()) && file(item["right"].toObject()) && file(item["base"].toObject())) { next.file1_ = path(0); next.file2_ = path(1); next.file3_ = path(2); next.inputEncodings_ = request_.inputEncodings_; }
@@ -680,19 +765,34 @@ namespace hc::compare
             next.base_ = QDir(request_.base_).filePath(item["base"].toObject()["path"].toString(item["path"].toString()));
         open_(std::move(next));
     }
-    void DirectoryView::NavigateDifference(int Direction)
+    bool DirectoryView::NavigateDifference(int Direction, bool FilesOnly)
     {
+        if (!Direction) return false;
         if (treeMode_)
         {
-            selectTree(treeFilter_->mapFromSource(treeModel_->NextDifference(treeFilter_->mapToSource(trees_[0]->currentIndex()), Direction))); return;
+            auto Cursor = treeFilter_->mapToSource(trees_[0]->currentIndex());
+            QModelIndex First;
+            for (;;) {
+                Cursor = treeModel_->NextDifference(Cursor, Direction);
+                if (!Cursor.isValid() || Cursor == First) return false;
+                if (!First.isValid()) First = Cursor;
+                if (FilesOnly && !openable(treeModel_->Entry(Cursor))) continue;
+                selectTree(treeFilter_->mapFromSource(Cursor));
+                return true;
+            }
         }
-        const int count = filter_->rowCount(); if (!count || !Direction) return;
-        const auto current = table_->currentIndex().row();
-        for (int offset = 1; offset <= count; ++offset)
+        const int Count = filter_->rowCount();
+        const auto Current = table_->currentIndex().row();
+        for (int Offset = 1; Offset <= Count; ++Offset)
         {
-            const int row = current < 0 ? (Direction > 0 ? offset - 1 : count - offset) : (current + (Direction > 0 ? offset : -offset) + count) % count;
-            const auto index = filter_->index(row, 0); const auto entry = model_->Entry(filter_->mapToSource(index).row());
-            if (!DirectoryContentEqual(entry["status"].toString())) { table_->setCurrentIndex(index); table_->scrollTo(index); return; }
+            const int Row = Current < 0 ? (Direction > 0 ? Offset - 1 : Count - Offset) :
+                (Current + (Direction > 0 ? Offset : -Offset) + Count) % Count;
+            const auto Index = filter_->index(Row, 0);
+            const auto Entry = model_->Entry(filter_->mapToSource(Index).row());
+            if (DirectoryConfirmedDifference(Entry["status"].toString()) && (!FilesOnly || openable(Entry))) {
+                table_->setCurrentIndex(Index); table_->scrollTo(Index); return true;
+            }
         }
+        return false;
     }
 }

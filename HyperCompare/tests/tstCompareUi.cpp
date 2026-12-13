@@ -463,7 +463,7 @@ private slots:
             QJsonObject{{"path", "normal"}, {"status", "Different"}, {"left", missing}, {"right", QJsonObject{{"present", true}, {"path", "normal"}}}}};
         DirectoryView view; view.resize(1000, 600); view.SetComparison(request, value); view.show();
         QVERIFY(!view.findChild<QPushButton*>("directoryMergePlan")->isEnabled());
-        auto* filter = view.findChild<QComboBox*>("directoryStatusFilter"); QCOMPARE(filter->count(), 4); filter->setCurrentIndex(3);
+        auto* filter = view.findChild<QComboBox*>("directoryStatusFilter"); QCOMPARE(filter->count(), 5); filter->setCurrentIndex(3);
         auto* tree = view.findChild<QTreeView*>("directoryLeftTree"); QVERIFY(tree); QCOMPARE(tree->model()->rowCount(), 1);
         const auto blocked = tree->model()->index(0, 0); QVERIFY(blocked.data(Qt::ToolTipRole).toString().contains("win32:5"));
         QCOMPARE(tree->model()->index(0, 1, blocked).data().toString(), QString::fromUtf8("비교 불가"));
@@ -2316,6 +2316,141 @@ private slots:
         const auto second = model.NextDifference(first, 1); QCOMPARE(second.data(DirectoryTreeModel::PathRole).toString(), QString("b/y"));
         QCOMPARE(model.NextDifference(second, -1), first);
     }
+    void compareInteractionBenchmark()
+    {
+        if (!qEnvironmentVariableIsSet("HC_COMPARE_UX_BENCH")) QSKIP("Opt-in local comparison latency measurement");
+        QTemporaryDir Dir;
+        Request Text, Folders;
+        Text.file1_ = Dir.filePath("a.txt"); Text.file2_ = Dir.filePath("b.txt");
+        auto Bytes = lines(0, 100000); write(Text.file1_, Bytes); Bytes[2] = 'Z'; write(Text.file2_, Bytes);
+        Folders.mode_ = "directory"; Folders.file1_ = Dir.filePath("l"); Folders.file2_ = Dir.filePath("r");
+        QVERIFY(QDir().mkpath(Folders.file1_) && QDir().mkpath(Folders.file2_));
+        for (int I = 0; I < 4096; ++I) {
+            const auto Path = QString("/%1.txt").arg(I);
+            write(Folders.file1_ + Path, "abc"); write(Folders.file2_ + Path, I % 16 ? "abc" : "abd");
+        }
+        for (const auto& Input : {Text, Folders})
+        {
+            QVector<qint64> Starts, Ends, Gaps, Paints;
+            for (int Run = 0; Run <= 20; ++Run)
+            {
+                CompareWindow Window(Input); Window.resize(1350, 800); Window.show();
+                auto* Cancel = action(Window, "취소"); QVERIFY(Cancel);
+                auto* Model = Window.findChild<QAbstractItemModel*>("directoryTreeModel");
+                auto* Tree = Window.findChild<QTreeView*>("directoryLeftTree");
+                qint64 First = -1, Last = 0, End = -1;
+                QElapsedTimer Time; Time.start();
+                QTimer Tick; Tick.setTimerType(Qt::PreciseTimer);
+                connect(Cancel, &QAction::changed, &Tick, [&] { if (!Cancel->isEnabled()) End = Time.elapsed(); });
+                connect(Model, &QAbstractItemModel::rowsInserted, &Tick, [&] { if (First < 0) First = Time.elapsed(); });
+                int Samples = 0;
+                connect(&Tick, &QTimer::timeout, &Tick, [&] {
+                    const auto Now = Time.elapsed();
+                    if (Run) Gaps.append(Now - Last);
+                    Last = Now;
+                    auto* Preview = Window.findChild<QPlainTextEdit*>("comparePreviewText0");
+                    if (First < 0 && Preview) First = Now;
+                    if (First < 0 || End >= 0 || ++Samples % 10 != 0) return;
+                    auto* Target = Preview ? static_cast<QAbstractScrollArea*>(Preview) : static_cast<QAbstractScrollArea*>(Tree);
+                    if (!Target->isVisible()) return;
+                    QTest::keyClick(Target, Samples % 20 ? Qt::Key_Down : Qt::Key_Up);
+                    Target->viewport()->repaint();
+                    if (Run) Paints.append(Time.elapsed() - Now);
+                });
+                Tick.start(10);
+                QVERIFY(QTest::qWaitFor([&] {return End >= 0;}, 60000));
+                const auto Ready = Time.elapsed(); QTest::qWait(40); Tick.stop();
+                QCOMPARE(Window.ExitCode(), 1); QVERIFY(First >= 0);
+                if (Run) { Starts.append(First); Ends.append(Ready); }
+                else qInfo("cold %s first=%lld ready=%lld", qPrintable(Input.mode_), First, Ready);
+                Window.close();
+            }
+            for (auto* Set : {&Starts, &Ends, &Gaps, &Paints}) { QVERIFY(!Set->isEmpty()); std::sort(Set->begin(), Set->end()); }
+            qInfo("20 runs %s first=%lld ready=%lld gap95=%lld max=%lld keyRepaint95=%lld samples=%lld", qPrintable(Input.mode_),
+                (Starts[9]+Starts[10])/2, (Ends[9]+Ends[10])/2, Gaps[Gaps.size()*95/100], Gaps.back(), Paints[Paints.size()*95/100], Gaps.size());
+        }
+    }
+    void stagedTextKeepsPreviewSelection()
+    {
+        QTemporaryDir Dir;
+        Request Input; Input.file1_ = Dir.filePath("a.txt"); Input.file2_ = Dir.filePath("b.txt");
+        auto Text = lines(0, 100000);
+        Text.prepend(QByteArray::fromStdString("가나다\r\n"));
+        write(Input.file1_, Text); Text[100] = 'q'; write(Input.file2_, Text);
+        CompareWindow Window(Input); Window.show();
+        auto* Cancel = action(Window, "취소");
+        QTRY_VERIFY_WITH_TIMEOUT(Window.findChild<QPlainTextEdit*>("comparePreviewText0"), 10000);
+        auto* Preview = Window.findChild<QPlainTextEdit*>("comparePreviewText0");
+        QTextCursor Cursor(Preview->document());
+        Cursor.setPosition(1); Cursor.setPosition(5, QTextCursor::KeepAnchor); Preview->setTextCursor(Cursor);
+        Preview->verticalScrollBar()->setValue(80);
+        QTRY_VERIFY_WITH_TIMEOUT(!Cancel->isEnabled(), 15000);
+        auto* Editor = Window.findChild<ScintillaEditBase*>("FILE 1"); QVERIFY(Editor);
+        QCOMPARE(Editor->send(SCI_GETSELECTIONSTART), sptr_t(3));
+        QCOMPARE(Editor->send(SCI_GETSELECTIONEND), sptr_t(12));
+        QCOMPARE(Editor->send(SCI_GETFIRSTVISIBLELINE), sptr_t(80));
+        QCOMPARE(Editor->send(SCI_GETLENGTH), sptr_t(Text.size()));
+        QVERIFY(!Editor->send(SCI_CANUNDO)); QVERIFY(!Editor->send(SCI_GETMODIFY));
+        Window.close();
+    }
+    void denseChangeRowsNavigate()
+    {
+        QTemporaryDir Dir;
+        Request Input; Input.file1_ = Dir.filePath("a.txt"); Input.file2_ = Dir.filePath("b.txt");
+        auto Text = lines(0, 8000); write(Input.file1_, Text);
+        for (int I = 0, Pos = 0; I < 8000; ++I) {
+            if (I % 10 == 0) Text[Pos] = 'z';
+            Pos = int(Text.indexOf('\n', Pos)) + 1;
+        }
+        write(Input.file2_, Text);
+        CompareWindow Window(Input); Window.show();
+        auto* Rows = Window.findChild<QTableView*>("compareChangeRows"); QVERIFY(Rows);
+        QTRY_COMPARE_WITH_TIMEOUT(Rows->model()->rowCount(), 800, 15000);
+        Rows->setCurrentIndex(Rows->model()->index(798, 0));
+        action(Window, "다음 차이")->trigger();
+        QCOMPARE(Rows->currentIndex().row(), 799);
+        QCOMPARE(Rows->model()->index(799, 1).data().toString(), QString("7991"));
+        Window.close();
+    }
+    void streamingFilterAndPriority()
+    {
+        DirectoryView View; View.resize(1250, 750); Request Input;
+        Input.readOnlyInputs_ = true;
+        Input.directoryProgress_ = std::make_shared<DirectoryProgressChannel>();
+        View.BeginComparison(Input); View.show();
+        auto* Tree = View.findChild<QTreeView*>("directoryLeftTree");
+        auto* Query = View.findChild<QLineEdit*>("directoryQuery");
+        auto* Filter = View.findChild<QComboBox*>("directoryStatusFilter");
+        QVERIFY(Query->isEnabled()); QVERIFY(Filter->isEnabled());
+        DirectoryProgress Batch; Batch.phase_ = "scan"; Batch.side_ = -2;
+        for (const auto Name : {"src/a", "src/b", "src/c"}) {
+            DirectoryRow Row; Row.path_ = Name; Row.statuses_[0] = 18; Row.sides_[0].present_ = true;
+            Batch.rows_.append(Row);
+        }
+        View.ApplyProgress(Batch); Tree->expandAll();
+        Tree->setCurrentIndex(Tree->model()->index(0, 0, Tree->model()->index(0, 0)));
+        View.findChild<QPushButton*>("directoryPrioritize")->click();
+        QCOMPARE(Input.directoryProgress_->Priority(), QString("src/a"));
+        QVERIFY(!View.NavigateDifference(1));
+        Query->setText("src/"); Filter->setCurrentIndex(1);
+        QCOMPARE(Tree->model()->rowCount(), 0);
+        Batch.phase_ = "compare"; Batch.side_ = -1;
+        Batch.rows_[0].statuses_[0] = 1; Batch.rows_[1].statuses_[0] = 17; Batch.rows_[2].statuses_[0] = 2;
+        View.ApplyProgress(Batch);
+        QTRY_COMPARE(Tree->model()->rowCount(), 1);
+        QCOMPARE(Tree->model()->rowCount(Tree->model()->index(0, 0)), 1);
+        QVERIFY(View.NavigateDifference(1));
+        QCOMPARE(Tree->currentIndex().data(DirectoryTreeModel::PathRole).toString(), QString("src/c"));
+        bool Opened = false;
+        View.open_ = [&](Request Next) { Opened = true; QVERIFY(Next.readOnlyInputs_); };
+        View.OpenCurrent(); QVERIFY(Opened);
+        Query->clear(); Filter->setCurrentIndex(0);
+        QCOMPARE(Tree->currentIndex().data(DirectoryTreeModel::PathRole).toString(), QString("src/a"));
+        View.EndProgress();
+        QVERIFY(!View.findChild<QPushButton*>("directoryMergePlan")->isEnabled());
+        QVERIFY(!View.findChild<QPushButton*>("directoryPrioritize")->isVisible());
+        View.close();
+    }
     void directoryStreamingInteractionLatency()
     {
         DirectoryView view; view.resize(1300, 700); Request request; view.BeginComparison(request); view.show();
@@ -2345,13 +2480,36 @@ private slots:
         QElapsedTimer finish; finish.start(); view.SetComparison(request, completed); QCoreApplication::processEvents();
         qInfo("Streaming completion reusing 32768 entries: %lld ms", finish.elapsed()); QCOMPARE(resets.size(), 0); QVERIFY(selected.isValid()); QCOMPARE(tree->currentIndex(), QModelIndex(selected));
         auto* table = view.findChild<QTableView*>("directoryTable"); QCOMPARE(table->model()->rowCount(), 0);
+        finish.restart();
         view.findChild<QComboBox*>("directoryViewMode")->setCurrentIndex(1); QCOMPARE(table->model()->rowCount(), 32768);
+        qInfo("First list switch ms=%lld", finish.elapsed());
         QCOMPARE(table->currentIndex().data().toString(), QDir::toNativeSeparators(selectedPath)); view.findChild<QComboBox*>("directoryViewMode")->setCurrentIndex(0);
+        QCOMPARE(tree->currentIndex().data(DirectoryTreeModel::PathRole).toString(), selectedPath);
+        auto* Query = view.findChild<QLineEdit*>("directoryQuery");
+        finish.restart(); QTest::keyClicks(Query, "file000001"); QTRY_COMPARE(source->VisibleEntries(), 1);
+        qInfo("Live search including debounce ms=%lld", finish.elapsed());
+        finish.restart();
+        for (int Step = 0; Step < 100; ++Step) QVERIFY(view.NavigateDifference(1));
+        qInfo("100 filtered next-difference commands ms=%lld", finish.elapsed());
+        Query->clear(); QCOMPARE(source->VisibleEntries(), 32768);
         QCOMPARE(tree->currentIndex().data(DirectoryTreeModel::PathRole).toString(), selectedPath); view.close();
     }
     void directoryLargeWorkspaceAcceptance()
     {
-        const auto leftPath = qEnvironmentVariable("HC_COMPARE_LARGE_LEFT"), rightPath = qEnvironmentVariable("HC_COMPARE_LARGE_RIGHT");
+        auto leftPath = qEnvironmentVariable("HC_COMPARE_LARGE_LEFT"), rightPath = qEnvironmentVariable("HC_COMPARE_LARGE_RIGHT");
+        std::unique_ptr<QTemporaryDir> Generated;
+        if (leftPath.isEmpty() && rightPath.isEmpty() && qEnvironmentVariableIsSet("HC_COMPARE_GENERATE_LARGE")) {
+            Generated = std::make_unique<QTemporaryDir>(); QVERIFY(Generated->isValid());
+            leftPath = Generated->filePath("left"); rightPath = Generated->filePath("right");
+            for (const auto& Root : {leftPath, rightPath}) {
+                for (int I = 0; I < 100; ++I) {
+                    const auto Folder = Root + QString("/src%1/sub").arg(I);
+                    QVERIFY(QDir().mkpath(Folder));
+                    for (int J = 0; J < 1000; ++J)
+                        write(Folder + QString("/item%1.txt").arg(J), Root == leftPath || J % 100 ? "abc" : "abd");
+                }
+            }
+        }
         if (leftPath.isEmpty() || rightPath.isEmpty()) QSKIP("Set HC_COMPARE_LARGE_LEFT/RIGHT for the local large-directory acceptance test");
         Request r; r.mode_ = "directory"; r.file1_ = leftPath; r.file2_ = rightPath; r.timeoutMs_ = 0; r.directory_.level_ = qEnvironmentVariable("HC_COMPARE_LARGE_LEVEL", "bytes");
         std::uint64_t peakPrivate = 0; QTimer sampler;
@@ -2360,10 +2518,12 @@ private slots:
         sampler.start(100);
         QElapsedTimer elapsed; elapsed.start(); CompareWindow window(r); window.resize(1400, 850); window.show();
         auto* tree = window.findChild<QTreeView*>("directoryLeftTree");
+        qint64 MaxGap = 0, LongestAt = 0;
         QVector<qint64> eventGaps; QElapsedTimer heartbeat; heartbeat.start(); QTimer interaction;
         bool navigationReady = false;
         int ticks = 0, scrollChanges = 0; connect(&interaction, &QTimer::timeout, &interaction, [&] {
             eventGaps.append(heartbeat.restart());
+            if (eventGaps.back() > MaxGap) { MaxGap = eventGaps.back(); LongestAt = elapsed.elapsed(); }
             if (navigationReady && tree->isVisible() && ++ticks % 10 == 0)
             {
                 // Exercise additional branches while comparison remains active.
@@ -2418,12 +2578,17 @@ private slots:
         qInfo("First incremental directory display: %lld ms", elapsed.elapsed());
         QVERIFY(window.findChild<QLabel*>("compareStatus")->text().contains("중"));
         const auto first = tree->model()->index(0, 0); tree->setCurrentIndex(first); tree->expand(first);
-        QVERIFY(window.grab().save(QCoreApplication::applicationDirPath() + "/../HyperCompare/large-directory-progress.png"));
+        // Save the screenshot after measurement. Encoding a full-size PNG
+        // synchronously here would count the test harness as a UI stall.
+        const auto ProgressCapture = window.grab();
         QTRY_VERIFY_WITH_TIMEOUT(window.findChild<QLabel*>("compareStatus")->text().startsWith("디렉터리 비교") || window.ExitCode() == 2, 1200000);
         auto* model = static_cast<DirectoryTreeModel*>(window.findChild<QAbstractItemModel*>("directoryTreeModel")); QVERIFY(model);
         QCOMPARE(resets.size(), 0); QVERIFY(model->VisibleEntries() > 100000); QVERIFY(window.findChild<QLabel*>("compareStatus")->text().contains("디렉터리 비교"));
         qInfo("Large directory GUI ready: %lld ms, %d entries, sampled peak private %llu bytes", elapsed.elapsed(), model->VisibleEntries(), peakPrivate);
         interaction.stop(); eventGaps.append(heartbeat.elapsed()); std::sort(eventGaps.begin(), eventGaps.end());
+        if (eventGaps.back() > MaxGap) LongestAt = elapsed.elapsed();
+        qInfo("Longest timer gap ended at %lld ms", LongestAt);
+        QVERIFY(ProgressCapture.save(QCoreApplication::applicationDirPath() + "/../HyperCompare/large-directory-progress.png"));
         QVERIFY(scrollChanges >= 20); qInfo("Verified actual scroll position changes: %d", scrollChanges);
         QVERIFY(!eventGaps.isEmpty()); qInfo("During Qt comparison with repeated scrolling: event-loop gap p95 %lld ms, max %lld ms, %lld samples", eventGaps[eventGaps.size() * 95 / 100], eventGaps.back(), eventGaps.size());
         ProcessControllerMemory()->Check();

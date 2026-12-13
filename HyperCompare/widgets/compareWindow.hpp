@@ -4,6 +4,7 @@
 #include "runtime/inputEditing.hpp"
 #include "runtime/compareLanguage.hpp"
 #include <QTimer>
+#include <QElapsedTimer>
 #include <QMainWindow>
 #include <QFutureWatcher>
 #include <QFont>
@@ -13,6 +14,7 @@
 
 class ScintillaEditBase;
 class QTreeWidget;
+class QTableView;
 class QLabel;
 class QSplitter;
 class QAction;
@@ -73,6 +75,22 @@ namespace hc::compare
         bool busy() const;
         void transferWork(const QString& Path, bool Loading, bool ReplaceExisting, bool Decisions = false, bool RecoverText = false);
         void display();
+        void finishComparison();
+        void drainDirectory();
+        QTimer directoryPump_;
+        void prepareEditors();
+        void tracePhase(const char* Phase) const;
+        bool eventFilter(QObject* Watched, QEvent* Event) override;
+        void markChanges(std::uint64_t Generation, std::size_t Change, std::size_t Offset);
+        void selectVirtualChange(int Row);
+        QElapsedTimer elapsed_;
+        quint64 traceId_ = 0, decorationGeneration_ = 0;
+        bool tracePaint_ = false, traceInput_ = false, finishing_ = false, awaitingResult_ = false;
+        std::shared_ptr<void> editorReservation_;
+        QVector<ScintillaEditBase*> prepared_;
+        qsizetype loadingOffset_ = 0;
+        QTableView* virtualChanges_ = nullptr;
+        std::array<bool, 3> changedInputs_{};
         void applyPairView();
         const PairComparison* currentPair() const
         { return result_.completion_ == "Complete" && (!sourceEditing_ || (!sourcePending_ && sourceValid_)) ? result_.pairViews_[std::size_t(pairIndex_)].get() : nullptr; }
