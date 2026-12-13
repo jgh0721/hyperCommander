@@ -3,6 +3,8 @@
 #include "wcxStorage.hpp"
 #include "nativeMaterializer.hpp"
 #include "commonLibs/storage/nativeTemporaryDirectory.hpp"
+#include "HyperCommanderBuiltInPlugin/SevenZip/zipxVolumes.hpp"
+#include "commonLibs/plugins/archiveVolumeNames.hpp"
 #include "nativeWritableStorage.hpp"
 #include "storageProviders.hpp"
 #include <QtCore>
@@ -519,7 +521,12 @@ namespace hc::storage
                     Removed.clear();
                     if (!QFile::remove(Output)) return Error{ErrorCategory::Unavailable, "archive-staging-placeholder-remove"};
                 } else {
-                    const auto Copied = copySource(std::make_shared<ProviderContentSource>(native_, original_), Output, Context); if (!Copied.HasValue()) return Copied;
+                    if (zipx_.capacity_) {
+                        if (!QFile::remove(Output) || !QFile::rename(single_, Output)) return Invalid("zipx-staging-rename");
+                    } else {
+                        const auto Copied = copySource(std::make_shared<ProviderContentSource>(native_, original_), Output, Context);
+                        if (!Copied.HasValue()) return Copied;
+                    }
                 }
                 if (std::ranges::all_of(Origins, [](const auto& Name) { return Name.empty(); })) Origins.clear();
                 if (std::ranges::none_of(Reused, [](bool Flag) { return Flag; })) Reused.clear();
@@ -622,6 +629,35 @@ namespace hc::storage
             }
             Result<Unit> prepare(std::vector<ArchiveChange> Changes, OperationContext Context)
             {
+                const auto Target = QString::fromStdString(original_.locator_.root_);
+                if (root_.nesting_.size() == 1 && backend_->SupportsZipxVolumeUpdate() && Target.endsWith(".zipx", Qt::CaseInsensitive)) {
+                    native::TemporaryDirectory Folder(QFileInfo(Target).absolutePath(), ".hc-zipx-edit-");
+                    if (!Folder.IsValid()) return Invalid("zipx-staging-directory");
+                    single_ = Folder.FilePath("single.zipx");
+                    auto Snapshot = hc::plugins::StageZipxSet(Target, single_, limits_.maxArchiveBytes_, Context);
+                    if (!Snapshot.HasValue()) return Snapshot.Failure();
+                    const auto Selected = QFileInfo(QString::fromStdString(root_.root_)).absoluteFilePath();
+                    if (!Snapshot.Value().names_.contains(Selected, Qt::CaseInsensitive)
+                        && QFileInfo(Target).absoluteFilePath().compare(Selected, Qt::CaseInsensitive) != 0)
+                        return Invalid("zipx-volume-not-in-set");
+                    if (Snapshot.Value().capacity_) {
+                        zipx_ = std::move(Snapshot.Value());
+                        auto Planned = preparePlan(Changes, Context);
+                        if (!Planned.HasValue()) return Planned;
+                        const auto Candidate = Folder.FilePath("candidate.zipx");
+                        QFile Placeholder(Candidate);
+                        if (!Placeholder.open(QIODevice::WriteOnly | QIODevice::NewOnly)) return Invalid("zipx-staging-placeholder");
+                        Placeholder.close();
+                        auto Built = build(Candidate, Context);
+                        if (!Built.HasValue()) return Built;
+                        const auto Capacity = zipx_.capacity_;
+                        auto Written = hc::plugins::PrepareZipxSet(Candidate, original_.locator_, {true, original_.id_.revision_},
+                            Capacity, Context, std::move(zipx_));
+                        if (!Written.HasValue()) return Written.Failure();
+                        output_ = std::move(Written.Value());
+                        return Unit{};
+                    }
+                }
                 if (root_.nesting_.size() == 1 && original_.locator_.kind_ == LocatorKind::Local && writer_
                     && !Context.workload_.IsAutomatic() && writer_->CanProduceContent(Context)) {
                     const auto Parent = QFileInfo(QString::fromStdString(original_.locator_.root_)).absolutePath();
@@ -686,6 +722,8 @@ namespace hc::storage
             std::shared_ptr<IStorageProvider> native_;
             std::shared_ptr<IWritableStorage> writer_;
             std::shared_ptr<hc::plugins::IArchiveBackend> backend_;
+            hc::plugins::ZipxSnapshot zipx_;
+            QString single_;
             std::unique_ptr<IWriteSession> output_;
             std::unique_ptr<IArchiveMutationSession> parent_;
             std::map<std::string, DraftEntry> draft_, before_;
@@ -715,7 +753,16 @@ namespace hc::storage
             NativeReader = Container.Value().reader_; Original = Container.Value().entry_;
             Backend = Container.Value().backend_;
         }
-        else Original = NativeReader->Resolve({Kind, Root.root_}, Context).get();
+        else {
+            auto NativePath = Root.root_;
+            if (Backend && Backend->SupportsZipxVolumeUpdate()) {
+                const QFileInfo Input(QString::fromStdString(Root.root_));
+                const auto Volume = hc::plugins::ParseArchiveVolumeName(Input.fileName());
+                if (Volume.kind_ == hc::plugins::ArchiveVolumeKind::Zipx)
+                    NativePath = Input.dir().filePath(Volume.firstName_).toStdString();
+            }
+            Original = NativeReader->Resolve({Kind, NativePath}, Context).get();
+        }
         if (!Original.HasValue()) return Original.Failure();
         if (Original.Value().directory_ || Original.Value().attributes_ & FILE_ATTRIBUTE_REPARSE_POINT || !Original.Value().id_.revision_)
             return Invalid("archive-native-file-required");

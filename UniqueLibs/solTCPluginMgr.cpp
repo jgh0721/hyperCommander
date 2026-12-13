@@ -344,7 +344,8 @@ hc::storage::Result<hc::storage::Unit> CTCPlugInWCX::WritePolicy(bool BatchRenam
     if (!wcx_.hostApproval_.granted_.contains(hc::plugins::Permission::WriteContent)) return hc::storage::Error{hc::storage::ErrorCategory::AccessDenied, "plugin-write-permission-denied", {"wcx"}};
     if (wcx_.hostApproval_.reviewed_.format_ == hc::plugins::PluginFormat::SevenZip
         && !ArchiveFile.endsWith(".7z", Qt::CaseInsensitive) && !ArchiveFile.endsWith(".zip", Qt::CaseInsensitive)
-        && !(BatchRename && ArchiveFile.endsWith(".zipx", Qt::CaseInsensitive)))
+        && !ArchiveFile.endsWith(".zipx", Qt::CaseInsensitive)
+        && hc::plugins::ParseArchiveVolumeName(QFileInfo(ArchiveFile).fileName()).kind_ != hc::plugins::ArchiveVolumeKind::Zipx)
         return hc::storage::Error{hc::storage::ErrorCategory::Unsupported, "7zip-format-read-only", {"7zip"}};
     return hc::plugins::ArchiveWritePolicy(wcx_.hostApproval_.reviewed_);
 }

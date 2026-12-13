@@ -85,6 +85,8 @@ namespace hc::plugins
             Result<Unit> Update(ArchiveUpdate Request, OperationContext Context) override
             {
                 if (!process_) return Invalid();
+                if (process_->ArchiveOptionsVersion() < 3 && QString::fromStdString(Request.archive_).endsWith(".zipx", Qt::CaseInsensitive))
+                    return Error{ErrorCategory::Unsupported, "zipx-options-version"};
                 if (!Request.sourcePaths_.empty() && process_->ArchiveOptionsVersion() < 2) return Error{ErrorCategory::Unsupported, "archive-direct-input-version"};
                 if ((Request.createNew_ || (Request.creation_ && Request.creation_->advanced_)) && process_->ArchiveOptionsVersion() < 1)
                     return Error{ErrorCategory::Unsupported, "archive-create-options-version"};

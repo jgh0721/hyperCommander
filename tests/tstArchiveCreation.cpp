@@ -8,9 +8,13 @@
 #include "UniqueLibs/settings/appSettings.hpp"
 #include "UniqueLibs/storageProviders.hpp"
 #include "UniqueLibs/nativeWritableStorage.hpp"
+#include "UniqueLibs/nativeStorageRevision.hpp"
+#include "HyperCommanderBuiltInPlugin/SevenZip/zipxVolumes.hpp"
+#include "commonLibs/system/protectedData.hpp"
 #include "commonLibs/storage/nativeTemporaryDirectory.hpp"
 #include <QtTest>
 #include <QKeyEvent>
+#include <io.h>
 #include <QtWidgets>
 #include <QtWidgets>
 #include <atomic>
@@ -57,7 +61,7 @@ std::vector<OutputPlan> Plan(PlanRequest Request, JobStep& Last, bool Rename = f
     }
     return {};
 }
-JobResult Run(PreparedJob Prepared)
+JobResult Run(PreparedJob Prepared, std::string Rename = {})
 {
     JobScheduler Scheduler(std::make_shared<hc::commands::EventHub>(), 1); auto Handle = Scheduler.Submit(std::move(Prepared.request_), std::move(Prepared.task_));
     if (!Handle.HasValue()) return {};
@@ -65,6 +69,10 @@ JobResult Run(PreparedJob Prepared)
         auto Snapshot = Scheduler.Snapshot(Handle.Value().id_);
         if (Snapshot.HasValue() && Snapshot.Value().interaction_) {
             const auto& Query = *Snapshot.Value().interaction_;
+            if (!Rename.empty() && Query.kind_ == InteractionKind::Rename) {
+                Scheduler.Reply(Handle.Value().id_, {Query.id_, InteractionChoice::Rename, Rename});
+                continue;
+            }
             Scheduler.Reply(Handle.Value().id_, {Query.id_, Query.kind_ == InteractionKind::Password ? InteractionChoice::Confirm : InteractionChoice::Replace,
                 Query.kind_ == InteractionKind::Password ? "archive-test-password" : ""});
         }
@@ -77,7 +85,7 @@ CreateJobRequest Request(hc::settings::Repository& Settings, const std::vector<O
     for (const auto& Creator : CreatorCatalog(Settings)) for (const auto& Capability : Creator.descriptor_.formats_) if (Capability.format_ == Format) R.creator_ = Creator;
     R.value_.creator_ = R.creator_.descriptor_; R.value_.format_ = Format; R.value_.output_ = {LocatorKind::Local, Output.toStdString()};
     if (Format == "iso") R.value_.settings_ = IsoCreateSettings{};
-    else { SevenZipCreateSettings Value; if (Format == "zip") Value.solid_ = ArchiveSolidMode::Off; R.value_.settings_ = Value; }
+    else { SevenZipCreateSettings Value; if (Format != "7z") Value.solid_ = ArchiveSolidMode::Off; R.value_.settings_ = Value; }
     return R;
 }
 }
@@ -145,9 +153,9 @@ private slots:
     }
     void nativeSettingsCapabilities()
     {
-        for (const auto Format : {"7z", "zip", "iso"}) {
+        for (const auto Format : {"7z", "zip", "zipx", "iso"}) {
             ArchiveCreateSettings Settings; if (Format == std::string("iso")) Settings = IsoCreateSettings{};
-            else { SevenZipCreateSettings S; if (Format == std::string("zip")) S.solid_ = ArchiveSolidMode::Off; Settings = S; }
+            else { SevenZipCreateSettings S; if (Format != std::string("7z")) S.solid_ = ArchiveSolidMode::Off; Settings = S; }
             QTimer::singleShot(0, [&] {
                 auto* D = qobject_cast<QDialog*>(QApplication::activeModalWidget()); QVERIFY(D);
                 if (Format == std::string("iso")) {
@@ -159,7 +167,7 @@ private slots:
                     QVERIFY(qAbs(Error->mapTo(D, Error->rect().center()).y() - Ok->mapTo(D, Ok->rect().center()).y()) <= 1);
                     Label->setText("VALID"); QCoreApplication::processEvents(); QVERIFY(Ok->isEnabled()); QCOMPARE(D->size(), Size); QCOMPARE(Ok->mapTo(D, QPoint()), Position);
                 }
-                else { auto* Method = D->findChild<QComboBox*>("hc.archive.settings.method"); Method->setCurrentIndex(Method->findData(int(SevenZipMethod::Lzma))); QCOMPARE(D->findChild<QSpinBox*>("hc.archive.settings.threads")->maximum(), Format == std::string("7z") ? 2 : 128); QVERIFY(D->findChild<QComboBox*>("hc.archive.settings.dictionary")->count() > 10); }
+                else { auto* Method = D->findChild<QComboBox*>("hc.archive.settings.method"); Method->setCurrentIndex(Method->findData(int(SevenZipMethod::Lzma))); QCOMPARE(D->findChild<QSpinBox*>("hc.archive.settings.threads")->maximum(), Format == std::string("7z") ? 2 : Format == std::string("zipx") ? 16 : 128); QVERIFY(D->findChild<QComboBox*>("hc.archive.settings.dictionary")->count() > 10); }
                 const auto Capture = qEnvironmentVariable("HC_ARCHIVE_CAPTURE_ROOT"); if (!Capture.isEmpty()) QVERIFY(D->grab().save(Capture + "/settings-" + Format + ".png"));
                 D->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Ok)->click();
             });
@@ -783,7 +791,109 @@ private slots:
             }
         }
     }
-    void nativeCreation_data() { QTest::addColumn<QString>("Format"); for (const auto F : {"7z", "zip", "iso"}) QTest::newRow(F) << QString(F); }
+    void zipxDialogOptions()
+    {
+        QTemporaryDir Dir;
+        hc::settings::Repository Settings(Dir.filePath("settings"));
+        CreationDialog Dialog(Settings, {LocatorKind::Local, Dir.path().toStdString()}, Dir.path(), 1);
+        Dialog.show();
+        auto* Create = Dialog.findChild<QPushButton*>("hc.archive.create.submit");
+        auto* Format = Dialog.findChild<QComboBox*>("hc.archive.create.format");
+        auto* Split = Dialog.findChild<QSpinBox*>("hc.archive.create.volumeMiB");
+        auto* Encrypt = Dialog.findChild<QCheckBox*>("hc.archive.create.encrypt");
+        auto* Panel = Dialog.findChild<QWidget*>("hc.archive.create.passwordPanel");
+        auto* Secret = Dialog.findChild<QLineEdit*>("hc.archive.create.password");
+        auto* Names = Dialog.findChild<QCheckBox*>("hc.archive.create.encryptHeaders");
+        auto* Switch = Dialog.findChild<QPushButton*>("hc.archive.create.protectNames");
+        QVERIFY(Format && Split && Encrypt && Panel && Secret && Names && Switch);
+        QTRY_VERIFY_WITH_TIMEOUT(Create->isEnabled(), 15000);
+        Format->setCurrentIndex(Format->findData("zipx"));
+        QTRY_VERIFY(Split->isVisible());
+        Split->setValue(100);
+        QCOMPARE(Dialog.Request().volumeBytes_, uint64_t(100) << 20);
+        QCOMPARE(std::get<SevenZipCreateSettings>(Dialog.Request().settings_).method_, SevenZipMethod::PerFile);
+        QVERIFY(!Panel->isVisible());
+        Encrypt->setChecked(true);
+        QVERIFY(Switch->isVisible() && !Names->isVisible());
+        Secret->setText("discard");
+        Encrypt->setChecked(false);
+        QVERIFY(!Panel->isVisible() && Secret->text().isEmpty());
+        Encrypt->setChecked(true);
+        Switch->click();
+        QCOMPARE(Format->currentData().toString(), QString("7z"));
+        QVERIFY(Names->isVisible() && Names->isChecked() && Secret->text().isEmpty());
+        QVERIFY(!Create->isEnabled());
+        Split->setValue(0);
+        QVERIFY(!Split->isVisible());
+    }
+    void zipxInterruptedPublication()
+    {
+        QTemporaryDir Folder;
+        const auto Final = Folder.filePath("result.zipx");
+        const auto Key = Folder.filePath(".hc-zipx-" + QString::fromLatin1(QCryptographicHash::hash("result.zipx", QCryptographicHash::Sha256).toHex().left(24)));
+        const auto Saved = Key + ".old0", Journal = Key + ".journal";
+        const auto Id = [](const QString& Name) {
+            QFile Input(Name);
+            if (!Input.open(QIODevice::ReadOnly)) return QString{};
+            BY_HANDLE_FILE_INFORMATION Info{};
+            if (!GetFileInformationByHandle(reinterpret_cast<HANDLE>(_get_osfhandle(Input.handle())), &Info)) return QString{};
+            return QString::fromStdString(native::HandleRevision(Info).token_) + "/" +
+                QString::fromLatin1(QCryptographicHash::hash(Input.readAll(), QCryptographicHash::Sha256).toHex());
+        };
+        QVERIFY(Put(Final, QByteArray("PK\x05\x06", 4) + QByteArray(18, 0)));
+        const auto Previous = Id(Final);
+        QVERIFY(!Previous.isEmpty() && QFile::rename(Final, Saved));
+        QVERIFY(Put(Final, "partial"));
+        const auto Current = Id(Final);
+        QVERIFY(!Current.isEmpty());
+        const QJsonObject Record{{"target", "result.zipx"}, {"new", QJsonArray{Current}}, {"old", QJsonArray{Previous}}, {"committed", false}};
+        QVERIFY(Put(Journal, hc::system::ProtectUserData(QJsonDocument(Record).toJson())));
+        auto Snapshot = StageZipxSet(Final, Folder.filePath("candidate"), 1024, {});
+        QVERIFY2(Snapshot.HasValue(), Snapshot.HasValue() ? "" : Snapshot.Failure().code_.c_str());
+        QCOMPARE(Id(Final), Previous);
+        QVERIFY(!QFileInfo::exists(Journal) && !QFileInfo::exists(Saved));
+        QVERIFY(Put(Journal, QJsonDocument(Record).toJson()));
+        QVERIFY(!StageZipxSet(Final, Folder.filePath("candidate"), 1024, {}).HasValue());
+        QCOMPARE(Id(Final), Previous);
+    }
+    void zipxSingleProviderAndSplitJob()
+    {
+        QTemporaryDir Dir;
+        hc::settings::Repository Settings(Dir.filePath("settings"));
+        const auto Catalog = CreatorCatalog(Settings);
+        QCOMPARE(std::ranges::count_if(Catalog, [](const auto& Item) { return Item.descriptor_.id_ == "builtin.7zip"; }), 1);
+        const auto Path = Dir.filePath("report.bin");
+        QVERIFY(Put(Path, QByteArray(262144, 'q')));
+        auto Reader = MakeNativeReadProvider(LocatorKind::Local);
+        auto R = Request(Settings, {Source(Reader, Path)}, Dir.filePath("sample.zipx"), "zipx");
+        QCOMPARE(R.creator_.descriptor_.id_, std::string("builtin.7zip"));
+        auto& Options = std::get<SevenZipCreateSettings>(R.value_.settings_);
+        Options.method_ = SevenZipMethod::Copy;
+        R.value_.volumeBytes_ = 65536;
+        auto Prepared = PrepareCreation(R);
+        QVERIFY2(Prepared.HasValue(), Prepared.HasValue() ? "" : Prepared.Failure().code_.c_str());
+        auto Finished = Run(std::move(Prepared.Value()));
+        QVERIFY2(Finished.snapshot_.state_ == JobState::Completed, Finished.snapshot_.error_ ? Finished.snapshot_.error_->code_.c_str() : "failed");
+        QVERIFY(QFileInfo::exists(Dir.filePath("sample.zipx")));
+        QCOMPARE(QFileInfo(Dir.filePath("sample.zx01")).size(), 65536);
+        QVERIFY(QFileInfo::exists(Path));
+        QVERIFY(Put(Dir.filePath("collision.zx01"), "unrelated"));
+        R.value_.output_.root_ = Dir.filePath("collision.zipx").toStdString();
+        auto Retry = PrepareCreation(R);
+        QVERIFY(Retry.HasValue());
+        auto Renamed = Run(std::move(Retry.Value()), "another.zipx");
+        QVERIFY2(Renamed.snapshot_.state_ == JobState::Completed, Renamed.snapshot_.error_ ? Renamed.snapshot_.error_->code_.c_str() : "failed");
+        QVERIFY(QFileInfo::exists(Dir.filePath("another.zipx")));
+        QVERIFY(!QFileInfo::exists(Dir.filePath("collision.zipx")));
+        QCOMPARE(QFileInfo(Dir.filePath("collision.zx01")).size(), 9);
+        Options.encrypt_ = Options.encryptHeaders_ = true;
+        QVERIFY(!ValidateSevenZipSettings("zipx", Options).HasValue());
+        Options.method_ = SevenZipMethod::Zstandard;
+        Options.encryptHeaders_ = false;
+        QVERIFY(!ValidateSevenZipSettings("zip", Options).HasValue());
+        QVERIFY(ValidateSevenZipSettings("zipx", Options).HasValue());
+    }
+    void nativeCreation_data() { QTest::addColumn<QString>("Format"); for (const auto F : {"7z", "zip", "zipx", "iso"}) QTest::newRow(F) << QString(F); }
     void nativeCreation()
     {
         QFETCH(QString, Format); QTemporaryDir Dir; hc::settings::Repository Settings(Dir.filePath("settings"));
@@ -868,11 +978,15 @@ private slots:
         QTemporaryDir Dir;
         hc::settings::Repository Settings(Dir.filePath("settings"));
         const auto Original = Dir.filePath("file.txt");
-        QVERIFY(Put(Original, "local payload for SMB archive"));
+        QVERIFY(Put(Original, Format == "zipx" ? QByteArray(131072, 'x') : QByteArray("local payload for SMB archive")));
         const auto Target = Remote.FilePath("output." + Format);
         auto Reader = MakeNativeReadProvider(LocatorKind::Local);
         auto R = Request(Settings, {Source(Reader, Original)}, Target, Format.toStdString());
         R.value_.output_.kind_ = Kind;
+        if (Format == "zipx") {
+            R.value_.volumeBytes_ = 65536;
+            std::get<SevenZipCreateSettings>(R.value_.settings_).method_ = SevenZipMethod::Copy;
+        }
         R.value_.deleteSources_ = true;
         auto Prepared = PrepareCreation(std::move(R));
         QVERIFY(Prepared.HasValue());

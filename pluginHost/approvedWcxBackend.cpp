@@ -19,6 +19,12 @@ namespace hc::plugins
         };
         class Backend final : public IArchiveBackend
         {
+            bool SupportsZipxVolumeUpdate() const override
+            {
+                const auto& Approval = options_.approval_;
+                return Approval.approved_ && Approval.reviewed_.format_ == PluginFormat::SevenZip
+                    && Approval.reviewed_.id_ == "hc.builtin.sevenzip" && Approval.granted_.contains(Permission::WriteContent);
+            }
         public:
             explicit Backend(ApprovedWcxOptions Options) : options_(std::move(Options)) {}
             Result<std::unique_ptr<IArchiveListing>> Enumerate(std::string Archive, bool Test, OperationContext Context) override

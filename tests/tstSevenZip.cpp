@@ -7,6 +7,7 @@
 #include <QProcess>
 #include <QtEndian>
 #include "HyperCommanderBuiltInPlugin/SevenZip/builtinSevenZip.hpp"
+#include "HyperCommanderBuiltInPlugin/SevenZip/zipxVolumes.hpp"
 #include "UniqueLibs/wcxStorage.hpp"
 #include "UniqueLibs/wcxMutation.hpp"
 #include "commonLibs/operations/archiveOperation.hpp"
@@ -680,7 +681,7 @@ private slots:
         auto Listed = Backend->Enumerate(Path.toStdString(), true, Context); QVERIFY2(Listed.HasValue(), Listed.HasValue() ? "" : Listed.Failure().code_.c_str());
         std::vector<ArchiveHeader> Headers;
         for (;;) { auto Page = Listed.Value()->Next(2, Context); QVERIFY2(Page.HasValue(), Page.HasValue() ? "" : Page.Failure().code_.c_str());
-            for (const auto& Header : Page.Value().entries_) { QVERIFY(!Header.metadataRename_); Headers.push_back(Header); }
+            for (const auto& Header : Page.Value().entries_) { QCOMPARE(Header.metadataRename_, Case["first"].toString().endsWith(".zipx", Qt::CaseInsensitive)); Headers.push_back(Header); }
             if (Page.Value().end_) break;
         }
         Listed.Value().reset(); const auto Expected = ZipxFixtures()["files"].toObject(); std::vector<std::uint32_t> Ordinals;
@@ -703,12 +704,28 @@ private slots:
             }
             QCOMPARE(Bytes, ExpectedBytes);
         }
-        Stream.Value().reset(); auto Change = Backend->Update({Path.toStdString(), Directory.path().toStdString(), {}, {"payload.bin"}}, Context);
-        QVERIFY(!Change.HasValue()); QCOMPARE(Change.Failure().category_, ErrorCategory::Unsupported);
+        Stream.Value().reset();
+        const auto Zipx = Case["first"].toString().endsWith(".zipx", Qt::CaseInsensitive);
+        ArchiveUpdate Remove{Path.toStdString(), Directory.path().toStdString(), {}, {"payload.bin"}};
+        auto Limited = Remove;
+        if (Zipx) Limited.maxOutputBytes_ = 16;
+        auto Change = Backend->Update(Limited, Context);
+        QVERIFY(!Change.HasValue());
+        if (!Zipx) QCOMPARE(Change.Failure().category_, ErrorCategory::Unsupported);
         QCOMPARE(QDir(Directory.path()).entryList(QDir::Files), Before);
         for (const auto& Part : Case["volumes"].toArray()) {
             const auto Volume = Part.toObject();
             QCOMPARE(QCryptographicHash::hash(Read(Directory.filePath(SplitName(Volume["name"].toString(), Upper, Padded))), QCryptographicHash::Sha256).toHex(), Volume["sha256"].toString().toLatin1());
+        }
+        if (Zipx) {
+            auto Done = Backend->Update(Remove, Context);
+            QVERIFY2(Done.HasValue(), Done.HasValue() ? "" : Done.Failure().code_.c_str());
+            auto After = Backend->Enumerate(Directory.filePath(Case["first"].toString()).toStdString(), true, Context);
+            QVERIFY(After.HasValue());
+            auto Page = After.Value()->Next(100, Context);
+            QVERIFY(Page.HasValue());
+            QCOMPARE(Page.Value().entries_.size() + 1, Headers.size());
+            for (const auto& H : Page.Value().entries_) QVERIFY(H.name_ != "payload.bin");
         }
     }
     void splitVolumesMissingAnchor_data() {
@@ -775,7 +792,7 @@ private slots:
         std::vector<ArchiveHeader> Headers;
         for (;;) { auto Page = Listing.Value()->Next(2, Context); QVERIFY(Page.HasValue());
             for (const auto& Header : Page.Value().entries_) {
-                QCOMPARE(Header.metadataRename_, Case["volumes"].toArray().size() == 1);
+                QVERIFY(Header.metadataRename_);
                 Headers.push_back(Header);
             }
             if (Page.Value().end_) break;
@@ -808,26 +825,24 @@ private slots:
         Tested.Value().reset();
         QVERIFY(Put(Directory.filePath("added"), "new data"));
         auto Changed = Backend->Update({Path.toStdString(), Directory.path().toStdString(), {"added"}}, Context);
-        QVERIFY(!Changed.HasValue()); QCOMPARE(Changed.Failure().category_, ErrorCategory::Unsupported); QCOMPARE(Changed.Failure().code_, "7zip-format-read-only");
+        QVERIFY2(Changed.HasValue(), Changed.HasValue() ? "" : Changed.Failure().code_.c_str());
+        for (auto I = Before.cbegin(); I != Before.cend(); ++I) QVERIFY(Put(Directory.filePath(I.key()), I.value()));
         Changed = Backend->Update({Path.toStdString(), Directory.path().toStdString(), {}, {"payload.bin"}}, Context);
-        QVERIFY(!Changed.HasValue()); QCOMPARE(Changed.Failure().category_, ErrorCategory::Unsupported);
-        for (auto I = Before.cbegin(); I != Before.cend(); ++I) QCOMPARE(Read(Directory.filePath(I.key())), I.value());
+        QVERIFY2(Changed.HasValue(), Changed.HasValue() ? "" : Changed.Failure().code_.c_str());
+        for (auto I = Before.cbegin(); I != Before.cend(); ++I) QVERIFY(Put(Directory.filePath(I.key()), I.value()));
         const auto Renamed = std::ranges::find_if(Headers, [](const auto& Header) { return Header.name_ == "payload.bin"; });
         QVERIFY(Renamed != Headers.end());
         ArchiveUpdate NameOnly{Path.toStdString(), Directory.path().toStdString(), {"이름.bin"}, {"payload.bin"}};
         NameOnly.metadataOrigins_ = {"payload.bin"}; NameOnly.reuseData_ = {true};
         auto NameChanged = Backend->Update(NameOnly, Context);
-        if (Case["volumes"].toArray().size() == 1) {
+        {
             QVERIFY2(NameChanged.HasValue(), NameChanged.HasValue() ? "" : NameChanged.Failure().code_.c_str());
             auto ExpectedHeader = *Renamed; ExpectedHeader.name_ = "이름.bin";
             const auto Output = Individual.filePath("reused");
             QVERIFY(Backend->Extract(Path.toStdString(), ExpectedHeader, Output.toStdString(), Context).HasValue());
             QCOMPARE(QCryptographicHash::hash(Read(Output), QCryptographicHash::Sha256).toHex(),
                 Expected["payload.bin"].toObject()["sha256"].toString().toLatin1());
-            QVERIFY(Put(Path, Before[QFileInfo(Path).fileName()]));
-        } else {
-            QVERIFY(!NameChanged.HasValue());
-            for (auto I = Before.cbegin(); I != Before.cend(); ++I) QCOMPARE(Read(Directory.filePath(I.key())), I.value());
+            for (auto I = Before.cbegin(); I != Before.cend(); ++I) QVERIFY(Put(Directory.filePath(I.key()), I.value()));
         }
         std::stop_source Stop; Stop.request_stop(); OperationContext Cancelled; Cancelled.stopToken_ = Stop.get_token();
         auto Stopped = Backend->Enumerate(Path.toStdString(), false, Cancelled); QVERIFY(!Stopped.HasValue()); QCOMPARE(Stopped.Failure().category_, ErrorCategory::Cancelled);
@@ -879,13 +894,174 @@ private slots:
         QVERIFY(Put(Path, "This is not a ZIPX")); auto Fake = Backend->Enumerate(Path.toStdString(), false, {}); QVERIFY(!Fake.HasValue());
         const auto New = Directory.filePath("new.zipx"); QVERIFY(Put(Directory.filePath("added"), "new data"));
         auto Create = Backend->Update({New.toStdString(), Directory.path().toStdString(), {"added"}}, {});
-        QVERIFY(!Create.HasValue()); QCOMPARE(Create.Failure().category_, ErrorCategory::Unsupported); QVERIFY(!QFileInfo::exists(New));
+        QVERIFY(Create.HasValue()); QVERIFY(QFileInfo::exists(New));
+    }
+    void zipxVolumeTransaction_data()
+    {
+        QTest::addColumn<bool>("Aes");
+        QTest::newRow("plain") << false;
+        QTest::newRow("aes") << true;
+    }
+    void zipxVolumeTransaction()
+    {
+        QFETCH(bool, Aes);
+        QTemporaryDir Folder;
+        const auto Source = Folder.filePath("source.zipx"), Final = Folder.filePath("volume.zipx");
+        const auto First = Folder.filePath("volume.zx01"), Second = Folder.filePath("volume.zx02");
+        const QByteArray Data(196608, 'x');
+        QVERIFY(Put(Folder.filePath("data.bin"), Data));
+        QVERIFY(Put(Folder.filePath("keep"), "other"));
+        SevenZipCreateSettings Settings;
+        Settings.method_ = SevenZipMethod::Copy; Settings.solid_ = ArchiveSolidMode::Off;
+        Settings.encrypt_ = Aes; Settings.encryptHeaders_ = false;
+        auto Backend = MakeApprovedWcxBackend(BuiltinSevenZipOptions());
+        auto Context = PasswordContext("secret");
+        ArchiveUpdate Update{Source.toStdString(), Folder.path().toStdString(), {"data.bin", "keep"}};
+        Update.creation_ = ArchiveCreationOptions{5, false, Settings}; Update.encrypt_ = Aes;
+        QVERIFY(Backend->Update(Update, Context).HasValue());
+        const Locator Target{LocatorKind::Local, Final.toStdString()};
+        auto Attempt = PrepareZipxSet(Source, Target, {}, 65536, Context);
+        QVERIFY2(Attempt.HasValue(), Attempt.HasValue() ? "" : Attempt.Failure().code_.c_str());
+        QVERIFY(Put(Second, "unrelated"));
+        QVERIFY(!Attempt.Value()->Commit(Context).HasValue());
+        QVERIFY(Attempt.Value()->Abort().HasValue());
+        QCOMPARE(Read(Second), QByteArray("unrelated"));
+        QVERIFY(!QFileInfo::exists(First) && !QFileInfo::exists(Final));
+        QVERIFY(QFile::remove(Second));
+        auto Set = PrepareZipxSet(Source, Target, {}, 65536, Context);
+        QVERIFY(Set.HasValue());
+        auto Saved = Set.Value()->Commit(Context);
+        QVERIFY2(Saved.HasValue(), Saved.HasValue() ? "" : Saved.Failure().code_.c_str());
+        QVERIFY(Saved.Value().cleanupErrors_.empty());
+        QCOMPARE(Read(First).left(4), QByteArray("PK\x07\x08", 4));
+        QCOMPARE(QFileInfo(Second).size(), 65536);
+        QTemporaryDir Output;
+        auto Extract = Backend->ExtractAll(Second.toStdString(), Output.path().toStdString(), Context);
+        QVERIFY2(Extract.HasValue(), Extract.HasValue() ? "" : Extract.Failure().code_.c_str());
+        QCOMPARE(Read(Output.filePath("0.bin")), Data);
+        const auto Bz = qEnvironmentVariable("HC_BANDIZIP_TEST");
+        if (!Bz.isEmpty()) {
+            QProcess App;
+            App.setWorkingDirectory(Folder.path());
+            App.start(Bz, {"x", "-y", "-p:secret", "-o:bandizip", "volume.zipx"});
+            QVERIFY(App.waitForFinished(30000)); QCOMPARE(App.exitCode(), 0);
+            QCOMPARE(Read(Folder.filePath("bandizip/data.bin")), Data);
+        }
+        QVERIFY(Put(Folder.filePath("volume.zx99"), "other"));
+        auto Smaller = Backend->Update({First.toStdString(), Folder.path().toStdString(), {}, {"data.bin"}}, Context);
+        QVERIFY2(Smaller.HasValue(), Smaller.HasValue() ? "" : Smaller.Failure().code_.c_str());
+        QVERIFY(!QFileInfo::exists(First) && !QFileInfo::exists(Second));
+        QCOMPARE(Read(Folder.filePath("volume.zx99")), QByteArray("other"));
+        QTemporaryDir Last;
+        QVERIFY(Backend->ExtractAll(Final.toStdString(), Last.path().toStdString(), Context).HasValue());
+        QCOMPARE(Read(Last.filePath("0.bin")), QByteArray("other"));
+    }
+    void zipxMethods_data()
+    {
+        QTest::addColumn<int>("Method");
+        QTest::addColumn<int>("Id");
+        QTest::addColumn<bool>("Encrypt");
+        for (const auto [Codec, Number] : {std::pair{SevenZipMethod::Copy, 0}, {SevenZipMethod::Deflate, 8},
+            {SevenZipMethod::Deflate64, 9}, {SevenZipMethod::Zstandard, 93}, {SevenZipMethod::Xz, 95},
+            {SevenZipMethod::PerFile, -1}}) {
+            for (bool Aes : {false, true})
+                QTest::newRow(qPrintable(QString::number(Number) + (Aes ? "-aes" : "-plain"))) << int(Codec) << Number << Aes;
+        }
+    }
+    void zipxMethods()
+    {
+        QFETCH(int, Method); QFETCH(int, Id); QFETCH(bool, Encrypt);
+        QTemporaryDir Folder;
+        const auto Path = Folder.filePath("sample.zipx");
+        const QByteArray Text(262144, 'x'), Data(65536, '\x81');
+        QVERIFY(Put(Folder.filePath("text.txt"), Text));
+        QVERIFY(Put(Folder.filePath("data.bin"), Data));
+        QVERIFY(Put(Folder.filePath("short.txt"), "tiny"));
+        SevenZipCreateSettings Settings;
+        Settings.method_ = SevenZipMethod(Method); Settings.solid_ = ArchiveSolidMode::Off;
+        Settings.encrypt_ = Encrypt; Settings.encryptHeaders_ = false; Settings.threads_ = 2;
+        ArchiveUpdate Update{Path.toStdString(), Folder.path().toStdString(), {"text.txt", "data.bin", "short.txt"}};
+        Update.creation_ = ArchiveCreationOptions{5, false, Settings}; Update.encrypt_ = Encrypt;
+        auto Backend = MakeApprovedWcxBackend(BuiltinSevenZipOptions());
+        auto Context = PasswordContext("secret");
+        auto Done = Backend->Update(Update, Context);
+        QVERIFY2(Done.HasValue(), Done.HasValue() ? "" : Done.Failure().code_.c_str());
+        const auto Bytes = Read(Path);
+        auto U16 = [&](qsizetype At) { return qFromLittleEndian<quint16>(Bytes.constData() + At); };
+        QVERIFY(Bytes.size() > 22);
+        qsizetype At = qFromLittleEndian<quint32>(Bytes.constData() + Bytes.size() - 6);
+        QSet<int> Seen;
+        for (int Index = 0; Index < 3; ++Index) {
+            QVERIFY(At >= 0 && At + 46 <= Bytes.size());
+            QCOMPARE(Bytes.mid(At, 4), QByteArray("PK\x01\x02", 4));
+            const auto Local = qFromLittleEndian<quint32>(Bytes.constData() + At + 42);
+            QVERIFY(Local + 30 <= Bytes.size());
+            const auto Size = U16(At + 28), Extra = U16(At + 30);
+            QVERIFY(At + 46 + Size + Extra <= Bytes.size());
+            int Actual = U16(At + 10);
+            QCOMPARE(U16(Local + 8), Actual);
+            if (Encrypt) {
+                QCOMPARE(Actual, 99);
+                for (auto P = At + 46 + Size; P + 4 <= At + 46 + Size + Extra; P += 4 + U16(P + 2)) {
+                    if (U16(P) != 0x9901) continue;
+                    QCOMPARE(U16(P + 2), 7);
+                    QCOMPARE(Bytes[P + 8], char(3));
+                    Actual = U16(P + 9);
+                    break;
+                }
+            }
+            if (Id >= 0 && Bytes.mid(At + 46, Size) != "short.txt") QCOMPARE(Actual, Id);
+            Seen.insert(Actual);
+            At += 46 + Size + Extra + U16(At + 32);
+        }
+        if (Id == -1) QCOMPARE(Seen, (QSet<int>{0, 93, 95}));
+        auto Verify = [&](const QString& Tool, QStringList Args, const QString& Dir) {
+            QProcess App; App.setWorkingDirectory(Folder.path());
+            App.start(Tool, Args);
+            if (!App.waitForFinished(30000) || App.exitCode()) {
+                qWarning() << Tool << App.readAllStandardOutput().right(512) << App.readAllStandardError().right(512);
+                return false;
+            }
+            return Read(Folder.filePath(Dir + "/text.txt")) == Text && Read(Folder.filePath(Dir + "/data.bin")) == Data
+                && Read(Folder.filePath(Dir + "/short.txt")) == "tiny";
+        };
+        const auto Official = QDir(root_).filePath("../sevenzip-tools/official/7z.exe");
+        QVERIFY(Verify(Official, {"x", "-tzip", "-psecret", "-oofficial", "sample.zipx"}, "official"));
+        const auto Bz = qEnvironmentVariable("HC_BANDIZIP_TEST");
+        if (!Bz.isEmpty()) QVERIFY(Verify(Bz, {"x", "-y", "-p:secret", "-o:bandizip", "sample.zipx"}, "bandizip"));
+        const QByteArray Replacement(262144, 'r');
+        QVERIFY(Put(Folder.filePath("text.txt"), Replacement));
+        auto Replace = Backend->Update({Path.toStdString(), Folder.path().toStdString(), {"text.txt"}, {"text.txt"}}, Context);
+        QVERIFY2(Replace.HasValue(), Replace.HasValue() ? "" : Replace.Failure().code_.c_str());
+        QTemporaryDir Changed;
+        auto Unpacked = Backend->ExtractAll(Path.toStdString(), Changed.path().toStdString(), Context);
+        QVERIFY2(Unpacked.HasValue(), Unpacked.HasValue() ? "" : Unpacked.Failure().code_.c_str());
+        auto Listing = Backend->Enumerate(Path.toStdString(), false, Context);
+        QVERIFY(Listing.HasValue());
+        QMap<QString, QByteArray> Expected{{"text.txt", Replacement}, {"data.bin", Data}, {"short.txt", "tiny"}};
+        int Index = 0;
+        for (;;) {
+            auto Page = Listing.Value()->Next(16, Context);
+            QVERIFY(Page.HasValue());
+            for (const auto& Header : Page.Value().entries_) {
+                const auto Key = QString::fromStdString(Header.name_);
+                QVERIFY(Expected.contains(Key));
+                QCOMPARE(Read(Changed.filePath(QString::number(Index++) + ".bin")), Expected.take(Key));
+            }
+            if (Page.Value().end_) break;
+        }
+        QVERIFY(Expected.isEmpty());
+        Listing.Value().reset();
+        if (Encrypt) {
+            QTemporaryDir Wrong;
+            QVERIFY(!Backend->ExtractAll(Path.toStdString(), Wrong.path().toStdString(), PasswordContext("wrong")).HasValue());
+        }
     }
     void advancedCreation_data()
     {
         QTest::addColumn<QString>("Format"); QTest::addColumn<int>("Method"); QTest::addColumn<bool>("V2");
-        for (const auto Format : {QString("7z"), QString("zip")}) for (int Method = 1; Method <= 7; ++Method) {
-            if (Format == "zip" && Method == int(SevenZipMethod::Lzma2)) continue;
+        for (const auto Format : {QString("7z"), QString("zip"), QString("zipx")}) for (int Method = 1; Method <= (Format == "zipx" ? 9 : 7); ++Method) {
+            if (Format != "7z" && Method == int(SevenZipMethod::Lzma2)) continue;
             for (bool V2 : {false, true}) QTest::newRow(qPrintable(Format + '-' + QString::number(Method) + (V2 ? "-v2" : "-v1"))) << Format << Method << V2;
         }
     }
@@ -909,7 +1085,7 @@ private slots:
         QVERIFY(Backend->Extract(Update.archive_, Page.Value().entries_.front(), Dir.filePath("out").toStdString(), {}).HasValue()); QCOMPARE(Read(Dir.filePath("out")), Payload);
         QProcess Official; Official.start(QDir(root_).filePath("../sevenzip-tools/official/7z.exe"), {"l", "-slt", QString::fromStdString(Update.archive_)});
         QVERIFY(Official.waitForFinished(15000)); QCOMPARE(Official.exitCode(), 0);
-        const QByteArray Names[]{"", "Copy", "LZMA", "LZMA2", "PPMd", "BZip2", "Deflate", "Deflate64"};
+        const QByteArray Names[]{"", "Copy", "LZMA", "LZMA2", "PPMd", "BZip2", "Deflate", "Deflate64", "XZ", "ZSTD"};
         QVERIFY2(Official.readAllStandardOutput().toLower().contains(Names[Method].toLower()), Names[Method].constData());
     }
     void advancedWireRejectsUnknownOrLossyOptions()
@@ -1424,7 +1600,7 @@ private slots:
         const auto Artifacts = qEnvironmentVariable("HC_SEVENZIP_WRITE_ARTIFACTS");
         if (!Artifacts.isEmpty()) { QVERIFY(QDir().mkpath(Artifacts)); QVERIFY(Put(QDir(Artifacts).filePath(QString::fromLatin1(QTest::currentDataTag()) + "." + Format), Read(Target))); }
     }
-    void updateAndFailureAtomicity_data() { QTest::addColumn<QString>("Format"); QTest::newRow("7z") << QString("7z"); QTest::newRow("zip") << QString("zip"); }
+    void updateAndFailureAtomicity_data() { QTest::addColumn<QString>("Format"); QTest::newRow("7z") << QString("7z"); QTest::newRow("zip") << QString("zip"); QTest::newRow("zipx") << QString("zipx"); }
     void updateAndFailureAtomicity() {
         QFETCH(QString, Format); QTemporaryDir Dir; QVERIFY(QDir().mkdir(Dir.filePath("input")));
         QVERIFY(Put(Dir.filePath("input/keep"), QByteArray(1024 * 1024, 'k'))); QVERIFY(Put(Dir.filePath("input/remove"), "remove"));
@@ -1586,6 +1762,7 @@ private slots:
         QTest::addColumn<QString>("Suffix");
         QTest::newRow("zip") << QString("zip");
         QTest::newRow("7z") << QString("7z");
+        QTest::newRow("zipx") << QString("zipx");
     }
     void archiveBatchRename() {
         using namespace hc::operations;

@@ -1,5 +1,6 @@
 ﻿#include "stdafx.h"
 #include "creationDialog.hpp"
+#include <QSpinBox>
 #include "UniqueLibs/errorPresentation.hpp"
 #include "UniqueLibs/qtMessageDialog.hpp"
 
@@ -49,7 +50,7 @@ QString CheckPassword(const std::string& Format, QLineEdit* Field, QLineEdit* Co
     if (Field->text().isEmpty() || Confirmation->text().isEmpty()) return QObject::tr("비밀번호와 확인 값을 모두 입력하세요.");
     if (Field->text() != Confirmation->text()) return QObject::tr("두 비밀번호가 일치하지 않습니다.");
     if (!ValidCreationPassword(Field->text(), Format))
-        return Format == "zip" ? QObject::tr("ZIP 비밀번호는 공백 포함 인쇄 가능한 ASCII 1~99자만 사용할 수 있습니다.")
+        return (Format == "zip" || Format == "zipx") ? QObject::tr("ZIP 비밀번호는 공백 포함 인쇄 가능한 ASCII 1~99자만 사용할 수 있습니다.")
                                : QObject::tr("비밀번호의 문자와 길이(최대 4096)를 확인하세요.");
     return {};
 }
@@ -87,7 +88,7 @@ CreationDialog::CreationDialog(settings::Repository& Settings, Locator SourceRoo
     filenameLabel_ = new QLabel(tr("파일명(&M)"), Content); filenameLabel_->setBuddy(filename_); Form->addRow(filenameLabel_,NameRow);
     formats_ = new QComboBox(Content); formats_->setObjectName("hc.archive.create.format");
     std::set<std::string> Formats; for (const auto& Creator : catalog_) for (const auto& Format : Creator.descriptor_.formats_) Formats.insert(Format.format_);
-    for (const auto Name : {"7z","zip","iso"}) if (Formats.erase(Name)) formats_->addItem(QString::fromLatin1(Name).toUpper(),Name);
+    for (const auto Name : {"7z","zip","zipx","iso"}) if (Formats.erase(Name)) formats_->addItem(QString::fromLatin1(Name).toUpper(),Name);
     for (const auto& Name : Formats) formats_->addItem(QString::fromStdString(Name).toUpper(),QString::fromStdString(Name)); Form->addRow(tr("형식(&F)"),formats_);
     auto* CreatorRow = new QWidget(Content); auto* CreatorLayout = new QHBoxLayout(CreatorRow); CreatorLayout->setContentsMargins(0,0,0,0);
     creators_ = new QComboBox(CreatorRow); creators_->setObjectName("hc.archive.create.creator"); creators_->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon); CreatorLayout->addWidget(creators_,1);
@@ -108,6 +109,25 @@ CreationDialog::CreationDialog(settings::Repository& Settings, Locator SourceRoo
     individual_ = AddOption(tr("선택한 파일·폴더를 각각의 압축 파일로 만들기(&A)"),"hc.archive.create.individual",Options.separateArchives_);
     omitRoot_ = AddOption(tr("폴더 압축 시 기본 폴더 빼기(&B)"),"hc.archive.create.omitRoot",Options.omitSelectedFolderRoot_);
     deleteSources_ = AddOption(tr("검증 및 저장 후 원본 영구 삭제(&D)"), "hc.archive.create.deleteSources", false);
+    auto* SplitRow = new QWidget(OptionsWidget);
+    auto* Split = new QHBoxLayout(SplitRow);
+    Split->setContentsMargins(0, 0, 0, 0);
+    splitSize_ = new QSpinBox(SplitRow);
+    splitSize_->setObjectName("hc.archive.create.volumeMiB");
+    splitSize_->setRange(0, 4095);
+    splitSize_->setSuffix(" MiB");
+    splitSize_->setSpecialValueText(tr("분할 안 함"));
+    auto* Caption = new QLabel(tr("분할 크기(&Z)"), SplitRow);
+    Caption->setBuddy(splitSize_);
+    Split->addWidget(Caption);
+    Split->addWidget(splitSize_);
+    auto* Preview = new QLabel(SplitRow);
+    Split->addWidget(Preview, 1);
+    OptionRows->addWidget(SplitRow);
+    connect(splitSize_, &QSpinBox::valueChanged, this, [this, Preview](int Size) {
+        Preview->setText(Size ? tr("%1 바이트 · .zx01, .zx02, …, .zipx").arg(QLocale().toString(qint64(Size) << 20)) : QString{});
+        validate();
+    });
     encrypt_ = AddOption(tr("비밀번호 설정(&E)"), "hc.archive.create.encrypt", false);
     passwordPanel_ = new QWidget(Content);
     passwordPanel_->setObjectName("hc.archive.create.passwordPanel");
@@ -125,6 +145,21 @@ CreationDialog::CreationDialog(settings::Repository& Settings, Locator SourceRoo
     encryptHeaders_->setObjectName("hc.archive.create.encryptHeaders");
     encryptHeaders_->setChecked(true);
     Security->addRow(encryptHeaders_);
+    protectNames_ = new QPushButton(tr("7z로 전환해 파일 이름 보호"), passwordPanel_);
+    protectNames_->setObjectName("hc.archive.create.protectNames");
+    protectNames_->setAutoDefault(false);
+    Security->addRow(protectNames_);
+    connect(protectNames_, &QPushButton::clicked, this, [this] {
+        formats_->setCurrentIndex(formats_->findData("7z"));
+        for (int I = 0; I < creators_->count(); ++I)
+            if (catalog_[creators_->itemData(I).toInt()].descriptor_.kind_ == ArchiveCreatorKind::BuiltinSevenZip) {
+                creators_->setCurrentIndex(I);
+                break;
+            }
+        encrypt_->setChecked(true);
+        encryptHeaders_->setChecked(true);
+        password_->setFocus();
+    });
     directWcx_ = new QCheckBox(tr("WCX에 비밀번호 직접 전달"), passwordPanel_);
     directWcx_->setObjectName("hc.archive.create.directWcx");
     Security->addRow(directWcx_);
@@ -389,11 +424,14 @@ QString CreationDialog::updateProtection()
             NativeWcx = It->verifiedWcxPassword_;
         }
     }
+    const bool SplitAvailable = Available && !External && format_ == "zipx";
+    splitSize_->parentWidget()->setVisible(SplitAvailable || splitSize_->value() > 0);
     encrypt_->parentWidget()->setEnabled(Available || On);
     sfx_->parentWidget()->setEnabled((Available && SevenFormat) || Sfx);
     passwordPanel_->setVisible(On);
     passwordPanel_->setEnabled(On && Available);
     encryptHeaders_->setVisible(SevenFormat);
+    protectNames_->setVisible(format_ == "zipx" && !External && formats_->findData("7z") >= 0);
     const bool Headers = On && SevenFormat && encryptHeaders_->isChecked();
     const bool Direct = On && NativeWcx && directWcx_->isChecked();
     directWcx_->setVisible(NativeWcx);
@@ -401,6 +439,7 @@ QString CreationDialog::updateProtection()
     confirmPublic_->setVisible(confirmDisclosure_ && !SevenFormat);
     QString Hint = SevenFormat ? (Headers ? tr("파일 목록도 비밀번호로 보호합니다.") : tr("파일 이름은 공개됩니다."))
                               : tr("ZIP 비밀번호는 공백 포함 인쇄 가능한 ASCII 1~99자입니다. 파일 이름은 공개됩니다.");
+    if (format_ == "zipx" && !External) Hint = tr("ZIPX AES-256은 내용만 보호합니다. 파일 이름은 공개됩니다. 비밀번호는 인쇄 가능한 ASCII 1~99자입니다.");
     if (individual_->isChecked() && selectionCount_ > 1) Hint += tr(" 모든 결과에 같은 비밀번호를 사용합니다.");
     protectionHint_->setText(Hint);
     QString Adapter;
@@ -416,6 +455,7 @@ QString CreationDialog::updateProtection()
         if (Sfx && SevenFormat && !SupportsSfxMethod(*Seven)) return tr("자동 풀림에는 LZMA2, LZMA, PPMd, 저장 방식만 사용할 수 있습니다.");
     } else if (External) *value_ = ExternalArchiveCreateSettings{On, Headers, Direct};
     if (On && !Available) return tr("비밀번호 설정을 해제하거나 지원하는 플러그인을 선택하세요.");
+    if (!SplitAvailable && splitSize_->value()) return tr("분할 크기를 ‘분할 안 함’으로 변경하거나 내장 ZIPX를 선택하세요.");
     if (Sfx && (!Available || !SevenFormat)) return tr("자동 풀림을 해제하거나 지원하는 7z 작성기를 선택하세요.");
     if (Direct && (Sfx || Headers)) return tr("자동 풀림과 파일 이름 보호를 사용하려면 WCX 직접 전달을 해제하세요.");
     if (On && confirmDisclosure_ && !SevenFormat && !confirmPublic_->isChecked()) return tr("파일 이름 공개 여부를 확인하세요.");
@@ -460,7 +500,7 @@ void CreationDialog::configure()
 {
     if (creator_ < 0) return;
     if (catalog_[creator_].descriptor_.configuration_ == ArchiveConfigurationKind::BuiltinDialog) {
-        if (!value_) { if (format_ == "iso") value_ = hc::defaults::IsoCreation<IsoCreateSettings>(); else { auto V = hc::defaults::SevenZipCreation<SevenZipCreateSettings>(format_ == "zip"); value_ = V; } }
+        if (!value_) { if (format_ == "iso") value_ = hc::defaults::IsoCreation<IsoCreateSettings>(); else { auto V = hc::defaults::SevenZipCreation<SevenZipCreateSettings>(format_ != "7z"); value_ = V; } }
         auto Draft = *value_; if (EditBuiltinCreationSettings(this, format_, Draft)) { value_ = std::move(Draft); WriteCreatorSettings(preferences_, catalog_[creator_], format_, *value_); }
     } else {
         auto Result = ConfigureCreator(this, catalog_[creator_]); if (!Result.HasValue() && Result.Failure().category_ != ErrorCategory::Cancelled) hc::ui::MessageDialog::warning(this, tr("플러그인 설정"), hc::ui::ErrorText(Result.Failure()));
@@ -473,7 +513,7 @@ ArchiveCreateRequest CreationDialog::Request() const
     const auto Path = outputPath(); R.output_ = {Path.startsWith("//") ? LocatorKind::Smb : LocatorKind::Local, Path.toStdString()};
     R.composition_ = {paths_->isChecked(), recursive_->isChecked(), individual_->isChecked(), omitRoot_->isChecked()}; R.composition_.omitSelectedFolderRoot_ = R.composition_.OmitSelectedFolderRoot();
     if(individual_->isChecked())for(int Row=0;Row<files_->rowCount();++Row)R.outputNames_[Serialize(selection_[Row].id_)]=(selectionCount_==1?filename_->text():files_->item(Row,1)->text()).toStdString();
-    R.deleteSources_ = deleteSources_->isChecked(); R.selfExtracting_ = sfx_->isChecked();
+    R.deleteSources_ = deleteSources_->isChecked(); R.selfExtracting_ = sfx_->isChecked(); R.volumeBytes_ = uint64_t(splitSize_->value()) << 20;
     R.settings_ = *value_; R.schedule_ = ArchiveCreateSchedule::Immediate; R.correlationId_ = QUuid::createUuid().toString(QUuid::Id128).toStdString(); return R;
 }
 QString CreationDialog::suggestedName() const

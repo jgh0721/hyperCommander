@@ -45,20 +45,46 @@ Result<Unit> CheckStub(Input& Source, uint64_t Size) {
 }
 }
 Result<Unit> UpdateArchive(HMODULE Module, ArchiveUpdate Request, OperationContext Context) {
-    const auto Target = QString::fromStdString(Request.archive_);
+    auto Target = QString::fromStdString(Request.archive_);
+    const auto VolumeName = ParseArchiveVolumeName(QFileInfo(Target).fileName());
+    if (VolumeName.kind_ == ArchiveVolumeKind::Zipx) {
+        auto Member = Open(Module, Request.archive_, Context);
+        if (!Member.HasValue()) return Member.Failure();
+        Target = QFileInfo(Target).dir().filePath(VolumeName.firstName_);
+        Request.archive_ = Target.toStdString();
+    }
     const bool Zipx = IsZipx(Target);
-    // ZIPX updates may only rename existing records without encoding new data.
-    if (Zipx && (!QFileInfo::exists(Target) || Request.createNew_ || Request.creation_
-        || Request.add_.empty() || Request.add_.size() != Request.remove_.size()
-        || Request.add_.size() != Request.reuseData_.size()
-        || !std::ranges::all_of(Request.reuseData_, [](bool Reused) { return Reused; })))
-        return Failure("7zip-format-read-only", ErrorCategory::Unsupported);
     if (IsArchiveVolumeName(QFileInfo(Target).fileName())) return Failure("7zip-split-update-unsupported", ErrorCategory::Unsupported);
     if (!QFileInfo::exists(Target) || Target.endsWith(".001", Qt::CaseInsensitive)) return UpdatePlainArchive(Module, std::move(Request), Context);
     auto Opened = Open(Module, Request.archive_, Context); if (!Opened.HasValue()) return Opened.Failure(); auto& Original = *Opened.Value();
     Property Offset, Size, Volume;
     if (Original.archive_->GetArchiveProperty(kpidOffset, &Offset) != S_OK || Original.archive_->GetArchiveProperty(kpidPhySize, &Size) != S_OK || Original.archive_->GetArchiveProperty(kpidIsVolume, &Volume) != S_OK) return Failure("7zip-envelope-properties");
     const auto Prefix = Offset.Number(), Body = Size.Number(), Total = Original.input_->Size();
+    if (Zipx && Original.format_ == "zip" && (Original.state_->volumeSet_ || Volume.Boolean())) {
+        if (Request.createNew_ || Request.creation_) return Failure("zipx-volume-exists", ErrorCategory::StaleRevision);
+        native::TemporaryDirectory Stage(QFileInfo(Target).absolutePath(), ".hc-zipx-edit-");
+        if (!Stage.IsValid()) return Failure("zipx-edit-stage");
+        const auto Single = Stage.FilePath("edit.zipx");
+        auto Set = StageZipxSet(Target, Single, Request.maxOutputBytes_, Context);
+        if (!Set.HasValue()) return Set.Failure();
+        if (!Set.Value().capacity_) return Failure("zipx-volume-layout");
+        Opened.Value().reset();
+        const auto Destination = Request.archive_;
+        Request.archive_ = Single.toStdString();
+        if (Context.passwordPrompt_) Context.passwordPrompt_ = [Prompt = Context.passwordPrompt_, Destination](const std::string&, unsigned Attempt, const OperationContext& C) {
+            return Prompt(Destination, Attempt, C);
+        };
+        auto Changed = UpdatePlainArchive(Module, std::move(Request), Context);
+        if (!Changed.HasValue()) return Changed;
+        const auto Capacity = Set.Value().capacity_;
+        auto Prepared = PrepareZipxSet(Single, {Target.startsWith("//") ? LocatorKind::Smb : LocatorKind::Local, Destination},
+            {true, {}}, Capacity, Context, std::move(Set.Value()));
+        if (!Prepared.HasValue()) return Prepared.Failure();
+        auto Saved = Prepared.Value()->Commit(Context);
+        if (!Saved.HasValue()) return Saved.Failure();
+        if (!Saved.Value().cleanupErrors_.empty()) return Saved.Value().cleanupErrors_.front();
+        return Unit{};
+    }
     if (Zipx && (Original.format_ != "zip" || Original.state_->volumeSet_ || Volume.Boolean() || Prefix || Body != Total))
         return Failure("7zip-update-envelope-unsupported", ErrorCategory::Unsupported);
     if (Volume.Boolean() || (Original.format_ != "7z" && Original.format_ != "zip") || (!Prefix && Body == Total)) {

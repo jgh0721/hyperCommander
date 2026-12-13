@@ -210,6 +210,7 @@ Result<QString> Cabinet(Package& Package, const QString& Name, QTemporaryDir& Te
     } catch (const Error& E) { return E; }
 }
 class Adapter final : public IArchiveBackend {
+    bool SupportsZipxVolumeUpdate() const override { return true; }
 public:
     explicit Adapter(HMODULE Module) : module_(Module), raw_(std::make_shared<Backend>(Module)) {}
     Result<std::unique_ptr<IArchiveListing>> Enumerate(std::string Path, bool Test, OperationContext Context) override {

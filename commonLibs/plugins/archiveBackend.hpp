@@ -76,6 +76,7 @@ namespace hc::plugins
     {
     public:
         virtual ~IArchiveBackend() = default;
+        virtual bool SupportsZipxVolumeUpdate() const { return false; }
         // All methods and destruction are worker-side operations. A listing
         // processes each member before advancing and owns the archive handle.
         virtual storage::Result<std::unique_ptr<IArchiveListing>> Enumerate(std::string Archive, bool Test,

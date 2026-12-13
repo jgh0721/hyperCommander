@@ -16540,7 +16540,7 @@ private slots:
             QVERIFY(!names(Model).empty());
             const auto Pack = dynamic_cast<nsHC::CFSPack*>(Model->GetRoot().get()); QVERIFY(Pack);
             QCOMPARE(Pack->GetWCX()->PluginPath(), Options.binaryPath_);
-            QCOMPARE(Pack->GetWCX()->WritePolicy().HasValue(), !QString(Name).endsWith(".rar") && !QString(Name).endsWith(".zipx"));
+            QCOMPARE(Pack->GetWCX()->WritePolicy().HasValue(), !QString(Name).endsWith(".rar"));
             QVERIFY(!GetModuleHandleW(L"7z.dll"));
             Panel->ChangeCurrentPath(unc_, {}); QTRY_VERIFY(!Model->IsLoading());
         }

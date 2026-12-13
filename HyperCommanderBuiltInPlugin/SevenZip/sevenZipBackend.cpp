@@ -1,4 +1,12 @@
 ﻿#include "sevenZipBackend.hpp"
+#include "zipxVolumes.hpp"
+#include "commonLibs/system/protectedData.hpp"
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QSaveFile>
+#include <QLockFile>
+#include <QUuid>
 #include "UniqueLibs/nativeFilePath.hpp"
 #include "UniqueLibs/nativeStorageRevision.hpp"
 #include "Common/MyInitGuid.h"
@@ -354,7 +362,7 @@ struct Archive {
             return Failure("7zip-special-entry", ErrorCategory::Unsupported);
         Header.name_ = Name.toStdString(); Header.size_ = Size.Number(); Header.packedSize_ = Packed.Number(); Header.directory_ = Dir.Boolean();
         if (const auto Found = nsisSizes_.find(Index); Found != nsisSizes_.end()) Header.size_ = Found->second;
-        Header.metadataRename_ = (format_ == "7z" || format_ == "zip") && !state_->volumeSet_;
+        Header.metadataRename_ = (format_ == "7z" || format_ == "zip") && (!state_->volumeSet_ || (format_ == "zip" && IsZipx(QString::fromStdString(state_->archive_))));
         Header.encrypted_ = Encrypted.Boolean(); Header.attributes_ = uint32_t(Attr.Number()); Header.crc_ = uint32_t(Crc.Number());
         Property Posix; if (!Read(kpidPosixAttrib, Posix)) return Failure("7zip-entry-properties");
         const auto Mode = Posix.Number() ? Posix.Number() : (Attr.Number() & 0x8000) ? Attr.Number() >> 16 : 0;
@@ -581,6 +589,13 @@ Result<std::unique_ptr<Archive>> Open(HMODULE Module, std::string Path, Operatio
             Value->input_->RestartProbe(Value->state_);
         } else if (!Value->input_->Open(FilePath, Volume.kind_ == ArchiveVolumeKind::Numbered, Volume.number_))
             return Value->state_->error_.value_or(Failure("7zip-volume-unavailable:" + QFileInfo(FilePath).fileName().toStdString(), ErrorCategory::NotFound));
+        if (IsZipx(FilePath) && Value->format_ == "zip") {
+            BYTE Header[8]{}; UInt32 Read = 0;
+            if (Value->input_->Seek(0, 0, nullptr) != S_OK || Value->input_->Read(Header, sizeof(Header), &Read) != S_OK
+                || Value->input_->Seek(0, 0, nullptr) != S_OK) return Failure("zipx-header-probe");
+            if (Read == sizeof(Header) && qFromLittleEndian<quint32>(Header) == 0x04034b50 && (Header[7] & 0x20))
+                return Failure("zipx-encrypted-directory-unsupported", ErrorCategory::Unsupported);
+        }
         GUID Class{}; memcpy(&Class, Id.bstrVal, sizeof(Class));
         if (Create(&Class, &IID_IInArchive, reinterpret_cast<void**>(&Value->archive_.value_)) != S_OK) continue;
         const auto Code = Value->archive_->Open(Value->input_.value_, Scan ? nullptr : &StartOnly, Value->callback_.value_);
@@ -790,6 +805,7 @@ private:
 #include "sevenZipMsi.inl"
 #undef HC_COM_REFS
 }
+#include "zipxVolumes.inl"
 storage::Result<storage::Unit> EncodePrivateSevenZipCandidate(HMODULE Module, ArchiveUpdate Request, storage::OperationContext Context)
 {
     if (!Request.creation_ || Request.encrypt_) return Failure("7zip-private-create-options", ErrorCategory::InvalidRequest);

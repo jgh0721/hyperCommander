@@ -53,7 +53,7 @@ namespace hc::plugins
         bool operator==(const ArchiveCompositionOptions&) const = default;
     };
 
-    enum class SevenZipMethod { Automatic, Copy, Lzma, Lzma2, Ppmd, Bzip2, Deflate, Deflate64 };
+    enum class SevenZipMethod { Automatic, Copy, Lzma, Lzma2, Ppmd, Bzip2, Deflate, Deflate64, Xz, Zstandard, PerFile };
     enum class ArchiveSolidMode { Off, All, BlockSize };
     struct SevenZipCreateSettings
     {
@@ -74,10 +74,11 @@ namespace hc::plugins
     {
         if (Settings.level_ == 0) return SevenZipMethod::Copy;
         return Settings.method_ == SevenZipMethod::Automatic
-            ? (Format == "7z" ? SevenZipMethod::Lzma2 : SevenZipMethod::Deflate) : Settings.method_;
+            ? (Format == "7z" ? SevenZipMethod::Lzma2 : Format == "zipx" ? SevenZipMethod::PerFile : SevenZipMethod::Deflate) : Settings.method_;
     }
     inline unsigned SevenZipThreadLimit(std::string_view Format, SevenZipMethod Method)
     {
+        if (Format == "zipx") return 16;
         if (Format == "zip") return 128;
         if (Method == SevenZipMethod::Lzma2) return 512;
         if (Method == SevenZipMethod::Lzma) return 2;
@@ -87,17 +88,18 @@ namespace hc::plugins
     inline storage::Result<storage::Unit> ValidateSevenZipSettings(std::string_view Format, const SevenZipCreateSettings& Settings)
     {
         const auto Invalid = [] { return storage::Error{storage::ErrorCategory::InvalidRequest, "sevenzip-invalid-settings", {"sevenzip"}}; };
-        if ((Format != "7z" && Format != "zip") || (Settings.level_ != 0 && Settings.level_ != 1 && Settings.level_ != 3
+        if ((Format != "7z" && Format != "zip" && Format != "zipx") || (Settings.level_ != 0 && Settings.level_ != 1 && Settings.level_ != 3
             && Settings.level_ != 5 && Settings.level_ != 7 && Settings.level_ != 9)
-            || int(Settings.method_) < 0 || int(Settings.method_) > 7 || int(Settings.solid_) < 0 || int(Settings.solid_) > 2) return Invalid();
+            || int(Settings.method_) < 0 || int(Settings.method_) > int(Format == "zipx" ? SevenZipMethod::PerFile : SevenZipMethod::Deflate64) || int(Settings.solid_) < 0 || int(Settings.solid_) > 2) return Invalid();
         const auto Method = EffectiveSevenZipMethod(Format, Settings);
-        if ((Format == "zip" && Method == SevenZipMethod::Lzma2)
+        if ((Format != "7z" && Settings.method_ == SevenZipMethod::Lzma2)
+            || (Format == "zipx" && Settings.encrypt_ && Settings.encryptHeaders_)
             || (Settings.threads_ && (!*Settings.threads_ || *Settings.threads_ > SevenZipThreadLimit(Format, Method)))) return Invalid();
         if (Settings.dictionaryBytes_) {
             const auto Size = *Settings.dictionaryBytes_;
             switch (Method) {
             case SevenZipMethod::Lzma: case SevenZipMethod::Lzma2: if (Size < 4096 || Size > (15ull << 28)) return Invalid(); break;
-            case SevenZipMethod::Ppmd: if (Size < (1u << 20) || Size > (Format == "zip" ? (1ull << 28) : (1ull << 32) - 1024)) return Invalid(); break;
+            case SevenZipMethod::Ppmd: if (Size < (1u << 20) || Size > (Format != "7z" ? (1ull << 28) : (1ull << 32) - 1024)) return Invalid(); break;
             case SevenZipMethod::Bzip2: if (Size < 100 * 1024 || Size > 900 * 1024 || Size % (100 * 1024)) return Invalid(); break;
             case SevenZipMethod::Deflate: if (Size != 32768) return Invalid(); break;
             case SevenZipMethod::Deflate64: if (Size != 65536) return Invalid(); break;
@@ -107,12 +109,12 @@ namespace hc::plugins
         if (Settings.wordSize_) {
             const auto Size = *Settings.wordSize_;
             if (Method == SevenZipMethod::Lzma || Method == SevenZipMethod::Lzma2) { if (Size < 5 || Size > 273) return Invalid(); }
-            else if (Method == SevenZipMethod::Ppmd) { if (Size < 2 || Size > (Format == "zip" ? 16u : 32u)) return Invalid(); }
+            else if (Method == SevenZipMethod::Ppmd) { if (Size < 2 || Size > (Format != "7z" ? 16u : 32u)) return Invalid(); }
             else if (Method == SevenZipMethod::Deflate || Method == SevenZipMethod::Deflate64) { if (Size < 3 || Size > (Method == SevenZipMethod::Deflate ? 258u : 257u)) return Invalid(); }
             else return Invalid();
         }
         if (Settings.solid_ == ArchiveSolidMode::BlockSize && (!Settings.solidBlockBytes_ || !*Settings.solidBlockBytes_)) return Invalid();
-        if (Format == "zip" && Settings.solid_ != ArchiveSolidMode::Off) return Invalid();
+        if (Format != "7z" && Settings.solid_ != ArchiveSolidMode::Off) return Invalid();
         return storage::Unit{};
     }
     enum class IsoCreateProfile { Iso9660, Joliet, UdfBridge, UdfWithoutJoliet };
@@ -154,6 +156,7 @@ namespace hc::plugins
         std::map<std::string, std::string> outputNames_;
         bool deleteSources_ = false;
         bool selfExtracting_ = false;
+        std::uint64_t volumeBytes_ = 0;
         std::string FinalExtension() const { return selfExtracting_ ? "exe" : format_; }
     };
 
@@ -222,7 +225,7 @@ namespace hc::plugins
             if (Format.evidence_ != (Builtin ? ArchiveCreationEvidence::BuiltinAdapter : ArchiveCreationEvidence::VerifiedPackage))
                 return Invalid("archive-create-format-unverified");
             if ((Builtin && Format.extension_ != Format.format_)
-                || (Settings == ArchiveSettingsKind::SevenZip && Format.format_ != "7z" && Format.format_ != "zip")
+                || (Settings == ArchiveSettingsKind::SevenZip && Format.format_ != "7z" && Format.format_ != "zip" && Format.format_ != "zipx")
                 || (Settings == ArchiveSettingsKind::Iso && Format.format_ != "iso"))
                 return Invalid("archive-create-format-unsupported");
         }

@@ -174,7 +174,7 @@ private:
 }
 Result<PreparedJob> PrepareCreate(CreateRequest Request, OperationContext Context)
 {
-    if (Request.sources_.empty() || (Request.format_ != "7z" && Request.format_ != "zip") || Request.options_.level_ > 9 || (Request.destination_.kind_ != LocatorKind::Local && Request.destination_.kind_ != LocatorKind::Smb)) return Error{ErrorCategory::InvalidRequest, "sevenzip-invalid-create-request"};
+    if (Request.sources_.empty() || (Request.format_ != "7z" && Request.format_ != "zip" && Request.format_ != "zipx") || Request.options_.level_ > 9 || (Request.destination_.kind_ != LocatorKind::Local && Request.destination_.kind_ != LocatorKind::Smb)) return Error{ErrorCategory::InvalidRequest, "sevenzip-invalid-create-request"};
     if (!QFileInfo(QString::fromStdString(Request.destination_.root_)).isAbsolute()) return Error{ErrorCategory::InvalidRequest, "sevenzip-absolute-destination-required"};
     const auto Target = QDir::cleanPath(QString::fromStdString(Request.destination_.root_));
     for (const auto& Source : Request.sources_) {

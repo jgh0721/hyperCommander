@@ -121,28 +121,46 @@ struct Record {
     uint16_t alignment_ = 0;
     bool keepMethod_ = false;
 };
+Result<Unit> Relocate(Record& R) {
+    auto Parsed = Fields(R.extra_); if (!Parsed.HasValue()) return Bad(); bool HadOffset = U32(R.central_, 42) == UINT32_MAX;
+    if (HadOffset || R.output_ >= UINT32_MAX) {
+        bool Found = false;
+        for (auto& F : Parsed.Value()) if (F.id_ == 1) { const qsizetype Pos = (U32(R.central_, 24) == UINT32_MAX ? 8 : 0) + (U32(R.central_, 20) == UINT32_MAX ? 8 : 0); if (F.data_.size() < Pos + (HadOffset ? 8 : 0)) return Bad(); if (HadOffset) Put64(F.data_, Pos, R.output_); else { QByteArray Offset(8, 0); Put64(Offset, 0, R.output_); F.data_.insert(Pos, Offset); } Found = true; break; }
+        if (!Found) { if (HadOffset) return Bad(); QByteArray Offset(8, 0); Put64(Offset, 0, R.output_); Parsed.Value().push_back({1, Offset}); }
+        Put32(R.central_, 42, UINT32_MAX); Put16(R.central_, 6, std::max<uint16_t>(45, U16(R.central_, 6)));
+    } else Put32(R.central_, 42, uint32_t(R.output_));
+    R.extra_ = Encode(Parsed.Value()); if (R.extra_.size() > UINT16_MAX) return Bad(); Put16(R.central_, 30, uint16_t(R.extra_.size()));
+    return Unit{};
+}
 struct Directory { std::vector<Record> records_; QByteArray comment_; uint64_t central_ = 0; };
-Result<Directory> Parse(QFile& File, OperationContext Context) {
+Result<Directory> Parse(QFile& File, OperationContext Context, const std::vector<uint64_t>& Disks = {0}) {
+    // Joined split input retains its four-byte spanning marker. Resolve every
+    // disk-relative position before subjecting it to the normal layout checks.
+    const auto Absolute = [&](uint32_t Disk, uint64_t Offset) {
+        if (Disk >= Disks.size()) return uint64_t(UINT64_MAX);
+        const auto End = Disk + 1 < Disks.size() ? Disks[Disk + 1] : uint64_t(File.size());
+        return Offset <= End - Disks[Disk] ? Disks[Disk] + Offset : uint64_t(UINT64_MAX);
+    };
     const auto TailAt = std::max<qint64>(0, File.size() - 65557); const auto Tail = Read(File, uint64_t(TailAt), File.size() - TailAt);
     qsizetype End = -1;
     for (auto At = Tail.size() - 22; At >= 0; --At) if (U32(Tail, At) == 0x06054b50 && At + 22 + U16(Tail, At + 20) == Tail.size()) { End = At; break; }
-    if (End < 0 || U16(Tail, End + 4) || U16(Tail, End + 6) || U16(Tail, End + 8) != U16(Tail, End + 10)) return Bad();
+    if (End < 0 || U16(Tail, End + 4) != Disks.size() - 1 || U16(Tail, End + 6) >= Disks.size() || (Disks.size() == 1 && U16(Tail, End + 8) != U16(Tail, End + 10))) return Bad();
     uint64_t Count = U16(Tail, End + 10), Size = U32(Tail, End + 12), Central = U32(Tail, End + 16), Limit = uint64_t(TailAt + End);
     if (Count == UINT16_MAX || Size == UINT32_MAX || Central == UINT32_MAX) {
         if (Limit < 20) return Bad(); const auto Locator = Read(File, Limit - 20, 20);
-        if (Locator.size() != 20 || U32(Locator, 0) != 0x07064b50 || U32(Locator, 4) || U32(Locator, 16) != 1) return Bad();
-        const auto At = U64(Locator, 8); const auto Zip64 = Read(File, At, 56);
+        if (Locator.size() != 20 || U32(Locator, 0) != 0x07064b50 || U32(Locator, 4) != Disks.size() - 1 || U32(Locator, 16) != Disks.size()) return Bad();
+        const auto At = Absolute(U32(Locator, 4), U64(Locator, 8)); const auto Zip64 = Read(File, At, 56);
         if (Zip64.size() != 56 || U32(Zip64, 0) != 0x06064b50 || U64(Zip64, 4) != 44 || At > Limit - 20 || Limit - 20 - At != 56
-            || U32(Zip64, 16) || U32(Zip64, 20) || U64(Zip64, 24) != U64(Zip64, 32)) return Bad();
-        Count = U64(Zip64, 32); Size = U64(Zip64, 40); Central = U64(Zip64, 48); Limit = At;
-    }
+            || U32(Zip64, 16) != Disks.size() - 1 || U32(Zip64, 20) >= Disks.size() || (Disks.size() == 1 && U64(Zip64, 24) != U64(Zip64, 32))) return Bad();
+        Count = U64(Zip64, 32); Size = U64(Zip64, 40); Central = Absolute(U32(Zip64, 20), U64(Zip64, 48)); Limit = At;
+    } else Central = Absolute(U16(Tail, End + 6), Central);
     if (Central > Limit || Size != Limit - Central || Count > Size / 46) return Bad();
     if (Central >= 24 && Read(File, Central - 16, 16) == "APK Sig Block 42") return Failure("zip-apk-signature-update", ErrorCategory::Unsupported);
     Directory Out; Out.central_ = Central; Out.comment_ = Tail.mid(End + 22); auto At = Central;
     for (uint64_t I = 0; I < Count; ++I) {
         if (const auto Stop = Context.Check({"7zip"})) return *Stop;
         Record R; R.central_ = Read(File, At, 46);
-        if (R.central_.size() != 46 || U32(R.central_, 0) != 0x02014b50 || U16(R.central_, 34)) return Bad();
+        if (R.central_.size() != 46 || U32(R.central_, 0) != 0x02014b50 || U16(R.central_, 34) >= Disks.size() || (U16(R.central_, 8) & 0x2000)) return Bad();
         const auto N = U16(R.central_, 28), E = U16(R.central_, 30), C = U16(R.central_, 32);
         const auto Bytes = Read(File, At + 46, qsizetype(N) + E + C); if (Bytes.size() != qsizetype(N) + E + C || At + 46 + Bytes.size() > Limit) return Bad();
         R.name_ = Bytes.first(N); R.extra_ = Bytes.mid(N, E); R.comment_ = Bytes.last(C); R.offset_ = U32(R.central_, 42); R.packed_ = U32(R.central_, 20);
@@ -153,6 +171,7 @@ Result<Directory> Parse(QFile& File, OperationContext Context) {
             if (!PackedOk) { if (F.data_.size() - Pos < 8) return Bad(); R.packed_ = U64(F.data_, Pos); Pos += 8; PackedOk = true; }
             if (!OffsetOk) { if (F.data_.size() - Pos < 8) return Bad(); R.offset_ = U64(F.data_, Pos); OffsetOk = true; }
         }
+        R.offset_ = Absolute(U16(R.central_, 34), R.offset_);
         if (!OffsetOk || !PackedOk || R.offset_ >= Central) return Bad();
         R.local_ = Read(File, R.offset_, 30);
         if (R.local_.size() != 30 || U32(R.local_, 0) != 0x04034b50 || U16(R.local_, 6) != U16(R.central_, 8) || U16(R.local_, 8) != U16(R.central_, 10)) return Bad();
@@ -181,22 +200,44 @@ Result<Directory> Parse(QFile& File, OperationContext Context) {
         return Bad();
     }
     std::map<uint64_t, Record*> Ordered; for (auto& R : Out.records_) if (!Ordered.emplace(R.offset_, &R).second) return Bad();
-    if (!Ordered.empty() && Ordered.begin()->first != 0) return Bad();
+    if (!Ordered.empty() && Ordered.begin()->first != (Disks.size() == 1 ? 0 : 4)) return Bad();
     for (auto It = Ordered.begin(); It != Ordered.end(); ++It) { const auto Next = std::next(It); auto& R = *It->second; R.end_ = Next == Ordered.end() ? Central : Next->first; if (R.data_ > R.end_ || R.packed_ > R.end_ - R.data_) return Bad(); }
     return Out;
 }
-struct Inspection { bool alignment_ = false; QString method_; };
+Result<uint16_t> ZipMethod(const Record& R) {
+    auto Method = U16(R.central_, 10);
+    if (Method != 99) return Method;
+    QByteArray Aes;
+    for (const auto* Data : {&R.extra_, &R.localExtra_}) {
+        const auto Extras = Fields(*Data);
+        if (!Extras.HasValue()) return Bad();
+        bool Found = false;
+        for (const auto& F : Extras.Value()) if (F.id_ == 0x9901) {
+            if (Found || F.data_.size() != 7 || F.data_.mid(2, 2) != "AE" || (!Aes.isEmpty() && F.data_ != Aes)) return Bad();
+            Aes = F.data_; Found = true;
+        }
+        if (!Found) return Bad();
+    }
+    return U16(Aes, 5);
+}
+struct Inspection { bool alignment_ = false; QString method_; std::map<UInt32, QString> methods_; };
 Result<Inspection> CheckSignatures(Archive& Original, const std::set<QString>& Origins, OperationContext Context) {
     QFile File(QString::fromStdString(Original.state_->archive_)); if (!File.open(QIODevice::ReadOnly)) return Failure("zip-metadata-open");
     auto Directory = Parse(File, Context); if (!Directory.HasValue()) return Directory.Failure();
     Inspection Result; UInt32 Index = 0;
     for (const auto& R : Directory.Value().records_) {
         auto H = Original.Header(Index++); if (!H.HasValue()) return H.Failure();
+        if (IsZipx(File.fileName()) && Origins.contains(EntryKey(QString::fromStdString(H.Value().name_)))) {
+            const auto Id = ZipMethod(R);
+            static const std::map<uint16_t, QString> Methods{{0, "Copy"}, {8, "Deflate"}, {9, "Deflate64"},
+                {12, "BZip2"}, {14, "LZMA"}, {93, "ZipZstd"}, {95, "XZ"}, {98, "PPMd"}};
+            if (Id.HasValue() && Methods.contains(Id.Value())) Result.methods_.emplace(Index - 1, Methods.at(Id.Value()));
+        }
         if (R.alignment_) {
             if (R.data_ % R.alignment_) return Failure("zip-invalid-source-alignment", ErrorCategory::Unsupported);
             Result.alignment_ = true;
             if (R.keepMethod_ && Origins.contains(EntryKey(QString::fromStdString(H.Value().name_)))) {
-                const std::map<uint16_t, QString> Methods{{0, "Copy"}, {8, "Deflate"}, {9, "Deflate64"}, {12, "BZip2"}, {14, "LZMA"}, {98, "PPMd"}};
+                const std::map<uint16_t, QString> Methods{{0, "Copy"}, {8, "Deflate"}, {9, "Deflate64"}, {12, "BZip2"}, {14, "LZMA"}, {93, "ZipZstd"}, {95, "XZ"}, {98, "PPMd"}};
                 const auto Id = U16(R.local_, 8); if (!Methods.contains(Id)) return Failure("zip-aligned-method-unsupported", ErrorCategory::Unsupported);
                 if (!Result.method_.isEmpty() && Result.method_ != Methods.at(Id)) return Failure("zip-aligned-mixed-methods", ErrorCategory::Unsupported);
                 Result.method_ = Methods.at(Id);
@@ -275,14 +316,7 @@ Result<Unit> Restore(Archive& Original, Archive& Fresh, const QString& Path, con
     }
     const auto Central = uint64_t(Output.pos());
     for (auto& R : B.Value().records_) {
-        auto Parsed = Fields(R.extra_); if (!Parsed.HasValue()) return Bad(); bool HadOffset = U32(R.central_, 42) == UINT32_MAX;
-        if (HadOffset || R.output_ >= UINT32_MAX) {
-            bool Found = false;
-            for (auto& F : Parsed.Value()) if (F.id_ == 1) { const qsizetype Pos = (U32(R.central_, 24) == UINT32_MAX ? 8 : 0) + (U32(R.central_, 20) == UINT32_MAX ? 8 : 0); if (F.data_.size() < Pos + (HadOffset ? 8 : 0)) return Bad(); if (HadOffset) Put64(F.data_, Pos, R.output_); else { QByteArray Offset(8, 0); Put64(Offset, 0, R.output_); F.data_.insert(Pos, Offset); } Found = true; break; }
-            if (!Found) { if (HadOffset) return Bad(); QByteArray Offset(8, 0); Put64(Offset, 0, R.output_); Parsed.Value().push_back({1, Offset}); }
-            Put32(R.central_, 42, UINT32_MAX); Put16(R.central_, 6, std::max<uint16_t>(45, U16(R.central_, 6)));
-        } else Put32(R.central_, 42, uint32_t(R.output_));
-        R.extra_ = Encode(Parsed.Value()); if (R.extra_.size() > UINT16_MAX) return Bad(); Put16(R.central_, 30, uint16_t(R.extra_.size()));
+        if (!Relocate(R).HasValue()) return Bad();
         if (!Write(R.central_) || !Write(R.name_) || !Write(R.extra_) || !Write(R.comment_)) return Shared->Result(E_FAIL);
     }
     const auto Size = uint64_t(Output.pos()) - Central, Count = uint64_t(B.Value().records_.size());

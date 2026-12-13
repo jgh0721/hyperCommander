@@ -363,7 +363,7 @@ int main(int Argc, char** Argv)
                     if (!Request["configuration"].toBool() && Expected.Value().format_ != PluginFormat::Wlx
                         && Expected.Value().format_ != PluginFormat::DopusViewer) return HostError("host-runtime-purpose");
                     auto Opened = Plugin.Open(Request, ParentId); if (!Opened.HasValue()) return Opened.Failure();
-                    auto Reply = Policy; Reply["archiveOptionsVersion"] = 2;
+                    auto Reply = Policy; Reply["archiveOptionsVersion"] = 3;
                     Reply["viewerCancellation"] = Plugin.viewer_ && Expected.Value().format_ == PluginFormat::DopusViewer;
                     return Reply;
                 }
@@ -414,7 +414,7 @@ int main(int Argc, char** Argv)
             });
             if (Opened.HasValue()) {
                 Ready = true; auto Reply = Policy;
-                Reply["archiveOptionsVersion"] = 2;
+                Reply["archiveOptionsVersion"] = 3;
                 if (!Plugin.viewer_ && Session) {
                     Reply["sessionProtocol"] = 2; Reply["sessionEpoch"] = Session->Epoch();
                 }

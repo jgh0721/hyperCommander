@@ -2,7 +2,7 @@
 #include "creationSettings.hpp"
 #include <QDialog>
 
-class QComboBox; class QLineEdit; class QCheckBox; class QLabel; class QPushButton; class QTableWidget; class QScrollArea;
+class QSpinBox; class QComboBox; class QLineEdit; class QCheckBox; class QLabel; class QPushButton; class QTableWidget; class QScrollArea;
 namespace hc::archive {
 class CreationDialog final : public QDialog {
 public:
@@ -58,7 +58,8 @@ private:
     QLineEdit *output_, *filename_;
     QTableWidget* files_;
     QLabel *filenameLabel_, *preview_;
-    QPushButton* filesToggle_;
+    QSpinBox* splitSize_;
+    QPushButton *filesToggle_, *protectNames_;
     QCheckBox *paths_, *recursive_, *individual_, *omitRoot_, *deleteSources_;
     QLabel *outputLabel_, *summary_, *error_, *notice_;
     QPushButton *configure_, *create_, *queue_;

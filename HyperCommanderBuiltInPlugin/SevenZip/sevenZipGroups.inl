@@ -1,16 +1,17 @@
 ﻿// The ZIP SDK has one encryption setting per UpdateItems call. Each pass adds
-// one cipher group and copies every preceding entry unchanged. All passes stay
+// one method/cipher group and copies every preceding entry unchanged. All passes stay
 // inside the same private transaction directory and share cancellation/budgets.
 Result<Unit> WriteZipGroups(HMODULE Module, IOutArchive* Initial, Archive* Original,
-    std::vector<UpdateItem>& Items, const QString& Path, const QString& Method,
+    std::vector<UpdateItem>& Items, const QString& Path,
     unsigned Level, uint64_t Limit, std::shared_ptr<State> Shared) {
-    std::map<QString, std::vector<UpdateItem>> Groups;
-    for (const auto& Item : Items) if (Item.old_ == UINT32_MAX) Groups[Item.zipEncryption_].push_back(Item);
+    std::map<std::pair<QString, QString>, std::vector<UpdateItem>> Groups;
+    for (const auto& Item : Items) if (Item.old_ == UINT32_MAX) Groups[{Item.zipEncryption_, Item.zipMethod_}].push_back(Item);
     std::unique_ptr<Archive> Current;
     QString Previous; unsigned Number = 0;
     auto Context = Shared->context_;
     if (Shared->password_) Context.passwordPrompt_ = [Shared](const std::string&, unsigned, const OperationContext&) -> Result<storage::Password> { return storage::Password(Shared->password_->Value()); };
-    for (auto& [Cipher, Added] : Groups) {
+    for (auto& [Options, Added] : Groups) {
+        const auto& [Cipher, Method] = Options;
         if (const auto Stop = Context.Check({"7zip"})) return *Stop;
         std::vector<UpdateItem> Pass;
         if (Current) {

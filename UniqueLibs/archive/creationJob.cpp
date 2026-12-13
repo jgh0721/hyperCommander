@@ -1,5 +1,6 @@
 ﻿#include "stdafx.h"
 #include "creationJob.hpp"
+#include "HyperCommanderBuiltInPlugin/SevenZip/zipxVolumes.hpp"
 #include "UniqueLibs/nativeFilePath.hpp"
 #include "creationSettings.hpp"
 #include <QElapsedTimer>
@@ -125,6 +126,7 @@ public:
             if (Existing.Value()) {
                 if (Existing.Value()->directory_) return failed({ErrorCategory::InvalidRequest, "archive-create-output-is-directory"});
                 expected_ = {true, Existing.Value()->id_.revision_}; phase_ = Phase::Conflict;
+                volumeConflict_ = false;
                 JobStep Step{JobState::WaitingForUser}; Step.interaction_ = InteractionRequest{"", InteractionKind::Overwrite,
                     QObject::tr("기존 파일을 작성·검증 후 교체합니다.").toStdString(), {InteractionChoice::Replace, InteractionChoice::Skip, InteractionChoice::Cancel},
                     Existing.Value()->id_, {}, Plan.destination_.root_}; return Step;
@@ -138,6 +140,26 @@ public:
                 auto Step = progress("출력 건너뛰기");
                 Step.item_ = ItemOutcome{Serialize(Plan.destination_), ItemOutcome::Status::Skipped};
                 ++group_; phase_ = Phase::Initialize;
+                return Step;
+            }
+            if (volumeConflict_) {
+                auto Name = QString::fromStdString(Context.answer_->value_);
+                if (!Name.endsWith(".zipx", Qt::CaseInsensitive)) Name += ".zipx";
+                if (Context.answer_->choice_ != InteractionChoice::Rename || !IsSafeArchiveName(Name) || Name.size() <= 5)
+                    return failed({ErrorCategory::InvalidRequest, "archive-create-invalid-output"});
+                auto Next = Plan.destination_;
+                Next.root_ = QFileInfo(QString::fromStdString(Next.root_)).dir().filePath(Name).toStdString();
+                auto Valid = ValidateOutputLocation(Next, request_.sources_);
+                if (!Valid.HasValue()) return failed(Valid.Failure());
+                for (const auto& Other : outputs_)
+                    if (QString::fromStdString(Other.destination_.root_).compare(QString::fromStdString(Next.root_), Qt::CaseInsensitive) == 0)
+                        return failed({ErrorCategory::InvalidRequest, "zipx-volume-collision"});
+                volumeConflict_ = false;
+                Plan.destination_ = Next;
+                phase_ = Phase::Initialize;
+                JobStep Step{JobState::Preparing};
+                Step.nextLanes_ = sourceLanes_;
+                Step.nextLanes_->writes_.push_back(FileOperationLane(Next));
                 return Step;
             }
             if (Context.answer_->choice_ != InteractionChoice::Replace) return failed({ErrorCategory::InvalidRequest, "archive-create-invalid-answer"});
@@ -321,6 +343,25 @@ public:
                 return Step;
             }
             if (!Prepared.HasValue()) return failed(Prepared.Failure()); prepared_ = std::move(Prepared.Value());
+            if (request_.value_.format_ == "zipx" && request_.creator_.descriptor_.kind_ == plugins::ArchiveCreatorKind::BuiltinSevenZip
+                && (request_.value_.volumeBytes_ || expected_.exists_)) {
+                auto Published = plugins::PrepareZipxSet(prepared_.path_, Plan.destination_, expected_, request_.value_.volumeBytes_, Context.operation_);
+                if (!Published.HasValue() && Published.Failure().code_ == "zipx-volume-collision") {
+                    cleanStage();
+                    volumeConflict_ = true;
+                    phase_ = Phase::Conflict;
+                    JobStep Step{JobState::WaitingForUser};
+                    Step.interaction_ = InteractionRequest{"", InteractionKind::Rename,
+                        QObject::tr("같은 이름의 분할 파일이 있습니다. 다른 압축 파일 이름을 입력하거나 건너뛰세요.").toStdString(),
+                        {InteractionChoice::Rename, InteractionChoice::Skip, InteractionChoice::Cancel}, {},
+                        Published.Failure().nativePath_, QFileInfo(QString::fromStdString(Plan.destination_.root_)).fileName().toStdString()};
+                    return Step;
+                }
+                if (!Published.HasValue()) return failed(Published.Failure());
+                output_ = std::move(Published.Value());
+                index_ = 0; phase_ = Phase::Recheck;
+                return progress("분할 압축 검증 완료");
+            }
             auto WriteContext = Context.operation_; WriteContext.expectedWriteBytes_ = uint64_t(QFileInfo(prepared_.path_).size());
             WriteContext.producingContent_ = !localBuild_;
             if (localBuild_) {
@@ -514,7 +555,7 @@ private:
     std::unique_ptr<CreationPlanner> planner_; std::vector<OutputPlan> outputs_; size_t group_ = 0, index_ = 0;
     std::shared_ptr<native::TemporaryDirectory> temp_; std::unique_ptr<IJobTask> copy_; bool innerCommitting_ = false;
     std::shared_ptr<plugins::IArchiveBackend> sevenZip_;
-    bool localBuild_ = false;
+    bool localBuild_ = false, volumeConflict_ = false;
     qint64 preparedBytes_ = 0;
     bool keepSources_ = false;
     std::vector<std::shared_ptr<void>> destinations_;
@@ -550,6 +591,9 @@ Result<PreparedJob> PrepareCreation(CreateJobRequest Request, OperationContext C
         || (External->encryptHeaders_ && (!Encrypt || R.format_ != "7z"))
         || (External->useWcxPassword_ && (!Capability.verifiedWcxPassword_ || !Encrypt || External->encryptHeaders_ || R.selfExtracting_))))
         return Error{ErrorCategory::Unsupported, "archive-create-invalid-protection"};
+    if (R.volumeBytes_ && (Kind != plugins::ArchiveCreatorKind::BuiltinSevenZip || R.format_ != "zipx"
+        || R.volumeBytes_ < 65536 || R.volumeBytes_ >= UINT32_MAX))
+        return Error{ErrorCategory::InvalidRequest, "zipx-volume-options"};
     if (R.selfExtracting_ && (R.format_ != "7z" || (Seven && !plugins::SupportsSfxMethod(*Seven))))
         return Error{ErrorCategory::Unsupported, "archive-create-sfx-method"};
     if (!R.composition_.separateArchives_ && QFileInfo(QString::fromStdString(R.output_.root_)).suffix().compare(

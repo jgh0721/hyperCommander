@@ -62,7 +62,7 @@ namespace hc::plugins
         if ((Object.contains("verifyContents") && !Object["verifyContents"].isBool()) || Object.size() != 10 + int(Object.contains("verifyContents")) || Object["version"] != 1 || !Object["encrypt"].isBool() || !Object["header"].isBool()) return Invalid();
         SevenZipCreateSettings Out;
         const auto Level = Object["level"].toInt(-1), Method = Object["method"].toInt(-1), Solid = Object["solidMode"].toInt(-1);
-        if (Level < 0 || Level > 9 || Object["level"].toDouble(-1) != Level || Method < 0 || Method > 7
+        if (Level < 0 || Level > 9 || Object["level"].toDouble(-1) != Level || Method < 0 || Method > int(SevenZipMethod::PerFile)
             || Object["method"].toDouble(-1) != Method || Solid < 0 || Solid > 2 || Object["solidMode"].toDouble(-1) != Solid) return Invalid();
         Out.level_ = unsigned(Level); Out.method_ = SevenZipMethod(Method); Out.solid_ = ArchiveSolidMode(Solid);
         Out.verifyContents_ = Object["verifyContents"].toBool(true);

@@ -15,6 +15,7 @@ struct UpdateItem {
     bool reuseData_ = false;
     const ArchiveUpdate::NativeSource* planned_ = nullptr;
     bool verifyPlanned_ = false;
+    QString zipMethod_;
 };
 QString EntryKey(QString Name) { Name.replace('\\', '/'); if (Name.endsWith('/')) Name.chop(1); return Name; }
 bool SafeUpdateName(const QString& Name) {
@@ -198,6 +199,8 @@ private:
 };
 #include "sevenZipMetadata.inl"
 #include "sevenZipGroups.inl"
+#include "zipxLayout.inl"
+#include "zipxAutomatic.inl"
 Result<Unit> UpdatePlainArchive(HMODULE Module, ArchiveUpdate Request, OperationContext Context, bool PrivateCandidate = false) {
     if (const auto Stop = Context.Check({"7zip"})) return *Stop;
     const auto Target = QString::fromStdString(Request.archive_);
@@ -211,7 +214,8 @@ Result<Unit> UpdatePlainArchive(HMODULE Module, ArchiveUpdate Request, Operation
         if (Timing.isValid()) qInfo() << "7zip phase" << Phase << "ms" << Timing.restart();
     };
     const bool Existing = QFileInfo::exists(Target);
-    const bool VerifyContents = Existing || Request.encrypt_ || !Request.creation_ || !Request.creation_->advanced_ || Request.creation_->advanced_->verifyContents_;
+    const bool Zipx = IsZipx(Target);
+    const bool VerifyContents = Zipx || Existing || Request.encrypt_ || !Request.creation_ || !Request.creation_->advanced_ || Request.creation_->advanced_->verifyContents_;
     if (!Request.sourcePaths_.empty() && (Request.sourcePaths_.size() != Request.add_.size() || Existing || !Request.creation_
         || !Request.remove_.empty() || !Request.metadataOrigins_.empty() || !Request.reuseData_.empty()))
         return Failure("7zip-invalid-source-mapping", ErrorCategory::InvalidRequest);
@@ -223,6 +227,7 @@ Result<Unit> UpdatePlainArchive(HMODULE Module, ArchiveUpdate Request, Operation
     std::vector<CodecToken> Codecs;
     bool EncryptHeaders = false;
     bool ZipAlignment = false;
+    std::map<UInt32, QString> ZipMethods;
     bool Solid = Request.creation_.value_or(ArchiveCreationOptions{}).solid_;
     if (Request.creation_ && (Existing || Request.creation_->level_ > 9)) return Failure("7zip-creation-options-on-update", ErrorCategory::InvalidRequest);
     if (Request.creation_ && Request.creation_->advanced_) {
@@ -231,6 +236,7 @@ Result<Unit> UpdatePlainArchive(HMODULE Module, ArchiveUpdate Request, Operation
         if (Advanced.level_ != Request.creation_->level_ || Advanced.encrypt_ != Request.encrypt_
             || (Advanced.solid_ != ArchiveSolidMode::Off) != Solid) return Failure("7zip-creation-options-mismatch", ErrorCategory::InvalidRequest);
     }
+    if (Zipx) { Format = "zip"; Method = "XZ"; }
     if (Existing) {
         if (Target.endsWith(".001", Qt::CaseInsensitive)) return Failure("7zip-split-update-unsupported", ErrorCategory::Unsupported);
         auto Opened = Open(Module, Request.archive_, Context); if (!Opened.HasValue()) return Opened.Failure(); Original = std::move(Opened.Value());
@@ -331,6 +337,7 @@ Result<Unit> UpdatePlainArchive(HMODULE Module, ArchiveUpdate Request, Operation
     if (Original && Format == "zip") {
         auto Signatures = zipMetadata::CheckSignatures(*Original, OriginNames, Context); if (!Signatures.HasValue()) return Signatures.Failure();
         ZipAlignment = Signatures.Value().alignment_; Method = Signatures.Value().method_;
+        ZipMethods = std::move(Signatures.Value().methods_);
     }
     if (Original && Request.encrypt_) {
         // Authenticate all existing payloads before asking the writer to retain
@@ -450,6 +457,10 @@ Result<Unit> UpdatePlainArchive(HMODULE Module, ArchiveUpdate Request, Operation
         }
         if (Origins.contains(Name)) {
             Item.metadata_ = OldNames.at(Origins.at(Name));
+            if (Zipx && !Item.directory_) {
+                if (!ZipMethods.contains(Item.metadata_)) return Failure("zipx-replacement-codec", ErrorCategory::Unsupported);
+                Item.zipMethod_ = ZipMethods.at(Item.metadata_);
+            }
             Item.renamed_ = Origins.at(Name) != Name;
             auto Old = Original->Header(Item.metadata_); if (!Old.HasValue()) return Old.Failure();
             if (Old.Value().directory_ != Item.directory_) return Failure("7zip-metadata-origin-kind", ErrorCategory::InvalidRequest);
@@ -488,8 +499,12 @@ Result<Unit> UpdatePlainArchive(HMODULE Module, ArchiveUpdate Request, Operation
         }
     }
 
-    std::set<QString> ZipGroups; for (const auto& Item : Items) if (Format == "zip" && Item.old_ == UINT32_MAX) ZipGroups.insert(Item.zipEncryption_);
-    if (ZipGroups.size() == 1) Encryption = *ZipGroups.begin();
+    std::set<std::pair<QString, QString>> ZipGroups;
+    for (auto& Item : Items) if (Format == "zip" && Item.old_ == UINT32_MAX) {
+        if (Item.zipMethod_.isEmpty()) Item.zipMethod_ = Zipx && Method.isEmpty() ? QString("XZ") : Method;
+        ZipGroups.emplace(Item.zipEncryption_, Item.zipMethod_);
+    }
+    if (ZipGroups.size() == 1) { Encryption = ZipGroups.begin()->first; Method = ZipGroups.begin()->second; }
     const bool WriteEncrypted = Format == "zip" && !ZipGroups.empty() ? !Encryption.isEmpty() : Request.encrypt_;
     Com<IOutArchive> Writer;
     if (Original) {
@@ -515,11 +530,11 @@ Result<Unit> UpdatePlainArchive(HMODULE Module, ArchiveUpdate Request, Operation
         if (!Codecs.empty()) for (size_t I = 0; I < Codecs.size(); ++I) Set(std::to_wstring(I).c_str(), Codecs[I].option_);
         else Set(L"0", !Original && Request.creation_ && Request.creation_->level_ == 0 ? "Copy" : "LZMA2");
         if (Request.encrypt_) Set(L"he", EncryptHeaders || !Original ? "on" : "off");
-    } else { Set(L"cu", "on"); if (!Method.isEmpty()) Set(L"m", Method); if (WriteEncrypted) Set(L"em", Encryption.isEmpty() ? "AES256" : Encryption); }
+    } else { Set(L"cu", "on"); if (Zipx && Method.isEmpty()) Method = "XZ"; if (!Method.isEmpty()) Set(L"m", Method); if (WriteEncrypted) Set(L"em", Encryption.isEmpty() ? "AES256" : Encryption); }
     if (Request.creation_ && Request.creation_->advanced_) {
         const auto& Advanced = *Request.creation_->advanced_;
-        const auto Codec = EffectiveSevenZipMethod(Format.toStdString(), Advanced);
-        const wchar_t* Names[]{L"", L"Copy", L"LZMA", L"LZMA2", L"PPMd", L"BZip2", L"Deflate", L"Deflate64"};
+        const auto Codec = EffectiveSevenZipMethod(Zipx ? "zipx" : Format.toStdString(), Advanced);
+        const wchar_t* Names[]{L"", L"Copy", L"LZMA", L"LZMA2", L"PPMd", L"BZip2", L"Deflate", L"Deflate64", L"XZ", L"ZipZstd", L"XZ"};
         // Replace the default method properties, preserving the update path above.
         const auto Replace = [&](const wchar_t* Key, QString Value) {
             const auto Found = std::find(Keys.begin(), Keys.end(), Key);
@@ -527,6 +542,8 @@ Result<Unit> UpdatePlainArchive(HMODULE Module, ArchiveUpdate Request, Operation
         };
         const bool Seven = Format == "7z";
         Replace(Seven ? L"0" : L"m", QString::fromWCharArray(Names[int(Codec)]));
+        if (Zipx && Codec != SevenZipMethod::PerFile)
+            for (auto& Item : Items) Item.zipMethod_ = QString::fromWCharArray(Names[int(Codec)]);
         if (Advanced.dictionaryBytes_ && Codec != SevenZipMethod::Deflate && Codec != SevenZipMethod::Deflate64) {
             const auto Key = Codec == SevenZipMethod::Ppmd ? (Seven ? L"0mem" : L"mem") : (Seven ? L"0d" : L"d");
             Set(Key, QString::number(*Advanced.dictionaryBytes_) + 'b');
@@ -558,8 +575,12 @@ Result<Unit> UpdatePlainArchive(HMODULE Module, ArchiveUpdate Request, Operation
     }
     QFile Prepared(Staging ? Staging->FilePath("archive." + Format) : Target);
     Mark("prepare");
-    if (Format == "zip" && ZipGroups.size() > 1) {
-        auto Written = WriteZipGroups(Module, Writer.value_, Original.get(), Items, Prepared.fileName(), Method, Request.creation_.value_or(ArchiveCreationOptions{}).level_, Request.maxOutputBytes_, Shared);
+    if (Zipx && !Original && Request.creation_ && Request.creation_->advanced_
+        && EffectiveSevenZipMethod("zipx", *Request.creation_->advanced_) == SevenZipMethod::PerFile) {
+        auto Written = WriteAdaptiveZipx(Writer.value_, Items, Prepared.fileName(), *Request.creation_->advanced_, Request.maxOutputBytes_, Shared);
+        if (!Written.HasValue()) return Written;
+    } else if (Format == "zip" && ZipGroups.size() > 1) {
+        auto Written = WriteZipGroups(Module, Writer.value_, Original.get(), Items, Prepared.fileName(), Request.creation_.value_or(ArchiveCreationOptions{}).level_, Request.maxOutputBytes_, Shared);
         if (!Written.HasValue()) return Written;
     } else {
         if (!Prepared.open(QIODevice::ReadWrite | QIODevice::NewOnly)) return Failure("7zip-prepared-open");
@@ -584,6 +605,10 @@ Result<Unit> UpdatePlainArchive(HMODULE Module, ArchiveUpdate Request, Operation
         auto Fresh = Open(Module, Prepared.fileName().toStdString(), VerifyContext, 0, Format); if (!Fresh.HasValue()) return Fresh.Failure();
         auto Restored = zipMetadata::Restore(*Original, *Fresh.Value(), Prepared.fileName(), Expected, Request.maxOutputBytes_, Context);
         if (!Restored.HasValue()) return Restored;
+    }
+    if (Zipx) {
+        auto Layout = zipx::VerifyPayloads(Original.get(), Prepared.fileName(), Expected, Context);
+        if (!Layout.HasValue()) return Layout;
     }
     auto Checked = Open(Module, Prepared.fileName().toStdString(), VerifyContext, 0, Format); if (!Checked.HasValue()) return Checked.Failure(); auto& Verified = *Checked.Value();
     if (Verified.count_ != Items.size() || Verified.format_ != Format) return Failure("7zip-output-entry-count");

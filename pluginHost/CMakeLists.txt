@@ -50,7 +50,7 @@ qt_add_library(hc_wcx_backend STATIC
     ../commonLibs/plugins/archiveBackend.hpp
 )
 target_include_directories(hc_wcx_backend PUBLIC ${PROJECT_SOURCE_DIR})
-target_link_libraries(hc_wcx_backend PRIVATE Qt6::Core)
+target_link_libraries(hc_wcx_backend PRIVATE Qt6::Core hc_sevenzip_backend)
 target_compile_options(hc_wcx_backend PRIVATE $<$<COMPILE_LANG_AND_ID:CXX,MSVC>:/utf-8>)
 target_sources(hc-plugin-host-x64 PRIVATE wcxHostService.cpp wcxHostService.hpp)
 target_sources(hc-plugin-host-x64 PRIVATE nativeViewerHostService.cpp nativeViewerHostService.hpp wlxWindowMessage.hpp wlxViewerBackend.cpp wlxViewerBackend.hpp)

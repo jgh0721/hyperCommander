@@ -125,7 +125,7 @@ Result<Unit> VerifyDopus(std::shared_ptr<PluginProcess> Process, const QString& 
 bool ValidCreationPassword(QStringView Text, std::string_view Format)
 {
     if (Text.isEmpty() || Text.size() > 4096 || Text.contains(QChar::Null) || !Text.isValidUtf16()) return false;
-    return Format == "7z" || (Format == "zip" && Text.size() <= 99
+    return Format == "7z" || ((Format == "zip" || Format == "zipx") && Text.size() <= 99
         && std::ranges::all_of(Text, [](QChar C) { return C.unicode() >= 32 && C.unicode() <= 126; }));
 }
 
@@ -227,7 +227,8 @@ std::vector<CreatorRuntime> CreatorCatalog(settings::Repository& Settings)
     std::vector<CreatorRuntime> Out;
     CreatorRuntime Seven; Seven.options_ = BuiltinSevenZipOptions(); Seven.descriptor_ = {"builtin.7zip", "7-Zip", ArchiveCreatorKind::BuiltinSevenZip,
         {Seven.options_.approval_.reviewed_.sha256_, Seven.options_.approval_.reviewed_}, ArchiveConfigurationKind::BuiltinDialog,
-        {{"7z", "7z", ArchiveSettingsKind::SevenZip, ArchiveCreationEvidence::BuiltinAdapter, 1}, {"zip", "zip", ArchiveSettingsKind::SevenZip, ArchiveCreationEvidence::BuiltinAdapter, 1}}}; Out.push_back(Seven);
+        {{"7z", "7z", ArchiveSettingsKind::SevenZip, ArchiveCreationEvidence::BuiltinAdapter, 1}, {"zip", "zip", ArchiveSettingsKind::SevenZip, ArchiveCreationEvidence::BuiltinAdapter, 1},
+         {"zipx", "zipx", ArchiveSettingsKind::SevenZip, ArchiveCreationEvidence::BuiltinAdapter, 1}}}; Out.push_back(Seven);
     CreatorRuntime Iso; Iso.options_ = BuiltinIsoOptions(); Iso.descriptor_ = {"builtin.iso", "ISO", ArchiveCreatorKind::BuiltinIso,
         {IsoHash(Iso.options_.approval_.reviewed_), {}}, ArchiveConfigurationKind::BuiltinDialog,
         {{"iso", "iso", ArchiveSettingsKind::Iso, ArchiveCreationEvidence::BuiltinAdapter, 1}}}; Out.push_back(Iso);

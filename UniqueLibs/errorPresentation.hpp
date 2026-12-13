@@ -177,6 +177,12 @@ namespace hc::ui
             Set(ErrorKind::InUse, QObject::tr("다른 작업이 기록 또는 설정을 사용하고 있습니다."), QObject::tr("진행 중인 작업이 끝난 뒤 다시 시도하세요."));
         else if (Code == "job-journal-remove" || Code == "job-outcomes-remove" || Code == "job-writes-remove")
             Set(ErrorKind::Unavailable, QObject::tr("작업 이력 파일을 삭제하지 못했습니다."), QObject::tr("이력 폴더의 접근 권한과 파일 사용 상태를 확인하세요."));
+        else if (Code == "zipx-volume-collision" || Code == "zipx-volume-changed" || Code == "zipx-volume-busy")
+            Set(ErrorKind::InUse, QObject::tr("ZIPX 분할 파일이 이미 있거나 다른 작업에서 변경되었습니다."), QObject::tr("모든 조각을 확인하고 다른 이름으로 다시 시도하세요."));
+        else if (Code == "zipx-recovery-required")
+            Set(ErrorKind::Unavailable, QObject::tr("분할 ZIPX 교체를 복구할 수 없습니다."), QObject::tr("대상 폴더의 압축 파일과 .hc-zipx 복구 파일을 보존하세요."));
+        else if (Code == "zipx-encrypted-directory-unsupported")
+            Set(ErrorKind::Unsupported, QObject::tr("파일 목록이 암호화된 ZIPX는 지원하지 않습니다."));
         else if (Code == "archive-create-invalid-protection" || Code == "archive-create-security-verification")
             Set(ErrorKind::Unavailable, QObject::tr("플러그인의 압축 형식 또는 암호화 결과를 검증할 수 없습니다."), QObject::tr("생성 지원을 다시 확인하거나 내장 7-Zip을 선택하세요."));
         else if (Code == "archive-create-invalid-password")

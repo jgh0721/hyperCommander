@@ -13,8 +13,8 @@ using namespace storage;
 namespace {
 QString Key(const CreatorRuntime& C, const std::string& Format) { return QString::fromStdString(C.descriptor_.id_ + '/' + Format); }
 QString Bytes(uint64_t Value) { return QLocale().formattedDataSize(qint64(Value), 1, QLocale::DataSizeTraditionalFormat); }
-const char* MethodNames[]{QT_TRANSLATE_NOOP("QObject", "자동"), "Copy", "LZMA", "LZMA2", "PPMd", "BZip2", "Deflate", "Deflate64"};
-QString MethodName(SevenZipMethod Method) { return QObject::tr(MethodNames[std::clamp(int(Method), 0, 7)]); }
+const char* MethodNames[]{QT_TRANSLATE_NOOP("QObject", "자동"), "Copy", "LZMA", "LZMA2", "PPMd", "BZip2", "Deflate", "Deflate64", "XZ", "Zstandard", QT_TRANSLATE_NOOP("QObject", "파일별 자동")};
+QString MethodName(SevenZipMethod Method) { return QObject::tr(MethodNames[std::clamp(int(Method), 0, int(SevenZipMethod::PerFile))]); }
 QJsonObject Overlay(QJsonObject Base, const QJsonObject& Next) { for (auto It = Next.begin(); It != Next.end(); ++It) Base[It.key()] = It.value(); return Base; }
 }
 QJsonObject CreationPreferences(settings::Repository& Settings)
@@ -59,7 +59,9 @@ Result<ArchiveCreateSettings> ReadCreatorSettings(const QJsonObject& Preferences
     const auto Stored = Preferences["creators"].toObject()[Key(Creator, Format)].toObject();
     if (Stored.isEmpty()) {
         if (Kind == ArchiveCreatorKind::BuiltinIso) return ArchiveCreateSettings(hc::defaults::IsoCreation<IsoCreateSettings>());
-        auto S = hc::defaults::SevenZipCreation<SevenZipCreateSettings>(Format == "zip"); return ArchiveCreateSettings(S);
+        auto S = hc::defaults::SevenZipCreation<SevenZipCreateSettings>(Format != "7z");
+        if (Format == "zipx") { S.method_ = SevenZipMethod::PerFile; S.encryptHeaders_ = false; }
+        return ArchiveCreateSettings(S);
     }
     if (Kind == ArchiveCreatorKind::BuiltinSevenZip) {
         const auto Value = Stored["value"].toObject(); QJsonObject Known;
@@ -98,6 +100,10 @@ QString CreationSettingsSummary(const ArchiveCreateSettings& Settings, const std
     if (const auto* S = std::get_if<SevenZipCreateSettings>(&Settings)) {
         auto Text = QObject::tr("%1 · 수준 %2 · 사전 %3 · 스레드 %4").arg(MethodName(EffectiveSevenZipMethod(Format, *S))).arg(S->level_)
             .arg(S->dictionaryBytes_ ? Bytes(*S->dictionaryBytes_) : QObject::tr("자동"), S->threads_ ? QString::number(*S->threads_) : QObject::tr("자동"));
+        if (EffectiveSevenZipMethod(Format, *S) == SevenZipMethod::PerFile) {
+            const auto Policy = S->level_ < 4 ? QObject::tr("속도 우선") : S->level_ > 6 ? QObject::tr("용량 우선") : QObject::tr("균형");
+            Text = QObject::tr("파일별 자동 · %1 · 스레드 %2").arg(Policy, S->threads_ ? QString::number(*S->threads_) : QObject::tr("자동"));
+        }
         if (S->encrypt_) Text += Format == "7z" && S->encryptHeaders_ ? QObject::tr(" · AES-256 및 파일 이름 암호화") : QObject::tr(" · AES-256"); return Text;
     }
     if (const auto* S = std::get_if<IsoCreateSettings>(&Settings)) return QObject::tr("%1 · 중복 내용 공유 %2 · 최대 %3\n%4")
@@ -149,7 +155,10 @@ bool EditBuiltinCreationSettings(QWidget* Parent, const std::string& Format, Arc
     ArchiveCreateSettings Draft = Settings;
     if (auto* S = std::get_if<SevenZipCreateSettings>(&Draft)) {
         auto* Level = new QComboBox(Content); Level->setObjectName("hc.archive.settings.level"); for (unsigned Value : {0u, 1u, 3u, 5u, 7u, 9u}) Level->addItem(QString::number(Value), Value); Level->setCurrentIndex(Level->findData(S->level_)); Form->addRow(QObject::tr("압축 수준(&L)"), Level);
-        auto* Method = new QComboBox(Content); Method->setObjectName("hc.archive.settings.method"); for (int I = 0; I < 8; ++I) if (Format == "7z" || I != int(SevenZipMethod::Lzma2)) Method->addItem(MethodName(SevenZipMethod(I)), I); Method->setCurrentIndex(Method->findData(int(S->method_))); Form->addRow(QObject::tr("알고리즘(&M)"), Method);
+        auto* Method = new QComboBox(Content); Method->setObjectName("hc.archive.settings.method"); for (int I = Format == "zipx" ? 1 : 0; I <= int(Format == "zipx" ? SevenZipMethod::PerFile : SevenZipMethod::Deflate64); ++I)
+            if (Format == "7z" || I != int(SevenZipMethod::Lzma2)) Method->addItem(MethodName(SevenZipMethod(I)), I);
+        if (Format == "zipx" && S->method_ == SevenZipMethod::Automatic) S->method_ = SevenZipMethod::PerFile;
+         Method->setCurrentIndex(Method->findData(int(S->method_))); Form->addRow(QObject::tr("알고리즘(&M)"), Method);
         auto* Dictionary = new QComboBox(Content); Dictionary->setObjectName("hc.archive.settings.dictionary"); auto* DictionaryLabel = new QLabel(Content); Form->addRow(DictionaryLabel, Dictionary); DictionaryLabel->setBuddy(Dictionary);
         auto* Word = new QSpinBox(Content); Word->setObjectName("hc.archive.settings.word"); Word->setSpecialValueText(QObject::tr("자동")); auto* WordLabel = new QLabel(Content); Form->addRow(WordLabel, Word); WordLabel->setBuddy(Word);
         auto* Threads = new QSpinBox(Content); Threads->setObjectName("hc.archive.settings.threads"); Threads->setSpecialValueText(QObject::tr("자동")); Form->addRow(QObject::tr("멀티 스레드(&T)"), Threads);
@@ -161,18 +170,38 @@ bool EditBuiltinCreationSettings(QWidget* Parent, const std::string& Format, Arc
         Verify->setToolTip(QObject::tr("원본 삭제, 기존 파일 교체, 암호화 시에는 항상 대조합니다."));
         Form->addRow(Verify);
         const auto Refresh = [=] {
+            if (Format == "zipx") {
+                const bool Auto = Method->currentData().toInt() == int(SevenZipMethod::PerFile);
+                if (Auto != (Level->count() == 3)) {
+                    const QSignalBlocker Guard(Level);
+                    const auto Old = Level->currentData().toUInt();
+                    Level->clear();
+                    if (Auto) {
+                        Level->addItem(QObject::tr("속도 우선"), 1);
+                        Level->addItem(QObject::tr("균형"), 5);
+                        Level->addItem(QObject::tr("용량 우선"), 9);
+                    } else for (unsigned Value : {0u, 1u, 3u, 5u, 7u, 9u}) Level->addItem(QString::number(Value), Value);
+                    Level->setCurrentIndex(Level->findData(Auto ? (Old < 4 ? 1u : Old > 6 ? 9u : 5u) : Old));
+                }
+                Form->setRowVisible(Solid, false);
+                Form->setRowVisible(Block, false);
+            }
             SevenZipCreateSettings Current; Current.level_ = Level->currentData().toUInt(); Current.method_ = SevenZipMethod(Method->currentData().toInt()); const auto Codec = EffectiveSevenZipMethod(Format, Current);
             Dictionary->clear(); Dictionary->addItem(QObject::tr("자동"), QVariant::fromValue<qulonglong>(0));
             DictionaryLabel->setText(Codec == SevenZipMethod::Ppmd ? QObject::tr("메모리 크기(&D)") : Codec == SevenZipMethod::Bzip2 ? QObject::tr("블록 크기(&D)") : QObject::tr("사전 크기(&D)"));
             const auto Add = [Dictionary](uint64_t Size) { Dictionary->addItem(Bytes(Size), QVariant::fromValue<qulonglong>(Size)); };
             if (Codec == SevenZipMethod::Lzma || Codec == SevenZipMethod::Lzma2) { for (unsigned Shift = 16; Shift <= 31; ++Shift) Add(1ull << Shift); Add(15ull << 28); }
-            else if (Codec == SevenZipMethod::Ppmd) { for (unsigned Shift = 20; Shift <= (Format == "zip" ? 28u : 31u); ++Shift) Add(1ull << Shift); if (Format == "7z") Add((1ull << 32) - 1024); }
+            else if (Codec == SevenZipMethod::Ppmd) { for (unsigned Shift = 20; Shift <= (Format != "7z" ? 28u : 31u); ++Shift) Add(1ull << Shift); if (Format == "7z") Add((1ull << 32) - 1024); }
             else if (Codec == SevenZipMethod::Bzip2) for (unsigned I = 1; I <= 9; ++I) Add(I * 100 * 1024);
             else if (Codec == SevenZipMethod::Deflate || Codec == SevenZipMethod::Deflate64) { Dictionary->clear(); Add(Codec == SevenZipMethod::Deflate ? 32768 : 65536); }
-            Dictionary->setEnabled(Codec != SevenZipMethod::Copy && Codec != SevenZipMethod::Deflate && Codec != SevenZipMethod::Deflate64);
+            Dictionary->setEnabled(Dictionary->count() > 1 && Codec != SevenZipMethod::Copy && Codec != SevenZipMethod::Deflate && Codec != SevenZipMethod::Deflate64);
             WordLabel->setText(Codec == SevenZipMethod::Ppmd ? QObject::tr("모델 차수(&W)") : QObject::tr("워드 크기(&W)"));
-            const auto MaxWord = Codec == SevenZipMethod::Ppmd ? (Format == "zip" ? 16 : 32) : Codec == SevenZipMethod::Deflate ? 258 : Codec == SevenZipMethod::Deflate64 ? 257 : Codec == SevenZipMethod::Lzma || Codec == SevenZipMethod::Lzma2 ? 273 : 0;
+            const auto MaxWord = Codec == SevenZipMethod::Ppmd ? (Format != "7z" ? 16 : 32) : Codec == SevenZipMethod::Deflate ? 258 : Codec == SevenZipMethod::Deflate64 ? 257 : Codec == SevenZipMethod::Lzma || Codec == SevenZipMethod::Lzma2 ? 273 : 0;
             Word->setRange(0, MaxWord); Word->setValue(0); Word->setEnabled(MaxWord > 0); Threads->setRange(0, int(SevenZipThreadLimit(Format, Codec))); Threads->setValue(0);
+            if (Format == "zipx") {
+                Form->setRowVisible(Dictionary, Dictionary->isEnabled());
+                Form->setRowVisible(Word, MaxWord > 0);
+            }
             Method->setEnabled(Current.level_ != 0); Block->setEnabled(Format == "7z" && Solid->currentIndex() == 2);
         };
         Refresh(); if (S->dictionaryBytes_) { auto At = Dictionary->findData(QVariant::fromValue<qulonglong>(*S->dictionaryBytes_)); if (At < 0) { Dictionary->addItem(Bytes(*S->dictionaryBytes_), QVariant::fromValue<qulonglong>(*S->dictionaryBytes_)); At = Dictionary->count() - 1; } Dictionary->setCurrentIndex(At); }
