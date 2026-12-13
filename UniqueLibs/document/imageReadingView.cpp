@@ -1792,6 +1792,10 @@ QMenu *ImageReadingView::CreateContextMenu(QWidget *Parent, std::optional<QPoint
     const auto Later = [this](std::function<void()> Run) -> std::function<void()>
     { return [this, Run = std::move(Run)] { QTimer::singleShot(0, this, Run); }; };
 
+    if (!Strip) {
+        Add(Menu, "open", tr("열기…"), Key("file.openWorkspace"), Later([this] { emit WorkspaceCommandRequested("file.openWorkspace"); }));
+        Menu->addSeparator();
+    }
     Add(Menu, "next", Strip ? tr("다음 화면") : tr("다음 쪽"), Key("image.next"), [this] { Move(1); });
     Add(Menu, "previous", Strip ? tr("이전 화면") : tr("이전 쪽"), Key(Strip ? "image.previousSpace" : "image.previous"),
         [this] { Move(-1); });

@@ -4,6 +4,7 @@
 #include <QBuffer>
 #include <QComboBox>
 #include <QDialogButtonBox>
+#include <QFileDialog>
 #include <QDoubleSpinBox>
 #include <QPushButton>
 #include <QSpinBox>
@@ -4598,6 +4599,27 @@ private slots:
         auto* Pin=W.findChild<QAction*>("fullscreenPinTop");QVERIFY(Pin);Pin->setChecked(true);W.setFocus();
         F.Leave();QCursor::setPos(Cursor);QVERIFY(!F.Active());QVERIFY(W.cursor().shape()!=Qt::BlankCursor);
     }
+    void comicFileCommands()
+    {
+        QTemporaryDir Root; Fixture(Root.filePath("book"), 4);
+        DocumentWorkspaceWidget W(Root.filePath("recovery"));
+        W.resize(1000, 700); W.show(); W.activateWindow();
+        QVERIFY(QTest::qWaitForWindowActive(&W));
+        W.Handle({{"action", "open"}, {"path", Root.filePath("book")}});
+        QTRY_VERIFY_WITH_TIMEOUT(Document(W)["lifecycle"] == "ready", 20000);
+        auto *Reader = W.findChild<ImageReadingView *>(); QVERIFY(Reader);
+        Reader->SetMode(ImageReadingView::Comic);
+        Reader->setFocus();
+        QTest::keyClick(Reader, Qt::Key_N, Qt::ControlModifier);
+        QTRY_VERIFY(W.findChild<QDialog *>("newDocumentChooser"));
+        W.findChild<QDialog *>("newDocumentChooser")->reject();
+
+        std::unique_ptr<QMenu> Menu(Reader->CreateContextMenu());
+        QCOMPARE(Menu->actions().first()->objectName(), QStringLiteral("readingContext.open"));
+        Menu->actions().first()->trigger();
+        QTRY_VERIFY(W.findChild<QFileDialog *>());
+        W.findChild<QFileDialog *>()->reject();
+    }
     void readingContextMenu_data()
     {
         QTest::addColumn<bool>("Webtoon");
@@ -4631,7 +4653,7 @@ private slots:
             ? QStringList{QStringLiteral("다음 화면"), QStringLiteral("이전 화면"), "|", QStringLiteral("이미지로 이동…"), "|",
                           QStringLiteral("맞춤"), QStringLiteral("이미지 간격"), "|", QStringLiteral("책갈피 저장"), QStringLiteral("책갈피로 이동…"), "|",
                           QStringLiteral("이 이미지 다시 읽기"), QStringLiteral("화질 보정"), QStringLiteral("워터마크 보정"), QStringLiteral("전체 화면")}
-            : QStringList{QStringLiteral("다음 쪽"), QStringLiteral("이전 쪽"), "|", QStringLiteral("쪽으로 이동…"), QStringLiteral("페이지 목록…"), "|",
+            : QStringList{QStringLiteral("열기…"), "|", QStringLiteral("다음 쪽"), QStringLiteral("이전 쪽"), "|", QStringLiteral("쪽으로 이동…"), QStringLiteral("페이지 목록…"), "|",
                           QStringLiteral("두 쪽 보기"), View.State()["rtl"].toBool() ? QStringLiteral("왼쪽←오른쪽") : QStringLiteral("왼쪽→오른쪽"), QStringLiteral("맞춤"), "|",
                           QStringLiteral("책갈피 저장"), QStringLiteral("책갈피로 이동…"), "|",
                           QStringLiteral("이 쪽 다시 읽기"), QStringLiteral("화질 보정"), QStringLiteral("워터마크 보정"), QStringLiteral("전체 화면")}; };

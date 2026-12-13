@@ -101,6 +101,7 @@ class ImageReadingView final : public QAbstractScrollArea
     void VolumeChanged(const QString &Path);
     void FramePresented(int Page);
     // Requests the host owns: the page/image picker (Ctrl+G) and toggling full screen (F11).
+    void WorkspaceCommandRequested(const QString &Id);
     void GoToRequested();
     void FullscreenRequested();
 

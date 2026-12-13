@@ -768,7 +768,7 @@ namespace hc::document
         const quint32 Saving = All & ~Reading;
         // 파일
         fileMenu_ = menu_->addMenu(tr("파일(&F)")); fileMenu_->setObjectName("documentFileMenu");
-        if (!hosted_) fileMenu_->addAction(scoped(A("newDocument"), Of({K::None, K::Text, K::MarkdownPreview, K::RstPreview, K::MarkdownEdit, K::RstEdit, K::EpubRead, K::EpubEdit, K::Sqlite})));
+        if (!hosted_) fileMenu_->addAction(scoped(A("newDocument"), Of({K::None, K::Comic, K::Text, K::MarkdownPreview, K::RstPreview, K::MarkdownEdit, K::RstEdit, K::EpubRead, K::EpubEdit, K::Sqlite})));
         fileMenu_->addAction(A("openDocument"));
         fileMenu_->addAction(A("workspace.openFolder"));
         fileMenu_->addAction(scoped(A("reloadDocument"), Documents));

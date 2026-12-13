@@ -363,6 +363,7 @@ namespace hc::document
             const auto OriginalActions=toolbar_->actions();
             reading_=new ImageReadingView(this);reading_->hide();layout()->addWidget(reading_);
             // Reading context menu (plan 8.5): 쪽으로 이동… opens the page picker (a dialog in full screen), 전체 화면 toggles it.
+            connect(reading_,&ImageReadingView::WorkspaceCommandRequested,this,&DocumentViewPane::WorkspaceCommandRequested);
             connect(reading_,&ImageReadingView::GoToRequested,this,[this]{emit StatusPickerRequested("page");});
             connect(reading_,&ImageReadingView::FullscreenRequested,this,&DocumentViewPane::FullscreenRequested);
             animation_=new ImageFramePlayer(this);connect(animation_,&ImageFramePlayer::Frame,image_,&QImageView::DisplayAnimationFrame);
