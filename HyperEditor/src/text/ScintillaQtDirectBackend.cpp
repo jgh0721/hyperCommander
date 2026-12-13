@@ -9,6 +9,10 @@
 #include "commonLibs/document/lexerKeywords.hpp"
 
 #include <QAbstractScrollArea>
+#include <QLabel>
+#include <QInputMethodEvent>
+#include <windows.h>
+#include <imm.h>
 #include <QByteArray>
 #include <QEvent>
 #include <QFile>
@@ -46,10 +50,51 @@ public:
 
 	explicit CurrentLineEditBase(QWidget* Parent) : ScintillaEditBase(Parent)
     {
+        badge_ = new QLabel(this);
+        badge_->setObjectName("caretLanguageTag");
+        badge_->setAttribute(Qt::WA_TransparentForMouseEvents);
+        badge_->setAlignment(Qt::AlignCenter);
+        badge_->hide();
+        // A Korean IME can switch between Latin and Hangul without a keyboard layout change.
+        languageTimer_.setInterval(150);
+        connect(&languageTimer_, &QTimer::timeout, this, [this] { refreshLanguage(); });
+        connect(this, &ScintillaEditBase::focusChanged, this, [this](bool Focused) {
+            if (!Focused) { languageTimer_.stop(); badge_->hide(); }
+            else QTimer::singleShot(0, this, [this] { refreshLanguage(); });
+        });
+        connect(this, &ScintillaEditBase::updateUi, this, [this] {
+            if (!badge_->isHidden()) positionBadge();
+        }, Qt::QueuedConnection);
         connect(this, &ScintillaEditBase::modified, this, [this](Scintilla::ModificationFlags Flags, Scintilla::Position Position) {
             if (static_cast<int>(Flags) & (SC_MOD_INSERTTEXT | SC_MOD_DELETETEXT))
                 for (auto& Entry : counts_) if (Entry.end_ + 4 >= Position) Entry = {};
         });
+    }
+
+    using Caret = ScintillaEditorSettings::CaretOptions;
+    void SetCaretOptions(const Caret& Options)
+    {
+        caret_ = Options;
+        setProperty("hc.insertShape", Options.insert_.shape_);
+        setProperty("hc.overwriteShape", Options.overwrite_.shape_);
+        setProperty("hc.insertThickness", Options.insert_.Thickness());
+        setProperty("hc.overwriteThickness", Options.overwrite_.Thickness());
+        setProperty("hc.hangul", Options.hidden_ ? int(Caret::Normal) : Options.hangul_);
+        const int Style = (Options.insert_.shape_ == Caret::Block ? CARETSTYLE_BLOCK : CARETSTYLE_LINE)
+            | (Options.overwrite_.shape_ == Caret::Block ? CARETSTYLE_OVERSTRIKE_BLOCK : 0)
+            | (Options.after_ ? CARETSTYLE_BLOCK_AFTER : 0);
+        send(SCI_SETCARETSTYLE, Options.hidden_ ? CARETSTYLE_INVISIBLE : Style);
+        send(SCI_SETCARETWIDTH, Options.insert_.line_);
+        send(SCI_INDICSETSTYLE, INDIC_IME_MAX, INDIC_PLAIN);
+        send(SCI_INDICSETSTROKEWIDTH, INDIC_IME_MAX, 200);
+        refreshLanguage();
+        viewport()->update();
+    }
+    void SetCaretTheme(QColor Foreground, QColor Background)
+    {
+        themeCaret_ = Foreground;
+        dark_ = Background.lightness() < 128;
+        refreshLanguage();
     }
 
     sptr_t send(unsigned int Message, uptr_t W = 0, sptr_t L = 0) const override
@@ -78,6 +123,12 @@ public:
 	void SetViewportReserve(int Left, int Right) { setViewportMargins(qMax(0, Left), 0, qMax(0, Right), 0); }
 
 protected:
+    void inputMethodEvent(QInputMethodEvent* Event) override
+    {
+        ScintillaEditBase::inputMethodEvent(Event);
+        refreshLanguage();
+    }
+
     QVariant inputMethodQuery(Qt::InputMethodQuery Query) const override
     {
         if ((Query != Qt::ImSurroundingText && Query != Qt::ImCursorPosition &&
@@ -116,6 +167,69 @@ protected:
 	}
 
 private:
+    enum class Input { Unknown, Latin, Hangul };
+    static Input currentInput()
+    {
+        const auto Layout = PRIMARYLANGID(LOWORD(reinterpret_cast<quintptr>(GetKeyboardLayout(0))));
+        if (Layout == LANG_ENGLISH) return Input::Latin;
+        if (Layout != LANG_KOREAN) return Input::Unknown;
+        const auto Window = GetFocus();
+        if (!Window) return Input::Unknown;
+        const auto Context = ImmGetContext(Window);
+        if (!Context) return Input::Unknown;
+        DWORD Conversion = 0, Sentence = 0;
+        const bool Known = ImmGetConversionStatus(Context, &Conversion, &Sentence);
+        ImmReleaseContext(Window, Context);
+        if (!Known) return Input::Unknown;
+        return (Conversion & IME_CMODE_NATIVE) ? Input::Hangul : Input::Latin;
+    }
+
+    void refreshLanguage()
+    {
+        const bool Active = hasFocus() && !caret_.hidden_ && caret_.language_ != Caret::Off;
+        if (Active && !languageTimer_.isActive()) languageTimer_.start();
+        if (!Active) languageTimer_.stop();
+        const auto Mode = !Active ? Input::Unknown : property("hc.composing").toBool() ? Input::Hangul : currentInput();
+        const bool Korean = Mode == Input::Hangul;
+        QColor Ink = themeCaret_;
+        if (Mode != Input::Unknown && caret_.language_ != Caret::Tag)
+            Ink = QColor::fromRgb(Korean ? (dark_ ? 0xffb581 : 0xb64512) : (dark_ ? 0x82d6ff : 0x0965c6));
+        if (ink_ != Ink) {
+            ink_ = Ink;
+            const auto Value = Ink.red() | (Ink.green() << 8) | (Ink.blue() << 16);
+            send(SCI_SETCARETFORE, Value);
+            send(SCI_SETADDITIONALCARETFORE, Value);
+            send(SCI_INDICSETFORE, INDIC_IME_MAX, Value);
+            badge_->setStyleSheet(QStringLiteral("background:%1;color:%2;border:0;border-radius:3px;padding:0;")
+                .arg(Ink.name(), Ink.lightness() > 145 ? "#101820" : "#ffffff"));
+        }
+        if (Mode == Input::Unknown || caret_.language_ == Caret::Color) { badge_->hide(); return; }
+        badge_->setText(Korean ? QStringLiteral("가") : QStringLiteral("A"));
+        positionBadge();
+    }
+
+    void positionBadge()
+    {
+        const auto Pos = send(SCI_GETCURRENTPOS);
+        const int X = int(send(SCI_POINTXFROMPOSITION, 0, Pos));
+        const int Y = int(send(SCI_POINTYFROMPOSITION, 0, Pos));
+        const int H = int(send(SCI_TEXTHEIGHT, send(SCI_LINEFROMPOSITION, Pos)));
+        const int Size = badge_->fontMetrics().height() + 2;
+        const auto Area = viewport()->geometry();
+        if (X < 0 || X >= Area.width() || Y + H <= 0 || Y >= Area.height() || Area.width() < Size) {
+            badge_->hide();
+            return;
+        }
+        const int Top = Y >= Size ? Y - Size : Y + H;
+        badge_->setGeometry(Area.left() + qMin(X, Area.width() - Size), Area.top() + Top, Size, Size);
+        badge_->setVisible(Top + Size <= Area.height());
+    }
+
+    Caret caret_;
+    QTimer languageTimer_;
+    QLabel* badge_ = nullptr;
+    QColor themeCaret_ = Qt::black, ink_;
+    bool dark_ = false;
     struct PrefixCount { sptr_t start_ = 0, end_ = 0, units_ = 0; };
     mutable std::array<PrefixCount, 4> counts_{};
     mutable size_t nextCount_ = 0;
@@ -392,6 +506,7 @@ void ScintillaQtDirectBackend::applySettings(const ScintillaEditorSettings& sett
 	if (!m_editor)
 		return;
 
+    static_cast<CurrentLineEditBase*>(m_editor.data())->SetCaretOptions(settings.caret_);
 	m_editor->send(sciMessage(SCI_SETCODEPAGE), settings.useUtf8 ? Scintilla::CpUtf8 : 0);
 	m_editor->send(sciMessage(SCI_SETMARGINTYPEN), 0, static_cast<sptr_t>(Scintilla::MarginType::Number));
 	m_editor->send(sciMessage(SCI_SETINDENTATIONGUIDES),
@@ -1480,8 +1595,7 @@ void ScintillaQtDirectBackend::applyThemeColors(bool dark)
 	m_editor->send(sciMessage(SCI_STYLESETFORE), STYLE_LINENUMBER, colourToSci(marginFg));
 	m_editor->send(sciMessage(SCI_STYLESETBACK), STYLE_LINENUMBER, colourToSci(marginBg));
 
-	m_editor->send(sciMessage(SCI_SETCARETFORE), colourToSci(caret));
-	m_editor->send(sciMessage(SCI_SETADDITIONALCARETFORE), colourToSci(caret));
+    static_cast<CurrentLineEditBase*>(m_editor.data())->SetCaretTheme(caret, bg);
 	currentLineColors_ = {theme.color(QStringLiteral("text.currentLineFrame")),
 		theme.color(QStringLiteral("text.currentLineGutter")),
 		theme.color(QStringLiteral("text.currentLineNumber")),

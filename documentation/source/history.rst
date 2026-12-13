@@ -11,6 +11,8 @@ HyperCommander 변경 이력
 
 * HyperViewer·HyperEditor에서 파일·폴더 열기를 활성 탭의 파일이 있는 폴더에서 시작함. HyperViewer에서 선택한 폴더는 HyperEditor로 열림.
 
+* HyperViewer·HyperEditor의 텍스트 편집기에 삽입·덮어쓰기 캐럿 모양과 두께, 한글 조합 표시 및 한영 표시 설정을 추가함.
+
 v2026.12.13.1 (2026-12-13)
 ----------------------------------------
 

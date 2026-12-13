@@ -19,6 +19,10 @@
 #include "UniqueLibs/settings/unifiedConfig.hpp"
 #include <QAction>
 #include <QCheckBox>
+#include <QButtonGroup>
+#include <QPainter>
+#include <QSlider>
+#include <QToolButton>
 #include <QComboBox>
 #include <QDialogButtonBox>
 #include <QDoubleSpinBox>
@@ -69,6 +73,63 @@
 
 namespace hc::document {
 namespace {
+class CaretPreview final : public QWidget
+{
+public:
+    using QWidget::QWidget;
+    struct Sample {
+        QString title_, text_, tag_;
+        int position_, shape_, thickness_;
+        bool korean_, underline_, selected_;
+    };
+    QList<Sample> samples_;
+    bool dark_ = false, colors_ = false;
+
+protected:
+    void paintEvent(QPaintEvent*) override
+    {
+        QPainter Painter(this);
+        const QColor Paper(dark_ ? "#192538" : "#ffffff");
+        const QColor Text(dark_ ? "#e6eff9" : "#21364e");
+        Painter.fillRect(rect(), Paper);
+        int Top = 0;
+        for (const auto& Row : samples_) {
+            const QColor Ink = !colors_ ? Text : Row.korean_ ? QColor(dark_ ? "#ffb581" : "#b64512")
+                : QColor(dark_ ? "#82d6ff" : "#0965c6");
+            Painter.setFont(font());
+            Painter.setPen(Text);
+            Painter.drawText(QRect(10, Top, width()-20, 26), Qt::AlignVCenter, Row.title_);
+            auto Font = QFontDatabase::systemFont(QFontDatabase::FixedFont);
+            Font.setPixelSize(21);
+            Painter.setFont(Font);
+            const auto Metrics = Painter.fontMetrics();
+            const int Y = Top + 46, H = 34, Base = Y + (H - Metrics.height())/2 + Metrics.ascent();
+            const int X = 14 + Metrics.horizontalAdvance(Row.text_.left(Row.position_));
+            const int W = Metrics.horizontalAdvance(Row.text_.at(Row.position_));
+            Painter.fillRect(0, Y, width(), H, QColor(dark_ ? "#23354e" : "#edf5ff"));
+            if (Row.selected_) Painter.fillRect(14, Y, X - 14, H, QColor(dark_ ? "#365e87" : "#bcdcff"));
+            Painter.drawText(14, Base, Row.text_);
+            if (Row.underline_) Painter.fillRect(X - Metrics.horizontalAdvance(QStringLiteral("히")), Y + H - 2,
+                Metrics.horizontalAdvance(QStringLiteral("히")), 2, Ink);
+            if (Row.shape_ == 1) Painter.fillRect(X, Y, Row.thickness_, H, Ink);
+            if (Row.shape_ == 2) Painter.fillRect(X, Y + H - Row.thickness_, W, Row.thickness_, Ink);
+            if (Row.shape_ == 3) {
+                Painter.fillRect(X, Y, W, H, Ink);
+                Painter.setPen(Paper);
+                Painter.drawText(X, Base, Row.text_.mid(Row.position_, 1));
+            }
+            if (!Row.tag_.isEmpty()) {
+                Painter.setFont(font());
+                const QRect Badge(X, Y-20, 21, 20);
+                Painter.fillRect(Badge, Ink);
+                Painter.setPen(Paper);
+                Painter.drawText(Badge, Qt::AlignCenter, Row.tag_);
+            }
+            Top += 90;
+        }
+    }
+};
+
 // A labelled switch row: caption at the left edge, switch at the right edge (Paper Fluent board, as in the product settings).
 QWidget* SwitchRow(QCheckBox* Check, QWidget* Parent)
 {
@@ -364,6 +425,7 @@ DocumentSettingsDialog::DocumentSettingsDialog(QString Path, const QList<QAction
     MaskSpin("gamma", tr("글자 마스크 감마"), 3.0); MaskSpin("strength", tr("글자 마스크 강도"), 2.0);
     Text->addStretch();
     populateTextColorPage(Tab(TextTabs, tr("색상")));
+    populateCaretPage(Tab(TextTabs, tr("캐럿 설정")));
     Q_UNUSED(Actions);
     auto* ShortcutPage = Page(tr("단축키"), tr("명령이 동작하는 범위별로 단축키를 바꿉니다. 함께 동작할 수 있는 범위끼리만 충돌을 검사합니다."));
     auto* Diagnostics = new QLabel(this); Diagnostics->setObjectName("shortcutDiagnostics"); Diagnostics->setWordWrap(true); ShortcutPage->addWidget(Diagnostics);
@@ -1017,6 +1079,16 @@ DocumentSettingsDialog::DocumentSettingsDialog(QString Path, const QList<QAction
             }
             return;
         }
+        if (List->currentRow() == 2 && findChild<QTabWidget*>("textViewerTabs")->currentIndex() == 2) {
+            for (auto I = controls_.cbegin(); I != controls_.cend(); ++I) {
+                if (!I.key().startsWith("documentViews/textView/caret")) continue;
+                const auto Value = hc::defaults::edit::SettingValue(I.key());
+                if (auto* Box = qobject_cast<QComboBox*>(I.value())) Box->setCurrentIndex(Box->findData(Value));
+                if (auto* Number = qobject_cast<QSpinBox*>(I.value())) Number->setValue(Value.toInt());
+                if (auto* Toggle = qobject_cast<QCheckBox*>(I.value())) Toggle->setChecked(Value.toBool());
+            }
+            return;
+        }
         if (List->currentRow() == 2 && findChild<QTabWidget*>("textViewerTabs")->currentIndex() == 1) {
             auto Mode = textColorMode(); auto Colors = textColors_[Mode].toObject();
             for (const auto& Key : Colors.keys()) Colors[Key] = QJsonValue::Null;
@@ -1070,6 +1142,177 @@ DocumentSettingsDialog::DocumentSettingsDialog(QString Path, const QList<QAction
         connect(Field, &QKeySequenceEdit::keySequenceChanged, this, &DocumentSettingsDialog::validateShortcuts);
     validateShortcuts();
 }
+void DocumentSettingsDialog::populateCaretPage(QVBoxLayout* Layout)
+{
+    const QString Prefix = "documentViews/textView/caret";
+    auto* Columns = new QHBoxLayout;
+    Layout->addLayout(Columns);
+    auto* Left = new QVBoxLayout;
+    auto* Right = new QVBoxLayout;
+    Columns->addLayout(Left, 1);
+    Columns->addLayout(Right, 1);
+    Columns->setSpacing(16);
+    const auto Register = [&](QWidget* Field, const QString& Suffix) {
+        Field->setObjectName(Prefix + Suffix);
+        controls_[Field->objectName()] = Field;
+    };
+    const QStringList Shapes{tr("세로선"), tr("밑줄"), tr("블록")};
+    struct Mode {
+        QGroupBox* box_;
+        QComboBox* shape_;
+        QSpinBox* line_;
+        QSpinBox* bar_;
+    };
+    const auto AddMode = [&](const QString& Title, const QString& Key) {
+        auto* Box = new QGroupBox(Title);
+        Left->addWidget(Box);
+        auto* Stack = new QVBoxLayout(Box);
+        auto* Row = new QHBoxLayout;
+        Stack->addLayout(Row);
+        // Keep one value in the dialog's normal JSON binding, shown as three exclusive buttons.
+        auto* Shape = new QComboBox(Box);
+        Shape->hide();
+        Register(Shape, Key);
+        auto* Buttons = new QButtonGroup(Box);
+        for (int I = 0; I < 3; ++I) {
+            Shape->addItem(Shapes[I], I+1);
+            auto* Button = new QToolButton(Box);
+            Button->setObjectName(Key + QString::number(I+1));
+            Button->setText(Shapes[I]);
+            Button->setCheckable(true);
+            Button->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
+            Button->setToolButtonStyle(Qt::ToolButtonTextUnderIcon);
+            QPixmap Icon(42, 24);
+            Icon.fill(Qt::transparent);
+            QPainter P(&Icon);
+            P.setPen(palette().color(QPalette::Text));
+            P.drawText(QRect(0, 0, 20, 24), Qt::AlignRight | Qt::AlignVCenter, "A");
+            const QColor Accent = palette().color(QPalette::Highlight);
+            if (I == 0) P.fillRect(20, 2, 2, 20, Accent);
+            if (I == 1) P.fillRect(22, 21, 10, 2, Accent);
+            if (I == 2) { P.fillRect(21, 2, 12, 20, Accent); P.setPen(palette().color(QPalette::HighlightedText)); }
+            P.drawText(QRect(21, 0, 12, 24), Qt::AlignCenter, "B");
+            P.end();
+            Button->setIcon(QIcon(Icon));
+            Button->setIconSize(Icon.size());
+            Buttons->addButton(Button, I);
+            Row->addWidget(Button);
+        }
+        connect(Buttons, &QButtonGroup::idClicked, Shape, &QComboBox::setCurrentIndex);
+        connect(Shape, &QComboBox::currentIndexChanged, Buttons, [Buttons](int Index) {
+            if (auto* Button = Buttons->button(Index)) Button->setChecked(true);
+        });
+        Buttons->button(0)->setChecked(true);
+        auto* Sizes = new QStackedWidget(Box);
+        Stack->addWidget(Sizes);
+        const auto Thickness = [&](const QString& Suffix, int Maximum) {
+            auto* Page = new QWidget;
+            auto* Line = new QHBoxLayout(Page);
+            Line->setContentsMargins(0,0,0,0);
+            auto* Slider = new QSlider(Qt::Horizontal);
+            auto* Value = new QSpinBox;
+            Register(Value, Key + Suffix);
+            Slider->setRange(1, Maximum);
+            Value->setRange(1, Maximum);
+            Value->setSuffix(" px");
+            Slider->setAccessibleName(Title + tr(" 두께"));
+            Value->setAccessibleName(Slider->accessibleName());
+            Line->addWidget(new QLabel(tr("두께")));
+            Line->addWidget(Slider, 1);
+            Line->addWidget(Value);
+            connect(Value, &QSpinBox::valueChanged, Slider, &QSlider::setValue);
+            connect(Slider, &QSlider::valueChanged, Value, &QSpinBox::setValue);
+            Sizes->addWidget(Page);
+            return Value;
+        };
+        auto* Line = Thickness("Line", 20);
+        auto* Bar = Thickness("Bar", 6);
+        Sizes->addWidget(new QLabel(tr("글자 폭에 맞춤")));
+        connect(Shape, &QComboBox::currentIndexChanged, Sizes, &QStackedWidget::setCurrentIndex);
+        return Mode{Box, Shape, Line, Bar};
+    };
+    const auto Insert = AddMode(tr("삽입 모드"), "Insert");
+    const auto Overwrite = AddMode(tr("덮어쓰기 모드"), "Overwrite");
+    auto* After = new QCheckBox(tr("선택 영역 뒤에 블록 표시"));
+    auto* Hidden = new QCheckBox(tr("캐럿 숨김"));
+    Register(After, "After");
+    Register(Hidden, "Hidden");
+    Left->addWidget(After);
+    Left->addWidget(Hidden);
+    auto* Options = new QFormLayout;
+    Left->addLayout(Options);
+    const auto List = [&](const QString& Name, const QString& Title, const QStringList& Items) {
+        auto* Combo = new QComboBox;
+        Register(Combo, Name);
+        for (const auto& Item : Items) Combo->addItem(Item, Combo->count()+1);
+        Options->addRow(Title, Combo);
+        return Combo;
+    };
+    auto* Ime = List("Hangul", tr("IME 조합 중 표시"), {tr("밑줄 + 세로선"), tr("블록"), tr("밑줄"), tr("일반 캐럿")});
+    auto* Language = List("Language", tr("한영 표시"), {tr("색상 + 가/A"), tr("색상만"), tr("가/A만"), tr("표시 안 함")});
+    Left->addStretch();
+
+    auto* PreviewBox = new QGroupBox(tr("미리보기"));
+    Right->addWidget(PreviewBox);
+    auto* Stack = new QVBoxLayout(PreviewBox);
+    auto* Top = new QHBoxLayout;
+    auto* Korean = new QCheckBox(tr("한글 입력"));
+    auto* Example = new QComboBox;
+    Example->addItems({"HyperEditor", tr("텍스트 편집기"), "file_name.txt"});
+    Top->addWidget(Korean);
+    Top->addWidget(Example, 1);
+    Stack->addLayout(Top);
+    auto* Preview = new CaretPreview;
+    Preview->setObjectName("caretPreview");
+    Preview->setMinimumSize(210, 270);
+    Stack->addWidget(Preview);
+    auto* Selection = new QCheckBox(tr("영역 선택 예시"));
+    auto* Dark = new QCheckBox(tr("어두운 배경"));
+    auto* Bottom = new QHBoxLayout;
+    Bottom->addWidget(Selection);
+    Bottom->addWidget(Dark);
+    Stack->addLayout(Bottom);
+    Right->addStretch();
+    Layout->addStretch();
+
+    const auto Refresh = [=, this] {
+        const bool Show = !Hidden->isChecked();
+        const int Lang = Language->currentData().toInt();
+        const bool Tags = Show && (Lang == 1 || Lang == 3);
+        const bool Ko = Korean->isChecked();
+        Preview->colors_ = Lang == 1 || Lang == 2;
+        Preview->dark_ = Dark->isChecked();
+        Preview->samples_.clear();
+        Ime->setEnabled(Show);
+        Language->setEnabled(Show);
+        After->setEnabled(Show && (Insert.shape_->currentIndex() == 2 || Overwrite.shape_->currentIndex() == 2));
+        const auto Width = [](const Mode& M) { return M.shape_->currentIndex() == 1 ? M.bar_->value() : M.line_->value(); };
+        for (const auto& M : {Insert, Overwrite}) {
+            M.box_->setEnabled(Show);
+            const int Shape = Show ? M.shape_->currentData().toInt() : 0;
+            const int End = Example->currentIndex() == 1 ? 4 : 5;
+            const int Pos = End - int(Selection->isChecked() && Shape == 3 && !After->isChecked());
+            auto Title = M.box_->title() + "  ·  " + (Show ? M.shape_->currentText() : tr("숨김"));
+            if (Shape == 1 || Shape == 2) Title += QString(" %1 px").arg(Width(M));
+            Preview->samples_.append(CaretPreview::Sample{Title, Example->currentText(), Tags ? (Ko ? "가" : "A") : "",
+                Pos, Shape, Width(M), Ko, false, Selection->isChecked()});
+        }
+        const int Style = Ime->currentData().toInt();
+        const int Shape = !Show ? 0 : Style == 4 ? Insert.shape_->currentData().toInt() : Style == 2 ? 3 : Style == 1 ? 1 : 0;
+        Preview->samples_.append(CaretPreview::Sample{tr("한글 조합 중") + "  ·  " + (Show ? Ime->currentText() : tr("숨김")),
+            "안녕히 ", Tags ? "가" : "", Style == 2 ? 2 : 3, Shape, Style == 4 ? Width(Insert) : 1,
+            true, Show && (Style == 1 || Style == 3), false});
+        Preview->update();
+    };
+    for (auto* Field : {Insert.shape_, Overwrite.shape_, Ime, Language, Example})
+        connect(Field, &QComboBox::currentIndexChanged, Preview, Refresh);
+    for (auto* Field : {Insert.line_, Insert.bar_, Overwrite.line_, Overwrite.bar_})
+        connect(Field, &QSpinBox::valueChanged, Preview, Refresh);
+    for (auto* Field : {After, Hidden, Korean, Selection, Dark})
+        connect(Field, &QCheckBox::toggled, Preview, Refresh);
+    Refresh();
+}
+
 void DocumentSettingsDialog::populateTextColorPage(QVBoxLayout* Layout)
 {
     auto* Page = Layout->parentWidget();

@@ -5,6 +5,22 @@
 
 struct ScintillaEditorSettings
 {
+    struct CaretOptions {
+        enum Shape { Line = 1, Bar, Block };
+        enum Hangul { UnderlineAndLine = 1, HangulBlock, Underline, Normal };
+        enum Language { ColorAndTag = 1, Color, Tag, Off };
+        struct Mode {
+            int shape_ = Line;
+            int line_ = 1;
+            int bar_ = 2;
+            int Thickness() const { return shape_ == Bar ? bar_ : line_; }
+        };
+        Mode insert_, overwrite_{Bar};
+        int hangul_ = UnderlineAndLine, language_ = ColorAndTag;
+        bool after_ = false, hidden_ = false;
+    };
+    CaretOptions caret_;
+
     enum FontRenderingMode {
         Default = 0,
         NonAntialiased = 1,

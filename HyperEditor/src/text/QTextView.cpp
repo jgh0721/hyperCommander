@@ -1197,6 +1197,18 @@ void QTextView::applyPersistedEditorPreferences(ScintillaEditorSettings& setting
     const auto Text = persisted.value("textView").toJsonObject();
     settings.wrapMode = static_cast<ScintillaEditorSettings::WrapMode>(
         qBound(0, hc::defaults::edit::TextWrapMode(Text, persisted.contains("textView")), 3));
+    auto& Caret = settings.caret_;
+    const auto LoadMode = [&](const QString& Prefix, ScintillaEditorSettings::CaretOptions::Mode& Mode) {
+        Mode.shape_ = qBound(1, persisted.value(Prefix).toInt(), 3);
+        Mode.line_ = qBound(1, persisted.value(Prefix + "Line").toInt(), 20);
+        Mode.bar_ = qBound(1, persisted.value(Prefix + "Bar").toInt(), 6);
+    };
+    LoadMode("textView/caretInsert", Caret.insert_);
+    LoadMode("textView/caretOverwrite", Caret.overwrite_);
+    Caret.hangul_ = qBound(1, persisted.value("textView/caretHangul").toInt(), 4);
+    Caret.language_ = qBound(1, persisted.value("textView/caretLanguage").toInt(), 4);
+    Caret.after_ = persisted.value("textView/caretAfter").toBool();
+    Caret.hidden_ = persisted.value("textView/caretHidden").toBool();
     settings.wrapVisualFlags = persisted.value("textView/wrapVisualFlags").toInt() & ScintillaEditorSettings::WrapFlagMask;
     settings.wrapIndentMode = static_cast<ScintillaEditorSettings::WrapIndentMode>(qBound(0, persisted.value("textView/wrapIndentMode").toInt(), 3));
     settings.tabWidth = qBound(1, persisted.value("textView/tabWidth").toInt(), 16);

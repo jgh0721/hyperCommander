@@ -60,6 +60,7 @@
 #include <QStackedWidget>
 #include <QTreeWidget>
 #include <QInputMethodEvent>
+#include "text/ScintillaEditorSettings.h"
 #include <QMessageBox>
 #include <QAction>
 #include "text/ScintillaQtDirectBackend.h"
@@ -1012,7 +1013,7 @@ private slots:
         const auto Path = UnifiedConfig::FileName(Temp.path());
         Write(Path, QJsonDocument(QJsonObject{{"schemaVersion", 2}}).toJson()); const auto Before = Read(Path);
         DocumentSettingsDialog Dialog(Path, {});
-        auto* Tabs = Dialog.findChild<QTabWidget*>("textViewerTabs"); QVERIFY(Tabs); QCOMPARE(Tabs->count(), 2);
+        auto* Tabs = Dialog.findChild<QTabWidget*>("textViewerTabs"); QVERIFY(Tabs); QCOMPARE(Tabs->count(), 3);
         QCOMPARE(Tabs->tabText(0), QString::fromUtf8("공통")); QCOMPARE(Tabs->tabText(1), QString::fromUtf8("색상"));
         Dialog.findChild<QListWidget*>("settingsCategories")->setCurrentRow(2); Tabs->setCurrentIndex(1);
         auto* Mode = Dialog.findChild<QComboBox*>("textColorTheme"); auto* Language = Dialog.findChild<QComboBox*>("textColorLanguage");
@@ -2892,6 +2893,160 @@ private slots:
         QTest::keyClick(Input, Qt::Key_C, Qt::ControlModifier | Qt::AltModifier); QTRY_VERIFY(!Window.Snapshot()["clipboard"].toObject().isEmpty());
         Text->setReadOnly(true); const auto ReadOnlyText = Text->Content(); QTest::keyClick(Input, Qt::Key_X, Qt::ControlModifier); QCOMPARE(Text->Content(), ReadOnlyText);
         QVERIFY(!Second.isEmpty());
+    }
+    void caretShapePixels()
+    {
+        QTemporaryDir Temp;
+        const auto Previous = qApp->property("documentViewsConfigDir");
+        qApp->setProperty("documentViewsConfigDir", Temp.path());
+        const auto Restore = qScopeGuard([&] { qApp->setProperty("documentViewsConfigDir", Previous); });
+        QTextView Text;
+        Text.LoadContent("A B", "caret.txt", "UTF-8");
+        Text.resize(550, 300);
+        Text.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&Text));
+        auto* Backend = static_cast<ScintillaQtDirectBackend*>(Text.Backend());
+        auto* Viewport = Backend->scrollArea()->viewport();
+        Backend->setEditorFont(QFont("Consolas", 16));
+        ScintillaEditorSettings Settings;
+        Settings.caret_.language_ = ScintillaEditorSettings::CaretOptions::Off;
+        Settings.caret_.insert_.shape_ = ScintillaEditorSettings::CaretOptions::Bar;
+        Settings.caret_.insert_.bar_ = 4;
+        Settings.caret_.overwrite_.shape_ = ScintillaEditorSettings::CaretOptions::Line;
+        Settings.caret_.overwrite_.line_ = 2;
+        Settings.highlightCurrentLine = false;
+        Backend->applySettings(Settings);
+        Backend->widget()->setFocus();
+        Backend->Send(SCI_SETFOCUS, 1);
+        Backend->Send(SCI_SETCARETPERIOD, 0);
+        Backend->Send(SCI_SETCARETFORE, 0xff00ff);
+        Backend->Send(SCI_GOTOPOS, 1);
+        const auto Bounds = [&] {
+            const auto Image = Viewport->grab().toImage();
+            QRect Area;
+            for (int Y = 0; Y < Image.height(); ++Y)
+                for (int X = 0; X < Image.width(); ++X)
+                    if (Image.pixelColor(X,Y) == QColor(255,0,255)) Area |= QRect(X,Y,1,1);
+            return Area.size() / Image.devicePixelRatio();
+        };
+        const auto Bar = Bounds();
+        QCOMPARE(Bar.height(), 4);
+        QVERIFY(Bar.width() > Bar.height());
+        Backend->Send(SCI_SETOVERTYPE, 1);
+        const auto Line = Bounds();
+        QCOMPARE(Line.width(), 2);
+        QVERIFY(Line.height() > Line.width());
+
+        Backend->Send(SCI_SETOVERTYPE, 0);
+        Text.activateWindow();
+        Backend->widget()->setFocus();
+        QTRY_VERIFY(Backend->widget()->hasFocus());
+        auto* Tag = Backend->widget()->findChild<QLabel*>("caretLanguageTag");
+        QVERIFY(Tag);
+        for (int Mode = 1; Mode <= 4; ++Mode) {
+            Settings.caret_.language_ = Mode;
+            Backend->applySettings(Settings);
+            Backend->Send(SCI_GOTOPOS, 1);
+            QInputMethodEvent Preedit(QStringLiteral("히"), {});
+            QApplication::sendEvent(Backend->widget(), &Preedit);
+            QCOMPARE(Tag->isVisible(), Mode == 1 || Mode == 3);
+            if (Tag->isVisible()) QCOMPARE(Tag->text(), QStringLiteral("가"));
+            QInputMethodEvent End;
+            if (Mode == 4) End.setCommitString(QStringLiteral("히"));
+            QApplication::sendEvent(Backend->widget(), &End);
+        }
+        QCOMPARE(Text.Content(), QStringLiteral("A히 B"));
+    }
+    void caretSettingsAndHangul()
+    {
+        QTemporaryDir Temp;
+        const auto Previous = qApp->property("documentViewsConfigDir");
+        qApp->setProperty("documentViewsConfigDir", Temp.path());
+        const auto Restore = qScopeGuard([&] { qApp->setProperty("documentViewsConfigDir", Previous); });
+        const auto Path = UnifiedConfig::FileName(Temp.path());
+        DocumentSettingsDialog Dialog(Path, {});
+        Dialog.findChild<QListWidget*>("settingsCategories")->setCurrentRow(2);
+        auto* Tabs = Dialog.findChild<QTabWidget*>("textViewerTabs");
+        Tabs->setCurrentIndex(2);
+        QCOMPARE(Tabs->tabText(2), QStringLiteral("캐럿 설정"));
+        const QString Key = "documentViews/textView/caret";
+        auto* Insert = Dialog.findChild<QComboBox*>(Key+"Insert");
+        auto* Overwrite = Dialog.findChild<QComboBox*>(Key+"Overwrite");
+        auto* Ime = Dialog.findChild<QComboBox*>(Key+"Hangul");
+        auto* Lang = Dialog.findChild<QComboBox*>(Key+"Language");
+        auto* Hide = Dialog.findChild<QCheckBox*>(Key+"Hidden");
+        auto* After = Dialog.findChild<QCheckBox*>(Key+"After");
+        auto* Width = Dialog.findChild<QSpinBox*>(Key+"InsertBar");
+        QVERIFY(Insert && Overwrite && Ime && Lang && Hide && After && Width);
+        QCOMPARE(Insert->currentData().toInt(), 1);
+        QCOMPARE(Overwrite->currentData().toInt(), 2);
+        QCOMPARE(Ime->currentData().toInt(), 1);
+        QCOMPARE(Lang->currentData().toInt(), 1);
+        QVERIFY(!Hide->isChecked() && !After->isEnabled());
+        Dialog.show();
+        QCoreApplication::processEvents();
+        const auto Capture = qEnvironmentVariable("HC_CARET_CAPTURE");
+        if (!Capture.isEmpty()) QVERIFY(Dialog.grab().save(Capture));
+        QTextView Text;
+        Text.LoadContent("AB", "sample.txt", "UTF-8");
+        auto* Backend = static_cast<ScintillaQtDirectBackend*>(Text.Backend());
+        auto* Input = Backend->widget();
+        QCOMPARE(Input->property("hc.insertThickness").toInt(), 1);
+        QCOMPARE(Input->property("hc.overwriteThickness").toInt(), 2);
+        for (int Ins = 1; Ins <= 3; ++Ins) {
+            for (int Ovr = 1; Ovr <= 3; ++Ovr) {
+                Insert->setCurrentIndex(Ins-1);
+                Overwrite->setCurrentIndex(Ovr-1);
+                QCOMPARE(After->isEnabled(), Ins == 3 || Ovr == 3);
+                QVERIFY(Dialog.Apply());
+                Text.ReloadPreferences();
+                QCOMPARE(Input->property("hc.insertShape").toInt(), Ins);
+                QCOMPARE(Input->property("hc.overwriteShape").toInt(), Ovr);
+                QCOMPARE(Backend->Send(SCI_GETCARETSTYLE), qintptr((Ins == 3 ? 2 : 1) | (Ovr == 3 ? 16 : 0)));
+            }
+        }
+        Insert->setCurrentIndex(1);
+        Overwrite->setCurrentIndex(0);
+        Width->setValue(4);
+        Hide->setChecked(true);
+        QVERIFY(Dialog.Apply());
+        Text.ReloadPreferences();
+        QCOMPARE(Backend->Send(SCI_GETCARETSTYLE), qintptr(CARETSTYLE_INVISIBLE));
+        DocumentSettingsDialog Reopened(Path, {});
+        QCOMPARE(Reopened.findChild<QSpinBox*>(Key+"InsertBar")->value(), 4);
+        QVERIFY(Reopened.findChild<QCheckBox*>(Key+"Hidden")->isChecked());
+        Hide->setChecked(false);
+        QVERIFY(Dialog.Apply());
+        Text.ReloadPreferences();
+        QCOMPARE(Input->property("hc.insertThickness").toInt(), 4);
+        QCOMPARE(Input->property("hc.overwriteThickness").toInt(), 1);
+        for (int Mode = 0; Mode <= 1; ++Mode) {
+            Backend->Send(SCI_SETOVERTYPE, Mode);
+            Backend->Send(SCI_GOTOPOS, 1);
+            QTest::keyClicks(Input, "x");
+            QCOMPARE(Text.Content(), Mode ? QString("Ax") : QString("AxB"));
+            Backend->Send(SCI_UNDO);
+            QCOMPARE(Text.Content(), QString("AB"));
+        }
+        Backend->Send(SCI_SETOVERTYPE, 0);
+        Dialog.findChild<QPushButton*>("settingsDefaults")->click();
+        QCOMPARE(Width->value(), 2);
+        QCOMPARE(Insert->currentData().toInt(), 1);
+        for (int Style = 1; Style <= 4; ++Style) {
+            Ime->setCurrentIndex(Style-1);
+            QVERIFY(Dialog.Apply());
+            Text.ReloadPreferences();
+            Backend->Send(SCI_GOTOPOS, 1);
+            QInputMethodEvent Preedit(QStringLiteral("히"), {});
+            QApplication::sendEvent(Input, &Preedit);
+            QVERIFY(Input->property("hc.composing").toBool());
+            QCOMPARE(Backend->Send(SCI_GETCURRENTPOS), qintptr(Style == 2 ? 1 : 4));
+            QCOMPARE(Backend->Send(SCI_INDICATORVALUEAT, INDIC_IME_MAX, 1), qintptr(Style == 1 || Style == 3));
+            QInputMethodEvent Cancel;
+            QApplication::sendEvent(Input, &Cancel);
+            QVERIFY(!Input->property("hc.composing").toBool());
+            QCOMPARE(Text.Content(), QString("AB"));
+        }
     }
     void wrapModesLegacyAndLastMode()
     {

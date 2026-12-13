@@ -7,7 +7,7 @@ file(GLOB _coreFiles CONFIGURE_DEPENDS "${MV_SCINTILLA_ROOT}/src/*")
 foreach(_source IN LISTS _coreFiles)
     if(NOT IS_DIRECTORY "${_source}")
         get_filename_component(_name "${_source}" NAME)
-        if(NOT _name MATCHES "^(Selection\\.h|Selection\\.cxx|Editor\\.cxx|EditView\\.cxx|CellBuffer\\.cxx|Document\\.cxx|PositionCache\\.h|PositionCache\\.cxx)$")
+        if(NOT _name MATCHES "^(EditView\\.h|Selection\\.h|Selection\\.cxx|Editor\\.cxx|EditView\\.cxx|CellBuffer\\.cxx|Document\\.cxx|PositionCache\\.h|PositionCache\\.cxx)$")
             configure_file("${_source}" "${MV_SCINTILLA_CORE_ROOT}/${_name}" COPYONLY)
         endif()
     endif()
@@ -21,12 +21,18 @@ macro(mrst_wrap_replace before after)
     string(REPLACE "${before}" "${after}" _text "${_text}")
 endmacro()
 
-foreach(_name Selection.h Selection.cxx Editor.cxx EditView.cxx CellBuffer.cxx Document.cxx PositionCache.h PositionCache.cxx)
+foreach(_name EditView.h Selection.h Selection.cxx Editor.cxx EditView.cxx CellBuffer.cxx Document.cxx PositionCache.h PositionCache.cxx)
     set(_source "${MV_SCINTILLA_ROOT}/src/${_name}")
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_source}")
     file(READ "${_source}" _text)
     string(REPLACE "\r\n" "\n" _text "${_text}")
-    if(_name STREQUAL "CellBuffer.cxx")
+    if(_name STREQUAL "EditView.h")
+        mrst_wrap_replace("bool imeCaretBlockOverride;" [=[bool imeCaretBlockOverride;
+	// Per-view options. Zero leaves non-HyperEditor Scintilla clients unchanged.
+	int hcCaretShape = 0;
+	int hcCaretThickness = 1;
+	int hcHangul = 0;]=])
+    elseif(_name STREQUAL "CellBuffer.cxx")
         if(MSVC AND CMAKE_CXX_COMPILER_ARCHITECTURE_ID STREQUAL "x64")
             mrst_wrap_replace([=[#include "CellBuffer.h"]=] [=[#include "CellBuffer.h"
 #include "LineEndScan.hpp"]=])
@@ -235,6 +241,26 @@ void LineLayout::ClearPositions() {]=])
         mrst_wrap_replace([=[return SelectionPosition(StartEndDisplayLine(spCaret.Position(), true));]=] [=[return SelectionPosition(StartEndDisplayLine(spCaret.AtWrapEnd()
 			? pdoc->NextPosition(spCaret.Position(), -1) : spCaret.Position(), true));]=])
     elseif(_name STREQUAL "EditView.cxx")
+        # Only a block in the active mode belongs inside a forward selection.
+        mrst_wrap_replace("if ((vsDraw.DrawCaretInsideSelection(model.inOverstrike, imeCaretBlockOverride)) &&"
+            "if ((!hcCaretShape || hcCaretShape == 3 || imeCaretBlockOverride) && vsDraw.DrawCaretInsideSelection(model.inOverstrike, imeCaretBlockOverride) &&")
+        # Only change the painting, never the insertion mode or the document.
+        mrst_wrap_replace([=[const ViewStyle::CaretShape caretShape = drawDrag ? ViewStyle::CaretShape::line :
+					vsDraw.CaretShapeForMode(model.inOverstrike, mainCaret);]=] [=[auto caretShape = drawDrag ? ViewStyle::CaretShape::line :
+					vsDraw.CaretShapeForMode(model.inOverstrike, mainCaret);
+				if (!drawDrag && hcCaretShape) {
+					if (hcHangul == 3) continue; // underline only
+					if (hcHangul == 1) caretShape = ViewStyle::CaretShape::line;
+					else if (hcHangul == 2) caretShape = ViewStyle::CaretShape::block;
+					else if (hcCaretShape == 1) caretShape = ViewStyle::CaretShape::line;
+					else if (hcCaretShape == 2) caretShape = ViewStyle::CaretShape::bar;
+				}]=])
+        mrst_wrap_replace("rcCaret.top = rcCaret.bottom - 2;" "rcCaret.top = rcCaret.bottom - (hcCaretShape ? hcCaretThickness : 2);")
+        mrst_wrap_replace([=[/* Line caret */
+					rcCaret.left = std::round(xposCaret - caretWidthOffset);
+					rcCaret.right = rcCaret.left + vsDraw.caret.width;]=] [=[/* Line caret */
+					rcCaret.left = std::round(xposCaret - caretWidthOffset);
+					rcCaret.right = rcCaret.left + (hcHangul == 1 ? 1 : hcCaretShape ? hcCaretThickness : vsDraw.caret.width);]=])
         if(MSVC AND CMAKE_CXX_COMPILER_ARCHITECTURE_ID STREQUAL "x64")
             mrst_wrap_replace([=[#include "EditView.h"]=] [=[#include "EditView.h"
 #include "AsciiPositions.hpp"]=])
