@@ -64,6 +64,7 @@
 #include "commonLibs/document/epub/epubTemplate.hpp"
 #include "UniqueLibs/document/imageFramePlayer.hpp"
 #include "core/AppSettings.h"
+#include "UniqueLibs/settings/appSettings.hpp"
 #include <QTabWidget>
 #include <QScopeGuard>
 #include "UniqueLibs/document/documentWorkspaceWidget.hpp"
@@ -3218,6 +3219,62 @@ private slots:
         QTest::keyClick(Reader,Qt::Key_N,Qt::ControlModifier|Qt::AltModifier);
         QTRY_COMPARE_WITH_TIMEOUT(Document(W)["path"].toString(),Root.filePath(Last),20000);
         Reopened.Cancel();QTRY_VERIFY_WITH_TIMEOUT(W.RequestClose(),20000);
+    }
+    void reopenNavigatedComic_data()
+    {
+        QTest::addColumn<bool>("Workspace");
+        QTest::newRow("hot-exit") << false;
+        QTest::newRow("workspace") << true;
+    }
+    void reopenNavigatedComic()
+    {
+        QFETCH(bool, Workspace);
+        QTemporaryDir Root;
+        const auto Previous = qApp->property("documentViewsConfigDir");
+        qApp->setProperty("documentViewsConfigDir", Root.path());
+        const auto Restore = qScopeGuard([&] { qApp->setProperty("documentViewsConfigDir", Previous); });
+        QFile Config(hc::settings::UnifiedConfig::FileName(Root.path()));
+        QVERIFY(Config.open(QIODevice::WriteOnly));
+        const QJsonObject Text{{"hotExitPolicyVersion", 1}, {"hotExitEnabled", !Workspace}, {"restoreCleanDocuments", true}};
+        const QJsonObject Settings{{"schemaVersion", 2}, {"documentViews", QJsonObject{{"textView", Text}}}};
+        Config.write(QJsonDocument(Settings).toJson());
+        Config.close();
+        const auto Folder = Root.filePath("A"), Recovery = Root.filePath("recovery");
+        QVERIFY(QDir().mkpath(Folder));
+        for (int I = 1; I <= 3; ++I) {
+            QZipWriter Zip(Folder + QString("/0%1.zip").arg(I));
+            Zip.addFile("1.png", Png(QColor::fromHsv(I * 60, 220, 200)));
+            Zip.addFile("2.png", Png(Qt::blue));
+            Zip.close();
+            QCOMPARE(Zip.status(), QZipWriter::NoError);
+        }
+        QString Session;
+        {
+            DocumentWorkspaceWidget Window(Recovery);
+            Window.show();
+            QCOMPARE(Window.Snapshot()["hotExitEnabled"].toBool(), !Workspace);
+            if (Workspace) QVERIFY(Window.OpenWorkspace(Folder));
+            Window.Handle({{"action", "open"}, {"path", Folder + "/01.zip"}});
+            QTRY_VERIFY_WITH_TIMEOUT(Document(Window)["lifecycle"] == "ready", 20000);
+            auto* Reader = Window.findChild<ImageReadingView*>(); QVERIFY(Reader);
+            int Current = 1;
+            for (int I : {2, 3, 2}) {
+                QTest::keyClick(Reader, I < Current ? Qt::Key_BracketLeft : Qt::Key_BracketRight);
+                Current = I;
+                QTRY_COMPARE_WITH_TIMEOUT(Document(Window)["path"].toString(), Folder + QString("/0%1.zip").arg(I), 20000);
+            }
+            Session = Window.Snapshot()["workspaceId"].toString();
+            QTRY_VERIFY_WITH_TIMEOUT(Window.RequestClose(), 20000);
+        }
+        DocumentWorkspaceWidget Next(Recovery);
+        Next.show();
+        if (Workspace) QVERIFY(Next.OpenWorkspace(Folder, DocumentWorkspaceWidget::WorkspaceOrigin::Startup));
+        else QVERIFY(Next.RestoreHotExit(Session));
+        QTRY_VERIFY_WITH_TIMEOUT(Document(Next)["lifecycle"] == "ready", 20000);
+        QCOMPARE(Next.Snapshot()["documents"].toArray().size(), 1);
+        QCOMPARE(Document(Next)["path"].toString(), Folder + "/02.zip");
+        auto* Reopened = Next.findChild<ImageReadingView*>(); QVERIFY(Reopened);
+        QCOMPARE(Reopened->State()["book"].toString(), Folder + "/02.zip");
     }
     void restoredWorkspaceComicAcceptsSpace_data()
     {

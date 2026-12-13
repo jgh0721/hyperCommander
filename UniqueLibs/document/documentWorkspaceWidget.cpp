@@ -349,6 +349,10 @@ namespace hc::document
         quint64 pendingSize() const {
             return pending_ && pending_->textSnapshot_ ? pending_->textSnapshot_->SerializedSize() : quint64(pendingBytes_.size());
         }
+        // 권 이동은 새 파일을 읽을 뿐 원본을 덮어쓸 권한은 얻지 않는다.
+        bool IsLocalVolume() const {
+            return input_.book_ && !path_.isEmpty() && readingPath_ == path_ && !hostSlot_ && !broker_ && sourceToken_.isEmpty();
+        }
         bool Dirty() const { return session_->Snapshot().dirty_; }
         std::uint64_t Revision() const { return session_->Snapshot().revision_; }
     };
@@ -1859,6 +1863,7 @@ namespace hc::document
             if(Started.HasValue()){
                 SourceIdentity Source{{},{},Path.toUtf8().toStdString(),{},false};
                 Tab->session_->CompleteOpen(Started.Value(),OpenedDocument{std::move(Source),{}});
+                recordRecent(Tab);
             }
             update();
         });
@@ -3165,7 +3170,7 @@ namespace hc::document
         Context.temporarySource_ = !Tab->temporarySource_.isEmpty();
         Context.brokerCopy_ = Tab->broker_ || !Tab->sourceToken_.isEmpty();
         // A hosted viewer opens local files through its slot: the path is still the user's file.
-        Context.originalAuthority_ = Tab->originalAuthority_ || (Tab->hostSlot_ && !Context.brokerCopy_);
+        Context.originalAuthority_ = Tab->originalAuthority_ || Tab->IsLocalVolume() || (Tab->hostSlot_ && !Context.brokerCopy_);
         Context.recovered_ = Tab->recovered_;
         Context.failed_ = Tab->session_->Snapshot().lifecycle_ != DocumentLifecycle::Ready;
         Context.privateReading_ = View["reading"].toObject()["private"].toBool() || qApp->property("privateReading").toBool()
@@ -3755,6 +3760,14 @@ namespace hc::document
         const bool RestoreClean = PreferenceValue(appliedPreferences_, "textView/restoreCleanDocuments").toBool();
         for (const auto& Tab : documents_) {
             if (hotExitDiscard_.contains(Tab->id_)) continue;
+            // 만화책은 마지막으로 연 권의 경로만 복원한다. 쪽 위치는 읽기 기록에서 복원한다.
+            if (Tab->input_.book_) {
+                if (RestoreClean && !hosted_ && !Tab->loading_ && Tab->everReady_ && !Tab->Dirty()
+                    && (Tab->originalAuthority_ || Tab->IsLocalVolume()) && Tab->temporarySource_.isEmpty() && !Tab->recovered_
+                    && !qApp->property("privateReading").toBool() && !Tab->pane_->ViewState()["reading"].toObject()["private"].toBool())
+                    Items.append(QJsonObject{{"documentId", Tab->id_}, {"kind", "comic"}, {"path", Tab->path_}});
+                continue;
+            }
             // D9: the EPUB itself plus its draft; the draft is the preserved edit, the original stays untouched.
             if (hotExitEpub(Tab)) {
                 if (!Tab->Dirty() && !RestoreClean) continue;
@@ -3911,7 +3924,9 @@ namespace hc::document
                 // Unchosen documents with preserved edits stay in the recovery list; unchanged ones reopen.
                 const bool Preserved = !Item["snapshot"].toString().isEmpty() || !Item["draft"].toString().isEmpty();
                 if (Documents && Preserved && !Documents->contains(Item["documentId"].toString())) continue;
-                if (Kind == "epub") {
+                if (Kind == "comic") {
+                    Reply = open(Item["path"].toString(), false, {}, false);
+                } else if (Kind == "epub") {
                     // D9: an EPUB with a draft is compared with the file first (nextEpubRestore); others reopen in their mode.
                     if (!Item["draft"].toString().isEmpty()) { epubRestoreQueue_.append(Item); continue; }
                     if (Item["mode"].toString() == "edit") Reply = OpenForEpubEdit(Item["path"].toString(), Item["locator"].toString(), Item["chapter"].toInt(-1));
@@ -3973,7 +3988,8 @@ namespace hc::document
         // 창을 닫는 모든 길(X · HotExit · 빠른 보기 닫기)이 여기를 지난다: 다음에 열 때 도구 창 자리를 그대로.
         storeDockSettings();
         // 워크스페이스 상태는 문서를 닫기 전에 남긴다(닫기를 취소해도 해가 없다).
-        if (!workspaceRoot_.isEmpty() && !hotExitReady_) saveWorkspace();
+        // 비동기 종료 재시도에서 이미 닫힌 탭 목록으로 마지막 세션을 덮어쓰지 않는다.
+        if (!workspaceRoot_.isEmpty() && !closingWorkspace_ && !hotExitReady_) saveWorkspace();
         if (hotExitReady_) {
             const auto Tabs = documents_; for (const auto& Tab : Tabs) retire(Tab, true, !hotExitDiscard_.contains(Tab->id_));
             return documents_.empty() && IsIdle();
@@ -4949,7 +4965,7 @@ void DocumentWorkspaceWidget::restoreWorkspaceDocuments(const workspace::State& 
 }
 void DocumentWorkspaceWidget::scheduleWorkspaceSave()
 {
-    if (workspaceRoot_.isEmpty() || workspaceRestoring_ || !workspaceSave_) return;
+    if (workspaceRoot_.isEmpty() || workspaceRestoring_ || closingWorkspace_ || !workspaceSave_) return;
     workspaceSave_->start();
 }
 workspace::Store DocumentWorkspaceWidget::workspaceStore() const
