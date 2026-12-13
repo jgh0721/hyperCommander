@@ -339,6 +339,23 @@ namespace
         return Value;
     }
 
+    void RefreshRenamedFolder(CFSModel* Model, const QString& Folder)
+    {
+        // An in-flight listing can still publish names captured before the rename.
+        // Let it finish, then check where the tab actually landed before reading again.
+        const auto Refresh = [Model, Folder] {
+            // A newer read started after completion already covers this change.
+            if (Model->IsLoading() || !Model->GetRoot()) return;
+            const auto Current = Model->GetRoot()->ReadLocation(Model->GetCurrentPathWithRoot());
+            if ((Current.kind_ == LocatorKind::Local || Current.kind_ == LocatorKind::Smb)
+                && QDir::cleanPath(QString::fromStdString(Current.root_)).compare(Folder, Qt::CaseInsensitive) == 0)
+                Model->Refresh();
+        };
+        if (!Model->IsLoading()) Refresh();
+        else QObject::connect(Model, &CFsModelT::sigRefreshCompleted, Model, Refresh,
+            Qt::ConnectionType(Qt::QueuedConnection | Qt::SingleShotConnection));
+    }
+
     QVector<QModelIndex> SelectedEntries(CFSModel* Model, const CommandContext& Context)
     {
         QSet<QString> Pending;
@@ -517,11 +534,7 @@ CommandUiBridge::CommandUiBridge(QWidget* Main) : QObject(Main), main_(Main), ex
         }
         if (Result.snapshot_.metadata_.options_.starts_with("rename-record=")) {
             const auto Folder = QDir::cleanPath(QString::fromStdString(Result.snapshot_.metadata_.source_));
-            for (auto* Model : Guard->main_->findChildren<CFSModel*>()) if (Model->GetRoot() && Model->ProviderEnabled() && !Model->IsLoading()) {
-                const auto Current = Model->GetRoot()->ReadLocation(Model->GetCurrentPathWithRoot());
-                if ((Current.kind_ == LocatorKind::Local || Current.kind_ == LocatorKind::Smb)
-                    && QDir::cleanPath(QString::fromStdString(Current.root_)).compare(Folder, Qt::CaseInsensitive) == 0) Model->Refresh();
-            }
+            for (auto* Model : Guard->main_->findChildren<CFSModel*>()) RefreshRenamedFolder(Model, Folder);
         }
         const auto It = Guard->affectedLocations_.find(Result.snapshot_.id_);
         if (It == Guard->affectedLocations_.end()) return;
@@ -3942,7 +3955,10 @@ void CommandUiBridge::PromptFileTools(bool Rename, const QModelIndex& Index, con
             for (const auto& Key : View->SelectionOrderKeys()) if (const auto It = PathOf.constFind(Key); It != PathOf.cend()) Order.append(*It);
     hc::ui::BatchRenameDialog Dialog(Paths, Supported, main_, Context.selectionManifest_, fileJobs_);
     Dialog.onSubmitted_ = [this, RemoveSelection](const std::string& Id) { if (RemoveSelection) jobSelections_[Id] = RemoveSelection; };
-    Dialog.onChanged_ = Refresh; Dialog.SetSelectionOrder(Order);
+    // Native folders refresh from job completion even if the dialog has closed.
+    // Search results can have a different base from the folder in the journal.
+    if (Model->IsSearchResults()) Dialog.onChanged_ = Refresh;
+    Dialog.SetSelectionOrder(Order);
     StartRename(Dialog);
 }
 

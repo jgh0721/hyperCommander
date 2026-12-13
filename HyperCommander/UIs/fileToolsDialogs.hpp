@@ -86,7 +86,7 @@ private:
     void applySelectionOrder();
     void computeStemLengths();
     void updateSummaryHeader();
-    void preview();
+    void preview(const QString& ExecutionError = {});
     void applyPlan(QList<filetools::RenameRow> Rows);
     void loadDates();
     void updateDescription();
@@ -152,7 +152,7 @@ private:
     std::stop_source scanStop_, planStop_, metadataStop_;
     filetools::RenameJobController* jobs_;
     QPointer<QObject> jobOwner_;
-    QString recordId_, pendingRecordId_;
+    QString recordId_, pendingRecordId_, executionError_;
     std::string jobId_;
     QPushButton* background_;
     QEventLoop* autoLoop_ = nullptr;

@@ -854,14 +854,18 @@ filetools::Rules BatchRenameDialog::rules() const {
     return R;
 }
 
-void BatchRenameDialog::preview() {
+void BatchRenameDialog::preview(const QString& ExecutionError) {
     planReady_ = false;
     if (applying_ || !ready_ || busy_ || metadataLoading_) return;
     const bool Exif = !archive_ && (programOf(mask_).UsesExif() || programOf(extension_).UsesExif() || programOf(find_).UsesExif() || programOf(replace_).UsesExif());
     if (Exif && !exifUsed_) { exifUsed_ = true; loadDates(); return; }
     exifUsed_ = Exif;
     allowExecute_ = true; ++generation_; planStop_.request_stop(); planStop_ = std::stop_source{}; SetAcceptEnabled(false);
-    SetMessage(tr("이름 변경 계획을 계산하고 있습니다…")); previewTimer_->start();
+    // Rebuilding the preview after a failed run must not erase the reason it failed.
+    executionError_ = ExecutionError;
+    if (executionError_.isEmpty()) SetMessage(tr("이름 변경 계획을 계산하고 있습니다…"));
+    else SetMessage(executionError_, true);
+    previewTimer_->start();
     updatePresetState();
 }
 
@@ -894,7 +898,7 @@ void BatchRenameDialog::applyPlan(QList<RenameRow> Rows) {
     else if (Model->rowCount()) comparison_->selectKey(Model->rowAt(0)->key, false);
     nextError_->setEnabled(Errors + Skipped > 0);
     SetAcceptEnabled(allowExecute_ && Changes > 0 && !Errors);
-    if (allowExecute_) SetMessage(Errors ? tr("충돌·오류 %1개 때문에 실행할 수 없습니다. F8로 찾아 고치거나 처리 방식을 바꾸세요.").arg(Errors) : QString(), Errors > 0);
+    if (allowExecute_ && executionError_.isEmpty()) SetMessage(Errors ? tr("충돌·오류 %1개 때문에 실행할 수 없습니다. F8로 찾아 고치거나 처리 방식을 바꾸세요.").arg(Errors) : QString(), Errors > 0);
     planReady_ = true;
     updateDescription(); updateTokens(); updatePresetState(); notifyAuto();
 }
@@ -1223,15 +1227,19 @@ void BatchRenameDialog::run(bool Undo, bool Background) {
     using Prepared = storage::Result<operations::PreparedJob>; auto* Watcher = new QFutureWatcher<Prepared>(this);
     connect(Watcher, &QFutureWatcher<Prepared>::finished, this, [this, Watcher, Plan, Undo, Background] {
         auto Prepared = Watcher->future().takeResult(); Watcher->deleteLater();
-        if (!Prepared.HasValue() || !jobOwner_) {
-            busy_ = false; setControlsEnabled(true); preview();
+        const auto Failed = [this](const QString& Error) {
+            busy_ = false; setControlsEnabled(true); preview(Error);
             undoButton_->setEnabled(!undo_.isEmpty() && !undone_); redoButton_->setEnabled(!undo_.isEmpty() && undone_);
-            SetMessage(Prepared.HasValue() ? tr("작업 관리자가 종료되었습니다.") : hc::ui::ErrorText(Prepared.Failure()), true); notifyAuto(); return;
+            notifyAuto();
+        };
+        if (!Prepared.HasValue() || !jobOwner_) {
+            Failed(Prepared.HasValue() ? tr("작업 관리자가 종료되었습니다.") : hc::ui::ErrorText(Prepared.Failure()));
+            return;
         }
         pendingRecordId_ = QString::fromStdString(Prepared.Value().request_.metadata_.options_).mid(14);
         Prepared.Value().request_.deferred_ = cancelWhenReady_;
         auto Started = jobs_->SubmitRename(std::move(Prepared.Value()), Undo ? undone_ ? tr("이름 변경 다시 실행") : tr("이름 변경 실행 취소") : tr("다중 이름 변경"), Background);
-        if (!Started.HasValue()) { busy_ = false; setControlsEnabled(true); preview(); SetMessage(hc::ui::ErrorText(Started.Failure()), true); notifyAuto(); return; }
+        if (!Started.HasValue()) { Failed(hc::ui::ErrorText(Started.Failure())); return; }
         const auto Handle = Started.Value(); jobId_ = Handle.id_;
         if (onSubmitted_) onSubmitted_(jobId_);
         if (!Undo) rememberRules();
@@ -1286,7 +1294,7 @@ void BatchRenameDialog::finish(const filetools::BatchResult& Result, const QList
         SetMessage(undone_ ? tr("원래 이름으로 되돌렸습니다. 다시 실행할 수 있습니다.") : tr("이름 변경 완료. 다음 실행은 마스크를 수정한 뒤 진행하세요."));
     } else {
         bool Restored = true; for (int I = 0; I < Plan.size(); ++I) if (Result.current_[I].path_ != Plan[I].source_.path_ || Result.current_[I].identity_.isEmpty()) Restored = false;
-        Store(); preview(); SetMessage(Result.error_, true);
+        Store(); preview(Result.error_);
         if (!Restored) {
             undo_.clear(); ready_ = false; setControlsEnabled(false); SetAcceptEnabled(false);
             QList<RenameRow> Rows;

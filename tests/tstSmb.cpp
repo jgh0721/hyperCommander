@@ -428,6 +428,9 @@ private slots:
         {
             const QStringList Allowed{"multiTabNavigationCostUi", "firstPublicationColumnsUi", "environmentCommandsUi", "environmentViewUi", "registryRegDocumentUi", "registryImportUi", "registrySearchUi", "registryLinksUi", "registryRestartUi", "registryPolicyUi", "registryAutorunUi", "registryHistoryUi", "registryTreeUi", "registryMutationUi", "registryFocusUi", "registryEditorUi", "registryViewUi", "registryNavigationUi", "registryAsyncSelectionUi", "contentContainerNavigationUi", "flatViewUi", "zipDeleteAfterUseUi", "mappedDeleteFailureUi", "viewerPreparationBanner", "systemViewUi", "audioPreviewUi", "cueAudioPreviewUi", "createdFolderFocusUi","fileCompareUi", "archiveNavigationPositionUi", "navigationProgressUi", "navigationEnterRepeatUi","navigationLargeFolderScrollUi","fileDeleteCursorUi", "shiftBoundarySelectionUi", "itemSelectionUi", "itemSelectionRefreshUi", "selectionRefreshAndArchiveGuardUi", "driveRootNavigationUi", "folderSizesUi", "renameCancellationFocusUi", "hiddenViewerPreparationKeepsFocusUi", "dialogFocusReturnUi", "commandLineFocusReturnUi", "windowActivationStateRepairUi", "windowSwitchFocusUi", "shellMenuUi", "nativeCellEditingBlockedUi", "inlineRenameClicksUi", "inlineRenameResortUi", "inlineRenameUi", "inlineRenameGeometryUi", "pluginApplicationSelectionUi", "rhwpDownloadsTimingUi", "rhwpF4ProductUi", "rhwpF3ProductUi", "archiveImageNavigationUi", "documentProductSavesUi", "documentCommandsUi", "epubProductKeys", "epubStartupFailureUi", "r23FileWritesUi", "r23ArchiveBenchmark", "r22LaboratoryUi", "r22ArchiveBenchmark", "r21TransferProgressUi", "r21ArchiveBenchmark", "r20LaboratoryUi", "r20ArchiveBenchmark", "r19ArchiveBenchmark", "r18ManyFilesExtractUi", "r18LargeExtractUi", "r16ArchiveCommandsUi", "r15RenameQueueUi", "r15RenameRestartUi", "r14ThemeConsistencyUi", "r14ThemeRestartUi", "r14SettingsPolishUi", "r13SettingsOptionsUi", "r13AutomaticColumnsUi", "r13SingleInstanceUi", "r13RestartUi", "r12ReferenceMainUi", "r12RestartUi", "r11ResponsiveJobsUi", "r10PermissionChoicesUi", "r9FileMasksUi", "r9LargeRenameUi", "r9NewFileUi", "r8CopyDefaultsUi", "r8CopyCommandsUi", "r7JobHistoryRestartUi", "r7QueueAndRetryUi", "r6FileDialogsUi", "r6FileOperationsUi", "r6RecentRestartUi", "r5SettingsUi", "r5RestartUi", "menuBarSettingsUi", "thumbnailProviderUi", "thumbnailViewUi", "thumbnailSettingsUi", "thumbnailRestartUi", "listPresentationUi", "mainPanelChromeUi", "mainWindowEdgeResizeUi", "permissionsUi", "fileToolsUi", "batchRenameMaskUi", "batchRenamePanelOrderUi", "fileColorSettingsUi", "fileColorLayoutUi", "fileColorAppearanceUi", "fileColorPreviewUi", "fileColorFinalReviewUi", "fileColorConditionsUi", "fileColorPatternModesUi", "fileColorFirstPaintUi", "fileColorLargeFolderUi", "settingsPagesCaptureUi", "favoritesCaptureUi", "favoritesShellAndReorderUi", "favoritesAddCurrentUi", "displayPreferencesPreserveStoredRulesUi", "foregroundJobsAndTimeoutUi", "backgroundJobManagerUi", "builtinNestedArchives", "sevenZipCreateUi", "builtinUnEggNavigation", "builtinSevenZipNavigation", "fileJobDesignUi", "fileJobResultPagesUi", "closingWindowCancelsWaitingFileJob", "activePanelAppearanceUi", "displayAndNavigationSettingsUi", "directoryHotListPlacementUi", "directoryHotListFocusUi", "navigationRefreshSettingsUi", "comboAndListPreferencesUi", "watercolorSettingsUi", "watercolorGridStateUi", "firstRunAppearanceUi", "appearanceInteractionUi", "columnWdxUi", "columnLuaUi", "columnsLargeListingUi", "columnWorkspaceSelectionUi", "columnPreviewAndScopesUi", "columnTemplatesAndAsyncUi", "columnFieldPickerUi", "fieldConditionColorsAndSelectionUi", "fieldConditionPrefetchAndGraceUi", "fieldConditionPreviewCaptureUi", "listLayoutSettingsUi", "listLayoutRestartUi", "jsonSettingsUi", "passwordAndNestedArchivesUi", "qtitanCacheAndSortUi", "qtitanFileManagerUi", "columnMetadataTextUi", "columnFitToPaneUi", "columnWidthLayoutAndSettings", "columnResizeVisibilityAndScrollbars", "automationCommandsUi", "scopedSearchUi", "workspaceBootUi", "workspaceRestoreUi", "workspaceWatchAndMetadataUi", "largeAutomaticRefreshPreservesViewUi", "protectedParentNavigationUi", "isoPluginUi", "dopusPluginsUi", "dataPluginsUi", "networkDriveStartup", "builtinArchiveBatchRenameUi", "archiveCommandsAndBatchUi", "archiveCrossContainerMovesUi", "viewerCommandsAndPreviewUi", "wcxHostSettingsPersistence", "wcxHostApprovalUi", "configuredHostNavigation", "viewerLifetimeSoak", "wlxViewerCommandsUi"};
             QVERIFY2(Allowed.contains(QString::fromLatin1(QTest::currentTestFunction()))
+                || QString::fromLatin1(QTest::currentTestFunction()) == "batchRenameReplacePanelUi"
+                || QString::fromLatin1(QTest::currentTestFunction()) == "batchRenameLoadingUi"
+                || QString::fromLatin1(QTest::currentTestFunction()) == "batchRenameFailureUi"
                 || QString::fromLatin1(QTest::currentTestFunction()) == "forcePathWaitAndGraphAxisUi"
                 || QString::fromLatin1(QTest::currentTestFunction()) == "fileIndexSettingsUi"
                 || QString::fromLatin1(QTest::currentTestFunction()) == "passwordManagerSettingsUi"
@@ -18091,6 +18094,131 @@ private slots:
         QTest::keyClick(Preview, Qt::Key_F6, Qt::ShiftModifier); QTRY_COMPARE(QApplication::focusWidget(), static_cast<QWidget*>(Find));
         QTest::keyClick(Find, Qt::Key_F6, Qt::ShiftModifier); QTRY_COMPARE(QApplication::focusWidget(), static_cast<QWidget*>(Mask));
         Dialog.CancelButton()->click();
+    }
+    void batchRenameReplacePanelUi()
+    {
+        const auto Workspace = main_->CaptureWorkspace();
+        auto& Settings = hc::settings::AppSettings();
+        const auto Before = Settings.Object();
+        QTemporaryDir Temp;
+        QVERIFY(Temp.isValid());
+        const auto Restore = qScopeGuard([&] { main_->RestoreWorkspace(Workspace); Settings.Replace(Before); Settings.Commit(); });
+        auto Options = Settings.Read(hc::settings::Section::Options).toObject();
+        Options["renameRestoreLast"] = false;
+        QVERIFY(Settings.Put(hc::settings::Section::Options, Options));
+        const auto Folder = Temp.filePath("StreamFab/Youtube Plus");
+        QVERIFY(QDir().mkpath(Folder));
+        const auto Find = QStringLiteral("쯔양몇끼 _ 웨이브");
+        const auto Replace = QStringLiteral("쯔양몇끼");
+        QStringList Expected;
+        for (int I = 0; I < 9; ++I) {
+            const auto Tail = (I ? QString("_%1").arg(I) : QString())
+                + QString(".S01E0%1.H264.1080P.AAC.2.0.WEB-DL.WV-DevTester.mkv").arg(I + 1);
+            QFile File(QDir(Folder).filePath(Find + Tail));
+            QVERIFY(File.open(QIODevice::WriteOnly));
+            QCOMPARE(File.write(QByteArray::number(I)), 1);
+            Expected.append(Replace + Tail);
+        }
+        auto* Panel = panels_.front();
+        Panel->ChangeCurrentPath(QDir::toNativeSeparators(Folder), {});
+        Panel->sig_NotifyPanelActivated();
+        auto* Model = model(Panel);
+        auto* View = qobject_cast<CGridView*>(Panel->GetFocusView(Panel->CurrentTabIndex()));
+        QVERIFY(View);
+        QTRY_VERIFY(!Model->IsLoading() && names(Model).size() == Expected.size());
+        QStringList Keys;
+        for (int Row = 0; Row < Model->rowCount(); ++Row) {
+            const auto Item = Model->GetFileInfo(Model->index(Row, 0));
+            if (Item && Item->storageEntry_ && Item->Name_ != "..") Keys.append(hc::workspace::SelectionKey(*Item->storageEntry_));
+        }
+        QCOMPARE(Keys.size(), Expected.size());
+        View->RestoreSelection(Keys, Keys.first());
+        auto* Command = TyStCommandMgr::GetInstance()->Bridge()->Action("hc.file.batchRename");
+        QTRY_VERIFY(Command && Command->isEnabled());
+        QTimer Driver;
+        QElapsedTimer Clock;
+        Clock.start();
+        bool Clicked = false;
+        connect(&Driver, &QTimer::timeout, this, [&] {
+            auto* Dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+            if (!Dialog || Dialog->objectName() != "hc.batchRename") return;
+            if (Clock.elapsed() > 15000 || Dialog->findChild<QPushButton*>("hc.rename.undo")->isEnabled()) {
+                Dialog->reject();
+                return;
+            }
+            auto* Search = Dialog->findChild<QLineEdit*>("hc.rename.find");
+            if (Clicked || !Search->isEnabled()) return;
+            if (Search->text() != Find) {
+                Search->setText(Find);
+                auto* Replacement = Dialog->findChild<QLineEdit*>("hc.rename.replace");
+                Replacement->setFocus();
+                Replacement->setText(Replace);
+                return;
+            }
+            auto* Button = Dialog->findChild<QPushButton*>("hc.dialog.accept");
+            if (!Button->isEnabled()) return;
+            Clicked = true;
+            QTest::mouseClick(Button, Qt::LeftButton);
+        });
+        Driver.start(25);
+        Command->trigger();
+        QTRY_VERIFY(Clicked);
+        QTRY_COMPARE_WITH_TIMEOUT(QDir(Folder).entryList(QDir::Files, QDir::Name), Expected, 15000);
+        QTRY_COMPARE_WITH_TIMEOUT(names(Model), Expected, 15000);
+    }
+    void batchRenameLoadingUi()
+    {
+        const auto Workspace = main_->CaptureWorkspace();
+        QTemporaryDir Temp;
+        QVERIFY(Temp.isValid());
+        const auto Restore = qScopeGuard([&] { main_->RestoreWorkspace(Workspace); });
+        auto* Panel = panels_.front();
+        Panel->ChangeCurrentPath(QDir::toNativeSeparators(Temp.path()), {});
+        auto* Model = static_cast<CFSModel*>(model(Panel));
+        QTRY_VERIFY(!Model->IsLoading());
+        auto* Jobs = TyStCommandMgr::GetInstance()->Bridge()->FileJobs();
+        hc::operations::JobResult Result;
+        Result.snapshot_.metadata_.options_ = "rename-record=test";
+        Result.snapshot_.metadata_.source_ = Temp.path().toStdString();
+        Result.snapshot_.state_ = hc::operations::JobState::Completed;
+        QSignalSpy Reads(Model, &CFSModel::DirectoryReadStarted);
+        Model->Refresh();
+        QVERIFY(Model->IsLoading());
+        Jobs->onFinished_(Result);
+        QTRY_VERIFY(!Model->IsLoading() && Reads.size() == 2);
+        // A pending navigation must win over the rename of the previous folder.
+        const auto Other = Temp.filePath("other");
+        QVERIFY(QDir().mkdir(Other));
+        Reads.clear();
+        Panel->ChangeCurrentPath(QDir::toNativeSeparators(Other), {});
+        QVERIFY(Model->IsLoading());
+        Jobs->onFinished_(Result);
+        QTRY_VERIFY(!Model->IsLoading());
+        QCoreApplication::processEvents();
+        QCOMPARE(QDir::cleanPath(Model->GetCurrentPathWithRoot()), Other);
+        QCOMPARE(Reads.size(), 1);
+    }
+    void batchRenameFailureUi()
+    {
+        QTemporaryDir Temp;
+        QVERIFY(Temp.isValid());
+        const auto Path = Temp.filePath("before.txt");
+        QFile File(Path);
+        QVERIFY(File.open(QIODevice::WriteOnly));
+        File.close();
+        hc::ui::BatchRenameDialog Dialog({Path}, true, main_);
+        Dialog.show();
+        auto* Mask = Dialog.findChild<QLineEdit*>("hc.rename.mask");
+        QTRY_VERIFY(Mask->isEnabled());
+        Mask->setText("after");
+        QTRY_VERIFY(Dialog.AcceptButton()->isEnabled());
+        QVERIFY(Temp.remove());
+        Dialog.AcceptButton()->click();
+        QTRY_VERIFY(Dialog.AcceptButton()->isEnabled());
+        auto* Message = Dialog.findChild<QLabel*>("hc.dialog.message");
+        QVERIFY(Message->isVisible() && !Message->text().isEmpty());
+        Mask->setText("another");
+        QTRY_VERIFY(Dialog.AcceptButton()->isEnabled() && Message->isHidden());
     }
     void batchRenamePanelOrderUi()
     {
