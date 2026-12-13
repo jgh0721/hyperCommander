@@ -2758,8 +2758,14 @@ private slots:
     {
         QTemporaryDir Temp; const auto Path=Temp.filePath("HyperEditor.json");
         const QString Key="documentViews/imageView/comic/coverAlone";
+        const QString DirectionKey="documentViews/imageView/comic/rtl";
         {DocumentSettingsDialog Dialog(Path,{});
             Dialog.ShowPage("image");
+            auto* Direction = Dialog.findChild<QComboBox*>(DirectionKey);
+            QVERIFY(Direction);
+            QCOMPARE(Direction->currentText(), QStringLiteral("왼쪽←오른쪽"));
+            QVERIFY(Direction->currentData().toBool());
+            Direction->setCurrentIndex(Direction->findData(false));
             auto* CoverCard = Dialog.findChild<QCheckBox*>(Key);
             QVERIFY(CoverCard);
             auto* Group = CoverCard->parentWidget();
@@ -2772,6 +2778,7 @@ private slots:
         {DocumentSettingsDialog Dialog(Path,{});auto* Cover=Dialog.findChild<QCheckBox*>(Key);QVERIFY(!Cover->isChecked());Cover->setChecked(true);Dialog.reject();}
         QCOMPARE(Read(Path),Saved);
         DocumentSettingsDialog Dialog(Path, {}, nullptr, "image");
+        QCOMPARE(Dialog.findChild<QComboBox*>(DirectionKey)->currentText(), QStringLiteral("왼쪽→오른쪽"));
         for(const auto* Id:{"image.volumePrevious","image.volumeNext","image.fullscreen","image.fullscreenAlternate","image.animation","image.previousSpace","image.basicFitWidth","image.slideshow","image.singlePage","image.pageList","image.retryPage"})
             QVERIFY(Dialog.findChild<QKeySequenceEdit*>("documentViews/shortcuts/bindings/"+QString(Id)));
         Dialog.ShowPage("shortcuts");

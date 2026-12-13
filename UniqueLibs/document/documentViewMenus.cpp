@@ -632,7 +632,7 @@ namespace hc::document
         contribution_.menuTitle_ = Title; modeMenu_->setTitle(Title);
         QList<QAction*> Scoped = modeMenu_->actions() + toolbar_->actions() + contribution_.viewActions_ + contribution_.editActions_;
         for (auto* Action : Scoped) if (viewKinds::Has(Action)) Action->setVisible(viewKinds::Applies(Action, Kind));
-        const auto State = reading_->isHidden() ? QJsonObject{} : reading_->State();
+        const auto State = reading_->State();
         if (auto *Mark=chromeOwner_->findChild<QAction*>("readingWatermarkButton")) {
             Mark->setVisible(viewKinds::Applies(Mark,Kind) && reading_->WatermarkToolVisible());
             Mark->setText(reading_->WatermarkLabel());
@@ -641,7 +641,6 @@ namespace hc::document
         }
         if (auto* Gap = chromeOwner_->findChild<QAction*>("readingGapButton")) Gap->setText(tr("간격 %1 px").arg(State["gap"].toInt()));
         for (auto* Action : toolbar_->actions()) {
-            const QSignalBlocker Block(Action);
             if (Action->objectName() == QLatin1String("readingSpreadButton")) Action->setChecked(State["mode"].toInt() == ImageReadingView::Comic);
             else if (Action->objectName() == QLatin1String("readingDirectionButton")) Action->setText(State["rtl"].toBool() ? tr("왼쪽←오른쪽") : tr("왼쪽→오른쪽"));
             else if (Action->objectName() == QLatin1String("readingFitButton")) {

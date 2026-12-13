@@ -2930,6 +2930,49 @@ private slots:
         QTRY_VERIFY(Filled);
         QCOMPARE(View.Content().size(), QSize(30,15));
     }
+    void comicDirectionSession()
+    {
+        QTemporaryDir Root;
+        Fixture(Root.path(), 6);
+        auto Book = OpenImageBook(Root.path());
+        QVERIFY(Book.HasValue());
+        const auto Config = qApp->property("documentViewsConfigDir");
+        qApp->setProperty("documentViewsConfigDir", Root.path());
+        const auto RestoreConfig = qScopeGuard([&] { qApp->setProperty("documentViewsConfigDir", Config); });
+        auto &Direction = ComicDirection::Instance();
+        const bool Original = Direction.RightToLeft();
+        const bool Saved = AppSettings().value("imageView/comic/rtl").toBool();
+        const auto Restore = qScopeGuard([&] { Direction.ApplyDefault(Saved); Direction.Select(Original); });
+        Direction.ApplyDefault(true);
+        Direction.Select(true);
+        ImageReadingView First, Second;
+        First.Load(Book.Value(), Picture());
+        Second.Load(Book.Value(), Picture());
+        First.SetMode(ImageReadingView::Single);
+        QVERIFY(First.RunCommand("image.left"));
+        QCOMPARE(First.State()["page"].toInt(), 1);
+        QFile History(hc::defaults::edit::ImageReadingFile(Root.path()));
+        const QJsonObject Legacy{{"revision", Book.Value()->revision_}, {"rtl", true},
+                                 {"pageId", Book.Value()->pages_[1].id_}};
+        QVERIFY(History.open(QIODevice::WriteOnly));
+        QVERIFY(History.write(QJsonDocument(QJsonObject{{Book.Value()->path_, Legacy}}).toJson()) > 0);
+        History.close();
+        Second.SetRightToLeft(false);
+        QVERIFY(!First.State()["rtl"].toBool());
+        QVERIFY(First.RunCommand("image.right"));
+        QCOMPARE(First.State()["page"].toInt(), 2);
+        Direction.ApplyDefault(true);
+        ImageReadingView Reopened;
+        Reopened.Load(Book.Value(), Picture());
+        QVERIFY(Reopened.property("readingHistoryRestored").toBool());
+        QCOMPARE(Reopened.State()["page"].toInt(), 1);
+        QVERIFY(!Reopened.State()["rtl"].toBool());
+        QCOMPARE(AppSettings().value("imageView/comic/rtl").toBool(), Saved);
+        Direction.ApplyDefault(false);
+        Direction.ApplyDefault(true);
+        QVERIFY(First.State()["rtl"].toBool());
+        QVERIFY(Reopened.State()["rtl"].toBool());
+    }
     void readerModeNumberKeys()
     {
         QTemporaryDir Root;
@@ -4095,7 +4138,11 @@ private slots:
         QVERIFY(DirectionButton);
         QCOMPARE(DirectionButton->toolButtonStyle(), Qt::ToolButtonTextOnly);
         QCOMPARE(DirectionButton->text(), QStringLiteral("왼쪽→오른쪽"));
-        DirectionButton->click();
+        std::unique_ptr<QMenu> Context(Reader->CreateContextMenu());
+        auto *Toggle = Context->findChild<QAction *>("readingContext.rightToLeft");
+        QVERIFY(Toggle);
+        QCOMPARE(Toggle->text(), DirectionButton->text());
+        Toggle->trigger();
         QVERIFY(Reader->State()["rtl"].toBool());
         QCOMPARE(DirectionButton->text(), QStringLiteral("왼쪽←오른쪽"));
         DirectionButton->click();
@@ -4576,16 +4623,16 @@ private slots:
             auto *Action = Of->findChild<QAction *>(QString::fromLatin1(Name)); return Action ? Action->text().section(QLatin1Char('\t'), 1) : QString("missing");
         };
         const auto Native = [](const char *Portable) { return QKeySequence(QString::fromLatin1(Portable), QKeySequence::PortableText).toString(QKeySequence::NativeText); };
-        const QStringList Expected = Webtoon
+        const auto Expected = [&] { return Webtoon
             ? QStringList{QStringLiteral("다음 화면"), QStringLiteral("이전 화면"), "|", QStringLiteral("이미지로 이동…"), "|",
                           QStringLiteral("맞춤"), QStringLiteral("이미지 간격"), "|", QStringLiteral("책갈피 저장"), QStringLiteral("책갈피로 이동…"), "|",
                           QStringLiteral("이 이미지 다시 읽기"), QStringLiteral("화질 보정"), QStringLiteral("워터마크 보정"), QStringLiteral("전체 화면")}
             : QStringList{QStringLiteral("다음 쪽"), QStringLiteral("이전 쪽"), "|", QStringLiteral("쪽으로 이동…"), QStringLiteral("페이지 목록…"), "|",
-                          QStringLiteral("두 쪽 보기"), QStringLiteral("왼쪽←오른쪽"), QStringLiteral("맞춤"), "|",
+                          QStringLiteral("두 쪽 보기"), View.State()["rtl"].toBool() ? QStringLiteral("왼쪽←오른쪽") : QStringLiteral("왼쪽→오른쪽"), QStringLiteral("맞춤"), "|",
                           QStringLiteral("책갈피 저장"), QStringLiteral("책갈피로 이동…"), "|",
-                          QStringLiteral("이 쪽 다시 읽기"), QStringLiteral("화질 보정"), QStringLiteral("워터마크 보정"), QStringLiteral("전체 화면")};
+                          QStringLiteral("이 쪽 다시 읽기"), QStringLiteral("화질 보정"), QStringLiteral("워터마크 보정"), QStringLiteral("전체 화면")}; };
         std::unique_ptr<QMenu> Menu(View.CreateContextMenu());
-        QCOMPARE(Items(Menu.get()), Expected);
+        QCOMPARE(Items(Menu.get()), Expected());
         QCOMPARE(Key(Menu.get(), "readingContext.next"), Native("Space"));
         QCOMPARE(Key(Menu.get(), "readingContext.previous"), Native(Webtoon ? "Shift+Space" : "Backspace"));
         QCOMPARE(Key(Menu.get(), "readingContext.goTo"), Native("Ctrl+G"));
@@ -4610,7 +4657,7 @@ private slots:
             QCOMPARE(View.State()["gap"].toInt(), 16);
         } else {
             QVERIFY(Menu->findChild<QAction *>("readingContext.spread")->isChecked());
-            QCOMPARE(Menu->findChild<QAction *>("readingContext.rightToLeft")->isChecked(), View.State()["rtl"].toBool());
+            QVERIFY(!Menu->findChild<QAction *>("readingContext.rightToLeft")->isCheckable());
             const bool Rtl = View.State()["rtl"].toBool();
             Menu->findChild<QAction *>("readingContext.rightToLeft")->trigger();
             QCOMPARE(View.State()["rtl"].toBool(), !Rtl);
@@ -4639,7 +4686,7 @@ private slots:
         QCoreApplication::sendEvent(View.viewport(), &Event);
         auto *Popup = qobject_cast<QMenu *>(QApplication::activePopupWidget()); QVERIFY(Popup);
         QCOMPARE(Popup->objectName(), QStringLiteral("imageReadingContextMenu"));
-        QCOMPARE(Items(Popup), Expected);
+        QCOMPARE(Items(Popup), Expected());
         Popup->close();
         QTRY_VERIFY(!QApplication::activePopupWidget());
     }

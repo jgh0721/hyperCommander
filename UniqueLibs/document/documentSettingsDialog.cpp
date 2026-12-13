@@ -765,6 +765,9 @@ DocumentSettingsDialog::DocumentSettingsDialog(QString Path, const QList<QAction
     }
     auto* ImagePage = Page(tr("이미지 뷰어"), tr("이미지와 코믹 읽기 설정을 관리합니다."));
     auto* ComicCard = Card(ImagePage, tr("코믹"));
+    Combo(ComicCard, "documentViews/imageView/comic/rtl", tr("읽기 방향"),
+          {tr("왼쪽←오른쪽"), tr("왼쪽→오른쪽")}, {true, false});
+    Note(ComicCard, tr("뷰어에서 바꾼 읽기 방향은 프로그램을 종료할 때까지 모든 만화책에 적용됩니다."));
     Check(ComicCard, "documentViews/imageView/comic/coverAlone", tr("표지 단독"));
     Note(ComicCard, tr("코믹 보기에서 첫 쪽을 단독으로 표시합니다. 읽기 설정 메뉴에서 바꾼 값도 함께 저장됩니다."));
     auto *MarkCard=Card(ImagePage,tr("워터마크 보정"));

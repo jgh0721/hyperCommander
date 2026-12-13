@@ -1178,6 +1178,8 @@ namespace hc::document
         }
         if (externalWatcher_) externalWatcher_->reloadSettings();
         if (!Chrome.isEmpty() && !ApplyChromeSettings(Chrome)) ShowShellError(tr("문서 표시 설정이 올바르지 않습니다."));
+        ComicDirection::Instance().ApplyDefault(Views["imageView"].toObject()["comic"].toObject()["rtl"].toBool(
+            hc::defaults::edit::ViewValue("imageView/comic/rtl").toBool()));
         const bool Cover = Views["imageView"].toObject()["comic"].toObject()["coverAlone"].toBool(hc::defaults::edit::ViewValue("imageView/comic/coverAlone").toBool());
         const bool ShowWatermark=Views["imageView"].toObject()["watermark"].toObject()["showTool"].toBool(true);
         for (auto *Reader : findChildren<ImageReadingView*>()) {

@@ -318,7 +318,7 @@ namespace hc::defaults::edit
             {"epubEditor/requireEpubCheck", false},
             {"imageView/watermark/policy", 1}, {"imageView/watermark/defaultScope", 1},
             {"imageView/watermark/defaultStrength", 90}, {"imageView/watermark/showTool", true},
-            {"imageView/comic/coverAlone", false}, {"imageView/fullscreenRemember", true},
+            {"imageView/comic/rtl", true}, {"imageView/comic/coverAlone", false}, {"imageView/fullscreenRemember", true},
             {"imageView/fullscreenPinTop", false}, {"imageView/fullscreenPinBottom", false},
             {"imageView/fullscreenHideCursor", true}, {"imageView/normalMaximized", false},
             {"imageView/fullscreen", false},
@@ -429,7 +429,7 @@ namespace hc::defaults::edit
     }
     inline QJsonObject ImageReading()
     {
-        return {{"rtl", false}, {"split", false}, {"part", 0}, {"gap", 0}, {"fit", 1}, {"webtoonFit", 0},
+        return {{"split", false}, {"part", 0}, {"gap", 0}, {"fit", 1}, {"webtoonFit", 0},
             {"brightness", 0}, {"contrast", 1}, {"gamma", 1}, {"sharpness", 0}, {"grayscale", false},
             {"invert", false}, {"automaticNext", true}, {"zoom", 1}, {"filter", "auto"}, {"mode", 0}};
     }

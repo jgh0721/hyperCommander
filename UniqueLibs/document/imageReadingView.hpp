@@ -20,6 +20,23 @@ namespace hc::document
 class ImageWatermarkController;
 class ImageFramePlayer;
 class ImageReadingNavigator;
+// Shared by all comic tabs until exit or a change to the saved default.
+class ComicDirection final : public QObject
+{
+    Q_OBJECT
+  public:
+    static ComicDirection &Instance();
+    bool RightToLeft() const { return rtl_; }
+    void Select(bool Enabled);
+    void ApplyDefault(bool Enabled);
+  signals:
+    void Changed(bool Enabled);
+  private:
+    ComicDirection();
+    bool defaultRtl_;
+    bool rtl_;
+};
+
 class ImageReadingView final : public QAbstractScrollArea
 {
     Q_OBJECT
@@ -184,7 +201,7 @@ class ImageReadingView final : public QAbstractScrollArea
     QString modeOrigin_ = "legacy";
     bool analysisStarted_ = false;
     QString filter_ = hc::defaults::edit::ImageReading()["filter"].toString(), error_;
-    bool rtl_ = hc::defaults::edit::ImageReading()["rtl"].toBool();
+    bool rtl_ = ComicDirection::Instance().RightToLeft();
     bool cover_ = hc::defaults::edit::ViewValue("imageView/comic/coverAlone").toBool();
     bool split_ = hc::defaults::edit::ImageReading()["split"].toBool();
     bool automaticNext_ = hc::defaults::edit::ImageReading()["automaticNext"].toBool();

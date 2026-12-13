@@ -132,8 +132,35 @@ const std::array<ImageReadingView::NumericAdjustment, 4> ImageReadingView::numer
     {"gamma", &ImageReadingView::gamma_, 10, 500},
     {"sharpness", &ImageReadingView::sharpness_, 0, 200},
 }};
+ComicDirection::ComicDirection()
+    : defaultRtl_(AppSettings().value("imageView/comic/rtl").toBool()), rtl_(defaultRtl_)
+{
+}
+ComicDirection &ComicDirection::Instance()
+{
+    static ComicDirection Direction;
+    return Direction;
+}
+void ComicDirection::ApplyDefault(bool Enabled)
+{
+    if (defaultRtl_ == Enabled) return;
+    defaultRtl_ = Enabled;
+    Select(Enabled);
+}
+void ComicDirection::Select(bool Enabled)
+{
+    if (rtl_ == Enabled) return;
+    rtl_ = Enabled;
+    emit Changed(Enabled);
+}
+
 ImageReadingView::ImageReadingView(QWidget *Parent) : QAbstractScrollArea(Parent)
 {
+    connect(&ComicDirection::Instance(), &ComicDirection::Changed, this, [this](bool Enabled) {
+        rtl_ = Enabled;
+        previousGroups_.clear();
+        if (book_ && !suspended_ && mode_ != Webtoon) rebuild();
+    });
     animation_ = new ImageFramePlayer(this);
     connect(animation_, &ImageFramePlayer::Frame, this,
             [this](const QImage &Image)
@@ -323,8 +350,6 @@ void ImageReadingView::Load(std::shared_ptr<ImageBook> Book, const QImage &First
                 }
             splitPart_ = Entry["part"].toInt(Defaults["part"].toInt());
         }
-        rtl_ = Entry["rtl"].toBool(hc::defaults::edit::ImageReading()["rtl"].toBool());
-
         split_ = Entry["split"].toBool(hc::defaults::edit::ImageReading()["split"].toBool());
         bookmark_ = Entry["bookmark"].toObject();
         gap_ = qBound(0, Entry["gap"].toInt(hc::defaults::edit::ImageReading()["gap"].toInt()), 200);
@@ -453,10 +478,7 @@ void ImageReadingView::SetFilter(const QString &Id)
 }
 void ImageReadingView::SetRightToLeft(bool Enabled)
 {
-    rtl_ = Enabled;
-    previousGroups_.clear();
-    rebuild();
-    changed();
+    ComicDirection::Instance().Select(Enabled);
 }
 void ImageReadingView::SetCover(bool Enabled)
 {
@@ -1639,6 +1661,7 @@ void ImageReadingView::persist()
         Root = Doc.object();
     }
     auto Entry = State();
+    Entry.remove("rtl");
     Entry["fit"] = fit_;
     Entry["webtoonFit"] = webtoonFit_;
     Entry["revision"] = book_->revision_;
@@ -1781,7 +1804,7 @@ QMenu *ImageReadingView::CreateContextMenu(QWidget *Parent, std::optional<QPoint
     {
         // 두 쪽 보기 switches between the comic spread and single pages, as the toolbar toggle does.
         Check(Menu, "spread", tr("두 쪽 보기"), mode_ == Comic, [this](bool On) { SetMode(On ? Comic : Single); });
-        Check(Menu, "rightToLeft", tr("왼쪽←오른쪽"), rtl_, [this](bool On) { SetRightToLeft(On); });
+        Add(Menu, "rightToLeft", rtl_ ? tr("왼쪽←오른쪽") : tr("왼쪽→오른쪽"), {}, [this] { SetRightToLeft(!rtl_); });
     }
     auto *Fit = Sub("fit", tr("맞춤"));
     auto *Fits = new QActionGroup(Fit);
