@@ -430,7 +430,7 @@ namespace hc::document
         Add(tr("새 EPUB 책…"), "file.newEpub", [this] { newDocument(NewDocumentKind::Epub); });
         Add(tr("새 이미지…"), "file.newImage", [this] { requestNewDocument(nullptr, true); });
         Add(tr("열기…"), "openDocument", [this] {
-            auto* Dialog = new QFileDialog(this, tr("문서 열기"));
+            auto* Dialog = new QFileDialog(this, tr("문서 열기"), activeDocumentFolder());
             Dialog->setFileMode(QFileDialog::ExistingFiles);
             connect(Dialog, &QFileDialog::filesSelected, this, [this](const QStringList& Paths) {
                 QStringList Rejected;
@@ -682,9 +682,9 @@ namespace hc::document
             if (Scope == "epub-edit.source") return EpubEditing && InText;
             if (Id == "image.fullscreen" || Id == "image.fullscreenAlternate") return Tab && !Tab->loading_ && Tab->pane_->ViewId() == "image";
             if (Id == "pdf.fullscreen") return Tab && !Tab->loading_ && Tab->pane_->ViewId() == "pdf";
-            // 탐색기: 트리에 포커스가 있을 때만(필터 칸 · 이름 입력 칸은 뺀다). 워크스페이스 명령은 HyperEditor 만.
+            // 탐색기: 트리에 포커스가 있을 때만(필터 칸 · 이름 입력 칸은 뺀다). Viewer에서 선택한 폴더는 HyperEditor로 넘긴다.
             if (Scope == "explorer") return explorer_ && explorer_->OwnsShortcutFocus(Focus);
-            if (Id.startsWith(QLatin1String("workspace."))) return !hosted_;
+            if (Id.startsWith(QLatin1String("workspace."))) return !hosted_ || (Id == QLatin1String("workspace.openFolder") && explorer_);
             if (Id == QLatin1String("view.explorer")) return explorer_ != nullptr;
             if (Scope == "image" || Scope.startsWith("image.") || Scope == "pdf") return Tab && !Tab->loading_ && Tab->pane_->isAncestorOf(Focus) && !qobject_cast<QLineEdit*>(Focus)
                 && !qobject_cast<QAbstractSpinBox*>(Focus) && !qobject_cast<QComboBox*>(Focus) && Tab->pane_->CanRunViewCommand(Id);
@@ -766,7 +766,7 @@ namespace hc::document
         fileMenu_ = menu_->addMenu(tr("파일(&F)")); fileMenu_->setObjectName("documentFileMenu");
         if (!hosted_) fileMenu_->addAction(scoped(A("newDocument"), Of({K::None, K::Text, K::MarkdownPreview, K::RstPreview, K::MarkdownEdit, K::RstEdit, K::EpubRead, K::EpubEdit, K::Sqlite})));
         fileMenu_->addAction(A("openDocument"));
-        if (!hosted_) fileMenu_->addAction(A("workspace.openFolder"));
+        fileMenu_->addAction(A("workspace.openFolder"));
         fileMenu_->addAction(scoped(A("reloadDocument"), Documents));
         fileMenu_->addAction(A("editHwpDocument"));
         fileMenu_->addSeparator();
@@ -3200,8 +3200,7 @@ namespace hc::document
     {
         // 최근 워크스페이스(폴더): HyperEditor 는 워크스페이스로 열고, HyperViewer 는 HyperEditor 에 넘긴다.
         if (Document.kind_ == QLatin1String("folder") && QFileInfo(Document.path_).isDir()) {
-            if (!hosted_) OpenWorkspace(Document.path_);
-            else if (editRequest_.isEmpty()) { editRequest_ = {{"token", QUuid::createUuid().toString(QUuid::Id128)}, {"format", "explorer"}, {"path", Document.path_}, {"folder", true}}; update(); }
+            openInEditor(Document.path_, true);
             return;
         }
         if (!QFileInfo::exists(Document.path_)) {
@@ -4641,13 +4640,20 @@ void DocumentWorkspaceWidget::buildExplorer()
     workspaceSave_ = new QTimer(this); workspaceSave_->setObjectName("documentWorkspaceSave"); workspaceSave_->setSingleShot(true); workspaceSave_->setInterval(1500);
     connect(workspaceSave_, &QTimer::timeout, this, &DocumentWorkspaceWidget::saveWorkspace);
 }
+void DocumentWorkspaceWidget::openInEditor(const QString& Path, bool Folder)
+{
+    if (!hosted_) { if (Folder) OpenWorkspace(Path); else openByUser(Path); return; }
+    if (!editRequest_.isEmpty()) return;
+    editRequest_ = {{"token", QUuid::createUuid().toString(QUuid::Id128)}, {"format", "explorer"}, {"path", QFileInfo(Path).absoluteFilePath()}, {"folder", Folder}};
+    update();
+}
 void DocumentWorkspaceWidget::connectExplorer()
 {
     const auto Add = [this](const QString& Label, const QString& Id, auto Callback) {
         auto* Action = new QAction(Label, this); Action->setObjectName(Id); addAction(Action);
         connect(Action, &QAction::triggered, this, Callback); return Action;
     };
-    Add(tr("폴더 열기…"), QStringLiteral("workspace.openFolder"), [this] { showOpenFolderDialog(); })->setProperty("documentIconName", "open");
+    Add(hosted_ ? tr("HyperEditor에서 폴더 열기…") : tr("폴더 열기…"), QStringLiteral("workspace.openFolder"), [this] { showOpenFolderDialog(); })->setProperty("documentIconName", "open");
     Add(tr("워크스페이스 닫기"), QStringLiteral("workspace.close"), [this] { CloseWorkspace(); })->setEnabled(false);
     Add(tr("탐색기로 이동"), QStringLiteral("view.explorer"), [this] {
         if (!explorerTool_ || !explorer_) return;
@@ -4677,18 +4683,11 @@ void DocumentWorkspaceWidget::connectExplorer()
         auto* Action = findChild<QAction*>(Id, Qt::FindDirectChildrenOnly);
         return Action ? Action->shortcut().toString(QKeySequence::NativeText) : QString();
     });
-    // HyperViewer 는 바꾸지 않는다: 편집 · 워크스페이스는 HyperEditor 에 넘긴다(editRequest format "explorer").
-    const auto ToEditor = [this](const QString& Path, bool Folder) {
-        if (!hosted_) { if (Folder) OpenWorkspace(Path); else openByUser(Path); return; }
-        if (!editRequest_.isEmpty()) return;
-        editRequest_ = {{"token", QUuid::createUuid().toString(QUuid::Id128)}, {"format", "explorer"}, {"path", QFileInfo(Path).absoluteFilePath()}, {"folder", Folder}};
-        update();
-    };
     connect(explorer_, &ExplorerPanel::OpenRequested, this, &DocumentWorkspaceWidget::openFromExplorer);
     connect(explorer_, &ExplorerPanel::OpenFolderRequested, this, &DocumentWorkspaceWidget::showOpenFolderDialog);
-    connect(explorer_, &ExplorerPanel::OpenWorkspaceRequested, this, [ToEditor](const QString& Folder) { ToEditor(Folder, true); });
-    connect(explorer_, &ExplorerPanel::EditInEditorRequested, this, [ToEditor](const QString& Path) { ToEditor(Path, false); });
-    connect(explorer_, &ExplorerPanel::OpenFolderInEditorRequested, this, [ToEditor](const QString& Folder) { ToEditor(Folder, true); });
+    connect(explorer_, &ExplorerPanel::OpenWorkspaceRequested, this, [this](const QString& Folder) { openInEditor(Folder, true); });
+    connect(explorer_, &ExplorerPanel::EditInEditorRequested, this, [this](const QString& Path) { openInEditor(Path, false); });
+    connect(explorer_, &ExplorerPanel::OpenFolderInEditorRequested, this, [this](const QString& Folder) { openInEditor(Folder, true); });
     connect(explorer_, &ExplorerPanel::FindInFolderRequested, this, [this](const QString& Folder) { openSearch(false, Folder); });
     connect(explorer_, &ExplorerPanel::BuildRequested, this, [this](const QString& Folder) {
         // 그 프로젝트의 reST 문서로 빌드한다: 열린 것이 있으면 그것, 없으면 루트 문서(index.rst)를 연다.
@@ -4785,13 +4784,23 @@ void DocumentWorkspaceWidget::applyExplorerPreferences()
     explorer_->ApplySettings(Value);
     refreshExplorerRecent();
 }
+QString DocumentWorkspaceWidget::activeDocumentFolder() const
+{
+    const auto Tab = active();
+    if (!Tab || Tab->closed_ || Tab->recovered_ || !Tab->temporarySource_.isEmpty()) return {};
+    // F3로 연 문서는 임시 사본 대신 호스트가 알려 준 원본 파일이나 압축 파일의 위치를 쓴다.
+    const QFileInfo File(Tab->broker_ || !Tab->sourceToken_.isEmpty() ? Tab->readingPath_ : Tab->path_);
+    return File.isAbsolute() ? File.absolutePath() : QString();
+}
 void DocumentWorkspaceWidget::showOpenFolderDialog()
 {
-    if (hosted_) return;
-    const auto Start = !workspaceRoot_.isEmpty() ? QFileInfo(workspaceRoot_).absolutePath() : explorer_ ? explorer_->DocumentFolder() : QString();
+    if (hosted_ && !explorer_) return;
+    auto Start = activeDocumentFolder();
+    if (Start.isEmpty())
+        Start = !workspaceRoot_.isEmpty() ? QFileInfo(workspaceRoot_).absolutePath() : explorer_ ? explorer_->DocumentFolder() : QString();
     auto* Dialog = new QFileDialog(this, tr("폴더 열기"), Start);
     Dialog->setFileMode(QFileDialog::Directory); Dialog->setOption(QFileDialog::ShowDirsOnly, true);
-    connect(Dialog, &QFileDialog::fileSelected, this, [this](const QString& Folder) { if (!Folder.isEmpty()) OpenWorkspace(Folder); });
+    connect(Dialog, &QFileDialog::fileSelected, this, [this](const QString& Folder) { if (!Folder.isEmpty()) openInEditor(Folder, true); });
     OpenFileDialog(Dialog);
 }
 bool DocumentWorkspaceWidget::OpenWorkspace(const QString& Path, WorkspaceOrigin Origin)

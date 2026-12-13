@@ -372,7 +372,9 @@ namespace hc::document
         void connectExplorer();
         void refreshExplorer();
         void applyExplorerPreferences();
+        QString activeDocumentFolder() const;
         void showOpenFolderDialog();
+        void openInEditor(const QString& Path, bool Folder);
         bool bindWorkspace(const QString& Root, WorkspaceOrigin Origin);
         void unbindWorkspace();
         void restoreWorkspaceDocuments(const workspace::State& State, bool Layout);

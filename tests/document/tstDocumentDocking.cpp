@@ -24,6 +24,7 @@
 #include <QDir>
 #include <QJsonDocument>
 #include <QFile>
+#include <QFileDialog>
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QLabel>
@@ -596,6 +597,73 @@ private slots:
         Item->trigger(); QTRY_VERIFY(Explorer->isClosed());
         auto* Go = Widget.findChild<QAction*>("view.explorer"); QVERIFY(Go); QCOMPARE(Go->shortcut(), QKeySequence("Ctrl+Shift+X"));
         Go->trigger(); QTRY_VERIFY(!Explorer->isClosed());
+    }
+    void openDialogsFollowActiveTab_data()
+    {
+        QTest::addColumn<bool>("Hosted");
+        QTest::newRow("editor-workspace") << false;
+        QTest::newRow("viewer-original") << true;
+    }
+    void openDialogsFollowActiveTab()
+    {
+        QFETCH(bool, Hosted);
+        const bool NativeDisabled = QCoreApplication::testAttribute(Qt::AA_DontUseNativeDialogs);
+        QCoreApplication::setAttribute(Qt::AA_DontUseNativeDialogs);
+        const auto Restore = qScopeGuard([NativeDisabled] { QCoreApplication::setAttribute(Qt::AA_DontUseNativeDialogs, NativeDisabled); });
+        Profile Settings;
+        const auto Root = Settings.Path("docs"), First = Root + "/first", Second = Root + "/second";
+        QVERIFY(QDir().mkpath(First) && QDir().mkpath(Second));
+        QVERIFY(Put(First + "/a.txt", "alpha") && Put(Second + "/b.txt", "beta"));
+        DocumentWorkspaceWidget Widget(Settings.Path("recovery"), Hosted);
+        Widget.resize(1000, 700); Widget.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&Widget));
+        QString A;
+        if (Hosted) {
+            // F3의 작업 사본과 원본을 서로 다른 폴더에 둔다.
+            QVERIFY(Put(Settings.Path("copy.txt"), "alpha"));
+            const auto State = Widget.Snapshot();
+            int Sequence = 0;
+            const auto Send = [&](const QString& Type, const QJsonObject& Payload) {
+                return Widget.HandleMessage({{"protocolVersion", State["protocolVersion"]}, {"requestId", QString::number(++Sequence)},
+                    {"workspaceId", State["workspaceId"]}, {"messageType", Type}, {"payload", Payload},
+                    {"payloadLength", QJsonDocument(Payload).toJson(QJsonDocument::Compact).size()}});
+            };
+            QCOMPARE(Send("Hello", {})["messageType"].toString(), QString("Ready"));
+            const QJsonObject Input{{"path", Settings.Path("copy.txt")}, {"displayName", "a.txt"}, {"sourceToken", QString(32, 'a')}, {"hostSlot", true},
+                {"broker", true}, {"readingSource", QJsonObject{{"path", First + "/a.txt"}}}};
+            const auto Reply = Send("OpenDocuments", {{"documents", QJsonArray{Input}}});
+            QCOMPARE(Reply["messageType"].toString(), QString("OpenDocumentsResult"));
+            A = Reply["payload"].toObject()["documents"].toArray().first().toObject()["documentId"].toString();
+        } else {
+            QVERIFY(Widget.OpenWorkspace(Root));
+            A = Widget.Handle({{"action", "open"}, {"path", First + "/a.txt"}})["documentId"].toString();
+        }
+        QVERIFY(!A.isEmpty());
+        QTRY_VERIFY(Ready(Widget, A));
+        const auto B = Widget.Handle({{"action", "open"}, {"path", Second + "/b.txt"}})["documentId"].toString();
+        QTRY_VERIFY(Ready(Widget, B));
+        auto* Menu = Widget.findChild<QMenu*>("documentFileMenu"); QVERIFY(Menu);
+        for (const auto& Id : {B, A}) {
+            Widget.Handle({{"action", "activate"}, {"documentId", Id}});
+            QTRY_COMPARE(Active(Widget), Id);
+            for (const auto& Name : {QString("openDocument"), QString("workspace.openFolder")}) {
+                auto* Action = Widget.findChild<QAction*>(Name);
+                QVERIFY(Action && Menu->actions().contains(Action));
+                Action->trigger();
+                QPointer<QFileDialog> Dialog = Widget.findChild<QFileDialog*>();
+                QVERIFY(Dialog && Dialog->isVisible());
+                QCOMPARE(Dialog->directory(), QDir(Id == A ? First : Second));
+                if (Hosted && Id == A && Dialog->fileMode() == QFileDialog::Directory) {
+                    emit Dialog->fileSelected(Second);
+                    const auto Request = Widget.Snapshot()["editRequest"].toObject();
+                    QVERIFY(Request["folder"].toBool());
+                    QCOMPARE(QDir(Request["path"].toString()), QDir(Second));
+                    QVERIFY(Widget.WorkspaceRoot().isEmpty());
+                }
+                Dialog->reject();
+                QTRY_VERIFY(!Dialog);
+            }
+        }
     }
     void hostedExplorerAndQuickView()
     {
