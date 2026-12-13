@@ -14,6 +14,7 @@
 
 extern "C" const TSLanguage* tree_sitter_c();
 extern "C" const TSLanguage* tree_sitter_cpp();
+extern "C" const TSLanguage* tree_sitter_c_sharp();
 extern "C" const TSLanguage* tree_sitter_python();
 
 namespace hc::compare
@@ -231,7 +232,7 @@ namespace hc::compare
             return {};
         }
         const TSLanguage* grammar(const QString& Language)
-        { return Language == "python" ? tree_sitter_python() : Language == "c" ? tree_sitter_c() : tree_sitter_cpp(); }
+        { return Language == "csharp" ? tree_sitter_c_sharp() : Language == "python" ? tree_sitter_python() : Language == "c" ? tree_sitter_c() : tree_sitter_cpp(); }
         TSPoint advance(TSPoint Point, const char* Data, qsizetype Bytes)
         {
             const auto* last = static_cast<const char*>(nullptr);
@@ -251,7 +252,7 @@ namespace hc::compare
         ~State() { Drop(); }
     };
     SourceTree::SourceTree(QString Language) : language_(std::move(Language)), state_(std::make_unique<State>())
-    { if (language_ != "c" && language_ != "cpp" && language_ != "python") throw Failure("LanguageUnsupported"); }
+    { if (language_ != "c" && language_ != "cpp" && language_ != "python" && language_ != "csharp") throw Failure("LanguageUnsupported"); }
     SourceTree::~SourceTree() = default;
     void SourceTree::Reset(QByteArray Text) { text_ = std::move(Text); state_->Drop(); }
     void SourceTree::Edit(qsizetype Begin, qsizetype End, const QByteArray& Bytes)
@@ -304,10 +305,12 @@ namespace hc::compare
             QJsonArray functions; int skipped = 0;
             walk(root, context, [&](TSNode node)
             {
-                if (QByteArrayView(ts_node_type(node)) != "function_definition") return true;
+                const QByteArrayView Kind(ts_node_type(node));
+                const bool CSharp = language_ == "csharp";
+                if (CSharp ? (Kind != "method_declaration" && Kind != "constructor_declaration") : Kind != "function_definition") return true;
                 if (ts_node_has_error(node)) { ++skipped; return false; }
                 const auto body = ts_node_child_by_field_name(node, "body", 4);
-                const auto declarator = context.python_ ? ts_node_child_by_field_name(node, "name", 4) : ts_node_child_by_field_name(node, "declarator", 10);
+                const auto declarator = (context.python_ || CSharp) ? ts_node_child_by_field_name(node, "name", 4) : ts_node_child_by_field_name(node, "declarator", 10);
                 const auto name = functionName(declarator, context);
                 if (ts_node_is_null(body) || name.isEmpty()) { ++skipped; return false; }
                 if (functions.size() >= 10000) throw Failure("FunctionLimit");
@@ -315,7 +318,8 @@ namespace hc::compare
                 for (; !ts_node_is_null(parent) && depth < 256; ++depth, parent = ts_node_parent(parent))
                 {
                     const QByteArrayView type(ts_node_type(parent));
-                    if (type == "class_definition" || type == "namespace_definition" || type == "class_specifier" || type == "struct_specifier" || type == "union_specifier")
+                    if (type == "class_definition" || type == "class_declaration" || type == "namespace_declaration" ||
+                        type == "struct_declaration" || type == "interface_declaration" || type == "record_declaration" || type == "namespace_definition" || type == "class_specifier" || type == "struct_specifier" || type == "union_specifier")
                     {
                         const auto scopeNode = ts_node_child_by_field_name(parent, "name", 4);
                         if (!ts_node_is_null(scopeNode) && ts_node_end_byte(scopeNode) - ts_node_start_byte(scopeNode) > 4096) { ++skipped; return false; }
@@ -387,7 +391,7 @@ namespace hc::compare
     QJsonObject SemanticWorkerRequest(const QJsonObject& Payload)
     {
         const auto language = Payload["language"].toString();
-        if (language != "c" && language != "cpp" && language != "python") throw Failure("LanguageUnsupported");
+        if (language != "c" && language != "cpp" && language != "python" && language != "csharp") throw Failure("LanguageUnsupported");
         // Older hosts omit the deadline; their worker timeout leaves room for 1.5 s of parsing.
         const auto deadline = Payload.contains("deadlineMs") ? Payload["deadlineMs"].toInt(-1) : 1500;
         if (deadline < 1 || deadline > 30000) throw Failure("WorkerPolicy");

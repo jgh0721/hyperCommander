@@ -115,8 +115,8 @@ namespace hc::compare
                         for (auto& entry : page.entries_)
                         {
                             const auto relative = prefix + QString::fromStdString(entry.name_);
-                            if (matches(Policy.exclude_, relative)) continue;
-                            if (!entry.directory_ && !Policy.include_.isEmpty() && !matches(Policy.include_, relative)) continue;
+                            if (matches(Policy.exclude_, relative)) { ++Snapshot.excluded_; continue; }
+                            if (!entry.directory_ && !Policy.include_.isEmpty() && !matches(Policy.include_, relative)) { ++Snapshot.excluded_; continue; }
                             const auto key = relative.toCaseFolded();
                             if (result.contains(key)) throw Failure("CaseCollision");
                             QString error;

@@ -126,6 +126,10 @@ namespace hc::compare
                 if (Mutation) { undo_.push_back(session_); if (undo_.size() > 8) undo_.erase(undo_.begin()); redo_.clear(); }
                 session_ = result.session_; if (result.saved_ >= 0) { saved_[result.saved_] = session_->working_[result.saved_]; if (result.saved_) { input_.file2_ = session_->originals_[1].path_; outputNeverSaved_ = false; } else input_.file1_ = session_->originals_[0].path_; }
                 refresh();
+                if (result.saved_ >= 0) {
+                    auto* Label = findChild<QLabel*>("archiveSummary");
+                    Label->setText(tr("저장 후 바이트 검증 완료 · ") + Label->text());
+                }
             }
             if (stateChanged_) stateChanged_(); if (result.open_ && open_) open_(*result.open_, result.title_);
         });

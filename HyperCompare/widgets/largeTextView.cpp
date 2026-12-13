@@ -136,6 +136,26 @@ namespace hc::compare
         gutter_->choose_ = [this](std::uint64_t Id, std::uint64_t Revision, Resolution Choice) { chooseChunk(Id, Revision, Choice); };
         if (merging()) {
             auto* row = new QHBoxLayout(); box->addLayout(row); row->addWidget(new QLabel(tr("충돌"), this)); conflict_ = new QSpinBox(this); conflict_->setObjectName("largeConflict"); row->addWidget(conflict_);
+            auto* Next = new QPushButton(tr("다음 미해결"), this); Next->setObjectName("largeUnresolved"); row->addWidget(Next);
+            connect(Next, &QPushButton::clicked, this, [this] {
+                if (Busy()) return;
+                const auto Navigate = [this] {
+                    const auto& Session = *value_->session_;
+                    for (int Offset = 0; Offset < int(Session.conflicts_.size()); ++Offset) {
+                        const int At = (conflict_->value() + Offset) % int(Session.conflicts_.size());
+                        const auto& Block = Session.conflicts_[At];
+                        if (Block.choice_ != Resolution::Unresolved) continue;
+                        conflict_->setValue(At + 1);
+                        for (int Side = 0; Side < 2; ++Side) if (Session.pair_[Side] == Session.result_) {
+                            const auto& Lines = value_->lines_[Side];
+                            lines_[Side]->setValue(int(std::upper_bound(Lines.begin(), Lines.end(), Block.begin_) - Lines.begin()));
+                            pageStart_ = {}; load(); break;
+                        }
+                        break;
+                    }
+                };
+                if (!deferPages(Navigate)) Navigate();
+            });
             const auto resolveButton = [&](const QString& Text, const QString& Name, Resolution Choice) { auto* b = new QPushButton(Text, this); b->setObjectName(Name); row->addWidget(b); buttons_.append(b); connect(b, &QPushButton::clicked, this, [this, Choice] { resolve(Choice); }); };
             resolveButton("LEFT", "largeResolveLeft", Resolution::Left); resolveButton("RIGHT", "largeResolveRight", Resolution::Right);
             if (!input_.base_.isEmpty()) resolveButton("BASE", "largeResolveBase", Resolution::Base);
@@ -232,7 +252,10 @@ namespace hc::compare
         }
         if (pairs_) pairs_->setEnabled(!Busy());
         if (pairs_ && value_->session_) { const QSignalBlocker blocker(pairs_); for (int i = 0; i < pairs_->count(); ++i) { const auto data = pairs_->itemData(i).toList(); if (value_->session_->pair_ == std::array{data[0].toInt(), data[1].toInt()}) pairs_->setCurrentIndex(i); } }
-        if (conflict_) { conflict_->setRange(1, std::max(1, int(value_->session_->conflicts_.size()))); conflict_->setEnabled(!Busy()); }
+        if (conflict_) { conflict_->setRange(1, std::max(1, int(value_->session_->conflicts_.size()))); conflict_->setEnabled(!Busy());
+            auto* Next = findChild<QPushButton*>("largeUnresolved");
+            Next->setEnabled(!Busy() && LargeTextUnresolved(*value_) > 0);
+            Next->setText(tr("다음 미해결 (%1)").arg(LargeTextUnresolved(*value_))); }
         change_->setRange(1, std::max(1, int(value_->changes_.size()))); change_->setEnabled(!Busy());
         if (pageDirty_[0] || pageDirty_[1]) status_->setText(tr("편집 내용은 잠시 후 자동 반영됩니다. 탐색·저장 시 먼저 반영하며 원본 쓰기는 저장할 때 수행합니다."));
         if (gutter_) { gutter_->setEnabled(!Busy() && !pageDirty_[0] && !pageDirty_[1]); if (pageDirty_[0] || pageDirty_[1]) gutter_->SetChunks({}, ++generation_); }
@@ -290,6 +313,7 @@ namespace hc::compare
             }
             loading_ = false; SetTextFont(textFont_); controls(); status_->setText(tr("전체 파일 비교: %1개 차이 · 최대 400줄/1 MiB씩 표시 · 앞 페이지 구문 문맥 유지 · 저장 전 원본 보존").arg(value_->changes_.size()));
             if (merging()) status_->setText(tr("미해결 충돌: %1 · %2 · ").arg(LargeTextUnresolved(*value_)).arg(value_->session_->reviewRequired_ ? tr("RESULT 전체 수동 검토 필요") : tr("충돌 선택 가능")) + status_->text());
+            if (merging()) status_->setText(status_->text() + (CanSave() ? tr(" · 저장 가능 ") : tr(" · 저장 차단 ")) + input_.output_);
             if (!value_->saveWarnings_.isEmpty() || !value_->saveRecovery_.isEmpty()) status_->setText(status_->text() + tr(" · 저장 확인: ") + QString::fromUtf8(QJsonDocument(QJsonObject{{"warnings", value_->saveWarnings_}, {"recovery", value_->saveRecovery_}}).toJson(QJsonDocument::Compact)));
             if (response.match_) {
                 if (response.match_->found_) { lastMatch_ = *response.match_; const auto side = response.matchSide_; editors_[side]->send(SCI_SETSEL, response.match_->begin_ - begin_[side], std::min(response.match_->end_, end_[side]) - begin_[side]); editors_[side]->send(SCI_SCROLLCARET); status_->setText(response.match_->wrapped_ ? tr("문서 끝에서 처음으로 돌아가 찾았습니다.") : tr("전체 파일에서 찾았습니다.")); }

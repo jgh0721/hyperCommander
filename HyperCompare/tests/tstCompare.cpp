@@ -600,6 +600,26 @@ private slots:
         const auto dtd = test::StoredZip({{"_rels/.rels", "<!DOCTYPE Relationships [<!ENTITY x 'x'>]><Relationships xmlns='http://schemas.openxmlformats.org/package/2006/relationships'/>"}, {"[Content_Types].xml", ""}});
         reject(dtd, "DocxDtdUnsupported");
     }
+    void archiveMirrorReopenBytes()
+    {
+        QTemporaryDir Temp; Request Input;
+        Input.file1_ = Temp.filePath("source.zip"); Input.file2_ = Temp.filePath("target.zip");
+        write(Input.file1_, test::StoredZip({{"a", "AAA"}, {"b", "BBB"}, {"new", "add"}}));
+        write(Input.file2_, test::StoredZip({{"a", "aaa"}, {"b", "bbb"}, {"old", "end"}}));
+        const auto Cancel = std::make_shared<std::atomic_bool>(false);
+        const auto Initial = Execute(Input, Cancel, false); QVERIFY2(Initial.archive_, qPrintable(Initial.error_));
+        auto Session = *Initial.archive_;
+        QJsonArray Changes;
+        for (int I = 0; I < 3; ++I) Changes.append(QJsonObject{{"side", 0}, {"ordinal", I}});
+        Changes.append(QJsonObject{{"ordinal", 2}, {"remove", true}});
+        const auto Rewrite = ArchiveOperation(Input, Session, {{"operation", "rewrite"}, {"target", 1}, {"changes", Changes}}, {});
+        const auto Bytes = QByteArray::fromBase64(Rewrite["bytes"].toString().toLatin1());
+        SaveArchiveSnapshot(Input, Session.originals_[1], Bytes, {});
+        QCOMPARE(read(Input.file2_), Bytes);
+        const auto Reopened = Execute(Input, Cancel, false);
+        QVERIFY2(Reopened.extension_["contentsEqual"].toBool(), qPrintable(Reopened.error_));
+        QCOMPARE(Reopened.extension_["entries"].toArray().size(), 3);
+    }
     void nativeArchiveWorkingCopyNestedRewriteAndRevision()
     {
         try {
@@ -1644,6 +1664,19 @@ private slots:
         QCOMPARE(limited["status"].toString(), "Unavailable"); QVERIFY((QStringList{"FunctionLimit", "TimeLimit"}.contains(limited["reason"].toString())));
         QVERIFY(timer.elapsed() < 5000); qInfo("Semantic 10001-function limit: %lld ms", timer.elapsed());
     }
+    void csharpMethodsAndMoves()
+    {
+        const auto Left = AnalyzeFunctions("a.cs", "class Cart { int Price() { return 3; } int Tax() { return 1; } int Sum() { return 4; } }");
+        const auto Right = AnalyzeFunctions("b.cs", "class Cart { int Tax() { return 1; } int Sum() { return 4; } int Price() { return 5; } }");
+        QCOMPARE(Left["status"].toString(), "Complete");
+        QCOMPARE(Left["functions"].toArray().size(), 3);
+        const auto Match = MatchFunctions(Left, Right);
+        const auto Price = Match["relations"].toArray().first().toObject();
+        QCOMPARE(Price["name"].toString(), "Cart::Price");
+        QCOMPARE(Price["right"].toInt(), 2);
+        QCOMPARE(Match["modified"].toInt(), 1);
+        QVERIFY(Match["moved"].toInt() > 0);
+    }
     void semanticWorkerScopesAndTokens()
     {
         const QByteArray source = "namespace space {\nint first(int x) { return x; }\nstruct Type { int second() { return 2; } };\n}\nint space::Type::outside() { return 3; }\n";
@@ -1693,14 +1726,14 @@ private slots:
         QCOMPARE(id("tool", "#!/usr/bin/env python3\nprint(1)\n"), QString("python"));
         QCOMPARE(id("tool", "#!/bin/sh\npython x\n"), QString("none"));
         QCOMPARE(id("notes.txt"), QString("none")); QCOMPARE(id(".gitignore"), QString("none"));
-        QVERIFY(!DetectCompareLanguage("a.cs").structure_); QCOMPARE(DetectCompareLanguage("a.cs").lexer_, QByteArray("cpp"));
+        QVERIFY(DetectCompareLanguage("a.cs").structure_); QCOMPARE(DetectCompareLanguage("a.cs").lexer_, QByteArray("cpp"));
         QCOMPARE(CompareLanguageById("bogus").id_, QString("none"));
         auto resolver = ResolveCompareLanguages({"left.cpp", "MERGED"}, {}, "auto");
         QCOMPARE(resolver("MERGED").id_, QString("cpp"));
         resolver = ResolveCompareLanguages({"a.cpp", "b.py", "c"}, {}, "auto"); QCOMPARE(resolver("c").id_, QString("none"));
         resolver = ResolveCompareLanguages({"a.txt", "b.txt"}, {}, "python"); QCOMPARE(resolver("a.txt").id_, QString("python"));
         QCOMPARE(AnalyzeFunctions("a.hh", "int f(){return 1;}")["status"].toString(), QString("Complete"));
-        QCOMPARE(AnalyzeFunctions("a.cs", "int f(){return 1;}")["status"].toString(), QString("Unsupported"));
+        QCOMPARE(AnalyzeFunctions("a.cs", "class C { int f(){return 1;} }")["status"].toString(), QString("Complete"));
         QTemporaryDir dir; Request request; request.file1_ = dir.filePath("l.txt"); request.file2_ = dir.filePath("r.txt"); request.headless_ = true;
         write(request.file1_, "def a():\n    return 1\n"); write(request.file2_, "def a():\n    return 2\n");
         QCOMPARE(Parse({"hc", "-file1", request.file1_, "-file2", request.file2_, "-syntax", "python"}, true).request_.syntax_, QString("python"));

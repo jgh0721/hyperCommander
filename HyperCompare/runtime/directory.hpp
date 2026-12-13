@@ -97,6 +97,7 @@ namespace hc::compare
         DirectoryTree entries_;
         storage::EntrySnapshot Expand(const DirectoryEntry& Entry) const;
         QMap<QString, QString> issues_; // Incomplete subtrees, keyed by folded relative path.
+        qsizetype excluded_ = 0; // Filtered entries per root. A pruned directory counts once.
     };
     DirectorySnapshot CaptureDirectory(const QString& Root, const DirectoryPolicy& Policy, const Budget& Limits, bool AllowIncomplete = false, const std::function<void(const DirectoryEntry&)>& Discovered = {});
     void ValidateDirectory(const DirectorySnapshot& Snapshot, const DirectoryPolicy& Policy, const Budget& Limits);

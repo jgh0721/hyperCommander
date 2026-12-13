@@ -65,7 +65,7 @@ namespace hc::compare
                 {{"maxEntries", 10000}, {"maxEntryBytes", 16 * 1024 * 1024}, {"maxExpandedBytes", 64 * 1024 * 1024}, {"encrypted", false}, {"duplicateNames", false}}},
             {"container.7zip", "26.03/1", "comparison", {"zip", "7z", "rar"}, "7zip-ordinal-stream-isolated", "verified-archive-rewrite", "archive-entries", "archive.entry.v1", true, false, true, false, false, true, archiveCompareLimit,
                 {{"maxEntries", 10000}, {"maxEntryBytes", archiveCompareLimit}, {"maxExpandedBytes", archiveCompareLimit}, {"maxWritableInputBytes", archiveEditLimit}, {"maxNestingDepth", 4}, {"writeFormats", QJsonArray{"zip", "7z"}}, {"encrypted", true}, {"duplicateNames", "read-only-ordinal"}}},
-            {"source.tree-sitter", "0.27.1/c-0.24.2/cpp-0.23.4/python-0.25.0", "annotation", {"c", "cpp", "python"}, "tree-sitter", {}, "function-relations", "text.bytes.v1", true, true, false, false, true, true, 16 * 1024 * 1024}
+            {"source.tree-sitter", "0.27.1/c-0.24.2/cpp-0.23.4/python-0.25.0/csharp-0.23.1", "annotation", {"c", "cpp", "python", "csharp"}, "tree-sitter", {}, "function-relations", "text.bytes.v1", true, true, false, false, true, true, 16 * 1024 * 1024}
             ,{"office.docx", "1", "comparison", {"docx"}, "ooxml-main-body-isolated", {}, "office-paragraphs", "office.paragraph.v1", true, false, false, false, false, true, 16 * 1024 * 1024,
                 {{"maxParagraphs", 50000}, {"maxTextUnits", 4 * 1024 * 1024}, {"maxXmlDepth", 256}, {"scopeComplete", false}, {"projection", "main-body-text-v1"}}}
         };

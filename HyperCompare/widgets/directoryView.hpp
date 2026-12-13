@@ -61,6 +61,9 @@ namespace hc::compare
         const Result& LastMutation() const { return mutation_; }
         std::function<void()> activityChanged_;
         void SetComparison(const Request& Input, const Result& Value);
+        QJsonObject Position() const;
+        void RememberPosition() { pendingPosition_ = Position(); }
+        void RestorePosition(QJsonObject Position);
         void BeginComparison(const Request& Input);
         void ApplyProgress(const DirectoryProgress& Progress);
         void EndProgress(bool PreserveRows = true);
@@ -81,6 +84,7 @@ namespace hc::compare
         void installFileCommands(QAbstractItemView* View, int Side);
         void updateSelection();
         void pickFile(int Side, const QModelIndex& Index);
+        QJsonObject pendingPosition_;
         void clearPicks();
         void restorePicks();
         void updatePicks();

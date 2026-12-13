@@ -14,6 +14,8 @@
 #include <QPaintEvent>
 #include <QScrollArea>
 #include <QSplitter>
+#include <QTimer>
+#include <QSpinBox>
 #include <QVBoxLayout>
 
 namespace hc::compare
@@ -27,6 +29,7 @@ namespace hc::compare
                 : QWidget(Parent), image_(std::move(Image)), original_(Original), bounds_(Bounds) {}
             QSize sizeHint() const override { return zoom_ > 0 ? original_ * zoom_ : QSize(512, 384); }
             QSize minimumSizeHint() const override { return {1, 1}; }
+            void SetPreview(const QImage& Image) { image_ = Image; update(); }
             void SetZoom(double Zoom) { zoom_ = Zoom; if (zoom_ > 0) resize(sizeHint()); updateGeometry(); update(); }
         protected:
             void paintEvent(QPaintEvent* Event) override
@@ -94,6 +97,42 @@ namespace hc::compare
             const auto scale = zoom->currentData().toDouble();
             for (int side = 0; side < 2; ++side) { areas[side]->setWidgetResizable(scale == 0); canvases[side]->SetZoom(scale); }
         });
+        auto* Mode = new QComboBox(this); Mode->setObjectName("imageMode");
+        Mode->addItems({tr("좌우"), tr("겹치기"), tr("깜박임"), tr("차이 강조")});
+        auto* Tolerance = new QSpinBox(this); Tolerance->setObjectName("imageTolerance");
+        Tolerance->setRange(0, 255); Tolerance->setPrefix(tr("표시 허용치 ")); Tolerance->setEnabled(false);
+        toolbar->insertWidget(1, Mode); toolbar->insertWidget(2, Tolerance);
+        Mode->setEnabled(images_[0].size() == images_[1].size() && documents[0].toObject()["width"] == documents[1].toObject()["width"]
+            && documents[0].toObject()["height"] == documents[1].toObject()["height"]);
+        Mode->setToolTip(tr("같은 크기에서 사용합니다. 허용치는 표시용 RGBA 채널 차이에만 적용합니다."));
+        auto* Blink = new QTimer(this); Blink->setInterval(600);
+        connect(Blink, &QTimer::timeout, this, [this, Canvas = canvases[0], Frame = 0]() mutable {
+            Frame ^= 1; Canvas->SetPreview(images_[Frame]);
+        });
+        auto Refresh = [this, Mode, Tolerance, Blink, Canvas = canvases[0], split] {
+            const int At = Mode->currentIndex();
+            Blink->stop(); split->widget(1)->setVisible(!At);
+            Tolerance->setEnabled(At == 3);
+            auto Preview = images_[0];
+            if (At == 1) {
+                QPainter Painter(&Preview); Painter.setOpacity(0.5); Painter.drawImage(0, 0, images_[1]);
+            } else if (At == 2) Blink->start();
+            else if (At == 3) {
+                for (int Y = 0; Y < Preview.height(); ++Y) {
+                    auto* Pixel = Preview.scanLine(Y);
+                    const auto* Other = images_[1].constScanLine(Y);
+                    for (int X = 0; X < Preview.width(); ++X, Pixel += 4, Other += 4) {
+                        int Delta = 0;
+                        for (int C = 0; C < 4; ++C) Delta = std::max(Delta, std::abs(Pixel[C] - Other[C]));
+                        if (Delta > Tolerance->value()) { Pixel[0] = 255; Pixel[1] = 47; Pixel[2] = 111; Pixel[3] = 255; }
+                        else Pixel[3] /= 3;
+                    }
+                }
+            }
+            Canvas->SetPreview(Preview);
+        };
+        connect(Mode, &QComboBox::currentIndexChanged, this, Refresh);
+        connect(Tolerance, &QSpinBox::valueChanged, this, Refresh);
         auto policyText = tr("원본 해상도에서 RGBA8 값을 비교합니다. 표시에는 sRGB 변환을 적용하며, 파일 바이트 차이는 메타데이터·압축 차이도 포함합니다.");
         if (representative) policyText += tr(" 여러 프레임이나 페이지가 있는 파일은 첫 프레임 또는 대표 이미지를 비교합니다.");
         if (reduced) policyText += tr(" 큰 이미지는 축소본으로 표시합니다.");

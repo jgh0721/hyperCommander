@@ -56,11 +56,19 @@ namespace hc::compare
         void RecoverWork(const QString& Path);
         void ImportDecisions(const QString& Path);
         void ExportDecisions(const QString& Path, bool ReplaceExisting = false);
+        QJsonObject ReviewSession() const;
+        static CompareWindow* OpenReviewSession(const QJsonObject& Session);
         void ExportReport(const QString& Path, bool ReplaceExisting = false);
     protected:
         void closeEvent(QCloseEvent* Event) override;
     private:
         void start(bool Preserve = false, bool Reintegrate = false);
+        void setupReview();
+        void openReview();
+        void updatePairVisibility();
+        void setupExchange(QMenu* Menu);
+        void restoreReview();
+        QJsonObject reviewOptions_, resume_;
         void setupInputEditing();
         void bindInputEditors();
         void invalidateInputComparison();

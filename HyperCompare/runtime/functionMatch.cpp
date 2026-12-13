@@ -16,7 +16,7 @@ namespace hc::compare
         const auto ready = [](const QJsonObject& Value) { return Value["status"] == "Complete" || Value["status"] == "Partial"; };
         if (!ready(Left) || !ready(Right)) return {{"status", "Unavailable"}, {"relations", QJsonArray{}}};
         const bool python = Left["language"] == "python" || Right["language"] == "python";
-        if (python && Left["language"] != Right["language"])
+        if ((python || Left["language"] == "csharp" || Right["language"] == "csharp") && Left["language"] != Right["language"])
             return {{"status", "Unavailable"}, {"reason", "LanguageMismatch"}, {"relations", QJsonArray{}}};
         const auto left = Left["functions"].toArray(), right = Right["functions"].toArray();
         if (left.size() > 10000 || right.size() > 10000) throw Failure("FunctionLimit");

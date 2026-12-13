@@ -174,7 +174,7 @@ namespace hc::compare
         else if (!inputError_.isEmpty()) state_->setText(inputError_);
         else if (sourcePending_) state_->setText(tr("화면에 반영됨 — 차이 다시 계산 중…"));
         else if (dirty_) state_->setText(tr("수정됨 — FILE별 저장 또는 저장 명령으로 현재 문서 저장"));
-        else if (result_.textComparison_["encodingOnly"].toBool()) state_->setText(tr("내용 동일 — 인코딩/BOM만 다름"));
+        else if (result_.textComparison_["encodingOnly"].toBool()) state_->setText(tr("내용 동일 · 바이트 다름 (인코딩/BOM)"));
         else state_->setText(tr("비교 — %1").arg(result_.outcome_));
     }
     void CompareWindow::applyInputChunk(std::uint64_t Id, std::uint64_t Revision, Resolution Choice)

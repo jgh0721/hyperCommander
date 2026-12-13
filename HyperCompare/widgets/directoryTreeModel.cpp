@@ -400,7 +400,7 @@ namespace hc::compare
         else if (status == "RightOnly") Folder = FolderState::RightOnly;
         else if (n->issues_[3]) Folder = FolderState::Different;
         else if (DirectoryContentEqual(status)) Folder = FolderState::Equal;
-        auto DisplayStatus = metadata_ && status == "Equal" && !side.directory_ ? tr("메타데이터 일치") : DirectoryStatusName(status);
+        auto DisplayStatus = metadata_ && status == "Equal" && !side.directory_ ? tr("크기·시각 일치 / 내용 미확인") : DirectoryStatusName(status);
         if (present && side.directory_)
         {
             if (Folder == FolderState::Error && status != "Error") DisplayStatus = tr("하위 항목 비교 불가");

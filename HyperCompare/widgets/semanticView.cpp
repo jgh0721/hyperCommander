@@ -108,15 +108,19 @@ namespace hc::compare
         const auto values = analysis_["pairs"].toArray(); const int index = pairs_->currentIndex();
         const auto pair = index < 0 || index >= values.size() ? QJsonObject{} : values[index].toObject();
         const auto documents = analysis_["documents"].toArray(); model_->SetPair(pair, documents);
-        QStringList partial; bool python = false;
+        QStringList partial; bool python = false, CSharp = false;
         for (const auto& value : pair["inputs"].toArray())
         {
             const int at = value.toInt(-1); if (at < 0 || at >= documents.size()) continue;
-            const auto document = documents[at].toObject(); python |= document["language"] == "python";
+            const auto document = documents[at].toObject(); python |= document["language"] == "python"; CSharp |= document["language"] == "csharp";
             if (document["status"] == "Partial") partial << tr("%1: 문법 오류 또는 분석 제외 함수").arg(at + 1);
             else if (document["status"] != "Complete") partial << tr("%1: 분석 불가 (%2)").arg(at + 1).arg(document["reason"].toString());
         }
         coverage_->setToolTip(python ? tr("Python: 함수와 클래스 메서드의 구문 구조를 비교합니다. 중첩 함수는 바깥 함수 본문에 포함합니다. 이름 변경은 데코레이터·특수 메서드를 제외하고 선언·본문 구조의 유일한 일치 또는 동일 구문 구조 내의 제한된 숫자·연산자·식별자 변경으로 추정하며 동적 실행은 해석하지 않습니다.") : QString{});
+        if (CSharp) {
+            partial << tr("C# · 메서드와 생성자");
+            coverage_->setToolTip(tr("클래스·구조체·인터페이스의 메서드와 생성자를 비교합니다. 속성·지역 함수·타입 추론은 제외합니다."));
+        }
         if (pair["ambiguous"].toInt()) partial << tr("대응 모호 %1개").arg(pair["ambiguous"].toInt());
         coverage_->setText(tr("이동 %1 · 수정 %2 · 이름 변경 추정 %3 · 구문 구조 분석 (매크로·타입 해석 제외)%4")
             .arg(pair["moved"].toInt()).arg(pair["modified"].toInt()).arg(pair["renamed"].toInt()).arg(partial.isEmpty() ? QString{} : " · " + partial.join(" / ")));

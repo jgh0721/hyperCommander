@@ -1,5 +1,6 @@
 ﻿#include "stdafx.h"
 #include "widgets/compareWindow.hpp"
+#include "widgets/compareExchange.hpp"
 #include "widgets/hexCompareView.hpp"
 #include <type_traits>
 #include "widgets/compareSettingsDialog.hpp"
@@ -1108,13 +1109,175 @@ private slots:
         selector->setCurrentIndex(1); QCOMPARE(contents(third), QByteArray("b\n")); QVERIFY(third->send(SCI_CANUNDO));
         third->send(SCI_UNDO); QTRY_VERIFY(!third->send(SCI_GETMODIFY)); window.close();
     }
+    void reviewSessionBookmarksAndStructure()
+    {
+        QTemporaryDir Temp; Request Input;
+        Input.file1_ = Temp.filePath("a.cpp"); Input.file2_ = Temp.filePath("b.cpp"); Input.file3_ = Temp.filePath("c.cpp");
+        write(Input.file1_, "int Price(){\nreturn 3;\n}\nint Tax(){return 2;}\nint Total(){return 7;}\n");
+        write(Input.file2_, "int Tax(){return 2;}\nint Total(){return 7;}\nint Price(){\nreturn 4;\n}\n");
+        write(Input.file3_, "int Third(){return 8;}\n");
+        CompareWindow Window(Input); Window.show(); Window.activateWindow();
+        auto* Left = Window.findChild<ScintillaEditBase*>("FILE 1");
+        QTRY_VERIFY_WITH_TIMEOUT((Left = Window.findChild<ScintillaEditBase*>("FILE 1")) != nullptr, 10000);
+        QTRY_COMPARE(Window.ExitCode(), 1);
+        Left->setFocus(); QTRY_VERIFY(Left->hasFocus());
+        Left->send(SCI_GOTOLINE, 1);
+        Window.findChild<QAction*>("reviewBookmark0")->trigger();
+        QVERIFY(Left->send(SCI_MARKERGET, 1) & (1 << 16));
+        Left->send(SCI_GOTOLINE, 3);
+        Window.findChild<QAction*>("reviewBookmark1")->trigger();
+        QCOMPARE(Left->send(SCI_LINEFROMPOSITION, Left->send(SCI_GETCURRENTPOS)), 1);
+        auto* Compact = Window.findChild<QAction*>("compactPair"); Compact->setChecked(true);
+        QVERIFY(!Window.findChild<ScintillaEditBase*>("FILE 3")->isVisible());
+        Compact->setChecked(false);
+        bool Reviewed = false;
+        QTimer::singleShot(0, &Window, [&] {
+            auto* Dialog = Window.findChild<QDialog*>("textReview"); QVERIFY(Dialog);
+            QTimer::singleShot(0, Dialog, &QDialog::accept);
+            auto* Tree = Dialog->findChild<QTreeWidget*>("reviewFunctions"); QVERIFY(Tree->isVisible());
+            const auto Items = Tree->findItems("Price", Qt::MatchRecursive | Qt::MatchExactly);
+            QCOMPARE(Items.size(), 1); Tree->setCurrentItem(Items.first());
+            auto* Table = Dialog->findChild<QTableView*>("reviewRows");
+            QCOMPARE(Table->model()->rowCount(), 3);
+            QCOMPARE(Table->model()->index(0, 0).data().toInt(), 1);
+            QCOMPARE(Table->model()->index(0, 2).data().toInt(), 3);
+            Dialog->findChild<QPushButton*>("reviewFold")->click(); QCOMPARE(Table->model()->rowCount(), 1);
+            Reviewed = true;
+        });
+        Window.findChild<QAction*>("openReview")->trigger(); QVERIFY(Reviewed);
+        const auto Session = Window.ReviewSession();
+        const auto Json = QJsonDocument(Session).toJson();
+        QVERIFY(!Json.contains("Price") && !Json.contains("password") && !Json.contains("return 3"));
+        write(Input.file1_, "int newValue(){return 9;}\n");
+        auto* Reopened = CompareWindow::OpenReviewSession(Session);
+        QTRY_VERIFY_WITH_TIMEOUT(Reopened->findChild<QLabel*>("compareStatus")->text().contains("원본 변경"), 10000);
+        QVERIFY(Reopened->findChild<ScintillaEditBase*>("FILE 1")->send(SCI_GETREADONLY));
+        Reopened->close();
+    }
+    void reviewContextAndRules()
+    {
+        QTemporaryDir Temp; Request Input;
+        Input.file1_ = Temp.filePath("a.cpp"); Input.file2_ = Temp.filePath("b.cpp");
+        const QByteArray Before = "0\n1\n2\n3\n4\n5\n6\n7\n8\n9\n";
+        write(Input.file1_, Before + "int A = 1; // old\n\"a // b\"\n" + Before);
+        write(Input.file2_, Before + "INT a=1;// new\r\n\"a // c\"\n" + Before);
+        CompareWindow Window(Input); Window.show(); Window.activateWindow();
+        QTRY_COMPARE(Window.ExitCode(), 1);
+        auto* Left = Window.findChild<ScintillaEditBase*>("FILE 1"); QVERIFY(Left);
+        Left->send(SCI_SETSEL, 1, 8);
+        const auto Original = contents(Left);
+        auto* Open = Window.findChild<QAction*>("openReview"); QVERIFY(Open);
+        bool Visited = false;
+        QTimer::singleShot(0, &Window, [&] {
+            auto* Dialog = Window.findChild<QDialog*>("textReview"); QVERIFY(Dialog);
+            QTimer::singleShot(0, Dialog, &QDialog::accept);
+            auto* Table = Dialog->findChild<QTableView*>("reviewRows"); QVERIFY(Table);
+            auto* Mode = Dialog->findChild<QComboBox*>("reviewMode"); Mode->setCurrentIndex(2);
+            QCOMPARE(Table->model()->rowCount(), 10);
+            QVERIFY(Table->model()->index(0, 1).data().toString().contains("7줄"));
+            Table->doubleClicked(Table->model()->index(0, 1)); QCOMPARE(Table->model()->rowCount(), 16);
+            for (int I = 0; I < 4; ++I) Dialog->findChild<QCheckBox*>(QString("reviewRule%1").arg(I))->setChecked(true);
+            QVERIFY(Dialog->findChild<QLabel*>("reviewSummary")->text().contains("원본 차이 2줄 · 규칙 적용 1줄"));
+            Mode->setCurrentIndex(1); QCOMPARE(Table->model()->rowCount(), 3);
+            Mode->setCurrentIndex(0); QCOMPARE(Table->model()->rowCount(), 22);
+            Visited = true;
+        });
+        Open->trigger(); QVERIFY(Visited);
+        QCOMPARE(Left->send(SCI_GETSELECTIONEND), 8); QCOMPARE(contents(Left), Original);
+        QVERIFY(!Left->send(SCI_CANUNDO)); QCOMPARE(Window.ExitCode(), 1);
+    }
+    void reviewExchangeAndSheet()
+    {
+        const std::array Text{QByteArray("id,qty\n1,3\n2,7\n"), QByteArray("id,qty\n2,7\n1,4\n")};
+        const auto Sheet = CompareSheet(Text, ',', true, 0);
+        QCOMPARE(Sheet.moved_, 2); QCOMPARE(Sheet.changed_.size(), 1);
+        QCOMPARE(Sheet.rows_[0][2], "3 → 4");
+        const auto Invalid = CompareSheet({QByteArray("a\t\"x\ny\"\na\tq\n\tz\n"), QByteArray("a\tv\n")}, '\t', false, 0);
+        QCOMPARE(Invalid.multiline_, 1); QCOMPARE(Invalid.invalid_, 4);
+        QVERIFY_EXCEPTION_THROWN(CompareSheet({QByteArray("\"a"), QByteArray("b")}, ',', false, 0), Failure);
+        const auto Patch = UnifiedPatch({QByteArray("same\r\nold"), QString("same\r\n한글\n").toUtf8()}, {{1, 2, 1, 2}});
+        QCOMPARE(Patch, QString("--- a/input\n+++ b/input\n@@ -1,2 +1,2 @@\n same\r\n-old\n\\ No newline at end of file\n+한글\n").toUtf8());
+        QTemporaryDir Temp; Request Input; Input.mode_ = "directory";
+        Input.file1_ = Temp.filePath("secretA"); Input.file2_ = Temp.filePath("secretB");
+        QVERIFY(QDir().mkpath(Input.file1_)); QVERIFY(QDir().mkpath(Input.file2_));
+        write(Input.file1_ + "/한&글.csv", "private body"); write(Input.file1_ + "/skip.tmp", "excluded");
+        Input.directory_.exclude_ = {"*.tmp"};
+        const auto Value = Execute(Input, std::make_shared<std::atomic_bool>(false), false);
+        QVERIFY(Value.directories_); QCOMPARE(Value.directories_->at(0).excluded_, 1);
+        const auto Html = OfflineReport(Value, 0);
+        QVERIFY(Html.contains("<details>")); QVERIFY(Html.contains("한&amp;글.csv"));
+        QVERIFY(!Html.contains("secretA") && !Html.contains("private body") && !Html.contains("skip.tmp"));
+        const auto Snapshot = CaptureReviewSnapshot(Value.directories_->at(0), Input.directory_, {});
+        QCOMPARE(Snapshot["files"].toObject()["한&글.csv"].toObject()["sha256"].toString().size(), 64);
+        QVERIFY(!QJsonDocument(Snapshot).toJson().contains("private body"));
+        auto Next = Snapshot; Next["files"] = QJsonObject{};
+        QVERIFY(CompareReviewSnapshots(Snapshot, Next).contains("제거"));
+    }
+    void reviewMetadataAndPlan()
+    {
+        QTemporaryDir Temp; Request Input; Input.mode_ = "directory";
+        Input.file1_ = Temp.filePath("L"); Input.file2_ = Temp.filePath("R");
+        const auto Out = Temp.filePath("O"); QVERIFY(QDir().mkpath(Out)); write(Out + "/obsolete", "old");
+        for (const auto& Root : {Input.file1_, Input.file2_}) {
+            QVERIFY(QDir().mkpath(Root)); const auto Path = Root + "/a";
+            write(Path, QByteArray(23, Root == Input.file1_ ? 'a' : 'b'));
+            QFile File(Path); QVERIFY(File.open(QIODevice::ReadWrite));
+            QVERIFY(File.setFileTime(QDateTime::fromSecsSinceEpoch(1700000000), QFileDevice::FileModificationTime));
+        }
+        Input.directory_.level_ = "metadata";
+        CompareWindow Window(Input); Window.show();
+        auto* Tree = Window.findChild<QTreeView*>("directoryLeftTree");
+        QTRY_COMPARE(Window.ExitCode(), 0);
+        QTRY_VERIFY(Window.findChild<QMessageBox*>()); Window.findChild<QMessageBox*>()->accept();
+        QVERIFY(Tree->model()->index(0, 1).data().toString().contains("내용 미확인"));
+        Tree->setCurrentIndex(Tree->model()->index(0, 0));
+        Window.findChild<QPushButton*>("directoryVerify")->click(); QTRY_COMPARE(Window.ExitCode(), 1);
+        QVERIFY(Tree->currentIndex().isValid());
+        Input.directory_.level_ = "bytes"; Input.takeAll_ = "left";
+        const auto Value = Execute(Input, std::make_shared<std::atomic_bool>(false), false);
+        DirectoryMergeDialog Dialog(Input, Value); Dialog.Prepare(Out, true, true);
+        QTRY_VERIFY(!Dialog.Busy());
+        const auto Summary = Dialog.findChild<QLabel*>("planSummary")->text();
+        QVERIFY2(Summary.contains("23 B") && Summary.contains("삭제 1"), qPrintable(Summary));
+        Dialog.findChild<QPushButton*>("planDeletes")->click();
+        auto* Table = Dialog.findChild<QTableView*>("directoryPlanTable");
+        QVERIFY(Table->isRowHidden(0) != Table->isRowHidden(1));
+        Dialog.findChild<QLineEdit*>("directoryOutput")->clear();
+        QVERIFY(Dialog.findChild<QLabel*>("planSummary")->text().isEmpty());
+    }
+    void reviewUnresolvedNavigation()
+    {
+        QTemporaryDir Temp; Request Input; Input.mode_ = "merge";
+        Input.file1_ = Temp.filePath("left"); Input.file2_ = Temp.filePath("right"); Input.output_ = Temp.filePath("out");
+        QByteArray L, R;
+        for (int I = 0; I < 10; ++I) {
+            L += "left" + QByteArray::number(I) + "\n";
+            R += "right" + QByteArray::number(I) + "\n";
+            const auto Same = "same" + QByteArray::number(I) + "\n"; L += Same; R += Same;
+        }
+        write(Input.file1_, L); write(Input.file2_, R);
+        CompareWindow Window(Input); Window.show();
+        auto* Tree = Window.findChild<QTreeWidget*>("compareChanges");
+        QTRY_COMPARE(Tree->topLevelItemCount(), 10);
+        auto* Next = Window.findChild<QAction*>("nextUnresolved"); QVERIFY(Next);
+        for (int I = 0; I < 8; ++I) {
+            Tree->setCurrentItem(Tree->topLevelItem(I));
+            action(Window, "블록 RIGHT")->trigger();
+        }
+        QVERIFY(Next->text().contains("(2)"));
+        Tree->setCurrentItem(Tree->topLevelItem(7));
+        for (int I : {8, 9, 8}) { Next->trigger(); QCOMPARE(Tree->currentItem(), Tree->topLevelItem(I)); }
+        QVERIFY(!action(Window, "결과 저장")->isEnabled());
+        QVERIFY(Window.findChild<QLabel*>("compareStatus")->text().contains("저장 차단"));
+    }
     void encodingRecoveryAndFormatOnly()
     {
         QTemporaryDir dir; Request r; r.file1_ = dir.filePath("left.txt"); r.file2_ = dir.filePath("right.txt");
         write(r.file1_, QByteArray::fromHex("b0a10a")); write(r.file2_, QString::fromUtf8("가\n").toUtf8());
         CompareWindow window(r); window.show();
         auto* cp949 = window.findChild<QAction*>("encoding1_CP949"); QVERIFY(cp949);
-        QTRY_VERIFY(cp949->isEnabled()); QTRY_COMPARE(window.ExitCode(), 2);
+        QTRY_VERIFY(cp949->isEnabled()); QTRY_COMPARE(window.ExitCode(), 0);
+        QVERIFY(window.findChild<QLabel*>("compareStatus")->text().contains("바이트 다름"));
         cp949->trigger(); QTRY_COMPARE(window.ExitCode(), 0);
         auto* left = window.findChild<ScintillaEditBase*>("FILE 1"); QVERIFY(left);
         QCOMPARE(contents(left), QString::fromUtf8("가\n").toUtf8());
@@ -1612,6 +1775,15 @@ private slots:
         auto* zoom = view->findChild<QComboBox*>("imageZoom"); zoom->setCurrentIndex(4);
         auto* area = view->findChild<QScrollArea*>("imageArea0"); QCOMPARE(area->widget()->size(), QSize(1280, 960)); QVERIFY(!area->widgetResizable());
         zoom->setCurrentIndex(0); QVERIFY(area->widgetResizable());
+        auto* Mode = view->findChild<QComboBox*>("imageMode"); QVERIFY(Mode && Mode->isEnabled());
+        const auto Summary = view->findChild<QLabel*>("imageCompareStatus")->text();
+        QVERIFY(Summary.contains("16000"));
+        for (int At : {1, 2, 3, 0}) {
+            Mode->setCurrentIndex(At);
+            view->findChild<QSpinBox*>("imageTolerance")->setValue(255);
+            QCOMPARE(view->findChild<QLabel*>("imageCompareStatus")->text(), Summary);
+            QCOMPARE(view->Image(0).pixelColor(100, 100), left.pixelColor(100, 100));
+        }
         action(window, "Dark")->setChecked(false); QTest::qWait(50); QVERIFY(window.grab().save(QCoreApplication::applicationDirPath() + "/../HyperCompare/png-light.png"));
         action(window, "Dark")->setChecked(true); QTest::qWait(50); QVERIFY(window.grab().save(QCoreApplication::applicationDirPath() + "/../HyperCompare/png-dark.png"));
         const auto before = view->Image(0).copy(); action(window, "다시 비교")->trigger(); QTRY_VERIFY_WITH_TIMEOUT(!action(window, "취소")->isEnabled(), 10000);
@@ -1757,11 +1929,11 @@ private slots:
         QTemporaryDir dir; Request r; r.file1_ = dir.filePath("left"); r.file2_ = dir.filePath("right");
         QVERIFY(QDir().mkpath(r.file1_)); QVERIFY(QDir().mkpath(r.file2_)); write(r.file1_ + "/a", "same"); write(r.file1_ + "/a:info", "ADS"); write(r.file2_ + "/a", "same");
         auto compared = Execute(r, std::make_shared<std::atomic_bool>(false), false); DirectoryMergeDialog dialog(r, compared); dialog.show();
-        dialog.PrepareTransfer(0, "a"); QTRY_VERIFY_WITH_TIMEOUT(!dialog.Busy(), 10000); QCOMPARE(dialog.Model()->Plan()["schemaVersion"].toInt(), 3);
+        dialog.PrepareTransfer(0, "a"); QTRY_VERIFY_WITH_TIMEOUT(!dialog.Busy(), 10000); QCOMPARE(dialog.Model()->Plan()["schemaVersion"].toInt(), 5);
         for (const auto& name : {"directoryCopyMetadata", "directoryCopyAcl", "directoryCopyStreams"}) { auto* check = dialog.findChild<QCheckBox*>(name); QVERIFY(check); check->setChecked(true); }
         dialog.SavePlan(dir.filePath("stale.json")); QVERIFY(!QFileInfo::exists(dir.filePath("stale.json")));
         dialog.PrepareTransfer(0, "a"); QTRY_VERIFY_WITH_TIMEOUT(!dialog.Busy(), 10000); QVERIFY2(dialog.LastResult().error_.isEmpty(), qPrintable(dialog.LastResult().error_));
-        QCOMPARE(dialog.Model()->Plan()["schemaVersion"].toInt(), 4); QVERIFY(dialog.Model()->Plan()["copyPolicy"].toObject()["streams"].toBool());
+        QCOMPARE(dialog.Model()->Plan()["schemaVersion"].toInt(), 5); QVERIFY(dialog.Model()->Plan()["copyPolicy"].toObject()["streams"].toBool());
         dialog.SavePlan(dir.filePath("copy.json")); QTRY_VERIFY_WITH_TIMEOUT(!dialog.Busy(), 10000); dialog.ApplyPlan(false); QTRY_VERIFY_WITH_TIMEOUT(!dialog.Busy(), 10000);
         QVERIFY2(dialog.LastResult().error_.isEmpty(), qPrintable(dialog.LastResult().error_)); QFile stream(r.file2_ + "/a:info"); QVERIFY(stream.open(QIODevice::ReadOnly)); QCOMPARE(stream.readAll(), QByteArray("ADS")); stream.close();
         QVERIFY(dialog.grab().save(QCoreApplication::applicationDirPath() + "/../HyperCompare/directory-copy-options.png")); dialog.close();
@@ -2941,6 +3113,9 @@ private slots:
         CompareWindow Window(Input); Window.show(); Window.activateWindow();
         QTRY_VERIFY_WITH_TIMEOUT(Window.findChild<ScintillaEditBase*>("FILE 1"), 10000);
         auto* Left = Window.findChild<ScintillaEditBase*>("FILE 1"); auto* Bar = Window.findChild<OverviewBar*>();
+        QTRY_VERIFY(Window.findChild<QMessageBox*>());
+        Window.findChild<QMessageBox*>()->accept(); QTRY_VERIFY(!Window.findChild<QMessageBox*>());
+        Window.activateWindow(); Left->setFocus(); QTRY_VERIFY(Left->hasFocus());
         QTRY_VERIFY(Bar->isVisible()); QTest::qWait(60);
         QVERIFY(Bar->width() >= 72); QVERIFY(Bar->mapToGlobal(QPoint()).x() + Bar->width() <= Left->mapToGlobal(QPoint()).x());
         const auto Top = Bar->mapFromGlobal(Left->mapToGlobal(QPoint())).y();

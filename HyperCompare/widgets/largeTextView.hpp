@@ -25,6 +25,7 @@ namespace hc::compare
     class LargeTextView : public ExtensionView
     {
     public:
+        std::shared_ptr<const LargeTextComparison> ReviewData() const { return value_; }
         LargeTextView(Request Input, std::shared_ptr<LargeTextComparison> Value, QWidget* Parent);
         ~LargeTextView() override;
         bool Busy() const { return busy_; }

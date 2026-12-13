@@ -312,7 +312,12 @@ namespace hc::compare
         directory_->activityChanged_ = [this] { updateMerge(); cancel_->setEnabled(busy()); if (closing_ && !busy()) close(); };
         directory_->open_ = [this](Request Input) {
             if (busy() && !directoryStreaming_) return; Input.theme_ = themeMode_;
-            auto* window = new CompareWindow(std::move(Input)); window->setAttribute(Qt::WA_DeleteOnClose); window->show();
+            auto* window = new CompareWindow(std::move(Input)); window->setAttribute(Qt::WA_DeleteOnClose);
+            auto* Return = window->findChild<QMenuBar*>()->addAction(tr("폴더로 돌아가기"));
+            Return->setShortcut(QKeySequence("Alt+Left")); Return->setObjectName("returnDirectory");
+            connect(Return, &QAction::triggered, this, [this] { if (isMinimized()) showNormal(); raise(); activateWindow(); directory_->setFocus(); });
+            connect(this, &QObject::destroyed, Return, [Return] { Return->setEnabled(false); });
+            window->show();
         };
         directory_->levelChanged_ = [this](const QString& Level) {
             if (busy() || closing_) return; request_.directory_.level_ = Level; Preferences{}.SetValue("directory/level", Level); start();
@@ -367,6 +372,19 @@ namespace hc::compare
         mergeTools->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
         auto* previous = mergeTools->addAction(tr("이전 차이"), this, [this] { if (auto* large = dynamic_cast<LargeTextView*>(extensionView_)) large->NavigateDifference(-1); else navigateBlock(-1); });
         auto* next = mergeTools->addAction(tr("다음 차이"), this, [this] { if (auto* large = dynamic_cast<LargeTextView*>(extensionView_)) large->NavigateDifference(1); else navigateBlock(1); });
+        auto* Unresolved = mergeTools->addAction(tr("다음 미해결"), this, [this] {
+            if (!merge_ || busy()) return;
+            const auto& Blocks = merge_->Model().State();
+            const int At = changes_->indexOfTopLevelItem(changes_->currentItem());
+            for (int Step = 1; Step <= int(Blocks.size()); ++Step) {
+                const int Index = (At + Step) % int(Blocks.size());
+                if (Blocks[Index].resolution_ != Resolution::Unresolved) continue;
+                auto* Target = changes_->topLevelItem(Index);
+                if (Target == changes_->currentItem()) selectBlock(); else changes_->setCurrentItem(Target);
+                break;
+            }
+        });
+        Unresolved->setObjectName("nextUnresolved"); Unresolved->setToolTip(tr("결정이 끝난 블록을 건너뛰고 다음 미해결 충돌로 이동합니다.")); Unresolved->setShortcut(QKeySequence("Ctrl+Shift+F7"));
 
         for (const auto& choice : {std::pair{tr("블록 LEFT"), Resolution::Left}, {tr("블록 RIGHT"), Resolution::Right},
             {tr("블록 BASE"), Resolution::Base}, {tr("LEFT → RIGHT"), Resolution::LeftThenRight},
@@ -561,6 +579,7 @@ namespace hc::compare
             Action->setProperty("compareIcon", int(Symbol));
             Action->setIcon(style()->standardIcon(Symbol)); Action->setIconVisibleInMenu(true);
         };
+        icon(Unresolved, QStyle::SP_MessageBoxWarning);
         icon(openFiles_, QStyle::SP_FileIcon); icon(openFolders_, QStyle::SP_DirOpenIcon);
         icon(threeFolders, QStyle::SP_DirOpenIcon); icon(compareAgain, QStyle::SP_BrowserReload);
         icon(reintegrate_, QStyle::SP_BrowserReload); icon(cancel_, QStyle::SP_BrowserStop);
@@ -579,7 +598,7 @@ namespace hc::compare
         for (auto* action : viewMenu->actions()) if (!action->isSeparator() && action->icon().isNull()) icon(action, QStyle::SP_FileDialogDetailedView);
         for (auto* action : encodingActions_) icon(action, QStyle::SP_FileDialogInfoView);
         state_ = new QLabel(this); statusBar()->addWidget(state_, 1);
-        state_->setObjectName("compareStatus");
+        state_->setObjectName("compareStatus"); state_->setTextFormat(Qt::PlainText);
         inlineStatus_ = new QLabel(this); inlineStatus_->setObjectName("compareInlineStatus");
         inlineStatus_->setToolTip(tr("일부 변경 줄은 문자 강조 계산 한도를 넘었습니다. 해당 줄의 줄 단위 차이 표시와 비교·병합 결과는 유지됩니다."));
         statusBar()->addPermanentWidget(inlineStatus_); inlineStatus_->hide();
@@ -681,6 +700,7 @@ namespace hc::compare
         });
         applyAppearance();
         setupInputEditing();
+        setupReview();
         for (const auto& binding : {std::pair<QObject*, const char*>{previous, "navigate.previous"}, {next, "navigate.next"},
             {find, "find.open"}, {findNext, "find.next"}, {findPrevious, "find.previous"}, {findAll, "find.all"},
             {save_, "file.save"}, {saveWork_, "work.save"}, {loadWork_, "work.open"}, {undo_, "edit.undo"}, {redo_, "edit.redo"},
@@ -860,7 +880,8 @@ namespace hc::compare
             if (Notify && !canceled_->load() && exitCode_ == 0 && result_.completion_ == "Complete"
                 && (result_.outcome_ == "Equal" || result_.outcome_ == "Equivalent")) {
                 auto* Dialog = new hc::ui::MessageDialog(QMessageBox::Information, tr("비교 완료"),
-                    tr("현재 비교 기준에서 모든 항목이 동일합니다."), QMessageBox::Ok, this);
+                    result_.directoryLevel_ == "metadata" ? tr("크기·시각 일치 / 내용 미확인 · 내용 확인으로 바이트를 비교하세요.") :
+                    result_.textComparison_["encodingOnly"].toBool() ? tr("내용 동일 · 바이트 다름 (인코딩/BOM)") : tr("현재 비교 기준에서 모든 항목이 동일합니다."), QMessageBox::Ok, this);
                 Dialog->setAttribute(Qt::WA_DeleteOnClose);
                 Dialog->TranslateStandardButtons();
                 Dialog->open();
@@ -1045,6 +1066,8 @@ namespace hc::compare
         panes_->addWidget(pane); pane->setMinimumWidth(120);
         editor->send(SCI_SETCODEPAGE, SC_CP_UTF8); editor->send(SCI_SETWRAPMODE, SC_WRAP_NONE);
         editor->send(SCI_SETMARGINTYPEN, 0, SC_MARGIN_NUMBER); editor->send(SCI_SETMARGINWIDTHN, 0, 56);
+        editor->send(SCI_SETMARGINTYPEN, 1, SC_MARGIN_SYMBOL); editor->send(SCI_SETMARGINMASKN, 1, 1 << 16);
+        editor->send(SCI_SETMARGINWIDTHN, 1, 13);
         if (!Prepared) editor->send(SCI_SETTEXT, 0, reinterpret_cast<sptr_t>(Text.constData()));
         else editor->show();
         editor->send(SCI_EMPTYUNDOBUFFER);
@@ -1241,9 +1264,10 @@ namespace hc::compare
                 showBlocks();
             }
         }
+        updatePairVisibility();
         state_->setText(QString("%1 — %2, conflicts: %3").arg(result_.operation_, result_.outcome_).arg(result_.merged_.conflicts_.size()));
         if (result_.textComparison_["encodingOnly"].toBool())
-            state_->setText(request_.textEquality_ == "bytes" ? tr("내용 동일 · 인코딩/BOM 차이 (바이트 비교)") : tr("내용 동일 — 인코딩/BOM만 다름"));
+            state_->setText(tr("내용 동일 · 바이트 다름 (인코딩/BOM)"));
         updateFormats();
         if (result_.operation_.startsWith("directory"))
         {
@@ -1264,9 +1288,11 @@ namespace hc::compare
             Preview->Restore(editors_);
             if (scroll_) scroll_->SetEnabled(syncScroll_->isChecked() && !multi_);
         }
+        restoreReview();
     }
     void CompareWindow::applyPairView()
     {
+        updatePairVisibility();
         delete multi_; multi_ = nullptr;
         semantic_->SetPair(pairIndex_);
         overview_->SetSession(nullptr, nullptr, {});
@@ -1499,6 +1525,10 @@ namespace hc::compare
     }
     void CompareWindow::updateMerge()
     {
+        auto* Unresolved = findChild<QAction*>("nextUnresolved");
+        Unresolved->setVisible(merge_ != nullptr);
+        Unresolved->setEnabled(merge_ && !busy() && merge_->Model().UnresolvedCount());
+        if (merge_) Unresolved->setText(tr("다음 미해결 (%1)").arg(merge_->Model().UnresolvedCount()));
         if (auto* Again = findChild<QAction*>("compareAgain")) Again->setEnabled(!busy() && !request_.file1_.isEmpty());
         if (!completed_) { openFiles_->setEnabled(!busy()); openFolders_->setEnabled(!busy()); }
         recoveryAction_->setEnabled(!busy());
@@ -1585,6 +1615,8 @@ namespace hc::compare
             exitCode_ = merge_->Saved() ? 0 : 3;
             state_->setText(tr("미해결: %1 / %2 — %3").arg(model.UnresolvedCount()).arg(model.State().size()).arg(merge_->Saved() ? tr("저장 완료") : tr("결과 저장 필요")));
             if (model.ReviewRequired()) state_->setText(tr("RESULT 보존 · 전체 재검토 필요 — 새 입력 확인 후 ‘전체 수동 완료’ 또는 전체 방향 선택 (미해결 %1)").arg(model.UnresolvedCount()));
+            state_->setText(state_->text() + (unresolved_ ? tr(" · 저장 차단") : tr(" · 저장 가능")) + " · " + QDir::toNativeSeparators(request_.output_));
+            save_->setToolTip(state_->text());
         }
     }
     void CompareWindow::updateFormats()

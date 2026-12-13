@@ -78,6 +78,7 @@ qt_add_library(hc_compare_widgets STATIC widgets/directoryMergeDialog.cpp widget
     widgets/chunkGutter.cpp widgets/chunkGutter.hpp
     widgets/multiPaneAlignment.cpp widgets/multiPaneAlignment.hpp
     widgets/compareInputEditing.cpp
+    widgets/compareReview.cpp widgets/compareExchange.cpp
     widgets/semanticView.cpp widgets/semanticView.hpp
     widgets/imageCompareView.cpp widgets/imageCompareView.hpp
     widgets/archiveCompareView.cpp widgets/archiveCompareView.hpp widgets/extensionView.cpp widgets/extensionView.hpp

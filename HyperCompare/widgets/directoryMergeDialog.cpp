@@ -156,6 +156,11 @@ namespace hc::compare
             connect(button, &QPushButton::clicked, this, [this, role] { if (Busy()) return; for (const auto& index : table_->selectionModel()->selectedRows()) model_->setData(model_->index(index.row(), 1), role); });
         }
         choices->addStretch(); box->addLayout(choices);
+        auto* Summary = new QLabel(this); Summary->setObjectName("planSummary"); Summary->setWordWrap(true);
+        Summary->setTextFormat(Qt::PlainText); box->addWidget(Summary);
+        auto* Deletes = new QPushButton(tr("삭제 예정만"), this); Deletes->setCheckable(true);
+        Deletes->setObjectName("planDeletes"); choices->addWidget(Deletes);
+        connect(Deletes, &QPushButton::toggled, this, [this] { table_->clearSelection(); updateControls(); });
         state_ = new QLabel(this); state_->setObjectName("directoryPlanState"); state_->setTextFormat(Qt::PlainText); state_->setWordWrap(true); state_->setTextInteractionFlags(Qt::TextSelectableByMouse | Qt::TextSelectableByKeyboard); box->addWidget(state_);
         auto* buttons = new QHBoxLayout(); save_ = new QPushButton(tr("계획 저장…"), this); apply_ = new QPushButton(tr("계획 실행…"), this); cancel_ = new QPushButton(tr("닫기"), this);
         buttons->addWidget(save_); buttons->addWidget(apply_); buttons->addStretch(); buttons->addWidget(cancel_); box->addLayout(buttons);
@@ -247,6 +252,53 @@ namespace hc::compare
         metadata_->setEnabled(!Busy()); acl_->setEnabled(!Busy()); streams_->setEnabled(!Busy());
         prepare_->setEnabled(!Busy()); output_->setEnabled(!Busy() && !transfer_); mirror_->setEnabled(!Busy() && !transfer_); overwrite_->setEnabled(!Busy() && !transfer_); table_->setEnabled(!Busy());
         const bool current = model_->Matches(output_->text(), mirror_->isChecked(), overwrite_->isChecked(), copyOptions());
+        auto* Summary = findChild<QLabel*>("planSummary");
+        auto* Deletes = findChild<QPushButton*>("planDeletes");
+        Deletes->setEnabled(current && !Busy());
+        Summary->clear();
+        if (current) {
+            const auto Plan = model_->Plan();
+            QSet<QString> Existing;
+            for (const auto& Entry : Plan["output"].toObject()["entries"].toArray())
+                Existing.insert(Entry.toObject()["path"].toString().toCaseFolded());
+            QMap<QString, QHash<QString, quint64>> Sizes;
+            const QStringList Names{"left", "right", "base"};
+            int Side = 0;
+            for (const auto& Root : Plan["roots"].toArray()) {
+                auto& Index = Sizes[Names[Side++]];
+                for (const auto& Entry : Root.toObject()["entries"].toArray()) {
+                    const auto Item = Entry.toObject();
+                    Index.insert(Item["path"].toString().toCaseFolded(), Item["size"].toString().toULongLong());
+                }
+            }
+            struct Totals { int copies_ = 0, replacements_ = 0; quint64 bytes_ = 0; };
+            QMap<QString, Totals> Directions;
+            int Deleted = 0, Held = 0, Row = 0;
+            for (const auto& Entry : Plan["actions"].toArray()) {
+                const auto Action = Entry.toObject();
+                const auto Path = Action["path"].toString().toCaseFolded(), Choice = Action["choice"].toString();
+                const bool Exists = Existing.contains(Path), Delete = Choice == "omit" && Exists;
+                if (Delete) ++Deleted;
+                else if (Choice == "keep" || Choice == "omit" || Choice == "unresolved") ++Held;
+                else {
+                    auto& Count = Directions[Choice];
+                    if (Exists) ++Count.replacements_; else ++Count.copies_;
+                    Count.bytes_ += Sizes[Choice].value(Path);
+                }
+                table_->setRowHidden(Row++, Deletes->isChecked() && !Delete);
+            }
+            QStringList Lines;
+            for (auto It = Directions.cbegin(); It != Directions.cend(); ++It) {
+                const auto Direction = transfer_ ? (transferSource_ ? tr("오른쪽 → 왼쪽") : tr("왼쪽 → 오른쪽")) : choiceLabel(It.key()) + tr(" → 출력");
+                Lines << tr("%1  복사 %2 · 교체 %3 · %4").arg(Direction).arg(It->copies_).arg(It->replacements_)
+                    .arg(It.key() == "merge" ? tr("병합 크기 미정") : QString::number(It->bytes_) + " B");
+            }
+            Lines << tr("삭제 %1 · 보류/유지 %2").arg(Deleted).arg(Held);
+            Summary->setText(Lines.join("   /   "));
+        } else {
+            const QSignalBlocker Guard(Deletes); Deletes->setChecked(false);
+            for (int Row = 0; Row < model_->rowCount(); ++Row) table_->showRow(Row);
+        }
         save_->setEnabled(!Busy() && current); apply_->setEnabled(!Busy() && current && !planPath_.isEmpty() && !model_->Unresolved());
         cancel_->setText(Busy() ? tr("취소") : tr("닫기"));
     }

@@ -66,7 +66,7 @@ namespace hc::compare
                 // A rejected open leaves no document; the next analyze asks the host to resend.
                 documents.erase(id);
                 const auto language = header["language"].toString();
-                if ((language != "c" && language != "cpp" && language != "python") || header["digest"].toString() != sha256(frame.body_)) continue;
+                if ((language != "c" && language != "cpp" && language != "python" && language != "csharp") || header["digest"].toString() != sha256(frame.body_)) continue;
                 Document document; document.tree_ = std::make_unique<SourceTree>(language); document.tree_->Reset(std::move(frame.body_));
                 document.revision_ = header["revision"].toInteger(-1); documents.emplace(id, std::move(document)); continue;
             }
