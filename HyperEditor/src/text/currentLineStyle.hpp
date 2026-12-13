@@ -16,20 +16,26 @@ struct CurrentLineStyle
     static constexpr int Custom = 13;
 
     bool enabled_ = true;
-    int preset_ = 0;
-    int fill_ = NoFill, shape_ = Row, edge_ = Rules;
+    int preset_ = Custom;
+    int fill_ = Accent, shape_ = Fade, edge_ = Rules;
     double fillLight_ = 5, fillDark_ = 5;
-    int edgeLight_ = 40, edgeDark_ = 46;
+    int edgeLight_ = 46, edgeDark_ = 46;
     bool separator_ = false;
-    int bar_ = 0, gutter_ = Highlight, number_ = Highlight;
+    int bar_ = 2, gutter_ = Highlight, number_ = Highlight;
     int inactive_ = Muted;
     bool ruler_ = false;
 
     static CurrentLineStyle Preset(int Index)
     {
         CurrentLineStyle S;
-        if (Index <= 0 || Index >= Custom) return S;
+        if (Index < 0 || Index >= Custom) return S;
+        // Keep saved preset IDs independent of the factory custom style.
         S.preset_ = Index;
+        S.fill_ = NoFill;
+        S.shape_ = Row;
+        S.bar_ = 0;
+        S.edgeLight_ = 40;
+        if (Index == 0) return S;
         S.gutter_ = S.number_ = None;
         S.edge_ = NoEdge;
         switch (Index) {
@@ -63,19 +69,19 @@ struct CurrentLineStyle
 
     static CurrentLineStyle Load(const QJsonObject& Data)
     {
-        const int Index = Data["preset"].toInt();
+        const int Index = Data["preset"].toInt(Custom);
         if (Index != Custom) return Preset(Index);
         CurrentLineStyle S;
         S.preset_ = Custom;
-        S.fill_ = qBound(0, Data["fill"].toInt(), int(EqualLuminance));
-        S.shape_ = qBound(0, Data["shape"].toInt(), int(Capsule));
+        S.fill_ = qBound(0, Data["fill"].toInt(S.fill_), int(EqualLuminance));
+        S.shape_ = qBound(0, Data["shape"].toInt(S.shape_), int(Capsule));
         S.edge_ = qBound(0, Data["edge"].toInt(Rules), int(Underline));
         S.fillLight_ = qBound(1., Data["fillLight"].toDouble(5), 20.);
         S.fillDark_ = qBound(1., Data["fillDark"].toDouble(5), 20.);
-        S.edgeLight_ = qBound(10, Data["edgeLight"].toInt(40), 100);
+        S.edgeLight_ = qBound(10, Data["edgeLight"].toInt(S.edgeLight_), 100);
         S.edgeDark_ = qBound(10, Data["edgeDark"].toInt(46), 100);
         S.separator_ = Data["separator"].toBool();
-        S.bar_ = Data["bar"].toInt();
+        S.bar_ = Data["bar"].toInt(S.bar_);
         if (S.bar_ < 2 || S.bar_ > 4) S.bar_ = 0;
         S.gutter_ = qBound(0, Data["gutter"].toInt(Highlight), int(Highlight));
         S.number_ = qBound(0, Data["number"].toInt(Highlight), int(Highlight));

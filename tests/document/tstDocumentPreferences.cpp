@@ -1290,6 +1290,9 @@ private slots:
         auto* Enabled = Dialog.findChild<QCheckBox*>("documentViews/textView/currentLineStyle/enabled");
         auto* Preset = Dialog.findChild<QComboBox*>("currentLine/preset");
         QVERIFY(Enabled && Preset && !Enabled->isChecked() && !Preset->isEnabled());
+        QCOMPARE(Preset->currentIndex(), CurrentLineStyle::Custom);
+        QCOMPARE(Dialog.findChild<QComboBox*>("currentLine/theme")->currentIndex(), 1);
+        QVERIFY(!Dialog.findChild<QCheckBox*>("currentLine/focused")->isChecked());
         QVERIFY(Dialog.findChild<QWidget*>("currentLine/preview"));
         QVERIFY(Dialog.Apply());
         QVERIFY(!Saved().contains("highlightCurrentLine"));
@@ -1322,6 +1325,26 @@ private slots:
         View.ReloadPreferences();
         QVERIFY(!Backend->Send(SCI_GETCARETLINEVISIBLE));
         QVERIFY(!Saved().contains("highlightCurrentLine"));
+
+        Dialog.findChild<QPushButton*>("settingsDefaults")->click();
+        QVERIFY(Enabled->isChecked());
+        QCOMPARE(Preset->currentIndex(), CurrentLineStyle::Custom);
+        QCOMPARE(Strength->value(), 46);
+        QVERIFY(Dialog.Apply());
+        const auto Defaults = CurrentLineStyle::FromText({});
+        QCOMPARE(CurrentLineStyle::FromText(Saved()).Save(), Defaults.Save());
+        QVERIFY(Defaults.enabled_ && !Defaults.ruler_ && !Defaults.separator_);
+        QCOMPARE(Defaults.fill_, int(CurrentLineStyle::Accent));
+        QCOMPARE(Defaults.shape_, int(CurrentLineStyle::Fade));
+        QCOMPARE(Defaults.fillLight_, 5.);
+        QCOMPARE(Defaults.fillDark_, 5.);
+        QCOMPARE(Defaults.edge_, int(CurrentLineStyle::Rules));
+        QCOMPARE(Defaults.edgeLight_, 46);
+        QCOMPARE(Defaults.edgeDark_, 46);
+        QCOMPARE(Defaults.bar_, 2);
+        QCOMPARE(Defaults.gutter_, int(CurrentLineStyle::Highlight));
+        QCOMPARE(Defaults.number_, int(CurrentLineStyle::Highlight));
+        QCOMPARE(Defaults.inactive_, int(CurrentLineStyle::Muted));
     }
 
     void currentLineStylesPaint()
@@ -1390,6 +1413,10 @@ private slots:
         QTextView View;View.LoadContent(Text,Temp.filePath("current.txt"),"UTF-8");View.resize(600,400);View.show();QVERIFY(QTest::qWaitForWindowExposed(&View));
         auto* Backend=static_cast<ScintillaQtDirectBackend*>(View.Backend());QVERIFY(Backend);
         auto* Viewport=Backend->scrollArea()->viewport();
+        // Exercise the original unfilled rules preset independently of the factory style.
+        auto Original = ScintillaEditorSettings::standard();
+        Original.currentLineStyle_ = CurrentLineStyle::Preset(0);
+        Backend->applySettings(Original);
         // Earlier tests can leave a tiny text font or a zoom behind; the number glyph check needs a readable size.
         // setEditorFont() reapplies the theme, so the test colors follow it.
         Backend->setEditorFont(QFont("Consolas",12));Backend->Send(SCI_SETZOOM,0);

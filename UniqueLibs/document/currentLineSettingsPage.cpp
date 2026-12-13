@@ -41,7 +41,7 @@ CurrentLineSettingsPage::CurrentLineSettingsPage(QWidget* Parent) : QWidget(Pare
     preset_ = new QComboBox;
     preset_->setObjectName("currentLine/preset");
     preset_->setAccessibleName(tr("강조 스타일"));
-    preset_->addItems({tr("기본 · 위·아래 선 + 줄 번호"), tr("중립 띠"), tr("등휘도 강조색 띠"),
+    preset_->addItems({tr("위·아래 선 + 줄 번호"), tr("중립 띠"), tr("등휘도 강조색 띠"),
         tr("페이드"), tr("1px 프레임"), tr("프레임 + 채움"), tr("밑줄"), tr("위·아래 헤어라인"),
         tr("인셋 캡슐"), tr("왼쪽 강조선"), tr("줄 번호와 본문"), tr("줄 번호만"), tr("읽기 자"), tr("사용자 지정")});
     Top->addWidget(enabled_);
@@ -108,10 +108,11 @@ CurrentLineSettingsPage::CurrentLineSettingsPage(QWidget* Parent) : QWidget(Pare
     theme_->setObjectName("currentLine/theme");
     theme_->setAccessibleName(tr("미리보기 테마"));
     theme_->addItems({tr("라이트"), tr("다크"), tr("남색")});
+    theme_->setCurrentIndex(1);
     previewLayout_->addWidget(theme_);
     auto* Checks = new QHBoxLayout;
     focused_ = new QCheckBox(tr("포커스 있음"));
-    focused_->setChecked(true);
+    focused_->setObjectName("currentLine/focused");
     selection_ = new QCheckBox(tr("선택 영역"));
     wrap_ = new QCheckBox(tr("줄 바꿈"));
     for (auto* Field : {focused_, selection_, wrap_}) Checks->addWidget(Field);
