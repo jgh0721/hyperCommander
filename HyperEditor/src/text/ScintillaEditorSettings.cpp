@@ -10,7 +10,7 @@ ScintillaEditorSettings ScintillaEditorSettings::limitedPreview()
     ScintillaEditorSettings settings;
     settings.showLineNumbers = false;
     settings.showIndentationGuides = false;
-    settings.highlightCurrentLine = false;
+    settings.currentLineStyle_.enabled_ = false;
     settings.braceMatching = false;
     settings.readOnly = true;
     return settings;

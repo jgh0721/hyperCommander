@@ -1,6 +1,7 @@
 ﻿#pragma once
 
 #include <QFont>
+#include "text/currentLineStyle.hpp"
 #include "UniqueLibs/ProductDefaults_Edit.hpp"
 
 struct ScintillaEditorSettings
@@ -20,6 +21,7 @@ struct ScintillaEditorSettings
         bool after_ = false, hidden_ = false;
     };
     CaretOptions caret_;
+    hc::document::CurrentLineStyle currentLineStyle_;
 
     enum FontRenderingMode {
         Default = 0,
@@ -69,7 +71,6 @@ struct ScintillaEditorSettings
     bool  useUtf8 = hc::defaults::edit::TextRuntime()["useUtf8"].toBool();
     bool  showLineNumbers = hc::defaults::edit::ViewValue("textView/showLineNumbers").toBool();
     bool  showIndentationGuides = hc::defaults::edit::ViewValue("textView/showIndentationGuides").toBool();
-    bool  highlightCurrentLine = hc::defaults::edit::ViewValue("textView/highlightCurrentLine").toBool();
     bool  autoIndent = hc::defaults::edit::ViewValue("textView/autoIndent").toBool();
     bool  useTabs = hc::defaults::edit::ViewValue("textView/useTabs").toBool();
     bool  braceMatching = hc::defaults::edit::ViewValue("textView/braceHighlight").toBool();

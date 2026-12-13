@@ -247,7 +247,7 @@ namespace hc::defaults::edit
             {"imageView/navigatorPinned", false}, {"epubEditor/layout/preview", true},
             {"textView/fontFamily", "D2Coding ligature"}, {"textView/fontSize", 17},
             {"textView/lineSpacing", 1.2}, {"textView/fontRendering", 2},
-            {"textView/showLineNumbers", true}, {"textView/highlightCurrentLine", true},
+            {"textView/showLineNumbers", true},
             {"textView/braceHighlight", true}, {"textView/showCodeFolding", true},
             {"textView/showWhitespace", false}, {"textView/showIndentationGuides", true},
             {"textView/indentGuideStyle", 1}, {"textView/changeHistoryMode", 1},

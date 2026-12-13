@@ -19,6 +19,7 @@
 #include <QFontMetrics>
 #include <QFontMetricsF>
 #include <QPainter>
+#include <fmstyle/ThemeManager.h>
 #include <QPaintEvent>
 #include "UniqueLibs/document/imagePerformance.hpp"
 #include <QTextStream>
@@ -477,7 +478,7 @@ ScintillaQtDirectBackend::ScintillaQtDirectBackend(QWidget* editorParent, QObjec
 				emit viewportScrolled();
 			});
 	// Focus picks the active or inactive current line colors.
-	connect(m_editor, &ScintillaEditBase::focusChanged, this, [this](bool) { refreshCurrentLine(true); });
+	connect(m_editor, &ScintillaEditBase::focusChanged, this, [this](bool) { updateCurrentLineStyle(); });
 	// A new height moves the line at any fixed height ratio.
 	m_editor->installEventFilter(this);
 	m_lastKnownLineCount = lineCount();
@@ -511,8 +512,6 @@ void ScintillaQtDirectBackend::applySettings(const ScintillaEditorSettings& sett
 	m_editor->send(sciMessage(SCI_SETMARGINTYPEN), 0, static_cast<sptr_t>(Scintilla::MarginType::Number));
 	m_editor->send(sciMessage(SCI_SETINDENTATIONGUIDES),
 		settings.showIndentationGuides ? static_cast<sptr_t>(settings.indentGuideStyle) : static_cast<sptr_t>(Scintilla::IndentView::None));
-	// The current line is marked by paintCurrentLine(); Scintilla's caret line fill stays off.
-	m_editor->send(sciMessage(SCI_SETCARETLINEVISIBLE), 0);
 	m_editor->send(sciMessage(SCI_SETINDENT), settings.tabWidth);
 	m_editor->send(sciMessage(SCI_SETTABWIDTH), settings.tabWidth);
 	m_editor->send(sciMessage(SCI_SETUSETABS), settings.useTabs ? 1 : 0);
@@ -556,8 +555,8 @@ void ScintillaQtDirectBackend::applySettings(const ScintillaEditorSettings& sett
 	applyLineSpacingScale(m_editor, m_editorFont.resolve(m_editor->font()), settings.lineSpacingScale);
 	m_lineNumberMarginDigits = settings.showLineNumbers ? settings.lineNumberMarginDigits : 0;
 	m_braceMatchingEnabled = settings.braceMatching;
-	m_highlightCurrentLine = settings.highlightCurrentLine;
-	refreshCurrentLine(true);
+    currentLineStyle_ = settings.currentLineStyle_;
+    updateCurrentLineStyle();
 	configureBraceHighlightIndicators();
 	if (!m_braceMatchingEnabled)
 		m_editor->send(sciMessage(SCI_BRACEHIGHLIGHT), kInvalidPosition, kInvalidPosition);
@@ -1200,13 +1199,95 @@ qintptr ScintillaQtDirectBackend::RowTextCharacter(qintptr Position) const
 void ScintillaQtDirectBackend::SetCurrentLineColors(const CurrentLineColors& Colors)
 {
 	currentLineColors_ = Colors;
-	refreshCurrentLine(true);
+    updateCurrentLineStyle();
+}
+
+void ScintillaQtDirectBackend::SetPreviewFocus(bool Focused)
+{
+    previewFocus_ = Focused;
+    updateCurrentLineStyle();
+}
+
+void ScintillaQtDirectBackend::updateCurrentLineStyle()
+{
+    if (!m_editor) return;
+    using Style = hc::document::CurrentLineStyle;
+    const auto& S = currentLineStyle_;
+    const auto& Colors = currentLineColors_;
+    const bool Focused = previewFocus_.value_or(m_editor->hasFocus());
+    const bool Muted = !Focused && S.inactive_ == Style::Muted;
+    const auto Color = [](qintptr Value) { return QColor(Value & 255, (Value >> 8) & 255, (Value >> 16) & 255); };
+    const QColor Base = Color(Send(SCI_STYLEGETBACK, STYLE_DEFAULT));
+    const QColor Text = Color(Send(SCI_STYLEGETFORE, STYLE_DEFAULT));
+    const bool Dark = Base.lightness() < 128;
+    auto& Paint = linePaint_;
+    Paint = {};
+    Paint.background_ = Base;
+    Paint.visible_ = S.enabled_ && (Focused || S.inactive_ != Style::Hide);
+    Paint.ruler_ = Paint.visible_ && !Muted && S.ruler_;
+    const auto Alpha = [](QColor C, double Amount) { C.setAlphaF(float(Amount)); return C; };
+    const auto Blend = [&](const QColor& C, double Amount) {
+        const auto Mix = [Amount](int A, int B) { return qRound(A + (B - A) * Amount); };
+        return QColor(Mix(Base.red(), C.red()), Mix(Base.green(), C.green()), Mix(Base.blue(), C.blue()));
+    };
+    if (Paint.visible_) {
+        const auto Accent = Colors.accent.isValid() ? Colors.accent : Alpha(Colors.gutter, 1);
+        const auto Alternate = Colors.alternate.isValid() ? Colors.alternate : Blend(Text, .04);
+        if (S.edge_ != Style::NoEdge) {
+            Paint.frame_ = Muted || S.separator_ ? Colors.frameInactive : Colors.frame;
+            // Preserve the user's theme alpha for the original style.
+            if (!Muted && S.preset_ != 0)
+                Paint.frame_ = Alpha(Paint.frame_, (Dark ? S.edgeDark_ : S.edgeLight_) / 100.);
+        }
+        if (S.bar_) Paint.bar_ = Muted ? Colors.frameInactive : Accent;
+        if (S.gutter_ == Style::Highlight) Paint.gutter_ = Muted ? Colors.gutterInactive : Colors.gutter;
+        if (S.gutter_ == Style::Foreground) Paint.gutter_ = Alpha(Text, Dark ? .08 : .07);
+        if (S.number_ == Style::Highlight) Paint.number_ = Muted ? Colors.numberInactive : Colors.number;
+        if (S.number_ == Style::Foreground) Paint.number_ = Text;
+        Paint.bold_ = S.number_ != Style::None && (!Muted || S.preset_ == 0 || S.number_ == Style::Foreground);
+
+        if (S.fill_ != Style::NoFill) {
+            const bool Neutralize = Muted && (S.fill_ == Style::Accent || S.fill_ == Style::EqualLuminance);
+            double Amount = (Dark ? S.fillDark_ : S.fillLight_) / 100.;
+            if (Neutralize || S.fill_ == Style::Alternate) {
+                Paint.fill_ = S.shape_ == Style::Row ? Alternate : Alpha(Text, .035);
+            } else {
+                const QColor Tint = S.fill_ == Style::Neutral ? Text : Accent;
+                if (S.fill_ == Style::EqualLuminance) {
+                    const auto Luminance = [](const QColor& C) {
+                        const auto Linear = [](double V) { return V <= .04045 ? V / 12.92 : std::pow((V + .055) / 1.055, 2.4); };
+                        return .2126 * Linear(C.redF()) + .7152 * Linear(C.greenF()) + .0722 * Linear(C.blueF());
+                    };
+                    const double Target = Luminance(Alternate);
+                    double Low = 0, High = .6;
+                    for (int I = 0; I < 12; ++I) {
+                        Amount = (Low + High) / 2;
+                        if ((Luminance(Blend(Tint, Amount)) < Target) == Dark) Low = Amount;
+                        else High = Amount;
+                    }
+                }
+                Paint.fill_ = S.shape_ == Style::Row ? Blend(Tint, Amount) : Alpha(Tint, Amount);
+            }
+        }
+    }
+    // Solid fills stay below Scintilla's selection layer, including wrapped lines.
+    if (S.shape_ == Style::Row && Paint.fill_.isValid()) {
+        const auto& C = Paint.fill_;
+        Send(SCI_SETCARETLINELAYER, SC_LAYER_BASE);
+        Send(SCI_SETCARETLINEVISIBLEALWAYS, 1);
+        Send(SCI_SETELEMENTCOLOUR, SC_ELEMENT_CARET_LINE_BACK, C.red() | (C.green() << 8) | (C.blue() << 16) | 0xff000000u);
+    } else if (Send(SCI_GETCARETLINEVISIBLE)) {
+        Send(SCI_SETCARETLINEVISIBLE, 0);
+        Send(SCI_SETCARETLINEVISIBLEALWAYS, 0);
+    }
+    refreshCurrentLine(true);
+    m_editor->viewport()->update();
 }
 
 ScintillaQtDirectBackend::CurrentLineBand ScintillaQtDirectBackend::currentLineBand() const
 {
 	CurrentLineBand Band;
-	if (!m_editor || !m_highlightCurrentLine)
+	if (!m_editor || !linePaint_.visible_)
 		return Band;
 	const sptr_t Line = Send(SCI_LINEFROMPOSITION, Send(SCI_GETCURRENTPOS));
 	// A line hidden by a fold has no screen position.
@@ -1224,7 +1305,7 @@ ScintillaQtDirectBackend::CurrentLineBand ScintillaQtDirectBackend::currentLineB
 	const int TextLeft = Logical(Margins);
 	Band.line = static_cast<int>(Line);
 	Band.text = QRect(TextLeft, Logical(Top), qMax(0, m_editor->viewport()->width() - TextLeft), Logical(Height));
-	Band.number = QRect(0, Logical(Top), Logical(Send(SCI_GETMARGINWIDTHN, 0)), Logical(Height));
+	Band.number = QRect(0, Logical(Top), Logical(Send(SCI_GETMARGINWIDTHN, 0)), Logical(Send(SCI_TEXTHEIGHT, Line)));
 	return Band;
 }
 
@@ -1235,40 +1316,43 @@ void ScintillaQtDirectBackend::refreshCurrentLine(bool Repaint)
 	const CurrentLineBand Band = currentLineBand();
 	if (!Repaint && Band == currentLineBand_)
 		return;
-	// Scintilla repaints only what it invalidates. Repainting the rules and the number cell at the old and
-	// new places lets Scintilla clear them and paintCurrentLine() draw them again.
-	QWidget* Viewport = m_editor->viewport();
-	const CurrentLineBand* Places[] = {&currentLineBand_, &Band};
-	for (const CurrentLineBand* Each : Places) {
-		if (Each->line < 0)
-			continue;
-		Viewport->update(QRect(Each->text.left(), Each->text.top(), Each->text.width(), 1));
-		Viewport->update(QRect(Each->text.left(), Each->text.bottom(), Each->text.width(), 1));
-		Viewport->update(Each->number);
-	}
+    // Invalidate only the two logical lines, including wrapped rows and margin bars.
+    for (const auto& Place : {currentLineBand_, Band}) {
+        if (Place.line >= 0)
+            m_editor->viewport()->update(QRect(0, Place.text.top(), m_editor->viewport()->width(), Place.text.height()));
+    }
 	currentLineBand_ = Band;
 }
 
 void ScintillaQtDirectBackend::paintCurrentLine(const QPaintEvent* Event)
 {
-	// A blit scroll moves the line without asking this class first, so measure it again here.
-	refreshCurrentLine(false);
-	const CurrentLineBand& Band = currentLineBand_;
-	if (!m_editor || Band.line < 0 || !Event->region().intersects(Band.text.united(Band.number)))
-		return;
-	const bool Active = m_editor->hasFocus();
-	const QColor Frame = Active ? currentLineColors_.frame : currentLineColors_.frameInactive;
-	const QColor Gutter = Active ? currentLineColors_.gutter : currentLineColors_.gutterInactive;
-	const QColor Number = Active ? currentLineColors_.number : currentLineColors_.numberInactive;
-	QWidget* Viewport = m_editor->viewport();
-	QPainter Painter(Viewport);
-
-	if (!Band.number.isEmpty() && Gutter.isValid() && Number.isValid()) {
+    using Style = hc::document::CurrentLineStyle;
+    refreshCurrentLine(false);
+    const auto& Band = currentLineBand_;
+    const auto& S = currentLineStyle_;
+    const auto& Paint = linePaint_;
+    if (!m_editor || Band.line < 0) return;
+    QWidget* Viewport = m_editor->viewport();
+    const QRect Area = Band.text;
+    if (!Paint.ruler_ && !Event->region().intersects(Area.united(Band.number).adjusted(-S.bar_,0,0,0))) return;
+    QPainter Painter(Viewport);
+    if (Paint.ruler_) {
+        auto Veil = Paint.background_;
+        Veil.setAlphaF(.58f);
+        Painter.save();
+        Painter.setClipRegion(QRegion(Viewport->rect()).subtracted(QRect(0, Area.top(), Viewport->width(), Area.height())));
+        Painter.fillRect(Viewport->rect(), Veil);
+        Painter.restore();
+    }
+    const auto& Gutter = Paint.gutter_;
+    const auto& Number = Paint.number_;
+    const auto& Frame = Paint.frame_;
+    if (!Band.number.isEmpty() && (Gutter.isValid() || Number.isValid())) {
 		// The number margin draws every line with STYLE_LINENUMBER, so the current number is drawn again
 		// over an opaque cell: the margin background first, then the tint.
 		const sptr_t Back = Send(SCI_STYLEGETBACK, STYLE_LINENUMBER);
 		Painter.fillRect(Band.number, QColor(static_cast<int>(Back & 0xFF), static_cast<int>((Back >> 8) & 0xFF), static_cast<int>((Back >> 16) & 0xFF)));
-		Painter.fillRect(Band.number, Gutter);
+        if (Gutter.isValid()) Painter.fillRect(Band.number, Gutter);
 
 		// Same face, size, zoom and quality as Scintilla's line number font (PlatQt FontAndCharacterSet).
 		const sptr_t FaceLength = Send(SCI_STYLEGETFONT, STYLE_LINENUMBER);
@@ -1286,19 +1370,43 @@ void ScintillaQtDirectBackend::paintCurrentLine(const QPaintEvent* Event)
 		// ViewStyle floors each font's ascent and adds the extra ascent to place the baseline.
 		const qreal Baseline = Band.number.top() + std::floor(QFontMetricsF(Font, Viewport).ascent())
 			+ static_cast<qreal>(Send(SCI_GETEXTRAASCENT));
-		Font.setBold(true);
+        Font.setBold(Paint.bold_);
 		const QString Text = QString::number(Band.line + 1);
 		const qreal Right = Band.number.left() + Band.number.width() - kMarginNumberPadding;
 		Painter.setFont(Font);
-		Painter.setPen(Number);
+        const auto Normal = Send(SCI_STYLEGETFORE, STYLE_LINENUMBER);
+        Painter.setPen(Number.isValid() ? Number : QColor(Normal & 255, (Normal >> 8) & 255, (Normal >> 16) & 255));
 		mrst::scintilla::drawTextWithMask(Painter, QPointF(Right - QFontMetricsF(Font, Viewport).horizontalAdvance(Text), Baseline), Text);
 	}
 
-	if (Frame.isValid() && Frame.alpha() > 0 && !Band.text.isEmpty()) {
-		// The rules sit inside the line's own top and bottom pixel rows, over the text.
-		Painter.fillRect(QRect(Band.text.left(), Band.text.top(), Band.text.width(), 1), Frame);
-		Painter.fillRect(QRect(Band.text.left(), Band.text.bottom(), Band.text.width(), 1), Frame);
-	}
+    if (Paint.bar_.isValid())
+        Painter.fillRect(QRect(qMax(0, Area.left()-S.bar_), Area.top(), S.bar_, Area.height()), Paint.bar_);
+    if (Area.isEmpty()) return;
+    if (S.shape_ == Style::Capsule) {
+        Painter.setRenderHint(QPainter::Antialiasing);
+        Painter.setPen(Frame.isValid() ? QPen(Frame) : QPen(Qt::NoPen));
+        if (Paint.fill_.isValid()) Painter.setBrush(Paint.fill_);
+        Painter.drawRoundedRect(QRectF(Area).adjusted(3.5, 1.5, -3.5, -1.5), 7, 7);
+        return;
+    }
+    if (Paint.fill_.isValid() && S.shape_ == Style::Fade) {
+        QLinearGradient Gradient(Area.topLeft(), Area.topRight());
+        Gradient.setColorAt(0, Paint.fill_);
+        auto Clear = Paint.fill_;
+        Clear.setAlpha(0);
+        Gradient.setColorAt(1, Clear);
+        Painter.fillRect(Area, Gradient);
+    }
+    if (!Frame.isValid()) return;
+    if (S.edge_ == Style::Frame) {
+        Painter.setPen(Frame);
+        Painter.drawRect(Area.adjusted(0,0,-1,-1));
+    } else if (S.edge_ == Style::Rules) {
+        Painter.fillRect(QRect(Area.left(), Area.top(), Area.width(), 1), Frame);
+        Painter.fillRect(QRect(Area.left(), Area.bottom(), Area.width(), 1), Frame);
+    } else if (S.edge_ == Style::Underline) {
+        Painter.fillRect(QRect(Area.left(), Area.bottom()-1, Area.width(), 2), Frame);
+    }
 }
 
 int ScintillaQtDirectBackend::changeHistoryFlags() const
@@ -1601,8 +1709,10 @@ void ScintillaQtDirectBackend::applyThemeColors(bool dark)
 		theme.color(QStringLiteral("text.currentLineNumber")),
 		theme.color(QStringLiteral("text.currentLineFrameInactive")),
 		theme.color(QStringLiteral("text.currentLineGutterInactive")),
-		theme.color(QStringLiteral("text.currentLineNumberInactive"))};
-	refreshCurrentLine(true);
+        theme.color(QStringLiteral("text.currentLineNumberInactive")),
+        fm::style::ThemeManager::instance().colors()[fm::style::Token::Alt],
+        theme.color(QStringLiteral("text.braceMatch"))};
+    updateCurrentLineStyle();
 
 	// SCI_SETSELALPHA also switches the layer to OVER_TEXT, which hides text
 	// with opaque theme colors. Element RGBA colors leave the layer unchanged.

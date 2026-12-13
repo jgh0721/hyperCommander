@@ -2,6 +2,7 @@
 
 #include "text/ITextEditorBackend.h"
 #include "text/RstContainerLexer.h"
+#include "text/currentLineStyle.hpp"
 #include "commonLibs/document/textSnapshot.hpp"
 
 #include <QColor>
@@ -29,8 +30,7 @@ class ScintillaQtDirectBackend : public ITextEditorBackend
 
 public:
     hc::document::TextSnapshot CaptureTextSnapshot() const;
-    // Current line marking shared by HyperEditor and HyperViewer. Nothing fills the line; 1 px rules run
-    // above and below its text area and the line number cell is tinted. Inactive colors apply without focus.
+    // Shared by both document modes and the live settings preview.
     struct CurrentLineColors
     {
         QColor frame;
@@ -39,6 +39,8 @@ public:
         QColor frameInactive;
         QColor gutterInactive;
         QColor numberInactive;
+        QColor alternate;
+        QColor accent;
     };
 
     qintptr Send(unsigned int Message, quintptr W=0, qintptr L=0) const;
@@ -48,6 +50,7 @@ public:
     qintptr RowTextCharacter(qintptr Position) const;
     // Replaces the theme colors until the next applyThemeColors(), e.g. for a settings preview.
     void SetCurrentLineColors(const CurrentLineColors& Colors);
+    void SetPreviewFocus(bool Focused);
     // Keeps Left/Right logical pixels of the scroll area free beside the viewport (minimap column). Scintilla lays
     // out, wraps and scrolls inside the smaller viewport; the reserved strip belongs to the caller's widgets.
     void SetViewportReserve(int Left, int Right);
@@ -210,6 +213,13 @@ private:
 
     mutable int characterCount_ = -1;
     bool replacingDocumentText_ = false;
+    void updateCurrentLineStyle();
+    hc::document::CurrentLineStyle currentLineStyle_;
+    std::optional<bool> previewFocus_;
+    struct LinePaint {
+        QColor background_, fill_, frame_, bar_, gutter_, number_;
+        bool bold_ = false, ruler_ = false, visible_ = false;
+    } linePaint_;
     CurrentLineColors currentLineColors_;
     CurrentLineBand currentLineBand_;
 	int visibleAnchorLine(int line) const;
@@ -245,7 +255,6 @@ private:
 	bool                m_darkTheme = false;
 	bool                m_codeFoldingEnabled = true;
 	bool                m_braceMatchingEnabled = true;
-	bool                m_highlightCurrentLine = true;
 	bool                m_forcedModified = false;
     bool regexTarget_ = false;
     mutable std::optional<hc::document::TextSnapshot> textSnapshot_;

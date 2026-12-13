@@ -1,5 +1,6 @@
 ﻿#include "stdafx.h"
 #include "documentSettingsDialog.hpp"
+#include "currentLineSettingsPage.hpp"
 #include "UniqueLibs/bundledFonts.hpp"
 #include "UniqueLibs/ProductDefaults_Edit.hpp"
 #include "UniqueLibs/qtMessageDialog.hpp"
@@ -369,7 +370,7 @@ DocumentSettingsDialog::DocumentSettingsDialog(QString Path, const QList<QAction
     Spacing->setObjectName("documentViews/textView/lineSpacing"); controls_[Spacing->objectName()] = Spacing; Fonts->addRow(tr("줄 간격"), Spacing);
     Combo(Fonts, "documentViews/textView/fontRendering", tr("글꼴 렌더링"), {tr("기본"), tr("안티앨리어싱 없음"), tr("회색조"), tr("ClearType")}, {0, 1, 2, 3});
     auto* View = Card(Text, tr("편집 화면"));
-    const QList<QPair<QString, QString>> ViewChecks{{"showLineNumbers", tr("줄 번호")}, {"highlightCurrentLine", tr("현재 줄 강조")},
+    const QList<QPair<QString, QString>> ViewChecks{{"showLineNumbers", tr("줄 번호")},
         {"braceHighlight", tr("괄호 강조")}, {"showCodeFolding", tr("코드 접기")}, {"showWhitespace", tr("공백·줄끝 표시")}, {"showIndentationGuides", tr("들여쓰기 안내선")}};
     for (const auto& Item : ViewChecks) Check(View, "documentViews/textView/" + Item.first, Item.second);
     Combo(View, "documentViews/textView/indentGuideStyle", tr("들여쓰기 안내선 모드"), {tr("실제 들여쓰기"), tr("다음 줄 참조"), tr("앞뒤 줄 참조")}, {1, 2, 3});
@@ -426,6 +427,17 @@ DocumentSettingsDialog::DocumentSettingsDialog(QString Path, const QList<QAction
     Text->addStretch();
     populateTextColorPage(Tab(TextTabs, tr("색상")));
     populateCaretPage(Tab(TextTabs, tr("캐럿 설정")));
+    auto* CurrentLine = Tab(TextTabs, tr("현재 줄 강조"));
+    currentLinePage_ = new CurrentLineSettingsPage(CurrentLine->parentWidget());
+    CurrentLine->addWidget(currentLinePage_);
+    connect(TextTabs, &QTabWidget::currentChanged, this, [this](int Index) {
+        if (Index != 3) return;
+        const QString Prefix = "documentViews/textView/caret";
+        currentLinePage_->SetPreviewCaret(qobject_cast<QComboBox*>(controls_[Prefix+"Insert"])->currentData().toInt(),
+            qobject_cast<QSpinBox*>(controls_[Prefix+"InsertLine"])->value(),
+            qobject_cast<QSpinBox*>(controls_[Prefix+"InsertBar"])->value(),
+            qobject_cast<QCheckBox*>(controls_[Prefix+"Hidden"])->isChecked());
+    });
     Q_UNUSED(Actions);
     auto* ShortcutPage = Page(tr("단축키"), tr("명령이 동작하는 범위별로 단축키를 바꿉니다. 함께 동작할 수 있는 범위끼리만 충돌을 검사합니다."));
     auto* Diagnostics = new QLabel(this); Diagnostics->setObjectName("shortcutDiagnostics"); Diagnostics->setWordWrap(true); ShortcutPage->addWidget(Diagnostics);
@@ -1082,6 +1094,10 @@ DocumentSettingsDialog::DocumentSettingsDialog(QString Path, const QList<QAction
             }
             return;
         }
+        if (List->currentRow() == 2 && findChild<QTabWidget*>("textViewerTabs")->currentIndex() == 3) {
+            currentLinePage_->Load({});
+            return;
+        }
         if (List->currentRow() == 2 && findChild<QTabWidget*>("textViewerTabs")->currentIndex() == 2) {
             for (auto I = controls_.cbegin(); I != controls_.cend(); ++I) {
                 if (!I.key().startsWith("documentViews/textView/caret")) continue;
@@ -1514,6 +1530,7 @@ void DocumentSettingsDialog::loadControls()
         Diagnostics->setText(DocumentShortcutRegistry::Validate(Stored) + (Unknown.isEmpty() ? QString{} : tr("\n지원하지 않는 항목은 원본에 보존됩니다: %1").arg(Unknown.join(", "))));
     auto Effective = base_;
     const auto Text = settings::UnifiedConfig::Value(Effective, {"documentViews", "textView"}).toObject();
+    currentLinePage_->Load(Text);
     if (!Text.contains("wordWrapMode")) {
         const int Mode = hc::defaults::edit::TextWrapMode(Text, !Text.isEmpty());
         settings::UnifiedConfig::Set(Effective, {"documentViews", "textView", "wordWrapMode"}, Mode);
@@ -1547,6 +1564,7 @@ QJsonObject DocumentSettingsDialog::values() const
 {
     auto Result = base_;
     settings::UnifiedConfig::Set(Result, {"documentViews", "textView", "colors"}, textColors_);
+    settings::UnifiedConfig::Set(Result, {"documentViews", "textView", "currentLineStyle"}, currentLinePage_->Save());
     for (auto It = controls_.begin(); It != controls_.end(); ++It) {
         QVariant Value;
         if (auto* Field = qobject_cast<QFontComboBox*>(It.value())) Value = Field->currentFont().family();
@@ -1609,6 +1627,13 @@ bool DocumentSettingsDialog::Apply(bool ResolveConflicts)
     auto Changed = base_;
     for (auto It = imported_.begin(); It != imported_.end(); ++It) Changed[It.key()] = It.value();
     Changed = settings::UnifiedConfig::Changed(initial_, Next, Changed);
+    const QStringList LegacyHighlight{"documentViews", "textView", "highlightCurrentLine"};
+    const QStringList StylePath{"documentViews", "textView", "currentLineStyle"};
+    if (!settings::UnifiedConfig::Value(Changed, LegacyHighlight).isUndefined() ||
+        settings::UnifiedConfig::Value(initial_, StylePath) != settings::UnifiedConfig::Value(Next, StylePath)) {
+        settings::UnifiedConfig::Set(Changed, StylePath, currentLinePage_->Save());
+        settings::UnifiedConfig::Set(Changed, LegacyHighlight, QJsonValue::Undefined);
+    }
     settings::UnifiedConfig::Set(Changed, {"documentViews", "textView", "hotExitPolicyVersion"}, 1);
     settings::UnifiedConfig::Set(Changed, {"documentViews", "textView", "hotExitEnabled"}, settings::UnifiedConfig::Value(Next, {"documentViews", "textView", "hotExitEnabled"}));
     const QStringList WrapPath{"documentViews", "textView", "wordWrapMode"};

@@ -1192,11 +1192,11 @@ void QTextView::applyPersistedEditorPreferences(ScintillaEditorSettings& setting
 {
     AppSettings persisted;
     settings.showLineNumbers = persisted.value("textView/showLineNumbers").toBool();
-    settings.highlightCurrentLine = persisted.value("textView/highlightCurrentLine").toBool();
     settings.autoIndent = persisted.value("textView/autoIndent").toBool();
     const auto Text = persisted.value("textView").toJsonObject();
     settings.wrapMode = static_cast<ScintillaEditorSettings::WrapMode>(
         qBound(0, hc::defaults::edit::TextWrapMode(Text, persisted.contains("textView")), 3));
+    settings.currentLineStyle_ = hc::document::CurrentLineStyle::FromText(Text);
     auto& Caret = settings.caret_;
     const auto LoadMode = [&](const QString& Prefix, ScintillaEditorSettings::CaretOptions::Mode& Mode) {
         Mode.shape_ = qBound(1, persisted.value(Prefix).toInt(), 3);

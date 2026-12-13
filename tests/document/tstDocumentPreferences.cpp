@@ -80,6 +80,7 @@
 #include <QFontInfo>
 #include <QKeySequenceEdit>
 #include <QListWidget>
+#include <QSlider>
 #include <QSpinBox>
 #include <QTemporaryDir>
 #include <QScopeGuard>
@@ -1013,7 +1014,7 @@ private slots:
         const auto Path = UnifiedConfig::FileName(Temp.path());
         Write(Path, QJsonDocument(QJsonObject{{"schemaVersion", 2}}).toJson()); const auto Before = Read(Path);
         DocumentSettingsDialog Dialog(Path, {});
-        auto* Tabs = Dialog.findChild<QTabWidget*>("textViewerTabs"); QVERIFY(Tabs); QCOMPARE(Tabs->count(), 3);
+        auto* Tabs = Dialog.findChild<QTabWidget*>("textViewerTabs"); QVERIFY(Tabs); QCOMPARE(Tabs->count(), 4);
         QCOMPARE(Tabs->tabText(0), QString::fromUtf8("공통")); QCOMPARE(Tabs->tabText(1), QString::fromUtf8("색상"));
         Dialog.findChild<QListWidget*>("settingsCategories")->setCurrentRow(2); Tabs->setCurrentIndex(1);
         auto* Mode = Dialog.findChild<QComboBox*>("textColorTheme"); auto* Language = Dialog.findChild<QComboBox*>("textColorLanguage");
@@ -1267,6 +1268,121 @@ private slots:
         // Actual caret/selection changes still notify position-sync and selection consumers.
         QTest::keyClick(Input,Qt::Key_Right,Qt::ShiftModifier);QTRY_VERIFY(Cursor.count()>0);QTRY_VERIFY(Selection.count()>0);
     }
+    void currentLineSettingsAndMigration()
+    {
+        QTemporaryDir Temp;
+        const auto Previous = qApp->property("documentViewsConfigDir");
+        qApp->setProperty("documentViewsConfigDir", Temp.path());
+        const auto Restore = qScopeGuard([&] { qApp->setProperty("documentViewsConfigDir", Previous); });
+        const auto Path = UnifiedConfig::FileName(Temp.path());
+        Write(Path, R"({"schemaVersion":2,"documentViews":{"textView":{"highlightCurrentLine":false}}})");
+        const auto Saved = [&] {
+            return QJsonDocument::fromJson(Read(Path)).object()["documentViews"].toObject()["textView"].toObject();
+        };
+        DocumentSettingsDialog Dialog(Path, {});
+        Dialog.findChild<QListWidget*>("settingsCategories")->setCurrentRow(2);
+        auto* Tabs = Dialog.findChild<QTabWidget*>("textViewerTabs");
+        QCOMPARE(Tabs->tabText(3), QStringLiteral("현재 줄 강조"));
+        Tabs->setCurrentIndex(3);
+        Dialog.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&Dialog));
+        QVERIFY(!Dialog.findChild<QCheckBox*>("documentViews/textView/highlightCurrentLine"));
+        auto* Enabled = Dialog.findChild<QCheckBox*>("documentViews/textView/currentLineStyle/enabled");
+        auto* Preset = Dialog.findChild<QComboBox*>("currentLine/preset");
+        QVERIFY(Enabled && Preset && !Enabled->isChecked() && !Preset->isEnabled());
+        QVERIFY(Dialog.findChild<QWidget*>("currentLine/preview"));
+        QVERIFY(Dialog.Apply());
+        QVERIFY(!Saved().contains("highlightCurrentLine"));
+        QCOMPARE(Saved()["currentLineStyle"].toObject()["enabled"].toBool(true), false);
+        Enabled->setChecked(true);
+        QCOMPARE(Preset->count(), CurrentLineStyle::Custom + 1);
+        for (int I = 0; I < CurrentLineStyle::Custom; ++I) {
+            Preset->setCurrentIndex(I);
+            QCOMPARE(CurrentLineStyle::FromText({{"currentLineStyle", CurrentLineStyle::Preset(I).Save()}}).preset_, I);
+        }
+        Preset->setCurrentIndex(5);
+        auto* Strength = Dialog.findChild<QSlider*>("currentLine/strength");
+        QVERIFY(Strength && Strength->isEnabled());
+        Strength->setValue(77);
+        QCOMPARE(Preset->currentIndex(), CurrentLineStyle::Custom);
+        QVERIFY(Dialog.Apply());
+        const auto Style = CurrentLineStyle::FromText(Saved());
+        QVERIFY(Style.enabled_);
+        QCOMPARE(Style.edgeDark_, 77);
+        QCOMPARE(Style.edgeLight_, 77);
+        QCOMPARE(Style.fill_, int(CurrentLineStyle::Alternate));
+        DocumentSettingsDialog Again(Path, {});
+        QCOMPARE(Again.findChild<QSlider*>("currentLine/strength")->value(), 77);
+        QTextView View;
+        View.LoadContent("A\nB\n", Temp.filePath("sample.txt"), "UTF-8");
+        auto* Backend = static_cast<ScintillaQtDirectBackend*>(View.Backend());
+        QVERIFY(Backend->Send(SCI_GETCARETLINEVISIBLE));
+        Enabled->setChecked(false);
+        QVERIFY(Dialog.Apply());
+        View.ReloadPreferences();
+        QVERIFY(!Backend->Send(SCI_GETCARETLINEVISIBLE));
+        QVERIFY(!Saved().contains("highlightCurrentLine"));
+    }
+
+    void currentLineStylesPaint()
+    {
+        QTextView View;
+        View.LoadContent("first\nfirst\nthird\n", "styles.txt", "UTF-8");
+        View.resize(600, 400);
+        View.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&View));
+        auto* Backend = static_cast<ScintillaQtDirectBackend*>(View.Backend());
+        auto* Viewport = Backend->scrollArea()->viewport();
+        auto Settings = ScintillaEditorSettings::standard();
+        auto& Style = Settings.currentLineStyle_;
+        Backend->SetPreviewFocus(true);
+        Backend->Send(SCI_GOTOLINE, 1);
+        const int Row = Backend->textHeight(0);
+        const auto Sample = [&](int Y) {
+            const auto Image = Viewport->grab().toImage();
+            const auto Dpr = Image.devicePixelRatio();
+            return Image.pixelColor(qFloor(400 * Dpr), qFloor((Y + .5) * Dpr));
+        };
+        Style.enabled_ = false;
+        Backend->applySettings(Settings);
+        const auto Base = Sample(Row + Row/2);
+        Style = CurrentLineStyle::Preset(5);
+        Style.inactive_ = CurrentLineStyle::Hide;
+        Backend->applySettings(Settings);
+        Backend->SetCurrentLineColors({Qt::red, Qt::green, Qt::blue, Qt::gray, Qt::gray, Qt::gray, Qt::magenta, Qt::blue});
+        QCOMPARE(Sample(Row + Row/2), QColor(Qt::magenta));
+        Backend->SetPreviewFocus(false);
+        QCOMPARE(Sample(Row + Row/2), Base);
+        Backend->SetPreviewFocus(true);
+        Style = CurrentLineStyle::Preset(6);
+        Backend->applySettings(Settings);
+        QCOMPARE(Sample(Row + Row/2), Base);
+        QVERIFY(Sample(2*Row - 1) != Base);
+        Style = CurrentLineStyle::Preset(12);
+        Backend->applySettings(Settings);
+        QCOMPARE(Sample(Row + Row/2), Base);
+        // The veil uses the background color, so compare identical glyphs, not empty space.
+        const auto Ink = [&] {
+            const auto Image = Viewport->grab().toImage();
+            const auto Dpr = Image.devicePixelRatio();
+            const int Left = qRound(Backend->leftMarginWidth() * Dpr);
+            const int Height = qRound(Row * Dpr);
+            const auto Contrast = [&](int Y) {
+                int Peak = 0;
+                for (int X = Left + 3; X < Left + 100; ++X)
+                    for (int I = Y; I < Y + Height; ++I)
+                        Peak = qMax(Peak, qAbs(qGray(Image.pixel(X, I)) - qGray(Base.rgb())));
+                return Peak;
+            };
+            return Contrast(0) - Contrast(Height);
+        };
+        QVERIFY(Ink() < 0);
+        Backend->Send(SCI_GOTOLINE, 0);
+        QCOMPARE(Sample(Row/2), Base);
+        QVERIFY(Ink() > 0);
+        QVERIFY(!Backend->Send(SCI_GETMODIFY));
+    }
+
     void currentLineMarksRulesAndNumberCell() {
         QTemporaryDir Temp;qApp->setProperty("documentViewsConfigDir",Temp.path());
         const auto Restore=qScopeGuard([]{qApp->setProperty("documentViewsConfigDir",QVariant());});
@@ -1324,7 +1440,7 @@ private slots:
         }
 
         // Turning the option off removes the marking.
-        auto Settings=ScintillaEditorSettings::standard();Settings.highlightCurrentLine=false;Backend->applySettings(Settings);
+        auto Settings=ScintillaEditorSettings::standard();Settings.currentLineStyle_.enabled_=false;Backend->applySettings(Settings);
         Image=Viewport->grab().toImage();
         QCOMPARE(At(Image,TextLeft+200,Y9),Body);QVERIFY(At(Image,1,Y9+1)!=Gutter&&At(Image,1,Y9+1)!=GutterOff);
         QCOMPARE(Backend->Send(SCI_GETCARETLINEVISIBLE),qintptr(0));
@@ -2921,7 +3037,7 @@ private slots:
         Settings.caret_.insert_.bar_ = 4;
         Settings.caret_.overwrite_.shape_ = ScintillaEditorSettings::CaretOptions::Line;
         Settings.caret_.overwrite_.line_ = 2;
-        Settings.highlightCurrentLine = false;
+        Settings.currentLineStyle_.enabled_ = false;
         Backend->applySettings(Settings);
         Backend->widget()->setFocus();
         Backend->Send(SCI_SETFOCUS, 1);
