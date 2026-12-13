@@ -146,6 +146,11 @@ namespace hc::document
         readingPath_=Path;readingEntry_=Entry;
         archiveFolderNavigation_ = ArchiveFolder;
         if(markdown_)markdown_->SetResourceSource(Path,Entry);
+        // F3 binds the source again after the first frame. A selected file
+        // already belongs to the open chapter, whose path is its directory.
+        if (reading_ && !reading_->isHidden() && !ArchiveFolder && Entry.isEmpty() &&
+            QDir::fromNativeSeparators(Path).compare(originalImagePath_, Qt::CaseInsensitive) == 0)
+            return;
         if (image_) {
             image_->SetArchiveFolderNavigation(ArchiveFolder);
             if (!ArchiveFolder && Entry.isEmpty()) image_->SetNavigationSource(Path);
@@ -301,9 +306,9 @@ namespace hc::document
             view_=image_;
             image_->SetArchiveFolderNavigation(archiveFolderNavigation_);
             connect(image_, &QImageView::ArchiveImageStepRequested, this, &DocumentViewPane::ArchiveImageStepRequested);
-            image_->LoadContent(Input.image_, Input.path_, Traverse && !archiveFolderNavigation_, !ImageEditing);
+            image_->LoadContent(Input.image_, Input.path_, Traverse && !Input.book_ && !archiveFolderNavigation_, !ImageEditing);
             image_->SetDeferredOriginal(Input.bytes_,Input.deferredOriginalSize_);
-            if (!archiveFolderNavigation_ && readingEntry_.isEmpty() && !readingPath_.isEmpty()) image_->SetNavigationSource(readingPath_);
+            if (!Input.book_ && !archiveFolderNavigation_ && readingEntry_.isEmpty() && !readingPath_.isEmpty()) image_->SetNavigationSource(readingPath_);
         }
         else {
             text_ = new QTextView(this); view_ = text_;
@@ -367,7 +372,12 @@ namespace hc::document
             for(int Direction:{-1,1}){auto* Step=toolbar_->addAction(Direction<0?tr("이전 프레임"):tr("다음 프레임"));Step->setObjectName(Direction<0?"imageFramePrevious":"imageFrameNext");connect(Step,&QAction::triggered,animation_,[this,Direction]{if(!reading_->isHidden())reading_->StepAnimation(Direction);else animation_->Step(Direction);});}
             if(Input.bytes_.startsWith("GIF")||(Input.bytes_.startsWith("RIFF")&&Input.bytes_.mid(8,4)=="WEBP"))animation_->Load(Input.bytes_);
             auto* Mode=new QComboBox(toolbar_);Mode->setObjectName("imageReadingMode");Mode->setAccessibleName(tr("이미지 보기 모드"));Mode->addItems({tr("일반 이미지"),tr("코믹"),tr("웹툰")});Mode->hide();
-            const auto Book=Input.book_;const auto Path=Input.path_;const auto First=Input.image_;
+            const auto Book = Input.book_;
+            const auto Path = Input.path_;
+            // A fitted preview is not a full-resolution page. On session restore
+            // the saved page can also differ from the file originally opened.
+            const auto First = Book && Book->selectedPage_ >= 0 && !Input.deferredOriginalSize_.isValid()
+                ? Input.image_ : QImage{};
             connect(Mode,&QComboBox::activated,this,[this,Book,Path,First,Mode](int Value){
                 if(image_->isModified()||image_->IsEditing()) {const QSignalBlocker Block(Mode);Mode->setCurrentIndex(0);hc::ui::MessageDialog::information(this,tr("읽기 모드"),tr("편집한 이미지를 저장한 후 읽기 모드로 전환하십시오."));return;}
                 auto* Edit=findChild<QAction*>("imageEditMode");
@@ -455,7 +465,20 @@ namespace hc::document
             buildImageChrome();
             connect(reading_,&ImageReadingView::Changed,this,&DocumentViewPane::syncImageChrome);
             connect(image_,&QImageView::viewStateChanged,this,&DocumentViewPane::syncImageChrome);
-            if(Book){reading_->Load(Book,First);const auto State=reading_->State();const int Value=reading_->property("readingHistoryRestored").toBool() || State["modeOrigin"].toString()!="legacy"?State["mode"].toInt():1;Mode->setCurrentIndex(Value);Mode->setProperty("automaticSelection",true);emit Mode->activated(Value);Mode->setProperty("automaticSelection",false);EditToolbar->hide();if(!readingPath_.isEmpty()&&readingPath_!=Book->path_)reading_->OpenPath(readingPath_,readingEntry_);}
+            if (Book) {
+                reading_->Load(Book, First);
+                const auto State = reading_->State();
+                const int Value = reading_->property("readingHistoryRestored").toBool() || State["modeOrigin"].toString() != "legacy"
+                    ? State["mode"].toInt() : ImageReadingView::Comic;
+                Mode->setCurrentIndex(Value);
+                Mode->setProperty("automaticSelection", true);
+                emit Mode->activated(Value);
+                Mode->setProperty("automaticSelection", false);
+                EditToolbar->hide();
+                if (!readingPath_.isEmpty() && readingPath_ != Book->path_ &&
+                    QDir::fromNativeSeparators(readingPath_).compare(Path, Qt::CaseInsensitive) != 0)
+                    reading_->OpenPath(readingPath_, readingEntry_);
+            }
         }
         connect(view_,&QBaseView::OpenRequested,this,&DocumentViewPane::OpenRequested);
         connect(view_,&QBaseView::SaveRequested,this,&DocumentViewPane::SaveRequested);

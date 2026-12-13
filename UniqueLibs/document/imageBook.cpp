@@ -122,7 +122,7 @@ struct Volume
     // A whole issue sorts before its numbered parts.
     std::tuple<qlonglong, QString, qlonglong> position_{-1, {}, -1};
 };
-Volume ParseVolume(QString Name)
+Volume ParseVolume(QString Name, bool RequireMarker = false)
 {
     Name = Name.normalized(QString::NormalizationForm_KC).toCaseFolded().simplified();
     if (Name.startsWith('[') && Name.endsWith(']'))
@@ -146,6 +146,7 @@ Volume ParseVolume(QString Name)
     QString Series, Number, Unit, Edition;
     if (!Match.hasMatch())
     {
+        if (RequireMarker) return {};
         Match = Bare.match(Name);
         if (!Match.hasMatch())
             return {};
@@ -407,6 +408,40 @@ storage::Result<std::shared_ptr<ImageBook>> OpenImageBook(const QString &Path, s
         return Error("image-book-no-images");
     return Book;
 }
+std::shared_ptr<ImageBook> DetectImageChapter(const QString& Path, storage::OperationContext Context)
+{
+    // A numbered photo or a date folder alone is insufficient. Avoid listing
+    // any directory unless both the page and the volume look like a chapter.
+    const QFileInfo File(Path);
+    static const QRegularExpression PageNumber(R"(^[0-9]{1,9}$)");
+    if (!PageNumber.match(File.completeBaseName()).hasMatch() || !IsImageFile(Path))
+        return {};
+    const auto Chapter = ParseVolume(File.dir().dirName(), true);
+    if (std::get<0>(Chapter.position_) < 0)
+        return {};
+
+    auto Result = OpenImageBook(File.absolutePath(), Context, false);
+    if (!Result.HasValue()) return {};
+    auto Book = Result.Value();
+    QSet<int> Numbers;
+    for (int I = 0; I < Book->pages_.size(); ++I)
+    {
+        const auto& Page = Book->pages_.at(I);
+        const auto Stem = QFileInfo(Page.name_).completeBaseName();
+        if (!PageNumber.match(Stem).hasMatch()) continue;
+        Numbers.insert(Stem.toInt());
+        if (Page.file_.compare(Path, Qt::CaseInsensitive) == 0)
+            Book->selectedPage_ = I;
+    }
+    // The selected file must itself belong to a run of at least three pages.
+    if (Book->selectedPage_ < 0) return {};
+    const int N = File.completeBaseName().toInt();
+    for (int First = N - 2; First <= N; ++First)
+        if (Numbers.contains(First) && Numbers.contains(First + 1) && Numbers.contains(First + 2))
+            return Book;
+    return {};
+}
+
 storage::Result<ImagePageContent> ReadImagePage(const std::shared_ptr<ImageBook> &Book, int Index,
                                                 storage::OperationContext Context, std::function<void(QImage)> Preview,
                                                 std::function<void(QSize)> Metadata,QSize DisplayBounds)

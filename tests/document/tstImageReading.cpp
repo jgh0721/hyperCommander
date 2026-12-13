@@ -813,6 +813,98 @@ private slots:
         QCOMPARE(Previous.Value().image_.pixelColor(0, 0), QColor(Qt::red));
         QVERIFY(!QFile::exists(Root.filePath("escape.png")));
     }
+    void numberedImageChapterDetection()
+    {
+        QTemporaryDir Root;
+        QVERIFY(Root.isValid());
+        for (const auto& Folder : {"2026", "여행 2026", "작품 1권", "작품 2회", "작품 vol.3"}) {
+            const auto Path = Root.filePath(QString::fromUtf8(Folder));
+            Fixture(Path);
+            const bool Expected = QString::fromUtf8(Folder).startsWith("작품");
+            for (int I = 1; I <= 3; ++I) {
+                auto Book = DetectImageChapter(Path + QString("/%1.png").arg(I), {});
+                QCOMPARE(bool(Book), Expected);
+                if (Book) QCOMPARE(Book->selectedPage_, I - 1);
+            }
+            for (const auto& Name : {"cover.png", "9.png", "10.png"}) {
+                const auto File = QDir(Path).filePath(Name);
+                QVERIFY(Picture().save(File));
+                QVERIFY(!DetectImageChapter(File, {}));
+            }
+        }
+    }
+    void numberedImageChapterOpening_data()
+    {
+        QTest::addColumn<bool>("Hosted");
+        QTest::addColumn<bool>("Quick");
+        QTest::newRow("viewer") << true << false;
+        QTest::newRow("editor") << false << false;
+        QTest::newRow("quick-preview") << true << true;
+    }
+    void numberedImageChapterOpening()
+    {
+        QFETCH(bool, Hosted);
+        QFETCH(bool, Quick);
+        QTemporaryDir Root;
+        QVERIFY(Root.isValid());
+        const auto Pattern = QStringLiteral("[연재 작품 %1화]");
+        const auto First = Root.filePath(Pattern.arg(9));
+        const auto Last = Root.filePath(Pattern.arg(10));
+        for (const auto& Folder : {First, Last, Root.filePath("[다른 작품 10화]"), Root.filePath("[연재 작품 10권]")}) {
+            QVERIFY(QDir().mkpath(Folder));
+            for (int I = 0; I < 5; ++I)
+                QVERIFY(Picture(I == 1 ? Qt::blue : Qt::red).save(Folder + QString("/%1.jpg").arg(I, 4, 10, QChar('0'))));
+        }
+        {
+            auto Book = OpenImageBook(First);
+            QVERIFY(Book.HasValue());
+            ImageReadingView Previous;
+            Previous.Load(Book.Value());
+            Previous.GoTo(4);
+            Previous.SavePosition();
+        }
+        const auto File = First + "/0001.jpg";
+        DocumentWorkspaceWidget W(Root.filePath("recovery"), Hosted);
+        W.setProperty("hc.quickPreview", Quick);
+        W.resize(800, 600);
+        W.show();
+        W.Handle({{"action", Hosted ? "openHost" : "open"}, {"path", File}});
+        QTRY_VERIFY_WITH_TIMEOUT(Document(W)["lifecycle"] == "ready", 20000);
+        auto* Pane = W.findChild<DocumentViewPane*>();
+        QVERIFY(Pane);
+        QCOMPARE(Document(W)["path"].toString(), File);
+        if (Quick) {
+            QCOMPARE(Pane->Kind(), DocumentViewKind::Image);
+            QTRY_VERIFY_WITH_TIMEOUT(W.RequestClose(), 20000);
+            return;
+        }
+        auto* Reader = Pane->findChild<ImageReadingView*>();
+        QVERIFY(Reader);
+        QCOMPARE(Pane->Kind(), DocumentViewKind::Comic);
+        QCOMPARE(Reader->State()["mode"].toInt(), int(ImageReadingView::Comic));
+        QCOMPARE(Reader->State()["book"].toString(), First);
+        QCOMPARE(Reader->State()["pageCount"].toInt(), 5);
+        QTRY_COMPARE_WITH_TIMEOUT(Reader->State()["presentedName"].toString(), QString("0001.jpg"), 20000);
+        QVERIFY(Reader->CurrentImage().pixelColor(0, 0).blue() > 240);
+        if (Hosted) {
+            Pane->SetReadingSource(QDir::toNativeSeparators(File), {});
+            QVERIFY(!Reader->State()["openingVolume"].toBool());
+        }
+        const auto Id = Document(W)["documentId"].toString();
+        Pane->Focus();
+        QTest::keyClick(Reader, Qt::Key_BracketRight);
+        QTRY_COMPARE_WITH_TIMEOUT(Document(W)["path"].toString(), Last, 20000);
+        QTRY_COMPARE_WITH_TIMEOUT(Reader->State()["presentedName"].toString(), QString("0000.jpg"), 20000);
+        QTest::keyClick(Reader, Qt::Key_BracketLeft);
+        QTRY_COMPARE_WITH_TIMEOUT(Document(W)["path"].toString(), First, 20000);
+        QCOMPARE(Reader->State()["page"].toInt(), 0);
+        Reader->SetAutomaticNext(true);
+        Reader->GoTo(4);
+        Reader->Move(1, true);
+        QTRY_COMPARE_WITH_TIMEOUT(Document(W)["path"].toString(), Last, 20000);
+        QCOMPARE(Document(W)["documentId"].toString(), Id);
+        QTRY_VERIFY_WITH_TIMEOUT(W.RequestClose(), 20000);
+    }
     void nextVolumeConservativeMatching()
     {
         QTemporaryDir Root;

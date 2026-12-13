@@ -2219,7 +2219,8 @@ namespace hc::document
         // Size a fitted preview for the window it will actually be shown in.
         const QSize PreviewBounds = (Tab->pane_->size().expandedTo(size()) * Tab->pane_->devicePixelRatioF())
             .expandedTo(QSize(256, 256)).boundedTo(QSize(4096, 4096));
-        Watcher->setFuture(QtConcurrent::run([Path, Cancellation, RecoveryPath, Recovery, Progress, FirstPreview, PreviewBounds, AutoRestore=Tab->hotExitRestore_, Baseline=Tab->recoveryBaseline_, Unlimited=hosted_, Override=Tab->encodingOverride_, ConfirmLargeText=!Tab->largeTextConfirmed_, ReadPrefix=std::exchange(Tab->readPrefix_, {})]()->storage::Result<TextInput> {
+        const bool DetectChapter = !property("hc.quickPreview").toBool() && Tab->temporarySource_.isEmpty();
+        Watcher->setFuture(QtConcurrent::run([Path, Cancellation, RecoveryPath, Recovery, Progress, FirstPreview, PreviewBounds, DetectChapter, AutoRestore=Tab->hotExitRestore_, Baseline=Tab->recoveryBaseline_, Unlimited=hosted_, Override=Tab->encodingOverride_, ConfirmLargeText=!Tab->largeTextConfirmed_, ReadPrefix=std::exchange(Tab->readPrefix_, {})]()->storage::Result<TextInput> {
             const auto Read=[&]()->storage::Result<TextInput> {
                 storage::OperationContext Context; Context.stopToken_ = Cancellation->get_token(); Context.deadline_ = std::chrono::steady_clock::now() + std::chrono::seconds(30);
                 Context.reportProgress_=[Progress](const storage::OperationContext::Progress& P){
@@ -2265,10 +2266,19 @@ namespace hc::document
                     }
                     return Input;
                 }
-                return ReadDocumentFile(Path, Context, Unlimited,[Progress,FirstPreview,First=true](QImage Image) mutable {
+                auto Input = ReadDocumentFile(Path, Context, Unlimited,[Progress,FirstPreview,First=true](QImage Image) mutable {
                     {std::lock_guard Lock(Progress->mutex_);Progress->image_=std::move(Image);}
                     if(std::exchange(First,false))FirstPreview->finish();
                 },PreviewBounds,[Progress](QString Text){std::lock_guard Lock(Progress->mutex_);Progress->text_=std::move(Text);},ReadPrefix,true,Override,ConfirmLargeText);
+                // Keep the original file and hash for the host. Only the reader
+                // uses the folder as its book and reading history key.
+                if (DetectChapter && Input.HasValue() && Input.Value().viewId_ == "image" && !Input.Value().book_) {
+                    auto& Image = Input.Value();
+                    Image.book_ = DetectImageChapter(Image.path_, Context);
+                    if (auto Stop = Context.Check({"document"})) return *Stop;
+                    if (Image.book_ && AutoRestore) Image.book_->selectedPage_ = -1;
+                }
+                return Input;
             };
             return Read();
         })); update();

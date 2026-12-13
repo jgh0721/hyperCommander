@@ -23,6 +23,8 @@ struct ImageBook
 {
     QString path_, revision_, title_, listingWarning_;
     ImageReadingAnalysis readingAnalysis_;
+    // Explicit file selection in the naturally sorted chapter.
+    int selectedPage_ = -1;
     bool subpagesPending_ = false;
     QList<ImagePage> pages_;
     QList<int> chapterStarts_;
@@ -46,6 +48,7 @@ QStringList ImageExtensions();
 bool IsImageFile(const QString &Path);
 bool IsImageBook(const QString &Path);
 storage::Result<std::shared_ptr<ImageBook>> OpenImageBook(const QString &Path, storage::OperationContext Context = {}, bool ExpandTiff = true);
+std::shared_ptr<ImageBook> DetectImageChapter(const QString& Path, storage::OperationContext Context);
 storage::Result<ImagePageContent> ReadImagePage(const std::shared_ptr<ImageBook> &Book, int Index,
                                                 storage::OperationContext Context = {}, std::function<void(QImage)> Preview = {},
                                                 std::function<void(QSize)> Metadata = {}, QSize DisplayBounds = {});

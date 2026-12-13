@@ -278,6 +278,8 @@ void ImageReadingView::Load(std::shared_ptr<ImageBook> Book, const QImage &First
     pending_.clear();
     pageErrors_.clear();pageWarnings_.clear();
     error_.clear();
+    const bool Selected = book_ && book_->selectedPage_ >= 0;
+    if (Selected) Start = book_->selectedPage_;
     index_ = Start;
     bookmark_ = {};
     splitPart_ = 0;
@@ -308,16 +310,19 @@ void ImageReadingView::Load(std::shared_ptr<ImageBook> Book, const QImage &First
     setProperty("readingHistoryRestored", Restored);
     if (Restored)
     {
-        for (int I = 0; I < book_->pages_.size(); ++I)
-            if (book_->pages_[I].id_ == Entry["pageId"].toString())
-            {
-                index_ = I;
-                break;
-            }
+        if (!Selected)
+        {
+            for (int I = 0; I < book_->pages_.size(); ++I)
+                if (book_->pages_[I].id_ == Entry["pageId"].toString())
+                {
+                    index_ = I;
+                    break;
+                }
+            splitPart_ = Entry["part"].toInt(Defaults["part"].toInt());
+        }
         rtl_ = Entry["rtl"].toBool(hc::defaults::edit::ImageReading()["rtl"].toBool());
 
         split_ = Entry["split"].toBool(hc::defaults::edit::ImageReading()["split"].toBool());
-        splitPart_ = Entry["part"].toInt(hc::defaults::edit::ImageReading()["part"].toInt());
         bookmark_ = Entry["bookmark"].toObject();
         gap_ = qBound(0, Entry["gap"].toInt(hc::defaults::edit::ImageReading()["gap"].toInt()), 200);
         fit_ = qBound(0, Entry["fit"].toInt(hc::defaults::edit::ImageReading()["fit"].toInt()), 3);
@@ -342,12 +347,12 @@ void ImageReadingView::Load(std::shared_ptr<ImageBook> Book, const QImage &First
     if(modeOrigin_=="user")mode_=Mode(qBound(0,Entry["mode"].toInt(hc::defaults::edit::ImageReading()["mode"].toInt()),2));
     else if(book_->readingAnalysis_.mode_>=0){mode_=Mode(book_->readingAnalysis_.mode_);modeOrigin_="auto";}
     // Formats such as solid 7z skip speculative analysis, but still open as comics by default.
-    else if(book_->archive_ && mode_==Single){mode_=Comic;modeOrigin_="auto";}
+    else if((book_->archive_ || Selected) && mode_==Single){mode_=Comic;modeOrigin_="auto";}
     cover_ = AppSettings().value("imageView/comic/coverAlone").toBool();
     if (index_ != Start)
         currentSource_ = {};
     rebuild(false);
-    GoTo(qBound(0, index_, int(book_->pages_.size()) - 1), Restored ? Entry["relative"].toDouble() : 0);
+    GoTo(qBound(0, index_, int(book_->pages_.size()) - 1), Restored && !Selected ? Entry["relative"].toDouble() : 0);
     changed();
     if(book_->subpagesPending_)expandSubpages();
 }
