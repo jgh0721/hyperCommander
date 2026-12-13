@@ -13,6 +13,7 @@ class QAbstractItemView;
 class QSplitter;
 class QComboBox;
 class QLabel;
+class QShortcut;
 class QPushButton;
 namespace hc::compare
 {
@@ -79,6 +80,11 @@ namespace hc::compare
         QList<QJsonObject> selectedItems(int Side) const;
         void installFileCommands(QAbstractItemView* View, int Side);
         void updateSelection();
+        void pickFile(int Side, const QModelIndex& Index);
+        void clearPicks();
+        void restorePicks();
+        void updatePicks();
+        QString pickedPath(int Side, const QModelIndex& Source) const;
         void updateRoots();
         QJsonObject currentEntry() const;
         void selectTree(const QModelIndex& Index);
@@ -104,6 +110,9 @@ namespace hc::compare
         int savedScroll_ = 0;
         QPushButton* priority_ = nullptr;
         QPushButton* openButton_ = nullptr;
+        QShortcut* clearPicksKey_ = nullptr;
+        bool picking_ = false;
+        QPersistentModelIndex picks_[3];
         QAction* renameActions_[3]{};
         QAction* deleteActions_[3]{};
         QFutureWatcher<Result> mutationWatcher_;

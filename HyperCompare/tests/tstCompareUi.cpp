@@ -1809,7 +1809,7 @@ private slots:
         QCOMPARE(MissingBrush.color(), fm::style::ThemeManager::instance().colors()[fm::style::Token::Danger]);
         QCOMPARE(Index("b.txt").siblingAtColumn(4).data().toString(), QString("없음"));
         QTest::mouseClick(Left->viewport(), Qt::LeftButton, {}, Left->visualRect(Index("a.txt")).center());
-        QTest::mouseClick(Left->viewport(), Qt::LeftButton, Qt::ControlModifier, Left->visualRect(Index("b.txt")).center());
+        QTest::mouseClick(Left->viewport(), Qt::LeftButton, Qt::ShiftModifier, Left->visualRect(Index("b.txt")).center());
         QCOMPARE(Left->selectionModel()->selectedRows().size(), 2);
         QCOMPARE(Right->selectionModel()->selectedRows().size(), 2);
         QTRY_VERIFY(Left->hasFocus() && View.isActiveWindow());
@@ -2126,6 +2126,108 @@ private slots:
         filter.SetQuery("missing", 0); QCOMPARE(filter.rowCount(), 0); QVERIFY(!model.NextDifference({}, 1).isValid());
         filter.SetQuery({}, 0); model.SetEntries({}); QCOMPARE(filter.rowCount(), 0);
     }
+    void directoryCtrlClickPairsFiles()
+    {
+        QTemporaryDir Dir;
+        Request Input; Input.mode_ = "directory";
+        Input.file1_ = Dir.filePath("left"); Input.file2_ = Dir.filePath("right"); Input.base_ = Dir.filePath("base");
+        Input.inputEncodings_ = {"CP949", "UTF-8", "UTF-16LE"};
+        for (const auto& Root : {Input.file1_, Input.file2_, Input.base_}) {
+            QVERIFY(QDir().mkpath(Root + "/src"));
+            write(Root + "/both.txt", "shared");
+        }
+        write(Input.file1_ + "/src/old.txt", "left");
+        write(Input.file2_ + "/new.txt", "right");
+        DirectoryView View;
+        View.resize(1300, 720); View.SetComparison(Input, Execute(Input, std::make_shared<std::atomic_bool>(false), false));
+        View.show(); View.activateWindow();
+        auto* Left = View.findChild<QTreeView*>("directoryLeftTree");
+        auto* Right = View.findChild<QTreeView*>("directoryRightTree");
+        auto* Model = static_cast<DirectoryTreeModel*>(View.findChild<QAbstractItemModel*>("directoryTreeModel"));
+        auto* Proxy = qobject_cast<QSortFilterProxyModel*>(Left->model());
+        auto* Open = View.findChild<QPushButton*>("directoryOpenFile");
+        auto* Plan = View.findChild<QPushButton*>("directoryMergePlan");
+        auto* Query = View.findChild<QLineEdit*>("directoryQuery");
+        Request Child; int Opened = 0;
+        View.open_ = [&](Request Next) { Child = std::move(Next); ++Opened; };
+        const auto Click = [&](QTreeView* Tree, const QString& Path, Qt::KeyboardModifiers Keys = {}) {
+            const auto Index = Proxy->mapFromSource(Model->ForPath(Path)).siblingAtColumn(Tree == Left ? 0 : 3);
+            QVERIFY(Index.isValid());
+            Tree->scrollTo(Index); const auto Rect = Tree->visualRect(Index); QVERIFY(Rect.isValid());
+            QTest::mouseClick(Tree->viewport(), Qt::LeftButton, Keys, Rect.center());
+        };
+        const auto Selected = [](QTreeView* Tree) {
+            const auto Rows = Tree->selectionModel()->selectedRows();
+            return Rows.size() == 1 ? Rows.first().data(DirectoryTreeModel::PathRole).toString() : QString{};
+        };
+        QTRY_VERIFY(View.isActiveWindow());
+        Click(Left, "src/old.txt");
+        QCOMPARE(Selected(Left), QString("src/old.txt")); QCOMPARE(Selected(Right), Selected(Left));
+        Click(Right, "new.txt", Qt::ControlModifier);
+        QCOMPARE(Selected(Left), QString("src/old.txt")); QCOMPARE(Selected(Right), QString("new.txt"));
+        QVERIFY(Open->isEnabled()); QVERIFY(!Plan->isEnabled());
+        QVERIFY(!View.findChild<QAction*>("directoryDeleteLeft")->isEnabled());
+        QTest::keyClick(Right, Qt::Key_Return);
+        QCOMPARE(Opened, 1); QCOMPARE(Child.file1_, Input.file1_ + "/src/old.txt"); QCOMPARE(Child.file2_, Input.file2_ + "/new.txt");
+        QVERIFY(Child.base_.isEmpty() && Child.file3_.isEmpty() && !Child.nextDifferenceFile_);
+        QVERIFY(!Child.allowMissingInputs_[0] && !Child.allowMissingInputs_[1]);
+        QCOMPARE(Child.inputEncodings_[0], QString("CP949")); QCOMPARE(Child.inputEncodings_[1], QString("UTF-8"));
+        const auto Compared = Execute(Child, std::make_shared<std::atomic_bool>(false), false);
+        QCOMPARE(Compared.exitCode_, 1); QCOMPARE(Compared.inputs_.size(), 2);
+        QCOMPARE(Compared.inputs_.at(0).raw_, QByteArray("left")); QCOMPARE(Compared.inputs_.at(1).raw_, QByteArray("right"));
+        Click(Left, "both.txt", Qt::ControlModifier);
+        QCOMPARE(Selected(Left), QString("both.txt")); QCOMPARE(Selected(Right), QString("new.txt"));
+        Open->click(); QCOMPARE(Opened, 2); QCOMPARE(Child.file1_, Input.file1_ + "/both.txt"); QCOMPARE(Child.file2_, Input.file2_ + "/new.txt");
+        Click(Right, "new.txt");
+        QCOMPARE(Selected(Left), QString("new.txt")); QCOMPARE(Selected(Right), Selected(Left)); QVERIFY(Plan->isEnabled());
+        Open->click(); QVERIFY(Child.allowMissingInputs_[0]);
+        Click(Left, "src", Qt::ControlModifier); QVERIFY(!Open->isEnabled());
+        Click(Left, "new.txt", Qt::ControlModifier); QVERIFY(!Open->isEnabled());
+        Click(Left, "src/old.txt", Qt::ControlModifier); QVERIFY(Open->isEnabled());
+        Query->setText("new"); Query->clear();
+        QCOMPARE(Selected(Left), QString("src/old.txt")); QCOMPARE(Selected(Right), QString("new.txt"));
+        QTest::keyClick(Left, Qt::Key_Escape); QVERIFY(!Open->isEnabled());
+        Click(Left, "src/old.txt", Qt::ControlModifier);
+        QVERIFY(Selected(Right).isEmpty()); QVERIFY(!Open->isEnabled());
+        Click(Right, "new.txt", Qt::ControlModifier); QVERIFY(Open->isEnabled());
+        Click(Left, "both.txt"); QCOMPARE(Selected(Left), Selected(Right));
+        Open->click(); QCOMPARE(Child.base_, Input.base_ + "/both.txt");
+    }
+    void directoryCtrlClickDuringScan()
+    {
+        DirectoryView View; View.resize(1650, 680);
+        Request Input; Input.file1_ = "C:/one"; Input.file2_ = "C:/two"; Input.file3_ = "C:/three";
+        Input.directoryPair_ = {1, 2}; Input.readOnlyInputs_ = true; Input.inputEncodings_[2] = "CP949";
+        Input.directoryProgress_ = std::make_shared<DirectoryProgressChannel>();
+        View.BeginComparison(Input); View.show();
+        auto* Middle = View.findChild<QTreeView*>("directoryRightTree");
+        auto* Last = View.findChild<QTreeView*>("directoryThirdTree");
+        auto* Open = View.findChild<QPushButton*>("directoryOpenFile");
+        DirectoryProgress Batch; Batch.phase_ = "scan"; Batch.side_ = -2;
+        DirectoryRow A; A.path_ = "z.txt"; A.statuses_[0] = 18; A.sides_[1] = {"Z.txt", 1, 0, true};
+        DirectoryRow B; B.path_ = "a.txt"; B.statuses_[0] = 18; B.sides_[2] = {"a.txt", 1, 0, true};
+        Batch.rows_.append(A); Batch.rows_.append(B); View.ApplyProgress(Batch);
+        Request Child; View.open_ = [&](Request Next) { Child = std::move(Next); };
+        QTest::qWait(30);
+        QTest::mouseClick(Last->viewport(), Qt::LeftButton, {}, Last->visualRect(Last->model()->index(1, 6)).center());
+        QTest::mouseClick(Middle->viewport(), Qt::LeftButton, Qt::ControlModifier, Middle->visualRect(Middle->model()->index(0, 3)).center());
+        QVERIFY(Open->isEnabled()); Open->click();
+        QCOMPARE(Child.file1_, QString("C:/two/Z.txt")); QCOMPARE(Child.file2_, QString("C:/three/a.txt"));
+        QVERIFY(Child.readOnlyInputs_); QCOMPARE(Child.inputEncodings_[1], QString("CP949"));
+        QCOMPARE(Input.directoryProgress_->TakePriorities(), QStringList({"z.txt", "a.txt"}));
+        Batch.phase_ = "compare"; Batch.side_ = -1;
+        Batch.rows_[0].statuses_[0] = 17; View.ApplyProgress(Batch); QVERIFY(!Open->isEnabled());
+        Batch.rows_[0].statuses_[0] = 2; Batch.rows_[0].sides_[1].reparse_ = true;
+        View.ApplyProgress(Batch); QVERIFY(!Open->isEnabled());
+        Batch.rows_[0].sides_[1].reparse_ = false; Batch.rows_[1].statuses_[0] = 2;
+        View.ApplyProgress(Batch); QVERIFY(Open->isEnabled());
+        DirectoryProgress End; End.phase_ = "validate"; View.ApplyProgress(End);
+        Result Done; Done.completion_ = "Complete"; Done.entries_ = Batch.rows_;
+        View.SetComparison(Input, Done); Child = {}; Open->click();
+        QCOMPARE(Child.file1_, QString("C:/two/Z.txt")); QCOMPARE(Child.file2_, QString("C:/three/a.txt"));
+        View.findChild<QComboBox*>("directoryPairSelector")->setCurrentIndex(0);
+        QVERIFY(!Open->isEnabled());
+    }
     void directoryTreesSynchronizeAndOpenFiles()
     {
         QTemporaryDir dir; Request r; r.file1_ = dir.filePath("left"); r.file2_ = dir.filePath("right"); r.base_ = dir.filePath("base"); r.theme_ = "light";
@@ -2147,6 +2249,13 @@ private slots:
         const auto target = model->index(50, 3, nested); right->setCurrentIndex(target); right->scrollTo(target);
         QTRY_COMPARE(left->currentIndex().data(DirectoryTreeModel::PathRole), target.data(DirectoryTreeModel::PathRole));
         QTRY_COMPARE(left->verticalScrollBar()->value(), right->verticalScrollBar()->value());
+        QTest::mouseClick(left->viewport(), Qt::LeftButton, Qt::ControlModifier, left->visualRect(target.siblingAtColumn(0)).center());
+        const int Scroll = left->verticalScrollBar()->value();
+        right->verticalScrollBar()->setValue(0);
+        QCOMPARE(left->verticalScrollBar()->value(), Scroll);
+        QVERIFY(Scroll > 0);
+        QTest::mouseClick(left->viewport(), Qt::LeftButton, {}, left->visualRect(target.siblingAtColumn(0)).center());
+        QTRY_COMPARE(right->verticalScrollBar()->value(), left->verticalScrollBar()->value());
         QCOMPARE(left->visualRect(target.siblingAtColumn(0)).y(), right->visualRect(target).y());
         right->setFocus(); QTest::keyClick(right, Qt::Key_Down);
         QTRY_COMPARE(left->currentIndex().data(DirectoryTreeModel::PathRole), right->currentIndex().data(DirectoryTreeModel::PathRole));

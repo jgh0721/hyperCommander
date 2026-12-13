@@ -1,6 +1,7 @@
 ﻿#include "stdafx.h"
 #include "directoryView.hpp"
 #include <QPointer>
+#include <QMouseEvent>
 #include "compareCommands.hpp"
 #include "UniqueLibs/qtMessageDialog.hpp"
 #include "UniqueLibs/errorPresentation.hpp"
@@ -71,7 +72,22 @@ namespace hc::compare
         {
         public:
             using QTreeView::QTreeView;
+            std::function<void(const QModelIndex&)> pick_;
+            std::function<void()> reset_;
         protected:
+            void mousePressEvent(QMouseEvent* Event) override
+            {
+                if (Event->button() == Qt::LeftButton && Event->modifiers() == Qt::ControlModifier) {
+                    // Ctrl selects exactly one row in this pane. Do not let
+                    // ExtendedSelection toggle the row again on release.
+                    const auto Index = indexAt(Event->position().toPoint());
+                    if (Index.isValid()) pick_(Index);
+                    Event->accept();
+                    return;
+                }
+                if (Event->button() == Qt::LeftButton) reset_();
+                QTreeView::mousePressEvent(Event);
+            }
             void drawRow(QPainter* Painter, const QStyleOptionViewItem& Option, const QModelIndex& Index) const override
             {
                 QTreeView::drawRow(Painter, Option, Index);
@@ -200,14 +216,18 @@ namespace hc::compare
         auto* status = new QComboBox(this); status->setObjectName("directoryStatusFilter"); status->setAccessibleName(tr("디렉터리 상태 필터"));
         status->addItems({tr("모든 항목"), tr("차이만"), tr("충돌만"), tr("비교 불가만"), tr("미확인만")});
         openButton_ = new QPushButton(tr("파일 비교 열기"), this); openButton_->setObjectName("directoryOpenFile");
-        openButton_->setToolTip(tr("한쪽에만 있는 파일은 반대편을 빈 문서로 열어 비교·병합합니다. 저장할 때 해당 경로에 파일을 만듭니다."));
+        openButton_->setToolTip(tr("반대편 파일을 Ctrl+클릭하면 다른 행의 파일과 비교합니다. 일반 선택에서 한쪽만 있으면 빈 문서와 비교하고 저장 시 새 파일을 만듭니다."));
+        clearPicksKey_ = new QShortcut(QKeySequence(Qt::Key_Escape), this);
+        clearPicksKey_->setContext(Qt::WidgetWithChildrenShortcut);
+        clearPicksKey_->setEnabled(false);
+        connect(clearPicksKey_, &QShortcut::activated, this, &DirectoryView::clearPicks);
         auto* merge = new QPushButton(tr("병합 계획…"), this); merge->setObjectName("directoryMergePlan");
         connect(merge, &QPushButton::clicked, this, [this] {
             auto* dialog = new DirectoryMergeDialog(request_, comparison_, this); dialog->setAttribute(Qt::WA_DeleteOnClose); dialog->show();
         });
         searchRow->addWidget(merge);
         pair_ = new QComboBox(this); pair_->setObjectName("directoryPairSelector"); pair_->addItems({"FILE 1 ↔ FILE 2", "FILE 1 ↔ FILE 3", "FILE 2 ↔ FILE 3"}); pair_->setToolTip(tr("독립 3폴더에서 파일 열기·병합 계획·선택 복사에 사용할 두 폴더")); pair_->hide(); searchRow->addWidget(pair_);
-        connect(pair_, &QComboBox::currentIndexChanged, this, [this](int Index) { request_.directoryPair_ = Index == 1 ? std::array{0, 2} : Index == 2 ? std::array{1, 2} : std::array{0, 1}; updateSelection(); });
+        connect(pair_, &QComboBox::currentIndexChanged, this, [this](int Index) { request_.directoryPair_ = Index == 1 ? std::array{0, 2} : Index == 2 ? std::array{1, 2} : std::array{0, 1}; clearPicks(); updateSelection(); });
         for (int source = 0; source < 2; ++source)
         {
             auto* transfer = new QPushButton(source == 0 ? tr("선택 →") : tr("← 선택"), this);
@@ -286,6 +306,17 @@ namespace hc::compare
             label->setTextInteractionFlags(Qt::TextSelectableByMouse | Qt::TextSelectableByKeyboard);
             label->setMinimumWidth(0); label->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed); column->addWidget(label);
             auto* tree = new DirectoryPaneTree(pane); trees_[side] = tree;
+            tree->pick_ = [this, side](const QModelIndex& Index) { pickFile(side, Index); };
+            tree->reset_ = [this, tree] {
+                if (!picking_) return;
+                // Align the other panels to the clicked viewport before Qt
+                // interprets the click. The row under the pointer must stay put.
+                const int Scroll = tree->verticalScrollBar()->value();
+                clearPicks();
+                for (int Other = 0; Other < activeSides(); ++Other)
+                    if (trees_[Other] != tree) trees_[Other]->verticalScrollBar()->setValue(Scroll);
+            };
+            tree->setToolTip(tr("클릭하면 양쪽 같은 행을 선택합니다. Ctrl+클릭하면 이 패널의 파일만 선택합니다."));
             tree->setObjectName(side == 0 ? "directoryLeftTree" : side == 1 ? "directoryRightTree" : "directoryThirdTree");
             tree->setAccessibleName(side == 0 ? tr("왼쪽 폴더 트리") : side == 1 ? tr("오른쪽 폴더 트리") : tr("FILE 3 폴더 트리")); tree->setModel(treeFilter_);
             installFileCommands(tree, side);
@@ -300,7 +331,10 @@ namespace hc::compare
             tree->setColumnWidth(side * 3 + 1, 140); tree->setColumnWidth(side * 3 + 2, 100);
             column->addWidget(tree, 1);
             if (side == 2) pane->hide();
-            connect(tree, &QTreeView::activated, this, [this] { OpenCurrent(); });
+            connect(tree, &QTreeView::activated, this, [this, side](const QModelIndex& Index) {
+                if (picking_ && treeFilter_->mapToSource(Index.siblingAtColumn(0)) != picks_[side]) return;
+                OpenCurrent();
+            });
             connect(tree, &QTreeView::doubleClicked, this, [this, tree](const QModelIndex& Index) {
                 const auto branch = Index.siblingAtColumn(0);
                 if (branch.isValid() && treeFilter_->hasChildren(branch)) tree->setExpanded(branch, !tree->isExpanded(branch));
@@ -322,15 +356,22 @@ namespace hc::compare
             };
             connect(tree, &QTreeView::expanded, this, [expansion](const QModelIndex& Index) { expansion(Index, true); });
             connect(tree, &QTreeView::collapsed, this, [expansion](const QModelIndex& Index) { expansion(Index, false); });
-            connect(tree->verticalScrollBar(), &QScrollBar::valueChanged, this, [this, tree](int Value) { if (syncing_) return; QScopedValueRollback guard(syncing_, true); for (int other = 0; other < activeSides(); ++other) if (trees_[other] != tree) trees_[other]->verticalScrollBar()->setValue(Value); });
+            connect(tree->verticalScrollBar(), &QScrollBar::valueChanged, this, [this, tree](int Value) { if (syncing_ || picking_) return; QScopedValueRollback guard(syncing_, true); for (int other = 0; other < activeSides(); ++other) if (trees_[other] != tree) trees_[other]->verticalScrollBar()->setValue(Value); });
             connect(tree->selectionModel(), &QItemSelectionModel::currentChanged, this, [this, side](const QModelIndex& Index) {
-                if (syncing_) return;
+                if (syncing_ || picking_) return;
                 { QScopedValueRollback guard(syncing_, true); for (int other = 0; other < activeSides(); ++other) if (other != side)
                     trees_[other]->selectionModel()->setCurrentIndex(Index.siblingAtColumn(other * 3), QItemSelectionModel::NoUpdate); }
                 updateSelection();
             });
             connect(tree->selectionModel(), &QItemSelectionModel::selectionChanged, this, [this, side](const QItemSelection& Selected, const QItemSelection& Deselected) {
                 if (syncing_) return;
+                if (picking_) {
+                    if (!Selected.isEmpty()) {
+                        picks_[side] = treeFilter_->mapToSource(QModelIndex(Selected.first().topLeft()).siblingAtColumn(0));
+                    }
+                    updatePicks();
+                    return;
+                }
                 {
                     QScopedValueRollback Guard(syncing_, true);
                     for (int Other = 0; Other < activeSides(); ++Other) if (Other != side) {
@@ -362,7 +403,7 @@ namespace hc::compare
         box->addWidget(treeBox_, 1); summary_ = new QLabel(this); summary_->setTextFormat(Qt::PlainText); box->addWidget(summary_);
         const auto change = [this, query, status] {
             const bool Filtering = !query->text().isEmpty() || status->currentIndex();
-            if (Filtering && !filtering_ && treeMode_) {
+            if (Filtering && !filtering_ && treeMode_ && !picking_) {
                 savedPath_ = currentEntry()["path"].toString();
                 savedExpansion_ = expandedPaths_;
                 savedScroll_ = trees_[0]->verticalScrollBar()->value();
@@ -370,11 +411,12 @@ namespace hc::compare
                 for (const auto& Row : trees_[0]->selectionModel()->selectedRows())
                     savedSelection_.append(Row.data(DirectoryTreeModel::PathRole).toString());
             }
-            const bool Restore = !Filtering && filtering_ && treeMode_;
+            const bool Restore = !Filtering && filtering_ && treeMode_ && !picking_;
             filtering_ = Filtering;
             filter_->SetQuery(query->text(), status->currentIndex()); treeFilter_->SetQuery(query->text(), status->currentIndex());
             if ((!query->text().isEmpty() || status->currentIndex()) && treeModel_->VisibleEntries() <= 2000)
                 for (int side = 0; side < activeSides(); ++side) trees_[side]->expandAll();
+            if (picking_) restorePicks();
             if (Restore) {
                 for (const auto& Path : expandedPaths_ - savedExpansion_)
                     trees_[0]->collapse(treeFilter_->mapFromSource(treeModel_->ForPath(Path)));
@@ -414,7 +456,7 @@ namespace hc::compare
     int DirectoryView::Differences() const { return treeModel_->Differences(); }
     int DirectoryView::Conflicts() const { return treeModel_->Conflicts(); }
     bool DirectoryView::canMutate() const
-    { return !Busy() && !streaming_ && comparison_.directoryComplete_ && !request_.readOnlyInputs_; }
+    { return !picking_ && !Busy() && !streaming_ && comparison_.directoryComplete_ && !request_.readOnlyInputs_; }
     int DirectoryView::selectedSides() const
     {
         const auto* Selection = treeMode_ ? trees_[0]->selectionModel() : table_->selectionModel();
@@ -460,6 +502,12 @@ namespace hc::compare
             if (!Index.isValid()) return;
             if (!View->selectionModel()->isSelected(Index)) View->setCurrentIndex(Index);
             QMenu Menu(View);
+            if (Side >= 0 && picking_) {
+                auto* Compare = Menu.addAction(tr("선택 파일 비교"), this, &DirectoryView::OpenCurrent);
+                Compare->setEnabled(openButton_->isEnabled());
+                Menu.addAction(tr("개별 선택 해제"), this, &DirectoryView::clearPicks);
+                Menu.addSeparator();
+            }
             if (Side >= 0) Menu.addActions({renameActions_[Side], deleteActions_[Side]});
             else for (int I = 0; I < activeSides(); ++I) Menu.addActions({renameActions_[I], deleteActions_[I]});
             Menu.exec(View->viewport()->mapToGlobal(Point));
@@ -598,7 +646,7 @@ namespace hc::compare
             tr("%1 — 발견 %2개 · 표시 %3개").arg(phase).arg(Progress.processed_).arg(treeModel_->VisibleEntries()));
         summary_->setText(summary_->text() + tr(" · 차이 %1 · 오류 %2 · 미확인 %3")
             .arg(treeModel_->Differences()).arg(treeModel_->Errors()).arg(treeModel_->Pending()));
-        openButton_->setEnabled(openable(currentEntry()));
+        if (picking_) updatePicks(); else openButton_->setEnabled(openable(currentEntry()));
     }
     void DirectoryView::EndProgress(bool PreserveRows)
     {
@@ -623,6 +671,7 @@ namespace hc::compare
         const bool reuse = wasStreaming && Value.completion_ == "Complete" && treeModel_->Entries().size() == Value.entries_.size()
             && Input.directoryProgress_ == request_.directoryProgress_ && (!Input.directoryProgress_ ||
                 (validatedStream_ && !treeModel_->Pending() && !Input.directoryProgress_->HasRows()));
+        if (!reuse) clearPicks();
         const auto expanded = expandedPaths_; if (!reuse) expandedPaths_.clear();
         if (Input.file1_ != request_.file1_ || Input.file2_ != request_.file2_ || Input.file3_ != request_.file3_) mutationNotice_.clear();
         EndProgress(false); request_ = Input; comparison_ = Value;
@@ -646,9 +695,7 @@ namespace hc::compare
         if (!reuse) treeFilter_->SetQuery(findChild<QLineEdit*>("directoryQuery")->text(), findChild<QComboBox*>("directoryStatusFilter")->currentIndex());
         for (int side = 0; side < 3; ++side)
         {
-            const auto path = QDir::toNativeSeparators(rootPath(Input, side));
             trees_[side]->parentWidget()->setVisible(side < 2 || independent);
-            treeRoots_[side]->setText((independent ? QString("FILE %1  ").arg(side + 1) : side ? tr("RIGHT  ") : tr("LEFT  ")) + path); treeRoots_[side]->setToolTip(path);
             if (!wasStreaming && side < activeSides()) trees_[side]->expandToDepth(0);
         }
         if (wasStreaming && !reuse)
@@ -660,6 +707,7 @@ namespace hc::compare
             }
             if (!selectedPath.isEmpty()) selectTree(treeFilter_->mapFromSource(treeModel_->ForPath(selectedPath)));
         }
+        if (!picking_) updatePicks();
         updateRoots(); updateSelection();
     }
     void DirectoryView::updateRoots()
@@ -704,6 +752,7 @@ namespace hc::compare
     void DirectoryView::switchView(bool Tree)
     {
         if (Tree == treeMode_) return;
+        clearPicks();
         const int row = treeMode_ ? trees_[0]->currentIndex().data(DirectoryTreeModel::EntryRole).toInt() : filter_->mapToSource(table_->currentIndex()).row();
         const bool selected = treeMode_ ? trees_[0]->currentIndex().isValid() : table_->currentIndex().isValid();
         if (!Tree && listDeferred_) { model_->SetEntries(treeModel_->Entries()); listDeferred_ = false; }
@@ -714,6 +763,92 @@ namespace hc::compare
             else { const auto index = filter_->mapFromSource(model_->index(row, 0)); table_->setCurrentIndex(index); table_->scrollTo(index); }
         }
         updateSelection();
+    }
+    QString DirectoryView::pickedPath(int Side, const QModelIndex& Source) const
+    {
+        if (!Source.isValid()) return {};
+        const auto Item = treeModel_->Entry(Source);
+        const auto Entry = Item[sideKeys[Side]].toObject();
+        if (Item["status"] == "Error" || !file(Entry)) return {};
+        return Entry["path"].toString(Item["path"].toString());
+    }
+    void DirectoryView::pickFile(int Side, const QModelIndex& Index)
+    {
+        const auto [First, Second] = request_.directoryPair_;
+        if (Side != First && Side != Second) {
+            summary_->setText(tr("비교할 두 패널을 위의 FILE 조합에서 먼저 선택하세요."));
+            return;
+        }
+        if (!picking_) {
+            // Only inherit a real selection, never the incidental current row
+            // that Qt assigns when a tree receives focus.
+            const int Other = Side == First ? Second : First;
+            auto* Tree = trees_[Other];
+            if (Tree->selectionModel()->isSelected(Tree->currentIndex()))
+                picks_[Other] = treeFilter_->mapToSource(Tree->currentIndex().siblingAtColumn(0));
+            picking_ = true;
+            clearPicksKey_->setEnabled(true);
+            for (int I = 0; I < activeSides(); ++I) {
+                trees_[I]->setSelectionMode(QAbstractItemView::SingleSelection);
+                if (I != First && I != Second) trees_[I]->selectionModel()->clear();
+            }
+        }
+        picks_[Side] = treeFilter_->mapToSource(Index.siblingAtColumn(0));
+        restorePicks();
+        trees_[Side]->setFocus();
+        updateSelection();
+    }
+    void DirectoryView::clearPicks()
+    {
+        if (!picking_) return;
+        picking_ = false;
+        clearPicksKey_->setEnabled(false);
+        QScopedValueRollback Guard(syncing_, true);
+        for (int Side = 0; Side < activeSides(); ++Side) {
+            trees_[Side]->setSelectionMode(QAbstractItemView::ExtendedSelection);
+            picks_[Side] = QModelIndex{};
+            trees_[Side]->selectionModel()->clear();
+        }
+        updatePicks();
+        updateSelection();
+    }
+    void DirectoryView::restorePicks()
+    {
+        QScopedValueRollback Guard(syncing_, true);
+        for (int Side : request_.directoryPair_) {
+            const auto Index = treeFilter_->mapFromSource(picks_[Side]);
+            auto* Selection = trees_[Side]->selectionModel();
+            Selection->setCurrentIndex(Index.siblingAtColumn(Side * 3), QItemSelectionModel::ClearAndSelect | QItemSelectionModel::Rows);
+        }
+    }
+    void DirectoryView::updatePicks()
+    {
+        bool Ready = true;
+        for (int Side = 0; Side < activeSides(); ++Side) {
+            auto* Label = treeRoots_[Side];
+            const bool Active = Side == request_.directoryPair_[0] || Side == request_.directoryPair_[1];
+            const auto Root = rootPath(request_, Side);
+            const auto Path = pickedPath(Side, picks_[Side]);
+            if (Active && Path.isEmpty()) Ready = false;
+            const auto Title = activeSides() == 3 ? QString("FILE %1  ").arg(Side + 1) : Side ? tr("RIGHT  ") : tr("LEFT  ");
+            QString Text = QDir::toNativeSeparators(Root);
+            if (picking_) {
+                if (!Active) Text = tr("비교 대상에서 제외");
+                else if (Path.isEmpty()) Text = tr("Ctrl+클릭으로 파일 선택");
+                else {
+                    const QFontMetrics Metrics(Label->font());
+                    Text = Metrics.elidedText(QDir::toNativeSeparators(QDir(Root).filePath(Path)), Qt::ElideLeft,
+                        std::max(80, Label->width() - Metrics.horizontalAdvance(Title)));
+                }
+            }
+            Label->setText(Title + Text);
+            Label->setToolTip(QDir::toNativeSeparators(Path.isEmpty() ? Root : QDir(Root).filePath(Path)));
+        }
+        openButton_->setText(picking_ ? tr("선택 파일 비교") : tr("파일 비교 열기"));
+        if (!picking_) return;
+        openButton_->setEnabled(Ready);
+        if (!streaming_) summary_->setText(Ready ? tr("Enter로 선택한 두 파일 비교 · 일반 클릭으로 같은 행 선택 · Esc로 해제")
+            : tr("비교할 파일을 각 패널에서 Ctrl+클릭하세요. 폴더, 링크, 없는 파일은 선택할 수 없습니다."));
     }
     void DirectoryView::updateSelection()
     {
@@ -733,19 +868,49 @@ namespace hc::compare
             renameActions_[side]->setEnabled(Enabled);
             deleteActions_[side]->setEnabled(Enabled);
         }
+        findChild<QPushButton*>("directoryMergePlan")->setEnabled(canMutate() && request_.directory_.level_ != "metadata");
+        if (picking_) {
+            priority_->setEnabled(false);
+            updatePicks();
+            return;
+        }
         if (streaming_) {
             priority_->setEnabled(!item.isEmpty() && request_.directoryProgress_ != nullptr);
             priority_->setText(tr("먼저 비교"));
             openButton_->setEnabled(openable(item)); return;
         }
         openButton_->setEnabled(openable(item));
-        const auto Counts = tr("표시 %1 / 전체 %2개 · 다음·이전 차이 명령으로 이동").arg(treeMode_ ? treeModel_->VisibleEntries() : filter_->rowCount()).arg(treeModel_->Entries().size());
+        const auto Counts = (treeMode_ ? tr("표시 %1 / 전체 %2개 · 반대편 파일을 Ctrl+클릭하면 서로 다른 행의 파일을 비교할 수 있습니다.")
+            : tr("표시 %1 / 전체 %2개 · 다음·이전 차이 명령으로 이동")).arg(treeMode_ ? treeModel_->VisibleEntries() : filter_->rowCount()).arg(treeModel_->Entries().size());
         summary_->setText(mutationNotice_.isEmpty() ? Counts : mutationNotice_ + " · " + Counts);
     }
     void DirectoryView::OpenCurrent()
     {
+        if (!open_ || Busy()) return;
+        if (picking_) {
+            const auto [First, Second] = request_.directoryPair_;
+            const auto Left = pickedPath(First, picks_[First]);
+            const auto Right = pickedPath(Second, picks_[Second]);
+            if (Left.isEmpty() || Right.isEmpty()) return;
+            if (streaming_ && request_.directoryProgress_) {
+                request_.directoryProgress_->Prioritize(Right);
+                request_.directoryProgress_->Prioritize(Left);
+            }
+            // An explicit pair has no implicit BASE, absent input or directory
+            // navigation callback, even when its parent has three inputs.
+            Request Pair;
+            Pair.mode_ = "compare"; Pair.theme_ = request_.theme_;
+            Pair.file1_ = QDir(rootPath(request_, First)).filePath(Left);
+            Pair.file2_ = QDir(rootPath(request_, Second)).filePath(Right);
+            Pair.encoding_ = request_.encoding_;
+            Pair.inputEncodings_ = {request_.inputEncodings_[First], request_.inputEncodings_[Second], QString{}};
+            Pair.readOnlyInputs_ = request_.readOnlyInputs_; Pair.resourceLifetime_ = request_.resourceLifetime_;
+            Pair.memoryMiB_ = request_.memoryMiB_; Pair.textEquality_ = request_.textEquality_;
+            open_(std::move(Pair));
+            return;
+        }
         const auto item = currentEntry();
-        if (!openable(item) || !open_) return;
+        if (!openable(item)) return;
         if (streaming_ && request_.directoryProgress_) request_.directoryProgress_->Prioritize(item["path"].toString());
         Request next; next.mode_ = "compare"; next.encoding_ = request_.encoding_; next.theme_ = request_.theme_;
         next.readOnlyInputs_ = request_.readOnlyInputs_; next.resourceLifetime_ = request_.resourceLifetime_;
@@ -768,6 +933,7 @@ namespace hc::compare
     bool DirectoryView::NavigateDifference(int Direction, bool FilesOnly)
     {
         if (!Direction) return false;
+        if (picking_) clearPicks();
         if (treeMode_)
         {
             auto Cursor = treeFilter_->mapToSource(trees_[0]->currentIndex());
