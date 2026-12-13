@@ -704,8 +704,7 @@ class ImageReadingTests : public QObject
                 Action->trigger();
             return Action->isChecked();
         };
-        QVERIFY(Policy(1));
-        QVERIFY(Policy(3, true));
+        QVERIFY(Policy(3));
         QTRY_VERIFY(View.WatermarkLabel().contains("2/2"));
         View.RunCommand("image.watermarkExclude");
         QTRY_VERIFY(View.WatermarkLabel().contains("1/2"));
@@ -722,8 +721,13 @@ class ImageReadingTests : public QObject
         QTRY_COMPARE_WITH_TIMEOUT(View.State()["book"].toString(), First, 20000);
         QVERIFY(Policy(0));
         View.Load(Book.Value());
+        QVERIFY(Policy(3));
+        AppSettings Settings;
+        QCOMPARE(Settings.value("imageView/watermark/policy").toInt(), 3);
+        Settings.setValue("imageView/watermark/policy", 1);
+        Settings.sync();
+        View.Load(Book.Value());
         QVERIFY(Policy(1));
-        QCOMPARE(AppSettings().value("imageView/watermark/policy").toInt(), 1);
     }
     void optionalBadgeSpread()
     {
