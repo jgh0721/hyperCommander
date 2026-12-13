@@ -491,6 +491,8 @@ namespace hc::document
     {
         if( panelsTaken_ ) return {};
         panelsTaken_ = true;
+        // The workspace dock can be wider than the outline column in the document splitter.
+        outlinePanel_->setMaximumWidth( QWIDGETSIZE_MAX );
         // 진단 · 빌드 로그는 문제 · 출력 도구 창이 따로 보인다. 빈 탭 묶음은 숨긴다. 부모는 작업 공간이 바꾼다.
         problems_->removeTab( problems_->indexOf( log_ ) );
         problems_->removeTab( problems_->indexOf( diagnostics_ ) );

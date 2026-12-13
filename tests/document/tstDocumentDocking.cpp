@@ -36,6 +36,7 @@
 #include <QScopeGuard>
 #include <QSignalSpy>
 #include <QStyle>
+#include <QTabWidget>
 #include <QTemporaryDir>
 #include <QTest>
 #include <QTimer>
@@ -267,6 +268,48 @@ private slots:
         Widget.SetClosePrompt([](const QString&) { return int(QMessageBox::Discard); });
         Tabs.requestClose(0); QTRY_COMPARE(Tabs.count(), 1);
         QTRY_VERIFY(!Panel); QVERIFY(!Host->CurrentPanel());
+    }
+    void outlineResizesWithToolWindow_data()
+    {
+        QTest::addColumn<QString>("Kind");
+        QTest::newRow("rst") << QStringLiteral("rst");
+        QTest::newRow("markdown") << QStringLiteral("md");
+    }
+    void outlineResizesWithToolWindow()
+    {
+        QFETCH(QString, Kind);
+        Profile Settings;
+        const auto Path = Settings.Path("guide." + Kind);
+        QVERIFY(Put(Path, Kind == "rst" ? "Guide\n=====\n\nBody\n" : "# Guide\n\nBody\n"));
+        DocumentWorkspaceWidget Widget(Settings.Path("recovery"));
+        Widget.show(); QVERIFY(QTest::qWaitForWindowExposed(&Widget));
+        test::DocumentTabs Tabs(&Widget);
+        const auto Id = Widget.Handle({{"action", "open"}, {"path", Path}})["documentId"].toString();
+        QTRY_VERIFY(Ready(Widget, Id));
+        auto* Host = Widget.findChild<DocumentToolHost*>("documentTool.outline"); QVERIFY(Host);
+        QTRY_VERIFY(Host->CurrentPanel());
+        auto* Outline = Tabs.tool("outline"); QVERIFY(Outline);
+        Outline->toggleView(true);
+        Outline->setFloating(); QTRY_VERIFY(Outline->isFloating());
+        auto* Floating = Outline->floatingWindow(); QVERIFY(Floating && QTest::qWaitForWindowExposed(Floating));
+        auto* Panel = Host->CurrentPanel();
+        for (const int Width : {650, 360}) {
+            Floating->resize(Width, 450);
+            QTRY_COMPARE(Floating->width(), Width);
+            QVERIFY(Host->width() > Width - 30);
+            QTRY_COMPARE(Panel->size(), Host->size());
+            if (Kind == "rst") {
+                auto* Pages = Panel->findChild<QTabWidget*>("rstOutlineTabs"); QVERIFY(Pages);
+                for (const auto* Name : {"rstOutlineDocument", "rstOutlineProject"}) {
+                    auto* Tree = Panel->findChild<QWidget*>(Name); QVERIFY(Tree);
+                    Pages->setCurrentWidget(Tree->parentWidget());
+                    auto* Filter = Panel->findChild<QLineEdit*>(QString::fromLatin1(Name) + "Filter"); QVERIFY(Filter);
+                    QTRY_VERIFY(Filter->isVisible() && Tree->isVisible());
+                    QVERIFY(Filter->width() >= Panel->width() - 8);
+                    QCOMPARE(Tree->width(), Filter->width());
+                }
+            }
+        }
     }
     void toolsFollowNewDocumentKind()
     {

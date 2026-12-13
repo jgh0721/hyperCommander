@@ -328,6 +328,7 @@ QList<DocumentToolPanelItem> MarkdownDocumentView::TakeToolPanels()
     if (panelsTaken_)
         return {};
     panelsTaken_ = true;
+    outlinePanel_->setMaximumWidth(QWIDGETSIZE_MAX);
     // 부모는 작업 공간이 도구 창에 넣을 때 바꾼다. 부모 없이 두면 최상위 창이 되므로 여기서는 떼지 않는다.
     takenPanels_.append(outlinePanel_);
     return {DocumentToolPanelItem{QStringLiteral("outline"), outlinePanel_, {}, actions_["markdown.toggleToc"]}};

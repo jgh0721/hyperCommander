@@ -9,6 +9,8 @@ HyperCommander 변경 이력
 
 * HyperCommander·HyperEditor·HyperViewer의 창 크기와 위치를 복원할 때 해당 모니터의 작업표시줄을 피해 배치하도록 수정함.
 
+* HyperEditor의 reST·Markdown 개요가 도구 창 크기에 맞춰 늘어나고 줄어들도록 수정함.
+
 * 코믹 모드에서 Ctrl+N으로 새 문서를 만들 수 있도록 수정하고 우클릭 메뉴 맨 위에 ‘열기…’를 추가함.
 
 * 코믹·웹툰에서 새 책을 열 때 워터마크 보정 기본값을 ‘자동 보정 · 반복 로고 포함’으로 변경함. 기존에 저장한 설정은 유지함.
