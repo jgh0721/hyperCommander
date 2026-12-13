@@ -24,6 +24,7 @@
 #include "recoveryManagerDialog.hpp"
 #include "commonLibs/document/epub/epubDraftStore.hpp"
 #include "commonLibs/document/epub/epubTemplate.hpp"
+#include "commonLibs/Qt/windowGeometry.hpp"
 #include <QMimeData>
 #include <QCursor>
 #include <QElapsedTimer>
@@ -1338,7 +1339,7 @@ namespace hc::document
             for (const auto& Widget : std::exchange(previewHidden_, {})) if (Widget) Widget->show();
             chrome_->SetSuppressed(false);
             // 전체 화면인 채 닫아도 다음 실행은 보통 창이다: 들어가기 직전의 자리로 돌아간다.
-            Root->showNormal(); if (epubWasMaximized_) Root->showMaximized(); else Root->setGeometry(epubWindowGeometry_);
+            Root->showNormal(); if (epubWasMaximized_) Root->showMaximized(); else hc::ui::SetWindowGeometryInWorkArea(*Root, epubWindowGeometry_);
             fm::ui::ToolTip::hideText();
         } else {
             if (!Tab || Tab->loading_ || !Tab->pane_->HasPreview() || epubFullscreen_ || findChild<ImageFullscreen*>("imageFullscreen")->Active()) return;
@@ -3961,7 +3962,7 @@ namespace hc::document
             pendingHotExitRestore_ = false;
             if (!epubRestoreQueue_.isEmpty()) QTimer::singleShot(0, this, [this] { nextEpubRestore(); });
             const auto Geometry = QByteArray::fromBase64(Manifest["geometry"].toString().toLatin1());
-            if (!Geometry.isEmpty()) { restoreGeometry(Geometry); if (screen() && !screen()->availableGeometry().intersects(frameGeometry())) move(screen()->availableGeometry().topLeft()); }
+            if (!Geometry.isEmpty() && isWindow()) hc::ui::RestoreWindowGeometry(*this, Geometry);
         });
         Watcher->setFuture(QtConcurrent::run([Store, SessionId]()->storage::Result<QJsonObject> {
             auto Session = Store->ReadSession(SessionId); if (!Session.HasValue()) return Session.Failure();
@@ -4036,7 +4037,7 @@ namespace hc::document
     }
     void DocumentWorkspaceWidget::toggleEpubFullscreen() {
         auto* Root=window();
-        if(epubFullscreen_){epubFullscreen_=false;Root->showNormal();if(epubWasMaximized_)Root->showMaximized();else Root->setGeometry(epubWindowGeometry_);}
+        if(epubFullscreen_){epubFullscreen_=false;Root->showNormal();if(epubWasMaximized_)Root->showMaximized();else hc::ui::SetWindowGeometryInWorkArea(*Root, epubWindowGeometry_);}
         else {const auto Tab=active();if(!Tab || !Tab->pane_->IsEpub())return;epubWasMaximized_=Root->isMaximized();epubWindowGeometry_=Root->geometry();epubFullscreen_=true;Root->showFullScreen();}
         if(auto* Chrome=findChild<QWidget*>("documentWindowChrome",Qt::FindDirectChildrenOnly))Chrome->setVisible(!epubFullscreen_);
         if(auto Tab=active())Tab->pane_->Focus();
@@ -4926,10 +4927,7 @@ void DocumentWorkspaceWidget::restoreWorkspaceDocuments(const workspace::State& 
     // 배치와 창 위치는 문서가 없을 때만(문서 도크 ID 는 세션마다 다르다).
     if (Layout && documents_.empty()) {
         if (!State.dockLayout_.isEmpty() && State.dockVersion_ == DockLayoutVersion) docks_->restoreState(State.dockLayout_, DockLayoutVersion);
-        if (!State.geometry_.isEmpty() && !parentWidget()) {
-            restoreGeometry(State.geometry_);
-            if (screen() && !screen()->availableGeometry().intersects(frameGeometry())) move(screen()->availableGeometry().topLeft());
-        }
+        if (!State.geometry_.isEmpty() && !parentWidget()) hc::ui::RestoreWindowGeometry(*this, State.geometry_);
     }
     const auto Current = active();
     QStringList Opened;

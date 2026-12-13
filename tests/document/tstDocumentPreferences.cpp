@@ -696,6 +696,28 @@ private slots:
         QTest::newRow("missing-height") << QByteArray(R"({"width":1000})");
         QTest::newRow("oversized") << QByteArray(R"({"width":100000,"height":100000})");
     }
+    void imageWindowPositionFitsWorkArea()
+    {
+        QTemporaryDir Temp; const auto Previous = qApp->property("documentViewsConfigDir");
+        qApp->setProperty("documentViewsConfigDir", Temp.path());
+        const auto Restore = qScopeGuard([&] { qApp->setProperty("documentViewsConfigDir", Previous); });
+        DocumentWorkspaceWidget Window(Temp.filePath("recovery"));
+        Window.resize(600, 400);
+        Window.show(); QVERIFY(QTest::qWaitForWindowExposed(&Window));
+        const auto Area = Window.screen()->availableGeometry();
+        const auto Size = Window.size();
+        const auto TopLeft = Area.topLeft() - QPoint(20, 20);
+        QVERIFY(Area.contains(QRect(TopLeft, Size).center()));
+        ::AppSettings Settings;
+        Settings.setValue("imageView/normalGeometry", QVariantList{TopLeft.x(), TopLeft.y(), 500, 350});
+        Settings.setValue("imageView/normalMaximized", false);
+        Settings.setValue("imageView/fullscreen", false);
+        Settings.sync(); QCOMPARE(Settings.status(), QSettings::NoError);
+        Window.findChild<ImageFullscreen*>("imageFullscreen")->Restore();
+        QTRY_VERIFY(Area.contains(Window.frameGeometry()));
+        QCOMPARE(Window.frameGeometry().topLeft(), Area.topLeft());
+        QCOMPARE(Window.size(), Size);
+    }
     void hwpEditorWindowSize()
     {
         QTemporaryDir Temp; const auto Previous = qApp->property("documentViewsConfigDir");

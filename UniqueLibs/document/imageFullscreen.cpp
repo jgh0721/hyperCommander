@@ -1,6 +1,7 @@
 ﻿#include "stdafx.h"
 #include "imageFullscreen.hpp"
 #include "UniqueLibs/ProductDefaults_Edit.hpp"
+#include "commonLibs/Qt/windowGeometry.hpp"
 #include <QDir>
 #include "imageReadingView.hpp"
 #include "imageReadingNavigator.hpp"
@@ -367,15 +368,9 @@ void ImageFullscreen::Restore()
     if (Geometry.size() == 4 && !workspace_->parentWidget())
     {
         // Window size belongs to the viewer/editor window settings, regardless of document type.
-        QRect Rect(QPoint(Geometry[0].toInt(), Geometry[1].toInt()), workspace_->size());
-        bool OnScreen = false;
-        for (auto *Screen : QGuiApplication::screens())
-            OnScreen |= Screen->availableGeometry().contains(Rect.center());
-        const auto Area = workspace_->screen()->availableGeometry();
-        Rect.setSize(Rect.size().boundedTo(Area.size()).expandedTo(QSize(320, 240)));
-        if (!OnScreen || !ScreenPresent)
-            Rect.moveTopLeft(Area.topLeft());
-        workspace_->setGeometry(Rect);
+        QRect Rect(QPoint(Geometry[0].toInt(), Geometry[1].toInt()), workspace_->size().expandedTo(QSize(320, 240)));
+        if (!ScreenPresent) Rect.moveTopLeft(workspace_->screen()->availableGeometry().topLeft());
+        hc::ui::SetWindowGeometryInWorkArea(*workspace_, Rect);
         if (S.value("imageView/normalMaximized").toBool())
             workspace_->showMaximized();
     }
@@ -447,14 +442,8 @@ void ImageFullscreen::Leave()
         if (parent_->layout())
             parent_->layout()->addWidget(workspace_);
     }
-    QRect Rect = normal_;
-    bool Found = false;
-    for (auto *Screen : QGuiApplication::screens())
-        Found |= Screen->availableGeometry().intersects(Rect);
-    if (!Found)
-        Rect = QRect(workspace_->screen()->availableGeometry().topLeft(), hc::defaults::edit::WindowSize)
-                   .intersected(workspace_->screen()->availableGeometry());
-    workspace_->setGeometry(Rect);
+    if (parent_) workspace_->setGeometry(normal_);
+    else hc::ui::SetWindowGeometryInWorkArea(*workspace_, normal_);
     for (const auto &Child : hidden_)
         if (Child)
             Child->show();

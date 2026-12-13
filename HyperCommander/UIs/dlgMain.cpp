@@ -5,6 +5,7 @@
 #include "UniqueLibs/qtMessageDialog.hpp"
 #include "UniqueLibs/columnAutoSelection.hpp"
 #include "commonLibs/columns/flatProfile.hpp"
+#include "commonLibs/Qt/windowGeometry.hpp"
 
 #include "colorSchemeMgr.hpp"
 #include "UniqueLibs/commandUiBridge.hpp"
@@ -884,7 +885,7 @@ void QMainUI::RestoreWorkspace(const hc::workspace::State& State)
 void QMainUI::restoreWindowState(const hc::workspace::State& State)
 {
     workspaceWindowWarning_.clear();
-    if (!State.geometry_.isEmpty() && !restoreGeometry(State.geometry_))
+    if (!State.geometry_.isEmpty() && !hc::ui::RestoreWindowGeometry(*this, State.geometry_))
         workspaceWindowWarning_ = tr("저장된 창 위치가 올바르지 않아 기본 위치를 사용합니다.");
     // Hidden widgets have not received their first resize/layout pass yet.
     // Give the splitter the restored client width before it distributes sizes.
