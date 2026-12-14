@@ -205,6 +205,7 @@ private:
         int line = -1;
         QRect text;
         QRect number;
+        QRect bar;
         bool operator==(const CurrentLineBand&) const = default;
     };
 
@@ -219,6 +220,7 @@ private:
     bool replacingDocumentText_ = false;
     void updateCurrentLineStyle();
     hc::document::CurrentLineStyle currentLineStyle_;
+    int currentLineBarPadding_ = 0;
     std::optional<bool> previewFocus_;
     struct LinePaint {
         QColor background_, fill_, frame_, bar_, gutter_, number_;

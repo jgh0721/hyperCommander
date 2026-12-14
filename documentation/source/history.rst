@@ -7,6 +7,8 @@ HyperCommander 변경 이력
 다음 버전
 ----------------------------------------
 
+* HyperViewer·HyperEditor에서 현재 줄의 왼쪽 표시선을 본문 안쪽으로 옮겨 변경 이력 표식과 겹치지 않도록 수정함.
+
 * HyperEditor에서 창을 다시 열 때 텍스트·Markdown·reST 탭의 캐럿, 선택 영역, 스크롤 위치를 복원하도록 수정함.
 
 * HyperViewer·HyperEditor에서 메뉴가 열려 있거나 다른 창에 포커스가 있어도 창 오른쪽 위 X를 한 번 눌러 닫을 수 있도록 수정함.

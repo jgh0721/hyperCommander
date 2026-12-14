@@ -1270,6 +1270,13 @@ void ScintillaQtDirectBackend::updateCurrentLineStyle()
     if (!m_editor) return;
     using Style = hc::document::CurrentLineStyle;
     const auto& S = currentLineStyle_;
+    const int BarPadding = S.enabled_ ? S.bar_ : 0;
+    if (BarPadding != currentLineBarPadding_) {
+        // Reserve room inside the text surface without moving the gutters or changing the glyph padding.
+        const auto TextPadding = Send(SCI_GETMARGINLEFT) - currentLineBarPadding_;
+        currentLineBarPadding_ = BarPadding;
+        Send(SCI_SETMARGINLEFT, 0, TextPadding + BarPadding);
+    }
     const auto& Colors = currentLineColors_;
     const bool Focused = previewFocus_.value_or(m_editor->hasFocus());
     const bool Muted = !Focused && S.inactive_ == Style::Muted;
@@ -1363,6 +1370,7 @@ ScintillaQtDirectBackend::CurrentLineBand ScintillaQtDirectBackend::currentLineB
 	Band.line = static_cast<int>(Line);
 	Band.text = QRect(TextLeft, Logical(Top), qMax(0, m_editor->viewport()->width() - TextLeft), Logical(Height));
 	Band.number = QRect(0, Logical(Top), Logical(Send(SCI_GETMARGINWIDTHN, 0)), Logical(Send(SCI_TEXTHEIGHT, Line)));
+	Band.bar = QRect(TextLeft, Band.text.top(), Logical(Margins + currentLineBarPadding_) - TextLeft, Band.text.height());
 	return Band;
 }
 
@@ -1425,7 +1433,7 @@ void ScintillaQtDirectBackend::paintCurrentLine(const QPaintEvent* Event)
     if (!m_editor || Band.line < 0) return;
     QWidget* Viewport = m_editor->viewport();
     const QRect Area = Band.text;
-    if (!Paint.ruler_ && !Event->region().intersects(Area.united(Band.number).adjusted(-S.bar_,0,0,0))) return;
+    if (!Paint.ruler_ && !Event->region().intersects(Area.united(Band.number))) return;
     QPainter Painter(Viewport);
     if (Paint.ruler_) {
         auto Veil = Paint.background_;
@@ -1470,34 +1478,35 @@ void ScintillaQtDirectBackend::paintCurrentLine(const QPaintEvent* Event)
 		mrst::scintilla::drawTextWithMask(Painter, QPointF(Right - QFontMetricsF(Font, Viewport).horizontalAdvance(Text), Baseline), Text);
 	}
 
-    if (Paint.bar_.isValid())
-        Painter.fillRect(QRect(qMax(0, Area.left()-S.bar_), Area.top(), S.bar_, Area.height()), Paint.bar_);
     if (Area.isEmpty()) return;
     if (S.shape_ == Style::Capsule) {
         Painter.setRenderHint(QPainter::Antialiasing);
         Painter.setPen(Frame.isValid() ? QPen(Frame) : QPen(Qt::NoPen));
         if (Paint.fill_.isValid()) Painter.setBrush(Paint.fill_);
         Painter.drawRoundedRect(QRectF(Area).adjusted(3.5, 1.5, -3.5, -1.5), 7, 7);
-        return;
+    } else {
+        if (Paint.fill_.isValid() && S.shape_ == Style::Fade) {
+            QLinearGradient Gradient(Area.topLeft(), Area.topRight());
+            Gradient.setColorAt(0, Paint.fill_);
+            auto Clear = Paint.fill_;
+            Clear.setAlpha(0);
+            Gradient.setColorAt(1, Clear);
+            Painter.fillRect(Area, Gradient);
+        }
+        if (Frame.isValid()) {
+            if (S.edge_ == Style::Frame) {
+                Painter.setPen(Frame);
+                Painter.drawRect(Area.adjusted(0,0,-1,-1));
+            } else if (S.edge_ == Style::Rules) {
+                Painter.fillRect(QRect(Area.left(), Area.top(), Area.width(), 1), Frame);
+                Painter.fillRect(QRect(Area.left(), Area.bottom(), Area.width(), 1), Frame);
+            } else if (S.edge_ == Style::Underline) {
+                Painter.fillRect(QRect(Area.left(), Area.bottom()-1, Area.width(), 2), Frame);
+            }
+        }
     }
-    if (Paint.fill_.isValid() && S.shape_ == Style::Fade) {
-        QLinearGradient Gradient(Area.topLeft(), Area.topRight());
-        Gradient.setColorAt(0, Paint.fill_);
-        auto Clear = Paint.fill_;
-        Clear.setAlpha(0);
-        Gradient.setColorAt(1, Clear);
-        Painter.fillRect(Area, Gradient);
-    }
-    if (!Frame.isValid()) return;
-    if (S.edge_ == Style::Frame) {
-        Painter.setPen(Frame);
-        Painter.drawRect(Area.adjusted(0,0,-1,-1));
-    } else if (S.edge_ == Style::Rules) {
-        Painter.fillRect(QRect(Area.left(), Area.top(), Area.width(), 1), Frame);
-        Painter.fillRect(QRect(Area.left(), Area.bottom(), Area.width(), 1), Frame);
-    } else if (S.edge_ == Style::Underline) {
-        Painter.fillRect(QRect(Area.left(), Area.bottom()-1, Area.width(), 2), Frame);
-    }
+    if (Paint.bar_.isValid())
+        Painter.fillRect(Band.bar, Paint.bar_);
 }
 
 int ScintillaQtDirectBackend::changeHistoryFlags() const

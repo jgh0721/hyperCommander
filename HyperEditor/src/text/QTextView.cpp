@@ -1125,7 +1125,6 @@ bool QTextView::ensureEditorBackend()
     // 눈금자에 에디터 폰트 설정
     if (m_ruler) {
         m_ruler->setEditorFont(m_editor->editorFont());
-        m_ruler->setLeftMarginWidth(m_editor->leftMarginWidth());
     }
 
     applyEditorSettings();
@@ -1268,8 +1267,11 @@ void QTextView::applyEditorSettings()
         RulerFont.setPointSize(qBound(6, Settings.value("textView/rulerFontSize").toInt(), 36));
         m_ruler->SetLabelFont(RulerFont);
     }
-    if (m_editor)
+    if (m_editor) {
         m_editor->applySettings(m_editorSettings);
+        if (m_ruler)
+            m_ruler->setLeftMarginWidth(m_editor->leftMarginWidth());
+    }
 }
 
 void QTextView::showGoToLineDialog()

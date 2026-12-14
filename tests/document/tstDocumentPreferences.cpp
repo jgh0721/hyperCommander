@@ -1487,6 +1487,65 @@ private slots:
         QVERIFY(!Backend->Send(SCI_GETMODIFY));
     }
 
+    void currentLineBarStaysInsideTextArea()
+    {
+        QTextView View;
+        View.LoadContent("heading\nbody text\n", "history.txt", "UTF-8");
+        View.resize(600, 400);
+        View.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&View));
+        auto* Backend = static_cast<ScintillaQtDirectBackend*>(View.Backend());
+        auto* Viewport = Backend->scrollArea()->viewport();
+
+        auto Settings = ScintillaEditorSettings::standard();
+        Settings.changeHistoryMode = ScintillaEditorSettings::ChangeHistoryMarkers;
+        auto& Style = Settings.currentLineStyle_;
+        Style = CurrentLineStyle{};
+        Style.bar_ = 0;
+        Style.inactive_ = CurrentLineStyle::Hide;
+        Backend->applySettings(Settings);
+        Backend->SetPreviewFocus(true);
+        const QColor Bar = Qt::magenta;
+        Backend->SetCurrentLineColors({.accent = Bar});
+
+        const auto Start = Backend->positionFromLine(1);
+        Backend->Send(SCI_INSERTTEXT, Start, reinterpret_cast<qintptr>("saved "));
+        Backend->Send(SCI_SETSAVEPOINT);
+        Backend->Send(SCI_GOTOLINE, 1);
+        QVERIFY(Backend->Send(SCI_MARKERGET, 1) & (1u << SC_MARKNUM_HISTORY_SAVED));
+
+        const int HistoryWidth = int(Backend->Send(SCI_GETMARGINWIDTHN, 2));
+        QVERIFY(HistoryWidth > 0);
+        const int Padding = int(Backend->Send(SCI_GETMARGINLEFT));
+        const int TextLeft = Backend->leftMarginWidth() - Padding;
+        const auto TextStart = Backend->pointFromPosition(Start);
+        const int Middle = TextStart.y() + Backend->textHeight(1) / 2;
+        const auto At = [Middle](const QImage& Image, int X) {
+            const auto Dpr = Image.devicePixelRatio();
+            return Image.pixelColor(qFloor((X + .5) * Dpr), qFloor((Middle + .5) * Dpr));
+        };
+        const auto Original = Viewport->grab().toImage();
+
+        for (const int Width : {2, 3, 4}) {
+            Style.bar_ = Width;
+            Backend->applySettings(Settings);
+            QCOMPARE(Backend->leftMarginWidth(), TextLeft + Padding + Width);
+            QCOMPARE(Backend->pointFromPosition(Start).x(), TextStart.x() + Width);
+            const auto Image = Viewport->grab().toImage();
+            for (int X = TextLeft - HistoryWidth; X < TextLeft; ++X)
+                QCOMPARE(At(Image, X), At(Original, X));
+            for (int X = TextLeft; X < TextLeft + Width; ++X)
+                QCOMPARE(At(Image, X), Bar);
+        }
+
+        Backend->SetPreviewFocus(false);
+        QCOMPARE(Backend->pointFromPosition(Start).x(), TextStart.x() + Style.bar_);
+        QVERIFY(At(Viewport->grab().toImage(), TextLeft) != Bar);
+        Style.enabled_ = false;
+        Backend->applySettings(Settings);
+        QCOMPARE(Backend->leftMarginWidth(), TextLeft + Padding);
+    }
+
     void currentLineMarksRulesAndNumberCell() {
         QTemporaryDir Temp;qApp->setProperty("documentViewsConfigDir",Temp.path());
         const auto Restore=qScopeGuard([]{qApp->setProperty("documentViewsConfigDir",QVariant());});
