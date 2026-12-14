@@ -10,7 +10,10 @@
 #include <QSet>
 #include <QPair>
 
-/// 텍스트 뷰어 상단에 표시되는 찾기/바꾸기 위젯 (전체 너비 밴드)
+class QBoxLayout;
+class QVariantAnimation;
+
+/// 편집 영역 위에 띄우는 검색·치환 창
 class FindReplaceWidget : public QWidget
 {
     Q_OBJECT
@@ -33,7 +36,9 @@ public:
 
     void setSearchInSelectionEnabled(bool enabled);
     void setSearchInSelectionChecked(bool checked);
-    void setMatchCount(int count);
+    void setMatchCount(int count, int ordinal = 0);
+    void Place(const QRect& Viewport, const QRect& Match);
+    void SetResultActions(bool Current, bool Any, bool Writable);
     void setExcludedCount(int count);
     void focusSearchField();
     void setSelectionRange(int startPos, int endPos);
@@ -48,12 +53,13 @@ signals:
     void replaceAllRequested();
     void excludeRequested();
     void closed();
+    void geometryChanged();
+    void restoreRequested();
     void optionsChanged();
 
 protected:
     bool eventFilter(QObject* obj, QEvent* event) override;
     void paintEvent(QPaintEvent* event) override;
-    void changeEvent(QEvent* event) override;
 
 private:
     QAction* regexAction_ = nullptr;
@@ -63,7 +69,6 @@ private:
     // ── 상단 행: 검색 ──
     QToolButton*  m_toggleBtn = nullptr;       // > 접기/펼치기
     QLineEdit*    m_searchEdit = nullptr;      // EditControl1
-    QAction*      m_clearAction = nullptr;     // X clear
     QAction*      m_caseAction = nullptr;      // T1 대소문자 구분
     QAction*      m_wordAction = nullptr;      // T2 단어 일치
     QLabel*       m_countLabel = nullptr;      // 결과 X 개
@@ -82,7 +87,11 @@ private:
     QPushButton*  m_excludeBtn = nullptr;      // Btn7 제외
 
     // ── 필터/메뉴 ──
-    QMenu*        m_filterMenu = nullptr;
+    QBoxLayout* searchRow_ = nullptr;
+    QBoxLayout* replaceLayout_ = nullptr;
+    QVariantAnimation* animation_ = nullptr;
+    QAction* restoreAction_ = nullptr;
+    bool compact_ = false;
     QAction*      m_searchInSelectionAction = nullptr;
     QMenu*        m_optionsMenu = nullptr;
     QAction*      m_autoScrollAction = nullptr;

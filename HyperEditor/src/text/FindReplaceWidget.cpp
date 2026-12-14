@@ -1,4 +1,6 @@
-﻿#include "text/FindReplaceWidget.h"
+﻿#include "stdafx.h"
+#include "text/FindReplaceWidget.h"
+#include <QVariantAnimation>
 
 #include <QHBoxLayout>
 #include <QVBoxLayout>
@@ -10,35 +12,36 @@
 
 namespace {
 
-QIcon iconFromText(const QString& text, const QPalette& palette, int size = 16)
+// Draw the checked state explicitly. Some styles paint line-edit actions with the
+// same icon in both states, and a colour change alone is easy to miss.
+class SearchOption final : public QToolButton
 {
-    QPixmap pix(size, size);
-    pix.fill(Qt::transparent);
-    QPainter p(&pix);
-    p.setRenderHint(QPainter::Antialiasing);
-    QFont font = QApplication::font();
-    font.setPixelSize(size - 4);
-    font.setBold(true);
-    p.setFont(font);
-    p.setPen(palette.color(QPalette::Text));
-    p.drawText(pix.rect(), Qt::AlignCenter, text);
-    p.end();
-
-    // checked state: draw with highlight color
-    QPixmap pixChecked(size, size);
-    pixChecked.fill(Qt::transparent);
-    QPainter pc(&pixChecked);
-    pc.setRenderHint(QPainter::Antialiasing);
-    pc.setFont(font);
-    pc.setPen(palette.color(QPalette::Highlight));
-    pc.drawText(pixChecked.rect(), Qt::AlignCenter, text);
-    pc.end();
-
-    QIcon icon;
-    icon.addPixmap(pix, QIcon::Normal, QIcon::Off);
-    icon.addPixmap(pixChecked, QIcon::Normal, QIcon::On);
-    return icon;
-}
+public:
+    using QToolButton::QToolButton;
+    QSize sizeHint() const override
+    {
+        return QSize(fontMetrics().horizontalAdvance(text()) + 24, fontMetrics().height() + 10);
+    }
+protected:
+    void paintEvent(QPaintEvent*) override
+    {
+        QPainter P(this);
+        P.setRenderHint(QPainter::Antialiasing);
+        const auto Palette = palette();
+        const auto Accent = Palette.highlight().color();
+        const auto Ink = isChecked() ? Palette.highlightedText().color() : Palette.text().color();
+        P.setPen(hasFocus() ? QPen(Accent, 2) : QPen(Qt::NoPen));
+        if (isChecked()) P.setBrush(Accent);
+        else if (underMouse()) P.setBrush(Palette.alternateBase());
+        P.drawRoundedRect(rect().adjusted(1,1,-1,-1), 4, 4);
+        P.setPen(Ink);
+        P.drawText(rect().adjusted(isChecked() ? 11 : 0,0,0,0), Qt::AlignCenter, text());
+        if (isChecked()) {
+            P.setPen(QPen(Ink, 1.8));
+            P.drawPolyline(QPolygon({QPoint(5,height()/2), QPoint(8,height()/2+3), QPoint(13,height()/2-3)}));
+        }
+    }
+};
 
 } // namespace
 
@@ -63,12 +66,16 @@ FindReplaceWidget::FindReplaceWidget(QWidget* parent)
 void FindReplaceWidget::setupUi()
 {
     auto* mainLayout = new QVBoxLayout(this);
-    mainLayout->setContentsMargins(4, 2, 4, 2);
-    mainLayout->setSpacing(2);
-
-    // ── 상단 행: 검색 ──────────────────────────────────────
+    mainLayout->setContentsMargins(8, 7, 8, 7);
+    mainLayout->setSpacing(5);
+    mainLayout->setSizeConstraint(QLayout::SetNoConstraint);
+    searchRow_ = new QBoxLayout(QBoxLayout::LeftToRight);
     auto* topRow = new QHBoxLayout;
+    auto* Tools = new QHBoxLayout;
+    searchRow_->addLayout(topRow, 1);
+    searchRow_->addLayout(Tools);
     topRow->setSpacing(2);
+    Tools->setSpacing(2);
 
     // > 토글 버튼 (치환 행 접기/펼치기)
     m_toggleBtn = new QToolButton(this);
@@ -83,58 +90,43 @@ void FindReplaceWidget::setupUi()
 
     // 검색 입력 필드
     m_searchEdit = new QLineEdit(this);
-    m_searchEdit->setMaximumWidth(280);
+    m_searchEdit->setObjectName("find.query");
+    m_searchEdit->setAccessibleName(tr("찾을 내용"));
     m_searchEdit->setPlaceholderText(tr("검색"));
-    m_searchEdit->setClearButtonEnabled(false);
-
-    // 내부 액션: T1 대소문자 구분 (Leading 위치)
-    regexAction_=new QAction(tr("정규식"),this);regexAction_->setCheckable(true);regexAction_->setText(".*");regexAction_->setToolTip(tr("정규식"));m_searchEdit->addAction(regexAction_,QLineEdit::TrailingPosition);connect(regexAction_,&QAction::toggled,this,[this]{emit optionsChanged();});
-    m_caseAction = new QAction(this);
-    m_caseAction->setCheckable(true);
-    m_caseAction->setToolTip(tr("대/소문자 구분"));
-    m_caseAction->setIcon(iconFromText(QStringLiteral("Aa"), palette()));
-    m_searchEdit->addAction(m_caseAction, QLineEdit::TrailingPosition);
-    connect(m_caseAction, &QAction::toggled, this, [this] {
-        updatePlaceholderText();
-        emit optionsChanged();
-    });
-
-    // 내부 액션: T2 단어 일치
-    m_wordAction = new QAction(this);
-    m_wordAction->setCheckable(true);
-    m_wordAction->setToolTip(tr("단어 일치"));
-    m_wordAction->setIcon(iconFromText(QStringLiteral("W"), palette()));
-    m_searchEdit->addAction(m_wordAction, QLineEdit::TrailingPosition);
-    connect(m_wordAction, &QAction::toggled, this, [this] {
-        updatePlaceholderText();
-        emit optionsChanged();
-    });
-
-    // 내부 액션: X (Clear) — 텍스트 입력 시에만 표시
-    m_clearAction = m_searchEdit->addAction(
-        style()->standardIcon(QStyle::SP_LineEditClearButton),
-        QLineEdit::TrailingPosition);
-    m_clearAction->setToolTip(tr("지우기"));
-    m_clearAction->setVisible(false);
-    connect(m_clearAction, &QAction::triggered, m_searchEdit, &QLineEdit::clear);
+    m_searchEdit->setClearButtonEnabled(true);
+    topRow->addWidget(m_searchEdit, 1);
+    const auto Option = [this, topRow](const QString& Text, const QString& Label) {
+        auto* Action = new QAction(Text, this);
+        Action->setCheckable(true);
+        Action->setToolTip(Label);
+        auto* Button = new SearchOption(this);
+        Button->setDefaultAction(Action);
+        Button->setAccessibleName(Label);
+        Button->setObjectName("find." + Text);
+        Button->setFocusPolicy(Qt::StrongFocus);
+        topRow->addWidget(Button);
+        connect(Action, &QAction::toggled, this, [this] {
+            updatePlaceholderText();
+            emit optionsChanged();
+        });
+        return Action;
+    };
+    m_wordAction = Option("W", tr("단어 일치"));
+    m_caseAction = Option("Aa", tr("대소문자 구분"));
+    regexAction_ = Option(".*", tr("정규식"));
 
     connect(m_searchEdit, &QLineEdit::textChanged, this, [this](const QString& text) {
-        m_clearAction->setVisible(!text.isEmpty());
         emit findTextChanged(text);
     });
 
-    topRow->addWidget(m_searchEdit);
-
-    // 결과 개수 라벨
     m_countLabel = new QLabel(this);
-    m_countLabel->setMinimumWidth(60);
+    m_countLabel->setObjectName("find.count");
     m_countLabel->setAlignment(Qt::AlignCenter);
-    topRow->addWidget(m_countLabel);
-
+    m_countLabel->setMinimumWidth(48);
+    Tools->addWidget(m_countLabel, 1);
     m_excludedCountLabel = new QLabel(this);
-    m_excludedCountLabel->setMinimumWidth(60);
-    m_excludedCountLabel->setAlignment(Qt::AlignCenter);
-    topRow->addWidget(m_excludedCountLabel);
+    m_excludedCountLabel->hide();
+    Tools->addWidget(m_excludedCountLabel);
 
     // Btn1: 이전 항목
     m_prevBtn = new QToolButton(this);
@@ -142,7 +134,7 @@ void FindReplaceWidget::setupUi()
     m_prevBtn->setToolTip(tr("이전 찾기"));
     m_prevBtn->setAutoRaise(true);
     connect(m_prevBtn, &QToolButton::clicked, this, &FindReplaceWidget::findPrev);
-    topRow->addWidget(m_prevBtn);
+    Tools->addWidget(m_prevBtn);
 
     // Btn2: 다음 항목
     m_nextBtn = new QToolButton(this);
@@ -150,23 +142,18 @@ void FindReplaceWidget::setupUi()
     m_nextBtn->setToolTip(tr("다음 찾기"));
     m_nextBtn->setAutoRaise(true);
     connect(m_nextBtn, &QToolButton::clicked, this, &FindReplaceWidget::findNext);
-    topRow->addWidget(m_nextBtn);
+    Tools->addWidget(m_nextBtn);
 
-    // Btn3: 필터 버튼 (메뉴)
-    m_filterBtn = new QToolButton(this);
-    m_filterBtn->setText(tr("⫶"));
-    m_filterBtn->setToolTip(tr("필터"));
-    m_filterBtn->setAutoRaise(true);
-    m_filterBtn->setPopupMode(QToolButton::InstantPopup);
-    m_filterMenu = new QMenu(this);
-    m_searchInSelectionAction = m_filterMenu->addAction(tr("선택 영역에서 검색"));
+    m_searchInSelectionAction = new QAction(tr("선택 영역"), this);
     m_searchInSelectionAction->setCheckable(true);
-    m_searchInSelectionAction->setEnabled(false); // 선택 없으면 비활성
-    connect(m_searchInSelectionAction, &QAction::toggled, this, [this] {
-        emit optionsChanged();
-    });
-    m_filterBtn->setMenu(m_filterMenu);
-    topRow->addWidget(m_filterBtn);
+    m_searchInSelectionAction->setEnabled(false);
+    m_searchInSelectionAction->setToolTip(tr("선택 영역에서 검색"));
+    m_filterBtn = new SearchOption(this);
+    m_filterBtn->setObjectName("find.scope");
+    m_filterBtn->setDefaultAction(m_searchInSelectionAction);
+    m_filterBtn->setAccessibleName(tr("선택 영역에서 검색"));
+    connect(m_searchInSelectionAction, &QAction::toggled, this, [this] { emit optionsChanged(); });
+    Tools->addWidget(m_filterBtn);
 
     // Btn4: 메뉴 버튼
     m_menuBtn = new QToolButton(this);
@@ -175,14 +162,21 @@ void FindReplaceWidget::setupUi()
     m_menuBtn->setAutoRaise(true);
     m_menuBtn->setPopupMode(QToolButton::InstantPopup);
     m_optionsMenu = new QMenu(this);
+    auto* Scope = m_optionsMenu->addAction(tr("선택 영역에서 검색"));
+    Scope->setCheckable(true);
+    Scope->setEnabled(false);
+    connect(Scope, &QAction::triggered, m_searchInSelectionAction, &QAction::setChecked);
+    connect(m_searchInSelectionAction, &QAction::changed, Scope, [this, Scope] {
+        Scope->setEnabled(m_searchInSelectionAction->isEnabled());
+        Scope->setChecked(isSearchInSelection());
+    });
+    restoreAction_ = m_optionsMenu->addAction(tr("제외한 결과 복원"), this, &FindReplaceWidget::restoreRequested);
+    restoreAction_->setEnabled(false);
     m_autoScrollAction = m_optionsMenu->addAction(tr("입력 결과로 스크롤"));
     m_autoScrollAction->setCheckable(true);
     m_autoScrollAction->setChecked(true);
-    connect(m_autoScrollAction, &QAction::toggled, this, [this] {
-        emit optionsChanged();
-    });
     m_menuBtn->setMenu(m_optionsMenu);
-    topRow->addWidget(m_menuBtn);
+    Tools->addWidget(m_menuBtn);
 
     // X 닫기 버튼
     m_closeBtn = new QToolButton(this);
@@ -193,23 +187,21 @@ void FindReplaceWidget::setupUi()
         hide();
         emit closed();
     });
-    topRow->addWidget(m_closeBtn);
+    Tools->addWidget(m_closeBtn);
 
-    mainLayout->addLayout(topRow);
+    mainLayout->addLayout(searchRow_);
 
     // ── 하단 행: 치환 ──────────────────────────────────────
     m_replaceRow = new QWidget(this);
-    auto* bottomRow = new QHBoxLayout(m_replaceRow);
-    bottomRow->setContentsMargins(0, 0, 0, 0);
-    bottomRow->setSpacing(2);
-
-    // 토글 버튼과 같은 너비의 스페이서
-    bottomRow->addSpacing(22);
-
+    replaceLayout_ = new QBoxLayout(QBoxLayout::LeftToRight, m_replaceRow);
+    replaceLayout_->setContentsMargins(22,0,0,0);
     m_replaceEdit = new QLineEdit(m_replaceRow);
-    m_replaceEdit->setMaximumWidth(280);
+    m_replaceEdit->setObjectName("find.replacement");
     m_replaceEdit->setPlaceholderText(tr("바꿀 내용"));
-    bottomRow->addWidget(m_replaceEdit);
+    m_replaceEdit->setAccessibleName(tr("바꿀 내용"));
+    replaceLayout_->addWidget(m_replaceEdit, 1);
+    auto* bottomRow = new QHBoxLayout;
+    replaceLayout_->addLayout(bottomRow);
 
     // Btn5: 바꾸기
     m_replaceBtn = new QPushButton(tr("바꾸기(&R)"), m_replaceRow);
@@ -231,10 +223,18 @@ void FindReplaceWidget::setupUi()
 
     mainLayout->addWidget(m_replaceRow);
 
-    // 불투명 배경 + 하단 구분선
-    setAutoFillBackground(true);
-    setAttribute(Qt::WA_OpaquePaintEvent, true);
-    setAttribute(Qt::WA_NoSystemBackground, false);
+    setTabOrder(m_searchEdit, m_replaceEdit);
+    for (auto* Button : {m_replaceBtn, m_replaceAllBtn, m_excludeBtn}) {
+        Button->setAutoDefault(false);
+        Button->setToolTip(Button->toolTip() + " (" + Button->shortcut().toString(QKeySequence::NativeText) + ")");
+    }
+    animation_ = new QVariantAnimation(this);
+    animation_->setDuration(155);
+    animation_->setEasingCurve(QEasingCurve::OutCubic);
+    connect(animation_, &QVariantAnimation::valueChanged, this, [this](const QVariant& Value) {
+        setMask(QRegion(0, 0, width(), qMax(1, Value.toInt())));
+    });
+    connect(animation_, &QVariantAnimation::finished, this, [this] { clearMask(); });
 }
 
 // ═══════════════════════════════════════════════════════════
@@ -250,16 +250,42 @@ void FindReplaceWidget::setReplaceMode(bool replace)
     m_toggleBtn->setArrowType(replace ? Qt::DownArrow : Qt::RightArrow);
     m_toggleBtn->blockSignals(false);
 
-    if (QLayout* lay = layout())
-        lay->invalidate();
-    m_replaceRow->updateGeometry();
-    updateGeometry();
-    adjustSize();
-    if (QWidget* p = parentWidget()) {
-        if (QLayout* parentLayout = p->layout())
-            parentLayout->invalidate();
-        p->updateGeometry();
+    layout()->invalidate();
+    emit geometryChanged();
+}
+
+void FindReplaceWidget::Place(const QRect& Viewport, const QRect& Match)
+{
+    if (Viewport.isEmpty()) return;
+    const int Width = qBound(1, Viewport.width() - 12, qMax(660, fontMetrics().horizontalAdvance("M") * 56));
+    const bool Compact = Width < 560 || Width < fontMetrics().horizontalAdvance("M") * 43;
+    if (Compact != compact_) {
+        compact_ = Compact;
+        searchRow_->setDirection(Compact ? QBoxLayout::TopToBottom : QBoxLayout::LeftToRight);
+        replaceLayout_->setDirection(Compact ? QBoxLayout::TopToBottom : QBoxLayout::LeftToRight);
+        replaceLayout_->setContentsMargins(Compact ? 0 : 22,0,0,0);
     }
+    layout()->activate();
+    const int Height = qMax(1, layout()->sizeHint().height());
+    const int Before = isHidden() ? 0 : height();
+    QRect Target(Viewport.right()-Width-5, Viewport.top()+6, Width, Height);
+    if (Target.intersects(Match) && Viewport.height() > 2*Height + 12)
+        Target.moveBottom(Viewport.bottom()-6);
+    setGeometry(Target);
+    raise();
+    if (Before < Height && QApplication::isEffectEnabled(Qt::UI_AnimateCombo)) {
+        animation_->stop();
+        animation_->setStartValue(qMax(1, Before));
+        animation_->setEndValue(Height);
+        animation_->start();
+    }
+}
+
+void FindReplaceWidget::SetResultActions(bool Current, bool Any, bool Writable)
+{
+    m_replaceBtn->setEnabled(Current && Writable);
+    m_replaceAllBtn->setEnabled(Any && Writable);
+    m_excludeBtn->setEnabled(Current);
 }
 
 bool FindReplaceWidget::isReplaceMode() const
@@ -313,13 +339,13 @@ void FindReplaceWidget::setSearchInSelectionChecked(bool checked)
     }
 }
 
-void FindReplaceWidget::setMatchCount(int count)
+void FindReplaceWidget::setMatchCount(int count, int ordinal)
 {
     if (m_countLabel) {
         if (count < 0 || (m_searchEdit && m_searchEdit->text().isEmpty()))
             m_countLabel->setText(QString());
         else
-            m_countLabel->setText(tr("결과 %1 개").arg(count));
+            m_countLabel->setText(ordinal > 0 ? tr("%1 / %2").arg(ordinal).arg(count) : tr("%1개").arg(count));
     }
 }
 
@@ -328,6 +354,8 @@ void FindReplaceWidget::setExcludedCount(int count)
     if (!m_excludedCountLabel)
         return;
 
+    restoreAction_->setEnabled(count > 0);
+    m_excludedCountLabel->setVisible(count > 0);
     if (count <= 0 || (m_searchEdit && m_searchEdit->text().isEmpty()))
         m_excludedCountLabel->setText(QString());
     else
@@ -378,37 +406,34 @@ void FindReplaceWidget::paintEvent(QPaintEvent* event)
     Q_UNUSED(event);
     QPainter painter(this);
     painter.fillRect(rect(), palette().color(QPalette::Window));
-    // 하단 구분선
     painter.setPen(palette().color(QPalette::Mid));
-    painter.drawLine(0, height() - 1, width(), height() - 1);
-}
-
-// ═══════════════════════════════════════════════════════════
-// 이벤트 필터 (ESC, F3, Shift+F3)
-// ═══════════════════════════════════════════════════════════
-
-void FindReplaceWidget::changeEvent(QEvent* event)
-{
-    QWidget::changeEvent(event);
-    if (event->type() == QEvent::PaletteChange || event->type() == QEvent::StyleChange) {
-        // These pixmap icons retain their creation colors until regenerated.
-        if (m_caseAction) m_caseAction->setIcon(iconFromText(QStringLiteral("Aa"), palette()));
-        if (m_wordAction) m_wordAction->setIcon(iconFromText(QStringLiteral("W"), palette()));
-        if (m_clearAction) m_clearAction->setIcon(style()->standardIcon(QStyle::SP_LineEditClearButton));
-        if (m_closeBtn) m_closeBtn->setIcon(style()->standardIcon(QStyle::SP_TitleBarCloseButton));
-    }
+    painter.drawRect(rect().adjusted(0,0,-1,-1));
 }
 
 bool FindReplaceWidget::eventFilter(QObject* obj, QEvent* event)
 {
     if (event->type() == QEvent::KeyPress) {
         auto* keyEvent = static_cast<QKeyEvent*>(event);
+        if (m_replaceMode && obj == m_searchEdit && keyEvent->key() == Qt::Key_Tab && !keyEvent->modifiers()) {
+            m_replaceEdit->setFocus(Qt::TabFocusReason);
+            m_replaceEdit->selectAll();
+            return true;
+        }
+        if (m_replaceMode && obj == m_replaceEdit && (keyEvent->key() == Qt::Key_Backtab ||
+            (keyEvent->key() == Qt::Key_Tab && keyEvent->modifiers() == Qt::ShiftModifier))) {
+            focusSearchField();
+            return true;
+        }
         if (keyEvent->key() == Qt::Key_Escape) {
             hide();
             emit closed();
             return true;
         }
         if (keyEvent->key() == Qt::Key_Return || keyEvent->key() == Qt::Key_Enter) {
+            if (obj == m_replaceEdit) {
+                m_replaceBtn->click();
+                return true;
+            }
             if (obj == m_searchEdit) {
                 if (keyEvent->modifiers() & Qt::ShiftModifier)
                     emit findPrev();
@@ -420,12 +445,6 @@ bool FindReplaceWidget::eventFilter(QObject* obj, QEvent* event)
     }
     return QWidget::eventFilter(obj, event);
 }
-
-
-
-
-
-
 
 
 void FindReplaceWidget::SetSearchText(const QString& Text) { m_searchEdit->setText(Text); }

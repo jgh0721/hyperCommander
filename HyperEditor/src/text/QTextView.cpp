@@ -20,6 +20,7 @@
 #include "text/TextEditorBackendFactory.h"
 #include "text/TextLexerRegistry.h"
 #include "text/TextMinimap.h"
+#include "text/TextMinimapSource.h"
 #include "text/TextMinimapSettings.h"
 #include "text/TextShadowBackupStore.h"
 #include "utils/EncodingDetector.h"
@@ -54,6 +55,8 @@
 #include <utility>
 
 namespace {
+
+using MatchStyle = hc::document::SearchHighlightStyle;
 
 struct TextOpenResult {
     bool success = false;
@@ -239,8 +242,7 @@ void QTextView::closeFile()
     m_openRequestId.fetch_add(1);
     endLoading();
     const bool shuttingDown = isShuttingDown();
-    clearCurrentMatchHighlight();
-    clearExcludedRanges();
+    if (m_findWidget && !m_findWidget->isHidden()) hideFindBar();
     const bool keepHotExitBackup = shouldUseHotExitForCurrentFile() && isModified();
     if (keepHotExitBackup)
         writeHotExitBackupNow(true);
@@ -427,6 +429,7 @@ void QTextView::setReadOnly(bool on)
         return;
 
     m_editor->setReadOnly(on);
+    if (IsFindBarVisible()) updateResultActions();
     emit statusChanged();
 }
 bool QTextView::isReadOnly() const   { return m_editor && m_editor->isReadOnly(); }
@@ -1142,7 +1145,8 @@ bool QTextView::ensureEditorBackend()
             if (!m_findWidget || !m_findWidget->isVisible())
                 return;
             pendingFirstMatch_ = false;
-            m_findWidget->setMatchCount(Count);
+            Q_UNUSED(Count);
+            refreshMatches();
             updateExcludedCount();
         });
     }
@@ -1185,6 +1189,12 @@ void QTextView::ReloadPreferences()
     }
     if (m_minimap)
         m_minimap->ReloadSettings();
+    if (IsFindBarVisible()) {
+        highlightStyle_ = MatchStyle::FromJson(Settings.value("textView").toJsonObject()["searchHighlight"].toObject());
+        updateSearchIndicatorColors();
+        updateSearchScope();
+        refreshMatches();
+    }
     emit statusChanged();
 }
 
@@ -1375,13 +1385,39 @@ void QTextView::setupFindWidget()
     m_findWidget = new FindReplaceWidget(this);
     m_findWidget->setVisible(false);
 
-    if (auto* vbox = qobject_cast<QVBoxLayout*>(layout())) {
-        // 눈금자(인덱스 0) 다음에 삽입
-        vbox->insertWidget(1, m_findWidget);
-    } else if (layout()) {
-        layout()->addWidget(m_findWidget);
+    if (m_editor && m_editor->scrollArea()) {
+        auto* Area = m_editor->scrollArea();
+        Area->installEventFilter(this);
+        Area->viewport()->installEventFilter(this);
+        connect(m_editor, &ITextEditorBackend::viewportScrolled, this, [this] {
+            if (!IsFindBarVisible()) return;
+            positionFindBar();
+            queueMatchRefresh();
+        });
+        connect(m_editor, &ITextEditorBackend::textEdited, this, [this](qint64 Pos, qint64 Removed, qint64 Inserted) {
+            // Scintilla reports deletion and insertion separately, in UTF-8 bytes.
+            const auto Adjust = [&](int Edge, bool RightEdge = false) {
+                if (Edge < Pos || (Edge == Pos && !RightEdge)) return Edge;
+                return int(qMax(Pos, Edge - Removed) + Inserted);
+            };
+            if (findOrigin_) {
+                auto& Origin = *findOrigin_;
+                for (auto* Edge : {&Origin.anchor_, &Origin.caret_})
+                    Edge->position_ = Adjust(Edge->position_, Edge->rightEdge_);
+                Origin.selections_.clear();
+            }
+            if (replacing_ || !IsFindBarVisible()) return;
+            if (m_findWidget->isSearchInSelection()) {
+                m_findWidget->setSelectionRange(Adjust(m_findWidget->selectionRangeStart()),
+                                                Adjust(m_findWidget->selectionRangeEnd()));
+            } else m_findWidget->setSearchInSelectionEnabled(false);
+            resetSearch();
+            m_searchDebounceTimer->start();
+        });
     }
-
+    connect(m_findWidget, &FindReplaceWidget::geometryChanged, this, [this] {
+        if (IsFindBarVisible()) positionFindBar();
+    });
     connectFindWidgetSignals();
 }
 
@@ -1394,9 +1430,8 @@ void QTextView::connectFindWidgetSignals()
     connect(m_searchDebounceTimer, &QTimer::timeout, this, &QTextView::performSearch);
 
     connect(m_findWidget, &FindReplaceWidget::findTextChanged, this, [this](const QString&) {
-        clearExcludedRanges();
-        if (m_minimap) m_minimap->ClearSearch();
-        m_findWidget->setMatchCount(-1);
+        resetSearch();
+        firstNavigation_ = false;
         m_searchDebounceTimer->start();
     });
     connect(m_findWidget, &FindReplaceWidget::findNext, this, &QTextView::performFindNext);
@@ -1406,44 +1441,106 @@ void QTextView::connectFindWidgetSignals()
     connect(m_findWidget, &FindReplaceWidget::excludeRequested, this, &QTextView::performExclude);
     connect(m_findWidget, &FindReplaceWidget::closed, this, &QTextView::hideFindBar);
     connect(m_findWidget, &FindReplaceWidget::optionsChanged, this, [this] {
+        // A pending user edit still owns its debounced search. Changing just an
+        // option must not move the caret or scroll a freshly opened document.
+        const bool Typed = m_searchDebounceTimer->isActive() && !firstNavigation_;
+        resetSearch();
+        if (Typed) { firstNavigation_ = false; performSearch(); }
+        else { updateSearchScope(); updateMatchCount(); }
+    });
+    connect(m_findWidget, &FindReplaceWidget::restoreRequested, this, [this] {
         clearExcludedRanges();
-        performSearch();
+        refreshMatches();
     });
 }
 
-void QTextView::showFindBar(bool replaceMode)
+bool QTextView::eventFilter(QObject* Object, QEvent* Event)
 {
-    if (!m_findWidget)
-        return;
-
-    QString Seed;
-    if (m_editor && (!m_findWidget->isVisible() || m_editor->widget()->hasFocus())) {
-        Seed = m_editor->selectedText();
-        if (Seed.isEmpty() || Seed.contains('\n') || Seed.contains('\r')) Seed = m_editor->WordAtCaret();
-    }
-    // 포커스 이동 전에 선택 범위 저장
-    m_isSearching = true; // 설정 중 선택 변경 무시
-    if (m_editor) {
-        const int selStart = m_editor->selectionStartPos();
-        const int selEnd = m_editor->selectionEndPos();
-        if (selStart != selEnd) {
-            m_findWidget->setSelectionRange(selStart, selEnd);
-            m_findWidget->setSearchInSelectionEnabled(true);
-            // 시그널 차단하여 optionsChanged → performSearch 연쇄 방지
-            const bool blocked = m_findWidget->blockSignals(true);
-            m_findWidget->setSearchInSelectionChecked(true);
-            m_findWidget->blockSignals(blocked);
-        } else {
-            m_findWidget->setSearchInSelectionEnabled(false);
+    if (m_findWidget && IsFindBarVisible() && m_editor && m_editor->scrollArea()) {
+        if (Event->type() == QEvent::Resize || Event->type() == QEvent::Move) {
+            positionFindBar();
+            queueMatchRefresh();
+        }
+        if (Event->type() == QEvent::MouseButtonPress || Event->type() == QEvent::KeyPress) {
+            if (auto* Direct = dynamic_cast<ScintillaQtDirectBackend*>(m_editor.data()); Direct && hiddenSelection_) {
+                Direct->Send(SCI_HIDESELECTION, 0);
+                hiddenSelection_ = false;
+            }
+        }
+        if (Event->type() == QEvent::MouseButtonRelease || Event->type() == QEvent::KeyRelease) {
+            const int Start = m_editor->selectionStartPos(), End = m_editor->selectionEndPos();
+            if (Start < End && (Start != m_currentMatchStart || End != Start + m_currentMatchLength)) {
+                m_findWidget->setSelectionRange(Start, End);
+                m_findWidget->setSearchInSelectionEnabled(true);
+                if (m_findWidget->isSearchInSelection()) {
+                    resetSearch();
+                    updateSearchScope();
+                    updateMatchCount();
+                }
+            }
         }
     }
+    return QBaseView::eventFilter(Object, Event);
+}
 
+void QTextView::positionFindBar()
+{
+    if (!m_editor || !m_editor->scrollArea()) return;
+    auto* Viewport = m_editor->scrollArea()->viewport();
+    const auto Origin = Viewport->mapTo(this, QPoint());
+    QRect Match;
+    auto* Direct = dynamic_cast<ScintillaQtDirectBackend*>(m_editor.data());
+    if (Direct && hasCurrentMatch()) {
+        const QPoint Start = Direct->pointFromPosition(m_currentMatchStart);
+        const QPoint End = Direct->pointFromPosition(m_currentMatchStart + m_currentMatchLength);
+        const int Right = Start.y() == End.y() ? End.x() : Viewport->width();
+        Match = QRect(Origin + Start, QSize(qMax(1,Right-Start.x()), Direct->textHeight(Direct->lineFromPosition(m_currentMatchStart))));
+    }
+    m_findWidget->Place(QRect(Origin, Viewport->size()), Match);
+}
+
+void QTextView::showFindBar(bool replaceMode, bool SelectionOnly)
+{
+    if (!m_findWidget || !m_editor) return;
+    // Switching between find and replace must preserve the original caret and selection direction.
+    if (auto* Direct = dynamic_cast<ScintillaQtDirectBackend*>(m_editor.data()); Direct && m_findWidget->isHidden()) {
+        const int Anchor = int(Direct->Send(SCI_GETANCHOR));
+        const int Caret = int(Direct->Send(SCI_GETCURRENTPOS));
+        findOrigin_ = FindOrigin{Direct->firstVisibleLine(), int(Direct->Send(SCI_GETXOFFSET)),
+            {Anchor, Anchor > Caret}, {Caret, Caret > Anchor}, {}};
+        // Retain additional carets, virtual space and rectangular selections until the text changes.
+        if (Direct->Send(SCI_GETSELECTIONS) > 1 || Direct->Send(SCI_GETSELECTIONMODE) != SC_SEL_STREAM ||
+            Direct->Send(SCI_GETSELECTIONNCARETVIRTUALSPACE) || Direct->Send(SCI_GETSELECTIONNANCHORVIRTUALSPACE)) {
+            auto& Selections = findOrigin_->selections_;
+            Selections.resize(Direct->Send(SCI_GETSELECTIONSERIALIZED));
+            Direct->Send(SCI_GETSELECTIONSERIALIZED, 0, reinterpret_cast<qintptr>(Selections.data()));
+        }
+    }
+    const bool Capture = !IsFindBarVisible() || m_editor->widget()->hasFocus() || SelectionOnly;
+    if (Capture) {
+        resetSearch();
+        const QSignalBlocker Block(m_findWidget);
+        const int Start = m_editor->selectionStartPos(), End = m_editor->selectionEndPos();
+        const auto* Direct = dynamic_cast<ScintillaQtDirectBackend*>(m_editor.data());
+        const bool Multi = Start < End && Direct && Direct->lineFromPosition(Start) != Direct->lineFromPosition(End);
+        m_findWidget->setSelectionRange(Start, End);
+        m_findWidget->setSearchInSelectionEnabled(Start < End);
+        m_findWidget->setSearchInSelectionChecked(Multi || SelectionOnly);
+        if (!Multi && !SelectionOnly) {
+            const auto Seed = Start < End ? m_editor->selectedText() : m_editor->WordAtCaret();
+            if (!Seed.isEmpty()) m_findWidget->SetSearchText(Seed);
+        }
+        highlightStyle_ = MatchStyle::FromJson(AppSettings().value("textView").toJsonObject()["searchHighlight"].toObject());
+    }
     m_findWidget->setReplaceMode(replaceMode);
-    if (!Seed.isEmpty()) m_findWidget->SetSearchText(Seed);
-    m_findWidget->setVisible(true);
+    positionFindBar();
+    m_findWidget->show();
     m_findWidget->focusSearchField();
-    m_isSearching = false;
-    updateMatchCount();
+    if (Capture) {
+        updateSearchIndicatorColors();
+        updateSearchScope();
+        updateMatchCount();
+    }
 }
 
 bool QTextView::IsFindBarVisible() const
@@ -1456,17 +1553,25 @@ void QTextView::hideFindBar()
     if (!m_findWidget)
         return;
 
+    const auto Origin = std::exchange(findOrigin_, std::nullopt);
     m_findWidget->setVisible(false);
-    if (m_searchDebounceTimer)
-        m_searchDebounceTimer->stop();
-    clearCurrentMatchHighlight();
-    clearExcludedRanges();
-    if (m_minimap)
-        m_minimap->ClearSearch();
+    resetSearch();
+    const QSignalBlocker Block(m_findWidget);
+    m_findWidget->setSearchInSelectionEnabled(false);
 
     // 에디터로 포커스 반환
     if (m_editor && m_editor->widget())
         m_editor->widget()->setFocus();
+
+    // Setting the caret can scroll it into view, so restore the viewport last.
+    if (auto* Direct = dynamic_cast<ScintillaQtDirectBackend*>(m_editor.data()); Direct && Origin) {
+        Direct->setSelectionByPos(Origin->anchor_.position_, Origin->caret_.position_);
+        if (!Origin->selections_.isEmpty())
+            Direct->Send(SCI_SETSELECTIONSERIALIZED, 0, reinterpret_cast<qintptr>(Origin->selections_.constData()));
+        Direct->Send(SCI_CHOOSECARETX);
+        Direct->Send(SCI_SETFIRSTVISIBLELINE, Origin->firstRow_);
+        Direct->Send(SCI_SETXOFFSET, Origin->xOffset_);
+    }
 }
 
 void QTextView::performSearch()
@@ -1474,6 +1579,11 @@ void QTextView::performSearch()
     if (!m_editor || !m_findWidget)
         return;
     m_searchDebounceTimer->stop();
+    if (firstNavigation_) {
+        updateSearchScope();
+        updateMatchCount();
+        return;
+    }
 
     const QString text = m_findWidget->searchText();
     if (text.isEmpty()) {
@@ -1483,10 +1593,11 @@ void QTextView::performSearch()
         return;
     }
 
-    m_isSearching = true;
     clearCurrentMatchHighlight();
+    updateSearchScope();
     m_searchResumePos = -1;
 
+    firstNavigation_ = true;
     // 자동 스크롤 옵션이 켜져 있으면 첫 번째 매치로 이동
     const auto RangeLength = m_findWidget->isSearchInSelection()
         ? m_findWidget->selectionRangeEnd() - m_findWidget->selectionRangeStart() : m_editor->documentLength();
@@ -1508,85 +1619,49 @@ void QTextView::performSearch()
 
     updateMatchCount();
 
-    // updateUi 시그널이 이벤트 루프에서 처리될 수 있으므로 지연 해제
-    QTimer::singleShot(0, this, [this] { m_isSearching = false; });
 }
 
-void QTextView::performFindNext()
+void QTextView::performFindNext() { navigateMatch(true); }
+void QTextView::performFindPrev() { navigateMatch(false); }
+
+void QTextView::navigateMatch(bool Forward)
 {
+    if (!m_findWidget || !m_editor || m_findWidget->searchText().isEmpty()) return;
     pendingFirstMatch_ = false;
-    if (!m_findWidget || !m_editor || m_findWidget->searchText().isEmpty())
-        return;
-
-    m_isSearching = true;
-
-    if (m_findWidget->isSearchInSelection()) {
-        findInSelectionRange(true, true);
-    } else {
-        findInRange(0, m_editor->documentLength(), true, true);
+    if (m_searchDebounceTimer->isActive()) {
+        m_searchDebounceTimer->stop();
+        updateSearchScope();
+        updateMatchCount();
     }
-    QTimer::singleShot(0, this, [this] { m_isSearching = false; });
-}
-
-void QTextView::performFindPrev()
-{
-    pendingFirstMatch_ = false;
-    if (!m_findWidget || !m_editor || m_findWidget->searchText().isEmpty())
-        return;
-
-    m_isSearching = true;
-
-    if (m_findWidget->isSearchInSelection()) {
-        findInSelectionRange(false, true);
-    } else {
-        findInRange(0, m_editor->documentLength(), false, true);
-    }
-    QTimer::singleShot(0, this, [this] { m_isSearching = false; });
+    const bool Boundary = firstNavigation_ || (!hasCurrentMatch() && m_searchResumePos < 0);
+    if (m_findWidget->isSearchInSelection())
+        findInSelectionRange(Forward, true, Boundary);
+    else
+        findInRange(0, m_editor->documentLength(), Forward, true, Boundary);
 }
 
 void QTextView::performReplace()
 {
-    if (!m_findWidget || !m_editor)
+    if (!m_editor || m_editor->isReadOnly() || !hasCurrentMatch()) return;
+    const int Start = m_currentMatchStart;
+    const int End = Start + m_currentMatchLength;
+    m_editor->setSearchTargetRange(Start, End);
+    if (m_editor->searchInTarget(m_findWidget->searchText(), currentSearchFlags()) != Start || m_editor->targetEnd() != End)
         return;
-
-    if (m_findWidget->isSearchInSelection()) {
-        if (!hasCurrentMatch()) {
-            if (!findInSelectionRange(true, true, true))
-                return;
-        }
-
-        const QString searchText = m_findWidget->searchText();
-        if (searchText.isEmpty())
-            return;
-
-        const int flags = (m_findWidget->isCaseSensitive() ? 0x04 : 0)
-                        | (m_findWidget->isWholeWord() ? 0x02 : 0);
-        const int matchStart = m_currentMatchStart;
-        const int matchLength = m_currentMatchLength;
-        const int delta = m_findWidget->replaceText().size() - searchText.size();
-
-        m_editor->setSearchTargetRange(matchStart, matchStart + matchLength);
-        if (m_editor->searchInTarget(searchText, flags) >= 0)
-            m_editor->replaceInTarget(m_findWidget->replaceText());
-
-        const int selectionStart = m_findWidget->selectionRangeStart();
-        const int selectionEnd = m_findWidget->selectionRangeEnd();
-        if (matchStart < selectionEnd)
-            m_findWidget->setSelectionRange(selectionStart, selectionEnd + delta);
-
-        clearCurrentMatchHighlight();
-        updateMatchCount();
-        performSearch();
-        return;
-    }
-
-    replaceText(m_findWidget->searchText(),
-                m_findWidget->replaceText(),
-                false,
-                m_findWidget->isCaseSensitive(),
-                m_findWidget->isWholeWord(),
-                true);
+    const int Before = m_editor->documentLength();
+    const QScopedValueRollback Guard(replacing_, true);
+    clearCurrentMatchHighlight();
+    m_editor->replaceInTarget(m_findWidget->replaceText());
+    const int Delta = m_editor->documentLength() - Before;
+    if (m_findWidget->isSearchInSelection())
+        m_findWidget->setSelectionRange(m_findWidget->selectionRangeStart(), m_findWidget->selectionRangeEnd() + Delta);
+    else m_findWidget->setSearchInSelectionEnabled(false);
+    for (auto& Range : m_excludedRanges)
+        if (Range.first >= End) Range.first += Delta;
+    m_searchResumePos = End + Delta;
+    updateSearchScope();
     updateMatchCount();
+    performFindNext();
 }
 
 void QTextView::performReplaceAll()
@@ -1594,23 +1669,19 @@ void QTextView::performReplaceAll()
     if (!m_findWidget || !m_editor)
         return;
 
+    if (m_editor->isReadOnly()) return;
     const QString searchStr = m_findWidget->searchText();
     const QString replaceStr = m_findWidget->replaceText();
     if (searchStr.isEmpty())
         return;
 
-    const bool caseSensitive = m_findWidget->isCaseSensitive();
-    const bool wholeWord = m_findWidget->isWholeWord();
 
     // 선택 영역에서 검색 모드
     const bool inSelection = m_findWidget->isSearchInSelection();
     const int rangeStart = inSelection ? m_findWidget->selectionRangeStart() : 0;
     const int rangeEnd = inSelection ? m_findWidget->selectionRangeEnd() : m_editor->documentLength();
 
-    int flags = 0;
-    if (caseSensitive) flags |= 0x04; // SCFIND_MATCHCASE
-    if (wholeWord)     flags |= 0x02; // SCFIND_WHOLEWORD
-    if(m_findWidget->isRegex())flags|=SCFIND_REGEXP|SCFIND_CXX11REGEX;
+    const int flags = currentSearchFlags();
 
     // 제외된 범위를 건너뛰며 역순으로 치환 (오프셋 유지 위해)
     // 먼저 모든 매치 위치를 수집
@@ -1624,77 +1695,43 @@ void QTextView::performReplaceAll()
         int matchLen = matchEnd - found;
         if (matchLen <= 0) { pos = found + 1; continue; }
 
-        // 제외 목록에 있는지 확인
-        bool excluded = false;
-        for (const auto& excl : m_excludedRanges) {
-            if (found == excl.first && matchLen == excl.second) {
-                excluded = true;
-                break;
-            }
-        }
-        if (!excluded) {
-            matches.append({found, matchLen});
-        }
+        if (!isExcludedRange(found, matchLen)) matches.append({found, matchLen});
         pos = matchEnd;
     }
 
-    // 역순으로 치환
-    for (int i = matches.size() - 1; i >= 0; --i) {
-        m_editor->setSearchTargetRange(matches[i].first, matches[i].first + matches[i].second);
-        m_editor->searchInTarget(searchStr, flags);
-        m_editor->replaceInTarget(replaceStr);
+    if (matches.isEmpty()) return;
+    const QScopedValueRollback Guard(replacing_, true);
+    const int Before = m_editor->documentLength();
+    auto* Direct = dynamic_cast<ScintillaQtDirectBackend*>(m_editor.data());
+    if (Direct) Direct->Send(SCI_BEGINUNDOACTION);
+    for (auto I = matches.crbegin(); I != matches.crend(); ++I) {
+        const int End = I->first + I->second;
+        m_editor->setSearchTargetRange(I->first, End);
+        if (m_editor->searchInTarget(searchStr, flags) == I->first && m_editor->targetEnd() == End)
+            m_editor->replaceInTarget(replaceStr);
     }
-
-    clearCurrentMatchHighlight();
-    clearExcludedRanges();
+    if (Direct) Direct->Send(SCI_ENDUNDOACTION);
+    if (inSelection)
+        m_findWidget->setSelectionRange(rangeStart, rangeEnd + (m_editor->documentLength() - Before));
+    else m_findWidget->setSearchInSelectionEnabled(false);
+    resetSearch();
+    updateSearchScope();
     updateMatchCount();
 }
 
 void QTextView::performExclude()
 {
-    if (!m_editor || !m_findWidget)
-        return;
-
-    const bool searchInSelection = m_findWidget->isSearchInSelection();
-
-    int matchStart = -1;
-    int len = 0;
-    if (hasCurrentMatch()) {
-        matchStart = m_currentMatchStart;
-        len = m_currentMatchLength;
-    } else {
-        const int selStart = m_editor->selectionStartPos();
-        const int selEnd = m_editor->selectionEndPos();
-        if (selStart == selEnd)
-            return;
-        matchStart = selStart;
-        len = selEnd - selStart;
-    }
-
-    if (len <= 0)
-        return;
-
-    if (isExcludedRange(matchStart, len)) {
-        m_searchResumePos = qMin(m_editor->documentLength(), matchStart + len);
-        if (!searchInSelection)
-            m_editor->setSelectionByPos(m_searchResumePos, m_searchResumePos);
-        clearCurrentMatchHighlight();
-        return;
-    }
-
-    m_excludedRanges.append({matchStart, len});
-
-    // Indicator로 시각 마킹 (더 진한 배경 + 박스 + 취소선)
-    updateSearchIndicatorColors();
-    m_editor->applyIndicator(kExcludeBackgroundIndicatorId, matchStart, len);
-    m_editor->applyIndicator(kExcludeBorderIndicatorId, matchStart, len);
-    m_editor->applyIndicator(kExcludeStrikeIndicatorId, matchStart, len);
-    m_searchResumePos = qMin(m_editor->documentLength(), matchStart + len);
-    if (!searchInSelection)
-        m_editor->setSelectionByPos(m_searchResumePos, m_searchResumePos);
+    if (!m_editor || !hasCurrentMatch()) return;
+    const int Start = m_currentMatchStart, Length = m_currentMatchLength;
+    m_excludedRanges.append({Start, Length});
+    for (int Id : {kExcludeBackgroundIndicatorId, kExcludeBorderIndicatorId, kExcludeStrikeIndicatorId})
+        m_editor->applyIndicator(Id, Start, Length);
+    m_searchResumePos = Start + Length;
     clearCurrentMatchHighlight();
     updateExcludedCount();
-    updateMatchCount();
+    performFindNext();
+    if (!hasCurrentMatch()) updateSearchScope();
+    refreshMatches();
 }
 
 void QTextView::clearExcludedRanges()
@@ -1726,37 +1763,163 @@ void QTextView::updateSearchIndicatorColors()
     const auto& Colors = fm::style::ThemeManager::instance().colors();
     const auto Alpha = [](QColor Color, int Value) { Color.setAlpha(Value); return Color; };
     // Recolor existing ranges on theme changes without repeating the search.
-    m_editor->setIndicatorStyle(kCurrentMatchIndicatorId, 7, Alpha(Colors[fm::style::Token::Warn], 110));
+    if (auto* Direct = dynamic_cast<ScintillaQtDirectBackend*>(m_editor.data())) {
+        highlightStyle_.Apply(*Direct);
+        m_editor->setIndicatorStyle(kScopeIndicator, INDIC_FULLBOX, Alpha(palette().highlight().color(), 46));
+        Direct->Send(SCI_INDICSETOUTLINEALPHA, kScopeIndicator, 0);
+    }
     m_editor->setIndicatorStyle(kExcludeBackgroundIndicatorId, 8, Alpha(Colors[fm::style::Token::DangerBg], 150));
     m_editor->setIndicatorStyle(kExcludeBorderIndicatorId, 7, Alpha(Colors[fm::style::Token::DangerLine], 170));
     m_editor->setIndicatorStyle(kExcludeStrikeIndicatorId, 5, Colors[fm::style::Token::Fg3]);
 }
 
+void QTextView::resetSearch()
+{
+    pendingFirstMatch_ = false;
+    firstNavigation_ = true;
+    m_searchDebounceTimer->stop();
+    clearCurrentMatchHighlight();
+    clearMatchIndicators();
+    clearExcludedRanges();
+    if (m_minimap) m_minimap->ClearSearch();
+    if (m_editor) {
+        m_editor->clearAllIndicator(kScopeIndicator);
+        if (auto* Direct = dynamic_cast<ScintillaQtDirectBackend*>(m_editor.data()); Direct && hiddenSelection_)
+            Direct->Send(SCI_HIDESELECTION, 0);
+    }
+    hiddenSelection_ = false;
+    m_findWidget->setMatchCount(-1);
+    updateResultActions();
+}
+
+void QTextView::updateSearchScope()
+{
+    m_editor->clearAllIndicator(kScopeIndicator);
+    const bool Scoped = m_findWidget->isSearchInSelection();
+    if (Scoped) {
+        const int Start = m_findWidget->selectionRangeStart();
+        m_editor->applyIndicator(kScopeIndicator, Start, m_findWidget->selectionRangeEnd() - Start);
+    }
+    // Scintilla draws the normal selection over indicators. Keep the actual
+    // selection for copy, but show the scope and current hit independently.
+    if (auto* Direct = dynamic_cast<ScintillaQtDirectBackend*>(m_editor.data())) {
+        const bool Hide = Scoped || hasCurrentMatch();
+        if (Hide != hiddenSelection_) Direct->Send(SCI_HIDESELECTION, Hide);
+        hiddenSelection_ = Hide;
+        Direct->SetSearchLine(hasCurrentMatch() && highlightStyle_.number_
+            ? Direct->lineFromPosition(m_currentMatchStart) : -1, highlightStyle_.activeColor_);
+    }
+}
+
+void QTextView::clearMatchIndicators()
+{
+    if (!m_editor) return;
+    for (int Id : {MatchStyle::Other, MatchStyle::OtherText})
+        m_editor->clearAllIndicator(Id);
+}
+
+void QTextView::queueMatchRefresh()
+{
+    if (highlightsQueued_) return;
+    highlightsQueued_ = true;
+    QTimer::singleShot(0, this, [this] {
+        highlightsQueued_ = false;
+        if (IsFindBarVisible()) refreshMatches();
+    });
+}
+
+void QTextView::updateResultActions()
+{
+    const auto* Search = m_minimap ? &m_minimap->Search() : nullptr;
+    int Count = -1, Ordinal = 0;
+    if (Search && Search->Active() && Search->Complete()) {
+        Count = qMax(0, Search->Count() - int(m_excludedRanges.size()));
+        if (hasCurrentMatch()) {
+            const auto& Hits = Search->Hits();
+            const auto It = std::lower_bound(Hits.begin(), Hits.end(), m_currentMatchStart,
+                [](const auto& Hit, int Start) { return Hit.start_ < Start; });
+            if (It != Hits.end() && It->start_ == m_currentMatchStart) {
+                Ordinal = int(It - Hits.begin()) + 1;
+                for (const auto& Range : m_excludedRanges)
+                    if (Range.first < m_currentMatchStart) --Ordinal;
+            }
+        }
+        m_findWidget->setMatchCount(Count, Ordinal);
+    }
+    m_findWidget->SetResultActions(hasCurrentMatch(), Count > 0 || hasCurrentMatch(), m_editor && !m_editor->isReadOnly());
+}
+
+void QTextView::refreshMatches()
+{
+    if (!m_editor || !m_minimap || !m_minimap->SearchIsCurrent()) return;
+    const auto& Search = m_minimap->Search();
+    if (!Search.Complete()) return;
+    updateResultActions();
+    clearMatchIndicators();
+    if (!Search.Count() || highlightStyle_.other_ == MatchStyle::Hidden) return;
+    const auto& Source = m_minimap->Source();
+    const auto& Key = Search.CurrentKey();
+    const int First = Source.FirstVisibleRow();
+    const int Last = qMin(Source.DisplayRows()-1, First + Source.RowsOnScreen() + 1);
+    const auto Start = qMax(Key.start_, Source.LineStart(Source.LineOfRow(First)));
+    const auto End = qMin(Key.end_ < 0 ? Source.Length() : Key.end_, Source.LineEnd(Source.LineOfRow(Last)));
+    const auto Paint = [this](int At, int Length) {
+        if (At == m_currentMatchStart || isExcludedRange(At, Length)) return;
+        m_editor->applyIndicator(MatchStyle::Other, At, Length);
+        if (highlightStyle_.other_ == MatchStyle::Fill || highlightStyle_.other_ == MatchStyle::Both)
+            m_editor->applyIndicator(MatchStyle::OtherText, At, Length);
+    };
+    const auto& Hits = Search.Hits();
+    // The minimap stores a bounded prefix. Reuse it, then find only the visible
+    // suffix in dense documents without touching the editor's search target.
+    auto It = std::lower_bound(Hits.begin(), Hits.end(), Start,
+        [](const auto& Hit, qint64 Pos) { return Hit.start_ < Pos; });
+    for (; It != Hits.end() && It->start_ < End; ++It)
+        Paint(int(It->start_), int(It->end_ - It->start_));
+    if (Search.Truncated() && !Hits.isEmpty()) {
+        qint64 Next = qMax(Start, Hits.last().end_);
+        for (int N = 0; Next < End && N < 8192; ++N) {
+            qint64 After = -1;
+            const auto At = Source.Find(Key.text_, Key.flags_, Next, End, After);
+            if (At < 0) break;
+            if (After > At) Paint(int(At), int(After - At));
+            Next = After > At ? After : Source.PositionAfter(At);
+        }
+    }
+}
+
 void QTextView::clearCurrentMatchHighlight()
 {
-    if (!m_editor)
-        return;
-
-    if (m_currentMatchStart >= 0 && m_currentMatchLength > 0)
-        m_editor->clearIndicator(kCurrentMatchIndicatorId, m_currentMatchStart, m_currentMatchLength);
-
+    if (!m_editor) return;
+    if (hasCurrentMatch()) {
+        for (int Id : {MatchStyle::Active, MatchStyle::ActiveText})
+            m_editor->clearAllIndicator(Id);
+        if (auto* Direct = dynamic_cast<ScintillaQtDirectBackend*>(m_editor.data()))
+            Direct->SetSearchLine(-1);
+    }
     m_currentMatchStart = -1;
     m_currentMatchLength = 0;
 }
 
 void QTextView::setCurrentMatchHighlight(int startPos, int length, bool scrollToMatch)
 {
-    if (!m_editor || length <= 0)
-        return;
-
+    if (!m_editor || length <= 0) return;
     clearCurrentMatchHighlight();
-    updateSearchIndicatorColors();
-    m_editor->applyIndicator(kCurrentMatchIndicatorId, startPos, length);
+    firstNavigation_ = false;
     m_currentMatchStart = startPos;
     m_currentMatchLength = length;
-
+    if (IsFindBarVisible()) {
+        for (int Id : {MatchStyle::Other, MatchStyle::OtherText})
+            m_editor->clearIndicator(Id, startPos, length);
+        for (int Id : {MatchStyle::Active, MatchStyle::ActiveText})
+            m_editor->applyIndicator(Id, startPos, length);
+        updateSearchScope();
+        queueMatchRefresh();
+        updateResultActions();
+    }
     if (scrollToMatch)
         m_editor->scrollRangeToView(startPos, startPos + length);
+    if (IsFindBarVisible()) positionFindBar();
 }
 
 int QTextView::currentSearchFlags() const

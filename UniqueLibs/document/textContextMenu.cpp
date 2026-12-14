@@ -72,7 +72,7 @@ namespace hc::document
         Menu.addAction( Options.selectAllText_.isEmpty() ? QCoreApplication::translate("hc::document::TextContextMenu", "전체 선택" ) : Options.selectAllText_, ShortcutOf( Bindings, "edit.selectAll" ), &Menu, [ Backend ] { Backend->Send( SCI_SELECTALL ); } );
         Menu.addSeparator();
         if ( Options.findInSelection_ )
-            Menu.addAction( QCoreApplication::translate("hc::document::TextContextMenu", "선택 영역에서 찾기…" ), &Menu, [ Text ] { Text->showFindBar( false ); } )->setEnabled( Selection );
+            Menu.addAction( QCoreApplication::translate("hc::document::TextContextMenu", "선택 영역에서 찾기…" ), &Menu, [ Text ] { Text->showFindBar( false, true ); } )->setEnabled( Selection );
         Menu.addAction( QCoreApplication::translate("hc::document::TextContextMenu", "찾기…" ), ShortcutOf( Bindings, "text.find" ), &Menu, [ Text ] { Text->showFindBar( false ); } );
         Menu.addAction( QCoreApplication::translate("hc::document::TextContextMenu", "바꾸기…" ), ShortcutOf( Bindings, "text.replace" ), &Menu, [ Text ] { Text->showFindBar( true ); } )->setEnabled( Writable );
         Menu.addAction( QCoreApplication::translate("hc::document::TextContextMenu", "줄로 이동…" ), ShortcutOf( Bindings, "text.goToLine" ), &Menu, [ Text ] { if ( auto* Go = Text->findChild< QAction* >( "text.goToLine" ) ) Go->trigger(); } );

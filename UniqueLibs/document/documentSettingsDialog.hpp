@@ -16,6 +16,7 @@ namespace hc::epub::poc {class ReadingSettings;}
 namespace hc::document::recovery { struct Policy; }
 namespace hc::document {
 class CurrentLineSettingsPage;
+class SearchHighlightPage;
 class DocumentSettingsDialog final : public QDialog {
     Q_OBJECT
 public:
@@ -51,6 +52,7 @@ private:
     QComboBox* colorLanguage_ = nullptr;
     QTableWidget* colorTable_ = nullptr;
     CurrentLineSettingsPage* currentLinePage_ = nullptr;
+    SearchHighlightPage* searchPage_ = nullptr;
     ScintillaQtDirectBackend* colorPreview_ = nullptr;
     hc::epub::poc::ReadingSettings* epubSettings_=nullptr;
     // 세션 · 복구: usage of <config>/recovery under the retention values currently chosen (not yet applied).

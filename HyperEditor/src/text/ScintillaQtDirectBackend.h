@@ -144,6 +144,7 @@ public:
 
     // ── Language services (reStructuredText) ──
     // Lines are 0-based and positions are UTF-8 byte offsets. Columns are UTF-16 code units, as in LSP and QString.
+    void SetSearchLine(int Line, QColor Color = {});
 	int positionFromLine(int line) const;
 	int lineEndPosition(int line) const;
 	int lineFromPosition(int position) const;
@@ -209,6 +210,9 @@ private:
 
     CurrentLineBand currentLineBand() const;
     void refreshCurrentLine(bool Repaint);
+    int searchLine_ = -1;
+    QColor searchLineColor_;
+    void paintSearchLine();
     void paintCurrentLine(const QPaintEvent* Event);
 
     mutable int characterCount_ = -1;

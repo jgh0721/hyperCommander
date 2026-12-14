@@ -1037,7 +1037,7 @@ private slots:
         const auto Path = UnifiedConfig::FileName(Temp.path());
         Write(Path, QJsonDocument(QJsonObject{{"schemaVersion", 2}}).toJson()); const auto Before = Read(Path);
         DocumentSettingsDialog Dialog(Path, {});
-        auto* Tabs = Dialog.findChild<QTabWidget*>("textViewerTabs"); QVERIFY(Tabs); QCOMPARE(Tabs->count(), 4);
+        auto* Tabs = Dialog.findChild<QTabWidget*>("textViewerTabs"); QVERIFY(Tabs); QCOMPARE(Tabs->count(), 5);
         QCOMPARE(Tabs->tabText(0), QString::fromUtf8("공통")); QCOMPARE(Tabs->tabText(1), QString::fromUtf8("색상"));
         Dialog.findChild<QListWidget*>("settingsCategories")->setCurrentRow(2); Tabs->setCurrentIndex(1);
         auto* Mode = Dialog.findChild<QComboBox*>("textColorTheme"); auto* Language = Dialog.findChild<QComboBox*>("textColorLanguage");
@@ -1291,6 +1291,64 @@ private slots:
         // Actual caret/selection changes still notify position-sync and selection consumers.
         QTest::keyClick(Input,Qt::Key_Right,Qt::ShiftModifier);QTRY_VERIFY(Cursor.count()>0);QTRY_VERIFY(Selection.count()>0);
     }
+    void searchHighlightSettings()
+    {
+        QTemporaryDir Temp;
+        const auto Previous = qApp->property("documentViewsConfigDir");
+        qApp->setProperty("documentViewsConfigDir", Temp.path());
+        const auto Restore = qScopeGuard([&] { qApp->setProperty("documentViewsConfigDir", Previous); });
+        const auto Path = UnifiedConfig::FileName(Temp.path());
+        Write(Path, R"({"schemaVersion":2})");
+        DocumentSettingsDialog Dialog(Path, {});
+        Dialog.ShowPage("text");
+        auto* Tabs = Dialog.findChild<QTabWidget*>("textViewerTabs");
+        QVERIFY(Tabs);
+        QCOMPARE(Tabs->tabText(4),QStringLiteral("검색 강조"));
+        Tabs->setCurrentIndex(4);
+        Dialog.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&Dialog));
+        auto* Active = Dialog.findChild<QComboBox*>("searchHighlight/active");
+        auto* Other = Dialog.findChild<QComboBox*>("searchHighlight/other");
+        auto* Width = Dialog.findChild<QSlider*>("searchHighlight/width");
+        auto* Marks = Dialog.findChild<QCheckBox*>("searchHighlight/minimap");
+        auto* Number = Dialog.findChild<QCheckBox*>("searchHighlight/number");
+        QVERIFY(Active && Other && Width && Marks && Number);
+        QVERIFY(Dialog.findChild<QWidget*>("searchHighlight/preview"));
+        const auto Capture = qEnvironmentVariable("HC_DOCUMENT_UI_CAPTURE");
+        if (!Capture.isEmpty()) QVERIFY(Dialog.grab().save(Capture + "/find-settings.png"));
+        QCOMPARE(Active->currentIndex(),0);
+        QCOMPARE(Other->currentIndex(),2);
+        QCOMPARE(Width->value(),2);
+        QVERIFY(Marks->isChecked() && Number->isChecked());
+        Active->setCurrentIndex(3);
+        Other->setCurrentIndex(4);
+        Width->setValue(3);
+        Number->setChecked(false);
+        Marks->setChecked(false);
+        QVERIFY(!Dialog.findChild<QCheckBox*>("documentViews/textView/minimap/layers/search")->isChecked());
+        QVERIFY(Dialog.Apply());
+        const auto Text = QJsonDocument::fromJson(Read(Path)).object()["documentViews"].toObject()["textView"].toObject();
+        const auto Style = Text["searchHighlight"].toObject();
+        QCOMPARE(Style["active"].toInt(),3);
+        QCOMPARE(Style["other"].toInt(),4);
+        QCOMPARE(Style["width"].toInt(),3);
+        QVERIFY(!Style["number"].toBool(true));
+        DocumentSettingsDialog Again(Path,{});
+        QCOMPARE(Again.findChild<QSlider*>("searchHighlight/width")->value(),3);
+        QVERIFY(!Again.findChild<QCheckBox*>("searchHighlight/minimap")->isChecked());
+        QTextView View;
+        View.LoadContent("word word","word.txt","UTF-8");
+        View.show();
+        View.showFindBar();
+        auto* Search = View.findChild<FindReplaceWidget*>();
+        Search->SetSearchText("word");
+        Search->findNext();
+        auto* Backend = static_cast<ScintillaQtDirectBackend*>(View.Backend());
+        QCOMPARE(Backend->Send(SCI_INDICGETSTYLE,21), INDIC_PLAIN);
+        QCOMPARE(Backend->Send(SCI_INDICGETSTROKEWIDTH,21),300);
+        QCOMPARE(Backend->Send(SCI_INDICGETSTYLE,15),INDIC_HIDDEN);
+    }
+
     void currentLineSettingsAndMigration()
     {
         QTemporaryDir Temp;
@@ -1617,17 +1675,12 @@ private slots:
                     QCOMPARE(Ruler->palette().color(QPalette::Window), ExpectedPalette.color(QPalette::Window));
                     auto* Search = Text->findChild<FindReplaceWidget*>(); QVERIFY(Search);
                     QCOMPARE(Search->palette().color(QPalette::Text), ExpectedPalette.color(QPalette::Text));
-                    int TextIcons = 0;
-                    for (auto* Action : Search->findChildren<QAction*>()) {
-                        if (!Action->isCheckable() || Action->icon().isNull()) continue;
-                        const auto Image = Action->icon().pixmap(QSize(16, 16), QIcon::Normal, QIcon::Off).toImage();
-                        QColor Ink(Qt::transparent);
-                        for (int Y = 0; Y < Image.height(); ++Y) for (int X = 0; X < Image.width(); ++X)
-                            if (Image.pixelColor(X, Y).alpha() > Ink.alpha()) Ink = Image.pixelColor(X, Y);
-                        QVERIFY(Ink.alpha() > 0); QCOMPARE(Ink.rgb(), ExpectedPalette.color(QPalette::Text).rgb());
-                        ++TextIcons;
+                    for (const auto* Id : {"find.W","find.Aa"}) {
+                        auto* Button = Search->findChild<QToolButton*>(Id);
+                        QVERIFY(Button && Button->isCheckable());
+                        QCOMPARE(Button->palette().color(QPalette::Text), ExpectedPalette.color(QPalette::Text));
                     }
-                    QCOMPARE(TextIcons, 2);
+                    QCOMPARE(Backend->Send(SCI_INDICGETFORE, 21), SciColor(QColor("#ffcf62")));
                     QCOMPARE(Backend->Send(SCI_STYLEGETBACK, STYLE_DEFAULT), SciColor(Colors.color("text.background")));
                     QCOMPARE(Backend->Send(SCI_STYLEGETBACK, STYLE_LINENUMBER), SciColor(Colors.color("text.marginBackground")));
                     QCOMPARE(Backend->Send(SCI_STYLEGETFORE, STYLE_LINENUMBER), SciColor(Colors.color("text.marginForeground")));
@@ -1636,7 +1689,7 @@ private slots:
                     QCOMPARE(Backend->Send(SCI_GETCARETFORE), SciColor(Colors.color("text.caret")));
                     QCOMPARE(Backend->Send(SCI_GETADDITIONALCARETFORE), SciColor(Colors.color("text.caret")));
                     for (const auto& Indicator : {qMakePair(20, fm::style::Token::DangerBg),
-                            qMakePair(21, fm::style::Token::Warn), qMakePair(22, fm::style::Token::Fg3),
+                            qMakePair(22, fm::style::Token::Fg3),
                             qMakePair(23, fm::style::Token::DangerLine)}) {
                         QCOMPARE(Backend->Send(SCI_INDICGETFORE, Indicator.first), SciColor(Theme.colors()[Indicator.second]));
                         QVERIFY(Backend->Send(SCI_INDICGETUNDER, Indicator.first));

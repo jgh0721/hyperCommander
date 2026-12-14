@@ -4,6 +4,7 @@
 #include "text/ScintillaDocument.h"
 #include "text/ScintillaEditorSettings.h"
 #include "text/TextFileSession.h"
+#include "text/searchHighlightStyle.hpp"
 
 #include <QPointer>
 #include <QVector>
@@ -117,7 +118,7 @@ public:
                     bool forward = true);
 
     // ── 찾기/바꾸기 바 ──
-    void showFindBar(bool replaceMode = false);
+    void showFindBar(bool replaceMode = false, bool SelectionOnly = false);
     void hideFindBar();
     bool IsFindBarVisible() const;
 
@@ -235,12 +236,39 @@ private:
 
     // ── 제외 기능 ──
     static constexpr int kExcludeBackgroundIndicatorId = 20;
-    static constexpr int kCurrentMatchIndicatorId = 21;
+    static constexpr int kScopeIndicator = 14;
     static constexpr int kExcludeStrikeIndicatorId = 22;
     static constexpr int kExcludeBorderIndicatorId = 23;
     QVector<QPair<int,int>> m_excludedRanges; // (startPos, length)
+    struct FindOrigin
+    {
+        int firstRow_;
+        int xOffset_;
+        struct Endpoint
+        {
+            int position_;
+            bool rightEdge_;
+        };
+        Endpoint anchor_;
+        Endpoint caret_;
+        QByteArray selections_;
+    };
+    std::optional<FindOrigin> findOrigin_;
     bool pendingFirstMatch_ = false;
-    bool m_isSearching = false; // 검색 중 selectionChanged 무시 플래그
+    hc::document::SearchHighlightStyle highlightStyle_;
+    bool replacing_ = false;
+    bool firstNavigation_ = true;
+    bool hiddenSelection_ = false;
+    bool highlightsQueued_ = false;
+    bool eventFilter(QObject* Object, QEvent* Event) override;
+    void positionFindBar();
+    void refreshMatches();
+    void queueMatchRefresh();
+    void updateSearchScope();
+    void updateResultActions();
+    void navigateMatch(bool Forward);
+    void resetSearch();
+    void clearMatchIndicators();
     class QTimer* m_searchDebounceTimer = nullptr;
     int m_currentMatchStart = -1;
     int m_currentMatchLength = 0;

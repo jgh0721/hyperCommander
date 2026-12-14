@@ -342,6 +342,207 @@ private slots:
         E.Send(SCI_RELEASEDOCUMENT, 0, B);
     }
 
+    void searchOverlayKeepsPosition()
+    {
+        auto E = open(QStringLiteral("한글 예시\n").repeated(300));
+        E.view_->activateWindow();
+        E.backend_->widget()->setFocus();
+        const int Middle = E.backend_->positionFromLine(180);
+        E.Send(SCI_SETSEL, Middle, Middle+3);
+        E.Send(SCI_SETFIRSTVISIBLELINE, 170);
+        QTest::qWait(80);
+        const auto First = E.FirstRow();
+        const auto Geometry = E.Viewport()->geometry();
+        QVERIFY(First > 0);
+        E.view_->showFindBar(false);
+        auto* Find = E.view_->findChild<FindReplaceWidget*>();
+        QVERIFY(Find && Find->isVisible());
+        auto* Query = Find->findChild<QLineEdit*>("find.query");
+        auto* Replacement = Find->findChild<QLineEdit*>("find.replacement");
+        QVERIFY(Query && Replacement);
+        QCOMPARE(Query->text(), QStringLiteral("한"));
+        QVERIFY(!Find->isSearchInSelection());
+        QTRY_COMPARE(E.minimap_->Search().Count(), 300);
+        QTest::qWait(220);
+        QCOMPARE(E.FirstRow(), First);
+        QCOMPARE(E.backend_->selectionStartPos(), Middle);
+        QCOMPARE(E.Viewport()->geometry(), Geometry);
+        E.view_->showFindBar(true);
+        QTest::qWait(200);
+        QCOMPARE(E.FirstRow(), First);
+        QCOMPARE(E.Viewport()->geometry(), Geometry);
+        QVERIFY(Find->geometry().intersects(E.backend_->widget()->geometry()));
+        QVERIFY(Find->rect().contains(Replacement->mapTo(Find,Replacement->rect().center())));
+        QTest::keyClick(Query,Qt::Key_Tab);
+        QTRY_VERIFY(Replacement->hasFocus());
+        QTest::keyClick(Replacement,Qt::Key_Tab,Qt::ShiftModifier);
+        QTRY_VERIFY(Query->hasFocus());
+        QTest::keyClick(Query,Qt::Key_Return);
+        QCOMPARE(E.backend_->selectionStartPos(), 0);
+        QTRY_COMPARE(E.FirstRow(), 0);
+        QTRY_VERIFY(E.Send(SCI_INDICATORVALUEAT, 21, 0));
+        QTRY_VERIFY(E.Send(SCI_INDICATORVALUEAT, 15, E.backend_->positionFromLine(1)));
+        QCOMPARE(E.Send(SCI_INDICGETSTROKEWIDTH,15), 200);
+        QCOMPARE(E.Send(SCI_INDICGETALPHA,15), 0);
+        QCOMPARE(E.Send(SCI_INDICGETALPHA,21), 255);
+        const auto Capture = qEnvironmentVariable("HC_DOCUMENT_UI_CAPTURE");
+        if (!Capture.isEmpty()) {
+            QTest::qWait(180);
+            QVERIFY(E.view_->grab().save(Capture + "/find-overlay.png"));
+        }
+        for (const auto* Key : {"find.W","find.Aa","find..*"}) {
+            auto* Toggle = Find->findChild<QToolButton*>(Key);
+            QVERIFY(Toggle && !Toggle->isChecked());
+            Toggle->click();
+            QVERIFY(Toggle->isChecked());
+            Toggle->click();
+        }
+        E.view_->resize(440,420);
+        QTest::qWait(200);
+        QVERIFY(Find->width() <= E.Viewport()->width());
+        for (auto* Button : Find->findChildren<QPushButton*>())
+            QVERIFY(Find->rect().contains(Button->mapTo(Find,Button->rect().center())));
+        Find->SetSearchText("예시");
+        QTest::keyClick(Query,Qt::Key_Return);
+        QTest::keyClick(Query,Qt::Key_Return);
+        QTest::qWait(200);
+        QCOMPARE(E.CaretLine(),1);
+        QAction* Auto = nullptr;
+        for (auto* Action : Find->findChildren<QAction*>())
+            if (Action->text() == tr("입력 결과로 스크롤")) Auto = Action;
+        QVERIFY(Auto && Auto->isChecked());
+        Auto->setChecked(false);
+        E.Send(SCI_SETFIRSTVISIBLELINE,100);
+        Find->SetSearchText(QStringLiteral("한"));
+        QTest::qWait(220);
+        QCOMPARE(E.FirstRow(),100);
+        QTest::keyClick(Query,Qt::Key_Return);
+        QCOMPARE(E.backend_->selectionStartPos(),0);
+        E.view_->hideFindBar();
+        QVERIFY(!E.Send(SCI_GETSELECTIONHIDDEN));
+        QVERIFY(!E.Send(SCI_INDICATORVALUEAT, 21, E.backend_->selectionStartPos()));
+    }
+
+    void searchCloseRestoresScroll()
+    {
+        auto E = open(QStringLiteral("한글 예시\n").repeated(300));
+        E.view_->activateWindow();
+        E.view_->setWordWrap(false);
+        E.Send(SCI_SETSCROLLWIDTH, 3000);
+        const int Start = E.backend_->positionFromLine(79);
+        E.Send(SCI_SETSEL, Start + 3, Start); // Backward selection of 한.
+        E.Send(SCI_SETFIRSTVISIBLELINE, 79);
+        E.Send(SCI_SETXOFFSET, 120);
+        QTest::qWait(100);
+        QCOMPARE(E.FirstRow(), 79);
+        QCOMPARE(E.Send(SCI_GETXOFFSET), 120);
+
+        E.view_->showFindBar(false);
+        auto* Find = E.view_->findChild<FindReplaceWidget*>();
+        QVERIFY(Find);
+        auto* Query = Find->findChild<QLineEdit*>("find.query");
+        QVERIFY(Query);
+        QTest::keyClick(Query, Qt::Key_Return);
+        QTRY_COMPARE(E.FirstRow(), 0);
+        E.view_->showFindBar(true);
+        QTest::keyClick(Query, Qt::Key_Escape);
+        QTRY_VERIFY(!E.view_->IsFindBarVisible());
+        QTest::qWait(220);
+        QCOMPARE(E.FirstRow(), 79);
+        QCOMPARE(E.Send(SCI_GETXOFFSET), 120);
+        QCOMPARE(E.Send(SCI_GETANCHOR), Start + 3);
+        QCOMPARE(E.Send(SCI_GETCURRENTPOS), Start);
+
+        // A new search must use its own origin, including after an automatic jump.
+        const int Caret = E.backend_->positionFromLine(150) + 3;
+        E.Send(SCI_SETSEL, Caret, Caret);
+        E.Send(SCI_SETFIRSTVISIBLELINE, 145);
+        E.view_->showFindBar(false);
+        Find->SetSearchText(QStringLiteral("예시"));
+        QTRY_COMPARE(E.FirstRow(), 0);
+        QToolButton* Close = nullptr;
+        for (auto* Button : Find->findChildren<QToolButton*>())
+            if (Button->toolTip() == tr("닫기 (ESC)")) Close = Button;
+        QVERIFY(Close);
+        QTest::mouseClick(Close, Qt::LeftButton);
+        QTRY_VERIFY(!E.view_->IsFindBarVisible());
+        QTest::qWait(220);
+        QCOMPARE(E.FirstRow(), 145);
+        QCOMPARE(E.Send(SCI_GETCURRENTPOS), Caret);
+        QCOMPARE(E.Send(SCI_GETANCHOR), Caret);
+        QVERIFY(!E.backend_->hasSelectedText());
+    }
+
+    void searchRestoresCarets()
+    {
+        auto E = open(QStringLiteral("한글 예시\n").repeated(300));
+        const int A = E.backend_->positionFromLine(79) + 3;
+        const int B = E.backend_->positionFromLine(82) + 3;
+        E.Send(SCI_SETSELECTION, A, A);
+        E.Send(SCI_ADDSELECTION, B, B);
+        E.Send(SCI_SETMAINSELECTION, 0);
+        E.Send(SCI_SETFIRSTVISIBLELINE, 75);
+        E.view_->showFindBar(false);
+        auto* Find = E.view_->findChild<FindReplaceWidget*>();
+        QVERIFY(Find);
+        Find->SetSearchText(QStringLiteral("예시"));
+        QTRY_COMPARE(E.FirstRow(), 0);
+        E.view_->hideFindBar();
+        QCOMPARE(E.FirstRow(), 75);
+        QCOMPARE(E.Send(SCI_GETSELECTIONS), 2);
+        QCOMPARE(E.Send(SCI_GETMAINSELECTION), 0);
+        QCOMPARE(E.Send(SCI_GETSELECTIONNCARET, 0), A);
+        QCOMPARE(E.Send(SCI_GETSELECTIONNCARET, 1), B);
+    }
+
+    void searchScopeAndMnemonics()
+    {
+        const QString Outside = QStringLiteral("프랑 ");
+        const QString Inside = QStringLiteral("프랑 프랑\n프랑");
+        auto E = open(Outside + Inside + Outside);
+        E.view_->activateWindow();
+        const int Start = int(Outside.toUtf8().size());
+        const int End = Start + int(Inside.toUtf8().size());
+        E.Send(SCI_SETSEL,Start,End);
+        E.view_->showFindBar(true);
+        auto* Find = E.view_->findChild<FindReplaceWidget*>();
+        QVERIFY(Find && Find->isSearchInSelection());
+        auto* Query = Find->findChild<QLineEdit*>("find.query");
+        auto* Replacement = Find->findChild<QLineEdit*>("find.replacement");
+        auto* Scope = Find->findChild<QToolButton*>("find.scope");
+        QVERIFY(Query && Replacement && Scope && Scope->isChecked());
+        Find->SetSearchText(QStringLiteral("프랑"));
+        QTRY_COMPARE(E.minimap_->Search().Count(), 3);
+        Scope->click();
+        QTRY_COMPARE(E.minimap_->Search().Count(), 5);
+        Scope->click();
+        QTRY_COMPARE(E.minimap_->Search().Count(), 3);
+        Query->setFocus();
+        QTest::keyClick(Query,Qt::Key_Return);
+        QTest::keyClick(Query,Qt::Key_Tab);
+        QTRY_VERIFY(Replacement->hasFocus());
+        Replacement->setText("A");
+        QTest::keyClick(Replacement,Qt::Key_R,Qt::AltModifier);
+        QTRY_COMPARE(Find->selectionRangeEnd(),End-5);
+        QCOMPARE(E.view_->Content(),Outside+QStringLiteral("A 프랑\n프랑")+Outside);
+        QTest::keyClick(Replacement,Qt::Key_E,Qt::AltModifier);
+        QTRY_COMPARE(E.minimap_->Search().Count(), 2);
+        QTRY_COMPARE(Find->findChild<QLabel*>("find.count")->text(), QStringLiteral("1 / 1"));
+        Replacement->setText(QStringLiteral("새로운 이름"));
+        QTest::keyClick(Replacement,Qt::Key_A,Qt::AltModifier);
+        const QString Changed = QStringLiteral("A 프랑\n새로운 이름");
+        QTRY_COMPARE(E.view_->Content(), Outside+Changed+Outside);
+        QCOMPARE(Find->selectionRangeEnd(), Start+int(Changed.toUtf8().size()));
+        E.view_->hideFindBar();
+        QCOMPARE(E.Send(SCI_GETANCHOR), Start);
+        QCOMPARE(E.Send(SCI_GETCURRENTPOS), Start + int(Changed.toUtf8().size()));
+        QCOMPARE(E.backend_->selectedText(), Changed);
+        E.Send(SCI_SETSEL,0,6);
+        E.view_->showFindBar(false,true);
+        QVERIFY(Find->isSearchInSelection());
+        QTRY_COMPARE(E.minimap_->Search().Count(),1);
+    }
+
     void searchCountAndLayer()
     {
         QString Text = lines(500);
@@ -372,7 +573,14 @@ private slots:
         E.view_->showFindBar(false);
         auto* Find = E.view_->findChild<FindReplaceWidget*>();
         QVERIFY(Find);
-        Find->SetSearchText(QStringLiteral("needle"));
+        // The word at the caret already seeds "needle". Simulate an actual edit
+        // rather than assigning the same value, which must not trigger navigation.
+        auto* Query = Find->findChild<QLineEdit*>("find.query");
+        QVERIFY(Query);
+        QCOMPARE(Query->text(), QStringLiteral("needle"));
+        QVERIFY(!E.backend_->hasSelectedText());
+        Query->selectAll();
+        QTest::keyClicks(Query, QStringLiteral("needle"));
         QElapsedTimer Clock;
         Clock.start();
         QSignalSpy Finished(E.minimap_, &TextMinimap::SearchFinished);

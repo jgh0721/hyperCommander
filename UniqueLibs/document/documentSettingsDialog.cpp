@@ -1,6 +1,7 @@
 ﻿#include "stdafx.h"
 #include "documentSettingsDialog.hpp"
 #include "currentLineSettingsPage.hpp"
+#include "text/searchHighlightStyle.hpp"
 #include "UniqueLibs/bundledFonts.hpp"
 #include "UniqueLibs/ProductDefaults_Edit.hpp"
 #include "UniqueLibs/qtMessageDialog.hpp"
@@ -73,6 +74,154 @@
 #include <QtConcurrentRun>
 
 namespace hc::document {
+class SearchHighlightPage final : public QWidget
+{
+public:
+    SearchHighlightPage(QWidget* Parent, QCheckBox* Minimap) : QWidget(Parent)
+    {
+        auto* Layout = new QHBoxLayout(this);
+        auto* Fields = new QVBoxLayout;
+        Layout->addLayout(Fields, 5);
+        const auto Row = [&](QString Key, QString Label, bool Current) {
+            Fields->addWidget(new QLabel(Label));
+            auto* Line = new QHBoxLayout;
+            Fields->addLayout(Line);
+            auto* Mode = new QComboBox;
+            Mode->setAccessibleName(Label);
+            Mode->setObjectName("searchHighlight/" + Key);
+            Mode->addItems({tr("채움 + 테두리"), tr("채움"), tr("테두리"), tr("밑줄")});
+            if (!Current) Mode->addItem(tr("표시 안 함"));
+            Line->addWidget(Mode, 1);
+            auto* Color = new QPushButton;
+            Color->setObjectName("searchHighlight/" + Key + "Color");
+            Color->setAccessibleName(Label + tr(" 색상"));
+            Line->addWidget(Color);
+            connect(Color, &QPushButton::clicked, this, [this, Current, Label] {
+                auto& Ink = Current ? style_.activeColor_ : style_.otherColor_;
+                const auto Next = QColorDialog::getColor(Ink, this, Label);
+                if (Next.isValid()) { Ink = Next; refresh(); }
+            });
+            connect(Mode, &QComboBox::currentIndexChanged, this, [this, Current](int Shape) {
+                (Current ? style_.active_ : style_.other_) = Shape;
+                refresh();
+            });
+            return Mode;
+        };
+        active_ = Row("active", tr("현재 결과"), true);
+        other_ = Row("other", tr("나머지 결과"), false);
+        auto* Line = new QHBoxLayout;
+        Fields->addLayout(Line);
+        Line->addWidget(new QLabel(tr("선 두께")));
+        width_ = new QSlider(Qt::Horizontal);
+        width_->setObjectName("searchHighlight/width");
+        width_->setAccessibleName(tr("선 두께"));
+        width_->setRange(1,4);
+        Line->addWidget(width_, 1);
+        Line->addWidget(size_ = new QLabel);
+        number_ = new QCheckBox(tr("현재 결과의 줄 번호 강조"));
+        number_->setObjectName("searchHighlight/number");
+        Fields->addWidget(number_);
+        auto* Marks = new QCheckBox(tr("미니맵에 결과 표시"));
+        Marks->setChecked(Minimap->isChecked());
+        Marks->setObjectName("searchHighlight/minimap");
+        Fields->addWidget(Marks);
+        // Both tabs edit the same preference, including imported profiles.
+        connect(Marks, &QCheckBox::toggled, Minimap, &QCheckBox::setChecked);
+        connect(Minimap, &QCheckBox::toggled, Marks, &QCheckBox::setChecked);
+        Fields->addStretch();
+        connect(number_, &QCheckBox::toggled, this, [this](bool On) { style_.number_ = On; refresh(); });
+        connect(width_, &QSlider::valueChanged, this, [this](int Width) { style_.width_ = Width; refresh(); });
+        auto* Group = new QGroupBox(tr("미리보기"));
+        Layout->addWidget(Group, 6);
+        previewLayout_ = new QVBoxLayout(Group);
+        theme_ = new QComboBox;
+        theme_->setAccessibleName(tr("미리보기 테마"));
+        theme_->addItems({tr("다크"),tr("라이트")});
+        previewLayout_->addWidget(theme_);
+        connect(theme_, &QComboBox::currentIndexChanged, this, [this] { refresh(); });
+        auto* Note = new QLabel(tr("채움색에 따라 검정 또는 흰색 글자를 사용합니다. 테두리와 밑줄은 본문 글자색을 유지합니다."));
+        Note->setWordWrap(true);
+        previewLayout_->addWidget(Note);
+    }
+    void Load(const QJsonObject& Data)
+    {
+        style_ = SearchHighlightStyle::FromJson(Data);
+        active_->setCurrentIndex(style_.active_);
+        other_->setCurrentIndex(style_.other_);
+        width_->setValue(style_.width_);
+        number_->setChecked(style_.number_);
+        refresh();
+    }
+    QJsonObject Save() const { return style_.Save(); }
+
+protected:
+    void showEvent(QShowEvent* Event) override
+    {
+        QWidget::showEvent(Event);
+        if (!preview_) {
+            preview_ = new ScintillaQtDirectBackend(this, this);
+            preview_->widget()->setObjectName("searchHighlight/preview");
+            preview_->widget()->setMinimumSize(245, 174);
+            previewLayout_->insertWidget(1,preview_->widget(),1);
+            preview_->setText(tr("찻잔을 든 프랑이 문을 열었다.\n“프랑, 잠깐만 기다려요.”\n“네?”\n프랑은 다시 고개를 돌렸다."));
+            auto Settings = ScintillaEditorSettings::standard();
+            Settings.readOnly = true;
+            Settings.showCodeFolding = false;
+            Settings.showLineNumbers = true;
+            Settings.lineNumberMarginDigits = 2;
+            Settings.currentLineStyle_.enabled_ = false;
+            Settings.caret_.hidden_ = true;
+            Settings.changeHistoryMode = ScintillaEditorSettings::ChangeHistoryOff;
+            preview_->applySettings(Settings);
+            const auto Text = preview_->text().toUtf8();
+            const auto Term = tr("프랑").toUtf8();
+            int Index = 0;
+            for (int Pos = 0; !Term.isEmpty() && (Pos = int(Text.indexOf(Term,Pos))) >= 0; Pos += int(Term.size())) {
+                const bool Active = ++Index == 2;
+                preview_->applyIndicator(Active ? SearchHighlightStyle::Active : SearchHighlightStyle::Other, Pos, int(Term.size()));
+                preview_->applyIndicator(Active ? SearchHighlightStyle::ActiveText : SearchHighlightStyle::OtherText, Pos, int(Term.size()));
+            }
+        }
+        refresh();
+    }
+private:
+    void refresh()
+    {
+        const auto Swatch = [this](const QString& Key, QColor Color) {
+            auto* Button = findChild<QPushButton*>("searchHighlight/" + Key + "Color");
+            QPixmap Icon(16,16);
+            Icon.fill(Color);
+            Button->setIcon(QIcon(Icon));
+            Button->setText(Color.name().toUpper());
+            Button->setEnabled(Key == "active" || style_.other_ != SearchHighlightStyle::Hidden);
+        };
+        Swatch("active",style_.activeColor_);
+        Swatch("other",style_.otherColor_);
+        size_->setText(tr("%1 px").arg(style_.width_));
+        width_->setEnabled(style_.active_ != SearchHighlightStyle::Fill ||
+            (style_.other_ != SearchHighlightStyle::Fill && style_.other_ != SearchHighlightStyle::Hidden));
+        if (!preview_) return;
+        using namespace fm::style;
+        const auto& Palette = fm::style::ThemeManager::instance().colors(Design::PaperFluent,
+            theme_->currentIndex() ? Variant::Light : Variant::Dark);
+        const auto Sci = [](QColor C) { return C.red() | (C.green()<<8) | (C.blue()<<16); };
+        preview_->Send(SCI_STYLESETFORE, STYLE_DEFAULT, Sci(Palette[Token::Fg]));
+        preview_->Send(SCI_STYLESETBACK, STYLE_DEFAULT, Sci(Palette[Token::Surface]));
+        preview_->Send(SCI_STYLECLEARALL);
+        preview_->Send(SCI_STYLESETFORE, STYLE_LINENUMBER, Sci(Palette[Token::Fg3]));
+        preview_->Send(SCI_STYLESETBACK, STYLE_LINENUMBER, Sci(Palette[Token::Win]));
+        style_.Apply(*preview_);
+        preview_->SetSearchLine(style_.number_ ? 1 : -1, style_.activeColor_);
+    }
+    SearchHighlightStyle style_;
+    QComboBox *active_, *other_, *theme_;
+    QSlider* width_;
+    QLabel* size_;
+    QCheckBox* number_;
+    QVBoxLayout* previewLayout_;
+    ScintillaQtDirectBackend* preview_ = nullptr;
+};
+
 namespace {
 class CaretPreview final : public QWidget
 {
@@ -430,6 +579,11 @@ DocumentSettingsDialog::DocumentSettingsDialog(QString Path, const QList<QAction
     auto* CurrentLine = Tab(TextTabs, tr("현재 줄 강조"));
     currentLinePage_ = new CurrentLineSettingsPage(CurrentLine->parentWidget());
     CurrentLine->addWidget(currentLinePage_);
+    auto* SearchTab = Tab(TextTabs, tr("검색 강조"));
+    searchPage_ = new SearchHighlightPage(SearchTab->parentWidget(),
+        qobject_cast<QCheckBox*>(controls_["documentViews/textView/minimap/layers/search"]));
+    SearchTab->addWidget(searchPage_);
+    SearchTab->addStretch();
     connect(TextTabs, &QTabWidget::currentChanged, this, [this](int Index) {
         if (Index != 3) return;
         const QString Prefix = "documentViews/textView/caret";
@@ -1094,6 +1248,11 @@ DocumentSettingsDialog::DocumentSettingsDialog(QString Path, const QList<QAction
             }
             return;
         }
+        if (List->currentRow() == 2 && findChild<QTabWidget*>("textViewerTabs")->currentIndex() == 4) {
+            searchPage_->Load({});
+            findChild<QCheckBox*>("searchHighlight/minimap")->setChecked(true);
+            return;
+        }
         if (List->currentRow() == 2 && findChild<QTabWidget*>("textViewerTabs")->currentIndex() == 3) {
             currentLinePage_->Load({});
             return;
@@ -1531,6 +1690,7 @@ void DocumentSettingsDialog::loadControls()
     auto Effective = base_;
     const auto Text = settings::UnifiedConfig::Value(Effective, {"documentViews", "textView"}).toObject();
     currentLinePage_->Load(Text);
+    searchPage_->Load(Text["searchHighlight"].toObject());
     if (!Text.contains("wordWrapMode")) {
         const int Mode = hc::defaults::edit::TextWrapMode(Text, !Text.isEmpty());
         settings::UnifiedConfig::Set(Effective, {"documentViews", "textView", "wordWrapMode"}, Mode);
@@ -1564,6 +1724,7 @@ QJsonObject DocumentSettingsDialog::values() const
 {
     auto Result = base_;
     settings::UnifiedConfig::Set(Result, {"documentViews", "textView", "colors"}, textColors_);
+    settings::UnifiedConfig::Set(Result, {"documentViews", "textView", "searchHighlight"}, searchPage_->Save());
     settings::UnifiedConfig::Set(Result, {"documentViews", "textView", "currentLineStyle"}, currentLinePage_->Save());
     for (auto It = controls_.begin(); It != controls_.end(); ++It) {
         QVariant Value;

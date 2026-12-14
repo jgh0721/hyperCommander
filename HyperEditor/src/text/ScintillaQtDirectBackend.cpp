@@ -1,5 +1,6 @@
 ﻿#include "stdafx.h"
 #include "text/ScintillaQtDirectBackend.h"
+#include "text/searchHighlightStyle.hpp"
 
 #include "UniqueLibs/startupTrace.hpp"
 #include "UniqueLibs/document/documentFocusRestore.hpp"
@@ -385,7 +386,7 @@ ScintillaQtDirectBackend::ScintillaQtDirectBackend(QWidget* editorParent, QObjec
 	: ITextEditorBackend(parent)
 	, m_editor(new CurrentLineEditBase(editorParent))
 {
-	static_cast<CurrentLineEditBase*>(m_editor.data())->SetOverlayPainter([this](const QPaintEvent* Event) { paintCurrentLine(Event); });
+	static_cast<CurrentLineEditBase*>(m_editor.data())->SetOverlayPainter([this](const QPaintEvent* Event) { paintCurrentLine(Event); paintSearchLine(); });
 	m_editorFont = m_editor->font();
 
 	// 리사이즈 시 깜빡임 방지: 시스템 배경 지움 비활성화
@@ -958,6 +959,27 @@ int ScintillaQtDirectBackend::countMatchesInRange(const QString& text,
 	return count;
 }
 
+void hc::document::SearchHighlightStyle::Apply(ScintillaQtDirectBackend& Editor) const
+{
+    const auto Configure = [&](int Id, int TextId, int Mode, QColor Color) {
+        const bool Filled = Mode == Both || Mode == Fill;
+        const int Shape = Mode == Hidden ? INDIC_HIDDEN : Mode == Underline ? INDIC_PLAIN : INDIC_STRAIGHTBOX;
+        Color.setAlpha(Filled ? 255 : 0);
+        Editor.setIndicatorStyle(Id, Shape, Color);
+        // PlatQt paints a solid rectangle when fill and stroke are identical.
+        // A distinct outline alpha keeps the configured stroke visible in Both.
+        Editor.Send(SCI_INDICSETOUTLINEALPHA, Id, Mode == Both ? 165 : 255);
+        Editor.Send(SCI_INDICSETSTROKEWIDTH, Id, width_ * 100);
+        const auto Linear = [](double Channel) {
+            return Channel <= .04045 ? Channel / 12.92 : std::pow((Channel + .055) / 1.055, 2.4);
+        };
+        const double Luma = .2126*Linear(Color.redF()) + .7152*Linear(Color.greenF()) + .0722*Linear(Color.blueF());
+        Editor.setIndicatorStyle(TextId, Filled ? INDIC_TEXTFORE : INDIC_HIDDEN, Luma > .179 ? Qt::black : Qt::white);
+    };
+    Configure(Active, ActiveText, active_, activeColor_);
+    Configure(Other, OtherText, other_, otherColor_);
+}
+
 void ScintillaQtDirectBackend::setIndicatorStyle(int indicatorId, int style, const QColor& color)
 {
 	if (!m_editor)
@@ -1357,6 +1379,40 @@ void ScintillaQtDirectBackend::refreshCurrentLine(bool Repaint)
             m_editor->viewport()->update(QRect(0, Place.text.top(), m_editor->viewport()->width(), Place.text.height()));
     }
 	currentLineBand_ = Band;
+}
+
+void ScintillaQtDirectBackend::SetSearchLine(int Line, QColor Color)
+{
+    if (Line == searchLine_ && Color == searchLineColor_) return;
+    searchLine_ = Line;
+    searchLineColor_ = Color;
+    if (m_editor) m_editor->viewport()->update();
+}
+
+void ScintillaQtDirectBackend::paintSearchLine()
+{
+    if (searchLine_ < 0 || !m_editor || !Send(SCI_GETLINEVISIBLE, searchLine_)) return;
+    const int Width = int(Send(SCI_GETMARGINWIDTHN, 0));
+    if (Width <= 0) return;
+    const int Y = pointFromPosition(positionFromLine(searchLine_)).y();
+    const QRect Cell(0, Y, Width, textHeight(searchLine_));
+    if (!Cell.intersects(m_editor->viewport()->rect())) return;
+    QPainter Painter(m_editor->viewport());
+    const auto Background = Send(SCI_STYLEGETBACK, STYLE_LINENUMBER);
+    const QColor Paper(Background & 255, (Background >> 8) & 255, (Background >> 16) & 255);
+    Painter.fillRect(Cell, Paper);
+    QColor Tint = searchLineColor_;
+    Tint.setAlpha(44);
+    Painter.fillRect(Cell, Tint);
+    Painter.fillRect(Cell.left(), Y, 3, Cell.height(), searchLineColor_);
+    auto Font = editorFont();
+    Font.setPointSizeF(qMax(2., Send(SCI_STYLEGETSIZEFRACTIONAL, STYLE_LINENUMBER) / 100. + Send(SCI_GETZOOM)));
+    Font.setBold(true);
+    Painter.setFont(Font);
+    Painter.setPen(Paper.lightness() > 160 && searchLineColor_.lightness() > 130
+        ? searchLineColor_.darker(225) : searchLineColor_);
+    Painter.drawText(Cell.adjusted(0,0,-kMarginNumberPadding,0), Qt::AlignVCenter | Qt::AlignRight,
+                     QString::number(searchLine_ + 1));
 }
 
 void ScintillaQtDirectBackend::paintCurrentLine(const QPaintEvent* Event)

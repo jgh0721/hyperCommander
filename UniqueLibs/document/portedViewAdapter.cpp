@@ -63,7 +63,9 @@ void QTextView::CommitContent() { if(m_editor)m_editor->setModified(false); }
 void QTextView::AttachDocument(qintptr Document, const QString& Language)
 {
     auto* Direct=dynamic_cast<ScintillaQtDirectBackend*>(m_editor.data());if(!Direct || !Document)return;
-    clearCurrentMatchHighlight();clearExcludedRanges();Direct->AttachDocument(Document);
+    if (findOrigin_ || IsFindBarVisible()) hideFindBar();
+    else { clearCurrentMatchHighlight(); clearExcludedRanges(); }
+    Direct->AttachDocument(Document);
     // Document-level settings (read-only, end of line, history) do not travel with the view.
     applyEditorSettings();setLanguage(Language);updateMetrics();emit statusChanged();
 }
