@@ -4,6 +4,7 @@
 #define NOMINMAX
 #endif
 #include "../nativeTestInput.hpp"
+#include <imm.h>
 #include <QAbstractScrollArea>
 #include <type_traits>
 #include "HyperEditor/editorInstance.hpp"
@@ -3129,7 +3130,124 @@ private slots:
             QApplication::sendEvent(Backend->widget(), &End);
         }
         QCOMPARE(Text.Content(), QStringLiteral("A히 B"));
+
+        Settings.caret_.language_ = ScintillaEditorSettings::CaretOptions::ColorAndTag;
+        Backend->applySettings(Settings);
+        const bool NativeTagVisible = Tag->isVisible();
+        const auto NativeTagText = Tag->text();
+        const auto NativeCaretColor = Backend->Send(SCI_GETCARETFORE);
+        QLineEdit OtherField(&Text);
+        QLineEdit OtherWindow;
+        OtherField.show();
+        for (auto* Target : {&OtherField, &OtherWindow}) {
+            QInputMethodEvent Preedit(QStringLiteral("히"), {});
+            QApplication::sendEvent(Backend->widget(), &Preedit);
+            QCOMPARE(Tag->text(), QStringLiteral("가"));
+
+            // Move focus while the editor has a preedit and has received no commit/cancel.
+            Target->show();
+            Target->window()->activateWindow();
+            Target->setFocus();
+            QTRY_VERIFY(Target->hasFocus());
+            QVERIFY(Tag->isHidden());
+
+            Text.activateWindow();
+            Backend->widget()->setFocus();
+            QTRY_VERIFY(Backend->widget()->hasFocus());
+            QTRY_COMPARE(Tag->isVisible(), NativeTagVisible);
+            if (NativeTagVisible) QTRY_COMPARE(Tag->text(), NativeTagText);
+            QTRY_COMPARE(Backend->Send(SCI_GETCARETFORE), NativeCaretColor);
+
+            QInputMethodEvent End;
+            QApplication::sendEvent(Backend->widget(), &End);
+            QCOMPARE(Text.Content(), QStringLiteral("A히 B"));
+        }
     }
+    void caretLanguageWithNativeFocus()
+    {
+        if (!qEnvironmentVariableIsSet("HC_INPUT_NATIVE_VM")) QSKIP("Requires an interactive Windows VM");
+        const auto PreviousLayout = GetKeyboardLayout(0);
+        const auto RestoreLayout = qScopeGuard([&] { ActivateKeyboardLayout(PreviousLayout, 0); });
+        QTextView Text;
+        Text.resize(600, 320);
+        Text.LoadContent("AB", "sample.txt", "UTF-8");
+        auto* Backend = static_cast<ScintillaQtDirectBackend*>(Text.Backend());
+        auto* Input = Backend->widget();
+        // The workspace can focus its native shell and route keys to a native Qt editor child.
+        Input->setAttribute(Qt::WA_NativeWindow);
+        Text.show();
+        const auto Shell = reinterpret_cast<HWND>(Text.winId());
+        QVERIFY(Shell != reinterpret_cast<HWND>(Input->winId()));
+        QVERIFY(ActivateTestWindow(Shell));
+        Input->setFocus();
+        SetFocus(Shell);
+        QTRY_VERIFY(Input->hasFocus() && GetFocus() == Shell);
+        QVERIFY(NativeFocusReaches(Input));
+
+        ScintillaEditorSettings Settings;
+        Settings.caret_.language_ = ScintillaEditorSettings::CaretOptions::ColorAndTag;
+        Backend->applySettings(Settings);
+        Backend->Send(SCI_GOTOPOS, 2);
+        auto* Tag = Input->findChild<QLabel*>("caretLanguageTag");
+        QVERIFY(Tag);
+
+        const auto English = LoadKeyboardLayoutW(L"00000409", KLF_NOTELLSHELL);
+        QVERIFY(English && ActivateKeyboardLayout(English, 0));
+        QTRY_VERIFY(Tag->isVisible());
+        QCOMPARE(Tag->text(), QStringLiteral("A"));
+
+        const auto Korean = LoadKeyboardLayoutW(L"00000412", KLF_NOTELLSHELL);
+        QVERIFY(Korean && ActivateKeyboardLayout(Korean, 0));
+        QTRY_COMPARE(PRIMARYLANGID(LOWORD(reinterpret_cast<quintptr>(GetKeyboardLayout(0)))), LANG_KOREAN);
+        const auto Context = ImmGetContext(Shell);
+        QVERIFY(Context);
+        const auto ReleaseContext = qScopeGuard([&] { ImmReleaseContext(Shell, Context); });
+        const bool WasOpen = ImmGetOpenStatus(Context);
+        DWORD PreviousConversion = 0, PreviousSentence = 0;
+        QVERIFY(ImmGetConversionStatus(Context, &PreviousConversion, &PreviousSentence));
+        const auto RestoreConversion = qScopeGuard([&] {
+            ImmSetOpenStatus(Context, WasOpen);
+            ImmSetConversionStatus(Context, PreviousConversion, PreviousSentence);
+        });
+        const auto Key = [&](WORD Code) {
+            if (GetForegroundWindow() != Shell || !NativeFocusReaches(Input)) return false;
+            INPUT Events[2]{};
+            Events[0].type = Events[1].type = INPUT_KEYBOARD;
+            Events[0].ki.wVk = Events[1].ki.wVk = Code;
+            Events[1].ki.dwFlags = KEYEVENTF_KEYUP;
+            return SendInput(2, Events, sizeof(INPUT)) == 2;
+        };
+        // Give the newly activated Windows keyboard layout a key it can process in either mode.
+        QVERIFY(Key(VK_SPACE));
+        QTRY_COMPARE(Text.Content(), QStringLiteral("AB "));
+        QTest::qWait(200);
+        if (Tag->text() == QStringLiteral("가")) QVERIFY(Key(VK_HANGUL));
+        QTRY_COMPARE(Tag->text(), QStringLiteral("A"));
+        QVERIFY(Tag->isVisible());
+        QVERIFY(Key('F'));
+        QTRY_COMPARE(Text.Content(), QStringLiteral("AB f"));
+
+        QVERIFY(Key(VK_HANGUL));
+        QTRY_COMPARE(Tag->text(), QStringLiteral("가"));
+        QVERIFY(Tag->isVisible());
+        // The Korean two-set keyboard composes 한 from G, K, S.
+        const WORD KoreanKeys[] = {'G', 'K', 'S', VK_SPACE};
+        for (const auto Code : KoreanKeys) {
+            QVERIFY(Key(Code));
+            QTest::qWait(50);
+        }
+        QTRY_COMPARE(Text.Content(), QStringLiteral("AB f한 "));
+        QTest::qWait(350);
+        QVERIFY(Tag->isVisible());
+        QCOMPARE(Tag->text(), QStringLiteral("가"));
+
+        QVERIFY(Key(VK_HANGUL));
+        QTRY_COMPARE(Tag->text(), QStringLiteral("A"));
+        QVERIFY(Tag->isVisible());
+        QVERIFY(Key('F'));
+        QTRY_COMPARE(Text.Content(), QStringLiteral("AB f한 f"));
+    }
+
     void caretSettingsAndHangul()
     {
         QTemporaryDir Temp;

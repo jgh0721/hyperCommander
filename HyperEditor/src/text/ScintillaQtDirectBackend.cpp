@@ -2,6 +2,7 @@
 #include "text/ScintillaQtDirectBackend.h"
 
 #include "UniqueLibs/startupTrace.hpp"
+#include "UniqueLibs/document/documentFocusRestore.hpp"
 #include "core/ThemeManager.h"
 #include "text/ScintillaEditorSettings.h"
 #include "text/TextLexerRegistry.h"
@@ -60,8 +61,8 @@ public:
         languageTimer_.setInterval(150);
         connect(&languageTimer_, &QTimer::timeout, this, [this] { refreshLanguage(); });
         connect(this, &ScintillaEditBase::focusChanged, this, [this](bool Focused) {
-            if (!Focused) { languageTimer_.stop(); badge_->hide(); }
-            else QTimer::singleShot(0, this, [this] { refreshLanguage(); });
+            if (Focused) queueLanguageRefresh();
+            else clearLanguage();
         });
         connect(this, &ScintillaEditBase::updateUi, this, [this] {
             if (!badge_->isHidden()) positionBadge();
@@ -124,10 +125,22 @@ public:
 	void SetViewportReserve(int Left, int Right) { setViewportMargins(qMax(0, Left), 0, qMax(0, Right), 0); }
 
 protected:
+    void changeEvent(QEvent* Event) override
+    {
+        ScintillaEditBase::changeEvent(Event);
+        if (Event->type() == QEvent::ActivationChange) {
+            if (isActiveWindow()) queueLanguageRefresh();
+            else clearLanguage();
+        }
+    }
+
     void inputMethodEvent(QInputMethodEvent* Event) override
     {
         ScintillaEditBase::inputMethodEvent(Event);
-        refreshLanguage();
+        // A preedit event can arrive before Windows publishes its new conversion mode.
+        // Use it for this update only: focus and timer updates must read the live mode.
+        const bool HangulPreedit = !Event->preeditString().isEmpty() && property("hc.composing").toBool();
+        refreshLanguage(HangulPreedit);
     }
 
     QVariant inputMethodQuery(Qt::InputMethodQuery Query) const override
@@ -169,28 +182,50 @@ protected:
 
 private:
     enum class Input { Unknown, Latin, Hangul };
-    static Input currentInput()
+    Input currentInput() const
     {
+        // The workspace shell can hold native focus while Qt routes input to this editor.
+        const auto Window = hc::document::KeyboardFocusWindow();
+        const auto* Owner = QWidget::find(reinterpret_cast<WId>(Window));
+        if (!Owner || (Owner != this && !Owner->isAncestorOf(this))) return Input::Unknown;
         const auto Layout = PRIMARYLANGID(LOWORD(reinterpret_cast<quintptr>(GetKeyboardLayout(0))));
         if (Layout == LANG_ENGLISH) return Input::Latin;
         if (Layout != LANG_KOREAN) return Input::Unknown;
-        const auto Window = GetFocus();
-        if (!Window) return Input::Unknown;
         const auto Context = ImmGetContext(Window);
         if (!Context) return Input::Unknown;
+        // A closed IME can retain the conversion flags from its previous open mode.
+        const bool Open = ImmGetOpenStatus(Context);
         DWORD Conversion = 0, Sentence = 0;
-        const bool Known = ImmGetConversionStatus(Context, &Conversion, &Sentence);
+        const bool Known = !Open || ImmGetConversionStatus(Context, &Conversion, &Sentence);
         ImmReleaseContext(Window, Context);
         if (!Known) return Input::Unknown;
-        return (Conversion & IME_CMODE_NATIVE) ? Input::Hangul : Input::Latin;
+        return Open && (Conversion & IME_CMODE_NATIVE) ? Input::Hangul : Input::Latin;
     }
 
-    void refreshLanguage()
+    void queueLanguageRefresh()
     {
-        const bool Active = hasFocus() && !caret_.hidden_ && caret_.language_ != Caret::Off;
-        if (Active && !languageTimer_.isActive()) languageTimer_.start();
-        if (!Active) languageTimer_.stop();
-        const auto Mode = !Active ? Input::Unknown : property("hc.composing").toBool() ? Input::Hangul : currentInput();
+        // Qt and Windows finish assigning focus after the focus/activation notification.
+        QTimer::singleShot(0, this, [this] { refreshLanguage(); });
+    }
+
+    void clearLanguage()
+    {
+        languageTimer_.stop();
+        setLanguage(Input::Unknown);
+    }
+
+    void refreshLanguage(bool HangulPreedit = false)
+    {
+        if (!hasFocus() || !isActiveWindow() || caret_.hidden_ || caret_.language_ == Caret::Off) {
+            clearLanguage();
+            return;
+        }
+        if (!languageTimer_.isActive()) languageTimer_.start();
+        setLanguage(HangulPreedit ? Input::Hangul : currentInput());
+    }
+
+    void setLanguage(Input Mode)
+    {
         const bool Korean = Mode == Input::Hangul;
         QColor Ink = themeCaret_;
         if (Mode != Input::Unknown && caret_.language_ != Caret::Tag)
