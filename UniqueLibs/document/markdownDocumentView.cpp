@@ -228,6 +228,7 @@ MarkdownDocumentView::MarkdownDocumentView(QTextView *Source, const QString &Pat
     });
     splitter_->addWidget(source_);
     previewPanel_ = new QWidget(splitter_);
+    previewPanel_->setMinimumWidth(80);
     auto *PreviewLayout = new QVBoxLayout(previewPanel_);
     PreviewLayout->setContentsMargins(0, 0, 0, 0);
     PreviewLayout->setSpacing(0);
@@ -252,7 +253,8 @@ MarkdownDocumentView::MarkdownDocumentView(QTextView *Source, const QString &Pat
     splitter_->setSizes({190, 520, 520});
     connect(splitter_, &QSplitter::splitterMoved, this, [this] {
         AppSettings S;
-        S.setValue(QString("markdown/layout/") + (editor_ ? "editor" : "viewer"),
+        if (previewTaken_) return;
+        S.setValue(QString(panelsTaken_ ? "markdown/layout/" : "markdown/layoutWithOutline/") + (editor_ ? "editor" : "viewer"),
                    QString::fromLatin1(splitter_->saveState().toBase64()));
     });
     // Outline lines come from the rendered revision.
@@ -303,7 +305,7 @@ MarkdownDocumentView::MarkdownDocumentView(QTextView *Source, const QString &Pat
     ReloadPreferences();
     AppSettings S;
     splitter_->restoreState(QByteArray::fromBase64(
-        S.value(QString("markdown/layout/") + (editor_ ? "editor" : "viewer")).toString().toLatin1()));
+        S.value(QString("markdown/layoutWithOutline/") + (editor_ ? "editor" : "viewer")).toString().toLatin1()));
     // The preview is a foreign WebEngine window: each live resize exposes its backing surface
     // before Chromium has drawn the new layout. Keep both panes still until the handle is released.
     // restoreState also restores opaqueResize, so override old saved layouts here.
@@ -329,7 +331,13 @@ QList<DocumentToolPanelItem> MarkdownDocumentView::TakeToolPanels()
         return {};
     panelsTaken_ = true;
     outlinePanel_->setMaximumWidth(QWIDGETSIZE_MAX);
-    // 부모는 작업 공간이 도구 창에 넣을 때 바꾼다. 부모 없이 두면 최상위 창이 되므로 여기서는 떼지 않는다.
+    // 개요가 분리된 작업 공간에서 저장한 두 칸의 크기는 분리 후 복원한다.
+    // 세 칸에 적용하면 첫 크기가 개요에 배정되고 미리보기 폭이 0이 된다.
+    outlinePanel_->setParent(this);
+    AppSettings S;
+    splitter_->restoreState(QByteArray::fromBase64(
+        S.value(QString("markdown/layout/") + (editor_ ? "editor" : "viewer")).toString().toLatin1()));
+    splitter_->setOpaqueResize(false);
     takenPanels_.append(outlinePanel_);
     return {DocumentToolPanelItem{QStringLiteral("outline"), outlinePanel_, {}, actions_["markdown.toggleToc"]}};
 }

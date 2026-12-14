@@ -30,6 +30,7 @@
 #include <QRegularExpression>
 #include <QAbstractScrollArea>
 #include <QMenu>
+#include <QSplitter>
 #include <QToolBar>
 #include <QToolButton>
 #include <QClipboard>
@@ -386,6 +387,43 @@ class MarkdownTests final : public QObject
         }
         QVERIFY(Pane.RunViewCommand("markdown.preview"));
         QTRY_COMPARE(Preview->geometry().top(), 0);
+    }
+    void newMarkdownSplitAndMenu()
+    {
+        QSplitter Saved;
+        Saved.addWidget(new QWidget);
+        Saved.addWidget(new QWidget);
+        Saved.setSizes({600, 400});
+        AppSettings Settings;
+        const auto Previous = Settings.value("markdown/layout/editor");
+        const auto Restore = qScopeGuard([&] { Settings.setValue("markdown/layout/editor", Previous); Settings.sync(); });
+        Settings.setValue("markdown/layout/editor", QString::fromLatin1(Saved.saveState().toBase64()));
+        Settings.sync();
+        DocumentViewPane Pane;
+        Pane.resize(1280, 800);
+        auto Input = input();
+        Input.text_.clear();
+        Input.bytes_.clear();
+        QVERIFY(Pane.Load(Input, true, true));
+        auto *Md = Pane.findChild<MarkdownDocumentView *>();
+        QVERIFY(Md);
+        Pane.TakeToolPanels();
+        Pane.show();
+        auto *Split = Md->findChild<QSplitter *>(QString(), Qt::FindDirectChildrenOnly);
+        QVERIFY(Split);
+        QCOMPARE(Split->count(), 2);
+        QTRY_VERIFY(Split->sizes()[1] > Split->width() / 3 && Split->sizes()[1] < Split->width() / 2);
+        for (const auto &Pair : {std::pair{"source", "source"}, std::pair{"preview", "preview"},
+                                 std::pair{"split", "split"}, std::pair{"toggleToc", "outline"}, std::pair{"syncScroll", "sync"}})
+        {
+            auto *Own = Md->Toolbar()->findChild<QAction *>(QString("markdown.") + Pair.first);
+            auto *Menu = Pane.findChild<QAction *>(QString("markdownView.") + Pair.second);
+            QVERIFY(Own && Menu);
+            Own->trigger();
+            QCOMPARE(Menu->isChecked(), Own->isChecked());
+            Menu->trigger();
+            QCOMPARE(Menu->isChecked(), Own->isChecked());
+        }
     }
     void splitAndSync()
     {

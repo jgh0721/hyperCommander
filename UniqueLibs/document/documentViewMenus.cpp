@@ -844,10 +844,9 @@ namespace hc::document
         for (auto* Action : modeMenu_->actions() + contribution_.viewActions_) if (viewKinds::Has(Action)) Action->setVisible(viewKinds::Applies(Action, Kind));
         const auto Mode = markdown_->State()["mode"].toString();
         for (auto* Action : contribution_.viewActions_) {
-            const QSignalBlocker Block(Action);
             if (Action->property("markdownMode").isValid()) Action->setChecked(Action->property("markdownMode").toString() == Mode);
-            else if (Action->objectName() == QLatin1String("markdownView.outline")) { if (auto* Own = markdown_->findChild<QAction*>("markdown.toggleToc")) Action->setChecked(Own->isChecked()); }
-            else if (Action->objectName() == QLatin1String("markdownView.sync")) { if (auto* Own = markdown_->findChild<QAction*>("markdown.syncScroll")) Action->setChecked(Own->isChecked()); }
+            else if (Action->objectName() == QLatin1String("markdownView.outline")) { if (auto* Own = markdown_->Toolbar()->findChild<QAction*>("markdown.toggleToc")) Action->setChecked(Own->isChecked()); }
+            else if (Action->objectName() == QLatin1String("markdownView.sync")) { if (auto* Own = markdown_->Toolbar()->findChild<QAction*>("markdown.syncScroll")) Action->setChecked(Own->isChecked()); }
         }
     }
     void DocumentViewPane::buildRstChrome()
