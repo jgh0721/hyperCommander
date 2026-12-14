@@ -43,6 +43,7 @@
 #include <fmstyle/StyleProps.h>
 #include <QToolButton>
 #include <QApplication>
+#include <QEvent>
 #include <QPainter>
 #include <QResizeEvent>
 #include <QPushButton>
@@ -161,6 +162,7 @@ namespace hc::document
     bool DocumentViewPane::Load(const TextInput& Input,bool Traverse,bool ImageEditing,const sqlite::ProtectedKey* SqliteKey)
     {
         textSnapshot_.reset();
+        pendingTextScroll_.reset();
         auto* Prefix = HasTextLoadingPreview() ? static_cast<QPlainTextEdit*>(textLoadingPreview_) : nullptr;
         const auto PrefixCursor = Prefix ? Prefix->textCursor() : QTextCursor{};
         const int PrefixLine = Prefix ? Prefix->cursorForPosition(QPoint(0, 0)).blockNumber() : 0;
@@ -351,6 +353,7 @@ namespace hc::document
             // Korean body menu shared with the EPUB source editor, instead of Scintilla's built-in English popup.
             static_cast<ScintillaQtDirectBackend*>(text_->Backend())->Send(SCI_USEPOPUP,SC_POPUP_NEVER);
             auto* Input=text_->Backend()->widget();Input->setContextMenuPolicy(Qt::CustomContextMenu);
+            Input->installEventFilter(this);
             connect(Input,&QWidget::customContextMenuRequested,this,[this,Input](const QPoint& Position){
                 MoveCaretForContextMenu(text_,Position);QMenu Menu(this);TextMenuOptions Options;
                 if(markdown_){Options.deleteItem_=false;Options.findInSelection_=false;Options.leadingText_=tr("미리보기에서 이 위치 보기");Options.leading_=[this]{if(markdown_)markdown_->ShowSourceLineInPreview();};}
@@ -846,12 +849,20 @@ namespace hc::document
         State.encoding_ = encoding_.toStdString(); State.bom_ = bom_; State.lineEnding_ = text_->detectedLineEnding() == QTextView::CRLF ? "CRLF" : text_->detectedLineEnding() == QTextView::CR ? "CR" : "LF";
         State.anchor_ = Backend->Send(SCI_GETANCHOR); State.caret_ = Backend->Send(SCI_GETCURRENTPOS);
         // Top document line plus the wrapped row inside it: word wrap keeps the exact vertical position.
-        const auto Visible = Backend->Send(SCI_GETFIRSTVISIBLELINE);
-        State.firstLine_ = Backend->Send(SCI_DOCLINEFROMVISIBLE, Visible);
-        State.firstSubLine_ = qMax<qintptr>(0, Visible - Backend->Send(SCI_VISIBLEFROMDOCLINE, State.firstLine_));
+        if (pendingTextScroll_) {
+            // A restored tab can be saved again before its source editor is ever shown.
+            State.firstLine_ = pendingTextScroll_->firstLine_;
+            State.firstSubLine_ = pendingTextScroll_->firstSubLine_;
+            State.xOffset_ = pendingTextScroll_->xOffset_;
+        } else {
+            const auto Visible = Backend->Send(SCI_GETFIRSTVISIBLELINE);
+            State.firstLine_ = Backend->Send(SCI_DOCLINEFROMVISIBLE, Visible);
+            State.firstSubLine_ = qMax<qintptr>(0, Visible - Backend->Send(SCI_VISIBLEFROMDOCLINE, State.firstLine_));
+            State.xOffset_ = Backend->Send(SCI_GETXOFFSET);
+        }
         // The restored copy's extension selects the view; Markdown must come back as Markdown.
         State.suffix_ = markdown_ ? "md" : rst_ ? "rst" : "txt";
-        State.xOffset_ = Backend->Send(SCI_GETXOFFSET); return State;
+        return State;
     }
     bool DocumentViewPane::RestoreTextRecovery(const RecoverySnapshot& Record)
     {
@@ -866,26 +877,35 @@ namespace hc::document
     void DocumentViewPane::RestoreTextPosition(const TextRecoveryState& State)
     {
         if (!text_ || !text_->Backend()) return;
-        // Wrapped rows exist only once the editor has its width: a hidden tab applies the position when first shown.
-        if (!text_->isVisible() || text_->width() <= 0) { pendingTextPosition_ = State; return; }
-        pendingTextPosition_.reset();
         auto* Backend = static_cast<ScintillaQtDirectBackend*>(text_->Backend());
         const auto Boundary = [&](std::int64_t Position) {
             auto At = qBound<qintptr>(0, Position, Backend->Send(SCI_GETLENGTH));
             while (At > 0 && (Backend->Send(SCI_GETCHARAT, At) & 0xc0) == 0x80) --At;
             return At;
         };
-        Backend->Send(SCI_SETSEL, Boundary(State.anchor_), Boundary(State.caret_));
-        const auto Line = qMin<qintptr>(State.firstLine_, Backend->Send(SCI_GETLINECOUNT) - 1);
-        // The window may be narrower or wider than when captured: stay inside the line's actual rows.
-        const auto SubLine = qBound<qintptr>(0, State.firstSubLine_, qMax<qintptr>(0, Backend->Send(SCI_WRAPCOUNT, Line) - 1));
-        Backend->Send(SCI_SETFIRSTVISIBLELINE, Backend->Send(SCI_VISIBLEFROMDOCLINE, Line) + SubLine);
+        // Selection uses byte positions and can be restored before the viewport has a size.
+        Backend->Send(SCI_SETSELECTION, Boundary(State.caret_), Boundary(State.anchor_));
+        Backend->Send(SCI_CHOOSECARETX);
+        pendingTextScroll_ = State;
+        restoreTextScroll();
+    }
+    void DocumentViewPane::restoreTextScroll()
+    {
+        if (!pendingTextScroll_ || !text_ || !text_->Backend()) return;
+        auto* Backend = static_cast<ScintillaQtDirectBackend*>(text_->Backend());
+        if (!Backend->widget()->isVisible()) return;
+        const auto State = *std::exchange(pendingTextScroll_, std::nullopt);
+        const auto Line = qBound<qintptr>(0, State.firstLine_, Backend->Send(SCI_GETLINECOUNT) - 1);
+        // Scintilla keeps the document line and sub-row while its display rows finish wrapping.
+        Backend->Send(SCI_SCROLLVERTICAL, Line, State.firstSubLine_);
         Backend->Send(SCI_SETXOFFSET, State.xOffset_);
     }
-    void DocumentViewPane::showEvent(QShowEvent* Event)
+    bool DocumentViewPane::eventFilter(QObject* Watched, QEvent* Event)
     {
-        QWidget::showEvent(Event);
-        if (pendingTextPosition_) QTimer::singleShot(0, this, [this] { if (auto State = pendingTextPosition_; State && text_ && text_->isVisible()) RestoreTextPosition(*State); });
+        // Switching from preview to source can show the editor while the pane stays visible.
+        if (Event->type() == QEvent::Show && pendingTextScroll_ && text_ && text_->Backend() && Watched == text_->Backend()->widget())
+            QTimer::singleShot(0, this, [this] { restoreTextScroll(); });
+        return QWidget::eventFilter(Watched, Event);
     }
     QByteArray DocumentViewPane::SessionContent() const { return SerializeSession().bytes_; }
     DocumentEncoder DocumentViewPane::CaptureSave(const QString& Destination,bool SaveEpubOriginal,std::optional<QByteArray> Content,std::optional<storage::Error> ContentError) const

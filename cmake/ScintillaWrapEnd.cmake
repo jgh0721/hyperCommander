@@ -204,6 +204,22 @@ void LineLayout::ClearPositions() {]=])
 	atWrapEnd = false;
 	if (insertion)]=])
     elseif(_name STREQUAL "Editor.cxx")
+        # ScrollTo updates the scrollbar and clears any pending wrap target.
+        # Keep the requested document row through the subsequent idle wrapping pass.
+        mrst_wrap_replace([=[	case Message::ScrollVertical:
+		if (Wrapping()) {
+			scrollToAfterWrap = { LineFromUPtr(wParam), lParam };
+		} else {
+			scrollToAfterWrap.reset();
+		}
+		ScrollTo(pcs->DisplayFromDocSub(LineFromUPtr(wParam), lParam));]=]
+            [=[	case Message::ScrollVertical:
+		ScrollTo(pcs->DisplayFromDocSub(LineFromUPtr(wParam), lParam));
+		if (Wrapping()) {
+			scrollToAfterWrap = { LineFromUPtr(wParam), lParam };
+		} else {
+			scrollToAfterWrap.reset();
+		}]=])
         mrst_wrap_replace([=[return LocationFromPosition(SelectionPosition(pos), pe);]=] [=[return LocationFromPosition(pos == sel.MainCaret() ? sel.RangeMain().caret : SelectionPosition(pos), pe);]=])
         mrst_wrap_replace([=[		Point::FromInts(lastX - xOffset, static_cast<int>(newY)), false, false, UserVirtualSpace());
 

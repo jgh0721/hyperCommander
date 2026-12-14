@@ -6,7 +6,10 @@
 #include <QThreadPool>
 #include <atomic>
 #include "../nativeTestInput.hpp"
+#include "core/AppSettings.h"
 #include "text/QTextView.h"
+#include "text/ScintillaQtDirectBackend.h"
+#include <Scintilla.h>
 #include "commonLibs/layout/productLayout.hpp"
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -198,6 +201,106 @@ private slots:
         const auto Output = Root.filePath("saved.txt");
         QVERIFY(!Restored.Handle({{"action", "saveAs"}, {"documentId", Id}, {"path", Output}}).contains("error"));
         QTRY_VERIFY(Restored.IsIdle()); QVERIFY(!Document(Restored, Id)["dirty"].toBool());
+    }
+    void hotExitTextPosition_data()
+    {
+        QTest::addColumn<QString>("Suffix");
+        QTest::addColumn<bool>("Dirty");
+        QTest::addColumn<bool>("Background");
+        QTest::newRow("active-wrapped-text") << QStringLiteral("txt") << false << false;
+        QTest::newRow("background-text") << QStringLiteral("txt") << false << true;
+        QTest::newRow("background-markdown-draft") << QStringLiteral("md") << true << true;
+        QTest::newRow("active-rst") << QStringLiteral("rst") << false << false;
+    }
+    void hotExitTextPosition()
+    {
+        QFETCH(QString, Suffix); QFETCH(bool, Dirty); QFETCH(bool, Background);
+        QTemporaryDir Root;
+        const auto Previous = qApp->property("documentViewsConfigDir");
+        qApp->setProperty("documentViewsConfigDir", Root.path());
+        const auto Reset = qScopeGuard([&] { qApp->setProperty("documentViewsConfigDir", Previous); });
+        QVERIFY(Put(hc::settings::UnifiedConfig::FileName(Root.path()), R"({"schemaVersion":2,"documentViews":{"textView":{"hotExitPolicyVersion":1,"hotExitEnabled":true,"recoveryEnabled":false,"restoreCleanDocuments":true}}})"));
+        AppSettings().setValue("markdown/editorMode", "source");
+        AppSettings().setValue("rst/editorMode", "source");
+        const auto Path = Root.filePath("position." + Suffix), Other = Root.filePath("other.txt");
+        const auto Text = (QStringLiteral("한글 ").repeated(140) + '\n').repeated(180);
+        QVERIFY(Put(Path, Text.toUtf8()));
+        if (Background) QVERIFY(Put(Other, "other tab\n"));
+        const auto RecoveryRoot = Root.filePath("recovery");
+        QString WindowId;
+        qintptr Caret = 0, Anchor = 0, XOffset = 0;
+        constexpr int Top = 100;
+        const int SubLine = Suffix == "txt" && !Background ? 2 : 0;
+        AppSettings().setValue("textView/wordWrapMode", SubLine ? SC_WRAP_WORD : SC_WRAP_NONE);
+        {
+            DocumentWorkspaceWidget Window(RecoveryRoot);
+            Window.resize(850, 650); Window.show();
+            const auto Id = Window.Handle({{"action", "open"}, {"path", Path}})["documentId"].toString();
+            QTRY_VERIFY(Ready(Window, Id));
+            if (Dirty) QVERIFY(!Window.Handle({{"action", "replaceText"}, {"documentId", Id}, {"text", "Draft\n" + Text}}).contains("error"));
+            auto* View = Window.findChild<QTextView*>(); QVERIFY(View);
+            QTRY_VERIFY(View->isVisible());
+            auto* Backend = static_cast<ScintillaQtDirectBackend*>(View->Backend());
+            if (SubLine) {
+                // WrapCount can measure a line before Scintilla updates its display rows.
+                QTRY_VERIFY(Backend->Send(SCI_VISIBLEFROMDOCLINE, Top + 1) - Backend->Send(SCI_VISIBLEFROMDOCLINE, Top) > SubLine);
+            }
+            Caret = Backend->Send(SCI_POSITIONFROMLINE, 105) + 70;
+            Anchor = Backend->Send(SCI_POSITIONAFTER, Caret);
+            Backend->Send(SCI_SETSEL, Anchor, Caret);
+            const auto DisplayTop = Backend->Send(SCI_VISIBLEFROMDOCLINE, Top) + SubLine;
+            Backend->Send(SCI_SETFIRSTVISIBLELINE, DisplayTop);
+            QCOMPARE(Backend->Send(SCI_GETFIRSTVISIBLELINE), DisplayTop);
+            if (!SubLine) {
+                Backend->Send(SCI_SETXOFFSET, 140);
+                XOffset = Backend->Send(SCI_GETXOFFSET);
+                QVERIFY(XOffset > 0);
+            }
+            if (Background) {
+                const auto OtherId = Window.Handle({{"action", "open"}, {"path", Other}})["documentId"].toString();
+                QTRY_VERIFY(Ready(Window, OtherId));
+                QTRY_VERIFY(!View->isVisible());
+            }
+            WindowId = Window.Snapshot()["workspaceId"].toString();
+            QVERIFY(!Window.RequestClose());
+            QTRY_VERIFY(Window.RequestClose());
+        }
+        if (!Dirty) {
+            const auto Session = DocumentRecoveryStore(RecoveryRoot).ReadSession(WindowId);
+            QVERIFY(Session.HasValue());
+            const auto Position = Session.Value()["documents"].toArray().first().toObject()["position"].toObject();
+            QCOMPARE(Position["caret"].toInteger(), Caret);
+            QCOMPARE(Position["firstLine"].toInt(), Top);
+            QCOMPARE(Position["firstSubLine"].toInt(), SubLine);
+        }
+        // The source can be hidden when the document finishes loading.
+        if (Suffix == "md") AppSettings().setValue("markdown/editorMode", "preview");
+        DocumentWorkspaceWidget Restored(RecoveryRoot);
+        Restored.resize(850, 650); Restored.show();
+        QVERIFY(Restored.RestoreHotExit(WindowId));
+        QTRY_COMPARE(Restored.Snapshot()["documents"].toArray().size(), Background ? 2 : 1);
+        const auto Id = Restored.Snapshot()["documents"].toArray().first().toObject()["documentId"].toString();
+        QTRY_VERIFY(Ready(Restored, Id) && Restored.IsIdle());
+        if (Background) {
+            QVERIFY(Restored.Snapshot()["activeDocumentId"].toString() != Id);
+            QVERIFY(!Restored.Handle({{"action", "activate"}, {"documentId", Id}}).contains("error"));
+        }
+        DocumentViewPane* Pane = nullptr;
+        for (auto* Candidate : Restored.findChildren<DocumentViewPane*>()) if (Candidate->isVisible()) Pane = Candidate;
+        QVERIFY(Pane);
+        auto* View = Pane->findChild<QTextView*>(); QVERIFY(View);
+        auto* Backend = static_cast<ScintillaQtDirectBackend*>(View->Backend());
+        if (Suffix == "md") {
+            QVERIFY(!View->isVisible());
+            QCOMPARE(Backend->Send(SCI_GETCURRENTPOS), Caret);
+            QVERIFY(Pane->RunViewCommand("markdown.source"));
+        }
+        QTRY_VERIFY(View->isVisible());
+        QTRY_COMPARE(Backend->Send(SCI_GETCURRENTPOS), Caret);
+        QCOMPARE(Backend->Send(SCI_GETANCHOR), Anchor);
+        QTRY_COMPARE(Backend->Send(SCI_GETFIRSTVISIBLELINE) - Backend->Send(SCI_VISIBLEFROMDOCLINE, Top), SubLine);
+        QCOMPARE(Backend->Send(SCI_GETXOFFSET), XOffset);
+        QCOMPARE(Document(Restored, Id)["dirty"].toBool(), Dirty);
     }
     void hotExitWriteFailureKeepsWindow()
     {

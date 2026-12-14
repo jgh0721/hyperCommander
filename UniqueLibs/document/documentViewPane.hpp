@@ -184,12 +184,12 @@ namespace hc::document
         void EditEpubRequested();
     protected:
         void resizeEvent(QResizeEvent* Event) override;
-        void showEvent(QShowEvent* Event) override;
+        bool eventFilter(QObject* Watched, QEvent* Event) override;
     private:
         QWidget* loadingPreview_ = nullptr;
         QWidget* textLoadingPreview_ = nullptr;
-        // A text position restored while hidden; applied on first show, when wrapped rows are known.
-        std::optional<TextRecoveryState> pendingTextPosition_;
+        std::optional<TextRecoveryState> pendingTextScroll_;
+        void restoreTextScroll();
 
         // A Ctrl+Q preview loads while the file panel keeps the keyboard; it may take it only after the user entered.
         bool previewKeepsPanelKeyboard() const;
