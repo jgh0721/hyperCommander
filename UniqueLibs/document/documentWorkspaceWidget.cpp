@@ -3469,6 +3469,7 @@ namespace hc::document
         const auto Disposition = PreserveRecovery && hotExitReady_ && Tab->Dirty() && !Tab->pane_->IsEpub() ? CloseDisposition::PreserveSnapshot
             : Discard ? CloseDisposition::Discard : CloseDisposition::KeepChanges;
         if (!workspace_.Remove(Tab->id_.toStdString(), Disposition).HasValue()) return;
+        const bool HadDocumentFocus = currentDock_ == Tab->dock_ && Tab->dock_->isAncestorOf(QApplication::focusWidget());
         Tab->cancellation_->request_stop(); Tab->closed_ = true;
         if (Tab->largeTextPrompt_) Tab->largeTextPrompt_->reject();
         Tab->pane_->Cancel();
@@ -3478,6 +3479,10 @@ namespace hc::document
         Tab->dock_->toggleView(false); Tab->dock_->deleteLater();
         Tab->pane_->deleteLater(); std::erase(documents_, Tab);
         if (WasCurrent) { currentDock_.clear(); pickCurrentDocument(); }
+        // 도크가 다음 탭을 표시한 뒤 그 문서의 입력 영역에 키보드 포커스를 넘긴다.
+        if (HadDocumentFocus) {
+            if (const auto Next = active(); Next && !Next->loading_) Next->pane_->Focus();
+        }
         if(!Tab->temporarySource_.isEmpty())QFile::remove(Tab->temporarySource_);
         if (!PreserveRecovery) cleanupRecovery(Tab, Tab->Revision());
     }

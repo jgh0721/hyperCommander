@@ -23,6 +23,8 @@ HyperCommander 변경 이력
 
 * HyperViewer·HyperEditor에서 파일·폴더 열기를 활성 탭의 파일이 있는 폴더에서 시작함. HyperViewer에서 선택한 폴더는 HyperEditor로 열림.
 
+* HyperViewer·HyperEditor에서 텍스트 탭을 단축키로 닫으면 다음 활성 탭의 텍스트 입력 영역으로 키보드 포커스가 이동하도록 수정함.
+
 * HyperViewer·HyperEditor의 텍스트 편집기에 삽입·덮어쓰기 캐럿 모양과 두께, 한글 조합 표시 및 한영 표시 설정을 추가함.
 
 * HyperViewer·HyperEditor에 현재 줄 강조 스타일과 미리보기를 추가함. 기본값은 강조색 페이드 5%, 위·아래 선 46%, 왼쪽 표시선 2px와 줄 번호 강조임.

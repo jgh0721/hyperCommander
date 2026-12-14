@@ -158,6 +158,40 @@ private slots:
         Tabs.requestClose(1); QTRY_COMPARE(Tabs.count(), 1); QCOMPARE(Prompts, 1); QTRY_COMPARE(Active(Widget), A);
         Tabs.requestClose(0); QTRY_COMPARE(Tabs.count(), 0); QTRY_VERIFY(Start->isVisible());
     }
+    void closingTabByShortcutFocusesNextText_data()
+    {
+        QTest::addColumn<bool>("Hosted");
+        QTest::newRow("editor") << false;
+        QTest::newRow("viewer") << true;
+    }
+    void closingTabByShortcutFocusesNextText()
+    {
+        QFETCH(bool, Hosted);
+        Profile Settings;
+        QVERIFY(Put(Settings.Path("a.txt"), "alpha\r\n"));
+        QVERIFY(Put(Settings.Path("b.txt"), "beta\r\n"));
+        DocumentWorkspaceWidget Widget(Settings.Path("recovery"), Hosted);
+        Widget.resize(1000, 700);
+        Widget.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&Widget));
+        QApplication::setActiveWindow(&Widget);
+        test::DocumentTabs Tabs(&Widget);
+        const auto A = Widget.Handle({{"action", "open"}, {"path", Settings.Path("a.txt")}})["documentId"].toString();
+        const auto B = Widget.Handle({{"action", "open"}, {"path", Settings.Path("b.txt")}})["documentId"].toString();
+        QTRY_VERIFY(Ready(Widget, A) && Ready(Widget, B));
+        QCOMPARE(Active(Widget), B);
+        auto* Second = qobject_cast<DocumentViewPane*>(Tabs.currentWidget());
+        QVERIFY(Second && Second->InputWidget());
+        QTRY_VERIFY(Second->InputWidget()->hasFocus());
+        QTest::keyClick(QApplication::focusWidget(), Qt::Key_W, Qt::ControlModifier);
+        QTRY_COMPARE(Tabs.count(), 1);
+        QCOMPARE(Active(Widget), A);
+        auto* First = qobject_cast<DocumentViewPane*>(Tabs.currentWidget());
+        QVERIFY(First && First->InputWidget());
+        QTRY_VERIFY(First->InputWidget()->hasFocus());
+        QTest::keyClick(QApplication::focusWidget(), Qt::Key_W, Qt::ControlModifier);
+        QTRY_COMPARE(Tabs.count(), 0);
+    }
     void splitMoveAndFocusFollow()
     {
         Profile Settings; QVERIFY(Put(Settings.Path("a.txt"), "alpha\r\n")); QVERIFY(Put(Settings.Path("b.txt"), "beta\r\n"));
