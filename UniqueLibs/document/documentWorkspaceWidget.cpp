@@ -72,6 +72,7 @@
 #include "commonLibs/document/documentFormatSupport.hpp"
 #include <fmwidgets/Banner.h>
 #include <QLineEdit>
+#include <QScopeGuard>
 #include <QScopedValueRollback>
 #include "text/ScintillaQtDirectBackend.h"
 #include <Scintilla.h>
@@ -109,6 +110,7 @@
 #include <QTimer>
 #include <QShortcut>
 #include <QKeyEvent>
+#include <QMouseEvent>
 #include <QMenu>
 #include <QStackedWidget>
 #include <QSplitter>
@@ -3534,8 +3536,60 @@ namespace hc::document
             {"mime", clipboardSelection_["mime"]}, {"bytes", clipboardSelection_["bytes"]}};
         return {{"accepted", true}};
     }
+    bool DocumentWorkspaceWidget::handlePopupCaptionClick(QObject* Watched, QMouseEvent* Event)
+    {
+        if (Event->button() != Qt::LeftButton || !isWindow() || !isVisible()) return false;
+        auto* Popup = QApplication::activePopupWidget();
+        auto* Receiver = qobject_cast<QWidget*>(Watched);
+        if (!Popup || !Receiver || Receiver->window() != Popup) return false;
+
+        auto* RootPopup = Popup;
+        auto* Owner = Popup->parentWidget();
+        while (Owner && Owner != this) {
+            if (Owner->windowType() == Qt::Popup) {
+                if (Owner->isVisible()) RootPopup = Owner;
+            }
+            else if (Owner->isWindow()) return false;
+            Owner = Owner->parentWidget();
+        }
+        if (Owner != this) return false;
+
+        const bool Release = Event->type() == QEvent::MouseButtonRelease;
+        const auto PressedPopup = std::exchange(captionClosePopup_, {});
+        if (Release && PressedPopup != Popup) return false;
+        const auto Global = Event->globalPosition().toPoint();
+        bool OverClose = false;
+        POINT Point{};
+        const auto Native = reinterpret_cast<HWND>(internalWinId());
+        if (Native && GetCursorPos(&Point) && GetAncestor(WindowFromPoint(Point), GA_ROOT) == Native
+            && !Popup->rect().contains(Popup->mapFromGlobal(Global))) {
+            // The native hit result accounts for DPI, maximization and resize borders.
+            const auto Hit = SendMessageW(Native, WM_NCHITTEST, 0, MAKELPARAM(Point.x, Point.y));
+            if (auto* Chrome = findChild<QWidget*>("documentWindowChrome", Qt::FindDirectChildrenOnly)) {
+                auto* Button = Chrome->findChild<QWidget*>("fm.window.close", Qt::FindDirectChildrenOnly);
+                OverClose = Hit == HTCLIENT && Button && Button->isVisible() && Button->isEnabled()
+                    && Button->rect().contains(Button->mapFromGlobal(Global));
+            } else {
+                OverClose = Hit == HTCLOSE;
+            }
+        }
+        if (!Release) {
+            if (!OverClose) return false;
+            // Qt sends the press to the popup. Keep its mouse grab through release
+            // so this click can complete even on the native close button.
+            captionClosePopup_ = Popup;
+        } else {
+            RootPopup->close();
+            if (OverClose) QMetaObject::invokeMethod(this, &QWidget::close, Qt::QueuedConnection);
+        }
+        return true;
+    }
+
     bool DocumentWorkspaceWidget::eventFilter(QObject* Watched, QEvent* Event)
     {
+        if (Event->type() == QEvent::Hide && Watched == captionClosePopup_) captionClosePopup_.clear();
+        if ((Event->type() == QEvent::MouseButtonPress || Event->type() == QEvent::MouseButtonRelease)
+            && handlePopupCaptionClick(Watched, static_cast<QMouseEvent*>(Event))) return true;
         if (readingFullscreenDocks_ && Event->type() == QEvent::ShowToParent) {
             auto* Widget = qobject_cast<QWidget*>(Watched);
             const auto Name = Widget ? Widget->objectName() : QString{};
@@ -3853,6 +3907,9 @@ namespace hc::document
         const auto CloseEpoch = hotExitCloseEpoch_;
         connect(Watcher, &QFutureWatcherBase::finished, this, [this, Watcher, Closing, CloseEpoch] {
             auto Result = Watcher->result(); Watcher->deleteLater(); --recoveryWorkers_; hotExitPublishing_ = false;
+            // A close can arrive while a periodic recovery manifest is being written.
+            // Resume it as soon as this worker is no longer holding the workspace busy.
+            const auto ResumeClose = qScopeGuard([this] { tryFinishClose(); });
             if (Closing && CloseEpoch != hotExitCloseEpoch_) return;
             if (!Result.HasValue()) { if (Closing) cancelHotExitClose(QString::fromStdString(Result.Failure().code_)); else ShowShellError(tr("복구 세션 보존 실패: %1").arg(QString::fromStdString(Result.Failure().code_))); return; }
             publishedSession_ = Result.Value().first;
@@ -3885,7 +3942,7 @@ namespace hc::document
                 const auto Tabs = documents_;
                 for (const auto& Tab : Tabs) retire(Tab, true, !hotExitDiscard_.contains(Tab->id_));
                 hotExitClosing_ = false;
-                update(); tryFinishClose();
+                update();
             }
         });
         auto Store = recovery_; const auto Id = workspaceId_;

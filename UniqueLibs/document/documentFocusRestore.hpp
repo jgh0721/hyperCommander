@@ -1,4 +1,5 @@
 ﻿#pragma once
+#include <QAbstractButton>
 #include <QAbstractNativeEventFilter>
 #include <QApplication>
 #include <QEvent>
@@ -78,6 +79,10 @@ private:
                 && GetWindowThreadProcessId(Focus,nullptr)!=GetCurrentThreadId())return;
             const auto Root=Native?GetAncestor(Native,GA_ROOT):nullptr;
             if(!Root || GetAncestor(GetForegroundWindow(),GA_ROOT)!=Root)return;
+            // Activation can come from clicking a button, including the title bar's X.
+            // Moving focus during the press makes Qt cancel that button's click.
+            if (auto* Button = qobject_cast<QAbstractButton*>(QApplication::focusWidget());
+                Button && scope_->isAncestorOf(Button) && Button->isDown()) return;
             if(QApplication::activeWindow()!=scope_->window())QApplication::setActiveWindow(scope_->window());
             SetActiveWindow(Root);
             QPointer<QWidget> Target=target_();

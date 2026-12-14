@@ -20,6 +20,7 @@
 #include <QAbstractButton>
 #include <QAction>
 #include <QApplication>
+#include <QCloseEvent>
 #include <QContextMenuEvent>
 #include <QDir>
 #include <QJsonDocument>
@@ -220,6 +221,40 @@ private slots:
         QTRY_VERIFY(!Tabs.dock(0)->isFloating()); QCOMPARE(Tabs.dock(0)->dockArea(), Tabs.dock(1)->dockArea());
         QTRY_VERIFY(Next->isEnabled());
     }
+    void captionCloseResumesAfterRecoveryPublication()
+    {
+        class EditorWindow final : public DocumentWorkspaceWidget
+        {
+        public:
+            using DocumentWorkspaceWidget::DocumentWorkspaceWidget;
+        protected:
+            void closeEvent(QCloseEvent* Event) override { Event->setAccepted(RequestClose()); }
+        };
+
+        Profile Settings;
+        QVERIFY(Put(hc::settings::UnifiedConfig::FileName(Settings.root_.path()),
+            R"({"schemaVersion":2,"documentViews":{"textView":{"hotExitEnabled":true,"hotExitPolicyVersion":1}}})"));
+        const auto Path = Settings.Path("close.txt");
+        QVERIFY(Put(Path, "text opened for recovery"));
+        EditorWindow Window(Settings.Path("recovery"));
+        Window.resize(820, 580);
+        Window.show();
+        const auto Id = Window.Handle({{"action", "open"}, {"path", Path}})["documentId"].toString();
+        QTRY_VERIFY(Ready(Window, Id) && Window.IsIdle());
+        QTest::qWait(120); // Drain the initial view-status updates before publishing.
+        QTRY_VERIFY(Window.IsIdle());
+
+        auto* Button = Window.findChild<QAbstractButton*>("fm.window.close");
+        QVERIFY(Button);
+        Window.move(Window.pos() + QPoint(24, 24)); // The session's window geometry changed.
+        Window.Checkpoint();
+        QVERIFY(!Window.IsIdle());
+        Button->click();
+        QVERIFY(Window.isVisible()); // The first close is waiting for the periodic write.
+        QCOMPARE(Window.Snapshot()["documents"].toArray().size(), 1);
+        QTRY_VERIFY_WITH_TIMEOUT(!Window.isVisible(), 10000);
+    }
+
     // The title bar draws over the native frame. A native editor (Qt then makes its siblings and ancestors native)
     // and a floating document window keep every resize border; the content reaches the window's edges.
     void nativeWindowEdges()

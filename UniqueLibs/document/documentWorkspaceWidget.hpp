@@ -25,6 +25,7 @@ class QMenuBar;
 class QMenu;
 class QToolBar;
 class QContextMenuEvent;
+class QMouseEvent;
 class QLabel;
 class QStackedWidget;
 class QFileSystemWatcher;
@@ -117,6 +118,8 @@ namespace hc::document
         void setChromePart(WorkspaceChromeController::Part Which, bool Visible);
         void refreshChromeChecks();
         void updateTitle();
+        bool handlePopupCaptionClick(QObject* Watched, QMouseEvent* Event);
+        QPointer<QWidget> captionClosePopup_;
         QList<QPointer<QAction>> kindActions_;
         QPointer<QMenu> fileMenu_, editMenu_, viewMenu_, toolsMenu_, themeMenu_, chromeMenu_;
         QPointer<QAction> recentAnchor_;
