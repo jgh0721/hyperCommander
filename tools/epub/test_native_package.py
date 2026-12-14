@@ -247,6 +247,32 @@ class NativePackageTests(unittest.TestCase):
         struct.pack_into("<H", broken, central + 8, 1)
         self.run_bytes(bytes(broken) + suffix, "encrypted-zip-entry")
 
+    def test_legacy_opentype_and_page_map(self):
+        import base64
+        entries = publication("2.0")
+        opf = entries["EPUB/content.opf"].replace(b'<spine ', b'<spine page-map="pages" ')
+        entries["EPUB/content.opf"] = opf.replace(b'</manifest>',
+            b'<item id="font" href="type.ttf" media-type="application/vnd.ms-opentype"/>'
+            b'<item id="pages" href="pages.xml" media-type="application/oebps-page-map+xml"/></manifest>')
+        entries["EPUB/pages.xml"] = b'<page-map xmlns="http://www.idpf.org/2007/opf"><page name="1" href="Text/second.xhtml"/></page-map>'
+        for header, media in [(b'\x00\x01\x00\x00', 'font/ttf'), (b'OTTO', 'font/otf')]:
+            entries["EPUB/type.ttf"] = header + bytes(8)
+            result = self.run_bytes(archive(entries))
+            resources = {r["path"]: r for r in result["resources"]}
+            self.assertEqual(resources["EPUB/type.ttf"]["mediaType"], media)
+            self.assertNotIn("EPUB/pages.xml", resources)
+            reader = ET.fromstring(base64.b64decode(resources["EPUB/content.opf"]["base64"]))
+            self.assertNotIn("page-map", reader.find("{*}spine").attrib)
+            self.assertIsNone(reader.find("{*}manifest/{*}item[@id='pages']"))
+            self.assertEqual(len(result["spine"]), 2)
+        entries["EPUB/type.ttf"] = bytes(12)
+        self.run_bytes(archive(entries), "renderer-media-unsupported")
+        entries["EPUB/type.ttf"] = b'OTTO' + bytes(8)
+        entries["EPUB/pages.xml"] = b'<html/>'
+        self.run_bytes(archive(entries), "invalid-page-map")
+        entries["EPUB/content.opf"] = entries["EPUB/content.opf"].replace(b'page-map="pages"', b'')
+        self.run_bytes(archive(entries), "renderer-media-unsupported")
+
     def test_legacy_manifest_roles_and_utf8_meta(self):
         entries = publication("2.0")
         opf = entries["EPUB/content.opf"].replace(b'application/x-dtbncx+xml', b'application/xhtml+xml').replace(b'media-type="text/css"', b'media-type="application/xhtml+xml"')

@@ -216,6 +216,18 @@ QString resourceOf(EpubSourceEditor& Editor,const QString& Media){for(const auto
 class EpubWorkspaceTests final : public QObject {
     Q_OBJECT
 private slots:
+    void openReaderPublication() {
+        const auto Book = qEnvironmentVariable("HC_EPUB_READER_EPUB");
+        if(Book.isEmpty()) QSKIP("EPUB sample required");
+        QTemporaryDir Temp;
+        QVERIFY(Temp.isValid());
+        qApp->setProperty("documentViewsConfigDir", Temp.path());
+        DocumentWorkspaceWidget Window(Temp.filePath("recovery"));
+        QString Id;
+        QVERIFY(openReading(Window, Book, Id));
+        QTRY_VERIFY_WITH_TIMEOUT(Window.RequestClose(), 30000);
+        QTRY_VERIFY_WITH_TIMEOUT(EpubProcessView::IsDrained(), 30000);
+    }
     void asyncSaveTyping_data() {
         QTest::addColumn<QString>("RootPath");QTest::newRow("local")<<QDir::tempPath();
         QTest::newRow("smb")<<qEnvironmentVariable("HC_SAVE_SMB_ROOT","//DEVTESTER-QTS/Public");

@@ -183,6 +183,8 @@ namespace hc::document::epub
             }
             const auto SpineIndex = Package.One(0, Opf, "spine", "missing-spine");
             const auto NcxId = Package.At(SpineIndex).Attr("toc");
+            const auto PageMapId = Package.At(SpineIndex).Attr("page-map");
+            QString PageMapPath;
             QSet<QString> SpineIds;
             for(const auto Index : Package.Children(SpineIndex, Opf, "itemref")) SpineIds.insert(Package.At(Index).Attr("idref"));
             QMap<QString, QString> NormalizedMedia;
@@ -209,7 +211,22 @@ namespace hc::document::epub
                 }
                 if(Resource.id_.isEmpty() || Ids.contains(Resource.id_)) Reject("duplicate-or-empty-manifest-id", Resource.id_);
                 if(Paths.contains(Resource.path_) || Resource.path_ == Rootfile) Reject("duplicate-manifest-path", Resource.path_);
-                if(!Allowed.contains(Resource.media_)) Reject("renderer-media-unsupported", Resource.path_);
+                if(Resource.media_ == "application/vnd.ms-opentype") {
+                    // Legacy declarations cover both TrueType and CFF OpenType.
+                    const auto Font = Book.Read(Resource.path_);
+                    if(Font.size() >= 12 && Font.startsWith(QByteArrayLiteral("\x00\x01\x00\x00"))) Resource.media_ = "font/ttf";
+                    else if(Font.size() >= 12 && Font.startsWith("OTTO")) Resource.media_ = "font/otf";
+                }
+                // Admit only the auxiliary map named by the EPUB 2 spine.
+                if(Version == "2.0" && Resource.media_ == "application/oebps-page-map+xml"
+                    && Resource.id_ == PageMapId && Resource.id_ != NcxId && !SpineIds.contains(Resource.id_)
+                    && Resource.properties_.isEmpty()) {
+                    const Xml Map(Book.Read(Resource.path_), Resource.path_, Cancel);
+                    if(Map.At(0).tag_ != key(Opf, "page-map")) Reject("invalid-page-map", Resource.path_);
+                    Map.Passive(Resource.path_);
+                    PageMapPath = Resource.path_;
+                }
+                else if(!Allowed.contains(Resource.media_)) Reject("renderer-media-unsupported", Resource.path_);
                 if(Resource.properties_.contains("scripted")) Reject("scripted-content", Resource.path_);
 
                 if(Resource.media_ != Item.Attr("media-type")) NormalizedMedia.insert(Resource.id_, Resource.media_);
@@ -273,7 +290,7 @@ namespace hc::document::epub
             }
             if(Spine.isEmpty()) Reject(MissingSpineItems ? "missing-spine-resource" : "missing-spine");
             QByteArray ReaderPackage = PackageBytes;
-            if(MissingSpineItems || !NormalizedMedia.isEmpty()) {
+            if(MissingSpineItems || !NormalizedMedia.isEmpty() || !PageMapPath.isEmpty()) {
                 // Repair only the immutable rendering snapshot. The archive and
                 // editor's OPF source remain untouched, with all original bytes.
                 ReaderPackage.clear(); QXmlStreamReader Reader(PackageBytes); QXmlStreamWriter Writer(&ReaderPackage);
@@ -284,6 +301,18 @@ namespace hc::document::epub
                         ++Depth;
                         if(Depth == 2 && Reader.namespaceUri() == Opf && Reader.name() == "spine") SpineDepth = Depth;
                         if(Depth == 2 && Reader.namespaceUri() == Opf && Reader.name() == "manifest") ManifestDepth = Depth;
+                        if(!PageMapPath.isEmpty()) {
+                            if(Depth == SpineDepth) {
+                                Writer.writeStartElement(Reader.namespaceUri().toString(), Reader.name().toString());
+                                for(const auto& Namespace : Reader.namespaceDeclarations()) Writer.writeNamespace(Namespace.namespaceUri().toString(), Namespace.prefix().toString());
+                                for(const auto& Attribute : Reader.attributes()) if(Attribute.qualifiedName() != "page-map") Writer.writeAttribute(Attribute);
+                                continue;
+                            }
+                            if(ManifestDepth > 0 && Depth == ManifestDepth + 1 && Reader.namespaceUri() == Opf && Reader.name() == "item"
+                                && Reader.attributes().value("id") == PageMapId) {
+                                Reader.skipCurrentElement(); --Depth; continue;
+                            }
+                        }
                         if(ManifestDepth > 0 && Depth == ManifestDepth + 1 && Reader.namespaceUri() == Opf && Reader.name() == "item"
                             && NormalizedMedia.contains(Reader.attributes().value("id").toString())) {
                             Writer.writeStartElement(Reader.namespaceUri().toString(), Reader.name().toString());
@@ -304,6 +333,7 @@ namespace hc::document::epub
                 }
                 if(Reader.hasError() || Writer.hasError() || ReaderPackage.size() > 2 * 1024 * 1024) Reject("invalid-reader-package");
             }
+            if(!PageMapPath.isEmpty()) Paths.remove(PageMapPath);
             const auto AddNavigation = [&](const QString& Base, const QString& Href, const QString& Label, int Depth) {
                 const auto Target = resolve(Base, Href);
                 if(!Paths.contains(Target)) Reject("missing-navigation-target", Target);
@@ -320,6 +350,7 @@ namespace hc::document::epub
             };
             for(const auto& Resource : Resources) {
                 Check(Cancel);
+                if(Resource.path_ == PageMapPath) continue;
                 const auto Limit = Overrides && Resource.media_.startsWith("font/") ? 32 * 1024 * 1024 : 16 * 1024 * 1024;
                 if(Book.Size(Resource.path_) > Limit) Reject("decompressed-size-limit", Resource.path_);
                 const bool Markup = Resource.media_ == "application/xhtml+xml" || Resource.media_ == "image/svg+xml";

@@ -7,6 +7,8 @@ HyperCommander 변경 이력
 다음 버전
 ----------------------------------------
 
+* HyperViewer·HyperEditor에서 구형 OpenType 글꼴 선언과 페이지 매핑 정보를 포함한 EPUB 2 문서를 열 수 있도록 수정함.
+
 * HyperEditor에서 새 Markdown 문서의 나란히 보기 미리보기가 접히던 문제와 보기 메뉴의 체크 표시가 도구 모음과 다르던 문제를 수정함.
 
 * HyperViewer·HyperEditor에서 현재 줄의 왼쪽 표시선을 본문 안쪽으로 옮겨 변경 이력 표식과 겹치지 않도록 수정함.
