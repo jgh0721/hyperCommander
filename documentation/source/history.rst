@@ -7,6 +7,8 @@ HyperCommander 변경 이력
 다음 버전
 ----------------------------------------
 
+* 색인 검색의 입력란에 포커스가 있을 때 숫자패드의 Home·End·PgUp·PgDn으로 검색 결과 목록을 탐색할 수 있도록 수정함.
+
 * HyperCommander·HyperEditor·HyperViewer의 창 크기와 위치를 복원할 때 해당 모니터의 작업표시줄을 피해 배치하도록 수정함.
 
 * HyperEditor의 reST·Markdown 개요가 도구 창 크기에 맞춰 늘어나고 줄어들도록 수정함.

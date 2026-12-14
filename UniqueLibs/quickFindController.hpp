@@ -216,7 +216,7 @@ protected:
             }
             if (Event->type() == QEvent::KeyPress || Event->type() == QEvent::ShortcutOverride) {
                 const auto* Key = static_cast<QKeyEvent*>(Event);
-                if (!composing_ && Key->modifiers() == Qt::NoModifier &&
+                if (!composing_ && (Key->modifiers() & ~Qt::KeypadModifier) == Qt::NoModifier &&
                     (Key->key() == Qt::Key_PageUp || Key->key() == Qt::Key_PageDown ||
                         (quick_ && scope_ == "everything" && (Key->key() == Qt::Key_Home || Key->key() == Qt::Key_End)))) {
                     Event->accept();

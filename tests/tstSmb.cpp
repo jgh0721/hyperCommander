@@ -4073,11 +4073,21 @@ private slots:
         }
         QCOMPARE(static_cast<Qtitan::GridBandedTableColumn*>(View->BaseView()->getColumnByModelColumn(0))->rowIndex(), 1);
         QVERIFY(Find->hasFocus()); const auto QueryText = Find->text(); const auto Caret = Find->cursorPosition();
-        QTest::keyClick(Find, Qt::Key_Home); QCOMPARE(View->BaseView()->focusedRowIndex(), 0); QVERIFY(Find->hasFocus());
-        QTest::keyClick(Find, Qt::Key_PageDown); const int PageDown = View->BaseView()->focusedRowIndex(); QVERIFY(PageDown > 0); QVERIFY(Find->hasFocus());
-        QTest::keyClick(Find, Qt::Key_PageUp); QVERIFY(View->BaseView()->focusedRowIndex() < PageDown); QVERIFY(Find->hasFocus());
-        QTest::keyClick(Find, Qt::Key_End); QCOMPARE(View->BaseView()->focusedRowIndex(), View->BaseView()->getRowCount() - 1); QVERIFY(Find->hasFocus());
-        QCOMPARE(Find->text(), QueryText); QCOMPARE(Find->cursorPosition(), Caret);
+        auto* Grid = View->BaseView();
+        for (const auto Modifiers : {Qt::NoModifier, Qt::KeypadModifier}) {
+            QTest::keyClick(Find, Qt::Key_Home, Modifiers);
+            QCOMPARE(Grid->focusedRowIndex(), 0);
+            QTest::keyClick(Find, Qt::Key_PageDown, Modifiers);
+            const int PageDown = Grid->focusedRowIndex();
+            QVERIFY(PageDown > 0);
+            QTest::keyClick(Find, Qt::Key_PageUp, Modifiers);
+            QVERIFY(Grid->focusedRowIndex() < PageDown);
+            QTest::keyClick(Find, Qt::Key_End, Modifiers);
+            QCOMPARE(Grid->focusedRowIndex(), Grid->getRowCount() - 1);
+            QVERIFY(Find->hasFocus());
+            QCOMPARE(Find->text(), QueryText);
+            QCOMPARE(Find->cursorPosition(), Caret);
+        }
         QSet<QString> Actual; int Same = 0;
         for (int Row = 0; Row < Model->rowCount(); ++Row) {
             const auto Index = Model->index(Row, 0); const auto Entry = Model->GetFileInfo(Index);
