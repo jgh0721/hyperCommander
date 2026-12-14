@@ -219,8 +219,8 @@ void ShowProcessProperties( QWidget* Parent, const ProcessRef& Process, const QS
     Tabs->setObjectName( "hc.process.propertiesTabs" );
     QFormLayout* Form = nullptr;
     FormPage( Tabs, QObject::tr("이미지" ), Form );
-    Form->addRow( QObject::tr("경로" ), ValueLabel( QDir::toNativeSeparators( Image ), true ) );
-    Form->addRow( QObject::tr("명령줄" ), ValueLabel( Details.commandLine.empty() ? Process.commandLine : QString::fromStdWString( Details.commandLine ), true ) );
+    Form->addRow( QObject::tr("경로" ), ValueLabel( QDir::toNativeSeparators( Image ) ) );
+    Form->addRow( QObject::tr("명령줄" ), ValueLabel( Details.commandLine.empty() ? Process.commandLine : QString::fromStdWString( Details.commandLine ) ) );
     Form->addRow( QObject::tr("설명" ), ValueLabel( QString::fromStdWString( Version.description ) ) );
     Form->addRow( QObject::tr("회사" ), ValueLabel( QString::fromStdWString( Version.company ) ) );
     Form->addRow( QObject::tr("제품·버전" ), ValueLabel( QStringList{ QString::fromStdWString( Version.product ), QString::fromStdWString( Version.version ) }.join( " · " ) ) );

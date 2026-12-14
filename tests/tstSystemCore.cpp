@@ -357,6 +357,13 @@ private slots:
         hc::admin::SystemSessionClient Client( QCoreApplication::applicationFilePath(), Launcher, false );
         QCOMPARE( Client.Request( "ping", {} )["outcome"].toString(), QString( "Completed" ) );
         QVERIFY( Client.Connected() );
+        const ProcessKey Self{ GetCurrentProcessId(), ProcessCreateTime( GetCurrentProcess() ) };
+        ProcessPerformance Counters;
+        QVERIFY( Client.ReadPerformanceIfConnected( Self, Counters ) );
+        QVERIFY( Counters.kernelTime && Counters.userTime && Counters.cycles && Counters.read && Counters.write );
+        QVERIFY( Counters.workingSet && *Counters.workingSet > 0 );
+        QVERIFY( !Client.ReadPerformanceIfConnected( { Self.pid, Self.createTime + 1 }, Counters ) );
+        QVERIFY( !Client.ReadPerformanceIfConnected( { Self.pid, 0 }, Counters ) );
         const auto Details = Client.RequestIfConnected( "service.details", { { "name", "EventLog" } } );
         QCOMPARE( Details["outcome"].toString(), QString( "Completed" ) );
         QCOMPARE( Details["configError"].toInt( -1 ), 0 );

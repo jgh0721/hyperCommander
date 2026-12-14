@@ -23,7 +23,7 @@ class ProcessInspectionTabs final : public QObject
 {
 public:
     explicit ProcessInspectionTabs( QTabWidget* Tabs );
-    void SetProcess( std::optional<hc::system::ProcessKey> Key, int BasePriority = 0 );
+    void SetProcess( std::optional<hc::system::ProcessKey> Key, int BasePriority = 0, const hc::system::ProcessSample* Sample = nullptr );
     void SetVisible( bool Visible );
 
 private:
@@ -48,6 +48,7 @@ private:
     QTimer timer_;
     std::optional<hc::system::ProcessKey> key_;
     hc::system::ProcessPerformance previous_;
+    hc::system::ProcessPerformance sampled_;
     quint64 generation_ = 0;
     int basePriority_ = 0;
     bool busy_ = false;

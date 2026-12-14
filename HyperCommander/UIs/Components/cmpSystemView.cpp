@@ -1572,18 +1572,17 @@ void CSystemDetailView::Update()
 
 void CSystemDetailView::showProcess( const hc::sys::ProcessNode& Node )
 {
-    inspection_->SetProcess( Node.exiting || Node.pseudo ? std::nullopt : std::optional( Node.key ), Node.sample.basePriority );
+    inspection_->SetProcess( Node.exiting || Node.pseudo ? std::nullopt : std::optional( Node.key ), Node.sample.basePriority, &Node.sample );
     const auto Key = QString( "p:%1:%2:%3" ).arg( Node.key.pid ).arg( Node.key.createTime ).arg( Node.detailsRevision );
     const auto& Colors = fm::style::ThemeManager::instance().colors();
     if( shownKey_ != Key )
     {
         shownKey_ = Key;
         while( form_->rowCount() ) form_->removeRow( 0 );
-        const auto Add = [this]( const QString& Label, const QString& Value, bool Mono = false ) {
+        const auto Add = [this]( const QString& Label, const QString& Value ) {
             auto* Text = new QLabel( Value.isEmpty() ? tr( "—" ) : Value );
             Text->setWordWrap( true );
             Text->setTextInteractionFlags( Qt::TextSelectableByMouse );
-            if( Mono ) Text->setFont( QFontDatabase::systemFont( QFontDatabase::FixedFont ) );
             form_->addRow( Label, Text );
         };
         const auto* Parent = source_->Processes()->Find( { Node.sample.parentPid, 0 } );
@@ -1591,8 +1590,8 @@ void CSystemDetailView::showProcess( const hc::sys::ProcessNode& Node )
         Add( tr( "PID / 부모" ), tr( "%1 · 부모 %2" ).arg( Node.key.pid ).arg( Node.sample.parentPid ) );
         Add( tr( "사용자" ), Node.user.isEmpty() ? QString{} : tr( "%1 · 세션 %2 · 무결성 %3" ).arg( Node.user ).arg( Node.sample.sessionId ).arg( hc::sys::IntegrityText( Node.integrity ) ) );
         Add( tr( "시작 시각" ), hc::sys::FileTimeText( Node.key.createTime ) );
-        Add( tr( "이미지 경로" ), Node.image, true );
-        Add( tr( "명령줄" ), Node.commandLine, true );
+        Add( tr( "이미지 경로" ), Node.image );
+        Add( tr( "명령줄" ), Node.commandLine );
         Add( tr( "회사·버전" ), Node.company + ( Node.version.isEmpty() ? QString{} : " · " + Node.version ) );
         Add( tr( "보호" ), Node.protectedProcess ? tr( "보호된 프로세스" ) : Node.critical ? tr( "중요 프로세스" ) : tr( "없음" ) );
         hc::ui::AddProcessSecurityRows( form_, Node.key );
@@ -1633,7 +1632,7 @@ void CSystemDetailView::showProcess( const hc::sys::ProcessNode& Node )
         }
     }
     title_->setText( QString::fromStdWString( hc::system::ProcessDisplayName( Node.sample ) ) );
-    subtitle_->setText( QStringList{ Node.description, Node.company }.filter( QRegularExpression( "\\S" ) ).join( " · " ) );
+    subtitle_->setText( QStringList{ source_->Processes()->DescriptionText( Node ), Node.company }.filter( QRegularExpression( "\\S" ) ).join( " · " ) );
     QStringList Badges;
     if( !signature_.isEmpty() ) Badges << signature_;
     Badges << ( Node.wow64 ? tr( "32비트" ) : tr( "64비트" ) );
@@ -1706,11 +1705,10 @@ void CSystemDetailView::showService( const QString& Name )
     if( renderedStatus_ == StatusKey ) return;
     renderedStatus_ = StatusKey;
     while( form_->rowCount() ) form_->removeRow( 0 );
-    const auto Add = [this]( const QString& Label, const QString& Value, bool Mono = false ) {
+    const auto Add = [this]( const QString& Label, const QString& Value ) {
         auto* Text = new QLabel( Value.isEmpty() ? tr( "—" ) : Value );
         Text->setWordWrap( true );
         Text->setTextInteractionFlags( Qt::TextSelectableByMouse );
-        if( Mono ) Text->setFont( QFontDatabase::systemFont( QFontDatabase::FixedFont ) );
         form_->addRow( Label, Text );
     };
     Add( tr( "프로세스" ), Row->status.pid ? tr( "PID %1 · 바로 가기 메뉴의 ‘프로세스 보기로 이동’" ).arg( Row->status.pid ) : QString{} );
@@ -1719,8 +1717,8 @@ void CSystemDetailView::showService( const QString& Name )
         Add( tr( "서비스 구성" ), hc::sys::Win32ErrorText( configError_ ) );
         return;
     }
-    Add( tr( "실행 파일" ), QString::fromStdWString( config_.resolvedImage ), true );
-    Add( tr( "명령줄" ), QString::fromStdWString( config_.binaryPath ), true );
+    Add( tr( "실행 파일" ), QString::fromStdWString( config_.resolvedImage ) );
+    Add( tr( "명령줄" ), QString::fromStdWString( config_.binaryPath ) );
     Add( tr( "설명" ), QString::fromStdWString( config_.description ) );
     Add( tr( "오류 제어" ), config_.errorControl == 0 ? tr( "무시" ) : config_.errorControl == 1 ? tr( "보통" ) : config_.errorControl == 2 ? tr( "심각" ) : tr( "매우 심각" ) );
     Add( tr( "마지막 종료 코드" ), QString::number( Row->status.win32ExitCode ) + ( Row->status.serviceExitCode ? tr( " · 서비스 코드 %1" ).arg( Row->status.serviceExitCode ) : QString{} ) );

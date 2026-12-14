@@ -7900,9 +7900,20 @@ private slots:
             { .sample = { .key = { RootPid, 1 }, .imageName = L"hc-search-root.exe" } },
             { .sample = { .key = { ParentPid, 2 }, .parentPid = RootPid, .imageName = L"hc-search-parent.exe" } },
             { .sample = { .key = { TargetPid, 3 }, .parentPid = ParentPid, .imageName = L"hc-search-result.exe" } },
-            { .sample = { .key = { SiblingPid, 4 }, .parentPid = ParentPid, .imageName = L"hc-search-sibling.exe" } },
+            { .sample = { .key = { SiblingPid, 4 }, .parentPid = ParentPid, .imageName = L"svchost.exe" } },
         };
         Model->Apply(Snapshot);
+        const auto Description = Model->IndexOf({SiblingPid, 4}).siblingAtColumn(hc::sys::ProcessTreeModel::Description);
+        Model->SetServices({{SiblingPid, {"seclogon"}}});
+        QVERIFY(Description.data().toString().endsWith(" (seclogon)"));
+        System.SetSearch("seclogon");
+        QCOMPARE(System.VisibleRowCount(), 3);
+        Model->SetServices({{SiblingPid, {"EventLog", "Schedule"}}});
+        QCOMPARE(System.VisibleRowCount(), 0);
+        QVERIFY(Description.data().toString().endsWith(" (EventLog, Schedule)"));
+        Model->SetServices({});
+        QVERIFY(!Description.data().toString().contains("EventLog"));
+        System.SetSearch({});
         Rows->expandToLevel(4);
         QCOMPARE(System.VisibleRowCount(), 4);
         Rows->collapse(Rows->getRow(0).modelIndex(0));

@@ -86,6 +86,7 @@ public:
     // 끝내기 순서: 하위부터. Root 자신을 마지막에 둔다.
     QVector<const ProcessNode*> Descendants( const hc::system::ProcessKey& Root ) const;
     QStringList        Services( quint32 Pid ) const { return services_.value( Pid ); }
+    QString            DescriptionText( const ProcessNode& Node ) const;
     Category           CategoryOf( const ProcessNode& Node ) const;
     const hc::system::SystemTotals& Totals() const { return totals_; }
     int                ProcessCount() const { return int( nodes_.size() ); }

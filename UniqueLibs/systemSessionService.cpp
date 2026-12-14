@@ -9,6 +9,7 @@
 /// 공통 라이브러리
 #include "commonLibs/system/processActions.hpp"
 #include "commonLibs/system/processInfo.hpp"
+#include "commonLibs/system/processSnapshot.hpp"
 #include "commonLibs/system/serviceControl.hpp"
 #include "commonLibs/system/defenderExclusion.hpp"
 #include "commonLibs/index/serviceProtection.hpp"
@@ -40,7 +41,22 @@ bool IsAction( const QString& Kind )
 {
     if (Kind == "process.environment" || Kind.startsWith("process.environment.")) return false;
     if (Kind.startsWith("registry.")) return Kind == "registry.apply" || Kind == "registry.policyApply";
-    return Kind != "ping" && Kind != "process.details" && Kind != "service.query" && Kind != "service.details" && Kind != "service.preflight";
+    return Kind != "ping" && Kind != "process.details" && Kind != "process.performance"
+        && Kind != "service.query" && Kind != "service.details" && Kind != "service.preflight";
+}
+
+// 양쪽에서 같은 필드 목록을 사용한다. 누락된 계수와 실제 0을 구분한다.
+template<class Visitor>
+void visitPerformance( hc::system::ProcessPerformance& V, Visitor Visit )
+{
+    Visit( "kernelTime", V.kernelTime ); Visit( "userTime", V.userTime ); Visit( "cycles", V.cycles );
+    Visit( "virtualBytes", V.virtualBytes ); Visit( "privateBytes", V.privateBytes ); Visit( "peakPrivate", V.peakPrivate );
+    Visit( "workingSet", V.workingSet ); Visit( "peakWorkingSet", V.peakWorkingSet );
+    Visit( "privateWorkingSet", V.privateWorkingSet ); Visit( "shareableWorkingSet", V.shareableWorkingSet );
+    Visit( "sharedWorkingSet", V.sharedWorkingSet ); Visit( "faults", V.faults );
+    Visit( "memoryPriority", V.memoryPriority ); Visit( "ioPriority", V.ioPriority );
+    Visit( "handles", V.handles ); Visit( "peakHandles", V.peakHandles ); Visit( "gdi", V.gdi ); Visit( "user", V.user );
+    Visit( "read", V.read ); Visit( "write", V.write ); Visit( "other", V.other );
 }
 
 hc::system::ProcessTarget TargetFrom( const QJsonObject& Object )
@@ -174,6 +190,22 @@ QJsonObject Handle( const QString& Kind, const QJsonObject& Request, quint32 Cal
         return { { "outcome", "Completed" }, { "startType", StartTypeName( Config.start ) }, { "trigger", Config.triggerStart },
                  { "account", Text( Config.account ) }, { "description", Text( Config.description ) }, { "image", Text( Config.resolvedImage ) },
                  { "binaryPath", Text( Config.binaryPath ) } };
+    }
+    if( Kind == "process.performance" )
+    {
+        const auto Pid = Request["pid"].toInteger();
+        const auto Created = Request["created"].toString().toULongLong();
+        if( Pid <= 0 || Pid > UINT32_MAX || !Created ) return ErrorObject( ERROR_INVALID_PARAMETER );
+        auto Value = hc::system::QueryProcessPerformance( { quint32( Pid ), Created } );
+        auto Result = ErrorObject( Value.error );
+        if( Value.error ) return Result;
+        visitPerformance( Value, [&]<class T>( const char* Name, const std::optional<T>& Field ) {
+            if( !Field ) return;
+            if constexpr( std::is_same_v<T, hc::system::ProcessPerformance::Io> )
+                Result[Name] = QJsonArray{ QString::number( Field->operations ), QString::number( Field->bytes ) };
+            else Result[Name] = QString::number( *Field );
+        } );
+        return Result;
     }
     if( Kind == "process.details" )
     {
@@ -381,6 +413,25 @@ QJsonObject SystemSessionClient::RequestIfConnected( const QString& Kind, QJsonO
     auto Reply = channel_->Exchange( std::move( Payload ), Timeout, IsAction( Kind ) );
     if( channel_->Cancelled() ) connected_ = false;
     return Reply;
+}
+
+bool SystemSessionClient::ReadPerformanceIfConnected( const hc::system::ProcessKey& Key, hc::system::ProcessPerformance& Value )
+{
+    const auto Reply = RequestIfConnected( "process.performance",
+        { { "pid", qint64( Key.pid ) }, { "created", QString::number( Key.createTime ) } } );
+    if( Reply["outcome"] != "Completed" ) return false;
+    visitPerformance( Value, [&]<class T>( const char* Name, std::optional<T>& Field ) {
+        const auto Item = Reply.value( Name );
+        if( Item.isUndefined() ) return;
+        if constexpr( std::is_same_v<T, hc::system::ProcessPerformance::Io> )
+        {
+            const auto Pair = Item.toArray();
+            if( Pair.size() == 2 ) Field = T{ Pair.at( 0 ).toString().toULongLong(), Pair.at( 1 ).toString().toULongLong() };
+        }
+        else Field = T( Item.toString().toULongLong() );
+    } );
+    Value.error = 0;
+    return true;
 }
 
 QJsonObject SystemSessionClient::Request( const QString& Kind, QJsonObject Payload, unsigned long Timeout )

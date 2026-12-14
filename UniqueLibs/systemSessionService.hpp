@@ -10,6 +10,7 @@
 //   process.priority    { target, priorityClass, allowWarned }
 //   process.efficiency  { target, enable, allowWarned }
 //   process.details     { pid, created }
+//   process.performance { pid, created }
 //   service.query       { name }  — 표준 권한으로 구성을 읽지 못한 서비스
 //   service.details   { name }  — 속성과 종속 서비스 조회
 //   service.preflight { name, expected, restart } — 제어 전 권한 및 상태 확인
@@ -24,6 +25,7 @@
 #include <mutex>
 #include <atomic>
 
+namespace hc::system { struct ProcessKey; struct ProcessPerformance; }
 namespace hc::admin {
 
 class ChannelClient;
@@ -38,6 +40,7 @@ public:
     QJsonObject Request( const QString& Kind, QJsonObject Payload, unsigned long Timeout = 60000 );
     // 이미 연결된 세션에만 보낸다. 연결이 없으면 도우미를 띄우지(UAC 확인) 않고 outcome = "Unavailable".
     QJsonObject RequestIfConnected( const QString& Kind, QJsonObject Payload, unsigned long Timeout = 15000 );
+    bool ReadPerformanceIfConnected( const hc::system::ProcessKey& Key, hc::system::ProcessPerformance& Value );
     bool        Connected() const;
     bool        Starting() const { return starting_.load(); }
     quint64     Generation() const { return generation_.load(); }

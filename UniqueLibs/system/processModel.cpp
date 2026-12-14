@@ -86,17 +86,23 @@ void ProcessTreeModel::SetServices( const QHash<quint32, QStringList>& ByPid )
 {
     QSet<quint32> Changed;
     for( auto It = ByPid.cbegin(); It != ByPid.cend(); ++It )
-        if( !services_.contains( It.key() ) ) Changed.insert( It.key() );
+        if( services_.value( It.key() ) != It.value() ) Changed.insert( It.key() );
     for( auto It = services_.cbegin(); It != services_.cend(); ++It )
         if( !ByPid.contains( It.key() ) ) Changed.insert( It.key() );
     services_ = ByPid;
     if( Changed.isEmpty() )
         return;
+    QVector<hc::system::ProcessKey> Updated;
     emit sigBatchStarted();
     for( const auto Pid : Changed )
         if( auto* Node = byPid_.value( Pid ); Node && Node->row >= 0 )
-            emit dataChanged( indexOfNode( Node, 0 ), indexOfNode( Node, ColumnCount - 1 ), { Qt::BackgroundRole } );
+        {
+            ++Node->detailsRevision;
+            Updated.append( Node->key );
+            emit dataChanged( indexOfNode( Node, 0 ), indexOfNode( Node, ColumnCount - 1 ) );
+        }
     emit sigBatchFinished();
+    if( !Updated.isEmpty() ) emit sigDetailsLoaded( Updated );
 }
 
 void ProcessTreeModel::RefreshColors()
@@ -315,9 +321,17 @@ void ProcessTreeModel::SetFlat( bool Flat )
     endResetModel();
 }
 
+QString ProcessTreeModel::DescriptionText( const ProcessNode& Node ) const
+{
+    if( Node.name.compare( "svchost.exe", Qt::CaseInsensitive ) != 0 ) return Node.description;
+    const auto Names = Services( Node.key.pid );
+    if( Names.isEmpty() ) return Node.description;
+    return ( Node.description.isEmpty() ? Node.name : Node.description ) + " (" + Names.join( ", " ) + ")";
+}
+
 QString ProcessTreeModel::searchText( const ProcessNode& Node ) const
 {
-    return Node.name + '\n' + Node.description + '\n' + Node.commandLine + '\n' + Node.user + '\n'
+    return Node.name + '\n' + DescriptionText( Node ) + '\n' + Node.commandLine + '\n' + Node.user + '\n'
            + QString::number( Node.key.pid );
 }
 
@@ -652,7 +666,7 @@ QVariant ProcessTreeModel::data( const QModelIndex& Index, int Role ) const
                 case PrivateBytes: return Node->key.pid == 0 ? QString{} : FormatBytes( Node->sample.privateBytes );
                 case WorkingSet:   return Node->key.pid == 0 ? QString{} : FormatBytes( Node->sample.workingSet );
                 case User:         return Node->user;
-                case Description:  return Node->key.pid == 4 ? tr( "NT Kernel & System" ) : Node->description;
+                case Description:  return Node->key.pid == 4 ? tr( "NT Kernel & System" ) : DescriptionText( *Node );
                 case Company:      return Node->company;
                 case Threads:      return QString::number( Node->sample.threadCount );
                 case Handles:      return QString::number( Node->sample.handleCount );
@@ -847,7 +861,7 @@ bool ProcessFilterProxy::Matches( const QModelIndex& SourceIndex ) const
     if( !Node || Node->pseudo )
         return false;
     if( ( scopes_ & ScopeName ) && Node->name.contains( text_, Qt::CaseInsensitive ) ) return true;
-    if( ( scopes_ & ScopeDescription ) && Node->description.contains( text_, Qt::CaseInsensitive ) ) return true;
+    if( ( scopes_ & ScopeDescription ) && Model->DescriptionText( *Node ).contains( text_, Qt::CaseInsensitive ) ) return true;
     if( ( scopes_ & ScopeCommandLine ) && Node->commandLine.contains( text_, Qt::CaseInsensitive ) ) return true;
     if( ( scopes_ & ScopeUser ) && Node->user.contains( text_, Qt::CaseInsensitive ) ) return true;
     if( ( scopes_ & ScopePid ) && QString::number( Node->key.pid ) == text_ ) return true;

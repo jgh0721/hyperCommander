@@ -9,6 +9,7 @@
 
 /// 고유 라이브러리
 #include "UniqueLibs/system/systemSupport.hpp"
+#include "UniqueLibs/systemSessionService.hpp"
 
 /// 공통 라이브러리
 
@@ -158,9 +159,19 @@ void ProcessInspectionTabs::SetVisible( bool Visible )
         tabs_->setTabVisible( tabs_->indexOf( Page ), Visible );
 }
 
-void ProcessInspectionTabs::SetProcess( std::optional<hc::system::ProcessKey> Key, int BasePriority )
+void ProcessInspectionTabs::SetProcess( std::optional<hc::system::ProcessKey> Key, int BasePriority, const hc::system::ProcessSample* Sample )
 {
     basePriority_ = BasePriority;
+    sampled_ = {};
+    if( Sample && Key == Sample->key )
+    {
+        sampled_.kernelTime = Sample->kernelTime;
+        sampled_.userTime = Sample->userTime;
+        sampled_.cycles = Sample->cycleTime;
+        sampled_.workingSet = Sample->workingSet;
+        sampled_.privateBytes = Sample->privateBytes;
+        sampled_.handles = Sample->handleCount;
+    }
     if( key_ == Key ) return;
     key_ = Key;
     activate();
@@ -200,7 +211,13 @@ void ProcessInspectionTabs::refresh()
     if( Page == performancePage_ )
     {
         busy_ = true;
-        hc::sys::RunAsync( this, [Key] { return hc::system::QueryProcessPerformance( Key ); },
+        hc::sys::RunAsync( this, [Key] {
+                auto Value = hc::system::QueryProcessPerformance( Key );
+                if( ( Value.error == ERROR_ACCESS_DENIED || ( !Value.error && !Value.privateWorkingSet ) )
+                    && hc::sys::AdminSessionConnected() )
+                    hc::sys::AdminSession().ReadPerformanceIfConnected( Key, Value );
+                return Value;
+            },
             [this, Done]( const hc::system::ProcessPerformance& Value ) { if( Done() ) showPerformance( Value ); } );
     }
     else if( Page == handlesPage_ || Page == modulesPage_ )
@@ -236,9 +253,13 @@ void ProcessInspectionTabs::showObjects( QTreeWidget* Tree, const hc::system::Pr
     Tree->setUpdatesEnabled( true );
 }
 
-void ProcessInspectionTabs::showPerformance( const hc::system::ProcessPerformance& Value )
+void ProcessInspectionTabs::showPerformance( const hc::system::ProcessPerformance& Result )
 {
-    status_->setVisible( Value.error != 0 );
+    // 보호 프로세스는 도우미도 열지 못할 수 있다. 같은 프로세스의 목록 표본은 계속 표시한다.
+    const bool Limited = Result.error == ERROR_ACCESS_DENIED && sampled_.kernelTime.has_value();
+    const auto& Value = Limited ? sampled_ : Result;
+    status_->setVisible( Result.error != 0 );
+    if( Limited ) status_->setText( tr( "상세 조회 권한이 없어 프로세스 목록에서 수집한 값만 표시합니다." ) );
     if( Value.error )
     {
         for( auto* Field : fields_ ) Field->setText( QStringLiteral( "—" ) );
