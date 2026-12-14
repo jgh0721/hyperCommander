@@ -1116,6 +1116,44 @@ private slots:
         // 트리 연결선은 설정으로 끄고 켠다. 갱신을 멈춰 같은 화면에서 비교한다.
         {
             View->TogglePause(); QTRY_VERIFY(View->Paused());
+            // 커서 위의 다른 가지를 접고 다시 펼쳐도 같은 프로세스가 같은 화면 행에 남는다.
+            {
+                auto* Tree = View->findChild<Qtitan::TreeGrid*>("hc.system.grid"); QVERIFY(Tree);
+                auto* Rows = Tree->view<Qtitan::GridTreeView>(); QVERIFY(Rows);
+                Rows->expandToLevel(std::numeric_limits<int>::max());
+                auto* Scroll = Rows->verticalScrollBar();
+                QTRY_VERIFY(Scroll->maximum() > 0);
+                const int Step = Scroll->singleStep();
+                QVERIFY(Step > 0);
+                QModelIndex Branch;
+                int Target = -1;
+                for (int I = 1; I < Rows->getRowCount() && Target < 0; ++I) {
+                    const auto Index = Rows->getRow(I).modelIndex(0);
+                    if (!Index.isValid() || !Index.model()->hasChildren(Index)) continue;
+                    const auto Next = Index.siblingAtRow(Index.row() + 1);
+                    if (!Next.isValid()) continue;
+                    const auto Row = Rows->getRow(Next);
+                    if (!Row.isValid() || Row.rowIndex() <= I + 1 || Row.rowIndex() - I >= Scroll->maximum() / Step) continue;
+                    Branch = Index;
+                    Target = Row.rowIndex();
+                }
+                QVERIFY(Target > 0);
+                Rows->setFocusedRowIndex(Target);
+                Rows->toggleRowSelection(Target);
+                Scroll->setValue((Target - 1) * Step);
+                const auto Current = View->CurrentProcess(); QVERIFY(Current);
+                const auto Offset = [&] { return Rows->focusedRowIndex() - Scroll->value() / Step; };
+                const int BeforeOffset = Offset();
+                for (bool Open : {false, true}) {
+                    if (Open) Rows->expand(Branch); else Rows->collapse(Branch);
+                    QCoreApplication::processEvents();
+                    QVERIFY(View->CurrentProcess() && View->CurrentProcess()->key == Current->key);
+                    QVERIFY(Rows->modelController()->isRowSelected(Rows->focusedRow()));
+                    QVERIFY(Open ? Rows->focusedRowIndex() == Target : Rows->focusedRowIndex() < Target);
+                    QCOMPARE(Offset(), BeforeOffset);
+                }
+                Rows->toggleRowSelection(Target);
+            }
             // 시험 프로세스는 셸 아래 깊은 곳에 있으므로 그 행 둘레에는 연결선이 있다.
             View->SelectProcess(GetCurrentProcessId());
             QTRY_VERIFY(View->CurrentProcess() && View->CurrentProcess()->key.pid == GetCurrentProcessId()); QTest::qWait(300);

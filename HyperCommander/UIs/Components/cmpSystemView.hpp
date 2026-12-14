@@ -149,6 +149,8 @@ private:
     Qtitan::GridTreeView*              view_ = nullptr;
     hc::sys::ProcessTreeModel*         processes_ = nullptr;
     hc::sys::ProcessFilterProxy*       processProxy_ = nullptr;
+    int                                processRowOffset_ = -1;
+    int                                processRowCount_ = 0;
     hc::sys::ServiceListModel*         services_ = nullptr;
     hc::sys::ServiceFilterProxy*       serviceProxy_ = nullptr;
     std::shared_ptr<hc::system::ProcessCollector> collector_;

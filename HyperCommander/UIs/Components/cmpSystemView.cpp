@@ -38,6 +38,7 @@
 #include <QStyleOptionViewItem>
 #include <QPushButton>
 #include <QScrollArea>
+#include <QScrollBar>
 #include <QTabWidget>
 #include <QToolButton>
 #include <QTreeWidget>
@@ -203,6 +204,26 @@ CSystemView::CSystemView( Kind Value, QWidget* Parent, bool Restoring )
         processProxy_->setSourceModel( processes_ );
         processProxy_->SetOwnOnly( !settings_.allUsers );
         view_->setModel( processProxy_ );
+        // Qtitan은 트리 변경 뒤에도 같은 모델 항목에 포커스를 유지한다. 위쪽 가지가
+        // 늘거나 줄면 화면에서의 행 위치도 유지하되, 사용자가 화면 밖으로 스크롤한 커서는 따라가지 않는다.
+        auto* Controller = view_->modelController();
+        connect( Controller, &Qtitan::GridModelController::aboutToBeChanged, this, [this] {
+            processRowOffset_ = -1;
+            if( Flat() || !expandedOnce_ ) return;
+            const auto* Scroll = view_->verticalScrollBar();
+            const int Step = Scroll->singleStep();
+            if( Step <= 0 || Scroll->isSliderDown() ) return;
+            processRowCount_ = view_->getRowCount();
+            const int Offset = view_->focusedRowIndex() - Scroll->value() / Step;
+            const int Visible = processRowCount_ - Scroll->maximum() / Step;
+            if( Offset >= 0 && Offset < Visible ) processRowOffset_ = Offset;
+        } );
+        connect( Controller, &Qtitan::GridModelController::changed, this, [this] {
+            const int Offset = std::exchange( processRowOffset_, -1 );
+            if( Offset < 0 || processRowCount_ == view_->getRowCount() || view_->focusedRowIndex() < 0 ) return;
+            auto* Scroll = view_->verticalScrollBar();
+            Scroll->setValue( ( view_->focusedRowIndex() - Offset ) * Scroll->singleStep() );
+        } );
         connect( searchScope_, &QComboBox::currentIndexChanged, this, [this] {
             processProxy_->SetScopes( searchScope_->currentData().toInt() );
             expandProcessSearchResults();
