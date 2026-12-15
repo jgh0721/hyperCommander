@@ -366,6 +366,20 @@ namespace hc::document
             if(!Size.isEmpty()) {
                 // Qt and the OS report allocation failure; image dimensions are not a product quota.
                 QImageReader::setAllocationLimit(0);
+                const bool Jpeg = Input.bytes_.startsWith(QByteArray("\xff\xd8", 2));
+                qsizetype BrokenScan = -1;
+                if (Jpeg && !HasCompleteJpeg(Input.bytes_, &BrokenScan)) {
+                    // Only a display request can accept provisional pixels.
+                    if (!DeferOriginal) return Invalid("document-image-incomplete");
+                    ImageReader.setAutoTransform(true);
+                    Input.image_ = ImagePartialDecoder::RecoverJpeg(Input.bytes_, BrokenScan);
+                    if (Input.image_.isNull()) Input.image_ = ImageReader.read();
+                    if (auto Stop = Context.Check({"document"})) return *Stop;
+                    if (Input.image_.isNull()) return Invalid("document-image-incomplete");
+                    Input.partialImage_ = true;
+                    Input.viewId_ = "image";
+                    return Input;
+                }
                 bool PreviewPublished=false;
                 if(Preview || DeferOriginal) {
                     ImageReader.setAutoTransform(true);
@@ -374,8 +388,7 @@ namespace hc::document
                     if (!Scaled.isNull()) {
                         if (Preview) { Preview(Scaled); PreviewPublished = true; }
                         if (Input.deferredOriginalSize_.isValid() && Input.deferredOriginalSize_ != Scaled.size()) {
-                            if (Input.bytes_.startsWith(QByteArray("\xff\xd8", 2)) && !HasCompleteJpeg(Input.bytes_))
-                                return Invalid("document-image-incomplete");
+
                             Input.image_ = std::move(Scaled);
                             if (auto Stop = Context.Check({"document"})) return *Stop;
                             ImageDecodeCache::Remember(Canonical, {Input.bytes_, Input.hash_, Revision,
@@ -388,8 +401,7 @@ namespace hc::document
                 }
                 if(auto Stop=Context.Check({"document"}))return *Stop;
                 ImageReader.setAutoTransform(true);{ImageTraceSpan DecodeTrace("image.decode",Path);Input.image_=ImageReader.read();}
-                const bool IncompleteJpeg=Input.bytes_.startsWith(QByteArray("\xff\xd8",2))&&!HasCompleteJpeg(Input.bytes_);
-                if(Input.image_.isNull() || IncompleteJpeg){
+                if(Input.image_.isNull()){
                     if(Preview){auto Partial=ImagePartialDecoder::Decode(Input.bytes_);if(!Partial.isNull())Preview(std::move(Partial));}
                     if (const auto* Code = PhotoshopCompositeError(Input.bytes_)) return Invalid(Code);
                     return Invalid("document-image-incomplete");

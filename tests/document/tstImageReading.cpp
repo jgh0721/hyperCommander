@@ -2221,6 +2221,49 @@ private slots:
         auto Single = ReadDocumentFile(File.fileName()); QVERIFY(Single.HasValue());
         QCOMPARE(Single.Value().image_.size(), Image.size()); QCOMPARE(Single.Value().bytes_, Bytes);
     }
+    void damagedJpegScanRemainsViewable()
+    {
+        QTemporaryDir Root;
+        const auto Path = Root.filePath("damaged.jpg");
+        QImage Image(640, 480, QImage::Format_RGB32);
+        Image.fill(Qt::red);
+        QVERIFY(Image.save(Path, "JPEG"));
+        QFile File(Path);
+        QVERIFY(File.open(QIODevice::ReadWrite));
+        auto Bytes = File.readAll();
+        Bytes.insert(Bytes.size() / 2, QByteArray::fromHex("ff5bff21ffd8"));
+        QVERIFY(File.seek(0));
+        QCOMPARE(File.write(Bytes), Bytes.size());
+        File.close();
+        auto Display = ReadDocumentFile(Path, {}, true, {}, {128, 128}, {}, {}, true);
+        QVERIFY(Display.HasValue());
+        QVERIFY(Display.Value().partialImage_);
+        QCOMPARE(Display.Value().bytes_, Bytes);
+        QCOMPARE(Display.Value().image_.size(), Image.size());
+        QVERIFY(Display.Value().image_.pixelColor(10, 10).red() > 240);
+        QVERIFY(!ReadDocumentFile(Path).HasValue());
+        auto Book = OpenImageBook(Root.path());
+        QVERIFY(Book.HasValue());
+        auto Page = ReadImagePage(Book.Value(), 0);
+        QVERIFY(Page.HasValue());
+        QCOMPARE(Page.Value().warning_, QString("image-jpeg-incomplete"));
+    }
+    void reportedDamagedJpeg()
+    {
+        const auto Path = qEnvironmentVariable("HC_DAMAGED_JPEG");
+        if (Path.isEmpty()) QSKIP("Optional read-only damaged JPEG");
+        auto Display = ReadDocumentFile(Path, {}, true, {}, {512, 512}, {}, {}, true);
+        QVERIFY(Display.HasValue());
+        QVERIFY(Display.Value().partialImage_);
+        QCOMPARE(Display.Value().image_.size(), QSize(1600, 1107));
+        const auto& Image = Display.Value().image_;
+        for (int Y : {20, 1050}) {
+            QSet<QRgb> Colors;
+            for (int X = 0; X < Image.width(); ++X) Colors.insert(Image.pixel(X, Y));
+            qInfo() << Y << Colors.size();
+            QVERIFY(Colors.size() > 1);
+        }
+    }
     void truncatedJpegRemainsViewableWithWarning()
     {
         QTemporaryDir Root;QImage Image(120,160,QImage::Format_RGB32);Image.fill(Qt::red);
@@ -2231,6 +2274,10 @@ private slots:
         auto Book=OpenImageBook(Root.path());QVERIFY(Book.HasValue());auto Page=ReadImagePage(Book.Value(),0);
         QVERIFY(Page.HasValue());QVERIFY(!Page.Value().image_.isNull());QCOMPARE(Page.Value().warning_,QString("image-jpeg-incomplete"));
         QCOMPARE(QFileInfo(File).size(),qint64(Bytes.size()));
+        auto Display = ReadDocumentFile(File.fileName(), {}, true, {}, {32, 32}, {}, {}, true);
+        QVERIFY(Display.HasValue());
+        QVERIFY(Display.Value().partialImage_);
+        QCOMPARE(Display.Value().image_.size(), Image.size());
         auto Single=ReadDocumentFile(File.fileName());QVERIFY(!Single.HasValue());
         QCOMPARE(Single.Failure().code_,std::string("document-image-incomplete"));
     }

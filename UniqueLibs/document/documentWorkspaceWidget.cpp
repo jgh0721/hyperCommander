@@ -1974,7 +1974,7 @@ namespace hc::document
                     Tab->input_=std::move(Result.Value());Tab->path_=Tab->input_.path_;
                     Tab->sourceToken_=Token;Tab->archiveNavigationToken_=Token;Tab->broker_=false;Tab->hostSlot_=false;
                     Tab->originalAuthority_ = !Archive;
-                    Tab->originalSave_ = !Archive && !(Tab->input_.source_.attributes_ & 1u) && !IsCompositeOnlyImage(Tab->input_.bytes_);
+                    Tab->originalSave_ = !Archive && !Tab->input_.partialImage_ && !(Tab->input_.source_.attributes_ & 1u) && !IsCompositeOnlyImage(Tab->input_.bytes_);
                     if (!Archive) Tab->readingPath_.clear();
                     Tab->readingEntry_ = ReadingEntry;
                     Tab->displayName_ = DisplayName;
@@ -2134,7 +2134,7 @@ namespace hc::document
                 const bool Hwp=hc::document::IsWebDocumentFormat(Tab->input_.viewId_);
                 // SQLite 는 sqlite3 가 파일을 직접 쓴다(커밋). 문서 바이트 저장 · 중개 저장을 쓰지 않는다.
                 const bool Sqlite=Tab->input_.viewId_=="sqlite";
-                const bool CompositeOnly = Tab->input_.viewId_ == "image" && IsCompositeOnlyImage(Tab->input_.bytes_);
+                const bool CompositeOnly = Tab->input_.partialImage_ || (Tab->input_.viewId_ == "image" && IsCompositeOnlyImage(Tab->input_.bytes_));
                 Tab->originalSave_ = !Hwp && !Sqlite && !CompositeOnly && Tab->originalAuthority_ && !Tab->input_.book_ && !Tab->recovered_ && !(Tab->input_.source_.attributes_ & 1u);
                 if(Hwp || Sqlite || Tab->input_.viewId_=="epub")Tab->broker_=false;
                 if (Tab->input_.book_ || CompositeOnly) Tab->broker_ = false;
@@ -2719,7 +2719,7 @@ namespace hc::document
                         const auto Begun=Tab->session_->BeginOpen(true);
                         if(!Begun.HasValue())break;
                         Tab->sourceToken_ = Item["sourceToken"].toString();
-                        const bool CompositeOnly = Tab->input_.viewId_ == "image" && IsCompositeOnlyImage(Tab->input_.bytes_);
+                        const bool CompositeOnly = Tab->input_.partialImage_ || (Tab->input_.viewId_ == "image" && IsCompositeOnlyImage(Tab->input_.bytes_));
                         Tab->broker_ = Item["broker"].toBool() && !Tab->input_.book_ && !Tab->pane_->IsProcessDocument() && !CompositeOnly;
                         Tab->displayName_=Item["displayName"].toString();
                         SourceIdentity Source{Tab->input_.source_,{},Tab->path_.toUtf8().toStdString(),Tab->sourceToken_.toStdString(),Tab->broker_};

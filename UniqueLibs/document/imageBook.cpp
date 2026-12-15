@@ -595,8 +595,12 @@ storage::Result<ImagePageContent> ReadImagePage(const std::shared_ptr<ImageBook>
         }
     }
     Content.format_ = QString::fromLatin1(Reader.format());
-    if(Content.bytes_.startsWith(QByteArray("\xff\xd8",2)) && !HasCompleteJpeg(Content.bytes_))
+    qsizetype BrokenScan = -1;
+    if(Content.bytes_.startsWith(QByteArray("\xff\xd8",2)) && !HasCompleteJpeg(Content.bytes_, &BrokenScan)) {
         Content.warning_="image-jpeg-incomplete";
+        if (Content.image_.isNull())
+            Content.image_ = ImagePartialDecoder::RecoverJpeg(Content.bytes_, BrokenScan);
+    }
     if(Content.image_.isNull()){
         if (const auto* Code = PhotoshopCompositeError(Content.bytes_)) return Error(Code);
         Content.image_=ImagePartialDecoder::Decode(Content.bytes_);

@@ -365,6 +365,8 @@ namespace hc::document
         if(pdf_){connect(pdf_,&QPDFView::ContentChanged,this,&DocumentViewPane::ContentChanged);connect(pdf_,&QPDFView::viewStateChanged,this,&DocumentViewPane::ViewStateChanged);buildPdfChrome();}
         if(image_) {
             const auto OriginalActions=toolbar_->actions();
+            if (Input.partialImage_)
+                toolbar_->addWidget(new QLabel(tr("손상된 JPEG의 일부만 표시됩니다."), toolbar_));
             reading_=new ImageReadingView(this);reading_->hide();layout()->addWidget(reading_);
             // Reading context menu (plan 8.5): 쪽으로 이동… opens the page picker (a dialog in full screen), 전체 화면 toggles it.
             connect(reading_,&ImageReadingView::WorkspaceCommandRequested,this,&DocumentViewPane::WorkspaceCommandRequested);
@@ -381,7 +383,7 @@ namespace hc::document
             const auto Path = Input.path_;
             // A fitted preview is not a full-resolution page. On session restore
             // the saved page can also differ from the file originally opened.
-            const auto First = Book && Book->selectedPage_ >= 0 && !Input.deferredOriginalSize_.isValid()
+            const auto First = Book && Book->selectedPage_ >= 0 && !Input.partialImage_ && !Input.deferredOriginalSize_.isValid()
                 ? Input.image_ : QImage{};
             connect(Mode,&QComboBox::activated,this,[this,Book,Path,First,Mode](int Value){
                 if(image_->isModified()||image_->IsEditing()) {const QSignalBlocker Block(Mode);Mode->setCurrentIndex(0);hc::ui::MessageDialog::information(this,tr("읽기 모드"),tr("편집한 이미지를 저장한 후 읽기 모드로 전환하십시오."));return;}

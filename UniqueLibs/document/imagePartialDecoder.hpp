@@ -59,6 +59,34 @@ namespace hc::document
                 *DeferredSize = Original;
             return Image;
         }
+        // Only the display copy may lose data. Resume at restart markers,
+        // where JPEG predictors reset, or end the scan after the usable prefix.
+        static QImage RecoverJpeg(const QByteArray& Bytes, qsizetype BrokenScan)
+        {
+            if (BrokenScan < 0) return {};
+            QByteArray Copy = Bytes.left(BrokenScan);
+            qsizetype Start = -1;
+            for (auto I = BrokenScan; I + 1 < Bytes.size(); ++I) {
+                if (quint8(Bytes[I]) != 0xff) continue;
+                const auto Marker = quint8(Bytes[I + 1]);
+                if (Marker == 0xff) continue;
+                if (Marker >= 0xd0 && Marker <= 0xd7) {
+                    if (Start < 0) Start = I;
+                } else if (Marker != 0) {
+                    if (Start >= 0) Copy.append(Bytes.constData() + Start, I - Start);
+                    Start = -1;
+                    if (Marker == 0xd9) break;
+                }
+                ++I;
+            }
+            if (Start >= 0) Copy.append(Bytes.constData() + Start, Bytes.size() - Start);
+            Copy.append("\xff\xd9", 2);
+            QBuffer Buffer(&Copy);
+            Buffer.open(QIODevice::ReadOnly);
+            QImageReader Reader(&Buffer, "jpeg");
+            Reader.setAutoTransform(true);
+            return Reader.read();
+        }
         static QImage Decode(const QByteArray& Bytes)
         {
             if(Bytes.startsWith(QByteArray("\x89PNG\r\n\x1a\n",8)))return DecodePngPreview(Bytes);

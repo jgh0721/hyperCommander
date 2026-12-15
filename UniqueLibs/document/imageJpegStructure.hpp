@@ -5,7 +5,7 @@
 
 namespace hc::document
 {
-    inline bool HasCompleteJpeg(const QByteArray& Bytes)
+    inline bool HasCompleteJpeg(const QByteArray& Bytes, qsizetype* BrokenScan = nullptr)
     {
         if (!Bytes.startsWith(QByteArray("\xff\xd8", 2))) return false;
         qsizetype Offset = 2;
@@ -19,6 +19,10 @@ namespace hc::document
             if (Offset == Bytes.size()) return false;
             const auto Marker = static_cast<unsigned char>(Bytes[Offset++]);
             if (Marker == 0x00) { if (!Scan) return false; continue; }
+            if (Scan && Marker > 0x01 && Marker < 0xc0) {
+                if (BrokenScan) *BrokenScan = Offset - 2;
+                return false;
+            }
             if (Marker == 0xd9) return true;
             if (Marker == 0xd8) return false;
             if (Marker >= 0xd0 && Marker <= 0xd7) { if (!Scan) return false; continue; }

@@ -22,6 +22,7 @@ namespace hc::document
         std::optional<TextSnapshot> textSnapshot_;
         qsizetype utf16Count_ = -1;
         QImage image_;
+        bool partialImage_ = false;
         std::shared_ptr<QTemporaryFile> pdfBacking_;
         QSize deferredOriginalSize_;
         std::shared_ptr<ImageBook> book_;
