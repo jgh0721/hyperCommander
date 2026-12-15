@@ -433,6 +433,28 @@ namespace hc::index::tests
         QTRY_COMPARE_WITH_TIMEOUT(Count(Index, "hiddenword"), 1, 10000);
     }
 
+    void ContentRtfText()
+    {
+        // .rtf는 기본 설정(문서 끔, 텍스트 켬)에서도 RTF 추출기로 읽는다. 한글은 \uN?(음수 포함)과 \'hh(CP949)로 적힌다.
+        // 예전에는 원문 텍스트로 토큰화되어 영문만 검색되고 한글은 검색되지 않았으며, 제어어(fonttbl 등)가 본문 토큰이 되었다.
+        HookReset Reset;
+        QTemporaryDir Source(SourceTemplate("hc-rtf")), Data;
+        QVERIFY(Source.isValid() && Data.isValid());
+        const auto Root = QDir::cleanPath(Source.path());
+        const auto Rtf = Root + "/note.rtf";
+        QVERIFY(Write(Rtf, "{\\rtf1\\ansi\\ansicpg949\\deff0{\\fonttbl{\\f0 Malgun Gothic;}}\\f0 asciimarker "
+            "\\u-10916?\\u-20992?\\u-11172?\\u-15651? \\'c7\\'d1\\'b1\\'b9 end}"));
+        const FileKey Key{21, 3};
+        QHash<FileKey, SearchRow> Rows{{Key, RowFor(Rtf)}};
+        ContentIndex Index(Data.path(), Options({Root}), {}, {Root});
+        Index.NamesChanged(Root, std::make_shared<FakeNames>(Rows), {}, true);
+        QTRY_COMPARE_WITH_TIMEOUT(Count(Index, "asciimarker"), 1, 20000);
+        QCOMPARE(Count(Index, QStringLiteral("한글표식")), 1);     // \u-10916? \u-20992? \u-11172? \u-15651?
+        QCOMPARE(Count(Index, QStringLiteral("한국")), 1);         // \'c7\'d1 \'b1\'b9 (CP949)
+        QCOMPARE(Count(Index, "fonttbl"), 0);
+        QCOMPARE(Count(Index, "ansicpg949"), 0);
+    }
+
     void ContentWorkerReuse()
     {
         QTemporaryDir Source(SourceTemplate("hc-content-worker")), Data;

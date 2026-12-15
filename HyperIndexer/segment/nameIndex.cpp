@@ -524,11 +524,25 @@ namespace hc::index
             return Under(Path, Prefix);
         };
         const bool AllNames = Text.isEmpty() && !Syntax && !Korean;
+        // 병합 전 변경 항목(entries_)은 질의마다 모두 훑는다(볼륨당 merge.deltaEntries까지 쌓인다). 경로 문자열(ActualRow)은
+        // 부모를 따라 올라가며 만들어 비싸므로, 이름·크기·시각·속성으로 먼저 거르고 남은 항목만 경로를 만든다. ASCII 부분 일치는
+        // UTF-8 바이트에서 바로 찾는다. VM 실측(기본 3만 + 변경 6만 항목): everything 1.3 → 64 ms, contains 1.2 → 20 ms였다.
+        const bool AsciiNeedle = !Expression && !Korean && Kind == "contains" && !Normal.isEmpty()
+            && std::all_of(Normal.cbegin(), Normal.cend(), [](QChar Ch) { return Ch.unicode() < 128; });
+        const auto NeedleBytes = AsciiNeedle ? Normal.toLatin1() : QByteArray{};
+        const QLatin1StringMatcher DeltaLiteral(QLatin1StringView(NeedleBytes), Qt::CaseInsensitive);
         for (auto It = View.entries_.cbegin(); It != View.entries_.cend(); ++It) {
             if (Stop) return {};
             if (It->kind_ != EntryKind::Present || View.unreachable_.contains(It.key())) continue;
-            const auto Name = AllNames ? QString{} : QString::fromUtf8(It->name_).normalized(QString::NormalizationForm_C);
-            if (!Expression && !AllNames && !MatchesName(Name, It->attributes_)) continue;
+            const auto& Bytes = It->name_;
+            QString Name;
+            if (AsciiNeedle && std::all_of(Bytes.cbegin(), Bytes.cend(), [](char C) { return quint8(C) < 128; })) {
+                if (DeltaLiteral.indexIn(QLatin1StringView(Bytes)) < 0) continue;
+            } else {
+                if (!AllNames) Name = QString::fromUtf8(Bytes).normalized(QString::NormalizationForm_C);
+                if (!Expression && !AllNames && !MatchesName(Name, It->attributes_)) continue;
+                if (Expression && Expression->RejectsWithoutPath(Name, {{}, It->Size(), It->modified_, It->attributes_})) continue;
+            }
             auto Row = View.ActualRow(It.key());
             if (Row && InScope(Row->path_) && (!Expression || Expression->Matches(Name, *Row)) && (!Visible || Visible(*Row)))
                 Result.delta_.append(std::move(*Row));
@@ -809,6 +823,31 @@ namespace hc::index
                 Order = std::span(First, Last);
             }
         }
+        // 경로 항이 글자 그대로면(LiteralPaths) 부모 폴더마다 한 번만 경로를 만들어 판정을 기억하고, 항목은 그 판정과 이름으로 본다.
+        // 항목마다 전체 경로를 만들면 25만 항목에 0.4초가 걸렸다. 부모 경로를 알 수 없으면(옮겨진 폴더 등) 그 항목만 예전 방식으로 본다.
+        const bool ParentShortcut = Expression && Expression->LiteralPaths();
+        std::vector<qint32> ParentSlots;
+        std::vector<SearchExpression::ParentFacts> ParentFacts;
+        std::optional<SearchExpression::ParentFacts> RootFacts;
+        if (ParentShortcut) ParentSlots.assign(Count(), -1);
+        const auto FactsFor = [&](quint32 Parent) -> const SearchExpression::ParentFacts* {
+            if (Parent == VolumeRoot) {
+                if (!RootFacts) RootFacts = Expression->Prepare(root_);
+                return &*RootFacts;
+            }
+            if (Parent >= ParentSlots.size()) return nullptr;
+            auto& Slot = ParentSlots[Parent];
+            if (Slot == -1) {
+                const auto ParentPath = View.ActualPath(Parent);
+                if (ParentPath.isEmpty()) Slot = -2;
+                else {
+                    Slot = qint32(ParentFacts.size());
+                    ParentFacts.push_back(Expression->Prepare(ParentPath));
+                }
+            }
+            return Slot >= 0 ? &ParentFacts[size_t(Slot)] : nullptr;
+        };
+        QBitArray Pending(Visible ? qsizetype(Count()) : 0);
         size_t BlockIndex = 0;
         for (size_t Rank = 0; Rank < Order.size(); ++Rank) {
             if (Blocks && Rank % GramBlockSize == 0) {
@@ -822,19 +861,37 @@ namespace hc::index
             {
                 QString Name;
                 if (!Expression || Expression->NeedsName()) Name = QString::fromUtf8(name(I)).normalized(QString::NormalizationForm_C);
-                if (Expression && Expression->NeedsPath()) Path = View.ActualPath(I);
-                if (Expression ? !Expression->Matches(Name, {Path, sizes_[I], modified_[I], Attributes(I)}) : !MatchesName(Name, Attributes(I))) continue;
+                const bool Displaced = I < quint32(View.displaced_.size()) && View.displaced_.testBit(qsizetype(I));
+                const SearchExpression::ParentFacts* Facts = ParentShortcut && !Displaced ? FactsFor(parents_[I]) : nullptr;
+                if (Facts) {
+                    if (!Expression->MatchesUnder(*Facts, Name, name(I), {{}, sizes_[I], modified_[I], Attributes(I)})) continue;
+                } else {
+                    if (Expression && Expression->NeedsPath()) Path = View.ActualPath(I);
+                    if (Expression ? !Expression->Matches(Name, {Path, sizes_[I], modified_[I], Attributes(I)}) : !MatchesName(Name, Attributes(I))) continue;
+                }
             }
             if (!Prefix.isEmpty()) {
                 if (Path.isEmpty()) Path = View.ActualPath(I);
                 if (!InScope(Path)) continue;
             }
             if (Visible) {
-                if (Path.isEmpty()) Path = View.ActualPath(I);
-                if (!Visible({Path, sizes_[I], modified_[I], Attributes(I)})) continue;
+                // 권한 판정(서비스 모드)은 아래에서 경로 순서로 한꺼번에 한다.
+                Pending.setBit(qsizetype(I));
+                continue;
             }
             Result.base_.setBit(I);
             ++Result.count_;
+        }
+        if (Visible && !Stop) {
+            // 이름 순서로 판정하면 폴더가 뒤섞여 나와, 폴더마다 조상 폴더부터 다시 열었다(C: 전체 `*` 17초). 경로 순서로 하면
+            // 같은 폴더와 조상 폴더가 이어서 나와 열어 둔 핸들과 폴더 판정을 그대로 쓴다. 건수는 계속 보이는 행만 센다.
+            for (const auto I : byPath_) {
+                if (Stop) break;
+                if (I >= quint32(Pending.size()) || !Pending.testBit(qsizetype(I))) continue;
+                if (!Visible({View.ActualPath(I), sizes_[I], modified_[I], Attributes(I)})) continue;
+                Result.base_.setBit(I);
+                ++Result.count_;
+            }
         }
         return Result;
     }

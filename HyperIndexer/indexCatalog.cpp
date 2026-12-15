@@ -268,11 +268,24 @@ namespace hc::index
         bool Ready = false;
         qint64 BuildMs = 0;
         QString Published;
+        // catching-up ↔ ready는 변경 묶음을 처리하는 동안 변경 기록이 더 쌓였는지만 본다(색인 범위 밖의 쓰기도 포함). 바쁜 볼륨에서는
+        // 읽을 때마다 바뀌어 호스트 C:에서 분당 350~520줄이 기록되었다. 기록에는 5초 넘게 이어진 따라잡기와 그 끝(ready)만 남긴다.
+        // 그 밖의 상태(building·stale·error 등)는 지금처럼 바뀔 때마다 남긴다(재구축 사유 집계가 stale 줄을 센다).
+        QString Logged = QStringLiteral("building");
+        std::optional<std::chrono::steady_clock::time_point> BehindSince;
         const auto Publish = [&](const QString& State, const QString& Reason = {}) {
             Ready = State == "ready";
             Published = State;
+            const auto Now = std::chrono::steady_clock::now();
+            if (State != "catching-up") BehindSince.reset();
+            else if (!BehindSince) BehindSince = Now;
             std::lock_guard Lock(mutex_);
-            if (states_[Slot].toObject()["state"] != State) LogState(Data, config_["log"].toObject()["level"].toString(), Root, State, Reason);
+            const bool Log = State == "catching-up" ? Logged != State && Now - *BehindSince >= std::chrono::seconds(5)
+                : State == "ready" ? Logged != State : states_[Slot].toObject()["state"] != State;
+            if (Log) {
+                LogState(Data, config_["log"].toObject()["level"].toString(), Root, State, Reason);
+                Logged = State;
+            }
             states_[Slot] = QJsonObject{{"root", Root}, {"volume", Guid}, {"state", State}, {"generation", qint64(Point.generation_)},
                 {"filesystem", FileSystem}, {"collector", View->base_ ? View->base_->Collector() : QString{}},
                 {"buildMs", BuildMs}, {"waitJournal", Journal.WaitsForChanges()}, {"pollMs", qint64(Delay.count())},

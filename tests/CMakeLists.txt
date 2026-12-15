@@ -38,7 +38,9 @@ qt_add_executable(hc_index_tests tstIndex.cpp tstContentExtract.cpp tstContentEx
     ../HyperIndexer/journal/changeJournal.cpp ../HyperIndexer/collect/directoryCollector.cpp ../HyperIndexer/volumeView.cpp
     ../HyperIndexer/collect/mftCollector.cpp
     # 폴더 변경 증분 반영 검증(tstFolderDelta): IndexCatalog를 시험 프로세스 안에서 돌려 공개 동작을 새 구축과 비교한다.
-    tstFolderDelta.cpp tstFolderDelta.hpp ../HyperIndexer/indexCatalog.cpp ../HyperIndexer/indexCatalog.hpp ../HyperIndexer/journal/directoryWatch.cpp)
+    tstFolderDelta.cpp tstFolderDelta.hpp ../HyperIndexer/indexCatalog.cpp ../HyperIndexer/indexCatalog.hpp ../HyperIndexer/journal/directoryWatch.cpp
+    # 서비스 질의 권한 판정(serviceQueryResourceAttribute): 리소스 특성 ACE·목록 거부 폴더를 실제 토큰으로 판정한다.
+    ../HyperIndexer/service/queryAccess.cpp ../HyperIndexer/service/queryAccess.hpp)
 target_include_directories(hc_index_tests PRIVATE "${PROJECT_SOURCE_DIR}/HyperIndexer")
 # Qt6::ZlibPrivate: 시험이 HWP 본문을 raw deflate로 직접 만든다. hc_epub_package: ZIP 픽스처(StoredZipWriter).
 target_link_libraries(hc_index_tests PRIVATE Qt6::Core Qt6::Network Qt6::Test Qt6::ZlibPrivate hc_index_content hc_index_storage hc_index_segments hc_content_oracle hc_epub_package hc_system advapi32 shell32 ole32 uuid)

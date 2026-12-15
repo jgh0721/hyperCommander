@@ -30,9 +30,11 @@ namespace hc::index::service
             HANDLE Result = nullptr;
             // Pin the checked name until its descendants have been checked. A reparse
             // point is opened as an object and never traversed under the service token.
+            // FILE_SHARE_DELETE: 판정에 쓰려고 잠시 들고 있는 폴더 핸들이 남의 이름 변경·삭제를 막지 않게 한다. 핸들은 판정한
+            // 그 폴더 객체를 계속 가리키므로, 그 사이 이름이 바뀌어도 아래 단계는 판정한 객체를 기준으로 열린다.
             constexpr ULONG Synchronous = 0x20, OpenReparse = 0x200000;
             if (Open(&Result, READ_CONTROL | SYNCHRONIZE | FILE_READ_ATTRIBUTES, &Attr, &Io,
-                FILE_SHARE_READ | FILE_SHARE_WRITE, Synchronous | OpenReparse) < 0) return {};
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, Synchronous | OpenReparse) < 0) return {};
             return Own(Result);
         }
     }
@@ -78,12 +80,16 @@ namespace hc::index::service
         if (Result != ERROR_SUCCESS || !Descriptor) return false;
         // AccessCheck handles the discretionary ACL and the actual (possibly restricted)
         // pipe token. Unsupported central policies or read-up restrictions fail closed.
+        // 리소스 특성 ACE(RA)는 조건부 ACE가 참조하는 값일 뿐 접근을 제한하지 않는다(AccessCheck가 DACL과 함께 평가한다).
+        // Windows 11은 Downloads에 ("IMAGELOAD",TU,0x0,1) 특성을 두고 하위에 상속하므로, 이것을 거부하면 다운로드 폴더 전체가 숨는다.
+        constexpr BYTE ResourceAttributeAce = 0x12;     // SYSTEM_RESOURCE_ATTRIBUTE_ACE_TYPE
         if (Policy) {
             for (DWORD I = 0; I < Policy->AceCount; ++I) {
                 void* Raw = nullptr;
                 if (!GetAce(Policy, I, &Raw)) return false;
                 const auto* Head = static_cast<ACE_HEADER*>(Raw);
                 if (Head->AceFlags & INHERIT_ONLY_ACE) continue;
+                if (Head->AceType == ResourceAttributeAce) continue;
                 if (Head->AceType != SYSTEM_MANDATORY_LABEL_ACE_TYPE || Head->AceSize < sizeof(SYSTEM_MANDATORY_LABEL_ACE)) return false;
                 if (static_cast<SYSTEM_MANDATORY_LABEL_ACE*>(Raw)->Mask & SYSTEM_MANDATORY_LABEL_NO_READ_UP) return false;
             }
@@ -99,29 +105,39 @@ namespace hc::index::service
     QueryAccess::Handle QueryAccess::directory(const QString& Path)
     {
         if (Path.size() < 3 || Path[1] != ':' || Path[2] != '/' || !Path[0].isLetter()) return {};
+        // 핸들은 1초까지, 4096개까지 들고 있는다(FILE_SHARE_DELETE라 남의 이름 변경·삭제를 막지 않는다). 질의는 경로 순서로
+        // 판정하므로(NameIndex::Select) 조상 폴더는 대개 열려 있고, 새 폴더마다 마지막 구성 요소 하나만 열면 된다.
+        const auto Now = GetTickCount64();
+        if (Now >= expires_) { parents_.clear(); expires_ = Now + 1000; }
         QString Prefix = Path.left(3);
+        if (denied_.contains(Prefix)) return {};
         auto Lookup = parents_.constFind(Prefix);
         Handle Parent;
         if (Lookup == parents_.cend()) {
             const auto Root = QDir::toNativeSeparators(Prefix).toStdWString();
             const auto Type = GetDriveTypeW(Root.c_str());
             if (Type != DRIVE_FIXED && Type != DRIVE_REMOVABLE) return {};
-            Parent = Own(CreateFileW(Root.c_str(), READ_CONTROL | FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE,
+            Parent = Own(CreateFileW(Root.c_str(), READ_CONTROL | FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                 nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
-            if (!Parent || !readable(Parent.get(), FILE_LIST_DIRECTORY)) return {};
+            if (!Parent || !readable(Parent.get(), FILE_LIST_DIRECTORY)) { denied_.insert(Prefix); return {}; }
             parents_.insert(Prefix, Parent);
         } else Parent = Lookup.value();
 
         for (const auto& Part : Path.mid(3).split('/', Qt::SkipEmptyParts)) {
             if (!Prefix.endsWith('/')) Prefix += '/';
             Prefix += Part;
+            // 목록 권한이 없거나 열 수 없는 폴더는 이 요청 동안 기억해 그 아래 폴더마다 다시 열지 않는다.
+            if (denied_.contains(Prefix)) return {};
             const auto It = parents_.constFind(Prefix);
             if (It != parents_.cend()) { Parent = It.value(); continue; }
             auto Next = OpenChild(Parent.get(), Part);
             BY_HANDLE_FILE_INFORMATION Info{};
             if (!Next || !GetFileInformationByHandle(Next.get(), &Info) || !(Info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
-                || (Info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) || !readable(Next.get(), FILE_LIST_DIRECTORY)) return {};
-            if (parents_.size() < 256) parents_.insert(Prefix, Next);
+                || (Info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) || !readable(Next.get(), FILE_LIST_DIRECTORY)) {
+                denied_.insert(Prefix);
+                return {};
+            }
+            if (parents_.size() < 4096) parents_.insert(Prefix, Next);
             Parent = std::move(Next);
         }
         return Parent;
@@ -129,18 +145,17 @@ namespace hc::index::service
 
     bool QueryAccess::Allows(const SearchRow& Row)
     {
-        const auto Now = GetTickCount64();
-        if (Now >= expires_) { parents_.clear(); expires_ = Now + 250; }
+        // 이름·크기·수정 시각은 부모 폴더의 목록 권한(FILE_LIST_DIRECTORY)만 있으면 열거로 보인다. NTFS도 이 권한이면 자식의
+        // FILE_READ_ATTRIBUTES를 준다([MS-FSA] 2.1.5.1.2.1). 그래서 판정은 폴더 단위로 하고 파일을 따로 열지 않는다.
+        // 예전에는 일치 행마다 파일을 열어 보안 설명자·AccessCheck·크기·시각을 다시 확인했고, 결과가 많은 질의는 30초를 넘겼다.
+        constexpr qsizetype MaxVerdicts = 131072;
         const auto& Path = Row.path_;
         const auto Slash = Path.lastIndexOf('/');
         if (Slash < 2 || Slash == Path.size() - 1) return false;
-        auto Parent = directory(Path.left(std::max<qsizetype>(3, Slash)));
-        if (!Parent) return false;
-        auto File = OpenChild(Parent.get(), Path.mid(Slash + 1));
-        BY_HANDLE_FILE_INFORMATION Info{};
-        if (!File || !GetFileInformationByHandle(File.get(), &Info) || !readable(File.get(), FILE_READ_ATTRIBUTES)) return false;
-        const auto Size = (quint64(Info.nFileSizeHigh) << 32) | Info.nFileSizeLow;
-        const auto Modified = (quint64(Info.ftLastWriteTime.dwHighDateTime) << 32) | Info.ftLastWriteTime.dwLowDateTime;
-        return Modified == Row.modified_ && ((Info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || Size == Row.size_);
+        const auto Parent = Path.left(std::max<qsizetype>(3, Slash));
+        if (const auto Known = verdicts_.constFind(Parent); Known != verdicts_.cend()) return *Known;
+        const bool Allowed = bool(directory(Parent));
+        if (verdicts_.size() < MaxVerdicts) verdicts_.insert(Parent, Allowed);
+        return Allowed;
     }
 }

@@ -89,6 +89,8 @@ namespace hc::index::content
             return Sniff.container_ == ContainerKind::Pdf;
         case ExtractFormat::Fb2:
             return Sniff.kind_ == SniffKind::Text;
+        case ExtractFormat::Rtf:
+            return Sniff.container_ == ContainerKind::Rtf;
         default:
             return false;
         }

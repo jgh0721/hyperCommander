@@ -491,6 +491,11 @@ namespace hc::index::tests
         QVERIFY(ContainerMatches(ExtractFormat::Fb2, Sniff("<FictionBook>")));
         QCOMPARE(int(FormatFromExtension(u"HWP")), int(ExtractFormat::Hwp));
         QCOMPARE(int(FormatFromExtension(u"txt")), int(ExtractFormat::None));
+        // RTF는 추출 워커로 읽지만 문서(office)가 아니라 텍스트 설정을 따른다.
+        QCOMPARE(int(FormatFromExtension(u"Rtf")), int(ExtractFormat::Rtf));
+        QVERIFY(!DocumentFormat(QStringLiteral("rtf")));
+        QVERIFY(ContainerMatches(ExtractFormat::Rtf, Sniff("{\\rtf1\\ansi hello}")));
+        QVERIFY(!ContainerMatches(ExtractFormat::Rtf, Sniff("plain text")));
 
         QTemporaryDir Dir;
         QVERIFY(Dir.isValid());
@@ -533,6 +538,11 @@ namespace hc::index::tests
             {"hwp", ExtractFormat::Hwp, MakeHwp(0x01), HwpExpected()},
             {"hwp-uncompressed", ExtractFormat::Hwp, MakeHwp(0x00), HwpExpected()},
             {"doc-rtf", ExtractFormat::Doc, RtfDoc, RtfExpected},
+            // .rtf 자체도 같은 추출기로 읽는다(예전에는 원문 텍스트로 토큰화되어 \uN?·\'hh로 적힌 한글이 검색되지 않았다).
+            {"rtf", ExtractFormat::Rtf, RtfDoc, RtfExpected},
+            {"rtf-negative-unicode", ExtractFormat::Rtf,
+                QByteArray("{\\rtf1\\ansi\\ansicpg949\\deff0{\\fonttbl{\\f0 Malgun Gothic;}}\\f0 marker \\u-10916?\\u-20992? end}"),
+                QStringLiteral("marker 한글 end")},
             {"doc-word6", ExtractFormat::Doc, MakeWord6(QStringLiteral("워드 6 문서\r두 번째 문단\r")), QStringLiteral("워드 6 문서\n두 번째 문단")},
             {"doc-plain-text", ExtractFormat::Doc, QStringLiteral("plain text saved as doc\r\n두 번째 줄\r\n").toUtf8(), QStringLiteral("plain text saved as doc\n두 번째 줄")},
         };

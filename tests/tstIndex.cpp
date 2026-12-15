@@ -13,6 +13,8 @@
 #include "HyperIndexer/service/serviceAccess.hpp"
 #include "HyperIndexer/service/connectionQuota.hpp"
 #include "HyperIndexer/service/bridgeRegistry.hpp"
+#include "HyperIndexer/service/queryAccess.hpp"
+#include "HyperIndexer/indexCatalog.hpp"
 #include "commonLibs/index/serviceProtection.hpp"
 #include "HyperIndexer/query/searchExpression.hpp"
 #include "HyperIndexer/content/contentIndex.hpp"
@@ -31,6 +33,7 @@
 #include "tstFolderDelta.hpp"
 #include "commonLibs/document/epub/epubArchive.hpp"
 #include <QBuffer>
+#include <QDirIterator>
 #include <QElapsedTimer>
 #include <QRandomGenerator>
 #include <QCryptographicHash>
@@ -41,6 +44,7 @@
 #include <QUuid>
 #include <barrier>
 #include <future>
+#include <AclAPI.h>
 #include <sddl.h>
 
 namespace
@@ -921,6 +925,10 @@ private slots:
             QCOMPARE(Page->rows_, (std::vector<FileKey>(Expected.begin() + Start, Expected.begin() + End)));
         };
         Check(0, 7);
+        // 확정 전 건수는 대조한 후보의 일치 비율로 추정한다(후보 96, 실제 64). 예전에는 후보 수 96을 그대로 냈다.
+        const auto Estimated = Search->Page(0, 7);
+        QVERIFY(Estimated && Estimated->approximate_);
+        QVERIFY2(Estimated->count_ >= 56 && Estimated->count_ <= 72, qPrintable(QString::number(Estimated->count_)));
         Check(12, 9);
         Check(3, 4);
         std::optional<uint64_t> Count;
@@ -2005,6 +2013,218 @@ private slots:
         QVERIFY(SearchExpression(SdkRegex, true, "C:/", 8).Matches(Name, File));
         QVERIFY(SearchExpression(R"(<"D:\"|"C:\"> <보고서|readme> !ext:md)", true, "C:/").Matches(Name, File));
         QVERIFY(!SearchExpression("<보고서|readme> !<file:|ext:md>", true).Matches(Name, File));
+
+        // 경로 구분자(\ 또는 /)가 든 단어는 전체 경로에서 찾는다. 두 표기는 같다.
+        for (const bool Everything : {false, true}) {
+            QVERIFY(SearchExpression("sample\\보고", Everything).Matches(Name, File));
+            QVERIFY(SearchExpression("sample/보고서", Everything).Matches(Name, File));
+            QVERIFY(SearchExpression("SAMPLE\\", Everything).Matches(Name, File));
+            QVERIFY(!SearchExpression("other\\보고", Everything).Matches(Name, File));
+            QVERIFY(!SearchExpression("ext:txt !sample/", Everything).Matches(Name, File));
+        }
+        QVERIFY(SearchExpression("<other\\|sample/> ext:txt", true).Matches(Name, File));
+        // 단순 문법도 식 트리를 만든다: 색인 가속(후보 블록·이름 그룹)을 쓰고, AND 묶음의 OR 의미는 그대로다.
+        const SearchExpression Simple("abcdefgh | 보고서 ext:txt");
+        QVERIFY(Simple.Matches(Name, File));
+        QVERIFY(Simple.NameGroups());
+        QVERIFY(Simple.CandidateSet([](const QString&, bool) { return std::optional(std::vector<quint32>{1}); }).has_value());
+        QVERIFY(!SearchExpression("abcdefgh 보고서").Matches(Name, File));
+        QVERIFY(SearchExpression("").Matches(Name, File));
+        // 경로를 모를 때(병합 전 변경 항목) 경로 항은 판정하지 않고 나머지 항으로만 거른다.
+        const SearchRow NoPath{{}, 2000, 0, FILE_ATTRIBUTE_ARCHIVE};
+        QVERIFY(SearchExpression("ext:md sample\\").RejectsWithoutPath(Name, NoPath));
+        QVERIFY(!SearchExpression("ext:txt sample\\").RejectsWithoutPath(Name, NoPath));
+        QVERIFY(!SearchExpression("ext:md | !sample\\").RejectsWithoutPath(Name, NoPath));
+        QVERIFY(SearchExpression("<ext:md|ext:doc> !other/", true).RejectsWithoutPath(Name, NoPath));
+        // 날짜: 현지 시각 하루·주·달·해 구간, 거슬러 올라간 기간, 범위.
+        const auto Now = quint64(QDateTime::currentMSecsSinceEpoch()) * 10000ULL + 116444736000000000ULL;
+        const SearchRow Recent{File.path_, 2000, Now, FILE_ATTRIBUTE_ARCHIVE};
+        for (const auto* Word : {"dm:today", "dm:thisweek", "dm:thismonth", "dm:thisyear", "dm:last3days", "dm:past1week", "dm:>=yesterday",
+                 "dm:<=today", "datemodified:2000..2999", "dm:>2001-02-03"})
+            QVERIFY2(SearchExpression(Word).Matches(Name, Recent), Word);
+        for (const auto* Word : {"dm:yesterday", "dm:lastweek", "dm:lastmonth", "dm:lastyear", "dm:<today", "dm:>today", "dm:2001", "dm:2001-02..2001-03"})
+            QVERIFY2(!SearchExpression(Word).Matches(Name, Recent), Word);
+        const auto At = [](int Year, int Month, int Day) {
+            return quint64(QDateTime(QDate(Year, Month, Day), QTime(12, 0)).toMSecsSinceEpoch()) * 10000ULL + 116444736000000000ULL;
+        };
+        const SearchRow Dated{File.path_, 2000, At(2020, 5, 5), FILE_ATTRIBUTE_ARCHIVE};
+        for (const auto* Word : {"dm:2020", "dm:2020-05", "dm:2020-05-05", "dm:2020/5/5", "dm:2020.05.05", "dm:2020-05-01..2020-05-31", "dm:<2020-05-06", "dm:>2020-05-04"})
+            QVERIFY2(SearchExpression(Word).Matches(Name, Dated), Word);
+        for (const auto* Word : {"dm:2020-05-06", "dm:<2020-05-05", "dm:>2020-05-05", "dm:2019..2019-12-31"})
+            QVERIFY2(!SearchExpression(Word).Matches(Name, Dated), Word);
+        for (const auto* Word : {"dm:someday", "dm:2020-13", "dm:>2020..2021", "dm:2021..2020", "dm:1500"})
+            QVERIFY2(!SearchExpression(Word).Valid(), Word);
+    }
+
+    void queryPathsDatesAndDelta()
+    {
+        // 색인(기본 세그먼트 + 병합 전 변경 항목)을 거치는 질의: 경로 \ / 표기, 날짜, 변경 항목의 사전 거르기가 결과를 바꾸지 않는다.
+        using namespace hc::index;
+        QTemporaryDir Source, Data;
+        QVERIFY(Source.isValid() && Data.isValid());
+        QDir Root(Source.path());
+        QVERIFY(Root.mkpath("docs") && Root.mkpath("other") && Root.mkpath("old"));
+        for (const auto* Path : {"docs/readme.txt", "docs/report.md", "other/readme.txt", "old/archive.txt"}) {
+            QFile File(Root.filePath(Path));
+            QVERIFY(File.open(QIODevice::WriteOnly));
+            QCOMPARE(File.write("abcd"), 4);
+        }
+        {
+            QFile Old(Root.filePath("old/archive.txt"));
+            QVERIFY(Old.open(QIODevice::ReadWrite));
+            QVERIFY(Old.setFileTime(QDateTime(QDate(2020, 5, 5), QTime(12, 0)), QFileDevice::FileModificationTime));
+        }
+        const std::atomic_bool Stop{false};
+        const auto Segment = Data.filePath("base.hcix");
+        QVERIFY(NameIndex::Build(Root.path(), Segment, ScopeRules({}, true, 1), Stop));
+        auto Base = std::make_shared<NameIndex>();
+        QVERIFY(Base->Open(Segment, Root.path()));
+        auto View = std::make_shared<VolumeView>();
+        View->base_ = Base;
+        const auto Now = quint64(QDateTime::currentMSecsSinceEpoch()) * 10000ULL + 116444736000000000ULL;
+        QList<DeltaRecord> Rows;
+        for (int I = 0; I < 3000; ++I)
+            Rows.append(DeltaRecord{{quint64(500000 + I), 7}, {{}, "delta_" + QByteArray::number(I) + ".dat", 3, Now, FILE_ATTRIBUTE_ARCHIVE}});
+        View->ApplyTree(Rows);
+        const std::vector<std::shared_ptr<const VolumeView>> Views{View};
+        const auto Count = [&](const QString& Text, const QString& Match) {
+            return qint64(SearchVolumes(Views, SearchRequest{Text, Match, {}, 0, 100}, Stop).total_);
+        };
+        for (const QString Match : {QStringLiteral("syntax"), QStringLiteral("everything")}) {
+            QCOMPARE(Count("docs\\re", Match), 2);
+            QCOMPARE(Count("docs/re", Match), 2);
+            QCOMPARE(Count("DOCS\\readme", Match), 1);
+            QCOMPARE(Count("readme.txt !docs/", Match), 1);
+            QCOMPARE(Count("ext:dat docs\\", Match), 0);
+            QCOMPARE(Count("dm:2020", Match), 1);
+            QCOMPARE(Count("dm:2020-05-01..2020-05-31", Match), 1);
+            QCOMPARE(Count("dm:<2021-01-01 ext:txt", Match), 1);
+            QCOMPARE(Count("ext:dat dm:today", Match), 3000);
+            QCOMPARE(Count("ext:dat dm:yesterday", Match), 0);
+            QCOMPARE(Count("ext:dat dm:last2days", Match), 3000);
+            QCOMPARE(Count("delta_2999", Match), 1);
+            QCOMPARE(Count("ext:dat", Match), 3000);
+            QCOMPARE(Count("delta_29 size:3", Match), 111);     // 29, 290–299, 2900–2999
+            QCOMPARE(Count("delta_29 size:4", Match), 0);
+            // 드라이브부터 쓴 경로(시작 비교)와 parent:도 부모 폴더 단위 판정을 쓴다. \와 / 모두.
+            const auto Docs = QDir::cleanPath(Root.path()) + "/docs";
+            QCOMPARE(Count(Docs + "/", Match), 2);
+            QCOMPARE(Count(QDir::toNativeSeparators(Docs) + "\\", Match), 2);
+            QCOMPARE(Count(QDir::toNativeSeparators(Docs) + "\\read", Match), 1);
+            QCOMPARE(Count("parent:" + QDir::toNativeSeparators(Docs), Match), 2);
+            QCOMPARE(Count("ocs/rea", Match), 1);
+            QCOMPARE(Count("s/readme.txt", Match), 1);
+            QCOMPARE(Count("docs/ !ext:md", Match), 1);
+        }
+        // 부모 폴더 단위 판정(경계에 걸친 글자 포함)이 전체 경로 포함 검사와 같은지 전수로 대조한다.
+        QStringList All;
+        for (QDirIterator It(Root.path(), QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden | QDir::System, QDirIterator::Subdirectories); It.hasNext();)
+            All.append(QDir::cleanPath(It.next()));
+        for (int I = 0; I < 3000; ++I) All.append(QDir::cleanPath(Root.path()) + "/delta_" + QString::number(I) + ".dat");
+        const auto Tail = QDir::cleanPath(Root.path()).right(6);
+        for (const QString Literal : {QStringLiteral("s/re"), QStringLiteral("/re"), QStringLiteral("docs/"), QStringLiteral("/docs/r"),
+                 QStringLiteral("r/readme"), QStringLiteral("old/arch"), QStringLiteral("/d"), Tail + "/delta_1", Tail + "/o", QStringLiteral("x/y")}) {
+            const auto Expected = std::count_if(All.cbegin(), All.cend(), [&](const QString& P) { return P.contains(Literal, Qt::CaseInsensitive); });
+            QCOMPARE(Count(Literal, QStringLiteral("everything")), qint64(Expected));
+            QCOMPARE(Count(QString(Literal).replace('/', '\\'), QStringLiteral("syntax")), qint64(Expected));
+        }
+        QCOMPARE(Count("delta_2999", "contains"), 1);
+        QCOMPARE(Count("DELTA_", "contains"), 3000);
+        QCOMPARE(Count("readme", "contains"), 2);
+        // 서비스 모드 권한 판정(Visible)은 경로 순서로 미뤄 하지만 건수·행은 보이는 것만이다.
+        std::atomic_int Checked = 0;
+        const auto Visible = [&](const SearchRow& Row) { ++Checked; return !Row.path_.contains("/old", Qt::CaseInsensitive); };
+        for (const QString Match : {QStringLiteral("syntax"), QStringLiteral("everything")}) {
+            const auto Page = SearchVolumes(Views, SearchRequest{"ext:txt", Match, {}, 0, 100}, Stop, Visible);
+            QCOMPARE(qint64(Page.total_), 2);
+            QCOMPARE(Page.rows_.size(), 2);
+            QVERIFY(std::none_of(Page.rows_.cbegin(), Page.rows_.cend(), [](const SearchRow& Row) { return Row.path_.contains("/old/"); }));
+            QCOMPARE(qint64(SearchVolumes(Views, SearchRequest{"delta_29", Match, {}, 0, 100}, Stop, Visible).total_), 111);
+        }
+        QVERIFY(Checked > 0);
+    }
+
+    void serviceQueryResourceAttribute()
+    {
+        // 서비스 질의 권한 판정: 리소스 특성 ACE(Windows 11 Downloads의 "IMAGELOAD")는 접근을 막지 않고, 목록 권한이 없는 폴더는 막는다.
+        using namespace hc::index;
+        QTemporaryDir Temp;
+        QVERIFY(Temp.isValid());
+        const auto Folder = QDir::cleanPath(Temp.filePath("ra"));
+        QVERIFY(QDir().mkpath(Folder));
+        PSECURITY_DESCRIPTOR Descriptor = nullptr;
+        QVERIFY(ConvertStringSecurityDescriptorToSecurityDescriptorW(LR"(S:(RA;OICI;;;;WD;("IMAGELOAD",TU,0x0,1)))", SDDL_REVISION_1, &Descriptor, nullptr));
+        const auto FreeDescriptor = qScopeGuard([&] { LocalFree(Descriptor); });
+        BOOL Present = FALSE, Defaulted = FALSE;
+        PACL Sacl = nullptr;
+        QVERIFY(GetSecurityDescriptorSacl(Descriptor, &Present, &Sacl, &Defaulted) && Present && Sacl);
+        auto Native = QDir::toNativeSeparators(Folder).toStdWString();
+        const auto Set = SetNamedSecurityInfoW(Native.data(), SE_FILE_OBJECT, ATTRIBUTE_SECURITY_INFORMATION, nullptr, nullptr, nullptr, Sacl);
+        if (Set != ERROR_SUCCESS) QSKIP(qPrintable(QStringLiteral("resource attribute not settable here (%1)").arg(Set)));
+        QVERIFY(QDir().mkpath(Folder + "/child"));
+        {
+            QFile Child(Folder + "/child/file.txt");
+            QVERIFY(Child.open(QIODevice::WriteOnly));
+            QCOMPARE(Child.write("abc"), 3);
+        }
+        // 하위 폴더가 특성 ACE를 상속받았는지(Downloads와 같은 조건인지) 확인한다.
+        {
+            PACL Inherited = nullptr;
+            PSECURITY_DESCRIPTOR ChildDescriptor = nullptr;
+            auto ChildPath = QDir::toNativeSeparators(Folder + "/child").toStdWString();
+            QCOMPARE(GetNamedSecurityInfoW(ChildPath.data(), SE_FILE_OBJECT, ATTRIBUTE_SECURITY_INFORMATION, nullptr, nullptr, nullptr, &Inherited, &ChildDescriptor), DWORD(ERROR_SUCCESS));
+            const auto FreeChild = qScopeGuard([&] { LocalFree(ChildDescriptor); });
+            bool Found = false;
+            for (DWORD I = 0; Inherited && I < Inherited->AceCount; ++I) {
+                void* Raw = nullptr;
+                if (GetAce(Inherited, I, &Raw) && static_cast<ACE_HEADER*>(Raw)->AceType == 0x12) Found = true;
+            }
+            QVERIFY(Found);
+        }
+        // 목록 권한을 거부한 폴더(비어 있음).
+        const auto Denied = QDir::cleanPath(Temp.filePath("denied"));
+        QVERIFY(QDir().mkpath(Denied));
+        PSECURITY_DESCRIPTOR DenyDescriptor = nullptr;
+        QVERIFY(ConvertStringSecurityDescriptorToSecurityDescriptorW(L"D:P(D;;0x1;;;WD)(A;OICI;FA;;;WD)", SDDL_REVISION_1, &DenyDescriptor, nullptr));
+        const auto FreeDeny = qScopeGuard([&] { LocalFree(DenyDescriptor); });
+        PACL Dacl = nullptr;
+        QVERIFY(GetSecurityDescriptorDacl(DenyDescriptor, &Present, &Dacl, &Defaulted) && Present && Dacl);
+        auto DeniedNative = QDir::toNativeSeparators(Denied).toStdWString();
+        QCOMPARE(SetNamedSecurityInfoW(DeniedNative.data(), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+            nullptr, nullptr, Dacl, nullptr), DWORD(ERROR_SUCCESS));
+        const auto Restore = qScopeGuard([&] {
+            PSECURITY_DESCRIPTOR Open = nullptr;
+            PACL OpenDacl = nullptr;
+            BOOL P = FALSE, D = FALSE;
+            if (ConvertStringSecurityDescriptorToSecurityDescriptorW(L"D:P(A;OICI;FA;;;WD)", SDDL_REVISION_1, &Open, nullptr)
+                && GetSecurityDescriptorDacl(Open, &P, &OpenDacl, &D))
+                SetNamedSecurityInfoW(DeniedNative.data(), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION, nullptr, nullptr, OpenDacl, nullptr);
+            LocalFree(Open);
+        });
+        // 이 프로세스 자신의 토큰을 파이프로 잡는다(서비스가 클라이언트를 가장하는 경로와 같다).
+        const auto Name = (QStringLiteral("\\\\.\\pipe\\hc-access-") + QUuid::createUuid().toString(QUuid::WithoutBraces)).toStdWString();
+        const auto Pipe = CreateNamedPipeW(Name.c_str(), PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE,
+            PIPE_TYPE_BYTE | PIPE_REJECT_REMOTE_CLIENTS, 1, 512, 512, 0, nullptr);
+        QVERIFY(Pipe != INVALID_HANDLE_VALUE);
+        const auto ClosePipe = qScopeGuard([&] { CloseHandle(Pipe); });
+        const auto Peer = CreateFileW(Name.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+        QVERIFY(Peer != INVALID_HANDLE_VALUE);
+        const auto ClosePeer = qScopeGuard([&] { CloseHandle(Peer); });
+        QVERIFY(ConnectNamedPipe(Pipe, nullptr) || GetLastError() == ERROR_PIPE_CONNECTED);
+        char Byte = 'x';
+        DWORD Moved = 0;
+        QVERIFY(WriteFile(Peer, &Byte, 1, &Moved, nullptr) && Moved == 1);
+        QVERIFY(ReadFile(Pipe, &Byte, 1, &Moved, nullptr) && Moved == 1);
+        const auto Access = service::QueryAccess::Capture(Pipe);
+        QVERIFY(Access);
+        QVERIFY(Access->Allows({Folder + "/child/file.txt", 3, 0, FILE_ATTRIBUTE_ARCHIVE}));
+        QVERIFY(Access->Allows({Folder + "/child", 0, 0, FILE_ATTRIBUTE_DIRECTORY}));
+        QVERIFY(Access->CanList(Folder + "/child"));
+        QVERIFY(!Access->Allows({Denied + "/hidden.txt", 1, 0, FILE_ATTRIBUTE_ARCHIVE}));
+        QVERIFY(!Access->CanList(Denied));
+        QVERIFY(!Access->Allows({Folder + "/missing/x.txt", 1, 0, FILE_ATTRIBUTE_ARCHIVE}));
+        // 같은 폴더의 다른 행은 기억한 판정을 쓴다(파일을 열지 않는다).
+        for (int I = 0; I < 1000; ++I) QVERIFY(Access->Allows({Folder + QStringLiteral("/child/n%1.txt").arg(I), 1, 0, FILE_ATTRIBUTE_ARCHIVE}));
     }
 
     void segmentRoundTrip()
@@ -3142,6 +3362,7 @@ private slots:
     void contentRelocateKeys() { hc::index::tests::ContentRelocateKeys(); }
     void contentPreparationBudget() { hc::index::tests::ContentPreparationBudget(); }
     void contentFormatChange() { hc::index::tests::ContentFormatChange(); }
+    void contentRtfText() { hc::index::tests::ContentRtfText(); }
     void contentWorkerReuse() { hc::index::tests::ContentWorkerReuse(); }
     void contentKeyDebounce() { hc::index::tests::ContentKeyDebounce(); }
     void contentSharedBodies() { hc::index::tests::ContentSharedBodies(); }

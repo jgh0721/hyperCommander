@@ -335,7 +335,7 @@ namespace hc::index
                 if (!Page->approximate_) {
                     From.confirmed_ = Page->count_;
                     From.counted_ = true;
-                }
+                } else From.candidates_ = Page->count_;   // 대조한 만큼 좁혀진 추정치(확정 전 건수 표시)
                 for (const auto Key : Page->rows_)
                     if (auto Row = From.names_->Row(Key)) From.ready_.push_back(std::move(*Row));
                 if (Page->rows_.size() < Batch) From.ended_ = true;
@@ -493,7 +493,7 @@ namespace hc::index
         struct Measure
         {
             struct Kind { std::atomic<quint64> documents_ = 0, bytes_ = 0, extractUs_ = 0, workerCpuUs_ = 0; };
-            std::array<Kind, 13> kinds_;                    // 0 텍스트, 1 HTML 텍스트, 2.. ExtractFormat(Docx=1)+1
+            std::array<Kind, 14> kinds_;                    // 0 텍스트, 1 HTML 텍스트, 2.. ExtractFormat(Docx=1)+1
             std::array<std::atomic<quint64>, 10> failures_{};  // ExtractFailure 값별
             std::atomic<quint64> reads_ = 0, readBytes_ = 0, dedupe_ = 0, excluded_ = 0, skipped_ = 0, truncated_ = 0;
         };
@@ -517,7 +517,8 @@ namespace hc::index
 
         QJsonObject measureJson()
         {
-            static constexpr const char* Kinds[]{"text", "html", "docx", "xlsx", "pptx", "hwpx", "hwp", "doc", "xls", "ppt", "pdf", "epub", "fb2"};
+            static constexpr const char* Kinds[]{"text", "html", "docx", "xlsx", "pptx", "hwpx", "hwp", "doc", "xls", "ppt", "pdf", "epub", "fb2", "rtf"};
+            static_assert(std::size(Kinds) == std::tuple_size_v<decltype(measure_.kinds_)>);
             static constexpr const char* Failures[]{"none", "encrypted", "corrupt", "unsupported", "timeout", "crash", "memoryLimit",
                 "cancelled", "tooLarge", "unavailable"};
             QJsonObject KindsJson, FailuresJson;

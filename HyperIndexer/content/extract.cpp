@@ -557,7 +557,7 @@ namespace hc::index::content
         static constexpr std::pair<QStringView, ExtractFormat> Formats[]{
             {u"docx", ExtractFormat::Docx}, {u"xlsx", ExtractFormat::Xlsx}, {u"pptx", ExtractFormat::Pptx}, {u"hwpx", ExtractFormat::Hwpx},
             {u"hwp", ExtractFormat::Hwp}, {u"doc", ExtractFormat::Doc}, {u"xls", ExtractFormat::Xls}, {u"ppt", ExtractFormat::Ppt},
-            {u"pdf", ExtractFormat::Pdf}, {u"epub", ExtractFormat::Epub}, {u"fb2", ExtractFormat::Fb2},
+            {u"pdf", ExtractFormat::Pdf}, {u"epub", ExtractFormat::Epub}, {u"fb2", ExtractFormat::Fb2}, {u"rtf", ExtractFormat::Rtf},
         };
         for (const auto& [Name, Format] : Formats)
             if (Extension.compare(Name, Qt::CaseInsensitive) == 0) return Format;
@@ -578,6 +578,7 @@ namespace hc::index::content
         case ExtractFormat::Pdf: return u"pdf";
         case ExtractFormat::Epub: return u"epub";
         case ExtractFormat::Fb2: return u"fb2";
+        case ExtractFormat::Rtf: return u"rtf";
         default: return {};
         }
     }
@@ -709,6 +710,9 @@ namespace hc::index::content
             break;
         case ExtractFormat::Doc: case ExtractFormat::Xls: case ExtractFormat::Ppt: case ExtractFormat::Hwp:
             Failure = CompoundText(Bytes, Format, Sink, Reason);
+            break;
+        case ExtractFormat::Rtf:
+            Failure = ExtractRtfText(Bytes, Sink, Reason);
             break;
         default:
             Failure = ExtractFailure::Unsupported;

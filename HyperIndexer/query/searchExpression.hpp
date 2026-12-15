@@ -2,13 +2,20 @@
 #include "UniqueLibs/koreanSearchPattern.hpp"
 #include "UniqueLibs/indexSearchWire.hpp"
 #include <QDate>
+#include <QDateTime>
+#include <QLocale>
 #include <functional>
+#include <limits>
+#include <optional>
 #include <vector>
 #include <iterator>
 #include <QDir>
 #include <QFileInfo>
 #include <QRegularExpression>
+#include <QVarLengthArray>
 #include <QtCore/qt_windows.h>
+#include <array>
+#include <bit>
 
 namespace hc::index
 {
@@ -28,6 +35,10 @@ namespace hc::index
             enum Anchor { Contains, Starts, Ends, Exact } anchor_ = Contains;
             bool koreanGram_ = false;
             quint64 number_ = 0;
+            quint64 upper_ = 0;     // 날짜: [number_, upper_) 구간의 끝(FILETIME, UTC)
+            // 경로 항이 글자 그대로의 포함·시작 비교면 그 글자(구분자는 /). 부모 폴더 단위 판정(Prepare·MatchesUnder)에 쓴다.
+            enum class PathKind : quint8 { None, Contains, Starts } pathKind_ = PathKind::None;
+            QString pathLiteral_;
             bool negate_ = false;
         };
         QList<QList<Term>> branches_;
@@ -44,6 +55,8 @@ namespace hc::index
         };
         QList<Node> nodes_;
         int top_ = -1;
+        // 노드 → 경로 항 칸(Prepare·MatchesUnder). LiteralPaths()가 채운다. 식은 질의 하나에서만 쓰므로 mutable로 둔다.
+        mutable std::vector<qint8> pathSlots_;
         bool evaluate(int I, const QString& Name, const SearchRow& Row) const
         {
             const auto& N = nodes_[I];
@@ -184,6 +197,9 @@ namespace hc::index
                 else if (Key == "file" || Key == "folder") { T.field_ = Key == "file" ? Field::File : Field::Folder; break; }
                 else if (Key != "name") return false;
             }
+            // 경로 구분자(\ 또는 /)가 든 단어는 이름이 아니라 전체 경로에서 찾는다(Everything과 같다). 파일 이름에는 두 문자가
+            // 들어갈 수 없으므로 이름 필드로 두면 항상 0건이었다. 아래 경로 처리에서 \를 /로 바꿔 두 표기를 같게 본다.
+            if (!Raw && T.field_ == Field::Name && (Word.contains(QChar(92)) || Word.contains('/'))) { T.field_ = Field::Path; paths_ = true; }
             if (T.field_ == Field::File || T.field_ == Field::Folder) {
                 if (Word.isEmpty()) return true;
             } else if (Word.isEmpty()) return false;
@@ -216,9 +232,16 @@ namespace hc::index
                 else if (Word.startsWith('<')) { T.compare_ = Compare::Less; Word.remove(0, 1); }
                 else if (Word.startsWith('=')) Word.remove(0, 1);
                 if (T.field_ == Field::Date) {
-                    const auto Day = QDate::fromString(Word, Qt::ISODate);
-                    if (!Day.isValid() || Day < QDate(1601, 1, 1)) return false;
-                    T.number_ = quint64(QDate(1601, 1, 1).daysTo(Day));
+                    // 날짜는 현지 시각의 [시작, 끝) 구간으로 푼다. "시작..끝"은 두 날짜를 잇는 구간이다.
+                    std::optional<std::pair<quint64, quint64>> Range;
+                    if (const auto Dots = Word.indexOf(".."); Dots >= 0) {
+                        if (T.compare_ != Compare::Equal) return false;
+                        const auto From = DateRange(Word.left(Dots)), To = DateRange(Word.mid(Dots + 2));
+                        if (From && To && From->first < To->second) Range = std::pair{From->first, To->second};
+                    } else Range = DateRange(Word);
+                    if (!Range) return false;
+                    T.number_ = Range->first;
+                    T.upper_ = Range->second;
                     return true;
                 }
                 static const QRegularExpression Units("^([0-9]+(?:[.][0-9]+)?)(b|kb|mb|gb|tb)?$", QRegularExpression::CaseInsensitiveOption);
@@ -274,6 +297,15 @@ namespace hc::index
             if (Whole) Pattern = "(?<![A-Za-z0-9])(?:" + Pattern + ")(?![A-Za-z0-9])";
             if (Mode == "starts" || Mode == "exact") Pattern.prepend('^');
             if (Mode == "ends" || Mode == "exact") Pattern.append('$');
+            // 와일드카드·정규식·단어 경계·한글(음절은 NFC/NFD 둘 다, 자모는 초성 패턴으로 찾는다) 없이 글자 그대로인 경로 항은
+            // 부모 폴더 단위로 판정할 수 있다(Prepare·MatchesUnder). 그 밖의 경로 항은 항목마다 전체 경로에 정규식을 돌린다.
+            if (T.field_ == Field::Path && !Raw && !Whole && (Mode == "contains" || Mode == "starts")
+                && (Literal || (!Word.contains('*') && !Word.contains('?')))
+                && std::none_of(Word.cbegin(), Word.cend(), [](QChar C) { return C.unicode() >= 0x1100 && C.unicode() <= 0xd7ff; })) {
+                T.pathKind_ = Mode == "starts" ? Term::PathKind::Starts : Term::PathKind::Contains;
+                T.pathLiteral_ = Word;
+                T.sensitivity_ = Sensitive ? Qt::CaseSensitive : Qt::CaseInsensitive;
+            }
             T.pattern_ = QRegularExpression(Pattern, Sensitive ? QRegularExpression::NoPatternOption : QRegularExpression::CaseInsensitiveOption);
             T.pattern_.optimize();
             return T.pattern_.isValid();
@@ -294,8 +326,8 @@ namespace hc::index
                 return !Folder && Dot >= 0 && T.values_.contains(Name.sliced(Dot + 1).toCaseFolded());
             }
             case Field::Attributes: return (Row.attributes_ & T.number_) == T.number_;
-            case Field::Size: case Field::Date: {
-                const auto Value = T.field_ == Field::Size ? Row.size_ : Row.modified_ / (86400ULL * 10000000ULL);
+            case Field::Size: {
+                const auto Value = Row.size_;
                 switch (T.compare_) {
                 case Compare::Equal: return Value == T.number_;
                 case Compare::Less: return Value < T.number_;
@@ -303,9 +335,94 @@ namespace hc::index
                 case Compare::Greater: return Value > T.number_;
                 case Compare::GreaterEqual: return Value >= T.number_;
                 }
+                return false;
+            }
+            case Field::Date: {
+                // 날짜 항은 [number_, upper_) 구간이다. ">날짜"는 그날이 끝난 뒤, "<=날짜"는 그날이 끝나기 전까지다(Everything과 같다).
+                const auto Value = Row.modified_;
+                switch (T.compare_) {
+                case Compare::Equal: return Value >= T.number_ && Value < T.upper_;
+                case Compare::Less: return Value < T.number_;
+                case Compare::LessEqual: return Value < T.upper_;
+                case Compare::Greater: return Value >= T.upper_;
+                case Compare::GreaterEqual: return Value >= T.number_;
+                }
+                return false;
             }
             }
             return false;
+        }
+
+        // 날짜 말을 현지 시각 [시작, 끝) 구간(FILETIME, UTC)으로 푼다. 지원: today · yesterday · this/last week·month·year,
+        // last<N>|past<N> days·weeks·months·years(지금부터 거슬러 올라간 기간), yyyy · yyyy-mm · yyyy-mm-dd(구분자 - / .).
+        static std::optional<std::pair<quint64, quint64>> DateRange(QString Text)
+        {
+            using Range = std::pair<quint64, quint64>;
+            Text = Text.trimmed().toLower();
+            const auto FileTime = [](const QDateTime& Time) { return quint64(Time.toMSecsSinceEpoch()) * 10000ULL + 116444736000000000ULL; };
+            const auto Days = [&](QDate First, QDate End) -> std::optional<Range> {
+                if (!First.isValid() || !End.isValid() || First < QDate(1601, 1, 2) || First >= End) return {};
+                return Range{FileTime(QDateTime(First, QTime(0, 0))), FileTime(QDateTime(End, QTime(0, 0)))};
+            };
+            const auto Today = QDate::currentDate();
+            const auto WeekStart = [](QDate Day) {
+                const int First = int(QLocale::system().firstDayOfWeek());
+                return Day.addDays(-((Day.dayOfWeek() - First + 7) % 7));
+            };
+            if (Text == "today") return Days(Today, Today.addDays(1));
+            if (Text == "yesterday") return Days(Today.addDays(-1), Today);
+            if (Text == "thisweek" || Text == "lastweek") {
+                const auto Start = WeekStart(Today).addDays(Text == "lastweek" ? -7 : 0);
+                return Days(Start, Start.addDays(7));
+            }
+            if (Text == "thismonth" || Text == "lastmonth") {
+                const auto Start = QDate(Today.year(), Today.month(), 1).addMonths(Text == "lastmonth" ? -1 : 0);
+                return Days(Start, Start.addMonths(1));
+            }
+            if (Text == "thisyear" || Text == "lastyear") {
+                const QDate Start(Today.year() - (Text == "lastyear" ? 1 : 0), 1, 1);
+                return Days(Start, Start.addYears(1));
+            }
+            static const QRegularExpression Rolling(QStringLiteral("^(?:last|past)([0-9]{1,4})(days?|weeks?|months?|years?)$"));
+            if (const auto M = Rolling.match(Text); M.hasMatch()) {
+                const int Count = M.captured(1).toInt();
+                const auto Unit = M.captured(2);
+                const auto Now = QDateTime::currentDateTime();
+                const auto Start = Unit.startsWith(u"day") ? Now.addDays(-Count) : Unit.startsWith(u"week") ? Now.addDays(-7LL * Count)
+                    : Unit.startsWith(u"month") ? Now.addMonths(-Count) : Now.addYears(-Count);
+                if (!Start.isValid() || Start.date() < QDate(1601, 1, 2)) return {};
+                return Range{FileTime(Start), std::numeric_limits<quint64>::max()};
+            }
+            static const QRegularExpression Absolute(QStringLiteral("^([0-9]{4})(?:[-/.]([0-9]{1,2})(?:[-/.]([0-9]{1,2}))?)?$"));
+            if (const auto M = Absolute.match(Text); M.hasMatch()) {
+                const int Year = M.captured(1).toInt();
+                if (M.captured(2).isEmpty()) return Days(QDate(Year, 1, 1), QDate(Year + 1, 1, 1));
+                const QDate Month(Year, M.captured(2).toInt(), 1);
+                if (M.captured(3).isEmpty()) return Month.isValid() ? Days(Month, Month.addMonths(1)) : std::nullopt;
+                const QDate Day(Year, M.captured(2).toInt(), M.captured(3).toInt());
+                return Day.isValid() ? Days(Day, Day.addDays(1)) : std::nullopt;
+            }
+            return {};
+        }
+
+        // 단순 문법(branches_: AND 묶음의 OR)도 식 트리로 만든다. 색인 가속(후보 블록·이름 그룹·한 글자·크기 범위·부모 고정)은
+        // 트리(nodes_)만 보므로, 트리가 없으면 Select가 모든 항목을 문자열로 바꿔 정규식을 돌렸다(호스트 625만 항목 2~3.5초).
+        void buildTree()
+        {
+            int Top = -1;
+            for (const auto& Branch : std::as_const(branches_)) {
+                int Left = -1;
+                for (const auto& T : Branch) {
+                    nodes_.append({Node::Leaf, -1, -1, T});
+                    const int Leaf = int(nodes_.size() - 1);
+                    if (Left < 0) Left = Leaf;
+                    else { nodes_.append({Node::And, Left, Leaf}); Left = int(nodes_.size() - 1); }
+                }
+                if (Left < 0) continue;
+                if (Top < 0) Top = Left;
+                else { nodes_.append({Node::Or, Top, Left}); Top = int(nodes_.size() - 1); }
+            }
+            top_ = Top;
         }
     public:
         explicit SearchExpression(const QString& Text, bool Everything = false, QString Root = {}, quint32 Flags = 0) : root_(std::move(Root)), flags_(Flags)
@@ -346,6 +463,7 @@ namespace hc::index
             }
             if (valid_) Flush();
             valid_ = valid_ && !Quoted && !(branches_.size() > 1 && branches_.back().empty());
+            if (valid_) buildTree();
         }
         std::optional<std::pair<quint64,quint64>> SizeRange() const
         {
@@ -421,8 +539,9 @@ namespace hc::index
             const auto& Top = nodes_[top_];
             for (const auto I : {Top.left_, Top.right_}) {
                 const auto Other = I == Top.left_ ? Top.right_ : Top.left_;
+                // 부정한 확장자(!ext:)는 후보를 좁히지 못한다. 그때는 묶음 경로 대신 부모 폴더 단위 경로 판정(LiteralPaths)이 빠르다.
                 if (nodes_[I].kind_ == Node::Leaf && nodes_[I].term_.field_ == Field::Path && nodes_[Other].kind_ == Node::Leaf
-                    && nodes_[Other].term_.field_ == Field::Extension) return I;
+                    && nodes_[Other].term_.field_ == Field::Extension && !nodes_[Other].term_.negate_) return I;
             }
             return -1;
         }
@@ -515,6 +634,125 @@ namespace hc::index
             return valid_ && std::any_of(branches_.begin(), branches_.end(), [&](const QList<Term>& Branch) {
                 return std::all_of(Branch.begin(), Branch.end(), [&](const Term& T) { return matches(T, Name, Row) != T.negate_; });
             });
+        }
+        // 부모 폴더 단위 경로 판정. 모든 경로 항이 글자 그대로의 포함·시작 비교이거나 parent:이면 참이다. 그러면 항목 경로를
+        // 만들지 않고, 부모 폴더마다 한 번 Prepare한 결과와 이름만으로 판정한다(MatchesUnder). 항목마다 전체 경로를 만들면
+        // 25만 항목에 0.4초가 걸렸다(호스트 625만 항목이면 약 10초).
+        // 포함 비교는 경계에 걸친 위치를 64비트 마스크에 담으므로 64자까지, 시작 비교는 경계 위치 하나라 길이 제한이 없다.
+        static constexpr qsizetype MaxPathLeaves = 4, MaxContainsLiteral = 64;
+        bool LiteralPaths() const
+        {
+            if (!valid_ || top_ < 0 || !paths_) return false;
+            pathSlots_.assign(nodes_.size(), qint8(-1));
+            qsizetype Leaves = 0;
+            for (qsizetype I = 0; I < nodes_.size(); ++I) {
+                const auto& N = nodes_[I];
+                if (N.kind_ != Node::Leaf) continue;
+                const auto& T = N.term_;
+                if (T.field_ == Field::Path) {
+                    if (T.pathKind_ == Term::PathKind::None) return false;
+                    if (T.pathKind_ == Term::PathKind::Contains && T.pathLiteral_.size() > MaxContainsLiteral) return false;
+                } else if (T.field_ != Field::Parent) continue;
+                if (Leaves == MaxPathLeaves) return false;
+                pathSlots_[size_t(I)] = qint8(Leaves++);
+            }
+            return true;
+        }
+        // 부모 폴더 하나에 대한 경로 항 판정(경로 항 순서대로, 폴더당 36바이트). state_: 1 = 부모 경로만으로 참, 0 = 거짓,
+        // -1 = 이름에 달림. spans_: 포함 비교는 비트 K가 켜져 있으면 이름이 글자.mid(K)로 시작할 때 참, 시작 비교는 그 K 값 자체다.
+        struct ParentFacts
+        {
+            std::array<qint8, MaxPathLeaves> state_{};
+            std::array<quint64, MaxPathLeaves> spans_{};
+        };
+        ParentFacts Prepare(const QString& ParentPath) const
+        {
+            ParentFacts Facts;
+            // 항목 경로 = 부모 경로 + '/' + 이름(드라이브 루트 "C:/"는 이미 /로 끝난다).
+            const auto Joined = ParentPath.endsWith('/') ? ParentPath : ParentPath + '/';
+            for (qsizetype I = 0; I < nodes_.size(); ++I) {
+                if (size_t(I) >= pathSlots_.size() || pathSlots_[size_t(I)] < 0) continue;
+                const auto& T = nodes_[I].term_;
+                auto& State = Facts.state_[size_t(pathSlots_[size_t(I)])];
+                auto& Spans = Facts.spans_[size_t(pathSlots_[size_t(I)])];
+                if (T.field_ == Field::Parent) { State = !ParentPath.compare(T.values_.front(), Qt::CaseInsensitive); continue; }
+                const QStringView Literal(T.pathLiteral_);
+                if (T.pathKind_ == Term::PathKind::Contains) {
+                    if (Joined.contains(Literal, T.sensitivity_)) { State = 1; continue; }
+                    for (qsizetype K = 1; K < Literal.size(); ++K)
+                        if (QStringView(Joined).endsWith(Literal.left(K), T.sensitivity_)) Spans |= quint64(1) << K;
+                    // 이름에는 /가 없으므로, /가 든 글자가 이름 안에만 있을 수는 없다. 경계에 걸칠 자리도 없으면 이 폴더 아래는 모두 거짓이다.
+                    State = !Spans && Literal.contains(u'/') ? 0 : -1;
+                } else if (Joined.size() >= Literal.size()) State = Joined.startsWith(Literal, T.sensitivity_) ? 1 : 0;
+                else if (Literal.startsWith(Joined, T.sensitivity_)) { State = -1; Spans = quint64(Joined.size()); }
+                else State = 0;
+            }
+            return Facts;
+        }
+        // Prepare한 부모 아래 항목의 판정. Name은 이름 항용(NFC), Raw는 경로를 이루는 이름 그대로(UTF-8)다. Row.path_는 보지 않는다.
+        // 대부분의 항목은 부모 판정만으로 끝나므로 이름 문자열은 필요할 때만 만든다.
+        bool MatchesUnder(const ParentFacts& Facts, const QString& Name, QByteArrayView RawUtf8, const SearchRow& Row) const
+        {
+            QString Raw;
+            bool RawReady = false;
+            const auto Leaf = [&](qsizetype I) {
+                const auto& T = nodes_[I].term_;
+                if (T.field_ != Field::Path && T.field_ != Field::Parent) return matches(T, Name, Row);
+                const auto Slot = size_t(pathSlots_[size_t(I)]);
+                if (Facts.state_[Slot] >= 0) return Facts.state_[Slot] == 1;
+                if (!RawReady) { Raw = QString::fromUtf8(RawUtf8); RawReady = true; }
+                const QStringView Literal(T.pathLiteral_);
+                if (T.pathKind_ == Term::PathKind::Starts) return Raw.startsWith(Literal.mid(qsizetype(Facts.spans_[Slot])), T.sensitivity_);
+                if (Raw.contains(Literal, T.sensitivity_)) return true;
+                for (auto Spans = Facts.spans_[Slot]; Spans; Spans &= Spans - 1)
+                    if (Raw.startsWith(Literal.mid(std::countr_zero(Spans)), T.sensitivity_)) return true;
+                return false;
+            };
+            const auto Visit = [&](auto&& Self, int I) -> bool {
+                const auto& N = nodes_[I];
+                switch (N.kind_) {
+                case Node::And: return Self(Self, N.left_) && Self(Self, N.right_);
+                case Node::Or: return Self(Self, N.left_) || Self(Self, N.right_);
+                case Node::Not: return !Self(Self, N.left_);
+                default: return Leaf(I) != N.term_.negate_;
+                }
+            };
+            return valid_ && top_ >= 0 && Visit(Visit, top_);
+        }
+        // 경로가 필요한 항(Path·Parent)은 "모름"으로 두고 나머지 항만으로 이 행을 확실히 거부할 수 있으면 참이다.
+        // Row의 경로는 보지 않는다. 경로 문자열을 만들기 전에 거르는 데 쓴다(병합 전 변경 항목을 질의마다 훑는 비용).
+        bool RejectsWithoutPath(const QString& Name, const SearchRow& Row) const
+        {
+            if (!valid_) return true;
+            if (top_ < 0) return !Matches(Name, Row);
+            enum class Truth { No, Yes, Unknown };
+            const auto Visit = [&](auto&& Self, int I) -> Truth {
+                const auto& N = nodes_[I];
+                switch (N.kind_) {
+                case Node::And: {
+                    const auto Left = Self(Self, N.left_);
+                    if (Left == Truth::No) return Truth::No;
+                    const auto Right = Self(Self, N.right_);
+                    if (Right == Truth::No) return Truth::No;
+                    return Left == Truth::Yes && Right == Truth::Yes ? Truth::Yes : Truth::Unknown;
+                }
+                case Node::Or: {
+                    const auto Left = Self(Self, N.left_);
+                    if (Left == Truth::Yes) return Truth::Yes;
+                    const auto Right = Self(Self, N.right_);
+                    if (Right == Truth::Yes) return Truth::Yes;
+                    return Left == Truth::No && Right == Truth::No ? Truth::No : Truth::Unknown;
+                }
+                case Node::Not: {
+                    const auto Inner = Self(Self, N.left_);
+                    return Inner == Truth::Unknown ? Truth::Unknown : Inner == Truth::Yes ? Truth::No : Truth::Yes;
+                }
+                default:
+                    if (N.term_.field_ == Field::Path || N.term_.field_ == Field::Parent) return Truth::Unknown;
+                    return matches(N.term_, Name, Row) != N.term_.negate_ ? Truth::Yes : Truth::No;
+                }
+            };
+            return Visit(Visit, top_) == Truth::No;
         }
     };
 }

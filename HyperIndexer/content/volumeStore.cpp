@@ -507,7 +507,14 @@ namespace hc::index::content
         std::lock_guard Lock(state_->pageMutex_);
         if (Limit && !state_->scanTo(End, Cancel)) return std::nullopt;
         if (const auto Count = state_->knownCount()) Page.count_ = *Count;
-        else Page.approximate_ = true;
+        else {
+            Page.approximate_ = true;
+            // 후보 수는 본문 대조 전의 상한이다(실측: QStringView 후보 798, 일치 285). 이미 대조한 후보의 일치 비율로 나머지를
+            // 추정한다. 아직 대조하지 않았으면(Limit 0) 후보 수를 그대로 둔다. 결과는 확인 수 이상, 후보 수 이하다.
+            const auto Scanned = state_->nextCandidate_;
+            const auto Matched = state_->confirmedRows_.size();
+            if (Scanned) Page.count_ = Matched + uint64_t(double(Candidates - Scanned) * double(Matched) / double(Scanned) + 0.5);
+        }
         const auto Confirmed = state_->confirmedRows_.size();
         const auto Ready = std::min(End, Confirmed);
         for (auto I = Start; I < Ready; ++I) {

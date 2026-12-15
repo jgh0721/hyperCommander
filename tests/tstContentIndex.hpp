@@ -11,6 +11,7 @@ namespace hc::index::tests
     void ContentRelocateKeys();         // 이름 색인 키로 받는 이름 바꾸기·이동·삭제
     void ContentPreparationBudget();
     void ContentFormatChange();
+    void ContentRtfText();              // .rtf를 텍스트 설정으로 RTF 추출기에 보냄(\uN?·\'hh 한글, 제어어 제외)
     void ContentWorkerReuse();
     void ContentKeyDebounce();          // 파일 단위 디바운스: 닫힌 변경 즉시, 쓰는 중이면 대기, 계속 바뀌는 파일은 상한마다, 굶주림 없음
     void ContentSharedBodies();         // 같은 내용 파일 여럿(참조 수)

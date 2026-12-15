@@ -23,6 +23,8 @@ namespace hc::index::content
     enum class ExtractFormat : quint32
     {
         None = 0, Docx, Xlsx, Pptx, Hwpx, Hwp, Doc, Xls, Ppt, Pdf, Epub, Fb2,
+        // RTF는 문서(office)가 아니라 텍스트 설정을 따르지만 \uN·\'hh를 풀어야 하므로 추출 워커가 읽는다.
+        Rtf,
         // 시험 전용. HC_EXTRACT_TEST_HOOKS로 빌드하고 워커를 --test-hooks로 띄운 때만 동작하고, 그 밖에는 "미지원"이다.
         TestCrash = 0x7E01, TestHang, TestMemory,
     };
