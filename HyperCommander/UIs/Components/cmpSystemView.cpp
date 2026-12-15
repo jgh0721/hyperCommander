@@ -1,5 +1,6 @@
 ﻿#include "stdafx.h"
 #include "cmpSystemView.hpp"
+#include "UniqueLibs/areaFontBinding.hpp"
 #ifdef HC_INSPECTOR_ENABLED
 #include "HyperInspector/gridAdapter.hpp"
 #endif
@@ -194,6 +195,7 @@ CSystemView::CSystemView( Kind Value, QWidget* Parent, bool Restoring )
     grid_ = new Qtitan::TreeGrid( this );
     grid_->setObjectName( "hc.system.grid" );
     grid_->setViewType( Qtitan::TreeGrid::TreeView );
+    hc::theme::BindSystemGridFont(grid_);
     grid_->setSizePolicy( QSizePolicy::Expanding, QSizePolicy::Expanding );
     grid_->viewport()->setFocusPolicy( Qt::StrongFocus );
     view_ = grid_->view<Qtitan::GridTreeView>();
@@ -1463,10 +1465,14 @@ CSystemDetailView::CSystemDetailView( QWidget* Parent ) : CViewT( Parent )
     auto* Texts = new QVBoxLayout;
     title_ = new QLabel( this );
     title_->setObjectName( "hc.system.detail.title" );
-    auto Font = title_->font();
-    Font.setBold( true );
-    Font.setPointSizeF( Font.pointSizeF() * 1.2 );
-    title_->setFont( Font );
+    const auto RefreshTitle = [this] {
+        auto Font = QApplication::font();
+        Font.setBold(true);
+        Font.setPointSizeF(Font.pointSizeF() * 1.2);
+        title_->setFont(Font);
+    };
+    RefreshTitle();
+    connect(&fm::style::ThemeManager::instance(), &fm::style::ThemeManager::fontsChanged, this, RefreshTitle);
     subtitle_ = new QLabel( this );
     subtitle_->setWordWrap( true );
     badges_ = new QLabel( this );

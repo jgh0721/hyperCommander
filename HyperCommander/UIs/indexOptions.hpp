@@ -1,4 +1,6 @@
 ﻿#pragma once
+#include "UniqueLibs/areaFontBinding.hpp"
+#include <fmstyle/StylePaint.h>
 #include "UniqueLibs/indexStartup.hpp"
 #include "UniqueLibs/qtMessageDialog.hpp"
 #include "UniqueLibs/system/systemSupport.hpp"
@@ -716,7 +718,7 @@ namespace hc::index
             std::function<void()> Move = {})
         {
             auto* Row = new QHBoxLayout;
-            auto* Edit = new QLineEdit;
+            auto* Edit = new QLineEdit; hc::theme::BindCodeFont(Edit);
             Edit->setObjectName(OptionName(Key));
             Edit->setReadOnly(true); Row->addWidget(Edit, 1);
             auto* Open = button(Row, Key + ".open", Action, [Edit, File] {

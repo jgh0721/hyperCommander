@@ -18,8 +18,10 @@
 #include "UniqueLibs/audio/audioSession.hpp"
 #include "menuBarSettingsPage.hpp"
 #include "themeSettingsPage.hpp"
+#include "fontSettingsPage.hpp"
 #include "keyboardSettingsPage.hpp"
 #include "osIntegrationSettings.hpp"
+#include "settingsSearch.hpp"
 #include "UniqueLibs/passwords/passwordUi.hpp"
 #include <QDir>
 #include <QJsonDocument>
@@ -29,6 +31,7 @@
 #include "fileColorRulesPage.hpp"
 #include "permissionDialogs.hpp"
 #include <fmwidgets/Card.h>
+#include "UniqueLibs/productFont.hpp"
 #include <fmstyle/ThemeManager.h>
 #include <fmwidgets/DialogHeader.h>
 #include <fmwidgets/WindowChrome.h>
@@ -78,7 +81,7 @@ QWidget* SwitchRow(QCheckBox* Check, QWidget* Parent)
 }
 }
 
-QMainOpts::QMainOpts( QWidget* parent, Qt::WindowFlags flags )
+QMainOpts::QMainOpts( QWidget* parent, Qt::WindowFlags flags, hc::ui::AliasBackend* Backend )
     : QBaseUI( parent, flags )
 {
     committedSettings_ = hc::settings::AppSettings().Object();
@@ -176,9 +179,8 @@ QMainOpts::QMainOpts( QWidget* parent, Qt::WindowFlags flags )
     SizeRows->addWidget(MenuCard);
     ui.widget_4->hide();
     SizeRows->addStretch(); DisplayRows->addStretch();
-    ui.lstOptCate->setStyleSheet({});
-    // Removing the legacy stylesheet can leave an explicit light palette on
-    // the item view. Refresh it with the same tokens as the product theme.
+    // 목록에 스타일시트를 걸었다 지우면 Qt가 처음 글꼴을 계속 대리자에 넘긴다.
+    // 행 간격은 SettingsDelegate에 맡기고 여기서는 테마 팔레트만 갱신한다.
     const auto RefreshCategories = [this] {
         const auto Palette = fm::style::ThemeManager::instance().colors().toPalette();
         ui.lstOptCate->setPalette(Palette); ui.lstOptCate->viewport()->setPalette(Palette);
@@ -197,15 +199,28 @@ QMainOpts::QMainOpts( QWidget* parent, Qt::WindowFlags flags )
     pluginManagement_ = new QPluginManagementPage(ui.pgPluginManage); PluginLayout->addWidget(pluginManagement_);
 
     initialize();
-    initializeDesignPages();
-    // Scrollable settings pages must not make the initial window as tall as
-    // their full content. Qt still enforces the font-dependent minimum size.
-    resize(1100, 800);
+    initializeDesignPages(Backend);
+    // 숨은 페이지의 최소 크기가 화면을 넘어도 현재 페이지와 탐색 목록 안에서 스크롤한다.
+    // 테마 등 가로 분할 페이지의 기존 최소 폭은 화면이 허용하는 범위에서 유지한다.
+    const int MinimumWidth = minimumSizeHint().width();
+    ui.stkOpts->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Ignored);
+    setMinimumWidth(qMin(MinimumWidth, screen()->availableGeometry().width() - 24));
+    ui.lstOptCate->setSizeAdjustPolicy(QAbstractScrollArea::AdjustIgnored);
+    ui.verticalLayout->setStretchFactor(ui.frmContent, 1);
+    layout()->activate();
+    resize(1200, 840);
 
     QTimer::singleShot(0, this, [this] {
         LoadSettings(); layout()->activate();
-        const auto Available = screen()->availableGeometry().size() - QSize(24, 24);
-        resize(QSize(1100, 800).boundedTo(Available).expandedTo(minimumSizeHint()));
+        // Windows가 사용자 정의 제목 표시줄에 더하는 프레임 여백도 작업 영역 안에 남긴다.
+        const auto Bounds = screen()->availableGeometry().adjusted(8, 8, -16, -40);
+        // 기본 크기에서는 탐색 행을 모두 표시하고 그보다 좁은 화면에서만 스크롤을 허용한다.
+        ui.lstOptCate->doItemsLayout();
+        const int Extra = ui.lstOptCate->verticalScrollBar()->maximum();
+        const auto Size = QSize(1200, qMax(840, height() + Extra)).boundedTo(Bounds.size());
+        const auto Left = qBound(Bounds.left(), x(), Bounds.right() + 1 - Size.width());
+        const auto Top = qBound(Bounds.top(), y(), Bounds.bottom() + 1 - Size.height());
+        setGeometry(QRect(QPoint(Left, Top), Size));
     });
 }
 
@@ -220,6 +235,7 @@ QMainOpts::~QMainOpts()
 
 void QMainOpts::LoadSettings()
 {
+    aliases_->Reload();
     if (auto* Startup = findChild<QComboBox*>("hc.settings.fileIndex.startup"))
         Startup->setCurrentIndex(Startup->findData(int(hc::index::UserStartupMode())));
     if (auto* Engine = findChild<QComboBox*>("hc.settings.fileIndex.engine")) {
@@ -344,8 +360,7 @@ void QMainOpts::LoadSettings()
     auto* UpdateInterval = findChild<QComboBox*>("hc.settings.updateCheckInterval");
     UpdateInterval->setCurrentIndex(UpdateInterval->findData(hc::settings::UpdateCheckIntervalDays(General["update"].toObject())));
     findChild<QComboBox*>("hc.settings.newTabPosition")->setCurrentIndex(qMax(0, QStringList{"last", "right", "left", "first"}.indexOf(General["newTabPosition"].toString(hc::defaults::DefaultValue("general/newTabPosition").toString()))));
-    findChild<QFontComboBox*>("hc.settings.monoFont")->setCurrentFont(QFont(General["monoFontFamily"].toString(hc::defaults::DefaultValue("general/monoFontFamily").toString())));
-    findChild<QSpinBox*>("hc.settings.monoSize")->setValue(General["monoFontPx"].toInt(hc::defaults::DefaultValue("general/monoFontPx").toInt()));
+    fontSettings_->Load(Appearance["fonts"].toObject(), General);
 
 
     RefreshPluginList();
@@ -395,14 +410,13 @@ void QMainOpts::SetListView(CGridView* View)
 
 void QMainOpts::ShowListSettingsPage(const QUuid& FlatProfile)
 {
-    for (int Row = 0; Row < ui.lstOptCate->count(); ++Row) if (ui.lstOptCate->item(Row)->data(Qt::UserRole).toInt() == ui.stkOpts->indexOf(ui.pgCustomColumns)) ui.lstOptCate->setCurrentRow(Row);
+    search_->SelectPage(ui.pgCustomColumns);
     if (!FlatProfile.isNull() && columnEditor_) columnEditor_->SelectFlatProfile(FlatProfile);
 }
 
 void QMainOpts::ShowPluginSettingsPage(const QString& Binary, bool Review)
 {
-    for (int Row = 0; Row < ui.lstOptCate->count(); ++Row)
-        if (ui.lstOptCate->item(Row)->data(Qt::UserRole).toInt() == ui.stkOpts->indexOf(ui.pgPluginManage)) ui.lstOptCate->setCurrentRow(Row);
+    search_->SelectPage(ui.pgPluginManage);
     if (!Binary.isEmpty()) pluginManagement_->SelectPlugin(Binary, Review);
 }
 
@@ -428,21 +442,17 @@ bool QMainOpts::SaveSettings()
     }
     const auto PreviousSettings = committedSettings_;
     if (menuSettings_ && !menuSettings_->Prepare()) {
-        for (int Row = 0; Row < ui.lstOptCate->count(); ++Row) if (ui.lstOptCate->item(Row)->data(Qt::UserRole).toInt() == ui.stkOpts->indexOf(menuSettings_)) ui.lstOptCate->setCurrentRow(Row);
+        search_->Reveal(menuSettings_->findChild<QLabel*>("hc.menu.status"));
         return false;
     }
     const auto CancelMenu = qScopeGuard([this] { if (menuSettings_) menuSettings_->CancelPrepared(); });
     if (fileColors_ && !fileColors_->Validate()) {
-        for (int Row = 0; Row < ui.lstOptCate->count(); ++Row) if (ui.lstOptCate->item(Row)->data(Qt::UserRole).toInt() == ui.stkOpts->indexOf(fileColors_)) ui.lstOptCate->setCurrentRow(Row);
+        search_->Reveal(fileColors_->findChild<QLabel*>("hc.rules.error"));
         return false;
     }
     if (!hc::operations::IsValidCopyPattern(defaultPattern_->text().trimmed().toStdString())) {
-        auto* Jobs = findChild<QWidget*>("hc.settings.fileOperations");
-        for (int Row = 0; Row < ui.lstOptCate->count(); ++Row)
-            if (ui.lstOptCate->item(Row)->data(Qt::UserRole).toInt() == ui.stkOpts->indexOf(Jobs)) ui.lstOptCate->setCurrentRow(Row);
-        findChild<QTabWidget*>("hc.settings.fileOperationsTabs")->setCurrentIndex(1);
-        defaultCopyError_->setVisible(true); defaultPattern_->setFocus();
-        findChild<QScrollArea*>("hc.settings.fileOperationsCopy")->ensureWidgetVisible(defaultCopyError_);
+        defaultCopyError_->setVisible(true);
+        search_->Reveal(defaultPattern_);
         return false;
     }
     defaultCopyError_->setVisible(false);
@@ -576,7 +586,7 @@ bool QMainOpts::SaveSettings()
     Update["checkIntervalDays"] = UpdateDays; Update["automaticCheck"] = UpdateDays != 0;
     General["update"] = Update;
     General["newTabPosition"] = QStringList{"last", "right", "left", "first"}.value(findChild<QComboBox*>("hc.settings.newTabPosition")->currentIndex(), "last");
-    General["monoFontFamily"] = findChild<QFontComboBox*>("hc.settings.monoFont")->currentFont().family(); General["monoFontPx"] = findChild<QSpinBox*>("hc.settings.monoSize")->value();
+    fontSettings_->StoreGeneral(General);
     General["thumbnails"] = thumbnailSettings_->Save();
     General["audioPreview"] = audioSettings_->Save(General.value("audioPreview").toObject());
     General["processService"] = processServiceSettings_->Save(General.value("processService").toObject());
@@ -668,6 +678,12 @@ bool QMainOpts::SaveSettings()
         if (auto* Card = findChild<fm::ui::ThemeModeCard*>("hc.settings.themeCard" + QString::number(Index))) Card->setChecked(true);
     }
     themeModeEdited_ = false;
+    // 다른 설정은 이 시점에 이미 확정됐다. 별칭 변경 실패로 되돌리지 않는다.
+    if (auto* Failure = aliases_->Apply()) {
+        findChild<QLabel*>("hc.settings.saveStatus")->setText(tr("설정 저장 완료 · OS 통합 변경 실패"));
+        search_->Reveal(Failure);
+        return false;
+    }
     if (auto* Status = findChild<QLabel*>("hc.settings.saveStatus")) Status->setText(tr("적용 완료 · 이후 변경은 다시 적용하거나 취소하세요."));
     return true;
 }
@@ -676,14 +692,7 @@ void QMainOpts::storeDisplayAppearance(QJsonObject& Appearance) const
 {
     Appearance["inverseCursor"] = inverseCursor_->isChecked();
     Appearance["inverseSelection"] = inverseSelection_->isChecked();
-    auto Fonts = Appearance["fonts"].toObject();
-    for (const auto& Role : {QStringLiteral("menu"), QStringLiteral("dialog"), QStringLiteral("list")}) {
-        auto Font = Fonts[Role].toObject();
-        Font["family"] = findChild<QFontComboBox*>("hc.settings." + Role + "Font")->currentFont().family();
-        Font["pointSize"] = findChild<QSpinBox*>("hc.settings." + Role + "FontSize")->value();
-        Fonts[Role] = Font;
-    }
-    Appearance["fonts"] = Fonts;
+    Appearance["fonts"] = fontSettings_->Fonts(Appearance["fonts"].toObject());
 }
 
 void QMainOpts::SaveSettings_PluginList()
@@ -696,12 +705,6 @@ void QMainOpts::loadDisplayAppearance(const TyColorScheme& Scheme)
 {
     inverseCursor_->setChecked(Scheme.IsInverseCursor);
     inverseSelection_->setChecked(Scheme.IsInverseSelect);
-    const QFont Fonts[]{Scheme.Menu_Font, Scheme.Dialog_Font, Scheme.FileList_Font};
-    const QStringList Keys{"menu", "dialog", "list"};
-    for (int I = 0; I < 3; ++I) {
-        findChild<QFontComboBox*>("hc.settings." + Keys[I] + "Font")->setCurrentFont(Fonts[I]);
-        findChild<QSpinBox*>("hc.settings." + Keys[I] + "FontSize")->setValue(Fonts[I].pointSize());
-    }
 }
 
 void QMainOpts::RefreshPluginList()
@@ -735,14 +738,9 @@ void QMainOpts::on_btnClose_clicked( bool checked /* = false */ )
 
 void QMainOpts::on_lstOptCate_currentItemChanged( QListWidgetItem* Current, QListWidgetItem* Previous )
 {
-    UNREFERENCED_PARAMETER( Current );
-    UNREFERENCED_PARAMETER( Previous );
-
-    if( Current == nullptr )
-        return;
-
-    // NOTE: 일단 항목의 색인과 오른쪽 화면의 색인을 일치시켜둔다.
-    ui.stkOpts->setCurrentIndex(Current->data(Qt::UserRole).isValid() ? Current->data(Qt::UserRole).toInt() : ui.lstOptCate->row(Current));
+    Q_UNUSED(Previous);
+    if (!Current || !search_ || !Current->data(Qt::UserRole).isValid()) return;
+    search_->SelectPage(ui.stkOpts->widget(Current->data(Qt::UserRole).toInt()));
 }
 
 ///////////////////////////////////////////////////////////////////////////////
@@ -902,12 +900,9 @@ void QMainOpts::initialize()
     auto* FallbackNote = new QLabel(tr("기본값: 꺼짐 · 주기 15초. 네트워크·플러그인 등 변경 통지를 사용할 수 없는 활성 탭에 적용합니다. 통지를 사용할 수 있는 위치는 주기적으로 다시 읽지 않습니다."), Fallback);
     FallbackNote->setWordWrap(true); FallbackLayout->addWidget(FallbackNote); RefreshLayout->addStretch();
     ui.lstOptCate->setResizeMode( QListView::Adjust );
-    ui.lstOptCate->setSpacing( 6 );
-    ui.lstOptCate->setUniformItemSizes( true );
-
-    ui.lstOptCate->setSizeAdjustPolicy( QAbstractScrollArea::AdjustToContents );
-    ui.lstOptCate->setFixedWidth( ui.lstOptCate->sizeHintForColumn( 0 ) + ui.lstOptCate->lineWidth() * 2 + ui.lstOptCate->frameWidth() * 2
-        + ui.lstOptCate->spacing() * 2 + ui.lstOptCate->fontMetrics().height() * 2 );
+    ui.lstOptCate->setSpacing(0);
+    ui.lstOptCate->setUniformItemSizes(false);
+    ui.lstOptCate->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
 
     // TyEnSizeStyle 과 순서가 일치해야 한다.
     const auto SizeInStyles = QStringList() << "Bytes" << "KBytes"
@@ -937,7 +932,7 @@ void QMainOpts::initialize()
 
 }
 
-void QMainOpts::initializeDesignPages()
+void QMainOpts::initializeDesignPages(hc::ui::AliasBackend* Backend)
 {
     const auto Page = [this](const QString& Title, const QString& Description) {
         auto* Widget = new QWidget(ui.stkOpts); auto* Layout = new QVBoxLayout(Widget);
@@ -948,7 +943,7 @@ void QMainOpts::initializeDesignPages()
         auto* Combo = new QComboBox; Combo->addItems(Choices); Combo->setEnabled(false); Combo->setToolTip(Reason); Combo->setAccessibleDescription(Reason); Form->addRow(Title, Combo);
     };
     themeSettings_ = new hc::ui::ThemeSettingsPage(ui.stkOpts); ui.stkOpts->addWidget(themeSettings_);
-    auto* General = Page(tr("일반 · 모양"), tr("테마·강조색·글꼴과 시작 동작을 설정합니다. 적용 전 변경은 초안에 유지됩니다."));
+    auto* General = Page(tr("일반 · 모양"), tr("테마·강조색과 시작 동작을 설정합니다. 적용 전 변경은 초안에 유지됩니다."));
     auto* GeneralLayout = qobject_cast<QVBoxLayout*>(General->layout());
     auto* GeneralScroll = new QScrollArea(General); GeneralScroll->setWidgetResizable(true); GeneralScroll->setFrameShape(QFrame::NoFrame); GeneralScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff); GeneralLayout->addWidget(GeneralScroll, 1);
     auto* GeneralBody = new QWidget; GeneralScroll->setWidget(GeneralBody); auto* GeneralGrid = new QGridLayout(GeneralBody); GeneralGrid->setColumnStretch(0, 1); GeneralGrid->setColumnStretch(1, 1);
@@ -980,32 +975,6 @@ void QMainOpts::initializeDesignPages()
     };
     auto* DarkTitle = new QCheckBox(tr("다크 테마에서 제목 표시줄도 어둡게"), ThemeCard); DarkTitle->setObjectName("hc.settings.darkTitle"); ThemeForm->addWidget(DarkTitle);
     ThemeForm->addStretch();
-    // Fonts span both columns as a two-pair grid: caption · family · size, so the page fits without scrolling.
-    auto* Fonts = new QGroupBox(tr("글꼴"), GeneralBody); auto* FontGrid = new QGridLayout(Fonts); GeneralGrid->addWidget(Fonts, 1, 0, 1, 2);
-    FontGrid->setContentsMargins(14, 12, 14, 14); FontGrid->setHorizontalSpacing(10); FontGrid->setVerticalSpacing(8);
-    FontGrid->setColumnStretch(1, 1); FontGrid->setColumnStretch(4, 1);
-    const QStringList FontKeys{"list", "menu", "dialog"};
-    const QStringList FontLabels{tr("목록 글꼴(&F)"), tr("메뉴 글꼴"), tr("대화상자 글꼴")};
-    const auto Place = [FontGrid, Fonts](int Index, const QString& Caption, QWidget* Field, QWidget* Size) {
-        const int Row = Index / 2, Column = (Index % 2) * 3;
-        auto* Label = new QLabel(Caption, Fonts); Label->setBuddy(Field);
-        // Font names can be long; let the columns share the card width instead of widening the page.
-        if (auto* Combo = qobject_cast<QComboBox*>(Field)) { Combo->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon); Combo->setMinimumContentsLength(10); }
-        FontGrid->addWidget(Label, Row, Column); FontGrid->addWidget(Field, Row, Column + 1);
-        if (Size) FontGrid->addWidget(Size, Row, Column + 2);
-    };
-    // Columns per pair: 0 caption · 1 family · 2 size | 3 caption · 4 family · 5 size.
-    for (int I = 0; I < 3; ++I) {
-        auto* Font = new QFontComboBox(Fonts); Font->setObjectName("hc.settings." + FontKeys[I] + "Font");
-        auto* Size = new QSpinBox(Fonts); Size->setObjectName("hc.settings." + FontKeys[I] + "FontSize"); Size->setRange(6, 72); Size->setSuffix(tr(" pt"));
-        Place(I == 2 ? 2 : I, FontLabels[I], Font, Size);
-    }
-    auto* Mono = new QFontComboBox(Fonts); Mono->setObjectName("hc.settings.monoFont"); Mono->setFontFilters(QFontComboBox::MonospacedFonts);
-    auto* MonoSize = new QSpinBox(Fonts); MonoSize->setObjectName("hc.settings.monoSize"); MonoSize->setRange(9, 36); MonoSize->setSuffix(tr(" px"));
-    Place(3, tr("고정폭 글꼴(&C)"), Mono, MonoSize);
-    auto* Scale = new QComboBox(Fonts); Scale->addItem(tr("Windows 시스템 설정 따름")); Scale->setEnabled(false);
-    Scale->setToolTip(tr("화면 배율은 Windows 디스플레이 설정에서 변경합니다.")); Scale->setAccessibleDescription(Scale->toolTip());
-    Place(4, tr("화면 배율"), Scale, nullptr);
     auto* Startup = new QGroupBox(tr("시작과 창"), GeneralBody); auto* StartupForm = new QFormLayout(Startup); StartupForm->setRowWrapPolicy(QFormLayout::WrapLongRows); GeneralGrid->addWidget(Startup, 0, 1);
     StartupForm->setContentsMargins(14, 12, 14, 14); StartupForm->setVerticalSpacing(8);
     auto* StartMode = new QComboBox(Startup); StartMode->setObjectName("hc.settings.startup"); StartMode->addItems({tr("마지막 탭과 폴더 복원"), tr("기본 작업공간으로 시작")}); StartupForm->addRow(tr("시작할 때"), StartMode);
@@ -1023,8 +992,10 @@ void QMainOpts::initializeDesignPages()
     auto* Tabs = Startup; auto* TabForm = StartupForm;
     auto* TabPosition = new QComboBox(Tabs); TabPosition->setObjectName("hc.settings.newTabPosition"); TabPosition->addItems({tr("마지막"), tr("현재 탭 오른쪽"), tr("현재 탭 왼쪽"), tr("처음")}); TabForm->addRow(tr("새 탭 위치"), TabPosition);
     auto* TabNote = new QLabel(tr("보기·열 설정은 탭별로 기억합니다. 전체 기본값과 현재 탭의 예외는 ‘파일 패널’에서 구분합니다."), Tabs); TabNote->setWordWrap(true); TabForm->addRow(TabNote);
-    GeneralGrid->addWidget(hc::ui::CreateOsIntegrationSettings(GeneralBody), 2, 0, 1, 2);
-    GeneralGrid->setRowStretch(3, 1);
+    aliases_ = new hc::ui::OsIntegrationSettings(GeneralBody, Backend);
+    GeneralGrid->addWidget(aliases_, 1, 0, 1, 2);
+    connect(aliases_, &hc::ui::OsIntegrationSettings::Changed, this, [this] { ui.btnApply->setEnabled(true); });
+    GeneralGrid->setRowStretch(2, 1);
     auto* DisplayBody = ui.pgDisplay->findChild<QScrollArea*>("hc.settings.filePanelGeneral")->widget();
     auto* DisplayRows = qobject_cast<QVBoxLayout*>(DisplayBody->layout());
     listCard_ = new QWidget(DisplayBody); listCard_->setObjectName("hc.settings.listPresentation");
@@ -1078,6 +1049,15 @@ void QMainOpts::initializeDesignPages()
     connect(listNameBelow_, &QCheckBox::toggled, this, UpdatePreview); UpdatePreview();
     ListCards->addStretch(); DisplayRows->insertWidget(0, listCard_);
     thumbnailSettings_ = new hc::ui::ThumbnailSettingsPage(ui.stkOpts);
+    // 저장하기 전에도 파일 행을 제품과 같은 글꼴로 확인할 수 있게 한다.
+    fontSettings_ = new hc::ui::FontSettingsPage(ui.stkOpts);
+    ui.stkOpts->addWidget(fontSettings_);
+    fontSettings_->onChanged_ = [this](const QFont& List, const QFont& Caption, int Base, bool Edited) {
+        thumbnailSettings_->SetListFont(Caption, Base);
+        columnEditor_->SetListFont(List);
+        themeSettings_->SetListFont(List);
+        if (Edited) ui.btnApply->setEnabled(true);
+    };
     auto* Thumbnails = thumbnailSettings_; ui.stkOpts->addWidget(Thumbnails);
     // Keep height-for-width changes in this page from increasing the dialog's minimum height.
     auto* FileColorsScroll = new QScrollArea(ui.stkOpts); FileColorsScroll->setObjectName("hc.settings.fileColorsScroll");
@@ -1254,10 +1234,29 @@ void QMainOpts::initializeDesignPages()
     passwordSettings_ = new hc::passwords::SettingsPage(ui.stkOpts); ui.stkOpts->addWidget(passwordSettings_);
     connect(passwordSettings_, &hc::passwords::SettingsPage::Changed, this, [this] { ui.btnApply->setEnabled(true); });
     const QSignalBlocker Block(ui.lstOptCate); ui.lstOptCate->clear();
-    const QList<QPair<QString, int>> Pages{{tr("일반 · 모양"), ui.stkOpts->indexOf(General)}, {tr("테마 색상"), ui.stkOpts->indexOf(themeSettings_)}, {tr("파일 패널"), ui.stkOpts->indexOf(ui.pgDisplay)},
-        {tr("썸네일 보기"), ui.stkOpts->indexOf(Thumbnails)}, {tr("파일 그룹 · 색상"), ui.stkOpts->indexOf(FileColorsScroll)}, {tr("열 · 사용자 정의 열"), ui.stkOpts->indexOf(ui.pgCustomColumns)},
-        {tr("파일 작업"), ui.stkOpts->indexOf(Jobs)}, {tr("비밀번호 관리"), ui.stkOpts->indexOf(passwordSettings_)}, {tr("키보드"), ui.stkOpts->indexOf(keyboardSettings_)}, {tr("관리자 권한"), ui.stkOpts->indexOf(Permissions)}, {tr("플러그인 관리"), ui.stkOpts->indexOf(ui.pgPluginManage)}, {tr("탐색"), ui.stkOpts->indexOf(findChild<QWidget*>("hc.settings.navigation"))}, {tr("파일 색인"), ui.stkOpts->indexOf(IndexPage)}, {tr("메뉴바"), ui.stkOpts->indexOf(menuSettings_)}, {tr("오디오 미리 듣기"), ui.stkOpts->indexOf(audioSettings_)}, {tr("프로세스 · 서비스"), ui.stkOpts->indexOf(processServiceSettings_)}, {tr("실험실"), ui.stkOpts->indexOf(Laboratory)}};
-    for (const auto& Entry : Pages) { auto* Item = new QListWidgetItem(Entry.first, ui.lstOptCate); Item->setData(Qt::UserRole, Entry.second); }
+    using D = fm::ui::SettingsDelegate;
+    const QList<QPair<QString, QWidget*>> Pages{
+        {tr("일반"), nullptr},
+        {tr("일반 · 모양"), General}, {tr("키보드"), keyboardSettings_}, {tr("메뉴바"), menuSettings_},
+        {tr("모양"), nullptr},
+        {tr("테마 색상"), themeSettings_}, {tr("글꼴"), fontSettings_}, {tr("파일 그룹 · 색상"), FileColorsScroll},
+        {tr("파일 패널"), nullptr},
+        {tr("파일 패널"), ui.pgDisplay}, {tr("열 · 사용자 정의 열"), ui.pgCustomColumns}, {tr("썸네일 보기"), Thumbnails},
+        {tr("파일 작업 · 찾기"), nullptr},
+        {tr("파일 작업"), Jobs}, {tr("탐색"), findChild<QWidget*>("hc.settings.navigation")}, {tr("파일 색인"), IndexPage},
+        {tr("도구"), nullptr},
+        {tr("오디오 미리 듣기"), audioSettings_}, {tr("프로세스 · 서비스"), processServiceSettings_},
+        {tr("보안"), nullptr},
+        {tr("관리자 권한"), Permissions}, {tr("비밀번호 관리"), passwordSettings_},
+        {tr("확장 · 고급"), nullptr},
+        {tr("플러그인 관리"), ui.pgPluginManage}, {tr("실험실"), Laboratory}
+    };
+    ui.lstOptCate->setItemDelegate(new D(D::Navigation, ui.lstOptCate));
+    for (const auto& [Name, Widget] : Pages) {
+        auto* Item = new QListWidgetItem(Name, ui.lstOptCate);
+        if (Widget) Item->setData(Qt::UserRole, ui.stkOpts->indexOf(Widget));
+        else { Item->setData(D::Heading, true); Item->setFlags(Qt::NoItemFlags); }
+    }
     // One footer row: state dot + status at the left, OK · Cancel · Apply at the right; the file path is a tooltip.
     auto* SaveStatus = new SettingsStatusLabel(ui.frmFooter); SaveStatus->setObjectName("hc.settings.saveStatus"); SaveStatus->setTextFormat(Qt::PlainText);
     SaveStatus->setText(tr("초안 · 적용/확인으로 저장 · 취소로 이전 설정 유지")); SaveStatus->setToolTip(hc::settings::AppSettings().FileName());
@@ -1266,26 +1265,18 @@ void QMainOpts::initializeDesignPages()
     ui.frmFooter->setFrameShape(QFrame::StyledPanel); fm::style::setFooter(ui.frmFooter);
     fm::style::setButtonRole(ui.btnOK, fm::style::ButtonRole::Primary);
     ui.lstOptCate->setProperty(fm::style::props::kSoftSelection, true); ui.lstOptCate->setFrameShape(QFrame::NoFrame);
-    for (int Row = 0; Row < ui.lstOptCate->count(); ++Row) ui.lstOptCate->item(Row)->setSizeHint(QSize(0, 30));
     auto* Sidebar = new QWidget(this); auto* SidebarLayout = new QVBoxLayout(Sidebar); SidebarLayout->setContentsMargins(0, 0, 0, 0);
     Sidebar->setObjectName("hc.settings.sidebar");
-    Sidebar->setFixedWidth(qBound(210, ui.lstOptCate->sizeHintForColumn(0) + 32, 260));
+    Sidebar->setFixedWidth(qBound(210, ui.lstOptCate->sizeHintForColumn(0), 260));
     ui.lstOptCate->setMinimumWidth(0); ui.lstOptCate->setMaximumWidth(QWIDGETSIZE_MAX);
     ui.lstOptCate->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
     // Constrain the entire navigation column, including its search field.
     // Constraining only the list lets its parent consume unused horizontal space.
     delete ui.horizontalLayout_2->replaceWidget(ui.lstOptCate, Sidebar);
     ui.horizontalLayout_2->setStretch(0, 0); ui.horizontalLayout_2->setStretch(1, 1);
-    auto* Search = new QLineEdit(Sidebar); Search->setObjectName("hc.settings.search"); Search->setClearButtonEnabled(true); Search->setPlaceholderText(tr("설정 찾기 · Ctrl+F")); Search->setAccessibleName(tr("설정 페이지 찾기")); SidebarLayout->addWidget(Search); SidebarLayout->addWidget(ui.lstOptCate, 1);
+    auto* Search = new QLineEdit(Sidebar); Search->setObjectName("hc.settings.search"); Search->setClearButtonEnabled(true); Search->setPlaceholderText(tr("설정 찾기 · Ctrl+F")); Search->setAccessibleName(tr("설정 찾기")); SidebarLayout->addWidget(Search); SidebarLayout->addWidget(ui.lstOptCate, 1);
     auto* Find = new QShortcut(hc::defaults::SettingsFindShortcut<QKeySequence>(), this); connect(Find, &QShortcut::activated, Search, qOverload<>(&QWidget::setFocus));
-    connect(Search, &QLineEdit::textChanged, this, [this](const QString& Text) { for (int Row = 0; Row < ui.lstOptCate->count(); ++Row) {
-        auto* Item = ui.lstOptCate->item(Row); auto* Page = ui.stkOpts->widget(Item->data(Qt::UserRole).toInt()); QString Content = Item->text();
-        for (auto* Label : Page->findChildren<QLabel*>()) Content += " " + Label->text(); for (auto* Button : Page->findChildren<QAbstractButton*>()) Content += " " + Button->text();
-        for (auto* Combo : Page->findChildren<QComboBox*>()) for (int I = 0; I < Combo->count(); ++I) Content += " " + Combo->itemText(I);
-        for (auto* Tabs : Page->findChildren<QTabWidget*>()) for (int I = 0; I < Tabs->count(); ++I) Content += " " + Tabs->tabText(I);
-        // Page menus (file colors: import, export, pending colours) count as page content.
-        for (auto* Action : Page->findChildren<QAction*>()) Content += " " + Action->text().remove('&');
-        Item->setHidden(!Content.contains(Text.trimmed(), Qt::CaseInsensitive));
-    } });
-    ui.lstOptCate->setCurrentRow(0); ui.stkOpts->setCurrentWidget(General);
+    auto* Count = new QLabel(Sidebar); Count->setObjectName("hc.settings.matchCount"); SidebarLayout->addWidget(Count);
+    search_ = new hc::ui::SettingsSearch(ui.stkOpts, ui.lstOptCate, Search, Count);
+    search_->SelectPage(General);
 }

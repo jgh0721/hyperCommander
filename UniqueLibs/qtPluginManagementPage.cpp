@@ -1,6 +1,9 @@
 ﻿#include "stdafx.h"
 #include "qtPluginManagementPage.hpp"
+#include "UniqueLibs/areaFontBinding.hpp"
 #include "UniqueLibs/productDefaults.hpp"
+#include <fmstyle/StylePaint.h>
+#include <fmstyle/ThemeManager.h>
 #include <QDir>
 #include "UniqueLibs/errorPresentation.hpp"
 #include <fmwidgets/DialogHeader.h>
@@ -479,7 +482,11 @@ QPluginManagementPage::QPluginManagementPage(QWidget* Parent, QString ProductDir
     auto* Catalog = new QVBoxLayout; Body->addLayout(Catalog, 3); S.search_ = new QLineEdit; S.search_->setPlaceholderText(tr("이름·지원 형식 검색")); S.search_->setClearButtonEnabled(true); S.search_->setObjectName("pluginSearch"); Catalog->addWidget(S.search_);
     S.list_ = new QTreeWidget; S.list_->setObjectName("pluginCatalog"); S.list_->setHeaderLabels({tr("처리기 / 지원 형식"), tr("지원 작업")}); S.list_->setRootIsDecorated(false); S.list_->setIndentation(10); S.list_->setUniformRowHeights(false); S.list_->header()->setSectionResizeMode(0, QHeaderView::Stretch); S.list_->header()->setSectionResizeMode(1, QHeaderView::ResizeToContents); S.list_->setMinimumWidth(270); Catalog->addWidget(S.list_, 1);
     auto* CatalogButtons = new QHBoxLayout; Catalog->addLayout(CatalogButtons); auto* Add = new QPushButton(tr("추가…")); Add->setObjectName("pluginAdd"); CatalogButtons->addWidget(Add); S.remove_ = new QPushButton(tr("제거")); S.remove_->setObjectName("pluginRemove"); CatalogButtons->addWidget(S.remove_); S.up_ = new QPushButton(tr("위로")); CatalogButtons->addWidget(S.up_); S.down_ = new QPushButton(tr("아래로")); CatalogButtons->addWidget(S.down_);
-    auto* Inspector = new QVBoxLayout; Body->addLayout(Inspector, 4); S.heading_ = new QLabel; auto Font = S.heading_->font(); Font.setPointSize(Font.pointSize() + 3); Font.setBold(true); S.heading_->setFont(Font); Inspector->addWidget(S.heading_); S.support_ = new QLabel; S.support_->setWordWrap(true); S.support_->setMaximumHeight(54); Inspector->addWidget(S.support_); S.actions_ = new QLabel; Inspector->addWidget(S.actions_); S.status_ = new QLabel; Inspector->addWidget(S.status_);
+    auto* Inspector = new QVBoxLayout; Body->addLayout(Inspector, 4); S.heading_ = new QLabel;
+    const auto RefreshTitle = [Heading = S.heading_] { Heading->setFont(fm::style::pixelFont(QFont(), 13, QFont::DemiBold)); };
+    RefreshTitle();
+    connect(&fm::style::ThemeManager::instance(), &fm::style::ThemeManager::fontsChanged, S.heading_, RefreshTitle);
+    Inspector->addWidget(S.heading_); S.support_ = new QLabel; S.support_->setWordWrap(true); S.support_->setMaximumHeight(54); Inspector->addWidget(S.support_); S.actions_ = new QLabel; Inspector->addWidget(S.actions_); S.status_ = new QLabel; Inspector->addWidget(S.status_);
     S.tabs_ = new QTabWidget; S.tabs_->setObjectName("pluginInspectorTabs"); Inspector->addWidget(S.tabs_, 1);
     S.status_->setObjectName("pluginStatus"); S.status_->setWordWrap(true);
     auto* Conditions = new QWidget; S.tabs_->addTab(Conditions, tr("적용 조건")); auto* ConditionLayout = new QVBoxLayout(Conditions); S.enabled_ = new QCheckBox(tr("이 플러그인 사용")); S.enabled_->setObjectName("pluginApplicationEnabled"); ConditionLayout->addWidget(S.enabled_);
@@ -492,13 +499,13 @@ QPluginManagementPage::QPluginManagementPage(QWidget* Parent, QString ProductDir
     S.mode_ = new QComboBox; S.mode_->setObjectName("pluginRuleMode"); S.mode_->addItems({tr("기본 감지 범위"), tr("선택한 확장자만"), tr("고급 조건식")}); EditLayout->addWidget(S.mode_); S.conditionPages_ = new QStackedWidget; EditLayout->addWidget(S.conditionPages_, 1);
     auto* Default = new QLabel(tr("등록된 지원 범위에서 플러그인 고유 감지 결과에 따라 적용합니다.")); Default->setWordWrap(true); Default->setAlignment(Qt::AlignTop); S.conditionPages_->addWidget(Default);
     S.extensions_ = new QListWidget; S.extensions_->setObjectName("pluginApplicationExtensions"); S.conditionPages_->addWidget(S.extensions_);
-    auto* Advanced = new QWidget; auto* AdvancedLayout = new QVBoxLayout(Advanced); AdvancedLayout->setContentsMargins(0, 0, 0, 0); S.dialect_ = new QComboBox; S.dialect_->setObjectName("pluginRuleDialect"); S.dialect_->addItems({tr("Total Commander 감지식"), tr("파일명 패턴 (DOpus 방식의 기본 문법)")}); AdvancedLayout->addWidget(S.dialect_); S.expression_ = new QPlainTextEdit; S.expression_->setObjectName("pluginApplicationExpression"); S.expression_->setMinimumHeight(70); S.expression_->setMaximumHeight(110); S.expression_->setPlaceholderText("EXT=\"RAR\" | EXT=\"LHA\""); AdvancedLayout->addWidget(S.expression_);
+    auto* Advanced = new QWidget; auto* AdvancedLayout = new QVBoxLayout(Advanced); AdvancedLayout->setContentsMargins(0, 0, 0, 0); S.dialect_ = new QComboBox; S.dialect_->setObjectName("pluginRuleDialect"); S.dialect_->addItems({tr("Total Commander 감지식"), tr("파일명 패턴 (DOpus 방식의 기본 문법)")}); AdvancedLayout->addWidget(S.dialect_); S.expression_ = new QPlainTextEdit; hc::theme::BindCodeFont(S.expression_); S.expression_->setObjectName("pluginApplicationExpression"); S.expression_->setMinimumHeight(70); S.expression_->setMaximumHeight(110); S.expression_->setPlaceholderText("EXT=\"RAR\" | EXT=\"LHA\""); AdvancedLayout->addWidget(S.expression_);
     auto* SyntaxButtons = new QHBoxLayout; auto* CheckSyntax = new QPushButton(tr("문법 확인")); CheckSyntax->setObjectName("pluginCheckSyntax"); SyntaxButtons->addWidget(CheckSyntax); auto* Example = new QPushButton(tr("예제 넣기")); SyntaxButtons->addWidget(Example); SyntaxButtons->addStretch(); AdvancedLayout->addLayout(SyntaxButtons);
     connect(CheckSyntax, &QPushButton::clicked, this, [this] { if (state_->validate(false)) state_->ruleStatus_->setText(tr("구문 정상 · 플러그인 고유 감지와 함께 적용합니다.")); });
     connect(Example, &QPushButton::clicked, this, [this] { state_->expression_->setPlainText(state_->dialect_->currentIndex() == 0 ? QStringLiteral("EXT=\"RAR\" | EXT=\"LHA\"") : QStringLiteral("*.(rar|lha)")); });
     auto* Syntax = new QLabel(tr("TC: EXT=\"RAR\" | EXT=\"LHA\"\n패턴: *.(rar|lha) · *, ?, (a|b), |, ~")); Syntax->setToolTip(tr("문서 보기와 파일 정보의 별도 프로세스 실행에서는 SIZE, FIND 및 바이트 조건도 사용할 수 있습니다. 압축과 기존 실행 방식에서는 파일명 조건을 사용하세요.")); Syntax->setWordWrap(true); AdvancedLayout->addWidget(Syntax); S.conditionPages_->addWidget(Advanced);
     S.nativeLabel_ = new QLabel(tr("WLX 탐지식 — 수정·저장 가능")); EditLayout->addWidget(S.nativeLabel_);
-    S.native_ = new QPlainTextEdit; S.native_->setObjectName("pluginNativeDetect"); S.native_->setAccessibleName(tr("WLX 탐지식")); S.native_->setMaximumHeight(110); S.native_->setMinimumHeight(60); S.native_->setToolTip(tr("WLX 탐지식입니다. 수정한 식은 플러그인 원본 대신 사용하며 위 추가 적용 조건도 함께 적용합니다. 비우면 탐지식으로 제한하지 않습니다.")); S.native_->setPlaceholderText(tr("WLX 탐지식 — 검사·승인된 플러그인에서 자동으로 읽습니다.")); EditLayout->addWidget(S.native_);
+    S.native_ = new QPlainTextEdit; hc::theme::BindCodeFont(S.native_); S.native_->setObjectName("pluginNativeDetect"); S.native_->setAccessibleName(tr("WLX 탐지식")); S.native_->setMaximumHeight(110); S.native_->setMinimumHeight(60); S.native_->setToolTip(tr("WLX 탐지식입니다. 수정한 식은 플러그인 원본 대신 사용하며 위 추가 적용 조건도 함께 적용합니다. 비우면 탐지식으로 제한하지 않습니다.")); S.native_->setPlaceholderText(tr("WLX 탐지식 — 검사·승인된 플러그인에서 자동으로 읽습니다.")); EditLayout->addWidget(S.native_);
     S.readDetection_ = new QPushButton(tr("플러그인 원본 읽기")); S.readDetection_->setObjectName("pluginReadNativeDetect"); EditLayout->addWidget(S.readDetection_);
     connect(S.readDetection_, &QPushButton::clicked, this, [this] { state_->storeItem(); state_->requestDetection(true); });
     connect(S.native_, &QPlainTextEdit::textChanged, this, [this] { state_->storeItem(); });

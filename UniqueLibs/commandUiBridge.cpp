@@ -32,6 +32,7 @@
 #include "UniqueLibs/registry/registryCommands.hpp"
 #include <fmwidgets/FindBox.h>
 #include <fmwidgets/PanelTabStrip.h>
+#include <fmstyle/StylePaint.h>
 #include <fmstyle/ThemeManager.h>
 #include <fmstyle/Glyphs.h>
 #include "commandMgr.hpp"
@@ -1793,7 +1794,7 @@ void CommandUiBridge::computeHashes(const QModelIndex& Index)
         QDialog Box(main_); Box.setWindowTitle(tr("해시 계산")); Box.setObjectName("hc.hashResult"); Box.resize(720, 360);
         auto* Layout = new QVBoxLayout(&Box);
         auto* Text = new QPlainTextEdit(Lines.join('\n').trimmed(), &Box); Text->setReadOnly(true); Text->setObjectName("hc.hashText");
-        Text->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont)); Text->setLineWrapMode(QPlainTextEdit::NoWrap); Layout->addWidget(Text);
+        fm::style::bindMonoFont(Text); Text->setLineWrapMode(QPlainTextEdit::NoWrap); Layout->addWidget(Text);
         auto* Buttons = new QDialogButtonBox(QDialogButtonBox::Close, &Box); Layout->addWidget(Buttons);
         Buttons->button(QDialogButtonBox::Close)->setText(tr("닫기"));
         auto* Copy = Buttons->addButton(tr("모두 복사"), QDialogButtonBox::ActionRole); Copy->setObjectName("hc.hashCopy");

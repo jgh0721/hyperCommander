@@ -1,5 +1,6 @@
 ﻿#include "stdafx.h"
 #include "dlgFavoriteDir.hpp"
+#include "UniqueLibs/areaFontBinding.hpp"
 #include "UniqueLibs/qtMessageDialog.hpp"
 
 #include "cmnHCUtils.hpp"
@@ -47,7 +48,7 @@ public:
         const int Left = R.left() + 44;
         Painter->setPen(OnFill ? Colors[Token::OnAccent] : Colors[Token::Fg]);
         Painter->drawText(QRect(Left, R.top(), R.right() - Left, Line), Qt::AlignLeft | Qt::AlignVCenter, Option.fontMetrics.elidedText(Index.data().toString(), Qt::ElideRight, R.right() - Left));
-        auto Mono = fm::style::monoFont(11); Painter->setFont(Mono);
+        auto Mono = fm::style::monoFontDelta(-1); Painter->setFont(Mono);
         Painter->setPen(OnFill ? Colors[Token::OnAccent] : Colors[Token::Fg3]);
         Painter->drawText(QRect(Left, R.top() + Line + 2, R.right() - Left, Line), Qt::AlignLeft | Qt::AlignVCenter,
             QFontMetrics(Mono).elidedText(QDir::toNativeSeparators(Path), Qt::ElideMiddle, R.right() - Left));
@@ -123,7 +124,7 @@ void QFavoriteDirConfigure::arrangeLayout()
     auto* PathLabel = new QLabel( tr( "대상 경로" ), Selected ); PathLabel->setBuddy( ui.edtPath );
     browse_ = new QPushButton( tr( "찾아보기…" ), Selected ); browse_->setObjectName( "hc.favorites.browse" ); browse_->setAutoDefault( false );
     Grid->addWidget( PathLabel, 2, 0 ); Grid->addWidget( ui.edtPath, 2, 1 ); Grid->addWidget( browse_, 2, 2 );
-    auto MonoFont = fm::style::monoFont( 12 ); ui.edtCommand->setFont( MonoFont ); ui.edtPath->setFont( MonoFont );
+    hc::theme::BindCodeFont(ui.edtCommand); hc::theme::BindCodeFont(ui.edtPath);
     auto* Hint = new QLabel( tr( "명령어는 'cd 경로'처럼 씁니다. 경로는 환경 변수와 UNC를 그대로 씁니다." ), Selected ); Hint->setWordWrap( true );
     Grid->addWidget( Hint, 3, 0, 1, 3 ); Grid->setColumnStretch( 1, 1 );
     connect( ui.btnSelectCMD, &QPushButton::clicked, this, [this] {

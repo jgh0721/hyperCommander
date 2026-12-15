@@ -48,6 +48,7 @@ public:
     bool Open(const QString& Token);
     void Cancel(const QString& Token);
     bool HasRequest(const QString& Token) const { return requests_.contains(Token); }
+    static QStringList ProductEditorPrefix(const QStringList& Files);
     static QStringList Arguments(const QString& Template, const QStringList& Paths);
 signals:
     void ConfigureRequested();

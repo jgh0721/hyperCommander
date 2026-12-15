@@ -13,6 +13,10 @@
 #include <QFile>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include "UniqueLibs/productFont.hpp"
+#include <QMenu>
+#include <QMenuBar>
+#include <fmstyle/StylePaint.h>
 #include <fmstyle/ThemeManager.h>
 #include "UniqueLibs/productTheme.hpp"
 namespace hc::document
@@ -35,6 +39,12 @@ namespace hc::document
                 connect(&fm::style::ThemeManager::instance(), &fm::style::ThemeManager::changed,
                     this, [this] { root_.setPalette(fm::style::ThemeManager::instance().colors().toPalette()); root_.update(); });
             }
+            void ApplyFonts(const QFont& Menu, bool Viewer)
+            {
+                viewer_ = Viewer;
+                menuFont_ = Menu;
+                for (auto* Widget : root_.findChildren<QWidget*>()) applyFont(Widget);
+            }
             void Detach()
             {
                 // QWidgetAction reparents controls while toolbars are destroyed.
@@ -51,12 +61,22 @@ namespace hc::document
             {
                 if (Event->type() == QEvent::ChildAdded || Event->type() == QEvent::ChildPolished)
                     watch(static_cast<QChildEvent*>(Event)->child());
+                // 문서를 연 후 만드는 메뉴도 호스트 루트 안에서만 갱신한다.
+                if (Event->type() == QEvent::Polish)
+                    if (auto* Widget = qobject_cast<QWidget*>(Object)) applyFont(Widget);
                 if (Event->type() == QEvent::Polish)
                     if (auto* Widget = qobject_cast<QWidget*>(Object); Widget && Widget->style() != style_)
                         Widget->setStyle(style_);
                 return false;
             }
         private:
+            void applyFont(QWidget* Widget)
+            {
+                if (qobject_cast<QMenu*>(Widget) || qobject_cast<QMenuBar*>(Widget))
+                    Widget->setFont(menuFont_);
+                else if (Widget->objectName() == "documentStatusBar")
+                    Widget->setFont(viewer_ ? QFont() : fm::style::pixelFont(root_.font(), 12));
+            }
             void watch(QObject* Object)
             {
                 if (Object == this || Object == style_) return;
@@ -66,6 +86,8 @@ namespace hc::document
                 const auto Children = Object->children();
                 for (auto* Child : Children) watch(Child);
             }
+            bool viewer_ = false;
+            QFont menuFont_;
             QWidget& root_;
             QStyle* style_;
         };
@@ -103,10 +125,22 @@ namespace hc::document
     {
         return ApplyProductTheme(ReadProductTheme(Directory));
     }
-    bool DocumentThemeAdapter::ApplyProductTheme(const QJsonObject& Root)
+    bool DocumentThemeAdapter::ApplyProductTheme(const QJsonObject& Root, QWidget* HostedRoot)
     {
         if (Root.isEmpty()) return false;
         const auto Appearance = Root["appearance"].toObject(); const auto General = Root["general"].toObject();
+        // 색 캐시는 프로세스 전체에 공유되지만 각 호스트 창에는 처음부터 글꼴을 걸어야 한다.
+        if (HostedRoot) {
+            const auto Fonts = Appearance["fonts"].toObject();
+            const hc::theme::AreaFonts Roles(Fonts);
+            if (!Roles.viewer_) hc::fonts::RegisterBundledFonts(Roles.screen_.family());
+            hc::fonts::RegisterBundledFonts(Roles.menu_.family());
+            // 열린 호스트에서 기본값으로 전환할 때도 이전에 지정한 글꼴과 비율을 해제한다.
+            HostedRoot->setFont(Roles.viewer_ ? QFont() : Roles.screen_);
+            fm::style::ThemeManager::instance().setUiFontPx(Roles.viewer_ ? 15 : hc::theme::DisplayFontPx(Roles.screen_));
+            if (auto* Local = HostedRoot->findChild<QObject*>("documentLocalTheme", Qt::FindDirectChildrenOnly))
+                static_cast<LocalTheme*>(Local)->ApplyFonts(Roles.menu_, Roles.viewer_);
+        }
         const QJsonObject Product{{"scheme", Appearance["watercolorTheme"]}, {"mode", General["themeMode"]}, {"mono", General["monoFontFamily"]},
             {"monoPx", General["monoFontPx"]}, {"darkTitle", General["darkTitleBar"]}};
         if (Product == AppliedProduct()) return true;

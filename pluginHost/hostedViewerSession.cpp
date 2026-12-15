@@ -191,6 +191,7 @@ namespace hc::plugins
         std::function<void()> forceStop_;
         bool closed_ = false, cancelled_ = false, commands_ = false, search_ = false, focus_ = false;
         std::optional<std::pair<std::uint32_t, std::uint32_t>> size_;
+        QJsonObject textFont_;
         std::optional<QJsonObject> inputBinding_;
         struct Command { std::uint64_t sequence_; int command_, parameter_; QString text_; QJsonObject document_; std::vector<HostedViewerSession::DocumentInput> inputs_; };
         std::deque<Command> queue_;
@@ -242,11 +243,13 @@ namespace hc::plugins
         const auto Sequence = state_->nextCommand_++;
         state_->queue_.push_back({Sequence, 8, Decision}); state_->changed_.notify_one(); return Sequence;
     }
-    Result<Unit> HostedViewerSession::Resize(std::uint32_t Width, std::uint32_t Height)
+    Result<Unit> HostedViewerSession::Resize(std::uint32_t Width, std::uint32_t Height, const QString& MonoFamily, int MonoPx)
     {
         if (Width > 32768 || Height > 32768) return Invalid("host-viewer-size");
         std::lock_guard Lock(state_->mutex_);
         if (state_->stop_.stop_requested() || state_->details_.idle_) return Error{ErrorCategory::Cancelled, "viewer-closed", {"wlx"}};
+        if (!MonoFamily.isEmpty() && MonoPx >= 8 && MonoPx <= 32)
+            state_->textFont_ = {{"family", MonoFamily.left(128)}, {"px", MonoPx}};
         state_->size_ = {Width, Height}; state_->changed_.notify_one(); return Unit{};
     }
     Result<Unit> HostedViewerSession::Focus()
@@ -705,6 +708,7 @@ namespace hc::plugins
                 PreparationStage("content");
                 QJsonObject OpenRequest{{"parent", ParentWindow}, {"file", ExternalDraft ? ExternalPath : QString::fromStdString(Lease->LocalPath())},
                     {"width", static_cast<int>(Size.first)}, {"height", static_cast<int>(Size.second)}, {"flags", Options.flags_}, {"preview", Options.purpose_ == ViewerPurpose::QuickPreview}};
+                if (!Options.textFont_.isEmpty()) OpenRequest["textFont"] = Options.textFont_;
                 if (DirectInputAllowed) { const auto Prefix = ReadPrefix(Source); if (!Prefix.isEmpty()) OpenRequest["readPrefix"] = Prefix; }
                 auto Opened = UiCall([&](OperationContext Calls){ return Host->ViewerCall(WireKind::ViewerOpen, OpenRequest, Calls); });
                 if (!Opened.HasValue())
@@ -821,6 +825,7 @@ namespace hc::plugins
             while (!State->stop_.stop_requested())
             {
                 std::optional<std::pair<std::uint32_t, std::uint32_t>> Resize;
+                QJsonObject TextFont;
                 std::optional<QJsonObject> InputBinding;
                 std::optional<HostedViewerSession::State::Command> Command; bool Focus = false;
                 {
@@ -828,6 +833,7 @@ namespace hc::plugins
                     State->changed_.wait_for(Lock, std::chrono::milliseconds(50), [&] { return State->stop_.stop_requested() || State->size_ || State->focus_ || State->inputBinding_ || !State->queue_.empty(); });
                     if (State->stop_.stop_requested()) break;
                     Resize = std::exchange(State->size_, {}); Focus = std::exchange(State->focus_, false);
+                    if (Resize && Selected->approval_.reviewed_.format_ == PluginFormat::DopusViewer) TextFont = State->textFont_;
                     InputBinding = std::exchange(State->inputBinding_, {});
                     if (!State->queue_.empty()) { Command = State->queue_.front(); State->queue_.pop_front(); }
                 }
@@ -856,7 +862,9 @@ namespace hc::plugins
                 if (!Host) continue;
                 if (Resize)
                 {
-                    auto Result = Host->ViewerCall(WireKind::ViewerResize, {{"width", static_cast<int>(Resize->first)}, {"height", static_cast<int>(Resize->second)}}, Calls);
+                    QJsonObject Request{{"width", static_cast<int>(Resize->first)}, {"height", static_cast<int>(Resize->second)}};
+                    if (!TextFont.isEmpty()) Request["textFont"] = TextFont;
+                    auto Result = Host->ViewerCall(WireKind::ViewerResize, Request, Calls);
                     if (!Result.HasValue()) return Result.Failure();
                 }
                 if (InputBinding) { auto Result = Host->ViewerCall(WireKind::ViewerFocus, *InputBinding, Calls); if (!Result.HasValue()) return Result.Failure(); }

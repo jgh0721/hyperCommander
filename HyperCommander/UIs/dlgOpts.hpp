@@ -11,14 +11,14 @@ class QPluginManagementPage;
 class CGridView;
 class QtColumnProfileEditor;
 namespace hc::passwords { class SettingsPage; }
-namespace hc::ui { class ProcessServiceSettingsPage; class AudioSettingsPage; class FileColorRulesPage; class ThumbnailSettingsPage; class MenuBarSettingsPage; class ThemeSettingsPage; class KeyboardSettingsPage; }
+namespace hc::ui { class SettingsSearch; class OsIntegrationSettings; class AliasBackend; class ProcessServiceSettingsPage; class AudioSettingsPage; class FileColorRulesPage; class ThumbnailSettingsPage; class MenuBarSettingsPage; class FontSettingsPage; class ThemeSettingsPage; class KeyboardSettingsPage; }
 
 
 class QMainOpts : public nsHC::QBaseUI
 {
     Q_OBJECT
 public:
-    QMainOpts( QWidget* parent = Q_NULLPTR, Qt::WindowFlags flags = Qt::FramelessWindowHint );
+    QMainOpts( QWidget* parent = Q_NULLPTR, Qt::WindowFlags flags = Qt::FramelessWindowHint, hc::ui::AliasBackend* Backend = nullptr );
 
     ~QMainOpts() override;
     void SetListView(CGridView* View);
@@ -65,10 +65,13 @@ protected slots:
 
 private:
     void                                initialize();
-    void initializeDesignPages();
+    void initializeDesignPages(hc::ui::AliasBackend* Backend);
+    hc::ui::SettingsSearch* search_ = nullptr;
+    hc::ui::OsIntegrationSettings* aliases_ = nullptr;
     void loadDisplayAppearance(const TyColorScheme& Scheme);
     void storeDisplayAppearance(QJsonObject& Appearance) const;
     QJsonObject committedSettings_;
+    hc::ui::FontSettingsPage* fontSettings_ = nullptr;
     hc::ui::ThemeSettingsPage* themeSettings_ = nullptr;
     hc::ui::KeyboardSettingsPage* keyboardSettings_ = nullptr;
     hc::passwords::SettingsPage* passwordSettings_ = nullptr;

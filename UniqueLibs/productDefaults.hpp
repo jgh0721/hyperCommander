@@ -1436,15 +1436,60 @@ namespace hc::defaults
             return { { "version", 2 }, { "mode", "first" }, { "groups", QJsonArray{} } };
         return { { "version", 4 }, { "mode", "merge" }, { "groups", DefaultFileGroups() } };
     }
+    inline int FontPointSize(int Px) { return qRound(Px * 0.75); }
+    inline int MaxFontPx(const QString& Role) { return Role == "list" ? 48 : 32; }
+    inline void SetFontSize(QJsonObject& Font, int Px)
+    {
+        Font["pixelSize"] = Px;
+        Font["pointSize"] = FontPointSize(Px);
+    }
+    // 구버전도 모르는 필드를 보존하므로 두 값이 달라졌다면 마지막으로 쓴 pt를 우선한다.
+    // 범위 오류는 병합 후 보고할 수 있도록 0으로 남긴다.
+    inline int ReadFontPx(const QJsonObject& Font, const QString& Role)
+    {
+        // ±4는 직접 지정 범위와 독립이다. 10−4, 32+4도 재로드할 수 있어야 한다.
+        const bool Relative = Role == "menu" && Font["mode"] == "screen";
+        const int Max = Relative ? 36 : MaxFontPx(Role);
+        const int Min = Relative ? 6 : 10;
+        const int Px = Font["pixelSize"].toInt();
+        const int Pt = Font["pointSize"].toInt();
+        if (Font.contains("pixelSize") && (Px < Min || Px > Max)) return 0;
+        if (!Font.contains("pointSize") || Pt == FontPointSize(Px)) return Px;
+        if (Pt < 1 || Pt > FontPointSize(Max)) return 0;
+        const int Converted = qRound(Pt * 4.0 / 3);
+        return Converted >= Min && Converted <= Max ? Converted : 0;
+    }
     inline QJsonObject FontDefaults(const QString& Role, bool Recovery = false)
     {
-        return {{"family", Role == "list" ? "D2Coding ligature" : "Malgun Gothic"},
-            {"pointSize", Role == "list" ? 16 : Recovery ? 9 : 11}};
+        QJsonObject Font{{"family", Role == "list" ? "D2Coding ligature" : "Malgun Gothic"}};
+        SetFontSize(Font, Role == "list" ? 21 : Recovery ? 12 : 15);
+        if (Role == "list") Font["mode"] = "custom";
+        if (Role == "menu") { Font["mode"] = "screen"; Font["offset"] = 0; }
+        return Font;
+    }
+    inline QJsonObject FontAreas()
+    {
+        return {{"header", "list"}, {"otherColumns", "listMinus1"}, {"thumbnailCaption", "list"},
+            {"systemGrid", "screen"}, {"code", "mono"}, {"documentChrome", "screen"}};
+    }
+    // 구버전은 방식 키를 모른다. 실제로 사용할 값을 같은 레코드에 투영하고 미지 필드는 보존한다.
+    inline QJsonObject EffectiveFonts(QJsonObject Fonts)
+    {
+        const auto Screen = Fonts["dialog"].toObject();
+        for (const auto* Key : {"list", "menu"}) {
+            auto Record = Fonts[Key].toObject();
+            if (Record["mode"] != "screen") continue;
+            Record["family"] = Screen["family"];
+            const int Offset = QLatin1StringView(Key) == "menu" ? qBound(-4, Record["offset"].toInt(), 4) : 0;
+            SetFontSize(Record, Screen["pixelSize"].toInt(15) + Offset);
+            Fonts[Key] = Record;
+        }
+        return Fonts;
     }
     inline QJsonObject Appearance(bool ExistingInstallation = false)
     {
         return {{"inverseCursor", false}, {"inverseSelection", !ExistingInstallation},
-            {"fonts", QJsonObject{{"menu", FontDefaults("menu")}, {"dialog", FontDefaults("dialog")}, {"list", FontDefaults("list")}}}};
+            {"fonts", QJsonObject{{"menu", FontDefaults("menu")}, {"dialog", FontDefaults("dialog")}, {"list", FontDefaults("list")}, {"areas", FontAreas()}}}};
     }
     inline QJsonObject FilePanel()
     {
@@ -1876,6 +1921,7 @@ namespace hc::defaults
         return Keys.value(Id, QKeyCombination::fromCombined(0));
     }
     template<typename Sequence> inline Sequence SettingsFindShortcut() { return Sequence(Sequence::Find); }
+    template<typename Sequence> inline Sequence SettingsClearSearchShortcut() { return Sequence(Qt::Key_Escape); }
     template<typename Sequence> inline Sequence ViewerSurfaceShortcut(const QString& Command)
     {
         if (Command == "find") return Sequence(Sequence::Find);

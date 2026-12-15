@@ -39,6 +39,7 @@
 #include <QSplitter>
 #include <QStackedWidget>
 #include <QTabBar>
+#include "productFont.hpp"
 #include <fmstyle/ThemeManager.h>
 #include "qtDialogFrame.hpp"
 #include <QScrollArea>
@@ -1433,7 +1434,7 @@ void FileJobUi::updateJobs()
             Message->setProperty("hc.jobs.id", QString::fromStdString(Snapshot.id_));
             Message->setAttribute(Qt::WA_DeleteOnClose);
             Message->setTextFormat(Qt::PlainText);
-            auto MessageFont = Message->font(); MessageFont.setPointSizeF(12); Message->setFont(MessageFont); Message->setMinimumWidth(480);
+            Message->setMinimumWidth(480);
             QString Information;
             const auto PartialCopies = std::count_if(Stored->second.items_.begin(), Stored->second.items_.end(), [](const auto& Item) {
                 return Item.status_ != ItemOutcome::Status::Completed && Item.destinationCommitted_ && !Item.sourceRemoved_;
@@ -1454,7 +1455,17 @@ void FileJobUi::updateJobs()
                 if (!Error.nativePath_.empty()) Information += "\n" + DisplayPath(Error.nativePath_);
             }
             Message->setInformativeText(Information.trimmed());
-            if (auto* Ok = Message->button(QMessageBox::Ok)) { Ok->setText(tr("확인(&O)")); Ok->setFont(MessageFont); Ok->setMinimumHeight(qMax(44, QFontMetrics(MessageFont).height() + 16)); }
+            const auto RefreshFont = [Message] {
+                const auto Font = hc::theme::ScaledDialogFont(16.0 / 15);
+                Message->setFont(Font);
+                if (auto* Ok = Message->button(QMessageBox::Ok)) {
+                    Ok->setText(tr("확인(&O)"));
+                    Ok->setFont(Font);
+                    Ok->setMinimumHeight(qMax(44, QFontMetrics(Font).height() + 16));
+                }
+            };
+            RefreshFont();
+            QObject::connect(&fm::style::ThemeManager::instance(), &fm::style::ThemeManager::fontsChanged, Message, RefreshFont);
             // Consume each completion once; other jobs and controls stay usable.
             Message->setWindowModality(Qt::NonModal);
             Message->show();

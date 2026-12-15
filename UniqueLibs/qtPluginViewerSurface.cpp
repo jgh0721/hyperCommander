@@ -192,7 +192,7 @@ void QtPluginViewerController::collect()
 QtPluginViewerSurface::QtPluginViewerSurface(QtPluginViewerController* Controller, QWidget* Parent) : QWidget(Parent), controller_(Controller)
 {
     connect(&fm::style::ThemeManager::instance(), &fm::style::ThemeManager::changed, this, [this] { appearancePending_ = true; });
-    connect(&fm::style::ThemeManager::instance(), &fm::style::ThemeManager::fontsChanged, this, [this] { appearancePending_ = true; });
+    connect(&fm::style::ThemeManager::instance(), &fm::style::ThemeManager::fontsChanged, this, [this] { appearancePending_ = true; if (ready_) resizeNative(); });
     setObjectName("hc.viewer.wlx"); setFocusPolicy(Qt::StrongFocus);
     auto* Layout = new QStackedLayout(this); Layout->setContentsMargins(0, 0, 0, 0);
     preparation_ = new QWidget(this);
@@ -241,6 +241,10 @@ void QtPluginViewerSurface::open(std::vector<PluginViewerOptions> Candidates, st
 {
     Close();
     preparing_ = Preparing;
+    const auto& Theme = fm::style::ThemeManager::instance();
+    for (auto& Candidate : Candidates)
+        if (Candidate.approval_.reviewed_.format_ == PluginFormat::DopusViewer)
+            Candidate.textFont_ = {{"family", Theme.monoFontFamily().left(128)}, {"px", Theme.monoFontPx()}};
     preview_ = !Candidates.empty() && Candidates.front().purpose_ == ViewerPurpose::QuickPreview;
     if (!controller_) { status_->setText(tr("뷰어를 사용할 수 없습니다.")); emit Failed("viewer-host-unavailable"); return; }
     presentationTrace_=std::make_unique<hc::document::ImageTraceSpan>("viewer.prepare-to-present");
@@ -550,7 +554,10 @@ void QtPluginViewerSurface::poll()
 }
 void QtPluginViewerSurface::resizeNative()
 {
-    if (session_ && anchor_) session_->Resize(qRound(anchor_->width() * anchor_->devicePixelRatioF()), qRound(anchor_->height() * anchor_->devicePixelRatioF()));
+    if (!session_ || !anchor_) return;
+    const auto& Theme = fm::style::ThemeManager::instance();
+    session_->Resize(qRound(anchor_->width() * anchor_->devicePixelRatioF()), qRound(anchor_->height() * anchor_->devicePixelRatioF()),
+                     Theme.monoFontFamily(), Theme.monoFontPx());
 }
 bool QtPluginViewerSurface::eventFilter(QObject* Object, QEvent* Event)
 {

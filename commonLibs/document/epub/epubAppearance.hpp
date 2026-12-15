@@ -1,4 +1,5 @@
 ﻿#pragma once
+#include <QFont>
 #include <QApplication>
 #include <QJsonArray>
 #include <QJsonObject>
@@ -13,14 +14,20 @@ inline QJsonObject Appearance() {
     return {{"design", fm::style::designKey(Theme.design())}, {"variant", int(Theme.effectiveVariant())}, {"colors", Colors},
         {"monoFamily", Theme.monoFontFamily()}, {"monoPx", Theme.monoFontPx()}, {"font", QApplication::font().toString()}};
 }
-inline bool ApplyAppearance(const QJsonObject& Value) {
+// 별도 편집기에는 색과 고정폭만 전달한다. 웹 렌더러의 글꼴 전송은 유지한다.
+inline QJsonObject EditorAppearance() {
+    auto Value = Appearance();
+    Value.remove("font");
+    return Value;
+}
+inline bool ApplyAppearance(const QJsonObject& Value, bool ApplyFont = true) {
     const auto Variant = Value["variant"].toInt(-1);
     const auto Colors = Value["colors"].toArray();
     QFont Font;
     if (Variant < 0 || Variant > 2 || Value["variant"] != QJsonValue(Variant)
         || Colors.size() != int(fm::style::kTokenCount) || Value["monoFamily"].toString().size() > 128
         || Value["monoPx"].toInt() < 6 || Value["monoPx"].toInt() > 100
-        || Value["font"].toString().size() > 512 || !Font.fromString(Value["font"].toString())) return false;
+        || (Value.contains("font") && (Value["font"].toString().size() > 512 || !Font.fromString(Value["font"].toString())))) return false;
     for (const auto& Color : Colors) {
         const auto Text = Color.toString();
         if (Text.size() != 9 || !Text.startsWith('#') || !QColor(Text).isValid()) return false;
@@ -35,7 +42,7 @@ inline bool ApplyAppearance(const QJsonObject& Value) {
     for (int I = 0; I < Colors.size(); ++I)
         Theme.setOverride(Design, static_cast<fm::style::Variant>(Variant), static_cast<fm::style::Token>(I), QColor(Colors[I].toString()));
     Theme.setMonoFont(Value["monoFamily"].toString(), Value["monoPx"].toInt());
-    QApplication::setFont(Font);
+    if (ApplyFont && Value.contains("font")) QApplication::setFont(Font);
     return true;
 }
 }

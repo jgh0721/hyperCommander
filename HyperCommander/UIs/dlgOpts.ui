@@ -140,13 +140,6 @@
           <verstretch>0</verstretch>
          </sizepolicy>
         </property>
-        <property name="styleSheet">
-         <string notr="true">QListView::item {
-	margin-left: 10px;
-	margin-right: 10px;
-	height: 32px;
-}</string>
-        </property>
         <property name="frameShape">
          <enum>QFrame::Shape::NoFrame</enum>
         </property>

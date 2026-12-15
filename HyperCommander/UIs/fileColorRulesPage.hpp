@@ -366,7 +366,7 @@ public:
         connect(PendingReset, &QPushButton::clicked, this, [this] { for (auto* Pick : pending_) { const QSignalBlocker Block(Pick); Pick->setColor(std::nullopt); } storePending(); });
         auto* PendingHelp = new QLabel(tr("필드 조건(ADS·이미지·버전·링크·플러그인 필드 등)의 값을 확인하기 전인 행에 씁니다. 모든 그룹에 공통이며, 비워 두면 기본색을 씁니다."), pendingPopover_);
         PendingHelp->setWordWrap(true); PendingHelp->setFixedWidth(300); PendingRows->addWidget(PendingHelp);
-        error_ = new QLabel(this); error_->setTextFormat(Qt::PlainText); error_->setWordWrap(true); Layout->addWidget(error_);
+        error_ = new QLabel(this); error_->setObjectName("hc.rules.error"); error_->setTextFormat(Qt::PlainText); error_->setWordWrap(true); Layout->addWidget(error_);
         previewEngine_ = std::make_unique<hc::columns::QueryEngine>(hc::columns::PluginFields::Instance().Loader(true), this);
         previewEngine_->Changed = [this](const QSet<QString>& Paths) { sampleValuesArrived(Paths); };
         setMinimumSize(580, 380);
@@ -602,9 +602,14 @@ private:
     }
     // A colour button as wide as what it shows (swatch, hex code or "none", chevron) instead of its grid column.
     static void fitColorButton(fm::ui::ColorPickButton* Button) {
-        QFont None = Button->font(); None.setPixelSize(13);
-        const int Text = qMax(QFontMetrics(fm::style::monoFont(12.5)).horizontalAdvance(QStringLiteral("#FFFFFFFF")), QFontMetrics(None).horizontalAdvance(tr("지정 안 함")));
-        Button->setFixedWidth(qMax(Button->minimumSizeHint().width(), 26 + 8 + Text + 30 + 4));
+        const auto Resize = [Button] {
+            const auto None = fm::style::pixelFont(Button->font(), 12.5);
+            const int Text = qMax(QFontMetrics(fm::style::monoFontDelta(0.5)).horizontalAdvance(QStringLiteral("#FFFFFFFF")),
+                                  QFontMetrics(None).horizontalAdvance(tr("지정 안 함")));
+            Button->setFixedWidth(qMax(Button->minimumSizeHint().width(), 26 + 8 + Text + 30 + 4));
+        };
+        Resize();
+        QObject::connect(&fm::style::ThemeManager::instance(), &fm::style::ThemeManager::fontsChanged, Button, Resize);
     }
     void refreshPending() {
         const auto Pending = document_.value("pending").toObject();

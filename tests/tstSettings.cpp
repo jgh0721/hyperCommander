@@ -32,7 +32,8 @@ private slots:
     }
     void productDefaultDefinitionsStayInPolicyHeaders()
     {
-        const QDir Root(QString::fromUtf8(HC_PRODUCT_SOURCE_DIR));
+        // PowerShell Direct 시험에서는 동일한 소스 스냅샷을 게스트 임시 폴더로 전달한다.
+        const QDir Root(qEnvironmentVariable("HC_TEST_SOURCE_DIR", QString::fromUtf8(HC_PRODUCT_SOURCE_DIR)));
         const QSet<QString> Policies{"UniqueLibs/productDefaults.hpp", "UniqueLibs/ProductDefaults_Edit.hpp", "UniqueLibs/ProductDefaults_Compare.hpp"};
         const QRegularExpression FileName("\"(?:HyperCommander\\.json|HyperEditor\\.json|HyperCompare\\.json|menu-bar\\.json|epub-reading\\.json|epub-profiles\\.json|HyperViewer-reading\\.json|HyperEditor\\.epub-workspace\\.json|lsplugin\\.ini|fsplugin\\.ini|contentplugin\\.ini)\"");
         const QRegularExpression Shortcut("(?:setShortcuts?\\s*\\(\\s*|new\\s+QShortcut\\s*\\(\\s*)QKeySequence\\s*(?:\\(\\s*(?:Qt::|\"|QString\\s*\\()|::(?!fromString\\b))|addAction\\(\\s*(?:tr|QObject::tr)\\([^\\n]*?\\),\\s*QKeySequence::(?!fromString\\b)");
@@ -419,6 +420,87 @@ private slots:
         Settings.Put(Section::Shortcuts,QJsonObject{}); Settings.DiscardEdit();
         QCOMPARE(Settings.Read(Section::Shortcuts).toObject()["F8"].toString(), QString("cm_Copy"));
     }
+    void areaFontModes()
+    {
+        QTemporaryDir Temp;
+        Repository Store(Temp.path());
+        const auto Read = [&] { return Store.Read(Section::Appearance).toObject()["fonts"].toObject(); };
+        QCOMPARE(Read()["areas"].toObject(), hc::defaults::FontAreas());
+        QCOMPARE(Read()["list"].toObject()["mode"].toString(), "custom");
+        QCOMPARE(Read()["menu"].toObject()["mode"].toString(), "screen");
+        auto Fonts = Read();
+        const auto Load = [&] {
+            auto Root = Store.Object();
+            Root["appearance"] = QJsonObject{{"fonts", Fonts}};
+            QVERIFY(Write(Store.FileName(), QJsonDocument(Root).toJson()));
+            QVERIFY(Store.Reload());
+        };
+        for (const auto Delta : {-5, -4, 0, 4, 5}) {
+            Fonts["menu"] = QJsonObject{{"family", "Malgun Gothic"}, {"pixelSize", 15 + Delta}};
+            Load();
+            const auto Menu = Read()["menu"].toObject();
+            QCOMPARE(Menu["mode"].toString(), qAbs(Delta) <= 4 ? "screen" : "custom");
+            QCOMPARE(Menu["offset"].toInt(), qAbs(Delta) <= 4 ? Delta : 0);
+        }
+        Fonts["menu"] = QJsonObject{{"family", "Segoe UI"}, {"pointSize", 11}};
+        Load();
+        QCOMPARE(Read()["menu"].toObject()["mode"].toString(), "custom");
+        Fonts["menu"] = QJsonObject{{"mode", "bad"}, {"offset", 5}};
+        Fonts["list"] = QJsonObject{{"mode", "bad"}};
+        Fonts["areas"] = QJsonObject{{"code", "bad"}, {"systemGrid", 123}, {"future", true}};
+        Load();
+        for (const auto* Key : {"menu.mode", "menu.offset", "list.mode", "areas.code", "areas.systemGrid"})
+            QVERIFY(Store.Issues().contains(QString("appearance.fonts.") + Key));
+        QCOMPARE(Read()["areas"].toObject()["code"].toString(), "mono");
+        Fonts = Read();
+        for (const int Px : {10, 18, 32}) {
+            const int Offset = Px == 10 ? -4 : 4;
+            Fonts["dialog"] = QJsonObject{{"family", "Segoe UI"}, {"pixelSize", Px}};
+            Fonts["menu"] = QJsonObject{{"mode", "screen"}, {"offset", Offset}};
+            Fonts["list"] = QJsonObject{{"mode", "screen"}};
+            QVERIFY(Store.Put(Section::Appearance, QJsonObject{{"fonts", Fonts}}));
+            QVERIFY(Store.Reload());
+            QVERIFY(Read()["areas"].toObject()["future"].toBool());
+            for (const auto* Key : {"list", "menu"}) {
+                const auto Record = Read()[Key].toObject();
+                const int Actual = Px + (QString(Key) == "menu" ? Offset : 0);
+                QCOMPARE(Record["family"].toString(), "Segoe UI");
+                QCOMPARE(Record["pixelSize"].toInt(), Actual);
+                QCOMPARE(Record["pointSize"].toInt(), hc::defaults::FontPointSize(Actual));
+            }
+        }
+    }
+    void displayFontPixels()
+    {
+        QTemporaryDir Temp; Repository Settings(Temp.path());
+        const auto Check = [&](const QString& Role, QJsonObject Font, int Px, int Pt, bool Invalid = false) {
+            auto Object = Settings.Object();
+            Font["family"] = "Malgun Gothic";
+            Font["future"] = 7;
+            Object["appearance"] = QJsonObject{{"fonts", QJsonObject{{Role, Font}}}};
+            QVERIFY(Write(Settings.FileName(), QJsonDocument(Object).toJson()));
+            QVERIFY(Settings.Reload());
+            QCOMPARE(Settings.Issues().contains("appearance.fonts." + Role + ".pixelSize"), Invalid);
+            QVERIFY(Settings.Commit());
+            const auto Record = QJsonDocument::fromJson(Bytes(Settings.FileName())).object()["appearance"].toObject()["fonts"].toObject()[Role].toObject();
+            QCOMPARE(Record["pixelSize"].toInt(), Px);
+            QCOMPARE(Record["pointSize"].toInt(), Pt);
+            QCOMPARE(Record["future"].toInt(), 7);
+            QVERIFY(Settings.Reload());
+            QCOMPARE(Settings.Read(Section::Appearance).toObject()["fonts"].toObject()[Role].toObject(), Record);
+        };
+        Check("dialog", {{"pointSize", 11}}, 15, 11);
+        Check("list", {{"pointSize", 16}}, 21, 16);
+        Check("menu", {{"pointSize", 9}}, 12, 9);
+        Check("dialog", {{"pixelSize", 18}, {"pointSize", 14}}, 18, 14);
+        Check("dialog", {{"pixelSize", 18}, {"pointSize", 11}}, 15, 11);
+        Check("dialog", {{"pixelSize", 10}}, 10, 8);
+        Check("list", {{"pixelSize", 48}}, 48, 36);
+        Check("list", {{"pixelSize", 49}}, 21, 16, true);
+        Check("menu", {{"pixelSize", 33}}, 12, 9, true);
+        Check("dialog", {{"pixelSize", 9}}, 12, 9, true);
+        Check("dialog", {{"pointSize", 6}}, 12, 9, true);
+    }
     void selectedSchemeMigratesDisplayPreferences()
     {
         QTemporaryDir Temp; Repository Settings(Temp.path());
@@ -438,7 +520,11 @@ private slots:
         const auto Appearance = Settings.Read(Section::Appearance).toObject();
         QCOMPARE(Settings.Read(Section::General).toObject()["themeMode"].toString(), QString("dark"));
         QVERIFY(Appearance["inverseCursor"].toBool());
-        QCOMPARE(Appearance["fonts"].toObject()["menu"], Selected["fonts"].toObject()["menu"]);
+        auto Menu = Selected["fonts"].toObject()["menu"].toObject();
+        Menu["pixelSize"] = 16;
+        Menu["mode"] = "custom";
+        Menu["offset"] = 0;
+        QCOMPARE(Appearance["fonts"].toObject()["menu"].toObject(), Menu);
         QCOMPARE(Appearance["fonts"].toObject()["list"], hc::defaults::FontDefaults("list"));
         QCOMPARE(Appearance["schemes"].toObject(), Schemes);
         QVERIFY(!Settings.Issues().isEmpty());

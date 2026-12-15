@@ -1,5 +1,7 @@
 ﻿#include "stdafx.h"
 #include "creationDialog.hpp"
+#include "UniqueLibs/areaFontBinding.hpp"
+#include <fmstyle/StylePaint.h>
 #include <QSpinBox>
 #include "UniqueLibs/errorPresentation.hpp"
 #include "UniqueLibs/qtMessageDialog.hpp"
@@ -79,7 +81,7 @@ CreationDialog::CreationDialog(settings::Repository& Settings, Locator SourceRoo
     auto* Rows = new QVBoxLayout(Content); Rows->setContentsMargins(0,0,0,0); Rows->setSpacing(8);
     auto* Form = new QFormLayout; Form->setHorizontalSpacing(12); Form->setVerticalSpacing(6); Form->setRowWrapPolicy(QFormLayout::WrapLongRows); Rows->addLayout(Form);
     auto* OutputRow = new QWidget(Content); auto* OutputLayout = new QHBoxLayout(OutputRow); OutputLayout->setContentsMargins(0, 0, 0, 0);
-    output_ = new QLineEdit(QDir::toNativeSeparators(directory_), OutputRow); output_->setObjectName("hc.archive.create.path"); output_->setAccessibleName(tr("저장 폴더")); OutputLayout->addWidget(output_, 1);
+    output_ = new QLineEdit(QDir::toNativeSeparators(directory_), OutputRow); hc::theme::BindCodeFont(output_); output_->setObjectName("hc.archive.create.path"); output_->setAccessibleName(tr("저장 폴더")); OutputLayout->addWidget(output_, 1);
     auto* Browse = new QPushButton(tr("찾아보기…"), OutputRow); Browse->setAutoDefault(false); OutputLayout->addWidget(Browse);
     outputLabel_ = new QLabel(tr("저장 폴더(&P)"), Content); outputLabel_->setBuddy(output_); Form->addRow(outputLabel_, OutputRow);
     auto* NameRow = new QWidget(Content); auto* NameLayout = new QHBoxLayout(NameRow); NameLayout->setContentsMargins(0,0,0,0); NameLayout->setSpacing(8);

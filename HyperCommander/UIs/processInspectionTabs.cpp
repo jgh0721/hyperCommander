@@ -1,5 +1,6 @@
 ﻿#include "stdafx.h"
 #include "processInspectionTabs.hpp"
+#include "UniqueLibs/areaFontBinding.hpp"
 
 /// 모듈
 
@@ -18,6 +19,8 @@
 /// 선언 헤더파일들
 
 /// 플랫폼/프레임워크 헤더파일
+#include <fmstyle/StylePaint.h>
+#include <fmstyle/ThemeManager.h>
 #include <QFormLayout>
 #include <QHeaderView>
 #include <QGroupBox>
@@ -94,6 +97,13 @@ void AddProcessSecurityRows( QFormLayout* Form, hc::system::ProcessKey Key )
         } );
 }
 
+static void ApplyObjectFont(QTreeWidgetItem* Item, bool Handles)
+{
+    const auto Mono = hc::theme::CodeFont();
+    Item->setFont(Handles ? 0 : 1, Mono);
+    Item->setFont(2, Mono);
+}
+
 ProcessInspectionTabs::ProcessInspectionTabs( QTabWidget* Tabs ) : QObject( Tabs ), tabs_( Tabs )
 {
     performancePage_ = new QWidget( Tabs );
@@ -137,6 +147,13 @@ ProcessInspectionTabs::ProcessInspectionTabs( QTabWidget* Tabs ) : QObject( Tabs
     };
     handlesPage_ = ObjectsPage( tr( "Handles" ), { tr( "핸들" ), tr( "개체 유형" ), tr( "접근 권한" ), tr( "개체 이름" ) }, handles_ );
     modulesPage_ = ObjectsPage( tr( "DLL" ), { tr( "모듈" ), tr( "기준 주소" ), tr( "크기" ), tr( "경로" ) }, modules_ );
+    connect(&fm::style::ThemeManager::instance(), &fm::style::ThemeManager::fontsChanged, this, [this] {
+        for (auto* Tree : {handles_, modules_})
+            for (int Row = 0; Row < Tree->topLevelItemCount(); ++Row) {
+                auto* Item = Tree->topLevelItem(Row);
+                if (!Item->isFirstColumnSpanned()) ApplyObjectFont(Item, Tree == handles_);
+            }
+    });
     connect( Tabs, &QTabWidget::currentChanged, this, &ProcessInspectionTabs::activate );
     connect( &timer_, &QTimer::timeout, this, &ProcessInspectionTabs::refresh );
     timer_.setInterval( std::max( 250, hc::sys::Settings::Load().refreshMs ) );
@@ -243,6 +260,7 @@ void ProcessInspectionTabs::showObjects( QTreeWidget* Tree, const hc::system::Pr
         const QStringList Columns = Tree == handles_ ? QStringList{ Address, Name, QStringLiteral( "0x%1" ).arg( Row.sizeOrAccess, 0, 16 ), Path }
                                                      : QStringList{ Name, Address, hc::sys::FormatBytes( Row.sizeOrAccess ), Path };
         auto* Item = new QTreeWidgetItem( Tree, Columns );
+        ApplyObjectFont(Item, Tree == handles_);
         Item->setToolTip( 3, Path );
     }
     if( Value.error || Value.rows.empty() )

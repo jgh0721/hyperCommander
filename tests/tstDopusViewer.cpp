@@ -363,10 +363,20 @@ private slots:
         {
             QJsonObject Request{{"parent", QString::number(Parent.winId(), 16)}, {"file", Path}, {"width", 480}, {"height", 320}, {"flags", 0}};
             if (Name.startsWith("preview")) Request["preview"] = true;
+            if (Name.endsWith(".text")) Request["textFont"] = QJsonObject{{"family", "Consolas"}, {"px", 12}};
             auto Opened = Worker([&] { return Host->ViewerCall(WireKind::ViewerOpen, Request); });
             QVERIFY2(Opened.HasValue(), Opened.HasValue() ? "" : Opened.Failure().code_.c_str());
             const auto Child = Window(Opened.Value(), "viewer"); QVERIFY(IsWindow(Child)); QVERIFY(IsChild(reinterpret_cast<HWND>(Parent.winId()), Child));
             QVERIFY(Worker([&] { return Host->ViewerCall(WireKind::ViewerResize, {{"width", 300}, {"height", 200}}); }).HasValue());
+            if (Name.endsWith(".text")) {
+                DWORD_PTR Before = 0, After = 0;
+                QVERIFY(SendMessageTimeoutW(Child, WM_GETFONT, 0, 0, SMTO_ABORTIFHUNG, 1000, &Before));
+                QVERIFY(Before);
+                const QJsonObject Resize{{"width", 300}, {"height", 200}, {"textFont", QJsonObject{{"family", "Courier New"}, {"px", 18}}}};
+                QVERIFY(Worker([&] { return Host->ViewerCall(WireKind::ViewerResize, Resize); }).HasValue());
+                QVERIFY(SendMessageTimeoutW(Child, WM_GETFONT, 0, 0, SMTO_ABORTIFHUNG, 1000, &After));
+                QVERIFY(After && Before != After);
+            }
             RECT Rect{}; QVERIFY(GetWindowRect(Child, &Rect)); QCOMPARE(Rect.right - Rect.left, 300L); QCOMPARE(Rect.bottom - Rect.top, 200L);
             QVERIFY(Worker([&] { return Host->ViewerCall(WireKind::ViewerFocus, {}); }).HasValue());
             if (Name.endsWith(".native") || Name.endsWith(".text"))

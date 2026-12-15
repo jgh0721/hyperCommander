@@ -20,7 +20,7 @@ namespace hc::document
         /// LoadProductTheme in two steps: reading and parsing the file runs on any thread, applying
         /// on the GUI thread. An empty object means neither file is readable.
         static QJsonObject ReadProductTheme(const QString& Directory);
-        static bool ApplyProductTheme(const QJsonObject& Product);
+        static bool ApplyProductTheme(const QJsonObject& Product, QWidget* HostedRoot = nullptr);
         /// The files LoadProductTheme reads, in the order it reads them.
         static QStringList ProductThemeFiles(const QString& Directory);
         /// "product" follows the product's light/dark; "system" · "light" · "dark" override it for this app only.

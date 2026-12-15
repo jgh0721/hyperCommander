@@ -45,7 +45,7 @@ QMainUI::QMainUI( QWidget* parent, Qt::WindowFlags flags )
     : QMainWindow( parent, flags )
 {
     ui.setupUi( this );
-    setFont(fm::style::pixelFont(font(), 13));
+    applyFonts(TyStColorSchemeMgr::GetInstance()->Current());
     ui.verticalLayout->setContentsMargins(4, 4, 4, 0);
     ui.verticalLayout->setSpacing(2);
     ui.splitter->setChildrenCollapsible(false);
@@ -250,9 +250,8 @@ void QMainUI::OnMediaRemoved( const QString& Root )
 
 }
 
-void QMainUI::OnColorSchemeChanged( const TyColorScheme& ColorScheme )
+void QMainUI::applyFonts(const TyColorScheme& ColorScheme)
 {
-    QApplication::setFont( ColorScheme.Dialog_Font );
     setFont(ColorScheme.Dialog_Font);
 #ifdef HC_INSPECTOR_ENABLED
     setProperty("hc.inspector.fontRole",QStringLiteral("대화상자 · appearance/fonts/dialog"));
@@ -261,6 +260,11 @@ void QMainUI::OnColorSchemeChanged( const TyColorScheme& ColorScheme )
 #ifdef HC_INSPECTOR_ENABLED
     ui.menubar->setProperty("hc.inspector.fontRole",QStringLiteral("메뉴 · appearance/fonts/menu"));
 #endif
+}
+
+void QMainUI::OnColorSchemeChanged( const TyColorScheme& ColorScheme )
+{
+    applyFonts(ColorScheme);
 
     const auto General = hc::settings::AppSettings().Read(hc::settings::Section::General).toObject();
     if (auto* Toolbar = findChild<QToolBar*>("hc.navigationToolbar")) Toolbar->setVisible(General["showMainToolbar"].toBool(hc::defaults::DefaultValue("general/showMainToolbar").toBool()));

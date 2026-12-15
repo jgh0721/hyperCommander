@@ -1,9 +1,11 @@
 ﻿#include "stdafx.h"
 #include "mediaDialog.hpp"
+#include "UniqueLibs/areaFontBinding.hpp"
 #include "inputRevision.hpp"
 
 /// 플랫폼/프레임워크 헤더파일
 #include "UniqueLibs/qtDialogFrame.hpp"
+#include <fmstyle/StylePaint.h>
 #include <QtWidgets>
 #include <QtConcurrent>
 #include <QImageReader>
@@ -130,7 +132,7 @@ MediaDialog::MediaDialog(const QStringList &Paths, QWidget *Parent) : QDialog(Pa
     auto *Dest = new QHBoxLayout;
     Layout->addLayout(Dest);
     Dest->addWidget(new QLabel(tr("저장 폴더")));
-    folder_ = new QLineEdit;
+    folder_ = new QLineEdit; hc::theme::BindCodeFont(folder_);
     folder_->setPlaceholderText(tr("각 원본 파일의 폴더"));
     Dest->addWidget(folder_, 1);
     auto *Browse = new QPushButton(tr("찾아보기…"));

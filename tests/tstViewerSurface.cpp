@@ -1,4 +1,5 @@
 ﻿#include "UniqueLibs/qtViewerSurface.hpp"
+#include <fmstyle/ThemeManager.h>
 #include "UniqueLibs/qtViewerProvider.hpp"
 #include "UniqueLibs/qtViewerHost.hpp"
 #include "commonLibs/storage/materializedContent.hpp"
@@ -69,11 +70,29 @@ private slots:
     void largeFontNarrowLayout()
     {
         const auto Original = QApplication::font(); auto Large = Original; Large.setPointSize(20); QApplication::setFont(Large);
-        const auto Restore = qScopeGuard([Original] { QApplication::setFont(Original); });
+        auto& Manager = fm::style::ThemeManager::instance();
+        const auto Family = Manager.monoFontFamily();
+        const auto Size = Manager.monoFontPx();
+        const auto Restore = qScopeGuard([&] { QApplication::setFont(Original); Manager.setMonoFont(Family, Size); });
+        Manager.setMonoFont("Consolas", 24);
         ViewerService Service(MakeBuiltinViewerRegistry()); QtViewerSurface Surface(Service); Surface.resize(240, 400); Surface.show();
         Surface.Open(Content(QString::fromUtf8("큰 글꼴 보기\n본문 확인").toUtf8(), "large-font.txt")); QTRY_VERIFY_WITH_TIMEOUT(Surface.IsReady(), 3000);
-        QCOMPARE(Surface.width(), 240); QVERIFY(Surface.findChild<QPlainTextEdit*>()->font().pointSizeF() >= 20);
+        QCOMPARE(Surface.width(), 240);
+        // 내장 텍스트는 고정폭 설정을, 마크다운은 화면 글꼴의 16/15를 따른다.
+        auto* Text = Surface.findChild<QPlainTextEdit*>(); QVERIFY(Text);
+        auto* Markdown = Surface.findChild<QTextBrowser*>("hc.viewer.markdown"); QVERIFY(Markdown);
+        QCOMPARE(Text->font().pointSizeF(), 24 * 0.75);
+        QCOMPARE(Text->font().families().first(), QString("Consolas"));
+        QCOMPARE(Markdown->font().pointSizeF(), 20.0 * 16 / 15);
         Capture(Surface, "large-font-narrow");
+        Large.setPointSize(14); QApplication::setFont(Large);
+        emit Manager.fontsChanged();
+        QCOMPARE(Markdown->font().pointSizeF(), 14.0 * 16 / 15);
+        QCOMPARE(Text->font().pointSizeF(), 24 * 0.75);
+        Manager.setMonoFont("Courier New", 15);
+        QCOMPARE(Text->font().pointSizeF(), 15 * 0.75);
+        QCOMPARE(Text->font().families().first(), QString("Courier New"));
+        QCOMPARE(Surface.width(), 240);
     }
     void closeDrainsWithoutBlockingGui()
     {

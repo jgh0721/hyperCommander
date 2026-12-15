@@ -11,6 +11,7 @@ public:
         setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
         setAccessibleName(tr("테마 미리보기: 보통, 선택, 커서, 역상 커서, 선택과 역상 커서, 역상 선택. 버튼, 링크, 진행, 상태 배지."));
     }
+    void SetListFont(const QFont& Font) { listFont_ = Font; updateGeometry(); update(); }
     void SetColors(const fm::style::ThemeColors& Colors) { colors_ = Colors; update(); }
     QSize sizeHint() const override { return {440, rowHeight() * 10 + 12}; }
     QSize minimumSizeHint() const override { return {260, sizeHint().height()}; }
@@ -20,9 +21,10 @@ protected:
         QPainter Painter(this); const auto& Colors = colors_; const int Pitch = rowHeight();
         Painter.fillRect(rect(), Colors[Token::Surface]);
         const auto Text = [&](QRect Area, const QString& Value, const QColor& Color, int Alignment = Qt::AlignVCenter | Qt::AlignLeft) {
-            Painter.setPen(Color); Painter.drawText(Area, Alignment, fontMetrics().elidedText(Value, Qt::ElideRight, qMax(0, Area.width())));
+            Painter.setPen(Color); Painter.drawText(Area, Alignment, Painter.fontMetrics().elidedText(Value, Qt::ElideRight, qMax(0, Area.width())));
         };
         Text(QRect(8, 0, width() - 16, Pitch), tr("이름 · 편집 중인 변형의 행 상태"), Colors[Token::Fg2]);
+        Painter.setFont(listFont_);
         const QStringList Names{"Projects", "qt-online-installer.exe", "release-notes.md", "IMG_2041.heic", "backup-0927.zip", "MainWindow.cpp"};
         const QStringList States{tr("보통"), tr("선택"), tr("커서"), tr("역상 커서"), tr("선택 + 역상 커서"), tr("역상 선택")};
         const std::array<Token, 6> Icons{Token::Folder, Token::KExe, Token::KDoc, Token::KImg, Token::KZip, Token::KCode};
@@ -38,6 +40,7 @@ protected:
             Text(QRect(width() * 3 / 5, Record.y(), width() * 2 / 5 - 8, Pitch), States[I], Foregrounds.meta, Qt::AlignVCenter | Qt::AlignRight);
             paintRecordCursor(&Painter, Record, Geometry, Appearance, State, Colors);
         }
+        Painter.setFont(font());
         const QStringList Buttons{tr("기본 버튼"), tr("보조"), tr("영구 삭제"), tr("강조 링크")};
         const std::array<Token, 4> Backgrounds{Token::Accent, Token::Btn, Token::DangerFill, Token::Surface};
         const std::array<Token, 4> Foregrounds{Token::OnAccent, Token::Fg, Token::OnDanger, Token::AccentFg};
@@ -55,7 +58,8 @@ protected:
         Painter.setPen(Colors[Token::Line]); Painter.drawRect(rect().adjusted(0, 0, -1, -1));
     }
 private:
-    int rowHeight() const { return fontMetrics().height() + 8; }
+    QFont listFont_;
+    int rowHeight() const { return qMax(fontMetrics().height(), QFontMetrics(listFont_).height()) + 8; }
     fm::style::ThemeColors colors_;
 };
 }

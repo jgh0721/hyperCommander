@@ -1,5 +1,6 @@
 ﻿#include "stdafx.h"
 #include "UniqueLibs/settings/appSettings.hpp"
+#include "commonLibs/document/epub/epubAppearance.hpp"
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
@@ -45,6 +46,7 @@
 #include <QMenuBar>
 #include <QStyleOptionSlider>
 #include <fmstyle/ThemeManager.h>
+#include "UniqueLibs/productFont.hpp"
 #include <fmstyle/PaperFluentStyle.h>
 #include "thirdparty/scintilla-qt/PlatQtTextRendering.hpp"
 #include "core/ExternalChangeWatcher.h"
@@ -574,6 +576,70 @@ private slots:
         }
         QVERIFY(Drags > 0);
     }
+    void hostedChromeFollowsProductFont()
+    {
+        QTemporaryDir Temp; QVERIFY(Temp.isValid());
+        const auto Previous = qApp->property("documentViewsConfigDir");
+        qApp->setProperty("documentViewsConfigDir", Temp.path());
+        auto& Theme = fm::style::ThemeManager::instance();
+        const auto Before = Theme.uiFontPx();
+        const auto Restore = qScopeGuard([&] { qApp->setProperty("documentViewsConfigDir", Previous); Theme.setUiFontPx(Before); });
+        const auto Save = [&](QString Family, int Size, bool Viewer = false) {
+            QJsonObject Dialog{{"family", Family}}, Menu{{"family", "Tahoma"}};
+            hc::defaults::SetFontSize(Dialog, Size);
+            hc::defaults::SetFontSize(Menu, Size == 15 ? 16 : 19);
+            const QJsonObject Fonts{{"dialog", Dialog}, {"menu", Menu},
+                {"areas", QJsonObject{{"documentChrome", Viewer ? "viewer" : "screen"}}}};
+            const QJsonObject Product{{"schemaVersion", 1}, {"appearance", QJsonObject{{"fonts", Fonts}}}};
+            // 실제 설정과 같은 원자 교체로 디렉터리 감시를 깨운다. screen과 viewer는 길이가 같다.
+            QSaveFile File(Temp.filePath("HyperCommander.json"));
+            QVERIFY(File.open(QIODevice::WriteOnly));
+            const auto Data = QJsonDocument(Product).toJson();
+            QCOMPARE(File.write(Data), Data.size());
+            QVERIFY(File.commit());
+        };
+        Save("Malgun Gothic", 15);
+        const auto Path = Temp.filePath("sample.txt");
+        Write(Path, "sample");
+        const auto AppFont = QApplication::font();
+        DocumentWorkspaceWidget Window(Temp.filePath("recovery"), true);
+        Window.show();
+        QCOMPARE(Window.font().pointSizeF(), 15 * 0.75);
+        QCOMPARE(Window.font().family(), QString("Malgun Gothic"));
+        QVERIFY(!Window.Handle({{"action", "open"}, {"path", Path}}).contains("error"));
+        QTRY_VERIFY_WITH_TIMEOUT(Window.IsIdle(), 15000);
+        auto* Text = Window.findChild<QTextView*>(); QVERIFY(Text);
+        const auto Body = Text->editorFont();
+        auto* Status = Window.findChild<QWidget*>("documentStatusBar"); QVERIFY(Status);
+        QCOMPARE(Status->font().pointSizeF(), 9.0);
+        QMenu Popup(&Window); Popup.ensurePolished();
+        QCOMPARE(Popup.font().pointSizeF(), 16 * 0.75);
+        Save("Segoe UI", 22);
+        QTRY_COMPARE_WITH_TIMEOUT(Window.font().pointSizeF(), 22 * 0.75, 5000);
+        QCOMPARE(Window.font().family(), QString("Segoe UI"));
+        auto* Menu = Window.findChild<QMenuBar*>("mainMenu"); QVERIFY(Menu);
+        QCOMPARE(Menu->font().pointSizeF(), 19 * 0.75);
+        QCOMPARE(Menu->font().family(), QString("Tahoma"));
+        QCOMPARE(Popup.font(), Menu->font());
+        QMenu Later(&Window); Later.ensurePolished();
+        QCOMPARE(Later.font().pointSizeF(), 19 * 0.75);
+        QCOMPARE(Status->font().pointSizeF(), 12 * 0.75 * 22 / 15);
+        QCOMPARE(Theme.uiFontPx(), 22);
+        Save("Segoe UI", 22, true);
+        QTRY_COMPARE_WITH_TIMEOUT(Theme.uiFontPx(), 15, 5000);
+        QCOMPARE(Window.font().family(), AppFont.family());
+        QCOMPARE(Window.font().pointSizeF(), AppFont.pointSizeF());
+        QCOMPARE(Menu->font().pointSizeF(), 19 * 0.75);
+        Save("Segoe UI", 22);
+        QTRY_COMPARE_WITH_TIMEOUT(Window.font().pointSizeF(), 22 * 0.75, 5000);
+        QCOMPARE(Text->editorFont(), Body);
+        QCOMPARE(QApplication::font(), AppFont);
+        const auto Appearance = hc::document::epubui::EditorAppearance();
+        QVERIFY(!Appearance.contains("font"));
+        QVERIFY(hc::document::epubui::ApplyAppearance(Appearance));
+        QCOMPARE(QApplication::font(), AppFont);
+    }
+
     void smallTextStartupAcceptsInputAndSaves()
     {
         QTemporaryDir Temp;

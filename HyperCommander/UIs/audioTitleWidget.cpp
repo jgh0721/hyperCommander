@@ -281,6 +281,7 @@ namespace hc::ui
         Chrome->installEventFilter( this );
         if( auto* Top = Chrome->window() ) Top->installEventFilter( this );
         connect( &fm::style::ThemeManager::instance(), &fm::style::ThemeManager::changed, this, &AudioTitleWidget::refreshTheme );
+        connect( &fm::style::ThemeManager::instance(), &fm::style::ThemeManager::fontsChanged, this, &AudioTitleWidget::refreshTheme );
         if( Session )
         {
             connect( Session, &hc::audio::AudioSession::sigStateChanged, this, &AudioTitleWidget::refreshState );

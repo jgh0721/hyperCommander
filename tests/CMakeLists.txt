@@ -306,7 +306,7 @@ hc_enable_qt_deployment(hc_viewer_tests TEST PLUGINS)
 qt_add_executable(hc_viewer_surface_tests tstViewerSurface.cpp)
 target_include_directories(hc_viewer_surface_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_options(hc_viewer_surface_tests PRIVATE $<$<COMPILE_LANG_AND_ID:CXX,MSVC>:/utf-8>)
-target_link_libraries(hc_viewer_surface_tests PRIVATE hc_viewer_qt Qt6::Test)
+target_link_libraries(hc_viewer_surface_tests PRIVATE hc_viewer_qt Fm::style Qt6::Test)
 if(HC_ENABLE_LOCAL_TEST_TOOLS AND EXISTS "${PROJECT_SOURCE_DIR}/tools/Test-ViewerSurface.ps1")
     add_test(NAME hc.viewer_surface COMMAND "${HC_POWERSHELL}" -NoProfile -ExecutionPolicy Bypass
         -File "${PROJECT_SOURCE_DIR}/tools/Test-ViewerSurface.ps1"

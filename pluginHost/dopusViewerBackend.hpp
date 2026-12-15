@@ -18,6 +18,7 @@ namespace hc::plugins
         storage::Result<HWND> Open(HWND Parent, const QString& File, int Width, int Height, bool Preview);
         void Close();
         void Resize(int Width, int Height);
+        void SetTextFont(const QString& Family, int Px);
         storage::Result<QJsonObject> Data(WireKind Kind, const QJsonObject& Request);
         storage::Result<HANDLE> ArmWork(WireKind Kind);
         void FinishWork();
@@ -34,6 +35,10 @@ namespace hc::plugins
         bool preview_ = false;
         bool initialized_ = false, unicode_ = false, native_ = false, com_ = false;
         HWND window_ = nullptr;
+        bool textWindow_ = false;
+        HFONT textFont_ = nullptr;
+        QString textFamily_;
+        int textHeight_ = 0;
         QJsonObject probe_;
         BITMAPINFO bitmapInfo_{};
         std::vector<DWORD> pixels_;

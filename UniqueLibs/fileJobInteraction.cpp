@@ -1,6 +1,8 @@
 ﻿#include "stdafx.h"
 #include "fileJobInteraction.hpp"
 #include "UniqueLibs/productDefaults.hpp"
+#include "productFont.hpp"
+#include <fmstyle/ThemeManager.h>
 #include <QDir>
 #include "fileOperationErrorText.hpp"
 
@@ -133,7 +135,9 @@ namespace hc::ui
         setObjectName("hc.jobs.interaction"); setProperty("hc.jobs.id", QString::fromStdString(snapshot_.id_));
         setProperty("hc.jobs.requestId", QString::fromStdString(snapshot_.interaction_->id_));
         setWindowModality(Qt::NonModal); setAttribute(Qt::WA_DeleteOnClose);
-        auto Font = font(); Font.setPointSizeF(12); setFont(Font);
+        const auto RefreshFont = [this] { setFont(hc::theme::ScaledDialogFont(16.0 / 15)); };
+        RefreshFont();
+        connect(&fm::style::ThemeManager::instance(), &fm::style::ThemeManager::fontsChanged, this, RefreshFont);
         const auto& Request = *snapshot_.interaction_;
         if (Operation.isEmpty()) Operation = tr("파일 작업");
         const auto Kind = Request.kind_;
@@ -180,7 +184,7 @@ namespace hc::ui
         }
         auto* Layout = new QVBoxLayout(this); Layout->setSpacing(16); Layout->setAlignment(Qt::AlignTop);
         heading_ = new QLabel(headingText_, this); heading_->setObjectName("hc.jobs.interaction.heading"); heading_->setWordWrap(true); heading_->setTextFormat(Qt::PlainText);
-        auto HeadingFont = Font; HeadingFont.setWeight(QFont::DemiBold); heading_->setFont(HeadingFont); Layout->addWidget(heading_);
+        QFont HeadingFont; HeadingFont.setWeight(QFont::DemiBold); heading_->setFont(HeadingFont); Layout->addWidget(heading_);
         if (!ErrorDetails.isEmpty()) {
             auto* Text = new QLabel(ErrorDetails, this); Text->setObjectName("hc.jobs.errorDetails.text");
             Text->setTextFormat(Qt::PlainText); Text->setWordWrap(true);
@@ -219,6 +223,9 @@ namespace hc::ui
         delete Footer->takeAt(0);
         auto* FooterWidget = new QWidget(Footer->parentWidget()); footer_ = new QVBoxLayout(FooterWidget); footer_->setContentsMargins(0, 0, 0, 0); footer_->setSpacing(8); Footer->addWidget(FooterWidget);
         rebuildActions();
+        connect(&fm::style::ThemeManager::instance(), &fm::style::ThemeManager::fontsChanged, this, [this] {
+            QTimer::singleShot(0, this, [this] { fitToContents(); });
+        });
         if (Kind == InteractionKind::Rename) editName();
         setMinimumWidth(420); resize(screen() ? qMin(760, screen()->availableGeometry().width() - 32) : 760, height()); fitToContents();
     }
@@ -246,6 +253,16 @@ namespace hc::ui
         const auto Add = [&](const QString& Value) { auto* Label = new QLabel(Value, Text); Label->setTextFormat(Qt::PlainText); Label->setWordWrap(true); Label->setMinimumWidth(0); Label->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred); Label->setToolTip(Path); Lines->addWidget(Label); return Label; };
         auto* RoleLabel = new QLabel(Role, Block); RoleLabel->setFixedWidth(64); RoleLabel->setAlignment(Qt::AlignTop | Qt::AlignLeft); RoleLabel->setWordWrap(true); Row->addWidget(RoleLabel);
         auto* Endpoint = new PathRow(Block->objectName() + ".endpoint", Text); Endpoint->SetPath(Path); Lines->addWidget(Endpoint);
+        // 경로의 두 부분을 본문과 같은 크기로 맞추고 파일명 강조만 유지한다.
+        const auto RefreshPath = [this, Endpoint] {
+            Endpoint->PathLabel()->setFont(font());
+            auto NameFont = font();
+            NameFont.setWeight(QFont::DemiBold);
+            Endpoint->NameLabel()->setFont(NameFont);
+        };
+        RefreshPath();
+        connect(&fm::style::ThemeManager::instance(), &fm::style::ThemeManager::fontsChanged, Endpoint, RefreshPath);
+        connect(&fm::style::ThemeManager::instance(), &fm::style::ThemeManager::changed, Endpoint, RefreshPath);
         auto* Facts = Add(NativePath.isEmpty() ? tr("가상 경로 · 크기와 수정 시각 확인 불가") : tr("크기와 수정 시각 확인 중..."));
         Row->addWidget(Text, 1);
         auto* Icon = new QLabel(Block); Icon->setObjectName(Block->objectName() + ".preview"); Icon->setFixedSize(104, 78); Icon->setAlignment(Qt::AlignCenter); Row->addWidget(Icon);
@@ -281,10 +298,14 @@ namespace hc::ui
     QPushButton* FileJobInteraction::addButton(QLayout* Row, const QString& Text, const char* Name, std::function<void()> Clicked)
     {
         auto* Button = new ActionButton(Text, actions_); Button->setObjectName(QString::fromLatin1(Name));
-        Button->setAutoDefault(false); Button->setDefault(false); Button->setFont(font());
+        Button->setAutoDefault(false); Button->setDefault(false);
         Button->installEventFilter(this); Button->setFocusPolicy(Qt::StrongFocus);
-        Button->setFixedHeight(qMax(44, QFontMetrics(font()).height() + 16));
-        Button->setMinimumWidth(qMax(88, Button->sizeHint().width()));
+        const auto ResizeButton = [Button] {
+            Button->setFixedHeight(qMax(44, Button->fontMetrics().height() + 16));
+            Button->setMinimumWidth(qMax(88, Button->sizeHint().width()));
+        };
+        ResizeButton();
+        connect(&fm::style::ThemeManager::instance(), &fm::style::ThemeManager::fontsChanged, Button, ResizeButton);
         Row->addWidget(Button); connect(Button, &QPushButton::clicked, this, std::move(Clicked)); return Button;
     }
 
@@ -296,7 +317,7 @@ namespace hc::ui
             auto* Group = new QWidget(actions_); Group->setObjectName(QString::fromLatin1(Name));
             auto* Layout = new QVBoxLayout(Group); Layout->setContentsMargins(0, 0, 0, 0); Layout->setSpacing(8);
             if (!Title.isEmpty()) {
-                auto* Heading = new QLabel(Title, Group); auto Font = font(); Font.setWeight(QFont::DemiBold); Heading->setFont(Font);
+                auto* Heading = new QLabel(Title, Group); Heading->setObjectName("hc.jobs.actions.heading"); QFont Font; Font.setWeight(QFont::DemiBold); Heading->setFont(Font);
                 Heading->setMargin(8); Heading->setBackgroundRole(QPalette::AlternateBase); Heading->setAutoFillBackground(true);
                 Layout->addWidget(Heading);
             }
@@ -493,10 +514,30 @@ namespace hc::ui
     {
         if (fitting_ || !layout()) return;
         fitting_ = true; const auto Reset = qScopeGuard([this] { fitting_ = false; });
-        if (auto* Body = findChild<QWidget*>("hc.dialog.body")) { Body->layout()->invalidate(); Body->layout()->activate(); }
-        layout()->invalidate(); layout()->activate();
-        const auto Height = layout()->hasHeightForWidth() ? layout()->totalHeightForWidth(width()) : layout()->totalSizeHint().height();
         const auto Maximum = screen() ? screen()->availableGeometry().height() - 40 : 1000;
+        // 큰 글꼴에서 여러 줄로 접힌 단추가 다음 묶음에 가려지지 않도록 실제 너비로 잰다.
+        auto* Body = findChild<QWidget*>("hc.dialog.body");
+        auto* Footer = findChild<QWidget*>("hc.dialog.footer");
+        if (!Body || !Footer || !actions_) return;
+        const auto Measure = [&](bool Compact) {
+            Body->layout()->setSpacing(Compact ? 5 : 16);
+            body_->setSpacing(Compact ? 5 : 14);
+            Body->layout()->setContentsMargins(20, Compact ? 4 : 12, 20, Compact ? 4 : 12);
+            Footer->layout()->setContentsMargins(20, Compact ? 4 : 12, 20, Compact ? 4 : 12);
+            actions_->layout()->setSpacing(Compact ? 4 : 12);
+            for (auto* Heading : actions_->findChildren<QLabel*>("hc.jobs.actions.heading")) {
+                Heading->setMargin(Compact ? 2 : 8);
+                Heading->parentWidget()->layout()->setSpacing(Compact ? 3 : 8);
+            }
+            Body->layout()->invalidate(); Body->layout()->activate();
+            const auto Width = rect().marginsRemoved(layout()->contentsMargins()).marginsRemoved(Footer->layout()->contentsMargins()).width();
+            actions_->layout()->invalidate();
+            actions_->setMinimumHeight(qMax(0, actions_->layout()->totalHeightForWidth(qMax(1, Width))));
+            layout()->invalidate(); layout()->activate();
+            return layout()->hasHeightForWidth() ? layout()->totalHeightForWidth(width()) : layout()->totalSizeHint().height();
+        };
+        auto Height = Measure(false);
+        if (Height > Maximum) Height = Measure(true);
         // totalMinimumSize evaluates wrapped children at their minimum width;
         // using that height here keeps the old narrow-window height after widening.
         const auto Target = qMin(Height, Maximum);

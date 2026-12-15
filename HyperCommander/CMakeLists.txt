@@ -120,6 +120,10 @@ set(PROJECT_UI_SRC
         UIs/dlgMain.hpp
         UIs/dlgMain.ui
         UIs/dlgOpts.cpp
+        UIs/fontSettingsPage.cpp
+        UIs/fontSettingsPage.hpp
+        UIs/settingsSearch.cpp
+        UIs/settingsSearch.hpp
         UIs/osIntegrationSettings.cpp
         UIs/osIntegrationSettings.hpp
         UIs/columnProfileSync.cpp

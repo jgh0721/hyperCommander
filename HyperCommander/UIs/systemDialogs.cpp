@@ -1,5 +1,6 @@
 ﻿#include "stdafx.h"
 #include "systemDialogs.hpp"
+#include "UniqueLibs/areaFontBinding.hpp"
 
 /// UIs
 #include "UIs/Components/cmpSystemView.hpp"
@@ -19,6 +20,7 @@
 #include <fmwidgets/Button.h>
 
 /// 프레임워크
+#include <fmstyle/StylePaint.h>
 #include <QCheckBox>
 #include <QComboBox>
 #include <QFileDialog>
@@ -44,7 +46,7 @@ QLabel* ValueLabel( const QString& Text, bool Mono = false )
     Label->setWordWrap( true );
     Label->setTextFormat( Qt::PlainText );
     Label->setTextInteractionFlags( Qt::TextSelectableByMouse | Qt::TextSelectableByKeyboard );
-    if( Mono ) Label->setFont( QFontDatabase::systemFont( QFontDatabase::FixedFont ) );
+    if( Mono ) fm::style::bindMonoFont(Label);
     return Label;
 }
 
@@ -158,13 +160,13 @@ bool PromptRun( QWidget* Parent, hc::system::RunRequest& Request, const QString&
     Dialog.SetSummary( QObject::tr("프로그램·문서·폴더를 엽니다. 인수는 명령줄에 함께 적습니다." ) );
     auto* Form = new QFormLayout;
     auto* CommandRow = new QHBoxLayout;
-    auto* Command = new QLineEdit( &Dialog );
+    auto* Command = new QLineEdit( &Dialog ); hc::theme::BindCodeFont(Command);
     Command->setObjectName( "hc.process.runCommand" );
     auto* Browse = new QPushButton( QObject::tr("찾아보기…" ), &Dialog );
     CommandRow->addWidget( Command, 1 );
     CommandRow->addWidget( Browse );
     Form->addRow( QObject::tr("명령줄" ), CommandRow );
-    auto* Directory = new QLineEdit( QDir::toNativeSeparators( InitialDirectory ), &Dialog );
+    auto* Directory = new QLineEdit( QDir::toNativeSeparators( InitialDirectory ), &Dialog ); hc::theme::BindCodeFont(Directory);
     Directory->setObjectName( "hc.process.runDirectory" );
     Form->addRow( QObject::tr("시작 폴더" ), Directory );
     auto* Priority = new QComboBox( &Dialog );
@@ -420,7 +422,7 @@ void ShowServiceProperties( QWidget* Parent, const QString& Name, const hc::admi
         if( Action.type == SC_ACTION_RESTART ) { DelayMs = Action.delayMs; break; }
     Delay->setValue( int( DelayMs / 60000 ) );
     Form->addRow( QObject::tr("서비스 다시 시작 대기" ), Delay );
-    auto* Command = new QLineEdit( QString::fromStdWString( Config.failure.command ) );
+    auto* Command = new QLineEdit( QString::fromStdWString( Config.failure.command ) ); hc::theme::BindCodeFont(Command);
     Command->setObjectName( "hc.service.failureCommand" );
     Form->addRow( QObject::tr("실행할 프로그램" ), Command );
     auto* NonCrash = new QCheckBox( QObject::tr("오류와 함께 중지된 경우에도 복구 작업 사용" ) );

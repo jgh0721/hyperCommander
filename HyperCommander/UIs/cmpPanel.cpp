@@ -1200,7 +1200,7 @@ void CmpPanel::ExternalEditorMenu( const QModelIndex& SrcIndex )
     QMenu Menu;
     Menu.setFocus( Qt::ActiveWindowFocusReason );
     Menu.setFocusPolicy( Qt::StrongFocus );
-    Menu.setFont( QFont( ColorScheme.Dialog_Font.family(), 14 ) );
+    Menu.setFont( ColorScheme.Menu_Font );
 
     const auto FileFullPath = State->Model->GetFileFullPath( VecSrcModel[0] );
     StExternalMgr->ConstructExternalMenu( &Menu, FileFullPath );
@@ -1530,9 +1530,8 @@ void CmpPanel::initializeUIs()
         // 위치 메뉴(설계 7.6): 묶음 이름, 드라이브 오른쪽의 여유 / 전체 용량, 시스템 보기, 안내 줄.
         const auto Header = [Drives](const QString& Text) {
             auto* Item = Drives->addAction(Text); Item->setEnabled(false); Item->setObjectName("hc.location.header");
-            auto Font = Item->font();
-            if (Font.pixelSize() > 0) Font.setPixelSize(std::max(9, Font.pixelSize() - 2));
-            else if (Font.pointSizeF() > 0) Font.setPointSizeF(std::max(7.0, Font.pointSizeF() - 1.5));
+            auto Font = QApplication::font("QMenu");
+            Font.setPointSizeF(std::max(7.0, Font.pointSizeF() - 1.5));
             Item->setFont(Font);
         };
         if (RegistryView()) {

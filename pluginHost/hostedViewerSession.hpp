@@ -17,6 +17,7 @@ namespace hc::plugins
         std::shared_ptr<storage::IWritableStorage> writer_;
         int flags_ = 0;
         viewer::ViewerPurpose purpose_ = viewer::ViewerPurpose::FullViewer;
+        QJsonObject textFont_;
     };
     struct PluginViewerDetails
     {
@@ -63,7 +64,7 @@ namespace hc::plugins
         void Close() override;
         void ForceStop();
         PluginViewerDetails Details() const;
-        storage::Result<storage::Unit> Resize(std::uint32_t Width, std::uint32_t Height);
+        storage::Result<storage::Unit> Resize(std::uint32_t Width, std::uint32_t Height, const QString& MonoFamily = {}, int MonoPx = 0);
         storage::Result<storage::Unit> Focus();
         storage::Result<storage::Unit> SetReturnKey(unsigned Key, unsigned Modifiers, unsigned ReturnMessage, unsigned InteractionMessage);
         // Acceptance queues work; Details reports its completion sequence/error.

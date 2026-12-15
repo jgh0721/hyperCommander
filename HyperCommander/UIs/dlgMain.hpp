@@ -86,6 +86,7 @@ class QMainUI : public QMainWindow, public QAbstractNativeEventFilter
     void closeEvent( QCloseEvent* Event ) override;
 
   private:
+    void applyFonts(const TyColorScheme& ColorScheme);
     void             updateWindowFrame();
     void             requestInputFocusRestore(bool Activating = false);
     void             restoreInputFocus();

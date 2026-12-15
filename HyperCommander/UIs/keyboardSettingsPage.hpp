@@ -138,7 +138,7 @@ public:
             auto* Row = new QHBoxLayout; Row->addWidget(C, 2); Row->addWidget(Caption, 1);
             FunctionForm->addRow(tr("기능 %1").arg(I + 1), Row);
         }
-        auto* DefaultFunctions = new QPushButton(tr("기능 막대를 기본값으로"), Functions); FunctionForm->addRow(DefaultFunctions);
+        auto* DefaultFunctions = new QPushButton(tr("기능 막대를 기본값으로"), Functions); DefaultFunctions->setObjectName("hc.keys.defaultFunctions"); FunctionForm->addRow(DefaultFunctions);
         connect(DefaultFunctions, &QPushButton::clicked, this, [this] {
             const auto Ids = FunctionCommandsFor({}, FunctionBarKind(functionKind_->currentIndex()));
             for (int I = 0; I < functions_.size(); ++I) { functions_[I]->SetCommand(Ids.value(I)); captions_[I]->clear(); }
@@ -305,7 +305,7 @@ private:
         Refresh();
     }
     void storeFunctions(int Kind) {
-        if (Kind < 0 || Kind > 3) return;
+        if (Kind < 0 || Kind > int(FunctionBarKind::SystemEnvironmentView)) return;
         drafts_[Kind].commands_.clear(); drafts_[Kind].captions_.clear();
         for (int I = 0; I < functions_.size(); ++I) { drafts_[Kind].commands_.append(functions_[I]->Command()); drafts_[Kind].captions_.append(captions_[I]->text()); }
     }

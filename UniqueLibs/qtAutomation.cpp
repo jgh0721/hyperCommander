@@ -1,4 +1,6 @@
 ﻿#include "qtAutomation.hpp"
+#include "UniqueLibs/areaFontBinding.hpp"
+#include <fmstyle/StylePaint.h>
 #include "UniqueLibs/errorPresentation.hpp"
 #include <QCheckBox>
 #include "commandUiConfig.hpp"
@@ -37,7 +39,7 @@ public:
         setAttribute(Qt::WA_DeleteOnClose); setObjectName("hc.automationDialog"); setWindowTitle(tr("명령 자동화")); resize(720, 460);
         auto* Layout = new QVBoxLayout(this);
         auto* Note = new QLabel(tr("시작한 탭과 선택 항목을 사용합니다. 각 명령의 작업이 끝나면 다음 줄을 실행합니다."), this); Note->setWordWrap(true); Layout->addWidget(Note);
-        source_ = new QPlainTextEdit(this); source_->setObjectName("hc.automation.source"); source_->setPlainText("invoke \"hc.navigate.refresh\" {}\n"); Layout->addWidget(source_);
+        source_ = new QPlainTextEdit(this); hc::theme::BindCodeFont(source_); source_->setObjectName("hc.automation.source"); source_->setPlainText("invoke \"hc.navigate.refresh\" {}\n"); Layout->addWidget(source_);
         language_ = new QComboBox(this); language_->setObjectName("hc.automation.language");
         language_->addItem(tr("명령 DSL"), "dsl"); language_->addItem(tr("Lua"), "lua"); Layout->insertWidget(1, language_);
         auto* Limits = new QLabel(tr("Lua: 메모리 8 MiB · 명령어 100만 회 · 호스트 호출 1만 회 · 실행 30초"), this);

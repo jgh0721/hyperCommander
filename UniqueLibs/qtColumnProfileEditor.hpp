@@ -32,6 +32,7 @@ public:
     void SetAutoColors(const QJsonObject& Colors);
     void SetCurrentLocation(const QString& Path);
     bool AutomaticTab() const { return applyAuto_->isChecked(); }
+    void SetListFont(const QFont& Font);
     void SetPreviewWidth(int Width) { previewWidth_->setValue(Width); }
     void SetSamples(QVector<hc::columns::PreviewSample> Current, QVector<hc::columns::PreviewSample> Selected);
     void SetContextFields(QVector<hc::columns::FieldDefinition> Fields);

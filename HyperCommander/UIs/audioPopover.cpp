@@ -14,6 +14,7 @@
 /// 공통 라이브러리
 
 /// 외부 라이브러리
+#include <fmstyle/ThemeManager.h>
 #include <fmstyle/StylePaint.h>
 
 /// 선언 헤더파일들
@@ -70,17 +71,16 @@ namespace hc::ui
         auto* Header = new QHBoxLayout; Header->setSpacing( 12 );
         cover_ = new QLabel( this ); cover_->setFixedSize( 56, 56 ); cover_->setAlignment( Qt::AlignCenter ); cover_->setObjectName( "hc.audio.cover" );
         auto* Texts = new QVBoxLayout; Texts->setSpacing( 2 );
-        title_ = new QLabel( this ); title_->setFont( fm::style::pixelFont( font(), 15, QFont::DemiBold ) ); title_->setTextFormat( Qt::PlainText );
+        title_ = new QLabel( this ); title_->setTextFormat( Qt::PlainText );
         folder_ = new QLabel( this ); folder_->setTextFormat( Qt::PlainText ); folder_->setForegroundRole( QPalette::PlaceholderText );
-        format_ = new QLabel( this ); format_->setTextFormat( Qt::PlainText ); format_->setFont( fm::style::pixelFont( font(), 11 ) ); format_->setForegroundRole( QPalette::PlaceholderText );
+        format_ = new QLabel( this ); format_->setTextFormat( Qt::PlainText ); format_->setForegroundRole( QPalette::PlaceholderText );
         Texts->addWidget( title_ ); Texts->addWidget( folder_ ); Texts->addWidget( format_ );
         Header->addWidget( cover_ ); Header->addLayout( Texts, 1 );
         Layout->addLayout( Header );
 
         seek_ = new AudioSeekBar( this ); seek_->setObjectName( "hc.audio.popover.seek" ); seek_->setFixedHeight( 18 );
-        auto Small = fm::style::pixelFont( font(), 11 ); Small.setFeature( QFont::Tag( "tnum" ), 1 );
         position_ = new QLabel( this ); remaining_ = new QLabel( this ); remaining_->setAlignment( Qt::AlignRight );
-        for( auto* Label : { position_, remaining_ } ) { Label->setFont( Small ); Label->setForegroundRole( QPalette::PlaceholderText ); }
+        for( auto* Label : { position_, remaining_ } ) { Label->setForegroundRole( QPalette::PlaceholderText ); }
         auto* Times = new QHBoxLayout; Times->addWidget( position_ ); Times->addStretch(); Times->addWidget( remaining_ );
         auto* Seek = new QVBoxLayout; Seek->setSpacing( 2 ); Seek->addWidget( seek_ ); Seek->addLayout( Times );
         Layout->addLayout( Seek );
@@ -96,7 +96,7 @@ namespace hc::ui
         shuffle_ = Tool( "hc.audio.shuffle", tr( "무작위 재생" ), 32 ); shuffle_->setCheckable( true );
         volume_ = new QSlider( Qt::Horizontal, this ); volume_->setObjectName( "hc.audio.volumeSlider" ); volume_->setAccessibleName( tr( "볼륨" ) );
         volume_->setRange( 0, 100 ); volume_->setSingleStep( 5 ); volume_->setPageStep( 10 ); volume_->setFixedWidth( 90 );
-        volumeText_ = new QLabel( this ); volumeText_->setFont( Small ); volumeText_->setFixedWidth( 34 );
+        volumeText_ = new QLabel( this ); volumeText_->setFixedWidth( 34 );
         auto* Controls = new QHBoxLayout; Controls->setSpacing( 4 );
         for( auto* Button : { repeat_, prev_, play_, next_, shuffle_ } ) Controls->addWidget( Button );
         Controls->addStretch(); Controls->addWidget( volume_ ); Controls->addWidget( volumeText_ );
@@ -104,13 +104,25 @@ namespace hc::ui
 
         auto* Line = new QFrame( this ); Line->setFrameShape( QFrame::HLine ); Line->setFrameShadow( QFrame::Plain ); Line->setForegroundRole( QPalette::Mid );
         Layout->addWidget( Line );
-        queueTitle_ = new QLabel( this ); queueTitle_->setFont( fm::style::pixelFont( font(), 12, QFont::DemiBold ) );
+        queueTitle_ = new QLabel( this );
         locate_ = new QPushButton( tr( "패널에서 위치 보기" ), this ); locate_->setObjectName( "hc.audio.locate" ); locate_->setFlat( true ); locate_->setCursor( Qt::PointingHandCursor );
         auto* QueueHeader = new QHBoxLayout; QueueHeader->addWidget( queueTitle_ ); QueueHeader->addStretch(); QueueHeader->addWidget( locate_ );
         Layout->addLayout( QueueHeader );
         queue_ = new QListWidget( this ); queue_->setObjectName( "hc.audio.queue" ); queue_->setAccessibleName( tr( "대기열" ) );
         queue_->setUniformItemSizes( true ); queue_->setFixedHeight( 7 * 26 + 4 ); queue_->setFrameShape( QFrame::NoFrame );
         Layout->addWidget( queue_ );
+        const auto RefreshFonts = [this] {
+            title_->setFont(fm::style::pixelFont(font(), 15, QFont::DemiBold));
+            format_->setFont(fm::style::pixelFont(font(), 11));
+            const auto Small = fm::style::withTabularNumbers(fm::style::pixelFont(font(), 11));
+            for (auto* Label : {position_, remaining_, volumeText_}) Label->setFont(Small);
+            queueTitle_->setFont(fm::style::pixelFont(font(), 12, QFont::DemiBold));
+        };
+        RefreshFonts();
+        connect(&fm::style::ThemeManager::instance(), &fm::style::ThemeManager::fontsChanged, this, [this, RefreshFonts] {
+            RefreshFonts();
+            refreshQueue();
+        });
         autoNext_ = new QCheckBox( tr( "곡이 끝나면 같은 폴더의 다음 오디오 파일 재생" ), this ); autoNext_->setObjectName( "hc.audio.autoNext" );
         Layout->addWidget( autoNext_ );
 

@@ -1161,7 +1161,7 @@ namespace hc::document
     }
     void DocumentWorkspaceWidget::applyPreferences(const QJsonObject& Product, bool Loaded, const QJsonObject& Root, const QString& Error)
     {
-        DocumentThemeAdapter::ApplyProductTheme(Product);
+        DocumentThemeAdapter::ApplyProductTheme(Product, hosted_ ? this : nullptr);
         if (!Loaded) { ShowShellError(tr("설정을 읽지 못했습니다: %1\n%2").arg(QDir::toNativeSeparators(settingsPath_), Error)); return; }
         closeViewerOnEscape_ = Root["documentViews"].toObject()["common"].toObject()["closeViewerOnEscape"].toBool(hc::defaults::edit::ViewValue("common/closeViewerOnEscape").toBool());
         if (viewerEscape_) viewerEscape_->setEnabled(closeViewerOnEscape_);
@@ -1281,7 +1281,7 @@ namespace hc::document
             // HyperViewer never edits an EPUB: like "편집", the host starts HyperEditor (--new-epub).
             if (hosted_) {
                 if (!editRequest_.isEmpty()) return Error("document-edit-busy");
-                editRequest_ = {{"token", QUuid::createUuid().toString(QUuid::Id128)}, {"format", "epub-new"}, {"appearance", epubui::Appearance()}};
+                editRequest_ = {{"token", QUuid::createUuid().toString(QUuid::Id128)}, {"format", "epub-new"}, {"appearance", epubui::EditorAppearance()}};
                 update(); return {{"accepted", true}};
             }
             ShowNewEpubDialog(); return {{"accepted", true}};
@@ -1793,6 +1793,12 @@ namespace hc::document
             if (At != documents_.end()) { activate(Tab); closeTab(int(std::distance(documents_.begin(), At))); }
         });
         auto* Pane = new DocumentViewPane(Dock);
+        if (hosted_) {
+            // 뷰어 본문과 SQLite의 기본값이 부모 크롬의 글꼴을 물려받지 않게 한다.
+            auto Body = QApplication::font();
+            Body.setResolveMask(QFont::AllPropertiesResolved);
+            Pane->setFont(Body);
+        }
         Pane->setProperty("hc.previewPath", Path);
         connect(Pane, &DocumentViewPane::ToolPanelRequested, this, [this, Tab](const QString& Kind) {
             if (Tab->closed_ || active() != Tab || !toolAvailable(Kind)) return;
@@ -2756,7 +2762,7 @@ namespace hc::document
     {
         const auto Action = Request["action"].toString();
         if (Request.contains("protocolVersion") && Request["protocolVersion"].toInt() != HostVersion) return Error("document-protocol-version");
-        if (Action == "setDocumentAppearance") return epubui::ApplyAppearance(Request["appearance"].toObject())
+        if (Action == "setDocumentAppearance") return epubui::ApplyAppearance(Request["appearance"].toObject(), !hosted_)
             ? QJsonObject{{"accepted", true}} : Error("document-appearance-invalid");
         if (Action == "state") return Snapshot();
         if (Action == "clearPreview") {
@@ -2982,7 +2988,7 @@ namespace hc::document
         const auto State=Tab->pane_->ViewState()["epub"].toObject();
         editRequest_={{"token",QUuid::createUuid().toString(QUuid::Id128)},{"documentId",Tab->id_},
             {"generation",QString::number(Tab->session_->Snapshot().generation_)},{"format","epub"},
-            {"locator",State["locator"]},{"chapter",State["chapterIndex"]},{"appearance",epubui::Appearance()}};
+            {"locator",State["locator"]},{"chapter",State["chapterIndex"]},{"appearance",epubui::EditorAppearance()}};
         update();return {{"accepted",true}};
     }
     void DocumentWorkspaceWidget::update()

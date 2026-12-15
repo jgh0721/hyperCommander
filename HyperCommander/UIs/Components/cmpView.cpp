@@ -54,6 +54,7 @@
 #include "thumbnailModel.hpp"
 #include "qtitanGrouping.hpp"
 #include <fmstyle/StylePaint.h>
+#include <fmfilelist/ThumbnailPainter.h>
 #include <fmstyle/ThemeManager.h>
 
 #include "QtitanMSVSDebug.h"
@@ -302,7 +303,7 @@ public:
 
         if (Font.family().isEmpty()) Font = Option.font;
         const bool Name = Cell.column() == 0;
-        if (!Name) Font = fm::style::pixelFont(Font, std::max(8, Appearance.fontPx - 1), Font.weight());
+        if (!Name) Font = fm::style::pixelFontExact(Font, owner_->OtherColumnPx(), Font.weight());
         if (Text.bold && Name) Font.setBold(true);
         int NowPlaying = Name ? Read(CFSModel::NowPlayingRole).toInt() : 0;
         bool Cut=Name && !Geometry.twoLine && Read(CFSModel::ClipboardCutRole).toBool();
@@ -1074,7 +1075,8 @@ void CGridView::applyThumbnailPresentation()
     const bool HadFocus = grid_->hasFocus() || grid_->viewport()->hasFocus() || thumbnails_->listView()->hasFocus();
     auto Appearance = Settings.appearance_;
     if (thumbnailSizeOverride_) Appearance.size = *thumbnailSizeOverride_;
-    if (Appearance.nameLines == 0) Appearance.nameLines = thumbnailModel_->FullNameLines(Appearance.tileWidth() - 20, fm::style::pixelFont(font(), 12.5));
+    const auto Caption = fm::filelist::ThumbnailPainter::measureCaption(Appearance, thumbnailFont_, captionBase_);
+    if (Appearance.nameLines == 0) Appearance.nameLines = thumbnailModel_->FullNameLines(Appearance.tileWidth() - 20, Caption);
     Appearance.invertCursor = listAppearance_.invertCursor; Appearance.invertSelection = listAppearance_.invertSelection;
     Appearance.secondaryLine = flatPresentation_ && flatChips_;
     thumbnails_->setAppearance(Appearance); thumbnails_->setPaneActive(panelActive_);
@@ -1386,7 +1388,7 @@ void CGridView::applyPresentation()
     GroupPalette.setColor(QPalette::All, QPalette::Highlight, recordColors_[fm::style::Token::InvCur]);
     GroupPalette.setColor(QPalette::All, QPalette::HighlightedText, recordColors_[fm::style::Token::OnInvCur]);
     view_->options().setGroupPalette(0, GroupPalette);
-    view_->options().setColumnHeight(std::max(QFontMetrics(grid_->font()).height() + 4,
+    view_->options().setColumnHeight(std::max(QFontMetrics(view_->options().columnFont()).height() + 4,
         recordGeometry_.twoLine ? recordGeometry_.headerHeight / 2 : recordGeometry_.headerHeight));
     view_->endUpdate();
     columnAdapter_->ApplyPending();
@@ -1824,7 +1826,9 @@ void CGridView::ApplyColorScheme( const TyColorScheme& ColorScheme )
 #ifdef HC_INSPECTOR_ENABLED
     grid_->setProperty("hc.inspector.fontRole",QStringLiteral("목록 · appearance/fonts/list"));
 #endif
-    thumbnailFont_ = ColorScheme.FileList_Font;
+    otherColumnPx_ = ColorScheme.otherColumnPx_;
+    thumbnailFont_ = ColorScheme.captionFont_;
+    captionBase_ = ColorScheme.captionBase_;
     if (thumbnails_) { thumbnails_->setFont(thumbnailFont_); thumbnails_->listView()->setPalette(QApplication::palette()); }
     recordColors_ = fm::style::themeColorsFor(this);
     recordColors_.setColor(fm::style::Token::Surface, ColorScheme.FileList_BGColor);
@@ -1853,6 +1857,9 @@ void CGridView::ApplyColorScheme( const TyColorScheme& ColorScheme )
 
     BaseOpts.setSelectedBackgroundColor(recordColors_[fm::style::Token::SelIn]);
     BaseOpts.setRowFocusColor(recordColors_[fm::style::Token::InvCur]);
+    // 선택색과 커서색을 지정하면 Qtitan이 모든 옵션의 글꼴을 목록 값으로 초기화한다.
+    BaseOpts.setColumnFont(ColorScheme.headerFont_);
+    BaseOpts.setGroupRowFont(ColorScheme.headerFont_);
 
     view_->endUpdate();
     requestPresentation();
@@ -3712,7 +3719,7 @@ void CQuickView::showEvent( QShowEvent* event )
             const auto Menu = new QMenu;
             Menu->setFocus( Qt::ActiveWindowFocusReason );
             Menu->setFocusPolicy( Qt::StrongFocus );
-            Menu->setFont( QFont( "Sarasa Mono K Light", 14 ) );
+            Menu->setFont( QApplication::font("QMenu") );
             Menu->deleteLater();
 
             StPlugInMgr->ConstructWLXMenu( Menu, filePath_ );

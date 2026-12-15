@@ -2,6 +2,7 @@
 #include "UniqueLibs/inputGate.hpp"
 #include "UniqueLibs/indexSearchSession.hpp"
 #include <QShortcut>
+#include <QFontComboBox>
 #include <QAction>
 #include <QTabBar>
 #include <fmwidgets/ReorderList.h>
@@ -54,6 +55,8 @@
 #include <fmwidgets/ProgressBar.h>
 #include <fmwidgets/PanelStatusBar.h>
 #include <fmwidgets/PanelTabStrip.h>
+#include <fmwidgets/HexBufferEditor.h>
+#include <fmwidgets/ValueInputs.h>
 #include <fmstyle/Glyphs.h>
 #include <fmwidgets/CommandLine.h>
 #include <fmwidgets/WindowChrome.h>
@@ -90,6 +93,9 @@
 #include "UIs/menuBarSettingsPage.hpp"
 #include "UIs/themeSettingsPage.hpp"
 #include "UIs/keyboardSettingsPage.hpp"
+#include "UIs/settingsSearch.hpp"
+#include "UIs/osIntegrationSettings.hpp"
+#include <fmwidgets/Tag.h>
 #include "UIs/cmpPanel.hpp"
 #include "memoryStorage.hpp"
 #include "commandMgr.hpp"
@@ -128,6 +134,7 @@
 #include <QHeaderView>
 #include <fmwidgets/TransferGraph.h>
 #include <fmwidgets/DialogHeader.h>
+#include <fmstyle/StylePaint.h>
 #include <fmstyle/ThemeManager.h>
 #include "commonLibs/operations/itemOutcomeStore.hpp"
 #include "nativeWritableStorage.hpp"
@@ -386,6 +393,35 @@ class SmbTests : public QObject
 {
     Q_OBJECT
 private:
+    static QListWidgetItem* settingsItem(QListWidget* Navigation, const QString& Name)
+    {
+        for (auto* Item : Navigation->findItems(Name, Qt::MatchExactly))
+            if (Item->data(Qt::UserRole).isValid()) return Item;
+        return nullptr;
+    }
+    static bool selectSettingsPage(QMainOpts& Dialog, const QString& Name)
+    {
+        auto* Nav = Dialog.findChild<QListWidget*>("lstOptCate");
+        auto* Item = settingsItem(Nav, Name);
+        if (!Item || Item->isHidden()) return false;
+        Nav->setCurrentItem(Item);
+        return Dialog.findChild<QStackedWidget*>("stkOpts")->currentIndex() == Item->data(Qt::UserRole).toInt();
+    }
+    static bool captureSetting(QMainOpts& Dialog, const QString& Name, const QString& Font = "default", QWidget* Tooltip = nullptr)
+    {
+        const auto Out = qEnvironmentVariable("HC_S2_OUT", qEnvironmentVariable("HC_UI_ARTIFACT_DIR"));
+        if (Out.isEmpty()) return true;
+        QTest::qWait(80);
+        auto Image = Dialog.grab();
+        if (Tooltip) {
+            QPainter Painter(&Image);
+            auto At = Tooltip->mapToGlobal(QPoint()) - Dialog.mapToGlobal(QPoint());
+            At.setX(qBound(0, At.x(), Dialog.width() - Tooltip->width() - 16));
+            At.setY(qBound(0, At.y(), Dialog.height() - Tooltip->height() - 16));
+            Painter.drawPixmap(At, Tooltip->grab());
+        }
+        return Image.save(QDir(Out).filePath(QString("%1-dpr%2-%3.png").arg(Name, QString::number(Dialog.devicePixelRatioF()), Font)));
+    }
     bool legacyOpen(CFSModel* Model, const QModelIndex& Index) {
         const auto Entry = Model->GetFileInfo(Index); auto* Host = static_cast<QtViewerHost*>(main_->findChild<QObject*>("hc.viewer.host"));
         return Host && Entry && Entry->storageEntry_ && Host->OpenFull(std::make_shared<hc::storage::ProviderContentSource>(Model->SnapshotProvider(), *Entry->storageEntry_));
@@ -426,7 +462,7 @@ private slots:
     {
         if (localOnly_)
         {
-            const QStringList Allowed{"multiTabNavigationCostUi", "firstPublicationColumnsUi", "environmentCommandsUi", "environmentViewUi", "registryRegDocumentUi", "registryImportUi", "registrySearchUi", "registryLinksUi", "registryRestartUi", "registryPolicyUi", "registryAutorunUi", "registryHistoryUi", "registryTreeUi", "registryMutationUi", "registryFocusUi", "registryEditorUi", "registryViewUi", "registryNavigationUi", "registryAsyncSelectionUi", "contentContainerNavigationUi", "flatViewUi", "zipDeleteAfterUseUi", "mappedDeleteFailureUi", "viewerPreparationBanner", "systemViewUi", "audioPreviewUi", "cueAudioPreviewUi", "createdFolderFocusUi","fileCompareUi", "archiveNavigationPositionUi", "navigationProgressUi", "navigationEnterRepeatUi","navigationLargeFolderScrollUi","fileDeleteCursorUi", "shiftBoundarySelectionUi", "itemSelectionUi", "itemSelectionRefreshUi", "selectionRefreshAndArchiveGuardUi", "driveRootNavigationUi", "folderSizesUi", "renameCancellationFocusUi", "hiddenViewerPreparationKeepsFocusUi", "dialogFocusReturnUi", "commandLineFocusReturnUi", "windowActivationStateRepairUi", "windowSwitchFocusUi", "shellMenuUi", "nativeCellEditingBlockedUi", "inlineRenameClicksUi", "inlineRenameResortUi", "inlineRenameUi", "inlineRenameGeometryUi", "pluginApplicationSelectionUi", "rhwpDownloadsTimingUi", "rhwpF4ProductUi", "rhwpF3ProductUi", "archiveImageNavigationUi", "documentProductSavesUi", "documentCommandsUi", "epubProductKeys", "epubStartupFailureUi", "r23FileWritesUi", "r23ArchiveBenchmark", "r22LaboratoryUi", "r22ArchiveBenchmark", "r21TransferProgressUi", "r21ArchiveBenchmark", "r20LaboratoryUi", "r20ArchiveBenchmark", "r19ArchiveBenchmark", "r18ManyFilesExtractUi", "r18LargeExtractUi", "r16ArchiveCommandsUi", "r15RenameQueueUi", "r15RenameRestartUi", "r14ThemeConsistencyUi", "r14ThemeRestartUi", "r14SettingsPolishUi", "r13SettingsOptionsUi", "r13AutomaticColumnsUi", "r13SingleInstanceUi", "r13RestartUi", "r12ReferenceMainUi", "r12RestartUi", "r11ResponsiveJobsUi", "r10PermissionChoicesUi", "r9FileMasksUi", "r9LargeRenameUi", "r9NewFileUi", "r8CopyDefaultsUi", "r8CopyCommandsUi", "r7JobHistoryRestartUi", "r7QueueAndRetryUi", "r6FileDialogsUi", "r6FileOperationsUi", "r6RecentRestartUi", "r5SettingsUi", "r5RestartUi", "menuBarSettingsUi", "thumbnailProviderUi", "thumbnailViewUi", "thumbnailSettingsUi", "thumbnailRestartUi", "listPresentationUi", "mainPanelChromeUi", "mainWindowEdgeResizeUi", "permissionsUi", "fileToolsUi", "batchRenameMaskUi", "batchRenamePanelOrderUi", "fileColorSettingsUi", "fileColorLayoutUi", "fileColorAppearanceUi", "fileColorPreviewUi", "fileColorFinalReviewUi", "fileColorConditionsUi", "fileColorPatternModesUi", "fileColorFirstPaintUi", "fileColorLargeFolderUi", "settingsPagesCaptureUi", "favoritesCaptureUi", "favoritesShellAndReorderUi", "favoritesAddCurrentUi", "displayPreferencesPreserveStoredRulesUi", "foregroundJobsAndTimeoutUi", "backgroundJobManagerUi", "builtinNestedArchives", "sevenZipCreateUi", "builtinUnEggNavigation", "builtinSevenZipNavigation", "fileJobDesignUi", "fileJobResultPagesUi", "closingWindowCancelsWaitingFileJob", "activePanelAppearanceUi", "displayAndNavigationSettingsUi", "directoryHotListPlacementUi", "directoryHotListFocusUi", "navigationRefreshSettingsUi", "comboAndListPreferencesUi", "watercolorSettingsUi", "watercolorGridStateUi", "firstRunAppearanceUi", "appearanceInteractionUi", "columnWdxUi", "columnLuaUi", "columnsLargeListingUi", "columnWorkspaceSelectionUi", "columnPreviewAndScopesUi", "columnTemplatesAndAsyncUi", "columnFieldPickerUi", "fieldConditionColorsAndSelectionUi", "fieldConditionPrefetchAndGraceUi", "fieldConditionPreviewCaptureUi", "listLayoutSettingsUi", "listLayoutRestartUi", "jsonSettingsUi", "passwordAndNestedArchivesUi", "qtitanCacheAndSortUi", "qtitanFileManagerUi", "columnMetadataTextUi", "columnFitToPaneUi", "columnWidthLayoutAndSettings", "columnResizeVisibilityAndScrollbars", "automationCommandsUi", "scopedSearchUi", "workspaceBootUi", "workspaceRestoreUi", "workspaceWatchAndMetadataUi", "largeAutomaticRefreshPreservesViewUi", "protectedParentNavigationUi", "isoPluginUi", "dopusPluginsUi", "dataPluginsUi", "networkDriveStartup", "builtinArchiveBatchRenameUi", "archiveCommandsAndBatchUi", "archiveCrossContainerMovesUi", "viewerCommandsAndPreviewUi", "wcxHostSettingsPersistence", "wcxHostApprovalUi", "configuredHostNavigation", "viewerLifetimeSoak", "wlxViewerCommandsUi"};
+            const QStringList Allowed{"settingsCategoriesUi", "settingsSearchUi", "thumbnailLayoutUi", "permissionHistoryUi", "osIntegrationDraftUi", "functionBarEnvironmentViewUi", "editorFontArgumentsUi", "appliedFontsUi", "fontBarMetricsUi", "fontSettingsPageUi", "fontCaptureUi", "multiTabNavigationCostUi", "firstPublicationColumnsUi", "environmentCommandsUi", "environmentViewUi", "registryRegDocumentUi", "registryImportUi", "registrySearchUi", "registryLinksUi", "registryRestartUi", "registryPolicyUi", "registryAutorunUi", "registryHistoryUi", "registryTreeUi", "registryMutationUi", "registryFocusUi", "registryEditorUi", "registryViewUi", "registryNavigationUi", "registryAsyncSelectionUi", "contentContainerNavigationUi", "flatViewUi", "zipDeleteAfterUseUi", "mappedDeleteFailureUi", "viewerPreparationBanner", "systemViewUi", "audioPreviewUi", "cueAudioPreviewUi", "createdFolderFocusUi","fileCompareUi", "archiveNavigationPositionUi", "navigationProgressUi", "navigationEnterRepeatUi","navigationLargeFolderScrollUi","fileDeleteCursorUi", "shiftBoundarySelectionUi", "itemSelectionUi", "itemSelectionRefreshUi", "selectionRefreshAndArchiveGuardUi", "driveRootNavigationUi", "folderSizesUi", "renameCancellationFocusUi", "hiddenViewerPreparationKeepsFocusUi", "dialogFocusReturnUi", "commandLineFocusReturnUi", "windowActivationStateRepairUi", "windowSwitchFocusUi", "shellMenuUi", "nativeCellEditingBlockedUi", "inlineRenameClicksUi", "inlineRenameResortUi", "inlineRenameUi", "inlineRenameGeometryUi", "pluginApplicationSelectionUi", "rhwpDownloadsTimingUi", "rhwpF4ProductUi", "rhwpF3ProductUi", "archiveImageNavigationUi", "documentProductSavesUi", "documentCommandsUi", "epubProductKeys", "epubStartupFailureUi", "r23FileWritesUi", "r23ArchiveBenchmark", "r22LaboratoryUi", "r22ArchiveBenchmark", "r21TransferProgressUi", "r21ArchiveBenchmark", "r20LaboratoryUi", "r20ArchiveBenchmark", "r19ArchiveBenchmark", "r18ManyFilesExtractUi", "r18LargeExtractUi", "r16ArchiveCommandsUi", "r15RenameQueueUi", "r15RenameRestartUi", "r14ThemeConsistencyUi", "r14ThemeRestartUi", "r14SettingsPolishUi", "r13SettingsOptionsUi", "r13AutomaticColumnsUi", "r13SingleInstanceUi", "r13RestartUi", "r12ReferenceMainUi", "r12RestartUi", "r11ResponsiveJobsUi", "r10PermissionChoicesUi", "r9FileMasksUi", "r9LargeRenameUi", "r9NewFileUi", "r8CopyDefaultsUi", "r8CopyCommandsUi", "r7JobHistoryRestartUi", "r7QueueAndRetryUi", "r6FileDialogsUi", "r6FileOperationsUi", "r6RecentRestartUi", "r5SettingsUi", "r5RestartUi", "menuBarSettingsUi", "thumbnailProviderUi", "thumbnailViewUi", "thumbnailSettingsUi", "thumbnailRestartUi", "listPresentationUi", "mainPanelChromeUi", "mainWindowEdgeResizeUi", "permissionsUi", "fileToolsUi", "batchRenameMaskUi", "batchRenamePanelOrderUi", "fileColorSettingsUi", "fileColorLayoutUi", "fileColorAppearanceUi", "fileColorPreviewUi", "fileColorFinalReviewUi", "fileColorConditionsUi", "fileColorPatternModesUi", "fileColorFirstPaintUi", "fileColorLargeFolderUi", "settingsPagesCaptureUi", "favoritesCaptureUi", "favoritesShellAndReorderUi", "favoritesAddCurrentUi", "displayPreferencesPreserveStoredRulesUi", "foregroundJobsAndTimeoutUi", "backgroundJobManagerUi", "builtinNestedArchives", "sevenZipCreateUi", "builtinUnEggNavigation", "builtinSevenZipNavigation", "fileJobDesignUi", "fileJobResultPagesUi", "closingWindowCancelsWaitingFileJob", "activePanelAppearanceUi", "displayAndNavigationSettingsUi", "directoryHotListPlacementUi", "directoryHotListFocusUi", "navigationRefreshSettingsUi", "comboAndListPreferencesUi", "watercolorSettingsUi", "watercolorGridStateUi", "firstRunAppearanceUi", "appearanceInteractionUi", "columnWdxUi", "columnLuaUi", "columnsLargeListingUi", "columnWorkspaceSelectionUi", "columnPreviewAndScopesUi", "columnTemplatesAndAsyncUi", "columnFieldPickerUi", "fieldConditionColorsAndSelectionUi", "fieldConditionPrefetchAndGraceUi", "fieldConditionPreviewCaptureUi", "listLayoutSettingsUi", "listLayoutRestartUi", "jsonSettingsUi", "passwordAndNestedArchivesUi", "qtitanCacheAndSortUi", "qtitanFileManagerUi", "columnMetadataTextUi", "columnFitToPaneUi", "columnWidthLayoutAndSettings", "columnResizeVisibilityAndScrollbars", "automationCommandsUi", "scopedSearchUi", "workspaceBootUi", "workspaceRestoreUi", "workspaceWatchAndMetadataUi", "largeAutomaticRefreshPreservesViewUi", "protectedParentNavigationUi", "isoPluginUi", "dopusPluginsUi", "dataPluginsUi", "networkDriveStartup", "builtinArchiveBatchRenameUi", "archiveCommandsAndBatchUi", "archiveCrossContainerMovesUi", "viewerCommandsAndPreviewUi", "wcxHostSettingsPersistence", "wcxHostApprovalUi", "configuredHostNavigation", "viewerLifetimeSoak", "wlxViewerCommandsUi"};
             QVERIFY2(Allowed.contains(QString::fromLatin1(QTest::currentTestFunction()))
                 || QString::fromLatin1(QTest::currentTestFunction()) == "batchRenameReplacePanelUi"
                 || QString::fromLatin1(QTest::currentTestFunction()) == "batchRenameLoadingUi"
@@ -827,9 +863,7 @@ private slots:
         QCOMPARE(Table->item(CompareRow(), 3)->text(), QString("Ctrl+Alt+Y"));
         QVERIFY(Table->item(CompareRow(), 3)->data(hc::ui::CombinedKeyDelegate::DefaultRole).toString().contains("Ctrl+O"));
         QMainOpts Dialog(main_); Dialog.show(); Dialog.LoadSettings();
-        auto* Categories = Dialog.findChild<QListWidget*>("lstOptCate");
-        const auto Keyboard = Categories->findItems(QStringLiteral("키보드"), Qt::MatchExactly); QCOMPARE(Keyboard.size(), 1);
-        Categories->setCurrentItem(Keyboard.front()); QTest::qWait(80);
+        QVERIFY(selectSettingsPage(Dialog, "키보드")); QTest::qWait(80);
         QVERIFY(Dialog.grab().save(QDir(QCoreApplication::applicationDirPath()).filePath("keyboard-columns.png"))); Dialog.reject();
     }
 
@@ -1029,6 +1063,464 @@ private slots:
 
     void environmentCommandsUi() { EnvironmentCommandsSmoke(main_); }
     void environmentViewUi() { EnvironmentViewSmoke(); }
+    void editorFontArgumentsUi()
+    {
+        using hc::document::DocumentOpenController;
+        const auto Args = DocumentOpenController::ProductEditorPrefix({"sample.txt", "sample.EPUB"});
+        const int Index = Args.indexOf("--document-appearance");
+        QVERIFY(Index >= 0);
+        const auto Value = QJsonDocument::fromJson(QByteArray::fromBase64(Args.value(Index + 1).toLatin1())).object();
+        QVERIFY(!Value.contains("font"));
+        QVERIFY(!Value["colors"].toArray().isEmpty());
+        QCOMPARE(Value["monoFamily"].toString(), fm::style::ThemeManager::instance().monoFontFamily());
+        QCOMPARE(Value["monoPx"].toInt(), fm::style::ThemeManager::instance().monoFontPx());
+        QCOMPARE(Args.last(), QString("--"));
+        QVERIFY(!DocumentOpenController::ProductEditorPrefix({"sample.txt"}).contains("--document-appearance"));
+    }
+
+    void appliedFontsUi()
+    {
+        auto* Colors = TyStColorSchemeMgr::GetInstance();
+        auto& Store = hc::settings::AppSettings();
+        const auto Before = Store.Object();
+        const auto Workspace = main_->CaptureWorkspace();
+        auto* Panel = panels_.front();
+        const auto Restore = qScopeGuard([&] {
+            Panel->HideSystemView();
+            Store.DiscardEdit(); Store.Replace(Before); Store.Commit(); Colors->Refresh();
+            emit Colors->sigColorSchemeChanged(Colors->Current());
+            main_->RestoreWorkspace(Workspace);
+        });
+        Panel->sig_NotifyPanelActivated();
+        Panel->SetFocusView(Panel->CurrentTabIndex());
+        auto* Bridge = TyStCommandMgr::GetInstance()->Bridge();
+        QTRY_VERIFY(Bridge->Action("hc.system.processes.open")->isEnabled());
+        QVERIFY(Bridge->ExecuteSystemCommand("hc.system.processes.open"));
+        auto* Grid = Panel->SystemView()->findChild<QWidget*>("hc.system.grid"); QVERIFY(Grid);
+        auto* Bar = main_->findChild<QMenuBar*>("menubar"); QVERIFY(Bar);
+        QMenu Menu(main_);
+        const auto CheckFonts = [&] {
+            const auto Scheme = Colors->Current();
+            QMenu NewMenu(main_);
+            NewMenu.ensurePolished();
+            QCOMPARE(QApplication::font("QMenuBar").pointSizeF(), Scheme.Menu_Font.pointSizeF());
+            QCOMPARE(QApplication::font("QMenu").pointSizeF(), Scheme.Menu_Font.pointSizeF());
+            QCOMPARE(Bar->font().pointSizeF(), Scheme.Menu_Font.pointSizeF());
+            QCOMPARE(Menu.font().pointSizeF(), Scheme.Menu_Font.pointSizeF());
+            QCOMPARE(NewMenu.font().pointSizeF(), Scheme.Menu_Font.pointSizeF());
+            for (const auto& Font : {Bar->font(), Menu.font(), NewMenu.font(), QApplication::font("QMenuBar"), QApplication::font("QMenu")})
+                QCOMPARE(Font.family(), Scheme.Menu_Font.family());
+            QCOMPARE(Grid->font().family(), Scheme.Dialog_Font.family());
+            QCOMPARE(Grid->font().pointSizeF(), Scheme.Dialog_Font.pointSizeF());
+        };
+        CheckFonts();
+        QMainOpts Dialog(main_); Dialog.show(); Dialog.LoadSettings();
+        QVERIFY(Dialog.SaveSettings());
+        CheckFonts();
+        Dialog.findChild<QSpinBox*>("hc.settings.dialogFontSize")->setValue(14);
+        Dialog.findChild<QComboBox*>("hc.settings.menuMode")->setCurrentIndex(1);
+        Dialog.findChild<QSpinBox*>("hc.settings.menuFontSize")->setValue(12);
+        QVERIFY(Dialog.SaveSettings());
+        QCOMPARE(Grid->font().pointSizeF(), 14 * 0.75);
+        QCOMPARE(Bar->font().pointSizeF(), 12 * 0.75);
+        CheckFonts();
+        Dialog.accept();
+
+        auto* Action = main_->findChild<QAction*>("hc.menu.automation"); QVERIFY(Action);
+        Action->trigger();
+        auto* Automation = main_->findChild<QDialog*>("hc.automationDialog"); QVERIFY(Automation);
+        const auto Close = qScopeGuard([&] { Automation->close(); });
+        auto* Script = Automation->findChild<QPlainTextEdit*>("hc.automation.source"); QVERIFY(Script);
+        fm::ui::TextField Field; Field.setMonospace(true);
+        fm::ui::MultilineField Multi;
+        fm::ui::PathEdit Path;
+        fm::ui::HexBufferEditor Hex;
+        auto& Theme = fm::style::ThemeManager::instance();
+        for (int Px : {17, 8, 32}) {
+            const auto Family = QString(Px == 8 ? "Courier New" : "Consolas");
+            Theme.setMonoFont(Family, Px);
+            for (auto* Widget : std::initializer_list<QWidget*>{&Field, &Multi, &Hex, Script, Path.lineEdit()}) {
+                QCOMPARE(Widget->font().families().first(), Family);
+                QCOMPARE(Widget->font().pointSizeF(), (Px + (Widget == Path.lineEdit())) * 0.75);
+            }
+        }
+    }
+
+    void fontSettingsPageUi()
+    {
+        using namespace hc::settings;
+        auto& Store = AppSettings();
+        const auto Original = Store.Object();
+        auto* Colors = TyStColorSchemeMgr::GetInstance();
+        auto& Theme = fm::style::ThemeManager::instance();
+        auto* Panel = panels_.front();
+        auto* View = qobject_cast<CGridView*>(Panel->GetFocusView(Panel->CurrentTabIndex()));
+        QVERIFY(View);
+        const auto OldMode = View->ListModeOverride();
+        const auto Restore = qScopeGuard([&] {
+            Panel->HideSystemView();
+            View->SetListMode(OldMode);
+            Store.DiscardEdit();
+            Store.Replace(Original);
+            Colors->Refresh();
+            emit Colors->sigColorSchemeChanged(Colors->Current());
+        });
+        const auto Before = Store.Read(Section::Appearance);
+        const auto Ratio = Theme.uiScale();
+        {
+            QMainOpts Dialog(main_);
+            Dialog.show();
+            QTest::qWait(120);
+            auto* Nav = Dialog.findChild<QListWidget*>("lstOptCate");
+            auto* Stack = Dialog.findChild<QStackedWidget*>("stkOpts");
+            const int Index = Nav->row(settingsItem(Nav, "글꼴"));
+            QVERIFY(Index > 1 && Index + 1 < Nav->count());
+            QCOMPARE(Nav->item(Index - 2)->text(), QString("모양"));
+            QCOMPARE(Nav->item(Index - 1)->text(), QString("테마 색상"));
+            QCOMPARE(Nav->item(Index + 1)->text(), QString("파일 그룹 · 색상"));
+            QVERIFY(selectSettingsPage(Dialog, "일반 · 모양"));
+            QVERIFY(!Stack->currentWidget()->findChild<QFontComboBox*>());
+            for (auto* Card : Stack->currentWidget()->findChildren<QGroupBox*>()) QVERIFY(Card->title() != "글꼴");
+            QVERIFY(captureSetting(Dialog, "S4-general"));
+            auto* Search = Dialog.findChild<QLineEdit*>("hc.settings.search");
+            Search->setText("글꼴");
+            QVERIFY(captureSetting(Dialog, "S4-search"));
+            Search->clear();
+            QVERIFY(selectSettingsPage(Dialog, "글꼴"));
+            auto* Preview = Dialog.findChild<QWidget*>("hc.settings.fontPreview");
+            auto* Scroll = Dialog.findChild<QScrollArea*>("hc.settings.fontScroll");
+            auto* Reset = Dialog.findChild<QPushButton*>("hc.settings.restoreFonts");
+            auto* Apply = Dialog.findChild<QPushButton*>("btnApply");
+            auto* Size = Dialog.findChild<QSpinBox*>("hc.settings.dialogFontSize");
+            QVERIFY(Preview && Scroll && Reset && Apply && Size);
+            Reset->click();
+            auto* Bar = Scroll->verticalScrollBar();
+            const auto Capture = [&](const QString& Name) {
+                QTest::qWait(100);
+                Bar->setValue(0);
+                QVERIFY(captureSetting(Dialog, "S4-base", Name));
+                auto* List = Dialog.findChild<QWidget*>("hc.settings.listMode");
+                Bar->setValue(List->mapTo(Scroll->widget(), QPoint()).y() - 90);
+                QVERIFY(captureSetting(Dialog, "S4-areas", Name));
+                Bar->setValue(Bar->maximum());
+                QVERIFY(captureSetting(Dialog, "S4-preview", Name));
+                Bar->setValue(0);
+            };
+            QCOMPARE(Size->value(), 15);
+            Capture("default");
+            const auto Image = Preview->grab().toImage();
+            Apply->setEnabled(false);
+            Size->setValue(18);
+            QVERIFY(Apply->isEnabled());
+            Capture("draft18px");
+            QVERIFY(Preview->grab().toImage() != Image);
+            QCOMPARE(Theme.uiScale(), Ratio);
+            const int Expected[]{18, 18, 14, 16, 16, 14, 13};
+            for (int I = 0; I < 7; ++I) {
+                auto* Value = Dialog.findChild<QLabel*>("hc.settings.role" + QString::number(I + 1));
+                QVERIFY(Value);
+                QCOMPARE(Value->text().section(' ', 0, 0).toInt(), Expected[I]);
+            }
+            Dialog.findChild<QComboBox*>("hc.settings.listMode")->setCurrentIndex(1);
+            Dialog.findChild<QComboBox*>("hc.settings.menuMode")->setCurrentIndex(1);
+            Dialog.findChild<QSpinBox*>("hc.settings.menuFontSize")->setValue(16);
+            Capture("menu16px-listScreen");
+            Dialog.reject();
+        }
+        QCOMPARE(Store.Read(Section::Appearance), Before);
+        QCOMPARE(Theme.uiScale(), Ratio);
+        Panel->sig_NotifyPanelActivated();
+        Panel->SetFocusView(Panel->CurrentTabIndex());
+        QVERIFY(View->SetListMode("thumbnails"));
+        auto* Tiles = View->findChild<fm::filelist::ThumbnailView*>("hc.thumbnails");
+        QVERIFY(Tiles);
+        auto* Bridge = TyStCommandMgr::GetInstance()->Bridge();
+        QTRY_VERIFY(Bridge->Action("hc.system.processes.open")->isEnabled());
+        QVERIFY(Bridge->ExecuteSystemCommand("hc.system.processes.open"));
+        auto* Grid = Panel->SystemView()->findChild<QWidget*>("hc.system.grid");
+        auto* Menu = main_->findChild<QMenuBar*>("menubar");
+        QVERIFY(Grid && Menu);
+        const auto History = hc::permissions::History();
+        const auto RestoreHistory = qScopeGuard([&] { hc::permissions::SaveHistory(History); });
+        const auto Now = QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs);
+        QVERIFY(hc::permissions::SaveHistory({QJsonObject{{"utc", Now}, {"started", true}, {"operation", "create"},
+                                                         {"target", "C:/Example.txt"}, {"code", 5}}}));
+        QMainOpts Dialog(main_);
+        Dialog.show();
+        QTest::qWait(120);
+        QVERIFY(selectSettingsPage(Dialog, "글꼴"));
+        auto* Reset = Dialog.findChild<QPushButton*>("hc.settings.restoreFonts");
+        Reset->click();
+        auto* Size = Dialog.findChild<QSpinBox*>("hc.settings.dialogFontSize");
+        auto* Code = Dialog.findChild<QLineEdit*>("hc.theme.hex");
+        auto* Scroll = Dialog.findChild<QScrollArea*>("hc.settings.fontScroll");
+        const auto Toggle = [&](const QString& Key) {
+            auto* Field = Dialog.findChild<QComboBox*>("hc.settings." + Key + "Mode");
+            QVERIFY(Field);
+            Field->setCurrentIndex(1);
+        };
+        Size->setValue(18);
+        Dialog.findChild<QFontComboBox*>("hc.settings.listFont")->setCurrentFont(QFont("Consolas"));
+        Dialog.findChild<QSpinBox*>("hc.settings.listFontSize")->setValue(23);
+        Dialog.findChild<QSpinBox*>("hc.settings.menuOffset")->setValue(-2);
+        for (const auto* Key : {"header", "otherColumns", "thumbnailCaption", "systemGrid", "code", "documentChrome"}) Toggle(Key);
+        Dialog.findChild<QPushButton*>("btnApply")->click();
+        QTRY_COMPARE(Theme.uiFontPx(), 18);
+        QCOMPARE(Menu->font().pointSizeF(), 16 * 0.75);
+        QCOMPARE(Grid->font().pointSizeF(), 23 * 0.75);
+        QCOMPARE(Grid->font().family(), QString("Consolas"));
+        QCOMPARE(Code->font().family(), QApplication::font().family());
+        QCOMPARE(Code->font().pointSizeF(), 18 * 0.75);
+        QCOMPARE(Colors->Current().headerFont_.pointSizeF(), 18 * 0.75);
+        QCOMPARE(View->BaseView()->options().columnFont().pointSizeF(), 18 * 0.75);
+        QCOMPARE(View->BaseView()->options().groupRowFont(0).pointSizeF(), 18 * 0.75);
+        QCOMPARE(View->OtherColumnPx(), 23);
+        QCOMPARE(Tiles->font().family(), QApplication::font().family());
+        QCOMPARE(Dialog.findChild<fm::filelist::ThumbnailView*>("hc.settings.thumbPreview")->appearance().captionScale, 1.2);
+        QCOMPARE(Store.Read(Section::Appearance).toObject()["fonts"].toObject()["areas"].toObject()["documentChrome"].toString(), "viewer");
+        Toggle("list");
+        Toggle("menu");
+        Dialog.findChild<QSpinBox*>("hc.settings.menuFontSize")->setValue(17);
+        Size->setValue(22);
+        QVERIFY(Dialog.SaveSettings());
+        QTest::qWait(160);
+        QCOMPARE(Colors->Current().FileList_Font, Colors->Current().Dialog_Font);
+        QCOMPARE(Menu->font().pointSizeF(), 17 * 0.75);
+        const auto Screen = Dialog.screen()->availableGeometry();
+        qInfo() << "22 px dialog / available / scroll" << Dialog.frameGeometry() << Screen << Scroll->verticalScrollBar()->maximum();
+        QVERIFY(captureSetting(Dialog, "S4-large", "22px"));
+        QVERIFY(Screen.contains(Dialog.frameGeometry()));
+        QVERIFY(Scroll->verticalScrollBar()->maximum() > 0);
+        Reset->click();
+        QCOMPARE(Size->value(), 15);
+        QCOMPARE(Theme.uiFontPx(), 22);
+        Dialog.LoadSettings();
+        QCOMPARE(Size->value(), 22);
+        Reset->click();
+        QVERIFY(Dialog.SaveSettings());
+        QCOMPARE(Theme.uiFontPx(), 15);
+        QCOMPARE(View->OtherColumnPx(), 20);
+        QCOMPARE(View->BaseView()->options().columnFont().pointSizeF(), 21 * 0.75);
+        QCOMPARE(Menu->font().pointSizeF(), 15 * 0.75);
+        QCOMPARE(Grid->font().pointSizeF(), 15 * 0.75);
+        QCOMPARE(Code->font().pointSizeF(), 12 * 0.75);
+        // 같은 창에서 적용 단추로 15 → 22 → 15 px. 목록 대리자는 페이지 행에 뷰 글꼴을 그대로 쓴다.
+        auto* Nav = Dialog.findChild<QListWidget*>("lstOptCate");
+        auto* Search = Dialog.findChild<QLineEdit*>("hc.settings.search");
+        auto* Hits = Dialog.findChild<QListWidget*>("hc.settings.hits");
+        auto* Apply = Dialog.findChild<QPushButton*>("btnApply");
+        QVERIFY(Nav && Search && Hits && Apply);
+        auto* Row = settingsItem(Nav, "일반 · 모양");
+        QVERIFY(Row);
+        for (const int Px : {22, 15}) {
+            Size->setValue(Px);
+            Apply->click();
+            QTRY_COMPARE(Theme.uiFontPx(), Px);
+            const auto Font = QApplication::font();
+            const auto Condition = QString::number(Px) + "px";
+            QCOMPARE(Font.pointSizeF(), Px * 0.75);
+            QCOMPARE(Nav->font().family(), Font.family());
+            QCOMPARE(Nav->font().pointSizeF(), Font.pointSizeF());
+            QTRY_COMPARE(Nav->visualItemRect(Row).height(), qMax(32, QFontMetrics(Font).height() + 12));
+            QTRY_COMPARE(Nav->parentWidget()->width(), qBound(210, Nav->sizeHintForColumn(0), 260));
+            qInfo() << "applied" << Px << "row" << Nav->visualItemRect(Row) << "sidebar" << Nav->parentWidget()->width();
+            for (const auto& [Page, Control, Shot] : QList<std::tuple<QString, QString, QString>>{
+                     {"글꼴", "hc.settings.dialogFontSize", "S5-fonts"},
+                     {"일반 · 모양", "hc.settings.systemAccent", "S5-general"},
+                     {"썸네일 보기", "hc.settings.thumbSize.choice3", "S5-thumbnails"},
+                     {"관리자 권한", "hc.permissions.history", "S5-permissions"}}) {
+                QVERIFY(selectSettingsPage(Dialog, Page));
+                auto* Widget = Dialog.findChild<QWidget*>(Control);
+                QVERIFY(Widget);
+                QCOMPARE(Widget->font().pointSizeF(), Font.pointSizeF());
+                QVERIFY(captureSetting(Dialog, Shot, Condition));
+            }
+            auto* Choice = Dialog.findChild<QPushButton*>("hc.settings.thumbSize.choice3");
+            QTRY_VERIFY(Choice->width() >= Choice->sizeHint().width());
+            auto* Table = Dialog.findChild<QTableWidget*>("hc.permissions.history");
+            QCOMPARE(Table->rowCount(), 1);
+            QTRY_COMPARE(Table->rowHeight(0), 2 * Table->fontMetrics().height() + 12);
+            QTRY_VERIFY(Table->viewport()->height() >= Table->rowHeight(0));
+            for (auto* Field : Table->parentWidget()->findChildren<QLineEdit*>())
+                QVERIFY(Field->height() >= Field->fontMetrics().height());
+            Search->setText("글꼴");
+            QVERIFY(Hits->isVisible() && Hits->count() > 1);
+            QCOMPARE(Hits->font().pointSizeF(), Font.pointSizeF());
+            QVERIFY(captureSetting(Dialog, "S5-search", Condition));
+            Search->clear();
+            QVERIFY(selectSettingsPage(Dialog, "글꼴"));
+        }
+        Dialog.accept();
+    }
+
+    void fontBarMetricsUi()
+    {
+        auto& Settings = hc::settings::AppSettings();
+        const auto Before = Settings.Object();
+        auto* Colors = TyStColorSchemeMgr::GetInstance();
+        const auto Restore = qScopeGuard([&] {
+            Settings.DiscardEdit(); Settings.Replace(Before); Colors->Refresh();
+            emit Colors->sigColorSchemeChanged(Colors->Current());
+        });
+        auto* Panel = panels_.front();
+        auto* View = qobject_cast<CGridView*>(Panel->GetFocusView(Panel->CurrentTabIndex()));
+        auto* Tabs = Panel->findChild<fm::ui::PanelTabStrip*>("hc.panelTabs");
+        auto* Path = Panel->findChild<QWidget*>("hc.panelPath");
+        auto* Status = Panel->findChild<QWidget*>("hc.panelStatus");
+        auto* Keys = main_->findChild<fm::ui::FunctionKeyBar*>("hc.functionBar");
+        auto* Command = main_->findChild<fm::ui::CommandLine*>("hc.commandLine");
+        auto* Menu = main_->findChild<QMenuBar*>("menubar");
+        QVERIFY(View && Tabs && Path && Status && Keys && Command && Menu);
+        QMainOpts Dialog(main_); Dialog.show(); Dialog.LoadSettings();
+        fm::ui::DialogHeader* Header = nullptr;
+        for (auto* Item : Dialog.findChildren<fm::ui::DialogHeader*>())
+            if (Item->title() == "일반 · 모양") Header = Item;
+        QVERIFY(Header);
+        for (const int Px : {15, 18, 22, 15}) {
+            for (const auto& Key : {"dialogFontSize", "menuFontSize", "monoSize", "listFontSize"}) {
+                auto* Size = Dialog.findChild<QSpinBox*>(QString("hc.settings.") + Key); QVERIFY(Size);
+                Size->setValue(Size->objectName().endsWith("monoSize") ? (Px == 15 ? 12 : 32) :
+                               Size->objectName().endsWith("listFontSize") ? (Px == 15 ? 21 : 32) : Px);
+                QCOMPARE(Size->suffix(), QString(" px"));
+            }
+            QVERIFY(Dialog.SaveSettings());
+            QTest::qWait(120);
+            QCOMPARE(fm::style::ThemeManager::instance().uiFontPx(), Px);
+            const auto Line = [](QWidget* Widget, int Role) {
+                return QFontMetrics(fm::style::pixelFont(Widget->font(), Role)).height();
+            };
+            const int Column = View->BaseView()->options().columnHeight();
+            const auto Item = Menu->actionGeometry(Menu->actions().front());
+            qInfo() << "px/menu/tab/path/status/keys/command/list/title" << Px << Item.height() << Tabs->height()
+                    << Path->height() << Status->height() << Keys->height() << Command->height() << Column << Header->height();
+            QVERIFY(Menu->height() >= Menu->fontMetrics().height() + 4);
+            QVERIFY(Item.height() >= Menu->fontMetrics().height() + 4);
+            QVERIFY(Tabs->height() >= Tabs->tabBar()->fontMetrics().height() + 8);
+            QVERIFY(Path->height() >= Line(Path, 13) + 8);
+            QVERIFY(Status->height() >= Line(Status, 12) + 6);
+            QVERIFY(Keys->height() >= Line(Keys, 12) + 18);
+            QVERIFY(Keys->buttons().first()->height() >= Line(Keys, 12) + 6);
+            QVERIFY(Command->lineEdit()->height() >= Command->lineEdit()->fontMetrics().height() + 8);
+            QVERIFY(Command->height() >= Command->lineEdit()->height() + 8);
+            QVERIFY(Column >= QFontMetrics(Colors->Current().FileList_Font).height() + 4);
+            QVERIFY(Header->height() >= Line(Header, 15) + Line(Header, 12) + 2);
+            if (Px == 15) {
+                QCOMPARE(Item.height(), 26);
+                QCOMPARE(Tabs->height(), 32);
+                QCOMPARE(Path->height(), 28);
+                QCOMPARE(Status->height(), 26);
+                QCOMPARE(Keys->height(), 38);
+                QCOMPARE(Command->height(), 36);
+                QCOMPARE(Column, 28);
+                QCOMPARE(Header->height(), 40);
+            }
+        }
+    }
+
+    void fontCaptureUi()
+    {
+        using namespace hc::operations;
+        const auto Output = qEnvironmentVariable("HC_UI_ARTIFACT_DIR");
+        if (Output.isEmpty()) QSKIP("HC_UI_ARTIFACT_DIR");
+        QDir().mkpath(Output);
+        qInfo() << "dialog font:" << TyStColorSchemeMgr::GetInstance()->Current().Dialog_Font;
+        const auto Workspace = main_->CaptureWorkspace();
+        auto* Source = panels_.front();
+        auto* Target = panels_.back();
+        auto* Bridge = TyStCommandMgr::GetInstance()->Bridge();
+        const auto Restore = qScopeGuard([&] {
+            Source->HideSystemView();
+            main_->RestoreWorkspace(Workspace);
+        });
+        main_->showNormal();
+        const auto Area = main_->screen()->availableGeometry().adjusted(8, 8, -8, -8);
+        main_->setGeometry(QRect(Area.topLeft(), Area.size().boundedTo(QSize(1320, 850))));
+        main_->raise(); main_->activateWindow();
+        QTemporaryDir Folder;
+        QVERIFY(Folder.isValid());
+        QFile Sample(Folder.filePath("sample.txt"));
+        QVERIFY(Sample.open(QIODevice::WriteOnly));
+        Sample.write("HyperCommander\r\n\r\nQuick view  0123456789\r\n문서 본문과 상태 줄의 글꼴을 확인합니다.\r\n");
+        Sample.close();
+        for (auto* Panel : panels_) {
+            static_cast<CFSModel*>(model(Panel))->SetProviderEnabled(true);
+            Panel->ChangeCurrentPath(QDir::toNativeSeparators(Folder.path()), {});
+            QTRY_VERIFY(!model(Panel)->IsLoading());
+        }
+
+        // 메뉴와 다른 프로세스의 자식 창은 QWidget::grab()에 포함되지 않는다.
+        const auto Capture = [&](QWidget* Window, QString Name) {
+            QTest::qWait(350);
+            const auto Image = Window == main_ ? Window->screen()->grabWindow(0, Window->x(), Window->y(), Window->frameGeometry().width(), Window->frameGeometry().height()) : Window->grab();
+            return Image.save(QDir(Output).filePath(Name + ".png"));
+        };
+        Source->sig_NotifyPanelActivated();
+        Source->SetFocusView(Source->CurrentTabIndex());
+        QTRY_VERIFY(Bridge->Action("hc.system.processes.open")->isEnabled());
+        QVERIFY(Bridge->ExecuteSystemCommand("hc.system.processes.open"));
+        QTRY_VERIFY(Source->SystemView()->Processes()->HasPid(GetCurrentProcessId()));
+        auto* Bar = main_->findChild<QMenuBar*>("menubar"); QVERIFY(Bar);
+        auto* Menu = Bar->actions().front()->menu(); QVERIFY(Menu);
+        Menu->popup(Bar->mapToGlobal(Bar->actionGeometry(Bar->actions().front()).bottomLeft()));
+        QVERIFY(Capture(main_, "system-menu"));
+        Menu->close();
+        QVERIFY(Capture(main_, "system"));
+        Source->HideSystemView();
+        Menu->popup(Bar->mapToGlobal(Bar->actionGeometry(Bar->actions().front()).bottomLeft()));
+        QVERIFY(Capture(main_, "main-menu"));
+        Menu->close();
+
+        auto* Grid = qobject_cast<CGridView*>(Source->GetFocusView(Source->CurrentTabIndex())); QVERIFY(Grid);
+        auto* Model = static_cast<CFSModel*>(model(Source));
+        QTRY_VERIFY(Grid->BaseView()->modelController()->getGridRowCount() >= 1);
+        bool Found = false;
+        for (int Row = 0; Row < Grid->BaseView()->modelController()->getGridRowCount(); ++Row) {
+            Grid->BaseView()->setFocusedRowIndex(Row);
+            auto Index = Grid->BaseView()->focusedRow().modelIndex(0);
+            while (const auto* Proxy = qobject_cast<const QAbstractProxyModel*>(Index.model())) Index = Proxy->mapToSource(Index);
+            if (Index.model() == Model && Model->GetName(Index) == "sample.txt") { Found = true; break; }
+        }
+        QVERIFY(Found);
+        Grid->EnsureKeyboardFocusOnView();
+        Source->sig_NotifyPanelActivated();
+        auto* Quick = main_->findChild<QAction*>("hc.menu.hc.viewer.quick"); QVERIFY(Quick);
+        Quick->trigger();
+        QTRY_VERIFY(qobject_cast<CQuickView*>(Target->GetFocusView(Target->CurrentTabIndex())));
+        auto* Surface = Target->findChild<QtViewerSurface*>(); QVERIFY(Surface);
+        QTRY_VERIFY_WITH_TIMEOUT(Surface->IsReady(), 15000);
+        QVERIFY(Capture(main_, "quick-text"));
+        Quick->trigger();
+        QTRY_VERIFY(!qobject_cast<CQuickView*>(Target->GetFocusView(Target->CurrentTabIndex())));
+        {
+            QMainOpts Dialog(main_); Dialog.show(); Dialog.LoadSettings();
+            QVERIFY(Capture(&Dialog, "general"));
+            auto* Search = Dialog.findChild<QLineEdit*>("hc.settings.search"); QVERIFY(Search);
+            Search->setText("글꼴");
+            QVERIFY(Capture(&Dialog, "results"));
+            Dialog.reject();
+        }
+        {
+            JobSnapshot Snapshot;
+            Snapshot.interaction_ = InteractionRequest{};
+            auto& Request = *Snapshot.interaction_;
+            Request.kind_ = InteractionKind::Overwrite;
+            Request.source_ = Sample.fileName().toStdString();
+            Request.destination_ = Folder.filePath("backup/sample.txt").toStdString();
+            QVERIFY(QDir(Folder.path()).mkdir("backup"));
+            QVERIFY(Sample.copy(QString::fromStdString(Request.destination_)));
+            Request.choices_ = {InteractionChoice::Replace, InteractionChoice::ReplaceAll, InteractionChoice::Skip, InteractionChoice::SkipAll, InteractionChoice::Rename, InteractionChoice::Cancel};
+            hc::ui::FileJobInteraction Dialog(Snapshot, "복사", [](InteractionChoice, const QString&) {}, {}, {}, main_);
+            Dialog.setAttribute(Qt::WA_DeleteOnClose, false);
+            Dialog.show();
+            QVERIFY(Capture(&Dialog, "conflict"));
+        }
+        auto* Action = main_->findChild<QAction*>("hc.menu.automation"); QVERIFY(Action);
+        Action->trigger();
+        auto* Dialog = main_->findChild<QDialog*>("hc.automationDialog"); QVERIFY(Dialog);
+        QVERIFY(Capture(Dialog, "automation"));
+        Dialog->close();
+    }
+
     void systemViewUi()
     {
         // 프로세스·서비스 보기(구현 계획 T1·T2): 탭 덮기, 명령 활성 상태, 범위 키, 기능 키 막대, 상세 보기, 파일 위치, 작업공간.
@@ -3373,11 +3865,7 @@ private slots:
         QVERIFY(Page);
         auto* Tabs = Page->findChild<QTabWidget*>("hc.settings.fileIndex.tabs");
         QVERIFY(Tabs);
-        auto* Nav = Dialog.findChild<QListWidget*>("lstOptCate");
-        QVERIFY(Nav);
-        const auto Items = Nav->findItems(QStringLiteral("파일 색인"), Qt::MatchExactly);
-        QCOMPARE(Items.size(), 1);
-        Nav->setCurrentItem(Items.front());
+        QVERIFY(selectSettingsPage(Dialog, "파일 색인"));
         QTRY_VERIFY(Page->isVisible());
         QTest::qWait(100);
         Dialog.resize(1100, 800);
@@ -3468,11 +3956,10 @@ private slots:
         {
             QMainOpts Dialog(main_); Dialog.show();
             auto* Navigation = Dialog.findChild<QListWidget*>("lstOptCate"); QVERIFY(Navigation);
-            int Row = -1; for (int Index = 0; Index < Navigation->count(); ++Index) if (Navigation->item(Index)->text() == "비밀번호 관리") Row = Index;
-            QVERIFY(Row >= 0); Navigation->setCurrentRow(Row);
+            QVERIFY(selectSettingsPage(Dialog, "비밀번호 관리"));
             auto* Page = Dialog.findChild<hc::passwords::SettingsPage*>(); QVERIFY(Page);
             QCOMPARE(Page->findChild<QTableWidget*>("hc.passwords.table")->rowCount(), 3);
-            auto* Search = Dialog.findChild<QLineEdit*>("hc.settings.search"); QVERIFY(Search); Search->setText("비밀번호"); QVERIFY(!Navigation->item(Row)->isHidden()); Search->clear();
+            auto* Search = Dialog.findChild<QLineEdit*>("hc.settings.search"); QVERIFY(Search); Search->setText("비밀번호"); QVERIFY(!settingsItem(Navigation, "비밀번호 관리")->isHidden()); Search->clear();
             const auto Out = qEnvironmentVariable("HC_UI_ARTIFACT_DIR");
             if (!Out.isEmpty()) {
                 QVERIFY(QDir().mkpath(Out)); Theme.setDesign(hc::theme::ProductDesign);
@@ -3497,8 +3984,8 @@ private slots:
         auto* Colors = TyStColorSchemeMgr::GetInstance(); const auto OriginalScheme = Colors->Current();
         auto* Bridge = TyStCommandMgr::GetInstance()->Bridge();
         const auto Restore = qScopeGuard([&] { Settings.DiscardEdit(); Settings.Replace(Original); Settings.Commit(); Colors->Refresh(); emit Colors->sigColorSchemeChanged(OriginalScheme); TyStCommandMgr::GetInstance()->Refresh(); Bridge->RefreshFunctionBar(); main_->RestoreWorkspace(Workspace); });
-        const auto Screenshot = [&](QMainOpts& Dialog, int Page, const QString& Name) { const auto Artifacts = qEnvironmentVariable("HC_UI_ARTIFACT_DIR"); if (Artifacts.isEmpty()) return true;
-            Dialog.findChild<QListWidget*>("lstOptCate")->setCurrentRow(Page); QTest::qWait(80); return Dialog.grab().save(QDir(Artifacts).filePath(Name)); };
+        const auto Screenshot = [&](QMainOpts& Dialog, const QString& Page, const QString& Name) { const auto Artifacts = qEnvironmentVariable("HC_UI_ARTIFACT_DIR"); if (Artifacts.isEmpty()) return true;
+            if (!selectSettingsPage(Dialog, Page)) return false; QTest::qWait(80); return Dialog.grab().save(QDir(Artifacts).filePath(Name)); };
         auto General = Settings.Read(hc::settings::Section::General).toObject(); General["shortcutPreset"] = "legacy"; Settings.Put(hc::settings::Section::General, General);
         auto* Toolbar = main_->findChild<QToolBar*>("hc.navigationToolbar"); QVERIFY(Toolbar); QVERIFY(Toolbar->isHidden());
         {
@@ -3575,11 +4062,11 @@ private slots:
               Theme->Load(Fixture.toJson()); auto* Contrast = Theme->findChild<QTableWidget*>("hc.theme.contrastTable"); QVERIFY(Contrast); QCOMPARE(Contrast->rowCount(), 9);
               QCOMPARE(Contrast->item(0, 1)->text(), QString("1.0:1")); QVERIFY(Contrast->item(0, 2)->text().contains(QString::fromUtf8("낮음")));
               QVERIFY(Theme->findChild<QCheckBox*>("hc.theme.fixContrast")->isChecked());
-              QVERIFY(Screenshot(Dialog, 1, "theme-contrast-warning.png"));
+              QVERIFY(Screenshot(Dialog, "테마 색상", "theme-contrast-warning.png"));
               auto* Preview = Theme->findChild<QWidget*>("hc.theme.preview"); QVERIFY(Preview); const auto Sample = Preview->grab().toImage();
               const auto Dpr = Preview->devicePixelRatioF(); QCOMPARE(Sample.pixelColor(int(3 * Dpr), int((Preview->fontMetrics().height() + 11) * Dpr)), QColor(Qt::white));
               for (auto* Scroll : Theme->findChildren<QScrollArea*>()) Scroll->verticalScrollBar()->setValue(Scroll->verticalScrollBar()->maximum());
-              QVERIFY(Screenshot(Dialog, 1, "theme-preview-contrast.png"));
+              QVERIFY(Screenshot(Dialog, "테마 색상", "theme-preview-contrast.png"));
               Theme->Load(Before); for (auto* Scroll : Theme->findChildren<QScrollArea*>()) Scroll->verticalScrollBar()->setValue(0);
           }
           {
@@ -3616,7 +4103,7 @@ private slots:
           auto* Keys = static_cast<hc::ui::KeyboardSettingsPage*>(Dialog.findChild<QWidget*>("hc.settings.keyboard")); QVERIFY(Keys);
           auto* Selector = static_cast<hc::ui::CommandSelector*>(Dialog.findChild<QComboBox*>("hc.keys.command")); Selector->SetCommand("hc.file.copy");
           auto* Search = Dialog.findChild<QLineEdit*>("hc.keys.search"); Search->setText("hc.file.copy"); auto* Table = Dialog.findChild<QTableWidget*>("hc.keys.commands"); int Visible = 0; for (int I = 0; I < Table->rowCount(); ++I) if (!Table->isRowHidden(I)) ++Visible; QCOMPARE(Visible, 1); Search->clear();
-          QVERIFY(Screenshot(Dialog, 7, "r5-keyboard-light.png"));
+          QVERIFY(Screenshot(Dialog, "키보드", "r5-keyboard-light.png"));
           auto* Capture = Dialog.findChild<fm::ui::KeyCaptureEdit*>("hc.keys.capture"); Dialog.findChild<QPushButton*>("hc.keys.listen")->click(); QTest::keyClick(Capture, Qt::Key_M, Qt::ControlModifier);
           QCOMPARE(Capture->pending(), QKeySequence("Ctrl+M")); QVERIFY(!Dialog.findChild<QPushButton*>("hc.keys.assign")->isEnabled()); QVERIFY(!Dialog.findChild<QPushButton*>("hc.keys.reassign")->isHidden());
           Dialog.findChild<QPushButton*>("hc.keys.reassign")->click(); QCOMPARE(hc::ui::CommandId(TyStCommandMgr::GetInstance()->Retrieve().value(QKeySequence("Ctrl+M")[0])), QString("hc.file.copy"));
@@ -3625,26 +4112,27 @@ private slots:
           Dialog.findChild<QCheckBox*>("hc.settings.showCommandLine")->setChecked(false); Dialog.findChild<QComboBox*>("hc.settings.startup")->setCurrentIndex(1);
           QVERIFY(Dialog.SaveSettings()); QCOMPARE(fm::style::ThemeManager::instance().colors()[fm::style::Token::Accent], QColor("#008577")); QVERIFY(main_->findChild<QWidget*>("hc.commandLine")->isHidden());
           auto* Bar = main_->findChild<fm::ui::FunctionKeyBar*>("hc.functionBar"); QVERIFY(Bar); QCOMPARE(Bar->buttons()[3]->property("hc.commandId").toString(), QString("hc.navigate.refresh"));
-          QVERIFY(Screenshot(Dialog, 0, "r5-general-light.png")); QVERIFY(Screenshot(Dialog, 1, "r5-theme-light.png")); QVERIFY(Screenshot(Dialog, 2, "r5-panel-light.png")); QVERIFY(Screenshot(Dialog, 3, "r5-thumbnail-light.png")); auto* RulePage = static_cast<hc::ui::FileColorRulesPage*>(Dialog.findChild<QWidget*>("hc.settings.fileColors")); const auto RuleBefore = RulePage->Document();
+          QVERIFY(Screenshot(Dialog, "일반 · 모양", "r5-general-light.png")); QVERIFY(Screenshot(Dialog, "테마 색상", "r5-theme-light.png")); QVERIFY(Screenshot(Dialog, "파일 패널", "r5-panel-light.png")); QVERIFY(Screenshot(Dialog, "썸네일 보기", "r5-thumbnail-light.png")); auto* RulePage = static_cast<hc::ui::FileColorRulesPage*>(Dialog.findChild<QWidget*>("hc.settings.fileColors")); const auto RuleBefore = RulePage->Document();
           auto RuleFixture = hc::settings::FileColorRules::Empty(); RuleFixture["groups"] = QJsonArray{QJsonObject{{"id", "r5.source"}, {"name", "소스 파일"}, {"enabled", true}, {"join", "any"}, {"conditions", QJsonArray{QJsonObject{{"type", "extension"}, {"value", "cpp, hpp"}}}}, {"light", QJsonObject{{"foreground", "#008577"}}}, {"dark", QJsonObject{{"foreground", "#69D5BE"}}}}};
-          RulePage->Load(RuleFixture); RulePage->findChild<QLineEdit*>("hc.rules.sample")->setText("mainwindow.cpp"); QVERIFY(Screenshot(Dialog, 4, "r5-rules-light.png")); RulePage->Load(RuleBefore); QVERIFY(Screenshot(Dialog, 5, "r5-columns-light.png"));
-          auto* Categories = Dialog.findChild<QListWidget*>("lstOptCate"); Dialog.findChild<QLineEdit*>("hc.settings.search")->setText("캐시"); QVERIFY(Categories->item(3)->isHidden() == false); Dialog.findChild<QLineEdit*>("hc.settings.search")->clear();
+          RulePage->Load(RuleFixture); RulePage->findChild<QLineEdit*>("hc.rules.sample")->setText("mainwindow.cpp"); QVERIFY(Screenshot(Dialog, "파일 그룹 · 색상", "r5-rules-light.png")); RulePage->Load(RuleBefore); QVERIFY(Screenshot(Dialog, "열 · 사용자 정의 열", "r5-columns-light.png"));
+          auto* Categories = Dialog.findChild<QListWidget*>("lstOptCate"); Dialog.findChild<QLineEdit*>("hc.settings.search")->setText("캐시");
+          QVERIFY(!settingsItem(Categories, "썸네일 보기")->isHidden()); QVERIFY(Dialog.findChild<QWidget*>("hc.settings.searchResults")->isVisible()); Dialog.findChild<QLineEdit*>("hc.settings.search")->clear();
           Dialog.findChild<QComboBox*>("hc.settings.theme")->setCurrentIndex(1); QVERIFY(Dialog.SaveSettings()); Dialog.findChild<QComboBox*>("hc.theme.variant")->setCurrentIndex(1);
-          QVERIFY(Screenshot(Dialog, 0, "r5-general-dark.png")); QVERIFY(Screenshot(Dialog, 1, "r5-theme-dark.png")); QVERIFY(Screenshot(Dialog, 7, "r5-keyboard-dark.png"));
+          QVERIFY(Screenshot(Dialog, "일반 · 모양", "r5-general-dark.png")); QVERIFY(Screenshot(Dialog, "테마 색상", "r5-theme-dark.png")); QVERIFY(Screenshot(Dialog, "키보드", "r5-keyboard-dark.png"));
           {
-              Dialog.findChild<QListWidget*>("lstOptCate")->setCurrentRow(1); Dialog.raise(); Dialog.activateWindow(); QTRY_VERIFY(Dialog.isActiveWindow());
+              QVERIFY(selectSettingsPage(Dialog, "테마 색상")); Dialog.raise(); Dialog.activateWindow(); QTRY_VERIFY(Dialog.isActiveWindow());
               auto* Tokens = Theme->findChild<QPushButton*>("hc.theme.tokensMode"); Tokens->setFocus(); QTest::keyClick(Tokens, Qt::Key_Space);
               QVERIFY(Theme->findChild<QCheckBox*>("hc.theme.allTokens")->isChecked()); Theme->findChild<QLineEdit*>("hc.theme.search")->setText("강조");
               const auto Full = Dialog.size(); auto* Sidebar = Dialog.findChild<QWidget*>("hc.settings.sidebar"); const int SideWidth = Sidebar->width();
-              Dialog.resize(Full.width() + 180, Full.height()); QTest::qWait(40); QCOMPARE(Sidebar->width(), SideWidth); QVERIFY(Screenshot(Dialog, 1, "theme-all-wide.png"));
+              Dialog.resize(Full.width() + 180, Full.height()); QTest::qWait(40); QCOMPARE(Sidebar->width(), SideWidth); QVERIFY(Screenshot(Dialog, "테마 색상", "theme-all-wide.png"));
               Dialog.resize(900, 650); QTest::qWait(40); const auto Small = Dialog.size();
               for (auto* Scroll : Theme->findChildren<QScrollArea*>()) QCOMPARE(Scroll->horizontalScrollBar()->maximum(), 0);
               for (int I = 0; I < 4; ++I) { Dialog.move(Dialog.pos() + QPoint(I % 2 ? -8 : 8, 0)); QCoreApplication::processEvents(); QCOMPARE(Dialog.size(), Small); }
-              QVERIFY(Screenshot(Dialog, 1, "theme-all-small.png")); Dialog.resize(Full); QTest::qWait(40); QCOMPARE(Dialog.size(), Full);
+              QVERIFY(Screenshot(Dialog, "테마 색상", "theme-all-small.png")); Dialog.resize(Full); QTest::qWait(40); QCOMPARE(Dialog.size(), Full);
               Theme->findChild<QLineEdit*>("hc.theme.search")->clear(); TokenTree->setFocus(); auto* FirstItem = TokenTree->currentItem(); QTest::keyClick(TokenTree, Qt::Key_Down); QVERIFY(TokenTree->currentItem() != FirstItem);
               Theme->findChild<QPushButton*>("hc.theme.seedsMode")->click();
               for (auto* Scroll : Theme->findChildren<QScrollArea*>()) { Scroll->verticalScrollBar()->setValue(Scroll->verticalScrollBar()->maximum()); QCoreApplication::processEvents(); }
-              QVERIFY(Screenshot(Dialog, 1, "theme-dark-preview-bottom.png"));
+              QVERIFY(Screenshot(Dialog, "테마 색상", "theme-dark-preview-bottom.png"));
               const auto Artifacts = qEnvironmentVariable("HC_UI_ARTIFACT_DIR"); if (!Artifacts.isEmpty()) { QFile Dpi(QDir(Artifacts).filePath("theme-dpi.txt")); QVERIFY(Dpi.open(QIODevice::WriteOnly)); Dpi.write(QByteArray::number(Dialog.devicePixelRatioF())); }
           }
           Dialog.findChild<QComboBox*>("hc.settings.theme")->setCurrentIndex(2); QVERIFY(Dialog.SaveSettings()); QCOMPARE(fm::style::ThemeManager::instance().scheme(), fm::style::ThemeManager::Scheme::System); Dialog.reject(); }
@@ -3677,7 +4165,7 @@ private slots:
         int QuickTab = -1; for (int I = 0; I < Tabs->count(); ++I) if (Tabs->tabText(I) == "빠른 찾기") QuickTab = I;
         QVERIFY(QuickTab >= 0); Tabs->setCurrentIndex(QuickTab);
         auto* Categories = Dialog.findChild<QListWidget*>("lstOptCate"); QVERIFY(Categories);
-        for (int I = 0; I < Categories->count(); ++I) if (Categories->item(I)->text() == "탐색") Categories->setCurrentRow(I);
+        QVERIFY(selectSettingsPage(Dialog, "탐색"));
         auto* Enabled = Page->findChild<QCheckBox*>("hc.navigation.quickFind.enabled"); QVERIFY(Enabled);
         auto* Activation = Page->findChild<QComboBox*>("hc.navigation.quickFind.activation"); QVERIFY(Activation);
         auto* Scope = Page->findChild<QComboBox*>("hc.navigation.quickFind.scope"); QVERIFY(Scope);
@@ -4607,10 +5095,304 @@ private slots:
           auto* Page = static_cast<hc::ui::MenuBarSettingsPage*>(Dialog.findChild<QWidget*>("hc.settings.menuBar")); QVERIFY(Change(Page, "사용자 파일(&Z)"));
           QVERIFY(Dialog.SaveSettings()); QVERIFY(!Page->Dirty());
           auto* Menu = main_->findChild<QMenuBar*>("menubar"); QCOMPARE(Menu->actions().front()->text(), QString("사용자 파일(&Z)"));
-          auto* Sidebar = Dialog.findChild<QListWidget*>("lstOptCate"); Sidebar->setCurrentRow(Sidebar->count() - 1);
+          QVERIFY(selectSettingsPage(Dialog, "메뉴바"));
           const auto Artifacts = qEnvironmentVariable("HC_UI_ARTIFACT_DIR"); if (!Artifacts.isEmpty()) { QTest::qWait(50); QVERIFY(Dialog.grab().save(QDir(Artifacts).filePath("r5-menu-settings.png"))); }
           Dialog.reject(); }
         { hc::ui::MenuBarSettingsPage Page; QCOMPARE(Page.Document()["menus"].toArray()[0].toObject()["label"].toString(), QString("사용자 파일(&Z)")); }
+    }
+
+    void settingsCategoriesUi()
+    {
+        using D = fm::ui::SettingsDelegate;
+        QMainOpts Dialog(main_); Dialog.show(); QTest::qWait(100);
+        auto* Nav = Dialog.findChild<QListWidget*>("lstOptCate");
+        QVERIFY(Nav); QCOMPARE(Nav->currentItem()->text(), QString("일반 · 모양"));
+        QVERIFY(captureSetting(Dialog, "navigation"));
+        int Groups = 0, Pages = 0;
+        for (int I = 0; I < Nav->count(); ++I) {
+            auto* Item = Nav->item(I);
+            if (Item->data(D::Heading).toBool()) {
+                ++Groups; QVERIFY(!Item->data(Qt::UserRole).isValid()); QCOMPARE(Item->flags(), Qt::NoItemFlags);
+                auto* Before = Nav->currentItem();
+                QTest::mouseClick(Nav->viewport(), Qt::LeftButton, {}, Nav->visualItemRect(Item).center());
+                QCOMPARE(Nav->currentItem(), Before);
+            } else { ++Pages; QVERIFY(selectSettingsPage(Dialog, Item->text())); }
+        }
+        QCOMPARE(Groups, 7); QCOMPARE(Pages, 18);
+        // 작은 화면에서는 머리글까지 포함한 25행을 스크롤하여 탐색한다.
+        if (Dialog.height() < Dialog.screen()->availableGeometry().height() - 48)
+            QCOMPARE(Nav->verticalScrollBar()->maximum(), 0);
+        Nav->scrollToBottom();
+        QVERIFY(Nav->visualItemRect(Nav->item(Nav->count() - 1)).intersects(Nav->viewport()->rect()));
+        Nav->scrollToTop();
+        for (auto Key : {Qt::Key_Home, Qt::Key_Down, Qt::Key_Down, Qt::Key_Down, Qt::Key_Up, Qt::Key_End, Qt::Key_PageUp, Qt::Key_PageDown}) {
+            QTest::keyClick(Nav, Key); QVERIFY(Nav->currentItem()->data(Qt::UserRole).isValid());
+        }
+        QVERIFY(selectSettingsPage(Dialog, "메뉴바")); QTest::keyClick(Nav, Qt::Key_Down);
+        QCOMPARE(Nav->currentItem()->text(), QString("테마 색상"));
+        QTest::keyClick(Nav, Qt::Key_Up); QCOMPARE(Nav->currentItem()->text(), QString("메뉴바"));
+        Dialog.ShowListSettingsPage(); QCOMPARE(Nav->currentItem()->text(), QString("열 · 사용자 정의 열"));
+        Dialog.ShowPluginSettingsPage(); QCOMPARE(Nav->currentItem()->text(), QString("플러그인 관리"));
+        auto* Pattern = Dialog.findChild<QLineEdit*>("hc.settings.copyPattern"); Pattern->setText("../*");
+        QVERIFY(!Dialog.SaveSettings()); QCOMPARE(Nav->currentItem()->text(), QString("파일 작업"));
+        QVERIFY(Pattern->isVisible()); QVERIFY(Pattern->findChild<QWidget*>("fm.settings.highlight"));
+        auto* Rules = static_cast<hc::ui::FileColorRulesPage*>(Dialog.findChild<QWidget*>("hc.settings.fileColors"));
+        auto Bad = hc::settings::FileColorRules::Empty(); Bad["groups"] = QJsonArray{QJsonObject{{"id", ""}}};
+        Rules->Load(Bad); QVERIFY(!Rules->Validate()); QVERIFY(!Dialog.SaveSettings());
+        QCOMPARE(Nav->currentItem()->text(), QString("파일 그룹 · 색상"));
+        auto* Menu = static_cast<hc::ui::MenuBarSettingsPage*>(Dialog.findChild<QWidget*>("hc.settings.menuBar"));
+        auto Doc = Menu->Document(); auto Menus = Doc["menus"].toArray(); auto First = Menus[0].toObject();
+        First["label"] = "시험(&X)"; Menus[0] = First; Doc["menus"] = Menus; QVERIFY(Menu->Import(QJsonDocument(Doc).toJson()));
+        QLockFile Lock(QFileInfo(hc::settings::AppSettings().FileName()).dir().filePath("menu-bar.json.lock"));
+        QVERIFY(Lock.tryLock(0)); QVERIFY(!Dialog.SaveSettings()); QCOMPARE(Nav->currentItem()->text(), QString("메뉴바"));
+        Dialog.reject();
+    }
+
+    void settingsSearchUi()
+    {
+        using D = fm::ui::SettingsDelegate;
+        QMainOpts Dialog(main_); Dialog.show(); Dialog.raise(); Dialog.activateWindow(); QTest::qWait(120);
+        auto* Search = Dialog.findChild<QLineEdit*>("hc.settings.search");
+        auto* Nav = Dialog.findChild<QListWidget*>("lstOptCate");
+        auto* Results = Dialog.findChild<QListWidget*>("hc.settings.hits");
+        auto* Page = Dialog.findChild<hc::ui::SettingsSearch*>();
+        QVERIFY(Results && Page && Search); QCOMPARE(Search->accessibleName(), QString("설정 찾기"));
+        QTest::keyClick(&Dialog, Qt::Key_F, Qt::ControlModifier); QTRY_VERIFY(Search->hasFocus());
+        Search->setText("글꼴"); QVERIFY(Page->isVisible());
+        const auto Out = qEnvironmentVariable("HC_S2_OUT");
+        if (!Out.isEmpty()) {
+            QFile File(QDir(Out).filePath("inventory-" + QString::number(Dialog.devicePixelRatioF()) + ".json"));
+            QVERIFY(File.open(QIODevice::WriteOnly)); File.write(QJsonDocument(QJsonArray::fromStringList(Page->IndexedNames())).toJson());
+        }
+        QVERIFY(captureSetting(Dialog, "font"));
+        QVERIFY(Results->currentItem()); QVERIFY(Results->currentItem()->data(D::Path).toString().startsWith("글꼴"));
+        QVERIFY(Results->currentItem()->text().contains("글꼴"));
+        int Sum = 0, Total = 0, Expected = 0;
+        for (int I = 0; I < Nav->count(); ++I) {
+            auto* Row = Nav->item(I);
+            const int N = Row->data(D::Count).toInt(); QCOMPARE(Row->isHidden(), !N);
+            if (Row->data(D::Heading).toBool()) { QCOMPARE(Sum, Expected); Expected = N; Sum = 0; }
+            else { Sum += N; Total += N; }
+        }
+        QCOMPARE(Sum, Expected);
+        QCOMPARE(Dialog.findChild<QLabel*>("hc.settings.matchCount")->text(), QString("%1개 항목 일치").arg(Total));
+        QTest::keyClick(Search, Qt::Key_Down); QCOMPARE(Results->currentRow(), 2);
+        QTest::keyClick(Search, Qt::Key_Up); QCOMPARE(Results->currentRow(), 1);
+        Search->setText("ㄱㄲ"); QVERIFY(captureSetting(Dialog, "initials"));
+        QVERIFY(Results->currentItem()); QCOMPARE(Results->currentItem()->data(D::Reason).toString(), QString("초성"));
+        Search->setText("font"); QVERIFY(Results->currentItem()); QCOMPARE(Results->currentItem()->data(D::Reason).toString(), QString("별칭 · font"));
+        for (const auto* Query : {"글꼴", "ㄱㄲ", "font", "열 머리글", "다른 열", "키 칩", "배지", "대화상자 글꼴"}) {
+            Search->setText(Query);
+            QVERIFY(!settingsItem(Nav, "글꼴")->isHidden());
+            QVERIFY(settingsItem(Nav, "일반 · 모양")->isHidden());
+        }
+        Search->setText("캐시"); QVERIFY(!settingsItem(Nav, "썸네일 보기")->isHidden());
+        bool Found = false;
+        for (int I = 0; I < Results->count(); ++I) if (Results->item(I)->data(D::Path).toString().contains("만들기 · 캐시")) Found = true;
+        QVERIFY(Found);
+        Search->setText("Everything"); QVERIFY(Results->currentItem());
+        Search->setText("채움"); QVERIFY(captureSetting(Dialog, "fill"));
+        QVERIFY(Results->currentItem()); QCOMPARE(Results->currentItem()->text(), QString("이미지 맞춤"));
+        QCOMPARE(Results->currentItem()->data(D::Reason).toString(), QString("선택지 · 채움 · 중앙 잘라내기"));
+        Search->setText("qzxcv-897"); QVERIFY(captureSetting(Dialog, "empty"));
+        QVERIFY(Dialog.findChild<QWidget*>("hc.settings.noMatches")->isVisible()); QCOMPARE(Results->count(), 0);
+        QTest::keyClick(Search, Qt::Key_Escape); QVERIFY(Dialog.isVisible()); QVERIFY(Search->text().isEmpty());
+        QCOMPARE(Nav->currentItem()->text(), QString("일반 · 모양"));
+        Search->setText("동시 생성 수"); QTest::keyClick(Search, Qt::Key_Return);
+        auto* Threads = Dialog.findChild<QSpinBox*>("hc.settings.thumbThreads");
+        QVERIFY(captureSetting(Dialog, "highlight"));
+        QCOMPARE(Nav->currentItem()->text(), QString("썸네일 보기"));
+        QCOMPARE(Dialog.findChild<QTabWidget*>("hc.thumbs.tabs")->currentIndex(), 1);
+        QVERIFY(Threads->findChild<QWidget*>("fm.settings.highlight")); QTRY_VERIFY(Threads->hasFocus());
+        Search->setFocus(); Search->setText("명령");
+        for (int I = 0; I < Results->count(); ++I) if (Results->item(I)->data(D::Path).toString().startsWith("키보드")) {
+            Results->setCurrentRow(I); break;
+        }
+        QTest::keyClick(Search, Qt::Key_Return); QCOMPARE(Nav->currentItem()->text(), QString("키보드"));
+        QCOMPARE(Dialog.findChild<QLineEdit*>("hc.keys.search")->text(), QString("명령"));
+        Search->setFocus(); Search->setText("열 세트 이름");
+        QVERIFY(Results->currentItem());
+        QTest::mouseClick(Results->viewport(), Qt::LeftButton, {}, Results->visualItemRect(Results->currentItem()).center());
+        QCOMPARE(Nav->currentItem()->text(), QString("열 · 사용자 정의 열"));
+        QVERIFY(Dialog.findChild<QLineEdit*>("hc.columns.search")->text().isEmpty());
+        Dialog.reject();
+        QMainOpts Large(main_); auto Font = Large.font(); Font.setPointSize(14); Large.setFont(Font);
+        Large.show(); QTest::qWait(100);
+        QVERIFY(captureSetting(Large, "navigation", "14pt"));
+        for (const auto& Pair : QList<QPair<QString, QString>>{{"글꼴","font"},{"ㄱㄲ","initials"},{"채움","fill"},{"qzxcv-897","empty"}}) {
+            Large.findChild<QLineEdit*>("hc.settings.search")->setText(Pair.first);
+            QVERIFY(captureSetting(Large, Pair.second, "14pt"));
+        }
+        Large.reject();
+    }
+
+    void thumbnailLayoutUi()
+    {
+        QMainOpts Dialog(main_); Dialog.show(); QTest::qWait(100);
+        QVERIFY(selectSettingsPage(Dialog, "썸네일 보기"));
+        auto* Page = Dialog.findChild<QWidget*>("hc.settings.thumbnails");
+        auto* Tabs = Page->findChild<QTabWidget*>("hc.thumbs.tabs");
+        Page->findChild<QComboBox*>("hc.settings.thumbSize")->setCurrentIndex(1);
+        auto* Preview = Page->findChild<fm::filelist::ThumbnailView*>("hc.settings.thumbPreview");
+        QTest::qWait(100);
+        auto* PageBar = Page->findChild<QScrollArea*>("hc.thumbs.pageScroll")->verticalScrollBar();
+        if (PageBar->maximum()) {
+            QVERIFY(Dialog.height() >= Dialog.screen()->availableGeometry().height() - 48);
+            PageBar->setValue(PageBar->maximum());
+        }
+        QVERIFY(captureSetting(Dialog, "thumbnails"));
+        QVERIFY(Preview->mapTo(Page, QPoint()).y() > Tabs->mapTo(Page, QPoint(0, Tabs->height())).y());
+        QVERIFY(Preview->width() * 5 >= Page->width() * 4);
+        auto* List = Preview->listView(); QCOMPARE(List->model()->rowCount(), 9);
+        QSet<int> Tops;
+        QList<QRect> Cells;
+        const int Cell = List->gridSize().width();
+        QVERIFY(Cell > 0);
+        const int Columns = List->layoutWidth() / Cell;
+        qInfo() << "preview" << Preview->size() << "viewport" << List->viewport()->size() << "grid" << Cell << Columns << List->layoutWidth()
+                << "tab" << Tabs->size() << Tabs->sizeHint() << Tabs->minimumSizeHint() << Tabs->heightForWidth(Tabs->width())
+                << "card" << Preview->parentWidget()->minimumSizeHint() << "page" << Tabs->parentWidget()->minimumSizeHint();
+        for (int I = 0; I < 9; ++I) {
+            const auto Rect = List->visualRect(List->model()->index(I, List->modelColumn()));
+            QVERIFY(Rect.isValid()); Tops.insert(Rect.y());
+            // 세로 스크롤바가 사라지면 실제 뷰포트가 layoutWidth()보다 넓을 수 있다.
+            for (const auto& Other : Cells) QVERIFY(!Other.intersects(Rect));
+            Cells.append(Rect);
+            QVERIFY(Page->rect().contains(List->viewport()->mapTo(Page, Rect.bottomRight())));
+            QVERIFY2(List->viewport()->rect().contains(Rect), qPrintable(QString("tile %1 (%2,%3) %4x%5 viewport %6x%7").arg(I).arg(Rect.x()).arg(Rect.y()).arg(Rect.width()).arg(Rect.height()).arg(List->viewport()->width()).arg(List->viewport()->height())));
+        }
+        QVERIFY(Tops.size() <= 2); QCOMPARE(Cells.size(), 9);
+        // 탭과 미리보기를 함께 담을 높이가 없을 때도 창 자체는 작업 영역에 남는다.
+        QVERIFY(Dialog.screen()->availableGeometry().contains(Dialog.frameGeometry()));
+        bool Found = false;
+        for (auto* Label : Tabs->widget(1)->findChildren<QLabel*>()) if (Label->text().contains("숨긴 탭의 생성 요청")) Found = true;
+        QVERIFY(Found); Dialog.reject();
+    }
+
+    void permissionHistoryUi()
+    {
+        using namespace hc;
+        const auto Original = permissions::History();
+        const auto Restore = qScopeGuard([&] { permissions::SaveHistory(Original); });
+        const QString Utc = "2026-12-15T22:34:56.120Z", Path = "C:/Workspace/HyperCommander/대상 폴더/긴 경로/하위 폴더/예제 파일.txt";
+        QJsonArray Records;
+        const auto Add = [&](QJsonObject Record) {
+            Record["utc"] = Utc; Record["target"] = Path;
+            if (!Record.contains("operation")) Record["operation"] = "복사";
+            Records.append(Record);
+        };
+        for (const int Code : {0, 1223, 5}) Add({{"started", Code != 1223}, {"operation", "create"}, {"code", Code}});
+        Add({{"jobId","test"},{"error","win32:32"},{"code",1}});
+        for (const auto& Outcome : QStringList{"Pending","Completed","Failed","AlreadyGone","TargetChanged","Unknown"})
+            Add({{"requestId","lock"},{"operation","핸들 닫기"},{"outcome",Outcome},{"nativeCode",Outcome == "Failed" ? "5" : "0"}});
+        Add({{"error","legacy:91"}});
+        QVERIFY(permissions::SaveHistory(Records));
+        QMainOpts Dialog(main_); Dialog.show(); QTest::qWait(100);
+        QVERIFY(selectSettingsPage(Dialog, "관리자 권한"));
+        auto* Table = Dialog.findChild<QTableWidget*>("hc.permissions.history");
+        QVERIFY(Table); QCOMPARE(Table->rowCount(), Records.size());
+        QCOMPARE(Table->horizontalHeaderItem(3)->text(), QString("결과"));
+        QCOMPARE(Table->item(0, 1)->text(), QString("파일 생성"));
+        const auto Local = QDateTime::fromString(Utc, Qt::ISODateWithMs).toLocalTime().toString("yyyy-MM-dd HH:mm:ss");
+        const QStringList Expected{"✓ 완료","– 취소","접근 권한","사용 중","대기 중","✓ 완료","접근 권한","대상 없음","대상 변경","결과 미확정","legacy:91"};
+        for (int I = 0; I < Records.size(); ++I) {
+            QCOMPARE(Table->item(I, 0)->text(), Local);
+            QCOMPARE(Table->item(I, 0)->data(Qt::UserRole).toJsonObject(), Records[I].toObject());
+            QCOMPARE(Table->item(I, 2)->toolTip(), Path);
+            QVERIFY(Table->item(I, 3)->text().contains(Expected[I]));
+            for (int C = 0; C < 4; ++C) {
+                QCOMPARE(Table->item(I, C)->textAlignment(), int(Qt::AlignCenter));
+                QVERIFY(!Table->item(I, C)->toolTip().contains(Utc));
+            }
+        }
+        QVERIFY(Table->rowHeight(2) > Table->rowHeight(0));
+        auto* Cell = Table->item(2, 3);
+        QVERIFY(Cell->toolTip().contains("win32:5")); QVERIFY(Cell->toolTip().contains(Path));
+        QVERIFY(Table->item(3, 3)->text().contains(hc::ui::DescribeWin32Error(32).description_.simplified()));
+        QVERIFY(captureSetting(Dialog, "permissions"));
+        QToolTip::showText(Table->viewport()->mapToGlobal(Table->visualItemRect(Cell).bottomLeft()), Cell->toolTip(), Table);
+        QTRY_VERIFY(QToolTip::isVisible());
+        QWidget* Tip = nullptr;
+        for (auto* Window : QApplication::topLevelWidgets()) if (Window->isVisible() && Window->windowType() == Qt::ToolTip) Tip = Window;
+        QVERIFY(Tip); QVERIFY(captureSetting(Dialog, "permissions-tooltip", "default", Tip)); QToolTip::hideText();
+        for (int Delta : {0, 200}) {
+            Dialog.resize(Dialog.width() + Delta, Dialog.height()); QTest::qWait(40);
+            int I = 0;
+            for (const int Percent : {22,12,26,40}) QVERIFY(qAbs(Table->columnWidth(I++) - Table->viewport()->width() * Percent / 100.) < 3);
+        }
+        Dialog.reject();
+    }
+
+    void osIntegrationDraftUi()
+    {
+        using namespace hc::ui;
+        struct Fake final : AliasBackend {
+            AliasState state_ = AliasState::Available;
+            int writes_ = 0;
+            quint32 error_ = 0;
+            AliasStatus Read(const QString& Name, const QString&) override {
+                return {Name == "hc" ? state_ : Name == "he" ? AliasState::Conflict : AliasState::Available};
+            }
+            quint32 Change(const QString&, const QString&, bool Register, QWidget*) override {
+                ++writes_; if (!error_) state_ = Register ? AliasState::Registered : AliasState::Available;
+                return error_;
+            }
+        } Backend;
+        auto& Settings = hc::settings::AppSettings(); const auto Original = Settings.Object();
+        const auto Restore = qScopeGuard([&] { Settings.Replace(Original); Settings.Commit(); });
+        const QString Name = "hc.settings.launchAlias.hc";
+        {
+            QMainOpts Dialog(main_, Qt::FramelessWindowHint, &Backend); Dialog.show(); QTest::qWait(100);
+            auto* Switch = Dialog.findChild<QCheckBox*>(Name); QVERIFY(Switch);
+            QVERIFY(!Dialog.findChild<QCheckBox*>("hc.settings.launchAlias.he")->isEnabled());
+            auto* Pending = Dialog.findChild<fm::ui::Tag*>(Name + ".pending");
+            Switch->click(); QVERIFY(Pending->isVisible()); QCOMPARE(Pending->text(), QString("적용 시 등록"));
+            QVERIFY(Dialog.findChild<QPushButton*>("btnApply")->isEnabled());
+            QVERIFY(captureSetting(Dialog, "alias-pending"));
+            Switch->click(); QVERIFY(!Pending->isVisible());
+            Switch->click(); Dialog.LoadSettings(); QVERIFY(!Switch->isChecked()); QVERIFY(!Pending->isVisible());
+            Switch->click(); Dialog.findChild<QPushButton*>("btnCancel")->click(); QCOMPARE(Backend.writes_, 0);
+        }
+        QMainOpts Dialog(main_, Qt::FramelessWindowHint, &Backend); Dialog.show(); QTest::qWait(100);
+        auto* Switch = Dialog.findChild<QCheckBox*>(Name); Switch->click();
+        Dialog.findChild<QPushButton*>("btnApply")->click(); QCOMPARE(Backend.writes_, 1);
+        QVERIFY(Dialog.isVisible()); QVERIFY(Switch->isChecked());
+        Switch->click(); auto* Pending = Dialog.findChild<fm::ui::Tag*>(Name + ".pending");
+        QCOMPARE(Pending->text(), QString("적용 시 해제"));
+        Backend.error_ = ERROR_ACCESS_DENIED;
+        auto* Pattern = Dialog.findChild<QLineEdit*>("hc.settings.copyPattern"); Pattern->setText("*.s2");
+        QVERIFY(selectSettingsPage(Dialog, "키보드"));
+        Dialog.findChild<QPushButton*>("btnOK")->click(); QCOMPARE(Backend.writes_, 2);
+        QVERIFY(Dialog.isVisible()); QVERIFY(Switch->isChecked()); QVERIFY(!Pending->isVisible());
+        auto* Status = Dialog.findChild<QLabel*>(Name + ".status");
+        QVERIFY(Status->text().contains("변경 실패")); QVERIFY(Status->toolTip().contains("5"));
+        QVERIFY(!Status->wordWrap()); QVERIFY(Status->toolTip().contains(Status->text()));
+        QVERIFY(Switch->isVisible()); QVERIFY(Switch->findChild<QWidget*>("fm.settings.highlight"));
+        QCOMPARE(Settings.CommittedObject()["options"].toObject()["copyPattern"].toString(), QString("*.s2"));
+        QVERIFY(captureSetting(Dialog, "alias-failed"));
+        Switch->click(); Backend.state_ = AliasState::Conflict;
+        QVERIFY(!Dialog.SaveSettings()); QCOMPARE(Backend.writes_, 2); QVERIFY(!Switch->isEnabled());
+        Dialog.reject();
+    }
+
+    void functionBarEnvironmentViewUi()
+    {
+        using namespace hc::ui;
+        auto& Settings = hc::settings::AppSettings(); const auto Original = Settings.Object();
+        const auto Restore = qScopeGuard([&] { Settings.Replace(Original); Settings.Commit(); });
+        QMainOpts Dialog(main_); Dialog.show(); QTest::qWait(100);
+        QVERIFY(selectSettingsPage(Dialog, "키보드"));
+        Dialog.findChild<QWidget*>("hc.settings.keyboard")->findChild<QTabWidget*>()->setCurrentIndex(1);
+        auto* Scope = Dialog.findChild<QComboBox*>("hc.keys.functionScope");
+        auto* Caption = Dialog.findChild<QLineEdit*>("hc.keys.functionCaption0");
+        const auto Kind = FunctionBarKind::SystemEnvironmentView;
+        const auto Stored = [&] { return Settings.CommittedObject()["general"].toObject()["functionBars"].toObject()[FunctionBarKey(Kind)].toObject()["captions"].toArray().at(0).toString(); };
+        Scope->setCurrentIndex(int(Kind)); Caption->setText("변수 도움말");
+        Scope->setCurrentIndex(0); Scope->setCurrentIndex(int(Kind)); QCOMPARE(Caption->text(), QString("변수 도움말"));
+        QVERIFY(captureSetting(Dialog, "environment"));
+        Dialog.findChild<QPushButton*>("btnApply")->click(); QCOMPARE(Stored(), QString("변수 도움말"));
+        Dialog.findChild<QPushButton*>("hc.keys.defaultFunctions")->click(); QVERIFY(Caption->text().isEmpty());
+        QVERIFY(Dialog.SaveSettings()); QVERIFY(Stored().isEmpty()); Dialog.reject();
     }
 
     void thumbnailSettingsUi()
@@ -4663,9 +5445,9 @@ private slots:
           Dialog.findChild<QCheckBox*>("hc.settings.thumbAuto")->setChecked(true); Dialog.findChild<QSpinBox*>("hc.settings.thumbPercent")->setValue(60);
           Dialog.findChild<QPushButton*>("hc.settings.thumbClear")->click(); QVERIFY(Dialog.SaveSettings());
           auto* Page = static_cast<hc::ui::ThumbnailSettingsPage*>(Dialog.findChild<QWidget*>("hc.settings.thumbnails")); QVERIFY(Page); QVERIFY(!Page->ClearRequested());
-          const auto Artifacts = qEnvironmentVariable("HC_UI_ARTIFACT_DIR"); if (!Artifacts.isEmpty()) { Dialog.findChild<QListWidget*>("lstOptCate")->setCurrentRow(3); QTest::qWait(50); QVERIFY(Dialog.grab().save(QDir(Artifacts).filePath("r4-thumbnail-settings.png"))); }
+          const auto Artifacts = qEnvironmentVariable("HC_UI_ARTIFACT_DIR"); if (!Artifacts.isEmpty()) { QVERIFY(selectSettingsPage(Dialog, "썸네일 보기")); QTest::qWait(50); QVERIFY(Dialog.grab().save(QDir(Artifacts).filePath("r4-thumbnail-settings.png"))); }
           {
-              Dialog.findChild<QListWidget*>("lstOptCate")->setCurrentRow(3); Dialog.raise(); Dialog.activateWindow(); QTRY_VERIFY(Dialog.isActiveWindow());
+              QVERIFY(selectSettingsPage(Dialog, "썸네일 보기")); Dialog.raise(); Dialog.activateWindow(); QTRY_VERIFY(Dialog.isActiveWindow());
               auto* SizeButton = Page->findChild<QPushButton*>("hc.settings.thumbSize.choice1"); SizeButton->setFocus(); QTest::keyClick(SizeButton, Qt::Key_Space); QCOMPARE(Page->Save()["size"].toInt(), 96);
               auto* Preview = Page->findChild<fm::filelist::ThumbnailView*>("hc.settings.thumbPreview"); auto* List = Preview->listView();
               Preview->setCursorRow(0); List->setFocus(); QTest::keyClick(List, Qt::Key_Right); QCOMPARE(Preview->cursorRow(), 1);
@@ -4891,11 +5673,12 @@ private slots:
         QVERIFY(Save("r14-theme-general-dark.png"));
         auto* Categories = Dialog.findChild<QListWidget*>("lstOptCate");
         for (int Row = 0; Row < Categories->count(); ++Row) {
-            Categories->setCurrentRow(Row); QTest::qWait(5);
+            if (!Categories->item(Row)->data(Qt::UserRole).isValid()) continue;
+            QVERIFY(selectSettingsPage(Dialog, Categories->item(Row)->text())); QTest::qWait(5);
             QCOMPARE(Categories->palette().color(QPalette::Base), ThemeManager::instance().colors()[Token::Surface]);
         }
-        Categories->setCurrentRow(7); QVERIFY(Save("r14-theme-keyboard-dark.png"));
-        Categories->setCurrentRow(0);
+        QVERIFY(selectSettingsPage(Dialog, "키보드")); QVERIFY(Save("r14-theme-keyboard-dark.png"));
+        QVERIFY(selectSettingsPage(Dialog, "일반 · 모양"));
         Mode->setCurrentIndex(0); QVERIFY(Dialog.SaveSettings());
         QCOMPARE(ThemeManager::instance().effectiveVariant(), Variant::Light);
         Mode->setCurrentIndex(2); QVERIFY(Dialog.SaveSettings());
@@ -4927,10 +5710,11 @@ private slots:
         auto Fixture = FileColorRules::Empty(); Fixture["groups"] = QJsonArray{MakeGroup("one", "실행파일", "#D00000"), MakeGroup("two", "도구", "#008577"), MakeGroup("three", "기타 실행파일", "#0055CC")};
         QMainOpts Dialog(main_); Dialog.show(); QTest::qWait(80); Dialog.LoadSettings();
         auto* Categories = Dialog.findChild<QListWidget*>("lstOptCate"); QVERIFY(Categories);
-        QCOMPARE(Categories->count(), 16);
+        QCOMPARE(Categories->count(), 18 + 7);
         for (int Row = 0; Row < Categories->count(); ++Row) {
             QVERIFY(!Categories->item(Row)->text().contains("기존 파일집합"));
-            Categories->setCurrentRow(Row); QCoreApplication::processEvents();
+            if (!Categories->item(Row)->data(Qt::UserRole).isValid()) continue;
+            QVERIFY(selectSettingsPage(Dialog, Categories->item(Row)->text())); QCoreApplication::processEvents();
             auto* Stack = Dialog.findChild<QStackedWidget*>("stkOpts");
             QCOMPARE(Stack->currentIndex(), Categories->item(Row)->data(Qt::UserRole).toInt());
         }
@@ -4938,7 +5722,7 @@ private slots:
         auto* Chrome = Dialog.findChild<fm::ui::WindowChrome*>("hc.settings.windowChrome"); QVERIFY(Chrome && Chrome->isVisible());
         QVERIFY(Dialog.findChild<QWidget*>("frmTitleBar")->isHidden());
         auto* Page = static_cast<hc::ui::FileColorRulesPage*>(Dialog.findChild<QWidget*>("hc.settings.fileColors"));
-        Page->Load(Fixture); Categories->setCurrentRow(4); QTest::qWait(40);
+        Page->Load(Fixture); QVERIFY(selectSettingsPage(Dialog, "파일 그룹 · 색상")); QTest::qWait(40);
         auto* List = Page->findChild<fm::ui::ReorderListWidget*>("hc.rules.groups"); QVERIFY(List);
         auto* Table = Page->findChild<QTableWidget*>("hc.rules.conditions"); QVERIFY(Table->verticalHeader()->isHidden());
         List->setCurrentRow(0); Page->findChild<QLineEdit*>("hc.rules.name")->setText("실행파일 · 편집 유지");
@@ -4950,8 +5734,10 @@ private slots:
             QMouseEvent Event(Type, Point, List->viewport()->mapToGlobal(Point), Button, Buttons, Qt::NoModifier);
             QApplication::sendEvent(List->viewport(), &Event);
         };
-        const auto Target = List->visualItemRect(List->item(2)).bottomLeft() + QPoint(15, -1);
         Send(QEvent::MouseButtonPress, List->HandleRect(0).center(), Qt::LeftButton, Qt::LeftButton);
+        // 작업 영역이 좁으면 세 번째 항목이 목록 밖에 있으므로 끌기 중 표시 영역으로 가져온다.
+        List->scrollToItem(List->item(2), QAbstractItemView::EnsureVisible);
+        const auto Target = List->visualItemRect(List->item(2)).bottomLeft() + QPoint(15, -1);
         Send(QEvent::MouseMove, Target, Qt::NoButton, Qt::LeftButton);
         QCoreApplication::processEvents(); QVERIFY(Save("r14-settings-dragging.png"));
         Send(QEvent::MouseButtonRelease, Target, Qt::LeftButton, Qt::NoButton);
@@ -6225,8 +7011,7 @@ private slots:
         Options["jobCloseOnSuccess"] = false; QVERIFY(Settings.Put(Section::Options, Options));
         {
             QMainOpts Dialog(main_); Dialog.LoadSettings(); Dialog.show();
-            auto* Nav = Dialog.findChild<QListWidget*>("lstOptCate"); QVERIFY(Nav);
-            for (int I = 0; I < Nav->count(); ++I) if (Nav->item(I)->text() == QStringLiteral("파일 작업")) Nav->setCurrentRow(I);
+            QVERIFY(selectSettingsPage(Dialog, "파일 작업"));
             auto* Tabs = Dialog.findChild<QTabWidget*>("hc.settings.fileOperationsTabs"); QVERIFY(Tabs);
             auto* Page = Dialog.findChild<QWidget*>("hc.settings.fileOperationsDelete"); QVERIFY(Page); Tabs->setCurrentWidget(Page);
             auto* Check = Dialog.findChild<QCheckBox*>("hc.settings.deleteWhileListing"); QVERIFY(Check); QVERIFY(Check->isChecked());
@@ -6307,7 +7092,7 @@ private slots:
         const auto Restore=qScopeGuard([&]{Settings.DiscardEdit();Settings.Replace(Original);Settings.Commit();TyStCommandMgr::GetInstance()->Bridge()->FileJobs()->ApplyDefaults();});
         auto Options=Settings.Read(Section::Options).toObject(); Options.remove("delayedFileWrites"); Options["enableJobRecovery"]=false; QVERIFY(Settings.Put(Section::Options,Options));
         { QMainOpts Dialog(main_); Dialog.LoadSettings(); Dialog.show(); QTest::qWait(100);
-          auto* Nav=Dialog.findChild<QListWidget*>("lstOptCate"); QVERIFY(Nav); for(int I=0;I<Nav->count();++I) if(Nav->item(I)->text()==QStringLiteral("파일 작업")) Nav->setCurrentRow(I);
+          QVERIFY(selectSettingsPage(Dialog, "파일 작업"));
           auto* Tabs = Dialog.findChild<QTabWidget*>("hc.settings.fileOperationsTabs"); QVERIFY(Tabs); Tabs->setCurrentIndex(1);
           auto* Toggle=Dialog.findChild<QCheckBox*>("hc.settings.delayedFileWrites"); QVERIFY(Toggle && Toggle->isVisible() && Toggle->isChecked());
           QVERIFY(SaveR9Dialog(Dialog,"r23-file-writes-default-on")); Toggle->setChecked(false); QVERIFY(Dialog.SaveSettings());
@@ -6385,13 +7170,13 @@ private slots:
         const auto Restore=qScopeGuard([&]{Settings.DiscardEdit();Settings.BeginEdit();Settings.Put(Section::Options,Saved);Settings.Commit(); TyStCommandMgr::GetInstance()->Bridge()->FileJobs()->ApplyDefaults();});
         auto Options=Settings.Read(Section::Options).toObject(); Options.remove("enableJobRecovery"); Options.remove("saveJobProgress"); QVERIFY(Settings.Put(Section::Options,Options));
         { QMainOpts Dialog(main_); Dialog.LoadSettings(); Dialog.show(); QTest::qWait(100);
-          auto* Nav=Dialog.findChild<QListWidget*>("lstOptCate"); QVERIFY(Nav); for(int I=0;I<Nav->count();++I) if(Nav->item(I)->text()==QStringLiteral("실험실")) Nav->setCurrentRow(I);
+          QVERIFY(selectSettingsPage(Dialog, "실험실"));
           auto* Recovery=Dialog.findChild<QCheckBox*>("hc.settings.enableJobRecovery"); auto* Progress=Dialog.findChild<QCheckBox*>("hc.settings.saveJobProgress");
           QVERIFY(Recovery && Progress && Recovery->isVisible()); QVERIFY(!Recovery->isChecked()); QVERIFY(!Progress->isEnabled()); QVERIFY(SaveR9Dialog(Dialog,"r22-laboratory-default-off"));
           Recovery->setChecked(true); QVERIFY(Progress->isEnabled()); Progress->setChecked(true); Dialog.reject(); }
         QVERIFY(!Settings.Read(Section::Options).toObject()["enableJobRecovery"].toBool(false));
         { QMainOpts Dialog(main_); Dialog.LoadSettings(); Dialog.show(); QTest::qWait(100);
-          auto* Nav=Dialog.findChild<QListWidget*>("lstOptCate"); for(int I=0;I<Nav->count();++I) if(Nav->item(I)->text()==QStringLiteral("실험실")) Nav->setCurrentRow(I);
+          QVERIFY(selectSettingsPage(Dialog, "실험실"));
           auto* Recovery=Dialog.findChild<QCheckBox*>("hc.settings.enableJobRecovery"); Recovery->setChecked(true); QVERIFY(Dialog.SaveSettings());
           QVERIFY(Settings.CommittedObject()["options"].toObject()["enableJobRecovery"].toBool()); QVERIFY(SaveR9Dialog(Dialog,"r22-laboratory-recovery-on")); Dialog.accept(); }
         { Repository Reload(QFileInfo(Settings.FileName()).absolutePath()); QVERIFY(Reload.Read(Section::Options).toObject()["enableJobRecovery"].toBool()); }
@@ -6405,13 +7190,12 @@ private slots:
         const auto Restore=qScopeGuard([&]{Settings.DiscardEdit();Settings.Replace(Original);Settings.Commit();TyStCommandMgr::GetInstance()->Bridge()->FileJobs()->ApplyDefaults();});
         auto Options=Settings.Read(Section::Options).toObject(); Options.remove("saveJobProgress"); Options["enableJobRecovery"]=true; QVERIFY(Settings.Put(Section::Options,Options));
         { QMainOpts Dialog(main_); Dialog.show(); Dialog.LoadSettings();
-          auto* Categories=Dialog.findChild<QListWidget*>("lstOptCate"); QVERIFY(Categories); bool Found=false;
-          for(int I=0;I<Categories->count();++I)if(Categories->item(I)->text()==QStringLiteral("실험실")){Categories->setCurrentRow(I);Found=true;} QVERIFY(Found);
+          QVERIFY(selectSettingsPage(Dialog, "실험실"));
           auto* Check=Dialog.findChild<QCheckBox*>("hc.settings.saveJobProgress"); QVERIFY(Check && Check->isVisible() && Check->isEnabled()); QVERIFY(!Check->isChecked());
           QVERIFY(SaveR9Dialog(Dialog,"r20-laboratory-default")); Check->setChecked(true); Dialog.reject(); }
         QVERIFY(!Settings.Read(Section::Options).toObject()["saveJobProgress"].toBool(false));
-        { QMainOpts Dialog(main_); Dialog.show(); Dialog.LoadSettings(); auto* Categories=Dialog.findChild<QListWidget*>("lstOptCate");
-          for(int I=0;I<Categories->count();++I)if(Categories->item(I)->text()==QStringLiteral("실험실"))Categories->setCurrentRow(I);
+        { QMainOpts Dialog(main_); Dialog.show(); Dialog.LoadSettings();
+          QVERIFY(selectSettingsPage(Dialog, "실험실"));
           auto* Check=Dialog.findChild<QCheckBox*>("hc.settings.saveJobProgress"); Check->setChecked(true); QVERIFY(Dialog.SaveSettings());
           QVERIFY(Settings.CommittedObject()["options"].toObject()["saveJobProgress"].toBool()); QVERIFY(SaveR9Dialog(Dialog,"r20-laboratory-enabled"));
           Check->setChecked(false); Dialog.reject(); }
@@ -6574,9 +7358,9 @@ private slots:
           ManagerSize->setCurrentIndex(1);
           const auto Output = qEnvironmentVariable("HC_UI_ARTIFACT_DIR");
           if (!Output.isEmpty()) {
-              QDir().mkpath(Output); auto* Categories = Dialog.findChild<QListWidget*>("lstOptCate");
+              QDir().mkpath(Output);
               for (const auto& Page : {QString("일반 · 모양"), QString("파일 작업")}) {
-                  for (int Index = 0; Index < Categories->count(); ++Index) if (Categories->item(Index)->text() == Page) Categories->setCurrentRow(Index);
+                  QVERIFY(selectSettingsPage(Dialog, Page));
                   QTest::qWait(100); const auto Name = Page == "파일 작업" ? QString("r13-job-defaults") : QString("r13-general-tabs");
                   QVERIFY(Dialog.grab().save(QDir(Output).filePath(Name + ".png")));
                   auto& Theme = fm::style::ThemeManager::instance(); const auto BeforeTheme = Theme.scheme(); Theme.setScheme(fm::style::ThemeManager::Scheme::Dark); QTest::qWait(50);
@@ -8503,7 +9287,7 @@ private slots:
         QCOMPARE(Settings.Object(), BeforeCaption); QCOMPARE(Bar->buttons()[1]->text(), QString("보기"));
         { QMainOpts Dialog(main_); Dialog.show(); QTest::qWait(80); Dialog.LoadSettings();
           Dialog.findChild<QLineEdit*>("hc.keys.functionCaption1")->setText("내 보기");
-          Dialog.findChild<QListWidget*>("lstOptCate")->setCurrentRow(7);
+          QVERIFY(selectSettingsPage(Dialog, "키보드"));
           Dialog.findChild<QWidget*>("hc.settings.keyboard")->findChild<QTabWidget*>()->setCurrentIndex(1);
           QTest::qWait(80);
           const auto Out = qEnvironmentVariable("HC_UI_ARTIFACT_DIR");
@@ -8666,7 +9450,7 @@ private slots:
           Dialog.findChild<QPushButton*>("hc.settings.useListDefault")->click();
           QVERIFY(Dialog.SaveSettings()); QTRY_VERIFY(View->IsTwoLine()); QCOMPARE(View->ListModeOverride(), QString("inherit")); QCOMPARE(Name->rowIndex(), 1);
           const auto Artifacts = qEnvironmentVariable("HC_UI_ARTIFACT_DIR");
-          if (!Artifacts.isEmpty()) { Dialog.findChild<QListWidget*>("lstOptCate")->setCurrentRow(2); QCoreApplication::processEvents(); auto* Page = Dialog.findChild<QWidget*>("hc.settings.listPresentation"); QVERIFY(Page); QVERIFY(Page->grab().save(QDir(Artifacts).filePath("r3-file-panel-settings.png"))); }
+          if (!Artifacts.isEmpty()) { QVERIFY(selectSettingsPage(Dialog, "파일 패널")); QCoreApplication::processEvents(); auto* Page = Dialog.findChild<QWidget*>("hc.settings.listPresentation"); QVERIFY(Page); QVERIFY(Page->grab().save(QDir(Artifacts).filePath("r3-file-panel-settings.png"))); }
           Dialog.reject();
         }
         QCOMPARE(Settings.Read(hc::settings::Section::General).toObject()["filePanel"].toObject()["defaultMode"].toString(), QString("two-line"));
@@ -8985,9 +9769,7 @@ private slots:
         };
         QTRY_VERIFY_WITH_TIMEOUT(!Image("custom").isNull() && Image("custom") != Image("plain"), 10000);
         QMainOpts Dialog(main_); Dialog.show(); QTest::qWait(50); Dialog.LoadSettings();
-        auto* Categories = Dialog.findChild<QListWidget*>("lstOptCate");
-        const auto Pages = Categories->findItems(QStringLiteral("파일 패널"), Qt::MatchExactly); QCOMPARE(Pages.size(), 1);
-        Categories->setCurrentItem(Pages.front());
+        QVERIFY(selectSettingsPage(Dialog, "파일 패널"));
         auto* Tabs = Dialog.findChild<QTabWidget*>("hc.settings.filePanelTabs"); QVERIFY(Tabs);
         QCOMPARE(Tabs->count(), 3); QCOMPARE(Tabs->tabText(0), QStringLiteral("목록 보기")); QCOMPARE(Tabs->tabText(2), QStringLiteral("아이콘"));
         const auto Check = [&](const char* Key) { return Dialog.findChild<QCheckBox*>("hc.settings." + QString::fromLatin1(Key)); };
@@ -9139,9 +9921,7 @@ private slots:
             QMainOpts Reopen(main_); Reopen.show(); QTest::qWait(50); Reopen.LoadSettings();
             QVERIFY(Reopen.findChild<QRadioButton*>("radioButton_6")->isChecked());
             QVERIFY(Reopen.findChild<QRadioButton*>("radioButton_3")->isChecked());
-            auto* Categories = Reopen.findChild<QListWidget*>("lstOptCate");
-            const auto Pages = Categories->findItems(QStringLiteral("탐색"), Qt::MatchExactly); QCOMPARE(Pages.size(), 1);
-            Categories->setCurrentItem(Pages.front());
+            QVERIFY(selectSettingsPage(Reopen, "탐색"));
             QVERIFY(Reopen.findChild<QCheckBox*>("hc.navigation.focusPreviousDirectory")->isVisible());
             QVERIFY(Reopen.grab().save(QCoreApplication::applicationDirPath() + "/navigation-settings.png"));
             Reopen.findChild<QRadioButton*>("radioButton_4")->setChecked(true); Reopen.reject();
@@ -9425,9 +10205,7 @@ private slots:
         });
         {
             QMainOpts Dialog(main_); Dialog.show(); QTest::qWait(80); Dialog.LoadSettings();
-            auto* Categories = Dialog.findChild<QListWidget*>("lstOptCate"); QVERIFY(Categories);
-            const auto Navigation = Categories->findItems(QStringLiteral("탐색"), Qt::MatchExactly); QCOMPARE(Navigation.size(), 1);
-            Categories->setCurrentItem(Navigation.front());
+            QVERIFY(selectSettingsPage(Dialog, "탐색"));
             auto* Tabs = Dialog.findChild<QTabWidget*>("hc.navigation.tabs"); QVERIFY(Tabs); QCOMPARE(Tabs->count(), 3);
             QCOMPARE(Tabs->tabText(1), QStringLiteral("빠른 찾기"));
             QCOMPARE(Tabs->tabText(2), QStringLiteral("새로고침")); Tabs->setCurrentIndex(2);
@@ -9443,8 +10221,7 @@ private slots:
             QMainOpts Dialog(main_); Dialog.show(); QTest::qWait(50); Dialog.LoadSettings();
             QVERIFY(Dialog.findChild<QCheckBox*>("hc.navigation.refresh.fallbackEnabled")->isChecked());
             QCOMPARE(Dialog.findChild<QSpinBox*>("hc.navigation.refresh.fallbackSeconds")->value(), 37);
-            auto* Categories = Dialog.findChild<QListWidget*>("lstOptCate");
-            Categories->setCurrentItem(Categories->findItems(QStringLiteral("탐색"), Qt::MatchExactly).front());
+            QVERIFY(selectSettingsPage(Dialog, "탐색"));
             Dialog.findChild<QTabWidget*>("hc.navigation.tabs")->setCurrentIndex(2); QTest::qWait(80);
             QVERIFY(Dialog.grab().save(QCoreApplication::applicationDirPath() + "/navigation-refresh-settings.png"));
             Dialog.reject();
@@ -9838,7 +10615,7 @@ private slots:
             QVERIFY(Dialog.SaveSettings());
             const auto Scheme = Colors->Current();
             QCOMPARE(Scheme.IsDarkMode, Dark);
-            QCOMPARE(Scheme.Dialog_Font.pointSize(), 17);
+            QCOMPARE(Scheme.Dialog_Font.pointSizeF(), 17 * 0.75);
             QCOMPARE(Scheme.FileList_BGColor, Expected[Token::Surface]);
             QCOMPARE(ThemeManager::instance().design(), hc::theme::ProductDesign);
             QCOMPARE(ThemeManager::instance().effectiveVariant(), Dark ? Variant::Dark : Variant::Light);
@@ -11899,8 +12676,7 @@ private slots:
         QVERIFY(QFile::remove(Directory.filePath("added.txt"))); QTRY_VERIFY_WITH_TIMEOUT(!Model->IsLoading() && Model->rowCount() == 4, 10000);
         Model->SetWatchEnabled(false);
         { QMainOpts Dialog(main_); Dialog.LoadSettings(); Dialog.show(); QTest::qWait(150);
-            auto* Categories = Dialog.findChild<QListWidget*>("lstOptCate"); QVERIFY(Categories);
-            for (int Row = 0; Row < Categories->count(); ++Row) if (Categories->item(Row)->text() == "파일 작업") Categories->setCurrentRow(Row);
+            QVERIFY(selectSettingsPage(Dialog, "파일 작업"));
             auto* Tabs = Dialog.findChild<QTabWidget*>("hc.settings.fileOperationsTabs"); QVERIFY(Tabs); Tabs->setCurrentIndex(0);
             auto* Page = Dialog.findChild<QScrollArea*>("hc.settings.fileOperationsCommon"); QVERIFY(Page);
             auto* Mode = Page->findChild<QComboBox*>("hc.settings.folderSizeMode"); QVERIFY(Mode); QCOMPARE(Mode->count(), 4);
@@ -12547,8 +13323,7 @@ private slots:
         { QMainOpts Dialog(main_); Dialog.show(); Dialog.LoadSettings();
             auto* Tabs = Dialog.findChild<QTabWidget*>("hc.settings.fileOperationsTabs");
             auto* Page = Dialog.findChild<QWidget*>("hc.settings.fileOperationsRename"); QVERIFY(Tabs && Page);
-            auto* Categories = Dialog.findChild<QListWidget*>("lstOptCate");
-            for (int Row = 0; Row < Categories->count(); ++Row) if (Categories->item(Row)->text() == "파일 작업") Categories->setCurrentRow(Row);
+            QVERIFY(selectSettingsPage(Dialog, "파일 작업"));
             Tabs->setCurrentWidget(Page);
             auto* Separate = Dialog.findChild<QCheckBox*>("hc.settings.renameInDialog");
             auto* Extension = Dialog.findChild<QCheckBox*>("hc.settings.renameSelectExtension");
@@ -12741,7 +13516,7 @@ private slots:
                     QVERIFY(Combo->height() >= Combo->fontMetrics().height() + 4);
                     QVERIFY(Combo->width() >= Combo->fontMetrics().horizontalAdvance(Combo->currentText()) + 32);
                 }
-                Dialog.findChild<QListWidget*>("lstOptCate")->setCurrentRow(0);
+                QVERIFY(selectSettingsPage(Dialog, "일반 · 모양"));
                 QCoreApplication::processEvents();
                 const auto Scheme = Colors->Current();
                 QCOMPARE(Scheme.IsInverseCursor, bool(Mask & 1)); QCOMPARE(Scheme.IsInverseSelect, bool(Mask & 2));
@@ -12850,7 +13625,7 @@ private slots:
             QMainOpts Dialog(main_); Dialog.LoadSettings();
             auto* Categories = Dialog.findChild<QListWidget*>("lstOptCate");
             QVERIFY(Categories->findItems(QStringLiteral("레거시"), Qt::MatchExactly).isEmpty());
-            Categories->setCurrentItem(Categories->findItems(QStringLiteral("키보드"), Qt::MatchExactly).front());
+            QVERIFY(selectSettingsPage(Dialog, "키보드"));
             auto* BuiltInKeys = Dialog.findChild<QCheckBox*>("hc.keys.builtInShortcuts");
             QVERIFY(BuiltInKeys && BuiltInKeys->isChecked());
             BuiltInKeys->setChecked(false);
@@ -13637,7 +14412,7 @@ private slots:
         auto& Theme = fm::style::ThemeManager::instance(); const auto Scheme = Theme.scheme();
         const auto Restore = qScopeGuard([&] { Theme.setScheme(Scheme); Settings.DiscardEdit(); Settings.Replace(Original); Settings.Commit(); Manager->Refresh(); emit Manager->sigColorSchemeChanged(Manager->Current()); });
         const QDir Out(qEnvironmentVariable("HC_UI_ARTIFACT_DIR")); const bool Capture = !qEnvironmentVariableIsEmpty("HC_UI_ARTIFACT_DIR"); if (Capture) QDir().mkpath(Out.path());
-        QMainOpts Dialog(main_); Dialog.resize(1280, 940); Dialog.show(); QTest::qWait(50); Dialog.findChild<QListWidget*>("lstOptCate")->setCurrentRow(4);
+        QMainOpts Dialog(main_); Dialog.resize(1280, 940); Dialog.show(); QTest::qWait(50); QVERIFY(selectSettingsPage(Dialog, "파일 그룹 · 색상"));
         auto* Page = static_cast<hc::ui::FileColorRulesPage*>(Dialog.findChild<QWidget*>("hc.settings.fileColors")); QVERIFY(Page);
         const auto Field = [](const char* Id, const char* Op, const QJsonValue& Value) { return QJsonObject{{"type", "field"}, {"field", Id}, {"valueType", "unsigned"}, {"op", Op}, {"value", Value}}; };
         const auto Extensions = [](const char* List) { return QJsonObject{{"type", "extension"}, {"op", "in"}, {"value", List}}; };
@@ -14839,7 +15614,7 @@ hc.events.unsubscribe(sub)
             bool Found=false; for(int R=0;R<Table->rowCount();++R) if(Table->item(R,1)->data(Qt::UserRole).toString()==Command) {Found=true; QVERIFY(!Table->item(R,3)->text().isEmpty());}
             QVERIFY2(Found, Command);
         }
-        auto* Categories=Options.findChild<QListWidget*>("lstOptCate"); for(int R=0;R<Categories->count();++R)if(Categories->item(R)->text()=="키보드")Categories->setCurrentRow(R);
+        QVERIFY(selectSettingsPage(Options, "키보드"));
         QVERIFY(SaveR9Dialog(Options,"r17-keyboard")); Options.reject();
         if(!Encrypted) {
             Index=Focus("ordinary.txt"); QVERIFY(Index.isValid()); const auto Location=Model->WorkspaceLocation();
@@ -15520,6 +16295,10 @@ private slots:
             QTRY_COMPARE_WITH_TIMEOUT(Process->state(), QProcess::Running, 15000);
             auto Cleanup=qScopeGuard([&] { if(Process && Process->state()!=QProcess::NotRunning) { Process->kill(); Process->waitForFinished(); } });
             QVERIFY(Process->arguments().contains("--document-appearance"));
+            const auto Arguments = Process->arguments();
+            const auto Appearance = QJsonDocument::fromJson(QByteArray::fromBase64(Arguments.value(Arguments.indexOf("--document-appearance") + 1).toLatin1())).object();
+            QVERIFY(Appearance.contains("colors") && Appearance.contains("monoFamily") && Appearance.contains("monoPx"));
+            QVERIFY(!Appearance.contains("font"));
             struct Search { DWORD pid; HWND window=nullptr; } State{DWORD(Process->processId())};
             const auto Find=[&] {
                 EnumWindows([](HWND Window,LPARAM Value)->BOOL {
@@ -16079,8 +16858,7 @@ private slots:
         const auto RestoreTheme = qScopeGuard([&] { Theme.setScheme(PreviousScheme); });
         QMainOpts Dialog(main_); Dialog.show();
         Dialog.findChild<QStackedWidget*>("stkOpts")->setCurrentWidget(Dialog.findChild<QWidget*>("pgPluginManage"));
-        auto* Categories = Dialog.findChild<QListWidget*>("lstOptCate");
-        for (int Row = 0; Row < Categories->count(); ++Row) if (Categories->item(Row)->data(Qt::UserRole).toInt() == Dialog.findChild<QStackedWidget*>("stkOpts")->indexOf(Dialog.findChild<QWidget*>("pgPluginManage"))) Categories->setCurrentRow(Row);
+        QVERIFY(selectSettingsPage(Dialog, "플러그인 관리"));
         auto* Catalog = Dialog.findChild<QTreeWidget*>("pluginCatalog"); QVERIFY(Catalog); QTRY_VERIFY(Catalog->isVisible());
         auto* Roles = Dialog.findChild<QListWidget*>("pluginRoles"); Roles->setCurrentRow(2);
         QVERIFY(Dialog.findChild<QTabWidget*>("pluginInspectorTabs")->isVisible());
@@ -16273,8 +17051,7 @@ private slots:
         }
         {
             QMainOpts Options(main_); Options.show(); QCoreApplication::processEvents();
-            auto* Categories = Options.findChild<QListWidget*>("lstOptCate"); QVERIFY(Categories);
-            for (int Row = 0; Row < Categories->count(); ++Row) if (Categories->item(Row)->data(Qt::UserRole).toInt() == Options.findChild<QStackedWidget*>("stkOpts")->indexOf(Options.findChild<QWidget*>("pgPluginManage"))) Categories->setCurrentRow(Row); QCoreApplication::processEvents();
+            QVERIFY(selectSettingsPage(Options, "플러그인 관리")); QCoreApplication::processEvents();
             auto* Table = Options.findChild<QTableWidget*>("wcxHostTable"); QVERIFY(Table); QCOMPARE(Table->rowCount(), 1);
             QVERIFY(Options.findChild<QTreeWidget*>("pluginCatalog")->isVisible()); QVERIFY(Options.grab().save(QCoreApplication::applicationDirPath() + "/wcx-product-options.png"));
         }
@@ -17930,8 +18707,7 @@ private slots:
         }
         QMainOpts Options(main_); Options.show(); Options.LoadSettings();
         auto* Page=Options.findChild<QWidget*>("hc.settings.permissions"); QVERIFY(Page);
-        auto* Navigation=Options.findChild<QListWidget*>("lstOptCate"); QVERIFY(Navigation);
-        const auto Items=Navigation->findItems(QStringLiteral("관리자 권한"),Qt::MatchExactly); QCOMPARE(Items.size(),1); Navigation->setCurrentItem(Items.first());
+        QVERIFY(selectSettingsPage(Options, "관리자 권한"));
         Save(&Options,"r10-S08-settings");
         auto* Allow=Page->findChild<QCheckBox*>("hc.permissions.allow"); QVERIFY(Allow);
         const bool Before=Allow->isChecked(); Allow->setChecked(!Before); QVERIFY(Options.SaveSettings());
@@ -18329,7 +19105,7 @@ private slots:
         auto& Theme = fm::style::ThemeManager::instance();
         const bool NativeDialogs = QApplication::testAttribute(Qt::AA_DontUseNativeDialogs); QApplication::setAttribute(Qt::AA_DontUseNativeDialogs, true);
         const auto Restore = qScopeGuard([&] { Settings.DiscardEdit(); Settings.Replace(Original); Settings.Commit(); Manager->Refresh(); emit Manager->sigColorSchemeChanged(Manager->Current()); QApplication::setAttribute(Qt::AA_DontUseNativeDialogs, NativeDialogs); });
-        QMainOpts Dialog(main_); Dialog.show(); QTest::qWait(50); Dialog.findChild<QListWidget*>("lstOptCate")->setCurrentRow(4);
+        QMainOpts Dialog(main_); Dialog.show(); QTest::qWait(50); QVERIFY(selectSettingsPage(Dialog, "파일 그룹 · 색상"));
         auto* Page = static_cast<hc::ui::FileColorRulesPage*>(Dialog.findChild<QWidget*>("hc.settings.fileColors"));
         Page->Load(FileColorExamples::AddTo(FileColorRules::Empty())); Page->findChild<QRadioButton*>("hc.rules.merge")->click();
         auto* Groups = Page->findChild<QListWidget*>("hc.rules.groups"); Groups->setCurrentRow(5); const auto Expected = Page->Document();
@@ -18374,8 +19150,8 @@ private slots:
                 const auto Full = Dialog.size(); Dialog.resize(Full.width() + 300, Full.height()); QCoreApplication::processEvents();
                 QCOMPARE(Sidebar->width(), NavigationWidth); QCOMPARE(Search->width(), Groups->window()->findChild<QListWidget*>("lstOptCate")->width());
                 QCOMPARE(GroupCard->width(), GroupWidth); QCOMPARE(Stack->mapTo(&Dialog, QPoint()).x(), ContentX); Capture(Prefix + "-wide");
-                Dialog.findChild<QListWidget*>("lstOptCate")->setCurrentRow(0); QCoreApplication::processEvents(); QCOMPARE(Stack->mapTo(&Dialog, QPoint()).x(), ContentX); Capture(Prefix + "-general-wide");
-                Dialog.findChild<QListWidget*>("lstOptCate")->setCurrentRow(4);
+                QVERIFY(selectSettingsPage(Dialog, "일반 · 모양")); QCoreApplication::processEvents(); QCOMPARE(Stack->mapTo(&Dialog, QPoint()).x(), ContentX); Capture(Prefix + "-general-wide");
+                QVERIFY(selectSettingsPage(Dialog, "파일 그룹 · 색상"));
                 Dialog.resize(900, 650); QCoreApplication::processEvents(); const auto Small = Dialog.size();
                 for (int I = 0; I < 6; ++I) { Dialog.move(Dialog.pos() + QPoint(I % 2 ? -8 : 8, 0)); QCoreApplication::processEvents(); QCOMPARE(Dialog.size(), Small); }
                 Dialog.resize(Full); QCoreApplication::processEvents(); QCOMPARE(Dialog.size(), Full);
@@ -18392,7 +19168,7 @@ private slots:
         const auto Restore = qScopeGuard([&] { Settings.DiscardEdit(); Settings.Replace(Original); Settings.Commit(); Manager->Refresh(); emit Manager->sigColorSchemeChanged(Manager->Current()); main_->RestoreWorkspace(Workspace); });
         QTemporaryDir Directory; for (const auto* Name : {"BandedPanelView.cpp", "placeholder-notes.txt", "Qt Creator 18.lnk"}) { QFile File(Directory.filePath(Name)); QVERIFY(File.open(QIODevice::WriteOnly)); if (qstrcmp(Name, "placeholder-notes.txt")) File.write("data"); QVERIFY(File.setFileTime(QDateTime::currentDateTimeUtc().addSecs(qstrcmp(Name, "BandedPanelView.cpp") ? -172800 : -3600), QFileDevice::FileModificationTime)); }
         panels_.front()->ChangeCurrentPath(QDir::toNativeSeparators(Directory.path()), {}); QTRY_VERIFY(!model(panels_.front())->IsLoading() && names(model(panels_.front())).contains("BandedPanelView.cpp"));
-        QMainOpts Dialog(main_); Dialog.show(); QTest::qWait(50); Dialog.findChild<QListWidget*>("lstOptCate")->setCurrentRow(4);
+        QMainOpts Dialog(main_); Dialog.show(); QTest::qWait(50); QVERIFY(selectSettingsPage(Dialog, "파일 그룹 · 색상"));
         auto* Page = static_cast<hc::ui::FileColorRulesPage*>(Dialog.findChild<QWidget*>("hc.settings.fileColors")); auto Doc = FileColorRules::Empty();
         QJsonObject OriginalGroup{{"id", "user-group"}, {"name", "문서"}, {"join", "any"}, {"future", 42}, {"conditions", QJsonArray{QJsonObject{{"type", "extension"}, {"value", "foo"}}}}};
         Doc["groups"] = QJsonArray{OriginalGroup}; QVERIFY(!Page->findChild<QPushButton*>("hc.rules.addExamples")); Page->Load(FileColorExamples::AddTo(Doc));
@@ -18428,7 +19204,7 @@ private slots:
         using namespace hc::settings;
         auto& Settings = AppSettings(); const auto Original = Settings.Object(); auto* Manager = TyStColorSchemeMgr::GetInstance();
         const auto Restore = qScopeGuard([&] { Settings.DiscardEdit(); Settings.Replace(Original); Settings.Commit(); Manager->Refresh(); emit Manager->sigColorSchemeChanged(Manager->Current()); });
-        QMainOpts Dialog(main_); Dialog.show(); QTest::qWait(50); Dialog.findChild<QListWidget*>("lstOptCate")->setCurrentRow(4);
+        QMainOpts Dialog(main_); Dialog.show(); QTest::qWait(50); QVERIFY(selectSettingsPage(Dialog, "파일 그룹 · 색상"));
         auto* Page = static_cast<hc::ui::FileColorRulesPage*>(Dialog.findChild<QWidget*>("hc.settings.fileColors"));
         auto Doc = FileColorRules::Empty(); QJsonObject G{{"id", "appearance"}, {"name", "색상 보존"}, {"join", "any"}, {"conditions", QJsonArray{QJsonObject{{"type", "extension"}, {"value", "txt"}}}},
             {"light", QJsonObject{{"foreground", "#80123456"}, {"future", "light"}}}, {"dark", QJsonObject{{"foreground", "#abcdef"}, {"background", "#223344"}, {"future", "dark"}}}, {"font", QJsonObject{{"bold", false}, {"future", "font"}}}};
@@ -18473,8 +19249,7 @@ private slots:
         auto* Model = static_cast<CFSModel*>(model(Panel)); QTRY_VERIFY(!Model->IsLoading() && Model->rowCount() == 6);
         const auto RowOf = [&](const QString& Name) { for (int I = 0; I < Model->rowCount(); ++I) if (Model->GetName(Model->index(I, 0)) == Name) return I; return -1; };
         QMainOpts Dialog(main_); Dialog.show(); QTest::qWait(50);
-        auto* Categories = Dialog.findChild<QListWidget*>("lstOptCate"); QVERIFY(Categories);
-        for (int I = 0; I < Categories->count(); ++I) if (Categories->item(I)->text() == "파일 그룹 · 색상") Categories->setCurrentRow(I);
+        QVERIFY(selectSettingsPage(Dialog, "파일 그룹 · 색상"));
         auto* Page = static_cast<hc::ui::FileColorRulesPage*>(Dialog.findChild<QWidget*>("hc.settings.fileColors")); QVERIFY(Page);
         auto Doc = FileColorRules::Empty();
         Doc["groups"] = QJsonArray{QJsonObject{{"id", "unicode"}, {"name", "자소 분리 이름"}, {"enabled", true}, {"join", "all"},
@@ -18548,8 +19323,7 @@ private slots:
         const auto Artifacts = qEnvironmentVariable("HC_UI_ARTIFACT_DIR");
         if (!Artifacts.isEmpty()) {
             QDir().mkpath(Artifacts);
-            auto* Categories = Dialog.findChild<QListWidget*>("lstOptCate");
-            for (int I = 0; Categories && I < Categories->count(); ++I) if (Categories->item(I)->text() == "파일 그룹 · 색상") Categories->setCurrentRow(I);
+            QVERIFY(selectSettingsPage(Dialog, "파일 그룹 · 색상"));
             for (auto* Parent = Dim->parentWidget(); Parent; Parent = Parent->parentWidget())
                 if (auto* Scroll = qobject_cast<QScrollArea*>(Parent)) { Scroll->ensureWidgetVisible(Dim); break; }
             QTest::qWait(100);
@@ -18625,8 +19399,7 @@ private slots:
         Value->setText("(a+)+$"); Value->setText("\\Anotes\\.dat\\z");
         QTRY_VERIFY(!Page->IsValidationPending()); QVERIFY(Page->Validate());
         if (const auto Out = qEnvironmentVariable("HC_UI_ARTIFACT_DIR"); !Out.isEmpty()) {
-            const auto Category = Dialog.findChild<QListWidget*>("lstOptCate");
-            for (int I = 0; I < Category->count(); ++I) if (Category->item(I)->text().contains("색상")) Category->setCurrentRow(I);
+            QVERIFY(selectSettingsPage(Dialog, "파일 그룹 · 색상"));
             QTest::qWait(80); QVERIFY(Dialog.grab().save(QDir(Out).filePath("file-rule-pattern-modes.png")));
         }
         Dialog.reject(); QCOMPARE(Settings.Read(Section::Options).toObject()["fileColorRules"].toObject(), Saved);
@@ -18698,7 +19471,8 @@ private slots:
         for (const bool Dark : {false, true}) {
             emit Colors->sigColorSchemeChanged(Colors->ForMode(Dark)); QTest::qWait(80);
             for (int Row = 0; Row < Categories->count(); ++Row) {
-                Categories->setCurrentRow(Row); QCoreApplication::processEvents(); QTest::qWait(40);
+                if (!Categories->item(Row)->data(Qt::UserRole).isValid()) continue;
+                QVERIFY(selectSettingsPage(Dialog, Categories->item(Row)->text())); QCoreApplication::processEvents(); QTest::qWait(40);
                 QVERIFY(Dialog.grab().save(QDir(Out).filePath(QString("settings-%1-%2.png").arg(Row, 2, 10, QChar('0')).arg(Dark ? "dark" : "light"))));
                 if (Dark) continue;
                 auto* Page = Stack->currentWidget(); int Content = Page ? Page->sizeHint().height() : 0, Viewport = Page ? Page->height() : 0;
@@ -18791,7 +19565,7 @@ private slots:
         QTemporaryDir Directory; QVERIFY(Directory.isValid());
         for (const auto* Name : {"CMakeLists.txt", "example.cmake", "plain.txt", "launcher.lnk"}) { QFile F(Directory.filePath(Name)); QVERIFY(F.open(QIODevice::WriteOnly)); F.write("data"); QVERIFY(F.setFileTime(QDateTime::currentDateTimeUtc().addSecs(qstrcmp(Name, "plain.txt") == 0 ? -56 : -3600), QFileDevice::FileModificationTime)); }
         panels_.front()->ChangeCurrentPath(QDir::toNativeSeparators(Directory.path()), {}); QTRY_VERIFY(!model(panels_.front())->IsLoading() && names(model(panels_.front())).contains("example.cmake"));
-        QMainOpts Dialog(main_); Dialog.show(); QTest::qWait(50); Dialog.findChild<QListWidget*>("lstOptCate")->setCurrentRow(4);
+        QMainOpts Dialog(main_); Dialog.show(); QTest::qWait(50); QVERIFY(selectSettingsPage(Dialog, "파일 그룹 · 색상"));
         auto* Page = static_cast<hc::ui::FileColorRulesPage*>(Dialog.findChild<QWidget*>("hc.settings.fileColors")); auto* Table = Page->findChild<QTableWidget*>("hc.rules.conditions"); QCOMPARE(Table->columnCount(), 4);
         auto Old = FileColorRules::Empty(); const QJsonObject LegacyPattern{{"type", "pattern"}, {"value", "literal;*.txt"}, {"futureCondition", "preserve"}};
         Old["groups"] = QJsonArray{QJsonObject{{"id", "conditions-ui"}, {"name", "조건 UI"}, {"enabled", true}, {"join", "any"}, {"conditions", QJsonArray{LegacyPattern}}, {"light", QJsonObject{{"foreground", "#9a3800"}}}, {"dark", QJsonObject{{"foreground", "#ffbd72"}}}}};
@@ -18875,17 +19649,18 @@ private slots:
         QVERIFY(Dialog.SaveSettings());
         QVERIFY(Dialog.SaveSettings());
         const auto After = Colors->Current();
-        QCOMPARE(After.FileList_Font.pointSize(), 15);
+        QCOMPARE(After.FileList_Font.pointSizeF(), 15 * 0.75);
         QCOMPARE(After.FileList_FGColor, Before.FileList_FGColor);
         QCOMPARE(After.Dialog_Font, Before.Dialog_Font);
         QCOMPARE(After.Menu_Font, Before.Menu_Font);
         Repository Restart(QFileInfo(Settings.FileName()).absolutePath());
         const auto Saved = Restart.Read(Section::Appearance).toObject();
         QCOMPARE(Saved["schemes"].toObject(), Legacy);
-        QCOMPARE(Saved["fonts"].toObject()["list"].toObject()["pointSize"].toInt(), 15);
+        QCOMPARE(Saved["fonts"].toObject()["list"].toObject()["pointSize"].toInt(), 11);
+        QCOMPARE(Saved["fonts"].toObject()["list"].toObject()["pixelSize"].toInt(), 15);
         Dialog.findChild<QSpinBox*>("hc.settings.listFontSize")->setValue(17);
         Dialog.reject();
-        QCOMPARE(Colors->Current().FileList_Font.pointSize(), 15);
+        QCOMPARE(Colors->Current().FileList_Font.pointSizeF(), 15 * 0.75);
     }
 
     void todoBugFocusFrameFontDpi()
@@ -19007,7 +19782,7 @@ private slots:
         auto* View = qobject_cast<CGridView*>(Panel->GetFocusView(Panel->CurrentTabIndex())); QVERIFY(View);
         Theme.setScheme(fm::style::ThemeManager::Scheme::Light); emit Manager->sigColorSchemeChanged(Manager->ForMode(false));
         QMainOpts Dialog(main_); Dialog.SetListView(View); Dialog.resize(1100, 800); Dialog.show(); QTest::qWait(50);
-        Dialog.findChild<QListWidget*>("lstOptCate")->setCurrentRow(4); QTest::qWait(50);
+        QVERIFY(selectSettingsPage(Dialog, "파일 그룹 · 색상")); QTest::qWait(50);
         auto* Page = static_cast<hc::ui::FileColorRulesPage*>(Dialog.findChild<QWidget*>("hc.settings.fileColors")); QVERIFY(Page);
         const auto Field = [](const char* Id, const char* Op, const QJsonValue& Value) { return QJsonObject{{"type", "field"}, {"field", Id}, {"valueType", "unsigned"}, {"op", Op}, {"value", Value}}; };
         auto Doc = FileColorRules::Empty(); Doc["version"] = 4;
@@ -19131,7 +19906,7 @@ private slots:
 
         // The settings search reaches menu actions and the popover.
         auto* Search = Dialog.findChild<QLineEdit*>("hc.settings.search"); auto* Categories = Dialog.findChild<QListWidget*>("lstOptCate");
-        for (const auto* Text : {"내보내기", "확인 중 항목 색", "필드 표본 값"}) { Search->setText(QString::fromUtf8(Text)); QVERIFY2(!Categories->item(4)->isHidden(), Text); }
+        for (const auto* Text : {"내보내기", "확인 중 항목 색", "필드 표본 값"}) { Search->setText(QString::fromUtf8(Text)); QVERIFY2(!settingsItem(Categories, "파일 그룹 · 색상")->isHidden(), Text); }
         Search->clear();
 
         // A short screen (1080p at 150 %: a 1100 x 648 dialog leaves about 842 x 480 for the page). The dialog itself
@@ -19178,7 +19953,7 @@ private slots:
             for (int I = 0; I < Stack->count(); ++I) { auto* Widget = Stack->widget(I); qInfo() << "Settings page minimum" << I << Widget->objectName() << Widget->minimumSizeHint() << Widget->minimumSize() << Widget->heightForWidth(Widget->width()); }
         }
         QVERIFY2(InitialSize.height() <= 850, qPrintable(QString::number(InitialSize.height())));
-        Dialog.findChild<QListWidget*>("lstOptCate")->setCurrentRow(4);
+        QVERIFY(selectSettingsPage(Dialog, "파일 그룹 · 색상"));
         QCoreApplication::processEvents();
         for (int Offset : {20, -20, 20, -20}) {
             Dialog.move(Dialog.pos() + QPoint(Offset, Offset)); QTest::qWait(30);
@@ -19212,7 +19987,7 @@ private slots:
             Dialog.hide(); QCoreApplication::processEvents(); Save(main_, Dark ? "p4-panels-dark" : "p4-panels-light"); Dialog.show();
             auto* Categories = Dialog.findChild<QListWidget*>("lstOptCate");
             QCOMPARE(Categories->palette().color(QPalette::Base), fm::style::ThemeManager::instance().colors().toPalette().color(QPalette::Base));
-            for (int Row = 0; Row < 8; ++Row) { Categories->setCurrentRow(Row); QCoreApplication::processEvents(); Save(&Dialog, QString("p4-page-%1-%2").arg(Row).arg(Dark ? "dark" : "light")); }
+            for (int Row = 0; Row < Categories->count(); ++Row) { if (!Categories->item(Row)->data(Qt::UserRole).isValid()) continue; QVERIFY(selectSettingsPage(Dialog, Categories->item(Row)->text())); QCoreApplication::processEvents(); Save(&Dialog, QString("p4-page-%1-%2").arg(Row).arg(Dark ? "dark" : "light")); }
         }
         Repository Reload(QFileInfo(Settings.FileName()).absolutePath()); QCOMPARE(Reload.Read(Section::Options).toObject()["fileColorRules"].toObject(), Doc);
         auto Changed = Doc; auto Groups = Changed["groups"].toArray(); auto Group = Groups[0].toObject(); Group["name"] = "취소할 이름"; Groups[0] = Group; Changed["groups"] = Groups;
@@ -19408,7 +20183,7 @@ private slots:
         FileOperationDialog Existing(Request, main_); Existing.show(); QTest::qWait(80); QVERIFY(Existing.VerifyCopy() && Existing.CopyAcl() && Existing.CopyStreams()); QCOMPARE(Existing.SpeedLimit(), quint64(1024 * 1024));
         auto* Filter = Existing.findChild<QLineEdit*>("hc.operation.filter"); Filter->setText("*.txt;"); QVERIFY(!Existing.AcceptButton()->isEnabled()); QVERIFY(!Existing.findChild<QPushButton*>("hc.operation.background")->isEnabled()); Filter->setText("*.txt"); QTRY_VERIFY(Existing.AcceptButton()->isEnabled()); Save(&Existing, "r8-copy-options");
         { QMainOpts Dialog(main_); Dialog.show(); Dialog.LoadSettings(); auto* Category = Dialog.findChild<QListWidget*>("lstOptCate"); QVERIFY(Category);
-          for (int I = 0; I < Category->count(); ++I) if (Category->item(I)->text() == "파일 작업") Category->setCurrentRow(I);
+          QVERIFY(selectSettingsPage(Dialog, "파일 작업"));
           auto* Tabs = Dialog.findChild<QTabWidget*>("hc.settings.fileOperationsTabs"); QVERIFY(Tabs);
           QCOMPARE(Tabs->count(), 4); QCOMPARE(Tabs->currentIndex(), 0);
           QCOMPARE(Tabs->tabText(0), QString("공통")); QCOMPARE(Tabs->tabText(1), QString("복사·이동")); QCOMPARE(Tabs->tabText(2), QString("이름 변경")); QCOMPARE(Tabs->tabText(3), QString("삭제"));
@@ -19420,7 +20195,7 @@ private slots:
           Save(&Dialog, "r8-copy-settings");
           Dialog.raise(); Dialog.activateWindow(); QVERIFY(QTest::qWaitForWindowActive(&Dialog));
           Dialog.findChild<QLineEdit*>("hc.settings.copyPattern")->setText("../*"); Tabs->setCurrentIndex(3);
-          QVERIFY(Dialog.findChild<QCheckBox*>("hc.settings.recycleDefault")->isVisible()); Category->setCurrentRow(0);
+          QVERIFY(Dialog.findChild<QCheckBox*>("hc.settings.recycleDefault")->isVisible()); QVERIFY(selectSettingsPage(Dialog, "일반 · 모양"));
           QVERIFY(!Dialog.SaveSettings()); QCOMPARE(Category->currentItem()->text(), QString("파일 작업")); QCOMPARE(Tabs->currentIndex(), 1);
           QVERIFY(Dialog.findChild<QLabel*>("hc.settings.copyError")->isVisible());
           QTRY_VERIFY(Dialog.findChild<QLineEdit*>("hc.settings.copyPattern")->hasFocus());

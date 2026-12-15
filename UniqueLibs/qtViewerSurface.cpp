@@ -1,4 +1,7 @@
 ﻿#include "qtViewerSurface.hpp"
+#include <fmstyle/StylePaint.h>
+#include "productFont.hpp"
+#include <fmstyle/ThemeManager.h>
 #include "UniqueLibs/productDefaults.hpp"
 #include "UniqueLibs/errorPresentation.hpp"
 #include <QAction>
@@ -226,9 +229,11 @@ QtViewerSurface::QtViewerSurface(ViewerService& Service, QWidget* Parent)
         if (S.ready_) S.status_->setText(tr("긴 본문 · 문자 %1–%2 / %3 · 전체 선택 후 복사는 원문 전체에 적용됩니다.")
             .arg(S.text_->Offset() + 1).arg(S.text_->End()).arg(S.text_->Size()));
     };
-    auto Font = QFontDatabase::systemFont(QFontDatabase::FixedFont); Font.setPointSizeF(std::max(12.0, font().pointSizeF())); S.text_->setFont(Font);
+    fm::style::bindMonoFont(S.text_);
     S.markdown_ = new MarkdownBrowser(S.pages_); S.markdown_->setObjectName("hc.viewer.markdown"); S.markdown_->setOpenLinks(false); S.markdown_->setOpenExternalLinks(false);
-    auto ProseFont = font(); ProseFont.setPointSizeF(std::max(12.0, ProseFont.pointSizeF())); S.markdown_->setFont(ProseFont);
+    const auto RefreshProse = [Markdown = S.markdown_] { Markdown->setFont(hc::theme::ScaledDialogFont(16.0 / 15)); };
+    RefreshProse();
+    connect(&fm::style::ThemeManager::instance(), &fm::style::ThemeManager::fontsChanged, S.markdown_, RefreshProse);
     connect(S.markdown_, &QTextBrowser::anchorClicked, this, [this](const QUrl& Url) {
         if (Url.isRelative() && Url.path().isEmpty() && !Url.fragment().isEmpty()) state_->markdown_->scrollToAnchor(Url.fragment());
         else if (Url.isValid() && (Url.scheme() == "https" || Url.scheme() == "http") && !Url.host().isEmpty()) emit LinkRequested(Url);

@@ -64,6 +64,7 @@ FolderResult ReadFolders(const QString& Path, std::stop_token Stop)
 PanelPathBar::PanelPathBar(QWidget* Parent) : BreadcrumbBar(Parent)
 {
     SetFullPathMode(true);
+    connect(&fm::style::ThemeManager::instance(), &fm::style::ThemeManager::fontsChanged, this, [this] { layoutCrumbs(); update(); });
     setFocusPolicy(Qt::StrongFocus);
     clickTimer_.setSingleShot(true);
     connect(&clickTimer_, &QTimer::timeout, this, [this] { navigate(pendingPath_); });

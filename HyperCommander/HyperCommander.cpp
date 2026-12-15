@@ -1,6 +1,9 @@
 ﻿#include "stdafx.h"
+#include "UniqueLibs/areaFontBinding.hpp"
+#include <QMenu>
 #include "UniqueLibs/settings/singleInstance.hpp"
 #include "UniqueLibs/productDefaults.hpp"
+#include "UniqueLibs/productFont.hpp"
 #include "UniqueLibs/bundledFonts.hpp"
 #include "UniqueLibs/qtMessageDialog.hpp"
 #include <QStandardPaths>
@@ -31,6 +34,25 @@
 #include <QtnCommonStyle.h>
 
 namespace {
+void ApplyFonts(const TyColorScheme& Scheme)
+{
+    // Qt는 앱 기본 글꼴을 바꿀 때 클래스별 글꼴을 지우므로 이 순서를 유지한다.
+    const bool Changed = QApplication::font() != Scheme.Dialog_Font || hc::theme::screenCode != Scheme.screenCode_
+        || hc::theme::systemGridFont != Scheme.systemGridFont_;
+    hc::theme::screenCode = Scheme.screenCode_;
+    hc::theme::systemGridFont = Scheme.systemGridFont_;
+    QApplication::setFont(Scheme.Dialog_Font);
+    QApplication::setFont(Scheme.Menu_Font, "QMenu");
+    QApplication::setFont(Scheme.Menu_Font, "QMenuBar");
+    // 부모가 있는 팝업도 별도 창이다. 이미 만들어 둔 메뉴에는 클래스 기본값이 남을 수 있다.
+    for (auto* Window : QApplication::topLevelWidgets())
+        if (auto* Menu = qobject_cast<QMenu*>(Window)) Menu->setFont(Scheme.Menu_Font);
+    auto& Theme = fm::style::ThemeManager::instance();
+    const int Px = hc::theme::DisplayFontPx(Scheme.Dialog_Font);
+    if (Theme.uiFontPx() != Px) Theme.setUiFontPx(Px);
+    else if (Changed) emit Theme.fontsChanged();
+}
+
 // QApplication owns the proxy, which owns the installed product style (PaperFluentStyle).
 // Live Light/Dark changes update tokens without replacing either style object.
 class ProductStyle final : public Qtitan::CommonStyle {
@@ -78,9 +100,7 @@ public:
             Manager.setScheme(General["themeMode"] == "system" ? ThemeManager::Scheme::System : Scheme.IsDarkMode ? ThemeManager::Scheme::Dark : ThemeManager::Scheme::Light);
             QPixmapCache::clear();
         }
-        QApplication::setFont(Scheme.Dialog_Font);
-        QApplication::setFont(Scheme.Menu_Font, "QMenu");
-        QApplication::setFont(Scheme.Menu_Font, "QMenuBar");
+        ApplyFonts(Scheme);
         const auto Accent = Manager.colors()[Token::Accent];
         for (const auto Pair : {qMakePair(Qtitan::GridThemeManager::SortAscendingIcon, false),
                                qMakePair(Qtitan::GridThemeManager::SortDescendingIcon, true)}) {
@@ -171,11 +191,6 @@ HyperCommanderApp::HyperCommanderApp( int& argc, char** argv )
     auto* Style = new ProductStyle(QApplication::style());
     QApplication::setStyle(Style);
 
-    auto Font = QApplication::font();
-    Font.setStyleStrategy( QFont::PreferAntialias  );
-    Font.setHintingPreference( QFont::PreferFullHinting );
-    QApplication::setFont( Font );
-    
     QApplication::setWindowIcon( QIcon( ":/HyperCommander/Logo" ) );
     QPixmapCache::setCacheLimit( 65535 );
 
@@ -202,6 +217,7 @@ HyperCommanderApp::HyperCommanderApp( int& argc, char** argv )
             shouldRun_ = false;
             if (Result == hc::settings::SingleInstance::Result::Failed) {
                 startupExitCode_ = 1;
+                ApplyFonts(TyStColorSchemeMgr::GetInstance()->ForMode(false));
                 hc::ui::MessageDialog::warning(nullptr, tr("기존 창 연결 실패"), singleInstance_->Error());
             }
             return;

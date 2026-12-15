@@ -281,13 +281,25 @@ public:
             if (Value.isArray()) Editors["items"] = Value;
             Next[SectionName(Domain)] = hc::document::MigrateEditors(Editors);
         }
+        if (Domain == Section::Appearance && Value.isObject()) {
+            auto Appearance = Value.toObject();
+            migrateFonts(Appearance);
+            Next["appearance"] = Appearance;
+        }
         if (Next[SectionName(Domain)].isObject()) {
             // 일부 필드만 저장하는 기존 호출자도 누락된 제품 기본값을 함께 보존한다.
             // 잘못된 타입은 초안에 남겨 Commit의 검증에서 거부한다.
             QStringList Problems;
             const auto Merged = MergeDefaults(Next[SectionName(Domain)].toObject(),
                 defaultDocument()[SectionName(Domain)].toObject(), SectionName(Domain), Problems);
-            if (Problems.isEmpty()) Next[SectionName(Domain)] = Merged;
+            if (Problems.isEmpty()) {
+                Next[SectionName(Domain)] = Merged;
+                if (Domain == Section::Appearance) {
+                    auto Appearance = Merged;
+                    Appearance["fonts"] = hc::defaults::EffectiveFonts(Merged["fonts"].toObject());
+                    Next["appearance"] = Appearance;
+                }
+            }
         }
         hc::defaults::MigrateCommandSettings( Next );
         return Replace(Next);
@@ -298,6 +310,31 @@ public:
     int SizeStyle(bool Header) const
     { return qMax(0, SizeFormats().indexOf(Read(Section::General).toObject().value(Header ? "sizeInHeader" : "sizeInFooter").toString())); }
 protected:
+    static void migrateFonts(QJsonObject& Appearance)
+    {
+        // 기본값으로 누락 키가 채워지기 전에 구버전의 pt만 있는 레코드를 판별한다.
+        auto Fonts = Appearance.value("fonts").toObject();
+        for (const auto* Role : {"menu", "dialog", "list"}) {
+            auto Font = Fonts.value(Role).toObject();
+            if (!Font.contains("pointSize") && !Font.contains("pixelSize")) continue;
+            hc::defaults::SetFontSize(Font, hc::defaults::ReadFontPx(Font, Role));
+            Fonts[Role] = Font;
+        }
+        auto Menu = Fonts.value("menu").toObject();
+        if (!Menu.isEmpty() && !Menu.contains("mode")) {
+            const auto Dialog = Fonts.value("dialog").toObject();
+            const auto Default = hc::defaults::FontDefaults("dialog");
+            const auto Family = Default["family"].toString();
+            const int Px = Menu["pixelSize"].toInt(Default["pixelSize"].toInt());
+            const int Delta = Px - Dialog["pixelSize"].toInt(Default["pixelSize"].toInt());
+            const bool Follow = Px && Menu["family"].toString(Family) == Dialog["family"].toString(Family)
+                && Delta >= -4 && Delta <= 4;
+            Menu["mode"] = Follow ? "screen" : "custom";
+            Menu["offset"] = Follow ? Delta : 0;
+            Fonts["menu"] = Menu;
+        }
+        if (!Fonts.isEmpty()) Appearance["fonts"] = Fonts;
+    }
     void migrate(QJsonObject& Document) override
     {
         Document["editors"] = hc::document::MigrateEditors(Document["editors"]);
@@ -307,6 +344,7 @@ protected:
         // These preferences moved to the shared display settings. Keep the source for file rule imports.
         for (const auto* Key : {"fonts", "inverseCursor", "inverseSelection"})
             if (!Appearance.contains(Key) && Selected.contains(Key)) Appearance[Key] = Selected[Key];
+        migrateFonts(Appearance);
         Document["appearance"] = Appearance;
 
         auto General = Document["general"].toObject();
@@ -436,14 +474,35 @@ protected:
                 Font["family"] = Defaults["family"];
                 Report(Path + ".family");
             }
-            const auto Size = Font["pointSize"].toDouble();
-            if (Size < 6 || Size > 72 || Size != int(Size)) {
-                Font["pointSize"] = Defaults["pointSize"];
-                Report(Path + ".pointSize");
+            const auto Size = hc::defaults::ReadFontPx(Font, Role);
+            if (!Size || Font["pixelSize"].toInt() != Size || Font["pointSize"].toInt() != hc::defaults::FontPointSize(Size)) {
+                hc::defaults::SetFontSize(Font, Defaults["pixelSize"].toInt());
+                Report(Path + ".pixelSize");
             }
             Fonts[Role] = Font;
         }
-        Appearance["fonts"] = Fonts;
+        const auto Validate = [&](const QString& Section, const QString& Key, const QString& First, const QString& Second) {
+            auto Record = Fonts[Section].toObject();
+            if (Record[Key] == First || Record[Key] == Second) return;
+            Record[Key] = First;
+            Fonts[Section] = Record;
+            Report("appearance.fonts." + Section + "." + Key);
+        };
+        Validate("list", "mode", "custom", "screen");
+        Validate("menu", "mode", "screen", "custom");
+        auto Menu = Fonts["menu"].toObject();
+        if (const int Offset = Menu["offset"].toInt(5); Offset < -4 || Offset > 4) {
+            Menu["offset"] = 0;
+            Fonts["menu"] = Menu;
+            Report("appearance.fonts.menu.offset");
+        }
+        const auto Areas = hc::defaults::FontAreas();
+        for (auto It = Areas.begin(); It != Areas.end(); ++It) {
+            const auto Key = It.key();
+            Validate("areas", Key, It.value().toString(), Key == "documentChrome" ? "viewer" :
+                (Key == "systemGrid" || Key == "otherColumns") ? "list" : "screen");
+        }
+        Appearance["fonts"] = hc::defaults::EffectiveFonts(Fonts);
         Document["appearance"] = Appearance;
     }
 };

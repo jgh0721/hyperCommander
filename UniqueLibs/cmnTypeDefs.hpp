@@ -80,6 +80,9 @@ struct TyColorScheme
 
     // FileList
     QFont               FileList_Font;
+    QFont               headerFont_, captionFont_, systemGridFont_;
+    int                 otherColumnPx_ = 20, captionBase_ = 21;
+    bool                screenCode_ = false;
     QColor              FileList_FGColor;
     QColor              FileList_BGColor;
 

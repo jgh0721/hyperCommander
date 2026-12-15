@@ -1,5 +1,7 @@
 ﻿#include "stdafx.h"
 #include "dlgExternalConfigure_Item.hpp"
+#include "UniqueLibs/areaFontBinding.hpp"
+#include <fmstyle/StylePaint.h>
 #include <QDir>
 
 #include "UniqueLibs/qtDialogFrame.hpp"
@@ -10,6 +12,8 @@ CExternalConfigureItem::CExternalConfigureItem( QWidget* parent, Qt::WindowFlags
     : QDialog( parent, f )
 {
     ui.setupUi( this );
+    for (auto* Field : {ui.edtIconPath, ui.edtFilePath, ui.edtCMDLine, ui.edtDetect})
+        hc::theme::BindCodeFont(Field);
     // Same frame as the other dialogs: the legacy title frame goes, OK · Cancel move to the footer band.
     ui.frmTitleBar->hide(); setWindowTitle( ui.lblTitleBar->text() );
     auto* Footer = hc::ui::ApplyDialogFrame( this, { {}, tr( "편집기 실행 파일과 명령행, 이 편집기로 열 확장자를 지정합니다." ), fm::ui::glyph::Rename } );

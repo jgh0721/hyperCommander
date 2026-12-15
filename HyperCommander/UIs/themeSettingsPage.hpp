@@ -1,4 +1,6 @@
 ﻿#pragma once
+#include "UniqueLibs/areaFontBinding.hpp"
+#include <fmstyle/StylePaint.h>
 #include <QtWidgets>
 #include "UniqueLibs/qtMessageDialog.hpp"
 #include <fmwidgets/Card.h>
@@ -14,6 +16,7 @@
 namespace hc::ui {
 class ThemeSettingsPage final : public QWidget {
 public:
+    void SetListFont(const QFont& Font) { preview_->SetListFont(Font); }
     explicit ThemeSettingsPage(QWidget* Parent = nullptr) : QWidget(Parent) {
         using namespace fm::style; setObjectName("hc.settings.themeColors"); auto* Root = new QVBoxLayout(this);
         auto* Heading = new QHBoxLayout; Root->addLayout(Heading);
@@ -85,7 +88,7 @@ public:
         auto* ColorRow = new QHBoxLayout; ColorRow->setSpacing(8);
         color_ = new fm::ui::ColorPickButton(Editor); color_->setAllowNone(true); color_->setObjectName("hc.theme.color"); color_->setAccessibleName(tr("선택한 색 편집")); color_->setToolTip(tr("지정 안 함은 자동 색을 사용합니다.")); ColorRow->addWidget(color_, 1);
         auto* HexCaption = new QLabel(tr("값 · HEX"), Editor); ColorRow->addWidget(HexCaption);
-        hex_ = new QLineEdit(Editor); hex_->setObjectName("hc.theme.hex"); hex_->setAccessibleName(tr("색상 값")); hex_->setMaximumWidth(120); HexCaption->setBuddy(hex_); ColorRow->addWidget(hex_);
+        hex_ = new QLineEdit(Editor); hc::theme::BindCodeFont(hex_); hex_->setObjectName("hc.theme.hex"); hex_->setAccessibleName(tr("색상 값")); hex_->setMaximumWidth(120); HexCaption->setBuddy(hex_); ColorRow->addWidget(hex_);
         Form->addRow(tr("색 선택"), ColorRow);
         scope_ = new QLabel(Editor); scope_->setObjectName("hc.theme.scope"); scope_->setWordWrap(true);
         auto* ColorActions = new QHBoxLayout; ColorActions->setSpacing(6); ColorActions->addWidget(scope_, 1); Form->addRow(ColorActions);

@@ -75,8 +75,26 @@ namespace hc::plugins
     {
         SetEvent(abort_.Get());
         if (window_ && IsWindow(window_)) DestroyWindow(window_);
+        if (textFont_) DeleteObject(std::exchange(textFont_, nullptr));
+        textWindow_ = false;
         window_ = nullptr; native_ = false; pixels_.clear();
         if (input_) std::exchange(input_, nullptr)->Release();
+    }
+    void DopusViewerBackend::SetTextFont(const QString& Family, int Px)
+    {
+        // 호스트가 만든 순수 텍스트 EDIT에만 적용한다. 플러그인이 만든 HWND는 건드리지 않는다.
+        if (!textWindow_ || !window_) return;
+        const int Height = -MulDiv(Px, GetDpiForWindow(window_), 96);
+        if (textFont_ && Height == textHeight_ && Family == textFamily_) return;
+        const auto Font = CreateFontW(Height, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+            OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, FIXED_PITCH | FF_MODERN,
+            reinterpret_cast<LPCWSTR>(Family.utf16()));
+        if (!Font) return;
+        SendMessageW(window_, WM_SETFONT, reinterpret_cast<WPARAM>(Font), TRUE);
+        if (textFont_) DeleteObject(textFont_);
+        textFont_ = Font;
+        textHeight_ = Height;
+        textFamily_ = Family;
     }
     void DopusViewerBackend::Resize(int Width, int Height)
     {
@@ -160,7 +178,9 @@ namespace hc::plugins
             else TextValue = Bytes.startsWith("\xef\xbb\xbf") ? QString::fromUtf8(Bytes.sliced(3)) : QString::fromLocal8Bit(Bytes);
             window_ = CreateWindowExW(0, L"EDIT", reinterpret_cast<LPCWSTR>(TextValue.utf16()),
                 WS_CHILD | WS_VISIBLE | WS_VSCROLL | WS_HSCROLL | ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL, 0, 0, Width, Height, Parent, nullptr, GetModuleHandleW(nullptr), nullptr);
-            if (!window_) return HostError("dopus-viewer-text-window"); return QJsonObject{};
+            if (!window_) return HostError("dopus-viewer-text-window");
+            textWindow_ = true;
+            return QJsonObject{};
         }
         if (!View) return QJsonObject{{"description", Text(Description.data())}, {"width", int(Info.imageSize_.cx)}, {"height", int(Info.imageSize_.cy)},
             {"bits", Info.bits_}, {"majorType", int(Info.majorType_)}, {"minorType", int(Info.minorType_)}};

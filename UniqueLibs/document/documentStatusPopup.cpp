@@ -77,10 +77,11 @@ namespace hc::document
             return Faded( ColorsOf( Widget )[ T::Fg ], Down ? 0.12 : 0.07 );
         }
 
-        // 시안의 px 크기. QFont 의 픽셀 크기는 정수뿐이라 포인트로 준다(Qt 6 의 논리 DPI 는 96).
-        QFont SizedFont( QFont Font, qreal Px )
+        // 상태 줄을 기준으로 팝오버를 잡고, 제목과 보조 글자는 팝오버의 본문 크기에 비례한다.
+        QFont SizedFont( QFont Font, qreal Px, qreal Base = 12.5 )
         {
-            Font.setPointSizeF( Px * 72.0 / 96.0 );
+            const qreal Points = Font.pointSizeF() > 0 ? Font.pointSizeF() : Font.pixelSize() * 0.75;
+            Font.setPointSizeF( Points * Px / Base );
             return Font;
         }
 
@@ -489,7 +490,7 @@ namespace hc::document
         setAttribute( Qt::WA_TranslucentBackground );
         setFrameShape( QFrame::NoFrame );
         // 시안 .popover 는 12.5 px. 글꼴 계열은 상태표시줄을 따른다.
-        setFont( SizedFont( Anchor ? Anchor->font() : font(), 12.5 ) );
+        setFont( SizedFont( Anchor ? Anchor->font() : font(), 12.5, 13 ) );
 
         auto* Layout = new QVBoxLayout( this );
         Layout->setContentsMargins( ShadowMargins + QMargins( 1 + PaddingX, 1 + PaddingY, 1 + PaddingX, 1 + PaddingY ) );

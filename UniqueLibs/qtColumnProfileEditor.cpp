@@ -1,10 +1,12 @@
 ﻿#include "stdafx.h"
 #include "columnAutoSelection.hpp"
+#include "UniqueLibs/areaFontBinding.hpp"
 #include "../commonLibs/Qt/sha256.hpp"
 #include "UniqueLibs/productDefaults.hpp"
 #include <QDir>
 #include <fmwidgets/DialogHeader.h>
 #include <fmwidgets/Card.h>
+#include <fmstyle/StylePaint.h>
 #include <fmstyle/StyleProps.h>
 #include "qtColumnProfileEditor.hpp"
 #include "qtitanGrouping.hpp"
@@ -219,7 +221,7 @@ QtColumnProfileEditor::QtColumnProfileEditor(QWidget* Parent) : QWidget(Parent)
     auto* InspectorRows = new QVBoxLayout(Inspector); InspectorRows->setContentsMargins(8, 0, 2, 0);
     columnTitle_ = new QLabel(Inspector); columnTitle_->setObjectName("hc.columns.columnTitle");
     columnTitle_->setWordWrap(true);
-    auto TitleFont = font(); TitleFont.setBold(true); columnTitle_->setFont(TitleFont); InspectorRows->addWidget(columnTitle_);
+    QFont TitleFont; TitleFont.setBold(true); columnTitle_->setFont(TitleFont); InspectorRows->addWidget(columnTitle_);
     auto* Content = new QWidget(Inspector); auto* Form = new QFormLayout(Content); contentForm_ = Form;
     Form->setContentsMargins(0, 0, 0, 0); Form->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
     field_ = Choice<FieldPicker>(Content, "hc.columns.field", {});
@@ -227,7 +229,7 @@ QtColumnProfileEditor::QtColumnProfileEditor(QWidget* Parent) : QWidget(Parent)
     alignment_ = Choice(Content, "hc.columns.alignment", {tr("왼쪽"), tr("가운데"), tr("오른쪽")});
     Form->addRow(tr("내용"), field_); Form->addRow(tr("제목"), title_); Form->addRow(tr("글자 정렬"), alignment_);
     templateRow_ = new QWidget(Content); auto* TemplateRow = new QHBoxLayout(templateRow_); TemplateRow->setContentsMargins(0, 0, 0, 0);
-    template_ = new QLineEdit(templateRow_); template_->setObjectName("hc.columns.template"); template_->setPlaceholderText("${file.name} · ${file.size}"); template_->setMaxLength(4096);
+    template_ = new QLineEdit(templateRow_); hc::theme::BindCodeFont(template_); template_->setObjectName("hc.columns.template"); template_->setPlaceholderText("${file.name} · ${file.size}"); template_->setMaxLength(4096);
     auto* Insert = new QPushButton(tr("필드 삽입"), templateRow_); TemplateRow->addWidget(template_, 1); TemplateRow->addWidget(Insert);
     Form->addRow(tr("템플릿"), templateRow_);
     connect(Insert, &QPushButton::clicked, this, [this, Insert] {
@@ -401,10 +403,10 @@ QtColumnProfileEditor::QtColumnProfileEditor(QWidget* Parent) : QWidget(Parent)
     auto* RemoveScript = new QPushButton(tr("삭제"), Lua); ScriptBar->addWidget(RemoveScript); LuaForm->addRow(tr("Lua 정의"), ScriptBar);
     scriptTitle_ = new QLineEdit(Lua); scriptTitle_->setObjectName("hc.columns.scriptTitle");
     scriptEnabled_ = new QCheckBox(tr("계산 사용"), Lua); scriptEnabled_->setObjectName("hc.columns.scriptEnabled");
-    dependencies_ = new QLineEdit(Lua); dependencies_->setObjectName("hc.columns.dependencies"); dependencies_->setPlaceholderText("file.extension, file.isDirectory");
-    scriptOutputs_ = new QPlainTextEdit(Lua); scriptOutputs_->setObjectName("hc.columns.scriptOutputs"); scriptOutputs_->setMaximumHeight(90);
+    dependencies_ = new QLineEdit(Lua); hc::theme::BindCodeFont(dependencies_); dependencies_->setObjectName("hc.columns.dependencies"); dependencies_->setPlaceholderText("file.extension, file.isDirectory");
+    scriptOutputs_ = new QPlainTextEdit(Lua); hc::theme::BindCodeFont(scriptOutputs_); scriptOutputs_->setObjectName("hc.columns.scriptOutputs"); scriptOutputs_->setMaximumHeight(90);
     scriptSource_ = new QPlainTextEdit(Lua); scriptSource_->setObjectName("hc.columns.scriptSource"); scriptSource_->setMinimumHeight(130);
-    scriptSource_->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
+    hc::theme::BindCodeFont(scriptSource_);
     LuaForm->addRow(tr("제목"), scriptTitle_); LuaForm->addRow(scriptEnabled_); LuaForm->addRow(tr("의존 필드 (쉼표 구분)"), dependencies_);
     LuaForm->addRow(tr("출력: 이름 | 자료형 | 제목"), scriptOutputs_);
     auto* Types = new QLabel(tr("자료형: text, integer, unsigned, real, boolean, date, time, timestamp"), Lua); Types->setWordWrap(true); LuaForm->addRow(Types);
@@ -439,7 +441,7 @@ QtColumnProfileEditor::QtColumnProfileEditor(QWidget* Parent) : QWidget(Parent)
     PreviewRows->addWidget(PreviewOptions); PreviewOptions->hide(); connect(Options, &QToolButton::toggled, PreviewOptions, &QWidget::setVisible);
     connect(previewWidth_, &QSpinBox::valueChanged, this, &QtColumnProfileEditor::layoutPreview);
     auto* ManualPanel = new QWidget(PreviewPanel); auto* Manual = new QHBoxLayout(ManualPanel); Manual->setContentsMargins(0, 0, 0, 0); PreviewRows->addWidget(ManualPanel);
-    samplePath_ = new QLineEdit(ManualPanel); samplePath_->setObjectName("hc.columns.samplePath"); samplePath_->setPlaceholderText(tr("미리 볼 파일 또는 폴더의 전체 경로")); Manual->addWidget(samplePath_, 1);
+    samplePath_ = new QLineEdit(ManualPanel); hc::theme::BindCodeFont(samplePath_); samplePath_->setObjectName("hc.columns.samplePath"); samplePath_->setPlaceholderText(tr("미리 볼 파일 또는 폴더의 전체 경로")); Manual->addWidget(samplePath_, 1);
     auto* ReadSample = new QPushButton(tr("표본 읽기"), ManualPanel); ReadSample->setObjectName("hc.columns.readSample"); Manual->addWidget(ReadSample); ManualPanel->hide();
     previewQueries_ = std::make_unique<QueryEngine>(QueryEngine::Loader{}, this); previewQueries_->Changed = [this](const auto&) { updatePreview(); };
     connect(Calculate, &QPushButton::clicked, this, &QtColumnProfileEditor::startPreview);
@@ -939,6 +941,13 @@ namespace {
         return QStringList{QObject::tr("완료"), QObject::tr("빈 값"), QObject::tr("계산 중"), QObject::tr("계산 대기"), QObject::tr("지원 안 함"), QObject::tr("오류")}.value(int(State));
     }
 }
+void QtColumnProfileEditor::SetListFont(const QFont& Font)
+{
+    preview_->setFont(Font);
+    previewGrid_->setFont(Font);
+    previewGrid_->update();
+}
+
 void QtColumnProfileEditor::SetSamples(QVector<PreviewSample> Current, QVector<PreviewSample> Selected)
 {
     stopPreview(); previewQueries_->Reset(); currentSamples_ = std::move(Current); selectedSamples_ = std::move(Selected);
@@ -1333,7 +1342,7 @@ void QtColumnProfileEditor::appendAutoRule(const QJsonObject& Rule)
     const auto Profiles = Library(); for (auto It = Profiles.begin(); It != Profiles.end(); ++It) if (const auto Value = DecodeProfile(It.value().toObject())) Profile->addItem(Value->title_, It.key());
     if (Profile->findData(Rule["profile"].toString()) < 0) Profile->addItem(tr("사용할 수 없는 열 세트"), Rule["profile"].toString()); Profile->setCurrentIndex(Profile->findData(Rule["profile"].toString()));
     auto* PathCell = new QWidget(autoRules_); auto* PathLayout = new QHBoxLayout(PathCell); PathLayout->setContentsMargins(0, 0, 0, 0);
-    auto* Path = new QLineEdit(Rule["path"].toString(), PathCell); Path->setObjectName("hc.columns.autoPath"); Path->setMaxLength(4096); Path->setAccessibleName(tr("폴더 조건"));
+    auto* Path = new QLineEdit(Rule["path"].toString(), PathCell); hc::theme::BindCodeFont(Path); Path->setObjectName("hc.columns.autoPath"); Path->setMaxLength(4096); Path->setAccessibleName(tr("폴더 조건"));
     auto* Browse = new QToolButton(PathCell); Browse->setObjectName("hc.columns.autoPathMenu"); Browse->setText(tr("▾")); Browse->setAccessibleName(tr("셸 폴더 선택")); Browse->setPopupMode(QToolButton::InstantPopup);
     auto* Menu = new QMenu(Browse); Browse->setMenu(Menu);
     for (const auto& Choice : hc::shell::KnownFolderChoices()) {

@@ -1,5 +1,6 @@
 ﻿#include "stdafx.h"
 #include "dialogShell.hpp"
+#include "UniqueLibs/areaFontBinding.hpp"
 #include "UniqueLibs/productDefaults.hpp"
 #include "nativePathCompletion.hpp"
 #include "commonLibs/Qt/elidedLabel.hpp"
@@ -963,7 +964,7 @@ ArchiveExtractDialog::ArchiveExtractDialog(const QStringList& Names, const QStri
     SetSummary(InsideArchive ? tr("압축 파일 안에서 선택한 항목을 꺼냅니다.") : tr("선택한 압축 파일을 대상 폴더에 풉니다."));
     auto* Card = new QWidget(this); auto* Form = new QFormLayout(Card); Form->setContentsMargins(0,0,0,0); Form->setRowWrapPolicy(QFormLayout::WrapLongRows); BodyLayout()->addWidget(Card);
     auto* Sources = new QLabel(Names.mid(0,3).join("\n") + (Names.size()>3 ? tr("\n외 %1개").arg(Names.size()-3) : QString{}), Card); Sources->setTextFormat(Qt::PlainText); Sources->setWordWrap(true); Sources->setToolTip(Names.join("\n")); Sources->setObjectName("hc.archive.extract.sources"); Form->addRow(tr("원본"), Sources);
-    auto* PathRow = new QHBoxLayout; destination_ = new QLineEdit(QDir::toNativeSeparators(Destination), Card); destination_->setObjectName("hc.archive.extract.path"); destination_->setAccessibleName(tr("압축 해제 대상 폴더")); PathRow->addWidget(destination_, 1);
+    auto* PathRow = new QHBoxLayout; destination_ = new QLineEdit(QDir::toNativeSeparators(Destination), Card); hc::theme::BindCodeFont(destination_); destination_->setObjectName("hc.archive.extract.path"); destination_->setAccessibleName(tr("압축 해제 대상 폴더")); PathRow->addWidget(destination_, 1);
     auto* Browse = new fm::ui::Button(tr("찾아보기(&B)"), Card); Browse->setAutoDefault(false); PathRow->addWidget(Browse);
     auto* DestinationLabel = new QLabel(tr("대상 폴더(&D)"), Card); DestinationLabel->setBuddy(destination_); Form->addRow(DestinationLabel, PathRow);
     connect(Browse, &QPushButton::clicked, this, [this] { const auto Path = QFileDialog::getExistingDirectory(this, tr("압축 해제 대상 폴더"), this->Destination()); if (!Path.isEmpty()) destination_->setText(QDir::toNativeSeparators(Path)); });

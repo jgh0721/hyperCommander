@@ -1,5 +1,6 @@
 ﻿#include "stdafx.h"
 #include "cmpEnvironmentView.hpp"
+#include "UniqueLibs/areaFontBinding.hpp"
 #ifdef HC_INSPECTOR_ENABLED
 #include "HyperInspector/gridAdapter.hpp"
 #endif
@@ -100,7 +101,10 @@ CEnvironmentView::CEnvironmentView(QWidget* Parent, EnvironmentSession* Session)
     splitter_ = new QSplitter(this); Layout->addWidget(splitter_, 1);
     treeGrid_ = new Qtitan::TreeGrid(splitter_); itemsGrid_ = new Qtitan::TreeGrid(splitter_); historyGrid_ = new Qtitan::TreeGrid(splitter_);
     treeGrid_->setObjectName("hc.environment.scopes"); itemsGrid_->setObjectName("hc.environment.variables"); historyGrid_->setObjectName("hc.environment.history");
-    for (auto* Grid : {treeGrid_, itemsGrid_, historyGrid_}) Grid->setViewType(Qtitan::TreeGrid::TreeView);
+    for (auto* Grid : {treeGrid_, itemsGrid_, historyGrid_}) {
+        Grid->setViewType(Qtitan::TreeGrid::TreeView);
+        hc::theme::BindSystemGridFont(Grid);
+    }
     treeView_ = treeGrid_->view<Qtitan::GridTreeView>(); itemsView_ = itemsGrid_->view<Qtitan::GridTreeView>(); historyView_ = historyGrid_->view<Qtitan::GridTreeView>();
 #ifdef HC_INSPECTOR_ENABLED
     hc::inspector::GridAdapter::Bind(treeGrid_, treeView_, "GridTreeView");

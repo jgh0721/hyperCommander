@@ -9,6 +9,7 @@
 #include "UniqueLibs/system/systemSupport.hpp"
 /// 공통 라이브러리
 #include "commonLibs/layout/productLayout.hpp"
+#include "commonLibs/Qt/elidedLabel.hpp"
 #include "commonLibs/system/registryValue.hpp"
 /// 외부 라이브러리
 /// 선언 헤더파일들
@@ -20,7 +21,9 @@
 #include <QGroupBox>
 #include <QLabel>
 #include <QLoggingCategory>
-#include <QPushButton>
+#include <QCheckBox>
+#include <fmwidgets/Tag.h>
+#include <fmstyle/StyleProps.h>
 
 DECLARE_CMNLIBSV2_NAMESPACE
 Q_LOGGING_CATEGORY(lcOsIntegrationSettings, "hc.settings.osIntegration")
@@ -33,13 +36,6 @@ constexpr struct LaunchAlias {
     const char* name;
     const char* application;
 } Aliases[] = {{"hc", "HyperCommander"}, {"he", "HyperEditor"}, {"ho", "HyperCompare"}};
-
-enum class AliasState { Available, Registered, Conflict, Error };
-
-struct AliasStatus {
-    AliasState state;
-    quint32 error = ERROR_SUCCESS;
-};
 
 RegistryLocation AliasLocation(const QString& Name)
 {
@@ -106,86 +102,117 @@ quint32 RegisterAlias(const RegistryLocation& Location, const QString& Program)
     return Error;
 }
 
-class OsIntegrationSettings final : public QGroupBox {
-    Q_DECLARE_TR_FUNCTIONS(OsIntegrationSettings)
+class RegistryAliases final : public AliasBackend {
 public:
-    explicit OsIntegrationSettings(QWidget* Parent) : QGroupBox(tr("OS 통합"), Parent)
+    AliasStatus Read(const QString& Name, const QString& Program) override
     {
-        setObjectName("hc.settings.osIntegration");
-        auto* Layout = new QGridLayout(this);
-        Layout->setContentsMargins(14, 12, 14, 14);
-        Layout->setVerticalSpacing(8);
-        Layout->setColumnStretch(0, 1);
-        auto* Help = new QLabel(tr("Win+R을 누르고 별칭을 입력하면 실행됩니다. 등록과 해제는 현재 Windows 계정에 즉시 적용됩니다."), this);
-        Help->setWordWrap(true);
-        Layout->addWidget(Help, 0, 0, 1, 3);
-
-        const QDir Root(QCoreApplication::applicationDirPath());
-        int Row = 1;
-        for (const auto& Alias : Aliases) {
-            const auto Name = QString::fromLatin1(Alias.name);
-            const auto Application = QString::fromLatin1(Alias.application);
-            const auto Location = AliasLocation(Name);
-            const auto Program = Root.filePath(Application + ".exe");
-            const auto Carrier = Root.filePath(QString::fromLatin1(hc::layout::RootCarrier) + '/' + Application + ".exe");
-            auto* Caption = new QLabel(tr("%1 · %2").arg(Name, Application), this);
-            auto* Status = new QLabel(this);
-            auto* Button = new QPushButton(this);
-            Button->setObjectName("hc.settings.launchAlias." + Name);
-            Button->setAutoDefault(false);
-            Caption->setWordWrap(true);
-            Status->setWordWrap(true);
-            Layout->addWidget(Caption, Row, 0);
-            Layout->addWidget(Status, Row, 1);
-            Layout->addWidget(Button, Row++, 2);
-
-            const auto Render = [=](const AliasStatus& Current) {
-                const bool Registered = Current.state == AliasState::Registered;
-                const bool Installed = QFileInfo(Program).isFile();
-                const bool Available = Installed || QFileInfo(Carrier).isFile();
-                switch (Current.state) {
-                case AliasState::Registered: Status->setText(Installed ? tr("등록됨") : tr("등록됨 · 실행 파일 없음")); break;
-                case AliasState::Conflict: Status->setText(tr("다른 앱 또는 설치에서 사용 중")); break;
-                case AliasState::Error: Status->setText(hc::sys::Win32ErrorText(Current.error)); break;
-                case AliasState::Available: Status->setText(Available ? tr("등록 안 됨") : tr("실행 파일 없음")); break;
-                }
-                Button->setProperty("registered", Registered);
-                Button->setText(Registered ? tr("해제") : tr("등록"));
-                Button->setAccessibleName(tr("%1 %2").arg(Caption->text(), Button->text()));
-                Button->setToolTip(QDir::toNativeSeparators(Program));
-                Button->setEnabled(Registered || (Current.state == AliasState::Available && Available));
-            };
-            const auto Initial = ReadAlias(Location, Program);
-            Render(Initial);
-            connect(Button, &QPushButton::clicked, this, [this, Button, Name, Location, Program, Status, Render] {
-                const bool Remove = Button->property("registered").toBool();
-                const auto Current = ReadAlias(Location, Program);
-                auto Error = Current.error;
-                if (Remove && Current.state == AliasState::Registered) {
-                    Error = WinRegistryBackend().DeleteKey(Location);
-                } else if (!Remove && Current.state == AliasState::Available) {
-                    if (!QFileInfo(Program).isFile()) hc::update::PrepareRootFiles(Program, this);
-                    if (!QFileInfo(Program).isFile())
-                        Error = ERROR_FILE_NOT_FOUND;
-                    else
-                        Error = RegisterAlias(Location, Program);
-                }
-                Render(ReadAlias(Location, Program));
-                if (Error) {
-                    qCWarning(lcOsIntegrationSettings) << Name << Error;
-                    Status->setText(tr("변경 실패 (%1)").arg(Error));
-                    Status->setToolTip(hc::sys::Win32ErrorText(Error));
-                } else {
-                    Status->setToolTip({});
-                }
-            });
-        }
+        auto Status = ReadAlias(AliasLocation(Name), Program);
+        Status.installed_ = QFileInfo(Program).isFile();
+        const auto Carrier = QDir(QCoreApplication::applicationDirPath()).filePath(
+            QString::fromLatin1(hc::layout::RootCarrier) + '/' + QFileInfo(Program).fileName());
+        Status.available_ = Status.installed_ || QFileInfo(Carrier).isFile();
+        return Status;
+    }
+    quint32 Change(const QString& Name, const QString& Program, bool Register, QWidget* Parent) override
+    {
+        if (!Register) return WinRegistryBackend().DeleteKey(AliasLocation(Name));
+        if (!QFileInfo(Program).isFile()) hc::update::PrepareRootFiles(Program, Parent);
+        if (!QFileInfo(Program).isFile()) return ERROR_FILE_NOT_FOUND;
+        return RegisterAlias(AliasLocation(Name), Program);
     }
 };
 }
 
-QWidget* CreateOsIntegrationSettings(QWidget* Parent)
+OsIntegrationSettings::OsIntegrationSettings(QWidget* Parent, AliasBackend* Backend)
+    : QGroupBox(tr("OS 통합"), Parent), backend_(Backend)
 {
-    return new OsIntegrationSettings(Parent);
+    static RegistryAliases Registry;
+    if (!backend_) backend_ = &Registry;
+    setObjectName("hc.settings.osIntegration");
+    auto* Layout = new QGridLayout(this);
+    Layout->setContentsMargins(14, 12, 14, 14);
+    Layout->setVerticalSpacing(8);
+    Layout->setColumnStretch(2, 1);
+    auto* Help = new QLabel(tr("Win+R을 누르고 별칭을 입력하면 실행됩니다."), this);
+    Layout->addWidget(Help, 0, 0, 1, 4);
+    for (const auto& Alias : Aliases) {
+        const auto Name = QString::fromLatin1(Alias.name);
+        const auto Application = QString::fromLatin1(Alias.application);
+        const auto Program = QDir(QCoreApplication::applicationDirPath()).filePath(Application + ".exe");
+        auto* Caption = new QLabel(tr("%1 · %2").arg(Name, Application), this);
+        auto* Status = new hc::qt::ElidedLabel(this);
+        auto* Pending = new fm::ui::Tag({}, fm::ui::Tag::Warn, this);
+        auto* Switch = new QCheckBox(this);
+        Switch->setObjectName("hc.settings.launchAlias." + Name);
+        Status->setObjectName(Switch->objectName() + ".status");
+        Pending->setObjectName(Switch->objectName() + ".pending");
+        fm::style::setSwitch(Switch);
+        Caption->setBuddy(Switch);
+        Switch->setAccessibleName(Caption->text());
+        Switch->setToolTip(QDir::toNativeSeparators(Program));
+        const int Row = rows_.size() + 1;
+        Layout->addWidget(Caption, Row, 0);
+        Layout->addWidget(Pending, Row, 1);
+        Layout->addWidget(Status, Row, 2);
+        Layout->addWidget(Switch, Row, 3);
+        rows_.append({Name, Program, Switch, Pending, Status});
+        connect(Switch, &QCheckBox::toggled, this, [=, this](bool On) {
+            Pending->setText(On ? tr("적용 시 등록") : tr("적용 시 해제"));
+            Pending->setVisible(On != rows_[Row - 1].registered_);
+            emit Changed();
+        });
+    }
+    Reload();
+}
+
+void OsIntegrationSettings::render(Row& Item, const AliasStatus& Status, quint32 Error)
+{
+    const QSignalBlocker Block(Item.switch_);
+    Item.registered_ = Status.state_ == AliasState::Registered;
+    Item.switch_->setChecked(Item.registered_);
+    Item.switch_->setEnabled(Item.registered_ || (Status.state_ == AliasState::Available && Status.available_));
+    Item.pending_->hide();
+    Item.status_->setToolTip({});
+    if (Error) {
+        Item.status_->setText(tr("변경 실패 · %1").arg(hc::sys::Win32ErrorText(Error)));
+        Item.status_->setToolTip(Item.status_->text() + "\n" + tr("Windows 오류 코드 %1").arg(Error));
+        return;
+    }
+    switch (Status.state_) {
+    case AliasState::Registered: Item.status_->setText(Status.installed_ ? tr("등록됨") : tr("등록됨 · 실행 파일 없음")); break;
+    case AliasState::Conflict: Item.status_->setText(tr("다른 앱 또는 설치에서 사용 중")); break;
+    case AliasState::Error: Item.status_->setText(hc::sys::Win32ErrorText(Status.error_)); break;
+    case AliasState::Available: Item.status_->setText(Status.available_ ? tr("등록 안 됨") : tr("실행 파일 없음")); break;
+    }
+    Item.status_->setToolTip(Item.status_->text());
+}
+
+void OsIntegrationSettings::Reload()
+{
+    for (auto& Item : rows_) render(Item, backend_->Read(Item.name_, Item.program_));
+}
+
+QWidget* OsIntegrationSettings::Apply()
+{
+    QWidget* Failure = nullptr;
+    for (auto& Item : rows_) {
+        const bool Register = Item.switch_->isChecked();
+        if (Register == Item.registered_) continue;
+        // 초안을 편집하는 사이 다른 설치가 차지한 별칭은 해제하거나 덮어쓰지 않는다.
+        const auto Current = backend_->Read(Item.name_, Item.program_);
+        quint32 Error = Current.error_;
+        if (Current.state_ == AliasState::Conflict) Error = ERROR_ALREADY_EXISTS;
+        else if (!Error && Register != (Current.state_ == AliasState::Registered))
+            Error = backend_->Change(Item.name_, Item.program_, Register, this);
+        const auto Actual = backend_->Read(Item.name_, Item.program_);
+        if (!Error && Actual.state_ != (Register ? AliasState::Registered : AliasState::Available))
+            Error = Actual.error_ ? Actual.error_ : ERROR_WRITE_FAULT;
+        render(Item, Actual, Error);
+        if (Error) {
+            qCWarning(lcOsIntegrationSettings) << Item.name_ << Error;
+            if (!Failure) Failure = Item.switch_;
+        }
+    }
+    return Failure;
 }
 }

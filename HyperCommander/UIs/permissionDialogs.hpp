@@ -4,6 +4,9 @@
 #include "UniqueLibs/qtMessageDialog.hpp"
 #include "UniqueLibs/permissionService.hpp"
 #include "UniqueLibs/permissionJobController.hpp"
+#include "UniqueLibs/errorPresentation.hpp"
+#include <fmstyle/StylePaint.h>
+#include <fmstyle/ThemeManager.h>
 #include <QtWidgets>
 #include <QtConcurrent>
 #include <fmwidgets/Button.h>
@@ -102,18 +105,186 @@ private:
     Decision decision_=None;
     QString alternate_;
 };
+struct PermissionHistoryRow {
+    QString time_, operation_, target_, title_, code_, message_, tooltip_;
+    fm::style::Token tone_ = fm::style::Token::Fg3;
+};
+
+inline PermissionHistoryRow PermissionHistoryDisplay(const QJsonObject& Record)
+{
+    using T = fm::style::Token;
+    PermissionHistoryRow Row;
+    const auto Time = QDateTime::fromString(Record["utc"].toString(), Qt::ISODateWithMs);
+    Row.time_ = Time.toLocalTime().toString("yyyy-MM-dd HH:mm:ss");
+    Row.operation_ = Record["operation"].toString();
+    Row.target_ = Record["target"].toString();
+    const auto Code = Record["code"].toVariant().toString();
+    const auto Error = Record["error"].toString();
+    const auto Outcome = Record["outcome"].toString();
+    const bool Lock = Record.contains("requestId") && !Outcome.isEmpty();
+    const bool Request = Record.contains("started");
+    if (Request) {
+        if (Row.operation_ == "create") Row.operation_ = QObject::tr("파일 생성");
+        else if (Row.operation_ == "mkdir") Row.operation_ = QObject::tr("폴더 생성");
+        else if (Row.operation_ == "rename") Row.operation_ = QObject::tr("이름 변경");
+    }
+    // 과거 형식의 code는 성공 여부가 아닐 수도 있어 기록 출처가 확인될 때만 해석한다.
+    if (!Lock && (!Request && !Record.contains("jobId"))) {
+        Row.title_ = Error.isEmpty() ? Code : Error;
+        return Row;
+    }
+    if (Lock ? Outcome == "Completed" : Code == "0") {
+        Row.title_ = QObject::tr("✓ 완료"); Row.tone_ = T::Ok;
+        return Row;
+    }
+    if (Lock && (Outcome == "AlreadyGone" || Outcome == "Pending")) {
+        Row.title_ = Outcome == "Pending" ? QObject::tr("대기 중") : QObject::tr("대상 없음");
+        return Row;
+    }
+    const auto Native = Lock ? Record["nativeCode"].toVariant().toString() : Code;
+    bool Numeric = false;
+    const auto Value = Native.toUInt(&Numeric);
+    const bool UseNative = (Lock || Request) && Numeric && Value;
+    Row.code_ = UseNative ? Native : Lock ? Outcome : Error.isEmpty() ? Code : Error;
+    auto Details = UseNative ? DescribeWin32Error(Value, Row.operation_, Row.target_)
+                             : DescribeError(Row.code_, storage::ErrorCategory::Internal, Row.operation_, Row.target_);
+    const bool Cancelled = Details.kind_ == ErrorKind::Cancelled;
+    Row.tone_ = Cancelled ? T::Fg3 : T::Danger;
+    auto Kind = Details.KindText();
+    if (Lock && Outcome == "TargetChanged") Kind = QObject::tr("대상 변경");
+    if (Lock && Outcome == "Unknown") Kind = QObject::tr("결과 미확정");
+    Row.title_ = (Cancelled ? QObject::tr("– ") : QObject::tr("⚠ ")) + Kind;
+    Row.message_ = Details.description_.simplified();
+    Row.tooltip_ = Details.Text();
+    return Row;
+}
+
+class PermissionResultDelegate final : public QStyledItemDelegate {
+public:
+    using QStyledItemDelegate::QStyledItemDelegate;
+    enum Role { Title = Qt::UserRole + 1, Code, Message, Tone };
+    void paint(QPainter* Painter, const QStyleOptionViewItem& Option, const QModelIndex& Index) const override
+    {
+        using namespace fm::style;
+        auto Background = Option; initStyleOption(&Background, Index); Background.text.clear();
+        Option.widget->style()->drawControl(QStyle::CE_ItemViewItem, &Background, Painter, Option.widget);
+        Painter->save(); Painter->setClipRect(Option.rect, Qt::IntersectClip);
+        const auto& Colors = ThemeManager::instance().colors();
+        const auto TitleText = Index.data(Title).toString(), CodeText = Index.data(Code).toString();
+        const auto Description = Index.data(Message).toString();
+        const QFont Mono = monoFontDelta();
+        const auto Bounds = Option.rect.adjusted(4, 0, -4, 0);
+        auto Top = Bounds;
+        if (!Description.isEmpty()) Top.setHeight(Bounds.height() / 2);
+        const int CodeWidth = CodeText.isEmpty() ? 0 : qMin(Bounds.width() / 2, QFontMetrics(Mono).horizontalAdvance(CodeText) + 10);
+        const auto Text = Option.fontMetrics.elidedText(TitleText, Qt::ElideRight, qMax(0, Bounds.width() - CodeWidth));
+        const int Width = Option.fontMetrics.horizontalAdvance(Text);
+        Top.setLeft(Bounds.center().x() - (Width + CodeWidth) / 2);
+        Painter->setFont(Option.font); Painter->setPen(Colors[Token(Index.data(Tone).toInt())]);
+        Painter->drawText(Top, Qt::AlignVCenter | Qt::AlignLeft, Text);
+        if (CodeWidth) {
+            Painter->setFont(Mono); Painter->setPen(Colors[Token::Fg3]);
+            Painter->drawText(Top.adjusted(Width + 10, 0, 0, 0), Qt::AlignVCenter | Qt::AlignLeft,
+                QFontMetrics(Mono).elidedText(CodeText, Qt::ElideMiddle, CodeWidth - 10));
+        }
+        if (!Description.isEmpty()) {
+            Painter->setFont(Option.font); Painter->setPen(Colors[Token::Fg2]);
+            Painter->drawText(Bounds.adjusted(0, Top.height(), 0, 0), Qt::AlignCenter,
+                Option.fontMetrics.elidedText(Description, Qt::ElideRight, Bounds.width()));
+        }
+        Painter->restore();
+    }
+};
+
+class PermissionHistoryTable final : public QTableWidget {
+public:
+    explicit PermissionHistoryTable(QWidget* Parent) : QTableWidget(0, 4, Parent)
+    {
+        setObjectName("hc.permissions.history");
+        setHorizontalHeaderLabels({tr("시각"), tr("작업"), tr("대상"), tr("결과")});
+        horizontalHeader()->setDefaultAlignment(Qt::AlignCenter);
+        horizontalHeader()->setSectionResizeMode(QHeaderView::Fixed);
+        verticalHeader()->hide();
+        setEditTriggers(NoEditTriggers); setTextElideMode(Qt::ElideMiddle); setWordWrap(false);
+        setItemDelegateForColumn(3, new PermissionResultDelegate(this));
+        // 화면 글꼴과 오류 코드의 고정폭 글꼴이 모두 반영된 뒤 선택과 이력을 유지한 채 높이만 바꾼다.
+        connect(&fm::style::ThemeManager::instance(), &fm::style::ThemeManager::fontsChanged,
+                this, &PermissionHistoryTable::resizeHistoryRows, Qt::QueuedConnection);
+        Reload();
+    }
+    void Reload()
+    {
+        using D = PermissionResultDelegate;
+        const auto Records = permissions::History();
+        setRowCount(Records.size());
+        for (int I = 0; I < Records.size(); ++I) {
+            const auto Record = Records[I].toObject();
+            const auto Row = PermissionHistoryDisplay(Record);
+            auto Text = Row.title_;
+            if (!Row.code_.isEmpty()) Text += " " + Row.code_;
+            if (!Row.message_.isEmpty()) Text += '\n' + Row.message_;
+            const QStringList Values{Row.time_, Row.operation_, Row.target_, Text};
+            for (int C = 0; C < 4; ++C) {
+                auto* Cell = new QTableWidgetItem(Values[C]);
+                Cell->setTextAlignment(Qt::AlignCenter); setItem(I, C, Cell);
+            }
+            item(I, 0)->setData(Qt::UserRole, Record);
+            item(I, 2)->setToolTip(Row.target_);
+            auto* Result = item(I, 3);
+            Result->setData(D::Title, Row.title_); Result->setData(D::Code, Row.code_);
+            Result->setData(D::Message, Row.message_); Result->setData(D::Tone, int(Row.tone_));
+            Result->setToolTip(Row.tooltip_);
+        }
+        resizeHistoryRows();
+    }
+private:
+    void resizeHistoryRows()
+    {
+        const int Line = fontMetrics().height();
+        const int CodeLine = qMax(Line, QFontMetrics(fm::style::monoFontDelta()).height());
+        // 낮은 화면에서도 머리글 아래에 두 줄짜리 오류 기록 하나는 온전히 표시한다.
+        setMinimumHeight(horizontalHeader()->sizeHint().height() + 2 * CodeLine + 12 + 2 * frameWidth());
+        for (int I = 0; I < rowCount(); ++I) {
+            const auto* Result = item(I, 3);
+            if (!Result) continue;
+            const bool Detail = !Result->data(PermissionResultDelegate::Message).toString().isEmpty();
+            setRowHeight(I, (Detail ? 2 * CodeLine : Line) + 12);
+        }
+    }
+protected:
+    void resizeEvent(QResizeEvent* Event) override
+    {
+        QTableWidget::resizeEvent(Event);
+        const int Width = viewport()->width();
+        setColumnWidth(0, Width * 22 / 100); setColumnWidth(1, Width * 12 / 100);
+        setColumnWidth(2, Width * 26 / 100);
+        setColumnWidth(3, Width - columnWidth(0) - columnWidth(1) - columnWidth(2));
+    }
+};
+
 inline QWidget* PermissionSettingsPage(QWidget* Parent) {
-    auto* Page=new QWidget(Parent); Page->setObjectName("hc.settings.permissions"); auto* Layout=new QVBoxLayout(Page);
-    auto* Header=new fm::ui::DialogHeader(Page); Header->setTitle(QObject::tr("관리자 권한")); Header->setSubtitle(QObject::tr("실패한 항목의 로컬 쓰기·삭제와 별도 소유권 변경을 처리합니다.")); Layout->addWidget(Header);
-    auto* Allow=new QCheckBox(QObject::tr("지원되는 작업에서 관리자 실행 버튼 사용"),Page); Allow->setObjectName("hc.permissions.allow"); Layout->addWidget(Allow);
-    auto* State=new QLabel(QObject::tr("본체 토큰: %1\n도우미: %2\n수명: 요청 1건 종료 시 종료 · 장기 세션 없음").arg(permissions::Elevated()?QObject::tr("관리자"):QObject::tr("일반 사용자"),QFileInfo::exists(permissions::HelperPath())?QObject::tr("설치됨"):QObject::tr("설치되지 않음")),Page); State->setWordWrap(true); Layout->addWidget(State);
+    auto* Page = new QWidget(Parent);
+    Page->setObjectName("hc.settings.permissions");
+    auto* Rows = new QVBoxLayout(Page);
+    auto* Header=new fm::ui::DialogHeader(Page); Header->setTitle(QObject::tr("관리자 권한")); Header->setSubtitle(QObject::tr("실패한 항목의 로컬 쓰기·삭제와 별도 소유권 변경을 처리합니다.")); Rows->addWidget(Header);
+    // 큰 글꼴에서 정책 입력칸과 표의 최소 높이를 지키고 남는 내용은 페이지 안에서 스크롤한다.
+    auto* Scroll = new QScrollArea(Page);
+    Scroll->setFrameShape(QFrame::NoFrame);
+    Scroll->setWidgetResizable(true);
+    Rows->addWidget(Scroll, 1);
+    auto* Body = new QWidget;
+    Scroll->setWidget(Body);
+    auto* Layout = new QVBoxLayout(Body);
+    Layout->setContentsMargins(0, 0, 0, 0);
+    auto* Allow=new QCheckBox(QObject::tr("지원되는 작업에서 관리자 실행 버튼 사용"),Body); Allow->setObjectName("hc.permissions.allow"); Layout->addWidget(Allow);
+    auto* State=new QLabel(QObject::tr("본체 토큰: %1\n도우미: %2\n수명: 요청 1건 종료 시 종료 · 장기 세션 없음").arg(permissions::Elevated()?QObject::tr("관리자"):QObject::tr("일반 사용자"),QFileInfo::exists(permissions::HelperPath())?QObject::tr("설치됨"):QObject::tr("설치되지 않음")),Body); State->setWordWrap(true); Layout->addWidget(State);
     auto* Form=new QFormLayout; Layout->addLayout(Form);
-    for (const auto& Row:QList<QPair<QString,QString>>{{QObject::tr("도우미 유지"),QObject::tr("항목마다 · 최대 15분")},{QObject::tr("요청 유효 시간"),QObject::tr("2분 · 작업 시작 전 검사")},{QObject::tr("소유권 정책"),QObject::tr("별도 확인 · 소유자·그룹·DACL 백업 후 변경")},{QObject::tr("보호 위치 정책"),QObject::tr("파일·부모 ID 검증 · 원격 대상 승격 제외")}}) { auto* Value=new QLineEdit(Row.second,Page); Value->setReadOnly(true); Form->addRow(Row.first,Value); }
-    auto* History=new QTableWidget(Page); History->setObjectName("hc.permissions.history"); History->setColumnCount(4); History->setHorizontalHeaderLabels({QObject::tr("시각"),QObject::tr("작업"),QObject::tr("대상"),QObject::tr("결과 코드")}); History->verticalHeader()->hide(); History->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch); History->setEditTriggers(QAbstractItemView::NoEditTriggers); Layout->addWidget(History,1);
-    const auto Reload=[History] { const auto Rows=permissions::History(); History->setRowCount(Rows.size()); for(int I=0;I<Rows.size();++I){const auto R=Rows[I].toObject();const QStringList Text{R["utc"].toString(),R["operation"].toString(),R["target"].toString(),R["error"].toString().isEmpty()?QString::number(R["code"].toInt()):R["error"].toString()}; for(int C=0;C<4;++C) History->setItem(I,C,new QTableWidgetItem(Text[C]));History->item(I,0)->setData(Qt::UserRole,R);} }; Reload();
-    auto* Buttons=new QHBoxLayout; Layout->addLayout(Buttons); auto* Refresh=new fm::ui::Button(QObject::tr("이력 새로 고침"),Page); auto* Clear=new fm::ui::Button(QObject::tr("이력 지우기"),Page); Refresh->setAutoDefault(false); Clear->setAutoDefault(false); Buttons->addWidget(Refresh); Buttons->addWidget(Clear);
+    for (const auto& Row:QList<QPair<QString,QString>>{{QObject::tr("도우미 유지"),QObject::tr("항목마다 · 최대 15분")},{QObject::tr("요청 유효 시간"),QObject::tr("2분 · 작업 시작 전 검사")},{QObject::tr("소유권 정책"),QObject::tr("별도 확인 · 소유자·그룹·DACL 백업 후 변경")},{QObject::tr("보호 위치 정책"),QObject::tr("파일·부모 ID 검증 · 원격 대상 승격 제외")}}) { auto* Value=new QLineEdit(Row.second,Body); Value->setReadOnly(true); Form->addRow(Row.first,Value); }
+    auto* History = new PermissionHistoryTable(Body); Layout->addWidget(History, 1);
+    const auto Reload = [History] { History->Reload(); };
+    auto* Buttons=new QHBoxLayout; Layout->addLayout(Buttons); auto* Refresh=new fm::ui::Button(QObject::tr("이력 새로 고침"),Body); auto* Clear=new fm::ui::Button(QObject::tr("이력 지우기"),Body); Refresh->setAutoDefault(false); Clear->setAutoDefault(false); Buttons->addWidget(Refresh); Buttons->addWidget(Clear);
     QObject::connect(Refresh,&QPushButton::clicked,Page,Reload); QObject::connect(Clear,&QPushButton::clicked,Page,[Page,Reload] { if(permissions::SaveHistory({})) Reload(); else hc::ui::MessageDialog::warning(Page,QObject::tr("저장 실패"),QObject::tr("이력을 지우지 못했습니다.")); });
-    auto* Restore=new fm::ui::Button(QObject::tr("선택 항목의 원래 권한 복원(&R)"),Page);Restore->setObjectName("hc.permissions.restore");Restore->setAutoDefault(false);Buttons->addWidget(Restore);
+    auto* Restore=new fm::ui::Button(QObject::tr("선택 항목의 원래 권한 복원(&R)"),Body);Restore->setObjectName("hc.permissions.restore");Restore->setAutoDefault(false);Buttons->addWidget(Restore);
     QObject::connect(Restore,&QPushButton::clicked,Page,[Page,History] {
         if(History->currentRow()<0)return;const auto Record=History->item(History->currentRow(),0)->data(Qt::UserRole).toJsonObject();
         const auto Backup=QJsonDocument::fromJson(Record["detail"].toString().toUtf8()).object();
@@ -121,7 +292,7 @@ inline QWidget* PermissionSettingsPage(QWidget* Parent) {
         if(hc::ui::MessageDialog::question(Page,QObject::tr("원래 권한 복원"),QObject::tr("%1\n파일 ID와 현재 보안 정보가 백업 기록과 일치할 때만 복원합니다. 계속하시겠습니까?").arg(Backup["target"].toString()))!=QMessageBox::Yes)return;
         if(auto* Jobs=permissions::Controller()){const auto Error=Jobs->SubmitSecurityJob(Backup["target"].toString(),false,Backup);if(!Error.isEmpty())hc::ui::MessageDialog::warning(Page,QObject::tr("복원 요청 실패"),Error);}
     });
-    auto* Browse=new fm::ui::Button(QObject::tr("백업 파일에서 복원…"),Page);Browse->setObjectName("hc.permissions.restoreBackup");Browse->setAutoDefault(false);Buttons->addWidget(Browse);
+    auto* Browse=new fm::ui::Button(QObject::tr("백업 파일에서 복원…"),Body);Browse->setObjectName("hc.permissions.restoreBackup");Browse->setAutoDefault(false);Buttons->addWidget(Browse);
     QObject::connect(Browse,&QPushButton::clicked,Page,[Page] {
         const auto Path=QFileDialog::getOpenFileName(Page,QObject::tr("원래 권한 백업 선택"),QDir(settings::Paths().directory_).filePath("security-backups"),"*.json");if(Path.isEmpty())return;
         QFile File(Path);if(!File.open(QIODevice::ReadOnly)||File.size()>1024*1024){hc::ui::MessageDialog::warning(Page,QObject::tr("백업 읽기 실패"),QObject::tr("백업 파일을 읽지 못했습니다."));return;}
@@ -140,7 +311,7 @@ inline QWidget* PermissionSettingsPage(QWidget* Parent) {
         if(hc::ui::MessageDialog::question(Page,QObject::tr("원래 권한 복원"),QObject::tr("%1\n관리자 도우미가 백업 소유자·파일 ID·보안 정보의 일치를 확인한 뒤 복원합니다. 계속하시겠습니까?").arg(Backup["target"].toString()))!=QMessageBox::Yes)return;
         if(auto* Jobs=permissions::Controller()){const auto Error=Jobs->SubmitSecurityJob(Backup["target"].toString(),false,Backup);if(!Error.isEmpty())hc::ui::MessageDialog::warning(Page,QObject::tr("복원 요청 실패"),Error);}
     });
-    auto* Note=new QLabel(QObject::tr("이력은 30일·최대 100건입니다. 지우기는 즉시 저장됩니다. 백업은 이력을 지워도 남습니다. 원래 권한 복원은 같은 파일 ID·보안 정보일 때만 수행합니다. 디렉터리 하위 권한·SACL 변경과 원격 대상의 승격은 지원하지 않습니다."),Page); Note->setWordWrap(true); Layout->addWidget(Note); return Page;
+    auto* Note=new QLabel(QObject::tr("이력은 30일·최대 100건입니다. 지우기는 즉시 저장됩니다. 백업은 이력을 지워도 남습니다. 원래 권한 복원은 같은 파일 ID·보안 정보일 때만 수행합니다. 디렉터리 하위 권한·SACL 변경과 원격 대상의 승격은 지원하지 않습니다."),Body); Note->setWordWrap(true); Layout->addWidget(Note); return Page;
 }
 inline void ShowPermissionInspection(const QStringList& Paths,QWidget* Parent) {
     auto* Dialog=new DialogShell(QObject::tr("작업 전 권한 확인"),Parent); Dialog->setAttribute(Qt::WA_DeleteOnClose); Dialog->setObjectName("hc.permission.A01"); Dialog->resize(850,500); Dialog->AcceptButton()->hide(); Dialog->CancelButton()->setText(QObject::tr("닫기"));

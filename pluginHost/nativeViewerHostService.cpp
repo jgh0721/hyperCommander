@@ -14,6 +14,13 @@ namespace hc::plugins
     {
         constexpr auto WindowClass = L"HyperCommander.PluginViewerSurface.1";
         Error Invalid(const char* Code) { return {ErrorCategory::InvalidRequest, Code, {"plugin-viewer"}}; }
+        bool ValidTextFont(const QJsonObject& Font)
+        {
+            const auto Family = Font["family"].toString();
+            const int Size = Font["px"].toInt();
+            return Font.size() == 2 && !Family.isEmpty() && Family.size() <= 128 && !Family.contains(QChar::Null)
+                && Size >= 8 && Size <= 32;
+        }
         bool Dimension(const QJsonValue& Value)
         { const auto Number = Value.toInt(-1); return Value.isDouble() && Value.toDouble() == Number && Number >= 0 && Number <= 32768; }
 
@@ -147,7 +154,9 @@ namespace hc::plugins
                 || manifest_.compatibility_ != "hyperviewer-v1" || preview_ || Request["file"].toString().size()))
                 return Invalid("host-viewer-prepare-fields");
             const bool HasPrefix = Request.contains("readPrefix");
-            const auto FieldCount = Request.size() - (HasPrefix ? 1 : 0) - (Preparing ? 1 : 0);
+            const auto Font = Request["textFont"].toObject();
+            if (Request.contains("textFont") && (!dopus_ || !ValidTextFont(Font))) return Invalid("host-viewer-font");
+            const auto FieldCount = Request.size() - (Font.isEmpty() ? 0 : 1) - (HasPrefix ? 1 : 0) - (Preparing ? 1 : 0);
             if (HasPrefix && (manifest_.id_ != "builtin.hyperviewer" || !Request["readPrefix"].isObject()
                 || Request["readPrefix"].toObject()["bytes"].toString().size() > 87384)) return Invalid("host-viewer-prefix");
             if ((FieldCount != 5 && FieldCount != 6) || (FieldCount == 6 && !Request["preview"].isBool())
@@ -181,6 +190,7 @@ namespace hc::plugins
                 auto Opened = Preparing ? dopus_->Prepare(container_, Request["width"].toInt(), Request["height"].toInt())
                     : dopus_->Open(container_, File, Request["width"].toInt(), Request["height"].toInt(), Request["preview"].toBool());
                 if (!Opened.HasValue()) { close(); return Opened.Failure(); } viewer_ = Opened.Value();
+                if (!Font.isEmpty()) dopus_->SetTextFont(Font["family"].toString(), Font["px"].toInt());
             }
             else viewer_ = wlx_->Open(container_, File, Flags);
             DWORD ViewerProcess = 0;
@@ -212,7 +222,10 @@ namespace hc::plugins
         }
         if (Kind == WireKind::ViewerResize)
         {
-            if (Request.size() != 2 || !Dimension(Request["width"]) || !Dimension(Request["height"])) return Invalid("host-viewer-size");
+            const auto Font = Request["textFont"].toObject();
+            if (Request.contains("textFont") && !ValidTextFont(Font)) return Invalid("host-viewer-font");
+            if (Request.size() != (Font.isEmpty() ? 2 : 3) || !Dimension(Request["width"]) || !Dimension(Request["height"])) return Invalid("host-viewer-size");
+            if (dopus_ && !Font.isEmpty()) dopus_->SetTextFont(Font["family"].toString(), Font["px"].toInt());
             if (!MoveWindow(container_, 0, 0, Request["width"].toInt(), Request["height"].toInt(), TRUE)) return HostError("host-viewer-resize", GetLastError());
             return QJsonObject{{"resized", true}};
         }

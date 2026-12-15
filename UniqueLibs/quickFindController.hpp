@@ -1,4 +1,6 @@
 ﻿#pragma once
+#include "productFont.hpp"
+#include <fmstyle/ThemeManager.h>
 #include "UniqueLibs/productDefaults.hpp"
 #include "quickFindSettings.hpp"
 #include "quickFindHighlight.hpp"
@@ -53,7 +55,7 @@ protected:
             Glyph.lineTo(X + 2, Y + 8); Glyph.lineTo(X - 1, Y + 9); Glyph.lineTo(X - 1, Y + 5);
         }
         Glyph.closeSubpath(); Painter.drawPath(Glyph);
-        auto Font = font(); Font.setPixelSize(8); Painter.setFont(Font); Painter.setPen(palette().color(QPalette::ButtonText));
+        Painter.setFont(hc::theme::ScaledDialogFont(8.0 / 15)); Painter.setPen(palette().color(QPalette::ButtonText));
         Painter.drawText(QRect(0, height() - 10, width(), 10), Qt::AlignCenter, "Ctrl+S");
     }
 };
@@ -102,7 +104,12 @@ public:
         mode_ = new QuickFindMode(Find); mode_->setObjectName("hc.quickFind.mode");
         mode_->setFocusPolicy(Qt::NoFocus); mode_->setToolButtonStyle(Qt::ToolButtonTextUnderIcon);
         mode_->setText("Ctrl+S"); mode_->setIconSize(QSize(12, 12));
-        auto Font = mode_->font(); Font.setPointSizeF(qMax(6.0, Font.pointSizeF() - 2)); mode_->setFont(Font);
+        const auto RefreshMode = [this] {
+            mode_->setFont(hc::theme::ScaledDialogFont(13.0 / 15));
+            mode_->update();
+        };
+        RefreshMode();
+        connect(&fm::style::ThemeManager::instance(), &fm::style::ThemeManager::fontsChanged, this, RefreshMode);
         mode_->hide(); connect(mode_, &QToolButton::clicked, this, [this] { toggleMode(); find_->setFocus(); });
         debounce_.setSingleShot(true); debounce_.setInterval(180);
         connect(&debounce_, &QTimer::timeout, this, [this] { searchEverything(); });

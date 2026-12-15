@@ -1,5 +1,6 @@
 ﻿#include "stdafx.h"
 #include "cmpRegistryView.hpp"
+#include "UniqueLibs/areaFontBinding.hpp"
 #ifdef HC_INSPECTOR_ENABLED
 #include "HyperInspector/gridAdapter.hpp"
 #endif
@@ -151,11 +152,10 @@ CRegistryView::CRegistryView(QWidget* Parent) : CViewT(Parent)
         const int Height = std::max({filter_->sizeHint().height(), Modes->sizeHint().height(), bits_->sizeHint().height(), Locations->sizeHint().height()});
         for (auto* Control : std::initializer_list<QWidget*>{Modes, listMode_, filter_, Known, HideMicrosoft, bits_, Locations})
             Control->setMinimumHeight(Height);
-        Known->setFont(filter_->font());
-        HideMicrosoft->setFont(filter_->font());
     };
     AlignControls();
     connect(&fm::style::ThemeManager::instance(), &fm::style::ThemeManager::changed, this, AlignControls);
+    connect(&fm::style::ThemeManager::instance(), &fm::style::ThemeManager::fontsChanged, this, AlignControls);
     Bar->addWidget(Locations);
     const bool Elevated = hc::permissions::Elevated();
     permissionNotice_ = Elevated ? tr("관리자 권한으로 실행 중입니다.") : tr("표준 권한으로 실행 중입니다. HKLM과 다른 사용자 키의 변경은 저장할 때 관리자 도우미가 권한을 요청합니다.");
@@ -237,6 +237,8 @@ CRegistryView::CRegistryView(QWidget* Parent) : CViewT(Parent)
         notice_->setText(autoruns_->Diagnostics().join('\n')); emit sigSummaryChanged(); emit sigCursorChanged();
     });
     setupSearch(Layout);
+    for (auto* Grid : {treeGrid_, itemsGrid_, historyGrid_, policyGrid_, autorunGrid_, searchGrid_})
+        hc::theme::BindSystemGridFont(Grid);
     ReloadHistory();
     treeGrid_->setObjectName("hc.registry.keys"); itemsGrid_->setObjectName("hc.registry.items");
     treeGrid_->setViewType(Qtitan::TreeGrid::TreeView); itemsGrid_->setViewType(Qtitan::TreeGrid::TreeView);

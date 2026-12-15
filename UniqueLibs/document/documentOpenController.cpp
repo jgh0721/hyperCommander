@@ -278,6 +278,18 @@ bool DocumentOpenController::selectHandler(const QString& Token, DocumentOpenReq
     if (!Request.stillCurrent_()) { report(Token, "rejected", "document-context-changed"); return true; }
     prepare(Token, std::move(Request), Catalog.targets_.at(Choice.handler_), std::move(ChosenSelection)); return true;
 }
+QStringList DocumentOpenController::ProductEditorPrefix(const QStringList& Files)
+{
+    QStringList Prefix{"--config-dir", hc::settings::DocumentPaths().directory_};
+    if (std::any_of(Files.begin(), Files.end(), [](const QString& File) {
+        return QFileInfo(File).suffix().compare("epub", Qt::CaseInsensitive) == 0;
+    })) {
+        const auto Appearance = QJsonDocument(epubui::EditorAppearance()).toJson(QJsonDocument::Compact);
+        Prefix << "--document-appearance" << QString::fromLatin1(Appearance.toBase64());
+    }
+    return Prefix << "--";
+}
+
 QStringList DocumentOpenController::Arguments(const QString& Template, const QStringList& Paths) {
     auto Result = QProcess::splitCommand(Template); bool Found = false;
     QStringList Expanded;
@@ -335,12 +347,7 @@ void DocumentOpenController::prepare(const QString& Token, DocumentOpenRequest R
             connect(Process, &QProcess::started, this, [this, Token, StartsLeft, StartFailed] { if (--*StartsLeft == 0 && !*StartFailed) report(Token, "started"); });
             auto Args = Arguments(Target.arguments_, Files);
             if (Target.rhwpEditor_ && NonNative) { Args.replaceInStrings("--rhwp-edit", "--rhwp-edit-copy"); Args.replaceInStrings("--office-edit", "--office-edit-copy"); }
-            if (Target.productEditor_) {
-                QStringList Prefix{"--config-dir", hc::settings::DocumentPaths().directory_};
-                if(std::any_of(Files.begin(),Files.end(),[](const QString& File){return QFileInfo(File).suffix().compare("epub",Qt::CaseInsensitive)==0;}))
-                    Prefix << "--document-appearance" << QString::fromLatin1(QJsonDocument(epubui::Appearance()).toJson(QJsonDocument::Compact).toBase64());
-                Args = Prefix + QStringList{"--"} + Args;
-            }
+            if (Target.productEditor_) Args = ProductEditorPrefix(Files) + Args;
             Process->start(Target.executable_, Args);
         };
         if (Target.descriptor_.delivery_ == FileDelivery::OnePerProcess) {
