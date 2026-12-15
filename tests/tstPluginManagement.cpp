@@ -87,9 +87,11 @@ private slots:
         Saved = Page.Document()["wlx"].toArray()[0].toObject(); QVERIFY(Saved["detectOverride"].toBool()); QVERIFY(Saved["detect"].toString().isEmpty());
     }
     void builtinArchiveExclusions() {
-        const QJsonObject RuleObject{{"version", 1}, {"mode", "excludeExtensions"}, {"extensions", QJsonArray{"zip", "7z", "001"}}};
+        // 내장 7-Zip 이 만드는 형식(7z · zip · zipx)을 모두 빼야 생성기가 '사용 불가' 가 된다.
+        // zip 과 zipx 는 확장자가 달라 zip 만 빼면 zipx 생성은 그대로 남는다.
+        const QJsonObject RuleObject{{"version", 1}, {"mode", "excludeExtensions"}, {"extensions", QJsonArray{"zip", "zipx", "7z", "001"}}};
         const auto Rule = PluginApplicationRule::Parse(RuleObject); QVERIFY(Rule.HasValue());
-        for (const auto* Name : {"a.zip", "a.z01", "a.7z.002", "a.002"}) QVERIFY(!hc::plugins::BuiltinArchiveAllowed(Rule.Value(), Name));
+        for (const auto* Name : {"a.zip", "a.zipx", "a.z01", "a.7z.002", "a.002"}) QVERIFY(!hc::plugins::BuiltinArchiveAllowed(Rule.Value(), Name));
         QVERIFY(hc::plugins::BuiltinArchiveAllowed(Rule.Value(), "a.rar"));
         QTemporaryDir Temp; hc::settings::Repository Settings(Temp.path());
         auto Plugins = Settings.Read(hc::settings::Section::Plugins).toObject();
