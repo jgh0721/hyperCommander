@@ -12,11 +12,13 @@ $Kit = 'D:\Qt\Qt-6.12.1-VC2026-X64-H-MD-2026-11-26\bin\qt-cmake.bat'
 if (-not $SkipBuild) {
     Push-Location $Root
     try {
-        & $Kit --build --preset vc2026-release
+        & $Kit --preset vc2026-local
+        if ($LASTEXITCODE -ne 0) { throw "Local configuration failed: $LASTEXITCODE" }
+        & $Kit --build --preset vc2026-local-release --parallel 1 -- /p:CL_MPCount=2 /p:BuildInParallel=false
         if ($LASTEXITCODE -ne 0) { throw "Release build failed: $LASTEXITCODE" }
     } finally { Pop-Location }
 }
-$Source = if ($SourceDirectory) { [IO.Path]::GetFullPath($SourceDirectory) } else { Join-Path $Root '_build/vc2026-qt612/Release' }
+$Source = if ($SourceDirectory) { [IO.Path]::GetFullPath($SourceDirectory) } else { Join-Path $Root '_build/vc2026-local/Release' }
 $Destination = [IO.Path]::GetFullPath($Destination).TrimEnd('\', '/')
 if ($Destination -eq [IO.Path]::GetPathRoot($Destination).TrimEnd('\') -or
     $Destination.StartsWith($Root + '\', [StringComparison]::OrdinalIgnoreCase) -or $Destination -eq $Root) {
@@ -89,6 +91,9 @@ foreach ($Name in $Pinned.Keys) {
     if (-not $Hashes.ContainsKey($Name) -or $Hashes[$Name] -ne $Pinned[$Name]) { throw "HyperViewer manifest hash mismatch: $Name" }
 }
 & (Join-Path $PSScriptRoot 'update/Test-ProductSignatures.ps1') -Root $Source
+Assert-InspectorLayout $Source $Product -Local
+$Files.Add('HyperInspector.exe')
+$Hashes.Add('HyperInspector.exe', $Product.localInspectorSha256)
 $Sha = [Security.Cryptography.SHA256]::Create()
 try { $InventoryHash = [BitConverter]::ToString($Sha.ComputeHash($InventoryBytes)).Replace('-','') } finally { $Sha.Dispose() }
 $Files.Add('product-inventory.json'); $Hashes.Add('product-inventory.json', $InventoryHash)

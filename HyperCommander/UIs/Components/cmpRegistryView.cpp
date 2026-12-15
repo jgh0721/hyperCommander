@@ -1,5 +1,8 @@
 ﻿#include "stdafx.h"
 #include "cmpRegistryView.hpp"
+#ifdef HC_INSPECTOR_ENABLED
+#include "HyperInspector/gridAdapter.hpp"
+#endif
 #include "registryNameOverlay.hpp"
 #include "UniqueLibs/settings/appSettings.hpp"
 #include "commonLibs/system/processInfo.hpp"
@@ -180,6 +183,9 @@ CRegistryView::CRegistryView(QWidget* Parent) : CViewT(Parent)
     historyFilter_->setSourceModel(history_); historyFilter_->setRecursiveFilteringEnabled(true); historyFilter_->setAutoAcceptChildRows(true); historyFilter_->setFilterCaseSensitivity(Qt::CaseInsensitive); historyFilter_->setFilterKeyColumn(-1);
     historyGrid_->setViewType(Qtitan::TreeGrid::TreeView);
     historyView_ = historyGrid_->view<Qtitan::GridTreeView>();
+#ifdef HC_INSPECTOR_ENABLED
+    hc::inspector::GridAdapter::Bind(historyGrid_, historyView_, "GridTreeView");
+#endif
     configureGrid(historyGrid_, historyView_, historyFilter_, false);
     static_cast<Qtitan::GridTableColumn*>(historyView_->getColumnByModelColumn(0))->setSortOrder(Qtitan::SortDescending);
     connect(historyView_, &Qtitan::GridViewBase::focusRowChanged, this, &CRegistryView::sigCursorChanged);
@@ -191,6 +197,9 @@ CRegistryView::CRegistryView(QWidget* Parent) : CViewT(Parent)
     policies_ = new RegistryPolicies(this); policyFilter_ = new RegistryPolicyFilter(this); policyFilter_->setSourceModel(policies_->Model());
     policyGrid_ = new Qtitan::TreeGrid(itemPages_); policyGrid_->setObjectName("hc.registry.policyGrid"); itemPages_->addWidget(policyGrid_);
     policyGrid_->setViewType(Qtitan::TreeGrid::TreeView); policyView_ = policyGrid_->view<Qtitan::GridTreeView>();
+#ifdef HC_INSPECTOR_ENABLED
+    hc::inspector::GridAdapter::Bind(policyGrid_, policyView_, "GridTreeView");
+#endif
     configureGrid(policyGrid_, policyView_, policyFilter_, false);
     connect(policyView_, &Qtitan::GridViewBase::focusRowChanged, this, &CRegistryView::sigCursorChanged);
     connect(policyView_, &Qtitan::GridViewBase::rowDblClicked, this, [this] { emit sigCommandRequested("hc.registry.open"); });
@@ -203,6 +212,9 @@ CRegistryView::CRegistryView(QWidget* Parent) : CViewT(Parent)
     autoruns_ = new RegistryAutoruns(this); autorunFilter_ = new RegistryPolicyFilter(this); autorunFilter_->setSourceModel(autoruns_->Model());
     autorunGrid_ = new Qtitan::TreeGrid(itemPages_); autorunGrid_->setObjectName("hc.registry.autorunGrid"); itemPages_->addWidget(autorunGrid_);
     autorunGrid_->setViewType(Qtitan::TreeGrid::TreeView); autorunView_ = autorunGrid_->view<Qtitan::GridTreeView>();
+#ifdef HC_INSPECTOR_ENABLED
+    hc::inspector::GridAdapter::Bind(autorunGrid_, autorunView_, "GridTreeView");
+#endif
     configureGrid(autorunGrid_, autorunView_, autorunFilter_, false);
     connect(autorunView_, &Qtitan::GridViewBase::focusRowChanged, this, &CRegistryView::sigCursorChanged);
     connect(autorunView_, &Qtitan::GridViewBase::rowDblClicked, this, [this] { emit sigCommandRequested("hc.registry.open"); });
@@ -229,6 +241,10 @@ CRegistryView::CRegistryView(QWidget* Parent) : CViewT(Parent)
     treeGrid_->setObjectName("hc.registry.keys"); itemsGrid_->setObjectName("hc.registry.items");
     treeGrid_->setViewType(Qtitan::TreeGrid::TreeView); itemsGrid_->setViewType(Qtitan::TreeGrid::TreeView);
     treeView_ = treeGrid_->view<Qtitan::GridTreeView>(); itemsView_ = itemsGrid_->view<Qtitan::GridTreeView>();
+#ifdef HC_INSPECTOR_ENABLED
+    hc::inspector::GridAdapter::Bind(treeGrid_, treeView_, "GridTreeView");
+    hc::inspector::GridAdapter::Bind(itemsGrid_, itemsView_, "GridTreeView");
+#endif
     configureGrid(treeGrid_, treeView_, keys_, true); configureGrid(itemsGrid_, itemsView_, filterProxy_, false);
     splitter_->setStretchFactor(0, 0); splitter_->setStretchFactor(1, 1); splitter_->setSizes({200, 600}); Outer->addWidget(splitter_, 1);
     connect(treeView_, &Qtitan::GridViewBase::focusRowChanged, this, [this] {
@@ -846,6 +862,9 @@ void CRegistryView::setupSearch(QVBoxLayout* Layout)
     searchFilter_->setSourceModel(search_->Model());
     searchGrid_ = new Qtitan::TreeGrid(itemPages_); searchGrid_->setObjectName("hc.registry.searchGrid"); itemPages_->addWidget(searchGrid_);
     searchGrid_->setViewType(Qtitan::TreeGrid::TreeView); searchView_ = searchGrid_->view<Qtitan::GridTreeView>();
+#ifdef HC_INSPECTOR_ENABLED
+    hc::inspector::GridAdapter::Bind(searchGrid_, searchView_, "GridTreeView");
+#endif
     configureGrid(searchGrid_, searchView_, searchFilter_, false);
     connect(searchView_, &Qtitan::GridViewBase::focusRowChanged, this, &CRegistryView::sigCursorChanged);
     connect(searchView_, &Qtitan::GridViewBase::rowDblClicked, this, [this] { emit sigCommandRequested("hc.registry.open"); });

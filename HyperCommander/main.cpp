@@ -1,5 +1,8 @@
 ﻿#include "stdafx.h"
 #include "HyperCommander.hpp"
+#ifdef HC_INSPECTOR_ENABLED
+#include "HyperInspector/probe.hpp"
+#endif
 #include "UniqueLibs/fonts/startupFontWarmup.hpp"
 #include "UniqueLibs/startupTrace.hpp"
 #include "UniqueLibs/indexStartup.hpp"
@@ -54,6 +57,9 @@ int main( int argc, char* argv[] )
                 if (Launch == hc::index::LaunchIndexer::Resident) hc::index::StartUserIndexer(Mode);
                 else if (Launch == hc::index::LaunchIndexer::OnDemand) hc::index::StartUserIndexer(hc::index::StartupMode::OnDemand);
             });
+#ifdef HC_INSPECTOR_ENABLED
+            hc::inspector::Install(&app);
+#endif
             Ret = app.exec();
         } else {
             Ret = app.StartupExitCode();

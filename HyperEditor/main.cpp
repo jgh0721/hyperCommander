@@ -7,6 +7,9 @@
 #include "UniqueLibs/document/recoveryPromptDialog.hpp"
 #include "UniqueLibs/temporaryCleanup.hpp"
 #include <QtConcurrentRun>
+#ifdef HC_INSPECTOR_ENABLED
+#include "HyperInspector/probe.hpp"
+#endif
 #include "UniqueLibs/fonts/startupFontWarmup.hpp"
 #include "UniqueLibs/ProductDefaults_Edit.hpp"
 #include "UniqueLibs/qtMessageDialog.hpp"
@@ -440,6 +443,9 @@ int main(int Argc, char** Argv)
             hc::scratch::RunStartupCleanup({hc::defaults::edit::HwpCacheDirectory()}, QDir(hc::defaults::edit::RstRuntimeDirectory()).filePath("shadow"));
         });
     });
+#ifdef HC_INSPECTOR_ENABLED
+    hc::inspector::Install(&App);
+#endif
     const int Result = App.exec();
     hc::startup::Flush();
     return Result;

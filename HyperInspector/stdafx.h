@@ -1,0 +1,11 @@
+﻿#pragma once
+#include <QtWidgets>
+#include <QtNetwork/QLocalSocket>
+#include <QtNetwork/QLocalServer>
+#include <QtCore/QCborValue>
+#include <QtCore/QCborMap>
+#include <QtCore/QCborArray>
+#include <optional>
+#include <functional>
+#include <algorithm>
+#include <utility>

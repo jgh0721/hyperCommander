@@ -1,5 +1,8 @@
 ﻿#include "stdafx.h"
 #include "cmpEnvironmentView.hpp"
+#ifdef HC_INSPECTOR_ENABLED
+#include "HyperInspector/gridAdapter.hpp"
+#endif
 
 /// 모듈
 /// UIs
@@ -99,6 +102,11 @@ CEnvironmentView::CEnvironmentView(QWidget* Parent, EnvironmentSession* Session)
     treeGrid_->setObjectName("hc.environment.scopes"); itemsGrid_->setObjectName("hc.environment.variables"); historyGrid_->setObjectName("hc.environment.history");
     for (auto* Grid : {treeGrid_, itemsGrid_, historyGrid_}) Grid->setViewType(Qtitan::TreeGrid::TreeView);
     treeView_ = treeGrid_->view<Qtitan::GridTreeView>(); itemsView_ = itemsGrid_->view<Qtitan::GridTreeView>(); historyView_ = historyGrid_->view<Qtitan::GridTreeView>();
+#ifdef HC_INSPECTOR_ENABLED
+    hc::inspector::GridAdapter::Bind(treeGrid_, treeView_, "GridTreeView");
+    hc::inspector::GridAdapter::Bind(itemsGrid_, itemsView_, "GridTreeView");
+    hc::inspector::GridAdapter::Bind(historyGrid_, historyView_, "GridTreeView");
+#endif
     configure(treeGrid_, treeView_, scopeModel_, true); configure(itemsGrid_, itemsView_, filterProxy_, false); configure(historyGrid_, historyView_, historyModel_, false);
     historyGrid_->hide(); splitter_->setSizes({180, 600, 600});
     connect(treeView_, &Qtitan::GridViewBase::focusRowChanged, this, [this] {

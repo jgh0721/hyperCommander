@@ -25,6 +25,25 @@ if(NOT BUILD_TESTING)
     file(WRITE "${CMAKE_BINARY_DIR}/CTestTestfile.cmake" "# Product configuration: testing is disabled.\n")
 endif()
 
+option(HC_LOCAL_INSTALL "Signed local installation with HyperInspector, never for publication" OFF)
+if(HC_LOCAL_INSTALL)
+    # Share approved runtime inputs only. Never share binaries or build flags.
+    set(HC_PRODUCT_CACHE "${PROJECT_SOURCE_DIR}/_build/vc2026-qt612")
+    if(EXISTS "${HC_PRODUCT_CACHE}/CMakeCache.txt")
+        set(HC_LOCAL_INPUTS HC_ENABLE_RHWP HC_RHWP_BUNDLE_DIRECTORY HC_RHWP_APPROVED_MANIFEST_SHA256
+            HC_RHWP_PRODUCT_RUNTIME_DIRECTORY HC_RHWP_APPROVED_INVENTORY_SHA256
+            HC_EPUB_PRODUCT_RUNTIME_DIRECTORY HC_EPUB_APPROVED_INVENTORY_SHA256
+            HC_EPUB_PYTHON_EXECUTABLE HC_DOPUS_SDK_DIRECTORY HC_IMAGE_CODEC_ROOT)
+        load_cache("${HC_PRODUCT_CACHE}" READ_WITH_PREFIX HC_INPUT_ ${HC_LOCAL_INPUTS})
+        foreach(key IN LISTS HC_LOCAL_INPUTS)
+            if(DEFINED HC_INPUT_${key})
+                set(${key} "${HC_INPUT_${key}}")
+            endif()
+        endforeach()
+    endif()
+endif()
+option(HC_BUILD_INSPECTOR "Build HyperInspector" OFF)
+option(HC_ENABLE_INSPECTOR_PROBE "Enable local developer UI inspection" OFF)
 option(HC_BUILD_HYPERCOMPARE_ONLY "Configure only the standalone compare utility" OFF)
 if(HC_BUILD_HYPERCOMPARE_ONLY)
     find_package(Qt6 6.12.1 REQUIRED COMPONENTS Core Gui Widgets Svg Concurrent Network)
@@ -38,6 +57,9 @@ if(HC_BUILD_HYPERCOMPARE_ONLY)
     include(cmake/TextEditorEngines.cmake)
     include(cmake/QtDeployment.cmake)
     add_subdirectory(HyperCompare)
+    if(HC_BUILD_INSPECTOR OR HC_ENABLE_INSPECTOR_PROBE)
+        add_subdirectory(HyperInspector)
+    endif()
     hc_finalize_qt_deployment()
     return()
 endif()
@@ -86,6 +108,14 @@ option(HC_PRODUCT_SIGNING "Require code signatures on distributed Release produc
 set(HC_SIGNING_CACHE "${PROJECT_SOURCE_DIR}/_build/signing-cache" CACHE PATH "Verified canonical code signing cache")
 set(HC_SIGNING_SCRIPT "${PROJECT_SOURCE_DIR}/tools/update/Sign-ProductFile.ps1" CACHE FILEPATH "Product signer for isolated worktree builds")
 set(HC_PACKAGE_SIGN_ARGS "-DCONFIG=$<CONFIG>")
+if(HC_LOCAL_INSTALL)
+    if(NOT HC_BUILD_INSPECTOR OR NOT HC_ENABLE_INSPECTOR_PROBE OR NOT HC_PRODUCT_SIGNING
+            OR CMAKE_BINARY_DIR STREQUAL "${HC_PRODUCT_CACHE}")
+        message(FATAL_ERROR "Use the dedicated vc2026-local preset for local installation")
+    endif()
+elseif(HC_ENABLE_INSPECTOR_PROBE AND HC_PRODUCT_SIGNING)
+    message(FATAL_ERROR "Developer probes cannot be signed for distribution")
+endif()
 if(HC_PRODUCT_SIGNING)
     list(APPEND HC_PACKAGE_SIGN_ARGS
         "-DHC_SIGNING_SCRIPT=${HC_SIGNING_SCRIPT}"
@@ -269,6 +299,9 @@ if(BUILD_TESTING)
     include(cmake/TestGroups.cmake)
     hc_finalize_test_groups()
 endif()
+if(HC_BUILD_INSPECTOR OR HC_ENABLE_INSPECTOR_PROBE)
+    add_subdirectory(HyperInspector)
+endif()
 hc_finalize_qt_deployment()
 add_dependencies(hc_deploy hc_iso_package hc_hyperviewer_package)
 
@@ -294,6 +327,10 @@ add_custom_command(TARGET hc_deploy POST_BUILD
         "$<TARGET_FILE_DIR:HyperCommander>/Licenses/waterColorStyle/LICENSE"
     VERBATIM)
 # Both deployment entry points consume the same hashed runtime inventory.
+if((HC_ENABLE_INSPECTOR_PROBE OR HC_BUILD_INSPECTOR) AND NOT HC_LOCAL_INSTALL)
+    install(CODE "message(FATAL_ERROR \"Do not install inspector builds\")")
+    return()
+endif()
 add_custom_target(hc_product_inventory ALL
     COMMAND "${CMAKE_COMMAND}" "-DSOURCE=$<TARGET_FILE_DIR:HyperCommander>" "-DCONFIG=$<CONFIG>"
         "-DRHWP_SOURCE=${HC_RHWP_PRODUCT_RUNTIME_DIRECTORY}"
@@ -301,11 +338,16 @@ add_custom_target(hc_product_inventory ALL
         "-DEPUB_SOURCE=${HC_EPUB_PRODUCT_RUNTIME_DIRECTORY}"
         "-DEPUB_PIN=${HC_EPUB_APPROVED_INVENTORY_SHA256}"
         "-DEPUB_PYTHON=${HC_EPUB_PYTHON_EXECUTABLE}"
+        "-DHC_LOCAL_INSTALL=${HC_LOCAL_INSTALL}"
         "-DHC_VIEWER=$<TARGET_FILE:HyperViewer>"
         "-DPRODUCT_VERSION=${HC_PRODUCT_VERSION}"
         ${HC_PACKAGE_SIGN_ARGS}
         -P "${PROJECT_SOURCE_DIR}/cmake/GenerateProductInventory.cmake"
     DEPENDS hc_deploy VERBATIM)
+if(HC_LOCAL_INSTALL)
+    add_dependencies(hc_product_inventory HyperInspector)
+    return()
+endif()
 if(TARGET hc_check)
     add_dependencies(hc_check hc_product_inventory)
 endif()

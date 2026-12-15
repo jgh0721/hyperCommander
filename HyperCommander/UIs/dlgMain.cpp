@@ -254,7 +254,13 @@ void QMainUI::OnColorSchemeChanged( const TyColorScheme& ColorScheme )
 {
     QApplication::setFont( ColorScheme.Dialog_Font );
     setFont(ColorScheme.Dialog_Font);
+#ifdef HC_INSPECTOR_ENABLED
+    setProperty("hc.inspector.fontRole",QStringLiteral("대화상자 · appearance/fonts/dialog"));
+#endif
     ui.menubar->setFont(ColorScheme.Menu_Font);
+#ifdef HC_INSPECTOR_ENABLED
+    ui.menubar->setProperty("hc.inspector.fontRole",QStringLiteral("메뉴 · appearance/fonts/menu"));
+#endif
 
     const auto General = hc::settings::AppSettings().Read(hc::settings::Section::General).toObject();
     if (auto* Toolbar = findChild<QToolBar*>("hc.navigationToolbar")) Toolbar->setVisible(General["showMainToolbar"].toBool(hc::defaults::DefaultValue("general/showMainToolbar").toBool()));

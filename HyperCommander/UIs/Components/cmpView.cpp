@@ -1,5 +1,8 @@
 ﻿#include "stdafx.h"
 #include "cmpView.hpp"
+#ifdef HC_INSPECTOR_ENABLED
+#include "HyperInspector/gridAdapter.hpp"
+#endif
 #include "columnMgr.hpp"
 #include "UniqueLibs/productDefaults.hpp"
 #include "startupTrace.hpp"
@@ -163,26 +166,67 @@ public:
     }
     void paintBackground(QPainter& Painter, const Record& Value, QWidget*) override
     {
-        const auto State = ProductRecordState(owner_, owner_->BaseView()->getRow(Value.rowIndex));
-        const auto Group = Value.index.data(CFSModel::FileColorOverrideRole).toBool()
+        auto State = ProductRecordState(owner_, owner_->BaseView()->getRow(Value.rowIndex));
+#ifdef HC_INSPECTOR_ENABLED
+        hc::inspector::GridAdapter::Sample Measure(inspector_.data(),"ProductRecordPainter.paint");
+#endif
+
+#ifdef HC_INSPECTOR_ENABLED
+        const bool PreviewRow=inspector_ && inspector_->MatchesRow(Value.index);
+        if (PreviewRow) inspector_->State(State);
+#endif
+
+        auto Group = Value.index.data(CFSModel::FileColorOverrideRole).toBool()
             ? Value.index.data(Qt::BackgroundRole).value<QColor>() : QColor{};
+#ifdef HC_INSPECTOR_ENABLED
+        if (PreviewRow && !inspector_->options_.value("applyColorRole").toBool()) Group={};
+#endif
         paintRecordBackground(&Painter, Value.rect, owner_->RecordGeometry(), owner_->ListAppearance(),
             State, Value.rowIndex % 2 != 0, owner_->RecordColors(), Group);
         owner_->RecordStartupPaint(Value.index,1);
     }
     void paintOverlay(QPainter& Painter, const Record& Value, QWidget*) override
     {
-        const auto State = ProductRecordState(owner_, owner_->BaseView()->getRow(Value.rowIndex));
-        const auto Effects = Value.index.data(CFSModel::FileEffectsRole).toJsonObject();
+        auto State = ProductRecordState(owner_, owner_->BaseView()->getRow(Value.rowIndex));
+#ifdef HC_INSPECTOR_ENABLED
+        hc::inspector::GridAdapter::Sample Measure(inspector_.data(),"ProductRecordPainter.paint");
+#endif
+
+#ifdef HC_INSPECTOR_ENABLED
+        const bool PreviewRow=inspector_ && inspector_->MatchesRow(Value.index);
+        if (PreviewRow) inspector_->State(State);
+#endif
+
+        auto Effects = Value.index.data(CFSModel::FileEffectsRole).toJsonObject();
+#ifdef HC_INSPECTOR_ENABLED
+        if (PreviewRow) {
+            if (!inspector_->options_.value("drawEffects").toBool()) Effects={};
+            if (!inspector_->options_.value("drawFocus").toBool()) State.cursor=false;
+        }
+#endif
+
         if (owner_->IsTwoLine()) {
             // The icon spans both lines: centered on the record block and aligned with the cell padding.
             const auto Icon = Value.index.data(Qt::DecorationRole);
             const auto& Geometry = owner_->RecordGeometry();
-            const int Size = owner_->ListIconSize();
+            int Size = owner_->ListIconSize();
+            int Left = Value.rect.left() + Geometry.sideMargin + 8;
+#ifdef HC_INSPECTOR_ENABLED
+            if (inspector_ && inspector_->Matches(Value.index.siblingAtColumn(0))) {
+                const auto& Opt = inspector_->options_;
+                if (Opt.value("iconSize").toInt()) Size = Opt.value("iconSize").toInt();
+                if (!Opt.value("showIcon").toBool()) Size = 0;
+                Left += Opt.value("margin").toInt();
+            }
+#endif
             const auto Block = Geometry.block(Value.rect);
-            Painter.save(); Painter.setOpacity(std::min({Value.index.data(CFSModel::ClipboardCutRole).toBool() ? 0.5 : 1.0,
+            bool Cut=Value.index.data(CFSModel::ClipboardCutRole).toBool();
+#ifdef HC_INSPECTOR_ENABLED
+            if (PreviewRow && inspector_->options_.value("cut").toInt()) Cut=inspector_->options_.value("cut").toInt()==2;
+#endif
+            Painter.save(); Painter.setOpacity(std::min({Cut ? 0.5 : 1.0,
                 State.hidden ? 0.6 : 1.0, Effects["dim"].toBool() ? 0.55 : 1.0}));
-            PaintListIcon(&Painter, Icon, QRect(Value.rect.left() + Geometry.sideMargin + 8, qRound(Block.center().y() - Size / 2.0), Size, Size));
+            if (Size > 0) PaintListIcon(&Painter, Icon, QRect(Left, qRound(Block.center().y() - Size / 2.0), Size, Size));
             Painter.restore();
         }
         paintRecordCursor(&Painter, Value.rect, owner_->RecordGeometry(), owner_->ListAppearance(), State, owner_->RecordColors());
@@ -194,6 +238,9 @@ public:
     }
 private:
     CGridView* owner_;
+#ifdef HC_INSPECTOR_ENABLED
+    QPointer<hc::inspector::GridAdapter> inspector_=hc::inspector::GridAdapter::Find(owner_);
+#endif
 };
 class ProductCellDelegate final : public QStyledItemDelegate {
 public:
@@ -210,45 +257,117 @@ public:
         }
         return Editor;
     }
+
+#ifdef HC_INSPECTOR_ENABLED
+    QSize sizeHint(const QStyleOptionViewItem& Option,const QModelIndex& Index) const override
+    {
+#ifdef HC_INSPECTOR_ENABLED
+        hc::inspector::GridAdapter::Sample Measure(inspector_.data(),"ProductCellDelegate.sizeHint");
+#endif
+        return QStyledItemDelegate::sizeHint(Option,Index);
+    }
+#endif
     void paint(QPainter* Painter, const QStyleOptionViewItem& Option, const QModelIndex& Index) const override
     {
+
+#ifdef HC_INSPECTOR_ENABLED
+        hc::inspector::GridAdapter::Sample Measure(inspector_.data(),"ProductCellDelegate.paint");
+#endif
         const auto Source = Index.data(Qtitan::QueryIndexRole).value<QModelIndex>();
         const auto Cell = Source.isValid() ? Source : Index;
         const auto* GridOption = qstyleoption_cast<const Qtitan::GridEditorStyleOption*>(&Option);
         const auto Row = GridOption && GridOption->viewRowIndex >= 0 && Source.isValid()
             ? owner_->BaseView()->getRow(GridOption->viewRowIndex) : owner_->BaseView()->getRow(Cell);
         if (!Row.isValid()) return;
-        const auto State = ProductRecordState(owner_, Row);
+        auto State = ProductRecordState(owner_, Row);
+#ifdef HC_INSPECTOR_ENABLED
+        const auto BeforeState=State;
+        const auto* Opt=inspector_ && inspector_->Matches(Cell)?&inspector_->options_:nullptr;
+        if (Opt) inspector_->State(State);
+#endif
         const auto& Appearance = owner_->ListAppearance();
         const auto& Geometry = owner_->RecordGeometry();
         const auto& Colors = owner_->RecordColors();
         auto Text = textColors(Colors, Appearance, State, Geometry.twoLine, Geometry.separator);
-        QFont Font = Cell.data(Qt::FontRole).value<QFont>();
+        const auto Read=[&](int Role=Qt::DisplayRole) {
+#ifdef HC_INSPECTOR_ENABLED
+            if (inspector_ && inspector_->measuring_) return inspector_->Read(Cell,Role);
+#endif
+            return Cell.data(Role);
+        };
+        QFont Font = Read(Qt::FontRole).value<QFont>();
+#ifdef HC_INSPECTOR_ENABLED
+        if (Opt && !Opt->value("applyFontRole").toBool()) Font=Option.font;
+#endif
+
         if (Font.family().isEmpty()) Font = Option.font;
         const bool Name = Cell.column() == 0;
         if (!Name) Font = fm::style::pixelFont(Font, std::max(8, Appearance.fontPx - 1), Font.weight());
         if (Text.bold && Name) Font.setBold(true);
-        const int NowPlaying = Name ? Cell.data(CFSModel::NowPlayingRole).toInt() : 0;
+        int NowPlaying = Name ? Read(CFSModel::NowPlayingRole).toInt() : 0;
+        bool Cut=Name && !Geometry.twoLine && Read(CFSModel::ClipboardCutRole).toBool();
+#ifdef HC_INSPECTOR_ENABLED
+        if (Opt) {
+            if (Name && Opt->value("playing").toInt()) NowPlaying=Opt->value("playing").toInt()-1;
+            if (Opt->value("cut").toInt()) Cut=Opt->value("cut").toInt()==2;
+        }
+#endif
+
         if (NowPlaying) Font.setBold(true);
         QColor Foreground = Name ? Text.name : Text.meta;
         if (Cell.siblingAtColumn(0).data(CFSModel::FileColorOverrideRole).toBool() && !State.marked)
-            Foreground = Cell.data(Qt::ForegroundRole).value<QColor>();
+            Foreground = Read(Qt::ForegroundRole).value<QColor>();
         auto Rect = Option.rect.adjusted(8 + Geometry.sideMargin, 0, -8 - Geometry.sideMargin, 0);
+#ifdef HC_INSPECTOR_ENABLED
+
+        QRect PreviewIcon;
+        Qt::Alignment Actual=Qt::AlignLeft|Qt::AlignVCenter;
+        if (Opt) {
+            Actual=inspector_->Align(Actual);
+            if (!Opt->value("applyColorRole").toBool()) Foreground=Name?Text.name:Text.meta;
+            if (Opt->value("overrideFont").toBool()) Font=Opt->value("font").value<QFont>();
+            const auto Bg=Opt->value("background").value<QColor>();
+            if (Bg.isValid()) Painter->fillRect(Option.rect,Bg);
+            if (Opt->value("hover").toBool()) {
+                auto Highlight=Option.palette.highlight().color(); Highlight.setAlpha(60);
+                Painter->fillRect(Option.rect,Highlight);
+            }
+        }
+        if (Opt) {
+            const auto Color = Opt->value("foreground").value<QColor>();
+            if (Color.isValid()) Foreground = Color;
+            if (Opt->value("dim").toBool()) Foreground.setAlphaF(Foreground.alphaF()*0.5);
+            if (Opt->value("bold").toBool()) Font.setBold(true);
+            Rect.adjust(Opt->value("margin").toInt(),0,-Opt->value("margin").toInt(),0);
+        }
+#endif
         Painter->save(); Painter->setFont(Font); Painter->setPen(Foreground);
-        const auto Effects = Cell.data(CFSModel::FileEffectsRole).toJsonObject();
+        auto Effects = Read(CFSModel::FileEffectsRole).toJsonObject();
+#ifdef HC_INSPECTOR_ENABLED
+        if (Opt && !Opt->value("drawEffects").toBool()) Effects={};
+#endif
+
         const QFontMetrics Metrics(Font);
         // 평면 트리(시안 E): 이름 칸을 깊이만큼 들여 쓰고, 폴더 행에는 접기 표시를 그린다.
         auto NameCell = Option.rect;
         if (Name && owner_->FlatTreeVisible()) {
-            const int Depth = Cell.data(CFSModel::FlatTreeDepthRole).toInt();
+            int Depth = Read(CFSModel::FlatTreeDepthRole).toInt();
+            bool Lines=owner_->FlatTreeLines();
+#ifdef HC_INSPECTOR_ENABLED
+            if (Opt) {
+                if (Opt->value("depth").toInt()>=0) Depth=Opt->value("depth").toInt();
+                Lines=Opt->value("drawTreeLines").toBool();
+            }
+#endif
+
             const int Step = CGridView::FlatTreeStep;
             const int Left = Option.rect.left() + 8 + Geometry.sideMargin;
-            if (owner_->FlatTreeLines()) {
+            if (Lines) {
                 auto Guide = Foreground; Guide.setAlphaF(Guide.alphaF() * 0.25); Painter->setPen(Guide);
                 for (int Level = 0; Level < Depth; ++Level) { const int X = Left + Level * Step + Step / 2; Painter->drawLine(X, Option.rect.top(), X, Option.rect.bottom()); }
                 Painter->setPen(Foreground);
             }
-            if (const auto Expander = Cell.data(CFSModel::FlatTreeExpanderRole); Expander.isValid()) {
+            if (const auto Expander = Read(CFSModel::FlatTreeExpanderRole); Expander.isValid()) {
                 // 0 펼침 · 1 접힘. 삼각형은 글꼴과 무관하게 직접 그린다.
                 const QRect Box(Left + Depth * Step, Geometry.block(Option.rect).center().y() - Step / 2, Step, Step);
                 QPolygonF Arrow;
@@ -261,22 +380,43 @@ public:
             Rect.setLeft(Rect.left() + (Depth + 1) * Step);
         }
         if (Name) {
-            const auto Icon = Cell.data(Qt::DecorationRole);
-            const bool HasIcon = ProductHasIcon(Icon);
+            const auto Icon = Read(Qt::DecorationRole);
+            bool HasIcon = ProductHasIcon(Icon);
+#ifdef HC_INSPECTOR_ENABLED
+            if (Opt && !Opt->value("showIcon").toBool()) HasIcon = false;
+#endif
             if (!Geometry.twoLine && HasIcon) {
-                const int Size = owner_->ListIconSize();
+                int Size = owner_->ListIconSize();
+#ifdef HC_INSPECTOR_ENABLED
+                if (Opt && Opt->value("iconSize").toInt()) Size = Opt->value("iconSize").toInt();
+#endif
                 const auto Block = Geometry.block(Option.rect);
                 const QRect IconRect(Rect.left(), qRound(Block.center().y() - Size / 2.0), Size, Size);
+#ifdef HC_INSPECTOR_ENABLED
+                PreviewIcon = IconRect;
+#endif
                 if (NowPlaying) PaintNowPlaying(Painter, IconRect, NowPlaying == 1, Foreground, owner_->NowPlayingAnimating());
                 else {
-                    Painter->setOpacity(std::min({Cell.data(CFSModel::ClipboardCutRole).toBool() ? 0.5 : 1.0,
+                    Painter->setOpacity(std::min({Cut ? 0.5 : 1.0,
                         State.hidden ? 0.6 : 1.0, Effects["dim"].toBool() ? 0.55 : 1.0}));
                     PaintListIcon(Painter, Icon, IconRect);
                     Painter->setOpacity(1.0);
                 }
             }
             Rect = ProductNameTextRect(owner_, NameCell, HasIcon);
-            const bool Directory = (Cell.data(CFsModelT::USR_ROLE_ATTRIBUTE).toUInt() & FILE_ATTRIBUTE_DIRECTORY) != 0;
+#ifdef HC_INSPECTOR_ENABLED
+            if (Opt) {
+                const int Margin = Opt->value("margin").toInt();
+                int Delta = PreviewIcon.isValid() ? PreviewIcon.width() - owner_->ListIconSize() + Opt->value("iconGap").toInt() : 0;
+                if (Geometry.twoLine) {
+                    const int Size = Opt->value("iconSize").toInt();
+                    Delta = Opt->value("showIcon").toBool() ? (Size ? Size - owner_->ListIconSize() : 0) + Opt->value("iconGap").toInt()
+                        : -owner_->TwoLineTextIndent();
+                }
+                Rect.adjust(Margin + Delta,0,-Margin,0);
+            }
+#endif
+            const bool Directory = (Read(CFsModelT::USR_ROLE_ATTRIBUTE).toUInt() & FILE_ATTRIBUTE_DIRECTORY) != 0;
             if (const auto Prefix = ProductNamePrefix(owner_, Cell, Metrics, Rect.width()); !Prefix.text_.isEmpty()) {
                 // 평면 보기의 상대 경로는 이름보다 흐리게 그린다. Everything의 "→ "는 이름 색 그대로다.
                 if (owner_->FlatPrefixVisible() && owner_->FlatPrefixDim()) { auto Dim = Foreground; Dim.setAlphaF(Dim.alphaF() * 0.6); Painter->setPen(Dim); }
@@ -284,33 +424,99 @@ public:
                 Painter->setPen(Foreground);
                 Rect.setLeft(Rect.left() + Prefix.width_);
             }
-            const auto Shown = ElideFileName(Cell.data().toString(), Metrics, Rect.width(), Appearance.nameElide, Directory);
+            auto Caption = Read().toString();
+#ifdef HC_INSPECTOR_ENABLED
+            if (Opt && !Opt->value("display").toString().isEmpty()) Caption = Opt->value("display").toString();
+#endif
+            auto Shown = ElideFileName(Caption, Metrics, Rect.width(), Appearance.nameElide, Directory);
+#ifdef HC_INSPECTOR_ENABLED
+            if (Opt && Opt->value("elide").toInt()) Shown=Metrics.elidedText(Caption,Qt::TextElideMode(Opt->value("elide").toInt()-1),Rect.width());
+            if (Opt && Opt->value("readOnly").toInt()==2) Shown.prepend(QStringLiteral("[R] "));
+#endif
+
             if (Effects["dim"].toBool()) Painter->setOpacity(0.55);
             const auto Query = owner_->property("hc.quickFind.text").toString();
             if (owner_->property("hc.quickFind.highlight").toBool() && !Query.isEmpty() &&
-                hc::quickfind::Matches(Cell.data(Qt::EditRole).toString(), Query, owner_->property("hc.quickFind.match").toString()))
+                hc::quickfind::Matches(Read(Qt::EditRole).toString(), Query, owner_->property("hc.quickFind.match").toString()))
                 hc::quickfind::PaintHighlightedText(Painter, Rect, Shown, Query, Qt::AlignLeft, owner_->property("hc.quickFind.match").toString());
-            else Painter->drawText(Rect, Qt::AlignLeft | Qt::AlignVCenter, Shown);
+            else {
+#ifdef HC_INSPECTOR_ENABLED
+                if (Opt) Painter->drawText(Rect,Actual,Shown);
+                else
+#endif
+                Painter->drawText(Rect, Qt::AlignLeft | Qt::AlignVCenter, Shown);
+            }
         } else {
             if (Effects["dim"].toBool()) Painter->setOpacity(0.55);
             const auto* Column = owner_->BaseView()->getColumnByModelColumn(Cell.column());
-            const auto Alignment = static_cast<const Qtitan::GridTableColumn*>(Column)->textAlignment();
+            Qt::Alignment Alignment = static_cast<const Qtitan::GridTableColumn*>(Column)->textAlignment() | Qt::AlignVCenter;
+#ifdef HC_INSPECTOR_ENABLED
+            Actual=Alignment=Opt?inspector_->Align(Alignment):Alignment;
+#endif
+
             if (Geometry.twoLine && Column->visualIndex() == 1) Rect.setLeft(Rect.left() + owner_->TwoLineTextIndent());
             const bool Path = owner_->EverythingPresentation() && Column->property("hc.everything.path").toBool();
-            Painter->drawText(Rect, Alignment | Qt::AlignVCenter, Metrics.elidedText(Cell.data().toString(), Path ? Qt::ElideMiddle : Qt::ElideRight, Rect.width()));
+            Painter->drawText(Rect, Alignment, Metrics.elidedText(Read().toString(), Path ? Qt::ElideMiddle : Qt::ElideRight, Rect.width()));
         }
+#ifdef HC_INSPECTOR_ENABLED
+        if (inspector_ && (inspector_->picked_==Cell || (Opt && !inspector_->picked_.isValid()))) {
+            inspector_->Painted("ProductCellDelegate",Cell.row(),Cell.column(),Option.rect,Rect,PreviewIcon,Font);
+            inspector_->Guides(Painter,Option.rect,Rect,PreviewIcon,Font,Actual);
+            auto& Values=inspector_->last_;
+            Values["original.marked"]=BeforeState.marked;
+            Values["original.hidden"]=BeforeState.hidden;
+            Values["original.focus"]=BeforeState.cursor;
+            Values["original.active"]=BeforeState.active;
+            Values["effective.active"]=State.active;
+            Values["effective.marked"]=State.marked;
+            Values["effective.hidden"]=State.hidden;
+            Values["effective.focus"]=State.cursor && (!Opt || Opt->value("drawFocus").toBool());
+            Values["effective.effects"]=QString::fromUtf8(QJsonDocument(Effects).toJson(QJsonDocument::Compact));
+            Values["effective.playing"]=NowPlaying;
+            Values["effective.cut"]=Geometry.twoLine?(Opt && Opt->value("cut").toInt()?
+                Opt->value("cut").toInt()==2:Read(CFSModel::ClipboardCutRole).toBool()):Cut;
+            Values["RecordColors.name"]=Text.name;
+            Values["RecordColors.meta"]=Text.meta;
+        }
+#endif
         Painter->restore();
         if(Name)owner_->RecordStartupPaint(Cell,2);
     }
 private:
     CGridView* owner_;
+#ifdef HC_INSPECTOR_ENABLED
+    QPointer<hc::inspector::GridAdapter> inspector_=hc::inspector::GridAdapter::Find(owner_);
+#endif
 };
 class ProductThumbnailDelegate final : public QStyledItemDelegate {
 public:
     ProductThumbnailDelegate(QAbstractItemDelegate* Base, CGridView* Owner, QObject* Parent) : QStyledItemDelegate(Parent), base_(Base), owner_(Owner) {}
-    QSize sizeHint(const QStyleOptionViewItem& Option, const QModelIndex& Index) const override { return base_->sizeHint(Option, Index); }
+    QSize sizeHint(const QStyleOptionViewItem& Option, const QModelIndex& Index) const override {
+#ifdef HC_INSPECTOR_ENABLED
+        hc::inspector::GridAdapter::Sample Measure(inspector_.data(),"ProductThumbnailDelegate.sizeHint");
+#endif
+        return base_->sizeHint(Option, Index);
+    }
     void paint(QPainter* Painter, const QStyleOptionViewItem& Option, const QModelIndex& Index) const override {
+#ifdef HC_INSPECTOR_ENABLED
+        hc::inspector::GridAdapter::Sample Measure(inspector_.data(),"ProductThumbnailDelegate.paint");
+        const bool Preview = inspector_ && inspector_->Matches(Index);
+        if (Preview) {
+            Painter->save();
+            if (inspector_->options_.value("dim").toBool()) Painter->setOpacity(0.55);
+        }
+#endif
         base_->paint(Painter, Option, Index);
+#ifdef HC_INSPECTOR_ENABLED
+        if (Preview) {
+            inspector_->Painted("ProductThumbnailDelegate",Index.row(),Index.column(),Option.rect,{},{},Option.font);
+            if (inspector_->options_.value("showRects").toBool()) {
+                Painter->setPen(Option.palette.highlight().color());
+                Painter->drawRect(Option.rect.adjusted(0,0,-1,-1));
+            }
+            Painter->restore();
+        }
+#endif
         const auto Effects = Index.data(CFSModel::FileEffectsRole).toJsonObject();
         hc::ui::PaintFileRuleBorder(Painter, Option.rect, Index.data(Qt::ForegroundRole).value<QColor>(), Effects);
         hc::ui::PaintFileRulePending(Painter, Option.rect, Effects);
@@ -321,6 +527,9 @@ public:
     }
 private:
     QPointer<QAbstractItemDelegate> base_; CGridView* owner_;
+#ifdef HC_INSPECTOR_ENABLED
+    QPointer<hc::inspector::GridAdapter> inspector_=hc::inspector::GridAdapter::Find(owner_);
+#endif
 };
 }
 
@@ -456,6 +665,43 @@ CGridView::CGridView( QWidget* Parent, Qt::WindowFlags f )
     grid_->setContextMenuPolicy( Qt::CustomContextMenu );
 
     view_ = grid_->view< GridBandedTableView >();
+#ifdef HC_INSPECTOR_ENABLED
+    auto* Inspect=hc::inspector::GridAdapter::Bind(this, view_, "GridBandedTableView", true);
+    Inspect->Surface(grid_);
+    Inspect->appearance_=[this] {
+        return QVariantMap{{"owner",objectName()},{"ListAppearance.fontPx",ListAppearance().fontPx},
+            {"ListIconSize",ListIconSize()},{"RecordGeometry.sideMargin",RecordGeometry().sideMargin},
+            {"RecordGeometry.twoLine",RecordGeometry().twoLine},{"presentation",IsThumbnailMode()?"ProductThumbnailDelegate":"ProductCellDelegate"},
+            {"source","cmpView.cpp · ProductRecordPainter / paint"}};
+    };
+    Inspect->roles_=[this](QModelIndex I) {
+        const auto* Column=view_->getColumnByModelColumn(I.column());
+        return QVariantMap{{"columnId",Column?Column->property("hc.columnId"):QVariant()},
+            {"FileColorOverrideRole",I.siblingAtColumn(0).data(CFSModel::FileColorOverrideRole)},
+            {"FileEffectsRole",QString::fromUtf8(QJsonDocument(I.data(CFSModel::FileEffectsRole).toJsonObject()).toJson(QJsonDocument::Compact))},
+            {"ClipboardCutRole",I.data(CFSModel::ClipboardCutRole)},{"NowPlayingRole",I.data(CFSModel::NowPlayingRole)},
+            {"FlatTreeDepthRole",I.data(CFSModel::FlatTreeDepthRole)},{"attributes",I.data(CFsModelT::USR_ROLE_ATTRIBUTE)}};
+    };
+    Inspect->onPick_=[this,Inspect](QModelIndex I){
+        if (!I.isValid() || IsThumbnailMode()) return;
+        QPointer<Qtitan::GridTableColumn> C=static_cast<Qtitan::GridTableColumn*>(view_->getColumnByModelColumn(I.column()));
+        if (!C) return;
+        const auto Id=C->property("hc.columnId").toString();
+        if (Id.isEmpty()) return;
+        const auto Key="width."+Id;
+        Inspect->controls_[Key]={"컬럼",[C]{return C?C->width():-1;},[C](QVariant N){
+            if (!C) return;
+            const auto Original=C->property("hc.inspector.originalWidth");
+            if (!Original.isValid()) C->setProperty("hc.inspector.originalWidth",C->width());
+            C->setWidth(N.toInt());
+            if (Original.isValid() && C->width()==Original.toInt()) C->setProperty("hc.inspector.originalWidth",{});
+        },16,4096};
+        if (!C->property("hc.inspector.widthBound").toBool()) {
+            C->setProperty("hc.inspector.widthBound",true);
+            connect(C,&QObject::destroyed,Inspect,[Inspect,Key]{Inspect->controls_.remove(Key);});
+        }
+    };
+#endif
 
     view_->beginUpdate();
     auto& BaseOpts = view_->options();
@@ -628,6 +874,38 @@ void CGridView::ensureThumbnails()
     thumbnailModel_->SetFlatPresentation(flatPresentation_ && flatSections_, flatPresentation_ && flatChips_, flatLeafTitles_);
     thumbnails_->setSectionsEnabled(flatPresentation_ && flatSections_);
     auto* Tiles = thumbnails_->listView(); Tiles->setItemDelegate(new ProductThumbnailDelegate(Tiles->itemDelegate(), this, Tiles));
+#ifdef HC_INSPECTOR_ENABLED
+    auto* Inspect=hc::inspector::GridAdapter::Find(this);
+    const auto GridCells=Inspect->cells_;
+    Inspect->cells_=[this,Tiles,GridCells](QWidget* Top){
+        if (!IsThumbnailMode()) return GridCells(Top);
+        hc::inspector::GridAdapter::Cells Out;
+        const auto Area=Tiles->viewport()->rect();
+        QSet<int> Seen;
+        for (int Y=0;Y<Area.height();Y+=12) for (int X=0;X<Area.width();X+=12) {
+            const auto I=Tiles->indexAt({X,Y});
+            if (!I.isValid() || Seen.contains(I.row())) continue;
+            Seen.insert(I.row());
+            Out.append({Tiles->visualRect(I).translated(Top->mapFromGlobal(Tiles->viewport()->mapToGlobal(QPoint()))),QPersistentModelIndex(I)});
+        }
+        return Out;
+    };
+    Inspect->controls_["tileSpacing"]={"썸네일",[Tiles]{return Tiles->spacing();},[Tiles](QVariant N){Tiles->setSpacing(N.toInt());},0,64};
+    for (bool Width:{false,true}) {
+        Inspect->controls_[Width?"tileWidth":"tileHeight"]={"썸네일",[Tiles,Width]{
+            return Width?Tiles->gridSize().width():Tiles->gridSize().height();
+        },[Tiles,Width](QVariant N){
+            auto Size=Tiles->gridSize();
+            if (Width) Size.setWidth(N.toInt()); else Size.setHeight(N.toInt());
+            Tiles->setGridSize(Size);
+        },32,1024};
+    }
+    Inspect->hit_ = [this,Tiles](QPoint Global) {
+        if (IsThumbnailMode()) return Tiles->indexAt(Tiles->viewport()->mapFromGlobal(Global));
+        const auto Hit = grid_->hitInfo(grid_->viewport()->mapFromGlobal(Global));
+        return Hit.info()==Qtitan::GridHitInfo::Cell ? Hit.modelIndex() : QModelIndex();
+    };
+#endif
     thumbnails_->listView()->installEventFilter(this);
     thumbnails_->listView()->viewport()->installEventFilter(this);
     thumbnails_->listView()->setDragEnabled(false);
@@ -1543,6 +1821,9 @@ void CGridView::ApplyColorScheme( const TyColorScheme& ColorScheme )
     view_->beginUpdate();
     auto& BaseOpts = view_->options();
     grid_->setFont(ColorScheme.FileList_Font);
+#ifdef HC_INSPECTOR_ENABLED
+    grid_->setProperty("hc.inspector.fontRole",QStringLiteral("목록 · appearance/fonts/list"));
+#endif
     thumbnailFont_ = ColorScheme.FileList_Font;
     if (thumbnails_) { thumbnails_->setFont(thumbnailFont_); thumbnails_->listView()->setPalette(QApplication::palette()); }
     recordColors_ = fm::style::themeColorsFor(this);

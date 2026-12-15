@@ -1,5 +1,8 @@
 ﻿#include "stdafx.h"
 #include "cmpSystemView.hpp"
+#ifdef HC_INSPECTOR_ENABLED
+#include "HyperInspector/gridAdapter.hpp"
+#endif
 #include "UniqueLibs/systemSessionService.hpp"
 #include "treeBranchStyle.hpp"
 #include "UniqueLibs/productDefaults.hpp"
@@ -194,6 +197,9 @@ CSystemView::CSystemView( Kind Value, QWidget* Parent, bool Restoring )
     grid_->setSizePolicy( QSizePolicy::Expanding, QSizePolicy::Expanding );
     grid_->viewport()->setFocusPolicy( Qt::StrongFocus );
     view_ = grid_->view<Qtitan::GridTreeView>();
+#ifdef HC_INSPECTOR_ENABLED
+    hc::inspector::GridAdapter::Bind(grid_, view_, "GridTreeView");
+#endif
     // 모델을 붙이기 전에 끈다. 켜진 채 붙이면 모델 열마다 열이 자동으로 생기고, configureGrid가 같은 데이터 바인딩을
     // 쓰는 열을 한 벌 더 만들어 해제할 때 바인딩을 두 번 지운다.
     view_->options().setAutoCreateColumns( false );

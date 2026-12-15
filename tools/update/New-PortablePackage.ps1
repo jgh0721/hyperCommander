@@ -10,6 +10,7 @@ if ($Version -notmatch '^[0-9]+[.][0-9]+[.][0-9]+[.][0-9]+$' -or @($Version.Spli
 $InventoryPath=Join-Path $Root 'product-inventory.json'
 $Inventory=Get-Content -LiteralPath $InventoryPath -Raw -Encoding UTF8|ConvertFrom-Json
 if ($Inventory.schemaVersion -ne 1 -or $Inventory.configuration -ne 'Release' -or $Inventory.version -ne $Version) { throw 'Portable packages require a matching Release inventory.' }
+Assert-InspectorLayout $Root $Inventory
 # An older client rejects the whole package when one path is not owned by its updater,
 # and only after downloading it. Clients before this version get the manual install notice.
 $MinimumFromVersion=Get-UpdateMinimumFromVersion $Inventory

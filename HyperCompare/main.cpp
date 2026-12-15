@@ -1,5 +1,8 @@
 ﻿#include "stdafx.h"
 #include "runtime/session.hpp"
+#ifdef HC_INSPECTOR_ENABLED
+#include "HyperInspector/probe.hpp"
+#endif
 #include "UniqueLibs/fonts/startupFontWarmup.hpp"
 #include "UniqueLibs/productDefaults.hpp"
 #include "UniqueLibs/bundledFonts.hpp"
@@ -75,6 +78,9 @@ int main(int argc, char** argv)
     }
     if (!parsed.error_.isEmpty()) { hc::ui::MessageDialog::warning(nullptr, "HyperCompare", parsed.error_); return 2; }
     hc::compare::GuiRequestServer server; const bool listening = server.Listen();
+#ifdef HC_INSPECTOR_ENABLED
+    hc::inspector::Install(&app);
+#endif
     if (host)
     {
         if (!listening) return 2;

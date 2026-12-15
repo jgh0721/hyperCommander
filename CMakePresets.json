@@ -100,6 +100,32 @@
       "displayName": "CLion product (isolated)",
       "inherits": "vc2026-qt612",
       "binaryDir": "${sourceDir}/_build/clion-product"
+    },
+    {
+      "name": "vc2026-local",
+      "inherits": "vc2026-qt612",
+      "binaryDir": "${sourceDir}/_build/vc2026-local",
+      "cacheVariables": {
+        "HC_LOCAL_INSTALL": "ON",
+        "HC_BUILD_INSPECTOR": "ON",
+        "HC_ENABLE_INSPECTOR_PROBE": "ON",
+        "HC_PRODUCT_SIGNING": "ON"
+      }
+    },
+    {
+      "name": "vc2026-inspector",
+      "inherits": "vc2026-qt612",
+      "binaryDir": "${sourceDir}/_build/inspector",
+      "cacheVariables": {
+        "BUILD_TESTING": "ON",
+        "HC_BUILD_INSPECTOR": "ON",
+        "HC_ENABLE_INSPECTOR_PROBE": "ON",
+        "HC_PRODUCT_SIGNING": "OFF",
+        "HC_RHWP_PRODUCT_RUNTIME_DIRECTORY": "",
+        "HC_RHWP_APPROVED_INVENTORY_SHA256": "",
+        "HC_EPUB_PRODUCT_RUNTIME_DIRECTORY": "",
+        "HC_EPUB_APPROVED_INVENTORY_SHA256": ""
+      }
     }
   ],
   "buildPresets": [
@@ -135,6 +161,13 @@
       "configuration": "Debug"
     },
     {
+      "name": "vc2026-local-release",
+      "configurePreset": "vc2026-local",
+      "configuration": "Release",
+      "jobs": 1,
+      "targets": ["hc_product_inventory"]
+    },
+    {
       "name": "vc2026-release",
       "configurePreset": "vc2026-qt612",
       "configuration": "Release"
@@ -163,6 +196,32 @@
       "name": "vc2026-clion-release",
       "configurePreset": "vc2026-clion",
       "configuration": "Release"
+    },
+    {
+      "name": "vc2026-inspector-debug",
+      "configurePreset": "vc2026-inspector",
+      "configuration": "Debug",
+      "jobs": 2,
+      "targets": [
+        "HyperInspector",
+        "hc_inspector_tests",
+        "HyperCommander",
+        "HyperEditor",
+        "HyperCompare"
+      ]
+    },
+    {
+      "name": "vc2026-inspector-release",
+      "configurePreset": "vc2026-inspector",
+      "configuration": "Release",
+      "jobs": 2,
+      "targets": [
+        "HyperInspector",
+        "hc_inspector_tests",
+        "HyperCommander",
+        "HyperEditor",
+        "HyperCompare"
+      ]
     }
   ],
   "testPresets": [

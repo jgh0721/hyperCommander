@@ -429,6 +429,9 @@ void QtitanColumnAdapter::captureDrag()
     for (auto It = ids_.begin(); It != ids_.end(); ++It)
     {
         const auto Column = view_->getColumnByModelColumn(It.key());
+#ifdef HC_INSPECTOR_ENABLED
+        if (Column && Column->property("hc.inspector.originalWidth").isValid()) continue;
+#endif
         if (!Column || !applied_.contains(It.value()) || Column->width() == applied_[It.value()]) continue;
         auto& Policy = settings_.columns_[It.value()];
         const auto Next = FromDrag(Policy, Column->width(), Available);

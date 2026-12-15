@@ -6,6 +6,9 @@
 #include "UniqueLibs/ProductDefaults_Edit.hpp"
 #include "hwpProductPolicy.hpp"
 #include "UniqueLibs/settings/appSettings.hpp"
+#ifdef HC_INSPECTOR_ENABLED
+#include "HyperInspector/probe.hpp"
+#endif
 #include <QApplication>
 #include <QCloseEvent>
 #include <QJsonDocument>
@@ -36,6 +39,9 @@ namespace hc::document
     struct ViewerHostBridge::State
     {
         std::unique_ptr<ViewerWindow> window_;
+#ifdef HC_INSPECTOR_ENABLED
+        QPointer<QObject> inspector_;
+#endif
         std::unique_ptr<QWindow> parentWindow_;
         std::unique_ptr<HwpHostSession> rhwp_;
         HANDLE abort_ = nullptr;
@@ -61,6 +67,9 @@ namespace hc::document
         // also loads inside test and host processes whose configuration folder is not the product's.
         const auto Root = hc::defaults::edit::RecoveryDirectory(hc::document::DocumentConfigDirectory());
         state_->window_ = std::make_unique<ViewerWindow>(Root);
+#ifdef HC_INSPECTOR_ENABLED
+        state_->inspector_ = hc::inspector::Install(state_->window_.get(), state_->window_.get());
+#endif
         state_->window_->setProperty("hc.quickPreview", state_->preview_);
         state_->window_->ConfigureHwp(MakeProductHwpRuntime(QCoreApplication::applicationDirPath(),QByteArray(HC_RHWP_APPROVED_INVENTORY_SHA256)));
         state_->rhwp_ = std::make_unique<HwpHostSession>(
@@ -134,6 +143,9 @@ namespace hc::document
 
     void ViewerHostBridge::Stop()
     {
+#ifdef HC_INSPECTOR_ENABLED
+        delete state_->inspector_.data();
+#endif
         if (state_->abortTimer_) { delete state_->abortTimer_; state_->abortTimer_ = nullptr; }
         if (state_->abort_) { CloseHandle(state_->abort_); state_->abort_ = nullptr; }
         if (state_->rhwp_) { state_->rhwp_->Shutdown(); state_->rhwp_.reset(); }

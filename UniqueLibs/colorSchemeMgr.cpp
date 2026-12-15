@@ -2,25 +2,12 @@
 #include "colorSchemeMgr.hpp"
 
 #include "productTheme.hpp"
+#include "productFont.hpp"
 #include "settings/appSettings.hpp"
 #include <fmstyle/ThemeManager.h>
 #include <QStyleHints>
 
 DECLARE_CMNLIBSV2_NAMESPACE
-
-namespace {
-QFont DisplayFont(const QJsonObject& Fonts, const QString& Role)
-{
-    const auto Record = Fonts[Role].toObject();
-    const auto Default = hc::defaults::FontDefaults(Role);
-    const auto Family = Record["family"].toString(Default["family"].toString());
-    const int Size = Record["pointSize"].toInt(Default["pointSize"].toInt());
-    QFont Font(Family, Size);
-    Font.setStyleStrategy(QFont::PreferAntialias);
-    Font.setHintingPreference(QFont::PreferFullHinting);
-    return Font;
-}
-}
 
 void CColorSchemeMgr::Refresh()
 {
@@ -42,9 +29,9 @@ TyColorScheme CColorSchemeMgr::ForMode(bool Dark) const
     const auto Fonts = Appearance["fonts"].toObject();
     TyColorScheme Scheme;
     Scheme.IsDarkMode = Dark;
-    Scheme.Menu_Font = DisplayFont(Fonts, "menu");
-    Scheme.Dialog_Font = DisplayFont(Fonts, "dialog");
-    Scheme.FileList_Font = DisplayFont(Fonts, "list");
+    Scheme.Menu_Font = hc::theme::DisplayFont(Fonts, "menu");
+    Scheme.Dialog_Font = hc::theme::DisplayFont(Fonts, "dialog");
+    Scheme.FileList_Font = hc::theme::DisplayFont(Fonts, "list");
     Scheme.IsInverseCursor = Appearance["inverseCursor"].toBool();
     Scheme.IsInverseSelect = Appearance["inverseSelection"].toBool();
     Scheme.FileList_FGColor = Colors[Token::Fg];

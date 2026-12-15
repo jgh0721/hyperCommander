@@ -195,4 +195,34 @@ function Set-UpdateProductSignature([string]$Path, [string]$RelativePath, [strin
         return [pscustomobject]@{path=$RelativePath;sha256=(Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant();originalSha256=$Before;signature=$Result;action=$Action}
     } finally { if ($Locked) { $Mutex.ReleaseMutex() }; $Mutex.Dispose() }
 }
-Export-ModuleMember -Function Write-UpdateJson,Assert-UpdatePlainPath,Get-UpdateOwnership,Test-UpdateOwnedPath,Get-UpdateMinimumFromVersion,Get-UpdateFloor,Assert-UpdateFloorCompatible,Test-UpdatePe,Get-UpdateSignature,Assert-UpdateSignature,Set-UpdateProductSignature
+
+# Check the actual payload as well as the inventory. The carried Compare executable
+# is the copy included in the portable package and promoted by the installer.
+function Assert-InspectorLayout([string]$Root, $Inventory, [switch]$Local) {
+    $Tool = Join-Path $Root 'HyperInspector.exe'
+    $Marked = $null -ne $Inventory.PSObject.Properties['localInspectorSha256']
+    if ($Local) {
+        if (-not $Marked -or $Inventory.localInspectorSha256 -notmatch '^[0-9a-fA-F]{64}$') {
+            throw 'Expected vc2026-local-release. Run Install-HyperCommander.ps1 without -SkipBuild.'
+        }
+        Assert-UpdatePlainPath $Tool
+        if ((Get-FileHash -LiteralPath $Tool -Algorithm SHA256).Hash -ine $Inventory.localInspectorSha256) {
+            throw 'HyperInspector hash mismatch.'
+        }
+        $null = Assert-UpdateSignature $Tool 'HyperInspector.exe'
+    } elseif ($Marked -or (Test-Path -LiteralPath $Tool)) {
+        throw 'Local HyperInspector builds cannot be published. Use vc2026-release.'
+    }
+    $Compare = (Get-UpdateFloor).carrier + 'HyperCompare.exe'
+    foreach ($Name in 'HyperCommander.exe','HyperEditor.exe',$Compare,'Addons/WLX/HyperViewer/HyperViewer.dll') {
+        $Path = Join-Path $Root $Name
+        Assert-UpdatePlainPath $Path
+        # These two strings are used by the probe to locate and connect to the local tool.
+        $Image = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($Path))
+        if ($Image.Contains('HyperInspector-v') -ne $Local.IsPresent -or $Image.Contains('HyperInspector.exe') -ne $Local.IsPresent) {
+            throw "Unexpected HyperInspector probe configuration in $Name."
+        }
+        $Image = $null
+    }
+}
+Export-ModuleMember -Function Assert-InspectorLayout,Write-UpdateJson,Assert-UpdatePlainPath,Get-UpdateOwnership,Test-UpdateOwnedPath,Get-UpdateMinimumFromVersion,Get-UpdateFloor,Assert-UpdateFloorCompatible,Test-UpdatePe,Get-UpdateSignature,Assert-UpdateSignature,Set-UpdateProductSignature
