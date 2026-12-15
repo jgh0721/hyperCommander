@@ -201,7 +201,8 @@ namespace hc::document
         void buildMarkdownChrome();
         // Save As within the text family: .md/.markdown wraps the editor in the Markdown view, any other
         // extension unwraps it. The same QTextView stays, so content, caret and Undo survive the switch.
-        void adoptTextPath(const QString& Path);
+        void selectTextLanguage(const QString& Name);
+        void syncTextMode();
         void attachMarkdown(const QString& Path);
         void detachMarkdown();
         // .rst/.rest: the same wrapping as Markdown, with the reST view (outline · source · Sphinx preview · problems).

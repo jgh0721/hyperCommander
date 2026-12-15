@@ -243,8 +243,11 @@ namespace hc::document
                     if (Names[I].compare(Text->currentLanguage(), Qt::CaseInsensitive) == 0) Current = I;
                 }
                 auto* Search = Popup->AddSearch(Popup->Root(), tr("언어 검색"));
-                Popup->AddList(Popup->Root(), Items, Current, [Popup, Text, Names, Done](int Index) {
-                    Text->setLanguage(Names.value(Index)); Popup->close(); Done();
+                Popup->AddList(Popup->Root(), Items, Current, [Self, Popup, Names, Done](int Index) {
+                    const auto Name = Names.value(Index);
+                    Popup->close();
+                    if (Self) Self->selectTextLanguage(Name);
+                    Done();
                 }, Search);
                 Popup->ShowAbove(); return;
             }

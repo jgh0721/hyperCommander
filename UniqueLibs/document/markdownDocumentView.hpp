@@ -202,6 +202,7 @@ class MarkdownDocumentView final : public QWidget
     std::shared_ptr<HtmlResources> resources_;
     std::stop_source resourceStop_;
     QString path_, mode_, status_, heading_, error_;
+    const bool html_;
     bool editor_ = false, readOnly_ = false, composing_ = false;
     QToolBar *toolbar_;
     // Text editor actions shown in toolbar_ only while the source is visible.

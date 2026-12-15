@@ -102,12 +102,13 @@ namespace hc::document
         auto* Text = text_;
         if (Language) {
             auto* Languages = Menu->addMenu(tr("언어"));
-            connect(Languages, &QMenu::aboutToShow, Languages, [Languages, Text] {
+            connect(Languages, &QMenu::aboutToShow, Languages, [this, Languages, Text] {
                 Languages->clear(); auto* Group = new QActionGroup(Languages);
                 const auto Current = Text->currentLanguage();
                 for (const auto& Name : TextLexerRegistry::instance().displayNames()) {
                     auto* Item = Check(Languages, Name, Name.compare(Current, Qt::CaseInsensitive) == 0); Group->addAction(Item);
-                    QObject::connect(Item, &QAction::triggered, Text, [Text, Name] { Text->setLanguage(Name); });
+                    // Switching views destroys this menu. Finish dispatching the action first.
+                    QObject::connect(Item, &QAction::triggered, Text, [this, Name] { selectTextLanguage(Name); }, Qt::QueuedConnection);
                 }
             });
             Menu->addSeparator();

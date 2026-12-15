@@ -132,7 +132,7 @@ void MarkdownDocumentView::SetResourceSource(const QString &Path, const QString 
     }));
 }
 MarkdownDocumentView::MarkdownDocumentView(QTextView *Source, const QString &Path, bool Editor, QWidget *Parent)
-    : QWidget(Parent), source_(Source), path_(Path), editor_(Editor)
+    : QWidget(Parent), source_(Source), path_(Path), html_(IsHtmlPath(Path) && Source->currentLanguage() != "Markdown"), editor_(Editor)
 {
     setObjectName("markdownDocumentView");
     auto *Layout = new QVBoxLayout(this);
@@ -371,7 +371,7 @@ void MarkdownDocumentView::ReturnPreview()
 }
 bool MarkdownDocumentView::IsHtml() const
 {
-    return IsHtmlPath(path_);
+    return html_;
 }
 bool MarkdownDocumentView::SourceVisible() const
 {

@@ -7,6 +7,8 @@
 #include <QDir>
 #include <QMessageBox>
 #include <QLabel>
+#include <QListWidget>
+#include "UniqueLibs/document/documentViewPane.hpp"
 #include <QMenu>
 #include <QPointer>
 #include <QPushButton>
@@ -194,6 +196,42 @@ private slots:
         const auto Next = Widget.Handle({{"action", "new"}, {"kind", "text"}})["documentId"].toString();
         QTRY_VERIFY(Ready(Widget, Next));
         QCOMPARE(QDir::cleanPath(Explorer->DocumentFolder()).toLower(), QDir::cleanPath(Folder).toLower());
+    }
+    void statusLanguageSwitchesTextViews()
+    {
+        QTemporaryDir Runtime; QVERIFY(Runtime.isValid()); qputenv("HC_RST_RUNTIME_DIR", Runtime.path().toUtf8());
+        const auto Restore = qScopeGuard([] { qunsetenv("HC_RST_RUNTIME_DIR"); });
+        Profile Settings;
+        DocumentWorkspaceWidget Widget(Settings.Path("recovery")); Widget.show();
+        const auto Id = Widget.Handle({{"action", "new"}})["documentId"].toString();
+        QTRY_VERIFY(Ready(Widget, Id));
+        const QString Body = "# Title\r\nbody\r\n";
+        QVERIFY(!Widget.Handle({{"action", "replaceText"}, {"documentId", Id}, {"text", Body}}).contains("error"));
+        auto* Pane = Widget.findChild<DocumentViewPane*>(); QVERIFY(Pane);
+        QPointer<QTextView> Editor = Pane->findChild<QTextView*>(); QVERIFY(Editor);
+        const auto Path = Editor->currentFilePath();
+        const auto Choose = [&](const QString& Language) {
+            QWidget Anchor;
+            Pane->OpenStatusPicker("language", &Anchor);
+            auto* List = Anchor.findChild<QListWidget*>("statusPopupList"); QVERIFY(List);
+            const auto Items = List->findItems(Language, Qt::MatchExactly);
+            QCOMPARE(Items.size(), 1);
+            List->itemClicked(Items.first());
+            QVERIFY(Editor);
+            QCOMPARE(Editor->currentLanguage(), Language);
+            QCOMPARE(Editor->currentFilePath(), Path);
+            QCOMPARE(Editor->Content(), Body);
+            QTRY_COMPARE(Pane->findChild<MarkdownDocumentView*>() != nullptr, Language == "Markdown");
+            QTRY_COMPARE(Pane->findChild<RstDocumentView*>() != nullptr, Language == "reStructuredText");
+            QCoreApplication::processEvents();
+        };
+        Choose("Markdown");
+        Choose("reStructuredText");
+        Choose("None");
+        Choose("reStructuredText");
+        Choose("Markdown");
+        Choose("None");
+        QVERIFY(Document(Widget, Id)["dirty"].toBool());
     }
     void saveAsSwitchesTextAndMarkdown()
     {

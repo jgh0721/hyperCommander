@@ -24,6 +24,7 @@
 #include <QMenu>
 #include <QLineEdit>
 #include "text/QTextView.h"
+#include "text/TextLexerRegistry.h"
 #include "text/ScintillaQtDirectBackend.h"
 #include <Scintilla.h>
 #include <QJsonArray>
@@ -568,15 +569,19 @@ namespace hc::document
         buildTextChrome(modeMenu_,true);buildTextViewItems(true);contribution_.menu_=modeMenu_;
         contribution_.menuActions_=toolbar_->actions();applyTheme();
     }
-    void DocumentViewPane::adoptTextPath(const QString& Path)
+    void DocumentViewPane::selectTextLanguage(const QString& Name)
     {
-        // Only views of the text family switch. A binary target (.epub, .pdf, images) keeps the text view.
-        if(!text_ || Path.isEmpty())return;
-        const auto Suffix=QFileInfo(Path).suffix().toLower();
-        const bool Html=MarkdownDocumentView::IsHtmlPath(Path);
-        const bool Markdown=Html || Suffix=="md" || Suffix=="markdown";
-        const bool Rst=Suffix=="rst" || Suffix=="rest";
-        text_->SetFilePath(Path);
+        if (!text_) return;
+        text_->setLanguage(Name);
+        if (markdownEditing_) syncTextMode();
+    }
+    void DocumentViewPane::syncTextMode()
+    {
+        const auto Path = text_->currentFilePath();
+        const auto* Profile = TextLexerRegistry::instance().profileForDisplayName(text_->currentLanguage());
+        const bool Html = MarkdownDocumentView::IsHtmlPath(Path) && Profile && Profile->languageId == "html";
+        const bool Markdown = Html || (Profile && Profile->languageId == "markdown");
+        const bool Rst = Profile && Profile->languageId == "rst";
         if(markdown_ && (!Markdown || Html != markdown_->IsHtml()))detachMarkdown();
         if(!Rst && rst_)detachRst();
         if(Markdown && !markdown_){attachMarkdown(Path);contribution_.menuActions_=toolbar_->actions();applyTheme();}
@@ -949,7 +954,11 @@ namespace hc::document
     void DocumentViewPane::CommitSaved(const QString& Path,const QByteArray& Bytes,const QByteArray& Content,const QByteArray& Hash,bool Current)
     {
         if(epubEditor_){epubEditor_->CommitSaved(Path,Content,Hash);epubBytes_=Bytes;epubPath_=Path;return;}
-        adoptTextPath(Path);
+        if (text_ && !Path.isEmpty()) {
+            // A new suffix triggers language detection. Ordinary saves keep the manual selection.
+            text_->SetFilePath(Path);
+            syncTextMode();
+        }
         if(markdown_)markdown_->SetPath(Path);
         if(rst_){rst_->SetPath(Path);rst_->NotifySaved();}
         // The session has compared the completed snapshot with current content.
