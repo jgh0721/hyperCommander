@@ -805,7 +805,7 @@ namespace hc::defaults
         if( Document["general"].isObject() )
         {
             auto General = Document["general"].toObject();
-            auto Global = General["globalShortcuts"].toObject();
+            auto Global = General.value("globalShortcuts").toObject();
             for (const auto& [Old, New] : {std::pair{QStringLiteral("hc.audio.preview"), QStringLiteral("hc.audio.playPause")},
                                            std::pair{QStringLiteral("hc.file.context"), QStringLiteral("hc.file.contextMenu")}})
                 if (Global.contains(Old)) {
