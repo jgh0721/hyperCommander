@@ -108,35 +108,49 @@ private slots:
         QVERIFY(Options["fileColorRules"].toObject()["groups"].toArray().isEmpty());
         QCOMPARE(Bytes(Path), Before);
     }
+    void audioPreviewMigratesDefaultExtensions_data()
+    {
+        QTest::addColumn<int>("Version");
+        QTest::addColumn<QString>("Extensions");
+        QTest::addColumn<QString>("Expected");
+        const QString V1 = "mp3,m4a,aac,flac,wav,ogg,oga,opus,wma,ape,wv,aif,aiff,mka,mp2,ac3,dts,amr,caf,mpc,dsf,dff";
+        const auto V2 = V1 + ",tak";
+        const auto V3 = V2 + ",cue";
+        const QString Custom = "flac,mp3";
+        QTest::newRow("v1-default") << 1 << V1 << V3;
+        QTest::newRow("v2-default") << 2 << V2 << V3;
+        QTest::newRow("v1-custom") << 1 << Custom << Custom;
+        QTest::newRow("v2-custom") << 2 << Custom << Custom;
+        QTest::newRow("v2-removed-tak") << 2 << V1 << V1;
+    }
     void audioPreviewMigratesDefaultExtensions()
     {
+        QFETCH(int, Version);
+        QFETCH(QString, Extensions);
+        QFETCH(QString, Expected);
         const auto FileGroups = hc::defaults::DefaultFileGroups();
         QVERIFY(std::any_of(FileGroups.begin(), FileGroups.end(), [](const auto& Value) {
             const auto Group = Value.toObject();
             return Group["id"] == "default.audio" && Group["conditions"].toArray().at(0).toObject()["value"].toString().split(',').contains("tak");
         }));
-        const QString Previous = "mp3,m4a,aac,flac,wav,ogg,oga,opus,wma,ape,wv,aif,aiff,mka,mp2,ac3,dts,amr,caf,mpc,dsf,dff";
-        const QString Custom = "flac,mp3";
-        for (const auto& Extensions : {Previous, Custom}) {
-            QTemporaryDir Temp; QVERIFY(Temp.isValid());
-            const auto Path = ProfileConfig::FileName(Temp.path());
-            const QJsonObject Audio{{"version", 1}, {"extensions", Extensions}, {"volume", 45}};
-            const QJsonObject Original{{"schemaVersion", hc::defaults::Settings(true).value("schemaVersion")}, {"general", QJsonObject{{"audioPreview", Audio}}}};
-            QVERIFY(Write(Path, QJsonDocument(Original).toJson()));
-            Repository Settings(Temp.path());
-            QVERIFY2(Settings.Writable(), qPrintable(Settings.Error()));
-            auto General = Settings.Read(Section::General).toObject();
-            auto Current = General["audioPreview"].toObject();
-            QCOMPARE(Current["version"].toInt(), 2);
-            QCOMPARE(Current["volume"].toInt(), 45);
-            QCOMPARE(Current["extensions"].toString(), Extensions == Previous ? Previous + ",tak" : Custom);
-            // A user can remove TAK from the new defaults without the migration adding it back.
-            Current["extensions"] = Previous;
-            General["audioPreview"] = Current;
-            QVERIFY(Settings.Put(Section::General, General));
-            Repository Reload(Temp.path());
-            QCOMPARE(Reload.Read(Section::General).toObject()["audioPreview"].toObject()["extensions"].toString(), Previous);
-        }
+        QTemporaryDir Temp; QVERIFY(Temp.isValid());
+        const auto Path = ProfileConfig::FileName(Temp.path());
+        const QJsonObject Audio{{"version", Version}, {"extensions", Extensions}, {"volume", 45}};
+        const QJsonObject Original{{"schemaVersion", hc::defaults::Settings(true).value("schemaVersion")}, {"general", QJsonObject{{"audioPreview", Audio}}}};
+        QVERIFY(Write(Path, QJsonDocument(Original).toJson()));
+        Repository Settings(Temp.path());
+        QVERIFY2(Settings.Writable(), qPrintable(Settings.Error()));
+        auto General = Settings.Read(Section::General).toObject();
+        auto Current = General["audioPreview"].toObject();
+        QCOMPARE(Current["version"].toInt(), 3);
+        QCOMPARE(Current["volume"].toInt(), 45);
+        QCOMPARE(Current["extensions"].toString(), Expected);
+        // Restoring an older list after migration must not re-add TAK or CUE.
+        Current["extensions"] = Extensions;
+        General["audioPreview"] = Current;
+        QVERIFY(Settings.Put(Section::General, General));
+        Repository Reload(Temp.path());
+        QCOMPARE(Reload.Read(Section::General).toObject()["audioPreview"].toObject(), Current);
     }
     void filePanelDefaultMode()
     {
