@@ -122,9 +122,18 @@ namespace hc::defaults::compare
 #endif
 
     inline QKeyCombination AuxiliaryShortcut(const QString& Id)
-    { return Id == "find.close" ? QKeyCombination(Qt::Key_Escape) : QKeyCombination::fromCombined(0); }
+    {
+        static const QHash<QString, QKeyCombination> Keys{
+            {"find.close", Qt::Key_Escape}, {"directory.clearPicks", Qt::Key_Escape},
+            {"directory.return", Qt::ALT | Qt::Key_Left}, {"merge.nextUnresolved", Qt::CTRL | Qt::SHIFT | Qt::Key_F7},
+            {"review.open", Qt::CTRL | Qt::ALT | Qt::Key_D}, {"review.toggleBookmark", Qt::CTRL | Qt::Key_F2},
+            {"review.nextBookmark", Qt::Key_F2}, {"review.previousBookmark", Qt::SHIFT | Qt::Key_F2}};
+        return Keys.value(Id, QKeyCombination::fromCombined(0));
+    }
 
 #if defined(QT_GUI_LIB)
+    inline constexpr auto DirectoryDelete = QKeySequence::Delete;
+
     inline QList<QKeySequence> ReservedEditingShortcuts()
     {
         QList<QKeySequence> Result;

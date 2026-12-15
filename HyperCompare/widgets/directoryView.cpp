@@ -5,6 +5,7 @@
 #include <QPointer>
 #include <QMouseEvent>
 #include "compareCommands.hpp"
+#include "UniqueLibs/ProductDefaults_Compare.hpp"
 #include "UniqueLibs/qtMessageDialog.hpp"
 #include "UniqueLibs/errorPresentation.hpp"
 #include <QTimer>
@@ -227,7 +228,7 @@ namespace hc::compare
         status->addItems({tr("모든 항목"), tr("차이만"), tr("충돌만"), tr("비교 불가만"), tr("미확인만")});
         openButton_ = new QPushButton(tr("파일 비교 열기"), this); openButton_->setObjectName("directoryOpenFile");
         openButton_->setToolTip(tr("반대편 파일을 Ctrl+클릭하면 다른 행의 파일과 비교합니다. 일반 선택에서 한쪽만 있으면 빈 문서와 비교하고 저장 시 새 파일을 만듭니다."));
-        clearPicksKey_ = new QShortcut(QKeySequence(Qt::Key_Escape), this);
+        clearPicksKey_ = new QShortcut(QKeySequence(hc::defaults::compare::AuxiliaryShortcut("directory.clearPicks")), this);
         clearPicksKey_->setContext(Qt::WidgetWithChildrenShortcut);
         clearPicksKey_->setEnabled(false);
         connect(clearPicksKey_, &QShortcut::activated, this, &DirectoryView::clearPicks);
@@ -534,7 +535,7 @@ namespace hc::compare
         RenameKey->setContext(Qt::WidgetWithChildrenShortcut);
         BindCompareCommand(RenameKey, "directory.rename");
         connect(RenameKey, &QShortcut::activated, this, [this, Target] { promptRename(Target()); });
-        auto* DeleteKey = new QShortcut(QKeySequence::Delete, View);
+        auto* DeleteKey = new QShortcut(hc::defaults::compare::DirectoryDelete, View);
         DeleteKey->setContext(Qt::WidgetWithChildrenShortcut);
         connect(DeleteKey, &QShortcut::activated, this, [this, Target] { promptDelete(Target()); });
         View->setContextMenuPolicy(Qt::CustomContextMenu);

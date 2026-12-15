@@ -314,7 +314,7 @@ namespace hc::compare
             if (busy() && !directoryStreaming_) return; Input.theme_ = themeMode_;
             auto* window = new CompareWindow(std::move(Input)); window->setAttribute(Qt::WA_DeleteOnClose);
             auto* Return = window->findChild<QMenuBar*>()->addAction(tr("폴더로 돌아가기"));
-            Return->setShortcut(QKeySequence("Alt+Left")); Return->setObjectName("returnDirectory");
+            Return->setShortcut(QKeySequence(hc::defaults::compare::AuxiliaryShortcut("directory.return"))); Return->setObjectName("returnDirectory");
             connect(Return, &QAction::triggered, this, [this] { if (isMinimized()) showNormal(); raise(); activateWindow(); directory_->setFocus(); });
             connect(this, &QObject::destroyed, Return, [Return] { Return->setEnabled(false); });
             window->show();
@@ -384,7 +384,7 @@ namespace hc::compare
                 break;
             }
         });
-        Unresolved->setObjectName("nextUnresolved"); Unresolved->setToolTip(tr("결정이 끝난 블록을 건너뛰고 다음 미해결 충돌로 이동합니다.")); Unresolved->setShortcut(QKeySequence("Ctrl+Shift+F7"));
+        Unresolved->setObjectName("nextUnresolved"); Unresolved->setToolTip(tr("결정이 끝난 블록을 건너뛰고 다음 미해결 충돌로 이동합니다.")); Unresolved->setShortcut(QKeySequence(hc::defaults::compare::AuxiliaryShortcut("merge.nextUnresolved")));
 
         for (const auto& choice : {std::pair{tr("블록 LEFT"), Resolution::Left}, {tr("블록 RIGHT"), Resolution::Right},
             {tr("블록 BASE"), Resolution::Base}, {tr("LEFT → RIGHT"), Resolution::LeftThenRight},

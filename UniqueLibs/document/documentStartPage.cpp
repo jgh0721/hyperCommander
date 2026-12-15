@@ -8,6 +8,7 @@
 /// 기타 헤더파일
 
 /// 고유 라이브러리
+#include "UniqueLibs/ProductDefaults_Edit.hpp"
 #include "UniqueLibs/qtMessageDialog.hpp"
 #include "core/ThemeManager.h"
 #include "core/ToolbarIcons.h"
@@ -55,6 +56,11 @@ namespace hc::document
         constexpr int    Gutter   = 16;      // 좁은 창에서 상자 양옆에 남길 여백
         constexpr int    IconSize = 16;
         constexpr qreal  Radius   = 5.0;
+
+        QKeySequence StartShortcut( const QString& Id )
+        {
+            return QKeySequence( hc::defaults::edit::Shortcut( Id ), QKeySequence::PortableText );
+        }
 
         QFont SmallFont( QFont Font )
         {
@@ -277,12 +283,12 @@ namespace hc::document
 
         auto* Actions = new QHBoxLayout();
         Actions->setSpacing( 8 );
-        open_ = new StartButton( StartButton::Kind::Action, tr( "열기…" ), QKeySequence( Qt::CTRL | Qt::Key_O ).toString( QKeySequence::NativeText ), box_ );
+        open_ = new StartButton( StartButton::Kind::Action, tr( "열기…" ), StartShortcut( "file.openWorkspace" ).toString( QKeySequence::NativeText ), box_ );
         open_->setObjectName( QStringLiteral( "startOpen" ) );
         // 폴더를 워크스페이스로 연다(탐색기 · 워크스페이스 설계 6.2). Ctrl+O 는 문서 열기로 둔다.
-        folder_ = new StartButton( StartButton::Kind::Action, tr( "폴더 열기…" ), QKeySequence( Qt::CTRL | Qt::SHIFT | Qt::Key_O ).toString( QKeySequence::NativeText ), box_ );
+        folder_ = new StartButton( StartButton::Kind::Action, tr( "폴더 열기…" ), StartShortcut( "workspace.openFolder" ).toString( QKeySequence::NativeText ), box_ );
         folder_->setObjectName( QStringLiteral( "startOpenFolder" ) );
-        new_ = new StartButton( StartButton::Kind::Action, tr( "새 문서" ), QKeySequence( Qt::CTRL | Qt::Key_N ).toString( QKeySequence::NativeText ), box_ );
+        new_ = new StartButton( StartButton::Kind::Action, tr( "새 문서" ), StartShortcut( "file.new" ).toString( QKeySequence::NativeText ), box_ );
         new_->setObjectName( QStringLiteral( "startNew" ) );
         Actions->addWidget( open_ );
         Actions->addWidget( folder_ );
@@ -376,11 +382,11 @@ namespace hc::document
 
         // 메뉴 안에서만 쓰는 단축키 표시. 실제 명령은 창의 동작이 가진다.
         auto* Open = Menu->addAction( ToolbarIcons::iconByName( QStringLiteral( "open" ) ), tr( "열기…" ) );
-        Open->setShortcut( QKeySequence( Qt::CTRL | Qt::Key_O ) );
+        Open->setShortcut( StartShortcut( "file.openWorkspace" ) );
         Open->setShortcutContext( Qt::WidgetShortcut );
         connect( Open, &QAction::triggered, this, &DocumentStartPage::OpenFileRequested );
         auto* New = Menu->addAction( ToolbarIcons::iconByName( QStringLiteral( "new-file" ) ), tr( "새 문서" ) );
-        New->setShortcut( QKeySequence( Qt::CTRL | Qt::Key_N ) );
+        New->setShortcut( StartShortcut( "file.new" ) );
         New->setShortcutContext( Qt::WidgetShortcut );
         connect( New, &QAction::triggered, this, &DocumentStartPage::NewDocumentRequested );
         Menu->addSeparator();

@@ -542,8 +542,8 @@ void QPluginManagementPage::Load(hc::settings::Repository& Settings) {
 }
 void QPluginManagementPage::LoadDocument(const QJsonObject& Plugins) {
     auto& S = *state_; S.loading_ = true; S.plugins_ = Plugins;
-    S.preferBuiltinView_->setChecked(Plugins.value("preferBuiltinView").toBool(true));
-    S.preferBuiltinEdit_->setChecked(Plugins.value("preferBuiltinEdit").toBool(true));
+    S.preferBuiltinView_->setChecked(Plugins.value("preferBuiltinView").toBool(hc::defaults::DefaultValue("plugins/preferBuiltinView").toBool()));
+    S.preferBuiltinEdit_->setChecked(Plugins.value("preferBuiltinEdit").toBool(hc::defaults::DefaultValue("plugins/preferBuiltinEdit").toBool()));
     S.loadHosts(); const auto At = S.selection_->findData(Plugins.value("viewerSelection").toString(hc::defaults::DefaultValue("plugins/viewerSelection").toString())); S.selection_->setCurrentIndex(qMax(At, 0)); S.rebuild(); S.loading_ = false;
 }
 bool QPluginManagementPage::Validate() { return state_->validate(); }

@@ -2,6 +2,7 @@
 #include "compareWindow.hpp"
 #include "largeTextView.hpp"
 #include "mergeController.hpp"
+#include "UniqueLibs/ProductDefaults_Compare.hpp"
 #include <ScintillaEditBase.h>
 #include <Scintilla.h>
 #include <QCheckBox>
@@ -368,7 +369,7 @@ namespace hc::compare
     {
         auto* Menu = menuBar()->addMenu(tr("검토"));
         auto* Review = Menu->addAction(tr("차이 · 문맥 · 함수 비교…"), this, &CompareWindow::openReview);
-        Review->setObjectName("openReview"); Review->setShortcut(QKeySequence("Ctrl+Alt+D"));
+        Review->setObjectName("openReview"); Review->setShortcut(QKeySequence(hc::defaults::compare::AuxiliaryShortcut("review.open")));
         for (int Direction : {0, 1, -1}) {
             auto* Action = Menu->addAction(Direction == 0 ? tr("책갈피 전환") : Direction > 0 ? tr("다음 책갈피") : tr("이전 책갈피"), this, [this, Direction] {
                 if (busy()) return;
@@ -390,7 +391,8 @@ namespace hc::compare
                 }
             });
             Action->setObjectName(QString("reviewBookmark%1").arg(Direction));
-            Action->setShortcut(QKeySequence(Direction == 0 ? "Ctrl+F2" : Direction > 0 ? "F2" : "Shift+F2"));
+            const auto Id = Direction == 0 ? "review.toggleBookmark" : Direction > 0 ? "review.nextBookmark" : "review.previousBookmark";
+            Action->setShortcut(QKeySequence(hc::defaults::compare::AuxiliaryShortcut(Id)));
         }
         auto* Compact = Menu->addAction(tr("활성 비교 쌍과 RESULT만 표시"));
         Compact->setObjectName("compactPair"); Compact->setCheckable(true);
