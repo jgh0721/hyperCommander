@@ -129,6 +129,7 @@ void MarkdownProcessView::start()
 }
 void MarkdownProcessView::Stop()
 {
+    missing_ = false;
     stopping_ = true;
     startup_.stop();
     ready_ = false;
@@ -160,7 +161,6 @@ void MarkdownProcessView::Stop()
 }
 void MarkdownProcessView::Restart()
 {
-    missing_ = false;
     Stop();
     start();
 }

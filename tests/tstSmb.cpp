@@ -1,5 +1,6 @@
 ﻿#include "stdafx.h"
 #include "UniqueLibs/inputGate.hpp"
+#include "document/markdownPreviewState.hpp"
 #include "UniqueLibs/qtAutomation.hpp"
 #include "UniqueLibs/automation/ruleDialog.hpp"
 #include "UniqueLibs/automation/backgroundController.hpp"
@@ -11020,7 +11021,8 @@ private slots:
             QTRY_VERIFY_WITH_TIMEOUT(Quick->findChild<QtPluginViewerSurface*>(), 10000);
             auto* Native = Quick->findChild<QtPluginViewerSurface*>();
             const auto Record = [&] { const auto Documents = Native->Details().documentState_["documents"].toArray(); return Documents.isEmpty() ? QJsonObject{} : Documents[0].toObject(); };
-            QTRY_VERIFY2_WITH_TIMEOUT(Native->IsReady() && (!Epub || Record()["view"].toObject()["ready"].toBool()),
+            QTRY_VERIFY2_WITH_TIMEOUT(Native->IsReady() && (!Epub || Record()["view"].toObject()["ready"].toBool())
+                && (Name != "note.md" || hc::tests::MarkdownRendered(Record()["view"].toObject()["markdown"].toObject())),
                 qPrintable([&] {
                     const auto Details = Native->Details(); QStringList Labels;
                     for (auto* Label : Quick->findChildren<QLabel*>()) if (Label->isVisible() && !Label->text().isEmpty())
@@ -11095,6 +11097,8 @@ private slots:
                 }
                 QVERIFY(Press({VK_MENU, 'O'}));
                 QTRY_VERIFY2_WITH_TIMEOUT(View()[Kind].toObject()["mode"].toString()=="preview" && InPreviewProcess(Name.endsWith(".rst")?"hc-rst-preview.exe":"hc-markdown-render.exe"),qPrintable("return to preview: "+Describe()),10000);
+                if (Name == "note.md")
+                    QTRY_VERIFY_WITH_TIMEOUT(hc::tests::MarkdownRendered(View()["markdown"].toObject()), 15000);
                 }
             } else if (Name == "note.txt") {
                 QVERIFY(Press({'X'})); QTRY_VERIFY2_WITH_TIMEOUT(Record()["view"].toObject()["canUndo"].toBool(), qPrintable("typing: " + Describe()), 5000);
@@ -17465,8 +17469,15 @@ private slots:
             return false;
         };
         QTRY_VERIFY_WITH_TIMEOUT(ShowsInformation(), 15000); QVERIFY(!Surface->isVisible());
+        const auto MarkdownReady = [&] {
+            if (!Surface->IsReady() || Surface->Snapshot().source_.name_ != "second.md") return false;
+            auto *Native = Surface->findChild<QtPluginViewerSurface*>();
+            if (!Native) return false;
+            const auto Documents = Native->Details().documentState_["documents"].toArray();
+            return Documents.size() == 1 && hc::tests::MarkdownRendered(Documents.first().toObject()["view"].toObject()["markdown"].toObject());
+        };
         QVERIFY(Focus("second.md").isValid());
-        QTRY_VERIFY_WITH_TIMEOUT(Surface->IsReady() && Surface->Snapshot().source_.name_ == "second.md", 15000);
+        QTRY_VERIFY_WITH_TIMEOUT(MarkdownReady(), 15000);
         QVERIFY(Surface->findChild<QtPluginViewerSurface*>()->Details().documentChannel_);
         for (int Repeat = 0; Repeat < 12; ++Repeat)
         {
@@ -17479,7 +17490,7 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(Surface->IsReady() && Surface->Snapshot().source_.name_ == "picture.png", 15000);
         QVERIFY(Surface->findChild<QtPluginViewerSurface*>()->isVisible());
         QVERIFY(Focus("second.md").isValid());
-        QTRY_VERIFY_WITH_TIMEOUT(Surface->IsReady() && Surface->Snapshot().source_.name_ == "second.md", 15000);
+        QTRY_VERIFY_WITH_TIMEOUT(MarkdownReady(), 15000);
         QVERIFY(main_->grab().save("viewer-product-quick.png"));
         Grid->EnsureKeyboardFocusOnView(); QuickAction->trigger();
         QTRY_VERIFY_WITH_TIMEOUT(Quick.isNull(), 5000); QCOMPARE(Tabs->widget(PreviewIndex), OriginalView.data()); QCOMPARE(Tabs->widget(0), FirstTab.data());

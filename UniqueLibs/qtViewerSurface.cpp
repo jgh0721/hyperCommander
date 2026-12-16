@@ -510,7 +510,13 @@ bool QtViewerSurface::RequestClose()
     if (!Sent.HasValue()) S.status_->setText(tr("문서 닫기를 요청할 수 없습니다. 문서 상태를 확인하십시오."));
     return false;
 }
-bool QtViewerSurface::IsReady() const { return state_->ready_; }
+bool QtViewerSurface::IsReady() const
+{
+    if (!state_->ready_) return false;
+    if ((state_->selectedPlugin_ || state_->automaticPlugin_) && state_->pluginViewer_)
+        return state_->pluginViewer_->IsReady();
+    return true;
+}
 void QtViewerSurface::SetReturnKey(QKeyCombination Key) { if (state_->pluginViewer_) state_->pluginViewer_->SetReturnKey(Key); }
 ViewerSnapshot QtViewerSurface::Snapshot() const
 {

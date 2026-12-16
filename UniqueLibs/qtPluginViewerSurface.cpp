@@ -349,7 +349,8 @@ bool QtPluginViewerSurface::OpenPrepared(std::vector<HostedViewerSession::Docume
     static_cast<QStackedLayout*>(layout())->setCurrentWidget(preparation_);
     return true;
 }
-bool QtPluginViewerSurface::IsReady() const { return ready_; }
+// Keep the native surface attached during recovery without announcing a second Ready signal.
+bool QtPluginViewerSurface::IsReady() const { return ready_ && !markdownPending_; }
 ViewerSnapshot QtPluginViewerSurface::Snapshot() const
 {
     if (session_) return session_->Snapshot();
@@ -357,6 +358,7 @@ ViewerSnapshot QtPluginViewerSurface::Snapshot() const
 }
 void QtPluginViewerSurface::beginPreparation(const QString& Name)
 {
+    markdownPending_ = false;
     loadFailureReported_ = false;
     preparationImage_->clear(); preparationImage_->hide();
     status_->setText(tr("파일을 준비하는 중…\n%1").arg(Name));
@@ -518,9 +520,12 @@ void QtPluginViewerSurface::poll()
     }
     if(ContentReady&&Details.documentChannel_){
         const auto Documents=Details.documentState_["documents"].toArray();
+        markdownPending_ = false;
         ContentReady=preparing_ ? Documents.isEmpty() && Details.documentState_["idle"].toBool() : !Documents.isEmpty();
         for(const auto& Item:Documents){
             const auto Record=Item.toObject();
+            if (Record["documentId"] == Details.documentState_["activeDocumentId"])
+                markdownPending_ = Record["view"].toObject()["markdown"].toObject()["pending"].toBool();
             const bool EpubSource=Record["view"].toObject()["viewId"]=="epub" && Record["sourceReady"].toBool()
                 && !Record["canSave"].toBool() && !Record["canSaveAs"].toBool();
             // Retired-tab recovery cleanup must not hide an already attached text document.

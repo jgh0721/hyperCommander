@@ -16,6 +16,9 @@
 #define NOMINMAX
 #endif
 #include "tests/nativeTestInput.hpp"
+#include "markdownPreviewState.hpp"
+#include <QProcess>
+#include <QLabel>
 #include <QTemporaryDir>
 #include <QTreeWidget>
 #include <QCheckBox>
@@ -339,7 +342,80 @@ class MarkdownTests final : public QObject
         QVERIFY(Markdown->State()["requestedRevision"].toInteger(-1) < 0);
 
         QVERIFY(Pane.RunViewCommand("markdown.split"));
-        QTRY_VERIFY_WITH_TIMEOUT(Markdown->State()["renderedRevision"].toInteger(-1) > 0, 15000);
+        QTRY_VERIFY_WITH_TIMEOUT(hc::tests::MarkdownRendered(Markdown->State()), 15000);
+    }
+    void rendererRecovery()
+    {
+        DocumentViewPane Pane;
+        Pane.resize(1100, 800);
+        auto Input = input();
+        Input.path_ = config_.filePath("문서 #1 (preview).md");
+        QVERIFY(Pane.Load(Input, true, false));
+        Pane.show();
+        SyncProbe Probe(Pane);
+        QVERIFY(Probe.valid());
+        auto *Md = Probe.md_;
+        const auto Ready = [&] { return hc::tests::MarkdownRendered(Md->State()); };
+        QTRY_VERIFY_WITH_TIMEOUT(Ready(), 15000);
+        const auto Original = Pane.Content();
+        const auto Renderer = []() -> QProcess * {
+            for (auto *Process : qApp->findChildren<QProcess *>(Qt::FindDirectChildrenOnly))
+                if (Process->state() == QProcess::Running && QFileInfo(Process->program()).fileName() == "hc-markdown-render.exe")
+                    return Process;
+            return nullptr;
+        };
+        QVERIFY(Renderer());
+        const auto First = Renderer()->processId();
+        const auto Revision = Md->State()["revision"].toInteger();
+        Renderer()->kill();
+        QTRY_VERIFY_WITH_TIMEOUT(Renderer() && Renderer()->processId() != First
+            && Md->State()["revision"].toInteger() > Revision && Ready(), 30000);
+        Renderer()->kill();
+        QTRY_COMPARE_WITH_TIMEOUT(Md->State()["mode"].toString(), QString("source"), 5000);
+        QVERIFY(!Renderer());
+        QCOMPARE(Pane.Content(), Original);
+        QCOMPARE(Md->State()["renderedRevision"].toInteger(), -1);
+        QVERIFY(Md->State()["blocks"].toObject().isEmpty());
+        auto *Reason = Md->findChild<QLabel *>("markdownRenderError");
+        QVERIFY(Reason && Reason->isVisible() && !Reason->text().isEmpty());
+        QVERIFY(Pane.RunViewCommand("markdown.refresh"));
+        QTRY_VERIFY_WITH_TIMEOUT(Ready(), 15000);
+        QVERIFY(!Reason->isVisible());
+    }
+    void rendererTimeout()
+    {
+        DocumentViewPane Pane;
+        Pane.resize(1100, 800);
+        QVERIFY(Pane.Load(input(), true, false));
+        Pane.show();
+        SyncProbe Probe(Pane);
+        QVERIFY(Probe.valid());
+        // The helper can attach successfully yet never deliver the requested revision.
+        const QSignalBlocker NoReports(Probe.preview_);
+        auto *Md = Probe.md_;
+        QTRY_VERIFY_WITH_TIMEOUT(Md->State()["requestedRevision"].toInteger() > 0, 3000);
+        const auto First = Md->State()["requestedRevision"].toInteger();
+        QVERIFY(Md->State()["pending"].toBool());
+        QTRY_VERIFY_WITH_TIMEOUT(Md->State()["requestedRevision"].toInteger() > First, 25000);
+        QVERIFY(Md->State()["pending"].toBool());
+        QTRY_COMPARE_WITH_TIMEOUT(Md->State()["mode"].toString(), QString("source"), 25000);
+        QVERIFY(!Md->State()["pending"].toBool());
+        QVERIFY(!Md->State()["error"].toString().isEmpty());
+    }
+    void largeMarkdownShowsSource()
+    {
+        DocumentViewPane Pane;
+        auto Input = input();
+        Input.text_ = QString(8 * 1024 * 1024 + 1, 'x');
+        Input.bytes_ = Input.text_.toUtf8();
+        QVERIFY(Pane.Load(Input, true, false));
+        Pane.show();
+        auto *Md = Pane.findChild<MarkdownDocumentView *>();
+        QVERIFY(Md);
+        QTRY_COMPARE(Md->State()["mode"].toString(), QString("source"));
+        QVERIFY(!Md->State()["error"].toString().isEmpty());
+        QVERIFY(Md->State()["requestedRevision"].toInteger() < 0);
+        QCOMPARE(Pane.Content().size(), Input.text_.size());
     }
     void readerAndSource()
     {
@@ -350,7 +426,7 @@ class MarkdownTests final : public QObject
         auto *Md = Pane.findChild<MarkdownDocumentView *>();
         QVERIFY(Md);
         QVERIFY(!Md->SourceVisible());
-        QTRY_VERIFY2_WITH_TIMEOUT(Md->State()["renderedRevision"].toInteger(-2) == Md->State()["revision"].toInteger(-1),
+        QTRY_VERIFY2_WITH_TIMEOUT(hc::tests::MarkdownRendered(Md->State()),
                                  qPrintable(QString::fromUtf8(QJsonDocument(Md->State()).toJson(QJsonDocument::Compact))),
                                  15000);
         QCOMPARE(Md->State()["problems"].toInt(), 0);

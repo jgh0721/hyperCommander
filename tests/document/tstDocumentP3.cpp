@@ -5,6 +5,7 @@
 #include "HyperCommanderBuiltInPlugin/SevenZip/builtinSevenZip.hpp"
 #include <QtTest>
 #include "../nativeTestInput.hpp"
+#include "markdownPreviewState.hpp"
 #include <QJsonDocument>
 #include <QJsonArray>
 #include <QFile>
@@ -676,7 +677,7 @@ void viewerTabEmbedding(){
     QFETCH(QStringList, Kinds);
     const auto Corpus = qEnvironmentVariable("HC_RHWP_TEST_CORPUS");
     const auto Epub = qEnvironmentVariable("HC_EPUB_READER_EPUB");
-    if (Corpus.isEmpty() || Epub.isEmpty()) QSKIP("HWP and EPUB fixtures required");
+    if (Kinds != QStringList{"markdown"} && (Corpus.isEmpty() || Epub.isEmpty())) QSKIP("HWP and EPUB fixtures required");
     QTemporaryDir Root;
     const auto Markdown = Root.filePath("sample.md"); QVERIFY(Put(Markdown, "# Viewer tab\n\nMixed documents.\n"));
     const QMap<QString, QString> Paths{{"hwp", Corpus + "/c02.hwp"}, {"hwpx", Corpus + "/c05.hwpx"},
@@ -721,6 +722,10 @@ void viewerTabEmbedding(){
         }, 45000));
         const auto State = Surface.Details().documentState_; Ids << State["activeDocumentId"].toString();
         QCOMPARE(State["documents"].toArray().size(), Index + 1);
+        if (Kinds[Index] == "markdown") {
+            const auto Preview = [&] { return Doc(Surface.Details().documentState_, Ids.last())["view"].toObject()["markdown"].toObject(); };
+            QTRY_VERIFY2_WITH_TIMEOUT(hc::tests::MarkdownRendered(Preview()), qPrintable(QJsonDocument(Preview()).toJson(QJsonDocument::Compact)), 15000);
+        }
     }
     for (const auto& Size : {QSize(900, 650), QSize(1180, 850)}) {
         // FullViewer presents a separate host window; the Qt surface is only its controller.

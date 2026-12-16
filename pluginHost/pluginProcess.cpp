@@ -343,12 +343,12 @@ namespace hc::plugins
         JOBOBJECT_BASIC_UI_RESTRICTIONS Ui{JOB_OBJECT_UILIMIT_HANDLES | JOB_OBJECT_UILIMIT_READCLIPBOARD | JOB_OBJECT_UILIMIT_WRITECLIPBOARD
             | JOB_OBJECT_UILIMIT_SYSTEMPARAMETERS | JOB_OBJECT_UILIMIT_DISPLAYSETTINGS | JOB_OBJECT_UILIMIT_GLOBALATOMS | JOB_OBJECT_UILIMIT_DESKTOP | JOB_OBJECT_UILIMIT_EXITWINDOWS};
         if (Limits.purpose_ == HostPurpose::Configuration) Ui.UIRestrictionsClass &= ~JOB_OBJECT_UILIMIT_HANDLES;
-#if defined(HC_RHWP_HOST_RUNTIME) || defined(HC_EPUB_HOST_RUNTIME)
-        // A reviewed, signed built-in workspace must create nested WebEngine
-        // Jobs and native print dialogs. UI-restricted Jobs cannot do that.
-        // Third-party plugin hosts keep the restrictions above.
-        if(S.documentViewer_)Ui.UIRestrictionsClass=0;
-#endif
+        // Markdown and RST also use sandboxed WebEngine, even without EPUB or
+        // RHWP. DESKTOP blocks Chromium's alternate desktop CHECK. Remaining
+        // UI limits prevent it from launching the renderer in its own Job.
+        // Only the admitted built-in viewer at the canonical package path needs
+        // this exception. Keep its restricted token and kill-on-close Job.
+        if (S.documentViewer_) Ui.UIRestrictionsClass = 0;
         if (!SetInformationJobObject(S.job_.Get(), JobObjectBasicUIRestrictions, &Ui, sizeof(Ui))) return HostError("host-job-ui", GetLastError());
         // An unprivileged host cannot OpenProcess on an elevated parent. Give
         // it only a lifetime/identity handle, through an explicit inheritance
@@ -597,7 +597,7 @@ namespace hc::plugins
             if(!QueryInformationJobObject(S.job_.Get(),JobObjectBasicUIRestrictions,&Ui,sizeof(Ui),nullptr))return HostError("host-viewer-ui-policy",GetLastError());
             const bool Restricted=(Ui.UIRestrictionsClass&JOB_OBJECT_UILIMIT_HANDLES)!=0;
             // A grant is valid only for a Job with HANDLES restrictions. The
-            // RHWP-enabled built-in workspace has native desktop UI access.
+            // built-in workspace has native desktop UI access.
             if(Restricted && !Replacing){
                 if(!UserHandleGrantAccess(Parent,S.job_.Get(),TRUE))return HostError("host-viewer-parent-grant",GetLastError());
                 S.viewerParent_=Parent;

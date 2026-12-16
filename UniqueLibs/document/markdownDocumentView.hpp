@@ -168,6 +168,9 @@ class MarkdownDocumentView final : public QWidget
     QString modeBeforePreviewOnly_;
     void alignPreview();
     void report(const QJsonObject &Value);
+    void renderFailed(const QString &Reason);
+    void resetPreview();
+    void showSourceError(const QString &Reason);
     // Source -> preview: runs on editor signals, never on a timer.
     void sampleSource();
     // Only tracks which pane owns the native keyboard focus.
@@ -219,7 +222,8 @@ class MarkdownDocumentView final : public QWidget
     MarkdownProcessView *preview_;
     QLabel *message_;
     QMap<QString, QAction *> actions_;
-    QTimer debounce_, sample_, sampleSoon_;
+    QTimer debounce_, sample_, sampleSoon_, renderTimeout_;
+    bool retried_ = false;
     // The editor's side of scroll sync: when a preview report is followed, when the editor answers.
     PreviewScrollSync sync_;
     // lastInput_: last key or IME event in the source. deferredSince_: a due render first waited

@@ -235,15 +235,23 @@ MarkdownDocumentView::MarkdownDocumentView(QTextView *Source, const QString &Pat
     previewStack_ = new QStackedWidget(previewPanel_);
     preview_ = new MarkdownProcessView(previewStack_, IsHtml());
     previewStack_->addWidget(preview_);
-    // A delayed renderer error must not take height away from the source editor.
-    // Its page belongs to the preview, and its text cannot change the stack's minimum size.
-    message_ = new QLabel(previewStack_);
+    // HTML keeps its error page. A Markdown fallback shows the reason above the source.
+    message_ = new QLabel(this);
     message_->setObjectName("markdownRenderError");
+    message_->setTextFormat(Qt::PlainText);
     message_->setWordWrap(true);
     message_->setAlignment(Qt::AlignLeft | Qt::AlignTop);
     message_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Ignored);
     message_->setTextInteractionFlags(Qt::TextSelectableByMouse | Qt::TextSelectableByKeyboard);
-    previewStack_->addWidget(message_);
+    if (IsHtml())
+        previewStack_->addWidget(message_);
+    else
+    {
+        Layout->addWidget(message_);
+        message_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+        message_->setMaximumHeight(message_->fontMetrics().lineSpacing() * 3);
+        message_->hide();
+    }
     PreviewLayout->addWidget(previewStack_);
     splitter_->addWidget(previewPanel_);
     Layout->addWidget(splitter_);
@@ -276,6 +284,12 @@ MarkdownDocumentView::MarkdownDocumentView(QTextView *Source, const QString &Pat
         emit Changed();
     });
     connect(preview_, &MarkdownProcessView::Reported, this, &MarkdownDocumentView::report);
+    renderTimeout_.setSingleShot(true);
+    // Allow both attempts to finish inside the viewer's 30 s open deadline.
+    renderTimeout_.setInterval(12000);
+    connect(&renderTimeout_, &QTimer::timeout, this, [this] {
+        renderFailed(tr("미리보기 응답 시간이 초과되었습니다."));
+    });
     // Before the preview window attaches, a right click lands on the host widget itself.
     connect(preview_, &QWidget::customContextMenuRequested, this, [this](const QPoint &Position) {
         showPreviewMenu({{"type", "context"}, {"x", Position.x() / qMax(.1, zoom_)}, {"y", Position.y() / qMax(.1, zoom_)}, {"line", 0}});
@@ -566,7 +580,10 @@ bool MarkdownDocumentView::Run(const QString &Id, const QJsonValue &Value)
     }
     else if (Id == "markdown.refresh")
     {
-        if (!error_.isEmpty())
+        retried_ = false;
+        if (!IsHtml() && !error_.isEmpty() && mode_ == "source")
+            mode(previewTaken_ ? "split" : "preview");
+        if (IsHtml() && !error_.isEmpty())
             preview_->Restart();
         Refresh(true);
     }
@@ -744,14 +761,24 @@ void MarkdownDocumentView::Refresh(bool Force)
 {
     debounce_.stop();
     deferredSince_.invalidate();
-    if (mode_ == "source" && !previewTaken_ && !Force) {
+    if (mode_ == "source" && !Force) {
         refreshSourceOutline();
         return;
     }
     auto *Backend = static_cast<ScintillaQtDirectBackend *>(source_->Backend());
     const qint64 Length = Backend->Send(SCI_GETLENGTH);
+    if (!IsHtml() && Length > PreviewBytes)
+    {
+        showSourceError(tr("미리보기는 16 MiB 이하 문서를 지원합니다."));
+        return;
+    }
     if (!Force && Length > AutoRenderBytes)
     {
+        if (!IsHtml() && !sentValid_)
+        {
+            showSourceError(tr("8 MiB를 넘는 문서입니다. 미리보기 갱신을 눌러 직접 렌더링하세요."));
+            return;
+        }
         status_ = tr("대용량 · 수동 갱신 필요");
         render_ = RenderState::Manual;
         emit Changed();
@@ -801,6 +828,8 @@ void MarkdownDocumentView::Refresh(bool Force)
     shifts_.clear();
     shiftsOverflow_ = false;
     error_.clear();
+    if (!IsHtml())
+        message_->hide();
     previewStack_->setCurrentWidget(preview_);
     status_ = source_->isContentTruncated() ? tr("부분 미리보기 갱신 중") : tr("갱신 중");
     render_ = RenderState::Rendering;
@@ -847,7 +876,55 @@ void MarkdownDocumentView::Refresh(bool Force)
     sentOptions_ = options_;
     sentValid_ = true;
     renderClock_.start();
+    if (!IsHtml())
+        renderTimeout_.start();
     preview_->Send(Message);
+    emit Changed();
+}
+void MarkdownDocumentView::resetPreview()
+{
+    renderTimeout_.stop();
+    preview_->Stop();
+    sentValid_ = false;
+    rendered_ = -1;
+    renderBlocks_ = {};
+    renderedAt_ = {};
+    renderClock_.invalidate();
+}
+void MarkdownDocumentView::showSourceError(const QString &Reason)
+{
+    resetPreview();
+    error_ = Reason;
+    status_ = tr("갱신 실패");
+    message_->setText(Reason);
+    message_->setToolTip(Reason);
+    message_->show();
+    if (previewOnly_)
+        emit FullScreenToggleRequested();
+    if (previewTaken_)
+        modeBeforeTaken_ = "source";
+    if (mode_ != "source")
+        mode("source");
+    else
+        emit Changed();
+}
+void MarkdownDocumentView::renderFailed(const QString &Reason)
+{
+    if (retried_ || mode_ == "source")
+    {
+        showSourceError(tr("미리보기를 열 수 없어 원문을 표시합니다. %1").arg(Reason));
+        return;
+    }
+    resetPreview();
+    retried_ = true;
+    status_ = tr("미리보기 다시 시작 중");
+    render_ = RenderState::Rendering;
+    // Leave the failed QProcess signal handler before starting its replacement.
+    // A new helper has no edit base. Resend a full snapshot of the current source.
+    QTimer::singleShot(0, this, [this] {
+        if (!sentValid_ && mode_ != "source")
+            Refresh(true);
+    });
     emit Changed();
 }
 void MarkdownDocumentView::report(const QJsonObject &Value)
@@ -918,6 +995,11 @@ void MarkdownDocumentView::report(const QJsonObject &Value)
         return;
     if (Type == "error")
     {
+        if (!IsHtml())
+        {
+            renderFailed(Value["message"].toString());
+            return;
+        }
         // A failed or restarted helper shows nothing: the next request must be sent.
         sentValid_ = false;
         error_ = Value["message"].toString();
@@ -928,6 +1010,7 @@ void MarkdownDocumentView::report(const QJsonObject &Value)
     }
     else if (Type == "rendered")
     {
+        renderTimeout_.stop();
         rendered_ = renderRequested_;
         status_ = renderRequested_ != revision_ ? tr("갱신 대기") : source_->isContentTruncated() ? tr("부분 미리보기") : tr("최신");
         render_ = renderRequested_ != revision_ ? RenderState::Waiting
@@ -1476,6 +1559,7 @@ void MarkdownDocumentView::showOutlineMenu(const QPoint &Position)
 QJsonObject MarkdownDocumentView::State() const
 {
     return {{"mode", mode_},
+            {"pending", !IsHtml() && mode_ != "source" && rendered_ < 0},
             {"revision", revision_},
             {"renderedRevision", rendered_},
             {"editRenders", editRenders_},

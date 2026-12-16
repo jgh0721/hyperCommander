@@ -756,7 +756,11 @@ namespace hc::plugins
                                     && !Slot["canSave"].toBool() && !Slot["canSaveAs"].toBool();
                                 const bool ImageSource=Slot["imagePresentationReady"].toBool() && !Slot["loading"].toBool()
                                     && Slot["lifecycle"].toString()=="ready";
-                                if (EpubSource || ImageSource || (Current.Value()["idle"].toBool() && !Slot["loading"].toBool() && Slot["lifecycle"].toString() == "ready")) {
+                                // Bind the stable text before the renderer's retry deadline. The surface
+                                // still waits for the rendered frame or an explicit source fallback.
+                                const bool MarkdownSource = Slot["sourceReady"].toBool()
+                                    && Slot["view"].toObject()["markdown"].toObject()["pending"].toBool();
+                                if (EpubSource || MarkdownSource || ImageSource || (Current.Value()["idle"].toBool() && !Slot["loading"].toBool() && Slot["lifecycle"].toString() == "ready")) {
                                     Hash = QByteArray::fromHex(Slot["inputSha256"].toString().toLatin1());
                                     break;
                                 }
