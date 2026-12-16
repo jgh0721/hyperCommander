@@ -637,7 +637,8 @@ private slots:
                     Owners.insert(Ext, G["name"].toString());
                 }
         }
-        QCOMPARE(Owners.size(), 443);
+        QCOMPARE(Owners.size(), 444);
+        QVERIFY(Owners.contains("tak"));
         FileColorRules Rules; QVERIFY(Rules.Load(Fresh).isEmpty());
         const auto Style = [&](const QString& Name, quint32 Attributes = 0, quint64 Size = 1, bool Dark = false) {
             hc::settings::FileRuleInput Input{Name, Attributes, Size, Dark};
@@ -980,7 +981,8 @@ private slots:
     void defaultResource()
     {
         const auto Definition = MenuDefinition::Parse(hc::defaults::MenuBarDefaults(), {}, {"plugins", "automation"});
-        QVERIFY2(Definition.error_.isEmpty(), qPrintable(Definition.error_)); QCOMPARE(Definition.menus_.size(), 9);
+        QVERIFY2(Definition.error_.isEmpty(), qPrintable(Definition.error_)); QCOMPARE(Definition.menus_.size(), 10);
+        QVERIFY(hc::defaults::MenuBarDefaults().contains("hc.tag.organize"));
     }
     void stockSelectionMenuUpgradePreservesUserFile()
     {

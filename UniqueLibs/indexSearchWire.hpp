@@ -53,6 +53,7 @@ namespace hc::index
         {
             quint32 Size = 0;
             if (!Take(Bytes, Size) || Size > Bytes.size() || Size > 131072) return false;
+            if (!Bytes.first(Size).isValidUtf8()) return false;
             Value = QString::fromUtf8(Bytes.first(Size));
             Bytes = Bytes.sliced(Size);
             return !Value.contains(QChar::Null);
@@ -84,7 +85,7 @@ namespace hc::index
             const auto Parts = R.match_.split(':');
             const bool Korean = Parts.front() == "korean";
             const auto Kind = Korean ? Parts.value(1) : Parts.front();
-            if ((Kind != "starts" && Kind != "contains" && Kind != "ends" && Kind != "endstem" && Kind != "content" && Kind != "syntax" && Kind != "everything") || Parts.size() > (Korean ? 3 : 1)) return {};
+            if ((Kind != "starts" && Kind != "contains" && Kind != "ends" && Kind != "endstem" && Kind != "content" && Kind != "syntax" && Kind != "everything" && !(Kind == "props" && !Korean)) || Parts.size() > (Korean ? 3 : 1)) return {};
             if (Parts.size() == 3) {
                 bool Ok = false;
                 const int At = Parts[2].toInt(&Ok);

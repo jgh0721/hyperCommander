@@ -45,6 +45,8 @@ namespace hc::audio
         void                        SetShuffle( bool Enabled );
         void                        SetAutoNext( bool Enabled );
         // 삭제·이동·이름 변경 대상에 재생 중 파일(또는 그 상위 폴더)이 있으면 정지한다(계획 D05).
+        using PlaybackLease = std::function<std::shared_ptr<void>(const QString&)>;
+        void SetPlaybackLease(PlaybackLease Lease) { playbackLease_ = std::move(Lease); }
         bool                        ReleaseIfTarget( const QStringList& Paths );
         // 강제 종료로 남은 임시 파일을 지운다. 세션 생성 직후 백그라운드에서 한 번 부른다.
         void                        RecoverTemporaryFiles();
@@ -91,6 +93,8 @@ namespace hc::audio
         void                        save();
         std::shared_ptr<hc::storage::IMaterializer> materializer();
 
+        PlaybackLease playbackLease_;
+        std::shared_ptr<void> reading_;
         EngineFactory               factory_;
         std::unique_ptr<IAudioEngine> engine_;
         bool                        engineChecked_ = false;

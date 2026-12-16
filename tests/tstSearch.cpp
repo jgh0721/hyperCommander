@@ -27,6 +27,26 @@ using namespace hc::storage;
 class SearchTests : public QObject {
     Q_OBJECT
 private slots:
+    void tagExpressions() {
+        using hc::index::TagExpression;
+        const auto Query = TagExpression::Parse(R"(ext:mp3 artist:"ONE Two" tag.year:>=2020)");
+        QVERIFY(Query.valid_);
+        QCOMPARE(Query.names_,"ext:mp3");
+        QCOMPARE(Query.Fields(),QStringList({"tag.artist","tag.year"}));
+        hc::meta::ReadResult Song;
+        Song.state_ = hc::meta::ReadState::Hit;
+        Song.fields_["tag.artist"] = {{QString("first")},{QString("one two three")}};
+        Song.fields_["tag.year"] = {{qint64(2020)}};
+        QVERIFY(Query.Matches(Song));
+        QVERIFY(!TagExpression::Parse("tag.year:>2020").Matches(Song));
+        QVERIFY(!TagExpression::Parse("artist:=one").Matches(Song));
+        QVERIFY(!TagExpression::Parse("tag.year:abc").valid_);
+        QVERIFY(!TagExpression::Parse("tag.unknown:x").valid_);
+        QVERIFY(!TagExpression::Parse("artist:one | x").valid_);
+        QVERIFY(TagExpression::Parse(R"("artist:one" name:two path:C:/ size:>20 dm:today)").terms_.empty());
+        Song.state_ = hc::meta::ReadState::Denied;
+        QVERIFY(!Query.Matches(Song));
+    }
     void koreanPatternRanges() {
         using namespace hc::quickfind;
         const QString Initials = QStringLiteral("ㄱㄲㄴㄷㄸㄹㅁㅂㅃㅅㅆㅇㅈㅉㅊㅋㅌㅍㅎ");
@@ -125,6 +145,11 @@ private slots:
         QFile File(Source.filePath("nested/item.txt"));
         QVERIFY(File.open(QIODevice::WriteOnly)); QCOMPARE(File.write("abc"), 3); File.close();
         QProcess Server;
+        for (int I = 0; I < 65; ++I) {
+            QFile Candidate(Source.filePath(QString("track%1.mp3").arg(I)));
+            QVERIFY(Candidate.open(QIODevice::WriteOnly));
+            QCOMPARE(Candidate.write("audio"),5);
+        }
         // The absent second root stays unavailable even after the first root is searchable.
         Server.start(QCoreApplication::applicationDirPath() + "/hc-indexd.exe",
             {"user", "--root", Source.path(), "--root", Data.filePath("absent"), "--data", Data.path()});
@@ -139,6 +164,27 @@ private slots:
             QTRY_VERIFY_WITH_TIMEOUT(!Session.Running(), 5000);
             QCOMPARE(Rows, 1);
         }
+        // Two fully filtered pages must not end the search or reset its cursor.
+        hc::search::EverythingSession Tags(nullptr, Reader, {});
+        std::atomic_int Visited = 0;
+        int Matched = 0;
+        Tags.tags_ = [&](const QStringList& Paths,const QStringList& Fields,std::stop_token) {
+            QList<hc::meta::ReadResult> Replies;
+            if (Fields != QStringList{"tag.artist"}) return Replies;
+            for (const auto& Path : Paths) {
+                hc::meta::ReadResult R;
+                R.key_.path_ = Path;
+                R.state_ = hc::meta::ReadState::Hit;
+                R.fields_["tag.artist"] = {{QString(++Visited == 65 ? "Match" : "Other")}};
+                Replies.append(R);
+            }
+            return Replies;
+        };
+        Tags.append_ = [&](auto Items) { Matched += int(Items.size()); };
+        Tags.Start("ext:mp3 artist:match","starts",50,{},"hcindex");
+        QTRY_VERIFY_WITH_TIMEOUT(!Tags.Running(),10000);
+        QCOMPARE(Visited.load(),65);
+        QCOMPARE(Matched,1);
         EntrySnapshot Target;
         Target.name_ = "nested";
         const auto Sizes = hc::folders::NativeSizes(Source.path(), {Target}, {});

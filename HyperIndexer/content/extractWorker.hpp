@@ -54,7 +54,8 @@ namespace hc::index::content
 
     // hc-indexd extract --worker: 감독이 넘긴 공유 구역에서 요청을 받아 추출하고 결과를 쓴다. 파일은 열지 않는다.
     // TestHooks는 HC_EXTRACT_TEST_HOOKS 빌드에서 --test-hooks로 띄운 때만 참이 된다.
-    int RunExtractWorker(quintptr Section, quintptr Request, quintptr Response, bool TestHooks);
+    class TagRangeSource;
+    int RunExtractWorker(quintptr Section, quintptr Request, quintptr Response, bool TestHooks, quint32 Version);
 
     // 상주 추출 워커 감독. 여러 스레드에서 불러도 된다: 슬롯(워커 프로세스 + 공유 구역) N개를 두고, 빈 슬롯이 없으면 기다린다.
     // 기본은 슬롯 1개다 — 문서는 본문 후보의 일부(D: 3,200개)이고 워커 하나가 최대 192 MB를 쓸 수 있어서, 상시 메모리를 늘리지
@@ -71,12 +72,15 @@ namespace hc::index::content
             quint32 failureCache_ = 4096;       // 같은 실행 안 실패 캐시 항목 수
             bool testHooks_ = false;            // 시험 전용: 워커를 --test-hooks로 띄운다
             QString executable_;                // 비우면 applicationDirPath()/hc-indexd.exe
+            quint32 testVersion_ = 0;
         };
 
         struct Statistics
         {
             quint64 documents_ = 0, started_ = 0, recycled_ = 0, idleRestarts_ = 0;
             quint64 crashes_ = 0, timeouts_ = 0, memoryLimits_ = 0, cancelled_ = 0, cacheHits_ = 0;
+            quint64 peakWorkerBytes_ = 0;
+            DWORD workerPid_ = 0;
         };
 
         ExtractSupervisor();
@@ -91,13 +95,17 @@ namespace hc::index::content
             QByteArrayView ContentKey = {});
         // 편의용: 파일을 읽어 넘긴다. 해시를 위해 이미 읽은 바이트가 있으면 위 함수를 쓴다(파일을 두 번 열지 않도록).
         ExtractOutcome Extract(const QString& Path, ExtractFormat Format, quint32 MaxChars, const std::atomic_bool& Cancel);
+        ExtractOutcome ExtractTags(TagRangeSource& Source, QByteArrayView Extension, const std::atomic_bool& Cancel);
         Statistics Stats() const;
         // 새 요청을 막고 진행 중인 요청이 끝나기를 기다린 뒤 워커를 모두 끝낸다.
         void Shutdown();
 
     private:
         struct Slot;
-        ExtractOutcome run(Slot& Target, QByteArrayView Bytes, ExtractFormat Format, quint32 MaxChars, const std::atomic_bool& Cancel);
+        ExtractOutcome dispatch(QByteArrayView Bytes, ExtractFormat Format, quint32 MaxChars, const std::atomic_bool& Cancel,
+            QByteArrayView ContentKey, TagRangeSource* Source);
+        ExtractOutcome run(Slot& Target, QByteArrayView Bytes, ExtractFormat Format, quint32 MaxChars, const std::atomic_bool& Cancel,
+            TagRangeSource* Source);
         bool start(Slot& Target, QString& Error);
         void stop(Slot& Target);
         void count(quint64 Statistics::* Field);

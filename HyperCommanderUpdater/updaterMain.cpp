@@ -20,7 +20,9 @@ void Launch(const hc::update::Path& Root, const hc::update::Path& Tx) {
     if (!StartupAllowed(Root)) return; const auto Image = Root / L"HyperCommander.exe"; VerifyProductSignature(Image);
     auto Command = Argument(Image.wstring());
     if (!Tx.empty() && std::filesystem::exists(Tx / L"restart.json")) {
-        const auto Config = ParseJson(ReadBounded(Tx / L"restart.json", 32768)).At("configDirectory", Json::Kind::String).text_;
+        const auto Restart = ParseJson(ReadBounded(Tx / L"restart.json", 32768));
+        const auto Config = Restart.At("configDirectory", Json::Kind::String).text_;
+        if (RestartBackground(Restart)) Command += L" --background";
         const Path Directory(Wide(Config)); if (!Directory.is_absolute()) throw std::runtime_error("update-config-directory");
         Command += L" --config-dir " + Argument(Directory.wstring());
     }

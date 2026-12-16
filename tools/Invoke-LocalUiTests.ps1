@@ -105,6 +105,18 @@ foreach ($Package in @('Addons/WLX/HyperViewer', 'Addons/WCX/IsoImage', 'Third-P
     [IO.Directory]::CreateDirectory($PackageDestination) | Out-Null
     foreach ($File in @(Get-ChildItem -LiteralPath (Join-Path $RuntimeDir $Package) -File -ErrorAction SilentlyContinue)) { Copy-Item -LiteralPath $File.FullName -Destination $PackageDestination }
 }
+if ($TestFunctions -match '^tag') {
+    $Translations = Join-Path $RunDir 'Libs/translations'
+    [IO.Directory]::CreateDirectory($Translations) | Out-Null
+    Copy-Item -LiteralPath (Join-Path $RuntimeDir 'Libs/translations/hypercommander_tag_en.qm') -Destination $Translations
+    foreach ($Relative in @('Addons/WDX/HyperTag', 'tag-data/core')) {
+        $Destination = Join-Path $RunDir $Relative
+        [IO.Directory]::CreateDirectory($Destination) | Out-Null
+        foreach ($File in Get-ChildItem -LiteralPath (Join-Path $RuntimeDir $Relative) -File) {
+            Copy-Item -LiteralPath $File.FullName -Destination $Destination -Force
+        }
+    }
+}
 # Markdown and reStructuredText previews share the root WebEngine executable, resources and locales.
 foreach ($Name in @('hc-markdown-render.exe', 'hc-rst-preview.exe', 'QtWebEngineProcess.exe')) {
     Copy-Item -LiteralPath (Join-Path $RuntimeDir $Name) -Destination $RunDir
@@ -205,6 +217,9 @@ try {
     if (-not $Started) { throw 'Could not start local UI tests' }
     $ErrorRead = $Process.StandardError.ReadToEndAsync()
     if (-not $Process.WaitForExit($TimeoutSeconds * 1000)) { throw 'Local UI tests timed out' }
+    if ($TestFunctions -match '^(columnSortStreamUi|tagPanelPerfUi)$') {
+        Get-Content -Encoding UTF8 -LiteralPath (Join-Path $RunDir 'result.txt') | Select-String '^QINFO\s+' | ForEach-Object { $_.Line }
+    }
     Get-Content -Encoding UTF8 -LiteralPath (Join-Path $RunDir 'result.txt') -Tail 20
     if ($Process.ExitCode -ne 0) { throw "Local UI tests failed: $($Process.ExitCode)" }
 }

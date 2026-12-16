@@ -5,6 +5,8 @@
 #include "HyperIndexer/content/contentSniff.hpp"
 #include "HyperIndexer/content/extract.hpp"
 #include "HyperIndexer/content/extractWorker.hpp"
+#include "HyperIndexer/content/tagRangeSource.hpp"
+#include <tlhelp32.h>
 
 /// 공통 라이브러리
 #include "commonLibs/document/epub/epubArchive.hpp"
@@ -997,6 +999,117 @@ namespace hc::index::tests
             Summary += "\n";
             qInfo().noquote() << Summary;
             WriteText(StatusOnly ? "extract-docs-status.txt" : "extract-docs.txt", Summary, false);
+        }
+    }
+
+    void ContentTagRanges()
+    {
+        using namespace hc::index::content;
+        QTemporaryDir Temp;
+        QVERIFY(Temp.isValid());
+        const auto Path = Temp.filePath("input.flac");
+        QVERIFY(QFile::copy(QFINDTESTDATA("data/tags/core/sample.flac"), Path));
+        std::atomic_bool Cancel{false};
+        TagRangeSource Source(Path);
+        QVERIFY(Source.Valid());
+        const auto Size = Source.Key().rev_.size_;
+        std::array<char, RangeBytes> Block{};
+        DWORD Done{};
+        const auto Read = [&](qint64 At, qint64 N) {
+            return Source.Read(At, N, Block.data(), Done, Cancel, QDeadlineTimer(5000));
+        };
+        QCOMPARE(Read(INT64_MAX - 2, 3), ExtractFailure::Corrupt);
+        QCOMPARE(Read(-1, 1), ExtractFailure::Corrupt);
+        QCOMPARE(Read(Size - 1, 9), ExtractFailure::None);
+        QCOMPARE(Done, 1u);
+        QCOMPARE(Read(Size, 1), ExtractFailure::None);
+        QCOMPARE(Done, 0u);
+        QCOMPARE(Read(0, RangeBytes + 1), ExtractFailure::TooLarge);
+        for (int I = Source.Requests(); I < MaxRanges; ++I) QCOMPARE(Read(Size, 1), ExtractFailure::None);
+        QCOMPARE(Read(0, 1), ExtractFailure::TooLarge);
+        {
+            QFile Big(Temp.filePath("block"));
+            QVERIFY(Big.open(QIODevice::WriteOnly) && Big.resize(RangeBytes));
+            Big.close();
+            TagRangeSource Limited(Big.fileName());
+            for (int I = 0; I < 128; ++I)
+                QCOMPARE(Limited.Read(0, RangeBytes, Block.data(), Done, Cancel, QDeadlineTimer(5000)), ExtractFailure::None);
+            QCOMPARE(Limited.Bytes(), meta::limits::IndexReadBytes);
+            QCOMPARE(Limited.Read(0, 1, Block.data(), Done, Cancel, QDeadlineTimer(5000)), ExtractFailure::TooLarge);
+        }
+        ExtractSupervisor::Options Settings;
+        Settings.testHooks_ = true;
+        Settings.recycleAfter_ = 1;
+        ExtractSupervisor Worker(Settings);
+        const auto Good = [&] {
+            TagRangeSource Input(Path);
+            const auto Result = Worker.ExtractTags(Input, "flac", Cancel);
+            if (!Result.Ok()) qInfo() << "METRIC failure" << int(Result.failure_) << Result.reason_ << Input.Bytes();
+            return Result.Ok() && Input.Bytes() && Result.text_.contains("tag.title");
+        };
+        QVERIFY(Good());
+        const auto Pid = Worker.Stats().workerPid_;
+        HANDLE Snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPMODULE, Pid);
+        QVERIFY(Snapshot != INVALID_HANDLE_VALUE);
+        const auto Release = qScopeGuard([&] { CloseHandle(Snapshot); });
+        MODULEENTRY32W Module{sizeof(Module)};
+        QVERIFY(Module32FirstW(Snapshot, &Module));
+        QStringList Loaded;
+        const auto Root = QCoreApplication::applicationDirPath().toLower() + '/';
+        do {
+            const auto Name = QDir::fromNativeSeparators(QString::fromWCharArray(Module.szExePath)).toLower();
+            if (Name.startsWith(Root + "addons/") || Name.startsWith(Root + "libs/")) Loaded.append(Name.sliced(Root.size()));
+            QVERIFY(!Name.endsWith(".wdx") && !Name.endsWith(".wdx64") && !Name.contains("exiftool") && !Name.contains("hc-xmp"));
+            if (Name.endsWith("/libheif.dll")) QVERIFY(Name == Root + "libs/libheif/libheif.dll");
+        } while (Module32NextW(Snapshot, &Module));
+        Loaded.sort();
+        QVERIFY(Loaded == QStringList({"addons/wdx/hypertag/hc_tag_core.dll", "libs/libheif/libheif.dll"}));
+        QVERIFY(Good());
+        QCOMPARE(Worker.Stats().recycled_, 1ull);
+        QVERIFY(Worker.Stats().peakWorkerBytes_ < (192ull << 20));
+        TagRangeSource Delayed(Path);
+        auto Pending = std::async(std::launch::async, [&] { return Worker.ExtractTags(Delayed, "delay", Cancel); });
+        QThread::msleep(100);
+        Cancel = true;
+        QCOMPARE(Pending.get().failure_, ExtractFailure::Cancelled);
+        Cancel = false;
+        QVERIFY(Good());
+        TagRangeSource Changed(Path);
+        Pending = std::async(std::launch::async, [&] { return Worker.ExtractTags(Changed, "delay", Cancel); });
+        QThread::msleep(100);
+        QFile File(Path);
+        QVERIFY(File.open(QIODevice::Append) && File.write("x") == 1);
+        File.close();
+        QCOMPARE(Pending.get().reason_, QStringLiteral("range-changed"));
+        TagRangeSource Next(Path);
+        Settings.timeoutMs_ = 150;
+        QCOMPARE(ExtractSupervisor(Settings).ExtractTags(Next, "delay", Cancel).failure_, ExtractFailure::Timeout);
+        Settings.timeoutMs_ = 5000;
+        Settings.testVersion_ = 1;
+        QCOMPARE(ExtractSupervisor(Settings).ExtractTags(Next, "flac", Cancel).failure_, ExtractFailure::Crash);
+        QCOMPARE(RunExtractWorker(1, 1, 1, false, 1), 2);
+
+        // 시험 복사본에서만 DLL 끝에 한 바이트를 붙인다. 로드 가능한 PE라도 기본 해시가 아니면 거절한다.
+        QTemporaryDir Bundle;
+        QVERIFY(Bundle.isValid());
+        const auto Core = QStringLiteral("Addons/WDX/HyperTag/hc_tag_core.dll");
+        const auto Heif = QStringLiteral("Libs/libheif/libheif.dll");
+        for (const auto& Relative : QStringList{"hc-indexd.exe", "Qt6Core.dll", "Qt6Network.dll", Core, Heif}) {
+            const auto To = Bundle.filePath(Relative);
+            QVERIFY(QDir().mkpath(QFileInfo(To).path()) && QFile::copy(Root + Relative, To));
+        }
+        Settings.testVersion_ = 0;
+        Settings.executable_ = Bundle.filePath("hc-indexd.exe");
+        for (const auto& ModulePath : {Heif, Core}) {
+            QFile Modified(Bundle.filePath(ModulePath));
+            QVERIFY(Modified.open(QIODevice::Append) && Modified.write("x") == 1);
+            Modified.close();
+            ExtractSupervisor Probe(Settings);
+            TagRangeSource Input(Path);
+            if (ModulePath == Heif) {
+                QCOMPARE(Probe.ExtractTags(Input, "heic", Cancel).failure_, ExtractFailure::Unavailable);
+                QVERIFY(Probe.ExtractTags(Input, "flac", Cancel).Ok());
+            } else QCOMPARE(Probe.ExtractTags(Input, "flac", Cancel).failure_, ExtractFailure::Unavailable);
         }
     }
 

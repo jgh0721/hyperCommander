@@ -4,6 +4,8 @@
 // 픽스처는 모두 직접 만든 문장이다.
 namespace hc::index::tests
 {
+    void ContentPropsIndex();
+    void ContentPropsMeasure();
     void ContentMigration();            // hcko1 → v2 전환, 전환 뒤 content.db* 없음, 중간 종료 뒤 재개
     void ContentConcurrentSearch();     // 커밋·병합 중 동시 검색
     void ContentBuildResumeAfterMerge(); // 구축 중 기본 병합 뒤 중단 → 재시작해서 이어 완성

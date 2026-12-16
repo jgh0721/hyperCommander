@@ -1,4 +1,5 @@
 ﻿#pragma once
+#include "UniqueLibs/meta/tagSettings.hpp"
 #include <QCoreApplication>
 #include "UniqueLibs/ProductContants.hpp"
 #include "../../commonLibs/Qt/sha256.hpp"
@@ -359,6 +360,7 @@ protected:
     {
         const auto Report = [&](const QString& Path) { if (!Issues.contains(Path)) Issues.append(Path); };
         auto General = Document["general"].toObject();
+        General["tags"] = hc::meta::NormalizeTagSettings(General["tags"].toObject(), Issues);
         if (!hc::defaults::ShortcutPresetIds().contains(General["shortcutPreset"].toString())) { General["shortcutPreset"] = hc::defaults::DefaultValue("general/shortcutPreset"); Report("general.shortcutPreset"); }
         for (const auto* Key : {"sizeInHeader", "sizeInFooter"})
             if (!SizeFormats().contains(General[Key].toString())) { General[Key] = hc::defaults::DefaultValue("general/" + QString(Key)); Report(QString("general.") + Key); }

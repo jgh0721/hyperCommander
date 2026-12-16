@@ -50,6 +50,8 @@ namespace hc::index
         void Start(const QStringList& Roots, const QString& Data, const QJsonObject& Config);
         void Reconfigure(const QJsonObject& Config);
         QJsonObject Stats() const;
+        std::shared_ptr<const ContentIndex> Properties() const;
+        bool Named(const meta::FileKey& File) const;
         bool RequestRebuild(const QString& Root);
         bool RefreshContent(bool Rebuild = false);
         // 본문 색인 파일을 Location으로 옮기거나(Move) 지운다. 본문 색인은 멈춘 채로 남으므로 호출자가 설정을 바꿔 다시 구성한다.
@@ -69,6 +71,9 @@ namespace hc::index
         QString data_;
         QJsonObject config_;
         std::shared_ptr<ContentIndex> content_;
+        std::shared_ptr<ContentIndex> props_;
+        void publishNames(const QString& Root, const std::shared_ptr<const ContentNames>& Names,
+            const QList<ContentKeyChange>& Changes, bool Rebuilt);
         void trackMounted(qsizetype Slot, const QString& Root, const QString& Data, const QString& Guid, bool Reconnected);
         void track(qsizetype Slot, const QString& Root, const QString& Data);
         std::vector<std::shared_ptr<const VolumeView>> volumes_;

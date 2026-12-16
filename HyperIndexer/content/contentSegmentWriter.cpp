@@ -3,6 +3,7 @@
 
 /// 모듈
 #include "postingCodec.hpp"
+#include "propsFormat.hpp"
 
 /// 플랫폼/프레임워크 헤더파일
 #include <QBuffer>
@@ -328,7 +329,9 @@ namespace hc::index::content
 
         std::vector<SegmentStreamSection> sections(QBuffer& Meta, std::span<const SegmentStreamSection> Extra)
         {
-            const format::SegmentMeta Value{format::Version, format::TokenizerVersion, docsWritten_, 0, postingsWritten_};
+            const bool Props = std::any_of(Extra.begin(), Extra.end(), [](const auto& Section) { return Section.name_ == "props"; });
+            const format::SegmentMeta Value{Props ? props::SegmentVersion : format::Version, format::TokenizerVersion,
+                docsWritten_, 0, postingsWritten_};
             Meta.setData(QByteArray(reinterpret_cast<const char*>(&Value), sizeof(Value)));
             if (!Meta.open(QIODevice::ReadOnly)) return {};
             std::vector<SegmentStreamSection> Result{

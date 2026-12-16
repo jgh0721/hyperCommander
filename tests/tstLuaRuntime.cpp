@@ -20,6 +20,18 @@ public:
 class LuaTests : public QObject {
     Q_OBJECT
 private slots:
+    void companionParameters() {
+        auto Api = std::make_shared<EchoApi>();
+        auto Runtime = MakeLuaRuntime();
+        QVERIFY(Runtime->Load(Api,{}).HasValue());
+        auto Result = Runtime->Evaluate("return hc.fs.companions('selected')");
+        QVERIFY(Result.HasValue());
+        QCOMPARE(std::get<std::string>(std::get<Object>(Result.Value().data_).at("handle").data_),std::string("selected"));
+        Result = Runtime->Evaluate("return hc.fs.copy('context',{companions=false})");
+        QVERIFY(Result.HasValue());
+        const auto& Parameters=std::get<Object>(Result.Value().data_).at("parameters");
+        QVERIFY(!std::get<bool>(std::get<Object>(Parameters.data_).at("companions").data_));
+    }
     void compiledReadOnlyColumns() {
         auto Runtime = MakeLuaColumnRuntime(); RuntimeLimits Limits; Limits.instructions_ = 100000; Limits.wallTime_ = std::chrono::milliseconds(75);
         QVERIFY(Runtime->Prepare("local count=0; return function(item) count=count+1; return {value=item.value, count=count, safe=hc==nil and io==nil and os==nil and load==nil and debug==nil and setmetatable==nil} end", Limits).HasValue());
@@ -84,7 +96,7 @@ private slots:
         ScriptExecution Run(Api, "return hc.request('echo', {answer=42})");
         QTRY_VERIFY_WITH_TIMEOUT((Run.Tick(), !Run.IsRunning()), 5000); Run.Tick();
         QVERIFY(Run.Outcome()->HasValue()); QVERIFY(Api->ownerCorrect_); QVERIFY(Api->closed_); QCOMPARE(Api->calls_, 1);
-        RuntimeLimits Limits; Limits.instructions_ = UINT64_MAX;
+        RuntimeLimits Limits;
         auto PendingApi = std::make_shared<EchoApi>();
         ScriptExecution Pending(PendingApi, "while true do end", Limits);
         Pending.Cancel(); QTRY_VERIFY_WITH_TIMEOUT(!Pending.IsRunning(), 2000); QVERIFY(PendingApi->closed_);

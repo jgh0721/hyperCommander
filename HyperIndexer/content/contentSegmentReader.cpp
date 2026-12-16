@@ -3,6 +3,7 @@
 
 /// 모듈
 #include "postingCodec.hpp"
+#include "propsStore.hpp"
 
 /// 공통 라이브러리
 #include "commonLibs/storage/crc32c.hpp"
@@ -171,8 +172,10 @@ namespace hc::index::content
                 return false;
             }
         }
-        if (!readRow(Section("meta"), meta_)
-            || meta_.version_ != format::Version || meta_.tokenizerVersion_ != format::TokenizerVersion) return false;
+        if (!readRow(Section("meta"), meta_) || meta_.tokenizerVersion_ != format::TokenizerVersion) return false;
+        const bool Props = file_ ? file_->fixed_.contains("props") : image_.Contains("props");
+        if (Props ? (meta_.version_ != props::SegmentVersion || !props::Validate(Section("props")))
+                  : meta_.version_ != format::Version) return false;
         const auto Dict = Section("dict");
         if (Dict.size() < sizeof(dictionaryHeader_) || !readRow(Dict.first(sizeof(dictionaryHeader_)), dictionaryHeader_))
             return false;

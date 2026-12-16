@@ -5,6 +5,10 @@
 /// 고유 라이브러리
 #include "UniqueLibs/errorPresentation.hpp"
 #include "UniqueLibs/productDefaults.hpp"
+#include "UniqueLibs/meta/tagFields.hpp"
+#include "UniqueLibs/meta/companionDialog.hpp"
+#include "UniqueLibs/meta/metaService.hpp"
+#include "UniqueLibs/columnPluginFields.hpp"
 #include "UniqueLibs/qtMessageDialog.hpp"
 #include "UniqueLibs/settings/appSettings.hpp"
 /// 공통 라이브러리
@@ -68,6 +72,46 @@ fm::ui::RenameTone ToneOf(filetools::MaskGroup Group) {
     return RenameTone::Plain;
 }
 bool IsErrorRow(const RenameRow& Row) { return Row.status_ == RenameStatus::Error || Row.status_ == RenameStatus::MaskError; }
+bool tagsEnabled()
+{
+    const auto Tags = settings::AppSettings().Read(settings::Section::General).toObject()["tags"].toObject();
+    return hc::meta::TagsEnabled(Tags);
+}
+
+void loadTags(filetools::RenamePlanInput& Input, const QStringList& Fields, const QString& Config,
+    quint64 Generation, std::stop_token Stop, QHash<QString,meta::FileKey>& Keys)
+{
+    using namespace hc::columns;
+    auto Service = meta::Service::Shared(Config);
+    if (!Service) return;
+    auto Projection = Fields;
+    if (Projection.contains("tag.resolution"))
+        Projection += QStringList{"tag.photo.width","tag.photo.height","tag.video.width","tag.video.height"};
+    QHash<QString,FieldValues> ByPath;
+    for (int First=0; First<Input.sources_.size() && !Stop.stop_requested(); First+=256) {
+        QList<meta::Request> Requests;
+        for (int I=First; I<qMin<qsizetype>(First+256,Input.sources_.size()); ++I) {
+            const auto& E = Input.sources_[I];
+            if (Input.excluded_.contains(I) || E.directory_ || E.identity_.isEmpty()) continue;
+            Requests.append({E.path_,E.identity_,E.size_,E.modified_});
+        }
+        const auto Tickets = Service->RequestBatch(Requests,{Projection},Stop,Generation);
+        for (int I=0; I<Tickets.size(); ++I) {
+            while (Tickets[I].wait_for(std::chrono::milliseconds(20))!=std::future_status::ready)
+                if (Stop.stop_requested()) return;
+            const auto& R = Tickets[I].get().result_;
+            if (Stop.stop_requested()) return;
+            if (R.state_!=meta::ReadState::Hit || R.generation_!=Generation || R.key_.path_!=Requests[I].path_) continue;
+            Keys.insert(R.key_.path_,R.key_);
+            ByPath.insert(R.key_.path_,TagCells(R,Fields));
+        }
+    }
+    // PlanRename sorts its input again for counters. File order is never an ID.
+    Input.column_ = [ByPath=std::move(ByPath)](const QString& Id,const filetools::Entry& Source) {
+        return ByPath.value(Source.path_).value(Id,CellValue::Missing(ValueState::Error,"tag-result"));
+    };
+}
+
 const QList<MaskEdit::Completion>& Completions(bool Find) {
     // Find has no case switches; raw items ([[ ]]) are not offered after '['.
     static const auto Build = [](bool Without) {
@@ -177,6 +221,15 @@ BatchRenameDialog::BatchRenameDialog(const QStringList& Paths, bool Supported, Q
     previewTimer_ = new QTimer(this); previewTimer_->setSingleShot(true); previewTimer_->setInterval(80);
     controls_ = new QWidget(this); auto* Layout = new QVBoxLayout(controls_); Layout->setContentsMargins(0, 0, 0, 0); Layout->setSpacing(8);
     BodyLayout()->setSpacing(6); BodyLayout()->addWidget(controls_, 1);
+    if (!InArchive && tagsEnabled()) {
+        auto Fields = columns::PluginFields::Instance().Fields();
+        if (!columns::PluginFields::Instance().SnapshotSource()) Fields += columns::TagFields();
+        for (const auto& Field : Fields) if (Field.provider_==columns::ProviderKind::Tag) {
+            auto Body = "="+Field.id_;
+            if (Field.type_==columns::FieldType::Timestamp) Body += "|yyyyMMdd-HHmmss";
+            tagTokens_.append({Body,Field.title_,tr("태그") + " · " + Field.group_});
+        }
+    }
     buildMaskRow();
     columns_ = new QBoxLayout(QBoxLayout::LeftToRight); columns_->setSpacing(12); Layout->addLayout(columns_, 1);
     buildRules(); buildPreview(); buildTokens();
@@ -325,17 +378,27 @@ BatchRenameDialog::BatchRenameDialog(const QStringList& Paths, bool Supported, Q
         const auto Generation = generation_; const auto Stop = planStop_.get_token(); const auto R = rules();
         filetools::RenamePlanInput Input; Input.sources_ = sources_; Input.displayOrder_ = displayOrder_; Input.manualOrder_ = manualOrder_;
         Input.excluded_ = excluded_; Input.manual_ = manual_; Input.affix_ = affix_; Input.existing_ = existing_;
+        QStringList Fields;
+        for (const auto* Edit : {mask_,extension_,find_,replace_})
+            for (const auto& Id : programOf(Edit).Columns())
+                if (columns::IsTagField(Id) && !Fields.contains(Id)) Fields.append(Id);
+        const auto Config = !archive_ && !Fields.isEmpty() && tagsEnabled() ? settings::Paths().directory_ : QString{};
+        auto Keys = std::make_shared<QHash<QString,meta::FileKey>>();
         if (archive_ && archive_->request_.destination_.nesting_.back().entry_ == "/") {
             const auto& Root = archive_->request_.archive_;
             Input.parentName_ = QFileInfo(QString::fromStdString(Root.nesting_.size() == 1 ? Root.root_ : Root.nesting_[Root.nesting_.size() - 2].entry_)).fileName();
         }
         using Preview = QList<RenameRow>; auto* Watcher = new QFutureWatcher<Preview>(this);
-        connect(Watcher, &QFutureWatcher<Preview>::finished, this, [this, Watcher, Generation] {
+        connect(Watcher, &QFutureWatcher<Preview>::finished, this, [this, Watcher, Generation, Keys] {
             auto Rows = Watcher->future().takeResult(); Watcher->deleteLater();
             if (Generation != generation_ || !ready_ || busy_ || metadataLoading_) return;
+            tagKeys_ = std::move(*Keys);
             applyPlan(std::move(Rows));
         });
-        Watcher->setFuture(QtConcurrent::run([Input = std::move(Input), R, Stop] { return filetools::PlanRename(Input, R, [Stop] { return Stop.stop_requested(); }); }));
+        Watcher->setFuture(QtConcurrent::run([Input = std::move(Input), R, Stop, Fields, Config, Generation, Keys]() mutable {
+            if (!Config.isEmpty()) loadTags(Input,Fields,Config,Generation,Stop,*Keys);
+            return filetools::PlanRename(Input, R, [Stop] { return Stop.stop_requested(); });
+        }));
     });
 }
 
@@ -528,6 +591,7 @@ void BatchRenameDialog::buildTokens() {
     tokens_->insertButton()->setObjectName("hc.rename.rangeInsert"); tokens_->rangeInfo()->setObjectName("hc.rename.rangeInfo");
     QList<fm::ui::TokenPalette::Item> Items;
     for (const auto& Item : filetools::MaskCatalog()) Items.append({Item.body_, Item.raw_ ? Item.body_ : '[' + Item.body_ + ']', Item.label_, Item.group_, Item.raw_});
+    for (const auto& Item : tagTokens_) Items.append({Item.body_,'['+Item.body_+']',Item.label_,Item.group_,false});
     tokens_->setItems(Items);
     tokens_->rangePicker()->setFormatter(&filetools::MaskRangeToken);
     tokens_->setValueProvider([this](const fm::ui::TokenPalette::Item& Item) -> QString {
@@ -786,7 +850,11 @@ void BatchRenameDialog::notifyAuto() { if (autoLoop_) autoLoop_->quit(); }
 
 void BatchRenameDialog::SetSelectionOrder(const QStringList& Paths) {
     selectionOrder_ = Paths;
-    if (ready_ && !busy_) { applySelectionOrder(); computeStemLengths(); preview(); }
+    if (ready_ && !busy_) {
+        applySelectionOrder();
+        computeStemLengths();
+        if (metadataLoading_) loadDates(); else preview();
+    }
 }
 void BatchRenameDialog::applySelectionOrder() {
     const int Count = int(sources_.size()); QList<int> Permutation; Permutation.reserve(Count);
@@ -1066,7 +1134,9 @@ void BatchRenameDialog::compileField(MaskEdit* Field) {
     QList<MaskEdit::Span> Spans;
     for (const auto& Span : Program.Spans()) Spans.append({Span.begin_, Span.length_, ToneOf(Span.group_)});
     Field->setSpans(Spans);
-    Field->setCompletions(Find && Regex ? QList<MaskEdit::Completion>{} : Completions(Find));
+    auto List = Find && Regex ? QList<MaskEdit::Completion>{} : Completions(Find);
+    if (!(Find && Regex)) for (const auto& Item : tagTokens_) List.append({Item.body_,Item.label_,Item.group_});
+    Field->setCompletions(List);
     QString First; for (const auto& Diagnostic : Program.Diagnostics()) if (Diagnostic.error_) { First = Diagnostic.message_; break; }
     Field->setAccessibleDescription(First);
 }
@@ -1201,6 +1271,7 @@ bool BatchRenameDialog::RunWithoutDialog() {
 
 void BatchRenameDialog::accept() { if (AcceptButton()->isEnabled()) run(false); }
 void BatchRenameDialog::run(bool Undo, bool Background) {
+    if (!Undo && (!planReady_ || !AcceptButton()->isEnabled() || (!tagKeys_.isEmpty() && !tagsEnabled()))) return;
     if (!jobOwner_ || !ready_ || busy_ || metadataLoading_ || (Undo && (undo_.isEmpty() || recordId_.isEmpty()))) return;
     QList<RenameRow> Changed;
     for (const auto& Row : plan_) if (Row.status_ == RenameStatus::Ok && Row.target_ != Row.source_.path_) { auto Item = Row; Item.error_.clear(); Changed.append(Item); }
@@ -1218,7 +1289,7 @@ void BatchRenameDialog::run(bool Undo, bool Background) {
         rememberRules(); QDialog::accept();
         return;
     }
-    if (!Undo && Changed.isEmpty()) return;
+    if (!Undo && (Changed.isEmpty() || !meta::expandRename(this, Changed))) { notifyAuto(); return; }
     ++generation_; planStop_.request_stop(); previewTimer_->stop(); cancelWhenReady_ = false;
     const auto Plan = Undo ? undo_ : Changed; busy_ = true; setControlsEnabled(false);
     SetAcceptEnabled(false); undoButton_->setEnabled(false); redoButton_->setEnabled(false); CancelButton()->setEnabled(true);
@@ -1273,7 +1344,15 @@ void BatchRenameDialog::run(bool Undo, bool Background) {
             }));
         }); Timer->start(50);
     });
-    Watcher->setFuture(QtConcurrent::run([Plan, Undo, Id = recordId_, Directory = filetools::RenameJournalDirectory()] { return Undo ? filetools::PrepareRenameUndo(Directory, Id) : filetools::PrepareBatchRename(Directory, Plan); }));
+    Watcher->setFuture(QtConcurrent::run([Plan, Undo, Id = recordId_, Directory = filetools::RenameJournalDirectory(), Keys=tagKeys_]() -> Prepared {
+        if (Undo) return filetools::PrepareRenameUndo(Directory,Id);
+        for (const auto& Row : Plan) {
+            const auto It = Keys.constFind(Row.source_.path_);
+            if (It!=Keys.cend() && !meta::Service::Current(*It))
+                return storage::Error{storage::ErrorCategory::InvalidRequest,"tag-changed"};
+        }
+        return filetools::PrepareBatchRename(Directory,Plan);
+    }));
 }
 void BatchRenameDialog::finish(const filetools::BatchResult& Result, const QList<RenameRow>& Plan, bool Undo) {
     busy_ = false; setControlsEnabled(true); CancelButton()->setEnabled(true);

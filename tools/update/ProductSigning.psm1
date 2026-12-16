@@ -28,10 +28,18 @@ function Get-UpdateOwnershipValues($Entry, [string]$Key) {
     $Property = $Entry.PSObject.Properties[$Key]
     if ($Property) { return @($Property.Value) } else { return @() }
 }
+$Script:ExcludedDirectories = @((Get-Content -LiteralPath (Join-Path $PSScriptRoot 'update-contract.json') -Raw -Encoding UTF8 | ConvertFrom-Json).excludedDirectories)
 function Test-UpdateOwnedPath([string]$Path, $Entries) {
+    foreach ($Directory in $Script:ExcludedDirectories) {
+        if ($Path.StartsWith($Directory, [StringComparison]::OrdinalIgnoreCase)) { return $false }
+    }
     foreach ($Entry in $Entries) {
         if ($Path.Contains('/')) {
-            foreach ($Directory in (Get-UpdateOwnershipValues $Entry 'directories')) { if ($Path.StartsWith($Directory, [StringComparison]::Ordinal)) { return $true } }
+            foreach ($Directory in (Get-UpdateOwnershipValues $Entry 'directories')) {
+                if (-not $Path.StartsWith($Directory, [StringComparison]::Ordinal)) { continue }
+                if ($Directory -ceq 'Addons/WDX/HyperTag/') { return (Get-UpdateOwnershipValues $Entry 'carriedFiles') -ccontains $Path }
+                return $true
+            }
         } else {
             if ((Get-UpdateOwnershipValues $Entry 'rootFiles') -ccontains $Path) { return $true }
             if ($Path.EndsWith('.dll', [StringComparison]::Ordinal)) {
@@ -56,7 +64,12 @@ function Get-UpdateMinimumFromVersion($Inventory) {
 }
 # The oldest released updater every package must satisfy (update-contract.json updaterFloor).
 # Root files owned only after it ship under rootCarrier and are copied to ROOT by newer code.
-function Get-UpdateFloor {
+function Assert-UpdateCarrierVersion([version]$Since, [version]$PackageVersion) {
+    if ($Since -le [version]'2026.12.13.1' -or ($PackageVersion -and $Since -gt $PackageVersion)) {
+        throw "Invalid HyperTag ownership version $Since for package $PackageVersion."
+    }
+}
+function Get-UpdateFloor([version]$PackageVersion) {
     $Contract = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'update-contract.json') -Raw -Encoding UTF8 | ConvertFrom-Json
     $Floor = $Contract.updaterFloor; $Carrier = [string]$Contract.rootCarrier
     if (-not $Floor -or [string]$Floor.version -notmatch '^[0-9]+[.][0-9]+[.][0-9]+[.][0-9]+$' -or $Carrier -notmatch '^([A-Za-z0-9_.+-]+/)+$' -or
@@ -65,10 +78,22 @@ function Get-UpdateFloor {
     $Owned = @($Entries | Where-Object { [version]$_.since -le $Version }); $Carried = @()
     if (-not $Owned.Count) { throw 'The updater floor predates the first ownership entry.' }
     foreach ($Entry in @($Entries | Where-Object { [version]$_.since -gt $Version })) {
-        foreach ($Key in @('rootDllPrefixes','directories')) {
+        foreach ($Key in @('rootDllPrefixes')) {
             if (@(Get-UpdateOwnershipValues $Entry $Key).Count) { throw "Ownership $($Entry.since) adds $Key after the updater floor $Version." }
         }
         $Carried += @(Get-UpdateOwnershipValues $Entry 'rootFiles')
+        $PluginFiles = @(Get-UpdateOwnershipValues $Entry 'carriedFiles')
+        $Directories = @(Get-UpdateOwnershipValues $Entry 'directories')
+        if ($Directories.Count -or $PluginFiles.Count) {
+            if ($Directories.Count -ne 1 -or $Directories[0] -cne 'Addons/WDX/HyperTag/' -or $PluginFiles.Count -ne 3) {
+                throw "Unmapped directory after the updater floor $Version."
+            }
+            Assert-UpdateCarrierVersion $Entry.since $PackageVersion
+            foreach ($Leaf in 'hc_tag_core.dll','hypertag.json','source-lock.json') {
+                if ($PluginFiles -cnotcontains ($Directories[0] + $Leaf)) { throw "Missing carried plugin file: $Leaf" }
+            }
+            $Carried += $PluginFiles
+        }
     }
     if (-not (Test-UpdateOwnedPath ($Carrier + 'probe') $Owned)) { throw "The updater floor $Version does not own the root carrier $Carrier." }
     return [pscustomobject]@{version=[string]$Floor.version;ownership=$Owned;productCertificates=@($Floor.productCertificateSha256)
@@ -91,7 +116,7 @@ function Assert-UpdateFloorCompatible([string]$Root, $Inventory, [hashtable]$Sig
         }
         if ($Name.StartsWith($Floor.carrier, [StringComparison]::OrdinalIgnoreCase)) {
             $Carried = $Name.Substring($Floor.carrier.Length)
-            if ($Carried.Contains('/') -or $Floor.carried -cnotcontains $Carried) { $Problems.Add("${Name}: the root carrier holds only carried root files") }
+            if ($Floor.carried -cnotcontains $Carried) { $Problems.Add("${Name}: the carrier holds only declared files") }
             elseif ($Names.Contains($Carried)) { $Problems.Add("${Name}: also listed at ROOT") }
         }
         $Path = Join-Path $Root $Name
@@ -101,6 +126,9 @@ function Assert-UpdateFloorCompatible([string]$Root, $Inventory, [hashtable]$Sig
         $Vendor = if ($Floor.vendorCertificates) { $Floor.vendorCertificates.PSObject.Properties[$Name] } else { $null }
         if ($Vendor) { $Accepted += @($Vendor.Value) }
         if ($Pin -notin $Accepted) { $Problems.Add("${Name}: signer certificate $Pin is not pinned by the updater floor") }
+    }
+    foreach ($Name in $Floor.carried) {
+        if ($Name.Contains('/') -and -not $Names.Contains($Floor.carrier + $Name)) { $Problems.Add("Missing plugin carrier: $Name") }
     }
     foreach ($Required in $Floor.requiredFiles) { if (-not $Names.Contains($Required)) { $Problems.Add("${Required}: required by the updater floor") } }
     if ($Problems.Count) { throw ("Package is not accepted by the updater floor $($Floor.version):`n  " + ($Problems -join "`n  ")) }

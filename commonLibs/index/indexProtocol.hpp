@@ -11,7 +11,7 @@ namespace hc::index
         Hello = 1, Stats, Ping, Query, Page, Cancel, Close, Subscribe, Unsubscribe,
         Folder, GetConfig, SetConfig, Shutdown, FolderBatch, RebuildVolume, RefreshContent,
         // 서비스 모드 SDK2 중계. 서비스가 띄운 evbridge만 보낼 수 있고, 응답은 Partial 프레임 여러 개 뒤 Final로 끝난다.
-        RelaySdk2
+        RelaySdk2, PropsQuery, PropsPage, PropsSubscribe
     };
 
     enum Flag : std::uint16_t
@@ -37,6 +37,6 @@ namespace hc::index
     inline bool ValidRequest(const FrameHeader& Header)
     {
         return Header.length_ <= MaxPayload && Header.requestId_ != 0 && Header.flags_ == 0
-            && Header.type_ >= Message::Hello && Header.type_ <= Message::RelaySdk2;
+            && Header.type_ >= Message::Hello && Header.type_ <= Message::PropsSubscribe;
     }
 }

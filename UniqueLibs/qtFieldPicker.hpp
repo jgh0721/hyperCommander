@@ -26,6 +26,7 @@ namespace hc::columns
     inline QString FieldProviderTitle(int Provider)
     {
         switch (ProviderKind(Provider)) {
+        case ProviderKind::Tag: return QObject::tr("태그");
         case ProviderKind::Wdx: return QObject::tr("WDX 플러그인");
         case ProviderKind::DOpus: return QObject::tr("DOpus 플러그인");
         case ProviderKind::Lua: return QObject::tr("계산 필드 (Lua)");
@@ -87,6 +88,7 @@ namespace hc::columns
     }
     inline QString FieldBadge(const FieldDefinition& Field)
     {
+        if (Field.provider_ == ProviderKind::Tag) return QObject::tr("태그");
         if (Field.provider_ == ProviderKind::Wdx || Field.provider_ == ProviderKind::DOpus) return QObject::tr("플러그인");
         return Field.cost_ == EvaluationCost::Snapshot ? QString{} : QObject::tr("느림");
     }

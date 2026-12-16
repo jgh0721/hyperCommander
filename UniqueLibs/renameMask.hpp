@@ -2,6 +2,7 @@
 #include "fileBatchOperations.hpp"
 #include "commonLibs/columns/columnContracts.hpp"
 #include <functional>
+#include <optional>
 #include <memory>
 
 // Batch rename mask grammar (documentation/source/261209_batch_rename_mask_ux_design.rst §3).
@@ -67,6 +68,10 @@ struct MaskResult {
     QString Text() const;
 };
 
+// Inverse of a literal-separated sequence of tag columns. Ambiguous or
+// missing captures must never be interpreted as a request to clear a tag.
+std::optional<QMap<QString,QString>> ParseTagMask(const QString& Mask,const QString& Stem);
+QList<QPair<int,int>> NumberTracks(const QStringList& Discs,int First);
 MaskProgram CompileMask(const QString& Mask, const MaskOptions& Options = {});
 MaskResult EvaluateMask(const MaskProgram& Program, const MaskRow& Row, const MaskEnvironment& Environment, const QStringList* Groups = nullptr);
 // Plain value of a single token body (key groups, palette samples). Empty when the body is invalid.

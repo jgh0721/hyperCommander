@@ -8,9 +8,9 @@ namespace {
 using Clock = std::chrono::steady_clock;
 struct ValueBudget {
     std::size_t nodes_ = 0, bytes_ = 0;
-    void Charge(std::size_t Depth, std::size_t Bytes = 0) {
+    void Charge(std::size_t Depth, std::size_t Bytes = 0, bool Node = true) {
         bytes_ += Bytes;
-        if (Depth > 16 || ++nodes_ > 4096 || bytes_ > 1024 * 1024) throw std::runtime_error("script-value-limit");
+        if (Depth > 16 || (Node && ++nodes_ > 4096) || bytes_ > 1024 * 1024) throw std::runtime_error("script-value-limit");
     }
 };
 ScriptValue Read(const sol::object& Value, ValueBudget& Budget, std::size_t Depth = 0) {
@@ -25,7 +25,7 @@ ScriptValue Read(const sol::object& Value, ValueBudget& Budget, std::size_t Dept
         if (Value.is<lua_Integer>()) return std::int64_t(Value.as<lua_Integer>());
         return Value.as<double>();
     case sol::type::string: {
-        auto Text = Value.as<std::string>(); Budget.Charge(Depth, Text.size()); return Text;
+        auto Text = Value.as<std::string>(); Budget.Charge(Depth, Text.size(), false); return Text;
     }
     case sol::type::table: {
         const auto Table = Value.as<sol::table>();
@@ -34,7 +34,7 @@ ScriptValue Read(const sol::object& Value, ValueBudget& Budget, std::size_t Dept
         // raw iteration ignores __pairs and __index; depth/node bounds also reject cycles.
         for (const auto& [Key, Child] : Table) {
             if (Key.get_type() == sol::type::string) {
-                auto Name = Key.as<std::string>(); Budget.Charge(Depth, Name.size());
+                auto Name = Key.as<std::string>(); Budget.Charge(Depth, Name.size(), false);
                 Object.emplace(std::move(Name), Read(Child, Budget, Depth + 1));
             } else if (Key.get_type() == sol::type::number && Key.is<lua_Integer>()) {
                 Indexed.emplace(Key.as<lua_Integer>(), Read(Child, Budget, Depth + 1));
@@ -73,6 +73,10 @@ public:
     Result<Unit> Load(std::shared_ptr<IScriptHostApi> Api, RuntimeLimits Limits) override {
         Unload();
         if (!columnMode_ && (!Api || Api->ApiVersion() != 1)) return Error{ErrorCategory::InvalidRequest, "api-version"};
+        const auto Maximum = Profile(columnMode_ ? ScriptMode::Rule : Api->Mode());
+        if (!columnMode_ && (Limits.heapBytes_ > Maximum.heapBytes_ || Limits.instructions_ > Maximum.instructions_
+            || Limits.wallTime_ > Maximum.wallTime_ || Limits.hostCalls_ > Maximum.hostCalls_))
+            return Error{ErrorCategory::InvalidRequest,"runtime-limits"};
         if (Limits.heapBytes_ < 1024 * 1024 || Limits.heapBytes_ > 64 * 1024 * 1024 || !Limits.instructions_
             || Limits.wallTime_ <= std::chrono::milliseconds(0) || Limits.wallTime_ > std::chrono::minutes(5) || !Limits.hostCalls_)
             return Error{ErrorCategory::InvalidRequest, "runtime-limits"};
@@ -174,11 +178,14 @@ private:
             return 0;
         }
         auto Hc = View.create_named_table("hc");
+        Hc["_rule"] = Self->api_->Mode() == ScriptMode::Rule;
         Hc["apiVersion"] = 1;
         Hc["null"] = sol::make_object(State, Unit{});
         Hc.set_function("call", [Self, State](const std::string& Method, const sol::object& Arguments) {
             Self->check();
             if (Method.empty() || Method.size() > 128 || Method.find('\0') != std::string::npos) throw std::runtime_error("script-method");
+            if (Self->api_->Mode() == ScriptMode::Rule && !RuleMethod(Method,ScriptMode::Rule))
+                throw std::runtime_error("rule-out-of-scope");
             if (++Self->calls_ > Self->limits_.hostCalls_) { Self->quota_ = true; throw std::runtime_error("runtime-host-calls"); }
             ValueBudget Budget; auto Value = Read(Arguments, Budget);
             auto Valid = Validate(Value); if (!Valid.HasValue()) throw std::runtime_error(Valid.Failure().code_);
@@ -233,6 +240,7 @@ end
 hc.commands = {invoke=hc.invoke}
 hc.selection = {snapshot=hc.capture}
 hc.fs = {}
+function hc.fs.companions(handle) return request('fs.companions', {handle=handle}) end
 function hc.fs.resource(handle) return request('resource', {handle=handle}) end
 local invoke = hc.invoke
 for _, name in ipairs({'copy', 'move', 'rename', 'mkdir', 'delete'}) do
@@ -242,6 +250,10 @@ end
 hc.jobs = hc.job
 )lua", sol::script_pass_on_error);
         if (!Bootstrap.valid()) { sol::error Failure = Bootstrap; return luaL_error(State, "%s", Failure.what()); }
+        const auto Rules = View.safe_script(RuleBindings, sol::script_pass_on_error);
+        if (!Rules.valid()) { sol::error Failure = Rules; return luaL_error(State, "%s", Failure.what()); }
+        const auto Bound = View.safe_script(Bindings(Self->api_->Mode()==ScriptMode::Rule),sol::script_pass_on_error);
+        if (!Bound.valid()) { sol::error Failure = Bound; return luaL_error(State, "%s", Failure.what()); }
         return 0;
     }
     static void* allocate(void* User, void* Pointer, size_t Old, size_t New) {

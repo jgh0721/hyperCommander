@@ -2,6 +2,7 @@ param(
     [Parameter(Mandatory=$true)][string]$BaselinePackage,
     [Parameter(Mandatory=$true)][string]$CandidatePackage,
     [string]$BuildRoot,
+    [switch]$PreservationOnly,
     [string]$TestDirectory
 )
 $ErrorActionPreference='Stop'
@@ -56,6 +57,53 @@ function Start-Child([string]$Image,[string]$Arguments){
     $Info.RedirectStandardOutput=$true;$Info.RedirectStandardError=$true
     $Process=[Diagnostics.Process]::new();$Process.StartInfo=$Info;[void]$Process.Start();return $Process
 }
+& (Get-Module ProductSigning) {
+    Assert-UpdateCarrierVersion '2026.12.15.1' '2026.12.15.1'
+    foreach ($Invalid in '2026.12.13.1','2026.12.16.1') {
+        try { Assert-UpdateCarrierVersion $Invalid '2026.12.15.1' }
+        catch { if ($_.Exception.Message -like 'Invalid HyperTag ownership version*') { continue }; throw }
+        throw "Invalid ownership accepted: $Invalid"
+    }
+}
+$Floor=Get-UpdateFloor
+foreach($Name in 'meta/meta.db','Libs/ExifTool/tool.exe','Libs/XMPToolkit/tool.dll','Libs/Chromaprint/a.dll','Addons/WDX/User/custom.wdx64','Addons/WDX/HyperTag/extra.wdx'){
+    if(Test-UpdateOwnedPath $Name (Get-UpdateOwnership)){throw "Invalid ownership: $Name"}
+}
+foreach($Name in $Floor.carried){
+    if(-not (Test-UpdateOwnedPath ($Floor.carrier+$Name) $Floor.ownership)){throw "Unknown to floor: $Name"}
+}
+Proof 'ownership' 'Updater floor, carried names, excluded files and version bounds'
+if($PreservationOnly){
+    $Root=New-Installation 'preserve'
+    $Tx=New-Transaction $Root
+    $Hashes=Original-Hashes $Root
+    $User=@{}
+    foreach($Name in 'Libs/ExifTool/exiftool.exe','Libs/Chromaprint/chromaprint.dll','Libs/XMPToolkit/hc-xmp.dll','meta/meta.db','Addons/WDX/User/custom.wdx64','config/settings.json'){
+        $Path=Join-Path $Root $Name
+        [IO.Directory]::CreateDirectory((Split-Path $Path -Parent))|Out-Null
+        [IO.File]::WriteAllText($Path,[Guid]::NewGuid().ToString())
+        $User[$Name]=(Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash
+    }
+    $null=Invoke-Probe @('contract')
+    $null=Invoke-Probe @('tag-carriers',$Run,$Root)
+    Proof 'legacy-carrier-promotion' 'Nested plugin files and sibling WDX preservation'
+    $Arguments=@('apply',$Root,$Tx,"$PID",'1')
+    $null=Invoke-Probe $Arguments
+    $null=Invoke-Probe @('verify',$CandidatePackage,$Root)
+    Assert-Original $Root $User
+    $null=Invoke-Probe @('recover',$Root)
+    Assert-Original $Root $Hashes
+    Assert-Original $Root $User
+    $Tx=New-Transaction $Root
+    $Arguments=@('apply',$Root,$Tx,"$PID",'1')
+    $null=Invoke-Probe $Arguments
+    $null=Invoke-Probe @('ack',$Root)
+    $null=Invoke-Probe @('promote',$Root)
+    $null=Invoke-Probe @('retire',$Root)
+    Assert-Original $Root $User
+    Proof 'preservation-rollback-repeat' $User
+    return
+}
 # A real product process supplies the parent identity. Only this isolated test
 # instance is closed; the updater itself never terminates a product process.
 $null=Invoke-Probe @('process-policy',$Run)
@@ -89,7 +137,15 @@ $Sentinel=Join-Path $Root 'config/user-settings.json';[IO.Directory]::CreateDire
 $Plugin=Join-Path $Root 'Addons/WCX/UserPlugin/custom.dat';[IO.Directory]::CreateDirectory((Split-Path $Plugin -Parent))|Out-Null
 [IO.File]::WriteAllText($Plugin,'user-plugin-bytes',[Text.UTF8Encoding]::new($false))
 $SentinelHash=(Get-FileHash -LiteralPath $Sentinel -Algorithm SHA256).Hash;$PluginHash=(Get-FileHash -LiteralPath $Plugin -Algorithm SHA256).Hash
+$Preserved=@{}
+foreach($Name in 'Libs/ExifTool/exiftool.exe','Libs/Chromaprint/chromaprint.dll','Libs/XMPToolkit/hc-xmp.dll','meta/meta.db','Addons/WDX/User/custom.wdx64'){
+    $Path=Join-Path $Root $Name
+    [IO.Directory]::CreateDirectory((Split-Path $Path -Parent))|Out-Null
+    [IO.File]::WriteAllText($Path,[Guid]::NewGuid().ToString())
+    $Preserved[$Name]=(Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash
+}
 $Hashes=Original-Hashes $Root
+foreach($Name in $Preserved.Keys){$Hashes[$Name]=$Preserved[$Name]}
 $null=Invoke-Probe @('contract');Proof 'contract' 'JSON, Windows path aliases, version limits, product ownership'
 $Arguments=@('apply',$Root,$Tx,"$ParentPid","$Created")
 $Staged=Join-Path $Tx 'staging/Libs/platforms/qwindows.dll'
@@ -157,6 +213,7 @@ try{
 $Out=$Child.StandardOutput.ReadToEndAsync();$Err=$Child.StandardError.ReadToEndAsync()
 if(-not $Child.WaitForExit(120000)){$Child.Kill();throw 'Transient lock apply timed out.'}
 if($Child.ExitCode -ne 0){throw "Transient file lock rolled the update back: $($Out.GetAwaiter().GetResult())$($Err.GetAwaiter().GetResult())"};$Child.Dispose()
+Assert-Original $Root $Preserved
 Proof 'transient-file-lock-retry' 'Move retried until a briefly held product file was released'
 $null=Invoke-Probe @('verify',$CandidatePackage,$Root);$null=Invoke-Probe @('gate',$Root)
 $null=Invoke-Probe @('recover',$Root);Assert-Original $Root $Hashes;Proof 'installed-before-health-recovery' 'Candidate verified; explicit recovery restored baseline'
@@ -176,6 +233,8 @@ Proof 'completed-transaction-retention' 'Retired known completed files; preserve
 if(Test-Path -LiteralPath (Join-Path $Root '.update/active.json')){throw 'Health acknowledgement did not release the active transaction.'}
 if(Test-Path -LiteralPath (Join-Path $Tx 'staging')){throw 'Verified staging was not reclaimed after health acknowledgement.'}
 if((Get-FileHash -LiteralPath $Sentinel -Algorithm SHA256).Hash -ne $SentinelHash -or (Get-FileHash -LiteralPath $Plugin -Algorithm SHA256).Hash -ne $PluginHash){throw 'User settings/plugins changed.'}
+Assert-Original $Root $Preserved
+Proof 'preserved-tag-data-and-wdx' $Preserved
 Proof 'baseline-to-candidate-and-health' 'All candidate hashes/signatures match; user settings and plugin preserved; original-file backup retained'
 # Root files the baseline updater may not own arrive under the carrier folder; the new product copies them to ROOT.
 $Floor=Get-UpdateFloor;$Carried=@($Floor.carried|Where-Object{Test-Path -LiteralPath (Join-Path $Root ($Floor.carrier+$_))})

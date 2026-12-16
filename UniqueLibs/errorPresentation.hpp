@@ -163,7 +163,48 @@ namespace hc::ui
         };
         // Stable product identifiers have explicit explanations; originals remain
         // in code_ for diagnostics, journals, scripts and support.
-        if (Code == "photoshop-composite-absent")
+        if (Code == "tag-disabled")
+            Set(ErrorKind::Unavailable, QObject::tr("태그 읽기가 꺼져 있습니다."), QObject::tr("설정의 실험실에서 태그 플러그인을 켜세요."));
+        else if (Code == "rule-out-of-scope" || Code == "rule-approval")
+            Set(ErrorKind::AccessDenied, QObject::tr("승인한 폴더나 동작 범위를 확인하고 규칙을 다시 승인하세요."));
+        else if (Code == "rule-stale" || Code == "rule-expired")
+            Set(ErrorKind::Changed, QObject::tr("승인 기간이 끝났거나 파일이 바뀌었습니다. 해당 항목을 다시 확인하세요."));
+        else if (Code == "rule-conflict" || Code == "rule-no-trash")
+            Set(ErrorKind::Unavailable, QObject::tr("이름이 겹치거나 휴지통을 사용할 수 없어 원본을 유지했습니다."));
+        else if (Code == "rule-sequence" || Code == "rule-unsealed" || Code == "rule-no-session")
+            Set(ErrorKind::InvalidInput, QObject::tr("계획을 완성하지 못했습니다. 시뮬레이션을 다시 실행하세요."));
+        else if (Code == "tag-write-wma-artist")
+            Set(ErrorKind::InvalidInput, QObject::tr("WMA 는 아티스트를 하나만 저장합니다."), QObject::tr("하나로 입력하거나 '; ' 로 이어 쓰십시오."));
+        else if (Code == "tag-write-cover-side")
+            Set(ErrorKind::InvalidInput, QObject::tr("APE와 WV는 앞표지와 뒤표지를 한 장씩 저장합니다."), QObject::tr("같은 종류의 표지를 교체하세요."));
+        else if (Code == "tag-xmp-missing" || Code == "tag-exiftool-missing" || Code == "tag-write-padding-or-tool-required")
+            Set(ErrorKind::Unavailable, Code == "tag-xmp-missing" ? QObject::tr("XMP Toolkit 구성요소가 필요합니다.") :
+                QObject::tr("ExifTool 구성요소가 필요합니다."), QObject::tr("태그 관리의 형식과 엔진에서 구성요소 상태를 확인하세요."));
+        else if (Code == "tag-write-verify" || Code == "tag-write-payload")
+            Set(ErrorKind::Changed, QObject::tr("기록한 태그 또는 미디어 본문이 예상과 다릅니다."), QObject::tr("저장 결과를 확인한 뒤 다시 시도하세요."));
+        else if (Code == "tag-invalid" || Code == "tag-type" || Code == "tag-result")
+            Set(ErrorKind::InvalidInput, QObject::tr("태그 데이터의 형식이 올바르지 않습니다."));
+        else if (Code == "tag-limit" || Code == "tag-budget")
+            Set(ErrorKind::LimitExceeded, QObject::tr("태그를 읽는 데 필요한 데이터가 허용 범위를 넘었습니다."));
+        else if (Code == "tag-read-timeout")
+            Set(ErrorKind::Timeout, QObject::tr("태그 읽기 제한 시간을 넘었습니다."), QObject::tr("저장 장치의 연결을 확인하고 다시 시도하세요."));
+        else if (Code == "tag-host-crash" || Code == "tag-exception")
+            Set(ErrorKind::Unavailable, QObject::tr("태그 읽기 프로세스가 중단되었습니다."));
+        else if (Code == "tag-version" || Code == "tag-package")
+            Set(ErrorKind::Unavailable, QObject::tr("태그 플러그인을 사용할 수 없습니다."), QObject::tr("프로그램과 함께 배포된 태그 플러그인의 버전을 확인하세요."));
+        else if (Code.startsWith("tag-cache-"))
+            Set(ErrorKind::Unavailable, QObject::tr("태그 캐시를 관리할 수 없습니다."), QObject::tr("설정 폴더의 권한과 여유 공간을 확인하고 다시 시도하세요."));
+        else if (Code == "tag-changed")
+            Set(ErrorKind::Changed, QObject::tr("태그를 읽는 동안 파일이 바뀌었습니다."), QObject::tr("목록을 새로 고치세요."));
+        else if (Code == "tag-denied")
+            Set(ErrorKind::AccessDenied, QObject::tr("태그를 읽을 권한이 없습니다."));
+        else if (Code == "tag-open" || Code == "tag-sidecar")
+            Set(ErrorKind::Unavailable, QObject::tr("태그를 읽을 파일을 열 수 없습니다."));
+        else if (Code == "tag-cancelled")
+            Set(ErrorKind::Cancelled, QObject::tr("태그 읽기를 취소했습니다."));
+        else if (Code == "tag-format")
+            Set(ErrorKind::Unsupported, QObject::tr("태그 읽기를 지원하지 않는 형식입니다."));
+        else if (Code == "photoshop-composite-absent")
             Set(ErrorKind::Unsupported, QObject::tr("PSD·PSB 파일에 합성 이미지가 저장되어 있지 않습니다."));
         else if (Code == "hc-index-scope-unavailable")
             Set(ErrorKind::Unavailable, QObject::tr("이 폴더를 검색할 수 있는 HC 색인이 없습니다."), QObject::tr("파일 색인 설정에서 해당 볼륨의 색인 상태를 확인하세요."));

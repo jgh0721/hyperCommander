@@ -15,7 +15,7 @@
 class QtDirectoryTracker final : public QObject {
     Q_OBJECT
 public:
-    explicit QtDirectoryTracker(QObject* Parent = nullptr);
+    explicit QtDirectoryTracker(QObject* Parent = nullptr, bool Recursive = false);
     ~QtDirectoryTracker() override;
     struct RemoteCoverage {
         void WaitForWatch(std::stop_token Stop);
@@ -60,6 +60,7 @@ private:
     QString key_, nativePath_, locationPath_;
     QSet<QString> pendingNames_;
     bool suspended_ = false, busy_ = false, pending_ = false, excluded_ = false;
+    bool recursive_ = false;
     bool remote_ = false, opening_ = false;
     int retryDelay_ = 2000;
 };

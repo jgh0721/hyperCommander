@@ -1,0 +1,27 @@
+HyperCommander / HyperTag
+
+TagLib is used under MPL 1.1 and LibRaw under CDDL 1.0.
+Unmodified corresponding source archives are included in their respective
+license directories. Keep them with every copy for its entire distribution
+lifetime. Their upstream URLs, commits, versions, archive SHA-256 values,
+license choices and build options are recorded in source-lock.json.
+No upstream source patches are applied.
+utfcpp copyright 2006 Nemanja Trifunovic.
+MediaInfoLib includes Base64.h by Markus Ewald (2002), based on ideas by
+Bob Withers. See MediaInfoLib/ThirdParty.txt for bundled library notices.
+ZenLib includes int128 code by Jan Ringos (2005).
+The other source inputs are available
+at the locked URLs. Optional downloads are separate distributions.
+
+Rebuild in the matching HyperCommander source checkout on Windows x64 with
+Visual Studio 2026 v145 and the Qt 6.12.1 Hybrid CRT kit. The included CMake
+files belong in cmake/ and the lock belongs in tools/tag/. Use the kit's
+bin/qt-cmake.bat --preset vc2026-validation and then
+bin/qt-cmake.bat --build --preset vc2026-validation-release --target hc_tag_deps_tests
+The cache is _build/tag-deps, with filenames <component>-<sha256>.tar.gz.
+Use -DHC_TAG_OFFLINE=ON to require pre-populated, hash-verified inputs.
+libheif 1.23.6 is a separate replaceable LGPL-3.0-or-later DLL.
+See libheif/COPYING and libheif/source.tar.gz. Rebuild the matching checkout
+with the same kit and --target hc_tag_heif_package. TagHeif.cmake disables all
+codecs and plugin loading. The library is loaded by absolute path after approval.
+The kit supplies static zlib-ng 2.3.3 in zlib 1.3.1 compatibility mode. See TagZlib/copyright.

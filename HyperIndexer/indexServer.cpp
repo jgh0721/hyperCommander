@@ -1,5 +1,7 @@
 ﻿#include "stdafx.h"
 #include "indexServer.hpp"
+#include "commonLibs/index/propsProtocol.hpp"
+#include "content/mediaCandidates.hpp"
 #include "compat/sdk2.hpp"
 #include "compat/sdk3.hpp"
 #include "query/searchExpression.hpp"
@@ -56,23 +58,33 @@ namespace hc::index
             for (auto Peer = Subscriptions.cbegin(); Peer != Subscriptions.cend(); ++Peer) {
                 auto* Client = Peer.key();
                 for (auto Sub = Peer.value().cbegin(); Sub != Peer.value().cend(); ++Sub) {
-                    if (!Within(Sub.value(), Root) && !Within(Root, Sub.value())) continue;
-                    QJsonArray Changed;
+                    if (!Within(Sub->folder_, Root) && !Within(Root, Sub->folder_)) continue;
+                    QJsonArray Changed, Keys;
+                    QList<meta::FileKey> Checked;
                     bool RescanScope = Rescan || std::any_of(Subtrees.cbegin(), Subtrees.cend(), [&](const QString& Path) {
-                        return Within(Sub.value(), Path) || Within(Path, Sub.value());
+                        return Within(Sub->folder_, Path) || Within(Path, Sub->folder_);
                     });
                     if (!RescanScope) for (const auto& Path : Paths) {
-                        if (Within(Path, Sub.value())) Changed.append(Path);
-                        if (Changed.size() >= 128) { Changed = {}; RescanScope = true; break; }
+                        if (!Within(Path, Sub->folder_)) continue;
+                        if (Changed.size() >= propsWire::MaxChanges) { RescanScope = true; break; }
+                        const auto File = Sub->caller_->ReadableFile(Path);
+                        if (!File || !catalog_.Named(*File)) { RescanScope = true; break; }
+                        Changed.append(Path);
+                        if (Sub->type_ == Message::PropsSubscribe) Keys.append(meta::FileJson(*File));
+                        Checked.append(*File);
                     }
                     if (!RescanScope && Changed.empty()) continue;
-                    auto Body = QJsonDocument(QJsonObject{{"scope", Sub.value()}, {"rescan", RescanScope}, {"paths", Changed}}).toJson(QJsonDocument::Compact);
-                    if (Body.size() > MaxPayload) Body = R"({"rescan":true})";
+                    auto Body = propsWire::Rescan;
+                    if (!RescanScope) {
+                        Body = propsWire::Notification(Sub->folder_, Changed, Keys);
+                        if (!std::all_of(Checked.cbegin(), Checked.cend(),
+                            [&](const auto& File) { return Sub->caller_->Allows(File); })) Body = propsWire::Rescan;
+                    }
                     if (Client->bytesToWrite() > MaxPayload) {
                         QMetaObject::invokeMethod(Client, &QLocalSocket::abort, Qt::QueuedConnection);
                         break;
                     }
-                    Client->write(Frame(Message::Subscribe, Sub.key(), Partial, Body));
+                    Client->write(Frame(Sub->type_, Sub.key(), Partial, Body));
                     Client->flush();
                 }
             }
@@ -215,16 +227,18 @@ namespace hc::index
     {
         std::shared_ptr<service::QueryAccess> Caller;
         QByteArray Context;
-        if (service_) {
+        const bool Props = Header.type_ == Message::PropsPage;
+        if (service_ || Props) {
             Caller = service::QueryAccess::Capture(reinterpret_cast<HANDLE>(Client->socketDescriptor()));
             if (Caller) Context = Caller->ContextId();
             if (Context.isEmpty() || Query.match_ == "content") {
-                Client->write(Frame(Header.type_, Header.requestId_, Final | Error, "access"));
+                Client->write(Frame(Header.type_, Header.requestId_, Props ? Final : Final | Error,
+                    Props ? propsWire::Rescan : QByteArray("access")));
                 Client->flush();
                 return;
             }
         }
-        const bool First = Header.type_ == Message::Query;
+        const bool First = Props ? !Query.revision_ : Header.type_ == Message::Query;
         if (First) {
             closeCursor(Client);
             cursors_.insert(Client, std::make_shared<QueryCursor>(Query, Header.requestId_, Context));
@@ -238,11 +252,15 @@ namespace hc::index
             Client->flush();
             return;
         }
-        runRequest(Client, Header, [this, Query, Caller, Cursor, First](const std::atomic_bool& Stop) -> std::optional<QByteArray> {
+        const auto Checked = std::make_shared<QList<meta::FileKey>>();
+        runRequest(Client, Header, [this, Query, Caller, Cursor, First, Props, Checked](const std::atomic_bool& Stop) -> std::optional<QByteArray> {
             std::unique_lock Lock(Cursor->mutex_, std::try_to_lock);
             if (!Lock.owns_lock()) return {};
             std::function<bool(const SearchRow&)> Visible;
-            if (Caller) Visible = [Caller](const SearchRow& Row) { return Caller->Allows(Row); };
+            if (Props) Visible = [](const SearchRow& Row) {
+                return content::MediaCandidate(Row.path_.toUtf8(), Row.attributes_);
+            };
+            else if (Caller) Visible = [Caller](const SearchRow& Row) { return Caller->Allows(Row); };
             if (First) {
                 if (Query.match_ == "content") {
                     Cursor->content_ = catalog_.SnapshotContent(Query, Stop, Cursor->contentCancel_);
@@ -252,7 +270,29 @@ namespace hc::index
             }
             if (!Cursor->initialized_ || Stop) return {};
             SearchPage Page;
-            if (Cursor->content_) {
+            if (Props) {
+                // Only the number released so far is public. The name cursor's
+                // candidate count includes denied files and must never cross the pipe.
+                if (Cursor->emitted_ != Query.offset_) return {};
+                const auto Limit = std::min<quint32>(Query.limit_, meta::limits::Files);
+                qsizetype Bytes = 21;
+                while (Page.rows_.size() < Limit && !Stop) {
+                    const auto Next = Cursor->names_.Read(Cursor->scanned_, 1, Stop);
+                    if (!Next) return {};
+                    if (Next->rows_.isEmpty()) break;
+                    const auto& Row = Next->rows_.front();
+                    Bytes += Row.path_.toUtf8().size() + 24;
+                    if (Bytes > MaxPayload) { Page.approximate_ = true; break; }
+                    ++Cursor->scanned_;
+                    const auto File = Caller->ReadableFile(Row.path_);
+                    if (!File || !catalog_.Named(*File)) { Bytes -= Row.path_.toUtf8().size() + 24; continue; }
+                    Checked->append(*File);
+                    Page.rows_.append({File->path_, quint64(File->rev_.size_), quint64(File->rev_.mtime_), Row.attributes_});
+                }
+                Cursor->emitted_ += quint32(Page.rows_.size());
+                Page.total_ = Cursor->emitted_;
+                Page.approximate_ |= Page.rows_.size() == Limit;
+            } else if (Cursor->content_) {
                 Page = Cursor->content_->Page(Query.offset_, Query.limit_);
             } else {
                 auto Result = Cursor->names_.Read(Query.offset_, Query.limit_, Stop, First ? decltype(Visible){} : Visible);
@@ -261,6 +301,10 @@ namespace hc::index
             }
             Page.revision_ = Cursor->id_;
             return wire::Encode(Page);
+        }, false, [this, Caller, Checked] {
+            return std::all_of(Checked->cbegin(), Checked->cend(), [&](const auto& File) {
+                return catalog_.Named(File) && Caller->Allows(File);
+            });
         });
     }
 
@@ -272,22 +316,22 @@ namespace hc::index
     }
 
     void IndexServer::runRequest(QLocalSocket* Client, const FrameHeader& Header,
-        std::function<std::optional<QByteArray>(const std::atomic_bool&)> Work, bool Chunked)
+        std::function<std::optional<QByteArray>(const std::atomic_bool&)> Work, bool Chunked, std::function<bool()> Recheck)
     {
         auto& Requests = pending_[Client];
         if (Requests.contains(Header.requestId_) || Requests.size() >= 8) { Client->abort(); return; }
         auto Stop = std::make_shared<std::atomic_bool>(false);
         Requests.insert(Header.requestId_, Stop);
         const QPointer<QLocalSocket> Guard(Client);
-        queries_.start([this, Guard, Header, Stop, Chunked, Work = std::move(Work)] {
+        queries_.start([this, Guard, Header, Stop, Chunked, Recheck, Work = std::move(Work)] {
             auto Result = Work(*Stop);
-            QMetaObject::invokeMethod(this, [this, Guard, Header, Stop, Chunked, Result = std::move(Result)] {
+            QMetaObject::invokeMethod(this, [this, Guard, Header, Stop, Chunked, Recheck, Result = std::move(Result)] {
                 if (!Guard || Guard->state() != QLocalSocket::ConnectedState) return;
                 pending_[Guard].remove(Header.requestId_);
                 if (Guard->bytesToWrite() > MaxPayload) { Guard->abort(); return; }
                 const bool Aborted = Stop->load();
                 QByteArrayView Body;
-                if (!Aborted && Result) Body = *Result;
+                if (!Aborted && Result) Body = Recheck && !Recheck() ? propsWire::Rescan : *Result;
                 if (Chunked) {
                     while (Body.size() > qsizetype(MaxPayload)) {
                         Guard->write(Frame(Header.type_, Header.requestId_, Partial, Body.first(MaxPayload).toByteArray()));
@@ -320,6 +364,7 @@ namespace hc::index
         connect(Client, &QLocalSocket::disconnected, this, [this, Client, Account] {
             quota_.Release(Account);
             subscriptions_.remove(Client);
+            features_.remove(Client);
             closeCursor(Client);
             for (const auto& Stop : pending_.take(Client)) *Stop = true;
             --clients_;
@@ -345,6 +390,8 @@ namespace hc::index
             const bool Maintenance = Header.type_ == Message::RebuildVolume || Header.type_ == Message::RefreshContent;
             const auto Admin = (SetServiceConfig || (service_ && Maintenance)) ? service::QueryAccess::Capture(reinterpret_cast<HANDLE>(Client->socketDescriptor())) : nullptr;
             if (service_ && !(Admin && Admin->Administrator()) && Header.type_ != Message::Ping && Header.type_ != Message::Hello && Header.type_ != Message::Stats
+                && Header.type_ != Message::PropsQuery && Header.type_ != Message::PropsPage
+                && Header.type_ != Message::PropsSubscribe && Header.type_ != Message::Unsubscribe
                 && Header.type_ != Message::Folder && Header.type_ != Message::FolderBatch && Header.type_ != Message::RelaySdk2
                 && Header.type_ != Message::Query && Header.type_ != Message::Page && Header.type_ != Message::Cancel && Header.type_ != Message::Close) {
                 Flags |= Error;
@@ -355,7 +402,14 @@ namespace hc::index
                     Flags |= Error;
                     Response = "version";
                 } else {
-                    Response = QJsonDocument(QJsonObject{{"version", int(ProtocolVersion)}, {"mode", service_ ? "service" : "user"}}).toJson(QJsonDocument::Compact);
+                    const auto Bits = propsWire::Negotiated(QJsonDocument::fromJson(Payload).object());
+                    features_[Client] = Bits;
+                    QJsonObject Hello{{"version", int(ProtocolVersion)}, {"mode", service_ ? "service" : "user"}};
+                    if (Bits) {
+                        Hello["propsVersion"] = propsWire::Version;
+                        Hello["features"] = Bits;
+                    }
+                    Response = propsWire::Json(Hello);
                 }
                 break;
             case Message::Stats: {
@@ -424,10 +478,15 @@ namespace hc::index
                 else applyConfig(Previous);
                 break;
             }
+            case Message::PropsPage:
             case Message::Page:
             case Message::Query: {
                 const auto Request = wire::DecodeRequest(Payload);
-                if (!Request || (Request->match_ == "syntax" && !SearchExpression(Request->text_).Valid())) { Flags |= Error; Response = "query"; break; }
+                const bool Props = Header.type_ == Message::PropsPage;
+                if (!Request || (Request->match_ == "props") != Props
+                    || (Props && ((features_.value(Client) & (propsWire::Search | propsWire::Page)) != (propsWire::Search | propsWire::Page)
+                        || (!Request->revision_ && Request->offset_)))
+                    || ((Props || Request->match_ == "syntax") && !SearchExpression(Request->text_).Valid())) { Flags |= Error; Response = "query"; break; }
                 dispatchQuery(Client, Header, *Request);
                 continue;
             }
@@ -441,20 +500,53 @@ namespace hc::index
                     return Bytes;
                 }, true);
                 continue;
+            case Message::PropsQuery: {
+                const auto Batch = propsWire::Decode(Payload);
+                if (!(features_.value(Client) & propsWire::Query) || !Batch) { Flags |= Error; break; }
+                const auto Caller = service::QueryAccess::Capture(reinterpret_cast<HANDLE>(Client->socketDescriptor()));
+                const auto Store = catalog_.Properties();
+                if (!Caller || !Store) { Response = propsWire::Rescan; break; }
+                const auto Files = std::make_shared<QList<meta::FileKey>>();
+                runRequest(Client, Header, [Caller, Store, Batch, Files](const std::atomic_bool& Cancel) -> std::optional<QByteArray> {
+                    QJsonArray Results;
+                    qsizetype Bytes = 32;
+                    for (const auto& Target : Batch->files_) {
+                        if (Cancel) return {};
+                        const auto File = Caller->ReadableFile(Target.path_);
+                        if (!File || (!Target.fileId_.isEmpty() && (File->fileId_ != Target.fileId_
+                            || File->volumeSerial_ != Target.volumeSerial_))) return propsWire::Rescan;
+                        const auto Result = meta::ResultJson(Store->Properties(*File, Batch->fields_));
+                        Bytes += propsWire::Json(Result).size() + 1;
+                        if (Bytes > MaxPayload) return propsWire::Json({{"split", true}});
+                        Results.append(Result);
+                        Files->append(*File);
+                    }
+                    return propsWire::Json({{"results", Results}});
+                }, false, [this, Store, Caller, Files] {
+                    return Store == catalog_.Properties() && std::all_of(Files->cbegin(), Files->cend(),
+                        [&](const auto& File) { return Caller->Allows(File); });
+                });
+                continue;
+            }
+            case Message::PropsSubscribe:
             case Message::Subscribe: {
+                if (Header.type_ == Message::PropsSubscribe && !(features_.value(Client) & propsWire::Subscribe)) { Flags |= Error; break; }
                 const auto Folder = QDir::cleanPath(QDir::fromNativeSeparators(QString::fromUtf8(Payload)));
                 auto& Subs = subscriptions_[Client];
                 if (Payload.size() > 131072 || Folder.contains(QChar::Null) || !QDir::isAbsolutePath(Folder)
                     || Subs.contains(Header.requestId_) || Subs.size() >= 16 || VolumeId(Folder).isEmpty()) { Flags |= Error; break; }
-                Subs.insert(Header.requestId_, Folder);
+                if (!Payload.isValidUtf8() || !propsWire::LocalPath(Folder)) { Flags |= Error; break; }
+                const auto Caller = service::QueryAccess::Capture(reinterpret_cast<HANDLE>(Client->socketDescriptor()));
+                if (!Caller || !Caller->CanList(Folder)) { Response = propsWire::Rescan; break; }
+                Subs.insert(Header.requestId_, {Folder, Header.type_, Caller});
                 Flags = Partial; Response = R"({"subscribed":true})";
                 break;
             }
             case Message::Unsubscribe: {
                 QByteArrayView Data(Payload);
                 quint32 Target;
-                if (!wire::Take(Data, Target) || !Data.empty() || !subscriptions_[Client].remove(Target)) { Flags |= Error; break; }
-                Client->write(Frame(Message::Subscribe, Target, Final, {}));
+                if (!wire::Take(Data, Target) || !Data.empty() || !subscriptions_[Client].contains(Target)) { Flags |= Error; break; }
+                Client->write(Frame(subscriptions_[Client].take(Target).type_, Target, Final, {}));
                 break;
             }
             case Message::Close:

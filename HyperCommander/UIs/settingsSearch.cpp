@@ -330,7 +330,7 @@ void SettingsSearch::updateResults(const QString& Text, int Composing)
     const auto Show = [Active](QListWidgetItem* Item, int N) {
         if (!Item) return;
         Item->setHidden(Active && !N);
-        Item->setData(D::Count, Active ? QVariant(N) : QVariant());
+        Item->setData(D::Count, Active ? QVariant(N) : Item->data(NoticeRole));
     };
     for (int I = 0; I < navigation_->count(); ++I) {
         auto* Item = navigation_->item(I);

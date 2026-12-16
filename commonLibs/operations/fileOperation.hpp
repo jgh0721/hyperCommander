@@ -20,7 +20,13 @@ namespace hc::operations
     enum class FileOperation { Copy, Move, Delete, MakeDirectory, Rename };
     enum class DeleteMode { Permanent, Recycle };
     enum class ReadOnlyPolicy { Ask, Allow, Skip };
-    enum class ConflictPolicy { Ask, Replace, Skip };
+    enum class ConflictPolicy { Ask, Replace, Skip, Number, RecycleIdentical };
+    // A rule resolves the whole group before submitting a native operation.
+    // Callers without that evidence may never fall back to Ask or Replace.
+    constexpr bool RequiresGroupResolution(ConflictPolicy Policy)
+    {
+        return Policy==ConflictPolicy::Number || Policy==ConflictPolicy::RecycleIdentical;
+    }
     struct OperationSource
     {
         storage::EntrySnapshot entry_;

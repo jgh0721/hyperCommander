@@ -10,6 +10,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <utility>
 
 // 여러 위치 결과(Everything · 평면 보기)의 열 정렬 순위를 작업 스레드에서 계산한다.
 // UI 스레드는 묶음의 정렬 값(SortRow)만 넘기고, 순위 배열을 받아 바꾼다.
@@ -29,7 +30,12 @@ namespace hc::columns
     public:
         // Rows: 순위가 매겨진 앞쪽 행 수. Ranks가 비면 작업 스레드 상태가 어긋났으므로 전체를 다시 보내야 한다.
         using Ready = std::function<void(quint64 Generation, int Rows, QVector<int> Ranks)>;
-        explicit SortRankWorker(Ready Callback) : state_(std::make_shared<State>()) { state_->ready_ = std::move(Callback); }
+        using BatchReady = std::function<void(quint64, quint64, int, QVector<int>)>;
+        using Revision = QPair<int, SortRow>;
+        explicit SortRankWorker(BatchReady Callback) : state_(std::make_shared<State>()) { state_->ready_ = std::move(Callback); }
+        explicit SortRankWorker(Ready Callback) : SortRankWorker([Callback = std::move(Callback)](quint64 Generation, quint64, int Rows, QVector<int> Ranks) {
+            Callback(Generation, Rows, std::move(Ranks));
+        }) {}
         ~SortRankWorker() { Clear(std::numeric_limits<quint64>::max()); std::scoped_lock Lock(state_->mutex_); state_->ready_ = {}; }
         SortRankWorker(const SortRankWorker&) = delete;
         SortRankWorker& operator=(const SortRankWorker&) = delete;
@@ -37,15 +43,26 @@ namespace hc::columns
         // Reset이면 이전 행을 버리고 First는 0이어야 한다. 아니면 First는 앞서 보낸 행 수와 같아야 한다.
         // PathIndex: 평면 보기 경로 순. 그 정렬 기준(이름 열) 앞에서 행의 상대 부모 폴더(SortRow::folder_)를 구간 단위로 먼저 비교한다.
         // 첫 기준이면 폴더 먼저보다도 앞이므로 결과가 폴더별로 모인다. 방향은 그 기준을 따른다. -1이면 끈다.
-        void Submit(quint64 Generation, bool Reset, QVector<Qt::SortOrder> Orders, SortTextOptions Options, int First, QVector<SortRow> Rows, int PathIndex = -1)
+        quint64 Submit(quint64 Generation, bool Reset, QVector<Qt::SortOrder> Orders, SortTextOptions Options, int First, QVector<SortRow> Rows, int PathIndex = -1, bool More = false)
         {
             Job Item{Generation, Reset, std::move(Orders), Options, First, std::move(Rows), PathIndex};
+            Item.more_ = More;
             std::scoped_lock Lock(state_->mutex_);
+            if (Generation < state_->latest_) return 0;
             // 새 세대가 시작되면 아직 처리하지 않은 이전 세대의 작업은 의미가 없다.
             if (Reset) state_->queue_.clear();
             state_->latest_ = std::max(state_->latest_, Generation);
-            state_->queue_.push_back(std::move(Item));
-            if (!state_->running_) { state_->running_ = true; start(state_); }
+            return enqueue(std::move(Item));
+        }
+        // 인덱스는 그 세대의 Submit 순서다. 표시 순위가 달라져도 행을 다시 찾을 필요가 없다.
+        quint64 Revise(quint64 Generation, QVector<Revision> Rows)
+        {
+            std::scoped_lock Lock(state_->mutex_);
+            if (Generation != state_->latest_ || Rows.isEmpty()) return 0;
+            Job Item;
+            Item.generation_ = Generation;
+            Item.revisions_ = std::move(Rows);
+            return enqueue(std::move(Item));
         }
         // 검색 · 평면 보기가 끝나면 정렬 키를 해제한다. Generation보다 앞선 세대의 결과는 더 알리지 않는다.
         void Clear(quint64 Generation)
@@ -84,12 +101,16 @@ namespace hc::columns
             int first_ = 0;
             QVector<SortRow> rows_;
             int path_ = -1;
+            bool more_ = false;
+            QVector<Revision> revisions_;
+            quint64 sequence_ = 0;
         };
         struct State
         {
             mutable std::mutex mutex_;
             std::deque<Job> queue_;
-            Ready ready_;
+            BatchReady ready_;
+            quint64 sequence_ = 0;
             quint64 latest_ = 0;
             bool running_ = false, releasePending_ = false;
             // 작업 스레드만 아래 상태를 쓴다(한 번에 하나의 실행만 있다).
@@ -101,13 +122,21 @@ namespace hc::columns
             std::function<int(const QString&, const QString&)> plain_;
             std::vector<KeyedRow> rows_;
             std::vector<int> order_;
+            int unsorted_ = -1;
             // 경로 순: 폴더마다 구간 정렬 키를 한 번만 만들고, 폴더 사이 순위를 매겨 둔다. 행 비교는 순위 정수 비교로 끝난다.
             // 새 폴더가 와도 기존 폴더끼리의 상대 순서는 그대로이므로 이미 정렬한 행 순서(order_)는 유효하다.
             QHash<QString, int> folderIds_;
             std::vector<std::vector<KeyedValue>> folderParts_;
             std::vector<int> folderOrder_, folderRanks_;
-            void Release() { rows_ = {}; order_ = {}; collator_.reset(); folderIds_ = {}; folderParts_ = {}; folderOrder_ = {}; folderRanks_ = {}; }
+            void Release() { unsorted_ = -1; rows_ = {}; order_ = {}; collator_.reset(); folderIds_ = {}; folderParts_ = {}; folderOrder_ = {}; folderRanks_ = {}; }
         };
+        quint64 enqueue(Job Item)
+        {
+            Item.sequence_ = ++state_->sequence_;
+            state_->queue_.push_back(std::move(Item));
+            if (!state_->running_) { state_->running_ = true; start(state_); }
+            return state_->sequence_;
+        }
         static QThreadPool& pool()
         {
             static QThreadPool Pool; static const bool Initialized = [] { Pool.setMaxThreadCount(2); Pool.setExpiryTimeout(30000); return true; }();
@@ -218,21 +247,44 @@ namespace hc::columns
         // 한 작업을 반영한다. 상태가 어긋나면 false.
         static bool apply(State& S, Job& Item)
         {
-            if (Item.reset_ || Item.generation_ != S.generation_ || S.orders_ != Item.orders_ || !(S.options_ == Item.options_) || S.path_ != Item.path_) {
-                if (!Item.reset_ || Item.first_ != 0) { S.Release(); S.generation_ = 0; return false; }
-                S.Release(); S.generation_ = Item.generation_; S.orders_ = Item.orders_; S.options_ = Item.options_; S.path_ = Item.path_;
-                S.collator_.emplace(); S.collator_->setNumericMode(S.options_.numeric_); S.collator_->setCaseSensitivity(S.options_.case_);
-                S.plain_ = TextCompare(false, S.options_.numeric_, S.options_.case_);
-            }
-            if (Item.first_ != int(S.rows_.size())) { S.Release(); S.generation_ = 0; return false; }
             const auto First = S.rows_.size();
-            S.rows_.reserve(First + Item.rows_.size());
-            for (auto& Row : Item.rows_) S.rows_.push_back(keyed(S, std::move(Row)));
-            Item.rows_ = {};
+            int Begin = Item.first_;
+            if (!Item.revisions_.isEmpty()) {
+                if (Item.generation_ != S.generation_) return false;
+                std::vector<bool> Changed(First);
+                for (auto& [Index, Row] : Item.revisions_) {
+                    if (Index < 0 || std::size_t(Index) >= First) return false;
+                    Changed[Index] = true;
+                    S.rows_[Index] = keyed(S, std::move(Row));
+                }
+                std::erase_if(S.order_, [&](int Index) { return Changed[Index]; });
+                Begin = int(S.order_.size());
+                for (const auto& [Index, Row] : Item.revisions_) if (Changed[Index]) {
+                    S.order_.push_back(Index);
+                    Changed[Index] = false;
+                }
+            } else {
+                if (Item.reset_) {
+                    if (Item.first_ != 0) return false;
+                    S.Release(); S.generation_ = Item.generation_; S.orders_ = Item.orders_; S.options_ = Item.options_; S.path_ = Item.path_;
+                    S.collator_.emplace(); S.collator_->setNumericMode(S.options_.numeric_); S.collator_->setCaseSensitivity(S.options_.case_);
+                    S.plain_ = TextCompare(false, S.options_.numeric_, S.options_.case_);
+                } else if (Item.generation_ != S.generation_ || S.orders_ != Item.orders_ || !(S.options_ == Item.options_) || S.path_ != Item.path_) return false;
+                if (Item.first_ != int(S.rows_.size())) return false;
+                // 한 목록을 잘게 나누어 보내도 정렬과 앞부분 병합은 마지막 조각에서 한 번만 한다.
+                if (S.unsorted_ < 0) S.unsorted_ = Begin;
+                for (auto& Row : Item.rows_) S.rows_.push_back(keyed(S, std::move(Row)));
+                Item.rows_ = {};
+                for (int Row = Item.first_; Row < int(S.rows_.size()); ++Row) S.order_.push_back(Row);
+            }
+            if (Item.more_) return true;
+            if (S.unsorted_ >= 0) Begin = std::exchange(S.unsorted_, -1);
             rankFolders(S);
-            const auto Begin = S.order_.size();
-            for (auto Row = First; Row < S.rows_.size(); ++Row) S.order_.push_back(int(Row));
-            const auto Less = [&S](int A, int B) { return less(S, S.rows_[A], S.rows_[B]); };
+            // 갱신 전부터 남아 있는 행끼리의 상대 순서는 이미 정렬돼 있다.
+            const auto Less = [&S](int A, int B) {
+                if (less(S, S.rows_[A], S.rows_[B])) return true;
+                return S.rows_[A].id_ == S.rows_[B].id_ && !less(S, S.rows_[B], S.rows_[A]) && A < B;
+            };
             std::stable_sort(S.order_.begin() + qsizetype(Begin), S.order_.end(), Less);
             if (Begin) std::inplace_merge(S.order_.begin(), S.order_.begin() + qsizetype(Begin), S.order_.end(), Less);
             return true;
@@ -249,7 +301,7 @@ namespace hc::columns
                   Item = std::move(S.queue_.front()); S.queue_.pop_front(); }
                 const auto Generation = Item.generation_;
                 const bool Applied = apply(S, Item);
-                bool Deliver = true;
+                bool Deliver = !Applied || !Item.more_;
                 { std::scoped_lock Lock(S.mutex_);
                   // 같은 세대의 다음 묶음이 기다리면 그것까지 병합한 뒤 한 번만 알린다.
                   if (Applied && !S.queue_.empty() && S.queue_.front().generation_ == Generation && !S.queue_.front().reset_) Deliver = false;
@@ -263,11 +315,11 @@ namespace hc::columns
                 const int Rows = Applied ? int(S.rows_.size()) : 0;
                 std::weak_ptr<State> Weak = Shared;
                 auto* App = QCoreApplication::instance(); if (!App) continue;
-                QMetaObject::invokeMethod(App, [Weak, Generation, Rows, Ranks = std::move(Ranks)]() mutable {
+                QMetaObject::invokeMethod(App, [Weak, Generation, Sequence = Item.sequence_, Rows, Ranks = std::move(Ranks)]() mutable {
                     const auto Alive = Weak.lock(); if (!Alive) return;
-                    Ready Callback;
+                    BatchReady Callback;
                     { std::scoped_lock Lock(Alive->mutex_); if (Generation < Alive->latest_) return; Callback = Alive->ready_; }
-                    if (Callback) Callback(Generation, Rows, std::move(Ranks));
+                    if (Callback) Callback(Generation, Sequence, Rows, std::move(Ranks));
                 }, Qt::QueuedConnection);
             }
         }

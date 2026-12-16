@@ -1,5 +1,7 @@
 ﻿#pragma once
 #include "UniqueLibs/koreanSearchPattern.hpp"
+#include "HyperCommanderBuiltInPlugin/HyperTag/core/tagSchema.hpp"
+#include <cmath>
 #include "UniqueLibs/indexSearchWire.hpp"
 #include <QDate>
 #include <QDateTime>
@@ -19,6 +21,111 @@
 
 namespace hc::index
 {
+    // AND terms only. Quoting the entire term preserves a literal name;
+    // quoting the operand allows whitespace in a tag value. No tag value goes
+    // to the name index or to the Everything compatibility bridge.
+    struct TagExpression
+    {
+        struct Term { QString key_, op_; meta::TagValue value_; };
+        QList<Term> terms_;
+        QString names_;
+        bool valid_ = true;
+
+        static TagExpression Parse(const QString& Text)
+        {
+            TagExpression Result;
+            bool Quoted = false, Or = false;
+            QString Word;
+            const auto Flush = [&] {
+                auto Token = std::exchange(Word, {});
+                if (Token.isEmpty()) return;
+                const auto Colon = Token.indexOf(':');
+                const auto Label = Token.left(Colon);
+                QString Key;
+                auto Type = meta::Type::Text;
+                if (Colon > 0) {
+                    for (const auto& Field : tag::Schema) {
+                        const auto Id = QString::fromLatin1(Field.id_.data(), Field.id_.size());
+                        if (!Label.compare(Id, Qt::CaseInsensitive) ||
+                            (!Label.contains('.') && !Label.compare(Id.mid(4), Qt::CaseInsensitive))) {
+                            Key = Id;
+                            Type = Field.type_;
+                            break;
+                        }
+                    }
+                    if (Label.startsWith("tag.raw.") && Label.size() > 8) Key = Label;
+                }
+                if (Key.isEmpty()) {
+                    if (Label.startsWith("tag.", Qt::CaseInsensitive)) Result.valid_ = false;
+                    if (!Result.names_.isEmpty()) Result.names_ += ' ';
+                    Result.names_ += Token;
+                    return;
+                }
+                auto Operand = Token.mid(Colon + 1);
+                QString Op;
+                for (const auto& Test : QStringList{"<=", ">=", "=", "<", ">"})
+                    if (Operand.startsWith(Test)) { Op = Test; Operand.remove(0, Test.size()); break; }
+                if (Operand.size() >= 2 && Operand.front() == '"' && Operand.back() == '"')
+                    Operand = Operand.mid(1, Operand.size() - 2);
+                Term T{Key, Op};
+                bool Ok = true;
+                if (Type == meta::Type::Integer) T.value_.value_ = Operand.toLongLong(&Ok);
+                else if (Type == meta::Type::Real) {
+                    const auto Number = Operand.toDouble(&Ok);
+                    Ok &= std::isfinite(Number);
+                    T.value_.value_ = Number;
+                } else if (Type == meta::Type::DateTime) {
+                    const auto Date = QDateTime::fromString(Operand, Qt::ISODateWithMs);
+                    Ok = Date.isValid();
+                    T.value_.value_ = Date;
+                } else {
+                    Ok = Op.isEmpty() || Op == "=";
+                    T.value_.value_ = Operand.normalized(QString::NormalizationForm_C).toCaseFolded();
+                }
+                if (!Ok || Operand.isEmpty() || Operand.contains('"')) Result.valid_ = false;
+                Result.terms_.append(std::move(T));
+            };
+            for (const auto C : Text) {
+                if (C == '"') Quoted = !Quoted;
+                if (!Quoted && C == '|') Or = true;
+                if (!Quoted && C.isSpace()) Flush();
+                else Word += C;
+            }
+            Flush();
+            if (!Result.terms_.empty() && (Or || Quoted || Text.size() > 4096 || Result.terms_.size() > 32)) Result.valid_ = false;
+            return Result;
+        }
+
+        QStringList Fields() const
+        {
+            QStringList Keys;
+            for (const auto& T : terms_) if (!Keys.contains(T.key_)) Keys.append(T.key_);
+            return Keys;
+        }
+
+        bool Matches(const meta::ReadResult& Row) const
+        {
+            if (!valid_ || Row.state_ != meta::ReadState::Hit) return false;
+            for (const auto& T : terms_) {
+                const auto It = Row.fields_.constFind(T.key_);
+                if (It == Row.fields_.cend() || !std::any_of(It->cbegin(), It->cend(), [&](const meta::TagValue& Item) {
+                    return std::visit([&](const auto& Value) {
+                        using V = std::decay_t<decltype(Value)>;
+                        const auto* Target = std::get_if<V>(&T.value_.value_);
+                        if (!Target || Item.truncated_) return false;
+                        if constexpr (std::is_same_v<V, QString>) {
+                            const auto Fold = Value.normalized(QString::NormalizationForm_C).toCaseFolded();
+                            return T.op_.isEmpty() ? Fold.contains(*Target) : Fold == *Target;
+                        } else if constexpr (std::is_same_v<V, meta::BinaryRef>) return false;
+                        else return T.op_ == ">" ? Value > *Target : T.op_ == "<" ? Value < *Target
+                            : T.op_ == ">=" ? Value >= *Target : T.op_ == "<=" ? Value <= *Target : Value == *Target;
+                    }, Item.value_);
+                })) return false;
+            }
+            return true;
+        }
+    };
+
     class SearchExpression
     {
         enum class Field { Constant, Name, Path, Parent, Extension, Folder, File, Size, Date, Attributes };

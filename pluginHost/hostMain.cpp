@@ -1,4 +1,7 @@
 ﻿#include "pipeChannel.hpp"
+#include "HyperCommanderBuiltInPlugin/HyperTag/backend/heifModule.hpp"
+#include "HyperCommanderBuiltInPlugin/HyperTag/backend/tagHostService.hpp"
+#include "HyperCommanderBuiltInPlugin/HyperTag/builtin/builtinTag.hpp"
 #include "UniqueLibs/nativeFilePath.hpp"
 #include "UniqueLibs/packageVerification.hpp"
 #include "manifestFile.hpp"
@@ -74,9 +77,13 @@ namespace
         bool configuration_ = false;
         DWORD parentProcess_ = 0;
         PluginManifest manifest_;
+        hc::tag::HeifApproval heifApproval_;
+        std::unique_ptr<hc::tag::HeifModule> heif_;
+        std::unique_ptr<hc::tag::TagHostService> tag_;
         ~LoadedPlugin() { Close(); }
         void CloseServices()
         {
+            tag_.reset(); heif_.reset();
             streams_.clear(); dopusVfs_.reset(); data_.reset(); viewer_.reset(); archives_.reset();
         }
         void Unload()
@@ -89,9 +96,10 @@ namespace
         void Close() { CloseServices(); Unload(); }
         Result<Unit> Open(const QJsonObject& Hello, DWORD ParentProcess)
         {
+            const bool HasHeif = Hello.contains("heifApproval");
             const bool HasIni = Hello.contains("defaultIni");
             const bool Configuration = Hello.contains("configuration");
-            if ((Configuration && Hello["configuration"] != QJsonValue(true)) || Hello.size() != (HasIni ? 3 : 2) + Configuration || !Hello["manifestPath"].isString() || !Hello["manifest"].isObject()
+            if ((Configuration && Hello["configuration"] != QJsonValue(true)) || Hello.size() != (HasIni ? 3 : 2) + Configuration + HasHeif || !Hello["manifestPath"].isString() || !Hello["manifest"].isObject()
                 || (HasIni && !Hello["defaultIni"].isString())) return HostError("host-hello-fields");
             const auto Path = Hello["manifestPath"].toString();
             auto Expected = ParseManifest(QJsonDocument(Hello["manifest"].toObject()).toJson()); if (!Expected.HasValue()) return Expected.Failure();
@@ -102,6 +110,12 @@ namespace
                 || (Expected.Value().format_ == PluginFormat::Wcx && !Expected.Value().extensions_.contains(Extension::ArchiveRead))
                 || Expected.Value().protocol_.major_ != 1 || Expected.Value().protocol_.minimumMinor_ != 0) return HostError("host-unsupported-manifest");
             const auto Format = Expected.Value().format_;
+            if (HasHeif) {
+                if (Format != PluginFormat::Tag || !Hello["heifApproval"].isObject()) return HostError("host-heif-fields");
+                const auto User = hc::tag::HeifApproval::Current();
+                if (User.Encode() == Hello["heifApproval"].toObject()) heifApproval_ = User;
+            }
+            if (Format == PluginFormat::Tag && (HasIni || Configuration)) return HostError("host-tag-options");
             const bool Viewer = Format == PluginFormat::Wlx || Format == PluginFormat::DopusViewer;
             auto Inspected = InspectManifestFile(Path, Deadline(5000),
                 Viewer ? ManifestInspection::Paths : ManifestInspection::Complete);
@@ -111,6 +125,7 @@ namespace
             // Deny replacement of the file and its ancestor directory names until
             // unload. Recheck while these handles are held, before any DllMain.
             auto PackageFiles = Inspected.Value().dependencyPaths_; PackageFiles.append(Inspected.Value().helperPaths_); PackageFiles.prepend(Binary);
+            if (Format == PluginFormat::Tag) PackageFiles << Path << QFileInfo(Path).absolutePath() + "/source-lock.json";
             if (Viewer && qEnvironmentVariableIsSet(hc::packages::VerificationEndpoint))
                 verifiedLease_ = hc::packages::FileLease::Acquire(hc::packages::ForPlugin(Inspected.Value()));
             QSet<QString> LockedDirectories;
@@ -138,6 +153,13 @@ namespace
             if (!Inspected.HasValue()) return Inspected.Failure();
             if (Inspected.Value().manifest_ != Expected.Value() || Inspected.Value().binaryPath_ != Binary) return HostError("host-manifest-changed");
             auto RecheckedFiles = Inspected.Value().dependencyPaths_; RecheckedFiles.append(Inspected.Value().helperPaths_); RecheckedFiles.prepend(Binary);
+            std::optional<hc::tag::Options> Tag;
+            if (Format == PluginFormat::Tag) {
+                RecheckedFiles << Path << QFileInfo(Path).absolutePath() + "/source-lock.json";
+                Tag = hc::tag::BuiltinTagOptions(/*ForceVerification=*/true);
+                if (!Tag || Tag->approval_.reviewed_ != manifest_ || Tag->manifestPath_.compare(Path, Qt::CaseInsensitive)
+                    || GetModuleHandleW(L"hc_tag_core.dll")) return HostError("host-tag-pin");
+            }
             if (RecheckedFiles != PackageFiles) return HostError("host-dependency-changed");
             // Resolve package imports only through pinned, already loaded DLLs.
             // Never search the writable package directory during loader lookup.
@@ -168,7 +190,12 @@ namespace
             }
             module_ = LoadLibraryExW(reinterpret_cast<LPCWSTR>(Binary.utf16()), nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
             if (!module_) return HostError("host-plugin-load", GetLastError());
-            if (Expected.Value().format_ == PluginFormat::Wlx || Expected.Value().format_ == PluginFormat::DopusViewer)
+            if (Tag) {
+                tag_ = std::make_unique<hc::tag::TagHostService>();
+                heif_ = hc::tag::HeifModule::Open(Tag->heifPath_, Tag->heifHash_, heifApproval_);
+                if (!tag_->Initialize(module_, heif_ ? heif_->NativeModule() : 0)) return HostError("tag-version");
+            }
+            else if (Expected.Value().format_ == PluginFormat::Wlx || Expected.Value().format_ == PluginFormat::DopusViewer)
             {
                 viewer_ = std::make_unique<NativeViewerHostService>(module_, ParentProcess, Expected.Value());
                 auto Initialized = viewer_->Initialize(Hello["defaultIni"].toString());
@@ -212,6 +239,7 @@ namespace
         Result<QJsonObject> Probe()
         {
             if (!module_) return HostError("host-plugin-not-loaded");
+            if (tag_) return tag_->Probe();
             if (viewer_) return viewer_->Probe();
             if (data_) return data_->Probe();
             if (dopusVfs_) return dopusVfs_->Probe();
@@ -261,6 +289,18 @@ namespace
             const auto Json = [](const Result<QJsonObject>& Value) -> Result<QByteArray> {
                 if (!Value.HasValue()) return Value.Failure(); return QJsonDocument(Value.Value()).toJson(QJsonDocument::Compact);
             };
+            if (Kind == WireKind::MetadataWrite) {
+                if (!tag_ || !Binary.isEmpty() || !manifest_.permissions_.contains(Permission::WriteContent)
+                    || Request["op"] != "tag.writeCopy") return HostError("tag-write-denied");
+                return Json(tag_->WriteCopy(Request,Context));
+            }
+            if (tag_ && Binary.isEmpty()) {
+                // Adopt the duplicated handles even if cancellation raced the first dispatch.
+                if (Kind == WireKind::MetadataQuery) return Json(tag_->Handle(Request, Context));
+                if (Kind == WireKind::StreamRead || Kind == WireKind::StreamClose)
+                    return tag_->Stream(Request, Kind == WireKind::StreamClose);
+                return HostError("tag-command");
+            }
             if (const auto Stop = Context.Check({"plugin-host"})) return *Stop;
             if (Kind == WireKind::ArchiveUpdateBinary && archives_) return Json(archives_->AppendBinary(Request, Binary, Context));
             if (!Binary.isEmpty()) return HostError("session-unexpected-binary");

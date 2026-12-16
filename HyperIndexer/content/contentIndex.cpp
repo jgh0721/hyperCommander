@@ -5,6 +5,9 @@
 #include "contentSniff.hpp"
 #include "extract.hpp"
 #include "extractWorker.hpp"
+#include "tagRangeSource.hpp"
+#include "mediaCandidates.hpp"
+#include "propsStore.hpp"
 #include "textNormalize.hpp"
 #include "volumeStore.hpp"
 #include "query/nameOrder.hpp"
@@ -36,6 +39,7 @@
 #include <QScopeGuard>
 #include <QStringTokenizer>
 #include <algorithm>
+#include <bit>
 #include <condition_variable>
 #include <deque>
 #include <future>
@@ -180,6 +184,9 @@ namespace hc::index
             std::shared_ptr<const ContentNames> names_;         // 최신 이름 스냅샷(State::mutex_)
             std::shared_ptr<VolumeStore> store_;                // 검색은 storeMutex_ 공유, 교체는 단독
             mutable std::shared_mutex storeMutex_;
+            std::atomic_bool capped_ = false;
+            quint64 cap_ = 0;
+            std::chrono::milliseconds slice_{};
             bool searchable_ = false; // State::mutex_ 아래에서 성공한 구축 또는 대조 결과만 게시한다.
             bool built_ = false, reconcile_ = true, broken_ = false;   // broken_: 쓰기 실패 뒤 다음 갱신 요청까지 쉰다
             QSet<FileKey> subtrees_;
@@ -436,7 +443,7 @@ namespace hc::index
         // 설정(만든 뒤 바뀌지 않음)
         QString data_, folder_;
         QStringList roots_, excludedPaths_, excludedNames_;
-        bool documents_ = false, text_ = true, stripHtml_ = false;
+        bool documents_ = false, text_ = true, stripHtml_ = false, props_ = false;
         qint64 maxBytes_ = 0;
         uint32_t updatePostings_ = format::UpdatePostingLimit, buildPostings_ = format::BuildPostingLimit;
         int buildSlots_ = 3;
@@ -582,6 +589,7 @@ namespace hc::index
         // 파일 자체(경로 제외)가 후보인가: 일반 파일, 0 < 크기 ≤ 상한, 형식이 켜져 있고 이진 확장자 거부 목록에 없음.
         bool fileCandidate(QStringView Leaf, quint64 Size, quint32 Attributes) const
         {
+            if (props_) return Size && MediaCandidate(Leaf.toUtf8(), Attributes);
             if ((Attributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) || !Size || Size > quint64(maxBytes_)) return false;
             const auto Extension = Suffix(Leaf).toString().toLower();
             const bool Document = DocumentFormat(Extension);
@@ -614,6 +622,7 @@ namespace hc::index
         // 이름 색인 순회에서 경로를 만들기 전에 거른다: 폴더·연결 지점, 꺼진 형식, 이진 확장자 거부 목록. candidate()의 부분집합이다.
         bool leafCandidate(QByteArrayView Leaf, quint32 Attributes) const
         {
+            if (props_) return MediaCandidate(Leaf, Attributes);
             if (Attributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) return false;
             const auto Dot = Leaf.lastIndexOf('.');
             QString Extension;
@@ -641,6 +650,7 @@ namespace hc::index
 
         FileMeta metaOf(QStringView Leaf, quint64 Size, quint64 Modified, quint32 Attributes) const
         {
+            if (props_) return {Size, Modified, MediaFormat(Leaf), Attributes};
             const auto Extension = Suffix(Leaf);
             const auto Format = FormatFromExtension(Extension);
             const bool Html = Format == ExtractFormat::None && stripHtml_ && HtmlSuffix(Extension);
@@ -653,16 +663,18 @@ namespace hc::index
         }
 
         // ------------------------------------------------ 볼륨 키·세대
-        QString keyFor(const QString& Guid) const
+        QString keyFor(const QString& Guid, const QString& Root) const
         {
             // 볼륨 키에 정규화 설정(HTML 태그 제거)과 다시 만들기 세대를 넣는다. 둘 중 하나가 바뀌면 새 키로 처음부터 만든다.
-            const auto Seed = QStringLiteral("hc-content-v2|%1|%2|%3").arg(Guid.toLower(), stripHtml_ ? "html" : "plain").arg(epoch_);
-            return "vol-" + Guid.toLower() + "-" + QString::fromLatin1(QCryptographicHash::hash(Seed.toUtf8(), QCryptographicHash::Sha256).toHex().left(16));
+            const auto Seed = props_ ? QStringLiteral("hc-props-v1|%1|%2|%3").arg(Guid.toLower(), Root.toCaseFolded()).arg(epoch_)
+                : QStringLiteral("hc-content-v2|%1|%2|%3").arg(Guid.toLower(), stripHtml_ ? "html" : "plain").arg(epoch_);
+            return (props_ ? "vol-props-" : "vol-") + Guid.toLower() + "-" +
+                QString::fromLatin1(QCryptographicHash::hash(Seed.toUtf8(), QCryptographicHash::Sha256).toHex().left(16));
         }
 
         void loadEpoch()
         {
-            QFile File(QDir(folder_).filePath(StateFile));
+            QFile File(QDir(folder_).filePath(props_ ? "props-state.json" : StateFile));
             if (!File.open(QIODevice::ReadOnly) || File.size() > 65536) return;
             const auto State = QJsonDocument::fromJson(File.readAll()).object();
             epoch_ = quint64(State["epoch"].toInteger());
@@ -672,7 +684,7 @@ namespace hc::index
         bool saveEpoch() const
         {
             if (!QDir().mkpath(folder_)) return false;
-            QSaveFile File(QDir(folder_).filePath(StateFile));
+            QSaveFile File(QDir(folder_).filePath(props_ ? "props-state.json" : StateFile));
             QJsonArray Built;
             for (const auto& Key : builtKeys_) Built.append(Key);
             const auto Bytes = QJsonDocument(QJsonObject{{"epoch", qint64(epoch_)}, {"built", Built}}).toJson(QJsonDocument::Compact);
@@ -684,12 +696,13 @@ namespace hc::index
         void removeStaleStores() const
         {
             static const QRegularExpression Name(QStringLiteral(
-                R"(\A(vol-\{[0-9a-f-]{36}\}-[0-9a-f]{16})(?:-c[0-9]+\.hcci|\.hccj|\.fold-(?:base|delta|pos)-[0-9a-z]{6}|\.hccj\.swap-[0-9a-z]{6})\z)"),
+                R"(\A(vol-(?:props-)?\{[0-9a-f-]{36}\}-[0-9a-f]{16})(?:-c[0-9]+\.hcci|\.hccj|\.fold-(?:base|delta|pos)-[0-9a-z]{6}|\.hccj\.swap-[0-9a-z]{6})\z)"),
                 QRegularExpression::CaseInsensitiveOption);
             QSet<QString> Keys;
             for (const auto& Item : volumes_) Keys.insert(Item->key_.toLower());
             const QDir Root(folder_);
             for (const auto& File : Root.entryList({"vol-*"}, QDir::Files | QDir::Hidden | QDir::NoSymLinks)) {
+                if (File.startsWith("vol-props-", Qt::CaseInsensitive) != props_) continue;
                 const auto Match = Name.match(File);
                 if (Match.hasMatch() && !Keys.contains(Match.captured(1).toLower())) QFile::remove(Root.filePath(File));
             }
@@ -705,10 +718,12 @@ namespace hc::index
         VolumeOptions storeOptions(bool Building) const
         {
             VolumeOptions Options;
+            Options.props_ = props_;
             const auto Postings = Building ? buildPostings_ : updatePostings_;
             Options.updateRows_ = Postings;
             Options.buildRows_ = buildPostings_;
             Options.updateBytes_ = uint64_t(double(Postings) * BytesPerPosting);
+            if (props_) Options.updateBytes_ = format::DeltaByteLimit;
             // 최초 구축 중에는 타이머(30 s 커밋, 저널 압축·기본 병합)를 끈다. 기본 파일이 없을 때의 저널 압축은 델타 10개마다
             // 쌓인 전체를 다시 써서 쓰기가 제곱으로 늘어난다. 구축은 델타를 쌓고 끝에 RebuildBase를 한 번 한다(설계 흐름도).
             Options.commitSeconds_ = Building ? 0 : format::CommitIntervalSeconds;
@@ -769,10 +784,31 @@ namespace hc::index
             return Store.Remove(Key) ? Outcome::Done : Outcome::Failed;
         }
 
+        Outcome processMedia(VolumeStore& Store, ExtractSupervisor* BuildExtractor, FileKey Key, const SearchRow& Row)
+        {
+            TagRangeSource Source(Row.path_);
+            const auto& File = Source.Key();
+            // 스냅샷과 열기 사이에 바뀐 파일을 옛 키로 저장하지 않는다.
+            if (!Source.Valid() || File.fileId_ != QByteArrayView(reinterpret_cast<const char*>(&Key), sizeof(Key)) ||
+                quint64(File.rev_.size_) != Row.size_ || quint64(File.rev_.mtime_) != Row.modified_)
+                return remove(Store, Key);
+            auto& Worker = BuildExtractor ? *BuildExtractor : updateExtractor();
+            const auto Reply = Worker.ExtractTags(Source, Suffix(Row.path_).toString().toLower().toLatin1(), stop_);
+            if (!BuildExtractor) extractorDue_ = Clock::now() + std::chrono::milliseconds(ExtractSupervisor::Options{}.idleExitMs_);
+            if (Stopped(stop_)) return Outcome::Skipped;
+            if (!Reply.Ok()) return remove(Store, Key);
+            const auto Item = props::Project(File, QJsonDocument::fromJson(Reply.text_.toUtf8()).object());
+            if (!Item) return remove(Store, Key);
+            const auto Data = props::Encode(*Item);
+            if (Data.isEmpty()) return remove(Store, Key);
+            return Store.UpsertProps(Key, metaOf(Row), Data) ? Outcome::Done : Outcome::Failed;
+        }
+
         // 읽기 → SHA-256 → 같은 내용이 있으면 참조만 → 없으면 추출·디코딩 → 정규화 → Upsert.
         Outcome process(VolumeStore& Store, ExtractSupervisor* BuildExtractor, FileKey Key, const std::optional<SearchRow>& Row)
         {
             if (!Row || !candidate(*Row)) return remove(Store, Key);
+            if (props_) return processMedia(Store, BuildExtractor, Key, *Row);
 #ifdef HC_CONTENT_TEST_HOOKS
             QElapsedTimer StageTimer;
             StageTimer.start();
@@ -966,7 +1002,37 @@ namespace hc::index
         // 코어 절반(최대 8)까지 둔다. 큰 본문의 동시 준비량은 가용 메모리에 맞춰 제한한다.
         int buildThreads() const
         {
+            if (props_) return 1;
             return std::clamp(int(std::thread::hardware_concurrency()) / 2, buildSlots_ + 1, 8);
+        }
+
+        // Count candidates in the name snapshot, never by walking an excluded subtree.
+        bool sizeBudget(Volume& Target, const std::shared_ptr<const ContentNames>& Names)
+        {
+            quint64 Count = 0;
+            if (!Names->VisitCandidates(candidateRules(), [&](FileKey, QStringView, quint64, quint64, quint32) {
+                ++Count;
+                return !stop_;
+            }, stop_)) return false;
+            Target.cap_ = std::bit_ceil(std::max<quint64>(128ull << 20, Count * 2048));
+            const auto Drive = QDir::toNativeSeparators(Target.nameRoot_.left(3)).toStdWString();
+            const auto Factor = GetDriveTypeW(Drive.c_str()) == DRIVE_REMOVABLE ? 3 : 1;
+            const auto Ms = Count * 829 * 125 * Factor / 10000;
+            Target.slice_ = std::chrono::minutes(15 * std::max<quint64>(1, (Ms + 899999) / 900000));
+            return true;
+        }
+
+        bool checkpoint(Volume& Target, VolumeStore& Store)
+        {
+            if (!Store.Commit()) return false;
+            const auto Over = [&] {
+                const auto Stats = Store.Stats();
+                return Stats.baseBytes_ + Stats.journalBytes_ + Stats.runBytes_ > Target.cap_;
+            };
+            if (!Over()) return true;
+            if (!Store.RebuildBase(&stop_)) return false;
+            Target.capped_ = Over();
+            return true;
         }
 
         // 최초 구축(또는 중단된 구축 이어 하기). 이름 스냅샷을 경로 순으로 넣어 본문 블록이 경로 순으로 모이게 하고,
@@ -975,6 +1041,8 @@ namespace hc::index
         {
             auto Store = store(Target);
             if (!Store) return false;
+            const auto Until = Clock::now() + Target.slice_;
+            bool Yield = false;
             const auto Stats = Store->Stats();
             const bool Fresh = !Stats.catalog_.files_ && !Stats.deltaRecords_;
             std::vector<ReconcileChange> Changes;
@@ -1029,8 +1097,15 @@ namespace hc::index
                     QueueSpace.notify_one();
                     if (process(*Store, &Extractor, Item.first, Item.second) == Outcome::Failed) Broken = true;
                     ++progress_.done_;
+                    if (props_ && (++Processed % 256 == 0 || Clock::now() >= Until)) {
+                        if (!checkpoint(Target, *Store)) Broken = true;
+                        if (!Broken && (Target.capped_ || Clock::now() >= Until)) {
+                            Yield = true;
+                            Interrupted = true;
+                        }
+                    }
 #ifdef HC_CONTENT_TEST_HOOKS
-                    if (const auto Limit = Hooks().stopAfter_.load(); Limit && ++Processed >= Limit) Interrupted = true;
+                    if (const auto Limit = Hooks().stopAfter_.load(); Limit && (props_ ? Processed.load() : ++Processed) >= Limit) Interrupted = true;
 #endif
                 }
             };
@@ -1053,6 +1128,7 @@ namespace hc::index
             QueueSpace.notify_all();
             for (auto& Thread : Threads) Thread.join();
             Extractor.Shutdown();
+            if (Yield) return true; // 다음 회차에서 커밋한 키를 건너뛴다.
             if (Interrupted) {
                 // 시험 훅: 구축 도중 멈춤. 쌓은 델타만 커밋하고 기본 파일은 만들지 않는다(비정상 종료 뒤와 같은 상태).
                 Store->Commit();
@@ -1108,7 +1184,7 @@ namespace hc::index
                 const auto Row = Names->Row(It.key());
                 // 내용 변경이 없는 알림(이름 바꾸기·이동·특성)은 카탈로그의 크기·수정 시각·추출 형식이 같으면 열지 않는다(엔진 File 조회).
                 // 엔진은 경로를 모르므로 바뀔 것이 없고, 특성만 다르면 메타만 고친다.
-                if (!It.value() && Row && candidate(*Row)) {
+                if (!props_ && !It.value() && Row && candidate(*Row)) {
                     const auto Known = Store->File(It.key());
                     const auto Meta = metaOf(*Row);
                     if (Known && Known->meta_.size_ == Meta.size_ && Known->meta_.modified_ == Meta.modified_
@@ -1193,7 +1269,7 @@ namespace hc::index
             bool Work = false;
             for (const auto& Item : volumes_) {
                 const bool Available = Item->names_ || Item->Walks();
-                if (!Available || Item->broken_) continue;
+                if (!Available || Item->broken_ || Item->capped_) continue;
                 if (!Item->built_ || Item->reconcile_) return true;
                 if (!Item->subtrees_.isEmpty()) return true;
                 if (Item->keys_.isEmpty() && Item->paths_.isEmpty()) continue;
@@ -1261,7 +1337,7 @@ namespace hc::index
                     Rebuild = std::exchange(rebuild_, false);
                     if (std::exchange(refresh_, false) || Rebuild) {
                         // 갱신 요청은 쉬던 볼륨도 다시 맞춘다. 오류 표시는 다시 실패하면 다시 켠다.
-                        for (auto& Item : volumes_) { Item->reconcile_ = true; Item->broken_ = false; }
+                        for (auto& Item : volumes_) { Item->reconcile_ = true; Item->broken_ = false; Item->capped_ = false; }
                         failed_ = false;
                     }
                 }
@@ -1278,7 +1354,7 @@ namespace hc::index
                     saveEpoch();
                     for (auto& Item : volumes_) {
                         closeStore(*Item, false);
-                        Item->key_ = keyFor(Item->guid_);
+                        Item->key_ = keyFor(Item->guid_, Item->roots_.front());
                         Item->built_ = false;
                         if (!openStore(*Item, true)) failed_ = true;
                     }
@@ -1300,7 +1376,7 @@ namespace hc::index
                         std::lock_guard Lock(mutex_);
                         Names = Item->names_;
                         Reconcile = Item->reconcile_;
-                        if ((!Item->Walks() && !Names) || Item->broken_) continue;
+                        if ((!Item->Walks() && !Names) || Item->broken_ || Item->capped_) continue;
                         // 맞추기(Reconcile)는 대기 키를 모두 덮는다. 아니면 처리할 때가 된 것만 꺼내고 나머지는 남겨 둔다.
                         if (Reconcile) Item->keys_.clear();
                         takeDue(*Item, Clock::now(), Keys, Paths);
@@ -1329,6 +1405,7 @@ namespace hc::index
                         Item->names_ = Names = Walked;
                     }
                     bool Ok = true;
+                    if (props_ && (!Item->cap_ || Reconcile) && !sizeBudget(*Item, Names)) return;
                     if (!Item->built_) {
                         Ok = build(*Item, Names);
                     } else {
@@ -1355,6 +1432,12 @@ namespace hc::index
                             for (auto It = Keys.cbegin(); It != Keys.cend(); ++It) if (It.value()) Item->recent_.insert(It.key(), Done);
                         }
                         if (Ok && !Paths.isEmpty()) Ok = processPaths(*Item, Paths);
+                    }
+                    if (Ok && props_) {
+                        if (!Item->built_ || Item->capped_) continue;
+                        const auto Store = store(*Item);
+                        Ok = Store && checkpoint(*Item, *Store);
+                        if (Item->capped_) continue;
                     }
                     if (Ok) {
                         std::lock_guard Lock(mutex_);
@@ -1401,10 +1484,13 @@ namespace hc::index
 
     // ---------------------------------------------------------------- ContentIndex
 
-    ContentIndex::ContentIndex(const QString& Data, const QJsonObject& Config, const QStringList& IndexedRoots, const QStringList& NameRoots)
+    ContentIndex::ContentIndex(const QString& Data, const QJsonObject& Config, const QStringList& IndexedRoots, const QStringList& NameRoots,
+        Kind Mode)
         : state_(std::make_shared<State>())
     {
         auto& S = *state_;
+        S.props_ = Mode == Kind::Properties;
+        if (S.props_) S.buildSlots_ = 1;
         S.data_ = QDir::cleanPath(QDir::fromNativeSeparators(Data));
         const auto Location = QDir::cleanPath(QDir::fromNativeSeparators(Config["location"].toString()));
         S.folder_ = Config["location"].toString().isEmpty() ? S.data_ : Location;
@@ -1419,10 +1505,12 @@ namespace hc::index
         S.updatePostings_ = Limit(Config["updatePostings"], format::UpdatePostingLimit);
         S.buildPostings_ = Limit(Config["buildPostings"], format::BuildPostingLimit);
         // 첫 실행 전환: 설정이 v1(hcko1)이거나 v1 색인 파일이 남아 있으면 새 형식을 다 만든 뒤 v1 파일을 지운다.
-        S.migrating_ = Config["tokenizer"].toString() != QLatin1String(format::TokenizerName.data(), qsizetype(format::TokenizerName.size()))
-            || QFileInfo::exists(QDir(S.data_).filePath("content.db"));
-        for (const auto& Item : ContentExcludedFolders(Config["exclude"].toVariant().toStringList()))
-            (QDir::isAbsolutePath(Item) ? S.excludedPaths_ : S.excludedNames_).append(Item);
+        S.migrating_ = !S.props_ && (Config["tokenizer"].toString() != QLatin1String(format::TokenizerName.data(), qsizetype(format::TokenizerName.size()))
+            || QFileInfo::exists(QDir(S.data_).filePath("content.db")));
+        if (!S.props_) {
+            for (const auto& Item : ContentExcludedFolders(Config["exclude"].toVariant().toStringList()))
+                (QDir::isAbsolutePath(Item) ? S.excludedPaths_ : S.excludedNames_).append(Item);
+        }
         S.revision_ = QRandomGenerator::global()->generate64() | 1;
         S.loadEpoch();
         const auto ConfiguredRoots = Config["roots"].toVariant().toStringList();
@@ -1433,17 +1521,22 @@ namespace hc::index
             const auto Guid = VolumeId(Root);
             if (Guid.isEmpty() || S.roots_.contains(Root, Qt::CaseInsensitive)) continue;
             S.roots_.append(Root);
-            auto It = std::find_if(S.volumes_.begin(), S.volumes_.end(), [&](const auto& Item) { return !Item->guid_.compare(Guid, Qt::CaseInsensitive); });
+            auto It = std::find_if(S.volumes_.begin(), S.volumes_.end(), [&](const auto& Item) { return !S.props_ && !Item->guid_.compare(Guid, Qt::CaseInsensitive); });
             if (It == S.volumes_.end()) {
                 auto Item = std::make_unique<Volume>();
                 Item->guid_ = Guid;
-                Item->key_ = S.keyFor(Guid);
+                Item->key_ = S.keyFor(Guid, Root);
                 It = S.volumes_.insert(S.volumes_.end(), std::move(Item));
             }
             (*It)->roots_.append(Root);
         }
         // 볼륨의 모든 본문 루트를 덮는 이름 색인 루트가 있으면 그 스냅샷을 쓰고, 없으면 그 볼륨은 폴더를 직접 훑는다.
         for (auto& Item : S.volumes_) {
+            if (S.props_) {
+                // 이름 스냅샷이 없으면 기다린다. 독자적인 폴더 순회는 이름 범위의 제외 규칙을 우회할 수 있다.
+                Item->nameRoot_ = Item->roots_.front();
+                continue;
+            }
             for (const auto& Name : Names) {
                 if (std::all_of(Item->roots_.begin(), Item->roots_.end(), [&](const QString& Root) { return WithinFolder(Root, Name); })) {
                     Item->nameRoot_ = Name;
@@ -1452,7 +1545,7 @@ namespace hc::index
             }
         }
 #ifdef HC_CONTENT_SHADOW
-        S.shadow_ = ContentShadow::FromEnvironment(S.folder_);
+        if (!S.props_) S.shadow_ = ContentShadow::FromEnvironment(S.folder_);
 #endif
         S.started_ = true;
         S.worker_ = std::thread([State = state_.get()] { State->run(); });
@@ -1526,7 +1619,7 @@ namespace hc::index
                 if (Item->nameRoot_.compare(Root, Qt::CaseInsensitive)) continue;
                 if (!Names) {
                     // 이름 색인을 쓸 수 없게 된 루트(오류)는 폴더 순회로 바꾼다.
-                    Item->nameRoot_.clear();
+                    if (!S.props_) Item->nameRoot_.clear();
                     Item->names_.reset();
                     Item->reconcile_ = true;
                     continue;
@@ -1675,6 +1768,47 @@ namespace hc::index
         return Snapshot->Page(Request.offset_, Request.limit_);
     }
 
+    meta::ReadResult ContentIndex::Properties(const meta::FileKey& File, const QStringList& Fields) const
+    {
+        auto& S = *state_;
+        meta::ReadResult Result{meta::ReadState::Miss, File};
+        auto* Volume = S.volumeOf(File.path_);
+        if (!Volume) { Result.errorCode_ = "outside"; return Result; }
+        if (!S.props_ || File.fileId_.size() != sizeof(FileKey)) return Result;
+        FileKey Id;
+        std::memcpy(&Id, File.fileId_.data(), sizeof(Id));
+        std::shared_ptr<const ContentNames> Names;
+        {
+            std::lock_guard Lock(S.mutex_);
+            if (Volume->capped_) { Result.errorCode_ = "size-limit"; return Result; }
+            if (!Volume->searchable_ || Volume->broken_ || S.stop_ || S.rebuilding_ || Volume->reconcile_
+                || Volume->keys_.contains(Id) || Volume->applyingSubtrees_ || !Volume->subtrees_.empty()) return Result;
+            Names = Volume->names_;
+            Result.generation_ = S.revision_;
+        }
+        if (!Names) return Result;
+        const auto Row = Names->Row(Id);
+        if (!Row || Row->path_ != File.path_ || !S.candidate(*Row)) { Result.errorCode_ = "outside"; return Result; }
+        for (const auto& Field : Fields)
+            if (!props::Stored(Field)) { Result.errorCode_ = "not-stored"; return Result; }
+        const auto Store = S.store(*Volume);
+        if (!Store || VolumeId(File.path_.left(3)) != Volume->guid_) return Result;
+        const auto Bytes = Store->CommittedProps(Id);
+        const auto Record = Bytes ? props::Decode(*Bytes) : std::nullopt;
+        if (!Record || Record->truncated_) return Result;
+        auto Current = Record->file_;
+        Current.path_ = File.path_;
+        if (Current != File) { Result.state_ = meta::ReadState::Stale; return Result; }
+        {
+            std::lock_guard Lock(S.mutex_);
+            if (Names != Volume->names_ || Result.generation_ != S.revision_ || S.rebuilding_ || S.stop_ || Volume->capped_) return Result;
+        }
+        Result.state_ = meta::ReadState::Hit;
+        for (const auto& Field : Fields)
+            if (Record->fields_.contains(Field)) Result.fields_.insert(Field, Record->fields_.value(Field));
+        return Result;
+    }
+
     QJsonObject ContentIndex::Status() const
     {
         auto& S = *state_;
@@ -1708,6 +1842,8 @@ namespace hc::index
         QJsonObject Result{{"state", S.failed_ ? "error" : S.ready_ ? "ready" : "building"}, {"roots", S.roots_.size()},
             {"documents", Documents}, {"files", Files}, {"failed", Failed}, {"truncated", Truncated},
             {"updatedMs", S.updatedMs_.load()}, {"bytes", Bytes}, {"folder", S.folder_}, {"format", "v2"}};
+        if (S.props_ && std::any_of(S.volumes_.begin(), S.volumes_.end(), [](const auto& V) { return V->capped_.load(); }))
+            Result.insert("state", "size-limit");
         if (S.migrating_) Result.insert("migrating", true);
         if (Deferred) Result.insert("foldDeferred", true);
 #ifdef HC_CONTENT_SHADOW

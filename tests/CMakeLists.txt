@@ -11,6 +11,138 @@ if(HC_ENABLE_LOCAL_TEST_TOOLS)
     endif()
 endif()
 
+function(hc_add_tag_test Target Source Test)
+    qt_add_executable(${Target} ${Source}.cpp ${Source}.hpp)
+    target_include_directories(${Target} PRIVATE "${PROJECT_SOURCE_DIR}" "${PROJECT_SOURCE_DIR}/commonLibs" "${PROJECT_SOURCE_DIR}/HyperCommanderAdmin")
+    target_precompile_headers(${Target} PRIVATE stdafx.h)
+    target_compile_options(${Target} PRIVATE $<$<COMPILE_LANG_AND_ID:CXX,MSVC>:/utf-8>)
+    target_link_libraries(${Target} PRIVATE Qt6::Test Qt6::Core)
+    add_test(NAME hc.${Test} COMMAND ${Target})
+    set_tests_properties(hc.${Test} PROPERTIES TIMEOUT 60)
+    hc_enable_qt_deployment(${Target} TEST ${ARGN})
+endfunction()
+hc_add_tag_test(hc_rule_tests tstRule rule)
+target_sources(hc_rule_tests PRIVATE ../UniqueLibs/automation/ruleDocument.cpp ../UniqueLibs/automation/ruleRunner.cpp ../UniqueLibs/meta/companionPlanner.cpp
+    ../UniqueLibs/automation/planExecutor.cpp ../UniqueLibs/meta/safeTagWriter.cpp ../UniqueLibs/jobs/fileJobService.cpp
+    ../UniqueLibs/nativeWritableStorage.cpp ../UniqueLibs/storageProviders.cpp ../commonLibs/operations/fileOperation.cpp)
+target_link_libraries(hc_rule_tests PRIVATE hc_components Advapi32 Shell32 Ole32)
+target_link_libraries(hc_rule_tests PRIVATE hc_script_runtime hc_tag_fields Qt6::Concurrent hc_viewer_qt)
+add_dependencies(hc_rule_tests hc-plugin-host-x64 hc_tag_core_tests)
+set_tests_properties(hc.rule PROPERTIES TIMEOUT 300)
+hc_add_tag_test(hc_companion_tests tstCompanion companion)
+target_sources(hc_companion_tests PRIVATE ../UniqueLibs/meta/companionPlanner.cpp ../UniqueLibs/meta/companionJob.cpp
+    ../UniqueLibs/nativeWritableStorage.cpp ../UniqueLibs/storageProviders.cpp ../commonLibs/operations/fileOperation.cpp)
+target_link_libraries(hc_companion_tests PRIVATE hc_viewer_qt Qt6::Concurrent Advapi32 Shell32 Ole32)
+hc_add_tag_test(hc_file_job_service_tests tstFileJobService file_job_service PLUGINS)
+target_sources(hc_file_job_service_tests PRIVATE ../UniqueLibs/jobs/fileJobService.cpp
+    ../UniqueLibs/nativeWritableStorage.cpp ../UniqueLibs/storageProviders.cpp ../commonLibs/operations/fileOperation.cpp)
+target_link_libraries(hc_file_job_service_tests PRIVATE hc_viewer_qt Qt6::Concurrent Advapi32 Shell32 Ole32)
+hc_add_tag_test(hc_tag_online_tests tstTagOnline tag_online PLUGINS)
+target_sources(hc_tag_online_tests PRIVATE ../UniqueLibs/tag/online/servicePolicy.cpp
+    ../UniqueLibs/tag/online/workExport.cpp
+    ../UniqueLibs/tag/online/musicBrainz.cpp
+    ../UniqueLibs/tag/online/lookupClient.cpp ../UniqueLibs/meta/tagCredentials.cpp)
+target_compile_definitions(hc_tag_online_tests PRIVATE HC_TAG_VERSION="${HC_PRODUCT_VERSION}"
+    HC_TAG_MUSICBRAINZ=0 HC_TAG_ACOUSTID=0 HC_TAG_COVERART=0 HC_TAG_DISCOGS=0
+    HC_TAG_TMDB=0 HC_TAG_TVDB=0 HC_TAG_KMDB=0 HC_TAG_PLEX=0)
+target_link_libraries(hc_tag_online_tests PRIVATE Qt6::Gui hc_tag_fingerprint hc_tag_fields crypt32 Qt6::Network Qt6::Concurrent)
+hc_add_tag_test(hc_tag_settings_tests tstTagSettings tag_settings)
+add_dependencies(hc_tag_settings_tests hc_tag_translation)
+target_sources(hc_tag_settings_tests PRIVATE ../UniqueLibs/meta/tagCredentials.cpp)
+target_link_libraries(hc_tag_settings_tests PRIVATE hc_tag_fields crypt32)
+target_include_directories(hc_tag_settings_tests PRIVATE "${PROJECT_SOURCE_DIR}/HyperCommander")
+hc_add_tag_test(hc_tag_host_tests tstTagHost tag_host)
+target_link_libraries(hc_tag_host_tests PRIVATE hc_tag_fields)
+add_dependencies(hc_tag_host_tests hc-plugin-host-x64 hc_tag_core_tests)
+hc_add_tag_test(hc_tag_columns_tests tstTagColumns tag_columns)
+target_link_libraries(hc_tag_columns_tests PRIVATE hc_tag_fields Qt6::Concurrent hc_viewer_qt)
+add_dependencies(hc_tag_columns_tests hc-plugin-host-x64 hc_tag_core_tests)
+set_tests_properties(hc.tag_columns PROPERTIES TIMEOUT 180)
+hc_add_tag_test(hc_tag_perf_tests tstTagPerf tag_perf)
+target_link_libraries(hc_tag_perf_tests PRIVATE hc_tag_fields)
+add_dependencies(hc_tag_perf_tests hc-plugin-host-x64 hc_tag_core_tests)
+set_tests_properties(hc.tag_perf PROPERTIES TIMEOUT 600)
+hc_add_tag_test(hc_index_props_tests tstIndexProps index_props)
+set(HC_INDEX_FIXTURE_SOURCES compat/sdk2.cpp compat/sdk3.cpp indexServer.cpp segment/nameIndex.cpp
+    content/contentNames.cpp collect/directoryCollector.cpp collect/mftCollector.cpp indexCatalog.cpp
+    volumeView.cpp journal/changeJournal.cpp journal/directoryWatch.cpp service/servicePipe.cpp
+    service/queryAccess.cpp service/bridgeLauncher.cpp)
+list(TRANSFORM HC_INDEX_FIXTURE_SOURCES PREPEND "${PROJECT_SOURCE_DIR}/HyperIndexer/")
+target_sources(hc_index_props_tests PRIVATE ${HC_INDEX_FIXTURE_SOURCES})
+target_include_directories(hc_index_props_tests PRIVATE "${PROJECT_SOURCE_DIR}/HyperIndexer")
+target_link_libraries(hc_index_props_tests PRIVATE Qt6::Network hc_index_content hc_index_storage
+    hc_index_segments hc_system advapi32 shell32 ole32 wtsapi32 userenv)
+add_dependencies(hc_index_props_tests hc-indexd hc_tag_core_tests)
+set_tests_properties(hc.index_props PROPERTIES TIMEOUT 120)
+hc_add_tag_test(hc_meta_composite_tests tstMetaComposite meta_composite)
+target_link_libraries(hc_meta_composite_tests PRIVATE hc_tag_fields Qt6::Concurrent)
+add_dependencies(hc_meta_composite_tests hc-plugin-host-x64 hc_tag_core_tests)
+hc_add_tag_test(hc_meta_service_tests tstMetaService meta_service)
+target_link_libraries(hc_meta_service_tests PRIVATE hc_tag_fields Qt6::Concurrent)
+add_dependencies(hc_meta_service_tests hc-plugin-host-x64 hc_tag_core_tests)
+hc_add_tag_test(hc_tag_write_tests tstTagWrite tag_write)
+hc_add_tag_test(hc_tag_ui_tests tstTagUi tag_ui PLUGINS)
+target_sources(hc_tag_ui_tests PRIVATE ../UniqueLibs/tag/tagGridModel.cpp ../UniqueLibs/tag/tagForm.cpp)
+target_link_libraries(hc_tag_ui_tests PRIVATE hc_tag_fields Fm::widgets Qt6::Widgets Qt6::Concurrent)
+hc_add_tag_test(hc_tag_roundtrip_tests tstTagRoundtrip tag_roundtrip)
+hc_add_tag_test(hc_component_tests tstComponent component)
+target_link_libraries(hc_component_tests PRIVATE hc_fixture_components hc_epub_package)
+hc_add_tag_test(hc_tag_exiftool_tests tstTagExifTool tag_exiftool)
+target_link_libraries(hc_tag_exiftool_tests PRIVATE hc_fixture_components hc_epub_package)
+target_link_libraries(hc_tag_write_tests PRIVATE hc_components)
+target_link_libraries(hc_tag_roundtrip_tests PRIVATE hc_fixture_components hc_epub_package)
+foreach(WriterTest IN ITEMS hc_tag_write_tests hc_tag_roundtrip_tests hc_tag_exiftool_tests)
+    target_sources(${WriterTest} PRIVATE ../UniqueLibs/meta/safeTagWriter.cpp ../UniqueLibs/jobs/fileJobService.cpp
+    ../UniqueLibs/nativeWritableStorage.cpp ../UniqueLibs/storageProviders.cpp ../commonLibs/operations/fileOperation.cpp)
+    target_link_libraries(${WriterTest} PRIVATE hc_tag_fields hc_viewer_qt Qt6::Concurrent Advapi32 Shell32 Ole32)
+    target_compile_definitions(${WriterTest} PRIVATE HC_TAG_WRITE_TEST)
+    add_dependencies(${WriterTest} hc-plugin-host-x64 hc_tag_core_tests)
+endforeach()
+set_tests_properties(hc.tag_roundtrip hc.tag_write hc.tag_exiftool PROPERTIES TIMEOUT 300)
+hc_add_tag_test(hc_meta_journal_tests tstMetaJournal meta_journal)
+target_link_libraries(hc_meta_journal_tests PRIVATE hc_tag_fields)
+target_link_libraries(hc_file_job_service_tests PRIVATE hc_tag_fields)
+hc_add_tag_test(hc_meta_store_tests tstMetaStore meta_store)
+target_link_libraries(hc_meta_store_tests PRIVATE hc_tag_fields)
+hc_add_tag_test(hc_tag_core_tests tstTagCore tag_core)
+target_link_libraries(hc_tag_core_tests PRIVATE ole32)
+add_dependencies(hc_tag_core_tests hc_tag_package)
+add_custom_command(TARGET hc_tag_core_tests POST_BUILD
+    COMMAND "${CMAKE_COMMAND}" -E copy_directory "${CMAKE_CURRENT_SOURCE_DIR}/data/tags"
+        "$<TARGET_FILE_DIR:hc_tag_core_tests>/tag-data" VERBATIM)
+hc_add_tag_test(hc_tag_heif_tests tstTagHeif tag_heif)
+target_link_libraries(hc_tag_heif_tests PRIVATE hc_tag_heif)
+qt_add_library(hc_tag_incompatible SHARED tagIncompatible.cpp)
+target_link_libraries(hc_tag_incompatible PRIVATE Qt6::Core)
+target_include_directories(hc_tag_incompatible PRIVATE "${PROJECT_SOURCE_DIR}/commonLibs" "${PROJECT_SOURCE_DIR}/HyperCommanderAdmin")
+target_link_libraries(hc_tag_heif_tests PRIVATE hc_system)
+add_dependencies(hc_tag_heif_tests hc_tag_package hc_tag_incompatible)
+add_custom_command(TARGET hc_tag_heif_tests POST_BUILD
+    COMMAND "${CMAKE_COMMAND}" -E make_directory "$<TARGET_FILE_DIR:hc_tag_heif_tests>/tag-fixtures"
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/data/tags/extra/sample.heic"
+        "${CMAKE_CURRENT_SOURCE_DIR}/data/tags/extra/sample.avif" "$<TARGET_FILE_DIR:hc_tag_heif_tests>/tag-fixtures"
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different "$<TARGET_FILE:hc_tag_incompatible>" "$<TARGET_FILE_DIR:hc_tag_heif_tests>/tag-fixtures"
+    VERBATIM)
+hc_add_tag_test(hc_tag_smoke_tests tstTagSmoke tag_smoke)
+target_link_libraries(hc_tag_smoke_tests PRIVATE hc_tag_fields hc_viewer_qt Qt6::Concurrent)
+add_dependencies(hc_tag_smoke_tests hc-plugin-host-x64)
+add_custom_command(TARGET hc_tag_smoke_tests POST_BUILD
+    COMMAND "${CMAKE_COMMAND}" -E make_directory "$<TARGET_FILE_DIR:hc_tag_smoke_tests>/tag-fixtures"
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/data/tags/core/sample.mp3"
+        "${CMAKE_CURRENT_SOURCE_DIR}/data/tags/core/sample.jpg" "$<TARGET_FILE_DIR:hc_tag_smoke_tests>/tag-fixtures"
+    VERBATIM)
+hc_add_tag_test(hc_meta_contract_tests tstMetaContract meta_contract)
+hc_add_tag_test(hc_tag_fixture_tests tstTagFixture tag_fixture)
+target_compile_definitions(hc_tag_fixture_tests PRIVATE HC_TAG_DATA="${CMAKE_CURRENT_SOURCE_DIR}/data/tags")
+hc_add_tag_test(hc_tag_deps_tests tstTagDeps tag_deps)
+target_link_libraries(hc_tag_deps_tests PRIVATE hc_tag_deps)
+list(JOIN HC_TAG_NOTICES "|" TagNoticeNames)
+target_compile_definitions(hc_tag_deps_tests PRIVATE
+    HC_ZEN_VERSION="$<TARGET_PROPERTY:zen,VERSION>"
+    HC_TAG_CMAKE="${CMAKE_COMMAND}" HC_TAG_NOTICES="${TagNoticeNames}"
+    HC_TAG_RUNTIME="$<TARGET_FILE_DIR:hc_tag_deps_tests>"
+    HC_TAG_NOTICE_SCRIPT="${PROJECT_SOURCE_DIR}/cmake/TagNotices.cmake")
+
 qt_add_executable(hc_update_tests tstPortableUpdate.cpp)
 target_sources(hc_update_tests PRIVATE "${PROJECT_SOURCE_DIR}/cmake/updateLongPaths.manifest")
 target_link_libraries(hc_update_tests PRIVATE hc_update_qt)
@@ -160,16 +292,39 @@ target_compile_options(hc_script_api_tests PRIVATE $<$<COMPILE_LANG_AND_ID:CXX,M
 add_test(NAME hc.script_api COMMAND hc_script_api_tests)
 set_tests_properties(hc.script_api PROPERTIES TIMEOUT 30)
 hc_enable_qt_deployment(hc_script_api_tests TEST)
-qt_add_executable(hc_automation_tests tstAutomation.cpp
-    ../commonLibs/commands/automation.cpp ../UniqueLibs/qtAutomation.cpp ../UniqueLibs/qtAutomationCompiler.cpp ../UniqueLibs/qtAutomationLibrary.cpp)
-target_include_directories(hc_automation_tests PRIVATE "${PROJECT_SOURCE_DIR}")
-target_link_libraries(hc_automation_tests PRIVATE Qt6::Test Qt6::Widgets hc_script_runtime Fm::widgets)
+qt_add_library(hc_automation_test_support STATIC
+    ../commonLibs/commands/automation.cpp ../UniqueLibs/qtAutomation.cpp ../UniqueLibs/qtAutomationCompiler.cpp
+    ../UniqueLibs/automation/ruleDialog.cpp ../UniqueLibs/automation/planPreview.cpp
+    ../UniqueLibs/qtAutomationLibrary.cpp ../UniqueLibs/automation/ruleDocument.cpp ../UniqueLibs/automation/ruleRunner.cpp ../UniqueLibs/automation/planExecutor.cpp
+    ../UniqueLibs/meta/companionPlanner.cpp ../UniqueLibs/meta/safeTagWriter.cpp ../UniqueLibs/jobs/fileJobService.cpp
+    ../UniqueLibs/nativeWritableStorage.cpp ../UniqueLibs/storageProviders.cpp ../commonLibs/operations/fileOperation.cpp)
+target_include_directories(hc_automation_test_support PUBLIC "${PROJECT_SOURCE_DIR}" "${PROJECT_SOURCE_DIR}/commonLibs"
+    PRIVATE "${PROJECT_SOURCE_DIR}/HyperCommanderAdmin")
+target_precompile_headers(hc_automation_test_support PRIVATE stdafx.h)
+target_compile_options(hc_automation_test_support PRIVATE $<$<COMPILE_LANG_AND_ID:CXX,MSVC>:/utf-8>)
+target_link_libraries(hc_automation_test_support PUBLIC hc_script_editor_core hc_script_runtime Fm::widgets
+    hc_tag_fields hc_components hc_viewer_qt Qt6::Concurrent Qt6::Widgets Crypt32 Advapi32 Shell32 Ole32)
+hc_add_tag_test(hc_background_tests tstBackground background PLUGINS)
+target_sources(hc_background_tests PRIVATE ../UniqueLibs/automation/backgroundController.cpp
+    ../UniqueLibs/automation/ruleScheduler.cpp ../UniqueLibs/automation/ruleWatch.cpp
+    ../UniqueLibs/qtDirectoryTracker.cpp ../UniqueLibs/qtDirectoryTracker.hpp)
+target_link_libraries(hc_background_tests PRIVATE hc_automation_test_support)
+hc_add_tag_test(hc_script_editor_tests tstScriptEditor script_editor PLUGINS)
+target_include_directories(hc_script_editor_tests PRIVATE "${PROJECT_SOURCE_DIR}/HyperEditor/src")
+target_link_libraries(hc_script_editor_tests PRIVATE hc_automation_test_support hc_scintilla)
+add_custom_target(hc_script_catalog_check
+    COMMAND "${CMAKE_COMMAND}" -DCHECK=ON -P "${PROJECT_SOURCE_DIR}/tools/tag/GenerateScriptApi.cmake"
+    VERBATIM)
+add_dependencies(hc_script_editor_tests hc-plugin-host-x64 hc_tag_core_tests hc_script_catalog_check)
+qt_add_executable(hc_automation_tests tstAutomation.cpp)
+target_link_libraries(hc_automation_tests PRIVATE Qt6::Test hc_automation_test_support)
 target_compile_options(hc_automation_tests PRIVATE $<$<COMPILE_LANG_AND_ID:CXX,MSVC>:/utf-8>)
 add_test(NAME hc.automation COMMAND hc_automation_tests)
 set_tests_properties(hc.automation PROPERTIES TIMEOUT 30 RUN_SERIAL TRUE)
 hc_enable_qt_deployment(hc_automation_tests TEST PLUGINS)
 qt_add_executable(hc_search_tests
     tstSearch.cpp
+    ../UniqueLibs/inputGate.cpp
     ../commonLibs/storage/search.cpp
     ../UniqueLibs/qtSearch.cpp
     ../UniqueLibs/storageProviders.cpp
@@ -629,7 +784,7 @@ qt_add_executable(hc_column_tests tstColumnWidths.cpp
     ../commonLibs/view/columnWidthCodec.hpp ../commonLibs/view/columnWidthPolicy.hpp ../commonLibs/view/listIconSize.hpp ../UniqueLibs/columnWidthSettings.hpp)
 target_include_directories(hc_column_tests PRIVATE ${PROJECT_SOURCE_DIR})
 target_compile_options(hc_column_tests PRIVATE $<$<COMPILE_LANG_AND_ID:CXX,MSVC>:/utf-8>)
-target_link_libraries(hc_column_tests PRIVATE hc_script_runtime Qt6::Test Qt6::Concurrent Qt6::Gui)
+target_link_libraries(hc_column_tests PRIVATE hc_script_runtime Qt6::Test Qt6::Concurrent Qt6::Widgets Qtitan::Grid)
 add_test(NAME hc.columns COMMAND hc_column_tests)
 set_tests_properties(hc.columns PROPERTIES TIMEOUT 30)
 
@@ -792,7 +947,7 @@ set_tests_properties(hc.file_lock_ui PROPERTIES TIMEOUT 120)
 hc_enable_qt_deployment(hc_file_lock_ui_tests TEST PLUGINS)
 add_dependencies(hc_check hc_file_lock_ui_tests)
 add_dependencies(hc_check hc_workspace_tests hc_search_tests hc_automation_tests hc_script_api_tests)
-add_dependencies(hc_check hc_lua_tests hc_sevenzip_tests)
+add_dependencies(hc_check hc_background_tests hc_lua_tests hc_sevenzip_tests hc_script_editor_tests hc_rule_tests)
 if(TARGET hc_unegg_tests)
     add_dependencies(hc_check hc_unegg_tests)
 endif()
@@ -835,7 +990,7 @@ target_compile_options(hc_settings_tests PRIVATE $<$<COMPILE_LANG_AND_ID:CXX,MSV
 add_test(NAME hc.settings COMMAND hc_settings_tests)
 set_tests_properties(hc.settings PROPERTIES TIMEOUT 30)
 hc_enable_qt_deployment(hc_settings_tests TEST)
-add_dependencies(hc_check hc_settings_tests)
+add_dependencies(hc_check hc_settings_tests hc_tag_settings_tests)
 
 # Product-owned shell: no Fm::dialogs or Fm::settings dependency.
 qt_add_executable(hc_command_ui_tests tstCommandUi.cpp
@@ -865,7 +1020,12 @@ qt_add_executable(hc_dialog_foundation_tests
     ../HyperCommander/UIs/settingsDraft.hpp
 )
 target_include_directories(hc_dialog_foundation_tests PRIVATE "${PROJECT_SOURCE_DIR}" "${CMAKE_CURRENT_SOURCE_DIR}" "${PROJECT_SOURCE_DIR}/commonLibs" "${PROJECT_SOURCE_DIR}/HyperCommander")
-target_link_libraries(hc_dialog_foundation_tests PRIVATE hc_viewer_qt Qt6::Test Qt6::Concurrent Fm::widgets Advapi32 Shell32)
+target_sources(hc_dialog_foundation_tests PRIVATE
+    ../UniqueLibs/columnPluginFields.cpp ../UniqueLibs/columnNativeFields.cpp ../commonLibs/cmnPath.cpp
+    ../UniqueLibs/qtPluginHostSettings.cpp ../UniqueLibs/nativeMaterializer.cpp
+    ../UniqueLibs/meta/companionDialog.cpp ../UniqueLibs/meta/companionPlanner.cpp ../UniqueLibs/meta/companionJob.cpp)
+target_compile_definitions(hc_dialog_foundation_tests PRIVATE UNICODE _UNICODE)
+target_link_libraries(hc_dialog_foundation_tests PRIVATE hc_tag_fields hc_plugin_viewer_qt hc_archive_creation Qt6::CorePrivate hc_viewer_qt Qt6::Test Qt6::Concurrent Fm::widgets Advapi32 Shell32)
 target_compile_options(hc_dialog_foundation_tests PRIVATE $<$<COMPILE_LANG_AND_ID:CXX,MSVC>:/utf-8>)
 add_test(NAME hc.dialog_foundation COMMAND hc_dialog_foundation_tests)
 set_tests_properties(hc.dialog_foundation PROPERTIES TIMEOUT 60)
@@ -1072,6 +1232,7 @@ target_compile_options(hc_document_p4_tests PRIVATE $<$<COMPILE_LANG_AND_ID:CXX,
 add_dependencies(hc_document_p4_tests hc_hyperviewer_package hc-plugin-host-x64 hc_wlx_sdk_fixture)
 hc_enable_qt_deployment(hc_document_p4_tests TEST PLUGINS)
 add_dependencies(hc_check hc_document_p4_tests)
+
 add_test(NAME hc.document.p4 COMMAND hc_document_p4_tests -o "${CMAKE_BINARY_DIR}/document-p4-$<CONFIG>.txt,txt")
 set_tests_properties(hc.document.p4 PROPERTIES TIMEOUT 90 RUN_SERIAL TRUE)
 
@@ -1459,3 +1620,14 @@ target_compile_definitions(hc_environment_vm_tests PRIVATE UNICODE _UNICODE NOMI
 target_link_libraries(hc_environment_vm_tests PRIVATE hc_environment hc_file_locks Qt6::Test)
 add_dependencies(hc_environment_vm_tests HyperCommanderAdmin)
 hc_enable_qt_deployment(hc_environment_vm_tests TEST)
+
+# Build the document clients of the shared Scintilla backend in one invocation.
+add_custom_target(hc_document_backend_tests)
+get_property(HC_TEST_TARGETS DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
+foreach(Client IN LISTS HC_TEST_TARGETS)
+    get_target_property(Links ${Client} LINK_LIBRARIES)
+    if(Client MATCHES "_tests$" AND Links MATCHES "hc_(document_widgets|rst_core|sqlite_core|scintilla|document_completion)")
+        add_dependencies(hc_document_backend_tests ${Client})
+    endif()
+endforeach()
+add_dependencies(hc_document_backend_tests HyperEditor hc_hyperviewer_package hc_document_p4_tests)

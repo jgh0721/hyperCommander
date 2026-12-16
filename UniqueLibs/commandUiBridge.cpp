@@ -21,6 +21,7 @@
 #include "pluginHost/manifestFile.hpp"
 #include <QCheckBox>
 #include "commandUiBridge.hpp"
+#include "meta/companionPlanner.hpp"
 #include "ui/childProcess.hpp"
 #include "archivePreviewWriteback.hpp"
 #include "HyperCommander/UIs/itemSelectionController.hpp"
@@ -56,6 +57,8 @@
 #include <QToolButton>
 #include "HyperCommander/UIs/dlgOpts.hpp"
 #include "UIs/cmpPanel.hpp"
+#include "UniqueLibs/tag/tagCommands.hpp"
+#include "UniqueLibs/tag/tagView.hpp"
 #include "builtInFsModel.hpp"
 #include "inputGate.hpp"
 #include "fileJobUi.hpp"
@@ -76,6 +79,8 @@
 #include "qtSearch.hpp"
 #include "quickFindController.hpp"
 #include "qtAutomation.hpp"
+#include "automation/ruleRunner.hpp"
+#include "columnPluginFields.hpp"
 #include "qtWorkspaceRestore.hpp"
 #include "wcxMutation.hpp"
 #include "wcxStorage.hpp"
@@ -252,6 +257,14 @@ namespace
         const auto Bytes = File.readAll(); File.close();
         auto Root = QJsonDocument::fromJson(Bytes).object(); auto Menus = Root["menus"].toArray();
         if (Menus.isEmpty()) return;
+        if (ItemId=="tag") {
+            if (!hc::tag::InsertTagMenu(Menus)) { Mark(); return; }
+            Root["menus"]=Menus;
+            const auto Next=QJsonDocument(Root).toJson();
+            QSaveFile Save(Path);
+            if (Save.open(QIODevice::WriteOnly) && Save.write(Next)==Next.size() && Save.commit()) Mark();
+            return;
+        }
         QJsonObject Stock;
         for (const auto& Menu : QJsonDocument::fromJson(BuiltIn).object()["menus"].toArray())
             if (Menu.toObject()["id"] == RootId)
@@ -380,7 +393,7 @@ namespace
 std::shared_ptr<IExecutor> MakeQtExecutor(QObject* Owner) { return std::make_shared<QtExecutor>(Owner); }
 
 CommandUiBridge::CommandUiBridge(QWidget* Main) : QObject(Main), main_(Main), executor_(MakeQtExecutor(this)),
-    registry_(std::make_shared<CommandRegistry>()), events_(std::make_shared<EventHub>())
+    registry_(std::make_shared<CommandRegistry>()), events_(hc::operations::FileJobService::Events())
 {
     dispatcher_ = std::make_unique<CommandDispatcher>(registry_, events_);
     activePanel_ = Main->findChild<CmpPanel*>("cmpLeftPanel");
@@ -416,6 +429,9 @@ CommandUiBridge::CommandUiBridge(QWidget* Main) : QObject(Main), main_(Main), ex
     errorSubscription_ = std::move(Subscription.Value());
     fileJobs_ = new FileJobUi(Main, events_);
     audio_ = new hc::audio::AudioSession(this);
+    audio_->SetPlaybackLease([Guard = QPointer<FileJobUi>(fileJobs_)](const QString& Path) {
+        return Guard ? Guard->Scheduler().TryReadPath(Path.toStdString()) : std::shared_ptr<void>{};
+    });
     connect(audio_, &hc::audio::AudioSession::sigNowPlayingChanged, this, [this](const QString& Key, int State) {
         if (!main_) return;
         for (auto* Model : main_->findChildren<CFSModel*>()) Model->SetNowPlaying(Key, State);
@@ -590,10 +606,11 @@ CommandUiBridge::CommandUiBridge(QWidget* Main) : QObject(Main), main_(Main), ex
         }
         Guard->affectedLocations_.erase(It);
     };
-    fileJobs_->onResubmitted_ = [this](const std::string& Id, const hc::operations::FileOperationRequest& Request) {
+    fileJobs_->onResubmitted_ = [Guard = QPointer<CommandUiBridge>(this)](const std::string& Id, const hc::operations::FileOperationRequest& Request) {
+        if (!Guard) return;
         std::vector<Locator> Affected{Request.destination_};
         for (const auto& Source : Request.sources_) { auto Parent = Source.entry_.locator_; Parent.root_ = QFileInfo(QString::fromStdString(Parent.root_)).absolutePath().toStdString(); Affected.push_back(Parent); }
-        affectedLocations_[Id] = std::move(Affected);
+        Guard->affectedLocations_[Id] = std::move(Affected);
     };
     bindModels();
     createActions();
@@ -725,6 +742,9 @@ CommandContext CommandUiBridge::Capture(const QModelIndex& Index)
 
 Task<CommandOutcome> CommandUiBridge::Dispatch(const QString& Id, const QVariantMap& Parameters, const QString& Source, const QModelIndex& Index)
 {
+    if (activePanel_ && activePanel_->TagEditor() && Id.startsWith("hc.file.") &&
+        (Id!="hc.file.rename" || !activePanel_->HideSystemView()))
+        return Ready<CommandOutcome>(Error{ErrorCategory::Unsupported,"tag-view-active"});
     CommandInvocation Invocation;
     Invocation.id_ = Id.toStdString();
     Invocation.context_ = Id.startsWith("hc.clipboard.") && Id != "hc.clipboard.paste" ? captureFiles(Index, false)
@@ -761,6 +781,29 @@ std::shared_ptr<hc::script::IScriptHostApi> CommandUiBridge::ScriptApi(std::set<
     return std::make_shared<hc::script::CommandScriptApi>(AutomationHost(),std::move(Permissions));
 }
 
+namespace
+{
+    hc::automation::RuleOptions scriptOptions()
+    {
+        auto& Plugins = hc::columns::PluginFields::Instance();
+        return [Fields=Plugins.Fields(),Read=Plugins.Loader(true)](std::stop_token Stop) {
+            hc::rules::Options Run;
+            Run.stop_ = Stop;
+            Run.wdx_ = [Fields,Read,Stop](const QString& Path,const QString& Name,const QString& Key) -> hc::script::ScriptValue {
+                for (const auto& Field : Fields) {
+                    if (Field.provider_!=hc::columns::ProviderKind::Wdx || Field.group_!=Name) continue;
+                    const auto Title = Field.title_.mid(Name.size()+3);
+                    if (Key!=Field.id_ && Key!=Title && Key!=Title.section(" [",0,0).section(" {",0,0)) continue;
+                    const auto Value = Read(QDir::toNativeSeparators(Path),Field.id_,Stop).value(Field.id_);
+                    if (Value.State()==hc::columns::ValueState::Ready) return Value.Display().toStdString();
+                }
+                return {};
+            };
+            return Run;
+        };
+    }
+}
+
 hc::automation::Host CommandUiBridge::AutomationHost()
 {
     static const std::set<std::string> Exposed{"hc.navigate.path", "hc.navigate.parent", "hc.navigate.refresh", "hc.navigate.forceRefresh", "hc.navigate.open",
@@ -782,6 +825,12 @@ hc::automation::Host CommandUiBridge::AutomationHost()
     hc::automation::Host Host;
     Host.script_ = std::make_shared<hc::script::Services>();
     Host.script_->events_ = events_;
+    if (Lifetime->model_ && Lifetime->model_->ProviderEnabled()) {
+        const auto Root = Lifetime->model_->GetCurrentPathWithRoot();
+        Host.script_->readers_ = [Root,Options=scriptOptions()](std::stop_token Stop) {
+            return hc::rules::ManualReads(Root,Options(Stop));
+        };
+    }
     Host.script_->workspace_ = [Guard]() -> Result<hc::script::ScriptValue> {
         using Value = hc::script::ScriptValue;
         if (!Guard || !Guard->main_) return Error{ErrorCategory::Cancelled, "script-workspace-closed"};
@@ -804,6 +853,26 @@ hc::automation::Host CommandUiBridge::AutomationHost()
         return Parameters{{"state", std::string(hc::operations::StateName(Job.state_))}, {"bytes", std::int64_t(Job.progress_.bytesDone_)},
             {"completed", std::int64_t(Job.completedItems_)}, {"failed", std::int64_t(Job.failedItems_)},
             {"skipped", std::int64_t(Job.skippedItems_)}, {"waitingForUser", Job.interaction_.has_value()}};
+    };
+    Host.script_->companions_ = [Guard, Lifetime](const CommandContext& Context, const ResourceId& Id) -> Result<hc::script::ScriptValue> {
+        using Value = hc::script::ScriptValue;
+        auto* Model = Guard ? Guard->findModel(Context.tabId_) : nullptr;
+        if (!Model || Model != Lifetime->model_ || Model->WorkspaceLocation() != Context.location_ ||
+            !Model->CanUseSnapshot() || !Model->ProviderEnabled()) return Error{ErrorCategory::StaleRevision, "script-context-changed"};
+        for (int Row = 0; Row < Model->rowCount(); ++Row) {
+            const auto Entry = Model->GetFileInfo(Model->index(Row, 0));
+            if (!Entry || !Entry->storageEntry_ || Entry->storageEntry_->id_ != Id) continue;
+            const auto& At = Entry->storageEntry_->locator_;
+            if (At.kind_ != LocatorKind::Local && At.kind_ != LocatorKind::Smb) return Error{ErrorCategory::Unsupported,"script-companions"};
+            auto Options = hc::settings::AppSettings().CommittedObject()["options"].toObject()["companions"].toObject();
+            Options["copy"] = true;
+            const auto Plan = hc::meta::CompanionPlanner::Plan({{QString::fromStdString(At.root_),{},Entry->storageEntry_->directory_}},
+                hc::operations::FileOperation::Copy,Options);
+            Value::Array Paths;
+            for (const auto& Group : Plan.groups_) for (const auto& Member : Group.members_) Paths.emplace_back(Member.path_.toStdString());
+            return Value(std::move(Paths));
+        }
+        return Error{ErrorCategory::StaleRevision,"script-resource-changed"};
     };
     Host.script_->viewer_ = [Guard, Lifetime](const CommandContext& Context, const ResourceId& Id) -> Result<hc::script::ViewerAccess> {
         using Value = hc::script::ScriptValue;
@@ -1226,7 +1295,8 @@ void CommandUiBridge::createActions()
     auto* Metadata = Plugins->addAction(tr("선택 파일 정보…")); Metadata->setObjectName("hc.menu.wdx.query");
     auto* Search = Menu->addAction(tr("범위 검색…")); Search->setObjectName("hc.menu.search");
     connect(Search, &QAction::triggered, this, [this] { openSearch(); });
-    hc::automation::Install(Window,hc::settings::AppSettings(),[Guard = QPointer<CommandUiBridge>(this)] { return Guard ? Guard->AutomationHost() : hc::automation::Host{}; });
+    hc::automation::Install(Window,hc::settings::AppSettings(),[Guard = QPointer<CommandUiBridge>(this)] { return Guard ? Guard->AutomationHost() : hc::automation::Host{}; },
+        [](std::stop_token Stop) { return scriptOptions()(Stop); });
     auto* DopusStorage = Plugins->addAction(tr("DOpus 파일 시스템 열기…")); DopusStorage->setObjectName("hc.menu.dopus.open");
     auto* DopusMetadata = Plugins->addAction(tr("DOpus 선택 파일 정보…")); DopusMetadata->setObjectName("hc.menu.dopus.query");
     connect(DopusStorage, &QAction::triggered, this, [this] { openDataPlugin(false, true); });
@@ -1638,6 +1708,7 @@ bool CommandUiBridge::ExecFileContextMenu(CGridView* View, const QModelIndex& Cu
         if (Now.selection_ != Ids) { statusMessage(tr("메뉴가 열린 동안 대상이 바뀌어 실행하지 않았습니다.")); return true; }
     }
     const auto& Id = Choice->commandId_;
+    if (Id.startsWith("hc.tag.")) { hc::tag::Invoke(activePanel_,Id,CursorView); return true; }
     if (Id == "hc.media.convertSelection" || Id == "hc.media.convert") { PromptMedia(CursorView); return true; }
     if (Id == "hc.file.shellMenu") {
         const auto Paths = Target.background_ ? QStringList{QDir::fromNativeSeparators(Listing->GetCurrentPathWithRoot())} : Owner->ShellMenuPaths(CursorView, true);
@@ -1945,6 +2016,15 @@ void CommandUiBridge::finishCreatedFileFocus()
 
 void CommandUiBridge::refreshActionState()
 {
+    const bool Tags=hc::tag::TagView::Enabled();
+    if (auto* Root=main_->findChild<QMenu*>("hc.userMenu.tag")) Root->menuAction()->setVisible(Tags);
+    for (const auto& C : hc::tag::Commands) {
+        const auto Id=QString::fromLatin1(C.id_);
+        if (auto* A=Action(Id)) {
+            A->setVisible(Tags);
+            A->setEnabled(Tags && hc::tag::CanInvoke(activePanel_,Id));
+        }
+    }
     finishCreatedFolderNavigation();
     finishCreatedFileFocus();
     // 시스템 보기를 떠났을 때만 껐던 명령을 되돌린다. 아래 규칙이 파일 보기 기준으로 다시 정한다.
@@ -2068,6 +2148,12 @@ void CommandUiBridge::createCommandUi()
         Command->setProperty("hc.commandId", Id); Command->setProperty("hc.baseLabel", Label);
         connect(Command, &QAction::triggered, this, std::move(Invoke));
     };
+    for (const auto& C : hc::tag::Commands) {
+        const auto Id=QString::fromLatin1(C.id_);
+        Add(Id,QCoreApplication::translate("TagCommands",C.label_),[this,Id] {
+            hc::tag::Invoke(activePanel_,Id,commandIndex());
+        });
+    }
     Add("hc.file.compare", tr("파일·폴더 비교"), [this] { Dispatch("hc.file.compare", {}, "ui", commandIndex()); });
     Add("hc.file.edit", tr("문서 편집"), [this] { Dispatch("hc.file.edit", {}, "ui", commandIndex()); });
     Add("hc.media.convert",tr("포맷 변환기…"),[this]{PromptMedia(commandIndex());});
@@ -2150,7 +2236,7 @@ void CommandUiBridge::createCommandUi()
     environmentCommands_ = new hc::environment::EnvironmentCommands(Window, this, [this] { return activePanel_.data(); });
     Add("hc.view.flat.toggle", tr("평면 보기"), [this] {
         if (!activePanel_) return;
-        if (activePanel_->HasSystemToolView()) activePanel_->HideSystemView();
+        if (activePanel_->HasSystemToolView() && !activePanel_->HideSystemView()) return;
         activePanel_->ToggleFlatView();
     });
     if (auto* Flat = Action("hc.view.flat.toggle")) Flat->setCheckable(true);
@@ -2169,7 +2255,7 @@ void CommandUiBridge::createCommandUi()
             // 시스템 보기에서 Ctrl+Q는 반대 패널 상세 보기를 열고 닫는다.
             if (Id == "hc.viewer.quick" && (system_->DetailOpen() || system_->ActiveKind() >= 0)) { system_->ToggleDetail(); return; }
             if (Id == "hc.viewer.close" && system_->CloseDetail()) return;
-            if (Id.startsWith("hc.navigate.gotoDrive") && activePanel_ && activePanel_->HasSystemToolView()) activePanel_->HideSystemView();
+            if (Id.startsWith("hc.navigate.gotoDrive") && activePanel_ && activePanel_->HasSystemToolView() && !activePanel_->HideSystemView()) return;
             if (Id.startsWith("hc.clipboard.")) { Dispatch(Id, {}, "ui", commandIndex()); return; }
             if (Id.startsWith("hc.selection.") && Id != "hc.selection.invert") {
                 auto* Panel = activePanel_.data();
@@ -2261,6 +2347,7 @@ void CommandUiBridge::createCommandUi()
     }
     const auto BuiltInMenu = hc::defaults::MenuBarDefaults();
     const auto MenuPath = hc::defaults::MenuBarFile(hc::settings::Paths().directory_);
+    MigrateMenuItem(MenuPath,BuiltInMenu,"tag-menu-1","tag","hc.tag.");
     MigrateMenuItem(MenuPath,BuiltInMenu,"media-tools-1","convert","\"hc.media.convert\"");
     MigrateMenuItem(MenuPath,BuiltInMenu,"media-file-1","convertSelection","hc.media.convertSelection",{},"file");
     MigrateMenuItem(MenuPath, BuiltInMenu, "audio-1", "audio", "hc.audio.");
@@ -2283,6 +2370,8 @@ void CommandUiBridge::createCommandUi()
     HeaderActions->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Preferred);
     // Search must remain visible and focusable when the optional toolbar is hidden,
     // including the default first-run configuration.
+    // 찾기 칸은 화면 기준 12.5px, 옆 단추는 15px다. 더 큰 쪽의 높이에 세 컨트롤을 맞춘다.
+    Find->setSizePolicy(Find->sizePolicy().horizontalPolicy(), QSizePolicy::Minimum);
     HeaderLayout->addWidget(Find);
     auto* AdminIndicator = new QLabel(tr("관리자 권한으로 실행 중"), HeaderActions);
     AdminIndicator->setObjectName("hc.adminIndicator");
@@ -2290,19 +2379,17 @@ void CommandUiBridge::createCommandUi()
     AdminIndicator->setAccessibleName(AdminIndicator->text());
     HeaderLayout->addWidget(AdminIndicator, 0, Qt::AlignVCenter);
     AdminIndicator->setVisible(hc::permissions::Elevated());
-    // 찾기 칸 옆 단추는 자기 높이(스타일이 입력칸과 같은 28로 준다)로 세로 가운데 — 줄 높이로 늘리면
-    // 입력칸보다 커져 튀어나와 보인다. 두 단추는 같은 글꼴이면 스타일이 같은 높이를 준다.
     if (auto* Indicator = Window->findChild<QPushButton*>("hc.jobs.indicator")) {
         Window->statusBar()->removeWidget(Indicator);
-        Indicator->setSizePolicy(QSizePolicy::Minimum, QSizePolicy::Fixed);
-        HeaderLayout->addWidget(Indicator, 0, Qt::AlignVCenter);
+        Indicator->setSizePolicy(QSizePolicy::Minimum, QSizePolicy::Minimum);
+        HeaderLayout->addWidget(Indicator);
         Indicator->show();
     }
     auto* SettingsButton = new QToolButton(HeaderActions); SettingsButton->setObjectName("hc.menuRecovery");
     SettingsButton->setText(tr("설정")); SettingsButton->setToolTip(tr("환경 설정 · 메뉴 파일 복구"));
     SettingsButton->setMenu(RecoveryMenu); SettingsButton->setPopupMode(QToolButton::InstantPopup);
-    SettingsButton->setSizePolicy(QSizePolicy::Minimum, QSizePolicy::Fixed);
-    HeaderLayout->addWidget(SettingsButton, 0, Qt::AlignVCenter);
+    SettingsButton->setSizePolicy(QSizePolicy::Minimum, QSizePolicy::Minimum);
+    HeaderLayout->addWidget(SettingsButton);
     MenuBar->setCornerWidget(HeaderActions, Qt::TopRightCorner);
     HeaderActions->show();
     SettingsButton->show();
@@ -3105,6 +3192,9 @@ CommandContext CommandUiBridge::captureFiles(const QModelIndex& Index, bool Sing
 
 void CommandUiBridge::PromptFileOperation(const QString& Id, const QString& Source, const QModelIndex& Index)
 {
+    if (activePanel_ && activePanel_->TagEditor()) {
+        if (Id!="hc.file.rename" || !activePanel_->HideSystemView()) return;
+    }
     if (Id == "hc.file.mklink") { PromptLinkCreation(Index); return; }
     // Capture before showing a dialog: a nested Qt event loop can change tabs.
     CommandInvocation Invocation;
@@ -3835,7 +3925,8 @@ Result<CommandOutcome> CommandUiBridge::executeFile(const CommandInvocation& Inv
         {
             auto Writer = DestinationWriter(); if (!Writer.HasValue()) return Writer.Failure(); Request.destinationWriter_ = Writer.Value();
         }
-        Started = fileJobs_->Submit(std::move(Request), Invocation.operation_, Deferred, Background, ShowForeground);
+        Started = fileJobs_->Submit(std::move(Request), Invocation.operation_, Deferred, Background, ShowForeground,
+            !Invocation.parameters_.contains("companions") || Flag("companions"));
     }
     if (!Started.HasValue()) return Started.Failure();
     affectedLocations_.emplace(Started.Value().id_, std::move(Affected));

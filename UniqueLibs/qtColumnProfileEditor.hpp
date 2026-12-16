@@ -111,7 +111,7 @@ private:
     QComboBox* scripts_;
     QLineEdit *scriptTitle_, *dependencies_;
     QPlainTextEdit *scriptSource_, *scriptOutputs_;
-    QCheckBox* scriptEnabled_;
+    QCheckBox *scriptEnabled_, *scriptCacheFile_;
     hc::columns::ColumnProfile draft_;
     QJsonObject library_;
     bool loading_ = false;
@@ -120,7 +120,8 @@ private:
     int row_ = -1;
     QComboBox *layout_, *field_, *alignment_, *sizeFormat_, *dateFormat_, *unit_, *widthMode_, *sort_, *sortOrder_;
     QLineEdit *profileTitle_, *title_, *template_;
-    QComboBox* sortField_;
+    QComboBox *sortField_, *firstOrder_, *pendingMode_;
+    QLineEdit* pendingValue_;
     QListWidget* sortRules_;
     QSpinBox* precision_;
     QDoubleSpinBox *width_, *minimum_, *maximum_;

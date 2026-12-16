@@ -7,6 +7,7 @@
 #include "collect/directoryCollector.hpp"
 
 /// 플랫폼/프레임워크 헤더파일( Windows, Boost, Qt, ... )
+#include "commonLibs/meta/metaTypes.hpp"
 #include <QJsonObject>
 #include <QStringList>
 #include <atomic>
@@ -102,7 +103,9 @@ namespace hc::index
     public:
         // IndexedRoots: 이름 색인 대상 루트(설정 roots가 비면 본문 루트로 쓴다).
         // NameRoots: 이름 색인이 NamesChanged로 스냅샷을 보내 줄 루트. 여기에 덮이지 않은 본문 루트는 폴더를 직접 훑는다.
-        ContentIndex(const QString& Data, const QJsonObject& Config, const QStringList& IndexedRoots = {}, const QStringList& NameRoots = {});
+        enum class Kind { Body, Properties };
+        ContentIndex(const QString& Data, const QJsonObject& Config, const QStringList& IndexedRoots = {}, const QStringList& NameRoots = {},
+            Kind Mode = Kind::Body);
         ~ContentIndex();
         void Stop();
         // 볼륨마다 카탈로그를 이름 색인(또는 폴더 순회)과 맞춘다. Rebuild면 새 세대로 처음부터 다시 만든다.
@@ -116,6 +119,7 @@ namespace hc::index
         std::optional<ContentSnapshot> Snapshot(const SearchRequest& Request, const std::atomic_bool& Cancel,
             std::shared_ptr<std::atomic_bool> CursorCancel = {}) const;
         QJsonObject Status() const;
+        meta::ReadResult Properties(const meta::FileKey& File, const QStringList& Fields) const;
         // 첫 실행 전환(hcko1 → v2)이 끝나 content.db를 지운 뒤 한 번 부른다. 설정에 tokenizer = hcko2를 적는 일은 호출자 몫이다.
         void SetMigrationDone(std::function<void()> Done);
         // 색인 파일을 Location으로 옮기거나(Move) 옮기지 않고 지운다. 색인을 멈춘 뒤 수행하며, 끝나면 이 객체는 멈춘 채로 남는다.

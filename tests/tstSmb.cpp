@@ -1,5 +1,10 @@
 ﻿#include "stdafx.h"
 #include "UniqueLibs/inputGate.hpp"
+#include "UniqueLibs/qtAutomation.hpp"
+#include "UniqueLibs/automation/ruleDialog.hpp"
+#include "UniqueLibs/automation/backgroundController.hpp"
+#include "UniqueLibs/jobs/fileJobService.hpp"
+#include "commonLibs/system/protectedData.hpp"
 #include "UniqueLibs/indexSearchSession.hpp"
 #include <QShortcut>
 #include <QFontComboBox>
@@ -36,6 +41,7 @@
 #include "HyperCommander/UIs/itemSelectionController.hpp"
 #include "UniqueLibs/itemSelection.hpp"
 #include <QRadioButton>
+#include <fmstyle/StylePaint.h>
 #include <ShlObj.h>
 #include <QInputMethodEvent>
 #include <imm.h>
@@ -97,6 +103,17 @@
 #include "UIs/osIntegrationSettings.hpp"
 #include <fmwidgets/Tag.h>
 #include "UIs/cmpPanel.hpp"
+#include "UniqueLibs/tag/tagView.hpp"
+#include "UniqueLibs/tag/online/lookupClient.hpp"
+#include "UniqueLibs/qtTranslation.hpp"
+#include <QTcpServer>
+#include <QTcpSocket>
+#include "HyperCommanderUpdater/updateController.hpp"
+#include <fmwidgets/StarRating.h>
+#include <QBuffer>
+#include "UniqueLibs/tag/tagCommands.hpp"
+#include "UniqueLibs/tag/quickTagPopup.hpp"
+#include "UniqueLibs/tag/tagDetailView.hpp"
 #include "memoryStorage.hpp"
 #include "commandMgr.hpp"
 #include "UniqueLibs/commandUiBridge.hpp"
@@ -126,6 +143,8 @@
 #include "columnMgr.hpp"
 #include "qtColumnProfileEditor.hpp"
 #include "columnPluginFields.hpp"
+#include "UniqueLibs/meta/metaService.hpp"
+#include "commonLibs/meta/metaStoreMetrics.hpp"
 #include "columnNativeFields.hpp"
 #include "fileJobUi.hpp"
 #include "UniqueLibs/qtPathRow.hpp"
@@ -164,6 +183,7 @@
 #include <iostream>
 #include <QTreeWidget>
 #include "qtAutomation.hpp"
+#include "automation/scriptEditor.hpp"
 #include "qtWorkspaceRestore.hpp"
 #include <QInputDialog>
 #include <psapi.h>
@@ -308,6 +328,65 @@ private:
     UINT_PTR timer_ = 0;
 };
 
+static bool ClickSortHeader(CGridView* View, int Column, bool Shift = false, QElapsedTimer* Clock = nullptr)
+{
+    auto* Grid = View->findChild<Qtitan::Grid*>();
+    if (!Grid || !ActivateTestWindow(reinterpret_cast<HWND>(View->window()->winId()))) return false;
+    Grid->viewport()->repaint();
+    for (const auto& Hit : Grid->hitInfoAll()) {
+        if (Hit.info() != Qtitan::GridHitInfo::Column || Hit.columnIndex() != Column) continue;
+        auto Exposed = Grid->viewport()->rect().intersected(Hit.rect());
+        if (auto* Bar = View->findChild<QWidget*>("hc.columns.queryOverlay")) {
+            // The delayed overlay can appear while the native move is in flight.
+            // Prefer the half of the stack that remains exposed even then.
+            const auto* Stack = Bar->parentWidget();
+            const int SafeRight = Grid->viewport()->mapFromGlobal(Stack->mapToGlobal(QPoint(Stack->width() / 2, 0))).x() - 1;
+            if (SafeRight - Exposed.left() >= 12) Exposed.setRight(qMin(Exposed.right(), SafeRight));
+            if (Bar->isVisible())
+                Exposed.setRight(qMin(Exposed.right(), Grid->viewport()->mapFromGlobal(Bar->mapToGlobal(QPoint())).x() - 1));
+        }
+        if (Exposed.width() < 10) {
+            qWarning() << "covered header" << Hit.rect() << Exposed;
+            return false;
+        }
+        const auto Global = Grid->viewport()->mapToGlobal(Exposed.center());
+        POINT Cursor{}; GetCursorPos(&Cursor);
+        const auto Restore = qScopeGuard([&] { SetCursorPos(Cursor.x, Cursor.y); });
+        if (!SetCursorPos(Global.x(), Global.y())) return false;
+        // Let the native mouse move reach the grid before pressing and keep the
+        // pointer on the header until the grid receives the native button up.
+        QTest::qWait(60);
+        if (QApplication::widgetAt(Global) != Grid->viewport()) {
+            qWarning() << "covered header" << Global << QApplication::widgetAt(Global);
+            return false;
+        }
+        struct Monitor final : QObject {
+            bool released_ = false;
+            bool eventFilter(QObject*, QEvent* Event) override
+            {
+                if (Event->type() == QEvent::MouseButtonRelease) released_ = true;
+                return false;
+            }
+        } Mouse;
+        Grid->viewport()->installEventFilter(&Mouse);
+        INPUT Events[4]{};
+        Events[0].type = Events[3].type = INPUT_KEYBOARD;
+        Events[0].ki.wVk = Events[3].ki.wVk = VK_SHIFT;
+        Events[3].ki.dwFlags = KEYEVENTF_KEYUP;
+        Events[1].type = Events[2].type = INPUT_MOUSE;
+        Events[1].mi.dwFlags = MOUSEEVENTF_LEFTDOWN; Events[2].mi.dwFlags = MOUSEEVENTF_LEFTUP;
+        const UINT Count = Shift ? 4 : 2;
+        if (Clock) Clock->start();
+        const bool Sent = SendInput(Count, Events + (Shift ? 0 : 1), sizeof(INPUT)) == Count;
+        if (!Sent || !QTest::qWaitFor([&] { return Mouse.released_; }, 5000)) {
+            qWarning() << "header release missing" << Column << Global << QApplication::widgetAt(Global);
+            return false;
+        }
+        return true;
+    }
+    return false;
+}
+
 class GatedProvider : public hc::storage::IStorageProvider
 {
 public:
@@ -389,6 +468,18 @@ static QByteArray AudioWave(int Ms, const QByteArray& Title = {})
     Data.append(QByteArray(int(Bytes), '\0')); return Data;
 }
 
+namespace hc::update {
+    // Exercise the actual close gate without staging or starting a signed updater.
+    class UpdateControllerTest {
+    public:
+        static void Request(UpdateController* Controller,bool On)
+        {
+            Controller->automatic_=On;
+            Controller->restartRequested_=On;
+        }
+    };
+}
+
 class SmbTests : public QObject
 {
     Q_OBJECT
@@ -465,6 +556,14 @@ private slots:
             const QStringList Allowed{"settingsCategoriesUi", "settingsSearchUi", "thumbnailLayoutUi", "permissionHistoryUi", "osIntegrationDraftUi", "functionBarEnvironmentViewUi", "editorFontArgumentsUi", "appliedFontsUi", "fontBarMetricsUi", "fontSettingsPageUi", "fontCaptureUi", "multiTabNavigationCostUi", "firstPublicationColumnsUi", "environmentCommandsUi", "environmentViewUi", "registryRegDocumentUi", "registryImportUi", "registrySearchUi", "registryLinksUi", "registryRestartUi", "registryPolicyUi", "registryAutorunUi", "registryHistoryUi", "registryTreeUi", "registryMutationUi", "registryFocusUi", "registryEditorUi", "registryViewUi", "registryNavigationUi", "registryAsyncSelectionUi", "contentContainerNavigationUi", "flatViewUi", "zipDeleteAfterUseUi", "mappedDeleteFailureUi", "viewerPreparationBanner", "systemViewUi", "audioPreviewUi", "cueAudioPreviewUi", "createdFolderFocusUi","fileCompareUi", "archiveNavigationPositionUi", "navigationProgressUi", "navigationEnterRepeatUi","navigationLargeFolderScrollUi","fileDeleteCursorUi", "shiftBoundarySelectionUi", "itemSelectionUi", "itemSelectionRefreshUi", "selectionRefreshAndArchiveGuardUi", "driveRootNavigationUi", "folderSizesUi", "renameCancellationFocusUi", "hiddenViewerPreparationKeepsFocusUi", "dialogFocusReturnUi", "commandLineFocusReturnUi", "windowActivationStateRepairUi", "windowSwitchFocusUi", "shellMenuUi", "nativeCellEditingBlockedUi", "inlineRenameClicksUi", "inlineRenameResortUi", "inlineRenameUi", "inlineRenameGeometryUi", "pluginApplicationSelectionUi", "rhwpDownloadsTimingUi", "rhwpF4ProductUi", "rhwpF3ProductUi", "archiveImageNavigationUi", "documentProductSavesUi", "documentCommandsUi", "epubProductKeys", "epubStartupFailureUi", "r23FileWritesUi", "r23ArchiveBenchmark", "r22LaboratoryUi", "r22ArchiveBenchmark", "r21TransferProgressUi", "r21ArchiveBenchmark", "r20LaboratoryUi", "r20ArchiveBenchmark", "r19ArchiveBenchmark", "r18ManyFilesExtractUi", "r18LargeExtractUi", "r16ArchiveCommandsUi", "r15RenameQueueUi", "r15RenameRestartUi", "r14ThemeConsistencyUi", "r14ThemeRestartUi", "r14SettingsPolishUi", "r13SettingsOptionsUi", "r13AutomaticColumnsUi", "r13SingleInstanceUi", "r13RestartUi", "r12ReferenceMainUi", "r12RestartUi", "r11ResponsiveJobsUi", "r10PermissionChoicesUi", "r9FileMasksUi", "r9LargeRenameUi", "r9NewFileUi", "r8CopyDefaultsUi", "r8CopyCommandsUi", "r7JobHistoryRestartUi", "r7QueueAndRetryUi", "r6FileDialogsUi", "r6FileOperationsUi", "r6RecentRestartUi", "r5SettingsUi", "r5RestartUi", "menuBarSettingsUi", "thumbnailProviderUi", "thumbnailViewUi", "thumbnailSettingsUi", "thumbnailRestartUi", "listPresentationUi", "mainPanelChromeUi", "mainWindowEdgeResizeUi", "permissionsUi", "fileToolsUi", "batchRenameMaskUi", "batchRenamePanelOrderUi", "fileColorSettingsUi", "fileColorLayoutUi", "fileColorAppearanceUi", "fileColorPreviewUi", "fileColorFinalReviewUi", "fileColorConditionsUi", "fileColorPatternModesUi", "fileColorFirstPaintUi", "fileColorLargeFolderUi", "settingsPagesCaptureUi", "favoritesCaptureUi", "favoritesShellAndReorderUi", "favoritesAddCurrentUi", "displayPreferencesPreserveStoredRulesUi", "foregroundJobsAndTimeoutUi", "backgroundJobManagerUi", "builtinNestedArchives", "sevenZipCreateUi", "builtinUnEggNavigation", "builtinSevenZipNavigation", "fileJobDesignUi", "fileJobResultPagesUi", "closingWindowCancelsWaitingFileJob", "activePanelAppearanceUi", "displayAndNavigationSettingsUi", "directoryHotListPlacementUi", "directoryHotListFocusUi", "navigationRefreshSettingsUi", "comboAndListPreferencesUi", "watercolorSettingsUi", "watercolorGridStateUi", "firstRunAppearanceUi", "appearanceInteractionUi", "columnWdxUi", "columnLuaUi", "columnsLargeListingUi", "columnWorkspaceSelectionUi", "columnPreviewAndScopesUi", "columnTemplatesAndAsyncUi", "columnFieldPickerUi", "fieldConditionColorsAndSelectionUi", "fieldConditionPrefetchAndGraceUi", "fieldConditionPreviewCaptureUi", "listLayoutSettingsUi", "listLayoutRestartUi", "jsonSettingsUi", "passwordAndNestedArchivesUi", "qtitanCacheAndSortUi", "qtitanFileManagerUi", "columnMetadataTextUi", "columnFitToPaneUi", "columnWidthLayoutAndSettings", "columnResizeVisibilityAndScrollbars", "automationCommandsUi", "scopedSearchUi", "workspaceBootUi", "workspaceRestoreUi", "workspaceWatchAndMetadataUi", "largeAutomaticRefreshPreservesViewUi", "protectedParentNavigationUi", "isoPluginUi", "dopusPluginsUi", "dataPluginsUi", "networkDriveStartup", "builtinArchiveBatchRenameUi", "archiveCommandsAndBatchUi", "archiveCrossContainerMovesUi", "viewerCommandsAndPreviewUi", "wcxHostSettingsPersistence", "wcxHostApprovalUi", "configuredHostNavigation", "viewerLifetimeSoak", "wlxViewerCommandsUi"};
             QVERIFY2(Allowed.contains(QString::fromLatin1(QTest::currentTestFunction()))
                 || QString::fromLatin1(QTest::currentTestFunction()) == "batchRenameReplacePanelUi"
+                || QString::fromLatin1(QTest::currentTestFunction()) == "tagRenameUi"
+                || QString::fromLatin1(QTest::currentTestFunction()) == "tagDiskUi"
+                || QString::fromLatin1(QTest::currentTestFunction()) == "tagExitUi"
+                || QString::fromLatin1(QTest::currentTestFunction()) == "tagEditorUi"
+                || QString::fromLatin1(QTest::currentTestFunction()) == "tagRuleUi"
+                || QString::fromLatin1(QTest::currentTestFunction()) == "tagSettingsUi"
+                || QString::fromLatin1(QTest::currentTestFunction()) == "companionUi"
+                || QString::fromLatin1(QTest::currentTestFunction()) == "tagPanelPerfUi"
                 || QString::fromLatin1(QTest::currentTestFunction()) == "batchRenameLoadingUi"
                 || QString::fromLatin1(QTest::currentTestFunction()) == "batchRenameFailureUi"
                 || QString::fromLatin1(QTest::currentTestFunction()) == "forcePathWaitAndGraphAxisUi"
@@ -504,6 +603,9 @@ private slots:
                 || QString::fromLatin1(QTest::currentTestFunction()).startsWith("todoBug")
                 || QString::fromLatin1(QTest::currentTestFunction()) == "everythingPanelStreamingUi"
                 || QString::fromLatin1(QTest::currentTestFunction()) == "hcIndexQuickFindUi"
+                || QString::fromLatin1(QTest::currentTestFunction()) == "columnSortStreamUi"
+                || QString::fromLatin1(QTest::currentTestFunction()) == "columnSortControlsUi"
+                || QString::fromLatin1(QTest::currentTestFunction()) == "columnSortOptionsUi"
                 || QString::fromLatin1(QTest::currentTestFunction()) == "columnQueryOverlayUi"
                 || QString::fromLatin1(QTest::currentTestFunction()) == "zoneQueryBenchmark"
                 || QString::fromLatin1(QTest::currentTestFunction()) == "columnShellFolderConditionUi"
@@ -1130,7 +1232,7 @@ private slots:
         Action->trigger();
         auto* Automation = main_->findChild<QDialog*>("hc.automationDialog"); QVERIFY(Automation);
         const auto Close = qScopeGuard([&] { Automation->close(); });
-        auto* Script = Automation->findChild<QPlainTextEdit*>("hc.automation.source"); QVERIFY(Script);
+        auto* Script = Automation->findChild<hc::automation::ScriptEditor*>("hc.automation.source"); QVERIFY(Script);
         fm::ui::TextField Field; Field.setMonospace(true);
         fm::ui::MultilineField Multi;
         fm::ui::PathEdit Path;
@@ -5198,8 +5300,8 @@ private slots:
                 QCOMPARE(Nav->currentItem(), Before);
             } else { ++Pages; QVERIFY(selectSettingsPage(Dialog, Item->text())); }
         }
-        QCOMPARE(Groups, 7); QCOMPARE(Pages, 18);
-        // 작은 화면에서는 머리글까지 포함한 25행을 스크롤하여 탐색한다.
+        QCOMPARE(Groups, 7); QCOMPARE(Pages, 19);
+        // 작은 화면에서는 머리글까지 포함한 26행을 스크롤하여 탐색한다.
         if (Dialog.height() < Dialog.screen()->availableGeometry().height() - 48)
             QCOMPARE(Nav->verticalScrollBar()->maximum(), 0);
         Nav->scrollToBottom();
@@ -13832,7 +13934,7 @@ private slots:
         QSignalSpy Catalog(&PluginFields::Instance(), &PluginFields::Changed); PluginFields::Instance().Refresh(); QTRY_VERIFY_WITH_TIMEOUT(Catalog.count(), 10000);
         const auto Fields = PluginFields::Instance().Fields(); QString Integer, Real, Demand, Delayed; int Plugins = 0;
         for (const auto& Field : Fields) if (Field.provider_ == ProviderKind::Wdx) {
-            ++Plugins; if (Field.id_.endsWith(".0.0")) Integer = Field.id_; if (Field.id_.endsWith(".1.1")) Real = Field.id_;
+            ++Plugins; if (Field.id_.endsWith(".0.0")) { Integer = Field.id_; QVERIFY(Field.descending_); } if (Field.id_.endsWith(".1.1")) Real = Field.id_;
             if (Field.id_.endsWith(".8.0")) Demand = Field.id_; if (Field.id_.endsWith(".6.0")) Delayed = Field.id_;
         }
         QCOMPARE(Plugins, 10); QVERIFY(!Integer.isEmpty());
@@ -13855,6 +13957,34 @@ private slots:
         QTRY_COMPARE(Model->index(Row, 5).data(CFsModelT::USR_ROLE_SORT).toLongLong(), qint64(9007199254740994LL));
         Model->index(Row, 3).data(); QTRY_COMPARE(Model->index(Row, 3).data(CFSModel::ColumnStateRole).toInt(), int(ValueState::OnDemand));
         Model->ResumeColumnQueries(); QTRY_COMPARE(Model->index(Row, 3).data().toString(), QString("explicit"));
+        QTRY_VERIFY(!Model->SortRanksPending());
+        QVERIFY(ClickSortHeader(View, 0));
+        QTRY_COMPARE(Model->ColumnSorts().size(), 1);
+        QTRY_COMPARE(Model->ColumnSorts().front().columnId_, Profile.primaryNameId_);
+        QCOMPARE(Model->ColumnSorts().front().order_, Qt::AscendingOrder);
+        QVERIFY(ClickSortHeader(View, 1));
+        QTRY_COMPARE(Model->ColumnSorts().front().columnId_, Profile.columns_[1].id_);
+        QCOMPARE(Model->ColumnSorts().front().order_, Qt::DescendingOrder);
+        QTest::qWait(QApplication::doubleClickInterval());
+        QVERIFY(ClickSortHeader(View, 1));
+        QTRY_COMPARE(Model->ColumnSorts().front().order_, Qt::AscendingOrder);
+        QVERIFY(ClickSortHeader(View, 0));
+        QTRY_COMPARE(Model->ColumnSorts().front().columnId_, Profile.primaryNameId_);
+        QVERIFY(ClickSortHeader(View, 1, true));
+        QTRY_COMPARE(Model->ColumnSorts().size(), 2);
+        QCOMPARE(Model->ColumnSorts().last().order_, Qt::DescendingOrder);
+        Profile.sorts_ = {{Profile.columns_[1].id_, Qt::AscendingOrder}};
+        QVERIFY(View->ApplyColumnProfile(Profile));
+        QTest::qWait(150);
+        QCOMPARE(Model->ColumnSorts(), Profile.sorts_);
+        QCOMPARE(View->ColumnProfile().sorts_, Profile.sorts_);
+        const auto SavedView = View->CaptureWorkspaceView();
+        QVERIFY(ClickSortHeader(View, 0));
+        QTRY_COMPARE(Model->ColumnSorts().front().columnId_, Profile.primaryNameId_);
+        View->RestoreWorkspaceView(SavedView, true);
+        QTest::qWait(150);
+        QCOMPARE(Model->ColumnSorts(), Profile.sorts_);
+        QCOMPARE(View->ColumnProfile().sorts_, Profile.sorts_);
         Settings.SetPlugins("wdx", {}); Catalog.clear(); PluginFields::Instance().Refresh(); QTRY_VERIFY(Catalog.count());
         Model->index(Row, 1).data(); QTRY_COMPARE(Model->index(Row, 1).data(CFSModel::ColumnStateRole).toInt(), int(ValueState::Unsupported));
         QVERIFY(IsSupportedProfile(View->ColumnProfile()));
@@ -13882,6 +14012,8 @@ private slots:
         Profile.scripts_[0].outputs_[0].type_ = FieldType::Text; QVERIFY(View->ApplyColumnProfile(Profile));
         QTRY_COMPARE(Cell(1).data(CFSModel::ColumnStateRole).toInt(), int(ValueState::Error));
         Profile.scripts_[0].outputs_[0].type_ = FieldType::Integer; QVERIFY(View->ApplyColumnProfile(Profile));
+        // Changing the declared output type invalidates the previous definition's cached value.
+        QTRY_COMPARE(Cell(1).data(CFsModelT::USR_ROLE_SORT).toLongLong(), 42);
         Model->CancelColumnQueries(); QCOMPARE(Cell(1).data(CFSModel::ColumnStateRole).toInt(), int(ValueState::Ready)); // Cached values survive cancellation.
         Model->ResumeColumnQueries(); QTRY_COMPARE(Cell(1).data(CFsModelT::USR_ROLE_SORT).toLongLong(), 42);
         QMainOpts Dialog(main_); Dialog.SetListView(View); Dialog.ShowListSettingsPage(); Dialog.show(); QCoreApplication::processEvents();
@@ -14131,6 +14263,441 @@ private slots:
                 << "total-ms" << Clock.elapsed() << "max-ui-gap-ms" << MaxGap / 1e6 << "native-family-calls" << Calls->load();
         }
     }
+    void columnSortStreamUi_data()
+    {
+        QTest::addColumn<int>("count");
+        QTest::addColumn<bool>("ProxyFilter");
+        // Optional local fixture: 1..100000, every hundredth file marked hidden.
+        if (!qEnvironmentVariableIsEmpty("HC_TEST_SORT_HIDDEN_DIR")) {
+            QTest::newRow("hidden-index") << 100000 << false;
+            QTest::newRow("hidden-proxy") << 100000 << true;
+            return;
+        }
+        for (int Size : {100, 4097, 100000}) QTest::addRow("%d", Size) << Size << false;
+    }
+
+    void columnSortStreamUi()
+    {
+        using namespace hc::columns;
+        QFETCH(int, count);
+        QFETCH(bool, ProxyFilter);
+        const auto Directory = qEnvironmentVariable("HC_TEST_SORT_HIDDEN_DIR");
+        const int VisibleRows = count + 1 - (Directory.isEmpty() ? 0 : count / 100);
+        const int SourceRows = ProxyFilter ? count + 1 : VisibleRows;
+        const auto Workspace = main_->CaptureWorkspace();
+        const auto Restore = qScopeGuard([&] { main_->RestoreWorkspace(Workspace); ValueCache::Shared().Clear(); });
+        auto Provider = std::make_shared<GatedProvider>();
+        QElapsedTimer Loading; Loading.start();
+        const auto ProgressFile = qEnvironmentVariable("HC_UI_ARTIFACT_DIR");
+        const auto Stage = [&](const QString& Name) {
+            if (ProgressFile.isEmpty()) return;
+            QFile File(QDir(ProgressFile).filePath("sort-progress.txt"));
+            if (File.open(QIODevice::Append)) File.write(QString("%1 %2ms %3\r\n").arg(count).arg(Loading.elapsed()).arg(Name).toUtf8());
+        };
+        Stage("start");
+        auto* Panel = main_->findChild<CmpPanel*>("cmpLeftPanel");
+        if (Directory.isEmpty()) {
+            for (int At = 1; At <= count; ++At) Provider->inner_.Add(Provider->inner_.Root(), std::to_string(At));
+            Provider->release_.set_value();
+        } else {
+            hc::workspace::TabState Tab;
+            Tab.id_ = "hidden-sort";
+            Tab.location_ = {hc::storage::LocatorKind::Local, Directory.toStdString()};
+            hc::workspace::PaneState Pane;
+            Pane.tabs_ = {Tab};
+            Panel->RestoreWorkspace(Pane);
+        }
+        auto* Model = static_cast<CFSModel*>(model(Panel));
+        auto* View = static_cast<CGridView*>(Panel->GetFocusView(Panel->CurrentTabIndex()));
+        auto Profile = DefaultProfile();
+        Profile.sorts_ = {{Profile.primaryNameId_, Qt::AscendingOrder}};
+        for (int At : {1, 2}) {
+            ScriptDefinition Script;
+            Script.title_ = QString("순위 %1").arg(At);
+            Script.dependencies_ = {"file.name"};
+            Script.outputs_ = {{"key", "Key", FieldType::Integer, At == 1}};
+            Script.cacheFile_ = true;
+            Script.source_ = At == 1 ? "return function(item) return {key=tonumber(item['file.name'])%97} end"
+                : "return function(item) return {key=tonumber(item['file.name'])} end";
+            Profile.scripts_.append(Script);
+            auto& Column = Profile.columns_[At];
+            Column.fieldId_ = ScriptPrefix(Script) + "key";
+            Column.title_ = Script.title_;
+            Column.format_ = {};
+        }
+        Profile.columns_[1].pendingValue_ = "9999";
+        QVERIFY(View->ApplyColumnProfile(Profile));
+        if (Directory.isEmpty()) {
+            Model->SetRoot(nsHC::TySpFileSystem(new GatedFs(Provider)));
+            Model->SetCurrentPath("\\"); Model->Refresh();
+        } else {
+            auto* Proxy = qobject_cast<CFSProxyModel*>(View->BaseView()->model());
+            QVERIFY(Proxy);
+            Proxy->SetHiddenSystem(false);
+            QTRY_VERIFY_WITH_TIMEOUT(!Model->IsLoading() && Model->rowCount() == VisibleRows, 120000);
+            if (ProxyFilter) {
+                // The index normally drops hidden rows before publication. Repeat
+                // with the complete index and the same filter at the grid boundary.
+                struct HiddenProxy final : QSortFilterProxyModel {
+                    bool filterAcceptsRow(int Row, const QModelIndex& Parent) const override
+                    {
+                        const auto Flags = sourceModel()->index(Row, 0, Parent).data(CFSModel::USR_ROLE_ATTRIBUTE).toUInt();
+                        return !(Flags & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM));
+                    }
+                };
+                auto* Grid = View->BaseView();
+                auto Binding = BindColumnProfile(Profile);
+                Grid->beginUpdate();
+                Grid->setModel(nullptr);
+                Grid->removeColumns();
+                Proxy->setSourceModel(nullptr);
+                View->SetModel(Model, new HiddenProxy, &Binding);
+                Grid->endUpdate();
+                Model->SetPageFilter({}, true);
+            }
+        }
+        QTRY_VERIFY_WITH_TIMEOUT(!Model->IsLoading() && Model->rowCount() == SourceRows, 120000);
+        Stage("loaded");
+        qInfo() << "S0b load-ms" << count << Loading.elapsed();
+        QTest::qWait(200);
+        ValueCache::Shared().Clear();
+        QElapsedTimer Clock, Apply;
+        QVector<qint64> Times;
+        qint64 First = -1;
+        int PeakPending = 0;
+        QObject Monitor;
+        connect(Model, &CFSModel::ColumnValuesChanging, &Monitor, [&] { if (Model->HasQuerySort()) Apply.start(); });
+        connect(Model, &CFSModel::ColumnValuesChanged, &Monitor, [&] {
+            if (!Apply.isValid()) return;
+            Times.append(Apply.nsecsElapsed()); Apply.invalidate();
+            if (First < 0) First = Clock.nsecsElapsed();
+        });
+        QElapsedTimer Progress;
+        connect(Model, &CFSModel::ColumnQueryStatus, &Monitor, [&](const QString& Text) {
+            PeakPending = qMax(PeakPending, Model->PendingColumnQueries());
+            if (!Progress.isValid() || Progress.elapsed() >= 10000) {
+                Progress.start();
+                Stage(QString("%1 jobs=%2 applied=%3").arg(Text).arg(Model->ColumnQueryJobs()).arg(Times.size()));
+                qInfo() << "S0b collecting" << Text << "jobs" << Model->ColumnQueryJobs()
+                        << "applied" << Times.size() << "entries" << ValueCache::Shared().Count();
+            }
+        });
+        Profile.sorts_ = {{Profile.columns_[1].id_, Qt::DescendingOrder}, {Profile.columns_[2].id_, Qt::AscendingOrder}};
+        // Keep the real first click independent of rebinding and of the second sort key.
+        qint64 MaxSlice = 0, Sum = 0, Gap = 0;
+        QElapsedTimer Beat; QTimer Tick;
+        Tick.setTimerType(Qt::PreciseTimer); Tick.setInterval(5);
+        connect(&Tick, &QTimer::timeout, &Monitor, [&] { Gap = qMax(Gap, Beat.restart()); });
+        int Chunks = 0, Prepared = 0;
+        connect(Model, &CFSModel::SortRowsPrepared, &Monitor, [&](int Size, qint64 Ns) {
+            if (!Chunks) { Gap = 0; Beat.start(); Tick.start(); }
+            else Gap = qMax(Gap, Beat.elapsed());
+            MaxSlice = qMax(MaxSlice, Ns); Sum += Ns; ++Chunks; Prepared += Size;
+            if (Prepared == SourceRows) Tick.stop();
+        });
+        // Leave both test headers exposed even when an unrelated rule check is active.
+        auto* Base = View->BaseView();
+        static_cast<Qtitan::GridTableColumn*>(Base->getColumnByModelColumn(0))->setWidth(115);
+        static_cast<Qtitan::GridTableColumn*>(Base->getColumnByModelColumn(1))->setWidth(95);
+        QTest::qWait(60);
+        if (!Directory.isEmpty()) {
+            QTRY_COMPARE_WITH_TIMEOUT(Base->getRowCount(), VisibleRows, 30000);
+            const auto FirstName = [&] {
+                auto Index = Base->getRow(1).modelIndex(0);
+                if (const auto* Proxy = qobject_cast<const QAbstractProxyModel*>(Index.model()))
+                    Index = Proxy->mapToSource(Index);
+                return Model->GetName(Index);
+            };
+            QTRY_COMPARE_WITH_TIMEOUT(FirstName(), QString("1"), 30000);
+            // A native folder can be projected again after a header click.
+            // Separate the synchronous grid sorts from the full visible change.
+            QElapsedTimer NameClock, GridClock;
+            QList<double> GridTimes;
+            QObject NameMonitor;
+            auto* Controller = Base->modelController();
+            connect(Controller, &Qtitan::GridModelController::aboutToBeSorted, &NameMonitor,
+                [&](bool&) { GridClock.start(); }, Qt::DirectConnection);
+            connect(Controller, &Qtitan::GridModelController::sortCompleted, &NameMonitor, [&] {
+                if (GridClock.isValid()) GridTimes.append(GridClock.nsecsElapsed() / 1e6);
+                GridClock.invalidate();
+            });
+            QVERIFY(ClickSortHeader(View, 0, false, &NameClock));
+            QTRY_COMPARE_WITH_TIMEOUT(FirstName(), QString("99999"), 30000);
+            qInfo() << "S0c name-ms" << NameClock.nsecsElapsed() / 1e6 << "source" << Model->rowCount()
+                    << "visible" << Base->getRowCount() << "indexed" << Model->UsesIndexedOrder()
+                    << "grid-ms" << GridTimes;
+        }
+        Stage("header");
+        QVERIFY(ClickSortHeader(View, 1, false, &Clock));
+        QTRY_VERIFY_WITH_TIMEOUT(First >= 0 && Model->HasQuerySort(), 10000);
+        Stage("rank");
+        QCOMPARE(Model->ColumnSorts().front().columnId_, Profile.columns_[1].id_);
+        qInfo() << "S0c header-ms" << count << First / 1e6 << "chunks" << Chunks << "sum-ms" << Sum / 1e6 << "peak-ms" << MaxSlice / 1e6 << "event-gap-ms" << Gap;
+        QCOMPARE(Prepared, SourceRows);
+        if (count == 100000) {
+            auto* Bar = View->findChild<QWidget*>("hc.columns.queryOverlay");
+            QVERIFY(Bar);
+            QTRY_VERIFY(Bar->isVisible() && Model->SortCollecting());
+            QVERIFY(Bar->width() < Bar->parentWidget()->width());
+            const auto Generation = Model->SortGeneration();
+            if (!ProgressFile.isEmpty()) QVERIFY(View->grab().save(QDir(ProgressFile).filePath("collecting.png")));
+            QVERIFY(ClickSortHeader(View, 0));
+            QTRY_VERIFY(Model->SortGeneration() > Generation && !Model->HasQuerySort());
+            QTest::qWait(300);
+            QVERIFY(!Model->SortCollecting());
+            QCOMPARE(Model->ColumnSorts().front().columnId_, Profile.primaryNameId_);
+        } else Model->SetColumnSorts({{Profile.primaryNameId_, Qt::AscendingOrder}});
+        QTRY_VERIFY(!Model->HasQuerySort());
+        Chunks = Prepared = 0; MaxSlice = Sum = 0;
+        ValueCache::Shared().Clear();
+        First = -1;
+        Times.clear();
+        Stage("binding");
+        Clock.start();
+        QVERIFY(View->ApplyColumnProfile(Profile));
+        qInfo() << "S0c binding-ms" << count << Clock.elapsed();
+        Stage("bound");
+        QTRY_VERIFY_WITH_TIMEOUT(First >= 0, 60000);
+        Stage("first");
+        qInfo() << "S0c binding-preparation" << count << "chunks" << Chunks << "sum-ms" << Sum / 1e6 << "peak-ms" << MaxSlice / 1e6 << "event-gap-ms" << Gap;
+        QCOMPARE(Prepared, SourceRows);
+        QTRY_VERIFY_WITH_TIMEOUT(!Model->SortRanksPending(), count < 10000 ? 10000 : 240000);
+        const auto Total = Clock.elapsed();
+        Stage("done");
+        QVERIFY(PeakPending <= 4096);
+        PROCESS_MEMORY_COUNTERS Counters{};
+        QVERIFY(GetProcessMemoryInfo(GetCurrentProcess(), &Counters, sizeof(Counters)));
+        std::sort(Times.begin(), Times.end());
+        qInfo() << "S0b rows" << count << "first-ms" << First / 1e6 << "apply-count" << Times.size()
+                << "max-ms" << Times.back() / 1e6 << "p95-ms" << Times[(Times.size() * 95 + 99) / 100 - 1] / 1e6
+                << "peak-ws-MiB" << Counters.PeakWorkingSetSize / 1048576.0 << "pending" << PeakPending << "total-ms" << Total;
+        QVector<SortRow> All;
+        QVector<int> Actual;
+        for (int Row = 0; Row < Model->rowCount(); ++Row) {
+            const auto Index = Model->index(Row, 0);
+            const auto Name = Model->GetName(Index);
+            const qint64 Number = Name.toLongLong();
+            All.append(SortRow{Name, Name == "..", false, {CellValue::Ready(Number % 97), CellValue::Ready(Number)}});
+            Actual.append(Index.data(CFSModel::GridSortRole).toInt());
+        }
+        QCOMPARE(Actual, SortRanks(All, {Qt::DescendingOrder, Qt::AscendingOrder}, false, true, Qt::CaseInsensitive));
+        if (count == 100000) {
+            QVERIFY(Times.size() <= 2);
+            QElapsedTimer GapClock;
+            GapClock.start();
+            View->SetRuleTargets("C:/Test",{"C:/Test/Future/Plan.mp3"});
+            const double ShowMs=GapClock.nsecsElapsed()/1e6;
+            QVERIFY(View->RuleSpace(VisibleRows-1)>0);
+            QCOMPARE(Base->getRowCount(),VisibleRows);
+            GapClock.restart();
+            View->SetRuleTargets({},{});
+            qInfo()<<"100000 rule gaps show/clear ms"<<ShowMs<<GapClock.nsecsElapsed()/1e6;
+        }
+        QCOMPARE(Base->getRowCount(), VisibleRows);
+        int PreviousRank = -1;
+        for (int Position = 0; Position < Base->getRowCount(); ++Position) {
+            auto Source = Base->getRow(Position).modelIndex(0);
+            while (const auto* Proxy = qobject_cast<const QAbstractProxyModel*>(Source.model()))
+                Source = Proxy->mapToSource(Source);
+            QVERIFY(Source.isValid());
+            if (Directory.isEmpty()) QCOMPARE(Actual.at(Source.row()), Position);
+            else {
+                const auto Name = Model->GetName(Source);
+                QVERIFY(Name == ".." || Name.toInt() % 100 != 0);
+                QVERIFY(Actual.at(Source.row()) > PreviousRank);
+                PreviousRank = Actual.at(Source.row());
+            }
+        }
+        qInfo() << "S0b full recomputation matched" << count;
+    }
+
+    void columnSortControlsUi()
+    {
+        using namespace hc::columns;
+        const auto Workspace = main_->CaptureWorkspace();
+        const auto Restore = qScopeGuard([&] { main_->RestoreWorkspace(Workspace); ValueCache::Shared().Clear(); });
+        auto Provider = std::make_shared<GatedProvider>();
+        constexpr int Entries = 40960;
+        for (int At = 1; At <= Entries; ++At) Provider->inner_.Add(Provider->inner_.Root(), std::to_string(At));
+        Provider->release_.set_value();
+        auto* Panel = main_->findChild<CmpPanel*>("cmpLeftPanel");
+        auto* Model = static_cast<CFSModel*>(model(Panel));
+        auto* View = static_cast<CGridView*>(Panel->GetFocusView(Panel->CurrentTabIndex()));
+        auto Profile = DefaultProfile();
+        ScriptDefinition Script;
+        Script.title_ = "평점"; Script.dependencies_ = {"file.name"};
+        Script.outputs_ = {{"rating", "평점", FieldType::Integer, true}};
+        Script.source_ = "return function(item) return {rating=tonumber(item['file.name'])%97} end";
+        Profile.scripts_.append(Script);
+        Profile.columns_[1].fieldId_ = ScriptPrefix(Script) + "rating";
+        Profile.columns_[1].format_ = {}; Profile.columns_[1].title_ = "평점";
+        Profile.sorts_ = {{Profile.primaryNameId_, Qt::AscendingOrder}};
+        QVERIFY(View->ApplyColumnProfile(Profile));
+        Model->SetRoot(nsHC::TySpFileSystem(new GatedFs(Provider))); Model->SetCurrentPath("\\"); Model->Refresh();
+        QTRY_VERIFY_WITH_TIMEOUT(!Model->IsLoading() && Model->rowCount() == Entries + 1, 30000);
+        QTest::qWait(250);
+        auto* Grid = View->findChild<Qtitan::Grid*>(); QVERIFY(Grid);
+        auto* Base = View->BaseView();
+        auto* Stop = View->findChild<QPushButton*>("hc.columns.stop");
+        auto* Resume = View->findChild<QPushButton*>("hc.columns.resume");
+        QVERIFY(Stop && Resume);
+        ValueCache::Shared().Clear();
+        ValueCache::Shared().Configure(10, 256, 500);
+        QSignalSpy Changed(Model, &CFSModel::ColumnValuesChanged);
+        struct HeaderPaint final : QObject {
+            Qtitan::GridTableColumn* target_ = nullptr;
+            int ascending_ = 0, descending_ = 0;
+            bool eventFilter(QObject*, QEvent* Event) override {
+                if (Event->type() == QEvent::Paint) {
+                    ascending_ += target_->sortOrder() == Qtitan::SortAscending;
+                    descending_ += target_->sortOrder() == Qtitan::SortDescending;
+                }
+                return false;
+            }
+        } Paint;
+        Paint.target_ = static_cast<Qtitan::GridTableColumn*>(Base->getColumnByModelColumn(1));
+        QVERIFY(Paint.target_);
+        Grid->viewport()->installEventFilter(&Paint);
+        static_cast<Qtitan::GridTableColumn*>(Base->getColumnByModelColumn(0))->setWidth(115);
+        Paint.target_->setWidth(95);
+        QTest::qWait(60);
+        QVERIFY(ClickSortHeader(View, 1));
+        QTRY_VERIFY(Model->SortCollecting());
+        QTRY_VERIFY(Paint.descending_ > 0);
+        Grid->viewport()->removeEventFilter(&Paint);
+        qInfo() << "S0b first header paints ASC/DESC" << Paint.ascending_ << Paint.descending_;
+        QCOMPARE(Paint.ascending_, 0);
+        QCOMPARE(Model->ColumnSorts().front().order_, Qt::DescendingOrder);
+        QTRY_VERIFY_WITH_TIMEOUT(Changed.count() > 0, 20000);
+        View->EnsureKeyboardFocusOnView();
+        int ActiveSamples = 0;
+        bool AppliedWhileTyping = false;
+        QObject InputMonitor;
+        connect(Model, &CFSModel::ColumnValuesChanging, &InputMonitor, [&] {
+            if (hc::ui::InputGate::Busy()) AppliedWhileTyping = true;
+        });
+        const auto Jobs = Model->ColumnQueryJobs();
+        for (int At = 0; At < 20; ++At) {
+            INPUT Key[2]{};
+            Key[0].type = Key[1].type = INPUT_KEYBOARD;
+            Key[0].ki.wVk = Key[1].ki.wVk = VK_DOWN; Key[1].ki.dwFlags = KEYEVENTF_KEYUP;
+            QCOMPARE(SendInput(2, Key, sizeof(INPUT)), UINT(2));
+            QTest::qWait(30);
+            if (hc::ui::InputGate::Busy()) ++ActiveSamples;
+        }
+        QVERIFY(ActiveSamples >= 15);
+        QVERIFY(!AppliedWhileTyping);
+        QVERIFY(Model->ColumnQueryJobs() > Jobs);
+        qInfo() << "S0b busy samples" << ActiveSamples << "new jobs" << Model->ColumnQueryJobs() - Jobs;
+        // SendInput은 키를 큐에 넣는다. 마지막 방향키까지 처리한 뒤 비교할 기준 위치를 고른다.
+        QTRY_VERIFY_WITH_TIMEOUT(!hc::ui::InputGate::Busy(), 5000);
+        QVERIFY(!AppliedWhileTyping);
+        const int Before = Changed.count();
+        QVERIFY(Base->focusedRowIndex() > 0);
+        Base->setFocusedRowIndex(4110);
+        Base->scrollToIndex(Base->focusedRow().modelIndex(0), false);
+        const auto Focus = View->CaptureFocus();
+        QVERIFY(!Focus.isEmpty());
+        View->RestoreSelection({Focus}, Focus);
+        const auto Selected = View->CaptureSelection();
+        QVERIFY(!Selected.isEmpty());
+        const auto Position = [&] {
+            auto* Layout = static_cast<Qtitan::GridViewBase*>(Base)->layout();
+            return Layout->getRowScrollPos(Base->focusedRowIndex()) - Base->verticalScrollBar()->value();
+        };
+        const int Y = Position();
+        QCOMPARE(View->CaptureFocus(), Focus);
+        QObject Observe;
+        connect(Model, &CFSModel::ColumnValuesChanging, &Observe, [&] {
+            qInfo() << "S0b before rank" << View->CaptureFocus() << Base->focusedRowIndex() << Position() << View->CaptureSelection();
+        });
+        connect(Model, &CFSModel::ColumnValuesChanged, &Observe, [&] {
+            qInfo() << "S0b after rank" << View->CaptureFocus() << Base->focusedRowIndex() << Position() << View->CaptureSelection();
+        });
+        QTRY_VERIFY_WITH_TIMEOUT(Changed.count() > Before, 10000);
+        QCOMPARE(View->CaptureFocus(), Focus);
+        QCOMPARE(View->CaptureSelection(), Selected);
+        qInfo() << "S0b focus scroll delta" << Position() - Y;
+        QCOMPARE(Position(), Y);
+        disconnect(Model, nullptr, &Observe, nullptr);
+        QTRY_VERIFY(Stop->isVisible());
+        QTest::mouseClick(Stop, Qt::LeftButton);
+        QVERIFY(Model->SortStopped());
+        QVector<int> Held;
+        for (int Row = 0; Row < Model->rowCount(); ++Row) Held.append(Model->index(Row, 0).data(CFSModel::GridSortRole).toInt());
+        QTest::qWait(700);
+        for (int Row = 0; Row < Model->rowCount(); ++Row) QCOMPARE(Model->index(Row, 0).data(CFSModel::GridSortRole).toInt(), Held[Row]);
+        QTRY_VERIFY(Resume->isVisible());
+        ValueCache::Shared().Clear();
+        QTest::mouseClick(Resume, Qt::LeftButton);
+        QTRY_VERIFY(Model->SortCollecting());
+        Model->Refresh();
+        QTRY_VERIFY_WITH_TIMEOUT(!Model->IsLoading() && Model->SortCollecting(), 30000);
+        Model->SetColumnSorts({{Profile.primaryNameId_, Qt::AscendingOrder}});
+        QTRY_VERIFY_WITH_TIMEOUT(!Model->HasQuerySort() && !Model->IsLoading(), 30000);
+        ValueCache::Shared().Clear();
+        Model->SetColumnSorts({{Profile.columns_[1].id_, Qt::DescendingOrder}});
+        QTRY_VERIFY(Model->SortCollecting());
+        auto Next = std::make_shared<GatedProvider>(); Next->inner_.Add(Next->inner_.Root(), "42"); Next->release_.set_value();
+        Model->SetRoot(nsHC::TySpFileSystem(new GatedFs(Next))); Model->SetCurrentPath("\\"); Model->Refresh();
+        QTRY_VERIFY_WITH_TIMEOUT(!Model->IsLoading() && Model->rowCount() == 2 && !Model->SortRanksPending(), 30000);
+        QCOMPARE(Model->GetName(Model->index(1, 0)), QString("42"));
+    }
+
+    void columnSortOptionsUi()
+    {
+        using namespace hc::columns;
+        auto& Settings = hc::settings::AppSettings();
+        const auto Original = Settings.Object();
+        const auto Workspace = main_->CaptureWorkspace();
+        const auto Restore = qScopeGuard([&] {
+            Settings.Replace(Original); Settings.Commit();
+            ValueCache::Shared().Configure(Original["options"].toObject());
+            main_->RestoreWorkspace(Workspace);
+        });
+        auto* Panel = main_->findChild<CmpPanel*>("cmpLeftPanel");
+        auto* View = static_cast<CGridView*>(Panel->GetFocusView(Panel->CurrentTabIndex()));
+        auto Profile = DefaultProfile();
+        ScriptDefinition Script;
+        Script.title_ = "평점"; Script.dependencies_ = {"file.size"};
+        Script.outputs_ = {{"rating", "평점", FieldType::Integer, true}};
+        Script.source_ = "return function(item) return {rating=3} end";
+        Profile.scripts_.append(Script);
+        Profile.columns_[1].fieldId_ = ScriptPrefix(Script) + "rating";
+        Profile.columns_[1].format_ = {}; Profile.columns_[1].title_ = "평점";
+        QVERIFY(View->ApplyColumnProfile(Profile));
+        const auto Out = qEnvironmentVariable("HC_UI_ARTIFACT_DIR");
+        QMainOpts Dialog(main_); Dialog.SetListView(View); Dialog.show(); Dialog.LoadSettings(); Dialog.ShowListSettingsPage();
+        QTest::qWait(300);
+        auto* Editor = Dialog.findChild<QtColumnProfileEditor*>(); QVERIFY(Editor);
+        Editor->findChild<QListWidget*>("hc.columns.list")->setCurrentRow(1);
+        auto* Advanced = Editor->findChild<QToolButton*>("hc.columns.advancedToggle"); QVERIFY(Advanced);
+        Advanced->setChecked(true); QTest::qWait(200);
+        auto* First = Editor->findChild<QComboBox*>("hc.columns.firstOrder"); QVERIFY(First);
+        QVERIFY(First->currentText().contains("내림차순"));
+        auto* Mode = Editor->findChild<QComboBox*>("hc.columns.pendingMode"); QVERIFY(Mode);
+        QVERIFY(Mode->currentText().contains("0"));
+        if (!Out.isEmpty()) QVERIFY(First->parentWidget()->grab().save(QDir(Out).filePath("advanced.png")));
+        auto* Stack = Dialog.findChild<QStackedWidget*>("stkOpts"); QVERIFY(Stack);
+        auto* Lab = Dialog.findChild<QWidget*>("hc.settings.laboratory"); QVERIFY(Lab);
+        Stack->setCurrentWidget(Lab); QTest::qWait(250);
+        auto* Card = Dialog.findChild<QWidget*>("hc.settings.columnCacheCard"); QVERIFY(Card);
+        QVERIFY(Card->isVisible());
+        if (!Out.isEmpty()) QVERIFY(Card->grab().save(QDir(Out).filePath("cache.png")));
+        auto* Clear = Card->findChild<QPushButton*>("hc.settings.clearColumnCache"); QVERIFY(Clear);
+        Clear->click(); QCOMPARE(ValueCache::Shared().Count(), 0);
+        for (const auto* Key : {"columnValueCacheMinutes", "columnValueCacheMaxMB", "columnSortApplyMs"}) {
+            auto* Choice = Card->findChild<QComboBox*>("hc.settings." + QString::fromLatin1(Key));
+            QVERIFY(Choice);
+            Choice->setCurrentIndex(Choice->findData(QString::fromLatin1(Key) == "columnValueCacheMaxMB" ? 64 : 0));
+            QVERIFY(Choice->currentIndex() >= 0);
+        }
+        Dialog.findChild<QPushButton*>("btnApply")->click();
+        QCOMPARE(ValueCache::Shared().Limit(), 64 * 1024 * 1024);
+        QCOMPARE(ValueCache::Shared().ApplyMs(), 0);
+        QCOMPARE(Settings.Read(hc::settings::Section::Options).toObject()["columnValueCacheMinutes"].toInt(-1), 0);
+    }
+
     void columnQueryOverlayUi()
     {
         auto* Left = main_->findChild<CmpPanel*>("cmpLeftPanel"); QVERIFY(Left);
@@ -14149,7 +14716,8 @@ private slots:
         Model->ColumnQueryStatus(QStringLiteral("색상 조건 확인 중 · 남은 항목 100개")); QCoreApplication::processEvents();
         QVERIFY(!Overlay->isVisible()); QTRY_VERIFY(Overlay->isVisible());
         QCOMPARE(Grid->geometry(), Geometry); QCOMPARE(Grid->mapToGlobal(QPoint(0, 0)), Position);
-        QCOMPARE(Overlay->width(), Overlay->parentWidget()->width());
+        QVERIFY(Overlay->width() < Overlay->parentWidget()->width());
+        QCOMPARE(Overlay->geometry().right(), Overlay->parentWidget()->rect().right());
         Model->ColumnQueryStatus({}); QCoreApplication::processEvents();
         QVERIFY(!Overlay->isVisible()); QCOMPARE(Grid->geometry(), Geometry); QCOMPARE(Grid->mapToGlobal(QPoint(0, 0)), Position);
     }
@@ -15163,14 +15731,14 @@ private slots:
         auto* Action = main_->findChild<QAction*>("hc.menu.automation"); QVERIFY(Action); Action->trigger();
         auto* Dialog = main_->findChild<QDialog*>("hc.automationDialog"); QVERIFY(Dialog);
         const auto Created = Directory.filePath("script-created");
-        auto* Source = Dialog->findChild<QPlainTextEdit*>("hc.automation.source");
+        auto* Source = Dialog->findChild<hc::automation::ScriptEditor*>("hc.automation.source");
         auto* Run = Dialog->findChild<QPushButton*>("hc.automation.run"); auto* Status = Dialog->findChild<QLabel*>("hc.automation.status");
         // Each run captures the active pane anew. Modeless file-job windows can
         // restore focus to the other pane between independent script runs.
-        Source->setPlainText(Statement("hc.file.mkdir", {{"destination", Created}})); Panel->sig_NotifyPanelActivated(); Run->click();
+        Source->SetText(Statement("hc.file.mkdir", {{"destination", Created}})); Panel->sig_NotifyPanelActivated(); Run->click();
         QTRY_VERIFY(Run->isEnabled()); QVERIFY(Status->text().contains("permission-required")); QVERIFY(!QFileInfo::exists(Created));
         Dialog->findChild<QCheckBox*>("hc.automation.write")->setChecked(true);
-        Source->setPlainText(Statement("hc.file.mkdir", {{"destination", Created}})
+        Source->SetText(Statement("hc.file.mkdir", {{"destination", Created}})
             + Statement("hc.navigate.path", {{"path", Created}}) + Statement("hc.navigate.refresh", {}));
         Panel->sig_NotifyPanelActivated(); Run->click(); QTRY_VERIFY_WITH_TIMEOUT(Run->isEnabled(), 10000);
         QVERIFY2(Status->text().startsWith(QString::fromUtf8("완료")), qPrintable(Status->text()));
@@ -15222,7 +15790,7 @@ assert(events.dropped == 0 and #events.events >= 1)
 hc.events.unsubscribe(subscription)
 hc.release(job)
 )lua";
-        Source->setPlainText(LuaSource); Panel->sig_NotifyPanelActivated(); Run->click(); QTRY_VERIFY_WITH_TIMEOUT(Run->isEnabled(),10000);
+        Source->SetText(LuaSource); Panel->sig_NotifyPanelActivated(); Run->click(); QTRY_VERIFY_WITH_TIMEOUT(Run->isEnabled(),10000);
         QVERIFY(Status->text().contains("permission-required")); QVERIFY(!QFileInfo::exists(Created + "/lua-created"));
         Dialog->findChild<QCheckBox*>("hc.automation.write")->setChecked(true); Panel->sig_NotifyPanelActivated(); Run->click();
         QTRY_VERIFY_WITH_TIMEOUT(Run->isEnabled(),10000); QVERIFY2(Status->text().contains("Lua 실행 완료"),qPrintable(Status->text()));
@@ -15241,7 +15809,7 @@ hc.release(job)
             if (Entry && Entry->Name_ == "lua-viewer.txt") { const auto Key = hc::workspace::SelectionKey(*Entry->storageEntry_); Grid->RestoreSelection({Key}, Key); Selected = true; break; }
         }
         QVERIFY(Selected);
-        Source->setPlainText(R"lua(
+        Source->SetText(R"lua(
 local c = hc.capture()
 assert(#c.selection == 1)
 assert(hc.fs.resource(c.selection[1]).provider ~= nil)
@@ -18993,6 +19561,1602 @@ private slots:
         Undo->click(); QTRY_VERIFY(Redo->isEnabled()); QVERIFY(QFileInfo::exists(Paths[0])); Save(&Rename, "p5-rename-undo");
         Redo->click(); QTRY_VERIFY(Undo->isEnabled()); QVERIFY(QFileInfo::exists(Temp.filePath("file_012.txt"))); QTest::keyClick(&Rename, Qt::Key_Escape);
     }
+    void companionUi()
+    {
+        using namespace hc::storage;
+        using namespace hc::operations;
+        using namespace hc::settings;
+        const auto Folder = qEnvironmentVariable("HC_COMPANION_SHOTS");
+        const auto Shot = [&](QWidget* Widget,QString Name) {
+            return Folder.isEmpty() || Widget->grab().save(QDir(Folder).filePath(Name+".png"));
+        };
+        auto& Settings = AppSettings();
+        const auto Before = Settings.Object();
+        const auto Restore = qScopeGuard([&] { Settings.Replace(Before); Settings.Commit(); });
+        auto General = Settings.Read(Section::General).toObject();
+        General["tags"] = hc::defaults::TagSettings();
+        QVERIFY(Settings.Put(Section::General,General));
+        QVERIFY(Settings.Commit());
+        {
+            QMainOpts Dialog(main_);
+            Dialog.show();
+            auto* Enable = Dialog.findChild<QCheckBox*>("hc.settings.tags.enabled");
+            auto* Link = Dialog.findChild<QLabel*>("hc.settings.tags.enableLink");
+            auto* Open = Dialog.findChild<QLabel*>("hc.settings.tags.companionsLink");
+            const auto ClickLink = [](QLabel* Label, const QString& Prefix, const QString& Action) {
+                const QFontMetricsF Metrics(Label->font());
+                const int X = qRound(Metrics.horizontalAdvance(Prefix) + Metrics.horizontalAdvance(Action) / 2);
+                QTest::mouseClick(Label, Qt::LeftButton, Qt::NoModifier, QPoint(X, Label->height() / 2));
+            };
+            auto* Page = Dialog.findChild<QWidget*>("hc.settings.companions.page");
+            auto* List = Dialog.findChild<QListWidget*>("lstOptCate");
+            auto* Search = Dialog.findChild<QLineEdit*>("hc.settings.search");
+            auto* Copy = Dialog.findChild<QCheckBox*>("hc.settings.companions.copy");
+            QVERIFY(Enable && Link && Open && Page && List && Search && Copy);
+            QTRY_VERIFY(Copy->isChecked());
+            const auto Tags = List->findItems("태그 관리",Qt::MatchExactly);
+            const auto Jobs = List->findItems("파일 작업",Qt::MatchExactly);
+            QCOMPARE(Tags.size(),1);
+            QCOMPARE(Jobs.size(),1);
+            for (bool On : {false,true}) {
+                Enable->setChecked(On);
+                QVERIFY(!Tags.first()->isHidden());
+                List->setCurrentItem(Tags.first());
+                QTRY_VERIFY(Open->isVisible());
+                QCOMPARE(Link->isVisible(),!On);
+                if (!On) {
+                    QTest::qWait(250);
+                    QVERIFY(Shot(&Dialog,"tags"));
+                    QTest::mouseClick(Link, Qt::LeftButton, Qt::NoModifier, QPoint(8, Link->height() / 2));
+                    QCOMPARE(List->currentItem(), Tags.first());
+                    ClickLink(Link, "태그 플러그인이 꺼져 있습니다 · ", "실험실에서 켜기");
+                    QTRY_VERIFY(Enable->isVisible());
+                    QCOMPARE(List->currentItem()->text(),QString("실험실"));
+                    List->setCurrentItem(Tags.first());
+                }
+                ClickLink(Open, "딸린 파일 함께 처리는 파일 작업 설정에 있습니다 · ", "열기");
+                QTRY_VERIFY(Page->isVisible());
+                QVERIFY(!Dialog.findChild<QCheckBox*>("hc.settings.companions.cue")->isChecked());
+                QVERIFY(!Dialog.findChild<QCheckBox*>("hc.settings.companions.rawJpeg")->isChecked());
+                for (const auto& Term : QStringList{"딸린 파일","사이드카"}) {
+                    Search->setText(Term);
+                    QVERIFY(!Jobs.first()->isHidden());
+                    Search->clear();
+                }
+                if (!On) { QTest::qWait(250); QVERIFY(Shot(&Dialog,"files")); }
+            }
+            Enable->setChecked(false);
+            Copy->click();
+            QVERIFY(Dialog.SaveSettings());
+            QVERIFY(!Settings.CommittedObject()["options"].toObject()["companions"].toObject()["copy"].toBool(true));
+            auto Options = Settings.Read(Section::Options).toObject();
+            Options["showJobDetails"] = true;
+            Options["jobCloseOnSuccess"] = false;
+            QVERIFY(Settings.Put(Section::Options,Options));
+            QVERIFY(Settings.Commit());
+            Dialog.accept();
+        }
+        QTemporaryDir Dir;
+        const auto Path=Dir.filePath("photo.png");
+        for (const auto& Name : QStringList{Path,Dir.filePath("photo.xmp")}) {
+            QFile File(Name);
+            QVERIFY(File.open(QIODevice::WriteOnly));
+            File.write("synthetic");
+        }
+        auto Reader=MakeNativeReadProvider(LocatorKind::Local);
+        auto Writer=MakeNativeWritableStorage(LocatorKind::Local,Reader);
+        auto Entry=Reader->Resolve({LocatorKind::Local,Path.toStdString()},{}).get();
+        QVERIFY(Entry.HasValue());
+        FileOperationRequest Request;
+        Request.operation_=hc::operations::FileOperation::Delete;
+        Request.sources_={{Entry.Value(),Reader,Writer}};
+        Request.confirmDelete_=false;
+        QWidget Window;
+        FileJobUi Jobs(&Window,std::make_shared<hc::commands::EventHub>());
+        QTimer Handle;
+        bool Expanded=false;
+        int Phase=0;
+        connect(&Handle,&QTimer::timeout,&Window,[&] {
+            auto* Dialog=Window.findChild<QDialog*>("hc.companions.confirm");
+            if (!Dialog || !Dialog->isVisible()) return;
+            auto* Tree=Dialog->findChild<QTreeWidget*>("hc.companions.list");
+            auto* Toggle = Dialog->findChild<QToolButton*>("hc.companions.expand");
+            auto* Omit = Dialog->findChild<QCheckBox*>("hc.companions.omit");
+            Expanded = Toggle && Omit && Omit->isVisible() && !Omit->isChecked()
+                && Toggle->isChecked() && Toggle->arrowType() == Qt::DownArrow && Toggle->text().endsWith("목록 접기")
+                && Tree && Tree->isVisible() && Tree->topLevelItemCount() == 1
+                && Tree->topLevelItem(0)->childCount() == 1 && Shot(Dialog,"permanent");
+            if (Expanded) {
+                QTest::mouseClick(Toggle, Qt::LeftButton);
+                Expanded = !Tree->isVisible() && !Toggle->isChecked() && Toggle->arrowType() == Qt::RightArrow
+                    && Toggle->text().endsWith("목록 펼치기") && !Omit->isChecked();
+                QTest::keyClick(Toggle, Qt::Key_Space);
+                Expanded = Expanded && Tree->isVisible() && Toggle->isChecked()
+                    && Toggle->arrowType() == Qt::DownArrow && !Omit->isChecked();
+            }
+            if (!Phase) Dialog->reject();
+            else Dialog->accept();
+        });
+        Handle.start(100);
+        auto Aborted=Jobs.Submit(Request,{});
+        QVERIFY(!Aborted.HasValue() && Expanded && QFileInfo::exists(Path));
+        Phase=1;
+        auto Started=Jobs.Submit(Request,{});
+        Handle.stop();
+        QVERIFY(Started.HasValue() && Expanded);
+        QTRY_VERIFY_WITH_TIMEOUT(Started.Value().completion_.wait_for(std::chrono::seconds(0))==std::future_status::ready,15000);
+        QCOMPARE(Started.Value().completion_.get().snapshot_.completedItems_,2);
+        auto* Details=Window.findChild<QPlainTextEdit*>("hc.jobs.details");
+        QVERIFY(Details);
+        QTRY_VERIFY(Details->toPlainText().contains("photo.xmp"));
+        QTRY_VERIFY(Details->isVisible());
+        QVERIFY(Details->toPlainText().contains("딸린 파일 완료"));
+        QTest::qWait(200);
+        QVERIFY(Shot(Details->window(),"result"));
+    }
+
+    void tagRuleUi()
+    {
+        using namespace hc::rules;
+        using Scheme=fm::style::ThemeManager::Scheme;
+        auto& Theme=fm::style::ThemeManager::instance();
+        const auto Before=Theme.scheme();
+        auto Restore=qScopeGuard([&]{Theme.setScheme(Before);});
+        QTemporaryDir Config,Source,Dest;
+        QVERIFY(Config.isValid() && Source.isValid() && Dest.isValid());
+        for (auto N : {"Piano.mp3","Violin.mp3","Concert.mp3"})
+            QVERIFY(QFile::copy(QCoreApplication::applicationDirPath()+"/tag-data/core/sample.mp3",Source.filePath(N)));
+        QFile Note(Source.filePath("Concert.lrc"));
+        QVERIFY(Note.open(QIODevice::WriteOnly));
+        Note.write("sidecar");
+        Note.close();
+        auto D=Document::Example();
+        auto Music=D.rows_[1].toObject();
+        Music["fields"]="";
+        Music["pattern"]="Music/{name}";
+        D.rows_[1]=Music;
+        D.lua_=D.Generate();
+        D.scope_["source"]=Source.path();
+        D.scope_["destination"]=Dest.path();
+        D.schedule_={{"mode","daily"},{"time","09:30"}};
+        auto Spec=D.Spec();
+        auto A=Approve(Spec,253402300799LL);
+        QVERIFY(A.HasValue());
+        hc::settings::Repository Repository(Config.path());
+        hc::automation::LibraryStore Store(Repository);
+        QVERIFY(Store.Load().HasValue());
+        QVERIFY(Store.Save({{"id","미디어 정리.lua",D.lua_,{},false,"rule",D.Json(),hc::system::ProtectUserData(A.Value().hash_)}}).HasValue());
+        auto Jobs=std::make_shared<hc::operations::FileJobService>(hc::operations::FileJobService::Events(),Config.filePath("jobs"),false,false,2);
+        const auto Work=Simulate(Spec,A.Value(),Options{Config.path(),true});
+        QVERIFY(Work.HasValue());
+        const auto Run=QtConcurrent::run([&]{ return Execute(*Jobs,Work.Value(),Work.Value().Hash(),{Config.path()}); }).result();
+        QVERIFY(Run.error_.isEmpty() && QFileInfo::exists(Dest.filePath("Music/Piano.mp3")));
+        QVERIFY(RecordRun(Config.path(),"미디어 정리.lua","사용자 · HC",Run));
+        const auto Back=QtConcurrent::run([&]{ return Undo(*Jobs,Run.run_,{Config.path()}); }).result();
+        QVERIFY(Back.error_.isEmpty() && QFileInfo::exists(Source.filePath("Piano.mp3")));
+        QVERIFY(RecordRun(Config.path(),"미디어 정리.lua","사용자 · HC",Back,true));
+        // The UI harness supplies a disposable --config-dir. Show the same
+        // approved library in the settings tab without changing the two defaults.
+        hc::automation::LibraryStore Display(hc::settings::AppSettings());
+        const auto Original=Display.Load();
+        QVERIFY(Original.HasValue());
+        const auto Library=Store.Load();
+        QVERIFY(Library.HasValue());
+        auto RestoreLibrary=qScopeGuard([&]{ (void)Display.Save(Original.Value()); });
+        QVERIFY(Display.Save(Library.Value()).HasValue());
+        auto General=Repository.Read(hc::settings::Section::General).toObject();
+        auto Tags=General["tags"].toObject();
+        auto Auto=Tags["auto"].toObject();
+        Auto["background"]=true;
+        Tags["auto"]=Auto;
+        General["tags"]=Tags;
+        QVERIFY(Repository.Put(hc::settings::Section::General,General));
+        BackgroundController Controller(Repository,Jobs,qApp);
+        QVERIFY(Controller.KeepAlive());
+        auto* Other=main_->findChild<CmpPanel*>("cmpRightPanel");
+        QVERIFY(Other);
+        QVERIFY(QDir(Dest.path()).mkpath("Music"));
+        QVERIFY(QDir(Dest.path()).mkpath("Videos"));
+        for (const auto& Path : {Dest.filePath("Music/Piano.mp3"),Source.filePath("Extra.txt"),Source.filePath("Notes.txt")}) {
+            QFile Fixture(Path);
+            QVERIFY(Fixture.open(QIODevice::WriteOnly));
+            Fixture.write("different");
+        }
+        auto Special=Music;
+        Special["title"]="연주 — 바이올린";
+        Special["conditions"]=QJsonArray{QJsonObject{{"field","name"},{"op","eq"},{"value","Violin.mp3"}}};
+        Special["pattern"]="Live/Violin-new.{ext}";
+        D.rows_[0]=Special;
+        Music["conditions"]=QJsonArray{QJsonObject{{"field","kind"},{"op","eq"},{"value","audio"}},
+            QJsonObject{{"field","name"},{"op","contains"},{"value",".mp3"}}};
+        D.rows_[1]=Music;
+        auto Skip=D.rows_.last().toObject();
+        Skip["enabled"]=true;
+        Skip["conditions"]=QJsonArray{QJsonObject{{"field","name"},{"op","eq"},{"value","Extra.txt"}}};
+        D.rows_[3]=Skip;
+        D.lua_=D.Generate();
+        Other->ChangeCurrentPath(QDir::toNativeSeparators(Dest.path()),{});
+        auto* Files=model(Other);
+        QTRY_VERIFY(!Files->IsLoading() && Files->rowCount()>=3);
+        auto* View=static_cast<CGridView*>(Other->GetFocusView(Other->CurrentTabIndex()));
+        auto* Grid=View->BaseView();
+        QTRY_COMPARE(Grid->getRowCount(),3);
+        Other->ShowRuleTargets({Source.filePath("Music/Missing.mp3")});
+        QVERIFY(!View->HasRuleTargets());
+        const auto OriginalRows=View->SelectionCandidates();
+        const auto OldPath=Other->CurrentPath();
+        emit Other->sig_NotifyPanelActivated();
+        // Selection, transfer and drag all consume actual source indexes only.
+        Grid->deselectAll();
+        Grid->setFocusedRowIndex(1);
+        Grid->selectRow(1);
+        const auto Selected=View->SelectedSourceIndexes();
+        const auto Drag=View->DragPaths(Grid->getRow(1).modelIndex(0));
+        const auto Transfer=View->ShellMenuPaths();
+        auto* Bridge=TyStCommandMgr::GetInstance()->Bridge();
+        auto* Footer=Other->findChild<fm::ui::PanelStatusBar*>("hc.panelStatus");
+        QVERIFY(Footer);
+        const auto Totals=Footer->leftText();
+        QVERIFY(!Drag.isEmpty() && !Transfer.isEmpty());
+        Other->ShowRuleTargets({Dest.filePath("Music/One/a.mp3"),Dest.filePath("Music/One/b.mp3")});
+        auto* Gap=Other->findChild<QWidget*>("hc.rule.targets");
+        QVERIFY(Gap);
+        QCOMPARE(Gap->property("hc.anchor").toInt(),1);
+        QTRY_VERIFY(Gap->isVisible());
+        QTest::mouseClick(Gap->parentWidget(),Qt::LeftButton,Qt::NoModifier,Gap->geometry().center());
+        QCOMPARE(Grid->focusedRowIndex(),1);
+        QCOMPARE(View->SelectedSourceIndexes(),Selected);
+        QCOMPARE(View->DragPaths(Grid->getRow(1).modelIndex(0)),Drag);
+        QCOMPARE(View->ShellMenuPaths(),Transfer);
+        QCOMPARE(Footer->leftText(),Totals);
+        for (const auto& Command : {"hc.file.copy","hc.file.move"}) {
+            bool Shown=false;
+            QTimer::singleShot(0,main_,[&] {
+                auto* Box=main_->findChild<QDialog*>("hc.dialog.fileOperation");
+                if (!Box) return;
+                Shown=true;
+                Box->reject();
+            });
+            Bridge->PromptFileOperation(Command,"test",Grid->getRow(1).modelIndex(0));
+            QVERIFY(Shown);
+            QCOMPARE(View->SelectedSourceIndexes(),Selected);
+        }
+        QCOMPARE(Files->rowCount(),3);
+        View->EnsureKeyboardFocusOnView();
+        QTRY_VERIFY(QApplication::focusWidget());
+        QTest::keyClick(QApplication::focusWidget(),Qt::Key_Down);
+        QTRY_COMPARE(Grid->focusedRowIndex(),2);
+        QTest::keyClick(QApplication::focusWidget(),Qt::Key_Up);
+        QTRY_COMPARE(Grid->focusedRowIndex(),1);
+        Grid->deselectAll();
+        Other->ShowRuleTargets({});
+        QVERIFY(!View->HasRuleTargets());
+        for (bool Dark : {false,true}) {
+            const QString Suffix=Dark?"-dark":"-light";
+            Theme.setScheme(Dark ? Scheme::Dark : Scheme::Light);
+            RuleDialog Rule(main_,D,"미디어 정리.lua",Config.path());
+            Rule.preview_=[Other](const QStringList& Targets){Other->ShowRuleTargets(Targets);};
+            Rule.show();
+            Rule.findChild<QListWidget*>("hc.rule.list")->setCurrentRow(1);
+            auto* Sim=Rule.findChild<QPushButton*>("hc.rule.simulate");
+            QVERIFY(Sim);
+            Sim->click();
+            QTRY_VERIFY_WITH_TIMEOUT(Rule.Preview().has_value(),20000);
+            QCOMPARE(Rule.Preview()->Items().size(),6);
+            QTRY_COMPARE(Other->findChildren<QWidget*>("hc.rule.targets").size(),2);
+            QCOMPARE(OldPath,Other->CurrentPath());
+            QCOMPARE(View->SelectionCandidates(),OriginalRows);
+            QCOMPARE(Grid->getRowCount(),3);
+            auto* Status=Other->findChild<fm::ui::PanelStatusBar*>("hc.panelStatus");
+            QVERIFY(Status && Status->rightText().contains("점선 행"));
+            QVERIFY(View->RuleSpace(1)>0 && View->RuleSpace(2)>0);
+            captureTagScreen(Other,"targets"+Suffix);
+            bool ApprovalShown=false;
+            QTimer::singleShot(0,&Rule,[&] {
+                auto* Box=Rule.findChild<QDialog*>("hc.rule.approval");
+                if (!Box) return;
+                ApprovalShown=true;
+                captureTagScreen(Box,"approval"+Suffix);
+                Box->reject();
+            });
+            Rule.findChild<QPushButton*>("hc.rule.run")->click();
+            QVERIFY(ApprovalShown);
+            auto* Tabs=Rule.findChild<QTabWidget*>("hc.rule.tabs");
+            for (int I=0;I<3;++I) {
+                Tabs->setCurrentIndex(I);
+                captureTagScreen(&Rule,QStringList{"preview","lua","log"}[I]+Suffix);
+            }
+            Rule.close();
+            Other->ShowRuleTargets({});
+            QVERIFY(!Other->findChild<QWidget*>("hc.rule.targets"));
+            auto Edited=D;
+            Edited.lua_+="-- edited";
+            RuleDialog Warn(main_,Edited,"미디어 정리.lua",Config.path());
+            Warn.show();
+            QVERIFY(Warn.findChild<QLabel*>("hc.rule.warning")->isVisible());
+            captureTagScreen(&Warn,"warning"+Suffix);
+            Warn.close();
+            auto* Panel=main_->findChild<CmpPanel*>("cmpLeftPanel");
+            QMainOpts Settings(main_);
+            Settings.SetListView(static_cast<CGridView*>(Panel->GetFocusView(Panel->CurrentTabIndex())));
+            Settings.show();
+            auto* List=Settings.findChild<QListWidget*>("lstOptCate");
+            auto* Pages=Settings.findChild<QTabWidget*>("hc.settings.tags.tabs");
+            QTRY_VERIFY(Pages && Pages->count()==6);
+            QVERIFY(List && !List->findItems("태그 관리",Qt::MatchExactly).isEmpty());
+            List->setCurrentItem(List->findItems("태그 관리",Qt::MatchExactly).first());
+            Pages->setCurrentIndex(5);
+            QTRY_VERIFY(Settings.findChild<QCheckBox*>("hc.tags.auto.background")->isVisible());
+            captureTagScreen(&Settings,"auto"+Suffix);
+            Settings.reject();
+            QMenu* Tray=nullptr;
+            for (auto* W : QApplication::topLevelWidgets()) if (W->objectName()=="hc.rule.tray") Tray=qobject_cast<QMenu*>(W);
+            QVERIFY(Tray);
+            Tray->popup(main_->mapToGlobal(QPoint(20,100)));
+            captureTagScreen(Tray,"tray"+Suffix);
+            Tray->hide();
+        }
+        QPointer<QMainUI> OldWindow=main_;
+        QPointer<CmpPanel> OldPanel=Other;
+        const bool Quit=qApp->quitOnLastWindowClosed();
+        auto Exit=qScopeGuard([&]{qApp->setQuitOnLastWindowClosed(Quit);});
+        main_->setAttribute(Qt::WA_DeleteOnClose);
+        QVERIFY(main_->close());
+        QVERIFY(Controller.Headless() && !qApp->quitOnLastWindowClosed());
+        QTRY_VERIFY_WITH_TIMEOUT(!OldWindow && !OldPanel,5000);
+        Controller.open_=[&] {
+            Controller.Window(true);
+            main_=new QMainUI;
+            main_->show();
+            panels_=main_->findChildren<CmpPanel*>();
+        };
+        Controller.open_();
+        QVERIFY(main_->isVisible() && !Controller.Headless());
+        QCOMPARE(panels_.size(),2);
+        QCOMPARE(History(Config.path()).size(),2);
+    }
+
+    void tagSettingsUi()
+    {
+        using namespace hc::settings;
+        if (qEnvironmentVariableIsSet("HC_TEST_CONFIG_DIR")) QSKIP("Requires a disposable default UI test config.");
+        const auto Opens = hc::meta::StoreThreadCounts();
+        const auto Config = Paths().directory_;
+        // One unmounted volume is beyond the retention period. Keep enough live
+        // thumbnail pages that the post-clear meter cannot pass with stale data.
+        auto Seed = QtConcurrent::run([Config] {
+            using namespace hc::meta;
+            const auto Path = QDir(Config).filePath("meta/meta.db");
+            SqliteMetaStore Store(Path,"v");
+            // Earlier UI cases can populate this disposable profile. Start from
+            // the same state the Clear button must restore after verification.
+            if (!Store.Clear().HasValue()) return false;
+            ReadResult Entry;
+            Entry.state_ = ReadState::Hit;
+            Entry.key_.rev_ = {99,100,101};
+            Entry.fields_["tag.title"] = {{QString("test")}};
+            for (int I = 0; I < 32; ++I) {
+                Entry.key_.path_ = QDir(Config).filePath(QString::number(I) + ".mp3");
+                if (!Store.Put(Entry).HasValue() || !Store.PutThumbnail(Entry.key_,0,0,QByteArray(32,char(I)),
+                    256,256,"image/png",QByteArray(262144,'t')).HasValue()) return false;
+            }
+            StoreOptions Options;
+            Options.now_ = [] { return QDateTime::currentSecsSinceEpoch()-100LL*86400; };
+            Entry.key_.volumeGuid_ = QUuid::createUuid();
+            Entry.key_.path_ = QDir(Config).filePath("expired.mp3");
+            return SqliteMetaStore(Path,"v",Options).Put(Entry).HasValue();
+        });
+        QTRY_VERIFY_WITH_TIMEOUT(Seed.isFinished(),15000);
+        QVERIFY(Seed.result());
+        auto& Settings = AppSettings();
+        const auto Before = Settings.Object();
+        auto& Plugins = hc::columns::PluginFields::Instance();
+        const auto Restore = qScopeGuard([&] { Settings.Replace(Before); Settings.Commit(); Plugins.Refresh(); });
+        auto General = Settings.Read(Section::General).toObject();
+        General.remove("settingsPageNotices");
+        auto Initial=hc::defaults::TagSettings();
+        QVERIFY(hc::meta::TagsEnabled(Initial));
+        QVERIFY(General["menuMigrations"].toArray().contains("tag-menu-1"));
+        const auto MenuPath=QDir(hc::settings::Paths().directory_).filePath("menu-bar.json");
+        QFile MenuFile(MenuPath);
+        QVERIFY(MenuFile.open(QIODevice::ReadOnly));
+        const auto OriginalMenu=MenuFile.readAll();
+        MenuFile.close();
+        const auto WriteMenu=[&](const QByteArray& Data) {
+            QSaveFile File(MenuPath);
+            return File.open(QIODevice::WriteOnly) && File.write(Data)==Data.size() && File.commit();
+        };
+        const auto RestoreMenu=qScopeGuard([&]{WriteMenu(OriginalMenu); TyStCommandMgr::GetInstance()->Bridge()->ReloadMenu();});
+        auto Document=QJsonDocument::fromJson(OriginalMenu).object();
+        auto Menus=Document["menus"].toArray();
+        for (int I=int(Menus.size())-1;I>=0;--I) if (Menus.at(I).toObject()["id"]=="tag") Menus.removeAt(I);
+        Document["menus"]=Menus;
+        QVERIFY(WriteMenu(QJsonDocument(Document).toJson()));
+        QVERIFY(TyStCommandMgr::GetInstance()->Bridge()->ReloadMenu());
+        for (bool On : {true,false,true,false}) {
+            Initial["enabled"]=On;
+            General["tags"]=Initial;
+            QVERIFY(Settings.Put(Section::General,General));
+            QCOMPARE(hc::meta::TagsEnabled(Settings.Read(Section::General).toObject()["tags"].toObject()),On);
+            TyStCommandMgr::GetInstance()->Refresh();
+            QVERIFY(MenuFile.open(QIODevice::ReadOnly));
+            QVERIFY(!MenuFile.readAll().contains("hc.tag."));
+            MenuFile.close();
+        }
+        Plugins.RefreshIfChanged();
+        auto* Panel = main_->findChild<CmpPanel*>("cmpLeftPanel");
+        QVERIFY(Panel);
+        auto* View = static_cast<CGridView*>(Panel->GetFocusView(Panel->CurrentTabIndex()));
+        const auto ReadTags = [&] { return Settings.Read(Section::General).toObject()["tags"].toObject(); };
+        for (bool Apply : {false,true}) {
+            QMainOpts Dialog(main_);
+            Dialog.SetListView(View);
+            Dialog.show();
+            auto* Enable = Dialog.findChild<QCheckBox*>("hc.settings.tags.enabled");
+            auto* Link = Dialog.findChild<QPushButton*>("hc.settings.tags.link");
+            auto* Page = Dialog.findChild<QWidget*>("hc.settings.tags.page");
+            auto* Missing = Dialog.findChild<QComboBox*>("hc.settings.tags.missingDays");
+            auto* Offline = Dialog.findChild<QComboBox*>("hc.settings.tags.offlineVolumeDays");
+            auto* Clear = Dialog.findChild<QPushButton*>("hc.settings.tags.clear");
+            auto* Artwork = Dialog.findChild<QCheckBox*>("hc.settings.tags.artwork256");
+            auto* Verify = Dialog.findChild<QPushButton*>("hc.settings.tags.verify");
+            auto* Status = Dialog.findChild<QLabel*>("hc.settings.tags.result");
+            auto* Usage = Dialog.findChild<QLabel*>("hc.settings.tags.usage");
+            auto* Meter = Dialog.findChild<QProgressBar*>("hc.settings.tags.meter");
+            QVERIFY(Enable && Link && Page && Missing && Offline && Clear);
+            QVERIFY(Artwork && Verify && Status && Usage && Meter);
+            // QMainOpts loads its draft on the first event loop turn.
+            QTRY_COMPARE(Missing->currentData().toInt(),30);
+            QVERIFY(!Enable->isChecked() && !Link->isEnabled());
+            auto* List = Dialog.findChild<QListWidget*>("lstOptCate");
+            QVERIFY(List);
+            const auto Tags = List->findItems("태그 관리", Qt::MatchExactly);
+            QCOMPARE(Tags.size(), 1);
+            using Badge = fm::ui::SettingsDelegate;
+            QCOMPARE(List->item(List->row(Tags.first())-1)->text(),QString("도구"));
+            QCOMPARE(Tags.first()->data(Badge::Count).toString(),Apply ? QString{} : QString("새"));
+            auto* Search = Dialog.findChild<QLineEdit*>("hc.settings.search");
+            QVERIFY(Search);
+            for (const auto& Query : QStringList{"ㅂㄱㅂ","recovery","숨김 파일로 보존","tag cache","ID3v2.4"}) {
+                Search->setText(Query);
+                QVERIFY2(Tags.first()->data(Badge::Count).toInt()>0,qPrintable(Query));
+                Search->clear();
+            }
+            QCOMPARE(Tags.first()->data(Badge::Count).toString(),Apply ? QString{} : QString("새"));
+            auto* Notice = Dialog.findChild<QLabel*>("hc.settings.tags.enableLink");
+            auto* Open = Dialog.findChild<QLabel*>("hc.settings.tags.companionsLink");
+            auto* Copy = Dialog.findChild<QCheckBox*>("hc.settings.companions.copy");
+            QVERIFY(Notice && Open && Copy);
+            auto& Theme = fm::style::ThemeManager::instance();
+            const auto Scheme = Theme.scheme();
+            const auto RestoreTheme = qScopeGuard([&] { Theme.setScheme(Scheme); });
+            Theme.setScheme(Apply ? fm::style::ThemeManager::Scheme::Light : fm::style::ThemeManager::Scheme::Dark);
+            Dialog.activateWindow();
+            QVERIFY(QTest::qWaitForWindowActive(&Dialog));
+            for (auto* Target : {Open, Notice}) {
+                List->setCurrentItem(Tags.first());
+                QTRY_VERIFY(Target->isVisible());
+                QVERIFY(Target->alignment().testFlag(Qt::AlignLeft));
+                QVERIFY(Target->text().contains(Apply ? "#2F63BD" : "#93B8F2"));
+                QVERIFY(Target->text().contains("underline"));
+                List->setFocus();
+                for (int I = 0; I < 20 && Dialog.focusWidget() && Dialog.focusWidget() != Target; ++I)
+                    QTest::keyClick(Dialog.focusWidget(), Qt::Key_Tab);
+                QCOMPARE(QApplication::focusWidget(), Target);
+                QSignalSpy Activated(Target, &QLabel::linkActivated);
+                QTest::keyClick(Target, Apply ? Qt::Key_Return : Qt::Key_Enter);
+                QCOMPARE(Activated.count(), 1);
+                QTRY_COMPARE(Dialog.focusWidget(), Target == Open ? Copy : Enable);
+                QVERIFY(!Enable->isChecked());
+            }
+            Theme.setScheme(Scheme);
+            Enable->click();
+            QVERIFY(Link->isEnabled());
+            Link->click();
+            QTRY_VERIFY(Page->isVisible());
+            QVERIFY(List->currentItem() && !List->currentItem()->isHidden());
+            QCOMPARE(List->currentItem()->text(),QString("태그 관리"));
+            QCOMPARE(Missing->currentData().toInt(),30);
+            QCOMPARE(Offline->currentData().toInt(),90);
+            QVERIFY(Artwork->isChecked());
+            QTRY_VERIFY_WITH_TIMEOUT(Usage->text().contains("33개 파일"),5000);
+            QVERIFY(Meter->value() > 0);
+            if (Apply) {
+                Verify->click();
+                QVERIFY(!Verify->isEnabled() && !Clear->isEnabled());
+                QVERIFY(Status->text().contains("검증 중"));
+                QTRY_VERIFY_WITH_TIMEOUT(Status->text().contains("파일 1행"),10000);
+                QTRY_VERIFY(Usage->text().contains("32개 파일"));
+                QVERIFY(Verify->isEnabled() && Clear->isEnabled());
+            }
+            QTest::qWait(350);
+            const auto Notes = Page->findChildren<QLabel*>("hc.settings.tags.help");
+            QCOMPARE(Notes.size(),6);
+            for (const auto* Note : Notes) {
+                const auto TextWidth = Note->fontMetrics().horizontalAdvance(Note->text());
+                const auto OneLine = Note->heightForWidth(TextWidth + 32);
+                QVERIFY2(OneLine > 0 && Note->height() == OneLine && Note->contentsRect().width() >= TextWidth,
+                    qPrintable(QString("%1 width %2/%3 height %4/%5").arg(Note->text()).arg(Note->width())
+                        .arg(TextWidth).arg(Note->height()).arg(OneLine)));
+            }
+            for (auto* Caption : Page->findChildren<QLabel*>()) {
+                if (!Caption->isVisibleTo(Page)) continue;
+                auto* Input = Caption->buddy();
+                if (!Input) continue;
+                if (qobject_cast<QLineEdit*>(Input)) QCOMPARE(Input->width(),340);
+                if (qobject_cast<QComboBox*>(Input)) QCOMPARE(Input->width(),120);
+                QVERIFY(std::any_of(Notes.cbegin(),Notes.cend(),[Input](const QLabel* Note) {
+                    const auto Gap = Note->x() - Input->geometry().right() - 1;
+                    return Note->parentWidget() == Input->parentWidget() && Gap >= 8 && Gap <= 16
+                        && Input->geometry().contains(Input->x(),Note->geometry().center().y());
+                }));
+            }
+            auto* Tabs=Dialog.findChild<QTabWidget*>("hc.settings.tags.tabs");
+            QVERIFY(Tabs);
+            QCOMPARE(Tabs->count(),6);
+            QCOMPARE(Tabs->currentIndex(),2);
+            QVERIFY(!Dialog.findChild<QCheckBox*>("hc.tags.auto.background")->isChecked());
+            QVERIFY(!Dialog.findChild<QCheckBox*>("hc.tags.auto.runAtLogon")->isChecked());
+            auto* Threshold=Dialog.findChild<QComboBox*>("hc.tags.edit.threshold");
+            auto* Policy=Dialog.findChild<QComboBox*>("hc.tags.edit.policy");
+            QVERIFY(Threshold && Policy);
+            QCOMPARE(Threshold->currentData().toInt(),2);
+            Threshold->setCurrentIndex(Threshold->findData(8));
+            Policy->setCurrentIndex(Policy->findData(2));
+            if (Apply) {
+                const QStringList Names{"mSet","eng","cache","svc","quickSettings"};
+                for (int I=0;I<Names.size();++I) {
+                    Tabs->setCurrentIndex(I);
+                    captureTagScreen(&Dialog,Names[I]);
+                }
+                Tabs->setCurrentIndex(2);
+                for (int I=0;I<List->count();++I) {
+                    const auto Text=List->item(I)->text();
+                    if (Text=="실험실" || Text.contains("컬럼") || Text.startsWith("열 ")) {
+                        List->setCurrentRow(I);
+                        captureTagScreen(&Dialog,Text=="실험실" ? "labPage" : "colPage");
+                    }
+                }
+                List->setCurrentItem(Tags.first());
+            }
+            const auto Shot = qEnvironmentVariable("HC_TAG_SETTINGS_SHOT");
+            if (Apply && !Shot.isEmpty()) QVERIFY(Dialog.grab().save(Shot));
+            Missing->setCurrentIndex(Missing->findData(qint64(7)));
+            Offline->setCurrentIndex(Offline->findData(qint64(0)));
+            Artwork->click();
+            QVERIFY(!Artwork->isChecked());
+            Clear->click();
+            QVERIFY(Clear->isChecked());
+            QVERIFY(!hc::meta::TagsEnabled(ReadTags()));
+            if (Apply) {
+                Dialog.findChild<QPushButton*>("btnApply")->click();
+                QVERIFY(!Clear->isChecked());
+                QVERIFY(hc::meta::TagsEnabled(ReadTags()));
+                QTRY_VERIFY_WITH_TIMEOUT(Plugins.SnapshotSource() != nullptr,15000);
+                QCOMPARE(ReadTags()["cache"].toObject()["missingDays"].toInt(),7);
+                QCOMPARE(ReadTags()["cache"].toObject()["offlineVolumeDays"].toInt(),0);
+                QCOMPARE(ReadTags()["cache"].toObject()["artwork256"].toBool(),false);
+                QCOMPARE(ReadTags()["edit"].toObject()["threshold"].toInt(),8);
+                QCOMPARE(ReadTags()["edit"].toObject()["policy"].toInt(),2);
+                QTRY_VERIFY_WITH_TIMEOUT(Usage->text().contains("0개 파일") && Meter->value() == 0,10000);
+                QCOMPARE(hc::meta::StoreThreadCounts().first,Opens.first);
+            }
+            Dialog.findChild<QPushButton*>("btnCancel")->click();
+        }
+        QVERIFY(hc::meta::TagsEnabled(ReadTags()));
+        QMainOpts Dialog(main_);
+        Dialog.SetListView(View);
+        Dialog.show();
+        auto* Enable = Dialog.findChild<QCheckBox*>("hc.settings.tags.enabled");
+        QTRY_VERIFY(Enable->isChecked());
+        QVERIFY(!Dialog.findChild<QCheckBox*>("hc.settings.tags.artwork256")->isChecked());
+        QCOMPARE(Dialog.findChild<QComboBox*>("hc.settings.tags.missingDays")->currentData().toInt(),7);
+        Enable->click();
+        Dialog.findChild<QPushButton*>("btnOK")->click();
+        QVERIFY(!hc::meta::TagsEnabled(ReadTags()));
+        QTRY_VERIFY_WITH_TIMEOUT(!Plugins.SnapshotSource(),15000);
+        QVERIFY(!Plugins.TagLoader());
+        QTemporaryDir Temp;
+        QVERIFY(Temp.isValid());
+        const auto Source = Temp.filePath("a.mp3");
+        QVERIFY(QFile::copy(QCoreApplication::applicationDirPath()+"/tag-data/core/sample.mp3",Source));
+        hc::ui::BatchRenameDialog Rename(QStringList{Source},true,main_);
+        Rename.show();
+        auto* Mask = Rename.findChild<fm::ui::MaskEdit*>("hc.rename.mask");
+        auto* Preview = Rename.findChild<fm::ui::RenamePlanView*>("hc.rename.preview");
+        QVERIFY(Mask && Preview);
+        QTRY_VERIFY(Mask->isEnabled());
+        Mask->setText("ok-[N]");
+        QTRY_VERIFY_WITH_TIMEOUT(Rename.AcceptButton()->isEnabled(),5000);
+        Mask->setText("blocked-[=tag.title]");
+        QTest::qWait(500);
+        QCOMPARE(Preview->model()->rowCount(),1);
+        QVERIFY(!Rename.AcceptButton()->isEnabled());
+        QVERIFY(QFileInfo::exists(Source));
+    }
+
+    void captureTagScreen(QWidget* Screen,const QString& Name)
+    {
+        const auto Root=qEnvironmentVariable("HC_TAG_TEST_ROOT");
+        if (!QFileInfo::exists(Root+"/.owner")) return;
+        QTest::qWait(200);
+        const auto Stem=Root+"/"+Name+"-"+qEnvironmentVariable("HC_UI_EXPECT_DPR");
+        QVERIFY(Screen->grab().save(Stem+".png"));
+        QJsonArray Rows;
+        Rows.append(QJsonObject{{"widget",Screen->metaObject()->className()},{"name",Screen->objectName()},
+            {"px",QFontInfo(Screen->font()).pixelSize()},{"weight",int(Screen->font().weight())},{"line",Screen->fontMetrics().height()}});
+        for (auto* Widget : Screen->findChildren<QWidget*>()) {
+            if (!Widget->isVisibleTo(Screen)) continue;
+            const auto F=Widget->font();
+            const QFontInfo Info(F);
+            Rows.append(QJsonObject{{"widget",Widget->metaObject()->className()},{"name",Widget->objectName()},
+                {"family",Info.family()},{"px",Info.pixelSize()},{"pt",Info.pointSizeF()},{"weight",int(F.weight())},
+                {"line",QFontMetrics(F).height()},{"height",Widget->height()},{"width",Widget->width()}});
+        }
+        if (Name=="match") {
+            auto* Table=Screen->findChild<QTableWidget*>("tagCandidates");
+            QVERIFY(Table && Table->rowCount()>0);
+            for (const int I : {0,3}) {
+                const auto F=Table->item(0,I)->font();
+                const QFontInfo Info(F);
+                Rows.append(QJsonObject{{"widget","QTableWidgetItem"},{"name",I ? "tagSource" : "tagScore"},
+                    {"family",Info.family()},{"px",Info.pixelSize()},{"weight",int(F.weight())},{"line",QFontMetrics(F).height()}});
+            }
+        }
+        QFile Out(Stem+".json");
+        QVERIFY(Out.open(QIODevice::WriteOnly));
+        QVERIFY(Out.write(QJsonDocument(Rows).toJson())>0);
+    }
+
+    void tagDiskUi()
+    {
+        using namespace hc::tag;
+        const auto Tool=qEnvironmentVariable("HC_TAG_TEST_ROOT")+"/ffprobe.exe";
+        if (!QFileInfo::exists(Tool)) QSKIP("Independent ffprobe required");
+        QTemporaryDir Dir;
+        QVERIFY(Dir.isValid());
+        auto& Settings=hc::settings::AppSettings();
+        const auto Before=Settings.Object();
+        const auto Workspace=main_->CaptureWorkspace();
+        auto* Panel=main_->findChild<CmpPanel*>("cmpLeftPanel");
+        auto* Other=main_->findChild<CmpPanel*>("cmpRightPanel");
+        QVERIFY(Panel && Other);
+        const auto Restore=qScopeGuard([&] {
+            if (auto* V=Panel->TagEditor()) V->Revert();
+            main_->RestoreWorkspace(Workspace);
+            Settings.Replace(Before);
+            Settings.Commit();
+        });
+        auto General=Settings.Read(hc::settings::Section::General).toObject();
+        auto Tags=hc::defaults::TagSettings();
+        Tags["enabled"]=true;
+        General["tags"]=Tags;
+        QVERIFY(Settings.Put(hc::settings::Section::General,General));
+        QStringList Paths;
+        for (const auto& Name : {"08 Violet","09 Amber"}) {
+            Paths.append(Dir.filePath(QString(Name)+".flac"));
+            QVERIFY(QFile::copy(QCoreApplication::applicationDirPath()+"/tag-data/core/sample.flac",Paths.last()));
+        }
+        auto Probe=[&](const QString& File) {
+            QProcess Process;
+            Process.start(Tool,{"-v","error","-show_entries","format_tags","-of","json",File});
+            if (!Process.waitForFinished(15000) || Process.exitCode()) return QJsonObject{};
+            const auto Raw=QJsonDocument::fromJson(Process.readAllStandardOutput()).object()["format"].toObject()["tags"].toObject();
+            QJsonObject Fields;
+            for (auto It=Raw.begin();It!=Raw.end();++It) Fields[It.key().toLower()]=It.value();
+            return Fields;
+        };
+        Panel->AddTab();
+        Panel->ChangeCurrentPath(Dir.path(),{});
+        Panel->sig_NotifyPanelActivated();
+        QTRY_VERIFY_WITH_TIMEOUT(!model(Panel)->IsLoading() && model(Panel)->rowCount()>=2,10000);
+        QPointer<TagView> View=Panel->ShowTagView();
+        QVERIFY(View);
+        View->Select(Paths);
+        auto Ready=[&] {
+            if (!View || View->Selected().size()!=2) return false;
+            for (int I : View->Selected()) if (!View->Model()->Row(I).detailed_) return false;
+            return true;
+        };
+        QTRY_VERIFY_WITH_TIMEOUT(Ready(),20000);
+        QString Mask;
+        QStringList Errors;
+        QTimer Accept;
+        connect(&Accept,&QTimer::timeout,this,[&]{
+            auto* W=QApplication::activeModalWidget();
+            if (auto* Box=qobject_cast<QMessageBox*>(W)) {
+                if (Box->standardButtons() & QMessageBox::Ok && Box->standardButtons() & QMessageBox::Cancel)
+                    Box->done(QMessageBox::Ok);
+                else { Errors.append(Box->text()); qWarning()<<Box->text(); Box->reject(); }
+            } else if (auto* D=qobject_cast<QDialog*>(W); D && D->objectName()=="tagTransform") {
+                if (auto* Field=D->findChild<QLineEdit*>("tagMask"); Field && !Mask.isEmpty()) Field->setText(Mask);
+                D->accept();
+            }
+        });
+        Accept.start(100);
+        View->transformRequested(0);
+        QVERIFY(View->Dirty());
+        QVERIFY(View->Save());
+        QCOMPARE(Probe(Paths[0])["title"].toString(),QString("Violet"));
+        QCOMPARE(Probe(Paths[1])["title"].toString(),QString("Amber"));
+        QTRY_VERIFY_WITH_TIMEOUT(Ready(),20000);
+        View->transformRequested(2);
+        QVERIFY(View->Dirty());
+        QVERIFY(View->Save());
+        QTRY_VERIFY_WITH_TIMEOUT(Ready(),20000);
+        QStringList Renamed;
+        for (int N=0;N<2;++N) {
+            const auto Fields=Probe(Paths[N]);
+            QCOMPARE(Fields["track"].toString().section('/',0,0).toInt(),N+1);
+            Renamed.append(Dir.filePath("album-"+Fields["title"].toString()+".flac"));
+        }
+        Mask="album-[=tag.title]";
+        View->transformRequested(1);
+        for (int N=0;N<2;++N) {
+            QVERIFY(!QFileInfo::exists(Paths[N]));
+            QVERIFY(QFileInfo::exists(Renamed[N]));
+            QCOMPARE(Probe(Renamed[N])["title"].toString(),N==0 ? QString("Violet") : QString("Amber"));
+        }
+        QTRY_VERIFY_WITH_TIMEOUT(Ready(),20000);
+        auto* Clipboard=QApplication::clipboard();
+        auto* Saved=new QMimeData;
+        if (const auto* Existing=Clipboard->mimeData())
+            for (const auto& Key : Existing->formats()) Saved->setData(Key,Existing->data(Key));
+        const auto RestoreClip=qScopeGuard([&]{Clipboard->setMimeData(Saved);});
+        View->Select({Renamed[0]});
+        QTRY_COMPARE(View->Selected().size(),1);
+        QVERIFY(View->Model()->Apply(View->Selected(),{{"tag.album",{{QString("Shared")}}}}));
+        Invoke(Panel,"hc.tag.copy",{});
+        View->Revert();
+        View->Select(Renamed);
+        QTRY_VERIFY_WITH_TIMEOUT(Ready(),20000);
+        Invoke(Panel,"hc.tag.paste",{});
+        QVERIFY(View->Dirty());
+        QVERIFY(View->Save());
+        for (const auto& Name : Renamed) {
+            const auto Fields=Probe(Name);
+            QCOMPARE(Fields["title"].toString(),QString("Violet"));
+            QCOMPARE(Fields["album"].toString(),QString("Shared"));
+        }
+        QVERIFY(Errors.isEmpty());
+        QTRY_VERIFY_WITH_TIMEOUT(Ready(),20000);
+        QVERIFY(View->Model()->Apply(View->Selected(),{{"tag.title",{{QString("Must not publish")}}}}));
+        const auto Held=CreateFileW(Renamed.first().toStdWString().c_str(),GENERIC_READ,0,nullptr,OPEN_EXISTING,0,nullptr);
+        QVERIFY(Held!=INVALID_HANDLE_VALUE);
+        const bool Failed=!View->Save();
+        CloseHandle(Held);
+        QVERIFY(Failed && View->Dirty() && !Errors.isEmpty());
+        for (int I : View->Selected()) {
+            const auto Cell=View->Model()->index(I,int(View->Model()->Keys().indexOf("tag.title")));
+            QCOMPARE(Cell.data(Qt::BackgroundRole).isValid(),View->Model()->Row(I).pending_.contains("tag.title"));
+        }
+        QCOMPARE(Probe(Renamed.first())["title"].toString(),QString("Violet"));
+        QVERIFY(QDir(Dir.path()).entryList({"*.tmp","*.bak",".hc-probe-*"},QDir::Files|QDir::Hidden).isEmpty());
+        View->Revert();
+        Accept.stop();
+        Other->AddTab();
+        View->detailRequested(true);
+        QTRY_VERIFY(Other->TagDetail());
+        Other->CloseTab();
+        QTRY_VERIFY(!Other->TagDetail() && !View->Detail());
+        View->detailRequested(true);
+        QTRY_VERIFY(Other->TagDetail());
+        const auto Previous=Other->CurrentTabIndex();
+        Other->AddTab();
+        QTRY_VERIFY(!Other->TagDetail(Previous) && !View->Detail());
+        View->detailRequested(true);
+        QTRY_VERIFY(Other->TagDetail());
+        Panel->CloseTab();
+        QTRY_VERIFY(!View && !Other->TagDetail());
+    }
+
+    void tagExitUi()
+    {
+        const auto Tool=qEnvironmentVariable("HC_TAG_TEST_ROOT")+"/ffprobe.exe";
+        if (!QFileInfo::exists(Tool)) QSKIP("Independent ffprobe required");
+        QTemporaryDir Dir;
+        const auto File=Dir.filePath("exit.flac");
+        QVERIFY(QFile::copy(QCoreApplication::applicationDirPath()+"/tag-data/core/sample.flac",File));
+        auto* Update=dynamic_cast<hc::update::UpdateController*>(main_->findChild<QObject*>("hc.update.controller"));
+        QVERIFY(Update);
+        auto& Settings=hc::settings::AppSettings();
+        const auto Before=Settings.Object();
+        const auto Workspace=main_->CaptureWorkspace();
+        auto* Panel=main_->findChild<CmpPanel*>("cmpLeftPanel");
+        const auto Quit=qApp->quitOnLastWindowClosed();
+        qApp->setQuitOnLastWindowClosed(false);
+        const auto Restore=qScopeGuard([&] {
+            hc::update::UpdateControllerTest::Request(Update,false);
+            qApp->setQuitOnLastWindowClosed(Quit);
+            if (auto* V=Panel->TagEditor()) V->Revert();
+            main_->showMaximized();
+            main_->RestoreWorkspace(Workspace);
+            Settings.Replace(Before);
+            Settings.Commit();
+        });
+        auto General=Settings.Read(hc::settings::Section::General).toObject();
+        auto Tags=hc::defaults::TagSettings();
+        Tags["enabled"]=true;
+        General["tags"]=Tags;
+        QVERIFY(Settings.Put(hc::settings::Section::General,General));
+        Panel->ChangeCurrentPath(Dir.path(),{});
+        Panel->sig_NotifyPanelActivated();
+        QTRY_VERIFY_WITH_TIMEOUT(!model(Panel)->IsLoading() && model(Panel)->rowCount()>=1,10000);
+        auto* View=Panel->ShowTagView();
+        QVERIFY(View);
+        View->Select({File});
+        QTRY_COMPARE(View->Selected().size(),1);
+        const int I=View->Selected().first();
+        QString Expected="HC synthetic";
+        for (int Method=0;Method<3;++Method) for (const auto Answer : {QMessageBox::Cancel,QMessageBox::Discard,QMessageBox::Save}) {
+            main_->showMaximized();
+            QVERIFY(ActivateTestWindow(reinterpret_cast<HWND>(main_->winId())));
+            QTRY_VERIFY_WITH_TIMEOUT(View->Model()->Row(I).detailed_,20000);
+            const auto Value=QString("exit %1 %2").arg(Method).arg(int(Answer));
+            QVERIFY(View->Model()->Apply({I},{{"tag.title",{{Value}}}}));
+            int Prompts=0;
+            QTimer Guard;
+            connect(&Guard,&QTimer::timeout,this,[&] {
+                auto* W=QApplication::activeModalWidget();
+                if (auto* Box=qobject_cast<QMessageBox*>(W)) {
+                    if (Box->standardButtons() & QMessageBox::Discard) { ++Prompts; Box->button(Answer)->click(); }
+                    else { qWarning()<<Box->text(); Box->reject(); }
+                } else if (auto* D=qobject_cast<QDialog*>(W); D && D->objectName()=="tagTransform") D->accept();
+            });
+            Guard.start(70);
+            if (Method==1) {
+                INPUT Keys[4]{};
+                const WORD Codes[]{VK_MENU,VK_F4,VK_F4,VK_MENU};
+                for (int N=0;N<4;++N) {
+                    Keys[N].type=INPUT_KEYBOARD;
+                    Keys[N].ki.wVk=Codes[N];
+                    if (N>=2) Keys[N].ki.dwFlags=KEYEVENTF_KEYUP;
+                }
+                QCOMPARE(SendInput(4,Keys,sizeof(INPUT)),UINT(4));
+            } else {
+                if (Method==2) hc::update::UpdateControllerTest::Request(Update,true);
+                main_->close();
+            }
+            QTRY_COMPARE_WITH_TIMEOUT(Prompts,1,15000);
+            Guard.stop();
+            QCOMPARE(View->Dirty(),Answer==QMessageBox::Cancel);
+            QCOMPARE(main_->isVisible(),Answer==QMessageBox::Cancel || Method==2);
+            if (Method==2) {
+                QCOMPARE(Update->RestartRequested(),Answer==QMessageBox::Cancel);
+                hc::update::UpdateControllerTest::Request(Update,false);
+            }
+            if (Answer==QMessageBox::Cancel) View->Revert();
+            if (Answer==QMessageBox::Save) Expected=Value;
+            QProcess Process;
+            Process.start(Tool,{"-v","error","-show_entries","format_tags=title","-of","default=nw=1:nk=1",File});
+            QVERIFY(Process.waitForFinished(15000));
+            QCOMPARE(QString::fromUtf8(Process.readAllStandardOutput()).trimmed(),Expected);
+            qInfo()<<"Verified exit"<<Method<<Answer<<Expected;
+        }
+    }
+
+    void tagEditorUi()
+    {
+        QTemporaryDir Dir;
+        QVERIFY(Dir.isValid());
+        auto& Settings=hc::settings::AppSettings();
+        const auto Before=Settings.Object();
+        const auto Workspace=main_->CaptureWorkspace();
+        auto* Panel=main_->findChild<CmpPanel*>("cmpLeftPanel");
+        auto* Other=main_->findChild<CmpPanel*>("cmpRightPanel");
+        QVERIFY(Panel && Other && Panel!=Other);
+        auto Restore=qScopeGuard([&] {
+            if (auto* V=Panel->TagEditor()) V->Revert();
+            main_->RestoreWorkspace(Workspace);
+            Settings.Replace(Before);
+            Settings.Commit();
+        });
+        auto General=Settings.Read(hc::settings::Section::General).toObject();
+        auto Tags=hc::defaults::TagSettings();
+        Tags["enabled"]=true;
+        General["tags"]=Tags;
+        QVERIFY(Settings.Put(hc::settings::Section::General,General));
+        QStringList Paths;
+        const auto SilentRoot=qEnvironmentVariable("HC_TAG_SILENT_ROOT");
+        const QStringList Titles{"여름의 끝에서","바다로 가는 버스","창문 너머 별","긴 여행","비 오는 날",
+            "파도 소리","7월의 일기","소나기","Lost and Found","돌아오는 길"};
+        for (int I=0;I<Titles.size();++I) {
+            const auto Ext=I==5 ? "mp3" : I==8 ? "m4a" : "flac";
+            Paths.append(Dir.filePath(I==8 ? QString("lost_and_found.m4a") :
+                QString("%1 %2.%3").arg(I+1,2,10,QChar('0')).arg(Titles[I],Ext)));
+            const auto Source=SilentRoot.isEmpty() ? QCoreApplication::applicationDirPath()+"/tag-data/core/sample."+Ext :
+                SilentRoot+"/"+QString::number(I)+"."+Ext;
+            QVERIFY(QFile::copy(Source,Paths.last()));
+        }
+        main_->showMaximized();
+        main_->activateWindow();
+        QVERIFY(QTest::qWaitForWindowActive(main_));
+        QVERIFY(QDir().mkpath(Dir.filePath("출력")));
+        Other->ChangeCurrentPath(Dir.filePath("출력"),{});
+        Panel->ChangeCurrentPath(Dir.path(),{});
+        Panel->sig_NotifyPanelActivated();
+        QTRY_VERIFY_WITH_TIMEOUT(!model(Panel)->IsLoading() && model(Panel)->rowCount()>=10,10000);
+        auto* View=Panel->ShowTagView();
+        QVERIFY(View);
+        QCOMPARE(View->Model()->rowCount(),10);
+        View->Select(Paths);
+        QTRY_COMPARE(View->Selected().size(),10);
+        const auto Ready=[&]{
+            for (int I : View->Selected()) if (!View->Model()->Row(I).artworkLoaded_) return false;
+            return true;
+        };
+        QTRY_VERIFY_WITH_TIMEOUT(Ready(),30000);
+        // Non-photographic album fixture. Encode once so all formats have identical bytes.
+        QImage Cover(1200,1200,QImage::Format_RGB32);
+        QPainter Paint(&Cover);
+        QLinearGradient Sky(0,0,0,1200);
+        Sky.setColorAt(0,QColor(24,59,116));
+        Sky.setColorAt(0.65,QColor(233,139,107));
+        Sky.setColorAt(1,QColor(248,192,111));
+        Paint.fillRect(Cover.rect(),Sky);
+        Paint.setPen(Qt::NoPen);
+        Paint.setBrush(QColor(255,222,150));
+        Paint.drawEllipse(QPoint(810,646),191,191);
+        for (int I=0;I<8;++I) {
+            Paint.setBrush(QColor(46-I*4,98-I*7,139-I*7));
+            Paint.drawEllipse(QRect(-500+I%2*400,700+I*54,2100,1100));
+        }
+        Paint.setPen(Qt::white);
+        auto Font=main_->font(); Font.setPixelSize(105); Font.setWeight(QFont::DemiBold);
+        Paint.setFont(Font);
+        Paint.drawText(76,190,tr("여름의 끝에서"));
+        Paint.end();
+        QByteArray Bytes;
+        QBuffer Buffer(&Bytes);
+        QVERIFY(Buffer.open(QIODevice::WriteOnly));
+        QVERIFY(Cover.save(&Buffer,"JPEG",90));
+        const auto Hash=QCryptographicHash::hash(Bytes,QCryptographicHash::Sha256);
+        for (int I : View->Selected()) {
+            auto& R=View->Model()->Row(I);
+            R.images_.insert(Hash,Bytes);
+            const auto N=Paths.indexOf(R.path_);
+            QVERIFY(N>=0);
+            const hc::meta::BinaryRef Ref{R.extension_=="m4a" ? "Picture" : "Front Cover","image/jpeg",Bytes.size(),Hash};
+            hc::tag::FieldMap Fields{{"tag.artwork",{{Ref}}},{"tag.album",{{QString(N<8 ? "여름의 끝에서" : "바다의 노래")}}},
+                {"tag.artist",{{QString("하늘색 우체통")}}},{"tag.title",{{Titles[N]}}},{"tag.genre",{{QString("인디")}}},
+                {"tag.rating",{{qint64(4)}}},{"tag.track",{{qint64(N+1)}}},{"tag.trackTotal",{{qint64(10)}}}};
+            QVERIFY(View->Model()->Apply({I},Fields));
+        }
+        QTimer Setup;
+        connect(&Setup,&QTimer::timeout,this,[]{
+            auto* Widget=QApplication::activeModalWidget();
+            if (auto* Box=qobject_cast<QMessageBox*>(Widget)) { qWarning()<<Box->text(); Box->reject(); }
+            else if (auto* D=qobject_cast<QDialog*>(Widget); D && D->objectName()=="tagTransform") D->accept();
+        });
+        Setup.start(80);
+        QVERIFY(View->Save());
+        Setup.stop();
+        QTRY_VERIFY_WITH_TIMEOUT(Ready(),30000);
+        for (int I : View->Selected()) QVERIFY(View->Model()->Row(I).images_.contains(Hash));
+        auto* More=View->findChild<QToolButton*>("tagMore");
+        QVERIFY(More && More->menu());
+        More->menu()->aboutToShow();
+        auto* Group=More->menu()->findChild<QAction*>("tagGroupAlbum");
+        QVERIFY(Group);
+        Group->trigger();
+        QTest::qWait(450);
+        captureTagScreen(main_,"album");
+        Group->trigger();
+        QTest::qWait(120);
+        View->Select(Paths.mid(0,3));
+        QTRY_COMPARE(View->Selected().size(),3);
+        auto* Artist=View->Form()->findChild<QLineEdit*>("tag.artist");
+        QVERIFY(Artist);
+        QTRY_VERIFY_WITH_TIMEOUT(Artist->isEnabled(),20000);
+        Artist->setFocus();
+        Artist->selectAll();
+        QTest::keyClicks(Artist,"Orchid; Lake");
+        const auto ArtistCell=View->Model()->index(View->Selected().first(),int(View->Model()->Keys().indexOf("tag.artist")));
+        QVERIFY(ArtistCell.data(Qt::BackgroundRole).isValid());
+        captureTagScreen(main_,"pending");
+        QVERIFY(View->Dirty());
+        QCOMPARE(View->Model()->Row(View->Selected().first()).Value("tag.artist").size(),2);
+        for (auto Key : {Qt::Key_F5,Qt::Key_F6,Qt::Key_F8}) {
+            QTest::keyClick(Artist,Key);
+            QCOMPARE(Panel->TagEditor(),View);
+            QVERIFY(View->Dirty());
+        }
+        QCOMPARE(View->CaptureState()["kind"].toString(),QString("tag"));
+        QVERIFY(!View->CaptureState()["columns"].toObject().isEmpty());
+        QTimer::singleShot(150,this,[this] {
+            auto* Dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());
+            if (!Dialog) return;
+            captureTagScreen(Dialog,"transform");
+            Dialog->accept();
+        });
+        View->transformRequested(2);
+        for (int I : View->Selected()) QCOMPARE(hc::tag::DisplayValue(View->Model()->Row(I).Value("tag.trackTotal").value(0)),QString("3"));
+        QVERIFY(!View->Form()->findChild<QAbstractButton*>("tagCover")->icon().isNull());
+        if (main_->devicePixelRatioF()==1) QVERIFY(View->findChild<QLineEdit*>("tagFilter")->isVisible());
+        captureTagScreen(main_,"real1");
+        QJsonArray Editions;
+        for (const QString Name : {"여름의 끝에서","Deluxe","초판"}) {
+            QJsonArray Songs;
+            for (int I=0;I<Titles.size();++I) {
+                const bool Missing=I==8 && Name!="Deluxe";
+                Songs.append(QJsonObject{{"title",Missing ? QString("골목의 끝") : Titles[I]},
+                    {"position",I+1},{"length",Missing ? 265000 : (182+7*I+(I==1))*1000}});
+            }
+            Editions.append(QJsonObject{{"id",QString::number(Editions.size()+1)},{"title",Name},{"date","2025-05-10"},{"country","KR"},
+                {"artist-credit",QJsonArray{QJsonObject{{"name","하늘색 우체통"}}}},
+                {"media",QJsonArray{QJsonObject{{"position",1},{"tracks",Songs}}}}});
+        }
+        const auto Releases=QJsonDocument(QJsonObject{{"releases",Editions}}).toJson(QJsonDocument::Compact);
+        const auto Poster=[](QString Title,QColor Color) {
+            QImage Art(320,480,QImage::Format_RGB32);
+            QPainter P(&Art);
+            QLinearGradient G(0,0,0,480);
+            G.setColorAt(0,Color);
+            G.setColorAt(.65,QColor(248,189,138));
+            P.fillRect(Art.rect(),G);
+            P.setPen(Qt::NoPen);
+            P.setBrush(QColor(255,235,184));
+            P.drawEllipse(QPoint(212,223),46,46);
+            P.setBrush(Color.darker(140));
+            P.drawPolygon(QPolygon{{0,260},{92,208},{156,261},{299,243},{320,235},{320,480},{0,480}});
+            P.setPen(Qt::white);
+            P.setFont(fm::style::pixelFont(P.font(),26,QFont::DemiBold));
+            P.drawText(Art.rect().adjusted(12,30,-12,-30),Qt::AlignBottom|Qt::AlignHCenter|Qt::TextWordWrap,Title);
+            P.end();
+            QByteArray Data;
+            QBuffer B(&Data);
+            B.open(QIODevice::WriteOnly);
+            Art.save(&B,"JPEG");
+            return Data;
+        };
+        const auto Film=Poster("THE QUIET HARBOR",QColor(34,72,104));
+        const auto Show=Poster("NORTHERN LIGHTS",QColor(27,99,98));
+        QTcpServer Server;
+        QVERIFY(Server.listen(QHostAddress::LocalHost));
+        connect(&Server,&QTcpServer::newConnection,&Server,[&Server,Bytes,Releases,Film,Show] {
+            auto* S=Server.nextPendingConnection();
+            connect(S,&QIODevice::readyRead,S,[S,Bytes,Releases,Film,Show] {
+                const auto Request=S->property("buffer").toByteArray()+S->readAll();
+                S->setProperty("buffer",Request);
+                if (!Request.contains("\r\n\r\n")) return;
+                QByteArray Data;
+                if (Request.startsWith("GET /t/p/")) Data=Request.contains("north.jpg") ? Show : Film;
+                else if (Request.startsWith("GET /art/")) Data=Bytes;
+                else if (Request.startsWith("GET /3/search") && Request.contains("Northern"))
+                    Data=R"json({"results":[{"id":44,"name":"Northern Lights","media_type":"tv","first_air_date":"2022-01-01","poster_path":"/north.jpg"}]})json";
+                else if (Request.startsWith("GET /3/tv/44/season/1/episode/3"))
+                    Data=R"json({"id":45,"name":"오로라의 밤","air_date":"2022-02-03","episode_number":3,"season_number":1,"runtime":52,"vote_average":8.1,"overview":"긴 겨울밤을 지나는 관측 기지에 낯선 신호가 도착한다.","credits":{"crew":[{"job":"Director","name":"한지석"}],"cast":[{"name":"윤서하"}]},"poster_path":"/north.jpg"})json";
+                else if (Request.startsWith("GET /release/")) Data=R"({"images":[{"front":true,"image":"https://archive.org/art/1"}]})";
+                else if (Request.startsWith("GET /3/search")) Data=R"json({"results":[{"id":880421,"title":"조용한 항구","original_title":"The Quiet Harbor","release_date":"2021-10-01","runtime":118,"vote_average":7.4,"overview":"폐항을 앞둔 바닷가 마을, 마지막 등대지기와 그를 찾아온 기록 사진가가 한 계절을 함께 보내며 마을의 기억을 정리한다.","genres":[{"name":"드라마"}],"production_countries":[{"name":"대한민국"},{"name":"캐나다"}],"credits":{"crew":[{"job":"Director","name":"한지석"}],"cast":[{"name":"윤서하"},{"name":"마틴 레이크"},{"name":"오정민"}]},"imdb_id":"tt1543210","poster_path":"/sample.jpg","backdrop_path":"/back.jpg","release_dates":{"results":[{"iso_3166_1":"KR","release_dates":[{"certification":"15"}]}]}},{"id":2,"title":"The Quiet Harbor","original_title":"The Quiet Harbor","release_date":"1998-01-01","poster_path":"/north.jpg"},{"id":3,"media_type":"tv","name":"고요한 항구","original_name":"Quiet Harbor","first_air_date":"2019-01-01"}]})json";
+                else if (Request.startsWith("GET /3/")) Data=R"json({"id":880421,"title":"조용한 항구","original_title":"The Quiet Harbor","release_date":"2021-10-01","runtime":118,"vote_average":7.4,"overview":"폐항을 앞둔 바닷가 마을, 마지막 등대지기와 그를 찾아온 기록 사진가가 한 계절을 함께 보내며 마을의 기억을 정리한다.","genres":[{"name":"드라마"}],"production_countries":[{"name":"대한민국"},{"name":"캐나다"}],"credits":{"crew":[{"job":"Director","name":"한지석"}],"cast":[{"name":"윤서하"},{"name":"마틴 레이크"},{"name":"오정민"}]},"imdb_id":"tt1543210","poster_path":"/sample.jpg","backdrop_path":"/back.jpg","release_dates":{"results":[{"iso_3166_1":"KR","release_dates":[{"certification":"15"}]}]}})json";
+                else Data=Releases;
+                S->write("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: "+
+                    QByteArray::number(Data.size())+"\r\n\r\n"+Data);
+                S->disconnectFromHost();
+            });
+        });
+        auto* Online=hc::tag::online::LookupClient::Shared(hc::settings::Paths().directory_);
+        Online->Fixture(Server.serverPort(),{hc::tag::online::Service::MusicBrainz,hc::tag::online::Service::CoverArt});
+        View->detailRequested(true);
+        QTRY_VERIFY(Other->TagDetail() && Other->TagDetail()->Source()==View);
+        QVERIFY(View->Detail());
+        View->Select(Paths.mid(4,1));
+        View->Select({Paths[0],Paths[5],Paths[8]});
+        QTRY_COMPARE(View->Selected().size(),3);
+        QTRY_VERIFY(!Other->findChild<QWidget*>("hc.panelDrive")->isVisible());
+        QVERIFY(!Other->findChild<QWidget*>("hc.panelTabs")->isVisible());
+        QVERIFY(!Other->findChild<QWidget*>("hc.panelPath")->isVisible());
+        QTRY_VERIFY(!Other->TagDetail()->findChild<QAbstractButton*>("tagCover")->icon().isNull());
+        QVERIFY(ArtistCell.data(Qt::BackgroundRole).isValid());
+        captureTagScreen(main_,"real2");
+        auto* Tabs=Other->TagDetail()->findChild<fm::ui::SegmentedControl*>("tagDetailTabs");
+        auto* Custom=Other->TagDetail()->findChild<QAbstractButton*>("tagCustom");
+        QVERIFY(Tabs && Custom);
+        View->Select(Paths);
+        QTRY_COMPARE(View->Selected().size(),10);
+        QTRY_VERIFY_WITH_TIMEOUT(Ready(),30000);
+        Tabs->setCurrentIndex(5);
+        auto* Find=Other->TagDetail()->findChild<QAbstractButton*>("tagLookupSearch");
+        auto* Tracks=Other->TagDetail()->findChild<QTableWidget*>("tagTracks");
+        auto* Adopt=Other->TagDetail()->findChild<QAbstractButton*>("tagLookupApply");
+        QVERIFY(Find && Find->isEnabled() && Tracks && Adopt);
+        for (auto* W : QList<QWidget*>{Find,Tracks,Adopt}) {
+            auto* Accessible=QAccessible::queryAccessibleInterface(W);
+            QVERIFY(Accessible && !Accessible->text(QAccessible::Name).isEmpty());
+        }
+        Find->setFocus();
+        QTest::keyClick(Find,Qt::Key_Space);
+        QTRY_VERIFY_WITH_TIMEOUT(Tracks->rowCount()>=3,5000);
+        auto* Albums=Other->TagDetail()->findChild<QTableWidget*>("tagCandidates");
+        QVERIFY(Albums && Albums->rowCount()==3);
+        QTRY_VERIFY_WITH_TIMEOUT([&] { const auto Buttons=Other->TagDetail()->findChildren<QAbstractButton*>(); return std::any_of(Buttons.begin(),Buttons.end(),
+            [](auto* Button){return !Button->property("image").toByteArray().isEmpty();}); }(),6000);
+        QCOMPARE(Tracks->rowCount(),10);
+        QCOMPARE(Tracks->item(8,0)->text(),QString("9"));
+        QCOMPARE(Tracks->item(8,5)->text(),QString("파일 없음"));
+        auto* Unmatched=Other->TagDetail()->findChild<QLabel*>("tagUnmatched");
+        QVERIFY(Unmatched && Unmatched->text().contains("lost_and_found.m4a") && Unmatched->text().contains("Deluxe 판의 9번 후보"));
+        if (!SilentRoot.isEmpty()) {
+            QCOMPARE(Tracks->item(0,4)->text(),QString("3:02"));
+            QCOMPARE(Tracks->item(1,5)->text(),QString("길이 ±1초"));
+        }
+        captureTagScreen(main_,"match");
+        if (main_->devicePixelRatioF()>1) {
+            Tracks->scrollToBottom();
+            auto* Fields=Other->TagDetail()->findChild<QScrollArea*>("tagFieldsScroll");
+            QVERIFY(Fields);
+            Fields->ensureWidgetVisible(Adopt);
+            captureTagScreen(main_,"matchBottom");
+        }
+        {
+            Online->Fixture(Server.serverPort(),{});
+            auto* English=hc::ui::InstallTagTranslation(*qApp,QLocale(QLocale::English));
+            QVERIFY(English);
+            const auto RestoreLanguage=qScopeGuard([English]{delete English;});
+            QMainOpts Translated(main_);
+            Translated.show();
+            QTest::qWait(100);
+            Translated.ShowTagServices();
+            QTest::qWait(100);
+            captureTagScreen(&Translated,"english");
+            Translated.reject();
+        }
+        auto Preview=std::make_shared<bool>(false);
+        QTimer::singleShot(120,this,[Preview] {
+            auto* D=qobject_cast<QDialog*>(QApplication::activeModalWidget());
+            if (!D || D->objectName()!="tagLookupPreview") return;
+            *Preview=true;
+            D->accept();
+        });
+        Adopt->click();
+        QVERIFY(*Preview && View->Dirty());
+        Online->Fixture(Server.serverPort(),{});
+        Tabs->setCurrentIndex(0);
+        View->Select(Paths.mid(0,1));
+        QTRY_COMPARE(View->Selected().size(),1);
+        QTimer::singleShot(100,this,[this] {
+            auto* D=qobject_cast<QDialog*>(QApplication::activeModalWidget());
+            if (!D || D->objectName()!="tagRawEdit") return;
+            D->findChild<QLineEdit*>("tagRawName")->setText("MOOD");
+            D->findChild<QLineEdit*>("tagRawValue")->setText("Calm");
+            captureTagScreen(D,"rawEdit");
+            D->accept();
+        });
+        Custom->click();
+        Tabs->setCurrentIndex(2);
+        auto* Raw=Other->TagDetail()->findChild<QTableWidget*>("tagRaw");
+        QVERIFY(Raw);
+        QTRY_VERIFY(!Raw->findItems("vorbis.MOOD",Qt::MatchExactly).isEmpty());
+        captureTagScreen(main_,"raw");
+        // 열린 태그 목록과 원본 키 표에 직접 지정한 영역별 글꼴을 동시에 적용한다.
+        {
+            auto* Colors=TyStColorSchemeMgr::GetInstance();
+            const auto Original=Colors->Current();
+            const auto RestoreFonts=qScopeGuard([&]{ emit Colors->sigColorSchemeChanged(Original); });
+            auto Custom=Original;
+            Custom.headerFont_=QFont("Segoe UI");
+            Custom.headerFont_.setPointSizeF(22*0.75);
+            Custom.otherColumnFamily_="Consolas";
+            Custom.otherColumnPx_=17;
+            Custom.codeFont_=QFont("Courier New");
+            Custom.codeFont_->setPointSizeF(18*0.75);
+            emit Colors->sigColorSchemeChanged(Custom);
+            auto* Grid=View->findChild<Qtitan::Grid*>("tagGrid");
+            QVERIFY(Grid);
+            const auto Header=Grid->view<Qtitan::GridTableView>()->options().columnFont();
+            QCOMPARE(Header.family(),Custom.headerFont_.family());
+            QCOMPARE(Header.pointSizeF(),22*0.75);
+            const auto CellFont=[&](int Column){ return View->Model()->index(0,Column).data(Qt::FontRole).value<QFont>(); };
+            QCOMPARE(CellFont(0),Original.FileList_Font);
+            QCOMPARE(CellFont(1).family(),Custom.otherColumnFamily_);
+            QCOMPARE(CellFont(1).pointSizeF(),17*0.75);
+            QCOMPARE(Raw->font().family(),Custom.codeFont_->family());
+            QCOMPARE(Raw->font().pointSizeF(),18*0.75);
+            QVERIFY(Raw->verticalHeader()->defaultSectionSize()>=Raw->fontMetrics().height()+10);
+        }
+        // The chosen release can restore the original artist. Stage a fresh common-field
+        // edit so this conflict check does not depend on the preceding match.
+        const auto FirstFile=QFileInfo(Paths.at(0)).fileName();
+        const auto SecondFile=QFileInfo(Paths.at(1)).fileName();
+        View->Select(Paths.mid(0,2));
+        QTRY_COMPARE(View->Selected().size(),2);
+        QVERIFY(View->Model()->Apply(View->Selected(),{{"tag.artist",{{QString("Orchid")},{QString("Lake")}}}}));
+        QVERIFY(View->Model()->Apply(View->Selected(),{{"tag.raw.vorbis.ARTIST",{{QString("Alternate")}}}}));
+        bool Blocked=false,Allowed=false;
+        QTimer::singleShot(100,this,[this,&Blocked,&Allowed,FirstFile,SecondFile] {
+            auto* D=qobject_cast<QDialog*>(QApplication::activeModalWidget());
+            if (!D) return;
+            auto* Table=D->findChild<QTableWidget*>();
+            auto* Apply=D->findChild<QAbstractButton*>("tagAccept");
+            if (Table && Apply) {
+                Blocked=!Apply->isEnabled();
+                captureTagScreen(D,"conflict");
+                const auto Choices=Table->findChildren<QRadioButton*>();
+                const auto HasHeader=[Table](const QString& Name) {
+                    const auto Items=Table->findItems(Name,Qt::MatchExactly);
+                    if (Items.size()!=1 || Table->columnSpan(Items.first()->row(),0)!=3) return false;
+                    for (int I=Items.first()->row()+1;I<Table->rowCount() && Table->columnSpan(I,0)==1;++I) {
+                        if (Table->item(I,0)->text().contains(Name)) return false;
+                        if (auto* Choice=qobject_cast<QRadioButton*>(Table->cellWidget(I,0)))
+                            if (Choice->text().contains(Name)) return false;
+                    }
+                    return true;
+                };
+                if (Choices.size()==4 && HasHeader(FirstFile) && HasHeader(SecondFile)) {
+                    Choices.first()->click();
+                    Blocked=Blocked && !Apply->isEnabled();
+                    Choices.last()->click();
+                    Allowed=Apply->isEnabled() && Choices.first()->isChecked() && Choices.last()->isChecked();
+                }
+            }
+            D->reject();
+        });
+        QVERIFY(!View->Save());
+        QVERIFY(Blocked && Allowed && View->Dirty());
+        View->Select(Paths.mid(0,1));
+        QTRY_COMPARE(View->Selected().size(),1);
+        // One physical date key conflicts with both year and date. It must appear once.
+        QVERIFY(View->Model()->Apply(View->Selected(),{{"tag.year",{{qint64(2022)}}},
+            {"tag.date",{{QString("2022-10-01")}}},{"tag.raw.vorbis.DATE",{{QString("2019")}}}}));
+        bool Grouped=false;
+        QTimer::singleShot(100,this,[&Grouped] {
+            auto* D=qobject_cast<QDialog*>(QApplication::activeModalWidget());
+            if (!D) return;
+            auto* Accept=D->findChild<QAbstractButton*>("tagAccept");
+            const auto Radios=D->findChildren<QRadioButton*>();
+            if (Accept && !Accept->isEnabled() && Radios.size()==6) {
+                int Chosen=0;
+                for (auto* Radio : Radios) if (Radio->text().startsWith("vorbis.")) {
+                    Radio->click();
+                    ++Chosen;
+                }
+                Grouped=Chosen==3 && Accept->isEnabled();
+            }
+            D->reject();
+        });
+        QVERIFY(!View->Save());
+        QVERIFY(Grouped);
+        Tabs->setCurrentIndex(0);
+        View->Select(Paths.mid(0,3));
+        View->detailRequested(false);
+        QTRY_VERIFY(!Other->TagDetail() && !View->Detail());
+        QVERIFY(View->Dirty());
+        const auto Cancel=[] {
+            QTimer::singleShot(80,[] {
+                if (auto* Box=qobject_cast<QMessageBox*>(QApplication::activeModalWidget())) Box->done(QMessageBox::Cancel);
+            });
+        };
+        Cancel();
+        QVERIFY(!Panel->HideSystemView());
+        QCOMPARE(Panel->TagEditor(),View);
+        Cancel();
+        Panel->ChangeCurrentPath(QDir(Dir.path()).absoluteFilePath(".."),{});
+        QCOMPARE(Panel->TagEditor(),View);
+        Cancel();
+        QVERIFY(!Panel->RequestCloseTags());
+        QVERIFY(View->Dirty());
+        Cancel();
+        Panel->CloseTab();
+        QCOMPARE(Panel->TagEditor(),View);
+        QVERIFY(View->Dirty());
+        View->Revert();
+        QVERIFY(!View->Dirty());
+        QVERIFY(!ArtistCell.data(Qt::BackgroundRole).isValid());
+        View->Select(Paths.mid(0,1));
+        QTRY_COMPARE(View->Selected().size(),1);
+        QVERIFY(View->Model()->Apply(View->Selected(),{{"tag.title",{{QString("Saved title")}}}}));
+        QTimer Guard;
+        connect(&Guard,&QTimer::timeout,this,[]{
+            if (auto* Box=qobject_cast<QMessageBox*>(QApplication::activeModalWidget())) {
+                qWarning()<<Box->text();
+                Box->reject();
+            }
+        });
+        Guard.start(250);
+        QTimer::singleShot(100,[]{
+            if (auto* Dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());Dialog && Dialog->objectName()=="tagTransform") Dialog->accept();
+        });
+        auto* Input=View->Form()->findChild<QLineEdit*>("tag.title");
+        Input->setFocus();
+        QTest::keyClick(Input,Qt::Key_S,Qt::ControlModifier);
+        QTRY_VERIFY_WITH_TIMEOUT(View->Form()->findChild<QLineEdit*>("tag.title")->text()=="Saved title",20000);
+        QVERIFY(!View->Dirty());
+        QVERIFY(!View->Model()->index(0,int(View->Model()->Keys().indexOf("tag.title"))).data(Qt::BackgroundRole).isValid());
+        QVERIFY(Panel->HideSystemView());
+        QVERIFY(!Panel->TagEditor());
+        Guard.stop();
+        auto* Files=qobject_cast<CGridView*>(Panel->GetFocusView(Panel->CurrentTabIndex()));
+        QVERIFY(Files);
+        Panel->sig_NotifyPanelActivated();
+        TyStCommandMgr::GetInstance()->Refresh();
+        auto* Native=model(Panel);
+        QModelIndex Cursor;
+        for (int I=0;I<Native->rowCount();++I) {
+            const auto At=Native->index(I,0);
+            if (Native->GetName(At)==QFileInfo(Paths[0]).fileName()) Cursor=At;
+        }
+        QVERIFY(Cursor.isValid());
+        const auto Entry=Native->GetFileInfo(Cursor);
+        QVERIFY(Entry && Entry->storageEntry_);
+        Files->RestoreSelection({},hc::workspace::SelectionKey(*Entry->storageEntry_));
+        Files->EnsureKeyboardFocusOnView();
+        QTest::qWait(300);
+        captureTagScreen(main_,"panel");
+        QVERIFY(ActivateTestWindow(reinterpret_cast<HWND>(main_->winId())));
+        QTRY_VERIFY(QApplication::focusWidget() && NativeFocusReaches(QApplication::focusWidget()));
+        INPUT Keys[6]{};
+        const WORD Codes[]{VK_CONTROL,VK_MENU,'T','T',VK_MENU,VK_CONTROL};
+        for (int I=0;I<6;++I) {
+            Keys[I].type=INPUT_KEYBOARD;
+            Keys[I].ki.wVk=Codes[I];
+            if (I>=3) Keys[I].ki.dwFlags=KEYEVENTF_KEYUP;
+        }
+        QCOMPARE(SendInput(6,Keys,sizeof(INPUT)),UINT(6));
+        QTRY_VERIFY(QApplication::activePopupWidget());
+        QPointer<hc::tag::QuickTagPopup> Popup=qobject_cast<hc::tag::QuickTagPopup*>(QApplication::activePopupWidget());
+        QVERIFY(Popup);
+        auto* Field=Popup->findChild<QLineEdit*>("tag.title");
+        QVERIFY(Field);
+        QTRY_VERIFY_WITH_TIMEOUT(Field->isEnabled(),20000);
+        QTRY_VERIFY_WITH_TIMEOUT(!Popup->findChild<QAbstractButton*>("tagCover")->icon().isNull(),10000);
+        QVERIFY(Popup->findChild<QComboBox*>("tagQuickGenres"));
+        QVERIFY(Popup->findChild<QLineEdit*>("tag.trackTotal"));
+        auto* Rating=Popup->findChild<fm::ui::StarRating*>("tag.rating");
+        QVERIFY(Rating);
+        QCOMPARE(Rating->value(),4);
+        captureTagScreen(Popup,"mQuick");
+        for (int Step : {1,-1}) {
+            QTest::keyClick(Field,Qt::Key_Return,Step>0 ? Qt::KeyboardModifiers(Qt::ControlModifier) : Qt::ControlModifier|Qt::ShiftModifier);
+            QTRY_VERIFY_WITH_TIMEOUT(!Popup,20000);
+            QTRY_VERIFY(QApplication::activePopupWidget());
+            Popup=qobject_cast<hc::tag::QuickTagPopup*>(QApplication::activePopupWidget());
+            QVERIFY(Popup);
+            auto* Title=Popup->findChild<QLabel*>("tagQuickTitle");
+            QVERIFY(Title);
+            if (Step>0) QVERIFY(Title->text()!=QFileInfo(Paths[0]).fileName());
+            else QCOMPARE(Title->text(),QFileInfo(Paths[0]).fileName());
+            Field=Popup->findChild<QLineEdit*>("tag.title");
+            QVERIFY(Field);
+            QTRY_VERIFY_WITH_TIMEOUT(Field->isEnabled(),20000);
+        }
+        Field->selectAll();
+        QTest::keyClicks(Field,"Quick save");
+        Cancel();
+        QVERIFY(!Popup->close());
+        QTRY_VERIFY(Popup && Popup->isVisible());
+        Guard.start();
+        QTest::keyClick(Field,Qt::Key_Return);
+        QTRY_VERIFY_WITH_TIMEOUT(!Popup,20000);
+        QTRY_VERIFY(Files->isAncestorOf(QApplication::focusWidget()) || Files==QApplication::focusWidget());
+        const auto Video=Dir.filePath("출력/The.Quiet.Harbor.2021.1080p.WEB-DL.mkv");
+        const auto Episode=Dir.filePath("출력/Northern.Lights.S01E03.1080p.mkv");
+        const auto Personal=Dir.filePath("출력/가족여행_2023-07.mp4");
+        int Sample=0;
+        const auto VideoRoot=qEnvironmentVariable("HC_TAG_VIDEO_ROOT");
+        for (const auto& Media : {Video,Episode,Dir.filePath("출력/Northern.Lights.S01E04.1080p.mkv"),Personal,Dir.filePath("출력/1080p.mp4")}) {
+            const auto InputPath=VideoRoot.isEmpty() ? QCoreApplication::applicationDirPath()+"/tag-data/core/sample" :
+                VideoRoot+"/video"+QString::number(Sample++);
+            QVERIFY(QFile::copy(InputPath+"."+QFileInfo(Media).suffix(),Media));
+        }
+        Panel->ChangeCurrentPath(QFileInfo(Video).absolutePath(),{});
+        Panel->sig_NotifyPanelActivated();
+        QTRY_VERIFY_WITH_TIMEOUT(!model(Panel)->IsLoading() && model(Panel)->rowCount()>=5,10000);
+        auto* VideoView=Panel->ShowTagView();
+        QVERIFY(VideoView);
+        VideoView->Select({Video});
+        QTRY_VERIFY_WITH_TIMEOUT(VideoView->Selected().size()==1 && VideoView->Model()->Row(VideoView->Selected().first()).detailed_,20000);
+        Online->Fixture(Server.serverPort(),{hc::tag::online::Service::TMDB});
+        QVERIFY(Online->SetKey(hc::tag::online::Service::TMDB,"fake-video"));
+        const auto Disconnect=qScopeGuard([&]{ Online->Disconnect(hc::tag::online::Service::TMDB); Online->Fixture(Server.serverPort(),{}); });
+        auto* OpenWork=VideoView->findChild<QAbstractButton*>("tagLookupAction");
+        QVERIFY(OpenWork && OpenWork->text()=="작품 정보");
+        OpenWork->click();
+        QTRY_VERIFY(Other->TagDetail());
+        auto* Search=Other->TagDetail()->findChild<QAbstractButton*>("tagWorkSearch");
+        auto* Info=Other->TagDetail()->findChild<QLabel*>("tagWorkTitle");
+        QTRY_VERIFY(Search && Search->isVisible() && Info);
+        auto* Results=Other->TagDetail()->findChild<QListWidget*>("tagWorkResults");
+        QVERIFY(Results);
+        auto* Accessible=QAccessible::queryAccessibleInterface(Results);
+        QVERIFY(Accessible && !Accessible->text(QAccessible::Name).isEmpty());
+        Search->setFocus();
+        QTest::keyClick(Search,Qt::Key_Space);
+        QTRY_VERIFY_WITH_TIMEOUT(Info->text().contains("조용한 항구"),6000);
+        QCOMPARE(Results->count(),3);
+        auto* Art=Other->TagDetail()->findChild<QLabel*>("tagWorkPoster");
+        QTRY_VERIFY_WITH_TIMEOUT(Art && !Art->pixmap().isNull(),6000);
+        QTRY_VERIFY(Results->item(0)->data(Qt::DecorationRole).isValid());
+        auto* Scroll=Other->TagDetail()->findChild<QScrollArea*>("tagWorkScroll");
+        QVERIFY(Scroll);
+        auto CaptureWork=[&](const QString& Id) {
+            Scroll->verticalScrollBar()->setValue(0);
+            captureTagScreen(main_,Id);
+            if (main_->devicePixelRatioF()>1) {
+                Scroll->verticalScrollBar()->setValue(Scroll->verticalScrollBar()->maximum());
+                captureTagScreen(main_,Id+"Bottom");
+            }
+        };
+        QVERIFY(Other->TagDetail()->StatusHint().contains("TMDB"));
+        CaptureWork("video");
+        QVERIFY(!VideoView->Dirty());
+        QTimer::singleShot(100,this,[] {
+            if (auto* D=qobject_cast<QDialog*>(QApplication::activeModalWidget()); D && D->objectName()=="tagLookupPreview") D->accept();
+        });
+        Other->TagDetail()->findChild<QAbstractButton*>("tagWorkApply")->click();
+        QVERIFY(VideoView->Dirty());
+        VideoView->Revert();
+        VideoView->Select({Personal});
+        QTRY_VERIFY(!Search->isEnabled() && Results->count()==0);
+        VideoView->Select({Episode});
+        QTRY_VERIFY(Search->isEnabled());
+        Search->setFocus();
+        QTest::keyClick(Search,Qt::Key_Return);
+        QTRY_VERIFY_WITH_TIMEOUT(Info->text()=="오로라의 밤" && !Art->pixmap().isNull(),6000);
+        auto* ExportName=Other->TagDetail()->findChild<QCheckBox*>("tagWorkNfo");
+        QVERIFY(ExportName && ExportName->text().contains("Northern.Lights.S01E03.1080p.nfo"));
+        CaptureWork("episode");
+        VideoView->detailRequested(false);
+        QVERIFY(Panel->HideSystemView());
+    }
+
+    void tagPanelPerfUi()
+    {
+        const auto InitialOpens = hc::meta::StoreThreadCounts();
+        using namespace hc::columns;
+        QTemporaryDir Root;
+        QVERIFY(Root.isValid());
+        auto& Settings = hc::settings::AppSettings();
+        const auto Before = Settings.Object();
+        const auto Workspace = main_->CaptureWorkspace();
+        auto& Catalog = PluginFields::Instance();
+        const auto Restore = qScopeGuard([&] {
+            main_->RestoreWorkspace(Workspace);
+            ValueCache::Shared().Clear();
+            Settings.Replace(Before);
+            Settings.Commit();
+            Catalog.Refresh();
+        });
+        auto General = Settings.Read(hc::settings::Section::General).toObject();
+        General["tags"] = QJsonObject{{"version",1},{"enabled",true}};
+        QVERIFY(Settings.Put(hc::settings::Section::General,General));
+        Catalog.Refresh();
+        QTRY_VERIFY_WITH_TIMEOUT(Catalog.SnapshotSource(),15000);
+        const auto Config = hc::settings::Paths().directory_;
+        const auto Reader = hc::meta::Service::Shared(Config);
+        QVERIFY(Reader);
+        auto* Panel = main_->findChild<CmpPanel*>("cmpLeftPanel");
+        QVERIFY(Panel);
+        QFile Sample(QCoreApplication::applicationDirPath()+"/tag-data/core/sample.mp3");
+        QVERIFY(Sample.open(QIODevice::ReadOnly));
+        const auto Song = Sample.readAll();
+        QVERIFY(!Song.isEmpty());
+        // Use a new directory for each cold pass. All three views of a pass open
+        // the same files. Clear only the in-memory cells before the warm pass.
+        for (int Pass=0; Pass<5; ++Pass) {
+            const auto Folder = Root.filePath(QString::number(Pass));
+            QVERIFY(QDir().mkpath(Folder));
+            for (int I=0; I<10000; ++I) {
+                QFile Out(Folder+"/"+QString::number(I)+".mp3");
+                QVERIFY(Out.open(QIODevice::WriteOnly|QIODevice::NewOnly));
+                QCOMPARE(Out.write(Song),Song.size());
+                if (I%256==0) QCoreApplication::processEvents();
+            }
+            for (const QString Mode : {"plain","cold","warm"}) {
+                const bool Tag = Mode!="plain";
+                auto Profile = DefaultProfile();
+                Profile.sorts_ = {{Profile.primaryNameId_,Qt::AscendingOrder}};
+                if (Tag) {
+                    Profile.id_ = QUuid::createUuid();
+                    auto& Title = Profile.columns_[1];
+                    Title.fieldId_ = "tag.title";
+                    Title.title_ = "Title";
+                    Title.format_ = {};
+                    Profile.sorts_.prepend({Title.id_,Qt::DescendingOrder});
+                }
+                hc::workspace::TabState Tab;
+                Tab.id_ = "tag-perf-"+Mode;
+                Tab.location_ = {hc::storage::LocatorKind::Local,Folder.toStdString()};
+                Tab.view_[WorkspaceKey] = QJsonObject{{"manualSelection",true},{"definition",EncodeProfile(Profile)}};
+                hc::workspace::PaneState Pane;
+                Pane.tabs_ = {Tab};
+                ValueCache::Shared().Clear();
+                const auto Calls = Reader->Stats().ipc_;
+                QElapsedTimer Clock,Beat,Apply;
+                qint64 MaxApply = 0, Gap = 0, First = -1;
+                QTimer Heartbeat;
+                Heartbeat.setTimerType(Qt::PreciseTimer);
+                connect(&Heartbeat,&QTimer::timeout,&Heartbeat,[&] { Gap=qMax(Gap,Beat.restart()); });
+                Heartbeat.start(5);
+                Beat.start();
+                Clock.start();
+                Panel->RestoreWorkspace(Pane);
+                auto* Model = static_cast<CFSModel*>(model(Panel));
+                auto* View = static_cast<CGridView*>(Panel->GetFocusView(Panel->CurrentTabIndex()));
+                QVERIFY(Model && View);
+                QCOMPARE(View->ColumnProfile().columns_[1].fieldId_,Profile.columns_[1].fieldId_);
+                connect(Model,&CFSModel::ColumnValuesChanging,&Heartbeat,[&] { Apply.start(); });
+                connect(Model,&CFSModel::ColumnValuesChanged,&Heartbeat,[&] {
+                    if (Apply.isValid()) MaxApply=qMax(MaxApply,Apply.nsecsElapsed()/1000);
+                    Apply.invalidate();
+                });
+                const auto Complete = [&] {
+                    return !Model->IsLoading() && Model->rowCount()==10001 && !Model->SortRanksPending()
+                        && !Model->PendingColumnQueries() && (!Tag || Model->HasQuerySort());
+                };
+                do {
+                    QTest::qWait(2);
+                    if (First<0 && Model->rowCount()>1 && View->isVisible()) {
+                        View->repaint();
+                        First = Clock.elapsed();
+                    }
+                } while (!Complete() && Clock.elapsed()<180000);
+                View->repaint();
+                const auto End = Clock.elapsed();
+                Gap = qMax(Gap,Beat.elapsed());
+                Heartbeat.stop();
+                PROCESS_MEMORY_COUNTERS Memory{};
+                QVERIFY(GetProcessMemoryInfo(GetCurrentProcess(),&Memory,sizeof Memory));
+                qint64 Size = 0;
+                for (const auto& Info : QDir(Config+"/meta").entryInfoList({"meta.db","meta.db-wal","meta.db-wal2"},QDir::Files))
+                    Size += Info.size();
+                const auto Ipc = Reader->Stats().ipc_-Calls;
+                qInfo() << "tag-panel pass/mode/firstMs/totalMs/maxGapMs/applyUs/peakBytes/dbWalBytes/ipc/jobs"
+                    << Pass << Mode << First << End << Gap << MaxApply << Memory.PeakWorkingSetSize << Size
+                    << Ipc << Model->ColumnQueryJobs();
+                QVERIFY(Complete());
+                QVERIFY(First>=0);
+                const auto Opens = hc::meta::StoreThreadCounts();
+                qInfo() << "tag-store main/worker" << Opens.first-InitialOpens.first << Opens.second-InitialOpens.second;
+                QCOMPARE(Opens.first,InitialOpens.first);
+                if (Tag) QVERIFY(Opens.second>InitialOpens.second);
+                QCOMPARE(Ipc>0,Mode=="cold");
+                if (Tag) QVERIFY(Size>0);
+            }
+        }
+    }
+
+    void tagRenameUi()
+    {
+        using namespace hc::ui;
+        using Model = fm::ui::RenamePlanModel;
+        auto& Settings = hc::settings::AppSettings();
+        const auto Before = Settings.Object();
+        const auto Restore = qScopeGuard([&] { Settings.Replace(Before); Settings.Commit(); hc::columns::PluginFields::Instance().Refresh(); });
+        auto General = Settings.Read(hc::settings::Section::General).toObject();
+        General["tags"] = QJsonObject{{"version",1},{"enabled",true}};
+        QVERIFY(Settings.Put(hc::settings::Section::General,General));
+        QTemporaryDir Dir;
+        QStringList Paths;
+        for (const QString Name : {"a.mp3","b.mp3"}) {
+            Paths.append(Dir.filePath(Name));
+            QVERIFY(QFile::copy(QCoreApplication::applicationDirPath()+"/tag-data/core/sample.mp3",Paths.last()));
+        }
+        BatchRenameDialog Dialog(Paths,true,main_);
+        Dialog.show();
+        QVERIFY(ActivateTestWindow(reinterpret_cast<HWND>(Dialog.winId())));
+        auto* Mask = Dialog.findChild<fm::ui::MaskEdit*>("hc.rename.mask");
+        auto* Preview = Dialog.findChild<fm::ui::RenamePlanView*>("hc.rename.preview");
+        QVERIFY(Mask && Preview);
+        QTRY_VERIFY(Mask->isEnabled());
+        QTRY_COMPARE(Preview->model()->rowCount(),2);
+        Mask->setText("old-[=tag.title]");
+        QVERIFY(!Dialog.AcceptButton()->isEnabled());
+        QTest::qWait(90);
+        Dialog.SetSelectionOrder({Paths.last(),Paths.first()});
+        Mask->setText("[C:1]-[=tag.title]");
+        QVERIFY(!Dialog.AcceptButton()->isEnabled());
+        QTRY_VERIFY_WITH_TIMEOUT(Dialog.AcceptButton()->isEnabled(),15000);
+        QCOMPARE(Preview->model()->index(0,Model::Original).data().toString(),"b.mp3");
+        QCOMPARE(Preview->model()->index(0,Model::Proposed).data().toString(),"1-HC synthetic.mp3");
+        QTest::qWait(300);
+        QCOMPARE(Preview->model()->index(1,Model::Proposed).data().toString(),"2-HC synthetic.mp3");
+        Mask->setText("[=tag.title]");
+        QTRY_COMPARE_WITH_TIMEOUT(Preview->model()->index(0,Model::Proposed).data().toString(),"HC synthetic.mp3",5000);
+        QVERIFY(!Dialog.AcceptButton()->isEnabled());
+        QVERIFY(Dialog.close());
+        for (const auto& Path : Paths) QVERIFY(QFileInfo::exists(Path));
+    }
+
     void batchRenameMaskUi()
     {
         using namespace hc::ui; using PreviewModel = fm::ui::RenamePlanModel;
@@ -20371,7 +22535,8 @@ private slots:
         { QMainOpts Dialog(main_); Dialog.show(); Dialog.LoadSettings(); auto* Category = Dialog.findChild<QListWidget*>("lstOptCate"); QVERIFY(Category);
           QVERIFY(selectSettingsPage(Dialog, "파일 작업"));
           auto* Tabs = Dialog.findChild<QTabWidget*>("hc.settings.fileOperationsTabs"); QVERIFY(Tabs);
-          QCOMPARE(Tabs->count(), 4); QCOMPARE(Tabs->currentIndex(), 0);
+          QCOMPARE(Tabs->count(), 5); QCOMPARE(Tabs->currentIndex(), 0);
+          QCOMPARE(Tabs->tabText(4), QString("딸린 파일"));
           QCOMPARE(Tabs->tabText(0), QString("공통")); QCOMPARE(Tabs->tabText(1), QString("복사·이동")); QCOMPARE(Tabs->tabText(2), QString("이름 변경")); QCOMPARE(Tabs->tabText(3), QString("삭제"));
           QVERIFY(Dialog.findChild<QComboBox*>("hc.settings.jobNotification")->isVisible());
           QVERIFY(!Dialog.findChild<QLineEdit*>("hc.settings.copyPattern")->isVisible());

@@ -1,4 +1,5 @@
 ﻿#pragma once
+#include "commonLibs/meta/metaTypes.hpp"
 #include <QHash>
 #include <QSet>
 #include <QString>
@@ -13,6 +14,8 @@ namespace hc::index::service
     public:
         static std::shared_ptr<QueryAccess> Capture(HANDLE Pipe);
         bool Allows(const SearchRow& Row);
+        std::optional<meta::FileKey> ReadableFile(const QString& Path) const;
+        bool Allows(const meta::FileKey& File) const;
         bool Administrator() const;
         QByteArray ContextId() const;
         bool CanList(const QString& Path) { return bool(directory(Path)); }

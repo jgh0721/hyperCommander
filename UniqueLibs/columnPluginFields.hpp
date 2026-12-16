@@ -1,6 +1,7 @@
 ﻿#pragma once
 #include "commonLibs/columns/columnQueryEngine.hpp"
 #include "commonLibs/columns/builtInColumns.hpp"
+namespace hc::columns { class ISortSnapshotSource; }
 namespace hc::columns {
     // GUI facade publishes immutable catalog snapshots. All host calls run on workers.
     class PluginFields final : public QObject {
@@ -10,7 +11,9 @@ namespace hc::columns {
         void Refresh();
         void RefreshIfChanged();
         QVector<FieldDefinition> Fields() const;
+        std::shared_ptr<ISortSnapshotSource> SnapshotSource() const;
         bool Descending(const QString& Field) const;
+        QueryEngine::TagLoader TagLoader() const;
         QueryEngine::Loader Loader(bool Explicit = false) const;
         QString Status() const { return status_; }
     signals:

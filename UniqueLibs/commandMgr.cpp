@@ -1,6 +1,7 @@
 ﻿#include "stdafx.h"
 #include "commandMgr.hpp"
 #include "commandUiConfig.hpp"
+#include "UniqueLibs/meta/tagSettings.hpp"
 
 /// UIs
 #include "UIs/dlgMain.hpp"
@@ -32,9 +33,15 @@ CCommandMgr::CCommandMgr( QObject* parent )
 
 void CCommandMgr::Refresh()
 {
-    SpMapKeyToCMDText_ = std::make_shared<TyMapShortcutToCMDStr>(hc::ui::EffectiveShortcuts(
-        hc::settings::AppSettings().Read(hc::settings::Section::General).toObject(),
+    const auto General=hc::settings::AppSettings().Read(hc::settings::Section::General).toObject();
+    SpMapKeyToCMDText_ = std::make_shared<TyMapShortcutToCMDStr>(hc::ui::EffectiveShortcuts(General,
         hc::settings::AppSettings().Read(hc::settings::Section::Shortcuts).toObject()));
+    if (!hc::meta::TagsEnabled(General["tags"].toObject())) {
+        for (auto It=SpMapKeyToCMDText_->begin();It!=SpMapKeyToCMDText_->end();) {
+            if (It.value().startsWith(QLatin1StringView("hc.tag."))) It=SpMapKeyToCMDText_->erase(It);
+            else ++It;
+        }
+    }
     emit ShortcutsChanged();
 }
 
@@ -161,6 +168,13 @@ bool CCommandMgr::ProcessKeyPressEvent( QKeyEvent* KeyEvent, const QModelIndex& 
         KeyEvent->accept(); return true;
     }
     const bool Executed = hc::ui::InvokeShortcut(*KeyEvent, *retrieve(), [this, &CursorIndex](const QString& Id) {
+        if (Id.startsWith("hc.tag.")) {
+            // Keep EPUB, document and command line shortcuts in their own windows.
+            auto* Focus=QApplication::focusWidget();
+            if (!Focus || Focus->window()!=GetMainUIPtr()) return false;
+            while (Focus && !qobject_cast<CGridView*>(Focus)) Focus=Focus->parentWidget();
+            if (!Focus) return false;
+        }
         if (bridge_ && bridge_->ExecuteCommand(Id, CursorIndex)) return true;
         return InvokeCommand( Id, CursorIndex );
     });

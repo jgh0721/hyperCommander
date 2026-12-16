@@ -1,5 +1,8 @@
 ﻿#include "stdafx.h"
 #include "fileContextMenu.hpp"
+#include "UniqueLibs/tag/tagCommands.hpp"
+#include "UniqueLibs/meta/tagSettings.hpp"
+#include "UniqueLibs/settings/appSettings.hpp"
 #include "media/mediaConversion.hpp"
 
 /// 모듈
@@ -182,6 +185,14 @@ namespace hc::ui
 
         addCommand(this, "hc.viewer.open", QObject::tr("보기"), 'V', {});
         addCommand(this, "hc.file.edit", QObject::tr("편집"), 'E', {});
+        const auto TagSettings=settings::AppSettings().Read(settings::Section::General).toObject()["tags"].toObject();
+        if (meta::TagsEnabled(TagSettings) && TagSettings["quick"].toObject()["menu"].toBool(true)
+            && !target_.items_.empty() && !target_.items_.front().directory_) {
+            auto* Tags=addMenu(Plain(Glyph::Tag),QObject::tr("태그(&G)"));
+            Tags->setObjectName("hc.fileContext.tags");
+            for (const auto& C : tag::Commands) if (C.fileMenu_)
+                addCommand(Tags,QString::fromLatin1(C.id_),QCoreApplication::translate("TagCommands",C.label_),{},Plain(Glyph::Tag));
+        }
         addSeparator();
         addCommand(this, "hc.clipboard.cut", QObject::tr("잘라내기"), 'T', {});
         addCommand(this, "hc.clipboard.copy", QObject::tr("복사"), 'C', Plain(Glyph::Copy));

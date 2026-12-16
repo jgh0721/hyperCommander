@@ -8,6 +8,7 @@
 #include <fmwidgets/Card.h>
 #include <fmstyle/StylePaint.h>
 #include <fmstyle/StyleProps.h>
+#include <fmstyle/StylePaint.h>
 #include "qtColumnProfileEditor.hpp"
 #include "qtitanGrouping.hpp"
 #include "cmnHCUtils.hpp"
@@ -281,12 +282,27 @@ QtColumnProfileEditor::QtColumnProfileEditor(QWidget* Parent) : QWidget(Parent)
     auto* Advanced = new QWidget(Inspector); auto* AdvancedForm = new QFormLayout(Advanced); AdvancedForm->setContentsMargins(0, 0, 0, 0);
     fieldSearch_ = new QLineEdit(Advanced); fieldSearch_->setObjectName("hc.columns.search"); fieldSearch_->setPlaceholderText(tr("필드 이름 또는 식별자 검색"));
     fieldCategory_ = Choice(Advanced, "hc.columns.category", {tr("전체"), tr("내장"), "WDX", "DOpus", "Lua"});
+    if (PluginFields::Instance().SnapshotSource()) fieldCategory_->addItem(tr("태그"));
     sortField_ = Choice<FieldPicker>(Advanced, "hc.columns.sortField", {tr("원래 값 / 템플릿 문자열")});
     refreshFields();
     plusSign_ = new QCheckBox(tr("양수에 + 표시"), Advanced); plusSign_->setObjectName("hc.columns.plusSign");
     providerDisplay_ = new QCheckBox(tr("플러그인 표시 문자열 사용"), Advanced); providerDisplay_->setObjectName("hc.columns.providerDisplay");
     fieldInfo_ = new QLabel(Advanced); fieldInfo_->setObjectName("hc.columns.fieldInfo"); fieldInfo_->setWordWrap(true);
     AdvancedForm->addRow(tr("필드 검색"), fieldSearch_); AdvancedForm->addRow(tr("공급자"), fieldCategory_); AdvancedForm->addRow(tr("정렬에 쓸 값"), sortField_);
+    firstOrder_ = Choice(Advanced, "hc.columns.firstOrder", {tr("필드 따름"), tr("오름차순"), tr("내림차순")});
+    pendingMode_ = Choice(Advanced, "hc.columns.pendingMode", {tr("형식 기본값"), tr("직접 입력")});
+    pendingValue_ = new QLineEdit(Advanced);
+    pendingValue_->setObjectName("hc.columns.pendingValue");
+    pendingValue_->setMaxLength(4096);
+    auto* Pending = new QHBoxLayout;
+    Pending->addWidget(pendingMode_, 1); Pending->addWidget(pendingValue_, 1);
+    AdvancedForm->addRow(tr("첫 정렬 방향"), firstOrder_);
+    AdvancedForm->addRow(tr("읽기 전 정렬 값"), Pending);
+    auto* SortHelp = new QLabel(tr("첫 정렬 방향은 머리글 클릭 또는 Shift+클릭으로 정렬 기준을 추가할 때 씁니다. 한 번 더 누르면 방향이 바뀝니다. 필드 따름은 WDX와 Lua의 방향 설정을 따르며 기존 파일 열은 오름차순입니다.\n읽기 전 정렬 값은 조회 중에 흐리게 보입니다. 연도에 9999를 넣으면 아직 모르는 행이 오름차순에서 끝에 모입니다."), Advanced);
+    SortHelp->setWordWrap(true);
+    SortHelp->setFont(fm::style::pixelFont(font(), 12));
+    AdvancedForm->addRow(SortHelp);
+    for (auto* Widget : QList<QWidget*>{firstOrder_, pendingMode_, pendingValue_}) Widget->setFont(fm::style::pixelFont(font(), 13));
     AdvancedForm->addRow(tr("최소·최대"), Bounds); AdvancedForm->addRow(visible_); AdvancedForm->addRow(grouping_);
     AdvancedForm->addRow(plusSign_); AdvancedForm->addRow(providerDisplay_); AdvancedForm->addRow(fieldInfo_); InspectorRows->addWidget(Advanced); Advanced->hide();
     connect(AdvancedToggle, &QToolButton::toggled, this, [Advanced, AdvancedToggle](bool Open) { Advanced->setVisible(Open); AdvancedToggle->setArrowType(Open ? Qt::DownArrow : Qt::RightArrow); });
@@ -412,7 +428,9 @@ QtColumnProfileEditor::QtColumnProfileEditor(QWidget* Parent) : QWidget(Parent)
     scriptSource_ = new QPlainTextEdit(Lua); scriptSource_->setObjectName("hc.columns.scriptSource"); scriptSource_->setMinimumHeight(130);
     hc::theme::BindCodeFont(scriptSource_);
     LuaForm->addRow(tr("제목"), scriptTitle_); LuaForm->addRow(scriptEnabled_); LuaForm->addRow(tr("의존 필드 (쉼표 구분)"), dependencies_);
-    LuaForm->addRow(tr("출력: 이름 | 자료형 | 제목"), scriptOutputs_);
+    scriptCacheFile_ = new QCheckBox(tr("파일이 같으면 캐시 유지 (cache = \"file\")"), Lua);
+    LuaForm->addRow(scriptCacheFile_);
+    LuaForm->addRow(tr("출력: 이름 | 자료형 | 제목 | sort=\"desc\" (선택)"), scriptOutputs_);
     auto* Types = new QLabel(tr("자료형: text, integer, unsigned, real, boolean, date, time, timestamp"), Lua); Types->setWordWrap(true); LuaForm->addRow(Types);
     LuaForm->addRow(tr("계산 함수"), scriptSource_);
     auto* Help = new QLabel(tr("return function(item) ... end 형식으로 작성합니다. item[\"file.size\"]처럼 선언한 의존 값을 읽고 {출력이름=값}을 반환합니다. 파일·명령 실행 API는 제공하지 않습니다. nil은 빈 값이며 큰 unsigned 정수는 문자열로 전달됩니다. 한 번의 계산으로 모든 출력을 반환합니다."), Lua);
@@ -431,6 +449,7 @@ QtColumnProfileEditor::QtColumnProfileEditor(QWidget* Parent) : QWidget(Parent)
     connect(dependencies_, &QLineEdit::textEdited, this, [this] { storeScript(); });
     connect(scriptSource_, &QPlainTextEdit::textChanged, this, [this] { storeScript(); });
     connect(scriptOutputs_, &QPlainTextEdit::textChanged, this, [this] { storeScript(); });
+    connect(scriptCacheFile_, &QCheckBox::toggled, this, [this] { storeScript(); });
     connect(scriptEnabled_, &QCheckBox::toggled, this, [this] { storeScript(); });
     auto* Samples = new QHBoxLayout; PreviewRows->addLayout(Samples);
     auto* PreviewTitle = new QLabel(tr("미리보기"), PreviewPanel); PreviewTitle->setFont(TitleFont); Samples->addWidget(PreviewTitle);
@@ -576,7 +595,8 @@ QtColumnProfileEditor::QtColumnProfileEditor(QWidget* Parent) : QWidget(Parent)
         if (Row == row_) { const QSignalBlocker Block(visible_); visible_->setChecked(!Hidden); }
         loadGrouping(); updatePreview();
     });
-    for (auto* Combo : {field_, alignment_, sizeFormat_, unit_, widthMode_, sortField_}) connect(Combo, &QComboBox::currentIndexChanged, this, [this] { storeColumn(); });
+    for (auto* Combo : {field_, alignment_, sizeFormat_, unit_, widthMode_, sortField_, firstOrder_, pendingMode_}) connect(Combo, &QComboBox::currentIndexChanged, this, [this] { storeColumn(); });
+    connect(pendingValue_, &QLineEdit::textEdited, this, [this] { storeColumn(); });
     connect(dateFormat_, &QComboBox::currentTextChanged, this, [this] { storeColumn(); });
     connect(title_, &QLineEdit::textEdited, this, [this] { storeColumn(); });
     connect(template_, &QLineEdit::textChanged, this, [this] { storeColumn(); });
@@ -634,6 +654,9 @@ QtColumnProfileEditor::QtColumnProfileEditor(QWidget* Parent) : QWidget(Parent)
     auto* Reload = new QPushButton(tr("플러그인 필드 새로 읽기"), this); Reload->setObjectName("hc.columns.reloadProviders"); AdvancedForm->addRow(Reload);
     connect(Reload, &QPushButton::clicked, &PluginFields::Instance(), &PluginFields::Refresh);
     connect(&PluginFields::Instance(), &PluginFields::Changed, this, [this] {
+        const bool Tags = bool(PluginFields::Instance().SnapshotSource());
+        if (Tags && fieldCategory_->count()==5) fieldCategory_->addItem(tr("태그"));
+        if (!Tags && fieldCategory_->count()>5) fieldCategory_->removeItem(5);
         stopPreview(); previewQueries_->Reset(); refreshFields(); loadColumn(row_);
         if (!PluginFields::Instance().Status().isEmpty()) error_->setText(PluginFields::Instance().Status());
     });
@@ -755,6 +778,14 @@ void QtColumnProfileEditor::loadColumn(int Row)
     field_->setCurrentIndex(field_->findData(Column.template_.isEmpty() ? Column.fieldId_ : QString{})); title_->setText(Column.title_);
     template_->setText(Column.template_); template_->setEnabled(!Column.template_.isEmpty());
     sortField_->setCurrentIndex(std::max(0, sortField_->findData(Column.sortField_)));
+    const auto SortHint = SortField(Column, availableFields());
+    firstOrder_->setItemText(0, SortHint.descending_ ? tr("필드 따름 — 내림차순") : tr("필드 따름 — 오름차순"));
+    firstOrder_->setCurrentIndex(int(Column.firstOrder_));
+    const auto Default = PendingValue(SortHint.type_).Raw().toString();
+    pendingMode_->setItemText(0, tr("형식 기본값 — %1").arg(Default.isEmpty() ? tr("빈 값") : Default));
+    pendingMode_->setCurrentIndex(Column.pendingValue_ ? 1 : 0);
+    pendingValue_->setText(Column.pendingValue_.value_or(Default));
+    pendingValue_->setVisible(Column.pendingValue_.has_value());
     alignment_->setCurrentIndex(Column.alignment_ == Qt::AlignLeft ? 0 : Column.alignment_ == Qt::AlignRight ? 2 : 1);
     splitNameExtension_->setChecked(draft_.splitNameExtension_);
     primary_->setChecked(Column.id_ == draft_.primaryNameId_); primary_->setEnabled(Column.fieldId_ == "file.name" || Column.fieldId_ == "file.stem");
@@ -822,7 +853,11 @@ void QtColumnProfileEditor::storeColumn()
     const auto PreviousField = Column.fieldId_;
     Column.fieldId_ = Field; Column.title_ = title_->text();
     Column.template_ = Field.isEmpty() ? (FieldChanged ? QString("${file.name} · ${file.size}") : template_->text()) : QString{};
+    const bool SortChanged = Column.sortField_ != sortField_->currentData().toString();
     Column.sortField_ = sortField_->currentData().toString();
+    Column.firstOrder_ = FirstOrder(firstOrder_->currentIndex());
+    Column.pendingValue_ = !FieldChanged && !SortChanged && pendingMode_->currentIndex() ? std::optional(pendingValue_->text()) : std::nullopt;
+    pendingValue_->setVisible(Column.pendingValue_.has_value());
     if (FieldChanged) {
         const auto Fields = availableFields();
         for (const auto& Old : Fields) if (Old.id_ == PreviousField && Column.title_ == Old.title_) {
@@ -844,14 +879,14 @@ void QtColumnProfileEditor::storeColumn()
     if (FieldChanged) {
         Column.format_ = {};
         for (const auto& Definition : availableFields()) if (Definition.id_ == Field && Definition.defaultAlignment_) Column.alignment_ = Definition.defaultAlignment_;
-        for (auto& Sort : draft_.sorts_) if (Sort.columnId_ == Column.id_) Sort.order_ = PluginFields::Instance().Descending(Field) ? Qt::DescendingOrder : Qt::AscendingOrder;
+        for (auto& Sort : draft_.sorts_) if (Sort.columnId_ == Column.id_) Sort.order_ = InitialOrder(Column, SortField(Column, availableFields()));
         refreshSorts();
     }
     refreshColumnItem(row_); columnTitle_->setText(tr("%1 열 편집").arg(Column.title_)); dirty_ = true;
     const auto SortRow = sort_->findData(IdText(Column.id_)); if (SortRow >= 0) sort_->setItemText(SortRow, Column.title_);
     if (Validate(draft_).isEmpty()) error_->clear();
     loadGrouping();
-    if (FieldChanged || NewPrimary) loadColumn(row_); else updatePreview();
+    if (FieldChanged || NewPrimary || SortChanged) loadColumn(row_); else updatePreview();
 }
 
 void QtColumnProfileEditor::loadGrouping()
@@ -938,6 +973,9 @@ bool QtColumnProfileEditor::ValidateDraft()
         if (!Syntax.HasValue()) { error_->setText(Script.title_ + ": " + QString::fromStdString(Syntax.Failure().code_)); return false; }
     }
     for (const auto& Column : draft_.columns_) {
+        if (Column.pendingValue_ && PendingValue(SortField(Column, availableFields()).type_, Column.pendingValue_).State() != ValueState::Ready) {
+            error_->setText(tr("%1 · 읽기 전 정렬 값을 필드 형식에 맞게 입력하세요.").arg(Column.title_)); return false;
+        }
         const auto Compiled = CompileTemplate(Column.template_);
         if (!Compiled.Valid()) { error_->setText(tr("%1 · %2번째 문자: %3").arg(Column.title_).arg(Compiled.errorOffset_ + 1).arg(Compiled.error_)); return false; }
     }
@@ -1301,20 +1339,20 @@ void QtColumnProfileEditor::loadScript()
 {
     const bool Previous = loading_; loading_ = true; const int Row = scripts_->currentIndex();
     const auto Script = Row >= 0 ? draft_.scripts_[Row] : ScriptDefinition{};
-    for (auto* Widget : QList<QWidget*>{scriptTitle_, dependencies_, scriptSource_, scriptOutputs_, scriptEnabled_}) Widget->setEnabled(Row >= 0);
-    scriptTitle_->setText(Script.title_); dependencies_->setText(Script.dependencies_.join(", ")); scriptSource_->setPlainText(Script.source_); scriptEnabled_->setChecked(Script.enabled_);
+    for (auto* Widget : QList<QWidget*>{scriptTitle_, dependencies_, scriptSource_, scriptOutputs_, scriptEnabled_, scriptCacheFile_}) Widget->setEnabled(Row >= 0);
+    scriptTitle_->setText(Script.title_); dependencies_->setText(Script.dependencies_.join(", ")); scriptSource_->setPlainText(Script.source_); scriptEnabled_->setChecked(Script.enabled_); scriptCacheFile_->setChecked(Script.cacheFile_);
     const QStringList Types{"text", "integer", "unsigned", "real", "boolean", "date", "time", "timestamp"}; QStringList Outputs;
-    for (const auto& Output : Script.outputs_) Outputs.append(Output.name_ + " | " + Types.value(int(Output.type_)) + " | " + Output.title_);
+    for (const auto& Output : Script.outputs_) Outputs.append(Output.name_ + " | " + Types.value(int(Output.type_)) + " | " + Output.title_ + (Output.descending_ ? " | sort=\"desc\"" : ""));
     scriptOutputs_->setPlainText(Outputs.join('\n')); loading_ = Previous;
 }
 void QtColumnProfileEditor::storeScript()
 {
     const int Row = scripts_->currentIndex(); if (loading_ || Row < 0) return;
-    auto& Script = draft_.scripts_[Row]; Script.title_ = scriptTitle_->text(); Script.source_ = scriptSource_->toPlainText(); Script.enabled_ = scriptEnabled_->isChecked();
+    auto& Script = draft_.scripts_[Row]; Script.title_ = scriptTitle_->text(); Script.source_ = scriptSource_->toPlainText(); Script.enabled_ = scriptEnabled_->isChecked(); Script.cacheFile_ = scriptCacheFile_->isChecked();
     Script.dependencies_ = dependencies_->text().split(',', Qt::SkipEmptyParts); for (auto& Dependency : Script.dependencies_) Dependency = Dependency.trimmed();
     Script.outputs_.clear(); const QStringList Types{"text", "integer", "unsigned", "real", "boolean", "date", "time", "timestamp"};
     for (const auto& Line : scriptOutputs_->toPlainText().split('\n', Qt::SkipEmptyParts)) {
-        const auto Parts = Line.split('|'); Script.outputs_.append({Parts.value(0).trimmed(), Parts.value(2).trimmed(), static_cast<FieldType>(Types.indexOf(Parts.value(1).trimmed()))});
+        const auto Parts = Line.split('|'); Script.outputs_.append({Parts.value(0).trimmed(), Parts.value(2).trimmed(), static_cast<FieldType>(Types.indexOf(Parts.value(1).trimmed())), Parts.value(3).simplified().remove(' ') == "sort=\"desc\""});
     }
     scripts_->setItemText(Row, Script.title_); dirty_ = true; refreshFields(); loadColumn(row_);
 }

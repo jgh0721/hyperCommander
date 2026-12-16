@@ -1,5 +1,6 @@
 ﻿#include "HyperCommanderUpdater/stdafx.h"
 #include "HyperCommanderUpdater/updateArchive.hpp"
+#include "commonLibs/layout/tagPackage.hpp"
 #include "HyperCommanderUpdater/updateIndexService.hpp"
 #include "HyperCommanderUpdater/updatePromotion.hpp"
 #include "HyperCommanderUpdater/updateTransaction.hpp"
@@ -12,6 +13,7 @@
 #include <QTemporaryDir>
 #include <QScopeGuard>
 #include <iostream>
+#include <map>
 #include <thread>
 
 namespace {
@@ -172,6 +174,98 @@ void Transactions(const QString& Directory) {
             || std::filesystem::exists(Carriers)) throw std::runtime_error("retire-after-access-denied: " + Retired.error_); ++Passed; }
     std::cout << "Transactions: " << Passed << " passed (install root spelling, error paths, unapplied cleanup, lock wait, running image aside, carrier retirement without waiting on a denial)\n";
 }
+// Use an existing product-signed x64 image for the transport test. Real plugin
+// admission and the embedded manifest are exercised by the separate tag smoke test.
+void TagCarriers(const QString& Directory, const QString& SignedRoot)
+{
+    using namespace hc::update;
+    QTemporaryDir Fixture(QDir(Directory).absoluteFilePath("tag-promotion-XXXXXX"));
+    if (!Fixture.isValid()) throw std::runtime_error("tag-promotion-fixture");
+    const auto Root = std::filesystem::weakly_canonical(Path(Fixture.path().toStdWString()));
+    const auto Ready = [&] { return hc::layout::TagPackageReady(QString::fromStdWString(Root.wstring())); };
+    const auto Carrier = Root / L"Libs/RootFiles";
+    const auto Package = Path(L"Addons/WDX/HyperTag");
+    std::filesystem::create_directories(Carrier / Package);
+    std::map<Path, std::string> Preserved;
+    for (const auto Name : {L"meta/meta.db", L"Libs/Chromaprint/lib.dll", L"Libs/ExifTool/exiftool.exe",
+            L"Libs/XMPToolkit/hc-xmp.dll", L"Addons/WDX/User/other.wdx64", L"config/settings.json"}) {
+        const auto File = Root / Name;
+        std::filesystem::create_directories(File.parent_path());
+        std::ofstream(File, std::ios::binary) << Utf8(Name);
+        Preserved.emplace(File, HashFile(File));
+    }
+    const auto Verify = [&] {
+        for (const auto& [File, Hash] : Preserved)
+            if (HashFile(File) != Hash) throw std::runtime_error("tag-preservation: " + Utf8(File.wstring()));
+    };
+    std::string Listed;
+    std::map<Path, std::string> Installed;
+    for (const auto Leaf : {L"hc_tag_core.dll", L"hypertag.json", L"source-lock.json"}) {
+        const auto Name = Package / Leaf, File = Carrier / Name;
+        if (Name.extension() == L".dll") std::filesystem::copy_file(Path(SignedRoot.toStdWString()) / L"HyperCommanderUpdater.exe", File);
+        else std::ofstream(File, std::ios::binary) << "{}";
+        Installed.emplace(Name, HashFile(File));
+        if (!Listed.empty()) Listed += ',';
+        Listed += "{\"path\":\"Libs/RootFiles/" + Utf8(Name.generic_wstring()) + "\",\"sha256\":\"" + HashFile(File)
+            + "\",\"size\":" + std::to_string(std::filesystem::file_size(File)) + '}';
+    }
+    const auto Inventory = "{\"files\":[" + Listed + "]}";
+    std::ofstream(Root / L"product-inventory.json", std::ios::binary) << Inventory;
+    const auto Tx = Root / L".update/00000000-0000-4000-8000-0000000000a2";
+    std::filesystem::create_directories(Tx / L"backup");
+    const auto Activate = [&] {
+        std::ofstream(Root / L".update/active.json", std::ios::binary) << "{\"transaction\":\"00000000-0000-4000-8000-0000000000a2\"}";
+    };
+    Activate();
+    if (Ready() || !PromoteRootFiles(Root).promoted_.empty() || RetireCarriers(Root).retired_ || std::filesystem::exists(Root / Package))
+        throw std::runtime_error("tag-before-health");
+    std::filesystem::remove(Root / L".update/active.json");
+    // Block the second atomic placement. Kill only our own test process after it
+    // has published the first file, leaving the other two for a fresh process.
+    std::filesystem::create_directories(Root / Package);
+    {
+        const auto Blocker = Root / Package / L"source-lock.json.hc-promote";
+        const auto Held = CreateFileW(Blocker.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (Held == INVALID_HANDLE_VALUE) throw std::runtime_error("tag-blocker");
+        const auto Unlock = qScopeGuard([&] { CloseHandle(Held); });
+        QProcess Child;
+        Child.start(QCoreApplication::applicationFilePath(), {"promote", QString::fromStdWString(Root.wstring())});
+        if (!Child.waitForStarted()) throw std::runtime_error("tag-start");
+        const auto Until = GetTickCount64() + 30000;
+        while (!std::filesystem::exists(Root / Package / L"hc_tag_core.dll") && GetTickCount64() < Until)
+            if (Child.waitForFinished(10)) throw std::runtime_error("tag-ended-before-interruption: " + Child.readAllStandardOutput().toStdString());
+        Child.kill();
+        if (!Child.waitForFinished(5000) || !std::filesystem::exists(Root / Package / L"hc_tag_core.dll")
+            || std::filesystem::exists(Root / Package / L"hypertag.json")) throw std::runtime_error("tag-not-interrupted");
+    }
+    if (Ready() || RetireCarriers(Root).retired_) throw std::runtime_error("tag-premature-retirement");
+    const auto Result = PromoteRootFiles(Root);
+    if (!Ready() || Result.promoted_.size() != 2 || !PromoteRootFiles(Root).promoted_.empty() || !RetireCarriers(Root).retired_) throw std::runtime_error("tag-promotion: " + Result.error_);
+    Verify();
+    // Model a subsequent transaction after retirement. The original JSON is
+    // restored from the backup, while the carried copy remains absent.
+    const auto Json = Package / L"hypertag.json";
+    for (const auto& [Name, Hash] : Installed)
+        if (HashFile(Root / Name) != Hash || std::filesystem::exists(Carrier / Name)) throw std::runtime_error("tag-retirement");
+    std::filesystem::rename(Root / Json, Tx / L"backup/0");
+    std::ofstream(Root / Json, std::ios::binary) << "new";
+    if (Ready()) throw std::runtime_error("tag-modified-json");
+    std::ofstream(Tx / L"journal.json", std::ios::binary) << "{\"schema\":1,\"state\":\"installed\",\"files\":["
+        << "{\"path\":\"Addons/WDX/HyperTag/hypertag.json\",\"existed\":true,\"original\":\"" << Installed.at(Json)
+        << "\",\"replacement\":\"" << HashBytes("new") << "\",\"size\":2},"
+        << "{\"path\":\"product-inventory.json\",\"existed\":true,\"original\":\"" << HashBytes(Inventory)
+        << "\",\"replacement\":\"" << HashBytes(Inventory) << "\",\"size\":" << Inventory.size() << "}]}";
+    Activate();
+    RecoverTransaction(Root);
+    if (!Ready()) throw std::runtime_error("tag-after-recovery");
+    Verify();
+    for (const auto& [Name, Hash] : Installed) {
+        if (HashFile(Root / Name) != Hash) throw std::runtime_error("tag-rollback");
+        std::filesystem::remove(Root / Name);
+    }
+    Verify();
+    std::cout << "Tag carriers: promotion, retirement, recovery, removal and six user hashes passed\n";
+}
 // Copies of carried root files (HyperCompare) to ROOT. Signed holds a signed Release
 // tree: its Libs/RootFiles carriers and HyperCommanderUpdater.exe as another product file.
 void Promotion(const QString& Directory, const QString& SignedRoot) {
@@ -312,6 +406,7 @@ int main(int Count, char** Arguments) {
             std::cout << "ready\n" << std::flush;
             return App.exec();
         } else if (Args.size() == 3 && Args[1] == "process-policy") ProcessPolicy(Args[2]);
+        else if (Args.size() == 4 && Args[1] == "tag-carriers") TagCarriers(Args[2], Args[3]);
         else if (Args.size() == 3 && Args[1] == "transactions") Transactions(Args[2]);
         else if (Args.size() == 2 && Args[1] == "contract") {
             unsigned Passed = 0;
@@ -330,8 +425,10 @@ int main(int Count, char** Arguments) {
             Reject([&] { ParseJson(std::string(25, '[') + "0" + std::string(25, ']')); });
             Reject([&] { Value.At("missing", Json::Kind::String); });
             for (const auto Text : {"../a", "C:/a", "a\\b", "a/file:stream", "a/NUL.txt", "a/CONIN$", "a/COM1", "a/file.", "a//b", "a/"}) Reject([&] { CheckRelative(Text); });
-            for (const auto Text : {"HyperCommander.json", "HyperIndexer.json", "hc-indexd.exe.bak", "config/settings.json", "Addons/WCX/User/a.dll", ".update/active.json", "Plugins/User/a.dll", "HyperCompareOther.exe", "HyperCompareCli.exe.bak"}) Reject([&] { CheckProductRelative(Text); });
-            for (const auto Text : {"hc-indexd.exe", "Libs/RootFiles/hc-indexd.exe", "Addons/WCX/IsoImage/hc_isoimage_wcx.wcx64", "HyperCompare.exe", "HyperCompareCli.exe", "opengl32sw.dll", "Qt6Core.dll", "vcruntime140_1.dll", "d3dcompiler_47.dll", "Libs/platforms/qwindows.dll", "product-inventory.json"}) { CheckProductRelative(Text); ++Passed; }
+            for (const auto Text : {"meta/meta.db", "Libs/ExifTool/tool.exe", "Libs/xmptoolkit/x.dll", "Libs/Chromaprint/a.dll",
+                    "Addons/WDX/Other/plugin.wdx64", "Addons/WDX/HyperTag/user.wdx64", "HyperCommander.json", "HyperIndexer.json", "hc-indexd.exe.bak", "config/settings.json", "Addons/WCX/User/a.dll", ".update/active.json", "Plugins/User/a.dll", "HyperCompareOther.exe", "HyperCompareCli.exe.bak"}) Reject([&] { CheckProductRelative(Text); });
+            for (const auto Text : {"Addons/WDX/HyperTag/hc_tag_core.dll", "Addons/WDX/HyperTag/hypertag.json", "Addons/WDX/HyperTag/source-lock.json",
+                    "Libs/RootFiles/Addons/WDX/HyperTag/hc_tag_core.dll", "Libs/libheif/libheif.dll", "hc-indexd.exe", "Libs/RootFiles/hc-indexd.exe", "Addons/WCX/IsoImage/hc_isoimage_wcx.wcx64", "HyperCompare.exe", "HyperCompareCli.exe", "opengl32sw.dll", "Qt6Core.dll", "vcruntime140_1.dll", "d3dcompiler_47.dll", "Libs/platforms/qwindows.dll", "product-inventory.json"}) { CheckProductRelative(Text); ++Passed; }
             for (const auto Text : {"Qt6Core.exe", "opengl32sw.dll.bak", "Libs", "Qt6/Core.dll", "libs/platforms/qwindows.dll"}) Reject([&] { CheckProductRelative(Text); });
             for (const auto Text : {"HyperCompareOther.exe", "Addons/WCX/User/custom.dll"}) {
                 try { CheckProductRelative(Text); throw std::logic_error("unowned-path-accepted"); }

@@ -47,6 +47,50 @@ inline bool MatchFolderCondition(const QString& Pattern, const QString& Path, co
     if (Rest.endsWith("/*")) return Matches(NormalizeFolderConditionPath(Rest.left(Rest.size() - 2)));
     return false;
 }
+inline bool MigrateAudioColumnSet(QJsonObject& Columns)
+{
+    auto Migrations = Columns.value("ColumnsV2/Migrations").toArray();
+    if (Migrations.contains("tag-audio-1")) return false;
+    auto Policy = Columns.contains(AutoSelectionKey) ? Columns[AutoSelectionKey].toObject() : EmptyAutoSelection();
+    auto Rules = Policy["rules"].toArray();
+    if (Policy["version"]!=QJsonValue(1) || !Policy["rules"].isArray() || Rules.size()>=128) return false;
+    auto Library = Columns.value("ColumnsV2/Profiles").toObject();
+    ColumnProfile Profile;
+    Profile.id_ = QUuid("320b34db-2b47-4822-b18e-23e71c9d42f6");
+    Profile.title_ = QObject::tr("태그 · 오디오");
+    const auto Key = IdText(Profile.id_);
+    if (!Library.contains(Key)) {
+        const QStringList Fields{"file.name","tag.title","tag.artist","tag.duration","file.size"};
+        const QStringList Titles{QObject::tr("이름"),QObject::tr("제목"),QObject::tr("아티스트"),QObject::tr("길이"),QObject::tr("크기")};
+        constexpr int Widths[]{190,120,100,50,64};
+        for (int I=0; I<Fields.size(); ++I) {
+            ColumnDefinition Column;
+            Column.id_ = QUuid::createUuidV5(Profile.id_,Fields[I].toUtf8());
+            Column.fieldId_ = Fields[I];
+            Column.title_ = Titles[I];
+            Column.alignment_ = I>=3 ? Qt::AlignRight : Qt::AlignLeft;
+            Column.format_.providerDisplay_ = true;
+            if (I==4) Column.format_.size_ = SizeFormat::Adaptive;
+            for (auto& W : Column.widths_) {
+                W.mode_ = hc::view::WidthMode::Flexible;
+                W.unit_ = hc::view::WidthUnit::Percent;
+                W.value_ = 100.0*Widths[I]/524;
+            }
+            Profile.columns_.append(Column);
+        }
+        Profile.primaryNameId_ = Profile.columns_.first().id_;
+        Profile.sorts_ = {{Profile.primaryNameId_,Qt::AscendingOrder}};
+        Library.insert(Key,EncodeProfile(Profile));
+        Columns["ColumnsV2/Profiles"] = Library;
+        Rules.append(QJsonObject{{"enabled",false},{"profile",Key},{"path","*"},{"group","default.audio"},{"percent",60}});
+        Policy["rules"] = Rules;
+        Columns[AutoSelectionKey] = Policy;
+    }
+    Migrations.append("tag-audio-1");
+    Columns["ColumnsV2/Migrations"] = Migrations;
+    return true;
+}
+
 inline bool MigrateDownloadsColumnSet(QJsonObject& Columns, const QString& DownloadsPath, const QHash<QString, QString>& ResolvedFolders = {}) {
     auto Migrations = Columns.value("ColumnsV2/Migrations").toArray();
     if (Migrations.contains("downloads-set-1")) return false;

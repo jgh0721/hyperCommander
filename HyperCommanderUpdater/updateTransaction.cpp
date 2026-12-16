@@ -289,6 +289,11 @@ void CheckProductRelative(std::string_view Relative) {
     // A client accepts only the paths its own build owned. Extend ownership in
     // update-contract.json; packages derive their oldest client from it.
     const auto Owned = [&] {
+        const auto Full = Wide(Relative);
+        for (const auto Directory : policy::ExcludedDirectories)
+            if (Same(Full.substr(0, Directory.size()), Wide(Directory))) return false;
+        if (Relative.starts_with(std::string(layout::HyperTagPackage) + '/'))
+            return std::ranges::find(policy::CarriedRootFiles, Relative) != policy::CarriedRootFiles.end();
         if (Relative.find('/') != std::string_view::npos)
             return std::ranges::any_of(policy::OwnedDirectories, [&](std::string_view Directory) { return Relative.starts_with(Directory); });
         return std::ranges::find(policy::OwnedRootFiles, Relative) != std::end(policy::OwnedRootFiles)
@@ -382,6 +387,9 @@ bool PlaceWithinTransaction(const Path& Root, const std::vector<RootCopy>& Copie
     // reject unlisted names in a journal, so those go to promoted_ instead.
     bool Changed = false;
     for (const auto& Copy : Copies) {
+        // Legacy helpers reject nested promoted names, even if a transaction
+        // appeared between the promotion check and taking the journal lock.
+        Require(Copy.name_.find('/') == std::string::npos, "update-promotion-pending");
         const auto Listed = std::ranges::find_if(Journal.files_, [&](const Entry& Item) { return Same(Wide(Item.name_), Wide(Copy.name_)); });
         if (Listed != Journal.files_.end()) {
             if (Listed->replacement_ == Copy.hash_) continue;
@@ -419,6 +427,13 @@ void ApplyTransaction(const Path& InputRoot, const Path& InputTx, unsigned Paren
         const std::string Name(Known); const auto Carried = Replacements.find(std::string(layout::RootCarrier) + '/' + Name);
         if (Carried == Replacements.end()) continue;
         const auto Copy = Root / Wide(Name); CheckPlainPath(Copy);
+        // After carrier retirement the previous inventory still authenticates the installed
+        // JSON and DLL copies. Never adopt an unlisted file from a user's WDX directory.
+        if (Name.find('/') != Name.npos) {
+            const auto Prior = Originals.find(Carried->first);
+            if (Prior != Originals.end()) Originals.emplace(Name, ProductFile{Name, Prior->second.hash_, Prior->second.size_});
+            else if (std::filesystem::exists(Copy)) throw std::runtime_error("update-user-file-conflict");
+        }
         if (!Originals.contains(Name) && std::filesystem::exists(Copy)) {
             try { VerifyProductSignature(Copy, Name); } catch (const std::exception&) { continue; }
             Originals.emplace(Name, ProductFile{Name, HashFile(Copy), std::filesystem::file_size(Copy)});

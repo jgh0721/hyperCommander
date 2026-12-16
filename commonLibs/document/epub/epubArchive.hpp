@@ -66,6 +66,7 @@ namespace hc::document::epub::detail
         qsizetype Size(const QString& Path) const { return entries_.contains(Path) ? entries_.value(Path).size_ : -1; }
         QByteArray Read(const QString& Path) const;
         bool Contains(const QString& Path) const { return entries_.contains(Path); }
+        const QMap<QString,Entry>& Entries() const { return entries_; }
         void VerifyAll() const;
         void ValidateResourceLimits(const QSet<QString>& Fonts) const;
         QStringList CompatibilityWarnings() const { return warnings_; }

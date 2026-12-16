@@ -1,4 +1,5 @@
 ﻿#include "commonLibs/operations/jobScheduler.hpp"
+#include "commonLibs/operations/fileOperation.hpp"
 #include <QtTest>
 #include <semaphore>
 
@@ -73,6 +74,16 @@ class JobTests : public QObject
 {
     Q_OBJECT
 private slots:
+    void conflictPolicies()
+    {
+        QCOMPARE(int(ConflictPolicy::Ask),0);
+        QCOMPARE(int(ConflictPolicy::Replace),1);
+        QCOMPARE(int(ConflictPolicy::Skip),2);
+        for (const auto Policy : {ConflictPolicy::Ask,ConflictPolicy::Replace,ConflictPolicy::Skip})
+            QVERIFY(!RequiresGroupResolution(Policy));
+        for (const auto Policy : {ConflictPolicy::Number,ConflictPolicy::RecycleIdentical})
+            QVERIFY(RequiresGroupResolution(Policy));
+    }
     void readonlyApprovalIsJobScoped()
     {
         JobScheduler Scheduler(std::make_shared<hc::commands::EventHub>());

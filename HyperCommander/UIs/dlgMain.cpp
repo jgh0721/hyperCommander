@@ -1,5 +1,7 @@
 ﻿#include "stdafx.h"
 #include "dlgMain.hpp"
+#include "UniqueLibs/automation/backgroundController.hpp"
+#include "UniqueLibs/tag/tagView.hpp"
 #include "UniqueLibs/productDefaults.hpp"
 #include "startupTrace.hpp"
 #include "UniqueLibs/qtMessageDialog.hpp"
@@ -688,6 +690,18 @@ void QMainUI::oo_notifyPanelActivated()
 
 bool QMainUI::eventFilter( QObject* Object, QEvent* Event )
 {
+    if (Event->type()==QEvent::ShortcutOverride || Event->type()==QEvent::KeyPress) {
+        const auto* Key=static_cast<QKeyEvent*>(Event);
+        if (Key->key()==Qt::Key_F5 || Key->key()==Qt::Key_F6 || Key->key()==Qt::Key_F8) {
+            auto* Widget=qobject_cast<QWidget*>(Object);
+            for (auto* Panel : {ui.cmpLeftPanel,ui.cmpRightPanel}) {
+                if (Widget && Panel && Panel->isAncestorOf(Widget) && (Panel->TagEditor() || Panel->TagDetail())) {
+                    Event->accept();
+                    return true;
+                }
+            }
+        }
+    }
     if (commandLine_ && Object == commandLine_->lineEdit()
         && (Event->type() == QEvent::ShortcutOverride || Event->type() == QEvent::KeyPress)) {
         const auto* Key = static_cast<QKeyEvent*>(Event);
@@ -760,13 +774,29 @@ void QMainUI::closeEvent( QCloseEvent* Event )
 {
     const bool Updating = update_ && update_->RestartRequested();
     if (Updating && !canRestartForUpdate()) { Event->ignore(); return; }
+    if (!ui.cmpLeftPanel->RequestCloseTags() || !ui.cmpRightPanel->RequestCloseTags()) { Event->ignore(); return; }
     if (workspaceLoaded_ && workspace_.writable_ && !SaveWorkspace())
     {
         hc::ui::MessageDialog::warning(this, tr("작업공간 저장"), tr("작업공간을 저장하지 못했습니다. 기존 설정은 유지됩니다.\n%1").arg(workspace_.error_));
         if (Updating) { Event->ignore(); return; }
     }
 
-    if (Updating && !update_->LaunchPending()) { Event->ignore(); return; }
+    auto* Background=hc::rules::BackgroundController::Instance();
+    if (Updating && Background) Background->Stop();
+    if (Updating && !update_->LaunchPending()) {
+        if (Background) Background->Restore();
+        Event->ignore();
+        return;
+    }
+    if (Background) {
+        const bool Stay=!Updating && Background->KeepAlive();
+        qApp->setQuitOnLastWindowClosed(!Stay);
+        if (Stay) {
+            hc::update::UpdateController::Attach(nullptr,[]{return !hc::settings::AppSettings().Editing();});
+            Background->Window(false);
+        }
+        else Background->Stop();
+    }
     QMainWindow::closeEvent( Event );
 }
 
@@ -800,7 +830,10 @@ void QMainUI::initialize()
     HeaderActions->setParent(ui.menubar->parentWidget());
     ui.menubar->parentWidget()->layout()->addWidget(HeaderActions);
     HeaderActions->show();
-    update_ = new hc::update::UpdateController(this, [this] { return canRestartForUpdate(); });
+    auto CanRestart=[this]{ return canRestartForUpdate(); };
+    update_ = hc::rules::BackgroundController::Instance()
+        ? hc::update::UpdateController::Attach(this,CanRestart)
+        : new hc::update::UpdateController(this,CanRestart);
 
     shlChangeNotify = new QSHChangeNotify(this);
     shlChangeNotify->hide();
@@ -821,6 +854,8 @@ void QMainUI::initialize()
 
     //connect( ui.cmpLeftPanel, &CmpPanel::sig_NotifyCurrentDirectory, this, &QMainUI::oo_notifyCurrentDirectory );
     //connect( ui.cmpRightPanel, &CmpPanel::sig_NotifyCurrentDirectory, this, &QMainUI::oo_notifyCurrentDirectory );
+    connect(ui.cmpLeftPanel,&CmpPanel::sigTagDetailRequested,ui.cmpRightPanel,&CmpPanel::ToggleTagDetail);
+    connect(ui.cmpRightPanel,&CmpPanel::sigTagDetailRequested,ui.cmpLeftPanel,&CmpPanel::ToggleTagDetail);
     connect( ui.cmpLeftPanel, &CmpPanel::sig_NotifyPanelActivated, this, &QMainUI::oo_notifyPanelActivated );
     connect( ui.cmpRightPanel, &CmpPanel::sig_NotifyPanelActivated, this, &QMainUI::oo_notifyPanelActivated );
     const auto SaveViewSettings = [this] {
@@ -858,7 +893,9 @@ void QMainUI::initialize()
         // 다운로드 세트와 평면 폴더 기본 제공 세트는 각각 한 번만 이관한다.
         const bool Downloads = hc::columns::MigrateDownloadsColumnSet(Columns, hc::shell::ResolveKnownFolderPath(QUuid("{374DE290-123F-4565-9164-39C4925E467B}")), ResolvedFolders);
         const bool Flat = hc::columns::MigrateFlatColumnSets(Columns);
-        if (Downloads || Flat) {
+        const auto Tags = ColumnSettings.Read(hc::settings::Section::General).toObject()["tags"].toObject();
+        const bool Audio = hc::meta::TagsEnabled(Tags) && hc::columns::MigrateAudioColumnSet(Columns);
+        if (Downloads || Flat || Audio) {
             if (!ColumnSettings.Put(hc::settings::Section::Columns, Columns) || !ColumnSettings.Commit()) ColumnSettings.Replace(Previous);
         }
     }

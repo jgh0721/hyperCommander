@@ -46,7 +46,79 @@ private:
 class BatchRenameTests : public QObject {
     Q_OBJECT
 private slots:
+    void numberedDestinationRace()
+    {
+        QTemporaryDir Folder, Journal;
+        auto Rows=Fixture(Folder.path());
+        QCOMPARE(Rows.size(),3);
+        Rows[0].target_=Folder.filePath("renamed (2).txt");
+        auto Prepared=PrepareBatchRename(Journal.path(),Rows);
+        QVERIFY(Prepared.HasValue());
+        QFile External(Rows[0].target_);
+        QVERIFY(External.open(QIODevice::NewOnly|QIODevice::WriteOnly));
+        External.write("other");
+        External.close();
+        JobScheduler Scheduler(std::make_shared<hc::commands::EventHub>());
+        QVERIFY(Run(Scheduler,std::move(Prepared.Value())).snapshot_.state_!=JobState::Completed);
+        QVERIFY(External.open(QIODevice::ReadOnly));
+        QCOMPARE(External.readAll(),QByteArray("other"));
+        QVERIFY(Contents(Rows[0].source_.path_,0));
+    }
+    void inverseTagMasks()
+    {
+        const auto Values=ParseTagMask("[=tag.track] - [=tag.title]","03 - 제목 - 후반");
+        QVERIFY(Values);
+        QCOMPARE(Values->value("tag.track"),QString("03"));
+        QCOMPARE(Values->value("tag.title"),QString("제목 - 후반"));
+        QVERIFY(!ParseTagMask("[=tag.title][=tag.year]","x2024"));
+        QVERIFY(!ParseTagMask("[=tag.track] - [=tag.title]","03 - "));
+        QVERIFY(!ParseTagMask("[=tag.title] - [=tag.title]","x - y"));
+        const auto Tracks=NumberTracks({"1","2","1","1","2"},4);
+        QCOMPARE(Tracks[0],qMakePair(4,6));
+        QCOMPARE(Tracks[4],qMakePair(5,5));
+        QCOMPARE(Tracks[3],qMakePair(6,6));
+        QVERIFY(NumberTracks({"1"},0).isEmpty());
+    }
     // ---- Mask engine (renameMask.cpp) -------------------------------------------------------
+    void tagMasks() {
+        using namespace hc::columns;
+        RenamePlanInput Input;
+        Entry First; First.path_ = "C:/sample/one.jpg"; First.identity_ = "1"; First.cameraModel_ = "legacy";
+        Entry Second = First; Second.path_ = "C:/sample/two.jpg"; Second.identity_ = "2";
+        Input.sources_ = {First,Second};
+        Rules R;
+        R.name_ = "[=tag.photo.camera]";
+        const auto Disabled = PlanRename(Input,R).first();
+        QCOMPARE(Disabled.status_,RenameStatus::Error);
+        QVERIFY(Disabled.error_.contains("실험실"));
+        Input.column_ = [](const QString&,const Entry&) { return CellValue::Missing(ValueState::Error,"tag-read-timeout"); };
+        QVERIFY(PlanRename(Input,R).first().error_.contains("제한 시간"));
+        for (const auto State : {ValueState::Pending,ValueState::Error,ValueState::Denied,ValueState::Empty}) {
+            Input.column_ = [State](const QString&,const Entry&) { return CellValue::Missing(State); };
+            QCOMPARE(PlanRename(Input,R).first().status_,RenameStatus::Error);
+        }
+        Input.column_ = [](const QString&,const Entry&) { return CellValue::Ready(QString("CON")); };
+        QCOMPARE(PlanRename(Input,R).first().status_,RenameStatus::Error);
+        Input.column_ = [](const QString&,const Entry&) { return CellValue::Ready(QString("same")); };
+        const auto Duplicates = PlanRename(Input,R);
+        QCOMPARE(Duplicates[0].status_,RenameStatus::Error);
+        QCOMPARE(Duplicates[1].status_,RenameStatus::Error);
+        R.name_ = "[=exif.model]-[=tag.raw.exif.Photo.ISOSpeedRatings]-[=tag.photo.taken|yyyyMMdd]";
+        Input.column_ = [](const QString& Id,const Entry& E) {
+            if (Id=="tag.photo.taken") return CellValue::Ready(QDateTime(QDate(2024,1,2),QTime(3,4,5)));
+            return CellValue::Ready(QString::fromLatin1(E.identity_));
+        };
+        std::swap(Input.sources_[0],Input.sources_[1]);
+        QCOMPARE(QFileInfo(PlanRename(Input,R).first().target_).fileName(),"legacy-2-20240102.jpg");
+        R.name_ = "[=tag.title]";
+        Input.sources_.removeLast();
+        Input.column_ = [](const QString&,const Entry&) { return CellValue::Ready(QString("a/b\\c:d")); };
+        const auto Safe = PlanRename(Input,R).first();
+        QCOMPARE(Safe.status_,RenameStatus::Ok);
+        QVERIFY(!Safe.warnings_.isEmpty());
+        QCOMPARE(QFileInfo(Safe.target_).path(),"C:/sample");
+    }
+
     void maskDiagnostics() {
         const auto Errors = [](const QString& Mask) { return CompileMask(Mask).HasError(); };
         const auto FirstFix = [](const QString& Mask) {

@@ -16,6 +16,7 @@ class CFSProxyModel;
 class CFSModel;
 class CViewT;
 class CSystemView;
+namespace hc::tag { class TagView; class TagDetailView; }
 class CEnvironmentView;
 class CEnvironmentDetailView;
 class CRegistryView;
@@ -149,7 +150,13 @@ public:
 
     // 현재 탭을 프로세스(0)·서비스(1) 보기로 덮는다. 이미 같은 보기면 그대로 돌려준다.
     CSystemView*                    ShowSystemView( int Kind );
-    void                            HideSystemView( int TabIndex = -1 );
+    bool                            HideSystemView( int TabIndex = -1 );
+    hc::tag::TagView*               ShowTagView();
+    hc::tag::TagView*               TagEditor(int TabIndex=-1) const;
+    bool                            RequestCloseTags();
+    hc::tag::TagDetailView*         OpenTagDetailView(int Index,hc::tag::TagView* Source);
+    hc::tag::TagDetailView*         TagDetail(int Index=-1) const;
+    void                            ToggleTagDetail(hc::tag::TagView* Source,bool On);
     CSystemView*                    SystemView( int TabIndex = -1 ) const;
     CRegistryView*                  RegistryView( int TabIndex = -1 ) const;
     CRegistryView*                  ShowRegistryView();
@@ -170,6 +177,7 @@ public:
     void                            ChangeVolume( const QString& Drive );
     void                            ChangeCurrentPath( const QString& Path, const QString& Parameter );
 public slots:
+    void ShowRuleTargets(QStringList Targets);
 
     void                            OnColorSchemeChanged( const TyColorScheme& ColorScheme );
     void                            OnChangedDirectory( const QString& CurrentPath );
@@ -183,6 +191,7 @@ signals:
     void                            sigDeferredWorkspaceSave();
     void                            sigNavigationStateChanged();
     void                            sigRegistryCommandRequested(const QString& Command);
+    void                            sigTagDetailRequested(hc::tag::TagView* Source,bool On);
     void                            sigEnvironmentCommandRequested(const QString& Command);
     void                            sig_NotifyCurrentDirectory( const QString& CurrentPath );
 

@@ -1,6 +1,7 @@
 ﻿#pragma once
 #include "commonLibs/columns/columnContracts.hpp"
 #include "ProductContants.hpp"
+#include "tag/tagCommands.hpp"
 
 // 제품 기본값의 편집 지점. 이 헤더를 고친 뒤 다시 빌드하면 새 설치에 적용된다.
 // settings.json에 저장된 값(빈 배열·단축키 해제 포함)은 기본값보다 우선한다.
@@ -484,7 +485,8 @@ DECLARE_CMD( BuiltInCMD_Environment_undo, QObject::tr("환경 변수"), "hc.syst
 DECLARE_CMD( BuiltInCMD_Environment_redo, QObject::tr("환경 변수"), "hc.systemEnvironment.redo", Qt::Key_unknown, QObject::tr("다시 실행") );
 DECLARE_CMD( BuiltInCMD_Environment_profileToggle, QObject::tr("환경 변수"), "hc.systemEnvironment.profileToggle", Qt::Key_unknown, QObject::tr("프로필 사용·해제") );
 
-inline const QVector<TyHC_COMMAND> GlobalBuiltInCMDs = {
+inline const QVector<TyHC_COMMAND> GlobalBuiltInCMDs = [] {
+    QVector<TyHC_COMMAND> Result{
     BuiltInCMD_Navigate_Environment,
     BuiltInCMD_Environment_moveUp,
     BuiltInCMD_Environment_moveDown,
@@ -709,7 +711,11 @@ inline const QVector<TyHC_COMMAND> GlobalBuiltInCMDs = {
     BuiltInCMD_Service_Drivers,
     BuiltInCMD_Service_Copy,
     BuiltInCMD_Service_Menu,
-};
+    };
+    for (const auto& C : hc::tag::Commands)
+        Result.append({QObject::tr("태그"),QLatin1String(C.id_),C.shortcut_,QCoreApplication::translate("TagCommands",C.label_)});
+    return Result;
+}();
 
 namespace hc::defaults
 {
@@ -877,6 +883,7 @@ namespace hc::defaults
                      { "recentProvider",          { ParameterType::String, false } },
                      { "queued",                  { ParameterType::Boolean, false } },
                       { "background",              { ParameterType::Boolean, false } },
+                     { "companions",              { ParameterType::Boolean, false } },
                      { "copyMetadata",            { ParameterType::Boolean, false } },
                      { "copyVerify",              { ParameterType::Boolean, false } },
                      { "copyAcl",                 { ParameterType::Boolean, false } },
@@ -897,6 +904,7 @@ namespace hc::defaults
                      { "recentProvider",          { ParameterType::String, false } },
                      { "queued",                  { ParameterType::Boolean, false } },
                       { "background",              { ParameterType::Boolean, false } },
+                     { "companions",              { ParameterType::Boolean, false } },
                      { "copyMetadata",            { ParameterType::Boolean, false } },
                      { "copyVerify",              { ParameterType::Boolean, false } },
                      { "copyAcl",                 { ParameterType::Boolean, false } },
@@ -907,6 +915,7 @@ namespace hc::defaults
                  { "hc.file.rename",
                    1,
                    { { "destination", { ParameterType::String } },
+                     { "companions",              { ParameterType::Boolean, false } },
                      { "createParents",           { ParameterType::Boolean, false } },
                      { "targetIsName",            { ParameterType::Boolean, false } },
                      { "openCreated",             { ParameterType::Boolean, false } } },
@@ -930,6 +939,7 @@ namespace hc::defaults
                  { "hc.file.delete",
                    1,
                    { { "deleteMode", { ParameterType::String, false } },
+                     { "companions",              { ParameterType::Boolean, false } },
                      { "allowReadOnly",           { ParameterType::Boolean, false } },
                      { "confirmed",               { ParameterType::Boolean, false } } },
                    "file-write" } };
@@ -1582,9 +1592,26 @@ namespace hc::defaults
     {
         return {{"syntax", "hc"}, {"endMatch", "stem"}, {"composing", true}, {"pageSize", 1000}, {"hideInaccessible", true}};
     }
+    inline constexpr QKeyCombination RuleSimulationKey{Qt::Key_F5};
+
+    inline QJsonObject TagSettings()
+    {
+        return {{"version", 1}, {"enabled", true}, {"engine", QJsonObject{{"hosts", 2}}},
+                {"auto",QJsonObject{{"background",false},{"runAtLogon",false},{"retention",30},{"maximum",5000}}},
+                {"online",QJsonObject{{"language",0},{"days",30},{"plex",false}}},
+                {"edit",QJsonObject{{"layout",0},{"preserveTime",true},{"keepRecovery",0},{"recoveryDays",7},{"backup",false},{"separator",0},
+                    {"id3",0},{"keepV1",false},{"removeApe",false},{"taken",0},{"threshold",2},{"policy",0},{"confirmRange",true}}},
+                {"quick",QJsonObject{{"menu",true},{"enter",0},{"leave",0},
+                    {"audio",QJsonArray{"tag.title","tag.artist","tag.album","tag.track","tag.year","tag.genre","tag.rating"}},
+                    {"photo",QJsonArray{"tag.photo.taken","tag.title","tag.comment","tag.keywords","tag.rating","tag.copyright","tag.photo.gps"}},
+                    {"video",QJsonArray{"tag.title","tag.year","tag.genre","tag.comment","tag.video.season","tag.video.episode"}}}},
+                {"cache", QJsonObject{{"maxBytes", 1073741824}, {"missingDays", 30}, {"offlineVolumeDays", 90},
+                                      {"indexerNotify", true}, {"artwork256", true}}}};
+    }
     inline QJsonObject General( bool ExistingInstallation )
     {
         return { { "sizeInHeader", "adaptive2" },
+                 { "tags",                    TagSettings() },
                  { "sizeInFooter",            "adaptive2" },
                  { "useBuiltInShortcuts",     true },
                  { "shortcutPreset",          ExistingInstallation ? ExistingShortcutPreset : FreshShortcutPreset },
@@ -1632,6 +1659,8 @@ namespace hc::defaults
                  { "audioOpenInternally",     false },
                  { "folderSizeOnSpace",       true },
                  { "folderSizeBeforeOperations", false },
+                 { "companions", QJsonObject{{"copy",true},{"move",true},{"rename",true},{"delete",true},
+                      {"groups",QJsonArray{"photoEdit","subtitle","lyrics"}},{"match","all"},{"shared","copyOnly"}} },
                  { "folderSizeUseEverything", true },
                  { "folderSizeMode",          "everything" },
                  { "copyMetadata",            true },
@@ -1650,6 +1679,9 @@ namespace hc::defaults
                  { "queueInsertion",          "last" },
                  { "jobConcurrency",          hc::product::jobConcurrencyDefault },
                  { "jobManagerAutoSize",      true },
+                 { "columnValueCacheMinutes", 10 },
+                 { "columnValueCacheMaxMB",   256 },
+                 { "columnSortApplyMs",       1000 },
                  { "enableJobRecovery",       false },
                  { "saveJobProgress",         false },
                  { "showJobDetails",          false },
@@ -1962,7 +1994,7 @@ namespace hc::defaults
 
     inline QByteArray MenuBarDefaults()
     {
-        return QByteArrayLiteral(
+        const auto Stock=QByteArrayLiteral(
             "{\n"
             "  \"schemaVersion\": 1,\n"
             "  \"menus\": [\n"
@@ -2444,6 +2476,11 @@ namespace hc::defaults
             "    }\n"
             "  ]\n"
             "}");
+        auto Root=QJsonDocument::fromJson(Stock).object();
+        auto Menus=Root["menus"].toArray();
+        hc::tag::InsertTagMenu(Menus);
+        Root["menus"]=Menus;
+        return QJsonDocument(Root).toJson();
     }
 
     inline QList<QKeyCombination> ProtectedScopeKeys()

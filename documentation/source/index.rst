@@ -6,6 +6,8 @@ Welcome to HyperCommander's documentation!
    :caption: Contents:
 
    modules
+   tags
+   lua_api
 
 Indices and tables
 ==================

@@ -17,6 +17,7 @@
 #include "Modules/mdlFileModel.hpp"
 #include "flatListingSession.hpp"
 #include "commonLibs/columns/sortRankWorker.hpp"
+#include "commonLibs/columns/sortCollector.hpp"
 namespace hc::permissions { class DirectoryElevationSession; }
 namespace hc::search { class EverythingSession; }
 
@@ -84,6 +85,11 @@ public:
     static constexpr int GroupKeyRole = hc::columns::GroupKeyRole;
     static constexpr int GroupOrderRole = hc::columns::GroupOrderRole;
     static constexpr int GroupTextRole = hc::columns::GroupTextRole;
+    quint64 SortGeneration() const { return sortGeneration_; }
+    bool NetworkSortPartial() const { return !networkSkipped_.isEmpty() && !SortCollecting() && !sortStopped_; }
+    bool SortCollecting() const { return querySort_ && !sortStopped_ && (collector_.Count() < sortSubmitted_ || collector_.Remaining() || !revisions_.isEmpty() || sortApplied_ != sortSequence_); }
+    bool HasQuerySort() const { return querySort_; }
+    bool SortStopped() const { return sortStopped_; }
     void CancelColumnQueries();
     void ResumeColumnQueries();
     QVector<hc::columns::FieldDefinition> AvailableColumns() const;
@@ -134,7 +140,7 @@ public:
     static constexpr int FlatTreeDepthRole = Qt::UserRole + 77;
     static constexpr int FlatTreeExpanderRole = Qt::UserRole + 78;
     // 시험용: 정렬 작업 스레드가 아직 순위를 계산 중인지.
-    bool SortRanksPending() const { return searchResults_ && sortRanked_ < sortSubmitted_; }
+    bool SortRanksPending() const { return sortRanked_ < sortSubmitted_ || SortCollecting(); }
     std::shared_ptr<hc::storage::IStorageProvider> ProviderFor(const hc::storage::EntrySnapshot& Entry) const;
     static constexpr int FileColorOverrideRole = Qt::UserRole + 66;
     static constexpr int GridSortRole = Qt::UserRole + 65;
@@ -255,6 +261,7 @@ signals:
     void ColumnDisplayChanged();
     void ColumnValuesChanging();
     void ColumnValuesChanged();
+    void SortRowsPrepared(int Rows, qint64 Nanoseconds);
     void ColumnQueryStatus(const QString& Text);
     void ColumnSortCancelled();
     void PageChanged();
@@ -356,10 +363,37 @@ private:
     hc::columns::SortTextOptions sortSubmittedOptions_;
     hc::columns::SortTextOptions sortTextOptions() const;
     void resetSortWorker();
-    void applySortRanks(quint64 Generation, int Rows, QVector<int> Ranks);
+    hc::columns::SortCollector collector_;
+    QVector<Column> sortBindings_;
+    QHash<QUuid, hc::columns::CellValue> pendingDefaults_;
+    QHash<int, hc::columns::SortRow> revisions_;
+    QTimer collectTimer_;
+    QElapsedTimer lastApply_, lastRevision_;
+    quint64 sortSequence_ = 0, sortApplied_ = 0, readySequence_ = 0;
+    QVector<int> readyRanks_;
+    bool querySort_ = false, sortStopped_ = false;
+    QSet<int> networkSkipped_;
+    qint64 lastApplyCostMs_ = 0;
+    int sortPathIndex_ = -1;
+    bool needsRankWorker(const QVector<hc::columns::SortDefinition>& Sorts) const;
+    hc::columns::SortRow makeSortRow(int Row, bool Request, bool& Pending);
+    void reviseSortRow(int Row, bool Request);
+    struct TagSnapshot;
+    std::shared_ptr<TagSnapshot> tagSnapshot_;
+    std::stop_source snapshotStop_;
+    void startSortRows(quint64 Generation);
+    void prepareSortRows(quint64 Generation);
+    void pumpSort();
+    void receiveSortRanks(quint64 Generation, quint64 Sequence, int Rows, QVector<int> Ranks);
+    void applySortRanks(int Rows, QVector<int> Ranks);
+    void pinArchiveRoot();
     void notifySortRanks(const QVector<int>& Previous);
-    hc::columns::CellValue readField(const nsHC::TySpFileSource& Item, const QString& Field, bool Request, bool Urgent = true) const;
-    hc::columns::CellValue evaluateColumn(const nsHC::TySpFileSource& Item, const Column& Binding, bool Request, bool Sort = false) const;
+    void setSortDefinitions(const QVector<hc::columns::SortDefinition>& Sorts);
+    int gridSortRank(int Row, int Column) const;
+    QVector<int> rankSigns_;
+    static constexpr int LargeQueryRows = 32768;
+    hc::columns::CellValue readField(const nsHC::TySpFileSource& Item, const QString& Field, bool Request, bool Urgent = true, bool Collect = false) const;
+    hc::columns::CellValue evaluateColumn(const nsHC::TySpFileSource& Item, const Column& Binding, bool Request, bool Sort = false, bool Visible = false) const;
     QString queryPath(const nsHC::TySpFileSource& Item) const;
     void columnResultsReady(const QSet<QString>& Paths);
     void notifyResumedColumns();
@@ -373,7 +407,7 @@ private:
     bool orderUsesFamilies(const QSet<QString>& Families) const;
     // Rows by query path, rebuilt after structural changes; a stale or missing hit rebuilds once.
     void rebuildQueryRows();
-    QHash<QString, QVector<int>> queryRows_;
+    QHash<QString, QVector<int>> queryRows_, scriptRows_;
     bool queryRowsValid_ = false;
     hc::settings::FileRuleInput fileRuleInput(const nsHC::TySpFileSource& Item) const;
     // Drawn: the row is being painted or is in the viewport; other rows only ask for slow values ahead.

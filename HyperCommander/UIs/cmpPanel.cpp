@@ -28,6 +28,8 @@
 #include "Components/cmpSystemView.hpp"
 #include "Components/cmpRegistryView.hpp"
 #include "Components/cmpEnvironmentView.hpp"
+#include "UniqueLibs/tag/tagView.hpp"
+#include "UniqueLibs/tag/tagDetailView.hpp"
 #include "Components/cmpEnvironmentDetailView.hpp"
 #include "Components/cmpRegistryDetailView.hpp"
 #include "UniqueLibs/registry/registryFavorites.hpp"
@@ -454,7 +456,8 @@ hc::workspace::PaneState CmpPanel::CaptureWorkspace(int OnlyTab) const
         Tab.view_ = View->CaptureWorkspaceView();
         // 시스템 보기는 파일 보기 설정 옆에 따로 둔다. 파일 위치·선택은 덮기 전 그대로 저장된다.
         if (const auto* System = qobject_cast<const CSystemView*>(State->SystemView)) Tab.view_["system"] = System->CaptureState();
-        if (const auto* Environment = qobject_cast<const CEnvironmentView*>(State->SystemView)) Tab.view_["system"] = Environment->CaptureState();
+        if (const auto* Tags=TagEditor(Index)) Tab.view_["system"]=Tags->CaptureState();
+        else if (const auto* Environment = qobject_cast<const CEnvironmentView*>(State->SystemView)) Tab.view_["system"] = Environment->CaptureState();
         else if (const auto* Registry = qobject_cast<const CRegistryView*>(State->SystemView)) Tab.view_["system"] = Registry->CaptureState();
         Result.tabs_.append(std::move(Tab));
     }
@@ -468,7 +471,7 @@ void CmpPanel::RestoreWorkspace(const hc::workspace::PaneState& Pane, const QJso
     // first so replacing a workspace also destroys its hidden model/watchers.
     for (int Index = 0; Index < vecTabStates.size(); ++Index) {
         if (vecTabStates[Index]->QuickView && !CloseQuickView(Index)) return;
-        if (vecTabStates[Index]->SystemView) HideSystemView(Index);
+        if (vecTabStates[Index]->SystemView && !HideSystemView(Index)) return;
     }
     workspaceRestored_ = true; workspaceDefaults_ = Defaults;
     { QSignalBlocker Blocker(ui.tabWidget);
@@ -606,7 +609,10 @@ void CmpPanel::closeTabAt(int Current)
     // Restore the original grid before deleting a preview tab so neither its
     // hidden model nor an active viewer session survives tab closure.
     if (vecTabStates[Current]->QuickView && !CloseQuickView(Current)) return;
-    if (vecTabStates[Current]->SystemView) HideSystemView(Current);
+    if (vecTabStates[Current]->SystemView && !HideSystemView(Current)) {
+        for (int I=0;I<vecTabStates.size();++I) if (vecTabStates[I]->workspace_.id_==ActiveId) ui.tabWidget->setCurrentIndex(I);
+        return;
+    }
     const auto Closing = ui.tabWidget->widget(Current);
     {
         QSignalBlocker Blocker(ui.tabWidget);
@@ -707,7 +713,7 @@ CEnvironmentView* CmpPanel::ShowEnvironmentView()
         if (!restoringSystem_) { emit sig_NotifyPanelActivated(); SetFocusView(Index); }
         return Existing;
     }
-    if (State->SystemView) HideSystemView(Index);
+    if (State->SystemView && !HideSystemView(Index)) return nullptr;
     StopEverythingSearch(false);
     auto* View = new CEnvironmentView; View->SetPanelActive(activePanel_);
     connect(View, &CViewT::sig_NotifyViewActivated, this, &CmpPanel::sig_NotifyPanelActivated);
@@ -735,7 +741,7 @@ CRegistryView* CmpPanel::ShowRegistryView()
         if (!restoringSystem_) { emit sig_NotifyPanelActivated(); SetFocusView(Index); }
         return Existing;
     }
-    if (State->SystemView) HideSystemView(Index);
+    if (State->SystemView && !HideSystemView(Index)) return nullptr;
     StopEverythingSearch(false);
     auto* View = new CRegistryView; View->SetPanelActive(activePanel_);
     connect(View, &CViewT::sig_NotifyViewActivated, this, &CmpPanel::sig_NotifyPanelActivated);
@@ -821,7 +827,7 @@ CSystemView* CmpPanel::ShowSystemView( int Kind )
         }
         HideSystemView( Index );
     }
-    if (State->SystemView) HideSystemView(Index);
+    if (State->SystemView && !HideSystemView(Index)) return nullptr;
     StopEverythingSearch( false );
     auto* View = new CSystemView( Kind == 1 ? CSystemView::Kind::Services : CSystemView::Kind::Processes, nullptr, restoringSystem_ );
     View->SetPanelActive( activePanel_ );
@@ -849,16 +855,88 @@ CSystemView* CmpPanel::ShowSystemView( int Kind )
     return View;
 }
 
-void CmpPanel::HideSystemView( int TabIndex )
+hc::tag::TagView* CmpPanel::TagEditor(int TabIndex) const
 {
-    if( TabIndex < 0 ) TabIndex = ui.tabWidget->currentIndex();
-    if( TabIndex < 0 || TabIndex >= vecTabStates.size() )
-        return;
-    const auto State = vecTabStates[TabIndex];
-    auto* View = State->SystemView;
-    if( !View )
-        return;
+    if (TabIndex<0) TabIndex=ui.tabWidget->currentIndex();
+    return TabIndex>=0 && TabIndex<vecTabStates.size() ? qobject_cast<hc::tag::TagView*>(vecTabStates[TabIndex]->SystemView) : nullptr;
+}
+
+bool CmpPanel::RequestCloseTags()
+{
+    for (int I=0;I<vecTabStates.size();++I)
+        if (auto* View=TagEditor(I); View && !View->RequestClose()) return false;
+    return true;
+}
+
+// An overlay never contributes model indexes, selection or drag sources.
+void CmpPanel::ShowRuleTargets(QStringList Targets)
+{
+    auto* Current=qobject_cast<CGridView*>(GetFocusView(CurrentTabIndex()));
+    for (auto* Grid : findChildren<CGridView*>())
+        if (Grid!=Current && Grid->HasRuleTargets()) Grid->SetRuleTargets({},{});
+    if (Current) Current->SetRuleTargets(CurrentPath(),Targets);
+    processPanelStatusText();
+}
+
+hc::tag::TagView* CmpPanel::ShowTagView()
+{
+    if (!hc::tag::TagView::Enabled()) return nullptr;
+    const int Index=CurrentTabIndex();
+    if (Index<0 || Index>=vecTabStates.size()) return nullptr;
+    materializeTab(Index);
+    const auto State=vecTabStates[Index];
+    if (State->QuickView && !CloseQuickView(Index)) return nullptr;
+    if (auto* Existing=TagEditor(Index)) return Existing;
+    auto* Native=qobject_cast<CFSModel*>(State->Model);
+    auto* Grid=qobject_cast<CGridView*>(State->View);
+    if (!Native || !Grid || !Native->CanUseSnapshot()) return nullptr;
+    if (State->SystemView && !HideSystemView(Index)) return nullptr;
+    const auto Selected=Grid->ShellMenuPaths();
+    QStringList Paths;
+    for (int Row=0;Row<Native->rowCount();++Row) {
+        const auto At=Native->index(Row,0);
+        const auto Entry=Native->GetFileInfo(At);
+        if (Entry && Entry->storageEntry_ && !Entry->storageEntry_->directory_) Paths.append(Native->GetFileFullPath(At));
+    }
+    auto* View=new hc::tag::TagView(Paths,Selected);
+    View->setProperty("fromLeft",objectName()=="cmpLeftPanel");
+    const auto Key=View->Model()->Keys().join("|");
+    View->RestoreState({{"columns",State->View->property("tagColumnSets").toJsonObject()[Key]}});
+    View->ApplyColorScheme(TyStColorSchemeMgr::GetInstance()->Current());
+    connect(View,&CViewT::sig_NotifyViewActivated,this,&CmpPanel::sig_NotifyPanelActivated);
+    connect(View,&hc::tag::TagView::detailRequested,this,[this,View](bool On) {
+        emit sigTagDetailRequested(View,On);
+    });
+    connect(View,&hc::tag::TagView::summaryChanged,this,[this,View] {
+        if (retrieveFocusView()==View) processPanelStatusText();
+    });
+    State->SystemView=View;
+    if (!restoringSystem_ && hc::settings::AppSettings().Read(hc::settings::Section::General).toObject()["tags"].toObject()["edit"].toObject()["layout"].toInt()==1)
+        View->RestoreState({{"layout","two"}});
+    replacePage(Index,View);
+    viewMode_->show();
+    syncPanelChrome();
+    processPanelStatusText();
+    if (!restoringSystem_) { emit sig_NotifyPanelActivated(); SetFocusView(Index); emit sigViewSettingsChanged(); }
+    return View;
+}
+
+bool CmpPanel::HideSystemView( int TabIndex )
+{
+    if (TabIndex<0) TabIndex=CurrentTabIndex();
+    if (TabIndex<0 || TabIndex>=vecTabStates.size()) return false;
+    const auto State=vecTabStates[TabIndex];
+    auto* View=State->SystemView;
+    if (!View) return true;
+    if (auto* Tags=TagEditor(TabIndex)) {
+        if (!Tags->RequestClose()) return false;
+        auto Sets=State->View->property("tagColumnSets").toJsonObject();
+        const auto Saved=Tags->CaptureState();
+        Sets[Saved["columnSet"].toString()]=Saved["customWidths"];
+        State->View->setProperty("tagColumnSets",Sets);
+    }
     View->CloseView();
+    State->workspace_.view_.remove("system");
     State->SystemView = nullptr;
     // 상세 보기가 덮고 있으면 그것을 닫을 때 파일 보기가 돌아온다.
     if( !State->QuickView ) replacePage( TabIndex, State->View );
@@ -873,6 +951,7 @@ void CmpPanel::HideSystemView( int TabIndex )
         SetFocusView( TabIndex );
     }
     emit sigViewSettingsChanged();
+    return true;
 }
 
 void CmpPanel::restoreSystemView( int Index )
@@ -881,6 +960,20 @@ void CmpPanel::restoreSystemView( int Index )
         return;
     const auto Saved = vecTabStates[Index]->workspace_.view_.value( "system" ).toObject();
     const auto Kind = Saved.value( "kind" ).toString();
+    if (Kind=="tag") {
+        const QScopedValueRollback<bool> Restoring(restoringSystem_,true);
+        auto* Model=static_cast<CFSModel*>(vecTabStates[Index]->Model);
+        if (Model && Model->IsLoading()) {
+            connect(Model,&CFSModel::sigRefreshCompleted,this,[this,Model] {
+                const auto Current=CurrentTabIndex();
+                if (Current>=0 && Current<vecTabStates.size() && vecTabStates[Current]->Model==Model)
+                    restoreSystemView(Current);
+            },Qt::ConnectionType(Qt::SingleShotConnection|Qt::QueuedConnection));
+            return;
+        }
+        if (auto* View=ShowTagView()) View->RestoreState(Saved);
+        return;
+    }
     if (Kind == "environment") {
         const QScopedValueRollback<bool> Restoring(restoringSystem_, true);
         if (auto* View = ShowEnvironmentView()) View->RestoreState(Saved);
@@ -898,12 +991,63 @@ void CmpPanel::restoreSystemView( int Index )
         View->RestoreState( Saved );
 }
 
+hc::tag::TagDetailView* CmpPanel::TagDetail(int Index) const
+{
+    if (Index<0) Index=CurrentTabIndex();
+    return Index>=0 && Index<vecTabStates.size() ? qobject_cast<hc::tag::TagDetailView*>(vecTabStates[Index]->QuickView) : nullptr;
+}
+
+void CmpPanel::ToggleTagDetail(hc::tag::TagView* Source,bool On)
+{
+    if (!Source) return;
+    for (int I=0;I<vecTabStates.size();++I) {
+        const auto* Detail=TagDetail(I);
+        if (!Detail || Detail->Source()!=Source) continue;
+        if (On) ui.tabWidget->setCurrentIndex(I);
+        else CloseQuickView(I);
+        return;
+    }
+    if (!On || !OpenTagDetailView(CurrentTabIndex(),Source)) Source->SetDetail(false);
+}
+
+hc::tag::TagDetailView* CmpPanel::OpenTagDetailView(int Index,hc::tag::TagView* Source)
+{
+    if (!Source || Index<0 || Index>=vecTabStates.size()) return nullptr;
+    materializeTab(Index);
+    const auto State=vecTabStates[Index];
+    if (auto* Existing=TagDetail(Index); Existing && Existing->Source()==Source) return Existing;
+    if (auto* Tags=TagEditor(Index); Tags && !Tags->RequestClose()) return nullptr;
+    if (State->QuickView && !CloseQuickView(Index)) return nullptr;
+    auto* Detail=new hc::tag::TagDetailView(Source);
+    Detail->ApplyColorScheme(TyStColorSchemeMgr::GetInstance()->Current());
+    State->QuickView=Detail;
+    connect(Detail,&CViewT::sig_NotifyViewActivated,this,&CmpPanel::sig_NotifyPanelActivated);
+    connect(Detail,&hc::tag::TagDetailView::closeRequested,this,[this,Detail] {
+        for (int I=0;I<vecTabStates.size();++I)
+            if (TagDetail(I)==Detail) { CloseQuickView(I); break; }
+    });
+    connect(Detail,&hc::tag::TagDetailView::statusChanged,Detail,[this,Detail] {
+        if (TagDetail()==Detail) processPanelStatusText();
+    });
+    connect(Source,&hc::tag::TagView::selectionChanged,Detail,[this,Detail] {
+        if (retrieveFocusView()==Detail) processPanelStatusText();
+    });
+    connect(Source,&hc::tag::TagView::summaryChanged,Detail,[this,Detail] {
+        if (retrieveFocusView()==Detail) processPanelStatusText();
+    });
+    replacePage(Index,Detail);
+    updateWorkspaceStatus();
+    syncPanelChrome();
+    return Detail;
+}
+
 void CmpPanel::OpenDetailView( int TabIndex, CSystemView* Source )
 {
     if( TabIndex < 0 || TabIndex >= vecTabStates.size() )
         return;
     materializeTab( TabIndex );
-    if( vecTabStates[TabIndex]->QuickView && !CloseQuickView(TabIndex) ) return;
+    if (auto* Tags=TagEditor(TabIndex); Tags && !Tags->RequestClose()) return;
+    if (vecTabStates[TabIndex]->QuickView && !CloseQuickView(TabIndex)) return;
     const auto State = vecTabStates[TabIndex];
     auto* Detail = new CSystemDetailView;
     State->QuickView = Detail;
@@ -916,6 +1060,7 @@ CEnvironmentDetailView* CmpPanel::OpenEnvironmentDetailView(int TabIndex, CEnvir
     if (TabIndex < 0 || TabIndex >= vecTabStates.size()) return nullptr;
     materializeTab(TabIndex); const auto State = vecTabStates[TabIndex];
     if (auto* Existing = qobject_cast<CEnvironmentDetailView*>(State->QuickView); Existing && Existing->Source() == Source) return Existing;
+    if (auto* Tags=TagEditor(TabIndex); Tags && !Tags->RequestClose()) return nullptr;
     if (State->QuickView && !CloseQuickView(TabIndex)) return nullptr;
     auto* Detail = new CEnvironmentDetailView; State->QuickView = Detail;
     connect(Detail, &CViewT::sig_NotifyViewActivated, this, &CmpPanel::sig_NotifyPanelActivated);
@@ -930,6 +1075,7 @@ CRegistryDetailView* CmpPanel::OpenRegistryDetailView(int TabIndex, CRegistryVie
     if (TabIndex < 0 || TabIndex >= vecTabStates.size()) return nullptr;
     materializeTab(TabIndex); const auto State = vecTabStates[TabIndex];
     if (auto* Existing = qobject_cast<CRegistryDetailView*>(State->QuickView); Existing && Existing->Source() == Source) return Existing;
+    if (auto* Tags=TagEditor(TabIndex); Tags && !Tags->RequestClose()) return nullptr;
     if (State->QuickView && !CloseQuickView(TabIndex)) return nullptr;
     auto* Detail = new CRegistryDetailView; State->QuickView = Detail;
     connect(Detail, &CViewT::sig_NotifyViewActivated, this, &CmpPanel::sig_NotifyPanelActivated);
@@ -959,7 +1105,7 @@ void CmpPanel::RevealFile( const QString& Path )
     materializeTab( Index );
     const auto State = vecTabStates[Index];
     if( State->QuickView && !CloseQuickView(Index) ) return;
-    if( State->SystemView ) HideSystemView( Index );
+    if (State->SystemView && !HideSystemView(Index)) return;
     State->revealName_ = Name;
     const auto* Model = static_cast<CFSModel*>( State->Model );
     if( Model && !State->pending_ && !Model->IsSearchResults() && !Model->IsLoading()
@@ -995,6 +1141,7 @@ void CmpPanel::OpenQuickView( int TabIndex, const QString& FilePath )
         return;
 
     materializeTab(TabIndex);
+    if (auto* Tags=TagEditor(TabIndex); Tags && !Tags->RequestClose()) return;
     if (vecTabStates[TabIndex]->QuickView && !CloseQuickView(TabIndex)) return;
 
     {
@@ -1012,7 +1159,7 @@ void CmpPanel::OpenQuickView( int TabIndex, const QString& FilePath )
 
 bool CmpPanel::CloseQuickView( int TabIndex )
 {
-    const bool RegistryDetail = TabIndex >= 0 && TabIndex < vecTabStates.size() && (qobject_cast<CRegistryDetailView*>(vecTabStates[TabIndex]->QuickView) || qobject_cast<CEnvironmentDetailView*>(vecTabStates[TabIndex]->QuickView));
+    const bool RegistryDetail = TagDetail(TabIndex) || TabIndex >= 0 && TabIndex < vecTabStates.size() && (qobject_cast<CRegistryDetailView*>(vecTabStates[TabIndex]->QuickView) || qobject_cast<CEnvironmentDetailView*>(vecTabStates[TabIndex]->QuickView));
     Q_ASSERT( TabIndex >= 0 && TabIndex < ui.tabWidget->count() );
     if( TabIndex < 0 || TabIndex >= ui.tabWidget->count() )
         return false;
@@ -1271,7 +1418,7 @@ void CmpPanel::ChangeCurrentPath( const QString& Path, const QString& Parameter 
     const int Index = CurrentTabIndex();
     const bool DetailShown = State->QuickView && State->QuickView->GetViewMode() == CViewT::VM_DETAIL;
     if (DetailShown && !CloseQuickView(Index)) return;
-    if (State->SystemView) HideSystemView(Index);
+    if (State->SystemView && !HideSystemView(Index)) return;
     if (DetailShown) SetFocusView(Index);
     auto* Model = static_cast<CFSModel*>(State->Model);
     const bool WasSearch = Model->IsSearchResults();
@@ -1416,8 +1563,7 @@ void CmpPanel::changeVolumeIndex( int index, const QString& Path )
     // 해당 탭에서 QuickView 를 표시하고 있었다면 닫고 GridView 로 전환한다.
     if( State->QuickView && !CloseQuickView(retrieveCurrentIndex()) ) return;
     // 드라이브를 고르면 시스템 보기를 걷고 그 드라이브 루트로 간다.
-    if( State->SystemView )
-        HideSystemView( retrieveCurrentIndex() );
+    if (State->SystemView && !HideSystemView(retrieveCurrentIndex())) return;
 
     const auto ViewMode = State->View->GetViewMode();
     Q_ASSERT( ViewMode == CViewT::VM_GRID );
@@ -1452,6 +1598,10 @@ void CmpPanel::on_tabWidget_currentChanged(int Index)
     for (int Candidate = 0; Candidate < vecTabStates.size(); ++Candidate)
     {
         // 보이지 않는 탭의 시스템 보기는 수집을 멈춘다(설정에 따라).
+        if (Candidate!=Index) {
+            if (TagDetail(Candidate)) CloseQuickView(Candidate);
+            if (auto* Editor=TagEditor(Candidate); Editor && Editor->Detail()) emit sigTagDetailRequested(Editor,false);
+        }
         if (auto* System = qobject_cast<CSystemView*>(vecTabStates[Candidate]->SystemView)) System->SetShown(Candidate == Index);
         if (auto* Environment = qobject_cast<CEnvironmentView*>(vecTabStates[Candidate]->SystemView)) Environment->SetShown(Candidate == Index);
         if (auto* Registry = qobject_cast<CRegistryView*>(vecTabStates[Candidate]->SystemView)) Registry->SetShown(Candidate == Index);
@@ -1467,8 +1617,8 @@ void CmpPanel::on_tabWidget_currentChanged(int Index)
         const bool Selected = Candidate == Index;
         CandidateModel->SetWatchEnabled(Selected, !Selected && CandidateModel->UsesDetailedDirectoryWatch());
     }
-    if (WasPending) restoreSystemView(Index);
-    viewMode_->setVisible(!State->SystemView);
+    if (WasPending || State->workspace_.view_.value("system").toObject()["kind"]=="tag") restoreSystemView(Index);
+    viewMode_->setVisible(!State->SystemView || TagEditor(Index));
     if (search_) { QSignalBlocker Blocker(search_); search_->setText(Search()); }
     if (history_) {
         QSignalBlocker Blocker(history_); history_->clear();
@@ -1645,7 +1795,9 @@ void CmpPanel::initializeUIs()
     });
     connect(FlatMenu, &QMenu::aboutToShow, this, [this, FlatMenu] { populateFlatMenu(FlatMenu); });
     connect(viewMode_, &fm::ui::SegmentedControl::currentIndexChanged, this, [this](int Index) {
-        if (Index < 0 || Index > 3) return;
+        if (Index<0 || Index>4) return;
+        if (Index==4) { if (!ShowTagView()) syncPanelChrome(); return; }
+        if (TagEditor() && !HideSystemView()) { syncPanelChrome(); return; }
         emit sig_NotifyPanelActivated();
         if (const auto State = retrieveFocusState()) {
             auto* View = static_cast<CGridView*>(State->View);
@@ -1765,7 +1917,7 @@ void CmpPanel::StartEverythingSearch(const QString& Query, const QString& Match,
 {
     const auto State = retrieveFocusState(); if (!State || !State->Model || Query.isEmpty()) return;
     // Everything 검색은 파일 목록에 결과를 낸다. 시스템 보기를 걷고 시작한다.
-    if (State->SystemView) HideSystemView(ui.tabWidget->currentIndex());
+    if (State->SystemView && !HideSystemView(ui.tabWidget->currentIndex())) return;
     auto* Model = static_cast<CFSModel*>(State->Model);
     if (!State->searchOrigin_) {
         State->searchOrigin_ = CaptureWorkspace(CurrentTabIndex()).tabs_.front();
@@ -1851,7 +2003,7 @@ void CmpPanel::StartFlatView(const QStringList& Folders)
 {
     const auto State = retrieveFocusState(); const int Index = CurrentTabIndex();
     if (!CanStartFlatView() || Index < 0) return;
-    if (State->SystemView) HideSystemView(Index);
+    if (State->SystemView && !HideSystemView(Index)) return;
     auto* Model = static_cast<CFSModel*>(State->Model);
     auto* View = static_cast<CGridView*>(State->View);
     if (Model->ResultSourceKind() == CFSModel::ResultSource::Everything && State->searchOrigin_) {
@@ -2144,7 +2296,7 @@ void CmpPanel::NavigateHistory(int Offset)
 void CmpPanel::navigateHistoryIndex(int Index)
 {
     const auto State = retrieveFocusState();
-    if (State->SystemView) HideSystemView(ui.tabWidget->currentIndex());
+    if (State->SystemView && !HideSystemView(ui.tabWidget->currentIndex())) return;
     if (State->searchOrigin_) StopEverythingSearch(false);
     if (Index < 0 || Index >= State->workspace_.history_.size() || static_cast<CFSModel*>(State->Model)->IsLoading()) return;
     emit sig_NotifyPanelActivated();
@@ -2163,6 +2315,7 @@ void CmpPanel::syncPanelChrome()
     // 프로세스 · 서비스 · 레지스트리 · 환경 변수 보기는 파일 위치가 아니라 아이콘을 두지 않는다.
     const auto TabGlyph = [this](int Index) {
         const auto& State = *vecTabStates[Index];
+        if (TagEditor(Index)) return fm::style::Glyph::Tag;
         if (State.SystemView || qobject_cast<const CRegistryDetailView*>(State.QuickView) || qobject_cast<const CEnvironmentDetailView*>(State.QuickView))
             return fm::style::Glyph::None;
         if (State.searchOrigin_ && !(State.Model && static_cast<const CFSModel*>(State.Model)->IsFlatListing()))
@@ -2189,7 +2342,17 @@ void CmpPanel::syncPanelChrome()
     Bar->setCurrentIndex(ui.tabWidget->currentIndex());
     const auto State = retrieveFocusState();
     const bool DetailShown = State && State->QuickView && State->QuickView->GetViewMode() == CViewT::VM_DETAIL;
-    path_->parentWidget()->setVisible(DetailShown || (!RegistryView() && !EnvironmentView()));
+    tabs_->setVisible(!TagDetail());
+    ui.frmHDR->setVisible(!TagDetail());
+    path_->parentWidget()->setVisible(!TagDetail() && (DetailShown || (!RegistryView() && !EnvironmentView())));
+    if (TagDetail()) {
+        path_->setFullPath(tr("태그 상세"),false);
+        viewMode_->hide();
+        drive_->setText(tr("태그 상세"));
+        historyButton_->setEnabled(false);
+        emit sigNavigationStateChanged();
+        return;
+    }
     if (State && qobject_cast<CEnvironmentDetailView*>(State->QuickView)) {
         path_->setFullPath(tr("환경 변수 상세"), false); viewMode_->setVisible(false); drive_->setText(tr("환경 변수 상세")); historyButton_->setEnabled(false); emit sigNavigationStateChanged(); return;
     }
@@ -2235,7 +2398,14 @@ void CmpPanel::syncPanelChrome()
     syncFlatChrome();
     { QSignalBlocker ViewBlocker(viewMode_);
       auto* View = static_cast<CGridView*>(retrieveFocusState()->View);
-      viewMode_->setCurrentIndex(QStringList{"one-line", "two-line", "auto", "thumbnails"}.indexOf(View->ListMode()));
+      const bool Tags=TagEditor() || hc::tag::TagView::Enabled();
+      if (Tags!=(viewMode_->items().size()==5)) {
+          QStringList Items{tr("1줄"),tr("2줄"),tr("자동"),tr("썸네일")};
+          if (Tags) Items.append(tr("태그"));
+          viewMode_->setItems(Items);
+      }
+      viewMode_->setVisible(!State->SystemView || TagEditor());
+      viewMode_->setCurrentIndex(TagEditor() ? 4 : int(QStringList{"one-line", "two-line", "auto", "thumbnails"}.indexOf(View->ListMode())));
       viewMode_->button(2)->setToolTip(tr("자동 → %1 · 패널 폭과 잘린 이름 비율 기준").arg(View->IsTwoLine() ? tr("2줄") : tr("1줄"))); }
     const auto Fs = ui.cbxVolume->currentData().value<nsHC::TySpFileSystem>();
     drive_->setText(Fs ? QDir::toNativeSeparators(Fs->GetRoot()) : tr("위치"));
@@ -2521,6 +2691,15 @@ void CmpPanel::processPanelStatusText()
         if (status_) { status_->setLeftText(tr("레지스트리 상세")); status_->setRightText({}); status_->setToolTip(Text); }
         return;
     }
+    if (const auto* Detail=TagDetail(); Detail && Detail->Source()) {
+        if (status_) { status_->setLeftText(Detail->Formats()); status_->setRightText(Detail->StatusHint().isEmpty() ? tr("원본 값은 원본 탭에서 확인하세요.") : Detail->StatusHint()); }
+        return;
+    }
+    if (const auto* Tags=TagEditor()) {
+        ui.lblStatus->setText(Tags->Status());
+        if (status_) { status_->setLeftText(Tags->Status()); status_->setRightText({}); }
+        return;
+    }
     if (const auto* Environment = EnvironmentView()) {
         ui.lblStatus->setText(Environment->SummaryText()); if (status_) { status_->setLeftText(Environment->StatusLeft()); status_->setRightText(Environment->StatusRight()); } applySystemTitle(CurrentTabIndex()); return;
     }
@@ -2591,6 +2770,8 @@ void CmpPanel::processPanelStatusText()
             .arg(GetFormattedSizeText(State->SelectedSize, SizeStyle), GetFormattedSizeText(State->footerTotalSize_, SizeStyle)));
         status_->setRightText((Search().isEmpty() ? tr("폴더 %1개").arg(FolderCount) : tr("검색 결과 %1개").arg(std::max(0, State->ProxyModel->rowCount() - ParentCount))) + " · " + ColumnSource);
         status_->setToolTip(ui.lblStatus->text());
+        if (auto* Grid=qobject_cast<CGridView*>(State->View); Grid && Grid->HasRuleTargets())
+            status_->setRightText(tr("점선 행 = 정리 미리보기 · 아직 쓰지 않음"));
     }
 }
 

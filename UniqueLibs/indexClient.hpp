@@ -1,6 +1,7 @@
 ﻿#pragma once
 
 #include "commonLibs/index/indexProtocol.hpp"
+#include "commonLibs/index/propsProtocol.hpp"
 #include <QByteArray>
 #include <QCryptographicHash>
 #include <QDeadlineTimer>
@@ -91,6 +92,63 @@ namespace hc::index
             return Result;
         }
 
+        // Nonblocking, read-only wakeup channel. The owner reconnects if the daemon restarts.
+        bool Subscribe(QLocalSocket& Socket, const QString& Folder, std::function<void(QStringList)> Notify) const
+        {
+            if (!propsWire::LocalPath(Folder) || pipe_.isEmpty() || pipe_.contains('/') || pipe_.contains('\\')) return false;
+            const auto Name = (QStringLiteral("\\\\.\\pipe\\") + pipe_).toStdWString();
+            const bool Service = pipe_ == "HyperCommander.Index";
+            const auto Pipe = CreateFileW(Name.c_str(), GENERIC_READ | FILE_WRITE_DATA,
+                0, nullptr, OPEN_EXISTING, FILE_FLAG_OVERLAPPED | SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION, nullptr);
+            if (Pipe == INVALID_HANDLE_VALUE) return false;
+            Socket.setReadBufferSize(sizeof(FrameHeader) + MaxPayload);
+            if ((Service && !RegisteredServicePeer(Pipe)) || !Socket.setSocketDescriptor(reinterpret_cast<qintptr>(Pipe))) {
+                CloseHandle(Pipe);
+                return false;
+            }
+            QObject::connect(&Socket, &QLocalSocket::readyRead, &Socket, [&Socket, Folder, Notify, Hello = true]() mutable {
+                while (Socket.bytesAvailable() >= sizeof(FrameHeader)) {
+                    FrameHeader H{};
+                    if (Socket.peek(reinterpret_cast<char*>(&H), sizeof(H)) != sizeof(H) || H.length_ > MaxPayload ||
+                        H.requestId_ != (Hello ? 1 : 2) || H.type_ != (Hello ? Message::Hello : Message::PropsSubscribe))
+                        return Socket.abort();
+                    if (Socket.bytesAvailable() < qint64(sizeof(H) + H.length_)) return;
+                    Socket.read(sizeof(H));
+                    const auto Body = Socket.read(H.length_);
+                    const auto Object = QJsonDocument::fromJson(Body).object();
+                    if (Hello) {
+                        if (H.flags_ != Final || !(propsWire::Negotiated(Object) & propsWire::Subscribe)) return Socket.abort();
+                        Hello = false;
+                        Socket.write(Frame(Message::PropsSubscribe, 2, 0, Folder.toUtf8()));
+                        Socket.flush();
+                        continue;
+                    }
+                    if (Body == propsWire::Rescan) { Notify({}); continue; }
+                    if (H.flags_ != Partial) return Socket.abort();
+                    if (Object["subscribed"].toBool()) continue;
+                    const auto Paths = Object["paths"].toArray();
+                    if (Object["scope"] != Folder || Paths.isEmpty() || Paths.size() > propsWire::MaxChanges) return Socket.abort();
+                    QStringList Changes;
+                    for (const auto& Item : Paths) {
+                        const auto Path = Item.toString();
+                        if (!propsWire::LocalPath(Path) || !Path.startsWith(Folder.endsWith('/') ? Folder : Folder + '/', Qt::CaseInsensitive))
+                            return Socket.abort();
+                        Changes.append(Path);
+                    }
+                    Notify(Changes);
+                }
+            });
+            Socket.write(Frame(Message::Hello, 1, 0, propsWire::Hello(propsWire::Subscribe)));
+            Socket.flush();
+            return true;
+        }
+
+        int Negotiate(Connection& Session, int Bits, std::stop_token Stop = {}) const
+        {
+            const auto Hello = Request(Session, Message::Hello, propsWire::Hello(Bits), 1000, Stop);
+            return Hello ? propsWire::Negotiated(QJsonDocument::fromJson(*Hello).object()) & Bits : 0;
+        }
+
         // 한 프레임(MaxPayload)보다 큰 응답: Partial 프레임들의 페이로드를 Final 프레임까지 이어 붙인다.
         std::optional<QByteArray> RequestStream(Message Type, const QByteArray& Payload, int TimeoutMs, qsizetype MaxBytes) const
         {
@@ -114,7 +172,7 @@ namespace hc::index
                 if (!DuplicateHandle(GetCurrentProcess(), Session->handle_, GetCurrentProcess(), &PipeHandle, 0, FALSE, DUPLICATE_SAME_ACCESS)) return {};
             } else for (;;) {
                 // A user-mode server never needs to impersonate the caller to answer a request.
-                const DWORD Write = pipe_ == QStringLiteral("HyperCommander.Index") ? FILE_WRITE_DATA : GENERIC_WRITE;
+                constexpr DWORD Write = FILE_WRITE_DATA;
                 PipeHandle = CreateFileW(Name.c_str(), GENERIC_READ | Write, 0, nullptr, OPEN_EXISTING,
                     FILE_FLAG_OVERLAPPED | SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION, nullptr);
                 if (PipeHandle != INVALID_HANDLE_VALUE) break;

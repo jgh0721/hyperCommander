@@ -1,7 +1,9 @@
 find_package(Qt6 6.12.1 REQUIRED COMPONENTS ZlibPrivate)
 qt_add_library(hc_index_content STATIC content/extract.cpp content/contentIndex.cpp content/hangulTokenizer.cpp
-    content/contentSniff.cpp content/extractWorker.cpp content/legacyOffice.cpp content/hwp5Text.cpp content/rtfText.cpp)
-target_include_directories(hc_index_content PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+    content/contentSniff.cpp content/extractWorker.cpp content/tagRangeSource.cpp content/legacyOffice.cpp content/hwp5Text.cpp content/rtfText.cpp)
+add_dependencies(hc_index_content hc_tag_package)
+target_include_directories(hc_index_content PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}" "${PROJECT_SOURCE_DIR}/commonLibs"
+    "${PROJECT_SOURCE_DIR}/HyperCommanderAdmin" "${PROJECT_BINARY_DIR}/HyperCommanderBuiltInPlugin/HyperTag/$<CONFIG>")
 target_precompile_headers(hc_index_content PRIVATE stdafx.h)
 target_compile_options(hc_index_content PRIVATE $<$<COMPILE_LANG_AND_ID:CXX,MSVC>:/utf-8>)
 target_link_libraries(hc_index_content PUBLIC hc_document_search_core hc_index_content_engine PRIVATE Qt6::Network Qt6::CorePrivate Qt6::ZlibPrivate hc_pdfium_runtime hc_epub_package shlwapi ole32 uuid advapi32 delayimp)
@@ -25,11 +27,12 @@ target_link_libraries(hc_index_segments PUBLIC Qt6::Core PRIVATE Qt6::Network)
 
 qt_add_library(hc_index_content_engine STATIC
     content/textNormalize.cpp content/contentTokenizer.cpp content/contentQuery.cpp
-    content/postingCodec.cpp content/bodyStore.cpp
+    content/postingCodec.cpp content/bodyStore.cpp content/propsStore.cpp content/mediaCandidates.cpp
     content/contentSegmentWriter.cpp content/contentSegmentReader.cpp
     content/contentCatalog.cpp content/contentJournal.cpp content/volumeStore.cpp
     content/contentSegmentMerge.cpp content/foldPolicy.cpp)
-target_include_directories(hc_index_content_engine PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}" "${PROJECT_SOURCE_DIR}")
+target_include_directories(hc_index_content_engine PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}" "${PROJECT_SOURCE_DIR}"
+    "${PROJECT_SOURCE_DIR}/HyperCommanderAdmin" "${PROJECT_SOURCE_DIR}/commonLibs")
 target_precompile_headers(hc_index_content_engine PRIVATE stdafx.h)
 target_compile_options(hc_index_content_engine PRIVATE $<$<COMPILE_LANG_AND_ID:CXX,MSVC>:/utf-8>)
 target_compile_definitions(hc_index_content_engine PRIVATE _WIN32_WINNT=0x0A00 WINVER=0x0A00)
@@ -50,6 +53,13 @@ target_include_directories(hc-indexd PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
 target_precompile_headers(hc-indexd PRIVATE stdafx.h)
 target_compile_options(hc-indexd PRIVATE $<$<COMPILE_LANG_AND_ID:CXX,MSVC>:/utf-8>)
 target_link_libraries(hc-indexd PRIVATE Qt6::Core Qt6::Network hc_index_content hc_index_storage hc_index_segments hc_system advapi32 shell32 ole32 wtsapi32 userenv)
+if(BUILD_TESTING)
+    target_sources(hc-indexd PRIVATE content/tagMetrics.cpp content/tagMetrics.hpp)
+    target_compile_definitions(hc-indexd PRIVATE HC_TAG_METRICS)
+    target_include_directories(hc-indexd PRIVATE "${PROJECT_SOURCE_DIR}/HyperCommanderAdmin" "${PROJECT_SOURCE_DIR}/commonLibs")
+    target_link_libraries(hc-indexd PRIVATE hc_builtin_tag)
+    add_dependencies(hc-indexd hc-plugin-host-x64)
+endif()
 hc_add_version_resource(hc-indexd "HyperCommander File Indexer" ICON "${CMAKE_CURRENT_SOURCE_DIR}/resources/hc-indexd.ico")
 hc_enable_qt_deployment(hc-indexd)
 hc_deploy_document_engine(hc-indexd)

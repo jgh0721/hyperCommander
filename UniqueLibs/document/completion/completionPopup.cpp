@@ -338,10 +338,10 @@ void CompletionPopupWidget::refreshFooter()
 {
     const QString text = footerVisible_ ? currentItem().description : QString{};
     const bool wasVisible = !footer_->isHidden();
-    footer_->setText( footer_->fontMetrics().elidedText( text, Qt::ElideRight, qMax( 80, width() - 18 ) ) );
+    footer_->setText( footer_->wordWrap() ? text : footer_->fontMetrics().elidedText( text, Qt::ElideRight, qMax( 80, width() - 18 ) ) );
     footer_->setToolTip( text );
     footer_->setVisible( !text.isEmpty() );
-    if( wasVisible != !text.isEmpty() && isVisible() )
+    if( ( wasVisible != !text.isEmpty() || footer_->wordWrap() ) && isVisible() )
         resizeToRows();
 }
 
@@ -630,9 +630,11 @@ void CompletionPopupWidget::resizeToRows()
         widest = qMax( widest, labelWidth + qMin( detailWidth, kMaxDetailHint ) );
     }
     const int chrome = kIconSize + kMargin * 6 + list_->verticalScrollBar()->sizeHint().width();
-    const int footer = footer_->isHidden() ? 0 : footer_->sizeHint().height();
-
-    setFixedSize( qBound( 280, widest + chrome, 720 ), rowHeight * rows + 2 + footer );
+    int popupWidth = qBound( 280, widest + chrome, 720 );
+    if( !footer_->isHidden() && footer_->wordWrap() )
+        popupWidth = qMax( popupWidth, qMin( 720, footer_->fontMetrics().horizontalAdvance( footer_->text() ) + 28 ) );
+    const int footer = footer_->isHidden() ? 0 : footer_->wordWrap() ? footer_->heightForWidth( popupWidth - 2 ) : footer_->sizeHint().height();
+    setFixedSize( popupWidth, rowHeight * rows + 2 + footer );
 }
 
 QString CompletionPopupWidget::currentInsertText() const

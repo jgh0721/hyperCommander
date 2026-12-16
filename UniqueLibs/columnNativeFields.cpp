@@ -1,5 +1,6 @@
 ﻿#include "stdafx.h"
 #include "columnNativeFields.hpp"
+#include "commonLibs/cmnPath.hpp"
 #include "UniqueLibs/nativeFilePath.hpp"
 #include "UniqueLibs/productDefaults.hpp"
 #include <QBuffer>

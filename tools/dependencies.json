@@ -2,6 +2,156 @@
   "schemaVersion": 1,
   "components": [
     {
+      "name": "TagLib",
+      "version": "2.3.2",
+      "license": "MPL-1.1",
+      "source": "https://taglib.org/releases/taglib-2.3.2.tar.gz",
+      "root": "tools/tag",
+      "inputs": [
+        "source-lock.json",
+        "NOTICE.txt"
+      ],
+      "note": "static, zlib, no bindings/examples/tests. SHA-256 3ca2d8afaa7f1cf7f6ed10e511ebc368bfacd6dcaa3dbfa690b89e502e8963dc"
+    },
+    {
+      "name": "utfcpp",
+      "version": "4.0.6",
+      "license": "BSL-1.0",
+      "source": "https://codeload.github.com/nemtrif/utfcpp/tar.gz/b26a5f718f4f370af1852a0d5c6ae8fa031ba7d0",
+      "root": "tools/tag",
+      "inputs": [
+        "source-lock.json",
+        "NOTICE.txt"
+      ],
+      "note": "headers. SHA-256 14de07149331d5f46d20e12519c6a1101d1982d67e4ae30097ae03375b0fa984"
+    },
+    {
+      "name": "LibRaw",
+      "version": "0.22.2",
+      "license": "CDDL-1.0",
+      "source": "https://www.libraw.org/data/LibRaw-0.22.2.tar.gz",
+      "root": "tools/tag",
+      "inputs": [
+        "source-lock.json",
+        "NOTICE.txt"
+      ],
+      "note": "static reentrant, LIBRAW_NODLL, no external decoders. SHA-256 de86b035655accff8d4010f1a221fdf50d353cb7b1422ba26f14a0db92612cfa"
+    },
+    {
+      "name": "TinyEXIF",
+      "version": "1.1.0",
+      "license": "MIT AND BSD-2-Clause",
+      "source": "https://codeload.github.com/cdcseacave/TinyEXIF/tar.gz/8c22aff20f289a9ced263e43868e6c53c60c6fe2",
+      "root": "tools/tag",
+      "inputs": [
+        "source-lock.json",
+        "NOTICE.txt"
+      ],
+      "note": "static, TINYEXIF_NO_XMP_SUPPORT. SHA-256 ba39948e8ff799b891e06ed0df5b3ad3de646ad8aa5bc453aa3743b0fe812b77"
+    },
+    {
+      "name": "ZenLib",
+      "version": "0.4.41",
+      "license": "Zlib",
+      "source": "https://codeload.github.com/MediaArea/ZenLib/tar.gz/894980d3ecbc843d6ac685493f8f2ed5c2b6864c",
+      "root": "tools/tag",
+      "inputs": [
+        "source-lock.json",
+        "NOTICE.txt"
+      ],
+      "note": "static, Unicode. SHA-256 1dafb6ae0a2404d9451a29b7fd5cd8dfcc641b17a7f46d755b93931f04dca364"
+    },
+    {
+      "name": "MediaInfoLib",
+      "version": "26.10",
+      "license": "BSD-2-Clause",
+      "source": "https://codeload.github.com/MediaArea/MediaInfoLib/tar.gz/153ad67a62172534b401e9d9a5752dc759fff77b",
+      "root": "tools/tag",
+      "inputs": [
+        "source-lock.json",
+        "NOTICE.txt"
+      ],
+      "note": "static, no curl/mms/graphviz, kit zlib. SHA-256 ff18628b20ea2439ef1924acd7376689ef9307f904136be5b16d8f807f2fbd86"
+    },
+    {
+      "name": "libheif",
+      "version": "1.23.6",
+      "license": "LGPL-3.0-or-later",
+      "source": "https://codeload.github.com/strukturag/libheif/tar.gz/refs/tags/v1.23.6",
+      "root": "tools/tag",
+      "inputs": [
+        "source-lock.json",
+        "NOTICE.txt"
+      ],
+      "note": "separate DLL, no codecs (0-6). SHA-256 c9a00b0452f5c16d72ef71e5e40c0e90fbe2ad37148d27a1b2f9bb21546f5f03"
+    },
+    {
+      "name": "XMPToolkit",
+      "version": "2025.03",
+      "license": "BSD-3-Clause",
+      "source": "https://codeload.github.com/adobe/XMP-Toolkit-SDK/tar.gz/581c41213ddcee1fbc72cbb532531102a6617a25",
+      "root": "tools/tag",
+      "inputs": [
+        "source-lock.json",
+        "build_optional.py",
+        "optional/CMakeLists.txt"
+      ],
+      "note": "optional XMPCore DLL with Expat. SHA-256 7e9f4b0d62979e1a7d44e16febfe2c6ab337ceccdaf1dad092666ac14b2fdcd5"
+    },
+    {
+      "name": "Chromaprint",
+      "version": "1.6.2",
+      "license": "MIT AND LGPL-2.1-or-later",
+      "source": "https://codeload.github.com/acoustid/chromaprint/tar.gz/3b38c100022bdfb49be7797c4828a476f1621d55",
+      "root": "tools/tag",
+      "inputs": [
+        "source-lock.json",
+        "build_optional.py",
+        "optional/CMakeLists.txt"
+      ],
+      "note": "optional DLL with KissFFT. SHA-256 c68c77e11c9afe905117e3af24eb1bd802342d19b6d4629bae3bebc912df1dc6"
+    },
+    {
+      "name": "KissFFT",
+      "version": "131.2.0",
+      "license": "BSD-3-Clause",
+      "source": "https://codeload.github.com/mborgerding/kissfft/tar.gz/7bce4153c6bc8aba2db0e889e576f9d00505cbe1",
+      "root": "tools/tag",
+      "inputs": [
+        "source-lock.json",
+        "build_optional.py",
+        "optional/CMakeLists.txt"
+      ],
+      "note": "static float. SHA-256 7ad1124648a46977b16ddde03bf243bcd52fc452516c57016584ab4b4f2baadc"
+    },
+    {
+      "name": "Expat",
+      "version": "2.7.5",
+      "license": "MIT",
+      "source": "https://codeload.github.com/libexpat/libexpat/tar.gz/f31adfd584b7f6c50bbf4d22eb928538ffc9145a",
+      "root": "tools/tag",
+      "inputs": [
+        "source-lock.json",
+        "build_optional.py",
+        "optional/CMakeLists.txt"
+      ],
+      "note": "static XML parser. SHA-256 595322e2a8f96a03b1cc985b34dc644f9716a7365889a1828929f782f8ea4d6e"
+    },
+    {
+      "name": "zlib-ng (HyperTag)",
+      "version": "2.3.3",
+      "license": "Zlib",
+      "source": "https://github.com/zlib-ng/zlib-ng/tree/2.3.3",
+      "root": "E:/QtBuild/tools/vcpkg/installed/qt-x64-hybrid-crt",
+      "inputs": [
+        "include/zlib.h",
+        "lib/zlibstatic.lib",
+        "debug/lib/zlibstaticd.lib",
+        "share/zlib/copyright"
+      ],
+      "note": "Static Hybrid CRT dependency supplied by the selected Qt kit."
+    },
+    {
       "name": "Qt",
       "version": "6.12.1 custom VC2026 x64 Hybrid CRT kit",
       "license": "NOASSERTION",

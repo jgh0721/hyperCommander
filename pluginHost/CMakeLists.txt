@@ -33,7 +33,7 @@ target_sources(hc_plugin_process PRIVATE archiveCodec.cpp archiveCodec.hpp hoste
 target_sources(hc_plugin_process PRIVATE approvedWcxBackend.cpp approvedWcxBackend.hpp)
 target_sources(hc_plugin_process PRIVATE wlxDetection.cpp wlxDetection.hpp)
 target_sources(hc_plugin_process PRIVATE hostedDataProviders.cpp hostedDataProviders.hpp ../commonLibs/plugins/metadataProvider.hpp ../commonLibs/plugins/contentConverter.hpp)
-target_link_libraries(hc_plugin_process PUBLIC hc_plugin_manifest hc_package_verification PRIVATE advapi32 user32)
+target_link_libraries(hc_plugin_process PUBLIC hc_plugin_manifest hc_package_verification PRIVATE hc_tag_heif advapi32 user32)
 if(HC_RHWP_PRODUCT_RUNTIME_DIRECTORY AND HC_RHWP_APPROVED_INVENTORY_SHA256)
     target_compile_definitions(hc_plugin_process PRIVATE HC_RHWP_HOST_RUNTIME=1)
 endif()

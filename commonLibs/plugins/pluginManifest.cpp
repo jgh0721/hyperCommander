@@ -97,6 +97,12 @@ namespace hc::plugins
         case PluginFormat::Wlx: Allowed = {Extension::Viewer}; break;
         case PluginFormat::Wfx:
         case PluginFormat::DopusVfs: Allowed = {Extension::StorageRead, Extension::StorageWrite}; break;
+        case PluginFormat::Tag:
+            if (Manifest.id_ != "hc.builtin.hypertag" || Manifest.binary_ != "hc_tag_core.dll"
+                || Manifest.execution_ != ExecutionMode::Isolated || Manifest.architecture_ != Architecture::X64
+                || !Manifest.dependencies_.empty() || !Manifest.helpers_.empty() || !Manifest.packageRoot_.empty()
+                || Manifest.permissions_.size() != 1 + size_t(Manifest.permissions_.contains(Permission::WriteContent))) return Invalid("plugin-tag-contract");
+            Allowed = {Extension::Metadata}; break;
         case PluginFormat::Wdx: Allowed = {Extension::Metadata}; break;
         default: return Invalid("plugin-format");
         }

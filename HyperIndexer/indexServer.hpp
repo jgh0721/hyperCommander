@@ -8,7 +8,7 @@
 namespace hc::index
 {
     namespace compat { class Sdk2; class Sdk3; }
-    namespace service { class BridgeLauncher; }
+    namespace service { class BridgeLauncher; class QueryAccess; }
     class IndexServer : public QLocalServer
     {
     public:
@@ -29,7 +29,8 @@ namespace hc::index
         bool relayAllowed(QLocalSocket* Client) const;
         // Chunked: a result larger than one frame goes out as Partial frames followed by Final.
         void runRequest(QLocalSocket* Client, const FrameHeader& Header,
-            std::function<std::optional<QByteArray>(const std::atomic_bool&)> Work, bool Chunked = false);
+            std::function<std::optional<QByteArray>(const std::atomic_bool&)> Work, bool Chunked = false,
+            std::function<bool()> Recheck = {});
         void dispatchQuery(QLocalSocket* Client, const FrameHeader& Header, const SearchRequest& Query);
         // 설정을 바꾸고 필요할 때만 카탈로그를 다시 구성한다(본문 tokenizer 표시만 바뀐 것은 다시 구성하지 않는다).
         void applyConfig(const QJsonObject& Previous);
@@ -42,7 +43,13 @@ namespace hc::index
         IndexConfig& config_;
         bool service_;
         QHash<QLocalSocket*, QHash<quint32, std::shared_ptr<std::atomic_bool>>> pending_;
-        QHash<QLocalSocket*, QHash<quint32, QString>> subscriptions_;
+        struct Subscription {
+            QString folder_;
+            Message type_;
+            std::shared_ptr<service::QueryAccess> caller_;
+        };
+        QHash<QLocalSocket*, QHash<quint32, Subscription>> subscriptions_;
+        QHash<QLocalSocket*, int> features_;
         QThreadPool queries_;
         int clients_ = 0;
         service::ConnectionQuota quota_;
@@ -54,9 +61,11 @@ namespace hc::index
             std::shared_ptr<std::atomic_bool> contentCancel_;
             QByteArray context_;
             bool initialized_ = false;
+            quint32 scanned_ = 0, emitted_ = 0;
             std::mutex mutex_;
             QueryCursor(SearchRequest Query, quint32 Id, QByteArray Context)
-                : query_(std::move(Query)), id_(Id), names_(query_), context_(std::move(Context))
+                : query_(std::move(Query)), id_(Id), names_(query_.match_ == "props"
+                    ? SearchRequest{query_.text_, "syntax", query_.scope_, 0, 1000, 0, query_.sort_, query_.descending_} : query_), context_(std::move(Context))
             {
                 if (query_.match_ == "content") contentCancel_ = std::make_shared<std::atomic_bool>(false);
             }

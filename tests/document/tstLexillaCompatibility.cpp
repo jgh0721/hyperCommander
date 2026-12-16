@@ -15,7 +15,9 @@ class LexillaCompatibilityTest : public QObject
 private slots:
     void registeredLanguages()
     {
-        QFile File(QStringLiteral(HC_LEXER_REGISTRY));
+        const auto Source = qEnvironmentVariable("HC_TEST_SOURCE_DIR");
+        QFile File(Source.isEmpty() ? QStringLiteral(HC_LEXER_REGISTRY)
+                                    : Source + "/HyperEditor/resources/text/lexers.json");
         QVERIFY(File.open(QIODevice::ReadOnly));
         const auto Languages = QJsonDocument::fromJson(File.readAll()).object()["languages"].toArray();
         QVERIFY(!Languages.isEmpty());

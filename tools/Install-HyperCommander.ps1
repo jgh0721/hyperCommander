@@ -8,6 +8,7 @@ $Root = Split-Path $PSScriptRoot -Parent
 Import-Module (Join-Path $PSScriptRoot 'update/ProductSigning.psm1') -Force -DisableNameChecking
 # Root files the oldest supported updater does not own ship under the carrier folder.
 $Floor = Get-UpdateFloor
+$Ownership = Get-UpdateOwnership
 $Kit = 'D:\Qt\Qt-6.12.1-VC2026-X64-H-MD-2026-11-26\bin\qt-cmake.bat'
 if (-not $SkipBuild) {
     Push-Location $Root
@@ -56,8 +57,8 @@ $Files = [Collections.Generic.List[string]]::new()
 $Hashes = [Collections.Generic.Dictionary[string,string]]::new([StringComparer]::OrdinalIgnoreCase)
 foreach ($Entry in $Product.files) {
     $Relative = [string]$Entry.path
-    if ($Relative -match '(^/|^[A-Za-z]:|(^|/)\.\.(/|$))' -or $Relative.Contains('\') -or
-        ($Relative -notmatch '^(HyperCommander(?:Admin|Updater)?\.exe|HyperEditor\.exe|Libs/RootFiles/(?:HyperCompare(?:Cli)?|hc-markdown-render|hc-rst-preview|hc-indexd|HyperEpubWeb)\.exe|QtWebEngineProcess\.exe|hc-(?:plugin-host-x64|plugin-inspect|search-index)\.exe|(?:Qt6|vcruntime|msvcp|concrt|d3dcompiler_|opengl32sw|pdfium)[A-Za-z0-9_.]*\.dll|Libs/(?:platforms|imageformats|iconengines|styles|generic|networkinformation|tls|sqldrivers|printsupport|multimedia|ffmpeg)/[A-Za-z0-9_.-]+\.dll|Libs/translations/[A-Za-z0-9_.-]+\.qm|Libs/(?:resources|translations/qtwebengine_locales)/[^:]+|Libs/Fonts/D2Coding\.rcc|Licenses/[^:]+|Addons/WCX/IsoImage/[^:]+|Addons/WLX/HyperViewer/[^:]+|Third-Party/(?:SevenZip|AlzEgg)/[^:]+)$' -and -not $RhwpPins.ContainsKey($Relative) -and -not $EpubPins.ContainsKey($Relative)) -or
+    if (-not (Test-UpdateOwnedPath $Relative $Ownership) -or $Relative -match '(^/|^[A-Za-z]:|(^|/)\.\.(/|$))' -or $Relative.Contains('\') -or
+        ($Relative -notmatch '^(HyperCommander(?:Admin|Updater)?\.exe|HyperEditor\.exe|Libs/RootFiles/(?:HyperCompare(?:Cli)?|hc-markdown-render|hc-rst-preview|hc-indexd|HyperEpubWeb)\.exe|QtWebEngineProcess\.exe|hc-(?:plugin-host-x64|plugin-inspect|search-index)\.exe|(?:Qt6|vcruntime|msvcp|concrt|d3dcompiler_|opengl32sw|pdfium)[A-Za-z0-9_.]*\.dll|Libs/(?:platforms|imageformats|iconengines|styles|generic|networkinformation|tls|sqldrivers|printsupport|multimedia|ffmpeg)/[A-Za-z0-9_.-]+\.dll|Libs/translations/[A-Za-z0-9_.-]+\.qm|Libs/(?:resources|translations/qtwebengine_locales)/[^:]+|Libs/Fonts/D2Coding\.rcc|Licenses/[^:]+|Addons/WCX/IsoImage/[^:]+|Addons/WLX/HyperViewer/[^:]+|Third-Party/(?:SevenZip|AlzEgg)/[^:]+)$' -and $Relative -cne 'Libs/libheif/libheif.dll' -and -not ($Relative.StartsWith($Floor.carrier) -and $Floor.carried -ccontains $Relative.Substring($Floor.carrier.Length)) -and -not $RhwpPins.ContainsKey($Relative) -and -not $EpubPins.ContainsKey($Relative)) -or
         $Relative -match '(^|/)Qt6Test' -or $Entry.sha256 -notmatch '^[A-Fa-f0-9]{64}$' -or $Hashes.ContainsKey($Relative)) {
         throw "Invalid product inventory entry: $Relative"
     }
@@ -68,7 +69,7 @@ foreach ($Entry in $Product.files) {
     $Files.Add($Relative); $Hashes.Add($Relative, $Entry.sha256)
 }
 $ViewerPackage = 'Addons/WLX/HyperViewer/'
-foreach ($Required in @(@('HyperCommander.exe','HyperEditor.exe','Libs/platforms/qwindows.dll','pdfium.dll',($ViewerPackage + 'hyperviewer.json'),($ViewerPackage + 'source-lock.json')) +
+foreach ($Required in @(@('HyperCommander.exe','HyperEditor.exe','Libs/libheif/libheif.dll','Libs/platforms/qwindows.dll','pdfium.dll',($ViewerPackage + 'hyperviewer.json'),($ViewerPackage + 'source-lock.json')) +
         @($Floor.carried | ForEach-Object { $Floor.carrier + $_ }))) {
     if (-not $Hashes.ContainsKey($Required)) { throw "Required product input is absent: $Required" }
 }
@@ -128,8 +129,15 @@ try {
     $Bundle = @($Floor.carried | Where-Object { $Hashes.ContainsKey($Floor.carrier + $_) }); [array]::Reverse($Bundle)
     $Foreign = @($Bundle | Where-Object {
         $Target = Join-Path $Destination $_
+        Assert-UpdatePlainPath $Target
         (Test-Path -LiteralPath $Target) -and (Get-FileHash -LiteralPath $Target -Algorithm SHA256).Hash -ne $Hashes[$Floor.carrier + $_] -and
-            -not $(try { $null = Assert-UpdateSignature $Target $_; $true } catch { $false })
+            -not $(
+                $Name = $_
+                $PreviousCopy = @(if ($Previous -and $Name.Contains('/')) {
+                    $Previous.files | Where-Object { $_.path -ceq ($Floor.carrier + $Name) }
+                })
+                $PreviousCopy.Count -eq 1 -and (Get-FileHash -LiteralPath $Target -Algorithm SHA256).Hash -eq $PreviousCopy[0].sha256
+            ) -and -not $(try { $null = Assert-UpdateSignature $Target $_; $true } catch { $false })
     })
     if ($Foreign.Count) { Write-Warning "Kept non-product files; Carried executables were not copied to the installation root: $($Foreign -join ', ')" }
     else {
@@ -143,6 +151,7 @@ try {
                     Copy-Item -LiteralPath $Target -Destination $Backup
                 }
                 $Changed.Add(@{target=$Target; backup=$Backup; existed=$Existed})
+                [IO.Directory]::CreateDirectory((Split-Path $Target -Parent)) | Out-Null
                 Copy-Item -LiteralPath (Join-Path $Destination ($Floor.carrier + $Name)) -Destination $Target -Force
             }
             if ((Get-FileHash -LiteralPath $Target -Algorithm SHA256).Hash -ne $Hash) { throw "Promoted hash mismatch: $Name" }
@@ -176,6 +185,7 @@ if ($Previous -and $Previous.files) {
     $Folders = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
     foreach ($Entry in $Previous.files) {
         $Relative = [string]$Entry.path
+        if (-not (Test-UpdateOwnedPath $Relative $Ownership)) { continue }
         # Earlier inventories listed HyperCompare at ROOT; that copy now comes from the carrier.
         if ($Hashes.ContainsKey($Relative) -or $Floor.carried -contains $Relative -or $Relative -match '(^/|^[A-Za-z]:|(^|/)\.\.(/|$))' -or $Relative.Contains('\')) { continue }
         $Target = Join-Path $Destination $Relative

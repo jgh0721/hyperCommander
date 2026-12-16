@@ -33,6 +33,34 @@ class SortRankWorkerTests : public QObject
         return SortRanks(Rows, Orders, Options.locale_, Options.numeric_, Options.case_);
     }
 private slots:
+    void reviseAppendAndStop()
+    {
+        const QVector<Qt::SortOrder> Orders{Qt::DescendingOrder, Qt::AscendingOrder, Qt::AscendingOrder};
+        auto Rows = sampleRows(4097, 124);
+        QVector<int> Result;
+        quint64 Sequence = 0;
+        SortRankWorker Worker([&](quint64 Generation, quint64 Batch, int, QVector<int> Ranks) {
+            QCOMPARE(Generation, 5ULL);
+            QVERIFY(Batch > Sequence);
+            Sequence = Batch; Result = std::move(Ranks);
+        });
+        Worker.Submit(4, true, Orders, {}, 0, Rows);
+        Worker.Clear(5);
+        Worker.Submit(5, true, Orders, {}, 0, Rows.first(256));
+        std::swap(Rows[3].values_, Rows[190].values_);
+        Worker.Revise(5, {{3, Rows[3]}, {190, Rows[190]}});
+        Worker.Submit(5, false, Orders, {}, 256, Rows.sliced(256));
+        Rows[5].values_[0] = CellValue::Missing(ValueState::Error);
+        const auto Last = Worker.Revise(5, {{5, Rows[3]}, {5, Rows[5]}, {4000, Rows[4000]}});
+        QCOMPARE(Worker.Revise(4, {{5, Rows[4]}}), 0ULL);
+        QTRY_COMPARE(Sequence, Last);
+        QCOMPARE(Result, reference(Rows, Orders, {}));
+        Worker.Revise(5, {{4, Rows[3]}});
+        Worker.Clear(6);
+        QTRY_VERIFY(Worker.Idle());
+        QCoreApplication::processEvents();
+        QCOMPARE(Sequence, Last);
+    }
     void matchesUiOrder_data()
     {
         QTest::addColumn<bool>("locale"); QTest::addColumn<bool>("numeric"); QTest::addColumn<bool>("caseSensitive");

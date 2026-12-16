@@ -10,7 +10,7 @@ namespace hc::plugins
         // Existing v1 values are permanent. The v2 range is independently gated.
         SessionInvoke = 64, SessionCancel, SessionProgress, InteractionRequest, InteractionReply,
         StreamOpen, StreamRead, StreamSeek, StreamClose, StreamData, ArchiveUpdateBinary,
-        SessionPause = 75,
+        SessionPause = 75, MetadataWrite = 76,
         DocumentCommand = 96,
         PluginConfigure = 128,
         RuntimeHello = 160, ControlHello, ControlPing, ControlQuery, ControlCancel, ControlStop };

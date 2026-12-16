@@ -111,6 +111,8 @@ private:
     QList<filetools::Entry> sources_;
     std::optional<ArchiveInput> archive_;
     QList<filetools::RenameRow> plan_, undo_;
+    QHash<QString,meta::FileKey> tagKeys_;
+    QList<filetools::MaskCatalogItem> tagTokens_;
     QSet<QString> existing_;
     QStringList selectionOrder_;
     QList<int> displayOrder_, manualOrder_;

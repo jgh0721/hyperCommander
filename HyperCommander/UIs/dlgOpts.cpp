@@ -1,5 +1,8 @@
 ﻿#include "stdafx.h"
 #include "dlgOpts.hpp"
+#include "UniqueLibs/areaFontBinding.hpp"
+#include "UniqueLibs/tag/tagSettingsPage.hpp"
+#include "UniqueLibs/tag/tagFont.hpp"
 #include "UniqueLibs/ProductContants.hpp"
 #include "UniqueLibs/productDefaults.hpp"
 #include "UniqueLibs/quickFindSettings.hpp"
@@ -30,9 +33,14 @@
 #include "commonLibs/operations/fileOperation.hpp"
 #include "fileColorRulesPage.hpp"
 #include "permissionDialogs.hpp"
+#include <fmwidgets/Banner.h>
 #include <fmwidgets/Card.h>
 #include "UniqueLibs/productFont.hpp"
 #include <fmstyle/ThemeManager.h>
+#include <fmstyle/StylePaint.h>
+#include <QProgressBar>
+#include <QPointer>
+#include "commonLibs/columns/valueCache.hpp"
 #include <fmwidgets/DialogHeader.h>
 #include <fmwidgets/WindowChrome.h>
 #include <fmstyle/StyleProps.h>
@@ -45,6 +53,10 @@
 #include "UniqueLibs/columnAutoSelection.hpp"
 #include "UniqueLibs/fileJobUi.hpp"
 #include "UniqueLibs/columnPluginFields.hpp"
+#include "UniqueLibs/meta/metaService.hpp"
+#include "UniqueLibs/errorPresentation.hpp"
+#include <QDesktopServices>
+#include <QtConcurrent/QtConcurrentRun>
 #include "UniqueLibs/builtInFsModel.hpp"
 
 #include "cmnHCUtils.hpp"
@@ -86,8 +98,9 @@ QMainOpts::QMainOpts( QWidget* parent, Qt::WindowFlags flags, hc::ui::AliasBacke
 {
     committedSettings_ = hc::settings::AppSettings().Object();
     hc::settings::AppSettings().BeginEdit();
-    connect(this, &QDialog::finished, this, [] {
+    connect(this, &QDialog::finished, this, [this] {
         hc::settings::AppSettings().DiscardEdit();
+        rememberVisitedPages();
         TyStColorSchemeMgr::GetInstance()->Refresh();
         TyStPlugInMgr::GetInstance()->Refresh(); TyStCommandMgr::GetInstance()->Refresh();
     });
@@ -164,7 +177,7 @@ QMainOpts::QMainOpts( QWidget* parent, Qt::WindowFlags flags, hc::ui::AliasBacke
     FieldRows->addRow(tr("네트워크 위치에서 계산(&N)"), networkFieldConditions_);
     auto* FieldHelp = new QLabel(tr("파일 그룹 색상과 항목 선택의 필드 조건(ADS, 이미지, 버전, 링크, 플러그인 필드 등)에 적용합니다. "
         "네트워크 위치는 파일마다 왕복이 생겨 느리고, 플러그인 필드는 파일 내용을 읽을 수 있습니다. "
-        "계산하지 않는 필드는 지원 안 함으로 보고 조건에 일치하지 않습니다. 열 값 표시는 이 설정과 무관합니다."), FieldCard);
+        "계산하지 않는 필드는 지원 안 함으로 보고 조건에 일치하지 않습니다. 열 값 표시는 이 설정과 무관합니다.\n조회 열 정렬의 값 모으기에도 적용합니다."), FieldCard);
     FieldHelp->setWordWrap(true); FieldRows->addRow(FieldHelp);
     SizeRows->addWidget(FieldCard);
     // 설계 261110 9.1절: 오른쪽 클릭이 여는 메뉴. Shift+오른쪽 클릭은 반대 메뉴를 연다.
@@ -228,9 +241,24 @@ QMainOpts::~QMainOpts()
 {
     if (hc::settings::AppSettings().Editing()) {
         hc::settings::AppSettings().DiscardEdit();
+        rememberVisitedPages();
         TyStColorSchemeMgr::GetInstance()->Refresh();
         TyStPlugInMgr::GetInstance()->Refresh(); TyStCommandMgr::GetInstance()->Refresh();
     }
+}
+
+// 방문 표식은 설정 초안과 분리한다. 취소할 때도 열어 본 페이지를 기억한다.
+void QMainOpts::rememberVisitedPages()
+{
+    if (visitedPages_.isEmpty()) return;
+    auto& Settings = hc::settings::AppSettings();
+    auto General = Settings.Read(hc::settings::Section::General).toObject();
+    auto Seen = General["settingsPageNotices"].toArray();
+    for (const auto& Key : visitedPages_)
+        if (!Seen.contains(Key)) Seen.append(Key);
+    General["settingsPageNotices"] = Seen;
+    if (!Settings.Put(hc::settings::Section::General, General)) Settings.Reload();
+    visitedPages_.clear();
 }
 
 void QMainOpts::LoadSettings()
@@ -266,12 +294,31 @@ void QMainOpts::LoadSettings()
         auto* GraphAxis = findChild<QComboBox*>("hc.settings.jobGraphAxis");
         GraphAxis->setCurrentIndex(qMax(0, GraphAxis->findData(Options["jobGraphAxis"].toString())));
         findChild<QCheckBox*>("hc.settings.recycleDefault")->setChecked(Options["deleteToRecycle"].toBool(hc::defaults::DefaultValue("options/deleteToRecycle").toBool()));
+        const auto Companions = Options["companions"].toObject(hc::defaults::DefaultValue("options/companions").toObject());
+        for (const auto& Key : QStringList{"copy","move","rename","delete"})
+            findChild<QCheckBox*>("hc.settings.companions."+Key)->setChecked(Companions[Key].toBool(true));
+        const auto Groups = Companions["groups"].toArray({"photoEdit","subtitle","lyrics"});
+        for (const auto& Key : QStringList{"photoEdit","subtitle","lyrics","cue","rawJpeg"})
+            findChild<QCheckBox*>("hc.settings.companions."+Key)->setChecked(Groups.contains(Key));
+        for (const auto& Key : QStringList{"match","shared"}) {
+            auto* Choice = findChild<QComboBox*>("hc.settings.companions."+Key);
+            Choice->setCurrentIndex(qMax(0,Choice->findData(Companions[Key].toString())));
+        }
+        auto* Custom = findChild<QLineEdit*>("hc.settings.companions.custom");
+        Custom->setText(Companions["custom"].toVariant().toStringList().join(", "));
+        Custom->setVisible(!Custom->text().isEmpty());
         findChild<QCheckBox*>("hc.settings.deleteWhileListing")->setChecked(Options["deleteWhileListing"].toBool(hc::defaults::DefaultValue("options/deleteWhileListing").toBool()));
         findChild<QComboBox*>("hc.settings.jobNotification")->setCurrentIndex(qMax(0, QStringList{"none", "status", "attention", "sound"}.indexOf(Options["jobNotification"].toString(hc::defaults::DefaultValue("options/jobNotification").toString()))));
         findChild<QComboBox*>("hc.settings.queueOrder")->setCurrentIndex(Options["queueInsertion"] == "first" ? 1 : 0);
         findChild<QSpinBox*>("hc.settings.jobConcurrency")->setValue(Options["jobConcurrency"].toInt(hc::defaults::DefaultValue("options/jobConcurrency").toInt()));
         findChild<QComboBox*>("hc.settings.jobManagerAutoSize")->setCurrentIndex(
             Options["jobManagerAutoSize"].toBool(hc::defaults::DefaultValue("options/jobManagerAutoSize").toBool()) ? 0 : 1);
+        for (const auto* Key : {"columnValueCacheMinutes", "columnValueCacheMaxMB", "columnSortApplyMs"}) {
+            auto* Combo = findChild<QComboBox*>("hc.settings." + QString::fromLatin1(Key));
+            const int Default = hc::defaults::DefaultValue("options/" + QString::fromLatin1(Key)).toInt();
+            const int At = Combo->findData(Options[Key].toInt(Default));
+            Combo->setCurrentIndex(At >= 0 ? At : Combo->findData(Default));
+        }
         findChild<QCheckBox*>("hc.settings.enableJobRecovery")->setChecked(Options["enableJobRecovery"].toBool(hc::defaults::DefaultValue("options/enableJobRecovery").toBool()));
         findChild<QCheckBox*>("hc.settings.saveJobProgress")->setEnabled(Options["enableJobRecovery"].toBool(hc::defaults::DefaultValue("options/enableJobRecovery").toBool()));
         findChild<QCheckBox*>("hc.settings.saveJobProgress")->setChecked(Options["saveJobProgress"].toBool(hc::defaults::DefaultValue("options/saveJobProgress").toBool()));
@@ -292,6 +339,25 @@ void QMainOpts::LoadSettings()
 
 
     const auto General = hc::settings::AppSettings().Read(hc::settings::Section::General).toObject();
+    const auto Tags = General["tags"].toObject();
+    findChild<hc::tag::TagSettingsPage*>()->Load(Tags);
+    auto* EnableTags = findChild<QCheckBox*>("hc.settings.tags.enabled");
+    EnableTags->setEnabled(Tags["version"].toInt() == 1);
+    EnableTags->setToolTip(EnableTags->isEnabled() ? QString{} : tr("다른 버전의 태그 설정을 보존합니다."));
+    EnableTags->setChecked(hc::meta::TagsEnabled(Tags));
+    const auto Cache = Tags["cache"].toObject();
+    findChild<QCheckBox*>("hc.settings.tags.artwork256")->setChecked(Cache["artwork256"].toBool());
+    for (const auto* Key : {"missingDays", "offlineVolumeDays", "maxBytes"}) {
+        auto* Combo = findChild<QComboBox*>("hc.settings.tags." + QString::fromLatin1(Key));
+        const auto Value = Cache[Key].toInteger();
+        int Index = Combo->findData(Value);
+        if (Index < 0 && EnableTags->isEnabled() && QString::fromLatin1(Key) == "maxBytes") {
+            Combo->addItem(QLocale().formattedDataSize(Value),Value);
+            Index = Combo->count() - 1;
+        }
+        Combo->setCurrentIndex(Index);
+    }
+    findChild<QPushButton*>("hc.settings.tags.clear")->setChecked(false);
     const auto Panel = General.value("filePanel").toObject();
     const auto Presentation = hc::ui::ReadFilePanelSettings(Panel);
     filePanelSupported_ = !Panel.contains("version") || Panel.value("version") == QJsonValue(1);
@@ -408,6 +474,14 @@ void QMainOpts::SetListView(CGridView* View)
     emit columnEditor_->ProfileSelected();
 }
 
+void QMainOpts::ShowTagServices()
+{
+    auto* Page=findChild<QWidget*>("hc.settings.tags.page");
+    if (!Page) return;
+    search_->SelectPage(Page);
+    if (auto* Tabs=Page->findChild<hc::tag::TagSettingsPage*>()) Tabs->setCurrentIndex(3);
+}
+
 void QMainOpts::ShowListSettingsPage(const QUuid& FlatProfile)
 {
     search_->SelectPage(ui.pgCustomColumns);
@@ -474,11 +548,25 @@ bool QMainOpts::SaveSettings()
     Options["jobDetailed"] = defaultDetailed_->isChecked(); Options["jobCloseOnSuccess"] = defaultClose_->isChecked();
     Options["jobGraphAxis"] = findChild<QComboBox*>("hc.settings.jobGraphAxis")->currentData().toString();
     Options["deleteToRecycle"] = findChild<QCheckBox*>("hc.settings.recycleDefault")->isChecked();
+    auto Companions = Options["companions"].toObject();
+    for (const auto& Key : QStringList{"copy","move","rename","delete"})
+        Companions[Key] = findChild<QCheckBox*>("hc.settings.companions."+Key)->isChecked();
+    QJsonArray EnabledGroups;
+    for (const auto& Key : QStringList{"photoEdit","subtitle","lyrics","cue","rawJpeg"})
+        if (findChild<QCheckBox*>("hc.settings.companions."+Key)->isChecked()) EnabledGroups.append(Key);
+    Companions["groups"] = EnabledGroups;
+    for (const auto& Key : QStringList{"match","shared"})
+        Companions[Key] = findChild<QComboBox*>("hc.settings.companions."+Key)->currentData().toString();
+    const auto CustomExtensions = findChild<QLineEdit*>("hc.settings.companions.custom")->text().toLower().split(QRegularExpression("[ ,.;]+"),Qt::SkipEmptyParts);
+    Companions["custom"] = QJsonArray::fromStringList(CustomExtensions);
+    Options["companions"] = Companions;
     Options["deleteWhileListing"] = findChild<QCheckBox*>("hc.settings.deleteWhileListing")->isChecked();
     Options["jobNotification"] = QStringList{"none", "status", "attention", "sound"}.value(findChild<QComboBox*>("hc.settings.jobNotification")->currentIndex(), "attention");
     Options["queueInsertion"] = findChild<QComboBox*>("hc.settings.queueOrder")->currentIndex() == 1 ? "first" : "last";
     Options["jobConcurrency"] = findChild<QSpinBox*>("hc.settings.jobConcurrency")->value();
     Options["jobManagerAutoSize"] = findChild<QComboBox*>("hc.settings.jobManagerAutoSize")->currentIndex() == 0;
+    for (const auto* Key : {"columnValueCacheMinutes", "columnValueCacheMaxMB", "columnSortApplyMs"})
+        Options[Key] = findChild<QComboBox*>("hc.settings." + QString::fromLatin1(Key))->currentData().toInt();
     Options["enableJobRecovery"] = findChild<QCheckBox*>("hc.settings.enableJobRecovery")->isChecked();
     Options["saveJobProgress"] = findChild<QCheckBox*>("hc.settings.saveJobProgress")->isChecked();
     Options["showJobDetails"] = findChild<QCheckBox*>("hc.settings.showJobDetails")->isChecked();
@@ -590,6 +678,17 @@ bool QMainOpts::SaveSettings()
     General["thumbnails"] = thumbnailSettings_->Save();
     General["audioPreview"] = audioSettings_->Save(General.value("audioPreview").toObject());
     General["processService"] = processServiceSettings_->Save(General.value("processService").toObject());
+    auto Tags = General["tags"].toObject();
+    if (Tags["version"].toInt() == 1) {
+        Tags["enabled"] = findChild<QCheckBox*>("hc.settings.tags.enabled")->isChecked();
+        auto Cache = Tags["cache"].toObject();
+        Cache["artwork256"] = findChild<QCheckBox*>("hc.settings.tags.artwork256")->isChecked();
+        for (const auto* Key : {"missingDays", "offlineVolumeDays", "maxBytes"})
+            Cache[Key] = findChild<QComboBox*>("hc.settings.tags." + QString::fromLatin1(Key))->currentData().toLongLong();
+        Tags["cache"] = Cache;
+        Tags=findChild<hc::tag::TagSettingsPage*>()->Store(Tags);
+        General["tags"] = Tags;
+    }
     hc::settings::AppSettings().Put(hc::settings::Section::General, General);
     // 열린 프로세스·서비스 보기에 새 설정을 바로 반영한다.
     hc::sys::AdminSession().SetIdleTimeout(hc::sys::Settings::Load().helperIdleMinutes * 60000);
@@ -632,6 +731,14 @@ bool QMainOpts::SaveSettings()
         const bool Restored = hc::settings::AppSettings().Replace(PreviousSettings) && hc::settings::AppSettings().Commit();
         hc::ui::MessageDialog::warning(this, tr("메뉴 저장 실패"), Restored ? tr("기존 설정과 메뉴를 유지했습니다. 메뉴 페이지에서 오류를 확인하세요.") : tr("메뉴 저장 및 설정 복구에 실패했습니다. 디스크 설정을 확인하세요.")); return false;
     }
+    if (!findChild<hc::tag::TagSettingsPage*>()->ApplyApproval()) {
+        hc::columns::RestoreViews(PreviousViews);
+        const bool Restored=hc::settings::AppSettings().Replace(PreviousSettings) && hc::settings::AppSettings().Commit();
+        hc::ui::MessageDialog::warning(this,tr("libheif 승인 실패"),Restored ?
+            tr("파일과 종속 DLL을 다시 검토하세요. 이전 설정을 복원했습니다.") : tr("승인 실패 후 기존 설정을 복구하지 못했습니다."));
+        return false;
+    }
+    hc::columns::ValueCache::Shared().Configure(Options);
     TyStPlugInMgr::GetInstance()->Refresh();
     TyStCommandMgr::GetInstance()->Refresh();
     if (auto* Bridge = TyStCommandMgr::GetInstance()->Bridge()) {
@@ -644,6 +751,41 @@ bool QMainOpts::SaveSettings()
     if (thumbnailSettings_->ClearRequested()) {
         for (auto* View : parentWidget()->window()->findChildren<CGridView*>()) View->ClearThumbnailCache();
         thumbnailSettings_->MarkApplied();
+    }
+    auto* ClearTags = findChild<QPushButton*>("hc.settings.tags.clear");
+    if (ClearTags->isChecked() && Tags["version"].toInt()==1) {
+        ClearTags->setChecked(false);
+        const auto Config = hc::settings::Paths().directory_;
+        auto* Watcher = new QFutureWatcher<bool>(qApp);
+        auto* Verify = findChild<QPushButton*>("hc.settings.tags.verify");
+        Verify->setEnabled(false);
+        ClearTags->setEnabled(false);
+        findChild<QLabel*>("hc.settings.tags.result")->setText(tr("캐시를 비우는 중…"));
+        connect(Watcher, &QFutureWatcherBase::finished, qApp, [Watcher, Dialog=QPointer<QMainOpts>(this)] {
+            Watcher->deleteLater();
+            if (Dialog) {
+                Dialog->findChild<QPushButton*>("hc.settings.tags.verify")->setEnabled(true);
+                Dialog->findChild<QPushButton*>("hc.settings.tags.clear")->setEnabled(true);
+                Dialog->findChild<QLabel*>("hc.settings.tags.result")->setText(
+                    Watcher->result() ? tr("캐시를 비웠습니다.") : tr("캐시 비우기 실패"));
+                Dialog->refreshTagCacheUsage();
+            }
+            if (Watcher->result()) {
+                hc::columns::ValueCache::Shared().Clear();
+                hc::columns::PluginFields::Instance().Refresh();
+            } else {
+                const auto Error = hc::ui::DescribeError("tag-cache-clear");
+                hc::ui::MessageDialog::warning(QApplication::activeWindow(), tr("태그 캐시 비우기 실패"),
+                    Error.Summary());
+            }
+        });
+        Watcher->setFuture(QtConcurrent::run([Config, Tags] {
+            const auto Database=QDir(Config).filePath("meta/meta.db");
+            if (!QFileInfo::exists(Database)) return true;
+            if (!hc::meta::TagsEnabled(Tags)) return hc::meta::SqliteMetaStore(Database,{}).Clear().HasValue();
+            const auto Service = hc::meta::Service::Shared(Config, Tags);
+            return Service && Service->ClearCache().HasValue();
+        }));
     }
     hc::columns::PluginFields::Instance().RefreshIfChanged();
     auto* Colors = TyStColorSchemeMgr::GetInstance();
@@ -798,6 +940,66 @@ void QMainOpts::on_btnCancel_clicked( bool checked )
 void QMainOpts::on_btnApply_clicked( bool checked )
 {
     SaveSettings();
+}
+
+void QMainOpts::refreshTagCacheUsage()
+{
+    const auto Database = QDir(hc::settings::Paths().directory_).filePath("meta/meta.db");
+    const auto Generation = ++tagUsageGeneration_;
+    auto* Watcher = new QFutureWatcher<std::optional<hc::meta::CacheUsage>>(this);
+    connect(Watcher, &QFutureWatcherBase::finished, this, [this, Watcher, Generation] {
+        Watcher->deleteLater();
+        if (Generation != tagUsageGeneration_) return;
+        const auto Usage = Watcher->result();
+        auto* Bar = findChild<QProgressBar*>("hc.settings.tags.meter");
+        auto* Label = findChild<QLabel*>("hc.settings.tags.usage");
+        if (!Usage) {
+            Bar->setValue(0);
+            Label->setText(tr("크기를 확인할 수 없습니다."));
+            return;
+        }
+        const auto Limit = findChild<QComboBox*>("hc.settings.tags.maxBytes")->currentData().toLongLong();
+        Bar->setValue(Limit > 0 ? int(qMin(1000.0,1000.0 * Usage->bytes_ / Limit)) : 0);
+        const auto MB = Usage->bytes_ / 1048576.0;
+        Label->setText(tr("%1 MB · %2개 파일").arg(QLocale().toString(MB,'f',MB > 0 && MB < 1 ? 2 : 0),
+            QLocale().toString(Usage->files_)));
+    });
+    Watcher->setFuture(QtConcurrent::run([Database] {
+        return hc::meta::SqliteMetaStore(Database,{}).Usage();
+    }));
+}
+
+void QMainOpts::verifyTagCache()
+{
+    // Verification is immediate. Never prune with a draft that Cancel can discard.
+    const auto Tags = hc::settings::AppSettings().CommittedObject()["general"].toObject()["tags"].toObject();
+    if (Tags["version"].toInt() != 1) return;
+    const auto Options = hc::meta::StoreOptions::FromCache(Tags["cache"].toObject());
+    const auto Database = QDir(hc::settings::Paths().directory_).filePath("meta/meta.db");
+    auto* Verify = findChild<QPushButton*>("hc.settings.tags.verify");
+    auto* Clear = findChild<QPushButton*>("hc.settings.tags.clear");
+    auto* Status = findChild<QLabel*>("hc.settings.tags.result");
+    Verify->setEnabled(false);
+    Clear->setEnabled(false);
+    Status->setText(tr("캐시 검증 중…"));
+    auto* Watcher = new QFutureWatcher<std::optional<hc::meta::CleanupCount>>(this);
+    connect(Watcher, &QFutureWatcherBase::finished, this, [this, Watcher, Verify, Clear, Status] {
+        Watcher->deleteLater();
+        const auto Count = Watcher->result();
+        Verify->setEnabled(true);
+        Clear->setEnabled(true);
+        Status->setText(Count ? tr("검증 완료 · 파일 %1행 · 축소본 %2행 삭제")
+            .arg(QLocale().toString(Count->files_),QLocale().toString(Count->artwork_))
+            : hc::ui::DescribeError("tag-cache-verify").Summary());
+        refreshTagCacheUsage();
+    });
+    Watcher->setFuture(QtConcurrent::run([Database, Options]() -> std::optional<hc::meta::CleanupCount> {
+        hc::meta::CleanupCount Count;
+        if (!QFileInfo::exists(Database)) return Count;
+        hc::meta::SqliteMetaStore Store(Database,{},Options);
+        if (!Store.Maintain(QDateTime::currentSecsSinceEpoch(),true,&Count).HasValue()) return {};
+        return Count;
+    }));
 }
 
 void QMainOpts::initialize()
@@ -1160,22 +1362,344 @@ void QMainOpts::initializeDesignPages(hc::ui::AliasBackend* Backend)
     IncrementalDelete->setToolTip(tr("기본값은 켜짐입니다. 확인한 파일부터 처리하며, 전체 목록 확인이 끝나기 전까지 총개수는 집계 중으로 표시합니다.\n이 옵션을 끄고 사전 크기 계산을 켠 경우에만 전체 목록 확인 후 삭제합니다. 휴지통 삭제는 복원 구조를 유지하도록 선택 항목별로 확인 후 이동합니다.\n압축 파일 내부는 압축 파일을 갱신하는 일괄 작업으로 처리합니다."));
     auto* DeleteNote = new QLabel(tr("휴지통을 지원하지 않는 위치는 영구 삭제를 직접 선택해야 합니다."), Delete); DeleteNote->setWordWrap(true); DeleteForm->addRow(DeleteNote);
     DeleteRows->addStretch();
+    auto* CompanionRows = JobTab(tr("딸린 파일"), "hc.settings.companions.page");
+    auto* CompanionForm = JobGroup(CompanionRows, tr("딸린 파일 (사이드카) 함께 처리"));
+    auto* CompanionCard = CompanionForm->parentWidget();
+    const auto Changed = [this] { ui.btnApply->setEnabled(true); };
+    const auto CheckCompanion = [this, CompanionCard, Changed](const QString& Key, const QString& Caption) {
+        auto* Check = new QCheckBox(Caption, CompanionCard);
+        Check->setObjectName("hc.settings.companions." + Key);
+        Check->setProperty("hc.settings.aliases", QStringList{tr("사이드카"), "sidecar"});
+        connect(Check,&QCheckBox::toggled,this,Changed);
+        return Check;
+    };
+    auto* CompanionActions = new QHBoxLayout;
+    CompanionActions->addWidget(CheckCompanion("copy",tr("복사")));
+    CompanionActions->addWidget(CheckCompanion("move",tr("이동")));
+    CompanionActions->addWidget(CheckCompanion("rename",tr("이름 바꾸기")));
+    CompanionActions->addWidget(CheckCompanion("delete",tr("삭제")));
+    CompanionActions->addStretch();
+    CompanionForm->addRow(tr("함께 처리할 작업"),CompanionActions);
+    auto* Table = new QGridLayout;
+    Table->setColumnStretch(1,1);
+    Table->setHorizontalSpacing(20);
+    Table->setVerticalSpacing(8);
+    Table->addWidget(new QLabel(tr("묶음")),0,0);
+    Table->addWidget(new QLabel(tr("확장자")),0,1);
+    Table->addWidget(new QLabel(tr("사용")),0,2);
+    const auto GroupRow = [&](int Row, const QString& Key, const QString& Name, const QString& Extensions) {
+        Table->addWidget(new QLabel(Name),Row,0);
+        auto* Description = new QLabel(Extensions);
+        Description->setWordWrap(true);
+        Table->addWidget(Description,Row,1);
+        auto* Check = CheckCompanion(Key,{});
+        Check->setAccessibleName(Name);
+        Table->addWidget(Check,Row,2,Qt::AlignHCenter);
+    };
+    GroupRow(1,"photoEdit",tr("사진 편집 정보"),".xmp · .aae · .dop · .pp3 · .thm");
+    GroupRow(2,"subtitle",tr("자막 · 작품 정보"),".srt · .ass · .smi · .vtt · .sub/.idx · .nfo");
+    GroupRow(3,"lyrics",tr("가사"),".lrc");
+    GroupRow(4,"cue",tr("큐 시트"),tr(".cue (이름을 바꿔도 안의 FILE 줄은 고치지 않음)"));
+    GroupRow(5,"rawJpeg",tr("RAW + JPEG 짝"),tr("같은 이름의 .jpg ↔ .cr3 · .arw · .nef · .dng"));
+    CompanionForm->addRow(Table);
+    auto* Custom = new QLineEdit(CompanionCard);
+    Custom->setObjectName("hc.settings.companions.custom");
+    Custom->setAccessibleName(tr("사용자 묶음 확장자"));
+    Custom->setPlaceholderText(tr("확장자를 쉼표로 구분하세요"));
+    Custom->setMaxLength(256);
+    Custom->hide();
+    connect(Custom,&QLineEdit::textChanged,this,Changed);
+    auto* AddGroup = new QPushButton(tr("+ 묶음 추가"),CompanionCard);
+    AddGroup->setFlat(true);
+    connect(AddGroup,&QPushButton::clicked,this,[Custom] { Custom->show(); Custom->setFocus(); });
+    auto* CustomRow = new QHBoxLayout;
+    CustomRow->addWidget(Custom,1);
+    CustomRow->addStretch();
+    CustomRow->addWidget(AddGroup);
+    CompanionForm->addRow(CustomRow);
+    const auto ChoiceCompanion = [this,CompanionCard,CompanionForm,Changed](QString Key,QString Caption) {
+        auto* Choice = new QComboBox(CompanionCard);
+        Choice->setObjectName("hc.settings.companions."+Key);
+        Choice->setMinimumWidth(340);
+        connect(Choice,&QComboBox::currentIndexChanged,this,Changed);
+        CompanionForm->addRow(Caption,Choice);
+        return Choice;
+    };
+    auto* Match = ChoiceCompanion("match",tr("이름 맞춤"));
+    Match->addItem(tr("a.xmp · a.png.xmp · 언어 접미사(a.ko.srt) 모두"),"all");
+    Match->addItem(tr("확장자 바꾸기 (a.xmp)"),"stem");
+    Match->addItem(tr("확장자 덧붙이기 (a.png.xmp)"),"appended");
+    auto* Sharing = ChoiceCompanion("shared",tr("다른 파일과 함께 쓰는 딸린 파일"));
+    Sharing->addItem(tr("복사는 함께, 이동·이름 바꾸기·삭제는 남기고 알림"),"copyOnly");
+    Sharing->addItem(tr("모든 작업에서 남기고 알림"),"leave");
+    auto* HelpCompanion = new QLabel(tr("HC 의 모든 파일 작업(F5 복사 · F6 이동 · F8 삭제 · 이름 바꾸기 · 일괄 이름 바꾸기 · 정리 규칙 · 스크립트)에 적용됩니다. 확인 창에 “딸린 파일 N개”를 따로 보이고, 그 자리에서 이번 작업만 끌 수 있습니다. 주 파일 이름이 충돌로 <b>a (2).png</b>가 되면 딸린 파일도 <b>a (2).xmp</b>가 됩니다."),CompanionCard);
+    HelpCompanion->setWordWrap(true);
+    CompanionForm->addRow(HelpCompanion);
+    CompanionRows->addStretch();
     auto* Laboratory = Page(tr("실험실"), tr("실험적인 기능을 선택합니다. 적용 시점은 각 항목의 설명을 확인하세요."));
     Laboratory->setObjectName("hc.settings.laboratory");
+    auto* LabScroll = new QScrollArea(Laboratory);
+    LabScroll->setWidgetResizable(true); LabScroll->setFrameShape(QFrame::NoFrame);
+    Laboratory->layout()->addWidget(LabScroll);
+    auto* LabBody = new QWidget;
+    LabScroll->setWidget(LabBody);
+    auto* LabRows = new QVBoxLayout(LabBody);
+    LabRows->setContentsMargins(0, 0, 0, 0);
+    auto* CacheCard = new fm::ui::Card(LabBody);
+    CacheCard->setObjectName("hc.settings.columnCacheCard");
+    CacheCard->setFont(fm::style::pixelFont(font(), 13));
+    LabRows->addWidget(CacheCard);
+    auto* CacheGrid = new QGridLayout(CacheCard);
+    CacheGrid->setColumnStretch(2, 1);
+    const auto Label = [CacheCard, CacheGrid](int Row, int Column, int Span, const QString& Text, int Px, bool Bold = false) {
+        auto* TextLabel = new QLabel(Text, CacheCard);
+        TextLabel->setWordWrap(Column > 1 || Span > 1);
+        TextLabel->setFont(fm::style::pixelFont(CacheCard->font(), Px, Bold ? QFont::DemiBold : QFont::Normal));
+        CacheGrid->addWidget(TextLabel, Row, Column, 1, Span);
+        return TextLabel;
+    };
+    Label(0, 0, 4, tr("열 값 캐시 · 정렬"), 13, true);
+    const auto CacheChoice = [this, CacheCard, CacheGrid, Label](int Row, const QString& Key, const QString& Title,
+        const QList<QPair<QString, int>>& Choices, const QString& Help) {
+        Label(Row, 0, 1, Title, 12, true);
+        auto* Combo = new QComboBox(CacheCard);
+        Combo->setObjectName("hc.settings." + Key); Combo->setAccessibleName(Title);
+        for (const auto& [Name, Data] : Choices) Combo->addItem(Name, Data);
+        Combo->setMinimumWidth(150);
+        CacheGrid->addWidget(Combo, Row, 1);
+        Label(Row, 2, 2, Help, 12);
+        connect(Combo, &QComboBox::currentIndexChanged, this, [this] { ui.btnApply->setEnabled(true); });
+    };
+    CacheChoice(1, "columnValueCacheMinutes", tr("메모리 캐시 유지 시간"),
+        {{tr("1분"), 1}, {tr("5분"), 5}, {tr("10분"), 10}, {tr("30분"), 30}, {tr("1시간"), 60}, {tr("HC 를 닫을 때까지"), 0}},
+        tr("마지막으로 쓴 뒤 · 1분 · 5분 · 10분 · 30분 · 1시간 · HC 를 닫을 때까지"));
+    CacheChoice(2, "columnValueCacheMaxMB", tr("메모리 상한"),
+        {{"64 MB", 64}, {"128 MB", 128}, {"256 MB", 256}, {"512 MB", 512}, {"1 GB", 1024}},
+        tr("안전장치 · 넘으면 오래 안 쓴 값부터 비움 · 64 MB ~ 1 GB"));
+    Label(3, 0, 1, tr("사용 중"), 12, true);
+    auto* Meter = new QProgressBar(CacheCard);
+    Meter->setTextVisible(false); Meter->setFixedHeight(8); CacheGrid->addWidget(Meter, 3, 1);
+    auto* Usage = Label(3, 2, 1, {}, 12);
+    auto* Empty = new QPushButton(tr("비우기"), CacheCard);
+    Empty->setObjectName("hc.settings.clearColumnCache"); CacheGrid->addWidget(Empty, 3, 3);
+    const auto UpdateUsage = [Meter, Usage] {
+        const auto& Cache = hc::columns::ValueCache::Shared();
+        Meter->setRange(0, int(Cache.Limit())); Meter->setValue(int(Cache.Used()));
+        Usage->setText(tr("%1 MB · 값 %2개 · 모든 패널 · 탭 공용").arg(Cache.Used() / (1024 * 1024)).arg(QLocale().toString(Cache.Count())));
+    };
+    connect(Empty, &QPushButton::clicked, CacheCard, [UpdateUsage] { hc::columns::ValueCache::Shared().Clear(); UpdateUsage(); });
+    auto* UsageTimer = new QTimer(CacheCard);
+    connect(UsageTimer, &QTimer::timeout, CacheCard, UpdateUsage);
+    UsageTimer->start(1000); UpdateUsage();
+    CacheChoice(4, "columnSortApplyMs", tr("정렬 반영 간격"),
+        {{tr("0.5초"), 500}, {tr("1초"), 1000}, {tr("2초"), 2000}, {tr("다 모은 뒤 한 번"), 0}},
+        tr("0.5초 · 1초 · 2초 · 다 모은 뒤 한 번"));
+    Label(5, 0, 1, tr("2차 캐시"), 12, true);
+    auto* TagHint = Label(5, 1, 2, tr("태그 값은 meta.db 에 남아 폴더를 다시 열어도 바로 정렬됩니다"), 12);
+    auto* TagLink = new QPushButton(tr("태그 관리 › 캐시"), CacheCard);
+    TagLink->setFlat(true);
+    TagLink->setObjectName("hc.settings.tags.link");
+    CacheGrid->addWidget(TagLink, 5, 3);
+    Label(6, 0, 4, tr("조회 열(태그 · WDX · Lua · 이미지 · 버전 …)로 정렬하면 이미 아는 값과 열의 기본값으로 곧바로 정렬해 보이고, 나머지 값은 작업 스레드에서 모아 순서를 고쳐 갑니다. 폴더 크기(행 수)와 상관없이 정렬합니다. 캐시 값은 파일 크기 · 수정 시각이 읽을 때와 같을 때만 씁니다. 값 개수가 아니라 시간으로 비우며, 메모리 상한은 큰 폴더를 오래 훑을 때를 위한 안전장치입니다. 바꾼 값은 적용하면 바로 반영됩니다."), 12);
+    auto* TagCard = new fm::ui::Card(LabBody);
+    hc::tag::BindScreenFont(TagCard, 13);
+    auto* TagRows = new QVBoxLayout(TagCard);
+    auto* EnableTags = new QCheckBox(tr("태그 플러그인 · 편집기"), TagCard);
+    EnableTags->setObjectName("hc.settings.tags.enabled");
+    EnableTags->setProperty("hc.settings.aliases", QStringList{"HyperTag", "tag editor", "metadata"});
+    TagRows->addWidget(EnableTags);
+    auto* TagNote = new QLabel(tr("오디오 · 사진 · 동영상 태그를 열과 이름 바꾸기 마스크에서 읽고, 태그 편집기와 빠른 편집에서 수정해 저장합니다."), TagCard);
+    hc::tag::BindScreenFont(TagNote, 12);
+    TagNote->setWordWrap(true);
+    TagRows->addWidget(TagNote);
+    LabRows->addWidget(TagCard);
+
+    auto* TagPage = Page(tr("태그 관리"), tr("태그 플러그인(읽기·쓰기 엔진), 메타데이터 캐시, 온라인 서비스 자격 증명, 빠른 편집을 설정합니다."));
+    TagPage->setObjectName("hc.settings.tags.page");
+    const auto LinkBanner = [](QWidget* Parent, const QString& Name, const QString& Message, const QString& Action) {
+        auto* Banner = new fm::ui::Banner(Parent);
+        // Banner의 본문은 이름 없는 QLabel이고 별도의 상세 설명은 bannerDetail이다.
+        auto* Link = Banner->findChild<QLabel*>(QStringLiteral(""), Qt::FindDirectChildrenOnly);
+        Link->setObjectName(Name);
+        Link->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+        Link->setTextInteractionFlags(Qt::LinksAccessibleByMouse | Qt::LinksAccessibleByKeyboard);
+        Link->setFocusPolicy(Qt::TabFocus);
+        const auto Prefix = Message + QStringLiteral(" · ");
+        // QLabel은 첫 Tab에서 본문에만 초점을 둔다. 한 줄에 하나인 링크를 바로 선택해 Enter로 연다.
+        const auto SelectAction = [Link, Start = Prefix.size(), Length = Action.size()] {
+            Link->setSelection(int(Start), int(Length));
+        };
+        connect(qApp, &QApplication::focusChanged, Link, [Link, SelectAction](QWidget*, QWidget* Current) {
+            if (Current == Link) SelectAction();
+        });
+        const auto Refresh = [Banner, Link, Prefix, Action, SelectAction] {
+            const auto Color = fm::style::themeColorsFor(Banner).isDark() ? "#93B8F2" : "#2F63BD";
+            Banner->setText(QStringLiteral("%1<a href=\"settings\" style=\"color:%2; text-decoration:underline\">%3</a>")
+                .arg(Prefix.toHtmlEscaped(), Color, Action.toHtmlEscaped()));
+            if (Link->hasFocus()) SelectAction();
+        };
+        connect(&fm::style::ThemeManager::instance(), &fm::style::ThemeManager::changed, Banner, Refresh);
+        Refresh();
+        Parent->layout()->addWidget(Banner);
+        return Link;
+    };
+    auto* EnableLink = LinkBanner(TagPage, "hc.settings.tags.enableLink",
+        tr("태그 플러그인이 꺼져 있습니다"), tr("실험실에서 켜기"));
+    auto* TagTabs = new hc::tag::TagSettingsPage(TagPage);
+    auto* TagGeneral = new QWidget(TagTabs);
+    auto* TagGeneralRows = new QVBoxLayout(TagGeneral);
+    auto* CompanionLink = LinkBanner(TagGeneral, "hc.settings.tags.companionsLink",
+        tr("딸린 파일 함께 처리는 파일 작업 설정에 있습니다"), tr("열기"));
+    TagGeneralRows->setSpacing(10);
+    TagPage->layout()->addWidget(TagTabs);
+    auto* TagScroll = new QScrollArea(TagTabs);
+    TagScroll->setWidgetResizable(true);
+    TagScroll->setFrameShape(QFrame::NoFrame);
+    TagTabs->addTab(TagScroll, tr("캐시"));
+    TagTabs->Build(TagGeneral);
+    connect(TagTabs,&hc::tag::TagSettingsPage::edited,this,[this]{ui.btnApply->setEnabled(true);});
+    connect(TagTabs, &hc::tag::TagSettingsPage::keyboardRequested, this, [this] { search_->SelectPage(keyboardSettings_); });
+    connect(TagTabs, &hc::tag::TagSettingsPage::pluginsRequested, this, [this] { search_->SelectPage(ui.pgPluginManage); });
+    auto* TagBody = new QWidget;
+    TagScroll->setWidget(TagBody);
+    auto* BodyRows = new QVBoxLayout(TagBody);
+    auto* DiskCard = new fm::ui::Card(TagBody);
+    hc::tag::BindScreenFont(DiskCard, 13);
+    BodyRows->addWidget(DiskCard);
+    BodyRows->addStretch();
+    auto* DiskGrid = new QGridLayout(DiskCard);
+    DiskGrid->setContentsMargins(16, 16, 16, 16);
+    DiskGrid->setVerticalSpacing(14);
+    DiskGrid->setHorizontalSpacing(16);
+    DiskGrid->setColumnStretch(1, 1);
+    auto* DiskTitle = new QLabel(tr("메타데이터 캐시"), DiskCard);
+    hc::tag::BindScreenFont(DiskTitle, 13, QFont::DemiBold);
+    DiskGrid->addWidget(DiskTitle, 0, 0, 1, 2);
+    const auto AddRow = [DiskCard, DiskGrid](int Row, const QString& Title, QWidget* Control, const QString& Description) {
+        auto* Caption = new QLabel(Title, DiskCard);
+        Caption->setBuddy(Control);
+        DiskGrid->addWidget(Caption, Row, 0);
+        // Align only the captions. Each description follows its own control.
+        auto* Line = new QHBoxLayout;
+        Line->setSpacing(12);
+        Line->addWidget(Control, 1);
+        auto* Help = new QLabel(Description, DiskCard);
+        Help->setObjectName("hc.settings.tags.help");
+        hc::tag::BindScreenFont(Help, 12);
+        Help->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
+        Help->setWordWrap(true);
+        Line->addWidget(Help, 0, Qt::AlignVCenter);
+        DiskGrid->addLayout(Line, Row, 1);
+    };
+    const auto MetaDir = QDir(hc::settings::Paths().directory_).filePath("meta");
+    const auto Location = [MetaDir, DiskCard](const QString& Name) {
+        auto* Path = new QLineEdit(QDir::toNativeSeparators(QDir(MetaDir).filePath(Name)), DiskCard);
+        Path->setReadOnly(true);
+        Path->setMaximumWidth(340);
+        hc::theme::BindCodeFont(Path);
+        Path->setToolTip(Path->text());
+        return Path;
+    };
+    AddRow(1, tr("위치"), Location("meta.db"), tr("설정 폴더(HyperCommander.json 이 있는 폴더) 아래"));
+    AddRow(2, tr("되돌리기 기록"), Location("journal.db"), tr("같은 폴더 · 캐시 비우기로 지워지지 않음"));
+    const auto TagChoice = [this, DiskCard](const QString& Key) {
+        auto* Combo = new QComboBox(DiskCard);
+        Combo->setObjectName("hc.settings.tags." + Key);
+        Combo->setFixedWidth(120);
+        connect(Combo, &QComboBox::currentIndexChanged, this, [this] { ui.btnApply->setEnabled(true); });
+        return Combo;
+    };
+    auto* Capacity = TagChoice("maxBytes");
+    for (const int MB : {256, 512, 1024, 2048, 4096})
+        Capacity->addItem(MB < 1024 ? tr("%1 MB").arg(MB) : tr("%1 GB").arg(MB/1024), qint64(MB) << 20);
+    Capacity->setProperty("hc.settings.aliases", QStringList{"meta.db", "metadata cache", "tag cache", tr("태그 캐시")});
+    AddRow(3, tr("크기 상한"), Capacity, tr("넘으면 오래 안 본 항목부터 정리"));
+    DiskGrid->addWidget(new QLabel(tr("크기"),DiskCard),4,0);
+    auto* UsageRow = new QHBoxLayout;
+    UsageRow->setSpacing(10);
+    auto* DiskMeter = new QProgressBar(DiskCard);
+    DiskMeter->setObjectName("hc.settings.tags.meter");
+    DiskMeter->setAccessibleName(tr("태그 캐시 사용률"));
+    DiskMeter->setRange(0,1000);
+    DiskMeter->setTextVisible(false);
+    DiskMeter->setMaximumWidth(220);
+    DiskMeter->setFixedHeight(8);
+    DiskMeter->setValue(0);
+    UsageRow->addWidget(DiskMeter,1);
+    auto* DiskUsage = new QLabel(tr("확인 중…"),DiskCard);
+    DiskUsage->setObjectName("hc.settings.tags.usage");
+    UsageRow->addWidget(DiskUsage);
+    UsageRow->addStretch();
+    DiskGrid->addLayout(UsageRow,4,1);
+    connect(ui.stkOpts, &QStackedWidget::currentChanged, this, [this, TagPage](int Index) {
+        if (ui.stkOpts->widget(Index) == TagPage) refreshTagCacheUsage();
+    });
+    connect(Capacity, &QComboBox::currentIndexChanged, this, [this, TagPage] {
+        if (ui.stkOpts->currentWidget() == TagPage) refreshTagCacheUsage();
+    });
+    const auto ArtworkTitle = tr("아트워크 축소본 저장 (256 px)");
+    auto* Artwork = new QCheckBox(DiskCard);
+    Artwork->setObjectName("hc.settings.tags.artwork256");
+    Artwork->setAccessibleName(ArtworkTitle);
+    const auto ArtworkHelp = tr("끄면 새 축소본을 저장하지 않고 기존 축소본은 다음 정리 때 지웁니다.");
+    Artwork->setAccessibleDescription(ArtworkHelp);
+    Artwork->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+    AddRow(5, ArtworkTitle, Artwork, ArtworkHelp);
+    connect(Artwork, &QCheckBox::toggled, this, [this] { ui.btnApply->setEnabled(true); });
+    const auto Period = [TagChoice](const QString& Key) {
+        auto* Combo = TagChoice(Key);
+        for (const int Days : {7, 30, 90, 0}) Combo->addItem(Days ? tr("%1일").arg(Days) : tr("지우지 않음"), qint64(Days));
+        return Combo;
+    };
+    AddRow(6, tr("찾을 수 없는 항목 보존 기간"), Period("missingDays"), tr("7일 · 30일 · 90일 · 지우지 않음"));
+    AddRow(7, tr("연결되지 않은 볼륨 항목 보존 기간"), Period("offlineVolumeDays"), tr("다른 PC · 분리한 USB"));
+    auto* Actions = new QHBoxLayout;
+    Actions->setSpacing(8);
+    connect(TagTabs, &hc::tag::TagSettingsPage::noticesRequested, this, [this] {
+        const auto Path = QDir(QCoreApplication::applicationDirPath()).filePath("Licenses/HyperTag/NOTICE.txt");
+        if (!QDesktopServices::openUrl(QUrl::fromLocalFile(Path)))
+            hc::ui::MessageDialog::warning(this, tr("오픈소스 고지"), tr("고지 파일을 열 수 없습니다.\n%1").arg(Path));
+    });
+    auto* VerifyStatus = new QLabel(DiskCard);
+    VerifyStatus->setObjectName("hc.settings.tags.result");
+    hc::tag::BindScreenFont(VerifyStatus, 12);
+    VerifyStatus->setWordWrap(true);
+    Actions->addWidget(VerifyStatus,1);
+    auto* Verify = new QPushButton(tr("지금 검증"),DiskCard);
+    Verify->setObjectName("hc.settings.tags.verify");
+    Verify->setToolTip(tr("저장된 보존 기간과 크기 상한으로 캐시를 지금 정리합니다."));
+    connect(Verify, &QPushButton::clicked, this, &QMainOpts::verifyTagCache);
+    Actions->addWidget(Verify);
+    auto* ClearTags = new QPushButton(tr("캐시 비우기"), DiskCard);
+    ClearTags->setObjectName("hc.settings.tags.clear");
+    ClearTags->setCheckable(true);
+    ClearTags->setToolTip(tr("적용 또는 확인을 누르면 태그 캐시만 비웁니다."));
+    connect(ClearTags, &QPushButton::toggled, this, [this, ClearTags](bool Pending) {
+        ClearTags->setText(Pending ? tr("적용할 때 비우기 · 취소") : tr("캐시 비우기"));
+        ui.btnApply->setEnabled(true);
+    });
+    Actions->addWidget(ClearTags);
+    auto* OpenFolder = new QPushButton(tr("폴더 열기"), DiskCard);
+    connect(OpenFolder, &QPushButton::clicked, this, [this, MetaDir] {
+        if (!QDesktopServices::openUrl(QUrl::fromLocalFile(QDir(MetaDir).exists() ? MetaDir : hc::settings::Paths().directory_)))
+            hc::ui::MessageDialog::warning(this, tr("태그 관리"), tr("캐시 폴더를 열 수 없습니다."));
+    });
+    Actions->addWidget(OpenFolder);
+    DiskGrid->addLayout(Actions, 8, 0, 1, 2);
     auto* RecoveryCard = new fm::ui::Card(Laboratory); auto* RecoveryLayout = new QVBoxLayout(RecoveryCard);
     auto* EnableRecovery = new QCheckBox(tr("작업 복구"), RecoveryCard); EnableRecovery->setObjectName("hc.settings.enableJobRecovery"); RecoveryLayout->addWidget(EnableRecovery);
     auto* RecoveryNote = new QLabel(tr("기본값은 꺼짐입니다. 켜면 작업 결과와 파일 쓰기 단계를 저장하고, 비정상 종료 후 다시 실행할 때 중단된 쓰기를 확인하고 기존 대상 파일을 복원합니다.\n끄면 새 작업의 복구 기록과 재실행 후 작업 이력을 저장하지 않습니다. 현재 세션의 진행률·결과·실행 취소는 유지됩니다. 압축 해제를 중단 위치부터 자동으로 이어가는 기능은 아닙니다.\n덮어쓰기 도중 종료되면 기존 파일이 .hc-backup-* 이름으로 남을 수 있으며, 수동 확인과 복원이 필요합니다.\n변경은 새 작업부터 적용합니다. 이전 기록은 삭제하지 않으며, 켠 상태로 다시 실행하면 확인할 수 있습니다."), RecoveryCard); RecoveryNote->setWordWrap(true); RecoveryLayout->addWidget(RecoveryNote);
-    qobject_cast<QVBoxLayout*>(Laboratory->layout())->addWidget(RecoveryCard);
+    LabRows->addWidget(RecoveryCard);
     auto* ProgressCard = new fm::ui::Card(Laboratory); auto* ProgressLayout = new QVBoxLayout(ProgressCard);
     auto* SaveProgress = new QCheckBox(tr("진행률 저장"), ProgressCard); SaveProgress->setObjectName("hc.settings.saveJobProgress"); ProgressLayout->addWidget(SaveProgress);
     auto* ProgressNote = new QLabel(tr("작업 중 처리량과 현재 파일의 진행 위치를 디스크에 저장합니다. 기본값은 꺼짐이며, 켜면 반복 저장으로 작업 속도가 낮아질 수 있습니다.\n작업 복구가 켜져 있을 때 사용할 수 있습니다. 진행률 저장을 꺼도 복구에 필요한 작업 결과·파일 쓰기 단계는 저장합니다. 실시간 화면 갱신은 두 설정과 관계없이 유지됩니다."), ProgressCard);
     connect(EnableRecovery, &QCheckBox::toggled, SaveProgress, &QCheckBox::setEnabled);
     ProgressNote->setWordWrap(true); ProgressLayout->addWidget(ProgressNote);
-    qobject_cast<QVBoxLayout*>(Laboratory->layout())->addWidget(ProgressCard);
+    LabRows->addWidget(ProgressCard);
     auto* DetailsCard = new fm::ui::Card(Laboratory); auto* DetailsLayout = new QVBoxLayout(DetailsCard);
     auto* ShowDetails = new QCheckBox(tr("상세 기록 보이기"), DetailsCard); ShowDetails->setObjectName("hc.settings.showJobDetails"); DetailsLayout->addWidget(ShowDetails);
     auto* DetailsNote = new QLabel(tr("작업 진행 창에 파일별 처리 결과와 진단 기록을 표시합니다. 기본값은 꺼짐입니다. 오류 안내와 확인·암호 입력 요청은 이 설정과 관계없이 표시합니다. 작업 복구·진행률 저장과 독립적으로 사용합니다."), DetailsCard);
-    DetailsNote->setWordWrap(true); DetailsLayout->addWidget(DetailsNote); qobject_cast<QVBoxLayout*>(Laboratory->layout())->addWidget(DetailsCard);
+    DetailsNote->setWordWrap(true); DetailsLayout->addWidget(DetailsNote); LabRows->addWidget(DetailsCard);
     auto* SecurityCard = new fm::ui::Card(Laboratory);
     auto* SecurityLayout = new QVBoxLayout(SecurityCard);
     SecurityLayout->addWidget(new QLabel(tr("보안"), SecurityCard));
@@ -1186,8 +1710,8 @@ void QMainOpts::initializeDesignPages(hc::ui::AliasBackend* Backend)
     VerifyNote->setWordWrap(true);
     SecurityLayout->addWidget(VerifyNote);
     connect(VerifyPackages, &QCheckBox::toggled, this, [this] { ui.btnApply->setEnabled(true); });
-    Laboratory->layout()->addWidget(SecurityCard);
-    qobject_cast<QVBoxLayout*>(Laboratory->layout())->addStretch();
+    LabRows->addWidget(SecurityCard);
+    LabRows->addStretch();
     keyboardSettings_ = new hc::ui::KeyboardSettingsPage(ui.stkOpts); ui.stkOpts->addWidget(keyboardSettings_);
     // Resolve page indices from widgets so removing a page cannot retarget navigation.
     menuSettings_ = new hc::ui::MenuBarSettingsPage(ui.stkOpts); ui.stkOpts->addWidget(menuSettings_);
@@ -1244,7 +1768,7 @@ void QMainOpts::initializeDesignPages(hc::ui::AliasBackend* Backend)
         {tr("파일 패널"), ui.pgDisplay}, {tr("열 · 사용자 정의 열"), ui.pgCustomColumns}, {tr("썸네일 보기"), Thumbnails},
         {tr("파일 작업 · 찾기"), nullptr},
         {tr("파일 작업"), Jobs}, {tr("탐색"), findChild<QWidget*>("hc.settings.navigation")}, {tr("파일 색인"), IndexPage},
-        {tr("도구"), nullptr},
+        {tr("도구"), nullptr}, {tr("태그 관리"), TagPage},
         {tr("오디오 미리 듣기"), audioSettings_}, {tr("프로세스 · 서비스"), processServiceSettings_},
         {tr("보안"), nullptr},
         {tr("관리자 권한"), Permissions}, {tr("비밀번호 관리"), passwordSettings_},
@@ -1254,7 +1778,23 @@ void QMainOpts::initializeDesignPages(hc::ui::AliasBackend* Backend)
     ui.lstOptCate->setItemDelegate(new D(D::Navigation, ui.lstOptCate));
     for (const auto& [Name, Widget] : Pages) {
         auto* Item = new QListWidgetItem(Name, ui.lstOptCate);
-        if (Widget) Item->setData(Qt::UserRole, ui.stkOpts->indexOf(Widget));
+        if (Widget) {
+            const int Page = ui.stkOpts->indexOf(Widget);
+            Item->setData(Qt::UserRole, Page);
+            const QString Key = Widget == TagPage ? "tags-1" : Widget == Laboratory ? "lab-tags-1"
+                : Widget == ui.pgCustomColumns ? "columns-tags-1" : "";
+            if (!Key.isEmpty() && !committedSettings_["general"].toObject()["settingsPageNotices"].toArray().contains(Key)) {
+                const auto Badge = Widget == TagPage ? tr("새") : tr("바뀜");
+                Item->setData(hc::ui::SettingsSearch::NoticeRole, Badge);
+                Item->setData(D::Count, Badge);
+                connect(ui.stkOpts, &QStackedWidget::currentChanged, this, [this, Item, Page, Key](int Index) {
+                    if (Index != Page || !Item->data(hc::ui::SettingsSearch::NoticeRole).isValid()) return;
+                    visitedPages_.append(Key);
+                    Item->setData(hc::ui::SettingsSearch::NoticeRole, {});
+                    Item->setData(D::Count, {});
+                });
+            }
+        }
         else { Item->setData(D::Heading, true); Item->setFlags(Qt::NoItemFlags); }
     }
     // One footer row: state dot + status at the left, OK · Cancel · Apply at the right; the file path is a tooltip.
@@ -1276,7 +1816,20 @@ void QMainOpts::initializeDesignPages(hc::ui::AliasBackend* Backend)
     ui.horizontalLayout_2->setStretch(0, 0); ui.horizontalLayout_2->setStretch(1, 1);
     auto* Search = new QLineEdit(Sidebar); Search->setObjectName("hc.settings.search"); Search->setClearButtonEnabled(true); Search->setPlaceholderText(tr("설정 찾기 · Ctrl+F")); Search->setAccessibleName(tr("설정 찾기")); SidebarLayout->addWidget(Search); SidebarLayout->addWidget(ui.lstOptCate, 1);
     auto* Find = new QShortcut(hc::defaults::SettingsFindShortcut<QKeySequence>(), this); connect(Find, &QShortcut::activated, Search, qOverload<>(&QWidget::setFocus));
+    const auto ToggleTags = [this, TagLink, TagHint, EnableLink](bool Enabled) {
+        TagHint->setEnabled(Enabled);
+        TagLink->setEnabled(Enabled);
+        EnableLink->parentWidget()->setVisible(!Enabled);
+        ui.btnApply->setEnabled(true);
+    };
+    ToggleTags(false);
+    connect(EnableTags, &QCheckBox::toggled, this, ToggleTags);
     auto* Count = new QLabel(Sidebar); Count->setObjectName("hc.settings.matchCount"); SidebarLayout->addWidget(Count);
     search_ = new hc::ui::SettingsSearch(ui.stkOpts, ui.lstOptCate, Search, Count);
     search_->SelectPage(General);
+    connect(EnableLink, &QLabel::linkActivated, this, [this, EnableTags] { search_->Reveal(EnableTags); });
+    connect(CompanionLink, &QLabel::linkActivated, this, [this, CompanionCard] {
+        search_->Reveal(CompanionCard->findChild<QCheckBox*>("hc.settings.companions.copy"));
+    });
+    connect(TagLink, &QPushButton::clicked, this, [this, Capacity] { search_->Reveal(Capacity); });
 }

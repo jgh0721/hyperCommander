@@ -24,6 +24,8 @@
 #include "HyperIndexer/content/postingCodec.hpp"
 #include "HyperIndexer/content/textNormalize.hpp"
 #include "HyperIndexer/content/volumeStore.hpp"
+#include "HyperIndexer/content/propsStore.hpp"
+#include "commonLibs/meta/metaJson.hpp"
 #include "commonLibs/storage/crc32c.hpp"
 #include "commonLibs/win/cngSha256.hpp"
 #include "contentBench/contentMemoryIndex.hpp"
@@ -1611,6 +1613,87 @@ private slots:
     void contentWorkerCrash() { hc::index::tests::ContentWorkerCrash(); }
     void contentTruncate() { hc::index::tests::ContentTruncate(); }
     void contentWorkerToken() { hc::index::tests::ContentWorkerToken(); }
+    void contentTagRanges() { hc::index::tests::ContentTagRanges(); }
+    void contentPropsIndex() { hc::index::tests::ContentPropsIndex(); }
+    void contentPropsMeasure() { hc::index::tests::ContentPropsMeasure(); }
+    void contentPropsFormat()
+    {
+        using namespace hc::index;
+        using namespace hc::index::content;
+        namespace meta = hc::meta;
+        const FileKey Id{7, 9};
+        const meta::FileKey File{{}, 987, QByteArray(reinterpret_cast<const char*>(&Id), sizeof(Id)), meta::IdSource::Refs128,
+            "private-path", {15, 23, 42}};
+        const auto Text = [](const QString& S) { return meta::ValueJson(meta::TagValue{S}); };
+        const QJsonArray Secret{Text("private-value")};
+        const QJsonObject Fields{{"tag.artist", QJsonArray{Text("A"), Text("B")}}, {"tag.track", QJsonArray{meta::ValueJson({qint64(3)})}},
+            {"tag.photo.gps", Secret}, {"tag.raw.mp4.token", Secret}, {"tag.raw.asf.PlayCount", Secret}, {"unknown", Secret}};
+        const auto Item = props::Project(File, {{"protocol", 1}, {"fields", Fields}, {"next", -1},
+            {"truncated", false}, {"providers", QJsonArray{"audioTagLib"}}});
+        QVERIFY(Item);
+        const auto Bytes = props::Encode(*Item);
+        QVERIFY(!Bytes.isEmpty() && !Bytes.contains("private-"));
+        const auto Decoded = props::Decode(Bytes);
+        QVERIFY(Decoded && Decoded->fields_ == Item->fields_ && Decoded->file_.rev_ == File.rev_);
+        QCOMPARE(Decoded->fields_.size(), 2);
+        QCOMPARE(Decoded->fields_["tag.artist"].size(), 2);
+        QBuffer Old;
+        QVERIFY(Old.open(QIODevice::ReadWrite));
+        QVERIFY(ContentSegmentWriter(1).WriteImage(Old, format::RecordAlignment));
+        ContentSegmentReader Legacy;
+        QVERIFY(Legacy.OpenView(Old.data(), format::RecordAlignment, true));
+        QVERIFY(Legacy.Section("props").isEmpty());
+        QTemporaryDir Temp;
+        const VolumeOptions Config{.commitSeconds_ = 0, .props_ = true};
+        {
+            VolumeStore Store(Temp.path(), "vol-props", Config);
+            QVERIFY(Store.Open());
+            QVERIFY(Store.UpsertProps(Id, {15, 23}, Bytes));
+            QVERIFY(Store.Commit());
+            QVERIFY(Store.RebuildBase());
+            QVERIFY(Store.CommittedProps(Id) == Bytes);
+            ContentSegmentReader Segment;
+            QVERIFY(Segment.Open(Temp.filePath("vol-props-c1.hcci"), true));
+            format::SegmentMeta Header{};
+            std::memcpy(&Header, Segment.Section("meta").data(), sizeof(Header));
+            QCOMPARE(Header.version_, props::SegmentVersion);
+            QVERIFY(Header.version_ != 1u); // 기존 판독기의 meta.version_ == 1 검사에서 거부
+            auto Corrupt = Segment.Section("props").toByteArray();
+            Corrupt[4] = 99;
+            QVERIFY(!props::Validate(Corrupt));
+            Corrupt = Segment.Section("props").toByteArray();
+            Corrupt.chop(1);
+            QVERIFY(!props::Validate(Corrupt));
+            QVERIFY(Store.Remove(Id) && Store.Commit());
+        }
+        {
+            VolumeStore Store(Temp.path(), "vol-props", Config);
+            QVERIFY(Store.Open());
+            QVERIFY(!Store.CommittedProps(Id));
+            QVERIFY(Store.UpsertProps(Id, {15, 23}, Bytes) && Store.Commit());
+            QVERIFY(Store.Remove(Id) && Store.Commit());
+        }
+        // 마지막 삭제 레코드가 쓰이던 중 중단. 완전한 레코드까지만 재생한다.
+        QFile Journal(Temp.filePath("vol-props.hccj"));
+        QVERIFY(Journal.resize(Journal.size() - 1));
+        VolumeStore Resumed(Temp.path(), "vol-props", Config);
+        QVERIFY(Resumed.Open());
+        QVERIFY(Resumed.CommittedProps(Id) == Bytes);
+        QVERIFY(Resumed.Remove(Id) && Resumed.Commit() && Resumed.RebuildBase());
+        QVERIFY(!Resumed.CommittedProps(Id));
+        ContentSegmentReader Empty;
+        QVERIFY(Empty.Open(Temp.filePath("vol-props-c2.hcci"), true));
+        QCOMPARE(Empty.Section("props").size(), qsizetype(sizeof(props::Header)));
+        for (int I = 0; I < 10; ++I) {
+            if (I % 2) QVERIFY(Resumed.Remove(Id));
+            else QVERIFY(Resumed.UpsertProps(Id, {15, 23}, Bytes));
+            QVERIFY(Resumed.Commit());
+        }
+        QCOMPARE(Resumed.FoldIfNeeded({UINT64_MAX, 0, false}), FoldAction::CompactJournal);
+        QVERIFY(Resumed.Stats().runBytes_ && !Resumed.CommittedProps(Id));
+        QVERIFY(Resumed.UpsertProps(Id, {15, 23}, Bytes) && Resumed.Commit() && Resumed.RebuildBase());
+        QVERIFY(Resumed.CommittedProps(Id) == Bytes);
+    }
     void contentExtractMeasure() { hc::index::tests::ContentExtractMeasure(); }
     void delayedSearchPage()
     {

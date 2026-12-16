@@ -1,0 +1,639 @@
+﻿#include "stdafx.h"
+#include "tagSettingsPage.hpp"
+#include <fmwidgets/Switch.h>
+
+/// 모듈
+/// UIs
+/// 기타 헤더파일
+/// 고유 라이브러리
+/// 공통 라이브러리
+#include "commonLibs/cmnIncludeLibrary.hpp"
+/// 외부 라이브러리
+/// 선언 헤더파일들
+/// 플랫폼/프레임워크 헤더파일( Windows, Boost, Qt, ... )
+#include "tagGridModel.hpp"
+#include "online/lookupClient.hpp"
+#include "UniqueLibs/settings/appSettings.hpp"
+#include "UniqueLibs/qtAutomation.hpp"
+#include "UniqueLibs/automation/planPreview.hpp"
+#include "UniqueLibs/automation/ruleDocument.hpp"
+#include <QDesktopServices>
+#include <QJsonDocument>
+#include <QTimer>
+#include "UniqueLibs/productDefaults.hpp"
+#include "UniqueLibs/components/componentManager.hpp"
+#include "HyperCommanderBuiltInPlugin/HyperTag/builtin/builtinTag.hpp"
+#include <fmwidgets/Button.h>
+#include <fmwidgets/Label.h>
+#include <fmwidgets/Card.h>
+#include <fmstyle/StyleProps.h>
+#include <fmstyle/StylePaint.h>
+#include "tagFont.hpp"
+#include <fmstyle/ThemeManager.h>
+#include <QtConcurrent/QtConcurrentRun>
+#include <QTableWidget>
+#include <QHeaderView>
+#include <QCryptographicHash>
+
+DECLARE_CMNLIBSV2_NAMESPACE
+
+Q_LOGGING_CATEGORY(lcTagSettingsPage, "hc.tag.tagSettingsPage")
+
+namespace hc::tag
+{
+    using namespace fm::ui;
+
+    TagSettingsPage::TagSettingsPage(QWidget* Parent) : QTabWidget(Parent)
+    {
+        setObjectName("hc.settings.tags.tabs");
+        BindScreenFont(this,13);
+    }
+
+    void TagSettingsPage::Build(QWidget* General)
+    {
+        auto Page=[&](int Index,const QString& Name,QWidget* Body) {
+            auto* Scroll=new QScrollArea;
+            Scroll->setWidgetResizable(true);
+            Scroll->setFrameShape(QFrame::NoFrame);
+            Scroll->setWidget(Body);
+            insertTab(Index,Scroll,Name);
+            return Body->layout() ? static_cast<QVBoxLayout*>(Body->layout()) : new QVBoxLayout(Body);
+        };
+        const auto Link=[](const QString& Action,const QString& Prefix=QString()) {
+            auto* Text=new QLabel;
+            Text->setTextInteractionFlags(Qt::LinksAccessibleByMouse|Qt::LinksAccessibleByKeyboard);
+            Text->setFocusPolicy(Qt::TabFocus);
+            Text->setAlignment(Qt::AlignLeft|Qt::AlignVCenter);
+            Text->setText(Prefix.toHtmlEscaped()+"<a style='text-decoration:underline' href='open'>"+Action.toHtmlEscaped()+"</a>");
+            connect(qApp,&QApplication::focusChanged,Text,[Text,Prefix,Action](QWidget*,QWidget* Next) {
+                if (Next==Text) Text->setSelection(int(Prefix.size()),int(Action.size()));
+            });
+            return Text;
+        };
+        auto CardRow=[&](QVBoxLayout* Page,const QString& Title) {
+            auto* Box=new Card;
+            Page->addWidget(Box);
+            BindScreenFont(Box,13);
+            auto* Rows=new QFormLayout(Box);
+            Rows->setContentsMargins(16,14,16,15);
+            Rows->setVerticalSpacing(10);
+            Rows->setHorizontalSpacing(18);
+            Rows->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
+            auto* Header=new QLabel(Title);
+            BindScreenFont(Header,13,QFont::DemiBold);
+            Rows->addRow(Header);
+            return Rows;
+        };
+        auto Help=[&](QFormLayout* Rows,const QString& Text) {
+            auto* Label=new QLabel(Text);
+            Label->setWordWrap(true);
+            BindScreenFont(Label,12);
+            Rows->addRow(Label);
+        };
+        auto Choose=[this](QFormLayout* Rows,const QString& Title,const QString& Key,const QStringList& Choices,QList<int> Data=QList<int>{}) {
+            auto* Combo=new QComboBox;
+            Combo->setObjectName("hc.tags."+Key);
+            Combo->setMaximumWidth(290);
+            for (int I=0;I<Choices.size();++I) Combo->addItem(Choices[I],Data.value(I,I));
+            Rows->addRow(Title,Combo);
+            connect(Combo,&QComboBox::currentIndexChanged,this,&TagSettingsPage::edited);
+        };
+        auto Check=[this](QFormLayout* Rows,const QString& Title,const QString& Key) {
+            auto* C=new QCheckBox(Title);
+            C->setObjectName("hc.tags."+Key);
+            Rows->addRow(C);
+            connect(C,&QCheckBox::toggled,this,&TagSettingsPage::edited);
+        };
+        auto* Main=Page(0,tr("일반"),General);
+        auto* Edit=CardRow(Main,tr("편집"));
+        Choose(Edit,tr("기본 배치"),"edit.layout",{tr("한 패널 (반대쪽은 파일 패널)"),tr("두 패널 (반대쪽에 태그 상세)")});
+        Check(Edit,tr("저장할 때 파일 수정 시각 유지"),"edit.preserveTime");
+        auto* Recovery=new QHBoxLayout;
+        auto* Mode=new QComboBox;
+        auto* Days=new QComboBox;
+        Mode->setObjectName("hc.tags.edit.keepRecovery");
+        Days->setObjectName("hc.tags.edit.recoveryDays");
+        Mode->addItem(tr("검증 후 삭제"),0);
+        Mode->addItem(tr("숨김 파일로 보존"),1);
+        for (int N : {1,7,30}) Days->addItem(tr("%1일").arg(N),N);
+        Days->setAccessibleName(tr("복구본 보존 기간"));
+        Mode->setAccessibleName(tr("복구본"));
+        Mode->setProperty("hc.settings.aliases",QStringList{"backup","recovery",tr("태그 백업"),tr("복구본 보존 기간")});
+        Mode->setFixedWidth(290);
+        Days->setFixedWidth(100);
+        Recovery->addWidget(Mode);
+        Recovery->addWidget(Days);
+        Recovery->addStretch();
+        Edit->addRow(tr("복구본"),Recovery);
+        Days->hide();
+        connect(Mode,&QComboBox::currentIndexChanged,Days,[Days](int I){ Days->setVisible(I==1); });
+        for (auto* Combo : {Mode,Days}) connect(Combo,&QComboBox::currentIndexChanged,this,&TagSettingsPage::edited);
+        Help(Edit,tr("교체 중 문제가 생기면 복구본으로 되돌립니다. 보존 기간에는 수정한 파일 크기만큼 공간을 더 씁니다."));
+        Check(Edit,tr("저장 전 원본을 휴지통 백업 폴더에 복사 (meta/trash)"),"edit.backup");
+        Choose(Edit,tr("여러 값 구분자"),"edit.separator",{"; ",", ","| "});
+        auto* Audio=CardRow(Main,tr("오디오 쓰기 방식"));
+        Choose(Audio,tr("MP3 태그 버전"),"edit.id3",{tr("기존 버전 유지"),"ID3v2.4 (UTF-8)","ID3v2.3"},{0,4,3});
+        Choose(Audio,tr("ID3v1 태그"),"edit.keepV1",{tr("있으면 갱신, 없으면 만들지 않음"),tr("기존 태그 그대로 두기")});
+        Check(Audio,tr("APE 태그가 함께 있는 MP3는 비교 후 APE 제거"),"edit.removeApe");
+        Help(Audio,tr("ID3v2.3은 Windows 탐색기·차량 오디오 호환이 필요할 때 고릅니다."));
+        auto* Photo=CardRow(Main,tr("사진 쓰기 방식"));
+        Choose(Photo,tr("EXIF 원본 촬영 일시 변경"),"edit.taken",{tr("확인 후 허용"),tr("허용하지 않음")});
+        Photo->addRow(tr("RAW 파일"),new QLabel(tr("원본 유지 · .xmp 사이드카")));
+        auto* Video=CardRow(Main,tr("동영상 쓰기 방식"));
+        Choose(Video,tr("큰 파일 기준"),"edit.threshold",{tr("1 GB 이상"),tr("2 GB 이상"),tr("4 GB 이상"),tr("8 GB 이상")},{1,2,4,8});
+        Choose(Video,tr("큰 파일 태그 쓰기"),"edit.policy",{tr("패딩 안이면 제자리, 넘치면 사본"),tr("늘 사본"),tr("패딩 안에서만, 넘치면 보류"),tr("쓰지 않음 (읽기 전용)")});
+        Check(Video,tr("제자리 쓰기 전 확인"),"edit.confirmRange");
+        Help(Video,tr("작은 파일은 같은 폴더에서 사본을 만들어 교체합니다. 제자리 쓰기는 변경 범위를 저널에 먼저 백업합니다."));
+        Main->addStretch();
+        auto* Engine=Page(1,tr("형식 · 엔진"),new QWidget);
+        auto* Formats=CardRow(Engine,tr("형식별 엔진"));
+        auto* Table=new QTableWidget(0,4);
+        Table->setAccessibleName(tr("형식별 엔진"));
+        Table->setProperty("hc.settings.aliases",QStringList{"TagLib","ExifTool","WIC","libheif","MediaInfo","XMP Toolkit"});
+        Table->setEditTriggers(QAbstractItemView::NoEditTriggers);
+        Table->setHorizontalHeaderLabels({tr("형식"),tr("읽기"),tr("쓰기"),tr("엔진")});
+        Table->verticalHeader()->hide();
+        Table->verticalHeader()->setDefaultSectionSize(qMax(26,Table->fontMetrics().height()+9));
+        auto Add=[&](const QString& Media,const QString& Write,const QString& Tool) {
+            const int N=Table->rowCount();
+            Table->insertRow(N);
+            int I=0;
+            for (const auto& S : QStringList{Media,"●",Write,Tool}) Table->setItem(N,I++,new QTableWidgetItem(S));
+        };
+        Add("MP3 · FLAC · OGG · Opus · M4A","●","TagLib");
+        Add("WMA · WAV · AIFF · DSF · APE · WV","●","TagLib");
+        Add("JPEG · TIFF · PNG","●","WIC · PNG");
+        Add("WebP · HEIC · AVIF",tr("ExifTool (없으면 읽기 전용)"),"RIFF · libheif · XMP");
+        Add("RAW","XMP Toolkit",".xmp");
+        Add("MP4 · MOV · MKV","●","TagLib");
+        Add("WebM · AVI · TS · WMV",tr("읽기 전용"),"MediaInfo");
+        auto* Head=Table->horizontalHeader();
+        Head->setDefaultAlignment(Qt::AlignLeft|Qt::AlignVCenter);
+        BindScreenFont(Head,12,QFont::DemiBold);
+        Head->setSectionResizeMode(QHeaderView::Fixed);
+        Table->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+        Table->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+        const auto Fit=[Table,Head] {
+            const QFontMetrics Metrics(Table->font());
+            for (int I=0;I<Table->columnCount();++I) {
+                int Width=Head->fontMetrics().horizontalAdvance(Table->horizontalHeaderItem(I)->text());
+                for (int Row=0;Row<Table->rowCount();++Row)
+                    Width=qMax(Width,Metrics.horizontalAdvance(Table->item(Row,I)->text()));
+                Head->resizeSection(I,Width+36);
+            }
+            Head->setStretchLastSection(true);
+            Table->setFixedHeight(Head->sizeHint().height()+Table->verticalHeader()->length()+2*Table->frameWidth()+4);
+        };
+        Fit();
+        connect(&fm::style::ThemeManager::instance(),&fm::style::ThemeManager::fontsChanged,Table,[Table,Fit] {
+            Table->verticalHeader()->setDefaultSectionSize(qMax(26,Table->fontMetrics().height()+9));
+            Fit();
+        });
+        connect(this,&QTabWidget::currentChanged,Table,[Table,Fit](int I) {
+            if (I==1) QTimer::singleShot(0,Table,Fit);
+        });
+        Formats->addRow(Table);
+        auto* Lib=CardRow(Engine,tr("libheif · HEIC / AVIF"));
+        approvalLabel_=new QLabel;
+        approvalLabel_->setWordWrap(true);
+        approvalLabel_->setTextFormat(Qt::PlainText);
+        Lib->addRow(approvalLabel_);
+        auto* Select=new Button(tr("교체본 고르기…"));
+        auto* Reset=new Button(tr("기본 제공본 사용"));
+        auto* Actions=new QHBoxLayout;
+        Actions->setSpacing(10);
+        for (auto* B : {Select,Reset}) {
+            B->setSizePolicy(QSizePolicy::Fixed,QSizePolicy::Fixed);
+            Actions->addWidget(B);
+        }
+        Actions->addStretch();
+        Lib->addRow(Actions);
+        connect(Select,&Button::clicked,this,&TagSettingsPage::chooseReplacement);
+        connect(Reset,&Button::clicked,this,[this]{approval_=HeifApproval{}; refreshApproval(); emit edited();});
+        Help(Lib,tr("같은 폴더 DLL을 모두 검토합니다. 적용 후 새로 시작하는 태그 호스트에서 해시가 일치할 때만 사용합니다."));
+        auto* Notices=Link(tr("정보 › 오픈 소스"),tr("libheif 라이선스와 고지 · "));
+        connect(Notices,&QLabel::linkActivated,this,&TagSettingsPage::noticesRequested);
+        Lib->addRow(Notices);
+        auto* Optional=CardRow(Engine,tr("선택 구성요소"));
+        for (auto Id : {components::Id::ExifTool,components::Id::XmpToolkit}) {
+            components::ComponentManager Manager(Id);
+            auto* Control=new Button;
+            auto* Status=new QLabel;
+            auto* Component=new QHBoxLayout;
+            Component->addWidget(Status);
+            Component->addSpacing(8);
+            Control->setSizePolicy(QSizePolicy::Fixed,QSizePolicy::Fixed);
+            Component->addWidget(Control);
+            Component->addStretch();
+            auto Refresh=[Manager,Control,Status] {
+                const bool Installed=bool(Manager.Acquire());
+                Control->setEnabled(Installed || Manager.Published());
+                Status->setText(Installed ? tr("설치됨") : Manager.Published() ? tr("설치되지 않음") : tr("게시 정보 미확정 · 받기 불가"));
+                Control->setText(Installed ? tr("제거…") : tr("받기"));
+            };
+            Refresh();
+            Optional->addRow((Id==components::Id::ExifTool ? "ExifTool " : "XMP Toolkit ")+Manager.Version(),Component);
+            connect(Control,&Button::clicked,this,[this,Manager,Refresh,Control] {
+                const bool Remove=bool(Manager.Acquire());
+                if (QMessageBox::question(this,tr("선택 구성요소"),tr("%1 작업은 즉시 실행되며 설정 취소로 되돌리지 않습니다. 계속할까요?")
+                    .arg(Remove ? tr("제거") : tr("설치")),QMessageBox::Yes|QMessageBox::No,QMessageBox::No)!=QMessageBox::Yes) return;
+                Control->setEnabled(false);
+                auto* Watch=new QFutureWatcher<QString>(this);
+                connect(Watch,&QFutureWatcherBase::finished,this,[this,Watch,Refresh] {
+                    if (!Watch->result().isEmpty()) QMessageBox::warning(this,tr("선택 구성요소"),Watch->result());
+                    Watch->deleteLater();
+                    Refresh();
+                });
+                Watch->setFuture(QtConcurrent::run([Manager,Remove]{return Remove ? Manager.Remove() : Manager.Install(true);}));
+            });
+        }
+        auto* Wdx=new Button(tr("플러그인 관리에서 열기"));
+        Wdx->setSizePolicy(QSizePolicy::Fixed,QSizePolicy::Fixed);
+        Optional->addRow(tr("외부 WDX"),Wdx);
+        connect(Wdx,&Button::clicked,this,&TagSettingsPage::pluginsRequested);
+        Engine->addStretch();
+        auto* Quick=Page(3,tr("빠른 편집"),new QWidget);
+        auto* Options=CardRow(Quick,tr("빠른 태그 편집"));
+        auto* Keys=Link(tr("키보드 설정에서 바꾸기"));
+        Keys->setObjectName("tagKeyboardLink");
+        Options->addRow(tr("기본 단축키 · Ctrl+Alt+T"),Keys);
+        connect(Keys,&QLabel::linkActivated,this,&TagSettingsPage::keyboardRequested);
+        Check(Options,tr("파일 문맥 메뉴에 태그 하위 메뉴 표시"),"quick.menu");
+        Choose(Options,tr("Enter"),"quick.enter",{tr("저장하고 닫기"),tr("저장 후 다음 파일")});
+        Help(Options,tr("Ctrl+Enter 저장 후 다음 파일 · Ctrl+Shift+Enter 저장 후 이전 파일"));
+        Choose(Options,tr("창을 벗어나면"),"quick.leave",{tr("변경이 있으면 묻기"),tr("변경이 있으면 저장")});
+        auto* Fields=CardRow(Quick,tr("형식별 표시 필드"));
+        for (const auto& Key : QStringList{"audio","photo","video"}) {
+            auto* EditFields=Link(tr("편집"));
+            auto* Names=new QLabel;
+            Names->setObjectName("tagFields."+Key);
+            Names->setTextFormat(Qt::PlainText);
+            Names->setWordWrap(true);
+            auto* FieldRow=new QHBoxLayout;
+            FieldRow->addWidget(Names,1);
+            FieldRow->addWidget(EditFields);
+            Fields->addRow(Key=="audio" ? tr("오디오") : Key=="photo" ? tr("사진") : tr("동영상"),FieldRow);
+            connect(EditFields,&QLabel::linkActivated,this,[this,Key]{editFields(Key);});
+        }
+        Quick->addStretch();
+        setTabText(2,tr("캐시"));
+        auto* Services=Page(3,tr("온라인 서비스"),new QWidget);
+        using namespace online;
+        auto* Client=LookupClient::Shared(settings::Paths().directory_);
+        for (int Section=0;Section<2;++Section) {
+            auto* Rows=CardRow(Services,Section ? tr("영상") : tr("음악"));
+            auto* Table=new QGridLayout;
+            Table->setHorizontalSpacing(10);
+            Table->setVerticalSpacing(8);
+            Table->setColumnMinimumWidth(0,114);
+            Table->setColumnMinimumWidth(1,110);
+            Table->setColumnStretch(2,1);
+            Rows->addRow(Table);
+            int Col=0;
+            for (const auto& Name : {tr("서비스"),tr("용도"),tr("자격 증명"),tr("상태")})
+                Table->addWidget(new Label(Name,Label::Meta),0,Col++);
+            int Row=0;
+            for (const auto& P : Policies()) {
+                if ((P.id_>=Service::TMDB)!=bool(Section)) continue;
+                auto* Line=new QHBoxLayout;
+                auto* Title=new QLabel(P.name_);
+                BindScreenFont(Title,13,QFont::DemiBold);
+                Table->addWidget(Title,++Row,0);
+                Table->addLayout(Line,Row,2);
+                auto* StatusLabel=new QLabel;
+                StatusLabel->setTextFormat(Qt::PlainText);
+                StatusLabel->setObjectName("tagService."+P.name_);
+                Line->setSpacing(8);
+                auto* Purpose=new QLabel(QCoreApplication::translate("QObject",P.purpose_.toUtf8().constData()));
+                Purpose->setWordWrap(true);
+                Purpose->setMinimumWidth(105);
+                Purpose->setMaximumWidth(110);
+                Table->addWidget(Purpose,Row,1);
+                const auto Id=P.id_;
+                const bool On=Client->Available(Id);
+                auto* State=new QHBoxLayout;
+                auto* Dot=new QLabel("●");
+                State->setSpacing(5);
+                State->addWidget(Dot);
+                State->addWidget(StatusLabel,1);
+                Table->addLayout(State,Row,3);
+                const auto ShowState=[Client,StatusLabel,Dot,Id,On] {
+                    const bool Active=Client->Connected(Id);
+                    using fm::style::Token;
+                    const auto Color=!On ? Token::Fg3 : Active ? Token::Ok : Token::Warn;
+                    auto Palette=Dot->palette();
+                    Palette.setColor(QPalette::WindowText,fm::style::themeColorsFor(Dot)[Color]);
+                    Dot->setPalette(Palette);
+                    StatusLabel->setText(!On ? tr("이 빌드에서 사용할 수 없음") :
+                        !Rules(Id).credential_ ? tr("사용") : Active ? (Id==Service::Plex ? tr("확인됨") : tr("사용")) :
+                        Client->HasUserKey(Id) ? tr("끔") : tr("미설정"));
+                };
+                ShowState();
+                connect(Client,&LookupClient::accountChanged,StatusLabel,ShowState);
+                if (P.credential_) {
+                    auto* Input=new QLineEdit;
+                    Input->setEchoMode(QLineEdit::Password);
+                    Input->setMaxLength(4096);
+                    Input->setAccessibleName(P.name_+tr(" 자격 증명"));
+                    Input->setMaximumWidth(142);
+                    Input->setPlaceholderText(Id==Service::TVDB ? tr("구독 PIN") : Id==Service::TMDB ? tr("읽기 토큰") :
+                        Id==Service::Discogs ? tr("개인 토큰") : tr("사용자 키"));
+                    Input->setEnabled(On);
+                    Input->setMinimumWidth(72);
+                    Line->addWidget(Input,1);
+                    auto* DefaultKey=Link(tr("내 읽기 토큰으로 바꾸기"),tr("기본 키 · "));
+                    Line->addWidget(DefaultKey);
+                    auto* Connect=new Button(Id==Service::Plex ? tr("plex.tv PIN 연결…") : tr("연결"));
+                    auto* Unlink=new Button(tr("해제"));
+                    for (auto* B : {Connect,Unlink}) {
+                        B->setCompact(true);
+                        B->setEnabled(On);
+                        Line->addWidget(B);
+                    }
+                    if (Id==Service::AcoustID) {
+                        auto* GetKey=Link(tr("키 받기"));
+                        Line->insertWidget(1,GetKey);
+                        connect(GetKey,&QLabel::linkActivated,this,[] {
+                            QDesktopServices::openUrl(QUrl(QStringLiteral("https://acoustid.org/api-key")));
+                        });
+                    }
+                    Line->addStretch();
+                    const auto Refresh=[Client,Id,ShowState,DefaultKey,Input,Connect,Unlink] {
+                        ShowState();
+                        const bool User=Client->HasUserKey(Id);
+                        const bool BuiltIn=Id==Service::TMDB && !AppKey(Id).isEmpty() && !User && Client->Connected(Id);
+                        DefaultKey->setVisible(BuiltIn);
+                        Connect->setVisible(!User && !BuiltIn);
+                        Input->setVisible(!User && !BuiltIn && Id!=Service::Plex);
+                        Unlink->setVisible(User);
+                    };
+                    Refresh();
+                    connect(Client,&LookupClient::accountChanged,Input,Refresh);
+                    connect(DefaultKey,&QLabel::linkActivated,this,[DefaultKey,Input,Connect] {
+                        DefaultKey->hide();
+                        Input->show();
+                        Connect->show();
+                        Input->setFocus();
+                    });
+                    connect(Connect,&Button::clicked,this,[this,Id,Client,Input,Refresh,StatusLabel] {
+                        if (Id==Service::Plex) {
+                            Client->Request({Id,"/api/v2/pins","ko-KR",0,"strong=false",false,true},this,
+                                [this,Client,Refresh,StatusLabel](online::Reply Result) {
+                                const auto Pin=QJsonDocument::fromJson(Result.data_).object();
+                                const auto Number=Pin["id"].toInteger();
+                                const auto Code=Pin["code"].toString();
+                                if (Number<=0 || Code.isEmpty() || Code.size()>12) {
+                                    StatusLabel->setText(tr("PIN 연결 실패"));
+                                    return;
+                                }
+                                QMessageBox Dialog(QMessageBox::Information,tr("Plex 연결"),
+                                    tr("plex.tv/link에서 %1을 입력한 뒤 확인을 누르세요.").arg(Code),
+                                    QMessageBox::Ok|QMessageBox::Cancel,this);
+                                Dialog.setTextFormat(Qt::PlainText);
+                                if (Dialog.exec()!=QMessageBox::Ok) return;
+                                Client->Request({Service::Plex,QString("/api/v2/pins/%1").arg(Number),"ko-KR",0,{},false,true},this,
+                                    [Client,Refresh,StatusLabel](online::Reply Auth) {
+                                    const auto Token=QJsonDocument::fromJson(Auth.data_).object()["authToken"].toString().toUtf8();
+                                    if (Client->SetKey(Service::Plex,Token)) Refresh();
+                                    else StatusLabel->setText(tr("다시 연결하세요."));
+                                });
+                            });
+                            return;
+                        }
+                        const bool Saved=Client->SetKey(Id,Input->text().toUtf8());
+                        Input->clear();
+                        if (Saved) Refresh();
+                        else StatusLabel->setText(tr("키를 저장할 수 없습니다."));
+                    });
+                    connect(Unlink,&Button::clicked,this,[Client,Id,Refresh,Input,StatusLabel] {
+                        Input->clear();
+                        if (Client->Disconnect(Id)) Refresh();
+                        else StatusLabel->setText(tr("자격 증명 파일을 확인하세요."));
+                    });
+                }
+                else Line->addWidget(new Label(tr("필요 없음"),Label::Meta));
+                auto* Terms=Link(tr("약관 · 출처"));
+                Terms->setToolTip(Credit(Id));
+                Table->addWidget(Terms,Row,4);
+                connect(Terms,&QLabel::linkActivated,this,[P]{QDesktopServices::openUrl(QUrl(P.terms_));});
+            }
+            if (!Section) {
+                auto* Lyrics=new QLabel("LRCLIB");
+                BindScreenFont(Lyrics,13,QFont::DemiBold);
+                Table->addWidget(Lyrics,++Row,0);
+                Table->addWidget(new QLabel(tr("가사 조회")),Row,1);
+                Table->addWidget(new Label("—",Label::Meta),Row,2);
+                Table->addWidget(new Label(tr("● 이 빌드에서 사용할 수 없음"),Label::Meta),Row,3);
+                Help(Rows,tr("2027-01-01부터 지문 조회에 사용자 키가 필요합니다."));
+            }
+            else Help(Rows,Credit(Service::TMDB));
+        }
+        auto* Common=CardRow(Services,tr("공통"));
+        Choose(Common,tr("결과 언어"),"online.language",{tr("한국어 → 원어 → 영어"),tr("영어"),tr("일본어")});
+        Choose(Common,tr("조회 결과 캐시"),"online.days",{tr("30일"),tr("7일"),tr("사용 안 함")},{30,7,0});
+        Check(Common,tr("Plex 클라우드 사용"),"online.plex");
+        findChild<QCheckBox*>("hc.tags.online.plex")->setEnabled(Client->Available(Service::Plex));
+        Help(Common,tr("연결과 해제는 즉시 적용됩니다. 자격 증명은 현재 사용자 DPAPI로 보호하며 설정 파일에 저장하지 않습니다."));
+        Services->addStretch();
+        auto* Auto=Page(5,tr("자동 정리"),new QWidget);
+        auto* Background=CardRow(Auto,tr("백그라운드 실행"));
+        for (const auto& Entry : QList<QPair<QString,QString>>{{"background",tr("HC를 닫은 뒤에도 자동 정리 계속 실행")},
+            {"runAtLogon",tr("로그온할 때 시작 (HyperCommander.exe --background)")}}) {
+            auto* Toggle=new fm::ui::Switch;
+            Toggle->setObjectName("hc.tags.auto."+Entry.first);
+            Toggle->setAccessibleName(Entry.second);
+            Background->addRow(Entry.second,Toggle);
+        }
+        Help(Background,tr("HC 창을 모두 닫아도 예약 작업이 있으면 HC가 알림 영역에 남아 돌립니다(브라우저의 “백그라운드 앱 계속 실행”과 같은 방식). 새 프로그램을 띄우지 않고, 서비스(LocalSystem)로도 돌리지 않습니다."));
+        auto* Jobs=CardRow(Auto,tr("등록된 작업"));
+        auto* ScheduleTable=new QTableWidget(0,4);
+        ScheduleTable->setObjectName("hc.rule.schedules");
+        ScheduleTable->setHorizontalHeaderLabels({tr("작업"),tr("언제"),tr("마지막 실행"),tr("결과")});
+        ScheduleTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
+        ScheduleTable->verticalHeader()->hide();
+        ScheduleTable->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
+        ScheduleTable->setMinimumHeight(132);
+        Jobs->addRow(ScheduleTable);
+        connect(this,&QTabWidget::currentChanged,this,[this,ScheduleTable](int Index) {
+            if (Index!=5) return;
+            ScheduleTable->setRowCount(0);
+            const auto Items=rules::History(settings::Paths().directory_,findChild<QComboBox*>("hc.tags.auto.retention")->currentData().toInt());
+            const auto Library=automation::DecodeLibrary(QJsonDocument(settings::AppSettings().CommittedObject()["automation"].toObject()).toJson(QJsonDocument::Compact));
+            if (!Library.HasValue()) return;
+            for (const auto& S : Library.Value()) {
+                if (S.approval_.isEmpty()) continue;
+                const auto D=rules::Document::Read(QJsonDocument(S.document_).toJson());
+                if (!D) continue;
+                const int R=ScheduleTable->rowCount();
+                ScheduleTable->insertRow(R);
+                ScheduleTable->setItem(R,0,new QTableWidgetItem(QFileInfo(S.title_).completeBaseName()));
+                auto Font=ScheduleTable->font();
+                Font.setWeight(QFont::DemiBold);
+                ScheduleTable->item(R,0)->setFont(Font);
+                for (int C : {2,3}) ScheduleTable->setItem(R,C,new QTableWidgetItem("—"));
+                ScheduleTable->setItem(R,1,new QTableWidgetItem(D->Subtitle()));
+                for (const auto V : Items) {
+                    const auto J=V.toObject();
+                    if (J["name"].toString()!=S.title_) continue;
+                    ScheduleTable->setItem(R,2,new QTableWidgetItem(QDateTime::fromSecsSinceEpoch(J["time"].toInteger()).toString("MM-dd HH:mm")));
+                    ScheduleTable->setItem(R,3,new QTableWidgetItem(J["held"].toInt() ? tr("확인 대기 %1").arg(J["held"].toInt()) : tr("완료 %1").arg(J["done"].toInt())));
+                    break;
+                }
+            }
+        });
+        auto* Safety=CardRow(Auto,tr("안전장치"));
+        Help(Safety,tr("사람 확인이 필요한 변경은 보류함으로 보냅니다."));
+        auto* Retention=new QComboBox;
+        Retention->setObjectName("hc.tags.auto.retention");
+        for (int Days : {7,30,90}) Retention->addItem(tr("%1일").arg(Days),Days);
+        Retention->setCurrentIndex(1);
+        Safety->addRow(tr("실행 기록 보존"),Retention);
+        auto* Maximum=new QSpinBox;
+        Maximum->setObjectName("hc.tags.auto.maximum");
+        Maximum->setRange(100,5000);
+        Maximum->setValue(5000);
+        Maximum->setGroupSeparatorShown(true);
+        Safety->addRow(tr("한 번에 처리할 최대 파일"),Maximum);
+        Auto->addStretch();
+        setCurrentIndex(0);
+    }
+
+    void TagSettingsPage::Load(const QJsonObject& Tags)
+    {
+        setEnabled(Tags["version"].toInt()==1);
+        const QSignalBlocker Guard(this);
+        for (auto* W : findChildren<QWidget*>()) {
+            const auto Name=W->objectName();
+            if (!Name.startsWith("hc.tags.")) continue;
+            const auto V=Tags[Name.section('.',2,2)].toObject()[Name.section('.',3)];
+            if (auto* Combo=qobject_cast<QComboBox*>(W))
+                Combo->setCurrentIndex(qMax(0,Combo->findData(Name=="hc.tags.auto.retention" && V!=7 && V!=90 ? 30 :
+                    V.isBool() ? int(V.toBool()) : V.toInt())));
+            else if (auto* Check=qobject_cast<QCheckBox*>(W)) Check->setChecked(V.toBool());
+            else if (auto* Spin=qobject_cast<QSpinBox*>(W)) Spin->setValue(V.toInt(5000));
+        }
+        quick_=Tags["quick"].toObject();
+        for (const auto& Key : QStringList{"audio","photo","video"}) {
+            QStringList Names;
+            for (const auto Item : quick_[Key].toArray()) Names.append(Caption(Item.toString()));
+            findChild<QLabel*>("tagFields."+Key)->setText(Names.join(" · "));
+        }
+        approval_.reset();
+        refreshApproval();
+    }
+
+    QJsonObject TagSettingsPage::Store(QJsonObject Tags) const
+    {
+        if (Tags["version"].toInt()!=1) return Tags;
+        Tags["quick"]=quick_;
+        for (auto* W : findChildren<QWidget*>()) {
+            const auto Name=W->objectName();
+            if (!Name.startsWith("hc.tags.")) continue;
+            const auto Group=Name.section('.',2,2),Key=Name.section('.',3);
+            auto Values=Tags[Group].toObject();
+            if (auto* Combo=qobject_cast<QComboBox*>(W)) {
+                if (Values[Key].isBool()) Values[Key]=Combo->currentData().toBool();
+                else Values[Key]=Combo->currentData().toInt();
+            } else if (auto* Check=qobject_cast<QCheckBox*>(W)) Values[Key]=Check->isChecked();
+            else if (auto* Spin=qobject_cast<QSpinBox*>(W)) Values[Key]=Spin->value();
+            Tags[Group]=Values;
+        }
+        return Tags;
+    }
+
+    void TagSettingsPage::refreshApproval()
+    {
+        const auto A=approval_.value_or(HeifApproval::Current());
+        if (A.path_.isEmpty()) {
+            const auto Package=BuiltinTagOptions();
+            QFile Library(Package ? Package->heifPath_ : QString());
+            QCryptographicHash Sum(QCryptographicHash::Sha256);
+            const bool Matches=Package && Library.open(QIODevice::ReadOnly) && Sum.addData(&Library) &&
+                (Sum.result().toHex()==Package->heifHash_.toLower() || Sum.result()==Package->heifHash_);
+            approvalLabel_->setText(Matches ? tr("고정본 사용 중 · SHA-256 확인됨") : tr("기본 제공본 확인 필요"));
+        } else {
+            const auto Reviewed=HeifApproval::Review(A.path_);
+            const bool Matches=Reviewed && Reviewed->sha256_==A.sha256_ && Reviewed->dependencies_==A.dependencies_;
+            approvalLabel_->setText(tr("%3 · %1 · 종속 DLL %2개").arg(QDir::toNativeSeparators(A.path_))
+                .arg(A.dependencies_.size()).arg(Matches ? tr("교체본 사용 중 · SHA-256 확인됨") : tr("승인 불일치 · 기본 제공본 사용")));
+        }
+    }
+
+    void TagSettingsPage::chooseReplacement()
+    {
+        const auto File=QFileDialog::getOpenFileName(this,tr("libheif 교체본 고르기"),{},tr("라이브러리 (*.dll)"));
+        if (File.isEmpty()) return;
+        auto Review=HeifApproval::Review(File);
+        if (!Review) {
+            QMessageBox::warning(this,tr("교체본 확인"),tr("로컬 폴더에 있는 DLL과 종속 파일을 확인할 수 없습니다."));
+            return;
+        }
+        QStringList Lines{Review->path_+"\n"+QString::fromLatin1(Review->sha256_)};
+        for (auto It=Review->dependencies_.cbegin();It!=Review->dependencies_.cend();++It)
+            Lines.append(It.key()+"\n"+QString::fromLatin1(It.value()));
+        QDialog Check(this);
+        Check.setWindowTitle(tr("교체본 및 같은 폴더 DLL 승인"));
+        Check.resize(680,400);
+        auto* Rows=new QVBoxLayout(&Check);
+        auto* Warning=new QLabel(tr("목록의 DLL은 현재 사용자 권한으로 실행됩니다. 출처와 각 파일의 SHA-256을 확인한 뒤 승인하세요."));
+        Warning->setWordWrap(true);
+        Rows->addWidget(Warning);
+        auto* Details=new QPlainTextEdit(Lines.join("\n\n"));
+        Details->setReadOnly(true);
+        Rows->addWidget(Details,1);
+        auto* Buttons=new QDialogButtonBox(QDialogButtonBox::Ok|QDialogButtonBox::Cancel);
+        Buttons->button(QDialogButtonBox::Ok)->setText(tr("모두 승인"));
+        Buttons->button(QDialogButtonBox::Cancel)->setDefault(true);
+        Rows->addWidget(Buttons);
+        connect(Buttons,&QDialogButtonBox::accepted,&Check,&QDialog::accept);
+        connect(Buttons,&QDialogButtonBox::rejected,&Check,&QDialog::reject);
+        if (Check.exec()!=QDialog::Accepted) return;
+        approval_=Review;
+        refreshApproval();
+        emit edited();
+    }
+
+    bool TagSettingsPage::ApplyApproval()
+    {
+        if (!approval_) return true;
+        if (!HeifApproval::Save(approval_->path_,approval_->sha256_,approval_->dependencies_)) return false;
+        approval_.reset();
+        refreshApproval();
+        return true;
+    }
+
+    void TagSettingsPage::editFields(const QString& Key)
+    {
+        QDialog Pick(this);
+        Pick.setWindowTitle(tr("표시 필드 · 끌어서 순서 변경"));
+        auto* Layout=new QVBoxLayout(&Pick);
+        auto* List=new QListWidget;
+        Layout->addWidget(List);
+        List->setDragDropMode(QAbstractItemView::InternalMove);
+        const auto Available=FormKeys(Key=="audio" ? Kind::Audio : Key=="photo" ? Kind::Photo : Kind::Video,true);
+        QStringList Order;
+        for (const auto Item : quick_[Key].toArray()) if (Available.contains(Item.toString())) Order.append(Item.toString());
+        const int Count=int(Order.size());
+        for (const auto& Id : Available) if (!Order.contains(Id)) Order.append(Id);
+        for (const auto& Id : Order) {
+            auto* Item=new QListWidgetItem(Caption(Id),List);
+            Item->setData(Qt::UserRole,Id);
+            Item->setCheckState(List->count()<=Count ? Qt::Checked : Qt::Unchecked);
+        }
+        auto* Buttons=new QDialogButtonBox(QDialogButtonBox::Ok|QDialogButtonBox::Cancel);
+        Layout->addWidget(Buttons);
+        connect(Buttons,&QDialogButtonBox::accepted,&Pick,&QDialog::accept);
+        connect(Buttons,&QDialogButtonBox::rejected,&Pick,&QDialog::reject);
+        if (Pick.exec()!=QDialog::Accepted) return;
+        QJsonArray Selected;
+        QStringList Names;
+        for (int I=0;I<List->count();++I) if (List->item(I)->checkState()==Qt::Checked) {
+            Selected.append(List->item(I)->data(Qt::UserRole).toString());
+            Names.append(List->item(I)->text());
+        }
+        if (Selected.isEmpty()) return;
+        quick_[Key]=Selected;
+        findChild<QLabel*>("tagFields."+Key)->setText(Names.join(" · "));
+        emit edited();
+    }
+}

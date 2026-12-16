@@ -2,7 +2,12 @@
 #include "UniqueLibs/areaFontBinding.hpp"
 #include <QMenu>
 #include "UniqueLibs/settings/singleInstance.hpp"
+#include "UniqueLibs/automation/backgroundController.hpp"
+#include "HyperCommanderUpdater/updateController.hpp"
 #include "UniqueLibs/productDefaults.hpp"
+#include "commonLibs/columns/valueCache.hpp"
+#include "UniqueLibs/meta/metaService.hpp"
+#include "UniqueLibs/jobs/fileJobService.hpp"
 #include "UniqueLibs/productFont.hpp"
 #include "UniqueLibs/bundledFonts.hpp"
 #include "UniqueLibs/qtMessageDialog.hpp"
@@ -189,6 +194,7 @@ HyperCommanderApp::HyperCommanderApp( int& argc, char** argv )
     Theme.setDesign(hc::theme::ProductDesign);
     Theme.setScheme(fm::style::ThemeManager::Scheme::Light);
     Theme.install(*this);
+    hc::columns::ValueCache::Shared(); // Create the shared timer on the GUI thread before model startup.
     auto* Style = new ProductStyle(QApplication::style());
     QApplication::setStyle(Style);
 
@@ -208,12 +214,15 @@ HyperCommanderApp::HyperCommanderApp( int& argc, char** argv )
         if (hc::settings::AppSettings().Editing()) return;
         QTimer::singleShot(0, this, [this, Error] { hc::ui::MessageDialog::warning(mainUI, tr("설정 저장 실패"), Error); });
     });
+    const bool Hidden=arguments().contains("--background");
     const auto StartupPaths = hc::settings::SingleInstance::Paths(QCoreApplication::arguments());
     if (!QStandardPaths::isTestModeEnabled() && Settings.Read(hc::settings::Section::General).toObject()["singleInstance"].toBool(hc::defaults::DefaultValue("general/singleInstance").toBool())) {
         singleInstance_ = new hc::settings::SingleInstance(this);
         const auto Result = singleInstance_->Start(Config.directory_, StartupPaths, [this](const QJsonArray& Paths) {
-            return mainUI && mainUI->OpenStartupPaths(Paths);
-        });
+            if (!background_) return false;
+            showMain();
+            return mainUI && (Paths.isEmpty() || mainUI->OpenStartupPaths(Paths));
+        },!Hidden);
         if (Result != hc::settings::SingleInstance::Result::Primary) {
             shouldRun_ = false;
             if (Result == hc::settings::SingleInstance::Result::Failed) {
@@ -237,8 +246,32 @@ HyperCommanderApp::HyperCommanderApp( int& argc, char** argv )
     });
     if (!Settings.Exists() && Settings.Writable()) Settings.Commit();
 
-    mainUI = new QMainUI;
-    mainUI->show();
+    const auto JobOptions = Settings.CommittedObject()["options"].toObject();
+    auto Jobs = hc::operations::FileJobService::Acquire(hc::operations::FileJobService::Events(),
+        JobOptions["enableJobRecovery"].toBool(hc::defaults::DefaultValue("options/enableJobRecovery").toBool()),
+        JobOptions["saveJobProgress"].toBool(hc::defaults::DefaultValue("options/saveJobProgress").toBool()),
+        JobOptions["jobConcurrency"].toInt(hc::defaults::DefaultValue("options/jobConcurrency").toInt()));
+    Jobs->StartMetadataRecovery(Config.directory_);
+
+    if (!QStandardPaths::isTestModeEnabled()) {
+        background_=new hc::rules::BackgroundController(Settings,Jobs,this);
+        connect(this, &QCoreApplication::aboutToQuit, this, &hc::meta::Service::Shutdown);
+        auto* Updates=hc::update::UpdateController::Attach(nullptr,[]{return !hc::settings::AppSettings().Editing();});
+        Updates->suspendAutomation_=[this](bool Stop){
+            if (Stop) background_->PrepareUpdate();
+            else background_->Restore();
+        };
+        background_->open_=[this]{ showMain(); };
+        background_->close_=[this]{return !mainUI || mainUI->close();};
+        if (Hidden) {
+            setQuitOnLastWindowClosed(false);
+            background_->Window(false);
+            if (!background_->KeepAlive()) shouldRun_=false;
+            return;
+        }
+    }
+    else connect(this, &QCoreApplication::aboutToQuit, this, &hc::meta::Service::Shutdown);
+    showMain();
     hc::startup::Record("window.show");
     if(hc::startup::Enabled()){auto* Timer=new QTimer(this);Timer->setSingleShot(true);connect(Timer,&QTimer::timeout,this,[]{hc::startup::Flush();});Timer->start(20000);}
     if (!QStandardPaths::isTestModeEnabled() && !StartupPaths.isEmpty())
@@ -250,6 +283,20 @@ HyperCommanderApp::HyperCommanderApp( int& argc, char** argv )
 ///////////////////////////////////////////////////////////////////////////////
 
 ///////////////////////////////////////////////////////////////////////////////
+
+void HyperCommanderApp::showMain()
+{
+    if (background_) background_->Window(true);
+    if (!mainUI) {
+        mainUI=new QMainUI;
+        if (background_) mainUI->setAttribute(Qt::WA_DeleteOnClose);
+        connect(mainUI,&QObject::destroyed,this,[this] { mainUI=nullptr; });
+    }
+    if (mainUI->isMinimized()) mainUI->showNormal();
+    else mainUI->show();
+    mainUI->raise();
+    mainUI->activateWindow();
+}
 
 void HyperCommanderApp::initialize()
 {

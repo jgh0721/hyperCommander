@@ -241,6 +241,7 @@ namespace hc::audio
     {
         auto* Engine = engine();
         if( !Engine ) { fail( ErrorKind::Unavailable, unavailable_ ); return; }
+        if( playbackLease_ && !( reading_ = playbackLease_( Path ) ) ) { fail( ErrorKind::Io, {} ); return; }
         setState( SessionState::Loading );
         const auto* Track = Current();
         const auto* Cue = Track && Track->cue_ ? &*Track->cue_ : nullptr;
@@ -279,6 +280,7 @@ namespace hc::audio
         resolving_.request_stop();
         // 엔진이 파일을 먼저 놓아야 임시 파일 삭제가 성공한다.
         if( engine_ ) engine_->Stop();
+        reading_.reset();
         lease_.reset();
     }
 

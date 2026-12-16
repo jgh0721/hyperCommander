@@ -12,6 +12,7 @@ struct PromotionResult {
     std::string error_;                  // Failed: the update-promote-* code and details
     unsigned long win32_ = 0;            // Failed: the Win32 error, or 0
 };
+/// A plugin carried by a legacy updater waits for health acknowledgement before promotion.
 /// Copies the carried root files that the installed inventory lists under layout::RootCarrier
 /// to ROOT when the ROOT copy is missing or an older product-signed copy. A program and its
 /// worker change together. Works on any writable volume and while an applied update awaits

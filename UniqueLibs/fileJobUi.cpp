@@ -1,5 +1,6 @@
 ﻿#include "stdafx.h"
 #include "fileJobUi.hpp"
+#include "meta/companionDialog.hpp"
 #include "media/mediaDialog.hpp"
 #include "ProductContants.hpp"
 #include "UniqueLibs/productDefaults.hpp"
@@ -363,19 +364,22 @@ private:
 };
 
 FileJobUi::FileJobUi(QWidget* Main, std::shared_ptr<hc::commands::EventHub> Events)
-    : QObject(Main), journal_(MakeFileJobJournal(QDir(QStandardPaths::isTestModeEnabled()
-          ? QCoreApplication::applicationDirPath() : QDir(QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation)).filePath("HyperCommander")).filePath("operation-journal"),false,true,false)),
-      // Keep one worker available for foreground work at the background maximum.
-      scheduler_(std::move(Events), hc::product::jobConcurrencyMax + 1, 1024, journal_), main_(Main)
+    : QObject(Main), service_([&] {
+        const auto Options = hc::settings::AppSettings().CommittedObject()["options"].toObject();
+        return FileJobService::Acquire(std::move(Events),
+            Options["enableJobRecovery"].toBool(hc::defaults::DefaultValue("options/enableJobRecovery").toBool()),
+            Options["saveJobProgress"].toBool(hc::defaults::DefaultValue("options/saveJobProgress").toBool()),
+            Options["jobConcurrency"].toInt(hc::defaults::DefaultValue("options/jobConcurrency").toInt()));
+    }()), scheduler_(service_->Scheduler()), main_(Main)
 {
+    service_->Attach();
     previousPermissionController_=QCoreApplication::instance()->property("hc.permission.controller").value<QObject*>();
     QCoreApplication::instance()->setProperty("hc.permission.controller",QVariant::fromValue<QObject*>(this));
     Main->installEventFilter(this);
     const auto Defaults = hc::settings::AppSettings().CommittedObject()["options"].toObject();
     managerAutoSize_ = Defaults["jobManagerAutoSize"].toBool(hc::defaults::DefaultValue("options/jobManagerAutoSize").toBool());
-    SetFileJobPersistence(journal_, Defaults["enableJobRecovery"].toBool(hc::defaults::DefaultValue("options/enableJobRecovery").toBool()), Defaults["saveJobProgress"].toBool(hc::defaults::DefaultValue("options/saveJobProgress").toBool()));
+    SetFileJobPersistence(service_->Journal(), Defaults["enableJobRecovery"].toBool(hc::defaults::DefaultValue("options/enableJobRecovery").toBool()), Defaults["saveJobProgress"].toBool(hc::defaults::DefaultValue("options/saveJobProgress").toBool()));
     appliedConcurrency_ = Defaults["jobConcurrency"].toInt(hc::defaults::DefaultValue("options/jobConcurrency").toInt());
-    scheduler_.SetConcurrencyLimit(appliedConcurrency_);
     auto* Progress = new FileProgressDialog(Main);
     Progress->background_ = [Guard = QPointer<FileJobUi>(this)] { if (Guard) Guard->Background(); };
     dialog_ = Progress;
@@ -686,13 +690,13 @@ FileJobUi::FileJobUi(QWidget* Main, std::shared_ptr<hc::commands::EventHub> Even
             const auto Result = Watcher->result(); Watcher->deleteLater(); clearingHistory_ = false;
             for (const auto& Id : Result.first)
             {
-                scheduler_.Forget(Id); results_.erase(Id); samples_.erase(Id); sampleKinds_.erase(Id); samplePhases_.erase(Id); endpoints_.erase(Id); sizeFormats_.erase(Id); retryRequests_.erase(Id); preparedRetries_.erase(Id); retryContexts_.erase(Id);
+                service_->Forget(Id); results_.erase(Id); samples_.erase(Id); sampleKinds_.erase(Id); samplePhases_.erase(Id); endpoints_.erase(Id); companionCounts_.erase(Id); sizeFormats_.erase(Id); retryRequests_.erase(Id); preparedRetries_.erase(Id); retryContexts_.erase(Id);
                 const auto Row = jobs_->findData(QString::fromStdString(Id)); if (Row >= 0) jobs_->removeItem(Row);
             }
             updateSelection(); updateManager();
             if (Result.second) hc::ui::MessageDialog::warning(dialog_, tr("이력 삭제 실패"), hc::ui::ErrorText(*Result.second));
         });
-        Watcher->setFuture(QtConcurrent::run([Journal = journal_, Ids = std::move(Ids)]() -> EraseResult {
+        Watcher->setFuture(QtConcurrent::run([Journal = service_->Journal(), Ids = std::move(Ids)]() -> EraseResult {
             EraseResult Result;
             for (const auto& Id : Ids)
             {
@@ -719,44 +723,28 @@ FileJobUi::FileJobUi(QWidget* Main, std::shared_ptr<hc::commands::EventHub> Even
         }
         for (auto& Item : Recovered.Value())
         {
-            const auto Id = Item.snapshot_.id_; if (pending_.contains(Id) || results_.contains(Id)) continue;
+            const auto Id = Item.snapshot_.id_; if (service_->Forgotten(Id) || pending_.contains(Id) || results_.contains(Id)) continue;
             const auto Label = Item.snapshot_.metadata_.label_;
             endpoints_[Id] = DisplayPath(Item.snapshot_.metadata_.source_) + QStringLiteral(" → ") + DisplayPath(Item.snapshot_.metadata_.destination_);
             results_.emplace(Id, std::move(Item)); jobs_->addItem(tr("이전 작업 · %1").arg(Label.empty() ? QString::fromStdString(Id) : QString::fromStdString(Label)), QString::fromStdString(Id));
         }
         updateSelection();
     });
-    Recovery->setFuture(QtConcurrent::run([Journal = journal_]() -> Result<std::vector<JobResult>> {
-        auto Results = Journal->Recover(); if (!Results.HasValue()) return Results.Failure();
-        for (auto& Job : Results.Value()) {
-            if (!Job.writes_ || !Job.snapshot_.error_ || Job.snapshot_.error_->code_ != "job-interrupted") continue;
-            uint64_t CommittedWrites = 0;
-            for (uint64_t Row = 0; Row < Job.writes_->Count(); ++Row) {
-                auto Page = Job.writes_->Read(Row, 1); if (!Page.HasValue()) return Page.Failure();
-                auto Record = DecodeWriteRecovery(Page.Value().items_.front()); if (!Record.HasValue()) return Record.Failure();
-                if (Record.Value().phase_ == WritePhase::Aborted) continue;
-                if (Record.Value().phase_ == WritePhase::Finished) {
-                    ++CommittedWrites;
-                    continue;
-                }
-                auto Recovered = RecoverNativeWrite(Record.Value());
-                if (!Recovered.HasValue()) { Job.cleanupErrors_.push_back(Recovered.Failure()); continue; }
-                // Keep the interrupted checkpoint: recovery is idempotent and
-                // preserved artifacts must remain visible on subsequent starts.
-                Job.cleanupErrors_.insert(Job.cleanupErrors_.end(), Recovered.Value().cleanupErrors_.begin(), Recovered.Value().cleanupErrors_.end());
-                if (Recovered.Value().destinationCommitted_) ++CommittedWrites;
-                for (const auto& At : Recovered.Value().preservedArtifacts_)
-                    Job.cleanupErrors_.push_back({ErrorCategory::Unavailable, "recovery-artifact-preserved", {}, {}, false, At.root_});
-            }
-            if (CommittedWrites) Job.cleanupErrors_.push_back({ErrorCategory::Unavailable, "recovery-committed-checkpoints", {}, {}, false, std::to_string(CommittedWrites)});
-        }
-        return Results;
-    }));
+    Recovery->setFuture(service_->Recovered());
+    for (const auto& Handle : scheduler_.Handles()) {
+        const auto Snapshot = scheduler_.Snapshot(Handle.id_);
+        if (!Snapshot.HasValue()) continue;
+        const auto& Item = Snapshot.Value();
+        if (IsTerminal(Item.state_)) results_.emplace(Handle.id_, Handle.completion_.get());
+        else pending_.emplace(Handle.id_, Handle);
+        endpoints_[Handle.id_] = DisplayPath(Item.metadata_.source_) + QStringLiteral(" → ") + DisplayPath(Item.metadata_.destination_);
+        jobs_->addItem(QString::fromStdString(Item.metadata_.label_), QString::fromStdString(Handle.id_));
+    }
     ApplyDefaults();
     updateSelection();
 }
 
-FileJobUi::~FileJobUi() { if (interaction_) interaction_->Dismiss(); timer_->stop(); scheduler_.Shutdown(); if(hc::permissions::Controller()==this)QCoreApplication::instance()->setProperty("hc.permission.controller",QVariant::fromValue<QObject*>(previousPermissionController_.data())); }
+FileJobUi::~FileJobUi() { if (interaction_) interaction_->Dismiss(); timer_->stop(); service_->Detach(); if(hc::permissions::Controller()==this)QCoreApplication::instance()->setProperty("hc.permission.controller",QVariant::fromValue<QObject*>(previousPermissionController_.data())); }
 
 std::shared_ptr<IFileElevationService> FileJobUi::ElevationService() const {
     if(!hc::settings::AppSettings().Read(hc::settings::Section::Options).toObject()["allowElevation"].toBool(hc::defaults::DefaultValue("options/allowElevation").toBool()))return {};
@@ -776,7 +764,7 @@ QString FileJobUi::SubmitSecurityJob(const QString& Path,bool Grant,const QJsonO
     return Started.HasValue()?QString():hc::ui::ErrorText(Started.Failure());
 }
 
-Result<JobHandle> FileJobUi::Submit(FileOperationRequest Request, OperationContext Context, bool Deferred, bool Background, bool ShowForeground)
+Result<JobHandle> FileJobUi::Submit(FileOperationRequest Request, OperationContext Context, bool Deferred, bool Background, bool ShowForeground, bool Companions)
 {
     if (beforeMutation_ && (Request.operation_ == hc::operations::FileOperation::Move || Request.operation_ == hc::operations::FileOperation::Delete || Request.operation_ == hc::operations::FileOperation::Rename)) {
         QStringList Paths;
@@ -808,7 +796,10 @@ Result<JobHandle> FileJobUi::Submit(FileOperationRequest Request, OperationConte
     const auto Destination = Operation == hc::operations::FileOperation::Delete ? QString{} : DisplayPath(Serialize(Request.destination_));
     const auto Source = Request.sources_.empty() ? DisplayPath(Serialize(Request.selectionRoot_)) : DisplayPath(Serialize(Request.sources_.front().entry_.locator_));
     if(!Request.elevation_)Request.elevation_=ElevationService();
-    auto Prepared = PrepareFileOperation(Request, Context); if (!Prepared.HasValue()) return Prepared.Failure();
+    int CompanionCount = 0;
+    auto Prepared = Companions ? hc::meta::prepareWithCompanions(main_,Request,Context,CompanionCount) : PrepareFileOperation(Request,Context);
+    if (!Prepared.HasValue()) return Prepared.Failure();
+    if (closing_) return Error{ErrorCategory::Cancelled, "window-closing"};
     Prepared.Value().request_.deferred_ = Deferred;
     Prepared.Value().request_.foreground_ = !Deferred && !Background;
     QString Options = tr("부모 폴더: %1").arg(Request.createParents_ ? tr("만듦") : tr("만들지 않음"));
@@ -826,14 +817,19 @@ Result<JobHandle> FileJobUi::Submit(FileOperationRequest Request, OperationConte
         Options = tr("삭제: %1 · 읽기 전용: %2")
             .arg(Request.deleteMode_ == DeleteMode::Recycle ? tr("휴지통") : tr("영구 삭제"))
             .arg(Request.readOnly_ == ReadOnlyPolicy::Ask ? tr("확인") : Request.readOnly_ == ReadOnlyPolicy::Allow ? tr("허용") : tr("건너뜀"));
-    Prepared.Value().request_.metadata_ = {Label, Source.toStdString(), Destination.toStdString(), Options.toStdString(), {}};
-    Prepared.Value().request_.metadata_.kind_ = Operation == hc::operations::FileOperation::Copy ? JobKind::Copy
-        : Operation == hc::operations::FileOperation::Move ? JobKind::Move
-        : Operation == hc::operations::FileOperation::Delete ? (Request.deleteMode_ == DeleteMode::Recycle ? JobKind::Recycle : JobKind::Delete)
-        : Operation == hc::operations::FileOperation::Rename ? JobKind::Rename : JobKind::MakeDirectory;
-    auto Submitted = track(scheduler_.Submit(std::move(Prepared.Value().request_), std::move(Prepared.Value().task_)), Operation, Label, ShowForeground);
+    if (CompanionCount) Options += tr(" · 딸린 파일 %1개").arg(CompanionCount);
+    // Keep the rename journal record ID and kind for grouped undo and recovery.
+    if (!CompanionCount || Operation != hc::operations::FileOperation::Rename) {
+        Prepared.Value().request_.metadata_ = {Label, Source.toStdString(), Destination.toStdString(), Options.toStdString(), {}};
+        Prepared.Value().request_.metadata_.kind_ = Operation == hc::operations::FileOperation::Copy ? JobKind::Copy
+            : Operation == hc::operations::FileOperation::Move ? JobKind::Move
+            : Operation == hc::operations::FileOperation::Delete ? (Request.deleteMode_ == DeleteMode::Recycle ? JobKind::Recycle : JobKind::Delete)
+            : Operation == hc::operations::FileOperation::Rename ? JobKind::Rename : JobKind::MakeDirectory;
+    }
+    auto Submitted = track(service_->Submit(std::move(Prepared.Value())), Operation, Label, ShowForeground);
     if (Submitted.HasValue()) {
-        if (!Request.selection_ && !Request.sources_.empty() && (Operation == hc::operations::FileOperation::Copy || Operation == hc::operations::FileOperation::Move)
+        if (CompanionCount) companionCounts_[Submitted.Value().id_] = CompanionCount;
+        if (!CompanionCount && !Request.selection_ && !Request.sources_.empty() && (Operation == hc::operations::FileOperation::Copy || Operation == hc::operations::FileOperation::Move)
             && std::ranges::all_of(Request.sources_, [](const auto& Source) { return !Source.entry_.directory_ && Source.entry_.locator_.kind_ == LocatorKind::Local; })) {
             retryRequests_[Submitted.Value().id_] = Request; retryContexts_[Submitted.Value().id_] = Context;
         }
@@ -860,7 +856,7 @@ Result<JobHandle> FileJobUi::Submit(ArchiveOperationRequest Request, OperationCo
         : Operation == hc::operations::FileOperation::Move ? JobKind::ArchiveMove
         : Operation == hc::operations::FileOperation::Delete ? JobKind::ArchiveDelete
         : Operation == hc::operations::FileOperation::Rename ? JobKind::ArchiveRename : JobKind::ArchiveMakeDirectory;
-    auto Submitted = track(scheduler_.Submit(std::move(Prepared.Value().request_), std::move(Prepared.Value().task_)), Operation, Label, ShowForeground);
+    auto Submitted = track(service_->Submit(std::move(Prepared.Value())), Operation, Label, ShowForeground);
     if (Submitted.HasValue()) { endpoints_[Submitted.Value().id_] = Source + (Destination.isEmpty() ? QString{} : QStringLiteral(" → ") + Destination); updateSelection(); }
     return Submitted;
 }
@@ -883,7 +879,7 @@ Result<JobHandle> FileJobUi::Submit(MoveOperationRequest Request, OperationConte
     Prepared.Value().request_.foreground_ = !Deferred && !Background;
     Prepared.Value().request_.metadata_ = {Label, Source.toStdString(), Destination.toStdString(), "conflict=" + std::to_string(static_cast<int>(Request.conflict_)), {}};
     Prepared.Value().request_.metadata_.kind_ = JobKind::Move;
-    auto Submitted = track(scheduler_.Submit(std::move(Prepared.Value().request_), std::move(Prepared.Value().task_)), hc::operations::FileOperation::Move, Label);
+    auto Submitted = track(service_->Submit(std::move(Prepared.Value())), hc::operations::FileOperation::Move, Label);
     if (Submitted.HasValue()) { endpoints_[Submitted.Value().id_] = Source + (Destination.isEmpty() ? QString{} : QStringLiteral(" → ") + Destination); updateSelection(); }
     return Submitted;
 }
@@ -900,7 +896,7 @@ Result<JobHandle> FileJobUi::Submit(PreparedJob Job, const QString& Label, Prepa
     const auto Kind = Renaming ? hc::operations::FileOperation::Rename : hc::operations::FileOperation::Copy;
     Job.request_.foreground_ = !Job.request_.deferred_ && !Background;
     const auto Context = Job.request_.operation_;
-    auto Submitted = track(scheduler_.Submit(std::move(Job.request_), std::move(Job.task_)), Kind, Label.toStdString(), ShowForeground);
+    auto Submitted = track(service_->Submit(std::move(Job)), Kind, Label.toStdString(), ShowForeground);
     if (Submitted.HasValue()) jobs_->setItemText(jobs_->findData(QString::fromStdString(Submitted.Value().id_)), Label);
     if (Submitted.HasValue() && Retry) { preparedRetries_[Submitted.Value().id_] = {std::move(Retry), std::move(Resubmitted)}; retryContexts_[Submitted.Value().id_] = Context; }
     return Submitted;
@@ -1035,7 +1031,7 @@ void FileJobUi::PresentConversion(hc::media::MediaDialog *Host, const std::strin
                 [=, this](InteractionChoice Choice, const QString &Value) {
                     auto Result = Choice == InteractionChoice::Cancel
                                       ? scheduler_.Cancel(Id)
-                                      : scheduler_.Reply(Id, {Key, Choice, Value.toStdString()});
+                                      : service_->Reply(Id, {Key, Choice, Value.toStdString()});
                     if (!Result.HasValue() && *Prompt)
                         (*Prompt)->SetError(hc::ui::ErrorText(Result.Failure()));
                 },
@@ -1100,7 +1096,7 @@ void FileJobUi::ApplyDefaults()
         managerAutoSize_ = AutoSize;
         if (manager_->isVisible()) updateManager();
     }
-    SetFileJobPersistence(journal_, Options["enableJobRecovery"].toBool(hc::defaults::DefaultValue("options/enableJobRecovery").toBool()), Options["saveJobProgress"].toBool(hc::defaults::DefaultValue("options/saveJobProgress").toBool()));
+    SetFileJobPersistence(service_->Journal(), Options["enableJobRecovery"].toBool(hc::defaults::DefaultValue("options/enableJobRecovery").toBool()), Options["saveJobProgress"].toBool(hc::defaults::DefaultValue("options/saveJobProgress").toBool()));
     const bool ShowRecords = Options["showJobDetails"].toBool(hc::defaults::DefaultValue("options/showJobDetails").toBool());
     if (ShowRecords != appliedShowRecords_) {
         appliedShowRecords_ = ShowRecords;
@@ -1258,7 +1254,7 @@ void FileJobUi::retrySelected()
         Prepared.Value().request_.metadata_ = Parent.Value().metadata_;
         Prepared.Value().request_.metadata_.retryOf_ = Id; Prepared.Value().request_.metadata_.options_ = tr("충돌: 다시 확인 · 재시도: 저장 전 실패한 항목만").toStdString();
         Prepared.Value().request_.foreground_ = true;
-        auto Submitted = track(scheduler_.Submit(std::move(Prepared.Value().request_), std::move(Prepared.Value().task_)), Request.operation_, Request.sources_.front().entry_.name_);
+        auto Submitted = track(service_->Submit(std::move(Prepared.Value())), Request.operation_, Request.sources_.front().entry_.name_);
         if (!Submitted.HasValue()) { hc::ui::MessageDialog::warning(manager_, tr("재시도 접수 실패"), hc::ui::ErrorText(Submitted.Failure())); updateSelection(); return; }
         const auto NewId = Submitted.Value().id_; retryRequests_[NewId] = Request; retryContexts_[NewId] = Context; endpoints_[NewId] = endpoints_[Id];
         if (onResubmitted_) onResubmitted_(NewId, Request);
@@ -1542,7 +1538,8 @@ void FileJobUi::updateSelection()
         for (const auto& Item : Items)
         {
             if (++Shown > 200) { Details += tr("\n표시 한도: 처음 200개 항목. 전체 결과는 작업 이력에 보관됩니다."); break; }
-            Details += "\n" + DisplayPath(Item.item_) + " — " + (Item.status_ == ItemOutcome::Status::Completed ? tr("완료")
+            const bool Companion = Item.source_ && Item.source_->hints_.contains("companionOf");
+            Details += "\n" + DisplayPath(Item.item_) + " — " + (Companion ? tr("딸린 파일 ") : QString{}) + (Item.status_ == ItemOutcome::Status::Completed ? tr("완료")
                 : Item.status_ == ItemOutcome::Status::Skipped ? tr("건너뜀") : tr("실패"));
             if(Item.source_&&Item.source_->hints_.contains("securityBackup")) {
                 const auto Backup=QJsonDocument::fromJson(QByteArray::fromStdString(Item.source_->hints_.at("securityBackup"))).object();
@@ -1733,6 +1730,8 @@ void FileJobUi::updateProgressView(const JobSnapshot& Snapshot)
     if (Media) Overall=tr("출력 %1 / %2개").arg(ProcessedItems(Snapshot)).arg(Progress.plannedItems_.value_or(0));
     if(Media && !Progress.mediaEncoding_.empty())Overall+=" · "+QString::fromStdString(Progress.mediaEncoding_);
     if(Media && Progress.mediaSpeed_>0)Overall+=tr(" · %1배").arg(Progress.mediaSpeed_,0,'f',1);
+    if (const auto It = companionCounts_.find(Snapshot.id_); It != companionCounts_.end())
+        Overall += tr(" · 딸린 파일 %1개 포함").arg(It->second);
     if (Delete && Progress.deletedFiles_) Overall += tr(" · 삭제한 파일 %1개").arg(*Progress.deletedFiles_);
     if ((Kind == JobKind::Copy || Kind == JobKind::Move) && Progress.discoveredItems_ && Progress.discoveredBytes_ && !Total)
         Overall += tr(" · 지금까지 확인한 항목 %1개 (%2)").arg(*Progress.discoveredItems_).arg(SizeText(*Progress.discoveredBytes_));
@@ -2044,7 +2043,7 @@ void FileJobUi::replyInteraction(const std::string& Id, const std::string& Reque
     }
     if (Choice != InteractionChoice::Cancel && std::ranges::find(Now.Value().interaction_->choices_, Choice) == Now.Value().interaction_->choices_.end()) return;
     const auto Replied = Choice == InteractionChoice::Cancel ? scheduler_.Cancel(Id)
-        : scheduler_.Reply(Id, {Request, Choice, Value.toStdString()});
+        : service_->Reply(Id, {Request, Choice, Value.toStdString()});
     if (!Replied.HasValue()) { if (OwnsPrompt) interaction_->SetError(tr("응답을 적용할 수 없습니다: %1").arg(hc::ui::ErrorText(Replied.Failure()))); return; }
     if (Choice == InteractionChoice::Confirm && Now.Value().interaction_->kind_ == InteractionKind::Password) {
         hc::storage::OperationContext Context; Context.stopToken_ = passwordScopes_[Id].get_token();

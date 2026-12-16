@@ -9,12 +9,14 @@
 #include "quickFindSettings.hpp"
 #include "qtWorkspaceRestore.hpp"
 #include "navigationError.hpp"
+#include "errorPresentation.hpp"
 #include "mappedDriveRecovery.hpp"
 #include "everythingSearchSession.hpp"
 #include "directoryRefreshOrder.hpp"
 #include "columnNativeFields.hpp"
 #include "indexFolderSizes.hpp"
 #include "indexEngine.hpp"
+#include "meta/metaService.hpp"
 #include "nativeFileElevation.hpp"
 #include "inputGate.hpp"
 #include <QPromise>
@@ -25,6 +27,7 @@
 #include <QPainter>
 #include <QStyle>
 #include "columnPluginFields.hpp"
+#include "commonLibs/columns/sortSnapshotSource.hpp"
 #include "commonLibs/columns/luaColumns.hpp"
 #include "commonLibs/columns/columnSort.hpp"
 
@@ -196,7 +199,7 @@ void CFSModel::SetColumnView(const ColumnView& View)
     setColumnBinding(View);
     {
         CCmnMutexLocker Locker(&lock);
-        columnSorts_.clear();
+        setSortDefinitions({});
         createBuiltFsValues(vecNode_);
         refreshNameSortRanks();
     }
@@ -208,10 +211,11 @@ void CFSModel::setColumnBinding(const ColumnView& View)
     columnQueries_->SetLoader(hc::columns::WithLuaColumns(hc::columns::PluginFields::Instance().Loader(), View.profile_), false);
     CCmnMutexLocker Locker(&lock);
     columnView_ = View;
+    setSortDefinitions(columnSorts_);
     scriptRevisions_.clear();
     for (const auto& Script : View.profile_.scripts_) {
         QJsonArray Outputs; for (const auto& Output : Script.outputs_) Outputs.append(QJsonArray{Output.name_, int(Output.type_)});
-        const auto Revision = QJsonDocument(QJsonObject{{"source", Script.source_}, {"dependencies", QJsonArray::fromStringList(Script.dependencies_)}, {"outputs", Outputs}}).toJson(QJsonDocument::Compact);
+        const auto Revision = QJsonDocument(QJsonObject{{"source", Script.source_}, {"dependencies", QJsonArray::fromStringList(Script.dependencies_)}, {"outputs", Outputs}, {"cacheFile", Script.cacheFile_}}).toJson(QJsonDocument::Compact);
         scriptRevisions_[Script.id_] = QString::fromLatin1(hc::crypto::Sha256::Hash(Revision).toHex());
     }
 }
@@ -306,6 +310,11 @@ void CFSModel::multiData( const QModelIndex& index, QModelRoleDataSpan roleDataS
 
     CCmnMutexLocker Locker( &lock );
 
+    if (roleDataSpan.size() == 1 && roleDataSpan[0].role() == GridSortRole) {
+        roleDataSpan[0].setData(gridSortRank(Row, Col));
+        return;
+    }
+
     // Group roles are snapshot values and do not need file-color evaluation.
     const bool GroupOnly = std::all_of(roleDataSpan.begin(), roleDataSpan.end(), [](const auto& Role) {
         return Role.role() == GroupKeyRole || Role.role() == GroupOrderRole || Role.role() == GroupTextRole;
@@ -339,17 +348,7 @@ void CFSModel::multiData( const QModelIndex& index, QModelRoleDataSpan roleDataS
                 const auto Value = groupValue(Definition, Item);
                 RoleWith.setData(Role == GroupKeyRole ? QVariant(Value.key_) : Role == GroupOrderRole ? Value.order_ : QVariant(Value.text_));
             } break;
-            case GridSortRole: {
-                const auto* Held = inlineRenameRow(Item);
-                const bool Holding = !inlineRenameOrder_.isEmpty() && !inlineRenamePath_.isEmpty() && GetCurrentPathWithRoot() == inlineRenamePath_;
-                if (Holding || (columnSortRanks_.size() == vecNode_.size() && !columnSorts_.isEmpty())) {
-                    const auto Id = columnView_.VecColumns[Col].definition_.id_;
-                    const auto It = std::find_if(columnSorts_.begin(), columnSorts_.end(), [&](const auto& Sort) { return Sort.columnId_ == Id; });
-                    const auto Rank = Held ? Held->rank_ : Holding && Item->Name_ != ".." ? inlineRenameRowCount_ + Row
-                        : Holding ? 0 : columnSortRanks_[Row];
-                    RoleWith.setData(It != columnSorts_.end() && It->order_ == Qt::DescendingOrder ? -Rank : Rank);
-                } else RoleWith.setData(Row);
-            } break;
+            case GridSortRole: RoleWith.setData(gridSortRank(Row, Col)); break;
             case ColumnStateRole: { RoleWith.setData(int(evaluateColumn(Item, columnView_.VecColumns[Col], false).State())); } break;
             case FlatTreeDepthRole: RoleWith.setData(FlatTree() ? flatDepth(Item) : 0); break;
             case FlatTreeExpanderRole: {
@@ -373,7 +372,10 @@ void CFSModel::multiData( const QModelIndex& index, QModelRoleDataSpan roleDataS
                         .arg(Text.summary_, Text.recovery_, Text.details_)); break;
                 }
                 const auto Value = evaluateColumn(Item, columnView_.VecColumns[Col], false);
-                if (!Value.Error().isEmpty()) { RoleWith.setData(Value.Error()); break; }
+                if (!Value.Error().isEmpty()) {
+                    RoleWith.setData(Value.Error().startsWith("tag-") ? hc::ui::DescribeError(Value.Error()).Text() : Value.Error());
+                    break;
+                }
                 if (Item->storageEntry_) {
                     QStringList Lines; const auto Values = index_.Metadata(*Item->storageEntry_);
                     for (auto It = Values.begin(); It != Values.end(); ++It) Lines.append(It.key() + ": " + It.value());
@@ -403,7 +405,10 @@ void CFSModel::multiData( const QModelIndex& index, QModelRoleDataSpan roleDataS
                     RoleWith.setData(tr("계산 중…")); break;
                 }
                 const bool Visible = !Binding.definition_.widths_[int(columnView_.profile_.mode_)].hidden_;
-                RoleWith.setData(CColumnMgr::FormatValue(Binding.definition_, evaluateColumn(Item, Binding, Visible && !loading_), Item.get()));
+                auto Value = evaluateColumn(Item, Binding, Visible && !loading_);
+                if (Value.State() == hc::columns::ValueState::Pending && pendingDefaults_.contains(Binding.definition_.id_))
+                    Value = pendingDefaults_.value(Binding.definition_.id_);
+                RoleWith.setData(CColumnMgr::FormatValue(Binding.definition_, Value, Item.get()));
             } break;
 
             case Qt::DecorationRole: {
@@ -682,7 +687,13 @@ CFSModel::CFSModel()
     iconApplyTimer_.setSingleShot(true); iconApplyTimer_.setInterval(0);
     connect(&iconApplyTimer_, &QTimer::timeout, this, [this] { applyRequestedIcons(); });
     hc::icons::FileIconService::Instance().Subscribe(this, [this] { if (!iconApplyTimer_.isActive()) iconApplyTimer_.start(hc::ui::InputGate::Busy() ? 16 : 0); });
-    columnQueries_ = std::make_unique<hc::columns::QueryEngine>(hc::columns::WithLuaColumns(hc::columns::PluginFields::Instance().Loader(), columnView_.profile_));
+    auto& Cache = hc::columns::ValueCache::Shared();
+    Cache.Configure(hc::settings::AppSettings().Read(hc::settings::Section::Options).toObject());
+    columnQueries_ = std::make_unique<hc::columns::QueryEngine>(hc::columns::WithLuaColumns(hc::columns::PluginFields::Instance().Loader(), columnView_.profile_), nullptr, &Cache);
+    columnQueries_->SetTagLoader(hc::columns::PluginFields::Instance().TagLoader());
+    collectTimer_.setInterval(16);
+    connect(&collectTimer_, &QTimer::timeout, this, &CFSModel::pumpSort);
+    connect(this, &QAbstractItemModel::modelAboutToBeReset, this, &CFSModel::resetSortWorker);
     columnQueries_->Changed = [this](const QSet<QString>& Paths) { columnResultsReady(Paths); };
     // Finished values wait while the user types or clicks, so navigation is never queued behind them.
     hc::ui::InputGate::SinceInput();
@@ -694,6 +705,7 @@ CFSModel::CFSModel()
     connect(this, &QAbstractItemModel::rowsMoved, this, [this] { queryRowsValid_ = false; });
     connect(&hc::columns::PluginFields::Instance(), &hc::columns::PluginFields::Changed, this, [this] {
         queryRefreshTimer_.stop();
+        columnQueries_->SetTagLoader(hc::columns::PluginFields::Instance().TagLoader());
         columnQueries_->SetLoader(hc::columns::WithLuaColumns(hc::columns::PluginFields::Instance().Loader(), columnView_.profile_)); clearRuleFields();
         if (rowCount() && columnCount()) emit dataChanged(index(0, 0), index(rowCount() - 1, columnCount() - 1));
         refreshColumnSortRanks();
@@ -1062,6 +1074,10 @@ void CFSModel::applyEntryReplacements(const hc::storage::PagedEntryIndex::Change
     QModelIndexList ChangedDirectories;
     QSet<QString> Families;
     for (const auto& Binding : columnView_.VecColumns) Families.unite(bindingFamilies(Binding));
+    for (const auto& Script : columnView_.profile_.scripts_) {
+        Families.insert(hc::columns::ScriptPrefix(Script).chopped(1));
+        for (const auto& Field : Script.dependencies_) Families.insert(hc::columns::QueryFamily(Field));
+    }
     for (const auto& Field : fileColorRules_.RequiredFields()) {
         const auto Family = hc::columns::QueryFamily(Field);
         if (!Family.isEmpty()) Families.insert(Family);
@@ -1106,6 +1122,14 @@ void CFSModel::applyEntryReplacements(const hc::storage::PagedEntryIndex::Change
         } else displayedFileRules_.remove(Row);
         index_.Replace(*Entry);
         vecNode_[Row] = Item;
+        if (querySort_ && !sortStopped_) {
+            if (Row < collector_.Count()) {
+                networkSkipped_.remove(Row);
+                collector_.Retry(Row);
+            }
+            columnQueries_->SetCollecting(true);
+            collectTimer_.start();
+        }
         createBuiltFsValues(Item, -1);
         if (columnCount()) emit dataChanged(index(Row, 0), index(Row, columnCount() - 1));
     }
@@ -1179,6 +1203,7 @@ bool CFSModel::PutMetadata(const hc::storage::EntrySnapshot& Entry, const QMap<Q
 
 CFSModel::~CFSModel()
 {
+    snapshotStop_.request_stop();
     fileRuleStop_.request_stop();
     hc::icons::FileIconService::Instance().Unsubscribe(this);
     everythingSession_.reset();
@@ -1368,6 +1393,7 @@ void CFSModel::refreshProvider()
     const bool Elevated = std::exchange(elevatedDirectoryRequest_, false);
     failedNavigationRetry_ = {};
     directorySizeStop_.request_stop(); directorySizeStop_ = std::stop_source{}; directorySizePending_.clear();
+    resetSortWorker();
     const bool PageWasBusy = pageBusy_;
     pageStop_.request_stop(); ++pageGeneration_; pageBusy_ = false;
     requestOnlyValues_ = false; columnQueries_->SetLoader(hc::columns::WithLuaColumns(hc::columns::PluginFields::Instance().Loader(), columnView_.profile_));
@@ -1526,7 +1552,7 @@ void CFSModel::refreshProvider()
             appendOrder_ = Append;
             const bool RejectedBinding = Columns && Columns->view_ && !AppliedColumns;
             const bool CancelSort = UsesIndexedOrder() && Fallback && !RejectedBinding;
-            if (CancelSort) { columnSorts_.clear(); completedSorts_.clear(); pageSorts_.clear(); }
+            if (CancelSort) { setSortDefinitions({}); completedSorts_.clear(); pageSorts_.clear(); }
             if (Delta) applyListingDelta(std::move(Result.Value().page_.entries_), std::move(Prepared));
             else publishProvider(std::move(Result.Value().page_.entries_), fileRuleSeedsUsable(RuleGeneration, Dark) ? std::move(Result.Value().styles_) : std::vector<hc::settings::FileRuleResult>{}, std::move(Prepared), AppliedColumns, CancelSort);
             if (CancelSort && !AppliedColumns) emit ColumnSortCancelled();
@@ -1540,7 +1566,6 @@ void CFSModel::refreshProvider()
             emit sigChangedDirectory(QDir::toNativeSeparators(QDir::cleanPath(Notify)));
             if (UsesIndexedOrder() && (Query != pageQuery_ || Match != pageMatch_ || ShowHidden != pageShowHidden_
                 || (!CancelSort && (Sorts != columnSorts_ || RejectedBinding)) || Display != displaySettings_)) requestPage(0, true);
-            else if (CancelSort) emit ColumnQueryStatus(tr("이 컬럼의 전체 목록 정렬은 아직 지원하지 않아 이름순으로 표시합니다."));
         };
         if (Defer) applyListingWhenIdle(std::move(Apply), Generation);
         else Apply();
@@ -1651,8 +1676,10 @@ hc::storage::Result<hc::storage::PagedEntryIndex::Less> CFSModel::listingCompari
             auto Fields = Binding.compiled_.dependencies_;
             if (Binding.definition_.template_.isEmpty()) Fields = {Binding.definition_.fieldId_};
             if (!Binding.definition_.sortField_.isEmpty()) Fields = {Binding.definition_.sortField_};
-            for (const auto& Field : Fields) if (!QueryFamily(Field).isEmpty() || IsVfsColumn(Field))
-                return hc::storage::Error{hc::storage::ErrorCategory::Unsupported, "paged-sort-needs-snapshot-values"};
+            if (std::any_of(Fields.cbegin(), Fields.cend(), [](const auto& Field) { return !QueryFamily(Field).isEmpty() || IsVfsColumn(Field); })) {
+                NameOnly = true;
+                break;
+            }
             Bindings.push_back(Binding); Orders.push_back(Sort.order_);
         }
     }
@@ -1733,10 +1760,7 @@ void CFSModel::requestPage(std::uint64_t Offset, bool Rebuild)
 {
     using namespace hc::storage;
     auto Compare = pageComparison();
-    if (Rebuild && !Compare.HasValue()) {
-        columnSorts_ = pageSorts_; completedSorts_ = pageSorts_; emit ColumnSortCancelled();
-        emit ColumnQueryStatus(tr("이 컬럼은 전체 목록의 정렬 값 수집을 아직 지원하지 않습니다.")); return;
-    }
+    if (Rebuild && !Compare.HasValue()) return;
     pageStop_.request_stop(); pageStop_ = std::stop_source{};
     pageBusy_ = true;
     updateDirectoryWatchBusy();
@@ -1761,13 +1785,13 @@ void CFSModel::requestPage(std::uint64_t Offset, bool Rebuild)
             pageBusy_ = false;
             updateDirectoryWatchBusy();
             if (!Result.HasValue()) {
-                columnSorts_ = pageSorts_; completedSorts_ = pageSorts_; emit ColumnSortCancelled();
+                setSortDefinitions(pageSorts_); completedSorts_ = pageSorts_; emit ColumnSortCancelled();
                 emit ColumnQueryStatus(QString::fromStdString(Result.Failure().code_)); return;
             }
             if (TextOptions != sortTextOptions() || !hasPlainNameColumn(columnView_)) Result.Value().prepared_.nameRanks_.clear();
             pageView_ = Result.Value().view_; pageSorts_ = Sorts; completedSorts_ = Sorts;
             publishProvider(std::move(Result.Value().page_.entries_), fileRuleSeedsUsable(RuleGeneration, Dark) ? std::move(Result.Value().styles_) : std::vector<hc::settings::FileRuleResult>{}, std::move(Result.Value().prepared_));
-            emit PageChanged(); emit sigRefreshCompleted(); emit ColumnQueryStatus({});
+            emit PageChanged(); emit sigRefreshCompleted(); refreshColumnStatus();
         };
         if (Defer) applyListingWhenIdle(std::move(Apply), Navigation);
         else Apply();
@@ -1916,6 +1940,18 @@ void CFSModel::StartEverythingSearch(const QString& Query, const QString& Match,
     beginResetModel(); vecNode_.clear(); nameSortRanks_.clear(); columnSortRanks_.clear();
     fileCount_ = directoryCount_ = 0; totalSize_ = 0; endResetModel();
     everythingSession_ = std::make_unique<hc::search::EverythingSession>(this, searchLocal_, searchSmb_);
+    if (const auto Reader = std::dynamic_pointer_cast<hc::meta::Service>(hc::columns::PluginFields::Instance().SnapshotSource())) {
+        everythingSession_->tags_ = [Reader](const QStringList& Paths, const QStringList& Fields, std::stop_token Stop) {
+            QList<hc::meta::Request> Requests;
+            for (const auto& Path : Paths) Requests.append({Path});
+            QList<hc::meta::ReadResult> Values;
+            for (const auto& Ticket : Reader->RequestBatch(Requests, {Fields}, Stop)) {
+                if (Stop.stop_requested()) break;
+                Values.append(Ticket.get().result_);
+            }
+            return Values;
+        };
+    }
     everythingSession_->append_ = [this](auto Entries) { appendSearchResults(std::move(Entries)); };
     everythingSession_->status_ = [this](const QString& Text) { everythingStatus_ = Text; emit SearchResultsChanged(); };
     const auto Engine = hc::index::SearchEngine();
@@ -2213,20 +2249,273 @@ hc::columns::SortTextOptions CFSModel::sortTextOptions() const
     return Options;
 }
 
+bool CFSModel::needsRankWorker(const QVector<hc::columns::SortDefinition>& Sorts) const
+{
+    using namespace hc::columns;
+    for (const auto& Sort : Sorts) for (const auto& Binding : columnView_.VecColumns) {
+        const auto& Definition = Binding.definition_;
+        if (Definition.id_ != Sort.columnId_) continue;
+        auto Fields = Binding.compiled_.dependencies_;
+        if (Definition.template_.isEmpty()) Fields = {Definition.fieldId_};
+        if (!Definition.sortField_.isEmpty()) Fields = {Definition.sortField_};
+        for (const auto& Field : Fields) if (!QueryFamily(Field).isEmpty() || IsVfsColumn(Field)) return true;
+    }
+    return false;
+}
+
+hc::columns::SortRow CFSModel::makeSortRow(int Index, bool Request, bool& Pending)
+{
+    using namespace hc::columns;
+    const auto& Item = vecNode_[Index];
+    SortRow Row;
+    Row.parent_ = Item->Name_ == "..";
+    Row.directory_ = Item->Attributes_ & FILE_ATTRIBUTE_DIRECTORY;
+    Row.id_ = Item->storageEntry_ ? hc::workspace::SelectionKey(*Item->storageEntry_) : Item->Name_;
+    if (sortPathIndex_ >= 0 && Item->storageEntry_)
+        Row.folder_ = hc::flat::RelativeParent(flatBase_, QString::fromStdString(Item->storageEntry_->locator_.root_));
+    if (flatTree_ && IsFlatListing() && Item->storageEntry_) {
+        const auto Path = QString::fromStdString(Item->storageEntry_->locator_.root_);
+        const auto Parent = hc::flat::RelativeParent(flatBase_, Path);
+        Row.tree_ = Parent.isEmpty() ? QStringList{} : Parent.split(u'\\');
+        Row.tree_.append(Path.mid(Path.lastIndexOf(u'\\') + 1));
+    }
+    bool Skipped = false;
+    for (const auto& Binding : sortBindings_) {
+        auto Value = evaluateColumn(Item, Binding, Request, true, Request && fileRuleVisibleRows_.contains(Index));
+        if (Value.Error() == "network-sort") {
+            Skipped = true;
+            Value = pendingDefaults_.value(Binding.definition_.id_);
+        } else if (Value.State() == ValueState::Pending || Value.Error() == "query-budget") {
+            Pending = true;
+            Value = pendingDefaults_.value(Binding.definition_.id_);
+        }
+        Row.values_.append(Value);
+    }
+    if (Skipped && !Pending) networkSkipped_.insert(Index);
+    else networkSkipped_.remove(Index);
+    return Row;
+}
+
+void CFSModel::reviseSortRow(int Row, bool Request)
+{
+    if (!querySort_ || sortStopped_ || Row >= collector_.Count()) return;
+    bool Pending = false;
+    auto Updated = makeSortRow(Row, Request, Pending);
+    if (!Pending) {
+        collector_.Finish(Row);
+        revisions_.insert(Row, std::move(Updated));
+    } else if (!Request || columnQueries_->Saturated()) collector_.Retry(Row);
+    if (!collectTimer_.isActive()) collectTimer_.start();
+}
+
+struct CFSModel::TagSnapshot
+{
+    using Source = hc::columns::ISortSnapshotSource;
+    std::shared_ptr<Source> source_;
+    QStringList fields_;
+    QString folder_;
+    QVector<Source::Entry> entries_;
+    Source::Result result_;
+    int next_ = 0;
+};
+
+namespace { hc::columns::ValueRevision columnRevision(const nsHC::TySpFileSource& Item); }
+
+void CFSModel::startSortRows(quint64 Generation)
+{
+    using namespace hc::columns;
+    if (Generation != sortGeneration_ || !querySort_ || sortStopped_ || loading_) return;
+    if (!tagSnapshot_) {
+        const auto Source = PluginFields::Instance().SnapshotSource();
+        if (!Source || searchResults_ || collector_.Count()) return prepareSortRows(Generation);
+        auto Snapshot = std::make_shared<TagSnapshot>();
+        Snapshot->source_ = Source;
+        for (const auto& Binding : sortBindings_) {
+            const auto& D = Binding.definition_;
+            auto Dependencies = Binding.compiled_.dependencies_;
+            if (D.template_.isEmpty()) Dependencies = {D.fieldId_};
+            if (!D.sortField_.isEmpty()) Dependencies = {D.sortField_};
+            for (const auto& Id : Dependencies)
+                if (IsTagField(Id) && !Snapshot->fields_.contains(Id)) Snapshot->fields_.append(Id);
+        }
+        if (Snapshot->fields_.isEmpty()) return prepareSortRows(Generation);
+        Snapshot->entries_.reserve(sortSubmitted_);
+        tagSnapshot_ = std::move(Snapshot);
+    }
+    const auto Snapshot = tagSnapshot_;
+    QElapsedTimer Slice;
+    Slice.start();
+    while (Snapshot->next_ < sortSubmitted_ && Slice.elapsed() < 16) {
+        const int Row = Snapshot->next_++;
+        const auto& Item = vecNode_[Row];
+        auto& Entry = Snapshot->entries_.emplaceBack();
+        if ((Item->Attributes_ & FILE_ATTRIBUTE_DIRECTORY) || !ruleFieldAllowed(Item,Snapshot->fields_.first())) continue;
+        const auto Path = queryPath(Item);
+        if (Path.isEmpty()) continue;
+        const auto Rev = columnRevision(Item);
+        const auto* Cached = ValueCache::Shared().Get(Path+QChar(0)+"tag",Rev);
+        if (Cached && (Cached->contains("__error") || std::all_of(Snapshot->fields_.cbegin(),Snapshot->fields_.cend(),
+            [&](const QString& Id) { return Cached->contains(Id); }))) continue;
+        const QFileInfo Info(Path);
+        if (Snapshot->folder_.isEmpty()) Snapshot->folder_ = Info.path();
+        if (Snapshot->folder_ == Info.path()) Entry = {Info.fileName(),Rev};
+    }
+    if (Snapshot->next_ < sortSubmitted_) {
+        QTimer::singleShot(0,this,[this,Generation] { startSortRows(Generation); });
+        return;
+    }
+    if (Snapshot->folder_.isEmpty()) {
+        tagSnapshot_.reset();
+        return prepareSortRows(Generation);
+    }
+    auto* Watcher = new QFutureWatcher<void>(this);
+    connect(Watcher,&QFutureWatcherBase::finished,this,[this,Generation,Watcher] {
+        Watcher->deleteLater();
+        if (Generation == sortGeneration_ && !sortStopped_) prepareSortRows(Generation);
+    });
+    Watcher->setFuture(QtConcurrent::run([Snapshot,Stop=snapshotStop_.get_token()] {
+        Snapshot->result_ = Snapshot->source_->Build(Snapshot->folder_,Snapshot->fields_,Snapshot->entries_,Stop);
+    }));
+}
+
+void CFSModel::prepareSortRows(quint64 Generation)
+{
+    using namespace hc::columns;
+    if (Generation != sortGeneration_ || !querySort_ || sortStopped_ || loading_) return;
+    const int Start = collector_.Count();
+    if (Start >= sortSubmitted_) return;
+    if (sortSubmitted_ > vecNode_.size()) { refreshColumnSortRanks(); return; }
+    QElapsedTimer Slice;
+    Slice.start();
+    QVector<SortRow> Rows;
+    QVector<Qt::SortOrder> Orders;
+    for (const auto& Binding : sortBindings_)
+        for (const auto& Sort : sortSubmittedSorts_) if (Binding.definition_.id_ == Sort.columnId_) {
+            Orders.append(Sort.order_);
+            break;
+        }
+    // 열 재연결 직후 화면 값이 도착해도 전체 행의 경로 색인을 한꺼번에 만들지 않는다.
+    const bool Indexing = !queryRowsValid_;
+    if (!Start && Indexing) {
+        queryRows_.clear(); queryRows_.reserve(sortSubmitted_);
+        scriptRows_.clear();
+    }
+    // 모델·캐시는 GUI 스레드 소유다. 값의 사본만 넘기고 다음 조각은 입력 처리 뒤에 만든다.
+    do {
+        const int Row = collector_.Count();
+        if (tagSnapshot_ && Row < tagSnapshot_->entries_.size()) {
+            auto Values = tagSnapshot_->result_.values_.take(Row);
+            const auto& Entry = tagSnapshot_->entries_[Row];
+            const auto& Item = vecNode_[Row];
+            if (!Values.isEmpty() && Entry.name_==Item->Name_ && Entry.revision_==columnRevision(Item))
+                columnQueries_->PrimeTags(queryPath(Item),Entry.revision_,std::move(Values));
+        }
+        bool Pending = false;
+        Rows.append(makeSortRow(Row, false, Pending));
+        if (Indexing) {
+            if (const auto Path = queryPath(vecNode_[Row]); !Path.isEmpty()) queryRows_[Path].append(Row);
+            if (!columnView_.profile_.scripts_.isEmpty()) scriptRows_[Rows.back().id_].append(Row);
+        }
+        collector_.Add(Pending);
+    } while (collector_.Count() < sortSubmitted_ && Slice.elapsed() < 16);
+    const bool More = collector_.Count() < sortSubmitted_;
+    if (!More) {
+        queryRowsValid_ = true;
+        tagSnapshot_.reset();
+    }
+    sortSequence_ = sortWorker_->Submit(Generation, !Start, std::move(Orders), sortSubmittedOptions_, Start,
+        std::move(Rows), sortPathIndex_, More);
+    if (More) QTimer::singleShot(0, this, [this, Generation] { prepareSortRows(Generation); });
+    emit SortRowsPrepared(collector_.Count() - Start, Slice.nsecsElapsed());
+}
+
+void CFSModel::pumpSort()
+{
+    if (querySort_ && collector_.Count() < sortSubmitted_) { collectTimer_.stop(); return; }
+    if (!querySort_ || sortStopped_ || loading_) { collectTimer_.stop(); return; }
+    if (collector_.Remaining() && (sortApplied_ || readySequence_)) {
+        collector_.Pump(fileRuleVisibleRows_, [this] { return columnQueries_->Saturated(); },
+            [this](int Row) { reviseSortRow(Row, true); });
+    }
+    // 수집은 입력 중에도 계속한다. 그리드에 순위를 알리는 동작만 조용한 시점까지 미룬다.
+    const int Configured = hc::columns::ValueCache::Shared().ApplyMs();
+    const qint64 Interval = Configured ? qMax<qint64>(Configured, lastApplyCostMs_ * 4) : 0;
+    if (sortApplied_ && !revisions_.isEmpty() && (!collector_.Remaining() || revisions_.size() >= 4096
+        || (Interval && (!lastRevision_.isValid() || lastRevision_.elapsed() >= Interval / 2)))) {
+        QVector<hc::columns::SortRankWorker::Revision> Changes;
+        Changes.reserve(revisions_.size());
+        for (auto It = revisions_.begin(); It != revisions_.end(); ++It) Changes.append({It.key(), std::move(It.value())});
+        revisions_.clear();
+        sortSequence_ = sortWorker_->Revise(sortGeneration_, std::move(Changes));
+        lastRevision_.start();
+    }
+    // 10만 행에서 중간 순위를 올릴 때마다 GUI 정렬이 반복된다. 큰 목록은 첫 결과와
+    // 마지막 결과만 올린다. 화면에 보이는 셀의 값 통지와 입력 대기는 그대로 유지한다.
+    const bool Final = !collector_.Remaining() && revisions_.isEmpty() && readySequence_ == sortSequence_;
+    if (!readyRanks_.isEmpty() && !hc::ui::InputGate::Busy() &&
+        (!sortApplied_ || (sortSubmitted_ >= LargeQueryRows || !Interval ? Final : lastApply_.elapsed() >= Interval))) {
+        sortApplied_ = readySequence_;
+        auto Ranks = std::exchange(readyRanks_, {});
+        const auto Generation = sortGeneration_;
+        const int Count = int(Ranks.size());
+        QElapsedTimer Cost;
+        Cost.start();
+        applySortRanks(Count, std::move(Ranks));
+        if (sortGeneration_ != Generation) return;
+        lastApplyCostMs_ = (Cost.nsecsElapsed() + 999999) / 1000000;
+        // 대형 목록에서 그리드 갱신 자체가 간격보다 길어도 다음 수집·입력 시간을 보장한다.
+        lastApply_.start();
+        lastRevision_.start();
+    }
+    if (!SortCollecting()) {
+        collectTimer_.stop();
+        columnQueries_->SetCollecting(false);
+    }
+    refreshColumnStatus();
+}
+
 void CFSModel::resetSortWorker()
 {
+    snapshotStop_.request_stop();
+    snapshotStop_ = std::stop_source{};
+    tagSnapshot_.reset();
     // 이전 결과의 순위가 늦게 도착해도 새 목록에 쓰지 않는다. 정렬 키 메모리도 해제한다.
+    collectTimer_.stop();
+    if (querySort_ && collector_.Count() < sortSubmitted_) queryRowsValid_ = false;
+    collector_ = {};
+    lastApplyCostMs_ = 0;
+    networkSkipped_.clear();
+    revisions_.clear(); pendingDefaults_.clear(); sortBindings_.clear();
+    readyRanks_.clear(); sortApplied_ = readySequence_ = sortSequence_ = 0;
+    querySort_ = sortStopped_ = false;
+    columnQueries_->SetCollecting(false);
+    lastApply_.invalidate(); lastRevision_.invalidate();
     ++sortGeneration_; sortSubmitted_ = sortRanked_ = 0; sortSubmittedSorts_.clear();
     if (sortWorker_) sortWorker_->Clear(sortGeneration_);
 }
 
-void CFSModel::applySortRanks(quint64 Generation, int Rows, QVector<int> Ranks)
+void CFSModel::receiveSortRanks(quint64 Generation, quint64 Sequence, int Rows, QVector<int> Ranks)
 {
-    if (!searchResults_ || Generation != sortGeneration_) return;
+    if (Generation != sortGeneration_ || Sequence <= readySequence_ || sortStopped_ || loading_) return;
     if (Ranks.isEmpty() || Rows > vecNode_.size()) { sortSubmitted_ = 0; refreshColumnSortRanks(); return; }
     // 그 사이 정렬 규칙이 바뀌었으면(취소로 되돌림 등) 지금 규칙으로 다시 계산한다.
     if (sortSubmittedSorts_ != columnSorts_) { sortSubmitted_ = 0; refreshColumnSortRanks(); return; }
     if (resultSource_ == ResultSource::Everything && Rows < sortSubmitted_) return;
+    if (querySort_ && Rows < sortSubmitted_) return;
+    readySequence_ = Sequence;
+    if (querySort_) {
+        // 대형 목록은 최초 표시 순서로 수집하되, 화면에 들어온 행은 Pump에서 계속 우선한다.
+        if (collector_.Remaining() && (!sortApplied_ || Rows < LargeQueryRows)) collector_.Reorder(Ranks);
+        readyRanks_ = std::move(Ranks);
+        if (!collectTimer_.isActive()) collectTimer_.start();
+        pumpSort();
+        return;
+    }
+    applySortRanks(Rows, std::move(Ranks));
+}
+
+void CFSModel::applySortRanks(int Rows, QVector<int> Ranks)
+{
     sortRanked_ = Rows;
     const auto Previous = columnSortRanks_;
     // 순위가 바뀌면 그리드가 다시 정렬한다. 보기가 선택 · 커서 · 스크롤을 보존하도록 값 변경 구간으로 감싼다.
@@ -2234,10 +2523,15 @@ void CFSModel::applySortRanks(quint64 Generation, int Rows, QVector<int> Ranks)
     columnSortRanks_ = std::move(Ranks);
     // 아직 작업 스레드에 반영되지 않은 뒤쪽 행은 도착 순서대로 맨 뒤에 둔다.
     for (int Row = Rows; Row < vecNode_.size(); ++Row) columnSortRanks_.append(Row);
+    if (querySort_) pinArchiveRoot();
     completedSorts_ = columnSorts_;
-    emit ColumnQueryStatus(columnQueries_->Pending() ? tr("컬럼 조회 중… %1건").arg(columnQueries_->Pending()) : requestOnlyValues_ ? tr("요청형 값이 있습니다. 다시 조회를 누르면 계산합니다.") : QString{});
-    notifySortRanks(Previous);
+    if (querySort_ && rowCount() && columnCount()) {
+        notifiedRankSorts_ = columnSorts_;
+        emit dataChanged(index(0, 0), index(rowCount() - 1, columnCount() - 1),
+            {GridSortRole});
+    } else notifySortRanks(Previous);
     emit ColumnValuesChanged();
+    refreshColumnStatus();
 }
 
 bool CFSModel::IsEverythingRunning() const
@@ -2452,7 +2746,7 @@ bool CFSModel::canApplyListingDelta() const
 bool CFSModel::canReplaceEntryRows() const
 {
     if (!hasPlainNameColumn(columnView_) || searchResults_ || property("hc.selectAllEntries").toBool()) return false;
-    const auto Unsupported = [](const QString& Field) { return Field.startsWith("lua.") || hc::columns::IsVfsColumn(Field); };
+    const auto Unsupported = [](const QString& Field) { return hc::columns::IsVfsColumn(Field); };
     for (const auto& Binding : columnView_.VecColumns) {
         const auto& Definition = Binding.definition_;
         if (Unsupported(Definition.fieldId_) || Unsupported(Definition.sortField_)
@@ -2687,7 +2981,7 @@ void CFSModel::publishProvider(std::vector<hc::storage::EntrySnapshot> Entries, 
     beginResetModel();
     if (Columns) {
         setColumnBinding(*Columns->view_);
-        if (!CancelSort) columnSorts_ = Columns->view_->profile_.sorts_;
+        if (!CancelSort) setSortDefinitions(Columns->view_->profile_.sorts_);
         createBuiltFsValues(Items);
     }
     vecNode_ = std::move(Items);
@@ -2734,7 +3028,7 @@ void CFSModel::ApplyDisplaySettings()
     for (const auto* Key : {"iconMode", "specialFolderIcons", "virtualFolderIcons", "explorerDefaultIcons", "iconOverlays"})
         IconsChanged = IconsChanged || displaySettings_[Key] != General[Key];
     displaySettings_ = General;
-    if (UsesIndexedOrder() && !loading_) requestPage(0, true);
+    if (UsesIndexedOrder() && !loading_ && !needsRankWorker(columnSorts_)) requestPage(0, true);
     refreshNameSortRanks();
     if (IconsChanged) { setProperty("hc.resetIconAppearance", true); refreshDisplayIcons(); }
     refreshColumnSortRanks();
@@ -3140,6 +3434,14 @@ bool CFSModel::isNetworkLocation(const hc::storage::Locator& At) const
     const bool Network = hc::folders::IsNetwork(At); networkRoots_.insert(Root, Network); return Network;
 }
 
+namespace {
+    hc::columns::ValueRevision columnRevision(const nsHC::TySpFileSource& Item)
+    {
+        if (Item->storageEntry_) return {quint64(Item->storageEntry_->size_), Item->storageEntry_->modifiedUtcMs_};
+        return {quint64(Item->Size_), Item->Modified_.toMSecsSinceEpoch()};
+    }
+}
+
 bool CFSModel::ruleFieldAllowed(const nsHC::TySpFileSource& Item, const QString& Field) const
 {
     // Design 6.6: settings → file panel decides how far field conditions reach on network locations.
@@ -3170,7 +3472,7 @@ hc::columns::CellValue CFSModel::ruleFieldValue(const nsHC::TySpFileSource& Item
     if (const auto Found = ruleFields_.constFind(Path); Found != ruleFields_.cend())
         if (const auto Value = Found->constFind(Field); Value != Found->cend()) return *Value;
     // The same field shown as a column may already be cached.
-    const auto Cached = columnQueries_->Read(Path, Field, false);
+    const auto Cached = columnQueries_->Read(Path, Field, false, false, false, columnRevision(Item));
     if (Cached.State() == ValueState::Pending || Cached.State() == ValueState::OnDemand) return CellValue::Missing(ValueState::Pending);
     ruleFields_[Path][Field] = Cached; return Cached;
 }
@@ -3185,7 +3487,7 @@ void CFSModel::requestRuleFields(const nsHC::TySpFileSource& Item, quint64 Slots
     for (int Slot = 0; Slot < Fields.size() && Slot < 64; ++Slot) {
         if (!(Slots & (quint64(1) << Slot)) || QueryFamily(Fields[Slot]).isEmpty()) continue;
         if (KnownEmptyField(Item->Attributes_, Fields[Slot], searchResults_)) continue;
-        if (columnQueries_->Read(Path, Fields[Slot], true, Urgent, Item->storageEntry_ && isNetworkLocation(Item->storageEntry_->locator_)).State() == ValueState::Pending)
+        if (columnQueries_->Read(Path, Fields[Slot], true, Urgent, Item->storageEntry_ && isNetworkLocation(Item->storageEntry_->locator_), columnRevision(Item)).State() == ValueState::Pending)
             ruleFieldRequests_.insert(Path + QChar(0) + QueryFamily(Fields[Slot]));
     }
     if (!ruleStatusQueued_ && !ruleFieldRequests_.isEmpty()) {
@@ -3197,6 +3499,15 @@ void CFSModel::requestRuleFields(const nsHC::TySpFileSource& Item, quint64 Slots
 
 void CFSModel::refreshColumnStatus()
 {
+    if (sortStopped_ || SortCollecting() || !networkSkipped_.isEmpty()) {
+        const int Total = sortSubmitted_;
+        const bool Partial = sortStopped_ || !SortCollecting();
+        auto Text = (Partial ? tr("정렬 값 일부만 반영 (%1 / %2)") : tr("정렬 값 모으는 중 %1 / %2"))
+            .arg(QLocale().toString(collector_.Count() - collector_.Remaining() - networkSkipped_.size()), QLocale().toString(Total));
+        if (!networkSkipped_.isEmpty()) Text += tr(" · 네트워크 위치");
+        emit ColumnQueryStatus(Text);
+        return;
+    }
     const int Rules = int(ruleFieldRequests_.size());
     emit ColumnQueryStatus(Rules ? tr("색상 조건 확인 중 · 남은 항목 %1개").arg(Rules)
         : columnQueries_->Pending() ? tr("컬럼 조회 중… %1건").arg(columnQueries_->Pending())
@@ -3246,7 +3557,7 @@ void CFSModel::revalidateRuleFields(const nsHC::TySpFileSource& Item) const
     // Normal priority and no status line: the row already shows its carried colour.
     for (const auto& Field : fileColorRules_.RequiredFields())
         if (!hc::columns::QueryFamily(Field).isEmpty() && !KnownEmptyField(Item->Attributes_, Field, searchResults_) && ruleFieldAllowed(Item, Field))
-            columnQueries_->Read(Path, Field, true, false, Item->storageEntry_ && isNetworkLocation(Item->storageEntry_->locator_));
+            columnQueries_->Read(Path, Field, true, false, Item->storageEntry_ && isNetworkLocation(Item->storageEntry_->locator_), columnRevision(Item));
 }
 
 bool CFSModel::hasQueryRuleFields() const
@@ -3627,7 +3938,7 @@ QString CFSModel::queryPath(const nsHC::TySpFileSource& Item) const
     return QDir::toNativeSeparators(QString::fromStdString(Location.root_));
 }
 
-hc::columns::CellValue CFSModel::readField(const nsHC::TySpFileSource& Item, const QString& Field, bool Request, bool Urgent) const
+hc::columns::CellValue CFSModel::readField(const nsHC::TySpFileSource& Item, const QString& Field, bool Request, bool Urgent, bool Collect) const
 {
     using namespace hc::columns;
     if (Field.startsWith("lua.")) {
@@ -3636,7 +3947,7 @@ hc::columns::CellValue CFSModel::readField(const nsHC::TySpFileSource& Item, con
         if (!Script || !Script->enabled_) return CellValue::Missing(ValueState::Unsupported, "script-disabled-or-missing");
         QJsonObject Values; std::optional<CellValue> Missing;
         for (const auto& Dependency : Script->dependencies_) {
-            const auto Value = readField(Item, Dependency, Request, Urgent);
+            const auto Value = readField(Item, Dependency, Request, Urgent, Collect);
             if (Value.State() == ValueState::Ready) Values[Dependency] = EncodeScriptInput(Value);
             else if (Value.State() != ValueState::Empty && (!Missing || Value.State() == ValueState::Pending)) Missing = Value;
         }
@@ -3645,7 +3956,12 @@ hc::columns::CellValue CFSModel::readField(const nsHC::TySpFileSource& Item, con
         const auto Envelope = QJsonDocument(QJsonObject{{"identity", Identity}, {"values", Values},
             {"source", scriptRevisions_.value(Script->id_)}}).toJson(QJsonDocument::Compact);
         if (Envelope.size() > 65536) return CellValue::Missing(ValueState::Error, "script-input-budget");
-        return columnQueries_->Read(QString::fromUtf8(Envelope), Field, Request, Urgent);
+        auto Revision = columnRevision(Item);
+        Revision.scriptInput_ = Envelope;
+        const auto Path = queryPath(Item);
+        return columnQueries_->Read(QString::fromUtf8(Envelope), Field, Request, Urgent,
+            Item->storageEntry_ && isNetworkLocation(Item->storageEntry_->locator_), Revision, Script->cacheFile_, Path.isEmpty() ? Identity : Path,
+            !Collect || ruleFieldAllowed(Item, Field));
     }
     if (IsVfsColumn(Field)) {
         if (!Item->storageEntry_ || !SnapshotProvider()) return CellValue::Missing(ValueState::Unsupported);
@@ -3659,20 +3975,22 @@ hc::columns::CellValue CFSModel::readField(const nsHC::TySpFileSource& Item, con
         const auto Path = queryPath(Item);
         if (Path.isEmpty()) return CellValue::Missing(Item->Name_ == ".." ? ValueState::Empty : ValueState::Unsupported);
         if (KnownEmptyField(Item->Attributes_, Field, searchResults_)) return CellValue::Missing(ValueState::Empty);
-        auto Value = columnQueries_->Read(Path, Field, Request, Urgent, Item->storageEntry_ && isNetworkLocation(Item->storageEntry_->locator_));
-        if (IsPluginField(Field) && Value.State() == ValueState::OnDemand) requestOnlyValues_ = true;
+        auto Value = columnQueries_->Read(Path, Field, Request, Urgent, Item->storageEntry_ && isNetworkLocation(Item->storageEntry_->locator_),
+            columnRevision(Item), false, {}, !Collect || ruleFieldAllowed(Item, Field));
+        if (!Collect && IsPluginField(Field) && Value.State() == ValueState::OnDemand) requestOnlyValues_ = true;
         return Value;
     }
     const auto Native = queryPath(Item);
     return CColumnMgr::GetFieldValue(Field, Item.get(), Native.isEmpty() ? GetCurrentPathWithRoot() : QFileInfo(Native).absolutePath(), IsFlatListing() ? flatBase_ : QString{});
 }
 
-hc::columns::CellValue CFSModel::evaluateColumn(const nsHC::TySpFileSource& Item, const Column& Binding, bool Request, bool Sort) const
+hc::columns::CellValue CFSModel::evaluateColumn(const nsHC::TySpFileSource& Item, const Column& Binding, bool Request, bool Sort, bool Visible) const
 {
+    const bool Urgent = !Sort || Visible;
     const auto& Definition = Binding.definition_;
-    if (Sort && !Definition.sortField_.isEmpty()) return readField(Item, Definition.sortField_, Request, !Sort);
-    if (Definition.template_.isEmpty()) return readField(Item, Definition.fieldId_, Request, !Sort);
-    return hc::columns::RenderTemplate(Binding.compiled_, Definition.format_, [&](const QString& Field) { return readField(Item, Field, Request, !Sort); });
+    if (Sort && !Definition.sortField_.isEmpty()) return readField(Item, Definition.sortField_, Request, Urgent, Sort);
+    if (Definition.template_.isEmpty()) return readField(Item, Definition.fieldId_, Request, Urgent, Sort);
+    return hc::columns::RenderTemplate(Binding.compiled_, Definition.format_, [&](const QString& Field) { return readField(Item, Field, Request, Urgent, Sort); });
 }
 
 QSet<QString> CFSModel::bindingFamilies(const Column& Binding)
@@ -3700,8 +4018,13 @@ bool CFSModel::orderUsesFamilies(const QSet<QString>& Families) const
 void CFSModel::rebuildQueryRows()
 {
     queryRows_.clear(); queryRows_.reserve(vecNode_.size());
-    for (int Row = 0; Row < vecNode_.size(); ++Row)
-        if (const auto Path = queryPath(vecNode_[Row]); !Path.isEmpty()) queryRows_[Path].append(Row);
+    scriptRows_.clear();
+    for (int Row = 0; Row < vecNode_.size(); ++Row) {
+        const auto& Item = vecNode_[Row];
+        if (const auto Path = queryPath(Item); !Path.isEmpty()) queryRows_[Path].append(Row);
+        if (!columnView_.profile_.scripts_.isEmpty())
+            scriptRows_[Item->storageEntry_ ? hc::workspace::SelectionKey(*Item->storageEntry_) : Item->Name_].append(Row);
+    }
     queryRowsValid_ = true;
 }
 
@@ -3714,16 +4037,13 @@ void CFSModel::columnResultsReady(const QSet<QString>& Paths)
     // the view's selection/scroll round trip, the rank rebuild and a Qtitan re-sort; the Downloads
     // set's zone colors arrive this way for every file.
     const auto Families = columnQueries_->ChangedFamilies();
-    const bool Order = orderUsesFamilies(Families);
+    const bool Order = (!querySort_ || !groupingModes_.isEmpty()) && orderUsesFamilies(Families);
     if (Order) emit ColumnValuesChanging();
-    else emit ColumnDisplayChanging();
-    // Each scattered dataChanged would otherwise commit a complete grid update.
-    // Finish this bounded publication once, without a selection/scroll round trip.
-    const auto EndDisplay = qScopeGuard([&] { if (!Order) emit ColumnDisplayChanged(); });
     QSet<QString> ScriptItems; QSet<int> Matched;
     for (const auto& Path : Paths) if (Path.startsWith('{')) ScriptItems.insert(QJsonDocument::fromJson(Path.toUtf8()).object()["identity"].toString());
+    const bool Preparing = querySort_ && !sortStopped_ && collector_.Count() < sortSubmitted_;
     const bool Fresh = !queryRowsValid_;
-    if (Fresh) rebuildQueryRows();
+    if (Fresh && !Preparing) rebuildQueryRows();
     const auto Lookup = [&] {
         bool Missing = false;
         for (const auto& Path : Paths) {
@@ -3736,10 +4056,23 @@ void CFSModel::columnResultsReady(const QSet<QString>& Paths)
         return Missing;
     };
     // A path of another listing simply misses; a stale index is rebuilt once per batch.
-    if (Lookup() && !Fresh) { rebuildQueryRows(); Lookup(); }
-    if (!ScriptItems.isEmpty())
-        for (int Row = 0; Row < vecNode_.size(); ++Row)
-            if (ScriptItems.contains(vecNode_[Row]->storageEntry_ ? hc::workspace::SelectionKey(*vecNode_[Row]->storageEntry_) : vecNode_[Row]->Name_)) Matched.insert(Row);
+    const bool HasIndex = !Preparing || collector_.Count() > 0 || !Fresh;
+    if (HasIndex && Lookup() && !Fresh && !Preparing) { rebuildQueryRows(); Lookup(); }
+    // 준비되지 않은 행은 나중에 캐시를 읽는다. 이미 화면에 보이는 행은 즉시 갱신한다.
+    if (Preparing) for (int Row : fileRuleVisibleRows_) {
+        if (Row < collector_.Count() || Row >= vecNode_.size()) continue;
+        const auto& Item = vecNode_[Row];
+        if (Paths.contains(queryPath(Item)) || (!ScriptItems.isEmpty() &&
+            ScriptItems.contains(Item->storageEntry_ ? hc::workspace::SelectionKey(*Item->storageEntry_) : Item->Name_)))
+            Matched.insert(Row);
+    }
+    if (HasIndex) for (const auto& Identity : ScriptItems)
+        for (const int Row : scriptRows_.value(Identity)) if (Row < vecNode_.size()) Matched.insert(Row);
+    if (querySort_ && !sortStopped_) {
+        const bool SortFamily = orderUsesFamilies(Families);
+        for (const int Row : Matched)
+            if (collector_.Pending(Row) || SortFamily) reviseSortRow(Row, false);
+    }
     // Rule field values are copied out of the 30 s column cache into the listing's own store; the
     // new values re-key each row's color, and the color roles below make the view ask again.
     const auto& RuleFields = fileColorRules_.RequiredFields(); QSet<int> RecolorRows;
@@ -3749,7 +4082,7 @@ void CFSModel::columnResultsReady(const QSet<QString>& Paths)
         createBuiltFsValues(vecNode_[Row], -1);
         for (const auto& Field : RuleFields) {
             const auto Family = hc::columns::QueryFamily(Field); if (Family.isEmpty() || Path.isEmpty()) continue;
-            const auto Value = columnQueries_->Read(Path, Field, false);
+            const auto Value = columnQueries_->Read(Path, Field, false, false, false, columnRevision(vecNode_[Row]));
             if (Value.State() == hc::columns::ValueState::Pending || Value.State() == hc::columns::ValueState::OnDemand) continue;
             // A re-checked carried value recolors only when it changed.
             auto& Stored = ruleFields_[Path]; const auto Old = Stored.constFind(Field);
@@ -3758,6 +4091,14 @@ void CFSModel::columnResultsReady(const QSet<QString>& Paths)
             ruleFieldRequests_.remove(Path + QChar(0) + Family);
         }
     }
+    // 화면 밖의 셀은 보일 때 다시 읽는다. 순위는 변경 구간 안에서 전체 행에 따로 알린다.
+    // Qtitan은 DisplayRole만 알려도 정렬 열이면 키를 확인하므로 매 묶음마다 전 행을 건드리지 않는다.
+    if (!Order && SortCollecting()) {
+        ChangedRows.removeIf([&](int Row) { return !fileRuleVisibleRows_.contains(Row) && !RecolorRows.contains(Row); });
+        if (ChangedRows.isEmpty()) { refreshColumnStatus(); return; }
+    }
+    if (!Order) emit ColumnDisplayChanging();
+    const auto EndDisplay = qScopeGuard([&] { if (!Order) emit ColumnDisplayChanged(); });
     // Text changes only in the columns that read the arrived families. A recolor or an order change
     // covers the whole row. Distant completions must not repaint every row between them.
     QVector<QPair<int, int>> Spans;
@@ -3776,18 +4117,32 @@ void CFSModel::columnResultsReady(const QSet<QString>& Paths)
         else for (const auto& [Left, Right] : Spans) emit dataChanged(index(First, Left), index(Last, Right), Roles);
     }
     if (!Order) { refreshColumnStatus(); return; }
-    refreshColumnSortRanks();
+    if (!querySort_) refreshColumnSortRanks();
     emit ColumnValuesChanged();
 }
 
 void CFSModel::CancelColumnQueries()
 {
     queryRefreshTimer_.stop();
+    if (querySort_) {
+        collectTimer_.stop();
+        if (collector_.Count() < sortSubmitted_) queryRowsValid_ = false;
+        sortStopped_ = true;
+        snapshotStop_.request_stop();
+        tagSnapshot_.reset();
+        columnQueries_->SetCollecting(false);
+        columnQueries_->Cancel();
+        ruleFieldRequests_.clear();
+        if (sortWorker_) sortWorker_->Clear(++sortGeneration_);
+        readyRanks_.clear(); revisions_.clear(); sortRanked_ = sortSubmitted_;
+        refreshColumnStatus();
+        return;
+    }
     pageStop_.request_stop(); ++pageGeneration_; pageBusy_ = false;
     updateDirectoryWatchBusy();
     const bool HadPending = columnQueries_->Pending() != 0;
     const bool SortChanged = columnSorts_ != completedSorts_;
-    columnQueries_->Cancel(); ruleFieldRequests_.clear(); columnSorts_ = completedSorts_;
+    columnQueries_->Cancel(); ruleFieldRequests_.clear(); setSortDefinitions(completedSorts_);
     if (SortChanged) emit ColumnSortCancelled();
     emit ColumnQueryStatus(tr("컬럼 조회가 중지되었습니다."));
     // Ready cached values did not change. Invalidating all rows would force a
@@ -3811,6 +4166,12 @@ void CFSModel::ResumeColumnQueries()
     // sorts/groups by modification time while only the zone column is re-queried.
     // Invalidating DisplayRole for every column makes the grid rebuild that unchanged
     // order synchronously; keep both its rank cache and snapshot column values intact.
+    if (!sortStopped_) {
+        for (const auto& Item : vecNode_) {
+            const auto Path = queryPath(Item);
+            for (const auto& Family : Families) columnQueries_->InvalidateFamily(Path, Family);
+        }
+    }
     if (!Families.isEmpty() && orderUsesFamilies(Families)) refreshColumnSortRanks();
     else refreshColumnStatus();
     queryRefreshTimer_.stop(); queryRefreshColumns_ = std::move(QueryColumns); queryRefreshRow_ = 0;
@@ -3867,7 +4228,7 @@ void CFSModel::SetGroupingLevels(const QVector<hc::columns::GroupingState>& Leve
     emit ColumnValuesChanged();
     // Grouped sorting uses snapshot ranks. Rebuild a paged listing when its
     // accepted file sort changed while grouping was active.
-    if (!State.enabled_ && UsesIndexedOrder() && !loading_ && columnSorts_ != pageSorts_) requestPage(0, true);
+    if (!State.enabled_ && UsesIndexedOrder() && !loading_ && columnSorts_ != pageSorts_ && !needsRankWorker(columnSorts_)) requestPage(0, true);
 }
 
 void CFSModel::RefreshGroupingDate()
@@ -3950,12 +4311,42 @@ void CFSModel::EndInlineRenameOrder()
     if (columnSorts_.isEmpty() && !IsSearchResults()) Refresh();
 }
 
+void CFSModel::setSortDefinitions(const QVector<hc::columns::SortDefinition>& Sorts)
+{
+    columnSorts_ = Sorts;
+    rankSigns_.fill(1, columnView_.VecColumns.size());
+    for (const auto& Sort : Sorts) {
+        if (Sort.order_ != Qt::DescendingOrder) continue;
+        for (int Col = 0; Col < rankSigns_.size(); ++Col)
+            if (columnView_.VecColumns[Col].definition_.id_ == Sort.columnId_) rankSigns_[Col] = -1;
+    }
+}
+
+int CFSModel::gridSortRank(int Row, int Column) const
+{
+    const int Sign = rankSigns_.value(Column, 1);
+    if (!inlineRenameOrder_.isEmpty() && !inlineRenamePath_.isEmpty() && GetCurrentPathWithRoot() == inlineRenamePath_) {
+        const auto& Item = vecNode_[Row];
+        if (const auto* Held = inlineRenameRow(Item)) return Sign * Held->rank_;
+        return Item->Name_ == ".." ? 0 : Sign * (inlineRenameRowCount_ + Row);
+    }
+    return !columnSorts_.isEmpty() && columnSortRanks_.size() == vecNode_.size() ? Sign * columnSortRanks_[Row] : Row;
+}
+
 void CFSModel::SetColumnSorts(const QVector<hc::columns::SortDefinition>& Sorts)
 {
     if (Sorts == columnSorts_ && columnSortRanks_.size() == vecNode_.size()) return;
-    if (Sorts != columnSorts_) appendOrder_ = false;
-    if (UsesIndexedOrder() && !grouping_.enabled_) { if (Sorts != columnSorts_) { columnSorts_ = Sorts; if (!loading_) requestPage(0, true); } return; }
-    columnQueries_->Resume(); columnSorts_ = Sorts; refreshColumnSortRanks();
+    if (Sorts != columnSorts_) {
+        appendOrder_ = false;
+        if (querySort_) { columnQueries_->Reset(); ruleFieldRequests_.clear(); }
+        resetSortWorker();
+    }
+    if (pageBusy_ && Sorts != columnSorts_ && needsRankWorker(Sorts)) {
+        pageStop_.request_stop(); ++pageGeneration_; pageBusy_ = false;
+        updateDirectoryWatchBusy();
+    }
+    if (UsesIndexedOrder() && !grouping_.enabled_ && !needsRankWorker(Sorts)) { if (Sorts != columnSorts_) { setSortDefinitions(Sorts); if (!loading_) requestPage(0, true); } return; }
+    columnQueries_->Resume(); setSortDefinitions(Sorts); refreshColumnSortRanks();
 }
 
 bool CFSModel::usesProjectedSortRanks() const
@@ -3979,18 +4370,18 @@ void CFSModel::refreshColumnSortRanks(int First)
     if (hc::ui::IsDriveList(WorkspaceLocation())) {
         // Drive letters stay A-Z even when a saved column sort is descending.
         // GridSortRole compensates for the grid's direction using these ranks.
-        columnQueries_->EndSnapshot(); refreshNameSortRanks();
+        refreshNameSortRanks();
         columnSortRanks_ = nameSortRanks_; completedSorts_ = columnSorts_;
         if (rowCount() && columnCount()) emit dataChanged(index(0, 0), index(rowCount() - 1, columnCount() - 1), {GridSortRole});
         return;
     }
-    if ((UsesIndexedOrder() || appendOrder_) && !grouping_.enabled_) {
+    const bool Async = needsRankWorker(columnSorts_);
+    if ((UsesIndexedOrder() || appendOrder_) && !grouping_.enabled_ && !Async) {
         columnSortRanks_.resize(vecNode_.size()); std::iota(columnSortRanks_.begin(), columnSortRanks_.end(), 0);
         return;
     }
     if (usesProjectedSortRanks()) {
         const auto Previous = columnSortRanks_;
-        columnQueries_->EndSnapshot();
         columnSortRanks_.resize(vecNode_.size());
         std::iota(columnSortRanks_.begin(), columnSortRanks_.end(), 0);
         completedSorts_ = columnSorts_;
@@ -3998,7 +4389,7 @@ void CFSModel::refreshColumnSortRanks(int First)
         return;
     }
     if (columnSorts_.isEmpty()) {
-        columnQueries_->EndSnapshot(); columnSortRanks_.clear(); completedSorts_.clear();
+        columnSortRanks_.clear(); completedSorts_.clear();
         refreshColumnStatus(); return;
     }
     QVector<SortRow> Rows; QVector<Qt::SortOrder> Orders; QVector<const Column*> Bindings;
@@ -4019,58 +4410,42 @@ void CFSModel::refreshColumnSortRanks(int First)
             if (Definition.template_.isEmpty() && Definition.sortField_.isEmpty() && (Definition.fieldId_ == "file.name" || Definition.fieldId_ == "file.stem"))
                 PathIndex = Index;
         }
-    QSet<QString> Families;
-    for (const auto* Binding : Bindings) {
-        auto Fields = Binding->compiled_.dependencies_;
-        if (Binding->definition_.template_.isEmpty()) Fields = {Binding->definition_.fieldId_};
-        if (!Binding->definition_.sortField_.isEmpty()) Fields = {Binding->definition_.sortField_};
-        for (const auto& Field : Fields) if (!QueryFamily(Field).isEmpty()) Families.insert(QueryFamily(Field));
-    }
-    if (qint64(vecNode_.size()) * Families.size() > 4096) { emit ColumnQueryStatus(tr("정렬 조회 한도(4096건)를 초과했습니다. 범위를 줄이거나 중지하세요.")); return; }
-    columnQueries_->BeginSnapshot();
-    int Pending = 0; QSet<QString> Jobs;
-    for (int ItemRow = Merge ? First : 0; ItemRow < vecNode_.size(); ++ItemRow) {
-        const auto& Item = vecNode_[ItemRow];
-        SortRow Row; Row.parent_ = Item->Name_ == ".."; Row.directory_ = Item->Attributes_ & FILE_ATTRIBUTE_DIRECTORY;
-        Row.id_ = Item->storageEntry_ ? hc::workspace::SelectionKey(*Item->storageEntry_) : Item->Name_;
-        if (PathIndex >= 0 && Item->storageEntry_) Row.folder_ = hc::flat::RelativeParent(flatBase_, QString::fromStdString(Item->storageEntry_->locator_.root_));
-        for (int Index = 0; Index < Bindings.size(); ++Index) {
-            const auto* Binding = Bindings[Index];
-            if (Index == 0 && flatTree_ && IsFlatListing() && Item->storageEntry_) {
-                // 트리 순서: 상대 부모 폴더 구간 + 이름. 정렬 작업 스레드가 같은 부모 안에서 폴더 먼저로 비교한다.
-                const auto Path = QString::fromStdString(Item->storageEntry_->locator_.root_);
-                const auto Parent = hc::flat::RelativeParent(flatBase_, Path);
-                Row.tree_ = Parent.isEmpty() ? QStringList{} : Parent.split(u'\\');
-                Row.tree_.append(Path.mid(Path.lastIndexOf(u'\\') + 1));
-            }
-            auto Value = evaluateColumn(Item, *Binding, false, true);
-            if (Value.State() == ValueState::Pending) {
-                ++Pending;
-                auto Fields = Binding->compiled_.dependencies_;
-                if (Binding->definition_.template_.isEmpty()) Fields = {Binding->definition_.fieldId_};
-                if (!Binding->definition_.sortField_.isEmpty()) Fields = {Binding->definition_.sortField_};
-                for (const auto& Field : Fields) if (!QueryFamily(Field).isEmpty()) Jobs.insert(queryPath(Item) + QChar(0) + QueryFamily(Field));
-            }
-            Row.values_.append(Value);
+    if (!Merge) {
+        resetSortWorker();
+        querySort_ = Async;
+        sortPathIndex_ = PathIndex;
+        const auto Fields = Async ? AvailableColumns() : QVector<FieldDefinition>{};
+        for (const auto* Binding : Bindings) {
+            sortBindings_.append(*Binding);
+            if (!Async) continue;
+            const auto& Definition = Binding->definition_;
+            const auto Field = SortField(Definition, Fields);
+            auto Default = PendingValue(Field.type_, Definition.pendingValue_);
+            if (Default.State() != ValueState::Ready) Default = PendingValue(Field.type_);
+            pendingDefaults_.insert(Definition.id_, Default);
         }
-        Rows.append(Row);
     }
-    if (Pending) {
-        if (Jobs.size() > 4096) { emit ColumnQueryStatus(tr("정렬 조회 한도(4096건)를 초과했습니다. 범위를 줄이거나 중지하세요.")); return; }
-        for (const auto& Item : vecNode_) for (const auto* Binding : Bindings) evaluateColumn(Item, *Binding, true, true);
-        emit ColumnQueryStatus(tr("정렬 값을 조회 중… 남은 값 %1개").arg(Pending)); return;
+    const int Start = Merge ? First : 0;
+    if (!Async) Rows.reserve(vecNode_.size() - Start);
+    for (int ItemRow = Start; !Async && ItemRow < vecNode_.size(); ++ItemRow) {
+        bool Pending = false;
+        Rows.append(makeSortRow(ItemRow, false, Pending));
     }
-    if (searchResults_) {
-        // 정렬 키 계산과 병합은 작업 스레드에서 한다. 순위가 올 때까지 새 행은 도착 순서대로 맨 뒤에 둔다.
-        const int Start = Merge ? First : 0;
-        if (!Merge) { ++sortGeneration_; sortRanked_ = 0; }
-        if (!sortWorker_) sortWorker_ = std::make_unique<SortRankWorker>([this](quint64 Generation, int Count, QVector<int> Ranks) {
-            applySortRanks(Generation, Count, std::move(Ranks)); });
-        sortWorker_->Submit(sortGeneration_, !Merge, Orders, TextOptions, Start, std::move(Rows), PathIndex);
-        sortSubmitted_ = vecNode_.size(); sortSubmittedSorts_ = columnSorts_; sortSubmittedOptions_ = TextOptions;
+    if ((Async && Start < vecNode_.size()) || (searchResults_ && !Rows.isEmpty())) {
+        if (!sortWorker_) sortWorker_ = std::make_unique<SortRankWorker>([this](quint64 Generation, quint64 Sequence, int Count, QVector<int> Ranks) {
+            receiveSortRanks(Generation, Sequence, Count, std::move(Ranks)); });
+        if (!Async) sortSequence_ = sortWorker_->Submit(sortGeneration_, !Merge, Orders, TextOptions, Start, std::move(Rows), PathIndex);
+        sortSubmitted_ = int(vecNode_.size()); sortSubmittedSorts_ = columnSorts_; sortSubmittedOptions_ = TextOptions;
         if (columnSortRanks_.size() == Start) for (int Row = Start; Row < vecNode_.size(); ++Row) columnSortRanks_.append(Row);
         else if (columnSortRanks_.size() != vecNode_.size()) { columnSortRanks_.resize(vecNode_.size()); std::iota(columnSortRanks_.begin(), columnSortRanks_.end(), 0); }
-        columnQueries_->EndSnapshot();
+        if (Async) {
+            readyRanks_.clear();
+            if (collector_.Count() == Start)
+                QTimer::singleShot(0, this, [this, Generation = sortGeneration_] { startSortRows(Generation); });
+            columnQueries_->SetCollecting(true);
+            refreshColumnStatus();
+            return;
+        }
         // 임시 순위를 같은 값 변경 구간 안에서 그리드에 알린다. Qtitan은 전체 알림을 받아야 행 위치를 바로 다시 계산한다
         // (부분 알림은 정렬을 미뤄, 구간 끝의 선택 복원이 행을 찾지 못한다). 이전 동기 병합 경로와 같은 알림이다.
         if ((!Merge || resultSource_ != ResultSource::Everything) && vecNode_.size() && columnCount())
@@ -4080,6 +4455,13 @@ void CFSModel::refreshColumnSortRanks(int First)
     const auto Previous = columnSortRanks_;
     columnSortRanks_ = SortRanks(Rows, Orders, displaySettings_["sortLocaleAware"].toBool(hc::defaults::DefaultValue("general/sortLocaleAware").toBool()), displaySettings_["sortNumericAware"].toBool(hc::defaults::DefaultValue("general/sortNumericAware").toBool()),
         displaySettings_["sortCaseSensitive"].toBool(hc::defaults::DefaultValue("general/sortCaseSensitive").toBool()) ? Qt::CaseSensitive : Qt::CaseInsensitive);
+    pinArchiveRoot();
+    completedSorts_ = columnSorts_; refreshColumnStatus();
+    notifySortRanks(Previous);
+}
+
+void CFSModel::pinArchiveRoot()
+{
     // Synthetic archive entry stays immediately after the parent row for every
     // column sort; it is an alternate view, not a member ordered by file metadata.
     const int FirstEntry = std::count_if(vecNode_.begin(), vecNode_.end(), [](const auto& Item) { return Item->Name_ == ".."; });
@@ -4088,9 +4470,7 @@ void CFSModel::refreshColumnSortRanks(int First)
         for (auto& Rank : columnSortRanks_) if (Rank >= FirstEntry && Rank < Old) ++Rank;
         columnSortRanks_[Row] = FirstEntry;
     }
-    columnQueries_->EndSnapshot();
-    completedSorts_ = columnSorts_; emit ColumnQueryStatus(columnQueries_->Pending() ? tr("컬럼 조회 중… %1건").arg(columnQueries_->Pending()) : requestOnlyValues_ ? tr("요청형 값이 있습니다. 다시 조회를 누르면 계산합니다.") : QString{});
-    notifySortRanks(Previous);
+
 }
 
 void CFSModel::notifySortRanks(const QVector<int>& Previous)

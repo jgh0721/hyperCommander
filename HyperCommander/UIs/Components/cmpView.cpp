@@ -46,6 +46,8 @@
 #include "UniqueLibs/fileDragMime.hpp"
 #include <QUrl>
 #include <QLabel>
+#include <QHelpEvent>
+#include <QToolTip>
 #include <QLocale>
 #include <limits>
 #include <fmfilelist/ListPresentation.h>
@@ -155,6 +157,9 @@ RecordState ProductRecordState(CGridView* Owner, const Qtitan::GridRow& Row)
 class ProductRecordPainter final : public Qtitan::GridRecordPainter {
 public:
     explicit ProductRecordPainter(CGridView* Owner) : owner_(Owner) {}
+    static int spacing(const Qtitan::GridRecordPainter* Self,const Qtitan::GridRow& Row) {
+        return static_cast<const ProductRecordPainter*>(Self)->owner_->RuleSpace(Row.rowIndex());
+    }
     bool needsRecordLines() const override { return false; }
     bool paintGroupFocus(QPainter& Painter, const QRect& Rect, QWidget*) override
     {
@@ -322,6 +327,8 @@ public:
         QColor Foreground = Name ? Text.name : Text.meta;
         if (Cell.siblingAtColumn(0).data(CFSModel::FileColorOverrideRole).toBool() && !State.marked)
             Foreground = Read(Qt::ForegroundRole).value<QColor>();
+        if (!Name && Cell.data(CFSModel::ColumnStateRole).toInt() == int(hc::columns::ValueState::Pending))
+            Foreground.setAlphaF(Foreground.alphaF() * 0.55);
         auto Rect = Option.rect.adjusted(8 + Geometry.sideMargin, 0, -8 - Geometry.sideMargin, 0);
 #ifdef HC_INSPECTOR_ENABLED
 
@@ -784,7 +791,7 @@ CGridView::CGridView( QWidget* Parent, Qt::WindowFlags f )
 
     vbox_->setContentsMargins( 0, 9, 0, 0 );
     auto* QueryBar = new QHBoxLayout;
-    columnStatus_ = new QLabel(this); columnStatus_->setObjectName("hc.columns.queryStatus"); columnStatus_->setMinimumWidth(0); columnStatus_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    columnStatus_ = new QLabel(this); columnStatus_->setObjectName("hc.columns.queryStatus"); columnStatus_->setMinimumWidth(0); columnStatus_->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Preferred);
     auto* Stop = new QPushButton(tr("컬럼 조회 중지"), this); Stop->setObjectName("hc.columns.stop");
     auto* Resume = new QPushButton(tr("다시 조회"), this); Resume->setObjectName("hc.columns.resume");
     QueryBar->addWidget(columnStatus_, 1); QueryBar->addWidget(Stop); QueryBar->addWidget(Resume);
@@ -792,6 +799,13 @@ CGridView::CGridView( QWidget* Parent, Qt::WindowFlags f )
     auto* QueryWidget = new QWidget(grid_); QueryWidget->setObjectName("hc.columns.queryOverlay");
     QueryBar->setContentsMargins(6, 2, 6, 2);
     QueryWidget->setAutoFillBackground(true); QueryWidget->setLayout(QueryBar); QueryWidget->hide();
+    networkStatusHide_.setSingleShot(true);
+    networkStatusHide_.setInterval(5000);
+    connect(&networkStatusHide_, &QTimer::timeout, this, [this, QueryWidget] {
+        networkStatusFolded_ = true;
+        columnStatusDelay_.stop();
+        QueryWidget->hide();
+    });
     columnStatusDelay_.setObjectName("columnStatusDelay_");
     columnStatusDelay_.setSingleShot(true); columnStatusDelay_.setInterval(ColumnStatusDelayMs);
     connect(&columnStatusDelay_, &QTimer::timeout, this, [this] {
@@ -810,7 +824,29 @@ CGridView::CGridView( QWidget* Parent, Qt::WindowFlags f )
     columnSortTimer_.setObjectName("columnSortTimer_");
     columnSortTimer_.setSingleShot(true);
     connect(view_, &Qtitan::GridViewBase::sortingChanged, this, [this] {
-        if (!publishingDirectoryColumns_) columnSortTimer_.start(0);
+        if (publishingDirectoryColumns_ || restoringPresentation_ || groupingProjection_) return;
+        // 첫 그리기 전에 머리글 방향을 맞춘다. 모델 반영만 한 이벤트 안의 신호가 끝날 때까지 모은다.
+        if (auto* Model = qobject_cast<CFSModel*>(model_)) {
+            const auto Profile = ColumnProfile();
+            const auto Previous = Model->ColumnSorts();
+            const auto Fields = Model->AvailableColumns();
+            QScopedValueRollback Publishing(publishingDirectoryColumns_, true);
+            for (const auto& Sort : Profile.sorts_) {
+                if (std::any_of(Previous.cbegin(), Previous.cend(), [&](const auto& Old) { return Old.columnId_ == Sort.columnId_; })) continue;
+                for (const auto& Definition : Profile.columns_) if (Definition.id_ == Sort.columnId_) {
+                    const auto First = hc::columns::InitialOrder(Definition, hc::columns::SortField(Definition, Fields));
+                    if (First == Sort.order_) break;
+                    for (int At = 0; At < Model->columnCount(); ++At) if (QUuid(columnAdapter_->ColumnId(At)) == Sort.columnId_) {
+                        if (auto* Target = static_cast<Qtitan::GridTableColumn*>(view_->getColumnByModelColumn(At))) {
+                            Target->setSortOrder(First == Qt::DescendingOrder ? Qtitan::SortDescending : Qtitan::SortAscending);
+                        }
+                        break;
+                    }
+                    break;
+                }
+            }
+        }
+        columnSortTimer_.start(0);
     });
     connect(&columnSortTimer_, &QTimer::timeout, this, [this] {
         if (auto* Model = qobject_cast<CFSModel*>(model_)) {
@@ -1034,6 +1070,105 @@ bool CGridView::NowPlayingAnimating() const
     const auto* Window = window();
     return nowPlayingTimer_.isActive() && isVisible() && Window && Window->isActiveWindow() && !Window->isMinimized();
 }
+void CGridView::SetRuleTargets(const QString& Root,const QStringList& Paths)
+{
+    if (ruleGaps_.isEmpty() && Paths.isEmpty()) return;
+    for (const auto& Gap : std::as_const(ruleGaps_)) delete Gap.layer_;
+    ruleGaps_.clear();
+    recordPainter_->trailingSpace=nullptr;
+    QMap<QString,int> Groups;
+    if (!Root.isEmpty() && !IsThumbnailMode()) for (const auto& Path : Paths) {
+        auto Relative=QDir(Root).relativeFilePath(QDir::cleanPath(Path));
+        if (QDir::isAbsolutePath(Relative) || Relative==".." || Relative.startsWith("../")) continue;
+        const auto Folder=Relative.contains('/') ? Relative.section('/',0,-2) : Relative;
+        ++Groups[Folder];
+    }
+    const int Count=view_->getRowCount();
+    if (!Groups.isEmpty()) {
+        QHash<QString,int> Anchors;
+        for (auto I=Groups.cbegin(); I!=Groups.cend(); ++I) Anchors.insert(I.key().section('/',0,0).toCaseFolded(),Count-1);
+        if (auto* Native=qobject_cast<CFSModel*>(model_)) {
+            const auto Location=Native->WorkspaceLocation();
+            for (auto I=Anchors.begin(); I!=Anchors.end(); ++I) {
+                hc::storage::EntrySnapshot Child;
+                Child.locator_=Location;
+                Child.locator_.root_=QDir::toNativeSeparators(QDir(Root).filePath(I.key())).toStdString();
+                const auto Src=Native->IndexForSelectionKey(hc::workspace::SelectionKey(Child));
+                const auto Visible=proxy_ ? proxy_->mapFromSource(Src) : Src;
+                if (!Visible.isValid()) continue;
+                const auto Row=view_->getRow(Visible);
+                if (Row.isValid()) I.value()=Row.rowIndex();
+            }
+            // Persistent file IDs and small non-indexed listings do not use
+            // location keys. Look up unresolved folders in a single pass.
+            QSet<QString> Missing;
+            for (auto I=Anchors.cbegin(); I!=Anchors.cend(); ++I)
+                if (I.value()==Count-1) Missing.insert(I.key());
+            for (int I=0; I<Native->rowCount() && !Missing.isEmpty(); ++I) {
+                const auto Src=Native->index(I,0);
+                const auto Key=Native->GetName(Src).toCaseFolded();
+                if (!Missing.contains(Key)) continue;
+                const auto File=Native->GetFileInfo(Src);
+                if (!File || !(File->Attributes_ & FILE_ATTRIBUTE_DIRECTORY)) continue;
+                Missing.remove(Key);
+                const auto Visible=proxy_ ? proxy_->mapFromSource(Src) : Src;
+                if (!Visible.isValid()) continue;
+                const auto Row=view_->getRow(Visible);
+                if (Row.isValid()) Anchors[Key]=Row.rowIndex();
+            }
+        }
+        const int Height=qMax(22,grid_->fontMetrics().height()+5);
+        for (auto I=Groups.cbegin(); I!=Groups.cend(); ++I) {
+            const int Anchor=Anchors.value(I.key().section('/',0,0).toCaseFolded());
+            auto& Gap=ruleGaps_[Anchor];
+            Gap.height_+=Height;
+            Gap.rows_.append({QDir::toNativeSeparators(I.key()),I.value()});
+        }
+        for (auto I=ruleGaps_.begin(); I!=ruleGaps_.end(); ++I) {
+            auto* Layer=new QWidget(grid_->viewport());
+            Layer->setObjectName("hc.rule.targets");
+            Layer->setProperty("hc.anchor",I.key());
+            Layer->setAttribute(Qt::WA_TransparentForMouseEvents);
+            Layer->setFocusPolicy(Qt::NoFocus);
+            Layer->setFont(grid_->font());
+            Layer->installEventFilter(this);
+            I->layer_=Layer;
+        }
+        recordPainter_->trailingSpace=&ProductRecordPainter::spacing;
+    }
+    auto* Layout=BaseView()->layout();
+    Layout->resetAutoHeightMode();
+    Layout->updateLayout();
+    Layout->getModelHeight();
+    Layout->updateRows(true);
+    positionRuleTargets();
+    grid_->viewport()->update();
+}
+
+void CGridView::positionRuleTargets()
+{
+    if (ruleGaps_.isEmpty()) return;
+    auto* Layout=BaseView()->layout();
+    const int Count=view_->getRowCount();
+    const int Total=Layout->getModelHeight();
+    const auto Origin=grid_->viewport()->mapFromGlobal(ListContentTopLeft());
+    const int Scroll=view_->verticalScrollBar()->value();
+    const QRect Area(Origin,Layout->rowsPanel()->boundedRect().size());
+    for (auto I=ruleGaps_.begin(); I!=ruleGaps_.end(); ++I) {
+        const int End=I.key()+1<Count?Layout->getRowScrollPos(I.key()+1):Total;
+        const int Y=I.key()<0?Origin.y():Origin.y()+End-I->height_-Scroll;
+        const QRect Bounds(Origin.x(),Y,Area.width(),I->height_);
+        const auto Visible=Bounds.intersected(Area);
+        I->layer_->setVisible(!Visible.isEmpty());
+        if (Visible.isEmpty()) continue;
+        I->layer_->setGeometry(Visible);
+        if (I->layer_->property("hc.offset").toInt()!=Visible.top()-Y) {
+            I->layer_->setProperty("hc.offset",Visible.top()-Y);
+            I->layer_->update();
+        }
+    }
+}
+
 QPoint CGridView::ListContentTopLeft() const
 {
     if (IsThumbnailMode()) return thumbnails_->listView()->viewport()->mapToGlobal(QPoint());
@@ -1638,10 +1773,20 @@ void CGridView::SetModel( CFsModelT* Source, QAbstractProxyModel* Proxy, ColumnV
         connectAutomaticColumns(Native);
         connect(Native, &CFSModel::ColumnDisplayChanging, this, [this] { view_->beginUpdate(); });
         connect(Native, &CFSModel::ColumnDisplayChanged, this, [this] { view_->endUpdate(); });
-        connect(Native, &CFSModel::ColumnValuesChanging, this, [this] {
+        connect(Native, &CFSModel::ColumnValuesChanging, this, [this, Native] {
             if (groupingUpdateDepth_++ == 0) {
                 if (!groupingProjection_) {
                     querySelection_ = CaptureSelection(); queryFocus_ = CaptureFocus(); queryScroll_ = CaptureScrollState();
+                    const int Row = view_->focusedRowIndex();
+                    if (Native->HasQuerySort() && Row >= 0 && Row < view_->getRowCount() && !queryFocus_.isEmpty()) {
+                        auto* Layout = static_cast<Qtitan::GridViewBase*>(view_)->layout();
+                        const int Offset = queryScroll_["y"].toInt() - Layout->getRowScrollPos(Row);
+                        if (Offset <= 0 && Offset > -grid_->viewport()->height()) {
+                            queryScroll_["kind"] = "focus";
+                            queryScroll_["anchor"] = queryFocus_;
+                            queryScroll_["offset"] = Offset;
+                        }
+                    }
                 }
                 view_->beginUpdate();
             }
@@ -1653,15 +1798,24 @@ void CGridView::SetModel( CFsModelT* Source, QAbstractProxyModel* Proxy, ColumnV
                 if (Restore) { applyGroupExpansion(); RestoreSelection(querySelection_, queryFocus_); RestoreScrollState(queryScroll_); }
             }
         });
-        connect(Native, &CFSModel::ColumnQueryStatus, this, [this](const QString& Text) {
+        connect(Native, &CFSModel::ColumnQueryStatus, this, [this, Native](const QString& Text) {
+            const bool Partial = Native->NetworkSortPartial();
+            if (!Partial) { networkStatusHide_.stop(); networkStatusFolded_ = false; }
+            columnStatusText_ = Text;
+            if (Partial && networkStatusFolded_) return;
+            if (auto* Stop = findChild<QPushButton*>("hc.columns.stop")) {
+                Stop->setVisible(!Partial && !Native->SortStopped());
+                Stop->setText(Native->SortCollecting() ? tr("중지") : tr("컬럼 조회 중지"));
+            }
+            if (auto* Resume = findChild<QPushButton*>("hc.columns.resume")) Resume->setVisible(!Partial && !Native->SortCollecting());
             // Checks that finish within a moment never flash the overlay on folder entry;
             // a visible overlay follows the text at once and hides as soon as nothing is left.
-            columnStatusText_ = Text;
             if (Text.isEmpty()) { columnStatusDelay_.stop(); columnStatus_->parentWidget()->setVisible(false); return; }
             if (columnStatus_->parentWidget()->isVisible()) showColumnStatus();
             else if (!columnStatusDelay_.isActive()) columnStatusDelay_.start();
         });
         connect(Native, &CFSModel::ColumnSortCancelled, this, [this, Native] {
+            QScopedValueRollback Publishing(publishingDirectoryColumns_, true);
             view_->beginUpdate();
             for (int Index = 0; Index < model_->columnCount(); ++Index) {
                 auto* GridColumn = static_cast<Qtitan::GridTableColumn*>(view_->getColumnByModelColumn(Index));
@@ -1697,6 +1851,11 @@ void CGridView::SetModel( CFsModelT* Source, QAbstractProxyModel* Proxy, ColumnV
         }
     }
 
+    // Only this file grid publishes a total, signed rank on each sortable column.
+    if (qobject_cast<CFSModel*>(Source)) {
+        auto* GridModel = Proxy ? static_cast<QAbstractItemModel*>(Proxy) : Source;
+        GridModel->setProperty("hc.gridRankRole", CFSModel::GridSortRole);
+    }
     if( Proxy != nullptr )
     {
         proxy_->setSourceModel( model_ );
@@ -1715,6 +1874,7 @@ void CGridView::SetModel( CFsModelT* Source, QAbstractProxyModel* Proxy, ColumnV
 
 void CGridView::bindGridColumns(const ColumnView& Columns)
 {
+    QScopedValueRollback Publishing(publishingDirectoryColumns_, true);
     const auto General = hc::settings::AppSettings().Read(hc::settings::Section::General).toObject();
     const auto SortCase = General["sortCaseSensitive"].toBool(hc::defaults::DefaultValue("general/sortCaseSensitive").toBool());
     const auto SortLocale = General["sortLocaleAware"].toBool(hc::defaults::DefaultValue("general/sortLocaleAware").toBool());
@@ -2356,6 +2516,8 @@ void CGridView::RestoreWorkspaceView(const QJsonObject& View, bool DefinitionBou
                 Column->setSortOrder(static_cast<Qtitan::SortOrder>(Sort), hc::settings::AppSettings().Read(hc::settings::Section::General).toObject()["sortNumericAware"].toBool(hc::defaults::DefaultValue("general/sortNumericAware").toBool()));
         }
     view_->endUpdate();
+    columnSortTimer_.stop();
+    if (auto* Model = qobject_cast<CFSModel*>(model_)) Model->SetColumnSorts(ColumnProfile().sorts_);
     restorePresentation(View); groupingTimer_.start(0);
     if (auto* Proxy = qobject_cast<CFSProxyModel*>(proxy_))
     { Proxy->SetHiddenSystem(View.value("hiddenSystem").toBool()); Proxy->SetSearch(View.value("search").toString(), View.value("searchMatch").toString()); }
@@ -2420,7 +2582,7 @@ void CGridView::RestoreScrollState(const QJsonObject& State)
     int Scroll = State["y"].toInt();
     if (Position >= 0 && Position < view_->getRowCount()) {
         const auto Row = view_->getRow(Position);
-        const int Offset = std::clamp(State["offset"].toInt(), 0, (std::max)(0, Layout->calculateGridRowLength(Row, false) - 1));
+        const int Offset = State["kind"] == "focus" ? State["offset"].toInt() : std::clamp(State["offset"].toInt(), 0, (std::max)(0, Layout->calculateGridRowLength(Row, false) - 1));
         Scroll = Layout->getRowScrollPos(Position) + Offset;
     }
     view_->verticalScrollBar()->setValue(Scroll); view_->horizontalScrollBar()->setValue(State["x"].toInt());
@@ -2498,6 +2660,8 @@ void CGridView::showColumnStatus()
 {
     columnStatus_->setText(columnStatusText_); columnStatus_->setToolTip(columnStatusText_); positionColumnStatus();
     columnStatus_->parentWidget()->setVisible(true); columnStatus_->parentWidget()->raise();
+    if (const auto* Model = qobject_cast<CFSModel*>(model_); Model && Model->NetworkSortPartial() && !networkStatusHide_.isActive())
+        networkStatusHide_.start();
 }
 
 void CGridView::EnsureKeyboardFocusOnView() const
@@ -3136,7 +3300,12 @@ void CGridView::positionColumnStatus()
 {
     if (!columnStatus_) return;
     auto* Overlay = columnStatus_->parentWidget();
-    Overlay->setGeometry(0, 0, presentationStack_->width(), Overlay->sizeHint().height());
+    const int Available = presentationStack_->width();
+    const auto Size = Overlay->sizeHint();
+    // A long message must still leave the leading headers available for re-sorting.
+    // The full text is also exposed by the status label's tooltip.
+    const int Width = qMin(Size.width(), Available / 2);
+    Overlay->setGeometry(Available - Width, 0, Width, Size.height());
 }
 
 bool CGridView::eventFilter( QObject* Watched, QEvent* Event )
@@ -3150,6 +3319,67 @@ bool CGridView::eventFilter( QObject* Watched, QEvent* Event )
         }
     }
     const bool GridViewport = Watched == grid_->viewport();
+    if (!ruleGaps_.isEmpty()) {
+        if (GridViewport && (Event->type()==QEvent::Paint || Event->type()==QEvent::Resize)) positionRuleTargets();
+        if (GridViewport && (Event->type()==QEvent::MouseButtonPress || Event->type()==QEvent::MouseButtonDblClick ||
+            Event->type()==QEvent::DragMove || Event->type()==QEvent::Drop || Event->type()==QEvent::ContextMenu)) {
+            const auto Point=Event->type()==QEvent::DragMove || Event->type()==QEvent::Drop ?
+                static_cast<QDropEvent*>(Event)->position().toPoint() : Event->type()==QEvent::ContextMenu ?
+                static_cast<QContextMenuEvent*>(Event)->pos() : static_cast<QMouseEvent*>(Event)->position().toPoint();
+            for (const auto& Gap : std::as_const(ruleGaps_)) if (Gap.layer_->isVisible() && Gap.layer_->geometry().contains(Point)) {
+                Event->ignore();
+                return true;
+            }
+        }
+        if (!GridViewport && Event->type()==QEvent::Paint && Watched->objectName()=="hc.rule.targets") {
+            auto* Layer=static_cast<QWidget*>(Watched);
+            const auto It=ruleGaps_.constFind(Layer->property("hc.anchor").toInt());
+            if (It==ruleGaps_.cend() || It->rows_.isEmpty()) return true;
+            QPainter Painter(Layer);
+            const int H=It->height_/int(It->rows_.size()), W=Layer->width();
+            const auto Color=Layer->palette().base().color().lightness()<128 ? QColor("#c5a1ff") : QColor("#7548b4");
+            const int Date=Painter.fontMetrics().horizontalAdvance(tr("정리 미리보기"))+16;
+            const int Size=Painter.fontMetrics().horizontalAdvance("+5000")+14;
+            int CountRight=W-Date;
+            QMap<int,int> Widths;
+            // In a two-line record the full-width name occupies its own band.
+            for (int Index=IsTwoLine()?1:0; Index<model_->columnCount(); ++Index) {
+                const auto* C=static_cast<Qtitan::GridTableColumn*>(view_->getColumnByModelColumn(Index));
+                if (C && C->isVisible()) Widths.insert(C->visualIndex(),C->width());
+            }
+            if (Widths.size()>=3) {
+                const auto Edge=Widths.first()+std::next(Widths.cbegin()).value()-view_->horizontalScrollBar()->value();
+                if (Edge>Size+30 && Edge<W-Date) CountRight=Edge;
+            }
+            int Y=-Layer->property("hc.offset").toInt();
+            for (const auto& Row : It->rows_) {
+                Painter.setPen(QPen(Color,1,Qt::DashLine));
+                Painter.drawLine(0,Y,W,Y);
+                Painter.drawLine(0,Y+H-1,W,Y+H-1);
+                Painter.setPen(Color);
+                const int Width=qMax(10,CountRight-Size-12);
+                Painter.drawText(QRect(6,Y,Width,H),Qt::AlignVCenter|Qt::AlignLeft,
+                    Painter.fontMetrics().elidedText("↳ "+Row.first,Qt::ElideMiddle,Width));
+                Painter.drawText(QRect(CountRight-Size,Y,Size-6,H),Qt::AlignVCenter|Qt::AlignRight,"+"+QString::number(Row.second));
+                Painter.drawText(QRect(CountRight+6,Y,Date,H),Qt::AlignVCenter|Qt::AlignLeft,tr("정리 미리보기"));
+                Y+=H;
+            }
+            return true;
+        }
+    }
+
+    if (GridViewport && Event->type() == QEvent::ToolTip) {
+        auto* Help = static_cast<QHelpEvent*>(Event);
+        const auto Hit = grid_->hitInfo(Help->pos());
+        const auto* Model = qobject_cast<CFSModel*>(model_);
+        if (Model && Model->NetworkSortPartial() && Hit.info() == Qtitan::GridHitInfo::Column && Hit.columnIndex() >= 0) {
+            const auto Id = QUuid(columnAdapter_->ColumnId(Hit.columnIndex()));
+            for (const auto& Sort : Model->ColumnSorts()) if (Sort.columnId_ == Id) {
+                QToolTip::showText(Help->globalPos(), columnStatusText_, grid_->viewport(), Hit.rect());
+                return true;
+            }
+        }
+    }
     const bool TileViewport = thumbnails_ && Watched == thumbnails_->listView()->viewport();
     const bool FileSurface = GridViewport || TileViewport || Watched == grid_ || (thumbnails_ && Watched == thumbnails_->listView());
     if (FileSurface && Event->type() == QEvent::ContextMenu) {

@@ -56,7 +56,7 @@ ScriptValue FromParameters(const commands::Parameters& Parameters) {
     for(const auto& [Key,Value]:Parameters) std::visit([&](const auto& Scalar) { Result.emplace(Key,ScriptValue(Scalar)); },Value);
     return Result;
 }
-HandleTable::HandleTable() {
+void HandleTable::initialize() {
     static std::atomic<std::uint64_t> Next{0}; prefix_="h"+std::to_string(++Next)+":";
 }
 struct CommandScriptApi::Subscription {
@@ -102,8 +102,8 @@ Result<ScriptValue> CommandScriptApi::subscribe(const ScriptValue::Object& Argum
     auto Handle = handles_.Insert(HandleKind::Subscription, State); if (!Handle.HasValue()) return Handle.Failure();
     subscriptions_.emplace(Handle.Value(), State); return ScriptValue(Handle.Value());
 }
-CommandScriptApi::CommandScriptApi(automation::Host Host, std::set<std::string> Permissions)
-    : host_(std::move(Host)), permissions_(std::move(Permissions)) {}
+CommandScriptApi::CommandScriptApi(automation::Host Host, std::set<std::string> Permissions, ScriptMode Mode, RuleCall Rules)
+    : mode_(Mode), rules_(std::move(Rules)), host_(std::move(Host)), permissions_(std::move(Permissions)) {}
 CommandScriptApi::~CommandScriptApi() { Close(); }
 void CommandScriptApi::cancel(Pending& Pending) {
     if(Pending.terminal_) return;
@@ -120,7 +120,7 @@ void CommandScriptApi::Close() {
     subscriptions_.clear();
     for (auto& [Id, Viewer] : viewers_) try { if (Viewer->close_) Viewer->close_(); } catch (...) {}
     viewers_.clear();
-    jobs_.clear(); handles_.Close(); host_={};
+    jobs_.clear(); handles_.Close(); host_={}; rules_={};
 }
 Result<Unit> CommandScriptApi::checkContext(const storage::CommandContext& Context) {
     if(!host_.capture_) return Invalid("script-host-capture");
@@ -136,7 +136,13 @@ Result<ScriptValue> CommandScriptApi::Call(std::string_view Method, const Script
     auto Valid=Validate(Arguments); if(!Valid.HasValue()) return Valid.Failure();
     const auto* Object=std::get_if<ScriptValue::Object>(&Arguments.data_); if(!Object) return Invalid("script-arguments-object");
     try {
-        auto Result=call(Method,*Object); if(!Result.HasValue()) return Result;
+        const bool Allowed = RuleMethod(Method, mode_);
+        if ((mode_ == ScriptMode::Rule && !Allowed) || (!Allowed && Method.starts_with("plan.")))
+            return Error{ErrorCategory::AccessDenied,"rule-out-of-scope"};
+        const bool LegacyCompanion = mode_ == ScriptMode::Manual && Method == "fs.companions"
+            && Text(*Object,"handle") && handles_.Resolve<Resource>(*Text(*Object,"handle"),HandleKind::Resource).HasValue();
+        if (mode_ == ScriptMode::Rule && !rules_) return Invalid("rule-no-session");
+        auto Result=Allowed && rules_ && !LegacyCompanion ? rules_(Method,*Object) : call(Method,*Object); if(!Result.HasValue()) return Result;
         Valid=Validate(Result.Value()); if(!Valid.HasValue()) return Valid.Failure(); return Result;
     } catch(...) { return Error{ErrorCategory::Internal,"script-host-exception"}; }
 }
@@ -233,9 +239,13 @@ Result<ScriptValue> CommandScriptApi::call(std::string_view Method, const Script
         auto Dropped = State->dropped_; State->dropped_ = 0;
         return ScriptValue(ScriptValue::Object{{"events", std::move(Events)}, {"dropped", Dropped}});
     }
-    if(Method=="resource") {
+    if(Method=="resource" || Method=="fs.companions") {
         auto Resource=handles_.Resolve<CommandScriptApi::Resource>(*Id,HandleKind::Resource); if(!Resource.HasValue()) return Resource.Failure();
         auto Current=checkContext(Resource.Value()->context_); if(!Current.HasValue()) return Current.Failure();
+        if (Method=="fs.companions") {
+            if (!host_.script_ || !host_.script_->companions_) return Error{ErrorCategory::Unsupported,"script-companions"};
+            return host_.script_->companions_(Resource.Value()->context_,Resource.Value()->id_);
+        }
         return ScriptValue(ScriptValue::Object{{"provider",Resource.Value()->id_.providerId_.value_},{"key",Resource.Value()->id_.key_}});
     }
     if(Method!="poll" && Method!="cancel" && Method!="job.snapshot") return Error{ErrorCategory::Unsupported,"script-method"};

@@ -8,6 +8,9 @@ $Names = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgn
 foreach ($Name in @('HyperCommander.exe','HyperCommanderAdmin.exe','HyperEditor.exe','HyperCompare.exe','HyperCompareCli.exe','HyperEditorWeb.exe','QtWebEngineProcess.exe','hc-plugin-host-x64.exe','hc-plugin-inspect.exe','hc-search-index.exe','hc-indexd.exe','hc-markdown-render.exe','hc-rst-preview.exe','HyperCommanderUpdater.exe','Everything64.dll')) {
     if (Test-Path -LiteralPath (Join-Path $Root $Name) -PathType Leaf) { [void]$Names.Add($Name) }
 }
+foreach ($Name in 'Addons/WDX/HyperTag/hc_tag_core.dll','Libs/libheif/libheif.dll') {
+    if (Test-Path -LiteralPath (Join-Path $Root $Name) -PathType Leaf) { [void]$Names.Add($Name) }
+}
 foreach ($File in Get-ChildItem -LiteralPath $Root -File) {
     if ($File.Name -match '^(Qt6|vcruntime|msvcp|concrt|d3dcompiler_|opengl32sw|pdfium)[A-Za-z0-9_.]*\.dll$' -and $File.Name -notmatch '^Qt6Test') { [void]$Names.Add($File.Name) }
 }

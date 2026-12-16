@@ -45,6 +45,8 @@ public:
     UpdateController(QWidget* Window, std::function<bool()> CanRestart);
     ~UpdateController() override;
     void Check();
+    static UpdateController* Attach(QWidget* Window,std::function<bool()> CanRestart);
+    std::function<void(bool)> suspendAutomation_;
     bool RestartRequested() const { return restartRequested_; }
     bool LaunchPending();
 private:

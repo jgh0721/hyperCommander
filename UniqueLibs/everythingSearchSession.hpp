@@ -1,6 +1,7 @@
 ﻿#pragma once
 #include "quickFindSettings.hpp"
 #include "indexSearchSession.hpp"
+#include "HyperIndexer/query/searchExpression.hpp"
 #include "indexEngine.hpp"
 #include "inputGate.hpp"
 #include "storageProviders.hpp"
@@ -26,6 +27,8 @@ namespace hc::search {
 class EverythingSession final : public QObject {
 public:
     using Entries = std::vector<storage::EntrySnapshot>;
+    using TagLookup = std::function<QList<meta::ReadResult>(const QStringList&, const QStringList&, std::stop_token)>;
+    TagLookup tags_;
     std::function<void(Entries)> append_;
     std::function<void(const QString&)> status_;
     EverythingSession(QObject* Parent, std::shared_ptr<storage::IStorageProvider> Local,
@@ -62,6 +65,14 @@ public:
             allowFallback_ = Engine == "auto";
             next_ = Query.startsWith("content:", Qt::CaseInsensitive)
                 ? index::SearchRequest{Query.mid(8), "content", {}, 0, quint32(PageSize)} : index::SearchRequest{Query, Mode, {}, 0, quint32(PageSize)};
+            if (next_.match_ != "content") {
+                filter_ = index::TagExpression::Parse(Query);
+                if (!filter_.terms_.empty() || !filter_.valid_) {
+                    allowFallback_ = false;
+                    if (!filter_.valid_ || !tags_) { fail(index::TagSearchInputError()); return; }
+                    next_ = {filter_.names_, "props", {}, 0, quint32(PageSize)};
+                }
+            }
             fallbackMatch_ = Match;
             readIndexPage();
             updateStatus();
@@ -145,7 +156,7 @@ private:
             }
             // 근사 건수는 확정될 때까지 페이지마다 달라질 수 있다. 정확한 건수가 바뀌면 결과 목록이 바뀐 것이다.
             if (!Page || (snapshot_ && (next_.revision_ != Page->revision_ || (!approximate_ && !Page->approximate_ && total_ != Page->total_)))
-                || (Page->rows_.empty() && next_.offset_ < Page->total_)) {
+                || (next_.match_ != "props" && Page->rows_.empty() && next_.offset_ < Page->total_)) {
                 fail(Result.detail_.isEmpty() ? tr("HC 색인기의 결과 페이지가 변경되었습니다. 검색을 다시 실행하세요.") : Result.detail_);
                 return;
             }
@@ -154,6 +165,10 @@ private:
             total_ = Page->total_;
             approximate_ = Page->approximate_;
             next_.revision_ = Page->revision_;
+            if (next_.match_ == "props") {
+                sourceOffset_ = quint32(Page->total_);
+                total_ = next_.offset_ + Page->rows_.size();
+            }
             for (auto& Row : Page->rows_) {
                 pendingBytes_ += Row.path_.size() * 2;
                 pending_.push_back(std::move(Row.path_));
@@ -164,9 +179,22 @@ private:
             pump(); schedule(); updateStatus(); readIndexPage();
         });
         auto Query = next_;
+        if (Query.match_ == "props") Query.offset_ = sourceOffset_;
         if (Probe) Query.limit_ = 1;
-        Watcher->setFuture(QtConcurrent::run(&workers(), [Connection = connection_, Query, Token = stop_.get_token()] {
-            return index::ReadIndexPage(*Connection, Query, Token);
+        Watcher->setFuture(QtConcurrent::run(&workers(), [Connection = connection_, Query, Token = stop_.get_token(), Filter = filter_, Lookup = tags_] {
+            auto Result = index::ReadIndexPage(*Connection, Query, Token);
+            if (Query.match_ == "props" && Result.page_ && !Token.stop_requested()) {
+                auto& Rows = Result.page_->rows_;
+                QStringList Paths;
+                for (const auto& Row : std::as_const(Rows)) Paths.append(Row.path_);
+                const auto Values = Lookup(Paths, Filter.Fields(), Token);
+                if (Values.size() != Paths.size()) return index::IndexPageResult{};
+                QList<index::SearchRow> Matches;
+                for (int I = 0; I < Rows.size(); ++I)
+                    if (Filter.Matches(Values[I]) && Values[I].key_.path_ == Paths[I]) Matches.append(Rows[I]);
+                Rows = std::move(Matches);
+            }
+            return Result;
         }));
     }
     void receive()
@@ -308,6 +336,8 @@ private:
         if (Text != lastStatus_) { lastStatus_ = Text; status_(Text); }
     }
     std::shared_ptr<storage::IStorageProvider> local_, smb_;
+    index::TagExpression filter_;
+    quint32 sourceOffset_ = 0;
     index::SearchRequest next_;
     std::shared_ptr<index::IndexClient::Connection> connection_ = std::make_shared<index::IndexClient::Connection>();
     QString fallbackMatch_;

@@ -3,6 +3,7 @@
 
 /// 모듈
 #include "postingCodec.hpp"
+#include "propsStore.hpp"
 
 /// 플랫폼/프레임워크 헤더파일
 #include <QTemporaryFile>
@@ -100,18 +101,27 @@ namespace hc::index::content
                 for (const auto& Index : Inputs) inputs_.emplace_back(Index);
             }
 
-            bool Write(QIODevice& Output, qsizetype Alignment, std::span<const SegmentStreamSection> Extra)
+            bool Write(QIODevice& Output, qsizetype Alignment, std::span<const SegmentStreamSection> Extra, bool Base)
             {
                 if (!positions_.open() || !docs_.open() || !blocks_.open()) return false;
+                std::vector<QByteArrayView> Properties;
+                for (const auto& Input : inputs_) {
+                    const auto Bytes = Input.reader_->Section("props");
+                    if (!Bytes.empty()) Properties.push_back(Bytes);
+                }
                 std::vector<SegmentStreamSection> Sections{
                     {"body", nullptr, [&](QIODevice& Sink) { return body(Sink); }}, {"blocks", &blocks_}, {"docs", &docs_},
                     {"pm", nullptr, [&](QIODevice& Sink) { return postings(Sink); }},
                     {"dict", nullptr, [&](QIODevice& Sink) { return dictionary(Sink); }},
                     {"cpos", &positions_},
                     {"meta", nullptr, [&](QIODevice& Sink) {
-                        return writeRow(Sink, format::SegmentMeta{format::Version, format::TokenizerVersion, documents_, 0, postings_});
+                        return writeRow(Sink, format::SegmentMeta{Properties.empty() ? format::Version : props::SegmentVersion,
+                            format::TokenizerVersion, documents_, 0, postings_});
                     }}
                 };
+                if (!Properties.empty()) Sections.push_back({"props", nullptr, [&](QIODevice& Sink) {
+                    return props::Merge(Sink, Properties, Base, cancel_);
+                }});
                 Sections.insert(Sections.end(), Extra.begin(), Extra.end());
                 return WriteSegmentImage(Output, Sections, Alignment) && !stopped(cancel_);
             }
@@ -214,8 +224,8 @@ namespace hc::index::content
 
     bool MergeContentSegments(QIODevice& Output, qsizetype Alignment, const QString& WorkDirectory,
         std::span<const std::shared_ptr<ContentSegmentReader>> Inputs, const std::function<bool(ContentId)>& Keep,
-        std::span<const SegmentStreamSection> Extra, const std::atomic_bool* Cancel)
+        std::span<const SegmentStreamSection> Extra, const std::atomic_bool* Cancel, bool Base)
     {
-        return Merger(WorkDirectory, Inputs, Keep, Cancel).Write(Output, Alignment, Extra);
+        return Merger(WorkDirectory, Inputs, Keep, Cancel).Write(Output, Alignment, Extra, Base);
     }
 }

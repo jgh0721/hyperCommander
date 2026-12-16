@@ -35,7 +35,7 @@ namespace hc::index::service
     bool ServicePipe::arm(bool First)
     {
         SECURITY_ATTRIBUTES Security{sizeof(Security), descriptor_, FALSE};
-        pending_ = CreateNamedPipeW(LR"(\\.\pipe\HyperCommander.Index)",
+        pending_ = CreateNamedPipeW(name_.c_str(),
             PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED | (First ? FILE_FLAG_FIRST_PIPE_INSTANCE : 0),
             PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
             PIPE_UNLIMITED_INSTANCES, 65536, 65536, 0, &Security);

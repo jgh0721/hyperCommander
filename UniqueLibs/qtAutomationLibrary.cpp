@@ -1,4 +1,5 @@
 ﻿#include "qtAutomation.hpp"
+#include "automation/ruleDocument.hpp"
 #include <QJsonArray>
 #include "commonLibs/scripting/luaRuntime.hpp"
 #include <QJsonDocument>
@@ -28,8 +29,14 @@ Result<QList<SavedScript>> DecodeLibrary(const QByteArray& Bytes)
         if (Version >= 1 && (!ValidText(Record["shortcut"],128) || !Record["toolbar"].isBool())) return LibraryError("automation-library-record");
         SavedScript Script{Record["id"].toString(),Record["title"].toString(),Record["source"].toString(),Record["shortcut"].toString(),Record["toolbar"].toBool()};
         if (Version >= 2) Script.language_ = Record["language"].toString();
-        if (Script.language_ != "dsl" && Script.language_ != "lua") return LibraryError("automation-library-language");
-        const bool Valid = Script.language_ == "lua" ? script::CheckLuaSyntax(Script.source_.toUtf8().toStdString()).HasValue() : Compile(Script.source_).HasValue();
+        if (Script.language_ != "dsl" && Script.language_ != "lua" && Script.language_ != "rule") return LibraryError("automation-library-language");
+        if (Record.contains("document")) {
+            Script.document_=Record["document"].toObject();
+            const auto D=rules::Document::Read(QJsonDocument(Script.document_).toJson(QJsonDocument::Compact));
+            if (!D || Script.language_!="rule" || D->lua_!=Script.source_) return LibraryError("automation-library-record");
+            Script.approval_=QByteArray::fromBase64(Record["approval"].toString().toLatin1());
+        }
+        const bool Valid = Script.language_ != "dsl" ? script::CheckLuaSyntax(Script.source_.toUtf8().toStdString()).HasValue() : Compile(Script.source_).HasValue();
         if (Ids.contains(Script.id_) || !Valid) return LibraryError("automation-library-id-or-source");
         Ids.insert(Script.id_);
         if (!Script.shortcut_.isEmpty()) {
@@ -48,7 +55,14 @@ Result<QList<SavedScript>> DecodeLibrary(const QByteArray& Bytes)
 Result<QByteArray> EncodeLibrary(const QList<SavedScript>& Scripts)
 {
     QJsonArray Records;
-    for (const auto& Script : Scripts) Records.append(QJsonObject{{"id",Script.id_},{"title",Script.title_},{"source",Script.source_},{"shortcut",Script.shortcut_},{"toolbar",Script.toolbar_},{"language",Script.language_}});
+    for (const auto& Script : Scripts) {
+        QJsonObject Record{{"id",Script.id_},{"title",Script.title_},{"source",Script.source_},{"shortcut",Script.shortcut_},{"toolbar",Script.toolbar_},{"language",Script.language_}};
+        if (!Script.document_.isEmpty()) {
+            Record["document"]=Script.document_;
+            Record["approval"]=QString::fromLatin1(Script.approval_.toBase64());
+        }
+        Records.append(Record);
+    }
     auto Bytes = QJsonDocument(QJsonObject{{"version",2},{"scripts",Records}}).toJson(QJsonDocument::Compact);
     auto Valid = DecodeLibrary(Bytes); if (!Valid.HasValue()) return Valid.Failure(); return Bytes;
 }

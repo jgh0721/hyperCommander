@@ -59,6 +59,7 @@ API BOOL __stdcall FsSetAttrW(wchar_t* Name, int Value) { if (!Files.contains(Na
 API BOOL __stdcall FsSetTimeW(wchar_t* Name, FILETIME*, FILETIME*, FILETIME* Value) { if (!Files.contains(Name)) return FALSE; if (Value) Modified[Name] = *Value; return TRUE; }
 API int __stdcall FsRenMovFileW(wchar_t* From, wchar_t* To, BOOL, BOOL, void*)
 { if (!Files.contains(From) || Files.contains(To)) return 1; Files[To] = std::move(Files[From]); Files.erase(From); return 0; }
+API int __stdcall ContentGetDefaultSortOrder(int Index) { return Index == 0 ? -1 : 1; }
 API int __stdcall ContentGetSupportedField(int Index, char* Name, char* Units, int Max)
 {
     if (Index >= 10) return 0; sprintf_s(Name, Max, "field%d", Index); Units[0] = 0;

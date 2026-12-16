@@ -1,6 +1,7 @@
 ﻿#pragma once
 #include <QObject>
 #include "ProductContants.hpp"
+#include "jobs/fileJobService.hpp"
 #include "permissionJobController.hpp"
 #include "renameJobController.hpp"
 #include <QPointer>
@@ -36,7 +37,7 @@ public:
     FileJobUi(QWidget* Main, std::shared_ptr<hc::commands::EventHub> Events);
     ~FileJobUi() override;
     hc::storage::Result<hc::operations::JobHandle> Submit(hc::operations::FileOperationRequest Request,
-        hc::storage::OperationContext Context, bool Deferred = false, bool Background = false, bool ShowForeground = true);
+        hc::storage::OperationContext Context, bool Deferred = false, bool Background = false, bool ShowForeground = true, bool Companions = true);
     hc::storage::Result<hc::operations::JobHandle> Submit(hc::operations::ArchiveOperationRequest Request,
         hc::storage::OperationContext Context, bool Deferred = false, bool Background = false, bool ShowForeground = true);
     hc::operations::JobScheduler& Scheduler() { return scheduler_; }
@@ -95,8 +96,8 @@ private:
     void replyInteraction(const std::string& Id, const std::string& Request, hc::operations::InteractionChoice Choice, const QString& Value);
     void showInteractionDetails(const hc::operations::JobSnapshot& Snapshot);
     std::string selectedId() const;
-    std::shared_ptr<hc::operations::IJobJournal> journal_;
-    hc::operations::JobScheduler scheduler_;
+    std::shared_ptr<hc::operations::FileJobService> service_;
+    hc::operations::JobScheduler& scheduler_;
     std::map<std::string, hc::operations::JobHandle> pending_;
     std::map<std::string, QString> notifications_;
     int appliedConcurrency_ = hc::product::jobConcurrencyDefault;
@@ -176,6 +177,7 @@ private:
     std::map<std::string, int> sampleKinds_;
     std::map<std::string, hc::operations::JobPhase> samplePhases_;
     std::map<std::string, QString> endpoints_;
+    std::map<std::string, int> companionCounts_;
     std::map<std::string,QJsonObject> sizeFormats_;
     QPushButton* previousPage_ = nullptr;
     QPushButton* nextPage_ = nullptr;

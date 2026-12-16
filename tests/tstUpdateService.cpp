@@ -1,5 +1,6 @@
 ﻿#include "HyperCommanderUpdater/stdafx.h"
 #include "HyperCommanderUpdater/updateController.hpp"
+#include "HyperCommanderUpdater/updateJson.hpp"
 #include "HyperCommanderUpdater/updateMessages.hpp"
 #include "HyperCommanderUpdater/updateTransaction.hpp"
 #include "UniqueLibs/settings/appSettings.hpp"
@@ -213,6 +214,8 @@ public:
     static int Run(const QString& Root, const QString& Package, const QString& Mode) {
         RestartWindow Window;
         UpdateController Controller(&Window, [&] { return Mode == "restart" || Mode == "launch-failure"; });
+        QString Automation;
+        Controller.suspendAutomation_=[&](bool Stop){ Automation += Stop ? "stop" : "restore"; };
         if (Mode == "launch-failure") {
             Window.launch_ = [&] { return Controller.LaunchPending(); };
             Window.show();
@@ -283,7 +286,7 @@ public:
         if (Mode == "restore" && (Network->requests_ != 0 || Offers != 1)
             || Mode == "blocked" && (!Blocked || Controller.restartRequested_)) throw std::runtime_error("service-restore-or-blocked-restart");
         if (Mode == "restart" && !Controller.restartRequested_) throw std::runtime_error("own-background-host-blocked-restart");
-        if (Mode == "launch-failure" && (Errors != 1 || Controller.restartRequested_ || !Window.isVisible()
+        if (Mode == "launch-failure" && (Automation != "stoprestore" || Errors != 1 || Controller.restartRequested_ || !Window.isVisible()
             || !QFileInfo::exists(QDir(Root).filePath(".update/ready.json"))
             || QFileInfo::exists(QDir(Root).filePath(".update/active.json"))
             || HashFile(Path(Root.toStdWString()) / L"HyperCommanderUpdater.exe") != HashFile(Path(Controller.tx_.toStdWString()) / L"HyperCommanderUpdater.exe")))
@@ -338,6 +341,10 @@ public:
 int main(int Count, char** Args) {
     QStandardPaths::setTestModeEnabled(true); QApplication App(Count, Args); const auto Arguments = App.arguments();
     try {
+        using namespace hc::update;
+        if (RestartBackground(ParseJson(R"({"configDirectory":"old"})")) ||
+            RestartBackground(ParseJson(R"({"background":false})")) ||
+            !RestartBackground(ParseJson(R"({"background":true})"))) return 2;
         if (Arguments.size() == 2 && Arguments[1] == "--close-retry") return hc::update::UpdateControllerTest::CloseRetry();
         if (Arguments.size() == 5 && Arguments[1] == "--capture-ui" && Arguments[3] == "--config-dir")
             return hc::update::UpdateControllerTest::CaptureUi(Arguments[2]);

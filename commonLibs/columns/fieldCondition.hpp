@@ -19,7 +19,7 @@ namespace hc::columns
 
     inline ConditionCost CostOf(const FieldDefinition& Field)
     {
-        if (Field.provider_ != ProviderKind::BuiltIn) return ConditionCost::Plugin;
+        if (IsTagField(Field.id_) || Field.provider_ != ProviderKind::BuiltIn) return ConditionCost::Plugin;
         return Field.cost_ == EvaluationCost::Snapshot ? ConditionCost::Immediate : ConditionCost::Slow;
     }
     // Lua outputs live inside one column profile and VFS columns inside one listing. A global rule
@@ -248,7 +248,7 @@ namespace hc::columns
         switch (Value.State()) {
         case ValueState::Pending: case ValueState::OnDemand: return Truth::Unknown;
         case ValueState::Empty: return Of(C.op_ == Op::NotExists);
-        case ValueState::Unsupported: case ValueState::Error: return Truth::False;
+        case ValueState::Unsupported: case ValueState::Denied: case ValueState::Error: return Truth::False;
         case ValueState::Ready: break;
         }
         if (C.op_ == Op::Exists) return Truth::True;

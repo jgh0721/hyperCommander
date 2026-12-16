@@ -42,6 +42,14 @@
     {
       "id": "HC-QTN-014",
       "purpose": "Lay out pinned rows when no scrollable row exists, such as the parent row of an empty grouped folder"
+    },
+    {
+      "id": "HC-QTN-023",
+      "purpose": "Validate and place explicit flat file ranks in linear time with comparator fallback"
+    },
+    {
+      "id": "HC-QTN-024",
+      "purpose": "Reserve non-interactive trailing space outside record hit and editor geometry"
     }
   ],
   "integrated": {
@@ -53,6 +61,7 @@
       "src/grid/QtnGridBase.h": [
         "GridRecordPainter",
         "setRecordPainter",
+        "trailingSpace",
         "GridFileManagerOptions",
         "setFileManagerMode",
         "setCutRows",
@@ -62,6 +71,9 @@
         "GroupCaptionProvider",
         "setGroupCaptionProvider",
         "groupCaptionProvider() const"
+      ],
+      "src/grid/QtnGridModelController.cpp": [
+        "hc.gridRankRole"
       ],
       "src/grid/QtnGridModelController.h": [
         "setIncrementalSortThreshold",

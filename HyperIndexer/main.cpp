@@ -3,6 +3,9 @@
 #include "compat/sdk2.hpp"
 #include "content/extract.hpp"
 #include "content/extractWorker.hpp"
+#ifdef HC_TAG_METRICS
+#include "content/tagMetrics.hpp"
+#endif
 #include "indexDataStorage.hpp"
 #include "service/serviceAccess.hpp"
 #include "service/indexService.hpp"
@@ -48,16 +51,25 @@ int main(int argc, char** argv)
     Parser.addOption({QStringLiteral("bytes"), QStringLiteral("추출 입력 길이"), QStringLiteral("length")});
     Parser.addOption({QStringLiteral("format"), QStringLiteral("추출할 문서 형식"), QStringLiteral("extension")});
     Parser.addOption({QStringLiteral("worker"), QStringLiteral("상주 추출 워커로 요청을 계속 받는다")});
+    Parser.addOption({"hcxw", "추출 프로토콜 판", "version"});
     Parser.addOption({QStringLiteral("request"), QStringLiteral("추출 워커 요청 이벤트 핸들"), QStringLiteral("handle")});
     Parser.addOption({QStringLiteral("response"), QStringLiteral("추출 워커 응답 이벤트 핸들"), QStringLiteral("handle")});
     Parser.addOption({QStringLiteral("test-hooks"), QStringLiteral("시험 빌드 전용 고장 주입을 켠다")});
+#ifdef HC_TAG_METRICS
+    Parser.addOption({"strata","표본 추출 후 읽을 확장자-크기 구간 목록","ids"});
+    Parser.addOption({"config-dir","태그 점검 전용 빈 임시 설정 경로","directory"});
+#endif
     Parser.process(App);
     const auto Args = Parser.positionalArguments();
     if (Args.size() != 1) return 2;
+#ifdef HC_TAG_METRICS
+    if (Args.front()=="tag-metrics")
+        return hc::index::content::RunTagMetrics(Parser.value("root"),Parser.value("config-dir"),Parser.value("limit").toInt(),Parser.value("strata"));
+#endif
     if (Args.front() == "extract") {
         if (Parser.isSet("worker"))
             return hc::index::content::RunExtractWorker(Parser.value("section").toULongLong(), Parser.value("request").toULongLong(),
-                Parser.value("response").toULongLong(), Parser.isSet("test-hooks"));
+                Parser.value("response").toULongLong(), Parser.isSet("test-hooks"), Parser.value("hcxw").toUInt());
         return hc::index::RunExtract(Parser.value("section").toULongLong(), Parser.value("bytes").toUInt(), Parser.value("format"));
     }
     if (Args.front() == "service") return hc::index::service::RunService();

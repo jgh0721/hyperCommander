@@ -10,6 +10,7 @@
 class QMainUI;
 class QSHChangeNotify;
 namespace hc::settings { class SingleInstance; }
+namespace hc::rules { class BackgroundController; }
 
 class HyperCommanderApp : public QApplication
 {
@@ -26,7 +27,9 @@ private:
 
     Q_INVOKABLE void                    initialize();
 
-    QMainUI*                            mainUI = nullptr;
+    void showMain();
+    QMainUI* mainUI = nullptr;
+    hc::rules::BackgroundController* background_ = nullptr;
     hc::settings::SingleInstance* singleInstance_ = nullptr;
     bool shouldRun_ = true;
     int startupExitCode_ = 0;

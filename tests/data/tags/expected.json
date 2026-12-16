@@ -1,0 +1,383 @@
+{
+  "source": "Synthetic silence, solid blue and hand-built metadata only. No camera RAW or GPS.",
+  "generator": "Python 3.10+ generate.py --output <empty-directory>",
+  "encoder": "ffmpeg version 8.1.2-full_build-www.gyan.dev Copyright (c) 2000-2026 the FFmpeg developers",
+  "encoderSha256": "ad8f211bc894755e0061c55ab280ae00e8d3d4f15a8cc4372b24cfa247b5942e",
+  "files": [
+    {
+      "path": "core/sample.mp3",
+      "sha256": "ce69f468fa5bbc5d221c08f0914a20538dc8b5ef1962e4c08bf92fd13e9f1a6d",
+      "bytes": 1125,
+      "payloadSha256": "cdaa0d8ae43d6e8564325e72b026885d075e7c186e9f7d4d22cc2045b5426cad",
+      "payload": "media",
+      "fields": {
+        "tag.title": "HC synthetic",
+        "tag.artist": [
+          "First",
+          "Second"
+        ],
+        "tag.raw.id3v2.TXXX_3AMOOD_2E_5F_ED_95_9C": "calm"
+      },
+      "error": null
+    },
+    {
+      "path": "core/sample.flac",
+      "sha256": "19d61968b2393a5d5449a00d70e7d815c4736218eeec0182b8cd104038f09c32",
+      "bytes": 8291,
+      "payloadSha256": "8115312d029de8da6e885a8e2238d6797d9315a90e24a601d204b0d4422df290",
+      "payload": "media",
+      "fields": {
+        "tag.title": "HC synthetic"
+      },
+      "error": null
+    },
+    {
+      "path": "core/sample.m4a",
+      "sha256": "521165d11ab6c15eca338dc7cdc2e2665359a6909d7e5ee109a5640ddb9762a1",
+      "bytes": 830,
+      "payloadSha256": "f56be85f90d4b95fe218b188c922e22e86bf5a75d059c28ba817e4e699ca7a7d",
+      "payload": "media",
+      "fields": {
+        "tag.title": "HC synthetic"
+      },
+      "error": null
+    },
+    {
+      "path": "extra/sample.ogg",
+      "sha256": "7f52ebef57ed389d0f5daeacea48120dc9f1349b25aa76b0eb9f9e78f5f453a4",
+      "bytes": 3397,
+      "payloadSha256": "7f52ebef57ed389d0f5daeacea48120dc9f1349b25aa76b0eb9f9e78f5f453a4",
+      "payload": "whole",
+      "fields": {
+        "tag.title": "HC synthetic"
+      },
+      "error": null
+    },
+    {
+      "path": "extra/sample.opus",
+      "sha256": "a16f37a9b1791d269bc85c31e79b5a8cc5e3ef7df9e08bba765136f1fded0abf",
+      "bytes": 194,
+      "payloadSha256": "a16f37a9b1791d269bc85c31e79b5a8cc5e3ef7df9e08bba765136f1fded0abf",
+      "payload": "whole",
+      "fields": {
+        "tag.title": "HC synthetic"
+      },
+      "error": null
+    },
+    {
+      "path": "extra/sample.wv",
+      "sha256": "964dffbd28257af721f663c8f8446048b0abc7798e839c2e661a748257a0acaf",
+      "bytes": 144,
+      "payloadSha256": "964dffbd28257af721f663c8f8446048b0abc7798e839c2e661a748257a0acaf",
+      "payload": "whole",
+      "fields": {
+        "tag.title": "HC synthetic"
+      },
+      "error": null
+    },
+    {
+      "path": "extra/sample.wav",
+      "sha256": "0dd132d8d4cc9dafb73d49a75bd373eca8154ae43cbb774fe259253625b99e39",
+      "bytes": 8898,
+      "payloadSha256": "0dd132d8d4cc9dafb73d49a75bd373eca8154ae43cbb774fe259253625b99e39",
+      "payload": "whole",
+      "fields": {
+        "tag.title": "HC synthetic"
+      },
+      "error": null
+    },
+    {
+      "path": "extra/sample.aiff",
+      "sha256": "b694d099ff45bf464cdec3e0b9ea7a1a5f3f2f7595b1baaa574da7bfb8fb9443",
+      "bytes": 8894,
+      "payloadSha256": "b694d099ff45bf464cdec3e0b9ea7a1a5f3f2f7595b1baaa574da7bfb8fb9443",
+      "payload": "whole",
+      "fields": {
+        "tag.title": "HC synthetic"
+      },
+      "error": null
+    },
+    {
+      "path": "extra/sample.wma",
+      "sha256": "f8e13086bffbe125633058defd44a19290f95f6f97feb0d634b8473a5f057413",
+      "bytes": 3774,
+      "payloadSha256": "f8e13086bffbe125633058defd44a19290f95f6f97feb0d634b8473a5f057413",
+      "payload": "whole",
+      "fields": {
+        "tag.title": "HC synthetic"
+      },
+      "error": null
+    },
+    {
+      "path": "core/sample.mp4",
+      "sha256": "c7f03cbf8a40a9f0c30eebe7242d42caf4429b9c3025167c24506d86bbdfa957",
+      "bytes": 960,
+      "payloadSha256": "d3c52caa90414174d993aaf5eee2a7cf73d60cf00fb4c75eae7e6c0e2bca0cf9",
+      "payload": "media",
+      "fields": {
+        "tag.title": "HC synthetic",
+        "tag.video.width": 32,
+        "tag.video.height": 32
+      },
+      "error": null
+    },
+    {
+      "path": "core/sample.mkv",
+      "sha256": "d3a2de3e7a487abfbd12e0bdf53a74e99e7bb7ab0e37cac1ed68de3da947d6f0",
+      "bytes": 1139,
+      "payloadSha256": "073cf4d39d25575f89ba0a51db4bd259cb22b44590ebf828d8771ec46d3bba98",
+      "payload": "media",
+      "fields": {
+        "tag.title": "HC synthetic",
+        "tag.video.width": 32,
+        "tag.video.height": 32
+      },
+      "error": null
+    },
+    {
+      "path": "extra/sample.mov",
+      "sha256": "a71b9f192cf94d7a654ddf320fbaf16c677f55d998ee4628a010757c021674bf",
+      "bytes": 911,
+      "payloadSha256": "d3c52caa90414174d993aaf5eee2a7cf73d60cf00fb4c75eae7e6c0e2bca0cf9",
+      "payload": "media",
+      "fields": {
+        "tag.title": "HC synthetic",
+        "tag.video.width": 32,
+        "tag.video.height": 32
+      },
+      "error": null
+    },
+    {
+      "path": "extra/sample.m4v",
+      "sha256": "c7f03cbf8a40a9f0c30eebe7242d42caf4429b9c3025167c24506d86bbdfa957",
+      "bytes": 960,
+      "payloadSha256": "d3c52caa90414174d993aaf5eee2a7cf73d60cf00fb4c75eae7e6c0e2bca0cf9",
+      "payload": "media",
+      "fields": {
+        "tag.title": "HC synthetic",
+        "tag.video.width": 32,
+        "tag.video.height": 32
+      },
+      "error": null
+    },
+    {
+      "path": "extra/sample.webm",
+      "sha256": "93f57f0fbb3bc26d03f5366d89d764d8f2d367ed7e926f3eb2f93e77893c59d6",
+      "bytes": 609,
+      "payloadSha256": "36f386ed7faa2dbef65ceb46634e842c0ceb459f1075c532ad7d1e170827d436",
+      "payload": "media",
+      "fields": {
+        "tag.title": "HC synthetic",
+        "tag.video.width": 32,
+        "tag.video.height": 32
+      },
+      "error": null
+    },
+    {
+      "path": "extra/sample.avi",
+      "sha256": "1e2b0ac1eb2d2372434e645ca96db88d5857889777d87698e24f757be1b735d1",
+      "bytes": 5974,
+      "payloadSha256": "1e2b0ac1eb2d2372434e645ca96db88d5857889777d87698e24f757be1b735d1",
+      "payload": "whole",
+      "fields": {
+        "tag.title": "HC synthetic",
+        "tag.video.width": 32,
+        "tag.video.height": 32
+      },
+      "error": null
+    },
+    {
+      "path": "extra/sample.ts",
+      "sha256": "94a7e4dc06855d8d39f3cc2a9ea8292d8207c16303477abb33f683825ccafb14",
+      "bytes": 8460,
+      "payloadSha256": "94a7e4dc06855d8d39f3cc2a9ea8292d8207c16303477abb33f683825ccafb14",
+      "payload": "whole",
+      "fields": {
+        "tag.video.width": 32,
+        "tag.video.height": 32
+      },
+      "error": null
+    },
+    {
+      "path": "extra/sample.wmv",
+      "sha256": "e2d447d3cbf1d1d08a090437c35d2de00d4262196f5a4c9d29d8a9419d8091a6",
+      "bytes": 3955,
+      "payloadSha256": "e2d447d3cbf1d1d08a090437c35d2de00d4262196f5a4c9d29d8a9419d8091a6",
+      "payload": "whole",
+      "fields": {
+        "tag.title": "HC synthetic",
+        "tag.video.width": 32,
+        "tag.video.height": 32
+      },
+      "error": null
+    },
+    {
+      "path": "core/sample.jpg",
+      "sha256": "af392d6fdc6873dd820fea558600fe045c298f613d65529291b8c82f3d80cf42",
+      "bytes": 304,
+      "payloadSha256": "b586a5264869168a1d260b7fba11528fe5b34a1f2734f95aa167226f7dfae289",
+      "payload": "media",
+      "fields": {
+        "tag.photo.width": 32,
+        "tag.photo.height": 32,
+        "tag.photo.camera": "HC-01",
+        "tag.photo.taken": "2024-01-02T03:04:05"
+      },
+      "error": null
+    },
+    {
+      "path": "core/sample.png",
+      "sha256": "31736650c4141a13736a755e4fff6156fa17a4e8bd86362cb3e6581be61c1d00",
+      "bytes": 164,
+      "payloadSha256": "122cfef69f0407e998879bc885c6b30bc7d7afede3701cce757ad4578ee8c051",
+      "payload": "media",
+      "fields": {
+        "tag.photo.width": 32,
+        "tag.photo.height": 32,
+        "tag.title": "HC synthetic"
+      },
+      "error": null
+    },
+    {
+      "path": "extra/sample.webp",
+      "sha256": "eda76077b87fdd91b531d325c6f6f1f4ace09c67373b8cc90a0ee78132219642",
+      "bytes": 82,
+      "payloadSha256": "eda76077b87fdd91b531d325c6f6f1f4ace09c67373b8cc90a0ee78132219642",
+      "payload": "whole",
+      "fields": {
+        "tag.photo.width": 32,
+        "tag.photo.height": 32
+      },
+      "error": null
+    },
+    {
+      "path": "extra/sample.tiff",
+      "sha256": "2e688132f39c327e44078958e82c1406f5260343823fbcf4e351a0a964eb2612",
+      "bytes": 1544,
+      "payloadSha256": "2e688132f39c327e44078958e82c1406f5260343823fbcf4e351a0a964eb2612",
+      "payload": "whole",
+      "fields": {
+        "tag.photo.width": 32,
+        "tag.photo.height": 32
+      },
+      "error": null
+    },
+    {
+      "path": "extra/sample.avif",
+      "sha256": "74e55d48addbb84ab69caf984c961929c3b4175368a7d21bd51aa9b7b9660c9e",
+      "bytes": 323,
+      "payloadSha256": "2216dfc5a0b11c97062b913849b50cb8db153cfc1809179cb9c44f704d4717d0",
+      "payload": "media",
+      "fields": {
+        "tag.photo.width": 32,
+        "tag.photo.height": 32
+      },
+      "error": null
+    },
+    {
+      "path": "extra/sample.dsf",
+      "sha256": "f0b2c14ca7b99b1771506ba735db7b314182ef2ffed0af4a7cb1fcb50a74dd07",
+      "bytes": 4269,
+      "payloadSha256": "04783e846d90853cbe1d658f88f6b4fdbaa45972ccf75f024a5880107bb604e9",
+      "payload": "media",
+      "fields": {
+        "tag.title": "HC synthetic"
+      },
+      "error": null
+    },
+    {
+      "path": "extra/sample.dff",
+      "sha256": "1151e0f65dbd7c2846abce35b343a0e0ef9359f6457f7e4575589aca05cac200",
+      "bytes": 4316,
+      "payloadSha256": "04783e846d90853cbe1d658f88f6b4fdbaa45972ccf75f024a5880107bb604e9",
+      "payload": "media",
+      "fields": {
+        "tag.title": "HC synthetic"
+      },
+      "error": null
+    },
+    {
+      "path": "extra/sample.ape",
+      "sha256": "03f4706ff9c33f33fff8d70f76464a99b2dca1a532c71cb7cf141163c629ad97",
+      "bytes": 146,
+      "payloadSha256": "18b0b8ab770fb5ec549fbd1f4640623d785c5e3acded895dcf24abf0362f7e74",
+      "payload": "metadata-only",
+      "fields": {
+        "tag.title": "HC synthetic"
+      },
+      "error": null
+    },
+    {
+      "path": "extra/sample.heic",
+      "sha256": "3dc51aa52a2ab4ae5de6ff0220ce5bd23c69282b9fda46fdf164c3d31331a8f2",
+      "bytes": 350,
+      "payloadSha256": "4ce9cebe09d929b844889e56903b6daa7cf2fb613d5bb060a65ae37f6545a233",
+      "payload": "media",
+      "fields": {
+        "tag.photo.width": 32,
+        "tag.photo.height": 32
+      },
+      "error": null
+    },
+    {
+      "path": "extra/sample.dng",
+      "sha256": "d9d51d811ef673bbb7af8d83fa4912d0ca90f819b3cb0dcadf746ba1f44e5557",
+      "bytes": 8558,
+      "payloadSha256": "774cc8e44194c506cb9108c9e490c16d127e7937c87274142897b664561613fc",
+      "payload": "media",
+      "fields": {
+        "tag.photo.camera": "HC synthetic",
+        "tag.photo.width": 64,
+        "tag.photo.height": 64
+      },
+      "error": null
+    },
+    {
+      "path": "extra/sample.xmp",
+      "sha256": "95cf665cbf5903d6eec763c3d8be0dfc3a899c0bda0b94be3e2297246d08833d",
+      "bytes": 212,
+      "payloadSha256": "95cf665cbf5903d6eec763c3d8be0dfc3a899c0bda0b94be3e2297246d08833d",
+      "payload": "whole",
+      "fields": {
+        "tag.rating": 0
+      },
+      "error": null
+    },
+    {
+      "path": "broken/cut.mp3",
+      "sha256": "c197e40fd45e0c3cb6cfdc921e60b86bcd07ff56a7dd85407eea7fe6712fc725",
+      "bytes": 17,
+      "payloadSha256": "c197e40fd45e0c3cb6cfdc921e60b86bcd07ff56a7dd85407eea7fe6712fc725",
+      "payload": "whole",
+      "fields": {},
+      "error": "tag-invalid"
+    },
+    {
+      "path": "broken/length.mp4",
+      "sha256": "696e9b87cd900635f182e305131f1f4a8870cd32dfbf4fa74698df7880bd1abf",
+      "bytes": 20,
+      "payloadSha256": "696e9b87cd900635f182e305131f1f4a8870cd32dfbf4fa74698df7880bd1abf",
+      "payload": "whole",
+      "fields": {},
+      "error": "tag-invalid"
+    },
+    {
+      "path": "broken/pixels.png",
+      "sha256": "c0c9273e7eb56ec7db3669e2f894a31811a98bea731842465a5967d0ee5e3f62",
+      "bytes": 45,
+      "payloadSha256": "c0c9273e7eb56ec7db3669e2f894a31811a98bea731842465a5967d0ee5e3f62",
+      "payload": "whole",
+      "fields": {},
+      "error": "tag-invalid"
+    },
+    {
+      "path": "broken/cycle.tiff",
+      "sha256": "e8e488a95b349a51a42e83636d5bfb2cb52aad8db18d99b38bf10334e4084edd",
+      "bytes": 14,
+      "payloadSha256": "e8e488a95b349a51a42e83636d5bfb2cb52aad8db18d99b38bf10334e4084edd",
+      "payload": "whole",
+      "fields": {},
+      "error": "tag-invalid"
+    }
+  ]
+}

@@ -181,6 +181,19 @@ bool PrepareRootFiles(const QString& Program, QWidget* Parent) {
     hc::ui::MessageDialog::warning(Parent, QObject::tr("HyperCompare"), Reason);
     return false;
 }
+UpdateController* UpdateController::Attach(QWidget* Window,std::function<bool()> CanRestart)
+{
+    // Keep the same transfer, health check and periodic timer when the shell closes.
+    static QPointer<UpdateController> Current;
+    if (!Current) Current=new UpdateController(Window,CanRestart);
+    Current->setParent(Window ? static_cast<QObject*>(Window) : qApp);
+    Current->window_=Window;
+    Current->canRestart_=std::move(CanRestart);
+    if (Current->progress_ && !Current->progress_->isVisible())
+        Current->progress_->setParent(Window,Current->progress_->windowFlags());
+    return Current;
+}
+
 UpdateController::UpdateController(QWidget* Window, std::function<bool()> CanRestart)
     : QObject(Window), window_(Window), canRestart_(std::move(CanRestart)), network_(new QNetworkAccessManager(this))
     , root_(QDir::fromNativeSeparators(QString::fromStdWString(InstallRoot(Native(QCoreApplication::applicationDirPath())).wstring()))), currentVersion_(nsHC::CLIENT_VERSION) {
@@ -269,7 +282,7 @@ void UpdateProgressDialog::setValue(int Value) { bar_->setValue(Value); }
 // Like QProgressDialog::cancel: remember the request, hide, then tell the owner once per showing.
 void UpdateProgressDialog::reject() { const bool First = !canceled_; canceled_ = true; hide(); if (First && Canceled) Canceled(); }
 void UpdateProgressDialog::showEvent(QShowEvent* Event) { canceled_ = false; QDialog::showEvent(Event); }
-UpdateController::~UpdateController() { stop_.request_stop(); if (reply_) { reply_->disconnect(this); reply_->abort(); } }
+UpdateController::~UpdateController() { if (progress_ && !progress_->parent()) delete progress_.data(); stop_.request_stop(); if (reply_) { reply_->disconnect(this); reply_->abort(); } }
 void UpdateController::showProgress(const QString& Message) {
     if (!progress_) {
         progress_ = new UpdateProgressDialog({}, window_); progress_->Canceled = [this] { cancel(); };
@@ -462,8 +475,10 @@ void UpdateController::offer() {
         if (!ready_) { download(); return; }
         const auto Root = Native(root_);
         bool ServiceStopped = false;
+        if (suspendAutomation_) suspendAutomation_(true);
         // A refused update must not leave the writable installation's service stopped.
         const auto RestartService = [&] {
+            if (suspendAutomation_) suspendAutomation_(false);
             if (ServiceStopped) RunResponsive([Root] { RestartIndexServiceAfterUpdate(Root); return PromotionResult{}; });
             ServiceStopped = false;
         };
@@ -496,7 +511,10 @@ void UpdateController::offer() {
         restartRequested_ = true;
         // The viewer host retries close after its background work drains. That
         // retry must still reach LaunchPending instead of becoming a normal exit.
-        if (!window_->close() && !window_->property("hc.viewer.closePending").toBool()) {
+        if (!window_) {
+            if (LaunchPending()) QCoreApplication::quit();
+            else RestartService();
+        } else if (!window_->close() && !window_->property("hc.viewer.closePending").toBool()) {
             restartRequested_ = false;
             RestartService();
         }
@@ -580,7 +598,8 @@ bool UpdateController::LaunchPending() {
             VerifyProductSignature(Helper); Require(HashFile(Source) == HashFile(Helper), "update-helper-copy-hash");
         }
         const auto Config = hc::settings::Paths(); Require(Config.error_.isEmpty(), "update-config-directory");
-        DurableWrite(Native(tx_) / L"restart.json", "{\"configDirectory\":" + QuoteJson(Config.directory_.toUtf8().toStdString()) + "}");
+        DurableWrite(Native(tx_) / L"restart.json", "{\"configDirectory\":" + QuoteJson(Config.directory_.toUtf8().toStdString()) +
+            ",\"background\":" + (qApp->property("hc.background").toBool() ? "true" : "false") + "}");
         FILETIME Created{}, Exit{}, Kernel{}, User{}; Require(GetProcessTimes(GetCurrentProcess(), &Created, &Exit, &Kernel, &User), "update-process-created");
         const auto Stamp = (std::uint64_t(Created.dwHighDateTime) << 32) | Created.dwLowDateTime;
         const auto Handoff = QStringLiteral("Local\\HyperCommander.Update.") + QUuid::createUuid().toString(QUuid::WithoutBraces);

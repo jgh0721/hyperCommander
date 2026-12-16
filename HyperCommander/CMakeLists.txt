@@ -11,7 +11,47 @@ include( ../externalLibs/externalLibs.cmake )
 include_directories( ${CMAKE_CURRENT_LIST_DIR}/Modules )
 include_directories( ${CMAKE_CURRENT_LIST_DIR}/UIs )
 
+set(HC_TAG_TS "${PROJECT_SOURCE_DIR}/translations/hypercommander_tag_en.ts")
+set(HC_TAG_QM_DIR "${CMAKE_BINARY_DIR}/$<CONFIG>/Libs/translations")
+set(HC_TAG_QM "${HC_TAG_QM_DIR}/hypercommander_tag_en.qm")
+add_custom_target(hc_tag_lupdate
+    COMMAND "${HC_QT_ROOT}/bin/lupdate.exe" "${PROJECT_SOURCE_DIR}/UniqueLibs/tag"
+        "${PROJECT_SOURCE_DIR}/UniqueLibs/automation" "${PROJECT_SOURCE_DIR}/UniqueLibs/errorPresentation.hpp"
+        "${PROJECT_SOURCE_DIR}/UniqueLibs/indexSearchSession.hpp"
+        -extensions cpp,hpp -source-language ko -target-language en -locations none -no-obsolete -ts "${HC_TAG_TS}"
+    VERBATIM)
+add_custom_command(OUTPUT "${HC_TAG_QM}"
+    COMMAND "${CMAKE_COMMAND}" -E make_directory "${HC_TAG_QM_DIR}"
+    COMMAND "${HC_QT_ROOT}/bin/lrelease.exe" -nounfinished "${HC_TAG_TS}" -qm "${HC_TAG_QM}"
+    DEPENDS "${HC_TAG_TS}" VERBATIM)
+add_custom_target(hc_tag_translation DEPENDS "${HC_TAG_QM}")
+
+set(HC_TAG_SERVICES MUSICBRAINZ ACOUSTID COVERART DISCOGS TMDB TVDB KMDB PLEX)
+foreach(Service IN LISTS HC_TAG_SERVICES)
+    option(HC_TAG_${Service} "Enable approved HyperTag ${Service} lookup" OFF)
+    set_property(SOURCE ../UniqueLibs/tag/online/servicePolicy.cpp APPEND PROPERTY
+        COMPILE_DEFINITIONS "HC_TAG_${Service}=$<BOOL:${HC_TAG_${Service}}>")
+endforeach()
+set_property(SOURCE ../UniqueLibs/tag/online/servicePolicy.cpp APPEND PROPERTY
+    COMPILE_DEFINITIONS "HC_TAG_VERSION=\"${HC_PRODUCT_VERSION}\"")
+set(HC_TAG_TMDB_LOGO "" CACHE FILEPATH "Approved local TMDB logo")
+if(HC_TAG_TMDB AND (NOT EXISTS "${HC_TAG_TMDB_LOGO}" OR IS_DIRECTORY "${HC_TAG_TMDB_LOGO}"))
+    message(FATAL_ERROR "HC_TAG_TMDB requires an approved local HC_TAG_TMDB_LOGO")
+endif()
+
 set(PROJECT_SOURCES
+        ../UniqueLibs/tag/online/servicePolicy.cpp
+        ../UniqueLibs/tag/online/servicePolicy.hpp
+        ../UniqueLibs/tag/online/lookupClient.cpp
+        ../UniqueLibs/tag/online/lookupClient.hpp
+        ../UniqueLibs/tag/workInfoDialog.cpp
+        ../UniqueLibs/tag/workInfoDialog.hpp
+        ../UniqueLibs/tag/online/workExport.cpp
+        ../UniqueLibs/tag/online/workExport.hpp
+        ../UniqueLibs/tag/online/musicBrainz.cpp
+        ../UniqueLibs/tag/online/musicBrainz.hpp
+        ../UniqueLibs/tag/tagLookupDialog.cpp
+        ../UniqueLibs/tag/tagLookupDialog.hpp
         cmnConfig.hpp
         HyperCommander.cpp
         HyperCommander.hpp
@@ -158,6 +198,14 @@ set(UNIQUELIBS_SRC
         ../commonLibs/commands/automation.hpp
         ../commonLibs/scripting/scriptApi.hpp
         ../UniqueLibs/qtAutomation.cpp
+        ../UniqueLibs/automation/ruleRunner.cpp
+        ../UniqueLibs/automation/ruleDocument.cpp
+        ../UniqueLibs/automation/ruleDialog.cpp
+        ../UniqueLibs/automation/backgroundController.cpp
+        ../UniqueLibs/automation/ruleWatch.cpp
+        ../UniqueLibs/automation/ruleScheduler.cpp
+        ../UniqueLibs/automation/planPreview.cpp
+        ../UniqueLibs/automation/planExecutor.cpp
         ../UniqueLibs/qtAutomationCompiler.cpp
         ../UniqueLibs/qtAutomationLibrary.cpp
         ../UniqueLibs/qtAutomation.hpp
@@ -203,6 +251,29 @@ set(UNIQUELIBS_SRC
         ../UniqueLibs/nativeFileElevation.hpp
         ../UniqueLibs/media/mediaDialog.cpp
         ../UniqueLibs/media/mediaJob.cpp
+        ../UniqueLibs/jobs/fileJobService.cpp
+        ../UniqueLibs/tag/tagDetailView.cpp
+        ../UniqueLibs/tag/tagDetailView.hpp
+        ../UniqueLibs/tag/quickTagPopup.cpp
+        ../UniqueLibs/tag/quickTagPopup.hpp
+        ../UniqueLibs/tag/tagCommands.cpp
+        ../UniqueLibs/tag/tagCommands.hpp
+        ../UniqueLibs/tag/tagTransformDialog.cpp
+        ../UniqueLibs/tag/tagTransformDialog.hpp
+        ../UniqueLibs/tag/tagSettingsPage.cpp
+        ../UniqueLibs/tag/tagSettingsPage.hpp
+        ../UniqueLibs/meta/tagCredentials.cpp
+        ../UniqueLibs/meta/tagCredentials.hpp
+        ../UniqueLibs/tag/tagView.cpp
+        ../UniqueLibs/tag/tagView.hpp
+        ../UniqueLibs/tag/tagGridModel.cpp
+        ../UniqueLibs/tag/tagGridModel.hpp
+        ../UniqueLibs/tag/tagForm.cpp
+        ../UniqueLibs/tag/tagForm.hpp
+        ../UniqueLibs/meta/safeTagWriter.cpp
+        ../UniqueLibs/meta/companionJob.cpp
+        ../UniqueLibs/meta/companionPlanner.cpp
+        ../UniqueLibs/meta/companionDialog.cpp
         ../UniqueLibs/fileJobUi.cpp
         ../UniqueLibs/fileJobInteraction.cpp
         ../UniqueLibs/fileJobInteraction.hpp
@@ -307,8 +378,20 @@ include("${PROJECT_SOURCE_DIR}/cmake/BundledFonts.cmake")
 hc_add_bundled_fonts(HyperCommander)
 
 target_precompile_headers( HyperCommander PRIVATE stdafx.h )
+include("${PROJECT_SOURCE_DIR}/cmake/ScriptEditor.cmake")
+target_link_libraries(HyperCommander PRIVATE hc_script_editor_core)
+
 include("${PROJECT_SOURCE_DIR}/cmake/MediaConverter.cmake")
-target_link_libraries(HyperCommander PRIVATE hc_startup_fonts hc_media_converter)
+qt_add_library(hc_tag_fingerprint STATIC ../UniqueLibs/tag/online/fingerprint.cpp)
+target_include_directories(hc_tag_fingerprint PRIVATE "${PROJECT_SOURCE_DIR}" "${PROJECT_SOURCE_DIR}/commonLibs" "${PROJECT_SOURCE_DIR}/HyperCommanderAdmin")
+target_precompile_headers(hc_tag_fingerprint PRIVATE stdafx.h)
+target_compile_options(hc_tag_fingerprint PRIVATE /utf-8)
+target_link_libraries(hc_tag_fingerprint PRIVATE Qt6::Widgets hc_components hc_media_converter hc_media_ffmpeg)
+if(HC_TAG_TMDB)
+    set_source_files_properties("${HC_TAG_TMDB_LOGO}" PROPERTIES QT_RESOURCE_ALIAS "tmdb-logo")
+    qt_add_resources(HyperCommander tmdb_credit PREFIX "/tag" FILES "${HC_TAG_TMDB_LOGO}")
+endif()
+target_link_libraries(HyperCommander PRIVATE hc_startup_fonts hc_media_converter hc_tag_fingerprint)
 
 # Export the actual target inputs so the legacy VS project can be checked for drift.
 set(HC_SOURCE_INVENTORY "")
@@ -371,7 +454,7 @@ target_link_libraries(HyperCommander
         hc_builtin_iso
         hc_archive_creation
         hc_passwords
-        hc_builtin_sevenzip hc_builtin_unegg hc_update_qt
+        hc_builtin_sevenzip hc_builtin_unegg hc_tag_fields hc_tag_heif crypt32 hc_update_qt
 )
 
 # Keep the application executable immediately runnable from its build directory.
@@ -382,6 +465,7 @@ add_custom_command(TARGET HyperCommander POST_BUILD
         "$<TARGET_FILE_DIR:HyperCommander>/Licenses/Lua/ThirdPartyNotices.txt"
     VERBATIM)
 hc_enable_qt_deployment(HyperCommander PLUGINS)
+add_dependencies(HyperCommander hc_tag_translation)
 add_dependencies(HyperCommander hc-plugin-host-x64 hc_hyperviewer_package HyperCommanderUpdater)
 
 # Opt-in live integration tests compile the same UI/model sources with a test entry
@@ -409,8 +493,8 @@ if(BUILD_TESTING AND HC_BUILD_SMB_TESTS)
         $<$<COMPILE_LANG_AND_ID:CXX,MSVC>:/bigobj>
     )
     get_target_property(HC_PRODUCT_LIBRARIES HyperCommander LINK_LIBRARIES)
-    target_link_libraries(hc_smb_tests PRIVATE ${HC_PRODUCT_LIBRARIES} Qt6::Test)
-    add_dependencies(hc_smb_tests hc_wcx_fixture hc-plugin-host-x64)
+    target_link_libraries(hc_smb_tests PRIVATE ${HC_PRODUCT_LIBRARIES} Qt6::Test hc_tag_fingerprint)
+    add_dependencies(hc_smb_tests hc_tag_translation hc_wcx_fixture hc-plugin-host-x64)
     hc_enable_qt_deployment(hc_smb_tests TEST PLUGINS)
 endif()
 

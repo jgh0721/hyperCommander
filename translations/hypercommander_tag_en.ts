@@ -1,0 +1,3611 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!DOCTYPE TS>
+<TS version="2.1" language="en" sourcelanguage="ko">
+<context>
+    <name>LuaLanguageService</name>
+    <message>
+        <source>수동 전용</source>
+        <translation>Manual only</translation>
+    </message>
+    <message>
+        <source>규칙 모드 전용</source>
+        <translation>Rule mode only</translation>
+    </message>
+    <message>
+        <source>수동 · 규칙 모드</source>
+        <translation>Manual and rule modes</translation>
+    </message>
+    <message>
+        <source>매개변수</source>
+        <translation>Parameters</translation>
+    </message>
+    <message>
+        <source>반환</source>
+        <translation>Returns</translation>
+    </message>
+    <message>
+        <source>예제</source>
+        <translation>Example</translation>
+    </message>
+    <message>
+        <source>%1 호출이 닫히지 않았습니다. &apos;)&apos;가 필요합니다.</source>
+        <translation>Unclosed call to %1. Expected &apos;)&apos;.</translation>
+    </message>
+    <message>
+        <source>%1 근처에 예상하지 못한 기호가 있습니다.</source>
+        <translation>Unexpected symbol near %1.</translation>
+    </message>
+    <message>
+        <source>닫는 괄호 &apos;)&apos;가 필요합니다.</source>
+        <translation>Expected closing &apos;)&apos;.</translation>
+    </message>
+    <message>
+        <source>블록을 닫는 &apos;end&apos;가 필요합니다.</source>
+        <translation>Expected &apos;end&apos; to close the block.</translation>
+    </message>
+    <message>
+        <source>문자열의 따옴표가 닫히지 않았습니다.</source>
+        <translation>Unclosed string literal.</translation>
+    </message>
+    <message>
+        <source>대입 기호 &apos;=&apos;가 필요합니다.</source>
+        <translation>Expected &apos;=&apos; for assignment.</translation>
+    </message>
+    <message>
+        <source>%1 근처의 문법을 확인하세요.</source>
+        <translation>Check the syntax near %1.</translation>
+    </message>
+    <message>
+        <source>변수 또는 필드 이름이 필요합니다.</source>
+        <translation>Expected a variable or field name.</translation>
+    </message>
+    <message>
+        <source>알 수 없는 API 이름입니다.</source>
+        <translation>Unknown API name.</translation>
+    </message>
+    <message>
+        <source>규칙 모드에서는 이 수동 API를 쓸 수 없습니다.</source>
+        <translation>This manual API is unavailable in rule mode.</translation>
+    </message>
+    <message>
+        <source>규칙 실행 프로필에서만 사용할 수 있습니다.</source>
+        <translation>Only available in the rule execution profile.</translation>
+    </message>
+    <message>
+        <source>정수</source>
+        <translation>Integer</translation>
+    </message>
+    <message>
+        <source>실수</source>
+        <translation>Real number</translation>
+    </message>
+    <message>
+        <source>날짜와 시간</source>
+        <translation>Date and time</translation>
+    </message>
+    <message>
+        <source>바이너리</source>
+        <translation>Binary</translation>
+    </message>
+    <message>
+        <source>텍스트</source>
+        <translation>Text</translation>
+    </message>
+    <message>
+        <source> · 다중값</source>
+        <translation> · Multiple values</translation>
+    </message>
+    <message>
+        <source>오디오</source>
+        <translation>Audio</translation>
+    </message>
+    <message>
+        <source>사진</source>
+        <translation>Photo</translation>
+    </message>
+    <message>
+        <source>동영상</source>
+        <translation>Video</translation>
+    </message>
+    <message>
+        <source>%1 공급자</source>
+        <translation>%1 provider</translation>
+    </message>
+    <message>
+        <source>원본 키</source>
+        <translation>Native key</translation>
+    </message>
+    <message>
+        <source>태그 필드</source>
+        <translation>Tag field</translation>
+    </message>
+    <message>
+        <source>tag 스키마 · %1 · Tab 넣기</source>
+        <translation>Tag schema · %1 · Tab to insert</translation>
+    </message>
+    <message>
+        <source>이름 공간</source>
+        <translation>Namespace</translation>
+    </message>
+    <message>
+        <source>실행 인수</source>
+        <translation>Run arguments</translation>
+    </message>
+    <message>
+        <source>승인한 폴더</source>
+        <translation>Approved folders</translation>
+    </message>
+    <message>
+        <source>지역 변수</source>
+        <translation>Local variable</translation>
+    </message>
+</context>
+<context>
+    <name>QObject</name>
+    <message>
+        <source>파일 없음</source>
+        <translation>File missing</translation>
+    </message>
+    <message>
+        <source>지문 %1%</source>
+        <translation>Fingerprint %1%</translation>
+    </message>
+    <message>
+        <source>녹음 ID 일치</source>
+        <translation>Recording ID match</translation>
+    </message>
+    <message>
+        <source>길이 ±%1초</source>
+        <translation>Duration ±%1 s</translation>
+    </message>
+    <message>
+        <source>제목 일치</source>
+        <translation>Title matches</translation>
+    </message>
+    <message>
+        <source>트랙 일치</source>
+        <translation>Track matches</translation>
+    </message>
+    <message>
+        <source>길이 일치</source>
+        <translation>Duration match</translation>
+    </message>
+    <message>
+        <source>앨범·트랙 검색</source>
+        <translation>Albums and tracks</translation>
+    </message>
+    <message>
+        <source>음향 지문 조회</source>
+        <translation>Audio fingerprints</translation>
+    </message>
+    <message>
+        <source>앨범 표지</source>
+        <translation>Album covers</translation>
+    </message>
+    <message>
+        <source>음반 판본 · 표지</source>
+        <translation>Releases and covers</translation>
+    </message>
+    <message>
+        <source>영화·TV 작품 정보</source>
+        <translation>Movies and TV</translation>
+    </message>
+    <message>
+        <source>TV 회차</source>
+        <translation>TV episodes</translation>
+    </message>
+    <message>
+        <source>한국 영화 정보</source>
+        <translation>Korean films</translation>
+    </message>
+    <message>
+        <source>클라우드 작품 정보 · 비공식 API</source>
+        <translation>Cloud metadata · unofficial API</translation>
+    </message>
+    <message>
+        <source>출처 · %1</source>
+        <translation>Source · %1</translation>
+    </message>
+    <message>
+        <source>이 빌드에서 사용할 수 없음</source>
+        <translation>Unavailable in this build</translation>
+    </message>
+    <message>
+        <source>사용</source>
+        <translation>Available</translation>
+    </message>
+    <message>
+        <source>연결됨</source>
+        <translation>Connected</translation>
+    </message>
+    <message>
+        <source>키 없음</source>
+        <translation>No key</translation>
+    </message>
+    <message>
+        <source>%1세 이상</source>
+        <translation>Ages %1+</translation>
+    </message>
+    <message>
+        <source>시청함</source>
+        <translation>Watched</translation>
+    </message>
+    <message>
+        <source>워치리스트</source>
+        <translation>Watchlist</translation>
+    </message>
+    <message>
+        <source>아트워크</source>
+        <translation>Artwork</translation>
+    </message>
+    <message>
+        <source>추출할 그림이 없습니다.</source>
+        <translation>There is no image to extract.</translation>
+    </message>
+    <message>
+        <source>태그 복사</source>
+        <translation>Copy tags</translation>
+    </message>
+    <message>
+        <source>복사할 공통 값이 없습니다.</source>
+        <translation>No shared values to copy.</translation>
+    </message>
+    <message>
+        <source>태그 붙여넣기</source>
+        <translation>Paste tags</translation>
+    </message>
+    <message>
+        <source>%1개 파일에 다음 값을 적용할까요? 저장 전까지 되돌릴 수 있습니다.</source>
+        <translation>Apply these values to %1 files? You can undo this until you save.</translation>
+    </message>
+    <message>
+        <source>선택한 형식에 적용할 수 없는 값이 있습니다.</source>
+        <translation>Some values do not apply to the selected format.</translation>
+    </message>
+    <message>
+        <source>빠른 태그 편집</source>
+        <translation>Quick tag editor</translation>
+    </message>
+    <message>
+        <source>지원하는 미디어 파일을 선택하세요.</source>
+        <translation>Select a supported media file.</translation>
+    </message>
+    <message>
+        <source>온라인 서비스 설정</source>
+        <translation>Online service settings</translation>
+    </message>
+    <message>
+        <source>변경 미리보기</source>
+        <translation>Preview changes</translation>
+    </message>
+    <message>
+        <source>필드</source>
+        <translation>Field</translation>
+    </message>
+    <message>
+        <source>원래 값</source>
+        <translation>Original value</translation>
+    </message>
+    <message>
+        <source>새 값</source>
+        <translation>New value</translation>
+    </message>
+    <message>
+        <source>적용</source>
+        <translation>Apply</translation>
+    </message>
+    <message>
+        <source>취소</source>
+        <translation>Cancel</translation>
+    </message>
+    <message>
+        <source>태그 저장 확인</source>
+        <translation>Confirm tag changes</translation>
+    </message>
+    <message>
+        <source>저장</source>
+        <translation>Save</translation>
+    </message>
+    <message>
+        <source>&lt;비움&gt;</source>
+        <translation>&lt;Clear&gt;</translation>
+    </message>
+    <message>
+        <source>충돌 · 공통 필드와 원본 키 중 저장할 항목 하나를 선택하세요.</source>
+        <translation>Conflict · Choose either the common field or its native key to save.</translation>
+    </message>
+    <message>
+        <source>파일 이름 → 태그</source>
+        <translation>File name → Tags</translation>
+    </message>
+    <message>
+        <source>태그 → 이름</source>
+        <translation>Tags → File name</translation>
+    </message>
+    <message>
+        <source>자동 번호</source>
+        <translation>Auto-number</translation>
+    </message>
+    <message>
+        <source>파일을 모두 읽은 뒤 다시 시도하세요.</source>
+        <translation>Wait for all files to load and try again.</translation>
+    </message>
+    <message>
+        <source>디스크마다 다시 시작</source>
+        <translation>Restart on each disc</translation>
+    </message>
+    <message>
+        <source>총 트랙 수도 변경</source>
+        <translation>Update total tracks</translation>
+    </message>
+    <message>
+        <source>시작 번호</source>
+        <translation>Start at</translation>
+    </message>
+    <message>
+        <source>마스크</source>
+        <translation>Mask</translation>
+    </message>
+    <message>
+        <source>변경 대기에 추가</source>
+        <translation>Stage changes</translation>
+    </message>
+    <message>
+        <source>파일 이름</source>
+        <translation>File name</translation>
+    </message>
+    <message>
+        <source>파일 이름과 마스크를 확인하세요.</source>
+        <translation>Check the file name and mask.</translation>
+    </message>
+    <message>
+        <source>형식 또는 값 오류 · %1</source>
+        <translation>Invalid format or value · %1</translation>
+    </message>
+    <message>
+        <source>변경 %1개</source>
+        <translation>%1 changes</translation>
+    </message>
+    <message>
+        <source>미리 본 뒤 원본이 바뀌었습니다. 다시 읽어 주세요.</source>
+        <translation>The file changed after the preview. Reload it.</translation>
+    </message>
+    <message>
+        <source>이름을 변경하지 못했습니다. 작업 기록을 확인하세요.</source>
+        <translation>Rename failed. Check the job history.</translation>
+    </message>
+    <message>
+        <source>태그 저장</source>
+        <translation>Save tags</translation>
+    </message>
+    <message>
+        <source>백그라운드 · </source>
+        <translation>Background · </translation>
+    </message>
+    <message>
+        <source>형식</source>
+        <translation>Format</translation>
+    </message>
+    <message>
+        <source>오디오</source>
+        <translation>Audio</translation>
+    </message>
+    <message>
+        <source>이미지</source>
+        <translation>Image</translation>
+    </message>
+    <message>
+        <source>동영상</source>
+        <translation>Video</translation>
+    </message>
+    <message>
+        <source>앨범</source>
+        <translation>Album</translation>
+    </message>
+    <message>
+        <source>앨범 아티스트</source>
+        <translation>Album artist</translation>
+    </message>
+    <message>
+        <source>아티스트</source>
+        <translation>Artist</translation>
+    </message>
+    <message>
+        <source>앨범 아티스트 또는 아티스트</source>
+        <translation>Album artist or artist</translation>
+    </message>
+    <message>
+        <source>촬영 일시</source>
+        <translation>Date taken</translation>
+    </message>
+    <message>
+        <source>회차 정보</source>
+        <translation>Episode details</translation>
+    </message>
+    <message>
+        <source>제목</source>
+        <translation>Title</translation>
+    </message>
+    <message>
+        <source>연도</source>
+        <translation>Year</translation>
+    </message>
+    <message>
+        <source>트랙:00</source>
+        <translation>Track:00</translation>
+    </message>
+    <message>
+        <source>시리즈</source>
+        <translation>Series</translation>
+    </message>
+    <message>
+        <source>시즌</source>
+        <translation>Season</translation>
+    </message>
+    <message>
+        <source>확장자</source>
+        <translation>Extension</translation>
+    </message>
+    <message>
+        <source>촬영 연도</source>
+        <translation>Year taken</translation>
+    </message>
+    <message>
+        <source>촬영 월</source>
+        <translation>Month taken</translation>
+    </message>
+    <message>
+        <source> 있음</source>
+        <translation> present</translation>
+    </message>
+    <message>
+        <source>사용자 · HC</source>
+        <translation>User · HC</translation>
+    </message>
+    <message>
+        <source>사진 — 촬영 연·월 폴더로</source>
+        <translation>Photos — organize by year and month taken</translation>
+    </message>
+    <message>
+        <source>음악 — 아티스트/앨범으로</source>
+        <translation>Music — organize by artist and album</translation>
+    </message>
+    <message>
+        <source>TV — 시리즈/시즌으로</source>
+        <translation>TV — organize by series and season</translation>
+    </message>
+    <message>
+        <source>나머지 — 보고만</source>
+        <translation>Other files — report only</translation>
+    </message>
+    <message>
+        <source>규칙 %1</source>
+        <translation>Rule %1</translation>
+    </message>
+    <message>
+        <source>매일 %1</source>
+        <translation>Daily at %1</translation>
+    </message>
+    <message>
+        <source>매주 %1 %2</source>
+        <translation>Every %1 at %2</translation>
+    </message>
+    <message>
+        <source>월화수목금토일</source>
+        <translation>MTWTFSS</translation>
+    </message>
+    <message>
+        <source>%1분마다</source>
+        <translation>Every %1 min</translation>
+    </message>
+    <message>
+        <source>폴더 변경 시</source>
+        <translation>When a folder changes</translation>
+    </message>
+    <message>
+        <source>파일 작업 완료 시</source>
+        <translation>When a file operation finishes</translation>
+    </message>
+    <message>
+        <source>접근 권한</source>
+        <translation>Permissions</translation>
+    </message>
+    <message>
+        <source>대상 없음</source>
+        <translation>Target missing</translation>
+    </message>
+    <message>
+        <source>사용 중</source>
+        <translation>In use</translation>
+    </message>
+    <message>
+        <source>저장 공간 부족</source>
+        <translation>Low disk space</translation>
+    </message>
+    <message>
+        <source>시간 초과</source>
+        <translation>Timed out</translation>
+    </message>
+    <message>
+        <source>대상 변경</source>
+        <translation>Target changed</translation>
+    </message>
+    <message>
+        <source>잘못된 요청</source>
+        <translation>Invalid request</translation>
+    </message>
+    <message>
+        <source>지원하지 않는 작업</source>
+        <translation>Unsupported operation</translation>
+    </message>
+    <message>
+        <source>처리 한도 초과</source>
+        <translation>Limit exceeded</translation>
+    </message>
+    <message>
+        <source>사용 불가</source>
+        <translation>Unavailable</translation>
+    </message>
+    <message>
+        <source>기타 오류</source>
+        <translation>Other error</translation>
+    </message>
+    <message>
+        <source>오류: %1
+(%2)</source>
+        <translation>Error: %1
+(%2)</translation>
+    </message>
+    <message>
+        <source>오류 종류: %1</source>
+        <translation>Error type: %1</translation>
+    </message>
+    <message>
+        <source>오류 코드: %1</source>
+        <translation>Error code: %1</translation>
+    </message>
+    <message>
+        <source>HRESULT: 0x%1</source>
+        <translation>HRESULT: 0x%1</translation>
+    </message>
+    <message>
+        <source>Windows 오류: %1</source>
+        <translation>Windows error: %1</translation>
+    </message>
+    <message>
+        <source>작업: %1</source>
+        <translation>Operation: %1</translation>
+    </message>
+    <message>
+        <source>대상: %1</source>
+        <translation>Target: %1</translation>
+    </message>
+    <message>
+        <source>공급자: %1</source>
+        <translation>Provider: %1</translation>
+    </message>
+    <message>
+        <source>대상에 접근할 권한이 없습니다.</source>
+        <translation>You do not have permission to access this item.</translation>
+    </message>
+    <message>
+        <source>파일과 폴더의 접근 권한을 확인하세요.</source>
+        <translation>Check file and folder permissions.</translation>
+    </message>
+    <message>
+        <source>파일 또는 폴더를 찾을 수 없습니다.</source>
+        <translation>File or folder not found.</translation>
+    </message>
+    <message>
+        <source>대상이 이동하거나 삭제되었는지 확인하세요.</source>
+        <translation>Check whether the item was moved or deleted.</translation>
+    </message>
+    <message>
+        <source>다른 프로그램에서 대상을 사용하고 있습니다.</source>
+        <translation>Another application is using this item.</translation>
+    </message>
+    <message>
+        <source>사용 중인 파일을 닫은 뒤 다시 시도하세요.</source>
+        <translation>Close the file and try again.</translation>
+    </message>
+    <message>
+        <source>저장 공간이 부족합니다.</source>
+        <translation>Not enough disk space.</translation>
+    </message>
+    <message>
+        <source>대상 드라이브의 여유 공간을 확보하세요.</source>
+        <translation>Free up space on the destination drive.</translation>
+    </message>
+    <message>
+        <source>작업을 취소했습니다.</source>
+        <translation>Operation canceled.</translation>
+    </message>
+    <message>
+        <source>작업 응답 시간이 초과되었습니다.</source>
+        <translation>The operation timed out.</translation>
+    </message>
+    <message>
+        <source>연결 상태와 작업 결과를 확인하세요.</source>
+        <translation>Check the connection and the result of the operation.</translation>
+    </message>
+    <message>
+        <source>작업을 시작한 뒤 대상이 변경되었습니다.</source>
+        <translation>The item changed after the operation started.</translation>
+    </message>
+    <message>
+        <source>목록을 새로 고치고 현재 파일 상태를 확인하세요.</source>
+        <translation>Refresh the list and check the current file.</translation>
+    </message>
+    <message>
+        <source>요청한 작업의 입력이 올바르지 않습니다.</source>
+        <translation>Invalid input for this operation.</translation>
+    </message>
+    <message>
+        <source>이름과 경로, 작업 옵션을 확인하세요.</source>
+        <translation>Check the name, path and options.</translation>
+    </message>
+    <message>
+        <source>이 대상에서는 요청한 작업을 지원하지 않습니다.</source>
+        <translation>This item does not support the requested operation.</translation>
+    </message>
+    <message>
+        <source>작업이 지원하는 크기 또는 경로 한도를 초과했습니다.</source>
+        <translation>The size or path exceeds the supported limit.</translation>
+    </message>
+    <message>
+        <source>대상 범위와 경로 길이를 확인하세요.</source>
+        <translation>Check the selection and path length.</translation>
+    </message>
+    <message>
+        <source>요청한 대상이나 서비스를 사용할 수 없습니다.</source>
+        <translation>The requested item or service is unavailable.</translation>
+    </message>
+    <message>
+        <source>요청한 작업을 완료하지 못했습니다.</source>
+        <translation>Could not complete the operation.</translation>
+    </message>
+    <message>
+        <source>아래 오류 코드와 대상 정보를 확인하세요.</source>
+        <translation>Check the error code and target details below.</translation>
+    </message>
+    <message>
+        <source>태그 읽기가 꺼져 있습니다.</source>
+        <translation>Tag reading is off.</translation>
+    </message>
+    <message>
+        <source>설정의 실험실에서 태그 플러그인을 켜세요.</source>
+        <translation>Enable the tag plugin in Settings under Labs.</translation>
+    </message>
+    <message>
+        <source>승인한 폴더나 동작 범위를 확인하고 규칙을 다시 승인하세요.</source>
+        <translation>Check the approved folders and actions, then approve the rule again.</translation>
+    </message>
+    <message>
+        <source>승인 기간이 끝났거나 파일이 바뀌었습니다. 해당 항목을 다시 확인하세요.</source>
+        <translation>Approval expired or the file changed. Review the item again.</translation>
+    </message>
+    <message>
+        <source>이름이 겹치거나 휴지통을 사용할 수 없어 원본을 유지했습니다.</source>
+        <translation>The original was kept due to a name conflict or an unavailable Recycle Bin.</translation>
+    </message>
+    <message>
+        <source>계획을 완성하지 못했습니다. 시뮬레이션을 다시 실행하세요.</source>
+        <translation>The plan is incomplete. Run the simulation again.</translation>
+    </message>
+    <message>
+        <source>WMA 는 아티스트를 하나만 저장합니다.</source>
+        <translation>WMA stores one artist.</translation>
+    </message>
+    <message>
+        <source>하나로 입력하거나 &apos;; &apos; 로 이어 쓰십시오.</source>
+        <translation>Enter one name or join names with &apos;; &apos;.</translation>
+    </message>
+    <message>
+        <source>APE와 WV는 앞표지와 뒤표지를 한 장씩 저장합니다.</source>
+        <translation>APE and WV store one front cover and one back cover.</translation>
+    </message>
+    <message>
+        <source>같은 종류의 표지를 교체하세요.</source>
+        <translation>Replace the existing cover of that type.</translation>
+    </message>
+    <message>
+        <source>XMP Toolkit 구성요소가 필요합니다.</source>
+        <translation>XMP Toolkit is required.</translation>
+    </message>
+    <message>
+        <source>ExifTool 구성요소가 필요합니다.</source>
+        <translation>ExifTool is required.</translation>
+    </message>
+    <message>
+        <source>태그 관리의 형식과 엔진에서 구성요소 상태를 확인하세요.</source>
+        <translation>Check component status under Tag Management, Formats and Engines.</translation>
+    </message>
+    <message>
+        <source>기록한 태그 또는 미디어 본문이 예상과 다릅니다.</source>
+        <translation>The saved tags or media content differ from the expected result.</translation>
+    </message>
+    <message>
+        <source>저장 결과를 확인한 뒤 다시 시도하세요.</source>
+        <translation>Check the saved file and try again.</translation>
+    </message>
+    <message>
+        <source>태그 데이터의 형식이 올바르지 않습니다.</source>
+        <translation>Invalid tag data format.</translation>
+    </message>
+    <message>
+        <source>태그를 읽는 데 필요한 데이터가 허용 범위를 넘었습니다.</source>
+        <translation>Reading these tags requires more data than allowed.</translation>
+    </message>
+    <message>
+        <source>태그 읽기 제한 시간을 넘었습니다.</source>
+        <translation>Tag reading timed out.</translation>
+    </message>
+    <message>
+        <source>저장 장치의 연결을 확인하고 다시 시도하세요.</source>
+        <translation>Check the storage connection and try again.</translation>
+    </message>
+    <message>
+        <source>태그 읽기 프로세스가 중단되었습니다.</source>
+        <translation>The tag reader stopped unexpectedly.</translation>
+    </message>
+    <message>
+        <source>태그 플러그인을 사용할 수 없습니다.</source>
+        <translation>The tag plugin is unavailable.</translation>
+    </message>
+    <message>
+        <source>프로그램과 함께 배포된 태그 플러그인의 버전을 확인하세요.</source>
+        <translation>Check the version of the bundled tag plugin.</translation>
+    </message>
+    <message>
+        <source>태그 캐시를 관리할 수 없습니다.</source>
+        <translation>Could not manage the tag cache.</translation>
+    </message>
+    <message>
+        <source>설정 폴더의 권한과 여유 공간을 확인하고 다시 시도하세요.</source>
+        <translation>Check permissions and free space in the settings folder, then try again.</translation>
+    </message>
+    <message>
+        <source>태그를 읽는 동안 파일이 바뀌었습니다.</source>
+        <translation>The file changed while reading tags.</translation>
+    </message>
+    <message>
+        <source>목록을 새로 고치세요.</source>
+        <translation>Refresh the list.</translation>
+    </message>
+    <message>
+        <source>태그를 읽을 권한이 없습니다.</source>
+        <translation>You do not have permission to read tags.</translation>
+    </message>
+    <message>
+        <source>태그를 읽을 파일을 열 수 없습니다.</source>
+        <translation>Could not open the file to read tags.</translation>
+    </message>
+    <message>
+        <source>태그 읽기를 취소했습니다.</source>
+        <translation>Tag reading canceled.</translation>
+    </message>
+    <message>
+        <source>태그 읽기를 지원하지 않는 형식입니다.</source>
+        <translation>This format does not support tag reading.</translation>
+    </message>
+    <message>
+        <source>PSD·PSB 파일에 합성 이미지가 저장되어 있지 않습니다.</source>
+        <translation>This PSD or PSB file has no composite image.</translation>
+    </message>
+    <message>
+        <source>이 폴더를 검색할 수 있는 HC 색인이 없습니다.</source>
+        <translation>No HC index covers this folder.</translation>
+    </message>
+    <message>
+        <source>파일 색인 설정에서 해당 볼륨의 색인 상태를 확인하세요.</source>
+        <translation>Check the volume status in File Index settings.</translation>
+    </message>
+    <message>
+        <source>HC 색인기에 연결할 수 없습니다.</source>
+        <translation>Could not connect to HC Indexer.</translation>
+    </message>
+    <message>
+        <source>색인기 실행 상태를 확인하세요.</source>
+        <translation>Check that the indexer is running.</translation>
+    </message>
+    <message>
+        <source>HC 색인기의 검색 응답을 읽지 못했습니다.</source>
+        <translation>Could not read the response from HC Indexer.</translation>
+    </message>
+    <message>
+        <source>검색을 다시 실행하세요.</source>
+        <translation>Run the search again.</translation>
+    </message>
+    <message>
+        <source>이 PSD·PSB 합성 이미지는 ZIP 압축을 사용합니다. 비압축 또는 RLE 합성 이미지를 지원합니다.</source>
+        <translation>This PSD or PSB composite uses ZIP compression. Uncompressed and RLE composites are supported.</translation>
+    </message>
+    <message>
+        <source>다른 작업이 기록 또는 설정을 사용하고 있습니다.</source>
+        <translation>Another operation is using the history or settings.</translation>
+    </message>
+    <message>
+        <source>진행 중인 작업이 끝난 뒤 다시 시도하세요.</source>
+        <translation>Wait for it to finish and try again.</translation>
+    </message>
+    <message>
+        <source>작업 이력 파일을 삭제하지 못했습니다.</source>
+        <translation>Could not delete the operation history file.</translation>
+    </message>
+    <message>
+        <source>이력 폴더의 접근 권한과 파일 사용 상태를 확인하세요.</source>
+        <translation>Check history folder permissions and whether the file is in use.</translation>
+    </message>
+    <message>
+        <source>ZIPX 분할 파일이 이미 있거나 다른 작업에서 변경되었습니다.</source>
+        <translation>A split ZIPX part already exists or another operation changed it.</translation>
+    </message>
+    <message>
+        <source>모든 조각을 확인하고 다른 이름으로 다시 시도하세요.</source>
+        <translation>Check all parts and try another name.</translation>
+    </message>
+    <message>
+        <source>분할 ZIPX 교체를 복구할 수 없습니다.</source>
+        <translation>Could not recover the split ZIPX replacement.</translation>
+    </message>
+    <message>
+        <source>대상 폴더의 압축 파일과 .hc-zipx 복구 파일을 보존하세요.</source>
+        <translation>Keep the archives and .hc-zipx recovery files in the destination folder.</translation>
+    </message>
+    <message>
+        <source>파일 목록이 암호화된 ZIPX는 지원하지 않습니다.</source>
+        <translation>ZIPX archives with encrypted file lists are unsupported.</translation>
+    </message>
+    <message>
+        <source>플러그인의 압축 형식 또는 암호화 결과를 검증할 수 없습니다.</source>
+        <translation>Could not verify the plugin&apos;s archive format or encryption result.</translation>
+    </message>
+    <message>
+        <source>생성 지원을 다시 확인하거나 내장 7-Zip을 선택하세요.</source>
+        <translation>Check creation support or select the built-in 7-Zip engine.</translation>
+    </message>
+    <message>
+        <source>비밀번호 길이와 허용 문자를 확인하세요.</source>
+        <translation>Check password length and allowed characters.</translation>
+    </message>
+    <message>
+        <source>자동 풀림 파일은 7z의 LZMA2, LZMA, PPMd, 저장 방식만 지원합니다.</source>
+        <translation>Self-extracting files support only 7z with LZMA2, LZMA, PPMd or Store.</translation>
+    </message>
+    <message>
+        <source>자동 풀림 파일을 만들거나 검증할 수 없습니다.</source>
+        <translation>Could not create or verify the self-extracting file.</translation>
+    </message>
+    <message>
+        <source>저장 공간과 설치 파일을 확인하세요.</source>
+        <translation>Check disk space and the installed files.</translation>
+    </message>
+    <message>
+        <source>압축 파일의 저장 위치가 압축할 폴더 안에 있습니다.</source>
+        <translation>The archive destination is inside the folder being compressed.</translation>
+    </message>
+    <message>
+        <source>압축 대상 폴더 밖의 저장 위치를 선택하세요.</source>
+        <translation>Choose a destination outside the folder being compressed.</translation>
+    </message>
+    <message>
+        <source>건너뛴 입력 또는 출력이 있어 원본을 모두 유지했습니다.</source>
+        <translation>All originals were kept because some inputs or outputs were skipped.</translation>
+    </message>
+    <message>
+        <source>원본 삭제를 사용하려면 파일 시스템 항목을 선택하고, 폴더는 구조를 보존해 하위 폴더까지 압축하세요.</source>
+        <translation>To delete originals, select file system items and include subfolders with the folder structure intact.</translation>
+    </message>
+    <message>
+        <source>저장한 파일을 삭제 작업 중 보호할 수 없어 원본을 유지했습니다.</source>
+        <translation>The originals were kept because the saved file could not be protected during deletion.</translation>
+    </message>
+    <message>
+        <source>압축 해제 요청의 대상이나 저장 위치가 올바르지 않습니다.</source>
+        <translation>Invalid archive or extraction destination.</translation>
+    </message>
+    <message>
+        <source>이 플러그인의 실행이 승인되지 않았습니다.</source>
+        <translation>This plugin has not been approved to run.</translation>
+    </message>
+    <message>
+        <source>플러그인 설정에서 파일과 권한을 검사하고 승인하세요.</source>
+        <translation>Check the file and permissions in Plugin settings, then approve it.</translation>
+    </message>
+    <message>
+        <source>플러그인에 필요한 권한이 승인되지 않았습니다.</source>
+        <translation>Required plugin permissions have not been approved.</translation>
+    </message>
+    <message>
+        <source>플러그인 설정의 승인 권한을 확인하세요.</source>
+        <translation>Check approved permissions in Plugin settings.</translation>
+    </message>
+    <message>
+        <source>현재 호스트에서 이 플러그인의 형식 또는 기능을 지원하지 않습니다.</source>
+        <translation>This host does not support the plugin format or feature.</translation>
+    </message>
+    <message>
+        <source>이 작업에서는 해당 링크 또는 재분석 지점을 지원하지 않습니다.</source>
+        <translation>This operation does not support this link or reparse point.</translation>
+    </message>
+    <message>
+        <source>확인 이후 파일 또는 복구 기록이 변경되었습니다.</source>
+        <translation>The file or recovery record changed after verification.</translation>
+    </message>
+    <message>
+        <source>목록이나 기록을 다시 읽고 현재 상태를 확인하세요.</source>
+        <translation>Reload the list or history and check the current state.</translation>
+    </message>
+    <message>
+        <source>도우미와 연결이 끊겨 변경 결과를 확정하지 못했습니다.</source>
+        <translation>The helper disconnected before the changes could be confirmed.</translation>
+    </message>
+    <message>
+        <source>대상·원본과 작업 기록을 확인하세요. 자동 재실행하지 않습니다.</source>
+        <translation>Check the source, destination and operation history. The operation will not retry automatically.</translation>
+    </message>
+    <message>
+        <source>도우미의 임시 파일 정리 완료를 아직 확인하지 못했습니다.</source>
+        <translation>The helper has not confirmed temporary file cleanup yet.</translation>
+    </message>
+    <message>
+        <source>작업 기록과 보존 파일을 확인하세요.</source>
+        <translation>Check the operation history and retained files.</translation>
+    </message>
+    <message>
+        <source>보안 작업 결과 기록을 저장하지 못했습니다.</source>
+        <translation>Could not save the security operation result.</translation>
+    </message>
+    <message>
+        <source>원래 권한 백업은 유지됩니다. 현재 권한과 복구 결과를 확인하세요.</source>
+        <translation>The original permissions backup was kept. Check current permissions and recovery results.</translation>
+    </message>
+    <message>
+        <source>권한 작업은 처리했지만 요청 이력을 저장하지 못했습니다.</source>
+        <translation>Permissions were processed, but the request history could not be saved.</translation>
+    </message>
+    <message>
+        <source>작업 결과와 보안 백업을 확인하세요.</source>
+        <translation>Check the result and security backup.</translation>
+    </message>
+    <message>
+        <source>원본 위치와 백업을 찾을 수 없습니다.</source>
+        <translation>Could not find the original location or backup.</translation>
+    </message>
+    <message>
+        <source>보존된 파일을 확인하세요.</source>
+        <translation>Check the retained files.</translation>
+    </message>
+    <message>
+        <source>파일 내용은 복사되었지만 대상의 파일 속성이 원본과 다릅니다.</source>
+        <translation>File content was copied, but destination attributes differ from the original.</translation>
+    </message>
+    <message>
+        <source>대상의 속성 지원 및 정책을 확인하세요. 이동 작업의 원본은 유지됩니다.</source>
+        <translation>Check attribute support and policies at the destination. Move operations keep the original.</translation>
+    </message>
+    <message>
+        <source>중단 전 목적지 저장 완료 기록(건):</source>
+        <translation>Destination saves recorded before interruption:</translation>
+    </message>
+    <message>
+        <source>확인을 위해 보존한 파일:</source>
+        <translation>Files kept for verification:</translation>
+    </message>
+    <message>
+        <source>이름을 변경하여 보관한 기존 대상 파일:</source>
+        <translation>Existing destination files kept under new names:</translation>
+    </message>
+    <message>
+        <source>자동 이름 변경을 완료하지 못해 해당 항목을 중단했습니다. 기존 대상을 덮어쓰지 않습니다.</source>
+        <translation>Automatic renaming failed. Processing stopped for this item without overwriting the destination.</translation>
+    </message>
+    <message>
+        <source>현재 저장을 마친 뒤 다른 대상에 저장하십시오.</source>
+        <translation>Finish the current save before saving elsewhere.</translation>
+    </message>
+    <message>
+        <source>저장을 완료하지 못했습니다. 편집 내용은 유지됩니다. 다시 저장하거나 다른 이름으로 저장하십시오.</source>
+        <translation>Could not save. Your edits are intact. Retry or use Save As.</translation>
+    </message>
+    <message>
+        <source>EPUBCheck를 통과하지 못했습니다. 기본 검사·EPUBCheck 진단과 설정의 Java·JAR 경로를 확인한 뒤 다시 저장하십시오.</source>
+        <translation>EPUBCheck failed. Review basic checks, EPUBCheck diagnostics and the Java and JAR paths in Settings, then save again.</translation>
+    </message>
+    <message>
+        <source>원본이 변경되었습니다. 다시 읽거나 다른 이름으로 저장하십시오.</source>
+        <translation>The original changed. Reload or use Save As.</translation>
+    </message>
+    <message>
+        <source>파일을 찾을 수 없습니다.</source>
+        <translation>File not found.</translation>
+    </message>
+    <message>
+        <source>파일에 접근할 권한이 없습니다.</source>
+        <translation>You do not have permission to access the file.</translation>
+    </message>
+    <message>
+        <source>텍스트는 16 MiB, 문서 입력은 64 MiB 이하를 지원합니다.</source>
+        <translation>Text supports up to 16 MiB and document input up to 64 MiB.</translation>
+    </message>
+    <message>
+        <source>문자의 인코딩과 파일 형식을 확인하십시오.</source>
+        <translation>Check the encoding and file format.</translation>
+    </message>
+    <message>
+        <source>복구 사본 작업에 실패했습니다. 기존 사본을 유지합니다.</source>
+        <translation>Recovery copy failed. The previous copy was kept.</translation>
+    </message>
+    <message>
+        <source>원본 저장 연결이 없습니다. 다른 이름으로 저장하십시오.</source>
+        <translation>No link to the original save location. Use Save As.</translation>
+    </message>
+    <message>
+        <source>저장은 완료했으며 정리 작업을 다시 확인해야 합니다.</source>
+        <translation>Saved. Cleanup still needs verification.</translation>
+    </message>
+    <message>
+        <source>태그 검색 조건 또는 태그 설정을 확인하세요.</source>
+        <translation>Check your tag search filters and tag settings.</translation>
+    </message>
+    <message>
+        <source>색인 갱신 중</source>
+        <translation>Updating index</translation>
+    </message>
+    <message>
+        <source>첫 색인 작성 중</source>
+        <translation>Building first index</translation>
+    </message>
+    <message>
+        <source>연결 해제</source>
+        <translation>Disconnected</translation>
+    </message>
+    <message>
+        <source>색인 사용 불가</source>
+        <translation>Index unavailable</translation>
+    </message>
+    <message>
+        <source>일부 하위 폴더만 색인됨</source>
+        <translation>Only some subfolders are indexed</translation>
+    </message>
+    <message>
+        <source>검색 범위에 색인된 볼륨이 없습니다.</source>
+        <translation>No indexed volumes in the search scope.</translation>
+    </message>
+    <message>
+        <source>HC 색인기에 연결할 수 없습니다. 색인기 실행 상태를 확인하세요.</source>
+        <translation>Could not connect to HC Indexer. Check that it is running.</translation>
+    </message>
+    <message>
+        <source>본문 검색은 사용자 모드에서 사용할 수 있습니다.</source>
+        <translation>Content search is available in user mode.</translation>
+    </message>
+    <message>
+        <source>본문 색인이 꺼져 있습니다.</source>
+        <translation>Content indexing is off.</translation>
+    </message>
+    <message>
+        <source>본문 색인을 새 형식으로 다시 만드는 중입니다.%1</source>
+        <translation>Rebuilding the content index in the new format.%1</translation>
+    </message>
+    <message>
+        <source>본문 색인 중입니다.%1</source>
+        <translation>Indexing content.%1</translation>
+    </message>
+    <message>
+        <source>본문 색인이 준비되지 않았습니다.</source>
+        <translation>The content index is not ready.</translation>
+    </message>
+    <message>
+        <source>태그 검색을 지원하는 HC 색인기가 필요합니다.</source>
+        <translation>Tag search requires a compatible HC Indexer.</translation>
+    </message>
+    <message>
+        <source>HC 색인기의 검색 응답을 읽지 못했습니다. 검색을 다시 실행하세요.</source>
+        <translation>Could not read the HC Indexer response. Run the search again.</translation>
+    </message>
+</context>
+<context>
+    <name>TagCommands</name>
+    <message>
+        <source>빠른 태그 편집</source>
+        <translation>Quick tag editor</translation>
+    </message>
+    <message>
+        <source>태그 편집기에서 열기</source>
+        <translation>Open in tag editor</translation>
+    </message>
+    <message>
+        <source>저장</source>
+        <translation>Save</translation>
+    </message>
+    <message>
+        <source>되돌리기</source>
+        <translation>Revert</translation>
+    </message>
+    <message>
+        <source>두 패널로 보기</source>
+        <translation>Show in two panels</translation>
+    </message>
+    <message>
+        <source>매칭</source>
+        <translation>Match</translation>
+    </message>
+    <message>
+        <source>작품 정보</source>
+        <translation>Work info</translation>
+    </message>
+    <message>
+        <source>메타데이터로 정리…</source>
+        <translation>Organize by metadata…</translation>
+    </message>
+    <message>
+        <source>태그 복사</source>
+        <translation>Copy tags</translation>
+    </message>
+    <message>
+        <source>태그 붙여넣기…</source>
+        <translation>Paste tags…</translation>
+    </message>
+    <message>
+        <source>아트워크 추출…</source>
+        <translation>Extract artwork…</translation>
+    </message>
+</context>
+<context>
+    <name>TagFields</name>
+    <message>
+        <source>이름</source>
+        <translation>Name</translation>
+    </message>
+    <message>
+        <source>형식</source>
+        <translation>Format</translation>
+    </message>
+    <message>
+        <source>제목</source>
+        <translation>Title</translation>
+    </message>
+    <message>
+        <source>아티스트</source>
+        <translation>Artist</translation>
+    </message>
+    <message>
+        <source>앨범</source>
+        <translation>Album</translation>
+    </message>
+    <message>
+        <source>앨범 아티스트</source>
+        <translation>Album artist</translation>
+    </message>
+    <message>
+        <source>트랙</source>
+        <translation>Track</translation>
+    </message>
+    <message>
+        <source>전체 트랙</source>
+        <translation>Total tracks</translation>
+    </message>
+    <message>
+        <source>디스크</source>
+        <translation>Disc</translation>
+    </message>
+    <message>
+        <source>전체 디스크</source>
+        <translation>Total discs</translation>
+    </message>
+    <message>
+        <source>연도</source>
+        <translation>Year</translation>
+    </message>
+    <message>
+        <source>날짜</source>
+        <translation>Date</translation>
+    </message>
+    <message>
+        <source>장르</source>
+        <translation>Genre</translation>
+    </message>
+    <message>
+        <source>평점</source>
+        <translation>Rating</translation>
+    </message>
+    <message>
+        <source>설명</source>
+        <translation>Description</translation>
+    </message>
+    <message>
+        <source>저작권</source>
+        <translation>Copyright</translation>
+    </message>
+    <message>
+        <source>키워드</source>
+        <translation>Keywords</translation>
+    </message>
+    <message>
+        <source>작곡가</source>
+        <translation>Composer</translation>
+    </message>
+    <message>
+        <source>가사</source>
+        <translation>Lyrics</translation>
+    </message>
+    <message>
+        <source>길이</source>
+        <translation>Duration</translation>
+    </message>
+    <message>
+        <source>BPM</source>
+        <translation>BPM</translation>
+    </message>
+    <message>
+        <source>촬영 일시</source>
+        <translation>Date taken</translation>
+    </message>
+    <message>
+        <source>카메라</source>
+        <translation>Camera</translation>
+    </message>
+    <message>
+        <source>렌즈</source>
+        <translation>Lens</translation>
+    </message>
+    <message>
+        <source>ISO</source>
+        <translation>ISO</translation>
+    </message>
+    <message>
+        <source>GPS</source>
+        <translation>GPS</translation>
+    </message>
+    <message>
+        <source>노출 시간</source>
+        <translation>Exposure time</translation>
+    </message>
+    <message>
+        <source>초점 거리</source>
+        <translation>Focal length</translation>
+    </message>
+    <message>
+        <source>방향</source>
+        <translation>Orientation</translation>
+    </message>
+    <message>
+        <source>프로그램</source>
+        <translation>Show</translation>
+    </message>
+    <message>
+        <source>시즌</source>
+        <translation>Season</translation>
+    </message>
+    <message>
+        <source>회차</source>
+        <translation>Episode</translation>
+    </message>
+    <message>
+        <source>IMDb ID</source>
+        <translation>IMDb ID</translation>
+    </message>
+    <message>
+        <source>TMDB ID</source>
+        <translation>TMDB ID</translation>
+    </message>
+    <message>
+        <source>MusicBrainz 트랙 ID</source>
+        <translation>MusicBrainz track ID</translation>
+    </message>
+    <message>
+        <source>MusicBrainz 음반 ID</source>
+        <translation>MusicBrainz release ID</translation>
+    </message>
+    <message>
+        <source>트랙 게인</source>
+        <translation>Track gain</translation>
+    </message>
+    <message>
+        <source>앨범 게인</source>
+        <translation>Album gain</translation>
+    </message>
+    <message>
+        <source>트랙 피크</source>
+        <translation>Track peak</translation>
+    </message>
+    <message>
+        <source>앨범 피크</source>
+        <translation>Album peak</translation>
+    </message>
+</context>
+<context>
+    <name>UserMenu</name>
+    <message>
+        <source>태그(&amp;G)</source>
+        <translation>Ta&amp;gs</translation>
+    </message>
+</context>
+<context>
+    <name>hc::automation::ScriptEditor</name>
+    <message>
+        <source>찾기</source>
+        <translation>Find</translation>
+    </message>
+    <message>
+        <source>이전</source>
+        <translation>Previous</translation>
+    </message>
+    <message>
+        <source>다음</source>
+        <translation>Next</translation>
+    </message>
+    <message>
+        <source>닫기</source>
+        <translation>Close</translation>
+    </message>
+    <message>
+        <source>줄 %1, 열 %2</source>
+        <translation>Line %1, column %2</translation>
+    </message>
+    <message>
+        <source>Lua 문법</source>
+        <translation>Lua syntax</translation>
+    </message>
+    <message>
+        <source>경고 · </source>
+        <translation>Warning · </translation>
+    </message>
+    <message>
+        <source>오류 · </source>
+        <translation>Error · </translation>
+    </message>
+    <message>
+        <source>일치하는 내용이 없습니다.</source>
+        <translation>No matches.</translation>
+    </message>
+    <message>
+        <source>&lt;a href=&apos;fix&apos; style=&apos;color:%1&apos;&gt;빠른 수정: %2 로 바꾸기&lt;/a&gt; &amp;nbsp; Alt+Enter</source>
+        <translation>&lt;a href=&apos;fix&apos; style=&apos;color:%1&apos;&gt;Quick fix: Replace with %2&lt;/a&gt; &amp;nbsp; Alt+Enter</translation>
+    </message>
+    <message>
+        <source>즉시 실행 · 수동 전용</source>
+        <translation>Run now · Manual only</translation>
+    </message>
+    <message>
+        <source>계획 · 규칙 모드 전용</source>
+        <translation>Plan · Rule mode only</translation>
+    </message>
+    <message>
+        <source>수동 · 규칙 모드</source>
+        <translation>Manual and rule modes</translation>
+    </message>
+    <message>
+        <source>규칙 모드에서 사용 불가</source>
+        <translation>Unavailable in rule mode</translation>
+    </message>
+    <message>
+        <source>수동 모드에서 사용 불가</source>
+        <translation>Unavailable in manual mode</translation>
+    </message>
+    <message>
+        <source>매개변수</source>
+        <translation>Parameters</translation>
+    </message>
+    <message>
+        <source>반환</source>
+        <translation>Returns</translation>
+    </message>
+    <message>
+        <source>대신 쓸 것</source>
+        <translation>Use instead</translation>
+    </message>
+    <message>
+        <source>예제</source>
+        <translation>Example</translation>
+    </message>
+    <message>
+        <source>읽기 전용</source>
+        <translation>Read-only</translation>
+    </message>
+    <message>
+        <source>지원 형식에서 쓰기 가능</source>
+        <translation>Writable in supported formats</translation>
+    </message>
+    <message>
+        <source>파일 형식에 맞는 원본 키에서 %1 값을 읽습니다.</source>
+        <translation>Reads %1 from the native key for the file format.</translation>
+    </message>
+    <message>
+        <source>여러 값은 Lua 배열로 반환합니다.</source>
+        <translation>Multiple values are returned as a Lua array.</translation>
+    </message>
+    <message>
+        <source>미디어 분석으로 얻는 기술 정보입니다.</source>
+        <translation>Technical details obtained from media analysis.</translation>
+    </message>
+    <message>
+        <source>원본 키</source>
+        <translation>Native key</translation>
+    </message>
+    <message>
+        <source>같은 필드</source>
+        <translation>Equivalent field</translation>
+    </message>
+    <message>
+        <source>열 · 태그 › %1</source>
+        <translation>Column · Tags › %1</translation>
+    </message>
+    <message>
+        <source>마스크 토큰</source>
+        <translation>Mask token</translation>
+    </message>
+</context>
+<context>
+    <name>hc::rules::BackgroundController</name>
+    <message>
+        <source>HyperCommander · 자동 정리</source>
+        <translation>HyperCommander · Auto-organize</translation>
+    </message>
+    <message>
+        <source>열기</source>
+        <translation>Open</translation>
+    </message>
+    <message>
+        <source>자동화 일시 중지</source>
+        <translation>Pause automation</translation>
+    </message>
+    <message>
+        <source>완전히 끝내기</source>
+        <translation>Exit completely</translation>
+    </message>
+    <message>
+        <source>백그라운드</source>
+        <translation>Background</translation>
+    </message>
+    <message>
+        <source>자동 정리</source>
+        <translation>Auto-organize</translation>
+    </message>
+    <message>
+        <source>확인이 필요한 작업이 있습니다.</source>
+        <translation>Some operations need your attention.</translation>
+    </message>
+    <message>
+        <source>작업을 마쳤습니다.</source>
+        <translation>Operation complete.</translation>
+    </message>
+</context>
+<context>
+    <name>hc::rules::PlanPreview</name>
+    <message>
+        <source>결과</source>
+        <translation>Result</translation>
+    </message>
+    <message>
+        <source>원본</source>
+        <translation>Source</translation>
+    </message>
+    <message>
+        <source>→ 대상</source>
+        <translation>→ Destination</translation>
+    </message>
+    <message>
+        <source>규칙</source>
+        <translation>Rule</translation>
+    </message>
+    <message>
+        <source>메모</source>
+        <translation>Notes</translation>
+    </message>
+    <message>
+        <source>같은 이름 → 번호 붙임</source>
+        <translation>Duplicate name → Add number</translation>
+    </message>
+    <message>
+        <source>전체</source>
+        <translation>All</translation>
+    </message>
+    <message>
+        <source>이동</source>
+        <translation>Move</translation>
+    </message>
+    <message>
+        <source>이동·이름</source>
+        <translation>Move and rename</translation>
+    </message>
+    <message>
+        <source>복사</source>
+        <translation>Copy</translation>
+    </message>
+    <message>
+        <source>이름</source>
+        <translation>Name</translation>
+    </message>
+    <message>
+        <source>충돌</source>
+        <translation>Conflict</translation>
+    </message>
+    <message>
+        <source>건너뜀</source>
+        <translation>Skipped</translation>
+    </message>
+    <message>
+        <source>변경 없음</source>
+        <translation>Unchanged</translation>
+    </message>
+    <message>
+        <source>확인 대기</source>
+        <translation>Pending review</translation>
+    </message>
+    <message>
+        <source>범위 밖</source>
+        <translation>Out of scope</translation>
+    </message>
+    <message>
+        <source>태그</source>
+        <translation>Tags</translation>
+    </message>
+    <message>
+        <source>딸림</source>
+        <translation>Companions</translation>
+    </message>
+    <message>
+        <source>완료</source>
+        <translation>Done</translation>
+    </message>
+    <message>
+        <source>허용 동작과 충돌 정책 확인</source>
+        <translation>Review allowed actions and conflict policy</translation>
+    </message>
+    <message>
+        <source>같은 이름이 있음</source>
+        <translation>Name already in use</translation>
+    </message>
+    <message>
+        <source>촬영 일시 없음</source>
+        <translation>Missing date taken</translation>
+    </message>
+    <message>
+        <source>태그 부족</source>
+        <translation>Missing tags</translation>
+    </message>
+    <message>
+        <source>일치 없음</source>
+        <translation>No match</translation>
+    </message>
+    <message>
+        <source>규칙에서 건너뜀</source>
+        <translation>Skipped by rule</translation>
+    </message>
+</context>
+<context>
+    <name>hc::rules::RuleDialog</name>
+    <message>
+        <source>메타데이터로 정리 — %1.hcrule</source>
+        <translation>Organize by metadata — %1.hcrule</translation>
+    </message>
+    <message>
+        <source>새 규칙</source>
+        <translation>New rule</translation>
+    </message>
+    <message>
+        <source>복제</source>
+        <translation>Duplicate</translation>
+    </message>
+    <message>
+        <source>삭제</source>
+        <translation>Delete</translation>
+    </message>
+    <message>
+        <source>시뮬레이션</source>
+        <translation>Simulate</translation>
+    </message>
+    <message>
+        <source>실행</source>
+        <translation>Run</translation>
+    </message>
+    <message>
+        <source>자동 실행 등록…</source>
+        <translation>Schedule automatic runs…</translation>
+    </message>
+    <message>
+        <source>저장</source>
+        <translation>Save</translation>
+    </message>
+    <message>
+        <source>저장했습니다.</source>
+        <translation>Saved.</translation>
+    </message>
+    <message>
+        <source>저장할 수 없습니다. 이름과 구문을 확인하세요.</source>
+        <translation>Could not save. Check the name and syntax.</translation>
+    </message>
+    <message>
+        <source>가져오기</source>
+        <translation>Import</translation>
+    </message>
+    <message>
+        <source>정리 규칙 (*.hcrule)</source>
+        <translation>Organization rules (*.hcrule)</translation>
+    </message>
+    <message>
+        <source>규칙 형식이나 버전을 확인하세요.</source>
+        <translation>Check the rule format or version.</translation>
+    </message>
+    <message>
+        <source>가져온 규칙입니다. 자동 실행 등록 전에 다시 승인하세요.</source>
+        <translation>Imported rule. Approve it again before scheduling automatic runs.</translation>
+    </message>
+    <message>
+        <source>내보내기</source>
+        <translation>Export</translation>
+    </message>
+    <message>
+        <source>규칙 파일을 저장할 수 없습니다.</source>
+        <translation>Could not save the rule file.</translation>
+    </message>
+    <message>
+        <source>대상</source>
+        <translation>Scope</translation>
+    </message>
+    <message>
+        <source>원본 폴더</source>
+        <translation>Source folder</translation>
+    </message>
+    <message>
+        <source>대상에 폴더 추가</source>
+        <translation>Add folder to scope</translation>
+    </message>
+    <message>
+        <source>범위 설정…</source>
+        <translation>Scope settings…</translation>
+    </message>
+    <message>
+        <source>범위 설정</source>
+        <translation>Scope settings</translation>
+    </message>
+    <message>
+        <source>목적지 루트</source>
+        <translation>Destination root</translation>
+    </message>
+    <message>
+        <source>이동</source>
+        <translation>Move</translation>
+    </message>
+    <message>
+        <source>복사</source>
+        <translation>Copy</translation>
+    </message>
+    <message>
+        <source>이름 바꾸기</source>
+        <translation>Rename</translation>
+    </message>
+    <message>
+        <source>태그 쓰기</source>
+        <translation>Write tags</translation>
+    </message>
+    <message>
+        <source>충돌</source>
+        <translation>Conflict</translation>
+    </message>
+    <message>
+        <source>마지막 규칙으로 다시 생성</source>
+        <translation>Regenerate from last rule</translation>
+    </message>
+    <message>
+        <source>다시 생성</source>
+        <translation>Regenerate</translation>
+    </message>
+    <message>
+        <source>마지막 규칙으로 Lua를 다시 생성하면 직접 수정한 내용이 사라집니다. 다시 생성할까요?</source>
+        <translation>Regenerating Lua from the last rule will discard manual edits. Regenerate?</translation>
+    </message>
+    <message>
+        <source>취소</source>
+        <translation>Cancel</translation>
+    </message>
+    <message>
+        <source>규칙 (위에서부터 첫 일치)</source>
+        <translation>Rules (first match from the top)</translation>
+    </message>
+    <message>
+        <source>규칙</source>
+        <translation>Rule</translation>
+    </message>
+    <message>
+        <source>규칙 이름</source>
+        <translation>Rule name</translation>
+    </message>
+    <message>
+        <source>이름</source>
+        <translation>Name</translation>
+    </message>
+    <message>
+        <source>두 번 눌러 이름 바꾸기</source>
+        <translation>Double-click to rename</translation>
+    </message>
+    <message>
+        <source>조건</source>
+        <translation>Conditions</translation>
+    </message>
+    <message>
+        <source>그대로</source>
+        <translation>Keep as is</translation>
+    </message>
+    <message>
+        <source>목적지 루트 추가</source>
+        <translation>Add destination root</translation>
+    </message>
+    <message>
+        <source>경로 토큰</source>
+        <translation>Path tokens</translation>
+    </message>
+    <message>
+        <source>경로</source>
+        <translation>Path</translation>
+    </message>
+    <message>
+        <source>태그 키</source>
+        <translation>Tag key</translation>
+    </message>
+    <message>
+        <source>새 값</source>
+        <translation>New value</translation>
+    </message>
+    <message>
+        <source>동작</source>
+        <translation>Action</translation>
+    </message>
+    <message>
+        <source>충돌: 이름 뒤에 번호</source>
+        <translation>Conflict: Append a number</translation>
+    </message>
+    <message>
+        <source>충돌: 동일 내용이면 휴지통</source>
+        <translation>Conflict: Recycle identical files</translation>
+    </message>
+    <message>
+        <source>충돌: 건너뜀</source>
+        <translation>Conflict: Skip</translation>
+    </message>
+    <message>
+        <source>충돌: 덮어쓰기</source>
+        <translation>Conflict: Overwrite</translation>
+    </message>
+    <message>
+        <source>태그 부족: 건너뛰고 보고</source>
+        <translation>Missing tags: Skip and report</translation>
+    </message>
+    <message>
+        <source>태그 부족: _로 대체</source>
+        <translation>Missing tags: Substitute _</translation>
+    </message>
+    <message>
+        <source>태그 쓰기: 하지 않음</source>
+        <translation>Tags: Do not write</translation>
+    </message>
+    <message>
+        <source>태그 쓰기: 지정 값 쓰기</source>
+        <translation>Tags: Write specified values</translation>
+    </message>
+    <message>
+        <source>예외</source>
+        <translation>Exceptions</translation>
+    </message>
+    <message>
+        <source>미리보기</source>
+        <translation>Preview</translation>
+    </message>
+    <message>
+        <source>생성된 스크립트</source>
+        <translation>Generated script</translation>
+    </message>
+    <message>
+        <source>시각</source>
+        <translation>Time</translation>
+    </message>
+    <message>
+        <source>실행 주체</source>
+        <translation>Run by</translation>
+    </message>
+    <message>
+        <source>결과</source>
+        <translation>Result</translation>
+    </message>
+    <message>
+        <source>실행 기록</source>
+        <translation>Run history</translation>
+    </message>
+    <message>
+        <source>중지</source>
+        <translation>Stop</translation>
+    </message>
+    <message>
+        <source>시뮬레이션은 사용자 파일을 변경하지 않습니다</source>
+        <translation>Simulation leaves your files unchanged</translation>
+    </message>
+    <message>
+        <source> + 이름</source>
+        <translation> + Name</translation>
+    </message>
+    <message>
+        <source>스크립트 전용 — Lua를 직접 고쳐서 이 화면에서는 편집할 수 없습니다. 아래는 마지막으로 생성한 규칙의 요약이며, 실제로 실행되는 내용과 다를 수 있습니다.</source>
+        <translation>Script only — Lua was edited manually. This view shows a read-only summary of the last generated rules, which may differ from the script that runs.</translation>
+    </message>
+    <message>
+        <source>스크립트 전용 — 현재 Lua 원문을 표시합니다.</source>
+        <translation>Script only — Showing the current Lua source.</translation>
+    </message>
+    <message>
+        <source>스크립트 편집기에서 열기</source>
+        <translation>Open in script editor</translation>
+    </message>
+    <message>
+        <source>현재 스크립트</source>
+        <translation>Current script</translation>
+    </message>
+    <message>
+        <source>또는</source>
+        <translation>Or</translation>
+    </message>
+    <message>
+        <source>그리고</source>
+        <translation>And</translation>
+    </message>
+    <message>
+        <source>비어 있음</source>
+        <translation>Is empty</translation>
+    </message>
+    <message>
+        <source>포함 </source>
+        <translation>Contains </translation>
+    </message>
+    <message>
+        <source>비어 있지 않음</source>
+        <translation>Is not empty</translation>
+    </message>
+    <message>
+        <source>+ 조건</source>
+        <translation>+ Condition</translation>
+    </message>
+    <message>
+        <source>형식</source>
+        <translation>Format</translation>
+    </message>
+    <message>
+        <source>필드</source>
+        <translation>Field</translation>
+    </message>
+    <message>
+        <source>같음</source>
+        <translation>Equals</translation>
+    </message>
+    <message>
+        <source>포함</source>
+        <translation>Contains</translation>
+    </message>
+    <message>
+        <source>연산</source>
+        <translation>Operator</translation>
+    </message>
+    <message>
+        <source>값</source>
+        <translation>Value</translation>
+    </message>
+    <message>
+        <source>규칙 %1 · %2</source>
+        <translation>Rule %1 · %2</translation>
+    </message>
+    <message>
+        <source>대상 폴더를 지정하고 F5로 시뮬레이션하세요.</source>
+        <translation>Choose a folder and press F5 to simulate.</translation>
+    </message>
+    <message>
+        <source>시뮬레이션 중…</source>
+        <translation>Simulating…</translation>
+    </message>
+    <message>
+        <source>중지했습니다.</source>
+        <translation>Stopped.</translation>
+    </message>
+    <message>
+        <source>미리보기 %1</source>
+        <translation>Preview %1</translation>
+    </message>
+    <message>
+        <source>%1건을 초과했습니다. 범위를 줄이세요.</source>
+        <translation>More than %1 items. Narrow the scope.</translation>
+    </message>
+    <message>
+        <source>시뮬레이션 %1초 · 파일 %2 (+ 딸린 파일 %3) · 메타 캐시 적중 %4 · 새로 읽음 %5</source>
+        <translation>Simulation %1 s · %2 files (+ %3 companions) · %4 metadata cache hits · %5 new reads</translation>
+    </message>
+    <message>
+        <source>… 메뉴의 범위 설정에서 허용 동작과 충돌 정책을 선택하세요.</source>
+        <translation>Choose allowed actions and a conflict policy in Scope settings on the … menu.</translation>
+    </message>
+    <message>
+        <source>자동 실행 등록 · 승인 범위</source>
+        <translation>Automatic runs · Approval scope</translation>
+    </message>
+    <message>
+        <source>승인 범위 확인</source>
+        <translation>Review approval scope</translation>
+    </message>
+    <message>
+        <source>원본 루트</source>
+        <translation>Source root</translation>
+    </message>
+    <message>
+        <source>Lua</source>
+        <translation>Lua</translation>
+    </message>
+    <message>
+        <source>허용 동작</source>
+        <translation>Allowed actions</translation>
+    </message>
+    <message>
+        <source>범위 밖</source>
+        <translation>Out of scope</translation>
+    </message>
+    <message>
+        <source>%1건 · 해당 동작에서 실행을 중지합니다.</source>
+        <translation>%1 items · Execution stops at that action.</translation>
+    </message>
+    <message>
+        <source>충돌 정책</source>
+        <translation>Conflict policy</translation>
+    </message>
+    <message>
+        <source>딸린 파일</source>
+        <translation>Companion files</translation>
+    </message>
+    <message>
+        <source>처리하지 않음</source>
+        <translation>Ignore</translation>
+    </message>
+    <message>
+        <source>파일 작업 설정 · </source>
+        <translation>File operation settings · </translation>
+    </message>
+    <message>
+        <source>메타데이터 DB 채우기 허용</source>
+        <translation>Allow metadata database updates</translation>
+    </message>
+    <message>
+        <source>DB 채우기</source>
+        <translation>Populate database</translation>
+    </message>
+    <message>
+        <source>만료</source>
+        <translation>Expires</translation>
+    </message>
+    <message>
+        <source>등록 해제 또는 승인 범위·스크립트 변경 시</source>
+        <translation>When unregistered or when the approval scope or script changes</translation>
+    </message>
+    <message>
+        <source>승인 후 10분 이내 · 한 번만 실행</source>
+        <translation>One run within 10 minutes of approval</translation>
+    </message>
+    <message>
+        <source>승인하고 등록</source>
+        <translation>Approve and register</translation>
+    </message>
+    <message>
+        <source>승인하고 실행</source>
+        <translation>Approve and run</translation>
+    </message>
+    <message>
+        <source>계획 확인</source>
+        <translation>Review plan</translation>
+    </message>
+    <message>
+        <source>이 실행을 되돌릴까요?</source>
+        <translation>Undo this run?</translation>
+    </message>
+    <message>
+        <source>처리 중…</source>
+        <translation>Processing…</translation>
+    </message>
+    <message>
+        <source>완료 %1 · 보류 및 건너뜀 %2  %3</source>
+        <translation>Done %1 · Held or skipped %2  %3</translation>
+    </message>
+    <message>
+        <source>%1 %2 · 건너뜀 %3 · 확인 대기 %4</source>
+        <translation>%1 %2 · Skipped %3 · Pending review %4</translation>
+    </message>
+    <message>
+        <source>되돌림</source>
+        <translation>Undo</translation>
+    </message>
+    <message>
+        <source>완료</source>
+        <translation>Done</translation>
+    </message>
+    <message>
+        <source>되돌림됨</source>
+        <translation>Undone</translation>
+    </message>
+    <message>
+        <source>확인할 항목 열기 %1</source>
+        <translation>Open items to review %1</translation>
+    </message>
+    <message>
+        <source>되돌리기</source>
+        <translation>Undo</translation>
+    </message>
+    <message>
+        <source>실행 중단</source>
+        <translation>Stop run</translation>
+    </message>
+    <message>
+        <source>%1행 · %2</source>
+        <translation>Line %1 · %2</translation>
+    </message>
+    <message>
+        <source>확인 대기 · 다시 시뮬레이션하세요</source>
+        <translation>Pending review · Simulate again</translation>
+    </message>
+    <message>
+        <source>자동 실행 등록</source>
+        <translation>Register automatic run</translation>
+    </message>
+    <message>
+        <source>수동</source>
+        <translation>Manual</translation>
+    </message>
+    <message>
+        <source>매일</source>
+        <translation>Daily</translation>
+    </message>
+    <message>
+        <source>매주</source>
+        <translation>Weekly</translation>
+    </message>
+    <message>
+        <source>간격</source>
+        <translation>Interval</translation>
+    </message>
+    <message>
+        <source>일정</source>
+        <translation>Schedule</translation>
+    </message>
+    <message>
+        <source>월화수목금토일</source>
+        <translation>MTWTFSS</translation>
+    </message>
+    <message>
+        <source>요일</source>
+        <translation>Day</translation>
+    </message>
+    <message>
+        <source>간격(분)</source>
+        <translation>Interval (minutes)</translation>
+    </message>
+    <message>
+        <source>원본 폴더 변경 시</source>
+        <translation>When a source folder changes</translation>
+    </message>
+    <message>
+        <source>모아서 실행(분)</source>
+        <translation>Batch interval (minutes)</translation>
+    </message>
+    <message>
+        <source>파일 작업 완료 시</source>
+        <translation>When a file operation finishes</translation>
+    </message>
+    <message>
+        <source>저장하기 전에 승인 범위를 확인합니다.</source>
+        <translation>Review the approval scope before saving.</translation>
+    </message>
+    <message>
+        <source>등록하려면 먼저 시뮬레이션으로 계획을 확인하세요.</source>
+        <translation>Simulate first to review the plan before registering.</translation>
+    </message>
+    <message>
+        <source>사용자 승인을 저장할 수 없습니다.</source>
+        <translation>Could not save user approval.</translation>
+    </message>
+    <message>
+        <source>등록하지 못했습니다.</source>
+        <translation>Registration failed.</translation>
+    </message>
+    <message>
+        <source>저장했습니다. </source>
+        <translation>Saved. </translation>
+    </message>
+</context>
+<context>
+    <name>hc::tag::QuickTagPopup</name>
+    <message>
+        <source>파일 %1개</source>
+        <translation>%1 files</translation>
+    </message>
+    <message>
+        <source>닫기</source>
+        <translation>Close</translation>
+    </message>
+    <message>
+        <source>Enter 저장 후 다음 · Ctrl+Shift+Enter 저장 후 이전</source>
+        <translation>Enter saves and advances · Ctrl+Shift+Enter saves and goes back</translation>
+    </message>
+    <message>
+        <source>Enter 저장 · Ctrl+Enter 저장 후 다음 · Ctrl+Shift+Enter 저장 후 이전 · Esc 닫기</source>
+        <translation>Enter saves · Ctrl+Enter saves and advances · Ctrl+Shift+Enter saves and goes back · Esc closes</translation>
+    </message>
+    <message>
+        <source>촬영 일시는 확인을 거쳐 변경합니다.</source>
+        <translation>Confirm before changing the date taken.</translation>
+    </message>
+    <message>
+        <source>편집기에서</source>
+        <translation>Open editor</translation>
+    </message>
+    <message>
+        <source>%1 / %2 번째 파일</source>
+        <translation>File %1 of %2</translation>
+    </message>
+    <message>
+        <source>%1개 선택</source>
+        <translation>%1 selected</translation>
+    </message>
+</context>
+<context>
+    <name>hc::tag::TagDetailView</name>
+    <message>
+        <source>태그 상세</source>
+        <translation>Tag details</translation>
+    </message>
+    <message>
+        <source>태그 상세 닫기</source>
+        <translation>Close tag details</translation>
+    </message>
+    <message>
+        <source>추가 · 바꾸기 · 삭제…</source>
+        <translation>Add, replace or remove…</translation>
+    </message>
+    <message>
+        <source>추출…</source>
+        <translation>Extract…</translation>
+    </message>
+    <message>
+        <source>키</source>
+        <translation>Key</translation>
+    </message>
+    <message>
+        <source>값</source>
+        <translation>Value</translation>
+    </message>
+    <message>
+        <source>쓰기</source>
+        <translation>Write</translation>
+    </message>
+    <message>
+        <source>이유</source>
+        <translation>Reason</translation>
+    </message>
+    <message>
+        <source>+ 사용자 정의 필드 (MOOD, REPLAYGAIN_* …)</source>
+        <translation>+ Custom field (MOOD, REPLAYGAIN_* …)</translation>
+    </message>
+    <message>
+        <source>편집</source>
+        <translation>Edit</translation>
+    </message>
+    <message>
+        <source>삭제</source>
+        <translation>Delete</translation>
+    </message>
+    <message>
+        <source>태그</source>
+        <translation>Tags</translation>
+    </message>
+    <message>
+        <source>아트워크</source>
+        <translation>Artwork</translation>
+    </message>
+    <message>
+        <source>원본</source>
+        <translation>Native</translation>
+    </message>
+    <message>
+        <source>기술</source>
+        <translation>Technical</translation>
+    </message>
+    <message>
+        <source>가사</source>
+        <translation>Lyrics</translation>
+    </message>
+    <message>
+        <source>매칭</source>
+        <translation>Match</translation>
+    </message>
+    <message>
+        <source>작품 정보</source>
+        <translation>Work info</translation>
+    </message>
+    <message>
+        <source>ExifTool이 필요합니다.</source>
+        <translation>ExifTool is required.</translation>
+    </message>
+    <message>
+        <source>전체 값을 읽을 수 없습니다.</source>
+        <translation>Cannot read the complete value.</translation>
+    </message>
+    <message>
+        <source>&lt;여러 값 유지&gt;</source>
+        <translation>&lt;Keep multiple values&gt;</translation>
+    </message>
+    <message>
+        <source>&lt;비움&gt;</source>
+        <translation>&lt;Clear&gt;</translation>
+    </message>
+    <message>
+        <source>%1 / %2개</source>
+        <translation>%1 / %2</translation>
+    </message>
+    <message>
+        <source>읽기 전용</source>
+        <translation>Read-only</translation>
+    </message>
+    <message>
+        <source>기술 정보</source>
+        <translation>Technical information</translation>
+    </message>
+    <message>
+        <source>사용자 정의 필드</source>
+        <translation>Custom field</translation>
+    </message>
+    <message>
+        <source>원본 키 삭제</source>
+        <translation>Delete native key</translation>
+    </message>
+    <message>
+        <source>원본 값 편집</source>
+        <translation>Edit native value</translation>
+    </message>
+    <message>
+        <source>%1 · %2 / %3개 파일</source>
+        <translation>%1 · %2 of %3 files</translation>
+    </message>
+    <message>
+        <source>체계</source>
+        <translation>Scheme</translation>
+    </message>
+    <message>
+        <source>확인</source>
+        <translation>OK</translation>
+    </message>
+    <message>
+        <source>취소</source>
+        <translation>Cancel</translation>
+    </message>
+    <message>
+        <source>편집할 수 있는 파일을 선택하세요.</source>
+        <translation>Select a file you can edit.</translation>
+    </message>
+    <message>
+        <source>이미 있는 키입니다. 원본 탭에서 편집하세요.</source>
+        <translation>This key already exists. Edit it on the Native tab.</translation>
+    </message>
+    <message>
+        <source>올바른 값을 입력하세요. 지우려면 삭제를 선택하세요.</source>
+        <translation>Enter a valid value. To remove it, choose Delete.</translation>
+    </message>
+    <message>
+        <source>선택한 파일의 전체 태그를 읽은 뒤 다시 시도하세요.</source>
+        <translation>Wait for all tags in the selected files to load and try again.</translation>
+    </message>
+    <message>
+        <source>· 왼쪽 패널의 선택 %1개</source>
+        <translation>· %1 selected on the left</translation>
+    </message>
+    <message>
+        <source>· 오른쪽 패널의 선택 %1개</source>
+        <translation>· %1 selected on the right</translation>
+    </message>
+    <message>
+        <source>저장된 표지가 없습니다.</source>
+        <translation>No cover stored.</translation>
+    </message>
+</context>
+<context>
+    <name>hc::tag::TagForm</name>
+    <message>
+        <source>표지 추가…</source>
+        <translation>Add cover…</translation>
+    </message>
+    <message>
+        <source>아트워크</source>
+        <translation>Artwork</translation>
+    </message>
+    <message>
+        <source>바꾸기…</source>
+        <translation>Replace…</translation>
+    </message>
+    <message>
+        <source>추출</source>
+        <translation>Extract</translation>
+    </message>
+    <message>
+        <source>+ 사용자 정의 필드 (MOOD, REPLAYGAIN_* …)</source>
+        <translation>+ Custom field (MOOD, REPLAYGAIN_* …)</translation>
+    </message>
+    <message>
+        <source>필드 더 보기 ▾</source>
+        <translation>More fields ▾</translation>
+    </message>
+    <message>
+        <source>되돌리기</source>
+        <translation>Revert</translation>
+    </message>
+    <message>
+        <source>저장</source>
+        <translation>Save</translation>
+    </message>
+    <message>
+        <source>간단히 ▴</source>
+        <translation>Fewer fields ▴</translation>
+    </message>
+    <message>
+        <source>닫기</source>
+        <translation>Close</translation>
+    </message>
+    <message>
+        <source>0–5 숫자 키 · Delete 또는 Backspace로 지우기</source>
+        <translation>Use 0–5 to rate · Delete or Backspace to clear</translation>
+    </message>
+    <message>
+        <source>여러 값은 %1 기호로 나누세요. 값 안의 구분자 앞에는 역슬래시를 붙이세요.</source>
+        <translation>Separate values with %1. Escape a separator in a value with a backslash.</translation>
+    </message>
+    <message>
+        <source>위도,경도 · 37.5,127.1</source>
+        <translation>Latitude,longitude · 37.5,127.1</translation>
+    </message>
+    <message>
+        <source>값 비우기</source>
+        <translation>Clear value</translation>
+    </message>
+    <message>
+        <source>원래 값 유지</source>
+        <translation>Keep original</translation>
+    </message>
+    <message>
+        <source>파일을 선택하세요.</source>
+        <translation>Select a file.</translation>
+    </message>
+    <message>
+        <source>&lt;여러 값 유지&gt;</source>
+        <translation>&lt;Keep multiple values&gt;</translation>
+    </message>
+    <message>
+        <source>&lt;비움&gt;</source>
+        <translation>&lt;Clear&gt;</translation>
+    </message>
+    <message>
+        <source>%1 입력을 확인하세요.</source>
+        <translation>Check the value for %1.</translation>
+    </message>
+    <message>
+        <source>변경 없음</source>
+        <translation>No changes</translation>
+    </message>
+</context>
+<context>
+    <name>hc::tag::TagGridModel</name>
+    <message>
+        <source>작품</source>
+        <translation>Work</translation>
+    </message>
+    <message>
+        <source>개인 영상 · 조회 안 함</source>
+        <translation>Personal video · No lookup</translation>
+    </message>
+    <message>
+        <source>파일 %1 / %2개 선택   ·   </source>
+        <translation>%1 of %2 files selected   ·   </translation>
+    </message>
+    <message>
+        <source>저장 안 한 변경 %1개 파일 · %2개 값</source>
+        <translation>Unsaved changes in %1 files · %2 values</translation>
+    </message>
+    <message>
+        <source>변경 없음</source>
+        <translation>No changes</translation>
+    </message>
+    <message>
+        <source>   ·   캐시 적중 %1/%2</source>
+        <translation>   ·   Cache hits %1/%2</translation>
+    </message>
+</context>
+<context>
+    <name>hc::tag::TagLookupDialog</name>
+    <message>
+        <source>앨범 검색어</source>
+        <translation>Album query</translation>
+    </message>
+    <message>
+        <source>검색</source>
+        <translation>Search</translation>
+    </message>
+    <message>
+        <source>2027-01-01부터 사용자 키가 필요합니다.</source>
+        <translation>A user key is required from 2027-01-01.</translation>
+    </message>
+    <message>
+        <source>일치율</source>
+        <translation>Match</translation>
+    </message>
+    <message>
+        <source>후보</source>
+        <translation>Candidate</translation>
+    </message>
+    <message>
+        <source>발매 · 곡 수</source>
+        <translation>Release · Tracks</translation>
+    </message>
+    <message>
+        <source>출처</source>
+        <translation>Source</translation>
+    </message>
+    <message>
+        <source>후보 트랙</source>
+        <translation>Candidate track</translation>
+    </message>
+    <message>
+        <source>길이</source>
+        <translation>Duration</translation>
+    </message>
+    <message>
+        <source>로컬 파일</source>
+        <translation>Local file</translation>
+    </message>
+    <message>
+        <source>근거</source>
+        <translation>Evidence</translation>
+    </message>
+    <message>
+        <source>아트워크 후보</source>
+        <translation>Artwork choices</translation>
+    </message>
+    <message>
+        <source>표지 후보 %1</source>
+        <translation>Cover %1</translation>
+    </message>
+    <message>
+        <source>적용할 필드</source>
+        <translation>Fields to apply</translation>
+    </message>
+    <message>
+        <source>제목</source>
+        <translation>Title</translation>
+    </message>
+    <message>
+        <source>아티스트</source>
+        <translation>Artist</translation>
+    </message>
+    <message>
+        <source>앨범</source>
+        <translation>Album</translation>
+    </message>
+    <message>
+        <source>트랙 · 디스크</source>
+        <translation>Track and disc</translation>
+    </message>
+    <message>
+        <source>연도 · 발매일</source>
+        <translation>Year and release date</translation>
+    </message>
+    <message>
+        <source>아트워크</source>
+        <translation>Artwork</translation>
+    </message>
+    <message>
+        <source>장르 (MB 태그)</source>
+        <translation>Genre (MB tags)</translation>
+    </message>
+    <message>
+        <source>MusicBrainz ID</source>
+        <translation>MusicBrainz ID</translation>
+    </message>
+    <message>
+        <source>변경 미리보기 → 적용</source>
+        <translation>Preview → Apply</translation>
+    </message>
+    <message>
+        <source>1초 1회 제한</source>
+        <translation>1 request per second</translation>
+    </message>
+    <message>
+        <source>%1ms 간격</source>
+        <translation>%1 ms interval</translation>
+    </message>
+    <message>
+        <source>%1 %2 · 결과 %3일 캐시</source>
+        <translation>%1 %2 · Cache results for %3 days</translation>
+    </message>
+    <message>
+        <source>앨범 검색 · %1곡 선택</source>
+        <translation>Album search · %1 tracks selected</translation>
+    </message>
+    <message>
+        <source>%1 · %2 px 선택</source>
+        <translation>%1 · %2 px selected</translation>
+    </message>
+    <message>
+        <source> → %1 판의 %2번 후보</source>
+        <translation> → Track %2 on the %1 edition</translation>
+    </message>
+    <message>
+        <source>짝 없는 로컬 파일 · %1</source>
+        <translation>Unpaired local file · %1</translation>
+    </message>
+    <message>
+        <source>온라인 서비스 설정에서 다시 연결하세요.</source>
+        <translation>Reconnect in online service settings.</translation>
+    </message>
+    <message>
+        <source>조회할 수 없습니다.</source>
+        <translation>Lookup failed.</translation>
+    </message>
+    <message>
+        <source>조회 중…</source>
+        <translation>Searching…</translation>
+    </message>
+    <message>
+        <source>AcoustID 앱 키와 사용자 키가 필요합니다.</source>
+        <translation>AcoustID requires an application key and a user key.</translation>
+    </message>
+    <message>
+        <source>AcoustID 지문: %1개 중 %2개 계산</source>
+        <translation>AcoustID fingerprints: %2 of %1 calculated</translation>
+    </message>
+    <message>
+        <source>Chromaprint가 설치되지 않았거나 지문을 계산할 수 없습니다.</source>
+        <translation>Chromaprint is missing or the fingerprint could not be calculated.</translation>
+    </message>
+    <message>
+        <source>검색 결과가 없습니다.</source>
+        <translation>No results.</translation>
+    </message>
+    <message>
+        <source> · %1곡 · </source>
+        <translation> · %1 tracks · </translation>
+    </message>
+    <message>
+        <source>트랙 정보를 읽을 수 없습니다.</source>
+        <translation>Cannot read track information.</translation>
+    </message>
+    <message>
+        <source>모호함 · </source>
+        <translation>Ambiguous · </translation>
+    </message>
+    <message>
+        <source>후보 %1개 · %2 · %3%</source>
+        <translation>%1 candidates · %2 · %3%</translation>
+    </message>
+    <message>
+        <source>변경 대기 목록에 추가했습니다.</source>
+        <translation>Added to pending changes.</translation>
+    </message>
+    <message>
+        <source>적용한 변경이 없습니다. 선택한 필드와 파일을 확인하세요.</source>
+        <translation>No changes applied. Check the selected fields and files.</translation>
+    </message>
+</context>
+<context>
+    <name>hc::tag::TagSettingsPage</name>
+    <message>
+        <source>일반</source>
+        <translation>General</translation>
+    </message>
+    <message>
+        <source>편집</source>
+        <translation>Edit</translation>
+    </message>
+    <message>
+        <source>기본 배치</source>
+        <translation>Default layout</translation>
+    </message>
+    <message>
+        <source>한 패널 (반대쪽은 파일 패널)</source>
+        <translation>One panel (keep the other file panel)</translation>
+    </message>
+    <message>
+        <source>두 패널 (반대쪽에 태그 상세)</source>
+        <translation>Two panels (show tag details opposite)</translation>
+    </message>
+    <message>
+        <source>저장할 때 파일 수정 시각 유지</source>
+        <translation>Keep file modification time when saving</translation>
+    </message>
+    <message>
+        <source>검증 후 삭제</source>
+        <translation>Delete after verification</translation>
+    </message>
+    <message>
+        <source>숨김 파일로 보존</source>
+        <translation>Keep as a hidden file</translation>
+    </message>
+    <message>
+        <source>%1일</source>
+        <translation>%1 days</translation>
+    </message>
+    <message>
+        <source>복구본 보존 기간</source>
+        <translation>Keep recovery copies for</translation>
+    </message>
+    <message>
+        <source>복구본</source>
+        <translation>Recovery copies</translation>
+    </message>
+    <message>
+        <source>태그 백업</source>
+        <translation>Tag backup</translation>
+    </message>
+    <message>
+        <source>교체 중 문제가 생기면 복구본으로 되돌립니다. 보존 기간에는 수정한 파일 크기만큼 공간을 더 씁니다.</source>
+        <translation>If replacement fails, the recovery copy restores the original. Retained copies take up as much space as the edited files.</translation>
+    </message>
+    <message>
+        <source>저장 전 원본을 휴지통 백업 폴더에 복사 (meta/trash)</source>
+        <translation>Copy originals to the backup folder before saving (meta/trash)</translation>
+    </message>
+    <message>
+        <source>여러 값 구분자</source>
+        <translation>Value separator</translation>
+    </message>
+    <message>
+        <source>오디오 쓰기 방식</source>
+        <translation>Audio writing</translation>
+    </message>
+    <message>
+        <source>MP3 태그 버전</source>
+        <translation>MP3 tag version</translation>
+    </message>
+    <message>
+        <source>기존 버전 유지</source>
+        <translation>Keep existing version</translation>
+    </message>
+    <message>
+        <source>ID3v1 태그</source>
+        <translation>ID3v1 tags</translation>
+    </message>
+    <message>
+        <source>있으면 갱신, 없으면 만들지 않음</source>
+        <translation>Update existing tags only</translation>
+    </message>
+    <message>
+        <source>기존 태그 그대로 두기</source>
+        <translation>Leave existing tags unchanged</translation>
+    </message>
+    <message>
+        <source>APE 태그가 함께 있는 MP3는 비교 후 APE 제거</source>
+        <translation>Compare and remove APE tags from MP3 files</translation>
+    </message>
+    <message>
+        <source>ID3v2.3은 Windows 탐색기·차량 오디오 호환이 필요할 때 고릅니다.</source>
+        <translation>Choose ID3v2.3 for compatibility with Windows Explorer and car audio systems.</translation>
+    </message>
+    <message>
+        <source>사진 쓰기 방식</source>
+        <translation>Photo writing</translation>
+    </message>
+    <message>
+        <source>EXIF 원본 촬영 일시 변경</source>
+        <translation>Change EXIF date taken</translation>
+    </message>
+    <message>
+        <source>확인 후 허용</source>
+        <translation>Ask first</translation>
+    </message>
+    <message>
+        <source>허용하지 않음</source>
+        <translation>Never</translation>
+    </message>
+    <message>
+        <source>RAW 파일</source>
+        <translation>RAW files</translation>
+    </message>
+    <message>
+        <source>원본 유지 · .xmp 사이드카</source>
+        <translation>Keep original · Write .xmp sidecar</translation>
+    </message>
+    <message>
+        <source>동영상 쓰기 방식</source>
+        <translation>Video writing</translation>
+    </message>
+    <message>
+        <source>큰 파일 기준</source>
+        <translation>Large file threshold</translation>
+    </message>
+    <message>
+        <source>1 GB 이상</source>
+        <translation>1 GB or more</translation>
+    </message>
+    <message>
+        <source>2 GB 이상</source>
+        <translation>2 GB or more</translation>
+    </message>
+    <message>
+        <source>4 GB 이상</source>
+        <translation>4 GB or more</translation>
+    </message>
+    <message>
+        <source>8 GB 이상</source>
+        <translation>8 GB or more</translation>
+    </message>
+    <message>
+        <source>큰 파일 태그 쓰기</source>
+        <translation>Large file tags</translation>
+    </message>
+    <message>
+        <source>패딩 안이면 제자리, 넘치면 사본</source>
+        <translation>Write in place if padding fits, otherwise copy</translation>
+    </message>
+    <message>
+        <source>늘 사본</source>
+        <translation>Always copy</translation>
+    </message>
+    <message>
+        <source>패딩 안에서만, 넘치면 보류</source>
+        <translation>Defer if padding is insufficient</translation>
+    </message>
+    <message>
+        <source>쓰지 않음 (읽기 전용)</source>
+        <translation>Read-only</translation>
+    </message>
+    <message>
+        <source>제자리 쓰기 전 확인</source>
+        <translation>Ask before writing in place</translation>
+    </message>
+    <message>
+        <source>작은 파일은 같은 폴더에서 사본을 만들어 교체합니다. 제자리 쓰기는 변경 범위를 저널에 먼저 백업합니다.</source>
+        <translation>Small files are replaced using a copy in the same folder. In-place edits back up affected ranges in a journal first.</translation>
+    </message>
+    <message>
+        <source>형식별 엔진</source>
+        <translation>Engines by format</translation>
+    </message>
+    <message>
+        <source>형식</source>
+        <translation>Format</translation>
+    </message>
+    <message>
+        <source>읽기</source>
+        <translation>Read</translation>
+    </message>
+    <message>
+        <source>쓰기</source>
+        <translation>Write</translation>
+    </message>
+    <message>
+        <source>엔진</source>
+        <translation>Engine</translation>
+    </message>
+    <message>
+        <source>ExifTool (없으면 읽기 전용)</source>
+        <translation>ExifTool (read-only if missing)</translation>
+    </message>
+    <message>
+        <source>읽기 전용</source>
+        <translation>Read-only</translation>
+    </message>
+    <message>
+        <source>libheif · HEIC / AVIF</source>
+        <translation>libheif · HEIC / AVIF</translation>
+    </message>
+    <message>
+        <source>교체본 고르기…</source>
+        <translation>Choose replacement…</translation>
+    </message>
+    <message>
+        <source>기본 제공본 사용</source>
+        <translation>Use bundled version</translation>
+    </message>
+    <message>
+        <source>같은 폴더 DLL을 모두 검토합니다. 적용 후 새로 시작하는 태그 호스트에서 해시가 일치할 때만 사용합니다.</source>
+        <translation>Review all DLLs in the same folder. New tag hosts will only load files with matching hashes after you apply this setting.</translation>
+    </message>
+    <message>
+        <source>정보 › 오픈 소스</source>
+        <translation>About › Open source</translation>
+    </message>
+    <message>
+        <source>libheif 라이선스와 고지 · </source>
+        <translation>libheif license and notices · </translation>
+    </message>
+    <message>
+        <source>선택 구성요소</source>
+        <translation>Optional components</translation>
+    </message>
+    <message>
+        <source>설치됨</source>
+        <translation>Installed</translation>
+    </message>
+    <message>
+        <source>설치되지 않음</source>
+        <translation>Not installed</translation>
+    </message>
+    <message>
+        <source>게시 정보 미확정 · 받기 불가</source>
+        <translation>Unpublished · Download unavailable</translation>
+    </message>
+    <message>
+        <source>제거…</source>
+        <translation>Remove…</translation>
+    </message>
+    <message>
+        <source>받기</source>
+        <translation>Download</translation>
+    </message>
+    <message>
+        <source>%1 작업은 즉시 실행되며 설정 취소로 되돌리지 않습니다. 계속할까요?</source>
+        <translation>%1 takes effect immediately. Canceling settings will not undo it. Continue?</translation>
+    </message>
+    <message>
+        <source>제거</source>
+        <translation>Remove</translation>
+    </message>
+    <message>
+        <source>설치</source>
+        <translation>Install</translation>
+    </message>
+    <message>
+        <source>플러그인 관리에서 열기</source>
+        <translation>Open plugin manager</translation>
+    </message>
+    <message>
+        <source>외부 WDX</source>
+        <translation>External WDX</translation>
+    </message>
+    <message>
+        <source>빠른 편집</source>
+        <translation>Quick edit</translation>
+    </message>
+    <message>
+        <source>빠른 태그 편집</source>
+        <translation>Quick tag editor</translation>
+    </message>
+    <message>
+        <source>키보드 설정에서 바꾸기</source>
+        <translation>Change keyboard settings</translation>
+    </message>
+    <message>
+        <source>기본 단축키 · Ctrl+Alt+T</source>
+        <translation>Default shortcut · Ctrl+Alt+T</translation>
+    </message>
+    <message>
+        <source>파일 문맥 메뉴에 태그 하위 메뉴 표시</source>
+        <translation>Show the Tags submenu in the file context menu</translation>
+    </message>
+    <message>
+        <source>Enter</source>
+        <translation>Enter</translation>
+    </message>
+    <message>
+        <source>저장하고 닫기</source>
+        <translation>Save and close</translation>
+    </message>
+    <message>
+        <source>저장 후 다음 파일</source>
+        <translation>Save and go to the next file</translation>
+    </message>
+    <message>
+        <source>Ctrl+Enter 저장 후 다음 파일 · Ctrl+Shift+Enter 저장 후 이전 파일</source>
+        <translation>Ctrl+Enter saves and advances · Ctrl+Shift+Enter saves and goes back</translation>
+    </message>
+    <message>
+        <source>창을 벗어나면</source>
+        <translation>When focus leaves</translation>
+    </message>
+    <message>
+        <source>변경이 있으면 묻기</source>
+        <translation>Ask if there are changes</translation>
+    </message>
+    <message>
+        <source>변경이 있으면 저장</source>
+        <translation>Save any changes</translation>
+    </message>
+    <message>
+        <source>형식별 표시 필드</source>
+        <translation>Visible fields by format</translation>
+    </message>
+    <message>
+        <source>오디오</source>
+        <translation>Audio</translation>
+    </message>
+    <message>
+        <source>사진</source>
+        <translation>Photos</translation>
+    </message>
+    <message>
+        <source>동영상</source>
+        <translation>Video</translation>
+    </message>
+    <message>
+        <source>캐시</source>
+        <translation>Cache</translation>
+    </message>
+    <message>
+        <source>온라인 서비스</source>
+        <translation>Online services</translation>
+    </message>
+    <message>
+        <source>영상</source>
+        <translation>Video</translation>
+    </message>
+    <message>
+        <source>음악</source>
+        <translation>Music</translation>
+    </message>
+    <message>
+        <source>서비스</source>
+        <translation>Service</translation>
+    </message>
+    <message>
+        <source>용도</source>
+        <translation>Purpose</translation>
+    </message>
+    <message>
+        <source>자격 증명</source>
+        <translation>Credentials</translation>
+    </message>
+    <message>
+        <source>상태</source>
+        <translation>Status</translation>
+    </message>
+    <message>
+        <source>사용</source>
+        <translation>Active</translation>
+    </message>
+    <message>
+        <source>확인됨</source>
+        <translation>Verified</translation>
+    </message>
+    <message>
+        <source>끔</source>
+        <translation>Off</translation>
+    </message>
+    <message>
+        <source>미설정</source>
+        <translation>Not configured</translation>
+    </message>
+    <message>
+        <source> 자격 증명</source>
+        <translation> credentials</translation>
+    </message>
+    <message>
+        <source>구독 PIN</source>
+        <translation>Subscription PIN</translation>
+    </message>
+    <message>
+        <source>읽기 토큰</source>
+        <translation>Read token</translation>
+    </message>
+    <message>
+        <source>개인 토큰</source>
+        <translation>Personal token</translation>
+    </message>
+    <message>
+        <source>사용자 키</source>
+        <translation>User key</translation>
+    </message>
+    <message>
+        <source>내 읽기 토큰으로 바꾸기</source>
+        <translation>Use my read token</translation>
+    </message>
+    <message>
+        <source>기본 키 · </source>
+        <translation>Default token · </translation>
+    </message>
+    <message>
+        <source>plex.tv PIN 연결…</source>
+        <translation>Plex PIN…</translation>
+    </message>
+    <message>
+        <source>연결</source>
+        <translation>Connect</translation>
+    </message>
+    <message>
+        <source>해제</source>
+        <translation>Disconnect</translation>
+    </message>
+    <message>
+        <source>키 받기</source>
+        <translation>Get a key</translation>
+    </message>
+    <message>
+        <source>PIN 연결 실패</source>
+        <translation>PIN connection failed</translation>
+    </message>
+    <message>
+        <source>Plex 연결</source>
+        <translation>Connect to Plex</translation>
+    </message>
+    <message>
+        <source>plex.tv/link에서 %1을 입력한 뒤 확인을 누르세요.</source>
+        <translation>Enter %1 at plex.tv/link, then choose OK.</translation>
+    </message>
+    <message>
+        <source>다시 연결하세요.</source>
+        <translation>Please reconnect.</translation>
+    </message>
+    <message>
+        <source>키를 저장할 수 없습니다.</source>
+        <translation>Cannot save the key.</translation>
+    </message>
+    <message>
+        <source>자격 증명 파일을 확인하세요.</source>
+        <translation>Check the credentials file.</translation>
+    </message>
+    <message>
+        <source>필요 없음</source>
+        <translation>None required</translation>
+    </message>
+    <message>
+        <source>약관 · 출처</source>
+        <translation>Terms and credits</translation>
+    </message>
+    <message>
+        <source>가사 조회</source>
+        <translation>Lyrics lookup</translation>
+    </message>
+    <message>
+        <source>● 이 빌드에서 사용할 수 없음</source>
+        <translation>● Unavailable in this build</translation>
+    </message>
+    <message>
+        <source>2027-01-01부터 지문 조회에 사용자 키가 필요합니다.</source>
+        <translation>Fingerprint searches require a user key from 2027-01-01.</translation>
+    </message>
+    <message>
+        <source>이 빌드에서 사용할 수 없음</source>
+        <translation>Unavailable in this build</translation>
+    </message>
+    <message>
+        <source>형식 · 엔진</source>
+        <translation>Formats · Engines</translation>
+    </message>
+    <message>
+        <source>공통</source>
+        <translation>General</translation>
+    </message>
+    <message>
+        <source>결과 언어</source>
+        <translation>Result language</translation>
+    </message>
+    <message>
+        <source>한국어 → 원어 → 영어</source>
+        <translation>Korean → Original → English</translation>
+    </message>
+    <message>
+        <source>영어</source>
+        <translation>English</translation>
+    </message>
+    <message>
+        <source>일본어</source>
+        <translation>Japanese</translation>
+    </message>
+    <message>
+        <source>조회 결과 캐시</source>
+        <translation>Cache search results</translation>
+    </message>
+    <message>
+        <source>30일</source>
+        <translation>30 days</translation>
+    </message>
+    <message>
+        <source>7일</source>
+        <translation>7 days</translation>
+    </message>
+    <message>
+        <source>사용 안 함</source>
+        <translation>Disabled</translation>
+    </message>
+    <message>
+        <source>Plex 클라우드 사용</source>
+        <translation>Use Plex cloud</translation>
+    </message>
+    <message>
+        <source>연결과 해제는 즉시 적용됩니다. 자격 증명은 현재 사용자 DPAPI로 보호하며 설정 파일에 저장하지 않습니다.</source>
+        <translation>Connections and disconnections take effect immediately. Windows DPAPI protects credentials for the current user. The settings file contains no credentials.</translation>
+    </message>
+    <message>
+        <source>자동 정리</source>
+        <translation>Auto-organize</translation>
+    </message>
+    <message>
+        <source>백그라운드 실행</source>
+        <translation>Run in background</translation>
+    </message>
+    <message>
+        <source>HC를 닫은 뒤에도 자동 정리 계속 실행</source>
+        <translation>Keep organizing files after HC closes</translation>
+    </message>
+    <message>
+        <source>로그온할 때 시작 (HyperCommander.exe --background)</source>
+        <translation>Start at sign-in (HyperCommander.exe --background)</translation>
+    </message>
+    <message>
+        <source>HC 창을 모두 닫아도 예약 작업이 있으면 HC가 알림 영역에 남아 돌립니다(브라우저의 “백그라운드 앱 계속 실행”과 같은 방식). 새 프로그램을 띄우지 않고, 서비스(LocalSystem)로도 돌리지 않습니다.</source>
+        <translation>If you have scheduled tasks, HC stays in the notification area after you close all windows. Like a browser running background apps, HC uses your existing session without starting a separate program or a LocalSystem service.</translation>
+    </message>
+    <message>
+        <source>등록된 작업</source>
+        <translation>Registered tasks</translation>
+    </message>
+    <message>
+        <source>작업</source>
+        <translation>Task</translation>
+    </message>
+    <message>
+        <source>언제</source>
+        <translation>When</translation>
+    </message>
+    <message>
+        <source>마지막 실행</source>
+        <translation>Last run</translation>
+    </message>
+    <message>
+        <source>결과</source>
+        <translation>Result</translation>
+    </message>
+    <message>
+        <source>확인 대기 %1</source>
+        <translation>Pending review %1</translation>
+    </message>
+    <message>
+        <source>완료 %1</source>
+        <translation>Done %1</translation>
+    </message>
+    <message>
+        <source>안전장치</source>
+        <translation>Safeguards</translation>
+    </message>
+    <message>
+        <source>사람 확인이 필요한 변경은 보류함으로 보냅니다.</source>
+        <translation>Changes that need your review go to the pending list.</translation>
+    </message>
+    <message>
+        <source>실행 기록 보존</source>
+        <translation>Run history retention</translation>
+    </message>
+    <message>
+        <source>한 번에 처리할 최대 파일</source>
+        <translation>Maximum files per run</translation>
+    </message>
+    <message>
+        <source>고정본 사용 중 · SHA-256 확인됨</source>
+        <translation>Pinned version · SHA-256 verified</translation>
+    </message>
+    <message>
+        <source>기본 제공본 확인 필요</source>
+        <translation>Verify the bundled version</translation>
+    </message>
+    <message>
+        <source>%3 · %1 · 종속 DLL %2개</source>
+        <translation>%3 · %1 · %2 dependent DLLs</translation>
+    </message>
+    <message>
+        <source>교체본 사용 중 · SHA-256 확인됨</source>
+        <translation>Replacement in use · SHA-256 verified</translation>
+    </message>
+    <message>
+        <source>승인 불일치 · 기본 제공본 사용</source>
+        <translation>Approval mismatch · Using bundled version</translation>
+    </message>
+    <message>
+        <source>libheif 교체본 고르기</source>
+        <translation>Choose a libheif replacement</translation>
+    </message>
+    <message>
+        <source>라이브러리 (*.dll)</source>
+        <translation>Libraries (*.dll)</translation>
+    </message>
+    <message>
+        <source>교체본 확인</source>
+        <translation>Verify replacement</translation>
+    </message>
+    <message>
+        <source>로컬 폴더에 있는 DLL과 종속 파일을 확인할 수 없습니다.</source>
+        <translation>Cannot verify the DLL and dependencies in this local folder.</translation>
+    </message>
+    <message>
+        <source>교체본 및 같은 폴더 DLL 승인</source>
+        <translation>Approve replacement and adjacent DLLs</translation>
+    </message>
+    <message>
+        <source>목록의 DLL은 현재 사용자 권한으로 실행됩니다. 출처와 각 파일의 SHA-256을 확인한 뒤 승인하세요.</source>
+        <translation>These DLLs run with your permissions. Check the source and SHA-256 hash of each file before approving.</translation>
+    </message>
+    <message>
+        <source>모두 승인</source>
+        <translation>Approve all</translation>
+    </message>
+    <message>
+        <source>표시 필드 · 끌어서 순서 변경</source>
+        <translation>Visible fields · Drag to reorder</translation>
+    </message>
+</context>
+<context>
+    <name>hc::tag::TagView</name>
+    <message>
+        <source>저장</source>
+        <translation>Save</translation>
+    </message>
+    <message>
+        <source>되돌리기</source>
+        <translation>Revert</translation>
+    </message>
+    <message>
+        <source>파일 이름 → 태그</source>
+        <translation>File name → Tags</translation>
+    </message>
+    <message>
+        <source>태그 → 이름</source>
+        <translation>Tags → File name</translation>
+    </message>
+    <message>
+        <source>자동 번호</source>
+        <translation>Auto-number</translation>
+    </message>
+    <message>
+        <source>매칭</source>
+        <translation>Match</translation>
+    </message>
+    <message>
+        <source>작품 정보</source>
+        <translation>Work information</translation>
+    </message>
+    <message>
+        <source>전체</source>
+        <translation>All</translation>
+    </message>
+    <message>
+        <source>오디오</source>
+        <translation>Audio</translation>
+    </message>
+    <message>
+        <source>사진</source>
+        <translation>Photos</translation>
+    </message>
+    <message>
+        <source>동영상</source>
+        <translation>Video</translation>
+    </message>
+    <message>
+        <source>필터</source>
+        <translation>Filter</translation>
+    </message>
+    <message>
+        <source>필터…</source>
+        <translation>Filter…</translation>
+    </message>
+    <message>
+        <source>태그 필터</source>
+        <translation>Tag filter</translation>
+    </message>
+    <message>
+        <source>파일 이름 또는 태그</source>
+        <translation>File name or tag</translation>
+    </message>
+    <message>
+        <source>앨범으로 묶기</source>
+        <translation>Group by album</translation>
+    </message>
+    <message>
+        <source>한 패널</source>
+        <translation>One panel</translation>
+    </message>
+    <message>
+        <source>두 패널</source>
+        <translation>Two panels</translation>
+    </message>
+    <message>
+        <source>태그 편집</source>
+        <translation>Edit tags</translation>
+    </message>
+    <message>
+        <source>저장하지 않은 변경이 있습니다. 저장하시겠습니까?</source>
+        <translation>Save your changes?</translation>
+    </message>
+    <message>
+        <source>제자리 쓰기</source>
+        <translation>Write in place</translation>
+    </message>
+    <message>
+        <source>%1 · 패딩 안에서 쓸 수 있으면 변경 범위를 먼저 백업하고 제자리에 쓰시겠습니까?</source>
+        <translation>%1 · If the changes fit in the padding, back up affected ranges and write in place?</translation>
+    </message>
+    <message>
+        <source>MP3 태그 변환 확인</source>
+        <translation>Confirm MP3 tag conversion</translation>
+    </message>
+    <message>
+        <source>%1 태그를 저장하고 있습니다.</source>
+        <translation>Saving tags for %1.</translation>
+    </message>
+    <message>
+        <source>촬영 일시 변경</source>
+        <translation>Change date taken</translation>
+    </message>
+    <message>
+        <source>태그 관리 설정에서 촬영 일시 변경을 허용해 주세요.</source>
+        <translation>Allow changes to the date taken in tag settings.</translation>
+    </message>
+    <message>
+        <source>선택한 사진의 촬영 일시를 변경하시겠습니까?</source>
+        <translation>Change the date taken for the selected photos?</translation>
+    </message>
+    <message>
+        <source>아트워크</source>
+        <translation>Artwork</translation>
+    </message>
+    <message>
+        <source>여러 표지</source>
+        <translation>Multiple covers</translation>
+    </message>
+    <message>
+        <source>아트워크 없음</source>
+        <translation>No artwork</translation>
+    </message>
+    <message>
+        <source>뒤표지</source>
+        <translation>Back cover</translation>
+    </message>
+    <message>
+        <source>앞표지</source>
+        <translation>Front cover</translation>
+    </message>
+    <message>
+        <source> · %1×%2</source>
+        <translation> · %1×%2</translation>
+    </message>
+    <message>
+        <source>
+%1개 파일 같음</source>
+        <translation>
+Same in %1 files</translation>
+    </message>
+    <message>
+        <source>표지 추출</source>
+        <translation>Extract cover</translation>
+    </message>
+    <message>
+        <source>원본과 다른 파일 이름을 선택하세요.</source>
+        <translation>Choose a different file name from the original.</translation>
+    </message>
+    <message>
+        <source>앞표지 추가…</source>
+        <translation>Add front cover…</translation>
+    </message>
+    <message>
+        <source>뒤표지 추가…</source>
+        <translation>Add back cover…</translation>
+    </message>
+    <message>
+        <source>%1번 바꾸기…</source>
+        <translation>Replace image %1…</translation>
+    </message>
+    <message>
+        <source>%1번 삭제</source>
+        <translation>Delete image %1</translation>
+    </message>
+    <message>
+        <source>%1번 추출…</source>
+        <translation>Extract image %1…</translation>
+    </message>
+    <message>
+        <source>표지 고르기</source>
+        <translation>Choose cover</translation>
+    </message>
+    <message>
+        <source>표지 (*.jpg *.jpeg *.png)</source>
+        <translation>Covers (*.jpg *.jpeg *.png)</translation>
+    </message>
+</context>
+<context>
+    <name>hc::tag::WorkInfoDialog</name>
+    <message>
+        <source>작품 제목</source>
+        <translation>Title</translation>
+    </message>
+    <message>
+        <source>추정</source>
+        <translation>Estimate</translation>
+    </message>
+    <message>
+        <source>출처</source>
+        <translation>Source</translation>
+    </message>
+    <message>
+        <source>언어</source>
+        <translation>Language</translation>
+    </message>
+    <message>
+        <source>검색</source>
+        <translation>Search</translation>
+    </message>
+    <message>
+        <source>필드 고르기…</source>
+        <translation>Choose fields…</translation>
+    </message>
+    <message>
+        <source>프로그램 · 시즌 · 회차</source>
+        <translation>Show, season and episode</translation>
+    </message>
+    <message>
+        <source>TMDB · IMDb ID</source>
+        <translation>TMDB and IMDb IDs</translation>
+    </message>
+    <message>
+        <source>미리보기 → 적용</source>
+        <translation>Preview → Apply</translation>
+    </message>
+    <message>
+        <source>영상 파일 한 개를 선택하세요.</source>
+        <translation>Select one video file.</translation>
+    </message>
+    <message>
+        <source>개요</source>
+        <translation>Overview</translation>
+    </message>
+    <message>
+        <source>제목 입력…</source>
+        <translation>Enter title…</translation>
+    </message>
+    <message>
+        <source>제목 %1</source>
+        <translation>Title %1</translation>
+    </message>
+    <message>
+        <source>시즌 %1 · 회차 %2</source>
+        <translation>Season %1 · Episode %2</translation>
+    </message>
+    <message>
+        <source>%1 무시</source>
+        <translation>Ignoring %1</translation>
+    </message>
+    <message>
+        <source>작품 검색 조건</source>
+        <translation>Search criteria</translation>
+    </message>
+    <message>
+        <source>TV 시리즈</source>
+        <translation>TV series</translation>
+    </message>
+    <message>
+        <source>연도</source>
+        <translation>Year</translation>
+    </message>
+    <message>
+        <source>시즌</source>
+        <translation>Season</translation>
+    </message>
+    <message>
+        <source>회차</source>
+        <translation>Episode</translation>
+    </message>
+    <message>
+        <source>확인</source>
+        <translation>OK</translation>
+    </message>
+    <message>
+        <source>취소</source>
+        <translation>Cancel</translation>
+    </message>
+    <message>
+        <source>개인 영상 · 조회 안 함</source>
+        <translation>Personal video · No lookup</translation>
+    </message>
+    <message>
+        <source>제목을 추정할 수 없습니다.</source>
+        <translation>Could not infer the title.</translation>
+    </message>
+    <message>
+        <source>온라인 서비스 설정에서 다시 연결하세요.</source>
+        <translation>Reconnect in online service settings.</translation>
+    </message>
+    <message>
+        <source>조회할 수 없습니다.</source>
+        <translation>Lookup failed.</translation>
+    </message>
+    <message>
+        <source>Plex를 사용할 수 없습니다.</source>
+        <translation>Plex is unavailable.</translation>
+    </message>
+    <message>
+        <source>조회 중…</source>
+        <translation>Searching…</translation>
+    </message>
+    <message>
+        <source>검색 결과가 없습니다.</source>
+        <translation>No results.</translation>
+    </message>
+    <message>
+        <source> · TV 시리즈</source>
+        <translation> · TV series</translation>
+    </message>
+    <message>
+        <source> · 영화</source>
+        <translation> · Movie</translation>
+    </message>
+    <message>
+        <source>TVDB 앱 키가 필요합니다.</source>
+        <translation>A TVDB application key is required.</translation>
+    </message>
+    <message>
+        <source>다시 연결하세요.</source>
+        <translation>Please reconnect.</translation>
+    </message>
+    <message>
+        <source>작품 또는 회차 정보가 없습니다.</source>
+        <translation>No title or episode details found.</translation>
+    </message>
+    <message>
+        <source>%1분</source>
+        <translation>%1 min</translation>
+    </message>
+    <message>
+        <source>평점 %1 / 10</source>
+        <translation>Rating %1 / 10</translation>
+    </message>
+    <message>
+        <source>프로그램</source>
+        <translation>Show</translation>
+    </message>
+    <message>
+        <source>감독</source>
+        <translation>Director</translation>
+    </message>
+    <message>
+        <source>출연</source>
+        <translation>Cast</translation>
+    </message>
+    <message>
+        <source>원제 · 국가</source>
+        <translation>Original title · Country</translation>
+    </message>
+    <message>
+        <source>%1 (Kodi · Jellyfin 형식)</source>
+        <translation>%1 (Kodi · Jellyfin format)</translation>
+    </message>
+    <message>
+        <source>이름: %1.%2</source>
+        <translation>Name: %1.%2</translation>
+    </message>
+    <message>
+        <source>%1 태그에 %2</source>
+        <translation>Write %2 to %1 tags</translation>
+    </message>
+    <message>
+        <source>필드 선택</source>
+        <translation>Choose fields</translation>
+    </message>
+    <message>
+        <source>출처 · %1 · 캐시 %2일</source>
+        <translation>Source · %1 · Cache for %2 days</translation>
+    </message>
+    <message>
+        <source>내보내기 실패 · 기존 파일과 권한을 확인하세요.</source>
+        <translation>Export failed. Check existing files and permissions.</translation>
+    </message>
+    <message>
+        <source>내보냈습니다.</source>
+        <translation>Export complete.</translation>
+    </message>
+    <message>
+        <source>변경 대기 목록을 확인하세요.</source>
+        <translation>Review pending changes.</translation>
+    </message>
+    <message>
+        <source>내보내기</source>
+        <translation>Export</translation>
+    </message>
+    <message>
+        <source>영상 폴더에 %1을 저장할까요? 기존 파일은 유지합니다.</source>
+        <translation>Save %1 to the video folder? Existing files will be kept.</translation>
+    </message>
+</context>
+</TS>

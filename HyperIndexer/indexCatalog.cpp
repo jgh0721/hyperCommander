@@ -1,6 +1,7 @@
 ﻿#include "stdafx.h"
 #include "indexCatalog.hpp"
 #include "content/contentNames.hpp"
+#include "indexConfig.hpp"
 #include "journal/directoryWatch.hpp"
 #include "indexLog.hpp"
 #include "UniqueLibs/indexStartup.hpp"
@@ -158,14 +159,22 @@ namespace hc::index
         }
         wake_.notify_all();
         builder_.waitForDone();
-        std::shared_ptr<ContentIndex> Old;
+        std::shared_ptr<ContentIndex> Old, Props;
         {
             std::lock_guard Lock(mutex_);
             for (const auto Event : journalWakes_) if (Event) CloseHandle(Event);
             journalWakes_.clear();
             Old.swap(content_);
+            Props.swap(props_);
         }
         if (Old) Old->Stop();
+        if (Props) Props->Stop();
+    }
+    void IndexCatalog::publishNames(const QString& Root, const std::shared_ptr<const ContentNames>& Names,
+        const QList<ContentKeyChange>& Changes, bool Rebuilt)
+    {
+        if (content_) content_->NamesChanged(Root, Names, Changes, Rebuilt);
+        if (props_) props_->NamesChanged(Root, Names, Changes, Rebuilt);
     }
     void IndexCatalog::Reconfigure(const QJsonObject& Config)
     {
@@ -189,6 +198,7 @@ namespace hc::index
         }
         std::lock_guard Lock(mutex_);
         const auto Content = Config["content"].toObject();
+        props_ = std::make_shared<ContentIndex>(Data, IndexConfig::Properties(Data), Roots, Roots, ContentIndex::Kind::Properties);
         if (Content["enabled"].toBool()) {
             // 이름 색인 볼륨의 본문은 이름 색인 스냅샷과 변경 키를 받아 쓴다(NamesChanged). 덮이지 않은 루트만 폴더를 훑는다.
             content_ = std::make_shared<ContentIndex>(Data, Content, Roots, Roots);
@@ -322,7 +332,7 @@ namespace hc::index
                 View->ApplyTree(Saved);
                 Publish("catching-up");
                 // 시작할 때: 꺼져 있던 동안·비정상 종료 뒤의 변경을 본문 쪽이 이 볼륨만 맞춘다(Reconcile).
-                if (content_) content_->NamesChanged(Root, NamesOf(View), {}, true);
+                publishNames(Root, NamesOf(View), {}, true);
             }
         }
         Saved.clear();
@@ -395,7 +405,7 @@ namespace hc::index
                 if (Old) Retired.append(File(Old));
                 // 다시 만든 볼륨만 본문 쪽에 알린다(v1은 여기서 본문 루트 전체를 다시 훑었다). 파일 키는 그대로이므로 본문 쪽은
                 // 크기·수정 시각이 다른 파일만 다시 읽는다. 병합(Merge)은 내용이 같으므로 이름 스냅샷만 바꾼다.
-                if (content_) content_->NamesChanged(Root, NamesOf(View), {}, !Merge);
+                publishNames(Root, NamesOf(View), {}, !Merge);
                 if (Old && !Merge) emit Updated(Root, {}, true, {});
                 Rebuild = Merge = false;
                 Publish(Position ? "catching-up" : "ready");
@@ -497,7 +507,7 @@ namespace hc::index
                 const bool FileClosed = Closed.contains(Change.id_);
                 if (Notify && Current && !Excluded && !InheritedExclusion && !Directory && !FileClosed
                     && (Change.reason_ & (DataChanged | USN_REASON_FILE_CREATE))) Writing.insert(Change.id_, LastRead);
-                if (!Directory && content_ && (Change.reason_ & ContentChanged))
+                if (!Directory && (Change.reason_ & ContentChanged))
                     ContentKeys.append({Change.id_, true, FileClosed});
                 // ReFS can report HARD_LINK_CHANGE for data changes on a
                 // single-link file. Rebuild only when aliases are observed.
@@ -528,7 +538,6 @@ namespace hc::index
                 Pending.append({Change, std::move(Old), std::move(Current), Directory, Excluded, InheritedExclusion});
             }
             const auto PublishInterim = [&] {
-                if (!content_) return;
                 QHash<FileKey, std::optional<SearchRow>> Files;
                 for (const auto& Item : std::as_const(Pending)) {
                     if (Item.directory_) continue;
@@ -540,7 +549,7 @@ namespace hc::index
                 // A pending full rebuild can wait several minutes. Give content the
                 // current file metadata, including files in new directories, while
                 // the journal and public name view remain at their checkpoint.
-                content_->NamesChanged(Root, ContentNamesOf(View, std::move(Files)), ContentKeys, false);
+                publishNames(Root, ContentNamesOf(View, std::move(Files)), ContentKeys, false);
             };
             if (Rebuild) {
                 PublishInterim();
@@ -704,7 +713,7 @@ namespace hc::index
                     auto& Changed = Subtree ? Subtrees : Paths;
                     if (const auto Before = View->ActualPath(Key); !Before.isEmpty()) Changed.append(Before);
                     if (const auto After = NextView->ActualPath(Key); !After.isEmpty()) Changed.append(After);
-                    if (content_) ContentKeys.append({Key, false, Subtree || Closed.contains(Key), Subtree});
+                    ContentKeys.append({Key, false, Subtree || Closed.contains(Key), Subtree});
                 }
                 Paths.removeDuplicates();
                 Subtrees.removeDuplicates();
@@ -717,7 +726,7 @@ namespace hc::index
                         >= quint64(View->base_->Count()) * Policy["displacedPercent"].toInt(20));
             }
             // 바뀐 뷰를 함께 넘겨, 본문 쪽이 공개(Publish) 전에도 새 경로로 키를 풀게 한다.
-            if (content_ && !ContentKeys.empty()) content_->NamesChanged(Root, NamesOf(View), ContentKeys, false);
+            if (!ContentKeys.empty()) publishNames(Root, NamesOf(View), ContentKeys, false);
             if (LastSave.elapsed() >= 60000 && SavedUsn != Point.cursor_.next_) {
                 if (!Log.Append(Point.cursor_.next_, {})) { Publish("error"); return; }
                 SavedUsn = Point.cursor_.next_;
@@ -767,6 +776,7 @@ namespace hc::index
             const auto V = states_[I].toObject();
             if (V["root"] == Root && (V["state"] == "ready" || V["state"] == "catching-up" || V["state"] == "stale")) {
                 rebuilds_.insert(Root);
+                // 새 이름 뷰를 게시할 때 해당 볼륨의 태그만 대조한다. 이전 뷰로 전체 볼륨을 다시 읽지 않는다.
                 if (journalWakes_[I]) SetEvent(journalWakes_[I]);
                 wake_.notify_all();
                 return true;
@@ -793,10 +803,27 @@ namespace hc::index
         return Content && Content->Relocate(Location, Move);
     }
 
+    bool IndexCatalog::Named(const meta::FileKey& File) const
+    {
+        for (const auto& View : snapshot()) {
+            if (!View || !View->base_) continue;
+            if (const auto Node = View->Locate(File.path_))
+                return File.fileId_ == QByteArrayView(reinterpret_cast<const char*>(&Node->key_), sizeof(FileKey));
+        }
+        return false;
+    }
+
+    std::shared_ptr<const ContentIndex> IndexCatalog::Properties() const
+    {
+        std::lock_guard Lock(mutex_);
+        return props_;
+    }
+
     QJsonObject IndexCatalog::Stats() const
     {
         std::lock_guard Lock(mutex_);
-        return {{"volumes", states_}, {"data", data_}, {"content", content_ ? content_->Status() : QJsonObject{{"state", "disabled"}}}};
+        return {{"volumes", states_}, {"data", data_}, {"properties", props_ ? props_->Status()["state"].toString() : QStringLiteral("disabled")},
+            {"content", content_ ? content_->Status() : QJsonObject{{"state", "disabled"}}}};
     }
     std::optional<ContentSnapshot> IndexCatalog::SnapshotContent(const SearchRequest& Request, const std::atomic_bool& Stop,
         std::shared_ptr<std::atomic_bool> CursorCancel) const

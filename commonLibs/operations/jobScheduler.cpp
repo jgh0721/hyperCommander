@@ -158,6 +158,7 @@ namespace hc::operations
         Claims writers_, readers_;
         std::shared_ptr<commands::EventHub> events_;
         std::shared_ptr<IJobJournal> journal_;
+        std::shared_ptr<IJobQuestions> questions_;
         std::deque<commands::EventEnvelope> notifications_;
         bool draining_ = false;
         bool stopping_ = false;
@@ -323,19 +324,47 @@ namespace hc::operations
         }
     };
 
-    JobScheduler::JobScheduler(std::shared_ptr<commands::EventHub> Events, std::size_t WorkerCount, std::size_t MaxRetainedJobs, std::shared_ptr<IJobJournal> Journal)
+    JobScheduler::JobScheduler(std::shared_ptr<commands::EventHub> Events, std::size_t WorkerCount, std::size_t MaxRetainedJobs, std::shared_ptr<IJobJournal> Journal, std::shared_ptr<IJobQuestions> Questions)
         : state_(std::make_shared<State>())
     {
         if (!Events || !WorkerCount || WorkerCount > 64 || !MaxRetainedJobs || MaxRetainedJobs > 65536)
             throw std::invalid_argument("invalid-scheduler-options");
         state_->events_ = std::move(Events);
         state_->journal_ = std::move(Journal);
+        state_->questions_ = std::move(Questions);
         state_->maxJobs_ = MaxRetainedJobs;
         state_->concurrencyLimit_ = state_->workerCount_ = WorkerCount;
         try { for (std::size_t Index = 0; Index < WorkerCount; ++Index) workers_.emplace_back([Shared = state_] { run(Shared); }); }
         catch (...) { Shutdown(); throw; }
     }
     JobScheduler::~JobScheduler() { Shutdown(); }
+
+    std::shared_ptr<void> JobScheduler::TryReadPath(std::string Path)
+    {
+        auto Reader = std::make_shared<Job>();
+        Reader->request_.readLanes_ = {"path:" + Path};
+        if (!NormalizeLanes(Reader->request_.readLanes_, true).HasValue()) return {};
+        Reader->result_.snapshot_.id_ = "playback";
+        {
+            std::lock_guard Lock(state_->mutex_);
+            if (state_->stopping_ || State::blocker(state_->writers_, Reader->request_.readLanes_.front(), 1, nullptr)) return {};
+            state_->readers_[Reader->request_.readLanes_.front()].insert(Reader.get());
+            Reader->lanesHeld_ = true;
+        }
+        return std::shared_ptr<void>(Reader.get(), [Shared = state_, Reader](void*) {
+            std::lock_guard Lock(Shared->mutex_);
+            Shared->release(*Reader);
+            Shared->changed_.notify_all();
+        });
+    }
+
+    std::vector<JobHandle> JobScheduler::Handles() const
+    {
+        std::lock_guard Lock(state_->mutex_);
+        std::vector<JobHandle> Handles;
+        for (const auto& [Id, Value] : state_->jobs_) Handles.push_back({Id, Value->future_});
+        return Handles;
+    }
 
     Result<JobHandle> JobScheduler::Submit(JobRequest Request, std::unique_ptr<IJobTask> Task)
     {
@@ -701,7 +730,19 @@ namespace hc::operations
                     auto Updated = Store->Replace(*Row, Item); if (!Updated.HasValue()) return Updated.Failure();
                     return *Row;
                 };
-                try { Step = Value->task_->Advance(std::move(Context)); }
+                try {
+                    const auto& Id = Value->result_.snapshot_.id_;
+                    if (Shared->questions_ && Context.answer_) {
+                        auto Check = Shared->questions_->Resume(Id);
+                        if (!Check.HasValue()) Abort = Check.Failure();
+                    }
+                    if (Abort) { Step.next_ = JobState::Failed; Step.error_ = Abort; }
+                    else Step = Value->task_->Advance(std::move(Context));
+                    if (Shared->questions_ && Step.next_ == JobState::WaitingForUser && Step.interaction_) {
+                        auto Held = Shared->questions_->Asked(Id, *Step.interaction_, Value->request_.metadata_);
+                        if (!Held.HasValue()) { Step = JobStep{JobState::Failed}; Step.error_ = Held.Failure(); }
+                    }
+                }
                 catch (...) { Step.next_ = JobState::Failed; Step.error_ = Error{ErrorCategory::Internal, "job-task-exception"}; }
             }
             JobState Terminal = JobState::Running;
@@ -925,6 +966,7 @@ namespace hc::operations
                 }
                 // History retains value results, never live provider/task handles.
                 Value->task_.reset();
+                if (Shared->questions_) Shared->questions_->Finished(Value->result_.snapshot_.id_);
                 if (Shared->journal_)
                 {
                     JobResult Checkpoint;

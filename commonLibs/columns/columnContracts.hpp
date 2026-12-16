@@ -12,14 +12,15 @@
 #include <QVector>
 #include <array>
 #include "columnTemplate.hpp"
+#include "HyperCommanderBuiltInPlugin/HyperTag/core/tagSchema.hpp"
 #include <variant>
 #include "commonLibs/view/columnWidthPolicy.hpp"
 
 namespace hc::columns
 {
     enum class FieldType { Text, Integer, UnsignedInteger, Real, Boolean, Date, Time, Timestamp };
-    enum class ValueState { Ready, Empty, Pending, OnDemand, Unsupported, Error };
-    enum class ProviderKind { BuiltIn, Wdx, DOpus, Lua };
+    enum class ValueState { Ready, Empty, Pending, OnDemand, Unsupported, Error, Denied };
+    enum class ProviderKind { BuiltIn, Wdx, DOpus, Lua, Tag };
     enum class EvaluationCost { Snapshot, Background, OnDemand };
     enum class LayoutMode { Details, NameFirst, NameLast };
     enum class SizeFormat { Bytes, Adaptive, KiB, MiB, GiB };
@@ -80,6 +81,7 @@ namespace hc::columns
         FieldUnit unit_ = FieldUnit::None;
         // A closed value set (raw value + label), e.g. Internet zones. Empty: free input.
         QVector<FieldValueChoice> choices_;
+        bool descending_ = false;
     };
     struct FormatOptions
     {
@@ -89,6 +91,7 @@ namespace hc::columns
         bool grouping_ = false, plusSign_ = false, utc_ = false, providerDisplay_ = true;
         bool operator==(const FormatOptions&) const = default;
     };
+    enum class FirstOrder { Field, Ascending, Descending };
     struct ColumnDefinition
     {
         QUuid id_ = QUuid::createUuid(); // Instance identity, independent of title, field or visual/model position.
@@ -99,6 +102,8 @@ namespace hc::columns
         Qt::Alignment alignment_ = Qt::AlignLeft;
         FormatOptions format_;
         std::array<hc::view::ColumnWidthPolicy, 3> widths_;
+        FirstOrder firstOrder_ = FirstOrder::Field;
+        std::optional<QString> pendingValue_;
         bool operator==(const ColumnDefinition&) const = default;
     };
     struct SortDefinition
@@ -110,6 +115,7 @@ namespace hc::columns
     struct ScriptOutput {
         QString name_, title_;
         FieldType type_ = FieldType::Text;
+        bool descending_ = false;
         bool operator==(const ScriptOutput&) const = default;
     };
     struct ScriptDefinition {
@@ -118,6 +124,7 @@ namespace hc::columns
         QStringList dependencies_;
         QVector<ScriptOutput> outputs_;
         bool enabled_ = true;
+        bool cacheFile_ = false;
         bool operator==(const ScriptDefinition&) const = default;
     };
     inline QString ScriptPrefix(const ScriptDefinition& Script) { return "lua." + Script.id_.toString(QUuid::Id128) + "."; }
@@ -175,12 +182,91 @@ namespace hc::columns
             if (ModeName(Mode) == Name) return Mode;
         return {};
     }
+    inline bool TagDescending(const QString& Id)
+    {
+        return Id == "tag.rating" || Id == "tag.year" || Id == "tag.photo.taken" || Id == "tag.duration"
+            || Id == "tag.video.duration" || Id == "tag.bitrate" || Id == "tag.resolution" || Id == "tag.added"
+            || Id == "tag.photo.width" || Id == "tag.photo.height" || Id == "tag.video.width" || Id == "tag.video.height";
+    }
+
+    inline QVector<FieldDefinition> TagFields()
+    {
+        QVector<FieldDefinition> Fields{
+            {"tag.title", QObject::tr("제목"), FieldType::Text, ProviderKind::Tag, EvaluationCost::Background, true, {}, QObject::tr("공통")},
+            {"tag.comment", QObject::tr("설명"), FieldType::Text, ProviderKind::Tag, EvaluationCost::Background, true, {}, QObject::tr("공통")},
+            {"tag.copyright", QObject::tr("저작권"), FieldType::Text, ProviderKind::Tag, EvaluationCost::Background, true, {}, QObject::tr("공통")},
+            {"tag.rating", QObject::tr("평점"), FieldType::Integer, ProviderKind::Tag, EvaluationCost::Background, true, {}, QObject::tr("공통")},
+            {"tag.keywords", QObject::tr("키워드"), FieldType::Text, ProviderKind::Tag, EvaluationCost::Background, true, {}, QObject::tr("공통")},
+            {"tag.resolution", QObject::tr("해상도"), FieldType::Integer, ProviderKind::Tag, EvaluationCost::Background, true, {}, QObject::tr("공통")},
+            {"tag.album", QObject::tr("앨범"), FieldType::Text, ProviderKind::Tag, EvaluationCost::Background, true, {}, QObject::tr("음악")},
+            {"tag.albumArtist", QObject::tr("앨범 아티스트"), FieldType::Text, ProviderKind::Tag, EvaluationCost::Background, true, {}, QObject::tr("음악")},
+            {"tag.date", QObject::tr("날짜"), FieldType::Text, ProviderKind::Tag, EvaluationCost::Background, true, {}, QObject::tr("음악")},
+            {"tag.composer", QObject::tr("작곡가"), FieldType::Text, ProviderKind::Tag, EvaluationCost::Background, true, {}, QObject::tr("음악")},
+            {"tag.lyrics", QObject::tr("가사"), FieldType::Text, ProviderKind::Tag, EvaluationCost::Background, true, {}, QObject::tr("음악")},
+            {"tag.mb.trackId", QObject::tr("MusicBrainz 트랙 ID"), FieldType::Text, ProviderKind::Tag, EvaluationCost::Background, true, {}, QObject::tr("음악")},
+            {"tag.mb.releaseId", QObject::tr("MusicBrainz 발매 ID"), FieldType::Text, ProviderKind::Tag, EvaluationCost::Background, true, {}, QObject::tr("음악")},
+            {"tag.track", QObject::tr("트랙"), FieldType::Integer, ProviderKind::Tag, EvaluationCost::Background, true, {}, QObject::tr("음악")},
+            {"tag.trackTotal", QObject::tr("전체 트랙"), FieldType::Integer, ProviderKind::Tag, EvaluationCost::Background, true, {}, QObject::tr("음악")},
+            {"tag.disc", QObject::tr("디스크"), FieldType::Integer, ProviderKind::Tag, EvaluationCost::Background, true, {}, QObject::tr("음악")},
+            {"tag.discTotal", QObject::tr("전체 디스크"), FieldType::Integer, ProviderKind::Tag, EvaluationCost::Background, true, {}, QObject::tr("음악")},
+            {"tag.year", QObject::tr("연도"), FieldType::Integer, ProviderKind::Tag, EvaluationCost::Background, true, {}, QObject::tr("음악")},
+            {"tag.bpm", QObject::tr("BPM"), FieldType::Real, ProviderKind::Tag, EvaluationCost::Background, true, {}, QObject::tr("음악")},
+            {"tag.replayGain.trackGain", QObject::tr("트랙 게인"), FieldType::Real, ProviderKind::Tag, EvaluationCost::Background, true, {}, QObject::tr("음악")},
+            {"tag.replayGain.albumGain", QObject::tr("앨범 게인"), FieldType::Real, ProviderKind::Tag, EvaluationCost::Background, true, {}, QObject::tr("음악")},
+            {"tag.replayGain.trackPeak", QObject::tr("트랙 피크"), FieldType::Real, ProviderKind::Tag, EvaluationCost::Background, true, {}, QObject::tr("음악")},
+            {"tag.replayGain.albumPeak", QObject::tr("앨범 피크"), FieldType::Real, ProviderKind::Tag, EvaluationCost::Background, true, {}, QObject::tr("음악")},
+            {"tag.artist", QObject::tr("아티스트"), FieldType::Text, ProviderKind::Tag, EvaluationCost::Background, true, {}, QObject::tr("음악")},
+            {"tag.genre", QObject::tr("장르"), FieldType::Text, ProviderKind::Tag, EvaluationCost::Background, true, {}, QObject::tr("음악")},
+            {"tag.duration", QObject::tr("재생 시간"), FieldType::Integer, ProviderKind::Tag, EvaluationCost::Background, true, {}, QObject::tr("음악")},
+            {"tag.bitrate", QObject::tr("비트레이트 (kbps)"), FieldType::Integer, ProviderKind::Tag, EvaluationCost::Background, true, {}, QObject::tr("음악")},
+            {"tag.photo.camera", QObject::tr("카메라"), FieldType::Text, ProviderKind::Tag, EvaluationCost::Background, true, {}, QObject::tr("사진")},
+            {"tag.photo.lens", QObject::tr("렌즈"), FieldType::Text, ProviderKind::Tag, EvaluationCost::Background, true, {}, QObject::tr("사진")},
+            {"tag.photo.gps", QObject::tr("위치"), FieldType::Text, ProviderKind::Tag, EvaluationCost::Background, true, {}, QObject::tr("사진")},
+            {"tag.photo.iso", QObject::tr("ISO 감도"), FieldType::Integer, ProviderKind::Tag, EvaluationCost::Background, true, {}, QObject::tr("사진")},
+            {"tag.photo.orientation", QObject::tr("방향"), FieldType::Integer, ProviderKind::Tag, EvaluationCost::Background, true, {}, QObject::tr("사진")},
+            {"tag.photo.width", QObject::tr("너비"), FieldType::Integer, ProviderKind::Tag, EvaluationCost::Background, true, {}, QObject::tr("사진")},
+            {"tag.photo.height", QObject::tr("높이"), FieldType::Integer, ProviderKind::Tag, EvaluationCost::Background, true, {}, QObject::tr("사진")},
+            {"tag.photo.exposure", QObject::tr("노출 시간"), FieldType::Real, ProviderKind::Tag, EvaluationCost::Background, true, {}, QObject::tr("사진")},
+            {"tag.photo.focal", QObject::tr("초점 거리"), FieldType::Real, ProviderKind::Tag, EvaluationCost::Background, true, {}, QObject::tr("사진")},
+            {"tag.photo.taken", QObject::tr("촬영 일시"), FieldType::Timestamp, ProviderKind::Tag, EvaluationCost::Background, true, {}, QObject::tr("사진")},
+            {"tag.video.codec", QObject::tr("코덱"), FieldType::Text, ProviderKind::Tag, EvaluationCost::Background, true, {}, QObject::tr("동영상")},
+            {"tag.video.show", QObject::tr("프로그램"), FieldType::Text, ProviderKind::Tag, EvaluationCost::Background, true, {}, QObject::tr("동영상")},
+            {"tag.video.tmdbId", QObject::tr("TMDB ID"), FieldType::Text, ProviderKind::Tag, EvaluationCost::Background, true, {}, QObject::tr("동영상")},
+            {"tag.video.imdbId", QObject::tr("IMDb ID"), FieldType::Text, ProviderKind::Tag, EvaluationCost::Background, true, {}, QObject::tr("동영상")},
+            {"tag.video.duration", QObject::tr("재생 시간"), FieldType::Integer, ProviderKind::Tag, EvaluationCost::Background, true, {}, QObject::tr("동영상")},
+            {"tag.video.width", QObject::tr("너비"), FieldType::Integer, ProviderKind::Tag, EvaluationCost::Background, true, {}, QObject::tr("동영상")},
+            {"tag.video.height", QObject::tr("높이"), FieldType::Integer, ProviderKind::Tag, EvaluationCost::Background, true, {}, QObject::tr("동영상")},
+            {"tag.video.season", QObject::tr("시즌"), FieldType::Integer, ProviderKind::Tag, EvaluationCost::Background, true, {}, QObject::tr("동영상")},
+            {"tag.video.episode", QObject::tr("회차"), FieldType::Integer, ProviderKind::Tag, EvaluationCost::Background, true, {}, QObject::tr("동영상")},
+            {"tag.video.audioTracks", QObject::tr("오디오 트랙"), FieldType::Text, ProviderKind::Tag, EvaluationCost::Background, true, {}, QObject::tr("동영상")},
+            {"tag.video.subtitles", QObject::tr("자막"), FieldType::Text, ProviderKind::Tag, EvaluationCost::Background, true, {}, QObject::tr("동영상")},
+        };
+        for (auto& Field : Fields) {
+            Field.descending_ = TagDescending(Field.id_);
+            if (Field.type_ == FieldType::Integer || Field.type_ == FieldType::Real) Field.defaultAlignment_ = Qt::AlignRight;
+            if (Field.id_.endsWith(".width") || Field.id_.endsWith(".height")) Field.unit_ = FieldUnit::Pixels;
+        }
+        return Fields;
+    }
+
+    inline bool IsTagField(const QString& Id)
+    {
+        if (!Id.startsWith("tag.")) return false;
+        if (Id.startsWith("tag.raw.")) return Id.size() <= meta::limits::DictionaryKeyBytes && tag::ParseRawId(Id).has_value();
+        static const auto Known = [] {
+            QSet<QString> Result;
+            for (const auto& Field : TagFields()) Result.insert(Field.id_);
+            return Result;
+        }();
+        return Known.contains(Id);
+    }
     inline bool IsFieldId(const QString& Id)
     {
+        if (Id.startsWith("tag.")) return IsTagField(Id);
         const auto Parts = Id.split('.');
         if (Parts.size() < 2) return false;
-        if (Parts.front() != "file" && Parts.front() != "wdx" && Parts.front() != "dopus" && Parts.front() != "dopusviewer" && Parts.front() != "dopusvfs" && Parts.front() != "lua") return false;
-        if (Parts.front() != "file" && Parts.size() < 3) return false;
+        if (Parts.front() != "file" && Parts.front() != "tag" && Parts.front() != "wdx" && Parts.front() != "dopus" && Parts.front() != "dopusviewer" && Parts.front() != "dopusvfs" && Parts.front() != "lua") return false;
+        if (Parts.front() != "file" && Parts.front() != "tag" && Parts.size() < 3) return false;
         for (const auto& Part : Parts) {
             if (Part.isEmpty()) return false;
             for (const auto Character : Part)
@@ -196,7 +282,7 @@ namespace hc::columns
     inline QVector<FieldDefinition> ScriptFields(const ColumnProfile& Profile) {
         QVector<FieldDefinition> Result;
         for (const auto& Script : Profile.scripts_) for (const auto& Output : Script.outputs_)
-            Result.append({ScriptPrefix(Script) + Output.name_, Script.title_ + " / " + Output.title_, Output.type_, ProviderKind::Lua, EvaluationCost::Background, true, {}, Script.title_});
+            Result.append({ScriptPrefix(Script) + Output.name_, Script.title_ + " / " + Output.title_, Output.type_, ProviderKind::Lua, EvaluationCost::Background, true, {}, Script.title_, FieldUnit::None, {}, Output.descending_});
         return Result;
     }
     inline QString ValidateScripts(const ColumnProfile& Profile) {
@@ -235,6 +321,8 @@ namespace hc::columns
             if (Column.id_.isNull() || Ids.contains(Column.id_)) return "column-id";
             Ids.insert(Column.id_);
             if (Column.template_.isEmpty() && !IsFieldId(Column.fieldId_)) return "field-id";
+            if (Column.firstOrder_ < FirstOrder::Field || Column.firstOrder_ > FirstOrder::Descending) return "first-order";
+            if (Column.pendingValue_ && (Column.pendingValue_->size() > 4096 || Column.pendingValue_->contains(QChar(0)))) return "pending-value";
             if (!CompileTemplate(Column.template_).Valid()) return "template";
             if (!Column.sortField_.isEmpty() && !IsFieldId(Column.sortField_)) return "sort-field";
             if (Column.alignment_ != Qt::AlignLeft && Column.alignment_ != Qt::AlignRight && Column.alignment_ != Qt::AlignCenter) return "alignment";

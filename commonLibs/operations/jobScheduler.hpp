@@ -230,14 +230,24 @@ namespace hc::operations
         virtual Result<std::shared_ptr<IItemOutcomeStore>> OpenWrites(const std::string&)
         { return std::shared_ptr<IItemOutcomeStore>{}; }
     };
+    class IJobQuestions
+    {
+    public:
+        virtual ~IJobQuestions() = default;
+        virtual Result<storage::Unit> Asked(const std::string& Id, const InteractionRequest& Prompt, const JobMetadata& Metadata) = 0;
+        virtual Result<storage::Unit> Resume(const std::string& Id) = 0;
+        virtual void Finished(const std::string& Id) = 0;
+    };
     class JobScheduler
     {
     public:
         explicit JobScheduler(std::shared_ptr<commands::EventHub> Events, std::size_t WorkerCount = 2, std::size_t MaxRetainedJobs = 1024,
-            std::shared_ptr<IJobJournal> Journal = {});
+            std::shared_ptr<IJobJournal> Journal = {}, std::shared_ptr<IJobQuestions> Questions = {});
         ~JobScheduler();
         JobScheduler(const JobScheduler&) = delete;
         JobScheduler& operator=(const JobScheduler&) = delete;
+        std::shared_ptr<void> TryReadPath(std::string Path);
+        std::vector<JobHandle> Handles() const;
         Result<JobHandle> Submit(JobRequest Request, std::unique_ptr<IJobTask> Task);
         Result<JobSnapshot> Snapshot(const std::string& Id) const;
         std::vector<JobSnapshot> Snapshots() const;

@@ -68,8 +68,8 @@ namespace hc::index
         // QTemporaryFile의 XXXXXX는 영숫자 6자다. v1 content.db와 저널은 전환이 끝나면 지우지만, 전환 중 옮기기에도 따라가야 한다.
         static const QRegularExpression Owned(QStringLiteral(
             R"(\A(?:vol-\{[0-9a-f-]{36}\}(?:-[0-9a-f]{24})?-[0-9a-f]{16}(?:-g[0-9]+\.hcix|\.hcj)|)"
-            R"(vol-\{[0-9a-f-]{36}\}-[0-9a-f]{16}(?:-c[0-9]+\.hcci|\.hccj|\.fold-(?:base|delta|pos)-[0-9a-z]{6}|\.hccj\.swap-[0-9a-z]{6})|)"
-            R"(content-state\.json|content\.db(?:-wal|-shm|-journal)?|hc-indexd\.log(?:\.1)?)\z)"),
+            R"(vol-(?:props-)?\{[0-9a-f-]{36}\}-[0-9a-f]{16}(?:-c[0-9]+\.hcci|\.hccj|\.fold-(?:base|delta|pos)-[0-9a-z]{6}|\.hccj\.swap-[0-9a-z]{6})|)"
+            R"((?:content|props)-state\.json|content\.db(?:-wal|-shm|-journal)?|hc-indexd\.log(?:\.1)?)\z)"),
             QRegularExpression::CaseInsensitiveOption);
         return Owned.match(Name).hasMatch();
     }

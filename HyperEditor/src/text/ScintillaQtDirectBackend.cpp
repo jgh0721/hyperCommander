@@ -257,6 +257,13 @@ private:
             badge_->hide();
             return;
         }
+        // A host can place this same badge in its status bar. The IME,
+        // focus and visibility checks remain common to both placements.
+        if (badge_->parentWidget()!=this) {
+            badge_->setFixedSize(Size,Size);
+            badge_->show();
+            return;
+        }
         const int Top = Y >= Size ? Y - Size : Y + H;
         badge_->setGeometry(Area.left() + qMin(X, Area.width() - Size), Area.top() + Top, Size, Size);
         badge_->setVisible(Top + Size <= Area.height());
@@ -958,6 +965,9 @@ int ScintillaQtDirectBackend::countMatchesInRange(const QString& text,
 	}
 	return count;
 }
+
+qintptr ScintillaQtDirectBackend::Send(unsigned int Message, quintptr W, qintptr L) const
+{ return m_editor ? m_editor->send(Message,W,L) : 0; }
 
 void hc::document::SearchHighlightStyle::Apply(ScintillaQtDirectBackend& Editor) const
 {

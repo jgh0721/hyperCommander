@@ -1,0 +1,6 @@
+include("${CMAKE_CURRENT_LIST_DIR}/ProductLayout.cmake")
+include("${CMAKE_CURRENT_LIST_DIR}/ProductSigning.cmake")
+set(Destination "${RUNTIME}/${HC_LAYOUT_HeifLibraries}")
+file(MAKE_DIRECTORY "${Destination}")
+file(COPY_FILE "${HEIF}" "${Destination}/libheif.dll" ONLY_IF_DIFFERENT)
+hc_sign_packaged_file("${Destination}/libheif.dll")

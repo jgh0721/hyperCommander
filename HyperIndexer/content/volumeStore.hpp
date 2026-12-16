@@ -19,6 +19,7 @@ namespace hc::index::content
         uint32_t buildRows_ = format::BuildPostingLimit;
         uint64_t updateBytes_ = format::DeltaByteLimit;
         uint32_t commitSeconds_ = format::CommitIntervalSeconds;
+        bool props_ = false;
     };
 
     struct VolumeStats
@@ -77,6 +78,8 @@ namespace hc::index::content
         std::optional<VolumeFile> File(FileKey Key) const;
         bool Upsert(FileKey File, FileMeta Meta, const ContentKey& Key, std::optional<QString> NormalizedBody, DocStatus Status = {});
         bool Remove(FileKey File);
+        bool UpsertProps(FileKey File, FileMeta Meta, QByteArray Bytes);
+        std::optional<QByteArray> CommittedProps(FileKey File) const;
         bool Relocate(FileKey File, FileMeta Meta);
         bool Commit(std::optional<ContentCursor> Cursor = std::nullopt);
         ContentCursor Cursor() const;

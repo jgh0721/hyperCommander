@@ -1,0 +1,137 @@
+{
+  "schemaVersion": 1,
+  "sources": {
+    "TagLib": {
+      "version": "2.3.2",
+      "repo": "taglib/taglib",
+      "tag": "v2.3.2",
+      "commit": "deadc2990767dfbda0701e0ab35fdeea653db08f",
+      "url": "https://taglib.org/releases/taglib-2.3.2.tar.gz",
+      "license": "MPL-1.1",
+      "notice": "COPYING.MPL",
+      "patches": [],
+      "sha256": "3ca2d8afaa7f1cf7f6ed10e511ebc368bfacd6dcaa3dbfa690b89e502e8963dc",
+      "options": "static, zlib, no bindings/examples/tests"
+    },
+    "utfcpp": {
+      "version": "4.0.6",
+      "repo": "nemtrif/utfcpp",
+      "tag": "v4.0.6",
+      "commit": "b26a5f718f4f370af1852a0d5c6ae8fa031ba7d0",
+      "url": "https://codeload.github.com/nemtrif/utfcpp/tar.gz/b26a5f718f4f370af1852a0d5c6ae8fa031ba7d0",
+      "license": "BSL-1.0",
+      "notice": "LICENSE",
+      "patches": [],
+      "sha256": "14de07149331d5f46d20e12519c6a1101d1982d67e4ae30097ae03375b0fa984",
+      "options": "headers"
+    },
+    "LibRaw": {
+      "version": "0.22.2",
+      "repo": "LibRaw/LibRaw",
+      "tag": "0.22.2",
+      "commit": "b93f6e45c194f5df9b02a43b1af9a54b4f41f33f",
+      "url": "https://www.libraw.org/data/LibRaw-0.22.2.tar.gz",
+      "license": "CDDL-1.0",
+      "notice": "LICENSE.CDDL",
+      "patches": [],
+      "sha256": "de86b035655accff8d4010f1a221fdf50d353cb7b1422ba26f14a0db92612cfa",
+      "options": "static reentrant, LIBRAW_NODLL, no external decoders"
+    },
+    "TinyEXIF": {
+      "version": "1.1.0",
+      "repo": "cdcseacave/TinyEXIF",
+      "tag": "1.1.0",
+      "commit": "8c22aff20f289a9ced263e43868e6c53c60c6fe2",
+      "url": "https://codeload.github.com/cdcseacave/TinyEXIF/tar.gz/8c22aff20f289a9ced263e43868e6c53c60c6fe2",
+      "license": "MIT AND BSD-2-Clause",
+      "notice": "LICENSE",
+      "patches": [],
+      "sha256": "ba39948e8ff799b891e06ed0df5b3ad3de646ad8aa5bc453aa3743b0fe812b77",
+      "options": "static, TINYEXIF_NO_XMP_SUPPORT"
+    },
+    "ZenLib": {
+      "version": "0.4.41",
+      "repo": "MediaArea/ZenLib",
+      "tag": "v0.4.41",
+      "commit": "894980d3ecbc843d6ac685493f8f2ed5c2b6864c",
+      "url": "https://codeload.github.com/MediaArea/ZenLib/tar.gz/894980d3ecbc843d6ac685493f8f2ed5c2b6864c",
+      "license": "Zlib",
+      "notice": "License.txt",
+      "patches": [],
+      "sha256": "1dafb6ae0a2404d9451a29b7fd5cd8dfcc641b17a7f46d755b93931f04dca364",
+      "options": "static, Unicode"
+    },
+    "MediaInfoLib": {
+      "version": "26.10",
+      "repo": "MediaArea/MediaInfoLib",
+      "tag": "v26.10",
+      "commit": "153ad67a62172534b401e9d9a5752dc759fff77b",
+      "url": "https://codeload.github.com/MediaArea/MediaInfoLib/tar.gz/153ad67a62172534b401e9d9a5752dc759fff77b",
+      "license": "BSD-2-Clause",
+      "notice": "LICENSE",
+      "patches": [],
+      "sha256": "ff18628b20ea2439ef1924acd7376689ef9307f904136be5b16d8f807f2fbd86",
+      "options": "static, no curl/mms/graphviz, kit zlib"
+    },
+    "libheif": {
+      "version": "1.23.6",
+      "repo": "strukturag/libheif",
+      "tag": "v1.23.6",
+      "commit": "f81f28ac014b1c28dee483ac45b72c6b05bc421a",
+      "url": "https://codeload.github.com/strukturag/libheif/tar.gz/refs/tags/v1.23.6",
+      "license": "LGPL-3.0-or-later",
+      "notice": "COPYING",
+      "patches": [],
+      "sha256": "c9a00b0452f5c16d72ef71e5e40c0e90fbe2ad37148d27a1b2f9bb21546f5f03",
+      "options": "separate DLL, no codecs (0-6)"
+    },
+    "XMPToolkit": {
+      "version": "2025.03",
+      "repo": "adobe/XMP-Toolkit-SDK",
+      "tag": "v2025.03",
+      "commit": "581c41213ddcee1fbc72cbb532531102a6617a25",
+      "url": "https://codeload.github.com/adobe/XMP-Toolkit-SDK/tar.gz/581c41213ddcee1fbc72cbb532531102a6617a25",
+      "license": "BSD-3-Clause",
+      "notice": "LICENSE",
+      "patches": [],
+      "sha256": "7e9f4b0d62979e1a7d44e16febfe2c6ab337ceccdaf1dad092666ac14b2fdcd5",
+      "options": "optional XMPCore DLL with Expat"
+    },
+    "Chromaprint": {
+      "version": "1.6.2",
+      "repo": "acoustid/chromaprint",
+      "tag": "v1.6.2",
+      "commit": "3b38c100022bdfb49be7797c4828a476f1621d55",
+      "url": "https://codeload.github.com/acoustid/chromaprint/tar.gz/3b38c100022bdfb49be7797c4828a476f1621d55",
+      "license": "MIT AND LGPL-2.1-or-later",
+      "notice": "LICENSE.md",
+      "patches": [],
+      "sha256": "c68c77e11c9afe905117e3af24eb1bd802342d19b6d4629bae3bebc912df1dc6",
+      "options": "optional DLL with KissFFT"
+    },
+    "KissFFT": {
+      "version": "131.2.0",
+      "repo": "mborgerding/kissfft",
+      "tag": "131.2.0",
+      "commit": "7bce4153c6bc8aba2db0e889e576f9d00505cbe1",
+      "url": "https://codeload.github.com/mborgerding/kissfft/tar.gz/7bce4153c6bc8aba2db0e889e576f9d00505cbe1",
+      "license": "BSD-3-Clause",
+      "notice": "COPYING",
+      "patches": [],
+      "sha256": "7ad1124648a46977b16ddde03bf243bcd52fc452516c57016584ab4b4f2baadc",
+      "options": "static float"
+    },
+    "Expat": {
+      "version": "2.7.5",
+      "repo": "libexpat/libexpat",
+      "tag": "R_2_7_5",
+      "commit": "f31adfd584b7f6c50bbf4d22eb928538ffc9145a",
+      "url": "https://codeload.github.com/libexpat/libexpat/tar.gz/f31adfd584b7f6c50bbf4d22eb928538ffc9145a",
+      "license": "MIT",
+      "notice": "expat/COPYING",
+      "patches": [],
+      "sha256": "595322e2a8f96a03b1cc985b34dc644f9716a7365889a1828929f782f8ea4d6e",
+      "options": "static XML parser"
+    }
+  }
+}

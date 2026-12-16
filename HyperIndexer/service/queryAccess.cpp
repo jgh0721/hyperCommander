@@ -1,5 +1,6 @@
 ﻿#include "stdafx.h"
 #include "queryAccess.hpp"
+#include "commonLibs/index/propsProtocol.hpp"
 #include <AclAPI.h>
 #include <QDir>
 #include <QScopeGuard>
@@ -141,6 +142,41 @@ namespace hc::index::service
             Parent = std::move(Next);
         }
         return Parent;
+    }
+
+    std::optional<meta::FileKey> QueryAccess::ReadableFile(const QString& Path) const
+    {
+        // Never inherit a directory verdict (even a one-second one) from another result.
+        if (!propsWire::LocalPath(Path)) return {};
+        QueryAccess Fresh(token_);
+        const auto Slash = Path.lastIndexOf('/');
+        const auto Parent = Fresh.directory(Path.left(std::max<qsizetype>(Slash, 3)));
+        if (!Parent) return {};
+        const auto File = OpenChild(Parent.get(), Path.mid(Slash + 1));
+        FILE_STANDARD_INFO Size{};
+        FILE_BASIC_INFO Basic{};
+        struct Identity { ULONGLONG serial_; BYTE id_[16]; } Id{};
+        if (!File || !GetFileInformationByHandleEx(File.get(), FileStandardInfo, &Size, sizeof(Size))
+            || Size.Directory || Size.DeletePending || !GetFileInformationByHandleEx(File.get(), FileBasicInfo, &Basic, sizeof(Basic))
+            || (Basic.FileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_OFFLINE | FILE_ATTRIBUTE_ENCRYPTED))
+            || !readable(File.get(), FILE_READ_DATA | FILE_READ_ATTRIBUTES)
+            || !GetFileInformationByHandleEx(File.get(), FILE_INFO_BY_HANDLE_CLASS(18), &Id, sizeof(Id))) return {};
+        // An ancestor may have been renamed during the handle-relative walk.
+        std::wstring Final(32768, wchar_t{});
+        const auto Length = GetFinalPathNameByHandleW(File.get(), Final.data(), DWORD(Final.size()), FILE_NAME_OPENED);
+        if (!Length || Length >= Final.size() ||
+            QString::fromWCharArray(Final.data(), int(Length)).replace('\\', '/') != "//?/" + Path) return {};
+        wchar_t Fs[32]{};
+        if (!GetVolumeInformationByHandleW(File.get(), nullptr, 0, nullptr, nullptr, nullptr, Fs, 32)) return {};
+        return meta::FileKey{{}, Id.serial_, QByteArray(reinterpret_cast<const char*>(Id.id_), 16),
+            !_wcsicmp(Fs, L"ReFS") ? meta::IdSource::Refs128 : meta::IdSource::Ntfs128, Path,
+            {Size.EndOfFile.QuadPart, Basic.LastWriteTime.QuadPart, Basic.ChangeTime.QuadPart}};
+    }
+
+    bool QueryAccess::Allows(const meta::FileKey& File) const
+    {
+        const auto Current = ReadableFile(File.path_);
+        return Current && *Current == File;
     }
 
     bool QueryAccess::Allows(const SearchRow& Row)

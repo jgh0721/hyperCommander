@@ -23,6 +23,7 @@ public:
     ~QMainOpts() override;
     void SetListView(CGridView* View);
     // FlatProfile이 있으면 그 평면 폴더 세트를 고른 상태로 연다.
+    void ShowTagServices();
     void ShowListSettingsPage(const QUuid& FlatProfile = {});
     void ShowPluginSettingsPage(const QString& Binary = {}, bool Review = false);
 
@@ -65,6 +66,11 @@ protected slots:
 
 private:
     void                                initialize();
+    void rememberVisitedPages();
+    QStringList visitedPages_;
+    void refreshTagCacheUsage();
+    void verifyTagCache();
+    quint64 tagUsageGeneration_ = 0;
     void initializeDesignPages(hc::ui::AliasBackend* Backend);
     hc::ui::SettingsSearch* search_ = nullptr;
     hc::ui::OsIntegrationSettings* aliases_ = nullptr;

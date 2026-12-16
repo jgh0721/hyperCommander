@@ -111,6 +111,9 @@ public:
     void SetNowPlayingAnimated(bool On);
     bool NowPlayingAnimating() const;
     QPoint ListContentTopLeft() const;
+    void SetRuleTargets(const QString& Root,const QStringList& Paths);
+    int RuleSpace(int Row) const { const auto I=ruleGaps_.constFind(Row); return I==ruleGaps_.cend()?0:I->height_; }
+    bool HasRuleTargets() const { return !ruleGaps_.isEmpty(); }
     using RenameCompletion = std::function<void(hc::ui::InlineRenameResult)>;
     using RenameHandler = std::function<void(const QModelIndex&, const QString&, RenameCompletion)>;
     bool BeginRename(const QModelIndex& Index, bool SelectExtension, RenameHandler Handler);
@@ -137,6 +140,7 @@ public:
     static bool RightClickOpensShellMenu();
     // 커서 행(없으면 목록 왼쪽 위)의 아래 모서리. 키보드로 연 메뉴의 기준점이며 전역 논리 좌표다.
     QPoint MenuAnchor(const QModelIndex& Index);
+    QModelIndex CursorIndexForMenu() const { return retrieveCursorIndex(); }
     // Global(전역 논리 좌표)에 Paths의 탐색기 메뉴를 연다. Source가 오디오 파일 하나면 "오디오 재생"을 더한다.
     bool OpenShellMenuAt(const QStringList& Paths, const QPoint& Global, const QModelIndex& Source = {});
     // 원본 모델 색인을 목록(프록시) 색인으로. 명령 경로의 CursorIndex 와 같은 종류다.
@@ -344,6 +348,13 @@ private:
     QList<QMetaObject::Connection> nameSampleConnections_;
     bool autoInitialized_ = false, autoTwoLine_ = false;
     QString autoLocation_;
+    struct RuleGap {
+        QWidget* layer_=nullptr;
+        int height_=0;
+        QList<QPair<QString,int>> rows_;
+    };
+    QHash<int,RuleGap> ruleGaps_;
+    void positionRuleTargets();
     Qtitan::GridRecordPainter* recordPainter_ = nullptr;
     quint64 quickFindGeneration_ = 0;
     QMetaObject::Connection quickFindPageConnection_;
@@ -393,7 +404,8 @@ private:
     QLabel*                         columnStatus_ = nullptr;
     // The query overlay appears only for checks still running after this delay.
     static constexpr int            ColumnStatusDelayMs = 400;
-    QTimer                          columnStatusDelay_;
+    QTimer                          columnStatusDelay_, networkStatusHide_;
+    bool                            networkStatusFolded_ = false;
     QString                         columnStatusText_;
     QStringList                     querySelection_;
     QString                         queryFocus_;

@@ -7,7 +7,7 @@ namespace hc::plugins
 {
     // Oracle Outside In ships over 200 format DLLs; keep a bounded, fully hashed inventory.
     inline constexpr std::size_t PluginDependencyLimit = 256;
-    enum class PluginFormat { Wcx, Wlx, Wfx, Wdx, DopusVfs, DopusViewer, SevenZip, UnEgg };
+    enum class PluginFormat { Wcx, Wlx, Wfx, Wdx, DopusVfs, DopusViewer, SevenZip, UnEgg, Tag };
     enum class Architecture { X64, X86, Arm64 };
     enum class ExecutionMode { Isolated, TrustedInProcess };
     enum class Permission { ReadContent, WriteContent, Network, UserInterface, ChildProcess };

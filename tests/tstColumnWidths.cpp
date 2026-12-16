@@ -1,8 +1,16 @@
 ﻿#include "UniqueLibs/columnWidthSettings.hpp"
 #include <QtTest>
+#include <QtitanGrid.h>
+#include <QtnGridFilter.h>
+#include <QLoggingCategory>
+#include <QScopeGuard>
+#include <QSortFilterProxyModel>
+#include <limits>
 #include "commonLibs/columns/luaColumns.hpp"
 #include "commonLibs/columns/columnQueryEngine.hpp"
 #include "commonLibs/columns/columnSort.hpp"
+#include "commonLibs/columns/sortCollector.hpp"
+#include "commonLibs/columns/sortRankWorker.hpp"
 #include "commonLibs/columns/columnGrouping.hpp"
 #include <atomic>
 #include <thread>
@@ -19,6 +27,170 @@ class ColumnTests : public QObject
 {
     Q_OBJECT
 private slots:
+    void rankPermutation_data()
+    {
+        QTest::addColumn<QString>("Mode");
+        for (const char* Name : {"ascending", "descending", "reverse", "duplicate", "missing", "range",
+                "mixed", "group", "filter", "pinned", "proxy", "proxySplit", "proxyReverse",
+                "proxyDuplicate", "proxyOutside", "proxyRange", "proxySparse"})
+            QTest::newRow(Name) << QString::fromLatin1(Name);
+    }
+
+    void rankPermutation()
+    {
+        QFETCH(QString, Mode);
+        constexpr int RankRole = Qt::UserRole + 65;
+        struct Rows final : QAbstractTableModel {
+            mutable int accesses_ = 0;
+            QVector<QVariant> ranks_{4, 0, 5, 2, 3, 1};
+            int rowCount(const QModelIndex& Parent = {}) const override { return Parent.isValid() ? 0 : int(ranks_.size()); }
+            int columnCount(const QModelIndex& Parent = {}) const override { return Parent.isValid() ? 0 : 2; }
+            QModelIndex index(int Row, int Column, const QModelIndex& Parent = {}) const override
+            {
+                ++accesses_;
+                return QAbstractTableModel::index(Row, Column, Parent);
+            }
+            QVariant data(const QModelIndex& Index, int Role) const override
+            {
+                if (Role == RankRole) return ranks_[Index.row()];
+                if (Role == Qt::DisplayRole) return Index.column() ? Index.row() % 2 : Index.row();
+                return {};
+            }
+            void Publish(bool Split)
+            {
+                if (Split) emit dataChanged(index(0, 0), index(2, 1), {RankRole});
+                emit dataChanged(index(Split ? 3 : 0, 0), index(rowCount() - 1, 1), {RankRole});
+            }
+        };
+        QVector<int> Expected;
+        int NormalAccesses = 0;
+        for (bool Enabled : {false, true}) {
+            Rows Model;
+            struct CountingProxy final : QSortFilterProxyModel {
+                mutable int accesses_ = 0;
+                QModelIndex index(int Row, int Column, const QModelIndex& Parent = {}) const override
+                {
+                    ++accesses_;
+                    return QSortFilterProxyModel::index(Row, Column, Parent);
+                }
+            } Proxy;
+            QAbstractItemModel* GridModel = &Model;
+            if (Mode.startsWith("proxy")) {
+                if (Mode == "proxySparse") Model.ranks_.resize(65537);
+                Proxy.setSourceModel(&Model);
+                // Hide the last row. The visible rows still use their original indices
+                // but the largest source rank is outside the visible range.
+                if (Mode != "proxyRange") Proxy.setFilterRegularExpression("^[0-4]$");
+                GridModel = &Proxy;
+            }
+            if (Enabled) GridModel->setProperty("hc.gridRankRole", RankRole);
+            Qtitan::Grid Widget;
+            Widget.setViewType(Qtitan::Grid::TableView);
+            auto* View = Widget.view<Qtitan::GridTableView>();
+            QVERIFY(View);
+            View->options().setKeepFocusedRow(true);
+            View->options().setSelectionPolicy(Qtitan::GridViewOptions::IgnoreSelection);
+            View->setFileManagerMode(true);
+            View->setModel(GridModel);
+            auto* Controller = View->modelController();
+            auto* Column = static_cast<Qtitan::GridColumn*>(View->getColumnByModelColumn(0));
+            QVERIFY(Column);
+            Column->dataBinding()->setSortRole(static_cast<Qt::ItemDataRole>(RankRole));
+            Column->setSortOrder(Qtitan::SortAscending);
+            View->setFocusedRowIndex(View->getRow(GridModel->index(3, 0)).rowIndex());
+            View->selectRow(View->getRow(GridModel->index(4, 0)).rowIndex());
+            QCOMPARE(View->getRow(View->focusedRowIndex()).modelIndex(0).row(), 3);
+            QVERIFY(Controller->isRowSelected(View->getRow(GridModel->index(4, 0))));
+            Model.ranks_ = {3, 2, 1, 4, 5, 0};
+            if (Mode == "descending") for (auto& Rank : Model.ranks_) Rank = -Rank.toInt();
+            if (Mode == "proxySparse") Model.ranks_.resize(65537);
+            if (Mode == "duplicate" || Mode == "proxyDuplicate") Model.ranks_[1] = 3;
+            if (Mode == "proxyOutside") Model.ranks_[0] = Model.rowCount();
+            if (Mode == "missing") Model.ranks_[2] = QVariant();
+            if (Mode == "range" || Mode == "proxyRange") Model.ranks_[0] = std::numeric_limits<int>::min();
+            if (Mode == "mixed") Model.ranks_[3] = -4;
+            View->beginUpdate();
+            if (Mode == "descending" || Mode == "reverse" || Mode == "proxyReverse") Column->setSortOrder(Qtitan::SortDescending);
+            if (Mode == "group") Controller->setGroupOrder(Controller->getDataBinding(1), 0, Qtitan::SortAscending);
+            if (Mode == "filter") {
+                auto* Filter = Controller->filter();
+                auto* Condition = new Qtitan::GridFilterGroupCondition(Filter);
+                Condition->addValue(0, Qt::DisplayRole, 0, Qtitan::GridFilterCondition::FilterNotEqual);
+                Filter->setCondition(Condition);
+                Filter->setActive(true);
+            }
+            if (Mode == "pinned") Controller->setIndexPinnedPosition(Model.index(0, 0), Qtitan::AtBeginning);
+            const bool Gap = Mode == "proxy" || Mode == "proxySplit" || Mode == "proxyReverse";
+            const bool DebugFallback = Enabled && (Mode == "group" || Mode == "filter" || Mode == "pinned" || Mode == "proxySparse");
+            const bool DebugLogging = DebugFallback || (Enabled && Gap);
+            if (Enabled && Gap) QTest::failOnWarning(QRegularExpression("HC-QTN-023 fallback: .*"));
+            if (DebugLogging) QLoggingCategory::setFilterRules(QStringLiteral("qtitan.rank.debug=true"));
+            const auto ResetLogging = qScopeGuard([DebugLogging] {
+                if (DebugLogging) QLoggingCategory::setFilterRules(QString{});
+            });
+            if (Enabled) {
+                const QMap<QString, QByteArray> Reasons{{"duplicate", "duplicate rank"}, {"missing", "missing rank"},
+                    {"range", "rank range"}, {"mixed", "mixed signs"}, {"filter", "filter"},
+                    {"group", "group"}, {"pinned", "pinned"}, {"proxySparse", "sparse proxy"},
+                    {"proxyRange", "rank range"}, {"proxyOutside", "rank range"}, {"proxyDuplicate", "duplicate rank"}};
+                if (Reasons.contains(Mode))
+                    QTest::ignoreMessage(DebugFallback ? QtDebugMsg : QtWarningMsg,
+                        ("HC-QTN-023 fallback: " + Reasons.value(Mode)).constData());
+            }
+            // The comparison loop calls index() on the grid's model. With a
+            // proxy those calls need not reach the underlying source model.
+            Model.accesses_ = Proxy.accesses_ = 0;
+            QSignalSpy Changes(GridModel, &QAbstractItemModel::dataChanged);
+            Model.Publish(Mode == "proxySplit");
+            View->endUpdate();
+            const int Accesses = GridModel == &Proxy ? Proxy.accesses_ : Model.accesses_;
+            if (Gap) qInfo() << "grid index calls" << Enabled << Accesses;
+            QVector<int> Order;
+            for (int At = 0; At < View->getRowCount(); ++At) {
+                const auto Row = View->getRow(At);
+                if (Row.type() == Qtitan::GridRow::DataRow) Order.append(Row.modelIndex(0).row());
+            }
+            if (!Enabled) { Expected = Order; NormalAccesses = Accesses; }
+            else QCOMPARE(Order, Expected);
+            if (Mode == "ascending" || Mode == "descending" || Mode == "reverse") {
+                QCOMPARE(Order, Mode == "reverse" ? QVector<int>({4, 3, 0, 1, 2, 5}) : QVector<int>({5, 2, 1, 0, 3, 4}));
+                QCOMPARE(View->getRow(View->focusedRowIndex()).modelIndex(0).row(), 3);
+                QVERIFY(Controller->isRowSelected(View->getRow(GridModel->index(4, 0))));
+                if (Enabled) QVERIFY(Accesses < NormalAccesses);
+            } else if (Gap) {
+                QCOMPARE(Changes.size(), Mode == "proxySplit" ? 2 : 1);
+                QCOMPARE(Order, Mode == "proxyReverse" ? QVector<int>({4, 3, 0, 1, 2}) : QVector<int>({2, 1, 0, 3, 4}));
+                if (Enabled) QVERIFY(Accesses < NormalAccesses);
+            } else if (Mode == "group") {
+                QCOMPARE(Controller->groupRows().size(), 2);
+            } else if (Mode == "filter") {
+                QVERIFY(Controller->filter()->isActive());
+                QCOMPARE(Order.size(), 5);
+                QVERIFY(!Order.contains(0));
+            }
+        }
+    }
+
+    void networkSortAndDisplay()
+    {
+        using namespace hc::columns;
+        const QString Plugin = "wdx.1234567890abcdef1234567890abcdef.0.0";
+        for (bool Network : {false, true}) for (QString Mode : {"off", "builtIn", "all"})
+            for (QString Field : {QString("file.imageWidth"), Plugin}) {
+                QueryEngine Engine([Field](const QString&, const QString&, std::stop_token) {
+                    return FieldValues{{Field, CellValue::Ready(qint64(123))}};
+                });
+                const bool Allowed = NetworkFieldAllowed(Mode, Network, Field);
+                const bool Expected = !Network || Mode == "all" || (Mode == "builtIn" && Field != Plugin);
+                const auto Sort = [&] { return Engine.Read("sample", Field, true, false, Network, {}, false, {}, Allowed); };
+                QCOMPARE(Sort().State(), Expected ? ValueState::Pending : ValueState::OnDemand);
+                QCOMPARE(Engine.Started(), quint64(Expected));
+                QTRY_COMPARE(Engine.Read("sample", Field, true, true, Network).State(), ValueState::Ready);
+                QCOMPARE(Sort().State(), ValueState::Ready);
+                QCOMPARE(Engine.Started(), quint64(1));
+            }
+    }
+
     void folderConditionTokens()
     {
         using namespace hc::shell;
@@ -633,21 +805,152 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(Delivered, 129, 6000);
         QCOMPARE(Engine.Pending(), 0);
     }
-    void querySnapshotRetainsEarlyResults()
+    void sharedCacheAndWorkerLifetime()
     {
         using namespace hc::columns;
-        QueryEngine Engine([](const QString&, const QString&, std::stop_token) {
-            return FieldValues{{"file.fileVersion", CellValue::Ready(QString("ready"))}};
-        }, nullptr, 20);
-        Engine.BeginSnapshot(); Engine.Read("one", "file.fileVersion");
-        QTRY_COMPARE(Engine.Pending(), 0);
-        QTest::qWait(40);
-        QCOMPARE(Engine.Read("one", "file.fileVersion", false).State(), ValueState::Ready);
-        Engine.EndSnapshot();
-        QCOMPARE(Engine.Read("one", "file.fileVersion", false).State(), ValueState::Pending);
-        Engine.Read("one", "file.fileVersion"); QTRY_COMPARE(Engine.Pending(), 0);
-        QTest::qWait(40); Engine.BeginSnapshot();
-        QCOMPARE(Engine.Read("one", "file.fileVersion", false).State(), ValueState::Pending);
+        qint64 Now = 0;
+        ValueCache Cache([&] { return Now; });
+        const auto Load = [](const QString&, const QString&, std::stop_token) {
+            return FieldValues{{"file.fileVersion", CellValue::Ready(QString("one"))}};
+        };
+        QueryEngine Left(Load, nullptr, &Cache), Right(Load, nullptr, &Cache);
+        const auto Read = [](QueryEngine& Engine, ValueRevision Revision, bool Request = false) {
+            return Engine.Read("shared", "file.fileVersion", Request, false, false, Revision);
+        };
+        Read(Left, {12, 1}, true);
+        QTRY_COMPARE(Left.Pending(), 0);
+        Left.Reset();
+        Now = 599999;
+        QCOMPARE(Read(Right, {12, 1}).Raw().toString(), QString("one"));
+        QCOMPARE(Right.Started(), 0ULL);
+        Now += 599999;
+        Cache.Sweep();
+        QCOMPARE(Cache.Count(), 1);
+        Now += 1;
+        Cache.Sweep();
+        QCOMPARE(Cache.Count(), 0);
+        Cache.Configure(0, 1, 0);
+        QCOMPARE(Cache.ApplyMs(), 0);
+        Read(Left, {12, 1}, true);
+        QTRY_COMPARE(Left.Pending(), 0);
+        Now += 86400000;
+        QCOMPARE(Read(Right, {12, 1}).State(), ValueState::Ready);
+        QCOMPARE(Read(Right, {13, 1}, true).State(), ValueState::Pending);
+        QTRY_COMPARE(Right.Pending(), 0);
+        QCOMPARE(Read(Left, {13, 2}, true).State(), ValueState::Pending);
+        QTRY_COMPARE(Left.Pending(), 0);
+        QVector<int> Ranks;
+        SortRankWorker Worker([&](quint64, int, QVector<int> Result) { Ranks = std::move(Result); });
+        Worker.Submit(1, true, {Qt::AscendingOrder}, {}, 0, {{"a", false, false, {Read(Left, {13, 2})}},
+            {"b", false, false, {CellValue::Ready(QString("zero"))}}});
+        Cache.Clear();
+        QTRY_COMPARE(Ranks.size(), 2);
+        Worker.Revise(1, {{1, {"b", false, false, {CellValue::Ready(QString("abc"))}}}});
+        QTRY_COMPARE(Ranks, QVector<int>({1, 0}));
+    }
+
+    void slicedSortWorker()
+    {
+        using namespace hc::columns;
+        QVector<int> Ranks;
+        SortRankWorker Worker([&](quint64, int, QVector<int> Result) { Ranks = std::move(Result); });
+        const auto Part = [&](int Generation, int Start, QString Name, bool More) {
+            Worker.Submit(Generation, Start == 0, {Qt::AscendingOrder}, {}, Start, {{Name, false, false, {}}}, -1, More);
+        };
+        Part(1, 0, "discard", true);
+        Worker.Clear(2);
+        Part(2, 0, "c", true);
+        Part(2, 1, "a", true);
+        QTRY_VERIFY(Worker.Idle());
+        QCoreApplication::processEvents();
+        QVERIFY(Ranks.isEmpty());
+        Part(2, 2, "b", false);
+        QTRY_COMPARE(Ranks, QVector<int>({2, 0, 1}));
+        Part(2, 3, "z", true);
+        Part(2, 4, "0", false);
+        QTRY_COMPARE(Ranks, QVector<int>({3, 1, 2, 4, 0}));
+    }
+
+    void cacheLimitsAndInvalidation()
+    {
+        using namespace hc::columns;
+        qint64 Now = 0;
+        ValueCache Cache([&] { return Now; });
+        const auto Put = [&](QString Key, bool Short) {
+            return Cache.Put(Key, Cache.Begin(Key, {}), {{"name", CellValue::Ready(QString(200000, 'x'))}}, Short);
+        };
+        QVERIFY(Put("first", false)); QVERIFY(Put("second", true));
+        Cache.Configure(0, 1, 500);
+        Now += 29999; QVERIFY(Cache.Get("second", {}));
+        Now += 1; QVERIFY(!Cache.Get("second", {}));
+        QVERIFY(Put("second", false));
+        QVERIFY(Cache.Get("first", {}));
+        Cache.Sweep();
+        QVERIFY(Put("third", false));
+        QVERIFY(Cache.Used() <= Cache.Limit());
+        QVERIFY(!Cache.Get("second", {})); QVERIFY(Cache.Get("first", {}));
+        const auto Stamp = Cache.Begin("first", {});
+        Cache.Invalidate("first");
+        QVERIFY(!Cache.Put("first", Stamp, {}, false));
+        Cache.Clear(); QCOMPARE(Cache.Used(), 0);
+    }
+
+    void columnSortPolicy()
+    {
+        using namespace hc::columns;
+        auto Profile = DefaultProfile();
+        ScriptDefinition Script;
+        Script.outputs_ = {{"rating", "Rating", FieldType::Integer, true}};
+        Script.cacheFile_ = true;
+        Profile.scripts_.append(Script);
+        auto& Column = Profile.columns_[1];
+        Column.fieldId_ = ScriptPrefix(Script) + "rating";
+        Column.pendingValue_ = "9999";
+        const auto Field = SortField(Column, ScriptFields(Profile));
+        QCOMPARE(InitialOrder(Column, Field), Qt::DescendingOrder);
+        Column.firstOrder_ = FirstOrder::Ascending;
+        QCOMPARE(InitialOrder(Column, Field), Qt::AscendingOrder);
+        auto Object = EncodeProfile(Profile);
+        QVERIFY(DecodeProfile(Object).value() == Profile);
+        auto Columns = Object["columns"].toArray();
+        auto Item = Columns[1].toObject();
+        const auto Save = [&] { Columns[1] = Item; Object["columns"] = Columns; return DecodeProfile(Object); };
+        Item["firstOrder"] = "invalid"; QVERIFY(!Save());
+        Item.remove("firstOrder"); Item["pendingValue"] = true; QVERIFY(!Save());
+        Item["pendingValue"] = "abc"; QVERIFY(!Save());
+        Item.remove("pendingValue"); const auto Legacy = Save(); QVERIFY(Legacy);
+        QCOMPARE(Legacy->columns_[1].firstOrder_, FirstOrder::Field); QVERIFY(!Legacy->columns_[1].pendingValue_);
+        QCOMPARE(PendingValue(Field.type_, Column.pendingValue_).Raw().toLongLong(), 9999);
+        QCOMPARE(PendingValue(FieldType::Boolean).Raw().toBool(), false);
+        QCOMPARE(PendingValue(FieldType::Date).Raw().toDate(), QDate(1, 1, 1));
+        QCOMPARE(PendingValue(FieldType::Time).Raw().toTime(), QTime(0, 0));
+        QCOMPARE(PendingValue(FieldType::UnsignedInteger, QString("-1")).State(), ValueState::Error);
+        QVERIFY(!NetworkFieldAllowed("off", true, "file.imageWidth"));
+        QVERIFY(NetworkFieldAllowed("builtIn", true, "file.imageWidth"));
+        QVERIFY(!NetworkFieldAllowed("builtIn", true, "wdx.1234567890abcdef1234567890abcdef.0.0"));
+        QVERIFY(NetworkFieldAllowed("all", true, "wdx.1234567890abcdef1234567890abcdef.0.0"));
+    }
+
+    void collectorRespectsBudget()
+    {
+        using namespace hc::columns;
+        SortCollector Collector;
+        QVector<int> Ranks;
+        for (int At = 0; At < 5000; ++At) { Collector.Add(true); Ranks.append(4999 - At); }
+        Collector.Reorder(Ranks);
+        QVector<int> Submitted;
+        const auto Fill = [&] {
+            Collector.Pump({7}, [&] { return Submitted.size() >= QueryEngine::MaxPending; }, [&](int Row) { Submitted.append(Row); });
+        };
+        Fill(); QCOMPARE(Submitted.size(), 256); QCOMPARE(Submitted[0], 7); QCOMPARE(Submitted[1], 4999);
+        for (int At = 0; At < 20; ++At) Fill();
+        QCOMPARE(Submitted.size(), 4096);
+        for (int Row : Submitted) Collector.Finish(Row);
+        Submitted.clear();
+        for (int At = 0; At < 4; ++At) Fill();
+        QCOMPARE(Submitted.size(), 904);
+        for (int Row : Submitted) Collector.Finish(Row);
+        QCOMPARE(Collector.Remaining(), 0);
     }
     void slowQueriesLeaveMetadataCapacity()
     {
@@ -966,5 +1269,5 @@ private slots:
         QVERIFY(!DecodeWidth(QJsonObject{{"unit", "percent"}, {"mode", "fixed"}, {"value", "25"}}));
     }
 };
-QTEST_GUILESS_MAIN(ColumnTests)
+QTEST_MAIN(ColumnTests)
 #include "tstColumnWidths.moc"

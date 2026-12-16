@@ -46,7 +46,7 @@ public:
         }
         return Paths;
     }
-    Result Start(const QString& Directory, const QJsonArray& Paths, std::function<bool(const QJsonArray&)> Receive) {
+    Result Start(const QString& Directory, const QJsonArray& Paths, std::function<bool(const QJsonArray&)> Receive, bool Show=true) {
         const auto Name = Key(Directory);
         lock_ = std::make_unique<QLockFile>(QDir::temp().filePath(Name + ".lock"));
         lock_->setStaleLockTime(0);
@@ -57,7 +57,7 @@ public:
             while (Deadline.elapsed() < 5000) {
                 QLocalSocket Socket; Socket.connectToServer(Name);
                 if (!Socket.waitForConnected(100)) continue;
-                Socket.write(QJsonDocument(QJsonObject{{"version", 1}, {"paths", Paths}}).toJson(QJsonDocument::Compact) + '\n');
+                Socket.write(QJsonDocument(QJsonObject{{"version", 1}, {"paths", Paths}, {"show", Show}}).toJson(QJsonDocument::Compact) + '\n');
                 if (Socket.bytesToWrite() && !Socket.waitForBytesWritten(1000)) break;
                 QByteArray Ack = Socket.readAll();
                 while (!Ack.contains('\n') && Deadline.elapsed() < 5000) {
@@ -92,7 +92,7 @@ public:
                         Valid = Valid && Path["path"].isString() && QDir::isAbsolutePath(Path["path"].toString())
                             && QStringList{"active", "left", "right"}.contains(Path["side"].toString());
                     }
-                    const bool Accepted = Valid && Receive(Object["paths"].toArray());
+                    const bool Accepted = Valid && ((!Object["show"].toBool(true) && Object["paths"].toArray().isEmpty()) || Receive(Object["paths"].toArray()));
                     Socket->write(Accepted ? "OK\n" : "ERROR\n"); Socket->flush(); Socket->disconnectFromServer(); Socket->deleteLater();
                 });
             }

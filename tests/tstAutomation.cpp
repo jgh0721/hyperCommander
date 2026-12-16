@@ -1,7 +1,7 @@
 ﻿#include "UniqueLibs/qtAutomation.hpp"
 #include <QtTest>
 #include <QDialog>
-#include <QPlainTextEdit>
+#include "UniqueLibs/automation/scriptEditor.hpp"
 #include <QPushButton>
 #include <QLabel>
 #include <QCheckBox>
@@ -24,14 +24,14 @@ private slots:
         Host.capture_ = [&]() -> Result<CommandContext> { ++Calls; return CommandContext{}; };
         QWidget Parent; QPointer<QDialog> Dialog = Show(&Parent, [Host] { return Host; }, &Settings);
         Dialog->findChild<QComboBox*>("hc.automation.language")->setCurrentIndex(1);
-        auto* Source = Dialog->findChild<QPlainTextEdit*>("hc.automation.source"); Source->setPlainText("return hc.capture()");
+        auto* Source = Dialog->findChild<hc::automation::ScriptEditor*>("hc.automation.source"); Source->SetText("return hc.capture()");
         Dialog->findChild<QLineEdit*>("hc.automation.title")->setText("Lua test");
         Dialog->findChild<QPushButton*>("hc.automation.save")->click();
         LibraryStore Store(Settings); auto Saved = Store.Load(); QVERIFY(Saved.HasValue()); QCOMPARE(Saved.Value().size(), 1);
         QCOMPARE(Saved.Value()[0].language_, QString("lua"));
         Dialog->findChild<QPushButton*>("hc.automation.run")->click(); QTRY_COMPARE(Calls, 1);
         QTRY_VERIFY(Dialog->findChild<QLabel*>("hc.automation.status")->text().contains("완료"));
-        Source->setPlainText("while true do hc.sleep(10) end");
+        Source->SetText("while true do hc.sleep(10) end");
         Dialog->findChild<QCheckBox*>("hc.automation.write")->setChecked(true);
         Dialog->findChild<QPushButton*>("hc.automation.run")->click();
         QTest::qWait(30); Dialog->findChild<QPushButton*>("hc.automation.stop")->click();

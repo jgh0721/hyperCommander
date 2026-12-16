@@ -9,6 +9,11 @@
 
 namespace hc::index
 {
+    inline QString TagSearchInputError()
+    {
+        return QObject::tr("태그 검색 조건 또는 태그 설정을 확인하세요.");
+    }
+
     struct SearchAvailability {
         bool searchable_ = false;
         QString detail_;
@@ -94,9 +99,14 @@ namespace hc::index
                 Detail = Availability.detail_;
             }
         }
-        const auto Reply = Client.Request(Connection, Query.offset_ ? Message::Page : Message::Query, wire::Encode(Query), 30000, Stop);
+        const bool Props = Query.match_ == "props";
+        constexpr int Required = propsWire::Page | propsWire::Search;
+        if (Props && !Query.revision_ && Client.Negotiate(Connection, Required, Stop) != Required)
+            return {{}, QObject::tr("태그 검색을 지원하는 HC 색인기가 필요합니다."), "hc-index-props-unavailable"};
+        const auto Reply = Client.Request(Connection, Props ? Message::PropsPage : Query.offset_ ? Message::Page : Message::Query,
+            wire::Encode(Query), 30000, Stop);
         auto Page = Reply ? wire::DecodePage(*Reply) : std::nullopt;
-        if (!Page || Query.offset_ + quint64(Page->rows_.size()) >= Page->total_) Connection.Reset();
+        if (!Page || (!Page->approximate_ && Query.offset_ + quint64(Page->rows_.size()) >= Page->total_)) Connection.Reset();
         if (!Page) Detail = QObject::tr("HC 색인기의 검색 응답을 읽지 못했습니다. 검색을 다시 실행하세요.");
         return {std::move(Page), std::move(Detail)};
     }

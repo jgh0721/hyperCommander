@@ -28,6 +28,21 @@ struct Handle {
     Handle& operator=(const Handle&) = delete;
     ~Handle() { if (value_ && value_ != INVALID_HANDLE_VALUE) CloseHandle(value_); }
 };
+// An incomplete inventory must never cause partial publication or retirement.
+void CheckPluginCarriers(const std::vector<Json>& Files) {
+    const auto Prefix = std::string(layout::RootCarrier) + '/';
+    const auto Package = Prefix + layout::HyperTagPackage + '/';
+    std::vector<std::string_view> Found;
+    for (const auto& File : Files) {
+        const std::string_view Relative = File.At("path", Json::Kind::String).text_;
+        if (!Relative.starts_with(Package)) continue;
+        const auto Name = Relative.substr(Prefix.size());
+        if (std::ranges::find(policy::CarriedRootFiles, Name) == policy::CarriedRootFiles.end()
+            || std::ranges::find(Found, Name) != Found.end()) throw std::runtime_error("update-plugin-carriers");
+        Found.push_back(Name);
+    }
+    if (!Found.empty() && Found.size() != 3) throw std::runtime_error("update-plugin-carriers");
+}
 struct Carried { std::string name_, relative_, hash_; std::uint64_t size_ = 0; Path carrier_, target_; };
 // Debug builds are unsigned; their inventory hash alone ties a copy to the build.
 void VerifyCarried(const Path& File, const Carried& Item, std::string_view Relative) {
@@ -60,6 +75,9 @@ std::wstring MutexName(const Path& Root) {
 // check never reaches ROOT. The rename is atomic on NTFS and ReFS. Aside: the target may
 // stay mapped by another account's user-mode indexer (accepted writable service installation).
 void Place(const Carried& Item, bool ProtectedService, bool Aside) {
+    CheckPlainPath(Item.target_.parent_path());
+    std::filesystem::create_directories(Item.target_.parent_path());
+    CheckPlainPath(Item.target_.parent_path());
     const auto Temp = Path(Item.target_.wstring() + L".hc-promote"); CheckPlainPath(Temp);
     if (std::filesystem::exists(Temp) && !Retried([&] { return DeleteFileW(Temp.c_str()) != FALSE; })) Fail("update-promote-temp", Temp);
     // A read-only folder fails at once instead of after the transient-lock retries.
@@ -135,11 +153,15 @@ PromotionResult PromoteRootFiles(const Path& InputRoot) {
 
         const auto Inventory = ParseJson(ReadBounded(Root / L"product-inventory.json", 1048576));
         const auto& Files = Inventory.At("files", Json::Kind::Array).array_;
+        CheckPluginCarriers(Files);
         std::vector<Carried> Bundle;
+        // A legacy updater rejects nested names in its promoted[] journal. Keep plugin
+        // carriers intact until acknowledgement. New updaters journal the targets during apply.
+        const bool Active = std::filesystem::exists(Root / L".update/active.json");
         for (const auto Known : policy::CarriedRootFiles) {
             const std::string Name(Known), Relative = std::string(layout::RootCarrier) + '/' + Name;
             const auto Listed = std::ranges::find_if(Files, [&](const Json& Entry) { return Entry.At("path", Json::Kind::String).text_ == Relative; });
-            if (Listed == Files.end()) continue;
+            if (Listed == Files.end() || (Active && Name.find('/') != Name.npos)) continue;
             Bundle.push_back({Name, Relative, Listed->At("sha256", Json::Kind::String).text_, Listed->At("size", Json::Kind::Number).number_,
                 Root / Wide(Relative), Root / Wide(Name)});
         }
@@ -229,6 +251,7 @@ RetireResult RetireCarriers(const Path& InputRoot) {
         if (std::filesystem::exists(Root / L".update/active.json")) return Result;
         const auto Inventory = ParseJson(ReadBounded(Root / L"product-inventory.json", 1048576));
         const auto& Files = Inventory.At("files", Json::Kind::Array).array_;
+        CheckPluginCarriers(Files);
         struct Listed { std::string relative_, hash_; };
         std::vector<Listed> Carriers;
         for (const auto Known : policy::CarriedRootFiles) {
@@ -254,6 +277,11 @@ RetireResult RetireCarriers(const Path& InputRoot) {
         }
         std::error_code Ignored;
         const auto Folder = Root / Wide(std::string(layout::RootCarrier));
+        for (auto Dir = Folder / Wide(layout::HyperTagPackage); Dir != Folder; Dir = Dir.parent_path()) {
+            CheckPlainPath(Dir);
+            if (!std::filesystem::is_directory(Dir, Ignored) || !std::filesystem::is_empty(Dir, Ignored)) break;
+            RemoveDirectoryW(Dir.c_str());
+        }
         if (std::filesystem::is_directory(Folder, Ignored) && std::filesystem::is_empty(Folder, Ignored)) std::filesystem::remove(Folder, Ignored);
         Result.retired_ = true;
     } catch (const std::exception& Error) {

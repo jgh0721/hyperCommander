@@ -14,6 +14,12 @@ namespace hc::index
     class IndexConfig
     {
     public:
+        // 이름 색인 데이터 폴더 안에서 본문 위치·제외 설정과 독립적인 세대를 유지한다.
+        static QJsonObject Properties(const QString& Data)
+        {
+            return {{"location", Data}};
+        }
+
         explicit IndexConfig(QString File) : path_(std::move(File)) {}
         bool Load()
         {

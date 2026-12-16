@@ -29,7 +29,7 @@ namespace hc::plugins
     bool IsDataCommand(WireKind Kind)
     {
         switch (Kind) { case WireKind::StorageEnumerate: case WireKind::StorageGet: case WireKind::StorageMutate:
-        case WireKind::MetadataQuery: case WireKind::ContentConvert: return true; default: return false; }
+        case WireKind::MetadataQuery: case WireKind::MetadataWrite: case WireKind::ContentConvert: return true; default: return false; }
     }
     bool IsSessionCommand(WireKind Kind)
     {
@@ -41,7 +41,7 @@ namespace hc::plugins
     Result<std::vector<std::byte>> EncodeHeader(const WireHeader& Header)
     {
         if (Header.version_ != ProtocolVersion{1, 0} && Header.version_ != ProtocolVersion{2, 0}) return Invalid("host-wire-version");
-        if (Header.version_.major_ == 1 && IsSessionCommand(Header.kind_)) return Invalid("host-wire-version");
+        if (Header.version_.major_ == 1 && (IsSessionCommand(Header.kind_) || Header.kind_ == WireKind::MetadataWrite)) return Invalid("host-wire-version");
         if (Header.version_.major_ != 1 && (Header.kind_ == WireKind::RuntimeHello || IsRuntimeControl(Header.kind_))) return Invalid("host-wire-version");
         if (!ValidKind(Header.kind_) || !Header.sequence_) return Invalid("host-wire-envelope");
         if (Header.length_ > WirePayloadLimit) return Invalid("host-wire-budget");

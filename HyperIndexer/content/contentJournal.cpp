@@ -209,6 +209,9 @@ namespace hc::index::content
             const auto HeadPage = Owner->Map(Position, sizeof(Head));
             if (!HeadPage.owner_) return std::nullopt;
             std::memcpy(&Head, HeadPage.bytes_.data(), sizeof(Head));
+            // 본문·props가 같은 레코드 외피와 CRC를 쓴다. 다른 판은 잘린 꼬리로 간주해 지우지 않는다.
+            if (!std::memcmp(Head.magic_, format::RecordMagic.data(), sizeof(Head.magic_)) && !knownVersion(Head))
+                return std::nullopt;
             if (!knownVersion(Head) || Head.payloadBytes_ > S.bytes_ - Position - sizeof(Head)) break;
             const auto Extent = extent(Head.payloadBytes_);
             if (Extent > S.bytes_ - Position) break;

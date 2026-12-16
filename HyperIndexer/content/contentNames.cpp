@@ -73,7 +73,8 @@ namespace hc::index
                 }
                 for (auto It = view_->entries_.cbegin(); It != view_->entries_.cend(); ++It) {
                     if (Stop) return false;
-                    if (interim_.contains(It.key()) || (Keep && !Keep(It->name_, It->attributes_))) continue;
+                    if ((It->attributes_ & FILE_ATTRIBUTE_DIRECTORY) || interim_.contains(It.key()) ||
+                        (Keep && !Keep(It->name_, It->attributes_))) continue;
                     if (!VisitEntry(It.key(), It.value(), Visit)) return false;
                 }
                 for (auto It = interim_.cbegin(); It != interim_.cend(); ++It) {

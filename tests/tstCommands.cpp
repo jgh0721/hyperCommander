@@ -1,6 +1,7 @@
 ﻿#include "commonLibs/commands/commandBus.hpp"
 #include <QtTest>
 #include <thread>
+#include "UniqueLibs/tag/tagCommands.hpp"
 
 using namespace hc::commands;
 using namespace hc::storage;
@@ -35,6 +36,25 @@ class CommandTests : public QObject
 {
     Q_OBJECT
 private slots:
+    void tagCommands()
+    {
+        using namespace hc::tag;
+        QJsonArray Menus{QJsonObject{{"id","tabs"}},QJsonObject{{"id","tools"}}};
+        QVERIFY(InsertTagMenu(Menus));
+        QCOMPARE(Menus.at(1).toObject()["id"].toString(),QString("tag"));
+        QVERIFY(!InsertTagMenu(Menus));
+        QSet<QString> Ids;
+        for (const auto& C : Commands) {
+            Ids.insert(QString::fromLatin1(C.id_));
+            if (QString::fromLatin1(C.id_)=="hc.tag.quickEdit")
+                QCOMPARE(C.shortcut_.toCombined(),(Qt::CTRL|Qt::ALT|Qt::Key_T).toCombined());
+            else QCOMPARE(C.shortcut_.key(),Qt::Key_unknown);
+        }
+        QCOMPARE(Ids.size(),11);
+        QVERIFY(Ids.contains("hc.tag.organize"));
+        QVERIFY(Ids.contains("hc.tag.lookup") && Ids.contains("hc.tag.workInfo"));
+    }
+
     void schemaPermissionAndExecutor()
     {
         auto Registry = std::make_shared<CommandRegistry>();

@@ -18,6 +18,7 @@ namespace hc::ui {
 class SettingsSearch final : public QWidget {
     Q_OBJECT
 public:
+    static constexpr int NoticeRole = Qt::UserRole + 100;
     SettingsSearch(QStackedWidget* Stack, QListWidget* Navigation, QLineEdit* Search, QLabel* Count);
     void SelectPage(QWidget* Page);
     void Reveal(QWidget* Target);

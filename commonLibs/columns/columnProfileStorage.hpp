@@ -3,6 +3,7 @@
 #include <QJsonArray>
 #include "columnContracts.hpp"
 #include "columnGrouping.hpp"
+#include "sortPolicy.hpp"
 #include "commonLibs/view/columnWidthCodec.hpp"
 
 namespace hc::columns
@@ -16,14 +17,16 @@ namespace hc::columns
         if (!Validate(Profile).isEmpty()) return {};
         QJsonArray Columns, Sorts, Scripts;
         for (const auto& Script : Profile.scripts_) {
-            QJsonArray Outputs; for (const auto& Output : Script.outputs_) Outputs.append(QJsonObject{{"name", Output.name_}, {"title", Output.title_}, {"type", int(Output.type_)}});
-            Scripts.append(QJsonObject{{"id", IdText(Script.id_)}, {"title", Script.title_}, {"source", Script.source_}, {"enabled", Script.enabled_}, {"dependencies", QJsonArray::fromStringList(Script.dependencies_)}, {"outputs", Outputs}});
+            QJsonArray Outputs; for (const auto& Output : Script.outputs_) Outputs.append(QJsonObject{{"name", Output.name_}, {"title", Output.title_}, {"type", int(Output.type_)}, {"sort", Output.descending_ ? "desc" : "asc"}});
+            Scripts.append(QJsonObject{{"id", IdText(Script.id_)}, {"title", Script.title_}, {"source", Script.source_}, {"enabled", Script.enabled_}, {"dependencies", QJsonArray::fromStringList(Script.dependencies_)}, {"outputs", Outputs}, {"cache", Script.cacheFile_ ? "file" : "short"}});
         }
         for (const auto& Column : Profile.columns_) {
             QJsonObject Widths;
             for (int Mode = 0; Mode < 3; ++Mode)
                 Widths[ModeName(static_cast<LayoutMode>(Mode))] = hc::view::EncodeWidth(Column.widths_[Mode]);
             Columns.append(QJsonObject{{"id", IdText(Column.id_)}, {"field", Column.fieldId_}, {"title", Column.title_}, {"template", Column.template_}, {"sortField", Column.sortField_},
+                {"firstOrder", Column.firstOrder_ == FirstOrder::Field ? "field" : Column.firstOrder_ == FirstOrder::Ascending ? "ascending" : "descending"},
+                {"pendingValue", Column.pendingValue_ ? QJsonValue(*Column.pendingValue_) : QJsonValue(QJsonValue::Undefined)},
                 {"alignment", Column.alignment_ == Qt::AlignLeft ? "left" : Column.alignment_ == Qt::AlignRight ? "right" : "center"},
                 {"format", QJsonObject{{"size", int(Column.format_.size_)}, {"precision", Column.format_.precision_}, {"date", Column.format_.datePattern_}, {"grouping", Column.format_.grouping_}, {"plus", Column.format_.plusSign_}, {"utc", Column.format_.utc_}, {"providerDisplay", Column.format_.providerDisplay_}}},
                 {"widths", Widths}});
@@ -61,6 +64,16 @@ namespace hc::columns
             Column.template_ = Item.value("template").toString(); Column.sortField_ = Item.value("sortField").toString();
             if (!Item.value("title").isString()) return {};
             Column.title_ = Item.value("title").toString();
+            if (Item.contains("firstOrder")) {
+                const auto Order = Item["firstOrder"].toString();
+                if (Order == "ascending") Column.firstOrder_ = FirstOrder::Ascending;
+                else if (Order == "descending") Column.firstOrder_ = FirstOrder::Descending;
+                else if (Order != "field") return {};
+            }
+            if (Item.contains("pendingValue")) {
+                if (!Item["pendingValue"].isString()) return {};
+                Column.pendingValue_ = Item["pendingValue"].toString();
+            }
             const auto Alignment = Item.value("alignment").toString();
             if (Alignment != "left" && Alignment != "right" && Alignment != "center") return {};
             Column.alignment_ = Alignment == "left" ? Qt::AlignLeft : Alignment == "right" ? Qt::AlignRight : Qt::AlignCenter;
@@ -91,14 +104,24 @@ namespace hc::columns
             const auto Item = Value.toObject(); ScriptDefinition Script;
             if (!Item["title"].isString() || !Item["source"].isString() || !Item["enabled"].isBool() || !Item["dependencies"].isArray() || !Item["outputs"].isArray()) return {};
             Script.id_ = QUuid(Item["id"].toString()); Script.title_ = Item["title"].toString(); Script.source_ = Item["source"].toString(); Script.enabled_ = Item["enabled"].toBool();
+            if (Item.contains("cache") && Item["cache"] != "file" && Item["cache"] != "short") return {};
+            Script.cacheFile_ = Item["cache"] == "file";
             for (const auto& Dependency : Item["dependencies"].toArray()) { if (!Dependency.isString()) return {}; Script.dependencies_.append(Dependency.toString()); }
             for (const auto& Output : Item["outputs"].toArray()) {
                 const auto Field = Output.toObject(); const int Type = Field["type"].toInt(-1);
                 if (!Field["name"].isString() || !Field["title"].isString() || Type < 0 || Type > int(FieldType::Timestamp)) return {};
-                Script.outputs_.append({Field["name"].toString(), Field["title"].toString(), static_cast<FieldType>(Type)});
+                if (Field.contains("sort") && Field["sort"] != "desc" && Field["sort"] != "asc") return {};
+                Script.outputs_.append({Field["name"].toString(), Field["title"].toString(), static_cast<FieldType>(Type), Field["sort"] == "desc"});
             }
             Profile.scripts_.append(Script);
         }
-        return Validate(Profile).isEmpty() ? std::optional(Profile) : std::nullopt;
+        if (!Validate(Profile).isEmpty()) return {};
+        QVector<FieldDefinition> Fields;
+        for (const auto& Column : Profile.columns_) if (Column.pendingValue_) {
+            if (Fields.isEmpty()) Fields = hc::defaults::columnPolicy::ColumnFields() + ScriptFields(Profile);
+            const auto Field = SortField(Column, Fields);
+            if (!Field.id_.isEmpty() && PendingValue(Field.type_, Column.pendingValue_).State() != ValueState::Ready) return {};
+        }
+        return Profile;
     }
 }

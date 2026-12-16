@@ -33,7 +33,7 @@ private slots:
     void productDefaultDefinitionsStayInPolicyHeaders()
     {
         // PowerShell Direct 시험에서는 동일한 소스 스냅샷을 게스트 임시 폴더로 전달한다.
-        const QDir Root(qEnvironmentVariable("HC_TEST_SOURCE_DIR", QString::fromUtf8(HC_PRODUCT_SOURCE_DIR)));
+        const QDir Root(qEnvironmentVariable("HC_TEST_SOURCE_DIR", qEnvironmentVariable("HC_SETTINGS_SOURCE_DIR", QString::fromUtf8(HC_PRODUCT_SOURCE_DIR))));
         const QSet<QString> Policies{"UniqueLibs/productDefaults.hpp", "UniqueLibs/ProductDefaults_Edit.hpp", "UniqueLibs/ProductDefaults_Compare.hpp"};
         const QRegularExpression FileName("\"(?:HyperCommander\\.json|HyperEditor\\.json|HyperCompare\\.json|menu-bar\\.json|epub-reading\\.json|epub-profiles\\.json|HyperViewer-reading\\.json|HyperEditor\\.epub-workspace\\.json|lsplugin\\.ini|fsplugin\\.ini|contentplugin\\.ini)\"");
         const QRegularExpression Shortcut("(?:setShortcuts?\\s*\\(\\s*|new\\s+QShortcut\\s*\\(\\s*)QKeySequence\\s*(?:\\(\\s*(?:Qt::|\"|QString\\s*\\()|::(?!fromString\\b))|addAction\\(\\s*(?:tr|QObject::tr)\\([^\\n]*?\\),\\s*QKeySequence::(?!fromString\\b)");

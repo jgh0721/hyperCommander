@@ -44,6 +44,7 @@ namespace hc::plugins
         std::optional<Result<QByteArray>> result_;
         std::optional<ProviderInteractionRequest> prompt_;
         std::optional<Result<ProviderInteractionReply>> answer_;
+        bool tagProgress_ = false;
         std::uint64_t progress_ = 0, promptSerial_ = 0;
         std::optional<OperationContext::Progress> detail_;
         std::function<Result<QByteArray>()> invoke_;
@@ -71,7 +72,16 @@ namespace hc::plugins
             { std::unique_lock Lock(mutex_); changed_.wait(Lock, Stop, [&] { return bool(pending_); }); if (Stop.stop_requested()) break; Job = pending_; }
             auto Context = Job->context_; Context.stopToken_ = Job->stop_.get_token();
             Context.pauseRequested_ = [Job] { return Job->paused_.load(); };
-            Context.progress_ = [Job](std::uint64_t Value) { std::lock_guard Lock(Job->mutex_); Job->progress_ = std::max(Job->progress_, Value); };
+            Context.progress_ = [Job](std::uint64_t Value) {
+                std::unique_lock Lock(Job->mutex_);
+                Job->progress_ = std::max(Job->progress_, Value);
+                if (Job->kind_ != WireKind::MetadataQuery || Job->request_.value("op") != "tag.read") return;
+                // Do not coalesce away the only evidence of which parser was running when it died.
+                Job->tagProgress_ = true;
+                Job->changed_.notify_all();
+                while (Job->tagProgress_ && !Job->stop_.stop_requested())
+                    Job->changed_.wait_for(Lock,std::chrono::milliseconds(10));
+            };
             Context.reportProgress_ = [Job](const OperationContext::Progress& Value) { std::lock_guard Lock(Job->mutex_); Job->detail_ = Value; };
             Context.interactionPrompt_ = [Job](const ProviderInteractionRequest& Request, const OperationContext& Operation) -> Result<ProviderInteractionReply> {
                 std::unique_lock Lock(Job->mutex_);
@@ -112,6 +122,8 @@ namespace hc::plugins
             return Fail({ErrorCategory::Unsupported, "session-command"});
         auto Context = DecodeContextV2(Envelope["context"].toObject()); if (!Context.HasValue()) return Fail(Context.Failure());
         auto Job = std::make_shared<Work>(); Job->kind_ = Kind; Job->request_ = Envelope["request"].toObject();
+        if ((Kind == WireKind::MetadataWrite) != (Job->request_.value("op") == "tag.writeCopy"))
+            return Fail(HostError("tag-write-command"));
         if (Job->request_.contains("initialPause")) {
             if (Kind != WireKind::ArchiveExtract || !Job->request_["indices"].isArray() || !Job->request_["output"].isString()
                 || Job->request_["initialPause"] != QJsonValue(true)) return Fail(HostError("session-pause-request"));
@@ -125,6 +137,7 @@ namespace hc::plugins
         for (;;)
         {
             std::optional<ProviderInteractionRequest> Prompt;
+            bool TagProgress = false;
             std::uint64_t Progress = 0;
             std::optional<OperationContext::Progress> Detail;
             { std::lock_guard Lock(Job->mutex_);
@@ -133,7 +146,7 @@ namespace hc::plugins
                     return Send(Kind == WireKind::StreamRead ? WireKind::StreamData : WireKind::Response, Job->result_->Value());
                 }
                 Prompt = Job->prompt_; Progress = Job->progress_;
-                Detail = Job->detail_;
+                Detail = Job->detail_; TagProgress = Job->tagProgress_;
             }
             if (Prompt && QString::fromStdString(Prompt->id_) != SentPrompt)
             {
@@ -142,7 +155,7 @@ namespace hc::plugins
                 if (!Sent.HasValue()) { Job->stop_.request_stop(); return Sent; }
             }
             const auto Now = std::chrono::steady_clock::now();
-            if (LastProgress == std::chrono::steady_clock::time_point::min() || Now - LastProgress >= std::chrono::milliseconds(50))
+            if (TagProgress || LastProgress == std::chrono::steady_clock::time_point::min() || Now - LastProgress >= std::chrono::milliseconds(50))
             {
                 QJsonObject Event{{"completed", QString::number(Progress)}, {"waiting", bool(Prompt)}};
                 if (Detail) {
@@ -153,6 +166,11 @@ namespace hc::plugins
                 }
                 auto Sent = Send(WireKind::SessionProgress, Json(Event));
                 if (!Sent.HasValue()) { Job->stop_.request_stop(); return Sent; } LastProgress = Now;
+                if (TagProgress) {
+                    std::lock_guard Lock(Job->mutex_);
+                    Job->tagProgress_ = false;
+                    Job->changed_.notify_all();
+                }
             }
             DWORD Available = 0;
             if (!PeekNamedPipe(Pipe, nullptr, 0, nullptr, &Available, nullptr)) { Job->stop_.request_stop(); return HostError("session-pipe-closed"); }
@@ -182,7 +200,7 @@ namespace hc::plugins
             if (WaitForSingleObject(Parent, 0) == WAIT_OBJECT_0) { Job->stop_.request_stop(); return HostError("session-parent-exited"); }
             std::unique_lock Lock(Job->mutex_);
             Job->changed_.wait_for(Lock, std::chrono::milliseconds(10), [&] {
-                return Job->result_.has_value() || (Job->prompt_ && QString::fromStdString(Job->prompt_->id_) != SentPrompt);
+                return Job->result_.has_value() || Job->tagProgress_ || (Job->prompt_ && QString::fromStdString(Job->prompt_->id_) != SentPrompt);
             });
         }
     }

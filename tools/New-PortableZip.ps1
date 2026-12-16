@@ -64,11 +64,13 @@ if ($Configuration -eq 'Release') {
 $Sha = [Security.Cryptography.SHA256]::Create()
 function Get-Sha256([IO.Stream]$Stream) { [BitConverter]::ToString($Sha.ComputeHash($Stream)).Replace('-', '') }
 $Files = [Collections.Generic.List[object]]::new()
+Import-Module (Join-Path $PSScriptRoot 'update/ProductSigning.psm1') -Force -DisableNameChecking
+$Floor = Get-UpdateFloor -PackageVersion $Product.version
 $Seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
 try {
     foreach ($Entry in $Product.files) {
         $Relative = [string]$Entry.path
-        if ($Relative -match '(^/|^[A-Za-z]:|(^|/)\.\.(/|$))' -or $Relative.Contains('\') -or $Relative -match '(^|/)Qt6Test' -or
+        if (-not (Test-UpdateOwnedPath $Relative $Floor.ownership) -or $Relative -match '(^/|^[A-Za-z]:|(^|/)\.\.(/|$))' -or $Relative.Contains('\') -or $Relative -match '(^|/)Qt6Test' -or
             $Entry.sha256 -notmatch '^[A-Fa-f0-9]{64}$' -or -not $Seen.Add($Relative)) { throw "Invalid product inventory entry: $Relative" }
         $Path = Join-Path $Source $Relative
         if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { throw "Missing product input: $Relative" }
@@ -76,6 +78,9 @@ try {
         try { $Hash = Get-Sha256 $Stream } finally { $Stream.Dispose() }
         if ($Hash -ne $Entry.sha256.ToUpperInvariant()) { throw "Changed product input (rebuild first): $Relative" }
         $Files.Add(@{path=$Relative; source=$Path; sha256=$Hash})
+    }
+    foreach ($Name in $Floor.carried) {
+        if (-not $Seen.Contains($Floor.carrier + $Name)) { throw "Missing carrier: $Name" }
     }
     $Platform = if ($Configuration -eq 'Debug') { 'Libs/platforms/qwindowsd.dll' } else { 'Libs/platforms/qwindows.dll' }
     # HyperCompare travels as its carried copy; the first HyperCommander start copies it to the folder root.

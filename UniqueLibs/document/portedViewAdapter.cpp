@@ -17,8 +17,6 @@
 #include <QSignalBlocker>
 #include <QToolBar>
 #include <QTemporaryFile>
-qintptr ScintillaQtDirectBackend::Send(unsigned int Message, quintptr W, qintptr L) const
-{ return m_editor ? m_editor->send(Message,W,L) : 0; }
 ITextEditorBackend* QTextView::Backend() const { return m_editor; }
 QString QTextView::Content() const { return m_editor ? m_editor->text() : QString{}; }
 bool QTextView::LoadContent(const QString& Text, const QString& Path, const QString& Encoding, const QByteArray& Utf8, const QString& Eol, std::optional<unsigned> KnownEndings, qsizetype Utf16Count)

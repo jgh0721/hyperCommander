@@ -6,6 +6,15 @@
 #include "HyperIndexer/content/contentTestHooks.hpp"
 #include "HyperIndexer/content/textNormalize.hpp"
 #include "HyperIndexer/content/volumeStore.hpp"
+#include "HyperIndexer/content/propsStore.hpp"
+#include "HyperIndexer/content/tagRangeSource.hpp"
+#include "HyperIndexer/content/extractWorker.hpp"
+#include "HyperIndexer/content/contentSegmentReader.hpp"
+#include "HyperIndexer/content/mediaCandidates.hpp"
+#include "HyperCommanderBuiltInPlugin/HyperTag/core/byteSource.hpp"
+#include <QLibrary>
+#include <winioctl.h>
+#include <io.h>
 #include "HyperIndexer/content/contentNames.hpp"
 #include "HyperIndexer/indexCatalog.hpp"
 #include "HyperIndexer/indexConfig.hpp"
@@ -132,6 +141,252 @@ namespace hc::index::tests
         };
 
         QStringList Journals(const QString& Folder) { return QDir(Folder).entryList({"vol-*.hccj"}, QDir::Files); }
+    }
+
+    void ContentPropsIndex()
+    {
+        using namespace content;
+        HookReset Reset;
+        QTemporaryDir Source(SourceTemplate("hc-props")), Data;
+        QVERIFY(Source.isValid() && Data.isValid());
+        const auto Root = Source.path();
+        QFile Fixture(QFINDTESTDATA("data/tags/core/sample.mp4"));
+        QVERIFY(Fixture.open(QIODevice::ReadOnly));
+        auto Bytes = Fixture.readAll();
+        const auto Moov = Bytes.indexOf("moov") - 4;
+        QVERIFY(Moov > 0);
+        const auto Path = Source.filePath("late.mp4");
+        QFile Large(Path);
+        QVERIFY(Large.open(QIODevice::WriteOnly));
+        DWORD Out{};
+        QVERIFY(DeviceIoControl(reinterpret_cast<HANDLE>(_get_osfhandle(int(Large.handle()))), FSCTL_SET_SPARSE,
+            nullptr, 0, nullptr, 0, &Out, nullptr));
+        constexpr quint32 Gap = 3u << 30;
+        char Free[8]{0, 0, 0, 0, 'f', 'r', 'e', 'e'};
+        qToBigEndian(Gap, Free);
+        QVERIFY(Large.write(Bytes.first(Moov)) == Moov && Large.write(Free, 8) == 8);
+        QVERIFY(Large.seek(Moov + Gap) && Large.write(Bytes.sliced(Moov)) == Bytes.size() - Moov);
+        Large.close();
+        QVERIFY(Write(Source.filePath("skip.txt"), "plain text"));
+        QVERIFY(Write(Source.filePath("excluded.mp4"), Bytes));
+        const auto Metadata = [](const QString& Name) {
+            TagRangeSource File(Name);
+            const auto& K = File.Key();
+            FileKey Id{};
+            if (K.fileId_.size() == sizeof(Id)) std::memcpy(&Id, K.fileId_.data(), sizeof(Id));
+            return std::pair{Id, SearchRow{Name, quint64(K.rev_.size_), quint64(K.rev_.mtime_), FILE_ATTRIBUTE_NORMAL}};
+        };
+        const auto [Id, Row] = Metadata(Path);
+        QVERIFY(Id != FileKey{});
+        const auto Config = IndexConfig::Properties(Data.path());
+        const auto PropsFiles = [&] { return QDir(Data.path()).entryList({"vol-props-*-c*.hcci"}, QDir::Files); };
+        {
+            IndexCatalog Catalog;
+            auto Settings = DefaultIndexerConfig();
+            Settings["exclude"] = QJsonArray{"excluded.mp4"};
+            Settings["log"] = QJsonObject{{"level", "off"}};
+            Settings["content"] = QJsonObject{{"enabled", false}, {"maxFileKb", 1}};
+            Catalog.Start({Root}, Data.path(), Settings);
+            QCOMPARE(Catalog.Stats()["content"].toObject()["state"].toString(), QString("disabled"));
+            QTRY_VERIFY_WITH_TIMEOUT(!PropsFiles().empty(), 30000);
+        }
+        const auto Key = Journals(Data.path()).value(0).chopped(5);
+        QVERIFY(Key.startsWith("vol-props-"));
+        const VolumeOptions Props{.commitSeconds_ = 0, .props_ = true};
+        QByteArray Original;
+        {
+            VolumeStore Store(Data.path(), Key, Props);
+            QVERIFY(Store.Open());
+            QCOMPARE(Store.Stats().catalog_.files_, 1ull);
+            Original = Store.CommittedProps(Id).value_or(QByteArray{});
+            const auto Decoded = props::Decode(Original);
+            QVERIFY(Decoded && Decoded->fields_.contains("tag.video.width") && Decoded->fields_.contains("tag.title"));
+        }
+        const auto Next = Source.filePath("rename.mp4");
+        QVERIFY(QFile::rename(Path, Next));
+        const auto [MovedId, Moved] = Metadata(Next);
+        QCOMPARE(MovedId, Id);
+        auto Rows = QHash<FileKey, SearchRow>{{Id, Moved}};
+        {
+            ContentIndex Index(Data.path(), Config, {Root}, {Root}, ContentIndex::Kind::Properties);
+            Index.NamesChanged(Root, std::make_shared<FakeNames>(Rows), {}, true);
+            QTRY_COMPARE_WITH_TIMEOUT(State(Index), QString("ready"), 20000);
+            const auto Before = Index.Status()["updatedMs"].toInteger();
+            Index.NamesChanged(Root, std::make_shared<FakeNames>(Rows), {{Id, false}}, false);
+            QTRY_VERIFY_WITH_TIMEOUT(Index.Status()["updatedMs"].toInteger() > Before, 10000);
+        }
+        {
+            VolumeStore Store(Data.path(), Key, Props);
+            QVERIFY(Store.Open());
+            const auto Current = props::Decode(Store.CommittedProps(Id).value_or(QByteArray{}));
+            QVERIFY(Current && Current->fields_ == props::Decode(Original)->fields_);
+            QCOMPARE(Current->file_.rev_.ctime_, TagRangeSource(Next).Key().rev_.ctime_);
+        }
+        const auto Music = Source.filePath("audio.flac");
+        QVERIFY(QFile::copy(QFINDTESTDATA("data/tags/core/sample.flac"), Music));
+        const auto [AudioId, Audio] = Metadata(Music);
+        Rows.insert(AudioId, Audio);
+        testing::SetContentBuildStopAfter(1);
+        {
+            ContentIndex Index(Data.path(), Config, {Root}, {Root}, ContentIndex::Kind::Properties);
+            Index.Refresh(true);
+            Index.NamesChanged(Root, std::make_shared<FakeNames>(Rows), {}, true);
+            QTRY_COMPARE_WITH_TIMEOUT(State(Index), QString("error"), 20000);
+        }
+        testing::SetContentBuildStopAfter(0);
+        {
+            ContentIndex Index(Data.path(), Config, {Root}, {Root}, ContentIndex::Kind::Properties);
+            Index.NamesChanged(Root, std::make_shared<FakeNames>(Rows), {}, true);
+            QTRY_COMPARE_WITH_TIMEOUT(State(Index), QString("ready"), 20000);
+            QCOMPARE(Index.Status()["files"].toInt(), 2);
+            Rows.remove(Id);
+            QVERIFY(QFile::remove(Next));
+            Index.NamesChanged(Root, std::make_shared<FakeNames>(Rows), {{Id, true}}, false);
+            QTRY_COMPARE_WITH_TIMEOUT(Index.Status()["files"].toInt(), 1, 10000);
+        }
+        VolumeStore Rebuilt(Data.path(), Journals(Data.path()).front().chopped(5), Props);
+        QVERIFY(Rebuilt.Open() && !Rebuilt.CommittedProps(Id));
+        const auto Saved = props::Decode(Rebuilt.CommittedProps(AudioId).value_or(QByteArray{}));
+        QVERIFY(Saved && Saved->fields_.contains("tag.title"));
+        // 같은 합성 파일을 HCXW를 거치지 않고 코어 ABI로 직접 판독해 비교한다.
+        QLibrary Core(QCoreApplication::applicationDirPath() + "/Addons/WDX/HyperTag/hc_tag_core.dll");
+        const auto Get = reinterpret_cast<decltype(&HcTagGetApi)>(Core.resolve("HcTagGetApi"));
+        QVERIFY(Get);
+        const auto Api = Get(HC_TAG_ABI_VERSION);
+        QVERIFY(tag::Compatible(Api));
+        QFile File(Music);
+        QVERIFY(File.open(QIODevice::ReadOnly));
+        HcTagSource Direct{sizeof(Direct), HC_TAG_ABI_VERSION, &File,
+            [](void* F) -> int64_t { return static_cast<QFile*>(F)->size(); },
+            [](void* F, int64_t At, char* Buffer, int64_t Count) -> int64_t {
+                auto* Input = static_cast<QFile*>(F);
+                return Input->seek(At) ? Input->read(Buffer, Count) : -1;
+            }, [](void*) { return 0; }, [](void*) { return 0; }};
+        const QByteArray Query = R"({"protocol":1,"format":"flac"})";
+        HcTagBuffer Result{};
+        const auto Release = qScopeGuard([&] { if (Result.data) Api->free(Result); });
+        QCOMPARE(Api->read(&Direct, {Query.data(), uint64_t(Query.size())}, &Result), HC_TAG_OK);
+        const auto Read = props::Project(TagRangeSource(Music).Key(), QJsonDocument::fromJson(QByteArray(Result.data, Result.size)).object());
+        QVERIFY(Read && Read->fields_ == Saved->fields_ && Read->providers_ == Saved->providers_);
+    }
+
+    void ContentPropsMeasure()
+    {
+        using namespace content;
+        if (!qEnvironmentVariableIsSet("HC_PROPS_BENCH")) QSKIP("HC_PROPS_BENCH");
+        QTemporaryDir Temp;
+        QVERIFY(Temp.isValid());
+        QStringList Paths;
+        const auto Root = qEnvironmentVariable("HC_PROPS_SAMPLE");
+        if (Root.isEmpty()) {
+            const auto Folder = QFileInfo(QFINDTESTDATA("data/tags/core/sample.flac")).dir();
+            const auto Kind = qEnvironmentVariable("HC_PROPS_BENCH");
+            const QStringList Types = Kind == "video" ? QStringList{"mp4", "mkv"}
+                : Kind == "photo" ? QStringList{"jpg", "png"} : QStringList{"flac"};
+            const int Files = Types.size() == 1 ? 10000 : 1000;
+            for (int I = 0; I < Files; ++I) {
+                const auto Ext = Types[I % Types.size()];
+                Paths.append(Temp.filePath(QString::number(I) + "." + Ext));
+                QVERIFY(QFile::copy(Folder.filePath("sample." + Ext), Paths.last()));
+            }
+        } else {
+            QRandomGenerator Random(0x153104);
+            QMap<QString, QStringList> Strata;
+            QMap<QString, int> Seen;
+            const auto Native = QDir::toNativeSeparators(Root);
+            QStringList Dirs{Native.startsWith("\\\\") ? "\\\\?\\UNC\\" + Native.mid(2) : "\\\\?\\" + Native};
+            if (!Dirs.front().endsWith('\\')) Dirs.front().append('\\');
+            QDeadlineTimer Limit(1800000);
+            int Skipped = 0;
+            while (!Dirs.empty() && !Limit.hasExpired()) {
+                const auto Folder = Dirs.takeLast();
+                WIN32_FIND_DATAW Entry{};
+                const auto Handle = FindFirstFileExW((Folder + "*").toStdWString().c_str(), FindExInfoBasic, &Entry,
+                    FindExSearchNameMatch, nullptr, FIND_FIRST_EX_LARGE_FETCH);
+                if (Handle == INVALID_HANDLE_VALUE) { ++Skipped; continue; }
+                const auto Close = qScopeGuard([&] { FindClose(Handle); });
+                do {
+                    const auto Name = QString::fromWCharArray(Entry.cFileName);
+                    if (Name == "." || Name == "..") continue;
+                    const auto Flags = Entry.dwFileAttributes;
+                    if (Flags & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_OFFLINE | 0x440000)) continue;
+                    if (Flags & FILE_ATTRIBUTE_DIRECTORY) {
+                        if ((Folder + Name).compare("\\\\?\\D:\\Utils\\HyperCommander", Qt::CaseInsensitive) &&
+                            Name.compare("HyperCommanderIndex", Qt::CaseInsensitive)) Dirs.append(Folder + Name + '\\');
+                        continue;
+                    }
+                    if (!MediaCandidate(Name.toUtf8(), Flags)) continue;
+                    const auto Size = (quint64(Entry.nFileSizeHigh) << 32) | Entry.nFileSizeLow;
+                    const auto Group = Name.sliced(Name.lastIndexOf('.') + 1).toLower() + QString::number(Size < (1 << 20) ? 0 :
+                        Size < (100 << 20) ? 1 : Size < (1 << 30) ? 2 : 3);
+                    auto& Items = Strata[Group];
+                    const auto Count = ++Seen[Group];
+                    if (Items.size() < 16) Items.append(Folder + Name);
+                    else if (const auto Slot = Random.bounded(quint64(Count)); Slot < 16) Items[Slot] = Folder + Name;
+                } while (FindNextFileW(Handle, &Entry));
+                if (GetLastError() != ERROR_NO_MORE_FILES) ++Skipped;
+            }
+            for (const auto& Items : Strata) Paths += Items;
+            qInfo() << "METRIC candidates" << std::accumulate(Seen.cbegin(), Seen.cend(), 0LL) << "remaining" << Dirs.size() << "skippedDirs" << Skipped;
+            QVERIFY(!Paths.isEmpty());
+        }
+        const auto Memory = [] {
+            PROCESS_MEMORY_COUNTERS Info{sizeof(Info)};
+            GetProcessMemoryInfo(GetCurrentProcess(), &Info, sizeof(Info));
+            return Info.PeakWorkingSetSize;
+        };
+        const auto StartMemory = Memory();
+        VolumeStore Store(Temp.path(), "vol-props", {.commitSeconds_ = 0, .props_ = true});
+        QVERIFY(Store.Open());
+        ExtractSupervisor Supervisor;
+        std::atomic_bool Cancel{false};
+        QList<qint64> Times, Open;
+        int Failed = 0, Limited = 0, Unsupported = 0, NoId = 0, MaxReads = 0;
+        qint64 MaxBytes = 0, TotalBytes = 0;
+        QElapsedTimer Total;
+        Total.start();
+        for (const auto& Path : Paths) {
+            QElapsedTimer Timer;
+            Timer.start();
+            TagRangeSource Source(Path);
+            Open.append(Timer.nsecsElapsed() / 1000);
+            Timer.restart();
+            const auto Result = Supervisor.ExtractTags(Source, QFileInfo(Path).suffix().toLower().toLatin1(), Cancel);
+            Times.append(Timer.nsecsElapsed() / 1000);
+            MaxReads = std::max(MaxReads, Source.Requests());
+            MaxBytes = std::max(MaxBytes, Source.Bytes());
+            TotalBytes += Source.Bytes();
+            if (Result.failure_ == ExtractFailure::TooLarge) { ++Limited; continue; }
+            if (Result.failure_ == ExtractFailure::Unsupported) { ++Unsupported; continue; }
+            if (!Result.Ok()) { ++Failed; continue; }
+            const auto Item = props::Project(Source.Key(), QJsonDocument::fromJson(Result.text_.toUtf8()).object());
+            if (!Item) { ++Failed; continue; }
+            auto Data = *Item;
+            FileKey Id{};
+            if (Data.file_.fileId_.size() != sizeof(Id)) { ++NoId; continue; }
+            std::memcpy(&Id, Data.file_.fileId_.data(), sizeof(Id));
+            const auto& Rev = Data.file_.rev_;
+            QVERIFY(Store.UpsertProps(Id, {quint64(Rev.size_), quint64(Rev.mtime_), MediaFormat(Path)}, props::Encode(Data)));
+        }
+        QVERIFY(Store.Commit());
+        const auto Collected = Total.elapsed();
+        QVERIFY(Store.RebuildBase());
+        const auto Elapsed = Total.elapsed();
+        const auto Stats = Supervisor.Stats();
+        const auto Volume = Store.Stats();
+        ContentSegmentReader Segment;
+        QVERIFY(Segment.Open(Temp.filePath("vol-props-c1.hcci"), true));
+        std::sort(Times.begin(), Times.end());
+        std::sort(Open.begin(), Open.end());
+        const auto N = Times.size();
+        qInfo() << "METRIC files/stored/fail/limit/unsupported/noid" << N << Volume.catalog_.files_ << Failed << Limited << Unsupported << NoId
+            << "ms/foldIncluded" << Collected << Elapsed << "usRead50/95/99" << Times[(N-1)/2] << Times[(95*N-1)/100] << Times[(99*N-1)/100]
+            << "usOpen50/95" << Open[(N-1)/2] << Open[(95*N-1)/100] << "maxReads/maxBytes/total" << MaxReads << MaxBytes << TotalBytes;
+        qInfo() << "METRIC props/base/journal" << Segment.Section("props").size() << Volume.baseBytes_ << Volume.journalBytes_
+            << "peakParentBefore/After/worker" << StartMemory << Memory() << Stats.peakWorkerBytes_
+            << "workers/crashes/timeouts/oom" << Stats.started_ << Stats.crashes_ << Stats.timeouts_ << Stats.memoryLimits_;
+        QVERIFY(MaxBytes <= meta::limits::IndexReadBytes && !Stats.crashes_ && !Stats.memoryLimits_);
+        if (Root.isEmpty()) QCOMPARE(Volume.catalog_.files_, quint64(N));
     }
 
     void ContentMigration()
@@ -1243,7 +1498,8 @@ namespace hc::index::tests
             "vol-" + Guid + "-0123456789abcdef-c12.hcci", "vol-" + Guid.toUpper() + "-0123456789ABCDEF.hccj",
             "vol-" + Guid + "-0123456789abcdef.fold-base-a1B2c3", "vol-" + Guid + "-0123456789abcdef.fold-delta-zzzzzz",
             "vol-" + Guid + "-0123456789abcdef.fold-pos-000000", "vol-" + Guid + "-0123456789abcdef.hccj.swap-Ab12Cd",
-            QString("content-state.json"), QString("content.db"), QString("content.db-wal"), QString("hc-indexd.log.1")})
+            "vol-props-" + Guid + "-0123456789abcdef-c5.hcci", "vol-props-" + Guid + "-0123456789abcdef.hccj",
+            QString("props-state.json"), QString("content-state.json"), QString("content.db"), QString("content.db-wal"), QString("hc-indexd.log.1")})
             QVERIFY2(IndexDataFile(Name), qPrintable(Name));
         for (const auto& Name : {"vol-" + Guid + "-0123456789abcde-c1.hcci", "vol-" + Guid + "-0123456789abcdef-c.hcci",
             "vol-" + Guid + "-0123456789abcdef.fold-base-12345", "vol-" + Guid + "-0123456789abcdef.hccj.swap-1234567",

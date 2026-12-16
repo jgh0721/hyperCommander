@@ -40,6 +40,11 @@ private slots:
         QVERIFY(Api.Call("workspace.snapshot",Object{}).HasValue()); QVERIFY(!Denied.Call("workspace.snapshot",Object{}).HasValue());
         auto Context = Api.Call("capture",Object{}); QVERIFY(Context.HasValue());
         auto Resource = std::get<ScriptValue::Array>(std::get<Object>(Context.Value().data_).at("selection").data_)[0];
+        Host.script_->companions_ = [](const auto&,const auto&) -> Result<ScriptValue> { return ScriptValue(ScriptValue::Array{"a.xmp"}); };
+        auto Sidecars = Api.Call("fs.companions",Object{{"handle",Resource}});
+        QVERIFY(Sidecars.HasValue());
+        QCOMPARE(std::get<ScriptValue::Array>(Sidecars.Value().data_).size(),1u);
+        QVERIFY(!Foreign.Call("fs.companions",Object{{"handle",Resource}}).HasValue());
         auto Viewer = Api.Call("viewer.open",Object{{"resource",Resource}}); QVERIFY(Viewer.HasValue()); QCOMPARE(Opened,1);
         QVERIFY(Api.Call("viewer.snapshot",Object{{"handle",Viewer.Value()}}).HasValue());
         QVERIFY(!Foreign.Call("viewer.close",Object{{"handle",Viewer.Value()}}).HasValue());

@@ -1,5 +1,7 @@
 ﻿#include "stdafx.h"
 #include "extractWorker.hpp"
+#include "tagRangeSource.hpp"
+#include <psapi.h>
 
 /// 공통 라이브러리
 #include "commonLibs/win/restrictedEnvironment.hpp"
@@ -21,7 +23,7 @@ namespace hc::index::content
     {
         // 공유 구역 배치: [머리 4 KB][입력 MaxExtractInput][출력 UTF-16 MaxExtractChars]. 슬롯마다 한 번 만들어 워커가 바뀌어도 재사용한다.
         constexpr quint32 SharedMagic = 0x57584348;     // "HCXW"
-        constexpr quint32 SharedVersion = 1;
+        constexpr quint32 SharedVersion = HcxwVersion;
         constexpr qsizetype HeaderBytes = 4096;
         constexpr qsizetype InputOffset = HeaderBytes;
         constexpr qsizetype OutputOffset = InputOffset + qsizetype(MaxExtractInput);
@@ -39,6 +41,7 @@ namespace hc::index::content
             // 응답(워커 → 감독). responseId_를 마지막에 쓴다.
             quint32 responseId_, status_, failure_, outputChars_, reasonLength_, reserved2_;
             char16_t reason_[ReasonUnits];
+            RangeFrame range_;
         };
         static_assert(sizeof(SharedHeader) <= HeaderBytes);
 
@@ -267,14 +270,14 @@ namespace hc::index::content
         }
     }
 
-    int RunExtractWorker(quintptr Section, quintptr Request, quintptr Response, bool TestHooks)
+    int RunExtractWorker(quintptr Section, quintptr Request, quintptr Response, bool TestHooks, quint32 Version)
     {
         // 충돌해도 대화 상자를 띄우지 않는다(감독이 종료 코드로 판정한다).
         SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX);
 #ifndef HC_EXTRACT_TEST_HOOKS
         TestHooks = false;
 #endif
-        if (!Section || !Request || !Response) return 2;
+        if (Version != SharedVersion || !Section || !Request || !Response) return 2;
         auto* View = static_cast<char*>(MapViewOfFile(reinterpret_cast<HANDLE>(Section), FILE_MAP_READ | FILE_MAP_WRITE, 0, 0, SIZE_T(SectionBytes)));
         if (!View) return 3;
         const auto Unmap = qScopeGuard([&] { UnmapViewOfFile(View); });
@@ -299,7 +302,10 @@ namespace hc::index::content
                     if (TestHooks) Hooked = TestHook(Format, Result);
 #endif
                     if (!Hooked) {
-                        if (quint32(Format) >= quint32(ExtractFormat::TestCrash))
+                        if (Format == ExtractFormat::None && InputBytes <= 16 && Header->range_.size_ >= 0)
+                            Result = ReadWorkerTags(QByteArrayView(View + InputOffset, InputBytes), Id, Header->range_,
+                                View + InputOffset, reinterpret_cast<HANDLE>(Request), reinterpret_cast<HANDLE>(Response), TestHooks);
+                        else if (quint32(Format) >= quint32(ExtractFormat::TestCrash))
                             Result = ExtractOutcome::Fail(ExtractFailure::Unsupported, QStringLiteral("format"));
                         else
                             Result = ExtractInProcess(QByteArrayView(View + InputOffset, InputBytes), Format, MaxChars);
@@ -316,6 +322,7 @@ namespace hc::index::content
             Header->status_ = quint32(Result.status_);
             Header->failure_ = quint32(Result.failure_);
             Header->outputChars_ = quint32(Chars);
+            Header->range_.request_ = 0;
             Header->responseId_ = Id;
             if (!SetEvent(reinterpret_cast<HANDLE>(Response))) return 3;
             // 메모리 한도에 걸린 뒤의 힙은 믿기 어렵다 — 끝내고 감독이 새로 띄우게 한다.
@@ -419,6 +426,7 @@ namespace hc::index::content
         const HANDLE Handles[]{Target.section_, Target.request_, Target.response_};
         auto Arguments = QStringLiteral("extract --worker --section %1 --request %2 --response %3")
             .arg(quintptr(Target.section_)).arg(quintptr(Target.request_)).arg(quintptr(Target.response_));
+        Arguments += QStringLiteral(" --hcxw %1").arg(options_.testHooks_ && options_.testVersion_ ? options_.testVersion_ : SharedVersion);
         if (options_.testHooks_) Arguments += QStringLiteral(" --test-hooks");
         if (!detail::StartSandboxed(Arguments, Handles, true, Target.child_, Error, options_.executable_)) {
             stop(Target);
@@ -429,12 +437,14 @@ namespace hc::index::content
         return true;
     }
 
-    ExtractOutcome ExtractSupervisor::run(Slot& Target, QByteArrayView Bytes, ExtractFormat Format, quint32 MaxChars, const std::atomic_bool& Cancel)
+    ExtractOutcome ExtractSupervisor::run(Slot& Target, QByteArrayView Bytes, ExtractFormat Format, quint32 MaxChars,
+        const std::atomic_bool& Cancel, TagRangeSource* Source)
     {
         const auto Fail = [&](ExtractFailure Failure, QString Reason) {
             stop(Target);
             return ExtractOutcome::Fail(Failure, std::move(Reason));
         };
+        const QDeadlineTimer Deadline(options_.timeoutMs_);
         for (int Attempt = 0; Attempt < 2; ++Attempt) {
             if (Target.child_.process_ && (!Target.child_.Running() || Target.served_ >= options_.recycleAfter_)) {
                 if (Target.child_.Running()) count(&Statistics::recycled_);
@@ -452,21 +462,38 @@ namespace hc::index::content
             Header->inputBytes_ = quint32(Bytes.size());
             Header->maxChars_ = MaxChars;
             Header->responseId_ = 0;
+            Header->range_ = {Source ? Source->Key().rev_.size_ : -1};
+            quint32 Sequence = 0;
             Header->requestId_ = Id;
             const auto CpuBefore = Target.child_.ProcessCpu100ns();
             ResetEvent(Target.response_);
             if (!SetEvent(Target.request_)) return Fail(ExtractFailure::Unavailable, Win32Text("extract-signal"));
-            QElapsedTimer Time;
-            Time.start();
             const HANDLE Waits[]{Target.response_, Target.child_.process_};
             for (;;) {
                 const auto Wait = WaitForMultipleObjects(2, Waits, FALSE, 50);
+                if (Cancel || Deadline.hasExpired()) {
+                    const bool Stopped = Cancel.load();
+                    count(Stopped ? &Statistics::cancelled_ : &Statistics::timeouts_);
+                    return Fail(Stopped ? ExtractFailure::Cancelled : ExtractFailure::Timeout, Stopped ? "cancelled" : "timeout");
+                }
                 if (Wait == WAIT_OBJECT_0) {
+                    const auto Range = Header->range_;
+                    if (Range.request_) {
+                        if (!Source || Range.request_ != Id || Range.sequence_ != ++Sequence || Header->responseId_)
+                            return Fail(ExtractFailure::Crash, "range-protocol");
+                        DWORD Read{};
+                        const auto Error = Source->Read(Range.offset_, Range.length_, Target.view_ + InputOffset, Read, Cancel, Deadline);
+                        if (Error != ExtractFailure::None) return Fail(Error, "range-read");
+                        Header->range_.returned_ = Read;
+                        Header->range_.ack_ = Sequence;
+                        if (!SetEvent(Target.request_)) return Fail(ExtractFailure::Unavailable, "range-signal");
+                        continue;
+                    }
                     // 워커는 신뢰하지 않는다: 필드를 한 번씩만 읽고 범위를 확인한다.
                     const quint32 Response = Header->responseId_, Status = Header->status_, FailureValue = Header->failure_,
                                   Chars = Header->outputChars_, ReasonLength = Header->reasonLength_;
                     const bool Failed = Status == quint32(ExtractStatus::Failed);
-                    if (Response != Id || Status > quint32(ExtractStatus::Failed) || FailureValue > quint32(ExtractFailure::Unavailable)
+                    if (Header->version_ != SharedVersion || Response != Id || Status > quint32(ExtractStatus::Failed) || FailureValue > quint32(ExtractFailure::Unavailable)
                         || Failed != (FailureValue != 0) || Chars > MaxChars || ReasonLength > quint32(ReasonUnits)) {
                         count(&Statistics::crashes_);
                         return Fail(ExtractFailure::Crash, QStringLiteral("protocol"));
@@ -478,7 +505,17 @@ namespace hc::index::content
                     std::memcpy(Reason, Header->reason_, sizeof(Reason));
                     for (quint32 I = 0; I < ReasonLength; ++I)
                         if (Reason[I] >= 0x20 && Reason[I] < 0x7F) Result.reason_.append(QChar(Reason[I]));
-                    if (!Failed) Result.text_ = SanitizeExtractedText(QStringView(reinterpret_cast<const char16_t*>(Target.view_ + OutputOffset), Chars));
+                    if (Source) {
+                        if (!Source->Unchanged()) return Fail(ExtractFailure::Corrupt, "range-changed");
+                        if (Deadline.hasExpired()) return Fail(ExtractFailure::Timeout, "timeout");
+                        if (Cancel) return Fail(ExtractFailure::Cancelled, "cancelled");
+                        if (!Failed) Result.text_ = QString(reinterpret_cast<const QChar*>(Target.view_ + OutputOffset), Chars);
+                        PROCESS_MEMORY_COUNTERS Counters{sizeof(Counters)};
+                        GetProcessMemoryInfo(Target.child_.process_, &Counters, sizeof(Counters));
+                        std::lock_guard Guard(lock_);
+                        stats_.peakWorkerBytes_ = std::max<quint64>(stats_.peakWorkerBytes_, Counters.PeakWorkingSetSize);
+                        stats_.workerPid_ = GetProcessId(Target.child_.process_);
+                    } else if (!Failed) Result.text_ = SanitizeExtractedText(QStringView(reinterpret_cast<const char16_t*>(Target.view_ + OutputOffset), Chars));
                     Result.cpu100ns_ = Target.child_.ProcessCpu100ns() - CpuBefore;
                     ++Target.served_;
                     if (Result.failure_ == ExtractFailure::MemoryLimit) {
@@ -508,14 +545,6 @@ namespace hc::index::content
                     count(&Statistics::crashes_);
                     return Fail(ExtractFailure::Crash, Win32Text("extract-wait"));
                 }
-                if (Cancel) {
-                    count(&Statistics::cancelled_);
-                    return Fail(ExtractFailure::Cancelled, QStringLiteral("cancelled"));
-                }
-                if (Time.elapsed() >= qint64(options_.timeoutMs_)) {
-                    count(&Statistics::timeouts_);
-                    return Fail(ExtractFailure::Timeout, QStringLiteral("timeout"));
-                }
             }
         }
         count(&Statistics::crashes_);
@@ -531,6 +560,19 @@ namespace hc::index::content
         if (Format == ExtractFormat::None || (TestFormat && !options_.testHooks_))
             return ExtractOutcome::Fail(ExtractFailure::Unsupported, QStringLiteral("format"));
         MaxChars = std::clamp<quint32>(MaxChars, 1, MaxExtractChars);
+        return dispatch(Bytes, Format, MaxChars, Cancel, ContentKey, nullptr);
+    }
+
+    ExtractOutcome ExtractSupervisor::ExtractTags(TagRangeSource& Source, QByteArrayView Extension, const std::atomic_bool& Cancel)
+    {
+        if (!Source.Valid() || Extension.isEmpty() || Extension.size() > 16)
+            return ExtractOutcome::Fail(ExtractFailure::Corrupt, "range-source");
+        return dispatch(Extension, ExtractFormat::None, meta::limits::ResponseBytes, Cancel, {}, &Source);
+    }
+
+    ExtractOutcome ExtractSupervisor::dispatch(QByteArrayView Bytes, ExtractFormat Format, quint32 MaxChars,
+        const std::atomic_bool& Cancel, QByteArrayView ContentKey, TagRangeSource* Source)
+    {
         QByteArray Key;
         if (!ContentKey.isEmpty()) Key = ContentKey.toByteArray() + char(quint8(Format));
         Slot* Target = nullptr;
@@ -559,7 +601,7 @@ namespace hc::index::content
             }
             Target->busy_ = true;
         }
-        auto Result = run(*Target, Bytes, Format, MaxChars, Cancel);
+        auto Result = run(*Target, Bytes, Format, MaxChars, Cancel, Source);
         {
             std::lock_guard Guard(lock_);
             Target->busy_ = false;

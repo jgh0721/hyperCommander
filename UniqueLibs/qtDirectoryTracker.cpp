@@ -44,13 +44,14 @@ struct QtDirectoryTracker::NativeWatch {
     std::unique_ptr<QWinEventNotifier> notifier_;
     std::string identity_;
     DWORD filter_ = 0;
+    bool recursive_ = false;
     bool reading_ = false;
 
     DWORD Arm() {
         ResetEvent(event_);
         request_ = {};
         request_.hEvent = event_;
-        if (ReadDirectoryChangesW(handle_, buffer_.data(), DWORD(buffer_.size()), FALSE,
+        if (ReadDirectoryChangesW(handle_, buffer_.data(), DWORD(buffer_.size()), recursive_,
             filter_, nullptr, &request_, nullptr)) {
             reading_ = true;
             return ERROR_SUCCESS;
@@ -60,7 +61,7 @@ struct QtDirectoryTracker::NativeWatch {
         return reading_ ? ERROR_SUCCESS : Error;
     }
 
-    static std::pair<std::shared_ptr<NativeWatch>, DWORD> Open(const QString& Name, DWORD Filter, bool Remote) {
+    static std::pair<std::shared_ptr<NativeWatch>, DWORD> Open(const QString& Name, DWORD Filter, bool Remote, bool Recursive) {
         auto Watch = std::shared_ptr<NativeWatch>(new NativeWatch, [Remote](NativeWatch* Value) {
             if (Remote) watchIoPool()->start([Value] { delete Value; });
             else delete Value;
@@ -73,6 +74,7 @@ struct QtDirectoryTracker::NativeWatch {
         Watch->event_ = CreateEventW(nullptr, TRUE, FALSE, nullptr);
         if (!Watch->event_) return {{}, GetLastError()};
         Watch->filter_ = Filter;
+        Watch->recursive_ = Recursive;
         const auto Error = Watch->Arm();
         if (Error) return {{}, Error};
         if (!Remote) Watch->identity_ = directoryIdentity(Watch->handle_, Path);
@@ -99,7 +101,7 @@ void QtDirectoryTracker::RemoteCoverage::WaitForWatch(std::stop_token Stop)
     if (!Stop.stop_requested() && !armed_) needsBaseline_ = true;
 }
 
-QtDirectoryTracker::QtDirectoryTracker(QObject* Parent) : QObject(Parent) {
+QtDirectoryTracker::QtDirectoryTracker(QObject* Parent, bool Recursive) : QObject(Parent), recursive_(Recursive) {
     debounce_.setSingleShot(true); debounce_.setInterval(180); rescan_.setInterval(15000);
     retry_.setSingleShot(true);
     connect(&retry_, &QTimer::timeout, this, &QtDirectoryTracker::restartWatch);
@@ -203,7 +205,7 @@ void QtDirectoryTracker::restartWatch()
         return;
     }
     if (!remote_) {
-        auto [Watch, Error] = NativeWatch::Open(nativePath_, Filter, false);
+        auto [Watch, Error] = NativeWatch::Open(nativePath_, Filter, false, recursive_);
         if (Watch) attachWatch(std::move(Watch));
         else updateTimers();
         return;
@@ -225,9 +227,9 @@ void QtDirectoryTracker::restartWatch()
         if (Watch) attachWatch(std::move(Watch));
         else watchFailed(Error);
     });
-    Opening->setFuture(QtConcurrent::run(watchIoPool(), [Path = nativePath_, Filter, Coverage, Stop = watchStop_.get_token()]() -> OpenResult {
+    Opening->setFuture(QtConcurrent::run(watchIoPool(), [Path = nativePath_, Recursive = recursive_, Filter, Coverage, Stop = watchStop_.get_token()]() -> OpenResult {
         if (Stop.stop_requested()) return {{}, ERROR_OPERATION_ABORTED};
-        auto Result = NativeWatch::Open(Path, Filter, true);
+        auto Result = NativeWatch::Open(Path, Filter, true, Recursive);
         if (Stop.stop_requested()) return {{}, ERROR_OPERATION_ABORTED};
         Coverage->armed_ = bool(Result.first);
         Coverage->finished_ = true;

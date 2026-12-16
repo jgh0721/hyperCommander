@@ -1,5 +1,6 @@
 ﻿#include "stdafx.h"
 #include "fileOperation.hpp"
+#include "fileOperationPattern.hpp"
 #include "../storage/archiveDiscovery.hpp"
 #include <set>
 #include <array>
@@ -33,43 +34,7 @@ namespace hc::operations
         constexpr unsigned NetworkRetryLimit = 3;
         std::chrono::milliseconds NetworkRetryDelay(unsigned Attempt)
         { return std::chrono::milliseconds(250u << Attempt); }
-        std::u32string Scalars(const std::string& Text)
-        {
-            std::u32string Result;
-            for (std::size_t I = 0; I < Text.size();) {
-                const auto First = static_cast<unsigned char>(Text[I++]); char32_t Value = First;
-                int More = First < 0x80 ? 0 : First < 0xe0 ? 1 : First < 0xf0 ? 2 : 3;
-                if (More) Value &= (1u << (6 - More)) - 1;
-                while (More-- && I < Text.size()) Value = (Value << 6) | (static_cast<unsigned char>(Text[I++]) & 63);
-                if (Value >= U'A' && Value <= U'Z') Value += U'a' - U'A';
-                Result += Value;
-            }
-            return Result;
-        }
-        bool Matches(const std::string& Name, const std::string& Patterns)
-        {
-            if (Patterns == "*" || Patterns == "*.*") return true;
-            const auto Text = Scalars(Name);
-            for (std::size_t Begin = 0; Begin < Patterns.size();) {
-                const auto End = Patterns.find(';', Begin);
-                auto Part = Patterns.substr(Begin, End == std::string::npos ? End : End - Begin);
-                const auto First = Part.find_first_not_of(' '), Last = Part.find_last_not_of(' ');
-                Part = First == std::string::npos ? "" : Part.substr(First, Last - First + 1);
-                const auto Mask = Scalars(Part == "*.*" ? "*" : Part);
-                std::size_t N = 0, M = 0, Star = std::u32string::npos, Retry = 0;
-                while (N < Text.size()) {
-                    if (M < Mask.size() && (Mask[M] == U'?' || Mask[M] == Text[N])) { ++M; ++N; }
-                    else if (M < Mask.size() && Mask[M] == U'*') { Star = M++; Retry = N; }
-                    else if (Star != std::u32string::npos) { M = Star + 1; N = ++Retry; }
-                    else break;
-                }
-                while (M < Mask.size() && Mask[M] == U'*') ++M;
-                if (N == Text.size() && M == Mask.size()) return true;
-                if (End == std::string::npos) break;
-                Begin = End + 1;
-            }
-            return false;
-        }
+        using pattern::Matches;
         bool SafeName(const std::string& Name)
         {
             return !Name.empty() && Name != "." && Name != ".." && Name.find_first_of("/\\:") == std::string::npos
@@ -2770,13 +2735,15 @@ namespace hc::operations
     }
     Result<PreparedJob> PrepareFileOperation(FileOperationRequest Request, OperationContext Context)
     {
+        if (RequiresGroupResolution(Request.conflict_))
+            return Error{ErrorCategory::InvalidRequest,"rule-conflict"};
         if (!Request.conflictDecision_) Request.conflictDecision_ = std::make_shared<std::atomic<ConflictPolicy>>(Request.conflict_);
         if (Request.continueSelectedFiles_ && (Request.selection_ || Request.operation_ != FileOperation::Copy || Request.sources_.size() > 64
                 || std::any_of(Request.sources_.begin(), Request.sources_.end(), [](const auto& Source) { return Source.entry_.directory_; })))
             return Error{ErrorCategory::InvalidRequest, "invalid-selected-file-page"};
         if (Request.elevation_ && !Request.elevationApproval_) Request.elevationApproval_ = std::make_shared<FileElevationApproval>();
         if (Request.approvedDestination_ && (Request.selection_ || Request.sources_.size() != 1 || Request.sources_.front().entry_.directory_
-                || Request.operation_ != FileOperation::Copy
+                || (Request.operation_ != FileOperation::Copy && Request.operation_ != FileOperation::Move)
                 || Request.approvedDestination_->exists_ != Request.approvedDestination_->revision_.has_value()))
             return Error{ErrorCategory::InvalidRequest, "invalid-approved-destination"};
         if ((!Request.destinationName_.empty() && (!SafeName(Request.destinationName_) || Request.sources_.size() != 1 || Request.selection_
@@ -2790,7 +2757,7 @@ namespace hc::operations
         // 상대 폴더는 대상 폴더 아래의 안전한 이름 구간만 허용한다(.. · 절대 경로 · 다른 드라이브 금지).
         for (const auto& Source : Request.sources_) {
             if (Source.relativeParent_.empty()) continue;
-            if ((Request.operation_ != FileOperation::Copy && Request.operation_ != FileOperation::Move) || Request.selection_ || !Request.destinationName_.empty()
+            if ((Request.operation_ != FileOperation::Copy && Request.operation_ != FileOperation::Move) || Request.selection_
                 || (Request.destination_.kind_ != LocatorKind::Local && Request.destination_.kind_ != LocatorKind::Smb))
                 return Error{ErrorCategory::InvalidRequest, "invalid-relative-parent"};
             std::size_t Begin = 0;

@@ -1,0 +1,379 @@
+﻿#include "stdafx.h"
+#include "tagDetailView.hpp"
+#include "tagLookupDialog.hpp"
+#include "workInfoDialog.hpp"
+
+/// 모듈
+/// UIs
+/// 기타 헤더파일
+/// 고유 라이브러리
+/// 공통 라이브러리
+#include "commonLibs/cmnIncludeLibrary.hpp"
+/// 외부 라이브러리
+/// 선언 헤더파일들
+/// 플랫폼/프레임워크 헤더파일( Windows, Boost, Qt, ... )
+#include <fmwidgets/Button.h>
+#include "HyperCommanderBuiltInPlugin/HyperTag/core/rawFields.hpp"
+#include "UniqueLibs/components/componentManager.hpp"
+#include <QTableWidget>
+#include <QHeaderView>
+#include <QComboBox>
+#include <QFormLayout>
+#include <QDialogButtonBox>
+#include "UniqueLibs/ProductDefaults_Edit.hpp"
+#include <fmwidgets/Label.h>
+#include <fmwidgets/SegmentedControl.h>
+#include "UniqueLibs/areaFontBinding.hpp"
+#include <fmstyle/StylePaint.h>
+
+DECLARE_CMNLIBSV2_NAMESPACE
+
+Q_LOGGING_CATEGORY(lcTagDetailView, "hc.tag.tagDetailView")
+
+namespace hc::tag
+{
+    using namespace fm::ui;
+
+    TagDetailView::TagDetailView(TagView* Source,QWidget* Parent)
+        : CViewT(Parent), source_(Source)
+    {
+        setObjectName("tagDetail");
+        auto* Save=new QShortcut(QKeySequence::fromString(hc::defaults::edit::Shortcut("file.save"),QKeySequence::PortableText),this);
+        Save->setContext(Qt::WidgetWithChildrenShortcut);
+        connect(Save,&QShortcut::activated,Source,&TagView::Save);
+        viewMode_=VM_DETAIL;
+        auto* Root=new QVBoxLayout(this);
+        Root->setContentsMargins(4,3,4,3);
+        auto* Header=new QHBoxLayout;
+        auto* Title=new Label(tr("태그 상세"),Label::SectionTitle);
+        count_=new Label({},Label::Meta);
+        auto* Close=new Button;
+        Close->setGlyph(glyph::Close);
+        Close->setRole(Button::Subtle);
+        Close->setCompact(true);
+        Close->setAccessibleName(tr("태그 상세 닫기"));
+        Header->addWidget(Title);
+        Header->addWidget(count_,1);
+        Header->addWidget(Close);
+        Root->addLayout(Header);
+        auto* Pages=new QStackedWidget;
+        Pages->setObjectName("tagDetailPages");
+        form_=new TagForm(Source->Model(),true,Pages);
+        Pages->addWidget(form_);
+        auto* Artwork=new QWidget;
+        auto* Layout=new QVBoxLayout(Artwork);
+        art_=new QLabel;
+        art_->setAlignment(Qt::AlignCenter);
+        auto* Edit=new Button(tr("추가 · 바꾸기 · 삭제…"));
+        auto* Extract=new Button(tr("추출…"));
+        Layout->addWidget(art_,1);
+        Layout->addWidget(Edit);
+        Layout->addWidget(Extract);
+        Pages->addWidget(Artwork);
+        auto* Native=new QWidget;
+        auto* Stack=new QVBoxLayout(Native);
+        raw_=new QTableWidget(0,4);
+        raw_->setObjectName("tagRaw");
+        raw_->setHorizontalHeaderLabels({tr("키"),tr("값"),tr("쓰기"),tr("이유")});
+        raw_->setSelectionBehavior(QAbstractItemView::SelectRows);
+        raw_->setSelectionMode(QAbstractItemView::SingleSelection);
+        raw_->setEditTriggers(QAbstractItemView::NoEditTriggers);
+        raw_->verticalHeader()->hide();
+        raw_->verticalHeader()->setMinimumSectionSize(20);
+        raw_->verticalHeader()->setDefaultSectionSize(24);
+        raw_->horizontalHeader()->setStretchLastSection(false);
+        raw_->horizontalHeader()->setSectionResizeMode(1,QHeaderView::Stretch);
+        raw_->horizontalHeader()->setSectionResizeMode(2,QHeaderView::ResizeToContents);
+        raw_->setWordWrap(false);
+        raw_->setFont(hc::theme::CodeFont());
+        raw_->verticalHeader()->setDefaultSectionSize(qMax(24,raw_->fontMetrics().height()+10));
+        Stack->addWidget(raw_);
+        auto* Bar=new QHBoxLayout;
+        auto* Add=new Button(tr("+ 사용자 정의 필드 (MOOD, REPLAYGAIN_* …)"));
+        Add->setRole(Button::Link);
+        auto* Modify=new Button(tr("편집"));
+        auto* Delete=new Button(tr("삭제"));
+        Bar->addWidget(Add);
+        Bar->addStretch();
+        Bar->addWidget(Modify);
+        Bar->addWidget(Delete);
+        Stack->addLayout(Bar);
+        Pages->addWidget(Native);
+        exif_=bool(components::ComponentManager(components::Id::ExifTool).Acquire());
+        connect(Add,&Button::clicked,this,[this]{editRaw(true);});
+        connect(form_,&TagForm::addRaw,this,[this]{editRaw(true);});
+        connect(Modify,&Button::clicked,this,[this]{editRaw(false);});
+        connect(raw_,&QTableWidget::cellActivated,this,[this]{editRaw(false);});
+        connect(Delete,&Button::clicked,this,[this]{editRaw(false,true);});
+        Modify->setEnabled(false);
+        Delete->setEnabled(false);
+        connect(raw_,&QTableWidget::itemSelectionChanged,this,[this,Modify,Delete] {
+            const auto* Status=raw_->item(raw_->currentRow(),3);
+            Modify->setEnabled(Status && Status->text().isEmpty());
+            Delete->setEnabled(Modify->isEnabled());
+        });
+        for (auto** Item : {&technical_,&lyrics_}) {
+            *Item=new QPlainTextEdit;
+            (*Item)->setReadOnly(true);
+            Pages->addWidget(*Item);
+        }
+        hc::theme::BindCodeFont(technical_);
+        hc::theme::BindCodeFont(raw_);
+        connect(&fm::style::ThemeManager::instance(),&fm::style::ThemeManager::fontsChanged,this,[this] {
+            raw_->verticalHeader()->setDefaultSectionSize(qMax(24,raw_->fontMetrics().height()+10));
+        });
+        auto* Online=new QStackedWidget;
+        auto* Match=new TagLookupDialog(Source,Online);
+        auto* Works=new WorkInfoDialog(Source,Online);
+        Online->addWidget(Match);
+        Online->addWidget(Works);
+        Pages->addWidget(Online);
+        auto* Selector=new SegmentedControl({tr("태그"),tr("아트워크"),tr("원본"),tr("기술"),tr("가사"),tr("매칭")});
+        Selector->setObjectName("tagDetailTabs");
+        Selector->setSegmentSize(SegmentedControl::Compact);
+        Selector->setCurrentIndex(0);
+        Root->addWidget(Selector);
+        Root->addWidget(Pages,1);
+        connect(Selector,&SegmentedControl::currentIndexChanged,Pages,&QStackedWidget::setCurrentIndex);
+        connect(Source,&TagView::lookupRequested,this,[Selector]{Selector->setCurrentIndex(5);});
+        const auto Status=[this,Online,Pages,Match,Works] {
+            hint_=Pages->currentWidget()!=Online ? QString() :
+                Online->currentWidget()==Works ? Works->StatusHint() : Match->StatusHint();
+            emit statusChanged();
+        };
+        connect(Pages,&QStackedWidget::currentChanged,this,Status);
+        connect(Online,&QStackedWidget::currentChanged,this,Status);
+        connect(Match,&TagLookupDialog::statusChanged,this,Status);
+        connect(Works,&WorkInfoDialog::statusChanged,this,Status);
+        const auto Bind=[=] {
+            const auto Rows=Source->Selected();
+            const bool Video=!Rows.isEmpty() && Source->Model()->Row(Rows.first()).kind_==Kind::Video;
+            Selector->button(5)->setText(Video ? tr("작품 정보") : tr("매칭"));
+            Online->setCurrentIndex(Video ? 1 : 0);
+            Match->Bind();
+            Works->Bind();
+        };
+        connect(Pages,&QStackedWidget::currentChanged,Online,[Bind](int I){if (I==5) Bind();});
+        connect(Source,&TagView::selectionChanged,Online,Bind);
+        Bind();
+        connect(Close,&Button::clicked,this,&TagDetailView::closeRequested);
+        connect(Edit,&Button::clicked,Source,&TagView::ArtworkMenu);
+        connect(Extract,&Button::clicked,this,[this]{if (source_) source_->ExtractArt();});
+        connect(new QShortcut(Qt::Key_Escape,this),&QShortcut::activated,this,&TagDetailView::closeRequested);
+        connect(Source,&TagView::selectionChanged,this,&TagDetailView::refresh);
+        connect(Source,&TagView::closed,this,&TagDetailView::closeRequested);
+        connect(Source,&QObject::destroyed,this,[this] {
+            if (source_) source_.clear();
+            emit closeRequested();
+        });
+        connect(qApp,&QApplication::focusChanged,this,[this](QWidget*,QWidget* Current) {
+            if (Current && isAncestorOf(Current)) emit sig_NotifyViewActivated();
+        });
+        Source->BindForm(form_);
+        Source->SetDetail(true);
+        refresh();
+    }
+
+    void TagDetailView::refreshRaw()
+    {
+        if (!source_) return;
+        const auto Rows=source_->Selected();
+        raw_->setRowCount(0);
+        QMap<QString,QList<int>> Groups;
+        QSet<QString> Keys;
+        for (int I : Rows) {
+            const auto& R=source_->Model()->Row(I);
+            Groups[RawScheme(R.extension_)].append(I);
+            for (const auto* Map : {&R.original_.fields_,&R.pending_})
+                for (auto It=Map->cbegin();It!=Map->cend();++It)
+                    if (It.key().startsWith("tag.raw.")) Keys.insert(It.key());
+        }
+        auto Sorted=Keys.values();
+        Sorted.sort();
+        for (const auto& Id : Sorted) {
+            const auto Key=ParseRawId(Id);
+            if (!Key) continue;
+            const auto Targets=Groups.value(Key->scheme_);
+            auto Issue=RawIssue(source_->Model()->Row(Targets.isEmpty() ? Rows.first() : Targets.first()).extension_,*Key);
+            if (Key->scheme_=="xmp" && !exif_ && Issue.isEmpty()) Issue=tr("ExifTool이 필요합니다.");
+            QString Value;
+            bool First=true;
+            for (int I : (Targets.isEmpty() ? Rows : Targets)) {
+                const auto& R=source_->Model()->Row(I);
+                if (!Targets.isEmpty() && (!R.detailed_ || R.original_.truncated_)) Issue=tr("전체 값을 읽을 수 없습니다.");
+                if (!Targets.isEmpty() && !R.original_.fields_.contains(Id) && !R.pending_.contains(Id)) {
+                    if (Targets.size()>1) Value=tr("<여러 값 유지>");
+                    First=false;
+                    continue;
+                }
+                if (!R.original_.fields_.contains(Id) && !R.pending_.contains(Id)) continue;
+                const auto Text=R.Value(Id).isEmpty() ? tr("<비움>") : FieldText(Id,R.Value(Id));
+                Value=First || Value==Text ? Text : tr("<여러 값 유지>");
+                First=false;
+            }
+            const int Row=raw_->rowCount();
+            raw_->insertRow(Row);
+            int Col=0;
+            for (const auto& Text : {Caption(Id),Value,Issue.isEmpty() ? tr("%1 / %2개").arg(Targets.size()).arg(Rows.size()) : tr("읽기 전용"),Issue}) {
+                auto* Item=new QTableWidgetItem(Text);
+                Item->setToolTip(Text);
+                if (Col==3 && !Issue.isEmpty() && Key->scheme_=="hc") Item->setText(tr("기술 정보"));
+                Item->setData(Qt::UserRole,Id);
+                raw_->setItem(Row,Col++,Item);
+            }
+        }
+        raw_->resizeColumnToContents(0);
+        raw_->setColumnWidth(0,qBound(115,raw_->columnWidth(0),210));
+        raw_->setColumnWidth(3,105);
+    }
+
+    void TagDetailView::editRaw(bool Create,bool Remove)
+    {
+        if (!source_ || !form_->Valid()) return;
+        const auto Rows=source_->Selected();
+        const auto* Item=raw_->item(raw_->currentRow(),0);
+        if (!Create && (!Item || !raw_->item(raw_->currentRow(),3)->text().isEmpty())) return;
+        const auto Id=Create ? QString() : Item->data(Qt::UserRole).toString();
+        const auto Key=ParseRawId(Id);
+        QMap<QString,QList<int>> Groups;
+        for (int I : Rows) {
+            const auto& R=source_->Model()->Row(I);
+            const auto S=RawScheme(R.extension_);
+            if (!S.isEmpty() && (!Key || Key->scheme_==S)) Groups[S].append(I);
+        }
+        QDialog Dialog(this);
+        Dialog.setObjectName("tagRawEdit");
+        Dialog.setWindowFlag(Qt::WindowTitleHint);
+        Dialog.setWindowTitle(Create ? tr("사용자 정의 필드") : Remove ? tr("원본 키 삭제") : tr("원본 값 편집"));
+        Dialog.setMinimumWidth(410);
+        auto* Form=new QFormLayout(&Dialog);
+        auto* Heading=new QLabel(Dialog.windowTitle());
+        Heading->setFont(fm::style::pixelFont(font(),14,QFont::DemiBold));
+        Form->addRow(Heading);
+        auto* Scheme=new QComboBox;
+        for (auto It=Groups.cbegin();It!=Groups.cend();++It)
+            Scheme->addItem(tr("%1 · %2 / %3개 파일").arg(It.key()).arg(It.value().size()).arg(Rows.size()),It.key());
+        auto* Name=new QLineEdit(Key ? RawName(*Key) : QString());
+        Name->setObjectName("tagRawName");
+        Name->setReadOnly(!Create);
+        auto* Value=new QLineEdit;
+        Value->setObjectName("tagRawValue");
+        if (Key) {
+            const auto& Targets=Groups[Key->scheme_];
+            if (Targets.isEmpty()) return;
+            const auto Initial=source_->Model()->Row(Targets.first()).Value(Id);
+            if (std::all_of(Targets.cbegin(),Targets.cend(),[&](int I){return source_->Model()->Row(I).Value(Id)==Initial;}))
+                Value->setText(FieldText(Id,Initial));
+            else Value->setPlaceholderText(tr("<여러 값 유지>"));
+        }
+        Value->setReadOnly(Remove);
+        Form->addRow(tr("체계"),Scheme);
+        Form->addRow(tr("키"),Name);
+        Form->addRow(tr("값"),Value);
+        auto* Reason=new QLabel;
+        Reason->setWordWrap(true);
+        Reason->setTextFormat(Qt::PlainText);
+        Form->addRow(Reason);
+        auto* Buttons=new QDialogButtonBox(QDialogButtonBox::Ok|QDialogButtonBox::Cancel);
+        Buttons->button(QDialogButtonBox::Ok)->setText(tr("확인"));
+        Buttons->button(QDialogButtonBox::Cancel)->setText(tr("취소"));
+        Form->addRow(Buttons);
+        connect(Buttons,&QDialogButtonBox::rejected,&Dialog,&QDialog::reject);
+        const auto Update=[&] {
+            const auto S=Scheme->currentData().toString();
+            const auto Targets=Groups.value(S);
+            const auto Native=Key.value_or(UserKey(S,Name->text()));
+            const auto Field=RawId(Native);
+            QString Error;
+            if (!source_ || Targets.isEmpty() || Rows!=source_->Selected()) Error=tr("편집할 수 있는 파일을 선택하세요.");
+            else {
+                Error=RawIssue(source_->Model()->Row(Targets.first()).extension_,Native);
+                if (Error.isEmpty() && S=="xmp" && !exif_) Error=tr("ExifTool이 필요합니다.");
+                if (Error.isEmpty() && Create) for (int I : Targets) {
+                    const auto& R=source_->Model()->Row(I);
+                    if (R.original_.fields_.contains(Field) || R.pending_.contains(Field)) Error=tr("이미 있는 키입니다. 원본 탭에서 편집하세요.");
+                }
+                if (Error.isEmpty() && !Remove && !ParseField(Field,Value->text())) Error=tr("올바른 값을 입력하세요. 지우려면 삭제를 선택하세요.");
+            }
+            Reason->setText(Error.isEmpty() ? Caption(Field) : Error);
+            Buttons->button(QDialogButtonBox::Ok)->setEnabled(Error.isEmpty());
+        };
+        connect(Scheme,&QComboBox::currentIndexChanged,&Dialog,Update);
+        connect(Name,&QLineEdit::textChanged,&Dialog,Update);
+        connect(Value,&QLineEdit::textChanged,&Dialog,Update);
+        connect(Buttons,&QDialogButtonBox::accepted,&Dialog,&QDialog::accept);
+        Update();
+        if (Dialog.exec()!=QDialog::Accepted || !source_ || Rows!=source_->Selected()) return;
+        const auto S=Scheme->currentData().toString();
+        const auto Field=RawId(Key.value_or(UserKey(S,Name->text())));
+        const auto New=Remove ? std::optional<Values>(Values{}) : ParseField(Field,Value->text());
+        if (!New || !source_->Model()->Apply(Groups.value(S),{{Field,*New}})) {
+            QMessageBox::warning(this,tr("원본"),tr("선택한 파일의 전체 태그를 읽은 뒤 다시 시도하세요."));
+            return;
+        }
+        refreshRaw();
+    }
+
+    QString TagDetailView::Formats() const
+    {
+        QStringList Formats;
+        if (source_) for (int I : source_->Selected()) {
+            const auto Text=source_->Model()->Row(I).TagFormat();
+            if (!Text.isEmpty() && !Formats.contains(Text)) Formats.append(Text);
+        }
+        return Formats.join(" · ");
+    }
+
+    void TagDetailView::refresh()
+    {
+        if (!source_) return;
+        const auto Rows=source_->Selected();
+        const auto G=++generation_;
+        count_->setText((source_->property("fromLeft").toBool() ? tr("· 왼쪽 패널의 선택 %1개") :
+            tr("· 오른쪽 패널의 선택 %1개")).arg(Rows.size()));
+        raw_->setRowCount(0);
+        technical_->clear();
+        lyrics_->clear();
+        art_->clear();
+        if (Rows.isEmpty()) return;
+        QTimer::singleShot(0,this,[this,G,Rows] {
+            if (!source_ || generation_!=G) return;
+            const auto& R=source_->Model()->Row(Rows.first());
+            auto Keys=R.original_.fields_.keys();
+            Keys.sort();
+            QStringList Tech;
+            for (const auto& K : Keys) {
+                const auto Text=Strings(R.original_.fields_.value(K)).join(" · ");
+                if (K.startsWith("tag.raw.")) continue;
+                if (auto* F=Definition(K); F && F->technical_) Tech.append(Caption(K)+"   "+Text);
+            }
+            refreshRaw();
+            technical_->setPlainText(Tech.join('\n'));
+            lyrics_->setPlainText(Strings(R.Value("tag.lyrics")).join('\n'));
+            const auto Art=R.Value("tag.artwork");
+            if (Art.isEmpty()) { art_->setText(tr("저장된 표지가 없습니다.")); return; }
+            const auto Ref=std::get<meta::BinaryRef>(Art.first().value_);
+            const auto Image=QImage::fromData(R.images_.value(Ref.sha256_),Ref.mime_=="image/png" ? "png" : "jpeg");
+            art_->setPixmap(QPixmap::fromImage(Image.scaled(256,256,Qt::KeepAspectRatio,Qt::SmoothTransformation)));
+        });
+    }
+
+    void TagDetailView::EnsureKeyboardFocusOnView() const { form_->FocusFirst(); }
+    void TagDetailView::ApplyColorScheme(const TyColorScheme& Colors)
+    {
+        setFont(Colors.Dialog_Font);
+        raw_->setFont(hc::theme::CodeFont());
+        raw_->verticalHeader()->setDefaultSectionSize(qMax(24,raw_->fontMetrics().height()+10));
+        technical_->setFont(hc::theme::CodeFont());
+    }
+    void TagDetailView::CloseView()
+    {
+        ++generation_;
+        if (source_) {
+            disconnect(source_,nullptr,this,nullptr);
+            source_->SetDetail(false);
+            source_->EnsureKeyboardFocusOnView();
+            source_.clear();
+        }
+    }
+}

@@ -5,6 +5,7 @@
 #include "contentSegmentReader.hpp"
 #include "contentSegmentMerge.hpp"
 #include "contentSegmentWriter.hpp"
+#include "propsStore.hpp"
 
 /// 플랫폼/프레임워크 헤더파일
 #include <QBuffer>
@@ -149,7 +150,7 @@ namespace hc::index::content
             }
             return Catalog.WriteBase(Files, Documents, Cancel)
                 && MergeContentSegments(Output, format::SectionAlignment, Scratch, Indices,
-                    [&](ContentId Id) { return Catalog.RefCount(Id) != 0; }, Extras, Cancel);
+                    [&](ContentId Id) { return Catalog.RefCount(Id) != 0; }, Extras, Cancel, true);
         }
 
         struct PreparedBody
@@ -162,6 +163,7 @@ namespace hc::index::content
         {
             bool Empty() const { return files_.isEmpty() && contents_.empty(); }
             QHash<FileKey, CatalogFile> files_;
+            QMap<FileKey, QByteArray> props_;
             std::vector<CatalogContent> contents_;
             std::vector<PreparedBody> bodies_;
             uint64_t rows_ = 0, bytes_ = 0;
@@ -192,15 +194,20 @@ namespace hc::index::content
                 for (const auto& Content : input_.contents_) append(Catalog.contents_, Content);
                 Catalog.tomb_ = tombs_;
                 Sections Extras(Catalog);
+                std::vector<SegmentStreamSection> Sources(Extras.sources_.begin(), Extras.sources_.end());
+                if (!input_.props_.isEmpty()) Sources.push_back({"props", nullptr, [&](QIODevice& Output) {
+                    return props::Write(Output, input_.props_);
+                }});
                 auto Payload = std::make_shared<QByteArray>();
                 QBuffer Buffer(Payload.get());
-                if (!Buffer.open(QIODevice::ReadWrite) || !Writer.WriteImage(Buffer, format::RecordAlignment, Extras.sources_))
+                if (!Buffer.open(QIODevice::ReadWrite) || !Writer.WriteImage(Buffer, format::RecordAlignment, Sources))
                     return false;
                 Reader Index(new ContentSegmentReader, [Payload](ContentSegmentReader* Index) { delete Index; });
                 if (!Index->OpenView(*Payload, format::RecordAlignment)) return false;
                 image_ = std::move(Payload);
                 reader_ = std::move(Index);
                 input_.files_ = {};
+                input_.props_.clear();
                 input_.contents_ = {};
                 input_.bodies_ = {};
                 tombs_.clear();
@@ -1038,6 +1045,42 @@ namespace hc::index::content
         }
     }
 
+    bool VolumeStore::UpsertProps(FileKey File, FileMeta Meta, QByteArray Bytes)
+    {
+        auto& S = *state_;
+        if (!S.options_.props_ || Bytes.isEmpty() || Bytes.size() > props::MaxRecord) return false;
+        const auto Record = props::Decode(Bytes);
+        if (!Record || Record->file_.fileId_ != QByteArrayView(reinterpret_cast<const char*>(&File), sizeof(File)) ||
+            quint64(Record->file_.rev_.size_) != Meta.size_ || quint64(Record->file_.rev_.mtime_) != Meta.modified_) return false;
+        const auto Edits = S.lockBuildEdits();
+        if (!ensureBuildCatalogRoom()) return false;
+        std::lock_guard Lock(S.mutex_);
+        const auto Size = uint64_t(Bytes.size()) + sizeof(props::Entry);
+        if (!S.opened_ || !S.quota(0, Size + sizeof(CatalogFile))) return false;
+        // Excluded는 본문 문서와 토큰이 없다는 뜻이다. 태그는 파일별로만 묶는다.
+        S.note({File, Meta, NoContent, {DocState::Excluded}});
+        S.pending_.props_.insert(File, std::move(Bytes));
+        S.bufferedBytes_ += Size;
+        S.pending_.bytes_ += Size;
+        return S.commitIfFull();
+    }
+
+    std::optional<QByteArray> VolumeStore::CommittedProps(FileKey File) const
+    {
+        auto& S = *state_;
+        std::lock_guard Lock(S.mutex_);
+        if (!S.opened_ || !S.options_.props_ || !S.catalog_.File(File) || S.hasPending()) return {};
+        const auto Indices = S.indices();
+        for (auto It = Indices.rbegin(); It != Indices.rend(); ++It) {
+            const auto Data = props::Lookup((*It)->Section("props"), File);
+            if (!Data) continue;
+            const auto Item = props::Decode(*Data);
+            if (!Item || Item->file_.fileId_ != QByteArrayView(reinterpret_cast<const char*>(&File), sizeof(File))) return {};
+            return Data;
+        }
+        return {};
+    }
+
     bool VolumeStore::Remove(FileKey File)
     {
         auto& S = *state_;
@@ -1048,6 +1091,7 @@ namespace hc::index::content
         if (!S.catalog_.File(File)) return true;
         if (!S.quota(0, sizeof(CatalogFile))) return false;
         S.note({File, {}, NoContent, {DocState::Removed}});
+        if (S.options_.props_) S.pending_.props_.insert(File, QByteArray{});
         return S.commitIfFull();
     }
 
@@ -1226,7 +1270,7 @@ namespace hc::index::content
             std::lock_guard Lock(S.mutex_);
         if (!S.opened_ || cancelled(Cancel) || S.generation_ >= format::JournalRunFileBit - 1 || !S.commit(S.journal_.Cursor())) return false;
             Catalog = S.catalog_;
-            CatalogOnly = BuildCheckpoint && !S.base_;
+            CatalogOnly = BuildCheckpoint && !S.base_ && !S.options_.props_;
             if (!CatalogOnly) Indices = S.indices();
             Generation = S.generation_ + 1;
             Revision = S.revision_;
@@ -1281,7 +1325,13 @@ namespace hc::index::content
     {
         auto& S = *state_;
         if (cancelled(Cancel)) return FoldAction::None;
-        auto Action = ChooseContentFold(Stats(), Conditions);
+        auto FoldCost = Stats();
+        // props에는 포스팅이 없다. 기본/델타 크기로 같은 병합 정책을 적용한다.
+        if (S.options_.props_) {
+            FoldCost.basePostings_ = std::max<uint64_t>(FoldCost.baseBytes_, format::DeltaByteLimit);
+            FoldCost.deltaPostings_ = FoldCost.activeRecordBytes_;
+        }
+        auto Action = ChooseContentFold(FoldCost, Conditions);
         {
             std::lock_guard Lock(S.mutex_);
             // 구축 체크포인트 앞의 저널 레코드는 여전히 본문과 포스팅을 보유한다.

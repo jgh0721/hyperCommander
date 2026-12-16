@@ -271,6 +271,14 @@ private slots:
         auto Second = install(Wrapped, Root.path()); QVERIFY2(Second.HasValue(), Second.HasValue() ? "" : Second.Failure().code_.c_str());
         QCOMPARE(Second.Value().binary_, Root.filePath("Addons/WDX/Content/sample.wdx64"));
     }
+    void hyperTagIsNotTcWdx() {
+        QTemporaryDir Root;
+        const auto Zip = Root.filePath("HyperTag.zip");
+        QVERIFY(package(Zip, {{"Addons/WDX/HyperTag/hc_tag_core.dll", fixture()},
+            {"Addons/WDX/HyperTag/hypertag.json", "{}"}, {"Addons/WDX/HyperTag/source-lock.json", "{}"}}));
+        QVERIFY(!install(Zip, Root.path()).HasValue());
+        QVERIFY(!QFileInfo::exists(Root.filePath("Addons/WDX/HyperTag")));
+    }
     void unsafePackages_data() {
         QTest::addColumn<QString>("Member"); QTest::addColumn<QByteArray>("Metadata");
         const QByteArray Good("[plugininstall]\ntype=wcx\nfile=sample.wcx64\ndefaultdir=Sample\n");

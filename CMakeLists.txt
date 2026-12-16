@@ -100,6 +100,7 @@ get_filename_component(HC_QT_ROOT "${Qt6_DIR}/../../.." ABSOLUTE)
 file(READ "${HC_QT_ROOT}/qt-build-info.json" HC_QT_BUILD_INFO)
 string(JSON HC_QT_SDK GET "${HC_QT_BUILD_INFO}" Tools VcpkgInstalled)
 file(TO_CMAKE_PATH "${HC_QT_SDK}" HC_QT_SDK)
+include(cmake/TagDependencies.cmake)
 include(cmake/ImageCodecs.cmake)
 include(cmake/QtDeployment.cmake)
 include(cmake/ProductLayout.cmake)
@@ -121,6 +122,7 @@ if(HC_PRODUCT_SIGNING)
         "-DHC_SIGNING_SCRIPT=${HC_SIGNING_SCRIPT}"
         "-DHC_SIGNING_CACHE=${HC_SIGNING_CACHE}")
 endif()
+include(cmake/TagHeif.cmake)
 set(HC_SELECTED_SCRIPT_RUNTIME "sol2")
 add_subdirectory(commonLibs/scripting)
 add_subdirectory(UniqueLibs/passwords)
@@ -162,7 +164,27 @@ target_compile_options(hc_viewer_qt PRIVATE $<$<COMPILE_LANG_AND_ID:CXX,MSVC>:/u
 
 add_subdirectory(pluginHost)
 include(cmake/TextEditorEngines.cmake)
+# SQLite 문서(설계 261113 8.4 · 9절). 제품은 Qt 키트의 sqlite3.dll(SEE 포함, SQLITE_DLL=1) 하나를 C API 로 쓴다.
+# 그 DLL 은 exe 옆이 아니라 Libs\sqldrivers 에 있으므로 지연 로드로 링크하고, hc::sqlite::Runtime::Load() 가 그 경로로
+# 먼저 불러 둔다(문서 검색의 QSQLITE 도 같은 함수). SEE 활성화 문구는 로컬 전용 UniqueLibs/sqlite_see_activate.hpp
+# (.gitignore)에만 있고, 없으면 SEE 없이 빌드된다.
+qt_add_library(hc_sqlite_runtime STATIC
+    "${PROJECT_SOURCE_DIR}/UniqueLibs/document/sqlite/sqliteConnection.cpp"
+    "${PROJECT_SOURCE_DIR}/UniqueLibs/document/sqlite/sqliteConnection.hpp"
+    "${PROJECT_SOURCE_DIR}/UniqueLibs/document/sqlite/sqliteRuntime.cpp"
+    "${PROJECT_SOURCE_DIR}/UniqueLibs/document/sqlite/sqliteRuntime.hpp"
+    "${PROJECT_SOURCE_DIR}/UniqueLibs/document/sqlite/sqliteApi.hpp")
+# QtCore 만 쓰므로(문서 검색 코어 · hc-search-index 도 링크한다) 검색 코어의 가벼운 stdafx.h 를 쓴다.
+target_include_directories(hc_sqlite_runtime PUBLIC ${PROJECT_SOURCE_DIR} PRIVATE
+    ${PROJECT_SOURCE_DIR}/UniqueLibs/document/search/core)
+target_link_libraries(hc_sqlite_runtime PUBLIC Qt6::Core "$<TARGET_LINKER_FILE_DIR:Qt6::Core>/sqlite3$<$<CONFIG:Debug>:d>.lib" delayimp)
+# hc-search-index 처럼 SQLite C API 를 부르지 않는 대상은 지연 로드할 것이 없다(LNK4199).
+target_link_options(hc_sqlite_runtime INTERFACE "/DELAYLOAD:sqlite3$<$<CONFIG:Debug>:d>.dll" "/IGNORE:4199")
+target_precompile_headers(hc_sqlite_runtime PRIVATE "${PROJECT_SOURCE_DIR}/UniqueLibs/document/search/core/stdafx.h")
+target_compile_options(hc_sqlite_runtime PRIVATE $<$<COMPILE_LANG_AND_ID:CXX,MSVC>:/utf-8>)
+
 add_subdirectory(HyperEditor)
+add_subdirectory(HyperCommanderBuiltInPlugin/HyperTag)
 qt_add_library(hc_document_open STATIC
     UniqueLibs/document/documentOpenController.cpp UniqueLibs/document/documentOpenController.hpp
     UniqueLibs/document/documentHandlerMenu.cpp UniqueLibs/document/documentHandlerMenu.hpp
@@ -274,13 +296,35 @@ target_compile_options(hc_file_locks PRIVATE $<$<COMPILE_LANG_AND_ID:CXX,MSVC>:/
 add_subdirectory(HyperCommanderAdmin)
 target_link_libraries(HyperCommanderAdmin PRIVATE hc_file_locks)
 target_link_libraries(HyperCommanderAdmin PRIVATE hc_update_core)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${PROJECT_SOURCE_DIR}/tools/tag/components.json")
+file(READ "${PROJECT_SOURCE_DIR}/tools/tag/components.json" HC_COMPONENT_CATALOG)
+configure_file(UniqueLibs/components/catalog.hpp.in "${CMAKE_BINARY_DIR}/components/componentCatalog.hpp" @ONLY)
+function(hc_component_library Target)
+    qt_add_library(${Target} STATIC UniqueLibs/components/componentManager.cpp UniqueLibs/meta/exifToolBridge.cpp)
+    target_include_directories(${Target} PRIVATE "${PROJECT_SOURCE_DIR}" "${PROJECT_SOURCE_DIR}/HyperCommanderAdmin"
+        "${PROJECT_SOURCE_DIR}/commonLibs" "${CMAKE_BINARY_DIR}/components")
+    target_link_libraries(${Target} PUBLIC Qt6::Core PRIVATE Qt6::Network hc_epub_package wintrust crypt32 advapi32)
+    target_compile_options(${Target} PRIVATE /utf-8)
+endfunction()
+hc_component_library(hc_components)
+target_include_directories(hc_tag_backend PRIVATE "${CMAKE_BINARY_DIR}/components")
+if(BUILD_TESTING)
+    hc_component_library(hc_fixture_components)
+    target_compile_definitions(hc_fixture_components PUBLIC HC_COMPONENT_TEST)
+    if(DEFINED ENV{HC_TAG_XMP_FIXTURE_DLL} AND NOT HC_PRODUCT_SIGNING)
+        file(SHA256 "$ENV{HC_TAG_XMP_FIXTURE_DLL}" HC_TAG_XMP_TEST_SHA)
+        target_compile_definitions(hc_tag_backend PRIVATE HC_TAG_XMP_TEST_SHA="${HC_TAG_XMP_TEST_SHA}")
+    endif()
+endif()
 add_subdirectory(HyperCommander)
+target_link_libraries(HyperCommander PRIVATE hc_components)
 target_link_libraries(HyperCommanderAdmin PRIVATE hc_registry_core)
 foreach(HC_UPDATE_ENTRY IN ITEMS HyperCommander HyperCommanderAdmin HyperEditor)
     target_sources(${HC_UPDATE_ENTRY} PRIVATE "${PROJECT_SOURCE_DIR}/cmake/updateLongPaths.manifest")
 endforeach()
 add_dependencies(HyperCommander hc-search-index hc-indexd HyperCommanderAdmin)
 if(TARGET hc_smb_tests)
+    target_link_libraries(hc_smb_tests PRIVATE hc_components)
     add_dependencies(hc_smb_tests hc-search-index)
 endif()
 
@@ -303,7 +347,8 @@ if(HC_BUILD_INSPECTOR OR HC_ENABLE_INSPECTOR_PROBE)
     add_subdirectory(HyperInspector)
 endif()
 hc_finalize_qt_deployment()
-add_dependencies(hc_deploy hc_iso_package hc_hyperviewer_package)
+add_dependencies(HyperCommander hc_tag_notices)
+add_dependencies(hc_deploy hc_tag_package hc_tag_notices hc_iso_package hc_hyperviewer_package)
 
 if(CMAKE_GENERATOR MATCHES "Visual Studio")
     # Build the maintained .vcxproj, not the generated CMake project. Keep its

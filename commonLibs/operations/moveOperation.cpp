@@ -184,6 +184,8 @@ namespace hc::operations
     }
     Result<PreparedJob> PrepareMoveOperation(MoveOperationRequest Request, OperationContext Context)
     {
+        if (RequiresGroupResolution(Request.conflict_))
+            return Error{ErrorCategory::InvalidRequest,"rule-conflict"};
         if (Request.selection_) {
             if (!Request.sources_.empty() || !Request.sourceReader_ || Request.selection_->Provider() != Request.sourceReader_
                 || !Request.selection_->Count() || Request.selection_->Count() > Request.maxEntries_ || Request.selectionRoot_.root_.empty()

@@ -1,10 +1,54 @@
 ﻿#include "renameMask.hpp"
+#include "errorPresentation.hpp"
 #include "commonLibs/columns/builtInColumns.hpp"
 #include <QCollator>
 #include <optional>
 #include <vector>
 
 namespace hc::filetools {
+
+std::optional<QMap<QString,QString>> ParseTagMask(const QString& Mask,const QString& Stem)
+{
+    static const QRegularExpression Token(QStringLiteral(R"(\[=(tag\.[a-zA-Z0-9.]+)\])"));
+    if (Stem.isEmpty() || Mask.isEmpty() || Mask.size()>1024) return {};
+    QMap<QString,QString> Values;
+    QString Field;
+    qsizetype Start=0,At=0;
+    auto Matches=Token.globalMatch(Mask);
+    while (Matches.hasNext()) {
+        const auto Match=Matches.next();
+        const auto Literal=Mask.mid(Start,Match.capturedStart()-Start);
+        if (Literal.contains('[') || Literal.contains(']')) return {};
+        if (Field.isEmpty()) {
+            if (!Stem.startsWith(Literal)) return {};
+            At=Literal.size();
+        } else {
+            if (Literal.isEmpty()) return {};
+            const auto End=Stem.indexOf(Literal,At);
+            if (End<=At) return {};
+            Values.insert(Field,Stem.mid(At,End-At));
+            At=End+Literal.size();
+        }
+        Field=Match.captured(1);
+        if (Values.contains(Field)) return {};
+        Start=Match.capturedEnd();
+    }
+    const auto Suffix=Mask.mid(Start);
+    if (Field.isEmpty() || Suffix.contains('[') || Suffix.contains(']') ||
+        !Stem.endsWith(Suffix) || Stem.size()-Suffix.size()<=At) return {};
+    Values.insert(Field,Stem.mid(At,Stem.size()-Suffix.size()-At));
+    return Values;
+}
+
+QList<QPair<int,int>> NumberTracks(const QStringList& Discs,int First)
+{
+    if (First<1 || Discs.size()>INT_MAX-First) return {};
+    QHash<QString,int> Counts,Next;
+    for (const auto& Disc : Discs) ++Counts[Disc];
+    QList<QPair<int,int>> Numbers;
+    for (const auto& Disc : Discs) Numbers.append(qMakePair(First+Next[Disc]++,First+Counts[Disc]-1));
+    return Numbers;
+}
 namespace {
 using columns::CellValue;
 using columns::FieldType;
@@ -101,6 +145,10 @@ std::optional<ColumnInfo> FindColumn(const QString& Id) {
     if (Id == "exif.datetaken") return ColumnInfo{FieldType::Timestamp, QObject::tr("촬영 날짜")};
     if (Id == "exif.model") return ColumnInfo{FieldType::Text, QObject::tr("카메라 모델")};
     if (Id == "exif.lens") return ColumnInfo{FieldType::Text, QObject::tr("렌즈")};
+    if (columns::IsTagField(Id)) {
+        if (const auto Raw = tag::ParseRawId(Id)) return ColumnInfo{FieldType::Text,Raw->name_};
+        for (const auto& Field : columns::TagFields()) if (Field.id_ == Id) return ColumnInfo{Field.type_, Field.title_};
+    }
     for (const auto& Field : columns::BuiltInFields()) if (Field.id_ == Id) return ColumnInfo{Field.type_, Field.title_};
     return std::nullopt;
 }
@@ -482,6 +530,8 @@ CellValue ColumnValue(const QString& Id, const EvalState& St) {
     if (Id == "exif.datetaken") return E->captured_.isValid() ? CellValue::Ready(E->captured_) : CellValue::Missing(ValueState::Empty);
     if (Id == "exif.model") return E->cameraModel_.isEmpty() ? CellValue::Missing(ValueState::Empty) : CellValue::Ready(E->cameraModel_);
     if (Id == "exif.lens") return E->lensModel_.isEmpty() ? CellValue::Missing(ValueState::Empty) : CellValue::Ready(E->lensModel_);
+    if (columns::IsTagField(Id))
+        return St.env_.column_ ? St.env_.column_(Id, St.row_.row_) : CellValue::Missing(ValueState::Unsupported,"tag-disabled");
     const QFileInfo Info(E->path_);
     columns::FileSnapshot File;
     File.name_ = Info.fileName(); File.directory_ = E->directory_; if (!E->directory_) File.size_ = E->size_;
@@ -533,6 +583,12 @@ QString TokenValue(const TokenSpec& Spec, const QString& Body, EvalState& St) {
     }
     case TokenKind::Meta: {
         const auto Value = ColumnValue(Spec.column_, St);
+        if (columns::IsTagField(Spec.column_) && Value.State() != ValueState::Ready && Value.State() != ValueState::Empty) {
+            const auto Reason = Value.Error().startsWith("tag-") ? ui::DescribeError(Value.Error()).Summary() : QString{};
+            Note(St.errors_, QObject::tr("%1 값을 확인할 수 없습니다.").arg(Spec.columnTitle_)
+                + (Reason.isEmpty() ? QString{} : " " + Reason.simplified()));
+            return {};
+        }
         if (Value.State() != ValueState::Ready || !Value.Value()) { Note(St.warnings_, QObject::tr("%1 없음").arg(Spec.columnTitle_)); return {}; }
         return FormatColumn(Value, Spec);
     }

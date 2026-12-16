@@ -1,17 +1,23 @@
 ﻿#include "stdafx.h"
 #include "pluginProcess.hpp"
+#include "HyperCommanderBuiltInPlugin/HyperTag/core/tagPatch.hpp"
+#include "HyperCommanderBuiltInPlugin/HyperTag/backend/heifModule.hpp"
 #include "UniqueLibs/packageVerification.hpp"
 #include "UniqueLibs/productDefaults.hpp"
 #include "commonLibs/document/documentHostProtocol.hpp"
 #include "commonLibs/layout/productLayout.hpp"
+#include "commonLibs/meta/metaTypes.hpp"
 #include "commonLibs/win/restrictedEnvironment.hpp"
 #include "UniqueLibs/settings/appSettings.hpp"
-#include "pipeChannel.hpp"
+#include "restrictedProcess.hpp"
 #include "sessionClient.hpp"
 #include "viewerRuntimeClient.hpp"
 #include "viewerHostRuntime.hpp"
 #include "archiveCodec.hpp"
 #include <cstring>
+#include "commonLibs/Qt/sha256.hpp"
+#include <QScopeGuard>
+#include <QJsonArray>
 #include <sddl.h>
 #include <QCoreApplication>
 #include <QDir>
@@ -41,17 +47,6 @@ namespace hc::plugins
                 Out.append(Ch == L'"' ? Slashes * 2 + 1 : Slashes, L'\\'); Slashes = 0; Out += Ch;
             }
             Out.append(Slashes * 2, L'\\'); return Out + L'"';
-        }
-        Result<WinHandle> RestrictedToken()
-        {
-            HANDLE Raw = nullptr;
-            if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY | TOKEN_DUPLICATE | TOKEN_ASSIGN_PRIMARY | TOKEN_ADJUST_DEFAULT, &Raw)) return HostError("host-token-open", GetLastError());
-            WinHandle Original(Raw);
-            BYTE Admin[SECURITY_MAX_SID_SIZE]; DWORD Size = sizeof(Admin);
-            if (!CreateWellKnownSid(WinBuiltinAdministratorsSid, nullptr, Admin, &Size)) return HostError("host-admin-sid", GetLastError());
-            SID_AND_ATTRIBUTES Denied{Admin, 0}; Raw = nullptr;
-            if (!CreateRestrictedToken(Original.Get(), DISABLE_MAX_PRIVILEGE, 1, &Denied, 0, nullptr, 0, nullptr, &Raw)) return HostError("host-token-restrict", GetLastError());
-            return WinHandle(Raw);
         }
         Result<WinHandle> ServerPipe(const QString& Name)
         {
@@ -96,6 +91,7 @@ namespace hc::plugins
         std::jthread heartbeat_;
         std::mutex sleepMutex_;
         std::condition_variable_any sleep_;
+        bool tag_ = false, tagWrite_ = false;
         QString epoch_;
         std::atomic<ProviderSessionState> sessionState_{ProviderSessionState::Closed};
         ReadChunk streamReply_;
@@ -172,6 +168,9 @@ namespace hc::plugins
                 Reply = ReadFrame(pipe_.Get(), process_.Get(), Context);
             }
             if (!Reply.HasValue()) { fail(Reply.Failure()); return *failure_; }
+            if (tag_ && Reply.Value().payload_.size() > meta::limits::ResponseBytes) {
+                fail(HostError("tag-response-limit")); return *failure_;
+            }
             if (Session && Reply.Value().header_.kind_ == WireKind::StreamData)
             {
                 if (Kind != WireKind::StreamRead || Reply.Value().payload_.isEmpty() || (Reply.Value().payload_[0] != 0 && Reply.Value().payload_[0] != 1))
@@ -285,7 +284,7 @@ namespace hc::plugins
         const bool ArchiveHost = Format == PluginFormat::Wcx || Format == PluginFormat::SevenZip
             || Format == PluginFormat::UnEgg || Format == PluginFormat::DopusVfs;
         if (!ArchiveHost && Limits.memoryBytes_ < 64ULL * 1024 * 1024) return HostError("host-invalid-limits");
-        HostProfile Profile; Profile.formats_ = {PluginFormat::Wcx, PluginFormat::Wlx, PluginFormat::Wfx, PluginFormat::Wdx, PluginFormat::DopusVfs, PluginFormat::DopusViewer, PluginFormat::SevenZip, PluginFormat::UnEgg};
+        HostProfile Profile; Profile.formats_ = {PluginFormat::Wcx, PluginFormat::Wlx, PluginFormat::Wfx, PluginFormat::Wdx, PluginFormat::DopusVfs, PluginFormat::DopusViewer, PluginFormat::SevenZip, PluginFormat::UnEgg, PluginFormat::Tag};
         Profile.extensions_ = {Extension::ArchiveRead, Extension::ArchiveWrite, Extension::Viewer, Extension::StorageRead, Extension::StorageWrite, Extension::Metadata, Extension::ContentConvert}; Profile.supportsIsolation_ = true;
         auto Admission = Admit(Inspected.Value().manifest_, Approval, Profile); if (!Admission.HasValue()) return Admission.Failure();
         if (Limits.purpose_ == HostPurpose::Configuration && !Admission.Value().permissions_.contains(Permission::UserInterface))
@@ -296,6 +295,15 @@ namespace hc::plugins
         const auto PipeName = "\\\\.\\pipe\\hyperCommander-" + QUuid::createUuid().toString(QUuid::Id128);
         auto Pipe = ServerPipe(PipeName); if (!Pipe.HasValue()) return Pipe.Failure();
         auto Owner = std::unique_ptr<PluginProcess>(new PluginProcess(std::make_unique<State>())); auto& S = *Owner->state_;
+        S.tag_ = Format == PluginFormat::Tag;
+        S.tagWrite_ = S.tag_ && Limits.purpose_ == HostPurpose::General
+            && Admission.Value().permissions_.contains(Permission::WriteContent);
+        if (S.tag_) {
+            if (!Limits.enableSessionV2_) return HostError("tag-v2-required");
+            Limits.memoryBytes_ = std::min<std::uint64_t>(Limits.memoryBytes_,meta::limits::HostBytes);
+            Limits.noProgressMs_ = meta::limits::FileMs;
+            Limits.cancelGraceMs_ = meta::limits::CancelMs;
+        }
         S.documentViewer_ = Inspected.Value().manifest_.id_ == "builtin.hyperviewer" && Inspected.Value().manifest_.compatibility_ == "hyperviewer-v1"
             && QFileInfo(Inspected.Value().binaryPath_).canonicalFilePath().compare(
                 QFileInfo(QCoreApplication::applicationDirPath() + '/' + hc::layout::HyperViewerPackage + "/HyperViewer.dll").canonicalFilePath(), Qt::CaseInsensitive) == 0;
@@ -436,29 +444,10 @@ namespace hc::plugins
         if (ShowsFirstDialog && Inspected.Value().manifest_.permissions_.contains(Permission::UserInterface))
             Startup.StartupInfo.wShowWindow = SW_SHOWNOACTIVATE;
         PROCESS_INFORMATION Process{};
-        // An elevated token's default DACL can grant only Administrators and
-        // SYSTEM. Administrators is deny-only in the host token: its loader
-        // must still be able to open its own process/thread during DLL startup.
-        // Grant those two new objects to the actual user, without restoring any
-        // disabled administrator group or removed privilege.
-        DWORD UserSize = 0; GetTokenInformation(Token.Value().Get(), TokenUser, nullptr, 0, &UserSize);
-        std::vector<std::byte> UserData(UserSize);
-        if (!GetTokenInformation(Token.Value().Get(), TokenUser, UserData.data(), UserSize, &UserSize)) return HostError("host-process-user", GetLastError());
-        LPWSTR UserSid = nullptr;
-        if (!ConvertSidToStringSidW(reinterpret_cast<TOKEN_USER*>(UserData.data())->User.Sid, &UserSid)) return HostError("host-process-sid", GetLastError());
-        const auto ProcessSddl = L"D:P(A;;GA;;;SY)(A;;GA;;;" + std::wstring(UserSid) + L")"; LocalFree(UserSid);
-        PSECURITY_DESCRIPTOR ProcessDescriptor = nullptr;
-        if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(ProcessSddl.c_str(), SDDL_REVISION_1, &ProcessDescriptor, nullptr)) return HostError("host-process-security", GetLastError());
-        const auto FreeDescriptor = qScopeGuard([&] { LocalFree(ProcessDescriptor); });
-        // Loader-created objects must use the same user-accessible DACL too;
-        // changing only the initial process/thread does not cover DLL startup.
-        BOOL DaclPresent = FALSE, DaclDefaulted = FALSE; PACL DefaultAcl = nullptr;
-        if (!GetSecurityDescriptorDacl(ProcessDescriptor, &DaclPresent, &DefaultAcl, &DaclDefaulted) || !DaclPresent)
-            return HostError("host-token-default-acl", GetLastError());
-        TOKEN_DEFAULT_DACL DefaultDacl{DefaultAcl};
-        if (!SetTokenInformation(Token.Value().Get(), TokenDefaultDacl, &DefaultDacl, sizeof(DefaultDacl)))
-            return HostError("host-token-default-acl", GetLastError());
-        SECURITY_ATTRIBUTES ProcessSecurity{sizeof(ProcessSecurity), ProcessDescriptor, FALSE};
+        SECURITY_ATTRIBUTES ProcessSecurity{};
+        auto Security = restrictedSecurity(Token.Value().Get(), ProcessSecurity);
+        if (!Security.HasValue()) return Security.Failure();
+        const auto FreeDescriptor = qScopeGuard([&] { LocalFree(ProcessSecurity.lpSecurityDescriptor); });
         if (!CreateProcessAsUserW(Token.Value().Get(), reinterpret_cast<LPCWSTR>(HostPath.utf16()), Command.data(), &ProcessSecurity, &ProcessSecurity, TRUE,
             CREATE_SUSPENDED | CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT, Environment.data(), reinterpret_cast<LPCWSTR>(QFileInfo(HostPath).absolutePath().utf16()), &Startup.StartupInfo, &Process))
             return HostError("host-process-create", GetLastError());
@@ -511,7 +500,13 @@ namespace hc::plugins
         QJsonObject Declaration{{"manifestPath", QFileInfo(ManifestPath).absoluteFilePath()},
             {"manifest", QJsonDocument::fromJson(EncodeManifest(Inspected.Value().manifest_)).object()}};
         if (Limits.purpose_ == HostPurpose::Configuration) Declaration["configuration"] = true;
-        {
+        if (Format == PluginFormat::Tag) {
+            // Index measurements must use the pinned decoder without consulting HKCU.
+            if (Limits.purpose_ != HostPurpose::TagInspection) {
+                const auto Approval = hc::tag::HeifApproval::Current();
+                if (!Approval.path_.isEmpty()) Declaration.insert("heifApproval", Approval.Encode());
+            }
+        } else {
             const auto Ini = !HelperIni.isEmpty() ? HelperIni : DefaultIniPath.isEmpty()
                 ? hc::defaults::LegacyPluginIniFile(S.viewer_, Inspected.Value().manifest_.format_ == PluginFormat::Wcx) : DefaultIniPath;
             if (!QDir::isAbsolutePath(Ini) || Ini.contains(QChar::Null)) return HostError("host-wlx-config-path");
@@ -539,6 +534,7 @@ namespace hc::plugins
             if (S.epoch_.size() != 32) return HostError("host-session-negotiation");
             S.sessionState_ = ProviderSessionState::Ready;
         }
+        if (S.tag_ && S.epoch_.isEmpty()) return HostError("tag-v2-required");
         Owner->Snapshot(); // Seed observations before monitoring can own the channel.
         if (!S.runtime_) S.heartbeat_ = std::jthread([State = &S](std::stop_token Stop) {
             while (!Stop.stop_requested())
@@ -637,9 +633,151 @@ namespace hc::plugins
         }
         return Result;
     }
+    namespace {
+        std::optional<meta::Revision> revision(uintptr_t File)
+        {
+            const auto Handle = reinterpret_cast<HANDLE>(File);
+            FILE_BASIC_INFO Basic{};
+            LARGE_INTEGER Length{};
+            if (!Handle || GetFileType(Handle) != FILE_TYPE_DISK || !GetFileSizeEx(Handle,&Length)
+                || !GetFileInformationByHandleEx(Handle,FileBasicInfo,&Basic,sizeof Basic)) return {};
+            return meta::Revision{Length.QuadPart,Basic.LastWriteTime.QuadPart,Basic.ChangeTime.QuadPart};
+        }
+    }
+
+    Result<QJsonObject> PluginProcess::TagWriteCopy(uintptr_t Copy, const QString& Format, const QString& Key,
+        const QString& Before, const QString& After, OperationContext Context, const QJsonObject& Id3, const QByteArray& Pictures)
+    {
+        if (!state_->tagWrite_ || state_->epoch_.isEmpty() || !Copy || !hc::tag::writableCopy(reinterpret_cast<HANDLE>(Copy)) || Format.size() > 16 || Key.size() > 200
+            || Before.toUtf8().size()>4096 || After.toUtf8().size()>4096) return HostError("tag-write-denied");
+        auto Lock = state_->acquire(Context);
+        if (!Lock.HasValue()) return Lock.Failure();
+        if (state_->failure_) return *state_->failure_;
+        HANDLE Remote = nullptr;
+        if (!DuplicateHandle(GetCurrentProcess(),reinterpret_cast<HANDLE>(Copy),state_->process_.Get(),
+            &Remote,GENERIC_READ | GENERIC_WRITE,FALSE,0)) return HostError("tag-write-duplicate");
+        QJsonObject Request{{"op","tag.writeCopy"},{"protocol",meta::Protocol},{"handle",QString::number(reinterpret_cast<uintptr_t>(Remote))},
+            {"format",Format},{"key",Key},{"before",Before},{"after",After}};
+        auto Options=Id3;
+        if (Options.contains("pictureHandle") || Pictures.size()>meta::limits::IndexReadBytes)
+            return HostError("tag-write-picture");
+        if (!Pictures.isEmpty()) {
+            // The host receives a read-only section, never a path to the artwork.
+            WinHandle Section(CreateFileMappingW(INVALID_HANDLE_VALUE,nullptr,PAGE_READWRITE,0,DWORD(Pictures.size()),nullptr));
+            auto* View=MapViewOfFile(Section.Get(),FILE_MAP_WRITE,0,0,Pictures.size());
+            if (!View) return HostError("tag-write-picture");
+            std::memcpy(View,Pictures.constData(),Pictures.size());
+            UnmapViewOfFile(View);
+            HANDLE Mapping=nullptr;
+            if (!DuplicateHandle(GetCurrentProcess(),Section.Get(),state_->process_.Get(),&Mapping,FILE_MAP_READ,FALSE,0))
+                return HostError("tag-write-duplicate");
+            Options["pictureHandle"]=QString::number(reinterpret_cast<uintptr_t>(Mapping));
+            Options["pictureSize"]=int(Pictures.size());
+        }
+        if (!Options.isEmpty()) Request["options"]=Options;
+        auto Result = state_->call(WireKind::MetadataWrite,QJsonDocument(Request).toJson(QJsonDocument::Compact),Context);
+        if (!Result.HasValue()) state_->fail(Result.Failure());
+        return Result;
+    }
+
+    Result<QJsonObject> PluginProcess::TagBatch(const QList<TagInput>& Files, OperationContext Context,
+        const QStringList& WriteFields, bool Artwork)
+    {
+        if (!state_->tag_ || state_->epoch_.isEmpty() || Files.isEmpty() || Files.size() > meta::limits::Files
+            || WriteFields.size() > meta::limits::Fields || (!WriteFields.isEmpty() && Files.size() != 1)) return HostError("tag-request");
+        for (const auto& Id : WriteFields)
+            if (!Id.startsWith("tag.") || Id.toUtf8().size()>meta::limits::DictionaryKeyBytes) return HostError("tag-field");
+        for (const auto& F : Files)
+            if (F.format_.isEmpty() || F.format_.size()>16 || F.cursor_<0 || F.cursor_>=meta::limits::Fields) return HostError("tag-format");
+        auto Lock = state_->acquire(Context);
+        if (!Lock.HasValue()) return Lock.Failure();
+        if (state_->failure_) return *state_->failure_;
+        QJsonArray Items;
+        QList<std::optional<meta::Revision>> Before, Sidecars;
+        QList<HANDLE> Copies;
+        const auto Duplicate = [&](uintptr_t Input) {
+            HANDLE Copy = nullptr;
+            if (Input && DuplicateHandle(GetCurrentProcess(),reinterpret_cast<HANDLE>(Input),state_->process_.Get(),
+                    &Copy,GENERIC_READ,FALSE,0)) Copies.append(Copy);
+            return QString::number(reinterpret_cast<uintptr_t>(Copy));
+        };
+        for (const auto& F : Files) {
+            Before.append(revision(F.file_));
+            Sidecars.append(revision(F.sidecar_));
+            Items.append(QJsonObject{{"handle",Before.last() ? Duplicate(F.file_) : "0"},{"format",F.format_.toLower()},
+                {"cursor",F.cursor_},{"sidecar",F.sidecar_ ? (Sidecars.last() ? Duplicate(F.sidecar_) : "0") : ""}});
+        }
+        const QJsonObject Request{{"op",WriteFields.isEmpty() ? "tag.read" : "tag.canWrite"},{"protocol",meta::Protocol},
+            {"items",Items},{"ids",QJsonArray::fromStringList(WriteFields)},{"art",Artwork}};
+        auto Answer = state_->call(WireKind::MetadataQuery,QJsonDocument(Request).toJson(QJsonDocument::Compact),Context);
+        if (!Answer.HasValue()) {
+            // Delivery can be ambiguous on a cancelled pipe. Reap the Job rather than
+            // closing remote handle numbers which could already have been reused.
+            if (!Copies.isEmpty()) state_->fail(Answer.Failure());
+            return Answer.Failure();
+        }
+        auto Results = Answer.Value()["items"].toArray();
+        if (Answer.Value()["protocol"].toInt() != meta::Protocol || Results.size() > Files.size()
+            || Answer.Value()["next"].toInt(-2) != (Results.size() == Files.size() ? -1 : int(Results.size())))
+            return HostError("tag-result");
+        for (int I=0; I<Results.size(); ++I) {
+            const auto& F = Files[I];
+            if (Before[I] && (revision(F.file_) != Before[I] || revision(F.sidecar_) != Sidecars[I]))
+                Results[I] = QJsonObject{{"state","pending"},{"error","tag-changed"},{"next",-1}};
+        }
+        Answer.Value()["items"] = Results;
+        return Answer;
+    }
+
+    Result<QJsonObject> PluginProcess::TagRead(uintptr_t File, const QString& Format, OperationContext Context)
+    {
+        auto R = TagBatch({{File,Format}},Context);
+        if (!R.HasValue()) return R.Failure();
+        const auto Items = R.Value()["items"].toArray();
+        if (Items.size()!=1) return HostError("tag-cancelled");
+        auto Item = Items.at(0).toObject();
+        for (auto Name : {"calls","comInit","comRelease","protocol"}) Item[Name] = R.Value().value(Name);
+        return Item;
+    }
+
+    Result<QByteArray> PluginProcess::TagArt(const QJsonObject& Reference, OperationContext Context)
+    {
+        const auto Size = Reference["size"].toString().toLongLong();
+        const auto Hash = Reference["sha256"].toString().toLatin1();
+        if (!state_->tag_ || state_->epoch_.isEmpty() || Size<=0 || Size>meta::limits::IndexReadBytes ||
+            Hash.size()!=64 || Reference["artId"].toString().size()!=64) return HostError("tag-art");
+        auto Lock = state_->acquire(Context);
+        if (!Lock.HasValue()) return Lock.Failure();
+        const auto Call = [&](WireKind Kind,const QJsonObject& Data,OperationContext Ctx) {
+            return state_->call(Kind,QJsonDocument(Data).toJson(QJsonDocument::Compact),Ctx);
+        };
+        auto Opened = Call(WireKind::MetadataQuery,{{"op","tag.readArt"},{"protocol",meta::Protocol},
+            {"artId",Reference["artId"]},{"size",Reference["size"]},{"sha256",Reference["sha256"]}},Context);
+        if (!Opened.HasValue()) return Opened.Failure();
+        const auto Token = Opened.Value()["stream"].toString();
+        if (Token.size()!=32) return HostError("tag-art-stream");
+        const auto Close = qScopeGuard([&] {
+            auto Closed = Call(WireKind::StreamClose,{{"stream",Token}},Bound({},meta::limits::CancelMs));
+            if (!Closed.HasValue()) state_->fail(Closed.Failure());
+        });
+        QByteArray Data;
+        while (Data.size()<Size) {
+            auto Part = Call(WireKind::StreamRead,{{"stream",Token},{"count","262144"}},Context);
+            if (!Part.HasValue()) return Part.Failure();
+            const auto Chunk = std::exchange(state_->streamReply_,{});
+            if (Chunk.bytes_.empty() || Chunk.bytes_.size()>262144 || Data.size()+qint64(Chunk.bytes_.size())>Size)
+                return HostError("tag-art-size");
+            Data.append(reinterpret_cast<const char*>(Chunk.bytes_.data()),Chunk.bytes_.size());
+            if (Chunk.eof_ != (Data.size()==Size)) return HostError("tag-art-eof");
+        }
+        if (crypto::Sha256::Hash(Data).toHex()!=Hash) return HostError("tag-art-hash");
+        return Data;
+    }
     Result<QJsonObject> PluginProcess::DataCall(WireKind Kind, QJsonObject Request, OperationContext Context)
     {
-        if (!IsDataCommand(Kind)) return HostError("host-data-command");
+        if (!IsDataCommand(Kind) || Kind == WireKind::MetadataWrite) return HostError("host-data-command");
+        if (state_->tag_ && (Kind != WireKind::MetadataQuery || Request["op"] != "tag.hello"))
+            return HostError("tag-use-read-handle");
         if (const auto Stop = Context.Check({"hosted-data"})) return *Stop;
         auto Lock = state_->acquire(Context); if (!Lock.HasValue()) return Lock.Failure(); return state_->call(Kind, QJsonDocument(Request).toJson(QJsonDocument::Compact), Context);
     }
