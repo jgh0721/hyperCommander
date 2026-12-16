@@ -115,7 +115,9 @@ public:
         Add(Role(12), Token::Head, 32, 10, {tr("Music - BGM      Screenshots      HyperCommander")});
         Add(Role(13), Token::Surface, 28, 8, {tr("E: › Clouds › QSync › Music › Music - BGM")});
         Add(Fonts.header_, Token::Head, 28, 4, {tr("이름"), tr("크기"), tr("수정한 날짜")});
-        other_ = fm::style::pixelFontExact(Fonts.list_, Fonts.otherPx_);
+        QFont Other = Fonts.list_;
+        if (!Fonts.otherFamily_.isEmpty()) Other.setFamily(Fonts.otherFamily_);
+        other_ = fm::style::pixelFontExact(Other, Fonts.otherPx_);
         Add(Fonts.list_, Token::Sel, 26, 5, {tr("01 - Opening.flac"), tr("24.1 MB"), tr("2026-09-27 21:14")});
         Add(Fonts.list_, Token::Surface, 26, 5, {tr("02 - 음양사의 호랑이 아내.flac"), tr("31.8 MB"), tr("2026-09-27 21:14")});
         Add(Fonts.list_, Token::Alt, 26, 5, {tr("cover.jpg"), tr("812 KB"), tr("2026-09-27 21:15")});
@@ -230,20 +232,21 @@ FontSettingsPage::FontSettingsPage(QWidget* Parent) : QWidget(Parent)
     const auto Screen = tr("화면 글꼴 따름"), List = tr("목록 따름"), Custom = tr("직접 지정");
     addArea(Areas, "list", tr("파일 목록"), tr("이름 컬럼 · 행 높이 · 설정 미리보기(썸네일 · 열 구성 · 테마)"),
         {Custom, Screen}, {"custom", "screen"}, {tr("목록 글꼴"), "list"});
+    // 기존 방식의 순서(색인)는 저장값과 시험이 기대하므로 직접 지정은 끝에 붙인다.
     addArea(Areas, "header", tr("컬럼 헤더 · 그룹 헤더"), tr("컬럼 이름 줄 · 묶음 제목 줄"),
-        {List, Screen}, {"list", "screen"}, {"header", "group", tr("머리글"), tr("열 머리글"), tr("묶음")});
+        {List, Screen, Custom}, {"list", "screen", "custom"}, {"header", "group", tr("머리글"), tr("열 머리글"), tr("묶음")});
     addArea(Areas, "otherColumns", tr("다른 컬럼"), tr("이름 외 셀 · 크기 · 날짜 · 종류"),
-        {tr("목록 −1 px"), List}, {"listMinus1", "list"}, {"column", tr("다른 열"), tr("크기 열"), tr("날짜 열")});
+        {tr("목록 −1 px"), List, Custom}, {"listMinus1", "list", "custom"}, {"column", tr("다른 열"), tr("크기 열"), tr("날짜 열")});
     addArea(Areas, "thumbnailCaption", tr("썸네일 캡션"), tr("타일 폭에 맞춰 줄바꿈"),
-        {List, Screen}, {"list", "screen"}, {"thumbnail"});
+        {List, Screen, Custom}, {"list", "screen", "custom"}, {"thumbnail"});
     addArea(Areas, "systemGrid", tr("시스템 도구 표"), tr("프로세스 · 서비스 · 레지스트리 · 환경 변수"),
-        {Screen, List}, {"screen", "list"}, {tr("프로세스"), tr("서비스"), tr("레지스트리"), tr("환경 변수"), "grid"});
+        {Screen, List, Custom}, {"screen", "list", "custom"}, {tr("프로세스"), tr("서비스"), tr("레지스트리"), tr("환경 변수"), "grid"});
     addArea(Areas, "menu", tr("메뉴"), tr("메뉴 막대 · 팝업 · HC 문맥 메뉴 · 위치 메뉴 · 외부 편집기 메뉴"),
         {tr("화면 글꼴 ± N px"), Custom}, {"screen", "custom"}, {tr("메뉴 글꼴"), "menu", tr("문맥 메뉴")});
     addArea(Areas, "code", tr("코드 · 경로 입력"), tr("스크립트 · Lua · 경로 입력칸 · 16진 열"),
-        {tr("고정폭 따름"), Screen}, {"mono", "screen"}, {"mono", tr("스크립트"), "Lua", tr("경로 입력"), tr("16진")});
+        {tr("고정폭 따름"), Screen, Custom}, {"mono", "screen", "custom"}, {"mono", tr("스크립트"), "Lua", tr("경로 입력"), tr("16진")});
     addArea(Areas, "documentChrome", tr("문서 화면 틀"), tr("HC 안 빠른 보기 · F3 의 메뉴 · 도구 막대 · 상태 줄"),
-        {Screen, tr("HyperViewer 기본")}, {"screen", "viewer"}, {"viewer", tr("빠른 보기"), "F3", tr("도구 막대"), tr("상태 줄")});
+        {Screen, tr("HyperViewer 기본"), Custom}, {"screen", "viewer", "custom"}, {"viewer", tr("빠른 보기"), "F3", tr("도구 막대"), tr("상태 줄")});
     const auto Fixed = tr("편집기 · 뷰어 · 비교");
     auto* Documents = caption(Fixed, tr("HyperEditor · HyperViewer · HyperCompare · 빠른 보기 · F3 의 문서 본문"));
     searchable(Documents, Fixed, {"editor", "viewer", "HyperEditor", "HyperCompare"});
@@ -275,7 +278,8 @@ void FontSettingsPage::addChoice(QGridLayout* Grid, int Row, const QString& Key,
     Size->setObjectName("hc.settings." + Key + (Key == "mono" ? "Size" : "FontSize"));
     Size->setAccessibleName(tr("%1 크기").arg(Title));
     Size->setProperty("hc.settings.skipIndex", true);
-    Size->setRange(Key == "mono" ? 8 : 10, defaults::MaxFontPx(Key));
+    // 범위 밖 값은 입력칸이 가까운 끝값으로 맞춘다. 영역 범위는 그 영역의 자동 방식이 낼 수 있는 크기다.
+    Size->setRange(defaults::MinFontPx(Key), defaults::MaxFontPx(Key));
     Size->setSuffix(tr(" px"));
     Grid->addWidget(Family, Row, 2);
     Grid->addWidget(Size, Row, 3);
@@ -301,7 +305,7 @@ void FontSettingsPage::addArea(QGridLayout* Grid, const QString& Key, const QStr
     Grid->addWidget(Family, Row, 2);
     Grid->addWidget(Size, Row, 3);
     areas_.append(Area{Key, Mode, Family, Size});
-    if (Key == "list" || Key == "menu") addChoice(Grid, Row, Key, Title, {});
+    addChoice(Grid, Row, Key, Title, {});
     if (Key == "menu") {
         offset_ = new QSpinBox;
         offset_->setObjectName("hc.settings.menuOffset");
@@ -311,7 +315,20 @@ void FontSettingsPage::addArea(QGridLayout* Grid, const QString& Key, const QStr
         Grid->addWidget(offset_, Row, 3);
         connect(offset_, &QSpinBox::valueChanged, this, [this] { refresh(true); });
     }
-    connect(Mode, &QComboBox::currentIndexChanged, this, [this] { refresh(true); });
+    connect(Mode, &QComboBox::currentIndexChanged, this, [this, Key, Mode] {
+        // 처음 직접 지정으로 바꾸면 지금 보이던 자동 값에서 시작해 화면이 튀지 않게 한다.
+        const bool Custom = Mode->currentData().toString() == "custom";
+        if (!loading_ && Custom && !seeded_.contains(Key) && inherited_.contains(Key)) {
+            const auto Input = choices_.value(Key);
+            const auto& [Face, Px] = inherited_[Key];
+            loading_ = true;
+            Input.family_->setCurrentFont(Face);
+            Input.size_->setValue(qRound(Px));
+            loading_ = false;
+        }
+        if (Custom) seeded_.insert(Key);
+        refresh(true);
+    });
 }
 
 void FontSettingsPage::Load(const QJsonObject& Fonts, const QJsonObject& General)
@@ -319,24 +336,39 @@ void FontSettingsPage::Load(const QJsonObject& Fonts, const QJsonObject& General
     loading_ = true;
     for (auto It = choices_.cbegin(); It != choices_.cend(); ++It) {
         const bool Mono = It.key() == "mono";
+        const bool Role = It.key() == "dialog" || It.key() == "list" || It.key() == "menu";
         const auto Face = Mono ? QFont(General["monoFontFamily"].toString(defaults::DefaultValue("general/monoFontFamily").toString()))
-                               : theme::DisplayFont(Fonts, It.key());
+                        : Role ? theme::DisplayFont(Fonts, It.key()) : theme::AreaFont(Fonts, It.key());
         It->family_->setCurrentFont(Face);
         It->size_->setValue(Mono ? General["monoFontPx"].toInt(defaults::DefaultValue("general/monoFontPx").toInt()) : theme::DisplayFontPx(Face));
     }
     for (const auto& Row : areas_) {
-        const QJsonValue Mode = choices_.contains(Row.key_) ? Fonts[Row.key_].toObject()["mode"] : Fonts["areas"].toObject()[Row.key_];
+        // 목록 · 메뉴만 방식을 자기 레코드에 두고, 나머지 영역은 areas 에 둔다.
+        const bool Own = Row.key_ == "list" || Row.key_ == "menu";
+        const QJsonValue Mode = Own ? Fonts[Row.key_].toObject()["mode"] : Fonts["areas"].toObject()[Row.key_];
         Row.mode_->setCurrentIndex(qMax(0, Row.mode_->findData(Mode.toString())));
     }
     offset_->setValue(Fonts["menu"].toObject()["offset"].toInt());
+    // 저장된 직접 지정 글꼴이 있는 영역은 그 값을 그대로 다시 쓴다.
+    seeded_ = {"list", "menu"};
+    for (const auto& Row : areas_)
+        if (Fonts.contains(Row.key_)) seeded_.insert(Row.key_);
     loading_ = false;
     refresh(false);
 }
 
 QJsonObject FontSettingsPage::Fonts(QJsonObject Current) const
 {
+    const auto Mode = [this](const QString& Key) {
+        for (const auto& Row : areas_)
+            if (Row.key_ == Key) return Row.mode_->currentData().toString();
+        return QString();
+    };
     for (auto It = choices_.cbegin(); It != choices_.cend(); ++It) {
         if (It.key() == "mono") continue;
+        // 영역 레코드는 직접 지정일 때만 쓴다. 다른 방식으로 바꿔도 이전 레코드는 남겨 다시 고를 때 쓴다.
+        const bool Role = It.key() == "dialog" || It.key() == "list" || It.key() == "menu";
+        if (!Role && Mode(It.key()) != "custom") continue;
         auto Font = Current[It.key()].toObject();
         Font["family"] = It->family_->currentFont().family();
         defaults::SetFontSize(Font, It->size_->value());
@@ -346,7 +378,7 @@ QJsonObject FontSettingsPage::Fonts(QJsonObject Current) const
     auto Areas = Current["areas"].toObject();
     for (const auto& Row : areas_) {
         const auto Value = Row.mode_->currentData().toString();
-        if (choices_.contains(Row.key_)) {
+        if (Row.key_ == "list" || Row.key_ == "menu") {
             auto Font = Current[Row.key_].toObject();
             Font["mode"] = Value;
             Current[Row.key_] = Font;
@@ -370,7 +402,8 @@ void FontSettingsPage::refresh(bool Edited)
     const auto Fixed = choices_.value("mono");
     const auto Mono = fm::style::pixelFontExact(Fixed.family_->currentFont(), Fixed.size_->value());
     for (const auto& Choice : std::as_const(choices_))
-        Choice.size_->setToolTip(tr("≈ %1 pt").arg(defaults::FontPointSize(Choice.size_->value())));
+        Choice.size_->setToolTip(tr("%1–%2 px · ≈ %3 pt").arg(Choice.size_->minimum()).arg(Choice.size_->maximum())
+            .arg(defaults::FontPointSize(Choice.size_->value())));
     for (const auto& Example : std::as_const(samples_)) {
         const qreal Px = Example.px_ * theme::DisplayFontPx(Draft.screen_) / 15.0;
         Example.text_->setFont(fm::style::pixelFontExact(Example.px_ == 11 ? Mono : Draft.screen_, Px,
@@ -380,11 +413,9 @@ void FontSettingsPage::refresh(bool Edited)
     for (const auto& Row : std::as_const(areas_)) {
         const auto Key = Row.key_;
         const bool Custom = Row.mode_->currentData().toString() == "custom";
-        if (choices_.contains(Key)) {
-            const auto Input = choices_.value(Key);
-            Input.family_->setVisible(Custom);
-            Input.size_->setVisible(Custom);
-        }
+        const auto Input = choices_.value(Key);
+        Input.family_->setVisible(Custom);
+        Input.size_->setVisible(Custom);
         Row.family_->setVisible(!Custom);
         Row.size_->setVisible(!Custom && Key != "menu");
         if (Key == "menu") offset_->setVisible(!Custom);
@@ -394,10 +425,13 @@ void FontSettingsPage::refresh(bool Edited)
         if (Key == "thumbnailCaption") Face = Draft.caption_;
         if (Key == "systemGrid") Face = Draft.grid_;
         if (Key == "menu") Face = Draft.menu_;
-        if (Key == "code" && !Draft.screenCode_) Face = Mono;
+        if (Key == "code") Face = Draft.code_.value_or(Draft.screenCode_ ? Draft.screen_ : Mono);
+        if (Key == "documentChrome") Face = Draft.chrome_;
         const bool Viewer = Key == "documentChrome" && Draft.viewer_;
-        QString Size = pxText(Key == "otherColumns" ? Draft.otherPx_ : theme::DisplayFontPx(Face));
-        if (Key == "thumbnailCaption") Size = tr("%1 px").arg(12.5 * theme::DisplayFontPx(Face) / Draft.captionBase_, 0, 'f', 1);
+        qreal Px = Key == "otherColumns" ? Draft.otherPx_ : Key == "thumbnailCaption" ? Draft.captionPx_ : theme::DisplayFontPx(Face);
+        QString Size = pxText(qRound(Px));
+        if (Key == "thumbnailCaption") Size = tr("%1 px").arg(Px, 0, 'f', qFuzzyCompare(Px, qRound(Px)) ? 0 : 1);
+        if (!Custom && !Viewer) inherited_.insert(Key, {Face, Px});
         if (Key == "menu") offset_->setToolTip(tr("메뉴 크기 %1").arg(Size));
         Row.family_->setText(Viewer ? tr("HyperViewer 기본") : Face.family());
         Row.family_->setToolTip(Row.family_->text());

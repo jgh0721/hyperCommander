@@ -164,8 +164,8 @@ QtColumnProfileEditor::QtColumnProfileEditor(QWidget* Parent) : QWidget(Parent)
     pages_->addTab(Workspace, tr("열 구성"));
     auto* Modes = new QHBoxLayout; Root->addLayout(Modes);
     layout_ = Choice(Workspace, "hc.columns.layout", {tr("한 줄"), tr("두 줄: 이름 위"), tr("두 줄: 이름 아래")});
-    layout_->setMinimumWidth(150);
-    Modes->addWidget(new QLabel(tr("표시 모드"), Workspace)); Modes->addWidget(layout_);
+    auto* ModeLabel = new QLabel(tr("표시 모드"), Workspace);
+    Modes->addWidget(ModeLabel); Modes->addWidget(layout_, 1);
     auto* Guide = new QLabel(tr("열 선택 → 속성 편집 → 적용"), Workspace); Modes->addStretch(); Modes->addWidget(Guide);
     auto* Split = new QSplitter(Qt::Horizontal, Workspace); Split->setObjectName("hc.columns.workspaceSplit"); Root->addWidget(Split, 1);
     auto* Work = new QSplitter(Qt::Vertical, Split); Work->setObjectName("hc.columns.previewListSplit");
@@ -176,7 +176,11 @@ QtColumnProfileEditor::QtColumnProfileEditor(QWidget* Parent) : QWidget(Parent)
     auto* Actions = new QGridLayout; ListBar->addLayout(Actions);
     const auto Button = [&](const QString& Label, const char* Name, int Row, int Col, auto Handler) {
         auto* Item = new QPushButton(Label, Left); Item->setObjectName(Name); Actions->addWidget(Item, 0, Row * 3 + Col);
-        if (Row == 1 && Col < 2) { Item->setText({}); Item->setIcon(style()->standardIcon(Col ? QStyle::SP_ArrowDown : QStyle::SP_ArrowUp)); Item->setToolTip(Label); Item->setAccessibleName(Label); }
+        if (Row == 1 && Col < 2) {
+            Item->setText({}); Item->setIcon(style()->standardIcon(Col ? QStyle::SP_ArrowDown : QStyle::SP_ArrowUp)); Item->setToolTip(Label); Item->setAccessibleName(Label);
+            // 아이콘만 있는 단추는 글자 단추보다 낮게 잡힌다. 같은 줄의 글자 단추 높이까지 늘린다.
+            Item->setSizePolicy(Item->sizePolicy().horizontalPolicy(), QSizePolicy::Preferred);
+        }
         connect(Item, &QPushButton::clicked, this, Handler);
     };
     Button(tr("추가"), "hc.columns.add", 0, 0, [this] {
@@ -435,6 +439,18 @@ QtColumnProfileEditor::QtColumnProfileEditor(QWidget* Parent) : QWidget(Parent)
     auto* Calculate = new QPushButton(tr("값 계산"), PreviewPanel); Calculate->setObjectName("hc.columns.calculate"); Samples->addWidget(Calculate);
     auto* Stop = new QPushButton(tr("중지"), PreviewPanel); Stop->setObjectName("hc.columns.stopPreview"); Samples->addWidget(Stop);
     auto* Options = new QToolButton(PreviewPanel); Options->setText(tr("옵션")); Options->setCheckable(true); Options->setObjectName("hc.columns.previewOptionsToggle"); Samples->addWidget(Options);
+    Samples->addStretch();
+    // '표시 모드'와 '미리보기'는 위아래로 놓인 두 콤보다. 이름 칸과 콤보 폭을 함께 맞춰 같은 자리 · 같은 폭으로 둔다.
+    // 고정 폭으로 두면 미리보기 칸의 최소 폭이 커져 오른쪽 속성 칸이 좁아진다. 두 콤보 모두 같은 최대 폭까지
+    // 늘어나고, 미리보기 칸이 좁을 때만 미리보기 콤보가 원래 최소 폭(7자)까지 줄어든다.
+    const auto AlignChoices = [this, ModeLabel, PreviewTitle] {
+        const int Caption = qMax(ModeLabel->sizeHint().width(), PreviewTitle->sizeHint().width());
+        ModeLabel->setFixedWidth(Caption); PreviewTitle->setFixedWidth(Caption);
+        const int Width = qMax(layout_->sizeHint().width(), sampleMode_->sizeHint().width());
+        layout_->setMaximumWidth(Width); sampleMode_->setMaximumWidth(Width);
+    };
+    AlignChoices();
+    connect(&fm::style::ThemeManager::instance(), &fm::style::ThemeManager::fontsChanged, this, AlignChoices, Qt::QueuedConnection);
     auto* PreviewOptions = new QWidget(PreviewPanel); auto* OptionRows = new QHBoxLayout(PreviewOptions); OptionRows->setContentsMargins(0, 0, 0, 0);
     OptionRows->addWidget(new QLabel(tr("폭"), PreviewOptions)); previewWidth_ = new QSpinBox(PreviewOptions); previewWidth_->setObjectName("hc.columns.previewWidth"); previewWidth_->setRange(0, 8000); previewWidth_->setSpecialValueText(tr("창 너비")); OptionRows->addWidget(previewWidth_);
     extractSamples_ = new QCheckBox(tr("가상 파일을 임시 파일로 풀어 조회 (파일당 64 MiB 이하)"), PreviewOptions); extractSamples_->setObjectName("hc.columns.extractSamples"); OptionRows->addWidget(extractSamples_, 1);

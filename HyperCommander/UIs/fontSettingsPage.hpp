@@ -8,7 +8,10 @@
 /// 외부 라이브러리
 /// 선언 헤더파일들
 /// 플랫폼/프레임워크 헤더파일( Windows, Boost, Qt, ... )
+#include <QFont>
+#include <QHash>
 #include <QJsonObject>
+#include <QSet>
 #include <QWidget>
 #include <functional>
 
@@ -53,6 +56,10 @@ private:
     void refresh(bool Edited);
     QHash<QString, Choice> choices_;
     QList<Area> areas_;
+    // 직접 지정 입력칸에 저장값이 있거나 이미 자동 값으로 채운 영역
+    QSet<QString> seeded_;
+    // 마지막으로 보인 자동 값(글꼴 · px). 처음 직접 지정으로 바꿀 때 시작값이다.
+    QHash<QString, QPair<QFont, qreal>> inherited_;
     QList<Sample> samples_;
     QSpinBox* offset_ = nullptr;
     FontPreview* preview_ = nullptr;

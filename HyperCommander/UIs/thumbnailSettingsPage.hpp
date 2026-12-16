@@ -79,7 +79,11 @@ public:
         QList<QPushButton*> ChoiceButtons;
         const auto Combo = [this, &ChoiceButtons, ChoiceGrid](QFormLayout* Form, const QString& Name, const QString& Label, const QStringList& Items) {
             auto* Result = new QComboBox(this); Result->setObjectName(Name); Result->addItems(Items);
-            if (Name == "hc.settings.thumbMethod") { Form->addRow(Label, Result); return Result; }
+            if (Name == "hc.settings.thumbMethod") {
+                // 바로 아래 '대상' 단추처럼 글자를 가운데에 둔다. 콤보는 현재 항목의 정렬 역할을 따른다.
+                for (int I = 0; I < Result->count(); ++I) Result->setItemData(I, int(Qt::AlignCenter), Qt::TextAlignmentRole);
+                Form->addRow(Label, Result); return Result;
+            }
             Result->hide(); auto* Choices = new QWidget(this); Choices->setAccessibleName(Label); Choices->setProperty("hc.settings.choices", Items); auto* Buttons = new QHBoxLayout(Choices); Buttons->setContentsMargins(0, 0, 0, 0); Buttons->setSpacing(2);
             auto* Group = new QButtonGroup(Choices);
             for (int I = 0; I < Items.size(); ++I) { const auto Text = Name == "hc.settings.thumbInfo" ? Items[I] : Items[I].section(QStringLiteral(" · "), 0, 0);
@@ -143,18 +147,20 @@ public:
             connect(Check, &QCheckBox::toggled, Action, &QAction::setChecked);
             connect(Check, &QCheckBox::toggled, this, [this] { updateTargets(); });
         }
+        // 펼친 목록이 단추보다 좁지 않게 연다.
+        connect(Menu, &QMenu::aboutToShow, targetMenu_, [this, Menu] { Menu->setMinimumWidth(targetMenu_->width()); });
         Service->addRow(tr("대상"), targetMenu_);
         support_ = new QLabel(this); support_->setWordWrap(true); Service->addRow(support_);
         connect(method_, &QComboBox::currentIndexChanged, this, [this] { updateTargets(); });
         skipSlow_ = new QCheckBox(tr("느린 드라이브에서 새로 만들지 않기"), this); skipSlow_->setObjectName("hc.settings.thumbSkipSlow");
         skipSlow_->setToolTip(tr("네트워크·이동식·광학 드라이브의 새 생성 요청을 건너뜁니다. 앱 메모리 캐시에 남아 있는 이미지는 사용합니다."));
         SwitchRow(Service, skipSlow_, {});
-        threads_ = new QSpinBox(this); threads_->setObjectName("hc.settings.thumbThreads"); threads_->setRange(1, 4); Service->addRow(tr("동시 생성 수 · 보이는 타일 우선"), threads_);
-        cache_ = new QSpinBox(this); cache_->setObjectName("hc.settings.thumbCacheMb"); cache_->setRange(4, 96); cache_->setSuffix(" MB"); Service->addRow(tr("표시 중인 탭별 메모리 한도"), cache_);
+        threads_ = new QSpinBox(this); threads_->setObjectName("hc.settings.thumbThreads"); threads_->setRange(1, 4); threads_->setAlignment(Qt::AlignCenter); Service->addRow(tr("동시 생성 수 · 보이는 타일 우선"), threads_);
+        cache_ = new QSpinBox(this); cache_->setObjectName("hc.settings.thumbCacheMb"); cache_->setRange(4, 96); cache_->setSuffix(" MB"); cache_->setAlignment(Qt::AlignCenter); Service->addRow(tr("표시 중인 탭별 메모리 한도"), cache_);
         auto* AutoCard = new QGroupBox(tr("자동으로 썸네일 보기"), Tabs); AutoRows->addWidget(AutoCard); auto* AutoForm = new QFormLayout(AutoCard); AutoForm->setRowWrapPolicy(QFormLayout::WrapLongRows);
         AutoForm->setContentsMargins(14, 12, 14, 14); AutoForm->setVerticalSpacing(8);
         autoSwitch_ = new QCheckBox(tr("미디어가 많은 폴더에서 자동 전환"), this); autoSwitch_->setObjectName("hc.settings.thumbAuto"); SwitchRow(AutoForm, autoSwitch_, {});
-        percent_ = new QSpinBox(this); percent_->setObjectName("hc.settings.thumbPercent"); percent_->setRange(5, 100); percent_->setSuffix("%"); AutoForm->addRow(tr("이미지·동영상 비율"), percent_);
+        percent_ = new QSpinBox(this); percent_->setObjectName("hc.settings.thumbPercent"); percent_->setRange(5, 100); percent_->setSuffix("%"); percent_->setAlignment(Qt::AlignCenter); AutoForm->addRow(tr("이미지·동영상 비율"), percent_);
         auto* AutoHelp = new QLabel(tr("파일 패널의 ‘자동’ 보기에서만 전환합니다. 폴더를 제외한 전체 파일 중 현재 대상·생성 방식·드라이브 정책에 해당하는 이미지·동영상 비율을 사용합니다. 실제 생성 성공률은 아닙니다."), AutoCard); AutoHelp->setWordWrap(true); AutoForm->addRow(AutoHelp);
         clear_ = new QPushButton(this); clear_->setObjectName("hc.settings.thumbClear"); Heading->addWidget(clear_, 0, Qt::AlignTop);
         clearStatus_ = new QLabel(this); clearStatus_->setWordWrap(true); clearStatus_->setObjectName("hc.settings.thumbClearStatus"); Service->addRow(clearStatus_);

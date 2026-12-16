@@ -303,7 +303,11 @@ public:
 
         if (Font.family().isEmpty()) Font = Option.font;
         const bool Name = Cell.column() == 0;
-        if (!Name) Font = fm::style::pixelFontExact(Font, owner_->OtherColumnPx(), Font.weight());
+        if (!Name) {
+            // 직접 지정한 다른 컬럼 글꼴은 목록 글꼴 자리만 바꾸고, 파일 그룹이 정한 글꼴 종류는 유지한다.
+            if (!owner_->OtherColumnFamily().isEmpty() && Font.family() == Option.font.family()) Font.setFamily(owner_->OtherColumnFamily());
+            Font = fm::style::pixelFontExact(Font, owner_->OtherColumnPx(), Font.weight());
+        }
         if (Text.bold && Name) Font.setBold(true);
         int NowPlaying = Name ? Read(CFSModel::NowPlayingRole).toInt() : 0;
         bool Cut=Name && !Geometry.twoLine && Read(CFSModel::ClipboardCutRole).toBool();
@@ -1827,6 +1831,7 @@ void CGridView::ApplyColorScheme( const TyColorScheme& ColorScheme )
     grid_->setProperty("hc.inspector.fontRole",QStringLiteral("목록 · appearance/fonts/list"));
 #endif
     otherColumnPx_ = ColorScheme.otherColumnPx_;
+    otherColumnFamily_ = ColorScheme.otherColumnFamily_;
     thumbnailFont_ = ColorScheme.captionFont_;
     captionBase_ = ColorScheme.captionBase_;
     if (thumbnails_) { thumbnails_->setFont(thumbnailFont_); thumbnails_->listView()->setPalette(QApplication::palette()); }

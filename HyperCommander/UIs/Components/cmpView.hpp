@@ -92,6 +92,7 @@ public:
     void CancelQuickFind();
     QString ListModeOverride() const { return listModeOverride_.isEmpty() ? "inherit" : listModeOverride_; }
     int OtherColumnPx() const { return otherColumnPx_; }
+    const QString& OtherColumnFamily() const { return otherColumnFamily_; }
     const fm::filelist::ListAppearance& ListAppearance() const { return listAppearance_; }
     const fm::filelist::detail::RecordGeometry& RecordGeometry() const { return recordGeometry_; }
     const fm::style::ThemeColors& RecordColors() const { return recordColors_; }
@@ -306,6 +307,7 @@ private:
     void ensureThumbnails();
     QFont thumbnailFont_;
     int captionBase_ = 21, otherColumnPx_ = 20;
+    QString otherColumnFamily_;
     fm::filelist::ThumbnailView* thumbnails_ = nullptr;
     ThumbnailModel* thumbnailModel_ = nullptr;
     QStackedWidget* presentationStack_ = nullptr;

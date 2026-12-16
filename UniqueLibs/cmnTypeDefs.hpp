@@ -2,6 +2,7 @@
 
 #include <QString>
 #include <QSet>
+#include <optional>
 
 #include "cmnTypeDefs_Name.hpp"
 
@@ -81,6 +82,8 @@ struct TyColorScheme
     // FileList
     QFont               FileList_Font;
     QFont               headerFont_, captionFont_, systemGridFont_;
+    QString             otherColumnFamily_;
+    std::optional<QFont> codeFont_;
     int                 otherColumnPx_ = 20, captionBase_ = 21;
     bool                screenCode_ = false;
     QColor              FileList_FGColor;

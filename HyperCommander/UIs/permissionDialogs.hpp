@@ -117,7 +117,7 @@ inline PermissionHistoryRow PermissionHistoryDisplay(const QJsonObject& Record)
     const auto Time = QDateTime::fromString(Record["utc"].toString(), Qt::ISODateWithMs);
     Row.time_ = Time.toLocalTime().toString("yyyy-MM-dd HH:mm:ss");
     Row.operation_ = Record["operation"].toString();
-    Row.target_ = Record["target"].toString();
+    Row.target_ = QDir::toNativeSeparators(Record["target"].toString());
     const auto Code = Record["code"].toVariant().toString();
     const auto Error = Record["error"].toString();
     const auto Outcome = Record["outcome"].toString();
@@ -289,7 +289,7 @@ inline QWidget* PermissionSettingsPage(QWidget* Parent) {
         if(History->currentRow()<0)return;const auto Record=History->item(History->currentRow(),0)->data(Qt::UserRole).toJsonObject();
         const auto Backup=QJsonDocument::fromJson(Record["detail"].toString().toUtf8()).object();
         if(Backup["state"]!="applied"&&Backup["state"]!="rollback-failed"){hc::ui::MessageDialog::information(Page,QObject::tr("권한 복원"),QObject::tr("복원 가능한 보안 백업이 있는 이력을 선택하세요."));return;}
-        if(hc::ui::MessageDialog::question(Page,QObject::tr("원래 권한 복원"),QObject::tr("%1\n파일 ID와 현재 보안 정보가 백업 기록과 일치할 때만 복원합니다. 계속하시겠습니까?").arg(Backup["target"].toString()))!=QMessageBox::Yes)return;
+        if(hc::ui::MessageDialog::question(Page,QObject::tr("원래 권한 복원"),QObject::tr("%1\n파일 ID와 현재 보안 정보가 백업 기록과 일치할 때만 복원합니다. 계속하시겠습니까?").arg(QDir::toNativeSeparators(Backup["target"].toString())))!=QMessageBox::Yes)return;
         if(auto* Jobs=permissions::Controller()){const auto Error=Jobs->SubmitSecurityJob(Backup["target"].toString(),false,Backup);if(!Error.isEmpty())hc::ui::MessageDialog::warning(Page,QObject::tr("복원 요청 실패"),Error);}
     });
     auto* Browse=new fm::ui::Button(QObject::tr("백업 파일에서 복원…"),Body);Browse->setObjectName("hc.permissions.restoreBackup");Browse->setAutoDefault(false);Buttons->addWidget(Browse);
@@ -308,7 +308,7 @@ inline QWidget* PermissionSettingsPage(QWidget* Parent) {
             }
         }
         if(Backup["state"]!="applied"&&Backup["state"]!="rollback-failed"&&Backup["state"]!="restore-failed"){hc::ui::MessageDialog::warning(Page,QObject::tr("백업 확인"),QObject::tr("복원 가능한 변경 기록이 아닙니다."));return;}
-        if(hc::ui::MessageDialog::question(Page,QObject::tr("원래 권한 복원"),QObject::tr("%1\n관리자 도우미가 백업 소유자·파일 ID·보안 정보의 일치를 확인한 뒤 복원합니다. 계속하시겠습니까?").arg(Backup["target"].toString()))!=QMessageBox::Yes)return;
+        if(hc::ui::MessageDialog::question(Page,QObject::tr("원래 권한 복원"),QObject::tr("%1\n관리자 도우미가 백업 소유자·파일 ID·보안 정보의 일치를 확인한 뒤 복원합니다. 계속하시겠습니까?").arg(QDir::toNativeSeparators(Backup["target"].toString())))!=QMessageBox::Yes)return;
         if(auto* Jobs=permissions::Controller()){const auto Error=Jobs->SubmitSecurityJob(Backup["target"].toString(),false,Backup);if(!Error.isEmpty())hc::ui::MessageDialog::warning(Page,QObject::tr("복원 요청 실패"),Error);}
     });
     auto* Note=new QLabel(QObject::tr("이력은 30일·최대 100건입니다. 지우기는 즉시 저장됩니다. 백업은 이력을 지워도 남습니다. 원래 권한 복원은 같은 파일 ID·보안 정보일 때만 수행합니다. 디렉터리 하위 권한·SACL 변경과 원격 대상의 승격은 지원하지 않습니다."),Body); Note->setWordWrap(true); Layout->addWidget(Note); return Page;

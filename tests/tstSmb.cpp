@@ -1304,6 +1304,63 @@ private slots:
         QCOMPARE(Menu->font().pointSizeF(), 15 * 0.75);
         QCOMPARE(Grid->font().pointSizeF(), 15 * 0.75);
         QCOMPARE(Code->font().pointSizeF(), 12 * 0.75);
+        {
+            // 모든 영역에 '직접 지정'이 있다. 처음 고르면 보이던 자동 값에서 시작하고, 범위 밖 값은 끝값으로 맞춘다.
+            const auto Custom = [&](const QString& Key, int Seed, const QString& Family, int Px, int Expected) {
+                auto* Mode = Dialog.findChild<QComboBox*>("hc.settings." + Key + "Mode");
+                QVERIFY(Mode);
+                QVERIFY(Mode->findData("custom") >= 0);
+                Mode->setCurrentIndex(Mode->findData("custom"));
+                auto* Face = Dialog.findChild<QFontComboBox*>("hc.settings." + Key + "Font");
+                auto* Pixels = Dialog.findChild<QSpinBox*>("hc.settings." + Key + "FontSize");
+                QVERIFY(Face && Pixels);
+                QVERIFY(Face->isVisibleTo(&Dialog) && Pixels->isVisibleTo(&Dialog));
+                QVERIFY(!Dialog.findChild<QLabel*>("hc.settings." + Key + "Inherited")->isVisibleTo(&Dialog));
+                QCOMPARE(Pixels->value(), Seed);
+                QCOMPARE(Pixels->minimum(), hc::defaults::MinFontPx(Key));
+                QCOMPARE(Pixels->maximum(), hc::defaults::MaxFontPx(Key));
+                Face->setCurrentFont(QFont(Family));
+                Pixels->setValue(Px);
+                QCOMPARE(Pixels->value(), Expected);
+            };
+            Custom("header", 21, "Consolas", 26, 26);
+            Custom("otherColumns", 20, "Consolas", 17, 17);
+            Custom("thumbnailCaption", 13, "Segoe UI", 99, 28);
+            Custom("systemGrid", 15, "Segoe UI", 18, 18);
+            Custom("code", 12, "Consolas", 2, 8);
+            Custom("documentChrome", 15, "Segoe UI", 16, 16);
+            Dialog.findChild<QSpinBox*>("hc.settings.thumbnailCaptionFontSize")->setValue(14);
+            Dialog.findChild<QSpinBox*>("hc.settings.codeFontSize")->setValue(14);
+            Scroll->ensureWidgetVisible(Dialog.findChild<QWidget*>("hc.settings.documentChromeMode"));
+            QVERIFY(captureSetting(Dialog, "custom-areas"));
+            QVERIFY(Dialog.SaveSettings());
+            QTest::qWait(160);
+            const auto Header = View->BaseView()->options().columnFont();
+            QCOMPARE(Header.family(), QString("Consolas"));
+            QCOMPARE(Header.pointSizeF(), 26 * 0.75);
+            QCOMPARE(View->OtherColumnPx(), 17);
+            QCOMPARE(View->OtherColumnFamily(), QString("Consolas"));
+            QCOMPARE(Grid->font().family(), QString("Segoe UI"));
+            QCOMPARE(Grid->font().pointSizeF(), 18 * 0.75);
+            QCOMPARE(Code->font().family(), QString("Consolas"));
+            QCOMPARE(Code->font().pointSizeF(), 14 * 0.75);
+            // 숨은 파일 목록은 다시 보일 때 캡션을 잰다. 프로세스 보기를 닫아 썸네일 목록을 다시 보인다.
+            Panel->HideSystemView();
+            QTRY_COMPARE(Tiles->font().family(), QString("Segoe UI"));
+            QTRY_COMPARE(Tiles->appearance().captionScale, 14 / 12.5);
+            const auto Stored = Store.Read(Section::Appearance).toObject()["fonts"].toObject();
+            QCOMPARE(Stored["areas"].toObject()["documentChrome"].toString(), QString("custom"));
+            QCOMPARE(Stored["documentChrome"].toObject()["family"].toString(), QString("Segoe UI"));
+            QCOMPARE(Stored["documentChrome"].toObject()["pixelSize"].toInt(), 16);
+            QCOMPARE(Stored["thumbnailCaption"].toObject()["pixelSize"].toInt(), 14);
+            Reset->click();
+            QVERIFY(Dialog.SaveSettings());
+            QTest::qWait(160);
+            QCOMPARE(View->OtherColumnFamily(), QString());
+            QCOMPARE(View->BaseView()->options().columnFont().pointSizeF(), 21 * 0.75);
+            QCOMPARE(Code->font().pointSizeF(), 12 * 0.75);
+            QTRY_COMPARE(Tiles->appearance().captionScale, 1.0);
+        }
         // 같은 창에서 적용 단추로 15 → 22 → 15 px. 목록 대리자는 페이지 행에 뷰 글꼴을 그대로 쓴다.
         auto* Nav = Dialog.findChild<QListWidget*>("lstOptCate");
         auto* Search = Dialog.findChild<QLineEdit*>("hc.settings.search");
@@ -3909,6 +3966,29 @@ private slots:
             QCOMPARE(Items.size(), 1);
             QVERIFY(!(Items.front()->flags() & Qt::ItemIsSelectable));
         }
+        {
+            // 드라이브 문자 열은 고정 폭 가운데 정렬, 크기 단위는 IEC 기호(B 포함)로 통일, 볼륨 표 값은 가운데 정렬
+            Tabs->setCurrentIndex(1);
+            auto* Drives = Tabs->widget(1)->findChild<QTreeWidget*>("hc.settings.fileIndex.drives");
+            QVERIFY(Drives);
+            QVERIFY(Drives->topLevelItemCount() > 0);
+            const int Indicator = Drives->style()->pixelMetric(QStyle::PM_IndicatorWidth, nullptr, Drives);
+            for (int I = 0; I < Drives->topLevelItemCount(); ++I) {
+                const auto* Item = Drives->topLevelItem(I);
+                QCOMPARE(Item->textAlignment(0), int(Qt::AlignCenter));
+                QVERIFY(Item->text(0).endsWith('\\'));
+                QVERIFY(Item->text(1).endsWith("B"));
+                QVERIFY(!Item->text(1).contains("바이트"));
+                QVERIFY(Drives->columnWidth(0) >= Indicator + Drives->fontMetrics().horizontalAdvance(Item->text(0)) + 20);
+            }
+            QVERIFY(Drives->visualItemRect(Drives->topLevelItem(0)).height() >= Drives->fontMetrics().height());
+            auto* Volumes = Tabs->widget(0)->findChild<QTableWidget*>("hc.settings.fileIndex.volumes");
+            QVERIFY(Volumes);
+            for (int Row = 0; Row < Volumes->rowCount(); ++Row)
+                for (int Column = 0; Column < 6; ++Column)
+                    if (auto* Cell = Volumes->item(Row, Column)) QCOMPARE(Cell->textAlignment(), int(Qt::AlignCenter));
+            Tabs->setCurrentIndex(0);
+        }
         // 본문 색인 v2: 색인 파일 위치(읽기 전용 + 폴더 이동), HTML 태그 제거, Defender 예외, 버퍼 상한(고급)
         const auto* ContentPath = Tabs->widget(3)->findChild<QLineEdit*>("hc.settings.fileIndex.content.location");
         QVERIFY(ContentPath && ContentPath->isReadOnly());
@@ -5298,7 +5378,9 @@ private slots:
         for (int I = 0; I < Records.size(); ++I) {
             QCOMPARE(Table->item(I, 0)->text(), Local);
             QCOMPARE(Table->item(I, 0)->data(Qt::UserRole).toJsonObject(), Records[I].toObject());
-            QCOMPARE(Table->item(I, 2)->toolTip(), Path);
+            // 경로는 다른 화면처럼 Windows 구분자(\)로 보인다.
+            QCOMPARE(Table->item(I, 2)->text(), QDir::toNativeSeparators(Path));
+            QCOMPARE(Table->item(I, 2)->toolTip(), QDir::toNativeSeparators(Path));
             QVERIFY(Table->item(I, 3)->text().contains(Expected[I]));
             for (int C = 0; C < 4; ++C) {
                 QCOMPARE(Table->item(I, C)->textAlignment(), int(Qt::AlignCenter));
@@ -5307,7 +5389,7 @@ private slots:
         }
         QVERIFY(Table->rowHeight(2) > Table->rowHeight(0));
         auto* Cell = Table->item(2, 3);
-        QVERIFY(Cell->toolTip().contains("win32:5")); QVERIFY(Cell->toolTip().contains(Path));
+        QVERIFY(Cell->toolTip().contains("win32:5")); QVERIFY(Cell->toolTip().contains(QDir::toNativeSeparators(Path)));
         QVERIFY(Table->item(3, 3)->text().contains(hc::ui::DescribeWin32Error(32).description_.simplified()));
         QVERIFY(captureSetting(Dialog, "permissions"));
         QToolTip::showText(Table->viewport()->mapToGlobal(Table->visualItemRect(Cell).bottomLeft()), Cell->toolTip(), Table);
@@ -5418,6 +5500,11 @@ private slots:
             QVERIFY(Preview->appearance().invertCursor); QVERIFY(Preview->appearance().invertSelection); QCOMPARE(Page.Save(), BeforePreview);
             auto* Method = Page.findChild<QComboBox*>("hc.settings.thumbMethod"); Method->setCurrentIndex(1);
             auto* Targets = Page.findChild<QPushButton*>("hc.settings.thumbTargets"); QVERIFY(Targets->menu()->actions()[0]->isEnabled()); QVERIFY(!Targets->menu()->actions()[1]->isEnabled());
+            // 만드는 방법도 대상 단추처럼 가운데 정렬, 숫자 입력칸 값도 가운데, 대상 목록은 단추보다 좁지 않게 펼친다.
+            for (int I = 0; I < Method->count(); ++I) QCOMPARE(Method->itemData(I, Qt::TextAlignmentRole).toInt(), int(Qt::AlignCenter));
+            for (const auto* Name : {"hc.settings.thumbThreads", "hc.settings.thumbCacheMb", "hc.settings.thumbPercent"}) QCOMPARE(Page.findChild<QSpinBox*>(Name)->alignment(), Qt::Alignment(Qt::AlignCenter));
+            emit Targets->menu()->aboutToShow(); QCOMPARE(Targets->menu()->minimumWidth(), Targets->width());
+            if (auto* ThumbTabs = Page.findChild<QTabWidget*>("hc.thumbs.tabs")) { ThumbTabs->setCurrentIndex(1); QVERIFY(SaveR9Dialog(Page, "thumbnail-make")); ThumbTabs->setCurrentIndex(0); }
             QCOMPARE(Page.Save()["targets"], BeforePreview["targets"]); Method->setCurrentIndex(2); QVERIFY(Targets->menu()->actions()[1]->isEnabled()); QCOMPARE(Page.Save(), BeforePreview);
             Preview->sizeChanged(160); QCOMPARE(Page.Save()["size"].toInt(), 160); QVERIFY(Page.findChild<QPushButton*>("hc.settings.thumbSize.choice2")->isChecked());
             auto DraftWithMetadata = Page.Save(); DraftWithMetadata["extensionMetadata"] = "preserve"; Page.Load(DraftWithMetadata);
@@ -13893,6 +13980,18 @@ private slots:
         auto Profile = ReferenceProfile(); std::swap(Profile.columns_[1], Profile.columns_[3]);
         Editor.Load(Profile, {}); Editor.resize(1280, 760); Editor.show();
         QVERIFY(QTest::qWaitForWindowExposed(&Editor));
+        {
+            // '표시 모드'와 '미리보기' 콤보는 같은 자리 · 같은 폭, 화살표 단추는 글자 단추와 같은 높이다.
+            auto* Layout = Editor.findChild<QComboBox*>("hc.columns.layout");
+            auto* Sample = Editor.findChild<QComboBox*>("hc.columns.sampleMode");
+            QVERIFY(Layout && Sample);
+            QCOMPARE(Layout->width(), Sample->width());
+            QCOMPARE(Layout->mapTo(&Editor, QPoint()).x(), Sample->mapTo(&Editor, QPoint()).x());
+            const int Height = Editor.findChild<QPushButton*>("hc.columns.add")->height();
+            for (const auto* Name : {"hc.columns.duplicate", "hc.columns.remove", "hc.columns.up", "hc.columns.down", "hc.columns.reset"})
+                QCOMPARE(Editor.findChild<QPushButton*>(Name)->height(), Height);
+            QVERIFY(SaveR9Dialog(Editor, "column-editor"));
+        }
         auto* Pages = Editor.findChild<QTabWidget*>("hc.columns.pages"); QVERIFY(Pages); QCOMPARE(Pages->count(), 4);
         auto* List = Editor.findChild<QListWidget*>("hc.columns.list"); QVERIFY(List);
         auto* Grid = Editor.findChild<Qtitan::Grid*>("hc.columns.previewGrid"); QVERIFY(Grid);

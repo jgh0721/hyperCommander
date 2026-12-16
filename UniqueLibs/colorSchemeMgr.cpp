@@ -37,6 +37,8 @@ TyColorScheme CColorSchemeMgr::ForMode(bool Dark) const
     Scheme.captionFont_ = Roles.caption_;
     Scheme.captionBase_ = Roles.captionBase_;
     Scheme.otherColumnPx_ = Roles.otherPx_;
+    Scheme.otherColumnFamily_ = Roles.otherFamily_;
+    Scheme.codeFont_ = Roles.code_;
     Scheme.systemGridFont_ = Roles.grid_;
     Scheme.screenCode_ = Roles.screenCode_;
     Scheme.IsInverseCursor = Appearance["inverseCursor"].toBool();

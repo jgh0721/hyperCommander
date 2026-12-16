@@ -584,12 +584,13 @@ private slots:
         auto& Theme = fm::style::ThemeManager::instance();
         const auto Before = Theme.uiFontPx();
         const auto Restore = qScopeGuard([&] { qApp->setProperty("documentViewsConfigDir", Previous); Theme.setUiFontPx(Before); });
-        const auto Save = [&](QString Family, int Size, bool Viewer = false) {
+        const auto Save = [&](QString Family, int Size, bool Viewer = false, const QJsonObject& Chrome = {}) {
             QJsonObject Dialog{{"family", Family}}, Menu{{"family", "Tahoma"}};
             hc::defaults::SetFontSize(Dialog, Size);
             hc::defaults::SetFontSize(Menu, Size == 15 ? 16 : 19);
-            const QJsonObject Fonts{{"dialog", Dialog}, {"menu", Menu},
-                {"areas", QJsonObject{{"documentChrome", Viewer ? "viewer" : "screen"}}}};
+            QJsonObject Fonts{{"dialog", Dialog}, {"menu", Menu},
+                {"areas", QJsonObject{{"documentChrome", !Chrome.isEmpty() ? "custom" : Viewer ? "viewer" : "screen"}}}};
+            if (!Chrome.isEmpty()) Fonts["documentChrome"] = Chrome;
             const QJsonObject Product{{"schemaVersion", 1}, {"appearance", QJsonObject{{"fonts", Fonts}}}};
             // 실제 설정과 같은 원자 교체로 디렉터리 감시를 깨운다. screen과 viewer는 길이가 같다.
             QSaveFile File(Temp.filePath("HyperCommander.json"));
@@ -630,6 +631,13 @@ private slots:
         QCOMPARE(Window.font().family(), AppFont.family());
         QCOMPARE(Window.font().pointSizeF(), AppFont.pointSizeF());
         QCOMPARE(Menu->font().pointSizeF(), 19 * 0.75);
+        Save("Segoe UI", 22);
+        QTRY_COMPARE_WITH_TIMEOUT(Window.font().pointSizeF(), 22 * 0.75, 5000);
+        // 문서 화면 틀을 직접 지정하면 화면 글꼴 대신 그 글꼴 · 크기를 쓴다.
+        Save("Segoe UI", 22, false, QJsonObject{{"family", "Tahoma"}, {"pixelSize", 17}, {"pointSize", 13}});
+        QTRY_COMPARE_WITH_TIMEOUT(Window.font().pointSizeF(), 17 * 0.75, 5000);
+        QCOMPARE(Window.font().family(), QString("Tahoma"));
+        QCOMPARE(Theme.uiFontPx(), 17);
         Save("Segoe UI", 22);
         QTRY_COMPARE_WITH_TIMEOUT(Window.font().pointSizeF(), 22 * 0.75, 5000);
         QCOMPARE(Text->editorFont(), Body);

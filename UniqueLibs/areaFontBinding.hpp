@@ -14,9 +14,12 @@ namespace hc::theme
     // 편집 중인 저장소를 다시 읽으면 새 창에 미적용 초안이 노출된다. 적용된 값만 GUI 스레드에 둔다.
     inline bool screenCode = false;
     inline std::optional<QFont> systemGridFont;
+    // 코드 · 경로 입력을 직접 지정했을 때의 글꼴. 비어 있으면 고정폭 또는 화면 글꼴을 따른다.
+    inline std::optional<QFont> customCodeFont;
 
     inline QFont CodeFont()
     {
+        if (customCodeFont) return *customCodeFont;
         return screenCode ? QApplication::font() : fm::style::monoFontDelta();
     }
     inline void BindAreaFont(QWidget* Widget, bool Grid)

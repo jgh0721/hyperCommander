@@ -38,8 +38,9 @@ void ApplyFonts(const TyColorScheme& Scheme)
 {
     // Qt는 앱 기본 글꼴을 바꿀 때 클래스별 글꼴을 지우므로 이 순서를 유지한다.
     const bool Changed = QApplication::font() != Scheme.Dialog_Font || hc::theme::screenCode != Scheme.screenCode_
-        || hc::theme::systemGridFont != Scheme.systemGridFont_;
+        || hc::theme::systemGridFont != Scheme.systemGridFont_ || hc::theme::customCodeFont != Scheme.codeFont_;
     hc::theme::screenCode = Scheme.screenCode_;
+    hc::theme::customCodeFont = Scheme.codeFont_;
     hc::theme::systemGridFont = Scheme.systemGridFont_;
     QApplication::setFont(Scheme.Dialog_Font);
     QApplication::setFont(Scheme.Menu_Font, "QMenu");

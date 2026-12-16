@@ -501,6 +501,48 @@ private slots:
         Check("dialog", {{"pixelSize", 9}}, 12, 9, true);
         Check("dialog", {{"pointSize", 6}}, 12, 9, true);
     }
+    void customAreaFonts()
+    {
+        // 직접 지정 영역은 fonts.<영역> 레코드를 쓰고, 범위 밖 크기는 버리지 않고 끝값으로 맞춘다.
+        QTemporaryDir Temp; Repository Settings(Temp.path());
+        const auto Check = [&](const QString& Area, QJsonObject Font, const QString& Family, int Px, bool Issue) {
+            auto Object = Settings.Object();
+            QJsonObject Fonts{{"areas", QJsonObject{{Area, "custom"}}}};
+            if (!Font.isEmpty()) Fonts[Area] = Font;
+            Object["appearance"] = QJsonObject{{"fonts", Fonts}};
+            QVERIFY(Write(Settings.FileName(), QJsonDocument(Object).toJson()));
+            QVERIFY(Settings.Reload());
+            const auto Stored = Settings.Read(Section::Appearance).toObject()["fonts"].toObject();
+            QCOMPARE(Stored["areas"].toObject()[Area].toString(), QString("custom"));
+            QCOMPARE(Stored[Area].toObject()["family"].toString(), Family);
+            QCOMPARE(Stored[Area].toObject()["pixelSize"].toInt(), Px);
+            QCOMPARE(Stored[Area].toObject()["pointSize"].toInt(), hc::defaults::FontPointSize(Px));
+            QCOMPARE(Settings.Issues().contains("appearance.fonts." + Area + ".pixelSize"), Issue);
+            QVERIFY(!Settings.Issues().contains("appearance.fonts.areas." + Area));
+        };
+        Check("header", {{"family", "Consolas"}, {"pixelSize", 26}, {"pointSize", 20}}, "Consolas", 26, false);
+        Check("header", {{"family", "Consolas"}, {"pixelSize", 60}}, "Consolas", 48, true);
+        Check("otherColumns", {{"family", "Consolas"}, {"pixelSize", 9}, {"pointSize", 7}}, "Consolas", 9, false);
+        Check("thumbnailCaption", {{"family", "Segoe UI"}, {"pixelSize", 40}}, "Segoe UI", 28, true);
+        Check("thumbnailCaption", {{"family", "Segoe UI"}, {"pixelSize", 2}}, "Segoe UI", 6, true);
+        Check("systemGrid", {{"family", "Segoe UI"}, {"pointSize", 30}}, "Segoe UI", 40, true);
+        Check("code", {{"family", "Consolas"}, {"pixelSize", 4}}, "Consolas", 8, true);
+        Check("documentChrome", {{"family", "Segoe UI"}, {"pixelSize", 40}}, "Segoe UI", 32, true);
+        // 레코드가 없거나 글꼴 이름이 비면 그 영역의 기본 글꼴(기본 설정에서 자동으로 쓰던 값)로 채운다.
+        Check("code", {}, hc::defaults::MonoFontFamily, hc::defaults::MonoFontPx, true);
+        Check("thumbnailCaption", {{"family", ""}, {"pixelSize", 14}, {"pointSize", 11}}, "D2Coding ligature", 14, false);
+        QVERIFY(Settings.Issues().contains("appearance.fonts.thumbnailCaption.family"));
+        // 범위는 그 영역의 자동 방식이 낼 수 있는 크기다.
+        for (const auto& [Area, Min, Max] : QList<std::tuple<QString, int, int>>{{"header", 10, 48}, {"otherColumns", 9, 48},
+                 {"thumbnailCaption", 6, 28}, {"systemGrid", 10, 48}, {"code", 8, 32}, {"documentChrome", 10, 32}}) {
+            QCOMPARE(hc::defaults::MinFontPx(Area), Min);
+            QCOMPARE(hc::defaults::MaxFontPx(Area), Max);
+        }
+        QCOMPARE(hc::defaults::MinFontPx("list"), 10);
+        QCOMPARE(hc::defaults::MaxFontPx("list"), 48);
+        QCOMPARE(hc::defaults::MaxFontPx("dialog"), 32);
+        QCOMPARE(hc::defaults::MinFontPx("mono"), 8);
+    }
     void selectedSchemeMigratesDisplayPreferences()
     {
         QTemporaryDir Temp; Repository Settings(Temp.path());

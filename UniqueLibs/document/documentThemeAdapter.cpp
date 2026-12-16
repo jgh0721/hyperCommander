@@ -133,11 +133,11 @@ namespace hc::document
         if (HostedRoot) {
             const auto Fonts = Appearance["fonts"].toObject();
             const hc::theme::AreaFonts Roles(Fonts);
-            if (!Roles.viewer_) hc::fonts::RegisterBundledFonts(Roles.screen_.family());
+            if (!Roles.viewer_) hc::fonts::RegisterBundledFonts(Roles.chrome_.family());
             hc::fonts::RegisterBundledFonts(Roles.menu_.family());
             // 열린 호스트에서 기본값으로 전환할 때도 이전에 지정한 글꼴과 비율을 해제한다.
-            HostedRoot->setFont(Roles.viewer_ ? QFont() : Roles.screen_);
-            fm::style::ThemeManager::instance().setUiFontPx(Roles.viewer_ ? 15 : hc::theme::DisplayFontPx(Roles.screen_));
+            HostedRoot->setFont(Roles.viewer_ ? QFont() : Roles.chrome_);
+            fm::style::ThemeManager::instance().setUiFontPx(Roles.viewer_ ? 15 : hc::theme::DisplayFontPx(Roles.chrome_));
             if (auto* Local = HostedRoot->findChild<QObject*>("documentLocalTheme", Qt::FindDirectChildrenOnly))
                 static_cast<LocalTheme*>(Local)->ApplyFonts(Roles.menu_, Roles.viewer_);
         }

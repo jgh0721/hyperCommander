@@ -40,10 +40,30 @@
 #include <QSpinBox>
 #include <QTabWidget>
 #include <QTableWidget>
+#include <QStyle>
+#include <QTreeWidget>
+#include <cmath>
 #include <functional>
 
 namespace hc::index
 {
+    // QLocale 은 1 KiB 미만만 '바이트'로 옮겨 다른 값의 IEC 기호(KiB · MiB …)와 섞인다. 단위 기호를 B 로 맞춘다.
+    inline int DataSizeUnit(qint64 Bytes)
+    {
+        int Unit = 0;
+        for (qint64 Value = qMax<qint64>(0, Bytes); Value >= 1024 && Unit < 5; Value /= 1024) ++Unit;
+        return Unit;
+    }
+    // Unit 을 주면 그 단위로 쓴다. 나란한 막대 값처럼 비교해 읽어야 하는 값은 같은 단위로 맞춘다.
+    inline QString DataSizeText(qint64 Bytes, int Unit = -1)
+    {
+        static constexpr const char* Units[] = {"B", "KiB", "MiB", "GiB", "TiB", "PiB"};
+        Bytes = qMax<qint64>(0, Bytes);
+        if (Unit < 0) Unit = DataSizeUnit(Bytes);
+        if (!Unit) return QLocale().toString(Bytes) + QStringLiteral(" B");
+        return QLocale().toString(Bytes / std::pow(1024.0, Unit), 'f', 2) + ' ' + QLatin1StringView(Units[Unit]);
+    }
+
     inline std::filesystem::path IndexInstallRoot()
     {
         return QDir::toNativeSeparators(QDir::cleanPath(QCoreApplication::applicationDirPath())).toStdWString();
@@ -148,6 +168,7 @@ namespace hc::index
             volumes_->horizontalHeader()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
             volumes_->horizontalHeader()->setMinimumSectionSize(58);
             volumes_->setEditTriggers(QAbstractItemView::NoEditTriggers);
+            volumes_->horizontalHeader()->setDefaultAlignment(Qt::AlignCenter);
             volumes_->verticalHeader()->hide();
             Volume->addRow(volumes_);
             auto* Storage = OptionCard(Status, tr("저장 공간"));
@@ -157,6 +178,7 @@ namespace hc::index
                 Bar->setObjectName(OptionName(Key));
                 Bar->setRange(0, 100); Bar->setValue(0); Bar->setTextVisible(false); Bar->setFixedHeight(8);
                 Value = new QLabel(QStringLiteral("—"));
+                Value->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
                 Line->addWidget(Bar, 1); Line->addWidget(Value);
                 Storage->addRow(Label, Line);
                 return Bar;
@@ -167,15 +189,26 @@ namespace hc::index
 
             auto* Scope = OptionPage(Tabs, tr("색인 범위"), "scope");
             auto* Drives = OptionCard(Scope, tr("색인할 볼륨"));
-            driveList_ = new QListWidget;
+            // 첫 열(확인 · 드라이브 문자)은 가장 넓은 문자에 맞춘 폭 안에서 가운데 정렬한다.
+            driveList_ = new QTreeWidget;
             driveList_->setObjectName(OptionName("drives"));
+            driveList_->setColumnCount(2);
+            driveList_->setHeaderHidden(true);
+            driveList_->setRootIsDecorated(false);
+            driveList_->setIndentation(0);
+            driveList_->setUniformRowHeights(true);
+            driveList_->header()->setStretchLastSection(true);
+            driveList_->header()->setSectionResizeMode(0, QHeaderView::Fixed);
             driveList_->setFixedHeight(106);
             Drives->addRow(driveList_);
-            connect(driveList_, &QListWidget::itemChanged, this, [this](QListWidgetItem* Item) {
-                if (loading_) return;
-                const auto Guid = Item->data(Qt::UserRole).toString();
+            resizeDriveColumn();
+            connect(&fm::style::ThemeManager::instance(), &fm::style::ThemeManager::fontsChanged,
+                    driveList_, [this] { resizeDriveColumn(); }, Qt::QueuedConnection);
+            connect(driveList_, &QTreeWidget::itemChanged, this, [this](QTreeWidgetItem* Item, int Column) {
+                if (loading_ || Column) return;
+                const auto Guid = Item->data(0, Qt::UserRole).toString();
                 included_.removeAll(Guid); excludedVolumes_.removeAll(Guid);
-                (Item->checkState() == Qt::Checked ? included_ : excludedVolumes_).append(Guid);
+                (Item->checkState(0) == Qt::Checked ? included_ : excludedVolumes_).append(Guid);
                 changed_();
             });
             automatic_ = toggle(Drives, "automatic", tr("새 고정 볼륨 자동 색인"));
@@ -404,7 +437,11 @@ namespace hc::index
                     Method, Tracking, Label};
                 for (int J = 0; J < Cells.size(); ++J) {
                     if (auto* Cell = volumes_->item(I, J)) Cell->setText(Cells[J]);
-                    else volumes_->setItem(I, J, new QTableWidgetItem(Cells[J]));
+                    else {
+                        auto* Item = new QTableWidgetItem(Cells[J]);
+                        Item->setTextAlignment(Qt::AlignCenter);
+                        volumes_->setItem(I, J, Item);
+                    }
                 }
                 volumes_->item(I, 0)->setToolTip(QDir::toNativeSeparators(Root));
                 auto* Button = qobject_cast<QPushButton*>(volumes_->cellWidget(I, 6));
@@ -429,8 +466,13 @@ namespace hc::index
             const auto ContentBytes = C["bytes"].toInteger();
             nameBar_->setValue(HasCounts && Bytes + ContentBytes ? int(100.0 * Bytes / (Bytes + ContentBytes)) : 0);
             contentBar_->setValue(HasCounts && Bytes + ContentBytes ? 100 - nameBar_->value() : 0);
-            nameSize_->setText(HasCounts ? Locale.formattedDataSize(Bytes) : QStringLiteral("—"));
-            contentSize_->setText(HasCounts ? Locale.formattedDataSize(ContentBytes) : QStringLiteral("—"));
+            // 두 막대의 값은 큰 쪽 단위로 맞추고, 값 칸을 같은 폭으로 둬 막대 길이도 같게 한다.
+            const int Unit = qMax(DataSizeUnit(Bytes), DataSizeUnit(ContentBytes));
+            nameSize_->setText(HasCounts ? DataSizeText(Bytes, Unit) : QStringLiteral("—"));
+            contentSize_->setText(HasCounts ? DataSizeText(ContentBytes, Unit) : QStringLiteral("—"));
+            const int ValueWidth = qMax(nameSize_->sizeHint().width(), contentSize_->sizeHint().width());
+            nameSize_->setMinimumWidth(ValueWidth);
+            contentSize_->setMinimumWidth(ValueWidth);
             auto Data = State["data"].toString();
             if (Data.isEmpty()) Data = Service || UserStartupMode() == StartupMode::Service ? service::ConfiguredDataDirectory() : UserDataDirectory();
             dataPath_->setText(QDir::toNativeSeparators(Data));
@@ -443,7 +485,7 @@ namespace hc::index
             if (const auto Progress = C["progress"].toObject(); C["state"] == "building" && Progress["total"].toInteger() > 0)
                 Phase += QStringLiteral(" %1%").arg(std::clamp<qint64>(Progress["done"].toInteger() * 100 / Progress["total"].toInteger(), 0, 99));
             contentStatus_->setText(C.contains("documents") ? tr("%1개 문서 · %2 · %3").arg(Locale.toString(C["documents"].toInteger()),
-                Locale.formattedDataSize(ContentBytes), Phase) : C["state"] == "disabled" ? tr("꺼짐") : tr("상태 정보 없음"));
+                DataSizeText(ContentBytes), Phase) : C["state"] == "disabled" ? tr("꺼짐") : tr("상태 정보 없음"));
             if (C.contains("failed") || C.contains("truncated"))
                 contentStatus_->setText(contentStatus_->text() + tr(" · 실패 %1 · 잘림 %2").arg(Locale.toString(C["failed"].toInteger()), Locale.toString(C["truncated"].toInteger())));
             if (C["foldDeferred"].toBool()) contentStatus_->setText(contentStatus_->text() + tr(" · 디스크 공간이 부족해 병합을 미룸"));
@@ -770,14 +812,20 @@ namespace hc::index
         void syncDrives()
         {
             const QSignalBlocker Block(driveList_);
-            for (int I = 0; I < driveList_->count(); ++I) {
-                auto* Item = driveList_->item(I);
-                const auto Id = Item->data(Qt::UserRole).toString();
-                const bool Allowed = !Item->data(Qt::UserRole + 1).toBool() || removable_->isChecked();
+            for (int I = 0; I < driveList_->topLevelItemCount(); ++I) {
+                auto* Item = driveList_->topLevelItem(I);
+                const auto Id = Item->data(0, Qt::UserRole).toString();
+                const bool Allowed = !Item->data(0, Qt::UserRole + 1).toBool() || removable_->isChecked();
                 Item->setFlags(Allowed ? Item->flags() | Qt::ItemIsEnabled : Item->flags() & ~Qt::ItemIsEnabled);
-                Item->setCheckState(Allowed && !excludedVolumes_.contains(Id) && (automatic_->isChecked() || included_.contains(Id))
+                Item->setCheckState(0, Allowed && !excludedVolumes_.contains(Id) && (automatic_->isChecked() || included_.contains(Id))
                     ? Qt::Checked : Qt::Unchecked);
             }
+        }
+        // 드라이브 문자 열은 확인 상자와 가장 넓은 문자(W:\)보다 넉넉한 고정 폭으로 두고, 그 안에서 문자를 가운데 정렬한다.
+        void resizeDriveColumn()
+        {
+            const int Indicator = driveList_->style()->pixelMetric(QStyle::PM_IndicatorWidth, nullptr, driveList_);
+            driveList_->setColumnWidth(0, Indicator + driveList_->fontMetrics().horizontalAdvance(QStringLiteral("W:\\")) + 40);
         }
         void loadDrives()
         {
@@ -793,10 +841,12 @@ namespace hc::index
                 if (Guid.isEmpty()) continue;
                 const auto Path = QString::fromWCharArray(Root);
                 QStorageInfo Info(Path);
-                auto* Item = new QListWidgetItem(tr("%1     %2 · %3 · %4").arg(Path, QString::fromLatin1(Info.fileSystemType()),
-                    Type == DRIVE_FIXED ? tr("고정") : tr("이동식"), QLocale().formattedDataSize(qMax<qint64>(0, Info.bytesTotal()))), driveList_);
-                Item->setData(Qt::UserRole, '{' + Guid + '}');
-                Item->setData(Qt::UserRole + 1, Type == DRIVE_REMOVABLE);
+                auto* Item = new QTreeWidgetItem(driveList_, {QDir::toNativeSeparators(Path), tr("%1 · %2 · %3").arg(QString::fromLatin1(Info.fileSystemType()),
+                    Type == DRIVE_FIXED ? tr("고정") : tr("이동식"), DataSizeText(Info.bytesTotal()))});
+                Item->setFlags(Item->flags() | Qt::ItemIsUserCheckable);
+                Item->setTextAlignment(0, Qt::AlignCenter);
+                Item->setData(0, Qt::UserRole, '{' + Guid + '}');
+                Item->setData(0, Qt::UserRole + 1, Type == DRIVE_REMOVABLE);
             }
             syncDrives();
         }
@@ -862,7 +912,7 @@ namespace hc::index
         std::function<void()> changed_;
         QList<QWidget*> indexCards_;
         QTableWidget* volumes_;
-        QListWidget* driveList_;
+        QTreeWidget* driveList_;
         QStringList included_, excludedVolumes_;
         QCheckBox *automatic_, *removable_, *hidden_, *folderSize_, *korean_, *composing_, *accessible_,
             *bodies_, *text_, *office_, *wait_, *sdk2_, *sdk3_, *stripHtml_;

@@ -499,6 +499,21 @@ protected:
         const auto Areas = hc::defaults::FontAreas();
         for (auto It = Areas.begin(); It != Areas.end(); ++It) {
             const auto Key = It.key();
+            if (Fonts["areas"].toObject()[Key] == "custom") {
+                auto Font = Fonts[Key].toObject();
+                const auto Path = "appearance.fonts." + Key;
+                if (Font["family"].toString().isEmpty()) {
+                    Font["family"] = hc::defaults::FontDefaults(Key)["family"];
+                    Report(Path + ".family");
+                }
+                const int Size = hc::defaults::ClampedFontPx(Font, Key);
+                if (Font["pixelSize"].toInt() != Size || Font["pointSize"].toInt() != hc::defaults::FontPointSize(Size)) {
+                    hc::defaults::SetFontSize(Font, Size);
+                    Report(Path + ".pixelSize");
+                }
+                Fonts[Key] = Font;
+                continue;
+            }
             Validate("areas", Key, It.value().toString(), Key == "documentChrome" ? "viewer" :
                 (Key == "systemGrid" || Key == "otherColumns") ? "list" : "screen");
         }

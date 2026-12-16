@@ -1436,8 +1436,22 @@ namespace hc::defaults
             return { { "version", 2 }, { "mode", "first" }, { "groups", QJsonArray{} } };
         return { { "version", 4 }, { "mode", "merge" }, { "groups", DefaultFileGroups() } };
     }
+    inline constexpr auto MonoFontFamily = "Cascadia Mono";
+    inline constexpr int MonoFontPx = 12;
     inline int FontPointSize(int Px) { return qRound(Px * 0.75); }
-    inline int MaxFontPx(const QString& Role) { return Role == "list" ? 48 : 32; }
+    // 영역의 직접 지정 크기는 그 영역의 자동 방식이 낼 수 있는 범위를 넘지 않는다.
+    // 목록 10–48 · 화면 10–32 · 목록 −1 은 9 부터 · 캡션은 12.5 × 기준 / 21(목록) 또는 15(화면) · 고정폭 8–32.
+    inline int MinFontPx(const QString& Role)
+    {
+        if (Role == "thumbnailCaption") return 6;
+        if (Role == "mono" || Role == "code") return 8;
+        return Role == "otherColumns" ? 9 : 10;
+    }
+    inline int MaxFontPx(const QString& Role)
+    {
+        if (Role == "thumbnailCaption") return 28;
+        return Role == "list" || Role == "header" || Role == "otherColumns" || Role == "systemGrid" ? 48 : 32;
+    }
     inline void SetFontSize(QJsonObject& Font, int Px)
     {
         Font["pixelSize"] = Px;
@@ -1450,7 +1464,7 @@ namespace hc::defaults
         // ±4는 직접 지정 범위와 독립이다. 10−4, 32+4도 재로드할 수 있어야 한다.
         const bool Relative = Role == "menu" && Font["mode"] == "screen";
         const int Max = Relative ? 36 : MaxFontPx(Role);
-        const int Min = Relative ? 6 : 10;
+        const int Min = Relative ? 6 : MinFontPx(Role);
         const int Px = Font["pixelSize"].toInt();
         const int Pt = Font["pointSize"].toInt();
         if (Font.contains("pixelSize") && (Px < Min || Px > Max)) return 0;
@@ -1461,8 +1475,12 @@ namespace hc::defaults
     }
     inline QJsonObject FontDefaults(const QString& Role, bool Recovery = false)
     {
-        QJsonObject Font{{"family", Role == "list" ? "D2Coding ligature" : "Malgun Gothic"}};
-        SetFontSize(Font, Role == "list" ? 21 : Recovery ? 12 : 15);
+        // 영역의 직접 지정 기본값은 기본 설정에서 그 영역이 자동으로 쓰던 글꼴이다(캡션 12.5 px 는 13 px).
+        const bool ListFace = Role == "list" || Role == "header" || Role == "otherColumns" || Role == "thumbnailCaption";
+        QJsonObject Font{{"family", Role == "code" ? MonoFontFamily : ListFace ? "D2Coding ligature" : "Malgun Gothic"}};
+        const int Px = Role == "list" || Role == "header" ? 21 : Role == "otherColumns" ? 20 : Role == "thumbnailCaption" ? 13
+            : Role == "code" ? MonoFontPx : Role == "systemGrid" || Role == "documentChrome" ? 15 : Recovery ? 12 : 15;
+        SetFontSize(Font, Px);
         if (Role == "list") Font["mode"] = "custom";
         if (Role == "menu") { Font["mode"] = "screen"; Font["offset"] = 0; }
         return Font;
@@ -1471,6 +1489,14 @@ namespace hc::defaults
     {
         return {{"header", "list"}, {"otherColumns", "listMinus1"}, {"thumbnailCaption", "list"},
             {"systemGrid", "screen"}, {"code", "mono"}, {"documentChrome", "screen"}};
+    }
+    // 영역의 직접 지정 글꼴은 fonts.<영역> 레코드에 둔다. 범위 밖 값은 버리지 않고 가까운 끝값으로 맞춘다.
+    inline int ClampedFontPx(const QJsonObject& Font, const QString& Role)
+    {
+        const int Px = Font["pixelSize"].toInt(), Pt = Font["pointSize"].toInt();
+        int Value = Font.contains("pointSize") && Pt > 0 && Pt != FontPointSize(Px) ? qRound(Pt * 4.0 / 3) : Px;
+        if (Value <= 0) Value = FontDefaults(Role)["pixelSize"].toInt();
+        return qBound(MinFontPx(Role), Value, MaxFontPx(Role));
     }
     // 구버전은 방식 키를 모른다. 실제로 사용할 값을 같은 레코드에 투영하고 미지 필드는 보존한다.
     inline QJsonObject EffectiveFonts(QJsonObject Fonts)
@@ -1582,8 +1608,8 @@ namespace hc::defaults
                  { "restoreWorkspace",        true },
                  { "singleInstance",          false },
                  { "newTabPosition",          "last" },
-                 { "monoFontFamily",          "Cascadia Mono" },
-                 { "monoFontPx",              12 },
+                 { "monoFontFamily",          MonoFontFamily },
+                 { "monoFontPx",              MonoFontPx },
                  { "themeMode",               ExistingInstallation ? "light" : "dark" },
                  { "functionCommands",        QJsonArray::fromStringList( FunctionCommands() ) },
                  { "functionCaptions",        QJsonArray{} },
