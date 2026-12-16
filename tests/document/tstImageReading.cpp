@@ -1911,6 +1911,8 @@ private slots:
             return Numbers;
         };
         QTest::newRow("numbers") << QStringLiteral("%1.zip") << Sequential(16);
+        QTest::newRow("attached-number") << QStringLiteral("코믹%1.zip") << Sequential(12);
+        QTest::newRow("dot-number") << QStringLiteral("Aa.%1.zip") << Sequential(12);
         QTest::newRow("series-part") << QStringLiteral("쿵후보이 친미 3부 레전드 %1권.zip") << Sequential(28);
         QTest::newRow("years-and-title-digit") << QStringLiteral("1992-1999 H2 %1.ZIP") << Sequential(34);
         QTest::newRow("marker-in-title") << QStringLiteral("제1화의 비밀 %1권.zip") << Sequential(3);

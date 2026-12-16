@@ -36,7 +36,15 @@ namespace hc::plugins
     namespace
     {
         Error Invalid(const char* Code) { return {ErrorCategory::InvalidRequest, Code, {"wlx"}}; }
+        bool IsNestedBook(const EntrySnapshot& Entry)
+        {
+            return Entry.locator_.kind_ == LocatorKind::Archive && !Entry.directory_
+                && ImageArchiveKindForPath(QString::fromUtf8(Entry.name_)) != ImageArchiveKind::None;
+        }
         QJsonObject ReadingSource(const EntrySnapshot& Entry){
+            // The leased file already contains the whole book. Binding its parent
+            // as an image folder would reopen the outer volume after first paint.
+            if (IsNestedBook(Entry)) return {};
             if((Entry.locator_.kind_==LocatorKind::Local || Entry.locator_.kind_==LocatorKind::Smb))return {{"path",QString::fromUtf8(Entry.locator_.root_)}};
             if(Entry.locator_.kind_==LocatorKind::Archive&&Entry.locator_.nesting_.size()==1)return {{"path",QString::fromUtf8(Entry.locator_.root_)},{"entry",QString::fromUtf8(Entry.locator_.nesting_.front().entry_)}};
             return {};
@@ -759,20 +767,20 @@ namespace hc::plugins
                         std::this_thread::sleep_for(std::chrono::milliseconds(20));
                     }
                     WaitTrace.reset();
-                    const bool DirectBook=DirectInputAllowed && IsDirectBook(*Entry);
-                    auto Writer = DirectBook?std::shared_ptr<IWritableStorage>{}:Options.writer_;
-                    if (!DirectBook && !Writer && (Entry->locator_.kind_ == LocatorKind::Local || Entry->locator_.kind_ == LocatorKind::Smb) && !(Entry->attributes_ & 1u))
+                    const bool ReadOnlyBook = DirectInputAllowed && (IsDirectBook(*Entry) || IsNestedBook(*Entry));
+                    auto Writer = ReadOnlyBook ? std::shared_ptr<IWritableStorage>{} : Options.writer_;
+                    if (!ReadOnlyBook && !Writer && (Entry->locator_.kind_ == LocatorKind::Local || Entry->locator_.kind_ == LocatorKind::Smb) && !(Entry->attributes_ & 1u))
                         Writer = MakeNativeWritableStorage(Entry->locator_.kind_, MakeNativeReadProvider(Entry->locator_.kind_));
                     PreparationStage("verify");
                     // The approved reader already hashed the exact snapshot while loading it.
                     // Re-reading an SMB/RDP input here doubles first-open network traffic.
-                    if (!DirectBook && Hash.size() != 32) return Invalid("document-input-hash-required");
+                    if (!ReadOnlyBook && Hash.size() != 32) return Invalid("document-input-hash-required");
                     const auto ArchiveSource = std::dynamic_pointer_cast<ProviderContentSource>(Source);
-                    const auto Writeback = ArchiveSource ? ArchiveSource->GetArchiveWriteback() : ProviderContentSource::ArchiveWriteback{};
-                    const auto Token = Document->Bind(Source, Writer, Lease, Hash, Options.purpose_ != ViewerPurpose::QuickPreview);
+                    const auto Writeback = !ReadOnlyBook && ArchiveSource ? ArchiveSource->GetArchiveWriteback() : ProviderContentSource::ArchiveWriteback{};
+                    const auto Token = Document->Bind(Source, Writer, Writeback, Lease, Hash, Options.purpose_ != ViewerPurpose::QuickPreview);
                     if (Token.isEmpty()) return Invalid("document-source-binding");
                     auto Bound = UiCall([&](OperationContext Calls) { return Document->Call("OpenDocuments", {{"documents", QJsonArray{QJsonObject{{"path", QString::fromStdString(Lease->LocalPath())},
-                        {"displayName", QString::fromUtf8(Entry->name_)}, {"readingSource",ReadingSource(*Entry)}, {"sourceToken", Token}, {"broker", bool(Writer) || bool(Writeback)}, {"hostSlot", true}, {"bindExistingHost", true}, {"archiveFolder", Document->HasArchiveFolder(Token)}, {"readOnlyBook",DirectBook}, {"sha256", QString::fromLatin1(Hash.toHex())}}}}}, {}, {}, Calls); });
+                        {"displayName", QString::fromUtf8(Entry->name_)}, {"readingSource",ReadingSource(*Entry)}, {"sourceToken", Token}, {"broker", bool(Writer) || bool(Writeback)}, {"hostSlot", true}, {"bindExistingHost", true}, {"archiveFolder", Document->HasArchiveFolder(Token)}, {"readOnlyBook",ReadOnlyBook}, {"sha256", QString::fromLatin1(Hash.toHex())}}}}}, {}, {}, Calls); });
                     if (!Bound.HasValue()) return Bound.Failure();
                     std::lock_guard Lock(State->mutex_); State->details_.documentChannel_ = true;
                 }
@@ -885,12 +893,13 @@ namespace hc::plugins
                             if (!Materialized.HasValue()) { Result = Materialized.Failure(); break; }
                             const auto Entry = Input.source_->Describe();
                             if(ArchiveBroker){ArchiveBroker->Allow(QString::fromStdString(Materialized.Value()->LocalPath()));const auto Origin=ReadingSource(Entry);if(!Origin.isEmpty())ArchiveBroker->Allow(Origin["path"].toString());}
-                            auto Writer = DirectBook?std::shared_ptr<IWritableStorage>{}:Input.writer_;
-                            if (!DirectBook && !Writer && (Entry.locator_.kind_ == LocatorKind::Local || Entry.locator_.kind_ == LocatorKind::Smb) && !(Entry.attributes_ & 1u))
+                            const bool ReadOnlyBook = DirectBook || IsNestedBook(Entry);
+                            auto Writer = ReadOnlyBook ? std::shared_ptr<IWritableStorage>{} : Input.writer_;
+                            if (!ReadOnlyBook && !Writer && (Entry.locator_.kind_ == LocatorKind::Local || Entry.locator_.kind_ == LocatorKind::Smb) && !(Entry.attributes_ & 1u))
                                 Writer = MakeNativeWritableStorage(Entry.locator_.kind_, MakeNativeReadProvider(Entry.locator_.kind_));
                             const auto ArchiveSource = std::dynamic_pointer_cast<ProviderContentSource>(Input.source_);
-                            const auto Writeback = ArchiveSource ? ArchiveSource->GetArchiveWriteback() : ProviderContentSource::ArchiveWriteback{};
-                            const auto Token = Document->Bind(Input.source_, Writer, Materialized.Value(), {}, Selected->purpose_ != ViewerPurpose::QuickPreview);
+                            const auto Writeback = !ReadOnlyBook && ArchiveSource ? ArchiveSource->GetArchiveWriteback() : ProviderContentSource::ArchiveWriteback{};
+                            const auto Token = Document->Bind(Input.source_, Writer, Writeback, Materialized.Value(), {}, Selected->purpose_ != ViewerPurpose::QuickPreview);
                             if (Token.isEmpty()) { Result = Invalid("document-source-binding"); break; }
                             Inputs.append(QJsonObject{{"path", QString::fromStdString(Materialized.Value()->LocalPath())},
                                 {"displayName", QString::fromUtf8(Entry.name_)}, {"readPrefix", ReadPrefix(Input.source_)}, {"readingSource",ReadingSource(Entry)}, {"sourceToken", Token}, {"broker", bool(Writer) || bool(Writeback)},
@@ -929,7 +938,7 @@ namespace hc::plugins
                     if (Result.HasValue() && Result.Value()["result"].toInt(-1) != 0) State->details_.commandError_ = Error{ErrorCategory::Unsupported, "host-viewer-command-rejected", {"wlx"}};
                 }
                 if (Document) {
-                    auto Current = Document->Poll(Calls, Materializer.get()); if (!Current.HasValue()) return Current.Failure();
+                    auto Current = Document->Poll(Calls, Materializer.get(), ArchiveBroker.get()); if (!Current.HasValue()) return Current.Failure();
                     const bool Empty = Current.Value()["documents"].toArray().isEmpty();
                     if (Empty && !ArchiveIdle && ArchiveBroker) ArchiveBroker->Clear();
                     ArchiveIdle = Empty;

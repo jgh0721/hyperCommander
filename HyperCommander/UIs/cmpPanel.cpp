@@ -1132,6 +1132,13 @@ void CmpPanel::ReturnOnCurrentTab( const QModelIndex& SrcIndex )
         if( VecWCXs.count() > 0 )
         {
             if (static_cast<CFSModel*>(State->Model)->IsSearchResults()) StopEverythingSearch(false);
+            // Nested archives need the same bounded provider chain as the explicit Enter File command.
+            if (EntryInfo->storageEntry_ && EntryInfo->storageEntry_->locator_.kind_ == hc::storage::LocatorKind::Archive) {
+                auto* Model = static_cast<CFSModel*>(State->Model);
+                const auto Started = Model->EnterFile(ModelIndex);
+                if (!Started.HasValue()) emit Model->sigNavigationFailed(QString::fromStdString(Started.Failure().code_));
+                return;
+            }
             State->Model->ChangeDirectory( ModelIndex );
             return;
         }

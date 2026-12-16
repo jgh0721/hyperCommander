@@ -1,5 +1,6 @@
 ﻿#include "stdafx.h"
 #include "imageBook.hpp"
+#include "commonLibs/document/imageVolume.hpp"
 #include "imageCodecSupport.hpp"
 #include "UniqueLibs/ProductDefaults_Edit.hpp"
 #include "core/AppSettings.h"
@@ -116,77 +117,6 @@ QString Revision(const QString &Path)
 {
     return Revision(QFileInfo(Path));
 }
-struct Volume
-{
-    QString series_, unit_, edition_;
-    // A whole issue sorts before its numbered parts.
-    std::tuple<qlonglong, QString, qlonglong> position_{-1, {}, -1};
-};
-Volume ParseVolume(QString Name, bool RequireMarker = false)
-{
-    Name = Name.normalized(QString::NormalizationForm_KC).toCaseFolded().simplified();
-    if (Name.startsWith('[') && Name.endsWith(']'))
-        Name = Name.mid(1, Name.size() - 2).trimmed();
-    if (Name.endsWith(QStringLiteral(" 완결")))
-        Name.chop(3);
-    else if (Name.endsWith(QStringLiteral("(완결)")))
-        Name = Name.chopped(4).trimmed();
-    static const QRegularExpression Paired(R"(^(?:(.+)\s+)?(전권|후권)$)");
-    const auto Pair = Paired.match(Name);
-    if (Pair.hasMatch())
-        return {Pair.captured(1), QStringLiteral("전후권"), {}, {Pair.captured(2) == QStringLiteral("전권") ? 1 : 2, {}, -1}};
-    static const QRegularExpression Explicit(
-        R"((?:vol\.?|v)\s*(\d+(?:\.\d+|\s*-\s*\d+)?)|(\d+(?:\.\d+|\s*-\s*\d+)?)\s*(권|화|회))");
-    static const QRegularExpression Bare(R"(^(?:(.*?\S)\s+)?(\d+(?:\.\d+|\s*-\s*\d+)?)$)");
-    // The series title itself may contain an earlier volume marker.
-    auto Matches = Explicit.globalMatch(Name);
-    QRegularExpressionMatch Match;
-    while (Matches.hasNext())
-        Match = Matches.next();
-    QString Series, Number, Unit, Edition;
-    if (!Match.hasMatch())
-    {
-        if (RequireMarker) return {};
-        Match = Bare.match(Name);
-        if (!Match.hasMatch())
-            return {};
-        Series = Match.captured(1);
-        Number = Match.captured(2);
-        Unit = QStringLiteral("화");
-    }
-    else
-    {
-        Series = Name.left(Match.capturedStart()).trimmed();
-        Edition = Name.mid(Match.capturedEnd());
-        if (Edition.startsWith('.'))
-        {
-            // A dot before a bracketed edition label (v01.(eBook)) separates the fields.
-            Edition = Edition.mid(1).trimmed();
-            if (!Edition.startsWith('(') && !Edition.startsWith('['))
-                return {};
-        }
-        else if (Edition.startsWith(','))
-            return {};
-        Edition = Edition.trimmed();
-        Number = Match.captured(1).isEmpty() ? Match.captured(2) : Match.captured(1);
-        Unit = Match.captured(3);
-        if (Unit.isEmpty())
-            Unit = QStringLiteral("권");
-        if (Unit == QStringLiteral("회"))
-            Unit = QStringLiteral("화");
-    }
-    bool Ok = false;
-    const auto Major = Number.section('-', 0, 0).section('.', 0, 0).toLongLong(&Ok);
-    if (!Ok)
-        return {};
-    const auto Part = Number.contains('-') ? Number.section('-', 1).toLongLong(&Ok) : -1;
-    if (!Ok)
-        return {};
-    auto Fraction = Number.section('.', 1);
-    while (Fraction.endsWith('0')) Fraction.chop(1);
-    return {Series, Unit, Edition, {Major, Fraction, Part}};
-}
-
 // Index the first level with sibling folders. Common enclosing folders and
 // page subfolders inside each chapter do not create extra chapter stops.
 void IndexArchiveChapters(ImageBook& Book)
@@ -616,37 +546,17 @@ storage::Result<ImagePageContent> ReadImagePage(const std::shared_ptr<ImageBook>
 QStringList NextImageBooks(const QString &Path, int Direction, std::stop_token Stop)
 {
     const QFileInfo Current(Path);
-    const auto Parsed = ParseVolume(Current.isDir() ? Current.fileName() : Current.completeBaseName());
-    if (std::get<0>(Parsed.position_) < 0 || (Direction != 1 && Direction != -1))
-        return {};
-    auto Best = Parsed.position_;
-    QStringList Result;
+    AdjacentVolumes Volumes(Current.isDir() ? Current.fileName() : Current.completeBaseName(), Direction);
+    if (!Volumes.Valid()) return {};
     for (const auto &Entry : Current.dir().entryInfoList(QDir::Dirs | QDir::Files | QDir::NoDotAndDotDot))
     {
         if (Stop.stop_requested())
             return {};
         if (!Entry.isDir() && !IsImageBook(Entry.fileName()))
             continue;
-        const auto Candidate = ParseVolume(Entry.isDir() ? Entry.fileName() : Entry.completeBaseName());
-        if (Candidate.series_ != Parsed.series_ || Candidate.unit_ != Parsed.unit_ ||
-            Candidate.edition_ != Parsed.edition_)
-            continue;
-        const auto Position = Candidate.position_;
-        // Only cross into the adjoining issue. Within that range choose the nearest
-        // numeric position, retaining all copies for the existing volume chooser.
-        if (qAbs(std::get<0>(Position) - std::get<0>(Parsed.position_)) > 1 ||
-            (Direction > 0 ? Position <= Parsed.position_ : Position >= Parsed.position_))
-            continue;
-        if (Result.isEmpty() || (Direction > 0 ? Position < Best : Position > Best))
-        {
-            Best = Position;
-            Result.clear();
-        }
-        if (Position == Best)
-            Result << Entry.absoluteFilePath();
+        Volumes.Consider(Entry.isDir() ? Entry.fileName() : Entry.completeBaseName(), Entry.absoluteFilePath());
     }
-    Result.sort();
-    return Result;
+    return Volumes.Paths();
 }
 } // namespace hc::document
 

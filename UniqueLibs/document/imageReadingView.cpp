@@ -1375,6 +1375,7 @@ void ImageReadingView::openSiblingBook(int Direction)
 {
     if (!book_ || volumePending_)
         return;
+    if (volumeNavigator_ && volumeNavigator_(Direction)) return;
     volumePending_ = true;
     emit Changed();
     const auto Path = book_->path_;
@@ -1409,6 +1410,13 @@ void ImageReadingView::openSiblingBook(int Direction)
     Watcher->setFuture(
         QtConcurrent::run(imagePool_.get(),[Path, Direction, Stop] { return NextImageBooks(Path, Direction, Stop->get_token()); }));
 }
+void ImageReadingView::LoadVolume(std::shared_ptr<ImageBook> Book)
+{
+    const int TabPolicy = watermarks_->TabPolicy();
+    Load(std::move(Book));
+    watermarks_->RestoreTabPolicy(TabPolicy);
+    GoTo(0);
+}
 void ImageReadingView::openVolumePath(const QString &Path)
 {
     volumePending_ = true;
@@ -1431,10 +1439,7 @@ void ImageReadingView::openVolumePath(const QString &Path)
                     return;
                 }
                 const auto Moves = std::exchange(pendingMoves_, {});
-                const int TabPolicy = watermarks_->TabPolicy();
-                Load(Result.Value());
-                watermarks_->RestoreTabPolicy(TabPolicy);
-                GoTo(0);
+                LoadVolume(Result.Value());
                 emit VolumeChanged(Path);
                 for (const auto& MoveKey : Moves) Move(MoveKey.first, MoveKey.second);
             });

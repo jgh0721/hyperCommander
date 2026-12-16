@@ -179,6 +179,13 @@ namespace hc::document
             if(!Last["profile"].toObject()["privateReading"].toBool() && Last["profile"].toObject()["resume"].toBool(hc::defaults::edit::EpubReading()["resume"].toBool()))RetryLocator=Last["locator"].toString();
         }
         const QSignalBlocker Block(this);
+        // A hosted volume step keeps the reader, its shortcuts and the fullscreen navigator alive.
+        if (Input.book_ && archiveFolderNavigation_ && reading_ && !reading_->isHidden() && originalImagePath_ != Input.path_) {
+            originalImagePath_ = Input.path_;
+            originalImageHash_ = Input.hash_;
+            reading_->LoadVolume(Input.book_);
+            return true;
+        }
         resetChrome();
         viewId_=Input.viewId_;encoding_=Input.encoding_;bom_=Input.bom_;eol_=Input.eol_;statusEol_=Input.eol_;readEncoding_=Input.encoding_;readDetection_=Input.detection_;
         originalImageBytes_ = viewId_ == "image" ? Input.bytes_ : QByteArray{};
@@ -380,6 +387,12 @@ namespace hc::document
             if(Input.bytes_.startsWith("GIF")||(Input.bytes_.startsWith("RIFF")&&Input.bytes_.mid(8,4)=="WEBP"))animation_->Load(Input.bytes_);
             auto* Mode=new QComboBox(toolbar_);Mode->setObjectName("imageReadingMode");Mode->setAccessibleName(tr("이미지 보기 모드"));Mode->addItems({tr("일반 이미지"),tr("코믹"),tr("웹툰")});Mode->hide();
             const auto Book = Input.book_;
+            // The host may bind the provider after the first page is displayed.
+            if (Book) reading_->SetVolumeNavigator([this](int Direction) {
+                if (!archiveFolderNavigation_) return false;
+                emit ArchiveImageStepRequested(Direction);
+                return true;
+            });
             const auto Path = Input.path_;
             // A fitted preview is not a full-resolution page. On session restore
             // the saved page can also differ from the file originally opened.

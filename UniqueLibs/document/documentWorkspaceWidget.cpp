@@ -1967,7 +1967,8 @@ namespace hc::document
             const bool Archive = !Token.isEmpty();
             if (Cancellation->stop_requested()) {
                 Tab->error_.clear();
-            }else if(!Result.HasValue()||Result.Value().viewId_!="image"||Result.Value().image_.isNull()||Result.Value().book_){
+            }else if(!Result.HasValue() || Result.Value().viewId_ != "image"
+                || (Tab->input_.book_ ? !Archive || !Result.Value().book_ : Result.Value().image_.isNull() || Result.Value().book_)){
                 Tab->error_=Result.HasValue()?"document-image-navigation-format":QString::fromStdString(Result.Failure().code_);
             }else if(Tab->Revision()!=Revision||Tab->saving_||!Tab->pendingToken_.isEmpty()){
                 Tab->error_="document-image-navigation-changed";
@@ -1982,7 +1983,7 @@ namespace hc::document
                     Tab->originalAuthority_ = !Archive;
                     Tab->originalSave_ = !Archive && !Tab->input_.partialImage_ && !(Tab->input_.source_.attributes_ & 1u) && !IsCompositeOnlyImage(Tab->input_.bytes_);
                     if (!Archive) Tab->readingPath_.clear();
-                    Tab->readingEntry_ = ReadingEntry;
+                    Tab->readingEntry_ = Tab->input_.book_ ? QString{} : ReadingEntry;
                     Tab->displayName_ = DisplayName;
                     Tab->recoveredName_.clear();
                     Tab->pane_->setProperty("hc.previewPath", Tab->path_);

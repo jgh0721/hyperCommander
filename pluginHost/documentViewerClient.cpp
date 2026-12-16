@@ -1,6 +1,8 @@
 ﻿#include "stdafx.h"
 #include "commonLibs/document/documentFormatSupport.hpp"
 #include "documentViewerClient.hpp"
+#include "imageArchiveBroker.hpp"
+#include "commonLibs/document/imageVolume.hpp"
 #include "commonLibs/document/documentHostProtocol.hpp"
 #include <QJsonDocument>
 #include <QJsonArray>
@@ -56,21 +58,23 @@ namespace hc::plugins
         return Error{ErrorCategory::Unavailable, "document-helper-startup-timeout"};
     }
     QString DocumentViewerClient::Bind(const std::shared_ptr<IContentSource>& Source, std::shared_ptr<IWritableStorage> Writer,
-        std::shared_ptr<IMaterializedFileLease> Lease, QByteArray Hash, bool EnableArchiveNavigation)
+        ProviderContentSource::ArchiveWriteback Writeback, std::shared_ptr<IMaterializedFileLease> Lease, QByteArray Hash, bool EnableArchiveNavigation)
     {
         const auto Entry = Source->Describe();
         const auto Content = std::dynamic_pointer_cast<ProviderContentSource>(Source);
         const auto Token = broker_.Bind(Entry, std::move(Writer), std::move(Lease), std::move(Hash),
-            Content ? Content->GetArchiveWriteback() : ProviderContentSource::ArchiveWriteback{});
-        if (!EnableArchiveNavigation || Token.isEmpty() || !Content || Entry.locator_.kind_ != LocatorKind::Archive
-            || Entry.locator_.nesting_.empty() || !imageExtensions_.contains(QFileInfo(QString::fromUtf8(Entry.name_)).suffix().toLower()))
+            std::move(Writeback));
+        const auto Name = QString::fromUtf8(Entry.name_);
+        const bool Books = ImageArchiveKindForPath(Name) != ImageArchiveKind::None;
+        if ((!EnableArchiveNavigation && !Books) || Token.isEmpty() || !Content || Entry.locator_.kind_ != LocatorKind::Archive
+            || Entry.locator_.nesting_.empty() || (!Books && !imageExtensions_.contains(QFileInfo(Name).suffix().toLower())))
             return Token;
         auto Folder = Entry.locator_;
         auto& Path = Folder.nesting_.back().entry_;
         const auto Slash = Path.rfind('/');
         if (const auto Provider = Content->ReadProvider(); Provider && Slash != std::string::npos) {
             Path.resize(std::max(std::size_t{1}, Slash));
-            archiveImages_.emplace(Token, ArchiveImage{std::make_shared<ArchiveFolder>(ArchiveFolder{Provider, std::move(Folder)}), Entry.id_});
+            archiveImages_.emplace(Token, ArchiveImage{std::make_shared<ArchiveFolder>(ArchiveFolder{Provider, std::move(Folder), Books}), Entry.id_});
         }
         return Token;
     }
@@ -91,7 +95,9 @@ namespace hc::plugins
                 auto Page = Cursor.Value()->Next(Context.maxPageItems_, Context).get();
                 if (!Page.HasValue()) return Page.Failure();
                 for (auto& Entry : Page.Value().entries_)
-                    if (!Entry.directory_ && imageExtensions_.contains(QFileInfo(QString::fromUtf8(Entry.name_)).suffix().toLower()))
+                    if (!Entry.directory_ && (Folder->books_
+                        ? ImageArchiveKindForPath(QString::fromUtf8(Entry.name_)) != ImageArchiveKind::None
+                        : imageExtensions_.contains(QFileInfo(QString::fromUtf8(Entry.name_)).suffix().toLower())))
                         Images.push_back(std::move(Entry));
                 if (Page.Value().end_) break;
             }
@@ -105,7 +111,22 @@ namespace hc::plugins
         if (Current == Images.end()) return Error{ErrorCategory::StaleRevision, "document-archive-image-changed"};
         if (Images.size() == 1) return QJsonObject{};
         const auto Count = std::ssize(Images);
-        const auto& Entry = Images[(std::distance(Images.begin(), Current) + Direction + Count) % Count];
+        auto Target = Images.begin() + (std::distance(Images.begin(), Current) + Direction + Count) % Count;
+        if (Folder->books_) {
+            document::AdjacentVolumes Volumes(QFileInfo(QString::fromUtf8(Current->name_)).completeBaseName(), Direction);
+            if (!Volumes.Valid()) return QJsonObject{};
+            for (const auto& Candidate : Images) {
+                if (const auto Stop = Context.Check(Folder->provider_->Id())) return *Stop;
+                const auto Name = QString::fromUtf8(Candidate.name_);
+                Volumes.Consider(QFileInfo(Name).completeBaseName(), Name);
+            }
+            const auto Names = Volumes.Paths();
+            if (Names.isEmpty()) return QJsonObject{};
+            const auto Name = Names.first().toUtf8().toStdString();
+            Target = std::find_if(Images.begin(), Images.end(), [&](const auto& Value) { return Value.name_ == Name; });
+            if (Target == Images.end()) return Error{ErrorCategory::StaleRevision, "document-archive-volume-changed"};
+        }
+        const auto& Entry = *Target;
         auto Lease = Materializer.Materialize({std::make_shared<ProviderContentSource>(Folder->provider_, Entry)}, Context).get();
         if (!Lease.HasValue()) return Lease.Failure();
         const auto NextToken = broker_.Bind(Entry, {}, Lease.Value());
@@ -124,7 +145,7 @@ namespace hc::plugins
         if (Result.HasValue() && Result.Value().contains("error")) return Error{ErrorCategory::InvalidRequest, Result.Value()["error"].toString().toStdString()};
         return Result;
     }
-    Result<QJsonObject> DocumentViewerClient::Poll(OperationContext Context, IMaterializer* Materializer)
+    Result<QJsonObject> DocumentViewerClient::Poll(OperationContext Context, IMaterializer* Materializer, ImageArchiveBroker* Archives)
     {
         auto Current = Call("DocumentState", {}, {}, {}, Context); if (!Current.HasValue()) return Current.Failure();
         state_ = Current.Value();
@@ -146,6 +167,10 @@ namespace hc::plugins
                 ? prepareArchiveImage(Tab["archiveNavigationToken"].toString(), Step["direction"].toInt(), *Materializer, Context)
                 : Result<QJsonObject>(Error{ErrorCategory::Unavailable, "document-archive-image-materializer"});
             auto Reply = Next.HasValue() ? std::move(Next.Value()) : QJsonObject{{"failure", QString::fromStdString(Next.Failure().code_)}};
+            if (Archives && Reply.contains("path")) {
+                const auto Binding = archiveImages_.find(Reply["sourceToken"].toString());
+                if (Binding != archiveImages_.end() && Binding->second.folder_->books_) Archives->Allow(Reply["path"].toString());
+            }
             Reply["action"] = "archiveImageResult";
             Reply["request"] = Step["request"];
             auto Completed = Call("Execute", Reply, Tab["documentId"].toString(), Tab["generation"].toString(), Context);

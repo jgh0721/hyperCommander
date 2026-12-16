@@ -16433,15 +16433,24 @@ private slots:
     {
         QTest::addColumn<QString>("Format");
         QTest::addColumn<bool>("Edit");
-        QTest::newRow("zip-view") << QString("zip") << false;
-        QTest::newRow("7z-edit") << QString("7z") << true;
-        QTest::newRow("iso-view") << QString("iso") << false;
-        QTest::newRow("iso-edit") << QString("iso") << true;
+        QTest::addColumn<int>("ComicDepth");
+        QTest::addColumn<bool>("Quick");
+        QTest::newRow("zip-view") << QString("zip") << false << 0 << false;
+        QTest::newRow("7z-edit") << QString("7z") << true << 0 << false;
+        QTest::newRow("iso-view") << QString("iso") << false << 0 << false;
+        QTest::newRow("iso-edit") << QString("iso") << true << 0 << false;
+        for (const int Depth : {1, 3, 9}) {
+            QTest::newRow(qPrintable(QString("comic-view-%1").arg(Depth))) << QString("zip") << false << Depth << false;
+            QTest::newRow(qPrintable(QString("comic-edit-%1").arg(Depth))) << QString("zip") << true << Depth << false;
+            QTest::newRow(qPrintable(QString("comic-quick-%1").arg(Depth))) << QString("zip") << false << Depth << true;
+        }
     }
     void archiveImageNavigationUi()
     {
         QFETCH(QString, Format);
         QFETCH(bool, Edit);
+        QFETCH(int, ComicDepth);
+        QFETCH(bool, Quick);
         const QDir TestRoot(qEnvironmentVariable("HC_UI_LOCAL_ROOT", QDir::tempPath()));
         QTemporaryDir Directory(TestRoot.filePath("archive-images-XXXXXX"));
         QVERIFY(Directory.isValid());
@@ -16463,12 +16472,34 @@ private slots:
 
         const auto Input = Directory.filePath("input");
         QVERIFY(QDir().mkpath(Input + "/photos"));
-        const std::vector<std::string> Files{"outside.jpg", "photos/a.jpg", "photos/b.txt", "photos/c.jpg"};
+        std::vector<std::string> Files{"outside.jpg", "photos/a.jpg", "photos/b.txt", "photos/c.jpg"};
         QImage Image(48, 32, QImage::Format_RGB32);
         Image.fill(Qt::red); QVERIFY(Image.save(Input + "/photos/a.jpg"));
         Image.fill(Qt::blue); QVERIFY(Image.save(Input + "/photos/c.jpg"));
         Image.fill(Qt::green); QVERIFY(Image.save(Input + "/outside.jpg"));
         { QFile Text(Input + "/photos/b.txt"); QVERIFY(Text.open(QIODevice::WriteOnly)); QCOMPARE(Text.write("skip"), 4); }
+        const auto Volume = [](int Level) { return Level == 1 ? QString("코믹01.zip") : QString("wrapper%1.zip").arg(Level); };
+        if (ComicDepth) {
+            Files = {"a.jpg", "c.jpg"};
+            for (int Level = 1; Level <= ComicDepth; ++Level) {
+                const auto Name = Volume(Level);
+                hc::plugins::ArchiveUpdate Create{(Input + "/" + Name).toStdString(),
+                    (Level == 1 ? Input + "/photos" : Input).toStdString(), Files};
+                Create.creation_ = hc::plugins::ArchiveCreationOptions{1, false};
+                auto Result = hc::plugins::MakeApprovedWcxBackend(hc::plugins::BuiltinSevenZipOptions())->Update(std::move(Create), {});
+                QVERIFY2(Result.HasValue(), Result.HasValue() ? "" : Result.Failure().code_.c_str());
+                Files = {Name.toStdString(), "outside.jpg"};
+                if (Level == 1) {
+                    hc::plugins::ArchiveUpdate Second{(Input + "/코믹02.zip").toStdString(), Input.toStdString(), {"outside.jpg"}};
+                    Second.creation_ = hc::plugins::ArchiveCreationOptions{1, false};
+                    auto Built = hc::plugins::MakeApprovedWcxBackend(hc::plugins::BuiltinSevenZipOptions())->Update(std::move(Second), {});
+                    QVERIFY2(Built.HasValue(), Built.HasValue() ? "" : Built.Failure().code_.c_str());
+                    QVERIFY(QFile::copy(Input + "/코믹02.zip", Input + "/다른작품02.zip"));
+                    Files.push_back("코믹02.zip");
+                    Files.push_back("다른작품02.zip");
+                }
+            }
+        }
         const auto ArchiveName = "pictures." + Format;
         const auto Archive = Directory.filePath(ArchiveName);
         if (Format == "iso") {
@@ -16507,6 +16538,62 @@ private slots:
             return static_cast<QWidget*>(nullptr);
         };
         auto* Focus = Select(ArchiveName); QVERIFY(Focus); QTest::keyClick(Focus, Qt::Key_Return);
+        if (ComicDepth) {
+            for (int Level = ComicDepth; Level >= 1; --Level) {
+                QTRY_VERIFY_WITH_TIMEOUT(!Model->IsLoading() && names(Model).contains(Volume(Level)), 15000);
+                Focus = Select(Volume(Level)); QVERIFY(Focus);
+                if (Level > 1) QTest::keyClick(Focus, Qt::Key_Return);
+            }
+            QPointer<CQuickView> Preview;
+            if (Quick) {
+                QTest::keyClick(Focus, Qt::Key_Q, Qt::ControlModifier);
+                auto* Target = panels_.back();
+                QTRY_VERIFY((Preview = qobject_cast<CQuickView*>(Target->GetFocusView(Target->CurrentTabIndex()))));
+            } else {
+                QTest::keyClick(Focus, Edit ? Qt::Key_F4 : Qt::Key_F3);
+                QTRY_VERIFY_WITH_TIMEOUT((Window = main_->findChild<QDialog*>("hc.document.workspace")), 15000);
+            }
+            QWidget* Owner = Quick ? static_cast<QWidget*>(Preview.data()) : Window.data();
+            QPointer<QtPluginViewerSurface> Surface = Owner->findChild<QtPluginViewerSurface*>(); QVERIFY(Surface);
+            const auto Document = [&] {
+                if (!Surface) return QJsonObject{{"error", "viewer closed"}};
+                const auto Tabs = Surface->Details().documentState_["documents"].toArray();
+                return Tabs.size() == 1 ? Tabs.first().toObject() : QJsonObject{};
+            };
+            const auto Loaded = [&](const QString& Name, int Pages) {
+                const auto Tab = Document();
+                return Tab["displayName"] == Name && !Tab["sourceToken"].toString().isEmpty()
+                    && Tab["imagePresentationReady"].toBool() && !Tab["canSave"].toBool()
+                    && Tab["view"].toObject()["reading"].toObject()["pageCount"].toInt() == Pages;
+            };
+            const auto Diagnostic = [&] { return QJsonDocument(Document()).toJson(QJsonDocument::Compact); };
+            QTRY_VERIFY2_WITH_TIMEOUT(Loaded("코믹01.zip", 2), Diagnostic().constData(), 20000);
+            if (!Quick) {
+                const auto Id = Document().value("documentId").toString();
+                QVERIFY(!Id.isEmpty());
+                QVERIFY(sendWlxKey(Window, VK_OEM_4, false));
+                QTest::qWait(400);
+                QVERIFY(Loaded("코믹01.zip", 2));
+                QVERIFY(sendWlxKey(Window, VK_OEM_6, false));
+                QTRY_VERIFY2_WITH_TIMEOUT(Loaded("코믹02.zip", 1), Diagnostic().constData(), 15000);
+                QCOMPARE(Document().value("documentId").toString(), Id);
+                QVERIFY(sendWlxKey(Window, VK_OEM_6, false));
+                QTest::qWait(400);
+                QVERIFY(Loaded("코믹02.zip", 1));
+                QVERIFY(sendWlxKey(Window, VK_OEM_4, false));
+                QTRY_VERIFY2_WITH_TIMEOUT(Loaded("코믹01.zip", 2), Diagnostic().constData(), 15000);
+                QCOMPARE(Document().value("documentId").toString(), Id);
+            }
+            if (Quick) {
+                auto* Bar = Preview->findChild<QToolBar*>(QString{}, Qt::FindDirectChildrenOnly); QVERIFY(Bar);
+                QTest::mouseClick(Bar->widgetForAction(Bar->actions().last()), Qt::LeftButton);
+                QTRY_VERIFY(Preview.isNull());
+            } else {
+                QVERIFY(sendWlxKey(Window, VK_ESCAPE, false));
+                QTRY_VERIFY_WITH_TIMEOUT(Window.isNull() || (Window->isHidden() && Window->objectName() == "hc.document.prepared"), 15000);
+            }
+            return;
+        }
         QTRY_VERIFY(!Model->IsLoading() && names(Model).contains("photos"));
         Focus = Select("photos"); QVERIFY(Focus); QTest::keyClick(Focus, Qt::Key_Return);
         QTRY_VERIFY(!Model->IsLoading() && names(Model).contains("a.jpg"));
@@ -16543,7 +16630,7 @@ private slots:
         const auto Hash = Initial["inputSha256"];
         QVERIFY(sendWlxKey(Window, VK_SPACE, false));
         QTRY_VERIFY_WITH_TIMEOUT(Shows("c.jpg"), 20000);
-        QCOMPARE(Document()["documentId"], Id);
+        QCOMPARE(Document().value("documentId").toString(), Id);
         QVERIFY(Document()["inputSha256"] != Hash);
         QVERIFY(!Document()["canSave"].toBool());
         QVERIFY(sendWlxKey(Window, VK_SPACE, false));

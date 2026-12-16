@@ -1,4 +1,5 @@
 ﻿#pragma once
+#include <functional>
 #include "UniqueLibs/ProductDefaults_Edit.hpp"
 #include "imageBook.hpp"
 #include "imageResampler.hpp"
@@ -68,6 +69,8 @@ class ImageReadingView final : public QAbstractScrollArea
     void Move(int Direction, bool OnePage = false);
     void GoTo(int Index, double Relative = 0);
     void OpenVolume(int Direction);
+    void LoadVolume(std::shared_ptr<ImageBook> Book);
+    void SetVolumeNavigator(std::function<bool(int)> Navigator) { volumeNavigator_ = std::move(Navigator); }
     void SeekProgress(int Value);
     QStringList PageNames() const;
     // Registered navigation commands; the key handling below keeps the same defaults.
@@ -207,6 +210,7 @@ class ImageReadingView final : public QAbstractScrollArea
     bool split_ = hc::defaults::edit::ImageReading()["split"].toBool();
     bool automaticNext_ = hc::defaults::edit::ImageReading()["automaticNext"].toBool();
     QList<QPair<int, bool>> pendingMoves_;
+    std::function<bool(int)> volumeNavigator_;
     bool volumePending_ = false, rebuilding_ = false;
     double zoom_ = hc::defaults::edit::ImageReading()["zoom"].toDouble();
     double brightness_ = hc::defaults::edit::ImageReading()["brightness"].toDouble();

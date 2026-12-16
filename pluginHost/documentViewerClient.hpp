@@ -5,6 +5,7 @@
 #include <map>
 namespace hc::plugins
 {
+    class ImageArchiveBroker;
     // One worker owns the negotiated workspace and all of its source leases.
     class DocumentViewerClient final
     {
@@ -13,15 +14,16 @@ namespace hc::plugins
         storage::Result<storage::Unit> Hello(storage::OperationContext Context);
         storage::Result<QJsonObject> Call(QString Type, QJsonObject Payload = {}, QString Document = {}, QString Generation = {}, storage::OperationContext Context = {});
         storage::Result<QJsonObject> Execute(QJsonObject Request, storage::OperationContext Context = {});
-        storage::Result<QJsonObject> Poll(storage::OperationContext Context, storage::IMaterializer* Materializer);
+        storage::Result<QJsonObject> Poll(storage::OperationContext Context, storage::IMaterializer* Materializer, ImageArchiveBroker* Archives);
         QString Bind(const std::shared_ptr<storage::IContentSource>& Source, std::shared_ptr<storage::IWritableStorage> Writer,
-            std::shared_ptr<storage::IMaterializedFileLease> Lease, QByteArray Hash, bool EnableArchiveNavigation);
+            storage::ProviderContentSource::ArchiveWriteback Writeback, std::shared_ptr<storage::IMaterializedFileLease> Lease, QByteArray Hash, bool EnableArchiveNavigation);
         bool HasArchiveFolder(const QString& Token) const { return archiveImages_.contains(Token); }
         void Close() { broker_.Close(); }
     private:
         struct ArchiveFolder {
             std::shared_ptr<storage::IStorageProvider> provider_;
             storage::Locator location_;
+            bool books_ = false;
             std::optional<std::vector<storage::EntrySnapshot>> images_;
         };
         struct ArchiveImage {

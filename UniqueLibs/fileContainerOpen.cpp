@@ -180,7 +180,10 @@ namespace hc::navigation
             const auto Rule = PluginApplicationRule::Parse(Choice.application_); if (!Rule.HasValue()) continue;
             auto Applies = Rule.Value().MatchesSource(Source, Context); if (!Applies.HasValue()) return Applies.Failure(); if (!Applies.Value()) continue;
             if (Choice.options_.approval_.reviewed_.format_ == PluginFormat::SevenZip && !BuiltinArchiveAllowed(Rule.Value(), Name)) continue;
-            const bool Chain = !Choice.dopus_ && Request.entry_.locator_.kind_ == LocatorKind::Archive && !Request.ancestors_.empty();
+            // Keep each recursive WCX chain bounded. Beyond it, mount the
+            // selected entry as a private read-only root owned by this tab.
+            const bool Chain = !Choice.dopus_ && Request.entry_.locator_.kind_ == LocatorKind::Archive
+                && !Request.ancestors_.empty() && Request.entry_.locator_.nesting_.size() < 8;
             if (!Native && !Chain && !Lease) {
                 auto Created = MakeNativeMaterializer(QDir::tempPath().toStdString()); if (!Created.HasValue()) return Created.Failure(); Materializer = Created.Value();
                 auto Staged = Materializer->Materialize({std::make_shared<ProviderContentSource>(Request.source_, Request.entry_)}, Context).get();
@@ -244,7 +247,6 @@ hc::storage::Result<hc::storage::Unit> CFSModel::EnterFile(const QModelIndex& In
         Request.entry_.name_ = Node->Name_.toStdString(); Request.source_ = MakeNativeReadProvider(Request.entry_.locator_.kind_);
     }
     if (!Request.source_) return Error{ErrorCategory::Unsupported, "file-container-source-unavailable"};
-    if (Request.entry_.locator_.nesting_.size() >= 8 || vecFs_.size() > 8) return Error{ErrorCategory::BudgetExceeded, "file-container-depth"};
     Request.candidates_ = hc::navigation::FileContainerCandidates();
     if (Request.candidates_.empty()) return Error{ErrorCategory::Unsupported, "file-container-not-supported"};
     if (const auto* Pack = dynamic_cast<nsHC::CFSPack*>(GetRoot().get())) Request.ancestors_ = Pack->ArchiveBackends();
