@@ -1,13 +1,14 @@
 ﻿#pragma once
 #include "HyperCommanderBuiltInPlugin/HyperTag/core/tagEdits.hpp"
-#include "UniqueLibs/components/componentManager.hpp"
+#include <memory>
+#include <stop_token>
 
 namespace hc::meta
 {
     class ExifToolBridge final
     {
     public:
-        explicit ExifToolBridge(const components::ComponentManager& Manager);
+        ExifToolBridge();
         ~ExifToolBridge();
         QString WriteCopy(void* Copy, const QString& Format, const QString& Key, const QString& Value,
             std::stop_token Stop = {}, int TimeoutMs = 30000);

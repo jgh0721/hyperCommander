@@ -1401,7 +1401,6 @@ namespace hc::tag
         meta::WriteOptions Options;
         Options.run_=QUuid::createUuid().toString(QUuid::Id128);
         Options.config_=settings::Paths().directory_;
-        Options.libraries_=QCoreApplication::applicationDirPath()+"/Libs";
         for (int I=0;I<model_->rowCount();++I) {
             if (model_->Row(I).missing_) continue;
             if (model_->Row(I).pending_.contains("tag.photo.taken") ||

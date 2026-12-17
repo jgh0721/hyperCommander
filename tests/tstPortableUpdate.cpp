@@ -187,8 +187,7 @@ void TagCarriers(const QString& Directory, const QString& SignedRoot)
     const auto Package = Path(L"Addons/WDX/HyperTag");
     std::filesystem::create_directories(Carrier / Package);
     std::map<Path, std::string> Preserved;
-    for (const auto Name : {L"meta/meta.db", L"Libs/ExifTool/exiftool.exe",
-            L"Libs/XMPToolkit/hc-xmp.dll", L"Addons/WDX/User/other.wdx64", L"config/settings.json"}) {
+    for (const auto Name : {L"meta/meta.db", L"Addons/WDX/User/other.wdx64", L"config/settings.json"}) {
         const auto File = Root / Name;
         std::filesystem::create_directories(File.parent_path());
         std::ofstream(File, std::ios::binary) << Utf8(Name);
@@ -264,7 +263,7 @@ void TagCarriers(const QString& Directory, const QString& SignedRoot)
         std::filesystem::remove(Root / Name);
     }
     Verify();
-    std::cout << "Tag carriers: promotion, retirement, recovery, removal and five user hashes passed\n";
+    std::cout << "Tag carriers: promotion, retirement, recovery, removal and " << Preserved.size() << " user hashes passed\n";
 }
 // Copies of carried root files (HyperCompare) to ROOT. Signed holds a signed Release
 // tree: its Libs/RootFiles carriers and HyperCommanderUpdater.exe as another product file.
@@ -425,9 +424,10 @@ int main(int Count, char** Arguments) {
             Reject([&] { ParseJson(std::string(25, '[') + "0" + std::string(25, ']')); });
             Reject([&] { Value.At("missing", Json::Kind::String); });
             for (const auto Text : {"../a", "C:/a", "a\\b", "a/file:stream", "a/NUL.txt", "a/CONIN$", "a/COM1", "a/file.", "a//b", "a/"}) Reject([&] { CheckRelative(Text); });
-            for (const auto Text : {"meta/meta.db", "Libs/ExifTool/tool.exe", "Libs/xmptoolkit/x.dll",
+            for (const auto Text : {"meta/meta.db",
                     "Addons/WDX/Other/plugin.wdx64", "Addons/WDX/HyperTag/user.wdx64", "HyperCommander.json", "HyperIndexer.json", "hc-indexd.exe.bak", "config/settings.json", "Addons/WCX/User/a.dll", ".update/active.json", "Plugins/User/a.dll", "HyperCompareOther.exe", "HyperCompareCli.exe.bak"}) Reject([&] { CheckProductRelative(Text); });
             for (const auto Text : {"Addons/WDX/HyperTag/hc_tag_core.dll", "Addons/WDX/HyperTag/hypertag.json", "Addons/WDX/HyperTag/source-lock.json",
+                    "Libs/ExifTool/exiftool.exe", "Libs/ExifTool/exiftool_files/perl532.dll", "Libs/ExifTool/exiftool_files/exiftool.pl", "Libs/XMPToolkit/hc-xmp.dll",
                     "Libs/RootFiles/Addons/WDX/HyperTag/hc_tag_core.dll", "Libs/libheif/libheif.dll", "Libs/Chromaprint/chromaprint.dll", "hc-indexd.exe", "Libs/RootFiles/hc-indexd.exe", "Addons/WCX/IsoImage/hc_isoimage_wcx.wcx64", "HyperCompare.exe", "HyperCompareCli.exe", "opengl32sw.dll", "Qt6Core.dll", "vcruntime140_1.dll", "d3dcompiler_47.dll", "Libs/platforms/qwindows.dll", "product-inventory.json"}) { CheckProductRelative(Text); ++Passed; }
             for (const auto Text : {"Qt6Core.exe", "opengl32sw.dll.bak", "Libs", "Qt6/Core.dll", "libs/platforms/qwindows.dll"}) Reject([&] { CheckProductRelative(Text); });
             for (const auto Text : {"HyperCompareOther.exe", "Addons/WCX/User/custom.dll"}) {

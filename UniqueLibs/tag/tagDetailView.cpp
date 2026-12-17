@@ -15,7 +15,9 @@
 /// 플랫폼/프레임워크 헤더파일( Windows, Boost, Qt, ... )
 #include <fmwidgets/Button.h>
 #include "HyperCommanderBuiltInPlugin/HyperTag/core/rawFields.hpp"
-#include "UniqueLibs/components/componentManager.hpp"
+#include "UniqueLibs/meta/tagEngines.hpp"
+#include <QFutureWatcher>
+#include <QtConcurrent/QtConcurrentRun>
 #include <QTableWidget>
 #include <QHeaderView>
 #include <QComboBox>
@@ -100,7 +102,13 @@ namespace hc::tag
         Bar->addWidget(Delete);
         Stack->addLayout(Bar);
         Pages->addWidget(Native);
-        exif_=bool(components::ComponentManager(components::Id::ExifTool).Acquire());
+        auto* Check=new QFutureWatcher<bool>(this);
+        connect(Check,&QFutureWatcherBase::finished,this,[this,Check] {
+            exif_=Check->result();
+            Check->deleteLater();
+            refreshRaw();
+        });
+        Check->setFuture(QtConcurrent::run([]{return bool(meta::AcquireEngine(meta::BundledEngine::ExifTool));}));
         connect(Add,&Button::clicked,this,[this]{editRaw(true);});
         connect(form_,&TagForm::addRaw,this,[this]{editRaw(true);});
         connect(Modify,&Button::clicked,this,[this]{editRaw(false);});
@@ -221,7 +229,7 @@ namespace hc::tag
             if (!Key) continue;
             const auto Targets=Groups.value(Key->scheme_);
             auto Issue=RawIssue(source_->Model()->Row(Targets.isEmpty() ? Rows.first() : Targets.first()).extension_,*Key);
-            if (Key->scheme_=="xmp" && !exif_ && Issue.isEmpty()) Issue=tr("ExifTool이 필요합니다.");
+            if (Key->scheme_=="xmp" && !exif_ && Issue.isEmpty()) Issue=tr("내장 ExifTool 확인이 필요합니다.");
             QString Value;
             bool First=true;
             for (int I : (Targets.isEmpty() ? Rows : Targets)) {
@@ -314,7 +322,7 @@ namespace hc::tag
             if (!source_ || Targets.isEmpty() || Rows!=source_->Targets()) Error=tr("편집할 수 있는 파일을 선택하세요.");
             else {
                 Error=RawIssue(source_->Model()->Row(Targets.first()).extension_,Native);
-                if (Error.isEmpty() && S=="xmp" && !exif_) Error=tr("ExifTool이 필요합니다.");
+                if (Error.isEmpty() && S=="xmp" && !exif_) Error=tr("내장 ExifTool 확인이 필요합니다.");
                 if (Error.isEmpty() && Create) for (int I : Targets) {
                     const auto& R=source_->Model()->Row(I);
                     if (R.original_.fields_.contains(Field) || R.pending_.contains(Field)) Error=tr("이미 있는 키입니다. 원본 탭에서 편집하세요.");

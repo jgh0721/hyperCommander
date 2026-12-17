@@ -745,16 +745,16 @@
         <translation>Replace the existing cover of that type.</translation>
     </message>
     <message>
-        <source>XMP Toolkit 구성요소가 필요합니다.</source>
-        <translation>XMP Toolkit is required.</translation>
+        <source>내장 XMP Toolkit을 확인할 수 없습니다.</source>
+        <translation>Could not verify the bundled XMP Toolkit.</translation>
     </message>
     <message>
-        <source>ExifTool 구성요소가 필요합니다.</source>
-        <translation>ExifTool is required.</translation>
+        <source>내장 ExifTool을 확인할 수 없습니다.</source>
+        <translation>Could not verify the bundled ExifTool.</translation>
     </message>
     <message>
-        <source>태그 관리의 형식과 엔진에서 구성요소 상태를 확인하세요.</source>
-        <translation>Check component status under Tag Management, Formats and Engines.</translation>
+        <source>태그 관리의 형식 · 엔진에서 확인 결과를 살펴보세요.</source>
+        <translation>Check the verification results under Tag Management → Formats · Engines.</translation>
     </message>
     <message>
         <source>기록한 태그 또는 미디어 본문이 예상과 다릅니다.</source>
@@ -2568,8 +2568,8 @@ No audio in the %1 selected items</translation>
         <translation>Work info</translation>
     </message>
     <message>
-        <source>ExifTool이 필요합니다.</source>
-        <translation>ExifTool is required.</translation>
+        <source>내장 ExifTool 확인이 필요합니다.</source>
+        <translation>The bundled ExifTool needs verification.</translation>
     </message>
     <message>
         <source>전체 값을 읽을 수 없습니다.</source>
@@ -3196,10 +3196,6 @@ No audio in the %1 selected items</translation>
         <translation>Engine</translation>
     </message>
     <message>
-        <source>ExifTool (없으면 읽기 전용)</source>
-        <translation>ExifTool (read-only if missing)</translation>
-    </message>
-    <message>
         <source>읽기 전용</source>
         <translation>Read-only</translation>
     </message>
@@ -3240,40 +3236,8 @@ No audio in the %1 selected items</translation>
         <translation>Chromaprint and KissFFT licenses and notices · </translation>
     </message>
     <message>
-        <source>선택 구성요소</source>
-        <translation>Optional components</translation>
-    </message>
-    <message>
-        <source>설치됨</source>
-        <translation>Installed</translation>
-    </message>
-    <message>
-        <source>설치되지 않음</source>
-        <translation>Not installed</translation>
-    </message>
-    <message>
-        <source>게시 정보 미확정 · 받기 불가</source>
-        <translation>Unpublished · Download unavailable</translation>
-    </message>
-    <message>
-        <source>제거…</source>
-        <translation>Remove…</translation>
-    </message>
-    <message>
-        <source>받기</source>
-        <translation>Download</translation>
-    </message>
-    <message>
-        <source>%1 작업은 즉시 실행되며 설정 취소로 되돌리지 않습니다. 계속할까요?</source>
-        <translation>%1 takes effect immediately. Canceling settings will not undo it. Continue?</translation>
-    </message>
-    <message>
-        <source>제거</source>
-        <translation>Remove</translation>
-    </message>
-    <message>
-        <source>설치</source>
-        <translation>Install</translation>
+        <source>ExifTool·XMP Toolkit·Expat 라이선스와 고지 · </source>
+        <translation>ExifTool, XMP Toolkit and Expat licenses and notices · </translation>
     </message>
     <message>
         <source>플러그인 관리에서 열기</source>
@@ -3282,6 +3246,10 @@ No audio in the %1 selected items</translation>
     <message>
         <source>외부 WDX</source>
         <translation>External WDX</translation>
+    </message>
+    <message>
+        <source>플러그인</source>
+        <translation>Plugins</translation>
     </message>
     <message>
         <source>빠른 편집</source>
@@ -3498,6 +3466,18 @@ No audio in the %1 selected items</translation>
     <message>
         <source>형식 · 엔진</source>
         <translation>Formats · Engines</translation>
+    </message>
+    <message>
+        <source>사진 태그 쓰기</source>
+        <translation>Photo tag writing</translation>
+    </message>
+    <message>
+        <source>내장 · %1 · SHA-256 확인됨</source>
+        <translation>Built in · %1 · SHA-256 verified</translation>
+    </message>
+    <message>
+        <source>내장 · %1 · SHA-256 확인 실패</source>
+        <translation>Built in · %1 · SHA-256 verification failed</translation>
     </message>
     <message>
         <source>공통</source>

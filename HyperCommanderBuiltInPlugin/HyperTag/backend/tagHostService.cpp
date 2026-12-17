@@ -1,9 +1,7 @@
 ﻿#include "stdafx.h"
 #include "tagHostService.hpp"
-#include "componentCatalog.hpp"
-#include <QCryptographicHash>
-#include <QFileInfo>
-#include <QDir>
+#include "UniqueLibs/meta/tagEngines.hpp"
+#include "heifModule.hpp"
 #include "HyperCommanderBuiltInPlugin/HyperTag/core/tagPatch.hpp"
 
 /// 모듈
@@ -129,27 +127,12 @@ namespace hc::tag {
             const auto Fields=DecodeFields(Policy["fields"].toObject());
             if (!Fields) return HostError("tag-xmp-request");
             auto Properties=PhotoProperties(*Fields);
-            if (Properties.isEmpty() || !QDir::isAbsolutePath(Library) || !Library.endsWith("/XMPToolkit/hc-xmp.dll"))
-                return HostError("tag-xmp-request");
-            plugins::WinHandle Locked(CreateFileW(Library.toStdWString().c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,
-                OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT,nullptr));
-            BY_HANDLE_FILE_INFORMATION Info{};
-            if (!Locked.Valid() || !GetFileInformationByHandle(Locked.Get(),&Info) || Info.nNumberOfLinks!=1 ||
-                Info.dwFileAttributes&FILE_ATTRIBUTE_REPARSE_POINT || Info.nFileSizeHigh || Info.nFileSizeLow>(8<<20))
-                return HostError("tag-xmp-file");
-            const auto Dll=bytesAt(Locked.Get(),0,Info.nFileSizeLow);
-            const auto Hash=QCryptographicHash::hash(Dll,QCryptographicHash::Sha256).toHex();
-            bool Allowed=false;
-            for (const auto& Row : QJsonDocument::fromJson(components::Catalog).array())
-                if (Row.toObject()["id"]=="XMPToolkit" &&
-                    Row.toObject()["files"].toObject()["hc-xmp.dll"].toString().toLatin1()==Hash) Allowed=true;
-#ifdef HC_TAG_XMP_TEST_SHA
-            if (Hash==HC_TAG_XMP_TEST_SHA) Allowed=true;
-#endif
-            if (!Allowed || Dll.isEmpty()) return HostError("tag-xmp-pin");
-            auto Module=LoadLibraryExW(QDir::toNativeSeparators(Library).toStdWString().c_str(),nullptr,LOAD_LIBRARY_SEARCH_SYSTEM32);
-            if (!Module) return HostError("tag-xmp-load");
-            auto Release=qScopeGuard([&] { FreeLibrary(Module); });
+            if (Properties.isEmpty()) return HostError("tag-xmp-request");
+            const auto Fixed=meta::AcquireEngine(meta::BundledEngine::XmpToolkit);
+            if (!Fixed || Library!=Fixed.executable_) return HostError("tag-xmp-pin");
+            EngineLibrary Xmp;
+            if (!Xmp.Load(Fixed.executable_,Fixed.sha256_)) return HostError("tag-xmp-load");
+            const auto Module=reinterpret_cast<HMODULE>(Xmp.NativeModule());
             using Update=int(*)(const char*,unsigned,const char*,const char*,char*,unsigned);
             const auto Write=reinterpret_cast<Update>(GetProcAddress(Module,"HcXmpWriteV1"));
             LARGE_INTEGER Size{};

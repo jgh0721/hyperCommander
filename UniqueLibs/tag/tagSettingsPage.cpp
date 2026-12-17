@@ -24,7 +24,7 @@
 #include <QJsonDocument>
 #include <QTimer>
 #include "UniqueLibs/productDefaults.hpp"
-#include "UniqueLibs/components/componentManager.hpp"
+#include "UniqueLibs/meta/tagEngines.hpp"
 #include "HyperCommanderBuiltInPlugin/HyperTag/builtin/builtinTag.hpp"
 #include <fmwidgets/Button.h>
 #include <fmwidgets/Label.h>
@@ -166,8 +166,8 @@ namespace hc::tag
         Add("MP3 · FLAC · OGG · Opus · M4A","●","TagLib");
         Add("WMA · WAV · AIFF · DSF · APE · WV","●","TagLib");
         Add("JPEG · TIFF · PNG","●","WIC · PNG");
-        Add("WebP · HEIC · AVIF",tr("ExifTool (없으면 읽기 전용)"),"RIFF · libheif · XMP");
-        Add("RAW","XMP Toolkit",".xmp");
+        Add("WebP · HEIC · AVIF","ExifTool","RIFF · libheif · XMP");
+        Add("RAW","XMP Toolkit","LibRaw · .xmp");
         Add("MP4 · MOV · MKV","●","TagLib");
         Add("WebM · AVI · TS · WMV",tr("읽기 전용"),"MediaInfo");
         auto* Head=Table->horizontalHeader();
@@ -196,6 +196,11 @@ namespace hc::tag
             if (I==1) QTimer::singleShot(0,Table,Fit);
         });
         Formats->addRow(Table);
+        const auto AddNotices=[&](QFormLayout* Rows,const QString& Prefix) {
+            auto* Notices=Link(tr("정보 › 오픈 소스"),Prefix);
+            connect(Notices,&QLabel::linkActivated,this,&TagSettingsPage::noticesRequested);
+            Rows->addRow(Notices);
+        };
         const auto AddEngine=[&](TagEngine Id,const QString& Title,const QString& Description,const QString& Prefix) {
             auto* Lib=CardRow(Engine,Title);
             auto*& Label=Id==TagEngine::Heif ? approvalLabel_ : fingerprintLabel_;
@@ -220,9 +225,7 @@ namespace hc::tag
                 emit edited();
             });
             Help(Lib,Description);
-            auto* Notices=Link(tr("정보 › 오픈 소스"),Prefix);
-            connect(Notices,&QLabel::linkActivated,this,&TagSettingsPage::noticesRequested);
-            Lib->addRow(Notices);
+            AddNotices(Lib,Prefix);
         };
         AddEngine(TagEngine::Heif,tr("libheif · HEIC / AVIF"),
             tr("같은 폴더 DLL을 모두 검토합니다. 적용 후 새로 시작하는 태그 호스트에서 해시가 일치할 때만 사용합니다."),
@@ -232,42 +235,28 @@ namespace hc::tag
             tr("Chromaprint와 KissFFT 라이선스와 고지 · "));
         fingerprintLabel_->setObjectName("tagChromaprintStatus");
         connect(this,&QTabWidget::currentChanged,this,[this](int Index){if (Index==1) checkFingerprint();});
-        auto* Optional=CardRow(Engine,tr("선택 구성요소"));
-        for (auto Id : {components::Id::ExifTool,components::Id::XmpToolkit}) {
-            components::ComponentManager Manager(Id);
-            auto* Control=new Button;
+        auto* Builtin=CardRow(Engine,tr("사진 태그 쓰기"));
+        for (auto Id : {meta::BundledEngine::ExifTool,meta::BundledEngine::XmpToolkit}) {
+            const bool Exif=Id==meta::BundledEngine::ExifTool;
             auto* Status=new QLabel;
-            auto* Component=new QHBoxLayout;
-            Component->addWidget(Status);
-            Component->addSpacing(8);
-            Control->setSizePolicy(QSizePolicy::Fixed,QSizePolicy::Fixed);
-            Component->addWidget(Control);
-            Component->addStretch();
-            auto Refresh=[Manager,Control,Status] {
-                const bool Installed=bool(Manager.Acquire());
-                Control->setEnabled(Installed || Manager.Published());
-                Status->setText(Installed ? tr("설치됨") : Manager.Published() ? tr("설치되지 않음") : tr("게시 정보 미확정 · 받기 불가"));
-                Control->setText(Installed ? tr("제거…") : tr("받기"));
-            };
-            Refresh();
-            Optional->addRow((Id==components::Id::ExifTool ? "ExifTool " : "XMP Toolkit ")+Manager.Version(),Component);
-            connect(Control,&Button::clicked,this,[this,Manager,Refresh,Control] {
-                const bool Remove=bool(Manager.Acquire());
-                if (QMessageBox::question(this,tr("선택 구성요소"),tr("%1 작업은 즉시 실행되며 설정 취소로 되돌리지 않습니다. 계속할까요?")
-                    .arg(Remove ? tr("제거") : tr("설치")),QMessageBox::Yes|QMessageBox::No,QMessageBox::No)!=QMessageBox::Yes) return;
-                Control->setEnabled(false);
-                auto* Watch=new QFutureWatcher<QString>(this);
-                connect(Watch,&QFutureWatcherBase::finished,this,[this,Watch,Refresh] {
-                    if (!Watch->result().isEmpty()) QMessageBox::warning(this,tr("선택 구성요소"),Watch->result());
-                    Watch->deleteLater();
-                    Refresh();
-                });
-                Watch->setFuture(QtConcurrent::run([Manager,Remove]{return Remove ? Manager.Remove() : Manager.Install(true);}));
+            Status->setObjectName(Exif ? "tagExifToolStatus" : "tagXmpStatus");
+            Status->setWordWrap(true);
+            Builtin->addRow(Exif ? "ExifTool" : "XMP Toolkit",Status);
+            auto* Watch=new QFutureWatcher<bool>(Status);
+            connect(Watch,&QFutureWatcherBase::finished,Status,[Watch,Status,Id] {
+                Status->setText((Watch->result() ? tr("내장 · %1 · SHA-256 확인됨") :
+                    tr("내장 · %1 · SHA-256 확인 실패")).arg(meta::EngineVersion(Id)));
+            });
+            connect(this,&QTabWidget::currentChanged,Status,[Watch,Status,Id](int Index) {
+                if (Index!=1 || Watch->isRunning()) return;
+                Status->setText(tr("엔진 확인 중…"));
+                Watch->setFuture(QtConcurrent::run([Id]{return bool(meta::AcquireEngine(Id));}));
             });
         }
+        AddNotices(Builtin,tr("ExifTool·XMP Toolkit·Expat 라이선스와 고지 · "));
         auto* Wdx=new Button(tr("플러그인 관리에서 열기"));
         Wdx->setSizePolicy(QSizePolicy::Fixed,QSizePolicy::Fixed);
-        Optional->addRow(tr("외부 WDX"),Wdx);
+        CardRow(Engine,tr("플러그인"))->addRow(tr("외부 WDX"),Wdx);
         connect(Wdx,&Button::clicked,this,&TagSettingsPage::pluginsRequested);
         Engine->addStretch();
         auto* Quick=Page(3,tr("빠른 편집"),new QWidget);

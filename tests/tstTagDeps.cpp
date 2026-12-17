@@ -57,6 +57,11 @@ void TagDepsTests::notices()
     QTemporaryDir Dir;
     QVERIFY(Dir.isValid());
     const QStringList Required = QStringLiteral(HC_TAG_NOTICES).split('|');
+    for (const auto* Engine : {"XMPToolkit", "Expat"}) {
+        const auto Archive = QString("Licenses/%1/source.tar.gz").arg(Engine);
+        QVERIFY(!Required.contains(Archive));
+        QVERIFY(!QFileInfo::exists(qEnvironmentVariable("HC_TAG_RUNTIME", HC_TAG_RUNTIME) + "/" + Archive));
+    }
     const auto Verify = [&] {
         QProcess Process;
         Process.start(qEnvironmentVariable("HC_TAG_CMAKE", HC_TAG_CMAKE), {"-DSOURCE=" + Dir.path(), "-P",

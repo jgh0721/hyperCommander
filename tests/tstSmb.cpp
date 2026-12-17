@@ -20764,9 +20764,29 @@ private slots:
             auto* Status=Tabs->findChild<QLabel*>("tagChromaprintStatus");
             QVERIFY(Scroll && Status);
             QTRY_VERIFY_WITH_TIMEOUT(Status->text().contains("SHA-256"),10000);
-            Scroll->ensureWidgetVisible(Status,0,180);
+            auto* Exif=Tabs->findChild<QLabel*>("tagExifToolStatus");
+            auto* Xmp=Tabs->findChild<QLabel*>("tagXmpStatus");
+            QVERIFY(Exif && Xmp);
+            bool PhotoNotices=false;
+            for (auto* Label : Scroll->findChildren<QLabel*>()) {
+                if (!Label->text().startsWith("ExifTool·XMP Toolkit·Expat 라이선스와 고지 · ")) continue;
+                QVERIFY(Label->text().contains("정보 › 오픈 소스"));
+                QVERIFY(Label->textInteractionFlags().testFlag(Qt::LinksAccessibleByKeyboard));
+                PhotoNotices=true;
+            }
+            QVERIFY(PhotoNotices);
+            // The DLL-only UI harness omits the Perl launcher and scripts. Exercise
+            // its failure label as well as the fully staged runtime's success label.
+            const auto ExpectedExif=QFileInfo::exists(QCoreApplication::applicationDirPath()+"/Libs/ExifTool/exiftool.exe")
+                ? QString("내장 · 13.68 · SHA-256 확인됨") : QString("내장 · 13.68 · SHA-256 확인 실패");
+            QTRY_COMPARE_WITH_TIMEOUT(Exif->text(),ExpectedExif,15000);
+            QTRY_COMPARE_WITH_TIMEOUT(Xmp->text(),QString("내장 · 2025.03 · SHA-256 확인됨"),15000);
+            Scroll->ensureWidgetVisible(Xmp,0,120);
             QVERIFY(Capture(Dialog,"engines"));
             QVERIFY(Capture(*Scroll->widget(),"engines-full"));
+            Theme.setScheme(fm::style::ThemeManager::Scheme::Light);
+            QVERIFY(Capture(*Scroll->widget(),"engines-light"));
+            Theme.setScheme(fm::style::ThemeManager::Scheme::Dark);
             Tabs->setCurrentIndex(Previous);
         }
         {
@@ -21029,6 +21049,15 @@ private slots:
                 const QStringList Names{"mSet","eng","cache","svc","quickSettings"};
                 for (int I=0;I<Names.size();++I) {
                     Tabs->setCurrentIndex(I);
+                    if (I==1) {
+                        auto* Exif=Tabs->findChild<QLabel*>("tagExifToolStatus");
+                        auto* Xmp=Tabs->findChild<QLabel*>("tagXmpStatus");
+                        QVERIFY(Exif && Xmp);
+                        QTRY_VERIFY_WITH_TIMEOUT(Exif->text().startsWith("내장 · 13.68 · SHA-256"),15000);
+                        QTRY_VERIFY_WITH_TIMEOUT(Xmp->text().contains("SHA-256 확인됨"),15000);
+                        for (auto* Button : Tabs->currentWidget()->findChildren<QPushButton*>())
+                            QVERIFY(Button->text()!="받기" && Button->text()!="제거…");
+                    }
                     captureTagScreen(&Dialog,Names[I]);
                 }
                 Tabs->setCurrentIndex(2);

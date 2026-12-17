@@ -5,109 +5,84 @@
 /// UIs
 /// 기타 헤더파일
 /// 고유 라이브러리
-#include "componentFixture.hpp"
+#include "UniqueLibs/meta/tagEngines.hpp"
 /// 공통 라이브러리
 #include "commonLibs/cmnIncludeLibrary.hpp"
 /// 외부 라이브러리
 /// 선언 헤더파일들
 /// 플랫폼/프레임워크 헤더파일( Windows, Boost, Qt, ... )
 #include <QtTest>
-#include <QLockFile>
 
 DECLARE_CMNLIBSV2_NAMESPACE
 
-Q_LOGGING_CATEGORY(lcComponentTests,"hc.tests.Components")
+Q_LOGGING_CATEGORY(lcComponentTests,"hc.tests.TagEngines")
 
-namespace {
-    using namespace hc::components;
-    using namespace hc::tests;
+using namespace hc::meta;
 
-    QString writeZip(const QTemporaryDir& Temp,const QString& Entry="exiftool(-k).exe")
+void ComponentTests::bundled()
+{
+    for (auto Engine : {BundledEngine::ExifTool,BundledEngine::XmpToolkit}) {
+        const auto Lease=AcquireEngine(Engine);
+        QVERIFY(Lease);
+        QCOMPARE(Lease.sha256_.size(),64);
+        QVERIFY(!EngineVersion(Engine).isEmpty());
+        QVERIFY(QFileInfo(Lease.executable_).isAbsolute());
+        if (Engine==BundledEngine::ExifTool) {
+            const QDir Runtime(QFileInfo(Lease.executable_).absolutePath()+"/exiftool_files");
+            QVERIFY(!Runtime.exists("lib/Math/BigInt/GMP.pm"));
+            QVERIFY(!Runtime.exists("lib/auto/Math/BigInt/GMP/GMP.xs.dll"));
+            for (const auto* Name : {"lib/Math/BigInt/Calc.pm","lib/Image/ExifTool/BZZ.pm",
+                    "libgcc_s_seh-1.dll","libstdc++-6.dll","libwinpthread-1.dll"})
+                QVERIFY2(Runtime.exists(Name),Name);
+        }
+    }
+}
+
+void ComponentTests::tampering_data()
+{
+    QTest::addColumn<QString>("Relative");
+    for (auto Path : {"ExifTool/exiftool.exe","ExifTool/exiftool_files/perl532.dll",
+            "ExifTool/exiftool_files/lib/Image/ExifTool.pm","XMPToolkit/hc-xmp.dll"})
+        QTest::newRow(Path)<<QString(Path);
+}
+
+void ComponentTests::tampering()
+{
+    QFETCH(QString,Relative);
+    const bool Exif=Relative.startsWith("ExifTool/");
+    const auto Engine=Exif ? BundledEngine::ExifTool : BundledEngine::XmpToolkit;
+    const auto Folder=Exif ? "Libs/ExifTool" : "Libs/XMPToolkit";
+    QTemporaryDir Root;
+    QVERIFY(Root.isValid());
+    QVERIFY(!VerifyEngine(Engine,Root.path()));
+    const QDir App(QCoreApplication::applicationDirPath());
+    if (QFileInfo::exists(App.filePath("product-inventory.json")))
+        QVERIFY(QFile::copy(App.filePath("product-inventory.json"),Root.filePath("product-inventory.json")));
+    QDirIterator Files(App.filePath(Folder),QDir::Files,QDirIterator::Subdirectories);
+    while (Files.hasNext()) {
+        const auto Name=Files.next();
+        const auto Dest=Root.filePath(App.relativeFilePath(Name));
+        QVERIFY(QDir().mkpath(QFileInfo(Dest).absolutePath()));
+        QVERIFY(QFile::copy(Name,Dest));
+    }
+    if (Relative=="ExifTool/exiftool.exe") {
+        QFile Extra(Root.filePath("Libs/ExifTool/exiftool_files/lib/unlisted.pm"));
+        QVERIFY(Extra.open(QIODevice::NewOnly|QIODevice::WriteOnly));
+        Extra.close();
+        QVERIFY(!VerifyEngine(Engine,Root.path()));
+        QVERIFY(Extra.remove());
+    }
+    QFile File(Root.filePath("Libs/"+Relative));
     {
-        hc::document::epub::detail::StoredZipWriter Writer({});
-        Writer.Add("exiftool-13.68_64/"+Entry,"fixture");
-        Writer.Add("exiftool-13.68_64/docs/notice","license");
-        QFile Zip(Temp.filePath("tool.zip"));
-        if (!Zip.open(QIODevice::WriteOnly) || Zip.write(Writer.Finish())<=0) return {};
-        return Zip.fileName();
+        const auto Lease=VerifyEngine(Engine,Root.path());
+        QVERIFY(Lease);
+        QVERIFY(!File.open(QIODevice::ReadWrite));
     }
-}
-
-void ComponentTests::lockedCatalog()
-{
-    for (auto Kind : {Id::ExifTool,Id::XmpToolkit}) {
-        ComponentManager Manager(Kind);
-        QVERIFY(!Manager.Published());
-        QCOMPARE(Manager.Install(true),QString("component-unpublished"));
-        QVERIFY(!Manager.Acquire());
-    }
-}
-
-void ComponentTests::install()
-{
-    QTemporaryDir Temp;
-    ComponentManager Manager(Id::ExifTool,Temp.filePath("Libs"));
-    auto Pin=manifest(writeZip(Temp));
-    Manager.InjectFixture(Pin);
-    QVERIFY(Manager.Published());
-    QCOMPARE(Manager.Install(false),QString("component-consent"));
-    std::stop_source Stop;
-    QCOMPARE(Manager.Install(true,Stop.get_token(),[&](qint64,qint64) { Stop.request_stop(); }),QString("component-cancelled"));
-    QVERIFY(!QFileInfo::exists(Manager.Directory()));
-    QCOMPARE(Manager.Install(true),QString());
-    {
-        auto Locked=Manager.Acquire();
-        QVERIFY(Locked);
-        QVERIFY(Locked.executable_.endsWith("Libs/ExifTool/exiftool.exe"));
-        QCOMPARE(Manager.Remove(),QString("component-locked"));
-        QCOMPARE(Manager.Install(true),QString("component-locked"));
-    }
-    QLockFile Other(Manager.Directory()+".lock");
-    QVERIFY(Other.tryLock());
-    QCOMPARE(Manager.Install(true),QString("component-locked"));
-    Other.unlock();
-    QVERIFY(QDir().rename(Manager.Directory(),Manager.Directory()+".previous"));
-    QCOMPARE(Manager.Recover(),QString());
-    QVERIFY(Manager.Acquire());
-    QCOMPARE(Manager.Install(true),QString());
-    QCOMPARE(Manager.Remove(),QString());
-    QVERIFY(!Manager.Acquire());
-}
-
-void ComponentTests::reject()
-{
-    QTemporaryDir Temp;
-    ComponentManager Manager(Id::ExifTool,Temp.filePath("Libs"));
-    const auto Path=writeZip(Temp);
-    const auto Good=manifest(Path);
-    for (auto Field : {"archive","files","signer"}) {
-        auto Bad=Good;
-        if (QString(Field)=="files") {
-            auto Files=Bad["files"].toObject();
-            Files["exiftool.exe"]=QString(64,'0');
-            Bad["files"]=Files;
-        } else Bad[Field]=QString(64,'0');
-        Manager.InjectFixture(Bad);
-        QCOMPARE(Manager.Install(true),QString(Field)== "archive" ? QString("component-hash") :
-            QString(Field)=="files" ? QString("component-file-hash") : QString("component-signature"));
-        QVERIFY(!QFileInfo::exists(Manager.Directory()));
-    }
-    QFile Fixture(Path);
-    QVERIFY(Fixture.open(QIODevice::ReadOnly));
-    auto Bytes=Fixture.readAll();
-    Fixture.close();
-    Bytes.replace("docs/notice","../hackedxx");
-    QVERIFY(Fixture.open(QIODevice::WriteOnly));
-    QCOMPARE(Fixture.write(Bytes),Bytes.size());
-    Fixture.close();
-    auto Escape=Good;
-    Escape["archive"]=sha(Bytes);
-    Manager.InjectFixture(Escape);
-    QCOMPARE(Manager.Install(true),QString("component-zip"));
-    QVERIFY(!QFileInfo::exists(Temp.filePath("hackedxx")));
-    ComponentManager Denied(Id::ExifTool,Path);
-    Denied.InjectFixture(Good);
-    QCOMPARE(Denied.Install(true),QString("component-change-location"));
+    QVERIFY(File.open(QIODevice::ReadWrite));
+    char Byte{};
+    QVERIFY(File.getChar(&Byte) && File.seek(0) && File.putChar(Byte^1));
+    File.close();
+    QVERIFY(!VerifyEngine(Engine,Root.path()));
 }
 
 QTEST_GUILESS_MAIN(ComponentTests)

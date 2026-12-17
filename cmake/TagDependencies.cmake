@@ -18,7 +18,11 @@ function(hc_tag_source Name)
     string(JSON Url GET "${TagLock}" sources ${Name} url)
     string(JSON Hash GET "${TagLock}" sources ${Name} sha256)
     string(JSON Notice GET "${TagLock}" sources ${Name} notice)
-    set(Archive "${HC_TAG_CACHE}/${Name}-${Hash}.tar.gz")
+    set(Extension tar.gz)
+    if(Url MATCHES "[.]zip$")
+        set(Extension zip)
+    endif()
+    set(Archive "${HC_TAG_CACHE}/${Name}-${Hash}.${Extension}")
     file(MAKE_DIRECTORY "${HC_TAG_CACHE}")
     file(LOCK "${HC_TAG_CACHE}/${Name}.lock" GUARD FUNCTION TIMEOUT 180)
     if(NOT EXISTS "${Archive}")
@@ -35,7 +39,7 @@ function(hc_tag_source Name)
     endif()
     if(NOT EXISTS "${TagSources}/${Name}/${Notice}")
         set(Stage "${TagSources}/unpack-${Name}")
-        file(ARCHIVE_EXTRACT INPUT "${Archive}" DESTINATION "${Stage}")
+        file(ARCHIVE_EXTRACT INPUT "${Archive}" DESTINATION "${Stage}" ${ARGN})
         file(GLOB Root "${Stage}/*")
         if(NOT EXISTS "${Root}/${Notice}")
             message(FATAL_ERROR "Missing upstream notice for ${Name}")
@@ -146,6 +150,9 @@ foreach(Script IN ITEMS TagDependencies TagNotices)
     configure_file("${CMAKE_CURRENT_LIST_DIR}/${Script}.cmake" "${TagStage}/HyperTag/${Script}.cmake" COPYONLY)
 endforeach()
 add_custom_target(hc_tag_notices
+    # The inventory scans all deployed licenses, including leftovers from incremental builds.
+    COMMAND "${CMAKE_COMMAND}" -E rm -f "${CMAKE_BINARY_DIR}/$<CONFIG>/Licenses/XMPToolkit/source.tar.gz"
+        "${CMAKE_BINARY_DIR}/$<CONFIG>/Licenses/Expat/source.tar.gz"
     COMMAND "${CMAKE_COMMAND}" -E copy_directory_if_different "${TagStage}" "${CMAKE_BINARY_DIR}/$<CONFIG>/Licenses"
     COMMAND "${CMAKE_COMMAND}" "-DSOURCE=${CMAKE_BINARY_DIR}/$<CONFIG>" -P "${CMAKE_CURRENT_LIST_DIR}/TagNotices.cmake"
     VERBATIM)

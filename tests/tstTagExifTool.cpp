@@ -5,7 +5,7 @@
 /// UIs
 /// 기타 헤더파일
 /// 고유 라이브러리
-#include "componentFixture.hpp"
+#include "UniqueLibs/meta/tagEngines.hpp"
 #include "UniqueLibs/meta/exifToolBridge.hpp"
 #include "UniqueLibs/meta/safeTagWriter.hpp"
 #include "UniqueLibs/meta/mediaPayload.hpp"
@@ -24,17 +24,12 @@ Q_LOGGING_CATEGORY(lcExifTests,"hc.tests.ExifTool")
 
 namespace {
     using namespace hc;
-    using namespace hc::components;
     using namespace hc::meta;
-    ComponentManager Tool(Id::ExifTool,".");
-    ComponentManager Xmp(Id::XmpToolkit,".");
-    std::unique_ptr<QTemporaryDir> Base;
-    QString root() { return qEnvironmentVariable("HC_TAG_TEST_ROOT"); }
     QString sample(const QString& Ext)
     {
         return QCoreApplication::applicationDirPath()+(Ext=="jpg" ? "/tag-data/core/sample." : "/tag-data/extra/sample.")+Ext;
     }
-    QString edit(const QString& Path,const QString& Field,const QString& Before,const QString& After,bool Installed=true)
+    QString edit(const QString& Path,const QString& Field,const QString& Before,const QString& After)
     {
         plugins::WinHandle File(CreateFileW(Path.toStdWString().c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,0,nullptr));
         auto Key=OpenedKey(File.Get(),Path);
@@ -51,7 +46,6 @@ namespace {
         C.values_.append(TagValue{After});
         WriteOptions O;
         O.config_=QFileInfo(Path).absolutePath();
-        if (Installed) { O.exif_=&Tool; O.xmp_=&Xmp; }
         operations::FileJobService Jobs(operations::FileJobService::Events(),O.config_+"/jobs",false,false,2);
         auto Task=SafeTagWriter::Submit(Jobs,{*Key,{C}},O);
         if (!Task.HasValue()) return QString::fromStdString(Task.Failure().code_);
@@ -62,24 +56,15 @@ namespace {
     QByteArray inspect(const QString& Path,const QString& Tag)
     {
         QProcess P;
-        P.start(root()+"/exiftool-13.68_64/exiftool.exe",{"-config","","-b","-"+Tag,Path});
+        P.start(QCoreApplication::applicationDirPath()+"/Libs/ExifTool/exiftool.exe",{"-config","","-b","-"+Tag,Path});
         return P.waitForFinished(15000) && !P.exitCode() ? P.readAllStandardOutput() : QByteArray{};
     }
 }
 
 void TagExifToolTests::initTestCase()
 {
-    QVERIFY(!root().isEmpty() && QFileInfo::exists(root()+"/.owner"));
-    Base=std::make_unique<QTemporaryDir>();
-    const auto Libs=Base->filePath("Libs");
-    Tool=ComponentManager(Id::ExifTool,Libs);
-    Xmp=ComponentManager(Id::XmpToolkit,Libs);
-    const auto Pin=tests::manifest(root()+"/exiftool-13.68_64.zip");
-    QCOMPARE(Pin["archive"].toString(),QString("5a8826d52ecbf52147ad97326b00b35e00168b83fa068931f11be3984295b7bf"));
-    Tool.InjectFixture(Pin);
-    QCOMPARE(Tool.Install(true),QString());
-    Xmp.InjectFixture(tests::manifest(root()+"/xmp-test.zip","XMPToolkit"));
-    QCOMPARE(Xmp.Install(true),QString());
+    QVERIFY(AcquireEngine(BundledEngine::ExifTool));
+    QVERIFY(AcquireEngine(BundledEngine::XmpToolkit));
 }
 
 void TagExifToolTests::missing()
@@ -88,7 +73,10 @@ void TagExifToolTests::missing()
     for (const auto& Ext : QStringList{"webp","heic","avif","dng"}) {
         const auto Path=Dir.filePath("original."+Ext);
         QVERIFY(QFile::copy(sample(Ext),Path));
-        QCOMPARE(edit(Path,"tag.comment",{},"new",false),Ext=="dng" ? QString("tag-xmp-missing") : QString("tag-exiftool-missing"));
+        const auto Name=AcquireEngine(Ext=="dng" ? BundledEngine::XmpToolkit : BundledEngine::ExifTool).executable_;
+        plugins::WinHandle Unavailable(CreateFileW(Name.toStdWString().c_str(),GENERIC_READ,0,nullptr,OPEN_EXISTING,0,nullptr));
+        QVERIFY(Unavailable.Valid());
+        QCOMPARE(edit(Path,"tag.comment",{},"new"),Ext=="dng" ? QString("tag-xmp-missing") : QString("tag-exiftool-missing"));
         QVERIFY(!QFileInfo::exists(Dir.filePath("original.xmp")));
     }
 }
@@ -98,7 +86,7 @@ void TagExifToolTests::protocol()
     QTemporaryDir Dir;
     const auto Path=Dir.filePath("한글.webp.hc-"+QUuid::createUuid().toString(QUuid::Id128)+".tmp");
     QVERIFY(QFile::copy(sample("webp"),Path));
-    ExifToolBridge Bridge(Tool);
+    ExifToolBridge Bridge;
     const QString Value="first\n{ready1}\n-execute2\n-stay_open\nFalse";
     plugins::WinHandle File(CreateFileW(Path.toStdWString().c_str(),GENERIC_READ|GENERIC_WRITE,0,nullptr,OPEN_EXISTING,0,nullptr));
     QCOMPARE(Bridge.WriteCopy(File.Get(),"webp","tag.comment","timeout",{},1),QString("tag-exiftool-timeout"));

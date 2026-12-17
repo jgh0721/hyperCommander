@@ -5,7 +5,7 @@ class ComponentTests : public QObject
 {
     Q_OBJECT
 private slots:
-    void lockedCatalog();
-    void install();
-    void reject();
+    void bundled();
+    void tampering_data();
+    void tampering();
 };

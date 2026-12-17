@@ -18,17 +18,23 @@ Import-Module (Join-Path $PSScriptRoot 'ProductSigning.psm1') -Force -DisableNam
     }
 }
 $Floor=Get-UpdateFloor
-foreach($Name in 'meta/meta.db','Libs/ExifTool/tool.exe','Libs/XMPToolkit/tool.dll','Addons/WDX/User/custom.wdx64','Addons/WDX/HyperTag/extra.wdx'){
+foreach($Name in 'meta/meta.db','Addons/WDX/User/custom.wdx64','Addons/WDX/HyperTag/extra.wdx'){
     if(Test-UpdateOwnedPath $Name (Get-UpdateOwnership)){throw "Invalid ownership: $Name"}
 }
-$Fingerprint='Libs/Chromaprint/chromaprint.dll'
-if(-not (Test-UpdateOwnedPath $Fingerprint (Get-UpdateOwnership)) -or -not (Test-UpdateOwnedPath $Fingerprint $Floor.ownership)){
-    throw 'Chromaprint must be product-owned at the updater floor'
+$TagEngines=@('Libs/Chromaprint/chromaprint.dll','Libs/XMPToolkit/hc-xmp.dll','Libs/ExifTool/exiftool.exe',
+    'Libs/ExifTool/exiftool_files/perl532.dll','Libs/ExifTool/exiftool_files/exiftool.pl')
+foreach($Name in $TagEngines){
+    if(-not (Test-UpdateOwnedPath $Name (Get-UpdateOwnership)) -or -not (Test-UpdateOwnedPath $Name $Floor.ownership)){
+        throw "Tag engine must be product-owned at the updater floor: $Name"
+    }
 }
-function Assert-Fingerprint([string]$Root){
-    $Entry=@((Get-Content -LiteralPath (Join-Path $Root 'product-inventory.json') -Raw -Encoding UTF8|ConvertFrom-Json).files | Where-Object path -CEQ $Fingerprint)
-    if($Entry.Count -ne 1 -or (Get-FileHash -LiteralPath (Join-Path $Root $Fingerprint) -Algorithm SHA256).Hash -ine $Entry[0].sha256){
-        throw 'Chromaprint was not installed from the candidate inventory'
+function Assert-TagEngines([string]$Root){
+    $Inventory=Get-Content -LiteralPath (Join-Path $Root 'product-inventory.json') -Raw -Encoding UTF8|ConvertFrom-Json
+    foreach($Name in $TagEngines){
+        $Entry=@($Inventory.files | Where-Object path -CEQ $Name)
+        if($Entry.Count -ne 1 -or (Get-FileHash -LiteralPath (Join-Path $Root $Name) -Algorithm SHA256).Hash -ine $Entry[0].sha256){
+            throw "Tag engine was not installed from the candidate inventory: $Name"
+        }
     }
 }
 foreach($Name in $Floor.carried){
@@ -90,7 +96,7 @@ if($PreservationOnly){
     $Tx=New-Transaction $Root
     $Hashes=Original-Hashes $Root
     $User=@{}
-    foreach($Name in 'Libs/ExifTool/exiftool.exe','Libs/XMPToolkit/hc-xmp.dll','meta/meta.db','Addons/WDX/User/custom.wdx64','config/settings.json'){
+    foreach($Name in 'meta/meta.db','Addons/WDX/User/custom.wdx64','config/settings.json'){
         $Path=Join-Path $Root $Name
         [IO.Directory]::CreateDirectory((Split-Path $Path -Parent))|Out-Null
         [IO.File]::WriteAllText($Path,[Guid]::NewGuid().ToString())
@@ -101,7 +107,7 @@ if($PreservationOnly){
     Proof 'legacy-carrier-promotion' 'Nested plugin files and sibling WDX preservation'
     $Arguments=@('apply',$Root,$Tx,"$PID",'1')
     $null=Invoke-Probe $Arguments
-    $null=Invoke-Probe @('verify',$CandidatePackage,$Root);Assert-Fingerprint $Root
+    $null=Invoke-Probe @('verify',$CandidatePackage,$Root);Assert-TagEngines $Root
     Assert-Original $Root $User
     $null=Invoke-Probe @('recover',$Root)
     Assert-Original $Root $Hashes
@@ -113,7 +119,7 @@ if($PreservationOnly){
     $null=Invoke-Probe @('promote',$Root)
     $null=Invoke-Probe @('retire',$Root)
     Assert-Original $Root $User
-    Assert-Fingerprint $Root
+    Assert-TagEngines $Root
     Proof 'preservation-rollback-repeat' $User
     return
 }
@@ -151,7 +157,7 @@ $Plugin=Join-Path $Root 'Addons/WCX/UserPlugin/custom.dat';[IO.Directory]::Creat
 [IO.File]::WriteAllText($Plugin,'user-plugin-bytes',[Text.UTF8Encoding]::new($false))
 $SentinelHash=(Get-FileHash -LiteralPath $Sentinel -Algorithm SHA256).Hash;$PluginHash=(Get-FileHash -LiteralPath $Plugin -Algorithm SHA256).Hash
 $Preserved=@{}
-foreach($Name in 'Libs/ExifTool/exiftool.exe','Libs/XMPToolkit/hc-xmp.dll','meta/meta.db','Addons/WDX/User/custom.wdx64'){
+foreach($Name in 'meta/meta.db','Addons/WDX/User/custom.wdx64'){
     $Path=Join-Path $Root $Name
     [IO.Directory]::CreateDirectory((Split-Path $Path -Parent))|Out-Null
     [IO.File]::WriteAllText($Path,[Guid]::NewGuid().ToString())
@@ -228,7 +234,7 @@ if(-not $Child.WaitForExit(120000)){$Child.Kill();throw 'Transient lock apply ti
 if($Child.ExitCode -ne 0){throw "Transient file lock rolled the update back: $($Out.GetAwaiter().GetResult())$($Err.GetAwaiter().GetResult())"};$Child.Dispose()
 Assert-Original $Root $Preserved
 Proof 'transient-file-lock-retry' 'Move retried until a briefly held product file was released'
-$null=Invoke-Probe @('verify',$CandidatePackage,$Root);Assert-Fingerprint $Root;$null=Invoke-Probe @('gate',$Root)
+$null=Invoke-Probe @('verify',$CandidatePackage,$Root);Assert-TagEngines $Root;$null=Invoke-Probe @('gate',$Root)
 $null=Invoke-Probe @('recover',$Root);Assert-Original $Root $Hashes;Proof 'installed-before-health-recovery' 'Candidate verified; explicit recovery restored baseline'
 $null=Invoke-Probe $Arguments
 $Retired=Join-Path $Root ('.update/'+[Guid]::NewGuid().ToString());$Protected=Join-Path $Root ('.update/'+[Guid]::NewGuid().ToString())
@@ -240,7 +246,7 @@ foreach($Older in @($Retired,$Protected)){
     Copy-Item -LiteralPath (Join-Path $Tx 'backup/0') -Destination (Join-Path $Older 'backup/0')
 }
 $ProtectedFile=Join-Path $Protected 'do-not-delete.txt';[IO.File]::WriteAllText($ProtectedFile,'user-extra-in-completed-transaction')
-$null=Invoke-Probe @('ack',$Root);$null=Invoke-Probe @('verify',$CandidatePackage,$Root);Assert-Fingerprint $Root
+$null=Invoke-Probe @('ack',$Root);$null=Invoke-Probe @('verify',$CandidatePackage,$Root);Assert-TagEngines $Root
 if((Test-Path -LiteralPath $Retired) -or -not (Test-Path -LiteralPath $ProtectedFile) -or -not (Test-Path -LiteralPath (Join-Path $Protected 'backup/0'))){throw 'Completed transaction cleanup did not preserve unknown contents.'}
 Proof 'completed-transaction-retention' 'Retired known completed files; preserved an entire completed transaction containing a user extra'
 if(Test-Path -LiteralPath (Join-Path $Root '.update/active.json')){throw 'Health acknowledgement did not release the active transaction.'}

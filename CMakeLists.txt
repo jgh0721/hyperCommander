@@ -124,6 +124,8 @@ if(HC_PRODUCT_SIGNING)
 endif()
 include(cmake/TagHeif.cmake)
 include(cmake/TagChromaprint.cmake)
+include(cmake/TagXmp.cmake)
+include(cmake/TagExifTool.cmake)
 set(HC_SELECTED_SCRIPT_RUNTIME "sol2")
 add_subdirectory(commonLibs/scripting)
 add_subdirectory(UniqueLibs/passwords)
@@ -297,35 +299,29 @@ target_compile_options(hc_file_locks PRIVATE $<$<COMPILE_LANG_AND_ID:CXX,MSVC>:/
 add_subdirectory(HyperCommanderAdmin)
 target_link_libraries(HyperCommanderAdmin PRIVATE hc_file_locks)
 target_link_libraries(HyperCommanderAdmin PRIVATE hc_update_core)
-set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${PROJECT_SOURCE_DIR}/tools/tag/components.json")
-file(READ "${PROJECT_SOURCE_DIR}/tools/tag/components.json" HC_COMPONENT_CATALOG)
-configure_file(UniqueLibs/components/catalog.hpp.in "${CMAKE_BINARY_DIR}/components/componentCatalog.hpp" @ONLY)
-function(hc_component_library Target)
-    qt_add_library(${Target} STATIC UniqueLibs/components/componentManager.cpp UniqueLibs/meta/exifToolBridge.cpp)
-    target_include_directories(${Target} PRIVATE "${PROJECT_SOURCE_DIR}" "${PROJECT_SOURCE_DIR}/HyperCommanderAdmin"
-        "${PROJECT_SOURCE_DIR}/commonLibs" "${CMAKE_BINARY_DIR}/components")
-    target_link_libraries(${Target} PUBLIC Qt6::Core PRIVATE Qt6::Network hc_epub_package wintrust crypt32 advapi32)
-    target_compile_options(${Target} PRIVATE /utf-8)
-endfunction()
-hc_component_library(hc_components)
-target_include_directories(hc_tag_backend PRIVATE "${CMAKE_BINARY_DIR}/components")
-if(BUILD_TESTING)
-    hc_component_library(hc_fixture_components)
-    target_compile_definitions(hc_fixture_components PUBLIC HC_COMPONENT_TEST)
-    if(DEFINED ENV{HC_TAG_XMP_FIXTURE_DLL} AND NOT HC_PRODUCT_SIGNING)
-        file(SHA256 "$ENV{HC_TAG_XMP_FIXTURE_DLL}" HC_TAG_XMP_TEST_SHA)
-        target_compile_definitions(hc_tag_backend PRIVATE HC_TAG_XMP_TEST_SHA="${HC_TAG_XMP_TEST_SHA}")
-    endif()
+qt_add_library(hc_tag_engines STATIC UniqueLibs/meta/tagEngines.cpp UniqueLibs/meta/exifToolBridge.cpp)
+target_include_directories(hc_tag_engines PRIVATE "${PROJECT_SOURCE_DIR}" "${PROJECT_SOURCE_DIR}/HyperCommanderAdmin"
+    "${PROJECT_SOURCE_DIR}/commonLibs" "${CMAKE_BINARY_DIR}/HyperCommanderBuiltInPlugin/HyperTag/$<CONFIG>")
+target_link_libraries(hc_tag_engines PUBLIC Qt6::Core PRIVATE hc_update_core advapi32)
+target_compile_options(hc_tag_engines PRIVATE /utf-8)
+target_compile_definitions(hc_tag_engines PRIVATE HC_VERIFY_TAG_SIGNATURE=$<AND:$<BOOL:${HC_PRODUCT_SIGNING}>,$<CONFIG:Release>>)
+add_dependencies(hc_tag_engines hc_tag_package)
+target_link_libraries(hc_tag_backend PRIVATE hc_tag_engines)
+if(BUILD_TESTING AND NOT HC_PRODUCT_SIGNING AND DEFINED ENV{HC_TAG_XMP_FIXTURE_DLL})
+    file(REAL_PATH "$ENV{HC_TAG_XMP_FIXTURE_DLL}" HC_TAG_XMP_TEST_PATH)
+    file(SHA256 "${HC_TAG_XMP_TEST_PATH}" HC_TAG_XMP_TEST_SHA)
+    target_compile_definitions(hc_tag_engines PRIVATE HC_TAG_XMP_TEST_SHA="${HC_TAG_XMP_TEST_SHA}"
+        HC_TAG_XMP_TEST_PATH="${HC_TAG_XMP_TEST_PATH}")
 endif()
 add_subdirectory(HyperCommander)
-target_link_libraries(HyperCommander PRIVATE hc_components)
+target_link_libraries(HyperCommander PRIVATE hc_tag_engines)
 target_link_libraries(HyperCommanderAdmin PRIVATE hc_registry_core)
 foreach(HC_UPDATE_ENTRY IN ITEMS HyperCommander HyperCommanderAdmin HyperEditor)
     target_sources(${HC_UPDATE_ENTRY} PRIVATE "${PROJECT_SOURCE_DIR}/cmake/updateLongPaths.manifest")
 endforeach()
 add_dependencies(HyperCommander hc-search-index hc-indexd HyperCommanderAdmin)
 if(TARGET hc_smb_tests)
-    target_link_libraries(hc_smb_tests PRIVATE hc_components)
+    target_link_libraries(hc_smb_tests PRIVATE hc_tag_engines)
     add_dependencies(hc_smb_tests hc-search-index)
 endif()
 
@@ -384,6 +380,7 @@ add_custom_target(hc_product_inventory ALL
         "-DEPUB_SOURCE=${HC_EPUB_PRODUCT_RUNTIME_DIRECTORY}"
         "-DEPUB_PIN=${HC_EPUB_APPROVED_INVENTORY_SHA256}"
         "-DEPUB_PYTHON=${HC_EPUB_PYTHON_EXECUTABLE}"
+        "-DEXIFTOOL_PINS=${HC_EXIFTOOL_PINS}"
         "-DHC_LOCAL_INSTALL=${HC_LOCAL_INSTALL}"
         "-DHC_VIEWER=$<TARGET_FILE:HyperViewer>"
         "-DPRODUCT_VERSION=${HC_PRODUCT_VERSION}"

@@ -86,17 +86,30 @@
       "note": "separate DLL, no codecs (0-6). SHA-256 c9a00b0452f5c16d72ef71e5e40c0e90fbe2ad37148d27a1b2f9bb21546f5f03"
     },
     {
+      "name": "ExifTool",
+      "version": "13.68",
+      "license": "Perl terms (Image::ExifTool), GPL-3.0 text and bundled Windows runtime notices",
+      "source": "https://downloads.sourceforge.net/project/exiftool/exiftool-13.68_64.zip",
+      "root": ".",
+      "inputs": [
+        "tools/tag/source-lock.json",
+        "cmake/TagExifTool.cmake",
+        "cmake/DeployTagExifTool.cmake"
+      ],
+      "note": "Windows x64 launcher and Strawberry Perl 5.32.1.1 runtime without Math::BigInt::GMP. SHA-256 5a8826d52ecbf52147ad97326b00b35e00168b83fa068931f11be3984295b7bf"
+    },
+    {
       "name": "XMPToolkit",
       "version": "2025.03",
       "license": "BSD-3-Clause",
       "source": "https://codeload.github.com/adobe/XMP-Toolkit-SDK/tar.gz/581c41213ddcee1fbc72cbb532531102a6617a25",
-      "root": "tools/tag",
+      "root": ".",
       "inputs": [
-        "source-lock.json",
-        "build_optional.py",
-        "optional/CMakeLists.txt"
+        "tools/tag/source-lock.json",
+        "cmake/TagXmp.cmake",
+        "tools/tag/xmp/hcXmp.cpp"
       ],
-      "note": "optional XMPCore DLL with Expat. SHA-256 7e9f4b0d62979e1a7d44e16febfe2c6ab337ceccdaf1dad092666ac14b2fdcd5"
+      "note": "bundled XMPCore DLL with Expat. SHA-256 7e9f4b0d62979e1a7d44e16febfe2c6ab337ceccdaf1dad092666ac14b2fdcd5"
     },
     {
       "name": "Chromaprint",
@@ -127,11 +140,11 @@
       "version": "2.7.5",
       "license": "MIT",
       "source": "https://codeload.github.com/libexpat/libexpat/tar.gz/f31adfd584b7f6c50bbf4d22eb928538ffc9145a",
-      "root": "tools/tag",
+      "root": ".",
       "inputs": [
-        "source-lock.json",
-        "build_optional.py",
-        "optional/CMakeLists.txt"
+        "tools/tag/source-lock.json",
+        "cmake/TagXmp.cmake",
+        "tools/tag/xmp/hcXmp.cpp"
       ],
       "note": "static XML parser. SHA-256 595322e2a8f96a03b1cc985b34dc644f9716a7365889a1828929f782f8ea4d6e"
     },

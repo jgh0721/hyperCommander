@@ -11,6 +11,8 @@ namespace hc::layout
     // A plugin package folder is its manifest root and may hold no unpinned DLLs.
     inline constexpr auto HyperTagPackage    = "Addons/WDX/HyperTag";
     inline constexpr auto HeifLibraries      = "Libs/libheif";
+    inline constexpr auto ExifToolLibraries = "Libs/ExifTool";
+    inline constexpr auto XmpLibraries = "Libs/XMPToolkit";
     inline constexpr auto ChromaprintLibraries = "Libs/Chromaprint";
     inline constexpr auto IsoImagePackage    = "Addons/WCX/IsoImage";
     inline constexpr auto SevenZipPackage    = "Third-Party/SevenZip";

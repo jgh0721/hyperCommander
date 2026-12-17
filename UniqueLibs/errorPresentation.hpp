@@ -178,8 +178,8 @@ namespace hc::ui
         else if (Code == "tag-write-cover-side")
             Set(ErrorKind::InvalidInput, QObject::tr("APE와 WV는 앞표지와 뒤표지를 한 장씩 저장합니다."), QObject::tr("같은 종류의 표지를 교체하세요."));
         else if (Code == "tag-xmp-missing" || Code == "tag-exiftool-missing" || Code == "tag-write-padding-or-tool-required")
-            Set(ErrorKind::Unavailable, Code == "tag-xmp-missing" ? QObject::tr("XMP Toolkit 구성요소가 필요합니다.") :
-                QObject::tr("ExifTool 구성요소가 필요합니다."), QObject::tr("태그 관리의 형식과 엔진에서 구성요소 상태를 확인하세요."));
+            Set(ErrorKind::Unavailable, Code == "tag-xmp-missing" ? QObject::tr("내장 XMP Toolkit을 확인할 수 없습니다.") :
+                QObject::tr("내장 ExifTool을 확인할 수 없습니다."), QObject::tr("태그 관리의 형식 · 엔진에서 확인 결과를 살펴보세요."));
         else if (Code == "tag-write-verify" || Code == "tag-write-payload")
             Set(ErrorKind::Changed, QObject::tr("기록한 태그 또는 미디어 본문이 예상과 다릅니다."), QObject::tr("저장 결과를 확인한 뒤 다시 시도하세요."));
         else if (Code == "tag-invalid" || Code == "tag-type" || Code == "tag-result")

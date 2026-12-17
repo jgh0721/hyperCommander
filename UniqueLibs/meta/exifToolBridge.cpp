@@ -1,5 +1,6 @@
 ﻿#include "stdafx.h"
 #include "exifToolBridge.hpp"
+#include "tagEngines.hpp"
 #include "HyperCommanderBuiltInPlugin/HyperTag/core/rawFields.hpp"
 
 /// 모듈
@@ -29,13 +30,12 @@ namespace hc::meta
     using plugins::WinHandle;
 
     struct ExifToolBridge::State {
-        components::Lease tool_;
+        EngineLease tool_=AcquireEngine(BundledEngine::ExifTool);
         QTemporaryDir work_;
         WinHandle process_, job_, output_;
         QFile arguments_;
         quint64 sequence_=0;
 
-        explicit State(components::Lease Tool) : tool_(std::move(Tool)) {}
         ~State() { close(); }
         void close()
         {
@@ -134,24 +134,15 @@ namespace hc::meta
                 if (Received.size()>65536) break;
                 Received.replace("\r\n","\n");
                 if (Received.endsWith("{ready"+N+"}\n")) {
-#ifdef HC_COMPONENT_TEST
-                    if (!Received.endsWith(Mark+":0\n{ready"+N+"}\n")) qWarning() << Received;
-#endif
                     return Received.endsWith(Mark+":0\n{ready"+N+"}\n") ? QString() : QString("tag-exiftool-write");
                 }
             }
-#ifdef HC_COMPONENT_TEST
-            DWORD Exit{};
-            GetExitCodeProcess(process_.Get(),&Exit);
-            qWarning() << "ExifTool exit" << Exit << Received;
-#endif
             close();
             return Stop.stop_requested() ? "tag-write-cancelled" : Deadline.hasExpired() ? "tag-exiftool-timeout" : "tag-exiftool-protocol";
         }
     };
 
-    ExifToolBridge::ExifToolBridge(const components::ComponentManager& Manager)
-        : state_(std::make_unique<State>(Manager.Acquire())) {}
+    ExifToolBridge::ExifToolBridge() : state_(std::make_unique<State>()) {}
     ExifToolBridge::~ExifToolBridge()=default;
 
     QString ExifToolBridge::WriteCopy(void* Copy,const QString& Format,const QString& Key,const QString& Value,

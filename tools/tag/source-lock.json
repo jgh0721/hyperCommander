@@ -85,6 +85,14 @@
       "sha256": "c9a00b0452f5c16d72ef71e5e40c0e90fbe2ad37148d27a1b2f9bb21546f5f03",
       "options": "separate DLL, no codecs (0-6)"
     },
+    "ExifTool": {
+      "version": "13.68",
+      "url": "https://downloads.sourceforge.net/project/exiftool/exiftool-13.68_64.zip",
+      "license": "Perl terms (Image::ExifTool), GPL-3.0 text and bundled Windows runtime notices",
+      "notice": "exiftool_files/LICENSE",
+      "sha256": "5a8826d52ecbf52147ad97326b00b35e00168b83fa068931f11be3984295b7bf",
+      "options": "Windows x64 launcher and bundled Strawberry Perl runtime"
+    },
     "XMPToolkit": {
       "version": "2025.03",
       "repo": "adobe/XMP-Toolkit-SDK",
@@ -95,7 +103,7 @@
       "notice": "LICENSE",
       "patches": [],
       "sha256": "7e9f4b0d62979e1a7d44e16febfe2c6ab337ceccdaf1dad092666ac14b2fdcd5",
-      "options": "optional XMPCore DLL with Expat"
+      "options": "bundled XMPCore DLL with Expat"
     },
     "Chromaprint": {
       "version": "1.6.2",

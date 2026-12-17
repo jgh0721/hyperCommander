@@ -1,4 +1,4 @@
-param([Parameter(Mandatory=$true)][string]$Root,[string]$CacheRoot)
+param([Parameter(Mandatory=$true)][string]$Root,[string]$CacheRoot,[Parameter(Mandatory=$true)][string]$ExifPins)
 $ErrorActionPreference = 'Stop'
 Import-Module (Join-Path $PSScriptRoot 'ProductSigning.psm1') -Force -DisableNameChecking
 $Root = [IO.Path]::GetFullPath($Root)
@@ -8,7 +8,7 @@ $Names = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgn
 foreach ($Name in @('HyperCommander.exe','HyperCommanderAdmin.exe','HyperEditor.exe','HyperCompare.exe','HyperCompareCli.exe','HyperEditorWeb.exe','QtWebEngineProcess.exe','hc-plugin-host-x64.exe','hc-plugin-inspect.exe','hc-search-index.exe','hc-indexd.exe','hc-markdown-render.exe','hc-rst-preview.exe','HyperCommanderUpdater.exe','Everything64.dll')) {
     if (Test-Path -LiteralPath (Join-Path $Root $Name) -PathType Leaf) { [void]$Names.Add($Name) }
 }
-foreach ($Name in 'Addons/WDX/HyperTag/hc_tag_core.dll','Libs/libheif/libheif.dll','Libs/Chromaprint/chromaprint.dll') {
+foreach ($Name in 'Addons/WDX/HyperTag/hc_tag_core.dll','Libs/libheif/libheif.dll','Libs/Chromaprint/chromaprint.dll','Libs/XMPToolkit/hc-xmp.dll') {
     if (Test-Path -LiteralPath (Join-Path $Root $Name) -PathType Leaf) { [void]$Names.Add($Name) }
 }
 foreach ($File in Get-ChildItem -LiteralPath $Root -File) {
@@ -22,6 +22,16 @@ foreach ($Folder in @('Libs/platforms','Libs/imageformats','Libs/iconengines','L
         Assert-UpdatePlainPath $File.FullName
         if (Test-UpdatePe $File.FullName) { [void]$Names.Add($Folder + '/' + $File.Name) }
     }
+}
+# Only revisit the PE files staged and pinned by DeployTagExifTool.cmake.
+foreach ($Line in Get-Content -LiteralPath $ExifPins -Encoding UTF8) {
+    if ($Line -cnotmatch '^([0-9a-f]{64})  (Libs/ExifTool/[A-Za-z0-9_+./-]+)$') { throw 'Invalid ExifTool pin' }
+    $Hash = $Matches[1]; $Name = $Matches[2]
+    if ($Name -match '(^|/)\.{1,2}(/|$)') { throw "Invalid ExifTool path: $Name" }
+    $Path = Join-Path $Root $Name
+    Assert-UpdatePlainPath $Path
+    if ((Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash -ine $Hash) { throw "Changed ExifTool input: $Name" }
+    if (Test-UpdatePe $Path) { [void]$Names.Add($Name) }
 }
 $Records = @()
 foreach ($Name in ($Names | Sort-Object)) {

@@ -7,6 +7,10 @@ set(HC_TAG_NOTICES
     Licenses/MediaInfoLib/LICENSE Licenses/MediaInfoLib/ThirdParty.txt
     Licenses/ZenLib/License.txt Licenses/TagZlib/copyright
     Licenses/HyperTag/source-lock.json Licenses/HyperTag/NOTICE.txt
+    Licenses/ExifTool/LICENSE Licenses/ExifTool/Licenses_Strawberry_Perl.zip
+    Licenses/ExifTool/COPYING3 Licenses/ExifTool/COPYING.RUNTIME Licenses/ExifTool/COPYING.winpthreads
+    Licenses/XMPToolkit/LICENSE Licenses/XMPToolkit/RSA-MD5.txt
+    Licenses/Expat/expat/COPYING Licenses/HyperTag/TagXmp.cmake
     Licenses/Chromaprint/LICENSE.md Licenses/Chromaprint/source.tar.gz Licenses/HyperTag/TagChromaprint.cmake
     Licenses/KissFFT/COPYING Licenses/KissFFT/BSD-3-Clause.txt Licenses/KissFFT/source.tar.gz
     Licenses/libheif/COPYING Licenses/libheif/source.tar.gz Licenses/HyperTag/TagHeif.cmake

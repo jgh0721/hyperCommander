@@ -1,13 +1,21 @@
 cmake_minimum_required(VERSION 4.2)
 include("${CMAKE_CURRENT_LIST_DIR}/../../cmake/ProductLayout.cmake")
 include("${CMAKE_CURRENT_LIST_DIR}/../../cmake/ProductSigning.cmake")
-foreach(REQUIRED IN ITEMS RUNTIME CORE HEIF CHROMAPRINT HEADER)
+foreach(REQUIRED IN ITEMS RUNTIME CORE HEIF CHROMAPRINT XMP HEADER)
     if(NOT IS_ABSOLUTE "${${REQUIRED}}")
         message(FATAL_ERROR "HyperTag requires an absolute ${REQUIRED}")
     endif()
 endforeach()
 set(OUTPUT "${RUNTIME}/${HC_LAYOUT_HyperTagPackage}")
 set(LIBRARY "${RUNTIME}/${HC_LAYOUT_HeifLibraries}")
+set(XMP_DIR "${RUNTIME}/${HC_LAYOUT_XmpLibraries}")
+file(MAKE_DIRECTORY "${XMP_DIR}")
+file(COPY_FILE "${XMP}" "${XMP_DIR}/hc-xmp.dll" ONLY_IF_DIFFERENT)
+hc_sign_packaged_file("${XMP_DIR}/hc-xmp.dll")
+file(SHA256 "${XMP_DIR}/hc-xmp.dll" XMP_HASH)
+file(READ "${CMAKE_CURRENT_LIST_DIR}/../../tools/tag/source-lock.json" Lock)
+string(JSON XMP_VERSION GET "${Lock}" sources XMPToolkit version)
+string(JSON EXIF_VERSION GET "${Lock}" sources ExifTool version)
 set(FINGERPRINT "${RUNTIME}/${HC_LAYOUT_ChromaprintLibraries}")
 file(MAKE_DIRECTORY "${OUTPUT}" "${LIBRARY}" "${FINGERPRINT}")
 file(COPY_FILE "${CHROMAPRINT}" "${FINGERPRINT}/chromaprint.dll" ONLY_IF_DIFFERENT)
@@ -46,5 +54,8 @@ inline constexpr char HcBuiltinTagSha256[] = "@CORE_HASH@";
 inline constexpr char HcBuiltinTagManifestSha256[] = "@MANIFEST_HASH@";
 inline constexpr char HcBuiltinTagLockSha256[] = "@LOCK_HASH@";
 inline constexpr char HcBuiltinHeifSha256[] = "@HEIF_HASH@";
+inline constexpr char HcBuiltinXmpSha256[] = "@XMP_HASH@";
+inline constexpr char HcXmpVersion[] = "@XMP_VERSION@";
+inline constexpr char HcExifToolVersion[] = "@EXIF_VERSION@";
 inline constexpr char HcBuiltinChromaprintSha256[] = "@CHROMAPRINT_HASH@";
 ]=] @ONLY NEWLINE_STYLE CRLF)

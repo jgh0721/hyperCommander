@@ -25,7 +25,7 @@ hc_add_tag_test(hc_rule_tests tstRule rule)
 target_sources(hc_rule_tests PRIVATE ../UniqueLibs/automation/ruleDocument.cpp ../UniqueLibs/automation/ruleRunner.cpp ../UniqueLibs/meta/companionPlanner.cpp
     ../UniqueLibs/automation/planExecutor.cpp ../UniqueLibs/meta/safeTagWriter.cpp ../UniqueLibs/jobs/fileJobService.cpp
     ../UniqueLibs/nativeWritableStorage.cpp ../UniqueLibs/storageProviders.cpp ../commonLibs/operations/fileOperation.cpp)
-target_link_libraries(hc_rule_tests PRIVATE hc_components Advapi32 Shell32 Ole32)
+target_link_libraries(hc_rule_tests PRIVATE hc_tag_engines Advapi32 Shell32 Ole32)
 target_link_libraries(hc_rule_tests PRIVATE hc_script_runtime hc_tag_fields Qt6::Concurrent hc_viewer_qt)
 add_dependencies(hc_rule_tests hc-plugin-host-x64 hc_tag_core_tests)
 set_tests_properties(hc.rule PROPERTIES TIMEOUT 300)
@@ -87,11 +87,11 @@ target_sources(hc_tag_ui_tests PRIVATE ../UniqueLibs/tag/tagGridModel.cpp ../Uni
 target_link_libraries(hc_tag_ui_tests PRIVATE hc_tag_fields Fm::widgets Qt6::Widgets Qt6::Concurrent)
 hc_add_tag_test(hc_tag_roundtrip_tests tstTagRoundtrip tag_roundtrip)
 hc_add_tag_test(hc_component_tests tstComponent component)
-target_link_libraries(hc_component_tests PRIVATE hc_fixture_components hc_epub_package)
+target_link_libraries(hc_component_tests PRIVATE hc_tag_engines)
 hc_add_tag_test(hc_tag_exiftool_tests tstTagExifTool tag_exiftool)
-target_link_libraries(hc_tag_exiftool_tests PRIVATE hc_fixture_components hc_epub_package)
-target_link_libraries(hc_tag_write_tests PRIVATE hc_components)
-target_link_libraries(hc_tag_roundtrip_tests PRIVATE hc_fixture_components hc_epub_package)
+target_link_libraries(hc_tag_exiftool_tests PRIVATE hc_tag_engines)
+target_link_libraries(hc_tag_write_tests PRIVATE hc_tag_engines)
+target_link_libraries(hc_tag_roundtrip_tests PRIVATE hc_tag_engines)
 foreach(WriterTest IN ITEMS hc_tag_write_tests hc_tag_roundtrip_tests hc_tag_exiftool_tests)
     target_sources(${WriterTest} PRIVATE ../UniqueLibs/meta/safeTagWriter.cpp ../UniqueLibs/jobs/fileJobService.cpp
     ../UniqueLibs/nativeWritableStorage.cpp ../UniqueLibs/storageProviders.cpp ../commonLibs/operations/fileOperation.cpp)
@@ -304,7 +304,7 @@ target_include_directories(hc_automation_test_support PUBLIC "${PROJECT_SOURCE_D
 target_precompile_headers(hc_automation_test_support PRIVATE stdafx.h)
 target_compile_options(hc_automation_test_support PRIVATE $<$<COMPILE_LANG_AND_ID:CXX,MSVC>:/utf-8>)
 target_link_libraries(hc_automation_test_support PUBLIC hc_script_editor_core hc_script_runtime Fm::widgets
-    hc_tag_fields hc_components hc_viewer_qt Qt6::Concurrent Qt6::Widgets Crypt32 Advapi32 Shell32 Ole32)
+    hc_tag_fields hc_tag_engines hc_viewer_qt Qt6::Concurrent Qt6::Widgets Crypt32 Advapi32 Shell32 Ole32)
 hc_add_tag_test(hc_background_tests tstBackground background PLUGINS)
 target_sources(hc_background_tests PRIVATE ../UniqueLibs/automation/backgroundController.cpp
     ../UniqueLibs/automation/ruleScheduler.cpp ../UniqueLibs/automation/ruleWatch.cpp

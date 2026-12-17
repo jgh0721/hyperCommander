@@ -31,6 +31,12 @@ void TagSettingsTests::translation()
     QVERIFY(English);
     QCOMPARE(QCoreApplication::translate("TagCommands","빠른 태그 편집"),QString("Quick tag editor"));
     QCOMPARE(QCoreApplication::translate("TagCommands","현재 칸 편집"),QString("Edit current cell"));
+    QCOMPARE(QCoreApplication::translate("hc::tag::TagSettingsPage","내장 · %1 · SHA-256 확인됨").arg("13.68"),
+        QString("Built in · 13.68 · SHA-256 verified"));
+    QCOMPARE(QCoreApplication::translate("hc::tag::TagSettingsPage","내장 · %1 · SHA-256 확인 실패").arg("2025.03"),
+        QString("Built in · 2025.03 · SHA-256 verification failed"));
+    QCOMPARE(QCoreApplication::translate("hc::tag::TagSettingsPage","ExifTool·XMP Toolkit·Expat 라이선스와 고지 · "),
+        QString("ExifTool, XMP Toolkit and Expat licenses and notices · "));
     delete English;
 }
 

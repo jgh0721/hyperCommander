@@ -1,4 +1,0 @@
-#pragma once
-namespace hc::components {
-    inline constexpr char Catalog[] = R"catalog(@HC_COMPONENT_CATALOG@)catalog";
-}

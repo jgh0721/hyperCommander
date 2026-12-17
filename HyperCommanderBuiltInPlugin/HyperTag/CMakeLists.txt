@@ -9,13 +9,20 @@ target_link_libraries(hc_tag_core PRIVATE Qt6::Core hc_tag_deps windowscodecs ol
 hc_add_version_resource(hc_tag_core "HyperCommander Tag Engine")
 
 set(PIN_HEADER "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>/hcTagManifest.hpp")
+set(EXIF_HEADER "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>/hcExifToolFiles.hpp")
+set(EXIF_DEPLOY "${PROJECT_SOURCE_DIR}/cmake/DeployTagExifTool.cmake")
+add_custom_command(OUTPUT "${EXIF_HEADER}" "${HC_EXIFTOOL_PINS}"
+    COMMAND "${CMAKE_COMMAND}" "-DARCHIVE=${HC_EXIFTOOL_ZIP}" "-DRUNTIME=${CMAKE_BINARY_DIR}/$<CONFIG>"
+        "-DHEADER=${EXIF_HEADER}" "-DPINS=${HC_EXIFTOOL_PINS}" ${HC_PACKAGE_SIGN_ARGS} -P "${EXIF_DEPLOY}"
+    DEPENDS "${EXIF_DEPLOY}" "${HC_EXIFTOOL_ZIP}" "${HC_TAG_LOCK}" "${PROJECT_SOURCE_DIR}/commonLibs/layout/productLayout.hpp"
+    VERBATIM)
 set(PACKAGE_COMMAND "${CMAKE_COMMAND}"
-    "-DCORE=$<TARGET_FILE:hc_tag_core>" "-DHEIF=$<TARGET_FILE:heif>" "-DCHROMAPRINT=$<TARGET_FILE:chromaprint>"
+    "-DXMP=$<TARGET_FILE:hc-xmp>" "-DCORE=$<TARGET_FILE:hc_tag_core>" "-DHEIF=$<TARGET_FILE:heif>" "-DCHROMAPRINT=$<TARGET_FILE:chromaprint>"
     "-DRUNTIME=${CMAKE_BINARY_DIR}/$<CONFIG>" "-DHEADER=${PIN_HEADER}"
     ${HC_PACKAGE_SIGN_ARGS} -P "${CMAKE_CURRENT_SOURCE_DIR}/GeneratePackage.cmake")
 add_custom_command(OUTPUT "${PIN_HEADER}" COMMAND ${PACKAGE_COMMAND}
-    DEPENDS hc_tag_core heif chromaprint GeneratePackage.cmake "${PROJECT_SOURCE_DIR}/cmake/DeployTagHeif.cmake" "${HC_TAG_LOCK}" VERBATIM)
-add_custom_target(hc_tag_package COMMAND ${PACKAGE_COMMAND} DEPENDS "${PIN_HEADER}" VERBATIM)
+    DEPENDS hc_tag_core heif chromaprint hc-xmp GeneratePackage.cmake "${PROJECT_SOURCE_DIR}/cmake/DeployTagHeif.cmake" "${HC_TAG_LOCK}" VERBATIM)
+add_custom_target(hc_tag_package COMMAND ${PACKAGE_COMMAND} DEPENDS "${PIN_HEADER}" "${EXIF_HEADER}" "${HC_EXIFTOOL_PINS}" VERBATIM)
 
 qt_add_library(hc_builtin_tag STATIC builtin/builtinTag.cpp builtin/builtinTag.hpp)
 target_include_directories(hc_builtin_tag PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>")

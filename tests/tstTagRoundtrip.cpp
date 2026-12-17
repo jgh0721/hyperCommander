@@ -7,7 +7,7 @@
 /// 기타 헤더파일
 /// 고유 라이브러리
 #include "UniqueLibs/meta/safeTagWriter.hpp"
-#include "componentFixture.hpp"
+#include "UniqueLibs/meta/tagEngines.hpp"
 #include "HyperCommanderBuiltInPlugin/HyperTag/builtin/tagReader.hpp"
 #include "HyperCommanderBuiltInPlugin/HyperTag/core/tagEdits.hpp"
 #include "UniqueLibs/meta/mediaPayload.hpp"
@@ -32,7 +32,7 @@ namespace {
     using namespace hc::operations;
 
     QString root() { return qEnvironmentVariable("HC_TAG_TEST_ROOT"); }
-    QString exif() { return root()+"/exiftool-13.68_64/exiftool.exe"; }
+    QString exif() { return QCoreApplication::applicationDirPath()+"/Libs/ExifTool/exiftool.exe"; }
     QString probe() { return root()+"/ffprobe.exe"; }
     QByteArray digest(const QString& Name)
     {
@@ -136,7 +136,8 @@ namespace {
 void TagRoundtripTests::initTestCase()
 {
     QVERIFY(!root().isEmpty() && QFileInfo::exists(root()+"/.owner"));
-    QCOMPARE(digest(exif()),QByteArray("c5ac48ba25ab62f4af0523356fe874c20d9baf66e0d42c0f1e33eb28345c6ef1"));
+    QVERIFY(AcquireEngine(BundledEngine::ExifTool));
+    QVERIFY(AcquireEngine(BundledEngine::XmpToolkit));
     QCOMPARE(digest(probe()),QByteArray("9df3b0b5275e830961df6d94e1f7a71121a7abd5ff708e9fec8a0b6084a55015"));
 }
 
@@ -161,12 +162,6 @@ void TagRoundtripTests::raw()
     const auto Body=payload(Path,Ext);
     QVERIFY(!Body.isEmpty());
     WriteOptions Options;
-    components::ComponentManager Tool(components::Id::ExifTool,Dir.filePath("Libs"));
-    if (Scheme=="exif" || Scheme=="xmp") {
-        Tool.InjectFixture(tests::manifest(root()+"/exiftool-13.68_64.zip"));
-        QCOMPARE(Tool.Install(true),QString());
-        Options.exif_=&Tool;
-    }
     const auto Original=digest(Path);
     const auto Bad=tag::RawId({"mediainfo",{},"Title"});
     QVERIFY(!submit(Path,{{Bad,Type::Text,{},{{QString("Invalid")}},tag::ParseRawId(Bad)}}).isEmpty());
@@ -399,20 +394,7 @@ void TagRoundtripTests::photo()
     const auto Content=Raw ? digest(Path) : payload(Path,Ext);
     QVERIFY(!Content.isEmpty());
     auto Old=Raw ? tag::FieldMap{} : fields(Path);
-    const auto Libs=Dir.filePath("Libs");
-    components::ComponentManager Tool(components::Id::ExifTool,Libs),Xmp(components::Id::XmpToolkit,Libs);
     WriteOptions Options;
-    if (Raw || Ext=="png") {
-        Xmp.InjectFixture(tests::manifest(root()+"/xmp-test.zip","XMPToolkit"));
-        QCOMPARE(Xmp.Install(true),QString());
-        Options.xmp_=&Xmp;
-    } else {
-        const auto Manifest=tests::manifest(root()+"/exiftool-13.68_64.zip");
-        QCOMPARE(Manifest["archive"].toString(),QString("5a8826d52ecbf52147ad97326b00b35e00168b83fa068931f11be3984295b7bf"));
-        Tool.InjectFixture(Manifest);
-        QCOMPARE(Tool.Install(true),QString());
-        Options.exif_=&Tool;
-    }
     for (int I=0;I<3;++I) {
         const auto S=QString::number(11+I);
         const tag::Values List{{QString("Alpha")+S},{QString("Bravo")+S}};

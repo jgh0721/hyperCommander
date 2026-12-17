@@ -6,6 +6,7 @@
 #include "mediaPayload.hpp"
 #include "HyperCommanderBuiltInPlugin/HyperTag/core/tagEdits.hpp"
 #include "exifToolBridge.hpp"
+#include "tagEngines.hpp"
 #include "HyperCommanderBuiltInPlugin/HyperTag/core/providerRegistry.hpp"
 
 /// 모듈
@@ -371,7 +372,7 @@ namespace hc::meta
                 const bool ExifOnly=tag::Heif.Accepts(format_) || format_=="webp";
                 const bool Raw=tag::Raw.Accepts(format_);
                 if (!ExifOnly && !Raw && !tag::Audio.Accepts(format_) && !tag::Wic.Accepts(format_)) return "tag-write-unsupported";
-                components::Lease Xmp;
+                EngineLease Xmp;
                 bool PngXmp=false;
                 if (format_=="png") {
                     for (const auto& Edit : entry_.edit_.changes_)
@@ -379,12 +380,7 @@ namespace hc::meta
                             Edit.values_.size()>1 || Edit.before_.size()>1) PngXmp=true;
                 }
                 if (Raw || PngXmp) {
-                    components::ComponentManager Default(components::Id::XmpToolkit,options_.libraries_);
-                    const auto* Manager=&Default;
-#ifdef HC_COMPONENT_TEST
-                    if (options_.xmp_) Manager=options_.xmp_;
-#endif
-                    Xmp=Manager->Acquire();
+                    Xmp=AcquireEngine(BundledEngine::XmpToolkit);
                     if (!Xmp) return "tag-xmp-missing";
                     id3_={{"xmp",Xmp.executable_}};
                 }
@@ -612,12 +608,7 @@ namespace hc::meta
                 if (!Written) {
                     if (!ExifOnly && (!tag::Wic.Accepts(format_) || format_=="png")) return "tag-write-unsupported";
                     if (!ExifOnly && FileDigest(Copy.Get())!=entry_.beforeHash_) return "tag-write-partial-encoder";
-                    components::ComponentManager Default(components::Id::ExifTool,options_.libraries_);
-                    const auto* Manager=&Default;
-#ifdef HC_COMPONENT_TEST
-                    if (options_.exif_) Manager=options_.exif_;
-#endif
-                    ExifToolBridge Tool(*Manager);
+                    ExifToolBridge Tool;
                     auto Code=Tool.WriteCopy(Copy.Get(),format_,updates_,Context.stopToken_);
                     if (!Code.isEmpty()) return !ExifOnly && Code==error::Missing ? "tag-write-padding-or-tool-required" : Code;
                 }
