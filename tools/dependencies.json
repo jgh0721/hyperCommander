@@ -103,24 +103,22 @@
       "version": "1.6.2",
       "license": "MIT AND LGPL-2.1-or-later",
       "source": "https://codeload.github.com/acoustid/chromaprint/tar.gz/3b38c100022bdfb49be7797c4828a476f1621d55",
-      "root": "tools/tag",
+      "root": ".",
       "inputs": [
-        "source-lock.json",
-        "build_optional.py",
-        "optional/CMakeLists.txt"
+        "tools/tag/source-lock.json",
+        "cmake/TagChromaprint.cmake"
       ],
-      "note": "optional DLL with KissFFT. SHA-256 c68c77e11c9afe905117e3af24eb1bd802342d19b6d4629bae3bebc912df1dc6"
+      "note": "replaceable DLL with KissFFT. SHA-256 c68c77e11c9afe905117e3af24eb1bd802342d19b6d4629bae3bebc912df1dc6"
     },
     {
       "name": "KissFFT",
       "version": "131.2.0",
       "license": "BSD-3-Clause",
       "source": "https://codeload.github.com/mborgerding/kissfft/tar.gz/7bce4153c6bc8aba2db0e889e576f9d00505cbe1",
-      "root": "tools/tag",
+      "root": ".",
       "inputs": [
-        "source-lock.json",
-        "build_optional.py",
-        "optional/CMakeLists.txt"
+        "tools/tag/source-lock.json",
+        "cmake/TagChromaprint.cmake"
       ],
       "note": "static float. SHA-256 7ad1124648a46977b16ddde03bf243bcd52fc452516c57016584ab4b4f2baadc"
     },

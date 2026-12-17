@@ -41,6 +41,12 @@ namespace hc::tag
         auto* Root=new QVBoxLayout(this);
         Root->setContentsMargins(9,7,9,7);
         Root->setSpacing(5);
+        unsupported_=new Label({},Label::Summary);
+        unsupported_->setObjectName("tagUnsupported");
+        unsupported_->setAlignment(Qt::AlignCenter);
+        unsupported_->setTextFormat(Qt::PlainText);
+        unsupported_->setWordWrap(true);
+        Root->addWidget(unsupported_,1);
         auto* Container=new QWidget;
         auto* Body=new QBoxLayout(Vertical ? QBoxLayout::TopToBottom : QBoxLayout::LeftToRight,Container);
         Body->setContentsMargins(0,0,0,0);
@@ -91,6 +97,7 @@ namespace hc::tag
             connect(Custom,&Button::clicked,this,&TagForm::addRaw);
         }
         auto* Scroll=new QScrollArea;
+        scroll_=Scroll;
         Scroll->setFrameShape(QFrame::NoFrame);
         Scroll->setWidgetResizable(true);
         Scroll->setWidget(Container);
@@ -148,6 +155,7 @@ namespace hc::tag
         if (Keys==keys_) return;
         keys_=Keys;
         edits_.clear();
+        labels_.clear();
         rating_=nullptr;
         while (auto* Item=inputs_->takeAt(0)) {
             if (Item->widget()) { Item->widget()->hide(); Item->widget()->deleteLater(); }
@@ -160,7 +168,7 @@ namespace hc::tag
             const int Row=vertical_ ? Position : Position/2,Col=vertical_ ? 0 : (Position%2)*2;
             if (!Total) ++Position;
             auto* Name=Total ? nullptr : new Label(Caption(Key),Label::FieldLabel);
-            if (Name) inputs_->addWidget(Name,Row,Col);
+            if (Name) { inputs_->addWidget(Name,Row,Col); labels_.insert(Key,Name); }
             if (Key=="tag.rating") {
                 rating_=new StarRating;
                 rating_->setObjectName(Key);
@@ -191,7 +199,8 @@ namespace hc::tag
                 Menu->addSeparator();
                 Menu->addAction(tr("값 비우기"),this,[this,Key]{edit(Key,{},true);});
                 Menu->addAction(tr("원래 값 유지"),this,[this,Key] {
-                    for (const int I : rows_) {
+                    beginEdit(Key);
+                    for (const int I : targets(Key)) {
                         model_->Row(I).pending_.remove(Key);
                         model_->Notify(I);
                     }
@@ -235,11 +244,35 @@ namespace hc::tag
     void TagForm::Bind(const QList<int>& Rows,bool Force)
     {
         if (!Force && Rows==rows_) return;
+        if (Rows!=rows_) extra_.clear();
+        draft_.clear();
+        previous_.clear();
         rows_=Rows;
         invalid_.clear();
-        auto Type=Rows.isEmpty() ? Kind::Audio : model_->Row(Rows.front()).kind_;
-        for (const int I : Rows) if (model_->Row(I).kind_!=Type) Type=Kind::All;
-        rebuild(quick_.isEmpty() ? FormKeys(Type,extended_) : quick_);
+        const auto Media=model_->Targets(Rows);
+        const bool Unsupported=Media.isEmpty() && !Rows.isEmpty();
+        unsupported_->setVisible(Unsupported);
+        scroll_->setVisible(!Unsupported);
+        more_->setVisible(!Unsupported && quick_.isEmpty());
+        if (Unsupported) {
+            const auto& R=model_->Row(Rows.front());
+            const auto Info=R.Directory() ? tr("폴더") : R.extension_.toUpper();
+            unsupported_->setText((R.missing_ ? tr("원본 없음") : tr("태그를 지원하지 않는 형식입니다"))+
+                "\n"+R.name_+" · "+Info+"\n"+QDir::toNativeSeparators(R.path_));
+        }
+        const auto Type=Media.isEmpty() ? Kind::Audio : model_->Row(Media.front()).kind_;
+        auto Keys=quick_.isEmpty() ? FormKeys(Type,extended_) : quick_;
+        if (quick_.isEmpty()) {
+            QSet<Kind> Seen{Type};
+            for (int I : Media) {
+                const auto K=model_->Row(I).kind_;
+                if (Seen.contains(K)) continue;
+                Seen.insert(K);
+                for (const auto& Key : FormKeys(K,extended_)) if (!Keys.contains(Key)) Keys.append(Key);
+            }
+        }
+        if (!extra_.isEmpty() && !Keys.contains(extra_)) Keys.append(extra_);
+        rebuild(Keys);
         for (const auto& Key : keys_) updateField(Key);
         notice_->setText(rows_.isEmpty() ? tr("파일을 선택하세요.") : QString());
         SetDirty(model_->Dirty());
@@ -249,12 +282,15 @@ namespace hc::tag
     {
         auto* E=edits_.value(Key);
         if (!E && !(rating_ && Key=="tag.rating")) return;
-        bool Multiple=false,Enabled=!rows_.isEmpty(),Changed=false;
+        const auto Rows=targets(Key);
+        if (auto* Name=labels_.value(Key))
+            Name->setText(Caption(Key)+(Rows.size()<rows_.size() ? tr("  %1 / %2개 파일").arg(Rows.size()).arg(rows_.size()) : QString()));
+        bool Multiple=false,Enabled=!Rows.isEmpty(),Changed=false;
         Values First;
-        for (const int I : rows_) {
+        for (const int I : Rows) {
             const auto& R=model_->Row(I);
-            Enabled &= R.detailed_ && R.original_.state_==meta::ReadState::Hit && !R.original_.truncated_ && Supports(R.path_,Key);
-            if (I==rows_.first()) First=R.Value(Key);
+            Enabled &= R.detailed_ && R.original_.state_==meta::ReadState::Hit && !R.original_.truncated_;
+            if (I==Rows.first()) First=R.Value(Key);
             else if (First!=R.Value(Key)) Multiple=true;
             Changed|=R.pending_.contains(Key);
         }
@@ -278,18 +314,20 @@ namespace hc::tag
 
     void TagForm::edit(const QString& Key,const QString& Text,bool Clear)
     {
+        beginEdit(Key);
+        const auto Rows=targets(Key);
         if (Clear) {
-            if (!model_->Apply(rows_,{{Key,{}}})) return;
+            if (!model_->Apply(Rows,{{Key,{}}})) return;
             updateField(Key);
         } else if (Text.isEmpty()) {
             // An empty draft means keep. Only the explicit clear action removes a field.
-            for (int I : rows_) {
+            for (int I : Rows) {
                 model_->Row(I).pending_.remove(Key);
                 model_->Notify(I);
             }
         } else {
             const auto Parsed=ParseField(Key,Text);
-            if (!Parsed || !model_->Apply(rows_,{{Key,*Parsed}})) {
+            if (!Parsed || !model_->Apply(Rows,{{Key,*Parsed}})) {
                 invalid_.insert(Key);
                 notice_->setText(tr("%1 입력을 확인하세요.").arg(Caption(Key)));
                 emit edited();
@@ -315,6 +353,85 @@ namespace hc::tag
         if (artLinks_) artLinks_->setVisible(Enabled && !Image.isNull());
     }
 
+    QList<int> TagForm::targets(const QString& Key) const
+    {
+        return model_->Targets(rows_,Kind::All,Key);
+    }
+
+    QWidget* TagForm::field(const QString& Key) const
+    {
+        if (Key=="tag.rating") return rating_;
+        return edits_.value(Key);
+    }
+
+    QString TagForm::CurrentField() const
+    {
+        auto* Focus=QApplication::focusWidget();
+        return Focus && field(Focus->objectName())==Focus ? Focus->objectName() : QString{};
+    }
+
+    bool TagForm::FocusField(const QString& Key)
+    {
+        if (!field(Key) && Valid() && !targets(Key).isEmpty()) {
+            extended_=true;
+            more_->setText(tr("간단히 ▴"));
+            extra_=Key;
+            Bind(rows_,true);
+        }
+        auto* Input=field(Key);
+        if (!Input || !Input->isEnabled()) return false;
+        Input->setFocus(Qt::OtherFocusReason);
+        if (auto* E=edits_.value(Key)) E->selectAll();
+        return true;
+    }
+
+    bool TagForm::StepField(int Delta)
+    {
+        for (int I=int(keys_.indexOf(CurrentField()))+Delta;I>=0 && I<keys_.size();I+=Delta)
+            if (FocusField(keys_[I])) return true;
+        return false;
+    }
+
+    // The form previews edits in the model immediately. Escape must restore
+    // each file's own pending value, including an explicit clear.
+    void TagForm::beginEdit(const QString& Key)
+    {
+        if (!quick_.isEmpty() || draft_==Key) return;
+        previous_.clear();
+        draft_=Key;
+        for (int I : targets(Key)) {
+            const auto& Pending=model_->Row(I).pending_;
+            if (Pending.contains(Key)) previous_.insert(I,Pending.value(Key));
+        }
+    }
+
+    bool TagForm::CancelField()
+    {
+        const auto Key=CurrentField();
+        if (Key.isEmpty() || Key!=draft_) return false;
+        for (int I : targets(Key)) {
+            auto& Pending=model_->Row(I).pending_;
+            if (previous_.contains(I)) Pending[Key]=previous_.value(I);
+            else Pending.remove(Key);
+            model_->Notify(I);
+        }
+        invalid_.remove(Key);
+        draft_.clear();
+        previous_.clear();
+        updateField(Key);
+        emit edited();
+        return true;
+    }
+
+    bool TagForm::ConfirmField()
+    {
+        if (!Valid()) return false;
+        if (!draft_.isEmpty()) updateField(draft_);
+        draft_.clear();
+        previous_.clear();
+        return true;
+    }
+
     void TagForm::FocusFirst()
     {
         for (const auto& Key : keys_) {
@@ -326,7 +443,7 @@ namespace hc::tag
     void TagForm::SetDirty(bool Dirty)
     {
         if (Valid() && quick_.isEmpty()) {
-            const auto Text=Dirty ? model_->Status(int(rows_.size())).section("   ·   ",1,1) : tr("변경 없음");
+            const auto Text=Dirty ? model_->ChangeSummary() : tr("변경 없음");
             notice_->setText(Text);
             notice_->setToolTip(Text);
             auto Colors=palette();

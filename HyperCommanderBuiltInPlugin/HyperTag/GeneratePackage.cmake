@@ -1,14 +1,18 @@
 cmake_minimum_required(VERSION 4.2)
 include("${CMAKE_CURRENT_LIST_DIR}/../../cmake/ProductLayout.cmake")
 include("${CMAKE_CURRENT_LIST_DIR}/../../cmake/ProductSigning.cmake")
-foreach(REQUIRED IN ITEMS RUNTIME CORE HEIF HEADER)
+foreach(REQUIRED IN ITEMS RUNTIME CORE HEIF CHROMAPRINT HEADER)
     if(NOT IS_ABSOLUTE "${${REQUIRED}}")
         message(FATAL_ERROR "HyperTag requires an absolute ${REQUIRED}")
     endif()
 endforeach()
 set(OUTPUT "${RUNTIME}/${HC_LAYOUT_HyperTagPackage}")
 set(LIBRARY "${RUNTIME}/${HC_LAYOUT_HeifLibraries}")
-file(MAKE_DIRECTORY "${OUTPUT}" "${LIBRARY}")
+set(FINGERPRINT "${RUNTIME}/${HC_LAYOUT_ChromaprintLibraries}")
+file(MAKE_DIRECTORY "${OUTPUT}" "${LIBRARY}" "${FINGERPRINT}")
+file(COPY_FILE "${CHROMAPRINT}" "${FINGERPRINT}/chromaprint.dll" ONLY_IF_DIFFERENT)
+hc_sign_packaged_file("${FINGERPRINT}/chromaprint.dll")
+file(SHA256 "${FINGERPRINT}/chromaprint.dll" CHROMAPRINT_HASH)
 file(COPY_FILE "${CORE}" "${OUTPUT}/hc_tag_core.dll" ONLY_IF_DIFFERENT)
 include("${CMAKE_CURRENT_LIST_DIR}/../../cmake/DeployTagHeif.cmake")
 file(COPY_FILE "${CMAKE_CURRENT_LIST_DIR}/../../tools/tag/source-lock.json" "${OUTPUT}/source-lock.json" ONLY_IF_DIFFERENT)
@@ -42,4 +46,5 @@ inline constexpr char HcBuiltinTagSha256[] = "@CORE_HASH@";
 inline constexpr char HcBuiltinTagManifestSha256[] = "@MANIFEST_HASH@";
 inline constexpr char HcBuiltinTagLockSha256[] = "@LOCK_HASH@";
 inline constexpr char HcBuiltinHeifSha256[] = "@HEIF_HASH@";
+inline constexpr char HcBuiltinChromaprintSha256[] = "@CHROMAPRINT_HASH@";
 ]=] @ONLY NEWLINE_STYLE CRLF)

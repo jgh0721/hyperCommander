@@ -39,15 +39,17 @@ namespace hc::tag
 
         void transfer(TagView* View,const QString& Id)
         {
-            const auto Rows=View->Selected();
+            const auto Rows=View->Targets(Kind::All,Id=="hc.tag.extractArt" ? QStringLiteral("tag.artwork") : QString());
+            const int Excluded=int(View->Selected().size()-Rows.size());
             if (Rows.isEmpty()) return;
             auto* Model=View->Model();
             auto* Wait=new QTimer(View);
             Wait->setSingleShot(true);
             Wait->setInterval(15000);
-            auto Finish=[View,Id,Rows,Model,Wait] {
+            QObject::connect(Model,&QAbstractItemModel::modelAboutToBeReset,Wait,[Wait]{Wait->stop(); Wait->deleteLater();});
+            auto Finish=[View,Id,Rows,Model,Wait,Excluded] {
                 if (!Wait->isActive()) return;
-                if (Rows!=View->Selected()) { Wait->stop(); Wait->deleteLater(); return; }
+                if (Rows!=View->Targets(Kind::All,Id=="hc.tag.extractArt" ? QStringLiteral("tag.artwork") : QString())) { Wait->stop(); Wait->deleteLater(); return; }
                 const auto& First=Model->Row(Rows.front());
                 for (int I : Rows) if (!Model->Row(I).detailed_) return;
                 if (Id=="hc.tag.extractArt" && Supports(First.path_,"tag.artwork") &&
@@ -76,6 +78,7 @@ namespace hc::tag
                     auto* Data=new QMimeData;
                     Data->setData(Mime,QJsonDocument(EncodeFields(Fields)).toJson(QJsonDocument::Compact));
                     Clipboard->setMimeData(Data);
+                    View->Report(QObject::tr("태그 복사 · %1개 파일 · %2개 제외").arg(Rows.size()).arg(Excluded),Excluded>0);
                     return;
                 }
                 const auto* Data=Clipboard->mimeData();
@@ -89,16 +92,25 @@ namespace hc::tag
                     if (It.value().isEmpty()) return;
                     Labels.append(Caption(It.key())+"  "+FieldText(It.key(),It.value()).left(90));
                 }
+                QMap<int,FieldMap> Changes;
+                for (int I : Rows) {
+                    const auto& R=Model->Row(I);
+                    if (R.original_.state_!=meta::ReadState::Hit || R.original_.truncated_) continue;
+                    for (auto It=Fields->cbegin();It!=Fields->cend();++It)
+                        if (Supports(R.path_,It.key()) && ValidValues(It.key(),It.value())) Changes[I].insert(It.key(),It.value());
+                }
+                const int Skipped=Excluded+int(Rows.size()-Changes.size());
+                if (Changes.isEmpty()) { View->Report(QObject::tr("태그 붙여넣기 · 0개 파일 · %1개 제외").arg(Skipped),Skipped>0); return; }
                 QMessageBox Confirm(QMessageBox::Question,QObject::tr("태그 붙여넣기"),
-                    QObject::tr("%1개 파일에 다음 값을 적용할까요? 저장 전까지 되돌릴 수 있습니다.").arg(Rows.size()),
+                    QObject::tr("%1개 파일에 다음 값을 적용할까요? %2개 제외 · 저장 전까지 되돌릴 수 있습니다.").arg(Changes.size()).arg(Skipped),
                     QMessageBox::Ok|QMessageBox::Cancel,View);
                 Confirm.setTextFormat(Qt::PlainText);
                 Confirm.setDetailedText(Labels.join('\n'));
-                if (Confirm.exec()!=QMessageBox::Ok || Rows!=View->Selected()) return;
-                if (!Model->Apply(Rows,*Fields)) {
-                    QMessageBox::warning(View,QObject::tr("태그 붙여넣기"),QObject::tr("선택한 형식에 적용할 수 없는 값이 있습니다."));
-                    return;
-                }
+                if (Confirm.exec()!=QMessageBox::Ok || Rows!=View->Targets()) return;
+                int Applied=0;
+                for (auto It=Changes.cbegin();It!=Changes.cend();++It)
+                    if (Model->Apply({It.key()},It.value())) ++Applied;
+                View->Report(QObject::tr("태그 붙여넣기 · %1개 파일 적용 · %2개 제외").arg(Applied).arg(Excluded+Rows.size()-Applied),Excluded+Rows.size()>Applied);
                 View->RefreshForm();
             };
             QObject::connect(Wait,&QTimer::timeout,Wait,&QObject::deleteLater);
@@ -113,14 +125,14 @@ namespace hc::tag
     {
         if (!Panel) return false;
         auto* View=editor(Panel);
+        if (View && !View->isEnabled()) return false;
         if (Id=="hc.tag.revert" || Id=="hc.tag.save") return View && View->Dirty();
         if (Id=="hc.tag.detail") return View;
         if (Id=="hc.tag.lookup" || Id=="hc.tag.workInfo") {
-            if (!View || View->Selected().isEmpty()) return false;
-            const auto Type=Id=="hc.tag.lookup" ? Kind::Audio : Kind::Video;
-            for (const int Row : View->Selected()) if (View->Model()->Row(Row).kind_!=Type) return false;
-            return true;
+            return View && !View->Targets(Id=="hc.tag.lookup" ? Kind::Audio : Kind::Video).isEmpty();
         }
+        if (View && Id=="hc.tag.extractArt") return !View->Targets(Kind::All,"tag.artwork").isEmpty();
+        if (View && (Id=="hc.tag.copy" || Id=="hc.tag.paste") && View->Targets().isEmpty()) return false;
         if (Id=="hc.tag.quickEdit") return !View && fileGrid(Panel);
         if (Id=="hc.tag.paste") {
             const auto* Data=QGuiApplication::clipboard()->mimeData();
@@ -148,7 +160,7 @@ namespace hc::tag
         if (Id=="hc.tag.revert") { View->Revert(); return; }
         if (Id=="hc.tag.lookup" || Id=="hc.tag.workInfo") {
             if (!View->Detail()) emit View->detailRequested(true);
-            QTimer::singleShot(0,View,[View]{emit View->lookupRequested();});
+            emit View->lookupRequested(Id=="hc.tag.workInfo");
             return;
         }
         if (Id=="hc.tag.detail") { emit View->detailRequested(!View->Detail()); return; }

@@ -97,6 +97,12 @@ namespace hc::tag
         return List;
     }
 
+    QString TagRow::LrcPath() const
+    {
+        const QFileInfo File(path_);
+        return File.dir().filePath(File.completeBaseName()+".lrc");
+    }
+
     meta::ChangeSet TagRow::Changes() const
     {
         meta::ChangeSet Set{original_.key_};
@@ -120,36 +126,140 @@ namespace hc::tag
     }
     TagGridModel::~TagGridModel() { stop_.request_stop(); }
 
-    void TagGridModel::Load(const QStringList& Paths,std::shared_ptr<meta::Service> Service)
+    void TagGridModel::Load(const QStringList& Paths,std::shared_ptr<meta::Service> Service,QList<TagRow> Rows)
+    {
+        service_=std::move(Service);
+        QSet<QString> Seen;
+        for (const auto& Raw : Paths) {
+            const auto Path=QDir::cleanPath(QDir::fromNativeSeparators(Raw));
+            if (Seen.contains(Path)) continue;
+            Seen.insert(Path);
+            const QFileInfo Info(Path);
+            Rows.append(TagRow{Path,Info.fileName(),Info.suffix().toLower(),MediaKind(Path)});
+        }
+        Publish(std::move(Rows),false);
+    }
+
+    void TagGridModel::Publish(QList<TagRow> Rows,bool Preserve)
     {
         stop_.request_stop();
         stop_=std::stop_source{};
         ++generation_;
         requests_.clear();
-        service_=std::move(Service);
         next_=0;
+        orderTimer_.stop();
         beginResetModel();
-        rows_.clear();
+        if (Preserve) {
+            // Keep the original key for conflict checking, including a temporary
+            // disappearance. Only a detailed read can validate a returning file.
+            QHash<QString,int> Pending;
+            for (int I=0;I<rows_.size();++I)
+                if (rows_[I].Dirty()) Pending.insert(rows_[I].path_,I);
+            for (auto& R : Rows) {
+                const auto It=Pending.find(R.path_);
+                if (It==Pending.end()) continue;
+                auto& Old=rows_[*It];
+                R.pending_=std::move(Old.pending_);
+                R.pendingLrc_=std::move(Old.pendingLrc_);
+                R.original_=std::move(Old.original_);
+                R.images_=std::move(Old.images_);
+                R.artworkLoaded_=Old.artworkLoaded_;
+                R.original_.state_=R.Media() ? meta::ReadState::Miss : meta::ReadState::Stale;
+                Pending.erase(It);
+            }
+            for (auto& R : rows_) if (Pending.contains(R.path_)) {
+                R.missing_=true;
+                Rows.append(std::move(R));
+            }
+        }
+        rows_=std::move(Rows);
         ranks_.clear();
         orderColumn_=-1;
-        QSet<QString> Seen;
-        for (const auto& Raw : Paths) {
-            const auto Path=QDir::cleanPath(QDir::fromNativeSeparators(Raw));
-            const auto K=MediaKind(Path);
-            if (K==Kind::Other || Seen.contains(Path)) continue;
-            Seen.insert(Path);
-            const QFileInfo Info(Path);
-            rows_.append(TagRow{Path,Info.fileName(),Info.suffix().toLower(),K});
-        }
-        const auto KindOfList=rows_.isEmpty() ? Kind::Audio : rows_.first().kind_;
+        columnKind_=Kind::Audio;
+        for (auto K : {Kind::Photo,Kind::Video}) if (Count(K)>Count(columnKind_)) columnKind_=K;
+        const auto KindOfList=columnKind_;
         keys_={"name"};
         if (KindOfList==Kind::Video) keys_+=QStringList{"tag.video.duration","work"};
         keys_+=FormKeys(KindOfList,false);
         if (KindOfList==Kind::Audio) { keys_.removeAll("tag.albumArtist"); keys_.append("tag.rating"); }
         keys_.append("format");
         if (KindOfList==Kind::Audio) keys_.append("tag.duration");
+        defaults_=int(keys_.size());
+        updateSupport();
         endResetModel();
+        if (service_) {
+            QList<int> Pending;
+            for (int I=0;I<rows_.size();++I) if (rows_[I].Dirty()) Pending.append(I);
+            Details(Pending);
+            poll_.start();
+            collect();
+        }
+    }
+
+    int TagGridModel::MissingCount() const
+    {
+        return int(std::count_if(rows_.cbegin(),rows_.cend(),[](const TagRow& R){return R.missing_;}));
+    }
+
+    QList<int> TagGridModel::Targets(const QList<int>& Rows,Kind Type,const QString& Field) const
+    {
+        QList<int> Result;
+        for (int I : Rows) {
+            if (I<0 || I>=rows_.size()) continue;
+            const auto& R=rows_[I];
+            if (!R.Media() || R.missing_ || (Type!=Kind::All && R.kind_!=Type)) continue;
+            if (Field.isEmpty() || Supports(R.path_,Field)) Result.append(I);
+        }
+        return Result;
+    }
+
+    QStringList TagGridModel::ExtraFields() const
+    {
+        auto Fields=FormKeys(columnKind_,true);
+        for (const auto& Key : keys_) Fields.removeAll(Key);
+        return Fields;
+    }
+
+    bool TagGridModel::AppendField(const QString& Key)
+    {
+        if (!ExtraFields().contains(Key)) return false;
+        beginInsertColumns({},columnCount(),columnCount());
+        keys_.append(Key);
+        updateSupport();
+        endInsertColumns();
+        // A detailed reply already covers every field. Replace only outstanding
+        // list reads and reuse the bounded batches for the new projection.
+        requests_.removeIf([](const Pending& P){return !P.detailed_;});
+        next_=0;
         if (service_) { poll_.start(); collect(); }
+        return true;
+    }
+
+    void TagGridModel::ResetFields()
+    {
+        if (columnCount()==defaults_) return;
+        beginRemoveColumns({},defaults_,columnCount()-1);
+        keys_.resize(defaults_);
+        if (orderColumn_>=defaults_) orderColumn_=-1;
+        updateSupport();
+        endRemoveColumns();
+    }
+
+    void TagGridModel::updateSupport()
+    {
+        // Supports parses the file type and field. Do it once per format, outside paint.
+        unsupported_.clear();
+        for (const auto& R : std::as_const(rows_)) {
+            if (R.Directory() || unsupported_.contains(R.extension_)) continue;
+            auto& Missing=unsupported_[R.extension_];
+            for (int I=0;I<keys_.size();++I) {
+                const auto& Key=keys_[I];
+                if (Key=="work" && R.kind_!=Kind::Video) Missing.insert(I);
+                else if (Key=="tag.duration" || Key=="tag.video.duration") {
+                    if (R.kind_!=(Key=="tag.duration" ? Kind::Audio : Kind::Video)) Missing.insert(I);
+                } else if (Key.startsWith("tag.") && !Supports(R.path_,Key)) Missing.insert(I);
+            }
+        }
     }
 
     void TagGridModel::request(const QList<int>& Indexes,bool Detailed)
@@ -169,8 +279,36 @@ namespace hc::tag
         QList<int> Missing;
         QSet<int> Loading;
         for (const auto& R : requests_) if (R.detailed_) Loading.insert(R.index_);
-        for (int I : Rows) if (!rows_[I].detailed_ && !Loading.contains(I)) Missing.append(I);
+        for (int I : Targets(Rows)) if (!rows_[I].detailed_ && !Loading.contains(I)) Missing.append(I);
         request(Missing,true);
+    }
+
+    void TagGridModel::Renamed(const QHash<QString,QString>& Paths)
+    {
+        QList<int> Read;
+        // Apply all destinations against the original row paths (cycles included).
+        for (int I=0;I<rowCount();++I) {
+            auto& R=rows_[I];
+            const auto It=Paths.constFind(R.path_);
+            if (It==Paths.cend()) continue;
+            R.path_=*It;
+            const QFileInfo Info(R.path_);
+            R.name_=Info.fileName();
+            if (R.Directory()) { Notify(I); continue; }
+            R.extension_=Info.suffix().toLower();
+            R.kind_=MediaKind(R.path_);
+            R.detailed_=false;
+            R.cached_=false;
+            R.original_.state_=meta::ReadState::Miss;
+            if (R.Media()) Read.append(I);
+            else Notify(I);
+        }
+        if (Read.isEmpty()) return;
+        updateSupport();
+        const QSet<int> Changed(Read.begin(),Read.end());
+        requests_.removeIf([&](const Pending& P){return Changed.contains(P.index_);});
+        request(Read,true);
+        for (int I : Read) Notify(I);
     }
 
     void TagGridModel::Reload(int Index)
@@ -190,7 +328,7 @@ namespace hc::tag
         if (requests_.size()<128 && next_<rows_.size()) {
             QList<int> Batch;
             while (next_<rows_.size() && Batch.size()<256) {
-                if (!rows_[next_].detailed_) Batch.append(next_);
+                if (rows_[next_].Media() && !rows_[next_].missing_ && !rows_[next_].detailed_ && !rows_[next_].Dirty()) Batch.append(next_);
                 ++next_;
             }
             request(Batch,false);
@@ -203,7 +341,22 @@ namespace hc::tag
             auto& R=rows_[P.index_];
             if (R.detailed_ || Reply.result_.generation_!=generation_) continue;
             R.detailed_=P.detailed_;
-            R.original_=Reply.result_;
+            if (!P.detailed_ && R.Dirty()) continue;
+            auto Fresh=Reply.result_;
+            if (R.Dirty() && !R.original_.key_.path_.isEmpty()) {
+                // Rename changes ChangeTime. Keep the before-values used by the
+                // writer's conflict check, and never rebase edits onto a replacement.
+                const auto& Old=R.original_.key_;
+                const auto& New=Fresh.key_;
+                if (Old.fileId_!=New.fileId_ || Old.volumeSerial_!=New.volumeSerial_
+                    || Old.rev_.size_!=New.rev_.size_ || Old.rev_.mtime_!=New.rev_.mtime_) {
+                    Fresh.key_=Old;
+                    Fresh.state_=meta::ReadState::Stale;
+                    Fresh.errorCode_="tag-write-changed";
+                }
+                for (const auto& Key : R.pending_.keys()) Fresh.fields_[Key]=R.original_.fields_.value(Key);
+            }
+            R.original_=std::move(Fresh);
             R.cached_=Reply.cached_;
             const auto Index=index(P.index_,0);
             emit dataChanged(Index,index(P.index_,columnCount()-1));
@@ -229,14 +382,20 @@ namespace hc::tag
         const auto& R=rows_[Index.row()];
         const auto& Key=keys_[Index.column()];
         if (Role==Qt::UserRole) return Index.row();
-        if ((Role==Qt::BackgroundRole || Role==Qt::ForegroundRole) && R.pending_.contains(Key)) {
+        if (Role==UnsupportedRole) return !R.Directory() && unsupported_.value(R.extension_).contains(Index.column());
+        if (Role==Qt::ForegroundRole && (R.Directory() || R.kind_==Kind::Other || R.missing_)) {
+            const auto& Colors=fm::style::themeColorsFor(qobject_cast<QWidget*>(QObject::parent()));
+            return Colors[R.missing_ ? fm::style::Token::Warn : R.Directory() ? fm::style::Token::Danger : fm::style::Token::Fg2];
+        }
+        if ((Role==Qt::BackgroundRole || Role==Qt::ForegroundRole) && (R.pending_.contains(Key) || (Key=="name" && !R.pendingLrc_.isEmpty()))) {
             const auto& Colors=fm::style::themeColorsFor(qobject_cast<QWidget*>(QObject::parent()));
             return Colors[Role==Qt::BackgroundRole ? fm::style::Token::WarnBg : fm::style::Token::Warn];
         }
         if (Role==Qt::FontRole) return Index.column() ? valueFont_ : nameFont_;
         if (Role==SortRole) return Index.column()==orderColumn_ ? ranks_.value(Index.row()) : Index.row();
         if (Role!=Qt::DisplayRole && Role!=Qt::EditRole && Role!=Qt::ToolTipRole) return {};
-        if (Key=="name") return Role==Qt::ToolTipRole ? R.path_ : R.name_;
+        if (Key=="name") return Role==Qt::ToolTipRole ? R.path_ : R.missing_ ? tr("%1 · 원본 없음").arg(R.name_) : R.name_;
+        if (R.Directory() || unsupported_.value(R.extension_).contains(Index.column())) return {};
         if (Key=="work") {
             const auto Guess=online::Guess(R.path_);
             if (Guess.personal_) return tr("개인 영상 · 조회 안 함");
@@ -309,7 +468,8 @@ namespace hc::tag
 
     void TagGridModel::Order(int Column,bool Descending)
     {
-        if (Column<0 || Column>=columnCount() || !rowCount()) return;
+        if (Column<0) { orderColumn_=-1; orderTimer_.stop(); ranks_.clear(); return; }
+        if (Column>=columnCount() || !rowCount()) return;
         const auto Key=keys_[Column];
         const auto* F=Definition(Key);
         const bool Numeric=F && (F->type_==meta::Type::Integer || F->type_==meta::Type::Real);
@@ -325,6 +485,10 @@ namespace hc::tag
         Sort.setNumericMode(true);
         Sort.setCaseSensitivity(Qt::CaseInsensitive);
         std::stable_sort(Projection.begin(),Projection.end(),[&](const Cell& A,const Cell& B) {
+            const auto& Left=rows_[A.row_];
+            const auto& Right=rows_[B.row_];
+            if (Left.Directory()!=Right.Directory()) return Left.Directory();
+            if (Left.Directory() && Left.kind_!=Right.kind_) return Left.kind_==Kind::Parent;
             if (A.missing_!=B.missing_) return B.missing_;
             const int C=Numeric ? (A.number_<B.number_ ? -1 : A.number_>B.number_ ? 1 : 0) : Sort.compare(A.text_,B.text_);
             return C ? (Descending ? C>0 : C<0) : Sort.compare(A.name_,B.name_)<0;
@@ -348,7 +512,7 @@ namespace hc::tag
         if (Rows.isEmpty()) return false;
         for (const int I : Rows) {
             const auto& R=rows_[I];
-            if (!R.detailed_ || R.original_.state_!=meta::ReadState::Hit || R.original_.truncated_) return false;
+            if (!R.Media() || R.missing_ || !R.detailed_ || R.original_.state_!=meta::ReadState::Hit || R.original_.truncated_) return false;
             for (auto It=Fields.cbegin();It!=Fields.cend();++It)
                 if (!Supports(R.path_,It.key()) || !ValidValues(It.key(),It.value()) ||
                     (It.key()=="tag.artwork" && !R.artworkLoaded_)) return false;
@@ -367,31 +531,59 @@ namespace hc::tag
 
     void TagGridModel::Revert()
     {
-        for (auto& R : rows_) R.pending_.clear();
+        for (auto& R : rows_) {
+            R.pending_.clear();
+            R.pendingLrc_.clear();
+        }
         if (!rows_.isEmpty()) emit dataChanged(index(0,0),index(rowCount()-1,columnCount()-1));
         emit changed();
     }
 
     bool TagGridModel::Dirty() const
     {
-        return std::any_of(rows_.cbegin(),rows_.cend(),[](const TagRow& R){return !R.pending_.isEmpty();});
+        return std::any_of(rows_.cbegin(),rows_.cend(),[](const TagRow& R){return R.Dirty();});
     }
 
     int TagGridModel::Count(Kind K) const
     {
-        return int(std::count_if(rows_.cbegin(),rows_.cend(),[K](const TagRow& R){return K==Kind::All || R.kind_==K;}));
+        return int(std::count_if(rows_.cbegin(),rows_.cend(),[K](const TagRow& R){return !R.missing_ && (K==Kind::All ? !R.Directory() : R.kind_==K);}));
     }
 
-    QString TagGridModel::Status(int Selected) const
+    QString TagGridModel::ChangeSummary() const
     {
-        int Files=0,Values=0,Hits=0;
+        int Files=0,Values=0;
         for (const auto& R : rows_) {
-            if (!R.pending_.isEmpty()) ++Files;
-            Values+=int(R.pending_.size());
-            Hits+=R.cached_;
+            if (R.Dirty()) ++Files;
+            Values+=int(R.pending_.size())+int(!R.pendingLrc_.isEmpty());
         }
-        return tr("파일 %1 / %2개 선택   ·   ").arg(Selected).arg(rows_.size())+
-            (Files ? tr("저장 안 한 변경 %1개 파일 · %2개 값").arg(Files).arg(Values) : tr("변경 없음"))+
-            tr("   ·   캐시 적중 %1/%2").arg(Hits).arg(rows_.size());
+        return Files ? tr("저장 안 한 변경 %1개 파일 · %2개 값").arg(Files).arg(Values) : tr("변경 없음");
+    }
+
+    QString TagGridModel::Status(int Selected,bool HasCursor,bool CursorSelected,int Targets,const QString& Operation,QStringList* Warnings) const
+    {
+        int Hits=0;
+        for (const auto& R : rows_) Hits+=R.cached_;
+        QString Target=Selected ? tr("대상 = 선택 %1개").arg(Selected) :
+            HasCursor ? tr("대상 = 커서 행 1개") : tr("대상 없음");
+        if (!Operation.isEmpty()) Target=Operation;
+        const auto Warn=[&](const QString& Text) {
+            Target+="   ·   "+Text;
+            if (Warnings) Warnings->append(Text);
+        };
+        if (Selected && HasCursor && !CursorSelected) Warn(tr("커서 행 제외"));
+        if (Selected>Targets) Warn(tr("%1개 제외").arg(Selected-Targets));
+        if (Count(Kind::Folder) || Count(Kind::Other) || MissingCount()) {
+            QStringList Parts;
+            const QStringList Names{tr("오디오"),tr("사진"),tr("동영상"),tr("기타")};
+            for (int I=1;I<=4;++I) if (const int N=Count(Kind(I))) Parts.append(Names[I-1]+" "+QString::number(N));
+            auto Text=tr("폴더 %1 · 파일 %2").arg(Count(Kind::Folder)).arg(Count(Kind::All));
+            if (!Parts.isEmpty()) Text+=" ("+Parts.join(" · ")+")";
+            Text+=tr(" · %1개 선택 · %2 · 태그 대상 %3 · ").arg(Selected).arg(Target).arg(Targets)+ChangeSummary();
+            if (MissingCount()) Text+=tr(" · 원본 없음 %1").arg(MissingCount());
+            return Text;
+        }
+        return tr("파일 %1 / %2개 선택   ·   ").arg(Selected).arg(Count(Kind::All))+Target+"   ·   "+
+            ChangeSummary()+
+            tr("   ·   캐시 적중 %1/%2").arg(Hits).arg(Count(Kind::All));
     }
 }

@@ -4,6 +4,9 @@
 /// 모듈
 /// UIs
 /// 기타 헤더파일
+#ifdef HC_TAG_LOCAL_KEYS
+#include "hyperTagKeys.hpp"
+#endif
 /// 고유 라이브러리
 /// 공통 라이브러리
 #include "commonLibs/cmnIncludeLibrary.hpp"
@@ -29,6 +32,7 @@ namespace hc::tag::online
             {Service::TVDB,"TheTVDB","api4.thetvdb.com","https://thetvdb.com/api-information",QT_TRANSLATE_NOOP("QObject","TV 회차"),1000,true,HC_TAG_TVDB},
             {Service::KMDb,"KMDb","api.koreafilm.or.kr","https://www.kmdb.or.kr/info/api/apiDetail/6",QT_TRANSLATE_NOOP("QObject","한국 영화 정보"),1000,true,HC_TAG_KMDB},
             {Service::Plex,"Plex","plex.tv","https://www.plex.tv/about/privacy-legal/plex-terms-of-service/",QT_TRANSLATE_NOOP("QObject","클라우드 작품 정보 · 비공식 API"),1000,true,HC_TAG_PLEX},
+            {Service::LRCLIB,"LRCLIB","lrclib.net","https://lrclib.net/docs",QT_TRANSLATE_NOOP("QObject","가사 조회"),300,false,HC_TAG_LRCLIB},
         };
         return All;
     }
@@ -46,7 +50,7 @@ namespace hc::tag::online
             (Id==Service::Plex && (Host=="metadata.provider.plex.tv" || Host=="discover.provider.plex.tv"));
     }
 
-    QByteArray AppKey(Service Id)
+    QByteArray BuiltInAppKey(Service Id)
     {
 #ifdef HC_ACOUSTID_APP_KEY
         if (Id==Service::AcoustID && Rules(Id).built_) return HC_ACOUSTID_APP_KEY;
@@ -60,10 +64,11 @@ namespace hc::tag::online
         Q_UNUSED(Id);
         return {};
     }
+    QByteArray ProductVersion() { return HC_TAG_VERSION; }
     QByteArray Agent() { return "HyperCommander/" HC_TAG_VERSION " ( https://github.com/jgh0721/hyperCommander )"; }
     QString Credit(Service Id)
     {
-        if (Id==Service::TMDB) return QStringLiteral("This product uses the TMDB API but is not endorsed or certified by TMDB.");
+        if (Id==Service::TMDB) return QStringLiteral("This product uses TMDB and the TMDB APIs but is not endorsed, certified, or otherwise approved by TMDB.");
         return QObject::tr("출처 · %1").arg(Rules(Id).name_);
     }
     QString Status(Service Id,bool Available,bool Connected)

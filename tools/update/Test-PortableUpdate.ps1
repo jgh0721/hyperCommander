@@ -1,12 +1,40 @@
 param(
-    [Parameter(Mandatory=$true)][string]$BaselinePackage,
-    [Parameter(Mandatory=$true)][string]$CandidatePackage,
+    [Parameter(Mandatory=$true,ParameterSetName='Package')][string]$BaselinePackage,
+    [Parameter(Mandatory=$true,ParameterSetName='Package')][string]$CandidatePackage,
+    [Parameter(Mandatory=$true,ParameterSetName='Ownership')][switch]$OwnershipOnly,
     [string]$BuildRoot,
     [switch]$PreservationOnly,
     [string]$TestDirectory
 )
 $ErrorActionPreference='Stop'
 $Repo=[IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../..'))
+Import-Module (Join-Path $PSScriptRoot 'ProductSigning.psm1') -Force -DisableNameChecking
+& (Get-Module ProductSigning) {
+    Assert-UpdateCarrierVersion '2026.12.15.1' '2026.12.15.1'
+    foreach ($Invalid in '2026.12.13.1','2026.12.16.1') {
+        try { Assert-UpdateCarrierVersion $Invalid '2026.12.15.1' }
+        catch { if ($_.Exception.Message -like 'Invalid HyperTag ownership version*') { continue }; throw }
+        throw "Invalid ownership accepted: $Invalid"
+    }
+}
+$Floor=Get-UpdateFloor
+foreach($Name in 'meta/meta.db','Libs/ExifTool/tool.exe','Libs/XMPToolkit/tool.dll','Addons/WDX/User/custom.wdx64','Addons/WDX/HyperTag/extra.wdx'){
+    if(Test-UpdateOwnedPath $Name (Get-UpdateOwnership)){throw "Invalid ownership: $Name"}
+}
+$Fingerprint='Libs/Chromaprint/chromaprint.dll'
+if(-not (Test-UpdateOwnedPath $Fingerprint (Get-UpdateOwnership)) -or -not (Test-UpdateOwnedPath $Fingerprint $Floor.ownership)){
+    throw 'Chromaprint must be product-owned at the updater floor'
+}
+function Assert-Fingerprint([string]$Root){
+    $Entry=@((Get-Content -LiteralPath (Join-Path $Root 'product-inventory.json') -Raw -Encoding UTF8|ConvertFrom-Json).files | Where-Object path -CEQ $Fingerprint)
+    if($Entry.Count -ne 1 -or (Get-FileHash -LiteralPath (Join-Path $Root $Fingerprint) -Algorithm SHA256).Hash -ine $Entry[0].sha256){
+        throw 'Chromaprint was not installed from the candidate inventory'
+    }
+}
+foreach($Name in $Floor.carried){
+    if(-not (Test-UpdateOwnedPath ($Floor.carrier+$Name) $Floor.ownership)){throw "Unknown to floor: $Name"}
+}
+if($OwnershipOnly){Write-Output 'PASS ownership';return}
 if(-not $BuildRoot){$BuildRoot=Join-Path $Repo '_build/vc2026-qt612/Release'}
 $BuildRoot=[IO.Path]::GetFullPath($BuildRoot);$BaselinePackage=[IO.Path]::GetFullPath($BaselinePackage);$CandidatePackage=[IO.Path]::GetFullPath($CandidatePackage)
 $Probe=Join-Path $BuildRoot 'hc_update_tests.exe';$Service=Join-Path $BuildRoot 'hc_update_service_tests.exe'
@@ -16,7 +44,6 @@ $WorkspaceTests=Join-Path $Repo '_build';$TemporaryTests=Join-Path ([IO.Path]::G
 if(-not ($Base.StartsWith($WorkspaceTests+'\',[StringComparison]::OrdinalIgnoreCase) -or $Base -eq $TemporaryTests -or $Base.StartsWith($TemporaryTests+'\',[StringComparison]::OrdinalIgnoreCase))){throw 'TestDirectory must be under repository _build or TEMP/hc-update-tests.'}
 $Run=Join-Path $Base ('update fixtures '+[char]0xd55c+[char]0xae00+'/'+[Guid]::NewGuid().ToString('N'))
 [IO.Directory]::CreateDirectory($Run)|Out-Null
-Import-Module (Join-Path $PSScriptRoot 'ProductSigning.psm1') -Force -DisableNameChecking
 $null=Assert-UpdateSignature (Join-Path $BuildRoot 'HyperCommanderUpdater.exe')
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $Old=Get-Content -LiteralPath (Join-Path $BaselinePackage 'update-manifest.json') -Raw -Encoding UTF8|ConvertFrom-Json
@@ -57,28 +84,13 @@ function Start-Child([string]$Image,[string]$Arguments){
     $Info.RedirectStandardOutput=$true;$Info.RedirectStandardError=$true
     $Process=[Diagnostics.Process]::new();$Process.StartInfo=$Info;[void]$Process.Start();return $Process
 }
-& (Get-Module ProductSigning) {
-    Assert-UpdateCarrierVersion '2026.12.15.1' '2026.12.15.1'
-    foreach ($Invalid in '2026.12.13.1','2026.12.16.1') {
-        try { Assert-UpdateCarrierVersion $Invalid '2026.12.15.1' }
-        catch { if ($_.Exception.Message -like 'Invalid HyperTag ownership version*') { continue }; throw }
-        throw "Invalid ownership accepted: $Invalid"
-    }
-}
-$Floor=Get-UpdateFloor
-foreach($Name in 'meta/meta.db','Libs/ExifTool/tool.exe','Libs/XMPToolkit/tool.dll','Libs/Chromaprint/a.dll','Addons/WDX/User/custom.wdx64','Addons/WDX/HyperTag/extra.wdx'){
-    if(Test-UpdateOwnedPath $Name (Get-UpdateOwnership)){throw "Invalid ownership: $Name"}
-}
-foreach($Name in $Floor.carried){
-    if(-not (Test-UpdateOwnedPath ($Floor.carrier+$Name) $Floor.ownership)){throw "Unknown to floor: $Name"}
-}
 Proof 'ownership' 'Updater floor, carried names, excluded files and version bounds'
 if($PreservationOnly){
     $Root=New-Installation 'preserve'
     $Tx=New-Transaction $Root
     $Hashes=Original-Hashes $Root
     $User=@{}
-    foreach($Name in 'Libs/ExifTool/exiftool.exe','Libs/Chromaprint/chromaprint.dll','Libs/XMPToolkit/hc-xmp.dll','meta/meta.db','Addons/WDX/User/custom.wdx64','config/settings.json'){
+    foreach($Name in 'Libs/ExifTool/exiftool.exe','Libs/XMPToolkit/hc-xmp.dll','meta/meta.db','Addons/WDX/User/custom.wdx64','config/settings.json'){
         $Path=Join-Path $Root $Name
         [IO.Directory]::CreateDirectory((Split-Path $Path -Parent))|Out-Null
         [IO.File]::WriteAllText($Path,[Guid]::NewGuid().ToString())
@@ -89,7 +101,7 @@ if($PreservationOnly){
     Proof 'legacy-carrier-promotion' 'Nested plugin files and sibling WDX preservation'
     $Arguments=@('apply',$Root,$Tx,"$PID",'1')
     $null=Invoke-Probe $Arguments
-    $null=Invoke-Probe @('verify',$CandidatePackage,$Root)
+    $null=Invoke-Probe @('verify',$CandidatePackage,$Root);Assert-Fingerprint $Root
     Assert-Original $Root $User
     $null=Invoke-Probe @('recover',$Root)
     Assert-Original $Root $Hashes
@@ -101,6 +113,7 @@ if($PreservationOnly){
     $null=Invoke-Probe @('promote',$Root)
     $null=Invoke-Probe @('retire',$Root)
     Assert-Original $Root $User
+    Assert-Fingerprint $Root
     Proof 'preservation-rollback-repeat' $User
     return
 }
@@ -138,7 +151,7 @@ $Plugin=Join-Path $Root 'Addons/WCX/UserPlugin/custom.dat';[IO.Directory]::Creat
 [IO.File]::WriteAllText($Plugin,'user-plugin-bytes',[Text.UTF8Encoding]::new($false))
 $SentinelHash=(Get-FileHash -LiteralPath $Sentinel -Algorithm SHA256).Hash;$PluginHash=(Get-FileHash -LiteralPath $Plugin -Algorithm SHA256).Hash
 $Preserved=@{}
-foreach($Name in 'Libs/ExifTool/exiftool.exe','Libs/Chromaprint/chromaprint.dll','Libs/XMPToolkit/hc-xmp.dll','meta/meta.db','Addons/WDX/User/custom.wdx64'){
+foreach($Name in 'Libs/ExifTool/exiftool.exe','Libs/XMPToolkit/hc-xmp.dll','meta/meta.db','Addons/WDX/User/custom.wdx64'){
     $Path=Join-Path $Root $Name
     [IO.Directory]::CreateDirectory((Split-Path $Path -Parent))|Out-Null
     [IO.File]::WriteAllText($Path,[Guid]::NewGuid().ToString())
@@ -215,7 +228,7 @@ if(-not $Child.WaitForExit(120000)){$Child.Kill();throw 'Transient lock apply ti
 if($Child.ExitCode -ne 0){throw "Transient file lock rolled the update back: $($Out.GetAwaiter().GetResult())$($Err.GetAwaiter().GetResult())"};$Child.Dispose()
 Assert-Original $Root $Preserved
 Proof 'transient-file-lock-retry' 'Move retried until a briefly held product file was released'
-$null=Invoke-Probe @('verify',$CandidatePackage,$Root);$null=Invoke-Probe @('gate',$Root)
+$null=Invoke-Probe @('verify',$CandidatePackage,$Root);Assert-Fingerprint $Root;$null=Invoke-Probe @('gate',$Root)
 $null=Invoke-Probe @('recover',$Root);Assert-Original $Root $Hashes;Proof 'installed-before-health-recovery' 'Candidate verified; explicit recovery restored baseline'
 $null=Invoke-Probe $Arguments
 $Retired=Join-Path $Root ('.update/'+[Guid]::NewGuid().ToString());$Protected=Join-Path $Root ('.update/'+[Guid]::NewGuid().ToString())
@@ -227,7 +240,7 @@ foreach($Older in @($Retired,$Protected)){
     Copy-Item -LiteralPath (Join-Path $Tx 'backup/0') -Destination (Join-Path $Older 'backup/0')
 }
 $ProtectedFile=Join-Path $Protected 'do-not-delete.txt';[IO.File]::WriteAllText($ProtectedFile,'user-extra-in-completed-transaction')
-$null=Invoke-Probe @('ack',$Root);$null=Invoke-Probe @('verify',$CandidatePackage,$Root)
+$null=Invoke-Probe @('ack',$Root);$null=Invoke-Probe @('verify',$CandidatePackage,$Root);Assert-Fingerprint $Root
 if((Test-Path -LiteralPath $Retired) -or -not (Test-Path -LiteralPath $ProtectedFile) -or -not (Test-Path -LiteralPath (Join-Path $Protected 'backup/0'))){throw 'Completed transaction cleanup did not preserve unknown contents.'}
 Proof 'completed-transaction-retention' 'Retired known completed files; preserved an entire completed transaction containing a user extra'
 if(Test-Path -LiteralPath (Join-Path $Root '.update/active.json')){throw 'Health acknowledgement did not release the active transaction.'}

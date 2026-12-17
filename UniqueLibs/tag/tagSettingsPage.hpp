@@ -21,10 +21,13 @@ namespace hc::tag
         void noticesRequested();
     private:
         void refreshApproval();
-        void chooseReplacement();
+        void chooseReplacement(TagEngine Engine);
+        void checkFingerprint();
         void editFields(const QString& Key);
         QJsonObject quick_;
         QLabel* approvalLabel_=nullptr;
-        std::optional<HeifApproval> approval_;
+        QLabel* fingerprintLabel_=nullptr;
+        std::optional<EngineApproval> approval_,fingerprintApproval_;
+        int checkGeneration_=0;
     };
 }

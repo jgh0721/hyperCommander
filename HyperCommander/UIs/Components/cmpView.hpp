@@ -49,7 +49,7 @@ signals:
     void                            sig_NotifyViewActivated();
 
 protected:
-    void                            useFileRowFocus(Qtitan::GridViewBase* View);
+    void                            useFileRowFocus(Qtitan::GridViewBase* View, int UnsupportedCellRole = 0);
     bool                            eventFilter( QObject* watched, QEvent* Event ) override;
 
     TyEnViewMode                    viewMode_ = VM_NONE;

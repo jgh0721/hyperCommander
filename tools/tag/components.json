@@ -39,26 +39,5 @@
     "files": {
       "hc-xmp.dll": "<pending>"
     }
-  },
-  {
-    "id": "Chromaprint",
-    "version": "1.6.2",
-    "arch": "x64",
-    "abi": 1,
-    "url": "<pending>",
-    "archive": "<pending>",
-    "signer": "<pending>",
-    "maxBytes": 33554432,
-    "entry": "chromaprint.dll",
-    "prefix": "",
-    "source": "chromaprint.dll",
-    "notices": [
-      "Chromaprint.txt",
-      "KissFFT.txt",
-      "BSD-3-Clause.txt"
-    ],
-    "files": {
-      "chromaprint.dll": "<pending>"
-    }
   }
 ]

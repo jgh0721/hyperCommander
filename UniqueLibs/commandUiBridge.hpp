@@ -21,6 +21,7 @@ class QtViewerHost;
 class CQuickView;
 class QAction;
 class QJsonArray;
+namespace hc::tag { class TagView; }
 namespace hc::document { class DocumentOpenController; }
 namespace hc::audio { class AudioSession; }
 namespace hc::ui { class AudioPopover; }
@@ -45,7 +46,9 @@ public:
     bool DispatchFolder(const QModelIndex& Index);
     void PromptFileOperation(const QString& Id, const QString& Source, const QModelIndex& Index = {});
     void PromptLinkCreation(const QModelIndex& Index = {});
-    void PromptFileTools(bool Rename, const QModelIndex& Index = {}, const QString& Preset = {});
+    void PromptFileTools(bool Rename, const QModelIndex& Index = {}, const QString& Preset = {}, hc::tag::TagView* Tags = nullptr);
+    void ShowProperties(const QStringList& Paths);
+    void RenameTagFile(hc::tag::TagView* Tags, const QModelIndex& Index, const QString& Name);
     void PromptFileAttributes(const QModelIndex& Index = {});
     void AllowInternetBlock(const QModelIndex& Index = {});
     void PromptMedia(const QModelIndex& Index);
@@ -176,6 +179,7 @@ private:
     QPersistentModelIndex commandIndex_;
     std::map<std::string, std::vector<hc::storage::Locator>> affectedLocations_;
     std::map<std::string, std::function<void()>> jobSelections_;
+    std::map<std::string, QPointer<hc::tag::TagView>> tagRenames_;
     std::map<std::string, std::function<void(hc::ui::InlineRenameResult)>> inlineRenameCompletions_;
     struct CreatedFolderNavigation { std::string tab_; hc::storage::Locator source_, target_; QPointer<CFSModel> model_; bool ready_ = false; };
     std::map<std::string, CreatedFolderNavigation> createdFolderNavigation_;

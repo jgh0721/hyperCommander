@@ -94,7 +94,7 @@ namespace hc::tag
         QHash<QString,int> NameCounts;
         for (int I=0;I<Model->rowCount();++I) {
             const auto& Row=Model->Row(I);
-            if (!Row.pending_.isEmpty()) ++NameCounts[Row.name_.toCaseFolded()];
+            if (!Row.missing_ && Row.Dirty()) ++NameCounts[Row.name_.toCaseFolded()];
         }
         const auto Update=[&] {
             const bool Ready=std::all_of(Groups.cbegin(),Groups.cend(),[](auto* G){return G->checkedButton()!=nullptr;});
@@ -103,6 +103,9 @@ namespace hc::tag
         };
         for (int I=0;I<Model->rowCount();++I) {
             const auto& R=Model->Row(I);
+            if (R.missing_) continue;
+            if (!R.pendingLrc_.isEmpty())
+                Dialog.add(QObject::tr("싱크 가사 · ")+QFileInfo(R.LrcPath()).fileName(),{},R.pendingLrc_);
             const auto Keys=R.pending_.keys();
             QSet<QString> Grouped;
             auto Add=[&](const QString& Key,QButtonGroup* Group,QRadioButton*& Radio) {
@@ -171,6 +174,7 @@ namespace hc::tag
             QRadioButton* None=nullptr;
             for (const auto& Key : Keys) if (!Grouped.contains(Key)) Add(Key,nullptr,None);
         }
+        if (!Dialog.table_->rowCount()) return true;
         Update();
         if (Dialog.exec()!=QDialog::Accepted || !Dialog.apply_->isEnabled()) return false;
         QSet<int> Changed;
@@ -187,7 +191,8 @@ namespace hc::tag
     {
         const bool Rename=Action==1;
         auto* Model=View->Model();
-        const auto Rows=View->Selected();
+        const auto Rows=View->Targets(Kind::All,Action==2 ? QStringLiteral("tag.track") : QString());
+        const auto Excluded=View->Selected().size()-Rows.size();
         if (Rows.isEmpty()) return;
         const auto Title=QStringList{QObject::tr("파일 이름 → 태그"),QObject::tr("태그 → 이름"),QObject::tr("자동 번호")}.value(Action);
         if (Rename && View->Dirty() && !View->RequestClose()) return;
@@ -235,6 +240,7 @@ namespace hc::tag
         Controls->addWidget(Reset);
         Controls->addWidget(Total);
         Dialog.body_->insertLayout(0,Controls);
+        if (Excluded) Dialog.body_->insertWidget(0,new Label(QObject::tr("%1개 제외").arg(Excluded),Label::Summary));
         Mask->setVisible(Action!=2);
         First->setVisible(Action==2);
         Reset->setVisible(Action==2);
@@ -284,7 +290,8 @@ namespace hc::tag
                 for (auto It=Text.cbegin();It!=Text.cend();++It) {
                     const auto Key=It.key();
                     const auto Parsed=ParseField(Key,It.value());
-                    if (!Parsed || !Supports(R.path_,Key)) {
+                    if (!Supports(R.path_,Key)) continue;
+                    if (!Parsed) {
                         Ok=false;
                         Error=QObject::tr("형식 또는 값 오류 · %1").arg(Key);
                         Dialog.add(Key,R.name_,Error);
@@ -329,6 +336,8 @@ namespace hc::tag
         auto Jobs=operations::FileJobService::Acquire(operations::FileJobService::Events(),true,true,2);
         auto Result=Jobs->Submit(std::move(Job.Value()));
         if (!Result.HasValue()) { QMessageBox::warning(View,Title,ui::ErrorText(Result.Failure())); return; }
+        View->BatchStarted();
+        const auto Finish=qScopeGuard([View]{View->BatchFinished();});
         auto& Future=Result.Value().completion_;
         while (Future.wait_for(std::chrono::milliseconds(15))!=std::future_status::ready)
             QCoreApplication::processEvents(QEventLoop::ExcludeUserInputEvents,10);
@@ -336,12 +345,10 @@ namespace hc::tag
             QMessageBox::warning(View,Title,QObject::tr("이름을 변경하지 못했습니다. 작업 기록을 확인하세요."));
             return;
         }
-        for (const auto& R : Plan) if (Map.contains(R.source_.path_)) {
-            const int I=Map.value(R.source_.path_);
-            Model->Row(I).path_=R.target_;
-            Model->Row(I).name_=QFileInfo(R.target_).fileName();
-            Model->Reload(I);
-        }
+        QHash<QString,QString> Renamed;
+        for (const auto& R : Plan) Renamed.insert(QDir::cleanPath(R.source_.path_),QDir::cleanPath(R.target_));
+        View->Renamed(Renamed);
+        emit View->reloadRequested(true);
         View->RefreshForm();
     }
 }

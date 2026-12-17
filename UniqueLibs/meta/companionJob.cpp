@@ -183,7 +183,11 @@ namespace hc::meta
             const auto Entry=filetools::Inspect(QString::fromStdString(Source.entry_.locator_.root_));
             auto Rows=companionRows(Plan,{{Entry,QString::fromStdString(Request.destination_.root_),{}}});
             if (!Rows.HasValue()) return Rows.Failure();
-            return filetools::PrepareBatchRename(RenameDirectory,std::move(Rows.Value()));
+            auto Prepared=filetools::PrepareBatchRename(RenameDirectory,std::move(Rows.Value()));
+            // The journal has its own record ID. Preserve the initiating command's
+            // correlation as well so the inline editor receives the completion.
+            if (Prepared.HasValue()) Prepared.Value().request_.correlationId_=Request.correlationId_;
+            return Prepared;
         }
         Request.selection_.reset();
         Request.sources_.clear();

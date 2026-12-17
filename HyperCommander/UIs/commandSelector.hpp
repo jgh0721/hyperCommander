@@ -16,6 +16,9 @@ public:
             const auto Id = Action->property("hc.commandId").toString();
             if (!Id.isEmpty()) Commands[Id] = Action->property("hc.baseLabel").toString().isEmpty() ? Action->text().section('\t', 0, 0) : Action->property("hc.baseLabel").toString();
         }
+        // Global defaults are initialized before the tag translator is installed.
+        for (const auto& Command : hc::tag::TagKeys)
+            Commands[QLatin1String(Command.id_)] = QCoreApplication::translate("TagCommands", Command.label_);
         for (auto It = Commands.begin(); It != Commands.end(); ++It) addItem(It.value() + " · " + It.key(), It.key());
         completer()->setFilterMode(Qt::MatchContains); completer()->setCaseSensitivity(Qt::CaseInsensitive);
         setAccessibleName(tr("명령 이름 또는 ID 찾기"));

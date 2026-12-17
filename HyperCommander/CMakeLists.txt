@@ -26,7 +26,7 @@ add_custom_command(OUTPUT "${HC_TAG_QM}"
     DEPENDS "${HC_TAG_TS}" VERBATIM)
 add_custom_target(hc_tag_translation DEPENDS "${HC_TAG_QM}")
 
-set(HC_TAG_SERVICES MUSICBRAINZ ACOUSTID COVERART DISCOGS TMDB TVDB KMDB PLEX)
+set(HC_TAG_SERVICES MUSICBRAINZ ACOUSTID COVERART DISCOGS TMDB TVDB KMDB PLEX LRCLIB)
 foreach(Service IN LISTS HC_TAG_SERVICES)
     option(HC_TAG_${Service} "Enable approved HyperTag ${Service} lookup" OFF)
     set_property(SOURCE ../UniqueLibs/tag/online/servicePolicy.cpp APPEND PROPERTY
@@ -34,7 +34,28 @@ foreach(Service IN LISTS HC_TAG_SERVICES)
 endforeach()
 set_property(SOURCE ../UniqueLibs/tag/online/servicePolicy.cpp APPEND PROPERTY
     COMPILE_DEFINITIONS "HC_TAG_VERSION=\"${HC_PRODUCT_VERSION}\"")
-set(HC_TAG_TMDB_LOGO "" CACHE FILEPATH "Approved local TMDB logo")
+# Keep values out of compiler command lines and MSBuild logs.
+include("${PROJECT_SOURCE_DIR}/cmake/HyperTagKeys.local.cmake" OPTIONAL)
+set(TagKeyDefinitions "")
+foreach(Service IN ITEMS ACOUSTID TVDB)
+    if(HC_TAG_${Service})
+        if("${HC_${Service}_APP_KEY}" STREQUAL "")
+            message(WARNING "HC_${Service}_APP_KEY is empty. Enter the app key in Online Services settings.")
+        else()
+            string(HEX "${HC_${Service}_APP_KEY}" KeyBytes)
+            string(REGEX REPLACE "(..)" "\\\\x\\1" KeyBytes "${KeyBytes}")
+            string(APPEND TagKeyDefinitions "#define HC_${Service}_APP_KEY \"${KeyBytes}\"\n")
+        endif()
+    endif()
+endforeach()
+file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/hyperTagKeys.hpp" CONTENT "${TagKeyDefinitions}" @ONLY)
+set_property(SOURCE ../UniqueLibs/tag/online/servicePolicy.cpp APPEND PROPERTY COMPILE_DEFINITIONS HC_TAG_LOCAL_KEYS)
+
+# Older build trees cached an empty path before the approved logo shipped.
+if(NOT HC_TAG_TMDB_LOGO)
+    set(HC_TAG_TMDB_LOGO "${CMAKE_CURRENT_SOURCE_DIR}/Resources/tag/tmdb-logo.svg"
+        CACHE FILEPATH "Approved local TMDB logo" FORCE)
+endif()
 if(HC_TAG_TMDB AND (NOT EXISTS "${HC_TAG_TMDB_LOGO}" OR IS_DIRECTORY "${HC_TAG_TMDB_LOGO}"))
     message(FATAL_ERROR "HC_TAG_TMDB requires an approved local HC_TAG_TMDB_LOGO")
 endif()
@@ -44,6 +65,12 @@ set(PROJECT_SOURCES
         ../UniqueLibs/tag/online/servicePolicy.hpp
         ../UniqueLibs/tag/online/lookupClient.cpp
         ../UniqueLibs/tag/online/lookupClient.hpp
+        ../UniqueLibs/tag/online/plexPinDialog.cpp
+        ../UniqueLibs/tag/online/plexPinDialog.hpp
+        ../UniqueLibs/tag/online/lyricsLookup.cpp
+        ../UniqueLibs/tag/online/lyricsLookup.hpp
+        ../UniqueLibs/tag/lyricsPage.cpp
+        ../UniqueLibs/tag/lyricsPage.hpp
         ../UniqueLibs/tag/workInfoDialog.cpp
         ../UniqueLibs/tag/workInfoDialog.hpp
         ../UniqueLibs/tag/online/workExport.cpp
@@ -386,7 +413,10 @@ qt_add_library(hc_tag_fingerprint STATIC ../UniqueLibs/tag/online/fingerprint.cp
 target_include_directories(hc_tag_fingerprint PRIVATE "${PROJECT_SOURCE_DIR}" "${PROJECT_SOURCE_DIR}/commonLibs" "${PROJECT_SOURCE_DIR}/HyperCommanderAdmin")
 target_precompile_headers(hc_tag_fingerprint PRIVATE stdafx.h)
 target_compile_options(hc_tag_fingerprint PRIVATE /utf-8)
-target_link_libraries(hc_tag_fingerprint PRIVATE Qt6::Widgets hc_components hc_media_converter hc_media_ffmpeg)
+target_link_libraries(hc_tag_fingerprint PRIVATE Qt6::Widgets hc_tag_heif hc_update_core hc_media_converter hc_media_ffmpeg)
+add_dependencies(hc_tag_fingerprint hc_tag_package)
+target_include_directories(hc_tag_fingerprint PRIVATE "${CMAKE_BINARY_DIR}/HyperCommanderBuiltInPlugin/HyperTag/$<CONFIG>")
+target_compile_definitions(hc_tag_fingerprint PRIVATE HC_VERIFY_CHROMAPRINT_SIGNATURE=$<AND:$<BOOL:${HC_PRODUCT_SIGNING}>,$<CONFIG:Release>>)
 if(HC_TAG_TMDB)
     set_source_files_properties("${HC_TAG_TMDB_LOGO}" PROPERTIES QT_RESOURCE_ALIAS "tmdb-logo")
     qt_add_resources(HyperCommander tmdb_credit PREFIX "/tag" FILES "${HC_TAG_TMDB_LOGO}")
@@ -487,6 +517,9 @@ if(BUILD_TESTING AND HC_BUILD_SMB_TESTS)
         ${PROJECT_MODULE_SRC} ${PROJECT_UI_SRC} ${UNIQUELIBS_SRC}
     )
     target_precompile_headers(hc_smb_tests PRIVATE stdafx.h)
+    if(HC_TAG_TMDB)
+        qt_add_resources(hc_smb_tests tmdb_credit_test PREFIX "/tag" FILES "${HC_TAG_TMDB_LOGO}")
+    endif()
     target_include_directories(hc_smb_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/UniqueLibs)
     target_compile_options(hc_smb_tests PRIVATE
         $<$<COMPILE_LANG_AND_ID:CXX,MSVC>:/utf-8>

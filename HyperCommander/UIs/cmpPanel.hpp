@@ -153,6 +153,8 @@ public:
     bool                            HideSystemView( int TabIndex = -1 );
     hc::tag::TagView*               ShowTagView();
     hc::tag::TagView*               TagEditor(int TabIndex=-1) const;
+    CFSModel*                       TagSource() const;
+    bool                            OwnsTagModel(const CFSModel* Model) const;
     bool                            RequestCloseTags();
     hc::tag::TagDetailView*         OpenTagDetailView(int Index,hc::tag::TagView* Source);
     hc::tag::TagDetailView*         TagDetail(int Index=-1) const;

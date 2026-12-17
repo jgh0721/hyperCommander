@@ -7,7 +7,7 @@
 
 namespace hc::components
 {
-    enum class Id { ExifTool, XmpToolkit, Chromaprint };
+    enum class Id { ExifTool, XmpToolkit };
     struct Lease {
         QString executable_;
         std::shared_ptr<void> locks_;

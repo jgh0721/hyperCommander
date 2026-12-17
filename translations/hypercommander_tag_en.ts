@@ -203,6 +203,10 @@
         <translation>Cloud metadata · unofficial API</translation>
     </message>
     <message>
+        <source>가사 조회</source>
+        <translation>Lyrics lookup</translation>
+    </message>
+    <message>
         <source>출처 · %1</source>
         <translation>Source · %1</translation>
     </message>
@@ -251,16 +255,24 @@
         <translation>No shared values to copy.</translation>
     </message>
     <message>
+        <source>태그 복사 · %1개 파일 · %2개 제외</source>
+        <translation>Copy tags · %1 files · %2 excluded</translation>
+    </message>
+    <message>
+        <source>태그 붙여넣기 · 0개 파일 · %1개 제외</source>
+        <translation>Paste tags · 0 files · %1 excluded</translation>
+    </message>
+    <message>
         <source>태그 붙여넣기</source>
         <translation>Paste tags</translation>
     </message>
     <message>
-        <source>%1개 파일에 다음 값을 적용할까요? 저장 전까지 되돌릴 수 있습니다.</source>
-        <translation>Apply these values to %1 files? You can undo this until you save.</translation>
+        <source>%1개 파일에 다음 값을 적용할까요? %2개 제외 · 저장 전까지 되돌릴 수 있습니다.</source>
+        <translation>Apply these values to %1 files? %2 excluded. You can undo changes before saving.</translation>
     </message>
     <message>
-        <source>선택한 형식에 적용할 수 없는 값이 있습니다.</source>
-        <translation>Some values do not apply to the selected format.</translation>
+        <source>태그 붙여넣기 · %1개 파일 적용 · %2개 제외</source>
+        <translation>Paste tags · applied to %1 files · %2 excluded</translation>
     </message>
     <message>
         <source>빠른 태그 편집</source>
@@ -271,8 +283,24 @@
         <translation>Select a supported media file.</translation>
     </message>
     <message>
+        <source>앱 키 거부됨</source>
+        <translation>App key rejected</translation>
+    </message>
+    <message>
+        <source>앱 키가 필요합니다</source>
+        <translation>App key required</translation>
+    </message>
+    <message>
+        <source>온라인 서비스 설정에서 연결하세요.</source>
+        <translation>Connect in Online Services settings.</translation>
+    </message>
+    <message>
         <source>온라인 서비스 설정</source>
         <translation>Online service settings</translation>
+    </message>
+    <message>
+        <source>설정 열기</source>
+        <translation>Open settings</translation>
     </message>
     <message>
         <source>변경 미리보기</source>
@@ -315,6 +343,10 @@
         <translation>Conflict · Choose either the common field or its native key to save.</translation>
     </message>
     <message>
+        <source>싱크 가사 · </source>
+        <translation>Synced lyrics · </translation>
+    </message>
+    <message>
         <source>파일 이름 → 태그</source>
         <translation>File name → Tags</translation>
     </message>
@@ -345,6 +377,10 @@
     <message>
         <source>마스크</source>
         <translation>Mask</translation>
+    </message>
+    <message>
+        <source>%1개 제외</source>
+        <translation>%1 excluded</translation>
     </message>
     <message>
         <source>변경 대기에 추가</source>
@@ -1104,6 +1140,26 @@
         <source>HC 색인기의 검색 응답을 읽지 못했습니다. 검색을 다시 실행하세요.</source>
         <translation>Could not read the HC Indexer response. Run the search again.</translation>
     </message>
+    <message>
+        <source>초</source>
+        <translation>s</translation>
+    </message>
+    <message>
+        <source>연주곡</source>
+        <translation>Instrumental</translation>
+    </message>
+    <message>
+        <source>싱크</source>
+        <translation>Synced</translation>
+    </message>
+    <message>
+        <source>일반</source>
+        <translation>Plain</translation>
+    </message>
+    <message>
+        <source>일반만</source>
+        <translation>Plain only</translation>
+    </message>
 </context>
 <context>
     <name>TagCommands</name>
@@ -1150,6 +1206,82 @@
     <message>
         <source>아트워크 추출…</source>
         <translation>Extract artwork…</translation>
+    </message>
+    <message>
+        <source>현재 칸 편집</source>
+        <translation>Edit current cell</translation>
+    </message>
+    <message>
+        <source>목록과 편집 영역 사이 이동</source>
+        <translation>Switch between list and editor</translation>
+    </message>
+    <message>
+        <source>다음 필드 또는 반대 패널</source>
+        <translation>Next field or opposite panel</translation>
+    </message>
+    <message>
+        <source>이전 필드 또는 반대 패널</source>
+        <translation>Previous field or opposite panel</translation>
+    </message>
+    <message>
+        <source>필드 입력 취소 또는 목록으로</source>
+        <translation>Cancel entry or return to list</translation>
+    </message>
+    <message>
+        <source>확정 후 다음 파일</source>
+        <translation>Confirm and go to next file</translation>
+    </message>
+    <message>
+        <source>확정 후 이전 파일</source>
+        <translation>Confirm and go to previous file</translation>
+    </message>
+    <message>
+        <source>파일 열기 또는 값 확정</source>
+        <translation>Open file or confirm value</translation>
+    </message>
+    <message>
+        <source>행 문맥 메뉴</source>
+        <translation>Row context menu</translation>
+    </message>
+    <message>
+        <source>Windows 속성</source>
+        <translation>Windows properties</translation>
+    </message>
+    <message>
+        <source>태그 탭</source>
+        <translation>Tags tab</translation>
+    </message>
+    <message>
+        <source>아트워크 탭</source>
+        <translation>Artwork tab</translation>
+    </message>
+    <message>
+        <source>원본 탭</source>
+        <translation>Raw tags tab</translation>
+    </message>
+    <message>
+        <source>기술 탭</source>
+        <translation>Technical tab</translation>
+    </message>
+    <message>
+        <source>가사 탭</source>
+        <translation>Lyrics tab</translation>
+    </message>
+    <message>
+        <source>매칭 탭</source>
+        <translation>Matching tab</translation>
+    </message>
+    <message>
+        <source>태그 보기</source>
+        <translation>Tag view</translation>
+    </message>
+    <message>
+        <source>선택한 보기 범위의 사용자 키만 지웁니다. 다른 범위의 키는 그대로 둡니다.</source>
+        <translation>Clear custom shortcuts for this view only. Other views keep their shortcuts.</translation>
+    </message>
+    <message>
+        <source>태그 엔진 승인 실패</source>
+        <translation>Tag engine approval failed</translation>
     </message>
 </context>
 <context>
@@ -2115,6 +2247,218 @@
     </message>
 </context>
 <context>
+    <name>hc::tag::LookupTargets</name>
+    <message>
+        <source>원본 없음</source>
+        <translation>Source missing</translation>
+    </message>
+    <message>
+        <source>폴더</source>
+        <translation>Folder</translation>
+    </message>
+    <message>
+        <source>기타</source>
+        <translation>Other</translation>
+    </message>
+    <message>
+        <source>가사를 찾을 오디오 파일이 없습니다</source>
+        <translation>No audio files for lyrics lookup</translation>
+    </message>
+    <message>
+        <source>작품 정보를 조회할 동영상 파일이 없습니다</source>
+        <translation>No videos for title lookup</translation>
+    </message>
+    <message>
+        <source>매칭할 오디오 파일이 없습니다</source>
+        <translation>No audio files to match</translation>
+    </message>
+    <message>
+        <source>
+%1개 제외</source>
+        <translation>
+%1 excluded</translation>
+    </message>
+    <message>
+        <source>
+선택 %1개가 모두 동영상이 아닙니다</source>
+        <translation>
+No videos in the %1 selected items</translation>
+    </message>
+    <message>
+        <source>
+선택 %1개가 모두 오디오가 아닙니다</source>
+        <translation>
+No audio in the %1 selected items</translation>
+    </message>
+    <message>
+        <source>가사 · %1곡 선택</source>
+        <translation>Lyrics · %1 tracks selected</translation>
+    </message>
+    <message>
+        <source>작품 정보 · 동영상 %1개 선택</source>
+        <translation>Title lookup · %1 videos selected</translation>
+    </message>
+    <message>
+        <source>앨범 검색 · %1곡 선택</source>
+        <translation>Album search · %1 tracks selected</translation>
+    </message>
+    <message>
+        <source>앨범 검색 · 커서 행 1곡</source>
+        <translation>Album search · 1 track under cursor</translation>
+    </message>
+    <message>
+        <source> · %1개 제외</source>
+        <translation> · %1 excluded</translation>
+    </message>
+    <message>
+        <source> · 동영상이 아닌 %1개 제외</source>
+        <translation> · %1 non-video items excluded</translation>
+    </message>
+    <message>
+        <source> · 오디오가 아닌 %1개 제외</source>
+        <translation> · %1 non-audio items excluded</translation>
+    </message>
+    <message>
+        <source> 외 %1개</source>
+        <translation> and %1 more</translation>
+    </message>
+    <message>
+        <source>제외 · </source>
+        <translation>Excluded · </translation>
+    </message>
+</context>
+<context>
+    <name>hc::tag::LyricsPage</name>
+    <message>
+        <source>LRCLIB 에서 찾기</source>
+        <translation>Find on LRCLIB</translation>
+    </message>
+    <message>
+        <source>넣을 곳</source>
+        <translation>Save to</translation>
+    </message>
+    <message>
+        <source>가사 필드 + .lrc</source>
+        <translation>Lyrics field + .lrc</translation>
+    </message>
+    <message>
+        <source>가사 필드만</source>
+        <translation>Field only</translation>
+    </message>
+    <message>
+        <source>.lrc 만</source>
+        <translation>.lrc only</translation>
+    </message>
+    <message>
+        <source>없음만 다시 찾기</source>
+        <translation>Retry missing</translation>
+    </message>
+    <message>
+        <source>적용</source>
+        <translation>Apply</translation>
+    </message>
+    <message>
+        <source>다음 요청 %1초 뒤</source>
+        <translation>Next request in %1 s</translation>
+    </message>
+    <message>
+        <source>종류</source>
+        <translation>Type</translation>
+    </message>
+    <message>
+        <source>제목</source>
+        <translation>Title</translation>
+    </message>
+    <message>
+        <source>아티스트</source>
+        <translation>Artist</translation>
+    </message>
+    <message>
+        <source>앨범</source>
+        <translation>Album</translation>
+    </message>
+    <message>
+        <source>길이 차이</source>
+        <translation>Time diff.</translation>
+    </message>
+    <message>
+        <source>가사 필드에는 일반 가사, %1 에는 싱크 가사. 적용하면 바뀐 값으로 표시되고 Ctrl+S 때 함께 씁니다.</source>
+        <translation>Plain lyrics go in the lyrics field, synced lyrics in %1. Apply marks the changes. Ctrl+S saves both.</translation>
+    </message>
+    <message>
+        <source>파일</source>
+        <translation>File</translation>
+    </message>
+    <message>
+        <source>결과</source>
+        <translation>Result</translation>
+    </message>
+    <message>
+        <source>길이 차이가 ±2초 안인 후보만 자동으로 고릅니다. 이미 가사가 있는 곡은 건너뜁니다.</source>
+        <translation>Only matches within ±2 seconds are selected automatically. Tracks with lyrics are skipped.</translation>
+    </message>
+    <message>
+        <source>이미 있음</source>
+        <translation>Already present</translation>
+    </message>
+    <message>
+        <source>지금 가사 · 가사 필드</source>
+        <translation>Current lyrics · Lyrics field</translation>
+    </message>
+    <message>
+        <source> · LRC 파일 있음</source>
+        <translation> · LRC file present</translation>
+    </message>
+    <message>
+        <source> · .lrc 저장 대기</source>
+        <translation> · .lrc pending</translation>
+    </message>
+    <message>
+        <source> · 필드 제외</source>
+        <translation> · field excluded</translation>
+    </message>
+    <message>
+        <source>찾는 중…</source>
+        <translation>Searching…</translation>
+    </message>
+    <message>
+        <source>파일을 읽을 수 없습니다.</source>
+        <translation>Cannot read file.</translation>
+    </message>
+    <message>
+        <source>조회 실패</source>
+        <translation>Lookup failed</translation>
+    </message>
+    <message>
+        <source>없음</source>
+        <translation>Missing</translation>
+    </message>
+    <message>
+        <source>후보 %1 · 길이가 맞는 것 %2</source>
+        <translation>Results: %1 · Duration matches: %2</translation>
+    </message>
+    <message>
+        <source>중지</source>
+        <translation>Stop</translation>
+    </message>
+    <message>
+        <source>%1 / %2 확인 · 찾음 %3 · 없음 %4</source>
+        <translation>%1 / %2 checked · %3 found · %4 missing</translation>
+    </message>
+    <message>
+        <source>고른 %1곡 적용</source>
+        <translation>Apply to %1 tracks</translation>
+    </message>
+    <message>
+        <source>이 빌드에서 사용할 수 없음</source>
+        <translation>Unavailable in this build</translation>
+    </message>
+    <message>
+        <source>가사 %1곡 적용</source>
+        <translation>Apply lyrics to %1 tracks</translation>
+    </message>
+</context>
+<context>
     <name>hc::tag::QuickTagPopup</name>
     <message>
         <source>파일 %1개</source>
@@ -2371,8 +2715,24 @@
         <translation>Keep original</translation>
     </message>
     <message>
+        <source>폴더</source>
+        <translation>Folder</translation>
+    </message>
+    <message>
+        <source>원본 없음</source>
+        <translation>Source missing</translation>
+    </message>
+    <message>
+        <source>태그를 지원하지 않는 형식입니다</source>
+        <translation>This format does not support tags</translation>
+    </message>
+    <message>
         <source>파일을 선택하세요.</source>
         <translation>Select a file.</translation>
+    </message>
+    <message>
+        <source>  %1 / %2개 파일</source>
+        <translation>  %1 / %2 files</translation>
     </message>
     <message>
         <source>&lt;여러 값 유지&gt;</source>
@@ -2398,8 +2758,52 @@
         <translation>Work</translation>
     </message>
     <message>
+        <source>%1 · 원본 없음</source>
+        <translation>%1 · source missing</translation>
+    </message>
+    <message>
         <source>개인 영상 · 조회 안 함</source>
         <translation>Personal video · No lookup</translation>
+    </message>
+    <message>
+        <source>대상 = 선택 %1개</source>
+        <translation>Target = %1 selected</translation>
+    </message>
+    <message>
+        <source>대상 = 커서 행 1개</source>
+        <translation>Target = row under cursor</translation>
+    </message>
+    <message>
+        <source>대상 없음</source>
+        <translation>No targets</translation>
+    </message>
+    <message>
+        <source>오디오</source>
+        <translation>Audio</translation>
+    </message>
+    <message>
+        <source>사진</source>
+        <translation>Photos</translation>
+    </message>
+    <message>
+        <source>동영상</source>
+        <translation>Videos</translation>
+    </message>
+    <message>
+        <source>기타</source>
+        <translation>Other</translation>
+    </message>
+    <message>
+        <source>폴더 %1 · 파일 %2</source>
+        <translation>%1 folders · %2 files</translation>
+    </message>
+    <message>
+        <source> · %1개 선택 · %2 · 태그 대상 %3 · </source>
+        <translation> · %1 selected · %2 · %3 tag targets · </translation>
+    </message>
+    <message>
+        <source> · 원본 없음 %1</source>
+        <translation> · %1 missing</translation>
     </message>
     <message>
         <source>파일 %1 / %2개 선택   ·   </source>
@@ -2412,6 +2816,14 @@
     <message>
         <source>변경 없음</source>
         <translation>No changes</translation>
+    </message>
+    <message>
+        <source>커서 행 제외</source>
+        <translation>Cursor row excluded</translation>
+    </message>
+    <message>
+        <source>%1개 제외</source>
+        <translation>%1 excluded</translation>
     </message>
     <message>
         <source>   ·   캐시 적중 %1/%2</source>
@@ -2525,8 +2937,12 @@
         <translation>%1 %2 · Cache results for %3 days</translation>
     </message>
     <message>
-        <source>앨범 검색 · %1곡 선택</source>
-        <translation>Album search · %1 tracks selected</translation>
+        <source>Chromaprint를 확인할 수 없습니다. 태그 관리에서 엔진을 확인하세요.</source>
+        <translation>Cannot verify Chromaprint. Check the engine in Tag Management.</translation>
+    </message>
+    <message>
+        <source>음원을 읽거나 지문을 계산할 수 없습니다.</source>
+        <translation>Cannot read the audio or calculate its fingerprint.</translation>
     </message>
     <message>
         <source>%1 · %2 px 선택</source>
@@ -2559,10 +2975,6 @@
     <message>
         <source>AcoustID 지문: %1개 중 %2개 계산</source>
         <translation>AcoustID fingerprints: %2 of %1 calculated</translation>
-    </message>
-    <message>
-        <source>Chromaprint가 설치되지 않았거나 지문을 계산할 수 없습니다.</source>
-        <translation>Chromaprint is missing or the fingerprint could not be calculated.</translation>
     </message>
     <message>
         <source>검색 결과가 없습니다.</source>
@@ -2816,6 +3228,18 @@
         <translation>libheif license and notices · </translation>
     </message>
     <message>
+        <source>Chromaprint · 음향 지문</source>
+        <translation>Chromaprint · Audio fingerprinting</translation>
+    </message>
+    <message>
+        <source>같은 폴더 DLL을 모두 검토합니다. 적용 후 지문을 계산할 때 해시가 일치하는 교체본만 사용합니다.</source>
+        <translation>Review all DLLs in the folder. After you apply, fingerprinting uses the replacement only if all hashes match.</translation>
+    </message>
+    <message>
+        <source>Chromaprint와 KissFFT 라이선스와 고지 · </source>
+        <translation>Chromaprint and KissFFT licenses and notices · </translation>
+    </message>
+    <message>
         <source>선택 구성요소</source>
         <translation>Optional components</translation>
     </message>
@@ -2956,6 +3380,14 @@
         <translation>Status</translation>
     </message>
     <message>
+        <source>앱 키 거부됨</source>
+        <translation>App key rejected</translation>
+    </message>
+    <message>
+        <source>앱 키 필요</source>
+        <translation>App key needed</translation>
+    </message>
+    <message>
         <source>사용</source>
         <translation>Active</translation>
     </message>
@@ -2972,12 +3404,32 @@
         <translation>Not configured</translation>
     </message>
     <message>
+        <source>프로젝트 키</source>
+        <translation>Project key</translation>
+    </message>
+    <message>
+        <source>앱 키</source>
+        <translation>App key</translation>
+    </message>
+    <message>
+        <source>바꾸기</source>
+        <translation>Change</translation>
+    </message>
+    <message>
+        <source>내 프로젝트 키 · </source>
+        <translation>My project key · </translation>
+    </message>
+    <message>
+        <source>내 앱 키 · </source>
+        <translation>My app key · </translation>
+    </message>
+    <message>
         <source> 자격 증명</source>
         <translation> credentials</translation>
     </message>
     <message>
         <source>구독 PIN</source>
-        <translation>Subscription PIN</translation>
+        <translation>Member PIN</translation>
     </message>
     <message>
         <source>읽기 토큰</source>
@@ -3016,22 +3468,6 @@
         <translation>Get a key</translation>
     </message>
     <message>
-        <source>PIN 연결 실패</source>
-        <translation>PIN connection failed</translation>
-    </message>
-    <message>
-        <source>Plex 연결</source>
-        <translation>Connect to Plex</translation>
-    </message>
-    <message>
-        <source>plex.tv/link에서 %1을 입력한 뒤 확인을 누르세요.</source>
-        <translation>Enter %1 at plex.tv/link, then choose OK.</translation>
-    </message>
-    <message>
-        <source>다시 연결하세요.</source>
-        <translation>Please reconnect.</translation>
-    </message>
-    <message>
         <source>키를 저장할 수 없습니다.</source>
         <translation>Cannot save the key.</translation>
     </message>
@@ -3046,10 +3482,6 @@
     <message>
         <source>약관 · 출처</source>
         <translation>Terms and credits</translation>
-    </message>
-    <message>
-        <source>가사 조회</source>
-        <translation>Lyrics lookup</translation>
     </message>
     <message>
         <source>● 이 빌드에서 사용할 수 없음</source>
@@ -3196,12 +3628,28 @@
         <translation>Approval mismatch · Using bundled version</translation>
     </message>
     <message>
+        <source>적용 대기 · %1 · 종속 DLL %2개</source>
+        <translation>Pending · %1 · %2 dependent DLLs</translation>
+    </message>
+    <message>
+        <source>엔진 확인 중…</source>
+        <translation>Checking engine…</translation>
+    </message>
+    <message>
+        <source>교체본 확인 실패 · 기본 제공본 사용</source>
+        <translation>Replacement check failed · using bundled library</translation>
+    </message>
+    <message>
         <source>libheif 교체본 고르기</source>
         <translation>Choose a libheif replacement</translation>
     </message>
     <message>
         <source>라이브러리 (*.dll)</source>
         <translation>Libraries (*.dll)</translation>
+    </message>
+    <message>
+        <source>Chromaprint 교체본 고르기</source>
+        <translation>Select a Chromaprint replacement</translation>
     </message>
     <message>
         <source>교체본 확인</source>
@@ -3341,6 +3789,184 @@
     <message>
         <source>아트워크</source>
         <translation>Artwork</translation>
+    </message>
+    <message>
+        <source>기타</source>
+        <translation>Other</translation>
+    </message>
+    <message>
+        <source>원본 없음 %1개 제외</source>
+        <translation>%1 missing sources excluded</translation>
+    </message>
+    <message>
+        <source>이름 바꾸기 = 대상 1개</source>
+        <translation>Rename = 1 target</translation>
+    </message>
+    <message>
+        <source>편집 중 · %1 · %2개 파일</source>
+        <translation>Editing · %1 · %2 files</translation>
+    </message>
+    <message>
+        <source>작품 정보를 조회할 동영상 파일이 없습니다 · 선택 %1개</source>
+        <translation>No videos for title lookup · %1 selected</translation>
+    </message>
+    <message>
+        <source>매칭할 오디오 파일이 없습니다 · 선택 %1개</source>
+        <translation>No audio files to match · %1 selected</translation>
+    </message>
+    <message>
+        <source>열기</source>
+        <translation>Open</translation>
+    </message>
+    <message>
+        <source>Windows 메뉴…	Shift+오른쪽 클릭</source>
+        <translation>Windows menu…	Shift+right-click</translation>
+    </message>
+    <message>
+        <source>속성</source>
+        <translation>Properties</translation>
+    </message>
+    <message>
+        <source>이 칸 편집</source>
+        <translation>Edit this cell</translation>
+    </message>
+    <message>
+        <source>변경 되돌리기</source>
+        <translation>Revert changes</translation>
+    </message>
+    <message>
+        <source>태그 복사</source>
+        <translation>Copy tags</translation>
+    </message>
+    <message>
+        <source>태그 붙여넣기…</source>
+        <translation>Paste tags…</translation>
+    </message>
+    <message>
+        <source>모두 선택</source>
+        <translation>Select all</translation>
+    </message>
+    <message>
+        <source>‘%1’ 값 복사</source>
+        <translation>Copy “%1” value</translation>
+    </message>
+    <message>
+        <source>파일 이름 → 태그…</source>
+        <translation>File name → Tags…</translation>
+    </message>
+    <message>
+        <source>태그 → 이름…</source>
+        <translation>Tags → File name…</translation>
+    </message>
+    <message>
+        <source>자동 번호…</source>
+        <translation>Auto-number…</translation>
+    </message>
+    <message>
+        <source>작품 정보…</source>
+        <translation>Title lookup…</translation>
+    </message>
+    <message>
+        <source>매칭…</source>
+        <translation>Match…</translation>
+    </message>
+    <message>
+        <source>두 패널로 보기</source>
+        <translation>Show in two panels</translation>
+    </message>
+    <message>
+        <source>파일 목록에서 보기</source>
+        <translation>Show in file list</translation>
+    </message>
+    <message>
+        <source>오름차순 정렬</source>
+        <translation>Sort ascending</translation>
+    </message>
+    <message>
+        <source>내림차순 정렬</source>
+        <translation>Sort descending</translation>
+    </message>
+    <message>
+        <source>정렬 해제</source>
+        <translation>Clear sorting</translation>
+    </message>
+    <message>
+        <source>이 열로 묶기</source>
+        <translation>Group by this column</translation>
+    </message>
+    <message>
+        <source>묶음 해제</source>
+        <translation>Ungroup</translation>
+    </message>
+    <message>
+        <source>이 열 너비 맞춤</source>
+        <translation>Fit this column</translation>
+    </message>
+    <message>
+        <source>모든 열 너비 맞춤</source>
+        <translation>Fit all columns</translation>
+    </message>
+    <message>
+        <source>열 너비 초기화</source>
+        <translation>Reset column widths</translation>
+    </message>
+    <message>
+        <source>‘%1’ 열 숨기기</source>
+        <translation>Hide “%1” column</translation>
+    </message>
+    <message>
+        <source>열 표시</source>
+        <translation>Show columns</translation>
+    </message>
+    <message>
+        <source>%1	항상</source>
+        <translation>%1	Always</translation>
+    </message>
+    <message>
+        <source>다른 필드</source>
+        <translation>Other fields</translation>
+    </message>
+    <message>
+        <source>사진 확장 필드</source>
+        <translation>Extended photo fields</translation>
+    </message>
+    <message>
+        <source>동영상 확장 필드</source>
+        <translation>Extended video fields</translation>
+    </message>
+    <message>
+        <source>오디오 확장 필드</source>
+        <translation>Extended audio fields</translation>
+    </message>
+    <message>
+        <source>기본 열로 되돌리기</source>
+        <translation>Restore default columns</translation>
+    </message>
+    <message>
+        <source>파일 이름 변경</source>
+        <translation>Rename file</translation>
+    </message>
+    <message>
+        <source>
+원본 없음 %1개는 저장할 수 없음 · 저장하면 해당 변경은 버립니다.</source>
+        <translation>
+Cannot save %1 missing files. Saving will discard their changes.</translation>
+    </message>
+    <message>
+        <source>싱크 가사 저장</source>
+        <translation>Save synced lyrics</translation>
+    </message>
+    <message>
+        <source>%1 파일을 덮어쓰시겠습니까?</source>
+        <translation>Overwrite %1?</translation>
+    </message>
+    <message>
+        <source>태그는 저장했습니다. </source>
+        <translation>Tags saved. </translation>
+    </message>
+    <message>
+        <source>%1 파일을 쓸 수 없습니다.</source>
+        <translation>Cannot write %1.</translation>
     </message>
     <message>
         <source>여러 표지</source>
@@ -3532,10 +4158,6 @@ Same in %1 files</translation>
         <translation> · Movie</translation>
     </message>
     <message>
-        <source>TVDB 앱 키가 필요합니다.</source>
-        <translation>A TVDB application key is required.</translation>
-    </message>
-    <message>
         <source>다시 연결하세요.</source>
         <translation>Please reconnect.</translation>
     </message>
@@ -3606,6 +4228,97 @@ Same in %1 files</translation>
     <message>
         <source>영상 폴더에 %1을 저장할까요? 기존 파일은 유지합니다.</source>
         <translation>Save %1 to the video folder? Existing files will be kept.</translation>
+    </message>
+</context>
+<context>
+    <name>hc::tag::online::PlexPinDialog</name>
+    <message>
+        <source>Plex 연결</source>
+        <translation>Connect Plex</translation>
+    </message>
+    <message>
+        <source>plex.tv/link 에서 로그인한 뒤 아래 코드를 입력하세요.</source>
+        <translation>Sign in at plex.tv/link and enter the code below.</translation>
+    </message>
+    <message>
+        <source>plex.tv/link 열기</source>
+        <translation>Open plex.tv/link</translation>
+    </message>
+    <message>
+        <source>코드 복사</source>
+        <translation>Copy code</translation>
+    </message>
+    <message>
+        <source>연결을 기다리는 중</source>
+        <translation>Waiting for connection</translation>
+    </message>
+    <message>
+        <source>연결되었습니다</source>
+        <translation>Connected</translation>
+    </message>
+    <message>
+        <source>계정</source>
+        <translation>Account</translation>
+    </message>
+    <message>
+        <source>저장</source>
+        <translation>Storage</translation>
+    </message>
+    <message>
+        <source>이 PC 사용자 DPAPI 로 보호</source>
+        <translation>Protected by DPAPI for this Windows user</translation>
+    </message>
+    <message>
+        <source>작품 정보에서 Plex를 쓰려면 ‘Plex 클라우드 사용’을 켜세요.</source>
+        <translation>Enable “Use Plex Cloud” to use Plex for title lookup.</translation>
+    </message>
+    <message>
+        <source>새 코드 받기</source>
+        <translation>Get new code</translation>
+    </message>
+    <message>
+        <source>취소</source>
+        <translation>Cancel</translation>
+    </message>
+    <message>
+        <source>코드를 받는 중…</source>
+        <translation>Getting code…</translation>
+    </message>
+    <message>
+        <source>응답을 이해할 수 없습니다</source>
+        <translation>Unrecognized response</translation>
+    </message>
+    <message>
+        <source>코드 유효 시간이 지났습니다</source>
+        <translation>Code expired</translation>
+    </message>
+    <message>
+        <source>2분 안에 연결되지 않았습니다. 새 코드를 받아 다시 입력하세요.</source>
+        <translation>Connection timed out after 2 minutes. Get a new code and try again.</translation>
+    </message>
+    <message>
+        <source>%1:%2 남음</source>
+        <translation>%1:%2 remaining</translation>
+    </message>
+    <message>
+        <source>plex.tv 에 연결할 수 없습니다</source>
+        <translation>Cannot connect to plex.tv</translation>
+    </message>
+    <message>
+        <source>새 코드를 받아 다시 시도하세요.</source>
+        <translation>Get a new code and try again.</translation>
+    </message>
+    <message>
+        <source>Plex 계정을 확인할 수 없습니다</source>
+        <translation>Cannot verify Plex account</translation>
+    </message>
+    <message>
+        <source>키를 저장할 수 없습니다.</source>
+        <translation>Cannot save the key.</translation>
+    </message>
+    <message>
+        <source>닫기</source>
+        <translation>Close</translation>
     </message>
 </context>
 </TS>

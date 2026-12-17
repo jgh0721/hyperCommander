@@ -55,3 +55,4 @@ UniqueLibs/sqlite_see_activate.hpp
 
 # EPUB product admission verifier is required by CMake and the installer.
 !tools/epub/Test-ProductRuntime.ps1
+/cmake/HyperTagKeys.local.cmake

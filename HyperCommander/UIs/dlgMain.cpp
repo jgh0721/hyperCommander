@@ -2,6 +2,7 @@
 #include "dlgMain.hpp"
 #include "UniqueLibs/automation/backgroundController.hpp"
 #include "UniqueLibs/tag/tagView.hpp"
+#include "UniqueLibs/tag/tagDetailView.hpp"
 #include "UniqueLibs/productDefaults.hpp"
 #include "startupTrace.hpp"
 #include "UniqueLibs/qtMessageDialog.hpp"
@@ -691,7 +692,16 @@ void QMainUI::oo_notifyPanelActivated()
 bool QMainUI::eventFilter( QObject* Object, QEvent* Event )
 {
     if (Event->type()==QEvent::ShortcutOverride || Event->type()==QEvent::KeyPress) {
-        const auto* Key=static_cast<QKeyEvent*>(Event);
+        auto* Key=static_cast<QKeyEvent*>(Event);
+        if (auto* Target=qobject_cast<QWidget*>(Object); Target && Target->window()==this && Target==QApplication::focusWidget()) {
+            for (auto* Panel : {ui.cmpLeftPanel,ui.cmpRightPanel}) {
+                if (!Panel || !Panel->isAncestorOf(Target)) continue;
+                auto* Detail=Panel->TagDetail();
+                if (Detail && Target!=Detail && !Detail->isAncestorOf(Target)) continue;
+                auto* Tags=Detail ? Detail->Source() : Panel->TagEditor();
+                if (Tags && Tags->HandleKey(Target,Key,Detail!=nullptr)) return true;
+            }
+        }
         if (Key->key()==Qt::Key_F5 || Key->key()==Qt::Key_F6 || Key->key()==Qt::Key_F8) {
             auto* Widget=qobject_cast<QWidget*>(Object);
             for (auto* Panel : {ui.cmpLeftPanel,ui.cmpRightPanel}) {

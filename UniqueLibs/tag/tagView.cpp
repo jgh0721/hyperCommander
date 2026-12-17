@@ -1,6 +1,14 @@
 ﻿#include "stdafx.h"
 #include "tagView.hpp"
 #include "tagTransformDialog.hpp"
+#include "tagCommands.hpp"
+#include "UniqueLibs/commandMgr.hpp"
+#include "UniqueLibs/commandUiBridge.hpp"
+#include "UniqueLibs/commandUiConfig.hpp"
+#include "HyperCommander/UIs/cmpPanel.hpp"
+#include <QDesktopServices>
+#include <QClipboard>
+#include "HyperCommander/UIs/Components/fileRowSelection.hpp"
 
 /// 모듈
 /// UIs
@@ -32,6 +40,7 @@
 #include <QtConcurrent/QtConcurrentRun>
 #include <QCryptographicHash>
 #include <QSaveFile>
+#include "commonLibs/meta/journalStore.hpp"
 
 DECLARE_CMNLIBSV2_NAMESPACE
 
@@ -52,6 +61,7 @@ namespace hc::tag
             {
                 const auto Source=Index.data(Qtitan::QueryIndexRole).value<QModelIndex>();
                 const auto Cell=Source.isValid() ? Source : Index;
+                if (!Cell.data().isValid()) return;
                 bool Valid=false;
                 const auto Value=Cell.data().toInt(&Valid);
                 auto Palette=Option.palette;
@@ -74,6 +84,7 @@ namespace hc::tag
                     const auto& Item=static_cast<TagGridModel*>(sourceModel())->Row(mapToSource(Index).row());
                     auto& Service=icons::FileIconService::Instance();
                     auto* Owner=const_cast<KindFilter*>(this);
+                    if (Item.Directory()) return Service.DefaultIcon(true,32,true,Owner);
                     icons::Request Request;
                     Request.kind_=icons::Kind::Associated;
                     Request.extension_=Item.extension_;
@@ -87,8 +98,10 @@ namespace hc::tag
             bool filterAcceptsRow(int Row,const QModelIndex&) const override
             {
                 const auto& Item=static_cast<TagGridModel*>(sourceModel())->Row(Row);
-                if (kind_!=Kind::All && Item.kind_!=kind_) return false;
+                if (Item.kind_==Kind::Parent) return true;
+                if (!Item.Directory() && kind_!=Kind::All && Item.kind_!=kind_) return false;
                 if (text_.isEmpty() || Item.name_.contains(text_,Qt::CaseInsensitive)) return true;
+                if (!Item.Media()) return false;
                 for (int I=1;I<sourceModel()->columnCount();++I)
                     if (sourceModel()->index(Row,I).data().toString().contains(text_,Qt::CaseInsensitive)) return true;
                 return false;
@@ -114,7 +127,7 @@ namespace hc::tag
 
     bool TagView::Enabled() { return meta::TagsEnabled(settingsObject()); }
 
-    TagView::TagView(const QStringList& Paths,const QStringList& Selected,QWidget* Parent,bool Quick)
+    TagView::TagView(const QStringList& Paths,const QStringList& Selected,QWidget* Parent,bool Quick,QList<TagRow> Rows)
         : CViewT(Parent),model_(new TagGridModel(this)),proxy_(new KindFilter(this)),quick_(Quick)
     {
         setObjectName("tagView");
@@ -126,7 +139,7 @@ namespace hc::tag
         auto* Root=new QVBoxLayout(this);
         Root->setContentsMargins(0,0,0,0);
         Root->setSpacing(0);
-        model_->Load(Paths,meta::Service::Shared(settings::Paths().directory_,settingsObject()));
+        model_->Load(Paths,meta::Service::Shared(settings::Paths().directory_,settingsObject()),std::move(Rows));
         proxy_->setSourceModel(model_);
         auto* Splitter=new QSplitter(Qt::Vertical);
         Splitter->setChildrenCollapsible(false);
@@ -149,9 +162,12 @@ namespace hc::tag
             Opt.setDropEnabled(false);
             view_->setModel(proxy_);
             view_->tableOptions().setColumnsQuickCustomization(false);
+            view_->tableOptions().setColumnsQuickMenuVisible(false);
             view_->tableOptions().setColumnAutoWidth(false);
             view_->setFileManagerMode(true);
-            useFileRowFocus(view_);
+            Opt.setRubberBandSelection(false);
+            view_->tableOptions().setRowsQuickSelection(false);
+            useFileRowFocus(view_,TagGridModel::UnsupportedRole);
             icons::FileIconService::Instance().Subscribe(proxy_,[this]{
                 if (!closing_ && proxy_->rowCount()) emit proxy_->dataChanged(proxy_->index(0,0),proxy_->index(proxy_->rowCount()-1,0),{Qt::DecorationRole});
             });
@@ -160,28 +176,52 @@ namespace hc::tag
             connect(model_,&QAbstractItemModel::dataChanged,this,[this](const QModelIndex& Start) {
                 if (Start.row()<64 && !widths_.isActive()) widths_.start(120);
             });
-            for (int I=0;I<model_->columnCount();++I) {
-                auto* C=static_cast<Qtitan::GridTableColumn*>(view_->addColumn(I,model_->headerData(I,Qt::Horizontal).toString()));
-                C->setAutoWidth(false);
-                C->setMinWidth(36);
-                if (model_->Keys()[I]=="tag.rating") {
-                    C->setEditorType(Qtitan::GridEditor::DelegateAdapter);
-                    auto* Repository=static_cast<Qtitan::GridDelegateAdapterEditorRepository*>(C->editorRepository());
-                    Repository->setDelegate(new RatingDelegate(Repository));
+            for (int I=0;I<model_->columnCount();++I) addColumn(I);
+            connect(view_,&Qtitan::GridViewBase::contextMenu,this,[this](Qtitan::ContextMenuEventArgs* Args) {
+                Args->setHandled(true);
+                const auto Hit=Args->hitInfo();
+                using HitInfo=Qtitan::GridHitInfo;
+                const auto Point=std::exchange(menuPoint_,QPoint{});
+                const auto Global=Point.isNull() ? QCursor::pos() : Point;
+                const bool Shell=std::exchange(shellMenu_,false);
+                if (Hit.info()==HitInfo::Column || Hit.info()==HitInfo::GroupRow || Hit.info()==HitInfo::GroupBranchButton) {
+                    auto* C=Hit.info()==HitInfo::Column ? view_->getColumn(Hit.columnIndex()) :
+                        view_->groupColumnCount() ? view_->groupColumnByIndex(0) : nullptr;
+                    if (C) headerMenu(Global,view_->getDataBinding(C)->column());
+                    return;
                 }
-                C->setTextAlignment(Qt::AlignLeft|Qt::AlignVCenter);
-                C->dataBinding()->setSortRole(Qt::ItemDataRole(TagGridModel::SortRole));
-            }
+                const bool Cell=Hit.info()==HitInfo::Cell && Hit.row().isValid();
+                if (Cell) {
+                    if (!view_->modelController()->isRowSelected(Hit.row())) view_->deselectAll();
+                    view_->setFocusedRowIndex(Hit.row().rowIndex(),Qt::ControlModifier);
+                    view_->setFocusedColumnIndex(Hit.columnIndex(),Qt::ControlModifier);
+                }
+                selection();
+                if (Cell && Shell) fileAction("shell",Global);
+                else rowMenu(Global,!Cell);
+            });
             for (auto* Action : view_->actions()) { Action->disconnect(); Action->setShortcut({}); }
             connect(view_,&Qtitan::GridViewBase::sortingChanged,this,[this] {
                 for (int I=0;I<model_->columnCount();++I) {
                     auto* C=static_cast<Qtitan::GridTableColumn*>(view_->getColumnByModelColumn(I));
                     if (C && C->sortOrder()!=Qtitan::SortNone) {
                         model_->Order(I,C->sortOrder()==Qtitan::SortDescending);
-                        break;
+                        return;
                     }
                 }
+                model_->Order(-1,false);
             },Qt::QueuedConnection);
+            // Qtitan resets a hidden focused column to the first column before
+            // columnVisibleChanged. Remember its location for the nearest neighbour.
+            connect(view_,&Qtitan::GridViewBase::focusColumnChanged,this,[this](int Old,int) {
+                const auto* Previous=view_->getColumn(Old);
+                if (Previous && !Previous->isVisible()) hiddenFocus_=Previous->visualIndex();
+            });
+            connect(view_,&Qtitan::GridViewBase::columnVisibleChanged,this,[this](Qtitan::GridColumnBase*,bool Visible) {
+                if (!Visible && hiddenFocus_>=0) focusColumn({},std::exchange(hiddenFocus_,-1));
+                grid_->viewport()->update();
+            });
+            connect(view_,&Qtitan::GridViewBase::columnMoved,this,[this]{grid_->viewport()->update();});
             grid_->viewport()->setFocusPolicy(Qt::StrongFocus);
             grid_->installEventFilter(this);
             grid_->viewport()->installEventFilter(this);
@@ -200,10 +240,15 @@ namespace hc::tag
         }
         connect(model_,&TagGridModel::changed,this,&TagView::updateButtons);
         connect(model_,&TagGridModel::loaded,this,[this](int I) {
-            if (selected_.contains(I)) refresh();
+            if (selected_.contains(I)) {
+                refresh();
+                if (!waitingField_.isEmpty()) FocusEditor(QString(waitingField_));
+            }
         });
         connect(qApp,&QApplication::focusChanged,this,[this](QWidget*,QWidget* Now) {
+            if (active_ && !active_->CurrentField().isEmpty()) lastField_=active_->CurrentField();
             if (Now && isAncestorOf(Now)) emit sig_NotifyViewActivated();
+            if (!closing_) emit summaryChanged();
         });
         Select(quick_ ? Paths : Selected);
         updateButtons();
@@ -250,36 +295,30 @@ namespace hc::tag
         Add(tr("되돌리기"),glyph::Undo,&TagView::Revert);
         Add(tr("파일 이름 → 태그"),glyph::Convert,[this]{emit transformRequested(0);});
         Add(tr("태그 → 이름"),glyph::Convert,[this]{emit transformRequested(1);});
-        const bool Video=model_->Count(Kind::Video)>0 && !model_->Count(Kind::Audio);
-        if (!Video) Add(tr("자동 번호"),glyph::Numbering,[this]{emit transformRequested(2);});
-        Add(Video ? tr("작품 정보") : tr("매칭"),glyph::Network,[this] {
+        Add(tr("자동 번호"),glyph::Numbering,[this]{emit transformRequested(2);});
+        Add(tr("매칭"),glyph::Network,[this] {
             if (!detail_) emit detailRequested(true);
-            QTimer::singleShot(0,this,[this]{emit lookupRequested();});
+            emit lookupRequested(VideoLookup());
         });
         buttons_.last()->setObjectName("tagLookupAction");
         connect(this,&TagView::transformRequested,this,[this](int Action) {
             if (active_ && active_->Valid() && !saving_) TagTransformDialog::Run(this,Action);
         });
         Bar->addStretch();
-        const QStringList Categories{tr("전체"),tr("오디오"),tr("사진"),tr("동영상")};
-        const glyph::Glyph Icons[]={glyph::None,glyph::Audio,glyph::Image,glyph::Video};
-        auto* Group=new QButtonGroup(this);
-        int Kinds=0;
-        for (int K=1;K<=3;++K) Kinds+=model_->Count(Kind(K))>0;
-        for (int K=Kinds>1 ? 0 : 1;K<=3;++K) {
-            const auto Count=model_->Count(Kind(K));
-            if (!Count) continue;
-            auto* B=new ChipButton(Categories[K]+" "+QString::number(Count));
+        kinds_=new QButtonGroup(this);
+        const glyph::Glyph Icons[]={glyph::None,glyph::Audio,glyph::Image,glyph::Video,glyph::None};
+        for (int K=0;K<=4;++K) {
+            auto* B=new ChipButton(QString{});
             B->setGlyph(Icons[K]);
             B->setFilterStyle(true);
             BindScreenFont(B,12);
             B->setCheckable(true);
-            B->setChecked(K==0 || Kinds==1);
-            Group->addButton(B,K);
+            kinds_->addButton(B,K);
             buttons_.append(B);
             Bar->addWidget(B);
         }
-        connect(Group,&QButtonGroup::idClicked,this,&TagView::filter);
+        connect(kinds_,&QButtonGroup::idClicked,this,&TagView::filter);
+        updateKinds();
         search_=new QLineEdit;
         search_->setObjectName("tagFilter");
         search_->setClearButtonEnabled(true);
@@ -299,7 +338,7 @@ namespace hc::tag
         overflow_->setMenu(Menu);
         connect(Menu,&QMenu::aboutToShow,this,[this,Menu] {
             Menu->clear();
-            for (auto* B : buttons_) if (B->isHidden()) {
+            for (auto* B : buttons_) if (B->isHidden() && !B->text().isEmpty()) {
                 auto* A=Menu->addAction(B->text(),B,&QAbstractButton::click);
                 A->setEnabled(B->isEnabled());
                 A->setCheckable(B->isCheckable());
@@ -317,12 +356,7 @@ namespace hc::tag
                 Group->setCheckable(true);
                 Group->setChecked(view_->groupColumnCount()>0);
                 connect(Group,&QAction::triggered,this,[this,Album](bool On) {
-                    view_->clearGrouping();
-                    if (On) {
-                        auto* C=static_cast<Qtitan::GridTableColumn*>(view_->getColumnByModelColumn(int(Album)));
-                        C->setGroupIndex(0);
-                        view_->expandAll();
-                    }
+                    group(On ? static_cast<Qtitan::GridTableColumn*>(view_->getColumnByModelColumn(int(Album))) : nullptr);
                 });
             }
         });
@@ -334,28 +368,48 @@ namespace hc::tag
         Bar->addWidget(layout_);
     }
 
+    void TagView::updateKinds()
+    {
+        const QStringList Categories{tr("전체"),tr("오디오"),tr("사진"),tr("동영상"),tr("기타")};
+        for (int K=0;K<=4;++K) {
+            const int Count=model_->Count(Kind(K));
+            auto* B=kinds_->button(K);
+            B->setText(Count ? Categories[K]+" "+QString::number(Count) : QString{});
+            if (!Count) B->hide();
+        }
+        if (!kinds_->checkedButton() || kinds_->checkedButton()->text().isEmpty()) {
+            kinds_->button(0)->setChecked(true);
+            static_cast<KindFilter*>(proxy_)->Set(Kind::All);
+        }
+    }
+
+    bool TagView::VideoLookup() const
+    {
+        return Targets(Kind::Audio).isEmpty() && (!Targets(Kind::Video).isEmpty() || model_->ColumnKind()==Kind::Video);
+    }
+
     void TagView::fitToolbar()
     {
         if (!strip_) return;
         int Available=width()-layout_->sizeHint().width()-overflow_->sizeHint().width()-22;
         auto* Lookup=strip_->findChild<QAbstractButton*>("tagLookupAction");
-        const bool Video=model_->Count(Kind::Video)>0 && !model_->Count(Kind::Audio);
-        if (Video && Lookup) Available-=Lookup->sizeHint().width()+2;
+        if (Lookup) Available-=Lookup->sizeHint().width()+2;
         const bool Show=Available>=search_->width()+buttons_[0]->sizeHint().width()+buttons_[1]->sizeHint().width()+10;
         search_->setVisible(Show);
         if (Show) Available-=search_->width()+2;
         // Keep the active kind next to the filter before spending space on transformations.
         const auto Fit=[&](QAbstractButton* B) {
+            if (B->text().isEmpty()) return;
             const int Width=B->sizeHint().width()+2;
             B->setVisible(Available>=Width);
             if (Available>=Width) Available-=Width;
         };
-        if (Video && Lookup) Lookup->show();
+        if (Lookup) Lookup->show();
         Fit(buttons_[0]);
         Fit(buttons_[1]);
         for (auto* B : buttons_) if (B->isCheckable() && B->isChecked()) Fit(B);
         for (auto* B : buttons_) if (B->isCheckable() && !B->isChecked()) Fit(B);
-        for (int I=2;I<buttons_.size();++I) if (!buttons_[I]->isCheckable() && (!Video || buttons_[I]!=Lookup)) Fit(buttons_[I]);
+        for (int I=2;I<buttons_.size();++I) if (!buttons_[I]->isCheckable() && buttons_[I]!=Lookup) Fit(buttons_[I]);
     }
 
     void TagView::fitColumns()
@@ -399,6 +453,83 @@ namespace hc::tag
         Select({});
     }
 
+    void TagView::Publish(const QString& Folder,QList<TagRow> Rows,QWidget* Grid,const QString& Focus)
+    {
+        if (closing_) return;
+        const bool Same=folder_.compare(Folder,Qt::CaseInsensitive)==0;
+        const auto Saved=CaptureState();
+        auto Sets=Grid->property("tagColumnSets").toJsonObject();
+        auto Columns=Saved;
+        Columns.remove("layout");
+        Sets[Saved["columnSet"].toString()]=Columns;
+        Grid->setProperty("tagColumnSets",Sets);
+        QStringList Pick;
+        QString Cursor=Focus,Sort,Group;
+        auto Order=Qtitan::SortNone;
+        const auto PreviousMessage=message_;
+        if (Same) {
+            if (marked_) for (int I : selected_) Pick.append(model_->Row(I).path_);
+            if (Cursor.isEmpty() && cursor()>=0) Cursor=model_->Row(cursor()).path_;
+            for (int I=0;I<model_->columnCount();++I) {
+                auto* C=static_cast<Qtitan::GridTableColumn*>(view_->getColumnByModelColumn(I));
+                if (!C) continue;
+                if (C->groupIndex()>=0) Group=model_->Keys()[I];
+                if (C->sortOrder()!=Qtitan::SortNone) { Sort=model_->Keys()[I]; Order=C->sortOrder(); }
+            }
+        } else {
+            if (Cursor.isEmpty() && QFileInfo(folder_).absolutePath().compare(Folder,Qt::CaseInsensitive)==0) Cursor=folder_;
+            kinds_->button(0)->setChecked(true);
+            static_cast<KindFilter*>(proxy_)->Set(Kind::All);
+        }
+        folder_=Folder;
+        ++generation_;
+        artStop_.request_stop();
+        marked_=0;
+        selected_.clear();
+        message_.clear();
+        waitingField_.clear();
+        selectionTimer_.stop();
+        view_->deselectAll();
+        view_->clearGrouping();
+        view_->setModel(nullptr);
+        view_->removeColumns();
+        defaults_.clear();
+        resized_.clear();
+        model_->Publish(std::move(Rows),Same);
+        updateKinds();
+        view_->setModel(proxy_);
+        for (int I=0;I<model_->columnCount();++I) addColumn(I);
+        const auto Set=model_->Keys().join("|");
+        const auto State=Sets[Set].toObject();
+        RestoreState(State.contains("columnSet") ? State : QJsonObject{{"columns",State}});
+        fitColumns();
+        fitToolbar();
+        const auto Column=[this](const QString& Key) {
+            const int I=int(model_->Keys().indexOf(Key));
+            return I<0 ? nullptr : static_cast<Qtitan::GridTableColumn*>(view_->getColumnByModelColumn(I));
+        };
+        if (auto* C=Column(Sort)) {
+            model_->Order(int(model_->Keys().indexOf(Sort)),Order==Qtitan::SortDescending);
+            C->setSortOrder(Order);
+        }
+        if (auto* C=Column(Group)) group(C);
+        Select(Pick);
+        for (int I=0;I<model_->rowCount() && !Cursor.isEmpty();++I) if (model_->Row(I).path_==Cursor) {
+            const auto At=proxy_->mapFromSource(model_->index(I,0));
+            if (At.isValid()) {
+                const auto Row=view_->getRow(At);
+                if (Row.isValid()) view_->setFocusedRowIndex(Row.rowIndex(),Qt::ControlModifier);
+            }
+            break;
+        }
+        selection();
+        if (selected_.isEmpty()) refresh();
+        if (Same) {
+            focusColumn(Saved["currentColumn"].toString(),Saved["columnPosition"].toInt());
+            if (model_->MissingCount() && PreviousMessage==tr("원본 없음 %1개 제외").arg(model_->MissingCount())) Report(PreviousMessage);
+        }
+    }
+
     void TagView::Select(const QStringList& Paths)
     {
         if (quick_) {
@@ -413,7 +544,7 @@ namespace hc::tag
         int Focus=-1;
         for (int I=0;I<proxy_->rowCount() && !Pick.isEmpty();++I) {
             const auto At=proxy_->index(I,0);
-            if (!Pick.contains(model_->Row(At.data(Qt::UserRole).toInt()).path_)) continue;
+            if (!selectable(At) || !Pick.contains(model_->Row(At.data(Qt::UserRole).toInt()).path_)) continue;
             const auto R=view_->getRow(At);
             if (!R.isValid()) continue;
             if (Focus<0) Focus=R.rowIndex();
@@ -424,18 +555,33 @@ namespace hc::tag
         selection();
     }
 
+    bool TagView::selectable(const QModelIndex& Index) const
+    {
+        return Index.isValid() && model_->Row(Index.data(Qt::UserRole).toInt()).name_!="..";
+    }
+
     void TagView::selection()
     {
         if (closing_ || !view_) return;
         QList<int> Rows;
         if (view_->selection())
             for (const auto& Index : view_->selection()->selectedRowIndexes())
-                if (Index.isValid()) Rows.append(Index.data(Qt::UserRole).toInt());
-        if (Rows.isEmpty() && view_->focusedRow().isValid()) {
-            const auto Index=view_->focusedRow().modelIndex(0);
-            if (Index.isValid()) Rows.append(Index.data(Qt::UserRole).toInt());
+                if (selectable(Index)) Rows.append(Index.data(Qt::UserRole).toInt());
+        const auto Cursor=view_->focusedRow();
+        const auto Index=Cursor.isValid() ? Cursor.modelIndex(0) : QModelIndex{};
+        const bool MarksChanged=marked_!=Rows.size();
+        marked_=int(Rows.size());
+        hasCursor_=selectable(Index);
+        cursorSelected_=hasCursor_ && Rows.contains(Index.data(Qt::UserRole).toInt());
+        if (!marked_ && hasCursor_) Rows.append(Index.data(Qt::UserRole).toInt());
+        if (Rows==selected_ && generation_) {
+            if (MarksChanged) emit selectionChanged();
+            // Crossing a mark changes the status but must not rebind the editor.
+            emit summaryChanged();
+            return;
         }
-        if (Rows==selected_ && generation_) return;
+        waitingField_.clear();
+        message_.clear();
         selected_=Rows;
         refresh();
     }
@@ -449,8 +595,9 @@ namespace hc::tag
         connect(Form,&TagForm::artMenu,this,&TagView::ArtworkMenu);
         connect(Form,&TagForm::extract,this,[this]{ExtractArt();});
         connect(Form,&TagForm::replaceCover,this,[this]{
-            if (selected_.isEmpty()) return;
-            const auto Art=model_->Row(selected_.first()).Value("tag.artwork");
+            const auto Rows=Targets(Kind::All,"tag.artwork");
+            if (Rows.isEmpty()) return;
+            const auto Art=model_->Row(Rows.first()).Value("tag.artwork");
             if (!Art.isEmpty()) changeArt(0,false,std::get<meta::BinaryRef>(Art.first().value_).id_);
         });
         connect(Form,&TagForm::edited,this,&TagView::updateButtons);
@@ -470,13 +617,34 @@ namespace hc::tag
     }
 
     bool TagView::Dirty() const { return model_->Dirty() || (active_ && !active_->Valid()); }
-    QString TagView::Status() const { return model_->Status(int(selected_.size())); }
+    QString TagView::Status(QStringList* Warnings) const
+    {
+        QString Operation;
+        const auto Key=active_ ? active_->CurrentField() : QString();
+        if (rename_) Operation=tr("이름 바꾸기 = 대상 1개");
+        else if (!Key.isEmpty()) Operation=tr("편집 중 · %1 · %2개 파일").arg(Caption(Key)).arg(Targets(Kind::All,Key).size());
+        if (Warnings && !message_.isEmpty() && (excluded_ || message_==tr("원본 없음 %1개 제외").arg(model_->MissingCount())))
+            Warnings->append(message_.section(" · ",-1));
+        const auto Status=model_->Status(quick_ ? int(selected_.size()) : marked_,hasCursor_,cursorSelected_,
+            int(Targets().size()),Operation,Warnings);
+        return message_.isEmpty() ? Status : message_+" · "+Status;
+    }
     void TagView::updateButtons()
     {
         if (active_) active_->SetDirty(model_->Dirty());
         if (buttons_.size()>=2) {
             buttons_[0]->setEnabled(!saving_ && model_->Dirty() && active_ && active_->Valid());
             buttons_[1]->setEnabled(!saving_ && Dirty());
+            const bool Ready=!saving_ && active_ && active_->Valid() && !Targets().isEmpty();
+            for (int I=2;I<=4;++I) buttons_[I]->setEnabled(Ready && (I!=4 || !Targets(Kind::All,"tag.track").isEmpty()));
+            auto* Lookup=buttons_[5];
+            const bool Video=VideoLookup();
+            const bool Available=!Targets(Video ? Kind::Video : Kind::Audio).isEmpty();
+            const auto Label=Video ? tr("작품 정보") : tr("매칭");
+            if (Lookup->text()!=Label) { Lookup->setText(Label); fitToolbar(); }
+            Lookup->setEnabled(Available);
+            Lookup->setToolTip(Available ? QString() : (Video ? tr("작품 정보를 조회할 동영상 파일이 없습니다 · 선택 %1개") :
+                tr("매칭할 오디오 파일이 없습니다 · 선택 %1개")).arg(selected_.size()));
         }
         emit summaryChanged();
     }
@@ -493,25 +661,57 @@ namespace hc::tag
         updateArtwork();
     }
 
+    QString TagView::CurrentColumn() const
+    {
+        const auto* Column=view_ ? view_->getColumn(view_->focusedColumnIndex()) : nullptr;
+        return Column ? model_->Keys().value(view_->getDataBinding(Column)->column()) : QString{};
+    }
+
+    void TagView::focusColumn(const QString& Key,int Position)
+    {
+        auto* Best=view_->getColumnByModelColumn(int(model_->Keys().indexOf(Key)));
+        if (!Best || !Best->isVisible()) {
+            Best=nullptr;
+            for (auto* C=view_->getFirstColumn();C;C=view_->getNextColumn(C))
+                if (!Best || qAbs(C->visualIndex()-Position)<qAbs(Best->visualIndex()-Position)) Best=C;
+        }
+        if (Best) view_->setFocusedColumnIndex(Best->index(),Qt::ControlModifier);
+    }
+
     QJsonObject TagView::CaptureState() const
     {
         QJsonObject Columns,Custom;
+        QJsonArray Hidden;
         if (view_) for (int I=0;I<model_->columnCount();++I) {
             const auto* C=static_cast<Qtitan::GridTableColumn*>(view_->getColumnByModelColumn(I));
             const auto Key=model_->Keys()[I];
             if (C) {
                 Columns[Key]=C->width();
+                if (!C->isVisible()) Hidden.append(Key);
                 if (resized_.contains(Key) || C->width()!=defaults_.value(Key)) Custom[Key]=C->width();
             }
         }
-        return {{"kind","tag"},{"layout",detail_ ? "two" : "one"},{"columns",Columns},{"customWidths",Custom},{"columnSet",model_->Keys().join("|")}};
+        const auto* Current=view_ ? view_->getColumn(view_->focusedColumnIndex()) : nullptr;
+        return {{"kind","tag"},{"layout",detail_ ? "two" : "one"},{"columns",Columns},{"customWidths",Custom},
+            {"columnSet",model_->Keys().mid(0,model_->DefaultCount()).join("|")},{"currentColumn",CurrentColumn()},
+            {"hidden",Hidden},{"extra",QJsonArray::fromStringList(model_->Keys().mid(model_->DefaultCount()))},
+            {"columnPosition",Current ? Current->visualIndex() : 0}};
     }
 
     void TagView::RestoreState(const QJsonObject& State)
     {
         if (!view_) return;
-        const auto Widths=State["columnSet"].toString(model_->Keys().join("|"))==model_->Keys().join("|") ?
-            State["customWidths"].toObject(State["columns"].toObject()) : QJsonObject{};
+        const auto Set=model_->Keys().mid(0,model_->DefaultCount()).join("|");
+        const bool Same=State["columnSet"].toString(Set)==Set;
+        if (Same) {
+            for (const auto& Extra : State["extra"].toArray())
+                if (model_->AppendField(Extra.toString())) addColumn(model_->columnCount()-1);
+            for (const auto& Hidden : State["hidden"].toArray()) {
+                const int I=int(model_->Keys().indexOf(Hidden.toString()));
+                if (I>0) view_->getColumnByModelColumn(I)->setVisible(false);
+            }
+        }
+        const auto Widths=Same ? State["customWidths"].toObject(State["columns"].toObject()) : QJsonObject{};
         for (int I=0;I<model_->columnCount();++I) {
             const auto W=Widths[model_->Keys()[I]].toInt();
             if (W>=24 && W<=4096) {
@@ -519,6 +719,7 @@ namespace hc::tag
                 static_cast<Qtitan::GridTableColumn*>(view_->getColumnByModelColumn(I))->setWidth(W);
             }
         }
+        if (State.contains("currentColumn")) focusColumn(State["currentColumn"].toString(),State["columnPosition"].toInt());
         if (State["layout"]=="two") QTimer::singleShot(0,this,[this]{emit detailRequested(true);});
     }
 
@@ -546,8 +747,78 @@ namespace hc::tag
 
     bool TagView::eventFilter(QObject* Watched,QEvent* Event)
     {
+        if (!grid_) return CViewT::eventFilter(Watched,Event);
+        if (Watched==rename_) {
+            if (Event->type()==QEvent::FocusOut && !submitting_) FinishRename(ui::InlineRenameResult::Cancelled);
+            if (Event->type()!=QEvent::ShortcutOverride && Event->type()!=QEvent::KeyPress) return false;
+            const auto Key=static_cast<QKeyEvent*>(Event)->key();
+            if (Key!=Qt::Key_Escape && Key!=Qt::Key_Up && Key!=Qt::Key_Down && Key!=Qt::Key_Return && Key!=Qt::Key_Enter) return false;
+            Event->accept();
+            if (Event->type()==QEvent::ShortcutOverride || submitting_) return true;
+            if (Key==Qt::Key_Escape) FinishRename(ui::InlineRenameResult::Cancelled);
+            else {
+                const auto& R=model_->Row(renameRow_);
+                const int Next=Key==Qt::Key_Up ? neighbor(-1) : Key==Qt::Key_Down ? neighbor(1) : -1;
+                neighbor_=Next<0 ? -1 : view_->getRow(Next).modelIndex(0).data(Qt::UserRole).toInt();
+                if (rename_->text()==R.name_) FinishRename(ui::InlineRenameResult::Completed);
+                else {
+                    submitting_=true;
+                    rename_->setReadOnly(true);
+                    emit renameRequested(R.path_,rename_->text());
+                }
+            }
+            return true;
+        }
+        if (Event->type()==QEvent::ContextMenu && static_cast<QContextMenuEvent*>(Event)->reason()==QContextMenuEvent::Keyboard) {
+            if (!keyboardMenu_.isValid() || keyboardMenu_.elapsed()>400) {
+                selection();
+                rowMenu(grid_->viewport()->mapToGlobal(currentCell().bottomLeft()),cursor()<0);
+            }
+            return true;
+        }
+        const hc::ui::FileRowSelection Selection(view_);
+        const auto Range=[&](int First,int Last,Qtitan::SelectionOperation Op) {
+            Selection.SelectRange(First,Last,Op,[this](const QModelIndex& Index){return selectable(Index);},
+                [this](int I){return view_->getRow(I);});
+        };
+        if (Watched==grid_->viewport() && Event->type()==QEvent::MouseButtonDblClick) {
+            const auto* Mouse=static_cast<QMouseEvent*>(Event);
+            const auto Hit=grid_->hitInfo(Mouse->position().toPoint());
+            if (Mouse->button()==Qt::LeftButton && Hit.info()==Qtitan::GridHitInfo::Cell && Hit.row().isValid()) {
+                view_->setFocusedRowIndex(Hit.row().rowIndex(),Qt::ControlModifier);
+                openFile();
+                return true;
+            }
+        }
+        if (Watched==grid_->viewport() && Event->type()==QEvent::MouseButtonPress) {
+            const auto* Mouse=static_cast<QMouseEvent*>(Event);
+            const auto Hit=grid_->hitInfo(Mouse->position().toPoint());
+            if (Mouse->button()==Qt::RightButton) {
+                menuPoint_=Mouse->globalPosition().toPoint();
+                shellMenu_=Mouse->modifiers().testFlag(Qt::ShiftModifier);
+            }
+            Selection.Click(*Mouse,Hit,Range);
+            if (Mouse->button()==Qt::LeftButton && Hit.info()==Qtitan::GridHitInfo::Cell)
+                view_->setFocusedColumnIndex(Hit.columnIndex(),Qt::ControlModifier,Qtitan::GridEditor::OtherMouseEvents);
+        }
         if (Event->type()==QEvent::ShortcutOverride || Event->type()==QEvent::KeyPress) {
             const auto* K=static_cast<QKeyEvent*>(Event);
+            const auto Modifiers=K->modifiers() & ~Qt::KeypadModifier;
+            const bool Horizontal=K->key()==Qt::Key_Left || K->key()==Qt::Key_Right;
+            const bool Toggle=Modifiers==Qt::NoModifier && (K->key()==Qt::Key_Space || K->key()==Qt::Key_Insert);
+            if (Toggle || (Horizontal ? Modifiers==Qt::NoModifier : Selection.NavigationKey(K->keyCombination()))) {
+                Event->accept();
+                if (Event->type()==QEvent::ShortcutOverride) return true;
+                if (Toggle) {
+                    const auto Row=view_->focusedRow();
+                    Selection.ToggleAndAdvance(Row,Row.isValid() && selectable(Row.modelIndex(0)),true,[](bool){});
+                } else if (Horizontal) {
+                    const auto* Current=static_cast<Qtitan::GridColumn*>(view_->getColumn(view_->focusedColumnIndex()));
+                    const auto* Next=K->key()==Qt::Key_Right ? view_->getNextColumn(Current) : view_->getPrevColumn(Current);
+                    if (Next) view_->setFocusedColumnIndex(Next->index(),Qt::ControlModifier);
+                } else Selection.InvertAlongNavigation(K->keyCombination(),Range);
+                return true;
+            }
             if (K->key()==Qt::Key_F5 || K->key()==Qt::Key_F6 || K->key()==Qt::Key_F8) {
                 Event->accept();
                 return true;
@@ -556,20 +827,446 @@ namespace hc::tag
         return CViewT::eventFilter(Watched,Event);
     }
 
+    void TagView::addColumn(int I)
+    {
+        // The initial model has auto creation off. Later columnsInserted signals
+        // still create a Qtitan column and binding, which must not be duplicated.
+        auto* C=static_cast<Qtitan::GridTableColumn*>(view_->getColumnByModelColumn(I));
+        if (!C) C=static_cast<Qtitan::GridTableColumn*>(view_->addColumn(I,model_->headerData(I,Qt::Horizontal).toString()));
+        C->setAutoWidth(false);
+        C->setMinWidth(36);
+        if (model_->Keys()[I]=="tag.rating") {
+            C->setEditorType(Qtitan::GridEditor::DelegateAdapter);
+            auto* Repository=static_cast<Qtitan::GridDelegateAdapterEditorRepository*>(C->editorRepository());
+            Repository->setDelegate(new RatingDelegate(Repository));
+        }
+        C->setTextAlignment(Qt::AlignLeft|Qt::AlignVCenter);
+        C->dataBinding()->setSortRole(Qt::ItemDataRole(TagGridModel::SortRole));
+        C->setMenuButtonVisible(false);
+        C->setHidingEnabled(I!=0);
+    }
+
+    void TagView::rowMenu(QPoint Point,bool Empty)
+    {
+        auto* Panel=parentWidget();
+        while (Panel && !qobject_cast<CmpPanel*>(Panel)) Panel=Panel->parentWidget();
+        auto* Owner=qobject_cast<CmpPanel*>(Panel);
+        fm::ui::Menu Menu(window());
+        Menu.setObjectName(Empty ? "tagEmptyMenu" : "tagRowMenu");
+        auto* Manager=TyStCommandMgr::GetInstance();
+        const auto Scoped=Manager->RetrieveForScope(ui::InputScope::TagView);
+        const auto Global=Manager->Retrieve();
+        const auto Label=[&](QString Text,const QString& Id) {
+            const auto Keys=ui::CommandKeys(Id.startsWith("hc.tagView.") ? Scoped : Global,Id);
+            if (!Keys.isEmpty()) Text+="\t"+Keys.first().toString(QKeySequence::NativeText);
+            else if (Id=="hc.tag.save") Text+="\t"+defaults::edit::Shortcut("file.save");
+            return Text;
+        };
+        const auto Command=[&](const QString& Text,const QString& Id) {
+            auto* A=Menu.addAction(Label(Text,Id),this,[Owner,Id]{Invoke(Owner,Id,{});});
+            A->setObjectName(Id);
+            A->setEnabled(CanInvoke(Owner,Id));
+            return A;
+        };
+        if (!Empty) {
+            Menu.addAction(Label(tr("열기"),"hc.tagView.open"),this,&TagView::openFile);
+            if (cursor()>=0 && (model_->Row(cursor()).kind_==Kind::Parent || Targets().isEmpty())) {
+                if (model_->Row(cursor()).kind_!=Kind::Parent && !model_->Row(cursor()).missing_) {
+                    Menu.addAction(tr("Windows 메뉴…\tShift+오른쪽 클릭"),this,[this,Point]{fileAction("shell",Point);});
+                    Menu.addAction(Label(tr("속성"),"hc.tagView.properties"),this,[this]{fileAction("properties");});
+                }
+                Menu.exec(Point);
+                return;
+            }
+            Menu.addAction(Label(tr("이 칸 편집"),"hc.tagView.edit"),this,&TagView::editCell);
+            Menu.addSeparator();
+        }
+        Command(tr("저장"),"hc.tag.save");
+        Command(tr("변경 되돌리기"),"hc.tag.revert");
+        Menu.addSeparator();
+        if (!Empty) Command(tr("태그 복사"),"hc.tag.copy");
+        Command(tr("태그 붙여넣기…"),"hc.tag.paste");
+        if (Empty) {
+            Menu.addAction(tr("모두 선택"),this,[this] {
+                ui::FileRowSelection(view_).SelectRange(0,view_->getRowCount()-1,Qtitan::Select,
+                    [this](const QModelIndex& At){return selectable(At);},[this](int I){return view_->getRow(I);});
+                selection();
+            });
+        } else {
+            const int Column=int(model_->Keys().indexOf(CurrentColumn()));
+            const auto Text=model_->index(cursor(),Column).data().toString();
+            Menu.addAction(tr("‘%1’ 값 복사").arg(model_->headerData(Column,Qt::Horizontal).toString()),
+                this,[Text]{QGuiApplication::clipboard()->setText(Text);});
+            Menu.addSeparator();
+            Menu.addAction(tr("파일 이름 → 태그…"),this,[this]{emit transformRequested(0);});
+            Menu.addAction(tr("태그 → 이름…"),this,[this]{emit transformRequested(1);});
+            const bool Audio=!Targets(Kind::Audio).isEmpty(),Video=!Targets(Kind::Video).isEmpty();
+            if (!Targets(Kind::All,"tag.track").isEmpty()) Menu.addAction(tr("자동 번호…"),this,[this]{emit transformRequested(2);});
+            if (Video) Command(tr("작품 정보…"),"hc.tag.workInfo");
+            if (Audio) Command(tr("매칭…"),"hc.tag.lookup");
+            Menu.addSeparator();
+            auto* Art=Menu.addMenu(tr("아트워크"));
+            artworkActions(*Art);
+            Art->setEnabled(Audio || Video);
+        }
+        Menu.addSeparator();
+        auto* Detail=Command(tr("두 패널로 보기"),"hc.tag.detail");
+        Detail->setCheckable(true);
+        Detail->setChecked(detail_);
+        if (!Empty) {
+            Menu.addAction(tr("파일 목록에서 보기"),this,[this]{fileAction("reveal");});
+            Menu.addAction(tr("Windows 메뉴…\tShift+오른쪽 클릭"),this,[this,Point]{fileAction("shell",Point);});
+            Menu.addAction(Label(tr("속성"),"hc.tagView.properties"),this,[this]{fileAction("properties");});
+        }
+        Menu.exec(Point);
+    }
+
+    void TagView::headerMenu(QPoint Point,int Column)
+    {
+        if (Column<0 || Column>=model_->columnCount()) return;
+        const auto Key=model_->Keys()[Column];
+        auto* C=static_cast<Qtitan::GridTableColumn*>(view_->getColumnByModelColumn(Column));
+        fm::ui::Menu Menu(window());
+        Menu.setObjectName("tagHeaderMenu");
+        const auto Sort=[this,C](Qtitan::SortOrder Order) {
+            view_->beginUpdate();
+            if (Order!=Qtitan::SortNone) clearSorting();
+            C->setSortOrder(Order);
+            view_->endUpdate();
+        };
+        Menu.addAction(fm::style::themedGlyphIcon(fm::style::Glyph::SortAscending,&Menu),tr("오름차순 정렬"),this,[Sort]{Sort(Qtitan::SortAscending);});
+        Menu.addAction(fm::style::themedGlyphIcon(fm::style::Glyph::SortDescending,&Menu),tr("내림차순 정렬"),this,[Sort]{Sort(Qtitan::SortDescending);});
+        Menu.addAction(tr("정렬 해제"),this,[Sort]{Sort(Qtitan::SortNone);})->setEnabled(C->sortOrder()!=Qtitan::SortNone);
+        Menu.addSeparator();
+        const QStringList Groups{"tag.artist","tag.album","tag.albumArtist","tag.year","tag.genre","tag.disc","format"};
+        Menu.addAction(tr("이 열로 묶기"),this,[this,C] {
+            group(C);
+        })->setEnabled(Groups.contains(Key));
+        Menu.addAction(tr("묶음 해제"),this,[this]{group(nullptr);})->setEnabled(view_->groupColumnCount()>0);
+        Menu.addSeparator();
+        Menu.addAction(tr("이 열 너비 맞춤"),this,[this,Key] {
+            resized_.remove(Key);
+            defaults_.remove(Key);
+            fitColumns();
+        });
+        Menu.addAction(tr("모든 열 너비 맞춤"),this,[this] {
+            resized_.clear();
+            defaults_.clear();
+            fitColumns();
+        });
+        Menu.addAction(tr("열 너비 초기화"),this,[this] {
+            resized_.clear();
+            defaults_.clear();
+            fitColumns();
+        });
+        Menu.addSeparator();
+        const auto Title=[this](int I){return model_->headerData(I,Qt::Horizontal).toString();};
+        Menu.addAction(tr("‘%1’ 열 숨기기").arg(Title(Column)),this,[C]{C->setVisible(false);})->setEnabled(Column!=0);
+        auto* Show=Menu.addMenu(tr("열 표시"));
+        for (int I=0;I<model_->columnCount();++I) {
+            auto* Item=view_->getColumnByModelColumn(I);
+            auto* A=Show->addPersistentCheck(I ? Title(I) : tr("%1\t항상").arg(Title(I)),Item->isVisible());
+            A->setObjectName(model_->Keys()[I]);
+            A->setEnabled(I!=0);
+            connect(A,&QAction::triggered,this,[Item](bool On){Item->setVisible(On);});
+        }
+        Show->addSeparator();
+        auto* More=Show->addMenu(tr("다른 필드"));
+        const auto Extra=model_->ExtraFields();
+        const auto Type=model_->ColumnKind();
+        if (!Extra.isEmpty()) More->addSection(Type==Kind::Photo ? tr("사진 확장 필드") :
+            Type==Kind::Video ? tr("동영상 확장 필드") : tr("오디오 확장 필드"));
+        for (const auto& Field : Extra) {
+            More->addAction(Caption(Field),this,[this,Field] {
+                if (!model_->AppendField(Field)) return;
+                addColumn(model_->columnCount()-1);
+                fitColumns();
+            })->setObjectName(Field);
+        }
+        More->setEnabled(!Extra.isEmpty());
+        Show->addSeparator();
+        Show->addAction(tr("기본 열로 되돌리기"),this,&TagView::restoreColumns);
+        Menu.exec(Point);
+    }
+
+    void TagView::group(Qtitan::GridTableColumn* Column)
+    {
+        view_->clearGrouping();
+        // Keep navigation rows outside the groups, just like the file grid.
+        for (int I=0;I<proxy_->rowCount();++I) {
+            const auto At=proxy_->index(I,0);
+            if (!model_->Row(At.data(Qt::UserRole).toInt()).Directory()) break;
+            view_->modelController()->setIndexPinnedPosition(At,Column ? Qtitan::AtBeginning : Qtitan::AtNone);
+        }
+        if (Column) {
+            Column->dataBinding()->setGroupingRoles(Qt::DisplayRole,Qt::DisplayRole,Qt::DisplayRole);
+            Column->setGroupIndex(0);
+            view_->expandAll();
+        }
+    }
+
+    void TagView::clearSorting()
+    {
+        for (int I=0;I<model_->columnCount();++I) {
+            auto* C=static_cast<Qtitan::GridTableColumn*>(view_->getColumnByModelColumn(I));
+            if (C && C->sortOrder()!=Qtitan::SortNone) C->setSortOrder(Qtitan::SortNone);
+        }
+    }
+
+    void TagView::restoreColumns()
+    {
+        view_->beginUpdate();
+        group(nullptr);
+        clearSorting();
+        model_->ResetFields();
+        for (int I=0;I<model_->columnCount();++I) {
+            auto* C=view_->getColumnByModelColumn(I);
+            C->setVisible(true);
+            C->setVisualIndex(I);
+        }
+        view_->endUpdate();
+        resized_.clear();
+        defaults_.clear();
+        fitColumns();
+    }
+
+    int TagView::cursor() const
+    {
+        const auto Row=view_->focusedRow();
+        const auto Index=Row.isValid() ? Row.modelIndex(0) : QModelIndex{};
+        return Index.isValid() ? Index.data(Qt::UserRole).toInt() : -1;
+    }
+
+    QRect TagView::currentCell() const
+    {
+        for (const auto& Hit : grid_->hitInfoAll())
+            if (Hit.info()==Qtitan::GridHitInfo::Cell && Hit.row().rowIndex()==view_->focusedRowIndex()
+                && Hit.columnIndex()==view_->focusedColumnIndex()) return Hit.rect().intersected(grid_->viewport()->rect());
+        return {};
+    }
+
+    void TagView::FocusEditor(const QString& Field)
+    {
+        if (!active_) return;
+        if (detail_) emit tabRequested(0,false);
+        const auto Key=Field.isEmpty() ? lastField_ : Field;
+        waitingField_.clear();
+        if (!Key.isEmpty() && active_->FocusField(Key)) return;
+        for (int I : Targets()) if (!model_->Row(I).detailed_) {
+            waitingField_=Key.isEmpty() ? QStringLiteral("tag.title") : Key;
+            return;
+        }
+        active_->FocusFirst();
+    }
+
+    void TagView::focusList()
+    {
+        waitingField_.clear();
+        const int I=int(model_->Keys().indexOf(lastField_));
+        if (I>=0) {
+            auto* Column=view_->getColumnByModelColumn(I);
+            if (Column && Column->isVisible()) view_->setFocusedColumnIndex(Column->index(),Qt::ControlModifier);
+        }
+        EnsureKeyboardFocusOnView();
+    }
+
+    void TagView::moveFile(int Delta)
+    {
+        const int Next=neighbor(Delta);
+        if (Next<0) return;
+        view_->deselectAll();
+        view_->setFocusedRowIndex(Next,Qt::ControlModifier);
+        selection();
+        FocusEditor();
+    }
+
+    int TagView::neighbor(int Delta) const
+    {
+        for (int I=view_->focusedRowIndex()+Delta;I>=0 && I<view_->getRowCount();I+=Delta) {
+            const auto Row=view_->getRow(I);
+            if (Row.isValid() && selectable(Row.modelIndex(0))) return I;
+        }
+        return -1;
+    }
+
+    void TagView::openFile()
+    {
+        const int I=cursor();
+        if (I<0 || model_->Row(I).missing_) return;
+        const auto& R=model_->Row(I);
+        if (R.Directory()) emit folderRequested(R.path_);
+        else QDesktopServices::openUrl(QUrl::fromLocalFile(R.path_));
+    }
+
+    bool TagView::HandleKey(QWidget* Target,QKeyEvent* Event,bool DetailPanel)
+    {
+        if (!grid_ || closing_ || saving_ || !active_ || rename_) return false;
+        const bool List=Target==grid_ || Target==grid_->viewport();
+        if (!List && !DetailPanel && !active_->isAncestorOf(Target)) return false;
+        auto Key=Event->keyCombination();
+        if (Key.key()==Qt::Key_Backtab) Key=Qt::SHIFT|Qt::Key_Tab;
+        if (Key.key()==Qt::Key_Enter) Key=QKeyCombination(Key.keyboardModifiers() & ~Qt::KeypadModifier,Qt::Key_Return);
+        auto* Manager=TyStCommandMgr::GetInstance();
+        if (List) {
+            auto Command=QString(Manager->Retrieve().value(Key));
+            if (Command.isEmpty() && Key==QKeyCombination(Qt::Key_Backspace)) Command="hc.navigate.parent";
+            if (Command=="hc.navigate.favorites" || Command=="hc.navigate.path") {
+                Event->accept();
+                if (Event->type()==QEvent::KeyPress) Manager->ProcessKeyPressEvent(Event,{});
+                return true;
+            }
+            if (Command=="hc.navigate.parent" || Command=="hc.navigate.back" || Command=="hc.navigate.forward"
+                || Command=="hc.navigate.refresh" || Command=="hc.navigate.forceRefresh" || Command.startsWith("hc.navigate.gotoDrive")
+                || Command.startsWith("hc.tag.")) {
+                Event->accept();
+                if (Event->type()==QEvent::KeyPress && Manager->Bridge()) { selection(); Manager->Bridge()->ExecuteCommand(Command); }
+                return true;
+            }
+        }
+        const auto Keys=Manager->RetrieveForScope(ui::InputScope::TagView);
+        const auto Id=QString(Keys.value(Key)).section('.',-1);
+        const bool Step=Id=="nextField" || Id=="previousField";
+        const bool Field=!active_->CurrentField().isEmpty();
+        if (Id.isEmpty() || (!List && (Id=="edit" || Id=="menu" || Id=="properties"))
+            || (List && (Id=="cancel" || Id=="next" || Id=="previous"))
+            || (!Field && !List && (Step || Id=="open"))) return false;
+        Event->accept();
+        if (Event->type()==QEvent::ShortcutOverride) return true;
+        if (List) selection();
+        if (Field) lastField_=active_->CurrentField();
+        if (Id.startsWith("tab")) {
+            if (!detail_) emit detailRequested(true);
+            emit tabRequested(Id.right(1).toInt()-1,!List);
+        } else if (Id=="focus") {
+            if (List) FocusEditor();
+            else if (active_->ConfirmField()) focusList();
+        } else if (Id=="edit") editCell();
+        else if (Id=="cancel") {
+            if (!active_->CancelField()) focusList();
+        } else if (Step && List) {
+            if (detail_) FocusEditor();
+            else TyStCommandMgr::GetInstance()->InvokeCommand("hc.panel.switch",{});
+        } else if (Id=="open" && List) openFile();
+        else if (Id=="properties") fileAction("properties");
+        else if (Id=="menu") {
+            const auto Cell=currentCell();
+            rowMenu(grid_->viewport()->mapToGlobal(Cell.bottomLeft()),cursor()<0);
+            keyboardMenu_.start();
+        } else if (active_->ConfirmField()) {
+            if (Step && !active_->StepField(Id=="nextField" ? 1 : -1)) focusList();
+            if (Id=="next" || Id=="previous") moveFile(Id=="next" ? 1 : -1);
+        }
+        return true;
+    }
+
+    void TagView::fileAction(const QString& Id,const QPoint& Point)
+    {
+        QStringList Paths;
+        if (Id=="reveal" && cursor()>=0) Paths.append(model_->Row(cursor()).path_);
+        else for (int I : selected_) if (!model_->Row(I).missing_) Paths.append(model_->Row(I).path_);
+        if (!Paths.isEmpty()) emit fileRequested(Id,Paths,Point);
+    }
+
+    void TagView::editCell()
+    {
+        if (selected_.isEmpty() || rename_) return;
+        const auto Key=CurrentColumn();
+        if (Key!="name") {
+            const auto* F=Definition(Key);
+            const auto Field=F && !F->technical_ ? Key : QStringLiteral("tag.title");
+            if (!Targets(Kind::All,Field).isEmpty()) FocusEditor(Field);
+            return;
+        }
+        for (int I : selected_) if (model_->Row(I).missing_) return;
+        if (selected_.size()>1) {
+            fileAction("hc.file.batchRename");
+            return;
+        }
+        renameRow_=selected_.first();
+        const auto Index=proxy_->mapFromSource(model_->index(renameRow_,0));
+        if (!Index.isValid()) return;
+        const auto Row=view_->getRow(Index);
+        if (!Row.isValid()) return;
+        view_->setFocusedRowIndex(Row.rowIndex(),Qt::ControlModifier);
+        view_->scrollToIndex(Index,false);
+        const auto Rect=currentCell();
+        if (!Rect.isValid()) return;
+        const auto Name=model_->Row(renameRow_).name_;
+        rename_=new QLineEdit(Name,grid_->viewport());
+        rename_->setObjectName("tagRename");
+        rename_->setAccessibleName(tr("파일 이름 변경"));
+        rename_->setGeometry(Rect.adjusted(1,0,-1,0));
+        rename_->setFont(grid_->font());
+        rename_->installEventFilter(this);
+        rename_->show();
+        rename_->setFocus(Qt::ShortcutFocusReason);
+        const auto Options=settings::AppSettings().Read(settings::Section::Options).toObject();
+        const bool Extension=Options["renameSelectExtension"].toBool(defaults::DefaultValue("options/renameSelectExtension").toBool());
+        const auto Dot=Name.lastIndexOf('.');
+        rename_->setSelection(0,int(Extension || Dot<=0 ? Name.size() : Dot));
+    }
+
+    void TagView::FinishRename(ui::InlineRenameResult Result)
+    {
+        submitting_=false;
+        if (!rename_ || closing_) return;
+        if (Result==ui::InlineRenameResult::Failed) {
+            rename_->setReadOnly(false);
+            rename_->setFocus();
+            rename_->selectAll();
+            return;
+        }
+        const auto Path=model_->Row(renameRow_).path_;
+        const auto Destination=QFileInfo(Path).dir().filePath(rename_->text());
+        auto* Editor=rename_.data();
+        rename_.clear();
+        Editor->hide();
+        Editor->deleteLater();
+        EnsureKeyboardFocusOnView();
+        if (Result!=ui::InlineRenameResult::Completed) return;
+        if (Path!=Destination) Renamed({{Path,Destination}});
+        if (neighbor_>=0) {
+            const auto Next=proxy_->mapFromSource(model_->index(neighbor_,0));
+            if (!Next.isValid()) return;
+            const auto Row=view_->getRow(Next);
+            if (!Row.isValid()) return;
+            view_->deselectAll();
+            view_->setFocusedRowIndex(Row.rowIndex(),Qt::ControlModifier);
+            selection();
+            editCell();
+        }
+    }
+
+    void TagView::Renamed(const QHash<QString,QString>& Paths)
+    {
+        if (closing_) return;
+        model_->Renamed(Paths);
+        refresh();
+    }
+
     bool TagView::RequestClose()
     {
-        if (saving_) return false;
+        if (saving_ || submitting_ || batchJobs_) return false;
         if (!Dirty()) return true;
-        const auto Answer=QMessageBox::question(this,tr("태그 편집"),tr("저장하지 않은 변경이 있습니다. 저장하시겠습니까?"),
+        auto Text=tr("저장하지 않은 변경이 있습니다. 저장하시겠습니까?");
+        const int Missing=model_->MissingCount();
+        if (Missing) Text+=tr("\n원본 없음 %1개는 저장할 수 없음 · 저장하면 해당 변경은 버립니다.").arg(Missing);
+        const auto Answer=QMessageBox::question(this,tr("태그 편집"),Text,
             QMessageBox::Save|QMessageBox::Discard|QMessageBox::Cancel,QMessageBox::Cancel);
         if (Answer==QMessageBox::Discard) { Revert(); return true; }
-        return Answer==QMessageBox::Save && Save();
+        if (Answer!=QMessageBox::Save || !Save()) return false;
+        if (Missing) Revert();
+        return true;
     }
 
     void TagView::Revert()
     {
+        bool Reload=model_->MissingCount()>0;
+        for (int I=0;I<model_->rowCount();++I) Reload|=model_->Row(I).original_.state_==meta::ReadState::Stale;
         model_->Revert();
+        message_.clear();
         refresh();
+        if (Reload) emit reloadRequested();
     }
 
     bool TagView::saveRow(int I,meta::WriteOptions Options)
@@ -625,13 +1322,78 @@ namespace hc::tag
             }
             qApp->setProperty("hc.tag.recentGenres",Recent.mid(0,24));
         }
-        model_->Reload(I);
+        return true;
+    }
+
+    bool TagView::saveChanges(int I,const meta::WriteOptions& Options)
+    {
+        auto& Row=model_->Row(I);
+        const bool Tags=!Row.pending_.isEmpty();
+        if (Row.pendingLrc_.isEmpty()) {
+            if (!saveRow(I,Options)) return false;
+            model_->Reload(I);
+            return true;
+        }
+
+        const auto Target=Row.LrcPath();
+        const bool Replace=QFileInfo::exists(Target);
+        if (Replace && QMessageBox::question(this,tr("싱크 가사 저장"),
+            tr("%1 파일을 덮어쓰시겠습니까?").arg(QFileInfo(Target).fileName()),
+            QMessageBox::Yes|QMessageBox::Cancel,QMessageBox::Cancel)!=QMessageBox::Yes) return false;
+
+        // A sidecar-only change bypasses SafeTagWriter. Verify its audio source too.
+        const auto& Key=Row.original_.key_;
+        const auto Source=CreateFileW(QDir::toNativeSeparators(Row.path_).toStdWString().c_str(),FILE_READ_ATTRIBUTES,
+            FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,nullptr,OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT,nullptr);
+        const auto Now=meta::OpenedKey(Source,Row.path_,Key.idSource_);
+        if (Source!=INVALID_HANDLE_VALUE) CloseHandle(Source);
+        if (!Now || Now->rev_!=Key.rev_ || Now->fileId_!=Key.fileId_ || Now->volumeSerial_!=Key.volumeSerial_) {
+            explain(this,"tag-write-changed");
+            return false;
+        }
+        const auto Failure=[this,Target](bool Saved=false) {
+            QMessageBox::warning(this,tr("싱크 가사 저장"),(Saved ? tr("태그는 저장했습니다. ") : QString())+
+                tr("%1 파일을 쓸 수 없습니다.").arg(QFileInfo(Target).fileName()));
+            return false;
+        };
+        const auto Dest=QDir::toNativeSeparators(Target).toStdWString();
+        const auto Attributes=GetFileAttributesW(Dest.c_str());
+        if (Replace && (Attributes & (FILE_ATTRIBUTE_REPARSE_POINT|FILE_ATTRIBUTE_DIRECTORY|FILE_ATTRIBUTE_READONLY)))
+            return Failure();
+        const auto Temp=QFileInfo(Target).dir().filePath(".hc-"+QUuid::createUuid().toString(QUuid::Id128)+".tmp");
+        QFile File(Temp);
+        if (!File.open(QIODevice::WriteOnly|QIODevice::NewOnly)) return Failure();
+        auto Cleanup=qScopeGuard([&]{File.remove();});
+        const auto Bytes=Row.pendingLrc_.toUtf8();
+        if (File.write(Bytes)!=Bytes.size() || !File.flush()) return Failure();
+        File.close();
+        if (Tags && !saveRow(I,Options)) return false;
+        const auto From=QDir::toNativeSeparators(Temp).toStdWString();
+        const bool Written=Replace ? ReplaceFileW(Dest.c_str(),From.c_str(),nullptr,0,nullptr,nullptr) :
+            MoveFileExW(From.c_str(),Dest.c_str(),MOVEFILE_WRITE_THROUGH);
+        if (Written) {
+            Cleanup.dismiss();
+            Row.pendingLrc_.clear();
+        }
+        // The audio and its sidecar are independent filesystem replacements.
+        // Never re-submit an already committed tag when retrying a failed sidecar.
+        if (Tags) model_->Reload(I);
+        else model_->Notify(I);
+        if (!Written) return Failure(Tags);
+        emit lyricsSaved();
         return true;
     }
 
     bool TagView::Save()
     {
-        if (saving_ || !active_ || !active_->Valid()) return false;
+        if (saving_ || submitting_ || !active_ || !active_->Valid()) return false;
+        for (int I=0;I<model_->rowCount();++I) {
+            const auto& R=model_->Row(I);
+            if (!R.missing_ && R.Dirty() && (!R.detailed_ || R.original_.state_!=meta::ReadState::Hit)) {
+                explain(this,"tag-write-changed");
+                return false;
+            }
+        }
         if (!model_->Dirty()) return true;
         const auto Refresh=qScopeGuard([this]{updateButtons();});
         QScopedValueRollback Guard(saving_,true);
@@ -641,6 +1403,7 @@ namespace hc::tag
         Options.config_=settings::Paths().directory_;
         Options.libraries_=QCoreApplication::applicationDirPath()+"/Libs";
         for (int I=0;I<model_->rowCount();++I) {
+            if (model_->Row(I).missing_) continue;
             if (model_->Row(I).pending_.contains("tag.photo.taken") ||
                 model_->Row(I).pending_.contains(RawId({"exif","Photo","DateTimeOriginal"}))) {
                 if (settingsObject()["edit"].toObject()["taken"].toInt()==1) {
@@ -653,10 +1416,12 @@ namespace hc::tag
             }
         }
         for (int I=0;I<model_->rowCount();++I) {
-            if (model_->Row(I).pending_.isEmpty()) continue;
+            if (model_->Row(I).missing_ || !model_->Row(I).Dirty()) continue;
             Options.sequence_=I;
-            if (!saveRow(I,Options)) return false;
+            if (!saveChanges(I,Options)) return false;
         }
+        excluded_=false;
+        message_=model_->MissingCount() ? tr("원본 없음 %1개 제외").arg(model_->MissingCount()) : QString();
         refresh();
         return true;
     }
@@ -665,9 +1430,10 @@ namespace hc::tag
     {
         if (!active_) return;
         active_->DisplayArt({},tr("아트워크"),false);
-        if (selected_.isEmpty()) return;
+        const auto Rows=Targets(Kind::All,"tag.artwork");
+        if (Rows.isEmpty()) return;
         QList<Pictures> Pending;
-        for (int I : selected_) {
+        for (int I : Rows) {
             const auto& R=model_->Row(I);
             if (!R.detailed_ || R.original_.state_!=meta::ReadState::Hit || !Supports(R.path_,"tag.artwork")) return;
             if (!R.artworkLoaded_) Pending.append(Pictures{I,R.original_.key_});
@@ -702,10 +1468,11 @@ namespace hc::tag
 
     void TagView::updateArtwork()
     {
-        if (!active_ || selected_.isEmpty()) return;
-        const auto& First=model_->Row(selected_.first());
+        const auto Rows=Targets(Kind::All,"tag.artwork");
+        if (!active_ || Rows.isEmpty()) return;
+        const auto& First=model_->Row(Rows.first());
         const auto Art=First.Value("tag.artwork");
-        for (int I : selected_) {
+        for (int I : Rows) {
             const auto& R=model_->Row(I);
             if (!R.artworkLoaded_) { active_->DisplayArt({},tr("아트워크"),false); return; }
             // MP4 calls the same JPEG "Picture" that FLAC and ID3 label "Front Cover".
@@ -728,14 +1495,15 @@ namespace hc::tag
         const auto Image=Reader.read();
         auto Info=(Ref.id_.contains("back",Qt::CaseInsensitive) ? tr("뒤표지") : tr("앞표지"))+
             tr(" · %1×%2").arg(Size.width()).arg(Size.height());
-        if (selected_.size()>1) Info+=tr("\n%1개 파일 같음").arg(selected_.size());
+        if (Rows.size()>1) Info+=tr("\n%1개 파일 같음").arg(Rows.size());
         active_->DisplayArt(Image,Info,true);
     }
 
     void TagView::ExtractArt(int Index)
     {
-        if (selected_.isEmpty()) return;
-        const auto& R=model_->Row(selected_.first());
+        const auto Rows=Targets(Kind::All,"tag.artwork");
+        if (Rows.isEmpty()) return;
+        const auto& R=model_->Row(Rows.first());
         const auto Items=R.Value("tag.artwork");
         if (Index<0 || Index>=Items.size()) return;
         const auto Ref=std::get<meta::BinaryRef>(Items[Index].value_);
@@ -754,9 +1522,17 @@ namespace hc::tag
 
     void TagView::ArtworkMenu()
     {
-        if (selected_.isEmpty()) return;
-        fm::ui::Menu Menu(this);
-        const auto& First=model_->Row(selected_.first());
+        if (Targets(Kind::All,"tag.artwork").isEmpty()) return;
+        fm::ui::Menu Menu(window());
+        artworkActions(Menu);
+        Menu.exec(QCursor::pos());
+    }
+
+    void TagView::artworkActions(fm::ui::Menu& Menu)
+    {
+        const auto Rows=Targets(Kind::All,"tag.artwork");
+        if (Rows.isEmpty()) return;
+        const auto& First=model_->Row(Rows.first());
         const auto Art=First.Value("tag.artwork");
         Menu.addAction(tr("앞표지 추가…"),this,[this]{changeArt(-1,false,"Front Cover");});
         if (!QStringList{"m4a","m4v","mp4","mov","mkv"}.contains(First.extension_))
@@ -765,10 +1541,9 @@ namespace hc::tag
             const auto Kind=std::get<meta::BinaryRef>(Art[I].value_).id_;
             Menu.addSeparator();
             Menu.addAction(tr("%1번 바꾸기…").arg(I+1),this,[this,I,Kind]{changeArt(I,false,Kind);});
-            Menu.addAction(tr("%1번 삭제").arg(I+1),this,[this,I,Kind]{changeArt(I,true,Kind);});
             Menu.addAction(tr("%1번 추출…").arg(I+1),this,[this,I]{ExtractArt(I);});
+            Menu.addAction(tr("%1번 삭제").arg(I+1),this,[this,I,Kind]{changeArt(I,true,Kind);});
         }
-        Menu.exec(QCursor::pos());
     }
 
     void TagView::changeArt(int Index,bool Remove,const QString& Side)
@@ -786,7 +1561,7 @@ namespace hc::tag
             Hash=QCryptographicHash::hash(Bytes,QCryptographicHash::Sha256);
         }
         QMap<int,Values> Changes;
-        for (int I : selected_) {
+        for (int I : Targets(Kind::All,"tag.artwork")) {
             const auto& R=model_->Row(I);
             if (!R.artworkLoaded_ || !Supports(R.path_,"tag.artwork")) return;
             auto Art=R.Value("tag.artwork");

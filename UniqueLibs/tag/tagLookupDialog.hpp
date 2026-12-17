@@ -8,6 +8,21 @@
 
 namespace hc::tag
 {
+    class LookupTargets final : public QWidget
+    {
+        Q_OBJECT
+    public:
+        explicit LookupTargets(QWidget* Parent);
+        void Bind(TagView* View,Kind Type,const QList<int>& Rows,bool Lyrics=false);
+        QWidget* content_;
+    private:
+        void updateText();
+        QString title_, count_, warning_, emptyTitle_, reason_;
+        QLabel* summary_;
+        QAbstractButton* chip_;
+        QLabel* empty_;
+    };
+
     class TagLookupDialog final : public QWidget
     {
         Q_OBJECT
@@ -39,6 +54,8 @@ namespace hc::tag
         QHash<QString,QCheckBox*> fields_;
         QHash<online::Service,QAbstractButton*> sources_;
         QList<QAbstractButton*> covers_;
+        LookupTargets* targets_;
+        QStringList paths_;
         QList<int> rows_;
         QList<online::LocalSong> local_;
         QList<online::Release> results_;
@@ -47,7 +64,7 @@ namespace hc::tag
         int generation_=0,selected_=0;
         std::stop_source stop_;
     };
-    QWidget* OfflineNotice(QWidget* Owner);
+    QWidget* OfflineNotice(QWidget* Owner,online::LookupClient* Client,online::Service Id);
     bool PreviewLookup(TagView* Owner,const QMap<int,FieldMap>& Updates,const QByteArray& Art={});
     QJsonObject LookupOptions();
 }

@@ -714,6 +714,8 @@ inline const QVector<TyHC_COMMAND> GlobalBuiltInCMDs = [] {
     };
     for (const auto& C : hc::tag::Commands)
         Result.append({QObject::tr("태그"),QLatin1String(C.id_),C.shortcut_,QCoreApplication::translate("TagCommands",C.label_)});
+    for (const auto& C : hc::tag::TagKeys)
+        Result.append({QObject::tr("태그 보기"),QLatin1String(C.id_),C.shortcut_,QCoreApplication::translate("TagCommands",C.label_)});
     return Result;
 }();
 
@@ -1034,6 +1036,26 @@ namespace hc::defaults
     inline QList<QPair<QKeyCombination, QString>> ScopeShortcutDefaults( const QString& Scope )
     {
         using K = QKeyCombination;
+        if (Scope == "tagView")
+            return {
+                {Qt::Key_F2,"hc.tagView.edit"},
+                {Qt::CTRL|Qt::Key_F6,"hc.tagView.focus"},
+                {Qt::Key_Tab,"hc.tagView.nextField"},
+                {Qt::SHIFT|Qt::Key_Tab,"hc.tagView.previousField"},
+                {Qt::Key_Escape,"hc.tagView.cancel"},
+                {Qt::CTRL|Qt::Key_Return,"hc.tagView.next"},
+                {Qt::CTRL|Qt::SHIFT|Qt::Key_Return,"hc.tagView.previous"},
+                {Qt::Key_Return,"hc.tagView.open"},
+                {Qt::Key_Menu,"hc.tagView.menu"},
+                {Qt::ALT|Qt::Key_Return,"hc.tagView.properties"},
+                {Qt::ALT|Qt::Key_1,"hc.tagView.tab1"},
+                {Qt::ALT|Qt::Key_2,"hc.tagView.tab2"},
+                {Qt::ALT|Qt::Key_3,"hc.tagView.tab3"},
+                {Qt::ALT|Qt::Key_4,"hc.tagView.tab4"},
+                {Qt::ALT|Qt::Key_5,"hc.tagView.tab5"},
+                {Qt::ALT|Qt::Key_6,"hc.tagView.tab6"},
+                {Qt::SHIFT|Qt::Key_F10,"hc.tagView.menu"}
+            };
         if (Scope == SystemEnvironmentScopeKey)
             return {{K(Qt::ControlModifier, Qt::Key_Up), "hc.systemEnvironment.moveUp"}, {K(Qt::ControlModifier, Qt::Key_Down), "hc.systemEnvironment.moveDown"},
                 {K(Qt::Key_F2), "hc.systemEnvironment.rename"}, {K(Qt::Key_F3), "hc.systemEnvironment.describe"}, {K(Qt::Key_F4), "hc.systemEnvironment.edit"},

@@ -734,7 +734,7 @@ bool QMainOpts::SaveSettings()
     if (!findChild<hc::tag::TagSettingsPage*>()->ApplyApproval()) {
         hc::columns::RestoreViews(PreviousViews);
         const bool Restored=hc::settings::AppSettings().Replace(PreviousSettings) && hc::settings::AppSettings().Commit();
-        hc::ui::MessageDialog::warning(this,tr("libheif 승인 실패"),Restored ?
+        hc::ui::MessageDialog::warning(this,QCoreApplication::translate("TagCommands",hc::tag::EngineApprovalFailure),Restored ?
             tr("파일과 종속 DLL을 다시 검토하세요. 이전 설정을 복원했습니다.") : tr("승인 실패 후 기존 설정을 복구하지 못했습니다."));
         return false;
     }

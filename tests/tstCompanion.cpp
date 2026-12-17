@@ -148,6 +148,7 @@ void CompanionTests::rename()
     QVERIFY(Selected.HasValue());
     FileOperationRequest Request;
     Request.operation_=hc::operations::FileOperation::Rename;
+    Request.correlationId_="inline-rename";
     Request.sources_={{Selected.Value(),Reader,Writer}};
     Request.destination_={LocatorKind::Local,Dir.filePath("a.jpg").toStdString()};
     Request.destinationWriter_=Writer;
@@ -155,6 +156,7 @@ void CompanionTests::rename()
     QVERIFY(CompanionPlanner::Reserve(Single,CompanionConflict::Number,true));
     auto Edit=prepareCompanions(Request,Request.sources_,Single,CompanionConflict::Number,{},Journal.path());
     QVERIFY(Edit.HasValue());
+    QCOMPARE(Edit.Value().request_.correlationId_,Request.correlationId_);
     QCOMPARE(runJob(std::move(Edit.Value())).snapshot_.state_,JobState::Completed);
     QVERIFY(QFileInfo::exists(Dir.filePath("a.jpg.xmp")) && QFileInfo::exists(Dir.filePath("a.xmp")));
 }

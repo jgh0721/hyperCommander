@@ -99,7 +99,14 @@ namespace hc::tag
         : QWidget(Parent),view_(View),client_(LookupClient::Shared(settings::Paths().directory_))
     {
         BindScreenFont(this,12.5);
-        auto* Root=new QVBoxLayout(this);
+        targets_=new LookupTargets(this);
+        auto* Root=new QVBoxLayout(targets_->content_);
+        videos_=new QComboBox;
+        videos_->setObjectName("tagWorkFiles");
+        videos_->hide();
+        Root->addWidget(videos_);
+        connect(videos_,&QComboBox::activated,this,[this]{Bind();});
+        connect(View->Model(),&QAbstractItemModel::modelAboutToBeReset,this,[this]{++generation_; row_=-1; path_.clear();});
         Root->setContentsMargins(8,6,8,6);
         Root->setSpacing(6);
         auto* Top=new QHBoxLayout;
@@ -129,7 +136,7 @@ namespace hc::tag
         Top->addWidget(source_);
         Top->addWidget(lang_);
         Top->addWidget(go_);
-        notice_=OfflineNotice(this);
+        notice_=OfflineNotice(this,client_,Service::TVDB);
         Root->addWidget(notice_);
         candidates_=new QListWidget;
         candidates_->setObjectName("tagWorkResults");
@@ -222,6 +229,7 @@ namespace hc::tag
         Root->addWidget(Scroll,1);
         auto* CreditRow=new QHBoxLayout;
         auto* Logo=new QLabel("TMDB");
+        Logo->setObjectName("tagTmdbLogo");
         if (Rules(Service::TMDB).built_) Logo->setPixmap(QPixmap(":/tag/tmdb-logo").scaledToWidth(60,Qt::SmoothTransformation));
         CreditRow->addWidget(Logo);
         auto* CreditText=new Label(Credit(Service::TMDB),Label::Meta);
@@ -268,7 +276,7 @@ namespace hc::tag
         source_->setItems(Names);
         source_->setVisible(!Names.isEmpty());
         if (!Names.isEmpty()) source_->setCurrentIndex(qMax(0,int(services_.indexOf(Previous))));
-        notice_->setVisible(Names.isEmpty());
+        notice_->setVisible(Names.isEmpty() || client_->NeedsAppKey(Service::TVDB));
         updateEstimate();
     }
 
@@ -356,8 +364,17 @@ namespace hc::tag
     void WorkInfoDialog::Bind()
     {
         if (!view_) return;
-        const auto Rows=view_->Selected();
-        const auto Row=Rows.size()==1 ? Rows.first() : -1;
+        const auto Rows=view_->Targets(Kind::Video);
+        targets_->Bind(view_,Kind::Video,Rows);
+        const auto Previous=videos_->currentData().toString();
+        videos_->clear();
+        for (int I : Rows) {
+            const auto& R=view_->Model()->Row(I);
+            videos_->addItem(R.name_,R.path_);
+        }
+        videos_->setVisible(Rows.size()>1);
+        if (!Rows.isEmpty()) videos_->setCurrentIndex(qMax(0,videos_->findData(Previous)));
+        const auto Row=Rows.value(videos_->currentIndex(),-1);
         const auto Path=Row>=0 ? view_->Model()->Row(Row).path_ : QString();
         if (Row==row_ && Path==path_) {
             const bool Plex=client_->Connected(Service::Plex) && LookupOptions()["plex"].toBool();
@@ -380,7 +397,7 @@ namespace hc::tag
         Q.days_=LookupOptions()["days"].toInt(30);
         if (Q.service_==Service::TVDB) Q.bearer_=bearer_;
         client_->Request(Q,this,[this,G=generation_,Id=Q.service_,Done=std::move(Done)](Reply R) {
-            if (G!=generation_ || !view_ || view_->Selected()!=QList<int>{row_} || view_->Model()->Row(row_).path_!=path_) return;
+            if (G!=generation_ || !view_ || !view_->Targets(Kind::Video).contains(row_) || view_->Model()->Row(row_).path_!=path_) return;
             if (!R.error_.isEmpty()) {
                 if (Id==Service::Plex) return fallback();
                 status_->setText(R.error_=="tag-online-reconnect" ? tr("온라인 서비스 설정에서 다시 연결하세요.") : tr("조회할 수 없습니다."));
@@ -420,8 +437,7 @@ namespace hc::tag
             });
         };
         if (Id!=Service::TVDB) return Lookup();
-        if (AppKey(Id).isEmpty()) { status_->setText(tr("TVDB 앱 키가 필요합니다.")); return; }
-        const auto Body=QJsonDocument(QJsonObject{{"apikey",QString::fromUtf8(AppKey(Id))},{"pin",QString::fromUtf8(client_->Key(Id))}}).toJson();
+        const auto Body=QJsonDocument(QJsonObject{{"apikey",QString::fromUtf8(client_->AppKey(Id))},{"pin",QString::fromUtf8(client_->Key(Id))}}).toJson();
         request({Id,"/v4/login",{},0,Body,false,true},[this,Lookup](auto Data) {
             bearer_=QJsonDocument::fromJson(Data).object()["data"].toObject()["token"].toString().toLatin1();
             if (!bearer_.isEmpty() && !bearer_.contains('\r') && !bearer_.contains('\n')) Lookup();
@@ -594,7 +610,7 @@ namespace hc::tag
 
     void WorkInfoDialog::apply()
     {
-        if (!view_ || row_<0 || view_->Selected()!=QList<int>{row_} || path_!=view_->Model()->Row(row_).path_) return;
+        if (!view_ || row_<0 || !view_->Targets(Kind::Video).contains(row_) || path_!=view_->Model()->Row(row_).path_) return;
         QSet<QString> Fields;
         for (auto It=fields_.cbegin();It!=fields_.cend();++It)
             if (It.value()->isEnabled() && It.value()->isChecked()) Fields.insert(It.key());

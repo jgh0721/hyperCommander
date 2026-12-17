@@ -30,6 +30,7 @@ void TagSettingsTests::translation()
     auto* English=hc::ui::InstallTagTranslation(*qApp,QLocale(QLocale::English));
     QVERIFY(English);
     QCOMPARE(QCoreApplication::translate("TagCommands","빠른 태그 편집"),QString("Quick tag editor"));
+    QCOMPARE(QCoreApplication::translate("TagCommands","현재 칸 편집"),QString("Edit current cell"));
     delete English;
 }
 

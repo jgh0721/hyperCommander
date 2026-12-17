@@ -66,6 +66,6 @@
     },
     "requiredFiles": ["HyperCommander.exe", "HyperCommanderAdmin.exe", "HyperEditor.exe", "Libs/platforms/qwindows.dll"]
   },
-  "excludedDirectories": ["meta/", "Libs/ExifTool/", "Libs/XMPToolkit/", "Libs/Chromaprint/"],
+  "excludedDirectories": ["meta/", "Libs/ExifTool/", "Libs/XMPToolkit/"],
   "rootCarrier": "Libs/RootFiles/"
 }

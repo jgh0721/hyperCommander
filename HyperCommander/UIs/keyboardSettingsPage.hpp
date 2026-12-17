@@ -78,7 +78,7 @@ public:
 class KeyboardSettingsPage final : public QWidget {
     enum Column { ScopeColumn, CommandColumn, DescriptionColumn, CurrentKeyColumn, GlobalColumn, ColumnCount };
     // 범위 콤보의 순서. 앞의 일곱 개는 기존 순서를 유지한다(설정·시험이 색인을 쓴다).
-    enum Category { AllCategory, FileCategory, PanelCategory, NavigateCategory, WindowCategory, CommandLineCategory, AudioCategory, ProcessCategory, ServiceCategory, RegistryCategory, EnvironmentCategory };
+    enum Category { AllCategory, FileCategory, PanelCategory, NavigateCategory, WindowCategory, CommandLineCategory, AudioCategory, ProcessCategory, ServiceCategory, RegistryCategory, EnvironmentCategory, TagCategory };
     static constexpr int InputScopeRole = Qt::UserRole + 1;
 public:
     explicit KeyboardSettingsPage(QWidget* Parent = nullptr) : QWidget(Parent) {
@@ -92,7 +92,7 @@ public:
         Rows->addWidget(builtInKeys_);
         auto* Filter = new QHBoxLayout; Rows->addLayout(Filter);
         search_ = new fm::ui::SearchField(Page); search_->setObjectName("hc.keys.search"); search_->setPlaceholderText(tr("명령 또는 키 찾기")); Filter->addWidget(search_, 1);
-        scope_ = new QComboBox(Page); scope_->setObjectName("hc.keys.scope"); scope_->addItems({tr("전체"), tr("파일 작업"), tr("패널·탭"), tr("탐색"), tr("창·설정"), tr("명령행 입력"), tr("오디오"), tr("프로세스 보기"), tr("서비스 보기"), tr("레지스트리 보기"), tr("환경 변수 보기")}); Filter->addWidget(scope_);
+        scope_ = new QComboBox(Page); scope_->setObjectName("hc.keys.scope"); scope_->addItems({tr("전체"), tr("파일 작업"), tr("패널·탭"), tr("탐색"), tr("창·설정"), tr("명령행 입력"), tr("오디오"), tr("프로세스 보기"), tr("서비스 보기"), tr("레지스트리 보기"), tr("환경 변수 보기"), QCoreApplication::translate("TagCommands",hc::tag::TagViewScope)}); Filter->addWidget(scope_);
         scope_->setItemData(ProcessCategory, tr("프로세스 보기에 포커스가 있을 때만 쓰는 키. 같은 키의 전역 명령보다 먼저 처리합니다."), Qt::ToolTipRole);
         scope_->setItemData(ServiceCategory, tr("서비스 보기에 포커스가 있을 때만 쓰는 키. 같은 키의 전역 명령보다 먼저 처리합니다."), Qt::ToolTipRole);
         auto* PresetLabel = new QLabel(tr("기본 키:"), Page); Filter->addWidget(PresetLabel);
@@ -123,7 +123,7 @@ public:
         auto* ResetRow = new QHBoxLayout; Rows->addLayout(ResetRow);
         auto* Reset = new QPushButton(tr("선택한 기본값으로 초기화(&R)"), Page); ResetRow->addWidget(Reset);
         resetScope_ = new QPushButton(tr("이 범위만 기본값으로"), Page); resetScope_->setObjectName("hc.keys.resetScope"); ResetRow->addWidget(resetScope_); ResetRow->addStretch(1);
-        resetScope_->setToolTip(tr("프로세스 보기 또는 서비스 보기 범위의 사용자 키만 지웁니다. 다른 범위의 키는 그대로 둡니다."));
+        resetScope_->setToolTip(QCoreApplication::translate("TagCommands",hc::tag::ResetScopeTip));
         auto* Functions = new QWidget; auto* FunctionForm = new QFormLayout(Functions); Tabs->addTab(Functions, tr("기능 키 막대"));
         functionKind_ = new QComboBox(Functions); functionKind_->setObjectName("hc.keys.functionScope");
         functionKind_->addItems({tr("파일 패널"), tr("프로세스 보기"), tr("서비스 보기"), tr("레지스트리 보기"), tr("환경 변수 보기")});
@@ -185,7 +185,7 @@ public:
         connect(preset_, &QComboBox::currentIndexChanged, this, [this](int I) { if (loading_) return; auto G = settings::AppSettings().Read(settings::Section::General).toObject(); G["shortcutPreset"] = hc::defaults::ShortcutPresetIds().value(I, "legacy"); settings::AppSettings().Put(settings::Section::General, G); Refresh(); });
         connect(Reset, &QPushButton::clicked, this, [this] { if (hc::ui::MessageDialog::question(this, tr("단축키 초기화"), tr("사용자 키를 지우고 선택한 기본값으로 되돌리시겠습니까?")) != QMessageBox::Yes) return; settings::AppSettings().Put(settings::Section::Shortcuts, QJsonObject{}); Refresh(); });
         connect(resetScope_, &QPushButton::clicked, this, [this] {
-            const auto Scope = scope_->currentIndex() == EnvironmentCategory ? InputScope::SystemEnvironmentView : scope_->currentIndex() == RegistryCategory ? InputScope::RegistryView : scope_->currentIndex() == ProcessCategory ? InputScope::ProcessView : InputScope::ServiceView;
+            const auto Scope = scope_->currentIndex() == TagCategory ? InputScope::TagView : scope_->currentIndex() == EnvironmentCategory ? InputScope::SystemEnvironmentView : scope_->currentIndex() == RegistryCategory ? InputScope::RegistryView : scope_->currentIndex() == ProcessCategory ? InputScope::ProcessView : InputScope::ServiceView;
             if (hc::ui::MessageDialog::question(this, tr("단축키 초기화"), tr("%1 범위의 사용자 키를 지우고 기본값으로 되돌리시겠습니까?").arg(scope_->currentText())) != QMessageBox::Yes) return;
             TyStCommandMgr::GetInstance()->ResetScope(Scope); Refresh();
         });
@@ -240,7 +240,7 @@ public:
                     return Labels.join(", ");
                 };
                 const bool CommandInput = IsCommandLineShortcut(Command);
-                const bool View = Scope == InputScope::ProcessView || Scope == InputScope::ServiceView || Scope == InputScope::RegistryView || Scope == InputScope::SystemEnvironmentView;
+                const bool View = Scope == InputScope::TagView || Scope == InputScope::ProcessView || Scope == InputScope::ServiceView || Scope == InputScope::RegistryView || Scope == InputScope::SystemEnvironmentView;
                 const auto Current = View ? M->RetrieveForScope(Scope) : CommandInput ? M->RetrieveForCommand(Command) : Values;
                 auto* CurrentItem = new QTableWidgetItem(Join(Current)); table_->setItem(Row, CurrentKeyColumn, CurrentItem);
                 if (View) {
@@ -261,7 +261,7 @@ public:
                     Global->setToolTip(M->GlobalShortcutError(Command).isEmpty() ? tr("다른 앱 사용 중에도 현재 키로 실행합니다. 키가 없으면 등록하지 않습니다.") : M->GlobalShortcutError(Command));
                 } else { Global->setFlags(Qt::ItemIsSelectable); Global->setToolTip(tr("이 입력 범위에서만 실행하는 명령입니다.")); }
                 table_->setItem(Row, GlobalColumn, Global);
-                const int Category = View ? (Scope == InputScope::SystemEnvironmentView ? EnvironmentCategory : Scope == InputScope::RegistryView ? RegistryCategory : Scope == InputScope::ProcessView ? ProcessCategory : ServiceCategory) : category(Command);
+                const int Category = View ? (Scope == InputScope::TagView ? TagCategory : Scope == InputScope::SystemEnvironmentView ? EnvironmentCategory : Scope == InputScope::RegistryView ? RegistryCategory : Scope == InputScope::ProcessView ? ProcessCategory : ServiceCategory) : category(Command);
                 table_->setItem(Row, ScopeColumn, new QTableWidgetItem(scope_->itemText(Category)));
                 table_->item(Row, ScopeColumn)->setData(Qt::UserRole, Category); table_->item(Row, ScopeColumn)->setData(InputScopeRole, int(Scope));
             }
@@ -274,17 +274,17 @@ public:
 private:
     struct FunctionDraft { QStringList commands_, captions_; };
     static int category(const QString& Id) { if (IsCommandLineShortcut(Id)) return CommandLineCategory; if (Id.startsWith("hc.process.") && Id != "hc.process.run") return ProcessCategory; if (Id.startsWith("hc.service.")) return ServiceCategory; if (Id.startsWith("hc.registry.")) return RegistryCategory; if (Id.startsWith("hc.systemEnvironment.")) return EnvironmentCategory; if (Id.startsWith("hc.audio.")) return AudioCategory; if (Id.startsWith("hc.file.") || Id.startsWith("hc.archive.") || Id.startsWith("hc.viewer.") || Id.startsWith("hc.jobs.")) return FileCategory; if (Id.startsWith("hc.panel.") || Id.startsWith("hc.tab.") || Id.startsWith("hc.view.") || Id.startsWith("hc.selection.")) return PanelCategory; if (Id.startsWith("hc.navigate.") || Id.startsWith("hc.search.")) return NavigateCategory; return WindowCategory; }
-    bool viewScope() const { return editScope_ == InputScope::ProcessView || editScope_ == InputScope::ServiceView || editScope_ == InputScope::RegistryView || editScope_ == InputScope::SystemEnvironmentView; }
+    bool viewScope() const { return editScope_ == InputScope::TagView || editScope_ == InputScope::ProcessView || editScope_ == InputScope::ServiceView || editScope_ == InputScope::RegistryView || editScope_ == InputScope::SystemEnvironmentView; }
     TyMapShortcutToCMDStr scopeKeys(const QString& Id) const { auto* M = TyStCommandMgr::GetInstance(); return viewScope() ? M->RetrieveForScope(editScope_) : M->RetrieveForCommand(Id); }
     void filter() {
         const auto Text = search_->text().trimmed();
         for (int R = 0; R < table_->rowCount(); ++R) { QString Match; for (int C = 0; C < ColumnCount; ++C) Match += " " + table_->item(R, C)->text() + " " + table_->item(R, C)->data(CombinedKeyDelegate::DefaultRole).toString(); table_->setRowHidden(R, (scope_->currentIndex() && table_->item(R, ScopeColumn)->data(Qt::UserRole) != scope_->currentIndex()) || !Match.contains(Text, Qt::CaseInsensitive)); }
-        resetScope_->setVisible(scope_->currentIndex() == ProcessCategory || scope_->currentIndex() == ServiceCategory || scope_->currentIndex() == RegistryCategory || scope_->currentIndex() == EnvironmentCategory);
+        resetScope_->setVisible(scope_->currentIndex() == TagCategory || scope_->currentIndex() == ProcessCategory || scope_->currentIndex() == ServiceCategory || scope_->currentIndex() == RegistryCategory || scope_->currentIndex() == EnvironmentCategory);
     }
     void updateConflict() {
         const auto Key = key_->pending(); const auto Id = selector_->Command();
         const auto Existing = Key.isEmpty() ? QString{} : CommandId(scopeKeys(Id).value(Key[0]));
-        const bool Protected = viewScope() && !Key.isEmpty() && IsProtectedScopeKey(Key[0]);
+        const bool Protected = viewScope() && !Key.isEmpty() && IsProtectedScopeKey(Key[0], editScope_);
         const bool Valid = !Key.isEmpty() && Key.count() == 1 && !FindCommand(Id).Name.isEmpty() && !Protected;
         const bool Conflict = Valid && !Existing.isEmpty() && Existing != Id; assign_->setEnabled(Valid && !Conflict); reassign_->setVisible(Conflict);
         QString Shadow;
@@ -299,7 +299,7 @@ private:
     void assign(bool Replace) {
         const auto K = key_->pending(); if (K.isEmpty() || K.count() != 1) return; auto* M = TyStCommandMgr::GetInstance();
         const auto Id = selector_->Command();
-        if (viewScope() && IsProtectedScopeKey(K[0])) return;
+        if (viewScope() && IsProtectedScopeKey(K[0], editScope_)) return;
         const auto Existing = CommandId(scopeKeys(Id).value(K[0])); if (!Replace && !Existing.isEmpty() && Existing != Id) return;
         if (viewScope()) M->SetShortcutInScope(K[0], Id, editScope_); else M->SetShortcutWithCMD(K[0], Id);
         Refresh();

@@ -10,11 +10,11 @@ hc_add_version_resource(hc_tag_core "HyperCommander Tag Engine")
 
 set(PIN_HEADER "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>/hcTagManifest.hpp")
 set(PACKAGE_COMMAND "${CMAKE_COMMAND}"
-    "-DCORE=$<TARGET_FILE:hc_tag_core>" "-DHEIF=$<TARGET_FILE:heif>"
+    "-DCORE=$<TARGET_FILE:hc_tag_core>" "-DHEIF=$<TARGET_FILE:heif>" "-DCHROMAPRINT=$<TARGET_FILE:chromaprint>"
     "-DRUNTIME=${CMAKE_BINARY_DIR}/$<CONFIG>" "-DHEADER=${PIN_HEADER}"
     ${HC_PACKAGE_SIGN_ARGS} -P "${CMAKE_CURRENT_SOURCE_DIR}/GeneratePackage.cmake")
 add_custom_command(OUTPUT "${PIN_HEADER}" COMMAND ${PACKAGE_COMMAND}
-    DEPENDS hc_tag_core heif GeneratePackage.cmake "${PROJECT_SOURCE_DIR}/cmake/DeployTagHeif.cmake" "${HC_TAG_LOCK}" VERBATIM)
+    DEPENDS hc_tag_core heif chromaprint GeneratePackage.cmake "${PROJECT_SOURCE_DIR}/cmake/DeployTagHeif.cmake" "${HC_TAG_LOCK}" VERBATIM)
 add_custom_target(hc_tag_package COMMAND ${PACKAGE_COMMAND} DEPENDS "${PIN_HEADER}" VERBATIM)
 
 qt_add_library(hc_builtin_tag STATIC builtin/builtinTag.cpp builtin/builtinTag.hpp)

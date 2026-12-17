@@ -72,7 +72,7 @@ TyMapShortcutToCMDStr CCommandMgr::RetrieveForScope(hc::ui::InputScope Scope) co
 void CCommandMgr::SetShortcutInScope(QKeyCombination Key, const QString& CMD, hc::ui::InputScope Scope)
 {
     if (Scope == hc::ui::InputScope::Global || Scope == hc::ui::InputScope::CommandLine) { SetShortcutWithCMD(Key, CMD); return; }
-    if (GetDefaultCMD(CMD).Name.isEmpty() || !hc::ui::ScopeAccepts(Scope, CMD) || hc::ui::IsProtectedScopeKey(Key)) return;
+    if (GetDefaultCMD(CMD).Name.isEmpty() || !hc::ui::ScopeAccepts(Scope, CMD) || hc::ui::IsProtectedScopeKey(Key, Scope)) return;
     auto Overrides = hc::settings::AppSettings().Read(hc::settings::Section::Shortcuts).toObject();
     auto Scoped = Overrides[hc::ui::ScopeKey(Scope)].toObject();
     Scoped[QKeySequence(Key).toString(QKeySequence::PortableText)] = hc::ui::CommandId(CMD);

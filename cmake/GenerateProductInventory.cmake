@@ -90,7 +90,7 @@ include("${CMAKE_CURRENT_LIST_DIR}/ProductLayout.cmake")
 # Every notice and source archive, including the archive plugins', lives under Licenses/<component>.
 file(GLOB_RECURSE INPUTS LIST_DIRECTORIES FALSE RELATIVE "${SOURCE}" "${SOURCE}/${HC_LAYOUT_Licenses}/*")
 list(APPEND FILES ${INPUTS})
-list(APPEND FILES "${HC_LAYOUT_HeifLibraries}/libheif.dll")
+list(APPEND FILES "${HC_LAYOUT_HeifLibraries}/libheif.dll" "${HC_LAYOUT_ChromaprintLibraries}/chromaprint.dll")
 foreach(NAME IN ITEMS hc_isoimage_wcx.wcx64 hc_iso_core.dll isoimage.json source-lock.json)
     list(APPEND FILES "${HC_LAYOUT_IsoImagePackage}/${NAME}")
 endforeach()

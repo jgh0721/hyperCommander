@@ -41,10 +41,11 @@ hc_add_tag_test(hc_tag_online_tests tstTagOnline tag_online PLUGINS)
 target_sources(hc_tag_online_tests PRIVATE ../UniqueLibs/tag/online/servicePolicy.cpp
     ../UniqueLibs/tag/online/workExport.cpp
     ../UniqueLibs/tag/online/musicBrainz.cpp
+    ../UniqueLibs/tag/online/lyricsLookup.cpp
     ../UniqueLibs/tag/online/lookupClient.cpp ../UniqueLibs/meta/tagCredentials.cpp)
 target_compile_definitions(hc_tag_online_tests PRIVATE HC_TAG_VERSION="${HC_PRODUCT_VERSION}"
     HC_TAG_MUSICBRAINZ=0 HC_TAG_ACOUSTID=0 HC_TAG_COVERART=0 HC_TAG_DISCOGS=0
-    HC_TAG_TMDB=0 HC_TAG_TVDB=0 HC_TAG_KMDB=0 HC_TAG_PLEX=0)
+    HC_TAG_TMDB=0 HC_TAG_TVDB=0 HC_TAG_KMDB=0 HC_TAG_PLEX=0 HC_TAG_LRCLIB=0)
 target_link_libraries(hc_tag_online_tests PRIVATE Qt6::Gui hc_tag_fingerprint hc_tag_fields crypt32 Qt6::Network Qt6::Concurrent)
 hc_add_tag_test(hc_tag_settings_tests tstTagSettings tag_settings)
 add_dependencies(hc_tag_settings_tests hc_tag_translation)

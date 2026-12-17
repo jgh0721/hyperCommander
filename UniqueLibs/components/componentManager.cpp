@@ -138,7 +138,7 @@ namespace hc::components
     ComponentManager::ComponentManager(Id Component,const QString& Libraries)
         : libraries_(Libraries.isEmpty() ? QCoreApplication::applicationDirPath()+"/Libs" : QDir::cleanPath(Libraries))
     {
-        const auto Name=Component==Id::ExifTool ? "ExifTool" : Component==Id::XmpToolkit ? "XMPToolkit" : "Chromaprint";
+        const auto Name=Component==Id::ExifTool ? "ExifTool" : "XMPToolkit";
         for (const auto& Row : QJsonDocument::fromJson(Catalog).array())
             if (Row.toObject()["id"]==Name) pin_=Row.toObject();
     }

@@ -1,5 +1,6 @@
 ﻿#include "stdafx.h"
 #include "tagDetailView.hpp"
+#include "lyricsPage.hpp"
 #include "tagLookupDialog.hpp"
 #include "workInfoDialog.hpp"
 
@@ -112,11 +113,11 @@ namespace hc::tag
             Modify->setEnabled(Status && Status->text().isEmpty());
             Delete->setEnabled(Modify->isEnabled());
         });
-        for (auto** Item : {&technical_,&lyrics_}) {
-            *Item=new QPlainTextEdit;
-            (*Item)->setReadOnly(true);
-            Pages->addWidget(*Item);
-        }
+        technical_=new QPlainTextEdit;
+        technical_->setReadOnly(true);
+        Pages->addWidget(technical_);
+        lyrics_=new LyricsPage(Source,Pages);
+        Pages->addWidget(lyrics_);
         hc::theme::BindCodeFont(technical_);
         hc::theme::BindCodeFont(raw_);
         connect(&fm::style::ThemeManager::instance(),&fm::style::ThemeManager::fontsChanged,this,[this] {
@@ -135,7 +136,7 @@ namespace hc::tag
         Root->addWidget(Selector);
         Root->addWidget(Pages,1);
         connect(Selector,&SegmentedControl::currentIndexChanged,Pages,&QStackedWidget::setCurrentIndex);
-        connect(Source,&TagView::lookupRequested,this,[Selector]{Selector->setCurrentIndex(5);});
+
         const auto Status=[this,Online,Pages,Match,Works] {
             hint_=Pages->currentWidget()!=Online ? QString() :
                 Online->currentWidget()==Works ? Works->StatusHint() : Match->StatusHint();
@@ -145,28 +146,53 @@ namespace hc::tag
         connect(Online,&QStackedWidget::currentChanged,this,Status);
         connect(Match,&TagLookupDialog::statusChanged,this,Status);
         connect(Works,&WorkInfoDialog::statusChanged,this,Status);
+        const auto UpdateTabs=[this,Selector,Online,Works] {
+            const auto* Focus=QApplication::focusWidget();
+            const bool Editing=Focus && isAncestorOf(Focus);
+            auto Names=Selector->items();
+            if (Online->currentWidget()==Works) Names[5]=tr("작품 정보");
+            for (int I=0;I<Names.size();++I) {
+                auto* Tab=Selector->button(I);
+                Tab->setProperty("fm.showMnemonic",Editing);
+                Tab->setText(Names[I]+(Editing ? " &"+QString::number(I+1) : QString()));
+                // Alt+1..6 are dispatched by TagView even while the grid has focus.
+                Tab->setShortcut({});
+            }
+        };
         const auto Bind=[=] {
-            const auto Rows=Source->Selected();
-            const bool Video=!Rows.isEmpty() && Source->Model()->Row(Rows.first()).kind_==Kind::Video;
-            Selector->button(5)->setText(Video ? tr("작품 정보") : tr("매칭"));
+            // An asynchronous metadata reply must not switch an explicit work lookup
+            // back to matching while both media types are still selected.
+            const bool Video=Source->VideoLookup() || (Online->currentWidget()==Works && !Source->Targets(Kind::Video).isEmpty());
             Online->setCurrentIndex(Video ? 1 : 0);
+            UpdateTabs();
             Match->Bind();
             Works->Bind();
         };
         connect(Pages,&QStackedWidget::currentChanged,Online,[Bind](int I){if (I==5) Bind();});
         connect(Source,&TagView::selectionChanged,Online,Bind);
+        connect(Source,&TagView::lookupRequested,this,[=](bool Video) {
+            Selector->setCurrentIndex(5);
+            Online->setCurrentIndex(Video ? 1 : 0);
+            UpdateTabs();
+        });
         Bind();
         connect(Close,&Button::clicked,this,&TagDetailView::closeRequested);
         connect(Edit,&Button::clicked,Source,&TagView::ArtworkMenu);
         connect(Extract,&Button::clicked,this,[this]{if (source_) source_->ExtractArt();});
-        connect(new QShortcut(Qt::Key_Escape,this),&QShortcut::activated,this,&TagDetailView::closeRequested);
+        connect(Source,&TagView::tabRequested,this,[this,Selector,Pages](int Tab,bool Focus) {
+            Selector->setCurrentIndex(Tab);
+            if (!Focus) return;
+            if (Tab==0) form_->FocusFirst();
+            else Selector->button(Tab)->setFocus(Qt::OtherFocusReason);
+        });
         connect(Source,&TagView::selectionChanged,this,&TagDetailView::refresh);
         connect(Source,&TagView::closed,this,&TagDetailView::closeRequested);
         connect(Source,&QObject::destroyed,this,[this] {
             if (source_) source_.clear();
             emit closeRequested();
         });
-        connect(qApp,&QApplication::focusChanged,this,[this](QWidget*,QWidget* Current) {
+        connect(qApp,&QApplication::focusChanged,this,[this,UpdateTabs](QWidget*,QWidget* Current) {
+            UpdateTabs();
             if (Current && isAncestorOf(Current)) emit sig_NotifyViewActivated();
         });
         Source->BindForm(form_);
@@ -177,7 +203,7 @@ namespace hc::tag
     void TagDetailView::refreshRaw()
     {
         if (!source_) return;
-        const auto Rows=source_->Selected();
+        const auto Rows=source_->Targets();
         raw_->setRowCount(0);
         QMap<QString,QList<int>> Groups;
         QSet<QString> Keys;
@@ -230,7 +256,7 @@ namespace hc::tag
     void TagDetailView::editRaw(bool Create,bool Remove)
     {
         if (!source_ || !form_->Valid()) return;
-        const auto Rows=source_->Selected();
+        const auto Rows=source_->Targets();
         const auto* Item=raw_->item(raw_->currentRow(),0);
         if (!Create && (!Item || !raw_->item(raw_->currentRow(),3)->text().isEmpty())) return;
         const auto Id=Create ? QString() : Item->data(Qt::UserRole).toString();
@@ -285,7 +311,7 @@ namespace hc::tag
             const auto Native=Key.value_or(UserKey(S,Name->text()));
             const auto Field=RawId(Native);
             QString Error;
-            if (!source_ || Targets.isEmpty() || Rows!=source_->Selected()) Error=tr("편집할 수 있는 파일을 선택하세요.");
+            if (!source_ || Targets.isEmpty() || Rows!=source_->Targets()) Error=tr("편집할 수 있는 파일을 선택하세요.");
             else {
                 Error=RawIssue(source_->Model()->Row(Targets.first()).extension_,Native);
                 if (Error.isEmpty() && S=="xmp" && !exif_) Error=tr("ExifTool이 필요합니다.");
@@ -303,7 +329,7 @@ namespace hc::tag
         connect(Value,&QLineEdit::textChanged,&Dialog,Update);
         connect(Buttons,&QDialogButtonBox::accepted,&Dialog,&QDialog::accept);
         Update();
-        if (Dialog.exec()!=QDialog::Accepted || !source_ || Rows!=source_->Selected()) return;
+        if (Dialog.exec()!=QDialog::Accepted || !source_ || Rows!=source_->Targets()) return;
         const auto S=Scheme->currentData().toString();
         const auto Field=RawId(Key.value_or(UserKey(S,Name->text())));
         const auto New=Remove ? std::optional<Values>(Values{}) : ParseField(Field,Value->text());
@@ -317,7 +343,7 @@ namespace hc::tag
     QString TagDetailView::Formats() const
     {
         QStringList Formats;
-        if (source_) for (int I : source_->Selected()) {
+        if (source_) for (int I : source_->Targets()) {
             const auto Text=source_->Model()->Row(I).TagFormat();
             if (!Text.isEmpty() && !Formats.contains(Text)) Formats.append(Text);
         }
@@ -327,13 +353,13 @@ namespace hc::tag
     void TagDetailView::refresh()
     {
         if (!source_) return;
-        const auto Rows=source_->Selected();
+        const auto Rows=source_->Targets();
         const auto G=++generation_;
         count_->setText((source_->property("fromLeft").toBool() ? tr("· 왼쪽 패널의 선택 %1개") :
-            tr("· 오른쪽 패널의 선택 %1개")).arg(Rows.size()));
+            tr("· 오른쪽 패널의 선택 %1개")).arg(source_->Selected().size()));
         raw_->setRowCount(0);
         technical_->clear();
-        lyrics_->clear();
+        lyrics_->Bind();
         art_->clear();
         if (Rows.isEmpty()) return;
         QTimer::singleShot(0,this,[this,G,Rows] {
@@ -349,7 +375,6 @@ namespace hc::tag
             }
             refreshRaw();
             technical_->setPlainText(Tech.join('\n'));
-            lyrics_->setPlainText(Strings(R.Value("tag.lyrics")).join('\n'));
             const auto Art=R.Value("tag.artwork");
             if (Art.isEmpty()) { art_->setText(tr("저장된 표지가 없습니다.")); return; }
             const auto Ref=std::get<meta::BinaryRef>(Art.first().value_);
@@ -358,7 +383,7 @@ namespace hc::tag
         });
     }
 
-    void TagDetailView::EnsureKeyboardFocusOnView() const { form_->FocusFirst(); }
+    void TagDetailView::EnsureKeyboardFocusOnView() const { if (source_) source_->FocusEditor(); }
     void TagDetailView::ApplyColorScheme(const TyColorScheme& Colors)
     {
         setFont(Colors.Dialog_Font);

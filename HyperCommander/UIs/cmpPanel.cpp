@@ -302,7 +302,7 @@ void CmpPanel::materializeTab(int Index)
         if (!State || State->Model != Model || !Error || !isVisible()) return;
         // The file model remains alive behind a system tool. Its delayed
         // navigation failure must not steal focus from the registry editor.
-        if (State->SystemView || (qobject_cast<CRegistryDetailView*>(State->QuickView) || qobject_cast<CEnvironmentDetailView*>(State->QuickView))) return;
+        if ((State->SystemView && !TagEditor()) || (qobject_cast<CRegistryDetailView*>(State->QuickView) || qobject_cast<CEnvironmentDetailView*>(State->QuickView))) return;
         const auto Generation = Model->DirectoryGeneration();
         const bool Denied = Error->category_ == hc::storage::ErrorCategory::AccessDenied;
         const auto Presentation = hc::ui::DescribeNavigationError(*Error, Path);
@@ -510,14 +510,18 @@ void CmpPanel::restoreTab(int Index)
         const auto Fs = ui.cbxVolume->itemData(Volume).value<nsHC::TySpFileSystem>();
         if (Fs && !Fs->GetRoot().isEmpty() && Path.startsWith(Fs->GetRoot(), Qt::CaseInsensitive)) { Native = Fs; break; }
     }
+    // Do not accept edits on the old rows after the navigation prompt has
+    // succeeded. A placeholder and the final listing can arrive separately.
+    if (auto* Tags=TagEditor(Index)) emit Tags->navigating(true);
     RestoreWorkspaceLocation(static_cast<CFSModel*>(State->Model), State->workspace_, Native);
+    if (auto* Tags=TagEditor(Index)) emit Tags->reloadRequested();
 }
 
 void CmpPanel::updateWorkspaceStatus()
 {
     updateNavigationProgress();
     if (!workspaceStatus_ || ui.tabWidget->currentIndex() < 0 || ui.tabWidget->currentIndex() >= vecTabStates.size()) return;
-    if (vecTabStates[ui.tabWidget->currentIndex()]->SystemView || (qobject_cast<CRegistryDetailView*>(vecTabStates[ui.tabWidget->currentIndex()]->QuickView) || qobject_cast<CEnvironmentDetailView*>(vecTabStates[ui.tabWidget->currentIndex()]->QuickView))) {
+    if ((vecTabStates[ui.tabWidget->currentIndex()]->SystemView && !TagEditor()) || (qobject_cast<CRegistryDetailView*>(vecTabStates[ui.tabWidget->currentIndex()]->QuickView) || qobject_cast<CEnvironmentDetailView*>(vecTabStates[ui.tabWidget->currentIndex()]->QuickView))) {
         // 숨은 파일 목록의 탐색 오류는 시스템 보기 위에 띄우지 않는다.
         workspaceStatus_->parentWidget()->setVisible(false);
         processPanelStatusText(); return;
@@ -861,6 +865,13 @@ hc::tag::TagView* CmpPanel::TagEditor(int TabIndex) const
     return TabIndex>=0 && TabIndex<vecTabStates.size() ? qobject_cast<hc::tag::TagView*>(vecTabStates[TabIndex]->SystemView) : nullptr;
 }
 
+bool CmpPanel::OwnsTagModel(const CFSModel* Model) const
+{
+    const int Index=CurrentTabIndex();
+    const auto* Tags=TagEditor(Index);
+    return Tags && GetFocusView(Index)==Tags && vecTabStates[Index]->Model==Model;
+}
+
 bool CmpPanel::RequestCloseTags()
 {
     for (int I=0;I<vecTabStates.size();++I)
@@ -878,6 +889,34 @@ void CmpPanel::ShowRuleTargets(QStringList Targets)
     processPanelStatusText();
 }
 
+CFSModel* CmpPanel::TagSource() const
+{
+    return TagEditor() ? qobject_cast<CFSModel*>(vecTabStates[CurrentTabIndex()]->Model) : nullptr;
+}
+
+static QList<hc::tag::TagRow> tagRows(CFSModel* Model,bool ShowHidden)
+{
+    using namespace hc::tag;
+    QList<TagRow> Folders,Files;
+    const auto Folder=QDir::cleanPath(Model->GetCurrentPathWithRoot());
+    for (int Row=0;Row<Model->rowCount();++Row) {
+        const auto At=Model->index(Row,0);
+        const auto Entry=Model->GetFileInfo(At);
+        if (!Entry) continue;
+        if (!ShowHidden && (Entry->Attributes_ & (FILE_ATTRIBUTE_HIDDEN|FILE_ATTRIBUTE_SYSTEM))) continue;
+        if (Entry->Name_=="..") {
+            const auto Parent=QDir::cleanPath(QDir(Folder).absoluteFilePath(".."));
+            if (Folder.size()>3 && Parent!=Folder) Folders.prepend(TagRow{Parent,"..",{},Kind::Parent});
+            continue;
+        }
+        const auto Path=QDir::cleanPath(Model->GetFileFullPath(At));
+        if (Entry->Attributes_ & FILE_ATTRIBUTE_DIRECTORY) Folders.append(TagRow{Path,Entry->Name_,{},Kind::Folder});
+        else Files.append(TagRow{Path,Entry->Name_,QFileInfo(Path).suffix().toLower(),MediaKind(Path)});
+    }
+    Folders.append(std::move(Files));
+    return Folders;
+}
+
 hc::tag::TagView* CmpPanel::ShowTagView()
 {
     if (!hc::tag::TagView::Enabled()) return nullptr;
@@ -892,16 +931,79 @@ hc::tag::TagView* CmpPanel::ShowTagView()
     if (!Native || !Grid || !Native->CanUseSnapshot()) return nullptr;
     if (State->SystemView && !HideSystemView(Index)) return nullptr;
     const auto Selected=Grid->ShellMenuPaths();
-    QStringList Paths;
-    for (int Row=0;Row<Native->rowCount();++Row) {
-        const auto At=Native->index(Row,0);
-        const auto Entry=Native->GetFileInfo(At);
-        if (Entry && Entry->storageEntry_ && !Entry->storageEntry_->directory_) Paths.append(Native->GetFileFullPath(At));
-    }
-    auto* View=new hc::tag::TagView(Paths,Selected);
+    auto* View=new hc::tag::TagView({},Selected,nullptr,false,tagRows(Native,State->ProxyModel->GetHiddenSystem()));
+    View->SetFolder(QDir::cleanPath(Native->GetCurrentPathWithRoot()));
+    // materializeTab creates one model per tab. restoreTab changes its location
+    // in place. Do not consume the placeholder published before the new listing.
+    auto* Sync=new QTimer(View);
+    Sync->setSingleShot(true);
+    connect(View,&hc::tag::TagView::navigating,View,[View](bool Active) {
+        if (Active && View->isEnabled()) View->setProperty("tagReturnFocus",View->isAncestorOf(QApplication::focusWidget()));
+        View->setDisabled(Active);
+        if (!Active && View->isVisible() && View->property("tagReturnFocus").toBool()) View->EnsureKeyboardFocusOnView();
+    });
+    connect(Sync,&QTimer::timeout,View,[State,View,Native,Grid,Sync] {
+        if (State->SystemView!=View) return;
+        if (Native->IsLoading()) {
+            if (!View->isEnabled()) Sync->start(80);
+            return;
+        }
+        if (View->Busy()) { Sync->start(80); return; }
+        if (!View->isEnabled()) emit View->navigating(false);
+        if (Native->HasPlaceholder() || Native->LastNavigationError()) return;
+        const auto Focus=View->property("tagReveal").toString();
+        View->setProperty("tagReveal",{});
+        View->Publish(QDir::cleanPath(Native->GetCurrentPathWithRoot()),tagRows(Native,State->ProxyModel->GetHiddenSystem()),Grid,Focus);
+    });
+    const auto Schedule=[Sync]{Sync->start(0);};
+    connect(Native,&CFSModel::sigRefreshCompleted,View,Schedule);
+    connect(State->ProxyModel,&QAbstractItemModel::rowsRemoved,View,Schedule);
+    connect(State->ProxyModel,&QAbstractItemModel::rowsInserted,View,Schedule);
+    connect(View,&hc::tag::TagView::lyricsSaved,Native,[Native]{Native->Refresh();},Qt::QueuedConnection);
+    connect(View,&hc::tag::TagView::reloadRequested,Sync,[Native,Sync](bool ReadFolder) {
+        if (!ReadFolder) { Sync->start(0); return; }
+        // A listing queued before the transform can still contain the old names.
+        // Replace it before publishing or the new selection will be lost.
+        Sync->stop();
+        Native->Refresh();
+    });
+    connect(View,&hc::tag::TagView::folderRequested,this,[this,View](const QString& Path) {
+        if (TagEditor()==View) ChangeCurrentPath(Path,{});
+    });
+    connect(View,&hc::tag::TagView::selectionChanged,this,&CmpPanel::sigNavigationStateChanged);
     View->setProperty("fromLeft",objectName()=="cmpLeftPanel");
     const auto Key=View->Model()->Keys().join("|");
-    View->RestoreState({{"columns",State->View->property("tagColumnSets").toJsonObject()[Key]}});
+    const auto Columns=State->View->property("tagColumnSets").toJsonObject()[Key].toObject();
+    View->RestoreState(Columns.contains("columnSet") ? Columns : QJsonObject{{"columns",Columns}});
+    const auto Locate=[Native](const QString& Path) {
+        for (int I=0;I<Native->rowCount();++I) {
+            const auto At=Native->index(I,0);
+            const auto Item=Native->GetFileInfo(At);
+            if (Item && Item->Name_!=".." && QDir::cleanPath(Native->GetFileFullPath(At))==Path) return At;
+        }
+        return QModelIndex{};
+    };
+    connect(View,&hc::tag::TagView::renameRequested,this,[View,Locate](const QString& Path,const QString& Name) {
+        auto* Bridge=TyStCommandMgr::GetInstance()->Bridge();
+        const auto At=Locate(Path);
+        if (Bridge && At.isValid()) Bridge->RenameTagFile(View,At,Name);
+        else View->FinishRename(hc::ui::InlineRenameResult::Failed);
+    });
+    connect(View,&hc::tag::TagView::fileRequested,this,[this,View,Grid,Locate,Native](const QString& Action,const QStringList& Files,const QPoint& Point) {
+        if (Files.isEmpty() || TagEditor()!=View) return;
+        auto* Bridge=TyStCommandMgr::GetInstance()->Bridge();
+        if (!Bridge) return;
+        if (Action=="shell") Grid->OpenShellMenuAt(Files,Point);
+        else if (Action=="properties") Bridge->ShowProperties(Files);
+        else if (Action=="hc.file.batchRename") Bridge->PromptFileTools(true,Native->index(0,0),{},View);
+        else if (Action=="reveal") {
+            const auto At=Locate(Files.first());
+            const auto Entry=At.isValid() ? Native->GetFileInfo(At) : nullptr;
+            if (!Entry || !Entry->storageEntry_) return;
+            const auto Focus=hc::workspace::SelectionKey(*Entry->storageEntry_);
+            if (HideSystemView()) Grid->RestoreSelection({},Focus);
+        }
+    });
     View->ApplyColorScheme(TyStColorSchemeMgr::GetInstance()->Current());
     connect(View,&CViewT::sig_NotifyViewActivated,this,&CmpPanel::sig_NotifyPanelActivated);
     connect(View,&hc::tag::TagView::detailRequested,this,[this,View](bool On) {
@@ -932,7 +1034,9 @@ bool CmpPanel::HideSystemView( int TabIndex )
         if (!Tags->RequestClose()) return false;
         auto Sets=State->View->property("tagColumnSets").toJsonObject();
         const auto Saved=Tags->CaptureState();
-        Sets[Saved["columnSet"].toString()]=Saved["customWidths"];
+        auto Columns=Saved;
+        Columns.remove("layout");
+        Sets[Saved["columnSet"].toString()]=Columns;
         State->View->setProperty("tagColumnSets",Sets);
     }
     View->CloseView();
@@ -1029,6 +1133,7 @@ hc::tag::TagDetailView* CmpPanel::OpenTagDetailView(int Index,hc::tag::TagView* 
     connect(Detail,&hc::tag::TagDetailView::statusChanged,Detail,[this,Detail] {
         if (TagDetail()==Detail) processPanelStatusText();
     });
+    connect(Source,&hc::tag::TagView::navigating,Detail,&QWidget::setDisabled);
     connect(Source,&hc::tag::TagView::selectionChanged,Detail,[this,Detail] {
         if (retrieveFocusView()==Detail) processPanelStatusText();
     });
@@ -1105,6 +1210,12 @@ void CmpPanel::RevealFile( const QString& Path )
     materializeTab( Index );
     const auto State = vecTabStates[Index];
     if( State->QuickView && !CloseQuickView(Index) ) return;
+    if (auto* Tags=TagEditor(Index)) {
+        Tags->setProperty("tagReveal",QDir::cleanPath(Path));
+        if (QDir::cleanPath(Folder)==QDir::cleanPath(CurrentPath())) emit Tags->reloadRequested();
+        else ChangeCurrentPath(Folder,{});
+        return;
+    }
     if (State->SystemView && !HideSystemView(Index)) return;
     State->revealName_ = Name;
     const auto* Model = static_cast<CFSModel*>( State->Model );
@@ -1387,6 +1498,7 @@ void CmpPanel::ExternalEditorMenu( const QModelIndex& SrcIndex )
 
 void CmpPanel::ChangeVolume( const QString& Drive )
 {
+    if (TagEditor()) { ChangeCurrentPath(Drive,{}); return; }
     StopEverythingSearch(false);
     int FsIndex = -1;
 
@@ -1418,7 +1530,14 @@ void CmpPanel::ChangeCurrentPath( const QString& Path, const QString& Parameter 
     const int Index = CurrentTabIndex();
     const bool DetailShown = State->QuickView && State->QuickView->GetViewMode() == CViewT::VM_DETAIL;
     if (DetailShown && !CloseQuickView(Index)) return;
-    if (State->SystemView && !HideSystemView(Index)) return;
+    if (auto* Tags=TagEditor(Index)) {
+        const auto Target=QDir::cleanPath(QDir(CurrentPath()).absoluteFilePath(QDir::fromNativeSeparators(Path.trimmed())));
+        if (Target.compare(QDir::cleanPath(CurrentPath()),Qt::CaseInsensitive)==0 || !Tags->RequestClose()) {
+            Tags->setProperty("tagReveal",{});
+            syncPanelChrome();
+            return;
+        }
+    } else if (State->SystemView && !HideSystemView(Index)) return;
     if (DetailShown) SetFocusView(Index);
     auto* Model = static_cast<CFSModel*>(State->Model);
     const bool WasSearch = Model->IsSearchResults();
@@ -1563,6 +1682,11 @@ void CmpPanel::changeVolumeIndex( int index, const QString& Path )
     // 해당 탭에서 QuickView 를 표시하고 있었다면 닫고 GridView 로 전환한다.
     if( State->QuickView && !CloseQuickView(retrieveCurrentIndex()) ) return;
     // 드라이브를 고르면 시스템 보기를 걷고 그 드라이브 루트로 간다.
+    if (TagEditor()) {
+        const auto Root=ui.cbxVolume->itemData(index).value<nsHC::TySpFileSystem>();
+        if (Root) ChangeCurrentPath(QDir(Root->GetRoot()).filePath(Path),{});
+        return;
+    }
     if (State->SystemView && !HideSystemView(retrieveCurrentIndex())) return;
 
     const auto ViewMode = State->View->GetViewMode();
@@ -2280,7 +2404,7 @@ bool CmpPanel::CanNavigateHistory(int Offset) const
     const int Index = ui.tabWidget->currentIndex(); if (Index < 0 || Index >= vecTabStates.size()) return false;
     const auto State = vecTabStates[Index]; const int Target = State->workspace_.historyIndex_ + Offset;
     // 시스템 보기에서 뒤로는 덮기 전 파일 목록으로 돌아간다.
-    if (State->SystemView && Offset < 0) return true;
+    if (State->SystemView && !TagEditor() && Offset < 0) return true;
     return State->Model && !static_cast<CFSModel*>(State->Model)->IsLoading() && Target >= 0 && Target < State->workspace_.history_.size();
 }
 void CmpPanel::NavigateHistory(int Offset)
@@ -2290,13 +2414,21 @@ void CmpPanel::NavigateHistory(int Offset)
     }
     if (auto* Environment = EnvironmentView()) { if (Offset < 0) Environment->Back(); else if (Offset > 0) Environment->Forward(); return; }
     if (auto* Registry = RegistryView()) { if (Offset < 0) Registry->Back(); else if (Offset > 0) Registry->Forward(); return; }
-    if (const auto State = retrieveFocusState(); State && State->SystemView && Offset < 0) { HideSystemView(); return; }
+    if (const auto State = retrieveFocusState(); State && State->SystemView && !TagEditor() && Offset < 0) { HideSystemView(); return; }
     if (CanNavigateHistory(Offset)) navigateHistoryIndex(retrieveFocusState()->workspace_.historyIndex_ + Offset);
 }
 void CmpPanel::navigateHistoryIndex(int Index)
 {
     const auto State = retrieveFocusState();
-    if (State->SystemView && !HideSystemView(ui.tabWidget->currentIndex())) return;
+    if (auto* Tags=TagEditor()) {
+        if (Index==State->workspace_.historyIndex_ || Index<0 || Index>=State->workspace_.history_.size()
+            || static_cast<CFSModel*>(State->Model)->IsLoading() || !Tags->RequestClose()) {
+            const QSignalBlocker Block(history_);
+            history_->setCurrentIndex(State->workspace_.historyIndex_);
+            syncPanelChrome();
+            return;
+        }
+    } else if (State->SystemView && !HideSystemView(ui.tabWidget->currentIndex())) return;
     if (State->searchOrigin_) StopEverythingSearch(false);
     if (Index < 0 || Index >= State->workspace_.history_.size() || static_cast<CFSModel*>(State->Model)->IsLoading()) return;
     emit sig_NotifyPanelActivated();
@@ -2696,8 +2828,10 @@ void CmpPanel::processPanelStatusText()
         return;
     }
     if (const auto* Tags=TagEditor()) {
-        ui.lblStatus->setText(Tags->Status());
-        if (status_) { status_->setLeftText(Tags->Status()); status_->setRightText({}); }
+        QStringList Warnings;
+        const auto Text=Tags->Status(&Warnings);
+        ui.lblStatus->setText(Text);
+        if (status_) { status_->setLeftTextWithWarnings(Text,Warnings); status_->setRightText({}); }
         return;
     }
     if (const auto* Environment = EnvironmentView()) {

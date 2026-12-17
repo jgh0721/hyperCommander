@@ -37,13 +37,13 @@ namespace hc::tag
         }
     }
 
-    bool HeifApproval::Eligible(const QString& Owner, const QString& User, bool Service)
+    bool EngineApproval::Eligible(const QString& Owner, const QString& User, bool Service)
     {
         return !Service && !Owner.isEmpty() && Owner == User && User != "S-1-5-18"
             && User != "S-1-5-19" && User != "S-1-5-20" && !User.startsWith("S-1-5-80-");
     }
 
-    std::optional<HeifApproval> HeifApproval::Review(const QString& Path)
+    std::optional<EngineApproval> EngineApproval::Review(const QString& Path)
     {
         const auto Clean=QDir::cleanPath(QDir::fromNativeSeparators(Path));
         if (Clean.size()<7 || Clean.mid(1,2)!=":/" || Clean.indexOf(':',2)>=0 ||
@@ -52,7 +52,7 @@ namespace hc::tag
         const QFileInfo Main(Clean);
         const auto Files=Main.dir().entryInfoList({"*.dll"},QDir::Files|QDir::Hidden|QDir::System);
         if (Files.isEmpty() || Files.size()>64) return {};
-        HeifApproval Choice{Clean,owner(),{}};
+        EngineApproval Choice{Clean,owner(),{}};
         qint64 Total=0;
         for (const auto& Entry : Files) {
             QFile File(Entry.filePath());
@@ -66,49 +66,70 @@ namespace hc::tag
         return Choice;
     }
 
-    QJsonObject HeifApproval::Encode() const
+    QJsonObject EngineApproval::Encode() const
     {
         QJsonObject Dlls;
         for (auto It=dependencies_.cbegin();It!=dependencies_.cend();++It) Dlls.insert(It.key(),QString::fromLatin1(It.value()));
         return {{"path", path_}, {"sha256", QString::fromLatin1(sha256_)}, {"owner", owner_},{"dependencies",Dlls}};
     }
 
-    HeifApproval HeifApproval::Decode(const QJsonObject& Value)
+    EngineApproval EngineApproval::Decode(const QJsonObject& Value)
     {
-        HeifApproval A{Value["path"].toString(), Value["owner"].toString(), Value["sha256"].toString().toLatin1()};
+        EngineApproval A{Value["path"].toString(), Value["owner"].toString(), Value["sha256"].toString().toLatin1()};
         const auto Dlls=Value["dependencies"].toObject();
         for (auto It=Dlls.begin();It!=Dlls.end();++It) A.dependencies_.insert(It.key(),It.value().toString().toLatin1());
         return A;
     }
 
-    bool HeifApproval::Save(const QString& Path, const QByteArray& ReviewedHash,const Dependencies& Dlls)
+    bool EngineApproval::Save(const QString& Path, const QByteArray& ReviewedHash,const Dependencies& Dlls)
     {
-        const auto User = owner();
-        if (!Eligible(User, User, service())) return false;
-        QSettings Settings(UserKey, QSettings::NativeFormat);
-        if (Path.isEmpty()) Settings.remove("libheif");
-        else {
-            if (!QDir::isAbsolutePath(Path) || ReviewedHash.size() != 64 || QByteArray::fromHex(ReviewedHash).toHex() != ReviewedHash)
-                return false;
-            const auto Actual=Review(Path);
-            if (!Actual || Actual->sha256_!=ReviewedHash || Actual->dependencies_!=Dlls) return false;
-            const HeifApproval Choice{Path, User, ReviewedHash,Dlls};
-            Settings.setValue("libheif", QJsonDocument(Choice.Encode()).toJson(QJsonDocument::Compact));
+        return SaveChanges(EngineApproval{Path,owner(),ReviewedHash,Dlls},{});
+    }
+
+    bool EngineApproval::SaveChanges(const std::optional<EngineApproval>& Heif,const std::optional<EngineApproval>& Chromaprint)
+    {
+        if (!Heif && !Chromaprint) return true;
+        const auto User=owner();
+        if (!Eligible(User,User,service())) return false;
+        // Recheck both selections before changing either approval.
+        for (const auto* Item : {&Heif,&Chromaprint}) {
+            if (!*Item || (*Item)->path_.isEmpty()) continue;
+            const auto& Choice=**Item;
+            const auto Actual=Review(Choice.path_);
+            if (!Actual || Choice.owner_!=User || Actual->sha256_!=Choice.sha256_ ||
+                Actual->dependencies_!=Choice.dependencies_) return false;
         }
+        QSettings Settings(UserKey,QSettings::NativeFormat);
+        const auto Store=[&](const QString& Key,const std::optional<EngineApproval>& Choice) {
+            if (!Choice) return;
+            if (Choice->path_.isEmpty()) Settings.remove(Key);
+            else Settings.setValue(Key,QJsonDocument(Choice->Encode()).toJson(QJsonDocument::Compact));
+        };
+        Store("libheif",Heif);
+        Store("Chromaprint",Chromaprint);
         Settings.sync();
-        return Settings.status() == QSettings::NoError;
+        return Settings.status()==QSettings::NoError;
     }
 
-    HeifApproval HeifApproval::Current()
+    EngineApproval EngineApproval::Current(TagEngine Engine)
     {
         QSettings Settings(UserKey, QSettings::NativeFormat);
-        const auto Choice = Decode(QJsonDocument::fromJson(Settings.value("libheif").toByteArray()).object());
-        return Eligible(Choice.owner_, owner(), service()) ? Choice : HeifApproval{};
+        const auto Key=Engine==TagEngine::Heif ? "libheif" : "Chromaprint";
+        const auto Choice = Decode(QJsonDocument::fromJson(Settings.value(Key).toByteArray()).object());
+        return Eligible(Choice.owner_, owner(), service()) ? Choice : EngineApproval{};
     }
 
-    struct HeifModule::Library {
+    struct EngineLibrary::State {
         std::vector<hc::plugins::WinHandle> locks_;
         HMODULE module_ = nullptr;
+        ~State() { if (module_) FreeLibrary(module_); }
+    };
+    EngineLibrary::EngineLibrary() : state_(std::make_unique<State>()) {}
+    EngineLibrary::~EngineLibrary() = default;
+    uintptr_t EngineLibrary::NativeModule() const { return reinterpret_cast<uintptr_t>(state_->module_); }
+
+    struct HeifModule::Library {
+        EngineLibrary engine_;
         decltype(&heif_get_version) version_ = nullptr;
         decltype(&heif_have_decoder_for_format) decoder_ = nullptr;
         decltype(&heif_context_alloc) allocate_ = nullptr;
@@ -118,30 +139,31 @@ namespace hc::tag
         decltype(&heif_image_handle_release) release_ = nullptr;
         decltype(&heif_image_handle_get_width) width_ = nullptr;
         decltype(&heif_image_handle_get_height) height_ = nullptr;
-        ~Library() { if (module_) FreeLibrary(module_); }
     };
 
     HeifModule::HeifModule(bool Replacement) : library_(std::make_unique<Library>()), replacement_(Replacement) {}
     HeifModule::~HeifModule() = default;
 
     std::unique_ptr<HeifModule> HeifModule::Open(const QString& PinnedPath, const QByteArray& PinnedHash,
-        const HeifApproval& Approved)
+        const EngineApproval& Approved)
     {
-        if (!Approved.path_.isEmpty() && HeifApproval::Eligible(Approved.owner_, owner(), service())) {
+        if (!Approved.path_.isEmpty()) {
             auto Selected = std::unique_ptr<HeifModule>(new HeifModule(true));
-            if (Selected->load(Approved.path_, Approved.sha256_,Approved.dependencies_)) return Selected;
+            if (Selected->load(Approved.path_, Approved.sha256_,&Approved)) return Selected;
         }
         auto Fixed = std::unique_ptr<HeifModule>(new HeifModule(false));
         if (!Fixed->load(PinnedPath, PinnedHash)) return {};
         return Fixed;
     }
 
-    bool HeifModule::load(const QString& Path, const QByteArray& Hash,const HeifApproval::Dependencies& Approved)
+    bool EngineLibrary::Load(const QString& Path,const QByteArray& Hash,const EngineApproval* Replacement)
     {
+        if (state_->module_ || (Replacement && (!EngineApproval::Eligible(Replacement->owner_,owner(),service())
+            || Path!=Replacement->path_ || Hash!=Replacement->sha256_))) return false;
         const auto Clean = QDir::cleanPath(QDir::fromNativeSeparators(Path));
         if (Hash.size() != 64 || Clean.size() < 7 || Clean.mid(1, 2) != ":/" || Clean.indexOf(':', 2) >= 0
             || !Clean.endsWith(".dll", Qt::CaseInsensitive) || GetDriveTypeW(QDir::toNativeSeparators(Clean.left(3)).toStdWString().c_str()) == DRIVE_REMOTE) return false;
-        auto& Lib = *library_;
+        auto& Lib = *state_;
         const auto Lock = [&](const QString& Name, bool Directory) {
             const auto Native = QDir::toNativeSeparators(Name).toStdWString();
             hc::plugins::WinHandle Handle(CreateFileW(Native.c_str(), Directory ? FILE_READ_ATTRIBUTES : GENERIC_READ,
@@ -169,7 +191,8 @@ namespace hc::tag
         const auto Name = QFileInfo(Clean).fileName().toStdWString();
         if (GetModuleHandleW(Name.c_str())) return false;
         DWORD Flags=LOAD_LIBRARY_SEARCH_SYSTEM32;
-        if (replacement_) {
+        if (Replacement) {
+            const auto& Approved=Replacement->dependencies_;
             const auto Folder=QFileInfo(Clean).dir();
             if (Approved.size()>63) return false;
             for (auto It=Approved.cbegin();It!=Approved.cend();++It) {
@@ -179,7 +202,7 @@ namespace hc::tag
             }
             // Match the complete directory after acquiring all leases. An added,
             // removed or modified DLL invalidates this user's entire approval.
-            const auto Pinned=HeifApproval::Review(Clean);
+            const auto Pinned=EngineApproval::Review(Clean);
             if (!Pinned || Pinned->sha256_!=Hash || Pinned->dependencies_!=Approved) return false;
             if (!Approved.isEmpty()) Flags|=LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR;
         }
@@ -188,8 +211,15 @@ namespace hc::tag
         wchar_t Loaded[32768];
         const auto Length = GetModuleFileNameW(Lib.module_, Loaded, DWORD(std::size(Loaded)));
         if (!Length || Length >= std::size(Loaded) || QDir::fromNativeSeparators(QString::fromWCharArray(Loaded, Length)).compare(Clean, Qt::CaseInsensitive)) return false;
+        return true;
+    }
+
+    bool HeifModule::load(const QString& Path,const QByteArray& Hash,const EngineApproval* Approved)
+    {
+        auto& Lib=*library_;
+        if (!Lib.engine_.Load(Path,Hash,Approved)) return false;
         const auto Bind = [&](auto& Function, const char* Symbol) {
-            Function = reinterpret_cast<std::remove_reference_t<decltype(Function)>>(GetProcAddress(Lib.module_, Symbol));
+            Function = reinterpret_cast<std::remove_reference_t<decltype(Function)>>(GetProcAddress(reinterpret_cast<HMODULE>(NativeModule()), Symbol));
             return Function != nullptr;
         };
         if (!Bind(Lib.version_, "heif_get_version") || QVersionNumber::fromString(Version()).majorVersion() != 1) return false;
@@ -200,7 +230,7 @@ namespace hc::tag
             && Bind(Lib.decoder_, "heif_have_decoder_for_format");
     }
 
-    uintptr_t HeifModule::NativeModule() const { return reinterpret_cast<uintptr_t>(library_->module_); }
+    uintptr_t HeifModule::NativeModule() const { return library_->engine_.NativeModule(); }
 
     QString HeifModule::Version() const { return QString::fromLatin1(library_->version_()); }
 

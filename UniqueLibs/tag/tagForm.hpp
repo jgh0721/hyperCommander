@@ -17,6 +17,11 @@ namespace hc::tag
         void SetQuickFields(const QStringList& Keys);
         void DisplayArt(const QImage& Image,const QString& Info,bool Enabled);
         void FocusFirst();
+        bool FocusField(const QString& Key);
+        bool StepField(int Delta);
+        bool CancelField();
+        bool ConfirmField();
+        QString CurrentField() const;
         bool Valid() const { return invalid_.isEmpty(); }
         void SetDirty(bool Dirty);
     signals:
@@ -31,12 +36,20 @@ namespace hc::tag
         void rebuild(const QStringList& Keys);
         void updateField(const QString& Key);
         void edit(const QString& Key,const QString& Text,bool Clear);
+        QWidget* field(const QString& Key) const;
+        QList<int> targets(const QString& Key) const;
+        void beginEdit(const QString& Key);
+        QString extra_,draft_;
+        QHash<int,Values> previous_;
         TagGridModel* model_;
         QList<int> rows_;
         QGridLayout* inputs_;
         fm::ui::StarRating* rating_=nullptr;
         QWidget* artLinks_=nullptr;
         QMap<QString,QLineEdit*> edits_;
+        QHash<QString,fm::ui::Label*> labels_;
+        fm::ui::Label* unsupported_;
+        QWidget* scroll_;
         QStringList keys_,quick_;
         QSet<QString> invalid_;
         fm::ui::Button *cover_,*more_,*save_,*revert_;

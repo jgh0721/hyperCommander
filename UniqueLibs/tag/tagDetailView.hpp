@@ -4,6 +4,7 @@ class QTableWidget;
 
 namespace hc::tag
 {
+    class LyricsPage;
     class TagDetailView final : public CViewT
     {
         Q_OBJECT
@@ -27,7 +28,8 @@ namespace hc::tag
         QString hint_;
         QLabel *count_,*art_;
         QTableWidget* raw_;
-        QPlainTextEdit *technical_,*lyrics_;
+        QPlainTextEdit* technical_;
+        LyricsPage* lyrics_;
         bool exif_=false;
         quint64 generation_=0;
     };

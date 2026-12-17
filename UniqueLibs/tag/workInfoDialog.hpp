@@ -50,6 +50,8 @@ namespace hc::tag
         online::Estimate what_;
         online::Work item_;
         QList<online::Work> results_;
+        LookupTargets* targets_;
+        QComboBox* videos_;
         QString path_;
         QByteArray bearer_;
         int generation_=0,row_=-1;

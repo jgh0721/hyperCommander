@@ -7,6 +7,8 @@ set(HC_TAG_NOTICES
     Licenses/MediaInfoLib/LICENSE Licenses/MediaInfoLib/ThirdParty.txt
     Licenses/ZenLib/License.txt Licenses/TagZlib/copyright
     Licenses/HyperTag/source-lock.json Licenses/HyperTag/NOTICE.txt
+    Licenses/Chromaprint/LICENSE.md Licenses/Chromaprint/source.tar.gz Licenses/HyperTag/TagChromaprint.cmake
+    Licenses/KissFFT/COPYING Licenses/KissFFT/BSD-3-Clause.txt Licenses/KissFFT/source.tar.gz
     Licenses/libheif/COPYING Licenses/libheif/source.tar.gz Licenses/HyperTag/TagHeif.cmake
     Licenses/HyperTag/TagDependencies.cmake Licenses/HyperTag/TagNotices.cmake)
 if(CMAKE_SCRIPT_MODE_FILE)

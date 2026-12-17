@@ -8,17 +8,34 @@
 
 namespace hc::tag
 {
-    struct HeifApproval {
+    enum class TagEngine { Heif, Chromaprint };
+
+    struct EngineApproval {
         QString path_, owner_;
         QByteArray sha256_;
         using Dependencies=QMap<QString,QByteArray>;
         Dependencies dependencies_;
-        static std::optional<HeifApproval> Review(const QString& Path);
+        static std::optional<EngineApproval> Review(const QString& Path);
         static bool Eligible(const QString& Owner, const QString& User, bool Service);
         static bool Save(const QString& Path, const QByteArray& ReviewedHash,const Dependencies& Dependencies={});
-        static HeifApproval Current();
+        static bool SaveChanges(const std::optional<EngineApproval>& Heif, const std::optional<EngineApproval>& Chromaprint);
+        static EngineApproval Current(TagEngine Engine=TagEngine::Heif);
         QJsonObject Encode() const;
-        static HeifApproval Decode(const QJsonObject& Value);
+        static EngineApproval Decode(const QJsonObject& Value);
+    };
+
+    using HeifApproval = EngineApproval;
+
+    // Hold path and file leases until after FreeLibrary, including the approved dependencies.
+    class EngineLibrary final {
+    public:
+        EngineLibrary();
+        ~EngineLibrary();
+        bool Load(const QString& Path, const QByteArray& Hash, const EngineApproval* Replacement=nullptr);
+        uintptr_t NativeModule() const;
+    private:
+        struct State;
+        std::unique_ptr<State> state_;
     };
 
     struct HeifMetadata {
@@ -38,7 +55,7 @@ namespace hc::tag
     private:
         struct Library;
         explicit HeifModule(bool Replacement);
-        bool load(const QString& Path, const QByteArray& Hash,const HeifApproval::Dependencies& Approved={});
+        bool load(const QString& Path, const QByteArray& Hash,const EngineApproval* Approved=nullptr);
         std::unique_ptr<Library> library_;
         bool replacement_;
     };

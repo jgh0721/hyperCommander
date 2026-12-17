@@ -13,7 +13,7 @@ import zipfile
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 LOCK = json.loads((HERE / "source-lock.json").read_text(encoding="utf8"))["sources"]
-COMPONENTS = {"Chromaprint": ("Chromaprint", "KissFFT"), "XMPToolkit": ("XMPToolkit", "Expat")}
+COMPONENTS = {"XMPToolkit": ("XMPToolkit", "Expat")}
 
 
 def unpack(name, cache, output, offline):
@@ -62,13 +62,9 @@ def main():
         for name in COMPONENTS[args.component]:
             unpack(name, cache, sources, args.offline)
             shutil.copyfile(sources / name / LOCK[name]["notice"], out / f"{name}.txt")
-        if args.component == "Chromaprint":
-            dll = "chromaprint.dll"
-            shutil.copyfile(sources / "KissFFT/LICENSES/BSD-3-Clause", out / "BSD-3-Clause.txt")
-        else:
-            dll = "hc-xmp.dll"
-            md5 = (sources / "XMPToolkit/third-party/zuid/interfaces/MD5.cpp").read_text()
-            (out / "RSA-MD5.txt").write_text(md5[md5.index("MD5C.C"):md5.index("*/", md5.index("MD5C.C"))])
+        dll = "hc-xmp.dll"
+        md5 = (sources / "XMPToolkit/third-party/zuid/interfaces/MD5.cpp").read_text()
+        (out / "RSA-MD5.txt").write_text(md5[md5.index("MD5C.C"):md5.index("*/", md5.index("MD5C.C"))])
         build = sources / "b"
         subprocess.run([kit, "-S", HERE / "optional", "-B", build, "-G", "Visual Studio 18 2026",
                         "-A", "x64", "-T", "v145", f"-DSOURCES={sources.as_posix()}",

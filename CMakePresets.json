@@ -19,6 +19,15 @@
       },
       "cacheVariables": {
         "CMAKE_CONFIGURATION_TYPES": "Debug;Release;RelWithDebInfo",
+        "HC_TAG_MUSICBRAINZ": "ON",
+        "HC_TAG_COVERART": "ON",
+        "HC_TAG_DISCOGS": "ON",
+        "HC_TAG_KMDB": "ON",
+        "HC_TAG_TMDB": "ON",
+        "HC_TAG_ACOUSTID": "ON",
+        "HC_TAG_TVDB": "ON",
+        "HC_TAG_PLEX": "ON",
+        "HC_TAG_LRCLIB": "ON",
         "BUILD_TESTING": "OFF",
         "HC_BUILD_SMB_TESTS": "OFF",
         "HC_ENABLE_LOCAL_TEST_TOOLS": "OFF",
@@ -26,9 +35,24 @@
       }
     },
     {
+      "name": "tag-services-off",
+      "hidden": true,
+      "cacheVariables": {
+        "HC_TAG_MUSICBRAINZ": "OFF",
+        "HC_TAG_COVERART": "OFF",
+        "HC_TAG_DISCOGS": "OFF",
+        "HC_TAG_KMDB": "OFF",
+        "HC_TAG_TMDB": "OFF",
+        "HC_TAG_ACOUSTID": "OFF",
+        "HC_TAG_TVDB": "OFF",
+        "HC_TAG_PLEX": "OFF",
+        "HC_TAG_LRCLIB": "OFF"
+      }
+    },
+    {
       "name": "vc2026-validation-noncommercial",
       "displayName": "VC2026 archive validation (personal/noncommercial UnEGG)",
-      "inherits": "vc2026-qt612",
+      "inherits": ["tag-services-off", "vc2026-qt612"],
       "cacheVariables": {
         "BUILD_TESTING": "ON",
         "HC_BUILD_SMB_TESTS": "ON",
@@ -40,7 +64,7 @@
     {
       "name": "vc2026-readiness-p2",
       "displayName": "JSON settings validation",
-      "inherits": "vc2026-qt612",
+      "inherits": ["tag-services-off", "vc2026-qt612"],
       "binaryDir": "${sourceDir}/_build/readiness-p2",
       "cacheVariables": {
         "HC_BUILD_SMB_TESTS": "ON",
@@ -69,7 +93,7 @@
     {
       "name": "vc2026-validation",
       "displayName": "Product validation (isolated)",
-      "inherits": "vc2026-qt612",
+      "inherits": ["tag-services-off", "vc2026-qt612"],
       "binaryDir": "${sourceDir}/_build/validation",
       "cacheVariables": {
         "BUILD_TESTING": "ON",
@@ -114,7 +138,7 @@
     },
     {
       "name": "vc2026-inspector",
-      "inherits": "vc2026-qt612",
+      "inherits": ["tag-services-off", "vc2026-qt612"],
       "binaryDir": "${sourceDir}/_build/inspector",
       "cacheVariables": {
         "BUILD_TESTING": "ON",

@@ -22,6 +22,12 @@ The cache is _build/tag-deps, with filenames <component>-<sha256>.tar.gz.
 Use -DHC_TAG_OFFLINE=ON to require pre-populated, hash-verified inputs.
 libheif 1.23.6 is a separate replaceable LGPL-3.0-or-later DLL.
 See libheif/COPYING and libheif/source.tar.gz. Rebuild the matching checkout
-with the same kit and --target hc_tag_heif_package. TagHeif.cmake disables all
+with the same kit and --target hc_tag_package. TagHeif.cmake disables all
 codecs and plugin loading. The library is loaded by absolute path after approval.
+Chromaprint 1.6.2 (MIT and LGPL-2.1-or-later) is a separate replaceable DLL.
+It includes KissFFT 131.2.0 (BSD-3-Clause). See Chromaprint/LICENSE.md,
+KissFFT/COPYING and KissFFT/BSD-3-Clause.txt. The matching source.tar.gz
+archives are in both directories. TagChromaprint.cmake builds this DLL
+with --target chromaprint. To use a rebuilt library, select and approve it
+in Tag Management > Formats and Engines.
 The kit supplies static zlib-ng 2.3.3 in zlib 1.3.1 compatibility mode. See TagZlib/copyright.

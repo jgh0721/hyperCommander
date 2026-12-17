@@ -13,6 +13,9 @@
 /// 플랫폼/프레임워크 헤더파일( Windows, Boost, Qt, ... )
 #include "tagGridModel.hpp"
 #include "online/lookupClient.hpp"
+#include "online/fingerprint.hpp"
+#include <QFutureWatcher>
+#include "online/plexPinDialog.hpp"
 #include "UniqueLibs/settings/appSettings.hpp"
 #include "UniqueLibs/qtAutomation.hpp"
 #include "UniqueLibs/automation/planPreview.hpp"
@@ -149,7 +152,7 @@ namespace hc::tag
         auto* Formats=CardRow(Engine,tr("형식별 엔진"));
         auto* Table=new QTableWidget(0,4);
         Table->setAccessibleName(tr("형식별 엔진"));
-        Table->setProperty("hc.settings.aliases",QStringList{"TagLib","ExifTool","WIC","libheif","MediaInfo","XMP Toolkit"});
+        Table->setProperty("hc.settings.aliases",QStringList{"TagLib","ExifTool","WIC","libheif","Chromaprint","KissFFT","MediaInfo","XMP Toolkit"});
         Table->setEditTriggers(QAbstractItemView::NoEditTriggers);
         Table->setHorizontalHeaderLabels({tr("형식"),tr("읽기"),tr("쓰기"),tr("엔진")});
         Table->verticalHeader()->hide();
@@ -193,27 +196,42 @@ namespace hc::tag
             if (I==1) QTimer::singleShot(0,Table,Fit);
         });
         Formats->addRow(Table);
-        auto* Lib=CardRow(Engine,tr("libheif · HEIC / AVIF"));
-        approvalLabel_=new QLabel;
-        approvalLabel_->setWordWrap(true);
-        approvalLabel_->setTextFormat(Qt::PlainText);
-        Lib->addRow(approvalLabel_);
-        auto* Select=new Button(tr("교체본 고르기…"));
-        auto* Reset=new Button(tr("기본 제공본 사용"));
-        auto* Actions=new QHBoxLayout;
-        Actions->setSpacing(10);
-        for (auto* B : {Select,Reset}) {
-            B->setSizePolicy(QSizePolicy::Fixed,QSizePolicy::Fixed);
-            Actions->addWidget(B);
-        }
-        Actions->addStretch();
-        Lib->addRow(Actions);
-        connect(Select,&Button::clicked,this,&TagSettingsPage::chooseReplacement);
-        connect(Reset,&Button::clicked,this,[this]{approval_=HeifApproval{}; refreshApproval(); emit edited();});
-        Help(Lib,tr("같은 폴더 DLL을 모두 검토합니다. 적용 후 새로 시작하는 태그 호스트에서 해시가 일치할 때만 사용합니다."));
-        auto* Notices=Link(tr("정보 › 오픈 소스"),tr("libheif 라이선스와 고지 · "));
-        connect(Notices,&QLabel::linkActivated,this,&TagSettingsPage::noticesRequested);
-        Lib->addRow(Notices);
+        const auto AddEngine=[&](TagEngine Id,const QString& Title,const QString& Description,const QString& Prefix) {
+            auto* Lib=CardRow(Engine,Title);
+            auto*& Label=Id==TagEngine::Heif ? approvalLabel_ : fingerprintLabel_;
+            Label=new QLabel;
+            Label->setWordWrap(true);
+            Label->setTextFormat(Qt::PlainText);
+            Lib->addRow(Label);
+            auto* Select=new Button(tr("교체본 고르기…"));
+            auto* Reset=new Button(tr("기본 제공본 사용"));
+            auto* Actions=new QHBoxLayout;
+            Actions->setSpacing(10);
+            for (auto* B : {Select,Reset}) {
+                B->setSizePolicy(QSizePolicy::Fixed,QSizePolicy::Fixed);
+                Actions->addWidget(B);
+            }
+            Actions->addStretch();
+            Lib->addRow(Actions);
+            connect(Select,&Button::clicked,this,[this,Id]{chooseReplacement(Id);});
+            connect(Reset,&Button::clicked,this,[this,Id] {
+                (Id==TagEngine::Heif ? approval_ : fingerprintApproval_)=EngineApproval{};
+                refreshApproval();
+                emit edited();
+            });
+            Help(Lib,Description);
+            auto* Notices=Link(tr("정보 › 오픈 소스"),Prefix);
+            connect(Notices,&QLabel::linkActivated,this,&TagSettingsPage::noticesRequested);
+            Lib->addRow(Notices);
+        };
+        AddEngine(TagEngine::Heif,tr("libheif · HEIC / AVIF"),
+            tr("같은 폴더 DLL을 모두 검토합니다. 적용 후 새로 시작하는 태그 호스트에서 해시가 일치할 때만 사용합니다."),
+            tr("libheif 라이선스와 고지 · "));
+        AddEngine(TagEngine::Chromaprint,tr("Chromaprint · 음향 지문"),
+            tr("같은 폴더 DLL을 모두 검토합니다. 적용 후 지문을 계산할 때 해시가 일치하는 교체본만 사용합니다."),
+            tr("Chromaprint와 KissFFT 라이선스와 고지 · "));
+        fingerprintLabel_->setObjectName("tagChromaprintStatus");
+        connect(this,&QTabWidget::currentChanged,this,[this](int Index){if (Index==1) checkFingerprint();});
         auto* Optional=CardRow(Engine,tr("선택 구성요소"));
         for (auto Id : {components::Id::ExifTool,components::Id::XmpToolkit}) {
             components::ComponentManager Manager(Id);
@@ -280,6 +298,7 @@ namespace hc::tag
         auto* Services=Page(3,tr("온라인 서비스"),new QWidget);
         using namespace online;
         auto* Client=LookupClient::Shared(settings::Paths().directory_);
+        const auto StateWidth=fontMetrics().horizontalAdvance(tr("● 이 빌드에서 사용할 수 없음"));
         for (int Section=0;Section<2;++Section) {
             auto* Rows=CardRow(Services,Section ? tr("영상") : tr("음악"));
             auto* Table=new QGridLayout;
@@ -288,13 +307,15 @@ namespace hc::tag
             Table->setColumnMinimumWidth(0,114);
             Table->setColumnMinimumWidth(1,110);
             Table->setColumnStretch(2,1);
+            Table->setColumnMinimumWidth(3,StateWidth);
             Rows->addRow(Table);
             int Col=0;
             for (const auto& Name : {tr("서비스"),tr("용도"),tr("자격 증명"),tr("상태")})
                 Table->addWidget(new Label(Name,Label::Meta),0,Col++);
             int Row=0;
             for (const auto& P : Policies()) {
-                if ((P.id_>=Service::TMDB)!=bool(Section)) continue;
+                const bool Video=P.id_==Service::TMDB || P.id_==Service::TVDB || P.id_==Service::KMDb || P.id_==Service::Plex;
+                if (Video!=bool(Section)) continue;
                 auto* Line=new QHBoxLayout;
                 auto* Title=new QLabel(P.name_);
                 BindScreenFont(Title,13,QFont::DemiBold);
@@ -313,6 +334,7 @@ namespace hc::tag
                 const bool On=Client->Available(Id);
                 auto* State=new QHBoxLayout;
                 auto* Dot=new QLabel("●");
+                Dot->setObjectName("tagServiceDot."+P.name_);
                 State->setSpacing(5);
                 State->addWidget(Dot);
                 State->addWidget(StatusLabel,1);
@@ -320,18 +342,38 @@ namespace hc::tag
                 const auto ShowState=[Client,StatusLabel,Dot,Id,On] {
                     const bool Active=Client->Connected(Id);
                     using fm::style::Token;
-                    const auto Color=!On ? Token::Fg3 : Active ? Token::Ok : Token::Warn;
+                    const bool Rejected=Client->AppKeyRejected(Id);
+                    const auto Color=!On ? Token::Fg3 : Rejected ? Token::Danger : Active ? Token::Ok : Token::Warn;
                     auto Palette=Dot->palette();
                     Palette.setColor(QPalette::WindowText,fm::style::themeColorsFor(Dot)[Color]);
                     Dot->setPalette(Palette);
                     StatusLabel->setText(!On ? tr("이 빌드에서 사용할 수 없음") :
+                        Rejected ? tr("앱 키 거부됨") : Client->NeedsAppKey(Id) ? tr("앱 키 필요") :
                         !Rules(Id).credential_ ? tr("사용") : Active ? (Id==Service::Plex ? tr("확인됨") : tr("사용")) :
                         Client->HasUserKey(Id) ? tr("끔") : tr("미설정"));
                 };
                 ShowState();
                 connect(Client,&LookupClient::accountChanged,StatusLabel,ShowState);
                 if (P.credential_) {
+                    const bool Editable=On && RequiresAppKey(Id) && !Client->HasBuiltInAppKey(Id);
+                    QLineEdit* App=nullptr;
+                    QLabel* Change=nullptr;
+                    if (Editable) {
+                        App=new QLineEdit;
+                        App->setObjectName("tagAppKey."+P.name_);
+                        App->setEchoMode(QLineEdit::Password);
+                        App->setMaxLength(4096);
+                        App->setMinimumWidth(76);
+                        App->setMaximumWidth(142);
+                        App->setPlaceholderText(Id==Service::TVDB ? tr("프로젝트 키") : tr("앱 키"));
+                        App->setAccessibleName(P.name_+" "+App->placeholderText());
+                        Line->addWidget(App,1);
+                        Change=Link(tr("바꾸기"),Id==Service::TVDB ? tr("내 프로젝트 키 · ") : tr("내 앱 키 · "));
+                        Change->setObjectName("tagChangeAppKey."+P.name_);
+                        Line->addWidget(Change);
+                    }
                     auto* Input=new QLineEdit;
+                    Input->setObjectName("tagUserKey."+P.name_);
                     Input->setEchoMode(QLineEdit::Password);
                     Input->setMaxLength(4096);
                     Input->setAccessibleName(P.name_+tr(" 자격 증명"));
@@ -345,62 +387,73 @@ namespace hc::tag
                     Line->addWidget(DefaultKey);
                     auto* Connect=new Button(Id==Service::Plex ? tr("plex.tv PIN 연결…") : tr("연결"));
                     auto* Unlink=new Button(tr("해제"));
+                    Connect->setObjectName("tagConnect."+P.name_);
+                    Unlink->setObjectName("tagDisconnect."+P.name_);
+                    QLabel* GetKey=nullptr;
+                    if (RequiresAppKey(Id)) {
+                        GetKey=Link(tr("키 받기"));
+                        GetKey->setObjectName("tagGetKey."+P.name_);
+                        Line->addWidget(GetKey);
+                        connect(GetKey,&QLabel::linkActivated,this,[Client,Id,App] {
+                            const bool Empty=App && !App->isHidden() ? App->text().trimmed().isEmpty() : Client->AppKey(Id).isEmpty();
+                            QDesktopServices::openUrl(QUrl(Id==Service::TVDB ? QStringLiteral("https://thetvdb.com/api-information") :
+                                Empty ? QStringLiteral("https://acoustid.org/new-application") : QStringLiteral("https://acoustid.org/api-key")));
+                        });
+                    }
                     for (auto* B : {Connect,Unlink}) {
                         B->setCompact(true);
                         B->setEnabled(On);
                         Line->addWidget(B);
                     }
-                    if (Id==Service::AcoustID) {
-                        auto* GetKey=Link(tr("키 받기"));
-                        Line->insertWidget(1,GetKey);
-                        connect(GetKey,&QLabel::linkActivated,this,[] {
-                            QDesktopServices::openUrl(QUrl(QStringLiteral("https://acoustid.org/api-key")));
-                        });
-                    }
                     Line->addStretch();
-                    const auto Refresh=[Client,Id,ShowState,DefaultKey,Input,Connect,Unlink] {
-                        ShowState();
+                    const auto Refresh=[Client,Id,DefaultKey,Input,Connect,Unlink,App,Change,GetKey] {
                         const bool User=Client->HasUserKey(Id);
-                        const bool BuiltIn=Id==Service::TMDB && !AppKey(Id).isEmpty() && !User && Client->Connected(Id);
+                        const bool BuiltIn=Id==Service::TMDB && Client->HasBuiltInAppKey(Id) && !User && Client->Connected(Id);
+                        const bool Editing=App && (Client->NeedsAppKey(Id) || App->property("changing").toBool());
+                        const bool Rejected=Client->AppKeyRejected(Id);
+                        if (GetKey) GetKey->setVisible(!Rejected && (Editing || (!User && (!App || Id==Service::AcoustID))));
+                        if (App) {
+                            App->setVisible(Editing);
+                            Change->setVisible(!Editing);
+                        }
                         DefaultKey->setVisible(BuiltIn);
-                        Connect->setVisible(!User && !BuiltIn);
-                        Input->setVisible(!User && !BuiltIn && Id!=Service::Plex);
-                        Unlink->setVisible(User);
+                        Connect->setVisible(Editing || Rejected || (!User && !BuiltIn));
+                        Input->setVisible((!User || Rejected) && !BuiltIn && Id!=Service::Plex);
+                        Unlink->setVisible(User && !Rejected);
                     };
                     Refresh();
                     connect(Client,&LookupClient::accountChanged,Input,Refresh);
+                    if (Change) connect(Change,&QLabel::linkActivated,this,[App,Refresh] {
+                        App->setProperty("changing",true);
+                        Refresh();
+                        App->setFocus();
+                    });
                     connect(DefaultKey,&QLabel::linkActivated,this,[DefaultKey,Input,Connect] {
                         DefaultKey->hide();
                         Input->show();
                         Connect->show();
                         Input->setFocus();
                     });
-                    connect(Connect,&Button::clicked,this,[this,Id,Client,Input,Refresh,StatusLabel] {
+                    connect(Connect,&Button::clicked,this,[this,Id,Client,Input,Refresh,StatusLabel,App] {
                         if (Id==Service::Plex) {
-                            Client->Request({Id,"/api/v2/pins","ko-KR",0,"strong=false",false,true},this,
-                                [this,Client,Refresh,StatusLabel](online::Reply Result) {
-                                const auto Pin=QJsonDocument::fromJson(Result.data_).object();
-                                const auto Number=Pin["id"].toInteger();
-                                const auto Code=Pin["code"].toString();
-                                if (Number<=0 || Code.isEmpty() || Code.size()>12) {
-                                    StatusLabel->setText(tr("PIN 연결 실패"));
-                                    return;
-                                }
-                                QMessageBox Dialog(QMessageBox::Information,tr("Plex 연결"),
-                                    tr("plex.tv/link에서 %1을 입력한 뒤 확인을 누르세요.").arg(Code),
-                                    QMessageBox::Ok|QMessageBox::Cancel,this);
-                                Dialog.setTextFormat(Qt::PlainText);
-                                if (Dialog.exec()!=QMessageBox::Ok) return;
-                                Client->Request({Service::Plex,QString("/api/v2/pins/%1").arg(Number),"ko-KR",0,{},false,true},this,
-                                    [Client,Refresh,StatusLabel](online::Reply Auth) {
-                                    const auto Token=QJsonDocument::fromJson(Auth.data_).object()["authToken"].toString().toUtf8();
-                                    if (Client->SetKey(Service::Plex,Token)) Refresh();
-                                    else StatusLabel->setText(tr("다시 연결하세요."));
-                                });
-                            });
+                            auto* Dialog=new PlexPinDialog(Client,this);
+                            Dialog->setAttribute(Qt::WA_DeleteOnClose);
+                            Dialog->open();
                             return;
                         }
-                        const bool Saved=Client->SetKey(Id,Input->text().toUtf8());
+                        const auto User=Input->text().toUtf8();
+                        if (App && !App->isHidden()) {
+                            const auto Value=App->text().trimmed().toUtf8();
+                            if (!Client->SetAppKey(Id,Value)) {
+                                StatusLabel->setText(tr("키를 저장할 수 없습니다."));
+                                return;
+                            }
+                            App->setProperty("changing",false);
+                            App->clear();
+                            Refresh();
+                            if (User.isEmpty()) return;
+                        }
+                        const bool Saved=Client->SetKey(Id,User);
                         Input->clear();
                         if (Saved) Refresh();
                         else StatusLabel->setText(tr("키를 저장할 수 없습니다."));
@@ -416,17 +469,16 @@ namespace hc::tag
                 Terms->setToolTip(Credit(Id));
                 Table->addWidget(Terms,Row,4);
                 connect(Terms,&QLabel::linkActivated,this,[P]{QDesktopServices::openUrl(QUrl(P.terms_));});
+                if (Id==Service::TMDB) {
+                    auto* Notice=new Label(Credit(Id),Label::Meta);
+                    Notice->setObjectName("tagTmdbCredit");
+                    Notice->setWordWrap(true);
+                    Table->addWidget(Notice,++Row,0,1,5);
+                }
             }
             if (!Section) {
-                auto* Lyrics=new QLabel("LRCLIB");
-                BindScreenFont(Lyrics,13,QFont::DemiBold);
-                Table->addWidget(Lyrics,++Row,0);
-                Table->addWidget(new QLabel(tr("가사 조회")),Row,1);
-                Table->addWidget(new Label("—",Label::Meta),Row,2);
-                Table->addWidget(new Label(tr("● 이 빌드에서 사용할 수 없음"),Label::Meta),Row,3);
                 Help(Rows,tr("2027-01-01부터 지문 조회에 사용자 키가 필요합니다."));
             }
-            else Help(Rows,Credit(Service::TMDB));
         }
         auto* Common=CardRow(Services,tr("공통"));
         Choose(Common,tr("결과 언어"),"online.language",{tr("한국어 → 원어 → 영어"),tr("영어"),tr("일본어")});
@@ -518,6 +570,7 @@ namespace hc::tag
             for (const auto Item : quick_[Key].toArray()) Names.append(Caption(Item.toString()));
             findChild<QLabel*>("tagFields."+Key)->setText(Names.join(" · "));
         }
+        fingerprintApproval_.reset();
         approval_.reset();
         refreshApproval();
     }
@@ -543,6 +596,7 @@ namespace hc::tag
 
     void TagSettingsPage::refreshApproval()
     {
+        checkFingerprint();
         const auto A=approval_.value_or(HeifApproval::Current());
         if (A.path_.isEmpty()) {
             const auto Package=BuiltinTagOptions();
@@ -559,11 +613,38 @@ namespace hc::tag
         }
     }
 
-    void TagSettingsPage::chooseReplacement()
+    void TagSettingsPage::checkFingerprint()
     {
-        const auto File=QFileDialog::getOpenFileName(this,tr("libheif 교체본 고르기"),{},tr("라이브러리 (*.dll)"));
+        using namespace online;
+        const auto Generation=++checkGeneration_;
+        if (currentIndex()!=1) return;
+        if (fingerprintApproval_ && !fingerprintApproval_->path_.isEmpty()) {
+            fingerprintLabel_->setText(tr("적용 대기 · %1 · 종속 DLL %2개").arg(QDir::toNativeSeparators(fingerprintApproval_->path_))
+                .arg(fingerprintApproval_->dependencies_.size()));
+            return;
+        }
+        const auto Choice=fingerprintApproval_.value_or(EngineApproval::Current(TagEngine::Chromaprint));
+        fingerprintLabel_->setText(tr("엔진 확인 중…"));
+        auto* Watch=new QFutureWatcher<FingerprintEngine>(this);
+        connect(Watch,&QFutureWatcherBase::finished,this,[this,Watch,Choice,Generation] {
+            Watch->deleteLater();
+            if (Generation!=checkGeneration_) return;
+            const auto Result=Watch->result();
+            QString Status=Result==FingerprintEngine::Unavailable ? tr("기본 제공본 확인 필요") :
+                Result==FingerprintEngine::Replacement ? tr("교체본 사용 중 · SHA-256 확인됨") :
+                Choice.path_.isEmpty() ? tr("고정본 사용 중 · SHA-256 확인됨") : tr("교체본 확인 실패 · 기본 제공본 사용");
+            if (!Choice.path_.isEmpty()) Status=tr("%3 · %1 · 종속 DLL %2개").arg(QDir::toNativeSeparators(Choice.path_))
+                .arg(Choice.dependencies_.size()).arg(Status);
+            fingerprintLabel_->setText(Status);
+        });
+        Watch->setFuture(QtConcurrent::run([Choice]{return CheckFingerprintEngine(Choice);}));
+    }
+
+    void TagSettingsPage::chooseReplacement(TagEngine Engine)
+    {
+        const auto File=QFileDialog::getOpenFileName(this,Engine==TagEngine::Heif ? tr("libheif 교체본 고르기") : tr("Chromaprint 교체본 고르기"),{},tr("라이브러리 (*.dll)"));
         if (File.isEmpty()) return;
-        auto Review=HeifApproval::Review(File);
+        auto Review=EngineApproval::Review(File);
         if (!Review) {
             QMessageBox::warning(this,tr("교체본 확인"),tr("로컬 폴더에 있는 DLL과 종속 파일을 확인할 수 없습니다."));
             return;
@@ -588,15 +669,15 @@ namespace hc::tag
         connect(Buttons,&QDialogButtonBox::accepted,&Check,&QDialog::accept);
         connect(Buttons,&QDialogButtonBox::rejected,&Check,&QDialog::reject);
         if (Check.exec()!=QDialog::Accepted) return;
-        approval_=Review;
+        (Engine==TagEngine::Heif ? approval_ : fingerprintApproval_)=Review;
         refreshApproval();
         emit edited();
     }
 
     bool TagSettingsPage::ApplyApproval()
     {
-        if (!approval_) return true;
-        if (!HeifApproval::Save(approval_->path_,approval_->sha256_,approval_->dependencies_)) return false;
+        if (!EngineApproval::SaveChanges(approval_,fingerprintApproval_)) return false;
+        fingerprintApproval_.reset();
         approval_.reset();
         refreshApproval();
         return true;

@@ -1,0 +1,3 @@
+# Copy to HyperTagKeys.local.cmake for a build with embedded application keys.
+set(HC_ACOUSTID_APP_KEY "")
+set(HC_TVDB_APP_KEY "")

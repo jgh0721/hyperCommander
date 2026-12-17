@@ -46,13 +46,24 @@ namespace hc::tag
         return settings::AppSettings().Read(settings::Section::General).toObject()["tags"].toObject()["online"].toObject();
     }
 
-    QWidget* OfflineNotice(QWidget* Owner)
+    QWidget* OfflineNotice(QWidget* Owner,LookupClient* Client,Service Id)
     {
         auto* Box=new QWidget(Owner);
         auto* Layout=new QHBoxLayout(Box);
         Layout->setContentsMargins(0,0,0,0);
-        Layout->addWidget(new Label(QObject::tr("이 빌드에서 사용할 수 없음"),Label::Meta));
-        auto* Open=new Button(QObject::tr("온라인 서비스 설정"));
+        auto* Message=new Label({},Label::Meta);
+        Layout->addWidget(Message);
+        auto* Open=new Button;
+        Open->setObjectName("tagOpenOnlineSettings");
+        const auto Update=[Client,Id,Message,Open] {
+            const bool Missing=Client->NeedsAppKey(Id);
+            Message->setText(Missing ? Rules(Id).name_+" "+(Client->AppKeyRejected(Id) ?
+                QObject::tr("앱 키 거부됨") : QObject::tr("앱 키가 필요합니다")) :
+                Client->Available(Id) ? QObject::tr("온라인 서비스 설정에서 연결하세요.") : QObject::tr("이 빌드에서 사용할 수 없음"));
+            Open->setText(Missing ? QObject::tr("설정 열기") : QObject::tr("온라인 서비스 설정"));
+        };
+        Update();
+        QObject::connect(Client,&LookupClient::accountChanged,Box,Update);
         Open->setRole(Button::Link);
         Layout->addWidget(Open);
         Layout->addStretch();
@@ -108,12 +119,108 @@ namespace hc::tag
         return true;
     }
 
+    LookupTargets::LookupTargets(QWidget* Parent) : QWidget(Parent)
+    {
+        auto* Root=new QVBoxLayout(Parent);
+        Root->setContentsMargins(0,0,0,0);
+        Root->addWidget(this);
+        auto* Header=new QVBoxLayout(this);
+        Header->setContentsMargins(8,4,8,0);
+        summary_=new Label({},Label::Summary);
+        summary_->setObjectName("tagTargetSummary");
+        summary_->setWordWrap(true);
+        summary_->setTextFormat(Qt::RichText);
+        connect(&fm::style::ThemeManager::instance(),&fm::style::ThemeManager::changed,this,&LookupTargets::updateText);
+        Header->addWidget(summary_);
+        auto* Chip=new ChipButton(QString{});
+        chip_=Chip;
+        Chip->setObjectName("tagExcluded");
+        Chip->setProperty("fm.warning",true);
+        Chip->setGlyph(glyph::None);
+        Chip->setFilterStyle(true);
+        Chip->setFocusPolicy(Qt::NoFocus);
+        Chip->setMaximumWidth(350);
+        Header->addWidget(Chip,0,Qt::AlignLeft);
+        Chip->hide();
+        hide();
+        empty_=new Label({},Label::Summary);
+        empty_->setObjectName("tagLookupEmpty");
+        empty_->setAlignment(Qt::AlignCenter);
+        empty_->setWordWrap(true);
+        empty_->setTextFormat(Qt::RichText);
+        Root->addWidget(empty_,1);
+        empty_->hide();
+        content_=new QWidget(Parent);
+        Root->addWidget(content_,1);
+    }
+
+    void LookupTargets::updateText()
+    {
+        using fm::style::Token;
+        const auto& Colors=fm::style::themeColorsFor(this);
+        const auto Strong=[&](const QString& Text) {
+            return QStringLiteral("<b style='color:%1'>%2</b>").arg(Colors[Token::Fg].name(),Text.toHtmlEscaped());
+        };
+        const auto Warn=QStringLiteral("<span style='color:%1'>%2</span>").arg(Colors[Token::Warn].name(),warning_.toHtmlEscaped());
+        summary_->setText(title_.toHtmlEscaped()+Strong(count_)+Warn);
+        empty_->setText(Strong(emptyTitle_)+(reason_.isEmpty() ? QString() : "<br>"+reason_.toHtmlEscaped()));
+    }
+
+    void LookupTargets::Bind(TagView* View,Kind Type,const QList<int>& Rows,bool Lyrics)
+    {
+        const bool Video=Type==Kind::Video;
+        const auto All=View->Selected();
+        const QSet<int> Keep(Rows.begin(),Rows.end());
+        QStringList Names,Types;
+        QHash<QString,int> Counts;
+        for (int I : All) if (!Keep.contains(I)) {
+            const auto& R=View->Model()->Row(I);
+            Names.append(R.name_);
+            auto Label=R.missing_ ? tr("원본 없음") : R.Directory() ? tr("폴더") : R.extension_.toUpper();
+            if (Label.isEmpty()) Label=tr("기타");
+            if (!Counts[Label]++) Types.append(Label);
+        }
+        setVisible(!Rows.isEmpty() && (!Lyrics || !Names.isEmpty()));
+        content_->setVisible(!Rows.isEmpty());
+        empty_->setVisible(Rows.isEmpty());
+        if (Rows.isEmpty()) {
+            for (auto& Name : Types) Name+=" "+QString::number(Counts.value(Name));
+            auto Text=Lyrics ? tr("가사를 찾을 오디오 파일이 없습니다") : Video ? tr("작품 정보를 조회할 동영상 파일이 없습니다") : tr("매칭할 오디오 파일이 없습니다");
+            if (!Names.isEmpty()) {
+                if (Counts.contains(tr("원본 없음"))) Text+=tr("\n%1개 제외").arg(Names.size());
+                else Text+=(Video ? tr("\n선택 %1개가 모두 동영상이 아닙니다") : tr("\n선택 %1개가 모두 오디오가 아닙니다")).arg(Names.size());
+                Text+=" ("+Types.join(" · ")+")";
+            }
+            emptyTitle_=Text.section('\n',0,0);
+            reason_=Text.section('\n',1);
+            updateText();
+            return;
+        }
+        auto Text=Lyrics ? tr("가사 · %1곡 선택").arg(Rows.size()) : Video ? tr("작품 정보 · 동영상 %1개 선택").arg(Rows.size()) :
+            View->Marked() ? tr("앨범 검색 · %1곡 선택").arg(Rows.size()) : tr("앨범 검색 · 커서 행 1곡");
+        const auto Split=Text.indexOf(" · ");
+        title_=Split<0 ? QString() : Text.left(Split+3);
+        count_=Text.mid(title_.size());
+        warning_.clear();
+        chip_->setVisible(!Names.isEmpty());
+        if (!Names.isEmpty()) {
+            warning_=(Counts.contains(tr("원본 없음")) ? tr(" · %1개 제외") :
+                Video ? tr(" · 동영상이 아닌 %1개 제외") : tr(" · 오디오가 아닌 %1개 제외")).arg(Names.size());
+            const auto Suffix=Names.size()>1 ? tr(" 외 %1개").arg(Names.size()-1) : QString();
+            chip_->setText(tr("제외 · ")+chip_->fontMetrics().elidedText(Names.first(),Qt::ElideMiddle,200)+Suffix);
+            chip_->setToolTip(Names.join('\n'));
+        }
+        updateText();
+    }
+
     TagLookupDialog::TagLookupDialog(TagView* View,QWidget* Parent)
         : QWidget(Parent),view_(View),client_(LookupClient::Shared(settings::Paths().directory_))
     {
         setObjectName("tagMatch");
+        connect(View->Model(),&QAbstractItemModel::modelAboutToBeReset,this,[this]{local_.clear(); ++generation_; stop_.request_stop();});
         BindScreenFont(this,12.5);
-        auto* Layout=new QVBoxLayout(this);
+        targets_=new LookupTargets(this);
+        auto* Layout=new QVBoxLayout(targets_->content_);
         auto* Search=new QHBoxLayout;
         query_=new QLineEdit;
         query_->setAccessibleName(tr("앨범 검색어"));
@@ -139,8 +246,8 @@ namespace hc::tag
         }
         Layout->addLayout(Search);
         Go->setEnabled(Any);
-        auto* Notice=OfflineNotice(this);
-        Notice->setVisible(!Any);
+        auto* Notice=OfflineNotice(this,client_,Service::AcoustID);
+        Notice->setVisible(!Any || client_->NeedsAppKey(Service::AcoustID));
         Layout->addWidget(Notice);
         connect(client_,&LookupClient::accountChanged,this,[this,Notice,Go] {
             bool Ready=false;
@@ -151,7 +258,7 @@ namespace hc::tag
                 Ready|=On;
             }
             Go->setEnabled(Ready);
-            Notice->setVisible(!Ready);
+            Notice->setVisible(!Ready || client_->NeedsAppKey(Service::AcoustID));
             local_.clear();
             Bind();
         });
@@ -282,8 +389,12 @@ namespace hc::tag
     void TagLookupDialog::Bind()
     {
         if (!view_) return;
-        const auto Rows=view_->Selected();
-        if (Rows==rows_ && !local_.isEmpty()) return;
+        const auto Rows=view_->Targets(Kind::Audio);
+        targets_->Bind(view_,Kind::Audio,Rows);
+        QStringList Paths;
+        for (int I : Rows) Paths.append(view_->Model()->Row(I).path_);
+        if (Rows==rows_ && Paths==paths_ && !local_.isEmpty()) return;
+        paths_=Paths;
         stop_.request_stop();
         ++generation_;
         if (progress_) progress_->hide();
@@ -309,7 +420,7 @@ namespace hc::tag
         if (!local_.isEmpty()) {
             const auto& F=local_.first();
             query_->setText(F.album_.isEmpty() ? F.title_ : QString("artist:\"%1\" release:\"%2\" tracks:%3").arg(F.artist_,F.album_).arg(rows_.size()));
-            status_->setText(tr("앨범 검색 · %1곡 선택").arg(rows_.size()));
+            status_->clear();
             if (client_->Connected(Service::MusicBrainz)) limits(Service::MusicBrainz);
             else if (client_->Connected(Service::Discogs)) limits(Service::Discogs);
         }
@@ -320,7 +431,7 @@ namespace hc::tag
         Input.lang_=QStringList{"ko-KR","en-US","ja-JP"}.value(Options["language"].toInt(),"ko-KR");
         Input.days_=Options["days"].toInt(30);
         client_->Request(Input,this,[this,G=generation_,Done=std::move(Done)](Reply R) {
-            if (!view_ || generation_!=G || view_->Selected()!=rows_) return;
+            if (!view_ || generation_!=G || view_->Targets(Kind::Audio)!=rows_) return;
             if (!R.error_.isEmpty()) {
                 status_->setText(R.error_=="tag-online-reconnect" ? tr("온라인 서비스 설정에서 다시 연결하세요.") : tr("조회할 수 없습니다."));
                 return;
@@ -357,13 +468,13 @@ namespace hc::tag
 
     void TagLookupDialog::fingerprint(int Generation)
     {
-        if (!client_->Connected(Service::AcoustID) || AppKey(Service::AcoustID).isEmpty()) {
+        if (!client_->Connected(Service::AcoustID)) {
             status_->setText(tr("AcoustID 앱 키와 사용자 키가 필요합니다."));
             return;
         }
         QStringList Paths;
         for (int Row : rows_) Paths.append(view_->Model()->Row(Row).path_);
-        auto* Watch=new QFutureWatcher<QList<QByteArray>>(this);
+        auto* Watch=new QFutureWatcher<QList<FingerprintResult>>(this);
         const auto Progress=[this,Generation](int Count) {
             if (Generation!=generation_ || !progress_) return;
             progress_->setText(tr("AcoustID 지문: %1개 중 %2개 계산").arg(rows_.size()).arg(Count));
@@ -376,11 +487,16 @@ namespace hc::tag
             if (Generation!=generation_ || !view_) return;
             if (progress_) progress_->hide();
             const auto Codes=Watch->result();
-            if (Codes.isEmpty()) { status_->setText(tr("Chromaprint가 설치되지 않았거나 지문을 계산할 수 없습니다.")); return; }
+            if (std::none_of(Codes.cbegin(),Codes.cend(),[](const auto& Result){return !Result.code_.isEmpty();})) {
+                status_->setText(!Codes.isEmpty() && Codes.first().engine_==FingerprintEngine::Unavailable
+                    ? tr("Chromaprint를 확인할 수 없습니다. 태그 관리에서 엔진을 확인하세요.")
+                    : tr("음원을 읽거나 지문을 계산할 수 없습니다."));
+                return;
+            }
             for (int I=0;I<Codes.size();++I) {
-                if (Codes[I].isEmpty()) continue;
-                const auto Body="client="+AppKey(Service::AcoustID)+"&user="+QUrl::toPercentEncoding(QString::fromUtf8(client_->Key(Service::AcoustID)))+
-                    "&meta=recordings+releases&format=json&"+Codes[I];
+                if (Codes[I].code_.isEmpty()) continue;
+                const auto Body="client="+client_->AppKey(Service::AcoustID).toPercentEncoding()+"&user="+QUrl::toPercentEncoding(QString::fromUtf8(client_->Key(Service::AcoustID)))+
+                    "&meta=recordings+releases&format=json&"+Codes[I].LookupFields();
                 request({Service::AcoustID,"/v2/lookup","ko-KR",0,Body},[this,I](auto Data) {
                     const auto Ids=RecordingIds(Data);
                     if (Ids.isEmpty()) return;
@@ -398,19 +514,15 @@ namespace hc::tag
                 });
             }
         });
-        Watch->setFuture(QtConcurrent::run([Paths,Stop=stop_.get_token()](QPromise<QList<QByteArray>>& Promise) {
+        Watch->setFuture(QtConcurrent::run([Paths,Stop=stop_.get_token()](QPromise<QList<FingerprintResult>>& Promise) {
             Promise.setProgressRange(0,int(Paths.size()));
-            QList<QByteArray> Codes;
-            bool Found=false;
+            QList<FingerprintResult> Codes;
             for (const auto& Path : Paths) {
                 if (Stop.stop_requested()) break;
-                int Duration=0;
-                const auto Code=Fingerprint(Path,Duration,Stop);
-                Found|=!Code.isEmpty();
-                Codes.append(Code.isEmpty() ? QByteArray{} : "duration="+QByteArray::number(Duration)+"&fingerprint="+Encoded(Code));
+                Codes.append(Fingerprint(Path,Stop));
                 Promise.setProgressValue(int(Codes.size()));
             }
-            Promise.addResult(Found ? Codes : QList<QByteArray>{});
+            Promise.addResult(Codes);
         }));
     }
 
@@ -591,7 +703,7 @@ namespace hc::tag
 
     void TagLookupDialog::adopt()
     {
-        if (!view_ || view_->Selected()!=rows_ || matches_.isEmpty()) return;
+        if (!view_ || view_->Targets(Kind::Audio)!=rows_ || matches_.isEmpty()) return;
         QSet<QString> Keys;
         for (auto It=fields_.cbegin();It!=fields_.cend();++It) if (It.value()->isChecked()) Keys.insert(It.key());
         QByteArray Art;

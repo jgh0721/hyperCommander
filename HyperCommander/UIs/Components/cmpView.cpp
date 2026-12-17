@@ -1,5 +1,6 @@
 ﻿#include "stdafx.h"
 #include "cmpView.hpp"
+#include "fileRowSelection.hpp"
 #ifdef HC_INSPECTOR_ENABLED
 #include "HyperInspector/gridAdapter.hpp"
 #endif
@@ -554,13 +555,40 @@ namespace {
 class SystemRecordPainter final : public QObject, public Qtitan::GridRecordPainter
 {
 public:
-    explicit SystemRecordPainter(Qtitan::GridViewBase* View) : QObject(View->grid()), view_(View) {}
+    SystemRecordPainter(Qtitan::GridViewBase* View, int UnsupportedCellRole)
+        : QObject(View->grid()), view_(View), unsupportedCellRole_(UnsupportedCellRole)
+    {
+        if (!unsupportedCellRole_) return;
+        auto* Viewport = View->grid()->viewport();
+        underline_ = new QWidget(Viewport);
+        underline_->setAttribute(Qt::WA_TransparentForMouseEvents);
+        underline_->installEventFilter(this);
+        underline_->setObjectName("tagColumnUnderline");
+        Viewport->installEventFilter(this);
+        connect(View, &Qtitan::GridViewBase::focusColumnChanged, Viewport, [Viewport] { Viewport->update(); });
+    }
 
     void paintBackground(QPainter& Painter, const Record& Value, QWidget* Grid) override
     {
         const auto& Colors = fm::style::themeColorsFor(Grid);
         const auto Geometry = RecordGeometry::make(Colors.design(), false, appearance_);
-        paintRecordBackground(&Painter, Value.rect, Geometry, appearance_, state(Value, Grid), Value.alternate, Colors);
+        const auto State = state(Value, Grid);
+        paintRecordBackground(&Painter, Value.rect, Geometry, appearance_, State, Value.alternate, Colors);
+        if (!unsupportedCellRole_) return;
+        using fm::style::Token;
+        if (State.marked && State.active) Painter.fillRect(Value.rect, Colors[Token::InvSel]);
+        int Left = Value.rect.left();
+        for (auto* C = view_->getFirstColumn(); C; C = view_->getNextColumn(C)) {
+            const QRect Cell(Left, Value.rect.top(), C->width(), Value.rect.height());
+            Left += C->width();
+            if (unsupported(Value, C)) {
+                auto Ink = Colors[State.active && State.marked ? Token::OnInvSel : Token::Fg];
+                Ink.setAlphaF(0.12);
+                Painter.fillRect(Cell, QBrush(Ink, Qt::BDiagPattern));
+            } else if (State.cursor && State.active && C->index() == view_->focusedColumnIndex()) {
+                Painter.fillRect(Cell, State.marked ? Colors[Token::InvSel].darker(130) : Colors[Token::AccentSoft]);
+            }
+        }
     }
 
     void paintOverlay(QPainter& Painter, const Record& Value, QWidget* Grid) override
@@ -568,10 +596,73 @@ public:
         const auto State = state(Value, Grid);
         if (!State.cursor) return;
         const auto& Colors = fm::style::themeColorsFor(Grid);
-        paintRecordCursor(&Painter, Value.rect, RecordGeometry::make(Colors.design(), false, appearance_), appearance_, State, Colors);
+        if (!unsupportedCellRole_ || State.active)
+            paintRecordCursor(&Painter, Value.rect, RecordGeometry::make(Colors.design(), false, appearance_), appearance_, State, Colors);
+        if (!unsupportedCellRole_) return;
+        using fm::style::Token;
+        Painter.save();
+        Painter.setRenderHint(QPainter::Antialiasing, false);
+        Painter.setBrush(Qt::NoBrush);
+        if (!State.active) {
+            Painter.setPen(QPen(Colors[Token::Fg3], 1, Qt::DashLine));
+            Painter.drawRect(Value.rect.adjusted(0, 0, -1, -1));
+        }
+        const auto* Column = view_->getColumn(view_->focusedColumnIndex());
+        if (Column && Column->isVisible()) {
+            const auto Missing = unsupported(Value, Column);
+            const auto Ink = !State.active ? Token::Fg3 : State.marked && !Missing ? Token::OnAccent : Token::Focus;
+            Painter.setPen(QPen(Colors[Ink], 1, !State.active || Missing ? Qt::DashLine : Qt::SolidLine));
+            const QRect Cell(Value.rect.left() + offset(Column), Value.rect.top(), Column->width(), Value.rect.height());
+            Painter.drawRect(Cell.adjusted(1, 1, -2, -2));
+        }
+        Painter.restore();
     }
 
 private:
+    bool unsupported(const Record& Value, const Qtitan::GridColumnBase* Column) const
+    {
+        return Value.index.siblingAtColumn(view_->getDataBinding(Column)->column()).data(unsupportedCellRole_).toBool();
+    }
+
+    int offset(const Qtitan::GridColumnBase* Column) const
+    {
+        int Left = 0;
+        for (auto* C = view_->getFirstColumn(); C && C != Column; C = view_->getNextColumn(C)) Left += C->width();
+        return Left;
+    }
+
+    bool eventFilter(QObject* Watched, QEvent* Event) override
+    {
+        if (Event->type() != QEvent::Paint) return false;
+        if (Watched == underline_) {
+            // The viewport style can replace a child's Window palette on polish.
+            QPainter Painter(underline_);
+            Painter.fillRect(underline_->rect(), fm::style::themeColorsFor(view_->grid())[fm::style::Token::Focus]);
+            return true;
+        }
+        // Header and rows have separate paint passes. Follow the actual header
+        // hit rectangle on scroll, reorder and resize without intercepting input.
+        auto* Grid = view_->grid();
+        const auto& Colors = fm::style::themeColorsFor(Grid);
+        using fm::style::Token;
+        const bool Active = Grid->hasFocus() || Grid->isAncestorOf(QApplication::focusWidget());
+        view_->fileManagerOptions().selectedTextColor = Colors[Active ? Token::OnInvSel : Token::Fg];
+        QRect Line;
+        const auto* Column = view_->getColumn(view_->focusedColumnIndex());
+        if (Active && Column && Column->isVisible()) {
+            const int Left = offset(Column) - view_->horizontalScrollBar()->value();
+            const auto Width = static_cast<QWidget*>(Watched)->width();
+            const int X = (qMax(0, Left) + qMin(Width, Left + Column->width())) / 2;
+            const auto Hit = Grid->hitInfo(QPoint(X, view_->options().columnHeight() / 2));
+            if (Hit.columnIndex() == Column->index() && Hit.info() == Qtitan::GridHitInfo::Column) {
+                Line = Hit.rect();
+                Line.setTop(Line.bottom() - 1);
+            }
+        }
+        underline_->setGeometry(Line);
+        return false;
+    }
+
     RecordState state(const Record& Value, QWidget* Grid) const
     {
         auto* Focus = QApplication::focusWidget();
@@ -579,18 +670,20 @@ private:
         RecordState State;
         State.active = Active;
         State.marked = Value.state.testFlag(QStyle::State_Selected);
-        State.cursor = Active && view_->focusedRowIndex() == Value.rowIndex;
+        State.cursor = (Active || unsupportedCellRole_) && view_->focusedRowIndex() == Value.rowIndex;
         return State;
     }
 
     Qtitan::GridViewBase* view_;
+    int unsupportedCellRole_;
+    QWidget* underline_ = nullptr;
     fm::filelist::ListAppearance appearance_;
 };
 }
 
-void CViewT::useFileRowFocus(Qtitan::GridViewBase* View)
+void CViewT::useFileRowFocus(Qtitan::GridViewBase* View, int UnsupportedCellRole)
 {
-    View->setRecordPainter(new SystemRecordPainter(View));
+    View->setRecordPainter(new SystemRecordPainter(View, UnsupportedCellRole));
     auto* Grid = View->grid();
     connect(qApp, &QApplication::focusChanged, Grid, [Grid](QWidget* Before, QWidget* After) {
         const auto Contains = [Grid](QWidget* Widget) { return Widget && (Grid == Widget || Grid->isAncestorOf(Widget)); };
@@ -2703,106 +2796,58 @@ nsHC::TySpFileSource CGridView::SelectRowOnCurrentTab( const QModelIndex& SrcInd
     const auto ModelIndex = proxy_ != nullptr ? proxy_->mapToSource( SrcIndex ) : SrcIndex;
     nsHC::TySpFileSource Info = model_->GetFileInfo( ModelIndex );
 
-    if (!Info || Info->Name_ == "..") {
-        if (IsMoveDown) view_->navigateDown(Qt::ControlModifier);
-        return {};
+    const auto Marked = [&](bool Selected) {
+        IsSelected = Selected;
+        if (Selected && (Info->Attributes_ & FILE_ATTRIBUTE_DIRECTORY) && !Info->directorySize_.has_value()
+            && hc::settings::AppSettings().CommittedObject()["options"].toObject()["folderSizeOnSpace"].toBool(hc::defaults::DefaultValue("options/folderSizeOnSpace").toBool()))
+            if (auto* Native = qobject_cast<CFSModel*>(model_)) Native->RequestDirectorySizes({ModelIndex});
+    };
+    const bool Selectable = Info && Info->Name_ != "..";
+    if (!Selectable || !GroupingActive()) {
+        hc::ui::FileRowSelection(view_).ToggleAndAdvance(Row, Selectable, IsMoveDown, Marked);
+        return Selectable ? Info : nullptr;
     }
-    if (GroupingActive()) {
-        const auto Key = sourceSelectionKey(ModelIndex); if (Key.isEmpty()) return {};
-        IsSelected = !groupedSelection_.contains(Key);
-        if (IsSelected) groupedSelection_.insert(Key); else groupedSelection_.remove(Key);
-        {
-            QScopedValueRollback Guard(groupingProjection_, true);
-            view_->selectRow(Row.rowIndex(), IsSelected ? Qtitan::Select : Qtitan::Unselect);
-        }
-        emit sigSelectionIdentityChanged(); selectionSummaryTimer_.start(0);
-    } else {
-        view_->selectRow(Row.rowIndex(), Qtitan::Invert);
-        IsSelected = view_->modelController()->isRowSelected(Row);
+    const auto Key = sourceSelectionKey(ModelIndex); if (Key.isEmpty()) return {};
+    IsSelected = !groupedSelection_.contains(Key);
+    if (IsSelected) groupedSelection_.insert(Key); else groupedSelection_.remove(Key);
+    {
+        QScopedValueRollback Guard(groupingProjection_, true);
+        view_->selectRow(Row.rowIndex(), IsSelected ? Qtitan::Select : Qtitan::Unselect);
     }
-    if (IsSelected && Info && Info->Name_ != ".." && (Info->Attributes_ & FILE_ATTRIBUTE_DIRECTORY) && !Info->directorySize_.has_value()
-        && hc::settings::AppSettings().CommittedObject()["options"].toObject()["folderSizeOnSpace"].toBool(hc::defaults::DefaultValue("options/folderSizeOnSpace").toBool()))
-        if (auto* Native = qobject_cast<CFSModel*>(model_)) Native->RequestDirectorySizes({ModelIndex});
-    
-    if( IsMoveDown == true )
-        view_->navigateDown( Qt::ControlModifier );
-
+    emit sigSelectionIdentityChanged(); selectionSummaryTimer_.start(0);
+    Marked(IsSelected);
+    if (IsMoveDown) view_->navigateDown(Qt::ControlModifier);
     return Info;
 }
 
 bool CGridView::invertSelectionAlongNavigation(QKeyCombination Key)
 {
-    const auto Modifiers = Key.keyboardModifiers() & ~Qt::KeypadModifier;
-    const bool ControlBoundary = (Key.key() == Qt::Key_Home || Key.key() == Qt::Key_End)
-        && Modifiers == (Qt::ShiftModifier | Qt::ControlModifier);
-    if (Modifiers != Qt::ShiftModifier && !ControlBoundary) return false;
-    switch (Key.key()) {
-    case Qt::Key_Up: case Qt::Key_Down: case Qt::Key_Left: case Qt::Key_Right:
-    case Qt::Key_Home: case Qt::Key_End: case Qt::Key_PageUp: case Qt::Key_PageDown: break;
-    default: return false;
+    if (!hc::ui::FileRowSelection::NavigationKey(Key)) return false;
+    const auto Range = [this](int First, int Last, Qtitan::SelectionOperation Op) { selectVisibleFileRange(First, Last, Op); };
+    if (!IsThumbnailMode()) {
+        hc::ui::FileRowSelection(view_).InvertAlongNavigation(Key, Range);
+        return true;
     }
-    const bool Tiles = IsThumbnailMode();
-    const int Before = Tiles ? thumbnails_->listView()->currentIndex().row() : view_->focusedRowIndex();
+    const int Before = thumbnails_->listView()->currentIndex().row();
     if (Before < 0) return true;
-    if (Tiles) {
+    {
         QScopedValueRollback Guard(forwardingSelectionNavigation_, true);
         QKeyEvent Move(QEvent::KeyPress, Key.key(), Qt::NoModifier);
         QApplication::sendEvent(thumbnails_->listView(), &Move);
-    } else {
-        switch (Key.key()) {
-        case Qt::Key_Up: view_->navigateUp(Qt::ControlModifier); break;
-        case Qt::Key_Down: view_->navigateDown(Qt::ControlModifier); break;
-        case Qt::Key_Left: view_->navigateLeft(Qt::ControlModifier); break;
-        case Qt::Key_Right: view_->navigateRight(Qt::ControlModifier); break;
-        case Qt::Key_Home: view_->setFocusedRowIndex(0, Qt::ControlModifier); break;
-        case Qt::Key_End: view_->setFocusedRowIndex(view_->getRowCount() - 1, Qt::ControlModifier); break;
-        case Qt::Key_PageUp: view_->navigatePageUp(Qt::ControlModifier); break;
-        case Qt::Key_PageDown: view_->navigatePageDown(Qt::ControlModifier); break;
-        default: break;
-        }
     }
-    const int After = Tiles ? thumbnails_->listView()->currentIndex().row() : view_->focusedRowIndex();
-    if (After < 0 || Before == After) return true;
-    // Include the boundary row. Between pages the next move starts on the
-    // previous landing row, so leaving it for that move inverts it only once.
-    const int Step = After > Before ? 1 : -1;
-    const int RowCount = Tiles ? thumbnailModel_->rowCount() : view_->getRowCount();
-    const bool IncludeDestination = Modifiers == Qt::ShiftModifier
-        && (Key.key() == Qt::Key_Home || Key.key() == Qt::Key_End
-            || (Key.key() == Qt::Key_PageUp && After == 0)
-            || (Key.key() == Qt::Key_PageDown && After == RowCount - 1));
-    selectVisibleFileRange(Before, IncludeDestination ? After : After - Step, Qtitan::Invert);
+    hc::ui::FileRowSelection::InvertMovedRows(Key, Before, thumbnails_->listView()->currentIndex().row(),
+        thumbnailModel_->rowCount(), Range);
     return true;
 }
 
 void CGridView::selectVisibleFileRange(int First, int Last, Qtitan::SelectionOperation Operation)
 {
     const bool Tiles = IsThumbnailMode();
-    const int Step = Last >= First ? 1 : -1;
-    const int Stop = Last + Step;
-    const auto* FirstColumn = view_->getFirstColumn();
-    const auto* LastColumn = view_->getLastColumn();
-    int RangeStart = -1, RangeEnd = -1;
-    const auto Flush = [&] {
-        if (RangeStart < 0) return;
-        view_->selectRange(qMin(RangeStart, RangeEnd), qMax(RangeStart, RangeEnd),
-            FirstColumn ? FirstColumn->index() : -1, LastColumn ? LastColumn->index() : -1, Operation);
-        RangeStart = RangeEnd = -1;
-    };
-    view_->beginUpdate();
-    for (int I = First; I != Stop; I += Step) {
-        const auto Row = Tiles ? view_->getRow(thumbnailModel_->SourceIndex(I)) : view_->getRow(I);
-        if (!Row.isValid() || Row.type() != Qtitan::GridRow::DataRow) { Flush(); continue; }
-        const auto Index = Row.modelIndex(0);
+    hc::ui::FileRowSelection(view_).SelectRange(First, Last, Operation, [this](const QModelIndex& Index) {
         const auto Source = proxy_ ? proxy_->mapToSource(Index) : Index;
         const auto Info = model_->GetFileInfo(Source);
-        if (!Info || Info->Name_ == "..") { Flush(); continue; }
-        if (RangeStart >= 0 && Row.rowIndex() != RangeEnd + Step) Flush();
-        if (RangeStart < 0) RangeStart = Row.rowIndex();
-        RangeEnd = Row.rowIndex();
-    }
-    Flush();
-    view_->endUpdate();
+        return Info && Info->Name_ != "..";
+    }, [this, Tiles](int I) { return Tiles ? view_->getRow(thumbnailModel_->SourceIndex(I)) : view_->getRow(I); });
     model_->setProperty("hc.selectAllEntries", false);
     selectionSummaryTimer_.start(0);
 }
@@ -3483,12 +3528,7 @@ bool CGridView::eventFilter( QObject* Watched, QEvent* Event )
             }
             pendingNavigationKey_ = 0;
         }
-        const bool ControlBoundary = (Key->key() == Qt::Key_Home || Key->key() == Qt::Key_End)
-            && Modifiers == (Qt::ShiftModifier | Qt::ControlModifier);
-        const bool ShiftNavigation = ((Modifiers == Qt::ShiftModifier)
-            && (Key->key() == Qt::Key_Up || Key->key() == Qt::Key_Down || Key->key() == Qt::Key_Left || Key->key() == Qt::Key_Right
-                || Key->key() == Qt::Key_Home || Key->key() == Qt::Key_End || Key->key() == Qt::Key_PageUp || Key->key() == Qt::Key_PageDown))
-            || ControlBoundary;
+        const bool ShiftNavigation = hc::ui::FileRowSelection::NavigationKey(Key->keyCombination());
         if (ShiftNavigation || hc::ui::CommandId(TyStCommandMgr::GetInstance()->Retrieve().value(Key->keyCombination())) == "hc.selection.invert") {
             Event->accept(); resetRenameClicks();
             if (!Key->isAutoRepeat()) selectionHeldKey_ = Key->key();
@@ -3515,18 +3555,8 @@ bool CGridView::eventFilter( QObject* Watched, QEvent* Event )
         const auto Hit = grid_->hitInfo(renamePressPosition_);
         if (!plainLeftClick_ || Hit.info() != Qtitan::GridHitInfo::Cell
             || Hit.modelIndex() != lastNameClickIndex_) resetRenameClicks();
-        if (Event->type() == QEvent::MouseButtonPress && Mouse->button() == Qt::LeftButton
-            && Hit.info() == Qtitan::GridHitInfo::Cell && Hit.row().isValid() && !IsEditing()) {
-            // File-manager mode separates focus from selection. Use the old
-            // cursor as the range start before Qtitan moves it to the clicked row.
-            const auto Modifiers = Mouse->modifiers();
-            const int Row = Hit.row().rowIndex();
-            if (Modifiers == Qt::ControlModifier) selectVisibleFileRange(Row, Row, Qtitan::Invert);
-            else if (Modifiers == Qt::ShiftModifier) {
-                const int Focus = view_->focusedRowIndex();
-                selectVisibleFileRange(Focus >= 0 ? Focus : Row, Row, Qtitan::Select);
-            }
-        }
+        if (!IsEditing()) hc::ui::FileRowSelection(view_).Click(*Mouse, Hit,
+            [this](int First, int Last, Qtitan::SelectionOperation Op) { selectVisibleFileRange(First, Last, Op); });
     }
     if (Watched == grid_->viewport() && Event->type() == QEvent::MouseMove && plainLeftClick_) {
         const auto* Mouse = static_cast<QMouseEvent*>(Event);

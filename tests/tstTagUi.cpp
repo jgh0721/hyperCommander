@@ -44,11 +44,33 @@ void TagUiTests::fields()
     QVERIFY(RawAlias(RawId({"mp4",{},"©ART"}),"tag.artist"));
 }
 
+void TagUiTests::pendingLyrics()
+{
+    TagGridModel Model;
+    Model.Load({"D:/test/a.one.mp3","D:/test/b.mp3"},{});
+    Model.Row(0).pendingLrc_="[00:01] one";
+    QVERIFY(Model.Dirty());
+    QCOMPARE(Model.Row(0).LrcPath(),QString("D:/test/a.one.lrc"));
+    QVERIFY(Model.Row(0).Changes().changes_.isEmpty());
+    QVERIFY(Model.index(0,0).data(Qt::ForegroundRole).isValid());
+    Model.Publish({Model.Row(1)},true);
+    QCOMPARE(Model.MissingCount(),1);
+    QVERIFY(!Model.Row(0).Dirty() && Model.Row(1).missing_);
+    Model.Publish({TagRow{"D:/test/a.one.mp3","a.one.mp3","mp3",Kind::Audio}},true);
+    QCOMPARE(Model.MissingCount(),0);
+    QCOMPARE(Model.Row(0).pendingLrc_,QString("[00:01] one"));
+    Model.Renamed({{"D:/test/a.one.mp3","D:/test/c.mp3"}});
+    QCOMPARE(Model.Row(0).LrcPath(),QString("D:/test/c.lrc"));
+    Model.Revert();
+    QVERIFY(!Model.Dirty() && Model.Row(0).pendingLrc_.isEmpty());
+}
+
 void TagUiTests::multiple()
 {
     TagGridModel Model;
     Model.Load({"a.mp3","b.flac","c.txt"},{});
-    QCOMPARE(Model.rowCount(),2);
+    QCOMPARE(Model.rowCount(),3);
+    QCOMPARE(Model.Targets({0,1,2}),QList<int>({0,1}));
     for (int I=0;I<2;++I) {
         auto& R=Model.Row(I);
         R.original_.state_=meta::ReadState::Hit;

@@ -59,6 +59,7 @@
 #include "UIs/cmpPanel.hpp"
 #include "UniqueLibs/tag/tagCommands.hpp"
 #include "UniqueLibs/tag/tagView.hpp"
+#include "batchRenameJournal.hpp"
 #include "builtInFsModel.hpp"
 #include "inputGate.hpp"
 #include "fileJobUi.hpp"
@@ -549,6 +550,19 @@ CommandUiBridge::CommandUiBridge(QWidget* Main) : QObject(Main), main_(Main), ex
                 if(Current.kind_==LocatorKind::Local&&QDir::cleanPath(QString::fromStdString(Current.root_)).compare(Parent,Qt::CaseInsensitive)==0)Model->Refresh();
             }
         }
+        if (auto Node = Guard->tagRenames_.extract(Result.snapshot_.id_); !Node.empty() && Node.mapped()) {
+            Node.mapped()->BatchFinished();
+            const auto& Options = Result.snapshot_.metadata_.options_;
+            if (Options.starts_with("rename-record=") && Result.snapshot_.state_ == hc::operations::JobState::Completed) {
+                const auto Record = hc::filetools::ReadRenameRecord(hc::filetools::RenameJournalDirectory(), QString::fromStdString(Options.substr(14)));
+                if (Record.HasValue() && Record.Value().state_ == hc::filetools::RenameState::Completed) {
+                    QHash<QString,QString> Paths;
+                    for (const auto& Row : Record.Value().rows_)
+                        Paths.insert(QDir::cleanPath(Row.source_.path_),QDir::cleanPath(Row.target_));
+                    Node.mapped()->Renamed(Paths);
+                }
+            }
+        }
         if (Result.snapshot_.metadata_.options_.starts_with("rename-record=")) {
             const auto Folder = QDir::cleanPath(QString::fromStdString(Result.snapshot_.metadata_.source_));
             for (auto* Model : Guard->main_->findChildren<CFSModel*>()) RefreshRenamedFolder(Model, Folder);
@@ -742,14 +756,19 @@ CommandContext CommandUiBridge::Capture(const QModelIndex& Index)
 
 Task<CommandOutcome> CommandUiBridge::Dispatch(const QString& Id, const QVariantMap& Parameters, const QString& Source, const QModelIndex& Index)
 {
-    if (activePanel_ && activePanel_->TagEditor() && Id.startsWith("hc.file.") &&
-        (Id!="hc.file.rename" || !activePanel_->HideSystemView()))
+    if (activePanel_ && activePanel_->TagEditor() && Id.startsWith("hc.file."))
         return Ready<CommandOutcome>(Error{ErrorCategory::Unsupported,"tag-view-active"});
     CommandInvocation Invocation;
     Invocation.id_ = Id.toStdString();
     Invocation.context_ = Id.startsWith("hc.clipboard.") && Id != "hc.clipboard.paste" ? captureFiles(Index, false)
         : Id.startsWith("hc.viewer.") ? captureFiles(Index, Id != "hc.viewer.open")
         : Id.startsWith("hc.file.") ? captureFiles(Index, Id == "hc.file.rename") : Capture(Index);
+    if (activePanel_ && Id.startsWith("hc.navigate.") && Invocation.context_.tabId_.empty()) {
+        if (auto* Model=activePanel_->TagSource()) {
+            Invocation.context_.tabId_=Model->property("hc.tabId").toString().toStdString();
+            Invocation.context_.location_=Model->WorkspaceLocation();
+        }
+    }
     Invocation.permissions_.insert("navigation");
     if (Id.startsWith("hc.file.") || Id == "hc.clipboard.paste") Invocation.permissions_.insert("file-write");
     Invocation.source_ = Source.toStdString();
@@ -1084,7 +1103,14 @@ Result<CommandOutcome> CommandUiBridge::execute(const CommandInvocation& Invocat
         && (Invocation.id_ == "hc.navigate.parent" || Invocation.id_ == "hc.navigate.open"))
         return Error{ErrorCategory::Unavailable, "tab-not-ready"};
     auto* Panel = PanelOf(Model);
-    if (!Panel || PanelModel(Panel) != Model) return Error{ErrorCategory::Cancelled, "tab-not-active"};
+    // 가려진 모델은 현재 태그 탭의 탐색과 승인된 칸 안 이름 변경에만 쓴다.
+    const bool TagNavigation=Panel && Panel->OwnsTagModel(Model) &&
+        (Invocation.id_=="hc.navigate.path" || Invocation.id_.starts_with("hc.navigate.gotoDrive")
+        || Invocation.id_=="hc.navigate.parent" || Invocation.id_=="hc.navigate.refresh"
+        || Invocation.id_=="hc.navigate.forceRefresh" || Invocation.id_=="hc.navigate.cancel");
+    const bool TagRename = Panel && Invocation.id_ == "hc.file.rename" && Invocation.source_ == "inline"
+        && inlineRenameCompletions_.contains(Invocation.correlationId_) && Panel->OwnsTagModel(Model);
+    if (!Panel || (PanelModel(Panel) != Model && !TagRename && !TagNavigation)) return Error{ErrorCategory::Cancelled, "tab-not-active"};
     const auto& Id = Invocation.id_;
     if (Id.starts_with("hc.clipboard.")) return executeClipboard(Invocation, Model);
     const bool DriveRoot = Id.starts_with("hc.navigate.gotoDrive");
@@ -1132,6 +1158,7 @@ Result<CommandOutcome> CommandUiBridge::execute(const CommandInvocation& Invocat
     }
     else if (Id == "hc.navigate.refresh") { Model->setProperty("hc.explicitIconRefresh", true); Model->Refresh(); }
     else if (Id == "hc.navigate.forceRefresh") Model->ForceRefresh();
+    else if (Id == "hc.navigate.parent" && TagNavigation) Panel->ChangeCurrentPath("..", {});
     else if (Id == "hc.navigate.parent") Model->ChangeDirectory("..");
     else if (Id == "hc.navigate.cancel") Model->CancelNavigation();
     else if (Id == "hc.navigate.provider")
@@ -1816,6 +1843,12 @@ void CommandUiBridge::showProperties(const QModelIndex& Index)
     QString Reason;
     const auto Paths = nativeTargetPaths(Index, false, hc::filecontext::MaxDetailed, &Reason);
     if (Paths.isEmpty()) { statusMessage(Reason); return; }
+    ShowProperties(Paths);
+}
+
+void CommandUiBridge::ShowProperties(const QStringList& Paths)
+{
+    if (Paths.isEmpty()) return;
     const auto Owner = main_ ? reinterpret_cast<HWND>(main_->winId()) : nullptr;
     if (Paths.size() == 1) {
         const auto Path = Paths.front().toStdWString();
@@ -1942,12 +1975,14 @@ void CommandUiBridge::RefreshShortcutLabels()
     const auto Process = hc::ui::IndexCommandKeys(Manager->RetrieveForScope(hc::ui::InputScope::ProcessView));
     const auto Service = hc::ui::IndexCommandKeys(Manager->RetrieveForScope(hc::ui::InputScope::ServiceView));
     const auto Registry = hc::ui::IndexCommandKeys(Manager->RetrieveForScope(hc::ui::InputScope::RegistryView));
+    const auto TagKeys = hc::ui::IndexCommandKeys(Manager->RetrieveForScope(hc::ui::InputScope::TagView));
     const auto Environment = hc::ui::IndexCommandKeys(Manager->RetrieveForScope(hc::ui::InputScope::SystemEnvironmentView));
     for (auto It = actions_.begin(); It != actions_.end(); ++It) {
         if (!It.value()) continue;
         auto* Command = It.value().data();
         const hc::ui::TyCommandKeyIndex* Index = &Global;
         switch (hc::ui::HomeScope(It.key())) {
+        case hc::ui::InputScope::TagView: Index = &TagKeys; break;
         case hc::ui::InputScope::CommandLine: Index = &CommandLine; break;
         case hc::ui::InputScope::ProcessView: Index = &Process; break;
         case hc::ui::InputScope::ServiceView: Index = &Service; break;
@@ -2255,7 +2290,7 @@ void CommandUiBridge::createCommandUi()
             // 시스템 보기에서 Ctrl+Q는 반대 패널 상세 보기를 열고 닫는다.
             if (Id == "hc.viewer.quick" && (system_->DetailOpen() || system_->ActiveKind() >= 0)) { system_->ToggleDetail(); return; }
             if (Id == "hc.viewer.close" && system_->CloseDetail()) return;
-            if (Id.startsWith("hc.navigate.gotoDrive") && activePanel_ && activePanel_->HasSystemToolView() && !activePanel_->HideSystemView()) return;
+            if (Id.startsWith("hc.navigate.gotoDrive") && activePanel_ && !activePanel_->TagEditor() && activePanel_->HasSystemToolView() && !activePanel_->HideSystemView()) return;
             if (Id.startsWith("hc.clipboard.")) { Dispatch(Id, {}, "ui", commandIndex()); return; }
             if (Id.startsWith("hc.selection.") && Id != "hc.selection.invert") {
                 auto* Panel = activePanel_.data();
@@ -3192,9 +3227,7 @@ CommandContext CommandUiBridge::captureFiles(const QModelIndex& Index, bool Sing
 
 void CommandUiBridge::PromptFileOperation(const QString& Id, const QString& Source, const QModelIndex& Index)
 {
-    if (activePanel_ && activePanel_->TagEditor()) {
-        if (Id!="hc.file.rename" || !activePanel_->HideSystemView()) return;
-    }
+    if (activePanel_ && activePanel_->TagEditor()) return;
     if (Id == "hc.file.mklink") { PromptLinkCreation(Index); return; }
     // Capture before showing a dialog: a nested Qt event loop can change tabs.
     CommandInvocation Invocation;
@@ -3351,6 +3384,13 @@ void CommandUiBridge::PromptFileOperation(const QString& Id, const QString& Sour
         }
     });
     Poll->start();
+}
+
+void CommandUiBridge::RenameTagFile(hc::tag::TagView* Tags, const QModelIndex& Index, const QString& Name)
+{
+    submitInlineRename(Index, Name, [Guard = QPointer<hc::tag::TagView>(Tags)](hc::ui::InlineRenameResult Result) {
+        if (Guard) Guard->FinishRename(Result);
+    });
 }
 
 void CommandUiBridge::submitInlineRename(const QModelIndex& Index, const QString& Name, std::function<void(hc::ui::InlineRenameResult)> Completion)
@@ -3951,9 +3991,9 @@ Result<CommandOutcome> CommandUiBridge::executeFile(const CommandInvocation& Inv
 }
 
 
-void CommandUiBridge::PromptFileTools(bool Rename, const QModelIndex& Index, const QString& Preset)
+void CommandUiBridge::PromptFileTools(bool Rename, const QModelIndex& Index, const QString& Preset, hc::tag::TagView* Tags)
 {
-    const auto Context = captureFiles(Index, false);
+    const auto Context = Tags ? Capture(Index) : captureFiles(Index, false);
     auto* Model = findModel(Context.tabId_);
     if (!Model || !Model->GetRoot() || !Model->CanUseSnapshot()) return;
     if (!Rename && Model->IsSearchResults()) return;
@@ -4031,6 +4071,21 @@ void CommandUiBridge::PromptFileTools(bool Rename, const QModelIndex& Index, con
                 return Started;
             }};
         hc::ui::BatchRenameDialog Dialog({}, true, main_, Context.selectionManifest_, fileJobs_, std::move(Input));
+        StartRename(Dialog);
+        return;
+    }
+    if (Tags) {
+        if (!Rename || !Supported) return;
+        QStringList Paths;
+        for (int I : Tags->Selected()) Paths.append(Tags->Model()->Row(I).path_);
+        if (Paths.isEmpty()) return;
+        hc::ui::BatchRenameDialog Dialog(Paths, Supported, main_, {}, fileJobs_);
+        // The dialog can close while a background job or its undo is still running.
+        Dialog.onSubmitted_ = [this, Guard = QPointer<hc::tag::TagView>(Tags)](const std::string& Id) {
+            if (Guard) Guard->BatchStarted();
+            tagRenames_[Id] = Guard;
+        };
+        Dialog.SetSelectionOrder(Paths);
         StartRename(Dialog);
         return;
     }

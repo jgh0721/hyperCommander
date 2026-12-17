@@ -35,7 +35,7 @@ namespace {
 
 void ComponentTests::lockedCatalog()
 {
-    for (auto Kind : {Id::ExifTool,Id::XmpToolkit,Id::Chromaprint}) {
+    for (auto Kind : {Id::ExifTool,Id::XmpToolkit}) {
         ComponentManager Manager(Kind);
         QVERIFY(!Manager.Published());
         QCOMPARE(Manager.Install(true),QString("component-unpublished"));
