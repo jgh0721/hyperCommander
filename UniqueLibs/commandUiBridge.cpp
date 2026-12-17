@@ -2359,7 +2359,7 @@ void CommandUiBridge::createCommandUi()
     });
     if (auto* Main = qobject_cast<QMainUI*>(Window)) connect(Main, &QMainUI::sigActivePanelChanged, this, [this, SyncFind](CmpPanel* Panel) { activePanel_ = Panel; SyncFind(); refreshActionState(); });
     Add("hc.search.focus", tr("설정 범위에서 찾기"), [this, QuickFind] { if (environmentCommands_ && environmentCommands_->ActiveView()) environmentCommands_->Execute("hc.systemEnvironment.findCommand"); else if (registryCommands_ && registryCommands_->ActiveView()) registryCommands_->ActiveView()->OpenFind(); else QuickFind->FocusStandard(); });
-    Add("hc.search.everything", tr("Everything에서 찾기"), [QuickFind] { QuickFind->FocusEverything(); });
+    Add("hc.search.everything", tr("파일 색인 서비스에서 찾기"), [QuickFind] { QuickFind->FocusEverything(); });
     Add("hc.search.openLocation", tr("검색 결과의 원본 위치 열기"), [this] { if (activePanel_) activePanel_->OpenSearchLocation(); });
     // 오디오 조작은 명령행·팝오버에 포커스가 있어도 동작한다.
     for (const auto* Id : {"hc.search.focus", "hc.search.everything", "hc.navigate.back", "hc.navigate.forward", "hc.commandLine.activate", "hc.app.activate",

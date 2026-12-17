@@ -39,9 +39,17 @@ struct MenuDefinition {
             }
         };
         Collect(Collect, Defaults);
+        // Stock labels that a later version renamed. menu-bar.json is copied from the defaults on
+        // first run, so a saved menu still carrying one of them was never customized: it follows
+        // the current stock label without rewriting the user's file.
+        static const QHash<QString, QStringList> Renamed{
+            {"find-everything", {"Everything에서 찾기"}},
+        };
         const auto Translate = [&](auto&& Self, QList<MenuNode>& Nodes) -> void {
             for (auto& Node : Nodes) {
-                if (!Node.label_.isEmpty() && Labels.value(Node.id_) == Node.label_)
+                const auto Stock = Labels.value(Node.id_);
+                if (!Stock.isEmpty() && Renamed.value(Node.id_).contains(Node.label_)) Node.label_ = Stock;
+                if (!Node.label_.isEmpty() && Stock == Node.label_)
                     Node.label_ = QCoreApplication::translate("UserMenu", Node.label_.toUtf8().constData());
                 if (!Node.items_.isEmpty()) Self(Self, Node.items_);
             }

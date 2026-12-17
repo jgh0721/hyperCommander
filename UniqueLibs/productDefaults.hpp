@@ -290,7 +290,7 @@ DECLARE_CMD( BuiltInCMD_Forward,                  QObject::tr( "탐색" ),    "h
 DECLARE_CMD( BuiltInCMD_FindCurrent,              QObject::tr( "탐색" ),    "hc.search.focus",
              Qt::ControlModifier | Qt::Key_F,                           QObject::tr( "설정 범위에서 찾기" ) );
 DECLARE_CMD( BuiltInCMD_FindEverything,           QObject::tr( "탐색" ),    "hc.search.everything",
-             Qt::ControlModifier | Qt::AltModifier | Qt::Key_F,         QObject::tr( "Everything에서 찾기" ) );
+             Qt::ControlModifier | Qt::AltModifier | Qt::Key_F,         QObject::tr( "파일 색인 서비스에서 찾기" ) );
 DECLARE_CMD( BuiltInCMD_SearchLocation,           QObject::tr( "탐색" ),    "hc.search.openLocation",
              Qt::Key_unknown,                                          QObject::tr( "검색 결과의 원본 위치 열기" ) );
 
@@ -2273,7 +2273,7 @@ namespace hc::defaults
             "        {\n"
             "          \"id\": \"find-everything\",\n"
             "          \"command\": \"hc.search.everything\",\n"
-            "          \"label\": \"" QT_TRANSLATE_NOOP("UserMenu", "Everything에서 찾기") "\"\n"
+            "          \"label\": \"" QT_TRANSLATE_NOOP("UserMenu", "파일 색인 서비스에서 찾기") "\"\n"
             "        },\n"
             "        {\n"
             "          \"id\": \"search-location\",\n"

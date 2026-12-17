@@ -984,6 +984,30 @@ private slots:
         QVERIFY2(Definition.error_.isEmpty(), qPrintable(Definition.error_)); QCOMPARE(Definition.menus_.size(), 10);
         QVERIFY(hc::defaults::MenuBarDefaults().contains("hc.tag.organize"));
     }
+    void renamedStockLabelFollowsCurrentDefault()
+    {
+        QCOMPARE(FindCommand("hc.search.everything").Desc, QStringLiteral("파일 색인 서비스에서 찾기"));
+        const auto Defaults = QJsonDocument::fromJson(hc::defaults::MenuBarDefaults()).object()["menus"].toArray();
+        const auto Label = [&](const QString& Saved) {
+            // A menu-bar.json written by an earlier version keeps that version's stock label.
+            auto Bytes = hc::defaults::MenuBarDefaults();
+            Bytes.replace(QStringLiteral("파일 색인 서비스에서 찾기").toUtf8(), Saved.toUtf8());
+            auto Definition = MenuDefinition::Parse(Bytes, {}, {"plugins", "automation"});
+            if (!Definition.error_.isEmpty()) return QStringLiteral("error: ") + Definition.error_;
+            Definition.TranslateDefaultLabels(Defaults);
+            const auto Find = [&](auto&& Self, const QList<hc::ui::MenuNode>& Nodes) -> QString {
+                for (const auto& Node : Nodes) {
+                    if (Node.id_ == "find-everything") return Node.label_;
+                    if (const auto Child = Self(Self, Node.items_); !Child.isNull()) return Child;
+                }
+                return {};
+            };
+            return Find(Find, Definition.menus_);
+        };
+        QCOMPARE(Label(QStringLiteral("Everything에서 찾기")), QStringLiteral("파일 색인 서비스에서 찾기"));
+        QCOMPARE(Label(QStringLiteral("파일 색인 서비스에서 찾기")), QStringLiteral("파일 색인 서비스에서 찾기"));
+        QCOMPARE(Label(QStringLiteral("내 색인 검색")), QStringLiteral("내 색인 검색"));
+    }
     void stockSelectionMenuUpgradePreservesUserFile()
     {
         QTemporaryDir Directory; QMenuBar Bar; QAction Select("Select", &Bar), Toggle("Toggle", &Bar);
