@@ -4147,7 +4147,7 @@ void CQuickView::openContent(QtViewerHost& Host, std::shared_ptr<hc::storage::IC
         auto Options = Target.plugin_; Options.writer_ = Writer;
         Choices.push_back({QString::fromStdString(Id), QString::fromStdString(Target.descriptor_.name_), std::move(Options), {}});
     }
-    if (Choices.empty()) { SetInformation(informationText_ + tr("\n\n지원하는 미리보기 처리기가 없습니다.")); return; }
+    if (Choices.empty()) { SetInformation(informationText_); return; }
     if (information_) information_->hide();
     if (!surface_)
     {
@@ -4156,7 +4156,8 @@ void CQuickView::openContent(QtViewerHost& Host, std::shared_ptr<hc::storage::IC
         connect(surface_, &QtViewerSurface::ReturnFocusRequested, this, &CQuickView::ReturnFocusRequested);
         connect(surface_, &QtViewerSurface::FollowSelectionRequested, this, &CQuickView::FollowSelectionRequested);
         connect(surface_, &QtViewerSurface::Failed, this, [this](const QString& Code) {
-            if (!IsPinned()) SetInformation(informationText_ + tr("\n\n미리보기를 열 수 없습니다: %1").arg(hc::ui::ErrorText(Code)));
+            if (!IsPinned()) SetInformation(Code == "viewer-no-match" ? informationText_
+                : informationText_ + tr("\n\n미리보기를 열 수 없습니다: %1").arg(hc::ui::ErrorText(Code)));
         });
     }
     surface_->show(); setFocusProxy(surface_);

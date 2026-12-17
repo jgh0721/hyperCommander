@@ -38,6 +38,10 @@ std::string PreferredBuiltin(const DocumentHandlerCatalog& Catalog, DocumentInte
     }
     return {};
 }
+bool AutomaticView(const DocumentHandlerCatalog& Catalog, const DocumentOpenRequest& Request) {
+    return Request.intent_ == DocumentIntent::View && Catalog.preferBuiltinView_
+        && Catalog.defaultView_ == "builtin.hyperviewer" && Request.documents_.size() == 1;
+}
 bool HasStreamingSmbComicHandler(const DocumentHandlerCatalog& Catalog, DocumentIntent Intent, const EntrySnapshot& Entry) {
     if (Entry.locator_.kind_ != LocatorKind::Smb || Entry.directory_) return false;
     const auto Extension = QFileInfo(QString::fromUtf8(Entry.name_)).suffix().toLower();
@@ -48,6 +52,8 @@ bool HasStreamingSmbComicHandler(const DocumentHandlerCatalog& Catalog, Document
 Result<bool> TryUndeclaredWlx(const hc::plugins::PluginViewerOptions& Options,
     const std::shared_ptr<IContentSource>& Source, const QString& HiddenParent, OperationContext Context) {
     if (HiddenParent.isEmpty()) return false;
+    const auto Key = hc::plugins::WlxLoadCache::Key(Options, Source->Describe(), Options.flags_ & ~lcp_forceshow, false);
+    if (const auto Previous = hc::plugins::WlxLoadCache::Lookup(Key)) return *Previous;
     auto Factory = MakeNativeMaterializer(QDir::tempPath().toStdString()); if (!Factory.HasValue()) return Factory.Failure();
     // ListLoad may inspect or edit its argument. Probe only a private copy,
     // never the user's original, and retain it until the isolated host exits.
@@ -62,7 +68,10 @@ Result<bool> TryUndeclaredWlx(const hc::plugins::PluginViewerOptions& Options,
     auto Opened = Host->ViewerCall(hc::plugins::WireKind::ViewerOpen,
         {{"parent", HiddenParent}, {"file", Path}, {"width", 640}, {"height", 480}, {"flags", Options.flags_ & ~lcp_forceshow}}, Context);
     if (Opened.HasValue()) Host->ViewerCall(hc::plugins::WireKind::ViewerClose, {}, Context);
-    Host->Close(); return Opened.HasValue();
+    Host->Close();
+    if (Opened.HasValue() || Opened.Failure().code_ == "host-viewer-load-rejected")
+        hc::plugins::WlxLoadCache::Remember(Key, Opened.HasValue());
+    return Opened.HasValue();
 }
 bool LooksLikeText(const QByteArray& Sample) {
     // A prefix can end inside a UTF-8/CP949 sequence; trim only that boundary.
@@ -235,7 +244,9 @@ bool DocumentOpenController::Open(const QString& Token) {
             if (std::find(DocumentExtensions.begin(), DocumentExtensions.end(), Ext) != DocumentExtensions.end()) continue;
             Selection.textContent_[Index] = ProbeDocumentText(*Source, Context);
         }
-        if (!PreferredBuiltin(Catalog, Request.intent_, Selection).empty()) return Selection;
+        // With no menu, the real host can test ListLoad in registration order.
+        // A speculative hidden viewer would open a second full copy of every file.
+        if (AutomaticView(Catalog, Request) || !PreferredBuiltin(Catalog, Request.intent_, Selection).empty()) return Selection;
         auto Probed = ProbeDocumentHandlers(Catalog, Request, Selection, Context, HiddenParent);
         if (Probed.HasValue() || Probed.Failure().code_ != "deadline-exceeded" || Context.stopToken_.stop_requested())
             return Probed;
@@ -258,7 +269,8 @@ bool DocumentOpenController::selectHandler(const QString& Token, DocumentOpenReq
     if (Selection.directory_ || !Selection.providerSupported_ || Selection.names_.empty()) { report(Token, "rejected", QString::fromStdString(Resolution.reason_)); return true; }
     DocumentHandlerChoice Choice;
     const auto Preferred = PreferredBuiltin(Catalog, Request.intent_, Selection);
-    if (!Preferred.empty() || Resolution.candidates_.size() == 1) {
+    if (!Preferred.empty() || Resolution.candidates_.size() == 1
+        || (AutomaticView(Catalog, Request) && !Resolution.candidates_.empty())) {
         Choice.handler_ = Preferred.empty() ? Resolution.candidates_.front() : Preferred; for (std::size_t I = 0; I < Request.documents_.size(); ++I) Choice.indexes_.push_back(I);
     } else {
         Choice = DocumentHandlerMenu::Choose(main_, Catalog, Request.intent_, Selection, Resolution);
@@ -274,9 +286,23 @@ bool DocumentOpenController::selectHandler(const QString& Token, DocumentOpenReq
         if (const auto At = Selection.handlerMatches_.find(Choice.handler_); At != Selection.handlerMatches_.end())
             ChosenSelection.handlerMatches_[Choice.handler_].push_back(Index < At->second.size() && At->second[Index]);
     }
+    const bool Automatic = AutomaticView(Catalog, Request);
     Request.documents_ = std::move(Inputs);
     if (!Request.stillCurrent_()) { report(Token, "rejected", "document-context-changed"); return true; }
-    prepare(Token, std::move(Request), Catalog.targets_.at(Choice.handler_), std::move(ChosenSelection)); return true;
+    auto Target = Catalog.targets_.at(Choice.handler_);
+    if (Automatic) {
+        Target.automaticViewers_ = [Catalog = catalog_, Name = ChosenSelection.names_.front()] {
+            const auto Current = Catalog();
+            std::vector<hc::plugins::PluginViewerOptions> Options;
+            for (const auto& Handler : Current.registry_.Handlers()) {
+                if (Handler.kind_ != HandlerKind::Plugin || Handler.stableId_.starts_with("builtin.")
+                    || !DocumentHandlerResolver::Supports(Handler, DocumentIntent::View, {Name})) continue;
+                Options.push_back(Current.targets_.at(Handler.stableId_).plugin_);
+            }
+            return Options;
+        };
+    }
+    prepare(Token, std::move(Request), std::move(Target), std::move(ChosenSelection)); return true;
 }
 QStringList DocumentOpenController::ProductEditorPrefix(const QStringList& Files)
 {

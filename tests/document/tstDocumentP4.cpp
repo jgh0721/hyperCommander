@@ -339,7 +339,11 @@ private slots:
         QCOMPARE(DocumentHandlerResolver::Resolve(Catalog.registry_, DocumentIntent::View,
             {{"setup.inf"}, false, true, {true}}).candidates_, std::vector<std::string>{"builtin.hyperviewer"});
         QCOMPARE(Candidates("setup.inf", DocumentIntent::Edit), std::vector<std::string>{"builtin.hypereditor"});
-        QCOMPARE(Candidates("tool.EXE", DocumentIntent::View), std::vector<std::string>{Target.descriptor_.stableId_});
+        // A self-extracting image book and an ordinary PE share the EXE suffix.
+        // The viewer must retain the plugin when the archive reader declines.
+        QCOMPARE(Candidates("tool.EXE", DocumentIntent::View),
+            (std::vector<std::string>{"builtin.hyperviewer", Target.descriptor_.stableId_}));
+        QCOMPARE(Candidates("tool.DLL", DocumentIntent::View), std::vector<std::string>{Target.descriptor_.stableId_});
 
         Options.applicationRule_ = QJsonObject{{"mode", "extensions"}, {"extensions", QJsonArray{"exe", "png"}}};
         Target = BuildPluginViewerTarget("PEViewer.wlx64", Options, {"exe", "dll"});

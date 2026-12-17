@@ -276,12 +276,31 @@ void QtViewerSurface::ConfigurePlugins(QtPluginViewerController* Controller, Vie
         if (!Details.documentChannel_) Status += Details.directOriginal_
             ? tr(" · 원본 직접 저장 · 충돌 처리는 플러그인 담당") : tr(" · 읽기 전용 복사본");
         S.status_->setText(Status);
+        if (S.previewPinned_ && hasFocus()) S.pluginViewer_->EnterPreview();
         emit Ready(Id);
     });
-    connect(S.pluginViewer_, &QtPluginViewerSurface::Failed, this, [this](const QString& Code) { if (state_->selectedPlugin_ || state_->automaticPlugin_) fail(Code); });
+    connect(S.pluginViewer_, &QtPluginViewerSurface::Failed, this, [this](const QString& Code) {
+        auto& S = *state_;
+        if (S.request_.purpose_ == ViewerPurpose::QuickPreview && !S.ready_ && S.selectedPlugin_
+            && S.selectedPlugin_->id_ == "builtin.hyperviewer" && S.request_.provider_ != "wlx"
+            && QtPluginViewerSurface::IsFormatRejection(Code)) {
+            if (S.request_.provider_ == "preview-builtin" && S.previewChoices_.size() > 1) {
+                S.request_.provider_ = "preview-plugins"; reopen(); return;
+            }
+            fail("viewer-no-match"); return;
+        }
+        if (S.selectedPlugin_ || S.automaticPlugin_) fail(Code);
+    });
     connect(S.pluginViewer_, &QtPluginViewerSurface::NoMatch, this, [this] {
         if (!state_->automaticPlugin_) return;
-        if (state_->request_.purpose_ == ViewerPurpose::QuickPreview) { fail("viewer-no-match"); return; }
+        if (state_->request_.purpose_ == ViewerPurpose::QuickPreview) {
+            auto& S = *state_;
+            if (S.request_.provider_ != "preview-plugins" && !S.previewChoices_.empty()
+                && S.previewChoices_.front().id_ == "builtin.hyperviewer") {
+                S.request_.provider_ = "preview-last"; reopen(); return;
+            }
+            fail("viewer-no-match"); return;
+        }
         state_->request_.provider_.clear(); reopen();
     });
     connect(S.pluginViewer_, &QtPluginViewerSurface::CloseRequested, this, [this] {
@@ -364,26 +383,38 @@ void QtViewerSurface::Open(std::shared_ptr<hc::storage::IContentSource> Source, 
 }
 void QtViewerSurface::reopen()
 {
-    if (IsPinned()) return;
-    auto Request = state_->request_; auto SelectedPlugin = state_->selectedPlugin_; Close(); state_->request_ = std::move(Request); auto& S = *state_;
-    if (S.pluginViewer_ && (S.request_.provider_ == "wlx-auto" || S.request_.provider_ == "wlx-force"))
+    auto& S = *state_;
+    // Entering the preview while it loads pins the file, not the failed
+    // candidate. Only continue the same initial request, never a live editor.
+    const bool Pinned = IsPinned();
+    if (Pinned && (S.ready_ || (S.request_.provider_ != "preview-plugins" && S.request_.provider_ != "preview-last"))) return;
+    auto Request = S.request_; auto SelectedPlugin = S.selectedPlugin_;
+    Close(); S.request_ = std::move(Request); S.previewPinned_ = Pinned;
+    const bool Preview = S.request_.purpose_ == ViewerPurpose::QuickPreview;
+    const bool Builtin = Preview && (S.request_.provider_ == "preview-builtin" || S.request_.provider_ == "preview-last");
+    if (S.pluginViewer_ && (S.request_.provider_ == "wlx-auto" || S.request_.provider_ == "wlx-force" || S.request_.provider_ == "preview-plugins"))
     {
         S.automaticPlugin_ = true;
         // Capture names and options together; later settings edits must not
         // change the identity associated with the selected candidate index.
         S.automaticChoices_ = S.request_.purpose_ == ViewerPurpose::QuickPreview ? currentPreviewChoices()
             : S.pluginChoices_ ? S.pluginChoices_() : std::vector<PluginViewerChoice>{};
+        // A built-in document can still reject the format asynchronously.
+        // Keep it in its own step, including when a warm helper is reused.
+        if (Preview) std::erase_if(S.automaticChoices_, [](const auto& Choice) { return Choice.id_ == "builtin.hyperviewer"; });
         std::vector<hc::plugins::PluginViewerOptions> Candidates;
         for (const auto& Choice : S.automaticChoices_)
         { auto Options = Choice.options_; Options.purpose_ = S.request_.purpose_; Candidates.push_back(std::move(Options)); }
         hc::plugins::PluginViewerSelectionPolicy Policy; Policy.force_ = S.request_.provider_ == "wlx-force";
-        Policy.builtinProbe_ = CanViewBuiltinMultimedia;
+        if (!Preview || (S.request_.provider_ == "wlx-auto" && !S.previewChoices_.empty()
+            && S.previewChoices_.front().id_ == "builtin.hyperviewer")) Policy.builtinProbe_ = CanViewBuiltinMultimedia;
         S.pages_->setCurrentWidget(S.pluginViewer_); setFocusProxy(S.pluginViewer_); S.searchBar_->hide();
         for (auto* Action : S.builtinActions_) Action->setEnabled(false);
         S.status_->setText(tr("뷰어를 자동 선택하는 중…")); S.stop_->setEnabled(true);
         S.pluginViewer_->OpenAutomatic(std::move(Candidates), S.request_.source_, std::move(Policy)); return;
     }
-    if (S.request_.provider_ == "wlx" && SelectedPlugin && S.pluginViewer_)
+    if (Builtin) SelectedPlugin = S.previewChoices_.front();
+    if ((Builtin || S.request_.provider_ == "wlx") && SelectedPlugin && S.pluginViewer_)
     {
         S.selectedPlugin_ = std::move(SelectedPlugin); S.pages_->setCurrentWidget(S.pluginViewer_); setFocusProxy(S.pluginViewer_);
         S.searchBar_->hide(); for (auto* Action : S.builtinActions_) Action->setEnabled(false);
@@ -401,24 +432,26 @@ void QtViewerSurface::reopen()
 void QtViewerSurface::OpenPreview(std::shared_ptr<hc::storage::IContentSource> Source, std::vector<PluginViewerChoice> Choices)
 {
     if (IsPinned()) return;
+    const auto Mode = state_->pluginSelection_ ? state_->pluginSelection_() : PluginViewerSelectionMode::Manual;
+    const bool BuiltinFirst = !Choices.empty() && Choices.front().id_ == "builtin.hyperviewer"
+        && (Mode == PluginViewerSelectionMode::Manual || Choices.size() == 1);
     // A following preview keeps its own helper; replace only its clean document.
     // Full-view windows never enter this path.
-    if (state_->request_.purpose_ == ViewerPurpose::QuickPreview && state_->pluginViewer_
+    if (BuiltinFirst && state_->request_.purpose_ == ViewerPurpose::QuickPreview && state_->pluginViewer_
         && state_->selectedPlugin_ && state_->selectedPlugin_->id_ == "builtin.hyperviewer"
-        && !Choices.empty() && Choices.front().id_ == "builtin.hyperviewer"
         && Choices.front().options_.approval_.approved_
         && Choices.front().options_.approval_.reviewed_ == state_->selectedPlugin_->options_.approval_.reviewed_
         && Choices.front().options_.binaryPath_ == state_->selectedPlugin_->options_.binaryPath_
         && state_->pluginViewer_->ReusePreview(Choices.front().options_, Source)) {
         state_->request_.source_ = std::move(Source); state_->ready_ = false;
-        state_->selectedPlugin_ = Choices.front(); state_->previewChoices_ = Choices;
-        state_->automaticChoices_ = std::move(Choices); return;
+        state_->request_.provider_ = "preview-builtin";
+        state_->selectedPlugin_ = Choices.front(); state_->previewChoices_ = std::move(Choices); return;
     }
     state_->previewChoices_ = std::move(Choices);
     state_->request_ = ViewerRequest{};
     state_->request_.source_ = std::move(Source);
     state_->request_.purpose_ = ViewerPurpose::QuickPreview;
-    state_->request_.provider_ = "wlx-force";
+    state_->request_.provider_ = BuiltinFirst ? "preview-builtin" : Mode == PluginViewerSelectionMode::Force ? "wlx-force" : "wlx-auto";
     reopen();
 }
 void QtViewerSurface::Close()

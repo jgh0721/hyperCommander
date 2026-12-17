@@ -484,6 +484,9 @@ CommandUiBridge::CommandUiBridge(QWidget* Main) : QObject(Main), main_(Main), ex
         }
         return hc::document::BuildDocumentHandlerCatalog(hc::settings::AppSettings(), QCoreApplication::applicationDirPath(), std::move(Plugins));
     }, [this](const auto& Target, auto Inputs, auto Completion) {
+        if (Target.automaticViewers_)
+            return viewers_->OpenPlugin(Target.plugin_, std::move(Inputs), QString::fromStdString(Target.descriptor_.name_),
+                std::move(Completion), Target.automaticViewers_) != nullptr;
         if (Target.descriptor_.delivery_ == hc::document::FileDelivery::OnePerProcess) {
             auto Left = std::make_shared<std::size_t>(Inputs.size()); auto Failed = std::make_shared<bool>(false);
             const auto Ready = [Left, Failed, Completion](bool Success, const QString& Error) { if (*Failed) return; if (!Success) { *Failed = true; Completion(false, Error); } else if (--*Left == 0) Completion(true, {}); };

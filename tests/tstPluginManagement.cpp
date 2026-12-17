@@ -41,6 +41,22 @@ auto install(const QString& Source, const QString& Root) {
 class PluginManagementTests : public QObject {
     Q_OBJECT
 private slots:
+    void quickPreviewSelectionRoundTrip() {
+        using Mode = QtViewerSurface::PluginViewerSelectionMode;
+        QTemporaryDir Temp; hc::settings::Repository Settings(Temp.path());
+        QPluginManagementPage Page; Page.Load(Settings);
+        auto* Choice = Page.findChild<QComboBox*>("pluginViewerSelection"); QVERIFY(Choice);
+        QCOMPARE(Choice->currentData().toString(), QString("manual"));
+        for (const auto& [Key, Expected] : std::initializer_list<std::pair<QString, Mode>>{
+            {"automatic", Mode::Automatic}, {"force", Mode::Force}, {"manual", Mode::Manual}}) {
+            Choice->setCurrentIndex(Choice->findData(Key));
+            QVERIFY(Page.Save(Settings)); QVERIFY(Settings.Commit());
+            hc::settings::Repository Reload(Temp.path());
+            QCOMPARE(QPluginHostSettings::ViewerSelection(Reload), Expected);
+            Page.Load(Reload);
+            QCOMPARE(Choice->currentData().toString(), Key);
+        }
+    }
     void wlxNativeDetectionLoadsAndRestores() {
         using namespace hc::plugins;
         QTemporaryDir Temp; const auto Root = QCoreApplication::applicationDirPath();

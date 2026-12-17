@@ -24,6 +24,14 @@ extern "C" void __stdcall ListSetDefaultParams(ListDefaultParamStruct* Parameter
         && Parameters->PluginInterfaceVersionHi == 2 && Parameters->PluginInterfaceVersionLow == 10
         && std::memchr(Parameters->DefaultIniName, '\0', MAX_PATH);
     if (!valid_) return;
+    // These two packages share the product's lsplugin.ini. Give each its own
+    // native detection behavior without relying on a settings override.
+    if (GetModuleHandleW(L"undeclared.wlx64") || GetModuleHandleW(L"declared.wlx64")) {
+        setting_ = 123;
+        if (GetModuleHandleW(L"undeclared.wlx64")) strcpy_s(mode_, "empty-exe");
+        else strcpy_s(expression_, "EXT=\"EXE\"|EXT=\"DLL\"");
+        return;
+    }
     GetPrivateProfileStringA("fixture", "mode", "normal", mode_, sizeof(mode_), Parameters->DefaultIniName);
     setting_ = GetPrivateProfileIntA("fixture", "value", -1, Parameters->DefaultIniName);
     GetPrivateProfileStringA("fixture", "expression", "EXT=\"TXT\"", expression_, sizeof(expression_), Parameters->DefaultIniName);
@@ -37,16 +45,20 @@ extern "C" void __stdcall ListGetDetectString(char* Buffer, int Capacity)
     if (std::strcmp(mode_, "crash-detect") == 0) Crash();
     if (std::strcmp(mode_, "unterminated") == 0) { std::memset(Buffer, 'X', Capacity); return; }
     if (std::strcmp(mode_, "maximum") == 0) { std::memset(Buffer, 'X', Capacity - 1); Buffer[Capacity - 1] = '\0'; return; }
-    if (std::strcmp(mode_, "empty") == 0) { Buffer[0] = '\0'; return; }
+    if (std::strcmp(mode_, "empty") == 0 || std::strcmp(mode_, "empty-exe") == 0) { Buffer[0] = '\0'; return; }
     if (std::strcmp(mode_, "ansi") == 0) { const char Bytes[] = {'[', '0', ']', '=', '"', char(0xe9), '"', '\0'}; memcpy_s(Buffer, Capacity, Bytes, sizeof(Bytes)); return; }
     const auto Expression = valid_ && defaultsCount_ == 1 && detectCount_ == 1 && sdkThread_ == GetCurrentThreadId()
         && setting_ == 123 ? expression_ : "SDK_ORDER_ERROR";
     strcpy_s(Buffer, Capacity, Expression);
 }
-extern "C" HWND __stdcall ListLoadW(HWND Parent, wchar_t*, int Flags)
+extern "C" HWND __stdcall ListLoadW(HWND Parent, wchar_t* Path, int Flags)
 {
     if (!valid_ || defaultsCount_ != 1 || setting_ != 123 || sdkThread_ != GetCurrentThreadId()) return nullptr;
     if (std::strcmp(mode_, "reject") == 0) return nullptr;
+    if (std::strcmp(mode_, "empty-exe") == 0) {
+        const auto* Extension = Path ? wcsrchr(Path, L'.') : nullptr;
+        if (!Extension || _wcsicmp(Extension, L".exe") != 0) return nullptr;
+    }
     if (std::strcmp(mode_, "require-force") == 0 && !(Flags & lcp_forceshow)) return nullptr;
     return CreateWindowExW(0, L"STATIC", L"WLX SDK initialized", WS_CHILD | WS_VISIBLE,
         0, 0, 100, 40, Parent, nullptr, GetModuleHandleW(nullptr), nullptr);

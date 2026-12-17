@@ -15,7 +15,8 @@ public:
     QDialog* OpenFull(std::shared_ptr<hc::storage::IContentSource> Source);
     QDialog* OpenPlugin(hc::plugins::PluginViewerOptions Options,
         std::vector<hc::plugins::HostedViewerSession::DocumentInput> Inputs, const QString& Title,
-        std::function<void(bool, const QString&)> Completion = {});
+        std::function<void(bool, const QString&)> Completion = {},
+        std::function<std::vector<hc::plugins::PluginViewerOptions>()> AutomaticViewers = {});
     void PreparePlugin(hc::plugins::PluginViewerOptions Options);
     void CloseAll();
     bool IsIdle() const;

@@ -7,6 +7,7 @@ Welcome to HyperCommander's documentation!
 
    modules
    tags
+   plugins
    lua_api
 
 Indices and tables

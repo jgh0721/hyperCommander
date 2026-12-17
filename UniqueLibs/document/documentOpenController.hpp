@@ -17,6 +17,8 @@ struct DocumentHandlerTarget {
     // EXE handlers do not transfer authority to a materialized copy.
     bool productEditor_ = false;
     bool rhwpEditor_ = false;
+    // Re-read the current approvals if the built-in viewer declines a single file.
+    std::function<std::vector<hc::plugins::PluginViewerOptions>()> automaticViewers_;
 };
 struct DocumentHandlerCatalog {
     DocumentHandlerRegistry registry_;

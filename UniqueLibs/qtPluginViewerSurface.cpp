@@ -229,6 +229,15 @@ QtPluginViewerSurface::QtPluginViewerSurface(QtPluginViewerController* Controlle
     timer_ = new QTimer(this); timer_->setInterval(16); connect(timer_, &QTimer::timeout, this, &QtPluginViewerSurface::poll);
 }
 QtPluginViewerSurface::~QtPluginViewerSurface() { Close(); }
+bool QtPluginViewerSurface::IsFormatRejection(const QString& Code)
+{
+    // A suffix can only suggest an image book, database, PDF or text file.
+    // Never retry permission, integrity, cancellation or resource failures.
+    return Code == "7zip-format-not-recognized" || Code == "image-book-no-images"
+        || Code == "document-sqlite-not-database" || Code == "document-pdf-invalid-header"
+        || Code == "document-text-nul-or-surrogate" || Code == "document-decode-invalid"
+        || Code == "document-image-codec-unavailable-or-corrupt";
+}
 void QtPluginViewerSurface::Prepare(PluginViewerOptions Options)
 { open({std::move(Options)}, {}, {}, true); }
 void QtPluginViewerSurface::Open(PluginViewerOptions Options, std::shared_ptr<IContentSource> Source)

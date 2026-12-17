@@ -128,6 +128,32 @@ private slots:
         QVERIFY(Rejected.HasValue()); QTRY_VERIFY_WITH_TIMEOUT(Rejected.Value()->Details().idle_, 5000);
         QVERIFY(Rejected.Value()->Details().noMatch_);
     }
+    void rejectedUndeclaredPreviewReusesRevision()
+    {
+        QTemporaryDir Directory; PluginViewerOptions Options;
+        QVERIFY(candidate(Directory.filePath("plugin"), Options, "0", "empty-exe"));
+        Options.purpose_ = hc::viewer::ViewerPurpose::QuickPreview;
+        QWidget Parent; Parent.resize(320, 200); Parent.show();
+        std::atomic<unsigned> Copies = 0;
+        PluginViewerService Service([&] { ++Copies; return MakeNativeMaterializer(Directory.path().toStdString()); });
+        const auto Drain = qScopeGuard([&] { Service.CancelAll(); while (!Service.IsIdle()) QTest::qWait(10); });
+        auto Source = std::make_shared<ObservedContent>(std::make_shared<Observation>());
+        for (int Attempt = 0; Attempt < 2; ++Attempt) {
+            auto Opened = Service.OpenAutomatic({Options}, Source, QString::number(Parent.winId(), 16), 320, 200);
+            QVERIFY(Opened.HasValue());
+            QTRY_VERIFY_WITH_TIMEOUT(Service.IsIdle(), 5000);
+            QVERIFY(Opened.Value()->Details().noMatch_);
+            QCOMPARE(Copies.load(), 1u);
+        }
+        auto Entry = Source->Describe();
+        const auto Key = WlxLoadCache::Key(Options, Entry, 0, false);
+        QVERIFY(WlxLoadCache::Lookup(Key) == false);
+        ++Entry.modifiedUtcMs_;
+        QVERIFY(!WlxLoadCache::Lookup(WlxLoadCache::Key(Options, Entry, 0, false)));
+        --Entry.modifiedUtcMs_;
+        Options.approval_.reviewed_.sha256_[0] ^= 1;
+        QVERIFY(!WlxLoadCache::Lookup(WlxLoadCache::Key(Options, Entry, 0, false)));
+    }
     void builtinProbeRunsOnWorker()
     {
         QTemporaryDir Directory; PluginViewerOptions Options;

@@ -49,6 +49,7 @@ class QtPluginViewerSurface final : public QWidget
 public:
     explicit QtPluginViewerSurface(QtPluginViewerController* Controller, QWidget* Parent = nullptr);
     ~QtPluginViewerSurface() override;
+    static bool IsFormatRejection(const QString& Code);
     void Prepare(hc::plugins::PluginViewerOptions Options);
     void Open(hc::plugins::PluginViewerOptions Options, std::shared_ptr<hc::storage::IContentSource> Source);
     void OpenAutomatic(std::vector<hc::plugins::PluginViewerOptions> Candidates,

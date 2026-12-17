@@ -660,6 +660,7 @@ private slots:
                 || QString::fromLatin1(QTest::currentTestFunction()) == "columnDownloadsAutoSwitchUi"
                 || QString::fromLatin1(QTest::currentTestFunction()) == "everythingViewerUi"
                 || QString::fromLatin1(QTest::currentTestFunction()) == "realWlxQuickPreviewUi"
+                || QString::fromLatin1(QTest::currentTestFunction()) == "wlxExecutableUi"
                 || QString::fromLatin1(QTest::currentTestFunction()) == "quickPreviewIndependentDocumentUi"
                 || QString::fromLatin1(QTest::currentTestFunction()) == "quickPreviewKeyboardReturnUi"
                 || QString::fromLatin1(QTest::currentTestFunction()) == "navigationUpdateAfterShortcutUi"
@@ -10854,6 +10855,144 @@ private slots:
         }
     }
 
+    void wlxExecutableUi_data()
+    {
+        QTest::addColumn<QString>("Mode");
+        QTest::addColumn<QString>("Suffix");
+        QTest::addColumn<QString>("Expected");
+        QTest::newRow("manual") << "manual" << "exe" << "undeclared";
+        QTest::newRow("automatic") << "automatic" << "exe" << "undeclared";
+        QTest::newRow("force") << "force" << "exe" << "undeclared";
+        QTest::newRow("reject") << "manual" << "dll" << "declared";
+        QTest::newRow("reordered") << "manual" << "exe" << "declared";
+        QTest::newRow("information") << "manual" << "exe" << "";
+        QTest::newRow("builtin-text") << "manual" << "txt" << "builtin";
+        QTest::newRow("plugin-text") << "automatic" << "txt" << "declared";
+        QTest::newRow("builtin-image") << "automatic" << "png" << "builtin";
+        QTest::newRow("plugin-image") << "automatic" << "png" << "declared";
+        QTest::newRow("force-image") << "force" << "png" << "declared";
+    }
+    void wlxExecutableUi()
+    {
+        using namespace hc::plugins;
+        QFETCH(QString, Mode); QFETCH(QString, Suffix); QFETCH(QString, Expected);
+        const auto Row = QString::fromLatin1(QTest::currentDataTag());
+        auto& Settings = hc::settings::AppSettings();
+        const auto Original = Settings.Read(hc::settings::Section::Plugins);
+        const auto Workspace = main_->CaptureWorkspace();
+        QTemporaryDir Content, First, Second;
+        QVERIFY(Content.isValid() && First.isValid() && Second.isValid());
+        const auto Restore = qScopeGuard([&] {
+            for (auto* Preview : main_->findChildren<CQuickView*>())
+                QMetaObject::invokeMethod(Preview, "CloseRequested", Qt::DirectConnection);
+            for (auto* Window : main_->findChildren<QDialog*>("hc.document.workspace")) Window->reject();
+            Settings.Put(hc::settings::Section::Plugins, Original);
+            TyStPlugInMgr::GetInstance()->Refresh();
+            main_->RestoreWorkspace(Workspace);
+            QVERIFY(QTest::qWaitFor([&] {
+                for (auto* Panel : panels_) if (model(Panel)->IsLoading()) return false;
+                return !main_->findChild<CQuickView*>() && !main_->findChild<QDialog*>("hc.document.workspace");
+            }, 10000));
+        });
+        QJsonArray Entries;
+        if (!Expected.isEmpty()) {
+            for (const auto& Name : {QString("undeclared"), QString("declared")}) {
+                PluginViewerOptions Options;
+                QVERIFY(configureWlx(Options, Name == "declared" ? Second : First, Name));
+                Entries.append(QJsonObject{{"path", Options.binaryPath_}, {"hostManifest", Options.manifestPath_},
+                    {"hostEnabled", true}, {"hostReviewed", hc::settings::JsonObject(EncodeManifest(Options.approval_.reviewed_))},
+                    {"application", QJsonObject{{"version", 1}, {"mode", "all"}, {"enabled", true}}}});
+            }
+            if (Row == "reordered") Entries.prepend(Entries.takeAt(1));
+            if (Suffix == "txt" || Suffix == "png") {
+                auto Declared = Entries.last().toObject();
+                Declared["detectOverride"] = true;
+                Declared["detect"] = Row == "plugin-image" ? "MULTIMEDIA & EXT=\"PNG\""
+                    : Row == "force-image" ? "FORCE & EXT=\"PNG\"" : "EXT=\"PNG\" | EXT=\"TXT\"";
+                Entries[1] = Declared;
+            }
+        }
+        auto Plugins = Original.toObject();
+        const QJsonObject Rule{{"version", 1}, {"enabled", true}, {"mode", "excludeExtensions"}, {"extensions", QJsonArray{}}};
+        Plugins["builtin"] = QJsonObject{{"builtin.sevenzip", QJsonObject{{"application", Rule}}},
+            {"builtin.alzegg", QJsonObject{{"application", Rule}}}};
+        Plugins["preferBuiltinView"] = true;
+        Plugins["viewerSelection"] = Mode;
+        Plugins["wcx"] = QJsonArray{};
+        Plugins["wlx"] = Entries;
+        const auto Name = Row + "." + Suffix;
+        if (Suffix == "txt") {
+            QFile File(Content.filePath(Name)); QVERIFY(File.open(QIODevice::WriteOnly));
+            QVERIFY(File.write("preview text") > 0);
+        } else if (Suffix == "png") {
+            QImage Image(100, 100, QImage::Format_RGB32); Image.fill(Qt::blue); QVERIFY(Image.save(Content.filePath(Name)));
+        } else QVERIFY(QFile::copy(QCoreApplication::applicationDirPath() + "/hc_wlx_sdk_fixture.wlx64", Content.filePath(Name)));
+        QVERIFY(Settings.Put(hc::settings::Section::Plugins, Plugins));
+        TyStPlugInMgr::GetInstance()->Refresh();
+        auto* Source = panels_.front();
+        static_cast<CFSModel*>(model(Source))->SetProviderEnabled(true);
+        Source->ChangeCurrentPath(QDir::toNativeSeparators(Content.path()), {});
+        QTRY_VERIFY_WITH_TIMEOUT(!model(Source)->IsLoading(), 10000);
+        auto* Grid = qobject_cast<CGridView*>(Source->GetFocusView(Source->CurrentTabIndex())); QVERIFY(Grid);
+        QModelIndex Selected;
+        for (int Index = 0; Index < Grid->BaseView()->modelController()->getGridRowCount(); ++Index) {
+            Grid->BaseView()->setFocusedRowIndex(Index);
+            auto Item = Grid->BaseView()->focusedRow().modelIndex(0);
+            while (const auto* Proxy = qobject_cast<const QAbstractProxyModel*>(Item.model())) Item = Proxy->mapToSource(Item);
+            if (model(Source)->GetName(Item) == Name) { Selected = Item; break; }
+        }
+        QVERIFY(Selected.isValid());
+        const auto Focus = [&] {
+            main_->activateWindow(); QApplication::setActiveWindow(main_);
+            Source->sig_NotifyPanelActivated(); Grid->EnsureKeyboardFocusOnView();
+        };
+        Focus(); QVERIFY(QApplication::focusWidget());
+        QTest::keyClick(QApplication::focusWidget(), Qt::Key_Q, Qt::ControlModifier);
+        QTRY_VERIFY(main_->findChild<CQuickView*>());
+        auto* Quick = main_->findChild<CQuickView*>();
+        const auto Information = [&] {
+            auto* Label = Quick->findChild<QLabel*>("hc.quickInformation");
+            return Label && Label->isVisible() ? Label->text() : QString{};
+        };
+        if (Expected.isEmpty()) {
+            QTRY_VERIFY_WITH_TIMEOUT(Information().contains(Name) && Information().contains("byte"), 15000);
+            QVERIFY(!Information().contains("7zip-"));
+            QVERIFY(!Information().contains("viewer-no-match"));
+            return;
+        }
+        const auto Provider = Expected == "builtin" ? QString("dopus-viewer.builtin.hyperviewer") : "wlx.hc.test." + Expected;
+        QTRY_VERIFY_WITH_TIMEOUT(Quick->findChild<QtPluginViewerSurface*>(), 10000);
+        auto* Preview = Quick->findChild<QtPluginViewerSurface*>();
+        auto* Surface = Quick->findChild<QtViewerSurface*>(); QVERIFY(Surface);
+        if (Row == "reordered") Surface->Pin();
+        QTRY_VERIFY2_WITH_TIMEOUT(Preview->IsReady() && Preview->Snapshot().source_.name_ == Name.toStdString(),
+            qPrintable(Information()), 15000);
+        QCOMPARE(QString::fromStdString(Preview->Snapshot().provider_), Provider);
+        if (Row == "reordered") {
+            QVERIFY(Surface->IsPinned());
+            Surface->Close(); // The read-only fixture has no edits to confirm.
+        }
+        if (Row == "manual") {
+            auto* Menu = Quick->findChild<QMenu*>("hc.viewer.plugins"); QVERIFY(Menu);
+            QMetaObject::invokeMethod(Menu, "aboutToShow", Qt::DirectConnection);
+            QAction* Explicit = nullptr;
+            for (auto* Action : Menu->actions()) if (Action->text() == "declared.wlx64") Explicit = Action;
+            QVERIFY(Explicit && Explicit->isEnabled()); Explicit->trigger();
+            QTRY_VERIFY_WITH_TIMEOUT(Preview->IsReady(), 10000);
+            QCOMPARE(Preview->Snapshot().provider_, std::string("wlx.hc.test.declared"));
+        }
+        Focus(); QVERIFY(QApplication::focusWidget());
+        QTest::keyClick(QApplication::focusWidget(), Qt::Key_Q, Qt::ControlModifier);
+        QTRY_VERIFY(!main_->findChild<CQuickView*>());
+        if (Suffix == "png" || Suffix == "txt") return;
+        Focus(); QVERIFY(QApplication::focusWidget());
+        QTest::keyClick(QApplication::focusWidget(), Qt::Key_F3);
+        QTRY_VERIFY_WITH_TIMEOUT(main_->findChild<QDialog*>("hc.document.workspace"), 15000);
+        auto* Full = main_->findChild<QDialog*>("hc.document.workspace");
+        auto* Viewer = Full->findChild<QtPluginViewerSurface*>(); QVERIFY(Viewer);
+        QTRY_VERIFY2_WITH_TIMEOUT(Viewer->IsReady(), qPrintable(Full->windowTitle()), 15000);
+        QCOMPARE(QString::fromStdString(Viewer->Snapshot().provider_), Provider);
+    }
     void realWlxQuickPreviewUi()
     {
         using namespace hc::plugins;
@@ -25937,13 +26076,15 @@ private:
         qInfo() << "WLX native keyboard focus verified, PID:" << Process << "key:" << Key << "control:" << Control;
         return SendInput(static_cast<UINT>(Inputs.size()), Inputs.data(), sizeof(INPUT)) == Inputs.size();
     }
-    bool configureWlx(hc::plugins::PluginViewerOptions& Options, const QTemporaryDir& Directory)
+    bool configureWlx(hc::plugins::PluginViewerOptions& Options, const QTemporaryDir& Directory, const QString& SdkName = {})
     {
         using namespace hc::plugins;
-        Options.binaryPath_ = Directory.filePath("viewer.wlx64");
-        if (!QFile::copy(QCoreApplication::applicationDirPath() + "/hc_wlx_fixture.wlx64", Options.binaryPath_)) return false;
+        Options.binaryPath_ = Directory.filePath(SdkName.isEmpty() ? "viewer.wlx64" : SdkName + ".wlx64");
+        const auto Fixture = SdkName.isEmpty() ? "/hc_wlx_fixture.wlx64" : "/hc_wlx_sdk_fixture.wlx64";
+        if (!QFile::copy(QCoreApplication::applicationDirPath() + Fixture, Options.binaryPath_)) return false;
         QFile File(Options.binaryPath_); if (!File.open(QIODevice::ReadOnly)) return false;
-        PluginManifest Manifest; Manifest.id_ = "hc.test.product-wlx"; Manifest.version_ = "1"; Manifest.binary_ = "viewer.wlx64";
+        PluginManifest Manifest; Manifest.id_ = SdkName.isEmpty() ? "hc.test.product-wlx" : "hc.test." + SdkName.toStdString();
+        Manifest.version_ = "1"; Manifest.binary_ = QFileInfo(Options.binaryPath_).fileName().toStdString();
         Manifest.format_ = PluginFormat::Wlx; Manifest.extensions_ = {Extension::Viewer}; Manifest.permissions_ = {Permission::ReadContent, Permission::UserInterface};
         Manifest.sha256_ = QCryptographicHash::hash(File.readAll(), QCryptographicHash::Sha256).toHex().toStdString(); File.close();
         Options.manifestPath_ = Directory.filePath("viewer.json"); Options.approval_.reviewed_ = Manifest;

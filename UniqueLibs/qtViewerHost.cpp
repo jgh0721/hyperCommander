@@ -217,7 +217,8 @@ void QtViewerHost::retirePlugin(QDialog* Window, QtPluginViewerSurface* Surface,
 }
 QDialog* QtViewerHost::OpenPlugin(hc::plugins::PluginViewerOptions Options,
     std::vector<hc::plugins::HostedViewerSession::DocumentInput> Inputs, const QString& Title,
-    std::function<void(bool, const QString&)> Completion)
+    std::function<void(bool, const QString&)> Completion,
+    std::function<std::vector<hc::plugins::PluginViewerOptions>()> AutomaticViewers)
 {
     if (!pluginViewer_ || Inputs.empty()) return nullptr;
     const bool Recyclable = matchesPrepared(Options);
@@ -276,13 +277,31 @@ QDialog* QtViewerHost::OpenPlugin(hc::plugins::PluginViewerOptions Options,
         retirePlugin(Window, Surface, Recyclable);
     });
     connect(Surface, &QtPluginViewerSurface::ActivityChanged, Phase, [Window](const QString& Text) { ViewerActivity(Window, Text); });
-    connect(Surface, &QtPluginViewerSurface::Failed, Phase, [this, Window, Completion, EpubStandalone, Binary = Options.binaryPath_](const QString& Code) {
+    // Only automatic single-file F3 requests can fall through. Explicit choices,
+    // editing and a multi-document workspace retain their own failure handling.
+    auto OpenExternal = [Window, Surface, AutomaticViewers](hc::plugins::HostedViewerSession::DocumentInput Input) {
+        auto Candidates = AutomaticViewers();
+        for (auto& Candidate : Candidates) Candidate.writer_ = Input.writer_;
+        Window->escape_ = {};
+        Window->setWindowTitle(QString::fromStdString(Input.source_->Describe().name_));
+        Surface->OpenAutomatic(std::move(Candidates), std::move(Input.source_), {});
+    };
+    connect(Surface, &QtPluginViewerSurface::NoMatch, Phase, [Window, Completion] {
+        if (Completion) Completion(false, "viewer-no-match");
+        Window->reject();
+    });
+    using Input = hc::plugins::HostedViewerSession::DocumentInput;
+    auto Retry = Standalone && AutomaticViewers ? std::make_shared<Input>(Input{First, Options.writer_}) : nullptr;
+    connect(Surface, &QtPluginViewerSurface::Failed, Phase, [this, Window, Completion, EpubStandalone, Binary = Options.binaryPath_, Retry, OpenExternal](const QString& Code) {
+        if (Retry && Retry->source_ && QtPluginViewerSurface::IsFormatRejection(Code)) {
+            OpenExternal(std::exchange(*Retry, {})); return;
+        }
         Window->setWindowTitle(QObject::tr("문서를 열 수 없습니다: %1").arg(Code)); if (Completion) Completion(false, Code);
         if (EpubStandalone) Window->show();
         if (reviewPlugin_) hc::plugins::OfferPluginReview(Window, Code, Binary, [Window, Review = reviewPlugin_](const QString& Path) { Window->close(); Review(Path); });
     });
     connect(Surface, &QtPluginViewerSurface::Ready, Phase, [Surface, Window, Phase, Expected, Completion, Standalone, EpubStandalone, Waiting = Pending,
-        PreparedInputs, Inputs = std::move(Inputs)](const QString&) mutable {
+        PreparedInputs, Retry, Inputs = std::move(Inputs)](const QString&) mutable {
         if (std::exchange(Waiting, false)) {
             // The adopted empty viewer finished initializing its document channel.
             if (Surface->OpenPrepared(std::exchange(PreparedInputs, {}))) return;
@@ -291,6 +310,7 @@ QDialog* QtViewerHost::OpenPlugin(hc::plugins::PluginViewerOptions Options,
             if (Completion) Completion(false, "document-channel-not-ready");
             return;
         }
+        if (Retry) *Retry = {};
         if (!Inputs.empty()) { const auto Queued = Surface->OpenDocuments(std::exchange(Inputs, {})); if (!Queued.HasValue()) { if (Completion) Completion(false, QString::fromStdString(Queued.Failure().code_)); return; } }
         if (!Completion) return;
         if (!Surface->Details().documentChannel_) { Completion(true, {}); return; }
@@ -379,7 +399,8 @@ QDialog* QtViewerHost::OpenPlugin(hc::plugins::PluginViewerOptions Options,
     });
     if (Prepared) {
         if (!Surface->OpenPrepared(std::move(PreparedInputs))) { Window->deleteLater(); return nullptr; }
-    } else if (!Pending) Surface->Open(std::move(Options), std::move(First));
+    } else if (AutomaticViewers && !Standalone) OpenExternal({std::move(First), Options.writer_});
+    else if (!Pending) Surface->Open(std::move(Options), std::move(First));
     if (!EpubStandalone && preparedOptions_ && !preparedWindow_) QTimer::singleShot(500, this, [this] { if (preparedOptions_ && !closing_) PreparePlugin(*preparedOptions_); });
     // EPUB presents its own top-level window as soon as the source is bound.
     // Keep the transport dialog hidden so opening one book does not replace a

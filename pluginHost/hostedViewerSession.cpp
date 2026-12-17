@@ -19,6 +19,7 @@
 #include <QDateTime>
 #include <QStringDecoder>
 #include "wlxDetection.hpp"
+#include "wlxDetectionSettings.hpp"
 #include "pluginApplicationRule.hpp"
 #include <qt_windows.h>
 #include "externalLibs/TotalCommander/tc_listplug.h"
@@ -638,6 +639,7 @@ namespace hc::plugins
                 const auto StartedState = Host->Snapshot();if(ArchiveBroker)ArchiveBroker->BindClient(StartedState.processId_);
                 { std::lock_guard Lock(State->mutex_); State->details_.host_ = StartedState; State->observation_ = Host->Observe(); State->forceStop_ = Host->ForceStopSource(); }
                 auto Probe = UiCall([&](OperationContext Calls){hc::document::ImageTraceSpan Stage("viewer.plugin-probe");return Host->Probe(Calls);}); if (!Probe.HasValue()) return Probe.Failure();
+                QByteArray LoadKey;
                 if ((Policy || Options.detectionOverride_) && !Dopus)
                 {
                     if (Probe.Value()["ansiCodePage"].toInt(-1) != static_cast<int>(GetACP()))
@@ -671,9 +673,13 @@ namespace hc::plugins
                         Match = Evaluated.Value();
                     }
                     if (Match.matches_ != true || (Policy && Policy->builtinMultimedia_ && !Policy->force_ && !Match.multimedia_)) return false;
+                    if (Policy) Options.flags_ = (Options.flags_ & ~lcp_forceshow) | (Policy->force_ ? lcp_forceshow : 0);
+                    if (Policy && Definition.trimmed().isEmpty()) {
+                        LoadKey = WlxLoadCache::Key(Options, *Entry, Options.flags_, DirectOriginal);
+                        if (Options.purpose_ == ViewerPurpose::QuickPreview && WlxLoadCache::Lookup(LoadKey) == false) return false;
+                    }
                     auto Prepared = PreparedInput();
                     if (!Prepared.HasValue()) { FatalContent = true; return Prepared.Failure(); }
-                    if (Policy) Options.flags_ = (Options.flags_ & ~lcp_forceshow) | (Policy->force_ ? lcp_forceshow : 0);
                 }
                 if (Policy && Dopus)
                 {
@@ -721,9 +727,13 @@ namespace hc::plugins
                 auto Opened = UiCall([&](OperationContext Calls){ return Host->ViewerCall(WireKind::ViewerOpen, OpenRequest, Calls); });
                 if (!Opened.HasValue())
                 {
-                    if (Policy && Opened.Failure().code_ == "host-viewer-load-rejected") return false;
+                    if (Policy && Opened.Failure().code_ == "host-viewer-load-rejected") {
+                        WlxLoadCache::Remember(LoadKey, false);
+                        return false;
+                    }
                     return Opened.Failure();
                 }
+                WlxLoadCache::Remember(LoadKey, true);
                 if (Inspected.Value().manifest_.compatibility_ == "hyperviewer-v1") {
                     Document = std::make_unique<DocumentViewerClient>(*Host);
                     auto Ready = UiCall([&](OperationContext Calls){ return Document->Hello(Calls); }); if (!Ready.HasValue()) return Ready.Failure();
