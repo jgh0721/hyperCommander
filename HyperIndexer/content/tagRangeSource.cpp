@@ -1,5 +1,6 @@
 ﻿#include "stdafx.h"
 #include "tagRangeSource.hpp"
+#include "localFile.hpp"
 
 /// 모듈
 #include "HyperCommanderBuiltInPlugin/HyperTag/core/byteSource.hpp"
@@ -33,7 +34,7 @@ namespace hc::index::content
             if (!GetFileInformationByHandleEx(File, FileStandardInfo, &Size, sizeof(Size)) ||
                 !GetFileInformationByHandleEx(File, FileBasicInfo, &Times, sizeof(Times)) ||
                 Size.Directory || Size.DeletePending || Size.EndOfFile.QuadPart < 0 ||
-                (Times.FileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_OFFLINE))) return false;
+                !IsLocalFile(Times.FileAttributes)) return false;
             Value = {Size.EndOfFile.QuadPart, Times.LastWriteTime.QuadPart, Times.ChangeTime.QuadPart};
             return true;
         }
@@ -94,11 +95,7 @@ namespace hc::index::content
 
     TagRangeSource::TagRangeSource(const QString& Path)
     {
-        auto Native = QDir::toNativeSeparators(Path);
-        if (Native.size() > 2 && Native[1] == ':' && Native[2] == '\\') Native.prepend("\\\\?\\");
-        file_ = CreateFileW(Native.toStdWString().c_str(), GENERIC_READ,
-            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
-            FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_OVERLAPPED | FILE_FLAG_RANDOM_ACCESS, nullptr);
+        file_ = OpenLocalFile(Path, FILE_FLAG_OVERLAPPED | FILE_FLAG_RANDOM_ACCESS);
         if (!Valid()) return;
         if (GetFileType(file_) != FILE_TYPE_DISK || !revision(file_, key_.rev_) ||
             !(event_ = CreateEventW(nullptr, TRUE, FALSE, nullptr))) {

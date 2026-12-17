@@ -1,5 +1,6 @@
 ﻿#include "stdafx.h"
 #include "extractWorker.hpp"
+#include "localFile.hpp"
 #include "tagRangeSource.hpp"
 #include <psapi.h>
 
@@ -618,11 +619,17 @@ namespace hc::index::content
 
     ExtractOutcome ExtractSupervisor::Extract(const QString& Path, ExtractFormat Format, quint32 MaxChars, const std::atomic_bool& Cancel)
     {
-        QFile File(Path);
-        if (!File.open(QIODevice::ReadOnly)) return ExtractOutcome::Fail(ExtractFailure::Corrupt, QStringLiteral("open"));
-        if (File.size() > qint64(MaxExtractInput)) return ExtractOutcome::Fail(ExtractFailure::TooLarge, QStringLiteral("input-size"));
-        const auto Bytes = File.read(qint64(MaxExtractInput) + 1);
-        if (Bytes.size() > qsizetype(MaxExtractInput)) return ExtractOutcome::Fail(ExtractFailure::TooLarge, QStringLiteral("input-size"));
+        const auto File = OpenLocalFile(Path, 0);
+        if (File == INVALID_HANDLE_VALUE) return ExtractOutcome::Fail(ExtractFailure::Corrupt, QStringLiteral("open"));
+        const auto Close = qScopeGuard([&] { CloseHandle(File); });
+        LARGE_INTEGER Size{};
+        if (!GetFileSizeEx(File, &Size)) return ExtractOutcome::Fail(ExtractFailure::Corrupt, QStringLiteral("size"));
+        if (Size.QuadPart > MaxExtractInput) return ExtractOutcome::Fail(ExtractFailure::TooLarge, QStringLiteral("input-size"));
+        QByteArray Bytes(Size.QuadPart + 1, Qt::Uninitialized);
+        DWORD Done{};
+        if (!ReadFile(File, Bytes.data(), DWORD(Bytes.size()), &Done, nullptr) || Done != Size.QuadPart)
+            return ExtractOutcome::Fail(ExtractFailure::Corrupt, QStringLiteral("read"));
+        Bytes.resize(Done);
         return Extract(QByteArrayView(Bytes), Format, MaxChars, Cancel);
     }
 }

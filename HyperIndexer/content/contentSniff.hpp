@@ -48,7 +48,7 @@ namespace hc::index::content
     enum class ReadVerdict : quint8
     {
         Read,           // Bytes에 전체 내용이 있다
-        Denied,         // 거부 목록 확장자 — 열지 않았다
+        Denied,         // 제외 확장자 또는 로컬 읽기 불가 속성 — 내용을 읽지 않았다
         Binary,         // 앞부분만 읽고 버렸다
         Empty,
         Unreadable,     // 열기·읽기 실패

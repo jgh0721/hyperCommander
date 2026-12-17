@@ -1,8 +1,9 @@
 ﻿#include "stdafx.h"
 #include "contentSniff.hpp"
+#include "localFile.hpp"
 
 /// 플랫폼/프레임워크 헤더파일( Windows, Boost, Qt, ... )
-#include <QFile>
+#include <QScopeGuard>
 #include <QtEndian>
 #include <algorithm>
 #include <array>
@@ -108,13 +109,23 @@ namespace hc::index::content
             Result.verdict_ = ReadVerdict::Empty;
             return Result;
         }
-        QFile File(Path);
-        if (!File.open(QIODevice::ReadOnly | QIODevice::Unbuffered)) return Result;
+        bool Denied = false;
+        const auto File = OpenLocalFile(Path, 0, &Denied);
+        if (File == INVALID_HANDLE_VALUE) {
+            if (Denied) Result.verdict_ = ReadVerdict::Denied;
+            return Result;
+        }
+        const auto Close = qScopeGuard([&] { CloseHandle(File); });
+        const auto Read = [&](char* Buffer, qint64 Size) -> qint64 {
+            DWORD Done{};
+            if (!ReadFile(File, Buffer, DWORD(std::min<qint64>(Size, MAXDWORD)), &Done, nullptr)) return -1;
+            return Done;
+        };
         Result.opened_ = true;
         // 앞부분과 나머지를 한 버퍼에 이어 받는다. 텍스트 후보면 다시 읽지 않는다.
         Bytes.resize(ExpectedSize + 1);
         const auto HeadWanted = std::min<qint64>(ExpectedSize, SniffBytes);
-        const auto Head = File.read(Bytes.data(), HeadWanted);
+        const auto Head = Read(Bytes.data(), HeadWanted);
         if (Head < 0) {
             Bytes.clear();
             return Result;
@@ -129,7 +140,7 @@ namespace hc::index::content
         qint64 Total = Head;
         // 크기가 늘었는지 알기 위해 1바이트 더 청한다.
         while (Total < ExpectedSize + 1) {
-            const auto Got = File.read(Bytes.data() + Total, ExpectedSize + 1 - Total);
+            const auto Got = Read(Bytes.data() + Total, ExpectedSize + 1 - Total);
             if (Got < 0) {
                 Bytes.clear();
                 return Result;

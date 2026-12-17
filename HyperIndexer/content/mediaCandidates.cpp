@@ -1,5 +1,6 @@
 ﻿#include "stdafx.h"
 #include "mediaCandidates.hpp"
+#include "localFile.hpp"
 
 /// 모듈
 #include "HyperCommanderBuiltInPlugin/HyperTag/core/providerRegistry.hpp"
@@ -51,10 +52,8 @@ namespace hc::index::content
     bool MediaCandidate(QByteArrayView Leaf, quint32 Attributes)
     {
         // 오프라인 파일을 자동으로 내려받지 않는다. 크기는 범위 프로토콜이 제어한다.
-        constexpr quint32 Skip = FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_OFFLINE |
-            0x00040000 | 0x00400000; // RECALL_ON_OPEN, RECALL_ON_DATA_ACCESS
         const auto Dot = Leaf.lastIndexOf('.');
-        return !(Attributes & Skip) && Dot >= 0 && Leaf.size() - Dot <= 6 &&
+        return IsLocalFile(Attributes) && Dot >= 0 && Leaf.size() - Dot <= 6 &&
             MediaFormat(QString::fromLatin1(Leaf.sliced(Dot))) != 0;
     }
 }

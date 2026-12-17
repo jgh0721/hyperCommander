@@ -3,6 +3,8 @@
 
 /// 모듈
 #include "HyperIndexer/content/contentSniff.hpp"
+#include "HyperIndexer/content/localFile.hpp"
+#include "HyperIndexer/content/mediaCandidates.hpp"
 #include "HyperIndexer/content/extract.hpp"
 #include "HyperIndexer/content/extractWorker.hpp"
 #include "HyperIndexer/content/tagRangeSource.hpp"
@@ -512,6 +514,26 @@ namespace hc::index::tests
         QByteArray Bytes;
         auto Read = ReadContentCandidate(Dir.filePath("text.txt"), Text.size(), false, Bytes);
         QCOMPARE(int(Read.verdict_), int(ReadVerdict::Read));
+        QCOMPARE(Bytes, Text);
+        for (const DWORD Flag : {FILE_ATTRIBUTE_OFFLINE, FILE_ATTRIBUTE_RECALL_ON_OPEN,
+                 FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS, FILE_ATTRIBUTE_REPARSE_POINT}) {
+            QVERIFY(!IsLocalFile(FILE_ATTRIBUTE_ARCHIVE | Flag));
+            QVERIFY(!MediaCandidate("track.mp3", Flag));
+        }
+        const auto Path = Dir.filePath("text.txt");
+        const auto Native = QDir::toNativeSeparators(Path).toStdWString();
+        const auto Original = GetFileAttributesW(Native.c_str());
+        QVERIFY(Original != INVALID_FILE_ATTRIBUTES);
+        QVERIFY(SetFileAttributesW(Native.c_str(), Original | FILE_ATTRIBUTE_OFFLINE));
+        for (const bool Document : {false, true}) {
+            Read = ReadContentCandidate(Path, Text.size(), Document, Bytes);
+            QCOMPARE(int(Read.verdict_), int(ReadVerdict::Denied));
+            QVERIFY(!Read.opened_ && !Read.bytesRead_ && Bytes.isEmpty());
+        }
+        QVERIFY(!TagRangeSource(Path).Valid());
+        QVERIFY(SetFileAttributesW(Native.c_str(), Original));
+        QVERIFY(TagRangeSource(Path).Valid());
+        Read = ReadContentCandidate(Path, Text.size(), false, Bytes);
         QCOMPARE(Bytes, Text);
         Read = ReadContentCandidate(Dir.filePath("image.png"), Text.size(), false, Bytes);
         QCOMPARE(int(Read.verdict_), int(ReadVerdict::Denied));

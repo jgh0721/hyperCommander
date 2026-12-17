@@ -1,5 +1,6 @@
 ﻿#include "stdafx.h"
 #include "contentIndex.hpp"
+#include "localFile.hpp"
 
 /// 모듈
 #include "contentSniff.hpp"
@@ -590,7 +591,7 @@ namespace hc::index
         bool fileCandidate(QStringView Leaf, quint64 Size, quint32 Attributes) const
         {
             if (props_) return Size && MediaCandidate(Leaf.toUtf8(), Attributes);
-            if ((Attributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) || !Size || Size > quint64(maxBytes_)) return false;
+            if (!IsLocalFile(Attributes) || !Size || Size > quint64(maxBytes_)) return false;
             const auto Extension = Suffix(Leaf).toString().toLower();
             const bool Document = DocumentFormat(Extension);
             return Document ? documents_ : (text_ && !IsDeniedExtension(Extension));
@@ -623,7 +624,7 @@ namespace hc::index
         bool leafCandidate(QByteArrayView Leaf, quint32 Attributes) const
         {
             if (props_) return MediaCandidate(Leaf, Attributes);
-            if (Attributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) return false;
+            if (!IsLocalFile(Attributes)) return false;
             const auto Dot = Leaf.lastIndexOf('.');
             QString Extension;
             if (Dot >= 0 && Leaf.size() - Dot - 1 <= 16) Extension = QString::fromUtf8(Leaf.sliced(Dot + 1)).toLower();
