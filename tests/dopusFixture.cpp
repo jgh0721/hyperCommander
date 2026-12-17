@@ -367,7 +367,7 @@ API HANDLE VFS_CreateFileW(HANDLE Handle, void*, wchar_t* Path, DWORD Mode, DWOR
 }
 API BOOL VFS_ReadFile(HANDLE Handle, void*, HANDLE FileHandle, void* Data, DWORD Size, DWORD* Read)
 { return Result(Handle, ReadFile(static_cast<File*>(FileHandle)->handle_, Data, Size, Read, nullptr)); }
-API BOOL VFS_WriteFile(HANDLE Handle, void*, HANDLE FileHandle, void* Data, DWORD Size, BOOL Flush, DWORD* Written)
+API BOOL VFS_WriteFile(HANDLE Handle, void*, HANDLE FileHandle, const void* Data, DWORD Size, BOOL Flush, DWORD* Written)
 {
     auto& Value = *static_cast<File*>(FileHandle);
     if (Value.failWrite_ && Value.writes_++) { SetLastError(ERROR_DISK_FULL); *Written = 0; return Result(Handle, FALSE); }

@@ -5,10 +5,10 @@
 
 namespace hc::plugins::dopus
 {
-    // Private host-side declarations for the supplied Opus 9 SDK: Viewer v4,
+    // Private host-side declarations for the Opus 9 ABI: Viewer v4,
     // VFS v2. No SDK implementation is linked into the application. The SDK
     // archive and original headers remain external; tstDopusSdkAbi.cpp checks
-    // these layouts against those headers when HC_DOPUS_SDK_DIRECTORY is set.
+    // these layouts against the SDK in compatibility mode.
     // x64 uses the Windows x64 calling convention; no packed structures here.
     struct InitData
     {
@@ -139,7 +139,7 @@ namespace hc::plugins::dopus
     using VfsFindClose = void (*)(HANDLE, HANDLE);
     using VfsOpenFile = HANDLE (*)(HANDLE, void*, wchar_t*, DWORD, DWORD, DWORD, FILETIME*);
     using VfsReadFile = BOOL (*)(HANDLE, void*, HANDLE, void*, DWORD, DWORD*);
-    using VfsWriteFile = BOOL (*)(HANDLE, void*, HANDLE, void*, DWORD, BOOL, DWORD*);
+    using VfsWriteFile = BOOL (*)(HANDLE, void*, HANDLE, const void*, DWORD, BOOL, DWORD*);
     using VfsCloseFile = void (*)(HANDLE, void*, HANDLE);
     using VfsMoveFile = BOOL (*)(HANDLE, void*, wchar_t*, wchar_t*);
     using VfsDeleteFile = BOOL (*)(HANDLE, void*, wchar_t*, DWORD, int);

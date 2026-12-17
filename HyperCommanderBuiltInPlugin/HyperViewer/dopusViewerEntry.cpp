@@ -6,9 +6,6 @@
 #include <objidl.h>
 #include <shlwapi.h>
 #include <wincrypt.h>
-// The legacy SDK expects this alias from its original precompiled header.
-using LPCBYTE = const BYTE*;
-#include "plugin support.h"
 #include "viewer plugins.h"
 #include "viewerHostBridge.hpp"
 #include "UniqueLibs/document/hwpProcessBackend.hpp"
@@ -138,7 +135,7 @@ extern "C" HWND DVP_CreateViewer(HWND Parent, LPRECT Rect, DWORD Flags)
     if (!RegisterClassW(&Class) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) return nullptr;
     return CreateWindowExW(0, ClassName, L"HyperViewer", WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN,
         Rect->left, Rect->top, Rect->right - Rect->left, Rect->bottom - Rect->top, Parent, nullptr, Module,
-        (Flags & (1u << 2)) ? reinterpret_cast<void*>(1) : nullptr);
+        (Flags & DVPCVF_Preview) ? reinterpret_cast<void*>(1) : nullptr);
 }
 extern "C" BOOL HC_DocumentCommand(HWND Window, const char* Input, UINT Size, char* Output, UINT* Capacity)
 {

@@ -56,7 +56,8 @@ set(MANIFEST [=[{
 }
 ]=])
 file(CONFIGURE OUTPUT "${OUTPUT}/hyperviewer.json" CONTENT "${MANIFEST}" @ONLY NEWLINE_STYLE CRLF)
-file(CONFIGURE OUTPUT "${OUTPUT}/source-lock.json" CONTENT [=[{"product":"HyperViewer","implementationStage":"P5","protocolVersion":2,"sdkUrl":"https://cdn2.gpsoft.com.au/files/Misc/opus_sdk.zip","sdkSha256":"b908d0f9cf34cc93e2e89ea48856bd192cc5d2e45abb42c1d581500f928d59b9","crt":"v145 x64 Hybrid CRT"}
+include("${CMAKE_CURRENT_LIST_DIR}/OpusSdk.cmake")
+file(CONFIGURE OUTPUT "${OUTPUT}/source-lock.json" CONTENT [=[{"product":"HyperViewer","implementationStage":"P5","protocolVersion":2,"sdkUrl":"@HC_OPUS_URL@","sdkSha256":"@HC_OPUS_SHA256@","crt":"v145 x64 Hybrid CRT"}
 ]=] NEWLINE_STYLE CRLF)
 
 file(READ "${OUTPUT}/source-lock.json" SOURCE_LOCK)
