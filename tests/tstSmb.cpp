@@ -570,7 +570,7 @@ private slots:
     {
         if (localOnly_)
         {
-            const QStringList Allowed{"settingsCategoriesUi", "settingsSearchUi", "thumbnailLayoutUi", "permissionHistoryUi", "osIntegrationDraftUi", "functionBarEnvironmentViewUi", "editorFontArgumentsUi", "appliedFontsUi", "fontBarMetricsUi", "fontSettingsPageUi", "fontCaptureUi", "multiTabNavigationCostUi", "firstPublicationColumnsUi", "environmentCommandsUi", "environmentViewUi", "registryRegDocumentUi", "registryImportUi", "registrySearchUi", "registryLinksUi", "registryRestartUi", "registryPolicyUi", "registryAutorunUi", "registryHistoryUi", "registryTreeUi", "registryMutationUi", "registryFocusUi", "registryEditorUi", "registryViewUi", "registryNavigationUi", "registryAsyncSelectionUi", "contentContainerNavigationUi", "flatViewUi", "zipDeleteAfterUseUi", "mappedDeleteFailureUi", "viewerPreparationBanner", "systemViewUi", "audioPreviewUi", "cueAudioPreviewUi", "createdFolderFocusUi","fileCompareUi", "archiveNavigationPositionUi", "navigationProgressUi", "navigationEnterRepeatUi","navigationLargeFolderScrollUi","fileDeleteCursorUi", "shiftBoundarySelectionUi", "itemSelectionUi", "itemSelectionRefreshUi", "selectionRefreshAndArchiveGuardUi", "driveRootNavigationUi", "folderSizesUi", "renameCancellationFocusUi", "hiddenViewerPreparationKeepsFocusUi", "dialogFocusReturnUi", "commandLineFocusReturnUi", "windowActivationStateRepairUi", "windowSwitchFocusUi", "shellMenuUi", "nativeCellEditingBlockedUi", "inlineRenameClicksUi", "inlineRenameResortUi", "inlineRenameUi", "inlineRenameGeometryUi", "pluginApplicationSelectionUi", "rhwpDownloadsTimingUi", "rhwpF4ProductUi", "rhwpF3ProductUi", "archiveImageNavigationUi", "documentProductSavesUi", "documentCommandsUi", "epubProductKeys", "epubStartupFailureUi", "r23FileWritesUi", "r23ArchiveBenchmark", "r22LaboratoryUi", "r22ArchiveBenchmark", "r21TransferProgressUi", "r21ArchiveBenchmark", "r20LaboratoryUi", "r20ArchiveBenchmark", "r19ArchiveBenchmark", "r18ManyFilesExtractUi", "r18LargeExtractUi", "r16ArchiveCommandsUi", "r15RenameQueueUi", "r15RenameRestartUi", "r14ThemeConsistencyUi", "r14ThemeRestartUi", "r14SettingsPolishUi", "r13SettingsOptionsUi", "r13AutomaticColumnsUi", "r13SingleInstanceUi", "r13RestartUi", "r12ReferenceMainUi", "r12RestartUi", "r11ResponsiveJobsUi", "r10PermissionChoicesUi", "r9FileMasksUi", "r9LargeRenameUi", "r9NewFileUi", "r8CopyDefaultsUi", "r8CopyCommandsUi", "r7JobHistoryRestartUi", "r7QueueAndRetryUi", "r6FileDialogsUi", "r6FileOperationsUi", "r6RecentRestartUi", "r5SettingsUi", "r5RestartUi", "menuBarSettingsUi", "thumbnailProviderUi", "thumbnailViewUi", "thumbnailSettingsUi", "thumbnailRestartUi", "listPresentationUi", "mainPanelChromeUi", "mainWindowEdgeResizeUi", "permissionsUi", "fileToolsUi", "batchRenameMaskUi", "batchRenamePanelOrderUi", "fileColorSettingsUi", "fileColorLayoutUi", "fileColorAppearanceUi", "fileColorPreviewUi", "fileColorFinalReviewUi", "fileColorConditionsUi", "fileColorPatternModesUi", "fileColorFirstPaintUi", "fileColorLargeFolderUi", "settingsPagesCaptureUi", "favoritesCaptureUi", "favoritesShellAndReorderUi", "favoritesAddCurrentUi", "displayPreferencesPreserveStoredRulesUi", "foregroundJobsAndTimeoutUi", "backgroundJobManagerUi", "builtinNestedArchives", "sevenZipCreateUi", "builtinUnEggNavigation", "builtinSevenZipNavigation", "fileJobDesignUi", "fileJobResultPagesUi", "closingWindowCancelsWaitingFileJob", "activePanelAppearanceUi", "displayAndNavigationSettingsUi", "directoryHotListPlacementUi", "directoryHotListFocusUi", "navigationRefreshSettingsUi", "comboAndListPreferencesUi", "watercolorSettingsUi", "watercolorGridStateUi", "firstRunAppearanceUi", "appearanceInteractionUi", "columnWdxUi", "columnLuaUi", "columnsLargeListingUi", "columnWorkspaceSelectionUi", "columnPreviewAndScopesUi", "columnTemplatesAndAsyncUi", "columnFieldPickerUi", "fieldConditionColorsAndSelectionUi", "fieldConditionPrefetchAndGraceUi", "fieldConditionPreviewCaptureUi", "listLayoutSettingsUi", "listLayoutRestartUi", "jsonSettingsUi", "passwordAndNestedArchivesUi", "qtitanCacheAndSortUi", "qtitanFileManagerUi", "columnMetadataTextUi", "columnFitToPaneUi", "columnWidthLayoutAndSettings", "columnResizeVisibilityAndScrollbars", "automationCommandsUi", "scopedSearchUi", "workspaceBootUi", "workspaceRestoreUi", "workspaceWatchAndMetadataUi", "largeAutomaticRefreshPreservesViewUi", "protectedParentNavigationUi", "isoPluginUi", "dopusPluginsUi", "dataPluginsUi", "networkDriveStartup", "builtinArchiveBatchRenameUi", "archiveCommandsAndBatchUi", "archiveCrossContainerMovesUi", "viewerCommandsAndPreviewUi", "wcxHostSettingsPersistence", "wcxHostApprovalUi", "configuredHostNavigation", "viewerLifetimeSoak", "wlxViewerCommandsUi"};
+            const QStringList Allowed{"settingsCategoriesUi", "settingsSearchUi", "thumbnailLayoutUi", "permissionHistoryUi", "osIntegrationDraftUi", "functionBarEnvironmentViewUi", "editorFontArgumentsUi", "appliedFontsUi", "fontBarMetricsUi", "fontSettingsPageUi", "fontCaptureUi", "multiTabNavigationCostUi", "firstPublicationColumnsUi", "environmentCommandsUi", "environmentViewUi", "registryRegDocumentUi", "registryImportUi", "registrySearchUi", "registryLinksUi", "registryRestartUi", "registryPolicyUi", "registryAutorunUi", "registryHistoryUi", "registryTreeUi", "registryMutationUi", "registryFocusUi", "registryEditorUi", "registryViewUi", "registryNavigationUi", "registryAsyncSelectionUi", "contentContainerNavigationUi", "flatViewUi", "zipDeleteAfterUseUi", "mappedDeleteFailureUi", "viewerPreparationBanner", "systemViewUi", "audioPreviewUi", "cueAudioPreviewUi", "createdFolderFocusUi","fileCompareUi", "archiveNavigationPositionUi", "navigationProgressUi", "navigationEnterRepeatUi","navigationLargeFolderScrollUi","fileDeleteCursorUi", "shiftBoundarySelectionUi", "itemSelectionUi", "itemSelectionRefreshUi", "selectionRefreshAndArchiveGuardUi", "driveRootNavigationUi", "folderSizesUi", "renameCancellationFocusUi", "hiddenViewerPreparationKeepsFocusUi", "dialogFocusReturnUi", "commandLineFocusReturnUi", "windowActivationStateRepairUi", "windowSwitchFocusUi", "shellMenuUi", "nativeCellEditingBlockedUi", "inlineRenameClicksUi", "inlineRenameResortUi", "inlineRenameUi", "inlineRenameGeometryUi", "pluginApplicationSelectionUi", "rhwpDownloadsTimingUi", "rhwpF4ProductUi", "rhwpF3ProductUi", "archiveImageNavigationUi", "documentProductSavesUi", "documentCommandsUi", "epubProductKeys", "epubStartupFailureUi", "r23FileWritesUi", "r23ArchiveBenchmark", "r22LaboratoryUi", "r22ArchiveBenchmark", "r21TransferProgressUi", "r21ArchiveBenchmark", "r20LaboratoryUi", "r20ArchiveBenchmark", "r19ArchiveBenchmark", "r18ManyFilesExtractUi", "r18LargeExtractUi", "r16ArchiveCommandsUi", "r15RenameQueueUi", "r15RenameRestartUi", "r14ThemeConsistencyUi", "r14ThemeRestartUi", "r14SettingsPolishUi", "r13SettingsOptionsUi", "r13AutomaticColumnsUi", "r13SingleInstanceUi", "r13RestartUi", "r12ReferenceMainUi", "r12RestartUi", "r11ResponsiveJobsUi", "r10PermissionChoicesUi", "r9FileMasksUi", "r9LargeRenameUi", "r9NewFileUi", "r8CopyDefaultsUi", "r8CopyCommandsUi", "r7JobHistoryRestartUi", "r7QueueAndRetryUi", "r6FileDialogsUi", "r6FileOperationsUi", "r6RecentRestartUi", "r5SettingsUi", "r5RestartUi", "menuBarSettingsUi", "thumbnailProviderUi", "thumbnailViewUi", "thumbnailSettingsUi", "thumbnailRestartUi", "listPresentationUi", "mainPanelChromeUi", "mainWindowEdgeResizeUi", "permissionsUi", "fileToolsUi", "batchRenameMaskUi", "batchRenamePanelOrderUi", "fileColorSettingsUi", "fileColorLayoutUi", "fileColorAppearanceUi", "fileColorPreviewUi", "fileColorFinalReviewUi", "fileColorConditionsUi", "fileColorPatternModesUi", "fileColorFirstPaintUi", "fileColorLargeFolderUi", "settingsPagesCaptureUi", "favoritesCaptureUi", "favoritesShellAndReorderUi", "favoritesAddCurrentUi", "displayPreferencesPreserveStoredRulesUi", "foregroundJobsAndTimeoutUi", "backgroundJobManagerUi", "builtinNestedArchives", "sevenZipCreateUi", "builtinUnEggNavigation", "builtinSevenZipNavigation", "fileJobDesignUi", "fileJobResultPagesUi", "closingWindowCancelsWaitingFileJob", "activePanelAppearanceUi", "displayAndNavigationSettingsUi", "directoryHotListPlacementUi", "directoryHotListFocusUi", "navigationRefreshSettingsUi", "comboAndListPreferencesUi", "watercolorSettingsUi", "watercolorGridStateUi", "firstRunAppearanceUi", "appearanceInteractionUi", "columnWdxUi", "columnLuaUi", "columnsLargeListingUi", "columnWorkspaceSelectionUi", "columnPreviewAndScopesUi", "columnTemplatesAndAsyncUi", "columnFieldPickerUi", "fieldConditionColorsAndSelectionUi", "fieldConditionPrefetchAndGraceUi", "fieldConditionRefreshKeepsDecidedUi", "fieldConditionPreviewCaptureUi", "listLayoutSettingsUi", "listLayoutRestartUi", "jsonSettingsUi", "passwordAndNestedArchivesUi", "qtitanCacheAndSortUi", "qtitanFileManagerUi", "columnMetadataTextUi", "columnFitToPaneUi", "columnWidthLayoutAndSettings", "columnResizeVisibilityAndScrollbars", "automationCommandsUi", "scopedSearchUi", "workspaceBootUi", "workspaceRestoreUi", "workspaceWatchAndMetadataUi", "largeAutomaticRefreshPreservesViewUi", "protectedParentNavigationUi", "isoPluginUi", "dopusPluginsUi", "dataPluginsUi", "networkDriveStartup", "builtinArchiveBatchRenameUi", "archiveCommandsAndBatchUi", "archiveCrossContainerMovesUi", "viewerCommandsAndPreviewUi", "wcxHostSettingsPersistence", "wcxHostApprovalUi", "configuredHostNavigation", "viewerLifetimeSoak", "wlxViewerCommandsUi"};
             QVERIFY2(Allowed.contains(QString::fromLatin1(QTest::currentTestFunction()))
                 || QString::fromLatin1(QTest::currentTestFunction()) == "batchRenameReplacePanelUi"
                 || QString::fromLatin1(QTest::currentTestFunction()) == "tagRenameUi"
@@ -15180,8 +15180,10 @@ private slots:
         QVERIFY(Far.isValid()); QCOMPARE(Zone(Far), hc::columns::ValueState::Pending);
 
         // Design 6.4: right after a re-list, a row whose known style waits for the value is drawn plain,
-        // and only after the grace in the pending colour. Pausing the queries keeps the value away.
+        // and only after the grace in the pending colour. Pausing the queries keeps the value away; the
+        // shared value cache outlives listings and would decide the row at once, so it is emptied first.
         QTRY_COMPARE_WITH_TIMEOUT(IndexOf("f000.txt").data(Qt::ForegroundRole).value<QColor>(), QColor("#aa0000"), 10000);
+        hc::columns::ValueCache::Shared().Clear();
         bool Checked = false, Grace = false, Plain = false, Ready = true;
         auto Connection = connect(Model, &CFSModel::PageChanged, main_, [&] {
             if (Checked) return;
@@ -15246,6 +15248,71 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(IndexOf("f001.txt").data(Qt::ForegroundRole).value<QColor>() != QColor("#aa0000")
             && !IndexOf("f001.txt").data(CFSModel::FileEffectsRole).toJsonObject().contains("pendingMarker"), 10000);
         QCOMPARE(IndexOf("f002.txt").data(Qt::ForegroundRole).value<QColor>(), QColor("#aa0000"));
+    }
+    // A refresh or a revisited folder reads the slow rule values the shared value cache kept. Rows whose
+    // values are decided paint decided from the first frame and never keep the listing seed's pending marker.
+    void fieldConditionRefreshKeepsDecidedUi()
+    {
+        using namespace hc::settings;
+        auto& Settings = AppSettings(); const auto Original = Settings.Object(); const auto Workspace = main_->CaptureWorkspace();
+        auto* Colors = TyStColorSchemeMgr::GetInstance();
+        const auto Restore = qScopeGuard([&] { Settings.DiscardEdit(); Settings.Replace(Original); Settings.Commit(); Colors->Refresh(); emit Colors->sigColorSchemeChanged(Colors->Current()); main_->RestoreWorkspace(Workspace); });
+        QTemporaryDir Directory, Other; QVERIFY(Directory.isValid() && Other.isValid());
+        // Even files carry an internet-zone mark; odd files have no stream and decide as unmarked.
+        for (int At = 0; At < 20; ++At) {
+            const auto Name = QString("f%1.txt").arg(At, 2, 10, QChar('0'));
+            QFile File(Directory.filePath(Name)); QVERIFY(File.open(QIODevice::WriteOnly)); File.write("body"); File.close();
+            if (At % 2) continue;
+            const auto Stream = QDir::toNativeSeparators(Directory.filePath(Name)) + ":Zone.Identifier";
+            const auto Handle = CreateFileW(Stream.toStdWString().c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, 0, nullptr); QVERIFY(Handle != INVALID_HANDLE_VALUE);
+            const QByteArray Marker("[ZoneTransfer]\r\nZoneId=3\r\n"); DWORD Written = 0; QVERIFY(WriteFile(Handle, Marker.constData(), DWORD(Marker.size()), &Written, nullptr)); CloseHandle(Handle);
+        }
+        { QFile File(Other.filePath("other.txt")); QVERIFY(File.open(QIODevice::WriteOnly)); File.write("x"); }
+        auto Rules = FileColorRules::Empty(); Rules["version"] = 4;
+        Rules["groups"] = QJsonArray{QJsonObject{{"id", "internet"}, {"name", "인터넷"}, {"join", "all"},
+            {"conditions", QJsonArray{QJsonObject{{"type", "field"}, {"field", "file.alternateDataStream.zone"}, {"valueType", "unsigned"}, {"op", "in"}, {"value", QJsonArray{"3", "4"}}}}},
+            {"light", QJsonObject{{"foreground", "#aa0000"}}}, {"dark", QJsonObject{{"foreground", "#aa0000"}}}}};
+        auto Options = Settings.Read(Section::Options).toObject(); Options["fileColorRules"] = Rules; QVERIFY(Settings.Put(Section::Options, Options));
+        auto* Panel = panels_.front(); auto* Model = static_cast<CFSModel*>(model(Panel));
+        Model->SetColorScheme(Colors->Current());
+        Panel->ChangeCurrentPath(QDir::toNativeSeparators(Directory.path()), {}); QTRY_VERIFY(!Model->IsLoading() && Model->rowCount() == 21);
+        Panel->sig_NotifyPanelActivated();
+        auto* View = qobject_cast<CGridView*>(Panel->GetFocusView(Panel->CurrentTabIndex())); QVERIFY(View); QVERIFY(Model->HasSlowFileRuleFields());
+        QTRY_VERIFY(!View->VisibleSourceRows().isEmpty());
+        // The first row not painted as decided, or an empty string.
+        const auto Undecided = [&] {
+            for (int Row = 0; Row < Model->rowCount(); ++Row) {
+                const auto Index = Model->index(Row, 0); const auto Name = Model->GetName(Index);
+                if (Name == "..") continue;
+                if (Index.data(CFSModel::FileEffectsRole).toJsonObject().contains("pendingMarker")) return Name + " pending";
+                const bool Marked = Name.mid(1, 2).toInt() % 2 == 0;
+                if ((Index.data(Qt::ForegroundRole).value<QColor>() == QColor("#aa0000")) != Marked) return Name + " colour";
+            }
+            return QString{};
+        };
+        QTRY_COMPARE_WITH_TIMEOUT(Undecided(), QString{}, 10000);
+
+        // An explicit refresh.
+        QString AtPublish = "unchecked";
+        auto Connection = connect(Model, &CFSModel::PageChanged, main_, [&] { if (AtPublish == "unchecked") AtPublish = Undecided(); });
+        Model->ForceRefresh(); QTRY_VERIFY_WITH_TIMEOUT(AtPublish != "unchecked", 10000); disconnect(Connection);
+        QCOMPARE(AtPublish, QString{});
+        QTRY_VERIFY(!Model->InFileRuleGrace()); QCOMPARE(Undecided(), QString{});
+
+        // Another folder and back.
+        Panel->ChangeCurrentPath(QDir::toNativeSeparators(Other.path()), {}); QTRY_VERIFY(!Model->IsLoading() && Model->rowCount() == 2);
+        AtPublish = "unchecked";
+        Connection = connect(Model, &CFSModel::PageChanged, main_, [&] { if (AtPublish == "unchecked" && Model->rowCount() == 21) AtPublish = Undecided(); });
+        Panel->ChangeCurrentPath(QDir::toNativeSeparators(Directory.path()), {}); QTRY_VERIFY_WITH_TIMEOUT(AtPublish != "unchecked", 10000); disconnect(Connection);
+        QCOMPARE(AtPublish, QString{});
+        QTRY_VERIFY(!Model->IsLoading()); QTRY_VERIFY(!Model->InFileRuleGrace()); QCOMPARE(Undecided(), QString{});
+
+        // A palette or rule change drops the decided styles but keeps the values: the rows are styled
+        // again from those values instead of waiting for an arrival that never comes.
+        Model->SetColorScheme(Colors->Current());
+        QSignalSpy Pages(Model, &CFSModel::PageChanged);
+        Model->ForceRefresh(); QTRY_VERIFY(Pages.count() > 0); QTRY_VERIFY(!Model->IsLoading()); QTRY_VERIFY(!Model->InFileRuleGrace());
+        QTRY_COMPARE_WITH_TIMEOUT(Undecided(), QString{}, 3000);
     }
     // Captures of the colour rules preview with field conditions (design 8, screen C, as built):
     // fixed examples without field values, and the custom input's "필드 표본 값".

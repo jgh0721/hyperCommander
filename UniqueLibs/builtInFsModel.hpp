@@ -453,6 +453,10 @@ private:
     static constexpr std::size_t FileRuleSeedRows = 4096;
     static constexpr int FileRuleSeedBudgetMs = 25;
     static std::vector<hc::settings::FileRuleResult> seedFileRuleStyles(const hc::settings::FileColorRules& Rules, const std::vector<hc::storage::EntrySnapshot>& Entries, bool Dark, std::stop_token Token);
+    // The state a seed assumes for a rule field: the worker reads no value.
+    static hc::columns::ValueState seedFieldState(const hc::storage::EntrySnapshot& Entry, const QString& Field);
+    // The finished row still reads every field in the state its seed assumed.
+    bool seedMatchesFields(const hc::storage::EntrySnapshot& Entry, const hc::settings::FileRuleInput& Input) const;
     // A queried field the listing attributes already decide as Empty; never queried or left pending.
     static bool KnownEmptyField(quint32 Attributes, const QString& Field, bool Search);
     bool fileRuleSeedsUsable(quint64 RuleGeneration, bool Dark) const;

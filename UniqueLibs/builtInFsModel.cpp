@@ -1840,19 +1840,37 @@ std::vector<hc::settings::FileRuleResult> CFSModel::seedFileRuleStyles(const hc:
         if (const auto Tag = Entry.hints_.find("reparseTag"); Tag != Entry.hints_.end()) {
             if (const auto Value = QString::fromStdString(Tag->second).toUInt()) Input.reparseTag_ = Value;
         }
-        // Match ruleFieldValue/queryPath: archive and other virtual entries cannot issue native
-        // field queries. A Pending seed cached under their final Unsupported key would never
-        // receive a completion and would keep the row's pending marker indefinitely.
-        const bool NativeFields = !Entry.locator_.root_.empty()
-            && (Entry.locator_.kind_ == hc::storage::LocatorKind::Local || Entry.locator_.kind_ == hc::storage::LocatorKind::Smb);
         Input.fields_.reserve(Rules.RequiredFields().size());
-        for (const auto& Field : Rules.RequiredFields())
-            Input.fields_.append(hc::columns::CellValue::Missing(!NativeFields ? hc::columns::ValueState::Unsupported
-                : KnownEmptyField(Entry.attributes_, Field, false) ? hc::columns::ValueState::Empty : hc::columns::ValueState::Pending));
+        for (const auto& Field : Rules.RequiredFields()) Input.fields_.append(hc::columns::CellValue::Missing(seedFieldState(Entry, Field)));
         Input.referenceUtcMs_ = Reference;
         Styles.push_back(Rules.EvaluateStyle(Input, &Context));
     }
     return Styles;
+}
+
+hc::columns::ValueState CFSModel::seedFieldState(const hc::storage::EntrySnapshot& Entry, const QString& Field)
+{
+    using hc::columns::ValueState;
+    // Match ruleFieldValue/queryPath: archive and other virtual entries cannot issue native
+    // field queries. A Pending seed cached under their final Unsupported key would never
+    // receive a completion and would keep the row's pending marker indefinitely.
+    const bool NativeFields = !Entry.locator_.root_.empty()
+        && (Entry.locator_.kind_ == hc::storage::LocatorKind::Local || Entry.locator_.kind_ == hc::storage::LocatorKind::Smb);
+    if (!NativeFields) return ValueState::Unsupported;
+    return KnownEmptyField(Entry.attributes_, Field, false) ? ValueState::Empty : ValueState::Pending;
+}
+
+bool CFSModel::seedMatchesFields(const hc::storage::EntrySnapshot& Entry, const hc::settings::FileRuleInput& Input) const
+{
+    // The finished row also reads what the worker cannot see: values the shared value cache kept from an
+    // earlier listing (a refresh or a revisited folder reads them at once) and the network field setting.
+    // Keyed by those, a pending seed would sit under the decided key; no value would arrive to re-key the
+    // row, so its pending marker would never clear.
+    const auto& Fields = fileColorRules_.RequiredFields();
+    if (Input.fields_.size() != Fields.size()) return false;
+    for (qsizetype Slot = 0; Slot < Fields.size(); ++Slot)
+        if (Input.fields_[Slot].State() != seedFieldState(Entry, Fields[Slot])) return false;
+    return true;
 }
 
 bool CFSModel::fileRuleSeedsUsable(quint64 RuleGeneration, bool Dark) const
@@ -2937,6 +2955,7 @@ void CFSModel::publishProvider(std::vector<hc::storage::EntrySnapshot> Entries, 
     int Files = 0, Directories = ParentRows;
     std::uint64_t Size = 0;
     std::size_t Seeded = 0;
+    int FirstUnseeded = -1;
     { hc::startup::Span Phase("listing.items");
     for (auto& Entry : Entries)
     {
@@ -2957,8 +2976,10 @@ void CFSModel::publishProvider(std::vector<hc::storage::EntrySnapshot> Entries, 
         // finished item guarantees the first paint finds it.
         if (Seed < Styles.size()) {
             auto& Style = Styles[Seed];
-            if (Style.validUntilUtcMs_) scheduleFileRuleExpiry(*Style.validUntilUtcMs_);
-            fileColorCache_.insert(hc::settings::FileRuleKey::From(fileRuleInput(Item)), new CachedFileRule{std::move(Style)});
+            if (const auto Input = fileRuleInput(Item); seedMatchesFields(*Item->storageEntry_, Input)) {
+                if (Style.validUntilUtcMs_) scheduleFileRuleExpiry(*Style.validUntilUtcMs_);
+                fileColorCache_.insert(hc::settings::FileRuleKey::From(Input), new CachedFileRule{std::move(Style)});
+            } else if (FirstUnseeded < 0) FirstUnseeded = int(Items.size());
         }
         if (!PreviousStyles.isEmpty()) {
             const auto Previous = PreviousStyles.constFind(hc::workspace::SelectionKey(*Item->storageEntry_));
@@ -3013,7 +3034,8 @@ void CFSModel::publishProvider(std::vector<hc::storage::EntrySnapshot> Entries, 
     { hc::startup::Span Phase("listing.icons"); refreshDisplayIcons(); }
     { hc::startup::Span Phase("listing.sortRanks"); refreshColumnSortRanks(); }
     RequestDirectorySizes({}, true);
-    fileRuleCompleteLow_ = fileRuleCompleteNext_ = ParentRows + int(std::min(Styles.size(), std::size_t(Entries.size())));
+    // A seed the row's values outran was not filed; the background pass styles the row from those values.
+    fileRuleCompleteLow_ = fileRuleCompleteNext_ = FirstUnseeded >= 0 ? FirstUnseeded : ParentRows + int(std::min(Styles.size(), std::size_t(Entries.size())));
     fileRuleCompleteBudget_ = FileRuleCompleteRows;
     // A zero timer is a posted event that Windows reads before input; with input pending the
     // completion chain continues on a timer message instead (here and in the chunk handler).
@@ -3555,9 +3577,15 @@ void CFSModel::revalidateRuleFields(const nsHC::TySpFileSource& Item) const
 {
     const auto Path = queryPath(Item); if (!ruleFieldsStale_.remove(Path)) return;
     // Normal priority and no status line: the row already shows its carried colour.
-    for (const auto& Field : fileColorRules_.RequiredFields())
-        if (!hc::columns::QueryFamily(Field).isEmpty() && !KnownEmptyField(Item->Attributes_, Field, searchResults_) && ruleFieldAllowed(Item, Field))
-            columnQueries_->Read(Path, Field, true, false, Item->storageEntry_ && isNetworkLocation(Item->storageEntry_->locator_), columnRevision(Item));
+    // The shared value cache outlives listings and checks only size and time, so it would answer with
+    // the value being re-checked: each family is dropped once, then read again.
+    QSet<QString> Dropped;
+    for (const auto& Field : fileColorRules_.RequiredFields()) {
+        const auto Family = hc::columns::QueryFamily(Field);
+        if (Family.isEmpty() || KnownEmptyField(Item->Attributes_, Field, searchResults_) || !ruleFieldAllowed(Item, Field)) continue;
+        if (!Dropped.contains(Family)) { Dropped.insert(Family); columnQueries_->InvalidateFamily(Path, Family); }
+        columnQueries_->Read(Path, Field, true, false, Item->storageEntry_ && isNetworkLocation(Item->storageEntry_->locator_), columnRevision(Item));
+    }
 }
 
 bool CFSModel::hasQueryRuleFields() const
