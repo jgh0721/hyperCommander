@@ -1653,7 +1653,9 @@ void CGridView::applyPresentation()
         Native->SetIconPixels(qCeil(ListIconSize() * grid_->devicePixelRatioF()));
     view_->beginUpdate();
     view_->options().setRowAutoHeight(false);
-    view_->options().setCellHeight(recordGeometry_.cellHeight());
+    // Qtitan의 setCellHeight는 같은 값이어도 레이아웃 갱신을 요청한다. 그러면 endUpdate가 모든 행의 높이를
+    // 다시 더한다(픽셀 스크롤 길이). 행이 늘 때마다 이 함수가 불리므로 평면 보기 100만 행에서는 매번 수백 ms였다.
+    if (view_->options().cellHeight() != recordGeometry_.cellHeight()) view_->options().setCellHeight(recordGeometry_.cellHeight());
     // Qtitan insets the group caption by PM_HeaderMargin on every side. The row must hold the group
     // font plus both insets, or a large list font clips the caption's lower part.
     const int GroupText = QFontMetrics(view_->options().groupRowFont(0)).height();

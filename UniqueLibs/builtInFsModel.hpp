@@ -111,6 +111,8 @@ public:
     void StartFlatListing(hc::flat::ListingOptions Options);
     // Leave가 false면 열거만 멈추고 그때까지의 결과를 남긴다.
     void StopFlatListing(bool Leave = false);
+    // 평면 보기를 끝낸 직후(StopFlatListing(true) 다음), 원래 위치를 다시 읽기 전에 남은 결과 행을 버린다.
+    void DiscardResultRows();
     bool IsFlatListing() const { return searchResults_ && resultSource_ == ResultSource::Flat; }
     bool IsFlatRunning() const { return flatSession_ && flatSession_->Running(); }
     const QString& FlatBase() const { return flatBase_; }
@@ -392,6 +394,19 @@ private:
     int gridSortRank(int Row, int Column) const;
     QVector<int> rankSigns_;
     static constexpr int LargeQueryRows = 32768;
+    // notifySortRanks: above (ranges + moved rows) x rows of this much work one full notice is cheaper.
+    static constexpr qint64 PartialRankWork = qint64(1) << 24;
+    // 평면 보기: 큰 목록이 늘어나는 동안 순위는 직전 반영 비용의 4배(최소 1초) 간격으로만 반영한다.
+    // 그 사이 도착한 결과는 마지막 것만 두었다가 rankApplyTimer_로 반영한다.
+    static constexpr qint64 FlatRankApplyMinMs = 1000;
+    QTimer rankApplyTimer_;
+    QElapsedTimer rankApply_;
+    qint64 rankApplyCostMs_ = 0;
+    QVector<int> deferredRanks_;
+    int deferredRows_ = 0;
+    quint64 deferredGeneration_ = 0;
+    bool deferFlatRanks(quint64 Generation, int Rows, QVector<int>& Ranks);
+    void applyDeferredRanks();
     hc::columns::CellValue readField(const nsHC::TySpFileSource& Item, const QString& Field, bool Request, bool Urgent = true, bool Collect = false) const;
     hc::columns::CellValue evaluateColumn(const nsHC::TySpFileSource& Item, const Column& Binding, bool Request, bool Sort = false, bool Visible = false) const;
     QString queryPath(const nsHC::TySpFileSource& Item) const;
@@ -595,6 +610,10 @@ public:
     QString SearchMatch() const { return searchMatch_; }
 
     bool                                filterAcceptsRow( int source_row, const QModelIndex& source_parent ) const override;
+    // Qt 6 finds this through the meta-object (not virtual before Qt 7). By default every source
+    // dataChanged re-runs filterAcceptsRow for each row in its range, whatever the roles.
+    Q_INVOKABLE QSortFilterProxyModel::DataChangeRelevanceFlags dataChangeRelevanceFlags(const QModelIndex& TopLeft,
+        const QModelIndex& BottomRight, const QList<int>& Roles) const;
 
 private:
 

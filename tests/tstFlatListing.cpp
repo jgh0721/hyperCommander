@@ -92,6 +92,61 @@ private slots:
         const auto Result = list(Options);
         QVERIFY(!Result.status_.failure_.isEmpty()); QVERIFY(!Result.status_.completed_); QCOMPARE(Result.entries_.size(), std::size_t(0));
     }
+    void snapshotsMoveWithHints()
+    {
+        // 벡터 재할당이 항목을 복사하지 않고 옮긴다(EntryHints의 noexcept 이동). 힌트 대입 문법은 std::map 그대로다.
+        static_assert(std::is_nothrow_move_constructible_v<storage::EntrySnapshot>);
+        storage::EntrySnapshot Entry; Entry.name_ = "a.txt"; Entry.hints_ = {{"filesystemPath", "C:\\a.txt"}};
+        std::map<std::string, std::string> Plain{{"one", "1"}}; storage::EntryHints Copied = Plain; Copied = Plain;
+        QCOMPARE(Copied.at("one"), std::string("1"));
+        std::vector<storage::EntrySnapshot> Entries; Entries.push_back(Entry);
+        for (int Index = 0; Index < 100; ++Index) Entries.push_back(Entry);
+        QCOMPARE(Entries.front().hints_.at("filesystemPath"), std::string("C:\\a.txt"));
+        auto Moved = std::move(Entries.back());
+        QVERIFY(Moved.hints_ == Entry.hints_); QVERIFY(!(Moved.hints_ != Entry.hints_));
+    }
+    void publishIsChunkedByUiCost()
+    {
+        // 느린 UI(행당 20 µs)라면 한 번에 넘기는 양이 최소 조각(4096)으로 줄고, 모든 항목이 순서대로 한 번씩 도착한다.
+        QTemporaryDir Dir; QVERIFY(Dir.isValid());
+        constexpr int Count = 9000;
+        for (int Index = 0; Index < Count; ++Index) { QFile Out(Dir.filePath(QString("f%1.txt").arg(Index, 5, 10, QChar('0')))); QVERIFY(Out.open(QIODevice::WriteOnly)); }
+        const auto Base = flat::NormalizedBase(Dir.path());
+        flat::ListingOptions Options; Options.base_ = Base; Options.roots_ = {{storage::LocatorKind::Local, Base.toStdString()}};
+        flat::ListingSession Session(nullptr, storage::MakeNativeReadProvider(storage::LocatorKind::Local), Options);
+        std::size_t Largest = 0, Total = 0; int Batches = 0; QSet<QString> Seen;
+        Session.append_ = [&](auto Entries) {
+            ++Batches; Largest = std::max(Largest, Entries.size()); Total += Entries.size();
+            for (const auto& Entry : Entries) Seen.insert(QString::fromStdString(Entry.name_));
+            QThread::usleep(qulonglong(Entries.size()) * 20);
+        };
+        Session.Start(10);
+        QTRY_VERIFY_WITH_TIMEOUT(!Session.Running(), 30000);
+        QVERIFY(Session.CurrentStatus().completed_);
+        QCOMPARE(Total, std::size_t(Count)); QCOMPARE(Seen.size(), Count); QCOMPARE(Session.CurrentStatus().published_, quint64(Count));
+        QVERIFY2(Largest <= 4096, QByteArray::number(qulonglong(Largest)));
+        QVERIFY(Batches >= 3);
+    }
+    void stopPublishesFoundInChunks()
+    {
+        // 중지는 열거만 멈춘다: 그때까지 찾은 항목은 모두, 같은 크기 조각으로 계속 도착하고 상태는 바로 "중지됨"이다.
+        QTemporaryDir Dir; QVERIFY(Dir.isValid());
+        for (int Index = 0; Index < 9000; ++Index) { QFile Out(Dir.filePath(QString("s%1.txt").arg(Index, 5, 10, QChar('0')))); QVERIFY(Out.open(QIODevice::WriteOnly)); }
+        const auto Base = flat::NormalizedBase(Dir.path());
+        flat::ListingOptions Options; Options.base_ = Base; Options.roots_ = {{storage::LocatorKind::Local, Base.toStdString()}};
+        flat::ListingSession Session(nullptr, storage::MakeNativeReadProvider(storage::LocatorKind::Local), Options);
+        std::size_t Largest = 0, Total = 0; int Batches = 0;
+        Session.append_ = [&](auto Entries) { ++Batches; Largest = std::max(Largest, Entries.size()); Total += Entries.size(); QThread::usleep(qulonglong(Entries.size()) * 20); };
+        Session.Start(10);
+        QTRY_VERIFY_WITH_TIMEOUT(Batches > 0, 15000);
+        Session.Stop();
+        QVERIFY(!Session.Running()); QVERIFY(Session.CurrentStatus().cancelled_); QVERIFY(!Session.CurrentStatus().completed_);
+        QTRY_VERIFY_WITH_TIMEOUT(Total > 0 && Total == std::size_t(Session.CurrentStatus().found_) && Session.CurrentStatus().published_ == Session.CurrentStatus().found_, 15000);
+        // 작업 스레드의 마지막 묶음까지 받은 뒤에도 같아야 한다.
+        QTest::qWait(500);
+        QCOMPARE(Total, std::size_t(Session.CurrentStatus().found_));
+        QVERIFY2(Largest <= 4096, QByteArray::number(qulonglong(Largest)));
+    }
     void stopKeepsPartial()
     {
         flat::ListingOptions Options; Options.base_ = base_; Options.roots_ = {{storage::LocatorKind::Local, base_.toStdString()}};

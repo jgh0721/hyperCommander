@@ -14,6 +14,7 @@
 #include <stop_token>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -257,6 +258,23 @@ namespace hc::storage
         }
     };
 
+    // MSVC's std::map move constructor allocates a sentinel node and is not noexcept. A vector of
+    // snapshots then deep-copies every string and hint on each reallocation (move_if_noexcept).
+    // Only allocation failure can throw here, which terminates like any other out-of-memory path.
+    struct EntryHints : std::map<std::string, std::string>
+    {
+        using Base = std::map<std::string, std::string>;
+        using Base::Base;
+        using Base::operator=;
+        EntryHints() = default;
+        EntryHints(const Base& Other) : Base(Other) {}
+        EntryHints(Base&& Other) noexcept : Base(std::move(Other)) {}
+        EntryHints(const EntryHints&) = default;
+        EntryHints(EntryHints&& Other) noexcept : Base(std::move(static_cast<Base&>(Other))) {}
+        EntryHints& operator=(const EntryHints&) = default;
+        EntryHints& operator=(EntryHints&& Other) noexcept { Base::operator=(std::move(static_cast<Base&>(Other))); return *this; }
+    };
+
     struct EntrySnapshot
     {
         ResourceId id_;
@@ -268,8 +286,10 @@ namespace hc::storage
         std::int64_t createdUtcMs_ = 0;
         std::int64_t modifiedUtcMs_ = 0;
         // Provider-specific presentation hints; no native pointer crosses the boundary.
-        std::map<std::string, std::string> hints_;
+        EntryHints hints_;
     };
+    static_assert(std::is_nothrow_move_constructible_v<EntrySnapshot> && std::is_nothrow_move_assignable_v<EntrySnapshot>,
+        "Vectors of snapshots must move, not copy, on reallocation");
     // A bounded mutation enumeration may keep verified deletion handles in its
     // execution scope. Snapshots remain values; no handle is persisted in them.
     class IRemovalPreparation

@@ -63,6 +63,8 @@ public:
     void PublishPrepared(Prepared Entries);
     void Publish(const std::vector<storage::EntrySnapshot>& Entries);
     void Append(const std::vector<storage::EntrySnapshot>& Entries, int FirstRow);
+    // Publish({})와 같지만 비운 레코드를 돌려준다. 큰 색인의 해제를 다른 스레드로 넘길 때 쓴다.
+    Prepared Take() { valued_.clear(); ++generation_; return std::exchange(records_, {}); }
     void Replace(const storage::EntrySnapshot& Entry);
     bool Put(const storage::EntrySnapshot& Entry, const QMap<QString, QString>& Values, quint64 Generation);
     QMap<QString, QString> Metadata(const storage::EntrySnapshot& Entry) const;

@@ -571,7 +571,7 @@ private slots:
     {
         if (localOnly_)
         {
-            const QStringList Allowed{"settingsCategoriesUi", "settingsSearchUi", "thumbnailLayoutUi", "permissionHistoryUi", "osIntegrationDraftUi", "functionBarEnvironmentViewUi", "editorFontArgumentsUi", "appliedFontsUi", "fontBarMetricsUi", "fontSettingsPageUi", "fontCaptureUi", "multiTabNavigationCostUi", "firstPublicationColumnsUi", "environmentCommandsUi", "environmentViewUi", "registryRegDocumentUi", "registryImportUi", "registrySearchUi", "registryLinksUi", "registryRestartUi", "registryPolicyUi", "registryAutorunUi", "registryHistoryUi", "registryTreeUi", "registryMutationUi", "registryFocusUi", "registryEditorUi", "registryViewUi", "registryNavigationUi", "registryAsyncSelectionUi", "contentContainerNavigationUi", "flatViewUi", "zipDeleteAfterUseUi", "mappedDeleteFailureUi", "viewerPreparationBanner", "systemViewUi", "systemViewRowDensityUi", "audioPreviewUi", "cueAudioPreviewUi", "createdFolderFocusUi","fileCompareUi", "archiveNavigationPositionUi", "navigationProgressUi", "navigationErrorScreenUi", "panelSwitchErrorScreenUi", "fileIndexSettingsUi", "quickPreviewKeyboardReturnUi","navigationEnterRepeatUi","navigationLargeFolderScrollUi","fileDeleteCursorUi", "shiftBoundarySelectionUi", "itemSelectionUi", "itemSelectionRefreshUi", "selectionRefreshAndArchiveGuardUi", "driveRootNavigationUi", "folderSizesUi", "renameCancellationFocusUi", "hiddenViewerPreparationKeepsFocusUi", "dialogFocusReturnUi", "commandLineFocusReturnUi", "windowActivationStateRepairUi", "windowSwitchFocusUi", "shellMenuUi", "nativeCellEditingBlockedUi", "inlineRenameClicksUi", "inlineRenameResortUi", "inlineRenameUi", "inlineRenameGeometryUi", "pluginApplicationSelectionUi", "rhwpDownloadsTimingUi", "rhwpF4ProductUi", "rhwpF3ProductUi", "archiveImageNavigationUi", "documentProductSavesUi", "documentCommandsUi", "epubProductKeys", "epubStartupFailureUi", "r23FileWritesUi", "r23ArchiveBenchmark", "r22LaboratoryUi", "r22ArchiveBenchmark", "r21TransferProgressUi", "r21ArchiveBenchmark", "r20LaboratoryUi", "r20ArchiveBenchmark", "r19ArchiveBenchmark", "r18ManyFilesExtractUi", "r18LargeExtractUi", "r16ArchiveCommandsUi", "r15RenameQueueUi", "r15RenameRestartUi", "r14ThemeConsistencyUi", "r14ThemeRestartUi", "r14SettingsPolishUi", "r13SettingsOptionsUi", "r13AutomaticColumnsUi", "r13SingleInstanceUi", "r13RestartUi", "r12ReferenceMainUi", "r12RestartUi", "r11ResponsiveJobsUi", "r10PermissionChoicesUi", "r9FileMasksUi", "r9LargeRenameUi", "r9NewFileUi", "r8CopyDefaultsUi", "r8CopyCommandsUi", "r7JobHistoryRestartUi", "r7QueueAndRetryUi", "r6FileDialogsUi", "r6FileOperationsUi", "r6RecentRestartUi", "r5SettingsUi", "r5RestartUi", "menuBarSettingsUi", "thumbnailProviderUi", "thumbnailViewUi", "thumbnailSettingsUi", "thumbnailRestartUi", "listPresentationUi", "mainPanelChromeUi", "mainWindowEdgeResizeUi", "permissionsUi", "fileToolsUi", "batchRenameMaskUi", "batchRenamePanelOrderUi", "fileColorSettingsUi", "fileColorLayoutUi", "fileColorAppearanceUi", "fileColorPreviewUi", "fileColorFinalReviewUi", "fileColorConditionsUi", "fileColorPatternModesUi", "fileColorFirstPaintUi", "fileColorLargeFolderUi", "settingsPagesCaptureUi", "favoritesCaptureUi", "favoritesShellAndReorderUi", "favoritesAddCurrentUi", "displayPreferencesPreserveStoredRulesUi", "foregroundJobsAndTimeoutUi", "backgroundJobManagerUi", "builtinNestedArchives", "sevenZipCreateUi", "builtinUnEggNavigation", "builtinSevenZipNavigation", "fileJobDesignUi", "fileJobResultPagesUi", "closingWindowCancelsWaitingFileJob", "activePanelAppearanceUi", "displayAndNavigationSettingsUi", "directoryHotListPlacementUi", "directoryHotListFocusUi", "navigationRefreshSettingsUi", "comboAndListPreferencesUi", "watercolorSettingsUi", "watercolorGridStateUi", "firstRunAppearanceUi", "appearanceInteractionUi", "columnWdxUi", "columnLuaUi", "columnsLargeListingUi", "columnWorkspaceSelectionUi", "columnPreviewAndScopesUi", "columnTemplatesAndAsyncUi", "columnFieldPickerUi", "fieldConditionColorsAndSelectionUi", "fieldConditionPrefetchAndGraceUi", "fieldConditionRefreshKeepsDecidedUi", "fieldConditionPreviewCaptureUi", "listLayoutSettingsUi", "listLayoutRestartUi", "jsonSettingsUi", "passwordAndNestedArchivesUi", "qtitanCacheAndSortUi", "qtitanFileManagerUi", "columnMetadataTextUi", "columnFitToPaneUi", "columnWidthLayoutAndSettings", "columnResizeVisibilityAndScrollbars", "automationCommandsUi", "scopedSearchUi", "workspaceBootUi", "workspaceRestoreUi", "workspaceWatchAndMetadataUi", "largeAutomaticRefreshPreservesViewUi", "protectedParentNavigationUi", "isoPluginUi", "dopusPluginsUi", "dataPluginsUi", "networkDriveStartup", "builtinArchiveBatchRenameUi", "archiveCommandsAndBatchUi", "archiveCrossContainerMovesUi", "viewerCommandsAndPreviewUi", "wcxHostSettingsPersistence", "wcxHostApprovalUi", "configuredHostNavigation", "viewerLifetimeSoak", "wlxViewerCommandsUi"};
+            const QStringList Allowed{"settingsCategoriesUi", "settingsSearchUi", "thumbnailLayoutUi", "permissionHistoryUi", "osIntegrationDraftUi", "functionBarEnvironmentViewUi", "editorFontArgumentsUi", "appliedFontsUi", "fontBarMetricsUi", "fontSettingsPageUi", "fontCaptureUi", "multiTabNavigationCostUi", "firstPublicationColumnsUi", "environmentCommandsUi", "environmentViewUi", "registryRegDocumentUi", "registryImportUi", "registrySearchUi", "registryLinksUi", "registryRestartUi", "registryPolicyUi", "registryAutorunUi", "registryHistoryUi", "registryTreeUi", "registryMutationUi", "registryFocusUi", "registryEditorUi", "registryViewUi", "registryNavigationUi", "registryAsyncSelectionUi", "contentContainerNavigationUi", "flatViewUi", "flatViewLargeListingUi","zipDeleteAfterUseUi", "mappedDeleteFailureUi", "viewerPreparationBanner", "systemViewUi", "systemViewRowDensityUi", "audioPreviewUi", "cueAudioPreviewUi", "createdFolderFocusUi","fileCompareUi", "archiveNavigationPositionUi", "navigationProgressUi", "navigationErrorScreenUi", "panelSwitchErrorScreenUi", "fileIndexSettingsUi", "quickPreviewKeyboardReturnUi","navigationEnterRepeatUi","navigationLargeFolderScrollUi","fileDeleteCursorUi", "shiftBoundarySelectionUi", "itemSelectionUi", "itemSelectionRefreshUi", "selectionRefreshAndArchiveGuardUi", "driveRootNavigationUi", "folderSizesUi", "renameCancellationFocusUi", "hiddenViewerPreparationKeepsFocusUi", "dialogFocusReturnUi", "commandLineFocusReturnUi", "windowActivationStateRepairUi", "windowSwitchFocusUi", "shellMenuUi", "nativeCellEditingBlockedUi", "inlineRenameClicksUi", "inlineRenameResortUi", "inlineRenameUi", "inlineRenameGeometryUi", "pluginApplicationSelectionUi", "rhwpDownloadsTimingUi", "rhwpF4ProductUi", "rhwpF3ProductUi", "archiveImageNavigationUi", "documentProductSavesUi", "documentCommandsUi", "epubProductKeys", "epubStartupFailureUi", "r23FileWritesUi", "r23ArchiveBenchmark", "r22LaboratoryUi", "r22ArchiveBenchmark", "r21TransferProgressUi", "r21ArchiveBenchmark", "r20LaboratoryUi", "r20ArchiveBenchmark", "r19ArchiveBenchmark", "r18ManyFilesExtractUi", "r18LargeExtractUi", "r16ArchiveCommandsUi", "r15RenameQueueUi", "r15RenameRestartUi", "r14ThemeConsistencyUi", "r14ThemeRestartUi", "r14SettingsPolishUi", "r13SettingsOptionsUi", "r13AutomaticColumnsUi", "r13SingleInstanceUi", "r13RestartUi", "r12ReferenceMainUi", "r12RestartUi", "r11ResponsiveJobsUi", "r10PermissionChoicesUi", "r9FileMasksUi", "r9LargeRenameUi", "r9NewFileUi", "r8CopyDefaultsUi", "r8CopyCommandsUi", "r7JobHistoryRestartUi", "r7QueueAndRetryUi", "r6FileDialogsUi", "r6FileOperationsUi", "r6RecentRestartUi", "r5SettingsUi", "r5RestartUi", "menuBarSettingsUi", "thumbnailProviderUi", "thumbnailViewUi", "thumbnailSettingsUi", "thumbnailRestartUi", "listPresentationUi", "mainPanelChromeUi", "mainWindowEdgeResizeUi", "permissionsUi", "fileToolsUi", "batchRenameMaskUi", "batchRenamePanelOrderUi", "fileColorSettingsUi", "fileColorLayoutUi", "fileColorAppearanceUi", "fileColorPreviewUi", "fileColorFinalReviewUi", "fileColorConditionsUi", "fileColorPatternModesUi", "fileColorFirstPaintUi", "fileColorLargeFolderUi", "settingsPagesCaptureUi", "favoritesCaptureUi", "favoritesShellAndReorderUi", "favoritesAddCurrentUi", "displayPreferencesPreserveStoredRulesUi", "foregroundJobsAndTimeoutUi", "backgroundJobManagerUi", "builtinNestedArchives", "sevenZipCreateUi", "builtinUnEggNavigation", "builtinSevenZipNavigation", "fileJobDesignUi", "fileJobResultPagesUi", "closingWindowCancelsWaitingFileJob", "activePanelAppearanceUi", "displayAndNavigationSettingsUi", "directoryHotListPlacementUi", "directoryHotListFocusUi", "navigationRefreshSettingsUi", "comboAndListPreferencesUi", "watercolorSettingsUi", "watercolorGridStateUi", "firstRunAppearanceUi", "appearanceInteractionUi", "columnWdxUi", "columnLuaUi", "columnsLargeListingUi", "columnWorkspaceSelectionUi", "columnPreviewAndScopesUi", "columnTemplatesAndAsyncUi", "columnFieldPickerUi", "fieldConditionColorsAndSelectionUi", "fieldConditionPrefetchAndGraceUi", "fieldConditionRefreshKeepsDecidedUi", "fieldConditionPreviewCaptureUi", "listLayoutSettingsUi", "listLayoutRestartUi", "jsonSettingsUi", "passwordAndNestedArchivesUi", "qtitanCacheAndSortUi", "qtitanFileManagerUi", "columnMetadataTextUi", "columnFitToPaneUi", "columnWidthLayoutAndSettings", "columnResizeVisibilityAndScrollbars", "automationCommandsUi", "scopedSearchUi", "workspaceBootUi", "workspaceRestoreUi", "workspaceWatchAndMetadataUi", "largeAutomaticRefreshPreservesViewUi", "protectedParentNavigationUi", "isoPluginUi", "dopusPluginsUi", "dataPluginsUi", "networkDriveStartup", "builtinArchiveBatchRenameUi", "archiveCommandsAndBatchUi", "archiveCrossContainerMovesUi", "viewerCommandsAndPreviewUi", "wcxHostSettingsPersistence", "wcxHostApprovalUi", "configuredHostNavigation", "viewerLifetimeSoak", "wlxViewerCommandsUi"};
             QVERIFY2(Allowed.contains(QString::fromLatin1(QTest::currentTestFunction()))
                 || QString::fromLatin1(QTest::currentTestFunction()) == "batchRenameReplacePanelUi"
                 || QString::fromLatin1(QTest::currentTestFunction()) == "tagRenameUi"
@@ -13655,6 +13655,83 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(!EmptyModel->IsFlatRunning(), 15000);
         QTest::mouseClick(FlatToggle, Qt::LeftButton);
         QTRY_VERIFY(!EmptyModel->IsFlatListing()); QVERIFY(!FlatToggle->isChecked());
+    }
+    void flatViewLargeListingUi()
+    {
+        // 큰 평면 목록(순위 반영 간격이 적용되는 32,768행 이상). 너비 우선 열거 순서와 경로 순이 달라 묶음을 병합할
+        // 때마다 앞 행의 순위가 밀린다. 그 순위는 큰 부분 알림으로 쪼개 보내지 않는다(그리드가 행마다 재배치한다).
+        // 커서는 결과 색인으로 찾아 유지하고, 최종 순서는 폴더별 경로 순이다. 끝낼 때는 결과 행부터 비운다.
+        auto& Settings = hc::settings::AppSettings(); const auto Before = Settings.Object(); const auto Workspace = main_->CaptureWorkspace();
+        const auto Restore = qScopeGuard([&] { Settings.Replace(Before); Settings.Commit(); main_->RestoreWorkspace(Workspace); });
+        QTemporaryDir Dir(QDir(qEnvironmentVariable("HC_UI_LOCAL_ROOT", QDir::tempPath())).filePath("flat-large-XXXXXX")); QVERIFY(Dir.isValid());
+        QDir Root(Dir.path());
+        constexpr int Folders = 34, FilesPerFolder = 1000;
+        // 깊이가 이름 순과 엇갈린다: 너비 우선이면 p03 · p07 …(1단계)이 먼저 오고 p00 · p04 …(4단계)는 나중에 앞쪽으로 끼어든다.
+        QStringList Expected{"top.txt"};
+        for (int Folder = 0; Folder < Folders; ++Folder) {
+            QString Relative = QString("p%1").arg(Folder, 2, 10, QChar('0'));
+            for (int Depth = 1; Depth < 4 - Folder % 4; ++Depth) Relative += "\\s";
+            QVERIFY(Root.mkpath(QDir::fromNativeSeparators(Relative)));
+            for (int File = 0; File < FilesPerFolder; ++File) {
+                const auto Name = QString("n%1.txt").arg(File, 4, 10, QChar('0'));
+                QFile Out(Root.filePath(QDir::fromNativeSeparators(Relative) + "/" + Name)); QVERIFY(Out.open(QIODevice::WriteOnly));
+                Expected.append(Relative + "\\" + Name);
+            }
+        }
+        { QFile Out(Root.filePath("top.txt")); QVERIFY(Out.open(QIODevice::WriteOnly)); }
+        auto* Panel = panels_.front(); Panel->ChangeCurrentPath(QDir::toNativeSeparators(Dir.path()), {});
+        QTRY_VERIFY(!model(Panel)->IsLoading());
+        auto* Model = static_cast<CFSModel*>(model(Panel)); auto* View = static_cast<CGridView*>(Panel->GetFocusView(Panel->CurrentTabIndex()));
+        QString TopKey;
+        for (int Row = 0; Row < Model->rowCount(); ++Row) if (const auto Item = Model->GetFileInfo(Model->index(Row, 0)); Item && Item->Name_ == "top.txt")
+            TopKey = hc::workspace::SelectionKey(*Item->storageEntry_);
+        QVERIFY(!TopKey.isEmpty()); View->RestoreSelection({}, TopKey);
+        Model->setProperty("hc.flat.interval", 50);
+        qint64 PartialWork = 0; int FullNotices = 0;
+        QObject Monitor;
+        connect(Model, &QAbstractItemModel::dataChanged, &Monitor, [&](const QModelIndex& A, const QModelIndex& B, const QList<int>& Roles) {
+            if (!Roles.contains(CFSModel::GridSortRole)) return;
+            if (A.row() == 0 && B.row() == Model->rowCount() - 1) ++FullNotices;
+            else PartialWork = qMax<qint64>(PartialWork, qint64(B.row() - A.row() + 1) * Model->rowCount());
+        });
+        QString FocusKey;
+        connect(Model, &CFSModel::SearchResultsChanged, &Monitor, [&] {
+            if (!FocusKey.isEmpty() || !Model->IsFlatListing() || Model->rowCount() < 2000) return;
+            // 첫 묶음들 중 한 행에 커서를 둔다. 이후 병합 · 순위 반영 동안 같은 파일에 머물러야 한다.
+            const auto Item = Model->GetFileInfo(Model->index(1000, 0)); FocusKey = hc::workspace::SelectionKey(*Item->storageEntry_);
+            View->RestoreSelection({}, FocusKey);
+        });
+        auto* Toggle = TyStCommandMgr::GetInstance()->Bridge()->Action("hc.view.flat.toggle"); QVERIFY(Toggle);
+        QTRY_VERIFY(Toggle->isEnabled()); Toggle->trigger();
+        QTRY_VERIFY(Model->IsFlatListing());
+        QTRY_VERIFY_WITH_TIMEOUT(!Model->IsFlatRunning(), 120000);
+        QCOMPARE(Model->rowCount(), Folders * FilesPerFolder + 1);
+        QTRY_VERIFY_WITH_TIMEOUT(!Model->SortRanksPending(), 30000);
+        QVERIFY(Model->HasSelectionRowLookup());
+        QVERIFY(FullNotices > 0);
+        QVERIFY2(PartialWork <= (qint64(1) << 24), QByteArray::number(PartialWork));
+        QVERIFY(!FocusKey.isEmpty()); QTRY_COMPARE(View->CaptureFocus(), FocusKey);
+        auto* Grid = View->BaseView(); QCOMPARE(Grid->getRowCount(), int(Expected.size()));
+        for (int Row = 0; Row < Grid->getRowCount(); ++Row) {
+            auto Source = Grid->getRow(Row).modelIndex(0);
+            while (const auto* Proxy = qobject_cast<const QAbstractProxyModel*>(Source.model())) Source = Proxy->mapToSource(Source);
+            const auto Prefix = Source.data(CFSModel::FlatPrefixRole).toString();
+            const auto Name = (Prefix.isEmpty() ? QString{} : Prefix + "\\") + Model->GetFileInfo(Source)->Name_;
+            QVERIFY2(Name == Expected[Row], qPrintable(QString("row %1: %2 != %3").arg(Row).arg(Name, Expected[Row])));
+        }
+        // 정렬 순위 · 표시 역할의 변경은 패널 필터가 행을 다시 거르게 하지 않는다. 이름 · 역할 모름은 그대로 거른다.
+        auto* Proxy = qobject_cast<CFSProxyModel*>(Grid->model()); QVERIFY(Proxy);
+        const auto Any = Model->index(0, 0); using Relevance = QSortFilterProxyModel::DataChangeRelevanceFlag;
+        QVERIFY(!Proxy->dataChangeRelevanceFlags(Any, Any, {CFSModel::GridSortRole}).testFlag(Relevance::RelevantForFiltering));
+        QVERIFY(!Proxy->dataChangeRelevanceFlags(Any, Any, {Qt::DecorationRole, CFSModel::GroupOrderRole}).testFlag(Relevance::RelevantForFiltering));
+        QVERIFY(Proxy->dataChangeRelevanceFlags(Any, Any, {Qt::DisplayRole}).testFlag(Relevance::RelevantForFiltering));
+        QVERIFY(Proxy->dataChangeRelevanceFlags(Any, Any, {}).testFlag(Relevance::RelevantForFiltering));
+        // 끝내기: 원래 위치를 다시 읽기 전에 결과 행을 비우고(다시 정렬하지 않는다) 시작 전 커서로 돌아간다.
+        Toggle->trigger();
+        // 원래 목록: 상위 폴더(..) · 폴더 34개 · top.txt.
+        QVERIFY(!Model->IsFlatListing()); QVERIFY(Model->rowCount() <= Folders + 2);
+        QTRY_VERIFY(!Model->IsLoading()); QTRY_COMPARE(Model->rowCount(), Folders + 2);
+        QTRY_COMPARE(View->CaptureFocus(), TopKey);
     }
     void inlineRenameResortUi_data()
     {

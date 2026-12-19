@@ -8,9 +8,11 @@
 #include <QThreadPool>
 #include <QTimer>
 #include <QtConcurrent>
+#include <algorithm>
 #include <atomic>
 #include <deque>
 #include <functional>
+#include <iterator>
 #include <limits>
 #include <mutex>
 #include <set>
@@ -18,6 +20,7 @@
 // 평면 보기: 기준 폴더 아래의 항목을 너비 우선으로 열거해 한 목록에 누적한다.
 // 반영 규칙은 Everything 결과(EverythingSession)와 같다. 첫 묶음과 마지막 묶음은 바로,
 // 나머지는 표시 주기마다 넘긴다. 항목 수 한도는 두지 않는다(취소로만 멈춘다).
+// 한 번에 넘기는 양은 UI 처리 시간 기준으로 자른다. 밀린 결과가 있으면 입력을 처리할 틈을 두고 이어서 넘긴다.
 namespace hc::flat {
 enum class Items { Files, FilesAndFolders, Folders };
 struct ListingOptions {
@@ -95,16 +98,16 @@ public:
     {
         if (cancelled_) return;
         cancelled_ = true; shared_->stop_.request_stop(); flush_.stop(); drain_.stop();
-        ready_.clear();
+        clearReady();
         if (current_.running_) { current_.running_ = false; current_.cancelled_ = true; }
     }
-    // 열거 중지 후에도 그때까지의 결과는 목록에 남는다. 상태 표시만 "중지됨"으로 바꾼다.
+    // 열거만 멈춘다. 그때까지 찾은 결과는 목록에 남도록 같은 크기로 나눠 계속 넘긴다(밀린 결과 87만 개를
+    // 한 번에 넘기자 UI가 17초 멈췄다). 상태는 바로 "중지됨"이 되고 Running()은 거짓이다.
     void Stop()
     {
         if (cancelled_ || !current_.running_) return;
-        drain(); publish();
-        shared_->stop_.request_stop(); drain_.stop(); flush_.stop(); ready_.clear(); cancelled_ = true;
-        current_.running_ = false; current_.cancelled_ = true; notify();
+        shared_->stop_.request_stop();
+        current_.running_ = false; current_.cancelled_ = true; updateStatus();
     }
     bool Running() const { return !cancelled_ && current_.running_; }
     const Status& CurrentStatus() const { return current_; }
@@ -199,7 +202,8 @@ private:
           if (shared_->skipped_.size() > current_.skipped_.size())
               Skipped.assign(shared_->skipped_.begin() + qsizetype(current_.skipped_.size()), shared_->skipped_.end());
           Failure = shared_->failure_; }
-        for (auto& Batch : Batches) for (auto& Entry : Batch) ready_.push_back(std::move(Entry));
+        // 묶음은 통째로 옮긴다. 원소 단위로 한 벡터에 모으면 재할당마다 쌓인 항목을 다시 옮긴다.
+        for (auto& Batch : Batches) if (!Batch.empty()) { readyCount_ += Batch.size(); ready_.push_back(std::move(Batch)); }
         for (auto& Item : Skipped) current_.skipped_.push_back(std::move(Item));
         current_.folders_ = shared_->folders_; current_.found_ = shared_->found_;
         current_.failure_ = Failure;
@@ -214,14 +218,51 @@ private:
     {
         if (cancelled_ || flush_.isActive()) return;
         if (ready_.empty()) { if (inputDone_) finish(); return; }
-        flush_.start(!published_ || inputDone_ ? 0 : int(qMax<qint64>(0, interval_ - lastFlush_.elapsed())));
+        // 상한에 걸려 남은 결과는 입력 · 그리기를 처리할 틈만 두고 이어서 넘긴다.
+        flush_.start(backlog_ ? BacklogPauseMs : !published_ || inputDone_ ? 0 : int(qMax<qint64>(0, interval_ - lastFlush_.elapsed())));
     }
-    void publish()
+    // 한 번에 넘길 항목 수: 직전 반영의 행당 비용으로 PublishBudgetNs 안에 끝나는 양.
+    std::size_t chunkRows() const
+    {
+        if (!rowCostNs_) return MinChunkRows;
+        return std::clamp<std::size_t>(std::size_t(PublishBudgetNs / rowCostNs_), MinChunkRows, MaxChunkRows);
+    }
+    void publish(std::size_t Limit = 0)
     {
         if (cancelled_ || ready_.empty()) return;
-        auto Items = std::move(ready_); ready_ = {}; published_ += Items.size(); current_.published_ = published_;
+        const auto Take = std::min(Limit ? Limit : chunkRows(), readyCount_);
+        Entries Items;
+        if (ready_.size() == 1 && !readyOffset_ && ready_.front().size() <= Take) { Items = std::move(ready_.front()); ready_.pop_front(); }
+        else {
+            Items.reserve(Take);
+            while (!ready_.empty() && Items.size() < Take) {
+                auto& Front = ready_.front();
+                const auto Count = std::min(Take - Items.size(), Front.size() - readyOffset_);
+                const auto From = Front.begin() + qsizetype(readyOffset_);
+                Items.insert(Items.end(), std::make_move_iterator(From), std::make_move_iterator(From + qsizetype(Count)));
+                readyOffset_ += Count;
+                if (readyOffset_ == Front.size()) { ready_.pop_front(); readyOffset_ = 0; }
+            }
+        }
+        const auto Count = Items.size();
+        readyCount_ -= Count; published_ += Count; current_.published_ = published_;
+        backlog_ = !ready_.empty();
+        QElapsedTimer Cost; Cost.start();
         if (append_) append_(std::move(Items));
+        if (cancelled_) return;
+        // 행 수에 비례하지 않는 비용까지 행당으로 나누므로 큰 목록일수록 보수적으로 잘린다.
+        const auto PerRow = std::max<qint64>(1, Cost.nsecsElapsed() / qint64(std::max<std::size_t>(1, Count)));
+        rowCostNs_ = rowCostNs_ ? (rowCostNs_ + PerRow) / 2 : PerRow;
         lastFlush_.restart(); schedule(); notify();
+    }
+    void clearReady()
+    {
+        // 밀린 결과는 수십만 개일 수 있다. 해제(항목마다 여러 번의 free)는 작업 스레드에서 한다.
+        if (readyCount_ > 4096) {
+            auto Garbage = std::make_shared<std::deque<Entries>>(std::move(ready_));
+            QThreadPool::globalInstance()->start([Garbage]() mutable { Garbage.reset(); });
+        }
+        ready_.clear(); readyCount_ = readyOffset_ = 0; backlog_ = false;
     }
     void finish()
     {
@@ -241,12 +282,18 @@ private:
     std::shared_ptr<storage::IStorageProvider> provider_;
     ListingOptions options_;
     std::shared_ptr<Shared> shared_;
+    static constexpr qint64 PublishBudgetNs = 50'000'000;
+    static constexpr std::size_t MinChunkRows = 4096, MaxChunkRows = 65536;
+    static constexpr int BacklogPauseMs = 10;
     QTimer flush_, drain_;
     QElapsedTimer lastFlush_, statusTimer_;
-    Entries ready_;
+    // 받은 묶음 그대로. readyOffset_은 맨 앞 묶음에서 이미 넘긴 항목 수다.
+    std::deque<Entries> ready_;
+    std::size_t readyCount_ = 0, readyOffset_ = 0;
+    qint64 rowCostNs_ = 0;
     Status current_;
     quint64 published_ = 0;
     int interval_ = hc::product::flatViewDisplayIntervalMs;
-    bool cancelled_ = false, inputDone_ = false;
+    bool cancelled_ = false, inputDone_ = false, backlog_ = false;
 };
 }

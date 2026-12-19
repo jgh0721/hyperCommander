@@ -522,7 +522,9 @@ void CmpPanel::restoreTab(int Index)
     if (Index < 0 || Index >= vecTabStates.size()) return;
     materializeTab(Index);
     const auto State = vecTabStates[Index]; State->pending_ = false;
+    const bool WasFlat = static_cast<CFSModel*>(State->Model)->IsFlatListing();
     static_cast<CFSModel*>(State->Model)->StopEverythingSearch(true); static_cast<CFSModel*>(State->Model)->StopFlatListing(true);
+    if (WasFlat) static_cast<CFSModel*>(State->Model)->DiscardResultRows();
     State->searchOrigin_.reset();
     static_cast<CGridView*>(State->View)->SetEverythingPresentation(false); static_cast<CGridView*>(State->View)->SetFlatPresentation(false);
     static_cast<CGridView*>(State->View)->ClearFlatProfile();
@@ -2327,6 +2329,8 @@ void CmpPanel::stopEverythingSearch(int Index, bool Restore)
     // 평면 세트는 목록 모드까지 바꾸므로 평면을 끝낼 때는 원래 목록 모드로 돌린다. Everything은 지금 모드를 이어 쓴다.
     const bool WasFlat = static_cast<CFSModel*>(State->Model)->IsFlatListing();
     static_cast<CFSModel*>(State->Model)->StopEverythingSearch(true); static_cast<CFSModel*>(State->Model)->StopFlatListing(true);
+    // 아래 열 세트 복원이 남은 평면 결과를 다시 정렬하지 않도록 먼저 비운다. 원래 위치는 restoreTab · 다음 열거가 채운다.
+    if (WasFlat) static_cast<CFSModel*>(State->Model)->DiscardResultRows();
     auto* View = static_cast<CGridView*>(State->View);
     View->SetEverythingPresentation(false); View->SetFlatPresentation(false); View->ClearFlatProfile();
     const auto Presentation = View->CaptureWorkspaceView().value("listPresentation");

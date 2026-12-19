@@ -693,6 +693,8 @@ CFSModel::CFSModel()
     columnQueries_->SetTagLoader(hc::columns::PluginFields::Instance().TagLoader());
     collectTimer_.setInterval(16);
     connect(&collectTimer_, &QTimer::timeout, this, &CFSModel::pumpSort);
+    rankApplyTimer_.setSingleShot(true);
+    connect(&rankApplyTimer_, &QTimer::timeout, this, &CFSModel::applyDeferredRanks);
     connect(this, &QAbstractItemModel::modelAboutToBeReset, this, &CFSModel::resetSortWorker);
     columnQueries_->Changed = [this](const QSet<QString>& Paths) { columnResultsReady(Paths); };
     // Finished values wait while the user types or clicks, so navigation is never queued behind them.
@@ -2012,8 +2014,9 @@ void CFSModel::StartFlatListing(hc::flat::ListingOptions Options)
 void CFSModel::StopFlatListing(bool Leave)
 {
     if (flatSession_) {
-        if (Leave) flatSession_->Cancel(); else flatSession_->Stop();
-        flatStatus_ = flatSession_->CurrentStatus(); flatSession_.reset();
+        // 중지는 열거만 멈춘다. 세션은 이미 찾은 결과를 나눠 넘기는 동안 남는다(다음 시작 · 떠나기에서 정리).
+        if (Leave) { flatSession_->Cancel(); flatStatus_ = flatSession_->CurrentStatus(); flatSession_.reset(); }
+        else { flatSession_->Stop(); flatStatus_ = flatSession_->CurrentStatus(); }
     }
     if (Leave && flatRescan_) { flatRescan_->Cancel(); flatRescan_.reset(); }
     if (Leave) { stopFlatWatch(); flatChanged_ = false; }
@@ -2024,6 +2027,24 @@ void CFSModel::StopFlatListing(bool Leave)
         resetSortWorker();
     }
     emit SearchResultsChanged();
+}
+
+void CFSModel::DiscardResultRows()
+{
+    // 그대로 두면 열 세트 · 정렬 복원이 원래 위치의 목록이 오기 전에 남은 평면 결과(수백만 행일 수 있다)를
+    // 일반 폴더 기준으로 UI 스레드에서 다시 정렬한다. 300만 행에서 수십 초 이상 걸렸다.
+    if (searchResults_ || vecNode_.isEmpty()) return;
+    // 스냅숏 위치가 기준 폴더로 남아 있으면 보기가 이 초기화를 같은 위치의 새로 고침으로 보고, 커서 대신 둘 행을 찾으려
+    // 모든 행의 선택 키를 앞뒤로 훑는다(300만 행에서 약 30초). 원래 위치의 목록이 다시 정한다.
+    setProperty("hc.snapshotLocation", QString{});
+    columnQueries_->Reset(); clearRuleFields(); iconStop_.request_stop(); ++iconGeneration_;
+    // 행 · 색인의 해제는 수백만 번의 free다(180만 행에서 약 14초). 그림(QPixmap)만 여기서 놓고 나머지는 작업 스레드가 해제한다.
+    auto Garbage = std::make_shared<std::pair<QVector<nsHC::TySpFileSource>, hc::workspace::DirectoryIndex::Prepared>>();
+    Garbage->second = index_.Take();
+    beginResetModel(); Garbage->first.swap(vecNode_); nameSortRanks_.clear(); columnSortRanks_.clear();
+    fileCount_ = directoryCount_ = 0; totalSize_ = 0; endResetModel();
+    for (const auto& Item : std::as_const(Garbage->first)) if (Item) Item->Icon = QPixmap();
+    QThreadPool::globalInstance()->start([Garbage]() mutable { Garbage.reset(); });
 }
 
 void CFSModel::SetFlatPresentation(bool PathSort, bool GroupLeaf, bool GroupRecent)
@@ -2120,10 +2141,9 @@ void CFSModel::RefreshFlatLocations(const QStringList& Folders)
     if (flatRescan_) flatRescan_->Cancel();
     flatRescan_ = std::make_unique<hc::flat::ListingSession>(this, flatKind_ == hc::storage::LocatorKind::Smb ? searchSmb_ : searchLocal_, std::move(Options));
     flatRescan_->append_ = [this](auto Entries) {
-        QSet<QString> Known; Known.reserve(vecNode_.size());
-        for (const auto& Item : vecNode_) if (Item->storageEntry_) Known.insert(hc::workspace::SelectionKey(*Item->storageEntry_));
+        // 이미 있는 항목은 결과 색인으로 찾는다. 묶음마다 모든 행의 키를 다시 만들지 않는다.
         std::vector<hc::storage::EntrySnapshot> Fresh;
-        for (auto& Entry : Entries) if (!Known.contains(hc::workspace::SelectionKey(Entry))) Fresh.push_back(std::move(Entry));
+        for (auto& Entry : Entries) if (index_.Row(hc::workspace::SelectionKey(Entry)) < 0) Fresh.push_back(std::move(Entry));
         if (!Fresh.empty()) appendSearchResults(std::move(Fresh));
     };
     flatRescan_->Start(0);
@@ -2505,6 +2525,7 @@ void CFSModel::resetSortWorker()
     networkSkipped_.clear();
     revisions_.clear(); pendingDefaults_.clear(); sortBindings_.clear();
     readyRanks_.clear(); sortApplied_ = readySequence_ = sortSequence_ = 0;
+    rankApplyTimer_.stop(); deferredRanks_.clear(); rankApply_.invalidate(); rankApplyCostMs_ = 0;
     querySort_ = sortStopped_ = false;
     columnQueries_->SetCollecting(false);
     lastApply_.invalidate(); lastRevision_.invalidate();
@@ -2529,11 +2550,36 @@ void CFSModel::receiveSortRanks(quint64 Generation, quint64 Sequence, int Rows, 
         pumpSort();
         return;
     }
+    if (deferFlatRanks(Generation, Rows, Ranks)) return;
     applySortRanks(Rows, std::move(Ranks));
+}
+
+bool CFSModel::deferFlatRanks(quint64 Generation, int Rows, QVector<int>& Ranks)
+{
+    // 반영 한 번은 그리드 전체 재배치 · 선택 복원이라 행 수에 비례한다. 열거가 끝났고 더 새 결과도 없으면 바로 반영한다.
+    if (resultSource_ != ResultSource::Flat || Rows < LargeQueryRows || !rankApply_.isValid()) return false;
+    if (!IsFlatRunning() && Rows >= sortSubmitted_) return false;
+    const qint64 Wait = qMax(FlatRankApplyMinMs, rankApplyCostMs_ * 4) - rankApply_.elapsed();
+    if (Wait <= 0 && Rows >= sortSubmitted_) return false;
+    deferredRanks_ = std::move(Ranks); deferredRows_ = Rows; deferredGeneration_ = Generation;
+    // 더 새 결과가 오고 있으면(Rows < 제출한 행 수) 그것을 기다리되, 간격이 지나면 지금 것으로 임시 정렬을 보인다.
+    if (!rankApplyTimer_.isActive()) rankApplyTimer_.start(int(qBound<qint64>(0, Wait, FlatRankApplyMinMs * 60)));
+    return true;
+}
+
+void CFSModel::applyDeferredRanks()
+{
+    if (deferredRanks_.isEmpty()) return;
+    auto Ranks = std::exchange(deferredRanks_, {});
+    if (deferredGeneration_ != sortGeneration_ || sortStopped_ || loading_ || deferredRows_ > vecNode_.size() || sortSubmittedSorts_ != columnSorts_) return;
+    applySortRanks(deferredRows_, std::move(Ranks));
 }
 
 void CFSModel::applySortRanks(int Rows, QVector<int> Ranks)
 {
+    QElapsedTimer Cost; Cost.start();
+    const auto Measure = qScopeGuard([&] { rankApplyCostMs_ = (Cost.nsecsElapsed() + 999999) / 1000000; rankApply_.start(); });
+    rankApplyTimer_.stop(); deferredRanks_.clear();
     sortRanked_ = Rows;
     const auto Previous = columnSortRanks_;
     // 순위가 바뀌면 그리드가 다시 정렬한다. 보기가 선택 · 커서 · 스크롤을 보존하도록 값 변경 구간으로 감싼다.
@@ -2630,7 +2676,8 @@ void CFSModel::appendSearchResults(std::vector<hc::storage::EntrySnapshot> Entri
     // 여러 위치 결과의 순서는 열 정렬 순위가 정한다. 이름 순위(USR_ROLE_SORT)는 일반 폴더에서만 쓴다.
     // Give the grid valid temporary ranks at insertion. Previously it saw every
     // existing row revert to its source row until the new ranks were appended.
-    if (resultSource_ == ResultSource::Everything && !columnSorts_.isEmpty() && columnSortRanks_.size() == First)
+    // 평면 보기도 같다: 새 행은 맨 뒤 임시 순위로 들어가므로 병합 뒤 전체 알림(행 수만큼 다시 읽기)이 필요 없다.
+    if ((resultSource_ == ResultSource::Everything || resultSource_ == ResultSource::Flat) && !columnSorts_.isEmpty() && columnSortRanks_.size() == First)
         for (int Row = int(First); Row < vecNode_.size(); ++Row) columnSortRanks_.append(Row);
     endInsertRows(); refreshColumnSortRanks(int(First)); refreshDisplayIcons(int(First));
     // 폴더 그룹의 "최근 수정 먼저": 새 행이 폴더의 최근 시각을 바꿨을 수 있으므로 앞쪽 행의 그룹 순서를 다시 읽게 한다.
@@ -2671,7 +2718,9 @@ bool CFSModel::hasPlainNameColumn(const ColumnView& View)
 
 bool CFSModel::HasSelectionRowLookup() const
 {
-    if (resultSource_ == ResultSource::Everything) return rowCount() == index_.Count();
+    // 여러 위치 결과는 행마다 색인에 들어간다(RemoveSearchRows는 다시 만든다). 같은 키가 겹치면(정션을 따라간
+    // 평면 보기에서 같은 파일 ID) 개수가 줄어 전체 행 조회로 돌아간다. 없으면 선택 복원이 묶음마다 모든 행을 훑는다.
+    if (resultSource_ == ResultSource::Everything || resultSource_ == ResultSource::Flat) return rowCount() == index_.Count();
     // Provider listings may have a synthetic parent. A duplicate selection key
     // (for example hard links) needs the view's existing full-row lookup.
     return UsesIndexedOrder() && pageView_ && !searchResults_ && pageView_->Count() == std::uint64_t(index_.Count())
@@ -3922,6 +3971,21 @@ bool CFSProxyModel::filterAcceptsRow( int source_row, const QModelIndex& source_
     return QSortFilterProxyModel::filterAcceptsRow( source_row, source_parent );
 }
 
+QSortFilterProxyModel::DataChangeRelevanceFlags CFSProxyModel::dataChangeRelevanceFlags(const QModelIndex& TopLeft,
+    const QModelIndex& BottomRight, const QList<int>& Roles) const
+{
+    auto Flags = QSortFilterProxyModel::dataChangeRelevanceFlags(TopLeft, BottomRight, Roles);
+    // 정렬 순위 · 그룹 · 아이콘 · 색 · 평면 표시는 filterAcceptsRow가 읽지 않는다. 평면 보기 순위 반영 한 번이
+    // 수백만 행을 다시 거르게 하지 않는다. 이름 · 속성처럼 거르는 값이나 역할을 모르는 알림은 그대로 거른다.
+    static const QSet<int> Presentation{CFSModel::GridSortRole, CFSModel::GroupKeyRole, CFSModel::GroupOrderRole, CFSModel::GroupTextRole,
+        CFSModel::FlatPrefixRole, CFSModel::FlatTreeDepthRole, CFSModel::FlatTreeExpanderRole, CFSModel::FileEffectsRole,
+        CFSModel::FileColorOverrideRole, CFSModel::ClipboardCutRole, CFSModel::NowPlayingRole, CFSModel::ColumnStateRole,
+        Qt::DecorationRole, Qt::ForegroundRole, Qt::BackgroundRole, Qt::FontRole, Qt::ToolTipRole, Qt::TextAlignmentRole};
+    if (!Roles.isEmpty() && std::all_of(Roles.begin(), Roles.end(), [](int Role) { return Presentation.contains(Role); }))
+        Flags.setFlag(DataChangeRelevanceFlag::RelevantForFiltering, false);
+    return Flags;
+}
+
 QVector<hc::columns::FieldDefinition> CFSModel::AvailableColumns() const
 {
     using namespace hc::columns;
@@ -4485,7 +4549,7 @@ void CFSModel::refreshColumnSortRanks(int First)
         }
         // 임시 순위를 같은 값 변경 구간 안에서 그리드에 알린다. Qtitan은 전체 알림을 받아야 행 위치를 바로 다시 계산한다
         // (부분 알림은 정렬을 미뤄, 구간 끝의 선택 복원이 행을 찾지 못한다). 이전 동기 병합 경로와 같은 알림이다.
-        if ((!Merge || resultSource_ != ResultSource::Everything) && vecNode_.size() && columnCount())
+        if ((!Merge || (resultSource_ != ResultSource::Everything && resultSource_ != ResultSource::Flat)) && vecNode_.size() && columnCount())
             emit dataChanged(index(0, 0), index(int(vecNode_.size()) - 1, columnCount() - 1), {GridSortRole});
         return;
     }
@@ -4515,14 +4579,20 @@ void CFSModel::notifySortRanks(const QVector<int>& Previous)
     if (!rowCount() || !columnCount()) return;
     // Qtitan caches each row's sort value and re-reads every row on a full notification. With the
     // same rules, rows whose rank did not move keep a valid value; many moves fall back to one full read.
-    QVector<QPair<int, int>> Moved;
+    // A partial range is relocated row by row: each range compacts the grid's record array and each moved
+    // row is re-inserted into it, so the cost grows with (ranges + moved rows) x all rows. A full notice is one
+    // O(rows) permutation (HC-QTN-023). Merging a flat-view batch shifts almost every rank in a few ranges:
+    // 1.3M rows took 78-99 s on the partial path.
+    QVector<QPair<int, int>> Moved; qint64 MovedRows = 0;
+    const qint64 Budget = PartialRankWork / qMax(1, rowCount());
     const bool Same = notifiedRankSorts_ == columnSorts_ && Previous.size() == columnSortRanks_.size() && Previous.size() == rowCount();
-    for (int Row = 0; Same && Row < columnSortRanks_.size() && Moved.size() <= 64; ++Row) {
+    for (int Row = 0; Same && Row < columnSortRanks_.size() && Moved.size() <= 64 && Moved.size() + MovedRows <= Budget; ++Row) {
         if (Previous[Row] == columnSortRanks_[Row]) continue;
+        ++MovedRows;
         if (!Moved.isEmpty() && Moved.back().second == Row - 1) Moved.back().second = Row; else Moved.append({Row, Row});
     }
     notifiedRankSorts_ = columnSorts_;
-    if (!Same || Moved.size() > 64) emit dataChanged(index(0, 0), index(rowCount() - 1, columnCount() - 1), {GridSortRole});
+    if (!Same || Moved.size() > 64 || Moved.size() + MovedRows > Budget) emit dataChanged(index(0, 0), index(rowCount() - 1, columnCount() - 1), {GridSortRole});
     else for (const auto& [First, Last] : Moved) emit dataChanged(index(First, 0), index(Last, columnCount() - 1), {GridSortRole});
 }
 
