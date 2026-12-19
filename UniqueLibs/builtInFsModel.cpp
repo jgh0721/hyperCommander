@@ -2956,6 +2956,7 @@ void CFSModel::publishProvider(std::vector<hc::storage::EntrySnapshot> Entries, 
     std::uint64_t Size = 0;
     std::size_t Seeded = 0;
     int FirstUnseeded = -1;
+    QHash<int, DisplayedFileRule> UnfiledSeeds;
     { hc::startup::Span Phase("listing.items");
     for (auto& Entry : Entries)
     {
@@ -2979,7 +2980,12 @@ void CFSModel::publishProvider(std::vector<hc::storage::EntrySnapshot> Entries, 
             if (const auto Input = fileRuleInput(Item); seedMatchesFields(*Item->storageEntry_, Input)) {
                 if (Style.validUntilUtcMs_) scheduleFileRuleExpiry(*Style.validUntilUtcMs_);
                 fileColorCache_.insert(hc::settings::FileRuleKey::From(Input), new CachedFileRule{std::move(Style)});
-            } else if (FirstUnseeded < 0) FirstUnseeded = int(Items.size());
+            } else {
+                // Not a style for the row's key, but what it proved without the values still holds: the
+                // first paint shows it instead of a plain row (VM, 3000 files: 16 of 17 rows plain at publish).
+                if (FirstUnseeded < 0) FirstUnseeded = int(Items.size());
+                UnfiledSeeds.insert(int(Items.size()), {Item, std::move(Style)});
+            }
         }
         if (!PreviousStyles.isEmpty()) {
             const auto Previous = PreviousStyles.constFind(hc::workspace::SelectionKey(*Item->storageEntry_));
@@ -3006,6 +3012,7 @@ void CFSModel::publishProvider(std::vector<hc::storage::EntrySnapshot> Entries, 
         createBuiltFsValues(Items);
     }
     vecNode_ = std::move(Items);
+    unfiledSeeds_ = std::move(UnfiledSeeds);
     // A growing download invalidates its metadata and needs fresh rule evaluation.
     // Retain only its last painted style, never the values used by rules/selection.
     // Repeated re-lists keep the original deadline so stale display cannot persist.
@@ -3648,6 +3655,8 @@ hc::settings::FileRuleResult CFSModel::fileRuleStyle(int Row, bool Drawn) const
     if (Drawn) if (const auto* Previous = displayedFileRules_.object(Row); Previous && Previous->item_ == Item
         && (!Previous->expiresAt_ || Previous->expiresAt_ > fileRuleDisplayClock_.elapsed()))
         return Previous->style_.ForDisplay(!fileRuleGrace_);
+    // The row's values are known, only its style is not: no pending marker.
+    if (const auto Seed = unfiledSeeds_.constFind(Row); Seed != unfiledSeeds_.cend() && Seed->item_ == Item) return Seed->style_.ForDisplay(false);
     return {};
 }
 
@@ -3691,7 +3700,7 @@ void CFSModel::resetFileRules()
     // rule and palette changes clear the cache in SetColorScheme.
     fileRuleStop_.request_stop(); fileRuleStop_ = std::stop_source{}; ++fileRuleEpoch_;
     fileRuleQueue_.clear(); fileRulePending_.clear(); fileRuleDeferredRows_.clear(); fileRulePump_.stop();
-    displayedFileRules_.clear(); fileRuleDisplayTimer_.stop();
+    displayedFileRules_.clear(); fileRuleDisplayTimer_.stop(); unfiledSeeds_.clear();
     fileRuleFirstBatch_ = true; fileRuleVisibleRows_.clear(); fileRuleAheadRows_.clear();
     fileRuleGraceTimer_.stop(); fileRuleGrace_ = false;
     // An in-flight completion chunk reports to the old epoch and is dropped.

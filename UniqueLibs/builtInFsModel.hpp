@@ -415,6 +415,9 @@ private:
     // Keep a small display-only fallback while a field arrival re-keys a visible row.
     struct DisplayedFileRule { nsHC::TySpFileSource item_; hc::settings::FileRuleResult style_; qint64 expiresAt_ = 0; };
     mutable QCache<int, DisplayedFileRule> displayedFileRules_{256};
+    // Seeds the listing could not file, by row: the row already read values the worker took as pending
+    // (the shared value cache keeps them across listings). What they proved is painted until the row is styled.
+    QHash<int, DisplayedFileRule> unfiledSeeds_;
     QElapsedTimer fileRuleDisplayClock_;
     QTimer fileRuleDisplayTimer_;
     // Design 6.2: column field values used by file color rules, kept for the listing's lifetime

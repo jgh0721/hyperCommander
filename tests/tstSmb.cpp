@@ -15268,10 +15268,14 @@ private slots:
             const QByteArray Marker("[ZoneTransfer]\r\nZoneId=3\r\n"); DWORD Written = 0; QVERIFY(WriteFile(Handle, Marker.constData(), DWORD(Marker.size()), &Written, nullptr)); CloseHandle(Handle);
         }
         { QFile File(Other.filePath("other.txt")); QVERIFY(File.open(QIODevice::WriteOnly)); File.write("x"); }
-        auto Rules = FileColorRules::Empty(); Rules["version"] = 4;
+        // Merge mode, the field group first: until a row is styled from its zone it may own only the
+        // foreground, and the text group's background is proven without the value.
+        auto Rules = FileColorRules::Empty(); Rules["version"] = 4; Rules["mode"] = "merge";
         Rules["groups"] = QJsonArray{QJsonObject{{"id", "internet"}, {"name", "인터넷"}, {"join", "all"},
             {"conditions", QJsonArray{QJsonObject{{"type", "field"}, {"field", "file.alternateDataStream.zone"}, {"valueType", "unsigned"}, {"op", "in"}, {"value", QJsonArray{"3", "4"}}}}},
-            {"light", QJsonObject{{"foreground", "#aa0000"}}}, {"dark", QJsonObject{{"foreground", "#aa0000"}}}}};
+            {"light", QJsonObject{{"foreground", "#aa0000"}}}, {"dark", QJsonObject{{"foreground", "#aa0000"}}}},
+            QJsonObject{{"id", "text"}, {"name", "텍스트"}, {"join", "all"}, {"conditions", QJsonArray{QJsonObject{{"type", "extension"}, {"op", "in"}, {"value", "txt"}}}},
+            {"light", QJsonObject{{"background", "#e0f0ff"}}}, {"dark", QJsonObject{{"background", "#e0f0ff"}}}}};
         auto Options = Settings.Read(Section::Options).toObject(); Options["fileColorRules"] = Rules; QVERIFY(Settings.Put(Section::Options, Options));
         auto* Panel = panels_.front(); auto* Model = static_cast<CFSModel*>(model(Panel));
         Model->SetColorScheme(Colors->Current());
@@ -15279,6 +15283,14 @@ private slots:
         Panel->sig_NotifyPanelActivated();
         auto* View = qobject_cast<CGridView*>(Panel->GetFocusView(Panel->CurrentTabIndex())); QVERIFY(View); QVERIFY(Model->HasSlowFileRuleFields());
         QTRY_VERIFY(!View->VisibleSourceRows().isEmpty());
+        // The first row without the text group's background, or an empty string.
+        const auto Unstyled = [&] {
+            for (int Row = 0; Row < Model->rowCount(); ++Row) {
+                const auto Index = Model->index(Row, 0); const auto Name = Model->GetName(Index);
+                if (Name != ".." && Index.data(Qt::BackgroundRole).value<QColor>() != QColor("#e0f0ff")) return Name + " background";
+            }
+            return QString{};
+        };
         // The first row not painted as decided, or an empty string.
         const auto Undecided = [&] {
             for (int Row = 0; Row < Model->rowCount(); ++Row) {
@@ -15288,7 +15300,7 @@ private slots:
                 const bool Marked = Name.mid(1, 2).toInt() % 2 == 0;
                 if ((Index.data(Qt::ForegroundRole).value<QColor>() == QColor("#aa0000")) != Marked) return Name + " colour";
             }
-            return QString{};
+            return Unstyled();
         };
         QTRY_COMPARE_WITH_TIMEOUT(Undecided(), QString{}, 10000);
 
@@ -15312,6 +15324,18 @@ private slots:
         Model->SetColorScheme(Colors->Current());
         QSignalSpy Pages(Model, &CFSModel::PageChanged);
         Model->ForceRefresh(); QTRY_VERIFY(Pages.count() > 0); QTRY_VERIFY(!Model->IsLoading()); QTRY_VERIFY(!Model->InFileRuleGrace());
+        QTRY_COMPARE_WITH_TIMEOUT(Undecided(), QString{}, 3000);
+
+        // Back to the folder after its decided styles are gone (dropped here, as after other folders
+        // or in the other panel's model) while the values stay: the first paint still shows what the
+        // listing's seeds proved, as on a first visit, instead of plain rows styled a moment later.
+        Panel->ChangeCurrentPath(QDir::toNativeSeparators(Other.path()), {}); QTRY_VERIFY(!Model->IsLoading() && Model->rowCount() == 2);
+        Model->SetColorScheme(Colors->Current());
+        AtPublish = "unchecked";
+        Connection = connect(Model, &CFSModel::PageChanged, main_, [&] { if (AtPublish == "unchecked" && Model->rowCount() == 21) AtPublish = Unstyled(); });
+        Panel->ChangeCurrentPath(QDir::toNativeSeparators(Directory.path()), {}); QTRY_VERIFY_WITH_TIMEOUT(AtPublish != "unchecked", 10000); disconnect(Connection);
+        QCOMPARE(AtPublish, QString{});
+        QTRY_VERIFY(!Model->IsLoading()); QTRY_VERIFY(!Model->InFileRuleGrace());
         QTRY_COMPARE_WITH_TIMEOUT(Undecided(), QString{}, 3000);
     }
     // Captures of the colour rules preview with field conditions (design 8, screen C, as built):
