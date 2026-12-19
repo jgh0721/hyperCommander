@@ -288,6 +288,8 @@ namespace hc::document
         if(Request.sourceToOutput_.isIdentity()&&Size==SourceRect.size()) {
             auto Image=Request.source_.copy(Tile.translated(SourceRect.topLeft()));
             if(Request.targetColor_.isValid()){Image=ImageColorSource(Image);Image=Image.convertedToColorSpace(Request.targetColor_);}
+            // A failed conversion must not reach the tile cache as a blank tile.
+            if(Image.isNull())return {{},"image-display-color"};
             return {Image,{}};
         }
         std::unique_lock<QMutex> KernelGuard;

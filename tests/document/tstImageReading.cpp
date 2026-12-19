@@ -311,6 +311,77 @@ class ImageReadingTests : public QObject
         QVERIFY(Detected.area_.contains(QPoint(32, 664)));
         QVERIFY(Check(Original, Detected).safe_);
     }
+    void grayProfiledWatermarkPatchRenders()
+    {
+        // Gray comic JPEGs carry a gray ICC profile (Photoshop "Dot Gain 15%").
+        // convertToFormat() kept it on the RGB patch copy, which Qt cannot
+        // color-convert: in a two-page spread the patched page vanished with
+        // "image-render-allocation-or-color" from its bottom right tiles.
+        const QColorSpace Gray(QPointF(0.3457, 0.3585), QColorSpace::TransferFunction::Gamma, 2.2f);
+        QVERIFY(Gray.isValid() && Gray.colorModel() == QColorSpace::ColorModel::Gray);
+        QImage Page(1500, 2202, QImage::Format_Grayscale8);
+        Page.fill(255);
+        for (int Y = 0; Y < 1000; ++Y)
+            for (int X = 0; X < Page.width(); ++X)
+                Page.scanLine(Y)[X] = uchar(40 + (X * 7 + Y * 3) % 200);
+        for (int Y = 2105; Y < 2155; ++Y)
+            for (int X = 10; X < 72; ++X)
+                if ((X / 3 + Y / 4) % 2)
+                    Page.scanLine(Y)[X] = 203;
+        Page.setColorSpace(Gray);
+        auto Rule = watermark::Sample(Page.convertToFormat(QImage::Format_ARGB32), QRect(8, 2102, 68, 56));
+        Rule.strength_ = 100;
+        const auto Patched = watermark::Display(Page, Rule);
+        QCOMPARE(Patched.format(), QImage::Format_Grayscale8);
+        QCOMPARE(Patched.colorSpace(), Gray);
+        const auto Area = Rule.Map(Rule.area_, Page.size());
+        bool Kept = true, Lifted = false;
+        for (int Y = 0; Y < Page.height(); ++Y)
+            for (int X = 0; X < Page.width(); ++X)
+                if (Area.contains(X, Y))
+                    Lifted |= Page.constScanLine(Y)[X] == 203 && Patched.constScanLine(Y)[X] == 255;
+                else
+                    Kept &= Page.constScanLine(Y)[X] == Patched.constScanLine(Y)[X];
+        QVERIFY(Kept);
+        QVERIFY(Lifted);
+
+        // Patched gray page, the former RGB copy with the gray profile still
+        // attached, and the original page all render every tile of a 4K spread.
+        auto Mixed = Page.convertToFormat(QImage::Format_ARGB32);
+        const QSize Output(1400, 2056);
+        QList<QRect> Tiles;
+        for (int Y = 0; Y < Output.height(); Y += 1024)
+            for (int X = 0; X < Output.width(); X += 1024)
+                Tiles << QRect(X, Y, 1024, 1024).intersected(QRect(QPoint(), Output));
+        Tiles << QRect(1024, 2000, 376, 56);
+        QMap<int, QImage> TopRight;
+        for (const auto &[Index, Source] : {std::pair{0, Page}, std::pair{1, Patched}, std::pair{2, Mixed}})
+            for (const auto &Target : {QColorSpace(QColorSpace::SRgb), QColorSpace()})
+                for (const auto &Tile : Tiles)
+                {
+                    ImageRenderRequest R;
+                    R.source_ = Source;
+                    R.outputSize_ = Output;
+                    R.tile_ = Tile;
+                    R.targetColor_ = Target;
+                    R.sourceToOutput_.scale(double(Output.width()) / Source.width(), double(Output.height()) / Source.height());
+                    const auto Result = ResampleImage(R);
+                    QVERIFY2(Result.error_.isEmpty(), qPrintable(QString("%1 %2,%3: %4").arg(Index).arg(Tile.x()).arg(Tile.y()).arg(Result.error_)));
+                    QCOMPARE(Result.image_.size(), Tile.size());
+                    if (Target.isValid() && Tile.topLeft() == QPoint(1024, 0))
+                        TopRight[Index] = Result.image_;
+                }
+        // The patch keeps the page's own profile, so it matches its neighbors.
+        QCOMPARE(TopRight[1], TopRight[0]);
+        // Identity scale converts to the display profile without a blank tile.
+        ImageRenderRequest Identity;
+        Identity.source_ = Mixed;
+        Identity.outputSize_ = Mixed.size();
+        Identity.targetColor_ = QColorSpace(QColorSpace::SRgb);
+        const auto Exact = ResampleImage(Identity);
+        QVERIFY(Exact.error_.isEmpty());
+        QVERIFY(!Exact.image_.isNull());
+    }
     void watermarkProfileTransaction()
     {
         using namespace watermark;
@@ -812,6 +883,61 @@ class ImageReadingTests : public QObject
             }
         }
         QVERIFY(Complete);
+    }
+    void optionalGrayProfiledSpread()
+    {
+        // A read-only book of gray JPEGs with a gray ICC profile whose pages the
+        // repeated-stamp policy patches. Patched pages used to vanish from the
+        // spread with "image-render-allocation-or-color".
+        const auto Path = qEnvironmentVariable("HC_GRAY_SPREAD_BOOK");
+        const int Start = qEnvironmentVariableIntValue("HC_GRAY_SPREAD_PAGE");
+        if (Path.isEmpty() || Start < 1)
+            QSKIP("Set HC_GRAY_SPREAD_BOOK and HC_GRAY_SPREAD_PAGE (zero-based first page of a spread)");
+        QTemporaryDir Config;
+        const auto Previous = qApp->property("documentViewsConfigDir");
+        qApp->setProperty("documentViewsConfigDir", Config.path());
+        const auto Restore = qScopeGuard([&] { qApp->setProperty("documentViewsConfigDir", Previous); });
+        AppSettings Settings;
+        Settings.setValue("imageView/watermark/policy", 3);
+        Settings.sync();
+        const auto Book = OpenImageBook(Path, {}, false);
+        QVERIFY(Book.HasValue());
+        ImageReadingView View;
+        // A width-limited spread resamples each page from its decoded size (a
+        // height-limited one copies it 1:1) and, wider than one 1024 px tile,
+        // reaches the failing bottom right tiles. HC_GRAY_SPREAD_VIEW=WxH.
+        const auto ViewSize = qEnvironmentVariable("HC_GRAY_SPREAD_VIEW", "2400x2000").split('x');
+        QCOMPARE(ViewSize.size(), 2);
+        View.resize(ViewSize[0].toInt(), ViewSize[1].toInt());
+        // Detection samples only pages the reader already holds: read up to
+        // the spread as a reader would instead of opening it cold.
+        const int From = qEnvironmentVariableIsSet("HC_GRAY_SPREAD_FROM") ? qEnvironmentVariableIntValue("HC_GRAY_SPREAD_FROM")
+                                                                           : qMax(0, Start - 8);
+        View.Load(Book.Value(), {}, From);
+        View.SetMode(ImageReadingView::Comic);
+        View.SetRightToLeft(true);
+        View.SetCover(false);
+        View.SetFit(1);
+        View.show();
+        int Patched = 0, Spreads = 0;
+        for (int Index = From; Index <= Start + 4 && Index < Book.Value()->pages_.size(); ++Spreads)
+        {
+            QTRY_VERIFY_WITH_TIMEOUT(View.State()["presentedPage"].toInt(-1) == Index &&
+                                         View.State()["presentedLastPage"].toInt(-1) >= Index, 20000);
+            // Not every spread carries a stamp; the patch arrives after first paint.
+            const bool Settled = QTest::qWaitFor([&] {
+                return View.WatermarkLabel().contains(QStringLiteral("적용")) || View.State()["failedPages"].toInt() > 0;
+            }, 4000);
+            QTest::qWait(800);
+            const auto State = View.State();
+            qInfo() << "Gray spread" << Index << State["presentedLastPage"] << Settled << View.WatermarkLabel()
+                    << State["failedPages"] << State["pageError"];
+            Patched += View.WatermarkLabel().contains(QStringLiteral("적용"));
+            QCOMPARE(State["failedPages"].toInt(), 0);
+            Index = State["presentedLastPage"].toInt() + 1;
+            View.GoTo(Index);
+        }
+        QVERIFY(Patched > 0);
     }
     void optionalLetteringSpread()
     {

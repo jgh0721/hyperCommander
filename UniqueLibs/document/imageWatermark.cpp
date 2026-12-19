@@ -2,6 +2,7 @@
 #include "imageWatermark.hpp"
 
 /// 모듈
+#include "imageColor.hpp"
 
 /// UIs
 
@@ -737,6 +738,42 @@ Decision Check(const QImage &Image, const Pattern &Rule, QSize Original)
     return {true, QObject::tr("여백의 반복 패턴 일치"), Score};
 }
 
+namespace
+{
+// Patching works on 8-bit RGB pixels, but convertToFormat() keeps a gray
+// page's gray ICC profile on the RGB copy. Qt cannot color-convert that
+// pairing, so the reader dropped every patched gray page with
+// "image-render-allocation-or-color". Give gray pages back as gray with
+// their own profile: Qt expands gray v to (v, v, v) and qGray(v, v, v) == v,
+// so untouched pixels keep their exact values and the page keeps its tone.
+QImage DisplayCopy(QImage Patched, const QImage &Source)
+{
+    if (Source.pixelFormat().colorModel() == QPixelFormat::Grayscale)
+    {
+        QImage Gray(Patched.size(), QImage::Format_Grayscale8);
+        if (!Gray.isNull())
+        {
+            for (int Y = 0; Y < Patched.height(); ++Y)
+            {
+                const auto *In = reinterpret_cast<const QRgb *>(Patched.constScanLine(Y));
+                auto *Out = Gray.scanLine(Y);
+                for (int X = 0; X < Patched.width(); ++X)
+                    Out[X] = uchar(qGray(In[X]));
+            }
+            Gray.setColorSpace(Source.colorSpace());
+            Gray.setDotsPerMeterX(Source.dotsPerMeterX());
+            Gray.setDotsPerMeterY(Source.dotsPerMeterY());
+            return Gray;
+        }
+    }
+    // Any other profile the RGB copy cannot carry (CMYK) is dropped, as for
+    // an untagged page.
+    if (!ImageColorFitsPixels(Patched))
+        Patched.setColorSpace(QColorSpace());
+    return Patched;
+}
+}
+
 QImage Display(const QImage &Image, const Pattern &Rule, std::stop_token Stop, QSize Original)
 {
     const auto Area = Rule.Map(Rule.area_, Image.size());
@@ -756,7 +793,7 @@ QImage Display(const QImage &Image, const Pattern &Rule, std::stop_token Stop, Q
         for (const auto &Mark : {Black, Pale})
             if (const auto Scale = LocateLetters(Image, Mark, Original))
                 RestoreLetters(Out, Mark, Scale, Protected, Rule.strength_);
-        return Out;
+        return DisplayCopy(std::move(Out), Image);
     }
     for (int Y = 0; Y < Area.height(); ++Y)
     {
@@ -809,7 +846,7 @@ QImage Display(const QImage &Image, const Pattern &Rule, std::stop_token Stop, Q
                            qAlpha(Pixel));
         }
     }
-    return Out;
+    return DisplayCopy(std::move(Out), Image);
 }
 
 QJsonObject Pattern::Encode() const

@@ -115,6 +115,8 @@ HyperCommander 변경 이력
 
 * 만화책에서 이전·다음 권으로 이동한 뒤 창을 닫으면 마지막으로 읽던 권을 복원하도록 수정함.
 
+* 코믹 모드에서 워터마크를 자동 보정한 흑백 페이지가 잠깐 보였다가 'image-render-allocation-or-color' 오류와 함께 사라지던 문제를 수정함. 보정한 페이지도 원래 색 프로필을 유지해 옆 페이지와 같은 농도로 표시함.
+
 * HyperViewer·HyperEditor에서 파일·폴더 열기를 활성 탭의 파일이 있는 폴더에서 시작함. HyperViewer에서 선택한 폴더는 HyperEditor로 열림.
 
 * HyperViewer·HyperEditor에서 텍스트 탭을 단축키로 닫으면 다음 활성 탭의 텍스트 입력 영역으로 키보드 포커스가 이동하도록 수정함.
