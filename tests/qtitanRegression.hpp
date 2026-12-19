@@ -746,4 +746,63 @@ inline void GridFileManagerRegression()
     Column->setSortOrder(Qtitan::SortDescending);
     QCOMPARE(View->getRow(0).modelIndex().data().toString(), QString("file19"));
 }
+
+inline void GridUniformScrollRegression()
+{
+    // HC-QTN-025: with equal row lengths the pixel scroll length and row positions are arithmetic.
+    // A zero trailing space keeps every length but forces the per-row walk, so both must agree.
+    struct ZeroSpacePainter final : Qtitan::GridRecordPainter {
+        void paintBackground(QPainter&, const Record&, QWidget*) override {}
+    };
+    const auto Snapshot = [](Qtitan::GridTableView* View) {
+        auto* Layout = static_cast<Qtitan::GridViewBase*>(View)->layout(); Layout->resetAutoHeightMode();
+        QVector<int> Result{Layout->getModelHeight()};
+        for (int Row = 0; Row < View->getRowCount(); ++Row) Result.append(Layout->getRowScrollPos(Row));
+        return Result;
+    };
+    for (const QString Mode : {"plain", "pinned", "group", "rowSize", "autoHeight", "byItem"}) {
+        GridCountingModel Model(300);
+        Qtitan::Grid Grid;
+        auto* View = SetupGrid(Grid, Model);
+        auto* Layout = static_cast<Qtitan::GridViewBase*>(View)->layout();
+        auto* Controller = View->modelController();
+        View->options().setScrollRowStyle(Mode == "byItem" ? Qtitan::ScrollByItem : Qtitan::ScrollByPixel);
+        if (Mode == "pinned") {
+            Controller->setIndexPinnedPosition(Model.index(5, 0), Qtitan::AtBeginning);
+            Controller->setIndexPinnedPosition(Model.index(7, 0), Qtitan::AtEnd);
+        }
+        if (Mode == "group") Controller->setGroupOrder(Controller->getDataBinding(1), 0, Qtitan::SortAscending);
+        if (Mode == "autoHeight") View->options().setRowAutoHeight(true);
+        // Not shown: the layout lengths do not depend on it, and a shown grid takes activation from the main window.
+        QCoreApplication::processEvents();
+        if (Mode == "rowSize") Layout->setGridRowCustomSize(View->getRow(10), 80);
+        const bool Uniform = Mode == "plain" || Mode == "pinned";
+        const auto Arithmetic = Snapshot(View);
+        QVERIFY2((Layout->uniformRowLength() > 0) == Uniform, qPrintable(Mode));
+        ZeroSpacePainter Painter;
+        Painter.trailingSpace = [](const Qtitan::GridRecordPainter*, const Qtitan::GridRow&) { return 0; };
+        View->setRecordPainter(&Painter);
+        const auto Walked = Snapshot(View);
+        QCOMPARE(Layout->uniformRowLength(), -1);
+        QCOMPARE(Arithmetic, Walked);
+        View->setRecordPainter(nullptr);
+        if (Mode == "byItem") QCOMPARE(Arithmetic.value(2), -1);
+        if (Mode == "rowSize") QVERIFY(Arithmetic.value(12) - Arithmetic.value(11) > Arithmetic.value(3) - Arithmetic.value(2));
+        if (!Uniform) continue;
+
+        // Inserted rows reset the length through the normal row-change path, not a manual reset.
+        Snapshot(View);
+        const int Length = Layout->uniformRowLength(), Pinned = Mode == "pinned" ? 2 : 0;
+        QVERIFY(Length > 0);
+        QCOMPARE(Arithmetic.value(0), (300 - Pinned) * Length);
+        Model.Insert(40);
+        QTRY_COMPARE(View->getRowCount(), 340);
+        QTRY_COMPARE(Layout->getModelHeight(), (340 - Pinned) * Length);
+        QCOMPARE(Layout->uniformRowLength(), Length);
+        const auto Grown = Snapshot(View);
+        View->setRecordPainter(&Painter);
+        QCOMPARE(Grown, Snapshot(View));
+        View->setRecordPainter(nullptr);
+    }
+}
 }

@@ -50,6 +50,10 @@
     {
       "id": "HC-QTN-024",
       "purpose": "Reserve non-interactive trailing space outside record hit and editor geometry"
+    },
+    {
+      "id": "HC-QTN-025",
+      "purpose": "Compute pixel scroll length and row positions arithmetically when every scrollable row has the same length"
     }
   ],
   "integrated": {
@@ -89,6 +93,10 @@
       "src/grid/QtnGridCardView.h": [
         "setColumnCaptionsVisible",
         "setItemTitleHeight"
+      ],
+      "src/grid/QtnGridViewGraphics.h": [
+        "uniformRowLength() const",
+        "getRowScrollPos(int rowIndex)"
       ]
     }
   }

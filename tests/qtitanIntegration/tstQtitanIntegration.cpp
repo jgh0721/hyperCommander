@@ -282,6 +282,7 @@ private slots:
     void fileManager() { hc::tests::GridFileManagerRegression(); }
     void cacheAndSort() { hc::tests::GridCacheAndSortRegression(); }
     void partialDataUpdates() { hc::tests::GridPartialDataUpdatesRegression(); }
+    void uniformScroll() { hc::tests::GridUniformScrollRegression(); }
     void recordPainterWithFileManager()
     {
         hc::tests::GridCountingModel Model(10);
