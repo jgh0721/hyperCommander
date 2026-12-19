@@ -21,6 +21,7 @@
 #include <QPainter>
 #include <QApplication>
 #include <QGridLayout>
+#include <fmwidgets/CardForm.h>
 #include <QDesktopServices>
 #include <QClipboard>
 #include <QGuiApplication>
@@ -103,8 +104,11 @@ public:
 };
 Panel::Panel(QWidget* Parent) : QWidget(Parent) {
     setObjectName("documentSearchPanel");
-    auto* Layout = new QVBoxLayout(this); Layout->setContentsMargins(6, 6, 6, 6); Layout->setSpacing(4);
-    auto* Top = new QHBoxLayout; Layout->addLayout(Top);
+    // 시안 ed-s-find-in-files(SPEC 6a): 여백 16 · 줄 간격 8, 레이블 열 160 + 8(도구 창) | 칸 | 단추 열 160. 옵션 체크박스 줄과
+    // 바꾸기 단추 줄은 칸 열 왼쪽 선에서 시작한다. 머리 줄(바꾸기 · 제목 · 위치 · 닫기)은 예외 — 카드 왼쪽에서 16 간격.
+    namespace form = fm::ui::cardform;
+    auto* Layout = new QVBoxLayout(this); Layout->setContentsMargins(form::kMargin, form::kMargin, form::kMargin, form::kMargin); Layout->setSpacing(form::kRowGap);
+    auto* Top = new QHBoxLayout; Top->setSpacing(16); Layout->addLayout(Top);
     replaceMode_ = new QCheckBox(tr("바꾸기(&R)"), this); Top->addWidget(replaceMode_);
     auto* Title = new QLabel(tr("파일에서 찾기 / 바꾸기"), this); title_ = Title; Top->addWidget(Title); Top->addStretch();
     auto* Dock = new QToolButton(this); Dock->setText(tr("위치(&J)")); Dock->setPopupMode(QToolButton::InstantPopup); auto* Menu = new QMenu(Dock); Dock->setMenu(Menu);
@@ -112,28 +116,32 @@ Panel::Panel(QWidget* Parent) : QWidget(Parent) {
         connect(Menu->addAction(Item.first), &QAction::triggered, this, [this, Location = Item.second] { emit PlacementRequested(Location); });
     dock_ = Dock; Top->addWidget(Dock); auto* Close = new QPushButton(tr("닫기(&Q)"), this); close_ = Close; Top->addWidget(Close); connect(Close, &QPushButton::clicked, this, &Panel::CloseRequested);
     auto* Grid = new QGridLayout; Layout->addLayout(Grid);
+    Grid->setHorizontalSpacing(form::kToolColumnGap); Grid->setVerticalSpacing(form::kRowGap);
+    Grid->setColumnMinimumWidth(0, form::kLabelWidth); Grid->setColumnMinimumWidth(5, form::kLabelWidth); Grid->setColumnStretch(1, 1);
     const auto Field = [this, Grid](int Row, const QString& Caption, const QString& Name) {
         auto* Input = new QLineEdit(this); Input->setObjectName(Name); auto* Label = new QLabel(Caption, this); Label->setBuddy(Input); Grid->addWidget(Label, Row, 0); Grid->addWidget(Input, Row, 1, 1, 4); return Input;
     };
     query_ = Field(0, tr("찾을 내용(&N)"), "documentSearchQuery");
     replacement_ = Field(1, tr("바꿀 내용(&W)"), "documentSearchReplacement"); replacementLabel_ = qobject_cast<QLabel*>(Grid->itemAtPosition(1, 0)->widget());
     root_ = Field(2, tr("루트(&D)"), "documentSearchRoot");
-    auto* Folder = new QPushButton(tr("폴더(&H)…"), this); Grid->addWidget(Folder, 2, 5);
+    auto* Folder = new QPushButton(tr("폴더(&H)…"), this); Folder->setMinimumWidth(form::kLabelWidth); Grid->addWidget(Folder, 2, 5);
     connect(Folder, &QPushButton::clicked, this, [this] { if (book_) return; const auto Path = QFileDialog::getExistingDirectory(this, tr("검색 루트"), root_->text()); if (!Path.isEmpty()) root_->setText(Path); });
     include_ = Field(3, tr("포함(&I)"), "documentSearchInclude"); include_->setPlaceholderText(tr("예: *.cpp;*.h;*.md (비어 있으면 모든 파일)"));
     exclude_ = Field(4, tr("제외(&B)"), "documentSearchExclude"); exclude_->setText(".git;.svn;*.exe;*.dll;*.lib;*.obj;*.pdb;*.png;*.jpg;*.zip;*.7z");
-    auto* Options = new QHBoxLayout; Layout->addLayout(Options);
+    auto* Options = new QHBoxLayout; Options->setSpacing(16); Grid->addLayout(Options, 5, 1, 1, 5);
     case_ = new QCheckBox(tr("대소문자 구분(&C)"), this); regex_ = new QCheckBox(tr("정규식(&X)"), this); recursive_ = new QCheckBox(tr("하위 폴더(&U)"), this); recursive_->setChecked(true);
     Options->addWidget(case_); Options->addWidget(regex_); Options->addWidget(recursive_); Options->addStretch();
-    auto* TargetLabel = new QLabel(tr("대상(&G)"), this); target_ = new QComboBox(this); target_->setObjectName("documentSearchTarget"); target_->addItem(tr("소스"), "source"); target_->addItem(tr("본문"), "body"); TargetLabel->setBuddy(target_); Options->addWidget(TargetLabel); Options->addWidget(target_); target_->setEnabled(false);
+    auto* TargetLabel = new QLabel(tr("대상(&G)"), this); target_ = new QComboBox(this); target_->setObjectName("documentSearchTarget"); target_->addItem(tr("소스"), "source"); target_->addItem(tr("본문"), "body"); TargetLabel->setBuddy(target_);
+    auto* Target = new QHBoxLayout; Target->setSpacing(8); Target->addWidget(TargetLabel); Target->addWidget(target_); Options->addLayout(Target); target_->setEnabled(false);
     connect(target_, &QComboBox::currentIndexChanged, this, &Panel::schedule);
-    auto* Find = new QPushButton(tr("찾기(&T)"), this); Find->setObjectName("documentSearchFind"); auto* Stop = new QPushButton(tr("중지(&S)"), this); Options->addWidget(Find); Options->addWidget(Stop);
+    auto* Find = new QPushButton(tr("찾기(&T)"), this); Find->setObjectName("documentSearchFind"); auto* Stop = new QPushButton(tr("중지(&S)"), this);
+    auto* Run = new QHBoxLayout; Run->setSpacing(8); Run->addWidget(Find); Run->addWidget(Stop); Options->addLayout(Run);
     connect(Find, &QPushButton::clicked, this, &Panel::start);
-    auto* Actions = new QHBoxLayout; Layout->addLayout(Actions);
+    auto* Actions = new QHBoxLayout; Actions->setSpacing(8); Grid->addLayout(Actions, 6, 1, 1, 5);
     const auto Button = [this, Actions](const QString& Text, const QString& Scope) { auto* Result = new QPushButton(Text, this); Result->setObjectName("documentSearchReplace_" + Scope); Actions->addWidget(Result); connect(Result, &QPushButton::clicked, this, [this, Scope] { replace(Scope); }); return Result; };
     selected_ = Button(tr("선택 항목 바꾸기(&O)"), "selected"); file_ = Button(tr("선택 파일 바꾸기(&L)"), "files"); all_ = Button(tr("모두 바꾸기(&A)"), "all"); undo_ = Button(tr("바꾸기 취소(&Z)"), "undo"); Actions->addStretch();
     model_ = new ResultModel(this); table_ = new QTableView(this); table_->setObjectName("documentSearchResults"); table_->setModel(model_); table_->setItemDelegate(new PreviewDelegate(table_)); table_->setSelectionBehavior(QAbstractItemView::SelectRows); table_->setSelectionMode(QAbstractItemView::ExtendedSelection); table_->setWordWrap(false); table_->setSortingEnabled(false);
-    table_->verticalHeader()->hide(); table_->verticalHeader()->setSectionResizeMode(QHeaderView::Fixed); table_->verticalHeader()->setDefaultSectionSize(fontMetrics().height() + 8); table_->horizontalHeader()->setStretchLastSection(true); table_->setColumnWidth(0, 240); table_->setColumnWidth(1, 70); Layout->addWidget(table_, 1);
+    table_->verticalHeader()->hide(); table_->verticalHeader()->setSectionResizeMode(QHeaderView::Fixed); table_->verticalHeader()->setDefaultSectionSize(fontMetrics().height() + 8); table_->horizontalHeader()->setStretchLastSection(true); table_->setColumnWidth(0, 240); table_->setColumnWidth(1, 70); Layout->addSpacing(form::kRowGap); Layout->addWidget(table_, 1);
     status_ = new QLabel(this); status_->setObjectName("documentSearchStatus"); status_->setWordWrap(false); Layout->addWidget(status_);
     status_->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Fixed);
     status_->setToolTip(tr("오류 상세 기록: 마우스 오른쪽 버튼 → 검색 오류 기록 열기"));status_->setContextMenuPolicy(Qt::CustomContextMenu);

@@ -317,6 +317,7 @@ set(UNIQUELIBS_SRC
         ../UniqueLibs/columnWidthSettings.hpp
         ../UniqueLibs/qtitanColumnAdapter.hpp
         ../UniqueLibs/qtitanGrouping.hpp
+        ../UniqueLibs/qtitanColumnAlignment.hpp
         ../UniqueLibs/columnAutoSelection.hpp
         ../UniqueLibs/qtColumnProfileEditor.cpp
         ../UniqueLibs/qtColumnProfileEditor.hpp

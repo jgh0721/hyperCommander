@@ -3,6 +3,7 @@
 #include <QString>
 #include <QStringList>
 class QApplication;
+class QDialog;
 class QPlainTextEdit;
 class QWidget;
 namespace hc::document
@@ -12,6 +13,9 @@ namespace hc::document
     public:
         static void Install(QApplication& App);
         static void InstallLocal(QWidget& Widget);
+        /// A window the hosted workspace opens without a parent (preferences, prompts) gets the same local theme and
+        /// fonts as Host; it is released when the window finishes.
+        static void InstallLocalWindow(QDialog& Window, const QWidget& Host);
         static void ReleaseLocal(QWidget& Widget);
         /// Tokens, accent, fonts and the light/dark choice come from the product settings (HyperCommander.json in
         /// Directory; HyperEditor.json there is the fallback of a standalone editor). Reapplied only when they change.

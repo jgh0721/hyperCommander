@@ -11,6 +11,7 @@
 #include "commonLibs/system/registryValue.hpp"
 /// 외부 라이브러리
 #include <QtitanGrid.h>
+#include "UniqueLibs/qtitanColumnAlignment.hpp"
 #include <fmwidgets/ContentDialog.h>
 #include <fmwidgets/Label.h>
 #include <fmwidgets/ScrollPanel.h>
@@ -42,7 +43,7 @@ bool ConfirmSystemChanges(QWidget* Parent, const hc::registry::RegistryPlan& Pla
     View->options().setGroupsHeader(false); View->options().setDragEnabled(false); View->options().setDropEnabled(false);
     for (const int I : {int(hc::registry::RegistryHistoryModel::Action), int(hc::registry::RegistryHistoryModel::Path), int(hc::registry::RegistryHistoryModel::Change)}) {
         auto* Column = static_cast<Qtitan::GridTableColumn*>(View->addColumn(I, Model->headerData(I, Qt::Horizontal, Qt::DisplayRole).toString()));
-        Column->setWidth(I == hc::registry::RegistryHistoryModel::Action ? 160 : 280);
+        Column->setWidth(I == hc::registry::RegistryHistoryModel::Action ? 160 : 280); hc::ui::SetColumnAlignment(Column, Qt::AlignLeft | Qt::AlignVCenter);
     }
     auto* Scroll = new fm::ui::ScrollPanel(Body); Scroll->setMinimumHeight(130); Layout->addWidget(Scroll);
     auto* Content = new QWidget; auto* DetailLayout = new QVBoxLayout(Content);

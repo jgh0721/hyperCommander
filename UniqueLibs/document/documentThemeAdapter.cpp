@@ -4,6 +4,7 @@
 #include "UniqueLibs/ProductDefaults_Edit.hpp"
 #include "UniqueLibs/productDefaults.hpp"
 #include <QApplication>
+#include <QDialog>
 #include <QPlainTextEdit>
 #include <QWidget>
 #include <QFontDatabase>
@@ -45,6 +46,8 @@ namespace hc::document
                 menuFont_ = Menu;
                 for (auto* Widget : root_.findChildren<QWidget*>()) applyFont(Widget);
             }
+            const QFont& MenuFont() const { return menuFont_; }
+            bool Viewer() const { return viewer_; }
             void Detach()
             {
                 // QWidgetAction reparents controls while toolbars are destroyed.
@@ -173,6 +176,19 @@ namespace hc::document
     {
         fm::style::ThemeManager::instance().setDesign(hc::theme::ProductDesign);
         new LocalTheme(Widget);
+    }
+    void DocumentThemeAdapter::InstallLocalWindow(QDialog& Window, const QWidget& Host)
+    {
+        // 호스트 앱의 스타일은 Windows 기본이다. 작업 공간 밖에서 부모 없이 뜨는 창은 지역 테마를 받지 못해 탭 · 단추 ·
+        // 목록이 HC 와 다른 크기와 모양으로 그려졌다(설정 탭 높이 32 대신 약 23). 글꼴을 먼저 옮겨 크기 계산도 같게 한다.
+        Window.setFont(Host.font());
+        InstallLocal(Window);
+        const auto* Source = Host.findChild<QObject*>("documentLocalTheme", Qt::FindDirectChildrenOnly);
+        auto* Target = Window.findChild<QObject*>("documentLocalTheme", Qt::FindDirectChildrenOnly);
+        if (Source && Target)
+            static_cast<LocalTheme*>(Target)->ApplyFonts(static_cast<const LocalTheme*>(Source)->MenuFont(), static_cast<const LocalTheme*>(Source)->Viewer());
+        // 빌려 준 스타일은 창이 지워지기 전에 거둔다(ReleaseLocal 과 같은 이유).
+        QObject::connect(&Window, &QDialog::finished, &Window, [&Window] { ReleaseLocal(Window); });
     }
     void DocumentThemeAdapter::ReleaseLocal(QWidget& Widget)
     {

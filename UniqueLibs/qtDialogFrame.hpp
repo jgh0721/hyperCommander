@@ -15,6 +15,8 @@
 #include <qt_windows.h>
 #include <shellapi.h>
 
+#include <memory>
+
 #include <fmstyle/StyleProps.h>
 #include <fmstyle/ThemeManager.h>
 #include <fmwidgets/DialogFooter.h>
@@ -33,6 +35,48 @@ struct DialogFrameOptions
     bool caption_ = true;                               // the header band is the title bar (board option B)
     bool outline_ = false;                              // distinct edges for overlapping file-job windows
 };
+
+/// 대화상자 골격 치수. 종이색은 Carbon 시안 결정 2(SPEC 규칙 7, hc-carbon-v11.css .dh · .db · .df):
+/// 머리 위 · 왼쪽 16, 아래 16(15 + 띠 안쪽 마지막 줄에 그리는 1 px 구분선), 최소 높이 64(아이콘 32 + 16 + 16) ·
+/// 본문 사방 16 · 줄 간격 16 · 바닥 줄 64(단추 32 + 위아래 15 + 버튼 영역 틀 1 px 씩 = 가장자리에서 16).
+/// 다른 디자인은 예전 값(머리 20 · 14 · 12, 본문 20 · 12 · 간격 12, 바닥 20 · 12)을 그대로 쓴다.
+struct DialogFrameMetrics
+{
+    QMargins header_;          // 오른쪽은 호출자가 캡션 단추 자리를 더한다
+    int headerMinimum_ = 0;
+    QMargins body_;
+    int bodySpacing_ = 12;
+    QMargins footer_;
+};
+
+inline DialogFrameMetrics FrameMetrics( const QWidget* Widget )
+{
+    if( fm::style::themeColorsFor( Widget ).isPaperFluent() )
+        return { QMargins( 16, 16, 16, 16 ), 64, QMargins( 16, 16, 16, 16 ), 16, QMargins( 15, 15, 15, 15 ) };
+    return { QMargins( 20, 14, 20, 12 ), 0, QMargins( 20, 12, 20, 12 ), 12, QMargins( 20, 12, 20, 12 ) };
+}
+
+/// Header band margins: the right edge keeps the title clear of the caption buttons when the band is the title bar.
+inline QMargins HeaderBandMargins( const DialogFrameMetrics& Metrics, bool Caption, int CaptionWidth )
+{
+    auto Margins = Metrics.header_;
+    if( Caption ) Margins.setRight( 8 + CaptionWidth );
+    return Margins;
+}
+
+/// 골격 치수를 지금 적용하고, 디자인(종이색 여부)이 바뀔 때만 다시 적용한다. 밝기 전환 같은 테마 변경은
+/// 치수를 바꾸지 않으므로, 대화상자가 줄인 여백(작업 확인 창의 좁은 배치 등)을 덮어쓰지 않는다.
+template< typename ApplyFn >
+inline void ApplyFrameMetrics( QWidget* Owner, ApplyFn Apply )
+{
+    const auto Paper = std::make_shared< bool >( fm::style::themeColorsFor( Owner ).isPaperFluent() );
+    Apply();
+    QObject::connect( &fm::style::ThemeManager::instance(), &fm::style::ThemeManager::changed, Owner, [Owner, Paper, Apply] {
+        const bool Now = fm::style::themeColorsFor( Owner ).isPaperFluent();
+        if( Now == *Paper ) return;
+        *Paper = Now; Apply();
+    } );
+}
 
 namespace detail {
 // Initial activation is not a keyboard event, but a prompt must still reveal
@@ -113,7 +157,11 @@ inline QWidget* PlaceHeaderBand( QDialog* Dialog, QWidget* Header, bool Caption 
     auto* Band = new detail::HeaderBand( Dialog ); Band->setObjectName( QStringLiteral( "hc.dialog.headerBand" ) );
     auto* BandLayout = new QVBoxLayout( Band );
     // The right margin keeps the title clear of the caption buttons in the band's top-right corner.
-    BandLayout->setContentsMargins( 20, 14, Caption ? 8 + DialogCaption::kButtonsWidth : 20, 12 );
+    ApplyFrameMetrics( Band, [Band, BandLayout, Caption] {
+        const auto Metrics = FrameMetrics( Band );
+        BandLayout->setContentsMargins( HeaderBandMargins( Metrics, Caption, DialogCaption::kButtonsWidth ) );
+        Band->setMinimumHeight( Metrics.headerMinimum_ );
+    } );
     Header->setParent( Band ); BandLayout->addWidget( Header );
     if( auto* Layout = qobject_cast< QBoxLayout* >( Dialog->layout() ) ) Layout->insertWidget( 0, Band );
     if( Caption ) DialogCaption::Attach( Dialog, Band );
@@ -131,7 +179,7 @@ inline QHBoxLayout* ApplyDialogFrame( QDialog* Dialog, const DialogFrameOptions&
     new detail::DialogKeyboardFocus(Dialog);
     auto* Body = new QWidget( Dialog ); Body->setObjectName( QStringLiteral( "hc.dialog.body" ) );
     // setLayout takes the layout out of the dialog and moves its widgets into the body.
-    if( auto* Content = Dialog->layout() ) { Body->setLayout( Content ); Content->setContentsMargins( 20, 12, 20, 12 ); }
+    if( auto* Content = Dialog->layout() ) Body->setLayout( Content );
     auto* Layout = new QVBoxLayout( Dialog ); Layout->setContentsMargins( 0, 0, 0, 0 ); Layout->setSpacing( 0 );
     Layout->addWidget( Body, 1 );
     if( Options.header_ ) {
@@ -141,7 +189,12 @@ inline QHBoxLayout* ApplyDialogFrame( QDialog* Dialog, const DialogFrameOptions&
         PlaceHeaderBand( Dialog, Header, Options.caption_ );
     }
     auto* Footer = new fm::ui::DialogFooter( Dialog ); Footer->setObjectName( QStringLiteral( "hc.dialog.footer" ) );
-    auto* Row = new QHBoxLayout( Footer ); Row->setContentsMargins( 20, 12, 20, 12 ); Row->setSpacing( 8 ); Row->addStretch( 1 );
+    auto* Row = new QHBoxLayout( Footer ); Row->setSpacing( 8 ); Row->addStretch( 1 );
+    ApplyFrameMetrics( Body, [Body, Row] {
+        const auto Metrics = FrameMetrics( Body );
+        if( auto* Content = Body->layout() ) Content->setContentsMargins( Metrics.body_ );
+        Row->setContentsMargins( Metrics.footer_ );
+    } );
     Layout->addWidget( Footer );
     if (Options.outline_) { Layout->setContentsMargins(2, 2, 2, 2); new detail::DialogOutline(Dialog); }
     return Row;

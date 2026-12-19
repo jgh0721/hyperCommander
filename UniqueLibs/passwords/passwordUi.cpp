@@ -59,7 +59,7 @@ namespace hc::passwords
         {
             auto* Outer = qobject_cast<QVBoxLayout*>(Dialog.layout()); if (!Outer) return;
             auto* Band = new fm::ui::DialogFooter(&Dialog); auto* Row = new QHBoxLayout(Band);
-            Row->setContentsMargins(20, 12, 20, 12); Row->setSpacing(8); Row->addStretch(1); Outer->addWidget(Band);
+            Row->setContentsMargins(hc::ui::FrameMetrics(&Dialog).footer_); Row->setSpacing(8); Row->addStretch(1); Outer->addWidget(Band);
             hc::ui::MoveToFooter(Row, Buttons);
         }
         QDialogButtonBox* buttons(QDialogButtonBox::StandardButtons Which, QWidget* Parent)
@@ -170,7 +170,7 @@ namespace hc::passwords
         });
         table_ = new QTableWidget(0, 3, this); table_->setObjectName("hc.passwords.table"); table_->setAccessibleName(tr("저장된 비밀번호 목록"));
         table_->setHorizontalHeaderLabels({tr("이름"), tr("비밀번호"), tr("자동 시도")}); table_->verticalHeader()->hide();
-        table_->horizontalHeader()->setDefaultAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+        table_->horizontalHeader()->setDefaultAlignment(Qt::AlignCenter);
         table_->setSelectionBehavior(QAbstractItemView::SelectRows); table_->setSelectionMode(QAbstractItemView::SingleSelection);
         table_->setEditTriggers(QAbstractItemView::NoEditTriggers); table_->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
         table_->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Stretch); table_->horizontalHeader()->setSectionResizeMode(2, QHeaderView::ResizeToContents);

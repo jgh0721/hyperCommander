@@ -14,6 +14,9 @@
 #include <fmwidgets/Card.h>
 #include <fmwidgets/DialogFooter.h>
 #include "UniqueLibs/qtDialogFrame.hpp"
+#include "UniqueLibs/errorPresentation.hpp"
+#include <fmstyle/StyleProps.h>
+#include <fmstyle/ThemeColors.h>
 #include <fmwidgets/DialogHeader.h>
 #include <fmwidgets/DialogWidgets.h>
 #include <QHBoxLayout>
@@ -160,7 +163,6 @@ DialogShell::DialogShell(const QString& Title, QWidget* Parent)
     // is not repeated by a Windows title bar above it.
     headerContainer_ = new DialogHeaderBand(this);
     auto* HeaderLayout = new QVBoxLayout(headerContainer_);
-    HeaderLayout->setContentsMargins(20, 14, 8 + DialogCaption::kButtonsWidth, 12);
     HeaderLayout->addWidget(header_); Layout->addWidget(headerContainer_);
     DialogCaption::Attach(this, headerContainer_);
     auto* Scroll = new QScrollArea(this);
@@ -170,15 +172,23 @@ DialogShell::DialogShell(const QString& Title, QWidget* Parent)
     auto* Body = new QWidget(Scroll);
     body_ = Body;
     bodyLayout_ = new QVBoxLayout(Body);
-    bodyLayout_->setContentsMargins(20, 12, 20, 12);
-    bodyLayout_->setSpacing(12);
     Scroll->setWidget(Body);
     Layout->addWidget(Scroll, 1);
     auto* Footer = new fm::ui::DialogFooter(this);
     footer_ = Footer;
     auto* Buttons = new QHBoxLayout(Footer);
-    Buttons->setContentsMargins(20, 12, 20, 12);
     Buttons->setSpacing(8);
+    // 머리 · 본문 · 바닥 치수는 디자인을 따른다(종이색 = Carbon 시안 골격, qtDialogFrame.hpp FrameMetrics).
+    ApplyFrameMetrics(this, [this, HeaderLayout, Buttons] {
+        const auto Metrics = FrameMetrics(this);
+        auto Header = HeaderBandMargins(Metrics, true, DialogCaption::kButtonsWidth);
+        if (compact_ && !fm::style::themeColorsFor(this).isPaperFluent()) Header.setBottom(8);
+        HeaderLayout->setContentsMargins(Header);
+        headerContainer_->setMinimumHeight(Metrics.headerMinimum_);
+        bodyLayout_->setContentsMargins(Metrics.body_);
+        bodyLayout_->setSpacing(Metrics.bodySpacing_);
+        Buttons->setContentsMargins(Metrics.footer_);
+    });
     message_ = new DialogMessage(Footer);
     message_->setObjectName(QStringLiteral("hc.dialog.message"));
     message_->hide();
@@ -190,8 +200,10 @@ DialogShell::DialogShell(const QString& Title, QWidget* Parent)
     cancel_ = new fm::ui::Button(tr("취소(&C)"), Footer);
     cancel_->setObjectName(QStringLiteral("hc.dialog.cancel"));
     cancel_->setAutoDefault(false);
-    Buttons->addWidget(accept_);
-    Buttons->addWidget(cancel_);
+    // 종이색 바닥 줄은 Carbon 시안 .df 순서(취소 · 주 단추 — 주 단추가 오른쪽 끝). 작은 배치(EnableCompactLayout)는 원래 이 순서다.
+    // 기본 단추 · Esc · 단축키 · 탭 순서(확인 → 취소, 만든 순서)는 그대로.
+    if (fm::style::themeColorsFor(this).isPaperFluent()) { Buttons->addWidget(cancel_); Buttons->addWidget(accept_); }
+    else { Buttons->addWidget(accept_); Buttons->addWidget(cancel_); }
     Layout->addWidget(Footer);
     connect(accept_, &QPushButton::clicked, this, &DialogShell::accept);
     connect(cancel_, &QPushButton::clicked, this, &QDialog::reject);
@@ -253,7 +265,9 @@ void DialogShell::EnableCompactLayout(int Width)
     compact_ = true;
     // Paper Fluent keeps the operation icon in the surface band; the other designs drop it in compact mode.
     const bool Paper = fm::style::themeColorsFor(this).isPaperFluent();
-    headerContainer_->layout()->setContentsMargins(20, 14, 8 + DialogCaption::kButtonsWidth, Paper ? 12 : 8);
+    auto Header = HeaderBandMargins(FrameMetrics(this), true, DialogCaption::kButtonsWidth);
+    if (!Paper) Header.setBottom(8);
+    headerContainer_->layout()->setContentsMargins(Header);
     if (!Paper) header_->setGlyph(fm::ui::glyph::None);
     auto* Buttons = qobject_cast<QHBoxLayout*>(footer_->layout());
     Buttons->removeWidget(accept_); Buttons->removeWidget(cancel_);
@@ -288,8 +302,38 @@ void DialogShell::ResetBody()
 void DialogShell::showEvent(QShowEvent* Event)
 {
     FitToContents();
+    orderFooterTabs();
     QDialog::showEvent(Event);
     if (initialInput_) initialInput_->setFocus(Qt::OtherFocusReason);
+}
+void DialogShell::orderFooterTabs()
+{
+    // 바닥 줄 Tab 순서 = 보이는 순서(왼쪽 → 오른쪽: 보조 … 취소 · 주 단추), 본문 마지막 칸 다음이 바닥 첫 단추.
+    // 바닥은 생성자에서 본문 내용보다 먼저 만들어져 포커스 사슬이 '확인 → 취소 → 본문' 이었다. 단추 · 콤보는 하위 대화상자가
+    // 나중에 더하거나 옮기므로(백그라운드로 · 되돌리기 · 충돌 처리) 보일 때마다 바닥 배치에서 다시 잇는다.
+    QList<QWidget*> Footer;
+    const auto Collect = [&Footer](auto&& Self, QLayout* Layout) -> void {
+        for (int Index = 0; Index < Layout->count(); ++Index) {
+            auto* Item = Layout->itemAt(Index);
+            if (auto* Child = Item->layout()) Self(Self, Child);
+            else if (auto* Widget = Item->widget(); Widget && (Widget->focusPolicy() & Qt::TabFocus)) Footer.append(Widget);
+        }
+    };
+    Collect(Collect, footer_->layout());
+    if (Footer.isEmpty()) return;
+    // 처음 포커스는 그대로 둔다: 앱이 정한 포커스가 없으면 Qt 가 고를 칸(사슬의 첫 칸, 그것이 누름 단추면 기본 단추)을 사슬을 바꾸기 전에 정해 둔다.
+    QWidget* Initial = nullptr;
+    if (!focusWidget() && !initialInput_) {
+        for (auto* Widget = nextInFocusChain(); Widget && Widget != this; Widget = Widget->nextInFocusChain())
+            if ((Widget->focusPolicy() & Qt::TabFocus) && Widget->isVisibleTo(this) && Widget->isEnabledTo(this)) { Initial = Widget; break; }
+        if (qobject_cast<QPushButton*>(Initial) && accept_->isDefault() && accept_->isVisibleTo(this) && accept_->isEnabled()) Initial = accept_;
+    }
+    QWidget* Last = nullptr;
+    for (auto* Widget = nextInFocusChain(); Widget && Widget != this; Widget = Widget->nextInFocusChain())
+        if ((Widget->focusPolicy() & Qt::TabFocus) && body_->isAncestorOf(Widget)) Last = Widget;
+    if (Last) setTabOrder(Last, Footer.first());
+    for (qsizetype Index = 1; Index < Footer.size(); ++Index) setTabOrder(Footer[Index - 1], Footer[Index]);
+    if (Initial) Initial->setFocus(Qt::OtherFocusReason);
 }
 bool DialogShell::eventFilter(QObject* Watched, QEvent* Event)
 {
@@ -632,6 +676,7 @@ FileOperationDialog::FileOperationDialog(const FileOperationDialogRequest& Reque
         targetSummary_->setProperty("target", Result["target"].toString());
         if (targetMode_) {
             inspectedTarget_ = Result["target"].toString(); targetKind_ = Result["kind"].toString(); sourceDirectory_ = Result["sourceDirectory"].toBool();
+            driveProbe_ = {Result["drive"].toString(), Result["drives"].toString()};
             validateInput(false);
         }
         if (plan_) {
@@ -848,6 +893,11 @@ void FileOperationDialog::validateInput(bool RefreshProbe)
         else if (TargetIsName() && sourceDirectory_ && targetKind_ == "file") { Valid = false; Error = tr("폴더를 기존 파일 위로 복사하거나 이동할 수 없습니다."); }
         else if (targetMode_->currentData() == "auto" && targetKind_ == "unavailable") { Valid = false; Error = tr("대상 종류를 확인하지 못했습니다. 연결·접근 권한을 확인하거나 폴더로/새 이름으로 직접 지정하세요."); }
     }
+    // 없는 드라이브: 입력 칸 바로 아래에 원인과 쓸 수 있는 드라이브를(시안 er-05), 칸은 오류 테두리, 실행 단추는 끈다.
+    const bool NoDrive = NativeTransfer && Inspected && Valid && targetKind_ == "noDrive";
+    if (NoDrive) { Valid = false; Error = tr("드라이브 %1 찾을 수 없습니다. 사용할 수 있는 드라이브: %2").arg(hc::ui::WithObject(driveProbe_.first), driveProbe_.second); }
+    fm::style::setInvalid(input_->lineEdit(), NoDrive);
+    preview_->setProperty("hc.error", NoDrive);
     const bool MovingName = Rename && request_.nativeDestination_ && QDir::cleanPath(QFileInfo(Target).absolutePath()).compare(QDir::cleanPath(QDir::fromNativeSeparators(request_.source_)), Qt::CaseInsensitive) != 0;
     if (Rename) {
         preview_->setText(MovingName ? tr("이동 위치: %1").arg(QDir::toNativeSeparators(Target)) : tr("%1 → %2").arg(request_.initialValue_, Value));
@@ -862,6 +912,7 @@ void FileOperationDialog::validateInput(bool RefreshProbe)
                 : Inspected && targetKind_ == "missing" && CreateParents() ? (Move ? tr("새 폴더 생성 후 이동: %1") : tr("새 폴더 생성 후 복사: %1")).arg(Actual)
                 : (Move ? tr("폴더로 이동: %1") : tr("폴더로 복사: %1")).arg(Actual));
         } else preview_->setText(tr("대상: %1").arg(QDir::toNativeSeparators(Target)));
+        if (NoDrive) preview_->setText(Error);
         preview_->show();
     } else preview_->setText(tr("대상: %1\n존재 여부·권한·충돌은 실행 시 다시 확인합니다.").arg(QDir::toNativeSeparators(Target)));
     preview_->setToolTip(preview_->text());
@@ -873,8 +924,12 @@ void FileOperationDialog::validateInput(bool RefreshProbe)
     if (filter_ && filter_->isEnabled() && !hc::operations::IsValidCopyPattern(IncludePattern().toStdString())) {
         Valid = false; Error = tr("파일명 패턴을 확인하세요. * · ?와 ; 구분을 사용하며 경로와 빈 패턴은 허용하지 않습니다.");
     }
+    // 칸 아래 글은 오류일 때만 위험 색. 아니면 팔레트를 비워 테마(부모)를 그대로 따른다.
+    if (NoDrive) { auto Palette = preview_->palette(); Palette.setColor(QPalette::WindowText, fm::style::themeColorsFor(preview_)[fm::style::Token::Danger]); preview_->setPalette(Palette); }
+    else if (preview_->property("hc.error").isValid()) preview_->setPalette(QPalette());
     SetAcceptEnabled(Valid && !Pending);
-    SetMessage(!Valid ? Error.isEmpty() ? tr("이름 또는 경로를 입력하세요.") : Error : Pending ? tr("대상 파일·폴더를 확인하고 있습니다.") : QString{}, !Valid);
+    // 같은 문장을 칸 아래에 이미 보였으면 바닥 줄에는 되풀이하지 않는다.
+    SetMessage(NoDrive ? QString{} : !Valid ? Error.isEmpty() ? tr("이름 또는 경로를 입력하세요.") : Error : Pending ? tr("대상 파일·폴더를 확인하고 있습니다.") : QString{}, !Valid);
     updateOptionSummary();
     if (RefreshProbe && (!NativeTransfer || !Inspected)) {
         ++generation_;
@@ -894,6 +949,15 @@ void FileOperationDialog::probeTarget()
         const auto Attributes = GetFileAttributesW(reinterpret_cast<LPCWSTR>(Native.utf16()));
         if (Attributes != INVALID_FILE_ATTRIBUTES) Result["kind"] = Attributes & FILE_ATTRIBUTE_DIRECTORY ? "directory" : "file";
         else { const auto Code = GetLastError(); Result["kind"] = Code == ERROR_FILE_NOT_FOUND || Code == ERROR_PATH_NOT_FOUND ? "missing" : "unavailable"; }
+        // 실행 전 검증(Carbon 시안 er-05): 대상 드라이브 문자가 이 세션에 없으면 복사 · 이동을 시작해도 '경로 없음'으로 실패한다.
+        // 매핑이 끊긴 네트워크 드라이브는 문자가 남으므로(GetLogicalDrives) 여기에 걸리지 않고 실행 시 다시 연결을 시도한다.
+        if (const auto Drive = hc::ui::error_detail::DriveOf(Target); hc::ui::error_detail::DriveMissing(Drive)) {
+            QStringList Drives; const auto Mask = GetLogicalDrives();
+            for (int Bit = 0; Bit < 26; ++Bit) if (Mask & (1u << Bit)) Drives << QStringLiteral("%1:").arg(QChar('A' + Bit));
+            Result["kind"] = "noDrive"; Result["drive"] = Drive; Result["drives"] = Drives.join(QStringLiteral(", "));
+            Result["text"] = Result["compactText"] = QObject::tr("%1\\ · 연결된 드라이브가 아니어서 여유 공간을 확인할 수 없습니다").arg(Drive);
+            return Result;
+        }
         Result["sourceDirectory"] = NativeSource && QFileInfo(QDir(Source).filePath(SourceName)).isDir();
         auto Existing = Folder ? Target : QFileInfo(Target).absolutePath();
         for (int Depth = 0; Depth < 128 && !QFileInfo::exists(Existing); ++Depth) {

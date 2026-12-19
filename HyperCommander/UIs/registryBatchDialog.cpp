@@ -9,6 +9,7 @@
 /// 공통 라이브러리
 /// 외부 라이브러리
 #include <QtitanGrid.h>
+#include "UniqueLibs/qtitanColumnAlignment.hpp"
 #include <fmwidgets/ContentDialog.h>
 #include <fmwidgets/ValueInputs.h>
 #include <fmwidgets/Label.h>
@@ -46,7 +47,7 @@ bool ConfirmRegistryReplacement(QWidget* Parent, RegistryBatchPreview& Preview)
     auto* View = Grid->view<Qtitan::GridTreeView>(); View->options().setAutoCreateColumns(false); View->setModel(&Model);
     View->options().setGroupsHeader(false); View->options().setGridLines(Qtitan::LinesNone);
     View->tableOptions().setRowsQuickSelection(false); View->tableOptions().setColumnsQuickCustomization(false); View->setFileManagerMode(true);
-    for (int I = 0; I < 4; ++I) { auto* Column = static_cast<Qtitan::GridTableColumn*>(View->addColumn(I, Model.headerData(I, Qt::Horizontal).toString())); Column->setWidth(I == 0 ? 260 : 160); }
+    for (int I = 0; I < 4; ++I) { auto* Column = static_cast<Qtitan::GridTableColumn*>(View->addColumn(I, Model.headerData(I, Qt::Horizontal).toString())); Column->setWidth(I == 0 ? 260 : 160); hc::ui::SetColumnAlignment(Column, Qt::AlignLeft | Qt::AlignVCenter); }
     Grid->setStyle(new TreeBranchStyle(Grid)); Layout->addWidget(Grid, 1);
     auto Rows = Preview.rows; for (auto& Row : Rows) Row.groups.clear(); Model.SetRows(Rows);
     auto* Exclude = new fm::ui::Button(QObject::tr("선택 항목 제외"), Body); Layout->addWidget(Exclude);

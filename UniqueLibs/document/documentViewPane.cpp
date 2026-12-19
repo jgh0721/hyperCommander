@@ -7,6 +7,7 @@
 #include "UniqueLibs/ProductDefaults_Edit.hpp"
 #include <QDir>
 #include "UniqueLibs/qtMessageDialog.hpp"
+#include "UniqueLibs/errorPanelView.hpp"
 #include "epubProcessView.hpp"
 #include "documentFocusRestore.hpp"
 #include "markdownDocumentView.hpp"
@@ -42,6 +43,7 @@
 #include "core/PrintManager.h"
 #include <fmstyle/ThemeManager.h>
 #include <fmstyle/StyleProps.h>
+#include <fmwidgets/SegmentedControl.h>
 #include <QToolButton>
 #include <QApplication>
 #include <QEvent>
@@ -135,7 +137,28 @@ namespace hc::document
         Preview->image_=Image;Preview->partial_=Partial;Preview->setProperty("partialImage",Partial);
         loadingPreview_->setGeometry(rect());loadingPreview_->show();loadingPreview_->raise();loadingPreview_->update();
     }
-    void DocumentViewPane::resizeEvent(QResizeEvent* Event){QWidget::resizeEvent(Event);if(loadingPreview_)loadingPreview_->setGeometry(rect());if(textLoadingPreview_)textLoadingPreview_->setGeometry(rect());}
+    void DocumentViewPane::resizeEvent(QResizeEvent* Event){QWidget::resizeEvent(Event);if(loadingPreview_)loadingPreview_->setGeometry(rect());if(textLoadingPreview_)textLoadingPreview_->setGeometry(rect());if(openError_)openError_->setGeometry(rect());}
+    fm::ui::ErrorPanel* DocumentViewPane::ShowOpenError(const hc::ui::ErrorScreen& Screen)
+    {
+        if(!openError_){
+            // 문서 자리 빈 상태(시안 er-10 .col.g16 padding 32): 구분선 없이 종이 바탕, 사방 32.
+            openError_=new fm::ui::ErrorPanel(fm::ui::ErrorPanel::Page,this);openError_->setObjectName("documentOpenError");
+            openError_->setEdgeLines({});openError_->setPagePadding(QMargins(32,32,32,32));
+            connect(openError_,&fm::ui::ErrorPanel::actionTriggered,this,[this](const QString& Id){
+                if(Id==QLatin1String("open"))emit OpenOtherRequested();else emit RetryRequested();
+            });
+        }
+        hc::ui::ApplyErrorScreen(openError_,Screen);openError_->setDetailsExpanded(false);
+        openError_->clearActions();
+        // 다음 행동은 이미 있는 동작만: 파일이 없으면 다른 파일 열기(열기…)가 주, 다시 시도. 그 밖에는 다시 열기(다시 읽기).
+        if(Screen.kind_==hc::ui::ErrorKind::NotFound){
+            openError_->addAction("open",tr("다른 파일 선택…"),fm::ui::ErrorPanel::Primary)->setObjectName("documentOpenOther");
+            openError_->addAction("reload",tr("다시 시도"),fm::ui::ErrorPanel::Ghost)->setObjectName("documentOpenRetry");
+        }else openError_->addAction("reload",tr("다시 열기"),fm::ui::ErrorPanel::Secondary)->setObjectName("documentOpenRetry");
+        openError_->setGeometry(rect());openError_->show();openError_->raise();
+        return openError_;
+    }
+    void DocumentViewPane::HideOpenError(){if(openError_)openError_->hide();}
     DocumentViewPane::DocumentViewPane(QWidget* Parent):QWidget(Parent)
     {
         InitializePortedViewResources();setObjectName("documentViewPane");
@@ -204,6 +227,7 @@ namespace hc::document
         if(sqlite_){delete sqlite_;sqlite_=nullptr;}
         if(epub_){delete epub_;epub_=nullptr;}
         if(epubFailure_){delete epubFailure_;epubFailure_=nullptr;}
+        HideOpenError();
         epubClosing_=false;
         if(IsEpub()) {
             epubSourceHash_=Input.hash_;epubBytes_=Input.bytes_;epubPath_=Input.path_;
@@ -212,8 +236,8 @@ namespace hc::document
                 auto* Edit=new QAction(tr("편집"),Bar);Edit->setObjectName("epubEdit");Edit->setCheckable(epubEditingAllowed_);Edit->setToolTip(epubEditingAllowed_?tr("읽기 전용 리더와 EPUB 편집 모드 전환"):tr("HyperEditor에서 EPUB 편집"));
                 if(epubEditingAllowed_) {
                     // 읽기 | 편집 segment; 편집 stays the toggle that the workspace drives.
-                    auto* Read=new QAction(tr("읽기"),Bar);Read->setObjectName("epubRead");Read->setCheckable(true);Read->setChecked(true);Bar->addAction(Read);Bar->addAction(Edit);
-                    fm::style::setSegments({qobject_cast<QAbstractButton*>(Bar->widgetForAction(Read)),qobject_cast<QAbstractButton*>(Bar->widgetForAction(Edit))});
+                    auto* Read=new QAction(tr("읽기"),Bar);Read->setObjectName("epubRead");Read->setCheckable(true);Read->setChecked(true);
+                    fm::ui::addToolBarSegments(Bar,{Read,Edit});  // 붙은 세그먼트(시안 .seg) — 그림 없는 동작이라 글자만
                     connect(Edit,&QAction::toggled,this,[this,Edit](bool Checked){
                         if(Checked && !editEpub()){const QSignalBlocker Block(Edit);Edit->setChecked(false);updateEpubMode();return;}
                         // Keep the draft preview surface visible while its first frame is prepared.

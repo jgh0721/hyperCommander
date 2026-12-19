@@ -3,6 +3,7 @@
 #include "largeTextView.hpp"
 #include "mergeController.hpp"
 #include "UniqueLibs/ProductDefaults_Compare.hpp"
+#include <fmwidgets/Menu.h>
 #include <ScintillaEditBase.h>
 #include <Scintilla.h>
 #include <QCheckBox>
@@ -367,7 +368,8 @@ namespace hc::compare
     }
     void CompareWindow::setupReview()
     {
-        auto* Menu = menuBar()->addMenu(tr("검토"));
+        // 메뉴 단색 그림(fm.menuIcon)을 그리도록 fm::ui::Menu — 그림 키는 생성자가 다른 메뉴와 함께 붙인다
+        auto* Menu = new fm::ui::Menu(tr("검토"), menuBar()); menuBar()->addMenu(Menu);
         auto* Review = Menu->addAction(tr("차이 · 문맥 · 함수 비교…"), this, &CompareWindow::openReview);
         Review->setObjectName("openReview"); Review->setShortcut(QKeySequence(hc::defaults::compare::AuxiliaryShortcut("review.open")));
         for (int Direction : {0, 1, -1}) {

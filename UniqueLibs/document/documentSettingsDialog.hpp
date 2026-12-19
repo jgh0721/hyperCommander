@@ -30,7 +30,12 @@ signals:
     void RecoveryManagerRequested();
     void PreferencesSaved();
     void ShortcutsValidated();
+protected:
+    void showEvent(QShowEvent* Event) override;
 private:
+    // 기본 크기에서 가장 넓은 페이지도 가로로 잘리지 않게 처음 보일 때 창을 넓힌다.
+    void fitDefaultWidth();
+    bool fitted_ = false;
     void loadControls();
     void validateShortcuts();
     QJsonObject values() const;

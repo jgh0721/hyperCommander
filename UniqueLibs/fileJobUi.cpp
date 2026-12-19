@@ -625,10 +625,12 @@ FileJobUi::FileJobUi(QWidget* Main, std::shared_ptr<hc::commands::EventHub> Even
     auto* CloseManager = Button(tr("닫기(&O)"), "hc.jobs.close");
     ManagerFooter->addLayout(ManagerActions, 1);
     ManagerFooter->addWidget(CloseManager, 0, Qt::AlignBottom);
-    ManagerLayout->addLayout(ManagerFooter);
     hc::ui::DialogFrameOptions Frame;
     Frame.header_ = false;
-    hc::ui::ApplyDialogFrame(manager_, Frame);
+    // 머리 없는 창도 단추 줄은 바닥 띠에 둔다(Carbon 시안 결정 2) — 본문에 두면 빈 바닥 띠 위에 단추 줄이 따로 떴다.
+    auto* FooterRow = hc::ui::ApplyDialogFrame(manager_, Frame);
+    delete FooterRow->takeAt(0);
+    FooterRow->addLayout(ManagerFooter, 1);
 
     connect(CloseManager, &QPushButton::clicked, manager_, &QDialog::hide);
     connect(managerOpen_, &QPushButton::toggled, managerDetails_, &QWidget::setVisible);
@@ -1220,7 +1222,11 @@ bool FileJobUi::canRetry(const std::string& Id) const
 }
 void FileJobUi::retrySelected()
 {
-    const auto Id = selectedId(); if (!canRetry(Id)) return;
+    retryJob(selectedId());
+}
+void FileJobUi::retryJob(const std::string& Id)
+{
+    if (!canRetry(Id)) return;
     if (preparedRetries_.contains(Id)) {
         auto Record = preparedRetries_.at(Id); auto Context = retryContexts_.at(Id); const auto Original = results_.at(Id);
         Context.stopToken_ = {}; Context.deadline_ = std::chrono::steady_clock::time_point::max();
@@ -1421,6 +1427,7 @@ void FileJobUi::updateJobs()
         if (!closing_ && !CloseFinishedJob(Stored->second) && (Stored->second.snapshot_.state_ == JobState::Failed
             || Stored->second.snapshot_.failedItems_ || Stored->second.snapshot_.error_ || !Stored->second.cleanupErrors_.empty())) {
             const auto& Snapshot = Stored->second.snapshot_;
+            const auto JobId = Snapshot.id_;
             auto* Message = new hc::ui::MessageDialog(QMessageBox::Warning, tr("파일 작업 실패"),
                 tr("파일 작업을 완료하지 못했습니다. 완료 %1 / 건너뜀 %2 / 실패 %3")
                     .arg(Snapshot.completedItems_).arg(Snapshot.skippedItems_).arg(Snapshot.failedItems_),
@@ -1451,17 +1458,42 @@ void FileJobUi::updateJobs()
                 if (!Error.nativePath_.empty()) Information += "\n" + DisplayPath(Error.nativePath_);
             }
             Message->setInformativeText(Information.trimmed());
-            const auto RefreshFont = [Message] {
-                const auto Font = hc::theme::ScaledDialogFont(16.0 / 15);
-                Message->setFont(Font);
-                if (auto* Ok = Message->button(QMessageBox::Ok)) {
-                    Ok->setText(tr("확인(&O)"));
-                    Ok->setFont(Font);
-                    Ok->setMinimumHeight(qMax(44, QFontMetrics(Font).height() + 16));
-                }
-            };
-            RefreshFont();
-            QObject::connect(&fm::style::ThemeManager::instance(), &fm::style::ThemeManager::fontsChanged, Message, RefreshFont);
+            // 본문은 오류 화면(Carbon 시안 er-06): 무엇이(머리) · 왜 · 영향 · 원본/대상 · 접힌 세부 정보(코드 · OS 원문 · 경로).
+            // 글(text · informativeText)은 API · 자동화에 그대로 남는다.
+            {
+                using hc::operations::JobKind; const auto Kind = Snapshot.metadata_.kind_;
+                const auto Verb = Kind == JobKind::Copy ? tr("복사") : Kind == JobKind::Move ? tr("이동") : Kind == JobKind::Delete ? tr("삭제")
+                    : Kind == JobKind::Recycle ? tr("휴지통으로 이동") : Kind == JobKind::Extract ? tr("압축 해제")
+                    : (Kind == JobKind::ArchiveCreate || Kind == JobKind::ArchiveAdd) ? tr("압축")
+                    : (Kind == JobKind::Rename || Kind == JobKind::BatchRename) ? tr("이름 변경") : Kind == JobKind::MediaConvert ? tr("변환") : tr("처리");
+                const auto Source = DisplayPath(Snapshot.metadata_.source_), Target = DisplayPath(Snapshot.metadata_.destination_);
+                QString Name;
+                for (const auto& Item : Stored->second.items_)
+                    if (Item.status_ == ItemOutcome::Status::Failed && Item.source_ && !Item.source_->name_.empty()) { Name = QString::fromStdString(Item.source_->name_); break; }
+                if (Name.isEmpty() && Snapshot.failedItems_ <= 1 && !Source.isEmpty() && !Source.contains(" > ")) Name = QFileInfo(QDir::fromNativeSeparators(Source)).fileName();
+                const auto Presented = Snapshot.error_ ? hc::ui::DescribeError(*Snapshot.error_)
+                    : hc::ui::DescribeError(QString(), hc::storage::ErrorCategory::Internal);
+                const bool Copying = Kind == JobKind::Copy || Kind == JobKind::Extract || Kind == JobKind::ArchiveCreate || Kind == JobKind::ArchiveAdd;
+                auto Screen = hc::ui::DescribeFileJobScreen(Presented, Verb, Name, int(Snapshot.failedItems_), Target, int(Snapshot.completedItems_),
+                    Copying, Kind == JobKind::Move || Kind == JobKind::Delete || Kind == JobKind::Recycle);
+                if (PartialCopies) Screen.impact_ = tr("확인된 %1개 항목은 대상에 저장되었지만 후처리하지 못했습니다.").arg(PartialCopies)
+                    + (Kind == JobKind::Move ? tr(" 이동 원본은 유지되었습니다.") : QString());
+                if (!Snapshot.error_) { Screen.description_ = tr("일부 항목을 %1하지 못했습니다.").arg(Verb); Screen.hint_ = tr("작업 관리자에서 실패한 항목을 확인하세요."); }
+                QStringList Cleanup;
+                for (const auto& Error : Stored->second.cleanupErrors_) Cleanup << hc::ui::ErrorText(Error) + (Error.nativePath_.empty() ? QString() : "\n" + DisplayPath(Error.nativePath_));
+                if (!Cleanup.isEmpty()) Screen.details_ += (Screen.details_.isEmpty() ? QString() : QStringLiteral("\n")) + tr("정리 오류:\n%1").arg(Cleanup.join('\n'));
+                auto* Body = Message->SetErrorScreen(Screen, tr("파일 작업 실패 · %1 · 완료 %2 · 건너뜀 %3 · 실패 %4").arg(Verb)
+                    .arg(Snapshot.completedItems_).arg(Snapshot.skippedItems_).arg(Snapshot.failedItems_));
+                if (!Source.isEmpty()) Body->addField(tr("원본"), Source);
+                if (!Target.isEmpty()) Body->addField(tr("대상"), Target);
+            }
+            if (auto* Ok = Message->button(QMessageBox::Ok)) Ok->setText(tr("확인(&O)"));
+            // 다음 행동: 실패 항목 재시도(작업 관리자와 같은 동작)가 가능하면 '다시 시도'.
+            if (canRetry(JobId)) {
+                auto* Retry = Message->addButton(tr("다시 시도(&T)"), QMessageBox::ActionRole);
+                Retry->setObjectName("hc.jobs.failureRetry");
+                QObject::connect(Retry, &QPushButton::clicked, this, [this, JobId] { retryJob(JobId); });
+            }
             // Consume each completion once; other jobs and controls stay usable.
             Message->setWindowModality(Qt::NonModal);
             Message->show();

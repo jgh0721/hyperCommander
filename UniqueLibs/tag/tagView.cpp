@@ -1,5 +1,6 @@
 ﻿#include "stdafx.h"
 #include "tagView.hpp"
+#include "UniqueLibs/qtMessageDialog.hpp"
 #include "tagTransformDialog.hpp"
 #include "tagCommands.hpp"
 #include "UniqueLibs/commandMgr.hpp"
@@ -24,6 +25,7 @@
 #include "UniqueLibs/jobs/fileJobService.hpp"
 #include "UniqueLibs/errorPresentation.hpp"
 #include <QtitanGrid.h>
+#include "UniqueLibs/qtitanColumnAlignment.hpp"
 #include "UniqueLibs/fileIconService.hpp"
 #include <fmwidgets/StarRating.h>
 #include <QStyledItemDelegate>
@@ -121,7 +123,7 @@ namespace hc::tag
         void explain(QWidget* Parent,const QString& Code)
         {
             const auto Error=ui::DescribeError(Code);
-            QMessageBox::warning(Parent,QObject::tr("태그 저장"),Error.description_+" "+Error.recovery_+"\n"+Code);
+            hc::ui::MessageDialog::warning(Parent,QObject::tr("태그 저장"),Error.description_+" "+Error.recovery_+"\n"+Code);
         }
     }
 
@@ -840,7 +842,7 @@ namespace hc::tag
             auto* Repository=static_cast<Qtitan::GridDelegateAdapterEditorRepository*>(C->editorRepository());
             Repository->setDelegate(new RatingDelegate(Repository));
         }
-        C->setTextAlignment(Qt::AlignLeft|Qt::AlignVCenter);
+        hc::ui::SetColumnAlignment(C,Qt::AlignLeft|Qt::AlignVCenter);
         C->dataBinding()->setSortRole(Qt::ItemDataRole(TagGridModel::SortRole));
         C->setMenuButtonVisible(false);
         C->setHidingEnabled(I!=0);
@@ -1251,7 +1253,7 @@ namespace hc::tag
         auto Text=tr("저장하지 않은 변경이 있습니다. 저장하시겠습니까?");
         const int Missing=model_->MissingCount();
         if (Missing) Text+=tr("\n원본 없음 %1개는 저장할 수 없음 · 저장하면 해당 변경은 버립니다.").arg(Missing);
-        const auto Answer=QMessageBox::question(this,tr("태그 편집"),Text,
+        const auto Answer=hc::ui::MessageDialog::question(this,tr("태그 편집"),Text,
             QMessageBox::Save|QMessageBox::Discard|QMessageBox::Cancel,QMessageBox::Cancel);
         if (Answer==QMessageBox::Discard) { Revert(); return true; }
         if (Answer!=QMessageBox::Save || !Save()) return false;
@@ -1284,7 +1286,7 @@ namespace hc::tag
         Options.backupOriginal_=Edit["backup"].toBool();
         if (Row.kind_==Kind::Video && Options.confirmRange_ && Row.original_.key_.rev_.size_>=(qint64(Options.thresholdGiB_)<<30) &&
             (Options.video_==meta::VideoPolicy::PreferPadding || Options.video_==meta::VideoPolicy::PaddingOnly)) {
-            Options.rangeApproved_=QMessageBox::question(this,tr("제자리 쓰기"),
+            Options.rangeApproved_=hc::ui::MessageDialog::question(this,tr("제자리 쓰기"),
                 tr("%1 · 패딩 안에서 쓸 수 있으면 변경 범위를 먼저 백업하고 제자리에 쓰시겠습니까?").arg(Row.name_),
                 QMessageBox::Yes|QMessageBox::Cancel,QMessageBox::Cancel)==QMessageBox::Yes;
             if (!Options.rangeApproved_) return false;
@@ -1292,7 +1294,7 @@ namespace hc::tag
         if (Row.extension_=="mp3" && (Edit["id3"].toInt() || Edit["removeApe"].toBool())) {
             Options.id3_=meta::SafeTagWriter::CompareId3(Row.original_.key_,Edit["id3"].toInt(),Edit["removeApe"].toBool());
             if (!Options.id3_) { explain(this,"tag-write-id3"); return false; }
-            if (QMessageBox::question(this,tr("MP3 태그 변환 확인"),Row.name_+"\n"+Options.id3_->details_.join('\n'),
+            if (hc::ui::MessageDialog::question(this,tr("MP3 태그 변환 확인"),Row.name_+"\n"+Options.id3_->details_.join('\n'),
                     QMessageBox::Yes|QMessageBox::Cancel,QMessageBox::Cancel)!=QMessageBox::Yes) return false;
             Options.id3_->versionApproved_=Options.id3_->apeApproved_=true;
         }
@@ -1337,7 +1339,7 @@ namespace hc::tag
 
         const auto Target=Row.LrcPath();
         const bool Replace=QFileInfo::exists(Target);
-        if (Replace && QMessageBox::question(this,tr("싱크 가사 저장"),
+        if (Replace && hc::ui::MessageDialog::question(this,tr("싱크 가사 저장"),
             tr("%1 파일을 덮어쓰시겠습니까?").arg(QFileInfo(Target).fileName()),
             QMessageBox::Yes|QMessageBox::Cancel,QMessageBox::Cancel)!=QMessageBox::Yes) return false;
 
@@ -1352,7 +1354,7 @@ namespace hc::tag
             return false;
         }
         const auto Failure=[this,Target](bool Saved=false) {
-            QMessageBox::warning(this,tr("싱크 가사 저장"),(Saved ? tr("태그는 저장했습니다. ") : QString())+
+            hc::ui::MessageDialog::warning(this,tr("싱크 가사 저장"),(Saved ? tr("태그는 저장했습니다. ") : QString())+
                 tr("%1 파일을 쓸 수 없습니다.").arg(QFileInfo(Target).fileName()));
             return false;
         };
@@ -1406,10 +1408,10 @@ namespace hc::tag
             if (model_->Row(I).pending_.contains("tag.photo.taken") ||
                 model_->Row(I).pending_.contains(RawId({"exif","Photo","DateTimeOriginal"}))) {
                 if (settingsObject()["edit"].toObject()["taken"].toInt()==1) {
-                    QMessageBox::warning(this,tr("촬영 일시 변경"),tr("태그 관리 설정에서 촬영 일시 변경을 허용해 주세요."));
+                    hc::ui::MessageDialog::warning(this,tr("촬영 일시 변경"),tr("태그 관리 설정에서 촬영 일시 변경을 허용해 주세요."));
                     return false;
                 }
-                if (QMessageBox::question(this,tr("촬영 일시 변경"),tr("선택한 사진의 촬영 일시를 변경하시겠습니까?"),
+                if (hc::ui::MessageDialog::question(this,tr("촬영 일시 변경"),tr("선택한 사진의 촬영 일시를 변경하시겠습니까?"),
                     QMessageBox::Yes|QMessageBox::No,QMessageBox::No)!=QMessageBox::Yes) return false;
                 break;
             }
@@ -1511,12 +1513,12 @@ namespace hc::tag
         const auto Output=QFileDialog::getSaveFileName(this,tr("표지 추출"),Ref.mime_=="image/png" ? "cover.png" : "cover.jpg");
         if (Output.isEmpty()) return;
         for (int I=0;I<model_->rowCount();++I) if (QFileInfo(Output)==QFileInfo(model_->Row(I).path_)) {
-            QMessageBox::warning(this,tr("표지 추출"),tr("원본과 다른 파일 이름을 선택하세요."));
+            hc::ui::MessageDialog::warning(this,tr("표지 추출"),tr("원본과 다른 파일 이름을 선택하세요."));
             return;
         }
         QSaveFile File(Output);
         if (!File.open(QIODevice::WriteOnly) || File.write(Bytes)!=Bytes.size() || !File.commit())
-            QMessageBox::warning(this,tr("표지 추출"),File.errorString());
+            hc::ui::MessageDialog::warning(this,tr("표지 추출"),File.errorString());
     }
 
     void TagView::ArtworkMenu()

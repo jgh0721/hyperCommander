@@ -1919,7 +1919,7 @@ QToolBar* QPDFView::createAuxiliaryToolBar()
 {
     auto* tb = new QToolBar(this);
     tb->setMovable(false);
-    tb->setIconSize(QSize(20, 20));
+    tb->setIconSize(QSize(16, 16));  // 시안: 32 단추 안 16 그림
     tb->setToolButtonStyle(Qt::ToolButtonIconOnly);
     tb->setVisible(m_annotationToolBarVisible && isToolBarVisible());
     m_annotationToolBar = tb;

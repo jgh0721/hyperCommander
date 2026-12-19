@@ -1,5 +1,6 @@
 ﻿#include "stdafx.h"
 #include "workInfoDialog.hpp"
+#include "UniqueLibs/qtMessageDialog.hpp"
 
 /// 모듈
 /// UIs
@@ -629,7 +630,7 @@ namespace hc::tag
         if (Nfo) Names.append(NfoName(item_,path_));
         if (Poster) Names.append("poster.jpg");
         if (Poster && !item_.fanart_.isEmpty()) Names.append("fanart.jpg");
-        if (QMessageBox::question(this,tr("내보내기"),tr("영상 폴더에 %1을 저장할까요? 기존 파일은 유지합니다.").arg(Names.join(", ")))!=QMessageBox::Yes || G!=generation_) return;
+        if (hc::ui::MessageDialog::question(this,tr("내보내기"),tr("영상 폴더에 %1을 저장할까요? 기존 파일은 유지합니다.").arg(Names.join(", ")))!=QMessageBox::Yes || G!=generation_) return;
         if (Nfo && !Export(item_,path_,false)) return Finish(false);
         if (!Poster) return Finish(true);
         request({item_.source_,item_.poster_,{},0,{},true},[this,Finish](auto Data) {

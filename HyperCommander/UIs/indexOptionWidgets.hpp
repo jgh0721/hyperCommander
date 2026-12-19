@@ -1,6 +1,7 @@
 ﻿#pragma once
 
 #include <fmwidgets/Card.h>
+#include <fmwidgets/CardForm.h>
 #include <fmwidgets/Label.h>
 #include <QCoreApplication>
 #include <functional>
@@ -49,12 +50,20 @@ namespace hc::index
         Card->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Maximum);
         Page->addWidget(Card);
         auto* Form = new QFormLayout(Card);
-        Form->setContentsMargins(14, 10, 14, 12);
+        // 카드 여백 16 · 레이블 열 160 + 16 · 줄 간격 8(시안 hc-50-settings-15)
+        fm::ui::setupCardForm(Form);
         Form->setFormAlignment(Qt::AlignLeft | Qt::AlignTop);
-        Form->setHorizontalSpacing(14);
-        Form->setVerticalSpacing(8);
         Form->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
         return Form;
+    }
+
+    // 카드 양식은 가로 · 세로 간격이 달라 QFormLayout::spacing() 이 -1 이다. 그 안에 넣은 줄 배치가 이 값을 물려받으면
+    // 스타일이 간격을 주지 않아 입력 칸과 단추가 서로 붙는다. 칸 · 단추 줄은 간격을 직접 둔다(Carbon 8).
+    inline QHBoxLayout* OptionRow(int Spacing = 8)
+    {
+        auto* Row = new QHBoxLayout;
+        Row->setSpacing(Spacing);
+        return Row;
     }
 
     inline QLabel* OptionHint(QFormLayout* Form, const QString& Text)
@@ -77,9 +86,10 @@ namespace hc::index
             setDragDropMode(QAbstractItemView::DropOnly);
             setSelectionMode(QAbstractItemView::ExtendedSelection);
             setFixedHeight(100);
-            auto* Row = new QHBoxLayout;
+            auto* Row = OptionRow();
             Row->addWidget(this, 1);
             auto* Buttons = new QVBoxLayout;
+            Buttons->setSpacing(8);
             Row->addLayout(Buttons);
             const auto Add = [&](const QString& Id, const QString& Title, auto Action) {
                 auto* Button = new QPushButton(Title);

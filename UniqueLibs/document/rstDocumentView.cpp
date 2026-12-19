@@ -36,6 +36,7 @@
 #include <fmwidgets/Banner.h>
 #include <fmwidgets/Card.h>
 #include <fmwidgets/ProgressBar.h>
+#include <fmwidgets/SegmentedControl.h>
 
 /// 선언 헤더파일들
 
@@ -158,7 +159,7 @@ namespace hc::document
         // 한 줄: [미리보기 | 소스 | 나란히] | 개요 · 진단 · 스크롤 동기화 | 축소 · 확대 · 다시 빌드 | 찾기.
         toolbar_ = new QToolBar( tr( "reStructuredText" ), this );
         toolbar_->setObjectName( "rstToolbar" ); toolbar_->setMovable( false );
-        toolbar_->setIconSize( QSize( 20, 20 ) ); toolbar_->setToolButtonStyle( Qt::ToolButtonIconOnly );
+        toolbar_->setIconSize( QSize( 16, 16 ) ); toolbar_->setToolButtonStyle( Qt::ToolButtonIconOnly );  // 시안: 32 단추 안 16 그림
         const auto Make = [ this ]( const QString& Id, const QString& Label, const bool Check = false, const char* Icon = nullptr ) {
             auto* A = toolbar_->addAction( Label );
             A->setObjectName( Id ); A->setCheckable( Check );
@@ -167,20 +168,22 @@ namespace hc::document
             connect( A, &QAction::triggered, this, [ this, Id ] { Run( Id ); } );
             return A;
         };
+        // 이름을 함께 보이는 단추: 그림이 있으면 그림 + 글자, 없으면 글자만.
         const auto Named = [ this ]( QAction* A ) {
-            if( auto* Button = qobject_cast< QToolButton* >( toolbar_->widgetForAction( A ) ) ) Button->setToolButtonStyle( Qt::ToolButtonTextBesideIcon );
+            if( auto* Button = qobject_cast< QToolButton* >( toolbar_->widgetForAction( A ) ) )
+                Button->setToolButtonStyle( A->icon().isNull() ? Qt::ToolButtonTextOnly : Qt::ToolButtonTextBesideIcon );
             return A;
         };
+        // 미리보기 · 소스 · 나란히: 붙은 세그먼트(시안 .seg), 그림 없이 글자만(12-20 사용자 결정). 그림을 주면 그림 + 글자가 된다.
         auto* Modes = new QActionGroup( this );
-        QList< QAbstractButton* > Segment;
-        for( const auto& [ Id, Label, Tip, Icon ] : { std::tuple{ "rst.preview", tr( "미리보기" ), tr( "미리보기" ), "view-preview" },
-                                                      std::tuple{ "rst.source", tr( "소스" ), tr( "소스 편집" ), "view-source" },
-                                                      std::tuple{ "rst.split", tr( "나란히" ), tr( "나란히 보기" ), "view-split" } } ) {
-            auto* A = Named( Make( QString::fromLatin1( Id ), Label, true, Icon ) );
-            A->setToolTip( Tip ); Modes->addAction( A );
-            if( auto* Button = qobject_cast< QAbstractButton* >( toolbar_->widgetForAction( A ) ) ) Segment << Button;
+        QList< QAction* > Segment;
+        for( const auto& [ Id, Label, Tip ] : { std::tuple{ "rst.preview", tr( "미리보기" ), tr( "미리보기" ) },
+                                                std::tuple{ "rst.source", tr( "소스" ), tr( "소스 편집" ) },
+                                                std::tuple{ "rst.split", tr( "나란히" ), tr( "나란히 보기" ) } } ) {
+            auto* A = Make( QString::fromLatin1( Id ), Label, true );
+            A->setToolTip( Tip ); Modes->addAction( A ); Segment << A;
         }
-        fm::style::setSegments( Segment );
+        fm::ui::addToolBarSegments( toolbar_, Segment );
         toolbar_->addSeparator();
         Named( Make( "rst.toggleToc", tr( "개요" ), true, "toc-toggle" ) )->setToolTip( tr( "개요 표시 전환" ) );
         Named( Make( "rst.toggleProblems", tr( "진단" ), true, "alert" ) )->setToolTip( tr( "진단 · 빌드 로그 패널 표시 전환" ) );

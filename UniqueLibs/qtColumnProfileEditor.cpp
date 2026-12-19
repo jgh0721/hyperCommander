@@ -6,6 +6,7 @@
 #include <QDir>
 #include <fmwidgets/DialogHeader.h>
 #include <fmwidgets/Card.h>
+#include <fmwidgets/CardForm.h>
 #include <fmstyle/StylePaint.h>
 #include <fmstyle/StyleProps.h>
 #include <fmstyle/StylePaint.h>
@@ -23,6 +24,7 @@
 #include "qtitanColumnAdapter.hpp"
 #include "column_Defs.hpp"
 #include <QtitanGrid.h>
+#include "UniqueLibs/qtitanColumnAlignment.hpp"
 #include "commonLibs/columns/columnSort.hpp"
 #include "qtFlatProfileEditor.hpp"
 
@@ -254,11 +256,12 @@ QtColumnProfileEditor::QtColumnProfileEditor(QWidget* Parent) : QWidget(Parent)
     sizeFormat_->setMinimumContentsLength(5); Formats->addWidget(sizeFormat_, 1);
     precisionLabel_ = new QLabel(tr("소수"), formatRow_); Formats->addWidget(precisionLabel_); Formats->addWidget(precision_);
     precision_->setAccessibleName(tr("소수 자릿수"));
-    grouping_ = new QCheckBox(tr("숫자 자릿수 구분"), Content); grouping_->setObjectName("hc.columns.grouping");
+    // 레이블 | 칸 폼의 체크박스 줄(UTC · 표시 · 자릿수 구분 · + 표시 · 표시 문자열)은 칸 열에서 시작한다(시안 12차)
+    grouping_ = new fm::ui::WrapCheckBox(tr("숫자 자릿수 구분"), Content); grouping_->setObjectName("hc.columns.grouping");
     dateFormat_ = Choice(Content, "hc.columns.dateFormat", {"yyyy-MM-dd HH:mm:ss", "yyyy-MM-dd", "HH:mm:ss", "yyyy/MM/dd HH:mm"}); dateFormat_->setEditable(true);
-    utc_ = new QCheckBox(tr("날짜·시간을 UTC로 표시"), Content); utc_->setObjectName("hc.columns.utc");
+    utc_ = new fm::ui::WrapCheckBox(tr("날짜·시간을 UTC로 표시"), Content); utc_->setObjectName("hc.columns.utc");
     Form->addRow(tr("표시 형식"), formatRow_);
-    Form->addRow(tr("날짜 형식"), dateFormat_); Form->addRow(utc_); InspectorRows->addWidget(Content);
+    Form->addRow(tr("날짜 형식"), dateFormat_); fm::ui::addFieldRow(Form, utc_); InspectorRows->addWidget(Content);
     auto* Widths = new QGroupBox(tr("너비"), Inspector); auto* WidthForm = new QFormLayout(Widths);
     WidthForm->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
     unit_ = Choice(Widths, "hc.columns.unit", {tr("픽셀"), tr("퍼센트")});
@@ -271,7 +274,7 @@ QtColumnProfileEditor::QtColumnProfileEditor(QWidget* Parent) : QWidget(Parent)
         Result->setDecimals(6); Result->setRange(Optional ? -1 : 0, 1000000); if (Optional) Result->setSpecialValueText(tr("미지정")); return Result;
     };
     width_ = Number("hc.columns.width", false); minimum_ = Number("hc.columns.minimum", true); maximum_ = Number("hc.columns.maximum", true);
-    visible_ = new QCheckBox(tr("현재 모드에서 표시"), Widths); visible_->setObjectName("hc.columns.visible");
+    visible_ = new fm::ui::WrapCheckBox(tr("현재 모드에서 표시"), Widths); visible_->setObjectName("hc.columns.visible");
     auto* Bounds = new QHBoxLayout; Bounds->addWidget(minimum_); Bounds->addWidget(maximum_);
     minimum_->setAccessibleName(tr("최소 너비")); maximum_->setAccessibleName(tr("최대 너비"));
     minimum_->setToolTip(tr("최소 너비 · 미지정이면 하한을 지정하지 않습니다.")); maximum_->setToolTip(tr("최대 너비 · 미지정이면 상한을 지정하지 않습니다."));
@@ -285,8 +288,8 @@ QtColumnProfileEditor::QtColumnProfileEditor(QWidget* Parent) : QWidget(Parent)
     if (PluginFields::Instance().SnapshotSource()) fieldCategory_->addItem(tr("태그"));
     sortField_ = Choice<FieldPicker>(Advanced, "hc.columns.sortField", {tr("원래 값 / 템플릿 문자열")});
     refreshFields();
-    plusSign_ = new QCheckBox(tr("양수에 + 표시"), Advanced); plusSign_->setObjectName("hc.columns.plusSign");
-    providerDisplay_ = new QCheckBox(tr("플러그인 표시 문자열 사용"), Advanced); providerDisplay_->setObjectName("hc.columns.providerDisplay");
+    plusSign_ = new fm::ui::WrapCheckBox(tr("양수에 + 표시"), Advanced); plusSign_->setObjectName("hc.columns.plusSign");
+    providerDisplay_ = new fm::ui::WrapCheckBox(tr("플러그인 표시 문자열 사용"), Advanced); providerDisplay_->setObjectName("hc.columns.providerDisplay");
     fieldInfo_ = new QLabel(Advanced); fieldInfo_->setObjectName("hc.columns.fieldInfo"); fieldInfo_->setWordWrap(true);
     AdvancedForm->addRow(tr("필드 검색"), fieldSearch_); AdvancedForm->addRow(tr("공급자"), fieldCategory_); AdvancedForm->addRow(tr("정렬에 쓸 값"), sortField_);
     firstOrder_ = Choice(Advanced, "hc.columns.firstOrder", {tr("필드 따름"), tr("오름차순"), tr("내림차순")});
@@ -303,8 +306,9 @@ QtColumnProfileEditor::QtColumnProfileEditor(QWidget* Parent) : QWidget(Parent)
     SortHelp->setFont(fm::style::pixelFont(font(), 12));
     AdvancedForm->addRow(SortHelp);
     for (auto* Widget : QList<QWidget*>{firstOrder_, pendingMode_, pendingValue_}) Widget->setFont(fm::style::pixelFont(font(), 13));
-    AdvancedForm->addRow(tr("최소·최대"), Bounds); AdvancedForm->addRow(visible_); AdvancedForm->addRow(grouping_);
-    AdvancedForm->addRow(plusSign_); AdvancedForm->addRow(providerDisplay_); AdvancedForm->addRow(fieldInfo_); InspectorRows->addWidget(Advanced); Advanced->hide();
+    AdvancedForm->addRow(tr("최소·최대"), Bounds);
+    for (auto* Check : QList<QWidget*>{visible_, grouping_, plusSign_, providerDisplay_}) fm::ui::addFieldRow(AdvancedForm, Check);
+    AdvancedForm->addRow(fieldInfo_); InspectorRows->addWidget(Advanced); Advanced->hide();
     connect(AdvancedToggle, &QToolButton::toggled, this, [Advanced, AdvancedToggle](bool Open) { Advanced->setVisible(Open); AdvancedToggle->setArrowType(Open ? Qt::DownArrow : Qt::RightArrow); });
     InspectorRows->addStretch();
     Split->setStretchFactor(0, 3); Split->setStretchFactor(1, 2); Split->setChildrenCollapsible(false); Split->setSizes({650, 340});
@@ -1194,7 +1198,7 @@ void QtColumnProfileEditor::updatePreview()
     // grid's decoration/font role cache must not retain the previous samples.
     Native->modelController()->clearRoleCache(); Native->setModel(preview_->model());
     for (const auto& Bound : Binding.VecColumns) {
-        auto* Column = Native->addColumn(Bound.Index, Bound.definition_.title_); Column->setBandIndex(0); Column->setTextAlignment(Bound.definition_.alignment_);
+        auto* Column = Native->addColumn(Bound.Index, Bound.definition_.title_); Column->setBandIndex(0); hc::ui::SetColumnAlignment(Column, Bound.definition_.alignment_);
         Column->setProperty("hc.columnId", Bound.definition_.id_);
         // The grid paints a column's decoration over its header after the title, so an opaque fill hides
         // the name. Only the selected column gets a translucent tint; the others keep the theme header.

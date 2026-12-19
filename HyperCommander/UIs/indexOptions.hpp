@@ -140,7 +140,7 @@ namespace hc::index
         {
             auto* Status = OptionPage(Tabs, tr("상태"), "statusPage");
             auto* Service = OptionCard(Status, tr("색인기"));
-            auto* Row = new QHBoxLayout;
+            auto* Row = OptionRow();
             dot_ = new fm::ui::Label(QStringLiteral("●"), fm::ui::Label::Meta);
             dot_->setTone(fm::ui::Label::Muted);
             Row->addWidget(dot_);
@@ -172,12 +172,16 @@ namespace hc::index
             volumes_->verticalHeader()->hide();
             Volume->addRow(volumes_);
             auto* Storage = OptionCard(Status, tr("저장 공간"));
+            // 막대는 이름 · 내용 색인이 전체 색인 크기에서 차지하는 비율이다(색은 강조색일 뿐 상태가 아니다).
+            // 내용 색인이 비어 있으면 이름 색인이 100 % 로 가득 찬다. 크기 글자는 막대와 16 떨어지고 비율을 함께 적는다.
             const auto Meter = [&](const QString& Label, const QString& Key, QLabel*& Value) {
-                auto* Line = new QHBoxLayout;
+                auto* Line = OptionRow(16);
                 auto* Bar = new QProgressBar;
                 Bar->setObjectName(OptionName(Key));
                 Bar->setRange(0, 100); Bar->setValue(0); Bar->setTextVisible(false); Bar->setFixedHeight(8);
+                Bar->setToolTip(tr("전체 색인 크기(이름 색인 + 내용 색인)에서 차지하는 비율"));
                 Value = new QLabel(QStringLiteral("—"));
+                Value->setObjectName(OptionName(Key + ".value"));
                 Value->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
                 Line->addWidget(Bar, 1); Line->addWidget(Value);
                 Storage->addRow(Label, Line);
@@ -199,7 +203,8 @@ namespace hc::index
             driveList_->setUniformRowHeights(true);
             driveList_->header()->setStretchLastSection(true);
             driveList_->header()->setSectionResizeMode(0, QHeaderView::Fixed);
-            driveList_->setFixedHeight(106);
+            // 머리글(종이색 32) + 드라이브 세 줄이 스크롤 없이 보이는 높이 — 머리글 높이를 따른다
+            driveList_->setFixedHeight(driveList_->header()->sizeHint().height() + 82);
             Drives->addRow(driveList_);
             resizeDriveColumn();
             connect(&fm::style::ThemeManager::instance(), &fm::style::ThemeManager::fontsChanged,
@@ -229,7 +234,7 @@ namespace hc::index
             Engine->addItem(tr("Everything"), "everything");
             OptionHint(Engines, tr("예전 ‘검색 범위 · Everything 검색’ 설정은 ‘자동’으로 옮겨집니다."));
             auto* Syntax = OptionCard(Search, tr("질의 문법"));
-            auto* Choices = new QHBoxLayout;
+            auto* Choices = OptionRow(16);
             auto* Group = new QButtonGroup(this);
             const auto Radio = [&](const QString& Key, const QString& Title, const QString& Detail) {
                 auto* Card = new fm::ui::Card;
@@ -285,7 +290,7 @@ namespace hc::index
                     stripHtml_->setChecked(!On);
             });
             auto* Defender = OptionCard(Content, tr("Microsoft Defender 예외"));
-            auto* DefenderRow = new QHBoxLayout;
+            auto* DefenderRow = OptionRow();
             defenderStatus_ = new QLabel;
             defenderStatus_->setWordWrap(true);
             defenderStatus_->setObjectName(OptionName("content.defender.status"));
@@ -297,7 +302,7 @@ namespace hc::index
             defenderWarning_->setVisible(false);
             OptionHint(Defender, tr("Defender는 색인기가 파일을 열 때마다 검사합니다(파일당 수 ms). 예외는 설치된 hc-indexd.exe 한 프로세스에만 적용하며 관리자 권한이 필요합니다."));
             auto* Summary = OptionCard(Content, tr("상태"));
-            auto* Actions = new QHBoxLayout;
+            auto* Actions = OptionRow();
             contentStatus_ = new QLabel;
             contentStatus_->setWordWrap(true);
             Actions->addWidget(contentStatus_, 1);
@@ -327,7 +332,7 @@ namespace hc::index
             OptionHint(Settings, tr("HyperIndexer.json은 hc-indexd.exe와 같은 폴더에 있습니다. 서비스 설정을 적용할 때는 관리자 권한을 확인합니다."));
             logLevel_ = choice(Settings, "log.level", tr("로그 수준"));
             logLevel_->addItem(tr("보통"), "normal"); logLevel_->addItem(tr("오류만"), "error"); logLevel_->addItem(tr("기록 안 함"), "off");
-            auto* LogRow = new QHBoxLayout;
+            auto* LogRow = OptionRow();
             logButton_ = button(LogRow, "log.open", tr("로그 열기"), [this] {
                 QDesktopServices::openUrl(QUrl::fromLocalFile(QDir(dataPath_->text()).filePath("hc-indexd.log")));
             });
@@ -335,7 +340,7 @@ namespace hc::index
             auto* Endpoints = OptionCard(Advanced, tr("Everything 호환 끝점"));
             sdk2_ = toggle(Endpoints, "sdk2", tr("SDK2 창 사용"));
             sdk3_ = toggle(Endpoints, "sdk3", tr("SDK3 파이프 사용"));
-            auto* InstanceRow = new QHBoxLayout;
+            auto* InstanceRow = OptionRow(16);
             instance_ = new QLineEdit;
             instance_->setObjectName(OptionName("instance"));
             instance_->setMaxLength(64);
@@ -454,7 +459,8 @@ namespace hc::index
                 }
                 Button->setEnabled(Phase == "ready" || Phase == "catching-up");
             }
-            volumes_->setFixedHeight(44 + qMin(5, qMax(1, volumes_->rowCount())) * volumes_->verticalHeader()->defaultSectionSize());
+            // 머리글 높이는 디자인을 따른다(종이색 32) — 고정 값으로 두면 머리글이 커질 때 마지막 행이 잘린다
+            volumes_->setFixedHeight(volumes_->horizontalHeader()->sizeHint().height() + 20 + qMin(5, qMax(1, volumes_->rowCount())) * volumes_->verticalHeader()->defaultSectionSize());
             QStringList Details;
             if (Stats) {
                 Details << (Service ? QStringLiteral("HyperCommanderIndex · LocalSystem") : tr("hc-indexd · 현재 사용자"));
@@ -468,8 +474,11 @@ namespace hc::index
             contentBar_->setValue(HasCounts && Bytes + ContentBytes ? 100 - nameBar_->value() : 0);
             // 두 막대의 값은 큰 쪽 단위로 맞추고, 값 칸을 같은 폭으로 둬 막대 길이도 같게 한다.
             const int Unit = qMax(DataSizeUnit(Bytes), DataSizeUnit(ContentBytes));
-            nameSize_->setText(HasCounts ? DataSizeText(Bytes, Unit) : QStringLiteral("—"));
-            contentSize_->setText(HasCounts ? DataSizeText(ContentBytes, Unit) : QStringLiteral("—"));
+            const bool Shared = HasCounts && Bytes + ContentBytes > 0;
+            nameSize_->setText(!HasCounts ? QStringLiteral("—") : !Shared ? DataSizeText(Bytes, Unit)
+                : tr("%1 · %2%").arg(DataSizeText(Bytes, Unit)).arg(nameBar_->value()));
+            contentSize_->setText(!HasCounts ? QStringLiteral("—") : !Shared ? DataSizeText(ContentBytes, Unit)
+                : tr("%1 · %2%").arg(DataSizeText(ContentBytes, Unit)).arg(contentBar_->value()));
             const int ValueWidth = qMax(nameSize_->sizeHint().width(), contentSize_->sizeHint().width());
             nameSize_->setMinimumWidth(ValueWidth);
             contentSize_->setMinimumWidth(ValueWidth);
@@ -759,7 +768,7 @@ namespace hc::index
         QLineEdit* pathRow(QFormLayout* Form, const QString& Key, const QString& Label, const QString& Action, bool File,
             std::function<void()> Move = {})
         {
-            auto* Row = new QHBoxLayout;
+            auto* Row = OptionRow();
             auto* Edit = new QLineEdit; hc::theme::BindCodeFont(Edit);
             Edit->setObjectName(OptionName(Key));
             Edit->setReadOnly(true); Row->addWidget(Edit, 1);
@@ -776,7 +785,7 @@ namespace hc::index
         {
             QCheckBox* Box;
             if (Switch) {
-                auto* Row = new QHBoxLayout;
+                auto* Row = OptionRow(16);
                 auto* Caption = new QLabel(Label);
                 Caption->setWordWrap(true);
                 Box = new fm::ui::Switch;
@@ -784,7 +793,8 @@ namespace hc::index
                 Row->addWidget(Caption, 1); Row->addWidget(Box);
                 Form->addRow(Row);
             } else {
-                Box = new QCheckBox(Label); Form->addRow(Box);
+                // 레이블 | 칸 카드의 체크박스 줄은 칸 열에서 시작한다(시안 12차)
+                Box = new fm::ui::WrapCheckBox(Label); fm::ui::addFieldRow(Form, Box);
             }
             Box->setAccessibleName(Label);
             Box->setObjectName(OptionName(Key));

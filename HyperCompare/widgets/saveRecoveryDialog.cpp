@@ -54,7 +54,9 @@ namespace hc::compare
         // The description becomes the header subtitle; recover · close move to the footer band.
         description->hide();
         auto* footer = hc::ui::ApplyDialogFrame(this, {{}, description->text(), fm::ui::glyph::Undo});
-        hc::ui::MoveToFooter(footer, recover_, true); hc::ui::MoveToFooter(footer, close_);
+        // 종이색 바닥 줄은 Carbon 시안 .df 순서(닫기 · 주 단추 — 주 단추가 오른쪽 끝). Tab 은 보이는 순서(닫기 → 복원).
+        if (fm::style::themeColorsFor(this).isPaperFluent()) { hc::ui::MoveToFooter(footer, close_); hc::ui::MoveToFooter(footer, recover_, true); QWidget::setTabOrder(close_, recover_); }
+        else { hc::ui::MoveToFooter(footer, recover_, true); hc::ui::MoveToFooter(footer, close_); }
         connect(refresh_, &QPushButton::clicked, this, &SaveRecoveryDialog::Refresh);
         connect(browse_, &QPushButton::clicked, this, [this] {
             const auto path = QFileDialog::getOpenFileName(this, tr("저장 복구 기록 열기"), {}, tr("HyperCompare 복구 기록 (*.hcsave)")); if (!path.isEmpty()) OpenJournal(path);

@@ -111,6 +111,7 @@
 #include <QShortcut>
 #include <QKeyEvent>
 #include <QMouseEvent>
+#include <QActionEvent>
 #include <QMenu>
 #include <QStackedWidget>
 #include <QSplitter>
@@ -253,10 +254,10 @@ namespace hc::document
             QString error_;
             bool keySaved_ = true;
         };
-        void RefreshWorkspaceIcons(QWidget& Workspace)
+        // 액션의 도구 막대 계열 그림 이름: documentIconName 속성, 없으면 objectName 표, 보기마다 이름이 다른 확대 · 축소 ·
+        // 원래 크기(textView. · pdfView. · imageView. …)는 끝 이름으로.
+        QString WorkspaceIconName(const QAction& Action)
         {
-            ThemeManager::instance().setTheme(fm::style::isDarkVariant(fm::style::ThemeManager::instance().effectiveVariant())
-                ? ThemeManager::Dark : ThemeManager::Light);
             static const QMap<QString, QString> Icons{
                 {"newDocument", "new-file"}, {"openDocument", "open"}, {"saveDocument", "save"},
                 {"saveDocumentAs", "save-as"}, {"reloadDocument", "refresh"},
@@ -270,15 +271,64 @@ namespace hc::document
                 {"edit.cut", "cut"}, {"edit.copy", "copy"}, {"edit.paste", "paste"}, {"edit.selectAll", "select-all"},
                 {"text.find", "search-next"}, {"text.findNext", "search-next"}, {"text.findPrev", "search-prev"},
                 {"text.replace", "replace"}, {"text.goToLine", "toc-toggle"}, {"text.wordWrap", "word-wrap"}, {"text.minimap", "minimap"},
-                {"text.foldAll", "code-folding"}, {"text.unfoldAll", "code-folding"}};
+                {"text.foldAll", "code-folding"}, {"text.unfoldAll", "code-folding"},
+                // 시안 12차: 메뉴의 빈 아이콘 칸(명령 · 하위 메뉴 머리)을 같은 계열 그림으로 채운다
+                {"workspace.close", "workspace-close"}, {"document.findInFiles", "find-in-files"},
+                {"document.replaceInFiles", "replace-in-files"}, {"view.chromeReset", "reset"}, {"app.shortcuts", "keyboard"},
+                {"edit.delete", "trash"}};
+            if (const auto Named = Action.property("documentIconName").toString(); !Named.isEmpty()) return Named;
+            if (const auto Found = Icons.constFind(Action.objectName()); Found != Icons.cend()) return Found.value();
+            const auto Name = Action.objectName();
+            if (Name.endsWith(QLatin1String(".zoomIn"))) return QStringLiteral("zoom-in");
+            if (Name.endsWith(QLatin1String(".zoomOut"))) return QStringLiteral("zoom-out");
+            if (Name.endsWith(QLatin1String(".zoomReset"))) return QStringLiteral("zoom-reset");
+            return {};
+        }
+        void RefreshWorkspaceIcons(QWidget& Workspace)
+        {
+            ThemeManager::instance().setTheme(fm::style::isDarkVariant(fm::style::ThemeManager::instance().effectiveVariant())
+                ? ThemeManager::Dark : ThemeManager::Light);
             for (auto* Action : Workspace.findChildren<QAction*>()) {
-                const auto NamedIcon = Action->property("documentIconName").toString();
-                const auto Icon = NamedIcon.isEmpty() ? Icons.value(Action->objectName()) : NamedIcon;
+                const auto Icon = WorkspaceIconName(*Action);
                 if (Icon.isEmpty()) continue;
                 Action->setIcon(ToolbarIcons::iconByName(Icon));
-                Action->setIconVisibleInMenu(true);
+                // 체크 · 라디오 항목은 메뉴에서 그림을 비운다(시안 12차 — 상태 표시만). 도구 막대 그림은 그대로 둔다.
+                Action->setIconVisibleInMenu(!Action->isCheckable());
             }
         }
+        // 메뉴가 열릴 때 그 항목에 같은 계열 그림을 단다(시안 12차). 보기 · 문서마다 나중에 만드는 항목(보기 › 확대 · 자동
+        // 줄바꿈 · 코드 접기, 텍스트 › 언어 · 인코딩 · 들여쓰기 …)은 RefreshWorkspaceIcons 뒤에 생기므로 여기서 받는다.
+        // 하위 메뉴는 부모가 열릴 때 같은 처리를 단다. 체크 · 라디오 항목은 비운다(상태 표시만 — 시안 SKIP).
+        void AttachMenuIcons(QMenu* Menu)
+        {
+            if (!Menu || Menu->property("documentMenuIcons").toBool()) return;
+            Menu->setProperty("documentMenuIcons", true);
+            QObject::connect(Menu, &QMenu::aboutToShow, Menu, [Menu] {
+                for (auto* Action : Menu->actions()) {
+                    if (Action->isSeparator()) continue;
+                    if (auto* Sub = Action->menu()) AttachMenuIcons(Sub);
+                    // 테마를 바꿀 때 RefreshWorkspaceIcons 가 같은 액션에 그림을 다시 달아도 메뉴에는 보이지 않게
+                    if (Action->isCheckable()) { Action->setIconVisibleInMenu(false); continue; }
+                    const auto Name = WorkspaceIconName(*Action);
+                    if (Name.isEmpty()) continue;
+                    const auto Icon = ToolbarIcons::iconByName(Name);  // 테마별로 캐시 — 테마가 바뀌면 새 아이콘
+                    if (Action->icon().cacheKey() != Icon.cacheKey()) Action->setIcon(Icon);
+                    Action->setIconVisibleInMenu(true);
+                }
+            });
+        }
+        // 메뉴 막대에 붙는 메뉴(파일 · 편집 · 보기 · 도구와 보기가 바꿔 넣는 모드 메뉴)에 AttachMenuIcons 를 단다.
+        class MenuIconHook final : public QObject
+        {
+        public:
+            using QObject::QObject;
+            bool eventFilter(QObject* Watched, QEvent* Event) override
+            {
+                if (Event->type() == QEvent::ActionAdded)
+                    if (auto* Added = static_cast<QActionEvent*>(Event)->action(); Added && Added->menu()) AttachMenuIcons(Added->menu());
+                return QObject::eventFilter(Watched, Event);
+            }
+        };
     }
     struct DocumentWorkspaceWidget::LocalSave
     {
@@ -380,8 +430,9 @@ namespace hc::document
         auto* Layout = new QVBoxLayout(this); Layout->setContentsMargins(0, 0, 0, 0); Layout->setSpacing(0);
         hc::document::startup::Scope BasicTrace("editor.basicWidgets");
         menu_ = new QMenuBar(this); toolbar_ = new QToolBar(tr("공통 도구모음"), this);
+        menu_->installEventFilter(new MenuIconHook(menu_));
         menu_->setObjectName("mainMenu"); toolbar_->setObjectName("mainToolbar");
-        toolbar_->setToolButtonStyle(Qt::ToolButtonIconOnly); toolbar_->setIconSize(QSize(24, 24));
+        toolbar_->setToolButtonStyle(Qt::ToolButtonIconOnly); toolbar_->setIconSize(QSize(16, 16));  // 시안: 32 단추 안 16 그림
         buildDocks();
         BasicTrace.End();
         // The standalone editor uses the product title bar; a hosted viewer keeps its host's frame.
@@ -393,7 +444,10 @@ namespace hc::document
         }
         // One measured status row owns the active view fields and session state.
         auto* StatusRow = new QWidget(this); StatusRow->setObjectName("documentStatusRow"); auto* StatusLayout = new QHBoxLayout(StatusRow); StatusLayout->setContentsMargins(0, 0, 8, 0); StatusLayout->setSpacing(0);
-        statusSlot_ = new QWidget(StatusRow); statusSlot_->setObjectName("documentStatusSlot"); auto* SlotLayout = new QHBoxLayout(statusSlot_); SlotLayout->setContentsMargins(8, 2, 0, 2);
+        statusSlot_ = new QWidget(StatusRow); statusSlot_->setObjectName("documentStatusSlot"); auto* SlotLayout = new QHBoxLayout(statusSlot_);
+        // 종이색은 상태 표시줄 24 를 그대로(Carbon 시안 .sbar — 위아래 여백 없음), 다른 디자인은 위아래 2
+        const auto PlaceStatus = [SlotLayout, StatusRow] { SlotLayout->setContentsMargins(8, fm::style::themeColorsFor(StatusRow).isPaperFluent() ? 0 : 2, 0, fm::style::themeColorsFor(StatusRow).isPaperFluent() ? 0 : 2); };
+        PlaceStatus(); connect(&fm::style::ThemeManager::instance(), &fm::style::ThemeManager::changed, StatusRow, PlaceStatus);
         StatusLayout->addWidget(statusSlot_, 1);
         statusBar_ = new DocumentStatusBar(statusSlot_); SlotLayout->addWidget(statusBar_);
         statusBar_->activated_ = [this](const QString& Id) { if(auto Tab=active())Tab->pane_->RunStatusCommand(Id); };
@@ -983,6 +1037,9 @@ namespace hc::document
         // 사라지는 창이 다른 창의 라우팅(열린 워크스페이스 고르기)에 잡히지 않게 먼저 푼다.
         workspace::Registry::Instance().Unbind(this);
         windowSize_->Save();
+        // 격리 호스트의 설정 창이 빌린 지역 스타일은 창을 지우기 전에 거둔다(finished 없이 지워지는 길).
+        if (preferences_) DocumentThemeAdapter::ReleaseLocal(*preferences_);
+        for (const auto& Tab : documents_) if (Tab->externalPrompt_) DocumentThemeAdapter::ReleaseLocal(*Tab->externalPrompt_);
         delete preferences_.data();
         // Children can emit modified/history signals while their PDF or image
         // resources are closed. Disconnect before members start destruction.
@@ -1022,6 +1079,7 @@ namespace hc::document
         const auto Tab = active();
         const auto Scope = Tab && Tab->pane_->ViewId() == "image" ? QStringLiteral("image") : QString{};
         auto* Dialog = new DocumentSettingsDialog(settingsPath_, findChildren<QAction*>(), hosted_ ? nullptr : this, Scope);
+        if (hosted_) DocumentThemeAdapter::InstallLocalWindow(*Dialog, *this);
         preferences_ = Dialog; Dialog->setAttribute(Qt::WA_DeleteOnClose);
         connect(Dialog, &DocumentSettingsDialog::PreferencesSaved, this, &DocumentWorkspaceWidget::refreshPreferences);
         connect(Dialog, &DocumentSettingsDialog::ClearRecentRequested, this, &DocumentWorkspaceWidget::clearRecent);
@@ -1049,6 +1107,7 @@ namespace hc::document
             auto* Dialog = new hc::ui::MessageDialog(QMessageBox::Warning, tr("원본 파일 변경"),
                 tr("%1이 다른 프로그램에서 변경되었습니다. 다시 읽으면 현재 편집 내용이 대체됩니다.").arg(QFileInfo(Path).fileName()),
                 QMessageBox::Yes | QMessageBox::No, hosted_ ? nullptr : this);
+            if (hosted_) DocumentThemeAdapter::InstallLocalWindow(*Dialog, *this);
             Tab->externalPrompt_ = Dialog;
             Dialog->setObjectName("externalChangePrompt"); Dialog->setDefaultButton(QMessageBox::No);
             Dialog->setAttribute(Qt::WA_DeleteOnClose); Dialog->setWindowModality(Qt::NonModal);
@@ -1864,6 +1923,7 @@ namespace hc::document
         // Images (and comic/webtoon books) use the image full screen overlay; EPUB has its own.
         connect(Pane,&DocumentViewPane::FullscreenRequested,this,[this,Tab]{if(active()!=Tab || Tab->closed_)return;if(Tab->pane_->ViewId()=="image")findChild<ImageFullscreen*>("imageFullscreen")->Toggle();else toggleEpubFullscreen();});
         connect(Pane,&DocumentViewPane::RetryRequested,this,[this,Tab]{if(!Tab->closed_){activate(Tab);findChild<QAction*>("reloadDocument")->trigger();}});
+        connect(Pane,&DocumentViewPane::OpenOtherRequested,this,[this]{if(auto* Open=findChild<QAction*>("openDocument"))Open->trigger();});
         connect(Pane,&DocumentViewPane::ReadingVolumeChanged,this,[this,Tab](const QString& Path){
             if(Tab->closed_ || Tab->loading_)return;
             Tab->path_=Path;Tab->input_.path_=Path;Tab->readingPath_=Path;Tab->readingEntry_.clear();
@@ -2023,7 +2083,7 @@ namespace hc::document
         Tab->reloadAfterClose_=false;
         auto Started = Tab->session_->BeginOpen(Discard); if (!Started.HasValue()) { Tab->error_ = QString::fromStdString(Started.Failure().code_); update(); return; }
         Tab->cancellation_->request_stop(); Tab->cancellation_ = std::make_shared<std::stop_source>();
-        Tab->loading_ = true; Tab->pane_->SetReadOnly(true);Tab->pane_->ShowLoadingPreview({}); Tab->error_.clear();
+        Tab->loading_ = true; Tab->pane_->SetReadOnly(true);Tab->pane_->ShowLoadingPreview({});Tab->pane_->HideOpenError(); Tab->error_.clear();
         Tab->loadingImage_ = {};
         const auto Generation = Started.Value(); auto Cancellation = Tab->cancellation_; const auto Path = Tab->path_;
         // A hosted viewer's first open is shown by the HyperCommander surface; only later reads use the overlay.
@@ -2118,6 +2178,8 @@ namespace hc::document
                 if(Result.Failure().category_!=storage::ErrorCategory::Cancelled){
                     QImage Image;QString Text;{std::lock_guard Lock(Progress->mutex_);Image=Progress->image_;Text=Progress->text_;Tab->preparation_=Progress->preparation_;}
                     Tab->pane_->ShowLoadingPreview(Image,true);
+                    // 부분 그림이 없으면 빈 문서 자리 대신 오류 화면(무엇이 · 왜 · 영향 · 다음 행동 · 접힌 세부 정보).
+                    if(Image.isNull())Tab->pane_->ShowOpenError(hc::ui::DescribeDocumentScreen(QString::fromStdString(Result.Failure().code_),Tab->path_,Result.Failure()));
                 }
                 if (Tab->hotExitRestore_) restorationIncomplete_ = true;
                 Tab->session_->CompleteOpen(Generation, Result.Failure()); Tab->error_ = QString::fromStdString(Result.Failure().code_);
@@ -2156,7 +2218,7 @@ namespace hc::document
                 Tab->input_.utf8_.clear();
                 Tab->input_.textSnapshot_.reset();
                 Tab->loading_=false;
-                if(!Loaded){Tab->session_->CompleteOpen(Generation,storage::Error{storage::ErrorCategory::InvalidRequest,"document-view-load"});Tab->error_="document-view-load";finishProgress(Tab,false,Tab->error_);}
+                if(!Loaded){Tab->session_->CompleteOpen(Generation,storage::Error{storage::ErrorCategory::InvalidRequest,"document-view-load"});Tab->error_="document-view-load";finishProgress(Tab,false,Tab->error_);Tab->pane_->ShowOpenError(hc::ui::DescribeDocumentScreen(Tab->error_,Tab->path_));}
                 else {
                     Tab->everReady_=true;finishProgress(Tab,true);
                     Tab->session_->SetBinaryContent(true);
@@ -3007,8 +3069,9 @@ namespace hc::document
             if (Tab->closed_ || !Tab->dock_) continue;
             const auto Name = documentName(*Tab);
             // The tab has its own tooltip. A tooltip on the dock would also appear over its contents.
-            Tab->dock_->setTitle(Name + (Tab->Dirty() || (!Tab->loading_ && Tab->pane_->SqliteDirty()) ? " *" : "") + (Tab->loading_ ? tr(" · 여는 중") : "")
-                + (Tab->session_->Snapshot().error_ || !Tab->error_.isEmpty() ? tr(" · 오류") : ""));
+            Tab->dock_->setTitle(Name + (Tab->Dirty() || (!Tab->loading_ && Tab->pane_->SqliteDirty()) ? " *" : "") + (Tab->loading_ ? tr(" · 여는 중") : ""));
+            // 오류는 이름 뒤 빨간 점(Carbon 시안 er-10 .dtab) — 탭 도구 설명 · 접근성 이름에는 '오류'를 글로 남긴다(fmdock errorText).
+            Tab->dock_->setErrorText(Tab->session_->Snapshot().error_ || !Tab->error_.isEmpty() ? tr("오류") : QString());
             // 다른 프로세스 창(미리보기 · EPUB · 한글)은 끄는 동안 grab()으로 그릴 수 없다: 끌기 미리보기는 틀만.
             Tab->dock_->setNativeContent(Tab->pane_->IsProcessDocument() || Tab->pane_->HasPreview());
             if (Tab->previewDock_) Tab->previewDock_->setTitle(tr("%1 미리보기").arg(Name));
@@ -3457,8 +3520,13 @@ namespace hc::document
         DocumentProgressResult Result; Result.success_ = Success;
         if (Success) Result.doneLabel_ = Saving ? tr("저장 완료") : tr("열기 완료");
         else if (Code.isEmpty()) { if (progressOverlay_->CurrentToken() == Progress.token_) progressOverlay_->Clear(); return; }
-        else {
-            Result.failureSummary_ = (Saving ? tr("저장 실패 · %1") : tr("열기 실패 · %1")).arg(Message(Code).section(QRegularExpression(QStringLiteral("[.。]\\s")), 0, 0));
+        else if (!Saving) {
+            // 열기 실패는 문서 자리의 오류 화면과 같은 문장(오류 화면 표 — DescribeDocumentScreen). 코드는 자세히에만.
+            const auto Screen = hc::ui::DescribeDocumentScreen(Code, Tab->path_);
+            Result.failureSummary_ = tr("열기 실패 · %1").arg(Screen.description_.section(QRegularExpression(QStringLiteral("[.。]\\s")), 0, 0));
+            Result.failureDetail_ = (Screen.description_ + ' ' + Screen.hint_).trimmed() + "\n" + Code;
+        } else {
+            Result.failureSummary_ = tr("저장 실패 · %1").arg(Message(Code).section(QRegularExpression(QStringLiteral("[.。]\\s")), 0, 0));
             Result.failureDetail_ = Message(Code) + "\n" + Code;
         }
         progressOverlay_->Finish(Progress.token_, Result);
@@ -4550,20 +4618,21 @@ void DocumentWorkspaceWidget::fillLayoutMenu(QMenu* Menu)
     const auto Names = docks_->perspectiveNames();
     if (!Names.isEmpty()) { Menu->addSeparator(); for (const auto& Name : Names) Add(Name, Name); }
     Menu->addSeparator();
+    // 명령 · 하위 메뉴 머리의 그림 이름 — 메뉴가 열릴 때 AttachMenuIcons 가 단다(이 채우기 뒤에 이어진다)
     Menu->addAction(tr("현재 배치 저장…"), this, [this] {
         bool Accepted = false;
         const auto Name = hc::ui::InputDialog::getText(this, tr("배치 저장"), tr("배치 이름"), QLineEdit::Normal,
             layoutName_.startsWith(QLatin1Char(':')) ? QString() : layoutName_, &Accepted).trimmed();
         if (!Accepted || Name.isEmpty() || Name.startsWith(QLatin1Char(':'))) return;
         docks_->addPerspective(Name); layoutName_ = Name; storeDockSettings();
-    });
-    auto* Remove = Menu->addMenu(tr("저장한 배치 삭제"));
+    })->setProperty("documentIconName", "layout-save");
+    auto* Remove = Menu->addMenu(tr("저장한 배치 삭제")); Remove->menuAction()->setProperty("documentIconName", "layout-delete");
     for (const auto& Name : Names) Remove->addAction(Name, this, [this, Name] {
         docks_->removePerspective(Name); if (layoutName_ == Name) layoutName_.clear(); storeDockSettings();
     });
     Remove->setEnabled(!Names.isEmpty());
     Menu->addSeparator();
-    Menu->addAction(tr("기본 배치로 되돌리기"), this, [this] { applyLayout({}); });
+    Menu->addAction(tr("기본 배치로 되돌리기"), this, [this] { applyLayout({}); })->setProperty("documentIconName", "reset");
     auto* Lock = Menu->addAction(tr("배치 잠금")); Lock->setObjectName("view.layoutLock");
     Lock->setCheckable(true); Lock->setChecked(docks_->lockedFeatures() != fm::dock::DockWidget::NoFeatures);
     Lock->setToolTip(tr("끌어 놓기 · 떼어 내기 · 자동 숨김을 막습니다. 닫기와 탭 바꾸기는 그대로입니다."));

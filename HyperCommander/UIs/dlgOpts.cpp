@@ -8,6 +8,7 @@
 #include "UniqueLibs/quickFindSettings.hpp"
 #include "UniqueLibs/indexStartup.hpp"
 #include "UniqueLibs/indexEngine.hpp"
+#include "UniqueLibs/jobs/fileJobService.hpp"
 #include "indexOptions.hpp"
 #include "UniqueLibs/qtMessageDialog.hpp"
 #include "UniqueLibs/settings/updateSettings.hpp"
@@ -35,6 +36,7 @@
 #include "permissionDialogs.hpp"
 #include <fmwidgets/Banner.h>
 #include <fmwidgets/Card.h>
+#include <fmwidgets/CardForm.h>
 #include "UniqueLibs/productFont.hpp"
 #include <fmstyle/ThemeManager.h>
 #include <fmstyle/StylePaint.h>
@@ -82,6 +84,68 @@ protected:
         Painter.drawEllipse(QPointF(4, height() / 2.0), 4, 4);
     }
 };
+// 설정 탐색 열. 종이색은 Carbon 시안 .nav — 창 왼쪽 끝부터 바닥 단추 줄까지 종이 바탕 + 오른쪽 1 px 구분선.
+class SettingsSidebar final : public QWidget {
+public:
+    explicit SettingsSidebar(QWidget* Parent) : QWidget(Parent) {
+        connect(&fm::style::ThemeManager::instance(), &fm::style::ThemeManager::changed, this, qOverload<>(&QWidget::update));
+    }
+protected:
+    void paintEvent(QPaintEvent*) override {
+        const auto& Colors = fm::style::themeColorsFor(this);
+        if (!Colors.isPaperFluent()) return;
+        QPainter Painter(this);
+        Painter.fillRect(rect(), Colors[fm::style::Token::Surface]);
+        Painter.fillRect(QRect(width() - 1, 0, 1, height()), Colors[fm::style::Token::Line]);
+    }
+};
+// 도움말 · 설명 글자(시안 .help 12/16 보조 글자 --th = Fg3). 글꼴 크기 · 테마가 바뀌면 다시 맞춘다.
+void StyleSettingsHelp(QLabel* Label)
+{
+    const auto Apply = [Label] {
+        Label->setFont(fm::style::pixelFont(QApplication::font(), 12));
+        auto Palette = Label->palette();
+        Palette.setColor(QPalette::WindowText, fm::style::themeColorsFor(Label)[fm::style::Token::Fg3]);
+        Label->setPalette(Palette);
+    };
+    Label->setProperty("hc.settings.help", true);
+    Apply();
+    QObject::connect(&fm::style::ThemeManager::instance(), &fm::style::ThemeManager::fontsChanged, Label, Apply);
+    QObject::connect(&fm::style::ThemeManager::instance(), &fm::style::ThemeManager::changed, Label, Apply);
+}
+// 설정 페이지의 도움말 글자를 찾는다: 카드 안 줄 바꿈 설명 QLabel 중 폼 레이블 · 짝 레이블 · 링크 · 색을 직접 정한
+// 상태 글자가 아닌 것. 페이지마다 따로 표시하지 않고 같은 규칙으로 모은다(시안 hc-50-settings-* 의 .help).
+void StyleSettingsHelpLabels(QWidget* Page)
+{
+    for (auto* Label : Page->findChildren<QLabel*>()) {
+        if (!Label->wordWrap() || Label->buddy() || Label->property("hc.settings.help").isValid()) continue;
+        if (Label->testAttribute(Qt::WA_SetPalette) || !Label->styleSheet().isEmpty() || Label->openExternalLinks()) continue;
+        if (Label->text().contains(QLatin1String("<a "))) continue;
+        if (qobject_cast<fm::ui::DialogHeader*>(Label->parentWidget())) continue;
+        bool InCard = false, FormLabel = false;
+        for (auto* Parent = Label->parentWidget(); Parent && Parent != Page; Parent = Parent->parentWidget())
+            if (qobject_cast<QGroupBox*>(Parent) || qobject_cast<fm::ui::Card*>(Parent)) { InCard = true; break; }
+        if (auto* Form = qobject_cast<QFormLayout*>(Label->parentWidget() ? Label->parentWidget()->layout() : nullptr)) {
+            int Row = -1; QFormLayout::ItemRole Role{};
+            Form->getWidgetPosition(Label, &Row, &Role);
+            FormLabel = Row >= 0 && Role == QFormLayout::LabelRole;
+        }
+        if (InCard && !FormLabel) StyleSettingsHelp(Label);
+    }
+}
+// 페이지 제목(h2 + 설명)과 내용 사이 24(시안 main gap 24). 페이지마다 머리를 만드는 곳이 달라 같은 규칙으로 맞춘다.
+void SpaceSettingsHeader(QWidget* Page)
+{
+    for (auto* Header : Page->findChildren<fm::ui::DialogHeader*>()) {
+        auto* Box = qobject_cast<QBoxLayout*>(Header->parentWidget() ? Header->parentWidget()->layout() : nullptr);
+        const int Index = Box ? Box->indexOf(Header) : -1;
+        if (Index < 0 || Box->direction() != QBoxLayout::TopToBottom || Header->property("hc.settings.headerSpaced").toBool()) continue;
+        Header->setProperty("hc.settings.headerSpaced", true);
+        const int Spacing = Box->spacing() < 0 ? Header->style()->pixelMetric(QStyle::PM_LayoutVerticalSpacing) : Box->spacing();
+        if (Spacing < 24) Box->insertSpacing(Index + 1, 24 - Spacing);
+        break;
+    }
+}
 // A labelled switch row: caption at the left edge, switch at the right edge (Paper Fluent board).
 QWidget* SwitchRow(QCheckBox* Check, QWidget* Parent)
 {
@@ -1200,16 +1264,15 @@ void QMainOpts::initializeDesignPages(hc::ui::AliasBackend* Backend)
     GeneralGrid->setRowStretch(2, 1);
     auto* DisplayBody = ui.pgDisplay->findChild<QScrollArea*>("hc.settings.filePanelGeneral")->widget();
     auto* DisplayRows = qobject_cast<QVBoxLayout*>(DisplayBody->layout());
-    listCard_ = new QWidget(DisplayBody); listCard_->setObjectName("hc.settings.listPresentation");
-    auto* ListColumns = new QHBoxLayout(listCard_); ListColumns->setContentsMargins(0, 0, 0, 0); ListColumns->setSpacing(12);
-    auto* ListControls = new QWidget(listCard_); ListColumns->addWidget(ListControls, 1);
-    auto* ListCards = new QVBoxLayout(ListControls); ListCards->setContentsMargins(0, 0, 0, 0); ListCards->setSpacing(12);
-    const auto Section = [ListControls, ListCards](const QString& Caption) {
-        auto* Box = new QGroupBox(Caption, ListControls); auto* Form = new QFormLayout(Box); Form->setRowWrapPolicy(QFormLayout::WrapLongRows);
-        Form->setContentsMargins(14, 12, 14, 14); Form->setVerticalSpacing(8); ListCards->addWidget(Box); return Form;
+    // 시안 hc-50-settings-09: 카드 두 열 — 왼쪽 기본 보기 · 자동 보기 전환, 오른쪽 미리보기 · 긴 이름(열 폭 같게 · 간격 16).
+    // 반 폭 카드라 레이블 열은 160 고정(긴 레이블은 두 줄 — '자동: 이 폭보다 좁으면 / 2줄').
+    auto* ListColumns = new fm::ui::CardColumns(2, DisplayBody); listCard_ = ListColumns; listCard_->setObjectName("hc.settings.listPresentation");
+    const auto Section = [this, ListColumns](const QString& Caption, int Column) {
+        auto* Box = new QGroupBox(Caption, listCard_); auto* Form = new QFormLayout(Box); Form->setRowWrapPolicy(QFormLayout::WrapLongRows);
+        fm::ui::setupFixedCardForm(Form); ListColumns->addCard(Column, Box); return Form;
     };
-    auto* ListForm = Section(tr("기본 보기"));
-    auto* PreviewCard = new QGroupBox(tr("미리보기 · 적용 전 예제 · 1줄/2줄"), listCard_); ListColumns->addWidget(PreviewCard, 1); auto* PreviewRows = new QVBoxLayout(PreviewCard);
+    auto* ListForm = Section(tr("기본 보기"), 0);
+    auto* PreviewCard = new QGroupBox(tr("미리보기 · 적용 전 예제 · 1줄/2줄"), listCard_); ListColumns->addCard(1, PreviewCard); auto* PreviewRows = new QVBoxLayout(PreviewCard);
     PreviewRows->setContentsMargins(12, 10, 12, 12);
     auto* One = new fm::filelist::RecordPreview(PreviewCard); auto* Two = new fm::filelist::RecordPreview(PreviewCard); One->setObjectName("hc.settings.oneLinePreview"); Two->setObjectName("hc.settings.twoLinePreview");
     const QList<fm::filelist::RecordPreview::Row> PreviewFiles{{"Projects", tr("폴더")}, {tr("긴 파일 이름과 확장자를 보존하는 자료.tar.gz"), "7.2 MB", true}, {"MainWindow.cpp", "24.1 KB", false, true}};
@@ -1228,12 +1291,13 @@ void QMainOpts::initializeDesignPages(hc::ui::AliasBackend* Backend)
     oneLineSeparator_ = Choice("hc.settings.oneLineSeparator", tr("1줄 레코드 구분"), {tr("없음"), tr("교차 배경"), tr("구분선"), tr("여백"), tr("메타데이터 틴트")});
     twoLineSeparator_ = Choice("hc.settings.twoLineSeparator", tr("2줄 레코드 구분"), {tr("없음"), tr("교차 배경"), tr("구분선"), tr("여백"), tr("메타데이터 틴트")});
     listDensity_ = Choice("hc.settings.listDensity", tr("행 밀도"), {tr("조밀"), tr("보통"), tr("여유")});
-    ChoiceForm = Section(tr("긴 이름")); ListForm = ChoiceForm;
+    ChoiceForm = Section(tr("긴 이름"), 1); ListForm = ChoiceForm;
     listElide_ = Choice("hc.settings.listElide", tr("긴 이름 표시"), {tr("확장자를 보존하는 가운데 줄임"), tr("끝 줄임"), tr("가운데 줄임")});
-    listNameBelow_ = new QCheckBox(tr("2줄 보기에서 이름을 아래 줄에 표시"), listCard_); listNameBelow_->setObjectName("hc.settings.listNameBelow"); ListForm->addRow(listNameBelow_);
+    // 레이블 | 칸 카드의 체크박스 줄은 칸 열에서 시작한다(시안 12차)
+    listNameBelow_ = new fm::ui::WrapCheckBox(tr("2줄 보기에서 이름을 아래 줄에 표시"), listCard_); listNameBelow_->setObjectName("hc.settings.listNameBelow"); fm::ui::addFieldRow(ListForm, listNameBelow_);
     listAutoWidth_ = new QSpinBox(listCard_); listAutoWidth_->setObjectName("hc.settings.listAutoWidth"); listAutoWidth_->setRange(100, 4000); listAutoWidth_->setSuffix(tr(" DIP"));
     listAutoPercent_ = new QSpinBox(listCard_); listAutoPercent_->setObjectName("hc.settings.listAutoPercent"); listAutoPercent_->setRange(5, 100); listAutoPercent_->setSuffix("%");
-    ListForm = Section(tr("자동 보기 전환"));
+    ListForm = Section(tr("자동 보기 전환"), 0);
     ListForm->addRow(tr("자동: 이 폭보다 좁으면 2줄"), listAutoWidth_); ListForm->addRow(tr("자동: 잘린 이름 비율 이상이면 2줄"), listAutoPercent_);
     // The measurement detail is a tooltip on the board; the card keeps one hint line.
     const auto AutoDetail = tr("표시 중인 목록에서 최대 2,048개 이름을 고르게 측정합니다. 2줄에서 1줄로 복귀할 때는 폭 32 DIP·비율 5%의 안정 구간을 적용합니다.");
@@ -1249,7 +1313,7 @@ void QMainOpts::initializeDesignPages(hc::ui::AliasBackend* Backend)
     for (auto* C : {oneLineSeparator_, twoLineSeparator_, listDensity_, listElide_}) connect(C, &QComboBox::currentIndexChanged, this, UpdatePreview);
     connect(inverseCursor_, &QCheckBox::toggled, this, UpdatePreview); connect(inverseSelection_, &QCheckBox::toggled, this, UpdatePreview);
     connect(listNameBelow_, &QCheckBox::toggled, this, UpdatePreview); UpdatePreview();
-    ListCards->addStretch(); DisplayRows->insertWidget(0, listCard_);
+    DisplayRows->insertWidget(0, listCard_);
     thumbnailSettings_ = new hc::ui::ThumbnailSettingsPage(ui.stkOpts);
     // 저장하기 전에도 파일 행을 제품과 같은 글꼴로 확인할 수 있게 한다.
     fontSettings_ = new hc::ui::FontSettingsPage(ui.stkOpts);
@@ -1279,11 +1343,15 @@ void QMainOpts::initializeDesignPages(hc::ui::AliasBackend* Backend)
         auto* Body = new QWidget; auto* Rows = new QVBoxLayout(Body);
         Scroll->setWidget(Body); JobsTabs->addTab(Scroll, Title); return Rows;
     };
-    const auto JobGroup = [](QVBoxLayout* Rows, const QString& Title) {
+    // Columns 가 있으면 카드 열(시안 hc-50-settings-13 공통 탭의 아래 두 카드)에 넣고 레이블 열을 160 으로 고정한다.
+    const auto JobGroup = [](QVBoxLayout* Rows, const QString& Title, fm::ui::CardColumns* Columns = nullptr, int Column = 0) {
         // Titled card (board Set-06): the title sits in the card header band.
         auto* Card = new fm::ui::Card(Title, Rows->parentWidget()); auto* Form = new QFormLayout(Card);
-        Form->setRowWrapPolicy(QFormLayout::WrapLongRows); Form->setContentsMargins(14, 10, 14, 12); Form->setVerticalSpacing(8);
-        Rows->setSpacing(12); Rows->addWidget(Card); return Form;
+        Form->setRowWrapPolicy(QFormLayout::WrapLongRows);
+        if (Columns) fm::ui::setupFixedCardForm(Form); else fm::ui::setupCardForm(Form);
+        Rows->setSpacing(fm::ui::cardform::kCardGap);
+        if (Columns) Columns->addCard(Column, Card); else Rows->addWidget(Card);
+        return Form;
     };
     auto* CommonRows = JobTab(tr("공통"), "hc.settings.fileOperationsCommon");
     auto* FolderForm = JobGroup(CommonRows, tr("하위 폴더 점유 공간 계산"));
@@ -1300,7 +1368,10 @@ void QMainOpts::initializeDesignPages(hc::ui::AliasBackend* Backend)
     FolderForm->addRow(tr("자동 계산 범위(&A)"), FolderMode);
     auto* FolderHelp = new QLabel(tr("폴더 안의 파일 크기를 합산해 목록에 표시합니다. 링크·정션의 대상은 따라가지 않습니다.\nUNC·매핑된 네트워크 드라이브·RDP 리디렉션 경로도 수동 계산과 작업 전 집계에 포함하며, ‘자동: 모두’에서는 자동 계산합니다.\n네트워크 폴더는 직접 탐색합니다. 로컬에서 색인을 사용할 수 없으면 직접 계산하며, ‘자동: 색인으로만’에서는 직접 탐색하지 않습니다. 수동 계산 단축키는 키보드 설정에서 변경할 수 있습니다."), FolderForm->parentWidget());
     FolderHelp->setWordWrap(true); FolderForm->addRow(FolderHelp);
-    auto* ProgressForm = JobGroup(CommonRows, tr("진행 표시 · 완료 알림"));
+    // 시안: 하위 폴더 카드는 전체 폭, 그 아래 진행 표시 · 대기열 카드는 두 열
+    auto* CommonColumns = new fm::ui::CardColumns(2, CommonRows->parentWidget()); CommonColumns->setObjectName("hc.settings.fileOperationsCommon.columns");
+    CommonRows->addWidget(CommonColumns);
+    auto* ProgressForm = JobGroup(CommonRows, tr("진행 표시 · 완료 알림"), CommonColumns, 0);
     auto* Progress = ProgressForm->parentWidget();
     defaultDetailed_ = new QCheckBox(tr("처음 열 때 그래프 보이기"), Progress); defaultDetailed_->setObjectName("hc.settings.jobDetailed"); ProgressForm->addRow(SwitchRow(defaultDetailed_, Progress));
     auto* GraphAxis = new QComboBox(Progress);
@@ -1314,7 +1385,7 @@ void QMainOpts::initializeDesignPages(hc::ui::AliasBackend* Backend)
     ManagerSize->setObjectName("hc.settings.jobManagerAutoSize");
     ManagerSize->addItems({tr("자동"), tr("바이트 (B)")});
     ProgressForm->addRow(tr("전송관리자 처리량 단위"), ManagerSize);
-    auto* QueueForm = JobGroup(CommonRows, tr("대기열 · 동시 실행"));
+    auto* QueueForm = JobGroup(CommonRows, tr("대기열 · 동시 실행"), CommonColumns, 1);
     auto* Queue = QueueForm->parentWidget();
     auto* QueueOrder = new QComboBox(Queue); QueueOrder->setObjectName("hc.settings.queueOrder"); QueueOrder->addItems({tr("새 작업을 마지막에 추가"), tr("새 작업을 처음에 추가")}); QueueForm->addRow(tr("대기열 기본 순서"), QueueOrder);
     auto* Concurrency = new QSpinBox(Queue); Concurrency->setObjectName("hc.settings.jobConcurrency"); Concurrency->setRange(hc::product::jobConcurrencyMin, hc::product::jobConcurrencyMax); QueueForm->addRow(tr("백그라운드 동시 실행 수 기본값"), Concurrency);
@@ -1336,8 +1407,9 @@ void QMainOpts::initializeDesignPages(hc::ui::AliasBackend* Backend)
     defaultPattern_ = new QLineEdit("*", Transfer); defaultPattern_->setObjectName("hc.settings.copyPattern"); TransferForm->addRow(tr("포함할 파일 (* · ? · ; 구분)"), defaultPattern_);
     defaultCopyError_ = new QLabel(tr("파일명 패턴에는 경로·빈 패턴을 넣을 수 없습니다."), Transfer); defaultCopyError_->setObjectName("hc.settings.copyError"); defaultCopyError_->hide(); TransferForm->addRow(defaultCopyError_);
     defaultSpeed_ = new QSpinBox(Transfer); defaultSpeed_->setObjectName("hc.settings.copySpeed"); defaultSpeed_->setRange(0, 1048576); defaultSpeed_->setSuffix(" MiB/s"); defaultSpeed_->setSpecialValueText(tr("제한 없음")); TransferForm->addRow(tr("새 복사·이동의 속도 제한"), defaultSpeed_);
-    auto* DelayedWrites = new QCheckBox(tr("파일 내용 지연 쓰기"), Transfer); DelayedWrites->setObjectName("hc.settings.delayedFileWrites"); TransferForm->addRow(DelayedWrites);
-    auto* DelayedWritesNote = new QLabel(tr("켜면 파일마다 디스크 강제 저장을 생략해 OS 쓰기 캐시를 사용합니다. 전원 장애나 시스템 중단 직후에는 최근에 완료한 파일의 내용이 손실될 수 있습니다. 끄면 파일마다 강제 저장합니다. 새 작업부터 적용됩니다."), Transfer); DelayedWritesNote->setWordWrap(true); TransferForm->addRow(DelayedWritesNote);
+    // 레이블 | 칸 카드의 체크박스 줄과 그 도움말은 칸 열에서 시작한다(시안 12차)
+    auto* DelayedWrites = new fm::ui::WrapCheckBox(tr("파일 내용 지연 쓰기"), Transfer); DelayedWrites->setObjectName("hc.settings.delayedFileWrites"); fm::ui::addFieldRow(TransferForm, DelayedWrites);
+    auto* DelayedWritesNote = new QLabel(tr("켜면 파일마다 디스크 강제 저장을 생략해 OS 쓰기 캐시를 사용합니다. 전원 장애나 시스템 중단 직후에는 최근에 완료한 파일의 내용이 손실될 수 있습니다. 끄면 파일마다 강제 저장합니다. 새 작업부터 적용됩니다."), Transfer); DelayedWritesNote->setWordWrap(true); fm::ui::addFieldRow(TransferForm, DelayedWritesNote);
     CopyRows->addStretch();
 
     auto* RenameRows = JobTab(tr("이름 변경"), "hc.settings.fileOperationsRename");
@@ -1689,12 +1761,60 @@ void QMainOpts::initializeDesignPages(hc::ui::AliasBackend* Backend)
     auto* RecoveryCard = new fm::ui::Card(Laboratory); auto* RecoveryLayout = new QVBoxLayout(RecoveryCard);
     auto* EnableRecovery = new QCheckBox(tr("작업 복구"), RecoveryCard); EnableRecovery->setObjectName("hc.settings.enableJobRecovery"); RecoveryLayout->addWidget(EnableRecovery);
     auto* RecoveryNote = new QLabel(tr("기본값은 꺼짐입니다. 켜면 작업 결과와 파일 쓰기 단계를 저장하고, 비정상 종료 후 다시 실행할 때 중단된 쓰기를 확인하고 기존 대상 파일을 복원합니다.\n끄면 새 작업의 복구 기록과 재실행 후 작업 이력을 저장하지 않습니다. 현재 세션의 진행률·결과·실행 취소는 유지됩니다. 압축 해제를 중단 위치부터 자동으로 이어가는 기능은 아닙니다.\n덮어쓰기 도중 종료되면 기존 파일이 .hc-backup-* 이름으로 남을 수 있으며, 수동 확인과 복원이 필요합니다.\n변경은 새 작업부터 적용합니다. 이전 기록은 삭제하지 않으며, 켠 상태로 다시 실행하면 확인할 수 있습니다."), RecoveryCard); RecoveryNote->setWordWrap(true); RecoveryLayout->addWidget(RecoveryNote);
+    // 기록이 쌓이는 곳(FileJobService::JournalDirectory): 저장 위치 · 파일 이름 · 지금 사용량. 사용량은 설정 창을 열 때 센다.
+    const auto JournalDir = QDir::toNativeSeparators(hc::operations::FileJobService::JournalDirectory());
+    const auto JournalUsage = [JournalDir](const QStringList& Patterns) {
+        int Files = 0; qint64 Bytes = 0;
+        for (const auto& Info : QDir(JournalDir).entryInfoList(Patterns, QDir::Files | QDir::Hidden)) { ++Files; Bytes += Info.size(); }
+        return std::pair{Files, Bytes};
+    };
+    const auto FactGrid = [](QVBoxLayout* Layout) {
+        auto* Grid = new QGridLayout; Grid->setHorizontalSpacing(16); Grid->setVerticalSpacing(8); Grid->setColumnStretch(1, 1);
+        Layout->addLayout(Grid); return Grid;
+    };
+    const auto AddFact = [](QGridLayout* Grid, int Row, QWidget* Card, const QString& Caption, QWidget* Value, const QString& Name) {
+        auto* Label = new QLabel(Caption, Card); Label->setBuddy(Value);
+        Value->setObjectName(Name);
+        Grid->addWidget(Label, Row, 0, Qt::AlignLeft | Qt::AlignVCenter); Grid->addWidget(Value, Row, 1);
+    };
+    const auto FactText = [](QWidget* Card, const QString& Text) {
+        // '<작업 ID>' 를 태그로 읽지 않게 일반 글자로 둔다.
+        auto* Label = new QLabel(Card); Label->setTextFormat(Qt::PlainText); Label->setText(Text);
+        Label->setWordWrap(true); Label->setTextInteractionFlags(Qt::TextSelectableByMouse); return Label;
+    };
+    auto* RecoveryFacts = FactGrid(RecoveryLayout);
+    auto* JournalLine = new QWidget(RecoveryCard); auto* JournalRow = new QHBoxLayout(JournalLine);
+    JournalRow->setContentsMargins(0, 0, 0, 0); JournalRow->setSpacing(8);
+    auto* JournalPath = new QLineEdit(JournalDir, JournalLine); JournalPath->setReadOnly(true); JournalPath->setToolTip(JournalDir);
+    JournalPath->setObjectName("hc.settings.jobJournal.path"); hc::theme::BindCodeFont(JournalPath);
+    auto* OpenJournal = new QPushButton(tr("폴더 열기"), JournalLine); OpenJournal->setObjectName("hc.settings.jobJournal.open");
+    connect(OpenJournal, &QPushButton::clicked, this, [this, JournalDir] {
+        if (!QDir(JournalDir).exists() || !QDesktopServices::openUrl(QUrl::fromLocalFile(JournalDir)))
+            hc::ui::MessageDialog::information(this, tr("작업 복구"), tr("아직 기록 폴더가 없습니다. 작업 복구를 켜고 파일 작업을 실행하면 만들어집니다.\n%1").arg(JournalDir));
+    });
+    JournalRow->addWidget(JournalPath, 1); JournalRow->addWidget(OpenJournal);
+    AddFact(RecoveryFacts, 0, RecoveryCard, tr("저장 위치"), JournalLine, "hc.settings.jobJournal.location");
+    AddFact(RecoveryFacts, 1, RecoveryCard, tr("파일"), FactText(RecoveryCard,
+        tr("작업마다 hc-job-<작업 ID>.json(작업 상태·결과) · .items(항목별 결과) · -writes.items(파일 쓰기 단계), 답을 기다리는 확인 요청은 .hold")),
+        "hc.settings.jobJournal.files");
+    const auto [JournalFiles, JournalBytes] = JournalUsage({"hc-job-*"});
+    const auto [JobRecords, JobRecordBytes] = JournalUsage({"hc-job-*.json"});
+    AddFact(RecoveryFacts, 2, RecoveryCard, tr("사용량"), FactText(RecoveryCard, JournalFiles
+        ? tr("작업 %1개 · 파일 %2개 · %3").arg(JobRecords).arg(JournalFiles).arg(hc::index::DataSizeText(JournalBytes))
+        : tr("기록 없음")), "hc.settings.jobJournal.usage");
     LabRows->addWidget(RecoveryCard);
     auto* ProgressCard = new fm::ui::Card(Laboratory); auto* ProgressLayout = new QVBoxLayout(ProgressCard);
     auto* SaveProgress = new QCheckBox(tr("진행률 저장"), ProgressCard); SaveProgress->setObjectName("hc.settings.saveJobProgress"); ProgressLayout->addWidget(SaveProgress);
     auto* ProgressNote = new QLabel(tr("작업 중 처리량과 현재 파일의 진행 위치를 디스크에 저장합니다. 기본값은 꺼짐이며, 켜면 반복 저장으로 작업 속도가 낮아질 수 있습니다.\n작업 복구가 켜져 있을 때 사용할 수 있습니다. 진행률 저장을 꺼도 복구에 필요한 작업 결과·파일 쓰기 단계는 저장합니다. 실시간 화면 갱신은 두 설정과 관계없이 유지됩니다."), ProgressCard);
     connect(EnableRecovery, &QCheckBox::toggled, SaveProgress, &QCheckBox::setEnabled);
     ProgressNote->setWordWrap(true); ProgressLayout->addWidget(ProgressNote);
+    // 진행률은 따로 파일을 두지 않고 작업 복구 기록(.json) 안에 함께 쓴다.
+    auto* ProgressFacts = FactGrid(ProgressLayout);
+    AddFact(ProgressFacts, 0, ProgressCard, tr("저장 위치"), FactText(ProgressCard,
+        tr("작업 복구와 같은 폴더의 hc-job-<작업 ID>.json 안(처리량 · 현재 파일 위치)")), "hc.settings.jobProgress.location");
+    AddFact(ProgressFacts, 1, ProgressCard, tr("사용량"), FactText(ProgressCard, JobRecords
+        ? tr("작업 기록(.json) %1개 · %2").arg(JobRecords).arg(hc::index::DataSizeText(JobRecordBytes))
+        : tr("기록 없음")), "hc.settings.jobProgress.usage");
     LabRows->addWidget(ProgressCard);
     auto* DetailsCard = new fm::ui::Card(Laboratory); auto* DetailsLayout = new QVBoxLayout(DetailsCard);
     auto* ShowDetails = new QCheckBox(tr("상세 기록 보이기"), DetailsCard); ShowDetails->setObjectName("hc.settings.showJobDetails"); DetailsLayout->addWidget(ShowDetails);
@@ -1801,20 +1921,52 @@ void QMainOpts::initializeDesignPages(hc::ui::AliasBackend* Backend)
     auto* SaveStatus = new SettingsStatusLabel(ui.frmFooter); SaveStatus->setObjectName("hc.settings.saveStatus"); SaveStatus->setTextFormat(Qt::PlainText);
     SaveStatus->setText(tr("초안 · 적용/확인으로 저장 · 취소로 이전 설정 유지")); SaveStatus->setToolTip(hc::settings::AppSettings().FileName());
     if (auto* Spacer = ui.horizontalLayout->itemAt(0); Spacer && Spacer->spacerItem()) delete ui.horizontalLayout->takeAt(0);
-    ui.horizontalLayout->insertWidget(0, SaveStatus, 1); ui.horizontalLayout->setContentsMargins(16, 8, 16, 8); ui.horizontalLayout->setSpacing(8);
+    // 종이색은 Carbon 시안 설정 창(hc-50-settings-*): 바닥 줄 64(.df — 단추 32 + 위아래 15 + 틀 1), 상태 글자 12/16 보조색,
+    // 탐색 열 256(.nav) · 찾기 칸 여백 16 · 8, 페이지 여백 위아래 24 · 좌우 32. 다른 디자인은 예전 값.
+    const bool Paper = fm::style::themeColorsFor(this).isPaperFluent();
+    ui.horizontalLayout->insertWidget(0, SaveStatus, 1); ui.horizontalLayout->setContentsMargins(Paper ? QMargins(15, 15, 15, 15) : QMargins(16, 8, 16, 8)); ui.horizontalLayout->setSpacing(8);
+    if (Paper) {
+        const auto StatusTone = [SaveStatus] {
+            SaveStatus->setFont(fm::style::pixelFont(QApplication::font(), 12));
+            auto Palette = SaveStatus->palette(); Palette.setColor(QPalette::WindowText, fm::style::themeColorsFor(SaveStatus)[fm::style::Token::Fg2]); SaveStatus->setPalette(Palette);
+        };
+        StatusTone();
+        connect(&fm::style::ThemeManager::instance(), &fm::style::ThemeManager::fontsChanged, SaveStatus, StatusTone);
+        connect(&fm::style::ThemeManager::instance(), &fm::style::ThemeManager::changed, SaveStatus, StatusTone);
+        // 바닥 단추 순서는 시안 .df 의 취소 · 적용 · 확인(주 단추 오른쪽 끝). 확인 · 취소 · 적용 단축키와 Enter/Esc 는 단추에 걸려
+        // 순서와 상관없다. Tab 순서는 보이는 순서(취소 → 적용 → 확인)를 따른다.
+        for (auto* Button : {ui.btnCancel, ui.btnApply, ui.btnOK}) { ui.horizontalLayout->removeWidget(Button); ui.horizontalLayout->addWidget(Button); }
+        setTabOrder(ui.btnCancel, ui.btnApply); setTabOrder(ui.btnApply, ui.btnOK);
+    }
     ui.frmFooter->setFrameShape(QFrame::StyledPanel); fm::style::setFooter(ui.frmFooter);
     fm::style::setButtonRole(ui.btnOK, fm::style::ButtonRole::Primary);
     ui.lstOptCate->setProperty(fm::style::props::kSoftSelection, true); ui.lstOptCate->setFrameShape(QFrame::NoFrame);
-    auto* Sidebar = new QWidget(this); auto* SidebarLayout = new QVBoxLayout(Sidebar); SidebarLayout->setContentsMargins(0, 0, 0, 0);
+    auto* Sidebar = new SettingsSidebar(this); auto* SidebarLayout = new QVBoxLayout(Sidebar); SidebarLayout->setContentsMargins(0, 0, 0, 0);
     Sidebar->setObjectName("hc.settings.sidebar");
-    Sidebar->setFixedWidth(qBound(210, ui.lstOptCate->sizeHintForColumn(0), 260));
+    Sidebar->setFixedWidth(Paper ? 256 : qBound(210, ui.lstOptCate->sizeHintForColumn(0), 260));
+    if (Paper) {
+        // 탐색 열이 창 왼쪽 끝 · 바닥 단추 줄까지 닿고, 페이지는 위아래 24 · 좌우 32 안쪽에서 시작한다
+        // (페이지 레이아웃의 기본 여백 9 에 스택 여백 15 · 23 을 더한다).
+        // 스택(QFrame)은 틀 두께로 내용 여백을 다시 쓰므로 여백은 감싸는 칸에 둔다.
+        ui.horizontalLayout_2->setContentsMargins(0, 0, 0, 0); ui.horizontalLayout_2->setSpacing(0);
+        auto* PageArea = new QWidget(ui.frmContent); PageArea->setObjectName("hc.settings.pageArea");
+        auto* PageAreaLayout = new QVBoxLayout(PageArea); PageAreaLayout->setContentsMargins(23, 15, 23, 15); PageAreaLayout->setSpacing(0);
+        delete ui.horizontalLayout_2->replaceWidget(ui.stkOpts, PageArea);
+        PageAreaLayout->addWidget(ui.stkOpts);
+        SidebarLayout->setSpacing(0);
+    }
     ui.lstOptCate->setMinimumWidth(0); ui.lstOptCate->setMaximumWidth(QWIDGETSIZE_MAX);
     ui.lstOptCate->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
     // Constrain the entire navigation column, including its search field.
     // Constraining only the list lets its parent consume unused horizontal space.
     delete ui.horizontalLayout_2->replaceWidget(ui.lstOptCate, Sidebar);
     ui.horizontalLayout_2->setStretch(0, 0); ui.horizontalLayout_2->setStretch(1, 1);
-    auto* Search = new QLineEdit(Sidebar); Search->setObjectName("hc.settings.search"); Search->setClearButtonEnabled(true); Search->setPlaceholderText(tr("설정 찾기 · Ctrl+F")); Search->setAccessibleName(tr("설정 찾기")); SidebarLayout->addWidget(Search); SidebarLayout->addWidget(ui.lstOptCate, 1);
+    auto* Search = new QLineEdit(Sidebar); Search->setObjectName("hc.settings.search"); Search->setClearButtonEnabled(true); Search->setPlaceholderText(tr("설정 찾기 · Ctrl+F")); Search->setAccessibleName(tr("설정 찾기"));
+    if (Paper) {
+        auto* SearchRow = new QHBoxLayout; SearchRow->setContentsMargins(16, 16, 16, 8); SearchRow->addWidget(Search);
+        SidebarLayout->addLayout(SearchRow);
+    } else SidebarLayout->addWidget(Search);
+    SidebarLayout->addWidget(ui.lstOptCate, 1);
     auto* Find = new QShortcut(hc::defaults::SettingsFindShortcut<QKeySequence>(), this); connect(Find, &QShortcut::activated, Search, qOverload<>(&QWidget::setFocus));
     const auto ToggleTags = [this, TagLink, TagHint, EnableLink](bool Enabled) {
         TagHint->setEnabled(Enabled);
@@ -1824,8 +1976,14 @@ void QMainOpts::initializeDesignPages(hc::ui::AliasBackend* Backend)
     };
     ToggleTags(false);
     connect(EnableTags, &QCheckBox::toggled, this, ToggleTags);
-    auto* Count = new QLabel(Sidebar); Count->setObjectName("hc.settings.matchCount"); SidebarLayout->addWidget(Count);
+    auto* Count = new QLabel(Sidebar); Count->setObjectName("hc.settings.matchCount");
+    if (Paper) Count->setContentsMargins(16, 4, 16, 8);
+    SidebarLayout->addWidget(Count);
     search_ = new hc::ui::SettingsSearch(ui.stkOpts, ui.lstOptCate, Search, Count);
+    if (Paper) for (int Page = 0; Page < ui.stkOpts->count(); ++Page) {
+        StyleSettingsHelpLabels(ui.stkOpts->widget(Page));
+        SpaceSettingsHeader(ui.stkOpts->widget(Page));
+    }
     search_->SelectPage(General);
     connect(EnableLink, &QLabel::linkActivated, this, [this, EnableTags] { search_->Reveal(EnableTags); });
     connect(CompanionLink, &QLabel::linkActivated, this, [this, CompanionCard] {

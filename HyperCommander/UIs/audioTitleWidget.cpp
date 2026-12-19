@@ -317,9 +317,19 @@ namespace hc::ui
         if( Colors.isPaperFluent() )
         {
             const auto Paper = fm::style::paperFluentChrome( Colors );
-            foreground_ = Paper.titleFg; glyph_ = Paper.titleBottom; wellHeight_ = 24;
-            // 워시 위 흰 글자는 4.5:1에 못 미치므로 어두운 홈에 둔다. 비활성 창은 워시가 옅어져 더 진하게 한다.
-            well_ = !Active && !Colors.isDark() ? QColor( 20, 40, 80, 122 ) : QColor( 0, 0, 0, Colors.isDark() ? 56 : 41 );
+            wellHeight_ = 24;
+            if( Active )
+            {
+                // 워시 위 흰 글자는 4.5:1에 못 미치므로 어두운 홈에 둔다.
+                foreground_ = Paper.titleFg; glyph_ = Paper.titleBottom;
+                well_ = QColor( 0, 0, 0, Colors.isDark() ? 56 : 41 );
+            }
+            else
+            {
+                // 비활성 창 제목은 중립(종이 + 보조 글자, WindowChrome) — 홈도 글자색을 옅게 깐 홈에 보조 글자색.
+                foreground_ = Colors[fm::style::Token::Fg2]; glyph_ = Colors[fm::style::Token::Surface];
+                well_ = Colors[fm::style::Token::Fg]; well_.setAlpha( 20 );
+            }
         }
         else
         {

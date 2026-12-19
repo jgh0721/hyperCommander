@@ -3,6 +3,7 @@
 #include <QtWidgets>
 #include <QCache>
 #include <QtitanDef.h>
+#include <array>
 #include <functional>
 #include <stop_token>
 #include <fmfilelist/RecordPainting.h>
@@ -274,6 +275,7 @@ private:
     void resetRenameClicks();
     void selectRenameText(bool IncludeExtension);
     void positionRenameEditor();
+    void applyColumnHeight();
     bool focusRenameRow();
     void restoreRenameAfterReset();
     void commitRename(int Direction);
@@ -281,6 +283,7 @@ private:
     void finishRename(hc::ui::InlineRenameResult Result, quint64 Generation);
     void continueRename();
     QPointer<QLineEdit> renameEditor_;
+    QPointer<QWidget> renameFrame_;      // 편집기 아래 입력 틀(아이콘 칸까지 감싼다)
     QPersistentModelIndex renameIndex_, renameNextIndex_;
     RenameHandler renameHandler_;
     QTimer renameTimer_;
@@ -500,6 +503,8 @@ public:
     bool                            IsPinned() const;
     void                            CloseView() override;
     void                            EnsureKeyboardFocusOnView() const override;
+    // 도구 줄의 '선택 따라가기'(hc.viewer.followSelection): 고정된 미리 보기를 닫고 현재 선택을 다시 연다.
+    void                            FollowSelection();
 
 signals:
     void                            CloseRequested();
@@ -515,21 +520,25 @@ private:
     bool                            isInitOnce_ = false;
     QtViewerSurface*                surface_ = nullptr;
     // Keys typed into a preview child of another process (EPUB reader, plugin host) reach neither
-    // returnAction_ nor the host's hook. While such a child has the keyboard, the return key is a hotkey.
+    // the bar's actions nor the host's hook. While such a child has the keyboard, the bar's keys
+    // (return · follow selection · close) are hotkeys.
     QTimer                          foreignInputTimer_;
     // Tab or a click (EnsureKeyboardFocusOnView) entered the preview. Until then a child that takes the keyboard
     // itself (the EPUB reader activates its window when created) gives it back to the file panel.
     mutable bool                    entered_ = false;
     QKeyCombination                 returnKey_{ Qt::Key_unknown };
-    int                             foreignHotKeyId_ = 0;
-    bool                            foreignHotKeyRefused_ = false;
-    void                            updateForeignReturnKey();
-    void                            releaseForeignReturnKey();
+    enum ForeignKeyIndex { ForeignReturn, ForeignFollow, ForeignClose, ForeignKeyCount };
+    struct ForeignKey { QKeyCombination key_{ Qt::Key_unknown }; int hotKeyId_ = 0; bool refused_ = false; };
+    std::array<ForeignKey, ForeignKeyCount> foreignKeys_{};
+    void                            updateForeignKeys();
+    void                            releaseForeignKeys();
     QString                         filePath_;
     QWidget*                        information_ = nullptr;
     QObject*                        audioInformation_ = nullptr;
     QString                         informationText_;
     QAction*                        returnAction_ = nullptr;
+    QAction*                        followAction_ = nullptr;
+    QAction*                        closeAction_ = nullptr;
     std::stop_source                probeStop_;
     std::uint64_t                   probeGeneration_ = 0;
     std::shared_ptr<hc::document::DocumentHandlerCatalog> handlerCatalog_;
@@ -538,7 +547,7 @@ private:
     void                            cancelProbe();
     void                            openContent(QtViewerHost& Host, std::shared_ptr<hc::storage::IContentSource> Source,
                                         std::shared_ptr<hc::storage::IWritableStorage> Writer, bool TextContent);
-    void                            refreshReturnKey();
+    void                            refreshKeys();
     CInternalViewer*                internalViewer_ = nullptr;
     CExternalViewer*                externalViewer_ = nullptr;
 

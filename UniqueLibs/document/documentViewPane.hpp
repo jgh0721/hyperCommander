@@ -20,6 +20,8 @@ class QTextView;
 class QPDFView;
 class QImageView;
 namespace hc::sqlite { class DocumentView; struct ProtectedKey; }
+namespace hc::ui { struct ErrorScreen; }
+namespace fm::ui { class ErrorPanel; }
 namespace hc::document
 {
     class EpubProcessView;
@@ -37,6 +39,11 @@ namespace hc::document
         void ShowTextLoadingPreview(const QString& Text);
         bool HasTextLoadingPreview() const;
         void ShowLoadingPreview(const QImage& Image,bool Partial=false);
+        // 열기 실패(Carbon 시안 er-10..13): 빈 문서 자리를 오류 화면(공용 오류 패널, 빈 상태 배치)으로 덮는다.
+        // 다시 열기 · 다시 시도 = RetryRequested, 다른 파일 선택(파일 없음) = OpenOtherRequested. Load · 다시 읽기 시작에 숨긴다.
+        fm::ui::ErrorPanel* ShowOpenError(const hc::ui::ErrorScreen& Screen);
+        void HideOpenError();
+        fm::ui::ErrorPanel* OpenError() const { return openError_; }
         bool IsReadOnly() const { return readOnly_; }
         ViewUiContribution Contribution() const { return contribution_; }
         bool Load(const TextInput& Input, bool Traverse, bool ImageEditing = true, const sqlite::ProtectedKey* SqliteKey = nullptr);
@@ -181,6 +188,7 @@ namespace hc::document
         void EscapeRequested();
         void FullscreenRequested();
         void RetryRequested();
+        void OpenOtherRequested();
         void EditEpubRequested();
     protected:
         void resizeEvent(QResizeEvent* Event) override;
@@ -188,6 +196,7 @@ namespace hc::document
     private:
         QWidget* loadingPreview_ = nullptr;
         QWidget* textLoadingPreview_ = nullptr;
+        fm::ui::ErrorPanel* openError_ = nullptr;
         std::optional<TextRecoveryState> pendingTextScroll_;
         void restoreTextScroll();
 

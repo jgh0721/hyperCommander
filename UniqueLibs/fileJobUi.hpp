@@ -71,6 +71,8 @@ private:
     bool backgroundJob(const std::string& Id);
     void reorderSelected(int Direction);
     void retrySelected();
+    // 실패 항목 재시도 — 작업 관리자의 '실패 항목 재시도'와 실패 대화상자(오류 화면 er-06)의 '다시 시도'가 같이 쓴다.
+    void retryJob(const std::string& Id);
     bool canRetry(const std::string& Id) const;
     double measuredRate(const hc::operations::JobSnapshot& Snapshot) const;
     bool deletionJob(const hc::operations::JobSnapshot& Snapshot) const;

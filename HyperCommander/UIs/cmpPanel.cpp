@@ -11,11 +11,14 @@
 #include "commonLibs/columns/flatProfile.hpp"
 #include <fmwidgets/PanelTabStrip.h>
 #include <fmwidgets/BreadcrumbBar.h>
+#include <fmwidgets/Button.h>
 #include <fmwidgets/DriveButton.h>
 #include <fmwidgets/SegmentedControl.h>
 #include <fmwidgets/PanelStatusBar.h>
 #include <fmwidgets/ProgressBar.h>
+#include <fmwidgets/ErrorPanel.h>
 #include <fmstyle/Glyphs.h>
+#include <fmstyle/StylePaint.h>
 #include <fmstyle/ThemeManager.h>
 #include <QDir>
 #include <QtConcurrent>
@@ -40,11 +43,13 @@
 #include "UniqueLibs/builtInFsModel.hpp"
 #include "UniqueLibs/permissionService.hpp"
 #include "UniqueLibs/navigationError.hpp"
+#include "UniqueLibs/errorPanelView.hpp"
 #include "UniqueLibs/externalEditorMgr.hpp"
 #include "UniqueLibs/solTCPluginMgr.hpp"
 #include "UniqueLibs/colorSchemeMgr.hpp"
 #include "UniqueLibs/cmnHCUtils.hpp"
 #include "UniqueLibs/commandUiBridge.hpp"
+#include "UniqueLibs/menuIcons.hpp"
 #include "UniqueLibs/audio/audioSession.hpp"
 #include "HyperCommanderBuiltInPlugin/IsoImage/builtinIso.hpp"
 
@@ -57,6 +62,8 @@
 #include "Modules/mdlFileEngine.hpp"
 
 namespace {
+// 방문 기록 단추 메뉴에 보이는 최대 항목 수
+constexpr int HistoryMenuItems = 10;
 QString ArchiveDisplayPath(const hc::storage::Locator& Location)
 {
     auto Path = QString::fromStdString(Location.root_);
@@ -289,6 +296,7 @@ void CmpPanel::materializeTab(int Index)
     connect(Model, &CFSModel::DirectoryReadStarted, this, [this, State](const QString& Path, bool Archive) {
         State->navigationStatus_ = Archive ? tr("압축 파일 여는 중…") : tr("목록 조회 중…");
         State->navigationTarget_ = Path;
+        State->navigationArchive_ = Archive;
         if (vecTabStates.value(ui.tabWidget->currentIndex()) == State) { updateNavigationProgress(); processPanelStatusText(); }
     });
     connect(Model, &CFSModel::MetadataChanged, Proxy, [Proxy] { Proxy->SetSearch(Proxy->Search(), Proxy->SearchMatch()); });
@@ -296,7 +304,15 @@ void CmpPanel::materializeTab(int Index)
         for (int Index = 0; Index < vecTabStates.size(); ++Index)
             if (vecTabStates[Index]->Model == Model) { restoreTab(Index); break; }
     });
-    connect(Model, &CFSModel::DirectoryReadFailed, this, [this, Model](const QString& Path, bool Local) {
+    connect(Model, &CFSModel::DirectoryReadFailed, this, [this, Model, Owner = std::weak_ptr<TyTabState>(State)](const QString& Path, bool Local) {
+        // 오류 화면 · 패널 상태 줄이 쓰는 마지막 실패. 파일(압축 · 컨테이너)로 열다 실패했으면 이 폴더에 머문다(알림 띠).
+        if (const auto Tab = Owner.lock(); Tab && Tab->Model == Model) {
+            Tab->failedPath_ = Path; Tab->failedAt_ = QDateTime::currentDateTime();
+            const auto Failure = Model->LastNavigationError();
+            Tab->failedFile_ = Tab->navigationArchive_ || (Failure && Failure->code_ == "file-container-not-supported");
+            // 새 실패는 세부 정보를 접은 채로 보인다(앞 오류에서 펼친 상태를 잇지 않는다).
+            if (workspaceError_ && retrieveFocusState() == Tab) workspaceError_->setDetailsExpanded(false);
+        }
         const auto State = retrieveFocusState();
         const auto Error = Model->LastNavigationError();
         if (!State || State->Model != Model || !Error || !isVisible()) return;
@@ -306,6 +322,7 @@ void CmpPanel::materializeTab(int Index)
         const auto Generation = Model->DirectoryGeneration();
         const bool Denied = Error->category_ == hc::storage::ErrorCategory::AccessDenied;
         const auto Presentation = hc::ui::DescribeNavigationError(*Error, Path);
+        const auto Screen = hc::ui::DescribeNavigationScreen(*Error, Path, State->failedFile_ && State->failedPath_ == Path);
         auto* Dialog = new hc::ui::MessageDialog(QMessageBox::Warning, tr("폴더를 열 수 없습니다"),
             tr("%1\n\n%2").arg(Presentation.summary_, QDir::toNativeSeparators(Path)),
             QMessageBox::Retry | QMessageBox::Cancel, this);
@@ -313,7 +330,10 @@ void CmpPanel::materializeTab(int Index)
         Dialog->setAttribute(Qt::WA_DeleteOnClose);
         Dialog->setTextFormat(Qt::PlainText);
         Dialog->setInformativeText(Presentation.recovery_);
-        Dialog->setDetailedText(Presentation.details_);
+        // 본문은 오류 화면(무엇이 · 왜 · 영향 · 접힌 세부 정보). 코드 · 경로는 세부 정보에만.
+        const auto ParentFolder = QDir::toNativeSeparators(QFileInfo(QDir::fromNativeSeparators(Path)).path());
+        auto* ErrorBody = Dialog->SetErrorScreen(Screen, ParentFolder.isEmpty() || ParentFolder == "." || ParentFolder == QDir::toNativeSeparators(Path)
+            ? tr("폴더를 열 수 없습니다") : tr("폴더를 열 수 없습니다 · %1").arg(ParentFolder));
         Dialog->setTextInteractionFlags(Qt::TextSelectableByMouse | Qt::TextSelectableByKeyboard);
         Dialog->button(QMessageBox::Retry)->setText(tr("다시 시도"));
         Dialog->button(QMessageBox::Cancel)->setText(tr("취소"));
@@ -325,6 +345,7 @@ void CmpPanel::materializeTab(int Index)
             Elevate->setObjectName("hc.navigationElevate");
             hc::ui::SetElevationButtonIcon(Elevate);
             Dialog->setInformativeText(Dialog->informativeText() + tr("\nUAC 승인 후 이 탭에서 현재 폴더와 하위 폴더의 목록을 관리자 권한으로 조회합니다. 해당 범위를 벗어나거나 탭을 닫으면 조회 권한을 종료합니다."));
+            ErrorBody->setHint(Screen.hint_ + ' ' + tr("관리자 권한으로 재시도하면 UAC 승인 후 이 탭에서 이 폴더와 하위 폴더의 목록만 관리자 권한으로 조회합니다."));
         }
         // QMessageBox recalculates its fixed size on show. Keep a readable
         // content width in its layout rather than setting a transient minimum.
@@ -346,6 +367,9 @@ void CmpPanel::materializeTab(int Index)
                 if (Guard && Current && Current->Model == Guard) {
                     emit sig_NotifyPanelActivated();
                     SetFocusView(CurrentTabIndex());
+                    // 목록 자리를 오류 화면이 덮고 있으면 키보드로 바로 회복하도록 주 단추에.
+                    if (workspaceError_ && workspaceError_->isVisible() && workspaceError_->parentWidget() == ui.tabWidget)
+                        workspaceError_->focusPrimaryAction(Qt::OtherFocusReason);
                 }
             });
         });
@@ -520,11 +544,11 @@ void CmpPanel::restoreTab(int Index)
 void CmpPanel::updateWorkspaceStatus()
 {
     updateNavigationProgress();
-    if (!workspaceStatus_ || ui.tabWidget->currentIndex() < 0 || ui.tabWidget->currentIndex() >= vecTabStates.size()) return;
+    if (!workspaceError_ || ui.tabWidget->currentIndex() < 0 || ui.tabWidget->currentIndex() >= vecTabStates.size()) return;
     if ((vecTabStates[ui.tabWidget->currentIndex()]->SystemView && !TagEditor()) || (qobject_cast<CRegistryDetailView*>(vecTabStates[ui.tabWidget->currentIndex()]->QuickView) || qobject_cast<CEnvironmentDetailView*>(vecTabStates[ui.tabWidget->currentIndex()]->QuickView))) {
         // 숨은 파일 목록의 탐색 오류는 시스템 보기 위에 띄우지 않는다.
-        workspaceStatus_->parentWidget()->setVisible(false);
-        processPanelStatusText(); return;
+        workspaceError_->setVisible(false);
+        processPanelStatusText(); applyFailureChrome(); return;
     }
     const auto Model = static_cast<CFSModel*>(vecTabStates[ui.tabWidget->currentIndex()]->Model);
     if (!Model) return;
@@ -542,13 +566,137 @@ void CmpPanel::updateWorkspaceStatus()
         ui.lblVolumeStatus->setText(Model->GetRoot() ? QDir::toNativeSeparators(Model->GetRoot()->GetRoot()) : QString{});
     }
     const auto Error = Model->LastNavigationError();
-    const auto ErrorText = Error ? hc::ui::DescribeNavigationError(*Error, QString::fromStdString(Model->WorkspaceLocation().root_)) : hc::ui::NavigationErrorText{};
-    workspaceStatus_->setText(Error ? tr("%1 · %2").arg(QDir::toNativeSeparators(QString::fromStdString(Model->WorkspaceLocation().root_)), ErrorText.summary_) : QString{});
-    workspaceStatus_->setToolTip(Error ? ErrorText.recovery_ + "\n\n" + ErrorText.details_ : QString{});
-    workspaceStatus_->setVisible(bool(Error)); retry_->setVisible(bool(Error));
-    workspaceStatus_->parentWidget()->setVisible(bool(Error));
+    if (!Error) { workspaceError_->setVisible(false); processPanelStatusText(); applyFailureChrome(); return; }
+    // 오류 화면(Carbon 시안 er-01..04): 폴더 오류는 목록 자리를 덮는 빈 상태, 파일(압축 · 컨테이너)로 열다 실패해
+    // 이 폴더에 머물면 목록 위 알림 띠. 대체 목록('..' 한 줄)이 있으면 실패한 위치에 있는 것이다.
+    auto& Tab = *vecTabStates[ui.tabWidget->currentIndex()];
+    const bool Fallback = Model->HasNavigationFallback() || Model->HasPlaceholder();
+    const auto Here = QString::fromStdString(Location.root_);
+    const auto Failed = Fallback || Tab.failedPath_.isEmpty() ? Here : Tab.failedPath_;
+    const bool File = !Fallback && Tab.failedFile_;
+    auto Screen = hc::ui::DescribeNavigationScreen(*Error, Failed, File);
+    // 영향 줄(시안 er-01): 로컬 고정 드라이브에서 상위 폴더가 실제로 있으면 그 이름을 알린다. 네트워크 · 이동식 · 원격 경로는
+    // 확인하지 않는다(응답 없는 장치에서 UI 가 멈추지 않게). 같은 실패는 한 번만 확인한다.
+    if (Screen.kind_ == hc::ui::ErrorKind::NotFound && !File && !Screen.network_) {
+        if (Tab.parentCheckedFor_ != Failed) {
+            Tab.parentCheckedFor_ = Failed; Tab.parentOpenName_.clear();
+            const auto NativeFailed = QDir::toNativeSeparators(Failed);
+            const auto ParentFolder = QFileInfo(QDir::fromNativeSeparators(Failed)).path();
+            if (NativeFailed.size() >= 3 && NativeFailed[0].isLetter() && NativeFailed[1] == u':' && !ParentFolder.isEmpty() && ParentFolder != ".") {
+                const auto Root = NativeFailed.left(3);
+                const auto Type = GetDriveTypeW(reinterpret_cast<LPCWSTR>(Root.utf16()));
+                if ((Type == DRIVE_FIXED || Type == DRIVE_RAMDISK) && QDir::toNativeSeparators(ParentFolder) != NativeFailed && QFileInfo(ParentFolder).isDir()) {
+                    const auto Name = QFileInfo(ParentFolder).fileName();
+                    Tab.parentOpenName_ = Name.isEmpty() ? QDir::toNativeSeparators(ParentFolder) : Name;
+                }
+            }
+        }
+        if (!Tab.parentOpenName_.isEmpty()) Screen.impact_ = hc::ui::ParentOpenImpact(Tab.parentOpenName_);
+    }
+    hc::ui::ApplyErrorScreen(workspaceError_, Screen);
+    const auto Native = QDir::toNativeSeparators(Failed);
+    const bool Remote = Native.startsWith(QLatin1String("\\\\"));
+    const bool Elevate = Error->category_ == hc::storage::ErrorCategory::AccessDenied && !Remote && !File && !hc::permissions::Elevated()
+        && hc::settings::AppSettings().Read(hc::settings::Section::Options).toObject()["allowElevation"].toBool(hc::defaults::DefaultValue("options/allowElevation").toBool());
+    const auto ParentPath = QFileInfo(QDir::fromNativeSeparators(Failed)).path();
+    const bool HasParent = !File && !Screen.network_ && (Fallback || (!ParentPath.isEmpty() && ParentPath != "." && QDir::toNativeSeparators(ParentPath) != Native));
+    auto* Parent = workspaceError_->action("parent"); auto* Back = workspaceError_->action("back"); auto* Elevated = workspaceError_->action("elevate");
+    Parent->setVisible(HasParent); Back->setVisible(!Fallback && !File); Elevated->setVisible(Elevate);
+    retry_->setVisible(true);
     retry_->setEnabled(!Model->property("hc.restorePending").toBool());
+    // 주 단추 = 가장 가능성 높은 회복: 네트워크 · 취소 · 파일 오류는 다시 시도, 없음 · 권한은 상위 폴더로.
+    const bool RetryFirst = Screen.network_ || File || Screen.kind_ == hc::ui::ErrorKind::Cancelled || !HasParent;
+    Parent->setRole(RetryFirst ? fm::ui::Button::Normal : fm::ui::Button::Primary);
+    static_cast<fm::ui::Button*>(retry_)->setRole(RetryFirst && !File ? fm::ui::Button::Primary : fm::ui::Button::Subtle);
+    workspaceError_->setActionOrder(RetryFirst ? QStringList{"retry", "parent", "elevate", "back"} : QStringList{"parent", "elevate", "back", "retry"});
+    placeWorkspaceError(!File);
     processPanelStatusText();
+    applyFailureChrome();
+}
+
+CmpPanel::NavigationFailureView CmpPanel::navigationFailure(int Index)
+{
+    NavigationFailureView View;
+    if (Index < 0 || Index >= vecTabStates.size()) return View;
+    const auto& Tab = *vecTabStates[Index];
+    if ((Tab.SystemView && !TagEditor(Index)) || qobject_cast<CRegistryDetailView*>(Tab.QuickView) || qobject_cast<CEnvironmentDetailView*>(Tab.QuickView)) return View;
+    auto* Model = static_cast<CFSModel*>(Tab.Model);
+    if (!Model || !Model->LastNavigationError()) return View;
+    View.fallback_ = Model->HasNavigationFallback() || Model->HasPlaceholder();
+    View.inline_ = !View.fallback_ && Tab.failedFile_;
+    View.page_ = !View.inline_;
+    const auto Here = QString::fromStdString(Model->WorkspaceLocation().root_);
+    View.path_ = QDir::toNativeSeparators(View.fallback_ || Tab.failedPath_.isEmpty() ? Here : Tab.failedPath_);
+    const auto Name = QFileInfo(QDir::fromNativeSeparators(View.path_)).fileName();
+    View.title_ = Name.isEmpty() ? View.path_ : Name;
+    if (!View.fallback_) View.previous_ = QDir::toNativeSeparators(Here);
+    return View;
+}
+
+void CmpPanel::applyFailureChrome()
+{
+    // 시안 er-01..03: 모델은 이전 위치에 둔 채(명령줄 프롬프트 = 이전 위치) 경로 막대 · 탭 제목만 실패한 대상으로 보인다.
+    // 오류가 닫히거나 다른 탭 · 다른 이동이면 평소 표시(syncPanelChrome)로 돌아간다.
+    if (!path_ || !tabs_) return;
+    auto* Bar = tabs_->tabBar();
+    for (int Index = 0; Index < vecTabStates.size() && Index < Bar->count(); ++Index) {
+        const auto Failure = navigationFailure(Index);
+        const auto Text = Failure.page_ && !Failure.fallback_ ? Failure.title_ : ui.tabWidget->tabText(Index);
+        if (Bar->tabText(Index) != Text) { QSignalBlocker Blocker(Bar); Bar->setTabText(Index, Text); }
+    }
+    const auto Failure = navigationFailure(ui.tabWidget->currentIndex());
+    const bool Shown = Failure.page_ && !Failure.fallback_;
+    if (Failure.page_) {
+        if (Shown) path_->setFullPath(Failure.path_);
+        path_->setTailError(true, tr("열지 못한 위치"));
+    } else path_->setTailError(false);
+    // 실패한 경로를 보이다가 그만 보이게 되면 평소 경로(보관 · 평면 · 검색 표시 포함)로 되돌린다.
+    if (failureChromeShown_ && !Shown) { failureChromeShown_ = false; syncPanelChrome(); return; }
+    failureChromeShown_ = Shown;
+}
+
+void CmpPanel::placeWorkspaceError(bool Page)
+{
+    // 빈 상태는 목록(탭 페이지) 위를 덮는다 — 목록은 그대로 두어 키보드 · 자동화가 '..' 행을 계속 쓸 수 있다.
+    if (Page) {
+        if (workspaceError_->parentWidget() != ui.tabWidget) {
+            ui.verticalLayout->removeWidget(workspaceError_);
+            workspaceError_->setParent(ui.tabWidget);
+        }
+        workspaceError_->setPlacement(fm::ui::ErrorPanel::Page);
+        workspaceError_->setGeometry(ui.tabWidget->rect());
+        workspaceError_->raise();
+    } else {
+        if (workspaceError_->parentWidget() == ui.tabWidget) {
+            workspaceError_->setParent(this);
+            const int At = ui.verticalLayout->indexOf(ui.tabWidget);
+            ui.verticalLayout->insertWidget(At >= 0 ? At : 3, workspaceError_);
+        }
+        workspaceError_->setPlacement(fm::ui::ErrorPanel::Inline);
+    }
+    workspaceError_->setVisible(true);
+}
+
+void CmpPanel::workspaceErrorAction(const QString& Id)
+{
+    const int Index = ui.tabWidget->currentIndex();
+    if (Index < 0 || Index >= vecTabStates.size() || !vecTabStates[Index]->Model) return;
+    const auto State = vecTabStates[Index];
+    auto* Model = static_cast<CFSModel*>(State->Model);
+    if (Id == "retry") {
+        // 실패한 이동을 다시(대화상자의 다시 시도와 같다). 자리 표시(드라이브 분리 · 복원 대기)는 원본을 다시 읽는다.
+        if (Model->HasPlaceholder() || !Model->RetryFailedNavigation()) RefreshSource(Index);
+    } else if (Id == "elevate") {
+        Model->RetryFailedNavigation(true);
+    } else if (Id == "back") {
+        // 이전 위치(남아 있는 목록)로 — 대화상자의 취소와 같다.
+        Model->DismissNavigationError();
+    } else if (Id == "parent") {
+        // 실패한 위치에 있으면(대체 목록) '..' 행 · 상위 폴더 명령과 같고, 이전 폴더에 머물렀으면 실패한 폴더의 상위로.
+        const auto Failed = State->failedPath_;
+        if (Model->HasNavigationFallback() || Model->HasPlaceholder() || Failed.isEmpty()) Model->ChangeDirectory("..");
+        else ChangeCurrentPath(QDir::toNativeSeparators(QFileInfo(QDir::fromNativeSeparators(Failed)).path()), {});
+    }
 }
 
 
@@ -643,6 +791,11 @@ void CmpPanel::SetFocusView( int TabIndex )
     if( View == nullptr )
         return;
 
+    // 목록 자리를 덮은 오류 화면(빈 상태)이면 그 아래 목록 대신 주 단추가 키보드를 받는다 — 패널 전환(Tab)으로
+    // 들어와도 보이는 곳에 포커스가 있다. 보이지 않는 목록에 두지 않는다.
+    if (View->GetViewMode() == CViewT::VM_GRID && TabIndex == ui.tabWidget->currentIndex() && workspaceError_
+        && workspaceError_->isVisible() && workspaceError_->parentWidget() == ui.tabWidget
+        && workspaceError_->focusPrimaryAction(Qt::TabFocusReason)) return;
     if( View->GetViewMode() == CViewT::VM_GRID || View->GetViewMode() == CViewT::VM_SYSTEM || View->GetViewMode() == CViewT::VM_QUICK
         || View->GetViewMode() == CViewT::VM_DETAIL )
         View->EnsureKeyboardFocusOnView();
@@ -1765,6 +1918,30 @@ void CmpPanel::resizeEvent( QResizeEvent* event )
 bool CmpPanel::eventFilter(QObject* Object, QEvent* Event)
 {
     if (Object == path_ && (Event->type() == QEvent::Resize || Event->type() == QEvent::Show)) updateNavigationProgress();
+    if (Object == ui.tabWidget && Event->type() == QEvent::Resize && workspaceError_ && workspaceError_->parentWidget() == ui.tabWidget)
+        workspaceError_->setGeometry(ui.tabWidget->rect());
+    // 오류 화면의 단추에서도 패널 전환 키(기본 Tab)는 반대 패널로 간다 — Qt 의 다음 단추 이동보다 먼저 받는다.
+    // 단추 사이는 ← → 로 옮긴다.
+    if (Event->type() == QEvent::KeyPress && workspaceError_ && Object->isWidgetType()
+        && workspaceError_->isAncestorOf(static_cast<QWidget*>(Object))) {
+        auto* Key = static_cast<QKeyEvent*>(Event);
+        if (hc::ui::CommandId(TyStCommandMgr::GetInstance()->Retrieve().value(Key->keyCombination())) == "hc.panel.switch") {
+            TyStCommandMgr::GetInstance()->InvokeCommand("hc.panel.switch", {});
+            return true;
+        }
+        if ((Key->key() == Qt::Key_Left || Key->key() == Qt::Key_Right) && Key->modifiers() == Qt::NoModifier) {
+            QList<QWidget*> Row;
+            for (const auto* Id : {"retry", "parent", "elevate", "back"})
+                if (auto* Button = workspaceError_->action(Id); Button && Button->isVisible() && Button->isEnabled()) Row.append(Button);
+            std::sort(Row.begin(), Row.end(), [](QWidget* A, QWidget* B) { return A->mapToGlobal(QPoint()).x() < B->mapToGlobal(QPoint()).x(); });
+            const auto At = Row.indexOf(static_cast<QWidget*>(Object));
+            if (At >= 0) {
+                const auto Next = At + (Key->key() == Qt::Key_Right ? 1 : -1);
+                if (Next >= 0 && Next < Row.size()) Row[Next]->setFocus(Qt::TabFocusReason);
+                return true;
+            }
+        }
+    }
     return QWidget::eventFilter(Object, Event);
 }
 
@@ -1876,7 +2053,8 @@ void CmpPanel::initializeUIs()
                                                     std::tuple{2, tr("레지스트리"), tr("키 · 값 편집"), "hc.system.registry.open"},
                                                     std::tuple{3, tr("환경 변수"), tr("적용 결과 · Path 점검"), "hc.navigate.systemEnvironment"}}) {
             const bool Here = Kind == 3 ? EnvironmentView() != nullptr : Kind == 2 ? RegistryView() != nullptr : Current && int(Current->ViewKind()) == Kind;
-            auto* Action = Drives->addAction(Label + '\t' + (Here ? tr("현재 위치") : Note));
+            // 시스템 보기는 주 메뉴(도구 › 시스템 도구)와 같은 단색 그림(시안 hc-08). 메뉴 안에서만 쓰는 액션이라 아이콘을 바로 단다.
+            auto* Action = Drives->addAction(fm::style::menuIcon(hc::ui::MenuIconKey(QString::fromLatin1(Id)), Drives), Label + '\t' + (Here ? tr("현재 위치") : Note));
             Action->setObjectName(QString("hc.location.") + Id);
             Action->setCheckable(true);
             Action->setChecked(Here);
@@ -1902,7 +2080,9 @@ void CmpPanel::initializeUIs()
     viewMode_->setObjectName("hc.panelViewMode"); viewMode_->setSegmentSize(fm::ui::SegmentedControl::Compact);
     viewMode_->setCurrentIndex(0);
     viewMode_->setItemToolTips({tr("한 줄 목록"), tr("이름 우선 두 줄 목록"), tr("설정의 패널 폭과 잘린 이름 비율로 1줄/2줄을 전환합니다."), tr("이미지 타일 보기 · Ctrl+휠로 크기를 변경합니다.")});
-    ui.horizontalLayout->insertWidget(ui.horizontalLayout->count() - 1, viewMode_);
+    // 남는 폭은 .ui 의 끝 간격(horizontalSpacer)이 받는다 — 세그먼트는 그 뒤, 도구 줄 오른쪽 끝에 붙어 아래 경로 줄의
+    // 방문 기록 단추와 오른쪽 끝이 맞는다(Carbon 시안 .ptool · .ppath).
+    ui.horizontalLayout->addWidget(viewMode_);
     // 평면: 목록 방식 조각 오른쪽 끝의 켜고 끄는 조각(굵은 구분선 뒤)과 ▾ 조각. 목록 방식과 별개로 켜진다.
     // ▾: 평면 보기 옵션(표시 대상 · 깊이 · 정션)과 평면 폴더 세트. 평면 중이면 바꾸는 즉시 다시 열거한다.
     auto* FlatMenu = new QMenu(viewMode_); FlatMenu->setObjectName("hc.panelFlatMenu");
@@ -1928,20 +2108,40 @@ void CmpPanel::initializeUIs()
             if (!View->SetListMode(QStringList{"one-line", "two-line", "auto", "thumbnails"}.value(Index))) syncPanelChrome();
         }
     });
-    auto* Controls = new QWidget(this); auto* Layout = new QHBoxLayout(Controls);
+    auto* Controls = pathRow_ = new QWidget(this); Controls->setObjectName("hc.panelPathRow"); auto* Layout = new QHBoxLayout(Controls);
     Layout->setContentsMargins(0, 0, 0, 0); Layout->setSpacing(2);
     path_ = new hc::ui::PanelPathBar(Controls); path_->setObjectName("hc.panelPath");
     connect(path_, &hc::ui::PanelPathBar::activated, this, &CmpPanel::sig_NotifyPanelActivated);
     history_ = new QComboBox(this); history_->setObjectName("hc.workspaceHistory"); history_->hide();
-    historyButton_ = new QToolButton(Controls); historyButton_->setText(QStringLiteral("▾"));
+    // 방문 기록: 경로 칸 옆 아이콘 단추. 바로 위 평면 ▾ 조각과 크기 · 꺾쇠가 같다(테마가 바뀌면 다시 맞춘다).
+    // 메뉴는 누를 때 직접 띄운다 — setMenu 를 쓰면 스타일이 메뉴 표시 꺾쇠를 하나 더 그린다.
+    // 눌러도 목록의 포커스를 가져가지 않는다(Tab 으로만).
+    auto* History = new fm::ui::Button(Controls); historyButton_ = History;
+    History->setCompact(true); History->setAutoDefault(false);
     historyButton_->setObjectName("hc.panelHistory"); historyButton_->setToolTip(tr("방문 기록"));
-    historyButton_->setFixedSize(24, 24);
-    historyButton_->setAccessibleName(tr("방문 기록")); historyButton_->setPopupMode(QToolButton::InstantPopup);
-    auto* HistoryMenu = new QMenu(historyButton_); historyButton_->setMenu(HistoryMenu);
+    historyButton_->setFocusPolicy(Qt::TabFocus);
+    historyButton_->setAccessibleName(tr("방문 기록"));
+    const auto MatchFlatArrow = [this] {
+        auto* Arrow = viewMode_ ? viewMode_->toggleMenuButton() : nullptr;
+        if (!Arrow || !historyButton_) return;
+        historyButton_->setFixedSize(Arrow->maximumWidth(), Arrow->sizeHint().height());
+        historyButton_->setIcon(Arrow->icon()); historyButton_->setIconSize(Arrow->iconSize());
+    };
+    MatchFlatArrow();
+    // 조각 아이콘은 같은 신호에서 다시 만들어진다 — 그 뒤에 옮긴다.
+    connect(&fm::style::ThemeManager::instance(), &fm::style::ThemeManager::changed, this, MatchFlatArrow, Qt::QueuedConnection);
+    auto* HistoryMenu = new QMenu(historyButton_); HistoryMenu->setObjectName("hc.panelHistoryMenu");
+    connect(historyButton_, &QPushButton::clicked, this, [this, HistoryMenu] {
+        HistoryMenu->popup(historyButton_->mapToGlobal(QPoint(0, historyButton_->height())));
+    });
     connect(history_, &QComboBox::activated, this, &CmpPanel::navigateHistoryIndex);
     connect(HistoryMenu, &QMenu::aboutToShow, this, [this, HistoryMenu] {
         HistoryMenu->clear(); const auto State = retrieveFocusState();
-        for (int Index = int(State->workspace_.history_.size()) - 1; Index >= 0; --Index) {
+        // 최대 10개. 보통은 최근 10개, 뒤로 많이 간 상태면 현재 위치를 품은 10개를 보인다.
+        const int Last = int(State->workspace_.history_.size()) - 1;
+        const int Newest = std::min(Last, std::max(State->workspace_.historyIndex_ + 4, HistoryMenuItems - 1));
+        const int Oldest = std::max(0, Newest - (HistoryMenuItems - 1));
+        for (int Index = Newest; Index >= Oldest; --Index) {
             auto* Action = HistoryMenu->addAction(QString::fromStdString(State->workspace_.history_[Index].root_));
             Action->setCheckable(true); Action->setChecked(Index == State->workspace_.historyIndex_);
             connect(Action, &QAction::triggered, this, [this, Index] { navigateHistoryIndex(Index); });
@@ -1978,18 +2178,62 @@ void CmpPanel::initializeUIs()
           ui.tabWidget->tabBar()->moveTab(From, To); vecTabStates.move(From, To); }
         on_tabWidget_currentChanged(ui.tabWidget->currentIndex()); emit sigViewSettingsChanged();
     });
-    auto* Notice = new QWidget(this); auto* NoticeLayout = new QHBoxLayout(Notice); NoticeLayout->setContentsMargins(0, 0, 0, 0);
-    workspaceStatus_ = new QLabel(Notice); workspaceStatus_->setWordWrap(true); workspaceStatus_->setTextFormat(Qt::PlainText);
-    retry_ = new QPushButton(tr("다시 시도"), Notice); retry_->setObjectName("hc.workspaceRetry");
-    NoticeLayout->addWidget(workspaceStatus_, 1); NoticeLayout->addWidget(retry_); ui.verticalLayout->insertWidget(3, Notice);
-    Notice->hide();
-    connect(retry_, &QPushButton::clicked, this, [this] { RefreshSource(ui.tabWidget->currentIndex()); });
+    workspaceError_ = new fm::ui::ErrorPanel(fm::ui::ErrorPanel::Inline, this); workspaceError_->setObjectName("hc.workspaceError");
+    workspaceError_->setClosable(true);
+    workspaceError_->addAction("parent", tr("상위 폴더로"), fm::ui::ErrorPanel::Primary)->setObjectName("hc.workspaceParent");
+    workspaceError_->addAction("back", tr("이전 위치로"))->setObjectName("hc.workspaceBack");
+    workspaceError_->addAction("elevate", tr("관리자 권한으로 재시도"))->setObjectName("hc.workspaceElevate");
+    hc::ui::SetElevationButtonIcon(workspaceError_->action("elevate"));
+    retry_ = workspaceError_->addAction("retry", tr("다시 시도"), fm::ui::ErrorPanel::Ghost); retry_->setObjectName("hc.workspaceRetry");
+    ui.verticalLayout->insertWidget(3, workspaceError_);
+    workspaceError_->hide();
+    connect(workspaceError_, &fm::ui::ErrorPanel::actionTriggered, this, &CmpPanel::workspaceErrorAction);
+    for (auto* Button : workspaceError_->findChildren<QAbstractButton*>()) Button->installEventFilter(this);
+    // 알림 띠의 닫기 = 이 폴더에 머물며 오류를 접는다(대화상자 취소와 같다).
+    connect(workspaceError_, &fm::ui::ErrorPanel::closeRequested, this, [this] { workspaceErrorAction("back"); });
+    ui.tabWidget->installEventFilter(this);
     status_ = new fm::ui::PanelStatusBar(this); status_->setObjectName("hc.panelStatus"); ui.verticalLayout->addWidget(status_);
+    applyChromeMetrics();
+    connect(&fm::style::ThemeManager::instance(), &fm::style::ThemeManager::changed, this, &CmpPanel::applyChromeMetrics);
+    connect(&fm::style::ThemeManager::instance(), &fm::style::ThemeManager::fontsChanged, this, &CmpPanel::applyChromeMetrics);
     auto State = std::make_shared<TyTabState>(); State->Index = 0;
     State->workspace_.id_ = QUuid::createUuid().toString(QUuid::WithoutBraces);
     State->workspace_.location_ = {hc::storage::LocatorKind::Local, QDir::toNativeSeparators(QDir::homePath()).toStdString()};
     State->pending_ = true; vecTabStates.append(State);
     QSignalBlocker Blocker(ui.tabWidget); ui.tabWidget->addTab(new QWidget(this), tr("새 탭"));
+}
+
+void CmpPanel::applyChromeMetrics()
+{
+    // 종이색 패널 띠(Carbon 시안 SPEC 8 · bases/main.html .pnl): 탭 32 · 도구 줄 32(드라이브 · 세그먼트 xs 24 가운데, 사이 8,
+    // 여유 공간 12 px 보조 글자) · 경로 줄 32(xs 칸 24) + 아래 8 · 목록 · 상태 24. 띠 사이 간격은 없다.
+    // 다른 디자인은 예전 값(간격 2 · 줄은 내용 높이).
+    const auto& Colors = fm::style::themeColorsFor(this);
+    const bool Paper = Colors.isPaperFluent();
+    ui.verticalLayout->setSpacing(Paper ? 0 : 2);
+    ui.horizontalLayout->setSpacing(Paper ? 8 : 4);
+    const auto Band = [Paper](QWidget* Widget, int Height) {
+        if (!Widget) return;
+        if (Paper) Widget->setFixedHeight(Height);
+        else { Widget->setMinimumHeight(0); Widget->setMaximumHeight(QWIDGETSIZE_MAX); }
+    };
+    Band(ui.frmHDR, 32);
+    Band(pathRow_, 32 + 8);
+    // 경로 줄의 좌우는 도구 줄(탭 줄 안쪽 여백)과 같게 — 경로 칸 왼쪽이 드라이브 단추와, 방문 기록 단추 오른쪽이
+    // 세그먼트 오른쪽과 맞는다. 경로 칸과 단추 사이는 도구 줄과 같은 8.
+    if (pathRow_) {
+        const auto Inset = tabs_->layout()->contentsMargins();
+        pathRow_->layout()->setContentsMargins(Inset.left(), 0, Inset.right(), Paper ? 8 : 0);
+        pathRow_->layout()->setSpacing(Paper ? 8 : 2);
+    }
+    if (Paper) {
+        ui.lblVolumeStatus->setFont(fm::style::pixelFont(font(), 12));
+        auto Palette = ui.lblVolumeStatus->palette(); Palette.setColor(QPalette::WindowText, Colors[fm::style::Token::Fg2]);
+        ui.lblVolumeStatus->setPalette(Palette);
+    } else if (ui.lblVolumeStatus->testAttribute(Qt::WA_SetFont)) {
+        ui.lblVolumeStatus->setFont(QFont()); ui.lblVolumeStatus->setAttribute(Qt::WA_SetFont, false);
+        ui.lblVolumeStatus->setPalette(QPalette()); ui.lblVolumeStatus->setAttribute(Qt::WA_SetPalette, false);
+    }
 }
 
 QString CmpPanel::CurrentPath() const
@@ -2441,6 +2685,8 @@ void CmpPanel::navigateHistoryIndex(int Index)
 void CmpPanel::syncPanelChrome()
 {
     if (!tabs_) return;
+    // 실패 꼬리는 파일 보기에서만(아래 파일 보기 갈래가 다시 정한다). 다른 보기 · 상세는 평소 경로.
+    if (path_) path_->setTailError(false);
     applySystemTitle(CurrentTabIndex());
     auto* Bar = tabs_->tabBar(); QSignalBlocker Blocker(Bar);
     // 탭의 위치 종류 아이콘(시안3) — 경로 글자만 보고 정한다(UI 스레드에서 볼륨을 조회하지 않는다).
@@ -2465,7 +2711,10 @@ void CmpPanel::syncPanelChrome()
     while (Bar->count() > vecTabStates.size()) Bar->removeTab(Bar->count() - 1);
     for (int Index = 0; Index < vecTabStates.size(); ++Index) {
         if (Index >= Bar->count()) Bar->addTab(ui.tabWidget->tabText(Index));
-        if (Bar->tabText(Index) != ui.tabWidget->tabText(Index)) Bar->setTabText(Index, ui.tabWidget->tabText(Index));
+        // 이동 실패(빈 상태)인 탭은 실패한 폴더 이름(시안 er-01 탭 '없는 폴더') — 표시만, 저장 · 작업 공간 이름은 그대로.
+        const auto Failure = navigationFailure(Index);
+        const auto TabText = Failure.page_ && !Failure.fallback_ ? Failure.title_ : ui.tabWidget->tabText(Index);
+        if (Bar->tabText(Index) != TabText) Bar->setTabText(Index, TabText);
         if (Bar->tabToolTip(Index) != ui.tabWidget->tabToolTip(Index)) Bar->setTabToolTip(Index, ui.tabWidget->tabToolTip(Index));
         if (Bar->tabData(Index) != vecTabStates[Index]->workspace_.id_) Bar->setTabData(Index, vecTabStates[Index]->workspace_.id_);
         tabs_->setTabGlyph(Index, TabGlyph(Index));
@@ -2527,6 +2776,12 @@ void CmpPanel::syncPanelChrome()
         DisplayPath = ArchiveDisplayPath(SearchModel->WorkspaceLocation());
     }
     path_->setFullPath(Everything ? tr("색인 검색 · %1").arg(SearchModel->EverythingQuery()) : DisplayPath, !Everything);
+    // 이동 실패 표시(경로 막대 실패 꼬리 · 실패한 경로)는 평소 경로 위에 덮는다.
+    if (const auto Failure = navigationFailure(ui.tabWidget->currentIndex()); Failure.page_) {
+        if (!Failure.fallback_) path_->setFullPath(Failure.path_);
+        path_->setTailError(true, tr("열지 못한 위치"));
+        failureChromeShown_ = !Failure.fallback_;
+    } else { path_->setTailError(false); failureChromeShown_ = false; }
     syncFlatChrome();
     { QSignalBlocker ViewBlocker(viewMode_);
       auto* View = static_cast<CGridView*>(retrieveFocusState()->View);
@@ -2898,14 +3153,29 @@ void CmpPanel::processPanelStatusText()
         const auto First = Model->rowCount() ? Model->GetFileInfo(Model->index(0, 0)) : nullptr;
         const int ParentCount = First && First->Name_ == ".." ? 1 : 0;
         const int FolderCount = std::max(0, State->footerDirectoryCount_ - ParentCount);
-        status_->setLeftText(Model->IsLoading() && !Model->IsAutomaticRefresh() ? (State->navigationStatus_.isEmpty() ? tr("목록 조회 중…") : State->navigationStatus_) : Model->LastNavigationError()
-            ? (Model->LastNavigationError()->category_ == hc::storage::ErrorCategory::Cancelled ? tr("목록 조회 취소 · 다시 시도하십시오") : tr("목록 조회 실패 · 다시 시도하십시오")) :
+        // 실패: 종류 · 시도 시각(시안 er-01 .pstat "찾을 수 없음 · 15:42:10에 시도"). 코드는 오류 화면 세부 정보에만.
+        const auto FailureText = [&]() -> QString {
+            const auto Failure = Model->LastNavigationError();
+            using hc::storage::ErrorCategory;
+            const auto Where = QString::fromStdString(Model->WorkspaceLocation().root_);
+            const bool Network = hc::ui::DescribeNavigationError(*Failure, Where).network_ || QDir::toNativeSeparators(Where).startsWith(QLatin1String("\\\\"));
+            const auto Kind = Failure->category_ == ErrorCategory::Cancelled ? tr("목록 조회 취소") : Failure->category_ == ErrorCategory::NotFound ? tr("찾을 수 없음")
+                : Failure->category_ == ErrorCategory::AccessDenied ? tr("접근 거부") : Network ? tr("연결 실패") : tr("목록 조회 실패");
+            return State->failedAt_.isValid() ? tr("%1 · %2에 시도").arg(Kind, QLocale().toString(State->failedAt_.time(), QStringLiteral("HH:mm:ss"))) : Kind;
+        };
+        // 알림 띠(파일로 연 압축 실패)는 폴더 목록이 멀쩡하므로 평소 상태 줄(시안 er-04).
+        const auto Failure = navigationFailure(ui.tabWidget->currentIndex());
+        status_->setLeftText(Model->IsLoading() && !Model->IsAutomaticRefresh() ? (State->navigationStatus_.isEmpty() ? tr("목록 조회 중…") : State->navigationStatus_) : Model->LastNavigationError() && Failure.page_
+            ? FailureText() :
             tr("파일 %1 / %2개 선택 · %3 / %4").arg(State->SelectedFileCount).arg(State->footerFileCount_)
             .arg(GetFormattedSizeText(State->SelectedSize, SizeStyle), GetFormattedSizeText(State->footerTotalSize_, SizeStyle)));
         status_->setRightText((Search().isEmpty() ? tr("폴더 %1개").arg(FolderCount) : tr("검색 결과 %1개").arg(std::max(0, State->ProxyModel->rowCount() - ParentCount))) + " · " + ColumnSource);
         status_->setToolTip(ui.lblStatus->text());
         if (auto* Grid=qobject_cast<CGridView*>(State->View); Grid && Grid->HasRuleTargets())
             status_->setRightText(tr("점선 행 = 정리 미리보기 · 아직 쓰지 않음"));
+        // 빈 상태 오류가 목록을 덮는 동안 오른쪽은 모델이 머문 곳(시안 er-01 .pstat '이전 위치').
+        if (Model->LastNavigationError() && Failure.page_ && !Failure.fallback_ && !Failure.previous_.isEmpty())
+            status_->setRightText(tr("이전 위치: %1").arg(Failure.previous_));
     }
 }
 

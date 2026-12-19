@@ -114,7 +114,7 @@ void PanelPathBar::SetBreadcrumbsEnabled(bool Enabled)
 
 void PanelPathBar::layoutCrumbs()
 {
-    const QFontMetrics Metrics(fm::style::pixelFont(font(), 13));
+    const QFontMetrics Metrics(fm::style::pixelFont(font(), PathPx()));
     const int Available = qMax(0, width() - 8), Arrow = 18, Overflow = 26;
     int Total = 0;
     for (auto& Crumb : crumbs_) {
@@ -150,7 +150,7 @@ int PanelPathBar::hitAt(const QPoint& Position) const
 bool PanelPathBar::overPath(const QPoint& Position) const
 {
     const auto TextRect = rect().adjusted(4, 2, -4, -2);
-    const QFontMetrics Metrics(fm::style::pixelFont(font(), 13));
+    const QFontMetrics Metrics(fm::style::pixelFont(font(), PathPx()));
     return TextRect.contains(Position) && Position.x() < 4 + qMin(TextRect.width(), Metrics.horizontalAdvance(fullPath_));
 }
 
@@ -177,7 +177,7 @@ void PanelPathBar::paintEvent(QPaintEvent* Event)
     Painter.setClipRect(rect().adjusted(4, 2, -4, -2));
     if (!Paper) Painter.fillRect(rect().adjusted(4, 2, -4, -2), Filled ? Colors[Token::Accent] : Colors[Token::Field]);
     else Painter.fillRect(rect().adjusted(4, 2, -4, -3), Colors[Token::Field]);
-    Painter.setFont(fm::style::pixelFont(font(), 13));
+    Painter.setFont(fm::style::pixelFont(font(), PathPx()));
     const auto Draw = [&](QRect Area, int Hit, const QString& Text, bool Arrow) {
         const bool Hot = Hit == hover_ || (hasFocus() && Hit == keyboard_);
         if (Hot && Paper) {
@@ -189,7 +189,9 @@ void PanelPathBar::paintEvent(QPaintEvent* Event)
             Painter.setPen(Filled ? Colors[Token::OnAccent] : Colors[Token::Accent]);
             Painter.drawRect(Area.adjusted(0, 0, -1, -1));
         }
-        const auto Foreground = Filled ? Colors[Token::OnAccent] : Paper && Hot ? Colors[Token::AccentFg] : Colors[Token::Fg];
+        // 열지 못한 위치(tailError): 마지막 조각만 오류색 — 앞 조각은 평소처럼 눌러 그 위치로 간다.
+        const bool FailedTail = tailError() && !Arrow && Hit == (int(crumbs_.size()) - 1) * 2;
+        const auto Foreground = Filled ? Colors[Token::OnAccent] : Paper && Hot ? Colors[Token::AccentFg] : FailedTail ? Colors[Token::Danger] : Colors[Token::Fg];
         Painter.setPen(Foreground);
         if (Arrow) fm::style::paintGlyph(&Painter, fm::style::Glyph::ChevronRight, QRectF(Area.center().x() - 5, Area.center().y() - 5, 10, 10), Foreground);
         else Painter.drawText(Area.adjusted(6, 0, -6, 0), Qt::AlignVCenter, Painter.fontMetrics().elidedText(Text, Qt::ElideMiddle, qMax(0, Area.width() - 12)));

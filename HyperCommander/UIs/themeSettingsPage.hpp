@@ -4,6 +4,7 @@
 #include <QtWidgets>
 #include "UniqueLibs/qtMessageDialog.hpp"
 #include <fmwidgets/Card.h>
+#include <fmwidgets/CardForm.h>
 #include <fmwidgets/DialogHeader.h>
 #include <fmwidgets/SettingsWidgets.h>
 #include <fmstyle/ColorScheme.h>
@@ -82,7 +83,8 @@ public:
         auto* Right = new QWidget; Scroll->setWidget(Right); auto* Rows = new QVBoxLayout(Right);
         Scroll->setMinimumWidth(300); Split->setStretchFactor(0, 0); Split->setStretchFactor(1, 1); Split->setSizes({280, 560});
         auto* Editor = new QGroupBox(Right); editor_ = Editor; Editor->setObjectName("hc.theme.editor"); auto* Form = new QFormLayout(Editor); editorForm_ = Form; Form->setRowWrapPolicy(QFormLayout::WrapLongRows); Rows->addWidget(Editor);
-        Form->setContentsMargins(14, 12, 14, 12); Form->setVerticalSpacing(8);
+        // 좁은 카드: 레이블 열 128 + 16. 범위 · 동작 단추 줄과 체크박스 줄은 칸 열에서 시작한다(시안 12차).
+        fm::ui::setupCardForm(Form, fm::ui::cardform::kNarrowLabelWidth);
         title_ = new QLabel(Editor); title_->setWordWrap(true); title_->hide();
         // One row: picker · HEX value; the next row: scope and the automatic / direct actions.
         auto* ColorRow = new QHBoxLayout; ColorRow->setSpacing(8);
@@ -91,12 +93,12 @@ public:
         hex_ = new QLineEdit(Editor); hc::theme::BindCodeFont(hex_); hex_->setObjectName("hc.theme.hex"); hex_->setAccessibleName(tr("색상 값")); hex_->setMaximumWidth(120); HexCaption->setBuddy(hex_); ColorRow->addWidget(hex_);
         Form->addRow(tr("색 선택"), ColorRow);
         scope_ = new QLabel(Editor); scope_->setObjectName("hc.theme.scope"); scope_->setWordWrap(true);
-        auto* ColorActions = new QHBoxLayout; ColorActions->setSpacing(6); ColorActions->addWidget(scope_, 1); Form->addRow(ColorActions);
+        auto* ColorActions = new QHBoxLayout; ColorActions->setSpacing(6); ColorActions->addWidget(scope_, 1); fm::ui::addFieldRow(Form, ColorActions);
         auto* ResetColor = new QPushButton(tr("자동으로"), Editor); ResetColor->setObjectName("hc.theme.resetColor"); ColorActions->addWidget(ResetColor);
         direct_ = new QPushButton(tr("직접 지정"), Editor); direct_->setObjectName("hc.theme.direct"); ColorActions->addWidget(direct_);
         source_ = new QPushButton(tr("기준 색 편집"), Editor); source_->setObjectName("hc.theme.source"); ColorActions->addWidget(source_);
         picker_ = new fm::ui::AccentPicker(Editor); Form->addRow(tr("강조색 견본"), picker_);
-        follow_ = new QCheckBox(tr("강조색과 연동"), Editor); follow_->setObjectName("hc.theme.follow"); Form->addRow(follow_);
+        follow_ = new fm::ui::WrapCheckBox(tr("강조색과 연동"), Editor); follow_->setObjectName("hc.theme.follow"); fm::ui::addFieldRow(Form, follow_);
         derived_ = new QLabel(Editor); derived_->setTextFormat(Qt::PlainText); derived_->setWordWrap(true); Form->addRow(derived_);
         derivedTable_ = new QTableWidget(0, 3, Editor); derivedTable_->setObjectName("hc.theme.derived"); derivedTable_->setHorizontalHeaderLabels({tr("파생 색"), tr("값"), tr("규칙 · 출처")});
         derivedTable_->verticalHeader()->hide(); derivedTable_->setEditTriggers(QAbstractItemView::NoEditTriggers); derivedTable_->setSelectionMode(QAbstractItemView::NoSelection);
@@ -113,7 +115,7 @@ public:
         contrastTable_ = new QTableWidget(0, 3, contrastCard_); contrastTable_->setObjectName("hc.theme.contrastTable"); contrastTable_->setHorizontalHeaderLabels({tr("검사 항목"), tr("대비"), tr("결과")});
         contrastTable_->verticalHeader()->hide(); contrastTable_->setEditTriggers(QAbstractItemView::NoEditTriggers); contrastTable_->setSelectionMode(QAbstractItemView::NoSelection);
         contrastTable_->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch); ContrastRows->addWidget(contrastTable_);
-        fix_ = new QCheckBox(tr("파생 색의 대비 자동 보정"), Editor); fix_->setToolTip(tr("직접 지정한 색은 보정하지 않습니다.")); fix_->setObjectName("hc.theme.fixContrast"); Form->addRow(fix_);
+        fix_ = new fm::ui::WrapCheckBox(tr("파생 색의 대비 자동 보정"), Editor); fix_->setToolTip(tr("직접 지정한 색은 보정하지 않습니다.")); fix_->setObjectName("hc.theme.fixContrast"); fm::ui::addFieldRow(Form, fix_);
         Rows->addStretch();
         status_ = new QLabel(this); status_->setObjectName("hc.theme.status"); status_->setTextFormat(Qt::PlainText); status_->setWordWrap(true); Root->addWidget(status_);
         connect(variant_, &QComboBox::currentIndexChanged, this, [this] { refresh(selected()); });

@@ -115,7 +115,10 @@ namespace hc::document
         open_ = new QPushButton( tr( "별도 문서로 열기" ), buttons_ ); open_->setObjectName( QStringLiteral( "recoveryManager.open" ) );
         fm::style::setButtonRole( open_, fm::style::ButtonRole::Primary );
         auto* Close = new QPushButton( tr( "닫기" ), buttons_ ); Close->setObjectName( QStringLiteral( "recoveryManager.close" ) );
-        Normal->addWidget( delete_ ); Normal->addWidget( count_ ); Normal->addStretch( 1 ); Normal->addWidget( apply_ ); Normal->addWidget( open_ ); Normal->addWidget( Close );
+        Normal->addWidget( delete_ ); Normal->addWidget( count_ ); Normal->addStretch( 1 );
+        // 종이색 바닥 줄은 Carbon 시안 ed-x-recovery .df 순서(닫기 · 반영 · 별도 문서로 열기 — 주 단추가 오른쪽 끝). Tab 은 보이는 순서.
+        if( fm::style::themeColorsFor( this ).isPaperFluent() ) { Normal->addWidget( Close ); Normal->addWidget( apply_ ); Normal->addWidget( open_ ); setTabOrder( Close, apply_ ); setTabOrder( apply_, open_ ); }
+        else { Normal->addWidget( apply_ ); Normal->addWidget( open_ ); Normal->addWidget( Close ); }
         confirm_ = new QWidget( Footer->parentWidget() ); auto* Confirm = new QHBoxLayout( confirm_ ); Confirm->setContentsMargins( 0, 0, 0, 0 ); Confirm->setSpacing( 8 );
         confirmText_ = new QLabel( confirm_ ); confirmText_->setWordWrap( true ); confirmText_->setObjectName( QStringLiteral( "recoveryManager.confirmText" ) );
         auto* Back = new QPushButton( tr( "돌아가기" ), confirm_ ); Back->setObjectName( QStringLiteral( "recoveryManager.back" ) );

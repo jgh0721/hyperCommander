@@ -213,6 +213,33 @@ private slots:
         QTRY_COMPARE(Skipped, Key == Qt::Key_S ? 1 : 0); QTRY_COMPARE(SkippedAll, Key == Qt::Key_K ? 1 : 0);
         QTRY_COMPARE(Accepted.count(), Key == Qt::Key_O ? 1 : 0); QTRY_COMPARE(Rejected.count(), Key == Qt::Key_C ? 1 : 0);
     }
+    void footerTabOrderFollowsLayout()
+    {
+        // 종이색 바닥 줄은 취소 · 확인(주 단추가 오른쪽 끝) — Tab 도 보이는 순서: 본문 마지막 칸 → 백그라운드로 → 취소 → 확인.
+        // 처음 포커스(앱이 정한 입력)와 기본 단추(확인)는 그대로.
+        auto& Theme = fm::style::ThemeManager::instance();
+        const auto OldDesign = Theme.design();
+        const auto Restore = qScopeGuard([&] { Theme.setDesign(OldDesign); });
+        Theme.setDesign(fm::style::Design::PaperFluent);
+        if (!Theme.isInstalled()) Theme.install(*qApp);
+        struct TabDialog : hc::ui::DialogShell { using DialogShell::DialogShell; using DialogShell::AddBackgroundButton; };
+        TabDialog Dialog("tab order");
+        auto* Edit = new QLineEdit(&Dialog); Dialog.BodyLayout()->addWidget(Edit); Dialog.SetInitialInput(Edit);
+        auto* Last = new QComboBox(&Dialog); Last->addItems({"A", "B"}); Dialog.BodyLayout()->addWidget(Last);
+        auto* Background = Dialog.AddBackgroundButton("hc.test.background", [] {});
+        const auto NextTab = [](QWidget* From) {
+            QWidget* Walk = From;
+            do Walk = Walk->nextInFocusChain(); while (Walk != From && !(Walk->focusPolicy() & Qt::TabFocus));
+            return Walk;
+        };
+        Dialog.show(); QVERIFY(QTest::qWaitForWindowExposed(&Dialog));
+        QVERIFY(Dialog.CancelButton()->x() < Dialog.AcceptButton()->x());
+        QCOMPARE(NextTab(Last), static_cast<QWidget*>(Background));
+        QCOMPARE(NextTab(Background), static_cast<QWidget*>(Dialog.CancelButton()));
+        QCOMPARE(NextTab(Dialog.CancelButton()), static_cast<QWidget*>(Dialog.AcceptButton()));
+        QCOMPARE(Dialog.focusWidget(), static_cast<QWidget*>(Edit));
+        QVERIFY(Dialog.AcceptButton()->isDefault());
+    }
     void dialogLettersPreserveInputAndValidation()
     {
         hc::ui::DialogShell Dialog("input");

@@ -40,6 +40,8 @@
 #include <QListWidget>
 #include <QPushButton>
 #include <QScrollArea>
+#include <QScrollBar>
+#include <QStyle>
 #include <QSpinBox>
 #include <QStackedWidget>
 #include <QVBoxLayout>
@@ -64,6 +66,7 @@
 #include <Scintilla.h>
 #include <fmstyle/StyleProps.h>
 #include <fmstyle/ThemeManager.h>
+#include <fmwidgets/CardForm.h>
 #include <fmwidgets/DialogHeader.h>
 #include <fmwidgets/Banner.h>
 #include <fmwidgets/Glyph.h>
@@ -352,6 +355,8 @@ DocumentSettingsDialog::DocumentSettingsDialog(QString Path, const QList<QAction
     auto Card = [](QVBoxLayout* Column, const QString& Title) {
         auto* Group = new QGroupBox(Title, Column->parentWidget()); auto* Form = new QFormLayout(Group);
         Form->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow); Form->setRowWrapPolicy(QFormLayout::WrapLongRows);
+        // 카드 여백 16 · 레이블 열 160 + 16 · 줄 간격 8(시안 ed-30-preferences — HC 환경 설정 카드와 같다)
+        fm::ui::setupCardForm(Form);
         Column->addWidget(Group); return Form;
     };
     auto Note = [this](QFormLayout* Form, const QString& Text) {
@@ -618,7 +623,8 @@ DocumentSettingsDialog::DocumentSettingsDialog(QString Path, const QList<QAction
         auto* Name = new QLabel(Command.label_, Block); Name->setWordWrap(true); Names->addWidget(Name);
         auto* Meta = new QLabel(tr("기본값 %1").arg(Command.key_.isEmpty() ? tr("없음") : QKeySequence(Command.key_).toString(QKeySequence::NativeText)), Block); Meta->setObjectName("shortcutMeta"); Meta->setProperty("scopeLabel", DocumentShortcutRegistry::ScopeLabel(Command.scope_));
         Meta->setForegroundRole(QPalette::PlaceholderText); Names->addWidget(Meta);
-        auto* Field = new QKeySequenceEdit(Block); Field->setClearButtonEnabled(true); Field->setMaximumSequenceLength(2); Field->setMinimumWidth(140);
+        // 키 칸은 고정 폭: 값이 있을 때만 지우기 단추가 생겨 크기 힌트가 달라지므로, 최소 폭만 주면 줄마다 칸 너비가 달라진다.
+        auto* Field = new QKeySequenceEdit(Block); Field->setClearButtonEnabled(true); Field->setMaximumSequenceLength(2); Field->setFixedWidth(200);
         const auto Key = "documentViews/shortcuts/bindings/" + Command.id_;
         Field->setObjectName(Key); Field->setProperty("defaultValue", Command.key_); Field->setProperty("shortcutScope", Command.scope_); Field->setAccessibleName(Command.label_); Name->setBuddy(Field);
         controls_[Key] = Field; RowLayout->addWidget(Field);
@@ -702,6 +708,8 @@ DocumentSettingsDialog::DocumentSettingsDialog(QString Path, const QList<QAction
     auto* Reading = Card(EpubPage, tr("읽기 기본값 · 모든 책"));
     epubSettings_=new hc::epub::poc::ReadingSettings(hc::defaults::edit::EpubReadingFile(QFileInfo(path_).absolutePath()),QString(64,'0'),"light",this);
     epubSettings_->setObjectName("epubGlobalSettings");epubSettings_->SetGlobalOnly();Reading->addRow(epubSettings_);
+    // 탭 일곱 개를 HC 탭 크기 그대로 모두 보인다. 줄임표 · 넘김 단추 대신 창 폭이 탭 줄에 맞춰 넓어진다(fitDefaultWidth).
+    if (auto* ReadingTabs = epubSettings_->findChild<QTabWidget*>()) { ReadingTabs->setUsesScrollButtons(false); ReadingTabs->setElideMode(Qt::ElideNone); }
     EpubPage->addStretch();
     auto* Markdown=Page(tr("마크다운"),tr("미리보기 글꼴과 문법, 개요 및 소스·본문 동기화를 설정합니다."));
     auto* MdFonts=Card(Markdown,tr("미리보기 글꼴 (.MD)"));
@@ -1042,6 +1050,10 @@ DocumentSettingsDialog::DocumentSettingsDialog(QString Path, const QList<QAction
         SampleEditor->setObjectName("sqliteFontSampleEditor"); SampleEditor->setTextInteractionFlags(Qt::NoTextInteraction);
         auto* SampleGrid = new QLabel(QStringLiteral("TrackId   Name                      Milliseconds\n      1   For Those About To Rock        343719"), this);
         SampleGrid->setObjectName("sqliteFontSampleGrid");
+        // 견본은 편집기 글꼴 크기(pt)로 그려 한 줄이 페이지보다 넓어지기 쉽다 — 페이지를 가로로 밀지 않게 SQL 은 줄을 바꾸고,
+        // 열을 맞춘 표 견본은 카드 폭을 넘는 끝만 가린다.
+        SampleEditor->setWordWrap(true);
+        SampleGrid->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
         SampleCard->addRow(SampleEditor); SampleCard->addRow(SampleGrid);
         auto* FollowText = qobject_cast<QCheckBox*>(controls_[SqliteFont + "editorFollowText"]);
         auto* GridMode = qobject_cast<QComboBox*>(controls_[SqliteFont + "grid"]);
@@ -1202,7 +1214,9 @@ DocumentSettingsDialog::DocumentSettingsDialog(QString Path, const QList<QAction
         Note(StoreCard, tr("설정 파일과 ‘기존 설정 가져오기’ 에는 들어가지 않습니다. 다른 PC · 다른 사용자 계정으로 옮기면 키를 다시 넣어야 합니다. ‘키 보기’ 는 Windows 로그인 확인 뒤에만 보입니다. 이 목록의 삭제 · 정리는 바로 저장되며 ‘취소’ 로 되돌리지 않습니다."));
     }
     auto* Footer = new QFrame(this); Footer->setObjectName("settingsFooter"); Footer->setFrameShape(QFrame::StyledPanel); fm::style::setFooter(Footer);
-    auto* FooterRow = new QHBoxLayout(Footer); FooterRow->setContentsMargins(16, 8, 16, 8); FooterRow->setSpacing(8); Layout->addWidget(Footer);
+    // 종이색 바닥 줄 64(Carbon 시안 .df — 단추 32 + 위아래 15 + 틀 1 px), 다른 디자인은 예전 여백
+    const bool PaperFooter = fm::style::themeColorsFor(this).isPaperFluent();
+    auto* FooterRow = new QHBoxLayout(Footer); FooterRow->setContentsMargins(PaperFooter ? QMargins(15, 15, 15, 15) : QMargins(16, 8, 16, 8)); FooterRow->setSpacing(8); Layout->addWidget(Footer);
     auto* Defaults = new QPushButton(tr("기본값"), Footer);
     Defaults->setObjectName("settingsDefaults");
     Defaults->setAutoDefault(false);
@@ -1669,6 +1683,42 @@ void DocumentSettingsDialog::refreshTextColorPreview()
     colorPreview_->Send(SCI_COLOURISE, 0, -1); colorPreview_->setReadOnly(true);
 }
 
+void DocumentSettingsDialog::showEvent(QShowEvent* Event)
+{
+    if (!std::exchange(fitted_, true)) fitDefaultWidth();
+    QDialog::showEvent(Event);
+}
+void DocumentSettingsDialog::fitDefaultWidth()
+{
+    // 기본 폭 900 에서 단축키 페이지(키 칸 200 · 단추 둘)와 EPUB 탭 일곱 개가 글꼴에 따라 넘쳐 가로 스크롤 막대가 생기고
+    // 오른쪽이 잘렸다(격리 호스트의 제품 화면 글꼴에서 더 크다). 페이지마다 스크롤 내용의 최소 폭을 재어, 지금 보이는 페이지가
+    // 내용에 주는 폭보다 넓으면 그만큼 창을 넓힌다(가운데 유지, 화면 안). 페이지의 스크롤 영역은 모두 폭이 같다.
+    const auto PageScroll = [this](QScrollArea* Scroll) {
+        for (auto* Up = Scroll->parentWidget(); Up && Up != this; Up = Up->parentWidget())
+            if (qobject_cast<QScrollArea*>(Up)) return false;
+        return Scroll->widget() != nullptr;
+    };
+    int Given = 0, Needed = 0;
+    for (auto* Scroll : findChildren<QScrollArea*>()) {
+        if (!PageScroll(Scroll)) continue;
+        if (Scroll->isVisibleTo(this)) Given = Scroll->width();
+        // 아직 보인 적 없는 페이지는 스타일이 글꼴 · 크기를 입히기 전이고, 입힌 뒤에도 숨은 위젯이라 배치가 예전 크기를
+        // 기억한다(단축키 줄의 작은 단추 둘에서 10 px). 입히고 배치 기억을 지운 뒤 잰다.
+        auto* Content = Scroll->widget();
+        Content->ensurePolished();
+        for (auto* Child : Content->findChildren<QWidget*>()) Child->updateGeometry();
+        for (auto* Layout : Content->findChildren<QLayout*>()) Layout->invalidate();
+        // 세로 스크롤 막대가 생기는 페이지도 있으니 그 폭은 늘 더한다.
+        Needed = qMax(Needed, Content->minimumSizeHint().width() + 2 * Scroll->frameWidth()
+            + Scroll->style()->pixelMetric(QStyle::PM_ScrollBarExtent, nullptr, Scroll->verticalScrollBar()));
+    }
+    if (!Given || Needed <= Given) return;
+    const auto Available = screen()->availableGeometry();
+    const int Width = qMin(width() + Needed - Given, Available.width() - 40);
+    if (Width <= width()) return;
+    move(qBound(Available.left(), x() - (Width - width()) / 2, qMax(Available.left(), Available.right() - Width)), y());
+    resize(Width, height());
+}
 void DocumentSettingsDialog::ShowPage(const QString& Key)
 {
     static const QStringList Keys{"common", "recovery", "text", "shortcuts", "epub", "markdown", "rst", "image", "explorer", "sqlite"};

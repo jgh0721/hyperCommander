@@ -1,5 +1,6 @@
 ﻿#pragma once
 
+#include "errorPanelView.hpp"
 #include "errorPresentation.hpp"
 #include "qtDialogFrame.hpp"
 
@@ -58,6 +59,23 @@ public:
         for( const auto& [ Which, Text ] : Names ) if( auto* Button = button( Which ) ) Button->setText( Tr( Text ) );
     }
 
+    /// 오류 화면(Carbon 시안 ④ 대화상자 · er-04b · er-06): 머리 = 무엇이(제목) + Subtitle, 본문 = 공용 오류 패널(왜 · 영향 ·
+    /// 원본/대상 줄 · 접힌 세부 정보와 복사), 바닥 = 기존 단추. text() · informativeText() 는 호출자가 둔 값 그대로 남고
+    /// (자동화 · 기존 호출자 호환) 화면에는 패널이 대신 보인다. 보이기 전에 부른다. 돌려준 패널에 원본 · 대상 줄을 더할 수 있다.
+    fm::ui::ErrorPanel* SetErrorScreen( const ErrorScreen& Screen, const QString& Subtitle = {} )
+    {
+        if( !errorPanel_ ) {
+            errorPanel_ = new fm::ui::ErrorPanel( fm::ui::ErrorPanel::Dialog, this );
+            errorPanel_->setObjectName( QStringLiteral( "hc.dialog.error" ) );
+            errorPanel_->hide();
+        }
+        ApplyErrorScreen( errorPanel_, Screen );
+        errorTitle_ = Screen.title_; errorSubtitle_ = Subtitle;
+        if( auto* Header = findChild< fm::ui::DialogHeader* >( QStringLiteral( "hc.dialog.header" ) ) ) { Header->setTitle( errorTitle_ ); Header->setSubtitle( errorSubtitle_ ); }
+        return errorPanel_;
+    }
+    fm::ui::ErrorPanel* ErrorPanel() const { return errorPanel_; }
+
     void setVisible( bool Visible ) override
     {
         // The header band becomes the title bar, so the window is created without the Windows frame.
@@ -101,7 +119,7 @@ private:
         if (fitting_ || !layout()) return;
         fitting_ = true;
         layout()->activate();
-        const auto Width = qMax(560, layout()->totalMinimumSize().width());
+        const auto Width = qMax(errorPanel_ ? 640 : 560, layout()->totalMinimumSize().width());
         const auto Height = layout()->hasHeightForWidth() ? layout()->totalHeightForWidth(Width) : layout()->totalSizeHint().height();
         setFixedSize(Width, Height);
         fitting_ = false;
@@ -146,16 +164,27 @@ private:
             }
             // QMessageBox sizes from its label after framing. Keep the body width
             // in the layout so that title, recovery text and footer stay readable.
+            // 오류 화면: 메시지 글 대신 오류 패널(설명 · 영향 · 세부 정보). 글 칸은 API 로만 남긴다.
+            if (errorPanel_) {
+                for (const auto* Name : {"qt_msgbox_label", "qt_msgbox_informativelabel"})
+                    if (auto* Label = findChild<QLabel*>(QString::fromLatin1(Name))) Label->hide();
+                Grid->addWidget(errorPanel_, Grid->rowCount(), 0, 1, Columns);
+                errorPanel_->show();
+            }
             Grid->addItem(new QSpacerItem(520, 0, QSizePolicy::Minimum, QSizePolicy::Minimum),
                 Grid->rowCount(), 0, 1, Columns);
         }
-        auto* Footer = ApplyDialogFrame( this, { windowTitle(), {}, Glyph } );
+        // 오류 화면의 머리는 무엇이 안 됐나(제목) + 부제, 빨간 배지(시안 .dicon err).
+        if( errorPanel_ ) { Glyph = fm::ui::glyph::Close; Tone = fm::ui::DialogHeader::Danger; }
+        auto* Footer = ApplyDialogFrame( this, { errorPanel_ ? errorTitle_ : windowTitle(), errorPanel_ ? errorSubtitle_ : QString(), Glyph } );
         if( auto* Header = findChild< fm::ui::DialogHeader* >( QStringLiteral( "hc.dialog.header" ) ) ) Header->setTone( Tone );
         MoveToFooter( Footer, findChild< QDialogButtonBox* >() );
     }
 
     bool framed_ = false;
     bool fitting_ = false;
+    fm::ui::ErrorPanel* errorPanel_ = nullptr;
+    QString errorTitle_, errorSubtitle_;
 };
 
 /// QInputDialog in the product dialog frame: header band with the title, the prompt and the field in the body,

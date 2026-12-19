@@ -19,6 +19,7 @@
 #include <fmwidgets/CommandLine.h>
 #include <fmstyle/ThemeManager.h>
 #include <fmstyle/StylePaint.h>
+#include <fmstyle/StyleProps.h>
 #include <fmstyle/WatercolorChrome.h>
 #include <QDir>
 #include <QEvent>
@@ -59,9 +60,11 @@ QMainUI::QMainUI( QWidget* parent, Qt::WindowFlags flags )
     // Retain keyboard access to the custom caption controls through Tab.
     for (const auto* Name : {"fm.window.minimize", "fm.window.maximize", "fm.window.close"})
         if (auto* Button = Header->findChild<QToolButton*>(Name)) Button->setFocusPolicy(Qt::TabFocus);
-    auto* MenuRow = new QWidget(Header);
+    auto* MenuRow = new QWidget(Header); MenuRow->setObjectName("hc.menuRow");
     auto* MenuLayout = new QHBoxLayout(MenuRow);
     MenuLayout->setContentsMargins(0, 0, 0, 0); MenuLayout->setSpacing(4);
+    // 종이색 HC 메뉴 · 도구 줄(시안 .mrow)은 메뉴 사이 8 — Editor · Viewer · Compare 메뉴 줄(간격 0)과 다르다.
+    ui.menubar->setProperty(fm::style::props::kMenuBarItemSpacing, 8);
     ui.menubar->setParent(MenuRow); MenuLayout->addWidget(ui.menubar, 1);
     HeaderLayout->addWidget(MenuRow);
     setMenuWidget(Header);
@@ -91,6 +94,9 @@ QMainUI::QMainUI( QWidget* parent, Qt::WindowFlags flags )
     RefreshCommandHelp();
     updateWindowFrame();
     connect(&fm::style::ThemeManager::instance(), &fm::style::ThemeManager::changed, this, &QMainUI::updateWindowFrame);
+    applyChromeMetrics();
+    connect(&fm::style::ThemeManager::instance(), &fm::style::ThemeManager::changed, this, &QMainUI::applyChromeMetrics);
+    connect(&fm::style::ThemeManager::instance(), &fm::style::ThemeManager::fontsChanged, this, &QMainUI::applyChromeMetrics);
     ui.verticalLayout_2->setContentsMargins(0, 0, 0, 0);
     ui.horizontalLayout->setContentsMargins(0, 4, 0, 0);
     ui.frame->setFrameShape(QFrame::NoFrame);
@@ -122,6 +128,29 @@ void QMainUI::updateWindowFrame()
     // The custom frame is inside the client area, so Windows cannot clip it on maximize.
     const int BorderWidth = isMaximized() ? 0 : 3;
     setStyleSheet(QString("QMainUI { border: %1px solid %2; }").arg(BorderWidth).arg(Chrome.frame.name()));
+}
+
+void QMainUI::applyChromeMetrics()
+{
+    // 종이색 메인 창 띠(Carbon 시안 SPEC 8 · kit bases/main.html): 메뉴 · 도구 줄 40(메뉴 막대 32 + 위아래 4, 오른쪽 8,
+    // 찾기 · 단추 sm 32 · 사이 8) · 줄 아래 8 띄우고 패널 · 패널과 명령 줄 · 기능 키 막대 사이 0 · 상태 표시줄 24(12 px).
+    // 다른 디자인은 예전 값(줄 32 · 위 4 · 간격 2 · 상태 표시줄 내용 높이).
+    const bool Paper = fm::style::themeColorsFor(this).isPaperFluent();
+    if (auto* Row = findChild<QWidget*>("hc.menuRow"); Row && Row->layout()) {
+        Row->layout()->setContentsMargins(Paper ? QMargins(0, 4, 8, 4) : QMargins());
+        Row->layout()->setSpacing(Paper ? 8 : 4);
+    }
+    if (auto* Actions = findChild<QWidget*>("hc.headerActions"); Actions && Actions->layout())
+        Actions->layout()->setSpacing(Paper ? 8 : 4);
+    ui.verticalLayout->setContentsMargins(4, Paper ? 8 : 4, 4, 0);
+    ui.verticalLayout->setSpacing(Paper ? 0 : 2);
+    // QStatusBar 높이 = 숨은 항목까지 포함한 가장 큰 항목 + 5(Qt 고정 여백) — 숨은 '정책 작업 취소' 단추(32) 때문에 37 이었다.
+    // 명시 최소 높이는 레이아웃이 덮지 않으므로 24 로 둔다(0 으로 되돌리면 명시 표시가 풀려 예전처럼 내용 높이를 따른다).
+    auto* Status = statusBar();
+    if (Paper) Status->setFont(fm::style::pixelFont(font(), 12));
+    else if (Status->testAttribute(Qt::WA_SetFont)) { Status->setFont(QFont()); Status->setAttribute(Qt::WA_SetFont, false); }
+    Status->setMinimumHeight(Paper ? 24 : 0);
+    Status->setMaximumHeight(Paper ? 24 : QWIDGETSIZE_MAX);
 }
 
 void QMainUI::changeEvent( QEvent* Event )
@@ -840,6 +869,7 @@ void QMainUI::initialize()
     HeaderActions->setParent(ui.menubar->parentWidget());
     ui.menubar->parentWidget()->layout()->addWidget(HeaderActions);
     HeaderActions->show();
+    applyChromeMetrics();
     auto CanRestart=[this]{ return canRestartForUpdate(); };
     update_ = hc::rules::BackgroundController::Instance()
         ? hc::update::UpdateController::Attach(this,CanRestart)

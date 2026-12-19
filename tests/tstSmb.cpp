@@ -159,6 +159,7 @@
 #include <QHeaderView>
 #include <fmwidgets/TransferGraph.h>
 #include <fmwidgets/DialogHeader.h>
+#include <fmwidgets/ErrorPanel.h>
 #include <fmstyle/StylePaint.h>
 #include <fmstyle/ThemeManager.h>
 #include "commonLibs/operations/itemOutcomeStore.hpp"
@@ -570,7 +571,7 @@ private slots:
     {
         if (localOnly_)
         {
-            const QStringList Allowed{"settingsCategoriesUi", "settingsSearchUi", "thumbnailLayoutUi", "permissionHistoryUi", "osIntegrationDraftUi", "functionBarEnvironmentViewUi", "editorFontArgumentsUi", "appliedFontsUi", "fontBarMetricsUi", "fontSettingsPageUi", "fontCaptureUi", "multiTabNavigationCostUi", "firstPublicationColumnsUi", "environmentCommandsUi", "environmentViewUi", "registryRegDocumentUi", "registryImportUi", "registrySearchUi", "registryLinksUi", "registryRestartUi", "registryPolicyUi", "registryAutorunUi", "registryHistoryUi", "registryTreeUi", "registryMutationUi", "registryFocusUi", "registryEditorUi", "registryViewUi", "registryNavigationUi", "registryAsyncSelectionUi", "contentContainerNavigationUi", "flatViewUi", "zipDeleteAfterUseUi", "mappedDeleteFailureUi", "viewerPreparationBanner", "systemViewUi", "audioPreviewUi", "cueAudioPreviewUi", "createdFolderFocusUi","fileCompareUi", "archiveNavigationPositionUi", "navigationProgressUi", "navigationEnterRepeatUi","navigationLargeFolderScrollUi","fileDeleteCursorUi", "shiftBoundarySelectionUi", "itemSelectionUi", "itemSelectionRefreshUi", "selectionRefreshAndArchiveGuardUi", "driveRootNavigationUi", "folderSizesUi", "renameCancellationFocusUi", "hiddenViewerPreparationKeepsFocusUi", "dialogFocusReturnUi", "commandLineFocusReturnUi", "windowActivationStateRepairUi", "windowSwitchFocusUi", "shellMenuUi", "nativeCellEditingBlockedUi", "inlineRenameClicksUi", "inlineRenameResortUi", "inlineRenameUi", "inlineRenameGeometryUi", "pluginApplicationSelectionUi", "rhwpDownloadsTimingUi", "rhwpF4ProductUi", "rhwpF3ProductUi", "archiveImageNavigationUi", "documentProductSavesUi", "documentCommandsUi", "epubProductKeys", "epubStartupFailureUi", "r23FileWritesUi", "r23ArchiveBenchmark", "r22LaboratoryUi", "r22ArchiveBenchmark", "r21TransferProgressUi", "r21ArchiveBenchmark", "r20LaboratoryUi", "r20ArchiveBenchmark", "r19ArchiveBenchmark", "r18ManyFilesExtractUi", "r18LargeExtractUi", "r16ArchiveCommandsUi", "r15RenameQueueUi", "r15RenameRestartUi", "r14ThemeConsistencyUi", "r14ThemeRestartUi", "r14SettingsPolishUi", "r13SettingsOptionsUi", "r13AutomaticColumnsUi", "r13SingleInstanceUi", "r13RestartUi", "r12ReferenceMainUi", "r12RestartUi", "r11ResponsiveJobsUi", "r10PermissionChoicesUi", "r9FileMasksUi", "r9LargeRenameUi", "r9NewFileUi", "r8CopyDefaultsUi", "r8CopyCommandsUi", "r7JobHistoryRestartUi", "r7QueueAndRetryUi", "r6FileDialogsUi", "r6FileOperationsUi", "r6RecentRestartUi", "r5SettingsUi", "r5RestartUi", "menuBarSettingsUi", "thumbnailProviderUi", "thumbnailViewUi", "thumbnailSettingsUi", "thumbnailRestartUi", "listPresentationUi", "mainPanelChromeUi", "mainWindowEdgeResizeUi", "permissionsUi", "fileToolsUi", "batchRenameMaskUi", "batchRenamePanelOrderUi", "fileColorSettingsUi", "fileColorLayoutUi", "fileColorAppearanceUi", "fileColorPreviewUi", "fileColorFinalReviewUi", "fileColorConditionsUi", "fileColorPatternModesUi", "fileColorFirstPaintUi", "fileColorLargeFolderUi", "settingsPagesCaptureUi", "favoritesCaptureUi", "favoritesShellAndReorderUi", "favoritesAddCurrentUi", "displayPreferencesPreserveStoredRulesUi", "foregroundJobsAndTimeoutUi", "backgroundJobManagerUi", "builtinNestedArchives", "sevenZipCreateUi", "builtinUnEggNavigation", "builtinSevenZipNavigation", "fileJobDesignUi", "fileJobResultPagesUi", "closingWindowCancelsWaitingFileJob", "activePanelAppearanceUi", "displayAndNavigationSettingsUi", "directoryHotListPlacementUi", "directoryHotListFocusUi", "navigationRefreshSettingsUi", "comboAndListPreferencesUi", "watercolorSettingsUi", "watercolorGridStateUi", "firstRunAppearanceUi", "appearanceInteractionUi", "columnWdxUi", "columnLuaUi", "columnsLargeListingUi", "columnWorkspaceSelectionUi", "columnPreviewAndScopesUi", "columnTemplatesAndAsyncUi", "columnFieldPickerUi", "fieldConditionColorsAndSelectionUi", "fieldConditionPrefetchAndGraceUi", "fieldConditionRefreshKeepsDecidedUi", "fieldConditionPreviewCaptureUi", "listLayoutSettingsUi", "listLayoutRestartUi", "jsonSettingsUi", "passwordAndNestedArchivesUi", "qtitanCacheAndSortUi", "qtitanFileManagerUi", "columnMetadataTextUi", "columnFitToPaneUi", "columnWidthLayoutAndSettings", "columnResizeVisibilityAndScrollbars", "automationCommandsUi", "scopedSearchUi", "workspaceBootUi", "workspaceRestoreUi", "workspaceWatchAndMetadataUi", "largeAutomaticRefreshPreservesViewUi", "protectedParentNavigationUi", "isoPluginUi", "dopusPluginsUi", "dataPluginsUi", "networkDriveStartup", "builtinArchiveBatchRenameUi", "archiveCommandsAndBatchUi", "archiveCrossContainerMovesUi", "viewerCommandsAndPreviewUi", "wcxHostSettingsPersistence", "wcxHostApprovalUi", "configuredHostNavigation", "viewerLifetimeSoak", "wlxViewerCommandsUi"};
+            const QStringList Allowed{"settingsCategoriesUi", "settingsSearchUi", "thumbnailLayoutUi", "permissionHistoryUi", "osIntegrationDraftUi", "functionBarEnvironmentViewUi", "editorFontArgumentsUi", "appliedFontsUi", "fontBarMetricsUi", "fontSettingsPageUi", "fontCaptureUi", "multiTabNavigationCostUi", "firstPublicationColumnsUi", "environmentCommandsUi", "environmentViewUi", "registryRegDocumentUi", "registryImportUi", "registrySearchUi", "registryLinksUi", "registryRestartUi", "registryPolicyUi", "registryAutorunUi", "registryHistoryUi", "registryTreeUi", "registryMutationUi", "registryFocusUi", "registryEditorUi", "registryViewUi", "registryNavigationUi", "registryAsyncSelectionUi", "contentContainerNavigationUi", "flatViewUi", "zipDeleteAfterUseUi", "mappedDeleteFailureUi", "viewerPreparationBanner", "systemViewUi", "systemViewRowDensityUi", "audioPreviewUi", "cueAudioPreviewUi", "createdFolderFocusUi","fileCompareUi", "archiveNavigationPositionUi", "navigationProgressUi", "navigationErrorScreenUi", "panelSwitchErrorScreenUi", "fileIndexSettingsUi", "quickPreviewKeyboardReturnUi","navigationEnterRepeatUi","navigationLargeFolderScrollUi","fileDeleteCursorUi", "shiftBoundarySelectionUi", "itemSelectionUi", "itemSelectionRefreshUi", "selectionRefreshAndArchiveGuardUi", "driveRootNavigationUi", "folderSizesUi", "renameCancellationFocusUi", "hiddenViewerPreparationKeepsFocusUi", "dialogFocusReturnUi", "commandLineFocusReturnUi", "windowActivationStateRepairUi", "windowSwitchFocusUi", "shellMenuUi", "nativeCellEditingBlockedUi", "inlineRenameClicksUi", "inlineRenameResortUi", "inlineRenameUi", "inlineRenameGeometryUi", "pluginApplicationSelectionUi", "rhwpDownloadsTimingUi", "rhwpF4ProductUi", "rhwpF3ProductUi", "archiveImageNavigationUi", "documentProductSavesUi", "documentCommandsUi", "epubProductKeys", "epubStartupFailureUi", "r23FileWritesUi", "r23ArchiveBenchmark", "r22LaboratoryUi", "r22ArchiveBenchmark", "r21TransferProgressUi", "r21ArchiveBenchmark", "r20LaboratoryUi", "r20ArchiveBenchmark", "r19ArchiveBenchmark", "r18ManyFilesExtractUi", "r18LargeExtractUi", "r16ArchiveCommandsUi", "r15RenameQueueUi", "r15RenameRestartUi", "r14ThemeConsistencyUi", "r14ThemeRestartUi", "r14SettingsPolishUi", "r13SettingsOptionsUi", "r13AutomaticColumnsUi", "r13SingleInstanceUi", "r13RestartUi", "r12ReferenceMainUi", "r12RestartUi", "r11ResponsiveJobsUi", "r10PermissionChoicesUi", "r9FileMasksUi", "r9LargeRenameUi", "r9NewFileUi", "r8CopyDefaultsUi", "r8CopyCommandsUi", "r7JobHistoryRestartUi", "r7QueueAndRetryUi", "r6FileDialogsUi", "r6FileOperationsUi", "r6RecentRestartUi", "r5SettingsUi", "r5RestartUi", "menuBarSettingsUi", "thumbnailProviderUi", "thumbnailViewUi", "thumbnailSettingsUi", "thumbnailRestartUi", "listPresentationUi", "mainPanelChromeUi", "mainWindowEdgeResizeUi", "permissionsUi", "fileToolsUi", "batchRenameMaskUi", "batchRenamePanelOrderUi", "fileColorSettingsUi", "fileColorLayoutUi", "fileColorAppearanceUi", "fileColorPreviewUi", "fileColorFinalReviewUi", "fileColorConditionsUi", "fileColorPatternModesUi", "fileColorFirstPaintUi", "fileColorLargeFolderUi", "settingsPagesCaptureUi", "favoritesCaptureUi", "favoritesShellAndReorderUi", "favoritesAddCurrentUi", "displayPreferencesPreserveStoredRulesUi", "foregroundJobsAndTimeoutUi", "backgroundJobManagerUi", "builtinNestedArchives", "sevenZipCreateUi", "builtinUnEggNavigation", "builtinSevenZipNavigation", "fileJobDesignUi", "fileJobResultPagesUi", "closingWindowCancelsWaitingFileJob", "activePanelAppearanceUi", "displayAndNavigationSettingsUi", "directoryHotListPlacementUi", "directoryHotListFocusUi", "navigationRefreshSettingsUi", "comboAndListPreferencesUi", "watercolorSettingsUi", "watercolorGridStateUi", "firstRunAppearanceUi", "appearanceInteractionUi", "columnWdxUi", "columnLuaUi", "columnsLargeListingUi", "columnWorkspaceSelectionUi", "columnPreviewAndScopesUi", "columnTemplatesAndAsyncUi", "columnFieldPickerUi", "fieldConditionColorsAndSelectionUi", "fieldConditionPrefetchAndGraceUi", "fieldConditionRefreshKeepsDecidedUi", "fieldConditionPreviewCaptureUi", "listLayoutSettingsUi", "listLayoutRestartUi", "jsonSettingsUi", "passwordAndNestedArchivesUi", "qtitanCacheAndSortUi", "qtitanFileManagerUi", "columnMetadataTextUi", "columnFitToPaneUi", "columnWidthLayoutAndSettings", "columnResizeVisibilityAndScrollbars", "automationCommandsUi", "scopedSearchUi", "workspaceBootUi", "workspaceRestoreUi", "workspaceWatchAndMetadataUi", "largeAutomaticRefreshPreservesViewUi", "protectedParentNavigationUi", "isoPluginUi", "dopusPluginsUi", "dataPluginsUi", "networkDriveStartup", "builtinArchiveBatchRenameUi", "archiveCommandsAndBatchUi", "archiveCrossContainerMovesUi", "viewerCommandsAndPreviewUi", "wcxHostSettingsPersistence", "wcxHostApprovalUi", "configuredHostNavigation", "viewerLifetimeSoak", "wlxViewerCommandsUi"};
             QVERIFY2(Allowed.contains(QString::fromLatin1(QTest::currentTestFunction()))
                 || QString::fromLatin1(QTest::currentTestFunction()) == "batchRenameReplacePanelUi"
                 || QString::fromLatin1(QTest::currentTestFunction()) == "tagRenameUi"
@@ -1575,12 +1576,13 @@ private slots:
             };
             const int Column = View->BaseView()->options().columnHeight();
             const auto Item = Menu->actionGeometry(Menu->actions().front());
-            qInfo() << "px/menu/tab/path/status/keys/command/list/title" << Px << Item.height() << Tabs->height()
-                    << Path->height() << Status->height() << Keys->height() << Command->height() << Column << Header->height();
+            qInfo() << "px/menu/tab/path/status/keys/command/list/title/twoLine" << Px << Item.height() << Tabs->height()
+                    << Path->height() << Status->height() << Keys->height() << Command->height() << Column << Header->height()
+                    << View->IsTwoLine();
             QVERIFY(Menu->height() >= Menu->fontMetrics().height() + 4);
             QVERIFY(Item.height() >= Menu->fontMetrics().height() + 4);
             QVERIFY(Tabs->height() >= Tabs->tabBar()->fontMetrics().height() + 8);
-            QVERIFY(Path->height() >= Line(Path, 13) + 8);
+            QVERIFY(Path->height() >= Line(Path, static_cast<fm::ui::BreadcrumbBar*>(Path)->PathPx()) + 8);
             QVERIFY(Status->height() >= Line(Status, 12) + 6);
             QVERIFY(Keys->height() >= Line(Keys, 12) + 18);
             QVERIFY(Keys->buttons().first()->height() >= Line(Keys, 12) + 6);
@@ -1589,15 +1591,64 @@ private slots:
             QVERIFY(Column >= QFontMetrics(Colors->Current().FileList_Font).height() + 4);
             QVERIFY(Header->height() >= Line(Header, 15) + Line(Header, 12) + 2);
             if (Px == 15) {
-                QCOMPARE(Item.height(), 26);
+                // 종이색 메인 창 띠(Carbon 시안 SPEC 8): 메뉴 항목 32 · 패널 탭 32 · 경로 칸 xs 24(줄 32) · 패널 상태 24 ·
+                // 기능 키 막대 48(단추 32) · 명령 줄 40
+                QCOMPARE(Item.height(), 32);
                 QCOMPARE(Tabs->height(), 32);
-                QCOMPARE(Path->height(), 28);
-                QCOMPARE(Status->height(), 26);
-                QCOMPARE(Keys->height(), 38);
-                QCOMPARE(Command->height(), 36);
-                QCOMPARE(Column, 28);
-                QCOMPARE(Header->height(), 40);
+                QCOMPARE(Path->height(), 24);
+                QCOMPARE(Status->height(), 24);
+                QCOMPARE(Keys->height(), 48);
+                QCOMPARE(Keys->buttons().first()->height(), 32);
+                QCOMPARE(Command->height(), 40);
+                // 메뉴 · 도구 줄 40 · 패널 도구 줄 32 · 경로 줄 32 + 8 · 상태 표시줄 24
+                auto* MenuRow = main_->findChild<QWidget*>("hc.menuRow"); QVERIFY(MenuRow);
+                QCOMPARE(MenuRow->height(), 40);
+                QCOMPARE(Panel->findChild<QFrame*>("frmHDR")->height(), 32);
+                QCOMPARE(Panel->findChild<QWidget*>("hc.panelPathRow")->height(), 40);
+                // 도구 줄 · 경로 줄 좌우 끝 맞춤(시안 .ptool · .ppath 같은 안쪽 여백): 경로 칸 왼쪽 = 드라이브 단추 왼쪽,
+                // 방문 기록 단추(칸과 8 떨어짐) 오른쪽 = 세그먼트 오른쪽. 방문 기록 단추는 바로 위 평면 ▾ 조각과 크기 · 꺾쇠가 같다.
+                auto* Drive = Panel->findChild<QWidget*>("hc.panelDrive");
+                auto* Modes = Panel->findChild<QWidget*>("hc.panelViewMode");
+                auto* History = Panel->findChild<QPushButton*>("hc.panelHistory");
+                auto* FlatArrow = Panel->findChild<QPushButton*>("hc.panelFlatMenuButton");
+                QVERIFY(Drive && Modes && History && FlatArrow);
+                QApplication::processEvents();
+                const auto Edge = [Panel](QWidget* Widget) { return QRect(Widget->mapTo(Panel, QPoint(0, 0)), Widget->size()); };
+                QCOMPARE(Edge(Path).left(), Edge(Drive).left());
+                QCOMPARE(Edge(History).right(), Edge(Modes).right());
+                QCOMPARE(History->size(), FlatArrow->size());
+                QCOMPARE(History->iconSize(), FlatArrow->iconSize());
+                QCOMPARE(Edge(History).left() - Edge(Path).right() - 1, 8);
+                QVERIFY(!History->menu());
+                QCOMPARE(main_->statusBar()->height(), 24);
+                // 종이색 1줄 목록 머리글 = 40(Carbon 시안 9a). 큰 글꼴에서 '자동'이 2줄로 바꾼 뒤에는 줄마다 글꼴 높이 + 4.
+                QCOMPARE(Column, View->IsTwoLine() ? 28 : 40);
+                // 설정 페이지 제목(Carbon 시안 결정 2): 제목 20/28 + 2 + 설명 12/16 — 아이콘 칸(40)이 없다
+                QCOMPARE(Header->height(), std::max(28, Line(Header, 20)) + 2 + std::max(16, Line(Header, 12)));
             }
+        }
+        // 열 머리글은 가운데, 셀은 열 정의의 정렬(셀 대리자가 읽는 hc.cellAlignment)
+        QVERIFY(View->BaseView()->getColumnCount() > 0);
+        for (int I = 0; I < View->BaseView()->getColumnCount(); ++I) {
+            const auto* Column = View->BaseView()->getColumn(I);
+            QCOMPARE(Column->textAlignment(), Qt::Alignment(Qt::AlignCenter));
+            QVERIFY(Column->property("hc.cellAlignment").isValid());
+        }
+        // 방문 기록 메뉴는 10개까지 — 보통은 최근 10개, 뒤로 많이 간 상태면 현재 위치를 품은 10개
+        auto* HistoryMenu = Panel->findChild<QMenu*>("hc.panelHistoryMenu"); QVERIFY(HistoryMenu);
+        const auto SavedPane = Panel->CaptureWorkspace();
+        const auto RestorePane = qScopeGuard([&] { Panel->RestoreWorkspace(SavedPane); });
+        for (const int Current : {14, 2}) {
+            auto Changed = SavedPane; auto& Tab = Changed.tabs_[Changed.active_];
+            Tab.history_ = QVector<hc::storage::Locator>(15, Tab.location_); Tab.historyIndex_ = Current;
+            Panel->RestoreWorkspace(Changed); QTRY_VERIFY_WITH_TIMEOUT(!model(Panel)->IsLoading(), 10000);
+            emit HistoryMenu->aboutToShow();
+            const auto Items = HistoryMenu->actions();
+            QCOMPARE(Items.size(), 10);
+            int Checked = -1;
+            for (int I = 0; I < Items.size(); ++I) if (Items[I]->isChecked()) Checked = I;
+            // 메뉴는 최근 것부터: 14 → 맨 위, 2 → 0~9 가운데 아래에서 세 번째
+            QCOMPARE(Checked, Current == 14 ? 0 : 7);
         }
     }
 
@@ -4067,6 +4118,29 @@ private slots:
         QCOMPARE(Engine->count(), 3);
         QVERIFY(Engine->findData("hcindex") >= 0);
         QVERIFY(Tabs->widget(0)->findChild<QPushButton*>("hc.settings.fileIndex.dataPath.move"));
+        {
+            // 카드 안 칸 · 단추 줄은 8 간격(카드 양식의 간격 -1 을 물려받아 붙지 않는다), 크기 글자는 막대와 16 간격
+            Tabs->setCurrentIndex(0);
+            auto* Data = Tabs->widget(0)->findChild<QLineEdit*>("hc.settings.fileIndex.dataPath");
+            auto* Open = Tabs->widget(0)->findChild<QPushButton*>("hc.settings.fileIndex.dataPath.open");
+            auto* Move = Tabs->widget(0)->findChild<QPushButton*>("hc.settings.fileIndex.dataPath.move");
+            auto* Bar = Tabs->widget(0)->findChild<QProgressBar*>("hc.settings.fileIndex.nameBytes");
+            auto* Size = Tabs->widget(0)->findChild<QLabel*>("hc.settings.fileIndex.nameBytes.value");
+            QVERIFY(Data && Open && Move && Bar && Size);
+            QTRY_COMPARE(Open->x() - Data->geometry().right() - 1, 8);
+            QCOMPARE(Move->x() - Open->geometry().right() - 1, 8);
+            QCOMPARE(Size->x() - Bar->geometry().right() - 1, 16);
+            Tabs->setCurrentIndex(1);
+            auto* Exclude = Tabs->widget(1)->findChild<QListWidget*>("hc.settings.fileIndex.exclude");
+            auto* AddFolder = Tabs->widget(1)->findChild<QPushButton*>("hc.settings.fileIndex.exclude.addFolder");
+            auto* AddPattern = Tabs->widget(1)->findChild<QPushButton*>("hc.settings.fileIndex.exclude.addPattern");
+            auto* Remove = Tabs->widget(1)->findChild<QPushButton*>("hc.settings.fileIndex.exclude.remove");
+            QVERIFY(Exclude && AddFolder && AddPattern && Remove);
+            QTRY_COMPARE(AddFolder->x() - Exclude->geometry().right() - 1, 8);
+            QCOMPARE(AddPattern->y() - AddFolder->geometry().bottom() - 1, 8);
+            QCOMPARE(Remove->y() - AddPattern->geometry().bottom() - 1, 8);
+            Tabs->setCurrentIndex(0);
+        }
         QVERIFY(Tabs->widget(4)->findChild<QCheckBox*>("hc.settings.fileIndex.sdk2"));
         QVERIFY(Tabs->widget(4)->findChild<QCheckBox*>("hc.settings.fileIndex.sdk3"));
         const auto* Config = Tabs->widget(4)->findChild<QLineEdit*>("hc.settings.fileIndex.configPath");
@@ -6208,11 +6282,13 @@ private slots:
             QVERIFY(Current->isAncestorOf(ChoiceButton(InteractionChoice::Skip)));
             if (Mode == 4) QVERIFY(!ChoiceButton(InteractionChoice::SkipAll));
             if (Mode == 13) {
-                auto* Toggle = Popup->findChild<QToolButton*>("hc.jobs.errorDetails.toggle");
-                auto* Details = Popup->findChild<QLabel*>("hc.jobs.errorDetails.text");
-                QVERIFY(!Toggle && Details && Details->isVisibleTo(Popup));
-                QCOMPARE(Details->text(), QStringLiteral("오류: %1\n(win32:5)").arg(hc::ui::DescribeWin32Error(ERROR_ACCESS_DENIED).description_.simplified()));
-                QVERIFY(Details->wordWrap());
+                // 오류 화면(Carbon 시안 결정 8): 원인은 한국어 문장, 코드 · OS 원문은 접힌 세부 정보에만.
+                auto* Details = Popup->findChild<fm::ui::ErrorPanel*>("hc.jobs.errorDetails");
+                QVERIFY(Details && Details->isVisibleTo(Popup));
+                QVERIFY(!Details->description().isEmpty()); QVERIFY(!Details->description().contains("win32:"));
+                QVERIFY(Details->detailsSummary().contains("win32:5")); QVERIFY(!Details->isDetailsExpanded());
+                QVERIFY(Details->detailsText().contains(hc::ui::DescribeWin32Error(ERROR_ACCESS_DENIED).description_.simplified()));
+                QVERIFY(!Popup->findChild<QLabel*>("hc.jobs.errorDetails.text"));
                 for (const auto Choice : {InteractionChoice::Elevate, InteractionChoice::ElevateAll}) {
                     auto* Button = ChoiceButton(Choice);
                     QVERIFY(Button && !Button->icon().isNull());
@@ -7406,6 +7482,14 @@ private slots:
         { QMainOpts Dialog(main_); Dialog.show(); Dialog.LoadSettings();
           QVERIFY(selectSettingsPage(Dialog, "실험실"));
           auto* Check=Dialog.findChild<QCheckBox*>("hc.settings.saveJobProgress"); QVERIFY(Check && Check->isVisible() && Check->isEnabled()); QVERIFY(!Check->isChecked());
+          // 작업 복구 · 진행률 저장 카드는 저장 위치 · 파일 이름 · 사용량을 보인다(진행률은 같은 폴더의 .json 안).
+          auto* JournalPath=Dialog.findChild<QLineEdit*>("hc.settings.jobJournal.path"); QVERIFY(JournalPath && JournalPath->isVisible());
+          QCOMPARE(JournalPath->text(), QDir::toNativeSeparators(hc::operations::FileJobService::JournalDirectory()));
+          QVERIFY(Dialog.findChild<QPushButton*>("hc.settings.jobJournal.open"));
+          auto* Files=Dialog.findChild<QLabel*>("hc.settings.jobJournal.files"); QVERIFY(Files && Files->text().contains("hc-job-<"));
+          for (const auto* Name : {"hc.settings.jobJournal.usage", "hc.settings.jobProgress.location", "hc.settings.jobProgress.usage"}) {
+              auto* Fact=Dialog.findChild<QLabel*>(Name); QVERIFY2(Fact && Fact->isVisible() && !Fact->text().isEmpty(), Name);
+          }
           QVERIFY(SaveR9Dialog(Dialog,"r20-laboratory-default")); Check->setChecked(true); Dialog.reject(); }
         QVERIFY(!Settings.Read(Section::Options).toObject()["saveJobProgress"].toBool(false));
         { QMainOpts Dialog(main_); Dialog.show(); Dialog.LoadSettings();
@@ -8972,6 +9056,36 @@ private slots:
         for (int I = 0; I < 12; ++I) Model->Apply(Snapshot);
         QCOMPARE(Proxy->MatchCount(), 0);
         QCOMPARE(Proxy->rowCount(), 0);
+    }
+
+    void systemViewRowDensityUi()
+    {
+        // 프로세스 · 서비스 목록의 행 높이는 파일 목록과 같은 '행 밀도' 설정과 목록 글꼴을 따른다(Carbon 결정 6:
+        // 종이색 1줄 22 + 목록 글꼴 - 13, 보통 · 21px = 30, 여유 +4, 조밀 -2). 설정 저장은 색 구성 변경으로 다시 적용된다.
+        auto& Settings = hc::settings::AppSettings();
+        const auto Before = Settings.Object();
+        const auto Restore = qScopeGuard([&] { Settings.Replace(Before); });
+        auto General = Settings.Read(hc::settings::Section::General).toObject();
+        auto Process = General["processService"].toObject(); Process["autoStartHelper"] = false; General["processService"] = Process;
+        auto Panel = General["filePanel"].toObject(); Panel["density"] = "normal"; General["filePanel"] = Panel;
+        QVERIFY(Settings.Put(hc::settings::Section::General, General));
+        const auto ListFont = TyStColorSchemeMgr::GetInstance()->Current().FileList_Font;
+        const int ListPx = ListFont.pixelSize() > 0 ? ListFont.pixelSize() : qRound(ListFont.pointSizeF() * 96 / 72.0);
+        for (const auto Kind : {CSystemView::Kind::Processes, CSystemView::Kind::Services}) {
+            CSystemView View(Kind);
+            View.resize(640, 360); View.show(); QVERIFY(QTest::qWaitForWindowExposed(&View));
+            auto* Tree = View.findChild<Qtitan::TreeGrid*>("hc.system.grid"); QVERIFY(Tree);
+            const auto RowHeight = [&] { return Tree->view<Qtitan::GridTreeView>()->options().cellHeight(); };
+            const int Floor = QFontMetrics(Tree->font()).height() + 4;
+            QCOMPARE(RowHeight(), std::max(22 + ListPx - 13, Floor));
+            for (const auto& [Density, Delta] : {std::pair{"relaxed", 4}, std::pair{"compact", -2}, std::pair{"normal", 0}}) {
+                Panel["density"] = Density; General["filePanel"] = Panel;
+                QVERIFY(Settings.Put(hc::settings::Section::General, General));
+                View.ApplyColorScheme(TyStColorSchemeMgr::GetInstance()->Current());
+                QCOMPARE(RowHeight(), std::max(22 + ListPx - 13 + Delta, Floor));
+            }
+            qInfo() << "system view row" << int(Kind) << "listPx" << ListPx << "height" << RowHeight();
+        }
     }
 
     void systemViewProcessIconSizeUi()
@@ -11287,8 +11401,22 @@ private slots:
                         << "epub locator changed" << (Before["epub"].toObject()["locator"] != After["epub"].toObject()["locator"]);
             }
             QVERIFY2(InPreviewProcess(Epub ? "HyperEpubWeb.exe" : QString()), qPrintable(Name + " lost the preview keyboard: " + Describe()));
-            QVERIFY(Press({VK_CONTROL, VK_MENU, VK_F12}));
-            QTRY_VERIFY2_WITH_TIMEOUT(InGrid(), qPrintable(Name + " return key: " + Describe()), 5000);
+            if (Name == "picture.png") {
+                // The close key (default Ctrl+Alt+F10) also reaches the preview from a plugin process.
+                QVERIFY(Press({VK_CONTROL, VK_MENU, VK_F10}));
+                QTRY_VERIFY2_WITH_TIMEOUT(Quick.isNull(), qPrintable(Name + " close key: " + Describe()), 15000);
+                QTRY_VERIFY2_WITH_TIMEOUT(InGrid(), qPrintable(Name + " after close key: " + Describe()), 5000);
+                continue;
+            }
+            if (Name == "pages.pdf") {
+                // So does the follow-selection key (default Ctrl+Alt+F11): the panel takes the keyboard back, the preview stays.
+                QVERIFY(Press({VK_CONTROL, VK_MENU, VK_F11}));
+                QTRY_VERIFY2_WITH_TIMEOUT(InGrid(), qPrintable(Name + " follow key: " + Describe()), 5000);
+                QVERIFY(!Quick.isNull());
+            } else {
+                QVERIFY(Press({VK_CONTROL, VK_MENU, VK_F12}));
+                QTRY_VERIFY2_WITH_TIMEOUT(InGrid(), qPrintable(Name + " return key: " + Describe()), 5000);
+            }
             QVERIFY(Dispatch("hc.viewer.close", Index)); QTRY_VERIFY_WITH_TIMEOUT(Quick.isNull(), 15000);
             QTRY_VERIFY2_WITH_TIMEOUT(InGrid(), qPrintable(Name + " after close: " + Describe()), 5000);
         }
@@ -11973,6 +12101,165 @@ private slots:
         QVERIFY(std::any_of(Children.begin(), Children.end(), [&](const auto& Item) { return Item->Name_.compare(Share, Qt::CaseInsensitive) == 0; }));
     }
 
+    // 오류 화면(Carbon 시안 er-01 · er-04 · er-04b · 결정 8): 이동 실패는 대화상자 본문과 목록 자리에 같은 다섯 칸
+    // (무엇이 · 왜 · 영향 · 다음 행동 · 접힌 세부 정보)을 보이고, 코드는 세부 정보에만 둔다. '다시 시도'는 실제로 다시 조회한다.
+    void panelSwitchErrorScreenUi()
+    {
+        // 오류 화면(빈 상태)이 목록을 덮은 패널로도 Tab(패널 전환)으로 옮겨 가 주 단추가 키보드를 받고,
+        // 오류 화면 안에서 Tab 을 누르면 반대 패널로 돌아온다. 오류 화면의 단추 사이는 ← → 로 옮긴다.
+        using hc::storage::LocatorKind;
+        const auto Workspace = main_->CaptureWorkspace();
+        const auto Restore = qScopeGuard([&] { main_->RestoreWorkspace(Workspace); });
+        QTemporaryDir Directory; QVERIFY(Directory.isValid());
+        auto* Left = panels_.front(); auto* Right = panels_.back();
+        hc::workspace::TabState Tab; Tab.id_ = "panel-switch-error-screen";
+        Tab.location_ = {LocatorKind::Local, QDir::toNativeSeparators(Directory.filePath("gone")).toStdString()};
+        hc::workspace::PaneState Pane; Pane.tabs_ = {Tab}; Left->RestoreWorkspace(Pane);
+        auto* Model = static_cast<CFSModel*>(model(Left));
+        QTRY_VERIFY_WITH_TIMEOUT(!Model->IsLoading() && Model->LastNavigationError(), 10000);
+        QTRY_VERIFY(Left->findChild<QMessageBox*>("hc.navigationError"));
+        QPointer<QMessageBox> Failure = Left->findChild<QMessageBox*>("hc.navigationError");
+        QTRY_VERIFY(Failure && Failure->isVisible());
+        QTest::keyClick(Failure, Qt::Key_Escape); QTRY_VERIFY(Failure.isNull());
+        auto* Page = Left->findChild<fm::ui::ErrorPanel*>("hc.workspaceError"); QVERIFY(Page);
+        QTRY_VERIFY(Page->isVisible()); QCOMPARE(Page->placement(), fm::ui::ErrorPanel::Page);
+        const auto Main = reinterpret_cast<HWND>(main_->winId());
+        QVERIFY(ActivateTestWindow(Main));
+        const auto Inside = [](QWidget* Owner) { auto* Focus = QApplication::focusWidget(); return Focus && (Focus == Owner || Owner->isAncestorOf(Focus)); };
+        const auto Describe = [] {
+            auto* Focus = QApplication::focusWidget();
+            return Focus ? QString("%1 %2").arg(QString::fromLatin1(Focus->metaObject()->className()), Focus->objectName()) : QString("none");
+        };
+        const auto PressTab = [] {
+            INPUT Keys[2]{}; Keys[0].type = Keys[1].type = INPUT_KEYBOARD; Keys[0].ki.wVk = Keys[1].ki.wVk = VK_TAB;
+            Keys[1].ki.dwFlags = KEYEVENTF_KEYUP; return SendInput(2, Keys, sizeof(INPUT)) == 2;
+        };
+        emit Right->sig_NotifyPanelActivated(); Right->SetFocusView(Right->CurrentTabIndex());
+        QTRY_VERIFY2(Inside(Right), qPrintable(Describe()));
+        for (int Round = 0; Round < 2; ++Round) {
+            QVERIFY(PressTab());
+            QTRY_VERIFY2_WITH_TIMEOUT(Inside(Page), qPrintable("Tab into the error screen: " + Describe()), 3000);
+            QCOMPARE(QApplication::focusWidget(), static_cast<QWidget*>(Page->action("parent")));
+            QVERIFY(Left->property("hc.activePanel").toBool()); QVERIFY(!Right->property("hc.activePanel").toBool());
+            QTest::keyClick(QApplication::focusWidget(), Qt::Key_Right);
+            QCOMPARE(QApplication::focusWidget(), static_cast<QWidget*>(Page->action("retry")));
+            QVERIFY(PressTab());
+            QTRY_VERIFY2_WITH_TIMEOUT(Inside(Right), qPrintable("Tab back to the other panel: " + Describe()), 3000);
+        }
+    }
+
+    void navigationErrorScreenUi()
+    {
+        using hc::storage::LocatorKind;
+        const auto Workspace = main_->CaptureWorkspace();
+        const auto Restore = qScopeGuard([&] { main_->RestoreWorkspace(Workspace); });
+        QTemporaryDir Directory; QVERIFY(Directory.isValid());
+        auto* Panel = panels_.front();
+        hc::workspace::TabState Tab; Tab.id_ = "navigation-error-screen";
+        Tab.location_ = {LocatorKind::Local, QDir::toNativeSeparators(Directory.filePath("gone")).toStdString()};
+        hc::workspace::PaneState Pane; Pane.tabs_ = {Tab}; Panel->RestoreWorkspace(Pane);
+        auto* Model = static_cast<CFSModel*>(model(Panel));
+        QTRY_VERIFY_WITH_TIMEOUT(!Model->IsLoading() && Model->LastNavigationError(), 10000);
+        QVERIFY(Model->HasNavigationFallback());
+        QTRY_VERIFY(Panel->findChild<QMessageBox*>("hc.navigationError"));
+        QPointer<QMessageBox> Failure = Panel->findChild<QMessageBox*>("hc.navigationError");
+        const auto CloseFailure = qScopeGuard([&] { if (Failure) Failure->reject(); });
+        QTRY_VERIFY(Failure && Failure->isVisible());
+        // 대화상자(er-04b): 머리 = 무엇이, 본문 = 오류 패널. 설명에는 코드가 없고 세부 정보 요약 · 본문에 코드와 경로.
+        auto* Body = Failure->findChild<fm::ui::ErrorPanel*>("hc.dialog.error"); QVERIFY(Body);
+        QTRY_VERIFY(Body->isVisible());
+        QVERIFY2(Body->detailsSummary().startsWith("win32:"), qPrintable(Body->detailsSummary()));
+        QVERIFY(Body->detailsText().contains(QDir::toNativeSeparators(Directory.filePath("gone"))));
+        QVERIFY(!Body->description().contains("win32:"));
+        QVERIFY(!Failure->findChild<QLabel*>("qt_msgbox_label")->isVisible());
+        auto* Header = Failure->findChild<fm::ui::DialogHeader*>("hc.dialog.header"); QVERIFY(Header);
+        QVERIFY2(Header->title().contains("gone"), qPrintable(Header->title()));
+        QVERIFY(Header->subtitle().contains(QDir::toNativeSeparators(Directory.path())));
+        QVERIFY(Failure->button(QMessageBox::Retry) && Failure->button(QMessageBox::Retry)->isVisible());
+        const auto Artifacts = qEnvironmentVariable("HC_UI_ARTIFACT_DIR");
+        if (!Artifacts.isEmpty()) { QDir().mkpath(Artifacts); QVERIFY(Failure->grab().save(QDir(Artifacts).filePath("navigation-error-screen-dialog.png"))); }
+        QTest::keyClick(Failure, Qt::Key_Escape); QTRY_VERIFY(Failure.isNull());
+        // 목록 자리(er-01): 빈 상태 오류가 탭 페이지를 덮는다. 대체 목록('..')에 있으므로 '이전 위치로'는 없다.
+        auto* Page = Panel->findChild<fm::ui::ErrorPanel*>("hc.workspaceError"); QVERIFY(Page);
+        QTRY_VERIFY(Page->isVisible()); QCOMPARE(Page->placement(), fm::ui::ErrorPanel::Page);
+        auto* Tabs = Panel->findChild<QTabWidget*>("tabWidget"); QCOMPARE(Page->parentWidget(), Tabs);
+        QCOMPARE(Page->geometry(), Tabs->rect());
+        QVERIFY2(Page->title().contains("gone"), qPrintable(Page->title()));
+        QVERIFY(Page->detailsSummary().startsWith("win32:")); QVERIFY(!Page->description().contains("win32:"));
+        QVERIFY(Page->action("parent")->isVisible()); QVERIFY(!Page->action("back")->isVisible()); QVERIFY(Page->action("retry")->isVisible());
+        QCOMPARE(Page->action("parent")->role(), fm::ui::Button::Primary);
+        QCOMPARE(Panel->findChild<QPushButton*>("hc.workspaceRetry"), static_cast<QPushButton*>(Page->action("retry")));
+        // 대체 목록(이미 실패 위치): 경로 막대는 실패 꼬리 색만.
+        auto* PathBar = Panel->findChild<fm::ui::BreadcrumbBar*>(); QVERIFY(PathBar);
+        QTRY_VERIFY(PathBar->tailError());
+        auto* Status = Panel->findChild<fm::ui::PanelStatusBar*>("hc.panelStatus"); QVERIFY(Status);
+        QVERIFY2(Status->leftText().contains(QStringLiteral("에 시도")), qPrintable(Status->leftText()));
+        // 세부 정보는 접혀 있다가 펼치면 복사 단추가 보이고, 복사는 코드와 경로를 한 번에 넣는다.
+        QVERIFY(!Page->isDetailsExpanded());
+        auto* Toggle = Page->findChild<QAbstractButton*>("errorDetailsToggle"); QVERIFY(Toggle); Toggle->click();
+        QTRY_VERIFY(Page->findChild<QWidget*>("errorCopy")->isVisible());
+        Page->copyDetails();
+        QVERIFY(QGuiApplication::clipboard()->text().contains(QDir::toNativeSeparators(Directory.filePath("gone"))));
+        if (!Artifacts.isEmpty()) QVERIFY(Panel->grab().save(QDir(Artifacts).filePath("navigation-error-screen-page.png")));
+        // 다시 시도: 폴더가 생긴 뒤 누르면 실패한 위치를 실제로 다시 조회하고 오류 화면을 걷는다.
+        QVERIFY(QDir(Directory.path()).mkdir("gone"));
+        {   // 캡처 하니스와 같은 깨진 ZIP: 지역 파일 머리 서명 뒤 쓰레기 500 바이트.
+            QByteArray Bytes("PK\x03\x04", 4); for (int I = 1; I <= 500; ++I) Bytes.append(char((I * 37) % 256));
+            QFile Zip(Directory.filePath("gone/broken.zip")); QVERIFY(Zip.open(QIODevice::WriteOnly)); Zip.write(Bytes); }
+        Page->action("retry")->click();
+        QTRY_VERIFY_WITH_TIMEOUT(!Model->IsLoading() && !Model->LastNavigationError(), 10000);
+        QTRY_VERIFY(!Page->isVisible());
+        QCOMPARE(QDir::fromNativeSeparators(Panel->CurrentPath()), Directory.filePath("gone"));
+        QTRY_VERIFY(names(Model).contains("broken.zip"));
+        QTRY_VERIFY(!PathBar->tailError());
+        // 이전 폴더에 머문 실패(시안 er-01): 모델 · 명령줄은 이전 위치, 경로 막대 · 탭 제목만 실패한 대상 + 꼬리 오류색,
+        // 상태 줄 오른쪽 '이전 위치', 영향 줄은 상위 폴더가 열린다고 알린다. '이전 위치로'로 닫으면 평소 표시로 돌아온다.
+        auto* TabBar = Panel->findChild<fm::ui::PanelTabStrip*>()->tabBar();
+        const auto HomeTitle = TabBar->tabText(Panel->CurrentTabIndex());
+        Panel->ChangeCurrentPath(QDir::toNativeSeparators(Directory.filePath("gone/missing-child")), {});
+        // 대화상자의 취소는 이 경우 오류를 닫으므로(이전 위치로와 같음) 열어 둔 채 패널 표시를 본다.
+        QTRY_VERIFY_WITH_TIMEOUT(!Model->IsLoading() && Model->LastNavigationError() && Page->isVisible(), 10000);
+        QCOMPARE(QDir::fromNativeSeparators(Panel->CurrentPath()), Directory.filePath("gone"));
+        QTRY_VERIFY(PathBar->tailError());
+        QVERIFY2(PathBar->accessibleName().endsWith("missing-child"), qPrintable(PathBar->accessibleName()));
+        QTRY_COMPARE(TabBar->tabText(Panel->CurrentTabIndex()), QString("missing-child"));
+        QTRY_VERIFY2(Status->rightText().startsWith(QStringLiteral("이전 위치: ")), qPrintable(Status->rightText()));
+        QVERIFY(Status->rightText().endsWith(QDir::toNativeSeparators(Directory.filePath("gone"))));
+        QVERIFY2(Page->impact().startsWith(QStringLiteral("상위 폴더 gone")), qPrintable(Page->impact()));
+        QVERIFY(Page->action("back")->isVisible());
+        if (!Artifacts.isEmpty()) QVERIFY(Panel->grab().save(QDir(Artifacts).filePath("navigation-error-screen-previous.png")));
+        Page->action("back")->click();
+        QTRY_VERIFY(!Page->isVisible()); QVERIFY(!Model->LastNavigationError());
+        if (auto* Prompt = Panel->findChild<QMessageBox*>("hc.navigationError")) { Prompt->reject(); QTRY_VERIFY(!Panel->findChild<QMessageBox*>("hc.navigationError")); }
+        QTRY_VERIFY(!PathBar->tailError());
+        QTRY_VERIFY2(PathBar->accessibleName().endsWith("gone"), qPrintable(PathBar->accessibleName()));
+        QTRY_COMPARE(TabBar->tabText(Panel->CurrentTabIndex()), HomeTitle);
+        QTRY_VERIFY(!Status->rightText().startsWith(QStringLiteral("이전 위치")));
+        // 깨진 압축(er-04): 이 폴더에 머물며 목록 위 알림 띠(작은 단추 · 닫기).
+        int Row = -1; for (int I = 0; I < Model->rowCount(); ++I) if (Model->GetName(Model->index(I, 0)) == "broken.zip") Row = I;
+        QVERIFY(Row >= 0);
+        // 화면에서 여는 경로(Enter · 열기 명령)와 같게 — 자동화 Dispatch 가 아니라 명령 실행.
+        auto* View = static_cast<CGridView*>(Panel->GetFocusView(Panel->CurrentTabIndex()));
+        const auto Entry = Model->GetFileInfo(Model->index(Row, 0)); QVERIFY(Entry && Entry->storageEntry_);
+        const auto Key = hc::workspace::SelectionKey(*Entry->storageEntry_);
+        View->RestoreSelection({Key}, Key); QTRY_VERIFY(View->CaptureFocus() == Key);
+        View->EnsureKeyboardFocusOnView(); emit Panel->sig_NotifyPanelActivated();
+        QVERIFY(TyStCommandMgr::GetInstance()->Bridge()->ExecuteCommand("hc.navigate.open"));
+        QTRY_VERIFY_WITH_TIMEOUT(Page->isVisible() && Page->placement() == fm::ui::ErrorPanel::Inline, 15000);
+        Model = static_cast<CFSModel*>(model(Panel)); QVERIFY(Model->LastNavigationError());
+        Failure = Panel->findChild<QMessageBox*>("hc.navigationError");
+        QCOMPARE(Page->placement(), fm::ui::ErrorPanel::Inline);
+        QVERIFY2(Page->title().contains("broken.zip"), qPrintable(Page->title()));
+        QVERIFY(Page->action("retry")->isVisible()); QVERIFY(!Page->action("parent")->isVisible());
+        QVERIFY(Page->findChild<QWidget*>("errorClose")->isVisible());
+        QVERIFY(!Page->isDetailsExpanded()); // 새 실패는 세부 정보를 접은 채로
+        // 알림 띠는 폴더 목록이 멀쩡하므로 상태 줄 · 경로 막대는 평소대로(시안 er-04).
+        QTRY_VERIFY2(!Status->leftText().contains(QStringLiteral("에 시도")), qPrintable(Status->leftText()));
+        QVERIFY(!PathBar->tailError());
+        if (!Artifacts.isEmpty()) QVERIFY(Panel->grab().save(QDir(Artifacts).filePath("navigation-error-screen-archive.png")));
+        if (Failure) { QTest::keyClick(Failure, Qt::Key_Escape); QTRY_VERIFY(Failure.isNull()); }
+    }
+
     void todoBugNavigationErrorPresentationUi()
     {
         const auto Workspace = main_->CaptureWorkspace();
@@ -11991,8 +12278,11 @@ private slots:
         QTRY_VERIFY(Failure && Failure->isVisible() && !Failure->grab().isNull());
         QVERIFY(Failure->text().contains(QStringLiteral("폴더를 찾을 수 없습니다")));
         QVERIFY(!Failure->informativeText().contains("win32:"));
-        QVERIFY(Failure->detailedText().contains("win32:"));
-        QVERIFY(Failure->detailedText().contains("missing-folder"));
+        // 코드 · 경로는 오류 화면의 접힌 세부 정보에(시안 er-04b).
+        auto* ErrorBody = Failure->findChild<fm::ui::ErrorPanel*>("hc.dialog.error"); QVERIFY(ErrorBody);
+        QVERIFY(ErrorBody->detailsSummary().contains("win32:"));
+        QVERIFY(ErrorBody->detailsText().contains("missing-folder"));
+        QVERIFY(ErrorBody->title().contains("missing-folder"));
         QVERIFY(Failure->width() >= 520);
         const auto Artifacts = qEnvironmentVariable("HC_UI_ARTIFACT_DIR");
         if (!Artifacts.isEmpty()) {
@@ -15698,7 +15988,7 @@ private slots:
             QCOMPARE(Elevate->text(), QStringLiteral("관리자 권한으로 재시도"));
         }
         QVERIFY(Failure->text().contains(QDir::toNativeSeparators(Protected)));
-        QVERIFY(Failure->detailedText().contains("win32:5"));
+        QVERIFY(Failure->findChild<fm::ui::ErrorPanel*>("hc.dialog.error")->detailsSummary().contains("win32:5"));
         QVERIFY(!Failure->informativeText().contains("win32:"));
         const auto Artifacts = qEnvironmentVariable("HC_UI_ARTIFACT_DIR");
         if (!Artifacts.isEmpty()) {
@@ -17691,6 +17981,12 @@ private slots:
                 auto* Bar = Preview->findChild<QToolBar*>(QString{}, Qt::FindDirectChildrenOnly); QVERIFY(Bar);
                 auto* Close = Bar->actions().last();
                 QCOMPARE(Close->text(), CQuickView::tr("미리 보기 닫기"));
+                // 도구 줄 세 동작은 명령 키를 쓰고 도구 설명에 보인다(파일 패널로 F12 · 선택 따라가기 F11 · 닫기 F10, Ctrl+Alt).
+                QCOMPARE(Bar->actions().size(), 3);
+                const auto KeyText = [](Qt::Key Key) { return QKeySequence(Qt::CTRL | Qt::ALT | Key).toString(QKeySequence::NativeText); };
+                QVERIFY2(Bar->actions()[0]->toolTip().contains(KeyText(Qt::Key_F12)), qPrintable(Bar->actions()[0]->toolTip()));
+                QVERIFY2(Bar->actions()[1]->toolTip().contains(KeyText(Qt::Key_F11)), qPrintable(Bar->actions()[1]->toolTip()));
+                QVERIFY2(Close->toolTip().contains(KeyText(Qt::Key_F10)), qPrintable(Close->toolTip()));
                 QTest::mouseClick(Bar->widgetForAction(Close), Qt::LeftButton);
             }
             QTRY_VERIFY_WITH_TIMEOUT(Preview.isNull(), 5000);
@@ -23922,9 +24218,14 @@ private slots:
                 auto* Sidebar = Dialog.findChild<QWidget*>("hc.settings.sidebar"); auto* Search = Dialog.findChild<QLineEdit*>("hc.settings.search");
                 auto* GroupCard = Page->findChild<QWidget*>("hc.rules.groupsCard"); auto* Stack = Dialog.findChild<QStackedWidget*>("stkOpts");
                 QVERIFY(Sidebar && Search && GroupCard && Stack);
-                const int NavigationWidth = Sidebar->width(), GroupWidth = GroupCard->width(); const auto ContentX = Stack->mapTo(&Dialog, QPoint()).x();
+                const int NavigationWidth = Sidebar->width(), GroupWidth = GroupCard->width(), SearchWidth = Search->width(); const auto ContentX = Stack->mapTo(&Dialog, QPoint()).x();
                 const auto Full = Dialog.size(); Dialog.resize(Full.width() + 300, Full.height()); QCoreApplication::processEvents();
-                QCOMPARE(Sidebar->width(), NavigationWidth); QCOMPARE(Search->width(), Groups->window()->findChild<QListWidget*>("lstOptCate")->width());
+                // 찾기 칸은 탐색 열 폭을 따르고 창 폭을 따르지 않는다 — 종이색은 열 안쪽 좌우 16(Carbon 시안 hc-50-settings), 그 밖은 0.
+                const auto* Categories = Groups->window()->findChild<QListWidget*>("lstOptCate");
+                const int SearchLeft = Search->mapTo(&Dialog, QPoint()).x() - Categories->mapTo(&Dialog, QPoint()).x();
+                const int SearchRight = Categories->mapTo(&Dialog, QPoint(Categories->width(), 0)).x() - Search->mapTo(&Dialog, QPoint(Search->width(), 0)).x();
+                QCOMPARE(Sidebar->width(), NavigationWidth); QCOMPARE(Search->width(), SearchWidth); QCOMPARE(SearchLeft, SearchRight);
+                QCOMPARE(Search->width() + SearchLeft + SearchRight, Categories->width());
                 QCOMPARE(GroupCard->width(), GroupWidth); QCOMPARE(Stack->mapTo(&Dialog, QPoint()).x(), ContentX); Capture(Prefix + "-wide");
                 QVERIFY(selectSettingsPage(Dialog, "일반 · 모양")); QCoreApplication::processEvents(); QCOMPARE(Stack->mapTo(&Dialog, QPoint()).x(), ContentX); Capture(Prefix + "-general-wide");
                 QVERIFY(selectSettingsPage(Dialog, "파일 그룹 · 색상"));
@@ -25478,17 +25779,24 @@ private slots:
         QCOMPARE(Message->informativeText().contains(QStringLiteral("이동 원본은 유지되었습니다")), PartialCopy);
         const auto Artifacts = qEnvironmentVariable("HC_UI_ARTIFACT_DIR");
         QTest::qWait(50);
-        const auto* Summary = Message->findChild<QLabel*>("qt_msgbox_label");
-        const auto* Details = Message->findChild<QLabel*>("qt_msgbox_informativelabel");
+        // 오류 화면(시안 er-06): 머리 = 무엇이 + 작업 · 개수, 본문 = 오류 패널(원인 · 영향 · 원본/대상 · 접힌 세부 정보), 바닥 = 확인.
+        const auto* Body = Message->findChild<fm::ui::ErrorPanel*>("hc.dialog.error");
+        const auto* Header = Message->findChild<fm::ui::DialogHeader*>("hc.dialog.header");
         const auto* Confirm = Message->button(QMessageBox::Ok);
-        QVERIFY(Summary && Details && Confirm);
+        QVERIFY(Body && Header && Confirm);
+        QVERIFY2(Header->title().contains(PartialCopy ? QStringLiteral("이동하지 못했습니다") : QStringLiteral("삭제하지 못했습니다")), qPrintable(Header->title()));
+        QVERIFY(Header->subtitle().contains(QStringLiteral("실패 1")));
+        QVERIFY(Body->detailsSummary().contains("revision-changed")); QVERIFY(!Body->description().contains("revision-changed"));
+        QVERIFY(!Body->impact().isEmpty());
+        QVERIFY(Body->findChild<QWidget*>("errorFields")->isVisible());
         const auto Bounds = [Message](const QWidget* Widget) {
             return QRect(Widget->mapTo(Message, QPoint()), Widget->size());
         };
-        QVERIFY(Message->rect().contains(Bounds(Summary)));
-        QVERIFY(Bounds(Summary).bottom() < Bounds(Details).top());
-        QVERIFY(Bounds(Details).bottom() < Bounds(Confirm).top());
-        QVERIFY(Message->rect().contains(Bounds(Confirm)));
+        QVERIFY(Message->rect().contains(Bounds(Header)));
+        QVERIFY(Bounds(Header).bottom() < Bounds(Body).top());
+        QVERIFY(Bounds(Body).bottom() < Bounds(Confirm).top());
+        QVERIFY(Message->rect().contains(Bounds(Body))); QVERIFY(Message->rect().contains(Bounds(Confirm)));
+        QVERIFY(!Message->findChild<QLabel*>("qt_msgbox_informativelabel")->isVisible());
         if (!Artifacts.isEmpty()) QVERIFY(Message->grab().save(QDir(Artifacts).filePath("smb-delete-failure.png")));
         Message->accept(); QTRY_VERIFY(Window.findChildren<QMessageBox*>("hc.jobs.failure").isEmpty());
         Jobs.Show(); QTest::qWait(250); QVERIFY(Window.findChildren<QMessageBox*>("hc.jobs.failure").isEmpty());

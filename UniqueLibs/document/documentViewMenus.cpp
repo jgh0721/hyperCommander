@@ -100,8 +100,9 @@ namespace hc::document
     void DocumentViewPane::buildTextChrome(QMenu* Menu, bool Language)
     {
         auto* Text = text_;
+        // 하위 메뉴 머리 · 변환 명령의 그림 이름(시안 12차) — 메뉴가 열릴 때 작업 공간(AttachMenuIcons)이 단다
         if (Language) {
-            auto* Languages = Menu->addMenu(tr("언어"));
+            auto* Languages = Menu->addMenu(tr("언어")); Languages->menuAction()->setProperty("documentIconName", "language");
             connect(Languages, &QMenu::aboutToShow, Languages, [this, Languages, Text] {
                 Languages->clear(); auto* Group = new QActionGroup(Languages);
                 const auto Current = Text->currentLanguage();
@@ -113,7 +114,7 @@ namespace hc::document
             });
             Menu->addSeparator();
         }
-        auto* Encoding = Menu->addMenu(tr("인코딩"));
+        auto* Encoding = Menu->addMenu(tr("인코딩")); Encoding->menuAction()->setProperty("documentIconName", "encoding");
         connect(Encoding, &QMenu::aboutToShow, this, [this, Encoding] {
             Encoding->clear();
             Heading(Encoding, tr("다른 인코딩으로 다시 읽기 (내용 유지 안 함)"));
@@ -145,7 +146,7 @@ namespace hc::document
             Bom->setEnabled(EncodingInfo(encoding_).bomCapable_);
             connect(Bom, &QAction::triggered, this, [this](bool On) { SetSaveEncoding(encoding_, On); });
         });
-        auto* Eol = Menu->addMenu(tr("줄 끝"));
+        auto* Eol = Menu->addMenu(tr("줄 끝")); Eol->menuAction()->setProperty("documentIconName", "eol");
         connect(Eol, &QMenu::aboutToShow, this, [this, Eol, Text] {
             Eol->clear();
             const auto Stats = CountLineEndings(textSnapshot_ ? *textSnapshot_ : static_cast<ScintillaQtDirectBackend*>(Text->Backend())->CaptureTextSnapshot());
@@ -164,7 +165,7 @@ namespace hc::document
                 });
             }
         });
-        auto* Indent = Menu->addMenu(tr("들여쓰기"));
+        auto* Indent = Menu->addMenu(tr("들여쓰기")); Indent->menuAction()->setProperty("documentIconName", "indent");
         connect(Indent, &QMenu::aboutToShow, this, [this, Indent, Text] {
             Indent->clear();
             const bool Tabs = Text->useTabs(); const int Width = Text->tabWidth();
@@ -182,6 +183,7 @@ namespace hc::document
             Indent->addSeparator();
             for (const bool ToTabs : {false, true}) {
                 auto* Item = Indent->addAction(ToTabs ? tr("들여쓰기를 탭으로 변환") : tr("들여쓰기를 공백으로 변환"));
+                Item->setProperty("documentIconName", ToTabs ? "indent-tab" : "indent-space");
                 Item->setEnabled(!Text->isReadOnly());
                 connect(Item, &QAction::triggered, Text, [Text, ToTabs] { Text->ConvertIndentation(ToTabs); });
             }
@@ -252,8 +254,11 @@ namespace hc::document
             QObject::connect(Margin, &QAction::triggered, Text, &QTextView::setCodeFoldingEnabled);
             QObject::connect(Fold, &QMenu::aboutToShow, Margin, [Margin, Text] { const QSignalBlocker Block(Margin); Margin->setChecked(Text->isCodeFoldingEnabled()); });
             Fold->addSeparator();
-            QObject::connect(Fold->addAction(QObject::tr("전체 접기") + QLatin1Char('\t') + KeyText(Bindings, "text.foldAll")), &QAction::triggered, Text, [Text] { Text->FoldAll(true); });
-            QObject::connect(Fold->addAction(QObject::tr("전체 펼치기") + QLatin1Char('\t') + KeyText(Bindings, "text.unfoldAll")), &QAction::triggered, Text, [Text] { Text->FoldAll(false); });
+            auto* FoldAll = Fold->addAction(QObject::tr("전체 접기") + QLatin1Char('\t') + KeyText(Bindings, "text.foldAll"));
+            auto* UnfoldAll = Fold->addAction(QObject::tr("전체 펼치기") + QLatin1Char('\t') + KeyText(Bindings, "text.unfoldAll"));
+            FoldAll->setProperty("documentIconName", "collapse-all"); UnfoldAll->setProperty("documentIconName", "expand-all");
+            QObject::connect(FoldAll, &QAction::triggered, Text, [Text] { Text->FoldAll(true); });
+            QObject::connect(UnfoldAll, &QAction::triggered, Text, [Text] { Text->FoldAll(false); });
             Items << Fold->menuAction();
             auto* Ruler = new QAction(QObject::tr("눈금자"), Owner); Ruler->setCheckable(true); Ruler->setChecked(Text->isRulerVisible());
             QObject::connect(Ruler, &QAction::triggered, Text, &QTextView::setRulerVisible);

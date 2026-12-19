@@ -11,6 +11,7 @@
 /// 공통 라이브러리
 /// 외부 라이브러리
 #include <QtitanGrid.h>
+#include "UniqueLibs/qtitanColumnAlignment.hpp"
 #include <fmwidgets/ContentDialog.h>
 #include <fmwidgets/ValueInputs.h>
 #include <fmwidgets/Button.h>
@@ -37,7 +38,7 @@ std::optional<EnvironmentProfile> EditEnvironmentProfile(QWidget* Parent, Enviro
     auto* Grid = new Qtitan::TreeGrid(Splitter); Grid->setObjectName("hc.environment.profileVariables"); Grid->setViewType(Qtitan::TreeGrid::TreeView); Grid->setMinimumSize(380, 300);
     auto* View = Grid->view<Qtitan::GridTreeView>(); auto* Model = new EnvironmentModel(Body);
     View->options().setAutoCreateColumns(false); View->setModel(Model); View->options().setGroupsHeader(false); View->options().setDragEnabled(false); View->options().setDropEnabled(false); View->setFileManagerMode(true);
-    for (int I = 0; I < 2; ++I) { auto* Column = static_cast<Qtitan::GridTableColumn*>(View->addColumn(I, Model->headerData(I, Qt::Horizontal, Qt::DisplayRole).toString())); Column->setWidth(I ? 230 : 160); }
+    for (int I = 0; I < 2; ++I) { auto* Column = static_cast<Qtitan::GridTableColumn*>(View->addColumn(I, Model->headerData(I, Qt::Horizontal, Qt::DisplayRole).toString())); Column->setWidth(I ? 230 : 160); hc::ui::SetColumnAlignment(Column, Qt::AlignLeft | Qt::AlignVCenter); }
     auto* Editor = new EnvironmentValueEditor(Splitter); Editor->setMinimumWidth(350); Editor->setEnabled(false); Dialog.setContentWidget(Body);
     std::wstring Selected = InitialName.toStdWString(); bool Rebuilding = false;
     const auto Validate = [&] {

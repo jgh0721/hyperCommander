@@ -3,12 +3,15 @@
 #include "hexCompareView.hpp"
 #include "UniqueLibs/ProductDefaults_Compare.hpp"
 #include "UniqueLibs/errorPresentation.hpp"
+#include "UniqueLibs/errorPanelView.hpp"
 #include "comparePalette.hpp"
 #include "compareCommands.hpp"
 #include "compareSettingsDialog.hpp"
 #include "UniqueLibs/qtMessageDialog.hpp"
 #include "UniqueLibs/qtDialogFrame.hpp"
 #include <fmwidgets/WindowChrome.h>
+#include <fmwidgets/Menu.h>
+#include <fmstyle/MenuIcons.h>
 #include "largeTextView.hpp"
 #include "largeTextMultiView.hpp"
 #include "boundedEditor.hpp"
@@ -51,6 +54,7 @@
 #include <QInputDialog>
 #include <QPointer>
 #include <QLineEdit>
+#include <functional>
 #include <future>
 #include "archiveCompareView.hpp"
 #include <QScrollBar>
@@ -394,19 +398,21 @@ namespace hc::compare
             blockActions_.push_back(action); action->setEnabled(false);
             if (choice.second == Resolution::Base) baseChoice_ = action;
         }
-        auto* fileMenu = menuBar()->addMenu(tr("파일"));
+        // 메뉴는 fm::ui::Menu — 메뉴에서만 단색 그림(fm.menuIcon)을 쓰고 도구 모음은 아래 QStyle 아이콘 그대로(시안 12차)
+        const auto addMenu = [this](const QString& Title) { auto* Menu = new fm::ui::Menu(Title, menuBar()); menuBar()->addMenu(Menu); return Menu; };
+        auto* fileMenu = addMenu(tr("파일"));
         auto* HexOpen = fileMenu->addAction(tr("Hex 비교 열기…"), this, [this] {
             const auto Left = QFileDialog::getOpenFileName(this, tr("Hex 왼쪽 파일")); if (Left.isEmpty()) return;
             const auto Right = QFileDialog::getOpenFileName(this, tr("Hex 오른쪽 파일")); if (Right.isEmpty()) return;
             Request Input; Input.file1_ = Left; Input.file2_ = Right; Input.hex_ = true;
             auto* Window = new CompareWindow(Input); Window->setAttribute(Qt::WA_DeleteOnClose); Window->show();
         }); HexOpen->setObjectName("openHexCompare");
-        fileMenu->addAction(tr("현재 파일을 Hex로 비교"), this, [this] {
+        auto* HexCurrent = fileMenu->addAction(tr("현재 파일을 Hex로 비교"), this, [this] {
             if (request_.file1_.isEmpty() || request_.file2_.isEmpty() || busy()) return;
             Request Input; Input.file1_ = request_.file1_; Input.file2_ = request_.file2_; Input.hex_ = true;
             Input.readOnlyInputs_ = request_.readOnlyInputs_; Input.resourceLifetime_ = request_.resourceLifetime_;
             auto* Window = new CompareWindow(Input); Window->setAttribute(Qt::WA_DeleteOnClose); Window->show();
-        });
+        }); HexCurrent->setObjectName("compareCurrentHex");
         fileMenu->addActions({openFiles_, openFolders_, save_}); fileMenu->addSeparator();
         auto* threeFolders = fileMenu->addAction(tr("독립 3폴더 열기…"), this, [this] { openDirectories(true); }); threeFolders->setObjectName("openThreeDirectories");
         connect(openFolders_, &QAction::changed, threeFolders, [this, threeFolders] { threeFolders->setEnabled(openFolders_->isEnabled()); });
@@ -441,6 +447,9 @@ namespace hc::compare
             auto* buttons = new QDialogButtonBox(QDialogButtonBox::Close, dialog); auto* copy = buttons->addButton(tr("설정 복사"), QDialogButtonBox::ActionRole);
             buttons->button(QDialogButtonBox::Close)->setText(tr("닫기"));
             copy->setObjectName("copyGitSetup"); connect(copy, &QPushButton::clicked, dialog, [text] { QApplication::clipboard()->setText(text->toPlainText()); });
+            // 종이색: 이 창의 할 일은 설정 복사 — 시안(cp-x-git-setup .df)처럼 주 단추로 그려 바닥 줄 오른쪽 끝(닫기 · 설정 복사)에 둔다.
+            // 기본 단추(Enter)는 바꾸지 않는다(모양만).
+            if (fm::style::themeColorsFor(dialog).isPaperFluent()) fm::style::setButtonRole(copy, fm::style::ButtonRole::Primary);
             connect(buttons, &QDialogButtonBox::rejected, dialog, &QDialog::close); layout->addWidget(buttons);
             explanation->hide(); hc::ui::ApplyDialogFrame(dialog, buttons, {{}, explanation->text(), fm::ui::glyph::Info}); dialog->show();
         });
@@ -480,7 +489,7 @@ namespace hc::compare
         exportDecisions_->setToolTip(tr("현재 블록 선택을 CLI -decisions용 JSON으로 저장합니다."));
 
         saveWork_->setEnabled(false); loadWork_->setEnabled(false);
-        auto* editMenu = menuBar()->addMenu(tr("편집"));
+        auto* editMenu = addMenu(tr("편집"));
         undo_ = editMenu->addAction(tr("실행 취소"), this, [this] { inputUndo(false); });
         redo_ = editMenu->addAction(tr("다시 실행"), this, [this] { inputUndo(true); });
         undo_->setEnabled(false); redo_->setEnabled(false);
@@ -494,7 +503,7 @@ namespace hc::compare
         auto* closeFind = new QAction(this); closeFind->setShortcut(QKeySequence(hc::defaults::compare::AuxiliaryShortcut("find.close"))); closeFind->setEnabled(false); addAction(closeFind);
         connect(closeFind, &QAction::triggered, find_, &FindBar::Close);
         connect(find_, &QToolBar::visibilityChanged, closeFind, &QAction::setEnabled);
-        auto* viewMenu = menuBar()->addMenu(tr("보기"));
+        auto* viewMenu = addMenu(tr("보기"));
         alignAll_ = viewMenu->addAction(tr("전체 패널 표시 줄 정렬")); alignAll_->setCheckable(true);
         alignAll_->setChecked(settings.Value("view/alignAllPanes").toBool()); alignAll_->setEnabled(false);
         alignAll_->setToolTip(tr("BASE·RESULT를 포함한 모든 패널을 맞춥니다. RESULT 편집 후 다시 계산하며 표시 여백은 복사·저장 내용에 포함되지 않습니다."));
@@ -502,10 +511,10 @@ namespace hc::compare
             Preferences{}.SetValue("view/alignAllPanes", Enabled);
             if (!busy()) { rebuildMultiAlignment(); updateMerge(); }
         });
-        auto* encodingMenu = menuBar()->addMenu(tr("인코딩"));
+        auto* encodingMenu = addMenu(tr("인코딩"));
         for (int role = 0; role < 3; ++role)
         {
-            auto* menu = encodingMenu->addMenu(role == 2 ? tr("FILE 3 / BASE") : tr("FILE %1").arg(role + 1));
+            auto* menu = encodingMenu->addMenu(role == 2 ? tr("FILE 3 / BASE") : tr("FILE %1").arg(role + 1)); encodingMenus_[std::size_t(role)] = menu;
             auto* group = new QActionGroup(menu);
             for (const auto& codec : {QString("auto"), QString("UTF-8"), QString("UTF-16LE"), QString("UTF-16BE"), QString("CP949")})
             {
@@ -571,7 +580,8 @@ namespace hc::compare
         connect(product, &QAction::toggled, this, [this](bool Value) { themeMode_ = Value ? "product" : "light"; syncThemeActions(); applyAppearance(); saveAppearance(); });
         connect(dark, &QAction::toggled, this, [this](bool Value) { themeMode_ = Value ? "dark" : "light"; syncThemeActions(); applyAppearance(); saveAppearance(); });
         for (const auto& role : {QString("ui"), QString("list"), QString("text")})
-            viewMenu->addAction(role.toUpper() + tr(" 글꼴"), this, [this, role] { chooseFont(role); });
+            viewMenu->addAction(role.toUpper() + tr(" 글꼴"), this, [this, role] { chooseFont(role); })
+                ->setProperty(fm::style::kMenuIconProperty, QStringLiteral("font"));
         auto* settingsAction = viewMenu->addAction(tr("설정…"), this, &CompareWindow::showSettings);
         settingsAction->setObjectName("openCompareSettings");
         tools->addSeparator(); tools->addAction(settingsAction);
@@ -701,6 +711,32 @@ namespace hc::compare
         applyAppearance();
         setupInputEditing();
         setupReview();
+        {
+            // 메뉴 단색 그림(시안 cp-02 · cp-03 · cp-04 · cp-m-05). fm::ui::Menu 가 메뉴에서만 쓰고 액션 아이콘(도구 모음과
+            // 함께 쓰는 QStyle 표준 아이콘)은 그대로다. 시안에서 그림이 없는 항목(체크 · 라디오 · 하위 메뉴 머리 · 다음/이전/
+            // 모두 찾기 · 책갈피 · 내보내기 형식 등)은 빈 키로 메뉴에서 액션 아이콘을 숨긴다.
+            const auto menuIcon = [](QAction* Action, const char* Key) {
+                if (Action) Action->setProperty(fm::style::kMenuIconProperty, QString::fromLatin1(Key));
+            };
+            for (auto* action : {HexOpen, HexCurrent}) menuIcon(action, "hex");
+            for (auto* action : {openFolders_, threeFolders, loadWork_, importDecisions_}) menuIcon(action, "folder");
+            for (auto* action : {save_, exportReport_, saveWork_, exportDecisions_}) menuIcon(action, "save");
+            for (auto* action : inputSaveActions_) menuIcon(action, "save");
+            for (auto* action : {recoveryAction_, recoverWork_}) menuIcon(action, "reset");
+            menuIcon(openFiles_, "file"); menuIcon(gitSetup, "git"); menuIcon(undo_, "undo"); menuIcon(redo_, "redo");
+            menuIcon(find, "find"); menuIcon(settingsAction, "gear");
+            // 검토 메뉴(compareReview · compareExchange)의 항목은 이름으로
+            const QHash<QString, const char*> named{{"openReview", "review"}, {"reviewTable", "table"}, {"saveSession", "save"}, {"openSession", "folder"}};
+            std::function<void(QMenu*)> settle = [&](QMenu* Menu) {
+                for (auto* action : Menu->actions()) {
+                    if (action->isSeparator()) continue;
+                    if (!action->property(fm::style::kMenuIconProperty).isValid())
+                        action->setProperty(fm::style::kMenuIconProperty, QString::fromLatin1(named.value(action->objectName(), "")));
+                    if (action->menu()) settle(action->menu());
+                }
+            };
+            for (auto* root : menuBar()->actions()) if (root->menu()) settle(root->menu());
+        }
         for (const auto& binding : {std::pair<QObject*, const char*>{previous, "navigate.previous"}, {next, "navigate.next"},
             {find, "find.open"}, {findNext, "find.next"}, {findPrevious, "find.previous"}, {findAll, "find.all"},
             {save_, "file.save"}, {saveWork_, "work.save"}, {loadWork_, "work.open"}, {undo_, "edit.undo"}, {redo_, "edit.redo"},
@@ -932,7 +968,106 @@ namespace hc::compare
                 traceInput_ = false; tracePhase("input");
             }
         }
+        if (errorBanner_ && Watched == centralWidget() && (Event->type() == QEvent::Resize || Event->type() == QEvent::Move)) placeErrorBanner();
         return QMainWindow::eventFilter(Watched, Event);
+    }
+    void CompareWindow::placeErrorBanner()
+    {
+        if (!errorBanner_) return;
+        // 비교 영역 맨 위(도구 모음 바로 아래)에 폭 전체, 높이는 글 줄 바꿈에 맞춘다. 실패하면 아래 칸은 비어 있다.
+        // 창의 자식으로 둔다 — 가운데 위젯(QSplitter)의 자식이 되면 분할 칸으로 끼어든다.
+        auto* Central = centralWidget(); if (!Central) return;
+        const int Width = Central->width();
+        const int Height = std::max(errorBanner_->minimumSizeHint().height(), errorBanner_->hasHeightForWidth() ? errorBanner_->heightForWidth(Width) : errorBanner_->sizeHint().height());
+        errorBanner_->setGeometry(QRect(Central->mapTo(this, QPoint()), QSize(Width, Height))); errorBanner_->raise();
+        // 실패 머리 줄은 띠 아래에서 시작한다(띠는 비교 영역 위를 덮는다). 띠를 닫으면 제자리로.
+        const int Top = errorBanner_->isVisible() ? std::max(0, errorBanner_->geometry().bottom() + 1 - panes_->mapTo(this, QPoint()).y()) : 0;
+        for (const auto& Header : std::as_const(failureHeaders_))
+            if (Header && Header->layout()) Header->layout()->setContentsMargins(2, 2 + Top, 2, 2);
+    }
+    void CompareWindow::showCompareError()
+    {
+        // 실패한 입력: 없는 파일은 경로로, 읽기 · 해석 실패는 읽어 낸 입력 수로 고른다(FILE 1 부터 차례로 읽는다).
+        const QStringList Paths{request_.file1_, request_.file2_, !request_.base_.isEmpty() ? request_.base_ : request_.file3_};
+        const auto& Code = result_.error_;
+        const auto Presented = hc::ui::DescribeError(Code);
+        errorSide_ = 0;
+        if (Code.contains("missing") || Code.contains("not-found") || Presented.kind_ == hc::ui::ErrorKind::NotFound) {
+            for (int Index = 0; Index < 3; ++Index) if (!Paths[Index].isEmpty() && !QFileInfo::exists(Paths[Index])) { errorSide_ = Index + 1; break; }
+        } else if (result_.inputs_.size() < 3 && !Paths.value(int(result_.inputs_.size())).isEmpty()) errorSide_ = int(result_.inputs_.size()) + 1;
+        const auto Path = errorSide_ ? Paths[errorSide_ - 1] : request_.file1_;
+        const auto Screen = hc::ui::DescribeCompareScreen(Code, errorSide_, errorSide_ ? Path : QString());
+        if (!errorBanner_) {
+            errorBanner_ = new fm::ui::ErrorPanel(fm::ui::ErrorPanel::Inline, this); errorBanner_->setObjectName("compareError");
+            errorBanner_->setActionsAtEnd(true); errorBanner_->setEdgeLines(Qt::BottomEdge); errorBanner_->setClosable(true);
+            connect(errorBanner_, &fm::ui::ErrorPanel::closeRequested, this, [this] { errorBanner_->hide(); placeErrorBanner(); });
+            connect(errorBanner_, &fm::ui::ErrorPanel::actionTriggered, this, [this](const QString& Id) {
+                // 이미 있는 동작만: 다시 비교 · 파일 열기 · 현재 파일을 Hex로 비교 · 인코딩 메뉴(실패한 쪽).
+                if (Id == "again") { if (auto* Again = findChild<QAction*>("compareAgain"); Again && Again->isEnabled()) Again->trigger(); }
+                else if (Id == "open") openFiles_->trigger();
+                else if (Id == "hex") { if (auto* Hex = findChild<QAction*>("compareCurrentHex")) Hex->trigger(); }
+                else if (Id == "encoding" && errorSide_ > 0) {
+                    if (auto* Menu = encodingMenus_[std::size_t(errorSide_ - 1)]; Menu && errorBanner_->action("encoding"))
+                        Menu->popup(errorBanner_->action("encoding")->mapToGlobal(QPoint(0, errorBanner_->action("encoding")->height())));
+                }
+            });
+            centralWidget()->installEventFilter(this);
+        }
+        hc::ui::ApplyErrorScreen(errorBanner_, Screen); errorBanner_->setDetailsExpanded(false);
+        errorBanner_->clearActions();
+        if (Screen.kind_ == hc::ui::ErrorKind::NotFound) {
+            errorBanner_->addAction("open", tr("다른 파일 선택…"), fm::ui::ErrorPanel::Primary);
+            errorBanner_->addAction("again", tr("다시 비교"));
+        } else if (Code.startsWith("document-decode")) {
+            if (!request_.file2_.isEmpty()) errorBanner_->addAction("hex", tr("Hex로 비교"), fm::ui::ErrorPanel::Primary);
+            if (errorSide_ > 0) errorBanner_->addAction("encoding", tr("인코딩 선택…"));
+            errorBanner_->addAction("again", tr("다시 비교"));
+        } else errorBanner_->addAction("again", tr("다시 비교"), fm::ui::ErrorPanel::Primary);
+        // FILE 머리 줄(시안 er-20 · er-21): 비교 결과가 없어도 입력마다 머리 칸을 두고 실패한 쪽은 오류색 짧은 문구,
+        // 다른 쪽은 이미 읽은 정보(인코딩 · BOM) 또는 형식 · 크기. 본문 칸은 비워 둔다 — 보기를 만들지 않고 머리만(표시 전용).
+        failureHeaders_.clear();
+        if (!result_.operation_.startsWith("directory") && !directory_->Streaming()) {
+            const auto Danger = fm::style::themeColorsFor(this)[fm::style::Token::Danger].name();
+            const auto Short = Screen.kind_ == hc::ui::ErrorKind::NotFound ? tr("찾을 수 없음") : Screen.kind_ == hc::ui::ErrorKind::InvalidInput
+                || Screen.kind_ == hc::ui::ErrorKind::AccessDenied ? tr("읽기 실패") : tr("비교 실패");
+            for (int Index = 0; Index < 3; ++Index) {
+                const auto Path = Paths[Index]; if (Path.isEmpty()) continue;
+                const auto Title = Index == 2 && !request_.base_.isEmpty() ? QStringLiteral("BASE") : request_.mode_ == "merge"
+                    ? QString(Index == 0 ? "LEFT" : "RIGHT") : QStringLiteral("FILE %1").arg(Index + 1);
+                auto* Pane = new QWidget(panes_); Pane->setObjectName(QStringLiteral("compareFailureHeader_%1").arg(Index + 1));
+                auto* Box = new QVBoxLayout(Pane); Box->setContentsMargins(2, 2, 2, 2);
+                auto* Name = new QLabel(Title + " — " + QFileInfo(Path).fileName(), Pane); Name->setTextFormat(Qt::PlainText);
+                Name->setToolTip(QDir::toNativeSeparators(Path)); Name->setMinimumWidth(0); Name->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+                QStringList Facts;
+                // 원격 경로는 크기 · 존재를 묻지 않는다(응답 없는 서버에서 창이 멈추지 않게).
+                const bool Remote = Path.startsWith("\\\\") || Path.startsWith("//");
+                const QFileInfo Info(Path);
+                const bool Exists = !Remote && Info.exists();
+                if (Index < result_.inputs_.size()) Facts << QString("%1 · %2").arg(result_.inputs_[Index].encoding_, result_.inputs_[Index].bom_ ? tr("BOM 있음") : tr("BOM 없음"));
+                else if (Exists && !Info.suffix().isEmpty()) Facts << Info.suffix().toUpper();
+                if (Exists) Facts << QLocale().formattedDataSize(Info.size(), 2, QLocale::DataSizeTraditionalFormat);
+                const bool Failed = Index + 1 == errorSide_;
+                auto* FactsLabel = new QLabel(Pane); FactsLabel->setObjectName(QStringLiteral("compareFailureFormat_%1").arg(Index + 1));
+                FactsLabel->setTextFormat(Qt::RichText);
+                // 정상 비교의 머리 줄(addPane)처럼 글 길이가 칸 폭을 정하지 않게 — 칸 나눔은 아래에서 1:1.
+                FactsLabel->setMinimumWidth(0); FactsLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+                QStringList Shown; if (Failed) Shown << QStringLiteral("<span style=\"color:%1\">%2</span>").arg(Danger, Short.toHtmlEscaped());
+                for (const auto& Fact : std::as_const(Facts)) Shown << Fact.toHtmlEscaped();
+                FactsLabel->setText(Shown.join(QStringLiteral(" · ")));
+                FactsLabel->setAccessibleName((Failed ? QStringList{Short} + Facts : Facts).join(QStringLiteral(" · ")));
+                Box->addWidget(Name); Box->addWidget(FactsLabel); Box->addStretch(1);
+                panes_->addWidget(Pane); Pane->setMinimumWidth(120);
+                failureHeaders_.append(Pane);
+            }
+            // 정상 비교와 같은 칸 나눔(display: 모든 칸 1).
+            if (!failureHeaders_.isEmpty()) { QList<int> Widths; for (int Index = 0; Index < panes_->count(); ++Index) Widths.push_back(1); panes_->setSizes(Widths); }
+        }
+        errorBanner_->show(); placeErrorBanner();
+        // 상태 줄은 한 줄 요약(시안 .sbar "비교하지 않음 · FILE 1을 찾을 수 없음"), 코드는 띠의 세부 정보와 도구 설명에만.
+        const auto Side = errorSide_ ? QStringLiteral("FILE %1").arg(errorSide_) : tr("입력");
+        const auto Short = Screen.kind_ == hc::ui::ErrorKind::NotFound ? tr("%1 찾을 수 없음").arg(hc::ui::WithObject(Side))
+            : Screen.kind_ == hc::ui::ErrorKind::InvalidInput ? tr("%1 읽을 수 없음").arg(hc::ui::WithObject(Side)) : Screen.title_;
+        state_->setText(tr("비교하지 않음 · %1").arg(Short)); state_->setToolTip(Screen.summary_);
     }
     void CompareWindow::start(bool Preserve, bool Reintegrate)
     {
@@ -1188,7 +1323,14 @@ namespace hc::compare
         changes_->setHeaderLabels({tr("차이 / 경로"), tr("왼쪽"), tr("오른쪽"), tr("해결")});
         while (panes_->count()) delete panes_->widget(0);
         exitCode_ = result_.exitCode_; unresolved_ = !result_.merged_.conflicts_.empty() || result_.error_ == "DecisionsRequired";
-        if (result_.completion_ != "Complete") { directory_->EndProgress(); updateMerge(); state_->setText(hc::ui::ErrorText(result_.error_)); return; }
+        if (result_.completion_ != "Complete") {
+            directory_->EndProgress(); updateMerge();
+            // 취소는 오류가 아니다 — 상태 줄 안내만. 실패는 오류 화면.
+            if (result_.completion_ == "Canceled") { if (errorBanner_) errorBanner_->hide(); state_->setText(hc::ui::ErrorText(result_.error_)); } else showCompareError();
+            return;
+        }
+        if (errorBanner_) errorBanner_->hide();
+        state_->setToolTip({});
         if (result_.largeText_) {
             LargeTextView* view = result_.largeText_->session_->documents_.size() >= 3
                 ? new LargeTextMultiView(request_, result_.largeText_, centralWidget())
@@ -1823,6 +1965,12 @@ namespace hc::compare
             editor->send(SCI_MARKERSETBACK, 8, color(tokens[fm::style::Token::WarnBg]));
             ApplyCompareEditorColors(editor, dark_);
         }
+        // 종이색 창 띠(Carbon 시안 cp-* · SPEC 4): 창 도구 모음 줄 md 40(단추 32 가운데) · 상태 표시줄 24.
+        // 상태 표시줄은 명시 최소 높이(0 이면 명시가 풀려 예전처럼 내용 높이 22)로 둔다.
+        const bool paper = tokens.isPaperFluent();
+        for (const auto* name : {"comparisonToolbar", "mergeToolbar"})
+            if (auto* bar = findChild<QToolBar*>(name)) bar->setContentsMargins(0, paper ? 4 : 0, 0, paper ? 4 : 0);
+        statusBar()->setMinimumHeight(paper ? 24 : 0);
         applyInlineHighlights(); applyFunctionMarks(); overview_->SetDark(dark_); tracePhase("appearance");
         ApplyCompareShortcuts(this); find_->RefreshAppearance();
         for (auto* gutter : gutters_) gutter->update();

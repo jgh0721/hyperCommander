@@ -96,6 +96,22 @@ inline void InlineRenameGeometryUi(QMainUI* Main, CmpPanel* Panel)
         QVERIFY2(Input->geometry().left() > IconRight, "Rename editor must leave the full icon slot visible");
         QVERIFY(Input->geometry().right() <= Before.right());
         QVERIFY(Before.contains(Input->geometry()));
+        // 입력 틀(Carbon 시안 .ren)은 편집기 아래 형제로 편집기를 감싸고, 1줄 보기에서는 아이콘 칸까지 감싼다.
+        auto* Frame = View->findChild<QWidget*>("hc.file.renameFrame");
+        QVERIFY(Frame && Frame->isVisible());
+        QCOMPARE(Frame->parentWidget(), Input->parentWidget());
+        const auto Siblings = Input->parentWidget()->children();
+        QVERIFY2(Siblings.indexOf(Frame) < Siblings.indexOf(Input), "The frame must stay below the editor");
+        QVERIFY2(Before.contains(Frame->geometry()), "The frame must stay inside the name cell");
+        QVERIFY(Frame->geometry().left() < Input->geometry().left());
+        QVERIFY(Frame->geometry().right() >= Input->geometry().right());
+        if (!View->IsTwoLine()) {
+            const auto IconLeft = Before.left() + 8 + View->RecordGeometry().sideMargin;
+            QVERIFY2(Frame->geometry().left() < IconLeft, "The frame must enclose the icon slot");
+            QVERIFY(Frame->geometry().left() >= IconLeft - 4);
+            QVERIFY(Frame->geometry().height() <= Input->geometry().height());
+            QVERIFY(Frame->geometry().top() >= Input->geometry().top() && Frame->geometry().bottom() <= Input->geometry().bottom());
+        }
         QCOMPARE(Input->text(), QString("rename-100.txt")); QVERIFY(Input->hasFocus());
         QTest::qWait(100); QCOMPARE(Scroll->value(), Position); QCOMPARE(NameCell(), Before);
         // Completing an unchanged name must preserve the same viewport as opening it.

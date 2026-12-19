@@ -18,6 +18,7 @@
 
 /// 외부 라이브러리
 #include <fmwidgets/Button.h>
+#include <fmwidgets/CardForm.h>
 
 /// 프레임워크
 #include <fmstyle/StylePaint.h>
@@ -31,6 +32,7 @@
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QRadioButton>
+#include <QScrollArea>
 #include <QSpinBox>
 #include <QTabWidget>
 #include <QTreeWidget>
@@ -52,11 +54,21 @@ QLabel* ValueLabel( const QString& Text, bool Mono = false )
 
 QWidget* FormPage( QTabWidget* Tabs, const QString& Title, QFormLayout*& Form )
 {
-    auto* Page = new QWidget( Tabs );
+    // 탭 면은 제 내용만 스크롤한다 — 가장 긴 탭(보안 · 서비스 고급)이 탭 묶음의 최소 높이를 정하면 대화상자 골격(머리 · 바닥 64)이
+    // 커진 뒤 본문 스크롤 영역 아래로 탭 면이 잘렸다. 레이블 | 값은 Carbon 시안 .fr(레이블 열 160 · 간격 16 · 줄 8 · 왼쪽 맞춤 · 여백 16).
+    auto* Scroll = new QScrollArea( Tabs );
+    Scroll->setWidgetResizable( true );
+    Scroll->setFrameShape( QFrame::NoFrame );
+    // 탭 면(종이 --surface, 시안 .tpane)이 비쳐 보이게 스크롤 칸은 바탕을 칠하지 않는다
+    Scroll->viewport()->setAutoFillBackground( false );
+    auto* Page = new QWidget( Scroll );
+    Page->setAutoFillBackground( false );
     Form = new QFormLayout( Page );
-    Form->setLabelAlignment( Qt::AlignRight | Qt::AlignTop );
+    Form->setLabelAlignment( Qt::AlignLeft | Qt::AlignTop );
     Form->setFieldGrowthPolicy( QFormLayout::AllNonFixedFieldsGrow );
-    Tabs->addTab( Page, Title );
+    fm::ui::setupCardForm( Form );
+    Scroll->setWidget( Page );
+    Tabs->addTab( Scroll, Title );
     return Page;
 }
 
@@ -196,7 +208,8 @@ bool PromptRun( QWidget* Parent, hc::system::RunRequest& Request, const QString&
         Directory->setText( QDir::toNativeSeparators( QFileInfo( File ).absolutePath() ) );
     } );
     Dialog.SetInitialInput( Command );
-    Dialog.resize( 620, 300 );
+    // 고정 높이 300 은 골격(머리 · 본문 여백 · 바닥 64)이 커진 뒤 '관리자 권한으로 실행' 줄을 가렸다 — 내용 높이를 따른다
+    Dialog.resize( 620, std::max( 300, Dialog.sizeHint().height() ) );
     if( Dialog.exec() != QDialog::Accepted )
         return false;
     Request.command = Command->text().trimmed().toStdWString();

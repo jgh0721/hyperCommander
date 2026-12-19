@@ -148,9 +148,16 @@ MediaDialog::MediaDialog(const QStringList &Paths, QWidget *Parent) : QDialog(Pa
     Footer->addWidget(schedule_);
     start_ = new QPushButton(tr("변환 시작"));
     start_->setDefault(true);
-    hc::ui::MoveToFooter(Footer, start_, true);
     auto *Close = new QPushButton(tr("취소"));
-    Footer->addWidget(Close);
+    // 종이색 바닥 줄은 Carbon 시안 .df 순서(취소 · 변환 시작 — 주 단추가 오른쪽 끝). 기본 단추는 그대로, Tab 은 보이는 순서(취소 → 변환 시작).
+    if (fm::style::themeColorsFor(this).isPaperFluent()) {
+        Footer->addWidget(Close);
+        hc::ui::MoveToFooter(Footer, start_, true);
+        QWidget::setTabOrder(Close, start_);
+    } else {
+        hc::ui::MoveToFooter(Footer, start_, true);
+        Footer->addWidget(Close);
+    }
     connect(Open, &QPushButton::clicked, this, [this] { addFiles(QFileDialog::getOpenFileNames(this, tr("입력 파일 선택"))); });
     connect(Remove, &QPushButton::clicked, this, [this] {
         int I = source_->currentIndex();

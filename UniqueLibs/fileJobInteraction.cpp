@@ -5,6 +5,7 @@
 #include <fmstyle/ThemeManager.h>
 #include <QDir>
 #include "fileOperationErrorText.hpp"
+#include "errorPanelView.hpp"
 
 /// UIs
 #include "qtDialogFrame.hpp"
@@ -166,6 +167,7 @@ namespace hc::ui
             : Kind == InteractionKind::Elevation ? FileOperationErrorText(Request.reason_) + (has(InteractionChoice::Elevate) ? tr("\n관리자 권한으로 다시 시도할 수 있습니다.") + (has(InteractionChoice::ElevateAll) ? tr("\n모두 재시도는 현재 작업에서 이후 발생하는 오류에도 적용됩니다.") : QString{}) : tr("\n허용된 방법으로 다시 시도하거나 작업을 취소하세요.")) : hc::ui::ErrorText(Request.reason_);
         setWindowTitle(Operation + (Kind == InteractionKind::Overwrite || Kind == InteractionKind::Rename ? tr(" · 이름 충돌") : Password ? tr(" · 암호 입력") : tr(" · 응답 필요")));
         QString ErrorDetails;
+        std::optional<hc::ui::ErrorScreen> ErrorScreen;
         if (Kind == InteractionKind::Elevation || Kind == InteractionKind::RetryFailure) {
             auto Code = QString::fromStdString(Request.reason_);
             for (const auto* Prefix : {"delete-failure:", "file-in-use:", "network-disconnected:"})
@@ -174,6 +176,9 @@ namespace hc::ui
             if (!Code.isEmpty()) {
                 ErrorDetails = Presented.MessageWithCode();
                 messageText_.replace(Presented.Text(), Presented.recovery_);
+                // 오류 화면(Carbon 시안 결정 8): 원인은 한국어 문장, 코드 · OS 원문 · 경로는 접힌 세부 정보에만. 회복 안내는 아래 글 그대로.
+                ErrorScreen = hc::ui::DescribeFileJobScreen(Presented, tr("처리"), {}, 1, Display(Destination), 0, false, false);
+                ErrorScreen->hint_.clear(); ErrorScreen->impact_.clear();
             }
             if (snapshot_.metadata_.kind_ == JobKind::MakeLink) {
                 messageText_ = Presented.recovery_;
@@ -185,7 +190,11 @@ namespace hc::ui
         auto* Layout = new QVBoxLayout(this); Layout->setSpacing(16); Layout->setAlignment(Qt::AlignTop);
         heading_ = new QLabel(headingText_, this); heading_->setObjectName("hc.jobs.interaction.heading"); heading_->setWordWrap(true); heading_->setTextFormat(Qt::PlainText);
         QFont HeadingFont; HeadingFont.setWeight(QFont::DemiBold); heading_->setFont(HeadingFont); Layout->addWidget(heading_);
-        if (!ErrorDetails.isEmpty()) {
+        if (ErrorScreen) {
+            auto* Panel = new fm::ui::ErrorPanel(fm::ui::ErrorPanel::Dialog, this); Panel->setObjectName("hc.jobs.errorDetails");
+            hc::ui::ApplyErrorScreen(Panel, *ErrorScreen);
+            Layout->addWidget(Panel);
+        } else if (!ErrorDetails.isEmpty()) {
             auto* Text = new QLabel(ErrorDetails, this); Text->setObjectName("hc.jobs.errorDetails.text");
             Text->setTextFormat(Qt::PlainText); Text->setWordWrap(true);
             Text->setTextInteractionFlags(Qt::TextSelectableByMouse); Text->setFocusPolicy(Qt::NoFocus);
@@ -519,11 +528,14 @@ namespace hc::ui
         auto* Body = findChild<QWidget*>("hc.dialog.body");
         auto* Footer = findChild<QWidget*>("hc.dialog.footer");
         if (!Body || !Footer || !actions_) return;
+        // 보통 배치는 대화상자 골격 치수(종이색 = Carbon 시안: 본문 16 · 바닥 줄 64), 화면에 넘치면 위아래만 좁힌다.
+        const auto Metrics = FrameMetrics(this);
+        const auto Squeeze = [](QMargins Margins, bool Compact) { if (Compact) { Margins.setTop(4); Margins.setBottom(4); } return Margins; };
         const auto Measure = [&](bool Compact) {
             Body->layout()->setSpacing(Compact ? 5 : 16);
             body_->setSpacing(Compact ? 5 : 14);
-            Body->layout()->setContentsMargins(20, Compact ? 4 : 12, 20, Compact ? 4 : 12);
-            Footer->layout()->setContentsMargins(20, Compact ? 4 : 12, 20, Compact ? 4 : 12);
+            Body->layout()->setContentsMargins(Squeeze(Metrics.body_, Compact));
+            Footer->layout()->setContentsMargins(Squeeze(Metrics.footer_, Compact));
             actions_->layout()->setSpacing(Compact ? 4 : 12);
             for (auto* Heading : actions_->findChildren<QLabel*>("hc.jobs.actions.heading")) {
                 Heading->setMargin(Compact ? 2 : 8);

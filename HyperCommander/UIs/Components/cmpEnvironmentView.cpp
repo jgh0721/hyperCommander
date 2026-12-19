@@ -24,6 +24,7 @@
 #include "commonLibs/system/environmentSensitivity.hpp"
 /// 외부 라이브러리
 #include <QtitanGrid.h>
+#include "UniqueLibs/qtitanColumnAlignment.hpp"
 #include <fmwidgets/FindBox.h>
 #include <fmwidgets/Label.h>
 #include <fmwidgets/Button.h>
@@ -142,7 +143,7 @@ void CEnvironmentView::configure(Qtitan::TreeGrid* Grid, Qtitan::GridTreeView* V
     useFileRowFocus(View);
     for (int I = 0; I < Model->columnCount(); ++I) {
         auto* Column = static_cast<Qtitan::GridTableColumn*>(View->addColumn(I, Model->headerData(I, Qt::Horizontal).toString()));
-        Column->setWidth(I == 0 ? 190 : 230);
+        Column->setWidth(I == 0 ? 190 : 230); hc::ui::SetColumnAlignment(Column, Qt::AlignLeft | Qt::AlignVCenter);
         if (Model == filterProxy_) Column->dataBinding()->setSortRole(Qt::ItemDataRole(EnvironmentModel::GridSortRole));
     }
     for (auto* Action : View->actions()) { Action->disconnect(); Action->setShortcut({}); }

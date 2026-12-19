@@ -7,6 +7,7 @@
 
 /// 기타 헤더파일
 #include "recentDocuments.hpp"
+#include "core/ToolbarIcons.h"
 
 /// 고유 라이브러리
 
@@ -110,11 +111,16 @@ namespace hc::document
             Menu->addAction( Row ); Added << Row;
         }
         Added << Menu->addSeparator();
+        // 명령 두 줄은 도구 막대 계열 그림(시안 12차 clock · eraser). 메뉴를 열 때마다 다시 만들어지므로 그때의 테마로 바로 단다.
+        const auto Picture = []( QAction* Action, const char* Name ) {
+            Action->setProperty( "documentIconName", QString::fromLatin1( Name ) );
+            Action->setIcon( ToolbarIcons::iconByName( QString::fromLatin1( Name ) ) ); Action->setIconVisibleInMenu( true );
+        };
         auto* All = Menu->addAction( QCoreApplication::translate( "hc::document::RecentMenu", "최근 항목 모두 보기…" ) );
-        All->setObjectName( "recentShowAll" ); Added << All;
+        All->setObjectName( "recentShowAll" ); Picture( All, "clock" ); Added << All;
         QObject::connect( All, &QAction::triggered, Menu, [ Show = Handlers.showAll_ ] { if ( Show ) Show(); } );
         auto* Clear = Menu->addAction( QCoreApplication::translate( "hc::document::RecentMenu", "최근 항목 지우기" ) );
-        Clear->setObjectName( "recentClear" ); Clear->setEnabled( std::any_of( Entries.begin(), Entries.end(), []( const auto& Item ) { return !Item.pinned_; } ) ); Added << Clear;
+        Clear->setObjectName( "recentClear" ); Picture( Clear, "eraser" ); Clear->setEnabled( std::any_of( Entries.begin(), Entries.end(), []( const auto& Item ) { return !Item.pinned_; } ) ); Added << Clear;
         QObject::connect( Clear, &QAction::triggered, Menu, [ Run = Handlers.clear_ ] { if ( Run ) Run(); } );
         return Added;
     }

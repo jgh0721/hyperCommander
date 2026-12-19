@@ -150,7 +150,7 @@ namespace hc::tag
         table_->setWordWrap(false);
         table_->setShowGrid(false);
         table_->setItemDelegate(new ResultDelegate(table_));
-        table_->horizontalHeader()->setDefaultAlignment(Qt::AlignLeft|Qt::AlignVCenter);
+        table_->horizontalHeader()->setDefaultAlignment(Qt::AlignCenter);
         theme::BindCodeFont(table_);
         Layout->addWidget(table_,3);
         preview_=new QPlainTextEdit;

@@ -1,5 +1,6 @@
 ﻿#include "stdafx.h"
 #include "tagDetailView.hpp"
+#include "UniqueLibs/qtMessageDialog.hpp"
 #include "lyricsPage.hpp"
 #include "tagLookupDialog.hpp"
 #include "workInfoDialog.hpp"
@@ -50,10 +51,13 @@ namespace hc::tag
         auto* Header=new QHBoxLayout;
         auto* Title=new Label(tr("태그 상세"),Label::SectionTitle);
         count_=new Label({},Label::Meta);
+        // 닫기: 테두리 있는 24 × 24 아이콘 단추. 테두리 없는 X 는 글자처럼 보여 단추인 줄 알기 어렵다.
         auto* Close=new Button;
+        Close->setObjectName("tagDetailClose");
         Close->setGlyph(glyph::Close);
-        Close->setRole(Button::Subtle);
         Close->setCompact(true);
+        Close->setFixedSize(24,24);
+        Close->setToolTip(tr("태그 상세 닫기"));
         Close->setAccessibleName(tr("태그 상세 닫기"));
         Header->addWidget(Title);
         Header->addWidget(count_,1);
@@ -342,7 +346,7 @@ namespace hc::tag
         const auto Field=RawId(Key.value_or(UserKey(S,Name->text())));
         const auto New=Remove ? std::optional<Values>(Values{}) : ParseField(Field,Value->text());
         if (!New || !source_->Model()->Apply(Groups.value(S),{{Field,*New}})) {
-            QMessageBox::warning(this,tr("원본"),tr("선택한 파일의 전체 태그를 읽은 뒤 다시 시도하세요."));
+            hc::ui::MessageDialog::warning(this,tr("원본"),tr("선택한 파일의 전체 태그를 읽은 뒤 다시 시도하세요."));
             return;
         }
         refreshRaw();

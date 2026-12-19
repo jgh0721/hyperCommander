@@ -39,6 +39,9 @@
 #include "UniqueLibs/document/documentSettingsDialog.hpp"
 #include "UniqueLibs/settings/unifiedConfig.hpp"
 #include <QVBoxLayout>
+#include <fmwidgets/Button.h>
+#include <fmwidgets/ErrorPanel.h>
+#include <fmdock/DockWidget.h>
 #include <iostream>
 #include <fpdfview.h>
 #include <fpdf_edit.h>
@@ -424,6 +427,31 @@ void statusBarWorkspace(){
     QTRY_VERIFY(Text("position").contains("/ 2"));
     Viewer.ShowShellError("status-test-error");QTRY_VERIFY(Text("state").contains(QString::fromUtf8("오류")));QVERIFY(Text("state").contains(QString::fromUtf8("미저장")));QVERIFY(!Text("position").isEmpty());
     Viewer.grab().save(QCoreApplication::applicationDirPath()+"/statusbar-workspace.png");
+    Viewer.RequestClose();QVERIFY(Wait([&]{return Viewer.Snapshot()["documents"].toArray().isEmpty();}));
+}
+// 오류 화면(Carbon 시안 er-12 · er-10 · 결정 8): 열기 실패는 빈 문서 자리 대신 오류 패널(빈 상태 배치) — 한국어 제목 · 원인,
+// 코드는 접힌 세부 정보에만. 파일 없음은 '다른 파일 선택…' · '다시 시도', '다시 시도'는 실제로 다시 연다.
+void openFailureErrorScreen(){
+    QTemporaryDir Root;const auto Path=Root.filePath(QString::fromUtf8("없는 파일.txt"));
+    DocumentWorkspaceWidget Viewer(Root.filePath("recovery"));Viewer.resize(960,600);Viewer.show();
+    Viewer.SetClosePrompt([](const QString&){return int(QMessageBox::Discard);});
+    const auto Id=Viewer.Handle({{"action","open"},{"path",Path}})["documentId"].toString();QVERIFY(!Id.isEmpty());
+    QVERIFY(Wait([&]{return !Doc(Viewer.Snapshot(),Id)["error"].toString().isEmpty();}));
+    auto* Panel=Viewer.findChild<fm::ui::ErrorPanel*>("documentOpenError");QVERIFY(Panel);QTRY_VERIFY(Panel->isVisible());
+    QCOMPARE(Panel->placement(),fm::ui::ErrorPanel::Page);
+    QVERIFY2(Panel->title().contains(QString::fromUtf8("없는 파일.txt를 열지 못했습니다")),qPrintable(Panel->title()));
+    QVERIFY(!Panel->description().contains("document-"));QVERIFY2(Panel->detailsSummary().contains("document-file-missing"),qPrintable(Panel->detailsSummary()));
+    QVERIFY(Panel->detailsText().contains(QDir::toNativeSeparators(Path)));QVERIFY(!Panel->isDetailsExpanded());
+    QVERIFY(Panel->action("open")&&Panel->action("reload"));QCOMPARE(Panel->action("open")->role(),fm::ui::Button::Primary);
+    auto* Pane=Viewer.findChild<DocumentViewPane*>();QVERIFY(Pane);QCOMPARE(Panel->geometry(),Pane->rect());
+    // 탭은 글자 ' · 오류' 대신 이름 뒤 빨간 점(시안 er-12 .dtab) — 제목은 이름 그대로, 오류는 errorText(도구 설명 · 접근성 이름).
+    fm::dock::DockWidget* Dock=nullptr;for(auto* Candidate:Viewer.findChildren<fm::dock::DockWidget*>())if(Candidate->isAncestorOf(Pane))Dock=Candidate;
+    QVERIFY(Dock);QTRY_COMPARE(Dock->errorText(),QString::fromUtf8("오류"));QVERIFY(!Dock->title().contains(QString::fromUtf8("오류")));
+    QVERIFY(Dock->title().startsWith(QString::fromUtf8("없는 파일.txt")));
+    Viewer.grab().save(QCoreApplication::applicationDirPath()+"/open-failure-error-screen.png");
+    QVERIFY(Put(Path,"recovered\n"));Panel->action("reload")->click();
+    QVERIFY(Wait([&]{return Doc(Viewer.Snapshot(),Id)["lifecycle"]=="ready";}));QTRY_VERIFY(!Panel->isVisible());
+    QTRY_VERIFY(Dock->errorText().isEmpty());
     Viewer.RequestClose();QVERIFY(Wait([&]{return Viewer.Snapshot()["documents"].toArray().isEmpty();}));
 }
 void statusBarEpubSource(){

@@ -13,12 +13,14 @@
 
 /// 고유 라이브러리
 #include "UniqueLibs/columnNativeFields.hpp"
+#include "UniqueLibs/menuIcons.hpp"
 
 /// 공통 라이브러리
 #include "commonLibs/columns/columnQueryEngine.hpp"
 
 /// 외부 라이브러리
 #include <fmstyle/Glyphs.h>
+#include <fmstyle/MenuIcons.h>
 #include <fmstyle/ThemeManager.h>
 
 /// 선언 헤더파일들
@@ -116,7 +118,10 @@ namespace hc::ui
     {
         const auto State = state_ ? state_(Id, Parameters) : CommandState{};
         if (!State.available_) return nullptr;
-        auto* Action = new QAction(Picture, MenuText(Label, Mnemonic, State.key_), Into);
+        // 그림이 없는 명령은 주 메뉴와 같은 단색 그림으로 채운다(시안 hc-07, 12차). 메뉴 안에서만 쓰는 액션이라 아이콘을 바로 단다.
+        // 경로 복사의 형식 항목(전체 경로 · 이름 · 상위 폴더 경로)은 같은 명령이라 비운다 — 머리 항목에 그림이 있다.
+        const auto Icon = !Picture.isNull() || Id == QStringLiteral("hc.clipboard.copyPath") ? Picture : fm::style::menuIcon(MenuIconKey(Id), this);
+        auto* Action = new QAction(Icon, MenuText(Label, Mnemonic, State.key_), Into);
         Action->setObjectName(QStringLiteral("hc.fileContext.") + Id + (Variant.isEmpty() ? QString{} : '.' + Variant));
         Action->setEnabled(State.enabled_);
         if (State.checkable_) { Action->setCheckable(true); Action->setChecked(State.checked_); }
@@ -212,19 +217,19 @@ namespace hc::ui
         if ((target_.place_ == Place::Local || target_.place_ == Place::Smb) && !target_.items_.empty() && std::all_of(target_.items_.begin(),target_.items_.end(),[&](const auto& Item){
             return !Item.directory_ && Extensions.contains(QFileInfo(Item.path_).suffix().toLower());
         })) addCommand(this,"hc.media.convertSelection",QObject::tr("포맷 변환기…"),{},{});
-        auto* Archive = addMenu(QObject::tr("압축 · 이미지(&Z)")); Archive->setObjectName("hc.fileContext.archiveMenu"); Archive->setToolTipsVisible(true);
+        auto* Archive = addMenu(fm::style::menuIcon(u"archive", this), QObject::tr("압축 · 이미지(&Z)")); Archive->setObjectName("hc.fileContext.archiveMenu"); Archive->setToolTipsVisible(true);
         addCommand(Archive, "hc.archive.create", QObject::tr("파일 압축…"), 'A', {});
         addCommand(Archive, "hc.archive.extract", QObject::tr("압축 풀기…"), 'X', {});
         addCommand(Archive, "hc.iso.create", QObject::tr("ISO 만들기…"), 'I', {});
         addCommand(Archive, "hc.iso.inspect", QObject::tr("ISO 구조 확인"), 'S', {});
         addCommand(this, "hc.file.delete", QObject::tr("삭제"), 'D', fm::style::glyphIcon(Glyph::Trash, Colors[Token::Danger]));
         addSeparator();
-        auto* Paths = addMenu(QObject::tr("경로 복사(&H)")); Paths->setObjectName("hc.fileContext.pathMenu"); Paths->setToolTipsVisible(true);
+        auto* Paths = addMenu(fm::style::menuIcon(u"pathcopy", this), QObject::tr("경로 복사(&H)")); Paths->setObjectName("hc.fileContext.pathMenu"); Paths->setToolTipsVisible(true);
         addCommand(Paths, "hc.clipboard.copyPath", QObject::tr("전체 경로"), 'F', {}, {{"format", "full"}}, "full", nullptr, QObject::tr("여러 항목은 한 줄에 하나씩 복사합니다."));
         addCommand(Paths, "hc.clipboard.copyPath", QObject::tr("이름"), 'N', {}, {{"format", "name"}}, "name");
         addCommand(Paths, "hc.clipboard.copyPath", QObject::tr("상위 폴더 경로"), 'P', {}, {{"format", "parent"}}, "parent");
         addCommand(this, "hc.file.attributes", QObject::tr("속성 변경…"), 'A', fm::style::themedGlyphIcon(Glyph::Info, this));
-        auto* Tools = addMenu(QObject::tr("도구(&I)")); Tools->setObjectName("hc.fileContext.toolsMenu"); Tools->setToolTipsVisible(true);
+        auto* Tools = addMenu(fm::style::menuIcon(u"wrench", this), QObject::tr("도구(&I)")); Tools->setObjectName("hc.fileContext.toolsMenu"); Tools->setToolTipsVisible(true);
         addCommand(Tools, "hc.file.openWith", QObject::tr("연결 프로그램 선택…"), 'O', {});
         addCommand(Tools, "hc.file.properties", QObject::tr("Windows 속성…"), 'R', {});
         addCommand(Tools, "hc.media.convert", QObject::tr("포맷 변환기…"), {}, {});
@@ -260,7 +265,7 @@ namespace hc::ui
         addCommand(View, "hc.view.columns", QObject::tr("열 설정…"), 'C', {});
         addSeparator();
         addCommand(this, "hc.file.folderSize", QObject::tr("하위 폴더 크기 계산"), 'Z', {}, {}, {}, nullptr, QObject::tr("현재 목록의 모든 하위 폴더 크기를 계산합니다."));
-        addCommand(this, "hc.clipboard.copyPath", QObject::tr("경로 복사"), 'H', {}, {{"format", "full"}, {"scope", "folder"}}, "folder", nullptr, target_.folder_);
+        addCommand(this, "hc.clipboard.copyPath", QObject::tr("경로 복사"), 'H', fm::style::menuIcon(u"pathcopy", this), {{"format", "full"}, {"scope", "folder"}}, "folder", nullptr, target_.folder_);
         if (!userItems_.isEmpty()) { const auto Before = actions().size(); buildUserItems(this, userItems_, 0); if (actions().size() != Before) insertSeparator(actions().at(Before)); }
         addSeparator();
         addCommand(this, "hc.file.shellMenu", QObject::tr("탐색기 메뉴…"), 'X', fm::style::themedGlyphIcon(Glyph::More, this));

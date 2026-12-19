@@ -649,7 +649,9 @@ private:
         const int Total = splitter_->height() - splitter_->handleWidth(); if (splitApplied_ || Total <= 0) return; splitApplied_ = true;
         // The preview starts at about nine rows (the six examples with room to spare) and the editor takes the rest;
         // a short page keeps 170 for the preview (a few rows).
-        const int TopMinimum = splitter_->widget(0)->minimumSizeHint().height();
+        // 위쪽 편집 영역은 자연 높이(sizeHint)를 먼저 받는다 — 종이색 컨트롤 · 머리 높이가 커져(Carbon 시안 sm 32)
+        // 미리보기 아홉 줄을 먼저 주면 그룹 목록 · 조건 표 · 도움말이 잘렸다.
+        const int TopMinimum = std::max(splitter_->widget(0)->minimumSizeHint().height(), splitter_->widget(0)->sizeHint().height());
         const int Row = previewTable_->rowCount() ? previewTable_->rowHeight(0) : qMax(24, QFontMetrics(TyStColorSchemeMgr::GetInstance()->Current().FileList_Font).height() + 8);
         const int Chrome = qMax(0, previewCard_->height() - previewTable_->height());
         const int Rows = Chrome + previewTable_->horizontalHeader()->sizeHint().height() + 2 * previewTable_->frameWidth() + 9 * Row;

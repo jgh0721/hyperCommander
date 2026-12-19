@@ -19,6 +19,9 @@ CExternalConfigure::CExternalConfigure( QWidget* parent /* = nullptr*/, Qt::Wind
     hc::ui::MoveToFooter( Footer, ui.btnClose, true ); ui.btnClose->setDefault( true );
 
     ui.tblEditor->horizontalHeaderItem( 0 )->setSizeHint( QSize( 32, 32 ) );
+    // 창은 .ui 높이 0 으로 만들어 최소 크기로 뜬다. 골격(머리 · 바닥 64)이 커진 뒤 목록이 머리글만 남게 줄어
+    // 들었으므로 머리글 + 세 줄을 최소로 둔다.
+    ui.tblEditor->setMinimumHeight( ui.tblEditor->horizontalHeader()->sizeHint().height() + 3 * ui.tblEditor->verticalHeader()->defaultSectionSize() + 2 * ui.tblEditor->frameWidth() );
     Refresh();
 }
 

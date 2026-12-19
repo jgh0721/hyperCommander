@@ -25,6 +25,8 @@
 #include "widgets/multiPaneAlignment.hpp"
 #include <QToolButton>
 #include "widgets/scrollSynchronizer.hpp"
+#include <fmwidgets/Button.h>
+#include <fmwidgets/ErrorPanel.h>
 #include "widgets/scintillaPadding.hpp"
 #include "widgets/findBar.hpp"
 #include <QDockWidget>
@@ -626,7 +628,10 @@ private slots:
         for (auto& window : windows) {
             QTRY_VERIFY_WITH_TIMEOUT((window->findChild<MultiPaneAlignment*>() && (window->findChild<MultiPaneAlignment*>()->Ready() || window->findChild<MultiPaneAlignment*>()->Error() == "ControllerMemoryLimit")) || window->ExitCode() == 2, 30000);
             if (window->ExitCode() == 2) {
-                QVERIFY2(window->findChild<QLabel*>("compareStatus")->text().contains("ControllerMemoryLimit"), qPrintable(window->findChild<QLabel*>("compareStatus")->text())); ++rejected;
+                // 코드는 오류 화면의 세부 정보에(상태 줄은 한 줄 요약) — 실패 띠가 없으면 상태 줄 그대로.
+                const auto* Banner = window->findChild<fm::ui::ErrorPanel*>("compareError");
+                const auto Shown = Banner && Banner->isVisible() ? Banner->detailsSummary() + '\n' + Banner->detailsText() : window->findChild<QLabel*>("compareStatus")->text();
+                QVERIFY2(Shown.contains("ControllerMemoryLimit"), qPrintable(Shown)); ++rejected;
             } else {
                 QCOMPARE(contents(window->findChild<ScintillaEditBase*>("FILE 1")), original);
                 QCOMPARE(contents(window->findChild<ScintillaEditBase*>("FILE 2")), modified);
@@ -4035,6 +4040,58 @@ private slots:
         QVERIFY(window.grab().save(QCoreApplication::applicationDirPath() + "/compare-light.png"));
         auto* dark = action(window, "Dark"); QVERIFY(dark); dark->setChecked(true); QTest::qWait(100);
         QVERIFY(window.grab().save(QCoreApplication::applicationDirPath() + "/compare-dark.png"));
+        window.close();
+    }
+    // 오류 화면(Carbon 시안 er-20 · er-21): 비교 실패는 도구 모음 아래 알림 띠 — 한국어 제목 · 원인, 코드는 세부 정보에만,
+    // 다음 행동(다른 파일 선택 · 다시 비교 · Hex로 비교 · 인코딩 선택)은 이미 있는 동작. 다시 비교는 실제로 다시 비교한다.
+    void compareErrorScreens()
+    {
+        QTemporaryDir dir; Request r; r.file1_ = dir.filePath(QString::fromUtf8("없는 파일.txt")); r.file2_ = dir.filePath("right.txt");
+        write(r.file2_, "a\nb\n");
+        CompareWindow window(r); window.show();
+        QTRY_VERIFY_WITH_TIMEOUT(window.findChild<fm::ui::ErrorPanel*>("compareError") && window.findChild<fm::ui::ErrorPanel*>("compareError")->isVisible(), 30000);
+        auto* banner = window.findChild<fm::ui::ErrorPanel*>("compareError");
+        QVERIFY2(banner->title().contains(QString::fromUtf8("없는 파일.txt")), qPrintable(banner->title()));
+        QVERIFY(banner->title().contains(QString::fromUtf8("찾을 수 없어")));
+        QVERIFY(!banner->title().contains("Could not")); QVERIFY(!banner->description().contains("win32:"));
+        QVERIFY2(banner->detailsSummary().contains("win32:"), qPrintable(banner->detailsSummary()));
+        QVERIFY(banner->detailsText().contains(QDir::toNativeSeparators(r.file1_)));
+        QVERIFY(banner->action("open") && banner->action("again"));
+        QCOMPARE(banner->action("open")->role(), fm::ui::Button::Primary);
+        auto* status = window.findChild<QLabel*>("compareStatus");
+        QVERIFY2(status->text().contains(QString::fromUtf8("비교하지 않음 · FILE 1")), qPrintable(status->text()));
+        // 도구 모음 바로 아래(가운데 영역 맨 위)에 폭 전체 — 분할 칸으로 끼어들지 않는다.
+        QCOMPARE(banner->parentWidget(), static_cast<QWidget*>(&window));
+        QCOMPARE(banner->geometry().topLeft(), window.centralWidget()->mapTo(&window, QPoint()));
+        QCOMPARE(banner->width(), window.centralWidget()->width());
+        // FILE 머리 줄(시안 er-20): 실패한 쪽은 오류색 '찾을 수 없음', 다른 쪽은 형식 · 크기. 띠 아래에서 시작한다.
+        auto* header1 = window.findChild<QWidget*>("compareFailureHeader_1"); auto* header2 = window.findChild<QWidget*>("compareFailureHeader_2");
+        QVERIFY(header1 && header2); QTRY_VERIFY(header1->isVisible() && header2->isVisible());
+        auto* format1 = window.findChild<QLabel*>("compareFailureFormat_1"); auto* format2 = window.findChild<QLabel*>("compareFailureFormat_2");
+        QVERIFY2(format1->text().contains(QString::fromUtf8("찾을 수 없음")), qPrintable(format1->text()));
+        QVERIFY(!format2->text().contains(QString::fromUtf8("찾을 수 없음"))); QVERIFY2(format2->text().contains("TXT"), qPrintable(format2->text()));
+        QTRY_VERIFY(format1->mapTo(&window, QPoint()).y() > banner->geometry().bottom());
+        // 칸 나눔은 정상 비교와 같은 1:1, 머리 줄 글꼴도 정상 비교 머리 줄(앱 UI 글꼴)과 같다.
+        QTRY_VERIFY2(std::abs(header1->width() - header2->width()) <= 8, qPrintable(QString("%1 : %2").arg(header1->width()).arg(header2->width())));
+        QCOMPARE(format1->font(), format2->font()); QCOMPARE(format1->font().pointSizeF(), QApplication::font().pointSizeF());
+        // 파일이 생긴 뒤 띠의 '다시 비교'는 실제로 다시 비교하고 띠를 걷는다.
+        write(r.file1_, "a\nc\n");
+        banner->action("again")->click();
+        QTRY_VERIFY_WITH_TIMEOUT(window.findChild<ScintillaEditBase*>("FILE 1") && !banner->isVisible(), 30000);
+        QVERIFY(!status->text().contains(QString::fromUtf8("비교하지 않음")));
+        QVERIFY(!window.findChild<QWidget*>("compareFailureHeader_1"));
+        // 해석 실패(FILE 1 을 CP949 로 고정): 제목 · 원인은 한국어, 코드는 세부 정보, Hex로 비교 · 인코딩 선택 · 다시 비교.
+        write(r.file1_, QByteArray("A\xb0", 2));
+        window.findChild<QAction*>("encoding1_CP949")->trigger();
+        QTRY_VERIFY_WITH_TIMEOUT(banner->isVisible(), 30000);
+        QVERIFY2(banner->detailsSummary().contains("document-decode-invalid-cp949"), qPrintable(banner->detailsSummary()));
+        QVERIFY(!banner->title().contains("document-")); QVERIFY(!banner->description().contains("document-"));
+        QVERIFY(banner->action("hex") && banner->action("encoding") && banner->action("again"));
+        QVERIFY2(status->text().contains(QString::fromUtf8("FILE 1을 읽을 수 없음")), qPrintable(status->text()));
+        QVERIFY2(window.findChild<QLabel*>("compareFailureFormat_1")->text().contains(QString::fromUtf8("읽기 실패")), qPrintable(window.findChild<QLabel*>("compareFailureFormat_1")->text()));
+        // 세부 정보는 접혀 있고, 펼치면 복사할 수 있다.
+        QVERIFY(!banner->isDetailsExpanded()); banner->setDetailsExpanded(true);
+        QTRY_VERIFY(banner->findChild<QWidget*>("errorCopy")->isVisible());
         window.close();
     }
     void recomparePreservesManualUndoAndFailure()

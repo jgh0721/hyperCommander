@@ -1,5 +1,6 @@
 ﻿#include "stdafx.h"
 #include "ruleDialog.hpp"
+#include "UniqueLibs/qtMessageDialog.hpp"
 
 /// 모듈
 #include "UniqueLibs/jobs/fileJobService.hpp"
@@ -248,7 +249,7 @@ namespace hc::rules
         restore_=Banner->addAction(tr("마지막 규칙으로 다시 생성"));
         restore_->setObjectName("hc.rule.restore");
         connect(restore_,&QPushButton::clicked,this,[this] {
-            QMessageBox M(QMessageBox::Warning,tr("다시 생성"),tr("마지막 규칙으로 Lua를 다시 생성하면 직접 수정한 내용이 사라집니다. 다시 생성할까요?"),QMessageBox::NoButton,this);
+            hc::ui::MessageDialog M(QMessageBox::Warning,tr("다시 생성"),tr("마지막 규칙으로 Lua를 다시 생성하면 직접 수정한 내용이 사라집니다. 다시 생성할까요?"),QMessageBox::NoButton,this);
             auto* Yes=M.addButton(tr("다시 생성"),QMessageBox::AcceptRole);
             M.setDefaultButton(M.addButton(tr("취소"),QMessageBox::RejectRole));
             M.exec();
@@ -813,7 +814,7 @@ namespace hc::rules
         if (running_ || (Reverse.isEmpty() && !plan_)) return;
         const bool Back=!Reverse.isEmpty();
         if (Back) {
-            if (QMessageBox::question(this,tr("계획 확인"),tr("이 실행을 되돌릴까요?"),
+            if (hc::ui::MessageDialog::question(this,tr("계획 확인"),tr("이 실행을 되돌릴까요?"),
                 QMessageBox::Yes|QMessageBox::No,QMessageBox::No)!=QMessageBox::Yes) return;
         } else if (!confirm(data_,false)) return;
         busy(true);
@@ -893,7 +894,7 @@ namespace hc::rules
                     if (J["cancelled"].toBool()) Notes<<tr("실행 중단");
                     if (!J["error"].toString().isEmpty()) Notes<<J["error"].toString();
                     for (auto Issue : J["issues"].toArray()) Notes<<tr("%1행 · %2").arg(Issue.toObject()["row"].toInt()+1).arg(Issue.toObject()["reason"].toString());
-                    QMessageBox::information(this,tr("확인 대기 · 다시 시뮬레이션하세요"),Notes.join('\n'));
+                    hc::ui::MessageDialog::information(this,tr("확인 대기 · 다시 시뮬레이션하세요"),Notes.join('\n'));
                     return;
                 }
                 execute(J["run"].toString());

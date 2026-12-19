@@ -122,6 +122,7 @@ private:
     void buildProcessBar( QWidget* Bar );
     void buildServiceBar( QWidget* Bar );
     void configureGrid();
+    void applyRowHeight();
     void updateBackgroundWork();
     bool serviceMapping_ = false;
     SortKey primarySort() const;

@@ -57,6 +57,8 @@ protected:
     static void SetBackgroundShortcut(QAbstractButton* Button);
 
 private:
+    void orderFooterTabs();
+
     fm::ui::DialogHeader* header_ = nullptr;
     DialogMessage* message_ = nullptr;
     QVBoxLayout* bodyLayout_ = nullptr;
@@ -178,6 +180,8 @@ private:
     quint64 generation_ = 0;
     QString inspectedTarget_;
     QString targetKind_;
+    // 대상 드라이브가 없을 때(targetKind_ == "noDrive") 그 문자와 이 세션의 드라이브 목록 — 칸 아래 오류 문장(시안 er-05).
+    QPair<QString, QString> driveProbe_;
     bool sourceDirectory_ = false;
     fm::ui::PathEdit* input_ = nullptr;
     fm::ui::FolderPlanView* plan_ = nullptr;

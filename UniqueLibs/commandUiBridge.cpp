@@ -408,7 +408,7 @@ CommandUiBridge::CommandUiBridge(QWidget* Main) : QObject(Main), main_(Main), ex
                 const bool Available = Guard && (Guard->findModel(Invocation.context_.tabId_)
                     || ((Invocation.id_ == "hc.navigate.systemEnvironment" || Invocation.id_ == "hc.navigate.systemProcesses" || Invocation.id_ == "hc.navigate.systemServices" || Invocation.id_ == "hc.navigate.systemRegistry" || Invocation.id_ == "hc.system.registry.open") && Guard->activePanel_)
                     || Guard->systemTabCommand(Invocation)
-                    || Invocation.id_ == "hc.viewer.close" || (Invocation.id_ == "hc.viewer.quick" && Guard->quick_));
+                    || Invocation.id_ == "hc.viewer.close" || ((Invocation.id_ == "hc.viewer.quick" || Invocation.id_ == "hc.viewer.followSelection") && Guard->quick_));
                 return SupportDecision{Available ? Availability::Supported : Availability::Unsupported, Available ? "tab-available" : "tab-closed"};
             },
             [Guard = QPointer<CommandUiBridge>(this)](const CommandInvocation& Invocation) -> Result<CommandOutcome> {
@@ -1053,6 +1053,12 @@ Result<CommandOutcome> CommandUiBridge::execute(const CommandInvocation& Invocat
         returnQuickFocus();
         return CommandOutcome{};
     }
+    // 미리 보기 도구 줄의 '선택 따라가기'와 같다: 고정된 미리 보기를 닫고(저장 확인을 거쳐) 현재 선택을 다시 연다.
+    if (Invocation.id_ == "hc.viewer.followSelection") {
+        if (!quick_) return Error{ErrorCategory::Unavailable, "preview-closed"};
+        quick_->FollowSelection();
+        return CommandOutcome{};
+    }
     if (Invocation.id_ == "hc.navigate.systemEnvironment" || Invocation.id_ == "hc.navigate.systemProcesses" || Invocation.id_ == "hc.navigate.systemServices" || Invocation.id_ == "hc.navigate.systemRegistry" || Invocation.id_ == "hc.system.registry.open")
     {
         if (!activePanel_) return Error{ErrorCategory::Cancelled, "panel-closed"};
@@ -1273,7 +1279,7 @@ void CommandUiBridge::createActions()
     connect(Editors, &QAction::triggered, this, [this] { TyStExternalEditorMgr::GetInstance()->Refresh(); CExternalConfigure Dialog(main_); Dialog.exec(); });
     auto* Viewers = Window->findChild<QMenuBar*>("menubar")->addMenu(tr("뷰어"));
     for (const auto& Item : std::vector<std::pair<QString, QString>>{
-        {"hc.viewer.open", tr("문서 보기 · 프로그램 선택")}, {"hc.file.edit", tr("문서 편집 · 프로그램 선택")}, {"hc.viewer.quick", tr("반대 패널 미리 보기")}, {"hc.viewer.close", tr("미리 보기 닫기")}, {"hc.viewer.returnFocus", tr("파일 패널로")}})
+        {"hc.viewer.open", tr("문서 보기 · 프로그램 선택")}, {"hc.file.edit", tr("문서 편집 · 프로그램 선택")}, {"hc.viewer.quick", tr("반대 패널 미리 보기")}, {"hc.viewer.close", tr("미리 보기 닫기")}, {"hc.viewer.followSelection", tr("선택 따라가기")}, {"hc.viewer.returnFocus", tr("파일 패널로")}})
     {
         auto* Action = Viewers->addAction(Item.second); Action->setObjectName("hc.menu." + Item.first);
         connect(Action, &QAction::triggered, this, [this, Id = Item.first] {
@@ -1320,7 +1326,9 @@ void CommandUiBridge::createActions()
     auto* InspectIso = Files->addAction(tr("ISO 구조 확인…")); InspectIso->setObjectName("hc.menu.iso.inspect");
     connect(CreateIso, &QAction::triggered, this, [this] { openIso(false); });
     connect(InspectIso, &QAction::triggered, this, [this] { openIso(true); });
-    auto* Plugins = Window->findChild<QMenuBar*>("menubar")->addMenu(tr("플러그인"));
+    // 사용자 메뉴의 '플러그인' 구역으로 빌려 쓰는 메뉴 — 메뉴 단색 그림(fm.menuIcon)을 그리도록 fm::ui::Menu.
+    auto* PluginBar = Window->findChild<QMenuBar*>("menubar");
+    auto* Plugins = new fm::ui::Menu(tr("플러그인"), PluginBar); PluginBar->addMenu(Plugins);
     auto* Storage = Plugins->addAction(tr("파일 시스템 열기…")); Storage->setObjectName("hc.menu.wfx.open");
     auto* Metadata = Plugins->addAction(tr("선택 파일 정보…")); Metadata->setObjectName("hc.menu.wdx.query");
     auto* Search = Menu->addAction(tr("범위 검색…")); Search->setObjectName("hc.menu.search");
@@ -1329,6 +1337,7 @@ void CommandUiBridge::createActions()
         [](std::stop_token Stop) { return scriptOptions()(Stop); });
     auto* DopusStorage = Plugins->addAction(tr("DOpus 파일 시스템 열기…")); DopusStorage->setObjectName("hc.menu.dopus.open");
     auto* DopusMetadata = Plugins->addAction(tr("DOpus 선택 파일 정보…")); DopusMetadata->setObjectName("hc.menu.dopus.query");
+    for (auto* Item : {Storage, Metadata, DopusStorage, DopusMetadata}) hc::ui::SetMenuIcon(Item, hc::ui::MenuIconKeyForSection(Item->objectName()));
     connect(DopusStorage, &QAction::triggered, this, [this] { openDataPlugin(false, true); });
     connect(DopusMetadata, &QAction::triggered, this, [this] { openDataPlugin(true, true); });
     connect(Storage, &QAction::triggered, this, [this] { openDataPlugin(false); });
@@ -2398,8 +2407,11 @@ void CommandUiBridge::createCommandUi()
     refreshActionState();
     auto* StateTimer = new QTimer(this); StateTimer->setInterval(250);
     connect(StateTimer, &QTimer::timeout, this, [this] { refreshActionState(); }); StateTimer->start();
-    auto* RecoveryMenu = new QMenu(Window);
-    RecoveryMenu->addAction(Action("hc.settings.show")); RecoveryMenu->addAction(Action("hc.menu.edit")); RecoveryMenu->addAction(Action("hc.menu.reload"));
+    // 설정 단추 메뉴(시안 hc-x-settings-button): 명령 액션을 그대로 넣고 메뉴에서만 단색 그림(fm.menuIcon)을 쓴다.
+    auto* RecoveryMenu = new fm::ui::Menu(Window); RecoveryMenu->setObjectName("hc.menuRecovery.menu");
+    for (const auto* Id : {"hc.settings.show", "hc.menu.edit", "hc.menu.reload"}) {
+        auto* Command = Action(Id); RecoveryMenu->addAction(Command); hc::ui::SetMenuIcon(Command, hc::ui::MenuIconKey(Id));
+    }
     auto* MenuBar = Window->findChild<QMenuBar*>("menubar");
     auto* HeaderActions = new QWidget(MenuBar); HeaderActions->setObjectName("hc.headerActions");
     auto* HeaderLayout = new QHBoxLayout(HeaderActions);
@@ -3383,7 +3395,15 @@ void CommandUiBridge::PromptFileOperation(const QString& Id, const QString& Sour
             auto* Error = new hc::ui::MessageDialog(QMessageBox::Warning, tr("파일 작업을 시작할 수 없습니다"),
                 hc::ui::ErrorText(Result.Failure()), QMessageBox::Ok, main_);
             Error->setObjectName("hc.operation.submitError"); Error->setAttribute(Qt::WA_DeleteOnClose);
-            Error->setDetailedText(Id); Error->open();
+            // 오류 화면(Carbon 시안 결정 8): 무엇이 · 왜 · 영향, 코드 · 명령은 접힌 세부 정보에만.
+            const auto Verb = Id == "hc.file.copy" ? tr("복사") : Id == "hc.file.move" ? tr("이동") : Id == "hc.file.delete" ? tr("삭제")
+                : Id == "hc.file.rename" ? tr("이름 변경") : Id == "hc.file.mkdir" ? tr("새 폴더") : tr("파일");
+            auto Screen = hc::ui::DescribeFileJobScreen(hc::ui::DescribeError(Result.Failure()), Verb, {}, 1, QString(), 0, false, false);
+            Screen.title_ = tr("%1 작업을 시작하지 못했습니다").arg(Verb);
+            Screen.impact_ = tr("아무것도 바뀌지 않았습니다.");
+            Screen.details_ += (Screen.details_.isEmpty() ? QString() : QStringLiteral("\n")) + tr("명령: %1").arg(Id);
+            Error->SetErrorScreen(Screen, tr("파일 작업을 시작할 수 없습니다"));
+            Error->open();
         }
     });
     Poll->start();

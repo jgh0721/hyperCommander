@@ -8,6 +8,7 @@
 #include "core/ToolbarIcons.h"
 #include <Scintilla.h>
 #include <fmstyle/StyleProps.h>
+#include <fmwidgets/SegmentedControl.h>
 #include <QActionGroup>
 #include <QToolBar>
 #include <QToolButton>
@@ -144,7 +145,7 @@ MarkdownDocumentView::MarkdownDocumentView(QTextView *Source, const QString &Pat
     toolbar_ = new QToolBar(IsHtml() ? tr("HTML") : tr("마크다운"), this);
     toolbar_->setObjectName("markdownToolbar");
     toolbar_->setMovable(false);
-    toolbar_->setIconSize(QSize(20, 20));
+    toolbar_->setIconSize(QSize(16, 16));  // 시안: 32 단추 안 16 그림
     toolbar_->setToolButtonStyle(Qt::ToolButtonIconOnly);
     auto Make = [&](const QString &Id, const QString &Label, bool Check = false, const char *Icon = nullptr) {
         auto *A = toolbar_->addAction(Label);
@@ -160,25 +161,26 @@ MarkdownDocumentView::MarkdownDocumentView(QTextView *Source, const QString &Pat
         connect(A, &QAction::triggered, this, [this, Id] { Run(Id); });
         return A;
     };
+    // 이름을 함께 보이는 단추: 그림이 있으면 그림 + 글자, 없으면 글자만.
     const auto Named = [this](QAction *A) {
         if (auto *Button = qobject_cast<QToolButton *>(toolbar_->widgetForAction(A)))
-            Button->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+            Button->setToolButtonStyle(A->icon().isNull() ? Qt::ToolButtonTextOnly : Qt::ToolButtonTextBesideIcon);
         return A;
     };
+    // 미리보기 · 소스 · 나란히: 붙은 세그먼트(시안 .seg), 그림 없이 글자만(12-20 사용자 결정). 그림을 주면 그림 + 글자가 된다.
     auto *Modes = new QActionGroup(this);
-    QList<QAbstractButton *> Segment;
-    for (const auto &[Id, Label, Tip, Icon] :
-         {std::tuple{"markdown.preview", tr("미리보기"), tr("미리보기"), "view-preview"},
-          std::tuple{"markdown.source", tr("소스"), tr("소스 편집"), "view-source"},
-          std::tuple{"markdown.split", tr("나란히"), tr("나란히 보기"), "view-split"}})
+    QList<QAction *> Segment;
+    for (const auto &[Id, Label, Tip] :
+         {std::tuple{"markdown.preview", tr("미리보기"), tr("미리보기")},
+          std::tuple{"markdown.source", tr("소스"), tr("소스 편집")},
+          std::tuple{"markdown.split", tr("나란히"), tr("나란히 보기")}})
     {
-        auto *A = Named(Make(QString::fromLatin1(Id), Label, true, Icon));
+        auto *A = Make(QString::fromLatin1(Id), Label, true);
         A->setToolTip(Tip);
         Modes->addAction(A);
-        if (auto *Button = qobject_cast<QAbstractButton *>(toolbar_->widgetForAction(A)))
-            Segment << Button;
+        Segment << A;
     }
-    fm::style::setSegments(Segment);
+    fm::ui::addToolBarSegments(toolbar_, Segment);
     toolbar_->addSeparator();
     Named(Make("markdown.toggleToc", tr("개요"), true, "toc-toggle"))->setToolTip(tr("개요 표시 전환"));
     Named(Make("markdown.syncScroll", tr("스크롤 동기화"), true, "sync"))

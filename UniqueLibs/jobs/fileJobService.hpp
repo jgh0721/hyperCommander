@@ -13,6 +13,8 @@ namespace hc::operations
         static std::shared_ptr<commands::EventHub> Events();
         static std::shared_ptr<FileJobService> Acquire(std::shared_ptr<commands::EventHub> Events,
             bool RecoveryEnabled, bool Progress, int Limit);
+        // 작업 복구 기록 폴더(앱 서비스가 쓰는 곳). 설정의 '작업 복구 · 진행률 저장' 카드가 위치와 사용량을 보인다.
+        static QString JournalDirectory();
         FileJobService(std::shared_ptr<commands::EventHub> Events, QString Directory, bool RecoveryEnabled,
             bool Progress, int Limit);
         ~FileJobService();

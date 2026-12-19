@@ -93,6 +93,7 @@
 #include <QThread>
 #include <QSemaphore>
 #include <QSplitter>
+#include <QWidgetAction>
 #include "UniqueLibs/document/documentTextCodec.hpp"
 #include "UniqueLibs/document/textDocumentMetrics.hpp"
 #include "commonLibs/document/epub/epubScrollRequest.hpp"
@@ -1449,6 +1450,10 @@ private slots:
         QCOMPARE(Dialog.findChild<QComboBox*>("currentLine/theme")->currentIndex(), 1);
         QVERIFY(!Dialog.findChild<QCheckBox*>("currentLine/focused")->isChecked());
         QVERIFY(Dialog.findChild<QWidget*>("currentLine/preview"));
+        // 처음 열 때 예제가 가로로 밀려 있지 않다(배치 전 폭에서 커서를 보이게 하던 스크롤).
+        auto* PreviewArea = qobject_cast<QAbstractScrollArea*>(Dialog.findChild<QWidget*>("currentLine/preview")); QVERIFY(PreviewArea);
+        QTRY_COMPARE(PreviewArea->horizontalScrollBar()->value(), 0);
+        QTest::qWait(100); QCOMPARE(PreviewArea->horizontalScrollBar()->value(), 0);
         QVERIFY(Dialog.Apply());
         QVERIFY(!Saved().contains("highlightCurrentLine"));
         QCOMPARE(Saved()["currentLineStyle"].toObject()["enabled"].toBool(true), false);
@@ -1717,8 +1722,11 @@ private slots:
         auto* Toolbar = Window.findChild<QToolBar*>("mainToolbar"); QVERIFY(Toolbar);
         for (auto* Action : Toolbar->actions()) {
             if (Action->isSeparator()) continue;  // the prototype groups the common actions with separators
+            // 편집기 도구 막대 오른쪽 끝의 늘이개 · 창 배치 고르개는 위젯 자리(QWidgetAction)라 그림이 없다(1be38d56)
+            if (qobject_cast<QWidgetAction*>(Action)) continue;
             QVERIFY2(!Action->icon().isNull(), qPrintable(Action->objectName()));
-            QVERIFY(Action->isIconVisibleInMenu()); QVERIFY(!Action->text().isEmpty());
+            // 체크 · 라디오 항목은 메뉴에서 그림을 숨긴다(시안 12차) — 도구 막대 그림은 그대로
+            QCOMPARE(Action->isIconVisibleInMenu(), !Action->isCheckable()); QVERIFY(!Action->text().isEmpty());
         }
         const QByteArray Content = (QByteArray(600, 'W') + "\r\n").repeated(120);
         const auto Path = Temp.filePath("scroll.txt"); Write(Path, Content);
@@ -1739,11 +1747,14 @@ private slots:
             const auto Slider = Bar->style()->subControlRect(QStyle::CC_ScrollBar, &Option, QStyle::SC_ScrollBarSlider, Bar);
             QVERIFY(Bar->rect().contains(Slider)); QVERIFY(Slider.width() > 5 && Slider.height() > 5);
         }
+        // 테마를 바꾸면 RefreshWorkspaceIcons 가 다시 돈다 — 문서가 만든 체크 항목에도 그림이 달리지만 메뉴에는 보이지 않아야 한다
+        { const auto Scheme = Theme.scheme(); Theme.setScheme(Scheme == fm::style::ThemeManager::Scheme::Dark ? fm::style::ThemeManager::Scheme::Light : fm::style::ThemeManager::Scheme::Dark); Theme.setScheme(Scheme); }
         auto* MainMenu = Window.findChild<QMenuBar*>("mainMenu"); QVERIFY(MainMenu);
         for (auto* Menu : MainMenu->findChildren<QMenu*>()) {
             if (Menu->title().isEmpty()) continue; // QMenuBar's internal overflow popup contains top-level menu titles.
             for (auto* Action : Menu->actions()) {
-                if (Action->isSeparator() || (Action->isCheckable() && Action->icon().isNull())) continue;
+                if (Action->isSeparator()) continue;
+                if (Action->isCheckable()) { QVERIFY2(Action->icon().isNull() || !Action->isIconVisibleInMenu(), qPrintable(Menu->title() + ": " + Action->text())); continue; }
                 QVERIFY2(!Action->icon().isNull(), qPrintable(Menu->title() + ": " + Action->text()));
                 QVERIFY2(Action->isIconVisibleInMenu(), qPrintable(Action->text()));
             }
@@ -3627,9 +3638,53 @@ private slots:
         for (auto* Widget : QApplication::topLevelWidgets()) if (auto* Settings = qobject_cast<DocumentSettingsDialog*>(Widget)) Dialog = Settings;
         QVERIFY(Dialog); QVERIFY(Dialog->isVisible()); QVERIFY(!Dialog->parentWidget()); QCOMPARE(Dialog->windowModality(), Qt::NonModal);
         QVERIFY(!QApplication::activeModalWidget()); QVERIFY(Window->isEnabled());
+        // 부모 없는 창도 작업 공간과 같은 지역 테마(제품 스타일 · 글꼴)로 그린다 — 호스트 앱 스타일이면 탭이 HC 보다 낮았다.
+        QVERIFY(Dialog->findChild<QObject*>("documentLocalTheme", Qt::FindDirectChildrenOnly));
+        QVERIFY(Dialog->style() != QApplication::style());
+        auto* Tabs = Dialog->findChild<QTabWidget*>("textViewerTabs"); QVERIFY(Tabs);
+        QCOMPARE(Tabs->tabBar()->style(), Dialog->style());
+        QCOMPARE(Dialog->font().family(), Window->font().family());
         Action->trigger(); QVERIFY(Dialog->isVisible()); Dialog->reject(); QTRY_VERIFY(Dialog.isNull());
         Action->trigger(); for (auto* Widget : QApplication::topLevelWidgets()) if (auto* Settings = qobject_cast<DocumentSettingsDialog*>(Widget)) Dialog = Settings;
         QVERIFY(Dialog); delete Window; QVERIFY(Dialog.isNull());
+    }
+    void settingsPagesFitDefaultWidth()
+    {
+        // 기본 크기에서 어느 페이지 · 탭도 가로로 잘리지 않는다(단축키 페이지 · EPUB 탭 일곱 개). 격리 호스트처럼 창을 만든 뒤
+        // 제품 화면 글꼴(15 px)을 걸어도 같다. EPUB 탭은 줄임표 · 넘김 단추 없이 모두 보인다.
+        QTemporaryDir Temp; qApp->setProperty("documentViewsConfigDir", Temp.path());
+        const auto Restore = qScopeGuard([] { qApp->setProperty("documentViewsConfigDir", QVariant()); });
+        const auto Nested = [](QWidget* Widget, QWidget* Root) {
+            for (auto* Up = Widget->parentWidget(); Up && Up != Root; Up = Up->parentWidget()) if (qobject_cast<QScrollArea*>(Up)) return true;
+            return false;
+        };
+        for (const int Px : {13, 15}) {
+            DocumentSettingsDialog Dialog(UnifiedConfig::FileName(Temp.path()), {});
+            QFont Font(QStringLiteral("Malgun Gothic")); Font.setPixelSize(Px); Dialog.setFont(Font);
+            Dialog.show(); QVERIFY(QTest::qWaitForWindowExposed(&Dialog));
+            QVERIFY(Dialog.width() >= 900);
+            auto* List = Dialog.findChild<QListWidget*>("settingsCategories"); QVERIFY(List);
+            const auto Check = [&](const QString& Where) {
+                QCoreApplication::processEvents(); QCoreApplication::processEvents();
+                for (auto* Scroll : Dialog.findChildren<QScrollArea*>()) {
+                    if (!Scroll->isVisible() || !Scroll->widget() || Nested(Scroll, &Dialog)) continue;
+                    QVERIFY2(Scroll->horizontalScrollBar()->maximum() == 0,
+                        qPrintable(QString("%1 px · %2 · %3 px 넘침").arg(Px).arg(Where).arg(Scroll->horizontalScrollBar()->maximum())));
+                }
+            };
+            for (int Row = 0; Row < List->count(); ++Row) {
+                List->setCurrentRow(Row);
+                Check(List->item(Row)->text());
+                for (auto* Tabs : Dialog.findChildren<QTabWidget*>()) {
+                    if (!Tabs->isVisible() || Nested(Tabs, &Dialog)) continue;
+                    for (int Index = 0; Index < Tabs->count(); ++Index) { Tabs->setCurrentIndex(Index); Check(List->item(Row)->text() + " › " + Tabs->tabText(Index)); }
+                }
+            }
+            auto* Reading = Dialog.findChild<QWidget*>("epubGlobalSettings")->findChild<QTabWidget*>(); QVERIFY(Reading);
+            QVERIFY(!Reading->usesScrollButtons()); QCOMPARE(Reading->elideMode(), Qt::ElideNone);
+            Dialog.ShowPage("epub"); QCoreApplication::processEvents();
+            QVERIFY(Reading->tabBar()->tabRect(Reading->count() - 1).right() < Reading->tabBar()->width());
+        }
     }
     void reStructuredTextSettingsPage()
     {

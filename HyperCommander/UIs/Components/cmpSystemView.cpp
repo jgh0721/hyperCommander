@@ -13,6 +13,7 @@
 #include "UIs/processInspectionTabs.hpp"
 
 /// 내부 라이브러리
+#include "UniqueLibs/colorSchemeMgr.hpp"
 #include "UniqueLibs/commandMgr.hpp"
 #include "UniqueLibs/commandUiBridge.hpp"
 #include "UniqueLibs/inputGate.hpp"
@@ -27,6 +28,7 @@
 
 /// 외부 라이브러리
 #include <QtitanGrid.h>
+#include "UniqueLibs/qtitanColumnAlignment.hpp"
 #include <fmstyle/ThemeManager.h>
 #include <fmwidgets/SegmentedControl.h>
 #include <fmwidgets/Tag.h>
@@ -471,6 +473,7 @@ void CSystemView::configureGrid()
     Options.setGridLines( Qtitan::LinesNone );
     Options.setModelDecoration( true );
     Options.setRowAutoHeight( false );
+    applyRowHeight();
     Options.setFocusFrameEnabled( false );
     Options.setShowFocusDecoration( true );
     Options.setKeepFocusedRow( true );
@@ -528,13 +531,29 @@ void CSystemView::configureGrid()
         if( !Numeric )
             preferredWidths_.insert( Item.column, Item.width );
         Column->setVisible( Item.visible );
-        Column->setTextAlignment( ( Numeric ? Qt::AlignRight : Qt::AlignLeft ) | Qt::AlignVCenter );
+        hc::ui::SetColumnAlignment( Column, ( Numeric ? Qt::AlignRight : Qt::AlignLeft ) | Qt::AlignVCenter );
         Column->dataBinding()->setSortRole( Qt::ItemDataRole( Role ) );
     }
     if( kind_ == Kind::Services )
         if( auto* Name = view_->getColumnByModelColumn( ServiceListModel::Name ) )
             static_cast<Qtitan::GridTableColumn*>( Name )->setSortOrder( Qtitan::SortAscending );
     view_->endUpdate();
+}
+
+// 행 높이는 파일 목록과 같은 '행 밀도' 설정(설정 › 일반 · 모양)과 목록 글꼴 크기로 정한다(Carbon 결정 6, 보통 = 30).
+// 이 목록은 화면 글꼴(맑은 고딕)로 그리므로 그 글꼴이 더 크면 글꼴 높이 + 4 가 이긴다.
+void CSystemView::applyRowHeight()
+{
+    auto Appearance = hc::ui::ReadFilePanelSettings(
+        hc::settings::AppSettings().Read( hc::settings::Section::General ).toObject().value( "filePanel" ).toObject() ).appearance_;
+    const auto ListFont = TyStColorSchemeMgr::GetInstance()->Current().FileList_Font;
+    // 파일 목록(CGridView::applyPresentation)과 같은 계산: 픽셀 크기, 없으면 포인트 크기를 화면 DPI로 바꾼다.
+    Appearance.fontPx = QFontMetrics( ListFont ).height() > 0
+        ? ( ListFont.pixelSize() > 0 ? ListFont.pixelSize() : qRound( ListFont.pointSizeF() * logicalDpiY() / 72.0 ) ) : 13;
+    const auto Geometry = fm::filelist::detail::RecordGeometry::make( fm::style::ThemeManager::instance().colors().design(), false, Appearance );
+    const int Height = std::max( Geometry.cellHeight(), QFontMetrics( grid_->font() ).height() + 4 );
+    if( view_->options().cellHeight() != Height )
+        view_->options().setCellHeight( Height );
 }
 
 void CSystemView::applyCursorColors()
@@ -553,6 +572,8 @@ void CSystemView::applyCursorColors()
 void CSystemView::ApplyColorScheme( const TyColorScheme& )
 {
     applyCursorColors();
+    // 설정 저장(행 밀도 · 목록 글꼴)은 색 구성 변경으로 알려진다.
+    applyRowHeight();
     const auto& Colors = fm::style::ThemeManager::instance().colors();
     view_->options().setBackgroundColor( Colors[fm::style::Token::Surface] );
     view_->options().setSelectedBackgroundColor( Colors[fm::style::Token::Sel] );

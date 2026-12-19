@@ -17,6 +17,7 @@
 #include <fmstyle/ThemeManager.h>
 #include <fmwidgets/Button.h>
 #include <fmwidgets/Card.h>
+#include <fmwidgets/CardForm.h>
 #include <fmwidgets/MaskEdit.h>
 #include <fmwidgets/OffsetSpinBox.h>
 #include <fmwidgets/RenamePlanView.h>
@@ -457,8 +458,11 @@ void BatchRenameDialog::buildRules() {
     const auto Card = [&](const QString& Title, const char* Object, RenameBadge* Badge, const QString& Meta) {
         auto* Box = new fm::ui::Card(Title, Panel); Box->setObjectName(Object); Box->setCompact(true); Box->setMeta(Meta);
         if (Badge->kind() == RenameBadge::Kind::Token) Box->setTitleWidget(Badge); else Box->setLeadingWidget(Badge);
-        auto* Grid = new QGridLayout(Box); Grid->setContentsMargins(10, 8, 10, 8); Grid->setHorizontalSpacing(8); Grid->setVerticalSpacing(6);
-        Grid->setColumnMinimumWidth(0, LabelWidth); V->addWidget(Box);
+        // 시안 12차(hc-30-batch-rename): 카드 여백 16, 레이블 열 128 + 16 — 칸 열에서 체크박스 줄이 시작한다. 번호 카드의 안쪽
+        // 열(증가 · 순서)은 8 간격이라 격자 간격은 8 로 두고, 레이블 열에 나머지 8 을 더한다.
+        auto* Grid = new QGridLayout(Box); Grid->setContentsMargins(fm::ui::cardform::kMargin, fm::ui::cardform::kMargin, fm::ui::cardform::kMargin, fm::ui::cardform::kMargin);
+        Grid->setHorizontalSpacing(8); Grid->setVerticalSpacing(fm::ui::cardform::kRowGap);
+        Grid->setColumnMinimumWidth(0, qMax(fm::ui::cardform::kNarrowLabelWidth, LabelWidth) + fm::ui::cardform::kColumnGap - 8); V->addWidget(Box);
         return Grid;
     };
     const auto Label = [&](const QString& Text, QWidget* Buddy) { auto* Name = new QLabel(Text, Panel); Name->setBuddy(Buddy); return Name; };
@@ -468,13 +472,14 @@ void BatchRenameDialog::buildRules() {
     find_->setAccessibleName(tr("찾기")); replace_->setAccessibleName(tr("바꾸기"));
     Search->addWidget(Label(tr("찾기(&F)"), find_), 0, 0); Search->addWidget(find_, 0, 1);
     Search->addWidget(Label(tr("바꾸기(&R)"), replace_), 1, 0); Search->addWidget(replace_, 1, 1);
-    auto* Flags = new QGridLayout; Flags->setHorizontalSpacing(8); Flags->setVerticalSpacing(6); Flags->setColumnStretch(0, 1); Flags->setColumnStretch(1, 1);
-    Search->addLayout(Flags, 2, 0, 1, 2);
-    regex_ = new QCheckBox(tr("정규식(&X)"), Panel); regex_->setObjectName("hc.rename.regex");
-    sensitive_ = new QCheckBox(tr("대소문자 구분(&A)"), Panel); sensitive_->setObjectName("hc.rename.sensitive");
-    includeExtension_ = new QCheckBox(tr("확장자 포함(&I)"), Panel); includeExtension_->setObjectName("hc.rename.includeExtension");
-    firstOnly_ = new QCheckBox(tr("첫 번째만(&1)"), Panel); firstOnly_->setObjectName("hc.rename.firstOnly");
-    Flags->addWidget(regex_, 0, 0); Flags->addWidget(sensitive_, 0, 1); Flags->addWidget(includeExtension_, 1, 0); Flags->addWidget(firstOnly_, 1, 1);
+    // 찾기 · 바꾸기 옵션 넷은 칸 열에 한 줄씩(두 칸으로 나누면 칸 열 폭에서 '대소문자 구분(A)'가 꺾인다 — 시안 12차)
+    regex_ = new fm::ui::WrapCheckBox(tr("정규식(&X)"), Panel); regex_->setObjectName("hc.rename.regex");
+    sensitive_ = new fm::ui::WrapCheckBox(tr("대소문자 구분(&A)"), Panel); sensitive_->setObjectName("hc.rename.sensitive");
+    includeExtension_ = new fm::ui::WrapCheckBox(tr("확장자 포함(&I)"), Panel); includeExtension_->setObjectName("hc.rename.includeExtension");
+    firstOnly_ = new fm::ui::WrapCheckBox(tr("첫 번째만(&1)"), Panel); firstOnly_->setObjectName("hc.rename.firstOnly");
+    // 넷은 한 묶음 — 줄 사이를 띄우지 않는다(체크박스 높이 28 = 시안의 줄 간격 28)
+    auto* Flags = new QVBoxLayout; Flags->setContentsMargins(0, 0, 0, 0); Flags->setSpacing(0); Search->addLayout(Flags, 2, 1);
+    for (QCheckBox* Flag : {regex_, sensitive_, includeExtension_, firstOnly_}) Flags->addWidget(Flag);
     auto* Cases = Card(tr("대소문자"), "hc.rename.caseCard", new RenameBadge(RenameBadge::Kind::Step, QStringLiteral("3")), tr("적용 3단계"));
     nameCase_ = new fm::ui::SegmentedControl({tr("그대로"), tr("소문자"), tr("대문자"), tr("단어 첫 글자")}, Panel); nameCase_->setObjectName("hc.rename.nameCase");
     extensionCase_ = new fm::ui::SegmentedControl({tr("그대로"), tr("소문자"), tr("대문자")}, Panel); extensionCase_->setObjectName("hc.rename.extensionCase");
@@ -494,20 +499,20 @@ void BatchRenameDialog::buildRules() {
     counterOrder_->setSizeAdjustPolicy(QComboBox::AdjustToContents); counterOrder_->setMinimumWidth(counterOrder_->sizeHint().width());
     // The spin boxes' hints follow their ranges (nine digits); the columns share the card's width instead.
     for (QSpinBox* Field : {start_, step_, digits_}) { Field->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed); Field->setMinimumWidth(56); }
-    pairs_ = new QCheckBox(tr("확장자만 다른 파일은 같은 번호(&J)"), Panel); pairs_->setObjectName("hc.rename.pairs"); pairs_->setChecked(hc::defaults::DefaultValue("rename/pairs").toBool());
+    pairs_ = new fm::ui::WrapCheckBox(tr("확장자만 다른 파일은 같은 번호(&J)"), Panel); pairs_->setObjectName("hc.rename.pairs"); pairs_->setChecked(hc::defaults::DefaultValue("rename/pairs").toBool());
     Counter->addWidget(Label(tr("시작(&B)"), start_), 0, 0); Counter->addWidget(start_, 0, 1); Counter->addWidget(Label(tr("증가(&G)"), step_), 0, 2); Counter->addWidget(step_, 0, 3);
     Counter->addWidget(Label(tr("자릿수(&D)"), digits_), 1, 0); Counter->addWidget(digits_, 1, 1); Counter->addWidget(Label(tr("순서(&O)"), counterOrder_), 1, 2); Counter->addWidget(counterOrder_, 1, 3);
-    Counter->addWidget(pairs_, 2, 0, 1, 4); Counter->setColumnStretch(1, 1); Counter->setColumnStretch(3, 1);
+    Counter->addWidget(pairs_, 2, 1, 1, 3); Counter->setColumnStretch(1, 1); Counter->setColumnStretch(3, 1);
     auto* Dates = Card(tr("날짜 · 시간"), "hc.rename.dateCard", new RenameBadge(QStringLiteral("[Y] [M] [D] [date]"), RenameTone::Date), tr("토큰 설정"));
     dateSource_ = new QComboBox(Panel); dateSource_->setObjectName("hc.rename.dateSource"); dateSource_->addItem(tr("수정한 날짜"));
     if (!archive_) { dateSource_->addItem(tr("촬영한 날짜(EXIF · JPEG/TIFF)")); dateSource_->addItem(tr("만든 날짜")); }
     dateSource_->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon); dateSource_->setMinimumContentsLength(10);
-    dateFallback_ = new QCheckBox(tr("촬영 날짜가 없으면 수정한 날짜(&K)"), Panel); dateFallback_->setObjectName("hc.rename.dateFallback");
+    dateFallback_ = new fm::ui::WrapCheckBox(tr("촬영 날짜가 없으면 수정한 날짜(&K)"), Panel); dateFallback_->setObjectName("hc.rename.dateFallback");
     dateFallback_->setChecked(hc::defaults::DefaultValue("rename/dateFallback").toBool()); dateFallback_->setEnabled(false);
     dateOffset_ = new fm::ui::OffsetSpinBox(Panel); dateOffset_->setObjectName("hc.rename.dateOffset");
     date_ = new QLineEdit(hc::defaults::DefaultValue("rename/date").toString(), Panel); date_->setObjectName("hc.rename.date");
     Dates->addWidget(Label(tr("기준(&T)"), dateSource_), 0, 0); Dates->addWidget(dateSource_, 0, 1);
-    Dates->addWidget(dateFallback_, 1, 0, 1, 2);
+    Dates->addWidget(dateFallback_, 1, 1);
     Dates->addWidget(Label(tr("보정(&Z)"), dateOffset_), 2, 0); Dates->addWidget(dateOffset_, 2, 1);
     Dates->addWidget(Label(tr("[date] 형식(&W)"), date_), 3, 0); Dates->addWidget(date_, 3, 1);
     V->addStretch();
@@ -633,7 +638,8 @@ void BatchRenameDialog::buildFooter() {
     auto* Footer = FooterLayout();
     Footer->removeWidget(background_);
     Footer->insertWidget(0, undoButton_); Footer->insertWidget(1, redoButton_); Footer->insertWidget(2, historyButton_);
-    const int Accept = Footer->indexOf(AcceptButton());
+    // 충돌 처리 · 백그라운드로는 바닥 단추 묶음(종이색: 닫기 · 이름 바꾸기, 시안 hc-30 .df) 바로 앞
+    const int Accept = std::min(Footer->indexOf(AcceptButton()), Footer->indexOf(CancelButton()));
     Footer->insertWidget(Accept, conflict_); Footer->insertWidget(Accept + 1, background_);
 }
 

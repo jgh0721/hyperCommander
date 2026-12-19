@@ -27,6 +27,9 @@
 #include "commonLibs/system/environmentNotification.hpp"
 /// 외부 라이브러리
 #include <fmwidgets/Button.h>
+#include <fmstyle/StylePaint.h>
+#include <fmstyle/StyleProps.h>
+#include <fmstyle/ThemeManager.h>
 /// 선언 헤더파일들
 /// 플랫폼/프레임워크 헤더파일( Windows, Boost, Qt, ... )
 #include <QAction>
@@ -64,6 +67,17 @@ RegistryCommands::RegistryCommands(QMainWindow* Main, CommandUiBridge* Bridge, P
     policyCancelButton_ = new fm::ui::Button(tr("정책 작업 취소"), Main);
     policyCancelButton_->setObjectName("hc.registry.policy.cancel");
     Main->statusBar()->addPermanentWidget(policyCancelButton_); policyCancelButton_->hide();
+    // 종이색 상태 표시줄은 24(시안 .sbar xs) — 안의 단추는 작은 단추(12 px · 높이 18)로 위아래 3 을 남기고 든다.
+    // QStatusBar 는 내용 칸 위 3 · 아래 2 를 고정으로 두므로 기본 단추(32)는 19 로 눌려 그려졌다.
+    const auto FitStatusButton = [Button = policyCancelButton_] {
+        const bool Paper = fm::style::themeColorsFor(Button).isPaperFluent();
+        fm::style::setSmall(Button, Paper);
+        if (Paper) { Button->setFont(fm::style::pixelFont(QFont(), 12)); Button->setFixedHeight(18); }
+        else { Button->setFont(QFont()); Button->setAttribute(Qt::WA_SetFont, false); Button->setMinimumHeight(0); Button->setMaximumHeight(QWIDGETSIZE_MAX); }
+    };
+    FitStatusButton();
+    connect(&fm::style::ThemeManager::instance(), &fm::style::ThemeManager::changed, policyCancelButton_, FitStatusButton);
+    connect(&fm::style::ThemeManager::instance(), &fm::style::ThemeManager::fontsChanged, policyCancelButton_, FitStatusButton);
     connect(policyCancelButton_, &QPushButton::clicked, this, [this] {
         if (policyCancel_) policyCancel_->store(true);
         policyCancelButton_->setEnabled(false);

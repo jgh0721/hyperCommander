@@ -1,5 +1,6 @@
 ﻿#include "stdafx.h"
 #include "tagSettingsPage.hpp"
+#include "UniqueLibs/qtMessageDialog.hpp"
 #include <fmwidgets/Switch.h>
 
 /// 모듈
@@ -29,6 +30,7 @@
 #include <fmwidgets/Button.h>
 #include <fmwidgets/Label.h>
 #include <fmwidgets/Card.h>
+#include <fmwidgets/CardForm.h>
 #include <fmstyle/StyleProps.h>
 #include <fmstyle/StylePaint.h>
 #include "tagFont.hpp"
@@ -73,42 +75,48 @@ namespace hc::tag
             });
             return Text;
         };
-        auto CardRow=[&](QVBoxLayout* Page,const QString& Title) {
+        // Columns 가 있으면 카드 열에 넣는다(시안 hc-50-settings-17 공통 탭: 왼쪽 편집 · 사진, 오른쪽 오디오 · 동영상) — 반 폭 카드라
+        // 레이블 열은 160 고정(긴 레이블은 두 줄 — 'EXIF 원본 촬영 일시 / 변경').
+        auto CardRow=[&](QVBoxLayout* Page,const QString& Title,CardColumns* Columns=nullptr,int Column=0) {
             auto* Box=new Card;
-            Page->addWidget(Box);
+            if (Columns) Columns->addCard(Column,Box); else Page->addWidget(Box);
             BindScreenFont(Box,13);
             auto* Rows=new QFormLayout(Box);
-            Rows->setContentsMargins(16,14,16,15);
-            Rows->setVerticalSpacing(10);
-            Rows->setHorizontalSpacing(18);
+            // 카드 여백 16 · 레이블 열 160 + 16 · 줄 간격 8(시안 hc-50-settings-17)
+            if (Columns) fm::ui::setupFixedCardForm(Rows); else fm::ui::setupCardForm(Rows);
             Rows->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
             auto* Header=new QLabel(Title);
             BindScreenFont(Header,13,QFont::DemiBold);
             Rows->addRow(Header);
             return Rows;
         };
-        auto Help=[&](QFormLayout* Rows,const QString& Text) {
+        // Field: 칸에 딸린 도움말(칸 · 체크박스 줄 아래)은 칸 열에서 시작한다(시안 12차)
+        auto Help=[&](QFormLayout* Rows,const QString& Text,bool Field=false) {
             auto* Label=new QLabel(Text);
             Label->setWordWrap(true);
             BindScreenFont(Label,12);
-            Rows->addRow(Label);
+            if (Field) fm::ui::addFieldRow(Rows,Label); else Rows->addRow(Label);
         };
         auto Choose=[this](QFormLayout* Rows,const QString& Title,const QString& Key,const QStringList& Choices,QList<int> Data=QList<int>{}) {
             auto* Combo=new QComboBox;
             Combo->setObjectName("hc.tags."+Key);
             Combo->setMaximumWidth(290);
+            // 반 폭 카드에서도 칸 열을 넘지 않게 — 긴 항목은 칸 폭에 맞춰 줄여 그린다
+            Combo->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon); Combo->setMinimumContentsLength(10);
             for (int I=0;I<Choices.size();++I) Combo->addItem(Choices[I],Data.value(I,I));
             Rows->addRow(Title,Combo);
             connect(Combo,&QComboBox::currentIndexChanged,this,&TagSettingsPage::edited);
         };
+        // 체크박스는 모두 레이블 | 칸 카드 안에 있다 — 칸 열에 두고 긴 글자는 칸 안에서 줄을 바꾼다(시안 12차)
         auto Check=[this](QFormLayout* Rows,const QString& Title,const QString& Key) {
-            auto* C=new QCheckBox(Title);
+            auto* C=new fm::ui::WrapCheckBox(Title);
             C->setObjectName("hc.tags."+Key);
-            Rows->addRow(C);
+            fm::ui::addFieldRow(Rows,C);
             connect(C,&QCheckBox::toggled,this,&TagSettingsPage::edited);
         };
         auto* Main=Page(0,tr("일반"),General);
-        auto* Edit=CardRow(Main,tr("편집"));
+        auto* GeneralColumns=new CardColumns(2); GeneralColumns->setObjectName("hc.settings.tags.generalColumns"); Main->addWidget(GeneralColumns);
+        auto* Edit=CardRow(Main,tr("편집"),GeneralColumns,0);
         Choose(Edit,tr("기본 배치"),"edit.layout",{tr("한 패널 (반대쪽은 파일 패널)"),tr("두 패널 (반대쪽에 태그 상세)")});
         Check(Edit,tr("저장할 때 파일 수정 시각 유지"),"edit.preserveTime");
         auto* Recovery=new QHBoxLayout;
@@ -122,31 +130,30 @@ namespace hc::tag
         Days->setAccessibleName(tr("복구본 보존 기간"));
         Mode->setAccessibleName(tr("복구본"));
         Mode->setProperty("hc.settings.aliases",QStringList{"backup","recovery",tr("태그 백업"),tr("복구본 보존 기간")});
-        Mode->setFixedWidth(290);
+        Mode->setMaximumWidth(290); Mode->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon); Mode->setMinimumContentsLength(10);
         Days->setFixedWidth(100);
-        Recovery->addWidget(Mode);
+        Recovery->addWidget(Mode,1);
         Recovery->addWidget(Days);
-        Recovery->addStretch();
         Edit->addRow(tr("복구본"),Recovery);
         Days->hide();
         connect(Mode,&QComboBox::currentIndexChanged,Days,[Days](int I){ Days->setVisible(I==1); });
         for (auto* Combo : {Mode,Days}) connect(Combo,&QComboBox::currentIndexChanged,this,&TagSettingsPage::edited);
-        Help(Edit,tr("교체 중 문제가 생기면 복구본으로 되돌립니다. 보존 기간에는 수정한 파일 크기만큼 공간을 더 씁니다."));
+        Help(Edit,tr("교체 중 문제가 생기면 복구본으로 되돌립니다. 보존 기간에는 수정한 파일 크기만큼 공간을 더 씁니다."),true);
         Check(Edit,tr("저장 전 원본을 휴지통 백업 폴더에 복사 (meta/trash)"),"edit.backup");
         Choose(Edit,tr("여러 값 구분자"),"edit.separator",{"; ",", ","| "});
-        auto* Audio=CardRow(Main,tr("오디오 쓰기 방식"));
+        auto* Audio=CardRow(Main,tr("오디오 쓰기 방식"),GeneralColumns,1);
         Choose(Audio,tr("MP3 태그 버전"),"edit.id3",{tr("기존 버전 유지"),"ID3v2.4 (UTF-8)","ID3v2.3"},{0,4,3});
         Choose(Audio,tr("ID3v1 태그"),"edit.keepV1",{tr("있으면 갱신, 없으면 만들지 않음"),tr("기존 태그 그대로 두기")});
         Check(Audio,tr("APE 태그가 함께 있는 MP3는 비교 후 APE 제거"),"edit.removeApe");
-        Help(Audio,tr("ID3v2.3은 Windows 탐색기·차량 오디오 호환이 필요할 때 고릅니다."));
-        auto* Photo=CardRow(Main,tr("사진 쓰기 방식"));
+        Help(Audio,tr("ID3v2.3은 Windows 탐색기·차량 오디오 호환이 필요할 때 고릅니다."),true);
+        auto* Photo=CardRow(Main,tr("사진 쓰기 방식"),GeneralColumns,0);
         Choose(Photo,tr("EXIF 원본 촬영 일시 변경"),"edit.taken",{tr("확인 후 허용"),tr("허용하지 않음")});
         Photo->addRow(tr("RAW 파일"),new QLabel(tr("원본 유지 · .xmp 사이드카")));
-        auto* Video=CardRow(Main,tr("동영상 쓰기 방식"));
+        auto* Video=CardRow(Main,tr("동영상 쓰기 방식"),GeneralColumns,1);
         Choose(Video,tr("큰 파일 기준"),"edit.threshold",{tr("1 GB 이상"),tr("2 GB 이상"),tr("4 GB 이상"),tr("8 GB 이상")},{1,2,4,8});
         Choose(Video,tr("큰 파일 태그 쓰기"),"edit.policy",{tr("패딩 안이면 제자리, 넘치면 사본"),tr("늘 사본"),tr("패딩 안에서만, 넘치면 보류"),tr("쓰지 않음 (읽기 전용)")});
         Check(Video,tr("제자리 쓰기 전 확인"),"edit.confirmRange");
-        Help(Video,tr("작은 파일은 같은 폴더에서 사본을 만들어 교체합니다. 제자리 쓰기는 변경 범위를 저널에 먼저 백업합니다."));
+        Help(Video,tr("작은 파일은 같은 폴더에서 사본을 만들어 교체합니다. 제자리 쓰기는 변경 범위를 저널에 먼저 백업합니다."),true);
         Main->addStretch();
         auto* Engine=Page(1,tr("형식 · 엔진"),new QWidget);
         auto* Formats=CardRow(Engine,tr("형식별 엔진"));
@@ -171,7 +178,7 @@ namespace hc::tag
         Add("MP4 · MOV · MKV","●","TagLib");
         Add("WebM · AVI · TS · WMV",tr("읽기 전용"),"MediaInfo");
         auto* Head=Table->horizontalHeader();
-        Head->setDefaultAlignment(Qt::AlignLeft|Qt::AlignVCenter);
+        Head->setDefaultAlignment(Qt::AlignCenter);
         BindScreenFont(Head,12,QFont::DemiBold);
         Head->setSectionResizeMode(QHeaderView::Fixed);
         Table->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
@@ -635,7 +642,7 @@ namespace hc::tag
         if (File.isEmpty()) return;
         auto Review=EngineApproval::Review(File);
         if (!Review) {
-            QMessageBox::warning(this,tr("교체본 확인"),tr("로컬 폴더에 있는 DLL과 종속 파일을 확인할 수 없습니다."));
+            hc::ui::MessageDialog::warning(this,tr("교체본 확인"),tr("로컬 폴더에 있는 DLL과 종속 파일을 확인할 수 없습니다."));
             return;
         }
         QStringList Lines{Review->path_+"\n"+QString::fromLatin1(Review->sha256_)};

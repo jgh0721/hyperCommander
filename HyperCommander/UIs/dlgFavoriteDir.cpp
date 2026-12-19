@@ -178,7 +178,9 @@ void QFavoriteDirConfigure::arrangeLayout()
 
     // Footer: count status at the left, OK (primary) · Cancel at the right.
     auto* Footer = new QFrame( this ); Footer->setFrameShape( QFrame::StyledPanel ); fm::style::setFooter( Footer );
-    auto* FooterRow = new QHBoxLayout( Footer ); FooterRow->setContentsMargins( 16, 10, 16, 10 ); FooterRow->setSpacing( 8 );
+    // 종이색 바닥 줄 64(Carbon 시안 .df — 단추 32 + 위아래 15 + 틀 1 px), 다른 디자인은 예전 여백
+    const bool PaperFooter = fm::style::themeColorsFor( this ).isPaperFluent();
+    auto* FooterRow = new QHBoxLayout( Footer ); FooterRow->setContentsMargins( PaperFooter ? QMargins( 15, 15, 15, 15 ) : QMargins( 16, 10, 16, 10 ) ); FooterRow->setSpacing( 8 );
     status_ = new QLabel( Footer ); status_->setObjectName( "hc.favorites.status" ); FooterRow->addWidget( status_, 1 );
     for( auto* Button : { ui.btnOK, ui.btnCancel } ) { Button->setParent( Footer ); FooterRow->addWidget( Button ); }
     fm::style::setButtonRole( ui.btnOK, fm::style::ButtonRole::Primary ); ui.btnOK->setDefault( true );

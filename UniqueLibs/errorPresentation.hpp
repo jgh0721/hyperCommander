@@ -1,10 +1,13 @@
 ﻿#pragma once
 
 #include "commonLibs/storage/storage.hpp"
+#include <QDir>
+#include <QFileInfo>
 #include <QObject>
 #include <QRegularExpression>
 #include <QStringList>
 #include <qt_windows.h>
+#include <algorithm>
 #include <optional>
 #include <iterator>
 
@@ -241,6 +244,8 @@ namespace hc::ui
         else if (Code == "archive-create-published-file-unpinned")
             Set(ErrorKind::Unavailable, QObject::tr("저장한 파일을 삭제 작업 중 보호할 수 없어 원본을 유지했습니다."));
         else if (Code == "invalid-extract-request") Set(ErrorKind::InvalidInput, QObject::tr("압축 해제 요청의 대상이나 저장 위치가 올바르지 않습니다."));
+        else if (Code == "destination-inside-source")
+            Set(ErrorKind::InvalidInput, QObject::tr("대상 위치가 원본 안에 있습니다."), QObject::tr("원본 밖의 대상 위치를 선택하세요."));
         else if (Code == "plugin-review-required" || Code == "plugin-execution-not-approved")
             Set(ErrorKind::AccessDenied, QObject::tr("이 플러그인의 실행이 승인되지 않았습니다."), QObject::tr("플러그인 설정에서 파일과 권한을 검사하고 승인하세요."));
         else if (Code == "plugin-permission-denied")
@@ -286,6 +291,9 @@ namespace hc::ui
         if(Code=="document-save-target-busy") {P.description_=QObject::tr("현재 저장을 마친 뒤 다른 대상에 저장하십시오.");P.recovery_.clear();return P;}
         if(Code=="document-save-worker-failed") {P.description_=QObject::tr("저장을 완료하지 못했습니다. 편집 내용은 유지됩니다. 다시 저장하거나 다른 이름으로 저장하십시오.");P.recovery_.clear();return P;}
         if(Code.startsWith("epubcheck-")) {P.description_=QObject::tr("EPUBCheck를 통과하지 못했습니다. 기본 검사·EPUBCheck 진단과 설정의 Java·JAR 경로를 확인한 뒤 다시 저장하십시오.");P.recovery_.clear();return P;}
+        // 열기 실패(보기를 만들지 못함 · 글자 해석 실패): 원인을 사람이 읽는 문장으로(코드는 세부 정보 · 상태 줄 자세히).
+        if (Code == "document-view-load" || Code.startsWith("document-decode"))
+            { P.kind_ = ErrorKind::InvalidInput; P.description_ = QObject::tr("파일 내용을 읽지 못했습니다. 파일이 손상되었거나 형식이 다를 수 있습니다."); P.recovery_.clear(); return P; }
         if (Code.contains("external") || Code.contains("stale") || Code.contains("changed"))
             { P.kind_ = ErrorKind::Changed; P.description_ = QObject::tr("원본이 변경되었습니다. 다시 읽거나 다른 이름으로 저장하십시오."); P.recovery_.clear(); return P; }
         if (Code.contains("cancel")) { P.kind_ = ErrorKind::Cancelled; P.description_ = QObject::tr("작업을 취소했습니다."); P.recovery_.clear(); return P; }
@@ -305,4 +313,253 @@ namespace hc::ui
     inline QString ErrorText(const storage::Error& Error) { return DescribeError(Error).Text(); }
     inline QString ErrorText(const QString& Code) { return DescribeError(Code).Text(); }
     inline QString ErrorText(const std::string& Code) { return ErrorText(QString::fromStdString(Code)); }
+
+    // ---------------------------------------------------------------- 오류 화면(Carbon 시안 errors-system · SPEC 11 · 결정 8)
+    // 오류 종류(Win32 · HRESULT · storage 분류 · 제품 코드)를 사람이 읽는 한국어 다섯 칸으로 바꾸는 표는 여기 한 곳에 둔다:
+    // 무엇이(title_) · 왜(description_ + hint_) · 영향(impact_) · 세부 정보(summary_ = 접힌 줄의 코드, details_ = 펼침 · 복사).
+    // 코드와 원문(OS 메시지 · 영어)은 세부 정보에만 넣는다. 다음 행동(단추)은 화면마다 이미 있는 회복 동작에 잇는다
+    // (navigationError.hpp · fileJobUi.cpp · documentWorkspaceWidget.cpp · HyperCompare compareWindow.cpp).
+    enum class ErrorScreenIcon { Severity, MissingFolder, MissingFile, Locked, Reconnect, BrokenFile };
+    struct ErrorScreen
+    {
+        QString title_, description_, hint_, impact_, summary_, details_;
+        ErrorKind kind_ = ErrorKind::Unknown;
+        ErrorScreenIcon icon_ = ErrorScreenIcon::Severity;
+        bool network_ = false;
+    };
+
+    /// 목적격 조사 '을' · '를'. 한글은 받침으로, 숫자 · 로마자는 한국어로 읽는 소리로 고른다(받침: l 엘 · m 엠 · n 엔 ·
+    /// r 알, 0 영 · 1 일 · 3 삼 · 6 육 · 7 칠 · 8 팔). 글자가 아니라 낱말로 읽는 확장자(zip 집 · mp3 엠피쓰리 등)는 표로.
+    inline std::optional<bool> FinalConsonant(const QString& Word)
+    {
+        auto Text = Word.trimmed();
+        while (!Text.isEmpty() && QStringLiteral(")]}>:\"'’”\\/").contains(Text.back())) Text.chop(1);
+        if (Text.isEmpty()) return std::nullopt;
+        const auto Last = Text.back().unicode();
+        if (Last >= 0xAC00 && Last <= 0xD7A3) return (Last - 0xAC00) % 28 != 0;
+        const auto Dot = Text.lastIndexOf('.');
+        if (Dot >= 0 && Dot + 1 < Text.size()) {
+            const auto Suffix = Text.mid(Dot + 1).toLower();
+            for (const auto* Read : {"zip", "flac", "jpeg", "epub"}) if (Suffix == QLatin1StringView(Read)) return true;
+            for (const auto* Read : {"mp3", "tar", "7z"}) if (Suffix == QLatin1StringView(Read)) return false;
+        }
+        const auto Letter = QChar(Last).toLower();
+        if (Letter.isDigit()) return QStringLiteral("013678").contains(Letter);
+        if (Letter.isLetter() && Last < 0x80) return QStringLiteral("lmnr").contains(Letter);
+        return std::nullopt;
+    }
+    inline QString ObjectParticle(const QString& Word)
+    {
+        const auto Final = FinalConsonant(Word);
+        return !Final ? QStringLiteral("을(를)") : *Final ? QStringLiteral("을") : QStringLiteral("를");
+    }
+    /// 주격 조사 '이' · '가'.
+    inline QString SubjectParticle(const QString& Word)
+    {
+        const auto Final = FinalConsonant(Word);
+        return !Final ? QStringLiteral("이(가)") : *Final ? QStringLiteral("이") : QStringLiteral("가");
+    }
+    /// 보조사 '은' · '는'.
+    inline QString TopicParticle(const QString& Word)
+    {
+        const auto Final = FinalConsonant(Word);
+        return !Final ? QStringLiteral("은(는)") : *Final ? QStringLiteral("은") : QStringLiteral("는");
+    }
+    inline QString WithObject(const QString& Word) { return Word + ObjectParticle(Word); }
+    inline QString WithTopic(const QString& Word) { return Word + TopicParticle(Word); }
+    /// 영향 줄(er-01): 열지 못한 폴더의 상위 폴더가 실제로 있을 때 — 확인은 부르는 쪽(로컬 고정 드라이브만)이 한다.
+    inline QString ParentOpenImpact(const QString& ParentName)
+    { return QObject::tr("상위 폴더 %1 열 수 있습니다. 바뀐 파일은 없습니다.").arg(WithTopic(ParentName)); }
+    inline QString WithSubject(const QString& Word) { return Word + SubjectParticle(Word); }
+
+    namespace error_detail
+    {
+        /// 접힌 세부 정보 줄: 코드 · 공급자 · 대상 이름. 영어 · OS 원문은 넣지 않는다.
+        inline QString CodeLine(const ErrorPresentation& P, const QString& Extra = {})
+        {
+            QStringList Parts;
+            if (!P.code_.isEmpty()) Parts << P.code_;
+            if (!Extra.isEmpty()) Parts << Extra;
+            if (!P.provider_.isEmpty()) Parts << P.provider_;
+            return Parts.join(QStringLiteral(" · "));
+        }
+        /// 펼친 세부 정보 · 복사 내용: 종류 · 코드 · Windows 오류 · 대상 · 공급자 + 시스템 메시지 원문.
+        inline QString DetailText(const ErrorPresentation& P, const QStringList& Before = {})
+        {
+            QStringList Lines = Before;
+            const auto Details = P.Details();
+            if (!Details.isEmpty()) Lines << Details;
+            // Native() 는 설명 자리에 OS 메시지(FormatMessage)를 둔다. 화면 문장은 우리 표가 맡으므로 원문은 여기에만.
+            if (P.nativeCode_ && !P.description_.isEmpty()) Lines << QObject::tr("시스템 메시지: %1").arg(P.description_.simplified());
+            return Lines.join('\n');
+        }
+        inline ErrorScreenIcon IconFor(ErrorKind Kind, bool Folder)
+        {
+            switch (Kind) {
+            case ErrorKind::NotFound: return Folder ? ErrorScreenIcon::MissingFolder : ErrorScreenIcon::MissingFile;
+            case ErrorKind::AccessDenied: return ErrorScreenIcon::Locked;
+            default: return Folder ? ErrorScreenIcon::Severity : ErrorScreenIcon::BrokenFile;
+            }
+        }
+        inline QString DriveOf(const QString& Path)
+        {
+            const auto Native = QString(Path).replace('/', '\\');
+            const auto Plain = Native.startsWith(QLatin1String("\\\\?\\")) && !Native.startsWith(QLatin1String("\\\\?\\UNC\\")) ? Native.mid(4) : Native;
+            return Plain.size() >= 2 && Plain[1] == ':' && Plain[0].isLetter() ? Plain.left(2).toUpper() : QString();
+        }
+        /// 드라이브 문자가 이 세션에 없는가(GetLogicalDrives). 매핑이 끊긴 네트워크 드라이브는 문자가 남으므로 없음이 아니다.
+        inline bool DriveMissing(const QString& Drive)
+        {
+            if (Drive.size() != 2) return false;
+            const auto Bit = Drive[0].toUpper().unicode() - 'A';
+            return Bit >= 0 && Bit < 26 && !(GetLogicalDrives() & (1u << Bit));
+        }
+    }
+
+    /// 파일 작업 실패(er-06) — Verb 는 "복사" · "이동" · "삭제" 처럼 명사형, Name 은 실패한 항목(여럿이면 개수 문장).
+    /// Destination 은 대상 경로(작업 요청), Completed 는 끝낸 항목 수.
+    inline ErrorScreen DescribeFileJobScreen(const ErrorPresentation& P, const QString& Verb, const QString& Name, int Failed,
+        const QString& Destination, int Completed, bool Copying, bool SourceKept)
+    {
+        ErrorScreen S; S.kind_ = P.kind_;
+        S.title_ = Failed > 1 || Name.isEmpty() ? QObject::tr("항목 %1개를 %2하지 못했습니다").arg(std::max(Failed, 1)).arg(Verb)
+                                               : QObject::tr("%1 %2하지 못했습니다").arg(WithObject(Name), Verb);
+        // 실패한 경로가 대상 경로 안이거나 그 위(드라이브 루트 등)면 대상 쪽 오류다.
+        const auto Plain = [](QString Value) {
+            Value.replace('/', '\\');
+            if (Value.startsWith(QLatin1String("\\\\?\\UNC\\"))) Value = QStringLiteral("\\\\") + Value.mid(8);
+            else if (Value.startsWith(QLatin1String("\\\\?\\"))) Value = Value.mid(4);
+            while (Value.endsWith('\\')) Value.chop(1);
+            return Value;
+        };
+        const auto Target = Plain(Destination), Where = Plain(P.path_);
+        const bool OnTarget = !Target.isEmpty() && (Where.isEmpty() || Where.startsWith(Target, Qt::CaseInsensitive) || Target.startsWith(Where, Qt::CaseInsensitive));
+        const auto Drive = error_detail::DriveOf(Where.isEmpty() ? Target : Where);
+        switch (P.kind_) {
+        case ErrorKind::NotFound:
+            if (OnTarget && error_detail::DriveMissing(Drive)) {
+                S.description_ = QObject::tr("대상 드라이브 %1 찾을 수 없습니다.").arg(WithObject(Drive));
+                S.hint_ = QObject::tr("드라이브가 분리되었거나 경로를 잘못 입력했을 수 있습니다.");
+            } else if (OnTarget) {
+                S.description_ = QObject::tr("대상 폴더를 찾을 수 없습니다.");
+                S.hint_ = QObject::tr("대상 경로가 이동 · 삭제되었거나 잘못 입력되었을 수 있습니다.");
+            } else {
+                S.description_ = QObject::tr("원본 항목을 찾을 수 없습니다.");
+                S.hint_ = QObject::tr("작업을 시작한 뒤 이동되었거나 삭제되었을 수 있습니다.");
+            }
+            break;
+        case ErrorKind::AccessDenied:
+            S.description_ = OnTarget ? QObject::tr("대상 위치에 쓸 권한이 없습니다.") : QObject::tr("원본 항목에 접근할 권한이 없습니다.");
+            S.hint_ = QObject::tr("파일과 폴더의 접근 권한을 확인하세요."); break;
+        case ErrorKind::InUse:
+            S.description_ = QObject::tr("다른 프로그램이 파일을 사용하고 있습니다.");
+            S.hint_ = QObject::tr("사용 중인 파일을 닫은 뒤 다시 시도하세요."); break;
+        case ErrorKind::DiskFull:
+            S.description_ = QObject::tr("대상 드라이브의 저장 공간이 부족합니다.");
+            S.hint_ = QObject::tr("여유 공간을 확보한 뒤 다시 시도하세요."); break;
+        default:
+            // 제품 코드는 이미 사람이 읽는 설명(표)을 갖고, OS 코드는 종류별 기본 문장을 쓴다(원문은 세부 정보).
+            if (P.nativeCode_) { auto Plain = P; Plain.nativeCode_.reset(); error_detail::Defaults(Plain); S.description_ = Plain.description_; S.hint_ = Plain.recovery_; }
+            else { S.description_ = P.description_; S.hint_ = P.recovery_; }
+            break;
+        }
+        if (Copying) S.impact_ = Completed > 0 ? QObject::tr("원본은 그대로 있습니다. %1개는 %2했습니다.").arg(Completed).arg(Verb)
+                                              : QObject::tr("원본은 그대로 있습니다. %1된 파일은 없습니다.").arg(Verb);
+        else if (SourceKept) S.impact_ = QObject::tr("%1하지 못한 항목은 그대로 있습니다.").arg(Verb);
+        S.summary_ = error_detail::CodeLine(P);
+        S.details_ = error_detail::DetailText(P);
+        S.icon_ = error_detail::IconFor(P.kind_, false);
+        return S;
+    }
+
+    /// 편집기 · 뷰어 열기 실패(er-10..13). Path 는 연 파일, Error 는 세션의 구조화 오류(있으면 분류 · 경로 · 공급자).
+    inline ErrorScreen DescribeDocumentScreen(const QString& Code, const QString& Path, const std::optional<storage::Error>& Error = std::nullopt)
+    {
+        auto P = Error ? DescribeError(*Error) : DescribeError(Code);
+        if (P.code_.isEmpty()) P.code_ = Code;
+        const QFileInfo Info(Path);
+        const auto Name = Info.fileName().isEmpty() ? Path : Info.fileName();
+        const auto Folder = QDir::toNativeSeparators(Info.absolutePath());
+        const auto Suffix = Info.suffix().toLower();
+        static const QStringList Audio{"mp3", "flac", "wav", "m4a", "aac", "ogg", "opus", "wma", "ape", "wv", "aiff", "aif", "mka", "mp4", "mkv", "webm", "avi", "mov"};
+        ErrorScreen S;
+        S.title_ = QObject::tr("%1 열지 못했습니다").arg(WithObject(Name));
+        S.impact_ = QObject::tr("원본 파일은 바꾸지 않았습니다. 다른 탭은 그대로입니다.");
+        const bool Missing = Code.contains("missing") || Code.contains("not-found") || P.kind_ == ErrorKind::NotFound;
+        const bool Denied = Code.contains("denied") || P.kind_ == ErrorKind::AccessDenied;
+        if (Missing) {
+            S.kind_ = ErrorKind::NotFound; S.icon_ = ErrorScreenIcon::MissingFile;
+            S.description_ = QObject::tr("%1에 이 파일이 없습니다.").arg(Folder);
+            S.hint_ = QObject::tr("이동되었거나 삭제되었을 수 있습니다.");
+            S.impact_ = QObject::tr("바뀐 파일은 없습니다. 다른 탭은 그대로입니다.");
+        } else if (Denied) {
+            S.kind_ = ErrorKind::AccessDenied; S.icon_ = ErrorScreenIcon::Locked;
+            S.description_ = QObject::tr("이 파일을 읽을 권한이 없거나 다른 프로그램이 잠갔습니다.");
+            S.hint_ = QObject::tr("파일의 접근 권한과 사용 중인 프로그램을 확인하세요.");
+        } else if (Code.contains("budget") || Code.contains("limit") || P.kind_ == ErrorKind::LimitExceeded) {
+            S.kind_ = ErrorKind::LimitExceeded; S.icon_ = ErrorScreenIcon::BrokenFile;
+            S.description_ = DescribeDocumentError(Code).description_;
+        } else if (Code.contains("decode") || Code.contains("view-load") || Code.contains("format") || Code.contains("incomplete")
+            || Code.contains("truncated") || P.kind_ == ErrorKind::Unknown || P.kind_ == ErrorKind::InvalidInput || P.kind_ == ErrorKind::Unsupported) {
+            S.kind_ = ErrorKind::InvalidInput; S.icon_ = ErrorScreenIcon::BrokenFile;
+            if (Audio.contains(Suffix)) {
+                S.description_ = QObject::tr("미디어 데이터가 손상되었거나 중간에 끊겨 있어 재생할 수 없습니다.");
+                S.hint_ = QObject::tr("녹음이나 복사가 끝나기 전에 저장된 파일일 수 있습니다.");
+            } else if (Code.startsWith("document-decode")) {
+                S.description_ = QObject::tr("파일 내용을 글자로 해석하지 못했습니다.");
+                S.hint_ = QObject::tr("파일이 손상되었거나 다른 인코딩일 수 있습니다.");
+            } else {
+                S.description_ = Suffix.isEmpty() ? QObject::tr("파일 구조가 손상되어 내용을 읽을 수 없습니다.")
+                                                  : QObject::tr("%1 구조가 손상되어 내용을 읽을 수 없습니다.").arg(Suffix.toUpper());
+                S.hint_ = QObject::tr("내려받기나 복사가 중간에 끊긴 파일일 수 있습니다.");
+            }
+        } else {
+            S.kind_ = P.kind_; S.icon_ = ErrorScreenIcon::BrokenFile;
+            const auto Document = DescribeDocumentError(Code);
+            S.description_ = Document.description_; S.hint_ = Document.recovery_;
+        }
+        S.summary_ = error_detail::CodeLine(P, Suffix);
+        S.details_ = error_detail::DetailText(P, {QObject::tr("파일: %1").arg(QDir::toNativeSeparators(Path))});
+        return S;
+    }
+
+    /// 비교 실패(er-20 · er-21). Side 는 1부터(FILE 1 · FILE 2 · BASE), 모르면 0.
+    inline ErrorScreen DescribeCompareScreen(const QString& Code, int Side, const QString& Path)
+    {
+        auto P = DescribeError(Code);
+        const QFileInfo Info(Path);
+        const auto Name = Info.fileName().isEmpty() ? Path : Info.fileName();
+        const auto SideName = Side > 0 ? QObject::tr("FILE %1").arg(Side) : QObject::tr("입력 파일");
+        ErrorScreen S; S.kind_ = P.kind_;
+        S.impact_ = QObject::tr("두 파일 모두 바꾸지 않았습니다.");
+        const bool Missing = Code.contains("missing") || Code.contains("not-found") || P.kind_ == ErrorKind::NotFound;
+        if (Missing) {
+            S.kind_ = ErrorKind::NotFound; S.icon_ = ErrorScreenIcon::MissingFile;
+            S.title_ = Name.isEmpty() ? QObject::tr("파일을 찾을 수 없어 비교하지 못했습니다") : QObject::tr("%1 찾을 수 없어 비교하지 못했습니다").arg(WithObject(Name));
+            S.description_ = QObject::tr("%1 %2 없습니다.").arg(SideName, WithSubject(QDir::toNativeSeparators(Path)));
+            S.hint_ = QObject::tr("이동되었거나 삭제되었을 수 있습니다.");
+        } else if (Code.startsWith("document-decode")) {
+            S.kind_ = ErrorKind::InvalidInput; S.icon_ = ErrorScreenIcon::BrokenFile;
+            S.title_ = QObject::tr("%1 비교하지 못했습니다").arg(WithObject(Name.isEmpty() ? SideName : Name));
+            const auto Encoding = Code.startsWith(QLatin1String("document-decode-invalid-")) ? Code.mid(24).toUpper() : QString();
+            S.description_ = Encoding.isEmpty() ? QObject::tr("%1 본문을 글자로 해석하지 못했습니다.").arg(SideName)
+                                                : QObject::tr("%1 본문을 글자로 해석하지 못했습니다(%2).").arg(SideName, Encoding);
+            S.hint_ = QObject::tr("파일이 손상되었거나 텍스트가 아닐 수 있습니다. Hex로 비교하거나 인코딩을 골라 다시 비교하세요.");
+        } else if (P.kind_ == ErrorKind::AccessDenied) {
+            S.icon_ = ErrorScreenIcon::Locked;
+            S.title_ = QObject::tr("%1 읽지 못해 비교하지 못했습니다").arg(WithObject(Name.isEmpty() ? SideName : Name));
+            S.description_ = QObject::tr("%1 읽을 권한이 없거나 다른 프로그램이 잠갔습니다.").arg(WithObject(SideName));
+            S.hint_ = QObject::tr("파일의 접근 권한과 사용 중인 프로그램을 확인하세요.");
+        } else {
+            S.icon_ = ErrorScreenIcon::BrokenFile;
+            S.title_ = Name.isEmpty() ? QObject::tr("비교하지 못했습니다") : QObject::tr("%1 비교하지 못했습니다").arg(WithObject(Name));
+            if (P.nativeCode_) { auto Plain = P; Plain.nativeCode_.reset(); error_detail::Defaults(Plain); S.description_ = Plain.description_; S.hint_ = Plain.recovery_; }
+            else { S.description_ = P.description_; S.hint_ = P.recovery_; }
+        }
+        S.summary_ = error_detail::CodeLine(P);
+        QStringList Before;
+        if (!Path.isEmpty()) Before << QObject::tr("%1: %2").arg(SideName, QDir::toNativeSeparators(Path));
+        S.details_ = error_detail::DetailText(P, Before);
+        return S;
+    }
 }

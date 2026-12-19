@@ -26,6 +26,7 @@
 #include "commandUiBridge.hpp"
 #include "audio/audioSession.hpp"
 #include "qtitanColumnAdapter.hpp"
+#include "qtitanColumnAlignment.hpp"
 #include "qtViewerHost.hpp"
 #include "UniqueLibs/qtPluginHostSettings.hpp"
 #include "UniqueLibs/document/documentOpenController.hpp"
@@ -49,6 +50,7 @@
 #include <QLabel>
 #include <QHelpEvent>
 #include <QToolTip>
+#include <QStyleOption>
 #include <QLocale>
 #include <limits>
 #include <fmfilelist/ListPresentation.h>
@@ -123,6 +125,52 @@ void PaintListIcon(QPainter* Painter, const QVariant& Value, const QRect& Rect)
     Painter->save(); Painter->setRenderHint(QPainter::SmoothPixmapTransform);
     Painter->drawPixmap(Rect, Value.value<QPixmap>()); Painter->restore();
 }
+// 종이색 1줄 목록의 열 머리글 높이(Carbon 시안 9a · CSS .lst.fl .lh).
+constexpr int PaperListHeaderHeight = 40;
+// 이름 바꾸기 입력 틀(Carbon 시안 .ren): 높이 28, 아이콘 4 px 왼쪽부터 이름 칸 끝 4 px 안쪽까지.
+constexpr int RenameFrameHeight = 28;
+constexpr int RenameFrameInset = 4;
+// 이름 바꾸기 입력 틀. 편집기(QLineEdit) 바로 아래 형제로 두고 입력 칸 바탕 · 테두리 · 포커스 강조선을
+// 스타일의 입력 칸 그림(PE_PanelLineEdit)으로 그린 뒤 파일 아이콘을 다시 그린다. 편집기는 바탕을 비워
+// 글자 · 선택만 그리므로 이름 글자 위치(셀이 그린 자리)와 기존 편집기 위치는 그대로다.
+class RenameFrame final : public QWidget
+{
+public:
+    RenameFrame(QLineEdit* Editor, QWidget* Parent) : QWidget(Parent), editor_(Editor)
+    {
+        setObjectName("hc.file.renameFrame");
+        setAttribute(Qt::WA_TransparentForMouseEvents);
+        setFocusPolicy(Qt::NoFocus);
+        Editor->installEventFilter(this);
+    }
+    void SetIcon(const QVariant& Icon, const QRect& Slot) { icon_ = Icon; iconSlot_ = Slot; update(); }
+
+protected:
+    bool eventFilter(QObject* Watched, QEvent* Event) override
+    {
+        if (Watched == editor_ && (Event->type() == QEvent::FocusIn || Event->type() == QEvent::FocusOut)) update();
+        return QWidget::eventFilter(Watched, Event);
+    }
+    void paintEvent(QPaintEvent*) override
+    {
+        QPainter Painter(this);
+        QStyleOptionFrame Option;
+        Option.initFrom(this);
+        Option.rect = rect();
+        Option.lineWidth = 1;
+        Option.midLineWidth = 0;
+        Option.state |= QStyle::State_Enabled | QStyle::State_Sunken;
+        Option.state.setFlag(QStyle::State_HasFocus, editor_ && editor_->hasFocus());
+        Option.state.setFlag(QStyle::State_MouseOver, false);
+        style()->drawPrimitive(QStyle::PE_PanelLineEdit, &Option, &Painter, this);
+        if (iconSlot_.isValid() && ProductHasIcon(icon_)) PaintListIcon(&Painter, icon_, iconSlot_);
+    }
+
+private:
+    QPointer<QLineEdit> editor_;
+    QVariant icon_;
+    QRect iconSlot_;
+};
 // 제목표시줄에서 재생 중인 파일: 아이콘 자리에 막대 셋(재생) 또는 둘(일시정지)을 그린다.
 // Animate면 막대가 0.9초 주기로 오르내린다(시안 B안). 뷰의 타이머가 그 칸만 다시 그린다.
 void PaintNowPlaying(QPainter* Painter, const QRect& Rect, bool Playing, const QColor& Color, bool Animate)
@@ -462,7 +510,7 @@ public:
         } else {
             if (Effects["dim"].toBool()) Painter->setOpacity(0.55);
             const auto* Column = owner_->BaseView()->getColumnByModelColumn(Cell.column());
-            Qt::Alignment Alignment = static_cast<const Qtitan::GridTableColumn*>(Column)->textAlignment() | Qt::AlignVCenter;
+            Qt::Alignment Alignment = hc::ui::CellAlignment(Column) | Qt::AlignVCenter;
 #ifdef HC_INSPECTOR_ENABLED
             Actual=Alignment=Opt?inspector_->Align(Alignment):Alignment;
 #endif
@@ -1620,13 +1668,22 @@ void CGridView::applyPresentation()
     GroupPalette.setColor(QPalette::All, QPalette::Highlight, recordColors_[fm::style::Token::InvCur]);
     GroupPalette.setColor(QPalette::All, QPalette::HighlightedText, recordColors_[fm::style::Token::OnInvCur]);
     view_->options().setGroupPalette(0, GroupPalette);
-    view_->options().setColumnHeight(std::max(QFontMetrics(view_->options().columnFont()).height() + 4,
-        recordGeometry_.twoLine ? recordGeometry_.headerHeight / 2 : recordGeometry_.headerHeight));
+    applyColumnHeight();
     view_->endUpdate();
     columnAdapter_->ApplyPending();
     if (Changed) columnAdapter_->RestoreViewport(Anchor);
     grid_->viewport()->update();
     if (Changed) emit sigListPresentationChanged();
+}
+
+void CGridView::applyColumnHeight()
+{
+    // 종이색 1줄 목록의 열 머리글은 40(Carbon 시안 9a: 목록 글꼴 D2Coding 21px 머리글 = md 높이). 2줄은 머리글이
+    // 두 줄이라 레코드 치수의 절반을 그대로 쓴다. 큰 목록 글꼴이면 글꼴 높이 + 4 가 이긴다.
+    const int HeaderFloor = recordGeometry_.twoLine ? recordGeometry_.headerHeight / 2
+        : recordGeometry_.paper ? PaperListHeaderHeight : recordGeometry_.headerHeight;
+    const int Height = std::max(QFontMetrics(view_->options().columnFont()).height() + 4, HeaderFloor);
+    if (view_->options().columnHeight() != Height) view_->options().setColumnHeight(Height);
 }
 
 void CGridView::captureListingReset(bool ChangingColumns)
@@ -1985,7 +2042,6 @@ void CGridView::bindGridColumns(const ColumnView& Columns)
             GridColumn->setRowIndex( 0 );
             GridColumn->setMinWidth( 30 );
             // GridColumn->setWidth( 100 );
-            GridColumn->setTextAlignment( Column.definition_.alignment_ );
               GridColumn->setProperty("hc.columnId", Column.definition_.id_);
               GridColumn->setProperty("hc.everything.path", Column.definition_.fieldId_ == "file.parentPath");
             GridColumn->dataBinding()->setSortRole(static_cast<Qt::ItemDataRole>(CFSModel::GridSortRole));
@@ -2000,6 +2056,8 @@ void CGridView::bindGridColumns(const ColumnView& Columns)
             // File renames use the product editor; model cells are display-only.
             GridColumn->editorRepository()->setEditorActivationPolicy(GridEditor::ActivationPolicy());
             GridColumn->editorRepository()->setEditable(false);
+            // 머리글은 가운데, 셀은 열 정의의 정렬. 저장소를 바꾼 setEditorType 뒤에 건다.
+            hc::ui::SetColumnAlignment(GridColumn, Column.definition_.alignment_);
         }
     }
 
@@ -2174,9 +2232,16 @@ bool CGridView::BeginRename(const QModelIndex& Index, bool SelectExtension, Rena
     renameEditor_->setFrame(false);
     // Cancel QLineEdit's 2 px text inset so the name starts where the cell painted it.
     renameEditor_->setTextMargins(-2, 0, 0, 0);
+    // 바탕 · 테두리 · 아이콘은 아래 입력 틀이 그린다. 편집기는 글자와 선택만 그린다.
+    auto EditorPalette = renameEditor_->palette();
+    EditorPalette.setColor(QPalette::All, QPalette::Base, Qt::transparent);
+    renameEditor_->setPalette(EditorPalette);
+    renameFrame_ = new RenameFrame(renameEditor_, grid_->viewport());
+    renameFrame_->stackUnder(renameEditor_);
     renameEditor_->installEventFilter(this);
     positionRenameEditor();
     if (!renameEditor_) return false;
+    renameFrame_->show(); renameFrame_->stackUnder(renameEditor_);
     renameEditor_->show(); renameEditor_->raise(); renameEditor_->setFocus(Qt::ShortcutFocusReason);
     selectRenameText(SelectExtension); renameTimer_.start();
     return true;
@@ -2196,6 +2261,7 @@ void CGridView::clearRenameEditor()
     if (renameEditor_) {
         renameEditor_->removeEventFilter(this); renameEditor_->hide(); renameEditor_->deleteLater(); renameEditor_ = nullptr;
     }
+    if (renameFrame_) { renameFrame_->hide(); renameFrame_->deleteLater(); renameFrame_ = nullptr; }
     renameIndex_ = renameNextIndex_ = QPersistentModelIndex{};
     renameHomePending_ = false; renameHandler_ = {}; renameResetKey_.clear(); renameDraft_.clear();
     renameSubmitting_ = renameAwaitingRefresh_ = renameRetry_ = false;
@@ -2254,17 +2320,38 @@ void CGridView::positionRenameEditor()
         if (Hit.info() != Qtitan::GridHitInfo::Cell || Hit.row().rowIndex() != Row.rowIndex() || Hit.modelIndex().column() != 0) continue;
         auto NameCell = Hit.rect();
         if (FlatTreeVisible()) NameCell.setLeft(NameCell.left() + (renameIndex_.data(CFSModel::FlatTreeDepthRole).toInt() + 1) * FlatTreeStep);
-        auto Rect = ProductNameTextRect(this, NameCell, ProductHasIcon(Visible.data(Qt::DecorationRole))).adjusted(0, 1, 0, -1);
+        const auto Icon = Visible.data(Qt::DecorationRole);
+        const bool HasIcon = ProductHasIcon(Icon);
+        auto Rect = ProductNameTextRect(this, NameCell, HasIcon).adjusted(0, 1, 0, -1);
         // 이름 앞 접두(→ · 평면 상대 경로)는 편집 대상이 아니다. 그리기와 같은 계산으로 그만큼 비킨다.
+        bool Prefixed = false;
         if (EverythingPresentation() || FlatPrefixVisible()) {
             auto Font = QModelIndex(renameIndex_).siblingAtColumn(0).data(Qt::FontRole).value<QFont>();
             if (Font.family().isEmpty()) Font = font();
-            Rect.setLeft(Rect.left() + ProductNamePrefix(this, renameIndex_, QFontMetrics(Font), Rect.width()).width_);
+            const int Prefix = ProductNamePrefix(this, renameIndex_, QFontMetrics(Font), Rect.width()).width_;
+            Rect.setLeft(Rect.left() + Prefix); Prefixed = Prefix > 0;
         }
         if (IsTwoLine()) Rect.setHeight(qMin(Rect.height(), renameEditor_->sizeHint().height()));
         Rect = Rect.intersected(grid_->viewport()->rect());
         if (!Rect.isValid()) { CancelRename(); return; }
-        renameEditor_->setGeometry(Rect); return;
+        renameEditor_->setGeometry(Rect);
+        if (auto* Frame = static_cast<RenameFrame*>(renameFrame_.data())) {
+            // 1줄 보기에서는 셀이 그린 아이콘 칸까지 감싼다(아이콘 4 px 왼쪽부터). 접두가 있거나 2줄 보기면
+            // 아이콘과 이름 사이에 편집하지 않는 글자 · 큰 아이콘이 있어 편집기만 감싼다.
+            const bool WrapIcon = HasIcon && !recordGeometry_.twoLine && !Prefixed;
+            const int IconSize = ListIconSize();
+            const QRect IconSlot(NameCell.left() + 8 + recordGeometry_.sideMargin,
+                qRound(recordGeometry_.block(NameCell).center().y() - IconSize / 2.0), IconSize, IconSize);
+            const int Left = (WrapIcon ? IconSlot.left() : Rect.left()) - RenameFrameInset;
+            const int Right = std::min(Rect.right() + RenameFrameInset, NameCell.right() - RenameFrameInset);
+            const int Height = std::min(Rect.height(), std::max(RenameFrameHeight, renameEditor_->fontMetrics().height() + 4));
+            QRect FrameRect(Left, 0, Right - Left + 1, Height);
+            FrameRect.moveCenter(QPoint(FrameRect.center().x(), Rect.center().y()));
+            FrameRect = FrameRect.intersected(grid_->viewport()->rect());
+            Frame->setGeometry(FrameRect);
+            Frame->SetIcon(WrapIcon ? Icon : QVariant{}, IconSlot.translated(-FrameRect.topLeft()));
+        }
+        return;
     }
     // A scrolled-away editor must not remain over a different file.
     CancelRename();
@@ -3930,42 +4017,63 @@ CQuickView::CQuickView( QWidget* Parent, Qt::WindowFlags f )
 
     setLayout( vbox_ );
     vbox_->setContentsMargins( 0, 0, 0, 0 );
-    auto* Close = new QAction(tr("미리 보기 닫기"), this);
-    Close->setShortcut(QKeySequence(hc::defaults::AuxiliaryShortcut("quickView.close")));
-    Close->setShortcutContext(Qt::WidgetWithChildrenShortcut); addAction(Close);
-    connect(Close, &QAction::triggered, this, &CQuickView::CloseRequested);
+    // 도구 줄의 세 동작은 명령(hc.viewer.returnFocus · followSelection · close)과 같은 키를 쓴다 — refreshKeys.
+    closeAction_ = new QAction(tr("미리 보기 닫기"), this); addAction(closeAction_);
+    connect(closeAction_, &QAction::triggered, this, &CQuickView::CloseRequested);
     auto* Bar = new QToolBar(this);
     returnAction_ = Bar->addAction(tr("파일 패널로"));
     addAction(returnAction_);
     connect(returnAction_, &QAction::triggered, this, &CQuickView::ReturnFocusRequested);
-    auto* Follow = Bar->addAction(tr("선택 따라가기"));
-    connect(Follow, &QAction::triggered, this, [this] {
-        if (surface_) surface_->ResumeFollowing(); else emit FollowSelectionRequested();
-    });
-    Bar->addAction(Close);
+    followAction_ = Bar->addAction(tr("선택 따라가기"));
+    addAction(followAction_);
+    connect(followAction_, &QAction::triggered, this, &CQuickView::FollowSelection);
+    Bar->addAction(closeAction_);
     vbox_->addWidget(Bar);
-    connect(TyStCommandMgr::GetInstance(), &CCommandMgr::ShortcutsChanged, this, &CQuickView::refreshReturnKey);
-    refreshReturnKey();
+    connect(TyStCommandMgr::GetInstance(), &CCommandMgr::ShortcutsChanged, this, &CQuickView::refreshKeys);
+    refreshKeys();
     // The keyboard can enter an EPUB reader or a plugin process without a Qt focus change here; poll it.
     foreignInputTimer_.setInterval(25);
     connect(this, &CQuickView::ReturnFocusRequested, this, [this] { entered_ = false; });
-    connect(&foreignInputTimer_, &QTimer::timeout, this, &CQuickView::updateForeignReturnKey);
+    connect(&foreignInputTimer_, &QTimer::timeout, this, &CQuickView::updateForeignKeys);
     foreignInputTimer_.start();
     qApp->installNativeEventFilter(this);
 }
 
-void CQuickView::refreshReturnKey()
+void CQuickView::FollowSelection()
 {
-    QKeyCombination Key(Qt::Key_unknown);
+    if (surface_) surface_->ResumeFollowing(); else emit FollowSelectionRequested();
+}
+
+void CQuickView::refreshKeys()
+{
+    std::array<QKeyCombination, ForeignKeyCount> Keys{QKeyCombination(Qt::Key_unknown), QKeyCombination(Qt::Key_unknown), QKeyCombination(Qt::Key_unknown)};
     const auto Values = TyStCommandMgr::GetInstance()->Retrieve();
-    for (auto It = Values.cbegin(); It != Values.cend(); ++It)
-        if (hc::ui::CommandId(It.value()) == "hc.viewer.returnFocus") { Key = It.key(); break; }
-    const auto Sequence = Key.key() == Qt::Key_unknown ? QKeySequence{} : QKeySequence(Key);
-    returnKey_ = Key; releaseForeignReturnKey(); foreignHotKeyRefused_ = false;
-    returnAction_->setShortcut(Sequence);
-    returnAction_->setShortcutContext(Qt::WidgetWithChildrenShortcut);
-    returnAction_->setToolTip(tr("파일 패널로: %1").arg(Sequence.isEmpty() ? tr("단축키 없음") : Sequence.toString(QKeySequence::NativeText)));
-    if (surface_) surface_->SetReturnKey(Key);
+    for (auto It = Values.cbegin(); It != Values.cend(); ++It) {
+        const auto Id = hc::ui::CommandId(It.value());
+        const int Slot = Id == "hc.viewer.returnFocus" ? ForeignReturn : Id == "hc.viewer.followSelection" ? ForeignFollow
+            : Id == "hc.viewer.close" ? ForeignClose : -1;
+        if (Slot >= 0 && Keys[Slot].key() == Qt::Key_unknown) Keys[Slot] = It.key();
+    }
+    releaseForeignKeys();
+    for (int Slot = 0; Slot < ForeignKeyCount; ++Slot) foreignKeys_[Slot] = ForeignKey{Keys[Slot]};
+    returnKey_ = Keys[ForeignReturn];
+    const auto Bind = [](QAction* Action, const QString& Label, QList<QKeySequence> Sequences) {
+        Sequences.removeAll(QKeySequence{});
+        QStringList Names;
+        for (const auto& Sequence : Sequences) Names.append(Sequence.toString(QKeySequence::NativeText));
+        Action->setShortcuts(Sequences);
+        Action->setShortcutContext(Qt::WidgetWithChildrenShortcut);
+        Action->setToolTip(tr("%1: %2").arg(Label, Names.isEmpty() ? tr("단축키 없음") : Names.join(", ")));
+    };
+    const auto Sequence = [](QKeyCombination Key) { return Key.key() == Qt::Key_unknown ? QKeySequence{} : QKeySequence(Key); };
+    Bind(returnAction_, tr("파일 패널로"), {Sequence(Keys[ForeignReturn])});
+    Bind(followAction_, tr("선택 따라가기"), {Sequence(Keys[ForeignFollow])});
+    // 미리 보기 안에서는 빠른 보기 키(Ctrl+Q)로도 닫는다(열 때와 같은 키).
+    QList<QKeySequence> Close{Sequence(Keys[ForeignClose])};
+    const QKeySequence Toggle(hc::defaults::AuxiliaryShortcut("quickView.close"));
+    if (!Close.contains(Toggle)) Close.append(Toggle);
+    Bind(closeAction_, tr("미리 보기 닫기"), Close);
+    if (surface_) surface_->SetReturnKey(returnKey_);
 }
 
 void CQuickView::SetFilePath( const QString& FilePath )
@@ -4054,10 +4162,10 @@ void CQuickView::SetContent(QtViewerHost& Host, std::shared_ptr<hc::storage::ICo
 }
 CQuickView::~CQuickView()
 {
-    qApp->removeNativeEventFilter(this); releaseForeignReturnKey();
+    qApp->removeNativeEventFilter(this); releaseForeignKeys();
     cancelProbe();
 }
-void CQuickView::updateForeignReturnKey()
+void CQuickView::updateForeignKeys()
 {
     const auto Root = isVisible() ? GetAncestor(reinterpret_cast<HWND>(window()->internalWinId()), GA_ROOT) : nullptr;
     const auto Foreground = GetForegroundWindow();
@@ -4073,40 +4181,52 @@ void CQuickView::updateForeignReturnKey()
     // The reader can make its own child the foreground window, so compare roots. Another application keeps its keys.
     bool Inside = false;
     GUITHREADINFO Info{sizeof(GUITHREADINFO)};
-    if (returnKey_.key() != Qt::Key_unknown && Root && Foreground && GetAncestor(Foreground, GA_ROOT) == Root
+    const bool AnyKey = std::any_of(foreignKeys_.cbegin(), foreignKeys_.cend(), [](const ForeignKey& Key) { return Key.key_.key() != Qt::Key_unknown; });
+    if (AnyKey && Root && Foreground && GetAncestor(Foreground, GA_ROOT) == Root
         && GetGUIThreadInfo(GetWindowThreadProcessId(Foreground, nullptr), &Info) && Info.hwndFocus) {
         DWORD Process = 0; GetWindowThreadProcessId(Info.hwndFocus, &Process);
-        // HC's own widgets in the preview get returnAction_. A foreign child belongs to the HC widget nearest above it.
+        // HC's own widgets in the preview get the bar's actions. A foreign child belongs to the HC widget nearest above it.
         const auto Desktop = GetDesktopWindow();
         for (auto Window = GetAncestor(Info.hwndFocus, GA_PARENT); Process != GetCurrentProcessId() && Window && Window != Desktop;
              Window = GetAncestor(Window, GA_PARENT))
             if (auto* Owner = QWidget::find(reinterpret_cast<WId>(Window))) { Inside = Owner == this || isAncestorOf(Owner); break; }
     }
-    if (!Inside) { releaseForeignReturnKey(); foreignHotKeyRefused_ = false; return; }
+    if (!Inside) { releaseForeignKeys(); for (auto& Key : foreignKeys_) Key.refused_ = false; return; }
     // Neither Tab, a click nor a key in the plugin's window: the preview took the keyboard itself.
     if (!entered_ && !(surface_ && surface_->WasInteracted())) { emit ReturnFocusRequested(); return; }
-    if (foreignHotKeyId_ || foreignHotKeyRefused_) return;
-    const auto Native = hc::ui::ToNativeHotKey(returnKey_);
     // Ids below 0xC000 are the application's. The global shortcuts count up from 0x4000.
     static int Next = 0;
-    const int Id = 0xB800 + (Next++ % 0x800);
-    // Refused when a global shortcut or another application already holds the key; that owner then gets it.
-    if (Native.virtualKey_ && RegisterHotKey(nullptr, Id, Native.modifiers_ | MOD_NOREPEAT, Native.virtualKey_)) foreignHotKeyId_ = Id;
-    else foreignHotKeyRefused_ = true;
+    for (auto& Key : foreignKeys_) {
+        if (Key.hotKeyId_ || Key.refused_ || Key.key_.key() == Qt::Key_unknown) continue;
+        const auto Native = hc::ui::ToNativeHotKey(Key.key_);
+        const int Id = 0xB800 + (Next++ % 0x800);
+        // Refused when a global shortcut or another application already holds the key; that owner then gets it.
+        if (Native.virtualKey_ && RegisterHotKey(nullptr, Id, Native.modifiers_ | MOD_NOREPEAT, Native.virtualKey_)) Key.hotKeyId_ = Id;
+        else Key.refused_ = true;
+    }
 }
-void CQuickView::releaseForeignReturnKey()
+void CQuickView::releaseForeignKeys()
 {
-    if (foreignHotKeyId_) UnregisterHotKey(nullptr, std::exchange(foreignHotKeyId_, 0));
+    for (auto& Key : foreignKeys_)
+        if (Key.hotKeyId_) UnregisterHotKey(nullptr, std::exchange(Key.hotKeyId_, 0));
 }
 bool CQuickView::nativeEventFilter(const QByteArray&, void* Message, qintptr* Result)
 {
     const auto* Event = static_cast<MSG*>(Message);
-    if (Event->message != WM_HOTKEY || !foreignHotKeyId_ || int(Event->wParam) != foreignHotKeyId_) return false;
+    if (Event->message != WM_HOTKEY) return false;
+    const auto Found = std::find_if(foreignKeys_.cbegin(), foreignKeys_.cend(),
+        [Event](const ForeignKey& Key) { return Key.hotKeyId_ && int(Event->wParam) == Key.hotKeyId_; });
+    if (Found == foreignKeys_.cend()) return false;
+    const auto Slot = int(std::distance(foreignKeys_.cbegin(), Found));
     // Thread hotkeys arrive without result storage.
     if (Result) *Result = 0;
-    releaseForeignReturnKey();
+    releaseForeignKeys();
     // Leave the dispatcher first: the receiver moves the Win32 focus and may close this view.
-    QTimer::singleShot(0, this, [this] { emit ReturnFocusRequested(); });
+    QTimer::singleShot(0, this, [this, Slot] {
+        if (Slot == ForeignFollow) FollowSelection();
+        else if (Slot == ForeignClose) emit CloseRequested();
+        else emit ReturnFocusRequested();
+    });
     return true;
 }
 void CQuickView::cancelProbe()
@@ -4161,7 +4281,7 @@ void CQuickView::openContent(QtViewerHost& Host, std::shared_ptr<hc::storage::IC
         });
     }
     surface_->show(); setFocusProxy(surface_);
-    refreshReturnKey();
+    refreshKeys();
     surface_->OpenPreview(std::move(Source), std::move(Choices));
 }
 

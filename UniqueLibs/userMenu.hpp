@@ -15,7 +15,9 @@
 #include <QSaveFile>
 #include <QSet>
 #include <functional>
+#include <fmwidgets/Menu.h>
 #include "commandUiConfig.hpp"
+#include "menuIcons.hpp"
 
 namespace hc::ui {
 struct MenuNode {
@@ -188,19 +190,25 @@ private:
         if (!Definition.error_.isEmpty()) return fail(Definition.error_);
         Definition.TranslateDefaultLabels(Defaults);
         QList<QMenu*> Prepared;
-        std::function<void(QMenu*, const QList<MenuNode>&)> Fill;
-        Fill = [&](QMenu* Menu, const QList<MenuNode>& Nodes) {
+        // 메뉴는 fm::ui::Menu — 명령마다 새로 만든 메뉴 액션에 메뉴 전용 아이콘 키(fm.menuIcon, menuIcons.hpp)를 붙인다.
+        // 명령 액션의 아이콘(도구 막대 색 그림)은 옮기지 않는다. 하위 메뉴는 기본 노드 id, 구역은 머리 항목으로 키를 정한다.
+        std::function<void(fm::ui::Menu*, const QList<MenuNode>&)> Fill;
+        Fill = [&](fm::ui::Menu* Menu, const QList<MenuNode>& Nodes) {
             for (const auto& Node : Nodes) {
                 if (Node.separator_) { Menu->addSeparator(); continue; }
                 if (!Node.section_.isEmpty()) {
-                    if (auto* Section = sections_.value(Node.section_).data()) Menu->addMenu(Section);
+                    if (auto* Section = sections_.value(Node.section_).data()) {
+                        Menu->addMenu(Section); SetMenuIcon(Section->menuAction(), MenuIconKeyForSection(Node.section_));
+                    }
                     continue;
                 }
                 if (Node.command_.isEmpty()) {
-                    auto* Submenu = Menu->addMenu(Node.label_); Submenu->setObjectName("hc.userMenu." + Node.id_); Fill(Submenu, Node.items_); continue;
+                    auto* Submenu = Menu->addMenu(Node.label_); Submenu->setObjectName("hc.userMenu." + Node.id_);
+                    SetMenuIcon(Submenu->menuAction(), MenuIconKeyForNode(Node.id_)); Fill(Submenu, Node.items_); continue;
                 }
                 auto* Action = Menu->addAction(Node.label_.isEmpty() ? Node.command_ : Node.label_);
                 Action->setObjectName("hc.userMenu." + Node.id_); Action->setProperty("hc.commandId", Node.command_);
+                SetMenuIcon(Action, MenuIconKey(Node.command_));
                 const QPointer<QAction> Target = commands_.value(Node.command_);
                 if (!Target) { Action->setEnabled(false); Action->setToolTip(QObject::tr("사용할 수 없는 명령: %1").arg(Node.command_)); continue; }
                 const auto Sync = [Action, Target, Label = Node.label_] {
@@ -218,7 +226,7 @@ private:
             }
         };
         for (const auto& Node : Definition.menus_) {
-            auto* Menu = new QMenu(Node.label_, bar_); Menu->setObjectName("hc.userMenu." + Node.id_); Fill(Menu, Node.items_); Prepared.append(Menu);
+            auto* Menu = new fm::ui::Menu(Node.label_, bar_); Menu->setObjectName("hc.userMenu." + Node.id_); Fill(Menu, Node.items_); Prepared.append(Menu);
             if (beforeShow_) connect(Menu, &QMenu::aboutToShow, this, [this] { beforeShow_(); });
         }
         // Remove borrowed dynamic sections before deleting their old containers.

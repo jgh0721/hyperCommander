@@ -181,7 +181,9 @@ namespace hc::document
         {
             if (arranging_) return;
             arranging_ = true;
-            const auto Metrics = fontMetrics(); const int Row = qMax(30, Metrics.height() + 12), Available = qMax(1, width() - 12);
+            // 종이색 상태 표시줄 24(Carbon 시안 .sbar xs — 위 선 1 + 줄 23, 12 px 글자), 다른 디자인은 30 · 글자 + 12
+            const bool Paper = fm::style::themeColorsFor(this).isPaperFluent();
+            const auto Metrics = fontMetrics(); const int Row = Paper ? qMax(23, Metrics.height() + 7) : qMax(30, Metrics.height() + 12), Available = qMax(1, width() - 12);
             const int Reserve = DocumentStatusButton::PickerReserve(font());
             QList<int> Widths; QStringList Texts; QList<bool> Visible;
             auto Measure = [&](bool Compact, bool LimitNames) {

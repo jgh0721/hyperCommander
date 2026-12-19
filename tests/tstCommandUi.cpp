@@ -378,6 +378,63 @@ private slots:
         QVERIFY(Missing.summary_.contains(QStringLiteral("원격 데스크톱")));
         QVERIFY(!Missing.recovery_.contains("rdp-drives-unavailable"));
     }
+    // 오류 화면 문장 표(errorPresentation.hpp · navigationError.hpp, Carbon 시안 결정 8): 제목 · 원인은 한국어 문장이고
+    // 코드 · OS 원문은 세부 정보(요약 줄 · 본문)에만 들어간다. 조사는 읽는 소리로 고른다.
+    void errorScreenDescriptions()
+    {
+        using namespace hc::storage; using namespace hc::ui;
+        QCOMPARE(WithObject(QStringLiteral("main.cpp")), QStringLiteral("main.cpp를"));
+        QCOMPARE(WithObject(QStringLiteral("깨진 묶음.zip")), QStringLiteral("깨진 묶음.zip을"));
+        QCOMPARE(WithObject(QStringLiteral("없는 폴더")), QStringLiteral("없는 폴더를"));
+        QCOMPARE(WithObject(QStringLiteral("System Volume Information")), QStringLiteral("System Volume Information을"));
+        QCOMPARE(WithObject(QStringLiteral("잘린 녹음.mp3")), QStringLiteral("잘린 녹음.mp3를"));
+        QCOMPARE(WithObject(QStringLiteral("Q:")), QStringLiteral("Q:를"));
+        QCOMPARE(WithObject(QStringLiteral("FILE 1")), QStringLiteral("FILE 1을"));
+        QCOMPARE(WithSubject(QStringLiteral("D:\\없는 파일.txt")), QStringLiteral("D:\\없는 파일.txt가"));
+        // 패널 이동: 없음 · 권한 · 네트워크 · 파일로 연 압축
+        const auto Missing = DescribeNavigationScreen({ErrorCategory::NotFound, "win32:3"}, "D:/Projects/없는 폴더", false);
+        QCOMPARE(Missing.title_, QStringLiteral("없는 폴더를 찾을 수 없습니다"));
+        QVERIFY(Missing.description_.contains("D:\\Projects")); QCOMPARE(Missing.icon_, ErrorScreenIcon::MissingFolder);
+        QVERIFY(!Missing.impact_.isEmpty()); QVERIFY(Missing.summary_.startsWith("win32:3"));
+        for (const auto& Text : {Missing.title_, Missing.description_, Missing.hint_, Missing.impact_}) QVERIFY(!Text.contains("win32"));
+        // OS 원문(FormatMessage)은 세부 정보에만.
+        QVERIFY(Missing.details_.contains("win32:3")); QVERIFY(Missing.details_.contains(DescribeWin32Error(ERROR_PATH_NOT_FOUND).description_.simplified()));
+        QVERIFY(!Missing.description_.contains(DescribeWin32Error(ERROR_PATH_NOT_FOUND).description_.simplified()));
+        const auto Denied = DescribeNavigationScreen({ErrorCategory::AccessDenied, "win32:5"}, "C:/System Volume Information", false);
+        QVERIFY(Denied.title_.contains(QStringLiteral("접근할 권한이 없습니다"))); QCOMPARE(Denied.icon_, ErrorScreenIcon::Locked);
+        const auto Network = DescribeNavigationScreen({ErrorCategory::Unavailable, "win32:53"}, "//nas-01/share/docs", false);
+        QVERIFY(Network.network_); QCOMPARE(Network.icon_, ErrorScreenIcon::Reconnect);
+        QVERIFY2(Network.title_.contains("\\\\nas-01\\share"), qPrintable(Network.title_));
+        const auto Archive = DescribeNavigationScreen({ErrorCategory::Unsupported, "7zip-format-not-recognized"}, "D:/오류 예제/깨진 묶음.zip", true);
+        QCOMPARE(Archive.title_, QStringLiteral("깨진 묶음.zip을 열 수 없습니다")); QVERIFY(Archive.impact_.contains(QStringLiteral("이 폴더에 머뭅니다")));
+        // 파일 작업: 없는 대상 드라이브 · 다른 폴더 · 사용 중
+        const auto Target = []() { for (char Letter = 'Z'; Letter >= 'D'; --Letter) if (!(GetLogicalDrives() & (1u << (Letter - 'A')))) return QString(QChar(Letter)) + ":"; return QString(); }();
+        if (!Target.isEmpty()) {
+            Error Failure{ErrorCategory::NotFound, "win32:3"}; Failure.nativePath_ = ("\\\\?\\" + Target + "\\").toStdString();
+            const auto NoDrive = DescribeFileJobScreen(DescribeError(Failure),
+                QStringLiteral("복사"), QStringLiteral("main.cpp"), 1, Target + "\\없는 드라이브\\대상", 0, true, false);
+            QCOMPARE(NoDrive.title_, QStringLiteral("main.cpp를 복사하지 못했습니다"));
+            QVERIFY2(NoDrive.description_.contains(QStringLiteral("대상 드라이브 %1").arg(Target)), qPrintable(NoDrive.description_));
+            QCOMPARE(NoDrive.impact_, QStringLiteral("원본은 그대로 있습니다. 복사된 파일은 없습니다."));
+            QVERIFY(NoDrive.summary_.startsWith("win32:3")); QVERIFY(!NoDrive.description_.contains("win32"));
+        }
+        const auto Busy = DescribeFileJobScreen(DescribeError(QStringLiteral("win32:32")), QStringLiteral("이동"), {}, 3, "D:/target", 2, false, true);
+        QCOMPARE(Busy.title_, QStringLiteral("항목 3개를 이동하지 못했습니다")); QVERIFY(Busy.description_.contains(QStringLiteral("다른 프로그램")));
+        QCOMPARE(Busy.impact_, QStringLiteral("이동하지 못한 항목은 그대로 있습니다."));
+        // 편집기 · 뷰어 열기 실패와 비교 실패
+        const auto Gone = DescribeDocumentScreen("document-file-missing", "D:/오류 예제/없는 파일.txt", Error{ErrorCategory::NotFound, "document-file-missing"});
+        QCOMPARE(Gone.title_, QStringLiteral("없는 파일.txt를 열지 못했습니다")); QCOMPARE(Gone.kind_, ErrorKind::NotFound);
+        QVERIFY(Gone.description_.contains("D:\\")); QVERIFY(Gone.summary_.startsWith("document-file-missing"));
+        const auto Broken = DescribeDocumentScreen("document-view-load", "D:/오류 예제/손상된 보고서.pdf");
+        QVERIFY(Broken.description_.contains("PDF")); QCOMPARE(Broken.icon_, ErrorScreenIcon::BrokenFile); QVERIFY(Broken.summary_.contains("pdf"));
+        const auto Audio = DescribeDocumentScreen("document-view-load", "D:/잘린 녹음.mp3");
+        QVERIFY(Audio.description_.contains(QStringLiteral("미디어")));
+        const auto Decode = DescribeCompareScreen("document-decode-invalid-cp949", 1, "D:/손상된 보고서.pdf");
+        QCOMPARE(Decode.title_, QStringLiteral("손상된 보고서.pdf를 비교하지 못했습니다")); QVERIFY(Decode.description_.contains("CP949"));
+        QVERIFY(!Decode.description_.contains("document-")); QCOMPARE(Decode.summary_, QStringLiteral("document-decode-invalid-cp949"));
+        const auto Lost = DescribeCompareScreen("win32:2", 1, "D:/없는 파일.txt");
+        QVERIFY(Lost.title_.contains(QStringLiteral("찾을 수 없어 비교하지 못했습니다"))); QVERIFY(Lost.description_.startsWith("FILE 1 "));
+    }
     void fileClipboardCommandsAndShortcuts()
     {
         const auto Descriptors = hc::defaults::BusCommands();
@@ -608,7 +665,14 @@ private slots:
         for (const auto& Command : hc::defaults::BusCommands()) {
             const auto Id = QString::fromStdString(Command.id_); QVERIFY(!BusIds.contains(Id)); BusIds.insert(Id);
         }
-        QVERIFY(BusIds.contains("hc.file.copy")); QVERIFY(BusIds.contains("hc.viewer.close"));
+        QVERIFY(BusIds.contains("hc.file.copy")); QVERIFY(BusIds.contains("hc.viewer.close")); QVERIFY(BusIds.contains("hc.viewer.followSelection"));
+        // 미리 보기 도구 줄의 세 명령은 모든 단축키 묶음에서 Ctrl+Alt+F10 · F11 · F12
+        for (const auto& Preset : {QString("legacy"), QString("prototype"), QString("product")}) {
+            const auto Keys = EffectiveShortcuts({{"shortcutPreset", Preset}}, {});
+            QCOMPARE(CommandId(Keys.value(QKeyCombination(Qt::ControlModifier | Qt::AltModifier, Qt::Key_F10))), QString("hc.viewer.close"));
+            QCOMPARE(CommandId(Keys.value(QKeyCombination(Qt::ControlModifier | Qt::AltModifier, Qt::Key_F11))), QString("hc.viewer.followSelection"));
+            QCOMPARE(CommandId(Keys.value(QKeyCombination(Qt::ControlModifier | Qt::AltModifier, Qt::Key_F12))), QString("hc.viewer.returnFocus"));
+        }
         QVERIFY(hc::settings::FileColorRules::Validate(hc::defaults::FileGroups()).isEmpty());
         const QJsonObject Examples{{"version", 2}, {"mode", "first"}, {"groups", hc::defaults::ExampleFileGroups()}};
         QVERIFY2(hc::settings::FileColorRules::Validate(Examples).isEmpty(), qPrintable(hc::settings::FileColorRules::Validate(Examples)));
@@ -1024,6 +1088,35 @@ private slots:
         UserMenu Menu(&Bar, Path, hc::defaults::MenuBarDefaults(), {{"hc.selection.select", &Select}, {"hc.selection.invert", &Toggle}}, {{"plugins", &Plugins}, {"automation", &Scripts}});
         QVERIFY(Menu.Reload()); QVERIFY(Bar.findChild<QAction*>("hc.userMenu.select-items"));
         QVERIFY(File.open(QIODevice::ReadOnly)); QCOMPARE(File.readAll(), Bytes);
+    }
+    void userMenuIconsAreMenuOnly()
+    {
+        // 시안 12차: 주 메뉴는 fm::ui::Menu, 명령마다 만든 메뉴 액션에 메뉴 전용 그림 키(fm.menuIcon)를 붙이고 명령 액션의 아이콘은 옮기지 않는다.
+        // 하위 메뉴는 기본 노드 id, 구역은 머리 항목, 표에 없는 명령은 키를 붙이지 않는다.
+        QTemporaryDir Directory; QMenuBar Bar; QAction Select("Select", &Bar), Copy("Copy", &Bar), Create("Create", &Bar);
+        Copy.setIcon(fm::style::menuIcon(u"copy"));
+        QMenu Plugins("Plugins", &Bar), Scripts("Automation", &Bar);
+        UserMenu Menu(&Bar, Directory.filePath("menu-bar.json"), hc::defaults::MenuBarDefaults(),
+            {{"hc.selection.select", &Select}, {"hc.file.copy", &Copy}, {"hc.archive.create", &Create}}, {{"plugins", &Plugins}, {"automation", &Scripts}});
+        QVERIFY(Menu.Reload());
+        for (auto* Root : Bar.actions()) QVERIFY2(qobject_cast<fm::ui::Menu*>(Root->menu()), qPrintable(Root->text()));
+        auto* SelectItem = Bar.findChild<QAction*>("hc.userMenu.select-items"); QVERIFY(SelectItem);
+        QCOMPARE(SelectItem->property(fm::style::kMenuIconProperty).toString(), QStringLiteral("selplus"));
+        auto* CopyItem = Bar.findChild<QAction*>("hc.userMenu.copy"); QVERIFY(CopyItem);
+        QCOMPARE(CopyItem->property(fm::style::kMenuIconProperty).toString(), QStringLiteral("copy"));
+        QVERIFY(CopyItem->icon().isNull());  // 도구 막대의 색 그림은 메뉴 액션으로 옮기지 않는다
+        auto* Archives = Bar.findChild<QMenu*>("hc.userMenu.archives"); QVERIFY(qobject_cast<fm::ui::Menu*>(Archives));
+        QCOMPARE(Archives->menuAction()->property(fm::style::kMenuIconProperty).toString(), QStringLiteral("archive"));
+        QCOMPARE(Bar.findChild<QAction*>("hc.userMenu.zip")->property(fm::style::kMenuIconProperty).toString(), QStringLiteral("compress"));
+        QCOMPARE(Plugins.menuAction()->property(fm::style::kMenuIconProperty).toString(), QStringLiteral("puzzle"));
+        QCOMPARE(Scripts.menuAction()->property(fm::style::kMenuIconProperty).toString(), QStringLiteral("bolt"));
+        // 이 실행에 없는 명령(사용할 수 없어 꺼진 항목)도 그림은 같다 — 꺼짐 색으로 그려진다
+        QCOMPARE(Bar.findChild<QAction*>("hc.userMenu.edit")->property(fm::style::kMenuIconProperty).toString(), QStringLiteral("edit"));
+        // 표의 키는 모두 그림이 있다
+        for (const auto* Id : {"hc.viewer.open", "hc.file.delete", "hc.selection.invert", "hc.navigate.enterFile", "hc.tag.extractArt",
+                               "hc.system.startAdminHelper", "hc.menu.reload", "hc.app.about", "hc.clipboard.paste"})
+            QVERIFY2(fm::style::hasMenuIcon(hc::ui::MenuIconKey(QString::fromLatin1(Id))), Id);
+        QVERIFY(hc::ui::MenuIconKey("hc.no.such.command").isEmpty());
     }
 };
 QTEST_MAIN(CommandUiTests)

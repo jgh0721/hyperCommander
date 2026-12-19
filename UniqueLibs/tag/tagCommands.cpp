@@ -1,5 +1,6 @@
 ﻿#include "stdafx.h"
 #include "tagCommands.hpp"
+#include "UniqueLibs/qtMessageDialog.hpp"
 
 /// 모듈
 /// UIs
@@ -58,7 +59,7 @@ namespace hc::tag
                 Wait->deleteLater();
                 if (Id=="hc.tag.extractArt") {
                     if (!First.Value("tag.artwork").isEmpty()) View->ExtractArt();
-                    else QMessageBox::information(View,QObject::tr("아트워크"),QObject::tr("추출할 그림이 없습니다."));
+                    else hc::ui::MessageDialog::information(View,QObject::tr("아트워크"),QObject::tr("추출할 그림이 없습니다."));
                     return;
                 }
                 auto* Clipboard=QGuiApplication::clipboard();
@@ -72,7 +73,7 @@ namespace hc::tag
                         if (Same) Fields.insert(Key,Items);
                     }
                     if (Fields.isEmpty()) {
-                        QMessageBox::information(View,QObject::tr("태그 복사"),QObject::tr("복사할 공통 값이 없습니다."));
+                        hc::ui::MessageDialog::information(View,QObject::tr("태그 복사"),QObject::tr("복사할 공통 값이 없습니다."));
                         return;
                     }
                     auto* Data=new QMimeData;
@@ -101,7 +102,7 @@ namespace hc::tag
                 }
                 const int Skipped=Excluded+int(Rows.size()-Changes.size());
                 if (Changes.isEmpty()) { View->Report(QObject::tr("태그 붙여넣기 · 0개 파일 · %1개 제외").arg(Skipped),Skipped>0); return; }
-                QMessageBox Confirm(QMessageBox::Question,QObject::tr("태그 붙여넣기"),
+                hc::ui::MessageDialog Confirm(QMessageBox::Question,QObject::tr("태그 붙여넣기"),
                     QObject::tr("%1개 파일에 다음 값을 적용할까요? %2개 제외 · 저장 전까지 되돌릴 수 있습니다.").arg(Changes.size()).arg(Skipped),
                     QMessageBox::Ok|QMessageBox::Cancel,View);
                 Confirm.setTextFormat(Qt::PlainText);
@@ -170,7 +171,7 @@ namespace hc::tag
             const auto Paths=Grid->ShellMenuPaths(Index);
             if (Paths.isEmpty()) return;
             for (const auto& Path : Paths) if (MediaKind(Path)==Kind::Other || !QFileInfo(Path).isFile()) {
-                QMessageBox::information(Grid,QObject::tr("빠른 태그 편집"),QObject::tr("지원하는 미디어 파일을 선택하세요."));
+                hc::ui::MessageDialog::information(Grid,QObject::tr("빠른 태그 편집"),QObject::tr("지원하는 미디어 파일을 선택하세요."));
                 return;
             }
             (new QuickTagPopup(Panel,Grid,Index,Paths))->show();

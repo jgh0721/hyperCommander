@@ -9,7 +9,7 @@
 #include "Components/cmpView.hpp"
 #include "Modules/mdlFileSystem.hpp"
 
-namespace fm::ui { class PanelTabStrip; class BreadcrumbBar; class DriveButton; class SegmentedControl; class PanelStatusBar; class ProgressBar; }
+namespace fm::ui { class PanelTabStrip; class BreadcrumbBar; class DriveButton; class SegmentedControl; class PanelStatusBar; class ProgressBar; class ErrorPanel; }
 class CFsModelT;
 class QMainUI;
 class CFSProxyModel;
@@ -65,6 +65,12 @@ class CmpPanel : public QWidget
         CFsModelT*                  Model = nullptr;
         CFSProxyModel*              ProxyModel = nullptr;
         QString                    navigationStatus_, navigationTarget_;
+        // 마지막 이동 실패(오류 화면 · 패널 상태 줄): 실패한 경로 · 시각 · 파일(압축 · 컨테이너)로 열었는가.
+        QString                    failedPath_;
+        QDateTime                  failedAt_;
+        bool                       navigationArchive_ = false, failedFile_ = false;
+        // 영향 줄(er-01): 실패한 폴더의 상위 폴더가 있는지 한 번만 본다(로컬 고정 드라이브만). 비면 없음 · 확인 안 함.
+        QString                    parentCheckedFor_, parentOpenName_;
 
         quint64                     SelectedSize = 0;
         int                         SelectedFileCount = 0;
@@ -206,6 +212,7 @@ private:
     void                            resizeEvent( QResizeEvent* event ) override;
 
     void                            initializeUIs();
+    void                            applyChromeMetrics();
     QTimer refreshChromeTimer_;
     void                            syncPanelChrome();
     void                            closeTabAt(int Index);
@@ -214,6 +221,14 @@ private:
     void                            materializeTab(int Index);
     QJsonObject                     workspaceDefaults_;
     void                            updateWorkspaceStatus();
+    void                            placeWorkspaceError(bool Page);
+    void                            workspaceErrorAction(const QString& Id);
+    // 이동 실패를 탭이 어떻게 보이는가(Carbon 시안 er-01..04): 빈 상태(page_) · 알림 띠(inline_), 대체 목록(이미 실패 위치),
+    // 실패한 경로 · 탭 제목 · 이전 위치(모델이 머문 곳). 표시만 정하고 모델 · 이동은 건드리지 않는다.
+    struct NavigationFailureView { bool page_ = false, inline_ = false, fallback_ = false; QString path_, title_, previous_; };
+    NavigationFailureView           navigationFailure(int Index);
+    void                            applyFailureChrome();
+    bool                            failureChromeShown_ = false;
     void                            updateNavigationProgress();
 
     // 탭 페이지 위젯을 바꾼다(제목·도움말 유지, 현재 탭 유지).
@@ -241,11 +256,12 @@ private:
     bool                            workspaceRestored_ = false;
     fm::ui::PanelTabStrip*           tabs_ = nullptr;
     hc::ui::PanelPathBar*            path_ = nullptr;
+    QWidget*                        pathRow_ = nullptr;
     fm::ui::ProgressBar*             navigationProgress_ = nullptr;
     fm::ui::DriveButton*             drive_ = nullptr;
     fm::ui::SegmentedControl*        viewMode_ = nullptr;
     fm::ui::PanelStatusBar*          status_ = nullptr;
-    QToolButton*                    historyButton_ = nullptr;
+    QPushButton*                    historyButton_ = nullptr;
     // 평면 보기 토글(목록 모드 옆)과 경로 옆 상태 칩(누르면 평면 보기 종료).
     QToolButton*                    flatChip_ = nullptr;
     // 패널별 평면 보기 옵션(저장하지 않는다).
@@ -254,7 +270,9 @@ private:
     bool flatFollowReparse_ = false;
     quint64                         capacityGeneration_ = 0;
     QLineEdit*                      search_ = nullptr;
-    QLabel*                         workspaceStatus_ = nullptr;
+    // 이동 오류 화면(Carbon 시안 er-01..04): 폴더 오류는 목록 자리를 덮는 빈 상태(Page), 파일로 연 압축 · 컨테이너 오류는
+    // 목록 위 알림 띠(Inline). 같은 패널 하나를 옮겨 쓰고, 단추는 한 번 만들어 상황마다 보이기 · 순서만 바꾼다(포인터 유지).
+    fm::ui::ErrorPanel*             workspaceError_ = nullptr;
     QPushButton*                    retry_ = nullptr;
     QComboBox*                      history_ = nullptr;
     QLabel*                        activeIndicator_ = nullptr;

@@ -1,4 +1,5 @@
 ﻿#include "qtAutomation.hpp"
+#include "UniqueLibs/qtMessageDialog.hpp"
 #include "automation/scriptEditor.hpp"
 #include "automation/ruleDialog.hpp"
 #include "automation/planExecutor.hpp"
@@ -10,6 +11,8 @@
 #include <fmstyle/StylePaint.h>
 #include <fmwidgets/PanelTabStrip.h>
 #include <fmwidgets/Button.h>
+#include <fmwidgets/Menu.h>
+#include "UniqueLibs/menuIcons.hpp"
 #include "commonLibs/cmnIncludeLibrary.hpp"
 #include "tag/tagFont.hpp"
 #include "UniqueLibs/errorPresentation.hpp"
@@ -259,7 +262,7 @@ public:
         });
         connect(Save,&QPushButton::clicked,this,[this] { save(false); });
         connect(Remove,&QPushButton::clicked,this,[this] {
-            if (!current_.isEmpty() && QMessageBox::question(this,tr("스크립트 삭제"),
+            if (!current_.isEmpty() && hc::ui::MessageDialog::question(this,tr("스크립트 삭제"),
                 tr("「%1」을 삭제하시겠습니까?").arg(title_->text()))==QMessageBox::Yes) save(true);
         });
         connect(new QShortcut(QKeySequence::fromString(hc::defaults::edit::Shortcut("file.save"),QKeySequence::PortableText),this),&QShortcut::activated,this,[this] {
@@ -384,7 +387,7 @@ public:
         connect(tabs_,&QTabBar::tabCloseRequested,this,[this](int Index) {
             const auto Id=tabs_->tabData(Index).toString();
             if (drafts_.contains(Id) || (current_==Id && dirty_)) {
-                if (QMessageBox::question(this,tr("탭 닫기"),tr("저장하지 않은 변경을 버릴까요?"))!=QMessageBox::Yes) return;
+                if (hc::ui::MessageDialog::question(this,tr("탭 닫기"),tr("저장하지 않은 변경을 버릴까요?"))!=QMessageBox::Yes) return;
             }
             drafts_.remove(Id);
             if (current_==Id) dirty_=false;
@@ -762,8 +765,11 @@ public:
         });
         auto* MenuBar = Window->findChild<QMenuBar*>("menubar");
         if (!MenuBar) MenuBar = Window->menuBar();
-        menu_ = MenuBar->addMenu(tr("자동화")); toolbar_ = Window->addToolBar(tr("자동화")); toolbar_->setObjectName("hc.automationToolbar");
+        // 사용자 메뉴의 '자동화' 구역으로 빌려 쓰는 메뉴 — 메뉴 단색 그림(fm.menuIcon)을 그리도록 fm::ui::Menu.
+        menu_ = new fm::ui::Menu(tr("자동화"), MenuBar); MenuBar->addMenu(menu_);
+        toolbar_ = Window->addToolBar(tr("자동화")); toolbar_->setObjectName("hc.automationToolbar");
         auto* Edit = menu_->addAction(tr("스크립트 편집·실행…")); Edit->setObjectName("hc.menu.automation");
+        hc::ui::SetMenuIcon(Edit, hc::ui::MenuIconKeyForSection(Edit->objectName()));
         connect(Edit,&QAction::triggered,this,[this] { open({},false); }); menu_->addSeparator(); reload();
     }
 private:

@@ -1,5 +1,6 @@
 ﻿#include "stdafx.h"
 #include "tagTransformDialog.hpp"
+#include "UniqueLibs/qtMessageDialog.hpp"
 
 /// 모듈
 /// UIs
@@ -202,7 +203,7 @@ namespace hc::tag
         for (int I : Rows) {
             const auto& R=Model->Row(I);
             if (!R.detailed_ || R.original_.state_!=meta::ReadState::Hit || R.original_.truncated_) {
-                QMessageBox::information(View,Title,QObject::tr("파일을 모두 읽은 뒤 다시 시도하세요."));
+                hc::ui::MessageDialog::information(View,Title,QObject::tr("파일을 모두 읽은 뒤 다시 시도하세요."));
                 return;
             }
             Discs.append(FieldText("tag.disc",R.Value("tag.disc")));
@@ -323,7 +324,7 @@ namespace hc::tag
             Plan=Reserved;
         }
         for (int I : Rows) if (!meta::Service::Current(Model->Row(I).original_.key_)) {
-            QMessageBox::warning(View,Title,QObject::tr("미리 본 뒤 원본이 바뀌었습니다. 다시 읽어 주세요."));
+            hc::ui::MessageDialog::warning(View,Title,QObject::tr("미리 본 뒤 원본이 바뀌었습니다. 다시 읽어 주세요."));
             return;
         }
         if (!Rename) {
@@ -332,17 +333,17 @@ namespace hc::tag
             return;
         }
         auto Job=PrepareBatchRename(RenameJournalDirectory(),Plan);
-        if (!Job.HasValue()) { QMessageBox::warning(View,Title,ui::ErrorText(Job.Failure())); return; }
+        if (!Job.HasValue()) { hc::ui::MessageDialog::warning(View,Title,ui::ErrorText(Job.Failure())); return; }
         auto Jobs=operations::FileJobService::Acquire(operations::FileJobService::Events(),true,true,2);
         auto Result=Jobs->Submit(std::move(Job.Value()));
-        if (!Result.HasValue()) { QMessageBox::warning(View,Title,ui::ErrorText(Result.Failure())); return; }
+        if (!Result.HasValue()) { hc::ui::MessageDialog::warning(View,Title,ui::ErrorText(Result.Failure())); return; }
         View->BatchStarted();
         const auto Finish=qScopeGuard([View]{View->BatchFinished();});
         auto& Future=Result.Value().completion_;
         while (Future.wait_for(std::chrono::milliseconds(15))!=std::future_status::ready)
             QCoreApplication::processEvents(QEventLoop::ExcludeUserInputEvents,10);
         if (Future.get().snapshot_.state_!=operations::JobState::Completed) {
-            QMessageBox::warning(View,Title,QObject::tr("이름을 변경하지 못했습니다. 작업 기록을 확인하세요."));
+            hc::ui::MessageDialog::warning(View,Title,QObject::tr("이름을 변경하지 못했습니다. 작업 기록을 확인하세요."));
             return;
         }
         QHash<QString,QString> Renamed;

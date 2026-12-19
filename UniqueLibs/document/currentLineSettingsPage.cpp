@@ -25,6 +25,7 @@
 #include <QFormLayout>
 #include <QSignalBlocker>
 #include <QSlider>
+#include <QTimer>
 
 DECLARE_CMNLIBSV2_NAMESPACE
 
@@ -227,6 +228,8 @@ void CurrentLineSettingsPage::showEvent(QShowEvent* Event)
         preview_->applyLanguage("C++");
         preview_->setCursorPosition(4, 15);
         preview_->Send(SCI_SETCARETPERIOD, 0);
+        // 커서를 보이게 하는 스크롤이 배치 전(아직 좁은 폭)에 일어나 예제가 가로로 조금 밀린 채 남았다. 배치가 끝난 뒤 왼쪽 끝으로 되돌린다.
+        QTimer::singleShot(0, this, [this] { if (preview_) preview_->Send(SCI_SETXOFFSET, 0); });
     }
     updatePreview();
 }

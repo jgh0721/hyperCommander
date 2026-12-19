@@ -25,6 +25,7 @@
 /// 공통 라이브러리
 /// 외부 라이브러리
 #include <QtitanGrid.h>
+#include "UniqueLibs/qtitanColumnAlignment.hpp"
 #include <fmwidgets/BreadcrumbBar.h>
 #include <fmwidgets/Button.h>
 #include <fmwidgets/SegmentedControl.h>
@@ -309,7 +310,7 @@ void CRegistryView::configureGrid(Qtitan::TreeGrid* Grid, Qtitan::GridTreeView* 
     useFileRowFocus(View);
     for (int I = 0; I < Model->columnCount(); ++I) {
         auto* Column = static_cast<Qtitan::GridTableColumn*>(View->addColumn(I, Model->headerData(I, Qt::Horizontal).toString()));
-        Column->setWidth(I == 0 ? 210 : 160); Column->setMinWidth(60);
+        Column->setWidth(I == 0 ? 210 : 160); Column->setMinWidth(60); hc::ui::SetColumnAlignment(Column, Qt::AlignLeft | Qt::AlignVCenter);
         Column->dataBinding()->setSortRole(Qt::ItemDataRole(RegistryTreeModel::GridSortRole));
     }
     auto* Style = new TreeBranchStyle(this); Grid->setStyle(Style);

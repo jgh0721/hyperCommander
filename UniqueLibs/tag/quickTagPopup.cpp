@@ -54,9 +54,12 @@ namespace hc::tag
         auto* Sub=new Label({},Label::Meta);
         Info->addWidget(Sub);
         Header->addLayout(Info,1);
+        // 태그 상세와 같은 테두리 있는 24 × 24 닫기 단추
         auto* Close=new Button;
         Close->setGlyph(glyph::Close);
-        Close->setRole(Button::Subtle);
+        Close->setCompact(true);
+        Close->setFixedSize(24,24);
+        Close->setToolTip(tr("닫기"));
         Close->setAccessibleName(tr("닫기"));
         connect(Close,&Button::clicked,this,&QWidget::close);
         Header->addWidget(Close,0,Qt::AlignTop);

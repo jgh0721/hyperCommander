@@ -34,6 +34,17 @@
 DECLARE_CMNLIBSV2_NAMESPACE
 Q_LOGGING_CATEGORY(linkDialogLog, "hc.ui.links")
 
+namespace {
+// 경로 미리 보기는 '\' 뒤에서도 줄을 바꿀 수 있게 보이지 않는 줄 바꿈 자리(U+200B)를 넣는다 — 줄 바꿈 레이블은 끊을 수 없는
+// 가장 긴 덩어리를 최소 폭으로 삼아, 긴 경로 하나가 본문을 창 폭(720)보다 넓혔다.
+QString WrappablePath(const QString& Text)
+{
+    QString Result; Result.reserve(Text.size() + Text.count(u'\\'));
+    for (const QChar Character : Text) { Result += Character; if (Character == u'\\') Result += QChar(0x200B); }
+    return Result;
+}
+}
+
 namespace hc::ui {
 LinkCreationDialog::LinkCreationDialog(links::Request Request, int DirectoryCount, const QString& RelativeBase, QWidget* Parent)
     : DialogShell(tr("링크 만들기"), Parent), request_(std::move(Request)), base_(RelativeBase) {
@@ -45,8 +56,9 @@ LinkCreationDialog::LinkCreationDialog(links::Request Request, int DirectoryCoun
     Files->SetLineCount(qMin(2, request_.sources_.size()));
     Files->setText(tr("원본: %1").arg(QDir::toNativeSeparators(request_.sources_.mid(0, 2).join('\n')))); Files->setToolTip(request_.sources_.join('\n'));
     BodyLayout()->addWidget(Files);
-    auto* Form = new QGridLayout; Form->setColumnMinimumWidth(0, 96); Form->setColumnStretch(1, 1);
-    Form->setHorizontalSpacing(12); Form->setVerticalSpacing(8); BodyLayout()->addLayout(Form);
+    // 레이블 열 160 + 16(Carbon 시안 hc-26-mklink · SPEC 6) — '같은 이름이 있으면' 이 한 줄에 든다
+    auto* Form = new QGridLayout; Form->setColumnMinimumWidth(0, 160); Form->setColumnStretch(1, 1);
+    Form->setHorizontalSpacing(16); Form->setVerticalSpacing(8); BodyLayout()->addLayout(Form);
     auto* Types = new QWidget(this); auto* TypeLayout = new QHBoxLayout(Types); TypeLayout->setContentsMargins(0, 0, 0, 0);
     auto* Group = new QButtonGroup(this);
     const auto AddType = [&](const QString& Text, const char* Name) {
@@ -64,31 +76,33 @@ LinkCreationDialog::LinkCreationDialog(links::Request Request, int DirectoryCoun
     for (auto* Button : path_->findChildren<fm::ui::Button*>()) if (Button->isVisibleTo(path_)) {
         Button->setGlyph(fm::ui::glyph::None); Button->setIcon(QIcon{}); Button->setText(tr("찾기(&B)…")); Button->setToolTip(tr("폴더 찾아보기 · Alt+B"));
     }
-    auto* Label = new QLabel(tr("대상 경로(&D)"), this); Label->setBuddy(path_->lineEdit()); Form->addWidget(Label, 2, 0); Form->addWidget(path_, 2, 1);
+    auto* Label = new QLabel(tr("대상 경로(&D)"), this); Label->setBuddy(path_->lineEdit()); Form->addWidget(Label, 2, 0); Form->addWidget(path_, 2, 1, 1, 2);
     mode_ = new QComboBox(this); mode_->setObjectName("hc.mklink.mode"); mode_->setAccessibleName(tr("대상 경로 해석 방식"));
     // QComboBox item text does not process '&'; use a buddy label for its mnemonic.
-    auto* ModeBox = new QWidget(this); auto* ModeLayout = new QVBoxLayout(ModeBox); ModeLayout->setContentsMargins(0, 0, 0, 0);
-    auto* ModeLabel = new QLabel(tr("해석 방식(&M)"), ModeBox); ModeLabel->setBuddy(mode_); ModeLayout->addWidget(ModeLabel); ModeLayout->addWidget(mode_);
+    // 해석 방식은 대상 경로 옆 세 번째 열이 아니라 자기 행(시안 hc-26-mklink) — 옆에 두면 본문이 창 폭(720)을 넘었다.
+    auto* ModeLabel = new QLabel(tr("해석 방식(&M)"), this); ModeLabel->setBuddy(mode_);
     mode_->addItem(tr("자동"), "auto"); mode_->addItem(tr("폴더로"), "folder");
     connect(path_, &fm::ui::PathEdit::browseRequested, this, [this] {
         const auto Folder = QFileDialog::getExistingDirectory(this, tr("링크를 만들 폴더"), this->Request().destination_);
         if (!Folder.isEmpty()) { mode_->setCurrentIndex(1); path_->setPath(QDir::toNativeSeparators(Folder) + '\\'); }
     });
     if (request_.sources_.size() == 1) mode_->addItem(tr("새 이름으로"), "name");
-    Form->addWidget(ModeBox, 2, 2);
     preview_ = new QLabel(this); preview_->setObjectName("hc.mklink.preview"); preview_->setWordWrap(true); preview_->setTextFormat(Qt::PlainText); Form->addWidget(preview_, 3, 1, 1, 2);
     parents_ = new fm::ui::WrapCheckBox(tr("대상 폴더가 없으면 만들기(&K)"), this); parents_->setObjectName("hc.mklink.parents"); parents_->setChecked(true); Form->addWidget(parents_, 4, 1, 1, 2);
+    // 콤보는 내용 폭(시안 240), 줄 왼쪽에
+    mode_->setMinimumWidth(240); mode_->setSizeAdjustPolicy(QComboBox::AdjustToContents);
+    Form->addWidget(ModeLabel, 5, 0); Form->addWidget(mode_, 5, 1, Qt::AlignLeft);
     reference_ = new QWidget(this); auto* ReferenceLayout = new QVBoxLayout(reference_); ReferenceLayout->setContentsMargins(0, 0, 0, 0);
     auto* RefRow = new QHBoxLayout; RefRow->addWidget(new QLabel(tr("원본 참조"), reference_));
     absolute_ = new QRadioButton(tr("절대경로(&A)"), reference_); relative_ = new QRadioButton(tr("상대경로(&R)"), reference_);
     absolute_->setObjectName("hc.mklink.absolute"); relative_->setObjectName("hc.mklink.relative"); absolute_->setChecked(true);
     RefRow->addWidget(absolute_); RefRow->addWidget(relative_); RefRow->addStretch(); ReferenceLayout->addLayout(RefRow);
     auto* Hint = new QLabel(tr("상대경로는 새 링크의 부모 폴더를 기준으로 원본을 가리킵니다."), reference_); Hint->setWordWrap(true); ReferenceLayout->addWidget(Hint);
-    Form->addWidget(reference_, 5, 1, 1, 2);
+    Form->addWidget(reference_, 6, 1, 1, 2);
     conflict_ = new QComboBox(this); conflict_->setObjectName("hc.mklink.conflict");
     conflict_->addItem(tr("매번 묻기"), "ask"); conflict_->addItem(tr("건너뛰기"), "skip"); conflict_->addItem(tr("자동 이름 변경"), "rename");
     auto* PolicyLabel = new QLabel(tr("같은 이름이 있으면(&E)"), this); PolicyLabel->setBuddy(conflict_); PolicyLabel->setWordWrap(true);
-    Form->addWidget(PolicyLabel, 6, 0); Form->addWidget(conflict_, 6, 1, 1, 2);
+    Form->addWidget(PolicyLabel, 7, 0); Form->addWidget(conflict_, 7, 1, 1, 2);
     summary_ = new QLabel(this); summary_->setObjectName("hc.mklink.summary"); summary_->setWordWrap(true); BodyLayout()->addWidget(summary_);
     AcceptButton()->setText(tr("만들기(&O)")); CancelButton()->setText(tr("취소(&C)")); SetInitialInput(path_->lineEdit());
     InstallNativePathCompletion(path_->lineEdit(), base_, true);
@@ -105,7 +119,8 @@ LinkCreationDialog::LinkCreationDialog(links::Request Request, int DirectoryCoun
         const auto Result = watcher_->result();
         if (Result["generation"].toVariant().toULongLong() != generation_) { timer_->start(); return; }
         targetIsName_ = Result["name"].toBool();
-        const auto Error = Result["error"].toString(); preview_->setText(Result["preview"].toString());
+        const auto Error = Result["error"].toString(); preview_->setText(WrappablePath(Result["preview"].toString()));
+        preview_->setAccessibleName(Result["preview"].toString());
         SetMessage(Error, !Error.isEmpty()); SetAcceptEnabled(Error.isEmpty()); FitToContents();
     });
     connect(path_->lineEdit(), &QLineEdit::textChanged, this, [this] { changed(); });

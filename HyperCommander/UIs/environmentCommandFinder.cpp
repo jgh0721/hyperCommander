@@ -9,6 +9,7 @@
 /// 공통 라이브러리
 /// 외부 라이브러리
 #include <QtitanGrid.h>
+#include "UniqueLibs/qtitanColumnAlignment.hpp"
 #include <fmwidgets/ContentDialog.h>
 #include <fmwidgets/ValueInputs.h>
 #include <fmwidgets/WrapCheckBox.h>
@@ -42,7 +43,7 @@ QString FindEnvironmentCommand(QWidget* Parent, const std::vector<NamedSearchCon
     Model->setHorizontalHeaderLabels({QObject::tr("순서"), QObject::tr("상태"), QObject::tr("파일"), QObject::tr("Path 항목")});
     View->options().setAutoCreateColumns(false); View->setModel(Model); View->options().setGroupsHeader(false);
     View->options().setDragEnabled(false); View->options().setDropEnabled(false); View->setFileManagerMode(true);
-    for (int I = 0; I < 4; ++I) { auto* Column = static_cast<Qtitan::GridTableColumn*>(View->addColumn(I, Model->headerData(I, Qt::Horizontal).toString())); Column->setWidth(I == 2 ? 350 : 100); }
+    for (int I = 0; I < 4; ++I) { auto* Column = static_cast<Qtitan::GridTableColumn*>(View->addColumn(I, Model->headerData(I, Qt::Horizontal).toString())); Column->setWidth(I == 2 ? 350 : 100); hc::ui::SetColumnAlignment(Column, Qt::AlignLeft | Qt::AlignVCenter); }
     Layout->addWidget(Command); Layout->addWidget(Context); Layout->addWidget(Extensions); Layout->addWidget(Current); Layout->addWidget(Search); Layout->addWidget(Notice); Layout->addWidget(Grid);
     Dialog.setContentWidget(Body); Dialog.button(fm::ui::ContentDialog::PrimaryButton)->setEnabled(false);
     struct UnavailableProbe final : IPathProbe { DirectoryProbe Inspect(const std::wstring&) override { return {ProbeStatus::Denied}; } };
@@ -106,7 +107,7 @@ std::optional<hc::system::ProcessKey> FindStaleEnvironmentProcess(QWidget* Paren
     Model->setHorizontalHeaderLabels({QObject::tr("프로세스"), QObject::tr("PID"), QObject::tr("환경 비교")});
     View->options().setAutoCreateColumns(false); View->setModel(Model); View->options().setGroupsHeader(false);
     View->options().setDragEnabled(false); View->options().setDropEnabled(false); View->setFileManagerMode(true);
-    for (int I = 0; I < 3; ++I) { auto* Column = static_cast<Qtitan::GridTableColumn*>(View->addColumn(I, Model->headerData(I, Qt::Horizontal).toString())); Column->setWidth(I == 1 ? 90 : 240); }
+    for (int I = 0; I < 3; ++I) { auto* Column = static_cast<Qtitan::GridTableColumn*>(View->addColumn(I, Model->headerData(I, Qt::Horizontal).toString())); Column->setWidth(I == 1 ? 90 : 240); hc::ui::SetColumnAlignment(Column, Qt::AlignLeft | Qt::AlignVCenter); }
     Layout->addWidget(Grid); Dialog.setContentWidget(Body); Dialog.button(fm::ui::ContentDialog::PrimaryButton)->setEnabled(false);
     auto Cancel = std::make_shared<std::atomic_bool>(false); const auto Cleanup = qScopeGuard([&] { Cancel->store(true); });
     std::optional<hc::system::ProcessKey> Selected;

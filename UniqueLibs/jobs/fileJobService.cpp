@@ -142,15 +142,19 @@ namespace hc::operations
         return Bus;
     }
 
+    QString FileJobService::JournalDirectory()
+    {
+        return QDir(QStandardPaths::isTestModeEnabled() ? QCoreApplication::applicationDirPath()
+            : QDir(QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation)).filePath("HyperCommander")).filePath("operation-journal");
+    }
+
     std::shared_ptr<FileJobService> FileJobService::Acquire(std::shared_ptr<commands::EventHub> Bus,
         bool RecoveryEnabled, bool Progress, int Limit)
     {
         static std::weak_ptr<FileJobService> Current;
         const bool Application = Bus == Events();
         if (Application) if (auto Active = Current.lock()) return Active;
-        auto Directory = QDir(QStandardPaths::isTestModeEnabled() ? QCoreApplication::applicationDirPath()
-            : QDir(QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation)).filePath("HyperCommander")).filePath("operation-journal");
-        auto Service = std::make_shared<FileJobService>(std::move(Bus), Directory, RecoveryEnabled, Progress, Limit);
+        auto Service = std::make_shared<FileJobService>(std::move(Bus), JournalDirectory(), RecoveryEnabled, Progress, Limit);
         if (Application) {
             Current = Service;
             QObject::connect(qApp, &QCoreApplication::aboutToQuit, qApp, [Service] { Service->Scheduler().Shutdown(); });

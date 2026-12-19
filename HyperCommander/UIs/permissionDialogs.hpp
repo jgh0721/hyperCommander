@@ -11,6 +11,7 @@
 #include <QtConcurrent>
 #include <fmwidgets/Button.h>
 #include <fmwidgets/Card.h>
+#include <fmwidgets/CardForm.h>
 #include <fmwidgets/DialogHeader.h>
 namespace hc::ui {
 struct PermissionRequest {
@@ -276,9 +277,13 @@ inline QWidget* PermissionSettingsPage(QWidget* Parent) {
     Scroll->setWidget(Body);
     auto* Layout = new QVBoxLayout(Body);
     Layout->setContentsMargins(0, 0, 0, 0);
-    auto* Allow=new QCheckBox(QObject::tr("지원되는 작업에서 관리자 실행 버튼 사용"),Body); Allow->setObjectName("hc.permissions.allow"); Layout->addWidget(Allow);
-    auto* State=new QLabel(QObject::tr("본체 토큰: %1\n도우미: %2\n수명: 요청 1건 종료 시 종료 · 장기 세션 없음").arg(permissions::Elevated()?QObject::tr("관리자"):QObject::tr("일반 사용자"),QFileInfo::exists(permissions::HelperPath())?QObject::tr("설치됨"):QObject::tr("설치되지 않음")),Body); State->setWordWrap(true); Layout->addWidget(State);
+    // 레이블 | 칸 폼 하나: 체크박스 줄은 칸 열에서 시작하고 상태는 레이블 | 값 줄로 둔다(시안 hc-50-settings-21, 12차).
     auto* Form=new QFormLayout; Layout->addLayout(Form);
+    fm::ui::setupCardForm(Form,fm::ui::cardform::kLabelWidth,fm::ui::cardform::kColumnGap,0);
+    auto* Allow=new fm::ui::WrapCheckBox(QObject::tr("지원되는 작업에서 관리자 실행 버튼 사용"),Body); Allow->setObjectName("hc.permissions.allow"); fm::ui::addFieldRow(Form,Allow);
+    for (const auto& Row:QList<QPair<QString,QString>>{{QObject::tr("본체 토큰"),permissions::Elevated()?QObject::tr("관리자"):QObject::tr("일반 사용자")},
+             {QObject::tr("도우미"),QFileInfo::exists(permissions::HelperPath())?QObject::tr("설치됨"):QObject::tr("설치되지 않음")},
+             {QObject::tr("수명"),QObject::tr("요청 1건 종료 시 종료 · 장기 세션 없음")}}) { auto* Value=new QLabel(Row.second,Body); Value->setWordWrap(true); Form->addRow(Row.first,Value); }
     for (const auto& Row:QList<QPair<QString,QString>>{{QObject::tr("도우미 유지"),QObject::tr("항목마다 · 최대 15분")},{QObject::tr("요청 유효 시간"),QObject::tr("2분 · 작업 시작 전 검사")},{QObject::tr("소유권 정책"),QObject::tr("별도 확인 · 소유자·그룹·DACL 백업 후 변경")},{QObject::tr("보호 위치 정책"),QObject::tr("파일·부모 ID 검증 · 원격 대상 승격 제외")}}) { auto* Value=new QLineEdit(Row.second,Body); Value->setReadOnly(true); Form->addRow(Row.first,Value); }
     auto* History = new PermissionHistoryTable(Body); Layout->addWidget(History, 1);
     const auto Reload = [History] { History->Reload(); };

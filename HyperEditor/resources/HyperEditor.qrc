@@ -83,6 +83,24 @@
         <file>icons/toolbar/alert.svg</file>
         <file>icons/toolbar/layout.svg</file>
         <file>icons/toolbar/slideshow.svg</file>
+        <file>icons/toolbar/clock.svg</file>
+        <file>icons/toolbar/encoding.svg</file>
+        <file>icons/toolbar/eol.svg</file>
+        <file>icons/toolbar/eraser.svg</file>
+        <file>icons/toolbar/expand-all.svg</file>
+        <file>icons/toolbar/find-in-files.svg</file>
+        <file>icons/toolbar/indent.svg</file>
+        <file>icons/toolbar/indent-space.svg</file>
+        <file>icons/toolbar/indent-tab.svg</file>
+        <file>icons/toolbar/keyboard.svg</file>
+        <file>icons/toolbar/language.svg</file>
+        <file>icons/toolbar/layout-delete.svg</file>
+        <file>icons/toolbar/layout-save.svg</file>
+        <file>icons/toolbar/replace-in-files.svg</file>
+        <file>icons/toolbar/reset.svg</file>
+        <file>icons/toolbar/trash.svg</file>
+        <file>icons/toolbar/workspace-close.svg</file>
+        <file>icons/toolbar/zoom-reset.svg</file>
         <file>text/lexers.json</file>
     </qresource>
 </RCC>

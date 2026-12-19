@@ -88,6 +88,7 @@ class QMainUI : public QMainWindow, public QAbstractNativeEventFilter
   private:
     void applyFonts(const TyColorScheme& ColorScheme);
     void             updateWindowFrame();
+    void             applyChromeMetrics();
     void             requestInputFocusRestore(bool Activating = false);
     void             restoreInputFocus();
     void             restoreWindowState(const hc::workspace::State& State);

@@ -21,6 +21,8 @@ class QAction;
 class QCloseEvent;
 class QComboBox;
 class QTabWidget;
+class QMenu;
+namespace fm::ui { class ErrorPanel; }
 
 namespace hc::compare
 {
@@ -105,6 +107,9 @@ namespace hc::compare
         void refresh(Result Value);
         void showBlocks();
         void openInputs();
+        // 비교 실패(Carbon 시안 er-20 · er-21): 도구 모음 아래 알림 띠(공용 오류 패널) + 상태 줄 한 줄 요약.
+        void showCompareError();
+        void placeErrorBanner();
         void openDirectories(bool Three = false);
         void applyAppearance(bool SelectTheme = true);
         void saveAppearance();
@@ -207,6 +212,11 @@ namespace hc::compare
         QVector<QAction*> wholeActions_;
         QVector<QAction*> findActions_;
         QVector<QAction*> encodingActions_;
+        std::array<QMenu*, 3> encodingMenus_{};
+        fm::ui::ErrorPanel* errorBanner_ = nullptr;
+        // 실패했을 때의 FILE 머리 줄(시안 er-20 · er-21) — 본문 없는 머리 칸. 다음 display() 가 칸과 함께 지운다.
+        QList<QPointer<QWidget>> failureHeaders_;
+        int errorSide_ = 0;
         QVector<QAction*> syntaxActions_;
         QVector<QLabel*> formatLabels_;
         QVector<QLabel*> functionLabels_;

@@ -12,6 +12,7 @@
 #include "commonLibs/system/processInfo.hpp"
 /// 외부 라이브러리
 #include <QtitanGrid.h>
+#include "UniqueLibs/qtitanColumnAlignment.hpp"
 #include <fmwidgets/ValueInputs.h>
 #include <fmwidgets/Label.h>
 #include <fmwidgets/Button.h>
@@ -68,7 +69,7 @@ RegistryImportDialog::RegistryImportDialog(QString Path, RegistryDescriptions* D
     view_ = grid_->view<Qtitan::GridTreeView>(); view_->options().setAutoCreateColumns(false); view_->setModel(model_);
     view_->options().setGroupsHeader(false); view_->options().setGridLines(Qtitan::LinesNone); view_->setFileManagerMode(true);
     view_->tableOptions().setRowsQuickSelection(false); view_->tableOptions().setColumnsQuickCustomization(false);
-    for (int I = 0; I < 6; ++I) { auto* Column = static_cast<Qtitan::GridTableColumn*>(view_->addColumn(I, model_->headerData(I, Qt::Horizontal).toString())); Column->setWidth(I == 1 ? 230 : I == 0 ? 90 : 150); }
+    for (int I = 0; I < 6; ++I) { auto* Column = static_cast<Qtitan::GridTableColumn*>(view_->addColumn(I, model_->headerData(I, Qt::Horizontal).toString())); Column->setWidth(I == 1 ? 230 : I == 0 ? 90 : 150); hc::ui::SetColumnAlignment(Column, Qt::AlignLeft | Qt::AlignVCenter); }
     grid_->setStyle(new TreeBranchStyle(grid_)); Layout->addWidget(grid_, 1);
     source_ = new fm::ui::MultilineField(Body); source_->setReadOnly(true); source_->setObjectName("hc.registry.import.source"); Layout->addWidget(source_, 1); source_->hide();
     backup_ = new fm::ui::WrapCheckBox(tr("가져오기 전에 registry-backup에 원본과 .reg 백업을 저장합니다."), Body); backup_->setObjectName("hc.registry.import.backup"); Layout->addWidget(backup_); backup_->setChecked(true); backup_->setEnabled(false);
