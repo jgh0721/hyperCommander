@@ -89,6 +89,32 @@ private slots:
         QVERIFY(!Index.Put(Entry, {{"author", "stale"}}, UnversionedGeneration));
         Index.Publish({}); QVERIFY(!Index.Put(Entry, {{"author", "gone"}}, Index.Generation()));
     }
+    void indexKeepsRowsWithoutEntryCopies() {
+        // 색인은 행마다 항목 사본 · 선택 키 문자열을 두지 않는다(해시 · 지문 · 행 번호만). 찾기 · 이어 붙이기 · 바꾸기 · 값 보존은 그대로다.
+        using namespace hc::storage;
+        static_assert(sizeof(DirectoryIndex::Record) <= 64, "an index record must stay a fixed-size fingerprint");
+        const auto Make = [](const std::string& Path, const std::string& Revision) {
+            EntrySnapshot Entry; Entry.name_ = Path.substr(Path.rfind('\\') + 1); Entry.size_ = 10;
+            Entry.locator_ = {LocatorKind::Local, Path};
+            Entry.id_ = {{"local"}, "native:" + Path, IdentityScope::NavigationSession, ResourceRevision{Revision}};
+            return Entry;
+        };
+        const auto A = Make("C:\\Dir\\a.txt", "1"), B = Make("C:\\Dir\\b.txt", "1"), C = Make("C:\\Dir\\c.txt", "1");
+        DirectoryIndex Index; Index.Publish({A, B});
+        QCOMPARE(Index.Count(), 2); QCOMPARE(Index.Row(SelectionKey(A)), 0); QCOMPARE(Index.Row(SelectionKey(B)), 1);
+        QCOMPARE(Index.Row(SelectionKey(C)), -1); QCOMPARE(Index.Row(QString()), -1);
+        Index.Append({C}, 2); QCOMPARE(Index.Count(), 3); QCOMPARE(Index.Row(SelectionKey(C)), 2);
+        QVERIFY(Index.Put(B, {{"author", "Kim"}}, Index.Generation()));
+        const auto Search = Index.SearchMetadata(); QCOMPARE(Search.size(), 1);
+        QCOMPARE(Search.firstKey(), QString::fromStdString(Serialize(B.id_))); QCOMPARE(Search.first().value("author"), QString("Kim"));
+        // 같은 판으로 다시 열거하면 값이 남고, 바뀐 항목(Replace)은 값을 버리되 행은 그대로다.
+        Index.Publish({A, B, C}); QCOMPARE(Index.Metadata(B).value("author"), QString("Kim"));
+        auto Changed = B; Changed.size_ = 11; Index.Replace(Changed);
+        QVERIFY(Index.Metadata(Changed).isEmpty()); QCOMPARE(Index.Row(SelectionKey(Changed)), 1);
+        // 다른 위치 · 다른 ID로 같은 키를 찾으면 값을 내주지 않는다.
+        auto Other = B; Other.id_.key_ = "native:other"; QVERIFY(!Index.Put(Other, {{"x", "y"}}, Index.Generation()));
+        const auto Taken = Index.Take(); QCOMPARE(Taken.size(), 3); QCOMPARE(Index.Count(), 0); QCOMPARE(Index.Row(SelectionKey(A)), -1);
+    }
     void pluginSelectionSurvivesHostRestart() {
         hc::storage::EntrySnapshot Entry;
         Entry.locator_ = {hc::storage::LocatorKind::Plugin, "wfx://session-a/folder/file"};

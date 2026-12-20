@@ -2,6 +2,7 @@
 #include "columnMgr.hpp"
 #include <QDir>
 #include "builtInFsModel.hpp"
+#include "storageProviders.hpp"
 #include "cmnHCUtils.hpp"
 
 CColumnMgr::CColumnMgr() { Initialize(); }
@@ -39,8 +40,8 @@ hc::columns::CellValue CColumnMgr::GetFieldValue(const QString& Field, const nsH
     File.attributes_ = Info->Attributes_;
     File.created_ = Info->Created_; File.modified_ = Info->Modified_;
     File.parentPath_ = ParentPath;
-    if (Info->storageEntry_ && Info->storageEntry_->hints_.contains("filesystemPath"))
-        File.parentPath_ = QFileInfo(QString::fromStdString(Info->storageEntry_->hints_.at("filesystemPath"))).absolutePath();
+    if (const auto* Path = Info->storageEntry_ ? hc::storage::FilesystemPath(*Info->storageEntry_) : nullptr)
+        File.parentPath_ = QFileInfo(QString::fromStdString(*Path)).absolutePath();
     File.basePath_ = BasePath;
     if (Info->storageEntry_) {
         const auto& Hints = Info->storageEntry_->hints_;
@@ -48,7 +49,8 @@ hc::columns::CellValue CColumnMgr::GetFieldValue(const QString& Field, const nsH
             bool Ok = false; const auto Time = QString::fromStdString(It->second).toLongLong(&Ok);
             if (Ok) File.accessed_ = QDateTime::fromMSecsSinceEpoch(Time);
         }
-        if (const auto It = Hints.find("typeDescription"); It != Hints.end()) File.typeDescription_ = QString::fromStdString(It->second);
+        // 형식 설명은 항목마다 들고 있지 않고 확장자별 캐시에서 읽는다. 이 필드를 읽을 때만 찾는다.
+        if (Field == "file.type") File.typeDescription_ = hc::storage::NativeTypeDescription(*Info->storageEntry_);
     }
     return Resolve(Field, File);
 }

@@ -215,6 +215,28 @@ private slots:
         QTRY_COMPARE(Last.rows_, int(Rows.size()));
         QCOMPARE(Last.ranks_, reference(Rows, {Qt::AscendingOrder, Qt::AscendingOrder}, {}));
     }
+    void resultTiesUseFolderThenName()
+    {
+        // 여러 위치 결과(평면 · 색인 검색)는 행마다 선택 키(JSON)를 두지 않는다. 같은 값끼리는 폴더 순위(구간 비교) → 이름(id_)이다.
+        // 묶음을 나눠 보내도 같은 순서이고, 값이 다르면 값이 먼저다.
+        const QList<std::tuple<QString, QString, quint64>> Items{{"b", "x.txt", 5}, {"a", "z.txt", 5}, {"a", "y.txt", 5}, {"", "w.txt", 5},
+            {"a\\c", "a.txt", 5}, {"b", "big.bin", 9}, {"a", "Y.txt", 5}};
+        QVector<SortRow> Rows;
+        for (const auto& [Folder, Name, Size] : Items) {
+            SortRow Row; Row.id_ = Name; Row.folder_ = Folder; Row.folderKnown_ = true;
+            Row.values_.append(CellValue::Ready(Size));
+            Rows.append(Row);
+        }
+        Received Last;
+        SortRankWorker Worker([&](quint64 Generation, int Count, QVector<int> Ranks) { Last.generation_ = Generation; Last.rows_ = Count; Last.ranks_ = std::move(Ranks); });
+        Worker.Submit(1, true, {Qt::AscendingOrder}, {}, 0, Rows.mid(0, 2), -1, true);
+        Worker.Submit(1, false, {Qt::AscendingOrder}, {}, 2, Rows.mid(2, 3), -1, true);
+        Worker.Submit(1, false, {Qt::AscendingOrder}, {}, 5, Rows.mid(5), -1);
+        QTRY_COMPARE(Last.rows_, int(Rows.size()));
+        QStringList Ordered(Rows.size());
+        for (int Row = 0; Row < Rows.size(); ++Row) Ordered[Last.ranks_[Row]] = (Rows[Row].folder_.isEmpty() ? QString{} : Rows[Row].folder_ + "\\") + Rows[Row].id_;
+        QCOMPARE(Ordered, (QStringList{"w.txt", "a\\Y.txt", "a\\y.txt", "a\\z.txt", "a\\c\\a.txt", "b\\x.txt", "b\\big.bin"}));
+    }
     void destroyedWorkerIsSilent()
     {
         const auto Rows = sampleRows(40000, 3);

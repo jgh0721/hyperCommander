@@ -9,6 +9,7 @@
 #include <QtTest>
 #include <Windows.h>
 #include <AclAPI.h>
+#include <shlwapi.h>
 
 using namespace hc::storage;
 using namespace hc::storage::test;
@@ -41,6 +42,39 @@ private slots:
         QCOMPARE(DriveLetterSortKey(Parsing), 23);
     }
 
+    void nativeEntriesCarryNoDerivedHints()
+    {
+        // 네이티브 목록 항목은 0인 reparseTag와 형식 설명(확장자마다 같은 값)을 행마다 담지 않는다. 형식 설명은 확장자별 캐시에서 읽는다.
+        QTemporaryDir Dir; QVERIFY(Dir.isValid());
+        for (const auto* Name : {"a.txt", "b.TXT", "noext"}) { QFile File(QDir(Dir.path()).filePath(Name)); QVERIFY(File.open(QIODevice::WriteOnly)); }
+        QVERIFY(QDir(Dir.path()).mkdir("sub"));
+        auto Provider = MakeNativeReadProvider(LocatorKind::Local);
+        auto Cursor = Provider->Enumerate({LocatorKind::Local, QDir::toNativeSeparators(Dir.path()).toStdString()}, {}).get(); QVERIFY(Cursor.HasValue());
+        std::vector<EntrySnapshot> Entries;
+        for (;;) {
+            auto Page = Cursor.Value()->Next(64, {}).get(); QVERIFY(Page.HasValue());
+            for (auto& Entry : Page.Value().entries_) Entries.push_back(std::move(Entry));
+            if (Page.Value().end_) break;
+        }
+        QCOMPARE(Entries.size(), std::size_t(4));
+        wchar_t Buffer[1024]{}; DWORD Length = DWORD(std::size(Buffer));
+        const auto Expected = SUCCEEDED(AssocQueryStringW(ASSOCF_NOTRUNCATE, ASSOCSTR_FRIENDLYDOCNAME, L".txt", nullptr, Buffer, &Length))
+            ? QString::fromWCharArray(Buffer) : QString{};
+        for (const auto& Entry : Entries) {
+            QVERIFY(!Entry.hints_.contains("typeDescription")); QVERIFY(!Entry.hints_.contains("reparseTag"));
+            QVERIFY(!FilesystemPath(Entry));
+            if (Entry.directory_ || Entry.name_ == "noext") QVERIFY(NativeTypeDescription(Entry).isEmpty());
+            else QCOMPARE(NativeTypeDescription(Entry), Expected);
+        }
+        // 예전 스냅숏의 힌트는 그대로 읽는다. 네이티브가 아닌 공급자(압축 등)의 항목은 전처럼 비어 있다.
+        const auto File = *std::find_if(Entries.begin(), Entries.end(), [](const auto& Entry) { return Entry.name_ == "a.txt"; });
+        auto Saved = File; Saved.hints_["typeDescription"] = "Saved"; QCOMPARE(NativeTypeDescription(Saved), QString("Saved"));
+        auto Archive = File; Archive.id_.providerId_.value_ = "wcx"; QVERIFY(NativeTypeDescription(Archive).isEmpty());
+        // 여러 위치 결과의 경로는 위치 자체(로컬 · SMB만)이고, 셸 항목은 힌트다.
+        auto Result = File; Result.locatorIsPath_ = true; QVERIFY(FilesystemPath(Result)); QCOMPARE(*FilesystemPath(Result), Result.locator_.root_);
+        auto Shell = Result; Shell.locator_.kind_ = LocatorKind::Shell; QVERIFY(!FilesystemPath(Shell));
+        Shell.hints_["filesystemPath"] = "C:\\x"; QCOMPARE(*FilesystemPath(Shell), std::string("C:\\x"));
+    }
     void mappedDriveListing()
     {
         const auto Path = qEnvironmentVariable("HC_TEST_MAPPED_DRIVE");

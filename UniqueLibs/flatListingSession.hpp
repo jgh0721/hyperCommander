@@ -185,7 +185,8 @@ private:
                         if (!Reparse || Visited.insert(Entry.locator_.root_).second) Pending.push_back({Entry.locator_, Depth + 1});
                     }
                     if (Entry.directory_ ? !Folders : !Files) continue;
-                    Entry.hints_["filesystemPath"] = Entry.locator_.root_;
+                    // 위치가 곧 파일 시스템 경로다(FilesystemPath). 경로를 힌트로 한 번 더 복사하지 않는다.
+                    Entry.locatorIsPath_ = true;
                     Batch.push_back(std::move(Entry)); ++State.found_;
                 }
                 Post(false);

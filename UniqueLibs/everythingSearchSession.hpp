@@ -280,7 +280,11 @@ private:
                     storage::OperationContext Context; Context.stopToken_ = Stop; Context.workerRead_ = true;
                     auto Value = (Network ? Smb : Local)->Resolve({Network ? storage::LocatorKind::Smb : storage::LocatorKind::Local, Native.toStdString()}, Context).get();
                     if (Value.HasValue()) {
-                        Value.Value().hints_["filesystemPath"] = Native.toStdString();
+                        // 위치가 곧 경로이면 표시만 둔다(FilesystemPath). 공급자가 경로를 바꿔 돌려준 경우에만 힌트로 남긴다.
+                        auto& Entry = Value.Value(); auto Utf8 = Native.toStdString();
+                        if (Entry.locator_.root_ == Utf8 && (Entry.locator_.kind_ == storage::LocatorKind::Local || Entry.locator_.kind_ == storage::LocatorKind::Smb))
+                            Entry.locatorIsPath_ = true;
+                        else Entry.hints_["filesystemPath"] = std::move(Utf8);
                         Result.entries_.push_back(std::move(Value.Value()));
                     } else ++Result.failed_;
                 }

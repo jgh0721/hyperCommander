@@ -13723,6 +13723,12 @@ private slots:
             const auto Name = (Prefix.isEmpty() ? QString{} : Prefix + "\\") + Model->GetFileInfo(Source)->Name_;
             QVERIFY2(Name == Expected[Row], qPrintable(QString("row %1: %2 != %3").arg(Row).arg(Name, Expected[Row])));
         }
+        // 평면 행은 경로를 "filesystemPath" 힌트로 복사하지 않고 위치를 그대로 쓴다(전체 경로).
+        { auto Source = Grid->getRow(Grid->getRowCount() - 1).modelIndex(0);
+          while (const auto* Proxy = qobject_cast<const QAbstractProxyModel*>(Source.model())) Source = Proxy->mapToSource(Source);
+          const auto Item = Model->GetFileInfo(Source); QVERIFY(Item && Item->storageEntry_);
+          QVERIFY(Item->storageEntry_->locatorIsPath_); QVERIFY(!Item->storageEntry_->hints_.contains("filesystemPath"));
+          QCOMPARE(QDir::toNativeSeparators(Model->GetFileFullPath(Source)), QDir::toNativeSeparators(Root.filePath(QDir::fromNativeSeparators(Expected.back())))); }
         // 정렬 순위 · 표시 역할의 변경은 패널 필터가 행을 다시 거르게 하지 않는다. 이름 · 역할 모름은 그대로 거른다.
         auto* Proxy = qobject_cast<CFSProxyModel*>(Grid->model()); QVERIFY(Proxy);
         const auto Any = Model->index(0, 0); using Relevance = QSortFilterProxyModel::DataChangeRelevanceFlag;

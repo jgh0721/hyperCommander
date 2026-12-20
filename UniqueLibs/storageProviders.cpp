@@ -14,6 +14,9 @@
 #include <shlobj.h>
 #include <QUuid>
 #include <QFileInfo>
+#include <QHash>
+#include <QSet>
+#include <shared_mutex>
 #include <shlwapi.h>
 #include <QLoggingCategory>
 #pragma comment(lib, "shlwapi")
@@ -33,6 +36,19 @@ namespace hc::storage
         }
         std::string Utf8(const wchar_t* Value) { return QString::fromWCharArray(Value).toStdString(); }
         std::string Session() { return QUuid::createUuid().toString(QUuid::Id128).toStdString() + ":"; }
+        // 확장자(소문자) → 형식 설명. 프로세스 전체에서 한 번만 셸 연결을 조회한다.
+        QString TypeDescription(const QString& Extension)
+        {
+            static std::shared_mutex Mutex; static QHash<QString, QString> Values;
+            { std::shared_lock Lock(Mutex); if (const auto It = Values.constFind(Extension); It != Values.cend()) return *It; }
+            wchar_t Buffer[1024]{}; DWORD Length = DWORD(std::size(Buffer));
+            const auto Result = AssocQueryStringW(ASSOCF_NOTRUNCATE, ASSOCSTR_FRIENDLYDOCNAME,
+                (L"." + Extension.toStdWString()).c_str(), nullptr, Buffer, &Length);
+            const auto Value = SUCCEEDED(Result) ? QString::fromWCharArray(Buffer) : QString{};
+            std::unique_lock Lock(Mutex);
+            return *Values.insert(Extension, Value);
+        }
+        QString NativeExtension(const std::string& Name) { return QFileInfo(QString::fromStdString(Name)).suffix().toLower(); }
         Error NativeError(DWORD Code, const ProviderId& Provider)
         {
             if ((Code & 0xffff0000UL) == 0x80070000UL) Code &= 0xffffUL;
@@ -119,20 +135,12 @@ namespace hc::storage
             Value.createdUtcMs_ = Milliseconds(Data.ftCreationTime);
             Value.modifiedUtcMs_ = Milliseconds(Data.ftLastWriteTime);
             if (Ticks(Data.ftLastAccessTime)) Value.hints_["accessedUtcMs"] = std::to_string(Milliseconds(Data.ftLastAccessTime));
-            // Called on the provider worker. Cache by extension for this thread;
-            // no file access or shell association lookup occurs during painting.
+            // Called on the provider worker: the shared extension cache is filled here, so no shell association
+            // lookup occurs during painting. The description itself is read by NativeTypeDescription(), not stored per entry.
             if (Presentation && !Value.directory_) {
-                const auto Extension = QFileInfo(QString::fromStdString(Value.name_)).suffix().toLower();
-                if (!Extension.isEmpty()) {
-                    static thread_local QMap<QString, QString> Descriptions;
-                    if (!Descriptions.contains(Extension)) {
-                        wchar_t Buffer[1024]{}; DWORD Length = DWORD(std::size(Buffer));
-                        const auto Result = AssocQueryStringW(ASSOCF_NOTRUNCATE, ASSOCSTR_FRIENDLYDOCNAME,
-                            (L"." + Extension.toStdWString()).c_str(), nullptr, Buffer, &Length);
-                        Descriptions[Extension] = SUCCEEDED(Result) ? QString::fromWCharArray(Buffer) : QString{};
-                    }
-                    if (!Descriptions[Extension].isEmpty()) Value.hints_["typeDescription"] = Descriptions[Extension].toStdString();
-                }
+                const auto Extension = NativeExtension(Value.name_);
+                static thread_local QSet<QString> Warmed;
+                if (!Extension.isEmpty() && !Warmed.contains(Extension)) { (void)TypeDescription(Extension); Warmed.insert(Extension); }
             }
             return Value;
         }
@@ -174,7 +182,7 @@ namespace hc::storage
                         Item.id_.revision_ = std::move(Revision);
                         if (Row->ShortNameLength > 0 && Row->ShortNameLength <= sizeof(Row->ShortName))
                             Item.hints_["nativeAlternateName"] = QString::fromWCharArray(Row->ShortName, Row->ShortNameLength / sizeof(wchar_t)).toStdString();
-                        Item.hints_["reparseTag"] = std::to_string(Tag);
+                        if (Tag) Item.hints_["reparseTag"] = std::to_string(Tag);
                         Entries.push_back(std::move(Item));
                     }
                     if (!Row->NextEntryOffset) break;
@@ -239,7 +247,7 @@ namespace hc::storage
                             Item.id_.revision_ = ResourceRevision{(Item.directory_ ? "directory" : Item.id_.revision_->token_) + ":identity:" + Identity};
                         } else Item.id_.revision_.reset();
                         Item.hints_["archiveWriteTicks"] = std::to_string(Row.written_.QuadPart);
-                        Item.hints_["reparseTag"] = std::to_string(Row.tag_);
+                        if (Row.tag_) Item.hints_["reparseTag"] = std::to_string(Row.tag_);
                         Page.entries_.push_back(std::move(Item));
                     }
                     Page.end_ = ended_; return Page;
@@ -326,7 +334,7 @@ namespace hc::storage
                         }
                         auto Item = Entry(provider_, prefix_, {at_.kind_, Path}, Name, Data, false);
                         if (metadataError) { Item.hints_["nativeListingRevision"] = Item.id_.revision_->token_; Item.id_.revision_.reset(); Item.hints_["comparisonError"] = "win32:" + std::to_string(metadataError); }
-                        else Item.id_.revision_ = std::move(Revision); Item.hints_["reparseTag"] = std::to_string(found_.dwReserved0);
+                        else Item.id_.revision_ = std::move(Revision); if (found_.dwReserved0) Item.hints_["reparseTag"] = std::to_string(found_.dwReserved0);
                         Page.entries_.push_back(std::move(Item)); ++count_;
                     }
                     Page.end_ = ended_;
@@ -473,7 +481,7 @@ namespace hc::storage
                         Value.hints_["comparisonError"] = "win32:" + std::to_string(MetadataError);
                     } else Value.id_.revision_ = std::move(ActualRevision);
                     if (Found.cAlternateFileName[0]) Value.hints_["nativeAlternateName"] = Utf8(Found.cAlternateFileName);
-                    Value.hints_["reparseTag"] = std::to_string(ReparseTag);
+                    if (ReparseTag) Value.hints_["reparseTag"] = std::to_string(ReparseTag);
                     return Value;
                 }, Context.workerRead_);
             }
@@ -647,7 +655,7 @@ namespace hc::storage
                                 if (HasRevision) Item.id_.revision_ = std::move(ActualRevision);
                                 else { Item.hints_["nativeListingRevision"] = Item.id_.revision_->token_; Item.id_.revision_.reset(); Item.hints_["comparisonError"] = "win32:" + std::to_string(MetadataError); }
                                 if (Found.cAlternateFileName[0]) Item.hints_["nativeAlternateName"] = Utf8(Found.cAlternateFileName);
-                                Item.hints_["reparseTag"] = std::to_string(Found.dwReserved0);
+                                if (Found.dwReserved0) Item.hints_["reparseTag"] = std::to_string(Found.dwReserved0);
                                 Entries.push_back(std::move(Item));
                             } while (FindNextFileW(Handle, &Found));
                             const auto Code = GetLastError();
@@ -945,6 +953,14 @@ namespace hc::storage
     std::shared_ptr<IStorageProvider> MakeNativeReadProvider(LocatorKind Kind)
     {
         return std::make_shared<NativeProvider>(Kind);
+    }
+    QString NativeTypeDescription(const EntrySnapshot& Entry)
+    {
+        if (const auto It = Entry.hints_.find("typeDescription"); It != Entry.hints_.end()) return QString::fromStdString(It->second);
+        // 네이티브 공급자(NativeProvider의 ID)의 파일만 셸 연결 이름을 쓴다. 압축 · 플러그인 · 셸 항목은 예전처럼 비어 있다.
+        if (Entry.directory_ || (Entry.id_.providerId_.value_ != "local" && Entry.id_.providerId_.value_ != "smb")) return {};
+        const auto Extension = NativeExtension(Entry.name_);
+        return Extension.isEmpty() ? QString{} : TypeDescription(Extension);
     }
     Result<EntrySnapshot> BindNativeSnapshot(IStorageProvider& Provider, EntrySnapshot Entry)
     {

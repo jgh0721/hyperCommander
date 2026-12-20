@@ -109,7 +109,7 @@ private slots:
         const auto Restore = qScopeGuard([] { qunsetenv("HC_EVERYTHING_TEST_INPUT"); qunsetenv("HC_EVERYTHING_TEST_MODE"); });
         hc::search::EverythingSession Session(nullptr, MakeNativeReadProvider(LocatorKind::Local), MakeNativeReadProvider(LocatorKind::Smb));
         std::set<std::string> Seen; QString Status; int Calls = 0;
-        Session.append_ = [&](auto Entries) { ++Calls; for (const auto& Entry : Entries) { QVERIFY(Entry.id_.revision_); QVERIFY(Entry.hints_.contains("filesystemPath")); Seen.insert(Entry.locator_.root_); } };
+        Session.append_ = [&](auto Entries) { ++Calls; for (const auto& Entry : Entries) { QVERIFY(Entry.id_.revision_); QVERIFY(FilesystemPath(Entry)); QCOMPARE(*FilesystemPath(Entry), Entry.locator_.root_); Seen.insert(Entry.locator_.root_); } };
         Session.status_ = [&](const QString& Text) { Status = Text; };
         Session.Start("검색", "contains", 5000, QCoreApplication::applicationFilePath());
         QTRY_VERIFY_WITH_TIMEOUT(!Seen.empty(), 5000); QVERIFY(Seen.size() < 10001);

@@ -108,27 +108,45 @@ QString SelectionKey(const storage::EntrySnapshot& Entry) {
         return QString::fromUtf8(QJsonDocument(QJsonArray{QString::fromStdString(Entry.id_.providerId_.value_), QString::fromStdString(Entry.id_.key_)}).toJson(QJsonDocument::Compact));
     return LocationKey(Entry.locator_);
 }
+namespace {
+// 문자열 길이를 씨앗에 섞어 이어 붙인 구간이 경계만 다른 경우를 구분한다.
+quint64 HashText(quint64 Seed, std::string_view Text) {
+    return qHashBits(Text.data(), Text.size(), size_t(Seed ^ (quint64(Text.size()) * 0x9E3779B97F4A7C15ULL)));
+}
+}
+quint64 DirectoryIndex::KeyHash(const QString& Key) {
+    return qHashBits(Key.constData(), size_t(Key.size()) * sizeof(QChar), size_t(0x7FEB352D4C3A9B1DULL));
+}
+DirectoryIndex::Stamp DirectoryIndex::Stamp::Of(const storage::EntrySnapshot& Entry) {
+    // 항목 비교(ResourceId · Locator의 ==)와 같은 범위를 해시로 줄인다. 수정 판의 유무도 구분한다.
+    Stamp Result;
+    auto Id = HashText(0x51ED270B27AA0D4BULL ^ quint64(Entry.id_.scope_), Entry.id_.providerId_.value_);
+    Id = HashText(Id, Entry.id_.key_);
+    Result.revision_ = Entry.id_.revision_.has_value();
+    Result.id_ = HashText(Id ^ (Result.revision_ ? 0x1ULL : 0x2ULL), Result.revision_ ? std::string_view(Entry.id_.revision_->token_) : std::string_view{});
+    auto Where = HashText(0x2545F4914F6CDD1DULL ^ quint64(Entry.locator_.kind_), Entry.locator_.root_);
+    for (const auto& Hop : Entry.locator_.nesting_) { Where = HashText(Where, Hop.provider_); Where = HashText(Where, Hop.entry_); }
+    Result.locator_ = Where ^ quint64(Entry.locator_.nesting_.size());
+    Result.size_ = Entry.size_; Result.modified_ = Entry.modifiedUtcMs_; Result.attributes_ = Entry.attributes_;
+    return Result;
+}
 DirectoryIndex::Prepared DirectoryIndex::Prepare(const std::vector<storage::EntrySnapshot>& Entries) {
-    Prepared Next;
+    Prepared Next; Next.reserve(qsizetype(Entries.size()));
     int Row = 0;
-    for (const auto& Entry : Entries) {
-        const auto Key = SelectionKey(Entry);
-        Next.insert(Key, Record{Entry, {}, Row++});
-    }
+    for (const auto& Entry : Entries) Next.insert(KeyHash(SelectionKey(Entry)), Record{Stamp::Of(Entry), Row++});
     return Next;
 }
 void DirectoryIndex::PublishPrepared(Prepared Next) {
     // Keep values that arrived while the worker was preparing the new index.
     for (auto It = valued_.begin(); It != valued_.end();) {
-        const auto Previous = records_.constFind(*It);
-        auto Current = Next.find(*It);
-        if (Current == Next.end() || !Current->entry_.id_.revision_ || Previous->entry_.id_ != Current->entry_.id_
-            || Previous->entry_.locator_ != Current->entry_.locator_ || Previous->entry_.size_ != Current->entry_.size_
-            || Previous->entry_.modifiedUtcMs_ != Current->entry_.modifiedUtcMs_) {
+        const auto Previous = records_.constFind(It.key());
+        const auto Current = Next.constFind(It.key());
+        if (Previous == records_.cend() || Current == Next.cend() || !Current->stamp_.revision_ || Previous->stamp_.id_ != Current->stamp_.id_
+            || Previous->stamp_.locator_ != Current->stamp_.locator_ || Previous->stamp_.size_ != Current->stamp_.size_
+            || Previous->stamp_.modified_ != Current->stamp_.modified_) {
             It = valued_.erase(It);
             continue;
         }
-        Current->values_ = Previous->values_;
         ++It;
     }
     records_ = std::move(Next); ++generation_;
@@ -137,19 +155,19 @@ void DirectoryIndex::Publish(const std::vector<storage::EntrySnapshot>& Entries)
     PublishPrepared(Prepare(Entries));
 }
 void DirectoryIndex::Append(const std::vector<storage::EntrySnapshot>& Entries, int FirstRow) {
+    records_.reserve(records_.size() + qsizetype(Entries.size()));
     for (const auto& Entry : Entries) {
-        const auto Key = SelectionKey(Entry);
+        const auto Key = KeyHash(SelectionKey(Entry));
         valued_.remove(Key);
-        records_.insert(Key, Record{Entry, {}, FirstRow++});
+        records_.insert(Key, Record{Stamp::Of(Entry), FirstRow++});
     }
 }
 void DirectoryIndex::Replace(const storage::EntrySnapshot& Entry) {
-    const auto Key = SelectionKey(Entry);
+    const auto Key = KeyHash(SelectionKey(Entry));
     const auto Match = records_.find(Key);
     if (Match == records_.end()) return;
     valued_.remove(Key);
-    Match->entry_ = Entry;
-    Match->values_.clear();
+    Match->stamp_ = Stamp::Of(Entry);
     ++generation_;
 }
 bool DirectoryIndex::Put(const storage::EntrySnapshot& Entry, const QMap<QString, QString>& Values, quint64 Generation) {
@@ -157,18 +175,26 @@ bool DirectoryIndex::Put(const storage::EntrySnapshot& Entry, const QMap<QString
     // revision still describes the same content; unversioned entries require
     // the exact snapshot generation to prevent delayed results being reused.
     if (Generation == 0 || Generation > generation_ || (Generation != generation_ && !Entry.id_.revision_)) return false;
-    auto Found = records_.find(SelectionKey(Entry));
-    if (Found == records_.end() || Found->entry_.id_ != Entry.id_ || Found->entry_.locator_ != Entry.locator_
-        || Found->entry_.size_ != Entry.size_ || Found->entry_.modifiedUtcMs_ != Entry.modifiedUtcMs_
-        || Found->entry_.attributes_ != Entry.attributes_) return false;
-    for (auto It = Values.begin(); It != Values.end(); ++It) Found->values_.insert(It.key(), It.value());
-    if (!Found->values_.isEmpty()) valued_.insert(Found.key());
+    const auto Key = KeyHash(SelectionKey(Entry));
+    const auto Found = records_.constFind(Key);
+    const auto Current = Stamp::Of(Entry);
+    if (Found == records_.cend() || Found->stamp_.id_ != Current.id_ || Found->stamp_.locator_ != Current.locator_
+        || Found->stamp_.size_ != Current.size_ || Found->stamp_.modified_ != Current.modified_
+        || Found->stamp_.attributes_ != Current.attributes_) return false;
+    auto& Item = valued_[Key];
+    for (auto It = Values.begin(); It != Values.end(); ++It) Item.values_.insert(It.key(), It.value());
+    if (Item.values_.isEmpty()) valued_.remove(Key);
+    else if (Item.id_.empty()) Item.id_ = storage::Serialize(Entry.id_);
     return true;
 }
 QMap<QString, QString> DirectoryIndex::Metadata(const storage::EntrySnapshot& Entry) const {
-    const auto Found = records_.constFind(SelectionKey(Entry));
-    return Found == records_.cend() || Found->entry_.id_ != Entry.id_ || Found->entry_.locator_ != Entry.locator_
-        ? QMap<QString, QString>{} : Found->values_;
+    const auto Key = KeyHash(SelectionKey(Entry));
+    const auto Found = records_.constFind(Key);
+    if (Found == records_.cend()) return {};
+    const auto Current = Stamp::Of(Entry);
+    if (Found->stamp_.id_ != Current.id_ || Found->stamp_.locator_ != Current.locator_) return {};
+    const auto Item = valued_.constFind(Key);
+    return Item == valued_.cend() ? QMap<QString, QString>{} : Item->values_;
 }
 bool DirectoryIndex::Matches(const storage::EntrySnapshot& Entry, const QString& Query) const {
     if (Query.isEmpty()) return true;

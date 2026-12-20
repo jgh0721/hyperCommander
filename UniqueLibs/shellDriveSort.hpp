@@ -19,8 +19,8 @@ namespace hc::ui
     // No filesystem or network queries are needed to identify a drive root.
     inline int DriveLetterSortKey(const storage::EntrySnapshot& Entry)
     {
-        const auto It = Entry.hints_.find("filesystemPath");
-        auto Path = std::string_view(It != Entry.hints_.end() ? It->second : Entry.locator_.root_);
+        const auto* Own = storage::FilesystemPath(Entry);
+        auto Path = std::string_view(Own ? *Own : Entry.locator_.root_);
         if (Path.starts_with("\\\\?\\")) Path.remove_prefix(4);
         if ((Path.size() != 2 && Path.size() != 3) || Path[1] != ':'
             || (Path.size() == 3 && Path[2] != '\\' && Path[2] != '/')) return 26;

@@ -1903,10 +1903,8 @@ void CGridView::SetModel( CFsModelT* Source, QAbstractProxyModel* Proxy, ColumnV
                 // Shell drive labels are localized; match their filesystem identity.
                 const auto Item = model_->GetFileInfo(Source);
                 QString Path = model_->GetName(Source);
-                if (Item && Item->storageEntry_) {
-                    const auto It = Item->storageEntry_->hints_.find("filesystemPath");
-                    if (It != Item->storageEntry_->hints_.end()) Path = QString::fromStdString(It->second);
-                }
+                if (const auto* Own = Item && Item->storageEntry_ ? hc::storage::FilesystemPath(*Item->storageEntry_) : nullptr)
+                    Path = QString::fromStdString(*Own);
                 if (QDir::cleanPath(QDir::fromNativeSeparators(Path)).compare(
                     QDir::cleanPath(QDir::fromNativeSeparators(PreviousRoot)), Qt::CaseInsensitive) != 0) continue;
             } else if (model_->GetName(Source) != Previous) continue;

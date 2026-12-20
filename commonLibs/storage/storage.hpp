@@ -283,6 +283,9 @@ namespace hc::storage
         bool directory_ = false;
         std::uint64_t size_ = 0;
         std::uint32_t attributes_ = 0;
+        // 여러 위치 결과(평면 보기 · 색인 검색)의 로컬 · SMB 항목: 위치(locator_.root_)가 그대로 항목의 파일 시스템 경로다.
+        // 행마다 "filesystemPath" 힌트로 경로를 한 번 더 복사하지 않는다(300만 행에서 약 0.8 GB). FilesystemPath()로 읽는다.
+        bool locatorIsPath_ = false;
         std::int64_t createdUtcMs_ = 0;
         std::int64_t modifiedUtcMs_ = 0;
         // Provider-specific presentation hints; no native pointer crosses the boundary.
@@ -290,6 +293,14 @@ namespace hc::storage
     };
     static_assert(std::is_nothrow_move_constructible_v<EntrySnapshot> && std::is_nothrow_move_assignable_v<EntrySnapshot>,
         "Vectors of snapshots must move, not copy, on reallocation");
+    // 항목 자신의 파일 시스템 경로: 셸 항목은 "filesystemPath" 힌트, 여러 위치 결과는 위치 자체다.
+    // 일반 폴더 목록의 항목은 nullptr이다(현재 폴더와 이름으로 만든다).
+    inline const std::string* FilesystemPath(const EntrySnapshot& Entry)
+    {
+        if (const auto It = Entry.hints_.find("filesystemPath"); It != Entry.hints_.end()) return &It->second;
+        return Entry.locatorIsPath_ && (Entry.locator_.kind_ == LocatorKind::Local || Entry.locator_.kind_ == LocatorKind::Smb)
+            ? &Entry.locator_.root_ : nullptr;
+    }
     // A bounded mutation enumeration may keep verified deletion handles in its
     // execution scope. Snapshots remain values; no handle is persisted in them.
     class IRemovalPreparation

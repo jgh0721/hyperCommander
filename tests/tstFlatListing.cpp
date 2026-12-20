@@ -57,7 +57,10 @@ private slots:
         QStringList Relative;
         for (const auto& Entry : Result.entries_) {
             QVERIFY(!Entry.directory_);
-            QCOMPARE(QString::fromStdString(Entry.hints_.at("filesystemPath")), QString::fromStdString(Entry.locator_.root_));
+            // 경로는 위치 자체다. 행마다 "filesystemPath" 힌트로 복사하지 않고, 0인 reparseTag와 형식 설명도 담지 않는다.
+            QVERIFY(Entry.locatorIsPath_); QVERIFY(!Entry.hints_.contains("filesystemPath"));
+            QVERIFY(!Entry.hints_.contains("reparseTag")); QVERIFY(!Entry.hints_.contains("typeDescription"));
+            QVERIFY(storage::FilesystemPath(Entry)); QCOMPARE(*storage::FilesystemPath(Entry), Entry.locator_.root_);
             Relative.append(flat::RelativeParent(base_, QString::fromStdString(Entry.locator_.root_)) + "|"
                 + QString::number(flat::RelativeDepth(base_.toStdString().size(), Entry.locator_.root_)));
         }

@@ -191,9 +191,9 @@ void CFsModelT::ChangeDirectory( const QModelIndex& Child )
         return;
     }
 
-    if (Node->storageEntry_ && Node->storageEntry_->hints_.contains("filesystemPath") && (Node->Attributes_ & FILE_ATTRIBUTE_DIRECTORY))
+    if (const auto* Own = Node->storageEntry_ ? hc::storage::FilesystemPath(*Node->storageEntry_) : nullptr; Own && (Node->Attributes_ & FILE_ATTRIBUTE_DIRECTORY))
     {
-        const auto Path = QString::fromStdString(Node->storageEntry_->hints_.at("filesystemPath"));
+        const auto Path = QString::fromStdString(*Own);
         const auto Fs = nsHC::TySpFileSystem(nsHC::CFileSystemT::MakeFileSystem(Path));
         if (Fs)
         {
@@ -214,11 +214,11 @@ void CFsModelT::ChangeDirectory( const QModelIndex& Child )
     // A native file shown by Everything can belong to another directory or
     // provider than the origin tab. Rebase before testing ParentPack, otherwise
     // an external archive is mistaken for a nested entry of the old archive.
-    if (Node->storageEntry_ && Node->storageEntry_->hints_.contains("filesystemPath")
+    if (const auto* Own = Node->storageEntry_ ? hc::storage::FilesystemPath(*Node->storageEntry_) : nullptr; Own
         && (Node->storageEntry_->locator_.kind_ == hc::storage::LocatorKind::Local
             || Node->storageEntry_->locator_.kind_ == hc::storage::LocatorKind::Smb)
         && !(Node->Attributes_ & FILE_ATTRIBUTE_DIRECTORY)) {
-        const auto Parent = QFileInfo(QString::fromStdString(Node->storageEntry_->hints_.at("filesystemPath"))).absolutePath();
+        const auto Parent = QFileInfo(QString::fromStdString(*Own)).absolutePath();
         const auto Root = GetRoot();
         if (!Root || Root->ReadLocation(GetCurrentPathWithRoot()).kind_ != Node->storageEntry_->locator_.kind_
             || QDir::cleanPath(QDir::fromNativeSeparators(GetCurrentPathWithRoot())).compare(Parent, Qt::CaseInsensitive) != 0) {
@@ -378,8 +378,8 @@ QString CFsModelT::GetFileFullPath( const QModelIndex& Index ) const
         return "";
 
     const auto& Item = vecNode_.at( Index.row() );
-    if (Item->storageEntry_ && Item->storageEntry_->hints_.contains("filesystemPath"))
-        return QString::fromStdString(Item->storageEntry_->hints_.at("filesystemPath"));
+    if (const auto* Own = Item->storageEntry_ ? hc::storage::FilesystemPath(*Item->storageEntry_) : nullptr)
+        return QString::fromStdString(*Own);
     return QString( "%1%2%3" ).arg( GetCurrentPathWithRoot() ).arg( IsRoot() ? "" : "\\" ).arg( Item->Name_ );
 }
 

@@ -1717,7 +1717,12 @@ hc::storage::Result<hc::storage::PagedEntryIndex::Less> CFSModel::listingCompari
         });
     }
     const auto Compare = SortLess(Orders, Options.locale_, Options.numeric_, Options.case_);
-    const auto MakeRow = [Bindings, Parent](const hc::storage::EntrySnapshot& Entry) {
+    // 형식 설명은 확장자별 캐시에서 읽는다. 형식으로 정렬할 때만 찾는다.
+    const bool Types = std::any_of(Bindings.begin(), Bindings.end(), [](const auto& Binding) {
+        const auto& Def = Binding.definition_;
+        return Def.fieldId_ == u"file.type" || Def.sortField_ == u"file.type" || Def.template_.contains(u"file.type");
+    });
+    const auto MakeRow = [Bindings, Parent, Types](const hc::storage::EntrySnapshot& Entry) {
         FileSnapshot Item; Item.name_ = QString::fromStdString(Entry.name_); Item.attributes_ = Entry.attributes_;
         Item.directory_ = Entry.directory_; Item.parentPath_ = Parent;
         if (!Entry.directory_) Item.size_ = Entry.size_;
@@ -1727,7 +1732,7 @@ hc::storage::Result<hc::storage::PagedEntryIndex::Less> CFSModel::listingCompari
             bool Ok = false; const auto Time = QString::fromStdString(It->second).toLongLong(&Ok);
             if (Ok) Item.accessed_ = QDateTime::fromMSecsSinceEpoch(Time);
         }
-        if (const auto It = Entry.hints_.find("typeDescription"); It != Entry.hints_.end()) Item.typeDescription_ = QString::fromStdString(It->second);
+        if (Types) Item.typeDescription_ = hc::storage::NativeTypeDescription(Entry);
         SortRow Row; Row.directory_ = Entry.directory_; Row.id_ = hc::workspace::SelectionKey(Entry);
         for (const auto& Binding : Bindings) {
             const auto Resolve = [&](const QString& Field) { return hc::columns::Resolve(Field, Item); };
@@ -1930,8 +1935,8 @@ DisplayIconQueries IconQueries(const nsHC::TySpFileSource& Item, const QJsonObje
         if (Entry.locator_.kind_ == hc::storage::LocatorKind::Local || Entry.locator_.kind_ == hc::storage::LocatorKind::Smb)
             Specific.path_ = QDir::toNativeSeparators(QString::fromStdString(Entry.locator_.root_));
         else if (Entry.locator_.kind_ == hc::storage::LocatorKind::Shell) {
-            const auto File = Entry.hints_.find("filesystemPath"); Specific.virtual_ = File == Entry.hints_.end();
-            Specific.path_ = QString::fromStdString(Specific.virtual_ ? Entry.locator_.root_ : File->second);
+            const auto* File = hc::storage::FilesystemPath(Entry); Specific.virtual_ = !File;
+            Specific.path_ = QString::fromStdString(Specific.virtual_ ? Entry.locator_.root_ : *File);
         }
         Specific.revision_ = QString::number(Entry.modifiedUtcMs_) + ':' + QString::number(Entry.size_) + ':' + QString::number(Entry.attributes_);
     }
@@ -2317,11 +2322,19 @@ hc::columns::SortRow CFSModel::makeSortRow(int Index, bool Request, bool& Pendin
     SortRow Row;
     Row.parent_ = Item->Name_ == "..";
     Row.directory_ = Item->Attributes_ & FILE_ATTRIBUTE_DIRECTORY;
-    Row.id_ = Item->storageEntry_ ? hc::workspace::SelectionKey(*Item->storageEntry_) : Item->Name_;
-    if (sortPathIndex_ >= 0 && Item->storageEntry_)
-        Row.folder_ = hc::flat::RelativeParent(flatBase_, QString::fromStdString(Item->storageEntry_->locator_.root_));
+    // 여러 위치 결과(평면 보기 · 색인 검색)는 수백만 행이 정렬 작업 스레드에 남는다. 같은 값끼리의 순서를 선택 키(JSON,
+    // 행당 약 300 B) 대신 폴더(작업 스레드가 폴더마다 한 번만 둔다) → 이름(행의 이름 문자열을 같이 쓴다)으로 정한다.
+    const bool Results = searchResults_ && Item->storageEntry_ && !Row.parent_;
+    const auto Path = Item->storageEntry_ && (Results || sortPathIndex_ >= 0 || flatTree_) ? QString::fromStdString(Item->storageEntry_->locator_.root_) : QString{};
+    if (Results) {
+        Row.id_ = Item->Name_;
+        Row.folder_ = IsFlatListing() ? hc::flat::RelativeParent(flatBase_, Path) : Path.left(qMax(0, Path.lastIndexOf(u'\\')));
+        Row.folderKnown_ = true;
+    } else {
+        Row.id_ = Item->storageEntry_ ? hc::workspace::SelectionKey(*Item->storageEntry_) : Item->Name_;
+        if (sortPathIndex_ >= 0 && Item->storageEntry_) Row.folder_ = hc::flat::RelativeParent(flatBase_, Path);
+    }
     if (flatTree_ && IsFlatListing() && Item->storageEntry_) {
-        const auto Path = QString::fromStdString(Item->storageEntry_->locator_.root_);
         const auto Parent = hc::flat::RelativeParent(flatBase_, Path);
         Row.tree_ = Parent.isEmpty() ? QStringList{} : Parent.split(u'\\');
         Row.tree_.append(Path.mid(Path.lastIndexOf(u'\\') + 1));
@@ -2459,7 +2472,8 @@ void CFSModel::prepareSortRows(quint64 Generation)
         }
         bool Pending = false;
         Rows.append(makeSortRow(Row, false, Pending));
-        if (Indexing) indexQueryRow(Row, &Rows.back().id_);
+        // 여러 위치 결과의 id_는 이름이다. 스크립트 열의 행 색인은 선택 키로 다시 만든다.
+        if (Indexing) indexQueryRow(Row, Rows.back().folderKnown_ ? nullptr : &Rows.back().id_);
         collector_.Add(Pending);
     } while (collector_.Count() < sortSubmitted_ && Slice.elapsed() < 16);
     const bool More = collector_.Count() < sortSubmitted_;

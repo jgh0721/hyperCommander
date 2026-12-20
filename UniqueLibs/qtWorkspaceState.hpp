@@ -1,5 +1,6 @@
 ﻿#pragma once
 #include <QJsonObject>
+#include <QHash>
 #include <QMap>
 #include <QSet>
 #include "settings/appSettings.hpp"
@@ -55,10 +56,22 @@ bool Save(hc::settings::JsonStore& Settings, Loaded& Previous, const State& Valu
 
 // Metadata belongs to a published snapshot. A missing revision is never reused
 // across enumerations; unchanged strong revisions can retain computed values.
+// 행마다 항목 사본과 선택 키 문자열을 두지 않는다(300만 행 평면 보기에서 둘이 약 5 GB였다). 선택 키는 64비트 해시로 찾고,
+// 항목은 메타데이터 값을 받아도 되는지 확인할 지문(ID · 위치 해시, 크기, 수정 시각, 속성)과 행 번호만 남긴다.
+// 값이 붙은 행만 값과 직렬화한 ID를 따로 둔다.
 class DirectoryIndex {
-    struct Record { storage::EntrySnapshot entry_; QMap<QString, QString> values_; int row_ = -1; };
 public:
-    using Prepared = QMap<QString, Record>;
+    struct Stamp {
+        quint64 id_ = 0, locator_ = 0;
+        std::uint64_t size_ = 0;
+        std::int64_t modified_ = 0;
+        std::uint32_t attributes_ = 0;
+        bool revision_ = false;
+        static Stamp Of(const storage::EntrySnapshot& Entry);
+    };
+    struct Record { Stamp stamp_; int row_ = -1; };
+    using Prepared = QHash<quint64, Record>;
+    static quint64 KeyHash(const QString& Key);
     static Prepared Prepare(const std::vector<storage::EntrySnapshot>& Entries);
     void PublishPrepared(Prepared Entries);
     void Publish(const std::vector<storage::EntrySnapshot>& Entries);
@@ -70,22 +83,20 @@ public:
     QMap<QString, QString> Metadata(const storage::EntrySnapshot& Entry) const;
     QMap<QString, QMap<QString, QString>> SearchMetadata() const {
         QMap<QString, QMap<QString, QString>> Result;
-        for (const auto& Key : valued_) {
-            const auto Record = records_.constFind(Key);
-            Result.insert(QString::fromStdString(storage::Serialize(Record->entry_.id_)), Record->values_);
-        }
+        for (auto It = valued_.cbegin(); It != valued_.cend(); ++It) Result.insert(QString::fromStdString(It->id_), It->values_);
         return Result;
     }
     qsizetype Count() const { return records_.size(); }
     int Row(const QString& Key) const {
-        const auto Found = records_.constFind(Key);
+        const auto Found = records_.constFind(KeyHash(Key));
         return Found == records_.cend() ? -1 : Found->row_;
     }
     bool Matches(const storage::EntrySnapshot& Entry, const QString& Query) const;
     quint64 Generation() const { return generation_; }
 private:
+    struct Valued { QMap<QString, QString> values_; std::string id_; };
     Prepared records_;
-    QSet<QString> valued_;
+    QHash<quint64, Valued> valued_;
     quint64 generation_ = 0;
 };
 }

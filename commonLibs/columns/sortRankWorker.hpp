@@ -190,7 +190,7 @@ namespace hc::columns
             KeyedRow Result{std::move(Row.id_), Row.parent_, Row.directory_, {}};
             for (qsizetype Index = 0; Index < Row.tree_.size(); ++Index)
                 Result.tree_.push_back({Index + 1 == Row.tree_.size() && !Result.directory_, segment(S, Row.tree_[Index])});
-            if (S.path_ >= 0) Result.folder_ = folderId(S, Row.folder_);
+            if (S.path_ >= 0 || Row.folderKnown_) Result.folder_ = folderId(S, Row.folder_);
             Result.values_.reserve(Row.values_.size());
             for (const auto& Value : Row.values_) {
                 KeyedValue Item; Item.ready_ = Value.State() == ValueState::Ready;
@@ -218,7 +218,7 @@ namespace hc::columns
                     if (const int Order = textOrder(S, LV, RV)) return Ascending ? Order < 0 : Order > 0;
                 }
                 if (Left.tree_.size() != Right.tree_.size()) return Left.tree_.size() < Right.tree_.size();
-                return QString::compare(Left.id_, Right.id_, Qt::CaseSensitive) < 0;
+                return tieLess(S, Left, Right);
             }
             // 경로 순: 서로 다른 폴더의 행은 폴더 순위로 정한다(같은 폴더 번호면 다음 기준으로 넘어간다).
             const auto FolderFirst = [&](qsizetype Index) {
@@ -242,6 +242,15 @@ namespace hc::columns
                 }
                 if (Order) return S.orders_[Index] == Qt::AscendingOrder ? Order < 0 : Order > 0;
             }
+            return tieLess(S, Left, Right);
+        }
+        // 같은 값끼리의 순서: 폴더를 아는 행은 폴더 순위(모르는 행은 -1로 맨 앞), 그다음 id_.
+        // 여러 위치 결과는 id_가 이름이라 행마다 선택 키(JSON) 사본을 두지 않는다. 일반 목록은 전처럼 선택 키다.
+        static bool tieLess(const State& S, const KeyedRow& Left, const KeyedRow& Right)
+        {
+            const int L = Left.folder_ >= 0 ? S.folderRanks_[std::size_t(Left.folder_)] : -1;
+            const int R = Right.folder_ >= 0 ? S.folderRanks_[std::size_t(Right.folder_)] : -1;
+            if (L != R) return L < R;
             return QString::compare(Left.id_, Right.id_, Qt::CaseSensitive) < 0;
         }
         // 한 작업을 반영한다. 상태가 어긋나면 false.
