@@ -12,6 +12,7 @@ struct Volume
     QString series_, unit_, edition_;
     // A whole issue sorts before its numbered parts.
     std::tuple<qlonglong, QString, qlonglong> position_{-1, {}, -1};
+    bool unmarked_ = false;
 };
 inline Volume ParseVolume(QString Name, bool RequireMarker = false)
 {
@@ -35,7 +36,8 @@ inline Volume ParseVolume(QString Name, bool RequireMarker = false)
     while (Matches.hasNext())
         Match = Matches.next();
     QString Series, Number, Unit, Edition;
-    if (!Match.hasMatch())
+    const bool Unmarked = !Match.hasMatch();
+    if (Unmarked)
     {
         if (RequireMarker) return {};
         Match = Bare.match(Name);
@@ -75,15 +77,20 @@ inline Volume ParseVolume(QString Name, bool RequireMarker = false)
         return {};
     auto Fraction = Number.section('.', 1);
     while (Fraction.endsWith('0')) Fraction.chop(1);
-    return {Series, Unit, Edition, {Major, Fraction, Part}};
+    return {Series, Unit, Edition, {Major, Fraction, Part}, Unmarked};
 }
 
 // A filename can have the number attached to the title (코믹01, Aa.01).
 // Keep the stricter chapter-directory parser unchanged.
 inline Volume ParseBookName(const QString& Name)
 {
-    const auto Parsed = ParseVolume(Name);
-    if (std::get<0>(Parsed.position_) >= 0) return Parsed;
+    auto Parsed = ParseVolume(Name);
+    if (std::get<0>(Parsed.position_) >= 0) {
+        // Scan metadata can vary by volume. Keep actual edition labels such as (eBook).
+        static const QRegularExpression Metadata(R"((?:\s*\[(?:원본|\d+\s*px)\])+$)");
+        Parsed.edition_.remove(Metadata);
+        return Parsed;
+    }
     static const QRegularExpression Attached(R"(^(.+?[^\d\s])(\d+(?:\.\d+|-\d+)?)$)");
     const auto Match = Attached.match(Name);
     if (!Match.hasMatch()) return {};
@@ -101,7 +108,11 @@ public:
     void Consider(const QString& Name, const QString& Path)
     {
         const auto Candidate = ParseBookName(Name);
-        if (Candidate.series_ != current_.series_ || Candidate.unit_ != current_.unit_ || Candidate.edition_ != current_.edition_)
+        // Bare numbers default to chapters inside archives, but can also name books in a volume series.
+        const bool Compatible = Candidate.unit_ == current_.unit_ ||
+            (current_.unmarked_ && Candidate.unit_ == QStringLiteral("권")) ||
+            (Candidate.unmarked_ && current_.unit_ == QStringLiteral("권"));
+        if (!Compatible || Candidate.series_ != current_.series_ || Candidate.edition_ != current_.edition_)
             return;
         const auto& Position = Candidate.position_;
         if (std::get<0>(Position) < 0 || qAbs(std::get<0>(Position) - std::get<0>(current_.position_)) > 1 ||

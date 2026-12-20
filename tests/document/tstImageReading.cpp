@@ -2036,6 +2036,7 @@ private slots:
                 Numbers << QStringLiteral("%1").arg(Number, 2, 10, QLatin1Char('0'));
             return Numbers;
         };
+        QTest::newRow("last-with-unit") << QStringLiteral("황천의 츠가이 %1.zip") << QStringList{"10", "11", "12권"};
         QTest::newRow("numbers") << QStringLiteral("%1.zip") << Sequential(16);
         QTest::newRow("attached-number") << QStringLiteral("코믹%1.zip") << Sequential(12);
         QTest::newRow("dot-number") << QStringLiteral("Aa.%1.zip") << Sequential(12);
@@ -3381,23 +3382,31 @@ private slots:
     {
         QTest::addColumn<bool>("Hosted");
         QTest::addColumn<int>("Mode");
-        QTest::addColumn<QString>("Pattern");
+        QTest::addColumn<QString>("First");
+        QTest::addColumn<QString>("Last");
         const auto Bare = QStringLiteral("%1.zip");
         const auto Ebook = QStringLiteral("의룡.v%1.(eBook).zip");
-        QTest::newRow("editor-comic") << false << int(ImageReadingView::Comic) << Bare;
-        QTest::newRow("editor-webtoon") << false << int(ImageReadingView::Webtoon) << Bare;
-        QTest::newRow("viewer-comic") << true << int(ImageReadingView::Comic) << Bare;
-        QTest::newRow("viewer-webtoon") << true << int(ImageReadingView::Webtoon) << Bare;
-        QTest::newRow("editor-comic-ebook") << false << int(ImageReadingView::Comic) << Ebook;
-        QTest::newRow("viewer-comic-ebook") << true << int(ImageReadingView::Comic) << Ebook;
+        QTest::newRow("editor-comic") << false << int(ImageReadingView::Comic) << Bare.arg("09") << Bare.arg("10");
+        QTest::newRow("editor-webtoon") << false << int(ImageReadingView::Webtoon) << Bare.arg("09") << Bare.arg("10");
+        QTest::newRow("viewer-comic") << true << int(ImageReadingView::Comic) << Bare.arg("09") << Bare.arg("10");
+        QTest::newRow("viewer-webtoon") << true << int(ImageReadingView::Webtoon) << Bare.arg("09") << Bare.arg("10");
+        QTest::newRow("editor-comic-ebook") << false << int(ImageReadingView::Comic) << Ebook.arg("09") << Ebook.arg("10");
+        QTest::newRow("viewer-comic-ebook") << true << int(ImageReadingView::Comic) << Ebook.arg("09") << Ebook.arg("10");
+        const auto Tagged = QStringLiteral("허구추리 24권 [원본] [1500px].zip");
+        const auto Plain = QStringLiteral("허구추리 25권.zip");
+        const auto Eleven = QStringLiteral("황천의 츠가이 11.zip");
+        const auto Twelve = QStringLiteral("황천의 츠가이 12권.zip");
+        QTest::newRow("editor-mixed-unit") << false << int(ImageReadingView::Comic) << Eleven << Twelve;
+        QTest::newRow("viewer-mixed-unit") << true << int(ImageReadingView::Comic) << Eleven << Twelve;
+        QTest::newRow("editor-comic-tags") << false << int(ImageReadingView::Comic) << Tagged << Plain;
+        QTest::newRow("viewer-comic-tags") << true << int(ImageReadingView::Comic) << Tagged << Plain;
     }
     void comicVolumeUpdatesTabAndPersistsCover()
     {
         QFETCH(bool, Hosted);
         QFETCH(int, Mode);
-        QFETCH(QString, Pattern);
-        const auto First = Pattern.arg(QStringLiteral("09"));
-        const auto Last = Pattern.arg(QStringLiteral("10"));
+        QFETCH(QString, First);
+        QFETCH(QString, Last);
         QTemporaryDir Root;
         const auto OldConfig=qApp->property("documentViewsConfigDir");qApp->setProperty("documentViewsConfigDir",Root.filePath("config"));
         const auto Restore=qScopeGuard([&]{qApp->setProperty("documentViewsConfigDir",OldConfig);});
