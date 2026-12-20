@@ -7,6 +7,7 @@
 #include "HyperCommander/UIs/settingsDraft.hpp"
 #include "UniqueLibs/settings/fileColorRules.hpp"
 #include <fmwidgets/Button.h>
+#include <fmwidgets/DialogWidgets.h>
 #include <fmwidgets/ReorderList.h>
 #include <fmwidgets/TransferGraph.h>
 #include <QStringListModel>
@@ -984,6 +985,28 @@ private slots:
         Folder.findChild<QLineEdit*>("hc.operation.editor")->setText("../escape");
         QVERIFY(Folder.AcceptButton()->isEnabled());
         QCOMPARE(Folder.ResolvedTarget(), QString("D:\\escape"));
+    }
+    void operationSummaryRowAlignment()
+    {
+        // 선택 요약 줄: 본문의 다른 줄(선택 요약 문장)과 왼쪽 끝 · 글자 크기가 같고, 파일 목록이 넘긴 셸 아이콘을
+        // 왼쪽 끝부터 24 px 로 그린다(예전: 안쪽 12 · 13 px 글자 · 16 칸 종류 그림이라 작고 어긋나 보였다).
+        auto& Theme = fm::style::ThemeManager::instance();
+        Theme.setDesign(fm::style::Design::PaperFluent);
+        if (!Theme.isInstalled()) Theme.install(*qApp);
+        QPixmap Shell(24, 24); Shell.fill(QColor(0x12, 0x34, 0x56));
+        hc::ui::FileOperationDialogRequest Request{"hc.file.move", "D:/", "E:/target", {"AI"}, true};
+        Request.icons_ = {QIcon(Shell)}; Request.directories_ = {true};
+        hc::ui::FileOperationDialog Dialog(Request); Dialog.show(); QVERIFY(QTest::qWaitForWindowExposed(&Dialog));
+        auto* List = Dialog.findChild<fm::ui::FileSummaryList*>(); QVERIFY(List);
+        auto* Summary = Dialog.findChild<QLabel*>("hc.operation.summary"); QVERIFY(Summary);
+        QCOMPARE(List->mapTo(&Dialog, QPoint()).x(), Summary->mapTo(&Dialog, QPoint()).x());
+        QCOMPARE(QFontInfo(List->font()).pixelSize(), QFontInfo(Summary->font()).pixelSize());
+        QCOMPARE(List->items().size(), 1); QVERIFY(List->items().first().isDir); QVERIFY(!List->items().first().icon.isNull());
+        const auto Image = List->grab().toImage(); const qreal Ratio = Image.devicePixelRatio();
+        const int Middle = List->height() / 2;
+        for (const int X : {1, 12, 22})
+            QCOMPARE(Image.pixelColor(QPointF(X, Middle).toPoint() * Ratio).rgb(), QColor(0x12, 0x34, 0x56).rgb());
+        QVERIFY(Image.pixelColor(QPoint(26, Middle) * Ratio).rgb() != QColor(0x12, 0x34, 0x56).rgb());
     }
     void operationVisuals_data() { visualContract_data(); }
     void operationVisuals()

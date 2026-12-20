@@ -18,6 +18,7 @@
 #include <QPrinter>
 #include <QPrintDialog>
 #include <cstring>
+#include <fmstyle/StyleProps.h>
 #include <fmstyle/ThemeManager.h>
 Q_LOGGING_CATEGORY(hexViewLog, "hc.compare.hexview")
 namespace hc::compare
@@ -241,13 +242,19 @@ namespace hc::compare
         bindAction(View,tr("확대"),"Ctrl++",[this]{auto F=panes_[0]->font();F.setPointSize(std::min(32,F.pointSize()+1));SetTextFont(F);});bindAction(View,tr("축소"),"Ctrl+-",[this]{auto F=panes_[0]->font();F.setPointSize(std::max(7,F.pointSize()-1));SetTextFont(F);});
         bindAction(View,tr("글꼴 크기 초기화"),{},[this]{auto F=panes_[0]->font();F.setPointSize(10);SetTextFont(F);});
         auto* Toolbar=View->addAction(tr("도구 모음"));Toolbar->setCheckable(true);Toolbar->setChecked(true);connect(Toolbar,&QAction::toggled,this,[this](bool On){toolbar_->setVisible(On);});
-        toolbar_=new QToolBar;Root->addWidget(toolbar_);
+        // Carbon 시안 cp-09-hex: 단추 · 콤보 · 체크 상자 사이 8, 묶음(차이 이동 | 복사 | 저장 · 취소 | 보기 콤보 | 편집 체크) 사이 구분선.
+        // 스타일 기본 간격 2 는 글자 단추 사이에서는 안쪽 여백에 묻히지만 콤보 · 체크 상자는 거의 붙어 보였다.
+        toolbar_=new QToolBar;toolbar_->setObjectName("hexToolbar");Root->addWidget(toolbar_);
+        toolbar_->setProperty(fm::style::props::kToolBarItemSpacing,8);toolbar_->layout()->setSpacing(8);
         const auto Tool=[&](const QString& Text,std::function<void()> Slot){auto* A=toolbar_->addAction(Text);connect(A,&QAction::triggered,this,std::move(Slot));};
-        Tool(tr("이전 차이"),[this]{NavigateDifference(-1);});Tool(tr("다음 차이"),[this]{NavigateDifference(1);});Tool(tr("← 복사"),[this]{copyAcross(1);});Tool(tr("복사 →"),[this]{copyAcross(0);});Tool(tr("저장"),[this]{save(false);});Tool(tr("취소"),[this]{Cancel();});
-        alignment_=new QComboBox;alignment_->setObjectName("hexAlignment");alignment_->addItems({"none","fast","complete"});alignment_->setCurrentText(comparison_->mode_);alignment_->setToolTip(tr("None: 동일 오프셋 · Fast: 빠른 앵커 정렬 · Complete: 조밀한 앵커 정렬"));toolbar_->addWidget(alignment_);
-        width_=new QComboBox;width_->addItems({"8 bytes","16 bytes","32 bytes"});width_->setCurrentIndex(Preferences{}.Contains("hex/width")?std::clamp(Preferences{}.Value("hex/width").toInt(),0,2):1);toolbar_->addWidget(width_);
-        filter_=new QComboBox;filter_->setObjectName("hexFilter");filter_->addItems({tr("전체"),tr("차이"),tr("동일")});toolbar_->addWidget(filter_);
-        layout_=new QComboBox;layout_->addItems({tr("좌우"),tr("상하")});toolbar_->addWidget(layout_);
+        Tool(tr("이전 차이"),[this]{NavigateDifference(-1);});Tool(tr("다음 차이"),[this]{NavigateDifference(1);});toolbar_->addSeparator();
+        Tool(tr("← 복사"),[this]{copyAcross(1);});Tool(tr("복사 →"),[this]{copyAcross(0);});toolbar_->addSeparator();
+        Tool(tr("저장"),[this]{save(false);});Tool(tr("취소"),[this]{Cancel();});toolbar_->addSeparator();
+        // 콤보 폭은 시안 값(96 · 112 · 96 · 96)을 최소로 둔다 — 내용 폭에 맞추면 칸마다 길이가 들쭉날쭉했다.
+        alignment_=new QComboBox;alignment_->setObjectName("hexAlignment");alignment_->addItems({"none","fast","complete"});alignment_->setCurrentText(comparison_->mode_);alignment_->setToolTip(tr("None: 동일 오프셋 · Fast: 빠른 앵커 정렬 · Complete: 조밀한 앵커 정렬"));alignment_->setMinimumWidth(96);toolbar_->addWidget(alignment_);
+        width_=new QComboBox;width_->setObjectName("hexWidth");width_->addItems({"8 bytes","16 bytes","32 bytes"});width_->setCurrentIndex(Preferences{}.Contains("hex/width")?std::clamp(Preferences{}.Value("hex/width").toInt(),0,2):1);width_->setMinimumWidth(112);toolbar_->addWidget(width_);
+        filter_=new QComboBox;filter_->setObjectName("hexFilter");filter_->addItems({tr("전체"),tr("차이"),tr("동일")});filter_->setMinimumWidth(96);toolbar_->addWidget(filter_);
+        layout_=new QComboBox;layout_->setObjectName("hexLayout");layout_->addItems({tr("좌우"),tr("상하")});layout_->setMinimumWidth(96);toolbar_->addWidget(layout_);toolbar_->addSeparator();
         readOnly_=new QCheckBox(tr("읽기 전용"));readOnly_->setObjectName("hexReadOnly");readOnly_->setChecked(true);readOnly_->setEnabled(!request_.readOnlyInputs_);toolbar_->addWidget(readOnly_);insert_=new QCheckBox(tr("삽입"));toolbar_->addWidget(insert_);
         asciiInput_=new QCheckBox(tr("ASCII 입력")); asciiInput_->setObjectName("hexAsciiInput"); toolbar_->addWidget(asciiInput_);
         connect(asciiInput_, &QCheckBox::clicked, this, [this] { panes_[active_]->setFocus(Qt::ShortcutFocusReason); refresh(); });

@@ -185,6 +185,31 @@ private slots:
         auto* List=View.findChild<QListWidget*>("hexDifferenceList");QVERIFY(List);QVERIFY(List->count()>0);
         const QString Capture=qEnvironmentVariable("HC_HEX_CAPTURE");if(!Capture.isEmpty()){QDir().mkpath(Capture);View.SetOverviewVisible(true);Theme.setScheme(fm::style::ThemeManager::Scheme::Light);QTest::qWait(100);View.grab().save(Capture+"/hex-product-light.png");Theme.setScheme(fm::style::ThemeManager::Scheme::Dark);QTest::qWait(100);View.grab().save(Capture+"/hex-product-dark.png");}
     }
+    void toolbarSpacing()
+    {
+        // Carbon 시안 cp-09-hex: 도구 줄 항목 사이 8, 묶음(차이 이동 | 복사 | 저장 · 취소 | 콤보 | 체크 상자) 사이 구분선,
+        // 콤보 최소 폭 96 · 112 · 96 · 96. 스타일이 다시 적용되어도(테마 전환) 간격 8 을 유지한다.
+        auto& Theme=fm::style::ThemeManager::instance();Theme.setDesign(fm::style::Design::PaperFluent);Theme.install(*qobject_cast<QApplication*>(qApp));
+        auto C=CompareBinary({BinaryFromBytes("left"),BinaryFromBytes("right")},"none",{});
+        HexCompareView View({},C);View.resize(1500,800);View.show();QVERIFY(QTest::qWaitForWindowExposed(&View));QTRY_VERIFY_WITH_TIMEOUT(!View.Busy(),10000);
+        auto* Bar=View.findChild<QToolBar*>("hexToolbar");QVERIFY(Bar);QCOMPARE(Bar->layout()->spacing(),8);
+        int Separators=0;for(auto* A:Bar->actions())Separators+=A->isSeparator();QCOMPARE(Separators,4);
+        const auto Gap=[](const QWidget* L,const QWidget* R){return R->geometry().left()-L->geometry().right()-1;};
+        const auto Button=[Bar](const QString& Text)->QWidget*{for(auto* A:Bar->actions())if(A->text()==Text)return Bar->widgetForAction(A);return nullptr;};
+        auto* Previous=Button(QStringLiteral("이전 차이"));auto* Next=Button(QStringLiteral("다음 차이"));auto* CopyLeft=Button(QStringLiteral("← 복사"));
+        QVERIFY(Previous&&Next&&CopyLeft);QCOMPARE(Gap(Previous,Next),8);
+        const int SeparatorExtent=Bar->style()->pixelMetric(QStyle::PM_ToolBarSeparatorExtent,nullptr,Bar);QCOMPARE(Gap(Next,CopyLeft),8+SeparatorExtent+8);
+        const QList<QWidget*> Combos{View.findChild<QComboBox*>("hexAlignment"),View.findChild<QComboBox*>("hexWidth"),View.findChild<QComboBox*>("hexFilter"),View.findChild<QComboBox*>("hexLayout")};
+        const int Minimum[]{96,112,96,96};
+        for(int I=0;I<4;++I){QVERIFY(Combos[I]&&Combos[I]->isVisible());QVERIFY2(Combos[I]->width()>=Minimum[I],qPrintable(QString::number(Combos[I]->width())));if(I)QCOMPARE(Gap(Combos[I-1],Combos[I]),8);}
+        auto Checks=Bar->findChildren<QCheckBox*>();QCOMPARE(Checks.size(),3);
+        std::sort(Checks.begin(),Checks.end(),[](QWidget* L,QWidget* R){return L->x()<R->x();});
+        QCOMPARE(Gap(Combos[3],Checks[0]),8+SeparatorExtent+8);QCOMPARE(Gap(Checks[0],Checks[1]),8);QCOMPARE(Gap(Checks[1],Checks[2]),8);
+        // 테마 전환 · 스타일 다시 적용: QToolBarLayout 은 스타일 값을 다시 읽는다 — 막대 속성이 8 을 지킨다.
+        QEvent Change(QEvent::StyleChange);QApplication::sendEvent(Bar,&Change);QCOMPARE(Bar->layout()->spacing(),8);
+        Theme.setScheme(fm::style::ThemeManager::Scheme::Dark);QTRY_COMPARE(Bar->layout()->spacing(),8);
+        Theme.setScheme(fm::style::ThemeManager::Scheme::Light);
+    }
 };
 int main(int Argc,char** Argv)
 {

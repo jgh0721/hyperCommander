@@ -48,6 +48,7 @@
 #include <QBuffer>
 #include <QPainter>
 #include <QScrollArea>
+#include <QStyledItemDelegate>
 #include <QTabWidget>
 #include <QTableView>
 #include <QPushButton>
@@ -1608,6 +1609,33 @@ private slots:
         linked->setChecked(false); restored.findChild<QLineEdit*>("color_barModified")->setText("#fedcba");
         linked->setChecked(true); linked->setChecked(false); QCOMPARE(restored.findChild<QLineEdit*>("color_barModified")->text(), QString("#FEDCBA"));
         restored.reject();
+    }
+    void shortcutTableHasNoCellCursor()
+    {
+        // 행 단위 한 행 선택 표: 선택 채움이 현재 행을 보여 주므로 칸 하나만 두르는 커서 테두리를 그리지 않는다.
+        // 같은 칸을 포커스 있음 · 없음으로 그려 픽셀이 같은지 본다(기본 대리자는 스타일 커서를 그려 달라진다).
+        CompareSettingsDialog dialog(CompareSettings::Load(), nullptr); dialog.show(); QVERIFY(QTest::qWaitForWindowExposed(&dialog));
+        dialog.findChild<QTabWidget*>("compareSettingsTabs")->setCurrentIndex(2);
+        auto* keys = dialog.findChild<QTableWidget*>("shortcutTable"); QVERIFY(keys && keys->rowCount() > 0);
+        keys->setFocus(); keys->setCurrentCell(0, 1);
+        const auto paintCell = [keys](bool Focus) {
+            QStyleOptionViewItem option; option.initFrom(keys->viewport()); option.widget = keys;
+            option.rect = QRect(QPoint(), keys->visualRect(keys->model()->index(0, 1)).size());
+            option.state = QStyle::State_Enabled | QStyle::State_Active | QStyle::State_Selected | (Focus ? QStyle::State_HasFocus : QStyle::State_None);
+            option.font = keys->font(); option.fontMetrics = keys->fontMetrics();
+            QImage image(option.rect.size(), QImage::Format_ARGB32_Premultiplied); image.fill(Qt::transparent);
+            QPainter painter(&image); keys->itemDelegate()->paint(&painter, option, keys->model()->index(0, 1)); painter.end(); return image;
+        };
+        QCOMPARE(paintCell(true), paintCell(false));
+        QStyledItemDelegate plain; QStyleOptionViewItem probe; probe.initFrom(keys->viewport()); probe.widget = keys;
+        probe.rect = QRect(QPoint(), keys->visualRect(keys->model()->index(0, 1)).size());
+        const auto plainCell = [&](bool Focus) {
+            auto option = probe; option.state = QStyle::State_Enabled | QStyle::State_Active | QStyle::State_Selected | (Focus ? QStyle::State_HasFocus : QStyle::State_None);
+            QImage image(option.rect.size(), QImage::Format_ARGB32_Premultiplied); image.fill(Qt::transparent);
+            QPainter painter(&image); plain.paint(&painter, option, keys->model()->index(0, 1)); painter.end(); return image;
+        };
+        QVERIFY2(plainCell(true) != plainCell(false), "기본 대리자가 커서를 그리지 않으면 이 검사는 의미가 없다");
+        dialog.reject();
     }
     void customizationEditorColorsAndShortcuts()
     {

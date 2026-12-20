@@ -1,5 +1,6 @@
 ﻿#pragma once
 #include <QDialog>
+#include <QIcon>
 #include <QPointer>
 #include <QString>
 #include <QStringList>
@@ -112,6 +113,8 @@ private:
     QCheckBox *separate_, *paths_, *overwrite_;
     bool background_ = false;
 };
+// 파일 작업 대화상자의 선택 요약 줄 수. 아이콘은 이만큼만 모은다(전체 선택 수백만 행에서 아이콘을 읽지 않게).
+inline constexpr int FileOperationSummaryRows = 3;
 // Product request values are captured before entering the modal event loop.
 struct FileOperationDialogRequest
 {
@@ -127,6 +130,10 @@ struct FileOperationDialogRequest
     QString relativeBase_;
     // 평면 보기: 선택 항목이 기준 폴더 아래 하위 폴더에 있는 수. 0보다 크면 "폴더 구조 유지 · 한 폴더로 모으기"를 보인다.
     int flatFolders_ = 0;
+    // names_ 앞쪽 FileOperationSummaryRows 개와 같은 순서: 파일 목록이 이미 그린 셸 아이콘과 폴더 여부
+    // (선택 요약 줄에 그대로 그린다). 없으면 종류 그림. 위치 순 초기화를 쓰는 곳이 있어 맨 뒤에 둔다.
+    QList<QIcon> icons_;
+    QList<bool> directories_;
 };
 class FileOperationDialog final : public DialogShell
 {

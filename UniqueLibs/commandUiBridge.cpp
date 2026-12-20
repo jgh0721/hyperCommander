@@ -3283,6 +3283,12 @@ void CommandUiBridge::PromptFileOperation(const QString& Id, const QString& Sour
         if (Model->IsSearchResults() && DialogRequest.names_.isEmpty())
             DialogRequest.source_ = QFileInfo(QString::fromStdString(Entry->storageEntry_->locator_.root_)).absolutePath();
         DialogRequest.names_.append(Model->IsSearchResults() && Id != "hc.file.rename" ? Model->GetFileFullPath(At) : Entry->Name_);
+        if (DialogRequest.icons_.size() < hc::ui::FileOperationSummaryRows) {
+            // 선택 요약 줄은 파일 목록과 같은 셸 아이콘을 쓴다(목록 행 크기로 이미 읽은 그림 — 디스크를 다시 읽지 않는다).
+            const auto Decoration = At.data(Qt::DecorationRole);
+            DialogRequest.icons_.append(Decoration.typeId() == QMetaType::QIcon ? Decoration.value<QIcon>() : QIcon(Decoration.value<QPixmap>()));
+            DialogRequest.directories_.append(Entry->storageEntry_->directory_);
+        }
         if (Model->IsFlatListing() && (Id == "hc.file.copy" || Id == "hc.file.move")) {
             const auto Relative = hc::flat::RelativeParent(Model->FlatBase(), QString::fromStdString(Entry->storageEntry_->locator_.root_));
             if (!Relative.isEmpty()) FlatFolders.insert(Relative.toCaseFolded());

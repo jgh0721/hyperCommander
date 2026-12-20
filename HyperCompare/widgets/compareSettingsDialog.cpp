@@ -23,6 +23,7 @@
 #include <QScrollArea>
 #include "compareSettings.hpp"
 #include <QSpinBox>
+#include <QStyledItemDelegate>
 #include <QTableWidget>
 #include <QTabWidget>
 #include <QToolButton>
@@ -35,6 +36,19 @@ namespace hc::compare
     {
         QString keyText(const QList<QKeySequence>& Keys)
         { return Keys.isEmpty() ? QObject::tr("미지정") : Keys.first().toString(QKeySequence::NativeText) + (Keys.size() > 1 ? QObject::tr(" 외 %1개").arg(Keys.size() - 1) : QString{}); }
+        // 행 단위 · 한 행 선택 표: 현재 행은 선택 채움이 이미 보여 준다. 스타일이 칸마다 그리는 커서 테두리는
+        // 행 가운데 한 칸만 둘러 행 선택과 어긋나 보였으므로 그리지 않는다(폴더 비교 목록과 같은 처리).
+        class RowCursorDelegate final : public QStyledItemDelegate
+        {
+        public:
+            using QStyledItemDelegate::QStyledItemDelegate;
+            void paint(QPainter* Painter, const QStyleOptionViewItem& Option, const QModelIndex& Index) const override
+            {
+                auto Cell = Option;
+                Cell.state &= ~QStyle::State_HasFocus;
+                QStyledItemDelegate::paint(Painter, Cell, Index);
+            }
+        };
         class KeyCapture final : public QLineEdit
         {
         public:
@@ -154,6 +168,7 @@ namespace hc::compare
         auto* keyRow = new QHBoxLayout(); keysLayout->addLayout(keyRow, 1);
         keys_ = new QTableWidget(shortcuts); keys_->setObjectName("shortcutTable"); keys_->setColumnCount(3); keys_->setHorizontalHeaderLabels({tr("명령"), tr("현재 단축키"), tr("기본값")});
         keys_->setSelectionBehavior(QAbstractItemView::SelectRows); keys_->setSelectionMode(QAbstractItemView::SingleSelection); keys_->setEditTriggers(QAbstractItemView::NoEditTriggers);
+        keys_->setItemDelegate(new RowCursorDelegate(keys_));
         keys_->verticalHeader()->hide(); keys_->horizontalHeader()->setSectionResizeMode(QHeaderView::Fixed); keys_->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
         keys_->setColumnWidth(1, 145); keys_->setColumnWidth(2, 145); keys_->setMinimumHeight(300); keyRow->addWidget(keys_, 3);
         auto* detail = new QGroupBox(tr("선택한 명령"), shortcuts); auto* edit = new QVBoxLayout(detail); detail->setMinimumWidth(280); keyRow->addWidget(detail, 2);

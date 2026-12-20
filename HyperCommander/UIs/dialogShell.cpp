@@ -489,8 +489,13 @@ FileOperationDialog::FileOperationDialog(const FileOperationDialogRequest& Reque
     if (!Mkdir) {
         auto* Summary = new fm::ui::FileSummaryList(this);
         QList<fm::ui::FileSummaryList::Item> Items;
-        for (const auto& Name : Request.names_) Items.append({Name, {}});
-        Summary->setItems(Items); Summary->setMaxVisibleRows(3);
+        for (qsizetype At = 0; At < Request.names_.size(); ++At) {
+            fm::ui::FileSummaryList::Item Item{Request.names_[At], {}};
+            Item.isDir = Request.directories_.value(At);
+            Item.icon = Request.icons_.value(At);
+            Items.append(Item);
+        }
+        Summary->setItems(Items); Summary->setMaxVisibleRows(FileOperationSummaryRows);
         Summary->setAccessibleName(Request.names_.join(QStringLiteral(", ")));
         BodyLayout()->addWidget(Summary);
     }
