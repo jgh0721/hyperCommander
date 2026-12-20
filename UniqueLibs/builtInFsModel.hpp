@@ -9,6 +9,7 @@
 #include "commonLibs/columns/columnQueryEngine.hpp"
 #include "commonLibs/columns/columnSort.hpp"
 #include "commonLibs/columns/columnGrouping.hpp"
+#include "commonLibs/columns/pathRowIndex.hpp"
 #include "qtWorkspaceState.hpp"
 #include "qtDirectoryTracker.hpp"
 #include "qtPagedStorage.hpp"
@@ -399,6 +400,8 @@ private:
     // 평면 보기: 큰 목록이 늘어나는 동안 순위는 직전 반영 비용의 4배(최소 1초) 간격으로만 반영한다.
     // 그 사이 도착한 결과는 마지막 것만 두었다가 rankApplyTimer_로 반영한다.
     static constexpr qint64 FlatRankApplyMinMs = 1000;
+    // 입력이 이어져도 이 간격마다는 순위를 반영한다(열거 중에만 미룬다).
+    static constexpr qint64 FlatRankInputDeferMs = 5000;
     QTimer rankApplyTimer_;
     QElapsedTimer rankApply_;
     qint64 rankApplyCostMs_ = 0;
@@ -421,8 +424,12 @@ private:
     // True when a value of these families can move rows: sort, grouping or their templates use it.
     bool orderUsesFamilies(const QSet<QString>& Families) const;
     // Rows by query path, rebuilt after structural changes; a stale or missing hit rebuilds once.
+    // 끝에 붙은 행(평면 · 검색 결과의 묶음)은 다시 만들지 않고 이어 붙인다. 찾은 행은 queryPath로 다시 확인한다.
     void rebuildQueryRows();
-    QHash<QString, QVector<int>> queryRows_, scriptRows_;
+    void extendQueryRows();
+    void indexQueryRow(int Row, const QString* Identity = nullptr);
+    hc::columns::PathRowIndex queryRows_;
+    QHash<QString, QVector<int>> scriptRows_;
     bool queryRowsValid_ = false;
     hc::settings::FileRuleInput fileRuleInput(const nsHC::TySpFileSource& Item) const;
     // Drawn: the row is being painted or is in the viewport; other rows only ask for slow values ahead.

@@ -782,6 +782,7 @@ qt_add_executable(hc_column_tests tstColumnWidths.cpp
     ../commonLibs/columns/columnContracts.hpp
     ../commonLibs/columns/builtInColumns.hpp
     ../commonLibs/columns/columnProfileStorage.hpp
+    ../commonLibs/columns/pathRowIndex.hpp
     ../commonLibs/view/columnWidthCodec.hpp ../commonLibs/view/columnWidthPolicy.hpp ../commonLibs/view/listIconSize.hpp ../UniqueLibs/columnWidthSettings.hpp)
 target_include_directories(hc_column_tests PRIVATE ${PROJECT_SOURCE_DIR})
 target_compile_options(hc_column_tests PRIVATE $<$<COMPILE_LANG_AND_ID:CXX,MSVC>:/utf-8>)
@@ -796,10 +797,10 @@ target_link_libraries(hc_sort_rank_tests PRIVATE Qt6::Test Qt6::Core Qt6::Gui)
 add_test(NAME hc.sortRanks COMMAND hc_sort_rank_tests)
 set_tests_properties(hc.sortRanks PROPERTIES TIMEOUT 120)
 
-qt_add_executable(hc_flat_listing_tests tstFlatListing.cpp ../UniqueLibs/flatListingSession.hpp ../UniqueLibs/storageProviders.cpp ../UniqueLibs/storageProviders.hpp)
+qt_add_executable(hc_flat_listing_tests tstFlatListing.cpp ../UniqueLibs/flatListingSession.hpp ../UniqueLibs/inputGate.cpp ../UniqueLibs/storageProviders.cpp ../UniqueLibs/storageProviders.hpp)
 target_include_directories(hc_flat_listing_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${PROJECT_SOURCE_DIR} ${PROJECT_SOURCE_DIR}/UniqueLibs ${PROJECT_SOURCE_DIR}/commonLibs ${PROJECT_SOURCE_DIR}/HyperCommander)
 target_compile_options(hc_flat_listing_tests PRIVATE $<$<COMPILE_LANG_AND_ID:CXX,MSVC>:/utf-8>)
-target_link_libraries(hc_flat_listing_tests PRIVATE Qt6::Test Qt6::Concurrent)
+target_link_libraries(hc_flat_listing_tests PRIVATE Qt6::Test Qt6::Concurrent Qt6::Widgets)
 add_test(NAME hc.flatListing COMMAND hc_flat_listing_tests)
 set_tests_properties(hc.flatListing PROPERTIES TIMEOUT 60)
 

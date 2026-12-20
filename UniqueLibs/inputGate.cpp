@@ -39,6 +39,7 @@ namespace hc::ui
                 return *Clock;
             }
             qint64 Since() const { return last_.isValid() ? last_.elapsed() : -1; }
+            void Note() { last_.start(); }
         private:
             InputClock() {
                 paintDeadline_.setSingleShot(true); paintDeadline_.setInterval(16);
@@ -110,6 +111,12 @@ namespace hc::ui
     {
         Q_ASSERT(QThread::isMainThread());
         return InputClock::Instance().Since();
+    }
+
+    void InputGate::NoteNavigation()
+    {
+        Q_ASSERT(QThread::isMainThread());
+        InputClock::Instance().Note();
     }
 
     bool InputGate::Busy(int QuietMs)

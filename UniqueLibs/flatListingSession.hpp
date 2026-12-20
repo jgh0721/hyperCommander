@@ -1,6 +1,7 @@
 ﻿#pragma once
 #include "storageProviders.hpp"
 #include "ProductContants.hpp"
+#include "inputGate.hpp"
 #include <QCoreApplication>
 #include <QDir>
 #include <QElapsedTimer>
@@ -222,15 +223,21 @@ private:
         flush_.start(backlog_ ? BacklogPauseMs : !published_ || inputDone_ ? 0 : int(qMax<qint64>(0, interval_ - lastFlush_.elapsed())));
     }
     // 한 번에 넘길 항목 수: 직전 반영의 행당 비용으로 PublishBudgetNs 안에 끝나는 양.
-    std::size_t chunkRows() const
+    // 키 입력 중에는 키 반복 간격(약 33 ms) 안에 끝나는 작은 묶음만 넘긴다.
+    std::size_t chunkRows(bool Input) const
     {
+        if (Input) return rowCostNs_ ? std::clamp<std::size_t>(std::size_t(InputBudgetNs / rowCostNs_), MinInputChunkRows, MinChunkRows) : MinInputChunkRows;
         if (!rowCostNs_) return MinChunkRows;
         return std::clamp<std::size_t>(std::size_t(PublishBudgetNs / rowCostNs_), MinChunkRows, MaxChunkRows);
     }
     void publish(std::size_t Limit = 0)
     {
         if (cancelled_ || ready_.empty()) return;
-        const auto Take = std::min(Limit ? Limit : chunkRows(), readyCount_);
+        // 방향키 · 휠 입력이 이어지는 동안은 행을 넘기지 않는다(묶음 하나가 4,096행 이상이면 0.1초를 넘겨 키 반복을 놓친다).
+        // 입력이 계속되어도 InputDeferMs마다 작은 묶음은 넘겨 목록이 멈춰 있지 않게 한다. Everything 결과와 같은 규칙이다.
+        const bool Input = published_ && hc::ui::InputGate::Busy();
+        if (Input && lastFlush_.elapsed() < InputDeferMs) { flush_.start(hc::ui::InputGate::DefaultQuietMs); return; }
+        const auto Take = std::min(Limit ? Limit : chunkRows(Input), readyCount_);
         Entries Items;
         if (ready_.size() == 1 && !readyOffset_ && ready_.front().size() <= Take) { Items = std::move(ready_.front()); ready_.pop_front(); }
         else {
@@ -251,8 +258,9 @@ private:
         if (append_) append_(std::move(Items));
         if (cancelled_) return;
         // 행 수에 비례하지 않는 비용까지 행당으로 나누므로 큰 목록일수록 보수적으로 잘린다.
+        // 입력 중의 작은 묶음은 고정 비용이 커 보이므로 추정에 넣지 않는다.
         const auto PerRow = std::max<qint64>(1, Cost.nsecsElapsed() / qint64(std::max<std::size_t>(1, Count)));
-        rowCostNs_ = rowCostNs_ ? (rowCostNs_ + PerRow) / 2 : PerRow;
+        if (!Input || !rowCostNs_) rowCostNs_ = rowCostNs_ ? (rowCostNs_ + PerRow) / 2 : PerRow;
         lastFlush_.restart(); schedule(); notify();
     }
     void clearReady()
@@ -282,9 +290,9 @@ private:
     std::shared_ptr<storage::IStorageProvider> provider_;
     ListingOptions options_;
     std::shared_ptr<Shared> shared_;
-    static constexpr qint64 PublishBudgetNs = 50'000'000;
-    static constexpr std::size_t MinChunkRows = 4096, MaxChunkRows = 65536;
-    static constexpr int BacklogPauseMs = 10;
+    static constexpr qint64 PublishBudgetNs = 50'000'000, InputBudgetNs = 12'000'000;
+    static constexpr std::size_t MinChunkRows = 4096, MaxChunkRows = 65536, MinInputChunkRows = 256;
+    static constexpr int BacklogPauseMs = 10, InputDeferMs = 1000;
     QTimer flush_, drain_;
     QElapsedTimer lastFlush_, statusTimer_;
     // 받은 묶음 그대로. readyOffset_은 맨 앞 묶음에서 이미 넘긴 항목 수다.

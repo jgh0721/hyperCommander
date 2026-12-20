@@ -700,9 +700,18 @@ CFSModel::CFSModel()
     // Finished values wait while the user types or clicks, so navigation is never queued behind them.
     hc::ui::InputGate::SinceInput();
     columnQueries_->DeferWhile = [] { return hc::ui::InputGate::Busy(); };
-    connect(this, &QAbstractItemModel::modelReset, this, [this] { queryRowsValid_ = false; });
+    // 빈 목록은 바로 유효한 빈 색인이다. 평면 · 검색 결과는 빈 목록에서 시작해 묶음마다 이어 붙는다.
+    connect(this, &QAbstractItemModel::modelReset, this, [this] {
+        if (vecNode_.empty()) { queryRows_.Clear(); scriptRows_.clear(); queryRowsValid_ = true; }
+        else queryRowsValid_ = false;
+    });
     connect(this, &QAbstractItemModel::layoutChanged, this, [this] { queryRowsValid_ = false; });
-    connect(this, &QAbstractItemModel::rowsInserted, this, [this] { queryRowsValid_ = false; });
+    // 끝에 붙은 행은 바로 색인에 이어 붙인다(행당 해시 한 번). 값이 처음 도착할 때 300만 행을 한꺼번에 만들면
+    // 1초 멈췄다. 그 밖의 삽입은 행 번호가 밀리므로 다음 조회 때 다시 만든다.
+    connect(this, &QAbstractItemModel::rowsInserted, this, [this](const QModelIndex& Parent, int, int Last) {
+        if (Parent.isValid() || Last != int(vecNode_.size()) - 1) queryRowsValid_ = false;
+        else if (queryRowsValid_) extendQueryRows();
+    });
     connect(this, &QAbstractItemModel::rowsRemoved, this, [this] { queryRowsValid_ = false; });
     connect(this, &QAbstractItemModel::rowsMoved, this, [this] { queryRowsValid_ = false; });
     connect(&hc::columns::PluginFields::Instance(), &hc::columns::PluginFields::Changed, this, [this] {
@@ -2435,7 +2444,7 @@ void CFSModel::prepareSortRows(quint64 Generation)
     // 열 재연결 직후 화면 값이 도착해도 전체 행의 경로 색인을 한꺼번에 만들지 않는다.
     const bool Indexing = !queryRowsValid_;
     if (!Start && Indexing) {
-        queryRows_.clear(); queryRows_.reserve(sortSubmitted_);
+        queryRows_.Clear(std::size_t(sortSubmitted_));
         scriptRows_.clear();
     }
     // 모델·캐시는 GUI 스레드 소유다. 값의 사본만 넘기고 다음 조각은 입력 처리 뒤에 만든다.
@@ -2450,10 +2459,7 @@ void CFSModel::prepareSortRows(quint64 Generation)
         }
         bool Pending = false;
         Rows.append(makeSortRow(Row, false, Pending));
-        if (Indexing) {
-            if (const auto Path = queryPath(vecNode_[Row]); !Path.isEmpty()) queryRows_[Path].append(Row);
-            if (!columnView_.profile_.scripts_.isEmpty()) scriptRows_[Rows.back().id_].append(Row);
-        }
+        if (Indexing) indexQueryRow(Row, &Rows.back().id_);
         collector_.Add(Pending);
     } while (collector_.Count() < sortSubmitted_ && Slice.elapsed() < 16);
     const bool More = collector_.Count() < sortSubmitted_;
@@ -2560,16 +2566,23 @@ bool CFSModel::deferFlatRanks(quint64 Generation, int Rows, QVector<int>& Ranks)
     if (resultSource_ != ResultSource::Flat || Rows < LargeQueryRows || !rankApply_.isValid()) return false;
     if (!IsFlatRunning() && Rows >= sortSubmitted_) return false;
     const qint64 Wait = qMax(FlatRankApplyMinMs, rankApplyCostMs_ * 4) - rankApply_.elapsed();
-    if (Wait <= 0 && Rows >= sortSubmitted_) return false;
+    // 방향키 입력 중에는 행이 자리를 옮기지 않게 미룬다(반영 한 번이 300만 행에서 0.3초다). applyDeferredRanks가 상한을 둔다.
+    const bool Input = hc::ui::InputGate::Busy();
+    if (Wait <= 0 && Rows >= sortSubmitted_ && !Input) return false;
     deferredRanks_ = std::move(Ranks); deferredRows_ = Rows; deferredGeneration_ = Generation;
     // 더 새 결과가 오고 있으면(Rows < 제출한 행 수) 그것을 기다리되, 간격이 지나면 지금 것으로 임시 정렬을 보인다.
-    if (!rankApplyTimer_.isActive()) rankApplyTimer_.start(int(qBound<qint64>(0, Wait, FlatRankApplyMinMs * 60)));
+    if (!rankApplyTimer_.isActive())
+        rankApplyTimer_.start(int(qBound<qint64>(Input ? hc::ui::InputGate::DefaultQuietMs : 0, Wait, FlatRankApplyMinMs * 60)));
     return true;
 }
 
 void CFSModel::applyDeferredRanks()
 {
     if (deferredRanks_.isEmpty()) return;
+    if (IsFlatRunning() && hc::ui::InputGate::Busy() && rankApply_.elapsed() < FlatRankInputDeferMs) {
+        rankApplyTimer_.start(hc::ui::InputGate::DefaultQuietMs);
+        return;
+    }
     auto Ranks = std::exchange(deferredRanks_, {});
     if (deferredGeneration_ != sortGeneration_ || sortStopped_ || loading_ || deferredRows_ > vecNode_.size() || sortSubmittedSorts_ != columnSorts_) return;
     applySortRanks(deferredRows_, std::move(Ranks));
@@ -4116,16 +4129,28 @@ bool CFSModel::orderUsesFamilies(const QSet<QString>& Families) const
     return false;
 }
 
+void CFSModel::indexQueryRow(int Row, const QString* Identity)
+{
+    // 행은 0부터 차례로만 들어온다. queryPath()가 비는 행(상위 폴더 · 로컬/SMB 밖)은 자리만 차지한다.
+    if (Row != queryRows_.Count()) return;
+    const auto& Item = vecNode_[Row];
+    const auto* Entry = Item->storageEntry_ && Item->Name_ != ".." ? &*Item->storageEntry_ : nullptr;
+    const bool Queryable = Entry && (Entry->locator_.kind_ == hc::storage::LocatorKind::Local || Entry->locator_.kind_ == hc::storage::LocatorKind::Smb);
+    queryRows_.Append(Queryable ? std::string_view(Entry->locator_.root_) : std::string_view{});
+    if (!columnView_.profile_.scripts_.isEmpty())
+        scriptRows_[Identity ? *Identity : Item->storageEntry_ ? hc::workspace::SelectionKey(*Item->storageEntry_) : Item->Name_].append(Row);
+}
+
+void CFSModel::extendQueryRows()
+{
+    for (int Row = queryRows_.Count(); Row < vecNode_.size(); ++Row) indexQueryRow(Row);
+}
+
 void CFSModel::rebuildQueryRows()
 {
-    queryRows_.clear(); queryRows_.reserve(vecNode_.size());
+    queryRows_.Clear(std::size_t(vecNode_.size()));
     scriptRows_.clear();
-    for (int Row = 0; Row < vecNode_.size(); ++Row) {
-        const auto& Item = vecNode_[Row];
-        if (const auto Path = queryPath(Item); !Path.isEmpty()) queryRows_[Path].append(Row);
-        if (!columnView_.profile_.scripts_.isEmpty())
-            scriptRows_[Item->storageEntry_ ? hc::workspace::SelectionKey(*Item->storageEntry_) : Item->Name_].append(Row);
-    }
+    extendQueryRows();
     queryRowsValid_ = true;
 }
 
@@ -4145,13 +4170,14 @@ void CFSModel::columnResultsReady(const QSet<QString>& Paths)
     const bool Preparing = querySort_ && !sortStopped_ && collector_.Count() < sortSubmitted_;
     const bool Fresh = !queryRowsValid_;
     if (Fresh && !Preparing) rebuildQueryRows();
+    else if (!Preparing) extendQueryRows();
     const auto Lookup = [&] {
         bool Missing = false;
         for (const auto& Path : Paths) {
             if (Path.startsWith('{')) continue;
             bool Found = false;
-            if (const auto It = queryRows_.constFind(Path); It != queryRows_.cend())
-                for (const int Row : *It) if (Row < vecNode_.size() && queryPath(vecNode_[Row]) == Path) { Matched.insert(Row); Found = true; }
+            const auto Utf8 = Path.toStdString();
+            queryRows_.ForEach(Utf8, [&](int Row) { if (Row < vecNode_.size() && queryPath(vecNode_[Row]) == Path) { Matched.insert(Row); Found = true; } });
             Missing |= !Found;
         }
         return Missing;

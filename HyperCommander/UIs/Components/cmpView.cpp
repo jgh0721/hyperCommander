@@ -3620,6 +3620,8 @@ bool CGridView::eventFilter( QObject* Watched, QEvent* Event )
         const bool ShiftNavigation = hc::ui::FileRowSelection::NavigationKey(Key->keyCombination());
         if (ShiftNavigation || hc::ui::CommandId(TyStCommandMgr::GetInstance()->Retrieve().value(Key->keyCombination())) == "hc.selection.invert") {
             Event->accept(); resetRenameClicks();
+            // 선택 반전도 커서를 다음 항목으로 옮긴다. 방향키처럼 그동안 평면 · 검색 결과와 순위 반영을 미루게 알린다.
+            hc::ui::InputGate::NoteNavigation();
             if (!Key->isAutoRepeat()) selectionHeldKey_ = Key->key();
             queueSelectionKey(Key->keyCombination()); return true;
         }

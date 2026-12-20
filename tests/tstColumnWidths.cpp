@@ -12,6 +12,7 @@
 #include "commonLibs/columns/sortCollector.hpp"
 #include "commonLibs/columns/sortRankWorker.hpp"
 #include "commonLibs/columns/columnGrouping.hpp"
+#include "commonLibs/columns/pathRowIndex.hpp"
 #include <atomic>
 #include <thread>
 #include <limits>
@@ -1267,6 +1268,28 @@ private slots:
         QVERIFY(!SaveWidths(Settings, "view", Unknown));
         QVERIFY(Settings.Read(hc::settings::Section::Columns).toObject()["view"].toObject()["version"].toInt() == 2);
         QVERIFY(!DecodeWidth(QJsonObject{{"unit", "percent"}, {"mode", "fixed"}, {"value", "25"}}));
+    }
+    void pathRowIndexAppends()
+    {
+        // 조회 경로 → 행: 행을 붙여도 앞 행은 그대로 찾는다(묶음마다 다시 만들지 않는다). 경로가 없는 행은 자리만 차지하고,
+        // 같은 경로가 둘이면 둘 다 찾는다. 구분자는 같게 보므로 QDir::toNativeSeparators를 거친 경로와 해시가 같다.
+        hc::columns::PathRowIndex Index;
+        const auto Rows = [&](std::string_view Path) { QList<int> Found; Index.ForEach(Path, [&](int Row) { Found.append(Row); }); return Found; };
+        Index.Append("C:\\a\\x.txt"); Index.Append({}); Index.Append("C:\\a\\y.txt");
+        QCOMPARE(Index.Count(), 3);
+        QCOMPARE(Rows("C:\\a\\x.txt"), QList<int>{0});
+        QCOMPARE(Rows("C:/a/y.txt"), QList<int>{2});
+        QVERIFY(Rows("C:\\a\\z.txt").isEmpty());
+        const std::string Korean = QString("D:/자료/한글 이름.txt").toStdString();
+        QCOMPARE(hc::columns::PathRowIndex::Hash(QDir::toNativeSeparators(QString::fromStdString(Korean)).toStdString()), hc::columns::PathRowIndex::Hash(Korean));
+        Index.Append("C:\\a\\x.txt");
+        QCOMPARE(Rows("C:\\a\\x.txt"), (QList<int>{3, 0}));
+        for (int Row = 0; Row < 100000; ++Row) Index.Append(QString("D:\\f\\%1").arg(Row).toStdString());
+        QCOMPARE(Rows("D:\\f\\99999"), QList<int>{4 + 99999});
+        QCOMPARE(Rows("C:\\a\\y.txt"), QList<int>{2});
+        Index.Clear(16);
+        QCOMPARE(Index.Count(), 0); QVERIFY(Rows("C:\\a\\x.txt").isEmpty());
+        Index.Append("C:\\a\\y.txt"); QCOMPARE(Rows("C:\\a\\y.txt"), QList<int>{0});
     }
 };
 QTEST_MAIN(ColumnTests)

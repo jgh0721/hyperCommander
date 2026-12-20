@@ -1,5 +1,7 @@
 ﻿#include "UniqueLibs/flatListingSession.hpp"
+#include "UniqueLibs/inputGate.hpp"
 #include "UniqueLibs/storageProviders.hpp"
+#include <QKeyEvent>
 #include <QtTest>
 
 using namespace hc;
@@ -126,6 +128,42 @@ private slots:
         QCOMPARE(Total, std::size_t(Count)); QCOMPARE(Seen.size(), Count); QCOMPARE(Session.CurrentStatus().published_, quint64(Count));
         QVERIFY2(Largest <= 4096, QByteArray::number(qulonglong(Largest)));
         QVERIFY(Batches >= 3);
+    }
+    void publishWaitsForNavigationInput()
+    {
+        // 방향키가 이어지는 동안은 행을 넘기지 않는다(4,096행 묶음 하나가 0.1초를 넘겨 키 반복을 놓쳤다).
+        // 입력이 계속되어도 1초마다 키 반복 간격 안에 끝나는 작은 묶음은 넘기고, 입력이 멈추면 나머지가 모두 도착한다.
+        (void)hc::ui::InputGate::SinceInput();
+        QTemporaryDir Dir; QVERIFY(Dir.isValid());
+        constexpr int Count = 9000;
+        for (int Index = 0; Index < Count; ++Index) { QFile Out(Dir.filePath(QString("k%1.txt").arg(Index, 5, 10, QChar('0')))); QVERIFY(Out.open(QIODevice::WriteOnly)); }
+        const auto Base = flat::NormalizedBase(Dir.path());
+        flat::ListingOptions Options; Options.base_ = Base; Options.roots_ = {{storage::LocatorKind::Local, Base.toStdString()}};
+        flat::ListingSession Session(nullptr, storage::MakeNativeReadProvider(storage::LocatorKind::Local), Options);
+        QObject Target; QElapsedTimer Clock; bool Typing = false; qint64 TypingFrom = -1; std::size_t Total = 0;
+        QList<QPair<qint64, std::size_t>> DuringInput;
+        const auto Press = [&] { QKeyEvent Key(QEvent::KeyPress, Qt::Key_Down, Qt::NoModifier); QCoreApplication::sendEvent(&Target, &Key); };
+        Session.append_ = [&](auto Entries) {
+            Total += Entries.size();
+            if (Typing) DuringInput.append({Clock.elapsed() - TypingFrom, Entries.size()});
+            QThread::usleep(qulonglong(Entries.size()) * 20);
+            // 첫 묶음이 보인 직후부터 키를 30 ms 간격(자동 반복)으로 누른다.
+            if (TypingFrom < 0) { Typing = true; TypingFrom = Clock.elapsed(); Press(); }
+        };
+        QTimer Repeat; Repeat.setInterval(30); connect(&Repeat, &QTimer::timeout, &Target, [&] { if (Typing) Press(); });
+        Clock.start(); Repeat.start(); Session.Start(10);
+        QTRY_VERIFY_WITH_TIMEOUT(TypingFrom >= 0, 15000);
+        while (Clock.elapsed() - TypingFrom < 1800) QTest::qWait(10);
+        Typing = false; Repeat.stop();
+        QVERIFY(Total < std::size_t(Count));
+        QTRY_VERIFY_WITH_TIMEOUT(!Session.Running(), 30000);
+        QCOMPARE(Total, std::size_t(Count)); QCOMPARE(Session.CurrentStatus().published_, quint64(Count));
+        // 입력 첫 0.8초에는 넘기지 않는다. 1초 상한에서는 작은 묶음(행당 20 µs → 12 ms 예산이면 약 600행)만 넘긴다.
+        QVERIFY(!DuringInput.isEmpty());
+        for (const auto& [At, Size] : DuringInput) {
+            QVERIFY2(At >= 800, QByteArray::number(At));
+            QVERIFY2(Size <= 1024, QByteArray::number(qulonglong(Size)));
+        }
     }
     void stopPublishesFoundInChunks()
     {

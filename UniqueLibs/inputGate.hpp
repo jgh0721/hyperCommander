@@ -22,5 +22,7 @@ namespace hc::ui
         static bool Busy(int QuietMs = DefaultQuietMs);
         // Milliseconds since the last navigation, auto-repeated key or wheel event, or -1 before any.
         static qint64 SinceInput();
+        // A command key that also moves the cursor (선택 반전 후 다음 항목, 기본 Space) starts the same quiet period.
+        static void NoteNavigation();
     };
 }
