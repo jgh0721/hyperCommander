@@ -53,13 +53,15 @@ if ($Product.epubInventorySha256) {
 # Files of the previous installation, used to remove what the new layout no longer ships.
 $PreviousInventory = Join-Path $Destination 'product-inventory.json'
 $Previous = if (Test-Path -LiteralPath $PreviousInventory) { Get-Content -LiteralPath $PreviousInventory -Raw -Encoding UTF8 | ConvertFrom-Json } else { $null }
+$OfficeFiles = @('office-engine.embed.js','index.html','office.js','editorAdapter.js','LICENSE.txt','THIRD_PARTY_LICENSES.txt') |
+    ForEach-Object { 'Libs/Office/' + $_ }
 $Files = [Collections.Generic.List[string]]::new()
 $Hashes = [Collections.Generic.Dictionary[string,string]]::new([StringComparer]::OrdinalIgnoreCase)
 foreach ($Entry in $Product.files) {
     $Relative = [string]$Entry.path
     if (-not (Test-UpdateOwnedPath $Relative $Ownership) -or $Relative -match '(^/|^[A-Za-z]:|(^|/)\.\.(/|$))' -or $Relative.Contains('\') -or
-        ($Relative -notmatch '^(HyperCommander(?:Admin|Updater)?\.exe|HyperEditor\.exe|Libs/RootFiles/(?:HyperCompare(?:Cli)?|hc-markdown-render|hc-rst-preview|hc-indexd|HyperEpubWeb)\.exe|QtWebEngineProcess\.exe|hc-(?:plugin-host-x64|plugin-inspect|search-index)\.exe|(?:Qt6|vcruntime|msvcp|concrt|d3dcompiler_|opengl32sw|pdfium)[A-Za-z0-9_.]*\.dll|Libs/(?:platforms|imageformats|iconengines|styles|generic|networkinformation|tls|sqldrivers|printsupport|multimedia|ffmpeg)/[A-Za-z0-9_.-]+\.dll|Libs/translations/[A-Za-z0-9_.-]+\.qm|Libs/(?:resources|translations/qtwebengine_locales)/[^:]+|Libs/Fonts/D2Coding\.rcc|Licenses/[^:]+|Addons/WCX/IsoImage/[^:]+|Addons/WLX/HyperViewer/[^:]+|Third-Party/(?:SevenZip|AlzEgg)/[^:]+)$' -and $Relative -cne 'Libs/libheif/libheif.dll' -and -not ($Relative.StartsWith($Floor.carrier) -and $Floor.carried -ccontains $Relative.Substring($Floor.carrier.Length)) -and -not $RhwpPins.ContainsKey($Relative) -and -not $EpubPins.ContainsKey($Relative)) -or
-        $Relative -match '(^|/)Qt6Test' -or $Entry.sha256 -notmatch '^[A-Fa-f0-9]{64}$' -or $Hashes.ContainsKey($Relative)) {
+        ($Relative -notmatch '^(HyperCommander(?:Admin|Updater)?\.exe|HyperEditor\.exe|Libs/RootFiles/(?:HyperCompare(?:Cli)?|hc-markdown-render|hc-rst-preview|hc-indexd|HyperEpubWeb)\.exe|QtWebEngineProcess\.exe|hc-(?:plugin-host-x64|plugin-inspect|search-index)\.exe|(?:Qt6|vcruntime|msvcp|concrt|d3dcompiler_|opengl32sw|pdfium)[A-Za-z0-9_.]*\.dll|Libs/(?:platforms|imageformats|iconengines|styles|generic|networkinformation|tls|sqldrivers|printsupport|multimedia|ffmpeg)/[A-Za-z0-9_.-]+\.dll|Libs/translations/[A-Za-z0-9_.-]+\.qm|Libs/(?:resources|translations/qtwebengine_locales)/[^:]+|Libs/Fonts/D2Coding\.rcc|Licenses/[^:]+|Addons/WCX/IsoImage/[^:]+|Libs/ExifTool/exiftool\.exe|Libs/ExifTool/exiftool_files/[^:]+|Libs/XMPToolkit/hc-xmp\.dll|Addons/WLX/HyperViewer/[^:]+|Third-Party/(?:SevenZip|AlzEgg)/[^:]+)$' -and $Relative -cne 'Libs/libheif/libheif.dll' -and $Relative -cne 'Libs/Chromaprint/chromaprint.dll' -and -not ($Relative.StartsWith($Floor.carrier) -and $Floor.carried -ccontains $Relative.Substring($Floor.carrier.Length)) -and $Relative -cnotin $OfficeFiles -and -not $RhwpPins.ContainsKey($Relative) -and -not $EpubPins.ContainsKey($Relative)) -or
+        $Relative -match '(^|/)Qt6Test' -or $Relative -match '^Libs/ExifTool/exiftool_files/lib/(?:auto/)?Math/BigInt/GMP(?:/|\.pm$)' -or $Entry.sha256 -notmatch '^[A-Fa-f0-9]{64}$' -or $Hashes.ContainsKey($Relative)) {
         throw "Invalid product inventory entry: $Relative"
     }
     $InputFile = Join-Path $Source $Relative
@@ -69,7 +71,7 @@ foreach ($Entry in $Product.files) {
     $Files.Add($Relative); $Hashes.Add($Relative, $Entry.sha256)
 }
 $ViewerPackage = 'Addons/WLX/HyperViewer/'
-foreach ($Required in @(@('HyperCommander.exe','HyperEditor.exe','Libs/libheif/libheif.dll','Libs/platforms/qwindows.dll','pdfium.dll',($ViewerPackage + 'hyperviewer.json'),($ViewerPackage + 'source-lock.json')) +
+foreach ($Required in @(@('HyperCommander.exe','HyperEditor.exe','Libs/libheif/libheif.dll','Libs/Chromaprint/chromaprint.dll','Libs/XMPToolkit/hc-xmp.dll','Libs/ExifTool/exiftool.exe','Libs/ExifTool/exiftool_files/perl532.dll','Libs/ExifTool/exiftool_files/exiftool.pl','Licenses/HyperTag/NOTICE.txt','Libs/platforms/qwindows.dll','pdfium.dll',($ViewerPackage + 'hyperviewer.json'),($ViewerPackage + 'source-lock.json')) +
         @($Floor.carried | ForEach-Object { $Floor.carrier + $_ }))) {
     if (-not $Hashes.ContainsKey($Required)) { throw "Required product input is absent: $Required" }
 }
@@ -92,6 +94,13 @@ foreach ($Name in $Pinned.Keys) {
     if (-not $Hashes.ContainsKey($Name) -or $Hashes[$Name] -ne $Pinned[$Name]) { throw "HyperViewer manifest hash mismatch: $Name" }
 }
 & (Join-Path $PSScriptRoot 'update/Test-ProductSignatures.ps1') -Root $Source
+if (@($OfficeFiles | Where-Object { $Hashes.ContainsKey($_) }).Count -gt 0) {
+    foreach ($Name in $OfficeFiles) {
+        if (-not $Hashes.ContainsKey($Name)) { throw "Missing Office product input: $Name" }
+    }
+    $Helper = Start-Process -FilePath (Join-Path $Source 'HyperEditorWeb.exe') -ArgumentList '--verify-office-assets' -Wait -PassThru -WindowStyle Hidden
+    if ($Helper.ExitCode -ne 0) { throw 'Office assets differ from the approved helper.' }
+}
 Assert-InspectorLayout $Source $Product -Local
 $Files.Add('HyperInspector.exe')
 $Hashes.Add('HyperInspector.exe', $Product.localInspectorSha256)
