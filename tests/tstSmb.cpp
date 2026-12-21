@@ -12103,6 +12103,13 @@ private slots:
 
     // 오류 화면(Carbon 시안 er-01 · er-04 · er-04b · 결정 8): 이동 실패는 대화상자 본문과 목록 자리에 같은 다섯 칸
     // (무엇이 · 왜 · 영향 · 다음 행동 · 접힌 세부 정보)을 보이고, 코드는 세부 정보에만 둔다. '다시 시도'는 실제로 다시 조회한다.
+    void panelSwitchErrorScreenUi_data()
+    {
+        QTest::addColumn<bool>("CloseTab");
+        QTest::newRow("close") << true;
+        QTest::newRow("drive") << false;
+    }
+
     void panelSwitchErrorScreenUi()
     {
         // 오류 화면(빈 상태)이 목록을 덮은 패널로도 Tab(패널 전환)으로 옮겨 가 주 단추가 키보드를 받고,
@@ -12114,7 +12121,10 @@ private slots:
         auto* Left = panels_.front(); auto* Right = panels_.back();
         hc::workspace::TabState Tab; Tab.id_ = "panel-switch-error-screen";
         Tab.location_ = {LocatorKind::Local, QDir::toNativeSeparators(Directory.filePath("gone")).toStdString()};
-        hc::workspace::PaneState Pane; Pane.tabs_ = {Tab}; Left->RestoreWorkspace(Pane);
+        QFETCH(bool, CloseTab);
+        hc::workspace::TabState Spare; Spare.id_ = "valid";
+        Spare.location_ = {LocatorKind::Local, Directory.path().toStdString()};
+        hc::workspace::PaneState Pane; Pane.tabs_ = {Tab, Spare}; Left->RestoreWorkspace(Pane);
         auto* Model = static_cast<CFSModel*>(model(Left));
         QTRY_VERIFY_WITH_TIMEOUT(!Model->IsLoading() && Model->LastNavigationError(), 10000);
         QTRY_VERIFY(Left->findChild<QMessageBox*>("hc.navigationError"));
@@ -12146,6 +12156,34 @@ private slots:
             QVERIFY(PressTab());
             QTRY_VERIFY2_WITH_TIMEOUT(Inside(Right), qPrintable("Tab back to the other panel: " + Describe()), 3000);
         }
+        const auto OtherPath = Right->CurrentPath();
+        QVERIFY(PressTab());
+        QTRY_VERIFY(Inside(Page));
+        bool Seen = false;
+        QTimer CloseMenu;
+        connect(&CloseMenu, &QTimer::timeout, main_, [&] {
+            if (auto* Popup = QApplication::activePopupWidget()) {
+                Seen = Popup->objectName() == "hc.directoryHotList";
+                Popup->close();
+            }
+        });
+        CloseMenu.start(50);
+        QTest::keyClick(QApplication::focusWidget(), Qt::Key_G, Qt::ControlModifier);
+        QTRY_VERIFY(Seen);
+        CloseMenu.stop();
+        Left->SetFocusView(Left->CurrentTabIndex());
+        QTRY_VERIFY(Inside(Page));
+        if (CloseTab) {
+            QTest::keyClick(QApplication::focusWidget(), Qt::Key_W, Qt::ControlModifier);
+            QTRY_COMPARE(Left->findChild<QTabWidget*>("tabWidget")->count(), 1);
+            QTRY_COMPARE(QDir::fromNativeSeparators(Left->CurrentPath()), Directory.path());
+        } else {
+            const auto Letter = Directory.path().front().toUpper();
+            QTest::keyClick(QApplication::focusWidget(), Qt::Key(Letter.unicode()), Qt::ControlModifier | Qt::ShiftModifier);
+            QTRY_COMPARE(QDir::fromNativeSeparators(Left->CurrentPath()), QString(Letter) + ":/");
+        }
+        QTRY_VERIFY(!Page->isVisible());
+        QCOMPARE(Right->CurrentPath(), OtherPath);
     }
 
     void navigationErrorScreenUi()

@@ -1922,15 +1922,19 @@ bool CmpPanel::eventFilter(QObject* Object, QEvent* Event)
     if (Object == path_ && (Event->type() == QEvent::Resize || Event->type() == QEvent::Show)) updateNavigationProgress();
     if (Object == ui.tabWidget && Event->type() == QEvent::Resize && workspaceError_ && workspaceError_->parentWidget() == ui.tabWidget)
         workspaceError_->setGeometry(ui.tabWidget->rect());
-    // 오류 화면의 단추에서도 패널 전환 키(기본 Tab)는 반대 패널로 간다 — Qt 의 다음 단추 이동보다 먼저 받는다.
-    // 단추 사이는 ← → 로 옮긴다.
-    if (Event->type() == QEvent::KeyPress && workspaceError_ && Object->isWidgetType()
-        && workspaceError_->isAncestorOf(static_cast<QWidget*>(Object))) {
+    // 오류 단추에 포커스가 있으면 목록의 키 처리기를 거치지 않는다. 뒤에 있는 파일을 대상으로 하는 명령은 넘기지 않는다.
+    if ((Event->type() == QEvent::ShortcutOverride || Event->type() == QEvent::KeyPress)
+        && workspaceError_ && Object->isWidgetType() && workspaceError_->isAncestorOf(static_cast<QWidget*>(Object))) {
         auto* Key = static_cast<QKeyEvent*>(Event);
-        if (hc::ui::CommandId(TyStCommandMgr::GetInstance()->Retrieve().value(Key->keyCombination())) == "hc.panel.switch") {
-            TyStCommandMgr::GetInstance()->InvokeCommand("hc.panel.switch", {});
+        auto* Commands = TyStCommandMgr::GetInstance();
+        const auto Id = hc::ui::ShortcutCommand(*Key, Commands->Retrieve());
+        if (Id.startsWith("hc.tab.") || Id.startsWith("hc.panel.") || Id == "hc.navigate.parent"
+            || (Id.startsWith("hc.navigate.") && hc::ui::IsSystemViewGlobalCommand(Id))) {
+            Key->accept();
+            if (Event->type() == QEvent::KeyPress) Commands->ProcessKeyPressEvent(Key, {});
             return true;
         }
+        if (Event->type() == QEvent::ShortcutOverride) return QWidget::eventFilter(Object, Event);
         if ((Key->key() == Qt::Key_Left || Key->key() == Qt::Key_Right) && Key->modifiers() == Qt::NoModifier) {
             QList<QWidget*> Row;
             for (const auto* Id : {"retry", "parent", "elevate", "back"})
