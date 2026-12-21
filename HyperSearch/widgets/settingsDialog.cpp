@@ -9,6 +9,9 @@
 #include "queryEdit.hpp"
 #include "resultView.hpp"
 
+/// 고유 라이브러리
+#include "UniqueLibs/qtDialogOutline.hpp"
+
 /// 외부 라이브러리
 #include <fmstyle/PaperFluentChrome.h>
 
@@ -107,6 +110,8 @@ namespace hc::search
         setWindowTitle(tr("HyperSearch 설정"));
         setWindowIcon(QIcon(tray::Icon));
         setFixedSize(1200,800);
+        // HC 설정 창과 같은 활성 상태 테두리. 자식은 절대 위치라 안쪽 여백 2px 은 배치에 영향이 없다.
+        hc::ui::InstallDialogOutline(this);
         const auto& Status = services_.settings_->Runtime();
         if (!Status.error_.isEmpty()) failure_ = {SettingsResult::Hotkey,Status.error_};
         else if (Status.logonFailed_) failure_ = {SettingsResult::Logon,tr("Windows 로그온 시작 설정을 변경하지 못했습니다.")};
