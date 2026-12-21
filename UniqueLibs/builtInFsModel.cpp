@@ -1001,8 +1001,7 @@ void CFSModel::reconcileDirectoryNames(const QStringList& Names)
             auto& Changes = Update.replacements_;
             const auto Visible = [&](const EntrySnapshot& Entry) {
                 return (ShowHidden || !(Entry.attributes_ & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM)))
-                    && (Match.isEmpty() ? hc::workspace::DirectoryIndex{}.Matches(Entry, Query)
-                        : hc::quickfind::Matches(QString::fromStdString(Entry.name_), Query, Match));
+                    && hc::workspace::DirectoryIndex{}.Matches(Entry, Query, Match);
             };
             bool SameRows = Fast, SamePaths = true, Removed = false;
             {
@@ -1625,7 +1624,7 @@ void CFSModel::refreshProvider()
                 if (!Compare.HasValue()) return Compare.Failure();
                 View = Source.Value()->Project(Append ? hc::refresh::ArrivalOrder() : Compare.Value(), [Query, Match, ShowHidden](const EntrySnapshot& Entry) {
                     return (ShowHidden || !(Entry.attributes_ & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM))) &&
-                        (Match.isEmpty() ? hc::workspace::DirectoryIndex{}.Matches(Entry, Query) : hc::quickfind::Matches(QString::fromStdString(Entry.name_), Query, Match));
+                        hc::workspace::DirectoryIndex{}.Matches(Entry, Query, Match);
                 }, Context, {});
                 if (!View.HasValue()) return View.Failure();
             }
@@ -1815,7 +1814,7 @@ void CFSModel::requestPage(std::uint64_t Offset, bool Rebuild)
     Watcher->setFuture(QtConcurrent::run([Source, Current, Offset, Rebuild, Compare, Query, Match, ShowHidden, Metadata, Context, Rules, Dark, PrepareNameRanks, TextOptions]() -> PageResult {
         try {
             auto View = Rebuild ? Source->Project(Compare.Value(), [Query, Match, ShowHidden, Metadata](const EntrySnapshot& Entry) {
-                return (ShowHidden || !(Entry.attributes_ & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM))) && (Match.isEmpty() ? Metadata.Matches(Entry, Query) : hc::quickfind::Matches(QString::fromStdString(Entry.name_), Query, Match));
+                return (ShowHidden || !(Entry.attributes_ & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM))) && Metadata.Matches(Entry, Query, Match);
             }, Context, {}) : Result<std::shared_ptr<PagedEntryIndex>>(Current);
             if (!View.HasValue()) return View.Failure();
             auto Page = View.Value()->Read(0, (std::numeric_limits<std::size_t>::max)(), Context); if (!Page.HasValue()) return Page.Failure();
@@ -3950,6 +3949,12 @@ void CFSProxyModel::SetHiddenSystem( bool IsShow )
 void CFSProxyModel::SetSearch(const QString& Query, const QString& Match)
 {
     search_ = Query.left(4096); searchMatch_ = Match;
+    // Snapshot the Ctrl+F option before dispatching page filters to worker threads.
+    if (Match.isEmpty() && hc::quickfind::HasInitials(search_)) {
+        const auto General = hc::settings::AppSettings().Read(hc::settings::Section::General).toObject();
+        if (hc::quickfind::Settings::FromJson(General["quickFind"].toObject()).everythingKorean_)
+            searchMatch_ = "korean:fields";
+    }
     if (auto* Model = qobject_cast<CFSModel*>(sourceModel())) Model->SetPageFilter(search_, IsShowHiddenSystem_, searchMatch_);
     invalidateFilter();
 }
@@ -3982,7 +3987,7 @@ bool CFSProxyModel::filterAcceptsRow( int source_row, const QModelIndex& source_
         if (!IsShowHiddenSystem_ && (FlagOn(Attr, FILE_ATTRIBUTE_HIDDEN) || FlagOn(Attr, FILE_ATTRIBUTE_SYSTEM))) return false;
         const auto Model = qobject_cast<const CFSModel*>(sourceModel());
         const auto Item = Model ? Model->GetFileInfo(Index) : nsHC::TySpFileSource{};
-        if (Item && Item->storageEntry_ && !(searchMatch_.isEmpty() ? Model->MatchesSearch(*Item->storageEntry_, search_) : hc::quickfind::Matches(QString::fromStdString(Item->storageEntry_->name_), search_, searchMatch_))) return false;
+        if (Item && Item->storageEntry_ && !Model->MatchesSearch(*Item->storageEntry_, search_, searchMatch_)) return false;
     }
 
     return QSortFilterProxyModel::filterAcceptsRow( source_row, source_parent );

@@ -91,7 +91,7 @@ public:
         const auto Found = records_.constFind(KeyHash(Key));
         return Found == records_.cend() ? -1 : Found->row_;
     }
-    bool Matches(const storage::EntrySnapshot& Entry, const QString& Query) const;
+    bool Matches(const storage::EntrySnapshot& Entry, const QString& Query, const QString& Match = {}) const;
     quint64 Generation() const { return generation_; }
 private:
     struct Valued { QMap<QString, QString> values_; std::string id_; };

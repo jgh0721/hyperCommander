@@ -197,7 +197,9 @@ protected:
                 preedit_ = static_cast<QInputMethodEvent*>(Event)->preeditString();
                 composing_ = !preedit_.isEmpty();
                 // Run after QLineEdit has processed commit/replacement text.
-                QTimer::singleShot(0, this, [this] { if (!composing_ || scope_ == "everything") apply(); });
+                QTimer::singleShot(0, this, [this] {
+                    if (!composing_ || scope_ == "everything" || configuration().everythingKorean_) apply();
+                });
             }
             if (!composing_ && (Event->type() == QEvent::KeyPress || Event->type() == QEvent::ShortcutOverride) &&
                 static_cast<QKeyEvent*>(Event)->key() == Qt::Key_Escape) {
@@ -370,7 +372,8 @@ private:
     QString matchMode() const
     {
         const auto Config = configuration();
-        if (scope_ != "everything" || !Config.everythingKorean_) return Config.match_;
+        if (!Config.everythingKorean_) return Config.match_;
+        if (scope_ == "panel" && !composing_ && !quickfind::HasInitials(effectiveQuery())) return Config.match_;
         const auto Search = settings::AppSettings().Read(settings::Section::General).toObject()["search"].toObject();
         return "korean:" + Config.match_ + (Search["composing"].toBool(true) && composing_ && find_->cursorPosition() == find_->text().size()
             ? ":" + QString::number(effectiveQuery().size() - 1) : QString{});

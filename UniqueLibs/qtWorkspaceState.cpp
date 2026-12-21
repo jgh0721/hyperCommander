@@ -1,4 +1,5 @@
 ﻿#include "qtWorkspaceState.hpp"
+#include "quickFindSettings.hpp"
 #include "commonLibs/layout/productLayout.hpp"
 #include <QDir>
 #include <QJsonArray>
@@ -196,8 +197,15 @@ QMap<QString, QString> DirectoryIndex::Metadata(const storage::EntrySnapshot& En
     const auto Item = valued_.constFind(Key);
     return Item == valued_.cend() ? QMap<QString, QString>{} : Item->values_;
 }
-bool DirectoryIndex::Matches(const storage::EntrySnapshot& Entry, const QString& Query) const {
+bool DirectoryIndex::Matches(const storage::EntrySnapshot& Entry, const QString& Query, const QString& Match) const {
     if (Query.isEmpty()) return true;
+    const bool Korean = Match == "korean:fields";
+    if (!Match.isEmpty() && !Korean)
+        return quickfind::Matches(QString::fromStdString(Entry.name_), Query, Match);
+    const auto Contains = [Korean](const QString& Text, const QString& Term) {
+        return Text.contains(Term, Qt::CaseInsensitive)
+            || (Korean && quickfind::HasInitials(Term) && quickfind::Matches(Text, Term, "korean:contains"));
+    };
     auto Fields = Metadata(Entry);
     Fields.insert("name", QString::fromStdString(Entry.name_));
     Fields.insert("type", Entry.directory_ ? "folder" : "file");
@@ -210,11 +218,11 @@ bool DirectoryIndex::Matches(const storage::EntrySnapshot& Entry, const QString&
     // plugin metadata; unknown fields cannot accidentally match another column.
     for (const auto& Term : Query.split(' ', Qt::SkipEmptyParts)) {
         const auto Colon = Term.indexOf(':');
-        if (Colon <= 0) { if (!All.contains(Term, Qt::CaseInsensitive)) return false; continue; }
+        if (Colon <= 0) { if (!Contains(All, Term)) return false; continue; }
         const auto Field = Term.left(Colon), Value = Term.mid(Colon + 1);
         bool Matched = false;
         for (auto It = Fields.begin(); It != Fields.end(); ++It)
-            if (It.key().compare(Field, Qt::CaseInsensitive) == 0 && It.value().contains(Value, Qt::CaseInsensitive)) { Matched = true; break; }
+            if (It.key().compare(Field, Qt::CaseInsensitive) == 0 && Contains(It.value(), Value)) { Matched = true; break; }
         if (!Matched) return false;
     }
     return true;

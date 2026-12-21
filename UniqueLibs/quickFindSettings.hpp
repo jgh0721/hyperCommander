@@ -34,7 +34,11 @@ struct Settings {
     { return {{"enabled", enabled_}, {"highlight", highlight_}, {"activation", activation_}, {"scope", scope_}, {"match", match_}, {"result", result_},
         {"everythingDisplayIntervalMs", everythingDisplayIntervalMs_}, {"everythingKorean", everythingKorean_}}; }
 };
-// Internal match descriptor; only the Everything path enables Korean matching.
+inline bool HasInitials(const QString& Query)
+{
+    for (const auto Ch : Query) if (ChoseongIndex(Ch) >= 0) return true;
+    return false;
+}
 inline QString MatchKind(const QString& Match) { return Match.startsWith("korean:") ? Match.section(':', 1, 1) : Match; }
 inline QString SearchPattern(const QString& Query, const QString& Match)
 {

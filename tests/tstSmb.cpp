@@ -4483,11 +4483,14 @@ private slots:
         auto* Highlight = Page->findChild<QCheckBox*>("hc.navigation.quickFind.highlight"); QVERIFY(Highlight);
         auto* DisplayInterval = Page->findChild<QSpinBox*>("hc.navigation.quickFind.everythingDisplayIntervalMs"); QVERIFY(DisplayInterval);
         DisplayInterval->setValue(750);
+        auto* Korean = Page->findChild<QCheckBox*>("hc.navigation.quickFind.everythingKorean");
+        QVERIFY(Korean && Korean->isChecked());
+        Korean->setChecked(false);
         QVERIFY(hc::quickfind::Settings::FromJson({}).highlight_); QVERIFY(Highlight->isChecked());
         QCOMPARE(hc::quickfind::Settings::FromJson({}).result_, QString("cursor"));
         QCOMPARE(Result->currentData().toString(), QString("cursor"));
         Enabled->setChecked(false); QVERIFY(!Activation->isEnabled() && !Scope->isEnabled() && !Match->isEnabled() && !Result->isEnabled());
-        QVERIFY(DisplayInterval->isEnabled());
+        QVERIFY(DisplayInterval->isEnabled()); QVERIFY(Korean->isEnabled());
         Enabled->setChecked(true); QVERIFY(Activation->isEnabled());
         Activation->setCurrentIndex(Activation->findData("typing")); Scope->setCurrentIndex(Scope->findData("everything")); Match->setCurrentIndex(Match->findData("ends"));
         Result->setCurrentIndex(Result->findData("filter"));
@@ -4496,6 +4499,7 @@ private slots:
         QVERIFY(Dialog.SaveSettings()); Dialog.reject();
         const auto Saved = Settings.Read(hc::settings::Section::General).toObject()["quickFind"].toObject();
         QCOMPARE(Saved["everythingDisplayIntervalMs"].toInt(), 750);
+        QVERIFY(!Saved["everythingKorean"].toBool(true));
         QCOMPARE(Saved["activation"].toString(), QString("typing")); QCOMPARE(Saved["scope"].toString(), QString("everything")); QCOMPARE(Saved["match"].toString(), QString("ends"));
         QMainOpts Reopened(main_); Reopened.LoadSettings();
         QCOMPARE(Reopened.findChild<QSpinBox*>("hc.navigation.quickFind.everythingDisplayIntervalMs")->value(), 750);
@@ -4517,8 +4521,8 @@ private slots:
         }
         auto* Panel = panels_.front(); Panel->ChangeCurrentPath(Directory.path(), {}); QTRY_VERIFY(!model(Panel)->IsLoading());
         auto* View = static_cast<CGridView*>(Panel->GetFocusView(Panel->CurrentTabIndex()));
-        const auto Configure = [&](bool Enabled, const QString& Activation, const QString& Match) {
-            auto General = Settings.Read(hc::settings::Section::General).toObject(); General["quickFind"] = QJsonObject{{"enabled", Enabled}, {"activation", Activation}, {"scope", "panel"}, {"match", Match}, {"result", "filter"}};
+        const auto Configure = [&](bool Enabled, const QString& Activation, const QString& Match, bool Korean = true) {
+            auto General = Settings.Read(hc::settings::Section::General).toObject(); General["quickFind"] = QJsonObject{{"enabled", Enabled}, {"activation", Activation}, {"scope", "panel"}, {"match", Match}, {"result", "filter"}, {"everythingKorean", Korean}};
             return Settings.Put(hc::settings::Section::General, General);
         };
         const auto Focus = [&] { TyStCommandMgr::GetInstance()->Bridge()->ExecuteCommand("hc.search.focus"); Find->clear(); View->EnsureKeyboardFocusOnView(); QTest::qWait(30); return QApplication::focusWidget(); };
@@ -4544,14 +4548,45 @@ private slots:
         QInputMethodEvent Finish; Finish.setCommitString(QStringLiteral("글")); QApplication::sendEvent(Find, &Finish);
         QTRY_COMPARE(Find->text(), QStringLiteral("한글")); QTRY_COMPARE(View->BaseView()->getRowCount(), 2);
         QVERIFY(!Find->text().contains(QChar(0x314e))); // No detached initial consonant.
+        Find->setText("ㅎㄱ"); QTRY_COMPARE(View->BaseView()->getRowCount(), 2);
+        QCOMPARE(Panel->SearchMatch(), QString("korean:starts"));
+        QVERIFY(Configure(true, "typing", "starts", false));
+        Find->setText("ㅎ글"); QTRY_COMPARE(View->BaseView()->getRowCount(), 1);
+        QVERIFY(Configure(true, "typing", "starts"));
+        Find->setText("한글");
         QInputMethodEvent Replace; Replace.setCommitString(QStringLiteral("국"), -1, 1); QApplication::sendEvent(Find, &Replace);
         QCOMPARE(Find->text(), QStringLiteral("한국"));
         QTest::keyClick(Find, Qt::Key_Backspace); QCOMPARE(Find->text(), QStringLiteral("한"));
         const auto Nfd = QStringLiteral("한글").normalized(QString::NormalizationForm_D);
         QVERIFY(hc::quickfind::Matches(QStringLiteral("한글 파일.txt"), Nfd, "starts"));
         QVERIFY(hc::quickfind::Matches(QStringLiteral("notes 한글.txt"), "한글.txt", "ends"));
-        Target = Focus(); QTest::keyClick(Target, Qt::Key_C, Qt::ControlModifier); QVERIFY(!Find->hasFocus());
+        Target = Focus();
+        {
+            // Ctrl+C must reach the list after the application-wide quick find filter.
+            // Stop there so the test does not invoke the desktop clipboard command.
+            struct CopyProbe final : QObject {
+                bool received_ = false;
+                bool eventFilter(QObject*, QEvent* Event) override {
+                    if (Event->type() != QEvent::KeyPress || !static_cast<QKeyEvent*>(Event)->matches(QKeySequence::Copy)) return false;
+                    received_ = true;
+                    return true;
+                }
+            } Probe;
+            Target->installEventFilter(&Probe);
+            QTest::keyClick(Target, Qt::Key_C, Qt::ControlModifier);
+            QVERIFY(Probe.received_); QVERIFY(!Find->hasFocus());
+        }
         TyStCommandMgr::GetInstance()->Bridge()->ExecuteCommand("hc.search.focus"); QTest::keyClicks(Find, "ext:log"); QTRY_COMPARE(View->BaseView()->getRowCount(), 2); QVERIFY(Panel->SearchMatch().isEmpty());
+        Find->clear();
+        QInputMethodEvent Initials("ㄱ", {}); Initials.setCommitString("ㅎ");
+        QApplication::sendEvent(Find, &Initials);
+        QTRY_COMPARE(Panel->Search(), QString("ㅎㄱ"));
+        QTRY_COMPARE(View->BaseView()->getRowCount(), 3);
+        QInputMethodEvent Commit; Commit.setCommitString("ㄱ"); QApplication::sendEvent(Find, &Commit);
+        QCOMPARE(Find->text(), QString("ㅎㄱ"));
+        Find->setText("name:ㅎ글 ext:txt notes"); QTRY_COMPARE(View->BaseView()->getRowCount(), 2);
+        QVERIFY(Configure(true, "typing", "starts", false));
+        Find->setText("ㅎㄱ"); QTRY_COMPARE(View->BaseView()->getRowCount(), 1);
     }
 
     void everythingViewerUi_data()
@@ -5102,6 +5137,8 @@ private slots:
             QTest::keyClick(Find, Qt::Key_Down); QCOMPARE(FocusName(), Matches[0]);
             QTest::keyClick(Find, Qt::Key_Up); QCOMPARE(FocusName(), Matches[1]);
             const auto Last = FocusName(); Find->setText("no-such-file"); QCOMPARE(FocusName(), Last); QCOMPARE(View->BaseView()->getRowCount(), Count);
+            Find->setText("ㅎㄱ"); QTRY_COMPARE(FocusName(), QString("한글.txt"));
+            QCOMPARE(View->BaseView()->getRowCount(), Count);
             Find->setText("AG"); QCOMPARE(FocusName(), Matches[0]);
             const auto Query = Find->text(); const auto Caret = Find->cursorPosition();
             QTest::keyClick(Find, Qt::Key_S, Qt::ControlModifier); QCOMPARE(View->BaseView()->getRowCount(), 3);

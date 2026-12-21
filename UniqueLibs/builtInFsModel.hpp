@@ -174,7 +174,7 @@ public:
     quint64 MetadataGeneration() const { return index_.Generation(); }
     auto SearchMetadata() const { return index_.SearchMetadata(); }
     bool PutMetadata(const hc::storage::EntrySnapshot& Entry, const QMap<QString, QString>& Values, quint64 Generation);
-    bool MatchesSearch(const hc::storage::EntrySnapshot& Entry, const QString& Query) const { return index_.Matches(Entry, Query); }
+    bool MatchesSearch(const hc::storage::EntrySnapshot& Entry, const QString& Query, const QString& Match = {}) const { return index_.Matches(Entry, Query, Match); }
     void                            SetProviderEnabled(bool Enabled);
     bool                            ProviderEnabled() const { return providerEnabled_; }
     bool                            IsLoading() const override { return loading_; }
@@ -614,7 +614,7 @@ public:
     void SetSearch(const QString& Query, const QString& Match = {});
     void setSourceModel(QAbstractItemModel* Source) override;
     QString Search() const { return search_; }
-    QString SearchMatch() const { return searchMatch_; }
+    QString SearchMatch() const { return searchMatch_ == "korean:fields" ? QString{} : searchMatch_; }
 
     bool                                filterAcceptsRow( int source_row, const QModelIndex& source_parent ) const override;
     // Qt 6 finds this through the meta-object (not virtual before Qt 7). By default every source

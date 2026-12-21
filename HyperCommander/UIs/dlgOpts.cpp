@@ -1126,8 +1126,8 @@ void QMainOpts::initialize()
     QuickChoice("result", tr("결과 표시(&R):"), {{tr("필터링"), "filter"}, {tr("커서 이동 (기본값)"), "cursor"}});
     auto* QuickHighlight = new QCheckBox(tr("일치하는 부분 문자열 강조 표시(&H)"), QuickOptions);
     QuickHighlight->setObjectName("hc.navigation.quickFind.highlight"); QuickForm->addRow(QuickHighlight);
-    auto* QuickKorean = new QCheckBox(tr("색인 검색 한글 초성 검색"), QuickOptions);
-    QuickKorean->setObjectName("hc.navigation.quickFind.everythingKorean"); QuickForm->addRow(QuickKorean);
+    auto* QuickKorean = new QCheckBox(tr("한글 초성 검색 사용 (현재 패널 및 색인 검색)"), QuickPage);
+    QuickKorean->setObjectName("hc.navigation.quickFind.everythingKorean"); QuickLayout->addWidget(QuickKorean);
     auto* EverythingOptions = new QGroupBox(tr("색인 결과 표시"), QuickPage); QuickLayout->addWidget(EverythingOptions);
     auto* EverythingForm = new QFormLayout(EverythingOptions);
     auto* EverythingInterval = new QSpinBox(EverythingOptions);
@@ -1136,7 +1136,7 @@ void QMainOpts::initialize()
     EverythingInterval->setSingleStep(50); EverythingInterval->setSuffix(tr(" ms")); EverythingInterval->setValue(500);
     EverythingInterval->setToolTip(tr("응답을 받은 뒤 파일 패널에 결과를 추가하는 간격입니다. 첫 결과와 마지막 결과는 준비되는 대로 표시합니다. 검색 요청 간격이나 색인 응답 대기 시간에는 영향을 주지 않습니다."));
     EverythingForm->addRow(tr("색인 응답 표시 주기(&E):"), EverythingInterval);
-    auto* QuickNote = new QLabel(tr("파일 목록에서 입력을 시작하면 상단 검색창으로 이동하여 첫 글자부터 이어서 입력합니다.\n커서 이동은 전체 목록을 유지하며 첫 일치 항목으로 이동합니다. 위·아래 화살표로 이전·다음 일치 항목을 찾습니다.\n검색창에서 Ctrl+S를 누르면 검색어를 유지한 채 필터링과 커서 이동을 전환합니다.\n색인 검색은 결과를 순차적으로 가져와 파일 패널에 누적 표시합니다. Ctrl+S로 기준 검색 결과 안에서 커서 이동·필터링을 전환하며, Ctrl+Alt+F로 전체 검색에 돌아갑니다. Ctrl+F는 설정 범위, Ctrl+Alt+F는 설정한 색인 엔진에서 검색합니다.\n색인 검색 한글 초성 검색은 완성형·분해형 파일명을 지원하고, 조합 중인 마지막 음절을 확장합니다. 이름 변경 중에는 빠른 찾기를 활성화하지 않습니다.\n자동 모드는 준비된 HC 색인기로 검색하고, 준비 중이면 Everything을 사용합니다. Esc를 누르면 빠른 찾기를 닫고 목록으로 돌아갑니다.\n‘검색어로 끝남’의 확장자 처리 방식은 파일 색인의 검색 탭에서 설정합니다."), QuickPage);
+    auto* QuickNote = new QLabel(tr("파일 목록에서 입력을 시작하면 상단 검색창으로 이동하여 첫 글자부터 이어서 입력합니다.\n커서 이동은 전체 목록을 유지하며 첫 일치 항목으로 이동합니다. 위·아래 화살표로 이전·다음 일치 항목을 찾습니다.\n검색창에서 Ctrl+S를 누르면 검색어를 유지한 채 필터링과 커서 이동을 전환합니다.\n색인 검색은 결과를 순차적으로 가져와 파일 패널에 누적 표시합니다. Ctrl+S로 기준 검색 결과 안에서 커서 이동·필터링을 전환하며, Ctrl+Alt+F로 전체 검색에 돌아갑니다. Ctrl+F는 설정 범위, Ctrl+Alt+F는 설정한 색인 엔진에서 검색합니다.\n현재 패널과 색인 검색에서 한글 초성으로 파일명을 찾습니다(예: ㅂㄱㅅ → 보고서). 이름 변경 중에는 빠른 찾기를 활성화하지 않습니다.\n자동 모드는 준비된 HC 색인기로 검색하고, 준비 중이면 Everything을 사용합니다. Esc를 누르면 빠른 찾기를 닫고 목록으로 돌아갑니다.\n‘검색어로 끝남’의 확장자 처리 방식은 파일 색인의 검색 탭에서 설정합니다."), QuickPage);
     QuickNote->setWordWrap(true); QuickLayout->addWidget(QuickNote); QuickLayout->addStretch();
     connect(QuickEnabled, &QCheckBox::toggled, QuickOptions, &QWidget::setEnabled);
     auto* RefreshScroll = new QScrollArea(NavigationTabs); RefreshScroll->setWidgetResizable(true); RefreshScroll->setFrameShape(QFrame::NoFrame);
