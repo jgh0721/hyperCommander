@@ -17,6 +17,7 @@
 #include <QButtonGroup>
 #include <QRadioButton>
 #include <QProgressBar>
+#include "UniqueLibs/qtDialogOutline.hpp"
 #include <QProgressDialog>
 #include <QStorageInfo>
 #include <QTimer>
@@ -585,6 +586,7 @@ namespace hc::index
             if (Parent.isEmpty()) return;
             const auto Mode = UserStartupMode();
             QProgressDialog Progress(tr("색인 데이터를 이동하는 중…"), {}, 0, 0, parentWidget());
+            hc::ui::InstallDialogOutline(&Progress);
             Progress.setWindowModality(Qt::WindowModal);
             Progress.setCancelButton(nullptr);
             Progress.setMinimumDuration(0);
@@ -647,6 +649,7 @@ namespace hc::index
             Box.exec();
             if (Box.clickedButton() != Move && Box.clickedButton() != Recreate) return;
             QProgressDialog Progress(tr("내용 색인 파일을 옮기는 중…"), {}, 0, 0, parentWidget());
+            hc::ui::InstallDialogOutline(&Progress);
             Progress.setWindowModality(Qt::WindowModal);
             Progress.setCancelButton(nullptr);
             Progress.setMinimumDuration(0);

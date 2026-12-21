@@ -5,6 +5,7 @@
 /// UIs
 /// 기타 헤더파일
 /// 고유 라이브러리
+#include "UniqueLibs/qtContentDialog.hpp"
 #include "UniqueLibs/registry/registryHistoryModel.hpp"
 /// 공통 라이브러리
 #include "commonLibs/system/environmentTypes.hpp"
@@ -12,7 +13,6 @@
 /// 외부 라이브러리
 #include <QtitanGrid.h>
 #include "UniqueLibs/qtitanColumnAlignment.hpp"
-#include <fmwidgets/ContentDialog.h>
 #include <fmwidgets/Label.h>
 #include <fmwidgets/ScrollPanel.h>
 /// 선언 헤더파일들
@@ -24,7 +24,7 @@ Q_LOGGING_CATEGORY(lcSystemChangePreview, "hc.ui.systemChangePreview")
 namespace hc::ui {
 bool ConfirmSystemChanges(QWidget* Parent, const hc::registry::RegistryPlan& Plan, const QString& Title)
 {
-    fm::ui::ContentDialog Dialog(Parent); Dialog.setObjectName("hc.system.changePreview"); Dialog.setTitle(Title);
+    hc::ui::ContentDialog Dialog(Parent); Dialog.setObjectName("hc.system.changePreview"); Dialog.setTitle(Title);
     Dialog.setPrimaryButtonText(QObject::tr("백업하고 적용")); Dialog.setCloseButtonText(QObject::tr("취소"));
     auto* Body = new QWidget; auto* Layout = new QVBoxLayout(Body);
     int User = 0, System = 0;
@@ -63,6 +63,6 @@ bool ConfirmSystemChanges(QWidget* Parent, const hc::registry::RegistryPlan& Pla
     QObject::connect(View, &Qtitan::GridViewBase::focusRowChanged, &Dialog, Selection);
     View->expand(Model->index(0, 0)); View->setFocusedRowIndex(0); Selection();
     Dialog.setContentWidget(Body);
-    return !Plan.steps.isEmpty() && Dialog.exec() == fm::ui::ContentDialog::Primary;
+    return !Plan.steps.isEmpty() && Dialog.exec() == hc::ui::ContentDialog::Primary;
 }
 }

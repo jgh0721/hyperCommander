@@ -81,6 +81,7 @@
 #include <QFileSystemWatcher>
 #include <QLockFile>
 #include <QInputMethod>
+#include "UniqueLibs/qtDialogOutline.hpp"
 #include <QProgressDialog>
 #include <QTableWidget>
 #include <QHeaderView>
@@ -3881,6 +3882,7 @@ namespace hc::document
         for (const auto& Tab : documents_) Tab->pane_->setEnabled(false);
         if (!hotExitProgress_) {
             hotExitProgress_ = new QProgressDialog(tr("변경 내용을 보존한 뒤 창을 닫습니다."), tr("종료 취소"), 0, 0, this);
+            hc::ui::InstallDialogOutline(hotExitProgress_);
             hotExitProgress_->setWindowTitle(tr("편집 내용 보존")); hotExitProgress_->setWindowModality(Qt::WindowModal);
             hotExitProgress_->setMinimumDuration(500); hotExitProgress_->setAutoClose(false); hotExitProgress_->setValue(0);
             connect(hotExitProgress_, &QProgressDialog::canceled, this, [this] { cancelHotExitClose(); });

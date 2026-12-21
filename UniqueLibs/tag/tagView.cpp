@@ -1,5 +1,6 @@
 ﻿#include "stdafx.h"
 #include "tagView.hpp"
+#include "UniqueLibs/qtDialogOutline.hpp"
 #include "UniqueLibs/qtMessageDialog.hpp"
 #include "tagTransformDialog.hpp"
 #include "tagCommands.hpp"
@@ -1303,6 +1304,7 @@ namespace hc::tag
         if (!Task.HasValue()) { explain(this,QString::fromStdString(Task.Failure().code_)); return false; }
         auto& Future=Task.Value().completion_;
         QProgressDialog Progress(tr("%1 태그를 저장하고 있습니다.").arg(Row.name_),{},0,0,this);
+        hc::ui::InstallDialogOutline(&Progress);
         Progress.setWindowModality(Qt::ApplicationModal);
         Progress.setMinimumDuration(250);
         Progress.setValue(0);

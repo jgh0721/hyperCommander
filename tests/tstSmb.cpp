@@ -22,6 +22,8 @@
 #include "UniqueLibs/media/mediaDialog.hpp"
 #include "UniqueLibs/media/mediaJob.hpp"
 #include "UniqueLibs/qtMessageDialog.hpp"
+#include "UniqueLibs/qtContentDialog.hpp"
+#include <QProgressDialog>
 #include "UniqueLibs/archive/creationDialog.hpp"
 #include "msiBrowseFixture.hpp"
 #include "nativeTestInput.hpp"
@@ -612,6 +614,7 @@ private slots:
                 || QString::fromLatin1(QTest::currentTestFunction()) == "mediaConversionFileJobUi"
                 || QString::fromLatin1(QTest::currentTestFunction()) == "fileJobInteractionUi"
                 || QString::fromLatin1(QTest::currentTestFunction()) == "inlineRenameWhileTransferringUi"
+                || QString::fromLatin1(QTest::currentTestFunction()) == "dialogOutlineUi"
                 || QString::fromLatin1(QTest::currentTestFunction()) == "promptKeyboardFocusUi"
                 || QString::fromLatin1(QTest::currentTestFunction()) == "archiveCreationProgressUi"
                 || QString::fromLatin1(QTest::currentTestFunction()) == "archiveCreationLayoutUi"
@@ -3564,9 +3567,11 @@ private slots:
                 if (Action->menu()) {
                     if (Action->menu()->objectName() == "hc.favorites.shellPathsMenu") { Shell = Row; QCOMPARE(Action->menu()->actions().size(), 2); }
                     else if (Action->menu()->objectName() == "hc.favorites.systemToolsMenu") {
-                        System = Row; const auto Tools = Action->menu()->actions(); QCOMPARE(Tools.size(), 2);
+                        System = Row; const auto Tools = Action->menu()->actions(); QCOMPARE(Tools.size(), 4);
                         QCOMPARE(Tools[0]->objectName(), QString("hc.favorites.hc.navigate.systemProcesses"));
                         QCOMPARE(Tools[1]->objectName(), QString("hc.favorites.hc.navigate.systemServices"));
+                        QCOMPARE(Tools[2]->objectName(), QString("hc.favorites.hc.navigate.systemRegistry"));
+                        QCOMPARE(Tools[3]->objectName(), QString("hc.favorites.hc.navigate.systemEnvironment"));
                     }
                     else Drive = Row;
                 } else if (Action->text().contains("entry")) Favorite = Row;
@@ -6118,6 +6123,63 @@ private slots:
         QVERIFY(QFileInfo::exists(Source));
     }
 
+    void dialogOutlineUi()
+    {
+        using namespace fm::style;
+        auto& Theme = ThemeManager::instance();
+        const auto Before = Theme.scheme();
+        const auto Restore = qScopeGuard([&] { Theme.setScheme(Before); });
+        const auto CheckEdge = [](QDialog& Dialog, QRect Edge) {
+            const auto Image = Dialog.grab().toImage();
+            const auto Dpr = Image.devicePixelRatio();
+            const auto Expected = themeColorsFor(&Dialog)[Dialog.isActiveWindow() ? Token::Focus : Token::Fg2];
+            const int X = qRound(Edge.center().x() * Dpr);
+            const int Y = qRound(Edge.center().y() * Dpr);
+            QCOMPARE(Image.pixelColor(X, qFloor((Edge.top() + 1) * Dpr)), Expected);
+            QCOMPARE(Image.pixelColor(qFloor((Edge.left() + 1) * Dpr), Y), Expected);
+            QCOMPARE(Image.pixelColor(X, qCeil(Edge.bottom() * Dpr) - 1), Expected);
+            QCOMPARE(Image.pixelColor(qCeil(Edge.right() * Dpr) - 1, Y), Expected);
+        };
+        hc::ui::DialogShell Shell("Outline", main_);
+        Shell.show(); Shell.activateWindow();
+        QTRY_VERIFY(Shell.isActiveWindow());
+        for (const auto Scheme : {ThemeManager::Scheme::Light, ThemeManager::Scheme::Dark}) {
+            Theme.setScheme(Scheme);
+            Shell.resize(Shell.size() + QSize(40, 30));
+            CheckEdge(Shell, Shell.rect());
+            hc::ui::ContentDialog Card(&Shell);
+            Card.setTitle("Outline"); Card.setText("Theme");
+            Card.show(); Card.activateWindow();
+            QTRY_VERIFY(Card.isActiveWindow());
+            QTRY_VERIFY(!Shell.isActiveWindow());
+            CheckEdge(Shell, Shell.rect());
+            CheckEdge(Card, Card.cardRect());
+            Card.close();
+        }
+        Shell.hide();
+        QFavoriteDirConfigure Favorites;
+        Favorites.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&Favorites));
+        CheckEdge(Favorites, Favorites.rect());
+        Favorites.hide();
+        QMainOpts Settings(main_);
+        Settings.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&Settings));
+        CheckEdge(Settings, Settings.rect());
+        Settings.close();
+        QProgressDialog Progress("Progress", "Cancel", 0, 100, main_);
+        hc::ui::InstallDialogOutline(&Progress);
+        Progress.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&Progress));
+        QVERIFY(!Progress.windowFlags().testFlag(Qt::FramelessWindowHint));
+        QVERIFY(!Progress.findChild<QWidget*>("hc.dialog.outline"));
+        COLORREF Border{};
+        if (SUCCEEDED(DwmGetWindowAttribute(reinterpret_cast<HWND>(Progress.winId()), DWMWA_BORDER_COLOR, &Border, sizeof(Border)))) {
+            const auto Expected = hc::ui::DialogOutlineColor(&Progress);
+            QCOMPARE(Border, RGB(Expected.red(), Expected.green(), Expected.blue()));
+        }
+    }
+
     void promptKeyboardFocusUi()
     {
         {
@@ -6128,6 +6190,9 @@ private slots:
             Warning.setDetailedText(QStringLiteral("경로: \\\\tsclient\\D\\Utils\\TelePhotoDownloader\n테스트 오류"));
             Warning.setDefaultButton(QMessageBox::Cancel);
             Warning.show(); QVERIFY(QTest::qWaitForWindowExposed(&Warning));
+            auto* Outline = Warning.findChild<QWidget*>("hc.dialog.outline");
+            QVERIFY(Outline && Outline->isVisible() && Outline->testAttribute(Qt::WA_TransparentForMouseEvents));
+            QCOMPARE(Outline->geometry(), Warning.rect());
             QVERIFY(Warning.width() >= 560);
             for (auto* Button : Warning.buttons()) QVERIFY(Button->width() >= Button->sizeHint().width());
             auto* Body = Warning.findChild<QWidget*>("hc.dialog.body"); QVERIFY(Body);
@@ -6153,6 +6218,8 @@ private slots:
         hc::ui::InputDialog Input;
         Input.setLabelText("Name"); Input.setTextValue("initial");
         Input.show(); Input.activateWindow();
+        auto* InputOutline = Input.findChild<QWidget*>("hc.dialog.outline");
+        QVERIFY(InputOutline && InputOutline->isVisible());
         auto* Editor = Input.findChild<QLineEdit*>(); QVERIFY(Editor);
         QTRY_VERIFY(Editor->hasFocus());
         QTRY_VERIFY(Input.testAttribute(Qt::WA_KeyboardFocusChange));

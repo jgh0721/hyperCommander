@@ -220,7 +220,7 @@ namespace hc::ui
         validation_ = new QLabel(content_); validation_->setObjectName("hc.jobs.interaction.error"); validation_->setTextFormat(Qt::PlainText); validation_->setWordWrap(true); validation_->hide(); body_->addWidget(validation_);
         connect(editor_, &QLineEdit::textChanged, this, [this] { validate(); });
         connect(editor_, &QLineEdit::returnPressed, this, [this, Password] { if (apply_ && apply_->isEnabled()) choose(Password ? InteractionChoice::Confirm : InteractionChoice::Rename); });
-        DialogFrameOptions Frame; Frame.title_ = windowTitle(); Frame.outline_ = true;
+        DialogFrameOptions Frame; Frame.title_ = windowTitle();
         if (Kind == InteractionKind::ReadOnlyRemoval) Frame.title_ = tr("읽기 전용 항목 삭제");
         else if (Kind == InteractionKind::Elevation) Frame.title_ = has(InteractionChoice::CopyOnly)
             ? tr("이동한 파일의 원본 제거 실패") : tr("파일 작업 권한 오류");

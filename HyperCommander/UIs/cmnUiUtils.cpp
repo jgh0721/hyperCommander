@@ -2,6 +2,7 @@
 #include "cmnUiUtils.hpp"
 
 #include "colorSchemeMgr.hpp"
+#include "UniqueLibs/qtDialogOutline.hpp"
 
 DECLARE_CMNLIBSV2_NAMESPACE
 
@@ -10,6 +11,7 @@ namespace nsHC
     QBaseUI::QBaseUI( QWidget* Parent, Qt::WindowFlags Flags )
         : QDialog( Parent, Flags )
     {
+        hc::ui::InstallDialogOutline(this);
         connect(TyStColorSchemeMgr::GetInstance(), &CColorSchemeMgr::sigColorSchemeChanged,
             this, [this](const TyColorScheme& Scheme) { setFont(Scheme.Dialog_Font); });
     }

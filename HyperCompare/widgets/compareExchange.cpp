@@ -19,6 +19,7 @@
 #include <QMenu>
 #include <QMessageBox>
 #include <QPlainTextEdit>
+#include "UniqueLibs/qtDialogOutline.hpp"
 #include <QProgressDialog>
 #include <QPushButton>
 #include <QSpinBox>
@@ -243,6 +244,7 @@ namespace hc::compare
         QJsonObject snapshot(QWidget* Parent, const DirectorySnapshot& Root, const DirectoryPolicy& Policy)
         {
             QProgressDialog Dialog(QObject::tr("폴더 SHA-256 확인 중…"), QObject::tr("취소"), 0, 0, Parent);
+            hc::ui::InstallDialogOutline(&Dialog);
             Dialog.setWindowModality(Qt::WindowModal);
             QFutureWatcher<QJsonObject> Watcher;
             std::atomic_bool Canceled = false;

@@ -78,8 +78,9 @@ CreationDialog::CreationDialog(settings::Repository& Settings, Locator SourceRoo
     Selection->hide(); Layout->addWidget(Selection);
     auto* Scroll = bodyScroll_ = new QScrollArea(this); Scroll->setWidgetResizable(true); Scroll->setFrameShape(QFrame::NoFrame); Scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff); Layout->addWidget(Scroll, 1);
     auto* Content = new QWidget(Scroll); Scroll->setWidget(Content); Content->installEventFilter(this);
-    auto* Rows = new QVBoxLayout(Content); Rows->setContentsMargins(0,0,0,0); Rows->setSpacing(8);
-    auto* Form = new QFormLayout; Form->setHorizontalSpacing(12); Form->setVerticalSpacing(6); Form->setRowWrapPolicy(QFormLayout::WrapLongRows); Rows->addLayout(Form);
+    const bool Compact = screen()->availableGeometry().height() < 800;
+    auto* Rows = new QVBoxLayout(Content); Rows->setContentsMargins(0,0,0,0); Rows->setSpacing(Compact ? 4 : 8);
+    auto* Form = new QFormLayout; Form->setHorizontalSpacing(12); Form->setVerticalSpacing(Compact ? 3 : 6); Form->setRowWrapPolicy(QFormLayout::WrapLongRows); Rows->addLayout(Form);
     auto* OutputRow = new QWidget(Content); auto* OutputLayout = new QHBoxLayout(OutputRow); OutputLayout->setContentsMargins(0, 0, 0, 0);
     output_ = new QLineEdit(QDir::toNativeSeparators(directory_), OutputRow); hc::theme::BindCodeFont(output_); output_->setObjectName("hc.archive.create.path"); output_->setAccessibleName(tr("저장 폴더")); OutputLayout->addWidget(output_, 1);
     auto* Browse = new QPushButton(tr("찾아보기…"), OutputRow); Browse->setAutoDefault(false); OutputLayout->addWidget(Browse);
@@ -98,7 +99,7 @@ CreationDialog::CreationDialog(settings::Repository& Settings, Locator SourceRoo
     summary_ = new QLabel(Content); summary_->setObjectName("hc.archive.create.summary"); summary_->setTextFormat(Qt::PlainText); summary_->setWordWrap(true); summary_->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred); Form->addRow(tr("현재 설정"),summary_);
     notice_ = new QLabel(Content); notice_->setWordWrap(true); Rows->addWidget(notice_);
     auto* OptionsWidget = new QWidget(Content); auto* OptionRows = new QVBoxLayout(OptionsWidget);
-    OptionRows->setContentsMargins(0,0,0,0); OptionRows->setSpacing(4); Rows->addWidget(OptionsWidget);
+    OptionRows->setContentsMargins(0,0,0,0); OptionRows->setSpacing(Compact ? 2 : 4); Rows->addWidget(OptionsWidget);
     const auto Options = ReadComposition(preferences_);
     const auto AddOption = [&](const QString& Text,const char* Name,bool Checked) {
         auto* Row = new QWidget(Content); auto* Line = new QHBoxLayout(Row); Line->setContentsMargins(0,0,0,0); Line->setSpacing(8);
@@ -186,7 +187,13 @@ CreationDialog::CreationDialog(settings::Repository& Settings, Locator SourceRoo
     error_ = new hc::qt::ElidedLabel(this); error_->setObjectName("hc.archive.create.error"); Footer->addWidget(error_,1);
     auto* Buttons = new QDialogButtonBox(QDialogButtonBox::Ok|QDialogButtonBox::Cancel,this); Footer->addWidget(Buttons);
     create_ = Buttons->button(QDialogButtonBox::Ok); create_->setObjectName("hc.archive.create.submit"); create_->setText(tr("생성(&S)")); create_->setDefault(true); Buttons->button(QDialogButtonBox::Cancel)->setText(tr("취소(&C)"));
-    auto* Band = hc::ui::ApplyDialogFrame(this,{{},Selection->text(),fm::ui::glyph::File});
+    // 작은 작업 영역에서는 선택 개수를 제목에 합쳐 파일명 편집 표가 들어갈 자리를 남긴다.
+    const auto Title = Compact ? tr("파일 압축 · %1개 선택").arg(QLocale().toString(SelectionCount)) : windowTitle();
+    auto* Band = hc::ui::ApplyDialogFrame(this,{Title, Compact ? QString{} : Selection->text(), fm::ui::glyph::File});
+    if (Compact) {
+        Layout->setContentsMargins(12, 4, 12, 4);
+        Band->setContentsMargins(12, 6, 12, 6);
+    }
     queue_->setParent(Band->parentWidget()); Band->insertWidget(0,queue_); error_->setParent(Band->parentWidget()); Band->insertWidget(1,error_,1); hc::ui::MoveToFooter(Band,Buttons);
     connect(encrypt_, &QCheckBox::toggled, this, [this](bool On) {
         if (!On) {
@@ -310,27 +317,31 @@ void CreationDialog::fitToContents()
     if (width() != Width) resize(Width, height());
     layout()->activate();
     auto* ContentLayout = bodyScroll_->widget()->layout(); ContentLayout->activate();
-    const auto ContentWidth = qMax(1, Width - 40);
+    // 테두리와 본문 여백을 뺀 실제 너비로 줄바꿈을 계산한다.
+    const auto ContentWidth = qMax(1, bodyScroll_->contentsRect().width());
     const auto MeasureContent = [&] { return qMax(ContentLayout->minimumSize().height(), ContentLayout->hasHeightForWidth()
         ? ContentLayout->totalHeightForWidth(ContentWidth) : ContentLayout->sizeHint().height()); };
     auto ContentHeight = MeasureContent();
     const auto FrameHeight = layout()->hasHeightForWidth()
         ? layout()->totalHeightForWidth(Width) : layout()->totalSizeHint().height();
-    const auto Chrome = FrameHeight - bodyScroll_->sizeHint().height();
+    const auto Chrome = qMax(FrameHeight - bodyScroll_->sizeHint().height(), height() - bodyScroll_->height());
+    // 배율이 높아 작업 영역이 좁으면 바깥 여백부터 줄이고 표 안에서만 스크롤한다.
+    const int MaxHeight = Available.height() - 8;
     if (files_->isVisible()) {
         // Keep the list's own scrolling for many entries, rather than scrolling
         // the entire form when the optional name editor is expanded.
         const auto TableHeight = qMin(files_->sizeHint().height(), files_->maximumHeight());
         const auto Limit = qBound(files_->minimumSizeHint().height(),
-            Available.height() - 42 - Chrome - (ContentHeight - TableHeight), 170);
+            MaxHeight - 2 - Chrome - (ContentHeight - TableHeight), 170);
         if (files_->maximumHeight() != Limit) {
             files_->setMaximumHeight(Limit); ContentLayout->activate(); ContentHeight = MeasureContent();
         }
     }
-    const auto Height = qMin(ContentHeight + Chrome + 2, Available.height() - 40);
+    const auto Height = qMin(ContentHeight + Chrome + 2, MaxHeight);
     setMinimumHeight(Height); resize(Width, Height);
+    const auto Margin = qBound(0, (Available.height() - height()) / 2, 20);
     move(std::clamp(x(), Available.left() + 20, Available.right() - width() - 19),
-        std::clamp(y(), Available.top() + 20, Available.bottom() - height() - 19));
+        std::clamp(y(), Available.top() + Margin, qMax(Available.top() + Margin, Available.bottom() - height() + 1 - Margin)));
 }
 void CreationDialog::keyPressEvent(QKeyEvent* Event)
 {

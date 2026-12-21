@@ -55,6 +55,7 @@
 #include <QLocale>
 #include <QPainter>
 #include <QPlainTextEdit>
+#include "UniqueLibs/qtDialogOutline.hpp"
 #include <QProgressDialog>
 #include <QtConcurrent/QtConcurrentRun>
 #include <QEventLoop>
@@ -1541,6 +1542,7 @@ namespace hc::sqlite
         Watcher.setFuture(QtConcurrent::run([Db, Cancel, Progress, Work = std::move(Work)] { return Work(*Db, *Cancel, *Progress); }));
         // 0.4초 넘게 걸리면 진행 창(취소 가능).
         QProgressDialog Dialog(Title, tr("취소"), 0, Total > 0 ? int(qMin<qint64>(Total, INT_MAX)) : 0, this);
+        hc::ui::InstallDialogOutline(&Dialog);
         Dialog.setObjectName(QStringLiteral("sqliteTransferProgress"));
         Dialog.setWindowModality(Qt::WindowModal);
         Dialog.setMinimumDuration(400);

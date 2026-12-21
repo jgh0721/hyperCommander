@@ -7,12 +7,12 @@
 #include "environmentDialogs.hpp"
 /// 기타 헤더파일
 /// 고유 라이브러리
+#include "UniqueLibs/qtContentDialog.hpp"
 #include "UniqueLibs/system/environmentModel.hpp"
 /// 공통 라이브러리
 /// 외부 라이브러리
 #include <QtitanGrid.h>
 #include "UniqueLibs/qtitanColumnAlignment.hpp"
-#include <fmwidgets/ContentDialog.h>
 #include <fmwidgets/ValueInputs.h>
 #include <fmwidgets/Button.h>
 #include <fmwidgets/Label.h>
@@ -27,7 +27,7 @@ Q_LOGGING_CATEGORY(lcEnvironmentProfileEditor, "hc.ui.environmentProfileEditor")
 namespace hc::environment {
 std::optional<EnvironmentProfile> EditEnvironmentProfile(QWidget* Parent, EnvironmentProfile Profile, const QString& InitialName)
 {
-    fm::ui::ContentDialog Dialog(Parent); Dialog.setObjectName("hc.environment.profileEditor"); Dialog.setTitle(QObject::tr("환경 변수 프로필"));
+    hc::ui::ContentDialog Dialog(Parent); Dialog.setObjectName("hc.environment.profileEditor"); Dialog.setTitle(QObject::tr("환경 변수 프로필"));
     Dialog.setPrimaryButtonText(QObject::tr("프로필 저장")); Dialog.setCloseButtonText(QObject::tr("취소"));
     auto* Body = new QWidget; auto* Layout = new QVBoxLayout(Body);
     auto* Name = new fm::ui::TextField(Body); Name->setObjectName("hc.environment.profileName"); Name->setMaxLength(128); Name->setText(Profile.name_); Name->setPlaceholderText(QObject::tr("프로필 이름")); Layout->addWidget(Name);
@@ -42,7 +42,7 @@ std::optional<EnvironmentProfile> EditEnvironmentProfile(QWidget* Parent, Enviro
     auto* Editor = new EnvironmentValueEditor(Splitter); Editor->setMinimumWidth(350); Editor->setEnabled(false); Dialog.setContentWidget(Body);
     std::wstring Selected = InitialName.toStdWString(); bool Rebuilding = false;
     const auto Validate = [&] {
-        Dialog.button(fm::ui::ContentDialog::PrimaryButton)->setEnabled(!Name->text().trimmed().isEmpty() && !Editor->IsModified());
+        Dialog.button(hc::ui::ContentDialog::PrimaryButton)->setEnabled(!Name->text().trimmed().isEmpty() && !Editor->IsModified());
         Add->setEnabled(!Editor->IsModified()); Remove->setEnabled(!Selected.empty() && !Editor->IsModified());
     };
     const auto Rebuild = [&] {
@@ -79,7 +79,7 @@ std::optional<EnvironmentProfile> EditEnvironmentProfile(QWidget* Parent, Enviro
         Selected.clear(); Editor->Discard(); Editor->setEnabled(false); Rebuild();
     });
     Rebuild(); Validate();
-    if (Dialog.exec() != fm::ui::ContentDialog::Primary || Editor->IsModified()) return {};
+    if (Dialog.exec() != hc::ui::ContentDialog::Primary || Editor->IsModified()) return {};
     Profile.name_ = Name->text().trimmed(); if (Profile.id_.isEmpty()) Profile.id_ = QUuid::createUuid().toString(QUuid::WithoutBraces);
     return Profile;
 }

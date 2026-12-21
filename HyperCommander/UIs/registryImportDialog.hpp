@@ -1,12 +1,12 @@
 ﻿#pragma once
 #include "UniqueLibs/registry/registryImport.hpp"
-#include <fmwidgets/ContentDialog.h>
+#include "UniqueLibs/qtContentDialog.hpp"
 #include <functional>
 namespace hc::registry { class RegistryDescriptions; }
 namespace fm::ui { class Label; class ChoiceBox; class MultilineField; class ContentStack; }
 class QCheckBox;
 namespace Qtitan { class TreeGrid; class GridTreeView; }
-class RegistryImportDialog final : public fm::ui::ContentDialog
+class RegistryImportDialog final : public hc::ui::ContentDialog
 {
 public:
     RegistryImportDialog(QString Path, hc::registry::RegistryDescriptions* Descriptions, QWidget* Parent = nullptr);

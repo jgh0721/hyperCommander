@@ -5,12 +5,12 @@
 /// UIs
 /// 기타 헤더파일
 /// 고유 라이브러리
+#include "UniqueLibs/qtContentDialog.hpp"
 #include "UniqueLibs/system/environmentPathProbe.hpp"
 /// 공통 라이브러리
 /// 외부 라이브러리
 #include <QtitanGrid.h>
 #include "UniqueLibs/qtitanColumnAlignment.hpp"
-#include <fmwidgets/ContentDialog.h>
 #include <fmwidgets/ValueInputs.h>
 #include <fmwidgets/WrapCheckBox.h>
 #include <fmwidgets/Button.h>
@@ -29,7 +29,7 @@ namespace hc::environment {
 QString FindEnvironmentCommand(QWidget* Parent, const std::vector<NamedSearchContext>& Contexts, std::shared_ptr<IPathProbe> Probe)
 {
     if (Contexts.empty()) return {};
-    fm::ui::ContentDialog Dialog(Parent); Dialog.setObjectName("hc.environment.commandFinder"); Dialog.setTitle(QObject::tr("명령 찾기"));
+    hc::ui::ContentDialog Dialog(Parent); Dialog.setObjectName("hc.environment.commandFinder"); Dialog.setTitle(QObject::tr("명령 찾기"));
     Dialog.setPrimaryButtonText(QObject::tr("파일 위치 따라가기")); Dialog.setCloseButtonText(QObject::tr("닫기"));
     auto* Body = new QWidget; auto* Layout = new QVBoxLayout(Body);
     auto* Command = new fm::ui::TextField(Body); Command->setObjectName("hc.environment.commandName"); Command->setPlaceholderText(QObject::tr("명령 이름 · 실행하지 않고 후보만 찾습니다"));
@@ -45,7 +45,7 @@ QString FindEnvironmentCommand(QWidget* Parent, const std::vector<NamedSearchCon
     View->options().setDragEnabled(false); View->options().setDropEnabled(false); View->setFileManagerMode(true);
     for (int I = 0; I < 4; ++I) { auto* Column = static_cast<Qtitan::GridTableColumn*>(View->addColumn(I, Model->headerData(I, Qt::Horizontal).toString())); Column->setWidth(I == 2 ? 350 : 100); hc::ui::SetColumnAlignment(Column, Qt::AlignLeft | Qt::AlignVCenter); }
     Layout->addWidget(Command); Layout->addWidget(Context); Layout->addWidget(Extensions); Layout->addWidget(Current); Layout->addWidget(Search); Layout->addWidget(Notice); Layout->addWidget(Grid);
-    Dialog.setContentWidget(Body); Dialog.button(fm::ui::ContentDialog::PrimaryButton)->setEnabled(false);
+    Dialog.setContentWidget(Body); Dialog.button(hc::ui::ContentDialog::PrimaryButton)->setEnabled(false);
     struct UnavailableProbe final : IPathProbe { DirectoryProbe Inspect(const std::wstring&) override { return {ProbeStatus::Denied}; } };
     if (!Probe) Probe = std::make_shared<UnavailableProbe>();
     auto Cancel = std::make_shared<std::atomic_bool>(false);
@@ -53,13 +53,13 @@ QString FindEnvironmentCommand(QWidget* Parent, const std::vector<NamedSearchCon
     quint64 Generation = 0; QString Selected;
     QObject::connect(View, &Qtitan::GridViewBase::focusRowChanged, &Dialog, [&] {
         const auto Row = View->focusedRow(); Selected = Row.isValid() ? Row.modelIndex(2).data(Qt::UserRole).toString() : QString();
-        Dialog.button(fm::ui::ContentDialog::PrimaryButton)->setEnabled(!Selected.isEmpty());
+        Dialog.button(hc::ui::ContentDialog::PrimaryButton)->setEnabled(!Selected.isEmpty());
     });
     const auto SearchNow = [&] {
         if (Command->text().trimmed().isEmpty()) return;
         Cancel->store(true); Cancel = std::make_shared<std::atomic_bool>(false); const auto Token = Cancel;
         const auto ThisGeneration = ++Generation; Selected.clear(); Model->removeRows(0, Model->rowCount());
-        Dialog.button(fm::ui::ContentDialog::PrimaryButton)->setEnabled(false); Notice->setText(QObject::tr("찾는 중…"));
+        Dialog.button(hc::ui::ContentDialog::PrimaryButton)->setEnabled(false); Notice->setText(QObject::tr("찾는 중…"));
         const auto Query = Command->text().toStdWString(); const auto Snapshot = Contexts.at(Context->currentIndex()).context_;
         const bool UseExtensions = Extensions->isChecked(), CurrentFirst = Current->isChecked();
         auto* Watcher = new QFutureWatcher<CommandSearchResult>(&Dialog);
@@ -90,13 +90,13 @@ QString FindEnvironmentCommand(QWidget* Parent, const std::vector<NamedSearchCon
     QObject::connect(Command, &QLineEdit::returnPressed, &Dialog, SearchNow);
     QObject::connect(Context, &QComboBox::currentIndexChanged, &Dialog, [&](int Index) { Current->setEnabled(Contexts.at(Index).context_.currentDirectory_.has_value()); if (!Current->isEnabled()) Current->setChecked(false); });
     Current->setEnabled(Contexts.front().context_.currentDirectory_.has_value());
-    return Dialog.exec() == fm::ui::ContentDialog::Primary ? Selected : QString();
+    return Dialog.exec() == hc::ui::ContentDialog::Primary ? Selected : QString();
 }
 
 std::optional<hc::system::ProcessKey> FindStaleEnvironmentProcess(QWidget* Parent, ValueMap Expected, bool Native,
     std::function<ProcessEnvironment(const hc::system::ProcessKey&)> Read)
 {
-    fm::ui::ContentDialog Dialog(Parent); Dialog.setObjectName("hc.environment.oldProcesses");
+    hc::ui::ContentDialog Dialog(Parent); Dialog.setObjectName("hc.environment.oldProcesses");
     Dialog.setTitle(QObject::tr("실행 중인 개발 도구의 환경")); Dialog.setPrimaryButtonText(QObject::tr("선택한 프로세스 비교"));
     Dialog.setCloseButtonText(QObject::tr("닫기"));
     auto* Body = new QWidget; auto* Layout = new QVBoxLayout(Body);
@@ -108,7 +108,7 @@ std::optional<hc::system::ProcessKey> FindStaleEnvironmentProcess(QWidget* Paren
     View->options().setAutoCreateColumns(false); View->setModel(Model); View->options().setGroupsHeader(false);
     View->options().setDragEnabled(false); View->options().setDropEnabled(false); View->setFileManagerMode(true);
     for (int I = 0; I < 3; ++I) { auto* Column = static_cast<Qtitan::GridTableColumn*>(View->addColumn(I, Model->headerData(I, Qt::Horizontal).toString())); Column->setWidth(I == 1 ? 90 : 240); hc::ui::SetColumnAlignment(Column, Qt::AlignLeft | Qt::AlignVCenter); }
-    Layout->addWidget(Grid); Dialog.setContentWidget(Body); Dialog.button(fm::ui::ContentDialog::PrimaryButton)->setEnabled(false);
+    Layout->addWidget(Grid); Dialog.setContentWidget(Body); Dialog.button(hc::ui::ContentDialog::PrimaryButton)->setEnabled(false);
     auto Cancel = std::make_shared<std::atomic_bool>(false); const auto Cleanup = qScopeGuard([&] { Cancel->store(true); });
     std::optional<hc::system::ProcessKey> Selected;
     QObject::connect(View, &Qtitan::GridViewBase::focusRowChanged, &Dialog, [&] {
@@ -117,7 +117,7 @@ std::optional<hc::system::ProcessKey> FindStaleEnvironmentProcess(QWidget* Paren
             const auto Index = Row.modelIndex(0);
             Selected = hc::system::ProcessKey{Index.data(Qt::UserRole).toUInt(), Index.data(Qt::UserRole + 1).toString().toULongLong()};
         }
-        Dialog.button(fm::ui::ContentDialog::PrimaryButton)->setEnabled(Selected.has_value());
+        Dialog.button(hc::ui::ContentDialog::PrimaryButton)->setEnabled(Selected.has_value());
     });
     struct Entry { QString name_; hc::system::ProcessKey key_; int changes_ = 0; ProcessReadStatus status_ = ProcessReadStatus::ReadFailed; };
     struct Scan { QList<Entry> entries_; bool limited_ = false; quint32 error_ = 0; };
@@ -161,6 +161,6 @@ std::optional<hc::system::ProcessKey> FindStaleEnvironmentProcess(QWidget* Paren
         }
         return Result;
     }));
-    return Dialog.exec() == fm::ui::ContentDialog::Primary ? Selected : std::nullopt;
+    return Dialog.exec() == hc::ui::ContentDialog::Primary ? Selected : std::nullopt;
 }
 }

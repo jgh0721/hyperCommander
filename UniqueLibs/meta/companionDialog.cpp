@@ -16,6 +16,7 @@
 #include <QComboBox>
 #include <QDialogButtonBox>
 #include <QLabel>
+#include "UniqueLibs/qtDialogOutline.hpp"
 #include <QProgressDialog>
 #include <QPushButton>
 #include <QToolButton>
@@ -42,6 +43,7 @@ namespace hc::meta
             using T=std::invoke_result_t<Function>;
             QFutureWatcher<T> Watch;
             QProgressDialog Progress(QObject::tr("딸린 파일을 확인하고 있습니다…"),QString{},0,0,Parent);
+            hc::ui::InstallDialogOutline(&Progress);
             Progress.setWindowModality(Qt::WindowModal);
             Progress.setMinimumDuration(500);
             Progress.setCancelButton(nullptr);

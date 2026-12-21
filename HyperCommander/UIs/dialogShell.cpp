@@ -165,6 +165,7 @@ DialogShell::DialogShell(const QString& Title, QWidget* Parent)
     auto* HeaderLayout = new QVBoxLayout(headerContainer_);
     HeaderLayout->addWidget(header_); Layout->addWidget(headerContainer_);
     DialogCaption::Attach(this, headerContainer_);
+    hc::ui::InstallDialogOutline(this);
     auto* Scroll = new QScrollArea(this);
     bodyScroll_ = Scroll;
     Scroll->setWidgetResizable(true);

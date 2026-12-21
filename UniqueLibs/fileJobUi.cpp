@@ -380,7 +380,7 @@ FileJobUi::FileJobUi(QWidget* Main, std::shared_ptr<hc::commands::EventHub> Even
     managerAutoSize_ = Defaults["jobManagerAutoSize"].toBool(hc::defaults::DefaultValue("options/jobManagerAutoSize").toBool());
     SetFileJobPersistence(service_->Journal(), Defaults["enableJobRecovery"].toBool(hc::defaults::DefaultValue("options/enableJobRecovery").toBool()), Defaults["saveJobProgress"].toBool(hc::defaults::DefaultValue("options/saveJobProgress").toBool()));
     appliedConcurrency_ = Defaults["jobConcurrency"].toInt(hc::defaults::DefaultValue("options/jobConcurrency").toInt());
-    auto* Progress = new FileProgressDialog(Main);
+    auto* Progress = new FileProgressDialog(Main, Qt::Dialog | Qt::FramelessWindowHint);
     Progress->background_ = [Guard = QPointer<FileJobUi>(this)] { if (Guard) Guard->Background(); };
     dialog_ = Progress;
     dialog_->setObjectName("hc.fileJobs");
@@ -454,7 +454,7 @@ FileJobUi::FileJobUi(QWidget* Main, std::shared_ptr<hc::commands::EventHub> Even
     cancel_ = new fm::ui::Button(tr("취소(&C)"), dialog_); cancel_->setObjectName("hc.jobs.cancel");
     auto* Hide = new fm::ui::Button(tr("백그라운드로(%1)").arg(QKeySequence(hc::defaults::AuxiliaryShortcut("background")).toString(QKeySequence::NativeText)), dialog_); Hide->setShortcut(QKeySequence(hc::defaults::AuxiliaryShortcut("background"))); Hide->setObjectName("hc.jobs.background");
     {
-        hc::ui::DialogFrameOptions Frame; Frame.header_ = false; Frame.outline_ = true;
+        hc::ui::DialogFrameOptions Frame; Frame.header_ = false;
         auto* Footer = hc::ui::ApplyDialogFrame(dialog_, Frame);
         auto* Outer = qobject_cast<QVBoxLayout*>(dialog_->layout()); Outer->setVerticalSizeConstraint(QLayout::SetMinimumSize);
         hc::ui::PlaceHeaderBand(dialog_, status_);

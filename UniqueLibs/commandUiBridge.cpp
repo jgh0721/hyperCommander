@@ -75,6 +75,7 @@
 #include <shlobj.h>
 #include <shobjidl.h>
 #include <wrl/client.h>
+#include "UniqueLibs/qtDialogOutline.hpp"
 #include <QProgressDialog>
 #include "nativeWritableStorage.hpp"
 #include "storageProviders.hpp"
@@ -1901,6 +1902,7 @@ void CommandUiBridge::computeHashes(const QModelIndex& Index)
     struct Digest { QString path_; QByteArray md5_, sha1_, sha256_; QString error_; };
     using Digests = QList<Digest>;
     auto* Progress = new QProgressDialog(tr("해시를 계산하는 중…"), tr("취소"), 0, 1000, main_);
+    hc::ui::InstallDialogOutline(Progress);
     Progress->setWindowTitle(tr("해시 계산")); Progress->setObjectName("hc.hashProgress"); Progress->setMinimumDuration(400);
     Progress->setAttribute(Qt::WA_DeleteOnClose); Progress->setWindowModality(Qt::WindowModal);
     auto* Watcher = new QFutureWatcher<Digests>(this);
@@ -4221,6 +4223,7 @@ void CommandUiBridge::AllowInternetBlock(const QModelIndex& Index)
     if (!Reader) Reader = MakeNativeReadProvider(Context.location_.kind_);
     const auto Stop = std::make_shared<std::stop_source>();
     auto* Progress = new QProgressDialog(tr("인터넷 파일 차단을 해제하고 있습니다…"), tr("중지"), 0, 0, main_);
+    hc::ui::InstallDialogOutline(Progress);
     Progress->setWindowTitle(tr("인터넷 파일 차단 해제"));
     Progress->setWindowModality(Qt::WindowModal);
     Progress->setMinimumDuration(0);

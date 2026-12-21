@@ -114,7 +114,8 @@ private:
     {
         if( !dialog_ ) return;
         const int Top = band_ ? band_->mapTo( dialog_, QPoint() ).y() : 0;
-        minimize_->move( dialog_->width() - kButtonsWidth, Top ); close_->move( dialog_->width() - kButtonWidth, Top );
+        const int Right = dialog_->contentsRect().right() + 1;
+        minimize_->move( Right - kButtonsWidth, Top ); close_->move( Right - kButtonWidth, Top );
         // Buttons added while the dialog is already showing (message · input windows) are not shown implicitly.
         minimize_->raise(); close_->raise(); minimize_->show(); close_->show();
     }
