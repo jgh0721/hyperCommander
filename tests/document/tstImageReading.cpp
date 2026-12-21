@@ -4512,12 +4512,18 @@ private slots:
             QTRY_VERIFY(Thumbnails->isVisible());
         }
         if (Kind == "comic" || Kind == "webtoon") {
+            auto* Common = W.findChild<QToolBar*>("mainToolbar");
+            auto* Primary = Pane->PrimaryToolbar();
+            QVERIFY(Common && Primary);
+            QVERIFY(W.ApplyChromeSettings({{"schemaVersion", 1}, {"mainToolbarMode", "recommended"}, {"viewOverrides", QJsonObject{}}}));
+            QTRY_VERIFY(Common->isVisible() && Primary->isVisible());
             const int Mode = Kind == "comic" ? ImageReadingView::Comic : ImageReadingView::Webtoon;
             QVERIFY(!Pane->Execute({{"action", "reading.mode"}, {"mode", Mode}}).contains("error"));
             auto* Reader = Pane->findChild<ImageReadingView*>();
             QVERIFY(Reader);
             QTRY_COMPARE(Reader->State()["mode"].toInt(), Mode);
             QTRY_COMPARE_WITH_TIMEOUT(Reader->State()["pageCount"].toInt(), 2, 20000);
+            QTRY_VERIFY(Common->isHidden() && Primary->isHidden());
         }
         auto Settings = W.ChromeSettings();
         Settings["mainMenuMode"] = ShowChrome ? "show" : "hide";

@@ -635,6 +635,7 @@ namespace hc::document
         if (!image_ || !reading_ || !modeMenu_ || !toolbar_) return;
         const auto Kind = this->Kind();
         const auto Title = Kind == DocumentViewKind::Comic ? tr("만화(&C)") : Kind == DocumentViewKind::Webtoon ? tr("웹툰(&W)") : tr("이미지(&I)");
+        contribution_.mainToolbarRecommended_ = Kind != DocumentViewKind::Comic && Kind != DocumentViewKind::Webtoon;
         contribution_.menuTitle_ = Title; modeMenu_->setTitle(Title);
         QList<QAction*> Scoped = modeMenu_->actions() + toolbar_->actions() + contribution_.viewActions_ + contribution_.editActions_;
         for (auto* Action : Scoped) if (viewKinds::Has(Action)) Action->setVisible(viewKinds::Applies(Action, Kind));
