@@ -1184,7 +1184,7 @@ void QTextView::ReloadPreferences()
     applyEditorSettings();
     if (m_ruler) {
         m_ruler->setEditorFont(Font);
-        m_ruler->setVisible(Settings.value("textView/showRuler").toBool());
+        m_ruler->setVisible(!property("hc.compactPreview").toBool() && Settings.value("textView/showRuler").toBool());
     }
     if (m_minimap)
         m_minimap->ReloadSettings();

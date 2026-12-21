@@ -20,6 +20,10 @@ private slots:
     void framing();
     void access();
     void pages();
+    void nativeOptions();
+    void snippetServiceRefused();
+    void snippetAccess();
+    void sdkQueries();
     void revoked();
     void replaced();
     void cleanupTestCase();

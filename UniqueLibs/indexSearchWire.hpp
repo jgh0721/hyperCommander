@@ -22,7 +22,7 @@ namespace hc::index
         quint64 revision_ = 0;
         SortColumn sort_ = SortColumn::Name;
         bool descending_ = false;
-        quint32 sdkFlags_ = 0; // Internal flags of an Everything compatibility request.
+        quint32 sdkFlags_ = 0; // QueryOption. 0이면 기존 요청 형식 그대로.
     };
     struct SearchPage {
         quint64 total_ = 0;
@@ -30,6 +30,21 @@ namespace hc::index
         quint64 revision_ = 0;
         // 본문 검색의 건수가 아직 후보 기준 추정치인가("약 N건"). 추정치도 total_ ≥ 이 페이지 행 수를 지킨다.
         bool approximate_ = false;
+    };
+    struct SnippetTarget {
+        QString path_;
+        quint64 modified_ = 0; // SearchRow의 FILETIME
+    };
+    struct SnippetRequest {
+        QString phrase_;
+        QList<SnippetTarget> files_;
+    };
+    struct SnippetRow {
+        QString text_;
+        quint32 hits_ = 0, start_ = 0, length_ = 0; // 발췌 안 첫 일치, UTF-16
+    };
+    struct SnippetPage {
+        QList<SnippetRow> rows_; // 요청과 같은 순서. 확인할 수 없는 항목은 빈 행.
     };
     namespace wire
     {
@@ -59,14 +74,85 @@ namespace hc::index
             return !Value.contains(QChar::Null);
         }
 
+        inline constexpr quint32 MaxSnippetFiles = 64;
+        inline constexpr qsizetype MaxSnippetPhrase = 4096;
+
+        inline QByteArray Encode(const SnippetRequest& Request)
+        {
+            if (Request.files_.isEmpty() || Request.files_.size() > MaxSnippetFiles || Request.phrase_.isEmpty()
+                || Request.phrase_.size() > MaxSnippetPhrase || !Request.phrase_.isValidUtf16() || Request.phrase_.contains(QChar::Null)) return {};
+            QByteArray Out;
+            AppendText(Out, Request.phrase_);
+            Append(Out, quint32(Request.files_.size()));
+            for (const auto& File : Request.files_) {
+                if (File.path_.size() > 32767 || !File.path_.isValidUtf16() || File.path_.contains(QChar::Null)) return {};
+                AppendText(Out, File.path_);
+                Append(Out, File.modified_);
+                if (Out.size() > MaxPayload) return {};
+            }
+            return Out;
+        }
+        inline std::optional<SnippetRequest> DecodeSnippetRequest(QByteArrayView Bytes)
+        {
+            SnippetRequest Request;
+            quint32 Count;
+            if (Bytes.size() > MaxPayload || !TakeText(Bytes, Request.phrase_) || Request.phrase_.isEmpty()
+                || Request.phrase_.size() > MaxSnippetPhrase || !Take(Bytes, Count) || !Count || Count > MaxSnippetFiles) return {};
+            for (quint32 I = 0; I < Count; ++I) {
+                SnippetTarget File;
+                if (!TakeText(Bytes, File.path_) || File.path_.size() > 32767 || !Take(Bytes, File.modified_)) return {};
+                Request.files_.append(std::move(File));
+            }
+            if (!Bytes.empty()) return {};
+            return Request;
+        }
+
+        inline bool ValidSnippet(const SnippetRow& Row)
+        {
+            if (!Row.hits_) return !Row.start_ && !Row.length_ && Row.text_.isEmpty();
+            const auto Text = QStringView(Row.text_);
+            const auto End = quint64(Row.start_) + Row.length_;
+            return Row.length_ && End <= quint64(Text.size()) && !Text.contains(QChar::Null)
+                && !Text[Row.start_].isLowSurrogate() && !Text[qsizetype(End) - 1].isHighSurrogate();
+        }
+        inline QByteArray Encode(const SnippetPage& Page)
+        {
+            if (Page.rows_.isEmpty() || Page.rows_.size() > MaxSnippetFiles) return {};
+            QByteArray Out;
+            Append(Out, quint32(Page.rows_.size()));
+            for (const auto& Row : Page.rows_) {
+                if (Row.text_.size() > MaxSnippetPhrase + 48 || !Row.text_.isValidUtf16() || !ValidSnippet(Row)) return {};
+                Append(Out, Row.hits_);
+                Append(Out, Row.start_);
+                Append(Out, Row.length_);
+                AppendText(Out, Row.text_);
+            }
+            return Out.size() <= MaxPayload ? Out : QByteArray{};
+        }
+        inline std::optional<SnippetPage> DecodeSnippetPage(QByteArrayView Bytes)
+        {
+            SnippetPage Page;
+            quint32 Count;
+            if (Bytes.size() > MaxPayload || !Take(Bytes, Count) || !Count || Count > MaxSnippetFiles) return {};
+            for (quint32 I = 0; I < Count; ++I) {
+                SnippetRow Row;
+                if (!Take(Bytes, Row.hits_) || !Take(Bytes, Row.start_) || !Take(Bytes, Row.length_)
+                    || !TakeText(Bytes, Row.text_) || Row.text_.size() > MaxSnippetPhrase + 48 || !ValidSnippet(Row)) return {};
+                Page.rows_.append(std::move(Row));
+            }
+            if (!Bytes.empty()) return {};
+            return Page;
+        }
+
         inline QByteArray Encode(const SearchRequest& Request)
         {
             QByteArray Out;
             AppendText(Out, Request.text_); AppendText(Out, Request.match_); AppendText(Out, Request.scope_);
             Append(Out, Request.offset_); Append(Out, Request.limit_); Append(Out, Request.revision_);
-            if (Request.sort_ != SortColumn::Name || Request.descending_) {
+            if (Request.sort_ != SortColumn::Name || Request.descending_ || Request.sdkFlags_) {
                 Append(Out, quint8(Request.sort_));
                 Append(Out, quint8(Request.descending_));
+                if (Request.sdkFlags_) Append(Out, Request.sdkFlags_);
             }
             return Out;
         }
@@ -77,10 +163,13 @@ namespace hc::index
                 || !Take(Bytes, R.offset_) || !Take(Bytes, R.limit_) || !Take(Bytes, R.revision_) || !R.limit_ || R.limit_ > 1000) return {};
             if (!Bytes.empty()) {
                 quint8 Column, Descending;
-                if (!Take(Bytes, Column) || !Take(Bytes, Descending) || !Bytes.empty()
+                if (!Take(Bytes, Column) || !Take(Bytes, Descending)
                     || Column > quint8(SortColumn::Modified) || Descending > 1) return {};
                 R.sort_ = SortColumn(Column);
                 R.descending_ = Descending != 0;
+                if (!Bytes.empty() && (!Take(Bytes, R.sdkFlags_) || !Bytes.empty() || !R.sdkFlags_
+                    || (R.sdkFlags_ & ~QueryOptions)
+                    || (R.match_ != "everything" && R.match_ != "syntax" && R.match_ != "props"))) return {};
             }
             const auto Parts = R.match_.split(':');
             const bool Korean = Parts.front() == "korean";

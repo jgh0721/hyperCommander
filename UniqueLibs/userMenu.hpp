@@ -208,6 +208,9 @@ private:
                 }
                 auto* Action = Menu->addAction(Node.label_.isEmpty() ? Node.command_ : Node.label_);
                 Action->setObjectName("hc.userMenu." + Node.id_); Action->setProperty("hc.commandId", Node.command_);
+                if (Node.command_ == "hc.search.window") {
+                    auto Font = Menu->font(); Font.setWeight(QFont::DemiBold); Action->setFont(Font);
+                }
                 SetMenuIcon(Action, MenuIconKey(Node.command_));
                 const QPointer<QAction> Target = commands_.value(Node.command_);
                 if (!Target) { Action->setEnabled(false); Action->setToolTip(QObject::tr("사용할 수 없는 명령: %1").arg(Node.command_)); continue; }

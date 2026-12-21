@@ -40,6 +40,7 @@
 #include <QRandomGenerator>
 #include <QCryptographicHash>
 #include "UniqueLibs/indexSearchWire.hpp"
+#include "UniqueLibs/indexSnippetClient.hpp"
 #include <QProcess>
 #include <QTest>
 #include <QTemporaryDir>
@@ -390,6 +391,10 @@ private slots:
             VolumeStore Store(Folder.path(), "vol-slices");
             QVERIFY(Store.Open());
             QVERIFY(Store.Upsert(Original, {42, 1}, Key, Text));
+            const std::atomic_bool Stop{false};
+            QCOMPARE(Store.ReadBody(Original, 42, 1, Stop).value_or(QString{}), Text);
+            QVERIFY(!Store.ReadBody(Original, 42, 2, Stop));
+            QVERIFY(!Store.ReadBody(Original, 41, 1, Stop));
             Held = Store.Search(u"keepword");
             QVERIFY(Held);
             QVERIFY(Store.Remove(Original));
@@ -399,6 +404,9 @@ private slots:
             const auto Page = volumeRows(Store, u"keepword");
             QVERIFY(Page && Page->size() == 1 && Page->front() == Copy);
             QVERIFY(Store.Commit(Cursor));
+            QCOMPARE(Store.ReadBody(Copy, 42, 2, Stop).value_or(QString{}), Text);
+            QCOMPARE(Store.ReadBody(Original, 11, 3, Stop).value_or(QString{}), New);
+            QVERIFY(!Store.ReadBody(Original, 42, 1, Stop));
             QVERIFY(Store.Stats().deltaRecords_ >= 2);
         }
         const auto Old = Held->Page(0, 10);
@@ -2082,6 +2090,129 @@ private slots:
         QVERIFY(IndexClient("HyperCommander.Index").Request(Message::Ping, {}, 5000).has_value());
     }
 
+    void nativeQueryKeys()
+    {
+        using namespace hc::index;
+        for (const auto& Key : QueryKeys) {
+            QVERIFY(!Key.label_.empty());
+            for (const auto Name : {Key.name_, Key.alias_}) {
+                if (Name.isEmpty()) continue;
+                auto Word = QString(Name).toUpper();
+                if (Word.endsWith('.')) Word += "title";
+                QCOMPARE(FindQueryKey(Word), &Key);
+                Word += ':';
+                switch (Key.argument_) {
+                case QueryArgument::None: break;
+                case QueryArgument::Date: Word += "today"; break;
+                case QueryArgument::Size: Word += ">1kb"; break;
+                case QueryArgument::Attributes: Word += "h"; break;
+                case QueryArgument::Path: Word += "C:/test"; break;
+                case QueryArgument::Tag:
+                    Word += "4";
+                    QVERIFY(!SearchExpression(Word, true).Valid());
+                    QVERIFY(TagExpression::Parse(Word).terms_.size() == 1);
+                    continue;
+                default: Word += "txt"; break;
+                }
+                QVERIFY2(SearchExpression(Word, true).Valid(), qPrintable(Word));
+                QVERIFY2(SearchExpression(Word).Valid(), qPrintable(Word));
+            }
+        }
+        for (const auto& Key : QStringList{"dc", "da", "dupe", "type", "len", "depth", "tag", "tag.", "bad"}) {
+            QVERIFY(!FindQueryKey(Key));
+            QVERIFY(!SearchExpression("ext:txt " + Key + ":x", true).Valid());
+        }
+        QVERIFY(SearchExpression("C:/foo", true).Valid());
+        QVERIFY(SearchExpression(QString(4096, 'a'), true).Valid());
+        QVERIFY(!SearchExpression(QString(4097, 'a'), true).Valid());
+        QVERIFY(SearchExpression(QString("a ").repeated(512), true).Valid());
+        QVERIFY(!SearchExpression(QString("a ").repeated(513), true).Valid());
+        QVERIFY(SearchExpression(QString("a|").repeated(63) + "a", true).Valid());
+        QVERIFY(!SearchExpression(QString("a|").repeated(64) + "a", true).Valid());
+        QVERIFY(SearchExpression(QString(32, '!') + "a", true).Valid());
+        QVERIFY(!SearchExpression(QString(33, '!') + "a", true).Valid());
+    }
+
+    void nativeQueryOptions()
+    {
+        using namespace hc::index;
+        // 기준 13967503의 byte layout. 선택 정렬 필드 없는 경우와 있는 경우를 모두 고정한다.
+        SearchRequest Q{"A", "everything", "C:/", 0, 2};
+        const auto Legacy = QByteArray::fromHex("01000000410a00000065766572797468696e6703000000433a2f00000000020000000000000000000000");
+        QCOMPARE(wire::Encode(Q), Legacy);
+        Q.sort_ = SortColumn::Size;
+        Q.descending_ = true;
+        QCOMPARE(wire::Encode(Q), Legacy + QByteArray::fromHex("0201"));
+        for (quint32 Flags = 0; Flags <= QueryOptions; ++Flags) {
+            Q.sdkFlags_ = Flags;
+            const auto Bytes = wire::Encode(Q);
+            const auto Read = wire::DecodeRequest(Bytes);
+            QVERIFY(Read);
+            QCOMPARE(Read->sdkFlags_, Flags);
+            QVERIFY(!wire::DecodeRequest(Bytes + 'x'));
+            if (Flags) QVERIFY(!wire::DecodeRequest(Bytes.chopped(1)));
+        }
+        Q.sdkFlags_ = QueryOptions + 1;
+        QVERIFY(!wire::DecodeRequest(wire::Encode(Q)));
+        Q.sdkFlags_ = MatchCase;
+        Q.match_ = "content";
+        QVERIFY(!wire::DecodeRequest(wire::Encode(Q)));
+        const auto Old = SearchCapabilities::FromHello({{"version", 1}, {"mode", "user"}});
+        QVERIFY(!Old.options_ && !Old.snippet_);
+        const auto Service = SearchCapabilities::FromHello({{"version", 1}, {"mode", "service"}, {"searchVersion", 1}, {"snippet", true}});
+        QVERIFY(Service.service_ && !Service.snippet_);
+    }
+
+    void refineEquivalence()
+    {
+        using namespace hc::index;
+        const QStringList Paths{"C:/Archive/Alpha report.txt", "C:/work/alpha.txt", "C:/work/Alpha2.txt",
+            "C:/Alpha/other.txt", "D:/work/Alpha.doc", "C:/Alpha/report.doc", "C:/docs/보고서.txt", "C:/docs/ㅂㄱ.txt"};
+        const auto Check = [&](const QString& Base, quint32 Flags, const QString& Step) {
+            const auto Refined = RefineQuery(Base, Flags, Step);
+            QVERIFY(Refined);
+            SearchExpression A(Base, true, {}, Flags), B(Step, true), Both(*Refined, true);
+            QVERIFY2(A.Valid() && B.Valid() && Both.Valid(), qPrintable(*Refined));
+            for (const auto& Path : Paths) {
+                const auto Name = QFileInfo(Path).fileName();
+                const SearchRow Row{Path, 512, 1, FILE_ATTRIBUTE_ARCHIVE};
+                QVERIFY2(Both.Matches(Name, Row) == (A.Matches(Name, Row) && B.Matches(Name, Row)), qPrintable(*Refined + " @ " + Path));
+            }
+        };
+        for (quint32 Flags = 0; Flags <= QueryOptions; ++Flags) {
+            if (Flags & MatchRegex) {
+                Check("Alpha( report)?[.]txt$|other", Flags, "ext:txt !Archive");
+            } else {
+                Check("Alpha|other", Flags, "ext:txt !Archive");
+                Check("<Alpha|nocase:report> !ext:doc", Flags, "work|ext:txt");
+                Check("\"Alpha report\" size:>10", Flags, "ext:txt");
+                Check("file: !folder: C:/", Flags, "보고서");
+            }
+        }
+        Check("ㅂㄱ", MatchWord, "ext:txt");
+        Check("ㅂㄱ", DisableInitials, "ext:txt");
+        Check("literal:ㅂㄱ", DisableInitials | MatchCase, "ext:txt");
+        QVERIFY(!RefineQuery(u"ㅂ고", DisableInitials, u"foo"));
+        QVERIFY(!RefineQuery(u"a\"b", MatchRegex, u"foo"));
+        QVERIFY(!RefineQuery(QString(4096, 'x'), MatchCase, u"foo"));
+    }
+
+    void sizeRanges()
+    {
+        using namespace hc::index;
+        const SearchExpression Range("size:1.5kB..2MB", true);
+        QVERIFY(Range.Valid());
+        QVERIFY(Range.SizeRange());
+        QCOMPARE(Range.SizeRange()->first, 1536ull);
+        QCOMPARE(Range.SizeRange()->second, 2ull << 20);
+        for (auto Size : {1535ull, 1536ull, 2048ull, 2097152ull, 2097153ull})
+            QCOMPARE(Range.Matches("a", {"C:/a", Size, 0, 0}), Size >= 1536 && Size <= 2097152);
+        QVERIFY(SearchExpression("size:1gb..1tb size:<=2gb", true).SizeRange()->second == (2ull << 30));
+        QVERIFY(SearchExpression("size:0..0b", true).Matches("a", {"C:/a", 0, 0, 0}));
+        for (const auto Bad : {"1..", "..2", "5..3", "1..2..3", "1..2xb", ">2..4", "=1..2", "1..999999999tb"})
+            QVERIFY2(!SearchExpression(QString("size:") + Bad, true).Valid(), Bad);
+    }
+
     void structuredQuery()
     {
         using namespace hc::index;
@@ -3455,6 +3586,8 @@ private slots:
     void contentRestartReconcile() { hc::index::tests::ContentRestartReconcile(); }
     void contentCrashRestart() { hc::index::tests::ContentCrashRestart(); }
     void contentCrashChild() { hc::index::tests::ContentCrashChild(); }
+    void snippetWireAndText() { hc::index::tests::SnippetWireAndText(); }
+    void snippetServer() { hc::index::tests::SnippetServer(); }
     void contentPageWire() { hc::index::tests::ContentPageWire(); }
     void contentNameRanks() { hc::index::tests::ContentNameRanks(); }
     void contentNameCandidates() { hc::index::tests::ContentNameCandidates(); }
@@ -3579,6 +3712,37 @@ private slots:
             return Reply ? wire::DecodePage(*Reply) : std::optional<SearchPage>{};
         };
         QTRY_VERIFY_WITH_TIMEOUT(Results().value_or(SearchPage{}).total_ == 1, 5000);
+        {
+            IndexClient::Connection Session;
+            const auto Hello = Client.Request(Session, Message::Hello, propsWire::Hello(), 2000);
+            QVERIFY(Hello);
+            const auto Caps = SearchCapabilities::FromHello(QJsonDocument::fromJson(*Hello).object());
+            QVERIFY(Caps.snippet_ && Caps.options_ == QueryOptions);
+            const auto Count = [&](const QString& Text, quint32 Flags) {
+                SearchRequest Q{Text, "everything", Source.path()};
+                Q.sdkFlags_ = Flags;
+                const auto Bytes = Client.Request(Session, Message::Query, wire::Encode(Q), 2000);
+                const auto Page = Bytes ? wire::DecodePage(*Bytes) : std::nullopt;
+                return Page ? qint64(Page->total_) : -1;
+            };
+            QCOMPARE(Count("ㅂㄱㅅ", 0), 1);
+            QCOMPARE(Count("ㅂㄱㅅ", DisableInitials), 0);
+            QCOMPARE(Count("host", MatchCase), 0);
+            QCOMPARE(Count("HOST", MatchCase | MatchWord), 1);
+            QCOMPARE(Count("ite", MatchWord), 0);
+            QCOMPARE(Count("^item[0-9]+$", MatchRegex), 4);
+            QCOMPARE(Count("part2/sub/item2", MatchCase | MatchPath), 1);
+            SearchRequest Q{"item", "everything", Source.path(), 0, 1};
+            Q.sdkFlags_ = MatchCase;
+            const auto First = Client.Request(Session, Message::Query, wire::Encode(Q), 2000);
+            QVERIFY(First);
+            const auto Page = wire::DecodePage(*First);
+            QVERIFY(Page && Page->total_ == 4 && Page->rows_.size() == 1);
+            Q.offset_ = 1;
+            Q.revision_ = Page->revision_;
+            Q.sdkFlags_ = 0;
+            QVERIFY(!Client.Request(Session, Message::Page, wire::Encode(Q), 2000));
+        }
         for (const auto& Match : QStringList{"contains", "korean:contains", "korean:starts", "korean:endstem", "korean:contains:0"}) {
             for (const auto& Text : QStringList{"ost", "ㅂㄱㅅ", "보", "shared", "á"}) {
                 for (const auto Column : {SortColumn::Name, SortColumn::Path, SortColumn::Size, SortColumn::Modified}) {

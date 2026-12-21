@@ -1845,7 +1845,8 @@ namespace hc::document
         auto* Dock = new DockWidget(QStringLiteral("doc:") + Tab->id_, tr("여는 중…"), this);
         Dock->setDocument(true);
         DockWidget::Features Features = DockWidget::Closable | DockWidget::Focusable | DockWidget::CustomCloseHandling;
-        if (tabbed_) Features |= DockWidget::Movable | DockWidget::Floatable; else Features |= DockWidget::NoTab;
+        if (tabbed_ && !property("hc.compactPreview").toBool()) Features |= DockWidget::Movable | DockWidget::Floatable;
+        else Features |= DockWidget::NoTab;
         Dock->setFeatures(Features);
         Tab->dock_ = Dock;
         connect(Dock, &DockWidget::closeRequested, this, [this, Tab] {
@@ -1859,6 +1860,7 @@ namespace hc::document
             Body.setResolveMask(QFont::AllPropertiesResolved);
             Pane->setFont(Body);
         }
+        if (property("hc.compactPreview").toBool()) Pane->setProperty("hc.compactPreview", true);
         Pane->setProperty("hc.previewPath", Path);
         connect(Pane, &DocumentViewPane::ToolPanelRequested, this, [this, Tab](const QString& Kind) {
             if (Tab->closed_ || active() != Tab || !toolAvailable(Kind)) return;
@@ -2697,7 +2699,20 @@ namespace hc::document
         for (const auto& Tab : documents_) {
             auto State = Tab->session_->Snapshot(); auto Capability = Tab->session_->Capabilities();
             auto InputHash = QString::fromLatin1(Tab->input_.hash_.toHex());
-            const auto View = Tab->pane_->ViewState();
+            auto View = Tab->pane_->ViewState();
+            if (property("hc.compactPreview").toBool()) {
+                QJsonArray Visible;
+                for (auto* Widget : findChildren<QWidget*>()) {
+                    if (!Widget->isVisible()) continue;
+                    const auto Name = Widget->objectName();
+                    if (Widget == menu_ || Widget == statusSlot_->parentWidget() || qobject_cast<QToolBar*>(Widget)
+                        || Name == "fmDockAreaTitleBar" || Name.startsWith("fmDockSideBar")
+                        || Name == "fmDockAutoHideFlyout" || Name == "documentSearchHost")
+                        Visible.append(Name.isEmpty() ? QString::fromLatin1(Widget->metaObject()->className()) : Name);
+                }
+                View["visibleChrome"] = Visible;
+                Capability.save_ = Capability.saveAs_ = false;
+            }
             const bool MarkdownPending = State.lifecycle_ == DocumentLifecycle::Ready
                 && View["markdown"].toObject()["pending"].toBool();
             if (MarkdownPending)
@@ -2967,6 +2982,11 @@ namespace hc::document
             retire(Tab, Request["discard"].toBool()); update(); return {{"accepted", true}};
         }
         if (Tab->loading_ || Tab->navigating_ || !Tab->pane_) return Error("document-not-ready");
+        if (property("hc.compactPreview").toBool()) {
+            static const QSet<QString> Navigation{"activate", "selectAll", "text.find", "pdf.page", "pdf.step", "pdf.search", "office.step"};
+            if (!Navigation.contains(Action) && !(Action == "clipboard" && Request["mode"] == "copy"))
+                return Error("document-edit-unavailable");
+        }
         if (Action == "activate") { activate(Tab); Tab->pane_->Focus(); }
         else if(Action=="editHwp")return editHwp(Tab);
         else if(Action=="editEpub")return editEpub(Tab);
@@ -3153,6 +3173,10 @@ namespace hc::document
                 int Open = 0; if (auto* Area = Tab ? Tab->dock_->dockArea() : nullptr) for (auto* Dock : Area->openDockWidgets()) Open += tabOf(Dock) && tabOf(Dock)->dock_ == Dock;
                 Action->setEnabled(tabbed_ && Open > 1);
             }
+        }
+        if (property("hc.compactPreview").toBool()) {
+            for (const auto* Name : {"saveDocument", "saveDocumentAs", "editHwpDocument", "epubEdit", "undoDocument", "redoDocument"})
+                if (auto* Action = findChild<QAction*>(Name, Qt::FindDirectChildrenOnly)) Action->setEnabled(false);
         }
         refreshStatusFields();
         placeStartPage(); syncToolbarRow();
@@ -3667,6 +3691,24 @@ namespace hc::document
 
     bool DocumentWorkspaceWidget::eventFilter(QObject* Watched, QEvent* Event)
     {
+        // 간결 보기는 본문 이동과 선택·복사만 제공한다. 숨은 작업 공간 명령이
+        // 편집기·주석 도구나 찾기 패널을 다시 열지 않게 한다.
+        if (property("hc.compactPreview").toBool()) {
+            if (Event->type() == QEvent::Shortcut || Event->type() == QEvent::ContextMenu) {
+                for (auto* Owner = Watched; Owner; Owner = Owner->parent())
+                    if (Owner == this) return true;
+            }
+            if (Event->type() == QEvent::KeyPress || Event->type() == QEvent::ShortcutOverride) {
+                auto* Key = static_cast<QKeyEvent*>(Event);
+                auto* Widget = qobject_cast<QWidget*>(Watched);
+                if (Widget && (Widget == this || isAncestorOf(Widget)) && (Key->modifiers() & Qt::ControlModifier)
+                    && (Key->key() == Qt::Key_S || Key->key() == Qt::Key_F || Key->key() == Qt::Key_O
+                        || Key->key() == Qt::Key_H || Key->key() == Qt::Key_N)) {
+                    Key->accept();
+                    return true;
+                }
+            }
+        }
         if (Event->type() == QEvent::Hide && Watched == captionClosePopup_) captionClosePopup_.clear();
         if ((Event->type() == QEvent::MouseButtonPress || Event->type() == QEvent::MouseButtonRelease)
             && handlePopupCaptionClick(Watched, static_cast<QMouseEvent*>(Event))) return true;
@@ -4572,7 +4614,7 @@ void DocumentWorkspaceWidget::syncToolViews()
 void DocumentWorkspaceWidget::showTool(const QString& Kind, bool Show, bool Front)
 {
     auto* Dock = Kind == QLatin1String("search") ? searchTool_ : tools_.value(Kind);
-    if (!Dock || (Show && !toolAvailable(Kind))) return;
+    if (!Dock || (Show && (property("hc.compactPreview").toBool() || !toolAvailable(Kind)))) return;
     const QScopedValueRollback Guard(toolSyncing_, true);
     if (!Show) { if (!Dock->isClosed()) Dock->toggleView(false); return; }
     if (Dock->isClosed()) Dock->toggleView(true);
@@ -4784,6 +4826,15 @@ void DocumentWorkspaceWidget::SetWindowRequestHandler(std::function<bool(const Q
 }
 bool DocumentWorkspaceWidget::event(QEvent* Event)
 {
+    if (Event->type() == QEvent::DynamicPropertyChange && hosted_
+        && static_cast<QDynamicPropertyChangeEvent*>(Event)->propertyName() == "hc.compactPreview"
+        && property("hc.compactPreview").toBool()) {
+        // 세션 표시 옵션이다. 저장된 메뉴·도구 모음 설정과 도크 배치는 바꾸지 않는다.
+        chrome_->SetSuppressed(true);
+        statusSlot_->parentWidget()->hide();
+        for (auto* Tool : std::as_const(tools_)) Tool->toggleView(false);
+        searchTool_->toggleView(false);
+    }
     // Ctrl+Q 빠른 보기에는 탐색기가 없다(설계 5.1): HyperViewer 가 창을 만든 뒤 hc.quickPreview 를 붙인다.
     if (Event->type() == QEvent::DynamicPropertyChange && explorerTool_
         && static_cast<QDynamicPropertyChangeEvent*>(Event)->propertyName() == "hc.quickPreview" && property("hc.quickPreview").toBool()) {

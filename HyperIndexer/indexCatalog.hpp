@@ -50,6 +50,7 @@ namespace hc::index
         void Start(const QStringList& Roots, const QString& Data, const QJsonObject& Config);
         void Reconfigure(const QJsonObject& Config);
         QJsonObject Stats() const;
+        std::shared_ptr<const ContentIndex> Bodies() const;
         std::shared_ptr<const ContentIndex> Properties() const;
         bool Named(const meta::FileKey& File) const;
         bool RequestRebuild(const QString& Root);

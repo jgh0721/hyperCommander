@@ -152,9 +152,21 @@ private slots:
         }
         // The absent second root stays unavailable even after the first root is searchable.
         Server.start(QCoreApplication::applicationDirPath() + "/hc-indexd.exe",
-            {"user", "--root", Source.path(), "--root", Data.filePath("absent"), "--data", Data.path()});
+            {"user", "--root", Source.path(), "--root", Data.filePath("absent"), "--data", Data.path(), "--config", Data.filePath("index.json")});
         QVERIFY(Server.waitForStarted());
         QTRY_VERIFY_WITH_TIMEOUT(ReadyForSearch(Client, Source.path()), 10000);
+        {
+            IndexClient::Connection Connection;
+            SearchRequest Q{"^track[0-9]+[.]mp3$", "everything", Source.path(), 0, 5};
+            Q.sdkFlags_ = MatchRegex | MatchCase;
+            const auto First = ReadIndexPage(Connection, Q, {});
+            QVERIFY(First.page_ && First.page_->total_ == 65 && First.page_->rows_.size() == 5);
+            Q.revision_ = First.page_->revision_;
+            Q.offset_ = 5;
+            const auto Next = ReadIndexPage(Connection, Q, {});
+            QVERIFY(Next.page_ && Next.page_->rows_.size() == 5);
+            QVERIFY(First.page_->rows_.front().path_ != Next.page_->rows_.front().path_);
+        }
         auto Reader = MakeNativeReadProvider(LocatorKind::Local);
         for (const auto& Engine : {QString("auto"), QString("hcindex")}) {
             hc::search::EverythingSession Session(nullptr, Reader, {});

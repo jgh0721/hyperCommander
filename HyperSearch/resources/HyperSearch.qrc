@@ -1,0 +1,6 @@
+<RCC>
+    <qresource prefix="/hypersearch">
+        <file>hypersearch.ico</file>
+        <file>hypersearch.svg</file>
+    </qresource>
+</RCC>

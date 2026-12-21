@@ -64,13 +64,13 @@ namespace hc::index
     };
 
     // Called on the bounded search worker pool. Closing the pipe cancels its outstanding query.
-    inline IndexPageResult ReadIndexPage(IndexClient::Connection& Connection, const SearchRequest& Query, std::stop_token Stop)
+    inline IndexPageResult ReadIndexPage(IndexClient::Connection& Connection, const SearchRequest& Query, std::stop_token Stop,
+        const IndexClient& Client = IndexClient{}, const std::optional<QByteArray>& KnownStats = {}, bool AllowPartialContent = false)
     {
-        IndexClient Client;
         if (Stop.stop_requested()) return {};
         QString Detail;
         if (!Query.offset_) {
-            auto Stats = Client.Request(Message::Stats, {}, 500, Stop);
+            auto Stats = KnownStats ? KnownStats : Client.Request(Message::Stats, {}, 500, Stop);
             if (!Stats && !Stop.stop_requested() && UserStartupMode() == StartupMode::OnDemand && StartUserIndexer(StartupMode::OnDemand)) {
                 for (int Try = 0; Try < 10 && !Stats && !Stop.stop_requested(); ++Try) {
                     QThread::msleep(50);
@@ -84,7 +84,9 @@ namespace hc::index
                 const auto Content = Status["content"].toObject();
                 const auto State = Content.value("state").toString();
                 if (State == "disabled") return {{}, QObject::tr("본문 색인이 꺼져 있습니다.")};
-                if (State == "building") {
+                // 전체 구축 중이라도 명시한 범위가 준비됐는지는 서버의 본문 스냅샷이 최종 판정한다.
+                const bool Scoped = AllowPartialContent && State == "building" && !Query.scope_.isEmpty();
+                if (State == "building" && !Scoped) {
                     // 최초 구축·첫 실행 전환(v1 → v2) 중에는 진행률과 함께 "색인 중"을 알린다.
                     const auto Progress = Content["progress"].toObject();
                     const auto Total = Progress["total"].toInteger(), Done = Progress["done"].toInteger();
@@ -92,7 +94,7 @@ namespace hc::index
                     return {{}, Content["migrating"].toBool() ? QObject::tr("본문 색인을 새 형식으로 다시 만드는 중입니다.%1").arg(Percent)
                         : QObject::tr("본문 색인 중입니다.%1").arg(Percent), "hc-index-content-building"};
                 }
-                if (State != "ready") return {{}, QObject::tr("본문 색인이 준비되지 않았습니다.")};
+                if (State != "ready" && !Scoped) return {{}, QObject::tr("본문 색인이 준비되지 않았습니다.")};
             } else {
                 const auto Availability = VolumeAvailability(Status["volumes"].toArray(), Query.scope_);
                 if (!Availability.searchable_) return {{}, Availability.detail_, "hc-index-scope-unavailable"};
@@ -101,7 +103,14 @@ namespace hc::index
         }
         const bool Props = Query.match_ == "props";
         constexpr int Required = propsWire::Page | propsWire::Search;
-        if (Props && !Query.revision_ && Client.Negotiate(Connection, Required, Stop) != Required)
+        if (Query.sdkFlags_ && !Query.revision_) {
+            const auto Caps = Client.NegotiateSearch(Connection, Stop);
+            if (!Caps) return {};
+            if ((Caps->options_ & Query.sdkFlags_) != Query.sdkFlags_)
+                return {{}, {}, "hc-index-options-unavailable"};
+            if (Props && (Caps->props_ & Required) != Required)
+                return {{}, {}, "hc-index-props-unavailable"};
+        } else if (Props && !Query.revision_ && Client.Negotiate(Connection, Required, Stop) != Required)
             return {{}, QObject::tr("태그 검색을 지원하는 HC 색인기가 필요합니다."), "hc-index-props-unavailable"};
         const auto Reply = Client.Request(Connection, Props ? Message::PropsPage : Query.offset_ ? Message::Page : Message::Query,
             wire::Encode(Query), 30000, Stop);

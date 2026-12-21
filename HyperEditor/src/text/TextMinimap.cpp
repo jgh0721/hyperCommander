@@ -206,7 +206,8 @@ void TextMinimap::updateMode(bool Force)
         return;
     auto* Area = backend_->scrollArea();
     const int ViewportWidth = Area->viewport()->width() + reserveLeft_ + reserveRight_;
-    const auto Next = TextMinimapResolveMode(settings_, source_->LineCount(), source_->Length(), view_->isLimitedPreviewMode(),
+    const auto Next = view_->property("hc.compactPreview").toBool() ? TextMinimapMode{}
+        : TextMinimapResolveMode(settings_, source_->LineCount(), source_->Length(), view_->isLimitedPreviewMode(),
                                              ViewportWidth, mode_.narrow_);
     const bool Same = Next.column_ == mode_.column_ && Next.overview_ == mode_.overview_ && Next.narrow_ == mode_.narrow_ && Next.large_ == mode_.large_;
     if (Same && !Force)

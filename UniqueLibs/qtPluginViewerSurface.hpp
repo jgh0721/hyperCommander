@@ -76,12 +76,15 @@ signals:
     void CloseRequested();
     void ReturnFocusRequested();
     void ActivityChanged(const QString& Text);
+    void DocumentViewChanged();
 protected:
     bool eventFilter(QObject* Object, QEvent* Event) override;
     void focusInEvent(QFocusEvent* Event) override;
 private:
     void open(std::vector<hc::plugins::PluginViewerOptions> Candidates,
         std::shared_ptr<hc::storage::IContentSource> Source, std::optional<hc::plugins::PluginViewerSelectionPolicy> Policy, bool Preparing = false);
+    QJsonObject lastView_;
+    int previewWheel_ = 0;
     void beginPreparation(const QString& Name);
     void poll();
     void resizeNative();

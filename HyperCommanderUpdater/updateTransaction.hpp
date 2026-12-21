@@ -30,7 +30,8 @@ bool PlaceWithinTransaction(const Path& Root, const std::vector<RootCopy>& Copie
 void DurableWrite(const Path& File, std::string_view Bytes);
 void ApplyTransaction(const Path& Root, const Path& Transaction, unsigned ParentPid, std::uint64_t ParentCreated,
     std::wstring_view Handoff = {}, bool* HandoffReady = nullptr);
-void RecoverTransaction(const Path& Root);
+Path RecoverTransaction(const Path& Root);
+bool SearchRestartPending(const Path& Transaction);
 void AcknowledgeTransaction(const Path& Root);
 /// Removes transactions that were never applied: Own at any age, others older than MinimumAge.
 void PruneTransactions(const Path& Root, const Path& Own, std::chrono::seconds MinimumAge);

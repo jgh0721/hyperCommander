@@ -48,6 +48,7 @@ namespace hc::document
         WebProcessLimits limits_;
         std::shared_ptr<Work> work_;
         QTimer* timer_;
+        QJsonObject reportedPosition_;
         quint64 binding_ = 0;
         int loadTimeoutMs_;
         bool editable_ = false;

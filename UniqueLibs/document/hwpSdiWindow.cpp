@@ -115,6 +115,14 @@ namespace hc::document
         // Capture values before any external callback can run.
         const auto Request = *pending_;
         const auto Source = session_.Snapshot().source_;
+        if (property("hc.compactPreview").toBool()) {
+            backend_->setProperty("hc.compactPreview", true);
+            connect(backend_, &HwpSdiBackend::OfficePositionChanged, this, [this](quint64 Binding, QJsonObject Position) {
+                if (Binding != binding_ || stopped_ || closing_) return;
+                officePosition_ = std::move(Position);
+                emit StateChanged();
+            }, Qt::QueuedConnection);
+        }
         backend_->Load(binding_, Request, Source);
         updateState();
         return true;

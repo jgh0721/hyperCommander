@@ -1,4 +1,5 @@
 ﻿#include "qtViewerSurface.hpp"
+#include "document/officePosition.hpp"
 #include <fmstyle/StylePaint.h>
 #include "productFont.hpp"
 #include <fmstyle/ThemeManager.h>
@@ -162,6 +163,7 @@ struct QtViewerSurface::State
     QAction* source_ = nullptr;
     QAction* stop_ = nullptr;
     QAction* fit_ = nullptr;
+    DocumentInfo info_;
     bool ready_ = false, inserting_ = false, fitImage_ = true;
     std::size_t inserted_ = 0;
     QTextCursor insertion_;
@@ -259,6 +261,12 @@ void QtViewerSurface::ConfigurePlugins(QtPluginViewerController* Controller, Vie
     S.pluginChoices_ = std::move(Choices); S.pluginViewer_ = new QtPluginViewerSurface(Controller, S.pages_); S.pages_->addWidget(S.pluginViewer_);
     S.pluginSelection_ = std::move(Selection);
     connect(S.pluginViewer_, &QtPluginViewerSurface::ReturnFocusRequested, this, &QtViewerSurface::ReturnFocusRequested);
+    connect(S.pluginViewer_, &QtPluginViewerSurface::DocumentViewChanged, this, [this] {
+        const auto Info = CurrentDocument();
+        if (state_->info_ == Info) return;
+        state_->info_ = Info;
+        emit DocumentInfoChanged();
+    });
     connect(S.pluginViewer_, &QtPluginViewerSurface::ActivityChanged, this, &QtViewerSurface::ActivityChanged);
     S.pluginMenu_->menuAction()->setVisible(true);
     connect(S.pluginViewer_, &QtPluginViewerSurface::Ready, this, [this](const QString& Id) {
@@ -277,7 +285,10 @@ void QtViewerSurface::ConfigurePlugins(QtPluginViewerController* Controller, Vie
             ? tr(" · 원본 직접 저장 · 충돌 처리는 플러그인 담당") : tr(" · 읽기 전용 복사본");
         S.status_->setText(Status);
         if (S.previewPinned_ && hasFocus()) S.pluginViewer_->EnterPreview();
+        S.info_ = CurrentDocument();
+        QPointer<QtViewerSurface> Guard(this);
         emit Ready(Id);
+        if (Guard && state_->ready_) emit DocumentInfoChanged();
     });
     connect(S.pluginViewer_, &QtPluginViewerSurface::Failed, this, [this](const QString& Code) {
         auto& S = *state_;
@@ -429,9 +440,12 @@ void QtViewerSurface::reopen()
     if (!Opened.HasValue()) { fail(QString::fromStdString(Opened.Failure().code_)); return; }
     S.handle_ = std::move(Opened.Value()); S.stop_->setEnabled(true); S.timer_->start();
 }
-void QtViewerSurface::OpenPreview(std::shared_ptr<hc::storage::IContentSource> Source, std::vector<PluginViewerChoice> Choices)
+void QtViewerSurface::OpenPreview(std::shared_ptr<hc::storage::IContentSource> Source, std::vector<PluginViewerChoice> Choices,
+    PreviewMode Display)
 {
     if (IsPinned()) return;
+    for (auto& Choice : Choices)
+        Choice.options_.compactPreview_ = Display == PreviewMode::Compact && Choice.id_ == "builtin.hyperviewer";
     const auto Mode = state_->pluginSelection_ ? state_->pluginSelection_() : PluginViewerSelectionMode::Manual;
     const bool BuiltinFirst = !Choices.empty() && Choices.front().id_ == "builtin.hyperviewer"
         && (Mode == PluginViewerSelectionMode::Manual || Choices.size() == 1);
@@ -543,6 +557,10 @@ bool QtViewerSurface::RequestClose()
     if (!Sent.HasValue()) S.status_->setText(tr("문서 닫기를 요청할 수 없습니다. 문서 상태를 확인하십시오."));
     return false;
 }
+QString QtViewerSurface::SelectedPluginName() const
+{
+    return state_->selectedPlugin_ ? state_->selectedPlugin_->name_ : QString{};
+}
 bool QtViewerSurface::IsReady() const
 {
     if (!state_->ready_) return false;
@@ -640,6 +658,91 @@ void QtViewerSurface::updateImage()
     S.imageScale_ = std::clamp(S.imageScale_, Minimum, std::min(16.0, static_cast<double>(QWIDGETSIZE_MAX) / LongSide));
     S.image_->resize(std::max(1, static_cast<int>(S.document_->width_ * S.imageScale_)), std::max(1, static_cast<int>(S.document_->height_ * S.imageScale_)));
 }
+QtViewerSurface::DocumentInfo QtViewerSurface::CurrentDocument() const
+{
+    DocumentInfo Info;
+    const auto View = activeDocument()["view"].toObject();
+    if (View.isEmpty()) return Info;
+    Info.kind_ = View["viewId"].toString();
+    Info.encoding_ = View["encoding"].toString();
+    Info.imageFormat_ = View["imageFormat"].toString().toUpper();
+    if (Info.imageFormat_ == "JPG") Info.imageFormat_ = "JPEG";
+    if (Info.kind_ == "image") Info.imageSize_ = QSize(View["width"].toInt(),View["height"].toInt());
+    if (Info.kind_ == "pdf") {
+        Info.total_ = View["pageCount"].toInt();
+        const int Page = View["page"].toInt(-1);
+        if (Page >= 0 && Page < Info.total_) Info.current_ = Page + 1;
+    } else if (const auto Position = View["officePosition"].toObject(); hc::document::IsOfficePosition(Position)) {
+        Info.current_ = Position["current"].toInt();
+        Info.total_ = Position["total"].toInt();
+    }
+    Info.devicePixelRatio_ = state_->pluginViewer_->Details().documentState_["dpr"].toDouble();
+    Info.compact_ = View["visibleChrome"].isArray();
+    Info.visibleChrome_ = View["visibleChrome"].toVariant().toStringList();
+    for (const auto* Part : {"sidebar","annotations","ruler","findBar"})
+        if (View[Part].toBool()) Info.visibleChrome_ << Part;
+    Info.fitted_ = View["fitted"].toBool();
+    return Info;
+}
+
+QJsonObject QtViewerSurface::activeDocument() const
+{
+    if (!state_->ready_ || !state_->selectedPlugin_ || !state_->pluginViewer_) return {};
+    const auto State = state_->pluginViewer_->Details().documentState_;
+    for (const auto& Entry : State["documents"].toArray()) {
+        const auto Record = Entry.toObject();
+        if (Record["documentId"] == State["activeDocumentId"]) return Record;
+    }
+    return {};
+}
+
+std::optional<int> QtViewerSurface::SearchCount() const
+{
+    const auto Count = activeDocument()["view"].toObject()["searchCount"];
+    if (!Count.isDouble()) return {};
+    return Count.toInt();
+}
+
+bool QtViewerSurface::FindPhrase(const QString& Phrase, Qt::CaseSensitivity Case, bool WholeWords)
+{
+    auto& S = *state_;
+    if (!S.ready_ || Phrase.isEmpty()) return false;
+    const bool Sensitive = Case == Qt::CaseSensitive;
+    if (S.selectedPlugin_ && S.pluginViewer_) {
+        if (!S.pluginViewer_->CanSearch()) return false;
+        if (S.pluginViewer_->Details().documentChannel_) {
+            const auto Record = activeDocument();
+            const auto View = Record["view"].toObject()["viewId"].toString();
+            const bool Pdf = View == "pdf";
+            if ((!Pdf && View != "text") || (Pdf && (Sensitive || WholeWords))) return false;
+            return S.pluginViewer_->SendDocument({{"action",Pdf ? "pdf.search" : "text.find"},
+                {"documentId",Record["documentId"]},{"text",Phrase},{"caseSensitive",Sensitive},
+                {"wholeWords",WholeWords}}).HasValue();
+        }
+        if (Sensitive || WholeWords) return false;
+        S.pluginViewer_->Search(Phrase,false);
+        return true;
+    }
+    if (!S.document_ || S.document_->kind_ == ViewerKind::Image) return false;
+    const bool Text = S.pages_->currentWidget() == S.text_;
+    if (Text && S.text_->IsPaged()) {
+        if (Sensitive || WholeWords) return false;
+        S.text_->FindSource(Phrase,false);
+        return true;
+    }
+    QTextDocument::FindFlags Flags;
+    Flags.setFlag(QTextDocument::FindCaseSensitively,Sensitive);
+    Flags.setFlag(QTextDocument::FindWholeWords,WholeWords);
+    if (Text) {
+        S.text_->moveCursor(QTextCursor::Start);
+        S.text_->find(Phrase,Flags);
+    } else {
+        S.markdown_->moveCursor(QTextCursor::Start);
+        S.markdown_->find(Phrase,Flags);
+    }
+    return true;
+}
+
 void QtViewerSurface::find(bool Backward)
 {
     if (state_->ready_ && state_->selectedPlugin_ && state_->pluginViewer_) { state_->pluginViewer_->Search(state_->search_->text(), Backward); return; }

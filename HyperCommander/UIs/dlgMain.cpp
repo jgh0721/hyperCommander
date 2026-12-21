@@ -1,5 +1,6 @@
 ﻿#include "stdafx.h"
 #include "dlgMain.hpp"
+#include "UniqueLibs/settings/openRequest.hpp"
 #include "UniqueLibs/automation/backgroundController.hpp"
 #include "UniqueLibs/tag/tagView.hpp"
 #include "UniqueLibs/tag/tagDetailView.hpp"
@@ -1094,6 +1095,22 @@ void QMainUI::executeCommandLine(const QString& Command, bool KeepOpen)
 }
 
 // Launching a second process opens folders; it never executes arbitrary commands.
+int QMainUI::ActiveTabCount() const
+{
+    const auto* Panel = retrieveSrcPanel();
+    return Panel ? Panel->TabCount() : 0;
+}
+
+void QMainUI::ShowSearchSettings(const QString& Page)
+{
+    if (Page != "fileIndex" && Page != "theme") return;
+    QMainOpts Dialog(this);
+    if (auto* Panel = retrieveSrcPanel())
+        Dialog.SetListView(qobject_cast<CGridView*>(Panel->GetFocusView(Panel->CurrentTabIndex())));
+    Dialog.ShowSearchPage(Page);
+    Dialog.exec();
+}
+
 bool QMainUI::OpenStartupPaths(const QJsonArray& Paths)
 {
     if (QApplication::activeModalWidget()) return false;
@@ -1102,14 +1119,23 @@ bool QMainUI::OpenStartupPaths(const QJsonArray& Paths)
     auto* Active = retrieveSrcPanel();
     int LeftCount = Left->TabCount(), RightCount = Right->TabCount();
     for (const auto& Value : Paths) {
-        const auto Side = Value.toObject()["side"].toString();
+        const auto Item = Value.toObject();
+        const auto Side = Item["side"].toString();
+        if (Item.contains("cursor") && (!hc::settings::ChildName(Item["cursor"].toString())
+            || !hc::settings::AbsoluteFolder(Item["path"].toString()))) return false;
+        if (Item.contains("newTab") && (!Item["newTab"].isBool()
+            || !hc::settings::AbsoluteFolder(Item["path"].toString()))) return false;
+        if (!Item["newTab"].toBool(true)) continue;
         const bool IsLeft = Side == "left" || (Side == "active" && currentPanelIndex == 0);
         if (++(IsLeft ? LeftCount : RightCount) > 64) return false;
     }
     for (const auto& Value : Paths) {
         const auto Record = Value.toObject(); const auto Side = Record["side"].toString();
         auto* Panel = Side == "left" ? Left : Side == "right" ? Right : Active;
-        Panel->AddTab(); Panel->ChangeCurrentPath(Record["path"].toString(), {});
+        if (Record["newTab"].toBool(true)) Panel->AddTab();
+        const auto Folder = Record["path"].toString();
+        if (Record.contains("cursor")) Panel->RevealFile(QDir(Folder).filePath(Record["cursor"].toString()));
+        else Panel->ChangeCurrentPath(Folder, {});
     }
     if (isMinimized()) showNormal(); else show();
     raise(); activateWindow();

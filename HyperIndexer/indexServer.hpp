@@ -65,7 +65,7 @@ namespace hc::index
             std::mutex mutex_;
             QueryCursor(SearchRequest Query, quint32 Id, QByteArray Context)
                 : query_(std::move(Query)), id_(Id), names_(query_.match_ == "props"
-                    ? SearchRequest{query_.text_, "syntax", query_.scope_, 0, 1000, 0, query_.sort_, query_.descending_} : query_), context_(std::move(Context))
+                    ? SearchRequest{query_.text_, "syntax", query_.scope_, 0, 1000, 0, query_.sort_, query_.descending_, query_.sdkFlags_} : query_), context_(std::move(Context))
             {
                 if (query_.match_ == "content") contentCancel_ = std::make_shared<std::atomic_bool>(false);
             }

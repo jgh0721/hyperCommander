@@ -156,7 +156,11 @@ namespace hc::plugins
             const bool HasPrefix = Request.contains("readPrefix");
             const auto Font = Request["textFont"].toObject();
             if (Request.contains("textFont") && (!dopus_ || !ValidTextFont(Font))) return Invalid("host-viewer-font");
-            const auto FieldCount = Request.size() - (Font.isEmpty() ? 0 : 1) - (HasPrefix ? 1 : 0) - (Preparing ? 1 : 0);
+            const bool Compact = Request["compactPreview"].toBool();
+            if (Request.contains("compactPreview") && (!Compact || !preview_ || !dopus_
+                || manifest_.id_ != "builtin.hyperviewer" || manifest_.compatibility_ != "hyperviewer-v1"))
+                return Invalid("host-viewer-compact");
+            const auto FieldCount = Request.size() - (Compact ? 1 : 0) - (Font.isEmpty() ? 0 : 1) - (HasPrefix ? 1 : 0) - (Preparing ? 1 : 0);
             if (HasPrefix && (manifest_.id_ != "builtin.hyperviewer" || !Request["readPrefix"].isObject()
                 || Request["readPrefix"].toObject()["bytes"].toString().size() > 87384)) return Invalid("host-viewer-prefix");
             if ((FieldCount != 5 && FieldCount != 6) || (FieldCount == 6 && !Request["preview"].isBool())
@@ -186,6 +190,7 @@ namespace hc::plugins
             if (preview_ && manifest_.compatibility_ == "hyperviewer-v1") EnableWindow(container_, FALSE);
             if (dopus_)
             {
+                if (QCoreApplication::instance()) QCoreApplication::instance()->setProperty("hc.compactPreview", Compact);
                 if (QCoreApplication::instance()) QCoreApplication::instance()->setProperty("hc.readPrefix", Request["readPrefix"].toObject());
                 auto Opened = Preparing ? dopus_->Prepare(container_, Request["width"].toInt(), Request["height"].toInt())
                     : dopus_->Open(container_, File, Request["width"].toInt(), Request["height"].toInt(), Request["preview"].toBool());

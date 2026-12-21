@@ -28,6 +28,7 @@ namespace hc::document
         virtual void Stop(quint64 Binding) = 0;
         virtual bool EditorCommand(const QJsonObject&) { return false; }
     signals:
+        void OfficePositionChanged(quint64 Binding, QJsonObject Position);
         void ModelChanged(quint64 Binding, hc::document::ExternalModelRevision Model);
         void EditorReply(quint64 Binding, QJsonObject Reply);
         void Loaded(quint64 Binding, hc::document::DocumentOperationTicket Ticket, hc::document::HwpLoadResult Result);
@@ -44,6 +45,7 @@ namespace hc::document
     public:
         HwpSdiWindow(DocumentId Id, SourceIdentity Source, std::unique_ptr<HwpSdiBackend> Backend, bool Editable = false, QWidget* Parent = nullptr);
         bool Open();
+        const QJsonObject& OfficePosition() const { return officePosition_; }
         bool Checkpoint(const QString& Format, const QByteArray& BundleSha256);
         bool SetRecovery(RecoverySnapshot Snapshot, const QByteArray& BundleSha256, const QString& Format);
         storage::Result<storage::Unit> BindSourceAuthority(SourceAuthorityBinding Binding);
@@ -91,6 +93,7 @@ namespace hc::document
         void failPrint(QString Code);
         DocumentSession session_;
         HwpSdiBackend* backend_;
+        QJsonObject officePosition_;
         QLabel* status_;
         const quint64 binding_;
         std::optional<DocumentOperationTicket> pending_;

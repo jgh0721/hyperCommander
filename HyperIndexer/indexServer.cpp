@@ -2,6 +2,7 @@
 #include "indexServer.hpp"
 #include "commonLibs/index/propsProtocol.hpp"
 #include "content/mediaCandidates.hpp"
+#include "content/contentQuery.hpp"
 #include "compat/sdk2.hpp"
 #include "compat/sdk3.hpp"
 #include "query/searchExpression.hpp"
@@ -246,6 +247,7 @@ namespace hc::index
         const auto Cursor = cursors_.value(Client);
         if (!Cursor || (!First && (Query.revision_ != Cursor->id_ || Query.text_ != Cursor->query_.text_
             || Query.scope_ != Cursor->query_.scope_ || Query.match_ != Cursor->query_.match_
+            || Query.sdkFlags_ != Cursor->query_.sdkFlags_
             || Query.sort_ != Cursor->query_.sort_ || Query.descending_ != Cursor->query_.descending_
             || Context != Cursor->context_))) {
             Client->write(Frame(Header.type_, Header.requestId_, Final | Error, "cursor"));
@@ -405,6 +407,9 @@ namespace hc::index
                     const auto Bits = propsWire::Negotiated(QJsonDocument::fromJson(Payload).object());
                     features_[Client] = Bits;
                     QJsonObject Hello{{"version", int(ProtocolVersion)}, {"mode", service_ ? "service" : "user"}};
+                    Hello["searchVersion"] = SearchVersion;
+                    Hello["queryOptions"] = int(QueryOptions);
+                    Hello["snippet"] = !service_;
                     if (Bits) {
                         Hello["propsVersion"] = propsWire::Version;
                         Hello["features"] = Bits;
@@ -420,6 +425,7 @@ namespace hc::index
                     for (const auto& Item : Stats["volumes"].toArray()) {
                         const auto V = Item.toObject();
                         Volumes.append(QJsonObject{{"root", V["root"]}, {"state", V["state"]}, {"tracking", V["tracking"]},
+                            {"publication", V["publication"]},
                             {"filesystem", V["filesystem"]}, {"collector", V["collector"]}, {"waitJournal", V["waitJournal"]}, {"pollMs", V["pollMs"]}});
                     }
                     Stats = QJsonObject{{"volumes", Volumes}};
@@ -478,6 +484,41 @@ namespace hc::index
                 else applyConfig(Previous);
                 break;
             }
+            case Message::Snippet: {
+                if (service_) { Flags |= Error; Response = "access"; break; }
+                auto Request = wire::DecodeSnippetRequest(Payload);
+                if (!Request) { Flags |= Error; Response = "snippet"; break; }
+                const auto Caller = service::QueryAccess::Capture(reinterpret_cast<HANDLE>(Client->socketDescriptor()));
+                if (!Caller) { Flags |= Error; Response = "access"; break; }
+                runRequest(Client, Header, [this, Caller, Batch = std::move(*Request)](const std::atomic_bool& Stop) -> std::optional<QByteArray> {
+                    auto Phrase = Batch.phrase_;
+                    const auto Boundary = content::TakeBoundary(Phrase);
+                    const auto Plan = content::PlanQuery(Phrase, Boundary);
+                    const auto Index = catalog_.Bodies();
+                    if (!Index || Plan.text_.size() < 2 || Plan.text_.size() > wire::MaxSnippetPhrase || Stop) return {};
+                    SnippetPage Page;
+                    QList<std::pair<qsizetype, meta::FileKey>> Checked;
+                    for (const auto& Target : Batch.files_) {
+                        if (Stop) return {};
+                        auto& Row = Page.rows_.emplaceBack();
+                        const auto File = Caller->ReadableFile(Target.path_);
+                        // 이름 색인 밖의 본문 전용 루트도 있다. ContentIndex가 실제 본문 스냅샷의 키와 경로를 검사한다.
+                        if (!File || quint64(File->rev_.mtime_) != Target.modified_) continue;
+                        Row = Index->Snippet(*File, Plan, Stop);
+                        if (Row.hits_) Checked.emplaceBack(Page.rows_.size() - 1, *File);
+                    }
+                    // 긴 묶음 처리 중 앞 파일이 교체·이동되거나 권한이 회수되었으면 그 행만 비운다.
+                    for (const auto& [At, File] : std::as_const(Checked)) {
+                        if (Stop) return {};
+                        if (!Caller->Allows(File)) Page.rows_[At] = {};
+                    }
+                    if (Stop || Index != catalog_.Bodies()) return {};
+                    auto Bytes = wire::Encode(Page);
+                    if (Bytes.isEmpty()) return {};
+                    return Bytes;
+                });
+                continue;
+            }
             case Message::PropsPage:
             case Message::Page:
             case Message::Query: {
@@ -486,7 +527,8 @@ namespace hc::index
                 if (!Request || (Request->match_ == "props") != Props
                     || (Props && ((features_.value(Client) & (propsWire::Search | propsWire::Page)) != (propsWire::Search | propsWire::Page)
                         || (!Request->revision_ && Request->offset_)))
-                    || ((Props || Request->match_ == "syntax") && !SearchExpression(Request->text_).Valid())) { Flags |= Error; Response = "query"; break; }
+                    || ((Props || Request->match_ == "syntax" || Request->sdkFlags_)
+                        && !SearchExpression(Request->text_, Request->match_ == "everything", {}, Request->sdkFlags_).Valid())) { Flags |= Error; Response = "query"; break; }
                 dispatchQuery(Client, Header, *Request);
                 continue;
             }

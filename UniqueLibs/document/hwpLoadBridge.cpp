@@ -1,6 +1,7 @@
 ﻿#include "hwpStartupTrace.hpp"
 #include "commonLibs/document/documentFormatSupport.hpp"
 #include "hwpLoadBridge.hpp"
+#include "officePosition.hpp"
 #include "../../commonLibs/Qt/sha256.hpp"
 #include <QJsonDocument>
 #include <QJsonParseError>
@@ -72,11 +73,13 @@ namespace hc::document
         if (TimeoutMs < 1 || TimeoutMs > 120000 || state_ != State::Idle || Request.documentId_.isEmpty() || Request.documentId_.size() > 128 || !Request.documentGeneration_
             || !Request.bindingOwner_ || !Request.bindingGeneration_ || !Request.epoch_
             || (!hc::document::IsWebDocumentFormat(Request.format_))
+            || (Request.compactPreview_ && (DeferredPages || !IsOfficeDocumentFormat(Request.format_)))
             || Bytes.isEmpty()
             || Request.sha256_.size() != 64
             || hc::crypto::Sha256::Hash(Bytes).toHex() != Request.sha256_) {
             Error = "rhwp-load-admission"; return false;
         }
+        compactPreview_ = Request.compactPreview_;
         // Decimal strings retain all 64 identity bits across JavaScript.
         identity_ = {{"version", 1}, {"format", Request.format_}, {"documentId", Request.documentId_},
             {"documentGeneration", QString::number(Request.documentGeneration_)},
@@ -99,6 +102,7 @@ namespace hc::document
             startup::Data().Begin("helper.bridgeToFirstFrame");
         }
         auto Result = identity_;
+        if (compactPreview_) Result["compactPreview"] = true;
         if(deferredPages_)Result["renderMode"]="viewport-v1";
         Result["readOnly"] = true;
         Result["byteLength"] = qint64(bytes_.size());
@@ -134,9 +138,18 @@ namespace hc::document
             return Value.isDouble() && Number >= 1 && Number <= Maximum && std::floor(Number) == Number;
         };
         if (Type == "Parsed" && state_ == State::Loading) {
-            pageCount_=Report.value("pageCount").toInt(-1);
-            if (!Positive("pageCount", std::numeric_limits<int>::max()) || !Report.isEmpty()) return false;
+            // In compact Office the engine publishes the visible position independently of parsing.
+            if (!compactPreview_) {
+                const int Count = Report.value("pageCount").toInt();
+                if (!Positive("pageCount", std::numeric_limits<int>::max()) || !Report.isEmpty()) return false;
+                pageCount_ = Count;
+            } else if (!Report.isEmpty()) return false;
             state_ = State::Parsed; return true;
+        }
+        if (Type == "OfficePosition" && compactPreview_ && (state_ == State::Parsed || state_ == State::Ready)) {
+            if (!IsOfficePosition(Report)) return false;
+            officePosition_ = Report;
+            return true;
         }
         if (Type == "FirstFrame" && state_ == State::Parsed) {
             const auto Page = Report.take("page");

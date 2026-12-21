@@ -55,6 +55,10 @@
       "since": "2026.12.15.1",
       "directories": ["Addons/WDX/HyperTag/"],
       "carriedFiles": ["Addons/WDX/HyperTag/hypertag.json", "Addons/WDX/HyperTag/source-lock.json", "Addons/WDX/HyperTag/hc_tag_core.dll"]
+    },
+    {
+      "since": "2026.12.20.2",
+      "rootFiles": ["HyperSearch.exe"]
     }
   ],
   "updaterFloorNote": "Every package must be accepted by the oldest released updater below: its path ownership, signer pins and required files. Root files owned only after this version ship under rootCarrier and are promoted to ROOT by newer code. Raising the floor strands older clients; change it deliberately.",

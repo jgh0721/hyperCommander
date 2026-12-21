@@ -722,6 +722,9 @@ namespace hc::plugins
                 PreparationStage("content");
                 QJsonObject OpenRequest{{"parent", ParentWindow}, {"file", ExternalDraft ? ExternalPath : QString::fromStdString(Lease->LocalPath())},
                     {"width", static_cast<int>(Size.first)}, {"height", static_cast<int>(Size.second)}, {"flags", Options.flags_}, {"preview", Options.purpose_ == ViewerPurpose::QuickPreview}};
+                if (Options.compactPreview_ && Options.purpose_ == ViewerPurpose::QuickPreview
+                    && Inspected.Value().manifest_.id_ == "builtin.hyperviewer" && Inspected.Value().manifest_.compatibility_ == "hyperviewer-v1")
+                    OpenRequest["compactPreview"] = true;
                 if (!Options.textFont_.isEmpty()) OpenRequest["textFont"] = Options.textFont_;
                 if (DirectInputAllowed) { const auto Prefix = ReadPrefix(Source); if (!Prefix.isEmpty()) OpenRequest["readPrefix"] = Prefix; }
                 auto Opened = UiCall([&](OperationContext Calls){ return Host->ViewerCall(WireKind::ViewerOpen, OpenRequest, Calls); });

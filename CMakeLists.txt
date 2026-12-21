@@ -159,6 +159,8 @@ qt_add_library(hc_viewer_qt STATIC
     UniqueLibs/qtViewerProvider.hpp
     UniqueLibs/qtViewerSurface.cpp
     UniqueLibs/qtViewerSurface.hpp
+    UniqueLibs/qtViewerChoices.cpp
+    UniqueLibs/qtViewerChoices.hpp
     UniqueLibs/qtViewerHost.cpp
     UniqueLibs/qtViewerHost.hpp
 )
@@ -331,11 +333,22 @@ if(HC_BUILD_EPUB_POC OR HC_BUILD_EPUB_PRODUCT)
     add_subdirectory(tools/epub)
 endif()
 if(BUILD_TESTING)
+    # Windows QStandardPaths는 격리한 LOCALAPPDATA를 무시한다. SOURCE 속성이므로 BUILD_TESTING=ON
+    # 검증 트리의 제품(HyperEditor · HyperViewer)도 시험 TEMP 캐시를 쓴다.
+    # 배포 프리셋 vc2026-release · vc2026-local-release는 BUILD_TESTING=OFF다.
+    set_property(SOURCE UniqueLibs/document/documentViewPane.cpp UniqueLibs/document/documentWebProcess.cpp
+        DIRECTORY HyperEditor APPEND PROPERTY COMPILE_DEFINITIONS HC_TEST_DOCUMENT_CACHE)
+    # 격리된 HyperViewer 자식도 UI 시험 창과 같은 배율에서 검증한다.
+    set_property(SOURCE pluginHost/pluginProcess.cpp DIRECTORY pluginHost APPEND PROPERTY COMPILE_DEFINITIONS HC_TEST_VIEWER_SCALE)
+    set_property(SOURCE HyperCommanderBuiltInPlugin/HyperViewer/viewerHostBridge.cpp
+        DIRECTORY HyperCommanderBuiltInPlugin/HyperViewer APPEND PROPERTY COMPILE_DEFINITIONS HC_TEST_DOCUMENT_CACHE)
     add_subdirectory(tests)
 elseif(HC_BUILD_CONTENT_BENCH)
     add_subdirectory(tests/contentBench)
 endif()
 add_subdirectory(HyperCompare)
+add_subdirectory(HyperSearch)
+add_dependencies(HyperCommander HyperSearch)
 if(BUILD_TESTING)
     include(cmake/TestGroups.cmake)
     hc_finalize_test_groups()
@@ -404,7 +417,7 @@ add_custom_target(hc_portable_package
     DEPENDS hc_product_inventory USES_TERMINAL VERBATIM)
 if(MSVC)
     set(HC_SYMBOL_FILES "")
-    foreach(HC_SYMBOL_TARGET IN ITEMS HyperCommander HyperCommanderAdmin HyperEditor HyperViewer HyperCompare HyperCompareCli
+    foreach(HC_SYMBOL_TARGET IN ITEMS HyperCommander HyperCommanderAdmin HyperEditor HyperViewer HyperCompare HyperCompareCli HyperSearch
             hc-plugin-host-x64 hc-plugin-inspect hc-search-index hc-indexd HyperCommanderUpdater hc_iso_core hc_isoimage_wcx hc_sevenzip_core)
         string(APPEND HC_SYMBOL_FILES "$<TARGET_PDB_FILE:${HC_SYMBOL_TARGET}>\n")
     endforeach()

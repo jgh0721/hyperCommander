@@ -4,6 +4,8 @@
 #include <Windows.h>
 #include "hwpProcessBackend.hpp"
 #include "hwpInputSender.hpp"
+#include "commonLibs/document/documentFormatSupport.hpp"
+#include "officePosition.hpp"
 #include "documentParkingThread.hpp"
 #include <QDeadlineTimer>
 #include <QFileInfo>
@@ -39,7 +41,8 @@ namespace hc::document
         bool editable_ = false;
         std::mutex editorMutex_;
         std::condition_variable wake_;
-        QJsonObject command_, reply_;
+        QJsonObject command_, reply_, officePosition_;
+        bool compactPreview_ = false;
         bool drainMessages_ = false;
         std::deque<QString> navigation_;
         bool focusRequested_=false;
@@ -242,6 +245,7 @@ namespace hc::document
         bound_ = true; binding_ = Binding;
         work_ = std::make_shared<Work>(); work_->ticket_ = std::move(Ticket); work_->source_ = std::move(Source);
         work_->timeoutMs_ = loadTimeoutMs_; work_->editable_ = editable_;
+        work_->compactPreview_ = !editable_ && property("hc.compactPreview").toBool();
         native_ = Registry::Instance().Add(this, work_);
         if(!native_) {
             work_->error_ = "rhwp-native-binding-unavailable"; work_->done_.store(true, std::memory_order_release);
@@ -289,14 +293,17 @@ namespace hc::document
     void HwpProcessBackend::keyPressEvent(QKeyEvent* Event)
     {
         const auto Modifiers=Event->modifiers() & ~Qt::KeypadModifier;
-        if(!editable_ && (Modifiers==Qt::NoModifier
+        const bool SheetKey = work_ && work_->compactPreview_ && Modifiers == Qt::ControlModifier
+            && (Event->key() == Qt::Key_PageUp || Event->key() == Qt::Key_PageDown);
+        if(!editable_ && (Modifiers==Qt::NoModifier || SheetKey
             || (Modifiers==Qt::ControlModifier && (Event->key()==Qt::Key_Home || Event->key()==Qt::Key_End)))
             && QList<int>{Qt::Key_Home,Qt::Key_End,Qt::Key_PageUp,Qt::Key_PageDown,
                 Qt::Key_Up,Qt::Key_Down,Qt::Key_Left,Qt::Key_Right}.contains(Event->key())
             && work_ && loadReported_ && IsCurrentBinding(work_->native_)
             && !work_->cancel_.load() && !work_->done_.load()) {
             std::lock_guard Lock(work_->editorMutex_);
-            work_->navigation_.push_back(QKeySequence(Event->key()).toString(QKeySequence::PortableText));
+            const auto Key = QKeyCombination(SheetKey ? Qt::ControlModifier : Qt::NoModifier, Qt::Key(Event->key()));
+            work_->navigation_.push_back(QKeySequence(Key).toString(QKeySequence::PortableText));
             work_->wake_.notify_one();
             Event->accept();return;
         }
@@ -388,12 +395,14 @@ namespace hc::document
                                 [&] { return State->cancel_.load(); }, State->error_,
                                 static_cast<int>(qMax<qint64>(1, Deadline.remainingTime()))) && Active()) {
                                 const auto Identity = State->input_->Identity();
+                                const bool Compact = State->compactPreview_ && IsOfficeDocumentFormat(Format);
                                 bool Started = false, Parsed = false;
                                 int TraceAttempts = 0;
                                 startup::Data().Begin("editor.documentStart");
                                 while(Active()) {
-                                    const QJsonObject Request{{"version", 1}, {"identity", Identity},
+                                    QJsonObject Request{{"version", 1}, {"identity", Identity},
                                         {"type", Started ? "DocumentStatus" : State->editable_ ? "DocumentStartEdit" : "DocumentStart"}};
+                                    if (!Started && Compact) Request["compactPreview"] = true;
                                     if(!Owner->Exchange(QJsonDocument(Request).toJson(QJsonDocument::Compact), Reply, Budget(), Error)) {
                                         State->error_ = Error.code_ + (Error.childExitCode_ ? "-exit-" + QString::number(*Error.childExitCode_) : QString{}); break;
                                     }
@@ -401,12 +410,19 @@ namespace hc::document
                                     QJsonParseError StatusParse;
                                     const auto Document = QJsonDocument::fromJson(Reply, &StatusParse);
                                     const auto Result = Document.object();
+                                    const bool HasPosition = Result.contains("officePosition");
                                     State->error_ = "rhwp-document-status";
                                     if(Reply.size() > 4096 || StatusParse.error != QJsonParseError::NoError || !Document.isObject()
-                                        || Result.size() != (State->editable_ ? 6 : 5) || Result["version"] != QJsonValue(1)
+                                        || Result.size() != (State->editable_ || HasPosition ? 6 : 5) || Result["version"] != QJsonValue(1)
                                         || Result["type"] != QJsonValue("DocumentStatus") || Result["identity"] != QJsonValue(Identity)
                                         || !Result["error"].isString() || !Result["state"].isString()) break;
                                     const auto Stage = Result["state"].toString();
+                                    if (HasPosition) {
+                                        const auto Position = Result["officePosition"].toObject();
+                                        if (!Compact || Stage != "ready" || !IsOfficePosition(Position)) break;
+                                        std::lock_guard Lock(State->editorMutex_);
+                                        State->officePosition_ = Position;
+                                    }
                                     if(Stage == "failed") {
                                         const auto Code = Result["error"].toString();
                                         State->error_ = Code == "rhwp-load-timeout" || Code == "rhwp-renderer-surface"
@@ -541,6 +557,15 @@ namespace hc::document
         }
         if (loadReported_ && !work_->done_.load() && !work_->cancel_.load()
             && IsCurrentBinding(work_->native_)) {
+            if (work_->compactPreview_) {
+                QJsonObject Position;
+                { std::lock_guard Lock(work_->editorMutex_); Position = work_->officePosition_; }
+                if (Position != reportedPosition_) {
+                    reportedPosition_ = Position;
+                    emit OfficePositionChanged(binding_, Position);
+                    return;
+                }
+            }
             ExternalModelRevision Model; QJsonObject Reply;
             {
                 std::lock_guard Lock(work_->editorMutex_);

@@ -481,7 +481,11 @@ namespace hc::document
         PROCESS_INFORMATION Process{};
         // GPU drivers write logs (e.g. "NVIDIA Corporation/umdlogs") into the working directory.
         // Start in a per-user cache folder so the shared product ROOT stays clean.
+#ifdef HC_TEST_DOCUMENT_CACHE
+        const auto Cache=QDir::tempPath()+"/hc-test-viewer";
+#else
         const auto Cache=QStandardPaths::writableLocation(QStandardPaths::CacheLocation);
+#endif
         const auto WorkingDirectory=!Cache.isEmpty() && QDir().mkpath(Cache+"/rhwp-web") ? QDir::toNativeSeparators(Cache+"/rhwp-web") : Root;
         if(!CreateProcessAsUserW(Token.value_,reinterpret_cast<LPCWSTR>(Program.utf16()),Command.data(),&Security,&Security,FALSE,
             CREATE_SUSPENDED|CREATE_NO_WINDOW|CREATE_UNICODE_ENVIRONMENT,Block.data(),reinterpret_cast<LPCWSTR>(WorkingDirectory.utf16()),&Startup,&Process)) return Fail("web-owner-create");

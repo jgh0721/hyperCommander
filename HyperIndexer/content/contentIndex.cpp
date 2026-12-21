@@ -84,11 +84,6 @@ namespace hc::index
 
         bool Stopped(const std::atomic_bool& Flag) { return Flag.load(std::memory_order_relaxed); }
 
-        quint64 FileTimeOf(const QDateTime& Time)
-        {
-            return quint64(Time.toMSecsSinceEpoch() + 11644473600000LL) * 10000;
-        }
-
         // 파일을 내용 접근 없이(특성 읽기 권한만) 열어 파일 키를 얻는다. 내용을 읽지 않으므로 실시간 검사도 일으키지 않는다.
         std::optional<FileKey> FileIdOf(const QString& Path)
         {
@@ -104,12 +99,13 @@ namespace hc::index
 
         std::optional<SearchRow> RowOf(const QString& Path)
         {
-            const QFileInfo Info(Path);
-            if (!Info.exists()) return std::nullopt;
+            // 이름 스냅샷·발췌 권한 검사와 같은 FILETIME 정밀도를 유지한다.
             const auto Native = QDir::toNativeSeparators(Path).toStdWString();
-            const auto Attributes = GetFileAttributesW(Native.c_str());
-            if (Attributes == INVALID_FILE_ATTRIBUTES) return std::nullopt;
-            return SearchRow{QDir::cleanPath(Info.absoluteFilePath()), quint64(Info.size()), FileTimeOf(Info.lastModified()), quint32(Attributes)};
+            WIN32_FILE_ATTRIBUTE_DATA Info{};
+            if (!GetFileAttributesExW(Native.c_str(), GetFileExInfoStandard, &Info)) return std::nullopt;
+            const auto Size = quint64(Info.nFileSizeHigh) << 32 | Info.nFileSizeLow;
+            const auto Modified = quint64(Info.ftLastWriteTime.dwHighDateTime) << 32 | Info.ftLastWriteTime.dwLowDateTime;
+            return SearchRow{QDir::cleanPath(QFileInfo(Path).absoluteFilePath()), Size, Modified, Info.dwFileAttributes};
         }
 
         bool HtmlSuffix(QStringView Suffix)
@@ -1666,10 +1662,7 @@ namespace hc::index
         if ((!AllReady && Request.scope_.isEmpty()) || S.rebuilding_ || Stopped(Cancel) || Stopped(S.stop_) || (CursorCancel && Stopped(*CursorCancel))) return std::nullopt;
         if (Request.revision_ && Request.revision_ != S.revision_) return std::nullopt;
         QString Query = Request.text_;
-        // v1과 같은 접두: startwith:는 낱말 시작, endwith:는 낱말 끝에서 일치(엔진 본문 확인의 경계 조건).
-        auto Boundary = ContentBoundary::None;
-        if (Query.startsWith(QLatin1String("startwith:"), Qt::CaseInsensitive)) { Query.remove(0, 10); Boundary = ContentBoundary::WordStart; }
-        else if (Query.startsWith(QLatin1String("endwith:"), Qt::CaseInsensitive)) { Query.remove(0, 8); Boundary = ContentBoundary::WordEnd; }
+        const auto Boundary = TakeBoundary(Query);
         if (NormalizeText(Query).size() < 2) return std::nullopt;
         const auto Scope = QDir::cleanPath(QDir::fromNativeSeparators(Request.scope_));
         const bool Scoped = !Request.scope_.isEmpty();
@@ -1767,6 +1760,39 @@ namespace hc::index
         auto Snapshot = this->Snapshot(Request, Cancel);
         if (!Snapshot) return std::nullopt;
         return Snapshot->Page(Request.offset_, Request.limit_);
+    }
+
+    SnippetRow ContentIndex::Snippet(const meta::FileKey& File, const QueryPlan& Plan, const std::atomic_bool& Cancel) const
+    {
+        auto& S = *state_;
+        auto* Volume = S.volumeOf(File.path_);
+        if (Cancel || !Volume || S.props_ || File.fileId_.size() != sizeof(FileKey)) return {};
+        FileKey Id;
+        std::memcpy(&Id, File.fileId_.data(), sizeof(Id));
+        std::shared_ptr<const ContentNames> Names;
+        quint64 Revision;
+        const auto Available = [&] {
+            return Volume->searchable_ && !Volume->broken_ && !S.stop_ && !S.rebuilding_ && !Volume->reconcile_
+                && !Volume->keys_.contains(Id) && !Volume->applyingSubtrees_ && Volume->subtrees_.empty();
+        };
+        {
+            std::lock_guard Lock(S.mutex_);
+            if (!Available()) return {};
+            Names = Volume->names_;
+            Revision = S.revision_;
+        }
+        if (!Names) return {};
+        const auto Row = Names->Row(Id);
+        if (!Row || Row->path_ != File.path_ || Row->size_ != quint64(File.rev_.size_)
+            || Row->modified_ != quint64(File.rev_.mtime_) || !S.candidate(*Row)) return {};
+        const auto Store = S.store(*Volume);
+        if (!Store || VolumeId(File.path_.left(3)) != Volume->guid_) return {};
+        const auto Text = Store->ReadBody(Id, Row->size_, Row->modified_, Cancel);
+        if (!Text) return {};
+        auto Result = Excerpt(*Text, Plan, Cancel);
+        std::lock_guard Lock(S.mutex_);
+        if (!Available() || Names != Volume->names_ || Revision != S.revision_ || Cancel) return {};
+        return Result;
     }
 
     meta::ReadResult ContentIndex::Properties(const meta::FileKey& File, const QStringList& Fields) const

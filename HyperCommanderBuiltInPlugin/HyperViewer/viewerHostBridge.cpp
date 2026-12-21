@@ -13,6 +13,7 @@
 #include <QCloseEvent>
 #include <QJsonDocument>
 #include <QJsonParseError>
+#include <QDir>
 #include <QFileInfo>
 #include <QStandardPaths>
 #include <QTimer>
@@ -71,9 +72,15 @@ namespace hc::document
         state_->inspector_ = hc::inspector::Install(state_->window_.get(), state_->window_.get());
 #endif
         state_->window_->setProperty("hc.quickPreview", state_->preview_);
+        if (state_->preview_ && qApp->property("hc.compactPreview").toBool())
+            state_->window_->setProperty("hc.compactPreview", true);
         state_->window_->ConfigureHwp(MakeProductHwpRuntime(QCoreApplication::applicationDirPath(),QByteArray(HC_RHWP_APPROVED_INVENTORY_SHA256)));
         state_->rhwp_ = std::make_unique<HwpHostSession>(
+#ifdef HC_TEST_DOCUMENT_CACHE
+            QDir::tempPath() + "/hc-test-viewer/rhwp",
+#else
             QStandardPaths::writableLocation(QStandardPaths::CacheLocation) + "/rhwp",
+#endif
             MakeProductHwpRuntime(QCoreApplication::applicationDirPath(), QByteArray(HC_RHWP_APPROVED_INVENTORY_SHA256)));
         // Qt hands WA_ShowWithoutActivating to the native window only when it creates it: set it first, or every
         // show() of the preview (also the reopen of a cached host) activates the embedded shell.

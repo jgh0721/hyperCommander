@@ -23,6 +23,7 @@
 #include "commandUiBridge.hpp"
 #include "meta/companionPlanner.hpp"
 #include "ui/childProcess.hpp"
+#include "settings/openRequest.hpp"
 #include "archivePreviewWriteback.hpp"
 #include "HyperCommander/UIs/itemSelectionController.hpp"
 #include "navigationError.hpp"
@@ -283,7 +284,13 @@ namespace
             auto Menu = Menus[Index].toObject();
             if (Menu["id"] != RootId) continue;
             auto Items = Menu["items"].toArray();
-            if (ParentId.isEmpty()) { Items.append(QJsonObject{{"type", "separator"}}); Items.append(Stock); Inserted = true; }
+            if (ItemId == "search-window") {
+                for (qsizetype I = 0; I < Items.size(); ++I) {
+                    if (Items[I].toObject()["command"] != "hc.search.everything") continue;
+                    Items.insert(I + 1, Stock); Inserted = true; break;
+                }
+            }
+            else if (ParentId.isEmpty()) { Items.append(QJsonObject{{"type", "separator"}}); Items.append(Stock); Inserted = true; }
             else for (qsizetype Child = 0; Child < Items.size(); ++Child) {
                 auto Parent = Items[Child].toObject(); if (Parent["id"] != ParentId) continue;
                 auto Children = Parent["items"].toArray(); Children.append(Stock); Parent["items"] = Children; Items[Child] = Parent; Inserted = true; break;
@@ -2385,9 +2392,22 @@ void CommandUiBridge::createCommandUi()
     if (auto* Main = qobject_cast<QMainUI*>(Window)) connect(Main, &QMainUI::sigActivePanelChanged, this, [this, SyncFind](CmpPanel* Panel) { activePanel_ = Panel; SyncFind(); refreshActionState(); });
     Add("hc.search.focus", tr("설정 범위에서 찾기"), [this, QuickFind] { if (environmentCommands_ && environmentCommands_->ActiveView()) environmentCommands_->Execute("hc.systemEnvironment.findCommand"); else if (registryCommands_ && registryCommands_->ActiveView()) registryCommands_->ActiveView()->OpenFind(); else QuickFind->FocusStandard(); });
     Add("hc.search.everything", tr("파일 색인 서비스에서 찾기"), [QuickFind] { QuickFind->FocusEverything(); });
+    Add("hc.search.window", tr("파일 검색 창 열기 (HyperSearch)"), [this] {
+        const auto Root = QCoreApplication::applicationDirPath();
+        const auto Program = Root + "/HyperSearch.exe";
+        const auto Args = hc::settings::SearchArguments(Root, hc::settings::Paths().directory_,
+            activePanel_ ? activePanel_->SearchScopePath() : QString{});
+        if (QFileInfo::exists(Program) || QFileInfo::exists(Root + "/Libs/RootFiles/HyperSearch.exe")) {
+            if (!hc::update::PrepareRootFiles(Program, main_)) return;
+            if (hc::ui::StartChildProcess(Program, Args, Root)) return;
+        }
+        hc::ui::MessageDialog::warning(main_, tr("파일 검색"), QFileInfo::exists(Program)
+            ? tr("HyperSearch.exe를 실행할 수 없습니다.\n%1").arg(Program)
+            : tr("실행 파일을 찾을 수 없습니다.\n%1").arg(Program));
+    });
     Add("hc.search.openLocation", tr("검색 결과의 원본 위치 열기"), [this] { if (activePanel_) activePanel_->OpenSearchLocation(); });
     // 오디오 조작은 명령행·팝오버에 포커스가 있어도 동작한다.
-    for (const auto* Id : {"hc.search.focus", "hc.search.everything", "hc.navigate.back", "hc.navigate.forward", "hc.commandLine.activate", "hc.app.activate",
+    for (const auto* Id : {"hc.search.focus", "hc.search.everything", "hc.search.window", "hc.navigate.back", "hc.navigate.forward", "hc.commandLine.activate", "hc.app.activate",
                            "hc.audio.playPause", "hc.audio.stop", "hc.audio.next", "hc.audio.prev", "hc.audio.seekForward", "hc.audio.seekBack", "hc.audio.locate"}) {
         auto* Key = new QShortcut(Window); Key->setContext(Qt::WindowShortcut);
         const auto Update = [Key, Id] { Key->setKeys(hc::ui::CommandKeys(TyStCommandMgr::GetInstance()->Retrieve(), Id)); };
@@ -2408,6 +2428,7 @@ void CommandUiBridge::createCommandUi()
     const auto BuiltInMenu = hc::defaults::MenuBarDefaults();
     const auto MenuPath = hc::defaults::MenuBarFile(hc::settings::Paths().directory_);
     MigrateMenuItem(MenuPath,BuiltInMenu,"tag-menu-1","tag","hc.tag.");
+    MigrateMenuItem(MenuPath,BuiltInMenu,"search-window-1","search-window","hc.search.window",{},"navigate");
     MigrateMenuItem(MenuPath,BuiltInMenu,"media-tools-1","convert","\"hc.media.convert\"");
     MigrateMenuItem(MenuPath,BuiltInMenu,"media-file-1","convertSelection","hc.media.convertSelection",{},"file");
     MigrateMenuItem(MenuPath, BuiltInMenu, "audio-1", "audio", "hc.audio.");

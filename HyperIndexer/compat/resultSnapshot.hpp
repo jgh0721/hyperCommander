@@ -67,6 +67,7 @@ namespace hc::index::compat
         {
             sources_.clear(); heads_.clear(); merged_.clear(); total_ = 0; folders_ = 0; service_ = bool(Caller);
             sort_ = S;
+            Flags &= SdkOptions; // SDK 고유 비트를 네이티브 검색 옵션으로 해석하지 않는다.
             if (Text.size() > 4096 || !SearchExpression(Text, true, {}, Flags).Valid()) return false;
             column_ = S.property_ == 1 ? SortColumn::Path : S.property_ == 2 ? SortColumn::Size :
                 S.property_ == 5 ? SortColumn::Modified : SortColumn::Name;

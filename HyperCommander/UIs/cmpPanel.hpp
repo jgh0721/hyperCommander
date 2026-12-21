@@ -62,6 +62,7 @@ class CmpPanel : public QWidget
         // 프로세스·서비스 보기. 파일 보기(View)와 모델은 숨긴 채 유지하고 탭 페이지만 덮는다.
         CViewT*                     SystemView = nullptr;
         QString                     revealName_;
+        QString                     revealFolder_;
         CFsModelT*                  Model = nullptr;
         CFSProxyModel*              ProxyModel = nullptr;
         QString                    navigationStatus_, navigationTarget_;
@@ -105,6 +106,7 @@ public:
     hc::workspace::PaneState        CaptureWorkspace(int OnlyTab = -1) const;
     void                            RestoreWorkspace(const hc::workspace::PaneState& Pane, const QJsonObject& Defaults = {});
     QString                         CurrentPath() const;
+    QString                         SearchScopePath() const;
     QString                         Search() const;
     QString                         SearchMatch() const;
     void                            SetSearch(const QString& Query, const QString& Match = {});

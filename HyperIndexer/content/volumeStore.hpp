@@ -79,6 +79,7 @@ namespace hc::index::content
         bool Upsert(FileKey File, FileMeta Meta, const ContentKey& Key, std::optional<QString> NormalizedBody, DocStatus Status = {});
         bool Remove(FileKey File);
         bool UpsertProps(FileKey File, FileMeta Meta, QByteArray Bytes);
+        std::optional<QString> ReadBody(FileKey File, uint64_t Size, uint64_t Modified, const std::atomic_bool& Cancel) const;
         std::optional<QByteArray> CommittedProps(FileKey File) const;
         bool Relocate(FileKey File, FileMeta Meta);
         bool Commit(std::optional<ContentCursor> Cursor = std::nullopt);

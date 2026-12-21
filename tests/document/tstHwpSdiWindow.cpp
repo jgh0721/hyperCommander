@@ -561,6 +561,96 @@ private slots:
         QCOMPARE(Window.Document()->Snapshot().dirty_,Before.dirty_);QVERIFY(Window.Document()->Snapshot().savedModel_==Before.savedModel_);
         Window.RequestClose();QCOMPARE(Port->stops_,1);Port->AckStop();QTRY_VERIFY(Window.IsClosed());
     }
+    void signedDocumentRoundTrip_data()
+    {
+        QTest::addColumn<QString>("Format");
+        for (auto Format : {"xlsx","docx","pptx","hwpx","hwp"}) QTest::newRow(Format) << QString(Format);
+    }
+
+    void signedDocumentRoundTrip()
+    {
+        QFETCH(QString,Format);
+        const auto RuntimeRoot = qEnvironmentVariable("HC_RHWP_TEST_PRODUCT_RUNTIME");
+        const auto Pin = qgetenv("HC_RHWP_TEST_PRODUCT_PIN");
+        if (RuntimeRoot.isEmpty() || Pin.isEmpty()) QSKIP("Qualified signed product and approved inventory pin required");
+        WebProcessRuntime Runtime;
+        Runtime.root_ = RuntimeRoot;
+        Runtime.approvedInventorySha256_ = Pin;
+        const bool Hangul = Format == "hwp" || Format == "hwpx";
+        const auto Edited = qEnvironmentVariable("HC_OFFICE_TEST_OUTPUT");
+        const auto Fixture = !Edited.isEmpty() ? Edited+"/saved."+Format
+            : Hangul ? QFINDTESTDATA("../../HyperEditor/resources/templates/blank.hwpx")
+            : QTest::qFindTestData(qPrintable("fixtures/office/sample."+Format),__FILE__,__LINE__);
+        QTemporaryDir Root;
+        QVERIFY(Root.isValid());
+        const auto Source = Root.filePath("input."+QFileInfo(Fixture).suffix());
+        QVERIFY(QFile::copy(Fixture,Source));
+        const auto Target = Root.filePath("saved."+Format);
+        const auto Original = QApplication::testAttribute(Qt::AA_DontUseNativeDialogs);
+        QApplication::setAttribute(Qt::AA_DontUseNativeDialogs,true);
+        const auto Restore = qScopeGuard([&] { QApplication::setAttribute(Qt::AA_DontUseNativeDialogs,Original); });
+        for (bool Edit : {true,false}) {
+            const auto PrintPath = Root.filePath("print.pdf");
+            int Prints = 0;
+            HwpOpenWindow Window(Edit ? Source : Target,Root.filePath("cache"),Runtime,{},Edit,true,[&](QPrinter& Printer,QWidget*) {
+                Printer.setOutputFormat(QPrinter::PdfFormat);
+                Printer.setOutputFileName(PrintPath);
+                return ++Prints > 1;
+            });
+            Window.show();
+            Window.Open();
+            QTRY_VERIFY_WITH_TIMEOUT(Window.Document() || !Window.Error().isEmpty(),20000);
+            QVERIFY2(Window.Document(),qPrintable(Window.Error()));
+            QTRY_VERIFY_WITH_TIMEOUT(!Window.Document()->IsBusy(),45000);
+            QVERIFY2(Window.Document()->Snapshot().lifecycle_ == DocumentLifecycle::Ready,qPrintable(Window.Error()));
+            if (Edit) {
+                bool Chosen = false;
+                QTimer Choose;
+                connect(&Choose,&QTimer::timeout,this,[&] {
+                    if (auto* Dialog = qobject_cast<QFileDialog*>(QApplication::activeModalWidget())) {
+                        auto* Name = Dialog->findChild<QLineEdit*>("fileNameEdit");
+                        if (!Name) { Dialog->reject(); return; }
+                        Dialog->selectFile(Target);
+                        Name->setText(QDir::toNativeSeparators(Target));
+                        Chosen = true;
+                        QMetaObject::invokeMethod(Dialog,"accept",Qt::QueuedConnection);
+                        Choose.stop();
+                    }
+                });
+                Choose.start(25);
+                Window.Save(true);
+                Choose.stop();
+                QVERIFY(Chosen);
+                // The atomic write precedes the GUI's save completion and editor acknowledgement.
+                QTRY_VERIFY_WITH_TIMEOUT(Window.windowTitle().startsWith(QFileInfo(Target).fileName()),30000);
+                QVERIFY(QFileInfo(Target).size() > 0);
+                QTRY_VERIFY_WITH_TIMEOUT(!Window.IsBusy() && !Window.Document()->Snapshot().dirty_,20000);
+                qInfo() << "Saved" << Format << QFileInfo(Target).size();
+            } else {
+                auto* Viewer = Window.Document()->focusProxy();
+                QVERIFY(Viewer);
+                QTest::keyClick(Viewer,Qt::Key_PageDown);
+                QTest::qWait(300);
+                QTest::keyClick(Viewer,Qt::Key_PageUp);
+                QTest::qWait(300);
+                QCOMPARE(Window.Document()->Snapshot().lifecycle_,DocumentLifecycle::Ready);
+                Window.Print();
+                QCOMPARE(Prints,Hangul ? 1 : 0);
+                QVERIFY(!QFileInfo::exists(PrintPath));
+                if (Hangul) {
+                    Window.Print();
+                    QTRY_VERIFY_WITH_TIMEOUT(!Window.Document()->IsBusy(),60000);
+                    QVERIFY(QFileInfo(PrintPath).size() > 0);
+                    qInfo() << "PDF" << Format << QFileInfo(PrintPath).size();
+                }
+            }
+            QTRY_VERIFY_WITH_TIMEOUT(([&] {
+                if (!Window.IsClosed() && !Window.IsClosing() && !Window.IsBusy()) Window.RequestClose();
+                return Window.IsClosed();
+            })(),20000);
+        }
+    }
+
     void actualPrintCloseRetiresHelper_data() {
         QTest::addColumn<bool>("Editable");QTest::newRow("view")<<false;QTest::newRow("edit")<<true;
     }

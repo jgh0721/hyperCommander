@@ -24,6 +24,8 @@ class QMainUI : public QMainWindow, public QAbstractNativeEventFilter
     void                 RestoreWorkspace( const hc::workspace::State& State );
     bool                 SaveWorkspace();
     bool                 OpenStartupPaths( const QJsonArray& Paths );
+    int                  ActiveTabCount() const;
+    void                 ShowSearchSettings(const QString& Page);
 
   signals:
     void sigActivePanelChanged( CmpPanel* Panel );

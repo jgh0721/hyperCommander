@@ -65,6 +65,21 @@ namespace hc::index
         return Bytes;
     }
 
+    struct SearchCapabilities {
+        quint32 options_ = 0;
+        bool snippet_ = false, service_ = false;
+        int props_ = 0;
+
+        static SearchCapabilities FromHello(const QJsonObject& Hello)
+        {
+            const bool Supported = Hello["version"].toInt() == ProtocolVersion && Hello["searchVersion"].toInt() == SearchVersion;
+            const auto Mask = Hello["queryOptions"].toInt();
+            const bool Service = Hello["mode"].toString() == "service";
+            return {Supported && Mask > 0 ? quint32(Mask) & QueryOptions : 0,
+                Supported && !Service && Hello["snippet"].toBool(), Service, propsWire::Negotiated(Hello)};
+        }
+    };
+
     class IndexClient
     {
     public:
@@ -79,6 +94,13 @@ namespace hc::index
             void Reset() { if (handle_) CloseHandle(std::exchange(handle_, nullptr)); }
         };
         explicit IndexClient(QString Pipe = SelectedPipeName()) : pipe_(std::move(Pipe)) {}
+
+        // 접근 거절, 응답 실패와 파이프 자체가 없는 경우를 구분한다.
+        std::optional<QByteArray> RequestStats(DWORD& OpenError, std::stop_token Stop = {}) const
+        {
+            OpenError = ERROR_SUCCESS;
+            return exchange(Message::Stats, {}, 500, Stop, 0, nullptr, &OpenError);
+        }
 
         std::optional<QByteArray> Request(Message Type, const QByteArray& Payload = {}, int TimeoutMs = -1, std::stop_token Stop = {}) const
         {
@@ -143,6 +165,15 @@ namespace hc::index
             return true;
         }
 
+        std::optional<SearchCapabilities> NegotiateSearch(Connection& Session, std::stop_token Stop = {}) const
+        {
+            const auto Reply = Request(Session, Message::Hello, propsWire::Hello(), 1000, Stop);
+            if (!Reply) return {};
+            const auto Hello = QJsonDocument::fromJson(*Reply).object();
+            if (Hello["version"].toInt() != ProtocolVersion) return {};
+            return SearchCapabilities::FromHello(Hello);
+        }
+
         int Negotiate(Connection& Session, int Bits, std::stop_token Stop = {}) const
         {
             const auto Hello = Request(Session, Message::Hello, propsWire::Hello(Bits), 1000, Stop);
@@ -157,7 +188,7 @@ namespace hc::index
         }
     private:
         std::optional<QByteArray> exchange(Message Type, const QByteArray& Payload, int TimeoutMs, std::stop_token Stop, qsizetype MaxStream,
-            Connection* Session = nullptr) const
+            Connection* Session = nullptr, DWORD* OpenError = nullptr) const
         {
             const auto Bytes = Frame(Type, 1, 0, Payload);
             if (TimeoutMs == -1) TimeoutMs = Type == Message::Shutdown ? 30000 : 50;
@@ -176,8 +207,12 @@ namespace hc::index
                 PipeHandle = CreateFileW(Name.c_str(), GENERIC_READ | Write, 0, nullptr, OPEN_EXISTING,
                     FILE_FLAG_OVERLAPPED | SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION, nullptr);
                 if (PipeHandle != INVALID_HANDLE_VALUE) break;
+                const auto Reason = GetLastError();
                 const auto Remaining = DeadlineAt.remainingTime();
-                if (GetLastError() != ERROR_PIPE_BUSY || Remaining <= 0 || !WaitNamedPipeW(Name.c_str(), DWORD(Remaining))) return {};
+                if (Reason != ERROR_PIPE_BUSY || Remaining <= 0 || !WaitNamedPipeW(Name.c_str(), DWORD(Remaining))) {
+                    if (OpenError) *OpenError = Reason;
+                    return {};
+                }
             }
             if (pipe_ == QStringLiteral("HyperCommander.Index") && !RegisteredServicePeer(PipeHandle)) { CloseHandle(PipeHandle); return {}; }
             if (Session && !Session->handle_ && !DuplicateHandle(GetCurrentProcess(), PipeHandle, GetCurrentProcess(), &Session->handle_, 0, FALSE, DUPLICATE_SAME_ACCESS)) {

@@ -66,6 +66,62 @@ namespace hc::index::content
         }
     }
 
+    ContentBoundary TakeBoundary(QString& Query)
+    {
+        if (Query.startsWith(QLatin1String("startwith:"), Qt::CaseInsensitive)) {
+            Query.remove(0, 10);
+            return ContentBoundary::WordStart;
+        }
+        if (Query.startsWith(QLatin1String("endwith:"), Qt::CaseInsensitive)) {
+            Query.remove(0, 8);
+            return ContentBoundary::WordEnd;
+        }
+        return ContentBoundary::None;
+    }
+
+    SnippetRow Excerpt(QStringView Text, const QueryPlan& Plan, const std::atomic_bool& Cancel)
+    {
+        if (Cancel || Plan.text_.isEmpty()) return {};
+        SnippetRow Row;
+        const auto Hit = [&](qsizetype Start, qsizetype End) {
+            if (Row.hits_++) return;
+            // Main.snippet: 앞 6, 뒤 40. 잘리는 경계에서 서로게이트 쌍을 나누지 않는다.
+            auto A = std::max<qsizetype>(0, Start - 6);
+            auto B = std::min(Text.size(), End + 40);
+            if (A && Text[A].isLowSurrogate()) ++A;
+            if (B < Text.size() && Text[B].isLowSurrogate()) --B;
+            if (A) Row.text_ += u'…';
+            Row.start_ = quint32(Start - A + Row.text_.size());
+            Row.length_ = quint32(End - Start);
+            Row.text_ += Text.sliced(A, B - A);
+            if (B < Text.size()) Row.text_ += u'…';
+        };
+        if (Plan.boundaryPattern_) {
+            auto Matches = Plan.boundaryPattern_->globalMatchView(Text);
+            while (!Cancel && Matches.hasNext()) {
+                const auto Match = Matches.next();
+                Hit(Match.capturedStart(), Match.capturedEnd());
+            }
+        } else {
+            // 정규화된 본문에서 초성 대체는 한 UTF-16 단위 대 한 단위다.
+            const auto N = Plan.text_.size();
+            for (qsizetype I = 0; !Cancel && I + N <= Text.size();) {
+                if (Plan.initialPattern_.empty()) {
+                    I = Text.indexOf(Plan.text_, I);
+                    if (I < 0) break;
+                } else if (!std::equal(Plan.text_.cbegin(), Plan.text_.cend(), Text.cbegin() + I, [](QChar Want, QChar Actual) {
+                    return Want == Actual || (IsInitial(Want.unicode()) && InitialOf(Actual.unicode()) == Want.unicode());
+                })) {
+                    ++I;
+                    continue;
+                }
+                Hit(I, I + N);
+                I += N;
+            }
+        }
+        return Cancel || Row.text_.size() > wire::MaxSnippetPhrase + 48 || !wire::ValidSnippet(Row) ? SnippetRow{} : Row;
+    }
+
     QueryPlan PlanQuery(QStringView Input, ContentBoundary Boundary)
     {
         QueryPlan Plan;

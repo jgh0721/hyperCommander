@@ -2,6 +2,7 @@
 #include "UniqueLibs/areaFontBinding.hpp"
 #include <QMenu>
 #include "UniqueLibs/settings/singleInstance.hpp"
+#include "UniqueLibs/settings/openReceiver.hpp"
 #include "UniqueLibs/automation/backgroundController.hpp"
 #include "HyperCommanderUpdater/updateController.hpp"
 #include "UniqueLibs/productDefaults.hpp"
@@ -263,6 +264,15 @@ HyperCommanderApp::HyperCommanderApp( int& argc, char** argv )
         };
         background_->open_=[this]{ showMain(); };
         background_->close_=[this]{return !mainUI || mainUI->close();};
+        openReceiver_ = std::make_unique<hc::settings::OpenReceiver>(this,
+            [this] { return mainUI ? mainUI->ActiveTabCount() : 0; },
+            [this](const hc::settings::OpenRequest& Request) {
+                showMain();
+                if (!Request.page_.isEmpty()) mainUI->ShowSearchSettings(Request.page_);
+                else if (!Request.folder_.isEmpty()) mainUI->OpenStartupPaths(Request.Paths());
+            });
+        if (!openReceiver_->Start(hc::settings::OpenScope(applicationDirPath(), Config.directory_)))
+            qWarning() << "HC open request listener unavailable";
         if (Hidden) {
             setQuitOnLastWindowClosed(false);
             background_->Window(false);
@@ -284,6 +294,8 @@ HyperCommanderApp::HyperCommanderApp( int& argc, char** argv )
 
 ///////////////////////////////////////////////////////////////////////////////
 
+HyperCommanderApp::~HyperCommanderApp() = default;
+
 void HyperCommanderApp::showMain()
 {
     if (background_) background_->Window(true);
@@ -294,6 +306,7 @@ void HyperCommanderApp::showMain()
     }
     if (mainUI->isMinimized()) mainUI->showNormal();
     else mainUI->show();
+    if (openReceiver_) openReceiver_->MarkMain(mainUI->winId());
     mainUI->raise();
     mainUI->activateWindow();
 }

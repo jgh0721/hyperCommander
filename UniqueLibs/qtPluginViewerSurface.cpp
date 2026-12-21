@@ -11,6 +11,7 @@
 #include <qt_windows.h>
 #include "pluginHost/wlxWindowMessage.hpp"
 #include <QFocusEvent>
+#include <QWheelEvent>
 #include <QLabel>
 #include <QProgressBar>
 #include <fmwidgets/ProgressBar.h>
@@ -155,7 +156,8 @@ QtPluginViewerController::CachedPreview QtPluginViewerController::TakePreview(co
         && Cached.approval_.granted_ == Options.approval_.granted_
         && Cached.binaryPath_ == Options.binaryPath_ && Cached.manifestPath_ == Options.manifestPath_
         && Cached.executable_ == Options.executable_ && Cached.applicationRule_ == Options.applicationRule_
-        && Cached.detectionOverride_ == Options.detectionOverride_ && Cached.flags_ == Options.flags_;
+        && Cached.detectionOverride_ == Options.detectionOverride_ && Cached.flags_ == Options.flags_
+        && Cached.compactPreview_ == Options.compactPreview_;
     if (!Compatible || Details.idle_ || Details.commandError_) {
         Retire(previewCache_.anchor_, previewCache_.session_); previewCache_ = {}; previewOptions_.reset(); return {};
     }
@@ -341,7 +343,8 @@ bool QtPluginViewerSurface::ReusePreview(const PluginViewerOptions& Options, std
     const auto& Previous = *previewOptions_;
     if (!Options.approval_.approved_ || Previous.approval_.reviewed_ != Options.approval_.reviewed_
         || Previous.approval_.granted_ != Options.approval_.granted_ || Previous.applicationRule_ != Options.applicationRule_
-        || Previous.detectionOverride_ != Options.detectionOverride_ || Previous.flags_ != Options.flags_) return false;
+        || Previous.detectionOverride_ != Options.detectionOverride_ || Previous.flags_ != Options.flags_
+        || Previous.compactPreview_ != Options.compactPreview_) return false;
     if (!OpenPrepared({{std::move(Source), Options.writer_}})) return false;
     previewOptions_ = Options; previewOptions_->purpose_ = ViewerPurpose::QuickPreview; return true;
 }
@@ -527,6 +530,7 @@ void QtPluginViewerSurface::poll()
             emit Failed(Reason); return;
         }
     }
+    QJsonObject ActiveView;
     if(ContentReady&&Details.documentChannel_){
         const auto Documents=Details.documentState_["documents"].toArray();
         markdownPending_ = false;
@@ -534,7 +538,10 @@ void QtPluginViewerSurface::poll()
         for(const auto& Item:Documents){
             const auto Record=Item.toObject();
             if (Record["documentId"] == Details.documentState_["activeDocumentId"])
-                markdownPending_ = Record["view"].toObject()["markdown"].toObject()["pending"].toBool();
+            {
+                ActiveView = Record["view"].toObject();
+                markdownPending_ = ActiveView["markdown"].toObject()["pending"].toBool();
+            }
             const bool EpubSource=Record["view"].toObject()["viewId"]=="epub" && Record["sourceReady"].toBool()
                 && !Record["canSave"].toBool() && !Record["canSaveAs"].toBool();
             // Retired-tab recovery cleanup must not hide an already attached text document.
@@ -543,8 +550,15 @@ void QtPluginViewerSurface::poll()
                     && !Record["loading"].toBool() && Record["lifecycle"].toString()=="ready"));
         }
     }
+    if (ContentReady && ready_ && !Details.idle_ && lastView_ != ActiveView) {
+        lastView_ = ActiveView;
+        emit DocumentViewChanged();
+        return;
+    }
     if (ContentReady && !ready_)
     {
+        lastView_ = ActiveView;
+        previewWheel_ = 0;
         presentationTrace_.reset();
         ready_ = true;static_cast<QStackedLayout*>(layout())->setCurrentWidget(anchor_);layout()->activate(); resizeNative();
         // Focus may arrive while content is still being materialized; replay
@@ -578,6 +592,35 @@ bool QtPluginViewerSurface::eventFilter(QObject* Object, QEvent* Event)
     if (Object == anchor_)
     {
         if (Event->type() == QEvent::Resize || Event->type() == QEvent::DevicePixelRatioChange) resizeNative();
+        // 명시적으로 들어가기 전까지 네이티브 자식은 비활성이다. 이때 부모에 도착한
+        // 휠과 쪽 키만 전달한다. 연속 입력은 뷰어의 최신 쪽을 기준으로 이동한다.
+        if (session_ && ready_ && previewOptions_ && previewOptions_->compactPreview_
+            && (Event->type() == QEvent::Wheel || Event->type() == QEvent::KeyPress)) {
+            const auto Kind = lastView_["viewId"].toString();
+            int Delta = 0;
+            if (Event->type() == QEvent::Wheel) {
+                const auto* Wheel = static_cast<QWheelEvent*>(Event);
+                const int Y = Wheel->angleDelta().y();
+                if ((Kind == "pdf" || Kind == "pptx") && Wheel->modifiers() == Qt::NoModifier && Y) {
+                    if ((previewWheel_ < 0) != (Y < 0)) previewWheel_ = 0;
+                    previewWheel_ += qBound(-14400,Y,14400);
+                    Delta = -previewWheel_ / 120;
+                    previewWheel_ %= 120;
+                    if (!Delta) return true;
+                }
+            } else {
+                const auto* Key = static_cast<QKeyEvent*>(Event);
+                if ((Kind == "xlsx" && Key->modifiers() == Qt::ControlModifier)
+                    || ((Kind == "pdf" || Kind == "docx" || Kind == "pptx") && Key->modifiers() == Qt::NoModifier))
+                    Delta = Key->key() == Qt::Key_PageDown ? 1 : Key->key() == Qt::Key_PageUp ? -1 : 0;
+            }
+            if (Delta) {
+                const auto Id = session_->Details().documentState_["activeDocumentId"].toString();
+                if (Kind != "pdf")
+                    return session_->SendDocument({{"action","office.step"},{"documentId",Id},{"delta",Delta > 0 ? 1 : -1}}).HasValue();
+                return session_->SendDocument({{"action","pdf.step"},{"documentId",Id},{"delta",Delta}}).HasValue();
+            }
+        }
         if (Event->type() == QEvent::MouseButtonPress && preview_) EnterPreview();
         if (Event->type() == QEvent::FocusIn && session_ && ready_ && isVisible() && (!preview_ || interacted_)) session_->Focus();
     }

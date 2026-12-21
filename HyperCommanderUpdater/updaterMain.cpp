@@ -19,10 +19,14 @@ void Launch(const hc::update::Path& Root, const hc::update::Path& Tx) {
     using namespace hc::update;
     if (!StartupAllowed(Root)) return; const auto Image = Root / L"HyperCommander.exe"; VerifyProductSignature(Image);
     auto Command = Argument(Image.wstring());
+    // 설치 성공과 롤백 모두 HC만 실행한다. 부모가 지정한 거래 식별자만 자식에게 전달한다.
+    SetEnvironmentVariableW(L"HC_SEARCH_RESTART_TX", nullptr);
     if (!Tx.empty() && std::filesystem::exists(Tx / L"restart.json")) {
         const auto Restart = ParseJson(ReadBounded(Tx / L"restart.json", 32768));
         const auto Config = Restart.At("configDirectory", Json::Kind::String).text_;
         if (RestartBackground(Restart)) Command += L" --background";
+        if (Restart.object_.contains("hyperSearchDirectories"))
+            SetEnvironmentVariableW(L"HC_SEARCH_RESTART_TX", Tx.filename().c_str());
         const Path Directory(Wide(Config)); if (!Directory.is_absolute()) throw std::runtime_error("update-config-directory");
         Command += L" --config-dir " + Argument(Directory.wstring());
     }
@@ -51,7 +55,10 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         const std::wstring Mode = Arguments[1];
         if (Mode == L"--apply" && (Count == 6 || Count == 7)) {
             ApplyTransaction(Root, Tx, ParentPid, std::stoull(Arguments[5]), Handoff, &HandoffReady); Launch(Root, Tx);
-        } else if (Mode == L"--recover" && Count == 3) { RecoverTransaction(Root); Launch(Root, {}); }
+        } else if (Mode == L"--recover" && Count == 3) {
+            const auto Recovered = RecoverTransaction(Root);
+            Launch(Root, SearchRestartPending(Recovered) ? Recovered : Path{});
+        }
         else if (Mode == L"--ack" && Count == 3) AcknowledgeTransaction(Root);
         // HyperCommander runs this elevated when the installation folder is not writable. It
         // copies only verified carried files to ROOT and never changes a transaction.

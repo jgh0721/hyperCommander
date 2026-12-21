@@ -291,6 +291,8 @@ DECLARE_CMD( BuiltInCMD_FindCurrent,              QObject::tr( "탐색" ),    "h
              Qt::ControlModifier | Qt::Key_F,                           QObject::tr( "설정 범위에서 찾기" ) );
 DECLARE_CMD( BuiltInCMD_FindEverything,           QObject::tr( "탐색" ),    "hc.search.everything",
              Qt::ControlModifier | Qt::AltModifier | Qt::Key_F,         QObject::tr( "파일 색인 서비스에서 찾기" ) );
+DECLARE_CMD( BuiltInCMD_SearchWindow,             QObject::tr( "탐색" ),    "hc.search.window",
+             Qt::AltModifier | Qt::Key_F7,                              QObject::tr( "파일 검색 창 열기 (HyperSearch)" ) );
 DECLARE_CMD( BuiltInCMD_SearchLocation,           QObject::tr( "탐색" ),    "hc.search.openLocation",
              Qt::Key_unknown,                                          QObject::tr( "검색 결과의 원본 위치 열기" ) );
 
@@ -654,6 +656,7 @@ inline const QVector<TyHC_COMMAND> GlobalBuiltInCMDs = [] {
     BuiltInCMD_Forward,
     BuiltInCMD_FindCurrent,
     BuiltInCMD_FindEverything,
+    BuiltInCMD_SearchWindow,
     BuiltInCMD_SearchLocation,
 
     BuiltInCMD_OPs_Permissions,
@@ -2280,6 +2283,11 @@ namespace hc::defaults
             "          \"id\": \"find-everything\",\n"
             "          \"command\": \"hc.search.everything\",\n"
             "          \"label\": \"" QT_TRANSLATE_NOOP("UserMenu", "파일 색인 서비스에서 찾기") "\"\n"
+            "        },\n"
+            "        {\n"
+            "          \"id\": \"search-window\",\n"
+            "          \"command\": \"hc.search.window\",\n"
+            "          \"label\": \"" QT_TRANSLATE_NOOP("UserMenu", "파일 검색 창 열기 (HyperSearch)") "\"\n"
             "        },\n"
             "        {\n"
             "          \"id\": \"search-location\",\n"

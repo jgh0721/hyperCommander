@@ -35,6 +35,7 @@
 #include "UniqueLibs/fileIconService.hpp"
 #include "HyperCommander/UIs/fileColorRulesPage.hpp"
 #include "UniqueLibs/settings/singleInstance.hpp"
+#include "UniqueLibs/settings/openRequest.hpp"
 #include "UniqueLibs/columnAutoSelection.hpp"
 #include "HyperCommander/UIs/fileToolsDialogs.hpp"
 #include <fmwidgets/MaskEdit.h>
@@ -575,6 +576,8 @@ private slots:
         {
             const QStringList Allowed{"settingsCategoriesUi", "settingsSearchUi", "thumbnailLayoutUi", "permissionHistoryUi", "osIntegrationDraftUi", "functionBarEnvironmentViewUi", "editorFontArgumentsUi", "appliedFontsUi", "fontBarMetricsUi", "fontSettingsPageUi", "fontCaptureUi", "multiTabNavigationCostUi", "firstPublicationColumnsUi", "environmentCommandsUi", "environmentViewUi", "registryRegDocumentUi", "registryImportUi", "registrySearchUi", "registryLinksUi", "registryRestartUi", "registryPolicyUi", "registryAutorunUi", "registryHistoryUi", "registryTreeUi", "registryMutationUi", "registryFocusUi", "registryEditorUi", "registryViewUi", "registryNavigationUi", "registryAsyncSelectionUi", "contentContainerNavigationUi", "flatViewUi", "flatViewLargeListingUi","zipDeleteAfterUseUi", "mappedDeleteFailureUi", "viewerPreparationBanner", "systemViewUi", "systemViewRowDensityUi", "audioPreviewUi", "cueAudioPreviewUi", "createdFolderFocusUi","fileCompareUi", "archiveNavigationPositionUi", "navigationProgressUi", "navigationErrorScreenUi", "panelSwitchErrorScreenUi", "fileIndexSettingsUi", "quickPreviewKeyboardReturnUi","navigationEnterRepeatUi","navigationLargeFolderScrollUi","fileDeleteCursorUi", "shiftBoundarySelectionUi", "itemSelectionUi", "itemSelectionRefreshUi", "selectionRefreshAndArchiveGuardUi", "driveRootNavigationUi", "folderSizesUi", "renameCancellationFocusUi", "hiddenViewerPreparationKeepsFocusUi", "dialogFocusReturnUi", "commandLineFocusReturnUi", "windowActivationStateRepairUi", "windowSwitchFocusUi", "shellMenuUi", "nativeCellEditingBlockedUi", "inlineRenameClicksUi", "inlineRenameResortUi", "inlineRenameUi", "inlineRenameGeometryUi", "pluginApplicationSelectionUi", "rhwpDownloadsTimingUi", "rhwpF4ProductUi", "rhwpF3ProductUi", "archiveImageNavigationUi", "documentProductSavesUi", "documentCommandsUi", "epubProductKeys", "epubStartupFailureUi", "r23FileWritesUi", "r23ArchiveBenchmark", "r22LaboratoryUi", "r22ArchiveBenchmark", "r21TransferProgressUi", "r21ArchiveBenchmark", "r20LaboratoryUi", "r20ArchiveBenchmark", "r19ArchiveBenchmark", "r18ManyFilesExtractUi", "r18LargeExtractUi", "r16ArchiveCommandsUi", "r15RenameQueueUi", "r15RenameRestartUi", "r14ThemeConsistencyUi", "r14ThemeRestartUi", "r14SettingsPolishUi", "r13SettingsOptionsUi", "r13AutomaticColumnsUi", "r13SingleInstanceUi", "r13RestartUi", "r12ReferenceMainUi", "r12RestartUi", "r11ResponsiveJobsUi", "r10PermissionChoicesUi", "r9FileMasksUi", "r9LargeRenameUi", "r9NewFileUi", "r8CopyDefaultsUi", "r8CopyCommandsUi", "r7JobHistoryRestartUi", "r7QueueAndRetryUi", "r6FileDialogsUi", "r6FileOperationsUi", "r6RecentRestartUi", "r5SettingsUi", "r5RestartUi", "menuBarSettingsUi", "thumbnailProviderUi", "thumbnailViewUi", "thumbnailSettingsUi", "thumbnailRestartUi", "listPresentationUi", "mainPanelChromeUi", "mainWindowEdgeResizeUi", "permissionsUi", "fileToolsUi", "batchRenameMaskUi", "batchRenamePanelOrderUi", "fileColorSettingsUi", "fileColorLayoutUi", "fileColorAppearanceUi", "fileColorPreviewUi", "fileColorFinalReviewUi", "fileColorConditionsUi", "fileColorPatternModesUi", "fileColorFirstPaintUi", "fileColorLargeFolderUi", "settingsPagesCaptureUi", "favoritesCaptureUi", "favoritesShellAndReorderUi", "favoritesAddCurrentUi", "displayPreferencesPreserveStoredRulesUi", "foregroundJobsAndTimeoutUi", "backgroundJobManagerUi", "builtinNestedArchives", "sevenZipCreateUi", "builtinUnEggNavigation", "builtinSevenZipNavigation", "fileJobDesignUi", "fileJobResultPagesUi", "closingWindowCancelsWaitingFileJob", "activePanelAppearanceUi", "displayAndNavigationSettingsUi", "directoryHotListPlacementUi", "directoryHotListFocusUi", "navigationRefreshSettingsUi", "comboAndListPreferencesUi", "watercolorSettingsUi", "watercolorGridStateUi", "firstRunAppearanceUi", "appearanceInteractionUi", "columnWdxUi", "columnLuaUi", "columnsLargeListingUi", "columnWorkspaceSelectionUi", "columnPreviewAndScopesUi", "columnTemplatesAndAsyncUi", "columnFieldPickerUi", "fieldConditionColorsAndSelectionUi", "fieldConditionPrefetchAndGraceUi", "fieldConditionRefreshKeepsDecidedUi", "fieldConditionPreviewCaptureUi", "listLayoutSettingsUi", "listLayoutRestartUi", "jsonSettingsUi", "passwordAndNestedArchivesUi", "qtitanCacheAndSortUi", "qtitanFileManagerUi", "qtitanUniformScrollUi", "columnMetadataTextUi", "columnFitToPaneUi", "columnWidthLayoutAndSettings", "columnResizeVisibilityAndScrollbars", "automationCommandsUi", "scopedSearchUi", "workspaceBootUi", "workspaceRestoreUi", "workspaceWatchAndMetadataUi", "largeAutomaticRefreshPreservesViewUi", "protectedParentNavigationUi", "isoPluginUi", "dopusPluginsUi", "dataPluginsUi", "networkDriveStartup", "builtinArchiveBatchRenameUi", "archiveCommandsAndBatchUi", "archiveCrossContainerMovesUi", "viewerCommandsAndPreviewUi", "wcxHostSettingsPersistence", "wcxHostApprovalUi", "configuredHostNavigation", "viewerLifetimeSoak", "wlxViewerCommandsUi"};
             QVERIFY2(Allowed.contains(QString::fromLatin1(QTest::currentTestFunction()))
+                || QString::fromLatin1(QTest::currentTestFunction()) == "hyperSearchHcUi"
+                || QString::fromLatin1(QTest::currentTestFunction()) == "hyperSearchCursorUi"
                 || QString::fromLatin1(QTest::currentTestFunction()) == "batchRenameReplacePanelUi"
                 || QString::fromLatin1(QTest::currentTestFunction()) == "tagRenameUi"
                 || QString::fromLatin1(QTest::currentTestFunction()) == "tagDiskUi"
@@ -7831,6 +7834,111 @@ private slots:
         QCOMPARE(TyStCommandMgr::GetInstance()->Bridge()->FileJobs()->Scheduler().ConcurrencyLimit(), size_t(1));
         QCOMPARE(hc::settings::AppSettings().Read(hc::settings::Section::Options).toObject()["queueInsertion"].toString(), QString("first"));
     }
+    void hyperSearchHcUi()
+    {
+        auto& Theme = fm::style::ThemeManager::instance();
+        const auto Old = Theme.scheme();
+        const auto RestoreTheme = qScopeGuard([&] { Theme.setScheme(Old); });
+        Theme.setScheme(fm::style::ThemeManager::Scheme::Light);
+        const auto Folder = qEnvironmentVariable("HC_SRH_CAPTURE");
+        auto* Menu = main_->findChild<QMenu*>("hc.userMenu.navigate");
+        QVERIFY(Menu);
+        Menu->popup(main_->mapToGlobal(QPoint(20, 40)));
+        QTRY_VERIFY(Menu->isVisible());
+        auto* Entry = Menu->findChild<QAction*>("hc.userMenu.search-window");
+        QVERIFY(Entry && Entry->isEnabled());
+        const auto At = Menu->actions().indexOf(Entry);
+        QVERIFY(At > 0);
+        QCOMPARE(Menu->actions()[At - 1]->property("hc.commandId").toString(), "hc.search.everything");
+        QCOMPARE(Entry->text(), "파일 검색 창 열기 (HyperSearch)\tAlt+F7");
+        QCOMPARE(Entry->property("fm.menuIcon").toString(), "searchwindow");
+        Menu->setActiveAction(Entry);
+        QTest::qWait(180);
+        qInfo() << "menu" << Menu->size() << Menu->actionGeometry(Entry);
+        if (!Folder.isEmpty()) QVERIFY(Menu->grab().save(Folder + "/hc-menu.png"));
+        Menu->close();
+        QMainOpts Dialog(main_);
+        Dialog.ShowSearchPage("fileIndex");
+        Dialog.show();
+        QTest::qWait(150);
+        auto* Nav = Dialog.findChild<QListWidget*>("lstOptCate");
+        QVERIFY(Nav);
+        QCOMPARE(Nav->currentItem()->text(), "파일 색인");
+        Dialog.ShowSearchPage("theme");
+        QCOMPARE(Nav->currentItem()->text(), "테마 색상");
+        QVERIFY(selectSettingsPage(Dialog, "키보드"));
+        auto* Table = Dialog.findChild<QTableWidget*>("hc.keys.commands");
+        auto* Scope = Dialog.findChild<QComboBox*>("hc.keys.scope");
+        QVERIFY(Scope && Table);
+        Scope->setCurrentText("탐색");
+        int Row = -1;
+        for (int I = 0; I < Table->rowCount(); ++I)
+            if (Table->item(I,1)->data(Qt::UserRole).toString() == "hc.search.window") Row = I;
+        QVERIFY(Row > 0 && Row + 1 < Table->rowCount() && !Table->isRowHidden(Row));
+        QCOMPARE(Table->item(Row,0)->text(), "탐색");
+        QCOMPARE(Table->item(Row,1)->text(), "hc.search.window");
+        QCOMPARE(Table->item(Row,2)->text(), "파일 검색 창 열기 (HyperSearch)");
+        QVERIFY(Table->item(Row-1,1)->text() < Table->item(Row,1)->text());
+        QVERIFY(Table->item(Row,1)->text() < Table->item(Row+1,1)->text());
+        QCOMPARE(Table->rowHeight(Row), Table->rowHeight(Row-1));
+        QCOMPARE(Table->item(Row,1)->font(), Table->item(Row-1,1)->font());
+        QCOMPARE(Table->columnWidth(1), 200);
+        QCOMPARE(Table->item(Row,3)->text(), "Alt+F7");
+        Table->setCurrentCell(Row,1);
+        Table->scrollToItem(Table->item(Row,1), QAbstractItemView::PositionAtCenter);
+        QTest::qWait(120);
+        qInfo() << "keyboard" << Table->size() << Table->visualItemRect(Table->item(Row,1));
+        if (!Folder.isEmpty()) QVERIFY(Table->grab().save(Folder + "/hc-keys.png"));
+        Dialog.reject();
+    }
+
+    void hyperSearchCursorUi()
+    {
+        const auto Original = main_->CaptureWorkspace();
+        const auto Restore = qScopeGuard([&] { main_->RestoreWorkspace(Original); });
+        auto* Panel = main_->findChild<CmpPanel*>(Original.activePane_ ? "cmpRightPanel" : "cmpLeftPanel");
+        QVERIFY(Panel);
+        auto* Tabs = Panel->findChild<QTabWidget*>("tabWidget");
+        QVERIFY(Tabs);
+        const auto Initial = Tabs->currentIndex();
+        const auto Before = Panel->TabCount();
+        QTemporaryDir Test;
+        const QString Name = "회의 자료.txt";
+        for (const QString Folder : {"첫 폴더", "둘째"}) {
+            QVERIFY(QDir(Test.path()).mkdir(Folder));
+            for (const auto File : {QString("aaa.txt"), Name}) {
+                QFile Output(Test.filePath(Folder + "/" + File));
+                QVERIFY(Output.open(QIODevice::WriteOnly));
+            }
+        }
+        const auto Open = [&](const QString& Folder, bool NewTab) {
+            hc::settings::OpenRequest Request{Test.filePath(Folder),Name,{},NewTab};
+            QVERIFY(main_->OpenStartupPaths(Request.Paths()));
+            const auto Index = Tabs->currentIndex();
+            auto* Model = static_cast<CFSModel*>(model(Panel));
+            auto* View = qobject_cast<CGridView*>(Panel->GetFocusView(Index));
+            QVERIFY(View && Model);
+            Tabs->setCurrentIndex(Initial);
+            QTRY_VERIFY(!Model->IsLoading() && !Model->HasPlaceholder());
+            Tabs->setCurrentIndex(Index);
+            QTRY_COMPARE(QDir::cleanPath(Panel->CurrentPath()), Test.filePath(Folder));
+            QString Key;
+            for (int I = 0; I < Model->rowCount(); ++I) {
+                const auto Item = Model->GetFileInfo(Model->index(I,0));
+                if (Item && Item->storageEntry_ && Item->Name_ == Name) Key = hc::workspace::SelectionKey(*Item->storageEntry_);
+            }
+            QVERIFY(!Key.isEmpty());
+            QTRY_COMPARE(View->CaptureFocus(), Key);
+        };
+        Open("첫 폴더", true);
+        QCOMPARE(Panel->TabCount(), Before + 1);
+        Open("둘째", false);
+        QCOMPARE(Panel->TabCount(), Before + 1);
+        hc::settings::OpenRequest Bad{Test.path(),"../file"};
+        QVERIFY(!main_->OpenStartupPaths(Bad.Paths()));
+        QCOMPARE(Panel->TabCount(), Before + 1);
+    }
+
     void r13SingleInstanceUi()
     {
         using hc::settings::SingleInstance; QTemporaryDir Directory; QTemporaryDir Other; QVERIFY(Directory.isValid() && Other.isValid());

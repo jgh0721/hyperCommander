@@ -1,4 +1,5 @@
 ﻿#include "qtPluginHostSettings.hpp"
+#include "qtViewerChoices.hpp"
 #include "UniqueLibs/productDefaults.hpp"
 #include "UniqueLibs/errorPresentation.hpp"
 #include <QDir>
@@ -319,50 +320,12 @@ void QPluginHostSettings::review()
 }
 QtViewerSurface::PluginViewerSelectionMode QPluginHostSettings::ViewerSelection(hc::settings::Repository& Settings)
 {
-    const auto Mode = Settings.Read(hc::settings::Section::Plugins).toObject()["viewerSelection"].toString(hc::defaults::DefaultValue("plugins/viewerSelection").toString());
-    if (Mode == "automatic") return QtViewerSurface::PluginViewerSelectionMode::Automatic;
-    if (Mode == "force") return QtViewerSurface::PluginViewerSelectionMode::Force;
-    return QtViewerSurface::PluginViewerSelectionMode::Manual;
+    return hc::viewer::ViewerSelection(Settings);
 }
 std::vector<QtViewerSurface::PluginViewerChoice> QPluginHostSettings::ViewerChoices(hc::settings::Repository& Settings)
 {
-    using namespace hc::plugins;
-    std::vector<QtViewerSurface::PluginViewerChoice> Choices;
-    const auto Items = Settings.Plugins("wlx"); const auto Count = qMin(Items.size(), qsizetype(1000));
-    for (unsigned Index = 0; Index < Count; ++Index)
-    {
-        const auto Record = Items[Index].toObject();
-        const auto Rule = PluginApplicationRule::Parse(Record.value("application"));
-        if (!Rule.HasValue() || !Rule.Value().Enabled() || !Record["hostEnabled"].toBool(hc::defaults::DefaultValue("pluginRecord/hostEnabled").toBool())) continue;
-        QtViewerSurface::PluginViewerChoice Choice; Choice.id_ = QString::number(Index);
-        Choice.extensions_ = hc::settings::Strings(Record.value("extensions"));
-        auto& Options = Choice.options_; Options.binaryPath_ = Record["path"].toString(); Options.applicationRule_ = Record.value("application");
-        if (Record["detectOverride"].toBool() || (!Record.contains("detectOverride") && !Record["detect"].toString().isEmpty()))
-            Options.detectionOverride_ = Record["detect"].toString();
-        Options.binaryPath_.replace("%COMMANDER_PATH%", QCoreApplication::applicationDirPath(), Qt::CaseInsensitive);
-        Choice.name_ = QFileInfo(Options.binaryPath_).fileName();
-        if (Options.binaryPath_.endsWith(".wlx", Qt::CaseInsensitive)) Options.binaryPath_ += "64";
-        if (QDir::isRelativePath(Options.binaryPath_)) Options.binaryPath_ = QDir(QCoreApplication::applicationDirPath()).absoluteFilePath(Options.binaryPath_);
-        Options.executable_ = QCoreApplication::applicationDirPath() + "/hc-plugin-host-x64.exe";
-        Options.defaultIniPath_ = hc::defaults::PluginIniFile(QFileInfo(Settings.FileName()).absolutePath(), "wlx");
-        Options.manifestPath_ = Record["hostManifest"].toString();
-        const auto Reviewed = ParseManifest(hc::settings::JsonBytes(Record["hostReviewed"]));
-        if (Reviewed.HasValue() && Reviewed.Value().format_ == PluginFormat::Wlx)
-        { Options.approval_.reviewed_ = Reviewed.Value(); Options.approval_.approved_ = true; Options.approval_.granted_ = Reviewed.Value().permissions_; }
-        // Keep revoked entries selectable so execution reports the denial. No
-        // DLL inspection/loading or content I/O occurs while building this menu.
-        Choices.push_back(std::move(Choice));
-    }
-
-    auto Dopus = DataChoices(Settings, PluginFormat::DopusViewer);
-    for (auto& Choice : Dopus)
-    {
-        if (Choice.options_.approval_.approved_ && !Choice.options_.approval_.reviewed_.extensions_.contains(Extension::Viewer)) continue;
-        Choice.id_ = "dopus-" + Choice.id_; Choices.push_back(std::move(Choice));
-    }
-    return Choices;
+    return hc::viewer::ViewerChoices(Settings);
 }
-
 std::vector<QtViewerSurface::PluginViewerChoice> QPluginHostSettings::DataChoices(hc::settings::Repository& Settings, hc::plugins::PluginFormat Format, bool FileContainers)
 {
     using namespace hc::plugins;
@@ -381,7 +344,7 @@ std::vector<QtViewerSurface::PluginViewerChoice> QPluginHostSettings::DataChoice
         Choice.name_ = QFileInfo(Options.binaryPath_).fileName();
         if ((Format == PluginFormat::Wfx || Format == PluginFormat::Wdx) && Options.binaryPath_.endsWith((Format == PluginFormat::Wfx ? ".wfx" : ".wdx"), Qt::CaseInsensitive)) Options.binaryPath_ += "64";
         if (QDir::isRelativePath(Options.binaryPath_)) Options.binaryPath_ = QDir(QCoreApplication::applicationDirPath()).absoluteFilePath(Options.binaryPath_);
-        Options.executable_ = QCoreApplication::applicationDirPath() + "/hc-plugin-host-x64.exe";
+        Options.executable_ = hc::viewer::PluginHostExecutable();
         Options.defaultIniPath_ = hc::defaults::PluginIniFile(QFileInfo(Settings.FileName()).absolutePath(), Format == PluginFormat::Wfx ? "wfx" : "wdx");
         Options.manifestPath_ = Record["hostManifest"].toString();
         const auto Reviewed = ParseManifest(hc::settings::JsonBytes(Record["hostReviewed"]));

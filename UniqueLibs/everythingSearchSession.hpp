@@ -1,7 +1,6 @@
 ﻿#pragma once
 #include "quickFindSettings.hpp"
-#include "indexSearchSession.hpp"
-#include "HyperIndexer/query/searchExpression.hpp"
+#include "tagSearchFilter.hpp"
 #include "indexEngine.hpp"
 #include "inputGate.hpp"
 #include "storageProviders.hpp"
@@ -27,7 +26,7 @@ namespace hc::search {
 class EverythingSession final : public QObject {
 public:
     using Entries = std::vector<storage::EntrySnapshot>;
-    using TagLookup = std::function<QList<meta::ReadResult>(const QStringList&, const QStringList&, std::stop_token)>;
+    using TagLookup = hc::search::TagLookup;
     TagLookup tags_;
     std::function<void(Entries)> append_;
     std::function<void(const QString&)> status_;
@@ -182,19 +181,8 @@ private:
         if (Query.match_ == "props") Query.offset_ = sourceOffset_;
         if (Probe) Query.limit_ = 1;
         Watcher->setFuture(QtConcurrent::run(&workers(), [Connection = connection_, Query, Token = stop_.get_token(), Filter = filter_, Lookup = tags_] {
-            auto Result = index::ReadIndexPage(*Connection, Query, Token);
-            if (Query.match_ == "props" && Result.page_ && !Token.stop_requested()) {
-                auto& Rows = Result.page_->rows_;
-                QStringList Paths;
-                for (const auto& Row : std::as_const(Rows)) Paths.append(Row.path_);
-                const auto Values = Lookup(Paths, Filter.Fields(), Token);
-                if (Values.size() != Paths.size()) return index::IndexPageResult{};
-                QList<index::SearchRow> Matches;
-                for (int I = 0; I < Rows.size(); ++I)
-                    if (Filter.Matches(Values[I]) && Values[I].key_.path_ == Paths[I]) Matches.append(Rows[I]);
-                Rows = std::move(Matches);
-            }
-            return Result;
+            if (Query.match_ == "props") return TagSearchFilter{Filter, Lookup}.Read(*Connection, Query, Token);
+            return index::ReadIndexPage(*Connection, Query, Token);
         }));
     }
     void receive()

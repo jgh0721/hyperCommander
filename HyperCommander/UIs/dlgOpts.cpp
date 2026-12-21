@@ -546,6 +546,12 @@ void QMainOpts::ShowTagServices()
     if (auto* Tabs=Page->findChild<hc::tag::TagSettingsPage*>()) Tabs->setCurrentIndex(3);
 }
 
+void QMainOpts::ShowSearchPage(const QString& Page)
+{
+    if (Page == "fileIndex") search_->SelectPage(findChild<QWidget*>("hc.settings.fileIndex"));
+    else if (Page == "theme") search_->SelectPage(themeSettings_);
+}
+
 void QMainOpts::ShowListSettingsPage(const QUuid& FlatProfile)
 {
     search_->SelectPage(ui.pgCustomColumns);

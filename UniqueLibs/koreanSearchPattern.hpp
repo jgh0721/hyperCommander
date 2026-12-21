@@ -26,13 +26,13 @@ inline QString ExactHangulAtom(QChar Character)
         .arg(Text, Text.normalized(QString::NormalizationForm_D));
 }
 // Composition is explicit: committed final syllables must never be broadened.
-inline QString KoreanSearchPattern(const QString& Input, const QString& Match, int ComposingIndex = -1)
+inline QString KoreanSearchPattern(const QString& Input, const QString& Match, int ComposingIndex = -1, bool Initials = true)
 {
     QString Pattern;
     for (qsizetype At = 0; At < Input.size(); ++At) {
         const auto Character = Input[At];
         const int Cho = ChoseongIndex(Character), Code = Character.unicode();
-        if (Cho >= 0) { Pattern += ChoseongAtom(Cho); continue; }
+        if (Initials && Cho >= 0) { Pattern += ChoseongAtom(Cho); continue; }
         if (Code < 0xac00 || Code > 0xd7a3) { Pattern += QRegularExpression::escape(QString(Character)); continue; }
         if (At != ComposingIndex) { Pattern += ExactHangulAtom(Character); continue; }
         const int Tail = (Code - 0xac00) % 28;

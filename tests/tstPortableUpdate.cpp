@@ -174,6 +174,29 @@ void Transactions(const QString& Directory) {
             || std::filesystem::exists(Carriers)) throw std::runtime_error("retire-after-access-denied: " + Retired.error_); ++Passed; }
     std::cout << "Transactions: " << Passed << " passed (install root spelling, error paths, unapplied cleanup, lock wait, running image aside, carrier retirement without waiting on a denial)\n";
 }
+// 운반 파일의 설치와 정리만 검사한다. 임시 루트의 파일은 실행하지 않는다.
+void SearchCarrier(const QString& Directory, const hc::update::Path& Source)
+{
+    using namespace hc::update;
+    QTemporaryDir Fixture(QDir(Directory).absoluteFilePath("search-carrier-XXXXXX"));
+    if (!Fixture.isValid()) throw std::runtime_error("search-carrier-fixture");
+    const auto Root = std::filesystem::weakly_canonical(Path(Fixture.path().toStdWString()));
+    const auto Carrier = Root / L"Libs/RootFiles/HyperSearch.exe", Image = Root / L"HyperSearch.exe";
+    std::filesystem::create_directories(Carrier.parent_path());
+    std::filesystem::copy_file(Source, Carrier);
+    const auto Hash = HashFile(Carrier);
+    const auto Inventory = "{\"files\":[{\"path\":\"Libs/RootFiles/HyperSearch.exe\",\"sha256\":\"" + Hash
+        + "\",\"size\":" + std::to_string(std::filesystem::file_size(Carrier)) + "}]}";
+    DurableWrite(Root / L"product-inventory.json", Inventory);
+    const auto Result = PromoteRootFiles(Root);
+    if (Result.status_ != PromotionStatus::Done || Result.promoted_ != std::vector<std::string>{"HyperSearch.exe"}
+        || HashFile(Image) != Hash || !PromoteRootFiles(Root).promoted_.empty())
+        throw std::runtime_error("search-carrier-promotion: " + Result.error_);
+    if (!RetireCarriers(Root).retired_ || std::filesystem::exists(Carrier) || HashFile(Image) != Hash)
+        throw std::runtime_error("search-carrier-retirement");
+    std::cout << "Search carrier: promotion, hash, repeat, retirement passed\n";
+}
+
 // Use an existing product-signed x64 image for the transport test. Real plugin
 // admission and the embedded manifest are exercised by the separate tag smoke test.
 void TagCarriers(const QString& Directory, const QString& SignedRoot)
@@ -268,6 +291,7 @@ void TagCarriers(const QString& Directory, const QString& SignedRoot)
 // Copies of carried root files (HyperCompare) to ROOT. Signed holds a signed Release
 // tree: its Libs/RootFiles carriers and HyperCommanderUpdater.exe as another product file.
 void Promotion(const QString& Directory, const QString& SignedRoot) {
+    SearchCarrier(Directory, hc::update::Path(SignedRoot.toStdWString()) / L"Libs/RootFiles/HyperSearch.exe");
     using namespace hc::update;
     QTemporaryDir Fixture(QDir(Directory).absoluteFilePath("update-promotion-XXXXXX"));
     if (!Fixture.isValid()) throw std::runtime_error("promotion-fixture-directory");
@@ -406,10 +430,14 @@ int main(int Count, char** Arguments) {
             return App.exec();
         } else if (Args.size() == 3 && Args[1] == "process-policy") ProcessPolicy(Args[2]);
         else if (Args.size() == 4 && Args[1] == "tag-carriers") TagCarriers(Args[2], Args[3]);
+        else if (Args.size() == 4 && Args[1] == "search-carrier") SearchCarrier(Args[2], Native(Args[3]));
         else if (Args.size() == 3 && Args[1] == "transactions") Transactions(Args[2]);
         else if (Args.size() == 2 && Args[1] == "contract") {
             unsigned Passed = 0;
             const auto Reject = [&](const auto& Action) { try { Action(); } catch (const std::exception&) { ++Passed; return; } throw std::runtime_error("negative-case-accepted"); };
+            for (const auto Path : {"HyperSearch.exe", "Libs/RootFiles/HyperSearch.exe"}) { CheckProductRelative(Path); ++Passed; }
+            for (const auto Path : {"HyperSearch.json", "HyperSearch.exe.bak", "HyperSearch/HyperSearch.exe"})
+                Reject([&] { CheckProductRelative(Path); });
             QTemporaryDir HashDir;
             if (!HashDir.isValid()) throw std::runtime_error("hash-fixture");
             const auto HashPath = Native(HashDir.filePath("abc.bin"));

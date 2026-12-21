@@ -24,6 +24,7 @@ public:
     void SetListView(CGridView* View);
     // FlatProfile이 있으면 그 평면 폴더 세트를 고른 상태로 연다.
     void ShowTagServices();
+    void ShowSearchPage(const QString& Page);
     void ShowListSettingsPage(const QUuid& FlatProfile = {});
     void ShowPluginSettingsPage(const QString& Binary = {}, bool Review = false);
 

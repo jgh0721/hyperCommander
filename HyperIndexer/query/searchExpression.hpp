@@ -1,4 +1,5 @@
 ﻿#pragma once
+#include "commonLibs/index/queryKeys.hpp"
 #include "UniqueLibs/koreanSearchPattern.hpp"
 #include "HyperCommanderBuiltInPlugin/HyperTag/core/tagSchema.hpp"
 #include <cmath>
@@ -142,7 +143,7 @@ namespace hc::index
             enum Anchor { Contains, Starts, Ends, Exact } anchor_ = Contains;
             bool koreanGram_ = false;
             quint64 number_ = 0;
-            quint64 upper_ = 0;     // 날짜: [number_, upper_) 구간의 끝(FILETIME, UTC)
+            quint64 upper_ = 0;     // 날짜는 우측 제외(FILETIME, UTC), 크기는 양끝 포함(바이트)
             // 경로 항이 글자 그대로의 포함·시작 비교면 그 글자(구분자는 /). 부모 폴더 단위 판정(Prepare·MatchesUnder)에 쓴다.
             enum class PathKind : quint8 { None, Contains, Starts } pathKind_ = PathKind::None;
             QString pathLiteral_;
@@ -177,22 +178,9 @@ namespace hc::index
 
         bool parseEverything(QStringView Text)
         {
-            struct Token { QChar kind_; QString word_; };
-            QList<Token> Tokens;
-            QString Word;
-            bool Quoted = false;
-            const auto Flush = [&] { if (!Word.isEmpty()) Tokens.append({{}, std::exchange(Word, {})}); };
-            for (const auto C : Text) {
-                if (C == '"') { Quoted = !Quoted; continue; }
-                if (Quoted) { Word.append(C); continue; }
-                if (C.isSpace()) { Flush(); continue; }
-                const bool Operator = C == '|' || ((C == '!' || C == '<') && Word.isEmpty())
-                    || (C == '>' && !Word.endsWith(':'));
-                if (Operator) { Flush(); Tokens.append({C, {}}); }
-                else Word.append(C);
-            }
-            Flush();
-            if (Quoted || Tokens.size() > 512) return false;
+            const auto Parsed = EverythingTokens(Text);
+            if (!Parsed) return false;
+            const auto& Tokens = *Parsed;
             if (Tokens.empty()) return true;
             qsizetype At = 0;
             int Branches = 1;
@@ -273,7 +261,7 @@ namespace hc::index
         bool compile(QString Word, Term& T)
         {
             if (Word.startsWith('!')) { T.negate_ = true; Word.remove(0, 1); }
-            bool Sensitive = flags_ & 1, Whole = flags_ & 2, Raw = false, Literal = false;
+            bool Sensitive = flags_ & MatchCase, Whole = flags_ & MatchWord, Raw = false, Literal = false;
             QString Mode = "contains";
             while (Word.contains(':')) {
                 const auto Key = Word.section(':', 0, 0).toLower();
@@ -287,22 +275,29 @@ namespace hc::index
                     T.field_ = Field::Path; paths_ = true; Mode = "starts"; break;
                 }
                 Word = Word.sliced(Key.size() + 1);
-                if (Key == "case") Sensitive = true;
-                else if (Key == "nocase") Sensitive = false;
-                else if (Key == "ww" || Key == "wholeword") Whole = true;
-                else if (Key == "startwith" || Key == "startswith") Mode = "starts";
-                else if (Key == "endwith" || Key == "endswith") Mode = "ends";
-                else if (Key == "wfn" || Key == "wholefilename") Mode = "exact";
-                else if (Key == "regex") { Raw = true; break; }
-                else if (Key == "literal") { Literal = true; break; }
-                else if (Key == "path") { T.field_ = Field::Path; paths_ = true; }
-                else if (Key == "parent" || Key == "infolder") { T.field_ = Field::Parent; paths_ = true; break; }
-                else if (Key == "ext") { T.field_ = Field::Extension; break; }
-                else if (Key == "size") { T.field_ = Field::Size; break; }
-                else if (Key == "dm" || Key == "datemodified") { T.field_ = Field::Date; break; }
-                else if (Key == "attrib" || Key == "attributes") { T.field_ = Field::Attributes; break; }
-                else if (Key == "file" || Key == "folder") { T.field_ = Key == "file" ? Field::File : Field::Folder; break; }
-                else if (Key != "name") return false;
+                const auto* Entry = FindQueryKey(Key);
+                if (!Entry) return false;
+                switch (Entry->key_) {
+                case QueryKey::Case: Sensitive = true; continue;
+                case QueryKey::NoCase: Sensitive = false; continue;
+                case QueryKey::Word: Whole = true; continue;
+                case QueryKey::Starts: Mode = "starts"; continue;
+                case QueryKey::Ends: Mode = "ends"; continue;
+                case QueryKey::Exact: Mode = "exact"; continue;
+                case QueryKey::Regex: Raw = true; break;
+                case QueryKey::Literal: Literal = true; break;
+                case QueryKey::Path: T.field_ = Field::Path; paths_ = true; continue;
+                case QueryKey::Parent: T.field_ = Field::Parent; paths_ = true; break;
+                case QueryKey::Extension: T.field_ = Field::Extension; break;
+                case QueryKey::Size: T.field_ = Field::Size; break;
+                case QueryKey::Date: T.field_ = Field::Date; break;
+                case QueryKey::Attributes: T.field_ = Field::Attributes; break;
+                case QueryKey::File: T.field_ = Field::File; break;
+                case QueryKey::Folder: T.field_ = Field::Folder; break;
+                case QueryKey::Name: continue;
+                case QueryKey::Tag: return false;
+                }
+                break;
             }
             // 경로 구분자(\ 또는 /)가 든 단어는 이름이 아니라 전체 경로에서 찾는다(Everything과 같다). 파일 이름에는 두 문자가
             // 들어갈 수 없으므로 이름 필드로 두면 항상 0건이었다. 아래 경로 처리에서 \를 /로 바꿔 두 표기를 같게 본다.
@@ -333,6 +328,7 @@ namespace hc::index
                 return T.number_ != 0;
             }
             if (T.field_ == Field::Size || T.field_ == Field::Date) {
+                const bool HasComparison = Word.startsWith('=') || Word.startsWith('>') || Word.startsWith('<');
                 if (Word.startsWith(">=")) { T.compare_ = Compare::GreaterEqual; Word.remove(0, 2); }
                 else if (Word.startsWith("<=")) { T.compare_ = Compare::LessEqual; Word.remove(0, 2); }
                 else if (Word.startsWith('>')) { T.compare_ = Compare::Greater; Word.remove(0, 1); }
@@ -352,16 +348,25 @@ namespace hc::index
                     return true;
                 }
                 static const QRegularExpression Units("^([0-9]+(?:[.][0-9]+)?)(b|kb|mb|gb|tb)?$", QRegularExpression::CaseInsensitiveOption);
-                const auto M = Units.match(Word);
-                if (!M.hasMatch()) return false;
-                const auto Unit = M.captured(2).toLower();
-                const auto Exponent = QStringList{"kb", "mb", "gb", "tb"}.indexOf(Unit) + 1;
-                const auto Number = M.captured(1).toDouble() * double(quint64(1) << (10 * Exponent));
-                if (Number >= double(UINT64_MAX)) return false;
-                T.number_ = quint64(Number);
+                const auto Bytes = [](QStringView Value, quint64& Result) {
+                    const auto M = Units.matchView(Value);
+                    if (!M.hasMatch()) return false;
+                    const auto Unit = M.captured(2).toLower();
+                    const auto Exponent = QStringList{"kb", "mb", "gb", "tb"}.indexOf(Unit) + 1;
+                    const auto Number = M.captured(1).toDouble() * double(quint64(1) << (10 * Exponent));
+                    if (!std::isfinite(Number) || Number >= double(UINT64_MAX)) return false;
+                    Result = quint64(Number);
+                    return true;
+                };
+                if (const auto Dots = Word.indexOf(".."); Dots >= 0) {
+                    return !HasComparison && Bytes(QStringView(Word).first(Dots), T.number_)
+                        && Bytes(QStringView(Word).sliced(Dots + 2), T.upper_) && T.number_ <= T.upper_;
+                }
+                if (!Bytes(Word, T.number_)) return false;
+                T.upper_ = T.number_;
                 return true;
             }
-            if ((flags_ & 4) && T.field_ == Field::Name) { T.field_ = Field::Path; paths_ = true; }
+            if ((flags_ & MatchPath) && T.field_ == Field::Name) { T.field_ = Field::Path; paths_ = true; }
             if (T.field_ == Field::Path && !Raw) {
                 Word = QDir::fromNativeSeparators(Word);
                 if (Mode == "starts" && !Whole && !T.negate_ && Word.endsWith('/') && Word.size() > 3
@@ -398,7 +403,7 @@ namespace hc::index
                 T.globSuffix_ = Word.section('*', 1).toLatin1();
                 T.sensitivity_ = Sensitive ? Qt::CaseSensitive : Qt::CaseInsensitive;
             }
-            auto Pattern = Raw ? Word : Literal ? QRegularExpression::escape(Word) : quickfind::KoreanSearchPattern(Word, "contains");
+            auto Pattern = Raw ? Word : Literal ? QRegularExpression::escape(Word) : quickfind::KoreanSearchPattern(Word, "contains", -1, !(flags_ & DisableInitials));
             if (!Raw && !Literal && (Word.contains('*') || Word.contains('?')))
                 Pattern = QRegularExpression::wildcardToRegularExpression(Word, QRegularExpression::NonPathWildcardConversion);
             if (Whole) Pattern = "(?<![A-Za-z0-9])(?:" + Pattern + ")(?![A-Za-z0-9])";
@@ -436,7 +441,7 @@ namespace hc::index
             case Field::Size: {
                 const auto Value = Row.size_;
                 switch (T.compare_) {
-                case Compare::Equal: return Value == T.number_;
+                case Compare::Equal: return Value >= T.number_ && Value <= T.upper_;
                 case Compare::Less: return Value < T.number_;
                 case Compare::LessEqual: return Value <= T.number_;
                 case Compare::Greater: return Value > T.number_;
@@ -535,12 +540,12 @@ namespace hc::index
         explicit SearchExpression(const QString& Text, bool Everything = false, QString Root = {}, quint32 Flags = 0) : root_(std::move(Root)), flags_(Flags)
         {
             if (Text.size() > 4096) { valid_ = false; return; }
-            if (Everything && (Flags & 8)) {
+            if (Flags & MatchRegex) {
                 Term T;
-                paths_ = Flags & 4;
+                paths_ = Flags & MatchPath;
                 names_ = !paths_;
                 T.field_ = paths_ ? Field::Path : Field::Name;
-                T.pattern_ = QRegularExpression(Text, (Flags & 1) ? QRegularExpression::NoPatternOption : QRegularExpression::CaseInsensitiveOption);
+                T.pattern_ = QRegularExpression(Text, (Flags & MatchCase) ? QRegularExpression::NoPatternOption : QRegularExpression::CaseInsensitiveOption);
                 valid_ = T.pattern_.isValid();
                 regexCandidate(Text, T);
                 nodes_.append({Node::Leaf, -1, -1, std::move(T)});
@@ -586,7 +591,7 @@ namespace hc::index
                 const auto& T = N.term_;
                 if (N.kind_ != Node::Leaf || T.negate_ || T.field_ != Field::Size) return {};
                 switch (T.compare_) {
-                case Compare::Equal: return Range{T.number_, T.number_};
+                case Compare::Equal: return Range{T.number_, T.upper_};
                 case Compare::Less: return T.number_ ? Range{0, T.number_ - 1} : Range{1, 0};
                 case Compare::LessEqual: return Range{0, T.number_};
                 case Compare::Greater: return T.number_ < UINT64_MAX ? Range{T.number_ + 1, UINT64_MAX} : Range{1, 0};

@@ -1,5 +1,6 @@
 ﻿#pragma once
 #include "updateProtocol.hpp"
+#include "HyperSearch/runtime/updateCoordinator.hpp"
 #include <QDialog>
 #include <QObject>
 #include <QPointer>
@@ -69,6 +70,7 @@ private:
     QPointer<QNetworkReply> reply_;
     QPointer<UpdateProgressDialog> progress_;
     QString root_, tx_;
+    hc::search::UpdateCoordinator search_;
     std::string currentVersion_;
     Manifest release_;
     std::stop_source stop_;

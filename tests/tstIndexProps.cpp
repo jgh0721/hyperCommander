@@ -3,11 +3,15 @@
 
 /// 모듈
 #include "indexServer.hpp"
+#include "compat/sdk2.hpp"
+#include "compat/sdk3.hpp"
 #include "service/servicePipe.hpp"
 /// UIs
 /// 기타 헤더파일
 /// 고유 라이브러리
+#include "UniqueLibs/indexSnippetClient.hpp"
 /// 공통 라이브러리
+#include "commonLibs/index/compatibilityNames.hpp"
 #include "commonLibs/cmnIncludeLibrary.hpp"
 /// 외부 라이브러리
 /// 선언 헤더파일들
@@ -189,6 +193,170 @@ void IndexPropsTests::pages()
     }
     QCOMPARE(Request.offset_, 40u);
     qInfo() << "cost pages/rows/ms" << Pages << Request.offset_ << Timer.elapsed();
+}
+
+void IndexPropsTests::nativeOptions()
+{
+    IndexClient Client(pipe_);
+    const auto Count = [&](const QString& Text, quint32 Options) {
+        IndexClient::Connection Session;
+        const auto Bits = propsWire::Search | propsWire::Page;
+        if (Client.Negotiate(Session, Bits) != Bits) return -1;
+        SearchRequest Request{Text, "props", root_};
+        Request.sdkFlags_ = Options;
+        const auto Reply = Client.Request(Session, Message::PropsPage, wire::Encode(Request), 5000);
+        const auto Page = Reply ? wire::DecodePage(*Reply) : std::nullopt;
+        return Page ? int(Page->rows_.size()) : -1;
+    };
+    QTRY_COMPARE_WITH_TIMEOUT(Count("FIXTURE", 0), 1, 10000);
+    QCOMPARE(Count("FIXTURE", MatchCase), 0);
+    QCOMPARE(Count("fixture", MatchWord), 1);
+    QCOMPARE(Count("fixt", MatchWord), 0);
+    QCOMPARE(Count("folder", MatchPath), 1);
+    QCOMPARE(Count("^fix.*[.]mp3$", MatchRegex | MatchCase), 1);
+    IndexClient::Connection Session;
+    const auto Bits = propsWire::Search | propsWire::Page;
+    QCOMPARE(Client.Negotiate(Session, Bits), Bits);
+    SearchRequest Request{"mp3", "props", root_, 0, 1};
+    Request.sdkFlags_ = MatchCase;
+    const auto First = Client.Request(Session, Message::PropsPage, wire::Encode(Request), 5000);
+    QVERIFY(First);
+    const auto Page = wire::DecodePage(*First);
+    QVERIFY(Page && Page->rows_.size() == 1);
+    Request.offset_ = 1;
+    Request.revision_ = Page->revision_;
+    Request.sdkFlags_ = MatchWord;
+    QVERIFY(!Client.Request(Session, Message::PropsPage, wire::Encode(Request), 5000));
+}
+
+void IndexPropsTests::snippetServiceRefused()
+{
+    // 격리한 일반 로컬 파이프에 서비스 정책만 적용한다. SCM이나 설치된 서비스는 쓰지 않는다.
+    IndexCatalog Catalog(true);
+    IndexConfig Config(temp_.filePath("isolated-service.json"));
+    IndexServer Server(Catalog, Config, true);
+    const auto Name = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    QVERIFY(Server.listen(Name));
+    QLocalSocket Socket;
+    Socket.connectToServer(Name);
+    QVERIFY(Socket.waitForConnected(2000));
+    const auto Bytes = Frame(Message::Snippet, 11, 0, wire::Encode(SnippetRequest{"test", {{file_, 0}}}));
+    QCOMPARE(Socket.write(Bytes), Bytes.size());
+    Socket.flush();
+    QTRY_VERIFY_WITH_TIMEOUT(Socket.bytesAvailable() >= sizeof(FrameHeader), 3000);
+    FrameHeader Header{};
+    QCOMPARE(Socket.read(reinterpret_cast<char*>(&Header), sizeof(Header)), sizeof(Header));
+    QVERIFY(Header.type_ == Message::Snippet && Header.requestId_ == 11 && Header.flags_ == (Final | Error));
+    QVERIFY(!Catalog.Bodies());
+}
+
+void IndexPropsTests::snippetAccess()
+{
+    QTemporaryDir Source(QDir::current().filePath("hc-s1-access-XXXXXX")), Storage;
+    QVERIFY(Source.isValid() && Storage.isValid());
+    const auto Path = Source.filePath("document.txt");
+    QFile SourceFile(Path);
+    QVERIFY(SourceFile.open(QIODevice::WriteOnly));
+    QCOMPARE(SourceFile.write("snippet example"), 15);
+    SourceFile.close();
+    auto Config = DefaultIndexerConfig();
+    auto Content = Config["content"].toObject();
+    Content["enabled"] = true;
+    Content["roots"] = QJsonArray{Source.path()};
+    Content["exclude"] = QJsonArray{};
+    Config["content"] = Content;
+    const auto ConfigFile = Storage.filePath("index.json");
+    QVERIFY(IndexConfig(ConfigFile).Save(QJsonDocument(Config).toJson()));
+    const auto Name = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    QProcess Daemon;
+    Daemon.start(QCoreApplication::applicationDirPath() + "/hc-indexd.exe",
+        {"user", "--pipe", Name, "--data", Storage.filePath("data"), "--config", ConfigFile, "--root", Source.path()});
+    QVERIFY(Daemon.waitForStarted());
+    IndexClient Client(Name);
+    const auto Close = qScopeGuard([&] {
+        Client.Request(Message::Shutdown, {}, 3000);
+        if (Daemon.state() != QProcess::NotRunning) Daemon.waitForFinished(5000);
+    });
+    std::optional<SearchPage> Page;
+    const auto Ready = [&] {
+        const auto Bytes = Client.Request(Message::Query, wire::Encode(SearchRequest{"snippet", "content", Source.path()}), 3000);
+        if (Bytes) Page = wire::DecodePage(*Bytes);
+        return Page && Page->rows_.size() == 1;
+    };
+    QTRY_VERIFY_WITH_TIMEOUT(Ready(), 15000);
+    const SnippetRequest Request{"snippet", {{Path, Page->rows_.front().modified_}}};
+    IndexClient::Connection Session;
+    const auto Before = ReadSnippets(Client, Session, Request);
+    QVERIFY(Before.status_ == SnippetStatus::Ok && Before.page_.rows_.first().hits_ == 1);
+    QVERIFY(accessRule(Path, true));
+    const auto Restore = qScopeGuard([&] { accessRule(Path, false); });
+    const auto Denied = ReadSnippets(Client, Session, Request);
+    QVERIFY(Denied.status_ == SnippetStatus::Ok && Denied.page_.rows_.first().text_.isEmpty());
+}
+
+void IndexPropsTests::sdkQueries()
+{
+    QTemporaryDir Source, Storage;
+    QVERIFY(Source.isValid() && Storage.isValid());
+    QFile File(Source.filePath("보고서.TXT"));
+    QVERIFY(File.open(QIODevice::WriteOnly));
+    File.close();
+    IndexCatalog Catalog;
+    Catalog.Start({Source.path()}, Storage.path(), DefaultIndexerConfig());
+    const std::atomic_bool Stop{false};
+    const auto Sdk2 = [&](const QString& Term, quint32 Flags) -> int {
+        QByteArray Payload;
+        wire::Append(Payload, quint32(18));
+        const DWORD Query[7]{0, 0, Flags, 0, 100, 3, 1};
+        Payload.append(reinterpret_cast<const char*>(Query), sizeof(Query));
+        Payload.append(reinterpret_cast<const char*>(Term.utf16()), (Term.size() + 1) * 2);
+        const auto Reply = compat::AnswerSdk2Relay(Catalog, Payload, Stop);
+        QByteArrayView View(Reply);
+        quint32 Total;
+        return wire::Take(View, Total) ? int(Total) : -1;
+    };
+    QTRY_COMPARE_WITH_TIMEOUT(Sdk2("ㅂㄱㅅ", 0), 1, 10000);
+    QCOMPARE(Sdk2("ㅂㄱㅅ", 16), 1); // SDK 고유 플래그는 네이티브의 초성 끄기가 아니다.
+    QCOMPARE(Sdk2("txt", 1), 0);
+    QCOMPARE(Sdk2("^보고서[.]TXT$", 9), 1);
+    const auto Instance = "hc-s1-" + QUuid::createUuid().toString(QUuid::WithoutBraces);
+    compat::Sdk3 Endpoint(Catalog, false);
+    QVERIFY(Endpoint.Start(Instance));
+    QLocalSocket Socket;
+    Socket.connectToServer(compat::PipePath(Instance));
+    QVERIFY(Socket.waitForConnected(2000));
+    const auto Sdk3 = [&](quint32 Command, QString Text, quint32 Flags) -> int {
+        QByteArray Input, Bytes;
+        wire::Append(Input, Flags);
+        const auto Term = Text.toUtf8();
+        wire::Append(Input, quint8(Term.size()));
+        Input += Term;
+        wire::Append(Input, quint32(0));
+        wire::Append(Input, quint32(100));
+        Input.append(2, char(0)); // 정렬·속성 없음
+        wire::Append(Bytes, Command);
+        wire::Append(Bytes, quint32(Input.size()));
+        Bytes += Input;
+        if (Socket.write(Bytes) != Bytes.size()) return -1;
+        Socket.flush();
+        const auto Await = [&](qint64 N) {
+            while (Socket.bytesAvailable() < N)
+                if (!Socket.waitForReadyRead(3000)) return false;
+            return true;
+        };
+        quint32 Header[2];
+        if (!Await(8) || Socket.read(reinterpret_cast<char*>(Header), 8) != 8 || Header[0] != 200
+            || Header[1] > MaxPayload || !Await(Header[1])) return -1;
+        const auto Answer = Socket.read(Header[1]);
+        QByteArrayView View(Answer);
+        quint32 Received, Folders, Files;
+        return wire::Take(View, Received) && wire::Take(View, Folders) && wire::Take(View, Files)
+            && Received == Flags ? int(Files) : -1;
+    };
+    QCOMPARE(Sdk3(7, "ㅂㄱㅅ", 16), 1);
+    QCOMPARE(Sdk3(22, "ㅂㄱㅅ", 16), 1);
+    QCOMPARE(Sdk3(7, "txt", 1), 0);
+    QCOMPARE(Sdk3(7, "^보고서[.]TXT$", 9), 1);
 }
 
 void IndexPropsTests::revoked()

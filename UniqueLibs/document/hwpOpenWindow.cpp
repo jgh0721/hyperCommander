@@ -258,6 +258,8 @@ namespace hc::document
         if (!Backend) { fail("rhwp-backend-unavailable"); if (Guard) cleanup(); return; }
         const auto Id = recovery_ ? recovery_->document_.id_ : QUuid::createUuid().toString(QUuid::Id128).toStdString();
         document_ = new HwpSdiWindow(Id, resources_->source_, std::move(Backend), editable_, this);
+        if (!editable_ && property("hc.compactPreview").toBool() && IsOfficeDocumentFormat(QFileInfo(path_).suffix().toLower()))
+            document_->setProperty("hc.compactPreview", true);
         if (recovery_ && !document_->SetRecovery(std::move(*recovery_), *runtime_.approvedInventorySha256_, QFileInfo(path_).suffix().toLower())) {
             recovery_.reset(); delete document_; document_ = nullptr;
             fail("rhwp-recovery-incompatible"); if (Guard) cleanup(); return;

@@ -340,6 +340,7 @@ set(UNIQUELIBS_SRC
         ../UniqueLibs/cmnHCModelUtils.cpp
         ../UniqueLibs/cmnHCModelUtils.hpp
         ../UniqueLibs/cmnHCUtils.cpp
+        ../UniqueLibs/shellContextMenu.cpp
         ../UniqueLibs/cmnHCUtils.hpp
         ../UniqueLibs/cmnTypeDefs.hpp
         ../UniqueLibs/cmnTypeDefs_Name.hpp

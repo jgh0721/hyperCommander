@@ -111,7 +111,7 @@ hc::system::ActionLimits Limits( quint32 CallerPid, bool AllowWarned )
     Value.callerPid = CallerPid;
     Value.blocked = { L"HyperCommander.exe", L"HyperCommanderAdmin.exe" };
     Value.product = { L"HyperCommanderUpdater.exe", L"hc-plugin-host-x64.exe", L"HyperViewer.exe", L"HyperEditor.exe", L"HyperEditorWeb.exe",
-                      L"HyperCompare.exe", L"hc-search-index.exe", L"hc-indexd.exe" };
+                      L"HyperCompare.exe", L"HyperSearch.exe", L"hc-search-index.exe", L"hc-indexd.exe" };
     Value.allowWarned = AllowWarned;
     return Value;
 }

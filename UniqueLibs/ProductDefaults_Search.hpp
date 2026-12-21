@@ -1,0 +1,46 @@
+﻿#pragma once
+
+/// 플랫폼/프레임워크 헤더파일( Windows, Boost, Qt, ... )
+#include <QJsonArray>
+#include <QJsonObject>
+
+namespace hc::defaults::search
+{
+    inline constexpr auto ConfigFileName = "HyperSearch.json";
+    inline constexpr int Schema = 1, HistoryLimit = 20, CandidateLimit = 8;
+
+    inline QJsonObject Settings()
+    {
+        const auto Font = [](QString Mode, QString Family, int Pixels) {
+            return QJsonObject{{"mode", Mode}, {"family", Family}, {"pixels", Pixels}};
+        };
+        return {
+            {"general", QJsonObject{{"open", "last"}, {"resident", true}, {"logon", true}, {"globalEnabled", true},
+                {"hcScope", "current"}, {"location", "hc"}, {"send", "activeNewTab"}}},
+            {"search", QJsonObject{{"scope", ""}, {"options", 0}, {"delayMs", 180}, {"initials", true},
+                {"partialLast", true}, {"pageSize", 1000}, {"sort", "name"}, {"descending", false},
+                {"hideInaccessible", true}, {"everythingFallback", false}, {"content", false}}},
+            {"complete", QJsonObject{{"enabled", true}, {"limit", CandidateLimit}, {"counts", true},
+                {"shortcuts", true}, {"historyLimit", HistoryLimit}, {"confirmedOnly", true}}},
+            {"list", QJsonObject{{"density", "normal"}, {"lines", 1}, {"highlight", true},
+                {"visible", QJsonArray{true, true, true, true, true}}, {"widths", QJsonArray{30,25,13,23,9}},
+                {"screenWidths", QJsonArray{31,28,13,20,8}}, {"twoLineWidths", QJsonArray{54,14,23,9}}}},
+            {"font", QJsonObject{{"screen", Font("custom", "Malgun Gothic", 15)},
+                {"mono", Font("custom", "Cascadia Mono", 12)}, {"list", Font("hc", "D2Coding ligature", 21)},
+                {"header", Font("list", "D2Coding ligature", 21)}, {"preview", Font("mono", "Cascadia Mono", 12)},
+                {"roles", QJsonObject{{"body",15}, {"query",16}, {"title",20}, {"description",12}}}}},
+            {"dock", QJsonObject{{"filter", "left"}, {"preview", "right"}, {"restore", true},
+                {"follow", true}, {"maxMB", 64}, {"viewerRules", "hc"}}},
+            {"look", QJsonObject{{"theme", "hc"}, {"accent", "hc"}}},
+            {"keys", QJsonObject{{"global", "Ctrl+Alt+F7"}, {"refine", "Ctrl+S"}, {"complete", "Ctrl+Space"},
+                {"recent", "Alt+Down"}, {"case", "Alt+C"}, {"word", "Alt+W"}, {"path", "Alt+P"},
+                {"regex", "Alt+R"}, {"name", "Alt+1"}, {"content", "Alt+2"}, {"preview", "Ctrl+Q"},
+                {"follow", "Ctrl+Alt+F11"}, {"location", "Ctrl+Enter"}, {"refresh", "F5"}, {"save", "Ctrl+D"}}},
+            // 실시간 상태, 버전, 파일 경로는 실행할 때 얻는다. 스냅샷은 설정에 남기지 않는다.
+            {"about", QJsonObject{{"status", "indexer"}, {"volumes", "indexer"}, {"content", "indexer"},
+                {"version", "product"}, {"config", ConfigFileName}}},
+            {"layout", QJsonObject{{"geometry", ""}, {"state", ""}, {"lastQuery", ""}, {"lastScope", ""},
+                {"lastOptions", 0}, {"lastContent", false}}}
+        };
+    }
+}

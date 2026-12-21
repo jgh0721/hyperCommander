@@ -201,27 +201,34 @@ UpdateController::UpdateController(QWidget* Window, std::function<bool()> CanRes
     auto* CheckAction = new QAction(tr("업데이트 확인…"), this); CheckAction->setObjectName("hc.update.check");
     connect(CheckAction, &QAction::triggered, this, &UpdateController::Check);
     if (QStandardPaths::isTestModeEnabled()) return;
-    QTimer::singleShot(1500, this, &UpdateController::restore);
-    // Older updaters deliver HyperCompare under Libs/RootFiles. Copy it to ROOT right after
-    // start, also while this update still awaits its health check.
-    QTimer::singleShot(1500, this, [this] {
-        const auto Root = root_;
-        auto* Watcher = new QFutureWatcher<PromotionResult>(this);
-        connect(Watcher, &QFutureWatcher<PromotionResult>::finished, this, [this, Root, Watcher] {
-            auto Result = Watcher->result();
-            Watcher->deleteLater();
-            if (Result.error_ != "update-index-user-running" && Result.error_ != "update-index-service-elevation"
-                && Result.error_ != "update-index-service-stop") return;
-            Result = PrepareIndexer(Native(Root), window_, std::move(Result));
+    const auto Transaction = qEnvironmentVariable("HC_SEARCH_RESTART_TX");
+    qunsetenv("HC_SEARCH_RESTART_TX");
+    const auto PromoteOnStartup = [Root = root_] {
+        auto Result = Promote(Native(Root));
+        // A writable installation's service stopped for the full update starts again after the promotion.
+        if (RestartIndexServiceAfterUpdate(Native(Root))) qCInfo(promoteLog) << "restarted the index service after the update";
+        return Result;
+    };
+    const auto Finish = [this, Transaction](PromotionResult Result) {
+        if (Result.error_ == "update-index-user-running" || Result.error_ == "update-index-service-elevation"
+            || Result.error_ == "update-index-service-stop") {
+            Result = PrepareIndexer(Native(root_), window_, std::move(Result));
             if (Result.status_ == PromotionStatus::Failed) fail(Text(Result.error_));
+        }
+        if (!Transaction.isEmpty() && Result.status_ == PromotionStatus::Done)
+            search_.Consume(root_, Transaction, hc::settings::Paths().directory_);
+    };
+    // 재실행된 HC가 백그라운드 작업 없이 끝나거나 업데이트 재시도 창을 먼저 띄우기 전에 복원한다.
+    if (!Transaction.isEmpty()) Finish(RunResponsive(PromoteOnStartup));
+    else QTimer::singleShot(1500, this, [this, PromoteOnStartup, Finish] {
+        auto* Watcher = new QFutureWatcher<PromotionResult>(this);
+        connect(Watcher, &QFutureWatcher<PromotionResult>::finished, this, [Finish, Watcher] {
+            Watcher->deleteLater();
+            Finish(Watcher->result());
         });
-        Watcher->setFuture(QtConcurrent::run([Root] {
-            auto Result = Promote(Native(Root));
-            // A writable installation's service stopped for the full update starts again after the promotion.
-            if (RestartIndexServiceAfterUpdate(Native(Root))) qCInfo(promoteLog) << "restarted the index service after the update";
-            return Result;
-        }));
+        Watcher->setFuture(QtConcurrent::run(PromoteOnStartup));
     });
+    QTimer::singleShot(1500, this, &UpdateController::restore);
     QTimer::singleShot(10000, this, &UpdateController::checkAutomatically);
     auto* Automatic = new QTimer(this); Automatic->setObjectName("hc.update.schedule");
     Automatic->setInterval(60000); connect(Automatic, &QTimer::timeout, this, &UpdateController::checkAutomatically); Automatic->start();
@@ -478,6 +485,7 @@ void UpdateController::offer() {
         if (suspendAutomation_) suspendAutomation_(true);
         // A refused update must not leave the writable installation's service stopped.
         const auto RestartService = [&] {
+            search_.Restore();
             if (suspendAutomation_) suspendAutomation_(false);
             if (ServiceStopped) RunResponsive([Root] { RestartIndexServiceAfterUpdate(Root); return PromotionResult{}; });
             ServiceStopped = false;
@@ -485,6 +493,12 @@ void UpdateController::offer() {
         try {
             const bool Ready = canRestart_();
             if (Ready) {
+                const auto Search = RunResponsive([this] {
+                    try { if (search_.Stop(root_)) return PromotionResult{}; }
+                    catch (const std::exception& Error) { qCWarning(promoteLog) << Error.what(); }
+                    return PromotionResult{PromotionStatus::Failed};
+                });
+                Require(Search.status_ == PromotionStatus::Done, "update-close-product-processes");
                 // The user pipe belongs to this profile and installation. Service control is separate.
                 hc::index::IndexClient Client(hc::index::UserPipeName());
                 if (Client.Request(hc::index::Message::Ping)) {
@@ -585,6 +599,8 @@ void UpdateController::restore() {
     });
 }
 bool UpdateController::LaunchPending() {
+    // 지연된 창 닫기에서도 취소·거절·인계 실패 시 기존 HC가 복구한다.
+    const auto RestoreSearch = qScopeGuard([this] { if (!restartRequested_) search_.Restore(); });
     try {
         Require(ready_ && restartRequested_ && canRestart_()
             && !OtherProductProcesses(Native(root_), 0, ProductProcessCheck::BeforeRestart), "update-work-still-running");
@@ -598,8 +614,7 @@ bool UpdateController::LaunchPending() {
             VerifyProductSignature(Helper); Require(HashFile(Source) == HashFile(Helper), "update-helper-copy-hash");
         }
         const auto Config = hc::settings::Paths(); Require(Config.error_.isEmpty(), "update-config-directory");
-        DurableWrite(Native(tx_) / L"restart.json", "{\"configDirectory\":" + QuoteJson(Config.directory_.toUtf8().toStdString()) +
-            ",\"background\":" + (qApp->property("hc.background").toBool() ? "true" : "false") + "}");
+        search_.WriteRestart(tx_, Config.directory_, qApp->property("hc.background").toBool());
         FILETIME Created{}, Exit{}, Kernel{}, User{}; Require(GetProcessTimes(GetCurrentProcess(), &Created, &Exit, &Kernel, &User), "update-process-created");
         const auto Stamp = (std::uint64_t(Created.dwHighDateTime) << 32) | Created.dwLowDateTime;
         const auto Handoff = QStringLiteral("Local\\HyperCommander.Update.") + QUuid::createUuid().toString(QUuid::WithoutBraces);
@@ -644,6 +659,7 @@ bool UpdateController::LaunchPending() {
         // The responsive wait can dispatch queued work. Recheck shutdown
         // eligibility, allowing only this acknowledged updater process.
         Require(canRestart_() && !OtherProductProcesses(Native(root_), unsigned(Pid), ProductProcessCheck::BeforeRestart), "update-work-still-running");
+        search_.HandOff();
         Accepted = true; return true;
     } catch (const std::exception& Error) { restartRequested_ = false; fail(Error.what()); return false; }
 }

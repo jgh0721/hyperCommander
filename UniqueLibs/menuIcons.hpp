@@ -50,7 +50,8 @@ namespace hc::ui
             {"hc.view.flat.toggle", "flat"},
             // 명령(hc-04)
             {"hc.navigate.back", "back"}, {"hc.navigate.forward", "forward"}, {"hc.search.focus", "find"},
-            {"hc.search.everything", "findindex"}, {"hc.search.openLocation", "folderout"}, {"hc.navigate.path", "path"},
+            {"hc.search.everything", "findindex"}, {"hc.search.window", "searchwindow"},
+            {"hc.search.openLocation", "folderout"}, {"hc.navigate.path", "path"},
             {"hc.navigate.parent", "parent"}, {"hc.navigate.refresh", "refresh"}, {"hc.navigate.cancel", "stop"},
             {"hc.navigate.favorites", "star"}, {"hc.search.show", "findrange"}, {"hc.navigate.compatibility", "plug"},
             {"hc.navigate.enterFile", "enter"},

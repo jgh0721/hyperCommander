@@ -70,6 +70,7 @@ bool actionAllowed(HANDLE Process, DWORD Pid, DWORD CallerPid, QString& Reason) 
         || Image.compare("HyperEditorWeb.exe", Qt::CaseInsensitive) == 0
         || Image.compare("QtWebEngineProcess.exe", Qt::CaseInsensitive) == 0
         || Image.compare("hc-indexd.exe", Qt::CaseInsensitive) == 0
+        || Image.compare("HyperSearch.exe", Qt::CaseInsensitive) == 0
         || Image.compare("hc-search-index.exe", Qt::CaseInsensitive) == 0) {
         Reason = QStringLiteral("owned-or-system-process"); return false;
     }

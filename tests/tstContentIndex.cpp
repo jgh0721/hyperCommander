@@ -26,6 +26,7 @@
 #include "UniqueLibs/ProductDefaults_Indexer.hpp"
 #include "UniqueLibs/indexClient.hpp"
 #include "UniqueLibs/indexSearchWire.hpp"
+#include "UniqueLibs/indexSnippetClient.hpp"
 
 /// 공통 라이브러리
 #include "commonLibs/system/defenderExclusion.hpp"
@@ -38,6 +39,9 @@
 #include <QJsonArray>
 #include <QMap>
 #include <QProcess>
+#include <QLocalServer>
+#include <future>
+#include <QUuid>
 #include <QRandomGenerator>
 #include <QScopeGuard>
 #include <QTemporaryDir>
@@ -1229,6 +1233,178 @@ namespace hc::index::tests
                 std::cout << Line.toStdString() << std::endl;
             }
         }
+    }
+
+    void SnippetWireAndText()
+    {
+        using namespace content;
+        std::atomic_bool Cancel{false};
+        const auto Find = [&](QStringView Body, QString Query) {
+            const auto Boundary = TakeBoundary(Query);
+            return Excerpt(NormalizeText(Body), PlanQuery(Query, Boundary), Cancel);
+        };
+        const auto Row = Find(QStringLiteral("0123456789Alpha\nalpha ") + QString(50, 'y'), "ALPHA");
+        QCOMPARE(Row.hits_, 2u);
+        QCOMPARE(Row.start_, 7u);
+        QCOMPARE(Row.length_, 5u);
+        QCOMPARE(Row.text_, QString("…456789alpha alpha ") + QString(33, 'y') + "…");
+        QCOMPARE(Find(u"aaaaa", "aa").hits_, 2u);
+        QCOMPARE(Find(u"보고서 보고", "ㅂㄱ").hits_, 2u);
+        QCOMPARE(Find(u"보고서 보고", "endwith:ㅂㄱ").hits_, 1u);
+        QCOMPARE(Find(u"본보고,보고서", "startwith:보고").hits_, 1u);
+        QCOMPARE(Find(u"e\u0301COLE", "Éco").text_, QString("école"));
+        const auto Emoji = Find(u"🌙12345🌙달", "🌙달");
+        QCOMPARE(Emoji.start_, 6u);
+        QCOMPARE(Emoji.length_, 3u);
+        QVERIFY(Emoji.text_.isValidUtf16());
+        QVERIFY(!Find(u"가나다", "ab").hits_);
+        Cancel = true;
+        QVERIFY(!Find(u"보고서", "ㅂㄱ").hits_);
+        QVERIFY(ValidRequest({MaxPayload, Message::Snippet, 0, 17}));
+        QVERIFY(!ValidRequest({MaxPayload + 1, Message::Snippet, 0, 17}));
+        SnippetRequest Request{"글자", {}};
+        QVERIFY(wire::Encode(Request).isEmpty());
+        SnippetPage Page;
+        for (int I = 0; I < 64; ++I) {
+            Request.files_.append({QString("C:/%1.txt").arg(I), quint64(I)});
+            Page.rows_.append(I % 2 ? Row : SnippetRow{});
+        }
+        const auto Bytes = wire::Encode(Request);
+        const auto Decoded = wire::DecodeSnippetRequest(Bytes);
+        QVERIFY(Decoded && Decoded->files_.size() == 64 && Decoded->files_.last().modified_ == 63);
+        auto Reply = wire::Encode(Page);
+        const auto Result = wire::DecodeSnippetPage(Reply);
+        QVERIFY(Result && Result->rows_.size() == 64);
+        QCOMPARE(Result->rows_[1].text_, Row.text_);
+        QVERIFY(!wire::DecodeSnippetRequest(Bytes.chopped(1)));
+        QVERIFY(!wire::DecodeSnippetRequest(Bytes + 'x'));
+        QVERIFY(!wire::DecodeSnippetPage(Reply.chopped(1)));
+        QVERIFY(!wire::DecodeSnippetPage(Reply + 'x'));
+        auto Invalid = Bytes;
+        Invalid[4] = char(0xff);
+        QVERIFY(!wire::DecodeSnippetRequest(Invalid));
+        Invalid = Bytes;
+        Invalid[4 + Request.phrase_.toUtf8().size()] = char(65);
+        QVERIFY(!wire::DecodeSnippetRequest(Invalid));
+        Invalid[4 + Request.phrase_.toUtf8().size()] = 0;
+        QVERIFY(!wire::DecodeSnippetRequest(Invalid));
+        Reply[4] = 1; // 빈 행에 일치 수만 넣은 잘못된 응답
+        QVERIFY(!wire::DecodeSnippetPage(Reply));
+        QVERIFY(!wire::ValidSnippet({QString("🌙"), 1, 1, 1}));
+        Request.files_.append({"C:/extra", 1});
+        Page.rows_.append(SnippetRow{});
+        QVERIFY(wire::Encode(Request).isEmpty());
+        QVERIFY(wire::Encode(Page).isEmpty());
+        Request.files_.removeLast();
+        for (auto& File : Request.files_) File.path_ = QString(32767, 'x');
+        QVERIFY(wire::Encode(Request).isEmpty());
+        QVERIFY(!wire::DecodeSnippetRequest(QByteArray(MaxPayload + 1, 0)));
+
+        // 기존 v1 서버: Hello만 회신하고 Snippet이 실제로 전송되지 않았는지 본다.
+        QLocalServer Old;
+        const auto Pipe = QUuid::createUuid().toString(QUuid::WithoutBraces);
+        QVERIFY(Old.listen(Pipe));
+        auto Pending = std::async(std::launch::async, [Pipe] {
+            IndexClient::Connection Session;
+            return ReadSnippets(IndexClient(Pipe), Session, {"xx", {{"C:/a", 1}}}).status_;
+        });
+        QTRY_VERIFY_WITH_TIMEOUT(Old.hasPendingConnections(), 1000);
+        auto* Peer = Old.nextPendingConnection();
+        const auto Hello = Frame(Message::Hello, 1, 0, propsWire::Hello());
+        QTRY_VERIFY_WITH_TIMEOUT(Peer->bytesAvailable() >= Hello.size(), 1000);
+        QCOMPARE(Peer->readAll(), Hello);
+        Peer->write(Frame(Message::Hello, 1, Final, R"({"version":1,"mode":"user"})"));
+        Peer->flush();
+        QTRY_VERIFY_WITH_TIMEOUT(Pending.wait_for(std::chrono::seconds(0)) == std::future_status::ready, 2000);
+        QVERIFY(Pending.get() == SnippetStatus::Unsupported);
+        QVERIFY(!Peer->bytesAvailable());
+    }
+
+    void SnippetServer()
+    {
+        QTemporaryDir Source(SourceTemplate("hc-snippet")), Data;
+        QVERIFY(Source.isValid() && Data.isValid());
+        const auto Path = Source.filePath("a.txt"), Other = Source.filePath("b.txt");
+        const auto Bytes = QStringLiteral("before 보고서와 보고 그리고 🌙달").toUtf8();
+        QVERIFY(Write(Path, Bytes));
+        QVERIFY(Write(Other, Bytes));
+        for (int I = 0; I < 62; ++I) QVERIFY(Write(Source.filePath(QString("sample%1.txt").arg(I)), Bytes));
+        const auto Pipe = "hc-snippet-" + QUuid::createUuid().toString(QUuid::WithoutBraces);
+        IndexConfig Config(Data.filePath("config.json"));
+        auto Settings = DefaultIndexerConfig();
+        Settings["content"] = Options({Source.path()}, {{"enabled", true}});
+        QVERIFY(Config.Save(QJsonDocument(Settings).toJson()));
+        QProcess Server;
+        Server.start(QCoreApplication::applicationDirPath() + "/hc-indexd.exe", {"user", "--root", Source.path(),
+            "--data", Data.filePath("data"), "--config", Data.filePath("config.json"), "--pipe", Pipe});
+        QVERIFY(Server.waitForStarted());
+        IndexClient Client(Pipe);
+        const auto Close = qScopeGuard([&] {
+            Client.Request(Message::Shutdown, {}, 3000);
+            if (Server.state() != QProcess::NotRunning) Server.waitForFinished(5000);
+        });
+        IndexClient::Connection Session;
+        SearchRequest Query{"보고", "content", Source.path(), 0, 1};
+        const auto First = [&] {
+            const auto Reply = Client.Request(Session, Message::Query, wire::Encode(Query), 3000);
+            return Reply ? wire::DecodePage(*Reply).value_or(SearchPage{}) : SearchPage{};
+        };
+        SearchPage Page;
+        QTRY_VERIFY_WITH_TIMEOUT((Page = First()).rows_.size() == 1, 15000);
+        const auto File = Page.rows_.front();
+        QCOMPARE(File.path_, Path);
+        SnippetRequest Request{"ㅂㄱ", {{Path, File.modified_}, {Path, File.modified_ + 1}, {Source.filePath("absent"), 0}}};
+        const auto Parts = ReadSnippets(Client, Session, Request);
+        QVERIFY(Parts.status_ == SnippetStatus::Ok);
+        QCOMPARE(Parts.page_.rows_.size(), 3);
+        QCOMPARE(Parts.page_.rows_[0].hits_, 2u);
+        QCOMPARE(Parts.page_.rows_[0].text_.mid(Parts.page_.rows_[0].start_, Parts.page_.rows_[0].length_), QString("보고"));
+        QVERIFY(!Parts.page_.rows_[1].hits_ && !Parts.page_.rows_[2].hits_);
+        Query.revision_ = Page.revision_;
+        Query.offset_ = 1;
+        const auto Next = Client.Request(Session, Message::Page, wire::Encode(Query), 3000);
+        QVERIFY(Next);
+        const auto Second = wire::DecodePage(*Next);
+        QVERIFY(Second && Second->rows_.size() == 1 && Second->rows_.front().path_ == Other);
+        Request.files_.clear();
+        Query.limit_ = 64;
+        Query.revision_ = Query.offset_ = 0;
+        const auto All = First();
+        QCOMPARE(All.rows_.size(), 64);
+        for (const auto& Row : All.rows_) Request.files_.append({Row.path_, Row.modified_});
+        QElapsedTimer Timer;
+        Timer.start();
+        const auto Many = ReadSnippets(Client, Session, Request);
+        const auto Time = Timer.nsecsElapsed();
+        QVERIFY(Many.status_ == SnippetStatus::Ok && Many.page_.rows_.size() == 64);
+        for (const auto& Item : Many.page_.rows_) QCOMPARE(Item.hits_, 2u);
+        qInfo() << "snippet rows/request bytes/reply bytes/microseconds" << Many.page_.rows_.size()
+                << wire::Encode(Request).size() << wire::Encode(Many.page_).size() << Time / 1000;
+        std::stop_source Stop;
+        Stop.request_stop();
+        QVERIFY(ReadSnippets(Client, Session, Request, Stop.get_token()).status_ == SnippetStatus::Cancelled);
+        // 한 번의 쓰기로 작업과 취소를 보내어 작업 풀의 완료 통지보다 먼저 취소한다.
+        QLocalSocket Stream;
+        Stream.connectToServer(Pipe);
+        QVERIFY(Stream.waitForConnected(2000));
+        QByteArray Id;
+        wire::Append(Id, quint32(31));
+        const auto Both = Frame(Message::Snippet, 31, 0, wire::Encode(Request)) + Frame(Message::Cancel, 32, 0, Id);
+        QCOMPARE(Stream.write(Both), Both.size());
+        Stream.flush();
+        const auto Expected = Frame(Message::Cancel, 32, Final, "found") + Frame(Message::Snippet, 31, Final | Cancelled, {});
+        QTRY_VERIFY_WITH_TIMEOUT(Stream.bytesAvailable() >= Expected.size(), 3000);
+        QCOMPARE(Stream.readAll(), Expected);
+        Request.files_.resize(1);
+        QVERIFY(QFile::rename(Path, Source.filePath("moved.txt")));
+        const auto Moved = ReadSnippets(Client, Session, Request);
+        QVERIFY(Moved.status_ == SnippetStatus::Ok && !Moved.page_.rows_.first().hits_);
+        QVERIFY(Write(Path, "changed"));
+        const auto Changed = ReadSnippets(Client, Session, Request);
+        QVERIFY(Changed.status_ == SnippetStatus::Ok && !Changed.page_.rows_.first().hits_);
+        QVERIFY(QFile::remove(Path));
+        const auto Deleted = ReadSnippets(Client, Session, Request);
+        QVERIFY(Deleted.status_ == SnippetStatus::Ok && !Deleted.page_.rows_.first().hits_);
     }
 
     void ContentPageWire()

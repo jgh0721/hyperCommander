@@ -23,6 +23,8 @@ namespace hc::index::tests
     void ContentRestartReconcile();     // 꺼져 있던 동안의 변경을 재시작 뒤 Reconcile로 따라잡음
     void ContentCrashRestart();         // 커밋 중 강제 종료 뒤 재시작 일관성(자식 프로세스)
     void ContentCrashChild();           // 위 시험의 자식 쪽(환경 변수가 없으면 건너뜀)
+    void SnippetWireAndText();
+    void SnippetServer();
     void ContentPageWire();             // 근사 건수 꼬리 있음·없음 왕복
     void ContentNameRanks();            // 이름 색인 스냅샷의 일괄 순위(이름·경로·크기, 오름·내림, 델타 행)
     void ContentNameCandidates();       // 폴더 단위 후보 판정(Reconcile)이 행마다 경로를 만드는 판정과 같은 집합

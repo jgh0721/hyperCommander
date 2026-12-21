@@ -33,14 +33,17 @@ namespace hc::document
     bool HwpHelperDocument::navigate(const QString& Key)
     {
         if(editing_ || state_!="ready" || !view_ || !print_.Idle())return false;
-        const auto Script=NavigationScript(Key);if(Script.isEmpty())return false;
+        const bool SheetKey = office_ && view_->LoadBridge()->CompactPreview()
+            && (Key == "Ctrl+PgUp" || Key == "Ctrl+PgDown");
+        const auto Script = NavigationScript(Key);
+        if (Script.isEmpty() && !SheetKey) return false;
         if (office_) {
             // The office surfaces have separate sheet, slide and page viewports.
             auto* Receiver = view_->View()->focusProxy();
             if (!Receiver) Receiver = view_->View();
-            const auto Code = QKeySequence::fromString(Key, QKeySequence::PortableText)[0].key();
-            QKeyEvent Press(QEvent::KeyPress, Code, Qt::NoModifier);
-            QKeyEvent Release(QEvent::KeyRelease, Code, Qt::NoModifier);
+            const auto Stroke = QKeySequence::fromString(Key, QKeySequence::PortableText)[0];
+            QKeyEvent Press(QEvent::KeyPress, Stroke.key(), Stroke.keyboardModifiers());
+            QKeyEvent Release(QEvent::KeyRelease, Stroke.key(), Stroke.keyboardModifiers());
             QApplication::sendEvent(Receiver, &Press);
             QApplication::sendEvent(Receiver, &Release);
         } else view_->View()->page()->runJavaScript(Script);
@@ -89,6 +92,10 @@ namespace hc::document
         QJsonObject Out{{"type", "DocumentStatus"}, {"version", 1}, {"identity", identity_},
             {"state", state_}, {"error", error_}};
         if (editing_) Out["editor"] = editor_.State();
+        else if (office_ && state_ == "ready" && view_) {
+            const auto& Position = view_->LoadBridge()->OfficePosition();
+            if (!Position.isEmpty()) Out["officePosition"] = Position;
+        }
         return Out;
     }
     void HwpHelperDocument::Refresh()
@@ -184,7 +191,8 @@ namespace hc::document
             }
             return Reject("rhwp-editor-schema");
         }
-        if(Request.size() != 3 || Request["version"] != QJsonValue(1) || !Request["identity"].isObject())
+        const bool Compact = Type == "DocumentStart" && Request["compactPreview"] == QJsonValue(true);
+        if(Request.size() != (Compact ? 4 : 3) || Request["version"] != QJsonValue(1) || !Request["identity"].isObject())
             return Reject("rhwp-document-schema");
         if(identity_.isEmpty() || Request["identity"].toObject() != identity_) return Reject("rhwp-document-stale");
         if(Type == "DocumentStatus") {
@@ -200,6 +208,7 @@ namespace hc::document
         inputSha_=Input->sha256_;
         QString Error;
         office_ = IsOfficeDocumentFormat(Input->format_);
+        if (Compact && !office_) return Reject("rhwp-document-schema");
         if (office_ || Type == "DocumentStartEdit") {
             const auto Inspection = InspectHwpInput(Input->bytes_, Input->format_);
             if (!Inspection.accepted_ || (Type == "DocumentStartEdit" && Inspection.restricted_)) {
@@ -243,7 +252,7 @@ namespace hc::document
         HwpNativeLoad Load{identity_["documentId"].toString(),
             identity_["generation"].toString().toULongLong(), identity_["bindingOwner"].toString().toULongLong(),
             identity_["bindingGeneration"].toString().toULongLong(), identity_["epoch"].toString().toULongLong(),
-            Input->format_, Input->sha256_};
+            Input->format_, Input->sha256_, Compact};
         state_ = "loading";
         if(!Bridge->Begin(Load, std::move(Input->bytes_), Error, timeoutMs_, !editing_ && !office_)) { fail(Error); return status(); }
         view_->setWindowFlags(Qt::Window | Qt::FramelessWindowHint);

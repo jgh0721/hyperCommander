@@ -3,6 +3,9 @@
 /// 모듈
 #include "contentTokenizer.hpp"
 
+/// 고유 라이브러리
+#include "UniqueLibs/indexSearchWire.hpp"
+
 /// 플랫폼/프레임워크 헤더파일
 #include <QRegularExpression>
 #include <atomic>
@@ -67,6 +70,8 @@ namespace hc::index::content
         bool approximate_ = false;
     };
 
+    ContentBoundary TakeBoundary(QString& Query);
+    SnippetRow Excerpt(QStringView Text, const QueryPlan& Plan, const std::atomic_bool& Cancel);
     QueryPlan PlanQuery(QStringView Input, ContentBoundary Boundary = ContentBoundary::None);
     std::optional<Candidates> FindCandidates(const QueryIndex& Index, const QueryPlan& Plan, const std::atomic_bool* Cancel = nullptr);
     std::optional<bool> ConfirmCandidate(const QueryIndex& Index, const QueryPlan& Plan, DocumentId Id);

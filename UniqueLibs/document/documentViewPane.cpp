@@ -46,6 +46,7 @@
 #include <fmwidgets/SegmentedControl.h>
 #include <QToolButton>
 #include <QApplication>
+#include <QKeyEvent>
 #include <QEvent>
 #include <QPainter>
 #include <QResizeEvent>
@@ -294,7 +295,14 @@ namespace hc::document
         }
         if(UsesDocumentWebHelper()) {
             hwpFocusPending_=true;
-            hwp_=new HwpOpenWindow(Input.path_,hc::defaults::edit::HwpCacheDirectory(),hwpRuntime_,{},false,true,{},this);
+#ifdef HC_TEST_DOCUMENT_CACHE
+            const auto Cache = QDir::tempPath() + "/hc-test-viewer/rhwp";
+#else
+            const auto Cache = hc::defaults::edit::HwpCacheDirectory();
+#endif
+            hwp_=new HwpOpenWindow(Input.path_,Cache,hwpRuntime_,{},false,true,{},this);
+            if (property("hc.compactPreview").toBool() && IsOfficeDocumentFormat(viewId_))
+                hwp_->setProperty("hc.compactPreview", true);
             hwp_->setAttribute(Qt::WA_QuitOnClose,false);
             // The workspace owns the print command and its shortcut.
             if(auto* Print=hwp_->findChild<QAction*>("rhwp.nativePrint")){Print->setShortcut({});hwp_->removeAction(Print);}
@@ -346,6 +354,12 @@ namespace hc::document
         }
         else {
             text_ = new QTextView(this); view_ = text_;
+            if (property("hc.compactPreview").toBool()) {
+                text_->setProperty("hc.compactPreview", true);
+                text_->setProperty("documentReadOnlySource", true);
+                // setRulerVisible은 사용자 기본 설정까지 저장하므로 이 인스턴스만 숨긴다.
+                if (auto* Ruler = text_->findChild<QWidget*>("columnRuler")) Ruler->hide();
+            }
             const auto Endings = Input.textSnapshot_ ? std::optional(Input.textSnapshot_->LineEndings()) : std::nullopt;
             Success = text_->LoadContent(Input.text_, Input.path_, Input.encoding_, Input.utf8_, Input.eol_, Endings, Input.utf16Count_);
             textSnapshot_ = Input.textSnapshot_;
@@ -537,6 +551,18 @@ namespace hc::document
         }
         if (text_ && text_->Backend() && ImageTraceSpan::Enabled())
             text_->Backend()->widget()->setProperty("hc.firstTextPaintSource", Input.path_);
+        if (property("hc.compactPreview").toBool()) {
+            if (pdf_) {
+                pdf_->setProperty("hc.compactPreview", true);
+                pdf_->setSidebarPosition(QPDFView::SidebarHidden);
+                pdf_->ShowAnnotationToolBar(false);
+                pdf_->setZoomMode(QPDFView::FitWidth);
+            }
+            if (image_) image_->setFitMode(QImageView::FitToWindow);
+            if (text_) SetReadOnly(true);
+            if (HasPreview()) SetPreviewOnly(true);
+            for (auto* Bar : findChildren<QToolBar*>()) Bar->hide();
+        }
         contribution_.menuActions_=toolbar_->actions();applyTheme();return true;
     }
     void DocumentViewPane::attachMarkdown(const QString& Path)
@@ -1104,7 +1130,7 @@ namespace hc::document
         SetFocus(Native);
         return GetFocus()==Native;
     }
-    void DocumentViewPane::SetReadOnly(bool Enabled){Enabled=Enabled || (markdown_ && markdown_->IsHtmlReader());readOnly_=Enabled;if(markdown_)markdown_->SetReadOnly(Enabled);if(rst_)rst_->SetReadOnly(Enabled);if(text_)text_->setReadOnly(Enabled);if(view_&&!text_)view_->setEnabled(!Enabled);}
+    void DocumentViewPane::SetReadOnly(bool Enabled){Enabled=Enabled || (text_ && property("hc.compactPreview").toBool()) || (markdown_ && markdown_->IsHtmlReader());readOnly_=Enabled;if(markdown_)markdown_->SetReadOnly(Enabled);if(rst_)rst_->SetReadOnly(Enabled);if(text_)text_->setReadOnly(Enabled);if(view_&&!text_)view_->setEnabled(!Enabled);}
     void DocumentViewPane::SetClipboardBroker(bool Enabled)
     {
         sqliteBroker_=Enabled;if(sqlite_)sqlite_->SetClipboardBrokered(Enabled);
@@ -1341,6 +1367,19 @@ namespace hc::document
         if(text_){State["encoding"]=encoding_;State["bom"]=bom_;State["language"]=text_->currentLanguage();State["readOnly"]=text_->isReadOnly();State["lineCount"]=text_->lineCount();}
         if(pdf_){State["page"]=pdf_->currentPage();State["pageCount"]=pdf_->totalPageCount();State["formsSupported"]=false;State["searchCount"]=pdf_->totalSearchResultCount();}
         if(image_){State["filter"]=image_->DisplayFilter();State["width"]=image_->ContentSize().width();State["height"]=image_->ContentSize().height();State["rendering"]=image_->IsRendering();State["renderError"]=image_->RenderError();}
+        if (image_) State["imageFormat"] = image_->imageFormatName();
+        if (property("hc.compactPreview").toBool()) {
+            if (pdf_) {
+                State["sidebar"] = pdf_->sidebarPosition() != QPDFView::SidebarHidden;
+                State["annotations"] = pdf_->AnnotationToolBarShown();
+                State["fitted"] = pdf_->zoomMode() == QPDFView::FitWidth;
+            }
+            if (image_) State["fitted"] = image_->fitMode() == QImageView::FitToWindow;
+            if (text_) {
+                State["ruler"] = text_->isRulerVisible();
+                State["findBar"] = text_->IsFindBarVisible();
+            }
+        }
         if(reading_&&!reading_->isHidden())State["reading"]=reading_->State();
         if(animation_)State["animationPlaying"]=animation_->Playing();
         if(epub_){
@@ -1355,6 +1394,8 @@ namespace hc::document
             const auto* Document=hwp_->Document();
             if (Document) State["inputSha256"] = QString::fromStdString(Document->Snapshot().source_.inputSha256_);
             State["ready"]=Document&&Document->Snapshot().lifecycle_==DocumentLifecycle::Ready&&!hwp_->IsClosing();
+            if (State["ready"].toBool() && !Document->OfficePosition().isEmpty())
+                State["officePosition"] = Document->OfficePosition();
             if(Document&&Document->Snapshot().error_)State["error"]=QString::fromStdString(Document->Snapshot().error_->code_);
         }
         return State;
@@ -1375,6 +1416,16 @@ namespace hc::document
         }
         if(sqlite_)return Error("document-view-command-unsupported");
         if(hwp_){
+            if (Action == "office.step" && IsOfficeDocumentFormat(viewId_) && property("hc.compactPreview").toBool()) {
+                const int Delta = Request["delta"].toInt();
+                auto* Document = hwp_->Document();
+                if (!Document || !Document->focusProxy() || hwp_->IsClosing() || Document->OfficePosition().isEmpty()
+                    || (Delta != 1 && Delta != -1)) return Error("document-navigation-unavailable");
+                QKeyEvent Key(QEvent::KeyPress, Delta > 0 ? Qt::Key_PageDown : Qt::Key_PageUp,
+                    viewId_ == "xlsx" ? Qt::ControlModifier : Qt::NoModifier);
+                QApplication::sendEvent(Document->focusProxy(), &Key);
+                return {{"accepted",true}};
+            }
             if(Action!="print")return Error("document-view-command-unsupported");
             if(IsBusy()||!ViewState()["ready"].toBool())return Error("document-not-ready");
             QTimer::singleShot(0,hwp_,&HwpOpenWindow::Print);return {{"accepted",true}};
@@ -1413,6 +1464,10 @@ namespace hc::document
             encoding_=Encoding;bom_=Bom;emit ContentChanged();
         }
         else if(Action=="pdf.page"&&pdf_)pdf_->goToPage(Request["page"].toInt());
+        else if (Action == "pdf.step" && pdf_ && property("hc.compactPreview").toBool()) {
+            const int Delta = qBound(-120, Request["delta"].toInt(), 120);
+            pdf_->goToPage(qBound(0, pdf_->currentPage() + Delta, pdf_->totalPageCount() - 1));
+        }
         // D11: page, zoom and the scroll inside the page. The scroll waits for the layout of the new zoom.
         else if(Action=="pdf.position"&&pdf_){
             const auto Mode=Request["zoomMode"].toInt(-1);

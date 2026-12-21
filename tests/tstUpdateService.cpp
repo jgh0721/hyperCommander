@@ -1,5 +1,8 @@
 ﻿#include "HyperCommanderUpdater/stdafx.h"
 #include "HyperCommanderUpdater/updateController.hpp"
+#include "HyperSearch/runtime/searchInstance.hpp"
+#include <QThread>
+#include <QUuid>
 #include "HyperCommanderUpdater/updateJson.hpp"
 #include "HyperCommanderUpdater/updateMessages.hpp"
 #include "HyperCommanderUpdater/updateTransaction.hpp"
@@ -94,6 +97,173 @@ private:
 namespace hc::update {
 class UpdateControllerTest {
 public:
+    static int SearchChild(QCoreApplication& App)
+    {
+        using namespace hc::search;
+        const auto Args = App.arguments();
+        const auto Request = Launch::Parse(Args);
+        const auto Scope = InstanceScope::Current(App.applicationDirPath(), Args.last());
+        if (!Scope || !Request || Request->action_ != Launch::Action::Background) return 3;
+        SearchInstance Instance;
+        const auto Started = Instance.Start(*Scope, *Request, [&](const Launch& Next) {
+            if (Next.action_ == Launch::Action::Quit) QTimer::singleShot(120, &App, &QCoreApplication::quit);
+        });
+        if (Started != SearchInstance::Result::Primary || !Instance.PublishForUpdate(*Scope)) return 4;
+        QFile Ready(QDir(Scope->config_).filePath("ready"));
+        if (!Ready.open(QIODevice::WriteOnly)) return 5;
+        Ready.close();
+        QTimer::singleShot(20000, &App, [&] { App.exit(6); });
+        return App.exec();
+    }
+
+    static int SearchRestart()
+    {
+        using namespace hc::search;
+        QTemporaryDir Fixture;
+        const auto Root = Fixture.path();
+        const auto Id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+        const auto Tx = Root + "/.update/" + Id;
+        const auto File = Tx + "/restart.json";
+        const auto Image = Root + "/HyperSearch.exe";
+        const auto A = Root + "/설정 폴더", B = Root + "/다른 폴더";
+        int Passed = 0;
+        const auto Check = [&](bool Value, const char* Label) {
+            if (!Value) throw std::runtime_error(Label);
+            ++Passed;
+        };
+        Check(Fixture.isValid() && QDir().mkpath(Tx) && QDir().mkpath(A) && QDir().mkpath(B)
+            && QFile::copy(QCoreApplication::applicationFilePath(), Image), "search-fixture");
+        const auto PathBefore = qgetenv("PATH");
+        qputenv("PATH", QCoreApplication::applicationDirPath().toLocal8Bit() + ";" + PathBefore);
+        const auto Reset = qScopeGuard([&] { qputenv("PATH", PathBefore); });
+        const auto Wait = [](const auto& Ready) {
+            const auto Until = GetTickCount64() + 5000;
+            while (!Ready() && GetTickCount64() < Until) QThread::msleep(10);
+            return Ready();
+        };
+        const auto Start = [&](QProcess& Process, const QString& Config) {
+            const auto Ready = Config + "/ready";
+            QFile::remove(Ready);
+            Process.start(Image, {"--background", "--config-dir", Config});
+            Check(Process.waitForStarted() && Wait([&] { return QFileInfo::exists(Ready); }), "search-start");
+        };
+        const auto Read = [&] { return ParseJson(ReadBounded(File.toStdWString(), 32768)); };
+        constexpr auto Key = "hyperSearchDirectories";
+        QStringList Started;
+        const auto Record = [&](const QString& Program, const QStringList& Args, const QString& Directory) {
+            Check(Program == Image && Directory == Root && Args.size() == 3
+                && Args[0] == "--background" && Args[1] == "--config-dir", "search-fixed-launch");
+            Started.append(Args[2]);
+            return true;
+        };
+        UpdateCoordinator Update(Record);
+        Check(Update.Stop(Root), "search-absent");
+        Update.WriteRestart(Tx, Root, false);
+        Update.Restore();
+        Check(Started.isEmpty() && !Read().object_.contains(Key), "search-legacy-json");
+
+        QProcess One, Two;
+        Start(One, A);
+        SearchInstance Sender;
+        const auto Scope = InstanceScope::Current(Root, A);
+        Check(Scope && Sender.Start(*Scope, {Launch::Action::Quit}, {}) == SearchInstance::Result::Forwarded
+            && One.waitForFinished(5000) && One.exitCode() == 0, "search-quit-exit");
+
+        Start(One, A);
+        Start(Two, B);
+        const auto Before = GetTickCount64();
+        Check(Update.Stop(Root) && GetTickCount64() - Before >= 100
+            && One.waitForFinished(3000) && Two.waitForFinished(3000)
+            && One.exitCode() == 0 && Two.exitCode() == 0, "search-wait-both");
+        Update.WriteRestart(Tx, Root, true);
+        const auto Saved = ReadBounded(File.toStdWString(), 32768);
+        Check(RestartBackground(Read()) && Read().At(Key, Json::Kind::Array).array_.size() == 2
+            && Saved.find("HyperSearch.exe") == Saved.npos, "search-two-configs");
+        Update.Restore();
+        Update.Restore();
+        Check(Started.size() == 2 && Started.contains(A) && Started.contains(B)
+            && !Read().object_.contains(Key), "search-cancel-restore-once");
+        Started.clear();
+        {
+            UpdateCoordinator Pending(Record);
+            Start(One, A);
+            Check(Pending.Stop(Root) && One.waitForFinished(3000), "search-single");
+            Pending.WriteRestart(Tx, Root, false);
+            Pending.HandOff();
+        }
+        Check(Started.isEmpty(), "search-no-relaunch-before-update");
+        Update.Consume(Root, "../" + Id, Root);
+        Update.Consume(Root, Id, A);
+        Check(Started.isEmpty(), "search-tx-config");
+        Update.Consume(Root, Id, Root);
+        Update.Consume(Root, Id, Root);
+        Check(Started == QStringList{A} && !Read().object_.contains(Key), "search-success-once");
+        Started.clear();
+        DurableWrite(File.toStdWString(), Saved);
+        std::filesystem::last_write_time(File.toStdWString(), std::filesystem::file_time_type::clock::now() - std::chrono::hours(1));
+        Update.Consume(Root, Id, Root);
+        Check(Started.isEmpty(), "search-expired");
+        DurableWrite(File.toStdWString(), Saved);
+        // 실제 거래 복구로 이전 inventory를 되돌려도 인계 파일은 HC가 읽을 때까지 남는다.
+        const auto NativeRoot = std::filesystem::weakly_canonical(Path(Root.toStdWString()));
+        const auto Transaction = NativeRoot / L".update" / Id.toStdWString();
+        std::filesystem::create_directories(Transaction / L"backup");
+        DurableWrite(NativeRoot / L".update/active.json", "{\"transaction\":" + QuoteJson(Id.toStdString()) + "}");
+        DurableWrite(NativeRoot / L"product-inventory.json", "new");
+        DurableWrite(Transaction / L"backup/1", "old");
+        const auto Search = NativeRoot / L"HyperSearch.exe";
+        const auto BeforeUpdate = HashFile(Search);
+        std::filesystem::rename(Search, Transaction / L"backup/0");
+        DurableWrite(Search, "new");
+        DurableWrite(Transaction / L"journal.json", "{\"schema\":1,\"state\":\"applying\",\"files\":["
+            "{\"path\":\"HyperSearch.exe\",\"existed\":true,\"original\":\"" + BeforeUpdate
+            + "\",\"replacement\":\"" + HashBytes("new") + "\",\"size\":3},"
+            "{\"path\":\"product-inventory.json\",\"existed\":true,\"original\":\"" + HashBytes("old")
+            + "\",\"replacement\":\"" + HashBytes("new") + "\",\"size\":3}]}");
+        const auto Recovered = RecoverTransaction(NativeRoot);
+        Check(HashFile(Search) == BeforeUpdate, "search-rollback-image");
+        Check(Recovered == Transaction && SearchRestartPending(Recovered)
+            && ReadBounded(NativeRoot / L"product-inventory.json", 16) == "old" && StartupAllowed(NativeRoot)
+            && ReadBounded(Transaction / L"restart.json", 32768) == Saved, "search-rollback-files");
+        Update.Consume(Root, Id, Root);
+        Check(Started.size() == 2 && Started.contains(A) && Started.contains(B) && RestartBackground(Read()),
+            "search-rollback-relaunch");
+        Started.clear();
+        DurableWrite(File.toStdWString(), "{\"configDirectory\":" + QuoteJson(Root.toStdString())
+            + ",\"hyperSearchDirectories\":[\"--quit\"]}");
+        Update.Consume(Root, Id, Root);
+        Check(Started.isEmpty(), "search-invalid-marker");
+
+        // 인계 직전의 다른 제품 프로세스와 도우미 준비 실패. 실제 업데이터나 색인기는 실행하지 않는다.
+        for (bool Blocked : {true, false}) {
+            RestartWindow Window;
+            UpdateController Controller(&Window, [] { return true; });
+            Controller.root_ = Root;
+            Controller.tx_ = Tx;
+            Controller.ready_ = Controller.restartRequested_ = Controller.automatic_ = true;
+            Start(One, A);
+            Check(Controller.search_.Stop(Root) && One.waitForFinished(3000), "search-controller-stop");
+            QFile::remove(A + "/ready");
+            QProcess Other;
+            if (Blocked) {
+                const auto Editor = Root + "/HyperEditor.exe";
+                Check(QFile::copy(Image, Editor), "search-blocker-copy");
+                Other.start(Editor, {"--background", "--config-dir", B});
+                Check(Other.waitForStarted(5000) && Wait([&] { return OtherProductProcesses(Root.toStdWString()); }), "search-blocker");
+            }
+            Check(!Controller.LaunchPending() && !Controller.RestartRequested(), "search-handoff-refused");
+            Check(Wait([&] { return QFileInfo::exists(A + "/ready"); }), "search-controller-relaunch");
+            if (Blocked) {
+                Other.kill();
+                Other.waitForFinished(3000);
+            }
+            Check(Sender.Start(*Scope, {Launch::Action::Quit}, {}) == SearchInstance::Result::Forwarded
+                && Wait([&] { return !ImageRunning(Image.toStdWString(), false); }), "search-controller-reap");
+        }
+        std::cout << "Search restart: " << Passed << " passed\n";
+        return 0;
+    }
+
     static int CloseRetry() {
         // The viewer host ignores close while draining, then retries it.
         for (const bool Deferred : {false, true}) {
@@ -339,12 +509,17 @@ public:
 };
 }
 int main(int Count, char** Args) {
+    if (Count == 4 && std::string_view(Args[1]) == "--background" && std::string_view(Args[2]) == "--config-dir") {
+        QCoreApplication Child(Count, Args);
+        return hc::update::UpdateControllerTest::SearchChild(Child);
+    }
     QStandardPaths::setTestModeEnabled(true); QApplication App(Count, Args); const auto Arguments = App.arguments();
     try {
         using namespace hc::update;
         if (RestartBackground(ParseJson(R"({"configDirectory":"old"})")) ||
             RestartBackground(ParseJson(R"({"background":false})")) ||
             !RestartBackground(ParseJson(R"({"background":true})"))) return 2;
+        if (Arguments.size() == 2 && Arguments[1] == "--search-restart") return hc::update::UpdateControllerTest::SearchRestart();
         if (Arguments.size() == 2 && Arguments[1] == "--close-retry") return hc::update::UpdateControllerTest::CloseRetry();
         if (Arguments.size() == 5 && Arguments[1] == "--capture-ui" && Arguments[3] == "--config-dir")
             return hc::update::UpdateControllerTest::CaptureUi(Arguments[2]);

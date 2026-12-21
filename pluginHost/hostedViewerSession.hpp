@@ -18,6 +18,7 @@ namespace hc::plugins
         int flags_ = 0;
         viewer::ViewerPurpose purpose_ = viewer::ViewerPurpose::FullViewer;
         QJsonObject textFont_;
+        bool compactPreview_ = false;
     };
     struct PluginViewerDetails
     {

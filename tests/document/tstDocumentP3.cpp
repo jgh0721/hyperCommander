@@ -1552,9 +1552,13 @@ void twoF3WindowsSwitchKeyboardInput(){
     };
     Present(FirstSurface);Present(SecondSurface);
     FirstDialog.hide();SecondDialog.hide();
-    const auto Screen=QGuiApplication::primaryScreen()->availableGeometry();
+    // SetWindowPos와 SetCursorPos는 물리 좌표를 쓴다. 논리 화면을 반으로 나누면
+    // 2배에서 뷰어의 최소 폭 때문에 두 창이 겹쳐 다른 창으로 클릭이 간다.
+    RECT Work{};QVERIFY(SystemParametersInfoW(SPI_GETWORKAREA,0,&Work,0));
+    const QRect Screen(Work.left,Work.top,Work.right-Work.left,Work.bottom-Work.top);
+    const auto Scale=QGuiApplication::primaryScreen()->devicePixelRatio();
     const auto Width=std::max(400,Screen.width()/2-20);
-    const auto Height=std::min(700,Screen.height()-20);
+    const auto Height=std::min(qRound(700*Scale),Screen.height()-20);
     QVERIFY(SetWindowPos(FindViewer(FirstSurface->Details().host_.processId_),HWND_TOP,
         Screen.left()+10,Screen.top()+10,Width,Height,SWP_SHOWWINDOW));
     QVERIFY(SetWindowPos(FindViewer(SecondSurface->Details().host_.processId_),HWND_TOP,
@@ -1566,7 +1570,9 @@ void twoF3WindowsSwitchKeyboardInput(){
         const auto Pid=Target->Details().host_.processId_;
         const auto Viewer=FindViewer(Pid);QVERIFY(Viewer);
         RECT Bounds{};QVERIFY(GetWindowRect(Viewer,&Bounds));
-        QVERIFY(SetCursorPos(Bounds.left+180,Bounds.top+240));
+        const POINT Click{Bounds.left+qRound(180*Scale),Bounds.top+qRound(240*Scale)};
+        QTRY_VERIFY_WITH_TIMEOUT(GetAncestor(WindowFromPoint(Click),GA_ROOT)==Viewer,1500);
+        QVERIFY(SetCursorPos(Click.x,Click.y));
         INPUT Mouse[2]{};Mouse[0].type=Mouse[1].type=INPUT_MOUSE;
         Mouse[0].mi.dwFlags=MOUSEEVENTF_LEFTDOWN;Mouse[1].mi.dwFlags=MOUSEEVENTF_LEFTUP;
         QCOMPARE(SendInput(2,Mouse,sizeof(INPUT)),UINT(2));
@@ -1575,7 +1581,6 @@ void twoF3WindowsSwitchKeyboardInput(){
             wchar_t ForegroundTitle[256]{};DWORD ForegroundPid=0;
             const auto Foreground=GetForegroundWindow();GetWindowTextW(Foreground,ForegroundTitle,256);
             GetWindowThreadProcessId(Foreground,&ForegroundPid);
-            POINT Click{Bounds.left+180,Bounds.top+240};
             qWarning().noquote()<<QString("F3 focus target=%1 pid=%2 bounds=%3,%4,%5,%6 hit=%7 foreground=%8 pid=%9 title=%10")
                 .arg(quintptr(Viewer),0,16).arg(Pid).arg(Bounds.left).arg(Bounds.top).arg(Bounds.right).arg(Bounds.bottom)
                 .arg(quintptr(WindowFromPoint(Click)),0,16).arg(quintptr(Foreground),0,16).arg(ForegroundPid)

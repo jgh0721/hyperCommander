@@ -373,6 +373,11 @@ namespace hc::plugins
         if (S.helpers_ && Inspected.Value().manifest_.compatibility_ == "hyperviewer-v1")
             Variables << "HC_DOCUMENT_CONFIG_DIR=" + hc::settings::DocumentPaths().directory_;
         if(S.documentViewer_ && Inspected.Value().manifest_.id_=="builtin.hyperviewer") {
+#ifdef HC_TEST_VIEWER_SCALE
+            const auto Scale = qEnvironmentVariable("QT_SCALE_FACTOR").toDouble();
+            if (Scale >= 0.5 && Scale <= 4.0)
+                Variables << "QT_SCALE_FACTOR=" + QString::number(Scale);
+#endif
             // Opt-in stage timing must cross the isolated built-in viewer boundary.
             // Keep the restricted environment unchanged for third-party plugins.
             for(const auto* Name:{"HC_DOCUMENT_TRACE","HC_IMAGE_TRACE"}) {

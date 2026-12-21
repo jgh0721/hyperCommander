@@ -605,6 +605,7 @@ void QPDFView::setModifiedState(bool modified)
 
 void QPDFView::setAnnotationTool(AnnotationTool tool)
 {
+    if (tool != AnnotationNone && property("hc.compactPreview").toBool()) return;
     if (m_annotationTool == tool)
         return;
 
@@ -2268,6 +2269,12 @@ void QPDFView::showBookmarkContextMenu(const QPoint& viewportPos)
 
 bool QPDFView::eventFilter(QObject* watched, QEvent* event)
 {
+    // 간결 보기에서는 세로 스크롤 막대가 생긴 뒤의 실제 본문 폭으로 한 번 더 맞춘다.
+    if (event->type() == QEvent::Resize && m_scrollArea && watched == m_scrollArea->viewport()
+        && m_zoomMode == FitWidth && property("hc.compactPreview").toBool()) {
+        m_pageCache.clear();
+        renderCurrentPage();
+    }
     if(m_viewMode==ContinuousScroll && m_scrollArea && watched==m_scrollArea->viewport() && event->type()==QEvent::Wheel){
         wheelEvent(static_cast<QWheelEvent*>(event));return event->isAccepted();
     }

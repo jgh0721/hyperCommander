@@ -1,0 +1,278 @@
+﻿#include "stdafx.h"
+#include "previewController.hpp"
+
+/// 모듈
+#include "widgets/resultModel.hpp"
+
+/// 고유 라이브러리
+#include "UniqueLibs/document/documentOpenController.hpp"
+#include "UniqueLibs/inputGate.hpp"
+#include "UniqueLibs/nativeMaterializer.hpp"
+#include "UniqueLibs/qtViewerChoices.hpp"
+#include "UniqueLibs/qtViewerHost.hpp"
+#include "UniqueLibs/settings/appSettings.hpp"
+#include "UniqueLibs/storageProviders.hpp"
+
+/// 공용 라이브러리
+#include "commonLibs/storage/materializedContent.hpp"
+
+/// 플랫폼/프레임워크 헤더파일( Windows, Boost, Qt, ... )
+#include <Windows.h>
+#include <QApplication>
+#include <QLayout>
+#include <QtConcurrent>
+
+namespace hc::search
+{
+    namespace
+    {
+        constexpr int QuietMs = 80;
+        struct Resolved {
+            std::shared_ptr<storage::IContentSource> source_;
+            QDateTime created_;
+            bool large_ = false;
+        };
+
+        Resolved resolveFile(const QString& Path, quint64 Limit)
+        {
+            using namespace storage;
+            const QFileInfo File(Path);
+            Resolved Result;
+            Result.created_ = File.birthTime();
+            if (!File.isFile()) return Result;
+            if (quint64(File.size()) > Limit) { Result.large_ = true; return Result; }
+            const auto Kind = Path.startsWith("//") ? LocatorKind::Smb : LocatorKind::Local;
+            auto Provider = MakeNativeReadProvider(Kind);
+            auto Entry = Provider->Resolve({Kind,Path.toStdString()},{}).get();
+            if (Entry.HasValue()) {
+                if (Entry.Value().size_ > Limit) Result.large_ = true;
+                else Result.source_ = std::make_shared<ProviderContentSource>(Provider,Entry.Value());
+            }
+            return Result;
+        }
+
+        QString formatName(const index::SearchRow& Row, const QtViewerSurface::DocumentInfo& Info)
+        {
+            const auto Ext = QFileInfo(Row.path_).suffix().toLower();
+            if (Info.kind_ == "pdf" && Info.current_ && Info.total_)
+                return QObject::tr("%1 / %2 쪽 · PDF").arg(Info.current_).arg(Info.total_);
+            if (Info.kind_ == "image") {
+                QStringList Parts;
+                if (!Info.imageSize_.isEmpty())
+                    Parts << QString("%1 × %2").arg(Info.imageSize_.width()).arg(Info.imageSize_.height());
+                Parts << (Info.imageFormat_.isEmpty() ? Ext.toUpper() : Info.imageFormat_) << ResultSize(Row.size_);
+                return Parts.join(" · ");
+            }
+            if (Info.kind_ == "text" && !Info.encoding_.isEmpty())
+                return Ext.isEmpty() ? Info.encoding_ : Ext.toUpper() + " · " + Info.encoding_;
+            if (Info.kind_ == Ext && Info.current_ > 0 && Info.current_ <= Info.total_) {
+                if (Ext == "xlsx") return QObject::tr("시트 %1 / %2 · Excel").arg(Info.current_).arg(Info.total_);
+                if (Ext == "docx") return QObject::tr("%1 / %2 쪽 · Word 문서").arg(Info.current_).arg(Info.total_);
+                if (Ext == "pptx") return QObject::tr("%1 / %2 슬라이드 · PowerPoint").arg(Info.current_).arg(Info.total_);
+            }
+            if (Ext == "xlsx" || Ext == "xls") return "Excel";
+            if (Ext == "docx" || Ext == "doc") return QObject::tr("Word 문서");
+            if (Ext == "pptx" || Ext == "ppt") return "PowerPoint";
+            return Ext.toUpper();
+        }
+    }
+
+    PreviewController::PreviewController(QWidget* Window, QWidget* View, QString Config, ResolvePath Resolve, int Limit)
+        : QObject(View), window_(Window), view_(View), config_(std::move(Config)), resolve_(std::move(Resolve)), limit_(Limit)
+    {
+        delay_.setSingleShot(true);
+        delay_.setTimerType(Qt::PreciseTimer);
+        connect(&delay_,&QTimer::timeout,this,&PreviewController::open);
+        focus_.setInterval(30);
+        // 클릭으로 문서가 고정되어도 검색 창의 단축키는 계속 받는다.
+        connect(&focus_,&QTimer::timeout,this,&PreviewController::restoreFocus);
+        ui::InputGate::Busy(QuietMs);
+    }
+
+    PreviewController::~PreviewController()
+    {
+        Stop();
+        delete surface_.data();
+        delete host_.data();
+    }
+
+    void PreviewController::init()
+    {
+        if (host_) return;
+        settings_ = std::make_unique<settings::Repository>(config_);
+        host_ = new QtViewerHost(window_,[] {
+            const auto Base = QDir::tempPath()+"/hc-viewer-content";
+            QDir().mkpath(Base);
+            return storage::MakeNativeMaterializer(Base.toStdString());
+        },[this] { return viewer::ViewerChoices(*settings_); },[this] { return viewer::ViewerSelection(*settings_); });
+        window_->installEventFilter(this);
+        surface_ = host_->CreateSurface(view_);
+        surface_->setMinimumSize(0,0);
+        Configure(limit_,textFont_);
+        surface_->layout()->setContentsMargins(0,0,0,0);
+        surface_->layout()->setSpacing(0);
+        surface_->findChild<QWidget*>("hc.viewer.toolbar")->hide();
+        surface_->findChild<QWidget*>("hc.viewer.status")->hide();
+        view_->layout()->addWidget(surface_);
+        connect(surface_,&QtViewerSurface::Ready,this,[this] {
+            if (opening_ != generation_ || !surface_->isVisible()) return;
+            if (phrase_.isEmpty()) {
+                format_ = formatName(row_,surface_->CurrentDocument());
+                emit opened(format_,surface_->SelectedPluginName());
+            }
+            else {
+                const bool Supported = surface_->FindPhrase(phrase_);
+                emit opened(Supported ? tr("‘%1’ 일치 위치 — 뷰어의 찾기로 표시").arg(phrase_) : QString{},tr("내용 미리 보기"));
+            }
+        });
+        connect(surface_,&QtViewerSurface::DocumentInfoChanged,this,[this] {
+            if (!Ready() || !phrase_.isEmpty()) return;
+            const auto Format = formatName(row_,surface_->CurrentDocument());
+            if (Format == format_) return;
+            format_ = Format;
+            emit formatChanged(Format);
+        });
+        connect(surface_,&QtViewerSurface::Failed,this,[this] {
+            QTimer::singleShot(0,this,[this,G = opening_] {
+                if (G == generation_) unavailable(tr("미리 볼 수 없습니다"));
+            });
+        });
+        connect(surface_,&QtViewerSurface::CloseRequested,this,[this] {
+            Stop();
+            emit message(tr("미리 보기를 닫았습니다"));
+            if (closing_) QTimer::singleShot(0,window_,&QWidget::close);
+        });
+        connect(surface_,&QtViewerSurface::FollowSelectionRequested,this,&PreviewController::followRequested);
+        connect(surface_,&QtViewerSurface::ReturnFocusRequested,this,&PreviewController::restoreFocus);
+    }
+
+    bool PreviewController::Pinned() const { return surface_ && surface_->IsPinned(); }
+    bool PreviewController::Ready() const { return opening_ == generation_ && surface_ && surface_->isVisible() && surface_->IsReady(); }
+    bool PreviewController::Idle() const { return !delay_.isActive() && (!host_ || host_->IsIdle()); }
+
+    void PreviewController::Resume()
+    {
+        if (Pinned()) surface_->ResumeFollowing();
+        else emit followRequested();
+    }
+
+    bool PreviewController::eventFilter(QObject* Object,QEvent* Event)
+    {
+        if (Object == window_ && Event->type() == QEvent::Close) {
+            // 뒤의 호스트 필터가 편집 중인 문서에 닫기 승인을 요청한다.
+            // 수동 입력이 없는 미리 보기는 재사용 캐시까지 바로 비운다.
+            closing_ = Pinned();
+            if (!closing_) Stop();
+        }
+        return QObject::eventFilter(Object,Event);
+    }
+
+    void PreviewController::restoreFocus()
+    {
+        if (!surface_ || !surface_->isVisible()) return;
+        // 네이티브 자식의 스레드가 분리되어 있어 GetFocus만으로는 실제 소유자를 알 수 없다.
+        const HWND Root = reinterpret_cast<HWND>(view_->window()->winId());
+        const HWND Front = GetForegroundWindow();
+        if (!Front || GetAncestor(Front,GA_ROOT) != Root) return;
+        GUITHREADINFO Info{sizeof(Info)};
+        if (!GetGUIThreadInfo(0,&Info) || !Info.hwndFocus || Info.hwndFocus == Root) return;
+        const auto* Anchor = surface_->findChild<QWidget*>("hc.wlx.native-parent");
+        if (!Anchor) return;
+        const auto Native = reinterpret_cast<HWND>(Anchor->internalWinId());
+        if (Native && (Info.hwndFocus == Native || IsChild(Native,Info.hwndFocus))) SetFocus(Root);
+    }
+
+    void PreviewController::Stop()
+    {
+        ++generation_;
+        delay_.stop();
+        focus_.stop();
+        row_ = {};
+        if (Pinned() && !surface_->RequestClose()) return;
+        if (host_) host_->CloseAll();
+        if (surface_) surface_->hide();
+    }
+
+    void PreviewController::unavailable(const QString& Text)
+    {
+        focus_.stop();
+        if (surface_) { surface_->Close(); surface_->hide(); }
+        emit message(Text);
+    }
+
+    void PreviewController::Configure(int Limit,const QFont& Font)
+    {
+        const auto Previous = limit_;
+        limit_ = Limit;
+        textFont_ = Font;
+        if (surface_) {
+            if (auto* Text = surface_->findChild<QWidget*>("hc.viewer.text")) Text->setFont(Font);
+        }
+        if (Previous!=Limit && !row_.path_.isEmpty() && view_->isVisible() && !Pinned()) Select(row_,phrase_);
+    }
+
+    void PreviewController::Select(index::SearchRow Row, QString Phrase)
+    {
+        ++generation_;
+        delay_.stop();
+        closing_ = false;
+        row_ = std::move(Row);
+        if (Phrase.startsWith("startwith:",Qt::CaseInsensitive) || Phrase.startsWith("endwith:",Qt::CaseInsensitive))
+            Phrase = Phrase.mid(Phrase.indexOf(':')+1).trimmed();
+        phrase_ = std::move(Phrase);
+        if (row_.path_.isEmpty()) { unavailable(tr("고른 항목이 없습니다")); return; }
+        if (config_.isEmpty()) { unavailable(tr("미리 볼 수 없습니다")); return; }
+        delay_.start(35);
+    }
+
+    void PreviewController::open()
+    {
+        if (ui::InputGate::Busy(QuietMs)) {
+            const auto Elapsed = ui::InputGate::SinceInput();
+            delay_.start(Elapsed < 0 ? 10 : std::max(10,QuietMs-int(std::min<qint64>(Elapsed,QuietMs))));
+            return;
+        }
+        if (!view_->isVisible() || Pinned()) return;
+        const auto Path = QDir::fromNativeSeparators(resolve_ ? resolve_(row_.path_) : row_.path_);
+        const auto Limit = quint64(std::max(0,limit_))*1024*1024;
+        const bool Folder = row_.attributes_ & FILE_ATTRIBUTE_DIRECTORY;
+        const bool Large = row_.size_ > Limit;
+        auto* Watch = new QFutureWatcher<Resolved>(this);
+        connect(Watch,&QFutureWatcherBase::finished,this,[this,Watch,Path,Folder,Large,G = generation_] {
+            Watch->deleteLater();
+            if (G != generation_ || !view_->isVisible() || Pinned()) return;
+            const auto Result = Watch->result();
+            emit created(Result.created_);
+            if (Folder) { unavailable(tr("폴더 정보")); return; }
+            if (Large || Result.large_) { unavailable(tr("%1 MB 초과 · 파일 정보만 표시").arg(limit_)); return; }
+            if (!Result.source_) { unavailable(tr("미리 볼 수 없습니다")); return; }
+            init();
+            std::vector<document::DocumentHandlerTarget> Plugins;
+            for (const auto& Item : viewer::ViewerChoices(*settings_))
+                Plugins.push_back(document::BuildPluginViewerTarget(Item.name_,Item.options_,Item.extensions_));
+            const auto Catalog = document::BuildDocumentHandlerCatalog(*settings_,QCoreApplication::applicationDirPath(),std::move(Plugins));
+            document::HandlerSelection Selection;
+            Selection.names_ = {Result.source_->Describe().name_};
+            const auto Resolution = document::DocumentHandlerResolver::Resolve(Catalog.registry_,
+                document::DocumentIntent::View,Selection,Catalog.defaultView_);
+            std::vector<QtViewerSurface::PluginViewerChoice> Choices;
+            for (const auto& Id : Resolution.candidates_) {
+                const auto& Target = Catalog.targets_.at(Id);
+                if (Target.descriptor_.kind_ != document::HandlerKind::Plugin) continue;
+                Choices.push_back({QString::fromStdString(Id),QString::fromStdString(Target.descriptor_.name_),Target.plugin_,{}});
+            }
+            if (Choices.empty()) { unavailable(tr("미리 볼 수 없습니다")); return; }
+            format_.clear();
+            opening_ = G;
+            emit message({});
+            surface_->show();
+            focus_.start();
+            emit openedPath(row_.path_);
+            surface_->OpenPreview(Result.source_,std::move(Choices),QtViewerSurface::PreviewMode::Compact);
+        });
+        Watch->setFuture(QtConcurrent::run([Path,Folder,Large,Limit] {
+            if (Folder || Large || Path.isEmpty()) return Resolved{{},QFileInfo(Path).birthTime()};
+            return resolveFile(Path,Limit);
+        }));
+    }
+}

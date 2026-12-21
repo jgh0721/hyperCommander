@@ -1974,18 +1974,8 @@ void CFSModel::StartEverythingSearch(const QString& Query, const QString& Match,
     beginResetModel(); vecNode_.clear(); nameSortRanks_.clear(); columnSortRanks_.clear();
     fileCount_ = directoryCount_ = 0; totalSize_ = 0; endResetModel();
     everythingSession_ = std::make_unique<hc::search::EverythingSession>(this, searchLocal_, searchSmb_);
-    if (const auto Reader = std::dynamic_pointer_cast<hc::meta::Service>(hc::columns::PluginFields::Instance().SnapshotSource())) {
-        everythingSession_->tags_ = [Reader](const QStringList& Paths, const QStringList& Fields, std::stop_token Stop) {
-            QList<hc::meta::Request> Requests;
-            for (const auto& Path : Paths) Requests.append({Path});
-            QList<hc::meta::ReadResult> Values;
-            for (const auto& Ticket : Reader->RequestBatch(Requests, {Fields}, Stop)) {
-                if (Stop.stop_requested()) break;
-                Values.append(Ticket.get().result_);
-            }
-            return Values;
-        };
-    }
+    everythingSession_->tags_ = hc::search::TagReader(
+        std::dynamic_pointer_cast<hc::meta::Service>(hc::columns::PluginFields::Instance().SnapshotSource()));
     everythingSession_->append_ = [this](auto Entries) { appendSearchResults(std::move(Entries)); };
     everythingSession_->status_ = [this](const QString& Text) { everythingStatus_ = Text; emit SearchResultsChanged(); };
     const auto Engine = hc::index::SearchEngine();

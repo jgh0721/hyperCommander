@@ -15,6 +15,7 @@ namespace hc::document
         quint64 documentGeneration_, bindingOwner_, bindingGeneration_, epoch_;
         QString format_;
         QByteArray sha256_;
+        bool compactPreview_ = false;
     };
 
     class HwpLoadBridge;
@@ -47,6 +48,8 @@ namespace hc::document
         void FailLoad();
         void Retire();
         State CurrentState() const { return state_; }
+        bool CompactPreview() const { return compactPreview_; }
+        const QJsonObject& OfficePosition() const { return officePosition_; }
         QVariantMap PendingOpen() const;
         QString ReadChunk(const QString& Operation, qint64 Offset) const;
         bool Report(const QString& Json);
@@ -74,7 +77,8 @@ namespace hc::document
         QSet<int> rendered_;
         QDeadlineTimer renderDeadline_;
         State state_ = State::Idle;
-        QJsonObject identity_;
+        QJsonObject identity_, officePosition_;
+        bool compactPreview_ = false;
         QByteArray bytes_;
         QByteArray sha256_;
     };

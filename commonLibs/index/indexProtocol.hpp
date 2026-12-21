@@ -11,7 +11,7 @@ namespace hc::index
         Hello = 1, Stats, Ping, Query, Page, Cancel, Close, Subscribe, Unsubscribe,
         Folder, GetConfig, SetConfig, Shutdown, FolderBatch, RebuildVolume, RefreshContent,
         // 서비스 모드 SDK2 중계. 서비스가 띄운 evbridge만 보낼 수 있고, 응답은 Partial 프레임 여러 개 뒤 Final로 끝난다.
-        RelaySdk2, PropsQuery, PropsPage, PropsSubscribe
+        RelaySdk2, PropsQuery, PropsPage, PropsSubscribe, Snippet
     };
 
     enum Flag : std::uint16_t
@@ -20,6 +20,12 @@ namespace hc::index
     };
 
     inline constexpr std::uint32_t ProtocolVersion = 1;
+    // Hello의 searchVersion 1. 하위 4비트만 Everything SDK와 공유한다.
+    enum QueryOption : std::uint32_t {
+        MatchCase = 1, MatchWord = 2, MatchPath = 4, MatchRegex = 8, DisableInitials = 16,
+        SdkOptions = MatchCase | MatchWord | MatchPath | MatchRegex, QueryOptions = SdkOptions | DisableInitials
+    };
+    inline constexpr int SearchVersion = 1;
     inline constexpr std::uint32_t MaxPayload = 1024 * 1024;
 
     // The length counts bytes after the fixed header. All integers are little endian.
@@ -37,6 +43,6 @@ namespace hc::index
     inline bool ValidRequest(const FrameHeader& Header)
     {
         return Header.length_ <= MaxPayload && Header.requestId_ != 0 && Header.flags_ == 0
-            && Header.type_ >= Message::Hello && Header.type_ <= Message::PropsSubscribe;
+            && Header.type_ >= Message::Hello && Header.type_ <= Message::Snippet;
     }
 }

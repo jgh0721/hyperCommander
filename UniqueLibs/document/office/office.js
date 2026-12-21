@@ -9,7 +9,7 @@ const formats = new Set(['docx','xlsx','pptx']);
 async function connect(channel) {
     const load = channel.objects.loadBridge;
     const editing = !!channel.objects.editBridge;
-    let mounted, documentClient, snapshot, changed, action;
+    let mounted, documentClient, snapshot, changed, action, stopPreview;
     let busy = false, enabled = false, disposed = false;
     // One synchronous edit can trigger the interceptor, input and dirty callbacks.
     // Publish the first change immediately, including before a same-turn save.
@@ -22,6 +22,7 @@ async function connect(channel) {
     }
     function dispose() {
         disposed = true;
+        stopPreview?.();
         mounted?.destroy();
     }
     window.addEventListener('pagehide', dispose, {once:true});
@@ -38,13 +39,20 @@ async function connect(channel) {
             return blob;
         } finally { snapshot = null; }
     }
-    async function open(bytes,format) {
+    async function open(bytes,format,compact=false) {
         if (disposed || !formats.has(format)) throw Error('지원하지 않는 문서입니다.');
         const file = new File([bytes],'document.'+format);
+        if (compact) {
+            // The engine keeps the formula bar in its headless sheet viewport.
+            const style = document.createElement('style');
+            style.textContent = '#document .de-headless :is(.de-fx,.de-tabs,.de-bar,.de-zoom,.de-outline){display:none}';
+            document.head.append(style);
+        }
         documentClient = await new Promise((resolve,reject) => {
             mounted = OfficeEngine.mount(surface,{
                 src:file, name:file.name, editable:editing, allowEdit:editing, allowSave:editing,
                 allowOpen:false, allowDownload:false, fileMenu:false, comments:false,
+                ...(compact ? {headless:true, toolbar:false, thumbnails:false, zoom:'fit'} : {}),
                 style:{height:'100%'},
                 onLoad:resolve, onError:reject,
                 onDirtyChange:dirty => { if (dirty) noteChange(); },
@@ -72,8 +80,57 @@ async function connect(channel) {
                 if (event.target.isContentEditable || event.target.matches('textarea,input')) noteChange();
             });
         }
+        if (compact) return {};
         const state=mounted.controller.snapshot();
         return {pageCount:Math.max(1,state.page?.count || state.outline?.items?.length || 1)};
+    }
+    function trackPreview(format, report) {
+        const controller = mounted.controller;
+        // Sheet IDs are physical indexes. Count and traverse only visible tabs.
+        function position() {
+            const {page, outline} = controller.snapshot();
+            const sheets = format === 'xlsx' && outline?.kind === 'sheets' ? outline.items : null;
+            const current = sheets ? sheets.findIndex(item => item.current) + 1 : page?.current;
+            const total = sheets ? sheets.length : page?.count;
+            if (Number.isInteger(current) && Number.isInteger(total) && current > 0
+                && current <= total && total <= 0x7fffffff) return {current,total,sheets};
+        }
+        let last;
+        function publish() {
+            const pos = position();
+            if (!pos || disposed || (last?.current === pos.current && last.total === pos.total)) return;
+            const {current,total} = pos;
+            last = {current,total};
+            void report('OfficePosition',last);
+        }
+        function step(delta) {
+            const pos = position();
+            if (!pos) return;
+            const next = pos.current + delta;
+            if (next < 1 || next > pos.total) return;
+            if (pos.sheets) controller.goto(pos.sheets[next-1].id);
+            else controller.gotoPage(next);
+        }
+        const events = new AbortController();
+        document.addEventListener('keydown',event => {
+            if (event.altKey || event.shiftKey || event.isComposing || event.ctrlKey !== (format === 'xlsx')) return;
+            if (event.key !== 'PageDown' && event.key !== 'PageUp') return;
+            event.preventDefault();
+            event.stopImmediatePropagation();
+            step(event.key === 'PageDown' ? 1 : -1);
+        },{capture:true, signal:events.signal});
+        if (format === 'pptx') {
+            let lastWheel = -Infinity;
+            surface.addEventListener('wheel',event => {
+                if (!event.deltaY || event.ctrlKey || event.altKey || event.shiftKey) return;
+                event.preventDefault();
+                if (event.timeStamp - lastWheel >= 160) step(Math.sign(event.deltaY));
+                lastWheel = event.timeStamp;
+            },{passive:false, signal:events.signal});
+        }
+        const unsubscribe = controller.subscribe(publish);
+        publish();
+        return () => { events.abort(); unsubscribe(); };
     }
     async function firstFrame() {
         await nextFrame(); await nextFrame();
@@ -121,7 +178,9 @@ async function connect(channel) {
         }
         const hash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),v=>v.toString(16).padStart(2,'0')).join('');
         if (hash!==meta.sha256) throw Error('문서 무결성 확인 실패');
-        if (!await report('Parsed',await open(bytes,meta.format))) throw Error('문서 열기 실패');
+        const compact = meta.compactPreview === true;
+        if (!await report('Parsed',await open(bytes,meta.format,compact))) throw Error('문서 열기 실패');
+        if (compact && !disposed) stopPreview = trackPreview(meta.format,report);
         if (!await report('FirstFrame',{page:0,...await firstFrame()})) throw Error('문서 표시 실패');
     } catch (error) { await report('Failed'); throw error; }
 }

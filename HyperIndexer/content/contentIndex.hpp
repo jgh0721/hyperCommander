@@ -18,6 +18,8 @@
 
 namespace hc::index
 {
+    namespace content { struct QueryPlan; }
+
     // 본문 색인이 이름 색인에서 받는 것. 이름 색인 스냅샷 하나(또는 폴더 순회 결과 하나)를 감싸며 만든 뒤 바뀌지 않는다.
     // 본문 엔진은 경로를 저장하지 않으므로(파일 키만), 검색 결과의 경로·크기·수정 시각과 정렬 순서는 여기서 받는다.
     class ContentNames
@@ -119,6 +121,7 @@ namespace hc::index
         std::optional<ContentSnapshot> Snapshot(const SearchRequest& Request, const std::atomic_bool& Cancel,
             std::shared_ptr<std::atomic_bool> CursorCancel = {}) const;
         QJsonObject Status() const;
+        SnippetRow Snippet(const meta::FileKey& File, const content::QueryPlan& Plan, const std::atomic_bool& Cancel) const;
         meta::ReadResult Properties(const meta::FileKey& File, const QStringList& Fields) const;
         // 첫 실행 전환(hcko1 → v2)이 끝나 content.db를 지운 뒤 한 번 부른다. 설정에 tokenizer = hcko2를 적는 일은 호출자 몫이다.
         void SetMigrationDone(std::function<void()> Done);

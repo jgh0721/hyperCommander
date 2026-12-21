@@ -1065,6 +1065,50 @@ namespace hc::index::content
         return S.commitIfFull();
     }
 
+    std::optional<QString> VolumeStore::ReadBody(FileKey File, uint64_t Size, uint64_t Modified, const std::atomic_bool& Cancel) const
+    {
+        auto& S = *state_;
+        std::vector<Reader> Indices;
+        std::vector<std::shared_ptr<Batch>> Batches;
+        CatalogFile Row;
+        {
+            std::lock_guard Lock(S.mutex_);
+            if (Cancel || !S.opened_ || S.options_.props_) return {};
+            const auto Current = S.catalog_.File(File);
+            if (!Current || !Current->status_.Searchable() || !Current->content_
+                || Current->meta_.size_ != Size || Current->meta_.modified_ != Modified) return {};
+            Row = *Current;
+            Indices = S.indices();
+            Batches.assign(S.sealed_.begin(), S.sealed_.end());
+            if (!S.pending_.bodies_.empty()) Batches.push_back(S.snapshotBatch(false));
+        }
+        // Upsert는 NextId 순서로 기록하고 병합은 이 순서를 보존한다. 문서 번호는 세그먼트마다 새로 센다.
+        const auto Read = [&](const Reader& Index) -> std::optional<QString> {
+            DocumentId Lo = 0, Hi = Index->DocumentCount();
+            while (Lo < Hi && !Cancel) {
+                const auto Mid = Lo + (Hi - Lo) / 2;
+                const auto Id = Index->ContentOf(Mid);
+                if (!Id) return {};
+                if (*Id == Row.content_) return Index->ReadBody(Mid);
+                if (*Id < Row.content_) Lo = Mid + 1;
+                else Hi = Mid;
+            }
+            return {};
+        };
+        std::optional<QString> Body;
+        for (const auto& Index : Indices) {
+            if (Cancel) return {};
+            if ((Body = Read(Index))) break;
+        }
+        if (!Body) for (const auto& Item : Batches) {
+            if (Cancel || !Item->Render()) return {};
+            if ((Body = Read(Item->reader_))) break;
+        }
+        std::lock_guard Lock(S.mutex_);
+        if (Cancel || !S.opened_ || S.catalog_.File(File) != Row) return {};
+        return Body;
+    }
+
     std::optional<QByteArray> VolumeStore::CommittedProps(FileKey File) const
     {
         auto& S = *state_;

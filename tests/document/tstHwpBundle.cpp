@@ -15,6 +15,7 @@
 #include <QLabel>
 #include <QTimer>
 #include <QBuffer>
+#include "fixtures/office/officeWorkbook.hpp"
 #include <QtCore/private/qzipwriter_p.h>
 #include <QtCore/private/qzipreader_p.h>
 #include <QXmlStreamReader>
@@ -243,9 +244,12 @@ private slots:
 #ifdef HC_RHWP_EMBEDDED_BUNDLE
         if (!qEnvironmentVariableIsEmpty("HC_RHWP_PERF_ROOT")) Formats << "hwp" << "hwpx";
 #endif
+        QTest::addColumn<bool>("Compact");
         for (const auto& Format : Formats) {
-            QTest::newRow(qPrintable(Format + "-view")) << Format << false;
-            QTest::newRow(qPrintable(Format + "-edit")) << Format << true;
+            QTest::newRow(qPrintable(Format + "-view")) << Format << false << false;
+            QTest::newRow(qPrintable(Format + "-edit")) << Format << true << false;
+            if (Format != "hwp" && Format != "hwpx")
+                QTest::newRow(qPrintable(Format + "-compact")) << Format << false << true;
         }
     }
     void officeDocument()
@@ -271,8 +275,15 @@ private slots:
             Bundle = HwpBundle::LoadPinned(Resources, Pins, Error);
             QVERIFY2(Bundle, qPrintable(Error));
         }
+        QFETCH(bool, Compact);
         QFile File((Hangul ? qEnvironmentVariable("HC_RHWP_PERF_ROOT") + "/case." : QString(":/test-office/sample.")) + Format);
         QVERIFY(File.open(QIODevice::ReadOnly));
+        if (Compact && Format == "xlsx") {
+            File.close();
+            File.setFileName(Root.filePath("sample.xlsx"));
+            hc::test::MakeOfficeWorkbook(File.fileName());
+            QVERIFY(File.open(QIODevice::ReadOnly));
+        }
         const auto InputBytes = File.readAll();
         QVERIFY(InspectHwpInput(InputBytes, Format).accepted_);
         QVERIFY(!InspectHwpInput(InputBytes, Format == "docx" ? "xlsx" : "docx").accepted_);
@@ -292,7 +303,9 @@ private slots:
         }
         QCOMPARE(Document.Handle(Command("InputCommit"))["type"].toString(), QString("InputVerified"));
         QElapsedTimer Timer; Timer.start();
-        const auto Started = Document.Handle(Command(Editing ? "DocumentStartEdit" : "DocumentStart"));
+        auto Start = Command(Editing ? "DocumentStartEdit" : "DocumentStart");
+        if (Compact) Start["compactPreview"] = true;
+        const auto Started = Document.Handle(Start);
         QVERIFY2(Started["state"] == "loading", QJsonDocument(Started).toJson().constData());
         QWebEngineView* View = nullptr;
         for (auto* Widget : QApplication::allWidgets())
@@ -318,6 +331,31 @@ private slots:
         })(), 35000);
         QVERIFY2(Status["state"] == "ready", QJsonDocument(Status).toJson().constData());
         qInfo().noquote() << QString("office-load %1 edit=%2 native-ready-ms=%3").arg(Format).arg(Editing).arg(Timer.elapsed());
+        if (Compact) {
+            const auto Position = [&] { return Document.Handle(Command("DocumentStatus"))["officePosition"].toObject(); };
+            QTRY_COMPARE_WITH_TIMEOUT(Position()["current"].toInt(), 1, 10000);
+            const auto Total = Position()["total"].toInt();
+            qInfo() << "Office position" << Format << Position();
+            QCOMPARE(Total, Format == "xlsx" ? 3 : Format == "docx" ? 5 : 12);
+            auto Chrome = std::make_shared<QString>();
+            View->page()->runJavaScript(R"JS((()=>{
+                if (!document.querySelector('.de-headless')) return 'missing headless viewport';
+                const parts = '.de-bar,.de-fx,.de-tabs,.de-zoom,.de-outline,.de-thumbs,.de-present';
+                return JSON.stringify([...document.querySelectorAll(parts)].filter(e=>e.getClientRects().length).map(e=>e.className));
+            })())JS",[Chrome](const QVariant& Value){ *Chrome = Value.toString(); });
+            QTRY_VERIFY_WITH_TIMEOUT(!Chrome->isEmpty(), 3000);
+            QCOMPARE(*Chrome, QString("[]"));
+            const auto Step = [&](const QString& Key) {
+                auto Request = Command("DocumentNavigate");
+                Request["key"] = Format == "xlsx" ? "Ctrl+" + Key : Key;
+                return Document.Handle(Request)["ok"].toBool();
+            };
+            QVERIFY(Step("PgDown"));
+            QTRY_COMPARE_WITH_TIMEOUT(Position()["current"].toInt(), 2, 5000);
+            QCOMPARE(Position()["total"].toInt(), Total);
+            QVERIFY(Step("PgUp"));
+            QTRY_COMPARE_WITH_TIMEOUT(Position()["current"].toInt(), 1, 5000);
+        } else QVERIFY(!Status.contains("officePosition"));
         if (Hangul && !Editing) {
             // Jump beyond the prefetch window and check actual pixels were scheduled
             // after resizing, including documents whose pages have different sizes.
@@ -334,7 +372,7 @@ private slots:
                 return *Painted;
             })(), 15000);
         }
-        if (!Editing || Hangul) return;
+        if (!Editing || (Hangul && qEnvironmentVariableIsEmpty("HC_OFFICE_TEST_OUTPUT"))) return;
         if (qEnvironmentVariableIsSet("HC_OFFICE_TEST_INPUT_TIMING")) {
             auto Installed = std::make_shared<bool>(false);
             View->page()->runJavaScript(R"JS((()=>{
@@ -362,7 +400,14 @@ private slots:
             QTRY_VERIFY_WITH_TIMEOUT(!Metrics->isEmpty(),3000);
             qInfo().noquote() << "office-input" << Format << *Metrics;
         }
-        if (Format == "docx") {
+        if (Hangul) {
+            View->page()->runJavaScript(R"JS((()=>{
+                const input = document.querySelector('textarea[aria-label="문서 편집 입력"]');
+                input.focus();
+                input.value = 'HC-EDIT';
+                input.dispatchEvent(new InputEvent('input',{bubbles:true,inputType:'insertText',data:'HC-EDIT'}));
+            })())JS");
+        } else if (Format == "docx") {
             // Give the browser a caret inside a real document paragraph.
             auto Focused = std::make_shared<bool>(false);
             View->page()->runJavaScript(R"JS((()=>{
@@ -419,6 +464,13 @@ private slots:
         QVERIFY(!Payload->bytes_.empty());
         const auto Output = QByteArray::fromStdString(Payload->bytes_);
         QVERIFY(InspectHwpInput(Output, Format).accepted_);
+        if (Hangul) {
+            QVERIFY(Output != InputBytes);
+            const auto Destination = qEnvironmentVariable("HC_OFFICE_TEST_OUTPUT") + "/saved." + Format;
+            QVERIFY(!QFileInfo::exists(Destination));
+            QVERIFY(Write(Destination,Output));
+            return;
+        }
         QBuffer Package;
         Package.setData(Output);
         QVERIFY(Package.open(QIODevice::ReadOnly));
@@ -1571,6 +1623,42 @@ new QWebChannel(qt.webChannelTransport, channel => {
         for(int I=0;I<500;++I){const auto At=On.Begin("bounded");On.End(At);}
         Snap=On.Snapshot();QCOMPARE(Snap["events"].toArray().size(),startup::Recorder::Capacity);QVERIFY(Snap["dropped"].toInt()>0);
         QVERIFY(QJsonDocument(Snap).toJson().size()<64*1024);
+    }
+    void officePositionBoundary()
+    {
+        HwpLoadBridge Bridge;
+        QString Error;
+        const QByteArray Bytes("input");
+        QVERIFY(!Bridge.Begin({"1",2,3,4,5,"hwpx",Hash(Bytes),true},Bytes,Error));
+        QVERIFY(Bridge.Begin({"1",2,3,4,5,"xlsx",Hash(Bytes),true},Bytes,Error));
+        auto Identity = QJsonObject::fromVariantMap(Bridge.PendingOpen());
+        QVERIFY(Identity.take("compactPreview").toBool());
+        for (const auto* Key : {"readOnly","byteLength","chunkSize","sha256"}) Identity.remove(Key);
+        const auto Send = [&](const char* Type, QJsonObject Fields = {}) {
+            auto Value = Identity;
+            Value["type"] = Type;
+            for (auto It = Fields.begin(); It != Fields.end(); ++It) Value[It.key()] = It.value();
+            return Bridge.Report(QString::fromUtf8(QJsonDocument(Value).toJson()));
+        };
+        const QJsonObject Valid{{"current",1},{"total",3}};
+        QVERIFY(!Send("OfficePosition",Valid));
+        QVERIFY(Send("Parsed"));
+        QVERIFY(Bridge.OfficePosition().isEmpty());
+        QVERIFY(Send("FirstFrame",{{"page",0},{"width",100},{"height",80}}));
+        QVERIFY(Send("OfficePosition",Valid));
+        for (const auto* Key : {"documentId","documentGeneration","bindingOwner","bindingGeneration","operation","epoch","unknown"}) {
+            auto Stale = Valid;
+            Stale[Key] = "other";
+            QVERIFY(!Send("OfficePosition",Stale));
+        }
+        for (const auto& Invalid : QJsonArray{0,-1,0.5,"2",true,2147483648.0}) {
+            QVERIFY(!Send("OfficePosition",{{"current",Invalid},{"total",3}}));
+            QVERIFY(!Send("OfficePosition",{{"current",1},{"total",Invalid}}));
+        }
+        QVERIFY(!Send("OfficePosition",{{"current",4},{"total",3}}));
+        QCOMPARE(Bridge.OfficePosition(), Valid);
+        Bridge.Retire();
+        QVERIFY(!Send("OfficePosition",Valid));
     }
     void deferredRenderBoundary()
     {

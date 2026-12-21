@@ -231,7 +231,9 @@ namespace hc::index
             std::unique_lock Lock(mutex_);
             volumes_[Slot].reset();
             if (!Mounted || VolumeId(Root) != Guid) {
-                states_[Slot] = QJsonObject{{"root", Root}, {"volume", Guid}, {"state", "offline"}};
+                const auto Last = states_[Slot].toObject();
+                states_[Slot] = QJsonObject{{"root", Root}, {"volume", Guid}, {"state", "offline"},
+                    {"publication", Last["publication"].toInteger() + (Last["state"] != "offline")}};
                 Reconnected = true;
             }
             wake_.wait_for(Lock, std::chrono::seconds(1), [&] { return stopping_.load(); });
@@ -296,14 +298,18 @@ namespace hc::index
                 LogState(Data, config_["log"].toObject()["level"].toString(), Root, State, Reason);
                 Logged = State;
             }
+            // 체크포인트 세대는 증분 게시 때 바뀌지 않는다. 통계만 갱신하는 깨우기는 제외한다.
+            const auto Next = State == "error" ? nullptr : View;
+            const auto Publication = states_[Slot].toObject()["publication"].toInteger() + (volumes_[Slot] != Next);
             states_[Slot] = QJsonObject{{"root", Root}, {"volume", Guid}, {"state", State}, {"generation", qint64(Point.generation_)},
+                {"publication", Publication},
                 {"filesystem", FileSystem}, {"collector", View->base_ ? View->base_->Collector() : QString{}},
                 {"buildMs", BuildMs}, {"waitJournal", Journal.WaitsForChanges()}, {"pollMs", qint64(Delay.count())},
                 {"segmentBytes", View->base_ ? QFileInfo(File(Point.generation_)).size() : 0},
                 {"tracking", Point.cursor_.id_ ? "usn" : "directory"}, {"entries", View->base_ ? qint64(View->EntryCount()) : 0},
                 // 알림 깨우기: notify = 감시가 걸려 있음, wakes = 알림으로 깨어 읽은 수, polls = 주기 읽기 수, ignoredWakes = 제외 경로만 바뀐 알림.
                 {"notify", Notify && Notify->Active()}, {"wakes", qint64(Wakes)}, {"polls", qint64(Polls)}, {"ignoredWakes", qint64(IgnoredWakes)}};
-            volumes_[Slot] = State == "error" ? nullptr : View;
+            volumes_[Slot] = Next;
         };
         // 다음 주기 읽기(Delay)까지 기다린다. 제외되지 않은 변경 알림이 오면 참, 시간이 다 됐거나 멈춤·재구축 요청(journalWakes_)이면 거짓.
         const auto WaitForJournal = [&] {
@@ -813,6 +819,12 @@ namespace hc::index
         return false;
     }
 
+    std::shared_ptr<const ContentIndex> IndexCatalog::Bodies() const
+    {
+        std::lock_guard Lock(mutex_);
+        return service_ ? nullptr : content_;
+    }
+
     std::shared_ptr<const ContentIndex> IndexCatalog::Properties() const
     {
         std::lock_guard Lock(mutex_);
@@ -828,12 +840,7 @@ namespace hc::index
     std::optional<ContentSnapshot> IndexCatalog::SnapshotContent(const SearchRequest& Request, const std::atomic_bool& Stop,
         std::shared_ptr<std::atomic_bool> CursorCancel) const
     {
-        if (service_) return {};
-        std::shared_ptr<ContentIndex> Content;
-        {
-            std::lock_guard Lock(mutex_);
-            Content = content_;
-        }
+        const auto Content = Bodies();
         return Content ? Content->Snapshot(Request, Stop, std::move(CursorCancel)) : std::nullopt;
     }
 

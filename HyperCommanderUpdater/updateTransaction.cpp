@@ -479,10 +479,24 @@ void ApplyTransaction(const Path& InputRoot, const Path& InputTx, unsigned Paren
         Journal.state_ = "installed"; Save(Tx, Journal);
     } catch (...) { const auto Error = std::current_exception(); Rollback(Root, Tx, Journal); std::rethrow_exception(Error); }
 }
-void RecoverTransaction(const Path& InputRoot) {
+bool SearchRestartPending(const Path& Transaction) {
+    // 일반 실행이나 오래된 수동 복구에서 과거의 상주 프로그램을 다시 띄우지 않는다.
+    try {
+        const auto File = Transaction / L"restart.json";
+        CheckPlainPath(File);
+        const auto Age = std::filesystem::file_time_type::clock::now() - std::filesystem::last_write_time(File);
+        if (Age < std::chrono::seconds::zero() || Age > std::chrono::minutes(15)) return false;
+        const auto Data = ParseJson(ReadBounded(File, 32768));
+        return Data.object_.contains("hyperSearchDirectories")
+            && !Data.At("hyperSearchDirectories", Json::Kind::Array).array_.empty()
+            && Path(Wide(Data.At("configDirectory", Json::Kind::String).text_)).is_absolute();
+    } catch (const std::exception&) { return false; }
+}
+Path RecoverTransaction(const Path& InputRoot) {
     const auto Root = Canonical(InputRoot); auto RootLock = Lock(Root); const auto Tx = Active(Root);
     Require(!OtherProductProcesses(Root), "update-close-product-processes"); auto Journal = Load(Tx);
     Require(Journal.state_ != "completed", "update-already-acknowledged"); Rollback(Root, Tx, Journal);
+    return Tx;
 }
 void AcknowledgeTransaction(const Path& InputRoot) {
     const auto Root = Canonical(InputRoot); auto RootLock = Lock(Root);

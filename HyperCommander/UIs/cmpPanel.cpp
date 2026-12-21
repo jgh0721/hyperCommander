@@ -390,7 +390,11 @@ void CmpPanel::materializeTab(int Index)
                 }
                 Tab->restoreSelection_ = false;
             }
-            if (!Tab->revealName_.isEmpty() && !Model->LastNavigationError() && !Model->IsLoading()) finishReveal(Tab);
+            if (!Tab->revealName_.isEmpty() && !Model->IsLoading() && !Model->HasPlaceholder()) {
+                // 탭 전환 또는 재탐색 중 이전 목록에 있는 동명 항목에 커서를 두지 않는다.
+                if (Model->LastNavigationError()) { Tab->revealName_.clear(); Tab->revealFolder_.clear(); }
+                else finishReveal(Tab);
+            }
             Tab->SelectedSize = 0; Tab->SelectedFileCount = Tab->SelectedDirectoryCount = 0;
             for (const auto& Index : static_cast<CGridView*>(Tab->View)->SelectedSourceIndexes()) {
                 const auto Item = Model->GetFileInfo(Index);
@@ -1372,24 +1376,26 @@ void CmpPanel::RevealFile( const QString& Path )
         return;
     }
     if (State->SystemView && !HideSystemView(Index)) return;
-    State->revealName_ = Name;
     const auto* Model = static_cast<CFSModel*>( State->Model );
-    if( Model && !State->pending_ && !Model->IsSearchResults() && !Model->IsLoading()
-        && QDir::cleanPath( QDir::fromNativeSeparators( Folder ) ).compare( QDir::cleanPath( QDir::fromNativeSeparators( CurrentPath() ) ), Qt::CaseInsensitive ) == 0 )
-    {
-        finishReveal( State );
-        return;
-    }
-    ChangeCurrentPath( Folder, {} );
+    if (!Model) return;
+    // 복제한 새 탭의 이전 탐색을 취소할 때도 완료 신호가 온다. 대상 탐색을 시작한 뒤 예약한다.
+    if (State->pending_ || Model->IsSearchResults() || Model->IsLoading() || QDir(Folder) != QDir(CurrentPath()))
+        ChangeCurrentPath(Folder, {});
+    State->revealName_ = Name;
+    State->revealFolder_ = Folder;
+    finishReveal(State);
 }
 
 void CmpPanel::finishReveal( const TySpTabState& State )
 {
-    const auto Name = std::exchange( State->revealName_, QString{} );
+    // 숨은 탭의 그리드에는 아직 표시 행이 없다. 다시 활성화될 때까지 해당 탭에만 남긴다.
+    if (State != retrieveFocusState() || State->revealName_.isEmpty()) return;
     auto* Model = static_cast<CFSModel*>( State->Model );
     auto* View = qobject_cast<CGridView*>( State->View );
-    if( !Model || !View || Name.isEmpty() )
-        return;
+    if (!Model || !View || Model->IsLoading() || Model->HasPlaceholder() || State->pending_) return;
+    const auto Name = std::exchange(State->revealName_, QString{});
+    const auto Folder = std::exchange(State->revealFolder_, QString{});
+    if (Model->LastNavigationError() || QDir(Model->GetCurrentPathWithRoot()) != QDir(Folder)) return;
     for( int Row = 0; Row < Model->rowCount(); ++Row )
     {
         const auto Entry = Model->GetFileInfo( Model->index( Row, 0 ) );
@@ -1682,6 +1688,8 @@ void CmpPanel::ChangeCurrentPath( const QString& Path, const QString& Parameter 
 {
     Q_UNUSED(Parameter);
     const auto State = retrieveFocusState(); if (!State || !State->Model || Path.trimmed().isEmpty()) return;
+    State->revealName_.clear();
+    State->revealFolder_.clear();
     const int Index = CurrentTabIndex();
     const bool DetailShown = State->QuickView && State->QuickView->GetViewMode() == CViewT::VM_DETAIL;
     if (DetailShown && !CloseQuickView(Index)) return;
@@ -1897,6 +1905,7 @@ void CmpPanel::on_tabWidget_currentChanged(int Index)
         CandidateModel->SetWatchEnabled(Selected, !Selected && CandidateModel->UsesDetailedDirectoryWatch());
     }
     if (WasPending || State->workspace_.view_.value("system").toObject()["kind"]=="tag") restoreSystemView(Index);
+    if (!State->revealName_.isEmpty()) finishReveal(State);
     viewMode_->setVisible(!State->SystemView || TagEditor(Index));
     if (search_) { QSignalBlocker Blocker(search_); search_->setText(Search()); }
     if (history_) {
@@ -2240,6 +2249,22 @@ void CmpPanel::applyChromeMetrics()
         ui.lblVolumeStatus->setFont(QFont()); ui.lblVolumeStatus->setAttribute(Qt::WA_SetFont, false);
         ui.lblVolumeStatus->setPalette(QPalette()); ui.lblVolumeStatus->setAttribute(Qt::WA_SetPalette, false);
     }
+}
+
+QString CmpPanel::SearchScopePath() const
+{
+    const int Index = ui.tabWidget->currentIndex();
+    if (Index < 0 || Index >= vecTabStates.size()) return {};
+    const auto State = vecTabStates[Index];
+    if (!State || !State->Model || HasSystemToolView()) return {};
+    const auto* Model = static_cast<CFSModel*>(State->Model);
+    const auto Location = State->pending_ ? State->workspace_.location_ : Model->WorkspaceLocation();
+    // 압축 안의 경로는 가장 안쪽 컨테이너 기준이다. 실제 파일은 바깥 컨테이너 하나뿐이다.
+    if (Location.kind_ == hc::storage::LocatorKind::Archive)
+        return QString::fromStdString(Location.root_);
+    if (Location.kind_ != hc::storage::LocatorKind::Local && Location.kind_ != hc::storage::LocatorKind::Smb)
+        return {};
+    return CurrentPath();
 }
 
 QString CmpPanel::CurrentPath() const

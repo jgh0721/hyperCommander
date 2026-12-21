@@ -1048,6 +1048,29 @@ private slots:
         QVERIFY2(Definition.error_.isEmpty(), qPrintable(Definition.error_)); QCOMPARE(Definition.menus_.size(), 10);
         QVERIFY(hc::defaults::MenuBarDefaults().contains("hc.tag.organize"));
     }
+    void hyperSearchWindow()
+    {
+        const auto Command = FindCommand("hc.search.window");
+        QCOMPARE(Command.Desc, QStringLiteral("파일 검색 창 열기 (HyperSearch)"));
+        QVERIFY(IsSystemViewGlobalCommand("hc.search.window"));
+        QCOMPARE(MenuIconKey("hc.search.window"), "searchwindow");
+        const auto Keys = DefaultShortcuts(QJsonObject{{"useBuiltInShortcuts", true}});
+        QCOMPARE(CommandId(Keys.value(QKeySequence("Alt+F7")[0])), "hc.search.window");
+        QCOMPARE(CommandId(Keys.value(QKeySequence("Ctrl+Alt+F")[0])), "hc.search.everything");
+        QCOMPARE(CommandId(Keys.value(QKeySequence("Ctrl+Alt+F12")[0])), "hc.viewer.returnFocus");
+        const auto Definition = MenuDefinition::Parse(hc::defaults::MenuBarDefaults(), {}, {"plugins", "automation"});
+        for (const auto& Menu : Definition.menus_) {
+            if (Menu.id_ != "navigate") continue;
+            QStringList Items;
+            for (const auto& Node : Menu.items_) Items.append(Node.command_);
+            const auto At = Items.indexOf("hc.search.window");
+            QVERIFY(At > 0);
+            QCOMPARE(Items.value(At - 1), "hc.search.everything");
+            QCOMPARE(Items.value(At + 1), "hc.search.openLocation");
+            return;
+        }
+        QFAIL("navigate");
+    }
     void renamedStockLabelFollowsCurrentDefault()
     {
         QCOMPARE(FindCommand("hc.search.everything").Desc, QStringLiteral("파일 색인 서비스에서 찾기"));
