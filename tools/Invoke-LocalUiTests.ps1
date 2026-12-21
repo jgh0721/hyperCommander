@@ -1,4 +1,4 @@
-﻿param(
+param(
     [Parameter(Mandatory = $true)][string]$Executable,
     [ValidateRange(1.0, 3.0)][double]$ScaleFactor = 1.0,
     [ValidateSet('1', '1.5')][string]$Dpr,
@@ -98,6 +98,11 @@ Copy-Item -LiteralPath (Join-Path $RuntimeDir 'HyperEditor.exe') -Destination $R
 foreach ($Compare in @('HyperCompare.exe','HyperCompareCli.exe')) { Copy-Item -LiteralPath (Join-Path $RuntimeDir $Compare) -Destination $RunDir }
 $AdminHelper = Join-Path $RuntimeDir 'HyperCommanderAdmin.exe'
 if (Test-Path -LiteralPath $AdminHelper) { Copy-Item -LiteralPath $AdminHelper -Destination $RunDir }
+# Font-on-demand tests must use the same bundled font resource as the product.
+$FontsRoot = Join-Path $RuntimeDir 'Libs/Fonts'
+if (Test-Path -LiteralPath $FontsRoot) {
+    Copy-Item -LiteralPath $FontsRoot -Destination (Join-Path $RunDir 'Libs/Fonts') -Recurse
+}
 $TestExe = Join-Path $RunDir 'hc_smb_tests.exe'
 # Built-in packages keep the installed layout (manifest folder = package root).
 foreach ($Package in @('Addons/WLX/HyperViewer', 'Addons/WCX/IsoImage', 'Third-Party/SevenZip', 'Third-Party/AlzEgg')) {
@@ -142,7 +147,7 @@ $StartInfo.WorkingDirectory = $RunDir
 $StartInfo.Arguments = 'archiveCommandsAndBatchUi archiveCrossContainerMovesUi viewerCommandsAndPreviewUi wcxHostSettingsPersistence wcxHostApprovalUi configuredHostNavigation wlxViewerCommandsUi -o result.xml,junitxml -o result.txt,txt'
 if ($PermissionsOnly) { $StartInfo.Arguments = 'permissionsUi -o result.xml,junitxml -o result.txt,txt' }
 if ($FileToolsOnly) { $StartInfo.Arguments = 'fileToolsUi -o result.xml,junitxml -o result.txt,txt' }
-if ($SelectionOnly) { $StartInfo.Arguments = 'itemSelectionUi -o result.xml,junitxml -o result.txt,txt' }
+if ($SelectionOnly) { $StartInfo.Arguments = 'itemSelectionUi itemSelectionRefreshUi -o result.xml,junitxml -o result.txt,txt' }
 if ($GroupingOnly) { $StartInfo.Arguments = 'filePanelGroupingUi filePanelGroupingInputUi filePanelGroupingReentryUi filePanelGroupingSearchUi filePanelGroupingLargeUi -o result.xml,junitxml -o result.txt,txt' }
 if ($EverythingOnly) { $StartInfo.Arguments = 'everythingPanelStreamingUi todoBugQuickFindSettings todoBugQuickFindInput todoBugSearchEscapeFocus todoBugQuickFindCursor todoBugQuickFindHighlight -o result.xml,junitxml -o result.txt,txt' }
 if ($FolderSizeOnly) { $StartInfo.Arguments = 'folderSizesUi -o result.xml,junitxml -o result.txt,txt' }
