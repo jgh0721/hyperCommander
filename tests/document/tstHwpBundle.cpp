@@ -1019,7 +1019,7 @@ private slots:
             for (auto At = Runtime.sha256_.cbegin(); At != Runtime.sha256_.cend(); ++At)
                 Entries.append(QJsonObject{{"path", At.key()}, {"sha256", QString::fromLatin1(At.value())}});
             const QJsonObject Inventory{{"schemaVersion", 1}, {"profile", "native-read-only"},
-                {"sourceCommit", "c5208776a4d6c53eb228ad240a5253f79934eb19"}, {"releaseEligible", true},
+                {"sourceCommit", "d29161a12171a8dab4982089752b25414fd2bd4f"}, {"releaseEligible", true},
                 {"assetManifestSha256", QString::fromLatin1(Hash(BundleManifest))}, {"files", Entries}};
             const auto InventoryBytes = QJsonDocument(Inventory).toJson(QJsonDocument::Compact);
             QVERIFY(Write(Dir.filePath("runtime-inventory.json"), InventoryBytes));
@@ -1331,7 +1331,7 @@ private slots:
     {
         QTemporaryDir Dir; QString Error; QVERIFY(Write(Dir.filePath("index.html"), Html));
         QJsonObject Manifest{{"schemaVersion", 1}, {"releaseEligible", false},
-            {"sourceCommit", "c5208776a4d6c53eb228ad240a5253f79934eb19"},
+            {"sourceCommit", "d29161a12171a8dab4982089752b25414fd2bd4f"},
             {"files", QJsonArray{QJsonObject{{"path", "index.html"}, {"sha256", QString::fromLatin1(Hash(Html))}}}}};
         auto Bytes = QJsonDocument(Manifest).toJson(QJsonDocument::Compact);
         QVERIFY(Write(Dir.filePath("asset-manifest.json"), Bytes));
