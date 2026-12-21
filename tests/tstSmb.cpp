@@ -2676,6 +2676,26 @@ private slots:
         QTRY_VERIFY(!Model->IsLoading() && Model->rowCount() == 115);
         QTRY_COMPARE(FocusName(), QString("entry070.txt"));
         QCOMPARE(Enumerations.size(), 0);
+        // Deliver completion while another listing is in flight. Its snapshot
+        // may predate the delete, so the same folder needs a follow-up read.
+        auto* Jobs = Bridge->FileJobs();
+        const auto Finished = Jobs->onFinished_;
+        const auto RestoreHandler = qScopeGuard([&] { Jobs->onFinished_ = Finished; });
+        bool Overlapped = false;
+        Jobs->onFinished_ = [&](const JobResult& Result) {
+            if (Result.snapshot_.metadata_.kind_ == JobKind::Delete) {
+                Model->Refresh();
+                Overlapped = Model->IsLoading();
+            }
+            Finished(Result);
+        };
+        auto DuringRead = Delete("entry071.txt", {});
+        QTRY_VERIFY(DuringRead.wait_for(std::chrono::milliseconds(0)) == std::future_status::ready);
+        QVERIFY(DuringRead.get().HasValue());
+        QTRY_VERIFY(Overlapped);
+        QTRY_VERIFY(Enumerations.size() >= 2 && !Model->IsLoading());
+        QVERIFY(!QFileInfo::exists(Directory.filePath("entry071.txt")));
+        QTRY_COMPARE(RowFor("entry071.txt"), -1);
     }
 
     void todoBugLargeFolderFileOperationsUi()
@@ -15553,6 +15573,27 @@ private slots:
             QCOMPARE(qvariant_cast<QModelIndex>(Call[0]).row(), Marked.row());
             QCOMPARE(qvariant_cast<QModelIndex>(Call[1]).row(), Marked.row());
         }
+        // Reload the real marker after the simulated color change above. The
+        // shortcut must clear the warm zone and stream-count caches together.
+        Model->ForceRefresh();
+        QTRY_VERIFY(!Model->IsLoading());
+        const auto MarkedColor = [&] { return IndexOf("marked.txt").data(Qt::ForegroundRole).value<QColor>(); };
+        QTRY_COMPARE(MarkedColor(), QColor("#aa0000"));
+        View->RestoreSelection(Selected, Selected.front());
+        main_->raise(); main_->activateWindow(); QVERIFY(QTest::qWaitForWindowActive(main_));
+        View->EnsureKeyboardFocusOnView();
+        QTest::keyClick(QApplication::focusWidget(), Qt::Key_B, Qt::ControlModifier | Qt::AltModifier);
+        QTRY_VERIFY(!QFile::exists(Directory.filePath("marked.txt") + ":Zone.Identifier"));
+        QTRY_VERIFY(!main_->findChild<QProgressDialog*>() && !Model->IsLoading());
+        const auto Unblocked = [&] {
+            const auto At = IndexOf("marked.txt");
+            return At.isValid() && MarkedColor() != QColor("#aa0000")
+                && Model->RuleFieldValue(Model->GetFileInfo(At), "file.alternateDataStream.zone").State() == hc::columns::ValueState::Empty;
+        };
+        QTRY_VERIFY(Unblocked());
+        Model->ForceRefresh();
+        QTRY_VERIFY(!Model->IsLoading());
+        QTRY_VERIFY(Unblocked());
     }
     void fieldConditionPrefetchAndGraceUi()
     {

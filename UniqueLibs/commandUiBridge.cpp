@@ -61,6 +61,7 @@
 #include "UniqueLibs/tag/tagView.hpp"
 #include "batchRenameJournal.hpp"
 #include "builtInFsModel.hpp"
+#include "commonLibs/columns/valueCache.hpp"
 #include "inputGate.hpp"
 #include "fileJobUi.hpp"
 #include "HyperCommander/UIs/fileAttributesDialog.hpp"
@@ -354,9 +355,9 @@ namespace
         return Value;
     }
 
-    void RefreshRenamedFolder(CFSModel* Model, const QString& Folder)
+    void RefreshChangedFolder(CFSModel* Model, const QString& Folder)
     {
-        // An in-flight listing can still publish names captured before the rename.
+        // An in-flight listing can still publish names captured before the change.
         // Let it finish, then check where the tab actually landed before reading again.
         const auto Refresh = [Model, Folder] {
             // A newer read started after completion already covers this change.
@@ -568,7 +569,7 @@ CommandUiBridge::CommandUiBridge(QWidget* Main) : QObject(Main), main_(Main), ex
         }
         if (Result.snapshot_.metadata_.options_.starts_with("rename-record=")) {
             const auto Folder = QDir::cleanPath(QString::fromStdString(Result.snapshot_.metadata_.source_));
-            for (auto* Model : Guard->main_->findChildren<CFSModel*>()) RefreshRenamedFolder(Model, Folder);
+            for (auto* Model : Guard->main_->findChildren<CFSModel*>()) RefreshChangedFolder(Model, Folder);
         }
         const auto It = Guard->affectedLocations_.find(Result.snapshot_.id_);
         if (It == Guard->affectedLocations_.end()) return;
@@ -584,6 +585,16 @@ CommandUiBridge::CommandUiBridge(QWidget* Main) : QObject(Main), main_(Main), ex
                     if ((At.kind_ == LocatorKind::Local || At.kind_ == LocatorKind::Smb) && At.nesting_.empty())
                         Folders.append(QDir::toNativeSeparators(QString::fromStdString(At.root_)));
                 Model->RefreshFlatLocations(Folders);
+                continue;
+            }
+            // A delete may finish while the tab is still reading the old listing.
+            // Do not interrupt navigation or discard the completion in that case.
+            if (WatchedDeletion && Model->ProviderEnabled() && Model->IsLoading() && !Model->IsSearchResults()) {
+                QSet<QString> Folders;
+                for (const auto& At : It->second)
+                    if ((At.kind_ == LocatorKind::Local || At.kind_ == LocatorKind::Smb) && At.nesting_.empty())
+                        Folders.insert(QDir::cleanPath(QString::fromStdString(At.root_)));
+                for (const auto& Folder : Folders) RefreshChangedFolder(Model, Folder);
                 continue;
             }
             if (Model->GetRoot() && Model->ProviderEnabled() && !Model->IsLoading())
@@ -4216,14 +4227,21 @@ void CommandUiBridge::AllowInternetBlock(const QModelIndex& Index)
     Progress->show();
     connect(Progress, &QProgressDialog::canceled, this, [Stop] { Stop->request_stop(); });
     connect(this, &QObject::destroyed, Progress, [Stop] { Stop->request_stop(); });
-    struct Outcome { int changed_ = 0, unchanged_ = 0, failed_ = 0; bool complete_ = false; QStringList errors_; };
+    struct Outcome { int changed_ = 0, unchanged_ = 0, failed_ = 0; bool complete_ = false; QStringList errors_, unblockedPaths_; };
     auto* Watcher = new QFutureWatcher<Outcome>(this);
     connect(Watcher, &QFutureWatcher<Outcome>::finished, this, [this, Watcher, Progress = QPointer<QProgressDialog>(Progress), Stop,
         Location = Context.location_, RemoveSelection = captureSelectionRemoval(Context)] {
         const auto Result = Watcher->result(); Watcher->deleteLater();
         if (Progress) { const QSignalBlocker Block(Progress); Progress->close(); Progress->deleteLater(); }
         if (Result.complete_ && !Stop->stop_requested() && RemoveSelection) RemoveSelection();
-        if (Result.changed_) for (auto* M : main_->findChildren<CFSModel*>())
+        // Removing an ADS can leave both size and mtime unchanged. Discard shared
+        // values and outstanding cache tickets even if the tab has navigated away.
+        auto& Cache = hc::columns::ValueCache::Shared();
+        for (const auto& Path : Result.unblockedPaths_) {
+            Cache.Invalidate(Path + QChar(0) + "zone");
+            Cache.Invalidate(Path + QChar(0) + "streams");
+        }
+        if (!Result.unblockedPaths_.isEmpty()) for (auto* M : main_->findChildren<CFSModel*>())
             if (M->GetRoot() && M->WorkspaceLocation() == Location) M->ForceRefresh();
         const auto Summary = tr("인터넷 파일 차단 해제: 변경 %1개 · 표시 없음 %2개 · 실패/제외 %3개%4")
             .arg(Result.changed_).arg(Result.unchanged_).arg(Result.failed_).arg(Stop->stop_requested() ? tr(" · 중지됨") : QString{});
@@ -4245,8 +4263,10 @@ void CommandUiBridge::AllowInternetBlock(const QModelIndex& Index)
             const auto Path = QString::fromStdString(Entry.locator_.root_);
             bool Changed = false;
             const auto Error = hc::files::RemoveInternetBlock(Path, Changed);
-            if (Error == ERROR_SUCCESS) { if (Changed) ++Result.changed_; else ++Result.unchanged_; }
-            else {
+            if (Error == ERROR_SUCCESS) {
+                Result.unblockedPaths_.append(QDir::toNativeSeparators(Path));
+                if (Changed) ++Result.changed_; else ++Result.unchanged_;
+            } else {
                 ++Result.failed_;
                 if (Result.errors_.size() < 10) Result.errors_.append(tr("%1: Windows 오류 %2").arg(Path).arg(Error));
             }
