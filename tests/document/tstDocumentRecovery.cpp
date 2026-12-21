@@ -11,6 +11,7 @@
 #include <QLabel>
 #include <QListWidget>
 #include <QLockFile>
+#include <QPainter>
 #include <QPushButton>
 #include <QScopeGuard>
 #include <QTabWidget>
@@ -25,6 +26,7 @@
 #include "UniqueLibs/document/documentRecoveryStore.hpp"
 #include "UniqueLibs/document/documentSettingsDialog.hpp"
 #include "UniqueLibs/document/documentWorkspaceWidget.hpp"
+#include "UniqueLibs/document/recoveryManagerDialog.hpp"
 #include "UniqueLibs/document/recoveryPromptDialog.hpp"
 #include "UniqueLibs/settings/unifiedConfig.hpp"
 #include "UniqueLibs/temporaryCleanup.hpp"
@@ -278,6 +280,35 @@ private slots:
         };
         QTRY_VERIFY_WITH_TIMEOUT(SecondKept(), 10000);
     }
+    void recoveryCellFocus()
+    {
+        QTemporaryDir Root;
+        QVERIFY(Root.isValid());
+        RecoveryManagerDialog Dialog(Root.path(), {}, {});
+        auto* Table = Dialog.findChild<QTableWidget*>("recoveryCopies");
+        QVERIFY(Table);
+        QVERIFY(Table->focusPolicy() != Qt::NoFocus);
+        QCOMPARE(Table->selectionBehavior(), QAbstractItemView::SelectRows);
+        Table->insertRow(0);
+        Table->setItem(0, 1, new QTableWidgetItem("Document"));
+        const auto Index = Table->model()->index(0, 1);
+        auto Render = [&](QStyle::State State) {
+            QImage Image(240, 44, QImage::Format_ARGB32_Premultiplied);
+            Image.fill(Qt::transparent);
+            QPainter Painter(&Image);
+            QStyleOptionViewItem Option;
+            Option.widget = Table;
+            Option.rect = Image.rect();
+            Option.state = QStyle::State_Enabled | QStyle::State_Active | State;
+            Table->itemDelegateForIndex(Index)->paint(&Painter, Option, Index);
+            Painter.end();
+            return Image;
+        };
+        const auto Selected = Render(QStyle::State_Selected);
+        QVERIFY(Selected != Render(QStyle::State_None));
+        QCOMPARE(Render(QStyle::State_Selected | QStyle::State_HasFocus | QStyle::State_KeyboardFocusChange), Selected);
+    }
+
     void settingsRecoveryPage()
     {
         QTemporaryDir Temp; const auto Previous = qApp->property("documentViewsConfigDir");

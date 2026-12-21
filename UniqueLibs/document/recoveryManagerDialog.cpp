@@ -31,6 +31,7 @@
 #include <QLocale>
 #include <QPushButton>
 #include <QSignalBlocker>
+#include <QStyledItemDelegate>
 #include <QTableWidget>
 #include <QVBoxLayout>
 #include <QtConcurrentRun>
@@ -41,6 +42,19 @@ namespace hc::document
 {
     namespace
     {
+        class RecoveryCellDelegate final : public QStyledItemDelegate
+        {
+        public:
+            using QStyledItemDelegate::QStyledItemDelegate;
+
+        protected:
+            void initStyleOption( QStyleOptionViewItem* Option, const QModelIndex& Index ) const override
+            {
+                QStyledItemDelegate::initStyleOption( Option, Index );
+                Option->state &= ~QStyle::State_HasFocus;
+            }
+        };
+
         enum Column { CheckColumn, NameColumn, KindColumn, SavedColumn, ExpiresColumn, SizeColumn, StateColumn, ColumnCount };
         QString Size( qint64 Bytes )
         {
@@ -93,6 +107,7 @@ namespace hc::document
 
         table_ = new QTableWidget( 0, ColumnCount, this ); table_->setObjectName( QStringLiteral( "recoveryCopies" ) );
         table_->setHorizontalHeaderLabels( { QString{}, tr( "문서" ), tr( "종류" ), tr( "보존" ), tr( "만료" ), tr( "크기" ), tr( "상태" ) } );
+        table_->setItemDelegate( new RecoveryCellDelegate( table_ ) );
         table_->setSelectionBehavior( QAbstractItemView::SelectRows ); table_->setSelectionMode( QAbstractItemView::SingleSelection );
         table_->setEditTriggers( QAbstractItemView::NoEditTriggers ); table_->verticalHeader()->hide(); table_->setShowGrid( false );
         table_->horizontalHeader()->setSectionResizeMode( QHeaderView::ResizeToContents );
