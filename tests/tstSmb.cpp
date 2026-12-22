@@ -24488,6 +24488,39 @@ private slots:
         auto* Summary = Dialog.findChild<QLabel*>("hc.rename.summary"); auto* Order = Dialog.findChild<QComboBox*>("hc.rename.counterOrder");
         QVERIFY(Mask && Preview && Summary && Order);
         QTRY_VERIFY(Mask->isEnabled()); QTRY_COMPARE(Preview->model()->rowCount(), 4);
+        {
+            // Widen the column so the default left-aligned hit area cannot overlap the centre.
+            const int Width = Preview->columnWidth(PreviewModel::Include);
+            Preview->setColumnWidth(PreviewModel::Include, 80);
+            const auto Check = [&] { return Preview->model()->index(0, PreviewModel::Include); };
+            const auto Cell = Preview->visualRect(Check());
+            const auto RenderCheck = [&] {
+                QImage Image(Cell.size(), QImage::Format_ARGB32_Premultiplied);
+                Image.fill(Qt::transparent);
+                QStyleOptionViewItem Option;
+                Option.initFrom(Preview);
+                Option.widget = Preview;
+                Option.rect = Image.rect();
+                QPainter Painter(&Image);
+                Preview->itemDelegateForIndex(Check())->paint(&Painter, Option, Check());
+                Painter.end();
+                return Image;
+            };
+            const auto Checked = RenderCheck();
+            QTest::mouseClick(Preview->viewport(), Qt::LeftButton, Qt::NoModifier, Cell.center());
+            QTRY_COMPARE(Check().data(Qt::CheckStateRole).toInt(), int(Qt::Unchecked));
+            const auto Unchecked = RenderCheck();
+            QRect Changed;
+            for (int Y = 0; Y < Checked.height(); ++Y)
+                for (int X = 0; X < Checked.width(); ++X)
+                    if (Checked.pixel(X, Y) != Unchecked.pixel(X, Y)) Changed |= QRect(X, Y, 1, 1);
+            QVERIFY(!Changed.isEmpty());
+            QVERIFY(qAbs(Changed.center().x() - Checked.rect().center().x()) <= 2);
+            QVERIFY(qAbs(Changed.center().y() - Checked.rect().center().y()) <= 2);
+            QTest::mouseClick(Preview->viewport(), Qt::LeftButton, Qt::NoModifier, Cell.center());
+            QTRY_COMPARE(Check().data(Qt::CheckStateRole).toInt(), int(Qt::Checked));
+            Preview->setColumnWidth(PreviewModel::Include, Width);
+        }
         QCOMPARE(Dialog.CancelButton()->text(), QStringLiteral("닫기(&C)"));
         QCOMPARE(Dialog.AcceptButton()->text(), QStringLiteral("이름 바꾸기(&R)"));
         QVERIFY(!Dialog.findChild<QWidget*>("hc.rename.tokenPanel")->isVisible());
