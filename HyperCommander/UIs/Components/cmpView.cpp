@@ -3664,6 +3664,13 @@ bool CGridView::eventFilter( QObject* Watched, QEvent* Event )
                 return true;
             }
             const bool RenameKey = hc::ui::CommandId(TyStCommandMgr::GetInstance()->Retrieve().value(Key->keyCombination())) == "hc.file.rename";
+            if (!RenameKey && (Key->key() == Qt::Key_Left || Key->key() == Qt::Key_Right)
+                && (Key->modifiers() & ~Qt::KeypadModifier) == Qt::NoModifier && renameEditor_->hasSelectedText()) {
+                // 첫 화살표는 현재 캐럿 위치에서 선택만 풀고 이후 이동은 QLineEdit에 맡긴다.
+                if (Event->type() == QEvent::KeyPress) renameEditor_->deselect();
+                Event->accept();
+                return true;
+            }
             const bool MoveKey = !RenameKey && (Key->key() == Qt::Key_Up || Key->key() == Qt::Key_Down);
             const bool Special = RenameKey || Key->key() == Qt::Key_Escape || MoveKey
                 || Key->key() == Qt::Key_Return || Key->key() == Qt::Key_Enter;

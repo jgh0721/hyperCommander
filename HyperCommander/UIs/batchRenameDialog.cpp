@@ -22,6 +22,7 @@
 #include <fmwidgets/OffsetSpinBox.h>
 #include <fmwidgets/RenamePlanView.h>
 #include <fmwidgets/RenameSteps.h>
+#include <fmstyle/StyleProps.h>
 #include <fmwidgets/TokenPalette.h>
 #include <fmwidgets/SegmentedControl.h>
 #include <fmwidgets/WrapLayout.h>
@@ -35,6 +36,7 @@
 #include <QScrollBar>
 #include <QDialogButtonBox>
 #include <QFileDialog>
+#include <QHeaderView>
 #include <QInputDialog>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -42,6 +44,7 @@
 #include <QPlainTextEdit>
 #include <QScreen>
 #include <QShortcut>
+#include <QTreeWidget>
 #include <QtConcurrent>
 
 namespace hc::ui {
@@ -240,7 +243,7 @@ BatchRenameDialog::BatchRenameDialog(const QStringList& Paths, bool Supported, Q
     Note->setWordWrap(true); Note->setObjectName("hc.rename.note"); BodyLayout()->addWidget(Note);
     buildFooter(); buildHeader();
     for (auto* Button : {undoButton_, redoButton_, historyButton_}) Button->setVisible(!InArchive);
-    AcceptButton()->setText(tr("이름 바꾸기(&S)")); CancelButton()->setText(tr("닫기(&C)")); SetAcceptEnabled(false);
+    AcceptButton()->setText(tr("이름 바꾸기(&R)")); CancelButton()->setText(tr("닫기(&C)")); SetAcceptEnabled(false);
     setControlsEnabled(false);
     setupTabOrder();
     const auto Shortcut = [this](const QKeySequence& Key, auto Slot) { auto* S = new QShortcut(Key, this); S->setContext(Qt::WindowShortcut); connect(S, &QShortcut::activated, this, Slot); };
@@ -454,15 +457,14 @@ void BatchRenameDialog::buildRules() {
     // Four cards keep the groups apart: the apply steps carry the number of the strip beside the mask in front of the
     // title, the token settings a chip in the token's own colour after it. The cards share one label column.
     using fm::ui::RenameBadge; using fm::ui::RenameTone;
-    const int LabelWidth = qMax(fontMetrics().horizontalAdvance(tr("바꾸기(R)")), fontMetrics().horizontalAdvance(tr("자릿수(D)"))) + 4;
+    const int LabelWidth = fontMetrics().horizontalAdvance(tr("[date] 형식(W)")) + 4;
     const auto Card = [&](const QString& Title, const char* Object, RenameBadge* Badge, const QString& Meta) {
         auto* Box = new fm::ui::Card(Title, Panel); Box->setObjectName(Object); Box->setCompact(true); Box->setMeta(Meta);
         if (Badge->kind() == RenameBadge::Kind::Token) Box->setTitleWidget(Badge); else Box->setLeadingWidget(Badge);
-        // 시안 12차(hc-30-batch-rename): 카드 여백 16, 레이블 열 128 + 16 — 칸 열에서 체크박스 줄이 시작한다. 번호 카드의 안쪽
-        // 열(증가 · 순서)은 8 간격이라 격자 간격은 8 로 두고, 레이블 열에 나머지 8 을 더한다.
-        auto* Grid = new QGridLayout(Box); Grid->setContentsMargins(fm::ui::cardform::kMargin, fm::ui::cardform::kMargin, fm::ui::cardform::kMargin, fm::ui::cardform::kMargin);
+        // 가장 긴 레이블에 맞춰 네 카드의 입력 칸을 정렬하고 남는 폭은 미리 보기에 준다.
+        auto* Grid = new QGridLayout(Box); Grid->setContentsMargins(10, fm::ui::cardform::kMargin, 10, fm::ui::cardform::kMargin);
         Grid->setHorizontalSpacing(8); Grid->setVerticalSpacing(fm::ui::cardform::kRowGap);
-        Grid->setColumnMinimumWidth(0, qMax(fm::ui::cardform::kNarrowLabelWidth, LabelWidth) + fm::ui::cardform::kColumnGap - 8); V->addWidget(Box);
+        Grid->setColumnMinimumWidth(0, LabelWidth); V->addWidget(Box);
         return Grid;
     };
     const auto Label = [&](const QString& Text, QWidget* Buddy) { auto* Name = new QLabel(Text, Panel); Name->setBuddy(Buddy); return Name; };
@@ -471,7 +473,7 @@ void BatchRenameDialog::buildRules() {
     replace_ = new MaskEdit(Panel); replace_->setObjectName("hc.rename.replace");
     find_->setAccessibleName(tr("찾기")); replace_->setAccessibleName(tr("바꾸기"));
     Search->addWidget(Label(tr("찾기(&F)"), find_), 0, 0); Search->addWidget(find_, 0, 1);
-    Search->addWidget(Label(tr("바꾸기(&R)"), replace_), 1, 0); Search->addWidget(replace_, 1, 1);
+    Search->addWidget(Label(tr("바꾸기(&H)"), replace_), 1, 0); Search->addWidget(replace_, 1, 1);
     // 찾기 · 바꾸기 옵션 넷은 칸 열에 한 줄씩(두 칸으로 나누면 칸 열 폭에서 '대소문자 구분(A)'가 꺾인다 — 시안 12차)
     regex_ = new fm::ui::WrapCheckBox(tr("정규식(&X)"), Panel); regex_->setObjectName("hc.rename.regex");
     sensitive_ = new fm::ui::WrapCheckBox(tr("대소문자 구분(&A)"), Panel); sensitive_->setObjectName("hc.rename.sensitive");
@@ -545,6 +547,12 @@ void BatchRenameDialog::buildPreview() {
     modes_->setSegmentSize(fm::ui::SegmentedControl::Small); modes_->setCurrentIndex(2); modes_->setSingleTabStop(true);
     orderButton_ = new fm::ui::Button(tr("번호 순서: %1 ▾").arg(OrderNames().value(hc::defaults::DefaultValue("rename/counterOrder").toInt())), previewPanel_);
     orderButton_->setObjectName("hc.rename.orderMenu"); orderButton_->setAutoDefault(false);
+    // 같은 Small 변형도 일반 버튼과 세그먼트의 높이가 테마마다 다르다.
+    for (auto* Button : {nextError_, orderButton_}) {
+        fm::style::setSmall(Button);
+        Button->setFont(filter_->button(0)->font());
+        Button->setFixedHeight(filter_->sizeHint().height());
+    }
     Bar->addWidget(filter_); Bar->addWidget(nextError_); Bar->addWidget(modes_); Bar->addWidget(orderButton_);
     comparison_ = new fm::ui::RenamePlanView(previewPanel_); comparison_->setObjectName("hc.rename.preview"); comparison_->setMinimumHeight(120);
     comparison_->planModel()->setPartsProvider([this](int Key) { const auto* Row = planRowOf(Key); return Row ? PartsOf(*Row) : QList<fm::ui::RenamePart>{}; });
@@ -587,11 +595,12 @@ void BatchRenameDialog::buildPreview() {
 }
 
 void BatchRenameDialog::buildTokens() {
-    tokenPanel_ = new QWidget(controls_); tokenPanel_->setObjectName("hc.rename.tokenPanel");
+    tokenPanel_ = new QWidget(controls_); tokenPanel_->hide(); tokenPanel_->setObjectName("hc.rename.tokenPanel");
     auto* V = new QVBoxLayout(tokenPanel_); V->setContentsMargins(0, 0, 0, 0); V->setSpacing(6);
     auto* Title = new QLabel(tr("토큰 · 누르면 마지막 입력 칸에 넣기"), tokenPanel_); Title->setWordWrap(true); V->addWidget(Title);
     tokens_ = new fm::ui::TokenPalette(tokenPanel_); V->addWidget(tokens_, 1);
     tokens_->filterEdit()->setObjectName("hc.rename.tokenFilter"); tokens_->tokenTree()->setObjectName("hc.rename.tokens");
+    tokens_->tokenTree()->header()->setDefaultAlignment(Qt::AlignCenter);
     tokens_->rangePicker()->setObjectName("hc.rename.range"); tokens_->fromEndBox()->setObjectName("hc.rename.rangeFromEnd");
     tokens_->insertButton()->setObjectName("hc.rename.rangeInsert"); tokens_->rangeInfo()->setObjectName("hc.rename.rangeInfo");
     QList<fm::ui::TokenPalette::Item> Items;
@@ -651,7 +660,7 @@ void BatchRenameDialog::buildHeader() {
     preset_->installEventFilter(this); preset_->lineEdit()->installEventFilter(this);
     presetState_ = new QLabel(tr("• 수정됨"), Box); presetState_->setObjectName("hc.rename.presetState"); presetState_->hide();
     presetMenu_ = new fm::ui::Button(tr("프리셋 ▾"), Box); presetMenu_->setObjectName("hc.rename.presetMenu"); presetMenu_->setAutoDefault(false);
-    tokenToggle_ = new fm::ui::Button(tr("토큰 패널"), Box); tokenToggle_->setObjectName("hc.rename.tokenToggle"); tokenToggle_->setCheckable(true); tokenToggle_->setChecked(true);
+    tokenToggle_ = new fm::ui::Button(tr("토큰 패널"), Box); tokenToggle_->setObjectName("hc.rename.tokenToggle"); tokenToggle_->setCheckable(true);
     tokenToggle_->setAutoDefault(false); tokenToggle_->setToolTip(tr("토큰 패널 보이기 · 숨기기 (Ctrl+Shift+T)"));
     H->addWidget(preset_); H->addWidget(presetState_); H->addWidget(presetMenu_); H->addWidget(tokenToggle_);
     AddHeaderWidget(Box);
@@ -744,7 +753,7 @@ void BatchRenameDialog::buildHeader() {
                          : tr("저장한 프리셋이 아니라 마지막 규칙(preset=!last)으로 복사했습니다."));
     });
     connect(preset_, &QComboBox::activated, this, [this](int Index) { if (Index >= 0) ApplyPreset(preset_->itemData(Index).toString()); });
-    connect(tokenToggle_, &QPushButton::toggled, this, [this](bool On) { tokenForced_ = true; tokenHidden_ = !On; updateLayout(); });
+    connect(tokenToggle_, &QPushButton::toggled, this, [this] { updateLayout(); });
     reloadPresets();
     const auto History = Options()["renameRecent"].toArray(); QStringList Names, Extensions, Finds, Replaces;
     for (const auto& Value : History) {
@@ -805,10 +814,9 @@ void BatchRenameDialog::updateLayout() {
         rulesPanel_->setFixedWidth(qMax(RulesWidth, Need)); rulesPanel_->setMaximumHeight(QWIDGETSIZE_MAX);
         tokenPanel_->setFixedWidth(TokensWidth); tokenPanel_->setMaximumHeight(QWIDGETSIZE_MAX);
     }
-    const bool Tokens = tokenForced_ ? !tokenHidden_ : Width >= 980;
+    const bool Tokens = tokenToggle_->isChecked();
     applyOrder_->setVisible(Width >= 980);     // beside the mask label only while the mask column has room for it
     tokenPanel_->setVisible(Tokens);
-    { const QSignalBlocker Block(tokenToggle_); tokenToggle_->setChecked(Tokens); }
     const bool Compact = Width < 900;
     undoButton_->setText(Compact ? QStringLiteral("↶") : tr("되돌리기(&U)")); redoButton_->setText(Compact ? QStringLiteral("↷") : tr("다시 실행(&Y)"));
     if (Tokens) updateTokens();

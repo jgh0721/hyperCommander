@@ -1770,7 +1770,7 @@ namespace hc::defaults
             {"rename", QJsonObject{{"name", "[N]"}, {"extension", "[E]"}, {"find", ""}, {"replace", ""},
                 {"regex", false}, {"sensitive", false}, {"nameCase", 0}, {"extensionCase", 0}, {"start", 1},
                 {"step", 1}, {"digits", 3}, {"date", "yyyy-MM-dd"}, {"dateSource", 0}, {"dateOffset", 0}, {"includeExtension", false},
-                {"firstOnly", false}, {"dateFallback", true}, {"pairs", true}, {"conflict", 0}, {"counterOrder", 0}, {"restoreLast", true}}},
+                {"firstOnly", false}, {"dateFallback", true}, {"pairs", true}, {"conflict", 0}, {"counterOrder", 0}, {"restoreLast", false}}},
             {"archiveCreation", QJsonObject{{"schemaVersion", 1}, {"lastFormat", "7z"},
                 {"composition", QJsonObject{{"preservePaths", true}, {"includeSubdirectories", true},
                     {"separateArchives", false}, {"omitSelectedFolderRoot", false}}}}}

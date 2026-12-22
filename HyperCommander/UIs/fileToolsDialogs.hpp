@@ -161,7 +161,6 @@ private:
     bool cancelWhenReady_ = false;
     bool metadataLoading_ = false, exifUsed_ = false;
     bool scanStarted_ = false, scanFailed_ = false, planReady_ = false, finished_ = false;
-    bool tokenForced_ = false, tokenHidden_ = false;
     // The size saved under the current key is the user's; otherwise the first show grows the window to its default.
     bool geometryRestored_ = false, defaultSized_ = false;
     QTimer* previewTimer_;

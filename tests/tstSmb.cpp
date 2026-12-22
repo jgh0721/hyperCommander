@@ -14324,6 +14324,21 @@ private slots:
         QTest::keyClick(Input(), Qt::Key_F2); QCOMPARE(Input()->selectedText(), QString("a.tar.gz"));
         QTest::keyClick(Input(), Qt::Key_F2); QCOMPARE(Input()->selectedText(), QString("a.tar"));
         QVERIFY(SaveR9Dialog(*main_, "inline-rename-name"));
+        for (const auto Arrow : {Qt::Key_Left, Qt::Key_Right}) {
+            Input()->setSelection(0, 5);
+            const int Caret = Input()->cursorPosition();
+            QTest::keyClick(Input(), Arrow);
+            QVERIFY(!Input()->hasSelectedText());
+            QCOMPARE(Input()->cursorPosition(), Caret);
+            QTest::keyClick(Input(), Arrow);
+            QCOMPARE(Input()->cursorPosition(), Caret + (Arrow == Qt::Key_Left ? -1 : 1));
+        }
+        QTest::keyClick(Input(), Qt::Key_Left, Qt::ShiftModifier);
+        QVERIFY(Input()->hasSelectedText());
+        const int ReverseCaret = Input()->cursorPosition();
+        QTest::keyClick(Input(), Qt::Key_Right);
+        QVERIFY(!Input()->hasSelectedText());
+        QCOMPARE(Input()->cursorPosition(), ReverseCaret);
         const auto RepeatKey = [&](Qt::Key Key) {
             QKeyEvent Event(QEvent::KeyPress, Key, Qt::NoModifier, QString{}, true, 1);
             QCoreApplication::sendEvent(Input(), &Event);
@@ -20585,6 +20600,8 @@ private slots:
         QVERIFY(!Rename.findChild<QWidget*>("hc.rename.tokenPanel")->isVisible());
         Save(&Rename, "p5-rename-narrow");
         Rename.resize(1150, Rename.height());
+        QVERIFY(!Rename.findChild<QWidget*>("hc.rename.tokenPanel")->isVisible());
+        Rename.findChild<QPushButton*>("hc.rename.tokenToggle")->click();
         QTRY_VERIFY(Rename.findChild<QWidget*>("hc.rename.tokenPanel")->isVisible());
         Mask->setText(QString(140, QChar('W')) + "_[C]");
         QTRY_VERIFY(Rename.AcceptButton()->isEnabled());
@@ -24388,6 +24405,11 @@ private slots:
         QVERIFY(Mask && Preview && Summary && Order);
         QTRY_VERIFY(Mask->isEnabled()); QTRY_COMPARE(Preview->model()->rowCount(), 4);
         QCOMPARE(Dialog.CancelButton()->text(), QStringLiteral("닫기(&C)"));
+        QCOMPARE(Dialog.AcceptButton()->text(), QStringLiteral("이름 바꾸기(&R)"));
+        QVERIFY(!Dialog.findChild<QWidget*>("hc.rename.tokenPanel")->isVisible());
+        const int ToolHeight = Dialog.findChild<QWidget*>("hc.rename.filter")->height();
+        for (auto* Id : {"hc.rename.mode", "hc.rename.nextError", "hc.rename.orderMenu"})
+            QCOMPARE(Dialog.findChild<QWidget*>(Id)->height(), ToolHeight);
         // Default size: all six columns on one line and the rule cards without a scroll bar, unless the screen caps the
         // window (the VM at DPR 1.5); then it fills the screen in that direction.
         {
@@ -24453,6 +24475,11 @@ private slots:
         Mask->setText("[foo]"); auto* Fix = Dialog.findChild<QPushButton*>("hc.rename.fix"); QTRY_VERIFY(Fix->isVisible());
         QVERIFY(SaveR9Dialog(Dialog, "rename-mask-diagnostic"));
         Fix->click(); QCOMPARE(Mask->text(), QString("[[foo]]")); Mask->undo(); QCOMPARE(Mask->text(), QString("[foo]"));
+        QTest::keyClick(Mask, Qt::Key_H, Qt::AltModifier);
+        QTRY_VERIFY(Dialog.findChild<QWidget*>("hc.rename.replace")->hasFocus());
+        QTest::keyClick(&Dialog, Qt::Key_T, Qt::ControlModifier | Qt::ShiftModifier);
+        QTRY_VERIFY(Dialog.findChild<QWidget*>("hc.rename.tokenPanel")->isVisible());
+        QCOMPARE(Dialog.findChild<QTreeWidget*>("hc.rename.tokens")->header()->defaultAlignment(), Qt::AlignCenter);
         // Tokens go into the last input field and the focus returns there.
         auto* Find = Dialog.findChild<fm::ui::MaskEdit*>("hc.rename.find"); Find->setFocus(); QTRY_VERIFY(Find->hasFocus());
         auto* Tree = Dialog.findChild<QTreeWidget*>("hc.rename.tokens"); QTreeWidgetItem* Extension = nullptr;
@@ -24503,7 +24530,9 @@ private slots:
         QVERIFY(Temp.isValid());
         const auto Restore = qScopeGuard([&] { main_->RestoreWorkspace(Workspace); Settings.Replace(Before); Settings.Commit(); });
         auto Options = Settings.Read(hc::settings::Section::Options).toObject();
-        Options["renameRestoreLast"] = false;
+        Options.remove("renameRestoreLast");
+        Options["renameRecent"] = QJsonArray{QJsonObject{{"grammar", 2}, {"name", "old_[N]"}, {"extension", "bak"},
+            {"find", "old"}, {"replace", "new"}, {"regex", true}}};
         QVERIFY(Settings.Put(hc::settings::Section::Options, Options));
         const auto Folder = Temp.filePath("StreamFab/Youtube Plus");
         QVERIFY(QDir().mkpath(Folder));
@@ -24531,13 +24560,19 @@ private slots:
             if (Item && Item->storageEntry_ && Item->Name_ != "..") Keys.append(hc::workspace::SelectionKey(*Item->storageEntry_));
         }
         QCOMPARE(Keys.size(), Expected.size());
+        QVERIFY(ActivateTestWindow(reinterpret_cast<HWND>(main_->winId())));
+        Panel->sig_NotifyPanelActivated();
+        View->EnsureKeyboardFocusOnView();
         View->RestoreSelection(Keys, Keys.first());
+        QTRY_COMPARE(View->CaptureSelection().size(), Keys.size());
         auto* Command = TyStCommandMgr::GetInstance()->Bridge()->Action("hc.file.batchRename");
         QTRY_VERIFY(Command && Command->isEnabled());
         QTimer Driver;
         QElapsedTimer Clock;
         Clock.start();
+        const QStringList Defaults{"[N]", "[E]", "", "", "0"};
         bool Clicked = false;
+        QStringList InitialFields;
         connect(&Driver, &QTimer::timeout, this, [&] {
             auto* Dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
             if (!Dialog || Dialog->objectName() != "hc.batchRename") return;
@@ -24548,6 +24583,11 @@ private slots:
             auto* Search = Dialog->findChild<QLineEdit*>("hc.rename.find");
             if (Clicked || !Search->isEnabled()) return;
             if (Search->text() != Find) {
+                InitialFields = {Dialog->findChild<QLineEdit*>("hc.rename.mask")->text(),
+                    Dialog->findChild<QLineEdit*>("hc.rename.extension")->text(), Search->text(),
+                    Dialog->findChild<QLineEdit*>("hc.rename.replace")->text(),
+                    QString::number(Dialog->findChild<QCheckBox*>("hc.rename.regex")->isChecked())};
+                if (InitialFields != Defaults) { Dialog->reject(); return; }
                 Search->setText(Find);
                 auto* Replacement = Dialog->findChild<QLineEdit*>("hc.rename.replace");
                 Replacement->setFocus();
@@ -24561,6 +24601,8 @@ private slots:
         });
         Driver.start(25);
         Command->trigger();
+        QTRY_VERIFY(!InitialFields.isEmpty());
+        QCOMPARE(InitialFields, Defaults);
         QTRY_VERIFY(Clicked);
         QTRY_COMPARE_WITH_TIMEOUT(QDir(Folder).entryList(QDir::Files, QDir::Name), Expected, 15000);
         QTRY_COMPARE_WITH_TIMEOUT(names(Model), Expected, 15000);
