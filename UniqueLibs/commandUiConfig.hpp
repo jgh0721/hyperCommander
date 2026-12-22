@@ -313,6 +313,9 @@ inline QString ShortcutCommand(const QKeyEvent& Event, const TyMapShortcutToCMDS
 {
     auto Key = Event.keyCombination();
     if (Values.contains(Key)) return CommandId(Values.value(Key));
+    // Shift와 함께 누른 쉼표와 마침표는 키보드 배열에 따라 부등호로 전달된다.
+    if (Key.keyboardModifiers().testFlag(Qt::ShiftModifier) && (Key.key() == Qt::Key_Less || Key.key() == Qt::Key_Greater))
+        Key = QKeyCombination(Key.keyboardModifiers(), Key.key() == Qt::Key_Less ? Qt::Key_Comma : Qt::Key_Period);
     // Windows marks navigation keys from a numeric keypad as KeypadModifier.
     // Use the configured navigation shortcut unless the keypad has its own one.
     if (Key.keyboardModifiers().testFlag(Qt::KeypadModifier)) {

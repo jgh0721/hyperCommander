@@ -102,6 +102,7 @@ public:
     Q_INVOKABLE void                RefreshVolumeList() const;
     void                            NotifyDriveRemoved(const QString& Root);
 
+    bool                            MoveCurrentTabTo(CmpPanel* Target);
     void                            AddTab(bool Navigate = true);
     hc::workspace::PaneState        CaptureWorkspace(int OnlyTab = -1) const;
     void                            RestoreWorkspace(const hc::workspace::PaneState& Pane, const QJsonObject& Defaults = {});
@@ -220,6 +221,9 @@ private:
     void                            closeTabAt(int Index);
     void                            navigateHistoryIndex(int Index);
     void                            restoreTab(int Index);
+    void                            bindTabViews(const TySpTabState& State);
+    void                            bindSystemView(CViewT* Page);
+    void                            bindTagView(const TySpTabState& State);
     void                            materializeTab(int Index);
     QJsonObject                     workspaceDefaults_;
     void                            updateWorkspaceStatus();

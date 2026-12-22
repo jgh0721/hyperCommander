@@ -243,6 +243,29 @@ void CmpPanel::materializeTab(int Index)
     const bool BoundDefinition = View->SetWorkspaceModel(Model, Proxy, Workspace);
     State->View = View; State->Model = Model; State->ProxyModel = Proxy;
     Model->setProperty("hc.tabId", State->workspace_.id_);
+    connect(Model, &CFSModel::MetadataChanged, Proxy, [Proxy] { Proxy->SetSearch(Proxy->Search(), Proxy->SearchMatch()); });
+    bindTabViews(State);
+    {
+        QSignalBlocker Blocker(ui.tabWidget);
+        const int Current = ui.tabWidget->currentIndex();
+        auto* Placeholder = ui.tabWidget->widget(Index);
+        const auto Title = ui.tabWidget->tabText(Index);
+        const auto Tip = ui.tabWidget->tabToolTip(Index);
+        ui.tabWidget->removeTab(Index); ui.tabWidget->insertTab(Index, View, Title);
+        ui.tabWidget->setTabToolTip(Index, Tip); ui.tabWidget->setCurrentIndex(Current);
+        delete Placeholder;
+    }
+    View->RestoreWorkspaceView(Workspace, BoundDefinition);
+    const auto Color = TyStColorSchemeMgr::GetInstance();
+    View->ApplyColorScheme(Color->Current());
+    View->SetPanelActive(activePanel_);
+    hc::startup::Record("tab.materialized", {{"tab", State->workspace_.id_}});
+}
+
+void CmpPanel::bindTabViews(const TySpTabState& State)
+{
+    auto* View = static_cast<CGridView*>(State->View);
+    auto* Model = static_cast<CFSModel*>(State->Model);
     connect(View, &CViewT::sig_NotifyViewActivated, this, &CmpPanel::sig_NotifyPanelActivated);
     connect(View, &CGridView::sigViewSettingsChanged, this, &CmpPanel::sigViewSettingsChanged);
     connect(View, &CGridView::sigViewSettingsChanged, this, [this, View] {
@@ -299,7 +322,6 @@ void CmpPanel::materializeTab(int Index)
         State->navigationArchive_ = Archive;
         if (vecTabStates.value(ui.tabWidget->currentIndex()) == State) { updateNavigationProgress(); processPanelStatusText(); }
     });
-    connect(Model, &CFSModel::MetadataChanged, Proxy, [Proxy] { Proxy->SetSearch(Proxy->Search(), Proxy->SearchMatch()); });
     connect(Model, &CFSModel::RetryRequested, this, [this, Model] {
         for (int Index = 0; Index < vecTabStates.size(); ++Index)
             if (vecTabStates[Index]->Model == Model) { restoreTab(Index); break; }
@@ -412,21 +434,90 @@ void CmpPanel::materializeTab(int Index)
             processVolumeStatusText(Model->GetRoot());
         }
     });
-    {
-        QSignalBlocker Blocker(ui.tabWidget);
-        const int Current = ui.tabWidget->currentIndex();
-        auto* Placeholder = ui.tabWidget->widget(Index);
-        const auto Title = ui.tabWidget->tabText(Index);
-        const auto Tip = ui.tabWidget->tabToolTip(Index);
-        ui.tabWidget->removeTab(Index); ui.tabWidget->insertTab(Index, View, Title);
-        ui.tabWidget->setTabToolTip(Index, Tip); ui.tabWidget->setCurrentIndex(Current);
-        delete Placeholder;
+}
+
+void CmpPanel::bindSystemView(CViewT* Page)
+{
+    connect(Page, &CViewT::sig_NotifyViewActivated, this, &CmpPanel::sig_NotifyPanelActivated);
+    if (auto* View = qobject_cast<CEnvironmentView*>(Page)) {
+        const auto Refresh = [this, View] {
+            if (retrieveFocusView() != View) return;
+            processPanelStatusText(); ui.lblVolumeStatus->setText(View->SummaryText());
+            emit sigNavigationStateChanged();
+        };
+        connect(View, &CEnvironmentView::sigSummaryChanged, this, Refresh);
+        connect(View, &CEnvironmentView::sigCursorChanged, this, Refresh);
+        connect(View, &CEnvironmentView::sigCommandRequested, this, &CmpPanel::sigEnvironmentCommandRequested);
     }
-    View->RestoreWorkspaceView(Workspace, BoundDefinition);
-    const auto Color = TyStColorSchemeMgr::GetInstance();
-    View->ApplyColorScheme(Color->Current());
-    View->SetPanelActive(activePanel_);
-    hc::startup::Record("tab.materialized", {{"tab", State->workspace_.id_}});
+    if (auto* View = qobject_cast<CRegistryView*>(Page)) {
+        const auto Refresh = [this, View] {
+            if (retrieveFocusView() != View) return;
+            processPanelStatusText(); ui.lblVolumeStatus->setText(View->SummaryText());
+            emit sigNavigationStateChanged();
+        };
+        connect(View, &CRegistryView::sigSummaryChanged, this, Refresh);
+        connect(View, &CRegistryView::sigCursorChanged, this, Refresh);
+        connect(View, &CRegistryView::sigCommandRequested, this, &CmpPanel::sigRegistryCommandRequested);
+    }
+    if (auto* View = qobject_cast<CSystemView*>(Page)) {
+        const auto Refresh = [this, View] {
+            if( retrieveFocusView() != View )
+                return;
+            processPanelStatusText();
+            ui.lblVolumeStatus->setText( View->SummaryText() );
+        };
+        connect( View, &CSystemView::sigSummaryChanged, this, Refresh );
+        connect( View, &CSystemView::sigCursorChanged, this, Refresh );
+    }
+}
+
+void CmpPanel::bindTagView(const TySpTabState& State)
+{
+    auto* View = static_cast<hc::tag::TagView*>(State->SystemView);
+    auto* Native = static_cast<CFSModel*>(State->Model);
+    auto* Grid = static_cast<CGridView*>(State->View);
+    connect(View,&hc::tag::TagView::folderRequested,this,[this,View](const QString& Path) {
+        if (TagEditor()==View) ChangeCurrentPath(Path,{});
+    });
+    connect(View,&hc::tag::TagView::selectionChanged,this,&CmpPanel::sigNavigationStateChanged);
+    View->setProperty("fromLeft",objectName()=="cmpLeftPanel");
+    const auto Locate=[Native](const QString& Path) {
+        for (int I=0;I<Native->rowCount();++I) {
+            const auto At=Native->index(I,0);
+            const auto Item=Native->GetFileInfo(At);
+            if (Item && Item->Name_!=".." && QDir::cleanPath(Native->GetFileFullPath(At))==Path) return At;
+        }
+        return QModelIndex{};
+    };
+    connect(View,&hc::tag::TagView::renameRequested,this,[View,Locate](const QString& Path,const QString& Name) {
+        auto* Bridge=TyStCommandMgr::GetInstance()->Bridge();
+        const auto At=Locate(Path);
+        if (Bridge && At.isValid()) Bridge->RenameTagFile(View,At,Name);
+        else View->FinishRename(hc::ui::InlineRenameResult::Failed);
+    });
+    connect(View,&hc::tag::TagView::fileRequested,this,[this,View,Grid,Locate,Native](const QString& Action,const QStringList& Files,const QPoint& Point) {
+        if (Files.isEmpty() || TagEditor()!=View) return;
+        auto* Bridge=TyStCommandMgr::GetInstance()->Bridge();
+        if (!Bridge) return;
+        if (Action=="shell") Grid->OpenShellMenuAt(Files,Point);
+        else if (Action=="properties") Bridge->ShowProperties(Files);
+        else if (Action=="hc.file.batchRename") Bridge->PromptFileTools(true,Native->index(0,0),{},View);
+        else if (Action=="reveal") {
+            const auto At=Locate(Files.first());
+            const auto Entry=At.isValid() ? Native->GetFileInfo(At) : nullptr;
+            if (!Entry || !Entry->storageEntry_) return;
+            const auto Focus=hc::workspace::SelectionKey(*Entry->storageEntry_);
+            if (HideSystemView()) Grid->RestoreSelection({},Focus);
+        }
+    });
+    View->ApplyColorScheme(TyStColorSchemeMgr::GetInstance()->Current());
+    connect(View,&CViewT::sig_NotifyViewActivated,this,&CmpPanel::sig_NotifyPanelActivated);
+    connect(View,&hc::tag::TagView::detailRequested,this,[this,View](bool On) {
+        emit sigTagDetailRequested(View,On);
+    });
+    connect(View,&hc::tag::TagView::summaryChanged,this,[this,View] {
+        if (retrieveFocusView()==View) processPanelStatusText();
+    });
 }
 
 void CmpPanel::NotifyDriveRemoved(const QString& Root)
@@ -738,6 +829,49 @@ void CmpPanel::NextTab()
         ui.tabWidget->setCurrentIndex( Current + 1 );
 }
 
+bool CmpPanel::MoveCurrentTabTo(CmpPanel* Target)
+{
+    const auto State = retrieveFocusState();
+    if (!Target || !State || !State->View) return false;
+    if (Target == this) return true;
+    if (Target->TabCount() >= 64) return false;
+
+    // 마지막 탭도 원본을 옮긴다. 새 탭의 삽입 위치는 설정에 따라 달라진다.
+    if (TabCount() == 1) AddTab();
+    const int From = vecTabStates.indexOf(State);
+    if (From < 0 || TabCount() <= 1) return false;
+    auto* Page = ui.tabWidget->widget(From);
+    const auto Title = ui.tabWidget->tabText(From);
+    const auto Tip = ui.tabWidget->tabToolTip(From);
+    {
+        QSignalBlocker SourceBlock(ui.tabWidget), TargetBlock(Target->ui.tabWidget);
+        ui.tabWidget->removeTab(From);
+        vecTabStates.removeAt(From);
+        Target->vecTabStates.append(State);
+        const int To = Target->ui.tabWidget->addTab(Page, Title);
+        Target->ui.tabWidget->setTabToolTip(To, Tip);
+        Target->ui.tabWidget->setCurrentIndex(To);
+
+        // 시스템 보기에 가려진 목록도 같은 탭에 속한다. 모델과 뷰 사이의 연결은 유지한다.
+        State->Model->disconnect(this);
+        for (auto* View : {State->View, State->SystemView, State->QuickView}) {
+            if (!View) continue;
+            View->disconnect(this);
+            if (View != Page) View->setParent(Page->parentWidget());
+        }
+        Target->bindTabViews(State);
+        if (Target->TagEditor(To)) Target->bindTagView(State);
+        else if (State->SystemView) Target->bindSystemView(State->SystemView);
+        if (State->QuickView)
+            connect(State->QuickView, &CViewT::sig_NotifyViewActivated, Target, &CmpPanel::sig_NotifyPanelActivated);
+    }
+    on_tabWidget_currentChanged(CurrentTabIndex());
+    Target->on_tabWidget_currentChanged(Target->CurrentTabIndex());
+    Target->SetFocusView(Target->CurrentTabIndex());
+    emit Target->sigViewSettingsChanged();
+    return true;
+}
+
 void CmpPanel::CloseTab()
 {
     const int Current = CurrentTabIndex();
@@ -879,15 +1013,7 @@ CEnvironmentView* CmpPanel::ShowEnvironmentView()
     if (State->SystemView && !HideSystemView(Index)) return nullptr;
     StopEverythingSearch(false);
     auto* View = new CEnvironmentView; View->SetPanelActive(activePanel_);
-    connect(View, &CViewT::sig_NotifyViewActivated, this, &CmpPanel::sig_NotifyPanelActivated);
-    const auto Refresh = [this, View] {
-        if (retrieveFocusView() != View) return;
-        processPanelStatusText(); ui.lblVolumeStatus->setText(View->SummaryText());
-        emit sigNavigationStateChanged();
-    };
-    connect(View, &CEnvironmentView::sigSummaryChanged, this, Refresh);
-    connect(View, &CEnvironmentView::sigCursorChanged, this, Refresh);
-    connect(View, &CEnvironmentView::sigCommandRequested, this, &CmpPanel::sigEnvironmentCommandRequested);
+    bindSystemView(View);
     State->SystemView = View; replacePage(Index, View); applySystemTitle(Index);
     syncPanelChrome(); processPanelStatusText(); processVolumeStatusText({});
     if (!restoringSystem_) { emit sig_NotifyPanelActivated(); SetFocusView(Index); emit sigViewSettingsChanged(); }
@@ -907,15 +1033,7 @@ CRegistryView* CmpPanel::ShowRegistryView()
     if (State->SystemView && !HideSystemView(Index)) return nullptr;
     StopEverythingSearch(false);
     auto* View = new CRegistryView; View->SetPanelActive(activePanel_);
-    connect(View, &CViewT::sig_NotifyViewActivated, this, &CmpPanel::sig_NotifyPanelActivated);
-    const auto Refresh = [this, View] {
-        if (retrieveFocusView() != View) return;
-        processPanelStatusText(); ui.lblVolumeStatus->setText(View->SummaryText());
-        emit sigNavigationStateChanged();
-    };
-    connect(View, &CRegistryView::sigSummaryChanged, this, Refresh);
-    connect(View, &CRegistryView::sigCursorChanged, this, Refresh);
-    connect(View, &CRegistryView::sigCommandRequested, this, &CmpPanel::sigRegistryCommandRequested);
+    bindSystemView(View);
     State->SystemView = View; replacePage(Index, View); applySystemTitle(Index);
     syncPanelChrome(); processPanelStatusText(); processVolumeStatusText({});
     if (!restoringSystem_) { emit sig_NotifyPanelActivated(); SetFocusView(Index); emit sigViewSettingsChanged(); }
@@ -994,15 +1112,7 @@ CSystemView* CmpPanel::ShowSystemView( int Kind )
     StopEverythingSearch( false );
     auto* View = new CSystemView( Kind == 1 ? CSystemView::Kind::Services : CSystemView::Kind::Processes, nullptr, restoringSystem_ );
     View->SetPanelActive( activePanel_ );
-    connect( View, &CViewT::sig_NotifyViewActivated, this, &CmpPanel::sig_NotifyPanelActivated );
-    const auto Refresh = [this, View] {
-        if( retrieveFocusView() != View )
-            return;
-        processPanelStatusText();
-        ui.lblVolumeStatus->setText( View->SummaryText() );
-    };
-    connect( View, &CSystemView::sigSummaryChanged, this, Refresh );
-    connect( View, &CSystemView::sigCursorChanged, this, Refresh );
+    bindSystemView(View);
     State->SystemView = View;
     replacePage( Index, View );
     applySystemTitle( Index );
@@ -1126,52 +1236,11 @@ hc::tag::TagView* CmpPanel::ShowTagView()
         Sync->stop();
         Native->Refresh();
     });
-    connect(View,&hc::tag::TagView::folderRequested,this,[this,View](const QString& Path) {
-        if (TagEditor()==View) ChangeCurrentPath(Path,{});
-    });
-    connect(View,&hc::tag::TagView::selectionChanged,this,&CmpPanel::sigNavigationStateChanged);
-    View->setProperty("fromLeft",objectName()=="cmpLeftPanel");
+    State->SystemView=View;
+    bindTagView(State);
     const auto Key=View->Model()->Keys().join("|");
     const auto Columns=State->View->property("tagColumnSets").toJsonObject()[Key].toObject();
     View->RestoreState(Columns.contains("columnSet") ? Columns : QJsonObject{{"columns",Columns}});
-    const auto Locate=[Native](const QString& Path) {
-        for (int I=0;I<Native->rowCount();++I) {
-            const auto At=Native->index(I,0);
-            const auto Item=Native->GetFileInfo(At);
-            if (Item && Item->Name_!=".." && QDir::cleanPath(Native->GetFileFullPath(At))==Path) return At;
-        }
-        return QModelIndex{};
-    };
-    connect(View,&hc::tag::TagView::renameRequested,this,[View,Locate](const QString& Path,const QString& Name) {
-        auto* Bridge=TyStCommandMgr::GetInstance()->Bridge();
-        const auto At=Locate(Path);
-        if (Bridge && At.isValid()) Bridge->RenameTagFile(View,At,Name);
-        else View->FinishRename(hc::ui::InlineRenameResult::Failed);
-    });
-    connect(View,&hc::tag::TagView::fileRequested,this,[this,View,Grid,Locate,Native](const QString& Action,const QStringList& Files,const QPoint& Point) {
-        if (Files.isEmpty() || TagEditor()!=View) return;
-        auto* Bridge=TyStCommandMgr::GetInstance()->Bridge();
-        if (!Bridge) return;
-        if (Action=="shell") Grid->OpenShellMenuAt(Files,Point);
-        else if (Action=="properties") Bridge->ShowProperties(Files);
-        else if (Action=="hc.file.batchRename") Bridge->PromptFileTools(true,Native->index(0,0),{},View);
-        else if (Action=="reveal") {
-            const auto At=Locate(Files.first());
-            const auto Entry=At.isValid() ? Native->GetFileInfo(At) : nullptr;
-            if (!Entry || !Entry->storageEntry_) return;
-            const auto Focus=hc::workspace::SelectionKey(*Entry->storageEntry_);
-            if (HideSystemView()) Grid->RestoreSelection({},Focus);
-        }
-    });
-    View->ApplyColorScheme(TyStColorSchemeMgr::GetInstance()->Current());
-    connect(View,&CViewT::sig_NotifyViewActivated,this,&CmpPanel::sig_NotifyPanelActivated);
-    connect(View,&hc::tag::TagView::detailRequested,this,[this,View](bool On) {
-        emit sigTagDetailRequested(View,On);
-    });
-    connect(View,&hc::tag::TagView::summaryChanged,this,[this,View] {
-        if (retrieveFocusView()==View) processPanelStatusText();
-    });
-    State->SystemView=View;
     if (!restoringSystem_ && hc::settings::AppSettings().Read(hc::settings::Section::General).toObject()["tags"].toObject()["edit"].toObject()["layout"].toInt()==1)
         View->RestoreState({{"layout","two"}});
     replacePage(Index,View);
@@ -1273,6 +1342,14 @@ void CmpPanel::ToggleTagDetail(hc::tag::TagView* Source,bool On)
     if (!On || !OpenTagDetailView(CurrentTabIndex(),Source)) Source->SetDetail(false);
 }
 
+// 상세 보기의 원본과 연결은 탭을 옮겨도 유지되므로 이벤트 시점의 패널을 찾는다.
+static CmpPanel* detailPanel(QWidget* Detail)
+{
+    for (auto* Parent = Detail->parentWidget(); Parent; Parent = Parent->parentWidget())
+        if (auto* Panel = qobject_cast<CmpPanel*>(Parent)) return Panel;
+    return nullptr;
+}
+
 hc::tag::TagDetailView* CmpPanel::OpenTagDetailView(int Index,hc::tag::TagView* Source)
 {
     if (!Source || Index<0 || Index>=vecTabStates.size()) return nullptr;
@@ -1285,20 +1362,18 @@ hc::tag::TagDetailView* CmpPanel::OpenTagDetailView(int Index,hc::tag::TagView* 
     Detail->ApplyColorScheme(TyStColorSchemeMgr::GetInstance()->Current());
     State->QuickView=Detail;
     connect(Detail,&CViewT::sig_NotifyViewActivated,this,&CmpPanel::sig_NotifyPanelActivated);
-    connect(Detail,&hc::tag::TagDetailView::closeRequested,this,[this,Detail] {
-        for (int I=0;I<vecTabStates.size();++I)
-            if (TagDetail(I)==Detail) { CloseQuickView(I); break; }
+    connect(Detail, &hc::tag::TagDetailView::closeRequested, Detail, [Detail] {
+        if (auto* Panel = detailPanel(Detail))
+            for (int I = 0; I < Panel->TabCount(); ++I)
+                if (Panel->TagDetail(I) == Detail) { Panel->CloseQuickView(I); break; }
     });
-    connect(Detail,&hc::tag::TagDetailView::statusChanged,Detail,[this,Detail] {
-        if (TagDetail()==Detail) processPanelStatusText();
-    });
-    connect(Source,&hc::tag::TagView::navigating,Detail,&QWidget::setDisabled);
-    connect(Source,&hc::tag::TagView::selectionChanged,Detail,[this,Detail] {
-        if (retrieveFocusView()==Detail) processPanelStatusText();
-    });
-    connect(Source,&hc::tag::TagView::summaryChanged,Detail,[this,Detail] {
-        if (retrieveFocusView()==Detail) processPanelStatusText();
-    });
+    const auto Refresh = [Detail] {
+        if (auto* Panel = detailPanel(Detail); Panel && Panel->TagDetail() == Detail) Panel->processPanelStatusText();
+    };
+    connect(Detail, &hc::tag::TagDetailView::statusChanged, Detail, Refresh);
+    connect(Source, &hc::tag::TagView::navigating, Detail, &QWidget::setDisabled);
+    connect(Source, &hc::tag::TagView::selectionChanged, Detail, Refresh);
+    connect(Source, &hc::tag::TagView::summaryChanged, Detail, Refresh);
     replacePage(Index,Detail);
     updateWorkspaceStatus();
     syncPanelChrome();
@@ -1329,8 +1404,11 @@ CEnvironmentDetailView* CmpPanel::OpenEnvironmentDetailView(int TabIndex, CEnvir
     auto* Detail = new CEnvironmentDetailView; State->QuickView = Detail;
     connect(Detail, &CViewT::sig_NotifyViewActivated, this, &CmpPanel::sig_NotifyPanelActivated);
     replacePage(TabIndex, Detail); Detail->SetSource(Source);
-    connect(Source, &CEnvironmentView::sigCursorChanged, Detail, [this, Detail] {
-        if (retrieveFocusView() == Detail) { syncPanelChrome(); processPanelStatusText(); }
+    connect(Source, &CEnvironmentView::sigCursorChanged, Detail, [Detail] {
+        if (auto* Panel = detailPanel(Detail); Panel && Panel->retrieveFocusView() == Detail) {
+            Panel->syncPanelChrome();
+            Panel->processPanelStatusText();
+        }
     });
     updateWorkspaceStatus(); syncPanelChrome(); return Detail;
 }
@@ -1344,8 +1422,11 @@ CRegistryDetailView* CmpPanel::OpenRegistryDetailView(int TabIndex, CRegistryVie
     auto* Detail = new CRegistryDetailView; State->QuickView = Detail;
     connect(Detail, &CViewT::sig_NotifyViewActivated, this, &CmpPanel::sig_NotifyPanelActivated);
     replacePage(TabIndex, Detail); Detail->SetSource(Source);
-    connect(Source, &CRegistryView::sigCursorChanged, Detail, [this, Detail] {
-        if (retrieveFocusView() == Detail) { syncPanelChrome(); processPanelStatusText(); }
+    connect(Source, &CRegistryView::sigCursorChanged, Detail, [Detail] {
+        if (auto* Panel = detailPanel(Detail); Panel && Panel->retrieveFocusView() == Detail) {
+            Panel->syncPanelChrome();
+            Panel->processPanelStatusText();
+        }
     });
     updateWorkspaceStatus(); syncPanelChrome(); return Detail;
 }

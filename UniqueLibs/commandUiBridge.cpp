@@ -1104,6 +1104,16 @@ Result<CommandOutcome> CommandUiBridge::execute(const CommandInvocation& Invocat
         else activePanel_->ShowSystemView(Invocation.id_ == "hc.navigate.systemServices" ? 1 : 0);
         return CommandOutcome{};
     }
+    if (Invocation.id_ == "hc.tab.moveToLeft" || Invocation.id_ == "hc.tab.moveToRight")
+    {
+        auto* Model = findModel(Invocation.context_.tabId_);
+        auto* Source = systemTabCommand(Invocation) ? activePanel_.data() : PanelOf(Model);
+        if (!Source || (Model && PanelModel(Source) != Model)) return Error{ErrorCategory::Cancelled, "tab-not-active"};
+        auto* Target = main_->findChild<CmpPanel*>(Invocation.id_ == "hc.tab.moveToLeft" ? "cmpLeftPanel" : "cmpRightPanel");
+        if (!Source->MoveCurrentTabTo(Target)) return Error{ErrorCategory::Unavailable, "tab-move-unavailable"};
+        bindModels();
+        return CommandOutcome{};
+    }
     if (systemTabCommand(Invocation))
     {
         const auto& Id = Invocation.id_;

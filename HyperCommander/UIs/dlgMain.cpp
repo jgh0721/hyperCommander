@@ -774,7 +774,7 @@ bool QMainUI::eventFilter( QObject* Object, QEvent* Event )
             auto* Key = static_cast<QKeyEvent*>(Event);
             auto* Commands = TyStCommandMgr::GetInstance();
             const auto Id = hc::ui::ShortcutCommand(*Key, Commands->Retrieve());
-            if (Id == "hc.tab.close" || Id == "hc.navigate.favorites") {
+            if (Id == "hc.tab.close" || Id == "hc.tab.moveToLeft" || Id == "hc.tab.moveToRight" || Id == "hc.navigate.favorites") {
                 if (Event->type() == QEvent::KeyPress) Commands->ProcessKeyPressEvent(Key, {});
                 Key->accept();
                 return true;

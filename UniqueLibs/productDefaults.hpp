@@ -80,6 +80,10 @@ DECLARE_CMD( BuiltInCMD_Tab_Prev,                 QObject::tr( "탭" ),     "hc.
              Qt::ControlModifier | Qt::ShiftModifier | Qt::Key_Backtab, QObject::tr( "이전 탭" ) );
 DECLARE_CMD( BuiltInCMD_Tab_Next,                 QObject::tr( "탭" ),     "hc.tab.next",
              Qt::ControlModifier | Qt::Key_Tab,                         QObject::tr( "다음 탭" ) );
+DECLARE_CMD( BuiltInCMD_Tab_MoveToLeft, QObject::tr( "탭" ), "hc.tab.moveToLeft",
+             Qt::ControlModifier | Qt::AltModifier | Qt::ShiftModifier | Qt::Key_Comma, QObject::tr( "현재 탭을 왼쪽 패널로 이동" ) );
+DECLARE_CMD( BuiltInCMD_Tab_MoveToRight, QObject::tr( "탭" ), "hc.tab.moveToRight",
+             Qt::ControlModifier | Qt::AltModifier | Qt::ShiftModifier | Qt::Key_Period, QObject::tr( "현재 탭을 오른쪽 패널로 이동" ) );
 DECLARE_CMD( BuiltInCMD_Tab_Close,                QObject::tr( "탭" ),     "hc.tab.close",
              Qt::ControlModifier | Qt::Key_W,                           QObject::tr( "탭 닫기" ) );
 
@@ -559,6 +563,8 @@ inline const QVector<TyHC_COMMAND> GlobalBuiltInCMDs = [] {
     BuiltInCMD_Tab_New,
     BuiltInCMD_Tab_Prev,
     BuiltInCMD_Tab_Next,
+    BuiltInCMD_Tab_MoveToLeft,
+    BuiltInCMD_Tab_MoveToRight,
     BuiltInCMD_Tab_Close,
 
     BuiltInCMD_Src_QuickView,
@@ -865,6 +871,8 @@ namespace hc::defaults
                  { "hc.tab.new" },
                  { "hc.tab.close" },
                  { "hc.tab.next" },
+                 { "hc.tab.moveToLeft" },
+                 { "hc.tab.moveToRight" },
                  { "hc.tab.previous" },
                  { "hc.view.columns" },
                  { "hc.viewer.open",          1, { { "requestToken", { ParameterType::String, false } } } },
