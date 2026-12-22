@@ -258,7 +258,7 @@ namespace hc::search
             Add("모두 선택","all",{},"Ctrl+A");
             Menu->addSeparator();
             Sub("경로 복사",12);
-            Add("검색어 지우기","clear",{},"Esc");
+            Add("검색 초기화","resetSearch",{},"Esc");
             break;
         case 2:
             Check(Add("필터 창","filter"),buttons_["filter"]->isChecked());
@@ -515,6 +515,7 @@ namespace hc::search
             }
             complete(true);
         }
+        else if (Id == "resetSearch") resetSearch();
         else if (Id == "clear") {
             edit_->clear();
             edit_->setFocus();

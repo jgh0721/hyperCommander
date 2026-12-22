@@ -54,10 +54,9 @@ void WindowTests::completionKeys()
     QTRY_VERIFY(Popup->isVisible());
     QTest::keyClick(Edit,Qt::Key_Escape);
     QVERIFY(!Popup->isVisible());
-    QCOMPARE(Edit->text(),"2026 ext:pdf");
-    QTest::keyClick(Edit,Qt::Key_Escape);
     QCOMPARE(Edit->text(),QString{});
-    QTRY_COMPARE(Window.Session()->Status(),State::Results);
+    QCOMPARE(Window.Session()->Status(),State::Idle);
+    QVERIFY(Window.isVisible());
     commit(Edit,"2026 dc:");
     QVERIFY(Popup->isVisible());
     QVERIFY(Popup->Items().first().disabled_);

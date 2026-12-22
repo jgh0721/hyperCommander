@@ -97,6 +97,9 @@ namespace hc::search
         void refine();
         void beginSearch(bool Now);
         void escape();
+        void resetSearch();
+        void searchDefaults();
+        void readQuery(bool Now);
         void showMenu(int Index);
         void context(int Column, QPoint Global);
         void fileAction(const QString& Id, QString PreviewPath = {});

@@ -52,6 +52,9 @@ void WindowTests::editing()
     Edit->selectAll();
     QTest::keyClicks(Edit,"2026");
     QTest::keyClick(Edit,Qt::Key_Escape);
+    QCOMPARE(Session->Status(),State::Idle);
+    QCOMPARE(Session->Cache().Total(),0u);
+    Edit->setText("2026");
     QTest::keyClick(Edit,Qt::Key_Return);
     QVERIFY(Session->Status() != State::Waiting);
     QTRY_COMPARE(Session->Status(),State::Results);
@@ -98,6 +101,7 @@ void WindowTests::shortcuts()
     QCOMPARE(Window.Query(),"2026");
     QTest::keyClick(Edit,Qt::Key_Escape);
     QCOMPARE(Window.Query(),QString{});
+    for (auto Id : {"case","word","path","regex"}) QVERIFY(!Window.findChild<QToolButton*>(Id)->isChecked());
 }
 
 void WindowTests::save()

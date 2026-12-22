@@ -14,7 +14,7 @@ namespace hc::search
     public:
         explicit RefineBar(QWidget* Parent);
         void Toggle();
-        void Escape();
+        void Reset();
         void Update(const QString& Query, const QList<qsizetype>& Counts, qsizetype Remaining,
             RefinePlan::Action Mode, bool Fetching, const QString& Error);
         RefineStack& Stack() { return stack_; }

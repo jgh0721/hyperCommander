@@ -6,6 +6,7 @@
 #include "searchStyle.hpp"
 #include "queryCompleter.hpp"
 #include "refineBar.hpp"
+#include <QShortcut>
 #include "resultView.hpp"
 #include "runtime/hcBridge.hpp"
 #include "runtime/fontBinding.hpp"
@@ -175,20 +176,16 @@ namespace hc::search
             });
         }
         if (services_.settings_) prefs_ = services_.settings_->Current();
-        const auto Options = prefs_.pages_["search"].toObject();
+        searchDefaults();
         const auto Last = prefs_.pages_["layout"].toObject();
         if (prefs_.pages_["dock"].toObject()["restore"].toBool() && !Last["geometry"].toString().isEmpty())
             restoreGeometry(QByteArray::fromBase64(Last["geometry"].toString().toLatin1()));
         const bool Restore = prefs_.pages_["general"].toObject()["open"] == "last" && !Last["lastQuery"].toString().isEmpty();
-        options_ = Restore ? Last["lastOptions"].toInt() : Options["options"].toInt();
-        content_ = Restore ? Last["lastContent"].toBool() : Options["content"].toBool();
-        input_.limit_ = Options["pageSize"].toInt(1000);
-        input_.hide_ = Options["hideInaccessible"].toBool(true);
-        input_.allowFallback_ = services_.automatic_ && Options["everythingFallback"].toBool();
-        input_.descending_ = Options["descending"].toBool();
-        const auto Sort = QStringList{"name", "path", "size", "modified"}.indexOf(Options["sort"].toString());
-        if (Sort >= 0) input_.sort_ = index::SortColumn(Sort);
-        scope_ = Restore ? Last["lastScope"].toString() : Options["scope"].toString();
+        if (Restore) {
+            options_ = Last["lastOptions"].toInt();
+            content_ = Last["lastContent"].toBool();
+            scope_ = Last["lastScope"].toString();
+        }
         session_ = new IndexSession(services_.open_, this);
         buildMenus(Layout);
         buildBar(Layout);
@@ -197,6 +194,9 @@ namespace hc::search
         edit_->installEventFilter(this);
         buildCompletion();
         bindKeys();
+        auto* Escape = new QShortcut(QKeySequence(Qt::Key_Escape),this);
+        Escape->setAutoRepeat(false);
+        connect(Escape,&QShortcut::activated,this,&SearchWindow::escape);
         connect(session_, &IndexSession::changed, this, [this] {
             const auto Stats = session_->Stats();
             if (Stats["volumes"].isArray()) services_.volumes_ = Stats["volumes"].toArray();
@@ -248,6 +248,20 @@ namespace hc::search
         });
     }
 
+    void SearchWindow::searchDefaults()
+    {
+        const auto Options = prefs_.pages_["search"].toObject();
+        options_ = Options["options"].toInt();
+        content_ = Options["content"].toBool();
+        scope_ = Options["scope"].toString();
+        input_.limit_ = Options["pageSize"].toInt(1000);
+        input_.hide_ = Options["hideInaccessible"].toBool(true);
+        input_.allowFallback_ = services_.automatic_ && Options["everythingFallback"].toBool();
+        input_.descending_ = Options["descending"].toBool();
+        const auto Sort = QStringList{"name", "path", "size", "modified"}.indexOf(Options["sort"].toString());
+        input_.sort_ = Sort >= 0 ? index::SortColumn(Sort) : index::SortColumn::Name;
+    }
+
     void SearchWindow::Present(const Launch& Request, bool AllVolumes)
     {
         if (Request.query_) query_ = *Request.query_;
@@ -297,7 +311,9 @@ namespace hc::search
 
     void SearchWindow::keyPressEvent(QKeyEvent* Event)
     {
-        if (Event->key() == Qt::Key_Escape && !edit_->Composing() && !refine_->Edit()->Composing()) escape();
+        if (Event->key() == Qt::Key_Escape && Event->modifiers() == Qt::NoModifier) {
+            if (!Event->isAutoRepeat()) escape();
+        }
         else if (!edit_->Composing() && results_->Navigate(Event)) Event->accept();
         else QWidget::keyPressEvent(Event);
     }

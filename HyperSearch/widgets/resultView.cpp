@@ -159,6 +159,10 @@ namespace hc::search
             right_ = tr("이름순");
         }
         if (Steps && Status == State::Results) left_ += tr(" · 결과 안에서 %1단계").arg(Steps);
+        if (Status == State::Idle && !Cache.Received()) {
+            left_.clear();
+            right_.clear();
+        }
         foot_->setAccessibleName(left_ + ' ' + right_);
         foot_->update();
         requestPage();

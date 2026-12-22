@@ -145,7 +145,7 @@ namespace hc::search
         P.setFont(Small);
         P.setPen(C[T::Fg3]);
         int X = 17;
-        for (const auto& Label : {tr("↑↓ 고르기"),tr("Tab 완성"),tr("Enter 검색"),tr("Esc 닫기")}) {
+        for (const auto& Label : {tr("↑↓ 고르기"),tr("Tab 완성"),tr("Enter 검색"),tr("Esc 초기화")}) {
             P.drawText(QRect(X,Footer.y()+1,Right-X,23),Qt::AlignVCenter,Label);
             X += P.fontMetrics().horizontalAdvance(Label)+16;
         }
@@ -195,7 +195,6 @@ namespace hc::search
     {
         if (!isVisible() || Event->modifiers() != Qt::NoModifier) return false;
         switch (Event->key()) {
-        case Qt::Key_Escape: emit dismissed(); break;
         case Qt::Key_Down: case Qt::Key_Up: {
             const int N = int(items_.size());
             current_ = (current_ + (Event->key() == Qt::Key_Down ? 1 : N-1)) % N;

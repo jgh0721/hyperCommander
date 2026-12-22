@@ -342,13 +342,10 @@ void WindowTests::dockBehavior()
         QCOMPARE(Manager->expandedAutoHideDockWidget(),Preview);
         QTest::keyClick(&Window,Qt::Key_Escape);
         QVERIFY(!Manager->expandedAutoHideDockWidget());
-        QVERIFY(!Bar->Edit()->text().isEmpty());
-        QTest::keyClick(Bar->Edit(),Qt::Key_Escape);
         QVERIFY(Bar->Edit()->text().isEmpty());
-        QVERIFY(Bar->isVisible());
-        QTest::keyClick(Bar->Edit(),Qt::Key_Escape);
         QVERIFY(!Bar->isVisible());
-        QCOMPARE(Edit->text(),"pdf");
+        QVERIFY(Edit->text().isEmpty());
+        QVERIFY(Window.Session()->Cache().Rows().isEmpty());
         Manager->expandAutoHide(Preview);
         QTest::mouseClick(Edit,Qt::LeftButton);
         QVERIFY(!Manager->expandedAutoHideDockWidget());
@@ -421,7 +418,11 @@ void WindowTests::stagePaging()
             QTRY_COMPARE(Queries->load(),2);
             QTest::keyClick(Bar->Edit(),Qt::Key_Escape);
             QTRY_COMPARE(Stops->load(),1);
+            QCOMPARE(Cache.Received(),0u);
+            QCOMPARE(Window.Session()->Status(),IndexSession::State::Idle);
+            Window.Present({Launch::Action::Show,"file"});
             QTRY_COMPARE(Cache.Received(),60u);
+            Button("refine")->click();
         }
         commitText(Bar->Edit(),"part");
         if (Content) {

@@ -23,7 +23,7 @@ namespace hc::search
         edit_->installEventFilter(this);
         auto* Close = new BarButton(this,"endRefine",{},24,24,BarButton::Flat);
         Close->glyph_ = G::Close;
-        Close->setToolTip(tr("결과 안에서 찾기 끝내기 (Esc)"));
+        Close->setToolTip(tr("결과 안에서 찾기 끝내기"));
         close_ = Close;
         fetch_ = new BarButton(this,"fetchAll",tr("끝까지 받기"),100,24);
         connect(fetch_,&QAbstractButton::clicked,this,&RefineBar::fetch);
@@ -48,10 +48,11 @@ namespace hc::search
         emit changed();
     }
 
-    void RefineBar::Escape()
+    void RefineBar::Reset()
     {
-        if (stack_.Editing().isEmpty()) Toggle();
-        else { stack_.Edit({}); sync(); }
+        stack_.Close();
+        edit_->clear();
+        hide();
     }
 
     bool RefineBar::eventFilter(QObject* Target, QEvent* Event)

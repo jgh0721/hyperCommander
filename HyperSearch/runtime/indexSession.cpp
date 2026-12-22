@@ -214,6 +214,10 @@ namespace hc::search
     {
         invalidate();
         cache_.Cancel();
+        everything_ = false;
+        attempt_ = 0;
+        elapsed_ = 0;
+        detail_.clear();
         setState(State::Idle);
     }
 

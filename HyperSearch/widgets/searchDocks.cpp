@@ -236,12 +236,30 @@ namespace hc::search
 
     void SearchWindow::escape()
     {
-        if (popup_->isVisible()) hideCompletion();
-        else if (docks_->expandedAutoHideDockWidget()) {
-            docks_->expandAutoHide(nullptr);
-            updateDocks();
-        } else if (refine_->Stack().IsOpen()) refine_->Escape();
-        else run("clear");
+        if (edit_->Composing() || refine_->Edit()->Composing() || QApplication::activePopupWidget()) return;
+        if (session_->Status() == IndexSession::State::Idle && !session_->Cache().Received()
+            && edit_->text().isEmpty() && chips_.isEmpty() && !refine_->Stack().IsOpen()
+            && !popup_->isVisible() && !docks_->expandedAutoHideDockWidget()) {
+            close();
+            return;
+        }
+        resetSearch();
+    }
+
+    void SearchWindow::resetSearch()
+    {
+        if (docks_->expandedAutoHideDockWidget()) docks_->expandAutoHide(nullptr);
+        refine_->Reset();
+        results_->Model()->SetSteps({});
+        fetching_ = remote_ = pendingSearch_ = false;
+        searchDefaults();
+        edit_->clear();
+        // 빈 검색을 실행하면 전체 목록을 다시 받으므로 입력 상태만 갱신한다.
+        readQuery(true);
+        refine_->Stack().SetBase(input_.query_);
+        session_->Cancel();
+        SetConditions({});
+        edit_->setFocus();
     }
 
     void SearchWindow::setGroups()

@@ -37,6 +37,11 @@ namespace hc::search
     void ResultCache::Cancel()
     {
         ++generation_;
+        rows_.clear();
+        projection_.reset();
+        visible_ = {};
+        revision_ = total_ = offset_ = 0;
+        approximate_ = stale_ = false;
         state_ = State::Cancelled;
     }
 

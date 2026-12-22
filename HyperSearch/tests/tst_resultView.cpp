@@ -257,6 +257,45 @@ void WindowTests::volume()
     QCOMPARE(Outside,0);
 }
 
+void WindowTests::escapeReset()
+{
+    WindowFixture Fixture;
+    SearchWindow Window(Fixture.Services());
+    QSignalSpy Closed(&Window,&SearchWindow::closed);
+    Window.Present({Launch::Action::Show,"2026"});
+    QTRY_VERIFY(Window.isActiveWindow());
+    QTRY_COMPARE(Window.Session()->Status(),State::Results);
+    auto* View = Window.findChild<ResultView*>();
+    auto* Grid = View->findChild<fm::filelist::FileListView*>();
+    auto* Edit = Window.findChild<QWidget*>("query");
+    Window.SetConditions({{"수정","올해","dm:thisyear"}});
+    QVERIFY(Window.findChild<QWidget*>("chip"));
+    Window.Select(0);
+    Grid->focusProxy()->setFocus();
+    QTest::keyClick(Grid->focusProxy(),Qt::Key_Escape);
+    QVERIFY(Window.isVisible());
+    QVERIFY(Window.Query().isEmpty());
+    QVERIFY(!Window.findChild<QWidget*>("chip"));
+    QCOMPARE(View->Model()->rowCount(),0);
+    QVERIFY(View->Selected().isEmpty());
+    QCOMPARE(Window.Session()->Status(),State::Idle);
+    QTRY_VERIFY(Edit->hasFocus());
+    QTest::keyClick(Edit,Qt::Key_Escape);
+    QVERIFY(!Window.isVisible());
+    QCOMPARE(Closed.count(),1);
+
+    Window.SetResident(true);
+    Window.Present({Launch::Action::Show,QString{}});
+    QTRY_VERIFY(Window.isActiveWindow());
+    QTRY_COMPARE(Window.Session()->Status(),State::Results);
+    QTest::keyClick(Edit,Qt::Key_Escape);
+    QCOMPARE(View->Model()->rowCount(),0);
+    QVERIFY(Window.isVisible());
+    QTest::keyClick(Edit,Qt::Key_Escape);
+    QVERIFY(!Window.isVisible());
+    QCOMPARE(Closed.count(),1);
+}
+
 void WindowTests::resultKeys()
 {
     WindowFixture Fixture;

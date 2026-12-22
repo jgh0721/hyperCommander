@@ -202,6 +202,12 @@ namespace hc::search
 
     void SearchWindow::search(bool Now)
     {
+        readQuery(Now);
+        beginSearch(Now);
+    }
+
+    void SearchWindow::readQuery(bool Now)
+    {
         if (Now) hideCompletion();
         jump_.clear();
         query_ = edit_->text();
@@ -224,7 +230,6 @@ namespace hc::search
         }
         input_.scope_ = scope_;
         edit_->SetSyntax(input_.query_);
-        beginSearch(Now);
     }
 
     void SearchWindow::updateBar()

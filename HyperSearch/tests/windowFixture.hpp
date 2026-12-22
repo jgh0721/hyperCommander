@@ -43,6 +43,7 @@ private slots:
     void shortcuts();
     void save();
     void resultKeys();
+    void escapeReset();
     void capabilities();
     void pages();
     void menus();
