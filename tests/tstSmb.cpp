@@ -10557,15 +10557,16 @@ private slots:
     }
     void archiveNavigationPositionUi_data()
     {
-        QTest::addColumn<QString>("Mode"); QTest::addColumn<bool>("Viewport"); QTest::addColumn<bool>("FocusPrevious"); QTest::addColumn<int>("NativeKey");
+        QTest::addColumn<QString>("Mode"); QTest::addColumn<bool>("Viewport"); QTest::addColumn<bool>("FocusPrevious"); QTest::addColumn<int>("NativeKey"); QTest::addColumn<bool>("Comic");
         for (const auto& Mode : {QString("one-line"), QString("two-line")}) for (bool Viewport : {false, true}) for (bool FocusPrevious : {true, false})
-            QTest::newRow(qPrintable(Mode + (Viewport ? "-viewport" : "-grid") + (FocusPrevious ? "-restore" : "-top"))) << Mode << Viewport << FocusPrevious << 0;
+            QTest::newRow(qPrintable(Mode + (Viewport ? "-viewport" : "-grid") + (FocusPrevious ? "-restore" : "-top"))) << Mode << Viewport << FocusPrevious << 0 << false;
         for (const auto& Mode : {QString("one-line"), QString("two-line")}) for (int NativeKey : {1, 2})
-            QTest::newRow(qPrintable(Mode + (NativeKey == 1 ? "-native-navigation" : "-native-keypad"))) << Mode << false << true << NativeKey;
+            QTest::newRow(qPrintable(Mode + (NativeKey == 1 ? "-native-navigation" : "-native-keypad"))) << Mode << false << true << NativeKey << false;
+        QTest::newRow("cbz-enter") << QString("one-line") << false << true << 0 << true;
     }
     void archiveNavigationPositionUi()
     {
-        QFETCH(QString, Mode); QFETCH(bool, Viewport); QFETCH(bool, FocusPrevious); QFETCH(int, NativeKey);
+        QFETCH(QString, Mode); QFETCH(bool, Viewport); QFETCH(bool, FocusPrevious); QFETCH(int, NativeKey); QFETCH(bool, Comic);
         main_->resize(1400, 900); main_->show();
         QTemporaryDir Directory; QVERIFY(Directory.isValid());
         auto& Settings = hc::settings::AppSettings(); const auto OriginalGeneral = Settings.Read(hc::settings::Section::General).toObject();
@@ -10575,11 +10576,18 @@ private slots:
         for (int I = 0; I < 200; ++I) {
             QFile File(Directory.filePath(QString("file%1.txt").arg(I, 3, 10, QChar('0')))); QVERIFY(File.open(QIODevice::WriteOnly)); QVERIFY(File.write("payload") > 0);
         }
-        const auto Name = QString("file100.zip"); const auto ArchivePath = Directory.filePath(Name);
-        hc::plugins::ArchiveUpdate Create{ArchivePath.toStdString(), Directory.path().toStdString(), {"file000.txt"}};
+        const auto Name = Comic ? QString("file100.CBZ") : QString("file100.zip");
+        const auto ArchivePath = Directory.filePath(Name);
+        const auto ZipPath = Directory.filePath("file100.zip");
+        hc::plugins::ArchiveUpdate Create{ZipPath.toStdString(), Directory.path().toStdString(), {"file000.txt"}};
         Create.creation_ = hc::plugins::ArchiveCreationOptions{1, false};
         auto Made = hc::plugins::MakeApprovedWcxBackend(hc::plugins::BuiltinSevenZipOptions())->Update(Create, {});
         QVERIFY2(Made.HasValue(), Made.HasValue() ? "" : Made.Failure().code_.c_str());
+        if (Comic) {
+            QVERIFY(QFile::rename(ZipPath, ArchivePath));
+            for (const auto& Ext : {QString("CBZ"), QString("cbr"), QString("cb7")})
+                QVERIFY(!TyStPlugInMgr::GetInstance()->RetrieveWCXByExts(Ext, "book." + Ext).isEmpty());
+        }
         auto* Panel = panels_.front(); auto* Model = static_cast<CFSModel*>(model(Panel));
         auto* View = qobject_cast<CGridView*>(Panel->GetFocusView(Panel->CurrentTabIndex())); QVERIFY(View);
         Model->SetProviderEnabled(true); Panel->ChangeCurrentPath(QDir::toNativeSeparators(Directory.path()), {});
@@ -10622,7 +10630,8 @@ private slots:
                 Keys[1].ki.wVk = Keys[2].ki.wVk = VK_NEXT;
                 Keys[1].ki.dwFlags = NativeKey == 1 ? KEYEVENTF_EXTENDEDKEY : 0; Keys[2].ki.dwFlags = Keys[1].ki.dwFlags | KEYEVENTF_KEYUP;
                 QCOMPARE(SendInput(4, Keys, sizeof(INPUT)), UINT(4));
-            } else QTest::keyClick(Target, Qt::Key_PageDown, Qt::ControlModifier);
+            } else if (Comic) QTest::keyClick(Target, Qt::Key_Return);
+            else QTest::keyClick(Target, Qt::Key_PageDown, Qt::ControlModifier);
             QTRY_VERIFY_WITH_TIMEOUT(!Model->IsLoading() && ((Model->GetRoot()->GetFeatures() & nsHC::FS_FEA_PACK) || Model->LastNavigationError()), 15000);
             QVERIFY2(!Model->LastNavigationError(), Model->LastNavigationError() ? Model->LastNavigationError()->code_.c_str() : "");
             QVERIFY(Model->GetRoot()->GetFeatures() & nsHC::FS_FEA_PACK); QVERIFY(ArchiveProgress); QTRY_VERIFY(Busy->isHidden());
