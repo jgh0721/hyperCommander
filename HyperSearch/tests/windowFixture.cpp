@@ -364,13 +364,16 @@ void WindowTests::runDaemon(bool Boards)
         IndexClient::Connection Connection;
         const auto Result = ReadSnippets(Client,Connection,Snippets);
         QCOMPARE(Result.status_,SnippetStatus::Ok);
-        // 실제 준비된 범위에 전체 상태만 building으로 주입한다. 미지정·기존 호출은 계속 거절한다.
+        // 전체 상태만 building으로 주입한다. 부분 검색을 허용한 호출은 전체 범위도 서버가 판정한다.
         auto Partial = Stats();
         Partial["content"] = QJsonObject{{"state","building"}};
         const auto Known = QJsonDocument(Partial).toJson();
         IndexClient::Connection Scoped;
         SearchRequest Query{"색인 서비스","content",{}};
-        QVERIFY(!ReadIndexPage(Scoped,Query,{},Client,Known,true).page_);
+        QVERIFY(!ReadIndexPage(Scoped,Query,{},Client,Known).page_);
+        const auto All = ReadIndexPage(Scoped,Query,{},Client,Known,true);
+        QVERIFY(All.page_);
+        QCOMPARE(All.page_->rows_.size(),6);
         Query.scope_ = Root;
         QVERIFY(!ReadIndexPage(Scoped,Query,{},Client,Known).page_);
         const auto Within = ReadIndexPage(Scoped,Query,{},Client,Known,true);

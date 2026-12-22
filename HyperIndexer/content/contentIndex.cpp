@@ -1659,7 +1659,7 @@ namespace hc::index
     {
         auto& S = *state_;
         const bool AllReady = S.ready_;
-        if ((!AllReady && Request.scope_.isEmpty()) || S.rebuilding_ || Stopped(Cancel) || Stopped(S.stop_) || (CursorCancel && Stopped(*CursorCancel))) return std::nullopt;
+        if (S.rebuilding_ || Stopped(Cancel) || Stopped(S.stop_) || (CursorCancel && Stopped(*CursorCancel))) return std::nullopt;
         if (Request.revision_ && Request.revision_ != S.revision_) return std::nullopt;
         QString Query = Request.text_;
         const auto Boundary = TakeBoundary(Query);
@@ -1675,16 +1675,20 @@ namespace hc::index
             const bool ContainsScope = Scoped && std::any_of(Item->roots_.begin(), Item->roots_.end(), [&](const QString& Root) { return WithinFolder(Scope, Root); });
             const bool Overlaps = Inside || ContainsScope || std::any_of(Item->roots_.begin(), Item->roots_.end(), [&](const QString& Root) { return WithinFolder(Root, Scope); });
             if (!Overlaps) continue;
-            if (!AllReady && !ContainsScope) return std::nullopt;
+            if (Scoped && !AllReady && !ContainsScope) return std::nullopt;
             std::shared_ptr<const ContentNames> Names;
             bool SubtreePending;
             {
                 std::lock_guard Lock(S.mutex_);
-                if (!Item->searchable_ || S.rebuilding_) return std::nullopt;
+                if (S.rebuilding_) return std::nullopt;
+                // 전체 검색에서는 게시된 볼륨만 병합한다. 지정한 범위를 다른 볼륨으로 대체하지 않는다.
+                if (!Item->searchable_ || !Item->names_) {
+                    if (Scoped || AllReady) return std::nullopt;
+                    continue;
+                }
                 Names = Item->names_;
                 SubtreePending = Item->applyingSubtrees_ || !Item->subtrees_.isEmpty();
             }
-            if (!Names) return std::nullopt;
             ContentFilter Filter;
             if (SubtreePending) {
                 // The new name snapshot becomes visible before the old content
@@ -1871,6 +1875,15 @@ namespace hc::index
             {"updatedMs", S.updatedMs_.load()}, {"bytes", Bytes}, {"folder", S.folder_}, {"format", "v2"}};
         if (S.props_ && std::any_of(S.volumes_.begin(), S.volumes_.end(), [](const auto& V) { return V->capped_.load(); }))
             Result.insert("state", "size-limit");
+        if (!S.props_) {
+            QJsonArray Volumes;
+            std::lock_guard Lock(S.mutex_);
+            for (const auto& Item : S.volumes_) {
+                const bool Ready = Item->searchable_ && Item->names_ && !S.rebuilding_;
+                Volumes.append(QJsonObject{{"root",Item->roots_.front()},{"state",Ready ? "ready" : "building"}});
+            }
+            Result.insert("volumes",Volumes);
+        }
         if (S.migrating_) Result.insert("migrating", true);
         if (Deferred) Result.insert("foldDeferred", true);
 #ifdef HC_CONTENT_SHADOW

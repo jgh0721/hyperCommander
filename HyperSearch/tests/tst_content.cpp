@@ -120,7 +120,7 @@ void WindowTests::contentModes()
     QCOMPARE(Choices.items_.first().group_,text::Content);
     QCOMPARE(Choices.items_.first().badge_,text::Mode);
     QCOMPARE(Choices.items_.first().description_,text::Phrase);
-    for (const QString Mode : {"service","disabled","building","unsupported","ready"}) {
+    for (const QString Mode : {"service","disabled","building","partial","unsupported","ready"}) {
         WindowFixture Fixture;
         auto Services = Fixture.Services();
         auto Sent = std::make_shared<std::atomic_int>();
@@ -131,6 +131,9 @@ void WindowTests::contentModes()
                 Reply.caps_ = index::SearchCapabilities{index::QueryOptions,Mode != "unsupported",Mode == "service",15};
                 Reply.stats_ = {{"content",QJsonObject{{"state",Mode},{"volumes",QJsonArray{
                     QJsonObject{{"root","D:/"},{"state","building"}}}}}}};
+                if (Mode == "partial")
+                    Reply.stats_["content"] = QJsonObject{{"state","building"},{"volumes",QJsonArray{
+                        QJsonObject{{"root","D:/"},{"state","ready"}}, QJsonObject{{"root","I:/"},{"state","building"}}}}};
                 if (Op == Operation::Snippets) {
                     Reply.snippets_.status_ = index::SnippetStatus::Ok;
                     for (const auto& File : In.snippet_.files_) Reply.snippets_.page_.rows_.append({"색인 서비스",2,0,6});
@@ -138,7 +141,7 @@ void WindowTests::contentModes()
                     ++*Sent;
                     return Reply;
                 }
-                if (In.query_.content_ && Mode != "ready" && Mode != "unsupported") {
+                if (In.query_.content_ && Mode != "ready" && Mode != "partial" && Mode != "unsupported") {
                     Reply.error_ = IndexReply::Error::Rejected;
                     return Reply;
                 }
@@ -177,8 +180,15 @@ void WindowTests::contentModes()
             Settings->click();
             QTRY_COMPARE(Done.size(),1);
         } else if (Mode == "building") {
-            QCOMPARE(Banner->property("title").toString(),QString("내용 색인이 준비된 볼륨을 선택하세요"));
+            QCOMPARE(Banner->property("title").toString(),QString("아직 검색할 수 있는 내용 색인이 없습니다"));
             QVERIFY(Banner->toolTip().contains("D:"));
+            QVERIFY(Settings->isVisible());
+        } else if (Mode == "partial") {
+            QCOMPARE(Window.Session()->Status(),State::Results);
+            QCOMPARE(Model->rowCount(),120);
+            QCOMPARE(Banner->property("title").toString(),QString("내용 색인이 준비된 볼륨만 검색했습니다"));
+            QCOMPARE(Banner->property("message").toString(),QString("검색에서 제외됨 · I:"));
+            QTRY_COMPARE(Model->Snippet(0).hits_,2u);
         } else if (Mode == "unsupported") {
             QTRY_COMPARE(Model->Snippet(0).text_,QString("발췌 미지원"));
             QCOMPARE(Sent->load(),0);

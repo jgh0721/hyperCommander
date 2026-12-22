@@ -908,11 +908,17 @@ namespace hc::index::tests
         std::atomic<int> OtherReads = 0;
         testing::SetContentReadObserver([&](const QString& Path) { ++(Path.startsWith(OtherRoot, Qt::CaseInsensitive) ? OtherReads : Reads); });
         ContentIndex Both(OtherData.path(), Options({Root, OtherRoot}), {}, {Root, OtherRoot});
+        QVERIFY(!Both.Snapshot({"rebuild quiet","content",{},0,10},std::atomic_bool{false}));
         Both.NamesChanged(Root, std::make_shared<FakeNames>(Rows), {}, true);
-        // 두 번째 볼륨의 이름을 주기 전에는 첫 번째 볼륨 안의 검색만 완전하다.
+        // 전체 범위에는 게시된 볼륨만 포함하고, 미준비 볼륨을 명시하면 다른 범위로 넓히지 않는다.
         QTRY_COMPARE_WITH_TIMEOUT(Count(Both, "rebuild quiet", Root), 8, 20000);
         QCOMPARE(Count(Both, "second volume", OtherRoot), -1);
-        QCOMPARE(Count(Both, "rebuild quiet"), -1);
+        QCOMPARE(Count(Both, "rebuild quiet"), 8);
+        QCOMPARE(Count(Both, "second volume"), 0);
+        const auto Volumes = Both.Status()["volumes"].toArray();
+        QCOMPARE(Volumes.size(),2);
+        QCOMPARE(Volumes[0].toObject()["state"].toString(),QString("ready"));
+        QCOMPARE(Volumes[1].toObject()["state"].toString(),QString("building"));
         Both.NamesChanged(OtherRoot, std::make_shared<FakeNames>(OtherRows), {}, true);
         QTRY_COMPARE_WITH_TIMEOUT(State(Both), QString("ready"), 20000);
         QCOMPARE(Count(Both, "second volume"), 4);

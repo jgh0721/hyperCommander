@@ -245,6 +245,7 @@ namespace hc::search
         QString Caption = text::Retry;
         int Width = 87;
         QStringList Pending;
+        const auto BodyVolumes = Content["volumes"].toArray();
         if (BodySearch && !Service && ServiceMode) {
             if (query_.trimmed().startsWith("content:",Qt::CaseInsensitive))
                 Title = tr("서비스 모드에서는 내용 검색을 쓸 수 없습니다");
@@ -253,13 +254,21 @@ namespace hc::search
             Title = tr("내용 색인이 꺼져 있습니다");
             Caption = text::ContentSettings;
             Width = 98;
-        } else if (BodySearch && Failed && Content["state"] == "building") {
-            Title = tr("내용 색인이 준비된 볼륨을 선택하세요");
-            for (const auto& Item : Content["volumes"].toArray()) {
+        } else if (BodySearch && Content["state"] == "building" && !Service &&
+            (Failed || (StateNow == State::Results && scope_.isEmpty()))) {
+            Title = Failed ? (scope_.isEmpty() ? tr("아직 검색할 수 있는 내용 색인이 없습니다") :
+                tr("선택한 범위의 내용 색인이 아직 준비되지 않았습니다")) : tr("내용 색인이 준비된 볼륨만 검색했습니다");
+            for (const auto& Item : BodyVolumes) {
                 const auto V = Item.toObject();
-                if (V["state"] != "ready" && !V["root"].toString().isEmpty()) Pending << drive(V);
+                if (V["state"] != "ready" && !V["root"].toString().isEmpty() && scope_.isEmpty()) Pending << drive(V);
             }
-            Caption.clear();
+            if (!Pending.empty()) Message = tr("검색에서 제외됨 · %1").arg(Pending.join(' '));
+            if (Failed && scope_.isEmpty() && std::any_of(BodyVolumes.begin(),BodyVolumes.end(),
+                [](const QJsonValue& V) { return V.toObject()["state"] == "ready"; })) {
+                Title = tr("내용 검색 결과를 받지 못했습니다");
+                Message = session_->Detail();
+            }
+            Tone = T::Warn;
         } else if (StateNow == State::Changed) {
             Title = text::Changed;
             Message = text::ChangedBody;

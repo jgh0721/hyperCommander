@@ -84,9 +84,9 @@ namespace hc::index
                 const auto Content = Status["content"].toObject();
                 const auto State = Content.value("state").toString();
                 if (State == "disabled") return {{}, QObject::tr("본문 색인이 꺼져 있습니다.")};
-                // 전체 구축 중이라도 명시한 범위가 준비됐는지는 서버의 본문 스냅샷이 최종 판정한다.
-                const bool Scoped = AllowPartialContent && State == "building" && !Query.scope_.isEmpty();
-                if (State == "building" && !Scoped) {
+                // 부분 결과를 표시하는 호출자는 검색 가능한 볼륨의 판정을 색인기에 맡긴다.
+                const bool Partial = AllowPartialContent && State == "building";
+                if (State == "building" && !Partial) {
                     // 최초 구축·첫 실행 전환(v1 → v2) 중에는 진행률과 함께 "색인 중"을 알린다.
                     const auto Progress = Content["progress"].toObject();
                     const auto Total = Progress["total"].toInteger(), Done = Progress["done"].toInteger();
@@ -94,7 +94,7 @@ namespace hc::index
                     return {{}, Content["migrating"].toBool() ? QObject::tr("본문 색인을 새 형식으로 다시 만드는 중입니다.%1").arg(Percent)
                         : QObject::tr("본문 색인 중입니다.%1").arg(Percent), "hc-index-content-building"};
                 }
-                if (State != "ready" && !Scoped) return {{}, QObject::tr("본문 색인이 준비되지 않았습니다.")};
+                if (State != "ready" && !Partial) return {{}, QObject::tr("본문 색인이 준비되지 않았습니다.")};
             } else {
                 const auto Availability = VolumeAvailability(Status["volumes"].toArray(), Query.scope_);
                 if (!Availability.searchable_) return {{}, Availability.detail_, "hc-index-scope-unavailable"};
