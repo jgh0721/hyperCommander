@@ -11713,7 +11713,19 @@ private slots:
                     QCOMPARE(View["markdown"].toObject()["mode"].toString(), QString("preview"));
                     QVERIFY(!View["markdown"].toObject()["pending"].toBool());
                 } else QCOMPARE(View["viewId"].toString(), QString("text"));
-                if (Preview) QVERIFY(Native->isVisible());
+                if (Preview) {
+                    QVERIFY(Native->isVisible());
+                    const auto Child = reinterpret_cast<HWND>(quintptr(Details.child_.toULongLong(nullptr, 16)));
+                    QVERIFY(Child);
+                    // The plugin container paints "opening" until its workspace covers it.
+                    const auto WorkspaceVisible = [Child] {
+                        const auto Workspace = GetWindow(Child, GW_CHILD);
+                        RECT Bounds{};
+                        return Workspace && IsWindowVisible(Workspace) && GetClientRect(Workspace, &Bounds)
+                            && Bounds.right > 0 && Bounds.bottom > 0;
+                    };
+                    QTRY_VERIFY_WITH_TIMEOUT(WorkspaceVisible(), 5000);
+                }
                 else {
                     QVERIFY(!Container->isVisible());
                     QTRY_VERIFY_WITH_TIMEOUT(VisibleTestProcessWindow(Details.host_.processId_), 5000);

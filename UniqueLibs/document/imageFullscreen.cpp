@@ -345,7 +345,9 @@ void ImageFullscreen::Toggle()
 }
 void ImageFullscreen::Restore()
 {
-    if (restored_ || !workspace_->isVisible())
+    // An embedded workspace has a native parent but no QWidget parent.
+    // Restoring standalone geometry or fullscreen would replace its child style.
+    if (restored_ || workspace_->property("hc.quickPreview").toBool() || !workspace_->isVisible())
         return;
     restored_ = true;
     tracked_ = true;
@@ -384,7 +386,7 @@ void ImageFullscreen::Restore()
 }
 void ImageFullscreen::Enter(bool ImageControls)
 {
-    if (active_)
+    if (active_ || workspace_->property("hc.quickPreview").toBool())
         return;
     active_ = true;
     imageControls_ = ImageControls;

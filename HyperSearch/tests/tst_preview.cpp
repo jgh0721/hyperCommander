@@ -242,6 +242,20 @@ void WindowTests::viewerModes()
             QVERIFY(!Info.kind_.isEmpty());
             QCOMPARE(Info.devicePixelRatio_,Window.devicePixelRatioF());
             if (Compact) verifyCompact(Surface);
+            if (Sample == "jpg") {
+                // Metadata can be ready while the plugin still paints its opening banner.
+                const auto Plugin = GetWindow(previewChild(Window),GW_CHILD);
+                QVERIFY(Plugin);
+                const auto Workspace = GetWindow(Plugin,GW_CHILD);
+                QVERIFY(Workspace);
+                QTRY_VERIFY_WITH_TIMEOUT(IsWindowVisible(Workspace),5000);
+                QVERIFY(GetWindowLongPtrW(Workspace,GWL_STYLE) & WS_CHILD);
+                RECT Frame{}, Content{};
+                QVERIFY(GetClientRect(GetParent(Workspace),&Frame));
+                QVERIFY(GetWindowRect(Workspace,&Content));
+                QVERIFY(qAbs(Content.right - Content.left - Frame.right) <= 1);
+                QVERIFY(qAbs(Content.bottom - Content.top - Frame.bottom) <= 1);
+            }
             if (Office) {
                 QCOMPARE(Info.total_,Compact ? (Sample == "xlsx" ? 3 : Sample == "docx" ? 5 : 12) : 0);
                 if (Compact) {

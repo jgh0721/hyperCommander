@@ -418,7 +418,7 @@ void QtPluginViewerSurface::poll()
     if (!ready_ && preparationElapsed_.isValid()) {
         QString Stage;
         const auto Phase=Details.preparationStage_;
-        if(Phase=="materialize")Stage=tr("파일 복사·압축 해제 중");
+        if(Phase=="materialize")Stage=tr("파일 준비 중");
         else if(Phase=="host")Stage=tr("뷰어 시작 중");
         else if(Phase=="content")Stage=tr("문서 내용 읽는 중");
         else if(Phase=="verify")Stage=tr("파일 검증 중");
