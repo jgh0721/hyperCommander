@@ -69,20 +69,23 @@ namespace hc::document
                 if (!Append(Prefix)) return Error{ErrorCategory::Unavailable,"document-backing-write"};
                 if (Digest) Digest->AddData(Prefix);
             }
+            const auto PublishText = [&](const QByteArray& Available) {
+                if (!TextPreview || Available.isEmpty()) return;
+                const auto Sample = Available.first(std::min<qsizetype>(Available.size(), 64 * 1024));
+                const auto Encoding = Sample.startsWith("\xff\xfe") ? QStringDecoder::Utf16LE
+                    : Sample.startsWith("\xfe\xff") ? QStringDecoder::Utf16BE : QStringDecoder::Utf8;
+                QStringDecoder Decoder(Encoding); QString Text = Decoder(Sample);
+                if (Decoder.hasError() || Text.contains(QChar::Null)) return;
+                Text = Text.left(32768);
+                if (!Text.isEmpty() && Text.back().isHighSurrogate()) Text.chop(1);
+                TextPreview(Text);
+            };
+            if (!Prefix.isEmpty() && File.atEnd()) PublishText(Prefix);
             bool TextPublished = false;
             while(!File.atEnd()) { if(auto Stop=Context.Check({"document"}))return *Stop;auto Chunk=File.read(256*1024);if(Chunk.isEmpty()&&!File.atEnd())return Error{ErrorCategory::Unavailable,"document-read-incomplete"};ReadTrace.AddBytes(Chunk.size());if(Context.reportProgress_)Context.reportProgress_({std::uint64_t(File.pos()),0,0,std::uint64_t(FileSize),Path.toStdString()});if(Digest)Digest->AddData(Chunk);if(!Append(Chunk))return Error{ErrorCategory::Unavailable,"document-backing-write"};
                 if (TextPreview && !TextPublished) {
                     TextPublished = true;
-                    const auto Available = Backing ? (Prefix.isEmpty() ? Chunk : Prefix) : Bytes;
-                    const auto Prefix = Available.first(std::min<qsizetype>(Available.size(), 64 * 1024));
-                    const auto Encoding = Prefix.startsWith("\xff\xfe") ? QStringDecoder::Utf16LE
-                        : Prefix.startsWith("\xfe\xff") ? QStringDecoder::Utf16BE : QStringDecoder::Utf8;
-                    QStringDecoder Decoder(Encoding); QString Text = Decoder(Prefix);
-                    if (!Decoder.hasError() && !Text.contains(QChar::Null)) {
-                        Text = Text.left(32768);
-                        if (!Text.isEmpty() && Text.back().isHighSurrogate()) Text.chop(1);
-                        TextPreview(Text);
-                    }
+                    PublishText(Backing ? (Prefix.isEmpty() ? Chunk : Prefix) : Bytes);
                 }
                 if (!File.atEnd()) Progressive.Update(Bytes, Preview);
                 if(!Image && File.pos()>Limit)return Error{ErrorCategory::BudgetExceeded,"document-read-budget"}; }
@@ -292,14 +295,17 @@ namespace hc::document
         bool ImageContent = false, PdfContent = false;
         // The host may already have read this revision's header during startup.
         // Formats requiring bytes beyond the captured prefix retry on the file.
-        if (!Prefix.isEmpty()) {
+        // Small text candidates fit in one read. The final buffer still goes
+        // through PDF and image detection, including renamed binary files.
+        const bool SmallText = Before.Value().size_ <= 65536 && (Suffix == "txt" || Suffix == "md" || Suffix == "markdown");
+        if (!SmallText && !Prefix.isEmpty()) {
             QBuffer Buffer(&Prefix); Buffer.open(QIODevice::ReadOnly);
             QImageReader Probe(&Buffer); Probe.setDecideFormatFromContent(true);
             const auto Format = Probe.format();
             ImageContent = (Format == "jpeg" || Format == "png") && Probe.canRead()
                 && DocumentImageFormatMatches(Format.toStdString(), Suffix.toStdString());
         }
-        if (!ImageContent && ProbeOpen) {
+        if (!SmallText && !ImageContent && ProbeOpen) {
             ImageTraceSpan ProbeTrace("image.probe",Path);
             const auto Header = ProbeFile.peek(5);
             PdfContent = Header == "%PDF-" && !hc::document::IsWebDocumentFormat(Suffix);

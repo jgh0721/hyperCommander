@@ -669,6 +669,7 @@ private slots:
                 || QString::fromLatin1(QTest::currentTestFunction()) == "everythingViewerUi"
                 || QString::fromLatin1(QTest::currentTestFunction()) == "realWlxQuickPreviewUi"
                 || QString::fromLatin1(QTest::currentTestFunction()) == "wlxExecutableUi"
+                || QString::fromLatin1(QTest::currentTestFunction()) == "smallTextViewerUi"
                 || QString::fromLatin1(QTest::currentTestFunction()) == "quickPreviewIndependentDocumentUi"
                 || QString::fromLatin1(QTest::currentTestFunction()) == "quickPreviewKeyboardReturnUi"
                 || QString::fromLatin1(QTest::currentTestFunction()) == "navigationUpdateAfterShortcutUi"
@@ -11654,6 +11655,62 @@ private slots:
             QTRY_VERIFY2_WITH_TIMEOUT(InGrid(), qPrintable(Name + " after close: " + Describe()), 5000);
         }
     }
+    void smallTextViewerUi()
+    {
+        QTemporaryDir Directory; QVERIFY(Directory.isValid());
+        const auto Catalog = hc::document::BuildDocumentHandlerCatalog(hc::settings::AppSettings(), QCoreApplication::applicationDirPath());
+        const auto Found = Catalog.targets_.find("builtin.hyperviewer"); QVERIFY(Found != Catalog.targets_.end());
+        QVERIFY(Found->second.descriptor_.available_);
+        auto Provider = hc::storage::MakeNativeReadProvider(hc::storage::LocatorKind::Local);
+        QtViewerHost Host(main_, [&] { return hc::storage::MakeNativeMaterializer(Directory.path().toStdString()); });
+        const auto Drain = qScopeGuard([&] { Host.CloseAll(); while (!Host.IsIdle()) QTest::qWait(10); });
+        QWidget Panel(main_); Panel.resize(640, 480); Panel.show();
+        auto* Quick = Host.CreateSurface(&Panel); Quick->resize(Panel.size()); Quick->show();
+        for (bool Preview : {false, true}) {
+            for (const auto& Name : {QString("first.txt"), QString("next.md"), QString("last.txt")}) {
+                const auto Text = QString("# 한글 %1").arg(Name);
+                QFile File(Directory.filePath(Name)); QVERIFY(File.open(QIODevice::WriteOnly));
+                QCOMPARE(File.write(Text.toUtf8()), Text.toUtf8().size()); File.close();
+                const auto Entry = Provider->Resolve({hc::storage::LocatorKind::Local, File.fileName().toStdString()}, {}).get();
+                QVERIFY(Entry.HasValue());
+                auto Source = std::make_shared<hc::storage::ProviderContentSource>(Provider, Entry.Value());
+                if (!Preview && Name == "next.md") {
+                    Host.PreparePlugin(Found->second.plugin_);
+                    auto* Warm = main_->findChild<QDialog*>("hc.document.prepared"); QVERIFY(Warm);
+                    auto* Reader = Warm->findChild<QtPluginViewerSurface*>(); QVERIFY(Reader);
+                    QTRY_VERIFY_WITH_TIMEOUT(Reader->IsReady(), 20000);
+                }
+                auto Presented = std::make_shared<bool>(false);
+                QElapsedTimer Time; Time.start();
+                QWidget* Container = Quick;
+                if (Preview) Quick->OpenPreview(Source, {{"builtin.hyperviewer", "HyperViewer", Found->second.plugin_, {}}});
+                else Container = Host.OpenPlugin(Found->second.plugin_, {{Source, {}}}, "text",
+                    [Presented](bool Success, const QString&) { *Presented = Success; });
+                QVERIFY(Container);
+                auto* Native = Container->findChild<QtPluginViewerSurface*>(); QVERIFY(Native);
+                qint64 First = -1;
+                while (Time.elapsed() < 20000 && !(Preview ? Native->IsReady() : *Presented)) {
+                    QTest::qWait(1);
+                    auto* Raw = Native->findChild<QPlainTextEdit*>("viewerEarlyText");
+                    if (Raw && Raw->isVisible()) {
+                        QCOMPARE(Raw->toPlainText(), Text);
+                        QVERIFY(Raw->isReadOnly());
+                        if (First < 0) First = Time.elapsed();
+                    }
+                }
+                qInfo() << (Preview ? "Quick" : "Full") << Name << "early" << First << "ready" << Time.elapsed();
+                QVERIFY(Preview ? Native->IsReady() : *Presented);
+                const auto* Raw = Native->findChild<QPlainTextEdit*>("viewerEarlyText");
+                if (Name == "first.txt") QVERIFY(First >= 0);
+                QVERIFY(!Raw || (!Raw->isVisible() && Raw->toPlainText().isEmpty()));
+                if (!Preview) {
+                    QVERIFY(Native->SendDocument({{"action", "requestViewerClose"}}).HasValue());
+                    QTRY_VERIFY_WITH_TIMEOUT(!main_->findChild<QDialog*>("hc.document.workspace"), 10000);
+                }
+            }
+        }
+    }
+
     void quickPreviewIndependentDocumentUi()
     {
         QTemporaryDir Directory; QVERIFY(Directory.isValid());
@@ -19215,6 +19272,9 @@ private slots:
         struct Source final : IContentSource {
             EntrySnapshot entry_;
             EntrySnapshot Describe() const override { return entry_; }
+            // The empty fixture is immutable. Its prefix check must reach
+            // the controlled materializer before we can exercise progress.
+            Task<Unit> Verify(OperationContext) override { return Ready<Unit>(Unit{}); }
             Task<std::shared_ptr<IReadStream>> OpenRead(OperationContext) override {
                 return Ready<std::shared_ptr<IReadStream>>(Error{ErrorCategory::Unavailable, "test-only"});
             }

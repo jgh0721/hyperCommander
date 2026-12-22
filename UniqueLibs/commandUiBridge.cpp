@@ -309,9 +309,10 @@ namespace
         while (const auto Proxy = qobject_cast<const QAbstractProxyModel*>(Index.model())) Index = Proxy->mapToSource(Index);
         return Index;
     }
-    // Two ordinary arrow-key repeats fit within this window. Only preview
-    // follows selection this quickly. Background folder updates keep their own gate.
-    constexpr int PreviewQuietMs = 80;
+    // A single move needs just enough time to catch a second 40 ms tap.
+    // Once a burst starts, keep the longer quiet period until it settles.
+    constexpr int PreviewQuietMs = 50;
+    constexpr int PreviewBurstMs = 80;
 
     // A row number is only a hint. Sorting, live updates and a queued dispatch may
     // all change it. Check the captured identity before borrowing a provider.
@@ -3121,11 +3122,11 @@ Result<CommandOutcome> CommandUiBridge::executeViewer(const CommandInvocation& I
             auto* SelectionTimer = new QTimer(quick_);
             SelectionTimer->setSingleShot(true);
             SelectionTimer->setTimerType(Qt::PreciseTimer);
-            connect(Grid, &CGridView::sigPreviewSelectionChanged, SelectionTimer, [SelectionTimer]() { SelectionTimer->start(35); });
+            connect(Grid, &CGridView::sigPreviewSelectionChanged, SelectionTimer, [SelectionTimer] {
+                SelectionTimer->start(SelectionTimer->isActive() ? PreviewBurstMs :
+                    hc::ui::InputGate::Busy(PreviewQuietMs) ? PreviewQuietMs : 16);
+            });
             connect(SelectionTimer, &QTimer::timeout, this, [this, SelectionTimer] {
-                // A 35 ms selection debounce alone launches a new viewer for
-                // every 40 ms navigation tap. Keep the last preview while input
-                // continues, then open only the final selection after quiet.
                 if (hc::ui::InputGate::Busy(PreviewQuietMs)) {
                     const auto Elapsed = hc::ui::InputGate::SinceInput();
                     const int Remaining = Elapsed < 0 ? 0 : PreviewQuietMs - int(qMin<qint64>(Elapsed, PreviewQuietMs));

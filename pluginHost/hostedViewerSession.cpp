@@ -846,6 +846,9 @@ namespace hc::plugins
             // Ordinary WLX viewers still need their session-scoped input lease.
             if (Document) { Lease.reset(); Source.reset(); }
             auto HostState = Host->Snapshot();
+            // A new document often finishes just after the command reply.
+            // Limit the faster poll to the first few frames of each open.
+            auto FastUntil = std::chrono::steady_clock::now() + std::chrono::milliseconds(200);
             OperationContext Calls; Calls.stopToken_ = Context.stopToken_;
             while (!State->stop_.stop_requested())
             {
@@ -855,7 +858,8 @@ namespace hc::plugins
                 std::optional<HostedViewerSession::State::Command> Command; bool Focus = false;
                 {
                     std::unique_lock Lock(State->mutex_);
-                    State->changed_.wait_for(Lock, std::chrono::milliseconds(50), [&] { return State->stop_.stop_requested() || State->size_ || State->focus_ || State->inputBinding_ || !State->queue_.empty(); });
+                    const bool Opening = Document && std::chrono::steady_clock::now() < FastUntil;
+                    State->changed_.wait_for(Lock, std::chrono::milliseconds(Opening ? 10 : 50), [&] { return State->stop_.stop_requested() || State->size_ || State->focus_ || State->inputBinding_ || !State->queue_.empty(); });
                     if (State->stop_.stop_requested()) break;
                     Resize = std::exchange(State->size_, {}); Focus = std::exchange(State->focus_, false);
                     if (Resize && Selected->approval_.reviewed_.format_ == PluginFormat::DopusViewer) TextFont = State->textFont_;
@@ -941,7 +945,10 @@ namespace hc::plugins
                     std::lock_guard Lock(State->mutex_); State->details_.commandSequence_ = Command->sequence_;
                     // Publish no old bootstrap state with the new completion
                     // sequence; the following poll supplies the new documents.
-                    if (Command->command_ == 7 && Command->parameter_ == 1) State->details_.documentState_ = {};
+                    if (Command->command_ == 7 && Command->parameter_ == 1) {
+                        State->details_.documentState_ = {};
+                        FastUntil = std::chrono::steady_clock::now() + std::chrono::milliseconds(200);
+                    }
                     State->details_.commandError_ = Result.HasValue() ? std::optional<Error>{} : Result.Failure();
                     State->details_.documentReply_ = Result.HasValue() ? Result.Value() : QJsonObject{};
                 }

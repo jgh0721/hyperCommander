@@ -316,6 +316,9 @@ QDialog* QtViewerHost::OpenPlugin(hc::plugins::PluginViewerOptions Options,
         if (!Surface->Details().documentChannel_) { Completion(true, {}); return; }
         auto* Timer = new QTimer(Phase); auto Elapsed = std::make_shared<QElapsedTimer>(); Elapsed->start();
         connect(Timer, &QTimer::timeout, Phase, [Timer, Elapsed, Surface, Window, Phase, Expected, Completion, Standalone, EpubStandalone, EpubPresented=false]() mutable {
+            // Ready normally includes the entire single document. Check on the
+            // next event turn and retain the slower retry for multipart opens.
+            if (!Timer->interval()) Timer->setInterval(50);
             const auto Details = Surface->Details(); const auto Documents = Details.documentState_["documents"].toArray();
             QString Error; bool Loading = Documents.size() != Expected;
             if (Details.commandError_) Error = QString::fromStdString(Details.commandError_->code_);
@@ -387,7 +390,7 @@ QDialog* QtViewerHost::OpenPlugin(hc::plugins::PluginViewerOptions Options,
                             }
                             Completion(Failure.isEmpty(), Failure);
                         });
-                    PresentTimer->start(25); return;
+                    PresentTimer->start(10); return;
                 }
             }
             if (!Error.isEmpty()) {
@@ -395,8 +398,9 @@ QDialog* QtViewerHost::OpenPlugin(hc::plugins::PluginViewerOptions Options,
                 if (EpubStandalone && !EpubPresented) Window->show();
             }
             Completion(Error.isEmpty(), Error);
-        }); Timer->start(50);
+        }); Timer->start(0);
     });
+    if (Pending && Expected == 1) Surface->PreviewLocalText(First);
     if (Prepared) {
         if (!Surface->OpenPrepared(std::move(PreparedInputs))) { Window->deleteLater(); return nullptr; }
     } else if (AutomaticViewers && !Standalone) OpenExternal({std::move(First), Options.writer_});

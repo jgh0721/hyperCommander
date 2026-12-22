@@ -2098,7 +2098,14 @@ namespace hc::document
         } else Tab->progress_ = {};
         refreshProgress(Tab);
         auto* Watcher = new QFutureWatcher<storage::Result<TextInput>>(this);
-        struct PreviewState {std::mutex mutex_;QImage image_;QString text_;QJsonObject preparation_;qint64 lastShown_=0;};
+        struct PreviewState {
+            std::mutex mutex_;
+            std::atomic_bool published_{false};
+            QImage image_;
+            QString text_;
+            QJsonObject preparation_;
+            qint64 lastShown_ = 0;
+        };
         Tab->preparation_={};
         const auto Progress=std::make_shared<PreviewState>();
         auto* PreviewTimer=new QTimer(Watcher);PreviewTimer->setInterval(50);
@@ -2125,7 +2132,7 @@ namespace hc::document
         connect(PreviewTimer,&QTimer::timeout,this,PublishPreview);
         PreviewTimer->start();
         // QPromise can outlive a closing tab. Its watcher delivers the first
-        // image on the GUI event loop; later publications remain coalesced.
+        // image or text on the GUI event loop; later publications remain coalesced.
         auto FirstPreview=std::make_shared<QPromise<void>>();
         auto* FirstWatcher=new QFutureWatcher<void>(Watcher);
         connect(FirstWatcher,&QFutureWatcherBase::finished,PreviewTimer,PublishPreview);
@@ -2352,10 +2359,16 @@ namespace hc::document
                     }
                     return Input;
                 }
-                auto Input = ReadDocumentFile(Path, Context, Unlimited,[Progress,FirstPreview,First=true](QImage Image) mutable {
+                const auto Notify = [Progress, FirstPreview] {
+                    if (!Progress->published_.exchange(true)) FirstPreview->finish();
+                };
+                auto Input = ReadDocumentFile(Path, Context, Unlimited, [Progress, Notify](QImage Image) {
                     {std::lock_guard Lock(Progress->mutex_);Progress->image_=std::move(Image);}
-                    if(std::exchange(First,false))FirstPreview->finish();
-                },PreviewBounds,[Progress](QString Text){std::lock_guard Lock(Progress->mutex_);Progress->text_=std::move(Text);},ReadPrefix,true,Override,ConfirmLargeText);
+                    Notify();
+                }, PreviewBounds, [Progress, Notify](QString Text) {
+                    { std::lock_guard Lock(Progress->mutex_); Progress->text_ = std::move(Text); }
+                    Notify();
+                }, ReadPrefix, true, Override, ConfirmLargeText);
                 // Keep the original file and hash for the host. Only the reader
                 // uses the folder as its book and reading history key.
                 if (DetectChapter && Input.HasValue() && Input.Value().viewId_ == "image" && !Input.Value().book_) {
