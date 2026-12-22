@@ -3,12 +3,6 @@
 #include "packageVerification.hpp"
 #include "document/loadingImageFrame.hpp"
 #include "UniqueLibs/qtMessageDialog.hpp"
-#include "commonLibs/storage/materializedContent.hpp"
-#include <QFutureWatcher>
-#include <QtConcurrentRun>
-#include <QPlainTextEdit>
-#include <QTextDocument>
-#include <QStringDecoder>
 #include <QMessageBox>
 #include "commonLibs/document/epub/epubAppearance.hpp"
 #include <QEvent>
@@ -234,7 +228,6 @@ QtPluginViewerSurface::QtPluginViewerSurface(QtPluginViewerController* Controlle
     progress_->hide();
     PreparationLayout->addStretch();
     Layout->addWidget(preparation_);
-    connect(this, &QtPluginViewerSurface::Failed, this, &QtPluginViewerSurface::clearEarlyText);
     timer_ = new QTimer(this); timer_->setInterval(16); connect(timer_, &QTimer::timeout, this, &QtPluginViewerSurface::poll);
 }
 QtPluginViewerSurface::~QtPluginViewerSurface() { Close(); }
@@ -263,9 +256,6 @@ void QtPluginViewerSurface::open(std::vector<PluginViewerOptions> Candidates, st
     for (auto& Candidate : Candidates)
         if (Candidate.approval_.reviewed_.format_ == PluginFormat::DopusViewer)
             Candidate.textFont_ = {{"family", Theme.monoFontFamily().left(128)}, {"px", Theme.monoFontPx()}};
-    builtinReader_ = Candidates.size() == 1 && Candidates.front().approval_.approved_
-        && Candidates.front().approval_.reviewed_.id_ == "builtin.hyperviewer"
-        && Candidates.front().approval_.reviewed_.compatibility_ == "hyperviewer-v1";
     preview_ = !Candidates.empty() && Candidates.front().purpose_ == ViewerPurpose::QuickPreview;
     if (!controller_) { status_->setText(tr("뷰어를 사용할 수 없습니다.")); emit Failed("viewer-host-unavailable"); return; }
     presentationTrace_=std::make_unique<hc::document::ImageTraceSpan>("viewer.prepare-to-present");
@@ -307,7 +297,6 @@ void QtPluginViewerSurface::open(std::vector<PluginViewerOptions> Candidates, st
         if (OpenPrepared({{Source, previewOptions_->writer_}})) { SetReturnKey(returnKey_); return; }
         Close(); open(std::move(Candidates), std::move(Source), std::move(Policy)); return;
     }
-    PreviewLocalText(Source);
     auto Opened = Preparing ? controller_->Prepare(anchor_, std::move(Candidates.front()))
         : Policy ? controller_->OpenAutomatic(anchor_, std::move(Candidates), std::move(Source), std::move(*Policy))
         : controller_->Open(anchor_, std::move(Candidates.front()), std::move(Source));
@@ -320,7 +309,6 @@ void QtPluginViewerSurface::open(std::vector<PluginViewerOptions> Candidates, st
 }
 void QtPluginViewerSurface::Close()
 {
-    clearEarlyText();
     const bool Cache = preview_ && previewOptions_ && ready_ && previewFiles_ == PreviewFiles(*previewOptions_);
     preview_ = interacted_ = false;
     presentationTrace_.reset();
@@ -365,13 +353,11 @@ bool QtPluginViewerSurface::OpenPrepared(std::vector<HostedViewerSession::Docume
     if (!session_ || !ready_) return false;
     presentationTrace_=std::make_unique<hc::document::ImageTraceSpan>("viewer.prepare-to-present");
     const auto Name = Inputs.empty() || !Inputs.front().source_ ? QString{} : QString::fromStdString(Inputs.front().source_->Describe().name_);
-    const auto Single = Inputs.size() == 1 ? Inputs.front().source_ : nullptr;
     auto Queued = session_->OpenDocuments(std::move(Inputs), true);
     if (!Queued.HasValue()) return false;
     preparing_ = false;
     preparedSequence_ = Queued.Value(); ready_ = false; timer_->start();
     beginPreparation(Name);
-    PreviewLocalText(Single);
     static_cast<QStackedLayout*>(layout())->setCurrentWidget(preparation_);
     return true;
 }
@@ -382,82 +368,8 @@ ViewerSnapshot QtPluginViewerSurface::Snapshot() const
     if (session_) return session_->Snapshot();
     ViewerSnapshot Result; Result.status_ = ViewerStatus::Closed; return Result;
 }
-void QtPluginViewerSurface::clearEarlyText()
-{
-    earlyRead_.request_stop();
-    status_->show(); preparationDetail_->show();
-    if (!earlyText_) return;
-    auto* Stack = static_cast<QStackedLayout*>(layout());
-    if (Stack->currentWidget() == earlyText_) Stack->setCurrentWidget(preparation_);
-    if (!earlyText_->document()->isEmpty()) earlyText_->clear();
-}
-void QtPluginViewerSurface::PreviewLocalText(const std::shared_ptr<IContentSource>& Source)
-{
-    // Display a verified local sample while the isolated viewer starts. The
-    // native reader still owns decoding, editing and the final Ready signal.
-    if (!builtinReader_) return;
-    const auto Provider = std::dynamic_pointer_cast<ProviderContentSource>(Source);
-    if (!Provider) return;
-    const auto Entry = Provider->Describe();
-    if (Entry.locator_.kind_ != LocatorKind::Local || Entry.directory_ || !Entry.size_ || Entry.size_ > 65536
-        || (Entry.attributes_ & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_OFFLINE))) return;
-    const auto Suffix = QFileInfo(QString::fromStdString(Entry.name_)).suffix().toLower();
-    if (Suffix != "txt" && Suffix != "md" && Suffix != "markdown") return;
-
-    status_->hide(); preparationDetail_->hide();
-    earlyRead_ = std::stop_source{};
-    const auto Stop = earlyRead_.get_token();
-    auto* Watcher = new QFutureWatcher<QString>(this);
-    connect(Watcher, &QFutureWatcherBase::finished, this, [this, Watcher, Stop] {
-        Watcher->deleteLater();
-        auto* Stack = static_cast<QStackedLayout*>(layout());
-        if (Stop.stop_requested() || ready_ || !session_ || Stack->currentWidget() != preparation_) return;
-        const auto Text = Watcher->result();
-        if (Text.isEmpty()) return;
-        if (!earlyText_) {
-            earlyText_ = new QPlainTextEdit(this);
-            earlyText_->setObjectName("viewerEarlyText");
-            earlyText_->setReadOnly(true);
-            earlyText_->setFocusPolicy(Qt::NoFocus);
-            earlyText_->setLineWrapMode(QPlainTextEdit::NoWrap);
-            const auto& Theme = fm::style::ThemeManager::instance();
-            QFont Font(Theme.monoFontFamily()); Font.setPixelSize(Theme.monoFontPx());
-            earlyText_->setFont(Font);
-            Stack->addWidget(earlyText_);
-        }
-        earlyText_->setPlainText(Text);
-        Stack->setCurrentWidget(earlyText_);
-    });
-    QTimer::singleShot(150, this, [this, Stop] {
-        if (!Stop.stop_requested()) { status_->show(); preparationDetail_->show(); }
-    });
-    Watcher->setFuture(QtConcurrent::run([Provider, Stop, Size = Entry.size_]() -> QString {
-        OperationContext Context; Context.stopToken_ = Stop;
-        Context.deadline_ = std::chrono::steady_clock::now() + std::chrono::seconds(1);
-        auto Bytes = Provider->Prefix();
-        if (Bytes.size() != Size) {
-            Context.maxReadBytes_ = Size;
-            auto Stream = Provider->OpenRead(Context).get();
-            if (!Stream.HasValue() || !Stream.Value() || Stop.stop_requested()) return {};
-            auto Chunk = Stream.Value()->Read(Size, Context).get();
-            if (!Chunk.HasValue()) return {};
-            Bytes = std::move(Chunk.Value().bytes_);
-        }
-        if (Stop.stop_requested() || Bytes.size() != Size || !Provider->Verify(Context).get().HasValue()) return {};
-        const QByteArrayView Sample(reinterpret_cast<const char*>(Bytes.data()), qsizetype(Bytes.size()));
-        const auto Encoding = QStringConverter::encodingForData(Sample).value_or(QStringConverter::Utf8);
-        QStringDecoder Decoder(Encoding, QStringConverter::Flag::Stateless);
-        const QString Text = Decoder(Sample);
-        if (Decoder.hasError() || std::any_of(Text.begin(), Text.end(), [](QChar Ch) {
-            return Ch.unicode() < 32 && Ch != QChar('\t') && Ch != QChar('\r') && Ch != QChar('\n');
-        })) return {};
-        Provider->RememberPrefix(std::move(Bytes));
-        return Text;
-    }));
-}
 void QtPluginViewerSurface::beginPreparation(const QString& Name)
 {
-    clearEarlyText();
     markdownPending_ = false;
     loadFailureReported_ = false;
     preparationImage_->clear(); preparationImage_->hide();
@@ -589,8 +501,7 @@ void QtPluginViewerSurface::poll()
             hc::document::ImageTraceSpan FirstImage("viewer.first-image-preview");
         }
     }
-    if (!ready_ && Details.documentChannel_ && Details.commandSequence_ >= preparedSequence_ && !Details.child_.isEmpty()
-        && (!earlyText_ || earlyText_->isHidden())) {
+    if (!ready_ && Details.documentChannel_ && Details.commandSequence_ >= preparedSequence_ && !Details.child_.isEmpty()) {
         for (const auto& Item : Details.documentState_["documents"].toArray()) {
             if (!Item.toObject()["textPresentationReady"].toBool()) continue;
             static_cast<QStackedLayout*>(layout())->setCurrentWidget(anchor_); layout()->activate(); resizeNative();
@@ -653,11 +564,9 @@ void QtPluginViewerSurface::poll()
         // Focus may arrive while content is still being materialized; replay
         // the current Qt focus after the worker publishes the native window.
         if ((!preview_ || interacted_) && isVisible() && (hasFocus() || (anchor_ && anchor_->hasFocus()))) session_->Focus();
-        clearEarlyText();
         emit Ready(QString::fromStdString(Details.viewer_.id_)); return;
     }
     if (!Details.idle_) return;
-    clearEarlyText();
     timer_->stop(); progress_->hide(); preparationDetail_->clear(); ready_ = false;static_cast<QStackedLayout*>(layout())->setCurrentWidget(preparation_);
     // NoMatch is published after host/lease cleanup. Failure and cancellation
     // must never initiate another read through the builtin fallback.

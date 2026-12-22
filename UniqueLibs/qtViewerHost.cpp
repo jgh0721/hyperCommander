@@ -3,6 +3,7 @@
 #include "packageVerification.hpp"
 #include "qtMessageDialog.hpp"
 #include "commonLibs/layout/productLayout.hpp"
+#include "commonLibs/document/documentFormatSupport.hpp"
 #include <QCloseEvent>
 #include <QDesktopServices>
 #include <QDialog>
@@ -226,6 +227,14 @@ QDialog* QtViewerHost::OpenPlugin(hc::plugins::PluginViewerOptions Options,
     const bool EpubStandalone = Standalone && Completion && std::any_of(Inputs.begin(), Inputs.end(), [](const auto& Input) {
         return Input.source_ && QFileInfo(QString::fromStdString(Input.source_->Describe().name_)).suffix().compare("epub", Qt::CaseInsensitive) == 0;
     });
+    // The standalone viewer owns the visible window. Showing its hidden
+    // transport dialog first causes a second activation and a visible flash.
+    const bool DirectText = Standalone && Completion && std::all_of(Inputs.begin(), Inputs.end(), [](const auto& Input) {
+        if (!Input.source_) return false;
+        const auto Entry = Input.source_->Describe();
+        return !Entry.directory_ && hc::document::IsPlainTextOrMarkdown(QFileInfo(QString::fromStdString(Entry.name_)).suffix().toLower());
+    });
+    const bool HideTransport = EpubStandalone || DirectText;
     if(EpubStandalone) {
         const auto Complete=std::move(Completion);
         const QPointer<QtViewerHost> Guard(this);
@@ -292,21 +301,32 @@ QDialog* QtViewerHost::OpenPlugin(hc::plugins::PluginViewerOptions Options,
     });
     using Input = hc::plugins::HostedViewerSession::DocumentInput;
     auto Retry = Standalone && AutomaticViewers ? std::make_shared<Input>(Input{First, Options.writer_}) : nullptr;
-    connect(Surface, &QtPluginViewerSurface::Failed, Phase, [this, Window, Completion, EpubStandalone, Binary = Options.binaryPath_, Retry, OpenExternal](const QString& Code) {
+    connect(Surface, &QtPluginViewerSurface::Failed, Phase, [this, Window, Surface, Expected, Completion, HideTransport, Binary = Options.binaryPath_, Retry, OpenExternal](const QString& Code) {
         if (Retry && Retry->source_ && QtPluginViewerSurface::IsFormatRejection(Code)) {
+            if (HideTransport) Window->show();
             OpenExternal(std::exchange(*Retry, {})); return;
         }
+        // A failed first open has no presented document. Its error dialog
+        // must be dismissible even if the helper has stopped processing IPC.
+        if (HideTransport && Expected == 1 && Window->isHidden() && !Surface->IsReady()) {
+            const auto Documents = Surface->Details().documentState_["documents"].toArray();
+            if (Documents.isEmpty() || (Documents.size() == 1 && !Documents.first().toObject()["dirty"].toBool()
+                && !Documents.first().toObject()["saving"].toBool())) {
+                Window->closeRequested_ = {};
+                Window->escape_ = {};
+            }
+        }
         Window->setWindowTitle(QObject::tr("문서를 열 수 없습니다: %1").arg(Code)); if (Completion) Completion(false, Code);
-        if (EpubStandalone) Window->show();
+        if (HideTransport) Window->show();
         if (reviewPlugin_) hc::plugins::OfferPluginReview(Window, Code, Binary, [Window, Review = reviewPlugin_](const QString& Path) { Window->close(); Review(Path); });
     });
-    connect(Surface, &QtPluginViewerSurface::Ready, Phase, [Surface, Window, Phase, Expected, Completion, Standalone, EpubStandalone, Waiting = Pending,
+    connect(Surface, &QtPluginViewerSurface::Ready, Phase, [Surface, Window, Phase, Expected, Completion, Standalone, HideTransport, Waiting = Pending,
         PreparedInputs, Retry, Inputs = std::move(Inputs)](const QString&) mutable {
         if (std::exchange(Waiting, false)) {
             // The adopted empty viewer finished initializing its document channel.
             if (Surface->OpenPrepared(std::exchange(PreparedInputs, {}))) return;
             Window->setWindowTitle(QObject::tr("문서를 열 수 없습니다: %1").arg("document-channel-not-ready"));
-            if (EpubStandalone) Window->show();
+            if (HideTransport) Window->show();
             if (Completion) Completion(false, "document-channel-not-ready");
             return;
         }
@@ -315,7 +335,7 @@ QDialog* QtViewerHost::OpenPlugin(hc::plugins::PluginViewerOptions Options,
         if (!Completion) return;
         if (!Surface->Details().documentChannel_) { Completion(true, {}); return; }
         auto* Timer = new QTimer(Phase); auto Elapsed = std::make_shared<QElapsedTimer>(); Elapsed->start();
-        connect(Timer, &QTimer::timeout, Phase, [Timer, Elapsed, Surface, Window, Phase, Expected, Completion, Standalone, EpubStandalone, EpubPresented=false]() mutable {
+        connect(Timer, &QTimer::timeout, Phase, [Timer, Elapsed, Surface, Window, Phase, Expected, Completion, Standalone, HideTransport, EpubPresented=false]() mutable {
             // Ready normally includes the entire single document. Check on the
             // next event turn and retain the slower retry for multipart opens.
             if (!Timer->interval()) Timer->setInterval(50);
@@ -395,21 +415,17 @@ QDialog* QtViewerHost::OpenPlugin(hc::plugins::PluginViewerOptions Options,
             }
             if (!Error.isEmpty()) {
                 Window->setWindowTitle(QObject::tr("문서를 열 수 없습니다: %1").arg(Error));
-                if (EpubStandalone && !EpubPresented) Window->show();
+                if (HideTransport && !EpubPresented) Window->show();
             }
             Completion(Error.isEmpty(), Error);
         }); Timer->start(0);
     });
-    if (Pending && Expected == 1) Surface->PreviewLocalText(First);
     if (Prepared) {
         if (!Surface->OpenPrepared(std::move(PreparedInputs))) { Window->deleteLater(); return nullptr; }
     } else if (AutomaticViewers && !Standalone) OpenExternal({std::move(First), Options.writer_});
     else if (!Pending) Surface->Open(std::move(Options), std::move(First));
     if (!EpubStandalone && preparedOptions_ && !preparedWindow_) QTimer::singleShot(500, this, [this] { if (preparedOptions_ && !closing_) PreparePlugin(*preparedOptions_); });
-    // EPUB presents its own top-level window as soon as the source is bound.
-    // Keep the transport dialog hidden so opening one book does not replace a
-    // visible loading window with another window midway through startup.
-    if (!EpubStandalone) { Window->show(); Surface->setFocus(); }
+    if (!HideTransport) { Window->show(); Surface->setFocus(); }
     return Window;
 }
 void QtViewerHost::CloseAll()

@@ -2,12 +2,10 @@
 #include "pluginHost/hostedViewerSession.hpp"
 #include "document/imagePerformance.hpp"
 #include <QPointer>
-#include <stop_token>
 #include <QWidget>
 #include <QElapsedTimer>
 
 class QLabel;
-class QPlainTextEdit;
 class QProgressBar;
 class QTimer;
 class QtPluginViewerController final : public QObject
@@ -53,7 +51,6 @@ public:
     ~QtPluginViewerSurface() override;
     static bool IsFormatRejection(const QString& Code);
     void Prepare(hc::plugins::PluginViewerOptions Options);
-    void PreviewLocalText(const std::shared_ptr<hc::storage::IContentSource>& Source);
     void Open(hc::plugins::PluginViewerOptions Options, std::shared_ptr<hc::storage::IContentSource> Source);
     void OpenAutomatic(std::vector<hc::plugins::PluginViewerOptions> Candidates,
         std::shared_ptr<hc::storage::IContentSource> Source, hc::plugins::PluginViewerSelectionPolicy Policy);
@@ -88,10 +85,6 @@ private:
         std::shared_ptr<hc::storage::IContentSource> Source, std::optional<hc::plugins::PluginViewerSelectionPolicy> Policy, bool Preparing = false);
     QJsonObject lastView_;
     int previewWheel_ = 0;
-    void clearEarlyText();
-    bool builtinReader_ = false;
-    QPlainTextEdit* earlyText_ = nullptr;
-    std::stop_source earlyRead_;
     void beginPreparation(const QString& Name);
     void poll();
     void resizeNative();

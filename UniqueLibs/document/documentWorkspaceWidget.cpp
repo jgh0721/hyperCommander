@@ -2313,7 +2313,10 @@ namespace hc::document
         const QSize PreviewBounds = (Tab->pane_->size().expandedTo(size()) * Tab->pane_->devicePixelRatioF())
             .expandedTo(QSize(256, 256)).boundedTo(QSize(4096, 4096));
         const bool DetectChapter = !property("hc.quickPreview").toBool() && Tab->temporarySource_.isEmpty();
-        Watcher->setFuture(QtConcurrent::run([Path, Cancellation, RecoveryPath, Recovery, Progress, FirstPreview, PreviewBounds, DetectChapter, AutoRestore=Tab->hotExitRestore_, Baseline=Tab->recoveryBaseline_, Unlimited=hosted_, Override=Tab->encodingOverride_, ConfirmLargeText=!Tab->largeTextConfirmed_, ReadPrefix=std::exchange(Tab->readPrefix_, {})]()->storage::Result<TextInput> {
+        // Keep hosted Markdown source hidden until rendering completes.
+        // Plain text also goes straight to its final control.
+        const bool AllowTextPreview = !hosted_ || !IsPlainTextOrMarkdown(QFileInfo(Path).suffix().toLower());
+        Watcher->setFuture(QtConcurrent::run([Path, Cancellation, RecoveryPath, Recovery, Progress, FirstPreview, PreviewBounds, DetectChapter, AllowTextPreview, AutoRestore=Tab->hotExitRestore_, Baseline=Tab->recoveryBaseline_, Unlimited=hosted_, Override=Tab->encodingOverride_, ConfirmLargeText=!Tab->largeTextConfirmed_, ReadPrefix=std::exchange(Tab->readPrefix_, {})]()->storage::Result<TextInput> {
             const auto Read=[&]()->storage::Result<TextInput> {
                 storage::OperationContext Context; Context.stopToken_ = Cancellation->get_token(); Context.deadline_ = std::chrono::steady_clock::now() + std::chrono::seconds(30);
                 Context.reportProgress_=[Progress](const storage::OperationContext::Progress& P){
@@ -2362,13 +2365,17 @@ namespace hc::document
                 const auto Notify = [Progress, FirstPreview] {
                     if (!Progress->published_.exchange(true)) FirstPreview->finish();
                 };
+                std::function<void(QString)> TextPreview;
+                if (AllowTextPreview) {
+                    TextPreview = [Progress, Notify](QString Text) {
+                        { std::lock_guard Lock(Progress->mutex_); Progress->text_ = std::move(Text); }
+                        Notify();
+                    };
+                }
                 auto Input = ReadDocumentFile(Path, Context, Unlimited, [Progress, Notify](QImage Image) {
                     {std::lock_guard Lock(Progress->mutex_);Progress->image_=std::move(Image);}
                     Notify();
-                }, PreviewBounds, [Progress, Notify](QString Text) {
-                    { std::lock_guard Lock(Progress->mutex_); Progress->text_ = std::move(Text); }
-                    Notify();
-                }, ReadPrefix, true, Override, ConfirmLargeText);
+                }, PreviewBounds, std::move(TextPreview), ReadPrefix, true, Override, ConfirmLargeText);
                 // Keep the original file and hash for the host. Only the reader
                 // uses the folder as its book and reading history key.
                 if (DetectChapter && Input.HasValue() && Input.Value().viewId_ == "image" && !Input.Value().book_) {

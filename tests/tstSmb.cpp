@@ -11666,6 +11666,15 @@ private slots:
         const auto Drain = qScopeGuard([&] { Host.CloseAll(); while (!Host.IsIdle()) QTest::qWait(10); });
         QWidget Panel(main_); Panel.resize(640, 480); Panel.show();
         auto* Quick = Host.CreateSurface(&Panel); Quick->resize(Panel.size()); Quick->show();
+        struct PresentationObserver final : QObject {
+            bool intermediate_ = false;
+            bool eventFilter(QObject* Object, QEvent* Event) override {
+                if (Event->type() == QEvent::Show && (Object->objectName() == "hc.document.workspace"
+                    || Object->objectName() == "viewerEarlyText")) intermediate_ = true;
+                return false;
+            }
+        } Observer;
+        qApp->installEventFilter(&Observer);
         for (bool Preview : {false, true}) {
             for (const auto& Name : {QString("first.txt"), QString("next.md"), QString("last.txt")}) {
                 const auto Text = QString("# 한글 %1").arg(Name);
@@ -11688,21 +11697,27 @@ private slots:
                     [Presented](bool Success, const QString&) { *Presented = Success; });
                 QVERIFY(Container);
                 auto* Native = Container->findChild<QtPluginViewerSurface*>(); QVERIFY(Native);
-                qint64 First = -1;
                 while (Time.elapsed() < 20000 && !(Preview ? Native->IsReady() : *Presented)) {
-                    QTest::qWait(1);
-                    auto* Raw = Native->findChild<QPlainTextEdit*>("viewerEarlyText");
-                    if (Raw && Raw->isVisible()) {
-                        QCOMPARE(Raw->toPlainText(), Text);
-                        QVERIFY(Raw->isReadOnly());
-                        if (First < 0) First = Time.elapsed();
-                    }
+                    QTest::qWait(5);
+                    for (const auto& Record : Native->Details().documentState_["documents"].toArray())
+                        QVERIFY(!Record.toObject()["textPresentationReady"].toBool());
                 }
-                qInfo() << (Preview ? "Quick" : "Full") << Name << "early" << First << "ready" << Time.elapsed();
+                qInfo() << (Preview ? "Quick" : "Full") << Name << "ready" << Time.elapsed();
                 QVERIFY(Preview ? Native->IsReady() : *Presented);
-                const auto* Raw = Native->findChild<QPlainTextEdit*>("viewerEarlyText");
-                if (Name == "first.txt") QVERIFY(First >= 0);
-                QVERIFY(!Raw || (!Raw->isVisible() && Raw->toPlainText().isEmpty()));
+                QVERIFY(!Observer.intermediate_);
+                const auto Details = Native->Details();
+                const auto Documents = Details.documentState_["documents"].toArray();
+                QCOMPARE(Documents.size(), 1);
+                const auto View = Documents.first().toObject()["view"].toObject();
+                if (Name.endsWith(".md")) {
+                    QCOMPARE(View["markdown"].toObject()["mode"].toString(), QString("preview"));
+                    QVERIFY(!View["markdown"].toObject()["pending"].toBool());
+                } else QCOMPARE(View["viewId"].toString(), QString("text"));
+                if (Preview) QVERIFY(Native->isVisible());
+                else {
+                    QVERIFY(!Container->isVisible());
+                    QTRY_VERIFY_WITH_TIMEOUT(VisibleTestProcessWindow(Details.host_.processId_), 5000);
+                }
                 if (!Preview) {
                     QVERIFY(Native->SendDocument({{"action", "requestViewerClose"}}).HasValue());
                     QTRY_VERIFY_WITH_TIMEOUT(!main_->findChild<QDialog*>("hc.document.workspace"), 10000);

@@ -12,6 +12,12 @@ inline bool IsWebDocumentFormat(const String& Format)
 {
     return Format == "hwp" || Format == "hwpx" || IsOfficeDocumentFormat(Format);
 }
+// These readers present their own final text widget or rendered Markdown.
+template<class String>
+inline bool IsPlainTextOrMarkdown(const String& Format)
+{
+    return Format == "txt" || Format == "text" || Format == "md" || Format == "markdown";
+}
 inline constexpr auto ImageDocumentExtensions = std::to_array<std::string_view>({
     "png", "jpg", "jpeg", "jpe", "jfif", "bmp", "gif", "tif", "tiff", "webp", "ico", "svg", "svgz", "cur", "icns", "tga", "wbmp",
     "pbm", "pgm", "ppm", "xbm", "xpm", "heic", "heif", "avif", "jp2", "j2k", "jpf", "jxl", "qoi", "dds", "pcx", "psd", "psb"
