@@ -52,10 +52,10 @@ namespace hc::search
             Density.indexOf(page("list")["density"].toString()));
         connect(D,&QButtonGroup::idClicked,this,[this,Density](int I){ set("list","density",Density[I]); });
         Field(Box,137,tr("목록 모양"));
-        auto* L = Segments(Box,"lines",{193,137,114,32},{tr("1줄"),tr("2줄")},page("list")["lines"].toInt()-1);
+        auto* L = Segments(Box,"lines",{193,137,171,32},{tr("1줄"),tr("2줄"),tr("자동")},page("list")["lines"].toInt()-1);
         connect(L,&QButtonGroup::idClicked,this,[this](int I){ set("list","lines",I+1); updateList(); });
         check(Box,"list","highlight",tr("일치한 글자 강조"),177);
-        Label(Box,tr("목록 글꼴은 ‘글꼴’ › 영역별에서 정합니다(결정 3). 행 높이는 HC 와 같은 공식 — 1줄 30 · 2줄 56."),
+        Label(Box,tr("자동은 목록 폭에 따라 1줄과 2줄을 전환합니다. 열 너비는 1줄과 2줄 모드별로 저장합니다."),
             {193,217,670,32},12,T::Fg3);
         auto* Columns = Card(Page,"listColumns",tr("열"),{0,370,880,292});
         columns_ = Table(Columns,"columns",{17,57,846,194},{tr("보이기"),tr("열"),tr("정렬"),tr("너비")},{84,254,253,253});

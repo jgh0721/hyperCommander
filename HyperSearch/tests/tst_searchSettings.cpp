@@ -48,7 +48,8 @@ void SearchTests::settings()
     QCOMPARE(Store.Load({{"search", QJsonObject{{"delayMs",230}}}}), SearchSettings::LoadResult::FirstRun);
     const auto& Pages = Store.Current().pages_;
     QCOMPARE(Pages["search"].toObject()["delayMs"].toInt(), 230);
-    QCOMPARE(Pages["keys"].toObject()["global"].toString(), "Ctrl+Alt+F7");
+    QCOMPARE(Pages["keys"].toObject()["global"].toString(), "Ctrl+Alt+Space");
+    QCOMPARE(Pages["list"].toObject()["lines"].toInt(), 2);
     QCOMPARE(Pages["complete"].toObject()["limit"].toInt(), 8);
     QCOMPARE(Pages["font"].toObject()["list"].toObject()["mode"].toString(), "hc");
     for (const auto Page : {"general","search","complete","list","font","dock","look","keys","about"})

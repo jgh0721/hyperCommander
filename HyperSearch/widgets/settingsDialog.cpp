@@ -66,9 +66,7 @@ namespace hc::search
         preview_->Configure(prefs_.pages_["dock"].toObject(),Fonts.preview_);
         edit_->setFont(face(this,16));
         updateBar();
-        const bool Two = prefs_.pages_["list"].toObject()["lines"].toInt()==2;
-        buttons_["one"]->setChecked(!Two);
-        buttons_["two"]->setChecked(Two);
+        syncLineButtons();
         update();
     }
 

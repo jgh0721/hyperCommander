@@ -248,7 +248,7 @@ namespace hc::search
             if (Reason == QSystemTrayIcon::DoubleClick) present({});
         });
         connect(&tray_, &QSystemTrayIcon::messageClicked, this, &BackgroundController::showSettings);
-        keys_.activated_ = [this] { if (!locked_ && !bound_.isEmpty()) present({}); };
+        keys_.activated_ = [this] { if (!locked_ && !bound_.isEmpty()) present({},true); };
         keys_.locked_ = [this](bool Locked) {
             if (stopped_ || locked_ == Locked) return;
             locked_ = Locked;
@@ -282,7 +282,7 @@ namespace hc::search
         else if (Request.action_ == Launch::Action::Show) present(Request);
     }
 
-    void BackgroundController::present(const Launch& Request)
+    void BackgroundController::present(const Launch& Request, bool AllVolumes)
     {
         if (stopped_) return;
         auto Initial = Request;
@@ -299,7 +299,7 @@ namespace hc::search
                 if (!Initial.query_) Initial.query_ = Last["lastQuery"].toString();
             }
         }
-        window_->Present(Initial);
+        window_->Present(Initial,AllVolumes);
     }
 
     void BackgroundController::showSettings()

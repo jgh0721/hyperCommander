@@ -281,7 +281,7 @@ private slots:
         QVERIFY(!Profile.store_.Runtime().registered_);
         QVERIFY(Profile.store_.Runtime().logonFailed_);
         QCOMPARE(Control.Tray()->toolTip(), "HyperSearch · 단축키 등록 실패");
-        QCOMPARE(Profile.store_.Runtime().error_, "Ctrl+Alt+F7: Windows 등록 실패(1409). 다른 앱의 사용 여부를 확인하세요.");
+        QCOMPARE(Profile.store_.Runtime().error_, "Ctrl+Alt+Space: Windows 등록 실패(1409). 다른 앱의 사용 여부를 확인하세요.");
         QCOMPARE(Notices.size(), 1);
         QCOMPARE(Notices.first().title_, "전역 단축키를 등록하지 못했습니다");
         QCOMPARE(Notices.first().body_, Profile.store_.Runtime().error_ + " 알림 영역 아이콘을 두 번 눌러 검색 창을 열 수 있습니다.");
@@ -316,8 +316,8 @@ private slots:
         Control.Start({Launch::Action::Background});
         QVERIFY(Control.Resident());
         QVERIFY(!Control.Window());
-        QCOMPARE(Keys.key_, "Ctrl+Alt+F7");
-        QCOMPARE(Control.Tray()->toolTip(), "HyperSearch · Ctrl+Alt+F7");
+        QCOMPARE(Keys.key_, "Ctrl+Alt+Space");
+        QCOMPARE(Control.Tray()->toolTip(), "HyperSearch · Ctrl+Alt+Space");
         QVERIFY(!Profile.store_.Runtime().logonFailed_);
         Control.Tray()->activated(QSystemTrayIcon::DoubleClick);
         auto* Window = Control.Window();
@@ -328,6 +328,15 @@ private slots:
         Window->close();
         QVERIFY(!Window->isVisible());
         QCOMPARE(Exit.count(), 0);
+        Control.Tray()->activated(QSystemTrayIcon::DoubleClick);
+        QCOMPARE(Control.Window(), Window);
+        QVERIFY(Window->isVisible());
+        QCOMPARE(Window->Scope(), "D:/문서");
+        Window->showMinimized();
+        QTRY_VERIFY(Window->isMinimized());
+        Control.Tray()->activated(QSystemTrayIcon::DoubleClick);
+        QTRY_VERIFY(Window->isVisible() && !Window->isMinimized());
+        Window->close();
         Control.Handle({Launch::Action::Background});
         QVERIFY(!Window->isVisible());
         Keys.locked_(true);
@@ -338,6 +347,7 @@ private slots:
         QCOMPARE(Keys.binds_, 2);
         Keys.activated_();
         QVERIFY(Window->isVisible());
+        QVERIFY(Window->Scope().isEmpty());
         QVERIFY(Profile.set("keys","global","Ctrl+Alt+F8"));
         Control.Refresh();
         QCOMPARE(Keys.key_, "Ctrl+Alt+F8");
@@ -411,6 +421,8 @@ private slots:
         TestProfile Profile;
         InstallSearchTheme({{"general", QJsonObject{{"themeMode",theme}}}}, Profile.store_.Current().pages_["font"].toObject());
         SearchWindow Window;
+        QCOMPARE(Window.size(), QSize(1540,900));
+        Window.resize(1440,900);
         Window.Present({Launch::Action::Show,query});
         QTRY_VERIFY(Window.isActiveWindow());
         QWidget* Title = Window.findChild<QWidget*>("searchTitle");
@@ -466,7 +478,7 @@ private slots:
         QTRY_VERIFY(Menu->isVisible());
         const auto Items = Menu->actions();
         QCOMPARE(Items.size(), 4);
-        QCOMPARE(Items.first()->text(), "검색 창 열기\tCtrl+Alt+F7");
+        QCOMPARE(Items.first()->text(), "검색 창 열기\tCtrl+Alt+Space");
         QCOMPARE(Items.first()->font().weight(), QFont::DemiBold);
         QCOMPARE(Items[1]->text(), "설정…");
         QVERIFY(Items[2]->isSeparator());

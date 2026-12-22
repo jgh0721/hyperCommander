@@ -86,8 +86,8 @@ namespace hc::search
             P.fillRect(R,C[T::Surface]);
             frame(P,R,C[T::Alt],C[T::Line]);
         });
-        Key->setGeometry(193,97,135,32);
-        Label(Key,tr("기본값"),{99,0,36,32},12,T::Fg3)->setObjectName("defaultKey");
+        Key->setGeometry(145,97,183,32);
+        Label(Key,tr("기본값"),{133,0,46,32},12,T::Fg3)->setObjectName("defaultKey");
         auto* Change = Button(Global,"changeGlobal",tr("바꾸기"),{336,97,79,32});
         Label(Global,tr("실패"),{17,157,160,20},15,T::Fg2)->setObjectName("keyFailed");
         auto* Warning = new Strip(Global,"keyWarning",16,[](QPainter& P,const Colors& C,QRect R){
@@ -158,11 +158,11 @@ namespace hc::search
         auto* Box = Item("globalBox");
         delete Box->findChild<QWidget*>("globalKey");
         const auto Value = page("keys")["global"].toString();
-        const bool Default = Value=="Ctrl+Alt+F7";
+        const bool Default = Value==defaults::search::Settings()["keys"].toObject()["global"].toString();
         Item("defaultKey")->setVisible(Default);
         auto* Cap = Chips(Box,{PrettyKey(Value)});
         Cap->setObjectName("globalKey");
-        Cap->setGeometry(-8,0,Default ? 105 : 143,32);
+        Cap->setGeometry(-8,0,Default ? 139 : 191,32);
         Cap->show();
         Box->setToolTip(Value);
     }

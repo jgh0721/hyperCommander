@@ -264,6 +264,7 @@ void WindowTests::verifyCompletion(const QString& id, const QString& source, int
         };
     }
     SearchWindow Window(Services);
+    Window.resize(1440,900);
     Window.move(Window.screen()->availableGeometry().topLeft());
     Window.Present({Launch::Action::Show,""});
     Window.SetConditions({{"수정","올해","dm:thisyear"}});

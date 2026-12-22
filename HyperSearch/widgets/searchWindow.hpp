@@ -55,7 +55,7 @@ namespace hc::search
     public:
         explicit SearchWindow(WindowServices Services = {});
         ~SearchWindow() override;
-        void Present(const Launch& Request);
+        void Present(const Launch& Request, bool AllVolumes = false);
         void SetResident(bool Resident) { resident_ = Resident; }
         const QString& Query() const { return query_; }
         const QString& Scope() const { return scope_; }
@@ -118,6 +118,7 @@ namespace hc::search
         void updateStatus();
         void updateChips();
         QString combined() const;
+        void syncLineButtons();
         QString scopeLabel() const;
         const index::SearchRow* selected() const;
         WindowServices services_;

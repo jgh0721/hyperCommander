@@ -37,7 +37,7 @@ namespace hc::search
                 || (Search["options"].toInt() & ~index::SdkOptions)
                 || (Pages["layout"].toObject()["lastOptions"].toInt() & ~index::QueryOptions)
                 || !QStringList{"name","path","size","modified"}.contains(Search["sort"].toString())
-                || !List["visible"].toArray().first().toBool() || List["lines"].toInt() < 1 || List["lines"].toInt() > 2
+                || !List["visible"].toArray().first().toBool() || List["lines"].toInt() < 1 || List["lines"].toInt() > 3
                 || !QStringList{"compact","normal","spacious"}.contains(List["density"].toString())
                 || !QStringList{"hc","screen","custom"}.contains(Font["list"].toObject()["mode"].toString())) return false;
             for (const auto Key : {"screen","mono","list","header","preview"}) {

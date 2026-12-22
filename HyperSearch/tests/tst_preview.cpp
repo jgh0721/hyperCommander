@@ -371,6 +371,7 @@ void WindowTests::officePositions()
         makeOfficeSamples(QDir(Fixture.dir_.path()));
         Services.previewSource_ = [&](const auto& File) { return Fixture.dir_.filePath(FileName(File)); };
         SearchWindow Window(Services);
+        Window.resize(1440,900);
         Window.move(0,0);
         Window.Present({Launch::Action::Show,"2026 ext:xlsx;docx;pptx"});
         QTRY_COMPARE(Window.Session()->Status(),IndexSession::State::Results);
@@ -476,6 +477,7 @@ void WindowTests::previews()
     Sample.close();
     Services.previewSource_ = [&](const auto& File) { return Fixture.dir_.filePath(FileName(File)); };
     SearchWindow Window(Services);
+    Window.resize(1440,900);
     Window.move(0,0);
     if (id == "main-default") {
         Window.Present({Launch::Action::Show,"content:2026"});
@@ -713,6 +715,7 @@ void WindowTests::verifyContent(const QString& Pipe, const QString& Root)
             };
         };
         SearchWindow Window(Services);
+        Window.resize(1440,900);
         Window.move(0,0);
         Window.Present({Launch::Action::Show,Phrase});
         QTRY_COMPARE_WITH_TIMEOUT(Window.Session()->Status(),IndexSession::State::Results,12000);
@@ -755,7 +758,7 @@ void WindowTests::verifyContent(const QString& Pipe, const QString& Root)
                 {"start",int(Cell.start_)},{"length",int(Cell.length_)}});
         }
         for (const bool Two : {false,true}) {
-            Results->SetLines(Two);
+            Results->SetLines(Two ? 2 : 1);
             QTest::qWait(320);
             const auto Id = QString("state-content")+(Two ? "-2line" : "")+(Dark ? "-dark" : "");
             const auto Output = qEnvironmentVariable("HC_SRH_CAPTURE");

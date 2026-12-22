@@ -19,7 +19,8 @@ namespace hc::search
         void Sync(const SearchInput& Input, bool Service, qsizetype Steps = 0);
         void ResetSelection();
         void Select(int Row, Qt::KeyboardModifiers Mods = {});
-        void SetLines(bool Two);
+        void SetLines(int Lines);
+        bool IsTwoLine() const { return delegate_->two_; }
         void Apply(const QJsonObject& Pages,const QJsonObject& Product);
         QFont HeaderFont() const { return header_; }
         void Toggle(int Column);

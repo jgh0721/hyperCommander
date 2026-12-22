@@ -161,7 +161,7 @@ namespace hc::search
 
     SearchWindow::SearchWindow(WindowServices Services) : services_(std::move(Services))
     {
-        resize(1440, 900);
+        resize(1540, 900);
         auto* Layout = new QVBoxLayout(this);
         Layout->setContentsMargins(0, 0, 0, 0);
         Layout->setSpacing(0);
@@ -248,10 +248,11 @@ namespace hc::search
         });
     }
 
-    void SearchWindow::Present(const Launch& Request)
+    void SearchWindow::Present(const Launch& Request, bool AllVolumes)
     {
         if (Request.query_) query_ = *Request.query_;
-        if (Request.scope_) {
+        if (AllVolumes) scope_.clear();
+        else if (Request.scope_) {
             hcScope_ = *Request.scope_;
             scope_ = prefs_.pages_["general"].toObject()["hcScope"] == "default"
                 ? prefs_.pages_["search"].toObject()["scope"].toString() : hcScope_;

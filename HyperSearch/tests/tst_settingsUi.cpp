@@ -49,7 +49,7 @@ void WindowTests::settingsBoards()
     for (int I=0;I<10;++I)
         Fixture.settings_.Draft().history_.Record(QString::number(I),SearchHistory::Event::Enter);
     QVERIFY(Fixture.settings_.Apply());
-    if (Id.endsWith("hotkey-fail")) Fixture.settings_.Runtime().error_ = tray::Failure.arg("Ctrl+Alt+F7").arg(1409);
+    if (Id.endsWith("hotkey-fail")) Fixture.settings_.Runtime().error_ = tray::Failure.arg("Ctrl+Alt+Space").arg(1409);
     QJsonArray Volumes;
     int N=0;
     for (const auto Root : {"C:/","D:/","E:/"}) {
@@ -312,7 +312,7 @@ void WindowTests::settingsEffects()
     };
     BackgroundController Control(Fixture.settings_,Keys,Login,[](const auto&){});
     Control.Start({Launch::Action::Background});
-    QCOMPARE(Keys.value_,"Ctrl+Alt+F7");
+    QCOMPARE(Keys.value_,"Ctrl+Alt+Space");
     QVERIFY(Applied);
     Services.apply_ = [&Control](Preferences Draft){ return Control.ApplySettings(std::move(Draft)); };
     SettingsDialog Dialog(nullptr,Services,{});
@@ -326,7 +326,7 @@ void WindowTests::settingsEffects()
     };
     Global(Qt::Key_F8);
     QVERIFY(Dialog.isVisible());
-    QCOMPARE(Keys.value_,"Ctrl+Alt+F7");
+    QCOMPARE(Keys.value_,"Ctrl+Alt+Space");
     QVERIFY(Dialog.findChild<QLabel*>("keyError")->text().contains("1409"));
     QCOMPARE(Dialog.Draft().pages_["keys"].toObject()["global"].toString(),"Ctrl+F8");
     Deny = true;
@@ -334,15 +334,15 @@ void WindowTests::settingsEffects()
     Global(Qt::Key_F9);
     QVERIFY(Dialog.isVisible() && Applied);
     QVERIFY(Dialog.findChild<QLabel*>("loginError")->text().contains("(5)"));
-    QCOMPARE(Keys.value_,"Ctrl+Alt+F7");
+    QCOMPARE(Keys.value_,"Ctrl+Alt+Space");
     Deny = false;
     const auto Path = Fixture.settings_.Path();
     QVERIFY(QFile::rename(Path,Path+".hold"));
     QVERIFY(QDir().mkdir(Path));
     click(Dialog,"apply");
     QVERIFY(Dialog.isVisible() && Applied);
-    QCOMPARE(Keys.value_,"Ctrl+Alt+F7");
-    QCOMPARE(Fixture.settings_.Current().pages_["keys"].toObject()["global"].toString(),"Ctrl+Alt+F7");
+    QCOMPARE(Keys.value_,"Ctrl+Alt+Space");
+    QCOMPARE(Fixture.settings_.Current().pages_["keys"].toObject()["global"].toString(),"Ctrl+Alt+Space");
     QVERIFY(QDir().rmdir(Path));
     QVERIFY(QFile::rename(Path+".hold",Path));
     click(Dialog,"apply");
@@ -366,6 +366,12 @@ void WindowTests::settingsIntegration()
     Window.RequestSettings();
     auto* Dialog = Window.findChild<SettingsDialog*>();
     QVERIFY(Dialog && Dialog->isVisible());
+    Dialog->SelectPage("list");
+    auto* Auto = Dialog->findChild<QAbstractButton*>("lines2");
+    QVERIFY(Auto && Auto->isVisible());
+    QCOMPARE(Auto->text(), "자동");
+    Auto->click();
+    QCOMPARE(Dialog->Draft().pages_["list"].toObject()["lines"].toInt(),3);
     Dialog->SelectPage("search");
     Dialog->findChild<QComboBox*>("scope")->setCurrentIndex(1);
     Dialog->SelectPage("complete");
@@ -378,6 +384,9 @@ void WindowTests::settingsIntegration()
     click(*Dialog,"assign");
     click(*Dialog,"ok");
     QCOMPARE(Window.Scope(),"D:/");
+    auto* ToolbarAuto = Window.findChild<QAbstractButton*>("autoLines");
+    QVERIFY(ToolbarAuto && ToolbarAuto->isVisible() && ToolbarAuto->isChecked());
+    QCOMPARE(ToolbarAuto->text(),"자동");
     bool Bound = false;
     for (auto* Key : Window.findChildren<QShortcut*>("searchCommand")) {
         Bound |= Key->key()==QKeySequence("F8");

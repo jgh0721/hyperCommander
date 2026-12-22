@@ -129,10 +129,18 @@ namespace hc::search
         Preview->glyph_ = G::Eye;
         Preview->setToolTip(tr("미리 보기 창 보이기 · 숨기기 (Ctrl+Q)"));
         Add(Tools,"refine","결과 안에서 찾기",152,24)->hint_ = "Ctrl+S";
-        Segments(Tools,"lines",{{"one","1줄",{},44},{"two","2줄",{},43}},24);
+        Segments(Tools,"lines",{{"one","1줄",{},44},{"two","2줄",{},43},{"autoLines","자동","목록 폭에 따라 1줄 또는 2줄로 표시",44}},24);
         Add(Tools,"send","HC 패널로 보내기",115,24)->setToolTip(tr("결과를 HC 패널의 검색 결과 탭으로 엽니다"));
         for (auto Id : {"filter","preview","refine"}) buttons_[Id]->setCheckable(true);
-        buttons_[prefs_.pages_["list"].toObject()["lines"] == 2 ? "two" : "one"]->setChecked(true);
+        syncLineButtons();
+    }
+
+    void SearchWindow::syncLineButtons()
+    {
+        const int Lines = prefs_.pages_["list"].toObject()["lines"].toInt();
+        buttons_["one"]->setChecked(Lines == 1);
+        buttons_["two"]->setChecked(Lines == 2);
+        buttons_["autoLines"]->setChecked(Lines == 3);
     }
 
     void SearchWindow::SetConditions(QList<Condition> Chips)

@@ -72,7 +72,7 @@ namespace hc::search
         void settingsRequested();
 
     private:
-        void present(const Launch& Request);
+        void present(const Launch& Request, bool AllVolumes = false);
         void showSettings();
         void updateKey();
         void exitApp();

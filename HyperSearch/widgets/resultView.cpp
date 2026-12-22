@@ -37,6 +37,12 @@ namespace hc::search
         grid_->setObjectName("resultGrid");
         delegate_ = new ResultDelegate(grid_,model_);
         grid_->setFlatDelegate(delegate_);
+        connect(grid_,&FileListView::twoLineChanged,this,[this](bool Two) {
+            delegate_->two_ = Two;
+            layoutColumns();
+            if (Current() >= 0) grid_->setCursorRow(Current());
+            grid_->cellViewport()->update();
+        });
         Apply(Pages,Product);
         grid_->setModel(model_);
         head_->installEventFilter(this);
@@ -77,8 +83,7 @@ namespace hc::search
         Appearance.density = list_["density"]=="compact" ? RowDensity::Compact :
             list_["density"]=="spacious" ? RowDensity::Relaxed : RowDensity::Normal;
         grid_->setAppearance(Appearance);
-        delegate_->two_ = list_["lines"].toInt()==2;
-        grid_->setViewMode(delegate_->two_ ? ViewMode::TwoLine : ViewMode::OneLine);
+        SetLines(list_["lines"].toInt());
         layoutColumns();
         if (Current()>=0) grid_->setCursorRow(Current());
         grid_->cellViewport()->update();
@@ -248,14 +253,13 @@ namespace hc::search
         }
     }
 
-    void ResultView::SetLines(bool Two)
+    void ResultView::SetLines(int Lines)
     {
-        if (Two == delegate_->two_) return;
-        delegate_->two_ = Two;
-        grid_->setViewMode(Two ? fm::filelist::ViewMode::TwoLine : fm::filelist::ViewMode::OneLine);
-        layoutColumns();
-        if (Current() >= 0) grid_->setCursorRow(Current());
-        emit preferencesChanged({{"lines",Two ? 2 : 1}});
+        using fm::filelist::ViewMode;
+        grid_->setViewMode(Lines == 3 ? ViewMode::Auto : Lines == 2 ? ViewMode::TwoLine : ViewMode::OneLine);
+        if (list_["lines"] == Lines) return;
+        list_["lines"] = Lines;
+        emit preferencesChanged({{"lines",Lines}});
     }
 
     void ResultView::Toggle(int Column)

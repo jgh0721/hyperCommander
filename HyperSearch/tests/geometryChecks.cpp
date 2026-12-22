@@ -39,6 +39,7 @@ void WindowTests::boards()
 
     WindowFixture Fixture;
     SearchWindow Window(Fixture.Services(id));
+    Window.resize(1440,900);
     // 작은 오프스크린 모니터에서도 검사할 팝업 앵커를 작업 영역 안에 놓는다.
     Window.move((id == "menu-gear" || id == "menu-row" || id == "menu-head") ? std::min(0,Window.screen()->availableGeometry().width()-1440) : 0,0);
     const bool Content = id == "state-content", Syntax = id.startsWith("state-syntax");
@@ -79,7 +80,8 @@ void WindowTests::boards()
         QTRY_VERIFY(Menu && Menu->isVisible());
         Overlays << Menu;
         if (Index == 2 || id == "menu-row" || id == "menu-head") {
-            auto* A = Menu->actions().at(Index == 2 ? 6 : id == "menu-row" ? 5 : 3);
+            auto* A = Menu->actions().at(Index == 2 ? 7 : id == "menu-row" ? 5 : 3);
+            QVERIFY(A->menu());
             Menu->setActiveAction(A);
             QTest::keyClick(Menu,Qt::Key_Right);
             QTRY_VERIFY(A->menu()->isVisible());
@@ -143,11 +145,11 @@ void WindowTests::boards()
     Widget("conditionRow",{0,120,1440,40},"div.crow");
     if (!Syntax && !Content) Widget("chip",{48,128,90,24},"span.chp");
     if (!Syntax && id != "state-service") Widget("count",{794,88,25,16},"span.lbl.hlp.num",0,Root.isEmpty());
-    Widget("filter",{Content ? 892 : 868,128,Content ? 62 : 86,24});
-    Widget("preview",{962,128,90,24});
-    Widget("refine",{1060,128,152,24});
+    Widget("filter",{Content ? 848 : 824,128,Content ? 62 : 86,24});
+    Widget("preview",{918,128,90,24});
+    Widget("refine",{1016,128,152,24});
     Widget("send",{1317,128,115,24});
-    Widget("lines",{1220,128,89,24});
+    Widget("lines",{1176,128,133,24});
     Widget("status",{0,876,1440,24},"div.sbar");
     if (id == "state-service") Widget("errorPanel",{273,185,766,276},"div.epn");
     if (id == "state-empty") Widget("empty",{416,413,480,178});

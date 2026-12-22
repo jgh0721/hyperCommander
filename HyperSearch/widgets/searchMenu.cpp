@@ -264,7 +264,7 @@ namespace hc::search
             Check(Add("필터 창","filter"),buttons_["filter"]->isChecked());
             Check(Add("미리 보기 창","preview"),buttons_["preview"]->isChecked());
             Menu->addSeparator();
-            for (auto Id : {"one","two"}) Check(Add(buttons_[Id]->text(),Id),buttons_[Id]->isChecked(),true);
+            for (auto Id : {"one","two","autoLines"}) Check(Add(buttons_[Id]->text(),Id),buttons_[Id]->isChecked(),true);
             Menu->addSeparator();
             Sub("정렬",10)->setIcon(fm::style::themedGlyphIcon(G::SortAscending,Menu));
             Sub("열",11,"table");
@@ -332,7 +332,7 @@ namespace hc::search
         case 11:
             for (int I = 0; I < ResultModel::Columns; ++I)
                 Check(Add(results_->Model()->Heading(I),"column"+QString::number(I),{},{},
-                    I && !(I == 1 && buttons_["two"]->isChecked())),results_->Visible(I));
+                    I && !(I == 1 && results_->IsTwoLine())),results_->Visible(I));
             break;
         case 12:
             Add("전체 경로","full",{},"Ctrl+Shift+C",selected());
@@ -485,10 +485,9 @@ namespace hc::search
         } else if (Id == "close") close();
         else if (Id == "exit") emit closed();
         else if (Id == "filter" || Id == "preview" || Id == "refine") toggleDock(Id);
-        else if (Id == "one" || Id == "two") {
-            buttons_["one"]->setChecked(Id == "one");
-            buttons_["two"]->setChecked(Id == "two");
-            results_->SetLines(Id == "two");
+        else if (Id == "one" || Id == "two" || Id == "autoLines") {
+            results_->SetLines(Id == "one" ? 1 : Id == "two" ? 2 : 3);
+            syncLineButtons();
         } else if (Id.startsWith("column")) results_->Toggle(Id.mid(6).toInt());
         else if (Id == "fit" || Id == "fitAll") results_->Fit(Id == "fit" ? headColumn_ : -1);
         else if (Id == "resetWidths") results_->ResetWidths();

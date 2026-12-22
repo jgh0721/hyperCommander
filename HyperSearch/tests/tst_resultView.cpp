@@ -296,4 +296,16 @@ void WindowTests::resultKeys()
     Window.findChild<QToolButton*>("one")->click();
     QCOMPARE(View->Pitch(),30);
     QVERIFY(View->Visible(1));
+    auto* Auto = Window.findChild<QToolButton*>("autoLines");
+    QVERIFY(Auto);
+    Auto->click();
+    QVERIFY(Auto->isChecked());
+    QCOMPARE(Grid->viewMode(),fm::filelist::ViewMode::Auto);
+    Grid->setFixedWidth(600);
+    QTRY_COMPARE(View->Pitch(),56);
+    QVERIFY(!View->Visible(1));
+    Grid->setFixedWidth(1200);
+    QTRY_COMPARE(View->Pitch(),30);
+    QVERIFY(View->Visible(1));
+    QCOMPARE(Fixture.settings_.Current().pages_["list"].toObject()["lines"].toInt(),3);
 }
