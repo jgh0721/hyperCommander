@@ -264,6 +264,14 @@ namespace hc::document::recovery
             for( const auto& Record : Sorted ) {
                 Item Entry; Entry.key_ = QString::fromStdString( Record.document_.id_ ); Entry.path_ = QString::fromStdString( Record.snapshotPath_ );
                 Entry.owner_ = QString::fromStdString( Record.ownerWindow_ );
+                // List() has already validated the snapshot. Hovering must not reopen a file or read the original.
+                if( Record.text_ ) {
+                    constexpr size_t Limit = 8192;
+                    auto Length = qMin( Limit, Record.bytes_.size() );
+                    while( Length && Length < Record.bytes_.size() && ( Record.bytes_[ Length ] & 0xc0 ) == 0x80 ) --Length;
+                    Entry.preview_ = QString::fromUtf8( Record.bytes_.data(), qsizetype( Length ) );
+                    if( Length < Record.bytes_.size() ) Entry.preview_ += QStringLiteral( "\n…" );
+                }
                 const auto Source = QString::fromStdString( Record.document_.source_.localPath_ );
                 if( Record.text_ && Record.text_->untitled_ ) { Entry.kind_ = Kind::Untitled; Entry.name_ = UntitledName( Record.text_->untitledNumber_ ); Entry.location_ = QCoreApplication::translate("hc::document::recovery", "저장한 적 없음" ); }
                 else { Entry.name_ = Source.isEmpty() ? QCoreApplication::translate("hc::document::recovery", "이름 없는 문서" ) : QFileInfo( Source ).fileName(); Entry.location_ = Location( Source ); }

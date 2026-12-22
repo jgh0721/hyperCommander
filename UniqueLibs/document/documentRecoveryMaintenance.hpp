@@ -63,6 +63,7 @@ namespace hc::document::recovery
         qint64 bytes_ = 0;
         QDateTime saved_, expires_;   // expires_ invalid: kept until opened or removed
         bool expired_ = false;
+        QString preview_;        // bounded UTF-8 excerpt decoded while the snapshot is available
         QString applyBlocker_;   // archive copies: why HyperEditor cannot write it back itself (empty: it can)
     };
     std::vector< Item > ListItems( const QString& Root, const Policy& Settings, const QDateTime& Now );

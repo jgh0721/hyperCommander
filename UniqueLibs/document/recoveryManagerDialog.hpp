@@ -21,6 +21,7 @@
 #include <vector>
 
 class QLabel;
+class QPlainTextEdit;
 class QPushButton;
 class QTableWidget;
 class QWidget;
@@ -48,6 +49,8 @@ namespace hc::document
     signals:
         void SettingsRequested();
     private:
+        bool eventFilter( QObject* Object, QEvent* Event ) override;
+        void showPreview( int Row, bool Hover );
         void populate();
         void applyFilter();
         void refreshButtons();
@@ -65,6 +68,11 @@ namespace hc::document
         fm::ui::FindBox* find_ = nullptr;
         QLabel* summary_ = nullptr;
         QLabel* detail_ = nullptr;
+        QLabel* previewSource_ = nullptr;
+        QLabel* previewName_ = nullptr;
+        QLabel* previewInfo_ = nullptr;
+        QPlainTextEdit* preview_ = nullptr;
+        int previewRow_ = -1;
         QLabel* empty_ = nullptr;
         QLabel* count_ = nullptr;
         QLabel* confirmText_ = nullptr;

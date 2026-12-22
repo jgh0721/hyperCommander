@@ -12,6 +12,7 @@
 #include <QListWidget>
 #include <QLockFile>
 #include <QPainter>
+#include <QPlainTextEdit>
 #include <QPushButton>
 #include <QScopeGuard>
 #include <QTabWidget>
@@ -307,6 +308,64 @@ private slots:
         const auto Selected = Render(QStyle::State_Selected);
         QVERIFY(Selected != Render(QStyle::State_None));
         QCOMPARE(Render(QStyle::State_Selected | QStyle::State_HasFocus | QStyle::State_KeyboardFocusChange), Selected);
+        QCOMPARE(Render(QStyle::State_MouseOver), Render(QStyle::State_None));
+    }
+
+    void recoveryRowSelection()
+    {
+        QTemporaryDir Root;
+        DocumentRecoveryStore Store(Root.path());
+        QVERIFY(Store.Store(Snapshot(Id(), "draft", {}, {}, true)).HasValue());
+        RecoveryManagerDialog Dialog(Root.path(), {}, {});
+        auto* Table = Dialog.findChild<QTableWidget*>("recoveryCopies");
+        QVERIFY(Table);
+        Dialog.show();
+        Dialog.activateWindow();
+        QTRY_COMPARE(Table->rowCount(), 1);
+        QVERIFY(Table->isEnabled());
+        QApplication::setActiveWindow(&Dialog);
+        Table->setFocus();
+        QTRY_VERIFY(Table->hasFocus());
+        auto* Check = Table->item(0, 0);
+        Table->setCurrentCell(0, 5);
+        QTest::keyClick(Table, Qt::Key_Space);
+        QCOMPARE(Check->checkState(), Qt::Checked);
+        QTest::mouseClick(Table->viewport(), Qt::LeftButton, {}, Table->visualItemRect(Check).center());
+        QCOMPARE(Check->checkState(), Qt::Unchecked);
+        QTest::keyClick(Table, Qt::Key_Space);
+        QCOMPARE(Check->checkState(), Qt::Checked);
+        Check->setCheckState(Qt::Unchecked);
+        Check->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable);
+        QTest::keyClick(Table, Qt::Key_Space);
+        QCOMPARE(Check->checkState(), Qt::Unchecked);
+    }
+
+    void recoveryPreview()
+    {
+        QTemporaryDir Root;
+        DocumentRecoveryStore Store(Root.path());
+        QVERIFY(Store.Store(Snapshot(Id(), "<b>first</b>", {}, {}, true)).HasValue());
+        QVERIFY(Store.Store(Snapshot(Id(), "second", {}, {}, true)).HasValue());
+        RecoveryManagerDialog Dialog(Root.path(), {}, {});
+        auto* Table = Dialog.findChild<QTableWidget*>("recoveryCopies");
+        auto* Preview = Dialog.findChild<QPlainTextEdit*>("recoveryManager.preview");
+        QVERIFY(Table && Preview && Preview->isReadOnly());
+        Dialog.show();
+        QTRY_COMPARE(Table->rowCount(), 2);
+        Table->setCurrentCell(0, 1);
+        QEvent Leave(QEvent::Leave);
+        QApplication::sendEvent(Table->viewport(), &Leave);
+        const auto First = Preview->toPlainText();
+        QVERIFY(First == "<b>first</b>" || First == "second");
+        const auto Second = First == "second" ? QString("<b>first</b>") : QString("second");
+        Table->cellEntered(1, 1);
+        QCOMPARE(Preview->toPlainText(), Second);
+        QCOMPARE(Table->currentRow(), 0);
+        QCOMPARE(Table->item(1, 0)->checkState(), Qt::Unchecked);
+        QApplication::sendEvent(Table->viewport(), &Leave);
+        QCOMPARE(Preview->toPlainText(), First);
+        QTest::keyClick(Table, Qt::Key_Down);
+        QCOMPARE(Preview->toPlainText(), Second);
     }
 
     void settingsRecoveryPage()

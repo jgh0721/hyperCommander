@@ -22,6 +22,7 @@
 /// 선언 헤더파일들
 
 /// 플랫폼/프레임워크 헤더파일( Windows, Boost, Qt, ... )
+#include <QApplication>
 #include <QDir>
 #include <QFileInfo>
 #include <QFutureWatcher>
@@ -29,7 +30,11 @@
 #include <QHeaderView>
 #include <QLabel>
 #include <QLocale>
+#include <QPlainTextEdit>
 #include <QPushButton>
+#include <QScreen>
+#include <QShortcut>
+#include <QSplitter>
 #include <QSignalBlocker>
 #include <QStyledItemDelegate>
 #include <QTableWidget>
@@ -42,20 +47,45 @@ namespace hc::document
 {
     namespace
     {
+        enum Column { CheckColumn, NameColumn, KindColumn, SavedColumn, ExpiresColumn, SizeColumn, StateColumn, ColumnCount };
+
         class RecoveryCellDelegate final : public QStyledItemDelegate
         {
         public:
             using QStyledItemDelegate::QStyledItemDelegate;
 
+            void paint( QPainter* Painter, const QStyleOptionViewItem& Option, const QModelIndex& Index ) const override
+            {
+                QStyledItemDelegate::paint( Painter, Option, Index );
+                if( Index.column() != CheckColumn || !Index.data( Qt::CheckStateRole ).isValid() ) return;
+
+                auto* Style = Option.widget ? Option.widget->style() : QApplication::style();
+                QStyleOptionViewItem Check( Option );
+                initStyleOption( &Check, Index );
+                Check.features |= QStyleOptionViewItem::HasCheckIndicator;
+                const auto Size = Style->subElementRect( QStyle::SE_ItemViewItemCheckIndicator, &Check, Option.widget ).size();
+                Check.rect = QStyle::alignedRect( Check.direction, Qt::AlignCenter, Size, Option.rect );
+                Check.state |= Check.checkState == Qt::Checked ? QStyle::State_On : QStyle::State_Off;
+                Style->drawPrimitive( QStyle::PE_IndicatorItemViewItemCheck, &Check, Painter, Option.widget );
+            }
+
+            // Clicks anywhere in the row toggle the same item, including the indicator.
+            bool editorEvent( QEvent*, QAbstractItemModel*, const QStyleOptionViewItem&, const QModelIndex& ) override
+            {
+                return false;
+            }
+
         protected:
             void initStyleOption( QStyleOptionViewItem* Option, const QModelIndex& Index ) const override
             {
                 QStyledItemDelegate::initStyleOption( Option, Index );
-                Option->state &= ~QStyle::State_HasFocus;
+                Option->state &= ~( QStyle::State_HasFocus | QStyle::State_MouseOver );
+                if( Index.column() == CheckColumn ) Option->features &= ~QStyleOptionViewItem::HasCheckIndicator;
+                // The rich label and status tag already display these values.
+                if( Index.column() == NameColumn || Index.column() == StateColumn ) Option->text.clear();
             }
         };
 
-        enum Column { CheckColumn, NameColumn, KindColumn, SavedColumn, ExpiresColumn, SizeColumn, StateColumn, ColumnCount };
         QString Size( qint64 Bytes )
         {
             return Bytes >= 1024 * 1024 ? QStringLiteral( "%1 MB" ).arg( Bytes / 1048576.0, 0, 'f', 1 )
@@ -113,7 +143,45 @@ namespace hc::document
         table_->horizontalHeader()->setSectionResizeMode( QHeaderView::ResizeToContents );
         table_->horizontalHeader()->setSectionResizeMode( NameColumn, QHeaderView::Stretch );
         table_->verticalHeader()->setDefaultSectionSize( 44 );
-        Layout->addWidget( table_, 1 );
+        auto* Split = new QSplitter( Qt::Horizontal, this );
+        Split->setChildrenCollapsible( false );
+        Split->addWidget( table_ );
+        auto* Panel = new QFrame( Split );
+        Panel->setFrameShape( QFrame::StyledPanel );
+        Panel->setMinimumWidth( 210 );
+        auto* PreviewLayout = new QVBoxLayout( Panel );
+        auto* Heading = new QHBoxLayout;
+        Heading->addWidget( new QLabel( tr( "원문 미리보기" ), Panel ) );
+        previewSource_ = new QLabel( Panel );
+        previewSource_->setForegroundRole( QPalette::Text );
+        Heading->addStretch();
+        Heading->addWidget( previewSource_ );
+        PreviewLayout->addLayout( Heading );
+        previewName_ = new QLabel( Panel );
+        previewName_->setTextFormat( Qt::PlainText );
+        previewName_->setSizePolicy( QSizePolicy::Ignored, QSizePolicy::Preferred );
+        auto Bold = previewName_->font(); Bold.setBold( true ); previewName_->setFont( Bold );
+        PreviewLayout->addWidget( previewName_ );
+        previewInfo_ = new QLabel( Panel );
+        previewInfo_->setForegroundRole( QPalette::PlaceholderText );
+        previewInfo_->setWordWrap( true );
+        PreviewLayout->addWidget( previewInfo_ );
+        preview_ = new QPlainTextEdit( Panel );
+        preview_->setObjectName( QStringLiteral( "recoveryManager.preview" ) );
+        preview_->setReadOnly( true );
+        preview_->setPlaceholderText( tr( "목록에서 사본을 선택하세요." ) );
+        PreviewLayout->addWidget( preview_, 1 );
+        Split->addWidget( Panel );
+        Split->setSizes( { 830, 350 } );
+        Layout->addWidget( Split, 1 );
+        table_->setMouseTracking( true );
+        table_->viewport()->installEventFilter( this );
+        connect( table_, &QTableWidget::cellEntered, this, [ this ]( int Row ) { showPreview( Row, true ); } );
+        connect( table_, &QTableWidget::currentCellChanged, this, [ this ]( int Row ) {
+            showPreview( Row, false );
+            showDetail( Row );
+        } );
+        connect( table_, &QTableWidget::viewportEntered, this, [ this ] { showPreview( table_->currentRow(), false ); } );
         empty_ = new QLabel( this ); empty_->setAlignment( Qt::AlignCenter ); empty_->setForegroundRole( QPalette::PlaceholderText ); empty_->hide();
         Layout->addWidget( empty_ );
         detail_ = new QLabel( this ); detail_->setObjectName( QStringLiteral( "recoveryManager.detail" ) ); detail_->setWordWrap( true );
@@ -145,13 +213,19 @@ namespace hc::document
         connect( Close, &QPushButton::clicked, this, &QDialog::reject );
         connect( filter_, &fm::ui::SegmentedControl::currentIndexChanged, this, [ this ] { applyFilter(); } );
         connect( find_, &QLineEdit::textChanged, this, [ this ] { applyFilter(); } );
-        connect( table_, &QTableWidget::cellClicked, this, [ this ]( int Row, int Column ) {
-            const int Index = table_->item( Row, CheckColumn ) ? table_->item( Row, CheckColumn )->data( Qt::UserRole ).toInt() : -1;
-            if( Index < 0 ) return;
-            if( Column != CheckColumn && ( table_->item( Row, CheckColumn )->flags() & Qt::ItemIsUserCheckable ) )
-                table_->item( Row, CheckColumn )->setCheckState( table_->item( Row, CheckColumn )->checkState() == Qt::Checked ? Qt::Unchecked : Qt::Checked );
-            showDetail( Index );
-        } );
+        const auto Toggle = [ this ]( int Row ) {
+            auto* Check = table_->item( Row, CheckColumn );
+            if( !Check || table_->isRowHidden( Row ) ) return;
+            if( Check->flags().testFlag( Qt::ItemIsUserCheckable ) )
+                Check->setCheckState( Check->checkState() == Qt::Checked ? Qt::Unchecked : Qt::Checked );
+            showPreview( Row, false );
+            showDetail( Check->data( Qt::UserRole ).toInt() );
+        };
+        connect( table_, &QTableWidget::cellClicked, this, Toggle );
+        auto* Space = new QShortcut( QKeySequence( Qt::Key_Space ), table_ );
+        Space->setContext( Qt::WidgetShortcut );
+        Space->setAutoRepeat( false );
+        connect( Space, &QShortcut::activated, this, [ this, Toggle ] { Toggle( table_->currentRow() ); } );
         connect( table_, &QTableWidget::itemChanged, this, [ this ]( QTableWidgetItem* Item ) { if( Item->column() == CheckColumn ) refreshButtons(); } );
         connect( delete_, &QPushButton::clicked, this, [ this, Back ] { buttons_->hide(); confirm_->show(); Back->setFocus(); } );
         connect( Back, &QPushButton::clicked, this, [ this ] { confirm_->hide(); buttons_->show(); delete_->setFocus(); } );
@@ -196,7 +270,7 @@ namespace hc::document
             } );
             Watcher->setFuture( QtConcurrent::run( [ Directory = Entry.key_ ] { return recovery::ApplyArchiveDraft( Directory ); } ) );
         } );
-        resize( 900, 560 );
+        resize( qMin( 1220, screen()->availableGeometry().width() - 48 ), 560 );
         Reload();
     }
 
@@ -222,6 +296,7 @@ namespace hc::document
     void RecoveryManagerDialog::populate()
     {
         const QSignalBlocker Block( table_ );
+        showPreview( -1, false );
         table_->clearContents(); table_->setRowCount( int( items_.size() ) );
         qint64 Total = 0; int DocumentCount = 0, EpubCount = 0, ArchiveCount = 0;
         for( int Row = 0; Row < int( items_.size() ); ++Row ) {
@@ -253,7 +328,7 @@ namespace hc::document
                 : Entry.state_ == recovery::State::InUse ? tr( "사용 중" ) : tr( "압축에 반영 안 됨" );
             Tag->setText( State );
             Tag->setTone( Entry.state_ == recovery::State::HotExit ? fm::ui::Tag::Info : Entry.state_ == recovery::State::Pending ? fm::ui::Tag::Danger : fm::ui::Tag::Mute );
-            auto* TagCell = new QWidget( table_ ); auto* TagLine = new QHBoxLayout( TagCell ); TagLine->setContentsMargins( 6, 0, 6, 0 ); TagLine->addWidget( Tag ); TagLine->addStretch( 1 );
+            auto* TagCell = new QWidget( table_ ); auto* TagLine = new QHBoxLayout( TagCell ); TagLine->setContentsMargins( 10, 0, 10, 0 ); TagLine->addWidget( Tag, 0, Qt::AlignCenter );
             TagCell->setAttribute( Qt::WA_TransparentForMouseEvents );
             table_->setItem( Row, StateColumn, new QTableWidgetItem( State ) );
             table_->setCellWidget( Row, StateColumn, TagCell );
@@ -269,6 +344,29 @@ namespace hc::document
         summary_->setText( Policy.join( QStringLiteral( " · " ) ) + QStringLiteral( " · <a href=\"settings\">%1</a>" ).arg( tr( "설정 변경" ) ) );
         current_ = -1; detail_->clear();
         applyFilter();
+    }
+
+    bool RecoveryManagerDialog::eventFilter( QObject* Object, QEvent* Event )
+    {
+        if( Event->type() == QEvent::Leave && Object == table_->viewport() ) showPreview( table_->currentRow(), false );
+        return QDialog::eventFilter( Object, Event );
+    }
+
+    void RecoveryManagerDialog::showPreview( int Row, bool Hover )
+    {
+        if( Row < 0 || Row >= int( items_.size() ) || table_->isRowHidden( Row ) ) {
+            previewRow_ = -1;
+            previewName_->clear(); previewInfo_->clear(); previewSource_->clear(); preview_->clear();
+            return;
+        }
+        previewSource_->setText( Hover ? tr( "마우스 위치" ) : tr( "현재 행" ) );
+        if( previewRow_ == Row ) return;
+        previewRow_ = Row;
+        const auto& Entry = items_[ Row ];
+        previewName_->setText( Entry.name_ );
+        previewInfo_->setText( tr( "%1 보존 · %2 · %3" ).arg( Stamp( Entry.saved_, QStringLiteral( "MM-dd HH:mm" ) ),
+            Size( Entry.bytes_ ), table_->item( Row, StateColumn )->text() ) );
+        preview_->setPlainText( Entry.preview_.isEmpty() ? tr( "이 사본은 텍스트 미리보기를 지원하지 않습니다." ) : Entry.preview_ );
     }
 
     void RecoveryManagerDialog::applyFilter()
@@ -287,7 +385,15 @@ namespace hc::document
             Shown += Kind && Match;
         }
         empty_->setText( items_.empty() ? tr( "보존된 복구 사본이 없습니다." ) : tr( "찾는 사본이 없습니다." ) );
-        empty_->setVisible( Shown == 0 ); table_->setVisible( Shown > 0 );
+        empty_->setVisible( Shown == 0 ); table_->parentWidget()->setVisible( Shown > 0 );
+        int Row = table_->currentRow();
+        if( Row < 0 || table_->isRowHidden( Row ) ) {
+            Row = 0;
+            while( Row < table_->rowCount() && table_->isRowHidden( Row ) ) ++Row;
+            if( Shown ) table_->setCurrentCell( Row, NameColumn );
+        }
+        showPreview( Shown ? Row : -1, false );
+        showDetail( Shown ? Row : -1 );
         refreshButtons();
     }
 
