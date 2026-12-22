@@ -97,7 +97,9 @@ struct QPluginManagementPage::State {
     QListWidget* roles_ = nullptr;
     QTreeWidget* list_ = nullptr;
     QLineEdit* search_ = nullptr;
-    QLabel *heading_ = nullptr, *support_ = nullptr, *actions_ = nullptr, *status_ = nullptr, *ruleStatus_ = nullptr, *info_ = nullptr;
+    QLabel *heading_ = nullptr, *support_ = nullptr, *actions_ = nullptr, *status_ = nullptr, *ruleStatus_ = nullptr;
+    QPlainTextEdit* info_ = nullptr;
+    QCheckBox* followSelection_ = nullptr;
     QCheckBox* enabled_ = nullptr;
     QCheckBox *preferBuiltinView_ = nullptr, *preferBuiltinEdit_ = nullptr;
     QComboBox *mode_ = nullptr, *dialect_ = nullptr, *selection_ = nullptr, *processMode_ = nullptr, *testAction_ = nullptr;
@@ -233,7 +235,18 @@ struct QPluginManagementPage::State {
             const auto& Value = entries_[Index];
             if ((Role > 0 && Value.role_ != Role && !(Role == 4 && Value.hasMetadata_)) || (!Needle.isEmpty() && !(Value.name_ + ' ' + Value.support_ + ' ' + Value.actions_ + ' ' + Value.extensions_.join(' ')).contains(Needle, Qt::CaseInsensitive))) continue;
             auto*& Group = Value.builtin_ ? Builtin : External;
-            if (!Group) { Group = new QTreeWidgetItem(list_, {Value.builtin_ ? QPluginManagementPage::tr("제품 내장") : QPluginManagementPage::tr("추가한 플러그인")}); Group->setFlags(Qt::ItemIsEnabled); auto Font = Group->font(0); Font.setBold(true); Group->setFont(0, Font); }
+            if (!Group) {
+                Group = new QTreeWidgetItem(list_, {Value.builtin_ ? QPluginManagementPage::tr("제품 내장") : QPluginManagementPage::tr("외부 플러그인")});
+                Group->setFlags(Qt::ItemIsEnabled);
+                Group->setFirstColumnSpanned(true);
+                auto Font = list_->font();
+                Font.setBold(true);
+                if (Font.pointSizeF() > 0) Font.setPointSizeF(Font.pointSizeF() + 1);
+                else Font.setPixelSize(Font.pixelSize() + 2);
+                Group->setFont(0, Font);
+                const QFontMetrics Metrics(Font);
+                Group->setSizeHint(0, QSize(Metrics.horizontalAdvance(Group->text(0)), Metrics.height() + 16));
+            }
             auto* Item = new QTreeWidgetItem(Group, {Value.name_ + "\n" + Value.support_ + QPluginManagementPage::tr("\n적용: ") + PluginApplicationRule::Describe(Value.builtin_ ? hc::plugins::BuiltinApplication(plugins_, Value.id_) : record(Value).value("application")), Value.actions_}); Item->setData(0, Qt::UserRole, Index); Item->setData(0, Qt::UserRole + 1, Value.id_);
             Item->setToolTip(0, QDir::toNativeSeparators(Value.path_) + '\n' + stateText(Value));
             Item->setIcon(0, owner_->style()->standardIcon(Value.role_ == 1 ? QStyle::SP_DriveHDIcon : QStyle::SP_FileIcon));
@@ -266,7 +279,7 @@ void QPluginManagementPage::State::loadItem() {
     down_->setEnabled(!Value.builtin_ && Value.index_ + 1 < plugins_.value(Value.group_).toArray().size());
     heading_->setText(Value.name_); support_->setText(QPluginManagementPage::tr("지원 형식: %1").arg(Value.support_)); support_->setToolTip(Value.support_);
     actions_->setText(QPluginManagementPage::tr("지원 작업: %1").arg(Value.actions_)); status_->setText(QPluginManagementPage::tr("상태: %1").arg(stateText(Value)));
-    info_->setText(QStringLiteral("%1\n\n%2\n\n%3").arg(Value.builtin_ ? QPluginManagementPage::tr("제품 내장 구성 요소") : QString::fromLatin1(Formats[Value.format_].token_), QDir::toNativeSeparators(Value.path_) + QPluginManagementPage::tr("\n\n지원 형식: ") + (Value.extensions_.isEmpty() ? Value.support_ : Value.extensions_.join("; ")),
+    info_->setPlainText(QStringLiteral("%1\n\n%2\n\n%3").arg(Value.builtin_ ? QPluginManagementPage::tr("제품 내장 구성 요소") : QString::fromLatin1(Formats[Value.format_].token_), QDir::toNativeSeparators(Value.path_) + QPluginManagementPage::tr("\n\n지원 형식: ") + (Value.extensions_.isEmpty() ? Value.support_ : Value.extensions_.join("; ")),
         Value.builtin_ ? QPluginManagementPage::tr("제품에 포함된 처리기입니다. 별도 플러그인을 등록하지 않아도 표시됩니다. 지원 형식은 제품 구성에 따릅니다.") : QPluginManagementPage::tr("등록 형식은 설정에 기재한 지원 범위입니다. 실제 지원 여부는 플러그인의 감지·열기 결과로 확인합니다.")));
     auto Rule = Record.value("application").toObject(); const auto Parsed = PluginApplicationRule::Parse(Value.builtin_ ? hc::plugins::BuiltinApplication(plugins_, Value.id_) : Record.value("application"));
     enabled_->setChecked(Rule.value("enabled").toBool(hc::defaults::DefaultValue("builtinApplication/enabled").toBool()));
@@ -300,6 +313,8 @@ void QPluginManagementPage::State::loadItem() {
     readDetection_->setVisible(!Value.builtin_ && Value.group_ == "wlx");
     nativeLabel_->setVisible(!Value.builtin_ && Value.group_ == "wlx");
     ruleStatus_->setText(!Parsed.HasValue() ? QPluginManagementPage::tr("지원하지 않는 조건입니다. 기존 값을 보존하며 실행 대상에서 제외합니다.") : Value.builtin_ ? QPluginManagementPage::tr("목록은 알려진 지원 형식입니다. 체크 해제한 확장자는 감지 전에 제외하고 다른 처리기 후보를 사용합니다. 그 외 확장자는 기존 동적 감지를 유지합니다.") : Value.role_ == 3 ? QPluginManagementPage::tr("파일 시스템은 연결 대상으로 선택합니다. 파일명 조건은 사용하지 않습니다.") : QPluginManagementPage::tr("사용자 조건과 플러그인 고유 감지를 모두 통과해야 적용됩니다."));
+    followSelection_->setVisible(!Value.builtin_ && Value.group_ == "wlx");
+    followSelection_->setChecked(Record.value("followSelection").toBool(hc::defaults::DefaultValue("pluginRecord/followSelection").toBool()));
     hosted_->setChecked(Record.value("hostEnabled").toBool(hc::defaults::DefaultValue("pluginRecord/hostEnabled").toBool())); hosted_->setEnabled(!Value.builtin_);
     hostPages_->setCurrentIndex(Value.builtin_ ? 0 : Value.format_ + 1);
     if (!Value.builtin_) hosts_[Value.format_]->SelectPlugin(Value.index_);
@@ -330,6 +345,7 @@ void QPluginManagementPage::State::storeItem() {
         for (auto& Ext : Exts) { Ext = Ext.toLower(); if (Ext.startsWith("*.")) Ext.remove(0, 2); else if (Ext.startsWith('.')) Ext.remove(0, 1); }
         Exts.removeDuplicates(); Record["extensions"] = QJsonArray::fromStringList(Exts);
     }
+    if (Value.group_ == "wlx") Record["followSelection"] = followSelection_->isChecked();
     if (Value.group_ == "wlx" && native_->toPlainText() != Record["detect"].toString()) {
         Record["detect"] = native_->toPlainText(); Record["detectOverride"] = true;
     }
@@ -480,7 +496,7 @@ QPluginManagementPage::QPluginManagementPage(QWidget* Parent, QString ProductDir
     auto* Body = new QHBoxLayout; Layout->addLayout(Body, 1);
     S.roles_ = new QListWidget; S.roles_->setObjectName("pluginRoles"); S.roles_->addItems({tr("전체"), tr("압축"), tr("문서"), tr("파일 시스템"), tr("파일 정보")}); S.roles_->setFixedWidth(116); S.roles_->setSpacing(3); for (int Row = 0; Row < S.roles_->count(); ++Row) S.roles_->item(Row)->setSizeHint(QSize(0, 30)); Body->addWidget(S.roles_);
     auto* Catalog = new QVBoxLayout; Body->addLayout(Catalog, 3); S.search_ = new QLineEdit; S.search_->setPlaceholderText(tr("이름·지원 형식 검색")); S.search_->setClearButtonEnabled(true); S.search_->setObjectName("pluginSearch"); Catalog->addWidget(S.search_);
-    S.list_ = new QTreeWidget; S.list_->setObjectName("pluginCatalog"); S.list_->setHeaderLabels({tr("처리기 / 지원 형식"), tr("지원 작업")}); S.list_->setRootIsDecorated(false); S.list_->setIndentation(10); S.list_->setUniformRowHeights(false); S.list_->header()->setSectionResizeMode(0, QHeaderView::Stretch); S.list_->header()->setSectionResizeMode(1, QHeaderView::ResizeToContents); S.list_->setMinimumWidth(270); Catalog->addWidget(S.list_, 1);
+    S.list_ = new QTreeWidget; S.list_->setObjectName("pluginCatalog"); S.list_->setHeaderLabels({tr("처리기 / 지원 형식"), tr("지원 작업")}); S.list_->header()->setDefaultAlignment(Qt::AlignCenter); S.list_->setRootIsDecorated(false); S.list_->setIndentation(10); S.list_->setUniformRowHeights(false); S.list_->header()->setSectionResizeMode(0, QHeaderView::Stretch); S.list_->header()->setSectionResizeMode(1, QHeaderView::ResizeToContents); S.list_->setMinimumWidth(270); Catalog->addWidget(S.list_, 1);
     auto* CatalogButtons = new QHBoxLayout; Catalog->addLayout(CatalogButtons); auto* Add = new QPushButton(tr("추가…")); Add->setObjectName("pluginAdd"); CatalogButtons->addWidget(Add); S.remove_ = new QPushButton(tr("제거")); S.remove_->setObjectName("pluginRemove"); CatalogButtons->addWidget(S.remove_); S.up_ = new QPushButton(tr("위로")); CatalogButtons->addWidget(S.up_); S.down_ = new QPushButton(tr("아래로")); CatalogButtons->addWidget(S.down_);
     auto* Inspector = new QVBoxLayout; Body->addLayout(Inspector, 4); S.heading_ = new QLabel;
     const auto RefreshTitle = [Heading = S.heading_] { Heading->setFont(fm::style::pixelFont(QFont(), 13, QFont::DemiBold)); };
@@ -523,8 +539,17 @@ QPluginManagementPage::QPluginManagementPage(QWidget* Parent, QString ProductDir
     S.ruleStatus_ = new QLabel; S.ruleStatus_->setWordWrap(true); ConditionLayout->addWidget(S.ruleStatus_);
     auto* Execution = new QWidget; S.tabs_->addTab(Execution, tr("실행·승인")); auto* ExecutionLayout = new QVBoxLayout(Execution); S.hosted_ = new QCheckBox(tr("별도 프로세스로 실행")); ExecutionLayout->addWidget(S.hosted_); S.hostPages_ = new QStackedWidget; ExecutionLayout->addWidget(S.hostPages_); auto* NativeInfo = new QLabel(tr("내장 구성은 제품 실행 경로에서 검증합니다.")); NativeInfo->setWordWrap(true); S.hostPages_->addWidget(NativeInfo);
     for (int Index = 0; Index < int(Formats.size()); ++Index) { S.hosts_[Index] = new QPluginHostSettings(Formats[Index].format_, S.hostPages_); S.hosts_[Index]->SetCompactMode(); S.hostPages_->addWidget(S.hosts_[Index]); }
-    auto* SelectionLabel = new QLabel(tr("빠른 보기의 문서 선택 방식")); ExecutionLayout->addWidget(SelectionLabel); S.selection_ = new QComboBox; S.selection_->setObjectName("pluginViewerSelection"); S.selection_->addItem(tr("내장 우선 · 미지원 형식은 플러그인으로"), "manual"); S.selection_->addItem(tr("자동 · 내장 이미지 우선"), "automatic"); S.selection_->addItem(tr("자동 · 플러그인 우선"), "force"); ExecutionLayout->addWidget(S.selection_); auto* Priority = new QLabel(tr("내장 우선은 형식을 지원하지 않을 때만 플러그인을 시도합니다. 자동은 내장 이미지에 MULTIMEDIA 플러그인만 먼저 적용합니다. 플러그인 우선은 FORCE를 적용합니다.\n위로·아래로 탐색 순서를 바꿉니다. 감지식이 비어 있으면 직접 열어 봅니다.")); Priority->setWordWrap(true); ExecutionLayout->addWidget(Priority); ExecutionLayout->addStretch();
-    S.info_ = new QLabel; S.info_->setWordWrap(true); S.info_->setTextInteractionFlags(Qt::TextSelectableByMouse); S.info_->setAlignment(Qt::AlignTop); S.tabs_->addTab(S.info_, tr("정보"));
+    S.hostPages_->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Maximum);
+    S.followSelection_ = new QCheckBox(tr("빠른 보기에서 선택 따라가기"));
+    S.followSelection_->setObjectName("pluginFollowSelection");
+    S.followSelection_->setToolTip(tr("WLX는 저장 여부를 알려주지 않습니다. 이 옵션을 켜면 Ctrl+Q에서 파일을 선택할 때마다 미리보기가 바뀌며 저장하지 않은 편집 내용이 사라질 수 있습니다."));
+    ExecutionLayout->addWidget(S.followSelection_);
+    auto* SelectionLabel = new QLabel(tr("빠른 보기의 문서 선택 방식")); ExecutionLayout->addWidget(SelectionLabel); S.selection_ = new QComboBox; S.selection_->setObjectName("pluginViewerSelection"); S.selection_->addItem(tr("내장 우선 · 미지원 형식은 플러그인으로"), "manual"); S.selection_->addItem(tr("자동 · 내장 이미지 우선"), "automatic"); S.selection_->addItem(tr("자동 · 플러그인 우선"), "force"); ExecutionLayout->addWidget(S.selection_); auto* Priority = new QLabel(tr("내장 우선은 형식을 지원하지 않을 때만 플러그인을 시도합니다. 자동은 내장 이미지에 MULTIMEDIA 플러그인만 먼저 적용합니다. 플러그인 우선은 FORCE를 적용합니다.\n위로·아래로 탐색 순서를 바꿉니다. 감지식이 비어 있으면 직접 열어 봅니다.")); Priority->setWordWrap(true); ExecutionLayout->addWidget(Priority); ExecutionLayout->addStretch(1);
+    S.info_ = new QPlainTextEdit;
+    S.info_->setReadOnly(true);
+    S.info_->setWordWrapMode(QTextOption::WrapAnywhere);
+    S.info_->setFrameShape(QFrame::NoFrame);
+    S.tabs_->addTab(S.info_, tr("정보"));
     auto* TestBox = new QGroupBox(tr("적용 조건 확인")); auto* TestLayout = new QVBoxLayout(TestBox); auto* TestRow = new QHBoxLayout; TestLayout->addLayout(TestRow); S.testAction_ = new QComboBox; S.testAction_->addItem(tr("압축"), 1); S.testAction_->addItem(tr("문서 보기 (F3)"), 2); S.testAction_->addItem(tr("문서 편집 (F4)"), 5); S.testAction_->addItem(tr("파일 정보"), 4); TestRow->addWidget(S.testAction_); S.test_ = new QPushButton(tr("파일 선택하여 확인…")); S.test_->setObjectName("pluginTestFiles"); TestRow->addWidget(S.test_); TestRow->addStretch(); auto* TestHint = new QLabel(tr("조건 후보를 표시합니다. 실제 실행 전 플러그인 고유 감지와 승인을 다시 확인합니다.")); TestHint->setWordWrap(true); TestLayout->addWidget(TestHint); S.results_ = new QTreeWidget; S.results_->setHeaderLabels({tr("파일"), tr("조건에 맞는 후보"), tr("실행 확인")}); S.results_->setRootIsDecorated(false); S.results_->header()->setSectionResizeMode(QHeaderView::Stretch); S.results_->setMaximumHeight(90); S.results_->hide(); TestLayout->addWidget(S.results_); Layout->addWidget(TestBox);
     connect(S.list_, &QTreeWidget::currentItemChanged, this, [this](QTreeWidgetItem* Current, QTreeWidgetItem* Previous) { auto& S = *state_; if (S.loading_) return; if (!S.validate()) { QSignalBlocker Block(S.list_); S.list_->setCurrentItem(Previous); return; } S.storeHosts(); S.row_ = Current && Current->data(0, Qt::UserRole).isValid() ? Current->data(0, Qt::UserRole).toInt() : -1; S.loadItem(); });
     connect(S.roles_, &QListWidget::currentRowChanged, this, [this](int) { auto& S = *state_; if (S.loading_) return; if (!S.validate()) { const QSignalBlocker Block(S.roles_); S.roles_->setCurrentRow(S.role_); return; } S.storeHosts(); S.rebuild(); });

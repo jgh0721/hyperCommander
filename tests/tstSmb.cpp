@@ -576,6 +576,7 @@ private slots:
         {
             const QStringList Allowed{"settingsCategoriesUi", "settingsSearchUi", "thumbnailLayoutUi", "permissionHistoryUi", "osIntegrationDraftUi", "functionBarEnvironmentViewUi", "editorFontArgumentsUi", "appliedFontsUi", "fontBarMetricsUi", "fontSettingsPageUi", "fontCaptureUi", "multiTabNavigationCostUi", "firstPublicationColumnsUi", "environmentCommandsUi", "environmentViewUi", "registryRegDocumentUi", "registryImportUi", "registrySearchUi", "registryLinksUi", "registryRestartUi", "registryPolicyUi", "registryAutorunUi", "registryHistoryUi", "registryTreeUi", "registryMutationUi", "registryFocusUi", "registryEditorUi", "registryViewUi", "registryNavigationUi", "registryAsyncSelectionUi", "contentContainerNavigationUi", "flatViewUi", "flatViewLargeListingUi","zipDeleteAfterUseUi", "mappedDeleteFailureUi", "viewerPreparationBanner", "systemViewUi", "systemViewRowDensityUi", "audioPreviewUi", "cueAudioPreviewUi", "createdFolderFocusUi","fileCompareUi", "archiveNavigationPositionUi", "navigationProgressUi", "navigationErrorScreenUi", "panelSwitchErrorScreenUi", "fileIndexSettingsUi", "quickPreviewKeyboardReturnUi","navigationEnterRepeatUi","navigationLargeFolderScrollUi","fileDeleteCursorUi", "shiftBoundarySelectionUi", "itemSelectionUi", "itemSelectionRefreshUi", "selectionRefreshAndArchiveGuardUi", "driveRootNavigationUi", "folderSizesUi", "renameCancellationFocusUi", "hiddenViewerPreparationKeepsFocusUi", "dialogFocusReturnUi", "commandLineFocusReturnUi", "windowActivationStateRepairUi", "windowSwitchFocusUi", "shellMenuUi", "nativeCellEditingBlockedUi", "inlineRenameClicksUi", "inlineRenameResortUi", "inlineRenameUi", "inlineRenameGeometryUi", "pluginApplicationSelectionUi", "rhwpDownloadsTimingUi", "rhwpF4ProductUi", "rhwpF3ProductUi", "archiveImageNavigationUi", "documentProductSavesUi", "documentCommandsUi", "epubProductKeys", "epubStartupFailureUi", "r23FileWritesUi", "r23ArchiveBenchmark", "r22LaboratoryUi", "r22ArchiveBenchmark", "r21TransferProgressUi", "r21ArchiveBenchmark", "r20LaboratoryUi", "r20ArchiveBenchmark", "r19ArchiveBenchmark", "r18ManyFilesExtractUi", "r18LargeExtractUi", "r16ArchiveCommandsUi", "r15RenameQueueUi", "r15RenameRestartUi", "r14ThemeConsistencyUi", "r14ThemeRestartUi", "r14SettingsPolishUi", "r13SettingsOptionsUi", "r13AutomaticColumnsUi", "r13SingleInstanceUi", "r13RestartUi", "r12ReferenceMainUi", "r12RestartUi", "r11ResponsiveJobsUi", "r10PermissionChoicesUi", "r9FileMasksUi", "r9LargeRenameUi", "r9NewFileUi", "r8CopyDefaultsUi", "r8CopyCommandsUi", "r7JobHistoryRestartUi", "r7QueueAndRetryUi", "r6FileDialogsUi", "r6FileOperationsUi", "r6RecentRestartUi", "r5SettingsUi", "r5RestartUi", "menuBarSettingsUi", "thumbnailProviderUi", "thumbnailViewUi", "thumbnailSettingsUi", "thumbnailRestartUi", "listPresentationUi", "mainPanelChromeUi", "mainWindowEdgeResizeUi", "permissionsUi", "fileToolsUi", "batchRenameMaskUi", "batchRenamePanelOrderUi", "fileColorSettingsUi", "fileColorLayoutUi", "fileColorAppearanceUi", "fileColorPreviewUi", "fileColorFinalReviewUi", "fileColorConditionsUi", "fileColorPatternModesUi", "fileColorFirstPaintUi", "fileColorLargeFolderUi", "settingsPagesCaptureUi", "favoritesCaptureUi", "favoritesShellAndReorderUi", "favoritesAddCurrentUi", "displayPreferencesPreserveStoredRulesUi", "foregroundJobsAndTimeoutUi", "backgroundJobManagerUi", "builtinNestedArchives", "sevenZipCreateUi", "builtinUnEggNavigation", "builtinSevenZipNavigation", "fileJobDesignUi", "fileJobResultPagesUi", "closingWindowCancelsWaitingFileJob", "activePanelAppearanceUi", "displayAndNavigationSettingsUi", "directoryHotListPlacementUi", "directoryHotListFocusUi", "navigationRefreshSettingsUi", "comboAndListPreferencesUi", "watercolorSettingsUi", "watercolorGridStateUi", "firstRunAppearanceUi", "appearanceInteractionUi", "columnWdxUi", "columnLuaUi", "columnsLargeListingUi", "columnWorkspaceSelectionUi", "columnPreviewAndScopesUi", "columnTemplatesAndAsyncUi", "columnFieldPickerUi", "fieldConditionColorsAndSelectionUi", "fieldConditionPrefetchAndGraceUi", "fieldConditionRefreshKeepsDecidedUi", "fieldConditionPreviewCaptureUi", "listLayoutSettingsUi", "listLayoutRestartUi", "jsonSettingsUi", "passwordAndNestedArchivesUi", "qtitanCacheAndSortUi", "qtitanFileManagerUi", "qtitanUniformScrollUi", "columnMetadataTextUi", "columnFitToPaneUi", "columnWidthLayoutAndSettings", "columnResizeVisibilityAndScrollbars", "automationCommandsUi", "scopedSearchUi", "workspaceBootUi", "workspaceRestoreUi", "workspaceWatchAndMetadataUi", "largeAutomaticRefreshPreservesViewUi", "protectedParentNavigationUi", "isoPluginUi", "dopusPluginsUi", "dataPluginsUi", "networkDriveStartup", "builtinArchiveBatchRenameUi", "archiveCommandsAndBatchUi", "archiveCrossContainerMovesUi", "viewerCommandsAndPreviewUi", "wcxHostSettingsPersistence", "wcxHostApprovalUi", "configuredHostNavigation", "viewerLifetimeSoak", "wlxViewerCommandsUi"};
             QVERIFY2(Allowed.contains(QString::fromLatin1(QTest::currentTestFunction()))
+                || QString::fromLatin1(QTest::currentTestFunction()) == "wlxFollowSelectionUi"
                 || QString::fromLatin1(QTest::currentTestFunction()) == "hyperSearchHcUi"
                 || QString::fromLatin1(QTest::currentTestFunction()) == "hyperSearchCursorUi"
                 || QString::fromLatin1(QTest::currentTestFunction()) == "batchRenameReplacePanelUi"
@@ -19280,6 +19281,58 @@ private slots:
         Material->finish_ = true; Surface.Open(Options, Input);
         QTRY_VERIFY(Controller.IsIdle()); QTest::qWait(600);
         QVERIFY(Surface.findChild<QProgressBar*>("viewerPreparationProgress")->isHidden());
+    }
+    void wlxFollowSelectionUi()
+    {
+        using namespace hc::plugins;
+        QTemporaryDir Package;
+        PluginViewerOptions Options;
+        QVERIFY(configureWlx(Options, Package));
+        hc::settings::Repository Settings(Package.path());
+        Settings.SetPlugins("wlx", QJsonArray{QJsonObject{{"path", Options.binaryPath_}, {"hostEnabled", true},
+            {"hostManifest", Options.manifestPath_}, {"hostReviewed", hc::settings::JsonObject(EncodeManifest(Options.approval_.reviewed_))}}});
+        QVERIFY(Settings.Commit());
+        QPluginManagementPage Page;
+        Page.Load(Settings);
+        auto* Tree = Page.findChild<QTreeWidget*>("pluginCatalog"); QVERIFY(Tree);
+        QCOMPARE(Tree->header()->defaultAlignment(), Qt::AlignCenter);
+        for (QTreeWidgetItemIterator Item(Tree); *Item; ++Item)
+            if ((*Item)->data(0, Qt::UserRole + 1).toString() == "1:0") Tree->setCurrentItem(*Item);
+        QVERIFY(Tree->currentItem()->parent());
+        QCOMPARE(Tree->currentItem()->parent()->text(0), QString("외부 플러그인"));
+        auto* Follow = Page.findChild<QCheckBox*>("pluginFollowSelection");
+        QVERIFY(Follow && !Follow->isHidden() && Follow->isChecked());
+        QtViewerHost Host(main_, [&] { return hc::storage::MakeNativeMaterializer(Package.path().toStdString()); });
+        auto Provider = hc::storage::MakeNativeReadProvider(hc::storage::LocatorKind::Local);
+        std::vector<std::shared_ptr<hc::storage::IContentSource>> Sources;
+        for (const auto* Name : {"first.txt", "second.txt"}) {
+            QFile File(Package.filePath(Name)); QVERIFY(File.open(QIODevice::WriteOnly)); File.write(Name); File.close();
+            const auto Entry = Provider->Resolve({hc::storage::LocatorKind::Local, File.fileName().toStdString()}, {}).get();
+            QVERIFY(Entry.HasValue());
+            Sources.push_back(std::make_shared<hc::storage::ProviderContentSource>(Provider, Entry.Value()));
+        }
+        QWidget Panel;
+        auto* Surface = Host.CreateSurface(&Panel);
+        Surface->resize(640, 480);
+        Panel.show();
+        for (const bool Enabled : {true, false}) {
+            if (!Enabled) {
+                Follow->setChecked(false);
+                QVERIFY(Page.Save(Settings)); QVERIFY(Settings.Commit());
+            }
+            hc::settings::Repository Reload(Package.path());
+            const auto Choices = QPluginHostSettings::ViewerChoices(Reload);
+            QCOMPARE(Choices.size(), 1u);
+            QCOMPARE(Choices.front().options_.followSelection_, Enabled);
+            Surface->OpenPreview(Sources[0], Choices);
+            QTRY_VERIFY_WITH_TIMEOUT(Surface->IsReady(), 10000);
+            Surface->Pin();
+            QCOMPARE(Surface->IsPinned(), !Enabled);
+            Surface->OpenPreview(Sources[1], Choices);
+            QTRY_VERIFY_WITH_TIMEOUT(Surface->IsReady(), 10000);
+            QCOMPARE(Surface->Snapshot().source_.name_, std::string(Enabled ? "second.txt" : "first.txt"));
+            Surface->Close();
+        }
     }
     void wlxViewerCommandsUi_data()
     {

@@ -1758,7 +1758,7 @@ namespace hc::defaults
             {"columnAutoRule", QJsonObject{{"enabled", true}, {"percent", 50}}},
             {"columnPresentation", QJsonObject{{"listMode", "details"}, {"precision", 1}, {"splitNameExtension", false}, {"providerDisplay", true}}},
             {"update", QJsonObject{{"automaticCheck", true}, {"checkIntervalDays", 7}, {"disabledIntervalDays", 0}}},
-            {"pluginRecord", QJsonObject{{"hostEnabled", false}, {"invalidHostEnabled", true}, {"hostReviewed", QJsonObject{}}}},
+            {"pluginRecord", QJsonObject{{"followSelection", true}, {"hostEnabled", false}, {"invalidHostEnabled", true}, {"hostReviewed", QJsonObject{}}}},
             {"builtinApplication", QJsonObject{{"enabled", true}, {"mode", "all"}}},
             {"fileColorGroup", QJsonObject{{"enabled", true}, {"autoDark", false}}},
             // Rows whose field conditions are still being read. Warm neutrals: distinct from the list

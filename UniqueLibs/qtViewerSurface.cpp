@@ -489,6 +489,8 @@ bool QtViewerSurface::IsPinned() const
     auto& S = *state_;
     if (S.request_.purpose_ != ViewerPurpose::QuickPreview || !S.pluginViewer_) return false;
     const auto Details = S.pluginViewer_->Details();
+    // WLX cannot report unsaved edits. Following selection allows replacement even after Tab or a click.
+    if (S.selectedPlugin_ && S.selectedPlugin_->options_.followSelection_ && !Details.documentChannel_) return false;
     if (S.pluginViewer_->WasInteracted() || Details.directOriginal_ || Details.externalArchive_) S.previewPinned_ = true;
     if (Details.documentChannel_) {
         for (const auto& Item : Details.documentState_["documents"].toArray()) {

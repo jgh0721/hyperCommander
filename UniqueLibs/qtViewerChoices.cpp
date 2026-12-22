@@ -46,6 +46,7 @@ namespace hc::viewer
                 Choice.id_ = (Wlx ? QString{} : QStringLiteral("dopus-")) + QString::number(Index);
                 Choice.extensions_ = settings::Strings(Record.value("extensions"));
                 auto& Options = Choice.options_;
+                Options.followSelection_ = Wlx && Record["followSelection"].toBool(defaults::DefaultValue("pluginRecord/followSelection").toBool());
                 Options.binaryPath_ = Record["path"].toString();
                 Options.applicationRule_ = Record.value("application");
                 if (Wlx && Record["detectOverride"].toBool(!Record.contains("detectOverride") && !Record["detect"].toString().isEmpty()))
