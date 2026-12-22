@@ -287,10 +287,22 @@ JobStep CreationPlanner::advanceOne(const JobStepContext& Context)
         if (S.streamOutputs_) S.roots_.swap(S.pending_);
         return Step;
     }
+    const auto FinalizeOutput = [&](OutputPlan& Output) {
+        if (!Output.entries_.empty() || Output.skippedEmpty_) return true;
+        if (!R.composition_.separateArchives_ || Output.directories_.empty()) return false;
+
+        // 루트를 생략하면 빈 폴더를 나타낼 항목이 없다. 경로 보존 시에만 루트 자체를 저장한다.
+        if (R.composition_.preservePaths_) {
+            const auto& Root = Output.directories_.front();
+            Output.entries_.push_back({Root, QString::fromStdString(Root.entry_.name_)});
+        } else {
+            Output.skippedEmpty_ = true;
+        }
+        return true;
+    };
     if (S.streamOutputs_ && !S.cursor_ && !S.collision_ && S.pending_.empty()) {
         if (S.activeGroup_) {
-            const auto& Output = S.outputs_[*S.activeGroup_];
-            if (Output.entries_.empty() && !Output.skippedEmpty_) return Failed(Invalid("archive-create-empty-selection"));
+            if (!FinalizeOutput(S.outputs_[*S.activeGroup_])) return Failed(Invalid("archive-create-empty-selection"));
             S.ready_ = true;
             return JobStep{JobState::Preparing};
         }
@@ -324,7 +336,7 @@ JobStep CreationPlanner::advanceOne(const JobStepContext& Context)
         Next.member_ = (Slash < 0 ? QString{} : Next.member_.left(Slash + 1)) + Name;
     } else {
         if (S.pending_.empty()) {
-            for (const auto& Output : S.outputs_) if (Output.entries_.empty() && !Output.skippedEmpty_) return Failed(Invalid("archive-create-empty-selection"));
+            for (auto& Output : S.outputs_) if (!FinalizeOutput(Output)) return Failed(Invalid("archive-create-empty-selection"));
             S.done_ = true; return JobStep{JobState::Completed};
         }
         Next = std::move(S.pending_.front()); S.pending_.pop_front();

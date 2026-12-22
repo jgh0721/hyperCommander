@@ -893,6 +893,43 @@ private slots:
         QVERIFY(!ValidateSevenZipSettings("zip", Options).HasValue());
         QVERIFY(ValidateSevenZipSettings("zipx", Options).HasValue());
     }
+    void separateEmptyFolder_data()
+    {
+        QTest::addColumn<bool>("Paths");
+        QTest::addColumn<bool>("Omit");
+        QTest::newRow("keep-root") << true << false;
+        QTest::newRow("omit-root") << true << true;
+        QTest::newRow("files-only") << false << false;
+    }
+    void separateEmptyFolder()
+    {
+        QFETCH(bool, Paths);
+        QFETCH(bool, Omit);
+        QTemporaryDir Dir;
+        hc::settings::Repository Settings(Dir.filePath("settings"));
+        auto Reader = MakeNativeReadProvider(LocatorKind::Local);
+        QVERIFY(QDir().mkdir(Dir.filePath("out")));
+        std::vector<OperationSource> Sources;
+        for (int I = 0; I < 5; ++I) {
+            const auto Path = Dir.filePath(QString::number(I));
+            QVERIFY(QDir().mkdir(Path));
+            if (I != 2) QVERIFY(Put(Path + "/file.txt", "data"));
+            Sources.push_back(Source(Reader, Path));
+        }
+        auto R = Request(Settings, Sources, Dir.filePath("out"), "zip");
+        R.value_.composition_ = {Paths, true, true, Omit};
+        auto Prepared = PrepareCreation(R);
+        QVERIFY(Prepared.HasValue());
+        const auto Result = Run(std::move(Prepared.Value()));
+        QVERIFY2(Result.snapshot_.state_ == JobState::Completed, Result.snapshot_.error_ ? Result.snapshot_.error_->code_.c_str() : "failed");
+        QCOMPARE(Result.items_.size(), 5u);
+        for (int I = 0; I < 5; ++I) {
+            const QFileInfo Archive(Dir.filePath(QString("out/%1.zip").arg(I)));
+            if (I == 2 && !Paths) QVERIFY(!Archive.exists());
+            else QVERIFY(Archive.size() > 0);
+        }
+        QVERIFY(QFileInfo(Dir.filePath("2")).isDir());
+    }
     void nativeCreation_data() { QTest::addColumn<QString>("Format"); for (const auto F : {"7z", "zip", "zipx", "iso"}) QTest::newRow(F) << QString(F); }
     void nativeCreation()
     {
