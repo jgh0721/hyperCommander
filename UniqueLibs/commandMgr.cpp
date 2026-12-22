@@ -139,7 +139,13 @@ void CCommandMgr::DelShortcut( QKeyCombination Key, const QString& Id )
     }
     auto Overrides = hc::settings::AppSettings().Read(hc::settings::Section::Shortcuts).toObject();
     Overrides[QKeySequence(Key).toString(QKeySequence::PortableText)] = QJsonValue::Null;
-    if (hc::settings::AppSettings().Put(hc::settings::Section::Shortcuts, Overrides)) Refresh();
+    if (!hc::settings::AppSettings().Put(hc::settings::Section::Shortcuts, Overrides)) return;
+    // Explicitly clearing the last search key must also cancel its global fallback.
+    const auto Current = SpMapKeyToCMDText_->value(Key);
+    if (Current == "hc.search.window" && GlobalShortcutEnabled(Current)
+        && hc::ui::CommandKeys(*SpMapKeyToCMDText_, Current).size() == 1)
+        SetGlobalShortcutEnabled(Current, false);
+    else Refresh();
 }
 
 QWidget* CCommandMgr::GetMainUI() const
@@ -429,8 +435,7 @@ void CCommandMgr::SetGlobalShortcutEnabled(const QString& Id, bool Enabled)
 {
     auto General = hc::settings::AppSettings().Read(hc::settings::Section::General).toObject();
     auto Values = General["globalShortcuts"].toObject(); Values[Id] = Enabled; General["globalShortcuts"] = Values;
-    hc::settings::AppSettings().Put(hc::settings::Section::General, General);
-    emit ShortcutsChanged();
+    if (hc::settings::AppSettings().Put(hc::settings::Section::General, General)) Refresh();
 }
 
 QString CCommandMgr::GlobalShortcutError(const QString& Id) const { return globalErrors_.value(Id); }

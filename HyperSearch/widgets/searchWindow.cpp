@@ -268,8 +268,7 @@ namespace hc::search
         if (AllVolumes) scope_.clear();
         else if (Request.scope_) {
             hcScope_ = *Request.scope_;
-            scope_ = prefs_.pages_["general"].toObject()["hcScope"] == "default"
-                ? prefs_.pages_["search"].toObject()["scope"].toString() : hcScope_;
+            scope_ = hcScope_;
         }
         edit_->setText(query_);
         search(true);

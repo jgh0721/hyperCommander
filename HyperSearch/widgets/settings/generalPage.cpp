@@ -99,7 +99,7 @@ namespace hc::search
         Message->setObjectName("keyError");
         Message->setAlignment(Qt::AlignTop | Qt::AlignLeft);
         Message->setAttribute(Qt::WA_TransparentForMouseEvents,false);
-        Label(Global,tr("어느 창에서나 검색 창을 엽니다. HC 안에서는 Alt+F7 로 현재 폴더를 범위로 열 수도 있습니다. 다른 프로그램이 먼저 잡고 있으면 등록하지 못했다고 알립니다."),
+        Label(Global,tr("어느 창에서나 모든 볼륨을 대상으로 검색 창을 엽니다. HC의 Alt+F7은 현재 폴더에서 검색합니다. 다른 프로그램이 먼저 잡고 있으면 등록하지 못했다고 알립니다."),
             {193,137,222,80},12,T::Fg2)->setObjectName("globalHint");
         connect(Change,&QAbstractButton::clicked,this,[this] {
             find_->clear();
@@ -126,7 +126,8 @@ namespace hc::search
         });
 
         auto* Hc = Card(Page,"hc",tr("HC 연동"),{0,394,880,226});
-        choice(Hc,"general","hcScope",tr("HC 에서 열 때"),57,320,{{"current",tr("HC 현재 폴더를 범위로")},{"default",tr("기본 범위로")}});
+        Field(Hc,57,tr("HC에서 열 때"));
+        Label(Hc,tr("현재 패널 폴더에서 검색"),{193,57,308,32},14,T::Fg);
         Chips(Hc,{"Alt+F7"})->setGeometry(509,57,90,32);
         choice(Hc,"general","location",tr("원본 위치 열기"),97,320,
             {{"hc",tr("HC 창에서 (없으면 새 HC 창)")},{"explorer",tr("Windows 탐색기에서")}});

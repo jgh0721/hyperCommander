@@ -209,6 +209,9 @@ inline TyMapShortcutToCMDStr DefaultShortcuts(const QJsonObject& General)
 inline TyMapShortcutToCMDStr EffectiveShortcuts(const QJsonObject& General, const QJsonObject& Overrides)
 {
     auto Values = DefaultShortcuts(General);
+    const auto& Search = BuiltInCMD_SearchWindow;
+    const bool GlobalSearch = General["globalShortcuts"].toObject().value(Search.Name).toBool()
+        && Values.value(Search.Default) == Search.Name;
     for (auto It = Overrides.begin(); It != Overrides.end(); ++It) {
         const auto Key = QKeySequence::fromString(It.key(), QKeySequence::PortableText);
         if (Key.count() != 1 || Key[0].key() == Qt::Key_unknown) continue;
@@ -216,6 +219,10 @@ inline TyMapShortcutToCMDStr EffectiveShortcuts(const QJsonObject& General, cons
         const auto Command = FindCommand(It.value().toString());
         if (!Command.Name.isEmpty() && !IsCommandLineShortcut(Command.Name) && !IsViewScopedCommand(Command.Name)) Values[Key[0]] = Command.Name;
     }
+    // A saved null override can leave global search enabled with no key.
+    // Respect alternate bindings and never take another command's shortcut.
+    if (GlobalSearch && !Values.contains(Search.Default) && !Values.values().contains(Search.Name))
+        Values.insert(Search.Default, Search.Name);
     return Values;
 }
 

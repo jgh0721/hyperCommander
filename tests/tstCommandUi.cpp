@@ -1048,6 +1048,22 @@ private slots:
         QVERIFY2(Definition.error_.isEmpty(), qPrintable(Definition.error_)); QCOMPARE(Definition.menus_.size(), 10);
         QVERIFY(hc::defaults::MenuBarDefaults().contains("hc.tag.organize"));
     }
+    void hyperSearchGlobalShortcut()
+    {
+        const auto Key = QKeySequence("Alt+F7")[0];
+        QJsonObject General{{"useBuiltInShortcuts", true}};
+        QJsonObject Overrides{{"Alt+F7", QJsonValue::Null}};
+        QVERIFY(!EffectiveShortcuts(General, Overrides).contains(Key));
+        General["globalShortcuts"] = QJsonObject{{"hc.search.window", true}};
+        QCOMPARE(CommandId(EffectiveShortcuts(General, Overrides).value(Key)), "hc.search.window");
+        Overrides["Ctrl+F7"] = "hc.search.window";
+        QVERIFY(!EffectiveShortcuts(General, Overrides).contains(Key));
+        Overrides.remove("Ctrl+F7");
+        Overrides["Alt+F7"] = "hc.file.copy";
+        QCOMPARE(CommandId(EffectiveShortcuts(General, Overrides).value(Key)), "hc.file.copy");
+        General["useBuiltInShortcuts"] = false;
+        QVERIFY(!EffectiveShortcuts(General, {}).contains(Key));
+    }
     void hyperSearchWindow()
     {
         const auto Command = FindCommand("hc.search.window");

@@ -153,6 +153,12 @@ public:
                 hc::ui::MessageDialog::information(this, tr("글로벌 단축키"), tr("Ctrl+Alt+E를 글로벌로 등록하면 일부 키보드의 AltGr+E 문자(€·ę) 입력과 충돌할 수 있습니다. 필요하면 다른 키를 지정하세요."));
             M->SetGlobalShortcutEnabled(Id, Item->checkState() == Qt::Checked);
             const QSignalBlocker Block(table_);
+            if (Id == "hc.search.window") {
+                auto* Current = table_->item(Item->row(), CurrentKeyColumn);
+                if (CommandKeys(M->Retrieve(), Id).isEmpty()) Current->setText({});
+                else if (Current->text().isEmpty()) Current->setText(Current->data(CombinedKeyDelegate::DefaultRole).toString());
+                Current->setToolTip(tr("현재 키: %1\n기본값: %2").arg(Current->text(), Current->data(CombinedKeyDelegate::DefaultRole).toString()));
+            }
             Item->setText(M->GlobalShortcutError(Id).isEmpty() ? QString{} : tr("실패"));
             Item->setToolTip(M->GlobalShortcutError(Id).isEmpty() ? tr("다른 앱 사용 중에도 현재 키로 실행합니다.") : M->GlobalShortcutError(Id));
             table_->resizeRowToContents(Item->row());

@@ -306,6 +306,29 @@ private slots:
         QVERIFY(Control.Window()->isVisible());
     }
 
+    void launchScope()
+    {
+        TestProfile Profile;
+        QVERIFY(Profile.set("general","hcScope","default"));
+        FakeKeys Keys;
+        BackgroundController Control(Profile.store_, Keys, Profile.login_, [](const auto&) { QFAIL("unexpected notice"); });
+        Control.Start({Launch::Action::Show, {}, "D:/first"});
+        auto* Window = Control.Window();
+        QVERIFY(Window && Window->isVisible());
+        QCOMPARE(Window->Scope(), "D:/first");
+        Keys.activated_();
+        QVERIFY(Window->Scope().isEmpty());
+        Window->close();
+        Control.Handle({Launch::Action::Show, {}, "E:/second"});
+        QCOMPARE(Control.Window(), Window);
+        QVERIFY(Window->isVisible());
+        QCOMPARE(Window->Scope(), "E:/second");
+        Window->close();
+        Keys.activated_();
+        QVERIFY(Window->isVisible());
+        QVERIFY(Window->Scope().isEmpty());
+    }
+
     void lifecycle()
     {
         TestProfile Profile;
