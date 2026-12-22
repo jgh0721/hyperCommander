@@ -29,7 +29,7 @@ namespace hc::defaults::search
                 {"mono", Font("custom", "Cascadia Mono", 12)}, {"list", Font("hc", "D2Coding ligature", 21)},
                 {"header", Font("list", "D2Coding ligature", 21)}, {"preview", Font("mono", "Cascadia Mono", 12)},
                 {"roles", QJsonObject{{"body",15}, {"query",16}, {"title",20}, {"description",12}}}}},
-            {"dock", QJsonObject{{"filter", "left"}, {"preview", "right"}, {"restore", true},
+            {"dock", QJsonObject{{"filter", "auto"}, {"preview", "right"}, {"restore", true},
                 {"follow", true}, {"maxMB", 64}, {"viewerRules", "hc"}}},
             {"look", QJsonObject{{"theme", "hc"}, {"accent", "hc"}}},
             {"keys", QJsonObject{{"global", "Ctrl+Alt+Space"}, {"refine", "Ctrl+S"}, {"complete", "Ctrl+Space"},

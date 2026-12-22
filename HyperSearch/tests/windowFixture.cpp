@@ -24,6 +24,13 @@ WindowServices WindowFixture::Services(QString State)
     const auto Data = Example({});
     settings_.Load();
     settings_.Draft().history_ = Data.history_;
+    // 1440px 시안 비교에는 필터를 고정하고 미리 보기를 360px로 둔 저장 배치를 쓴다.
+    if (!State.isEmpty()) {
+        const QByteArray Saved = R"({"format":"fmdock","version":2,"user":1,"focus":"matches","main":{"tree":{"split":"h","sizes":[232,816,360],"children":[{"area":["filtersFrame"],"current":"filtersFrame"},{"central":true,"split":"h","sizes":[816],"children":[{"area":["matches"],"current":"matches"}]},{"area":["previewFrame"],"current":"previewFrame"}]}}})";
+        auto Layout = settings_.Draft().pages_["layout"].toObject();
+        Layout["state"] = QString::fromLatin1(Saved.toBase64());
+        settings_.Draft().pages_["layout"] = Layout;
+    }
     auto Search = settings_.Draft().pages_["search"].toObject();
     Search["everythingFallback"] = true;
     if (State.startsWith("ac-")) Search["hideInaccessible"] = false;

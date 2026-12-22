@@ -45,6 +45,7 @@ void WindowTests::docks()
     const auto Root = qEnvironmentVariable("HC_SRH_CAPTURE");
     WindowFixture Fixture;
     SearchWindow Window(Fixture.Services(id));
+    Window.resize(1440,900);
     Window.move(Window.screen()->availableGeometry().topLeft());
     Window.Present({Launch::Action::Show,id == "main-dark" ? "2026 ext:pdf;xlsx" : "2026"});
     Window.SetConditions({{"수정","올해","dm:thisyear"}});
@@ -244,10 +245,31 @@ void WindowTests::docks()
     }
 }
 
+void WindowTests::dockDefaults()
+{
+    WindowFixture Fixture;
+    SearchWindow Window(Fixture.Services());
+    Window.Present({Launch::Action::Show,"2026"});
+    auto* Manager = Window.findChild<DockManager*>();
+    auto* Filter = Manager->findDockWidget("filtersFrame");
+    auto* Preview = Manager->findDockWidget("previewFrame");
+    QTRY_VERIFY(Preview->isVisible());
+    QTRY_COMPARE(Preview->dockArea()->width(),420);
+    QVERIFY(Filter->isAutoHidden());
+    QVERIFY(!Filter->isVisible());
+    QVERIFY(!Window.findChild<QAbstractButton*>("filter")->isChecked());
+    Manager->expandAutoHide(Filter);
+    QTRY_VERIFY(Filter->isVisible());
+    QCOMPARE(Filter->parentWidget()->width(),232);
+}
+
 void WindowTests::dockBehavior()
 {
     WindowFixture Fixture;
     auto Services = Fixture.Services();
+    auto Dock = Services.settings_->Draft().pages_["dock"].toObject();
+    Dock["filter"] = "left";
+    Services.settings_->Draft().pages_["dock"] = Dock;
     auto Layout = Services.settings_->Draft().pages_["layout"].toObject();
     Layout["state"] = QString::fromLatin1(QByteArray("broken!!").toBase64());
     Services.settings_->Draft().pages_["layout"] = Layout;

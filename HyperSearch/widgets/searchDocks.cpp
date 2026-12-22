@@ -30,7 +30,7 @@ namespace hc::search
     namespace
     {
         constexpr int LayoutVersion = 1;
-        constexpr int FilterWidth = 232, PreviewWidth = 360;
+        constexpr int FilterWidth = 232, PreviewWidth = 420;
     }
 
     void SearchWindow::buildDocks(QWidget* Center)
@@ -92,7 +92,12 @@ namespace hc::search
         const bool Restored = Settings["restore"].toBool(true) && !Bytes.isEmpty() && docks_->restoreState(Bytes,LayoutVersion);
         if (!Restored) {
             if (Settings["filter"] == "closed") filterDock_->toggleView(false);
-            else if (Settings["filter"]=="auto") docks_->addAutoHideDockWidget(SideBarLocation::Left,filterDock_);
+            else if (Settings["filter"]=="auto") {
+                // 자동 숨김은 접는 순간의 폭을 기억한다. 첫 레이아웃 전에도 펼칠 폭을 지정한다.
+                auto* Area = filterDock_->dockArea();
+                Area->resize(FilterWidth,Area->height());
+                docks_->addAutoHideDockWidget(SideBarLocation::Left,filterDock_);
+            }
             if (Settings["preview"] == "closed") previewDock_->toggleView(false);
             else if (Settings["preview"]=="auto") docks_->addAutoHideDockWidget(SideBarLocation::Right,previewDock_);
         }

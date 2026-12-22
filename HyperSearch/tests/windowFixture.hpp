@@ -61,6 +61,7 @@ private slots:
     void signedViewerRoutes();
     void docks_data();
     void docks();
+    void dockDefaults();
     void dockBehavior();
     void stagePaging();
     void boards_data();
