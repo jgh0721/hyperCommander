@@ -271,6 +271,150 @@ void RestoreLetters(QImage &Out, const Lettering &Mark, LetterScale Scale, QRect
         }
     }
 }
+
+// Ink coverage over a translucent white strip. The three layouts share the
+// same caption but the glyphs move by several pixels relative to the box.
+struct ToonStrip
+{
+    int left_, bottomOffset_, width_, height_;
+    const char *packed_;
+};
+
+#include "imageWatermarkToon.inl"
+
+QImage ToonInk(int Layout)
+{
+    static const auto Masks = [] {
+        std::array<QImage, std::size(ToonStrips)> Result;
+        for (size_t I = 0; I < Result.size(); ++I)
+        {
+            const auto &Strip = ToonStrips[I];
+            const auto Raw = qUncompress(QByteArray::fromBase64(QByteArray(Strip.packed_)));
+            if (Raw.size() == Strip.width_ * Strip.height_)
+                Result[I] = QImage(reinterpret_cast<const uchar *>(Raw.constData()), Strip.width_, Strip.height_,
+                                   Strip.width_, QImage::Format_Grayscale8).copy();
+        }
+        return Result;
+    }();
+    return Masks[Layout];
+}
+
+QRect ToonArea(const ToonStrip &Strip, QSize Size)
+{
+    const double Scale = Size.width() / 700.;
+    return QRectF(Strip.left_ * Scale, Size.height() - Strip.bottomOffset_ * Scale,
+                  Strip.width_ * Scale, Strip.height_ * Scale).toRect();
+}
+
+// Compare local contrast at strokes in four different parts of the lettering.
+// Clipping keeps a few black borders from dominating the score on a busy page.
+int ToonScore(const QImage &Page, const QRect &Area, const QImage &Mask)
+{
+    if (Mask.isNull() || !Page.rect().contains(Area))
+        return 0;
+    const int Step = qMax(1, qRound(Page.width() * 3. / 700));
+    int Counts[4]{}, Scores[4]{};
+    for (int Y = Step; Y < Area.height() - Step; ++Y)
+    {
+        const auto *Row = Mask.constScanLine(Y);
+        const auto *Above = Mask.constScanLine(Y - Step);
+        const auto *Below = Mask.constScanLine(Y + Step);
+        for (int X = Step; X < Area.width() - Step; ++X)
+        {
+            const int Edge = 4 * Row[X] - Row[X - Step] - Row[X + Step] - Above[X] - Below[X];
+            if (qAbs(Edge) < 88)
+                continue;
+            const int I = X * 4 / Area.width();
+            const int U = Area.left() + X, V = Area.top() + Y;
+            const int Delta = qGreen(Page.pixel(U - Step, V)) + qGreen(Page.pixel(U + Step, V)) +
+                              qGreen(Page.pixel(U, V - Step)) + qGreen(Page.pixel(U, V + Step)) -
+                              4 * qGreen(Page.pixel(U, V));
+            Scores[I] += qBound(-90, Edge > 0 ? Delta : -Delta, 90);
+            ++Counts[I];
+        }
+    }
+    int Total = 0, Sectors = 0;
+    for (int I = 0; I < 4; ++I)
+    {
+        if (Counts[I] < 12)
+            return 0;
+        const int Score = qRound(100. * Scores[I] / (90 * Counts[I]));
+        Total += Score;
+        Sectors += Score >= 15;
+    }
+    return Sectors >= 3 && Total >= 100 ? Total : 0;
+}
+
+struct ToonMatch
+{
+    QRect area_;
+    QImage ink_;
+    int score_ = 0;
+};
+
+ToonMatch LocateToon(const QImage &Page)
+{
+    ToonMatch Best;
+    if (Page.width() < 320 || Page.width() > 2100 || Page.height() < Page.width() || Page.height() > 2 * Page.width())
+        return Best;
+    for (int I = 0; I < int(std::size(ToonStrips)); ++I)
+    {
+        const auto Area = ToonArea(ToonStrips[I], Page.size());
+        const auto Ink = ToonInk(I).scaled(Area.size(), Qt::IgnoreAspectRatio, Qt::SmoothTransformation)
+                             .convertToFormat(QImage::Format_Grayscale8);
+        const int Score = ToonScore(Page, Area, Ink);
+        if (Score > Best.score_)
+            Best = {Area, Ink, Score};
+    }
+    return Best;
+}
+
+Pattern LearnToon(const QList<QImage> &Samples)
+{
+    const auto &Page = Samples.front();
+    const auto Mark = LocateToon(Page);
+    if (!Mark.score_)
+        return {};
+    QSet<qint64> Seen{Page.cacheKey()};
+    for (const auto &Peer : Samples)
+    {
+        if (Seen.contains(Peer.cacheKey()) || !LocateToon(Peer).score_)
+            continue;
+        Seen.insert(Peer.cacheKey());
+        if (Seen.size() == 3)
+        {
+            auto Rule = Sample(Page, Mark.area_);
+            Rule.toon_ = true;
+            return Rule;
+        }
+    }
+    return {};
+}
+
+void RestoreToon(QImage &Out, const ToonMatch &Mark, QRect Protect, int Strength)
+{
+    // On white, black ink darkens the paper by up to 77 levels. On black,
+    // the backing adds about 33 levels between strokes. Invert both layers
+    // together to keep the drawing visible through the lettering.
+    for (int Y = 0; Y < Mark.area_.height(); ++Y)
+    {
+        const int V = Mark.area_.top() + Y;
+        auto *Row = reinterpret_cast<QRgb *>(Out.scanLine(V)) + Mark.area_.left();
+        const auto *Mask = Mark.ink_.constScanLine(Y);
+        for (int X = 0; X < Mark.area_.width(); ++X)
+        {
+            if (Protect.contains(Mark.area_.left() + X, V) || qAlpha(Row[X]) != 255)
+                continue;
+            const int Offset = qRound(33. * (77 - Mask[X]) / 77);
+            const int Transmission = 255 - Mask[X] - Offset;
+            auto RestoreChannel = [&](int C) {
+                const int Clean = qBound(0, qRound(255. * (C - Offset) / Transmission), 255);
+                return C + qRound((Clean - C) * Strength / 100.);
+            };
+            Row[X] = qRgb(RestoreChannel(qRed(Row[X])), RestoreChannel(qGreen(Row[X])), RestoreChannel(qBlue(Row[X])));
+        }
+    }
+}
 }
 
 Pattern LearnLettering(const QList<QImage> &Samples, const SourceSizes &Sizes)
@@ -282,7 +426,7 @@ Pattern LearnLettering(const QList<QImage> &Samples, const SourceSizes &Sizes)
     const auto Left = LocateLetters(Page, Black, Original);
     const auto Right = LocateLetters(Page, Pale, Original);
     if (!Left && !Right)
-        return {};
+        return LearnToon(Samples);
     QSet<qint64> Seen;
     for (const auto &Peer : Samples)
     {
@@ -689,6 +833,12 @@ Pattern LearnStamp(const QList<QImage> &Samples, std::stop_token Stop)
 
 Decision Check(const QImage &Image, const Pattern &Rule, QSize Original)
 {
+    if (Rule.toon_ && !Rule.reference_.isNull())
+    {
+        if (LocateToon(Image).score_)
+            return {true, QObject::tr("11toon 하단 문구 일치"), 100};
+        return {false, QObject::tr("11toon 하단 문구 불일치")};
+    }
     const auto Area = Rule.Map(Rule.area_, Image.size());
     if (Rule.reference_.isNull() || !Image.rect().contains(Area) || Area.width() < 10 ||
         Area.height() < (Rule.ungas_ ? 7 : 10) || Area.width() > Image.width() * .4 || Area.height() > Image.width() * .4 ||
@@ -788,6 +938,14 @@ QImage Display(const QImage &Image, const Pattern &Rule, std::stop_token Stop, Q
     auto Out = Image.convertToFormat(QImage::Format_ARGB32);
     if (Out.isNull())
         return Image;
+    if (Rule.toon_ && !Fill)
+    {
+        const auto Strip = LocateToon(Image);
+        if (!Strip.score_)
+            return Image;
+        RestoreToon(Out, Strip, Protected, Rule.strength_);
+        return DisplayCopy(std::move(Out), Image);
+    }
     if (Rule.ungas_)
     {
         for (const auto &Mark : {Black, Pale})
@@ -861,6 +1019,7 @@ QJsonObject Pattern::Encode() const
             {"transmission", transmission_},
             {"badge", badge_},
             {"ungas", ungas_},
+            {"toon", toon_},
             {"area", Bounds(area_)},
             {"protect", Bounds(protect_)},
             {"canvas", Bounds(QRect(QPoint(), canvas_))},
@@ -880,7 +1039,10 @@ Pattern Pattern::Decode(const QJsonObject &Data)
     P.strength_ = Data["strength"].toInt();
     P.badge_ = Data["badge"].toBool();
     P.ungas_ = Data["ungas"].toBool();
+    P.toon_ = Data["toon"].toBool();
     P.transmission_ = Data["transmission"].toInt();
+    if (P.toon_ && (P.badge_ || P.ungas_ || P.transmission_))
+        return {};
     if (P.badge_ && (P.ungas_ || P.transmission_))
         return {};
     if (P.transmission_ && (P.transmission_ < 185 || P.transmission_ > 231))

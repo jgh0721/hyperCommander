@@ -491,12 +491,13 @@ void ImageWatermarkController::Process()
             if (!Matches)
             {
                 Out.rule_ = watermark::LearnLettering(Samples, Sizes);
-                if (Out.rule_.ungas_)
+                if (Out.rule_.ungas_ || Out.rule_.toon_)
                 {
                     Out.rule_.strength_ = Strength;
                     Out.automatic_ = Allow && Repeated && Strength > 0;
-                    Out.reason_ = Out.automatic_ ? QObject::tr("ungas · 일치한 글자 보정")
-                                                 : QObject::tr("ungas · 반복 로고 포함 모드에서 자동 보정");
+                    const auto Name = Out.rule_.toon_ ? QStringLiteral("11toon") : QStringLiteral("ungas");
+                    Out.reason_ = (Out.automatic_ ? QObject::tr("%1 · 일치한 글자 보정")
+                                                  : QObject::tr("%1 · 반복 로고 포함 모드에서 자동 보정")).arg(Name);
                 }
                 else
                 {
@@ -1277,7 +1278,9 @@ void ImageWatermarkController::review(const Target &Item, bool Direct)
     const bool Existing = state_.applied_.contains(Page);
     const auto SetCandidate = [=](Pattern Rule) {
         *Candidate = Rule;
-        if (Rule.ungas_)
+        if (Rule.toon_)
+            Method->setItemText(0, tr("11toon · 하단 문구와 테두리 보정"));
+        else if (Rule.ungas_)
             Method->setItemText(0, tr("ungas · 양쪽에서 일치하는 글자만"));
         const auto Area = Rule.Map(Rule.area_, Canvas);
         if (Item.crop_.contains(Area))
@@ -1315,7 +1318,7 @@ void ImageWatermarkController::review(const Target &Item, bool Direct)
         auto Images = Samples.values();
         Images.move(Samples.keys().indexOf(Page), 0);
         auto Text = watermark::LearnLettering(Images, Sizes);
-        if (Text.ungas_)
+        if (Text.ungas_ || Text.toon_)
             return Text;
         auto Stamp = watermark::LearnStamp(Images, Token);
         return (Stamp.transmission_ || Stamp.badge_) ? Stamp : watermark::Discover(Images, Token);

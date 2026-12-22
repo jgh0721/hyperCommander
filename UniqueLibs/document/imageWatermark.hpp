@@ -18,6 +18,7 @@ struct Pattern
     int transmission_ = 0; // White minus black in a constant-opacity overlay, 0 for ordinary templates.
     bool allowed_ = false;
     bool ungas_ = false;
+    bool toon_ = false;
     bool badge_ = false;
     QRect Map(const QRect &Rect, QSize Size) const;
     QJsonObject Encode() const;

@@ -801,6 +801,60 @@ class ImageReadingTests : public QObject
         View.Load(Book.Value());
         QVERIFY(Policy(1));
     }
+    void optionalToonStrip()
+    {
+        const auto Path = qEnvironmentVariable("HC_TOON_BOOK");
+        if (Path.isEmpty())
+            QSKIP("Set HC_TOON_BOOK to a CBZ with the 11toon footer");
+        QTemporaryDir Config;
+        QVERIFY(Config.isValid());
+        const auto Before = qApp->property("documentViewsConfigDir");
+        qApp->setProperty("documentViewsConfigDir", Config.path());
+        const auto Restore = qScopeGuard([&] { qApp->setProperty("documentViewsConfigDir", Before); });
+        AppSettings Settings;
+        Settings.setValue("imageView/watermark/policy", 3);
+        Settings.sync();
+        const auto Book = OpenImageBook(Path, {}, false);
+        QVERIFY(Book.HasValue());
+        QList<QImage> Samples;
+        for (int Page : {13, 12, 11, 10, 9})
+        {
+            const auto Result = ReadImagePage(Book.Value(), Page);
+            QVERIFY(Result.HasValue());
+            Samples << Result.Value().image_.convertToFormat(QImage::Format_ARGB32);
+        }
+        const auto Page = Samples.front();
+        auto Rule = watermark::LearnLettering(Samples);
+        QVERIFY(Rule.toon_);
+        QVERIFY(!watermark::LearnLettering({Page, Page, Page}).toon_);
+        QVERIFY(!watermark::Check(Page.flipped(Qt::Horizontal), Rule).safe_);
+        Rule.name_ = "11toon";
+        Rule.id_ = "footer";
+        Rule = watermark::Pattern::Decode(Rule.Encode());
+        QVERIFY(Rule.toon_);
+        for (const auto &Sample : Samples)
+        {
+            QVERIFY(watermark::Check(Sample, Rule).safe_);
+            const auto Out = watermark::Display(Sample, Rule);
+            QVERIFY(Out != Sample);
+            QCOMPARE(Out.copy(0, 0, Sample.width(), Rule.area_.top()),
+                     Sample.copy(0, 0, Sample.width(), Rule.area_.top()));
+        }
+        Rule.protect_ = Rule.area_;
+        QCOMPARE(watermark::Display(Page, Rule), Page);
+        for (int Height : {1100, 760})
+        {
+            ImageReadingView View;
+            View.resize(1600, Height);
+            View.Load(Book.Value(), {}, 12);
+            View.SetMode(ImageReadingView::Comic);
+            View.SetCover(false);
+            View.SetFit(1);
+            View.show();
+            QTRY_COMPARE_WITH_TIMEOUT(View.State()["presentedLastPage"].toInt(-1), 13, 15000);
+            QTRY_VERIFY_WITH_TIMEOUT(View.WatermarkLabel().contains("2/2"), 10000);
+        }
+    }
     void optionalBadgeSpread()
     {
         const auto Path = qEnvironmentVariable("HC_BADGE_BOOK");

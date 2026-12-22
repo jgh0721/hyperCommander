@@ -956,7 +956,7 @@ DocumentSettingsDialog::DocumentSettingsDialog(QString Path, const QList<QAction
     controls_[Strength->objectName()]=Strength;
     MarkCard->addRow(tr("기본 강도"),Strength);
     Check(MarkCard,MarkKey+"showTool",tr("읽기 도구 모음에 표시"));
-    Note(MarkCard,tr("자동 찾기는 후보만 표시합니다. 반복 로고 포함은 같은 화의 여러 장에서 확인한 반투명 로고와 ungas 글자도 화면에서 보정합니다. 시크릿 읽기에서는 수동만 가능합니다."));
+    Note(MarkCard,tr("자동 찾기는 후보만 표시합니다. 반복 로고 포함은 같은 화의 여러 장에서 확인한 반투명 로고와 ungas·11toon 문구도 화면에서 보정합니다. 시크릿 읽기에서는 수동만 가능합니다."));
     Note(MarkCard,tr("현재 한 장은 선택한 이미지만 보정합니다. 이번 화에서 확인된 장은 나중에 여는 장도 같은 패턴이 확인되면 보정합니다."));
     ImagePage->addStretch();
     // 탐색기 · 워크스페이스(설계 8.2). 표시 설정은 탐색기 ‘더 보기’ 메뉴에서 바꾼 값과 같은 키다.
