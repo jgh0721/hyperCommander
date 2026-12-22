@@ -443,12 +443,13 @@ QString ResolveNativeDestination(const QString& Input, const QString& BaseDirect
     const auto SplitRoot = [](const QString& Value, QString& Root, QString& Rest) {
         static const QRegularExpression Drive("^(?:[A-Za-z]:/|//[?]/[A-Za-z]:/)");
         const auto Match = Drive.match(Value);
-        if (Match.hasMatch()) { Root = Match.captured(); Rest = Value.mid(Root.size()); return true; }
+        if (Match.hasMatch()) { Root = Match.captured().right(3); Rest = Value.mid(Match.capturedEnd()); return true; }
         if (!Value.startsWith("//")) return false;
         const auto Prefix = Value.startsWith("//?/UNC/", Qt::CaseInsensitive) ? Value.left(8) : QString("//");
         const auto Parts = Value.mid(Prefix.size()).split('/', Qt::SkipEmptyParts);
         if (Parts.size() < 2 || !ValidLeaf(Parts[0]) || !ValidLeaf(Parts[1])) return false;
-        Root = Prefix + Parts[0] + '/' + Parts[1]; Rest = Parts.mid(2).join('/'); return true;
+        // Keep the server fixed while traversing between shares.
+        Root = "//" + Parts[0]; Rest = Parts.mid(1).join('/'); return true;
     };
     QString Root, Rest;
     if (!SplitRoot(Path, Root, Rest)) {
@@ -465,7 +466,7 @@ QString ResolveNativeDestination(const QString& Input, const QString& BaseDirect
         if (!ValidLeaf(Part)) return {};
         Parts.append(Part);
     }
-    // Parent traversal stops at the volume or share root, including UNC paths.
+    if (Root.startsWith("//") && Parts.isEmpty()) return {};
     return Root + (Root.endsWith('/') || Parts.isEmpty() ? QString() : QString("/")) + Parts.join('/');
 }
 FileOperationDialog::FileOperationDialog(const FileOperationDialogRequest& Request, QWidget* Parent)

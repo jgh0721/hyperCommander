@@ -49,7 +49,15 @@ CompletionQuery ParseQuery(const QString& Input, int Cursor, const QString& Base
     Query.prefix_ = Input.left(Start); Query.leaf_ = Input.mid(Start, Cursor - Start); Query.suffix_ = Input.mid(End);
     if (Start > 0) Query.separator_ = Input[Start - 1];
     Query.directory_ = ResolveNativeDestination(Query.prefix_.isEmpty() ? QStringLiteral(".") : Query.prefix_, Base);
-    // Incomplete drive/UNC roots and invalid leaves never fall back to process cwd.
+    // Once the share is named, offer its children even without a trailing separator.
+    if (Query.directory_.isEmpty() && Cursor == Input.size() && Start > 0 && !Query.leaf_.isEmpty()) {
+        const auto Share = ResolveNativeDestination(Input, Base);
+        if (Share.startsWith("//") && Share.count('/') == 3) {
+            Query.directory_ = Share;
+            Query.prefix_ = Input + Query.separator_;
+            Query.leaf_.clear();
+        }
+    }
     if (Query.leaf_.contains(QRegularExpression(QStringLiteral("[<>:\"|?*\\x00-\\x1f]")))) Query.directory_.clear();
     return Query;
 }

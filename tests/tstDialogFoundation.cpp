@@ -440,6 +440,29 @@ private slots:
         QTRY_VERIFY(Dialog.AcceptButton()->isEnabled()); QTest::keyClick(Edit, Qt::Key_Return);
         QCOMPARE(Accepted.count(), 1);
     }
+    void nativeCompletionAcrossShares()
+    {
+        // Optional SMB fixture with a Books directory at the destination share root.
+        const auto Share = qEnvironmentVariable("HC_TEST_COMICS_SHARE");
+        if (Share.isEmpty()) QSKIP("Requires a local SMB test share");
+        hc::ui::FileOperationDialogRequest Request;
+        Request.command_ = "hc.file.move";
+        Request.relativeBase_ = Request.source_ = "//localhost/Av5/Comics";
+        Request.names_ = {"AAA"}; Request.nativeDestination_ = true;
+        hc::ui::FileOperationDialog Dialog(Request); Dialog.show(); Dialog.activateWindow();
+        QVERIFY(QTest::qWaitForWindowActive(&Dialog));
+        auto* Edit = Dialog.findChild<QLineEdit*>("hc.operation.editor"); QVERIFY(Edit);
+        auto* Popup = Edit->findChild<QListView*>("hc.pathCompletion.popup"); QVERIFY(Popup);
+        QTRY_VERIFY(Edit->hasFocus());
+        const auto Input = "..\\..\\" + Share;
+        for (const auto& Path : {Input, Input + "\\"}) {
+            Edit->setText(Path.left(Path.size() - 1));
+            QTest::keyClicks(Edit, Path.right(1));
+            QTRY_VERIFY(Popup->isVisible());
+            QCOMPARE(Popup->currentIndex().data().toString(), Input + "\\Books\\");
+            QCOMPARE(QDir::fromNativeSeparators(Dialog.ResolvedTarget()), "//localhost/" + Share);
+        }
+    }
     void nativeCompletionKeyboardAndUndo()
     {
         QTemporaryDir Root; QVERIFY(Root.isValid());
@@ -774,7 +797,12 @@ private slots:
         QCOMPARE(ResolveNativeDestination(".hidden", "D:/source"), QString("D:/source/.hidden"));
         QCOMPARE(ResolveNativeDestination("../../..", "D:/source"), QString("D:/"));
         QCOMPARE(ResolveNativeDestination("../child", "//server/share/source"), QString("//server/share/child"));
-        QCOMPARE(ResolveNativeDestination("../../..", "//server/share/source"), QString("//server/share"));
+        QVERIFY(ResolveNativeDestination("../../..", "//server/share/source").isEmpty());
+        const QString Base = "//DEVTESTER-QTS/Av5/Comics";
+        QVERIFY(ResolveNativeDestination("../../", Base).isEmpty());
+        QCOMPARE(ResolveNativeDestination("..\\..\\Comics", Base), QString("//DEVTESTER-QTS/Comics"));
+        QCOMPARE(ResolveNativeDestination("../../Comics/Books/", Base), QString("//DEVTESTER-QTS/Comics/Books"));
+        QCOMPARE(ResolveNativeDestination("../../Comics", "//?/UNC/server/Av5/Comics"), QString("//server/Comics"));
         QCOMPARE(ResolveNativeDestination("./child", "//?/UNC/server/share/source"), QString("//server/share/source/child"));
         QCOMPARE(ResolveNativeDestination("./child", "//?/D:/source"), QString("D:/source/child"));
         for (const auto& Invalid : {"", " ", "C:relative", "/root-relative", "//server", "bad?name", "CON.txt", "name ", "name."})
@@ -783,22 +811,25 @@ private slots:
         ArchiveExtractDialog Extract({"sample.zip"}, "D:/other", false, nullptr, "D:/source");
         auto* Path = Extract.findChild<QLineEdit*>("hc.archive.extract.path"); QVERIFY(Path);
         Extract.show(); QVERIFY(QTest::qWaitForWindowExposed(&Extract)); Extract.raise(); Extract.activateWindow(); QVERIFY(QTest::qWaitForWindowActive(&Extract));
-        QTRY_COMPARE(QApplication::focusWidget(), Path); QCOMPARE(Path->selectedText(), QString("D:/other"));
+        QTRY_COMPARE(QApplication::focusWidget(), Path); QCOMPARE(Path->selectedText(), QDir::toNativeSeparators("D:/other"));
         QSignalSpy Accepted(&Extract, &QDialog::accepted);
         Path->clear(); QTest::keyClick(Path, Qt::Key_Return); QCOMPARE(Accepted.count(), 0); QVERIFY(Extract.isVisible());
         Path->setText("."); QCOMPARE(Extract.Destination(), QString("D:/source")); QVERIFY(Extract.AcceptButton()->isEnabled());
         QTest::keyClick(Path, Qt::Key_Return); QCOMPARE(Accepted.count(), 1);
         Extract.show(); QVERIFY(QTest::qWaitForWindowExposed(&Extract));
         Path->setText("../other"); QTest::keyClick(Path, Qt::Key_Enter, Qt::KeypadModifier); QCOMPARE(Accepted.count(), 2);
+        QTemporaryDir Root; QVERIFY(Root.isValid());
+        QVERIFY(QDir(Root.path()).mkdir("source"));
+        QVERIFY(QDir(Root.path()).mkdir("other"));
         for (const auto& Command : {"hc.file.copy", "hc.file.move", "hc.file.rename", "hc.file.mkdir"}) {
-            FileOperationDialogRequest Request; Request.command_=Command; Request.source_="D:/source"; Request.initialValue_=QString(Command).endsWith("rename") ? "sample.txt" : "D:/other";
+            FileOperationDialogRequest Request; Request.command_=Command; Request.source_=Root.filePath("source"); Request.initialValue_=QString(Command).endsWith("rename") ? "sample.txt" : Root.filePath("other");
             Request.names_={"sample.txt"}; Request.nativeDestination_=true;
             FileOperationDialog Dialog(Request); auto* Edit=Dialog.findChild<QLineEdit*>("hc.operation.editor"); QVERIFY(Edit);
             Dialog.show(); QVERIFY(QTest::qWaitForWindowExposed(&Dialog)); Dialog.raise(); Dialog.activateWindow(); QVERIFY(QTest::qWaitForWindowActive(&Dialog));
             QTRY_COMPARE(QApplication::focusWidget(), Edit);
             Edit->setText(QString(Command).endsWith("copy") ? "." : "../other/child.txt");
             QTRY_VERIFY(Dialog.AcceptButton()->isEnabled());
-            QCOMPARE(QDir::fromNativeSeparators(Dialog.ResolvedTarget()), QString(Command).endsWith("copy") ? QString("D:/source") : QString("D:/other/child.txt"));
+            QCOMPARE(QDir::fromNativeSeparators(Dialog.ResolvedTarget()), QString(Command).endsWith("copy") ? Root.filePath("source") : Root.filePath("other/child.txt"));
             QSignalSpy Completed(&Dialog, &QDialog::accepted); QTest::keyClick(Edit, Qt::Key_Return); QCOMPARE(Completed.count(), 1);
         }
     }
