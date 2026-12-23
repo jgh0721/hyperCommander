@@ -2255,7 +2255,10 @@ void CommandUiBridge::createCommandUi()
             AttachThreadInput(Thread, Other, FALSE);
         }
     });
-    Add("hc.app.exit", tr("종료"), [Window] { Window->close(); });
+    Add("hc.app.exit", tr("종료"), [Window] {
+        if (auto* Main = qobject_cast<QMainUI*>(Window)) Main->RequestExit();
+        else Window->close();
+    });
     Add("hc.menu.reload", tr("메뉴 파일 다시 읽기"), [this] { QTimer::singleShot(0, this, [this] { if (userMenu_) userMenu_->Reload(); }); });
     Add("hc.menu.edit", tr("메뉴 파일 열기"), [this, Window] {
         if (userMenu_ && !QDesktopServices::openUrl(QUrl::fromLocalFile(userMenu_->FileName())))

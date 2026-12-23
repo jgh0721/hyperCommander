@@ -16,6 +16,7 @@
 #include <QTimer>
 #include <QPointer>
 #include <QSystemTrayIcon>
+class QAction;
 class QMenu;
 namespace hc::settings { class Repository; }
 namespace hc::rules
@@ -33,6 +34,7 @@ namespace hc::rules
         std::function<void()> open_;
         std::function<bool()> close_;
         bool KeepAlive();
+        bool HideToTray();
         void Refresh();
         void Wake();
         void Stop();
@@ -41,7 +43,7 @@ namespace hc::rules
         void Window(bool Open);
         bool Running() const { return running_; }
         bool Owner() const { return scheduler_.Owner(); }
-        bool Headless() const { return !window_; }
+        bool Headless() const { return state_!=WindowState::Open; }
         bool nativeEventFilter(const QByteArray&,void* Message,qintptr*) override;
     private:
         struct Task {
@@ -57,6 +59,7 @@ namespace hc::rules
         void changed(int Index,const QStringList& Paths);
         void submit(Task& Job);
         void tray();
+        void updateTray();
         void clear();
         settings::Repository& settings_;
         QString config_;
@@ -64,6 +67,9 @@ namespace hc::rules
         Scheduler scheduler_;
         QTimer timer_;
         QSystemTrayIcon* tray_=nullptr;
+        enum class WindowState { Open, Tray, Closed };
+        WindowState state_=WindowState::Open;
+        QAction* pauseAction_=nullptr;
         QMenu* menu_=nullptr;
         QList<Task> tasks_;
         QList<RuleWatch*> watches_;
@@ -75,7 +81,7 @@ namespace hc::rules
         int maximum_=5000,retention_=30;
         QFutureWatcher<Report> watcher_;
         std::stop_source stop_;
-        bool window_=true, paused_=false, stopped_=false, running_=false, background_=false, registered_=false;
+        bool paused_=false, stopped_=false, running_=false, background_=false, registered_=false;
         QHash<int,QSet<QString>> notifications_;
     };
 }

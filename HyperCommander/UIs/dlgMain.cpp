@@ -810,9 +810,22 @@ bool QMainUI::eventFilter( QObject* Object, QEvent* Event )
     return QMainWindow::eventFilter(Object, Event);
 }
 
+bool QMainUI::RequestExit()
+{
+    QScopedValueRollback<bool> Exiting(exiting_, true);
+    return close();
+}
+
 void QMainUI::closeEvent( QCloseEvent* Event )
 {
     const bool Updating = update_ && update_->RestartRequested();
+    auto* Background=hc::rules::BackgroundController::Instance();
+    if (!Updating && !exiting_ && Background && Background->HideToTray()) {
+        qApp->setQuitOnLastWindowClosed(false);
+        Event->ignore();
+        hide();
+        return;
+    }
     if (Updating && !canRestartForUpdate()) { Event->ignore(); return; }
     if (!ui.cmpLeftPanel->RequestCloseTags() || !ui.cmpRightPanel->RequestCloseTags()) { Event->ignore(); return; }
     if (workspaceLoaded_ && workspace_.writable_ && !SaveWorkspace())
@@ -821,7 +834,6 @@ void QMainUI::closeEvent( QCloseEvent* Event )
         if (Updating) { Event->ignore(); return; }
     }
 
-    auto* Background=hc::rules::BackgroundController::Instance();
     if (Updating && Background) Background->Stop();
     if (Updating && !update_->LaunchPending()) {
         if (Background) Background->Restore();
@@ -829,7 +841,7 @@ void QMainUI::closeEvent( QCloseEvent* Event )
         return;
     }
     if (Background) {
-        const bool Stay=!Updating && Background->KeepAlive();
+        const bool Stay=!exiting_ && !Updating && Background->KeepAlive();
         qApp->setQuitOnLastWindowClosed(!Stay);
         if (Stay) {
             hc::update::UpdateController::Attach(nullptr,[]{return !hc::settings::AppSettings().Editing();});

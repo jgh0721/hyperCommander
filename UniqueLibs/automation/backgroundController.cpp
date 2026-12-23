@@ -69,15 +69,14 @@ namespace hc::rules
         auto Icon=QApplication::windowIcon();
         if (Icon.isNull()) Icon=QFileIconProvider().icon(QFileInfo(QCoreApplication::applicationFilePath()));
         tray_=new QSystemTrayIcon(Icon,this);
-        tray_->setToolTip(tr("HyperCommander · 자동 정리"));
         menu_=new QMenu;
         menu_->setObjectName("hc.rule.tray");
         menu_->addAction(tr("열기"),this,[this]{if (open_) open_();});
-        auto* Pause=menu_->addAction(tr("자동화 일시 중지"));
-        Pause->setCheckable(true);
-        connect(Pause,&QAction::toggled,this,[this](bool On){paused_=On;});
+        pauseAction_=menu_->addAction(tr("자동화 일시 중지"));
+        pauseAction_->setCheckable(true);
+        connect(pauseAction_,&QAction::toggled,this,[this](bool On){paused_=On;});
         menu_->addAction(tr("완전히 끝내기"),this,[this] {
-            if (window_ && close_ && !close_()) return;
+            if (state_!=WindowState::Closed && close_ && !close_()) return;
             Stop();
             qApp->quit();
         });
@@ -163,11 +162,9 @@ namespace hc::rules
             if (T.data_.schedule_["watch"].toBool())
                 for (const auto& Root : T.data_.Spec().Roots()) watches_<<new RuleWatch(Root,this,[this,I](QStringList Paths){changed(I,Paths);});
         }
-        if (!tray_) {
-            for (const auto& J : jobs_->Scheduler().Snapshots())
-                if (J.state_==operations::JobState::Completed) finished_.insert(QString::fromStdString(J.id_));
-            tray();
-        }
+        for (const auto& J : jobs_->Scheduler().Snapshots())
+            if (J.state_==operations::JobState::Completed) finished_.insert(QString::fromStdString(J.id_));
+        tray();
     }
 
     bool BackgroundController::KeepAlive()
@@ -176,11 +173,34 @@ namespace hc::rules
         return !stopped_ && background_ && scheduler_.Owner() && !tasks_.isEmpty();
     }
 
+    bool BackgroundController::HideToTray()
+    {
+        if (stopped_ || !QSystemTrayIcon::isSystemTrayAvailable()) return false;
+        const auto General=settings_.CommittedObject()["general"].toObject();
+        if (!General["closeToTray"].toBool(hc::defaults::DefaultValue("general/closeToTray").toBool())) return false;
+        tray();
+        if (tray_->icon().isNull()) return false;
+        state_=WindowState::Tray;
+        qApp->setProperty("hc.background",true);
+        updateTray();
+        return true;
+    }
+
+    void BackgroundController::updateTray()
+    {
+        if (!tray_) return;
+        const bool Automation=!tasks_.isEmpty();
+        pauseAction_->setVisible(Automation);
+        const auto Title=Automation ? tr("HyperCommander · 자동 정리") : QStringLiteral("HyperCommander");
+        if (tray_->toolTip()!=Title) tray_->setToolTip(Title);
+        tray_->setVisible(!stopped_ && (state_==WindowState::Tray || Automation));
+    }
+
     void BackgroundController::Window(bool Open)
     {
-        window_=Open;
+        state_=Open ? WindowState::Open : WindowState::Closed;
         qApp->setProperty("hc.background",!Open);
-        if (tray_) tray_->setVisible(!tasks_.isEmpty() && !stopped_);
+        updateTray();
     }
 
     void BackgroundController::changed(int Index,const QStringList& Paths)
@@ -203,9 +223,9 @@ namespace hc::rules
     {
         if (stopped_) return;
         Refresh();
-        if (!window_ && (!background_ || tasks_.isEmpty() || !scheduler_.Owner())) { qApp->quit(); return; }
-        if (tray_) tray_->setVisible(!tasks_.isEmpty());
-        if (paused_ || running_ || tasks_.isEmpty()) return;
+        if (state_==WindowState::Closed && (!background_ || tasks_.isEmpty() || !scheduler_.Owner())) { qApp->quit(); return; }
+        updateTray();
+        if ((state_==WindowState::Tray && !background_) || paused_ || running_ || tasks_.isEmpty()) return;
         const auto Now=clock_();
         const auto Sec=Now.toSecsSinceEpoch();
         own_.removeIf([Sec](auto It){return It.value()<Sec;});

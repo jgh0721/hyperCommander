@@ -23,6 +23,7 @@ class QMainUI : public QMainWindow, public QAbstractNativeEventFilter
     hc::workspace::State CaptureWorkspace() const;
     void                 RestoreWorkspace( const hc::workspace::State& State );
     bool                 SaveWorkspace();
+    bool                 RequestExit();
     bool                 OpenStartupPaths( const QJsonArray& Paths );
     int                  ActiveTabCount() const;
     void                 ShowSearchSettings(const QString& Page);
@@ -113,6 +114,7 @@ class QMainUI : public QMainWindow, public QAbstractNativeEventFilter
     Ui::dlgMain           ui;
     hc::workspace::Loaded workspace_;
     QTimer                workspaceSaveTimer_;
+    bool                  exiting_ = false;
     bool                  workspaceLoaded_ = false;
     bool                  restoreWorkspaceOnStartup_ = false;
     QString               workspaceWindowWarning_;

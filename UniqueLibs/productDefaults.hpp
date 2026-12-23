@@ -1673,6 +1673,7 @@ namespace hc::defaults
                  { "showFunctionBar",         true },
                  { "restoreWorkspace",        true },
                  { "singleInstance",          false },
+                 { "closeToTray",             true },
                  { "newTabPosition",          "last" },
                  { "monoFontFamily",          MonoFontFamily },
                  { "monoFontPx",              MonoFontPx },

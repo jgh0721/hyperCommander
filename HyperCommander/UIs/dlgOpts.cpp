@@ -488,6 +488,7 @@ void QMainOpts::LoadSettings()
     findChild<QCheckBox*>("hc.settings.showFunctionBar")->setChecked(General["showFunctionBar"].toBool(hc::defaults::DefaultValue("general/showFunctionBar").toBool()));
     findChild<QComboBox*>("hc.settings.startup")->setCurrentIndex(General["restoreWorkspace"].toBool(hc::defaults::DefaultValue("general/restoreWorkspace").toBool()) ? 0 : 1);
     findChild<QCheckBox*>("hc.settings.singleInstance")->setChecked(General["singleInstance"].toBool(hc::defaults::DefaultValue("general/singleInstance").toBool()));
+    findChild<QCheckBox*>("hc.settings.closeToTray")->setChecked(General["closeToTray"].toBool(hc::defaults::DefaultValue("general/closeToTray").toBool()));
     auto* UpdateInterval = findChild<QComboBox*>("hc.settings.updateCheckInterval");
     UpdateInterval->setCurrentIndex(UpdateInterval->findData(hc::settings::UpdateCheckIntervalDays(General["update"].toObject())));
     findChild<QComboBox*>("hc.settings.newTabPosition")->setCurrentIndex(qMax(0, QStringList{"last", "right", "left", "first"}.indexOf(General["newTabPosition"].toString(hc::defaults::DefaultValue("general/newTabPosition").toString()))));
@@ -741,6 +742,7 @@ bool QMainOpts::SaveSettings()
     General["showFunctionBar"] = findChild<QCheckBox*>("hc.settings.showFunctionBar")->isChecked();
     General["restoreWorkspace"] = findChild<QComboBox*>("hc.settings.startup")->currentIndex() == 0;
     General["singleInstance"] = findChild<QCheckBox*>("hc.settings.singleInstance")->isChecked();
+    General["closeToTray"] = findChild<QCheckBox*>("hc.settings.closeToTray")->isChecked();
     auto Update = General["update"].toObject();
     const int UpdateDays = findChild<QComboBox*>("hc.settings.updateCheckInterval")->currentData().toInt();
     Update["checkIntervalDays"] = UpdateDays; Update["automaticCheck"] = UpdateDays != 0;
@@ -1256,6 +1258,10 @@ void QMainOpts::initializeDesignPages(hc::ui::AliasBackend* Backend)
     auto* Line = new QCheckBox(tr("명령줄 표시"), Startup); Line->setObjectName("hc.settings.showCommandLine"); StartupForm->addRow(SwitchRow(Line, Startup));
     auto* FunctionBar = new QCheckBox(tr("기능 키 막대 표시"), Startup); FunctionBar->setObjectName("hc.settings.showFunctionBar"); StartupForm->addRow(SwitchRow(FunctionBar, Startup));
     auto* Single = new QCheckBox(tr("창 하나만 실행 · 기존 창에 새 탭"), Startup); Single->setObjectName("hc.settings.singleInstance"); Single->setToolTip(tr("다음 실행부터 적용합니다. 같은 사용자·설정 폴더의 기존 창에 경로를 새 탭으로 전달합니다.")); StartupForm->addRow(SwitchRow(Single, Startup));
+    auto* CloseToTray = new QCheckBox(tr("창을 닫으면 트레이로 숨기기"), Startup);
+    CloseToTray->setObjectName("hc.settings.closeToTray");
+    CloseToTray->setToolTip(tr("트레이 아이콘을 더블클릭하면 창이 다시 열립니다. 종료하려면 아이콘을 우클릭하고 ‘완전히 끝내기’를 선택하세요."));
+    StartupForm->addRow(SwitchRow(CloseToTray, Startup));
     auto* UpdateInterval = new QComboBox(Startup); UpdateInterval->setObjectName("hc.settings.updateCheckInterval");
     UpdateInterval->addItem(tr("안함"), 0); UpdateInterval->addItem(tr("매일"), 1);
     UpdateInterval->addItem(tr("1주일"), 7); UpdateInterval->addItem(tr("30일"), 30);

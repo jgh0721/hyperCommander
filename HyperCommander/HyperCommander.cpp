@@ -263,7 +263,7 @@ HyperCommanderApp::HyperCommanderApp( int& argc, char** argv )
             else background_->Restore();
         };
         background_->open_=[this]{ showMain(); };
-        background_->close_=[this]{return !mainUI || mainUI->close();};
+        background_->close_=[this]{return !mainUI || mainUI->RequestExit();};
         openReceiver_ = std::make_unique<hc::settings::OpenReceiver>(this,
             [this] { return mainUI ? mainUI->ActiveTabCount() : 0; },
             [this](const hc::settings::OpenRequest& Request) {
