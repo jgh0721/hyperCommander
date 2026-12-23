@@ -4,12 +4,15 @@
 #include "documentViewerClient.hpp"
 #include "imageArchiveBroker.hpp"
 #include "commonLibs/document/documentHostProtocol.hpp"
+#include "commonLibs/document/documentStateProgress.hpp"
+#include "commonLibs/storage/progressReporting.hpp"
 #include "commonLibs/document/documentFormatSupport.hpp"
 #include "UniqueLibs/nativeWritableStorage.hpp"
 #include "UniqueLibs/storageProviders.hpp"
 #include "UniqueLibs/document/imagePerformance.hpp"
 #include "UniqueLibs/document/archiveDraftDirectory.hpp"
 #include <QFile>
+#include <QScopeGuard>
 #include "../commonLibs/Qt/sha256.hpp"
 #include <QJsonArray>
 #include <QFileInfo>
@@ -142,6 +145,7 @@ namespace hc::plugins
                     if (Chunk.Value().bytes_.size() > Remaining) return Invalid("wlx-detect-read-overflow");
                     if (Chunk.Value().bytes_.empty() && !Chunk.Value().eof_) return Invalid("wlx-detect-read-no-progress");
                     Bytes.append(reinterpret_cast<const char*>(Chunk.Value().bytes_.data()), static_cast<qsizetype>(Chunk.Value().bytes_.size()));
+                    Context.Advance();
                     if (Chunk.Value().eof_ && static_cast<std::size_t>(Bytes.size()) < Required)
                         return Error{ErrorCategory::StaleRevision, "wlx-detect-premature-eof", Entry.id_.providerId_, Entry.id_};
                 }
@@ -173,6 +177,7 @@ namespace hc::plugins
                 const auto Chunk = Input.read(1024 * 1024);
                 if (Chunk.isEmpty() || Output.write(Chunk) != Chunk.size()) return Invalid("archive-draft-copy");
                 Hash.AddData(Chunk);
+                Context.Advance();
             }
             if (Input.error() != QFileDevice::NoError || !Output.flush()) return Invalid("archive-draft-copy");
             return Hash.Result();
@@ -417,11 +422,17 @@ namespace hc::plugins
             if (const auto Stop = Context.Check({"wlx"})) return *Stop;
             if (Policy)
             {
-                Context.deadline_ = std::min(Context.deadline_, std::chrono::steady_clock::now() + std::chrono::seconds(30));
+                Context.progressClock_ = std::make_shared<ProgressClock>(Policy->preparationStall_);
+                Context = AdvanceOnProgress(std::move(Context));
                 Context.denyConcurrentMutation_ = true;
             }
             const auto UiCall = [&](auto&& Function) {
-                const auto Started = std::chrono::steady_clock::now();
+                // The automatic-selection budget measures input preparation.
+                // UI calls receive the original absolute caller deadline; a
+                // responsive modal does not consume the preparation allowance.
+                const auto Clock = Policy ? Context.progressClock_ : nullptr;
+                if (Clock) Clock->Pause();
+                const auto Resume = qScopeGuard([&] { if (Clock) Clock->Resume(); });
                 auto Value = Function(UiContext);
                 if constexpr (!std::is_same_v<decltype(Value), Result<std::unique_ptr<PluginProcess>>>) {
                     if (!Value.HasValue() && Value.Failure().code_ == "host-caller-detached" && Host && !State->stop_.stop_requested()) {
@@ -435,11 +446,6 @@ namespace hc::plugins
                             : decltype(Value)(Terminal.Failure());
                     }
                 }
-                // The automatic-selection budget measures input preparation.
-                // UI calls receive the original absolute caller deadline; a
-                // responsive modal does not consume the preparation allowance.
-                if (Policy && Context.deadline_ != std::chrono::steady_clock::time_point::max())
-                    Context.deadline_ = std::min(UiContext.deadline_, Context.deadline_ + (std::chrono::steady_clock::now() - Started));
                 return Value;
             };
             std::optional<EntrySnapshot> Entry;
@@ -613,7 +619,13 @@ namespace hc::plugins
                 // Its input preparation can overlap process/DLL startup on this worker.
                 QByteArray NativePrefix;
                 std::future<Result<Unit>> InputPreparation;
-                if (DirectInputAllowed) InputPreparation = std::async(std::launch::async, [&, WorkContext = Context]() -> Result<Unit> {
+                // A helper call pauses the shared clock, but must not hide a read that hangs meanwhile.
+                auto InputContext = Context;
+                if (InputContext.progressClock_) {
+                    InputContext.progressClock_ = std::make_shared<ProgressClock>(InputContext.progressClock_->Limit());
+                    InputContext = AdvanceOnProgress(std::move(InputContext));
+                }
+                if (DirectInputAllowed) InputPreparation = std::async(std::launch::async, [&, WorkContext = std::move(InputContext)]() -> Result<Unit> {
                     const auto Extension = QFileInfo(QString::fromUtf8(Entry->name_)).suffix().toLower();
                     const bool ColdImage = !Policy && Entry->size_ > 8192 && IsDirectNative(*Entry)
                         && (Extension == "jpg" || Extension == "jpeg" || Extension == "png")
@@ -625,7 +637,11 @@ namespace hc::plugins
                     }
                     return Materialize(WorkContext);
                 });
-                const auto PreparedInput = [&]() -> Result<Unit> { return InputPreparation.valid() ? InputPreparation.get() : Materialize(Context); };
+                const auto PreparedInput = [&]() -> Result<Unit> {
+                    auto Result = InputPreparation.valid() ? InputPreparation.get() : Materialize(Context);
+                    Context.Advance();
+                    return Result;
+                };
                 PreparationStage("host");
                 auto Limits = Options.limits_;
                 if (!Dopus && Options.purpose_ == ViewerPurpose::FullViewer && Limits.purpose_ == HostPurpose::General)
@@ -746,13 +762,13 @@ namespace hc::plugins
                       State->details_.child_ = Opened.Value()["viewer"].toString(); }
                     // Ready negotiates the channel; the asynchronous SDK Load
                     // can still be parsing. Bind only after its slot is stable.
-                    auto Deadline = std::min(Context.deadline_, std::chrono::steady_clock::now() + std::chrono::seconds(15));
+                    hc::document::DocumentProgressWatch Watch(Options.initialContentStall_);
                     auto WaitTrace=std::make_unique<hc::document::ImageTraceSpan>("viewer.initial-content");
                     QByteArray Hash;
                     for (;;) {
                         const auto PollStarted = std::chrono::steady_clock::now();
                         auto Current = UiCall([&](OperationContext Calls) { return Document->Call("DocumentState", {}, {}, {}, Calls); }); if (!Current.HasValue()) return Current.Failure();
-                        Deadline = std::min(Context.deadline_, Deadline + (std::chrono::steady_clock::now() - PollStarted));
+                        const auto PollTime = std::chrono::steady_clock::now() - PollStarted;
                         { std::lock_guard Lock(State->mutex_); State->details_.documentState_=Current.Value(); }
                         const auto Slots = Current.Value()["documents"].toArray();
                         // An empty helper is idle before the queued SDK load starts.
@@ -780,7 +796,7 @@ namespace hc::plugins
                             }
                         }
                         if (auto Stop = Context.Check({"document"})) return *Stop;
-                        if (std::chrono::steady_clock::now() >= Deadline) return Error{ErrorCategory::Unavailable, "document-initial-slot-timeout"};
+                        if (Watch.Stalled(Current.Value(), {}, PollTime)) return Error{ErrorCategory::Unavailable, "document-initial-slot-timeout"};
                         std::this_thread::sleep_for(std::chrono::milliseconds(20));
                     }
                     WaitTrace.reset();

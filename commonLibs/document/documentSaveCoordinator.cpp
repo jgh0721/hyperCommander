@@ -36,6 +36,7 @@ namespace hc::document
             auto Recorded = Session.RecordSourceBytes(Chunk, Context);
             if (!Recorded.HasValue()) { WriteError = Recorded.Failure(); return false; }
             Written += Chunk.size();
+            Context.Advance();
             if (Context.reportProgress_) Context.reportProgress_({Written, 0, 0, TotalBytes, {}});
             return true;
         };
@@ -70,12 +71,14 @@ namespace hc::document
         {
             if (auto Stop = Context.Check(Writer.Id())) return Fail(*Stop);
             auto Extra = Session.AdvanceCopyExtras(0, Context); if (!Extra.HasValue()) return Fail(Extra.Failure());
+            Context.Advance();
             if (Extra.Value().done_) break;
         }
         for (;;)
         {
             if (auto Stop = Context.Check(Writer.Id())) return Fail(*Stop);
             auto Verified = Session.VerifyContent(Context); if (!Verified.HasValue()) return Fail(Verified.Failure());
+            Context.Advance();
             if (Verified.Value()) break;
         }
         std::string Digest;

@@ -1,4 +1,5 @@
 ﻿#include "documentOpenController.hpp"
+#include "commonLibs/storage/progressReporting.hpp"
 #include <QObject>
 #include "commonLibs/document/epub/epubAppearance.hpp"
 #include "documentHandlerMenu.hpp"
@@ -381,7 +382,8 @@ void DocumentOpenController::prepare(const QString& Token, DocumentOpenRequest R
         } else Start(Shared->paths_);
     });
     Watcher->setFuture(QtConcurrent::run([Request, Plugin, Stop] {
-        PreparedOpen Result; OperationContext Context; Context.stopToken_ = Stop->get_token(); Context.deadline_ = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+        // A large file may take long to extract; only a transfer that stops making progress ends.
+        PreparedOpen Result; const auto Context = AdvanceOnProgress(OperationContext::WithStallLimit(Stop->get_token(), std::chrono::seconds(30)));
         for (const auto& Input : Request.documents_) {
             auto Verified = Input.source_->Verify(Context).get(); if (!Verified.HasValue()) { Result.error_ = QString::fromStdString(Verified.Failure().code_); return Result; }
             if (Plugin) continue;

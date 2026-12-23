@@ -20,7 +20,7 @@ public:
         QString encoding;
         QString detectedEncoding;
         ScintillaDocument::LineEnding lineEnding = ScintillaDocument::LF;
-        int caretPosition = 0;
+        qint64 caretPosition = 0;
         int firstVisibleLine = 0;
         qint64 originalSize = -1;
         qint64 originalLastModifiedUtcMs = 0;

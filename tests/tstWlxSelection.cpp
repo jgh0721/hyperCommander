@@ -26,6 +26,7 @@ namespace
         std::atomic<unsigned> describes_ = 0, opens_ = 0, verifies_ = 0, bytes_ = 0;
         std::atomic<bool> onGui_ = false, reading_ = false;
         bool wait_ = false, noProgress_ = false, overRead_ = false, earlyEof_ = false, stale_ = false;
+        std::chrono::milliseconds readDelay_{0};
         void Touch() { if (std::this_thread::get_id() == gui_) onGui_ = true; }
     };
     class ObservedStream final : public IReadStream
@@ -40,6 +41,7 @@ namespace
             if (value_->noProgress_) return Ready<ReadChunk>(ReadChunk{});
             if (value_->overRead_) return Ready<ReadChunk>(ReadChunk{std::vector<std::byte>(MaxBytes + 1), false});
             if (value_->earlyEof_) return Ready<ReadChunk>(ReadChunk{{}, true});
+            if (value_->readDelay_.count()) std::this_thread::sleep_for(value_->readDelay_);
             auto Read = stream_->Read(std::min(MaxBytes, std::size_t(2)), Context).get();
             if (Read.HasValue()) value_->bytes_ += static_cast<unsigned>(Read.Value().bytes_.size());
             return Ready<ReadChunk>(std::move(Read));
@@ -305,6 +307,44 @@ private slots:
         QVERIFY(Opened.Value()->Snapshot().error_); QCOMPARE(Opened.Value()->Snapshot().error_->code_, std::string("deadline-exceeded"));
         QVERIFY(!Opened.Value()->Details().noMatch_); QCOMPARE(Factories.load(), 0u); QVERIFY(Clock.elapsed() < 2000);
         QVERIFY(!Opened.Value()->Details().host_.running_);
+    }
+    void hungPreparationEndsWithinItsLimit()
+    {
+        QTemporaryDir Directory; PluginViewerOptions Options; QVERIFY(candidate(Directory.filePath("plugin"), Options, "[0]=1"));
+        QWidget Parent; PluginViewerService Service([&] { return MakeNativeMaterializer(Directory.path().toStdString()); });
+        const auto Drain = qScopeGuard([&] { Service.CancelAll(); while (!Service.IsIdle()) QTest::qWait(10); });
+        auto Observation = std::make_shared<struct Observation>(); Observation->wait_ = true;
+        PluginViewerSelectionPolicy Policy; Policy.preparationStall_ = std::chrono::milliseconds(400);
+        auto Opened = Service.OpenAutomatic({Options}, std::make_shared<ObservedContent>(Observation), QString::number(Parent.winId(), 16), 320, 200, Policy);
+        QVERIFY(Opened.HasValue()); QTRY_VERIFY_WITH_TIMEOUT(Observation->reading_.load(), 4000);
+        QElapsedTimer Clock; Clock.start(); QTRY_VERIFY_WITH_TIMEOUT(Service.IsIdle(), 4000);
+        QVERIFY2(Clock.elapsed() < 2000, qPrintable(QString::number(Clock.elapsed())));
+        QCOMPARE(Opened.Value()->Snapshot().status_, ViewerStatus::Failed);
+        QVERIFY(Opened.Value()->Snapshot().error_); QCOMPARE(Opened.Value()->Snapshot().error_->code_, std::string("deadline-exceeded"));
+    }
+    void slowPreparationCompletes_data()
+    {
+        QTest::addColumn<QByteArray>("Expression");
+        QTest::newRow("materialize") << QByteArray("1");
+        QTest::newRow("detection prefix and materialize") << QByteArray("[0]=\"a\"");
+    }
+    void slowPreparationCompletes()
+    {
+        QFETCH(QByteArray, Expression);
+        QTemporaryDir Directory; PluginViewerOptions Options; QVERIFY(candidate(Directory.filePath("plugin"), Options, Expression));
+        QWidget Parent; Parent.resize(320, 200); Parent.show();
+        PluginViewerService Service([&] { return MakeNativeMaterializer(Directory.path().toStdString()); });
+        const auto Drain = qScopeGuard([&] { Service.CancelAll(); while (!Service.IsIdle()) QTest::qWait(10); });
+        // Every read arrives in time, but all of them together take several times the limit.
+        auto Observation = std::make_shared<struct Observation>(); Observation->readDelay_ = std::chrono::milliseconds(60);
+        PluginViewerSelectionPolicy Policy; Policy.preparationStall_ = std::chrono::milliseconds(400);
+        QElapsedTimer Clock; Clock.start();
+        auto Opened = Service.OpenAutomatic({Options}, std::make_shared<ObservedContent>(Observation, QByteArray(60, 'a')), QString::number(Parent.winId(), 16), 320, 200, Policy);
+        QVERIFY(Opened.HasValue()); auto Session = Opened.Value();
+        QTRY_VERIFY_WITH_TIMEOUT(Session->Snapshot().status_ == ViewerStatus::Ready || Session->Details().idle_, 15000);
+        QVERIFY2(!Session->Snapshot().error_, Session->Snapshot().error_ ? Session->Snapshot().error_->code_.c_str() : "");
+        QCOMPARE(Session->Snapshot().status_, ViewerStatus::Ready); QVERIFY(Clock.elapsed() > 1500);
+        Session->Close(); QTRY_VERIFY_WITH_TIMEOUT(Service.IsIdle(), 3000);
     }
     void byteOnlyUnicodeExtension()
     {

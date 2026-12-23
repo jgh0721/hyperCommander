@@ -769,12 +769,13 @@ void MarkdownDocumentView::Refresh(bool Force)
     }
     auto *Backend = static_cast<ScintillaQtDirectBackend *>(source_->Backend());
     const qint64 Length = Backend->Send(SCI_GETLENGTH);
-    if (!IsHtml() && Length > PreviewBytes)
+    const auto Update = PreviewLimits::Current().UpdateOf(Length);
+    if (!IsHtml() && Update == PreviewUpdate::Off)
     {
         showSourceError(tr("미리보기는 16 MiB 이하 문서를 지원합니다."));
         return;
     }
-    if (!Force && Length > AutoRenderBytes)
+    if (!Force && Update != PreviewUpdate::Automatic)
     {
         if (!IsHtml() && !sentValid_)
         {
@@ -786,7 +787,7 @@ void MarkdownDocumentView::Refresh(bool Force)
         emit Changed();
         return;
     }
-    if (Length > PreviewBytes)
+    if (Update == PreviewUpdate::Off)
     {
         error_ = tr("미리보기는 16 MiB 이하 문서를 지원합니다. 소스 편집은 계속할 수 있습니다.");
         message_->setText(error_);
@@ -1099,7 +1100,8 @@ void MarkdownDocumentView::refreshSourceOutline()
 {
     if (IsHtml() || !actions_["markdown.toggleToc"]->isChecked() || sourceOutlineRevision_ == revision_) return;
     auto* Backend = static_cast<ScintillaQtDirectBackend*>(source_->Backend());
-    if (Backend->Send(SCI_GETLENGTH) > AutoRenderBytes) return;
+    // This limit is far below the size where the editor turns structure off ( hc::text::Scale ).
+    if (Backend->Send(SCI_GETLENGTH) > PreviewLimits::Current().automatic_) return;
 
     const auto Snapshot = Backend->CaptureTextSnapshot();
     sourceOutlineRevision_ = revision_;

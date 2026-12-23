@@ -444,7 +444,7 @@ void SubstitutionIndex::refresh( const QString& projectId, const QString& source
                     return;
 
                 QFile file( path );
-                if( !file.open( QIODevice::ReadOnly | QIODevice::Text ) )
+                if( rstline::isTooLargeToScan( file ) || !file.open( QIODevice::ReadOnly | QIODevice::Text ) )
                     continue;
                 entries += parseSubstitutions( rstline::fromUtf8File( file.readAll() ), path,
                                               SubstitutionOrigin::Project );

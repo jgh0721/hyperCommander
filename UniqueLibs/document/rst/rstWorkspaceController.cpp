@@ -49,6 +49,7 @@
 #include <limits>
 #include <QDateTime>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
 #include <QRegularExpression>
@@ -60,10 +61,6 @@
 
 DECLARE_CMNLIBSV2_NAMESPACE
 namespace {
-hc::document::TextSnapshot SourceSnapshot(hc::rst::RstEditor* View)
-{
-    return static_cast<ScintillaQtDirectBackend*>(View->view()->Backend())->CaptureTextSnapshot();
-}
 /// 스크롤 동기화의 기준점. 0.5 = 창의 정중앙.
 /// 에디터 정중앙에 있는 줄이 프리뷰에서도 정중앙에 오게 한다.
 constexpr double kAnchorRatio = 0.5;
@@ -76,6 +73,47 @@ int editorEdge( const hc::rst::RstEditor& editor )
 
 /// 이보다 큰 HTML 은 핫스왑 이득이 없다. 그냥 다시 로드한다.
 constexpr qsizetype kHotSwapMaxBytes = 4 * 1024 * 1024;
+
+/// Above this size a key press does not send the whole text to the language server.
+constexpr qint64 kWholeTextPerKeyBytes = 1024 * 1024;
+
+/// The outline of an edited document is computed after this pause, or after twice the time it takes.
+constexpr int kOutlineDelayMs = 650;
+constexpr int kMaxOutlineDelayMs = 10'000;
+
+struct OutlineResult
+{
+    QVector< hc::rst::OutlineSymbol >   symbols;
+    qint64                              milliseconds = 0;
+};
+
+/// reference::definitionLine() for a document too large to turn into one string. A label takes a single
+/// line, so parts that end at line breaks give the same answer; glossaries are not searched at this size.
+int definitionLineInParts( const hc::document::TextSnapshot& Text, const hc::rst::reference::Target& Target )
+{
+    if( Target.kind != hc::rst::reference::Kind::Ref ) return 0;
+    constexpr std::size_t PartBytes = 4 * 1024 * 1024;
+    int Lines = 0;
+    for( std::size_t Start = 0; Start < Text.Size(); )
+    {
+        std::size_t End = Text.FindLineBreak( std::min( Start + PartBytes, Text.Size() ) );
+        // Both bytes of a CRLF belong to the part.
+        End = std::min( End + 2, Text.Size() );
+        std::string Part;
+        Part.reserve( End - Start );
+        Text.ForEachRange( Start, End - Start, [ & ]( const std::string_view Bytes ) { Part.append( Bytes ); } );
+        if( End < Text.Size() )
+        {
+            const auto Last = Part.find_last_of( '\n' );
+            if( Last != std::string::npos ) Part.resize( Last + 1 );
+        }
+        if( const int Line = hc::rst::reference::definitionLine( QString::fromUtf8( Part.data(), qsizetype( Part.size() ) ), Target ) )
+            return Lines + Line;
+        Lines += int( std::count( Part.begin(), Part.end(), '\n' ) );
+        Start += Part.size();
+    }
+    return 0;
+}
 
 /// <head> 의 내용 서명. 스타일시트 구성이 그대로인지 판단하는 데 쓴다.
 /// 빌드마다 달라지는 <title>/<base> 는 빼고 공백을 접어서 비교한다.
@@ -174,6 +212,11 @@ WorkspaceController::WorkspaceController( QObject* parent )
                 if( DocumentContext* document = contextFor( activeView_ );
                     document != nullptr )
                 {
+                    if( !activeView_->languageServicesEnabled() )
+                    {
+                        completions_->registerRequestId( 0 );
+                        return;
+                    }
                     syncDocumentToServer( *document, false );
                 }
 
@@ -202,8 +245,16 @@ WorkspaceController::WorkspaceController( QObject* parent )
     // 개요: 편집 중에는 매 글자 다시 만들지 않는다.
     outlineDebounce_ = new QTimer( this );
     outlineDebounce_->setSingleShot( true );
-    outlineDebounce_->setInterval( 650 );
+    outlineDebounce_->setInterval( kOutlineDelayMs );
     connect( outlineDebounce_, &QTimer::timeout, this, &WorkspaceController::refreshDocumentOutline );
+
+    wholeTextDebounce_ = new QTimer( this );
+    wholeTextDebounce_->setSingleShot( true );
+    wholeTextDebounce_->setInterval( kOutlineDelayMs );
+    connect( wholeTextDebounce_, &QTimer::timeout, this, [this] {
+        if( DocumentContext* context = contextFor( activeView_ ); context != nullptr )
+            syncDocumentToServer( *context, false );
+    } );
 
     // 왕복 방지 가드에 걸려 버려진 에디터->프리뷰 동기화를 되살린다.
     // 가드가 풀린 뒤 한 번만 다시 보낸다.
@@ -222,7 +273,7 @@ WorkspaceController::WorkspaceController( QObject* parent )
                 const DocumentContext* context = contextFor( activeView_ );
                 if( context == nullptr )
                     return;
-                if( QFileInfo( path ).absoluteFilePath() != context->path )
+                if( QFileInfo( path ).absoluteFilePath() != context->path || !activeView_->structureEnabled() )
                     return;
 
                 emit documentOutlineReady( context->path, toOutlineSymbols( symbols, context->path ) );
@@ -240,6 +291,11 @@ WorkspaceController::WorkspaceController( QObject* parent )
                 // 는 통보이고, 무시하면 이미 고친 오류가 영영 남는다.
                 if( path.isEmpty() )
                     return;
+                // A build for another document still reports on one that was closed here for its size.
+                const QString absolutePath = QFileInfo( path ).absoluteFilePath();
+                for( const DocumentContext& context : std::as_const( documents_ ) )
+                    if( context.path == absolutePath && !context.view.isNull() && !context.view->languageServicesEnabled() )
+                        return;
                 diagnosticsStore_->replaceSourceForPath( source, path, entries );
                 emit diagnosticsChanged( source, entries );
             } );
@@ -767,6 +823,10 @@ void WorkspaceController::setPythonEnvironment( PythonEnvManager* manager )
     pythonEnv_ = manager;
     if( pythonEnv_ != nullptr && previewController_ != nullptr )
         previewController_->setShadowDir( pythonEnv_->shadowDir() );
+    if( pythonEnv_ != nullptr )
+        connect( pythonEnv_, &PythonEnvManager::readyChanged, this,
+                 &WorkspaceController::updateLanguageServicesAvailability, Qt::UniqueConnection );
+    updateLanguageServicesAvailability();
 
     if( envResolver_ == nullptr )
     {
@@ -823,7 +883,7 @@ void WorkspaceController::setPythonEnvironment( PythonEnvManager* manager )
                         QTimer::singleShot( 0, this, [this, projectId] {
                             if( shuttingDown_ || activeProjectId_ != projectId )
                                 return;
-                            requestPreviewBuild( true, true );
+                            requestPreviewBuild( true, true, true );
                             ensureLspForActiveDocument();
                         } );
                     }
@@ -844,16 +904,58 @@ bool WorkspaceController::repairPythonEnvironment( const QString& projectKey )
                                                        it->environmentPath );
 }
 
-void WorkspaceController::requestPreviewBuild( const bool immediate, const bool forceRebuild )
+void WorkspaceController::holdPreviewUpdate( DocumentContext& context, const hc::document::PreviewUpdate update )
+{
+    using hc::document::PreviewUpdate;
+    previewBuildWork_.cancel();
+    if( update == PreviewUpdate::Off )
+    {
+        previewRequests_.invalidate();
+        // Once: a key press in a document that stays this large has nothing to cancel.
+        if( context.previewUpdate != update && previewController_ != nullptr )
+            previewController_->cancel();
+        context.previewRevision.reset();
+        context.previewWanted = false;
+        setPreviewStatus( {} );
+    }
+    context.previewUpdate = update;
+    emit previewUpdateHeld( context.view, update );
+}
+
+void WorkspaceController::requestPreviewBuild( const bool immediate, const bool forceRebuild, const bool userRequested )
 {
     if( shuttingDown_ )
         return;
 
+    RstEditor* view = activeView_;
+    DocumentContext* context = contextFor( view );
+    // An edit ( not immediate ) does not repeat what the user asked for.
+    const bool asked = userRequested || ( immediate && context != nullptr && context->previewWanted );
+    if( context != nullptr )
+    {
+        using hc::document::PreviewUpdate;
+        const PreviewUpdate update = view->previewUpdate();
+        if( update == PreviewUpdate::Off )
+        {
+            holdPreviewUpdate( *context, update );
+            return;
+        }
+        if( update == PreviewUpdate::Manual && !asked )
+        {
+            // The build the user asked for goes on; its result is newer than what is shown.
+            if( context->previewRevision != view->revision() )
+                holdPreviewUpdate( *context, update );
+            return;
+        }
+        const bool released = update == PreviewUpdate::Automatic && context->previewUpdate != update;
+        context->previewUpdate = update;
+        if( released )
+            emit previewUpdateHeld( view, update );
+    }
+
     // 조기 반환과 직접 렌더링 경로도 이전 요청을 대체한다.
     previewBuildWork_.cancel();
     previewRequests_.invalidate();
-    RstEditor* view = activeView_;
-    DocumentContext* context = contextFor( view );
     if( view == nullptr || context == nullptr || context->path.isEmpty() )
         return;
 
@@ -864,9 +966,9 @@ void WorkspaceController::requestPreviewBuild( const bool immediate, const bool 
     previewRequests_.begin( context->path, context->projectId, true );
     if (!immediate) {
         const auto ticket = previewRequests_.ticket();
-        previewBuildWork_.schedule(previewDebounceMs_, [this, ticket, forceRebuild] {
+        previewBuildWork_.schedule(previewDebounceMs_, [this, ticket, forceRebuild, asked] {
             if (previewRequests_.accepts(ticket))
-                requestPreviewBuild(true, forceRebuild);
+                requestPreviewBuild(true, forceRebuild, asked);
         });
         return;
     }
@@ -874,9 +976,10 @@ void WorkspaceController::requestPreviewBuild( const bool immediate, const bool 
     if( previewController_ == nullptr || pythonEnv_ == nullptr )
         return;
 
-    if (shadowWriting_) { shadowAgain_ = true; shadowAgainForce_ |= forceRebuild; return; }
+    if (shadowWriting_) { shadowAgain_ = true; shadowAgainForce_ |= forceRebuild; shadowAgainUser_ |= asked; return; }
 
     // 런타임이 준비되기 전에는 조용히 넘어간다. 준비되면 다시 호출된다.
+    context->previewWanted = asked;
     if( !pythonEnv_->isReady() )
         return;
 
@@ -910,6 +1013,7 @@ void WorkspaceController::requestPreviewBuild( const bool immediate, const bool 
     // 실제로 요청을 보낸 문서만 기록한다. 위쪽 조기 반환들(런타임 미준비,
     // 프로젝트 미해결)에서는 기록하지 않아야 준비가 끝난 뒤 다시 시도된다.
     previewRequestedPath_ = request.sourceFile;
+    previewBuildRevision_ = view->revision();
 
     // 여기서부터는 결과가 나올 때까지 시간이 걸린다. 조기 반환들을 모두 통과한
     // 뒤에만 표시를 켠다 — 프리뷰를 만들 수 없는 파일에서 켜면 영영 남는다.
@@ -927,8 +1031,7 @@ void WorkspaceController::requestPreviewBuild( const bool immediate, const bool 
     if (Shadow) {
         // The worker owns an immutable revision, including all edits up to this request.
         // No QFile, full text conversion or hashing runs in the idle/first-key callback.
-        auto* Backend = static_cast<ScintillaQtDirectBackend*>(view->view()->Backend());
-        const auto Snapshot = Backend->CaptureTextSnapshot();
+        const auto Snapshot = view->snapshot();
         const auto Ticket = previewRequests_.ticket();
         using ShadowPtr = std::shared_ptr<const PreviewShadowSnapshot>;
         auto* Watcher = new QFutureWatcher<ShadowPtr>(this);
@@ -943,11 +1046,12 @@ void WorkspaceController::requestPreviewBuild( const bool immediate, const bool 
                     else previewController_->requestBuild(request);
                 } else {
                     setPreviewStatus({});
+                    if (auto* Context = contextFor(activeView_)) Context->previewWanted = false;
                     emit previewBuildFailed(request.sourceFile);
                 }
             }
-            const bool Force = std::exchange(shadowAgainForce_, false);
-            if (std::exchange(shadowAgain_, false) && !shuttingDown_) requestPreviewBuild(true, Force);
+            const bool Force = std::exchange(shadowAgainForce_, false), User = std::exchange(shadowAgainUser_, false);
+            if (std::exchange(shadowAgain_, false) && !shuttingDown_) requestPreviewBuild(true, Force, User);
         });
         Watcher->setFuture(QtConcurrent::run([Snapshot, Directory = pythonEnv_->shadowDir()] {
             hc::startup::Span InputTrace("input.rst.shadow");
@@ -1034,6 +1138,8 @@ void WorkspaceController::onPreviewFinished( const PreviewBuildResult& result )
         return;
     }
 
+    if( DocumentContext* context = contextFor( activeView_ ); context != nullptr )
+        context->previewWanted = false;
     if( !result.ok || result.htmlPath.isEmpty() )
     {
         setPreviewStatus( {} );
@@ -1042,6 +1148,13 @@ void WorkspaceController::onPreviewFinished( const PreviewBuildResult& result )
         return;
     }
     emit previewBuildSucceeded( result.sourceFile );
+    if( DocumentContext* context = contextFor( activeView_ ); context != nullptr )
+    {
+        context->previewRevision = previewBuildRevision_;
+        // Edited while the build ran, and no automatic build follows.
+        if( context->previewUpdate == hc::document::PreviewUpdate::Manual && activeView_->revision() != previewBuildRevision_ )
+            holdPreviewUpdate( *context, context->previewUpdate );
+    }
 
     // 빌더는 요청한 문서를 못 찾으면 root 문서(보통 index)의 HTML 로 물러선다.
     // .md 처럼 이 프로젝트가 원본으로 읽지 않는 파일을 열었을 때가 그렇다.
@@ -1272,7 +1385,7 @@ void WorkspaceController::nudgeInitialBuild( const QString& projectId )
             continue;
 
         context.nudgedInitialBuild = true;
-        client->DidSaveSnapshot(context.path, SourceSnapshot(context.view));
+        client->DidSaveSnapshot(context.path, context.view->snapshot());
         emit logMessage( tr( "Esbonio 초기 빌드 요청: %1 (%2)" )
                             .arg( QFileInfo( context.path ).fileName(), projectId ) );
     }
@@ -1303,6 +1416,11 @@ void WorkspaceController::ensureLspForActiveDocument()
     DocumentContext* context = contextFor( view );
     if( view == nullptr || context == nullptr || context->path.isEmpty() )
         return;
+    if( !view->languageServicesEnabled() )
+    {
+        closeOnServer( *context );
+        return;
+    }
 
     const SphinxProject* project = lookupProject( context->projectId );
     if( project == nullptr )
@@ -1334,10 +1452,54 @@ void WorkspaceController::ensureLspForActiveDocument()
     syncDocumentToServer( *context, false );
 }
 
+void WorkspaceController::closeOnServer( DocumentContext& context )
+{
+    if( !context.syncedToServer )
+        return;
+    if( LspClient* client = lspPool_->clientFor( context.projectId ); client != nullptr && client->isRunning() )
+        client->didClose( context.path );
+    context.syncedToServer = false;
+    context.nudgedInitialBuild = false;
+    diagnosticsStore_->replaceSourceForPath( QStringLiteral( "esbonio" ), context.path, {} );
+}
+
+void WorkspaceController::onSizeFeaturesChanged( RstEditor* view )
+{
+    DocumentContext* context = contextFor( view );
+    if( context == nullptr )
+        return;
+
+    // A document in the background is opened on the server when it comes to the front.
+    if( !view->languageServicesEnabled() )
+        closeOnServer( *context );
+    else if( activeView_ == view )
+        ensureLspForActiveDocument();
+    if( activeView_ == view && context->structured != view->structureEnabled() )
+    {
+        outlineDebounce_->stop();
+        refreshDocumentOutline();
+    }
+}
+
+void WorkspaceController::updateLanguageServicesAvailability()
+{
+    const bool available = languageServerEnabled_ && pythonEnv_ != nullptr && pythonEnv_->isReady();
+    for( const DocumentContext& context : std::as_const( documents_ ) )
+        if( !context.view.isNull() )
+            context.view->setLanguageServicesAvailable( available );
+}
+
 void WorkspaceController::syncDocumentToServer( DocumentContext& context, const bool forceOpen )
 {
     if( context.view.isNull() || context.path.isEmpty() )
         return;
+    if( context.view == activeView_ )
+        wholeTextDebounce_->stop();
+    if( !context.view->languageServicesEnabled() )
+    {
+        closeOnServer( context );
+        return;
+    }
 
     LspClient* client = lspPool_->clientFor( context.projectId );
     if( client == nullptr || !client->isRunning() )
@@ -1349,18 +1511,21 @@ void WorkspaceController::syncDocumentToServer( DocumentContext& context, const 
 
     if( forceOpen || !context.syncedToServer )
     {
-        client->DidOpenSnapshot(context.path, SourceSnapshot(context.view), languageId);
+        client->DidOpenSnapshot(context.path, context.view->snapshot(), languageId);
         context.syncedToServer = true;
-        client->documentSymbols( context.path );
+        context.wholeTextDue = false;
+        if( context.view->structureEnabled() )
+            client->documentSymbols( context.path );
         return;
     }
 
     // 증분이 켜져 있으면 sigDocumentEdited 경로가 이미 보냈다. 여기서 전문을 또
     // 보내면 677KB 문서에서 키 입력마다 692KB 를 두 번 쓰는 셈이 된다.
-    if( client->supportsIncrementalSync() )
+    if( client->supportsIncrementalSync() && !context.wholeTextDue )
         return;
 
-    client->DidChangeSnapshot(context.path, SourceSnapshot(context.view));
+    context.wholeTextDue = false;
+    client->DidChangeSnapshot(context.path, context.view->snapshot());
 }
 
 // ── 개요 ──────────────────────────────────────────────────
@@ -1368,19 +1533,23 @@ void WorkspaceController::syncDocumentToServer( DocumentContext& context, const 
 void WorkspaceController::refreshDocumentOutline()
 {
     if (shuttingDown_ || activeView_.isNull()) { emit outlineCleared({}); return; }
-    const auto* Context = contextFor(activeView_);
+    auto* Context = contextFor(activeView_);
     if (!Context || Context->path.isEmpty()) { emit outlineCleared({}); return; }
+    Context->structured = activeView_->structureEnabled();
+    // The headings shown so far point to lines of a text that has changed since.
+    if (!Context->structured) { emit documentOutlineReady(Context->path, {}); return; }
     if (outlineComputing_) { outlineAgain_ = true; return; }
     const auto View = activeView_;
     const auto Path = Context->path;
-    const auto Snapshot = SourceSnapshot(View);
+    const auto Snapshot = View->snapshot();
     outlineComputing_ = true;
-    auto* Watcher = new QFutureWatcher<QVector<OutlineSymbol>>(this);
+    auto* Watcher = new QFutureWatcher<OutlineResult>(this);
     connect(Watcher, &QFutureWatcherBase::finished, this, [this, Watcher, View, Path, Snapshot] {
-        const auto Symbols = Watcher->result(); Watcher->deleteLater(); outlineComputing_ = false;
+        const auto [Symbols, Milliseconds] = Watcher->result(); Watcher->deleteLater(); outlineComputing_ = false;
+        outlineDebounce_->setInterval(int(std::clamp<qint64>(2 * Milliseconds, kOutlineDelayMs, kMaxOutlineDelayMs)));
         const auto* CurrentContext = View ? contextFor(View) : nullptr;
         const bool Current = !shuttingDown_ && View && activeView_ == View && CurrentContext
-            && CurrentContext->path == Path && SourceSnapshot(View).SameRoot(Snapshot);
+            && CurrentContext->path == Path && View->structureEnabled() && View->snapshot().SameRoot(Snapshot);
         if (Current) {
             const auto Project = CurrentContext->projectId;
             const bool Synced = CurrentContext->syncedToServer;
@@ -1393,8 +1562,11 @@ void WorkspaceController::refreshDocumentOutline()
         if (!shuttingDown_ && (Again || !Current)) outlineDebounce_->start();
     });
     Watcher->setFuture(QtConcurrent::run([Snapshot, Path] {
+        QElapsedTimer Clock; Clock.start();
         const auto Bytes = Snapshot.Bytes();
-        return parseDocumentOutline(QString::fromUtf8(Bytes.data(), qsizetype(Bytes.size())), Path);
+        OutlineResult Result{parseDocumentOutline(QString::fromUtf8(Bytes.data(), qsizetype(Bytes.size())), Path)};
+        Result.milliseconds = Clock.elapsed();
+        return Result;
     }));
 }
 void WorkspaceController::requestReferenceNavigation()
@@ -1406,7 +1578,7 @@ void WorkspaceController::requestReferenceNavigation()
     const QString path = context->path;
     const bool rst = filekinds::hasExtension( path, filekinds::restructuredTextExtensions() );
     if( !rst ) return;
-    const int lineStart = activeView_->positionFromLineColumn( activeView_->caretLine(), 1 );
+    const qint64 lineStart = activeView_->positionFromLineColumn( activeView_->caretLine(), 1 );
     const int column = static_cast<int>( activeView_->textRange( lineStart, activeView_->currentPosition() ).size() );
     const auto target = reference::targetAt( activeView_->lineText( activeView_->caretLine() ), column, rst );
     if( !target )
@@ -1428,15 +1600,16 @@ void WorkspaceController::requestReferenceNavigation()
         root = toQString( project->sourcePath );
         rootDoc = QString::fromStdString( project->rootDoc );
     }
-    QHash<QString, QString> buffers;
+    // The worker turns them into text; an open document can be large.
+    QHash<QString, hc::document::TextSnapshot> buffers;
     for( const auto& doc : std::as_const( documents_ ) )
     {
         const QString relative = QDir( root ).relativeFilePath( doc.path );
         if( doc.view && filekinds::hasExtension( doc.path, filekinds::restructuredTextExtensions() )
             && !relative.startsWith( QLatin1String( "../" ) ) && !QDir::isAbsolutePath( relative ) )
-            buffers.insert( doc.path, doc.view->text() );
+            buffers.insert( doc.path, doc.view->snapshot() );
     }
-    buffers.insert( path, activeView_->text() );
+    buffers.insert( path, activeView_->snapshot() );
     const QPointer<RstEditor> origin = activeView_;
     const int originLine = activeView_->caretLine();
     const int originColumn = activeView_->caretColumn();
@@ -1455,15 +1628,22 @@ void WorkspaceController::requestReferenceNavigation()
         {
             if( !guard ) return;
             if( !filekinds::hasExtension( candidate, filekinds::restructuredTextExtensions() ) ) continue;
-            QString text;
-            if( buffers.contains( candidate ) ) text = buffers.value( candidate );
+            if( const auto open = buffers.constFind( candidate ); open != buffers.constEnd() )
+            {
+                if( qint64( open->Size() ) >= hc::text::Scale::Current().large_ )
+                    line = definitionLineInParts( *open, target );
+                else
+                {
+                    const std::string bytes = open->Bytes();
+                    line = reference::definitionLine( QString::fromUtf8( bytes.data(), qsizetype( bytes.size() ) ), target );
+                }
+            }
             else
             {
                 QFile file( candidate );
-                if( !file.open( QIODevice::ReadOnly | QIODevice::Text ) ) continue;
-                text = rstline::fromUtf8File( file.readAll() );
+                if( rstline::isTooLargeToScan( file ) || !file.open( QIODevice::ReadOnly | QIODevice::Text ) ) continue;
+                line = reference::definitionLine( rstline::fromUtf8File( file.readAll() ), target );
             }
-            line = reference::definitionLine( text, target );
             if( line > 0 ) { destination = candidate; break; }
         }
         if( !guard ) return;
@@ -1699,6 +1879,7 @@ void WorkspaceController::reloadSettings()
     applyPreviewWebSettings();
     applyPreviewAppearanceSettings();
 
+    updateLanguageServicesAvailability();
     if( languageServerEnabled_ )
         ensureLspForActiveDocument();
 }
@@ -1760,9 +1941,12 @@ void WorkspaceController::attachDocument( RstEditor* view )
 
     DocumentContext context;
     context.view = view;
+    context.previewUpdate = view->previewUpdate();
     context.path = view->currentFilePath().isEmpty() ? QString{} : QFileInfo( view->currentFilePath() ).absoluteFilePath();
     resolveProject( context );
     documents_.insert( view, context );
+    updateLanguageServicesAvailability();
+    connect( view, &RstEditor::sigSizeFeaturesChanged, this, [this, view] { onSizeFeaturesChanged( view ); } );
 
     // 편집 구간을 그대로 서버에 흘린다. 디바운스하지 않는다 — 증분 동기화는 편집을
     // 하나라도 빠뜨리면 서버 사본이 어긋나고 그 뒤 진단·완성 위치가 전부 밀린다.
@@ -1773,10 +1957,18 @@ void WorkspaceController::attachDocument( RstEditor* view )
                  DocumentContext* context = contextFor( view );
                  if( context == nullptr || !context->syncedToServer || context->path.isEmpty() )
                      return;   // 아직 didOpen 전이다. 곧 전문이 나가므로 여기서 보낼 것이 없다.
+                 if( !view->languageServicesEnabled() )
+                 {
+                     closeOnServer( *context );   // This edit made the document too large.
+                     return;
+                 }
 
                  LspClient* client = lspPool_->clientFor( context->projectId );
-                 if( client == nullptr || !client->isRunning() || !client->supportsIncrementalSync() )
+                 if( client == nullptr || !client->isRunning() || !client->supportsIncrementalSync() || context->wholeTextDue )
+                 {
+                     context->wholeTextDue = true;
                      return;   // 협상 실패. syncDocumentToServer 의 전문 경로가 맡는다.
+                 }
 
                  client->didChangeIncremental( context->path, startLine, startColumn, oldEndLine,
                                                oldEndColumn, newText );
@@ -1784,15 +1976,17 @@ void WorkspaceController::attachDocument( RstEditor* view )
 
     // 편집 중에는 디바운스된 프리뷰 재빌드 + LSP 문서 동기화.
     connect( view, &RstEditor::sigTextEdited, this, [this, view] {
-        if( activeView_ != view )
+        DocumentContext* context = contextFor( view );
+        if( activeView_ != view || ( context != nullptr && context->replaced ) )
             return;
 
-        DocumentContext* context = contextFor( view );
         // 자동 갱신을 끄면 편집은 미리보기를 건드리지 않는다. 다시 빌드 명령과 저장이 갱신한다.
         if( previewAutoBuild_ )
             requestPreviewBuild( false );
 
-        if( context != nullptr )
+        if( context != nullptr && view->byteLength() > kWholeTextPerKeyBytes )
+            wholeTextDebounce_->start();
+        else if( context != nullptr )
             syncDocumentToServer( *context, false );
         outlineDebounce_->start();
     } );
@@ -1800,16 +1994,27 @@ void WorkspaceController::attachDocument( RstEditor* view )
     // 밖에서 바뀐 파일을 다시 불러왔다. 편집과 달리 **배경 탭에서도 일어난다** —
     // 그래서 활성 여부를 먼저 따지지 않는다. 서버가 든 사본이 낡은 채로 남으면
     // 그 탭으로 돌아가는 순간 엉뚱한 줄에 진단이 붙는다.
+    //
+    // The editor is emptied before it takes the new text, and both are reported. Only the result counts.
     connect( view, &RstEditor::sigFileReloadedFromDisk, this, [this, view]( const QString& ) {
-        DocumentContext* context = contextFor( view );
-        if( context == nullptr )
-            return;
+        if( DocumentContext* context = contextFor( view ); context != nullptr )
+            context->replaced = true;
+        QTimer::singleShot( 0, view, [this, view] {
+            DocumentContext* context = contextFor( view );
+            if( shuttingDown_ || context == nullptr || !std::exchange( context->replaced, false ) )
+                return;
 
-        syncDocumentToServer( *context, false );
-        if( activeView_ != view )
-            return;
-        requestPreviewBuild( false );
-        outlineDebounce_->start();
+            // The new text reached the server through no edit.
+            context->wholeTextDue = true;
+            if( activeView_ == view && !context->syncedToServer )
+                ensureLspForActiveDocument();   // It may have been too large until now.
+            else
+                syncDocumentToServer( *context, false );
+            if( activeView_ != view )
+                return;
+            requestPreviewBuild( false );
+            outlineDebounce_->start();
+        } );
     } );
 
     // 에디터 -> 프리뷰 스크롤 동기화.
@@ -1876,6 +2081,7 @@ void WorkspaceController::detachDocument( RstEditor* view )
     }
 
     completions_->detachEditor( view );
+    view->setLanguageServicesAvailable( false );
 
     documents_.remove( view );
     if( activeView_ == view )
@@ -1923,6 +2129,10 @@ void WorkspaceController::setActiveDocument( RstEditor* view )
     {
         previewBuildWork_.cancel();
         previewRequests_.invalidate();
+        if( wholeTextDebounce_->isActive() )
+            if( DocumentContext* previous = contextFor( previousView ); previous != nullptr )
+                syncDocumentToServer( *previous, false );
+        wholeTextDebounce_->stop();
     }
     activeView_ = view;
     completions_->setActiveEditor( view );
@@ -1970,7 +2180,9 @@ void WorkspaceController::setActiveDocument( RstEditor* view )
     // 프리뷰가 지금 문서를 따라오지 못한 상태. 프리뷰를 만들 수 없는 파일
     // (.md 등)을 거쳐 왔거나 그때의 빌드가 실패했다면 여기에 걸린다.
     // 뷰 포인터 비교만으로는 그 경우를 잡지 못해 프리뷰가 옛 문서에 멈춘다.
+    // A document whose size holds the preview back has nothing to catch up with.
     const bool previewStale = !context->path.isEmpty()
+                              && ( context->previewUpdate == hc::document::PreviewUpdate::Automatic || context->previewWanted )
                               && context->path.compare( previewRequestedPath_, Qt::CaseInsensitive ) != 0;
 
     if( projectChanged )
@@ -2231,7 +2443,7 @@ void WorkspaceController::notifyDocumentSaved( RstEditor* view )
         if( LspClient* client = lspPool_->clientFor( context->projectId );
             client != nullptr && client->isRunning() )
         {
-            client->DidSaveSnapshot(context->path, SourceSnapshot(view));
+            client->DidSaveSnapshot(context->path, view->snapshot());
         }
     }
 

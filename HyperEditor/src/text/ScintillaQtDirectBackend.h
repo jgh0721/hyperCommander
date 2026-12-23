@@ -14,6 +14,7 @@
 #include <optional>
 #include <vector>
 
+class QMimeData;
 class QPaintEvent;
 class QTimer;
 class ScintillaEditBase;
@@ -21,6 +22,7 @@ class ScintillaEditBase;
 namespace Scintilla {
 class ILexer5;
 }
+namespace hc::text { class TextDocumentLoader; }
 
 struct ScintillaEditorSettings;
 
@@ -67,12 +69,21 @@ public:
 	void setText(const QString& text) override;
     bool SetTextUtf8(const QByteArray& Bytes, qsizetype Utf16Count = -1);
     void AdoptTextSnapshot(hc::document::TextSnapshot Text);
+    // Between these calls all changes are one edit and one undo step: the user cannot edit, listeners hear nothing and
+    // CaptureTextSnapshot() is still the text from before. After is the finished text and UnitsDelta its growth in
+    // UTF-16 units; without After the changes are dropped, and Ctrl+Y does not repeat them. The document is writable
+    // afterwards.
+    struct TextSpan { qint64 start_ = 0, removed_ = 0, inserted_ = 0; };
+    void BeginTextReplacement();
+    void EndTextReplacement(TextSpan Changed, std::optional<hc::document::TextSnapshot> After, qint64 UnitsDelta = 0);
     // Shows another Scintilla document in this view; the caller owns its reference.
     void AttachDocument(qintptr Document);
+    // Shows a document that a worker thread filled. It counts as freshly loaded text: unmodified, no history.
+    bool AttachLoaded(const hc::text::TextDocumentLoader& Loaded, qint64 Utf16Count);
 	QString text() const override;
 	void clear() override;
-    int CharacterCount() const override;
-    int SelectedCharacterCount() const override;
+    qint64 CharacterCount() const override;
+    qint64 SelectedCharacterCount() const override;
     QString WordAtCaret() const override;
     void FoldAll(bool Contract) override;
 
@@ -88,7 +99,7 @@ public:
 	QString selectedText() const override;
 	bool getSelectionRange(int& lineFrom, int& indexFrom, int& lineTo, int& indexTo) const override;
 	void setSelectionRange(int lineFrom, int indexFrom, int lineTo, int indexTo) override;
-	void setSelectionByPos(int startPos, int endPos) override;
+	void setSelectionByPos(qint64 startPos, qint64 endPos) override;
 	void copy() override;
 
 	void setCursorPosition(int line, int index) override;
@@ -100,38 +111,38 @@ public:
 					   bool forward) override;
 	void replace(const QString& replacement) override;
 
-	int countMatches(const QString& text,
+	qint64 countMatches(const QString& text,
 					 bool regex,
 					 bool caseSensitive,
 					 bool wholeWords) override;
-	int countMatchesInRange(const QString& text,
+	qint64 countMatchesInRange(const QString& text,
 							bool regex,
 							bool caseSensitive,
 							bool wholeWords,
-							int startPos,
-							int endPos) override;
+							qint64 startPos,
+							qint64 endPos) override;
 	void setIndicatorStyle(int indicatorId, int style, const QColor& color) override;
-	void applyIndicator(int indicatorId, int startPos, int length) override;
-	void clearIndicator(int indicatorId, int startPos, int length) override;
+	void applyIndicator(int indicatorId, qint64 startPos, qint64 length) override;
+	void clearIndicator(int indicatorId, qint64 startPos, qint64 length) override;
 	void clearAllIndicator(int indicatorId) override;
-	int selectionStartPos() const override;
-	int selectionEndPos() const override;
-	int documentLength() const override;
-	int currentPos() const override;
-	int matchStartPos() const override;
-	int matchEndPos() const override;
-	void scrollRangeToView(int startPos, int endPos) override;
+	qint64 selectionStartPos() const override;
+	qint64 selectionEndPos() const override;
+	qint64 documentLength() const override;
+	qint64 currentPos() const override;
+	qint64 matchStartPos() const override;
+	qint64 matchEndPos() const override;
+	void scrollRangeToView(qint64 startPos, qint64 endPos) override;
 
-	void setSearchTargetRange(int startPos, int endPos) override;
-	int searchInTarget(const QString& text, int flags) override;
-	int targetEnd() const override;
+	void setSearchTargetRange(qint64 startPos, qint64 endPos) override;
+	qint64 searchInTarget(const QString& text, int flags) override;
+	qint64 targetEnd() const override;
 	void replaceInTarget(const QString& text) override;
 
 	void setEditorFont(const QFont& font) override;
 	QFont editorFont() const override;
 
 	int firstVisibleLine() const override;
-	void restoreViewState(int caretPosition, int firstVisibleLine) override;
+	void restoreViewState(qint64 caretPosition, int firstVisibleLine) override;
 	double fractionalLineAtViewportRatio(double ratio) const override;
 	void scrollFractionalLineToViewportRatio(double fractionalLine, double ratio) override;
 	bool isScrolledToEnd() const override;
@@ -145,21 +156,23 @@ public:
     // ── Language services (reStructuredText) ──
     // Lines are 0-based and positions are UTF-8 byte offsets. Columns are UTF-16 code units, as in LSP and QString.
     void SetSearchLine(int Line, QColor Color = {});
-	int positionFromLine(int line) const;
-	int lineEndPosition(int line) const;
-	int lineFromPosition(int position) const;
-	int columnFromPosition(int position) const;
-	int positionFromLineColumn(int line, int column) const;
-	QByteArray textRangeUtf8(int startPos, int endPos) const;
+	qint64 positionFromLine(int line) const;
+	qint64 lineEndPosition(int line) const;
+	int lineFromPosition(qint64 position) const;
+	int columnFromPosition(qint64 position) const;
+	qint64 positionFromLineColumn(int line, int column) const;
+	QByteArray textRangeUtf8(qint64 startPos, qint64 endPos) const;
 	QString lineText(int line) const;
-	QPoint pointFromPosition(int position) const;
+	QPoint pointFromPosition(qint64 position) const;
     // Viewport point -> document position; -1 when the point is not over a character.
-	int positionFromPoint(const QPoint& viewportPos) const;
+	qint64 positionFromPoint(const QPoint& viewportPos) const;
     // Unfolds the blocks that hide the line.
 	void ensureLineVisible(int line);
     // Directive and role names the reST lexer has learned; nullptr unless the language is reStructuredText.
     // Filling it turns names from "unknown yet" into known or invalid.
 	hc::rst::syntax::RstMetadataCache* rstMetadataCache() const;
+    // False for plain text: nothing styles the document, so its style end never reaches the text end.
+	bool HasSyntaxStyles() const { return m_currentLexer || m_rstLexer; }
     // Restyles from the document start on the next paint; idle styling does the rest. SCI_COLOURISE is not used
     // because with container lexing it styles the whole document in one synchronous pass.
 	void invalidateStyling();
@@ -168,7 +181,7 @@ signals:
     // The user typed a character (completion triggers).
 	void charAdded(int ch);
     // The mouse rests over a character; viewportPos is in viewport coordinates.
-	void dwellStarted(int position, const QPoint& viewportPos);
+	void dwellStarted(qint64 position, const QPoint& viewportPos);
 	void dwellEnded();
     // Text was inserted or deleted, in LSP coordinates: 0-based line and UTF-8 bytes from the line start.
     // An insertion has oldEnd == start and carries the text; a deletion carries the end before it and no text.
@@ -180,6 +193,12 @@ signals:
     void IndicatorsChanged(qint64 Position, qint64 Length);
     // The view shows other text: SetTextUtf8() replaced it or AttachDocument() switched documents.
     void DocumentReset();
+    // Another text is about to replace this one; a replacement that still runs must end here.
+    void AboutToReset();
+    // A copy, cut, drag or paste was refused because of its size. Nothing changed.
+    void TextLimitExceeded(bool Paste, qint64 Bytes);
+    // The clipboard or a drag is about to receive Data; listeners may replace its text.
+    void AboutToCopy(QMimeData* Data);
 
 protected:
 	bool eventFilter(QObject* watched, QEvent* event) override;
@@ -217,8 +236,27 @@ private:
     void paintSearchLine();
     void paintCurrentLine(const QPaintEvent* Event);
 
-    mutable int characterCount_ = -1;
+    mutable qint64 characterCount_ = -1;
     bool replacingDocumentText_ = false;
+    qintptr eventMask_ = 0; // of the notifications held back by BeginTextReplacement()
+    // Undoing a large "replace all" is hundreds of thousands of changes in one call. Those after the first
+    // LongUndoSteps are collected here and reported as one.
+    static constexpr int LongUndoSteps = 1000;
+    int undoSteps_ = 0;
+    bool collectUndo_ = false;
+    TextSpan undone_;
+    qint64 undoneUnits_ = 0;
+    void collectUndoStep(qint64 Position, const QByteArray& Text, bool Inserted, bool Last);
+    void reportSpan(const TextSpan& Changed, std::optional<hc::document::TextSnapshot> After, qint64 UnitsDelta);
+    // Styles exist only where the document has style bytes (see TextDocumentLoader::Options).
+    // Style bytes other than 0 may exist. A plain document that never had any skips the full clear.
+    bool stylesPresent_ = false;
+    void updateIdleStyling();
+    // Within Scale::brace_ bytes; Scintilla's own search runs to the end of the document. -2: gave up.
+    qintptr matchingBrace(qintptr Position) const;
+    class QTimer* foldTimer_ = nullptr;
+    bool foldContract_ = false;
+    void foldSlice();
     void updateCurrentLineStyle();
     hc::document::CurrentLineStyle currentLineStyle_;
     int currentLineBarPadding_ = 0;
@@ -242,12 +280,12 @@ private:
 
     // reStructuredText has no Lexilla lexer: styles come from SCN_STYLENEEDED and fold levels from the document.
 	enum class FoldSource { Lexer, RstContainer };
-	void handleStyleNeeded(int endPosition);
+	void handleStyleNeeded(qint64 endPosition);
 	int literalSeedLine(int contextFirstLine) const;
 	void applyRstSyntaxStyles();
 	void updateContainerFoldLevels();
 	void scheduleContainerFoldUpdate();
-	void emitDocumentEdited(bool inserted, int position, int length, int linesAdded, const QByteArray& changedText);
+	void emitDocumentEdited(bool inserted, qint64 position, qint64 length, int linesAdded, const QByteArray& changedText);
 	std::unique_ptr<hc::rst::syntax::RstContainerLexer> m_rstLexer;
 	FoldSource          m_foldSource = FoldSource::Lexer;
 	QTimer*             m_containerFoldTimer = nullptr;

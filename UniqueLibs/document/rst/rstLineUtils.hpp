@@ -10,7 +10,10 @@
 // 예전에는 이 세 함수가 두 파일에 바이트 단위로 같은 사본으로 있었다. 한쪽만
 // 고치는 날 조용히 갈라지는 부류라서 한 곳으로 모은다.
 
+#include "text/TextScale.h"
+
 #include <QChar>
+#include <QFile>
 #include <QString>
 #include <QStringList>
 
@@ -23,6 +26,12 @@ namespace hc::rst::rstline {
 {
     const bool bom = bytes.startsWith( "\xEF\xBB\xBF" );
     return QString::fromUtf8( bytes.constData() + ( bom ? 3 : 0 ), bytes.size() - ( bom ? 3 : 0 ) );
+}
+
+/// Project scans read whole files. They leave out what the editor would not outline either.
+[[nodiscard]] inline bool isTooLargeToScan( const QFile& file )
+{
+    return file.size() >= hc::text::Scale::Current().large_;
 }
 
 /// 줄 앞 공백의 시각적 폭. 탭은 docutils 와 같이 8칸으로 편다.

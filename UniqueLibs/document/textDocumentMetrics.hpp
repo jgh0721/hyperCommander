@@ -39,11 +39,4 @@ namespace hc::document
     // Reads the first MaxLines lines (blank ones included; MaxLines <= 0 reads all).
     inline constexpr int IndentSampleLines = 2000;
     IndentGuess DetectIndent( QStringView Text, int MaxLines = IndentSampleLines );
-
-    // 1-based. column_ counts UTF-16 code units like QTextView::currentColumn() and goToPosition().
-    struct TextPosition { int line_ = 0, column_ = 0; };
-
-    // Utf16Offset is clamped into the text. CR, LF and CRLF end a line; an offset between the CR
-    // and LF of a CRLF stays on the line the CR ends.
-    TextPosition PositionOfOffset( QStringView Text, qsizetype Utf16Offset );
 }

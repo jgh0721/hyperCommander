@@ -9,6 +9,7 @@
 #include <QJsonObject>
 
 class QTemporaryFile;
+namespace hc::text { class TextDocumentLoader; class LineParts; }
 
 namespace hc::document
 {
@@ -21,6 +22,13 @@ namespace hc::document
         QByteArray hash_, bytes_, utf8_;
         std::optional<TextSnapshot> textSnapshot_;
         qsizetype utf16Count_ = -1;
+        // A large text arrives in an editor document that the reading thread filled.
+        std::shared_ptr<hc::text::TextDocumentLoader> loaded_;
+        // Set when loaded_ shows long lines in parts (read-only); longestLine_ is then the real length.
+        std::shared_ptr<hc::text::LineParts> parts_;
+        qint64 longestLine_ = 0;
+        // Only the beginning was read; the size of the whole file.
+        qint64 prefixTotal_ = -1;
         QImage image_;
         bool partialImage_ = false;
         std::shared_ptr<QTemporaryFile> pdfBacking_;
@@ -34,6 +42,9 @@ namespace hc::document
         storage::EntrySnapshot source_;
         std::optional<SourceIdentity> recoveryOrigin_;
         std::optional<RecoverySnapshot> recoveryRecord_;
+        // The text of a record with native_; the rest of this input then describes the original.
+        std::shared_ptr<hc::text::TextDocumentLoader> recovered_;
+        qsizetype recoveredUtf16Count_ = -1;
         bool recoveryOriginalMatched_ = false;
     };
     struct LocalSaveResult
@@ -42,7 +53,17 @@ namespace hc::document
         storage::EntrySnapshot source_;
         QByteArray hash_;
     };
-    storage::Result<TextInput> ReadDocumentFile(const QString& Path, storage::OperationContext Context = {}, bool Unlimited = false, std::function<void(QImage)> Preview = {}, QSize PreviewBounds = {1024,1024}, std::function<void(QString)> TextPreview = {}, QJsonObject ReadPrefix = {}, bool DeferOriginal = false, const QString& Encoding = {}, bool ConfirmLargeText = false);
+    struct LargeTextOptions
+    {
+        LargeTextOptions(bool Confirm = false) : confirm_(Confirm) {}
+        // Fail with document-large-text-confirmation instead of reading a large text the user did not confirm.
+        bool confirm_;
+        // Read only the beginning of a large text.
+        bool prefix_ = false;
+        // Keep lines above the display limit in one piece, up to the longest line that stays editable.
+        bool longLines_ = false;
+    };
+    storage::Result<TextInput> ReadDocumentFile(const QString& Path, storage::OperationContext Context = {}, bool Unlimited = false, std::function<void(QImage)> Preview = {}, QSize PreviewBounds = {1024,1024}, std::function<void(QString)> TextPreview = {}, QJsonObject ReadPrefix = {}, bool DeferOriginal = false, const QString& Encoding = {}, LargeTextOptions Large = {});
     storage::Result<TextInput> ReadTextFile(const QString& Path, storage::OperationContext Context = {});
     // Decodes Input.bytes_ (detected when Encoding is empty) into text_, encoding_, bom_ and eol_.
     storage::Result<TextInput> DecodeTextInput(TextInput Input, const QString& Encoding = {});

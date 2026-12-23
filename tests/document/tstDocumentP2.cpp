@@ -25,6 +25,18 @@
 #include "UniqueLibs/document/documentTextCodec.hpp"
 #include "UniqueLibs/document/imageResampler.hpp"
 #include "UniqueLibs/document/documentRecoveryStore.hpp"
+#include "UniqueLibs/document/archiveDraftDirectory.hpp"
+#include "UniqueLibs/document/documentHostBroker.hpp"
+#include "UniqueLibs/document/documentStorageAdapter.hpp"
+#include "UniqueLibs/nativeWritableStorage.hpp"
+#include "UniqueLibs/scratchSession.hpp"
+#include "UniqueLibs/storageProviders.hpp"
+#include "commonLibs/document/documentHostProtocol.hpp"
+#include "commonLibs/document/documentStateProgress.hpp"
+#include "commonLibs/storage/progressReporting.hpp"
+#include <Psapi.h>
+#include <atomic>
+#include <thread>
 #include "pdf/QPDFView.h"
 #include <QScrollBar>
 void InitializeDocumentPdfium();
@@ -58,9 +70,195 @@ QImage ImageFixture(){QImage Image(24,18,QImage::Format_RGBA8888);for(int Y=0;Y<
 QByteArray Png(const QImage& Image){QByteArray Bytes;QBuffer Buffer(&Bytes);Buffer.open(QIODevice::WriteOnly);Image.save(&Buffer,"PNG");return Bytes;}
 QJsonObject Native(HWND Viewer,HMODULE Module,const QJsonObject& Request){using Call=BOOL(*)(HWND,const char*,UINT,char*,UINT*);auto Fn=reinterpret_cast<Call>(GetProcAddress(Module,"HC_DocumentCommand"));auto Input=QJsonDocument(Request).toJson(QJsonDocument::Compact);QByteArray Output(768*1024,Qt::Uninitialized);UINT Size=Output.size();if(!Fn||!Fn(Viewer,Input.data(),Input.size(),Output.data(),&Size))return {{"error","not-ready"}};Output.resize(Size);return QJsonDocument::fromJson(Output).object();}
 }
+// The bytes of a save as the helper hands them out, without holding them.
+QByteArray SavedBytes(qint64 Offset, qint64 Count) {
+    QByteArray Bytes(Count, Qt::Uninitialized);
+    for (qint64 At = 0; At < Count; ++At) { const auto Position = Offset + At; Bytes[At] = Position % 80 == 79 ? '\n' : char('a' + (Position / 80 + Position) % 26); }
+    return Bytes;
+}
+QJsonObject PreparedSave(const QString& Source, QChar Save, qint64 Length) {
+    hc::crypto::Sha256 Hash;
+    for (qint64 At = 0; At < Length; At += 1 << 20) Hash.AddData(SavedBytes(At, std::min<qint64>(1 << 20, Length - At)));
+    return {{"sourceToken", Source}, {"saveToken", QString(32, Save)}, {"documentId", "doc"}, {"revision", "2"},
+        {"byteLength", QString::number(Length)}, {"sha256", QString::fromLatin1(Hash.Result().toHex())}};
+}
+DocumentHostBroker::SaveReader SaveChunks(qint64 Length, std::function<void(qint64)> Observe = {}) {
+    return [=](qint64 Offset, int Count) -> hc::storage::Result<QJsonObject> {
+        if (Observe) Observe(Offset);
+        const auto Bytes = SavedBytes(Offset, std::min<qint64>(Count, Length - Offset));
+        return QJsonObject{{"bytes", QString::fromLatin1(Bytes.toBase64())}, {"offset", QString::number(Offset)}, {"eof", Offset + Bytes.size() == Length}};
+    };
+}
+QStringList SaveFiles(const QString& Folder) { return QDir(Folder).entryList({".hc-*"}, QDir::Files | QDir::Hidden | QDir::System); }
+quint64 PrivateBytes() {
+    PROCESS_MEMORY_COUNTERS_EX Memory{}; Memory.cb = sizeof(Memory);
+    K32GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&Memory), sizeof(Memory)); return Memory.PrivateUsage;
+}
 class DocumentP2Tests final:public QObject {
 Q_OBJECT
 private slots:
+void hostSaveStream_data() {
+    QTest::addColumn<bool>("Archive"); QTest::addColumn<bool>("File");
+    QTest::newRow("original through memory") << false << false; QTest::newRow("original through a file") << false << true;
+    QTest::newRow("archive entry through memory") << true << false; QTest::newRow("archive entry through a file") << true << true;
+}
+void hostSaveStream() {
+    using namespace hc::storage;
+    QFETCH(bool, Archive); QFETCH(bool, File);
+    QTemporaryDir Root; const auto Path = Root.filePath("source.txt"); QVERIFY(Put(Path, "original"));
+    auto Input = ReadDocumentFile(Path); QVERIFY(Input.HasValue());
+    const qint64 Length = 700 * 1024 + 3, Limit = File ? 0 : DocumentHostBroker::InMemorySaveLimit;
+    DocumentHostBroker Broker; QString Published;
+    auto Source = Input.Value().source_; if (Archive) Source.locator_.kind_ = LocatorKind::Archive;
+    const auto Bind = [&] {
+        return Archive ? Broker.Bind(Source, {}, {}, Input.Value().hash_, [&](const std::string& Draft, OperationContext) -> Result<Unit> { Published = QString::fromStdString(Draft); return Unit{}; })
+            : Broker.Bind(Source, MakeNativeWritableStorage(LocatorKind::Local, MakeNativeReadProvider(LocatorKind::Local)), {}, Input.Value().hash_);
+    };
+    const auto Token = Bind(); QVERIFY(!Token.isEmpty());
+    // Received data lies in the folder of the original, or with the drafts of archive entries.
+    const auto Folder = Archive ? ArchiveDraftRoot() : Root.path();
+    QStringList During;
+    auto Saved = Broker.CommitStream(PreparedSave(Token, 'a', Length), SaveChunks(Length, [&](qint64 Offset) { if (Offset) During = SaveFiles(Folder); }), {}, Limit);
+    QVERIFY2(Saved["committed"].toBool(), qPrintable(Saved["error"].toString()));
+    QCOMPARE(During.size(), File ? 1 : 0); QVERIFY(SaveFiles(Folder).isEmpty());
+    QCOMPARE(Saved["documentId"].toString(), QString("doc")); QCOMPARE(Saved["revision"].toString(), QString("2"));
+    if (Archive) {
+        QCOMPARE(Read(Path), QByteArray("original")); QVERIFY(Saved["archivePending"].toBool());
+        QCOMPARE(Read(Saved["draftPath"].toString()), SavedBytes(0, Length));
+        QVERIFY(Broker.CommitArchive(Token, false)["committed"].toBool()); QCOMPARE(Published, Saved["draftPath"].toString());
+        // Bytes equal to the entry in the archive need no update.
+        const auto Original = Read(Path); hc::crypto::Sha256 Hash; Hash.AddData(Original);
+        const QJsonObject Same{{"sourceToken", Token}, {"saveToken", QString(32, 'e')}, {"byteLength", QString::number(Original.size())}, {"sha256", QString::fromLatin1(Hash.Result().toHex())}};
+        Saved = Broker.CommitStream(Same, [&](qint64, int) -> Result<QJsonObject> { return QJsonObject{{"bytes", QString::fromLatin1(Original.toBase64())}, {"offset", "0"}, {"eof", true}}; }, {}, Limit);
+        QVERIFY(Saved["committed"].toBool()); QVERIFY(!Saved["archivePending"].toBool());
+        return;
+    }
+    QCOMPARE(Read(Path), SavedBytes(0, Length));
+    QVERIFY(!Broker.CommitStream(PreparedSave(Token, 'a', Length), SaveChunks(Length), {}, Limit)["committed"].toBool());
+    // The next save expects the bytes just written.
+    Saved = Broker.CommitStream(PreparedSave(Token, 'b', Length - 100), SaveChunks(Length - 100), {}, Limit);
+    QVERIFY2(Saved["committed"].toBool(), qPrintable(Saved["error"].toString())); QCOMPARE(Read(Path), SavedBytes(0, Length - 100));
+    // Another program changes the original while the data arrives.
+    Saved = Broker.CommitStream(PreparedSave(Token, 'c', Length), SaveChunks(Length, [&](qint64 Offset) { if (Offset) Put(Path, "external"); }), {}, Limit);
+    QVERIFY(!Saved["committed"].toBool()); QCOMPARE(Saved["error"].toString(), QString("document-external-content-change"));
+    QCOMPARE(Saved["errorCategory"].toInt(), int(ErrorCategory::StaleRevision));
+    QCOMPARE(Read(Path), QByteArray("external")); QVERIFY(SaveFiles(Root.path()).isEmpty());
+}
+void hostSaveStreamChoosesVolumeWithRoom_data() {
+    // The destination's volume holds the received bytes and the writer's copy.
+    QTest::addColumn<qint64>("Destination"); QTest::addColumn<qint64>("Scratch"); QTest::addColumn<bool>("Beside");
+    const qint64 Twice = 2 * 700 * 1024, Large = Twice * 100;
+    QTest::newRow("room for both") << Twice << Large << true;
+    QTest::newRow("room for one") << Twice - 2 << Large << false;
+    QTest::newRow("no room anywhere") << qint64(0) << qint64(0) << true;
+    QTest::newRow("unknown") << qint64(-1) << Large << true;
+}
+void hostSaveStreamChoosesVolumeWithRoom() {
+    using namespace hc::storage;
+    QFETCH(qint64, Destination); QFETCH(qint64, Scratch); QFETCH(bool, Beside);
+    QTemporaryDir Root; const auto Path = Root.filePath("source.txt"); QVERIFY(Put(Path, "original"));
+    auto Input = ReadDocumentFile(Path); QVERIFY(Input.HasValue());
+    const qint64 Length = 700 * 1024; const auto Temporary = hc::scratch::Session::Current().Folder("document-save");
+    DocumentHostBroker Broker([&](const QString& Folder) { return QDir(Folder) == QDir(Temporary) ? Scratch : Destination; });
+    const auto Token = Broker.Bind(Input.Value().source_, MakeNativeWritableStorage(LocatorKind::Local, MakeNativeReadProvider(LocatorKind::Local)), {}, Input.Value().hash_);
+    qsizetype InRoot = 0, InTemporary = 0;
+    const auto Saved = Broker.CommitStream(PreparedSave(Token, 'a', Length), SaveChunks(Length, [&](qint64 Offset) {
+        if (Offset) { InRoot = SaveFiles(Root.path()).size(); InTemporary = SaveFiles(Temporary).size(); }
+    }), {}, 0);
+    QVERIFY2(Saved["committed"].toBool(), qPrintable(Saved["error"].toString())); QCOMPARE(Read(Path), SavedBytes(0, Length));
+    QCOMPARE(InRoot, Beside ? 1 : 0); QCOMPARE(InTemporary, Beside ? 0 : 1);
+    QVERIFY(SaveFiles(Root.path()).isEmpty()); QVERIFY(SaveFiles(Temporary).isEmpty());
+}
+void hostSaveStreamRejectsDamage() {
+    using namespace hc::storage;
+    QTemporaryDir Root; const auto Path = Root.filePath("source.txt"); QVERIFY(Put(Path, "original"));
+    auto Input = ReadDocumentFile(Path); QVERIFY(Input.HasValue());
+    DocumentHostBroker Broker;
+    const auto Token = Broker.Bind(Input.Value().source_, MakeNativeWritableStorage(LocatorKind::Local, MakeNativeReadProvider(LocatorKind::Local)), {}, Input.Value().hash_);
+    const qint64 Length = 700 * 1024; QChar Save = 'a';
+    const auto Refuses = [&](const char* Code, const DocumentHostBroker::SaveReader& Reader, QJsonObject Changes = {}, OperationContext Context = {}) {
+        for (const qint64 Limit : {qint64(0), DocumentHostBroker::InMemorySaveLimit}) {
+            auto Prepared = PreparedSave(Token, Save, Length); Save = QChar(Save.unicode() + 1);
+            for (auto At = Changes.begin(); At != Changes.end(); ++At) Prepared[At.key()] = At.value();
+            const auto Saved = Broker.CommitStream(Prepared, Reader, Context, Limit);
+            if (Saved["committed"].toBool() || Saved["error"].toString() != Code) { qWarning() << Code << Limit << Saved; return false; }
+            if (Read(Path) != "original" || !SaveFiles(Root.path()).isEmpty()) return false;
+        }
+        return true;
+    };
+    const auto Change = [&](const char* Key, QJsonValue Value) -> DocumentHostBroker::SaveReader {
+        return [=, Reader = SaveChunks(Length)](qint64 Offset, int Count) { auto Reply = Reader(Offset, Count); if (Offset) Reply.Value()[Key] = Value; return Reply; };
+    };
+    QVERIFY(Refuses("document-save-stream-corrupt", Change("bytes", "***")));
+    QVERIFY(Refuses("document-save-stream-corrupt", Change("bytes", "")));
+    QVERIFY(Refuses("document-save-stream-corrupt", Change("offset", "1")));
+    QVERIFY(Refuses("document-save-stream-corrupt", Change("eof", true)));
+    QVERIFY(Refuses("document-save-stream-chunk", Change("bytes", QString(400 * 1024, 'A'))));
+    QVERIFY(Refuses("host-exited", [Reader = SaveChunks(Length)](qint64 Offset, int Count) -> Result<QJsonObject> { return Offset ? Result<QJsonObject>(Error{ErrorCategory::Unavailable, "host-exited"}) : Reader(Offset, Count); }));
+    QVERIFY(Refuses("document-save-checksum", SaveChunks(Length), {{"sha256", QString(64, '0')}}));
+    QVERIFY(Refuses("document-save-stream-length", SaveChunks(Length), {{"byteLength", "many"}}));
+    QVERIFY(Refuses("document-stale-source-or-save-token", SaveChunks(Length), {{"sourceToken", QString(32, 'x')}}));
+    std::stop_source Stop; OperationContext Cancelled; Cancelled.stopToken_ = Stop.get_token();
+    QVERIFY(Refuses("cancelled", SaveChunks(Length, [&](qint64 Offset) { if (Offset) Stop.request_stop(); }), {}, Cancelled));
+    // A file that no longer holds the received bytes is not published.
+    DocumentSaveFile File({Root.path()}); QVERIFY(File.IsOpen()); QVERIFY(File.Append(SavedBytes(0, Length)));
+    { const auto Handle = CreateFileW(reinterpret_cast<LPCWSTR>(File.Path().utf16()), FILE_WRITE_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr);
+      QVERIFY(Handle == INVALID_HANDLE_VALUE); } // and no other program can write it
+    const auto Saved = Broker.CommitFile(PreparedSave(Token, 'z', Length), File); QVERIFY2(Saved["committed"].toBool(), qPrintable(Saved["error"].toString()));
+    QCOMPARE(Read(Path), SavedBytes(0, Length));
+}
+void hostSaveMemory_data() { QTest::addColumn<bool>("Archive"); QTest::newRow("original") << false; QTest::newRow("archive entry") << true; }
+void hostSaveMemory() {
+    using namespace hc::storage;
+    if (!qEnvironmentVariableIntValue("HC_LARGE_TEXT_TESTS")) QSKIP("Set HC_LARGE_TEXT_TESTS=1 to measure.");
+    QFETCH(bool, Archive);
+    QTemporaryDir Root; const auto Path = Root.filePath("source.txt"); QVERIFY(Put(Path, "original"));
+    auto Input = ReadDocumentFile(Path); QVERIFY(Input.HasValue());
+    auto Source = Input.Value().source_; if (Archive) Source.locator_.kind_ = LocatorKind::Archive;
+    DocumentHostBroker Broker;
+    const auto Token = Archive ? Broker.Bind(Source, {}, {}, Input.Value().hash_, [](const std::string&, OperationContext) -> Result<Unit> { return Unit{}; })
+        : Broker.Bind(Source, MakeNativeWritableStorage(LocatorKind::Local, MakeNativeReadProvider(LocatorKind::Local)), {}, Input.Value().hash_);
+    // The first save loads libraries and creates lasting objects.
+    QVERIFY(Broker.CommitStream(PreparedSave(Token, 'a', 20 * 1024 * 1024), SaveChunks(20 * 1024 * 1024))["committed"].toBool());
+    const qint64 Length = 1024LL * 1024 * 1024 + 5; const auto Prepared = PreparedSave(Token, 'b', Length);
+    const auto Base = PrivateBytes(); std::atomic<quint64> Peak = Base; std::atomic<bool> Stop = false;
+    std::thread Sampler([&] { while (!Stop) { Peak = std::max<quint64>(Peak, PrivateBytes()); std::this_thread::sleep_for(std::chrono::milliseconds(2)); } });
+    QElapsedTimer Timer; Timer.start();
+    const auto Saved = Broker.CommitStream(Prepared, SaveChunks(Length)); const auto Elapsed = Timer.elapsed();
+    Stop = true; Sampler.join(); const auto After = PrivateBytes();
+    const auto Mib = [&](quint64 Value) { return (double(Value) - double(Base)) / (1024 * 1024); };
+    qInfo("%lld bytes in %lld ms: private memory peak %+.1f MiB, afterwards %+.1f MiB", Length, Elapsed, Mib(Peak), Mib(After));
+    QVERIFY2(Saved["committed"].toBool(), qPrintable(Saved["error"].toString()));
+    QCOMPARE(QFileInfo(Archive ? Saved["draftPath"].toString() : Path).size(), Length);
+    QVERIFY(Mib(Peak) < 32); QVERIFY(Mib(After) < 4);
+    if (Archive) QVERIFY(Broker.CommitArchive(Token, true)["committed"].toBool());
+}
+void hostWaitsForProgressAndAnswers() {
+    using namespace std::chrono_literals;
+    const auto State = [](int Bytes, QJsonObject More = {}) {
+        QJsonObject Document{{"documentId", "a"}, {"loading", true}, {"preparation", QJsonObject{{"bytesDone", Bytes}}}};
+        for (auto At = More.begin(); At != More.end(); ++At) Document[At.key()] = At.value();
+        return QJsonObject{{"documents", QJsonArray{Document}}};
+    };
+    // Fields of a newer helper are optional.
+    QVERIFY(!AwaitingUser({})); QVERIFY(!AwaitingUser(State(0)));
+    QVERIFY(AwaitingUser({{"awaitingUser", true}})); QVERIFY(AwaitingUser(State(0, {{"awaitingUser", true}})));
+    DocumentProgressWatch Watch(150ms);
+    for (int I = 0; I < 6; ++I) { QTest::qSleep(50); QVERIFY(!Watch.Stalled(State(I))); }
+    for (int I = 0; I < 6; ++I) { QTest::qSleep(50); QVERIFY(!Watch.Stalled(State(5, {{"awaitingUser", true}}))); }
+    for (int I = 0; I < 6; ++I) { QTest::qSleep(50); QVERIFY(!Watch.Stalled(State(5), {{"bytes", I}})); }
+    // Time that the helper took to answer has its own limit.
+    for (int I = 0; I < 6; ++I) { QTest::qSleep(50); QVERIFY(!Watch.Stalled(State(5), {{"bytes", 5}}, 50ms)); }
+    QElapsedTimer Timer; Timer.start();
+    while (!Watch.Stalled(State(5), {{"bytes", 5}}) && Timer.elapsed() < 5000) QTest::qSleep(5);
+    QVERIFY(Timer.elapsed() < 1000);
+    // Reports of a storage operation restart its limit; a hung one ends.
+    int Observed = 0;
+    hc::storage::OperationContext Context; Context.progress_ = [&](quint64) { ++Observed; };
+    Context.progressClock_ = std::make_shared<hc::storage::ProgressClock>(150ms); Context = hc::storage::AdvanceOnProgress(Context);
+    for (int I = 0; I < 4; ++I) { QTest::qSleep(50); Context.progress_(I); QTest::qSleep(50); Context.reportProgress_({}); QVERIFY(!Context.Check({"test"})); }
+    QCOMPARE(Observed, 4); QTest::qSleep(200); QVERIFY(Context.Check({"test"}));
+}
 void repeatedPdfSearchTracksDocumentAndTerm() {
     QPDFView View;
     QVERIFY(View.LoadContent(PdfFixture(200), "search.pdf"));

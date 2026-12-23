@@ -259,6 +259,10 @@ namespace hc::document
         // Opens the popover of an active status field; a hidden field falls back to its command.
         void openStatusPicker(const QString& Id);
         void cleanupRecovery(const std::shared_ptr<Tab>& Tab, std::uint64_t ThroughRevision);
+        // Recovery of large texts: the records refer to a base file that completeRecoveryText() writes.
+        void resetRecoveryText(const std::shared_ptr<Tab>& Tab);
+        void completeRecoveryText(const std::shared_ptr<Tab>& Tab);
+        void passRecoveryText(const std::shared_ptr<Tab>& Tab, RecoverySnapshot& Record) const;
         QWidget* currentPane() const;
         void activate(const std::shared_ptr<Tab>& Tab);
         QJsonObject prepareSave(const std::shared_ptr<Tab>& Tab);

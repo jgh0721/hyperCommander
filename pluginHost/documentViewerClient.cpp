@@ -4,6 +4,7 @@
 #include "imageArchiveBroker.hpp"
 #include "commonLibs/document/imageVolume.hpp"
 #include "commonLibs/document/documentHostProtocol.hpp"
+#include "commonLibs/storage/progressReporting.hpp"
 #include <QJsonDocument>
 #include <QJsonArray>
 #include <QCryptographicHash>
@@ -85,15 +86,18 @@ namespace hc::plugins
         if (At == archiveImages_.end() || (Direction != 1 && Direction != -1))
             return Error{ErrorCategory::InvalidRequest, "document-archive-image-source"};
         const auto& Folder = At->second.folder_;
-        Context.deadline_ = std::min(Context.deadline_, std::chrono::steady_clock::now() + std::chrono::seconds(30));
+        // A large book on a slow disk may take longer than this as long as its bytes keep arriving.
+        Context.progressClock_ = std::make_shared<ProgressClock>(std::chrono::seconds(30));
+        Context = AdvanceOnProgress(std::move(Context));
         if (!Folder->images_) {
-            auto Cursor = Folder->provider_->Enumerate(Folder->location_, Context).get();
+            auto Cursor = Folder->provider_->Enumerate(Folder->location_, Context.Bounded()).get();
             if (!Cursor.HasValue()) return Cursor.Failure();
             std::vector<EntrySnapshot> Images;
             for (;;) {
                 if (const auto Stop = Context.Check(Folder->provider_->Id())) return *Stop;
-                auto Page = Cursor.Value()->Next(Context.maxPageItems_, Context).get();
+                auto Page = Cursor.Value()->Next(Context.maxPageItems_, Context.Bounded()).get();
                 if (!Page.HasValue()) return Page.Failure();
+                Context.Advance();
                 for (auto& Entry : Page.Value().entries_)
                     if (!Entry.directory_ && (Folder->books_
                         ? ImageArchiveKindForPath(QString::fromUtf8(Entry.name_)) != ImageArchiveKind::None
@@ -274,29 +278,12 @@ namespace hc::plugins
             if (!Replied.HasValue()) return Replied.Failure();
         }
         for (const auto& Item : state_["pendingSaves"].toArray()) {
-            const auto Prepared = Item.toObject(); bool Valid = false;
-            const auto Length = Prepared["byteLength"].toString().toULongLong(&Valid);
+            const auto Prepared = Item.toObject();
             const auto Id = Prepared["documentId"].toString(), Generation = Prepared["generation"].toString();
-            QByteArray Bytes; std::optional<Error> Failure;
-            if (!Valid || Length > quint64(std::numeric_limits<qsizetype>::max())) Failure = Error{ErrorCategory::BudgetExceeded, "document-save-stream-length"};
-            while (!Failure && quint64(Bytes.size()) < Length) {
-                auto Chunk = Call("SaveRead", {{"saveToken", Prepared["saveToken"]}, {"offset", QString::number(Bytes.size())},
-                    {"count", int(document::HostChunkLimit)}}, Id, Generation, Context);
-                if (!Chunk.HasValue()) { Failure = Chunk.Failure(); break; }
-                const auto Encoded = Chunk.Value()["bytes"].toString().toLatin1();
-                if (Encoded.size() > ((document::HostChunkLimit + 2) / 3) * 4) { Failure = Error{ErrorCategory::BudgetExceeded, "document-save-stream-chunk"}; break; }
-                const auto Decoded = QByteArray::fromBase64(Encoded, QByteArray::AbortOnBase64DecodingErrors);
-                if (Decoded.isEmpty() || Decoded.toBase64() != Encoded || quint64(Decoded.size()) > Length - quint64(Bytes.size())
-                    || Chunk.Value()["offset"].toString() != QString::number(Bytes.size())
-                    || Chunk.Value()["eof"].toBool() != (quint64(Bytes.size() + Decoded.size()) == Length)) {
-                    Failure = Error{ErrorCategory::InvalidRequest, "document-save-stream-corrupt"}; break;
-                }
-                Bytes += Decoded;
-            }
-            QJsonObject Result;
-            if (Failure) Result = {{"action", "commitSave"}, {"documentId", Id}, {"saveToken", Prepared["saveToken"]},
-                {"revision", Prepared["revision"]}, {"committed", false}, {"error", QString::fromStdString(Failure->code_)}, {"errorCategory", int(Failure->category_)}};
-            else Result = broker_.CommitBytes(Prepared, Bytes, Context);
+            const auto Result = broker_.CommitStream(Prepared, [&](qint64 Offset, int Count) {
+                return Call("SaveRead", {{"saveToken", Prepared["saveToken"]}, {"offset", QString::number(Offset)}, {"count", Count}},
+                    Id, Generation, Context);
+            }, Context);
             auto Completed = Call("SaveResult", Result, Id, Generation, Context); if (!Completed.HasValue()) return Completed.Failure();
         }
         return state_;

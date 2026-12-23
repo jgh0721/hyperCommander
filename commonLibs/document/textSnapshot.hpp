@@ -153,11 +153,79 @@ namespace hc::document
             if (LeftSize == Length) LeftSize = ((Length / ChunkSize + 1) / 2) * ChunkSize;
             return branch(build(Data, Offset, LeftSize, Encode), build(Data, Offset + LeftSize, Length - LeftSize, Encode));
         }
+        static Root encodeAgain(const Root& Value, const std::shared_ptr<const Encoder>& Encode)
+        {
+            if (!Value) return {};
+            if (Value->data_) return leaf(Value->data_, Value->offset_, Value->size_, Encode);
+            return branch(encodeAgain(Value->left_, Encode), encodeAgain(Value->right_, Encode));
+        }
+        template<typename Visitor> static void visitLeaves(const Root& Value, Visitor& Visit)
+        {
+            if (!Value) return;
+            if (Value->data_) Visit(*Value);
+            else { visitLeaves(Value->left_, Visit); visitLeaves(Value->right_, Visit); }
+        }
+        static void appendHash(const Root& Value, std::size_t Offset, std::size_t Count, std::uint64_t& Hash)
+        {
+            if (!Value || !Count) return;
+            if (!Offset && Count == Value->size_) { Hash = Hash * Value->power_ + Value->hash_; return; }
+            if (Value->data_) { AppendHash(Hash, Value->data_->bytes_.substr(Value->offset_ + Offset, Count)); return; }
+            const auto LeftSize = Value->left_->size_;
+            if (Offset >= LeftSize) { appendHash(Value->right_, Offset - LeftSize, Count, Hash); return; }
+            const auto LeftCount = std::min(Count, LeftSize - Offset);
+            appendHash(Value->left_, Offset, LeftCount, Hash);
+            appendHash(Value->right_, 0, Count - LeftCount, Hash);
+        }
         template<typename Visitor> static void visit(const Root& Value, Visitor& Visit)
         {
             if (!Value) return;
             if (Value->data_) Visit(Value->data_->bytes_.substr(Value->offset_, Value->size_));
             else { visit(Value->left_, Visit); visit(Value->right_, Visit); }
+        }
+        template<typename Visitor> static void visitRange(const Node* Value, std::size_t Position, std::size_t Count, Visitor& Visit)
+        {
+            if (!Value || !Count) return;
+            if (Value->data_) { Visit(Value->data_->bytes_.substr(Value->offset_ + Position, Count)); return; }
+            const auto LeftSize = Value->left_->size_;
+            if (Position < LeftSize) {
+                const auto LeftCount = std::min(Count, LeftSize - Position);
+                visitRange(Value->left_.get(), Position, LeftCount, Visit);
+                Position = LeftSize; Count -= LeftCount;
+            }
+            visitRange(Value->right_.get(), Position - LeftSize, Count, Visit);
+        }
+        static bool isBreak(char Byte) { return Byte == '\r' || Byte == '\n'; }
+        // Relative to the subtree; its size when there is none.
+        static std::size_t breakFrom(const Node& Value, std::size_t Position)
+        {
+            if (Position >= Value.size_ || !(Value.cr_ + Value.lf_)) return Value.size_;
+            if (Value.data_) {
+                const char* Bytes = Value.data_->bytes_.data() + Value.offset_;
+                while (Position < Value.size_ && !isBreak(Bytes[Position])) ++Position;
+                return Position;
+            }
+            const auto LeftSize = Value.left_->size_;
+            if (Position < LeftSize) {
+                Position = breakFrom(*Value.left_, Position);
+                if (Position < LeftSize) return Position;
+            }
+            return LeftSize + breakFrom(*Value.right_, Position - LeftSize);
+        }
+        static std::size_t breakBefore(const Node& Value, std::size_t Position)
+        {
+            if (!Position || !(Value.cr_ + Value.lf_)) return std::string_view::npos;
+            if (Value.data_) {
+                const char* Bytes = Value.data_->bytes_.data() + Value.offset_;
+                while (Position--) if (isBreak(Bytes[Position])) return Position;
+                return std::string_view::npos;
+            }
+            const auto LeftSize = Value.left_->size_;
+            if (Position > LeftSize) {
+                const auto Found = breakBefore(*Value.right_, Position - LeftSize);
+                if (Found != std::string_view::npos) return LeftSize + Found;
+                Position = LeftSize;
+            }
+            return breakBefore(*Value.left_, Position);
         }
         static std::string_view encodedSpan(const Root& Value)
         {
@@ -232,6 +300,71 @@ namespace hc::document
             if (Offset != Bytes.size()) throw std::out_of_range("text snapshot backing length");
             return Result;
         }
+        // Text inside one immutable buffer. Edits only select parts of buffers and add new ones, so two snapshots of
+        // one document agree wherever they name the same buffer and offset. source_ is valid while a snapshot that
+        // reported it exists.
+        struct Run { const void* source_; std::size_t offset_; std::string_view bytes_; };
+        // The text in order; adjacent parts of one buffer arrive as one run.
+        template<typename Visitor> void ForEachRun(Visitor Visit) const
+        {
+            Run Open{nullptr, 0, {}};
+            const auto Add = [&](const Node& Leaf) {
+                const Run Part{Leaf.data_.get(), Leaf.offset_, Leaf.data_->bytes_.substr(Leaf.offset_, Leaf.size_)};
+                if (Open.source_ == Part.source_ && Open.offset_ + Open.bytes_.size() == Part.offset_) {
+                    Open.bytes_ = Leaf.data_->bytes_.substr(Open.offset_, Open.bytes_.size() + Part.bytes_.size());
+                    return;
+                }
+                if (Open.source_) Visit(static_cast<const Run&>(Open));
+                Open = Part;
+            };
+            visitLeaves(root_, Add);
+            if (Open.source_) Visit(static_cast<const Run&>(Open));
+        }
+        // Part of a base text, or of the text inserted into it.
+        struct Section { bool inserted_ = false; std::size_t offset_ = 0, size_ = 0; };
+        // The text made of Sections in order, with the encoding and byte order mark of this snapshot. Base and
+        // Inserted stay in place and belong to Owner. Throws std::out_of_range for a section outside its text.
+        TextSnapshot Assemble(std::shared_ptr<const void> Owner, std::string_view Base, std::string_view Inserted,
+            std::span<const Section> Sections) const
+        {
+            TextSnapshot Result;
+            Result.encoder_ = encoder_; Result.prefix_ = prefix_; Result.emptyBytes_ = emptyBytes_;
+            const auto BaseData = std::make_shared<const Storage>(Storage{Owner, Base});
+            const auto InsertedData = std::make_shared<const Storage>(Storage{std::move(Owner), Inserted});
+            for (const auto& Part : Sections) {
+                const auto& Data = Part.inserted_ ? InsertedData : BaseData;
+                if (Part.offset_ > Data->bytes_.size() || Part.size_ > Data->bytes_.size() - Part.offset_)
+                    throw std::out_of_range("text snapshot section");
+                Result.root_ = join(std::move(Result.root_), build(Data, Part.offset_, Part.size_, encoder_));
+            }
+            return Result;
+        }
+        // The same text with the byte order mark of Format, and with its encoding too. The UTF-8 text is shared.
+        TextSnapshot WithMarkOf(const TextSnapshot& Format) const
+        {
+            auto Result = *this;
+            Result.prefix_ = Format.prefix_; Result.emptyBytes_ = Format.emptyBytes_;
+            return Result;
+        }
+        TextSnapshot WithFormatOf(const TextSnapshot& Format) const
+        {
+            auto Result = WithMarkOf(Format);
+            Result.encoder_ = Format.encoder_;
+            if (encoder_ || Format.encoder_) Result.root_ = encodeAgain(root_, Format.encoder_);
+            return Result;
+        }
+        // Hash of the text alone, independent of how it is divided. As with MayEqual, equal hashes prove nothing.
+        std::uint64_t ContentHash() const { return root_ ? root_->hash_ : 0; }
+        // Continue a ContentHash with more text, or with a part of this one.
+        static void AppendHash(std::uint64_t& Hash, std::string_view Text)
+        {
+            for (const unsigned char Byte : Text) Hash = Hash * Base + Byte + 1;
+        }
+        void AppendHash(std::uint64_t& Hash, std::size_t Offset, std::size_t Count) const
+        {
+            if (Offset > Size() || Count > Size() - Offset) throw std::out_of_range("text snapshot hash");
+            appendHash(root_, Offset, Count, Hash);
+        }
         std::size_t Size() const { return size(root_); }
         struct BreakCounts { std::size_t crlf_, lf_, cr_; };
         BreakCounts LineBreakCounts() const noexcept
@@ -257,6 +390,8 @@ namespace hc::document
         }
         int Depth() const { return height(root_); }
         bool SameRoot(const TextSnapshot& Other) const { return root_ == Other.root_; }
+        // Same encoding and byte order mark: for equal text one snapshot can stand in for the other.
+        bool SameFormat(const TextSnapshot& Other) const { return encoder_ == Other.encoder_ && prefix_ == Other.prefix_ && emptyBytes_ == Other.emptyBytes_; }
         // A mismatch proves inequality; a matching hash never proves equality.
         bool MayEqual(const TextSnapshot& Other) const
         {
@@ -275,6 +410,54 @@ namespace hc::document
             return Result;
         }
         template<typename Visitor> void ForEach(Visitor Visit) const { visit(root_, Visit); }
+        // Visits the bytes [Position, Position + Count) in order, piece by piece and without a copy.
+        template<typename Visitor> void ForEachRange(std::size_t Position, std::size_t Count, Visitor Visit) const
+        {
+            if (Position < Size()) visitRange(root_.get(), Position, std::min(Count, Size() - Position), Visit);
+        }
+        struct Piece { std::size_t start_ = 0; std::string_view bytes_; };
+        // The stored bytes around Position and where they start. They live as long as this snapshot; empty at the end.
+        Piece PieceAt(std::size_t Position) const noexcept
+        {
+            if (Position >= Size()) return {Size(), {}};
+            std::size_t Start = 0;
+            const Node* Value = root_.get();
+            while (!Value->data_) {
+                const auto LeftSize = Value->left_->size_;
+                if (Position - Start < LeftSize) Value = Value->left_.get();
+                else { Start += LeftSize; Value = Value->right_.get(); }
+            }
+            return {Start, Value->data_->bytes_.substr(Value->offset_, Value->size_)};
+        }
+        // First CR or LF at or after Position, or Size(). Subtrees without a line break are skipped, so a long line is cheap.
+        std::size_t FindLineBreak(std::size_t Position) const { return root_ ? breakFrom(*root_, Position) : 0; }
+        // Last CR or LF before Position, or npos.
+        std::size_t FindLineBreakBefore(std::size_t Position) const
+        {
+            return root_ ? breakBefore(*root_, std::min(Position, Size())) : std::string_view::npos;
+        }
+        // 0-based line of Position. CR, LF and CRLF end a line; between CR and LF is still that line.
+        std::size_t LineAt(std::size_t Position) const
+        {
+            if (!root_) return 0;
+            Position = std::min(Position, Size());
+            std::size_t Lines = 0;
+            unsigned char Last = 0;
+            const Node* Value = root_.get();
+            while (!Value->data_) {
+                const Node& Left = *Value->left_;
+                if (Position < Left.size_) { Value = &Left; continue; }
+                Lines += Left.cr_ + Left.lf_ - Left.crlf_ - (Last == '\r' && Left.first_ == '\n');
+                Last = Left.last_; Position -= Left.size_;
+                Value = Value->right_.get();
+            }
+            const auto Bytes = Value->data_->bytes_.substr(Value->offset_, Value->size_);
+            for (const unsigned char Byte : Bytes.substr(0, Position)) {
+                Lines += Byte == '\r' || (Byte == '\n' && Last != '\r');
+                Last = Byte;
+            }
+            return Lines - (Last == '\r' && Position < Bytes.size() && Bytes[Position] == '\n');
+        }
         // Worker-side materialization. Capturing the TextSnapshot itself is O(1).
         std::string Bytes() const
         {

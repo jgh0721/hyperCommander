@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -171,11 +172,34 @@ namespace hc::storage
         Locator locator_;
         ResourceRevision revision_;
     };
+    // Limits the time without progress instead of the whole operation, so a large file on a slow
+    // disk completes while a hung read still ends. Shared by the copies of one operation's context.
+    class ProgressClock
+    {
+    public:
+        using Clock = std::chrono::steady_clock;
+        explicit ProgressClock(Clock::duration Limit) : limit_(Limit) { Advance(); }
+        void Advance() { last_.store(Clock::now().time_since_epoch().count(), std::memory_order_relaxed); }
+        // While the user answers a prompt no time passes. Pauses nest.
+        void Pause() { pauses_.fetch_add(1); }
+        void Resume() { Advance(); pauses_.fetch_sub(1); }
+        bool Stalled() const
+        {
+            return pauses_.load() == 0
+                && Clock::now().time_since_epoch().count() - last_.load(std::memory_order_relaxed) >= limit_.count();
+        }
+        Clock::duration Limit() const { return limit_; }
+    private:
+        const Clock::duration limit_;
+        std::atomic<Clock::rep> last_{0};
+        std::atomic<int> pauses_{0};
+    };
     struct OperationContext
     {
         std::string requestId_;
         std::stop_token stopToken_;
         std::chrono::steady_clock::time_point deadline_ = std::chrono::steady_clock::time_point::max();
+        std::shared_ptr<ProgressClock> progressClock_;
         std::size_t maxPageItems_ = 256;
         std::size_t maxReadBytes_ = 1024 * 1024;
         // Legacy caller-requested scope, not a product-wide enumeration cap.
@@ -267,11 +291,28 @@ namespace hc::storage
             return workload_.IsAutomatic() ? std::min(maxEnumerationEntries_,
                 static_cast<std::size_t>(std::min<std::uint64_t>(workload_.automaticEntries_, std::numeric_limits<std::size_t>::max()))) : maxEnumerationEntries_;
         }
+        static OperationContext WithStallLimit(std::stop_token Stop, ProgressClock::Clock::duration Limit)
+        {
+            OperationContext Context;
+            Context.stopToken_ = std::move(Stop);
+            Context.progressClock_ = std::make_shared<ProgressClock>(Limit);
+            return Context;
+        }
+        // A unit of bounded work finished.
+        void Advance() const { if (progressClock_) progressClock_->Advance(); }
+        // For one provider call that cannot report progress: it gets the stall limit as its deadline.
+        OperationContext Bounded() const
+        {
+            auto Context = *this;
+            if (progressClock_)
+                Context.deadline_ = std::min(deadline_, ProgressClock::Clock::now() + progressClock_->Limit());
+            return Context;
+        }
         std::optional<Error> Check(const ProviderId& Provider) const
         {
             if (stopToken_.stop_requested())
                 return Error{ErrorCategory::Cancelled, "cancelled", Provider};
-            if (std::chrono::steady_clock::now() >= deadline_)
+            if (std::chrono::steady_clock::now() >= deadline_ || (progressClock_ && progressClock_->Stalled()))
                 return Error{ErrorCategory::Unavailable, "deadline-exceeded", Provider, {}, true, "retry"};
             return {};
         }

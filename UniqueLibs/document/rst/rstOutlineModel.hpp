@@ -26,7 +26,8 @@ namespace hc::rst {
         using Snapshot = std::shared_ptr<const Rows>;
         explicit OutlineModel(QObject* Parent = nullptr) : QAbstractItemModel(Parent) {}
         Snapshot Capture() const { return rows_; }
-        static Snapshot Prepare(const QVector<OutlineSymbol>& Symbols, int MaxDepth, const QString& Filter) {
+        // EmptyText takes the place of the headings when there are none; empty says that the document has no title.
+        static Snapshot Prepare(const QVector<OutlineSymbol>& Symbols, int MaxDepth, const QString& Filter, const QString& EmptyText = {}) {
             auto Result = std::make_shared<Rows>();
             const auto Append = [&](auto&& Self, const QVector<OutlineSymbol>& Entries, int Parent, int Depth) -> QVector<int> {
                 QVector<int> Children;
@@ -48,7 +49,8 @@ namespace hc::rst {
             };
             Result->roots_ = Append(Append, Symbols, -1, 1);
             if (Symbols.isEmpty() && Filter.isEmpty()) {
-                Result->nodes_.append({QCoreApplication::translate("RstDocumentView", "문서 제목이 없습니다."), {}, {}, 0, -1, 0, 0, {}});
+                Result->nodes_.append({EmptyText.isEmpty() ? QCoreApplication::translate("RstDocumentView", "문서 제목이 없습니다.") : EmptyText,
+                    {}, {}, 0, -1, 0, 0, {}});
                 Result->roots_.append(0);
             }
             std::sort(Result->byLine_.begin(), Result->byLine_.end(), [&](int Left, int Right) {

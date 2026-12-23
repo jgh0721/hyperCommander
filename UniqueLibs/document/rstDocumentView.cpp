@@ -388,8 +388,20 @@ namespace hc::document
         } );
         connect( workspace_, &WorkspaceController::previewBuildSucceeded, this, [ this ]( const QString& File ) {
             if( !SamePath( File, path_ ) ) return;
-            previewFailed_ = false; previewShown_ = true;
+            previewFailed_ = false; previewShown_ = true; previewStale_ = false;
             hideBanner( Banner::BuildFailed );
+            emit Changed();
+        } );
+        // The signal can come out of mode() itself; the view changes afterwards.
+        holdTimer_.setSingleShot( true );
+        connect( &holdTimer_, &QTimer::timeout, this, &RstDocumentView::applyPreviewUpdate );
+        connect( workspace_, &WorkspaceController::previewUpdateHeld, this, [ this ]( const hc::rst::RstEditor* View, const PreviewUpdate Update ) {
+            if( View != editor_ ) return;
+            previewUpdate_ = Update;
+            if( Update == PreviewUpdate::Off ) previewShown_ = false;
+            if( Update != PreviewUpdate::Manual ) previewRequested_ = false;
+            previewStale_ = Update == PreviewUpdate::Manual && previewShown_;
+            holdTimer_.start( 0 );
             emit Changed();
         } );
         connect( workspace_, &WorkspaceController::missingDependenciesDetected, this,
@@ -446,7 +458,7 @@ namespace hc::document
         connect( Environment, &hc::rst::PythonEnvManager::bootstrapLog, this, &RstDocumentView::appendLog );
         connect( Environment, &hc::rst::PythonEnvManager::packageInstallFinished, this, [ this ]( const bool Ok, const QStringList& Packages ) {
             appendLog( Ok ? tr( "패키지 설치 완료: %1" ).arg( Packages.join( QStringLiteral( ", " ) ) ) : tr( "패키지 설치 실패: %1" ).arg( Packages.join( QStringLiteral( ", " ) ) ) );
-            if( Ok && isActive() ) workspace_->requestPreviewBuild( true, true );
+            if( Ok && isActive() ) workspace_->requestPreviewBuild( true, true, true );
         } );
         connect( environmentPrimary_, &QPushButton::clicked, this, [ this ] { Run( "rst.configureEnvironment" ); } );
         connect( environmentSecondary_, &QPushButton::clicked, this, [ this ] {
@@ -477,6 +489,9 @@ namespace hc::document
         splitter_->setOpaqueResize( false );
         mode( Stored.value( editorHost_ ? QStringLiteral( "editorMode" ) : QStringLiteral( "viewerMode" ),
                             editorHost_ ? QStringLiteral( "split" ) : QStringLiteral( "preview" ) ).toString() );
+        // A document that opens too large never shows an empty preview.
+        previewUpdate_ = editor_->previewUpdate();
+        applyPreviewUpdate();
     }
 
     RstDocumentView::~RstDocumentView()
@@ -516,6 +531,7 @@ namespace hc::document
         previewTaken_ = true;
         takenPanels_ << previewPanel_;
         for( const auto& Id : { "rst.preview", "rst.source", "rst.split", "rst.toggleSource" } ) actions_[ QString::fromLatin1( Id ) ]->setEnabled( false );
+        applyPreviewUpdate();
         emit Changed();
         return previewPanel_;
     }
@@ -529,6 +545,7 @@ namespace hc::document
         splitter_->setStretchFactor( splitter_->indexOf( previewPanel_ ), 1 );
         for( const auto& Id : { "rst.preview", "rst.source", "rst.split", "rst.toggleSource" } ) actions_[ QString::fromLatin1( Id ) ]->setEnabled( true );
         mode( modeBeforeTaken_.isEmpty() ? QStringLiteral( "split" ) : modeBeforeTaken_ );
+        applyPreviewUpdate();
     }
 
     bool RstDocumentView::SourceVisible() const { return mode_ != QLatin1String( "preview" ); }
@@ -759,7 +776,12 @@ namespace hc::document
             if( !isActive() ) activate();
             if( bannerKind_ == Banner::PreviewStopped ) { hideBanner( Banner::PreviewStopped ); preview_->Restart(); }
             if( !Environment->isReady() ) { declinedEnvironment_ = false; ensureEnvironment(); refreshEnvironmentCard(); }
-            workspace_->requestPreviewBuild( true, true );
+            if( bannerKind_ == Banner::TooLarge && previewUpdate_ == PreviewUpdate::Manual ) {
+                hideBanner( Banner::TooLarge );
+                if( !previewTaken_ ) mode( modeBeforeHold_ );
+            }
+            previewRequested_ = PreviewVisible();
+            workspace_->requestPreviewBuild( true, true, true );
         }
         else if( Id == "rst.currentHeading" ) {
             actions_[ "rst.toggleToc" ]->setChecked( true ); syncPanels();
@@ -921,6 +943,8 @@ namespace hc::document
 
     void RstDocumentView::showBanner( const Banner Kind, const QString& Text, const QStringList& Buttons )
     {
+        // Without a preview the other banners have nothing to report on.
+        if( bannerKind_ == Banner::TooLarge && Kind != Banner::TooLarge ) return;
         // 설치 안내와 실패 안내는 잠깐 뜨는 알림보다 앞선다.
         if( Kind == Banner::Note && bannerKind_ != Banner::None && bannerKind_ != Banner::Note ) return;
         // 다른 페이지 안내는 실패 · 설치 안내를 가리지 않는다. 돌아가기는 오른쪽 버튼 메뉴에도 있다.
@@ -936,7 +960,9 @@ namespace hc::document
         }
         const bool Danger = Kind == Banner::BuildFailed || Kind == Banner::PreviewStopped;
         banner_->setTone( Danger ? fm::ui::Banner::Danger : Kind == Banner::MissingPackages ? fm::ui::Banner::Warn : fm::ui::Banner::Info );
-        banner_->setGlyph( Kind == Banner::Note || Kind == Banner::OtherPage ? fm::ui::glyph::Info : fm::ui::glyph::Warning );
+        banner_->setGlyph( Kind == Banner::Note || Kind == Banner::OtherPage || Kind == Banner::TooLarge ? fm::ui::glyph::Info : fm::ui::glyph::Warning );
+        placeBanner( Kind == Banner::TooLarge && !previewTaken_ );
+        previewStack_->setVisible( Kind != Banner::TooLarge );
         banner_->show();
         if( Kind == Banner::Note ) bannerTimer_.start(); else bannerTimer_.stop();
     }
@@ -946,6 +972,38 @@ namespace hc::document
         if( bannerKind_ != Kind ) return;
         bannerKind_ = Banner::None;
         banner_->hide();
+        placeBanner( false );
+        previewStack_->show();
+    }
+
+    void RstDocumentView::placeBanner( const bool AboveDocument )
+    {
+        auto* Target = static_cast< QBoxLayout* >( AboveDocument ? layout() : previewPanel_->layout() );
+        if( Target->indexOf( banner_ ) >= 0 ) return;
+        banner_->parentWidget()->layout()->removeWidget( banner_ );
+        Target->insertWidget( 0, banner_ );
+    }
+
+    void RstDocumentView::applyPreviewUpdate()
+    {
+        const bool Off = previewUpdate_ == PreviewUpdate::Off;
+        if( !Off && ( previewUpdate_ == PreviewUpdate::Automatic || previewShown_ || previewRequested_ ) ) {
+            hideBanner( Banner::TooLarge );
+            return;
+        }
+        // The user looks at the source anyway.
+        if( !PreviewVisible() && bannerKind_ != Banner::TooLarge ) return;
+        if( previewOnly_ ) {
+            emit FullScreenToggleRequested();
+            if( previewOnly_ ) SetPreviewOnly( false );
+        }
+        if( PreviewVisible() && !previewTaken_ ) {
+            modeBeforeHold_ = mode_;
+            mode( QStringLiteral( "source" ) );
+        }
+        showBanner( Banner::TooLarge, Off ? tr( "미리보기는 16 MiB 이하 문서를 지원합니다." )
+                                          : tr( "8 MiB를 넘는 문서입니다. 다시 빌드를 눌러 미리보기를 직접 만드세요." ),
+                    Off ? QStringList{} : QStringList{ tr( "다시 빌드" ) } );
     }
 
     void RstDocumentView::bannerButton( const int Index )
@@ -962,6 +1020,7 @@ namespace hc::document
                 if( Index == 0 ) Run( "rst.showLog" ); else Run( "rst.rebuild" );
                 break;
             case Banner::PreviewStopped:
+            case Banner::TooLarge:
                 Run( "rst.rebuild" );
                 break;
             case Banner::OtherPage: {
@@ -1012,8 +1071,9 @@ namespace hc::document
             markCurrentOutlineItem();
         });
         Watcher->setFuture(QtConcurrent::run([Symbols = documentOutline_, Depth = outlineDepth_, Filter = outlineFilter_,
-            Previous = outlineModel_->Capture()] {
-            auto Rows = Model::Prepare(Symbols, Depth, Filter);
+            Previous = outlineModel_->Capture(),
+            EmptyText = editor_->structureEnabled() ? QString() : tr("큰 문서라 개요를 만들지 않습니다. 접기를 켜면 만듭니다.")] {
+            auto Rows = Model::Prepare(Symbols, Depth, Filter, EmptyText);
             // Body edits and saving must not rebuild an unchanged heading tree.
             return Previous && *Previous == *Rows ? Previous : Rows;
         }));
@@ -1393,8 +1453,8 @@ namespace hc::document
         if( PreviewVisible() ) {
             Fields.append( { "rstzoom", tr( "미리보기 %1" ).arg( Percent( PreviewZoomPercent() ) ), Percent( PreviewZoomPercent() ), tr( "미리보기 배율" ), "rst.zoomSet", false, false, true } );
             const auto* Environment = workspace_->pythonEnvironment();
-            const QString Text = projectBuilding_ ? tr( "프로젝트 빌드 중" ) : !Environment->isReady() ? tr( "미리보기 없음" )
-                                 : !previewStatus_.isEmpty() ? previewStatus_ : previewFailed_ ? tr( "미리보기 실패" ) : previewShown_ ? tr( "미리보기 최신" ) : tr( "미리보기 대기" );
+            const QString Text = projectBuilding_ ? tr( "프로젝트 빌드 중" ) : !Environment->isReady() || bannerKind_ == Banner::TooLarge ? tr( "미리보기 없음" )
+                                 : previewStale_ && !previewBusy_ ? tr( "대용량 · 수동 갱신 필요" ) : !previewStatus_.isEmpty() ? previewStatus_ : previewFailed_ ? tr( "미리보기 실패" ) : previewShown_ ? tr( "미리보기 최신" ) : tr( "미리보기 대기" );
             Fields.append( { "rstPreview", Text, {}, tr( "미리보기 빌드 상태" ), "rst.rebuild", previewFailed_ || projectBuilding_, false, true } );
         }
         if( errorCount_ + warningCount_ > 0 )
@@ -1500,6 +1560,8 @@ namespace hc::document
                  { "previewStatus", previewStatus_ },
                  { "previewFailed", previewFailed_ },
                  { "previewShown", previewShown_ },
+                 { "previewUpdate", previewUpdate_ == PreviewUpdate::Automatic ? "automatic" : previewUpdate_ == PreviewUpdate::Manual ? "manual" : "off" },
+                 { "previewStale", previewStale_ },
                  { "previewUrl", preview_->url().toString() },
                  { "previewOnly", previewOnly_ },
                  { "zoom", zoom_ },
@@ -1508,6 +1570,7 @@ namespace hc::document
                  { "diagnostics", int( shownDiagnostics_.size() ) },
                  { "outlineVisible", outlinePanel_->isVisible() },
                  { "outlineHeadings", outlineModel_->rowCount() },
+                 { "outlineFirst", outlineModel_->index( 0, 0 ).data().toString() },
                  { "problemsVisible", panelsTaken_ ? diagnostics_->isVisible() : problems_->isVisible() },
                  { "banner", bannerKind_ == Banner::None ? QString() : banner_->text() } };
     }

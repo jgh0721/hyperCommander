@@ -33,4 +33,6 @@ namespace hc::document
     // Scalars that EncodeDocumentText could not write in Encoding. Lone surrogates count as unrepresentable;
     // an unsupported encoding yields an empty scan.
     UnrepresentableScan FindUnrepresentable(const QString& Text, const QString& Encoding);
+    // The same for a text of any size; firstOffset_ is a UTF-8 byte offset.
+    UnrepresentableScan FindUnrepresentable(const TextSnapshot& Text, const QString& Encoding);
 }

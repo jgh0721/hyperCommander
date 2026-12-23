@@ -9,6 +9,7 @@ qt_add_library(hc_script_editor_core STATIC
     "${HC_SCRIPT_DIR}/scriptLexer.cpp" "${HC_SCRIPT_DIR}/scriptLexer.hpp"
     "${HC_EDIT_ROOT}/text/ScintillaQtDirectBackend.cpp"
     "${HC_EDIT_ROOT}/text/ITextEditorBackend.h"
+    "${HC_EDIT_ROOT}/text/TextDocumentLoader.cpp"
     "${HC_EDIT_ROOT}/text/ScintillaEditorSettings.cpp"
     "${HC_EDIT_ROOT}/text/RstContainerLexer.cpp"
     "${HC_EDIT_ROOT}/text/RstStructure.cpp"

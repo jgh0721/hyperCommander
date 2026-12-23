@@ -361,9 +361,14 @@ namespace hc::document
                 if (auto* Ruler = text_->findChild<QWidget*>("columnRuler")) Ruler->hide();
             }
             const auto Endings = Input.textSnapshot_ ? std::optional(Input.textSnapshot_->LineEndings()) : std::nullopt;
-            Success = text_->LoadContent(Input.text_, Input.path_, Input.encoding_, Input.utf8_, Input.eol_, Endings, Input.utf16Count_);
+            Success = text_->LoadContent(Input.text_, Input.path_, Input.encoding_, Input.utf8_, Input.eol_, Endings, Input.utf16Count_, Input.loaded_);
+            if (Success && Input.parts_) text_->SetLineParts(*Input.parts_, Input.longestLine_ <= hc::text::Scale::Current().editableLine_, *Input.textSnapshot_);
+            if (Success && Input.prefixTotal_ >= 0) text_->SetPrefixPreview(Input.prefixTotal_);
+            connect(text_, &QTextView::WholeDocumentRequested, this, &DocumentViewPane::WholeDocumentRequested);
+            connect(text_, &QTextView::LongLineEditingRequested, this, &DocumentViewPane::LongLineEditingRequested);
+            // With lines shown in parts the snapshot is still the file, so searches report its positions.
             textSnapshot_ = Input.textSnapshot_;
-            if (Success && textSnapshot_)
+            if (Success && textSnapshot_ && !Input.parts_)
                 static_cast<ScintillaQtDirectBackend*>(text_->Backend())->AdoptTextSnapshot(*textSnapshot_);
             snapshotEncoding_ = encoding_;
             snapshotBom_ = bom_;
@@ -383,6 +388,11 @@ namespace hc::document
             auto* Backend = static_cast<ScintillaQtDirectBackend*>(text_->Backend());
             connect(Backend, &ITextEditorBackend::textEdited, this, [this, Backend](qint64 Position, qint64 Removed, qint64 Inserted) {
                 if (textSnapshot_) {
+                    // The editor already has the new version of the same text.
+                    if (auto Current = Backend->CaptureTextSnapshot(); Current.SameFormat(*textSnapshot_)) {
+                        textSnapshot_ = std::move(Current);
+                        return;
+                    }
                     const auto Bytes = Inserted ? Backend->textRangeUtf8(Position, Position + Inserted) : QByteArray{};
                     textSnapshot_ = textSnapshot_->Replace(std::size_t(Position), std::size_t(Removed), Bytes.toStdString());
                 }
@@ -876,9 +886,8 @@ namespace hc::document
     {
         if (!text_) return {};
         if (!textSnapshot_ || snapshotEncoding_ != encoding_ || snapshotBom_ != bom_) {
-            auto* Backend = static_cast<ScintillaQtDirectBackend*>(text_->Backend());
-            const auto Source = Backend->CaptureTextSnapshot();
-            textSnapshot_ = MakeDocumentTextSnapshot(Source.Bytes(), encoding_, bom_);
+            // Not the text of the editor: a view with split long lines shows line feeds that the document does not have.
+            textSnapshot_ = text_->SearchText().WithFormatOf(MakeDocumentTextSnapshot({}, encoding_, bom_));
             snapshotEncoding_ = encoding_; snapshotBom_ = bom_;
         }
         const auto Default = text_->detectedLineEnding();
@@ -911,7 +920,7 @@ namespace hc::document
     }
     std::optional<TextRecoveryState> DocumentViewPane::CaptureTextRecovery(QByteArray& Bytes, bool IncludeText) const
     {
-        if (!text_ || text_->isLimitedPreviewMode() || text_->isContentTruncated() || text_->isLoading()) return std::nullopt;
+        if (!text_ || text_->isLimitedPreviewMode() || text_->isContentTruncated() || !text_->Parts().Empty() || text_->isLoading()) return std::nullopt;
         auto* Backend = static_cast<ScintillaQtDirectBackend*>(text_->Backend());
         if (!Backend) return std::nullopt;
         if (IncludeText) Bytes = text_->Content().toUtf8();
@@ -934,15 +943,30 @@ namespace hc::document
         State.suffix_ = markdown_ ? "md" : rst_ ? "rst" : "txt";
         return State;
     }
-    bool DocumentViewPane::RestoreTextRecovery(const RecoverySnapshot& Record)
+    bool DocumentViewPane::RestoreTextRecovery(const RecoverySnapshot& Record, const std::shared_ptr<hc::text::TextDocumentLoader>& Loaded, qsizetype Utf16Count)
     {
         if (!text_ || !Record.text_ || CanonicalEncodingName(QString::fromStdString(Record.text_->encoding_)).isEmpty()) return false;
-        const auto& State = *Record.text_; const auto Text = QString::fromUtf8(Record.bytes_);
+        if (Record.native_ && (!Loaded || Loaded->Length() != qint64(Record.native_->Size()))) return false;
+        const auto& State = *Record.text_;
         encoding_ = QString::fromStdString(State.encoding_); bom_ = State.bom_; eol_ = QString::fromStdString(State.lineEnding_);
-        text_->LoadContent(Text, QString::fromStdString(Record.document_.source_.localPath_), encoding_, Text.toUtf8(), eol_);
+        const auto Path = QString::fromStdString(Record.document_.source_.localPath_);
+        if (Record.native_) {
+            const unsigned Ending = eol_ == "CRLF" ? TextSnapshot::HasCRLF : eol_ == "CR" ? TextSnapshot::HasCR : TextSnapshot::HasLF;
+            if (!text_->LoadContent({}, Path, encoding_, {}, eol_, Ending, Utf16Count, Loaded)) return false;
+            textSnapshot_ = *Record.native_; snapshotEncoding_ = encoding_; snapshotBom_ = bom_;
+            static_cast<ScintillaQtDirectBackend*>(text_->Backend())->AdoptTextSnapshot(*textSnapshot_);
+        } else {
+            const auto Text = QString::fromUtf8(Record.bytes_);
+            text_->LoadContent(Text, Path, encoding_, Text.toUtf8(), eol_);
+        }
         RestoreTextPosition(State); text_->Backend()->setModified(true);
         if (markdown_) markdown_->Refresh(true);
         emit ViewStateChanged(); return true;
+    }
+    void DocumentViewPane::LockText()
+    {
+        if (text_) text_->setProperty("documentReadOnlySource", true);
+        SetReadOnly(true);
     }
     void DocumentViewPane::RestoreTextPosition(const TextRecoveryState& State)
     {
@@ -1227,15 +1251,16 @@ namespace hc::document
         const auto Pick = [&](QString Id, QString Text, bool Essential = true, bool Trailing = false, QString Compact = {}, QString Detail = {}) {
             if(Text.isEmpty())return;Fields.append(DocumentStatusField{Id,Text,Compact,Detail,{},Essential,Trailing,true});
         };
-        const auto Number = [](int Value) { return QLocale().toString(Value); };
+        const auto Number = [](qint64 Value) { return QLocale().toString(Value); };
         if(text_) {
             auto* Backend=static_cast<ScintillaQtDirectBackend*>(text_->Backend());
             const auto Position=Backend->Send(SCI_GETCURRENTPOS);
             const int Line=int(Backend->Send(SCI_LINEFROMPOSITION,Position))+1, Column=int(Backend->Send(SCI_GETCOLUMN,Position))+1;
             const auto Total=text_->isContentTruncated()?tr("부분"):Number(int(Backend->Send(SCI_GETLINECOUNT)));
             Pick("position",tr("줄 %1 / %2 · 열 %3").arg(Line).arg(Total).arg(Column),true,false,QString("%1:%2 / %3").arg(Line).arg(Column).arg(Total),tr("전체 %1자 · UTF-16 코드 단위").arg(Number(text_->characterCount())));
-            int Selected=0;for(int I=0;I<int(Backend->Send(SCI_GETSELECTIONS));++I)Selected+=int(Backend->Send(SCI_COUNTCODEUNITS,Backend->Send(SCI_GETSELECTIONNSTART,I),Backend->Send(SCI_GETSELECTIONNEND,I)));
-            if(Selected)Add("selection",tr("선택 %1자").arg(Number(Selected)),true,{},tr("선택 문자 수 · UTF-16 코드 단위"));
+            const auto Selected=text_->selectedCharacterCount();
+            if(Selected<0)Add("selection",tr("선택 계산 중"),true,{},tr("선택한 글자 수를 세고 있습니다."));
+            else if(Selected)Add("selection",tr("선택 %1자").arg(Number(Selected)),true,{},tr("선택 문자 수 · UTF-16 코드 단위"));
             if(text_->isContentTruncated()||text_->isLimitedPreviewMode())Add("partial",tr("부분 로드"));
             const auto EncodingLabel=EncodingInfo(encoding_).label_.isEmpty()?encoding_:EncodingInfo(encoding_).label_;
             Pick("language",text_->currentLanguage().isEmpty()?tr("일반 텍스트"):text_->currentLanguage(),false,true);
@@ -1459,9 +1484,8 @@ namespace hc::document
         if(Action=="text.find"&&text_)text_->findText(Request["text"].toString(),Request["regex"].toBool(),Request["caseSensitive"].toBool(),Request["wholeWords"].toBool());
         else if(Action=="text.replaceAll"&&text_)text_->replaceAll(Request["text"].toString(),Request["replacement"].toString(),Request["regex"].toBool(),Request["caseSensitive"].toBool(),Request["wholeWords"].toBool());
         else if(Action=="text.encoding"&&text_) {
-            const auto Encoding=Request["encoding"].toString();const bool Bom=Request.contains("bom")?Request["bom"].toBool():bom_;
-            auto Bytes=EncodeDocumentText(text_->Content(),Encoding,Bom);if(!Bytes.HasValue())return {{"error",QString::fromStdString(Bytes.Failure().code_)}};
-            encoding_=Encoding;bom_=Bom;emit ContentChanged();
+            QString Failure;
+            if (!SetSaveEncoding(Request["encoding"].toString(), Request.contains("bom") ? Request["bom"].toBool() : bom_, &Failure)) return {{"error", Failure}};
         }
         else if(Action=="pdf.page"&&pdf_)pdf_->goToPage(Request["page"].toInt());
         else if (Action == "pdf.step" && pdf_ && property("hc.compactPreview").toBool()) {
@@ -1507,6 +1531,7 @@ namespace hc::document
 }
 
 namespace hc::document {
+bool DocumentViewPane::FitsSearchPanel() const { return !text_ || (text_->SizeTier() == hc::text::Tier::Normal && text_->Parts().Empty()); }
 QString DocumentViewPane::SearchText() const { return text_ ? text_->Content() : QString{}; }
 std::function<QJsonArray()> DocumentViewPane::CaptureBookSearchSources(const QString& Document) const {
     if (epubEditor_ && epubEditor_->IsReady()) return epubEditor_->CaptureSearchSources(Document);
@@ -1525,12 +1550,14 @@ bool DocumentViewPane::ApplySearchText(const QString& Expected, const QString& R
     return true;
 }
 void DocumentViewPane::SelectSearchRange(qint64 Start, qint64 Length) {
-    if (!text_) return; const auto Text = text_->Content();
-    if (Start < 0 || Length < 0 || Start > Text.size() || Length > Text.size() - Start) return;
+    if (!text_) return;
+    const auto Units = text_->characterCount();
+    if (Start < 0 || Length < 0 || Start > Units || Length > Units - Start) return;
     if (markdown_) markdown_->Run("markdown.source");
     if (rst_ && !rst_->SourceVisible()) rst_->Run("rst.source");
     auto* Backend = static_cast<ScintillaQtDirectBackend*>(text_->Backend());
-    const auto Begin = Text.left(Start).toUtf8().size(), End = Begin + Text.mid(Start, Length).toUtf8().size();
+    // UTF-16 offsets of the search result; the document is never copied to convert them.
+    const auto Begin = Backend->Send(SCI_POSITIONRELATIVECODEUNITS, 0, Start), End = Backend->Send(SCI_POSITIONRELATIVECODEUNITS, Begin, Length);
     Backend->Send(SCI_SETSEL, Begin, End); Backend->Send(SCI_SCROLLCARET); text_->setFocus();
 }
 QWidget* DocumentViewPane::InputWidget() const {if(sqlite_)return sqlite_->InputWidget();if(markdown_)return markdown_->InputWidget();if(rst_)return rst_->InputWidget();return IsEpubEditing()?static_cast<QWidget*>(epubEditor_):epub_?static_cast<QWidget*>(currentEpub()):hwp_?static_cast<QWidget*>(hwp_):reading_&&!reading_->isHidden()?static_cast<QWidget*>(reading_):text_?text_->Backend()->widget():view_;}
@@ -1547,11 +1574,12 @@ QJsonObject DocumentViewPane::CaptureSelection() const
     for (int Index = 0; Index < Count; ++Index) {
         const auto Start = Backend->Send(SCI_GETSELECTIONNSTART, Index), End = Backend->Send(SCI_GETSELECTIONNEND, Index);
         const auto Virtual = qMin(Backend->Send(SCI_GETSELECTIONNCARETVIRTUALSPACE, Index), Backend->Send(SCI_GETSELECTIONNANCHORVIRTUALSPACE, Index));
-        Ranges.append(QJsonObject{{"start", int(Start)}, {"end", int(End)}, {"virtual", int(Virtual)}});
+        Ranges.append(QJsonObject{{"start", qint64(Start)}, {"end", qint64(End)}, {"virtual", int(Virtual)}});
         QByteArray Bytes(End - Start + 1, Qt::Uninitialized);
         Sci_TextRangeFull Range{}; Range.chrg.cpMin = Start; Range.chrg.cpMax = End; Range.lpstrText = Bytes.data();
         Backend->Send(SCI_GETTEXTRANGEFULL, 0, reinterpret_cast<qintptr>(&Range));
-        Parts.append(QString::fromUtf8(Bytes.constData(), End - Start));
+        Bytes.truncate(End - Start);
+        Parts.append(text_->Parts().Empty() ? QString::fromUtf8(Bytes) : QString::fromStdString(text_->Parts().Strip(Bytes.toStdString(), Start)));
     }
     return {{"mime", "text/plain"}, {"start", Backend->selectionStartPos()}, {"end", Backend->selectionEndPos()},
         {"ranges", Ranges}, {"text", Parts.join("\r\n")}};
@@ -1563,27 +1591,28 @@ void DocumentViewPane::ApplyClipboard(const QString& Mode, const QString& Text, 
     auto Ranges = Selection["ranges"].toArray();
     if (Ranges.isEmpty()) Ranges.append(Selection);
     QList<QJsonObject> Ordered; for (const auto& Range : Ranges) Ordered.append(Range.toObject());
-    std::sort(Ordered.begin(), Ordered.end(), [](const auto& A, const auto& B) { return A["start"].toInt() < B["start"].toInt(); });
+    std::sort(Ordered.begin(), Ordered.end(), [](const auto& A, const auto& B) { return A["start"].toInteger() < B["start"].toInteger(); });
     const auto Bytes = Mode == "paste" ? Text.toUtf8() : QByteArray{};
     if (Bytes.contains('\0')) return;
-    qint64 Projected = Backend->documentLength(); int PreviousEnd = -1;
+    qint64 Projected = Backend->documentLength(), PreviousEnd = -1;
     for (const auto& Range : Ordered) {
-        const int Start = Range["start"].toInt(), End = Range["end"].toInt(), Virtual = qMax(0, Range["virtual"].toInt());
+        const qint64 Start = Range["start"].toInteger(), End = Range["end"].toInteger();
+        const int Virtual = qMax(0, Range["virtual"].toInt());
         if (Start < 0 || End < Start || End > Backend->documentLength() || Start < PreviousEnd) return;
         PreviousEnd = End; Projected += Bytes.size() + (Mode == "paste" ? Virtual : 0) - (End - Start);
     }
-    if (!unlimitedBytes_ && Projected > TextByteLimit) return;
+    if (!text_->CanGrowBy(Projected - Backend->documentLength())) return;
     Backend->Send(SCI_BEGINUNDOACTION);
     Backend->Send(SCI_CLEARSELECTIONS);
     for (int Index = 0; Index < Ordered.size(); ++Index) {
         const auto Range = Ordered[Index];
-        Backend->Send(Index == 0 ? SCI_SETSELECTION : SCI_ADDSELECTION, Range["end"].toInt(), Range["start"].toInt());
+        Backend->Send(Index == 0 ? SCI_SETSELECTION : SCI_ADDSELECTION, Range["end"].toInteger(), Range["start"].toInteger());
     }
     // Back-to-front replacement keeps the snapshot's UTF-8 positions valid.
-    for (int Index = Ordered.size() - 1; Index >= 0; --Index) {
-        const auto Range = Ordered[Index]; const int Start = Range["start"].toInt();
+    for (qsizetype Index = Ordered.size() - 1; Index >= 0; --Index) {
+        const auto Range = Ordered[Index]; const qint64 Start = Range["start"].toInteger();
         const auto Insert = QByteArray(Mode == "paste" ? qMax(0, Range["virtual"].toInt()) : 0, ' ') + Bytes;
-        Backend->Send(SCI_SETTARGETSTART, Start); Backend->Send(SCI_SETTARGETEND, Range["end"].toInt());
+        Backend->Send(SCI_SETTARGETSTART, Start); Backend->Send(SCI_SETTARGETEND, Range["end"].toInteger());
         Backend->Send(SCI_REPLACETARGET, Insert.size(), reinterpret_cast<qintptr>(Insert.constData()));
         Backend->Send(SCI_SETSELECTIONNCARET, Index, Start + Insert.size());
         Backend->Send(SCI_SETSELECTIONNANCHOR, Index, Start + Insert.size());

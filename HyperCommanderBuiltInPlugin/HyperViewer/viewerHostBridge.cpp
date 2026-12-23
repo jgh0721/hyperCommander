@@ -261,8 +261,11 @@ namespace hc::document
             const auto AddWindowState = [this, &Action](QJsonObject Body) {
                 if (Action == "present" && Body["accepted"].toBool())
                     Body.insert("nativeWindow", QString::number(static_cast<quintptr>(state_->window_->winId()), 16));
-                if (Body.contains("closeRequested"))
+                if (Body.contains("closeRequested")) {
                     Body.insert("closeForeground", state_->closeHandled_ && state_->closeForeground_);
+                    // Optional: the host stops its time limits while a prompt waits for an answer.
+                    if (QApplication::activeModalWidget()) Body.insert("awaitingUser", true);
+                }
                 return Body;
             };
             if (Command.contains("messageType")) {

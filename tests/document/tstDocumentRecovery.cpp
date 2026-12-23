@@ -15,24 +15,35 @@
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QScopeGuard>
+#include <QStringEncoder>
 #include <QTabWidget>
 #include <QTableWidget>
 #include <QTemporaryDir>
 #include <QUuid>
+#include <QtConcurrentRun>
+#include <random>
+#include <thread>
 #include "text/QTextView.h"
+#include "text/ScintillaQtDirectBackend.h"
 #include "commonLibs/document/epub/epubArchive.hpp"
 #include "UniqueLibs/ProductDefaults_Edit.hpp"
 #include "UniqueLibs/document/archiveDraftDirectory.hpp"
 #include "UniqueLibs/document/documentRecoveryMaintenance.hpp"
 #include "UniqueLibs/document/documentRecoveryStore.hpp"
 #include "UniqueLibs/document/documentSettingsDialog.hpp"
+#include "UniqueLibs/document/documentStorageAdapter.hpp"
+#include "UniqueLibs/document/documentTextCodec.hpp"
 #include "UniqueLibs/document/documentWorkspaceWidget.hpp"
 #include "UniqueLibs/document/recoveryManagerDialog.hpp"
 #include "UniqueLibs/document/recoveryPromptDialog.hpp"
+#include "UniqueLibs/document/recoveryTextFiles.hpp"
 #include "UniqueLibs/settings/unifiedConfig.hpp"
 #include "UniqueLibs/temporaryCleanup.hpp"
 #include "UniqueLibs/document/rst/sphinxPreviewController.hpp"
 #include <QSignalSpy>
+#include <Scintilla.h>
+#include <Windows.h>
+#include <Psapi.h>
 
 using namespace hc::document;
 namespace
@@ -71,6 +82,96 @@ namespace
         epub::detail::StoredZipWriter Writer({});
         for (const auto& [Name, Data] : Entries) Writer.Add(Name, Data);
         return Writer.Finish();
+    }
+    // Texts above a few KiB take the form for large ones.
+    struct SmallLimits
+    {
+        RecoveryTextLimits saved_ = RecoveryTextLimits::Current();
+        explicit SmallLimits(qint64 Minimum = 4096) { RecoveryTextLimits::Current().minimum_ = Minimum; }
+        ~SmallLimits() { RecoveryTextLimits::Current() = saved_; }
+    };
+    QByteArray Lines(qsizetype Bytes)
+    {
+        QByteArray Text; Text.reserve(Bytes + 128);
+        for (int Line = 0; Text.size() < Bytes; ++Line) Text += "2026-12-23 12:00:00 [info] 요청 " + QByteArray::number(Line) + " {ok}\r\n";
+        return Text;
+    }
+    TextInput ReadInput(const QString& Path, const QString& Encoding = {})
+    {
+        // The product reads on a worker thread.
+        auto Result = QtConcurrent::run([=] { return ReadDocumentFile(Path, {}, true, {}, {}, {}, {}, false, Encoding); }).result();
+        return Result.HasValue() ? Result.Value() : TextInput{};
+    }
+    // A document as an editor window keeps it.
+    struct LargeDocument
+    {
+        QString id_ = Id(), path_;
+        TextInput input_;
+        std::optional<TextSnapshot> text_;
+        std::shared_ptr<RecoveryTextState> state_ = std::make_shared<RecoveryTextState>();
+        std::uint64_t revision_ = 0;
+        LargeDocument() = default;
+        LargeDocument(const QString& Path, const QByteArray& Content, const QString& Encoding = {}) : path_(Path)
+        {
+            if (Put(Path, Content)) input_ = ReadInput(Path, Encoding);
+            text_ = input_.textSnapshot_;
+        }
+        // Like an editor, never cuts a character in two.
+        void Edit(std::size_t Position, std::size_t Removed, const std::string& Added)
+        {
+            const auto Whole = [this](std::size_t At) {
+                while (At && At < text_->Size() && (static_cast<unsigned char>(text_->PieceAt(At).bytes_[At - text_->PieceAt(At).start_]) & 0xc0) == 0x80) --At;
+                return At;
+            };
+            const auto From = Whole(Position), To = Whole(Position + Removed);
+            text_ = text_->Replace(From, To - From, Added);
+        }
+        RecoverySnapshot Record()
+        {
+            RecoverySnapshot Item; Item.document_.id_ = id_.toStdString(); Item.document_.revision_ = ++revision_;
+            Item.document_.source_.localPath_ = path_.toStdString();
+            TextRecoveryState State; State.encoding_ = input_.encoding_.toStdString(); State.bom_ = input_.bom_; State.lineEnding_ = "CRLF";
+            Item.text_ = State; Item.native_ = text_; Item.textState_ = state_;
+            Item.original_ = RecoveryOriginal{path_.toStdString(), input_.hash_.toHex().toStdString(), input_.encoding_.toStdString(), input_.bom_,
+                input_.source_.size_, input_.source_.modifiedUtcMs_, *input_.textSnapshot_};
+            return Item;
+        }
+    };
+    bool PutLog(const QString& Path, qint64 Size)
+    {
+        QFile File(Path); if (!File.open(QIODevice::WriteOnly)) return false;
+        for (quint32 Line = 0; File.size() < Size;) {
+            QByteArray Block;
+            while (Block.size() < 4 << 20) { ++Line; Block += "2026-12-23 12:00:00 [info] request " + QByteArray::number(Line * 2654435761u) + " done in " + QByteArray::number(Line % 977) + " ms\n"; }
+            if (File.write(Block) != Block.size() || !File.flush()) return false;
+        }
+        return true;
+    }
+    QStringList Files(const QString& Root, const char* Pattern) { return QDir(Root).entryList({QString::fromLatin1(Pattern)}, QDir::Files, QDir::Name); }
+    std::string Code(const hc::storage::Result<RecoverySnapshot>& Result) { return Result.HasValue() ? std::string("restored") : Result.Failure().code_; }
+    // Changes one byte in the middle of the file and keeps its size and time.
+    bool Damage(const QString& Path)
+    {
+        const QFileInfo Info(Path); const auto Time = Info.lastModified(); auto Data = Bytes(Path); if (Data.isEmpty()) return false;
+        const auto At = Data.size() * 2 / 3; Data[At] = char(Data[At] ^ 0x55);
+        if (!Put(Path, Data)) return false;
+        QFile File(Path); return File.open(QIODevice::ReadWrite) && File.setFileTime(Time, QFileDevice::FileModificationTime);
+    }
+    QJsonObject Only(DocumentWorkspaceWidget& Widget) { return Widget.Snapshot()["documents"].toArray().first().toObject(); }
+    bool Opened(DocumentWorkspaceWidget& Widget)
+    {
+        return Widget.IsIdle() && Widget.Snapshot()["documents"].toArray().size() == 1 && !Only(Widget)["loading"].toBool() && Only(Widget)["error"].toString().isEmpty();
+    }
+    ScintillaQtDirectBackend* Backend(DocumentWorkspaceWidget& Widget)
+    {
+        auto* View = Widget.findChild<QTextView*>(); return View ? static_cast<ScintillaQtDirectBackend*>(View->Backend()) : nullptr;
+    }
+    void Insert(DocumentWorkspaceWidget& Widget, qint64 Position, const QByteArray& Text)
+    { Backend(Widget)->Send(SCI_INSERTTEXT, quintptr(Position), reinterpret_cast<qintptr>(Text.constData())); }
+    QByteArray ViewSettings(bool HotExit, bool Periodic)
+    {
+        return QByteArray(R"({"schemaVersion":2,"documentViews":{"textView":{"hotExitPolicyVersion":1,"hotExitEnabled":)") + (HotExit ? "true" : "false")
+            + R"(,"recoveryEnabled":)" + (Periodic ? "true" : "false") + "}}}";
     }
 }
 
@@ -475,6 +576,436 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(Started.count(), 1, 5000);
         QTRY_VERIFY_WITH_TIMEOUT(Finished.count() >= 1, 15000);
         QLockFile After(Lock); QVERIFY(After.tryLock());   // released when the build ended
+    }
+
+    // ── Large texts: a shared base file and a list of edits ──
+    void largeTextGenerations()
+    {
+        SmallLimits Limits; QTemporaryDir Temp; const auto Root = Temp.filePath("recovery"); DocumentRecoveryStore Store(Root);
+        const auto Content = Lines(300'000); LargeDocument Document(Temp.filePath("a.txt"), Content); QVERIFY(Document.text_);
+        Document.Edit(1000, 0, "first");
+        const auto First = Store.Store(Document.Record()); QVERIFY(First.HasValue());
+        // The edits are safe at once; the base follows.
+        QCOMPARE(Files(Root, "*.hcedits").size(), 1); QCOMPARE(Files(Root, "*.hcbase").size(), 0);
+        QVERIFY(!Document.state_->Complete());
+        QVERIFY(QFileInfo(QString::fromStdString(First.Value().snapshotPath_)).size() < 4096);
+        QVERIFY(QFileInfo(Root + "/" + Files(Root, "*.hcedits").first()).size() < 200);
+        QVERIFY(!First.Value().native_ && !First.Value().textState_);
+        const auto Listed = Store.List(); QVERIFY(Listed.HasValue()); QCOMPARE(Listed.Value().size(), std::size_t(1));
+        QVERIFY(Listed.Value().front().files_ && !Listed.Value().front().native_ && Listed.Value().front().bytes_.empty());
+        QVERIFY(Store.CompleteText(Document.state_).HasValue());
+        QVERIFY(Document.state_->Complete()); QCOMPARE(Files(Root, "*.hcbase").size(), 1);
+        const auto Base = Files(Root, "*.hcbase").first();
+        std::vector<std::string> Texts{Document.text_->Bytes()}, Paths{First.Value().snapshotPath_};
+        for (int Step = 0; Step < 4; ++Step) {
+            Document.Edit(2000 * std::size_t(Step + 1), 10, "편집 " + std::to_string(Step));
+            const auto Stored = Store.Store(Document.Record()); QVERIFY(Stored.HasValue());
+            Texts.push_back(Document.text_->Bytes()); Paths.push_back(Stored.Value().snapshotPath_);
+        }
+        // Three generations share the base, each restores its own text without the original.
+        QCOMPARE(Files(Root, "*.hcedits").size(), 3); QCOMPARE(Files(Root, "*.snapshot.json").size(), 3); QCOMPARE(Files(Root, "*.hcbase"), QStringList{Base});
+        QVERIFY(QFile::remove(Document.path_));
+        for (std::size_t At = 2; At < 5; ++At) {
+            const auto Restored = Store.Restore(Paths[At]); QCOMPARE(Code(Restored), std::string("restored"));
+            QVERIFY(Restored.Value().native_ && !Restored.Value().olderGeneration_); QVERIFY(Restored.Value().native_->Bytes() == Texts[At]);
+        }
+        // The P0 alias names the newest text too.
+        const auto Alias = Store.Restore((Root + "/" + Document.id_ + ".json").toStdString()); QVERIFY(Alias.HasValue()); QVERIFY(Alias.Value().native_->Bytes() == Texts[4]);
+        // Saved: the records go, the base stays for the next edits of the open document.
+        QVERIFY(Store.RemoveThrough(Document.id_.toStdString(), 1, Document.revision_).HasValue());
+        QCOMPARE(Files(Root, "*.hcedits").size(), 0); QCOMPARE(Files(Root, "*.snapshot.json").size(), 0); QCOMPARE(Files(Root, "*.hcbase"), QStringList{Base});
+        Document.Edit(50, 0, "after saving"); const auto Later = Store.Store(Document.Record()); QVERIFY(Later.HasValue());
+        QCOMPARE(Files(Root, "*.hcbase"), QStringList{Base});
+        QVERIFY(Store.Restore(Later.Value().snapshotPath_).Value().native_->Bytes() == Document.text_->Bytes());
+        // Closed: nothing is left.
+        Document.state_->Close(); QVERIFY(Store.RemoveThrough(Document.id_.toStdString(), 1, Document.revision_).HasValue());
+        QCOMPARE(Files(Root, "*.hcbase").size() + Files(Root, "*.hcedits").size() + Files(Root, "*.snapshot.json").size(), 0);
+    }
+    void largeTextWithoutBase()
+    {
+        SmallLimits Limits; QTemporaryDir Temp; const auto Root = Temp.filePath("recovery"); DocumentRecoveryStore Store(Root);
+        const auto Content = Lines(300'000);
+        // The program ended before the base was written: the original serves while it is the same file.
+        LargeDocument Document(Temp.filePath("a.txt"), Content); Document.Edit(1000, 7, "edited");
+        const auto Stored = Store.Store(Document.Record()); QVERIFY(Stored.HasValue()); QCOMPARE(Files(Root, "*.hcbase").size(), 0);
+        auto Restored = Store.Restore(Stored.Value().snapshotPath_); QCOMPARE(Code(Restored), std::string("restored"));
+        QVERIFY(Restored.Value().native_->Bytes() == Document.text_->Bytes());
+        QVERIFY(Damage(Document.path_));        // same size and time, other content
+        QCOMPARE(Code(Store.Restore(Stored.Value().snapshotPath_)), std::string("document-recovery-original-lost"));
+        QVERIFY(Put(Document.path_, Content + "more"));
+        QCOMPARE(Code(Store.Restore(Stored.Value().snapshotPath_)), std::string("document-recovery-original-lost"));
+        QVERIFY(QFile::remove(Document.path_));
+        QCOMPARE(Code(Store.Restore(Stored.Value().snapshotPath_)), std::string("document-recovery-original-lost"));
+        // An original that changed before the first record cannot stand in: the record brings its base along.
+        LargeDocument Changed(Temp.filePath("b.txt"), Content); Changed.Edit(5, 0, "x"); QVERIFY(Put(Changed.path_, "replaced"));
+        const auto Alone = Store.Store(Changed.Record()); QVERIFY(Alone.HasValue());
+        QVERIFY(Changed.state_->Complete()); QCOMPARE(Files(Root, "*.hcbase").size(), 1);
+        QVERIFY(Store.Restore(Alone.Value().snapshotPath_).Value().native_->Bytes() == Changed.text_->Bytes());
+        // Nobody continues a record without a state: complete at once.
+        LargeDocument Single(Temp.filePath("c.txt"), Content); auto Record = Single.Record(); Record.textState_.reset();
+        const auto Complete = Store.Store(std::move(Record)); QVERIFY(Complete.HasValue()); QVERIFY(QFile::remove(Single.path_));
+        QVERIFY(Store.Restore(Complete.Value().snapshotPath_).Value().native_->Bytes() == Content.toStdString());
+    }
+    void largeTextEncodings_data()
+    {
+        QTest::addColumn<QString>("Encoding"); QTest::addColumn<bool>("Bom");
+        QTest::newRow("utf-8-bom") << "UTF-8" << true; QTest::newRow("cp949") << "CP949" << false;
+        QTest::newRow("utf-16le") << "UTF-16LE" << true; QTest::newRow("utf-16be") << "UTF-16BE" << true;
+    }
+    void largeTextEncodings()
+    {
+        QFETCH(QString, Encoding); QFETCH(bool, Bom);
+        SmallLimits Limits; QTemporaryDir Temp; const auto Root = Temp.filePath("recovery"); DocumentRecoveryStore Store(Root);
+        const auto Utf8 = Lines(200'000);
+        const auto Raw = QByteArray::fromStdString(MakeDocumentTextSnapshot(Utf8.toStdString(), Encoding, Bom).SerializedBytes()); QVERIFY(!Raw.isEmpty());
+        LargeDocument Document(Temp.filePath("a.txt"), Raw, Encoding);
+        QVERIFY(Document.text_); QCOMPARE(CanonicalEncodingName(Document.input_.encoding_), CanonicalEncodingName(Encoding)); QCOMPARE(Document.input_.bom_, Bom);
+        Document.Edit(27, 6, "가나다"); Document.Edit(Document.text_->Size(), 0, "\r\n끝");
+        const auto Expected = Document.text_->SerializedBytes(); QVERIFY(Document.text_->SerializationError().empty());
+        const auto Stored = Store.Store(Document.Record()); QVERIFY(Stored.HasValue());
+        const auto Check = [&](const char* Step) {
+            const auto Restored = Store.Restore(Stored.Value().snapshotPath_); QVERIFY2(Restored.HasValue(), qPrintable(QString("%1: %2").arg(Step, QString::fromStdString(Code(Restored)))));
+            QVERIFY2(Restored.Value().native_->Bytes() == Document.text_->Bytes(), Step);
+            // What a save would write is the same as well.
+            QVERIFY2(Restored.Value().native_->SerializedBytes() == Expected, Step);
+            QCOMPARE(Restored.Value().text_->encoding_, Document.input_.encoding_.toStdString()); QCOMPARE(Restored.Value().text_->bom_, Bom);
+        };
+        QCOMPARE(Files(Root, "*.hcbase").size(), 0); Check("original");
+        QVERIFY(Store.CompleteText(Document.state_).HasValue()); QVERIFY(QFile::remove(Document.path_)); Check("base");
+        // A document that another program saves is recorded without editor state; its file bytes come back.
+        LargeDocument Brokered = Document; Brokered.id_ = Id(); Brokered.state_ = std::make_shared<RecoveryTextState>();
+        auto Record = Brokered.Record(); Record.text_.reset(); Record.nativeEncoding_ = Document.input_.encoding_.toStdString(); Record.nativeBom_ = Bom;
+        const auto Kept = Store.Store(std::move(Record)); QVERIFY(Kept.HasValue());
+        const auto Back = Store.Restore(Kept.Value().snapshotPath_); QCOMPARE(Code(Back), std::string("restored")); QVERIFY(!Back.Value().text_);
+        QVERIFY(Back.Value().native_->SerializedBytes() == Expected);
+    }
+    void largeTextDamage()
+    {
+        SmallLimits Limits; QTemporaryDir Temp; const auto Root = Temp.filePath("recovery"); DocumentRecoveryStore Store(Root);
+        LargeDocument Document(Temp.filePath("a.txt"), Lines(300'000));
+        const auto Next = [&](const std::string& Text) { Document.Edit(100, 0, Text); return Store.Store(Document.Record()).Value(); };
+        static_cast<void>(Next("one")); const auto Two = Next("two"); const auto TwoText = Document.text_->Bytes(); const auto Three = Next("three");
+        QVERIFY(Store.CompleteText(Document.state_).HasValue());
+        const auto Edits = [&](const RecoverySnapshot& Record) { return Root + "/" + QString::fromStdString(Record.files_->edits_); };
+        QVERIFY(Damage(Edits(Three)));
+        auto Restored = Store.Restore(Three.snapshotPath_); QCOMPARE(Code(Restored), std::string("restored"));
+        QVERIFY(Restored.Value().olderGeneration_); QVERIFY(Restored.Value().native_->Bytes() == TwoText);
+        // Removing what was restored removes the damaged record with it.
+        QCOMPARE(Restored.Value().document_.revision_, Three.document_.revision_);
+        // A record that lost part of its files is passed over in the list.
+        QVERIFY(Put(Edits(Three), Bytes(Edits(Three)).chopped(4)));
+        auto Listed = Store.List(); QVERIFY(Listed.HasValue()); QCOMPARE(Listed.Value().size(), std::size_t(1));
+        QCOMPARE(Listed.Value().front().document_.revision_, Two.document_.revision_);
+        // A damaged base: the unchanged original replaces it, without one the error is clear.
+        const auto BasePath = Root + "/" + Files(Root, "*.hcbase").first(); Document.state_->Close();
+        QVERIFY(Damage(BasePath)); Restored = Store.Restore(Two.snapshotPath_); QCOMPARE(Code(Restored), std::string("restored"));
+        QVERIFY(Restored.Value().native_->Bytes() == TwoText);
+        QVERIFY(QFile::remove(Document.path_)); QCOMPARE(Code(Store.Restore(Two.snapshotPath_)), std::string("document-recovery-damaged"));
+        QVERIFY(Put(BasePath, Bytes(BasePath).first(1000))); QCOMPARE(Code(Store.Restore(Two.snapshotPath_)), std::string("document-recovery-damaged"));
+        QVERIFY(Put(BasePath, {})); QCOMPARE(Code(Store.Restore(Two.snapshotPath_)), std::string("document-recovery-damaged"));
+        QVERIFY(QFile::remove(BasePath)); QVERIFY(!Store.Restore(Two.snapshotPath_).HasValue());
+    }
+    void largeTextInterruptedWrites()
+    {
+        SmallLimits Limits; QTemporaryDir Temp; const auto Root = Temp.filePath("recovery"); DocumentRecoveryStore Store(Root);
+        LargeDocument Document(Temp.filePath("a.txt"), Lines(300'000)); Document.Edit(10, 0, "kept");
+        const auto Stored = Store.Store(Document.Record()).Value(); QVERIFY(Store.CompleteText(Document.state_).HasValue());
+        const auto Expected = Document.text_->Bytes(); const auto Base = Files(Root, "*.hcbase").first();
+        // Ended while the next record was written: edits, or edits and header, without an index entry; unfinished temporaries.
+        const auto Orphan = Document.id_ + "-9-" + Id();
+        QVERIFY(QFile::copy(Root + "/" + QString::fromStdString(Stored.files_->edits_), Root + "/" + Orphan + ".hcedits"));
+        QVERIFY(Put(Root + "/" + Document.id_ + "-" + Id() + ".hcbase.AbCdEf", "HCBASE1\n"));
+        QVERIFY(Put(Root + "/" + Document.id_ + "-10-" + Id() + ".hcedits.AbCdEf", "HCEDITS1"));
+        const auto LostBase = Id() + "-" + Id() + ".hcbase"; QVERIFY(QFile::copy(Root + "/" + Base, Root + "/" + LostBase));
+        Document.state_->Close(); QVERIFY(QFile::remove(Document.path_));
+        auto Listed = Store.List(); QVERIFY(Listed.HasValue()); QCOMPARE(Listed.Value().size(), std::size_t(1));
+        QVERIFY(Store.Restore(Listed.Value().front().snapshotPath_).Value().native_->Bytes() == Expected);
+        // Young leftovers may belong to a write that is under way; old ones go, what a record needs stays.
+        recovery::Policy Settings; Settings.retentionDays_ = 30;
+        recovery::Purge(Root, Settings, QDateTime::currentDateTime(), recovery::PurgeScope::Startup);
+        QVERIFY(QFileInfo::exists(Root + "/" + Orphan + ".hcedits"));
+        for (const auto& Name : QDir(Root).entryList({"*.hc*"}, QDir::Files)) QVERIFY(Age(Root + "/" + Name, 3));
+        recovery::Purge(Root, Settings, QDateTime::currentDateTime(), recovery::PurgeScope::Startup);
+        QCOMPARE(QDir(Root).entryList({"*.hc*"}, QDir::Files, QDir::Name), (QStringList{QString::fromStdString(Stored.files_->edits_), Base}));
+        QVERIFY(Store.Restore(Stored.snapshotPath_).Value().native_->Bytes() == Expected);
+    }
+    void largeTextBaseIsHeldWhileOpen()
+    {
+        SmallLimits Limits; QTemporaryDir Temp; const auto Root = Temp.filePath("recovery"); DocumentRecoveryStore Store(Root);
+        LargeDocument Document(Temp.filePath("a.txt"), Lines(100'000)); Document.Edit(10, 0, "x");
+        QVERIFY(Store.Store(Document.Record()).HasValue()); QVERIFY(Store.CompleteText(Document.state_).HasValue());
+        const auto Base = Files(Root, "*.hcbase").first();
+        LargeDocument Other(Temp.filePath("b.txt"), Lines(120'000)); Other.Edit(10, 0, "y"); QVERIFY(Store.Store(Other.Record()).HasValue());
+        // Another window or process cleans up after both: the file of a document that is open stays.
+        QVERIFY(!QFile::remove(Root + "/" + Base));
+        DocumentRecoveryStore Second(Root); QVERIFY(Second.RemoveThrough(Other.id_.toStdString(), 1, 99).HasValue()); QVERIFY(QFileInfo::exists(Root + "/" + Base));
+        static_cast<void>(Second.Drop({Document.id_})); QVERIFY(QFileInfo::exists(Root + "/" + Base));
+        // Cancelled before it finished: no file and no claim to have one.
+        Other.state_->Cancel(); QVERIFY(!Store.CompleteText(Other.state_).HasValue()); QVERIFY(!Other.state_->Complete());
+        QCOMPARE(Files(Root, "*.hcbase"), QStringList{Base}); QCOMPARE(Files(Root, "*.hcbase.*").size(), 0);
+    }
+    void largeTextRebuildsItsBase()
+    {
+        SmallLimits Limits; QTemporaryDir Temp; const auto Root = Temp.filePath("recovery"); DocumentRecoveryStore Store(Root);
+        LargeDocument Document(Temp.filePath("a.txt"), Lines(100'000)); Document.Edit(10, 0, std::string(20'000, 'x'));
+        QVERIFY(Store.Store(Document.Record()).HasValue()); QVERIFY(Store.CompleteText(Document.state_).HasValue());
+        const auto Before = Files(Root, "*.hcbase"); QCOMPARE(Before.size(), 1);
+        // More than a quarter is new: that text becomes the base, and the old base stays while a generation needs it.
+        Document.Edit(50'000, 0, std::string(20'000, 'y')); const auto Rebuilt = Store.Store(Document.Record()); QVERIFY(Rebuilt.HasValue());
+        QCOMPARE(Files(Root, "*.hcbase").size(), 2); QVERIFY(Rebuilt.Value().files_->base_ != Before.first().toStdString());
+        QVERIFY(Rebuilt.Value().files_->editsBytes_ < 200);
+        for (int Step = 0; Step < 3; ++Step) { Document.Edit(0, 1, "z"); QVERIFY(Store.Store(Document.Record()).HasValue()); }
+        QCOMPARE(Files(Root, "*.hcbase"), QStringList{QString::fromStdString(Rebuilt.Value().files_->base_)});
+        QVERIFY(QFile::remove(Document.path_));
+        // Random edits, compared with a plain string.
+        std::mt19937 Random(1223); auto Expected = Document.text_->Bytes();
+        for (int Step = 0; Step < 60; ++Step) {
+            const auto At = std::size_t(Random() % Expected.size()), Removed = std::min<std::size_t>(Random() % 3000, Expected.size() - At);
+            std::string Added(Random() % 3000, 'a'); for (auto& Byte : Added) Byte = char('a' + Random() % 26);
+            // Keep whole characters: the texts are compared after a round trip through UTF-8 checks.
+            const auto Inside = [&](std::size_t Position) { return Position < Expected.size() && (static_cast<unsigned char>(Expected[Position]) & 0xc0) == 0x80; };
+            if (Inside(At) || Inside(At + Removed)) continue;
+            Expected.replace(At, Removed, Added); Document.Edit(At, Removed, Added);
+            const auto Stored = Store.Store(Document.Record()); QVERIFY(Stored.HasValue());
+            const auto Restored = Store.Restore(Stored.Value().snapshotPath_); QCOMPARE(Code(Restored), std::string("restored")); QVERIFY(!Restored.Value().olderGeneration_);
+            QVERIFY(Restored.Value().native_->Bytes() == Expected);
+        }
+    }
+    // Versions before schema 5 meet the same folder: they list by index entry and skip schemas they do not know.
+    void largeTextAndOlderVersions()
+    {
+        SmallLimits Limits; QTemporaryDir Temp; const auto Root = Temp.filePath("recovery"); DocumentRecoveryStore Store(Root);
+        LargeDocument Document(Temp.filePath("a.txt"), Lines(100'000)); Document.Edit(10, 0, "x");
+        QVERIFY(Store.Store(Document.Record()).HasValue()); QVERIFY(Store.CompleteText(Document.state_).HasValue());
+        const auto Small = Store.Store(Snapshot(Id(), "small")); QVERIFY(Small.HasValue());
+        const auto Entries = QJsonDocument::fromJson(Bytes(Root + "/index.json")).object()["entries"].toArray(); QCOMPARE(Entries.size(), 2);
+        for (const auto& Value : Entries) {
+            const auto Item = Value.toObject(); QCOMPARE(Item.size(), 4);
+            QVERIFY(QRegularExpression("^" + Item["documentId"].toString() + "-\\d+-[0-9a-f]{32}\\.snapshot\\.json$").match(Item["path"].toString()).hasMatch());
+            const auto Header = QJsonDocument::fromJson(Bytes(Root + "/" + Item["path"].toString())).object();
+            const bool Large = Item["documentId"].toString() == Document.id_;
+            QCOMPARE(Header["schemaVersion"].toInt(), Large ? 5 : 4); QCOMPARE(Header.contains("bytes"), !Large);
+        }
+        // Records of the older form stay readable next to the new ones.
+        QCOMPARE(Ids(Store).size(), 2); QCOMPARE(Store.Restore(Small.Value().snapshotPath_).Value().bytes_, std::string("small"));
+        // A text under the limit keeps the old form, whichever way it is handed over.
+        LargeDocument Short(Temp.filePath("b.txt"), "short text"); const auto Plain = Store.Store(Short.Record()); QVERIFY(Plain.HasValue());
+        QVERIFY(!Plain.Value().files_); QCOMPARE(Plain.Value().bytes_, std::string("short text"));
+    }
+    void largeTextInTheRecoveryList()
+    {
+        SmallLimits Limits; QTemporaryDir Temp; const auto Root = Temp.filePath("recovery"); DocumentRecoveryStore Store(Root);
+        const auto Content = Lines(300'000); LargeDocument Document(Temp.filePath("a.txt"), Content);
+        Document.Edit(5, 4, "head"); Document.Edit(Document.text_->Size(), 0, "tail");
+        const auto Stored = Store.Store(Document.Record()).Value(); const auto Expected = QByteArray::fromStdString(Document.text_->Bytes());
+        const auto Listed = [&] { return Store.List().Value().front(); };
+        QCOMPARE(Store.Preview(Listed(), 8193), Expected.first(8193));      // from the original
+        QVERIFY(Store.CompleteText(Document.state_).HasValue()); QVERIFY(QFile::remove(Document.path_));
+        QCOMPARE(Store.Preview(Listed(), 8193), Expected.first(8193)); QCOMPARE(Store.Preview(Listed(), Expected.size() + 5), Expected);
+        qint64 Size = 0; for (const auto& Name : QDir(Root).entryList({"*.hcbase", "*.hcedits", "*.snapshot.json"}, QDir::Files)) Size += QFileInfo(Root + "/" + Name).size();
+        const auto Items = recovery::ListItems(Root, {}, QDateTime::currentDateTime()); QCOMPARE(Items.size(), std::size_t(1));
+        QVERIFY(Items.front().bytes_ >= Size); QVERIFY(Items.front().preview_.startsWith(QString::fromUtf8(Expected.first(400))));
+        QCOMPARE(Store.Documents().Value().size(), std::size_t(1)); QVERIFY(Store.Documents().Value().front().bytes_ >= Size);
+        // Another profile folder takes it over with its files.
+        const auto OtherRoot = Temp.filePath("other/recovery"); DocumentRecoveryStore Other(OtherRoot);
+        const auto Imported = Other.ImportFrom(Root, "p"); QVERIFY(Imported.HasValue()); QCOMPARE(Imported.Value(), 1);
+        QVERIFY(Other.Restore(Other.List().Value().front().snapshotPath_).Value().native_->Bytes() == Expected.toStdString());
+        // Expired: every file goes.
+        Document.state_->Close(); for (const auto& Name : QDir(Root).entryList(QDir::Files)) if (Name != "index.lock") QVERIFY(Age(Root + "/" + Name, 40));
+        recovery::Policy Settings; Settings.retentionDays_ = 30; recovery::Purge(Root, Settings, QDateTime::currentDateTime(), recovery::PurgeScope::Expired);
+        QCOMPARE(QDir(Root).entryList({"*.hc*", "*.snapshot.json"}, QDir::Files), QStringList{});
+        QVERIFY(!QFileInfo::exists(QString::fromStdString(Stored.snapshotPath_)));
+    }
+    void positionsPastTheIntegerLimit()
+    {
+        QTemporaryDir Temp; DocumentRecoveryStore Store(Temp.filePath("recovery")); constexpr std::int64_t Far = 5'000'000'000;
+        auto Record = Snapshot(Id(), "0123456789"); Record.text_->caret_ = Far; Record.text_->anchor_ = 4; Record.text_->xOffset_ = Far;
+        const auto Stored = Store.Store(std::move(Record)); QVERIFY(Stored.HasValue());
+        const auto Header = QJsonDocument::fromJson(Bytes(QString::fromStdString(Stored.Value().snapshotPath_))).object()["text"].toObject();
+        QCOMPARE(Header["caret"].toString(), QString::number(Far));
+        // Read back within the text it belongs to.
+        const auto Read = Store.Read(Stored.Value().snapshotPath_); QVERIFY(Read.HasValue());
+        QCOMPARE(Read.Value().text_->caret_, std::int64_t(10)); QCOMPARE(Read.Value().text_->anchor_, std::int64_t(4)); QCOMPARE(Read.Value().text_->xOffset_, Far);
+    }
+    void largeTextWindow_data()
+    {
+        QTest::addColumn<QString>("Encoding"); QTest::addColumn<bool>("HotExit"); QTest::addColumn<int>("Original");
+        QTest::newRow("ended-original-kept") << "UTF-8" << false << 0;
+        QTest::newRow("ended-original-changed") << "UTF-8" << false << 1;
+        QTest::newRow("ended-original-deleted") << "UTF-8" << false << 2;
+        QTest::newRow("ended-cp949-deleted") << "CP949" << false << 2;
+        QTest::newRow("hotexit-original-kept") << "UTF-8" << true << 0;
+        QTest::newRow("hotexit-original-changed") << "UTF-8" << true << 1;
+        QTest::newRow("hotexit-utf16-kept") << "UTF-16LE" << true << 0;
+        QTest::newRow("hotexit-cp949-deleted") << "CP949" << true << 2;
+    }
+    void largeTextWindow()
+    {
+        QFETCH(QString, Encoding); QFETCH(bool, HotExit); QFETCH(int, Original);
+        SmallLimits Limits; QTemporaryDir Root; const auto Previous = qApp->property("documentViewsConfigDir");
+        qApp->setProperty("documentViewsConfigDir", Root.path()); const auto Reset = qScopeGuard([&] { qApp->setProperty("documentViewsConfigDir", Previous); });
+        QVERIFY(Put(hc::settings::UnifiedConfig::FileName(Root.path()), ViewSettings(HotExit, !HotExit)));
+        const auto RecoveryRoot = Root.filePath("recovery"), Path = Root.filePath("large.txt"); DocumentRecoveryStore Store(RecoveryRoot);
+        const auto Content = Lines(200'000); const bool Bom = Encoding.startsWith("UTF-16");
+        const auto Raw = QByteArray::fromStdString(MakeDocumentTextSnapshot(Content.toStdString(), Encoding, Bom).SerializedBytes());
+        QVERIFY(Put(Path, Raw)); const QByteArray Added = "복구 ";
+        auto Expected = Content; Expected.insert(27, Added); QString WindowId;
+        {
+            auto Widget = std::make_unique<DocumentWorkspaceWidget>(RecoveryRoot); Widget->show();
+            QVERIFY(!Widget->Handle({{"action", "open"}, {"path", Path}}).contains("error")); QTRY_VERIFY_WITH_TIMEOUT(Opened(*Widget), 10000);
+            QCOMPARE(Widget->findChild<QTextView*>()->Content().toUtf8(), Content);
+            Insert(*Widget, 27, Added); Backend(*Widget)->Send(SCI_SETSEL, 40, 50); QTRY_VERIFY(Only(*Widget)["dirty"].toBool());
+            WindowId = Widget->Snapshot()["workspaceId"].toString();
+            if (HotExit) { QVERIFY(!Widget->RequestClose()); QTRY_VERIFY_WITH_TIMEOUT(Widget->RequestClose(), 10000); }
+            else {
+                QTRY_VERIFY_WITH_TIMEOUT(Files(RecoveryRoot, "*.hcbase").size() == 1 && Store.ReadSession(WindowId).HasValue()
+                    && !Store.ReadSession(WindowId).Value()["documents"].toArray().first().toObject()["snapshot"].toString().isEmpty(), 10000);
+                QVERIFY(!Only(*Widget)["recoveryOff"].toBool());
+            }
+            // Not closed: the window ends as in a crash.
+        }
+        QCOMPARE(Files(RecoveryRoot, "*.hcedits").size(), 1); QCOMPARE(Files(RecoveryRoot, "*.hcbase").size(), 1);
+        if (Original == 1) QVERIFY(Put(Path, "replaced")); else if (Original == 2) QVERIFY(QFile::remove(Path));
+        {
+            DocumentWorkspaceWidget Restored(RecoveryRoot); Restored.show(); QVERIFY(Restored.RestoreHotExit(WindowId));
+            QTRY_VERIFY_WITH_TIMEOUT(Restored.Snapshot()["documents"].toArray().size() == 1 && Opened(Restored), 10000);
+            QVERIFY(Only(Restored)["dirty"].toBool()); QCOMPARE(Only(Restored)["canSave"].toBool(), Original == 0);
+            QCOMPARE(Restored.findChild<QTextView*>()->Content().toUtf8(), Expected);
+            QCOMPARE(Backend(Restored)->Send(SCI_GETANCHOR), 40); QCOMPARE(Backend(Restored)->Send(SCI_GETCURRENTPOS), 50);
+            // Nothing of the restore can be undone into another text.
+            QVERIFY(!Backend(Restored)->Send(SCI_CANUNDO));
+            const auto Output = Root.filePath("saved.txt"); const auto DocumentId = Only(Restored)["documentId"].toString();
+            QVERIFY(!Restored.Handle({{"action", "saveAs"}, {"documentId", DocumentId}, {"path", Output}}).contains("error"));
+            QTRY_VERIFY_WITH_TIMEOUT(Restored.IsIdle() && !Only(Restored)["dirty"].toBool(), 10000);
+            QCOMPARE(Bytes(Output), QByteArray::fromStdString(MakeDocumentTextSnapshot(Expected.toStdString(), Encoding, Bom).SerializedBytes()));
+            // Edits after the restore are recorded as well, also once more after the save.
+            if (!HotExit) {
+                Insert(Restored, 0, "!");
+                const auto Found = [&] {
+                    const auto Records = Store.List(); if (!Records.HasValue()) return false;
+                    for (const auto& Record : Records.Value()) if (Record.document_.id_ == DocumentId.toStdString()) {
+                        const auto Text = Store.Restore(Record.snapshotPath_);
+                        return Text.HasValue() && Text.Value().native_ && Text.Value().native_->Bytes() == ("!" + Expected).toStdString();
+                    }
+                    return false;
+                };
+                QTRY_VERIFY_WITH_TIMEOUT(Found(), 10000);
+            }
+        }
+    }
+    void largeTextClosesWithoutLeftovers()
+    {
+        SmallLimits Limits; QTemporaryDir Root; const auto Previous = qApp->property("documentViewsConfigDir");
+        qApp->setProperty("documentViewsConfigDir", Root.path()); const auto Reset = qScopeGuard([&] { qApp->setProperty("documentViewsConfigDir", Previous); });
+        QVERIFY(Put(hc::settings::UnifiedConfig::FileName(Root.path()), ViewSettings(false, true)));
+        const auto RecoveryRoot = Root.filePath("recovery"), Path = Root.filePath("large.txt"); const auto Content = Lines(200'000); QVERIFY(Put(Path, Content));
+        DocumentWorkspaceWidget Widget(RecoveryRoot); Widget.show();
+        QVERIFY(!Widget.Handle({{"action", "open"}, {"path", Path}}).contains("error")); QTRY_VERIFY_WITH_TIMEOUT(Opened(Widget), 10000);
+        const auto DocumentId = Only(Widget)["documentId"].toString();
+        Insert(Widget, 27, "one "); QTRY_COMPARE_WITH_TIMEOUT(Files(RecoveryRoot, "*.hcbase").size(), 1, 10000);
+        // A save ends the records and keeps the base for the next edits, though the file now holds another text.
+        QTRY_VERIFY(Widget.IsIdle()); QVERIFY(!Widget.Handle({{"action", "save"}, {"documentId", DocumentId}}).contains("error"));
+        QTRY_VERIFY_WITH_TIMEOUT(Widget.IsIdle() && !Only(Widget)["dirty"].toBool() && Files(RecoveryRoot, "*.hcedits").isEmpty(), 10000);
+        const auto Base = Files(RecoveryRoot, "*.hcbase"); QCOMPARE(Base.size(), 1);
+        Insert(Widget, 27, "two "); QTRY_VERIFY_WITH_TIMEOUT(!Files(RecoveryRoot, "*.hcedits").isEmpty() && Widget.IsIdle(), 10000); QCOMPARE(Files(RecoveryRoot, "*.hcbase"), Base);
+        DocumentRecoveryStore Store(RecoveryRoot); auto Expected = Content; Expected.insert(27, "two one ");
+        QVERIFY(Store.Restore(Store.List().Value().front().snapshotPath_).Value().native_->Bytes() == Expected.toStdString());
+        QVERIFY(!Widget.Handle({{"action", "close"}, {"documentId", DocumentId}, {"discard", true}}).contains("error"));
+        QTRY_VERIFY_WITH_TIMEOUT(Widget.IsIdle() && Files(RecoveryRoot, "*.hc*").isEmpty(), 10000);
+        QCOMPARE(Files(RecoveryRoot, "*.snapshot.json"), QStringList{});
+    }
+    void failingRecoveryIsShown()
+    {
+        SmallLimits Limits; RecoveryTextLimits::Current().retryFirstMs_ = 100; RecoveryTextLimits::Current().retryLastMs_ = 400;
+        QTemporaryDir Root; const auto Previous = qApp->property("documentViewsConfigDir");
+        qApp->setProperty("documentViewsConfigDir", Root.path()); const auto Reset = qScopeGuard([&] { qApp->setProperty("documentViewsConfigDir", Previous); });
+        QVERIFY(Put(hc::settings::UnifiedConfig::FileName(Root.path()), ViewSettings(false, true)));
+        const auto RecoveryRoot = Root.filePath("recovery"), Path = Root.filePath("large.txt"); QVERIFY(Put(Path, Lines(200'000)));
+        DocumentWorkspaceWidget Widget(RecoveryRoot); Widget.show();
+        QVERIFY(!Widget.Handle({{"action", "open"}, {"path", Path}}).contains("error")); QTRY_VERIFY_WITH_TIMEOUT(Opened(Widget), 10000);
+        // Every record fails while another process keeps the store locked.
+        QLockFile Block(RecoveryRoot + "/index.lock"); QVERIFY(Block.tryLock());
+        Insert(Widget, 0, "x"); QTRY_VERIFY_WITH_TIMEOUT(Only(Widget)["recoveryOff"].toBool(), 10000);
+        // The document itself works on: no error, and it can be saved.
+        QVERIFY(Only(Widget)["error"].toString().isEmpty()); QVERIFY(Only(Widget)["canSave"].toBool());
+        const auto Shown = [&] {
+            for (const auto* Label : Widget.findChildren<QLabel*>()) if (Label->text().contains(QString::fromUtf8("복구 꺼짐"))) return true;
+            for (const auto* Button : Widget.findChildren<QAbstractButton*>()) if (Button->text().contains(QString::fromUtf8("복구 꺼짐"))) return true;
+            return false;
+        };
+        QTRY_VERIFY_WITH_TIMEOUT(Shown(), 5000);
+        QTest::qWait(1500); QVERIFY(Only(Widget)["recoveryOff"].toBool()); QCOMPARE(Files(RecoveryRoot, "*.snapshot.json").size(), 0);
+        Block.unlock();
+        QTRY_VERIFY_WITH_TIMEOUT(!Only(Widget)["recoveryOff"].toBool() && Files(RecoveryRoot, "*.hcedits").size() == 1, 10000);
+        QTRY_VERIFY_WITH_TIMEOUT(!Shown(), 5000);
+    }
+    // HC_LARGE_TEXT_TESTS=1: a text that no QString or QByteArray round trip could bring back, in a window.
+    void largeTextPastTwoGiB()
+    {
+        if (!qEnvironmentVariableIntValue("HC_LARGE_TEXT_TESTS")) QSKIP("set HC_LARGE_TEXT_TESTS=1");
+        QTemporaryDir Root; const auto Previous = qApp->property("documentViewsConfigDir");
+        qApp->setProperty("documentViewsConfigDir", Root.path()); const auto Reset = qScopeGuard([&] { qApp->setProperty("documentViewsConfigDir", Previous); });
+        QVERIFY(Put(hc::settings::UnifiedConfig::FileName(Root.path()), ViewSettings(true, false)));
+        const auto RecoveryRoot = Root.filePath("recovery"), Path = Root.filePath("large.log"); DocumentRecoveryStore Store(RecoveryRoot);
+        constexpr qint64 Boundary = 1LL << 31; QVERIFY(PutLog(Path, Boundary + (64 << 20)));
+        const QByteArray Mark = "past the boundary"; const auto Window = Id(); std::size_t Length = 0; std::uint64_t Hash = 0;
+        {
+            LargeDocument Document; Document.path_ = Path; Document.input_ = ReadInput(Path); Document.text_ = Document.input_.textSnapshot_; Document.input_.loaded_.reset();
+            QVERIFY(Document.text_); Document.Edit(Boundary + 1000, 0, Mark.toStdString()); Length = Document.text_->Size(); Hash = Document.text_->ContentHash();
+            auto Record = Document.Record(); Record.text_->lineEnding_ = "LF"; Record.text_->anchor_ = Boundary + 1000; Record.text_->caret_ = Boundary + 1000 + Mark.size();
+            const auto Stored = Store.Store(std::move(Record)); QVERIFY(Stored.HasValue()); QVERIFY(Store.CompleteText(Document.state_).HasValue());
+            QVERIFY(Store.StoreSession(Window, {{"cleanShutdown", true}, {"documents", QJsonArray{Item(Stored.Value(), Path)}}}).HasValue());
+        }
+        QVERIFY(QFile::remove(Path));
+        DocumentWorkspaceWidget Restored(RecoveryRoot); Restored.show(); QElapsedTimer Clock; Clock.start(); QVERIFY(Restored.RestoreHotExit(Window));
+        QTRY_VERIFY_WITH_TIMEOUT(Restored.Snapshot()["documents"].toArray().size() == 1 && Opened(Restored), 60000);
+        qInfo("window restored after %lld ms", static_cast<long long>(Clock.elapsed()));
+        QVERIFY(Only(Restored)["dirty"].toBool()); QCOMPARE(Backend(Restored)->documentLength(), qint64(Length));
+        QCOMPARE(Backend(Restored)->textRangeUtf8(Boundary + 1000, Boundary + 1000 + Mark.size()), Mark);
+        QCOMPARE(Backend(Restored)->Send(SCI_GETANCHOR), Boundary + 1000); QCOMPARE(Backend(Restored)->Send(SCI_GETCURRENTPOS), Boundary + 1000 + Mark.size());
+        QVERIFY(Backend(Restored)->CaptureTextSnapshot().ContentHash() == Hash);
+    }
+    // HC_LARGE_TEXT_TESTS=1: the cost of a record in a document of 1 GiB.
+    void largeTextCost()
+    {
+        if (!qEnvironmentVariableIntValue("HC_LARGE_TEXT_TESTS")) QSKIP("set HC_LARGE_TEXT_TESTS=1");
+        QTemporaryDir Temp; const auto Root = Temp.filePath("recovery"), Path = Temp.filePath("large.log"); DocumentRecoveryStore Store(Root);
+        constexpr qint64 Size = 1LL << 30; QVERIFY(PutLog(Path, Size));
+        const auto Private = [] { PROCESS_MEMORY_COUNTERS_EX Counters{}; GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&Counters), sizeof(Counters)); return qint64(Counters.PrivateUsage); };
+        // Runs Work and returns its peak of additional private memory, sampled every millisecond.
+        const auto Peak = [&](const std::function<void()>& Work) {
+            const auto Before = Private(); std::atomic<qint64> Highest = Before; std::atomic<bool> Done = false;
+            std::thread Sampler([&] { while (!Done) { Highest = std::max<qint64>(Highest, Private()); std::this_thread::sleep_for(std::chrono::milliseconds(1)); } });
+            Work(); Done = true; Sampler.join(); return Highest - Before;
+        };
+        LargeDocument Document; Document.path_ = Path; Document.input_ = ReadInput(Path); Document.text_ = Document.input_.textSnapshot_;
+        Document.input_.loaded_.reset(); QVERIFY(Document.text_); QVERIFY(Document.text_->Size() >= std::size_t(Size));
+        const auto Report = [](const char* Name, qint64 Milliseconds, qint64 Memory, quint64 Written) {
+            qInfo("%s: %lld ms, private +%.1f MiB, files %.1f KiB", Name, static_cast<long long>(Milliseconds), Memory / 1048576.0, Written / 1024.0);
+        };
+        const auto Sizes = [](const RecoverySnapshot& Record) { return Record.files_->editsBytes_ + quint64(QFileInfo(QString::fromStdString(Record.snapshotPath_)).size()) * 2; };
+        QElapsedTimer Clock; std::optional<RecoverySnapshot> Stored;
+        const auto Keep = [&] { auto Result = Store.Store(Document.Record()); if (Result.HasValue()) Stored = std::move(Result.Value()); };
+        Document.Edit(Size / 2, 1, "x"); Clock.start(); auto Memory = Peak(Keep); QVERIFY(Stored); Report("first record", Clock.elapsed(), Memory, Sizes(*Stored));
+        QVERIFY(Memory < 64 << 20); QVERIFY(Sizes(*Stored) < 1 << 20);
+        bool Written = false; Clock.start(); Memory = Peak([&] { Written = Store.CompleteText(Document.state_).HasValue(); }); QVERIFY(Written);
+        Report("base", Clock.elapsed(), Memory, quint64(QFileInfo(Root + "/" + Files(Root, "*.hcbase").first()).size())); QVERIFY(Memory < 64 << 20);
+        Document.Edit(Size / 3, 1, "y"); Stored.reset(); Clock.start(); Memory = Peak(Keep); QVERIFY(Stored); Report("later record", Clock.elapsed(), Memory, Sizes(*Stored));
+        QVERIFY(Memory < 64 << 20); QVERIFY(Sizes(*Stored) < 1 << 20);
+        for (int Edit = 0; Edit < 1000; ++Edit) Document.Edit(std::size_t(Edit) * 1'000'000, 1, "z");
+        Stored.reset(); Clock.start(); Memory = Peak(Keep); QVERIFY(Stored); Report("record of 1000 edits", Clock.elapsed(), Memory, Sizes(*Stored));
+        QVERIFY(Memory < 64 << 20); QVERIFY(Sizes(*Stored) < 1 << 20);
+        QVERIFY(QFile::remove(Path));
+        hc::storage::Result<RecoverySnapshot> Restored = hc::storage::Error{};
+        Clock.start(); Memory = Peak([&] { Restored = Store.Restore(Stored->snapshotPath_); }); QCOMPARE(Code(Restored), std::string("restored"));
+        Report("restore", Clock.elapsed(), Memory, 0); QVERIFY(Memory < 256 << 20);
+        QVERIFY(Restored.Value().native_->ContentHash() == Document.text_->ContentHash()); QCOMPARE(Restored.Value().native_->Size(), Document.text_->Size());
+        std::size_t At = 0; bool Same = true;
+        for (; Same && At < Document.text_->Size(); At += 64 << 20) {
+            std::string Left, Right; Document.text_->ForEachRange(At, 64 << 20, [&](std::string_view Part) { Left += Part; });
+            Restored.Value().native_->ForEachRange(At, 64 << 20, [&](std::string_view Part) { Right += Part; }); Same = Left == Right;
+        }
+        QVERIFY(Same);
     }
 };
 

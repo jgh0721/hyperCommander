@@ -16,8 +16,8 @@ public:
         int lineCount = 1;
         int currentLine = 1;
         int currentColumn = 1;
-        int characterCount = 0;
-        int selectedCharacterCount = 0;
+        qint64 characterCount = 0;
+        qint64 selectedCharacterCount = 0;
     };
 
     QString language() const { return m_language; }

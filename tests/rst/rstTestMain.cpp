@@ -19,6 +19,8 @@ QList< QObject* >& registry()
 
 int main( int argc, char** argv )
 {
+    if( QByteArray( argv[ 0 ] ).toLower().endsWith( "python.exe" ) )
+        return hc::rst::tests::fakePython( argc, argv );
     // 프로세스 정리 시험의 자식은 창 없이 기다리기만 한다.
     for( int index = 1; index < argc; ++index )
     {

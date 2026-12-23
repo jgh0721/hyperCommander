@@ -3,6 +3,7 @@
 /// 모듈
 #include "documentStatusBar.hpp"
 #include "documentToolPanel.hpp"
+#include "previewLimits.hpp"
 #include "rst/rstOutlineService.hpp"
 #include "rst/sphinxDiagnostics.hpp"
 
@@ -142,7 +143,7 @@ namespace hc::document
         void                            hideEvent( QHideEvent* Event ) override;
 
     private:
-        enum class Banner { None, MissingPackages, BuildFailed, PreviewStopped, OtherPage, Note };
+        enum class Banner { None, MissingPackages, BuildFailed, PreviewStopped, OtherPage, Note, TooLarge };
 
         [[nodiscard]] bool              isActive() const;
         /// 조율자의 활성 문서를 이 보기로 한다. 보이지 않으면 아무것도 하지 않는다.
@@ -162,6 +163,10 @@ namespace hc::document
         void                            showBanner( Banner Kind, const QString& Text, const QStringList& Buttons = {} );
         void                            hideBanner( Banner Kind );
         void                            bannerButton( int Index );
+        /// A held preview leaves only the source, so its banner is above the document and not in the preview.
+        void                            placeBanner( bool AboveDocument );
+        /// Shows the source and the reason while the size of the document keeps the preview from being built.
+        void                            applyPreviewUpdate();
 
         // 개요
         void                            fillDocumentOutline();
@@ -259,6 +264,15 @@ namespace hc::document
         bool                            projectBuilding_ = false;
         double                          zoom_ = 1;
         QTimer                          focusPoll_, bannerTimer_;
+
+        // Preview of a large document ( PreviewLimits ).
+        PreviewUpdate                   previewUpdate_ = PreviewUpdate::Automatic;
+        /// The shown page is older than the text and waits for the user.
+        bool                            previewStale_ = false;
+        /// The user asked for the preview; it stays open while it has no page yet.
+        bool                            previewRequested_ = false;
+        QString                         modeBeforeHold_;
+        QTimer                          holdTimer_;
 
         // 전체 화면에 들어가기 전의 모습.
         bool                            previewOnly_ = false;

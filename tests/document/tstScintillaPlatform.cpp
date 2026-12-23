@@ -6,6 +6,7 @@
 #include <QFontDatabase>
 #include <QClipboard>
 #include <QCryptographicHash>
+#include <QDropEvent>
 #include <QInputMethodEvent>
 #include <QStringList>
 #include <QTest>
@@ -14,6 +15,7 @@
 #include <Scintilla.h>
 #include <PlatQt.h>
 
+#include "thirdparty/scintilla-qt/FileBackedScrapStack.h"
 #include "thirdparty/scintilla-qt/PlatQtMetrics.hpp"
 #if defined(_M_X64) && !defined(_M_ARM64EC)
 #include "thirdparty/scintilla-qt/LineEndScan.hpp"
@@ -25,7 +27,11 @@
 #include <QScopeGuard>
 
 #include <algorithm>
+#include <atomic>
 #include <cstring>
+#include <random>
+#include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -55,6 +61,13 @@ class ScintillaTextMetricsTest : public QObject
 private slots:
     void lineEndMasksMatchScalar();
     void bulkInsertionLineStarts();
+    void scrapStackMatchesOneString_data();
+    void scrapStackMatchesOneString();
+    void undoAcrossFileBlocks();
+    void singleDeleteUndoCost();
+    void largeDeleteUndoMemory();
+    void textLimitsRefuseCopyAndCut();
+    void textLimitsRefusePasteAndDrop();
     void braceMasksMatchScalar();
     void braceMatchAcrossGap();
     void reverseLiteralAcrossGap();
@@ -335,6 +348,257 @@ void ScintillaTextMetricsTest::bulkInsertionLineStarts()
             if (QTest::currentTestFailed()) return;
         }
     }
+}
+
+namespace {
+QByteArray Content(const ScintillaEditBase& Editor)
+{
+    const auto Length = Editor.send(SCI_GETLENGTH);
+    return QByteArray(reinterpret_cast<const char*>(Editor.send(SCI_GETCHARACTERPOINTER)), Length);
+}
+QByteArray ContentHash(const ScintillaEditBase& Editor)
+{
+    const auto Length = Editor.send(SCI_GETLENGTH);
+    return QCryptographicHash::hash(QByteArrayView(reinterpret_cast<const char*>(Editor.send(SCI_GETCHARACTERPOINTER)), Length),
+        QCryptographicHash::Sha256);
+}
+quint64 PrivateBytes()
+{
+    PROCESS_MEMORY_COUNTERS_EX Memory{}; Memory.cb = sizeof(Memory);
+    GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&Memory), sizeof(Memory));
+    return Memory.PrivateUsage;
+}
+}
+
+void ScintillaTextMetricsTest::scrapStackMatchesOneString_data()
+{
+    QTest::addColumn<int>("Limit");
+    QTest::newRow("a few bytes in memory") << 16;
+    QTest::newRow("a page in memory") << 4096;
+}
+void ScintillaTextMetricsTest::scrapStackMatchesOneString()
+{
+    // Undo, redo and new changes after an undo, compared with the one string upstream keeps.
+    QFETCH(int, Limit);
+    Scintilla::Internal::ScrapStack Stack(Limit);
+    std::string Model;
+    std::vector<size_t> Lengths;
+    size_t Done = 0, Position = 0, MostBlocks = 0;
+    std::mt19937 Random(20261223);
+    for (int Step = 0; Step < 6000; ++Step) {
+        // Longer phases of undoing also leave whole blocks behind the current position.
+        const auto Choice = Random() % (Step / 500 % 2 ? 6 : 4);
+        if (Choice < 2) {
+            std::string Text(Random() % 9 ? Random() % 8 : Random() % (Limit * 3), char('a' + Step % 26));
+            Model.resize(Position); Lengths.resize(Done);
+            const auto* Stored = Stack.Push(Text.data(), Text.size());
+            QVERIFY(std::equal(Text.begin(), Text.end(), Stored));
+            Model += Text; Lengths.push_back(Text.size()); ++Done; Position += Text.size();
+            MostBlocks = std::max<size_t>(MostBlocks, Stack.Blocks());
+        } else if (Choice != 3) {
+            if (!Done) continue;
+            const auto Length = Lengths[--Done];
+            QVERIFY(!Length || !std::memcmp(Stack.TextBefore(Length), Model.data() + Position - Length, Length));
+            Stack.MoveBack(Length); Position -= Length;
+        } else {
+            if (Done == Lengths.size()) continue;
+            const auto Length = Lengths[Done++];
+            QVERIFY(!Length || !std::memcmp(Stack.CurrentText(), Model.data() + Position, Length));
+            Stack.MoveForward(Length); Position += Length;
+        }
+        if (Step % 100) continue;
+        size_t At = 0;
+        for (const auto Length : Lengths) {
+            QVERIFY(!Length || !std::memcmp(Stack.TextAt(At), Model.data() + At, Length));
+            At += Length;
+        }
+    }
+    QVERIFY(MostBlocks > 1);
+    Stack.Clear();
+    QCOMPARE(Stack.Blocks(), size_t(0));
+    QCOMPARE(std::string(Stack.Push("new", 3), 3), std::string("new"));
+}
+
+void ScintillaTextMetricsTest::undoAcrossFileBlocks()
+{
+    ScintillaEditBase Editor;
+    QByteArray Part;
+    while (Part.size() < 6 * 1024 * 1024) Part += "line " + QByteArray::number(Part.size()) + "\n";
+    Editor.send(SCI_SETUNDOCOLLECTION, 0);
+    for (int I = 0; I < 8; ++I) Editor.send(SCI_APPENDTEXT, Part.size(), reinterpret_cast<sptr_t>(Part.constData()));
+    Editor.send(SCI_SETUNDOCOLLECTION, 1); Editor.send(SCI_EMPTYUNDOBUFFER);
+    const auto Original = ContentHash(Editor);
+    const auto Lines = Editor.send(SCI_GETLINECOUNT);
+    // 48 MiB: the first pieces stay in memory, the others go to files.
+    QList<QByteArray> States{Original};
+    for (int I = 0; I < 7; ++I) { Editor.send(SCI_DELETERANGE, 1000 + I, Part.size()); States.append(ContentHash(Editor)); }
+    Editor.send(SCI_DELETERANGE, 0, Editor.send(SCI_GETLENGTH)); States.append(ContentHash(Editor));
+    for (int Round = 0; Round < 2; ++Round) {
+        for (qsizetype I = States.size() - 2; I >= 0; --I) { Editor.send(SCI_UNDO); QCOMPARE(ContentHash(Editor), States[I]); }
+        QVERIFY(!Editor.send(SCI_CANUNDO)); QCOMPARE(Editor.send(SCI_GETLINECOUNT), Lines);
+        for (qsizetype I = 1; I < States.size(); ++I) { Editor.send(SCI_REDO); QCOMPARE(ContentHash(Editor), States[I]); }
+        QVERIFY(!Editor.send(SCI_CANREDO));
+    }
+    // A new change drops the redo text that follows it.
+    for (int I = 0; I < 6; ++I) Editor.send(SCI_UNDO);
+    QCOMPARE(ContentHash(Editor), States[2]);
+    Editor.send(SCI_DELETERANGE, 5, 3); QVERIFY(!Editor.send(SCI_CANREDO));
+    for (int I = 0; I < 3; ++I) Editor.send(SCI_UNDO);
+    QCOMPARE(ContentHash(Editor), Original);
+}
+
+void ScintillaTextMetricsTest::singleDeleteUndoCost()
+{
+    if (!qEnvironmentVariableIntValue("HC_LARGE_TEXT_TESTS")) QSKIP("Set HC_LARGE_TEXT_TESTS=1 to measure.");
+    constexpr int Count = 1000000;
+    using Clock = std::chrono::steady_clock;
+    const auto Milliseconds = [](Clock::duration Time) { return std::chrono::duration<double, std::milli>(Time).count(); };
+    for (int Round = 0; Round < 3; ++Round) {
+        auto Started = Clock::now();
+        std::string One; size_t Sum = 0;
+        for (int I = 0; I < Count; ++I) { One.append("x", 1); Sum += size_t(*(One.data() + One.size() - 1)); }
+        const auto Reference = Clock::now() - Started;
+        Started = Clock::now();
+        Scintilla::Internal::ScrapStack Stack;
+        for (int I = 0; I < Count; ++I) Sum += size_t(*Stack.Push("x", 1));
+        const auto Current = Clock::now() - Started; Started = Clock::now();
+        for (int I = 0; I < Count; ++I) { Sum += size_t(*Stack.TextBefore(1)); Stack.MoveBack(1); }
+        const auto Undone = Clock::now() - Started;
+        QCOMPARE(Sum, size_t(3 * Count) * 'x');
+        qInfo("text of %d deletions: one string %.1f ms, blocks %.1f ms, their undo %.1f ms", Count,
+            Milliseconds(Reference), Milliseconds(Current), Milliseconds(Undone));
+    }
+    // The editor's own work per deletion is far larger.
+    constexpr int Edits = Count / 20;
+    ScintillaEditBase Editor;
+    // Short lines: undo lays out the line of the caret again.
+    QByteArray Text(Edits + 10, 'x');
+    for (qsizetype I = 79; I < Text.size(); I += 80) Text[I] = '\n';
+    Editor.sends(SCI_SETTEXT, 0, Text.constData()); Editor.send(SCI_EMPTYUNDOBUFFER);
+    auto Started = Clock::now();
+    // From alternating places, so that the actions do not join.
+    for (int I = 0; I < Edits; ++I) Editor.send(SCI_DELETERANGE, I % 2 ? 0 : 5, 1);
+    const auto Deleted = Clock::now() - Started; Started = Clock::now();
+    while (Editor.send(SCI_CANUNDO)) Editor.send(SCI_UNDO);
+    qInfo("editor: %d deletions %.0f ms, undo %.0f ms", Edits, Milliseconds(Deleted), Milliseconds(Clock::now() - Started));
+    QCOMPARE(Content(Editor), Text);
+}
+
+void ScintillaTextMetricsTest::largeDeleteUndoMemory()
+{
+    if (!qEnvironmentVariableIntValue("HC_LARGE_TEXT_TESTS")) QSKIP("Set HC_LARGE_TEXT_TESTS=1 to measure.");
+    ScintillaEditBase Editor;
+    const auto Document = Editor.send(SCI_CREATEDOCUMENT, 0, SC_DOCUMENTOPTION_STYLES_NONE | SC_DOCUMENTOPTION_TEXT_LARGE);
+    Editor.send(SCI_SETDOCPOINTER, 0, Document); Editor.send(SCI_RELEASEDOCUMENT, 0, Document);
+    QByteArray Part;
+    while (Part.size() < 16 * 1024 * 1024) Part += QByteArray(90, 'a') + QByteArray::number(Part.size()) + "\n";
+    Editor.send(SCI_SETUNDOCOLLECTION, 0);
+    Editor.send(SCI_ALLOCATE, 64 * Part.size() + 1024);
+    for (int I = 0; I < 64; ++I) Editor.send(SCI_APPENDTEXT, Part.size(), reinterpret_cast<sptr_t>(Part.constData()));
+    Editor.send(SCI_SETUNDOCOLLECTION, 1); Editor.send(SCI_EMPTYUNDOBUFFER);
+    const auto Original = ContentHash(Editor);
+    const auto Length = Editor.send(SCI_GETLENGTH);
+    QVERIFY(Length >= 1024LL * 1024 * 1024);
+    const auto Base = PrivateBytes();
+    std::atomic<quint64> Peak = Base; std::atomic<bool> Stop = false;
+    std::thread Sampler([&] { while (!Stop) { Peak = std::max<quint64>(Peak, PrivateBytes()); std::this_thread::sleep_for(std::chrono::milliseconds(1)); } });
+    QElapsedTimer Timer; Timer.start();
+    Editor.send(SCI_CLEARALL); const auto Deleted = Timer.restart(); const auto AfterDelete = PrivateBytes();
+    const bool Empty = Editor.send(SCI_GETLENGTH) == 0;
+    Editor.send(SCI_UNDO); const auto Undone = Timer.elapsed(); const auto AfterUndo = PrivateBytes();
+    Stop = true; Sampler.join();
+    const auto Mib = [&](quint64 Value) { return (double(Value) - double(Base)) / (1024 * 1024); };
+    qInfo("%lld bytes: delete %lld ms, undo %lld ms; private memory after delete %+.1f MiB, after undo %+.1f MiB, peak %+.1f MiB",
+        Length, Deleted, Undone, Mib(AfterDelete), Mib(AfterUndo), Mib(Peak));
+    QVERIFY(Empty); QCOMPARE(Editor.send(SCI_GETLENGTH), Length); QCOMPARE(ContentHash(Editor), Original);
+    QVERIFY(Mib(Peak) < 256);
+}
+
+void ScintillaTextMetricsTest::textLimitsRefuseCopyAndCut()
+{
+    ScintillaEditBase Editor; Editor.resize(400, 200); Editor.show();
+    QList<std::pair<bool, qint64>> Refused;
+    connect(&Editor, &ScintillaEditBase::textLimitExceeded, this, [&](bool Paste, qint64 Bytes) { Refused.append({Paste, Bytes}); });
+    const QByteArray Original("0123456789");
+    Editor.sends(SCI_SETTEXT, 0, Original.constData()); Editor.send(SCI_EMPTYUNDOBUFFER);
+    auto* Clipboard = QApplication::clipboard();
+    // Without limits everything is copied.
+    Editor.send(SCI_SELECTALL); Editor.send(SCI_COPY); QCOMPARE(Clipboard->text(), QString::fromLatin1(Original));
+    Editor.SetTextLimits(4, -1);
+    Clipboard->setText("old");
+    Editor.send(SCI_SETSEL, 0, 5);
+    const std::pair<bool, qint64> Selection(false, 5), Line(false, 10);
+    for (const unsigned Message : {SCI_COPY, SCI_CUT, SCI_COPYALLOWLINE, SCI_CUTALLOWLINE}) {
+        Refused.clear(); Editor.send(Message);
+        QCOMPARE(Refused, (QList<std::pair<bool, qint64>>{Selection}));
+    }
+    Refused.clear(); Editor.send(SCI_COPYRANGE, 0, 5); QCOMPARE(Refused.size(), 1);
+    // Without a selection the last two take the whole line of the caret.
+    Editor.send(SCI_SETSEL, 5, 5);
+    for (const unsigned Message : {SCI_COPYALLOWLINE, SCI_CUTALLOWLINE}) {
+        Refused.clear(); Editor.send(Message);
+        QCOMPARE(Refused, (QList<std::pair<bool, qint64>>{Line}));
+    }
+    // Several selections count together.
+    Editor.send(SCI_SETMULTIPLESELECTION, 1);
+    Editor.send(SCI_SETSELECTION, 3, 0); Editor.send(SCI_ADDSELECTION, 8, 5);
+    Refused.clear(); Editor.send(SCI_CUT); QCOMPARE(Refused.size(), 1); QCOMPARE(Refused.front().second, qint64(6));
+    // Dragging the selection would copy it too.
+    Editor.send(SCI_SETSEL, 0, 6); QApplication::processEvents();
+    const QPoint Start(int(Editor.send(SCI_POINTXFROMPOSITION, 0, 3)), int(Editor.send(SCI_POINTYFROMPOSITION, 0, 3)) + 4);
+    Refused.clear();
+    QTest::mousePress(Editor.viewport(), Qt::LeftButton, {}, Start);
+    for (const int Distance : {30, 60}) {
+        QMouseEvent Move(QEvent::MouseMove, Start + QPoint(Distance, 0), Editor.viewport()->mapToGlobal(Start + QPoint(Distance, 0)),
+            Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
+        QApplication::sendEvent(Editor.viewport(), &Move);
+    }
+    QTest::mouseRelease(Editor.viewport(), Qt::LeftButton, {}, Start + QPoint(60, 0));
+    QCOMPARE(Refused.size(), 1); QCOMPARE(Editor.send(SCI_GETSELECTIONEND) - Editor.send(SCI_GETSELECTIONSTART), 6);
+    QCOMPARE(Clipboard->text(), QString("old")); QCOMPARE(Content(Editor), Original); QVERIFY(!Editor.send(SCI_CANUNDO));
+    // At the limit both still work.
+    Refused.clear(); Editor.send(SCI_SETSEL, 0, 4); Editor.send(SCI_COPY); QCOMPARE(Clipboard->text(), QString("0123"));
+    Editor.send(SCI_SETSEL, 6, 10); Editor.send(SCI_CUT); QCOMPARE(Clipboard->text(), QString("6789"));
+    QCOMPARE(Content(Editor), QByteArray("012345")); QVERIFY(Refused.isEmpty());
+}
+
+void ScintillaTextMetricsTest::textLimitsRefusePasteAndDrop()
+{
+    ScintillaEditBase Editor; Editor.resize(400, 200); Editor.show();
+    QList<std::pair<bool, qint64>> Refused;
+    connect(&Editor, &ScintillaEditBase::textLimitExceeded, this, [&](bool Paste, qint64 Bytes) { Refused.append({Paste, Bytes}); });
+    Editor.send(SCI_SETCODEPAGE, SC_CP_UTF8); Editor.send(SCI_SETEOLMODE, SC_EOL_CRLF);
+    const QByteArray Original("0123456789");
+    Editor.sends(SCI_SETTEXT, 0, Original.constData()); Editor.send(SCI_EMPTYUNDOBUFFER);
+    auto* Clipboard = QApplication::clipboard();
+    Editor.SetTextLimits(-1, 12);
+    const auto Refuses = [&](qint64 Bytes) {
+        Refused.clear(); Editor.send(SCI_PASTE);
+        return Refused == QList<std::pair<bool, qint64>>{{true, Bytes}} && Content(Editor) == Original && !Editor.send(SCI_CANUNDO);
+    };
+    Editor.send(SCI_SETSEL, 10, 10);
+    Clipboard->setText("abc"); QVERIFY(Refuses(13));
+    // Bytes count, not characters, and line ends as they are inserted.
+    Clipboard->setText(QString::fromUtf8("\xea\xb0\x80")); QVERIFY(Refuses(13));
+    Clipboard->setText("\n\n"); QVERIFY(Refuses(14));
+    Editor.send(SCI_SETMULTIPLESELECTION, 1); Editor.send(SCI_SETMULTIPASTE, SC_MULTIPASTE_EACH);
+    Editor.send(SCI_SETSELECTION, 1, 1); Editor.send(SCI_ADDSELECTION, 5, 5);
+    Clipboard->setText("ab"); QVERIFY(Refuses(14));
+    Editor.send(SCI_SETMULTIPASTE, SC_MULTIPASTE_ONCE); Editor.send(SCI_SETSEL, 10, 10);
+    // The drag source learns that nothing was dropped, so a move does not delete its text.
+    QMimeData Data; Data.setText("dropped");
+    QDragEnterEvent Enter(QPoint(5, 5), Qt::CopyAction | Qt::MoveAction, &Data, Qt::LeftButton, Qt::NoModifier);
+    QApplication::sendEvent(Editor.viewport(), &Enter); QVERIFY(Enter.isAccepted());
+    QDropEvent Drop(QPointF(5, 5), Qt::CopyAction | Qt::MoveAction, &Data, Qt::LeftButton, Qt::NoModifier);
+    Refused.clear(); QApplication::sendEvent(Editor.viewport(), &Drop);
+    QCOMPARE(Refused, (QList<std::pair<bool, qint64>>{{true, 17}}));
+    QCOMPARE(Drop.dropAction(), Qt::IgnoreAction); QCOMPARE(Content(Editor), Original);
+    // The replaced selection makes room.
+    Refused.clear(); Editor.send(SCI_SETSEL, 9, 10); Clipboard->setText("abc"); Editor.send(SCI_PASTE);
+    QCOMPARE(Content(Editor), QByteArray("012345678abc")); QVERIFY(Refused.isEmpty());
+    Editor.send(SCI_UNDO); QCOMPARE(Content(Editor), Original);
+    Editor.SetTextLimits(-1, -1); Editor.send(SCI_SETSEL, 10, 10); Editor.send(SCI_PASTE);
+    QCOMPARE(Content(Editor), QByteArray("0123456789abc")); QVERIFY(Refused.isEmpty());
 }
 
 void ScintillaTextMetricsTest::measuredRunCacheExact()

@@ -13,7 +13,7 @@ public:
         : m_name(std::move(name))
     {
     }
-    QString toUnicode(const char *chars, int len) const
+    QString toUnicode(const char *chars, qsizetype len) const
     {
         if (!chars || len <= 0)
             return {};
@@ -24,7 +24,7 @@ public:
     }
     QString toUnicode(const char *chars) const
     {
-        return chars ? toUnicode(chars, static_cast<int>(qstrlen(chars))) : QString();
+        return chars ? toUnicode(chars, static_cast<qsizetype>(qstrlen(chars))) : QString();
     }
     QByteArray fromUnicode(const QString &text) const
     {

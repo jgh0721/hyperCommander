@@ -81,7 +81,8 @@ void ScintillaMinimapSource::StyledText(qint64 Start, qint64 End, QByteArray& Te
     }
 }
 
-qint64 ScintillaMinimapSource::EndStyled() const { return send(SCI_GETENDSTYLED); }
+// Plain text keeps style 0 everywhere, so its colors are final from the start.
+qint64 ScintillaMinimapSource::EndStyled() const { return backend_ && !backend_->HasSyntaxStyles() ? Length() : send(SCI_GETENDSTYLED); }
 int ScintillaMinimapSource::TabWidth() const { return qMax(1, int(send(SCI_GETTABWIDTH))); }
 int ScintillaMinimapSource::Marks(int Line) const { return int(send(SCI_MARKERGET, quintptr(qMax(0, Line)))); }
 int ScintillaMinimapSource::FoldLevel(int Line) const { return int(send(SCI_GETFOLDLEVEL, quintptr(qMax(0, Line)))); }

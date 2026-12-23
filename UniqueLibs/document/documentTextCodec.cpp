@@ -232,6 +232,23 @@ namespace hc::document
         }
         return QCoreApplication::translate("DocumentTextCodec","직접 지정");
     }
+    UnrepresentableScan FindUnrepresentable(const TextSnapshot& Text, const QString& Encoding)
+    {
+        UnrepresentableScan Scan;
+        std::string Block;
+        std::size_t Start = 0;
+        const auto Look = [&] {
+            const auto Part = QString::fromUtf8(Block.data(), qsizetype(Block.size()));
+            const auto Found = FindUnrepresentable(Part, Encoding);
+            if (Found.count_ && Scan.firstOffset_ < 0) Scan.firstOffset_ = qsizetype(Start) + QStringView(Part).left(Found.firstOffset_).toUtf8().size();
+            Scan.count_ += Found.count_;
+            Start += Block.size(); Block.clear();
+        };
+        // The pieces of a snapshot end between characters.
+        Text.ForEach([&](std::string_view Part) { Block += Part; if (Block.size() >= 1024 * 1024) Look(); });
+        Look();
+        return Scan;
+    }
     UnrepresentableScan FindUnrepresentable(const QString& Text,const QString& Encoding)
     {
         UnrepresentableScan Scan;

@@ -139,21 +139,4 @@ namespace hc::document
                         && ( Guess.useTabs_ || WidthSure );
         return Guess;
     }
-
-    TextPosition PositionOfOffset( QStringView Text, qsizetype Utf16Offset )
-    {
-        const auto  Offset = qBound( qsizetype( 0 ), Utf16Offset, Text.size() );
-        const auto* Data = Text.utf16();
-        qsizetype   Line = 1, LineStart = 0;
-        for( qsizetype At = 0; At < Offset; ++At )
-        {
-            // The LF of a CRLF ends the line; its CR alone does not.
-            if( Data[ At ] == u'\n' || ( Data[ At ] == u'\r' && ( At + 1 >= Text.size() || Data[ At + 1 ] != u'\n' ) ) )
-            {
-                ++Line;
-                LineStart = At + 1;
-            }
-        }
-        return { int( Line ), int( Offset - LineStart + 1 ) };
-    }
 }

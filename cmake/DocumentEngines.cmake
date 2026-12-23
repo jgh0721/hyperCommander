@@ -29,6 +29,11 @@ target_include_directories(hc_hypereditor PUBLIC "${MV_ROOT}" PRIVATE "${PROJECT
 target_link_libraries(hc_hypereditor PUBLIC hc_scintilla hc_lexilla hc_pdfium_runtime Qt6::PrintSupport Qt6::Svg Qt6::Concurrent PRIVATE Qt6::ZlibPrivate fmstyle Fm::widgets dwmapi runtimeobject imm32)
 target_compile_definitions(hc_hypereditor PRIVATE MV_DIRECT_SCINTILLA_HAS_LEXILLA_LEXERS=1 NOMINMAX)
 target_compile_options(hc_hypereditor PRIVATE $<$<COMPILE_LANG_AND_ID:CXX,MSVC>:/utf-8>)
+# Document positions and lengths are 64-bit; storing one in an int must not compile.
+set_property(SOURCE "${MV_ROOT}/text/QTextView.cpp" "${MV_ROOT}/text/ScintillaQtDirectBackend.cpp"
+    "${MV_ROOT}/text/FindReplaceWidget.cpp" "${MV_ROOT}/text/WordMarks.cpp" "${MV_ROOT}/text/TextMinimap.cpp"
+    "${MV_ROOT}/text/TextMinimapModel.cpp" "${MV_ROOT}/text/TextMinimapSource.cpp"
+    APPEND PROPERTY COMPILE_OPTIONS "/we4244" "/we4267")
 
 add_custom_target(hc_document_licenses ALL
     COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_BINARY_DIR}/$<CONFIG>/Licenses/lz4"

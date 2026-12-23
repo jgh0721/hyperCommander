@@ -124,6 +124,13 @@ void FindReplaceWidget::setupUi()
     m_countLabel->setAlignment(Qt::AlignCenter);
     m_countLabel->setMinimumWidth(48);
     Tools->addWidget(m_countLabel, 1);
+    cancel_ = new QToolButton(this);
+    cancel_->setObjectName("find.cancel");
+    cancel_->setText(tr("취소"));
+    cancel_->setAutoRaise(true);
+    cancel_->hide();
+    connect(cancel_, &QToolButton::clicked, this, &FindReplaceWidget::CancelRequested);
+    Tools->addWidget(cancel_);
     m_excludedCountLabel = new QLabel(this);
     m_excludedCountLabel->hide();
     Tools->addWidget(m_excludedCountLabel);
@@ -341,12 +348,32 @@ void FindReplaceWidget::setSearchInSelectionChecked(bool checked)
 
 void FindReplaceWidget::setMatchCount(int count, int ordinal)
 {
-    if (m_countLabel) {
-        if (count < 0 || (m_searchEdit && m_searchEdit->text().isEmpty()))
-            m_countLabel->setText(QString());
-        else
-            m_countLabel->setText(ordinal > 0 ? tr("%1 / %2").arg(ordinal).arg(count) : tr("%1개").arg(count));
-    }
+    if (count < 0 || m_searchEdit->text().isEmpty())
+        count_.clear();
+    else
+        count_ = ordinal > 0 ? tr("%1 / %2").arg(ordinal).arg(count) : tr("%1개").arg(count);
+    showCount();
+}
+
+void FindReplaceWidget::SetProgress(const QString& Status)
+{
+    progress_ = Status;
+    // The button that is about to disappear must not take the keyboard focus with it.
+    if (Status.isEmpty() && cancel_->hasFocus()) m_searchEdit->setFocus();
+    cancel_->setVisible(!Status.isEmpty());
+    showCount();
+}
+
+void FindReplaceWidget::SetPartial(bool Partial)
+{
+    partial_ = Partial;
+    m_countLabel->setToolTip(Partial ? tr("파일의 앞부분에서만 찾은 결과입니다.") : QString());
+    showCount();
+}
+
+void FindReplaceWidget::showCount()
+{
+    m_countLabel->setText(!progress_.isEmpty() ? progress_ : partial_ && !count_.isEmpty() ? tr("앞부분 %1").arg(count_) : count_);
 }
 
 void FindReplaceWidget::setExcludedCount(int count)
@@ -370,7 +397,7 @@ void FindReplaceWidget::focusSearchField()
     }
 }
 
-void FindReplaceWidget::setSelectionRange(int startPos, int endPos)
+void FindReplaceWidget::setSelectionRange(qint64 startPos, qint64 endPos)
 {
     m_selectionStart = startPos;
     m_selectionEnd = endPos;

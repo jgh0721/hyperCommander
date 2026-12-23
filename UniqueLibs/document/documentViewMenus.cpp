@@ -40,6 +40,8 @@
 
 /// 플랫폼/프레임워크 헤더파일( Windows, Boost, Qt, ... )
 #include <QActionGroup>
+#include <QFutureWatcher>
+#include <QtConcurrent/QtConcurrentRun>
 #include <QKeySequence>
 #include <QPointer>
 #include <QMenu>
@@ -84,18 +86,66 @@ namespace hc::document
     }
     bool DocumentViewPane::SetSaveEncoding(const QString& Encoding, bool Bom, QString* ErrorCode)
     {
-        return text_ && setSaveEncodingForText(text_->Content(), Encoding, Bom, ErrorCode);
-    }
-    bool DocumentViewPane::setSaveEncodingForText(const QString& Content, const QString& Encoding, bool Bom, QString* ErrorCode)
-    {
-        const bool BomAllowed = EncodingInfo(Encoding).bomCapable_;
-        // Validate before changing output settings; the user keeps editing if a legacy encoding cannot represent a scalar.
-        auto Bytes = EncodeDocumentText(Content, Encoding, Bom && BomAllowed);
-        if (!Bytes.HasValue()) { if (ErrorCode) *ErrorCode = QString::fromStdString(Bytes.Failure().code_); return false; }
-        if (encoding_ == Encoding && bom_ == (Bom && BomAllowed)) return true;
-        encoding_ = Encoding; bom_ = Bom && BomAllowed;
-        emit ContentChanged(); emit ViewStateChanged();
+        const auto Refuse = [&](const std::string& Code) { if (ErrorCode) *ErrorCode = QString::fromStdString(Code); return false; };
+        if (!text_) return false;
+        // A save would write what the view shows instead of the file's text.
+        if (text_->ShowsPart()) return Refuse("document-text-partial");
+        const bool Mark = Bom && EncodingInfo(Encoding).bomCapable_;
+        if (const auto Known = EncodeDocumentText({}, Encoding, Mark); !Known.HasValue()) return Refuse(Known.Failure().code_);
+        // The user keeps editing in the current encoding if the new one cannot represent a character.
+        const auto Text = CaptureTextSnapshot(), Format = MakeDocumentTextSnapshot({}, Encoding, Mark);
+        auto Next = Encoding == encoding_ ? Text.WithMarkOf(Format) : Text.WithFormatOf(Format);
+        if (const auto Failure = Next.SerializationError(); !Failure.empty()) return Refuse(Failure);
+        setSaveFormat(Encoding, Mark, std::move(Next));
         return true;
+    }
+    void DocumentViewPane::setSaveFormat(const QString& Encoding, bool Bom, TextSnapshot Text)
+    {
+        if (encoding_ == Encoding && bom_ == Bom) return;
+        encoding_ = snapshotEncoding_ = Encoding; bom_ = snapshotBom_ = Bom; textSnapshot_ = std::move(Text);
+        emit ContentChanged(); emit ViewStateChanged();
+    }
+    void DocumentViewPane::convertEncoding(const QString& Encoding)
+    {
+        const auto Title = tr("변환하여 저장");
+        if (text_->ShowsPart()) {
+            hc::ui::MessageDialog::information(this, Title, tr("내용의 일부만 보이거나 긴 줄을 나눠 보여 주는 동안에는 인코딩을 바꿀 수 없습니다."));
+            return;
+        }
+        struct Outcome { TextSnapshot text_; UnrepresentableScan missing_; bool memory_ = false; };
+        const auto Text = CaptureTextSnapshot();
+        const bool Mark = bom_ && EncodingInfo(Encoding).bomCapable_;
+        const auto Convert = [Text, Encoding, Mark]() -> Outcome {
+            try {
+                auto Next = Text.WithFormatOf(MakeDocumentTextSnapshot({}, Encoding, Mark));
+                const bool Exact = Next.SerializationError().empty();
+                return {std::move(Next), Exact ? UnrepresentableScan{} : FindUnrepresentable(Text, Encoding)};
+            } catch (const std::bad_alloc&) { return {{}, {}, true}; }
+        };
+        const auto Apply = [this, Title, Text, Encoding, Mark](Outcome Result) {
+            if (Result.memory_) {
+                hc::ui::MessageDialog::warning(this, Title, tr("메모리가 부족해 인코딩을 바꾸지 않았습니다."));
+            } else if (!CaptureTextSnapshot().SameRoot(Text)) {
+                hc::ui::MessageDialog::information(this, Title, tr("변환하는 동안 내용이 바뀌어 인코딩을 바꾸지 않았습니다. 다시 시도하세요."));
+            } else if (Result.text_.SerializationError().empty()) {
+                setSaveFormat(Encoding, Mark, std::move(Result.text_));
+            } else {
+                const auto First = std::size_t(qMax<qsizetype>(0, Result.missing_.firstOffset_)), Start = Text.FindLineBreakBefore(First) + 1;
+                std::string Before;
+                Text.ForEachRange(Start, First - Start, [&Before](std::string_view Part) { Before += Part; });
+                const int Line = int(Text.LineAt(First) + 1), Column = int(QString::fromStdString(Before).size() + 1);
+                if (Result.missing_.firstOffset_ >= 0) text_->goToPosition(Line, Column);
+                hc::ui::MessageDialog::warning(this, Title, tr("%1(으)로 표현할 수 없는 문자 %2개 — 첫 위치 줄 %3:%4. 인코딩을 바꾸지 않았습니다.")
+                    .arg(EncodingInfo(Encoding).label_).arg(Result.missing_.count_).arg(Line).arg(Column));
+            }
+        };
+        if (Text.Size() <= DirectEncodingBytes) {
+            Apply(Convert());
+            return;
+        }
+        auto* Watcher = new QFutureWatcher<Outcome>(this);
+        connect(Watcher, &QFutureWatcherBase::finished, this, [Watcher, Apply] { Watcher->deleteLater(); Apply(Watcher->result()); });
+        Watcher->setFuture(QtConcurrent::run(Convert));
     }
     void DocumentViewPane::buildTextChrome(QMenu* Menu, bool Language)
     {
@@ -131,15 +181,7 @@ namespace hc::document
             auto* Save = new QActionGroup(Encoding);
             for (const auto& Info : Saves) {
                 auto* Item = Check(Encoding, tr("%1로 변환").arg(Info.label_), SameEncoding(Info.name_, encoding_)); Save->addAction(Item);
-                connect(Item, &QAction::triggered, this, [this, Name = Info.name_] {
-                    const auto Content = text_->Content();
-                    if (setSaveEncodingForText(Content, Name, bom_, nullptr)) return;
-                    const auto Missing = FindUnrepresentable(Content, Name);
-                    const auto Where = PositionOfOffset(QStringView(Content), qMax<qsizetype>(0, Missing.firstOffset_));
-                    if (Missing.firstOffset_ >= 0) text_->goToPosition(Where.line_, Where.column_);
-                    hc::ui::MessageDialog::warning(this, tr("변환하여 저장"), tr("%1(으)로 표현할 수 없는 문자 %2개 — 첫 위치 줄 %3:%4. 인코딩을 바꾸지 않았습니다.")
-                        .arg(EncodingInfo(Name).label_).arg(Missing.count_).arg(Where.line_).arg(Where.column_));
-                });
+                connect(Item, &QAction::triggered, this, [this, Name = Info.name_] { convertEncoding(Name); });
             }
             Encoding->addSeparator();
             auto* Bom = Check(Encoding, tr("BOM 포함"), bom_);

@@ -21,7 +21,12 @@
 #include <QDir>
 #include <QStringConverter>
 #include "documentTextCodec.hpp"
+#include "text/TextDocumentLoader.h"
+#include "text/TextScale.h"
 #include <QBuffer>
+#include <QStorageInfo>
+#include <QCoreApplication>
+#include <QThreadPool>
 #include <QImageReader>
 
 namespace hc::document
@@ -46,7 +51,7 @@ namespace hc::document
             if(Native.startsWith("\\\\tsclient\\",Qt::CaseInsensitive)&&Source.id_.revision_)
                 Source.id_.revision_=native::MetadataRevision(*Source.id_.revision_);
         }
-        Result<QByteArray> Read(QFile& File, OperationContext Context, bool Image = false, hc::crypto::Sha256* Digest = nullptr, QByteArray* Revision = nullptr, qint64 Limit = DocumentByteLimit, const std::function<void(QImage)>& Preview = {}, const std::function<void(QString)>& TextPreview = {}, const QByteArray& Prefix = {}, QSize PreviewBounds = {1024, 1024}, QIODevice* Backing = nullptr)
+        Result<QByteArray> Read(QFile& File, OperationContext Context, bool Image = false, hc::crypto::Sha256* Digest = nullptr, QByteArray* Revision = nullptr, qint64 Limit = DocumentByteLimit, const std::function<void(QImage)>& Preview = {}, const std::function<void(QString)>& TextPreview = {}, const QByteArray& Prefix = {}, QSize PreviewBounds = {1024, 1024}, QIODevice* Backing = nullptr, const std::function<void(const QByteArray&)>& Sink = {})
         {
             const auto Path=File.fileName();
             ImageTraceSpan ReadTrace("file.read-and-hash",Path);
@@ -60,6 +65,7 @@ namespace hc::document
             QByteArray Bytes;
             if(!Backing && FileSize>=0&&FileSize<=64*1024*1024)Bytes.reserve(FileSize);
             const auto Append = [&](const QByteArray& Chunk) {
+                if (Sink) Sink(Chunk);
                 if (Backing) return Backing->write(Chunk) == Chunk.size();
                 Bytes += Chunk;
                 return true;
@@ -82,7 +88,7 @@ namespace hc::document
             };
             if (!Prefix.isEmpty() && File.atEnd()) PublishText(Prefix);
             bool TextPublished = false;
-            while(!File.atEnd()) { if(auto Stop=Context.Check({"document"}))return *Stop;auto Chunk=File.read(256*1024);if(Chunk.isEmpty()&&!File.atEnd())return Error{ErrorCategory::Unavailable,"document-read-incomplete"};ReadTrace.AddBytes(Chunk.size());if(Context.reportProgress_)Context.reportProgress_({std::uint64_t(File.pos()),0,0,std::uint64_t(FileSize),Path.toStdString()});if(Digest)Digest->AddData(Chunk);if(!Append(Chunk))return Error{ErrorCategory::Unavailable,"document-backing-write"};
+            while(!File.atEnd()) { if(auto Stop=Context.Check({"document"}))return *Stop;auto Chunk=File.read(256*1024);if(Chunk.isEmpty()&&!File.atEnd())return Error{ErrorCategory::Unavailable,"document-read-incomplete"};ReadTrace.AddBytes(Chunk.size());if(Context.reportProgress_)Context.reportProgress_({std::uint64_t(File.pos()),0,0,std::uint64_t(FileSize),Path.toStdString()});if(Digest)Digest->AddData(Chunk);if(!Append(Chunk))return Error{ErrorCategory::Unavailable,"document-backing-write"};Context.Advance();
                 if (TextPreview && !TextPublished) {
                     TextPublished = true;
                     PublishText(Backing ? (Prefix.isEmpty() ? Chunk : Prefix) : Bytes);
@@ -93,6 +99,137 @@ namespace hc::document
                 return Error{ErrorCategory::Unavailable, "document-read-incomplete"};
             if(Revision){const auto After=ImageDecodeCache::Signature(File);if(!Before.isEmpty()&&Before!=After)return Error{ErrorCategory::StaleRevision,"document-changed-during-read"};*Revision=After;}
             return Bytes;
+        }
+
+        // Fills the editor document while the file is read once, so the window thread never copies the text.
+        class DocumentFiller {
+        public:
+            DocumentFiller(qint64 Size, const QString& Encoding, bool LongLines)
+                : longLines_(LongLines), utf8_(Encoding.isEmpty() || CanonicalEncodingName(Encoding) == "UTF-8")
+            {
+                if (utf8_) document_ = std::make_shared<hc::text::TextDocumentLoader>(Size);
+            }
+            // Raw bytes of the file. Stops as soon as they turn out not to be UTF-8 text.
+            void AddFile(const QByteArray& Chunk)
+            {
+                if (!utf8_) return;
+                pending_ += Chunk;
+                if (!started_) {
+                    if (pending_.size() < 3 && !Chunk.isEmpty()) return;
+                    started_ = true;
+                    if (pending_.startsWith("\xff\xfe") || pending_.startsWith("\xfe\xff")) return reject();
+                    if (pending_.startsWith("\xef\xbb\xbf")) pending_.remove(0, 3);
+                }
+                const auto Ready = pending_.first(completeLength(pending_));
+                if (Ready.contains('\0') || !Ready.isValidUtf8()) return reject();
+                AddText(Ready);
+                pending_.remove(0, Ready.size());
+            }
+            void AddText(const QByteArray& Utf8)
+            {
+                for (const unsigned char Byte : Utf8) utf16Count_ += ((Byte & 0xc0) != 0x80) + (Byte >= 0xf0);
+                size_ += Utf8.size();
+                longest_.Add(std::string_view(Utf8.constData(), std::size_t(Utf8.size())));
+                // The parts need the whole text; this document would only cost memory.
+                if (needsParts()) document_.reset();
+                if (document_ && !document_->Append(std::string_view(Utf8.constData(), std::size_t(Utf8.size())))) failed_ = true;
+                if (document_ && document_->Lines() > hc::text::Scale::Current().lines_) { tooManyLines_ = true; document_.reset(); }
+            }
+            bool IsUtf8() const { return utf8_ && pending_.isEmpty(); }
+            qint64 Utf16Count() const { return utf16Count_; }
+            qint64 Size() const { return size_; }
+            Result<TextInput> Attach(TextInput Input, const OperationContext& Context)
+            {
+                if (tooManyLines_) return Error{ErrorCategory::BudgetExceeded, "document-too-many-lines", {"document"}};
+                Input.longestLine_ = longest_.Length();
+                if (needsParts()) {
+                    Input.parts_ = std::make_shared<hc::text::LineParts>();
+                    document_ = hc::text::TextDocumentLoader::LoadParts(std::string_view(Input.utf8_.constData(), std::size_t(Input.utf8_.size())),
+                        *Input.parts_, [&] { Context.Advance(); return Context.Check({"document"}).has_value(); });
+                    if (auto Stop = Context.Check({"document"})) return *Stop;
+                } else if (document_) {
+                    document_->Finish();
+                }
+                if (failed_ || !document_) return Error{ErrorCategory::Unavailable, "document-memory"};
+                Input.loaded_ = std::move(document_);
+                return Input;
+            }
+        private:
+            // Everything except a character that continues in the next chunk.
+            static qsizetype completeLength(const QByteArray& Bytes)
+            {
+                const auto Size = Bytes.size();
+                for (qsizetype Back = 1; Back <= qMin<qsizetype>(3, Size); ++Back) {
+                    const auto Byte = static_cast<unsigned char>(Bytes[Size - Back]);
+                    if ((Byte & 0xc0) == 0x80) continue;
+                    const qsizetype Needed = Byte >= 0xf0 ? 4 : Byte >= 0xe0 ? 3 : Byte >= 0xc0 ? 2 : 1;
+                    return Needed > Back ? Size - Back : Size;
+                }
+                return Size;
+            }
+            bool needsParts() const
+            {
+                const auto& Limits = hc::text::Scale::Current();
+                return longest_.Length() > (longLines_ ? Limits.editableLine_ : Limits.longLine_);
+            }
+            void reject() { utf8_ = false; document_.reset(); pending_.clear(); }
+
+            const bool longLines_;
+            bool utf8_, started_ = false, failed_ = false, tooManyLines_ = false;
+            QByteArray pending_;
+            qint64 utf16Count_ = 0, size_ = 0;
+            hc::text::LongestLine longest_;
+            std::shared_ptr<hc::text::TextDocumentLoader> document_;
+        };
+
+        // Bytes cut at an arbitrary place, without the character that the cut left incomplete. Other encodings stay as they are.
+        QByteArray wholeUtf8(const QByteArray& Bytes)
+        {
+            for (qsizetype Cut = 0; Cut < qMin<qsizetype>(4, Bytes.size()); ++Cut)
+                if (const auto Whole = Bytes.chopped(Cut); Whole.isValidUtf8()) return Whole;
+            return Bytes;
+        }
+
+        // Refuses a text before any temporary file is written: above the supported size, or without room for the
+        // copy, the editor buffer and the recovery baseline.
+        std::optional<Error> refuseLargeText(quint64 Size, const QByteArray& Sample, const QString& Encoding)
+        {
+            const auto Refuse = [](ErrorCategory Category, const char* Code, qint64 Needed, qint64 Available) {
+                auto Failure = Error{Category, Code, {"document"}};
+                Failure.userAction_ = std::to_string(Needed) + "/" + std::to_string(Available);
+                return Failure;
+            };
+            const auto Maximum = hc::text::Scale::Current().maximum_;
+            if (Size > quint64(Maximum)) return Refuse(ErrorCategory::BudgetExceeded, "document-text-too-large", qint64(Size), Maximum);
+            const auto Whole = wholeUtf8(Sample);
+            const bool Utf8 = Encoding.isEmpty() ? Whole.isValidUtf8() && !Whole.contains('\0') : CanonicalEncodingName(Encoding) == "UTF-8";
+            const auto Needed = qint64(double(Size) * (Utf8 ? 2.5 : 4.3));
+            const QStorageInfo Volume(hc::scratch::Session::Current().IsValid() ? hc::scratch::Session::Current().Path() : QDir::tempPath());
+            const auto Given = hc::text::Scale::Current().scratchFree_;
+            const auto Available = Given >= 0 ? Given : Volume.isValid() ? Volume.bytesAvailable() : -1;
+            if (Available >= 0 && Available < Needed) return Refuse(ErrorCategory::Unavailable, "document-scratch-space", Needed, Available);
+            return {};
+        }
+
+        // The beginning of a large text, cut at a line where possible.
+        Result<TextInput> readPrefix(TextInput Input, QFile& File, const QString& Encoding, const OperationContext& Context)
+        {
+            if (auto Stop = Context.Check({"document"})) return *Stop;
+            if (!File.isOpen() || !File.seek(0)) return Error{ErrorCategory::AccessDenied, "document-open-denied"};
+            Input.prefixTotal_ = File.size();
+            Input.bytes_ = File.read(hc::text::Scale::Current().prefix_);
+            if (File.error() != QFileDevice::NoError || Input.bytes_.isEmpty()) return Error{ErrorCategory::Unavailable, "document-read-incomplete"};
+            const bool Wide = Input.bytes_.startsWith("\xff\xfe") || Input.bytes_.startsWith("\xfe\xff") || CanonicalEncodingName(Encoding).startsWith("UTF-16");
+            if (const auto Line = Input.bytes_.lastIndexOf('\n'); !Wide && Line > Input.bytes_.size() / 2) Input.bytes_.truncate(Line + 1);
+            else if (!Wide) Input.bytes_ = wholeUtf8(Input.bytes_);
+            Input.hash_ = hc::crypto::Sha256::Hash(Input.bytes_);
+            auto Decoded = DecodeTextInput(Input, Encoding);
+            // The cut may also fall inside a character of another encoding.
+            for (int Cut = 0; !Decoded.HasValue() && Cut < 3 && Input.bytes_.size() > 1; ++Cut) {
+                Input.bytes_.chop(1);
+                Decoded = DecodeTextInput(Input, Encoding);
+            }
+            return Decoded;
         }
 
         struct TextFileMapping {
@@ -106,37 +243,36 @@ namespace hc::document
                 if (size_ > 0 && file_->flush())
                     data_ = file_->map(0, size_);
             }
-            ~TextFileMapping() { if (data_) file_->unmap(data_); }
+            ~TextFileMapping()
+            {
+                auto Close = [File = std::move(file_), Data = data_]() mutable { if (Data) File->unmap(Data); File.reset(); };
+                // Deleting several GiB takes over a second, and the last owner is usually the window thread.
+                if (size_ >= 64 * 1024 * 1024 && qApp && !QCoreApplication::closingDown()) QThreadPool::globalInstance()->start(std::move(Close));
+                else Close();
+            }
         };
 
-        std::optional<TextInput> mappedUtf8(TextInput Input, const std::shared_ptr<TextFileMapping>& Mapping,
-            const QString& Encoding)
+        Result<TextInput> mappedUtf8(TextInput Input, const std::shared_ptr<TextFileMapping>& Mapping,
+            const QString& Encoding, DocumentFiller& Filler, const OperationContext& Context)
         {
-            if (!Mapping->data_ || (!Encoding.isEmpty() && CanonicalEncodingName(Encoding) != "UTF-8"))
-                return {};
+            if (!Mapping->data_) return Error{ErrorCategory::Unavailable, "document-backing-map"};
             const auto Raw = QByteArray::fromRawData(reinterpret_cast<const char*>(Mapping->data_), Mapping->size_);
-            if (Encoding.isEmpty() && (Raw.startsWith("\xff\xfe") || Raw.startsWith("\xfe\xff")))
-                return {};
             Input.bom_ = Raw.startsWith("\xef\xbb\xbf");
             const auto Bytes = Input.bom_ ? QByteArray::fromRawData(Raw.constData() + 3, Raw.size() - 3) : Raw;
-            if (Bytes.contains('\0') || !Bytes.isValidUtf8())
-                return {};
-            Input.utf16Count_ = 0;
-            for (const unsigned char Byte : Bytes) {
-                Input.utf16Count_ += (Byte & 0xc0) != 0x80;
-                Input.utf16Count_ += Byte >= 0xf0;
-            }
+            // The filler checked exactly these bytes while they were copied.
+            if (Filler.Size() != Bytes.size()) return Error{ErrorCategory::Unavailable, "document-backing-incomplete"};
+            Input.utf16Count_ = Filler.Utf16Count();
             Input.detection_ = !Encoding.isEmpty() ? TextDetection::Explicit : Input.bom_ ? TextDetection::Bom
                 : Input.utf16Count_ == Bytes.size() ? TextDetection::AsciiOnly : TextDetection::Utf8Strict;
             Input.utf8_ = Bytes;
             Input.textSnapshot_ = TextSnapshot::FromBacking(Mapping,
                 std::string_view(Bytes.constData(), static_cast<std::size_t>(Bytes.size())), Input.bom_ ? "\xef\xbb\xbf" : "");
             Input.eol_ = QLatin1String(Input.textSnapshot_->LineEndingName("LF"));
-            return Input;
+            return Filler.Attach(std::move(Input), Context);
         }
 
         Result<TextInput> mappedLegacyText(TextInput Input, const std::shared_ptr<TextFileMapping>& Original,
-            const QString& Override, OperationContext Context)
+            const QString& Override, OperationContext Context, bool LongLines)
         {
             if (!Original->data_) return Error{ErrorCategory::Unavailable, "document-backing-map"};
             const auto Raw = QByteArray::fromRawData(reinterpret_cast<const char*>(Original->data_), Original->size_);
@@ -160,6 +296,7 @@ namespace hc::document
             if (!Decoded->open()) return Error{ErrorCategory::Unavailable,"document-backing-open"};
             std::vector<TextSnapshot::BackedSegment> Segments;
             Input.utf16Count_ = 0;
+            DocumentFiller Filler(Raw.size() + Raw.size() / 2, "UTF-8", LongLines);
             constexpr qsizetype SegmentSize = 64 * 1024;
             for (qsizetype Offset = Bom ? 2 : 0; Offset < Raw.size();) {
                 if (auto Stop = Context.Check({"document"})) return *Stop;
@@ -181,6 +318,8 @@ namespace hc::document
                 const auto Text = QStringView(Part.Value().text_).sliced(1);
                 const auto Utf8 = Text.toUtf8();
                 if (Decoded->write(Utf8) != Utf8.size()) return Error{ErrorCategory::Unavailable,"document-backing-write"};
+                Filler.AddText(Utf8);
+                Context.Advance();
                 Input.utf16Count_ += Text.size();
                 Segments.push_back({static_cast<std::size_t>(Utf8.size()),
                     std::string_view(Raw.constData() + Offset, static_cast<std::size_t>(Count))});
@@ -201,10 +340,10 @@ namespace hc::document
                 std::string_view(Input.utf8_.constData(), static_cast<std::size_t>(Input.utf8_.size())), Segments, Encode,
                 Bom ? std::string(Raw.constData(), 2) : std::string{});
             Input.eol_ = QLatin1String(Input.textSnapshot_->LineEndingName("LF"));
-            return Input;
+            return Filler.Attach(std::move(Input), Context);
         }
     }
-    Result<TextInput> ReadDocumentFile(const QString& Path, OperationContext Context, bool Unlimited, std::function<void(QImage)> Preview, QSize PreviewBounds, std::function<void(QString)> TextPreview, QJsonObject ReadPrefix, bool DeferOriginal, const QString& Encoding, bool ConfirmLargeText)
+    Result<TextInput> ReadDocumentFile(const QString& Path, OperationContext Context, bool Unlimited, std::function<void(QImage)> Preview, QSize PreviewBounds, std::function<void(QString)> TextPreview, QJsonObject ReadPrefix, bool DeferOriginal, const QString& Encoding, LargeTextOptions Large)
     {
         ImageTraceSpan Trace("document.read",Path);
         if(PreviewBounds.isEmpty())PreviewBounds=QSize(1024,1024);
@@ -222,7 +361,7 @@ namespace hc::document
         }
         const auto Canonical=FileInfo.canonicalFilePath();if(Canonical.isEmpty())return Error{ErrorCategory::NotFound,"document-file-missing"};
         const auto Location=nativeLocation(Canonical);auto Reader=MakeNativeReadProvider(Location.kind_);
-        auto Before=Reader->Resolve(Location,Context).get();if(!Before.HasValue())return Before.Failure();
+        auto Before=Reader->Resolve(Location,Context.Bounded()).get();if(!Before.HasValue())return Before.Failure();
         documentReadRevision(Before.Value(),Canonical);
         const auto Suffix = QFileInfo(Path).suffix().toLower();
         if (hc::document::IsWebDocumentFormat(Suffix)) {
@@ -251,10 +390,10 @@ namespace hc::document
                 if(SqliteSuffix&&Header.kind_==hc::sqlite::FileKind::NotSqlite)return Invalid("document-sqlite-not-database");
             }
         }
-        auto Cached=ImageDecodeCache::JoinPrefetch(Canonical,Context.stopToken_,Context.deadline_,Preview);
+        auto Cached=ImageDecodeCache::JoinPrefetch(Canonical,Context.stopToken_,Context.Bounded().deadline_,Preview);
         if(const auto Stop=Context.Check({"document"}))return *Stop;
         if(Cached){
-            auto After=Reader->Stat(Before.Value().id_,Context).get();if(!After.HasValue())return After.Failure();
+            auto After=Reader->Stat(Before.Value().id_,Context.Bounded()).get();if(!After.HasValue())return After.Failure();
             documentReadRevision(After.Value(),Canonical);
             if(auto Stop=Context.Check({"document"}))return *Stop;
             TextInput Input;Input.path_=Canonical;Input.source_=After.Value();Input.bytes_=Cached->bytes_;Input.hash_=Cached->hash_;Input.image_=Cached->image_;Input.viewId_="image";
@@ -288,7 +427,7 @@ namespace hc::document
             && QDir::cleanPath(QDir::fromNativeSeparators(QString::fromStdString(PrefixLocation.Value().root_))).compare(
                 QDir::cleanPath(QDir::fromNativeSeparators(Canonical)), Qt::CaseInsensitive) == 0;
         if (ProbeOpen && Encoded.size() <= 87384 && SamePath && PrefixId.HasValue() && Captured.revision_
-            && PrefixId.Value().providerId_ == Before.Value().id_.providerId_ && Reader->Stat(Captured, Context).get().HasValue()) {
+            && PrefixId.Value().providerId_ == Before.Value().id_.providerId_ && Reader->Stat(Captured, Context.Bounded()).get().HasValue()) {
             auto Decoded = QByteArray::fromBase64Encoding(Encoded, QByteArray::AbortOnBase64DecodingErrors);
             if (Decoded && Decoded.decoded.size() <= 65536 && quint64(Decoded.decoded.size()) <= Before.Value().size_) Prefix = std::move(Decoded.decoded);
         }
@@ -321,7 +460,16 @@ namespace hc::document
         const bool Epub = Suffix == "epub";
         std::shared_ptr<QTemporaryFile> Backing;
         const bool TextContent = !ImageContent && !PdfContent && Suffix != "pdf" && !IsWebDocumentFormat(Suffix) && !Epub;
-        if (TextContent && ConfirmLargeText && Before.Value().size_ >= 32ull * 1024 * 1024) {
+        const bool LargeText = TextContent && Before.Value().size_ >= quint64(hc::text::Scale::Current().confirm_);
+        if (LargeText && Large.prefix_) {
+            TextInput Input; Input.path_ = Canonical; Input.source_ = Before.Value();
+            return readPrefix(std::move(Input), ProbeFile, Encoding, Context);
+        }
+        if (LargeText) {
+            if (auto Refused = refuseLargeText(Before.Value().size_, ProbeOpen && ProbeFile.seek(0) ? ProbeFile.peek(64 * 1024) : QByteArray{}, Encoding))
+                return *Refused;
+        }
+        if (LargeText && Large.confirm_) {
             auto Request = Error{ErrorCategory::InvalidRequest,"document-large-text-confirmation"};
             Request.userAction_ = std::to_string(Before.Value().size_);
             return Request;
@@ -330,12 +478,15 @@ namespace hc::document
             Backing = std::make_shared<QTemporaryFile>(hc::scratch::Session::Current().Template(PdfContent ? "pdf-source" : "text-source"));
             if (!Backing->open()) return Error{ErrorCategory::Unavailable,"document-backing-open"};
         }
-        auto Bytes=Read(ProbeFile,Context,(ImageContent||PdfContent||TextContent||Unlimited)&&!Epub,&Digest,HasIdentity?&Revision:nullptr,Epub?epub::InputLimit:DocumentByteLimit,ImageContent?Preview:std::function<void(QImage)>{}, ImageContent||PdfContent?std::function<void(QString)>{}:TextPreview,Prefix,PreviewBounds,Backing.get());
+        std::optional<DocumentFiller> Filler;
+        if (Backing && TextContent) Filler.emplace(qint64(Before.Value().size_), Encoding, Large.longLines_);
+        const auto Fill = [&](const QByteArray& Chunk) { Filler->AddFile(Chunk); };
+        auto Bytes=Read(ProbeFile,Context,(ImageContent||PdfContent||TextContent||Unlimited)&&!Epub,&Digest,HasIdentity?&Revision:nullptr,Epub?epub::InputLimit:DocumentByteLimit,ImageContent?Preview:std::function<void(QImage)>{}, ImageContent||PdfContent?std::function<void(QString)>{}:TextPreview,Prefix,PreviewBounds,Backing.get(),Filler?std::function<void(const QByteArray&)>(Fill):std::function<void(const QByteArray&)>{});
         if(!Bytes.HasValue()) {
             if(Epub&&Bytes.Failure().category_==ErrorCategory::BudgetExceeded)return Error{ErrorCategory::BudgetExceeded,"epub-input-budget"};
             return Bytes.Failure();
         }
-        auto After=Reader->Stat(Before.Value().id_,Context).get();if(!After.HasValue())return After.Failure();
+        auto After=Reader->Stat(Before.Value().id_,Context.Bounded()).get();if(!After.HasValue())return After.Failure();
         documentReadRevision(After.Value(),Canonical);
         TextInput Input;Input.path_=Canonical;Input.source_=After.Value();Input.bytes_=std::move(Bytes.Value());
         Input.hash_=Digest.Result();
@@ -350,9 +501,9 @@ namespace hc::document
             }
 
             auto Mapping = std::make_shared<TextFileMapping>(Backing);
-            if (auto Mapped = mappedUtf8(Input, Mapping, Encoding))
-                return std::move(*Mapped);
-            return mappedLegacyText(std::move(Input), Mapping, Encoding, Context);
+            if (Filler->IsUtf8()) return mappedUtf8(std::move(Input), Mapping, Encoding, *Filler, Context);
+            Filler.reset();
+            return mappedLegacyText(std::move(Input), Mapping, Encoding, Context, Large.longLines_);
         }
         // RHWP validates the container and renders in its isolated process.
         // Never decode an HWPX ZIP or binary HWP as text or an image book.
@@ -487,7 +638,7 @@ namespace hc::document
                 FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
             if (File == INVALID_HANDLE_VALUE) return Error{ErrorCategory::Unavailable, "win32:" + std::to_string(GetLastError())};
             OverwritePin = std::shared_ptr<void>(File, [](void* Handle) { CloseHandle(Handle); });
-            auto Existing = Reader->Resolve(Location, Context).get();
+            auto Existing = Reader->Resolve(Location, Context.Bounded()).get();
             if (!Existing.HasValue()) return Existing.Failure();
             if (Existing.Value().directory_ || (Existing.Value().attributes_ & FILE_ATTRIBUTE_REPARSE_POINT))
                 return Invalid("document-save-target-invalid");
@@ -503,6 +654,7 @@ namespace hc::document
                 const auto Chunk = Current.read(256 * 1024);
                 if (Chunk.isEmpty() && !Current.atEnd()) return Error{ErrorCategory::Unavailable, "document-read-incomplete"};
                 Hash.AddData(Chunk);
+                Context.Advance();
             }
             if (Current.error() != QFileDevice::NoError) return Error{ErrorCategory::Unavailable, "document-read-incomplete"};
             if (Hash.Result() != ExpectedHash)
@@ -514,7 +666,7 @@ namespace hc::document
         auto Saved = SaveDocumentStream(*Writer, Location, Expected, Size, Source, Context, &OutputHash);
         if (!Saved.HasValue()) return Saved.Failure();
         // A successful commit remains successful even if the post-commit query fails.
-        auto Fresh = Reader->Resolve(Location, Context).get();
+        auto Fresh = Reader->Resolve(Location, Context.Bounded()).get();
         LocalSaveResult Result; Result.receipt_ = std::move(Saved.Value());
         Result.hash_ = QByteArray::fromHex(QByteArray::fromStdString(OutputHash));
         if (Fresh.HasValue()) {documentReadRevision(Fresh.Value(),Path);Result.source_ = std::move(Fresh.Value());}

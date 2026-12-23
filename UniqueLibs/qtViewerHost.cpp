@@ -4,6 +4,7 @@
 #include "qtMessageDialog.hpp"
 #include "commonLibs/layout/productLayout.hpp"
 #include "commonLibs/document/documentFormatSupport.hpp"
+#include "commonLibs/document/documentStateProgress.hpp"
 #include <QCloseEvent>
 #include <QDesktopServices>
 #include <QDialog>
@@ -11,7 +12,6 @@
 #include <QTimer>
 #include <QVBoxLayout>
 #include <QJsonArray>
-#include <QElapsedTimer>
 #include <QCoreApplication>
 #include "storageProviders.hpp"
 #include "pluginHost/manifestFile.hpp"
@@ -30,6 +30,16 @@ void ViewerActivity(QWidget* Window, const QString& Text)
     if (!Previous.isEmpty() && Title.endsWith(" · " + Previous)) Title.chop(Previous.size() + 3);
     Window->setProperty("hc.viewer.activity", Text);
     Window->setWindowTitle(Text.isEmpty() ? Title : Title + " · " + Text);
+}
+// The session prepares further inputs itself, before the helper's state can show them.
+QJsonObject SessionProgress(const hc::plugins::PluginViewerDetails& Details)
+{
+    QJsonObject Value{{"stage", Details.preparationStage_}, {"command", qint64(Details.commandSequence_)}};
+    if (const auto& Progress = Details.preparationProgress_) {
+        Value["bytes"] = qint64(Progress->bytesDone_);
+        Value["items"] = qint64(Progress->itemsDone_);
+    }
+    return Value;
 }
 class ViewerDialog final : public QDialog {
 public:
@@ -334,8 +344,9 @@ QDialog* QtViewerHost::OpenPlugin(hc::plugins::PluginViewerOptions Options,
         if (!Inputs.empty()) { const auto Queued = Surface->OpenDocuments(std::exchange(Inputs, {})); if (!Queued.HasValue()) { if (Completion) Completion(false, QString::fromStdString(Queued.Failure().code_)); return; } }
         if (!Completion) return;
         if (!Surface->Details().documentChannel_) { Completion(true, {}); return; }
-        auto* Timer = new QTimer(Phase); auto Elapsed = std::make_shared<QElapsedTimer>(); Elapsed->start();
-        connect(Timer, &QTimer::timeout, Phase, [Timer, Elapsed, Surface, Window, Phase, Expected, Completion, Standalone, HideTransport, EpubPresented=false]() mutable {
+        // A large document may load for longer than this as long as its state keeps changing.
+        auto* Timer = new QTimer(Phase); auto Watch = std::make_shared<hc::document::DocumentProgressWatch>(std::chrono::seconds(30));
+        connect(Timer, &QTimer::timeout, Phase, [Timer, Watch, Surface, Window, Phase, Expected, Completion, Standalone, HideTransport, EpubPresented=false]() mutable {
             // Ready normally includes the entire single document. Check on the
             // next event turn and retain the slower retry for multipart opens.
             if (!Timer->interval()) Timer->setInterval(50);
@@ -357,7 +368,7 @@ QDialog* QtViewerHost::OpenPlugin(hc::plugins::PluginViewerOptions Options,
                     else Error=QString::fromStdString(Presented.Failure().code_);
                 }
             }
-            if (Error.isEmpty() && Loading && Elapsed->elapsed() < 30000) return;
+            if (Error.isEmpty() && Loading && !Watch->Stalled(Details.documentState_, SessionProgress(Details))) return;
             if (Error.isEmpty() && Loading) Error = "document-open-timeout";
             Timer->stop(); Timer->deleteLater();
             if (Error.isEmpty() && Standalone) {
@@ -372,11 +383,11 @@ QDialog* QtViewerHost::OpenPlugin(hc::plugins::PluginViewerOptions Options,
                 }
                 else {
                     auto* PresentTimer = new QTimer(Phase);
-                    auto PresentElapsed = std::make_shared<QElapsedTimer>(); PresentElapsed->start();
+                    auto PresentWatch = std::make_shared<hc::document::DocumentProgressWatch>(std::chrono::seconds(10));
                     connect(PresentTimer, &QTimer::timeout, Phase,
-                        [PresentTimer, PresentElapsed, Surface, Window, Completion, Sequence = Presented.Value()] {
+                        [PresentTimer, PresentWatch, Surface, Window, Completion, Sequence = Presented.Value()] {
                             const auto Details = Surface->Details();
-                            if (Details.commandSequence_ < Sequence && PresentElapsed->elapsed() < 10000) return;
+                            if (Details.commandSequence_ < Sequence && !PresentWatch->Stalled(Details.documentState_, SessionProgress(Details))) return;
                             PresentTimer->stop(); PresentTimer->deleteLater();
                             const auto Failure = Details.commandError_ ? QString::fromStdString(Details.commandError_->code_)
                                 : Details.commandSequence_ < Sequence ? QString("viewer-present-timeout") : QString{};

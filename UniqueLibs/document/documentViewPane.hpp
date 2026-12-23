@@ -80,6 +80,8 @@ namespace hc::document
         void SetReadingSource(const QString& Path, const QString& Entry, bool ArchiveFolder = false);
         QByteArray Content() const;
         QString SearchText() const;
+        // False for documents whose copy would not fit in memory comfortably.
+        bool FitsSearchPanel() const;
         std::function<QJsonArray()> CaptureBookSearchSources(const QString& Document) const;
         bool ApplySearchText(const QString& Expected, const QString& Replacement);
         void SelectSearchRange(qint64 Start, qint64 Length);
@@ -91,8 +93,11 @@ namespace hc::document
         TextSnapshot CaptureTextSnapshot() const;
         QByteArray SessionContent() const;
         std::optional<TextRecoveryState> CaptureTextRecovery(QByteArray& Bytes, bool IncludeText = true) const;
-        bool RestoreTextRecovery(const RecoverySnapshot& Record);
+        // Loaded holds the text of a record with native_, filled by the reading thread.
+        bool RestoreTextRecovery(const RecoverySnapshot& Record, const std::shared_ptr<hc::text::TextDocumentLoader>& Loaded = {}, qsizetype Utf16Count = -1);
         void RestoreTextPosition(const TextRecoveryState& State);
+        // Read-only for as long as this view shows the document.
+        void LockText();
         storage::Result<QByteArray> Export(const QString& Destination,bool SaveEpubOriginal=false) const;
         DocumentEncoder CaptureSave(const QString& Destination, bool SaveEpubOriginal = false, std::optional<QByteArray> Content = std::nullopt,
             std::optional<storage::Error> ContentError = std::nullopt) const;
@@ -158,6 +163,9 @@ namespace hc::document
         QString SaveEncoding() const { return encoding_; }
         bool SaveBom() const { return bom_; }
     signals:
+        // From the notice above a text shown in part.
+        void WholeDocumentRequested();
+        void LongLineEditingRequested();
         // 넘긴 칸을 보여 달라("outline" · "bookTree" · "problems" · "output").
         void ToolPanelRequested(const QString& Kind);
         // "다시 읽기 (해석만)": the workspace re-decodes the loaded bytes.
@@ -205,7 +213,11 @@ namespace hc::document
         bool editEpub(const QString& Locator={},int Chapter=-1);
         // Mode menu and View/Edit menu items per view kind (documentViewMenus.cpp).
         void buildTextChrome(QMenu* Menu, bool Language);
-        bool setSaveEncodingForText(const QString& Content, const QString& Encoding, bool Bom, QString* ErrorCode);
+        // A larger text is converted on a worker thread, and the menus do not count what an encoding cannot hold.
+        static constexpr std::size_t DirectEncodingBytes = 32 * 1024 * 1024;
+        // For the menus: goes to the first character without a code in Encoding and tells how many there are.
+        void convertEncoding(const QString& Encoding);
+        void setSaveFormat(const QString& Encoding, bool Bom, TextSnapshot Text);
         void buildTextViewItems(bool Zoom);
         void buildMarkdownChrome();
         // Save As within the text family: .md/.markdown wraps the editor in the Markdown view, any other

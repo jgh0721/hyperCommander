@@ -1,9 +1,12 @@
 ﻿#include "commonLibs/document/documentSession.hpp"
 #include "commonLibs/document/documentRecovery.hpp"
 #include "commonLibs/document/documentHostProtocol.hpp"
+#include <algorithm>
 #include <iostream>
+#include <random>
 #include <stdexcept>
 #include <limits>
+#include <map>
 
 using namespace hc::document;
 using namespace hc::storage;
@@ -355,6 +358,61 @@ namespace
         REQUIRE(Binary.CompleteOpen(1, OpenedDocument{Source(), Bytes})); REQUIRE(Binary.Text() == Bytes);
         REQUIRE(Binary.Save({SaveDisposition::SaveAs, "copy.pdf"}).Value().text_ == Bytes);
     }
+    // Every byte of a text belongs to a run of some storage; equal storage and offset mean equal bytes.
+    void TextRunsNameTheirStorage()
+    {
+        std::string Base; for (int Line = 0; Base.size() < 200'000; ++Line) Base += "line " + std::to_string(Line) + " \xed\x95\x9c\n";
+        const auto Owner = std::make_shared<const std::string>(Base);
+        const auto Original = TextSnapshot::FromBacking(Owner, *Owner);
+        const auto Runs = [](const TextSnapshot& Text) {
+            std::vector<TextSnapshot::Run> Result; Text.ForEachRun([&](const TextSnapshot::Run& Part) { Result.push_back(Part); }); return Result;
+        };
+        REQUIRE(Runs(Original).size() == 1);
+        const auto Edited = Original.Replace(100, 5, "new text").Replace(150'000, 0, "tail");
+        std::string Joined; std::size_t Own = 0;
+        const auto* Source = Runs(Original).front().source_;
+        Edited.ForEachRun([&](const TextSnapshot::Run& Part) {
+            Joined += Part.bytes_; if (Part.source_ != Source) return;
+            REQUIRE(Part.bytes_ == std::string_view(Base).substr(Part.offset_, Part.bytes_.size())); Own += Part.bytes_.size();
+        });
+        REQUIRE(Joined == Edited.Bytes()); REQUIRE(Own == Base.size() - 5);
+        REQUIRE(Runs(TextSnapshot{}).empty());
+    }
+    void TextFromSections()
+    {
+        const auto Base = std::make_shared<const std::string>("0123456789"), Inserted = std::make_shared<const std::string>("ab\r\ncd");
+        const std::vector<TextSnapshot::Section> Sections{{false, 0, 3}, {true, 0, 4}, {false, 8, 2}, {true, 4, 2}, {false, 0, 1}};
+        const auto Owner = std::make_shared<std::pair<std::shared_ptr<const std::string>, std::shared_ptr<const std::string>>>(Base, Inserted);
+        const auto Text = TextSnapshot{}.Assemble(Owner, *Base, *Inserted, Sections);
+        REQUIRE(Text.Bytes() == "012ab\r\n89cd0");
+        REQUIRE(Text.ContentHash() == TextSnapshot::FromBacking(Base, "012ab\r\n89cd0").ContentHash());
+        REQUIRE(TextSnapshot{}.Assemble(Owner, *Base, *Inserted, {}).Size() == 0);
+        for (const TextSnapshot::Section Bad : {TextSnapshot::Section{false, 9, 2}, {true, 7, 1}, {false, std::numeric_limits<std::size_t>::max(), 2}}) {
+            bool Refused = false;
+            try { static_cast<void>(TextSnapshot{}.Assemble(Owner, *Base, *Inserted, std::span(&Bad, 1))); } catch (const std::out_of_range&) { Refused = true; }
+            REQUIRE(Refused);
+        }
+    }
+    void TextHashOfParts()
+    {
+        std::mt19937 Random(20261223); std::string Expected(50'000, 'x');
+        for (auto& Byte : Expected) Byte = char('a' + Random() % 26);
+        TextSnapshot Text = TextSnapshot::FromBacking(std::make_shared<const std::string>(Expected), {});
+        Text = Text.Replace(0, 0, Expected);
+        for (int Step = 0; Step < 500; ++Step) {
+            const auto At = Random() % (Expected.size() + 1), Removed = std::min<std::size_t>(Random() % 200, Expected.size() - At);
+            const std::string Added(Random() % 200, char('A' + Step % 26));
+            Expected.replace(At, Removed, Added); Text = Text.Replace(At, Removed, Added);
+        }
+        REQUIRE(Text.Bytes() == Expected);
+        std::uint64_t Whole = 0; TextSnapshot::AppendHash(Whole, Expected); REQUIRE(Whole == Text.ContentHash());
+        for (int Step = 0; Step < 200; ++Step) {
+            const auto At = Random() % Expected.size(), Count = Random() % (Expected.size() - At + 1);
+            std::uint64_t Direct = 0, Parts = 0;
+            TextSnapshot::AppendHash(Direct, std::string_view(Expected).substr(At, Count)); Text.AppendHash(Parts, At, Count);
+            REQUIRE(Direct == Parts);
+        }
+    }
 }
 int main()
 {
@@ -372,7 +430,9 @@ int main()
         {"authority preserves model", AuthorityPreservesModelAndHistory},
         {"authority rejects mismatch", AuthorityRejectsMismatchAndMalformed},
         {"authority rejects busy or stale", AuthorityRejectsDirtyBusyAndStale},
-        {"authority preserves lease and policy", AuthorityPreservesLeaseAndPolicy}
+        {"authority preserves lease and policy", AuthorityPreservesLeaseAndPolicy},
+        {"text runs name their storage", TextRunsNameTheirStorage}, {"text from sections", TextFromSections},
+        {"text hash of parts", TextHashOfParts}
     };
     int Failed = 0;
     for (const auto& Test : Tests) {

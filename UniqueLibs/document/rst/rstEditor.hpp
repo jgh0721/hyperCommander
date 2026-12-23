@@ -8,8 +8,10 @@
 /// 기타 헤더파일
 
 /// 고유 라이브러리
+#include "UniqueLibs/document/previewLimits.hpp"
 
 /// 공통 라이브러리
+#include "commonLibs/document/textSnapshot.hpp"
 
 /// 외부 라이브러리
 
@@ -57,11 +59,24 @@ public:
     [[nodiscard]] QString               currentFilePath() const;
 
     [[nodiscard]] QString               text() const;
+    /// Length of the text in UTF-8 bytes.
+    [[nodiscard]] qint64                byteLength() const;
+    /// The text without a copy on this thread; workers read it.
+    [[nodiscard]] hc::document::TextSnapshot snapshot() const;
+    /// Changes with every change of the text.
+    [[nodiscard]] quint64               revision() const { return revision_; }
+    /// False while the document is too large for work that reads all of it ( outline, substitutions ).
+    [[nodiscard]] bool                  structureEnabled() const;
+    /// False while the text must not reach the language server.
+    [[nodiscard]] bool                  languageServicesEnabled() const;
+    /// Tells the editor's size notice whether it may offer to turn the language server on.
+    void                                setLanguageServicesAvailable( bool Available );
+    [[nodiscard]] hc::document::PreviewUpdate previewUpdate() const;
     [[nodiscard]] bool                  isModified() const;
     [[nodiscard]] QString               lineText( int Line ) const;
-    [[nodiscard]] QString               textRange( int StartPos, int EndPos ) const;
-    [[nodiscard]] int                   positionFromLineColumn( int Line, int Column ) const;
-    [[nodiscard]] int                   currentPosition() const;
+    [[nodiscard]] QString               textRange( qint64 StartPos, qint64 EndPos ) const;
+    [[nodiscard]] qint64                positionFromLineColumn( int Line, int Column ) const;
+    [[nodiscard]] qint64                   currentPosition() const;
     /// 캐시를 거치지 않고 Scintilla 에 직접 묻는다. SCN_CHARADDED 가 SCN_UPDATEUI 보다 먼저 오므로,
     /// 글자를 넣은 직후에는 캐시된 캐럿이 한 글자 뒤처져 있다.
     [[nodiscard]] int                   caretLine() const;
@@ -91,12 +106,14 @@ public:
     void                                feedRstCompletionVocabulary( const QStringList& Directives, const QStringList& Roles );
     /// Pos( 문서 위치 )에 있는 `:role:`target``. 없으면 둘 다 빈 문자열.
     struct RoleAt { QString role, target; };
-    [[nodiscard]] RoleAt                roleAtPosition( int Position ) const;
+    [[nodiscard]] RoleAt                roleAtPosition( qint64 Position ) const;
 
 signals:
     void                                sigFileOpened( const QString& FilePath );
     void                                sigFileReloadedFromDisk( const QString& FilePath );
     void                                sigTextEdited();
+    /// structureEnabled() or languageServicesEnabled() may have changed.
+    void                                sigSizeFeaturesChanged();
     /// LSP 좌표: 0 부터 세는 줄과 줄머리로부터의 UTF-8 바이트 수.
     void                                sigDocumentEdited( int StartLine, int StartColumn, int OldEndLine, int OldEndColumn,
                                                            const QByteArray& NewText );
@@ -106,14 +123,17 @@ signals:
     void                                sigRoleHoverEnded();
 
 private:
+    [[nodiscard]] bool                  sizeTierPending() const;
     void                                configureDiagnosticMarks();
-    void                                onDwellStarted( int Position, const QPoint& ViewportPos );
+    void                                onDwellStarted( qint64 Position, const QPoint& ViewportPos );
 
     QPointer< QTextView >               view_;
     QPointer< ScintillaQtDirectBackend > backend_;
     QString                             path_;
     QVector< DiagnosticEntry >          diagnostics_;
     bool                                marksReady_ = false;
+    bool                                servicesAvailable_ = false;
+    quint64                             revision_ = 0;
 };
 
 }  // namespace hc::rst

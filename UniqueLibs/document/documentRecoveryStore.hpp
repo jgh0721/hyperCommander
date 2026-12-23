@@ -1,5 +1,6 @@
 ﻿#pragma once
 #include "commonLibs/document/documentRecovery.hpp"
+#include "recoveryTextFiles.hpp"
 #include <QDateTime>
 #include <QString>
 #include <QJsonObject>
@@ -11,7 +12,7 @@ namespace hc::document
     struct StoredRecoveryDocument
     {
         DocumentId id_;
-        QStringList files_;          // snapshot files and the P0 alias, names relative to the root
+        QStringList files_;          // snapshot files with the texts they use and the P0 alias, names relative to the root
         qint64 bytes_ = 0;
         QDateTime newest_;           // the newest file's modification time
         std::uint64_t generation_ = 0, revision_ = 0;
@@ -23,7 +24,16 @@ namespace hc::document
         explicit DocumentRecoveryStore(QString Root) : root_(std::move(Root)) {}
         storage::Result<RecoverySnapshot> Store(RecoverySnapshot Snapshot) override;
         storage::Result<std::vector<RecoverySnapshot>> List() override;
+        /// Without the text of a large document: files_ describes it, Restore() reads it.
         storage::Result<RecoverySnapshot> Read(const std::string& Path) override;
+        /// The complete record: bytes_, or native_ for a large text. A damaged generation of a large text gives way
+        /// to the one before it (olderGeneration_).
+        storage::Result<RecoverySnapshot> Restore(const std::string& Path, const storage::OperationContext& Context = {});
+        /// The first Limit bytes of a record's text.
+        QByteArray Preview(const RecoverySnapshot& Record, qsizetype Limit) const;
+        /// Store() with a textState_ returns while the records still need the original file; this writes the base file
+        /// that makes them independent of it. Slow for a large text.
+        storage::Result<storage::Unit> CompleteText(const std::shared_ptr<RecoveryTextState>& State) const;
         storage::Result<storage::Unit> Remove(const DocumentId& Id, std::uint64_t ThroughRevision) override;
         storage::Result<storage::Unit> RemoveThrough(const DocumentId& Id, std::uint64_t Generation, std::uint64_t Revision);
         storage::Result<storage::Unit> StoreSession(const QString& Id, const QJsonObject& Session);
@@ -44,6 +54,10 @@ namespace hc::document
         storage::Result<int> RetireImported(const QDateTime& Before);
         QString Root() const { return root_; }
     private:
+        storage::Result<RecoverySnapshot> store(RecoverySnapshot Snapshot);
+        storage::Result<storage::Unit> storeText(RecoverySnapshot& Snapshot, const QString& EditsName) const;
+        bool removeGeneration(const QString& Name) const;
+        void removeUnusedBases(const QString& Id) const;
         QString root_;
     };
 }

@@ -25,7 +25,24 @@ mrst_wrap_replace("if (IsHangul(preeditStr.at(0))) {" "if (hangul == 2 || (!hang
 # A dedicated IME indicator is active only for the Korean preedit range.
 mrst_wrap_replace("sqt->DrawImeIndicator(imeIndicator[i], oneCharLen);" [=[if (imeIndicator[i] >= 0 && (hangul || imeIndicator[i] != IndicatorUnknown || !property("hc.hangul").isValid()))
 				sqt->DrawImeIndicator(imeIndicator[i], oneCharLen);]=])
+# The clipboard and document limits of ScintillaClipboard.cmake.
+mrst_wrap_replace([=[bool ScintillaEditBase::IsHangul(const QChar qchar)]=] [=[void ScintillaEditBase::SetTextLimits(qint64 ClipboardBytes, qint64 DocumentBytes)
+{
+	sqt->clipboardLimit = ClipboardBytes;
+	sqt->documentLimit = DocumentBytes;
+}
+
+bool ScintillaEditBase::IsHangul(const QChar qchar)]=])
+mrst_wrap_replace([=[	connect(sqt, SIGNAL(aboutToCopy(QMimeData*)),]=] [=[	connect(sqt, SIGNAL(textLimitExceeded(bool,qint64)),
+                this, SIGNAL(textLimitExceeded(bool,qint64)));
+
+	connect(sqt, SIGNAL(aboutToCopy(QMimeData*)),]=])
+mrst_wrap_replace([=[		sqt->Drop(point, event->mimeData(), move);]=] [=[		if (!sqt->Drop(point, event->mimeData(), move)) {
+			// The source of the drag keeps its text.
+			event->setDropAction(Qt::IgnoreAction);
+			event->ignore();
+		}]=])
 file(CONFIGURE OUTPUT "${MV_SCINTILLA_CORE_ROOT}/${_name}" CONTENT "${_text}" @ONLY NEWLINE_STYLE CRLF)
 list(REMOVE_ITEM SCI_QT "${_source}")
-list(APPEND SCI_QT "${MV_SCINTILLA_CORE_ROOT}/${_name}" "${SCI_ROOT}/qt/ScintillaEditBase/ScintillaEditBase.h")
+list(APPEND SCI_QT "${MV_SCINTILLA_CORE_ROOT}/${_name}")
 unset(_text)

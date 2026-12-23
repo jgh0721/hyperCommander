@@ -19,7 +19,8 @@
 #include <QTemporaryFile>
 ITextEditorBackend* QTextView::Backend() const { return m_editor; }
 QString QTextView::Content() const { return m_editor ? m_editor->text() : QString{}; }
-bool QTextView::LoadContent(const QString& Text, const QString& Path, const QString& Encoding, const QByteArray& Utf8, const QString& Eol, std::optional<unsigned> KnownEndings, qsizetype Utf16Count)
+bool QTextView::LoadContent(const QString& Text, const QString& Path, const QString& Encoding, const QByteArray& Utf8, const QString& Eol, std::optional<unsigned> KnownEndings, qsizetype Utf16Count,
+    const std::shared_ptr<hc::text::TextDocumentLoader>& Loaded)
 {
     hc::document::ImageTraceSpan LoadTrace("text.attach",Path);
     closeFile(); m_hotExitEnabled=false; m_filePath=Path; m_encoding=m_detectedEncoding=Encoding;
@@ -40,7 +41,15 @@ bool QTextView::LoadContent(const QString& Text, const QString& Path, const QStr
     m_document.setLineEnding(toDocumentLineEnding(Ending));
     ensureEditorBackend();
     m_editor->setReadOnly(false);
-    if (auto* Direct = dynamic_cast<ScintillaQtDirectBackend*>(m_editor.data())) {
+    auto* Direct = dynamic_cast<ScintillaQtDirectBackend*>(m_editor.data());
+    // Wrapping must be off before the text arrives: turning it off afterwards has already cost a full wrap.
+    setTier(hc::text::Scale::Current().TierOf(Loaded ? Loaded->Length() : qMax(Utf8.size(), Text.size())));
+    if (Loaded && Direct) {
+        if (!Direct->AttachLoaded(*Loaded, Utf16Count))
+            return false;
+        // Tab width, history and the other document-level settings start over with the new document.
+        applyEditorSettings();
+    } else if (Direct) {
         const auto Bytes = Utf8.isEmpty() ? Text.toUtf8() : Utf8;
         if (!Direct->SetTextUtf8(Bytes, Utf16Count < 0 ? Text.size() : Utf16Count))
             return false;

@@ -20,6 +20,8 @@ namespace hc::plugins
         QJsonObject textFont_;
         bool compactPreview_ = false;
         bool followSelection_ = false;
+        // How long the first document may stay without progress after the helper accepted it.
+        std::chrono::milliseconds initialContentStall_{15000};
     };
     struct PluginViewerDetails
     {
@@ -53,6 +55,8 @@ namespace hc::plugins
         bool builtinMultimedia_ = false;
         // Optional worker-only content probe supplied by the builtin adapter.
         std::function<bool(const storage::EntrySnapshot&, std::span<const std::byte>)> builtinProbe_;
+        // How long the input preparation may stay without progress. Calls into the helper do not count.
+        std::chrono::milliseconds preparationStall_{30000};
     };
     class HostedViewerSession final : public viewer::IViewerSession
     {

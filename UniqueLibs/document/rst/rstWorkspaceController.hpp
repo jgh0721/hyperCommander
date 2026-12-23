@@ -15,9 +15,11 @@
 #include <QUrl>
 #include <QVector>
 #include <memory>
+#include <optional>
 
 #include "rstEditor.hpp"
 #include "rstPreviewSurface.hpp"
+#include "UniqueLibs/document/previewLimits.hpp"
 #include "UniqueLibs/document/previewScrollSync.hpp"
 class QTimer;
 
@@ -56,6 +58,18 @@ struct DocumentContext
     /// 초기 빌드를 유발하는 synthetic didSave 를 이미 보냈는가.
     /// Esbonio 는 didOpen 만으로는 빌드하지 않아 진단이 나오지 않는다.
     bool                                nudgedInitialBuild = false;
+    /// The server missed an edit. Single edits mean nothing to it until it has the whole text again.
+    bool                                wholeTextDue = false;
+    /// Another text took the place of the document; what depends on it follows in the next event loop turn.
+    bool                                replaced = false;
+    /// structureEnabled() of the view when its outline was last requested.
+    bool                                structured = true;
+    hc::document::PreviewUpdate         previewUpdate = hc::document::PreviewUpdate::Automatic;
+    /// The user asked for the preview of this document and has no result yet: the environment is not
+    /// ready, or another tab came to the front meanwhile.
+    bool                                previewWanted = false;
+    /// RstEditor::revision() the shown preview was built from.
+    std::optional< quint64 >            previewRevision;
 };
 
 /// reST 보기( hc::document::RstDocumentView )와 Sphinx/Esbonio 서비스 계층 사이의 조율자.
@@ -149,8 +163,12 @@ public:
     /// 변경 감지 게이트(preview/skipUnchangedBuild)를 우회하는 유일한 통로이고,
     /// 사용자가 메뉴로 명시적으로 요청했을 때만 쓴다. 게이트가 놓치는 입력이
     /// 있을 수 있으므로 이 탈출구가 반드시 있어야 한다.
+    ///
+    /// userRequested: a document above PreviewLimits::automatic_ is built only then. Any other request
+    /// for it just announces previewUpdateHeld.
     void                                requestPreviewBuild( bool immediate = false,
-                                                             bool forceRebuild = false );
+                                                             bool forceRebuild = false,
+                                                             bool userRequested = false );
 
     /// Ctrl+Space. 트리거 문자 없이 지금 캐럿 위치에서 자동완성을 연다.
     void                                requestCompletion();
@@ -227,6 +245,9 @@ signals:
     /// 활성 문서의 미리보기 빌드가 실패했다 / 성공했다. 실패하면 화면은 마지막으로 성공한 결과에 머문다.
     void                                previewBuildFailed( const QString& sourceFile );
     void                                previewBuildSucceeded( const QString& sourceFile );
+    /// Manual: the preview of this document is missing or out of date and waits for the user. Off: it is
+    /// not built at this size. Automatic follows when the document has become small enough again.
+    void                                previewUpdateHeld( hc::rst::RstEditor* view, hc::document::PreviewUpdate update );
 
     // ── 개요 ──
     /// 활성 문서의 섹션 개요. 먼저 정규식 폴백으로 한 번, LSP 응답이 오면 다시.
@@ -293,6 +314,11 @@ private:
     // 다음 단계에서 이 자리를 대체한다.
     void                                ensureLspForActiveDocument();
     void                                syncDocumentToServer( DocumentContext& context, bool forceOpen );
+    /// Closes the document on the server and drops the diagnostics that came from there.
+    void                                closeOnServer( DocumentContext& context );
+    void                                onSizeFeaturesChanged( RstEditor* view );
+    void                                updateLanguageServicesAvailability();
+    void                                holdPreviewUpdate( DocumentContext& context, hc::document::PreviewUpdate update );
     void                                setLspStatus( const QString& state );
     void                                nudgeInitialBuild( const QString& projectId );
     /// 서버가 새로 떴을 때 그 프로젝트의 **모든** 열린 탭을 다시 didOpen 한다.
@@ -398,6 +424,9 @@ private:
     bool                                shadowWriting_ = false;
     bool                                shadowAgain_ = false;
     bool                                shadowAgainForce_ = false;
+    bool                                shadowAgainUser_ = false;
+    /// RstEditor::revision() of the build that was requested last.
+    quint64                             previewBuildRevision_ = 0;
     bool                                outlineComputing_ = false;
     bool                                outlineAgain_ = false;
     VirtualProjectManager*              virtualProjects_ = nullptr;
@@ -494,6 +523,9 @@ private:
     QString                             previewStatus_;
     /// 마지막으로 내보낸 진행도(0..1000, 음수 = 모름).
     int                                 previewPermille_ = -1;
+
+    /// Sends the whole text of a large document to a server that cannot take single edits.
+    QTimer*                             wholeTextDebounce_ = nullptr;
 
     // ── 개요 상태 ──
     QTimer*                             outlineDebounce_ = nullptr;

@@ -1446,6 +1446,25 @@ target_compile_options(hc_text_minimap_ui_tests PRIVATE $<$<COMPILE_LANG_AND_ID:
 hc_enable_qt_deployment(hc_text_minimap_ui_tests TEST PLUGINS)
 add_dependencies(hc_check hc_text_minimap_ui_tests)
 add_test(NAME hc.document.text_minimap_ui COMMAND hc_text_minimap_ui_tests -o "${CMAKE_BINARY_DIR}/text-minimap-ui-$<CONFIG>.txt,txt")
+# Large documents: searching a text snapshot on worker threads against the editor's own search.
+# HC_LARGE_TEXT_TESTS=1 adds the timed run on 256 MiB.
+qt_add_executable(hc_text_scale_tests document/tstTextScale.cpp)
+target_include_directories(hc_text_scale_tests PRIVATE "${PROJECT_SOURCE_DIR}/HyperEditor")
+target_link_libraries(hc_text_scale_tests PRIVATE hc_document_widgets Qt6::Test psapi)
+target_compile_options(hc_text_scale_tests PRIVATE $<$<COMPILE_LANG_AND_ID:CXX,MSVC>:/utf-8>)
+hc_enable_qt_deployment(hc_text_scale_tests TEST PLUGINS)
+add_dependencies(hc_check hc_text_scale_tests)
+add_test(NAME hc.document.text_scale COMMAND hc_text_scale_tests -o "${CMAKE_BINARY_DIR}/text-scale-$<CONFIG>.txt,txt")
+set_tests_properties(hc.document.text_scale PROPERTIES TIMEOUT 180 RUN_SERIAL TRUE)
+# Large texts: reading and attaching them, features by size, long lines in parts. HC_LARGE_TEXT_TESTS=1 adds 2 and 4 GiB.
+qt_add_executable(hc_large_text_tests document/tstLargeText.cpp)
+target_include_directories(hc_large_text_tests PRIVATE "${PROJECT_SOURCE_DIR}/HyperEditor")
+target_link_libraries(hc_large_text_tests PRIVATE hc_document_widgets Qt6::Test Qt6::Concurrent)
+target_compile_options(hc_large_text_tests PRIVATE $<$<COMPILE_LANG_AND_ID:CXX,MSVC>:/utf-8>)
+hc_enable_qt_deployment(hc_large_text_tests TEST PLUGINS)
+add_dependencies(hc_check hc_large_text_tests)
+add_test(NAME hc.document.large_text COMMAND hc_large_text_tests -o "${CMAKE_BINARY_DIR}/large-text-$<CONFIG>.txt,txt")
+set_tests_properties(hc.document.large_text PROPERTIES TIMEOUT 180 RUN_SERIAL TRUE)
 # Same-word highlighting and the five colour marks of the text editor, their menus, commands and settings page.
 qt_add_executable(hc_word_marks_tests document/tstWordMarks.cpp)
 target_include_directories(hc_word_marks_tests PRIVATE "${PROJECT_SOURCE_DIR}/HyperEditor")

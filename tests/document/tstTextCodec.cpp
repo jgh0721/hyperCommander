@@ -285,7 +285,12 @@ void findsUnrepresentableInLargeText(){
     // Lossy throughout: each distinct scalar is converted once, the walk stays linear.
     const auto Lossy=FindUnrepresentable(Clean,"ISO-8859-1");QCOMPARE(Lossy.count_,qsizetype(300000*5));QCOMPARE(Lossy.firstOffset_,qsizetype(0));
     QVERIFY2(Timer.elapsed()<10000,qPrintable(QString::number(Timer.elapsed())));
-    const auto Position=PositionOfOffset(Late,Scan.firstOffset_);QCOMPARE(Position.line_,300001);QCOMPARE(Position.column_,1);
+    // The scan of a snapshot goes through the text in blocks and counts in UTF-8.
+    const auto Utf8=[](const QString& Text){return MakeDocumentTextSnapshot(Text.toStdString(),"UTF-8",false);};
+    const auto Blocks=FindUnrepresentable(Utf8(Late),"CP949");
+    QCOMPARE(Blocks.count_,qsizetype(1));QCOMPARE(Blocks.firstOffset_,Clean.toUtf8().size());
+    QCOMPARE(FindUnrepresentable(Utf8(Clean),"ISO-8859-1").count_,Lossy.count_);
+    QCOMPARE(FindUnrepresentable(Utf8(QString()),"CP949").count_,qsizetype(0));
 }
 void countsLineEndings_data(){
     QTest::addColumn<QString>("text");QTest::addColumn<qsizetype>("crlf");QTest::addColumn<qsizetype>("lf");QTest::addColumn<qsizetype>("cr");QTest::addColumn<QString>("dominant");
@@ -345,19 +350,21 @@ void detectsIndent(){
     const auto Whole=DetectIndent(Text);QVERIFY(!Whole.useTabs_);QCOMPARE(Whole.width_,4);QVERIFY(Whole.confident_);
     QCOMPARE(DetectIndent(Text,0).spaceLines_,qsizetype(100));
 }
-void mapsOffsetsToPositions(){
-    const auto At=[](QStringView Text,qsizetype Offset){const auto Position=PositionOfOffset(Text,Offset);return QPoint(Position.line_,Position.column_);};
-    QCOMPARE(At(u"",0),QPoint(1,1));
-    QCOMPARE(At(u"abc",2),QPoint(1,3));QCOMPARE(At(u"abc",3),QPoint(1,4));
-    QCOMPARE(At(u"ab\r\ncd",4),QPoint(2,1));QCOMPARE(At(u"ab\r\ncd",5),QPoint(2,2));
-    QCOMPARE(At(u"ab\r\ncd",3),QPoint(1,4));
-    QCOMPARE(At(u"a\rb\nc",2),QPoint(2,1));QCOMPARE(At(u"a\rb\nc",4),QPoint(3,1));
-    QCOMPARE(At(u"abc\r",4),QPoint(2,1));
-    // Columns count UTF-16 units, as QTextView::goToPosition expects.
-    QCOMPARE(At(u"🙂x",2),QPoint(1,3));
-    QCOMPARE(At(u"abc",-5),QPoint(1,1));QCOMPARE(At(u"a\nbc",1000),QPoint(2,3));
-    const QString Text=QStringLiteral("가\r\n나们");const auto Scan=FindUnrepresentable(Text,"CP949");QCOMPARE(Scan.firstOffset_,qsizetype(4));
-    QCOMPARE(At(Text,Scan.firstOffset_),QPoint(2,2));
+void convertsSnapshotFormats(){
+    const auto Text=QStringLiteral("한글 \r\n줄 abc\n").repeated(2000);
+    const auto Plain=MakeDocumentTextSnapshot(Text.toStdString(),"UTF-8",false);
+    for(const auto& [Encoding,Bom]:{std::pair{"UTF-8",true},{"UTF-16LE",true},{"UTF-16BE",false},{"CP949",false},{"UTF-8",false}}){
+        const auto Next=Plain.WithFormatOf(MakeDocumentTextSnapshot({},Encoding,Bom));
+        const auto Expected=EncodeDocumentText(Text,Encoding,Bom);QVERIFY(Expected.HasValue());
+        QCOMPARE(QByteArray::fromStdString(Next.SerializedBytes()),Expected.Value());
+        QCOMPARE(Next.Bytes(),Plain.Bytes());
+        // And back, with an edit made in between.
+        const auto Back=Next.Replace(0,0,"x").WithFormatOf(Plain);
+        QCOMPARE(Back.SerializedBytes(),"x"+Plain.SerializedBytes());
+    }
+    const auto Wide=Plain.WithFormatOf(MakeDocumentTextSnapshot({},"UTF-16LE",false));
+    QCOMPARE(QByteArray::fromStdString(Wide.WithMarkOf(MakeDocumentTextSnapshot({},"UTF-16LE",true)).SerializedBytes()),EncodeDocumentText(Text,"UTF-16LE",true).Value());
+    QVERIFY(!Plain.Replace(0,0,"\xF0\x9F\x99\x82").WithFormatOf(MakeDocumentTextSnapshot({},"CP949",false)).SerializationError().empty());
 }
 };
 QTEST_GUILESS_MAIN(TextCodecTests)

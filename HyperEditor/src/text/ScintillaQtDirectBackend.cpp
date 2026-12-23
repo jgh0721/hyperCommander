@@ -7,6 +7,8 @@
 #include "core/ThemeManager.h"
 #include "text/ScintillaEditorSettings.h"
 #include "text/TextLexerRegistry.h"
+#include "text/TextDocumentLoader.h"
+#include "text/TextScale.h"
 #include "thirdparty/scintilla-qt/PlatQtTextRendering.hpp"
 #include "commonLibs/document/lexerKeywords.hpp"
 
@@ -24,6 +26,7 @@
 #include <fmstyle/ThemeManager.h>
 #include <QPaintEvent>
 #include "UniqueLibs/document/imagePerformance.hpp"
+#include <QMetaMethod>
 #include <QTextStream>
 #include <QTimer>
 #include <QFutureWatcher>
@@ -150,7 +153,8 @@ protected:
              Query != Qt::ImAnchorPosition && Query != Qt::ImAbsolutePosition) || send(SCI_GETCODEPAGE) != SC_CP_UTF8)
             return ScintillaEditBase::inputMethodQuery(Query);
         const auto Caret = send(SCI_GETCURRENTPOS);
-        if (Query == Qt::ImAbsolutePosition) return int(send(SCI_COUNTCODEUNITS, 0, Caret));
+        if (Query == Qt::ImAbsolutePosition)
+            return int(qMin<sptr_t>(send(SCI_COUNTCODEUNITS, 0, Caret), std::numeric_limits<int>::max()));
         const auto Line = send(SCI_LINEFROMPOSITION, Caret);
         const auto LineStart = send(SCI_POSITIONFROMLINE, Line);
         const auto LineEnd = send(SCI_GETLINEENDPOSITION, Line);
@@ -287,6 +291,7 @@ using MessageInt = unsigned int;
 constexpr int kSciSetLexer = 4001;
 constexpr int kSciSetLexerLanguage = 4006;
 constexpr sptr_t kInvalidPosition = static_cast<sptr_t>(-1);
+constexpr sptr_t kBraceTooFar = static_cast<sptr_t>(-2);
 constexpr int kBraceHighlightIndicatorId = 24;
 constexpr int kBraceBadLightIndicatorId = 25;
 
@@ -408,7 +413,7 @@ ScintillaQtDirectBackend::ScintillaQtDirectBackend(QWidget* editorParent, QObjec
 	m_editor->send(sciMessage(SCI_SETBUFFEREDDRAW), 0);
 	m_editor->send(sciMessage(SCI_SETFONTQUALITY),
 		static_cast<sptr_t>(Scintilla::FontQuality::QualityAntialiased));
-	m_editor->send(sciMessage(SCI_SETIDLESTYLING), SC_IDLESTYLING_ALL);
+	updateIdleStyling();
 
 	// 멀티 페이즈 드로잉: 배경을 연속된 영역으로 그려 글자 간 갭 방지
 	m_editor->send(sciMessage(SCI_SETPHASESDRAW), SC_PHASES_MULTIPLE);
@@ -447,6 +452,9 @@ ScintillaQtDirectBackend::ScintillaQtDirectBackend(QWidget* editorParent, QObjec
 		m_editor = nullptr;
 	});
 
+	connect(m_editor, &ScintillaEditBase::aboutToCopy, this, &ScintillaQtDirectBackend::AboutToCopy);
+	m_editor->SetTextLimits(hc::text::Scale::Current().clipboard_, hc::text::Scale::Current().maximum_);
+	connect(m_editor, &ScintillaEditBase::textLimitExceeded, this, &ScintillaQtDirectBackend::TextLimitExceeded);
 	connect(m_editor, &ScintillaEditBase::savePointChanged,
 			this, [this](bool dirty) {
 				m_forcedModified = dirty;
@@ -462,22 +470,31 @@ ScintillaQtDirectBackend::ScintillaQtDirectBackend(QWidget* editorParent, QObjec
             if ((static_cast<int>(Type) & ~SC_PERFORMED_USER) == SC_MOD_CHANGEINDICATOR) indicatorUpdate_ = true;
             else contentUpdate_ = true;
             // Lexing, markers and indicators reach the minimap through separate, coalesced signals.
-            if ((static_cast<int>(Type) & SC_MOD_CHANGESTYLE) != 0) { pendingStyles_.Add(qint64(Position), qint64(Position + Length)); queueDecorationSignals(); }
+            if ((static_cast<int>(Type) & SC_MOD_CHANGESTYLE) != 0) { stylesPresent_ = true; pendingStyles_.Add(qint64(Position), qint64(Position + Length)); queueDecorationSignals(); }
             if ((static_cast<int>(Type) & SC_MOD_CHANGEINDICATOR) != 0) { pendingIndicators_.Add(qint64(Position), qint64(Position + Length)); queueDecorationSignals(); }
             if ((static_cast<int>(Type) & SC_MOD_CHANGEMARKER) != 0) {
                 const int Line = static_cast<int>(Send(SCI_LINEFROMPOSITION, Position));
                 pendingMarkerLine_ = pendingMarkerLine_ < 0 ? Line : qMin(pendingMarkerLine_, Line); queueDecorationSignals();
             }
             if (replacingDocumentText_ || (!Inserted && !Deleted)) return;
+            const bool LastStep = (static_cast<int>(Type) & SC_LASTSTEPINUNDOREDO) != 0;
+            undoSteps_ = (static_cast<int>(Type) & SC_MULTISTEPUNDOREDO) != 0 ? undoSteps_ + 1 : 0;
+            if (undoSteps_ == LongUndoSteps + 1) collectUndo_ = textSnapshot_.has_value();
+            if (undoSteps_ > LongUndoSteps && collectUndo_) {
+                collectUndoStep(qint64(Position), QByteArray::fromRawData(ChangedText.constData(), qsizetype(Length)), Inserted, LastStep);
+                return;
+            }
+            if (LastStep) undoSteps_ = 0;
             if (textSnapshot_) {
                 textSnapshot_ = textSnapshot_->Replace(static_cast<std::size_t>(Position),
                     Deleted ? static_cast<std::size_t>(Length) : 0,
                     Inserted ? std::string(ChangedText.constData(), static_cast<std::size_t>(Length)) : std::string{});
             }
             emit textEdited(qint64(Position), Deleted ? qint64(Length) : 0, Inserted ? qint64(Length) : 0);
-            emitDocumentEdited(Inserted, static_cast<int>(Position), static_cast<int>(Length), static_cast<int>(LinesAdded), ChangedText);
+            emitDocumentEdited(Inserted, Position, Length, static_cast<int>(LinesAdded), ChangedText);
             if (characterCount_ >= 0) {
-                const int Delta = static_cast<int>(QString::fromUtf8(ChangedText).size());
+                qint64 Delta = 0;
+                for (const unsigned char Byte : ChangedText) Delta += ((Byte & 0xc0) != 0x80) + (Byte >= 0xf0);
                 characterCount_ += Inserted ? Delta : -Delta;
                 if (characterCount_ < 0) characterCount_ = -1;
             }
@@ -490,12 +507,12 @@ ScintillaQtDirectBackend::ScintillaQtDirectBackend(QWidget* editorParent, QObjec
         });
     // Container lexing (reStructuredText): Scintilla asks for styles up to a position, in idle styling chunks.
     connect(m_editor, &ScintillaEditBase::styleNeeded, this,
-        [this](Scintilla::Position Position) { handleStyleNeeded(static_cast<int>(Position)); });
+        [this](Scintilla::Position Position) { handleStyleNeeded(Position); });
     connect(m_editor, &ScintillaEditBase::charAdded, this, [this](int Ch) { emit charAdded(Ch); });
     // 0 would be SC_TIME_FOREVER: no dwell notifications at all.
     m_editor->send(sciMessage(SCI_SETMOUSEDWELLTIME), 400);
     connect(m_editor, &ScintillaEditBase::dwellStart, this, [this](int X, int Y) {
-        const int Position = positionFromPoint(QPoint(X, Y));
+        const qint64 Position = positionFromPoint(QPoint(X, Y));
         if (Position >= 0) emit dwellStarted(Position, QPoint(X, Y));
     });
     connect(m_editor, &ScintillaEditBase::dwellEnd, this, [this](int, int) { emit dwellEnded(); });
@@ -621,6 +638,8 @@ void ScintillaQtDirectBackend::setText(const QString& text)
 }
 bool ScintillaQtDirectBackend::SetTextUtf8(const QByteArray& utf8, qsizetype Utf16Count)
 {
+	emit AboutToReset();
+	// Larger texts arrive through AttachLoaded(), in a document made for them.
 	if (!m_editor || m_editor->send(sciMessage(SCI_GETREADONLY)) || utf8.size() >= std::numeric_limits<int>::max())
 		return false;
 	m_editor->send(sciMessage(SCI_SETSTATUS), SC_STATUS_OK);
@@ -646,9 +665,10 @@ bool ScintillaQtDirectBackend::SetTextUtf8(const QByteArray& utf8, qsizetype Utf
 		m_editor->send(sciMessage(SCI_SETEMPTYSELECTION), 0);
 	}
 	replacingDocumentText_ = false;
+	stylesPresent_ = false;
 	const auto LoadedLength = m_editor->send(sciMessage(SCI_GETLENGTH));
-	characterCount_ = LoadedLength == utf8.size() && Utf16Count <= std::numeric_limits<int>::max()
-		? static_cast<int>(Utf16Count) : -1;
+	characterCount_ = LoadedLength == utf8.size()
+		? Utf16Count : -1;
 	if (RecordUndo)
 		m_editor->send(sciMessage(SCI_SETUNDOCOLLECTION), 1);
 	m_editor->send(sciMessage(SCI_EMPTYUNDOBUFFER));
@@ -700,6 +720,87 @@ void ScintillaQtDirectBackend::flushDecorationSignals()
 	if (MarkerLine >= 0) emit MarkersChanged(MarkerLine);
 }
 
+void ScintillaQtDirectBackend::BeginTextReplacement()
+{
+    CaptureTextSnapshot();
+    Send(SCI_SETSTATUS, SC_STATUS_OK);
+    eventMask_ = Send(SCI_GETMODEVENTMASK);
+    // Styles, markers and indicators are still reported: the view paints between the steps. A changed text also carries
+    // bits such as SC_PERFORMED_USER, and any bit of the mask lets it through.
+    Send(SCI_SETMODEVENTMASK, eventMask_ & (SC_MOD_CHANGESTYLE | SC_MOD_CHANGEFOLD | SC_MOD_CHANGEMARKER | SC_MOD_CHANGEINDICATOR | SC_MOD_CHANGELINESTATE
+        | SC_MOD_CHANGEMARGIN | SC_MOD_CHANGEANNOTATION | SC_MOD_CHANGEEOLANNOTATION | SC_MOD_CHANGETABSTOPS | SC_MOD_LEXERSTATE));
+    hc::text::StartDroppableEdits(Send(SCI_GETDOCPOINTER));
+    Send(SCI_BEGINUNDOACTION);
+    Send(SCI_SETREADONLY, 1);
+}
+
+void ScintillaQtDirectBackend::EndTextReplacement(TextSpan Changed, std::optional<hc::document::TextSnapshot> After, const qint64 UnitsDelta)
+{
+    Send(SCI_SETREADONLY, 0);
+    Send(SCI_ENDUNDOACTION);
+    hc::text::EndDroppableEdits(Send(SCI_GETDOCPOINTER), After.has_value());
+    Send(SCI_SETMODEVENTMASK, eventMask_);
+    if (const auto Before = qint64(textSnapshot_->Size()); !After && documentLength() != Before) {
+        // Memory ran out on the way back. The text the editor still has is the document now.
+        Changed = {0, Before, documentLength()};
+        const auto Bytes = textRangeUtf8(0, documentLength());
+        After.emplace(std::string(Bytes.constData(), std::size_t(Bytes.size())));
+        characterCount_ = -1;
+    }
+    if (Changed.removed_) reportSpan(Changed, std::move(After), UnitsDelta);
+}
+
+void ScintillaQtDirectBackend::collectUndoStep(const qint64 Position, const QByteArray& Text, const bool Inserted, const bool Last)
+{
+    const qint64 Length = Text.size();
+    auto& [Start, Removed, Present] = undone_;
+    if (undoSteps_ == LongUndoSteps + 1) {
+        undone_ = {Position, 0, 0};
+        undoneUnits_ = 0;
+    }
+    // The span grows to cover this step; what it adds outside is in the old and in the new text.
+    qint64 End = Start + Present;
+    const qint64 Before = qMax<qint64>(0, Start - Position), Behind = qMax<qint64>(0, Position + (Inserted ? 0 : Length) - End);
+    Start -= Before;
+    Removed += Before + Behind;
+    Present += Before + Behind + (Inserted ? Length : -Length);
+    qint64 Units = 0;
+    for (const unsigned char Byte : Text) Units += ((Byte & 0xc0) != 0x80) + (Byte >= 0xf0);
+    undoneUnits_ += Inserted ? Units : -Units;
+    if (!Last) return;
+
+    undoSteps_ = 0;
+    std::string New;
+    if (Present) New.assign(reinterpret_cast<const char*>(Send(SCI_GETRANGEPOINTER, quintptr(Start), Present)), std::size_t(Present));
+    reportSpan(undone_, textSnapshot_->Replace(std::size_t(Start), std::size_t(Removed), std::move(New)), undoneUnits_);
+}
+
+void ScintillaQtDirectBackend::reportSpan(const TextSpan& Changed, std::optional<hc::document::TextSnapshot> After, const qint64 UnitsDelta)
+{
+    const auto [Start, Removed, Inserted] = Changed;
+    const auto Before = *textSnapshot_;
+    if (After) {
+        textSnapshot_ = std::move(After);
+        if (characterCount_ >= 0) characterCount_ += UnitsDelta;
+    }
+    const int LinesAdded = lineCount() - m_lastKnownLineCount;
+    emit textEdited(Start, Removed, Inserted);
+    static const QMetaMethod Edited = QMetaMethod::fromSignal(&ScintillaQtDirectBackend::documentEdited);
+    if (After && isSignalConnected(Edited)) {
+        const int Line = lineFromPosition(Start), Column = int(Start - positionFromLine(Line));
+        const auto OldEnd = std::size_t(Start + Removed), Break = Before.FindLineBreakBefore(OldEnd);
+        emit documentEdited(Line, Column, int(Before.LineAt(OldEnd)), int(OldEnd - (Break + 1)), {});
+        emit documentEdited(Line, Column, Line, Column, textRangeUtf8(Start, Start + Inserted));
+    }
+    syncLineCountState(true);
+    if (LinesAdded) {
+        emit linesShifted(lineFromPosition(Start), LinesAdded);
+        m_foldLevelCache.clear();
+    }
+    scheduleContainerFoldUpdate();
+    if (After) emit textChanged();
+}
+
 hc::document::TextSnapshot ScintillaQtDirectBackend::CaptureTextSnapshot() const
 {
     if (!textSnapshot_) {
@@ -714,8 +815,10 @@ void ScintillaQtDirectBackend::AttachDocument(qintptr Document)
 	if (!m_editor || !Document)
 		return;
 
+	emit AboutToReset();
 	m_editor->send(sciMessage(SCI_SETDOCPOINTER), 0, Document);
     textSnapshot_.reset(); ++foldGeneration_;
+	stylesPresent_ = true;
 	// Code page and the cached counts belong to the document that was replaced.
 	m_editor->send(sciMessage(SCI_SETCODEPAGE), Scintilla::CpUtf8);
 	characterCount_ = -1;
@@ -725,13 +828,35 @@ void ScintillaQtDirectBackend::AttachDocument(qintptr Document)
 	emit DocumentReset();
 }
 
+bool ScintillaQtDirectBackend::AttachLoaded(const hc::text::TextDocumentLoader& Loaded, qint64 Utf16Count)
+{
+	if (!m_editor)
+		return false;
+
+	emit AboutToReset();
+	m_editor->send(sciMessage(SCI_SETSTATUS), SC_STATUS_OK);
+	const auto History = m_editor->send(sciMessage(SCI_GETCHANGEHISTORY));
+	m_editor->send(sciMessage(SCI_SETDOCPOINTER), 0, Loaded.Pointer());
+	m_editor->send(sciMessage(SCI_SETCODEPAGE), Scintilla::CpUtf8);
+	// The history belongs to the document; sending the flags again starts it for this one.
+	m_editor->send(sciMessage(SCI_SETCHANGEHISTORY), History);
+	textSnapshot_.reset(); ++foldGeneration_;
+	stylesPresent_ = false;
+	characterCount_ = Utf16Count;
+	m_forcedModified = false;
+	syncLineCountState(false);
+	emit DocumentReset();
+	emit textChanged();
+	return documentLength() == Loaded.Length() && m_editor->send(sciMessage(SCI_GETSTATUS)) == SC_STATUS_OK;
+}
+
 QString ScintillaQtDirectBackend::text() const
 {
 	if (!m_editor)
 		return {};
 
 	const sptr_t length = m_editor->send(sciMessage(SCI_GETTEXTLENGTH));
-	QByteArray buffer(static_cast<int>(length) + 1, Qt::Uninitialized);
+	QByteArray buffer(length + 1, Qt::Uninitialized);
 	m_editor->send(sciMessage(SCI_GETTEXT), length + 1, reinterpret_cast<sptr_t>(buffer.data()));
 	return QString::fromUtf8(buffer.constData());
 }
@@ -796,7 +921,7 @@ QString ScintillaQtDirectBackend::selectedText() const
 	if (lengthWithTerminator <= 1)
 		return {};
 
-	QByteArray buffer(static_cast<int>(lengthWithTerminator), Qt::Uninitialized);
+	QByteArray buffer(lengthWithTerminator, Qt::Uninitialized);
 	m_editor->send(sciMessage(SCI_GETSELTEXT), 0, reinterpret_cast<sptr_t>(buffer.data()));
 	return QString::fromUtf8(buffer.constData());
 }
@@ -830,7 +955,7 @@ void ScintillaQtDirectBackend::setSelectionRange(int lineFrom, int indexFrom, in
 	emitCursorAndSelectionState();
 }
 
-void ScintillaQtDirectBackend::setSelectionByPos(int startPos, int endPos)
+void ScintillaQtDirectBackend::setSelectionByPos(qint64 startPos, qint64 endPos)
 {
 	if (!m_editor) return;
 	m_editor->send(sciMessage(SCI_SETSEL), startPos, endPos);
@@ -924,7 +1049,7 @@ void ScintillaQtDirectBackend::replace(const QString& replacement)
 	m_editor->sends(sciMessage(SCI_REPLACESEL), 0, utf8.constData());
 }
 
-int ScintillaQtDirectBackend::countMatches(const QString& text,
+qint64 ScintillaQtDirectBackend::countMatches(const QString& text,
 										   bool regex,
 										   bool caseSensitive,
 										   bool wholeWords)
@@ -932,15 +1057,15 @@ int ScintillaQtDirectBackend::countMatches(const QString& text,
 	if (!m_editor || text.isEmpty())
 		return 0;
 	return countMatchesInRange(text, regex, caseSensitive, wholeWords,
-							   0, static_cast<int>(m_editor->send(sciMessage(SCI_GETLENGTH))));
+							   0, m_editor->send(sciMessage(SCI_GETLENGTH)));
 }
 
-int ScintillaQtDirectBackend::countMatchesInRange(const QString& text,
+qint64 ScintillaQtDirectBackend::countMatchesInRange(const QString& text,
 												  bool regex,
 												  bool caseSensitive,
 												  bool wholeWords,
-												  int startPos,
-												  int endPos)
+												  qint64 startPos,
+												  qint64 endPos)
 {
 	if (!m_editor || text.isEmpty() || startPos >= endPos)
 		return 0;
@@ -951,8 +1076,8 @@ int ScintillaQtDirectBackend::countMatchesInRange(const QString& text,
 	if (regex)         flags |= SCFIND_CXX11REGEX | SCFIND_REGEXP;
 
 	const QByteArray needle = text.toUtf8();
-	int count = 0;
-	int searchStart = startPos;
+	qint64 count = 0;
+	qint64 searchStart = startPos;
 
 	while (searchStart < endPos) {
 		m_editor->send(sciMessage(SCI_SETTARGETSTART), searchStart);
@@ -964,7 +1089,7 @@ int ScintillaQtDirectBackend::countMatchesInRange(const QString& text,
 		if (pos < 0)
 			break;
 		++count;
-		const int matchEnd = static_cast<int>(m_editor->send(sciMessage(SCI_GETTARGETEND)));
+		const qint64 matchEnd = m_editor->send(sciMessage(SCI_GETTARGETEND));
 		searchStart = qMax(matchEnd, searchStart + 1);
 	}
 	return count;
@@ -1007,7 +1132,7 @@ void ScintillaQtDirectBackend::setIndicatorStyle(int indicatorId, int style, con
 	m_editor->send(sciMessage(SCI_INDICSETOUTLINEALPHA), indicatorId, qMax(color.alpha(), 160));
 }
 
-void ScintillaQtDirectBackend::applyIndicator(int indicatorId, int startPos, int length)
+void ScintillaQtDirectBackend::applyIndicator(int indicatorId, qint64 startPos, qint64 length)
 {
 	if (!m_editor || length <= 0)
 		return;
@@ -1015,7 +1140,7 @@ void ScintillaQtDirectBackend::applyIndicator(int indicatorId, int startPos, int
 	m_editor->send(sciMessage(SCI_INDICATORFILLRANGE), startPos, length);
 }
 
-void ScintillaQtDirectBackend::clearIndicator(int indicatorId, int startPos, int length)
+void ScintillaQtDirectBackend::clearIndicator(int indicatorId, qint64 startPos, qint64 length)
 {
 	if (!m_editor || length <= 0)
 		return;
@@ -1027,47 +1152,47 @@ void ScintillaQtDirectBackend::clearAllIndicator(int indicatorId)
 {
 	if (!m_editor)
 		return;
-	const int docLen = static_cast<int>(m_editor->send(sciMessage(SCI_GETLENGTH)));
+	const qint64 docLen = m_editor->send(sciMessage(SCI_GETLENGTH));
 	clearIndicator(indicatorId, 0, docLen);
 }
 
-int ScintillaQtDirectBackend::selectionStartPos() const
+qint64 ScintillaQtDirectBackend::selectionStartPos() const
 {
 	if (!m_editor) return 0;
-	return static_cast<int>(m_editor->send(sciMessage(SCI_GETSELECTIONSTART)));
+	return m_editor->send(sciMessage(SCI_GETSELECTIONSTART));
 }
 
-int ScintillaQtDirectBackend::selectionEndPos() const
+qint64 ScintillaQtDirectBackend::selectionEndPos() const
 {
 	if (!m_editor) return 0;
-	return static_cast<int>(m_editor->send(sciMessage(SCI_GETSELECTIONEND)));
+	return m_editor->send(sciMessage(SCI_GETSELECTIONEND));
 }
 
-int ScintillaQtDirectBackend::documentLength() const
+qint64 ScintillaQtDirectBackend::documentLength() const
 {
 	if (!m_editor) return 0;
-	return static_cast<int>(m_editor->send(sciMessage(SCI_GETLENGTH)));
+	return m_editor->send(sciMessage(SCI_GETLENGTH));
 }
 
-int ScintillaQtDirectBackend::currentPos() const
+qint64 ScintillaQtDirectBackend::currentPos() const
 {
 	if (!m_editor) return 0;
-	return static_cast<int>(m_editor->send(sciMessage(SCI_GETCURRENTPOS)));
+	return m_editor->send(sciMessage(SCI_GETCURRENTPOS));
 }
 
-int ScintillaQtDirectBackend::matchStartPos() const
+qint64 ScintillaQtDirectBackend::matchStartPos() const
 {
 	if (!m_editor) return -1;
-	return static_cast<int>(m_editor->send(sciMessage(SCI_GETSELECTIONSTART)));
+	return m_editor->send(sciMessage(SCI_GETSELECTIONSTART));
 }
 
-int ScintillaQtDirectBackend::matchEndPos() const
+qint64 ScintillaQtDirectBackend::matchEndPos() const
 {
 	if (!m_editor) return -1;
-	return static_cast<int>(m_editor->send(sciMessage(SCI_GETSELECTIONEND)));
+	return m_editor->send(sciMessage(SCI_GETSELECTIONEND));
 }
 
-void ScintillaQtDirectBackend::scrollRangeToView(int startPos, int endPos)
+void ScintillaQtDirectBackend::scrollRangeToView(qint64 startPos, qint64 endPos)
 {
 	if (!m_editor)
 		return;
@@ -1077,24 +1202,24 @@ void ScintillaQtDirectBackend::scrollRangeToView(int startPos, int endPos)
 	m_editor->send(sciMessage(SCI_SCROLLRANGE), start, end);
 }
 
-void ScintillaQtDirectBackend::setSearchTargetRange(int startPos, int endPos)
+void ScintillaQtDirectBackend::setSearchTargetRange(qint64 startPos, qint64 endPos)
 {
 	if (!m_editor) return;
 	m_editor->send(sciMessage(SCI_SETTARGETSTART), startPos);
 	m_editor->send(sciMessage(SCI_SETTARGETEND), endPos);
 }
 
-int ScintillaQtDirectBackend::searchInTarget(const QString& text, int flags)
+qint64 ScintillaQtDirectBackend::searchInTarget(const QString& text, int flags)
 {
     if(!m_editor)return -1;regexTarget_=(flags&(SCFIND_REGEXP|SCFIND_CXX11REGEX))!=0;
     m_editor->send(sciMessage(SCI_SETSEARCHFLAGS),flags);const auto Bytes=text.toUtf8();
-    return int(m_editor->sends(sciMessage(SCI_SEARCHINTARGET),Bytes.size(),Bytes.constData()));
+    return m_editor->sends(sciMessage(SCI_SEARCHINTARGET),Bytes.size(),Bytes.constData());
 }
 
-int ScintillaQtDirectBackend::targetEnd() const
+qint64 ScintillaQtDirectBackend::targetEnd() const
 {
 	if (!m_editor) return -1;
-	return static_cast<int>(m_editor->send(sciMessage(SCI_GETTARGETEND)));
+	return m_editor->send(sciMessage(SCI_GETTARGETEND));
 }
 
 void ScintillaQtDirectBackend::replaceInTarget(const QString& text)
@@ -1134,7 +1259,7 @@ int ScintillaQtDirectBackend::firstVisibleLine() const
 	return m_editor ? static_cast<int>(m_editor->send(sciMessage(SCI_GETFIRSTVISIBLELINE))) : 0;
 }
 
-void ScintillaQtDirectBackend::restoreViewState(int caretPosition, int firstVisibleLine)
+void ScintillaQtDirectBackend::restoreViewState(qint64 caretPosition, int firstVisibleLine)
 {
 	if (!m_editor)
 		return;
@@ -1564,6 +1689,7 @@ bool ScintillaQtDirectBackend::applyLanguage(const QString& displayName)
 		m_currentLanguageName = displayName;
 		configureCodeFolding(m_codeFoldingEnabled);
 		applyThemeColors(m_darkTheme);
+		updateIdleStyling();
 		invalidateStyling();
 		updateContainerFoldLevels();
 		writeLexerTrace(displayName, lexerKey, true);
@@ -1578,7 +1704,9 @@ bool ScintillaQtDirectBackend::applyLanguage(const QString& displayName)
 		writeLexerTrace(displayName, lexerKey, true);
 		configureCodeFolding(false);
 		applyThemeColors(m_darkTheme);
-		m_editor->send(sciMessage(SCI_CLEARDOCUMENTSTYLE));
+		updateIdleStyling();
+		if (stylesPresent_) m_editor->send(sciMessage(SCI_CLEARDOCUMENTSTYLE));
+		stylesPresent_ = false;
 		return true;
 	}
 
@@ -1589,6 +1717,7 @@ bool ScintillaQtDirectBackend::applyLanguage(const QString& displayName)
 	m_currentLexer = CreateLexer(lexerName.constData());
 	if (!m_currentLexer) {
 		m_editor->send(sciMessage(SCI_SETILEXER), 0, 0);
+		updateIdleStyling();
 		writeLexerTrace(displayName, lexerKey, false);
 		return false;
 	}
@@ -1612,6 +1741,7 @@ bool ScintillaQtDirectBackend::applyLanguage(const QString& displayName)
 	setKeywordsForLexer(displayName);
 	applyThemeColors(m_darkTheme);
 
+	updateIdleStyling();
 	// Lexer replacement invalidates styling. Paint the visible range first;
 	// SC_IDLESTYLING_ALL completes the rest without a synchronous full pass.
 	m_editor->send(sciMessage(SCI_STARTSTYLING), 0);
@@ -1619,6 +1749,14 @@ bool ScintillaQtDirectBackend::applyLanguage(const QString& displayName)
 	const bool applied = m_editor->send(sciMessage(SCI_GETLEXER)) != SCLEX_NULL;
 	writeLexerTrace(displayName, lexerKey, applied);
 	return applied;
+}
+
+void ScintillaQtDirectBackend::updateIdleStyling()
+{
+	// Without a lexer nothing advances the styled end, so idle styling would ask again on every idle turn and
+	// keep one CPU core busy after an edit.
+	if (m_editor)
+		m_editor->send(sciMessage(SCI_SETIDLESTYLING), HasSyntaxStyles() ? SC_IDLESTYLING_ALL : SC_IDLESTYLING_NONE);
 }
 
 void ScintillaQtDirectBackend::configureCodeFolding(bool enabled)
@@ -1719,6 +1857,41 @@ void ScintillaQtDirectBackend::emitCursorAndSelectionState()
 	emit selectionChanged();
 }
 
+qintptr ScintillaQtDirectBackend::matchingBrace(qintptr Position) const
+{
+	constexpr qint64 Window = 64 * 1024;
+	const char Open = static_cast<char>(Send(SCI_GETCHARAT, Position));
+	const auto Style = Send(SCI_GETSTYLEAT, Position);
+	static constexpr std::string_view Pairs = "()[]{}<>";
+	const auto Kind = Pairs.find(Open);
+	if (Kind == std::string_view::npos)
+		return kInvalidPosition;
+	const char Close = Pairs[Kind ^ 1];
+	const bool Forward = Kind % 2 == 0;
+	const qint64 Length = documentLength(), Limit = hc::text::Scale::Current().brace_;
+	const qint64 Styled = Send(SCI_GETENDSTYLED);
+	int Depth = 1;
+	for (qint64 At = Forward ? Position + 1 : Position, Seen = 0; Forward ? At < Length : At > 0; Seen += Window) {
+		if (Seen >= Limit)
+			return kBraceTooFar;
+		const qint64 Start = Forward ? At : qMax<qint64>(0, At - Window), End = Forward ? qMin(Length, At + Window) : At;
+		const auto Text = textRangeUtf8(Start, End);
+		for (qsizetype Step = 0; Step < Text.size(); ++Step) {
+			const auto Index = Forward ? Step : Text.size() - 1 - Step;
+			if (Text[Index] != Open && Text[Index] != Close)
+				continue;
+			// As in Document::BraceMatch: braces in strings and comments pair among themselves.
+			if (Start + Index < Styled && Send(SCI_GETSTYLEAT, Start + Index) != Style)
+				continue;
+			Depth += Text[Index] == Open ? 1 : -1;
+			if (Depth == 0)
+				return Start + Index;
+		}
+		At = Forward ? End : Start;
+	}
+	return kInvalidPosition;
+}
+
 void ScintillaQtDirectBackend::updateBraceHighlight()
 {
 	if (!m_editor)
@@ -1744,8 +1917,14 @@ void ScintillaQtDirectBackend::updateBraceHighlight()
 		return;
 	}
 
-	sptr_t matchPos = m_editor->send(sciMessage(SCI_BRACEMATCH), bracePos, 0);
-	if (matchPos == kInvalidPosition)
+	const bool Bounded = documentLength() > hc::text::Scale::Current().brace_;
+	sptr_t matchPos = Bounded ? matchingBrace(bracePos) : m_editor->send(sciMessage(SCI_BRACEMATCH), bracePos, 0);
+	if (matchPos == kBraceTooFar) {
+		m_editor->send(sciMessage(SCI_BRACEHIGHLIGHT), kInvalidPosition, kInvalidPosition);
+		m_editor->send(sciMessage(SCI_BRACEBADLIGHT), kInvalidPosition);
+		return;
+	}
+	if (matchPos == kInvalidPosition && !Bounded)
 		matchPos = m_editor->send(sciMessage(SCI_BRACEMATCHNEXT), bracePos, currentPos);
 	if (matchPos == kInvalidPosition) {
 		m_editor->send(sciMessage(SCI_BRACEHIGHLIGHT), kInvalidPosition, kInvalidPosition);
@@ -2223,15 +2402,15 @@ void ScintillaQtDirectBackend::setKeywordsForLexer(const QString& displayName)
 }
 
 
-int ScintillaQtDirectBackend::CharacterCount() const
+qint64 ScintillaQtDirectBackend::CharacterCount() const
 {
     if (!m_editor) return 0;
-    if (characterCount_ < 0) characterCount_ = static_cast<int>(Send(SCI_COUNTCODEUNITS, 0, Send(SCI_GETLENGTH)));
+    if (characterCount_ < 0) characterCount_ = Send(SCI_COUNTCODEUNITS, 0, Send(SCI_GETLENGTH));
     return characterCount_;
 }
-int ScintillaQtDirectBackend::SelectedCharacterCount() const
+qint64 ScintillaQtDirectBackend::SelectedCharacterCount() const
 {
-    return m_editor ? static_cast<int>(Send(SCI_COUNTCODEUNITS, Send(SCI_GETSELECTIONSTART), Send(SCI_GETSELECTIONEND))) : 0;
+    return m_editor ? Send(SCI_COUNTCODEUNITS, Send(SCI_GETSELECTIONSTART), Send(SCI_GETSELECTIONEND)) : 0;
 }
 QString ScintillaQtDirectBackend::WordAtCaret() const
 {
@@ -2247,32 +2426,53 @@ QString ScintillaQtDirectBackend::WordAtCaret() const
 }
 void ScintillaQtDirectBackend::FoldAll(bool Contract)
 {
-    if (m_editor && m_codeFoldingEnabled) {
-        Send(SCI_COLOURISE, 0, -1);
-        Send(SCI_FOLDALL, Contract ? SC_FOLDACTION_CONTRACT : SC_FOLDACTION_EXPAND);
-        emit viewportScrolled();
+    if (!m_editor || !m_codeFoldingEnabled) return;
+    foldContract_ = Contract;
+    foldSlice();
+}
+void ScintillaQtDirectBackend::foldSlice()
+{
+    // Fold levels come from the lexer, so all of the text is colored first. A slice keeps the window responsive.
+    constexpr qint64 Slice = 1024 * 1024;
+    const qint64 Styled = Send(SCI_GETENDSTYLED), Length = documentLength();
+    if (m_codeFoldingEnabled && m_currentLexer && Styled < Length) {
+        const auto Next = Length - Styled <= Slice ? -1 : Send(SCI_POSITIONFROMLINE, Send(SCI_LINEFROMPOSITION, Styled + Slice) + 1);
+        Send(SCI_COLOURISE, Styled, Next);
+        if (Next >= 0 && Next < Length && Send(SCI_GETENDSTYLED) > Styled) {
+            if (!foldTimer_) {
+                foldTimer_ = new QTimer(this);
+                foldTimer_->setSingleShot(true);
+                connect(foldTimer_, &QTimer::timeout, this, &ScintillaQtDirectBackend::foldSlice);
+            }
+            foldTimer_->start(0);
+            return;
+        }
     }
+    if (foldTimer_) foldTimer_->stop();
+    if (!m_codeFoldingEnabled) return;
+    Send(SCI_FOLDALL, foldContract_ ? SC_FOLDACTION_CONTRACT : SC_FOLDACTION_EXPAND);
+    emit viewportScrolled();
 }
 
 // ── Language services (reStructuredText) ──────────────────────────────────
 
-int ScintillaQtDirectBackend::positionFromLine(int line) const
+qint64 ScintillaQtDirectBackend::positionFromLine(int line) const
 {
 	if (!m_editor)
 		return 0;
 	const sptr_t safeLine = qBound(sptr_t(0), static_cast<sptr_t>(line), static_cast<sptr_t>(qMax(0, lineCount() - 1)));
-	return static_cast<int>(m_editor->send(sciMessage(SCI_POSITIONFROMLINE), safeLine));
+	return m_editor->send(sciMessage(SCI_POSITIONFROMLINE), safeLine);
 }
 
-int ScintillaQtDirectBackend::lineEndPosition(int line) const
+qint64 ScintillaQtDirectBackend::lineEndPosition(int line) const
 {
 	if (!m_editor)
 		return 0;
 	const sptr_t safeLine = qBound(sptr_t(0), static_cast<sptr_t>(line), static_cast<sptr_t>(qMax(0, lineCount() - 1)));
-	return static_cast<int>(m_editor->send(sciMessage(SCI_GETLINEENDPOSITION), safeLine));
+	return m_editor->send(sciMessage(SCI_GETLINEENDPOSITION), safeLine);
 }
 
-int ScintillaQtDirectBackend::lineFromPosition(int position) const
+int ScintillaQtDirectBackend::lineFromPosition(qint64 position) const
 {
 	if (!m_editor)
 		return 0;
@@ -2280,7 +2480,7 @@ int ScintillaQtDirectBackend::lineFromPosition(int position) const
 	return static_cast<int>(m_editor->send(sciMessage(SCI_LINEFROMPOSITION), safePosition));
 }
 
-int ScintillaQtDirectBackend::columnFromPosition(int position) const
+int ScintillaQtDirectBackend::columnFromPosition(qint64 position) const
 {
 	if (!m_editor)
 		return 0;
@@ -2291,14 +2491,14 @@ int ScintillaQtDirectBackend::columnFromPosition(int position) const
 	return static_cast<int>(m_editor->send(sciMessage(SCI_COUNTCODEUNITS), first, safePosition));
 }
 
-int ScintillaQtDirectBackend::positionFromLineColumn(int line, int column) const
+qint64 ScintillaQtDirectBackend::positionFromLineColumn(int line, int column) const
 {
 	if (!m_editor)
 		return 0;
-	return static_cast<int>(positionFromLineIndex(m_editor, line, column));
+	return positionFromLineIndex(m_editor, line, column);
 }
 
-QByteArray ScintillaQtDirectBackend::textRangeUtf8(int startPos, int endPos) const
+QByteArray ScintillaQtDirectBackend::textRangeUtf8(qint64 startPos, qint64 endPos) const
 {
 	if (!m_editor)
 		return {};
@@ -2330,7 +2530,7 @@ QString ScintillaQtDirectBackend::lineText(int line) const
 	return QString::fromUtf8(buffer);
 }
 
-QPoint ScintillaQtDirectBackend::pointFromPosition(int position) const
+QPoint ScintillaQtDirectBackend::pointFromPosition(qint64 position) const
 {
 	if (!m_editor)
 		return {};
@@ -2340,12 +2540,12 @@ QPoint ScintillaQtDirectBackend::pointFromPosition(int position) const
 	return { x, y };
 }
 
-int ScintillaQtDirectBackend::positionFromPoint(const QPoint& viewportPos) const
+qint64 ScintillaQtDirectBackend::positionFromPoint(const QPoint& viewportPos) const
 {
 	if (!m_editor)
 		return -1;
 	// The CLOSE variant returns -1 away from characters, so a hover over the margin picks nothing.
-	return static_cast<int>(m_editor->send(sciMessage(SCI_POSITIONFROMPOINTCLOSE), viewportPos.x(), viewportPos.y()));
+	return m_editor->send(sciMessage(SCI_POSITIONFROMPOINTCLOSE), viewportPos.x(), viewportPos.y());
 }
 
 void ScintillaQtDirectBackend::ensureLineVisible(int line)
@@ -2374,21 +2574,23 @@ void ScintillaQtDirectBackend::invalidateStyling()
 	m_editor->update();
 }
 
-void ScintillaQtDirectBackend::emitDocumentEdited(const bool inserted, const int position, const int length,
+void ScintillaQtDirectBackend::emitDocumentEdited(const bool inserted, const qint64 position, const qint64 length,
 												  const int linesAdded, const QByteArray& changedText)
 {
-	if (!m_editor)
+	// Only the reStructuredText workspace listens; the copy of the inserted text is not made for anyone else.
+	static const QMetaMethod Edited = QMetaMethod::fromSignal(&ScintillaQtDirectBackend::documentEdited);
+	if (!m_editor || !isSignalConnected(Edited))
 		return;
 	const int startLine = lineFromPosition(position);
-	const int startColumn = position - positionFromLine(startLine);
+	const int startColumn = static_cast<int>(position - positionFromLine(startLine));
 	int oldEndLine = startLine;
 	int oldEndColumn = startColumn;
 	if (!inserted) {
 		// The notification arrives after the deletion, so the old end is rebuilt from the deleted text it carries.
 		// linesAdded is negative for a deletion.
 		oldEndLine = startLine - linesAdded;
-		const int lastNewline = static_cast<int>(changedText.lastIndexOf('\n'));
-		oldEndColumn = (lastNewline < 0) ? (startColumn + length) : (length - lastNewline - 1);
+		const qint64 lastNewline = changedText.lastIndexOf('\n');
+		oldEndColumn = static_cast<int>((lastNewline < 0) ? (startColumn + length) : (length - lastNewline - 1));
 	}
 	// changedText is a non-owning view (QByteArray::fromRawData): pass a deep copy.
 	emit documentEdited(startLine, startColumn, oldEndLine, oldEndColumn,
@@ -2413,12 +2615,12 @@ int ScintillaQtDirectBackend::literalSeedLine(int contextFirstLine) const
 	return line;
 }
 
-void ScintillaQtDirectBackend::handleStyleNeeded(int endPosition)
+void ScintillaQtDirectBackend::handleStyleNeeded(qint64 endPosition)
 {
 	if (!m_editor || !m_rstLexer)
 		return;
-	const int documentEnd = documentLength();
-	const int startPosition = static_cast<int>(m_editor->send(sciMessage(SCI_GETENDSTYLED)));
+	const qint64 documentEnd = documentLength();
+	const qint64 startPosition = m_editor->send(sciMessage(SCI_GETENDSTYLED));
 	if (endPosition <= startPosition || startPosition >= documentEnd)
 		return;
 
@@ -2430,8 +2632,8 @@ void ScintillaQtDirectBackend::handleStyleNeeded(int endPosition)
 	// The lexer needs two lines of context on both sides to tell titles from transitions.
 	const int contextFirstLine = literalSeedLine(qMax(0, paintFirstLine - 2));
 	const int contextLastLine = qMin(totalLines - 1, lastLine + 2);
-	const int contextStart = positionFromLine(contextFirstLine);
-	const int contextEnd = (contextLastLine + 1 < totalLines) ? positionFromLine(contextLastLine + 1) : documentEnd;
+	const qint64 contextStart = positionFromLine(contextFirstLine);
+	const qint64 contextEnd = (contextLastLine + 1 < totalLines) ? positionFromLine(contextLastLine + 1) : documentEnd;
 
 	const QByteArray chunk = textRangeUtf8(contextStart, contextEnd);
 	if (chunk.isEmpty())
@@ -2439,10 +2641,10 @@ void ScintillaQtDirectBackend::handleStyleNeeded(int endPosition)
 	const std::vector<unsigned char> styles =
 		m_rstLexer->styleBytes(std::string(chunk.constData(), static_cast<std::size_t>(chunk.size())));
 
-	const int paintStart = positionFromLine(paintFirstLine);
-	const int paintEnd = (lastLine + 1 < totalLines) ? positionFromLine(lastLine + 1) : documentEnd;
-	const int offset = paintStart - contextStart;
-	const int length = paintEnd - paintStart;
+	const qint64 paintStart = positionFromLine(paintFirstLine);
+	const qint64 paintEnd = (lastLine + 1 < totalLines) ? positionFromLine(lastLine + 1) : documentEnd;
+	const qint64 offset = paintStart - contextStart;
+	const qint64 length = paintEnd - paintStart;
 	if (offset < 0 || length <= 0 || static_cast<std::size_t>(offset + length) > styles.size())
 		return;
 

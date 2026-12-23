@@ -261,8 +261,8 @@ void WordMarks::GoToNext(int Index)
     const auto Hit = nextHit(Track.found_.Active() ? Track.found_ : Track.next_, backend_->Send(SCI_GETSELECTIONEND));
     if (Hit) {
         backend_->Send(SCI_ENSUREVISIBLE, quintptr(Hit->line_));
-        backend_->setSelectionByPos(int(Hit->start_), int(Hit->end_));
-        backend_->scrollRangeToView(int(Hit->start_), int(Hit->end_));
+        backend_->setSelectionByPos(Hit->start_, Hit->end_);
+        backend_->scrollRangeToView(Hit->start_, Hit->end_);
     }
     if (backend_->widget())
         backend_->widget()->setFocus(Qt::OtherFocusReason);
@@ -598,7 +598,7 @@ void WordMarks::refreshView()
     for (int Id = WordMarkSettings::MarkIndicator; Id <= WordMarkSettings::OccurrenceIndicator; ++Id)
         if (Used & (1 << Id)) backend_->clearAllIndicator(Id);
     for (const auto& Item : Next)
-        backend_->applyIndicator(Item.indicator_, int(Item.start_), int(Item.end_ - Item.start_));
+        backend_->applyIndicator(Item.indicator_, Item.start_, Item.end_ - Item.start_);
     painted_ = std::move(Next);
     paintedRevision_ = revision_;
 }

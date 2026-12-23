@@ -7,6 +7,7 @@
 #include "text/QTextView.h"
 #include "text/RstStructure.h"
 #include "text/ScintillaQtDirectBackend.h"
+#include "text/TextScale.h"
 #include "UniqueLibs/document/previewScrollSync.hpp"
 
 /// 기타 헤더파일
@@ -66,7 +67,8 @@ RstEditor::RstEditor( QTextView* View, QObject* Parent )
     backend_ = View != nullptr ? qobject_cast< ScintillaQtDirectBackend* >( View->Backend() ) : nullptr;
     if( backend_.isNull() ) return;
 
-    connect( backend_, &ScintillaQtDirectBackend::textChanged, this, &RstEditor::sigTextEdited );
+    connect( backend_, &ScintillaQtDirectBackend::textChanged, this, [ this ] { ++revision_; emit sigTextEdited(); } );
+    connect( View, &QTextView::SizeFeaturesChanged, this, &RstEditor::sigSizeFeaturesChanged );
     connect( backend_, &ScintillaQtDirectBackend::documentEdited, this, &RstEditor::sigDocumentEdited );
     connect( backend_, &ScintillaQtDirectBackend::charAdded, this, &RstEditor::sigCharAdded );
     connect( backend_, &ScintillaQtDirectBackend::viewportScrolled, this, &RstEditor::sigViewportScrolled );
@@ -74,6 +76,7 @@ RstEditor::RstEditor( QTextView* View, QObject* Parent )
     connect( backend_, &ScintillaQtDirectBackend::dwellEnded, this, &RstEditor::sigRoleHoverEnded );
     // 다른 본문으로 바뀌었다( 다시 읽기 ). 진단 표식은 옛 본문의 것이다.
     connect( backend_, &ScintillaQtDirectBackend::DocumentReset, this, [ this ] {
+        ++revision_;
         setDiagnosticMarks( {} );
         emit sigFileReloadedFromDisk( path_ );
     } );
@@ -107,20 +110,60 @@ void RstEditor::setFilePath( const QString& Path )
 QString RstEditor::currentFilePath() const { return path_; }
 
 QString RstEditor::text() const { return backend_.isNull() ? QString{} : backend_->text(); }
+qint64 RstEditor::byteLength() const { return backend_.isNull() ? 0 : backend_->documentLength(); }
+
+hc::document::TextSnapshot RstEditor::snapshot() const
+{
+    return backend_.isNull() ? hc::document::TextSnapshot{} : backend_->CaptureTextSnapshot();
+}
+
+bool RstEditor::sizeTierPending() const
+{
+    // The view raises its tier a moment after the text has grown and announces that with SizeFeaturesChanged.
+    return view_->SizeTier() == hc::text::Tier::Normal
+        && hc::text::Scale::Current().TierOf( byteLength() ) != hc::text::Tier::Normal;
+}
+
+bool RstEditor::structureEnabled() const
+{
+    return !view_.isNull() && view_->StructureEnabled() && !sizeTierPending();
+}
+
+bool RstEditor::languageServicesEnabled() const
+{
+    // The server would take the shown beginning of a larger file for all of it.
+    return !view_.isNull() && view_->LanguageServicesEnabled() && !view_->isContentTruncated() && !sizeTierPending();
+}
+
+void RstEditor::setLanguageServicesAvailable( const bool Available )
+{
+    // Telling the view again would reopen a size notice the user has closed.
+    if( view_.isNull() || servicesAvailable_ == Available ) return;
+    servicesAvailable_ = Available;
+    view_->SetLanguageServicesAvailable( Available );
+}
+
+hc::document::PreviewUpdate RstEditor::previewUpdate() const
+{
+    // Sphinx reads an unedited document from disk, where a shown beginning continues with the large rest.
+    if( view_.isNull() || view_->isContentTruncated() ) return hc::document::PreviewUpdate::Off;
+    return hc::document::PreviewLimits::Current().UpdateOf( byteLength() );
+}
+
 bool RstEditor::isModified() const { return !backend_.isNull() && backend_->isModified(); }
 QString RstEditor::lineText( const int Line ) const { return backend_.isNull() ? QString{} : backend_->lineText( Line - 1 ); }
 
-QString RstEditor::textRange( const int StartPos, const int EndPos ) const
+QString RstEditor::textRange( const qint64 StartPos, const qint64 EndPos ) const
 {
     return backend_.isNull() ? QString{} : QString::fromUtf8( backend_->textRangeUtf8( StartPos, EndPos ) );
 }
 
-int RstEditor::positionFromLineColumn( const int Line, const int Column ) const
+qint64 RstEditor::positionFromLineColumn( const int Line, const int Column ) const
 {
     return backend_.isNull() ? 0 : backend_->positionFromLineColumn( qMax( 0, Line - 1 ), qMax( 0, Column - 1 ) );
 }
 
-int RstEditor::currentPosition() const { return backend_.isNull() ? 0 : backend_->currentPos(); }
+qint64 RstEditor::currentPosition() const { return backend_.isNull() ? 0 : backend_->currentPos(); }
 int RstEditor::caretLine() const { return backend_.isNull() ? 1 : backend_->lineFromPosition( backend_->currentPos() ) + 1; }
 int RstEditor::caretColumn() const { return backend_.isNull() ? 1 : backend_->columnFromPosition( backend_->currentPos() ) + 1; }
 int RstEditor::firstVisibleLine() const { return backend_.isNull() ? 1 : backend_->firstVisibleLine() + 1; }
@@ -145,7 +188,7 @@ bool RstEditor::scrollToPreviewEdge( const int Edge )
 QPoint RstEditor::caretGlobalPos() const
 {
     if( backend_.isNull() || backend_->widget() == nullptr ) return {};
-    const int Caret = backend_->currentPos();
+    const qint64 Caret = backend_->currentPos();
     const int LineHeight = qMax( 1, backend_->textHeight( backend_->lineFromPosition( Caret ) ) );
     return backend_->widget()->mapToGlobal( backend_->pointFromPosition( Caret ) + QPoint( 0, LineHeight ) );
 }
@@ -153,8 +196,8 @@ QPoint RstEditor::caretGlobalPos() const
 void RstEditor::replaceRangeAtCursor( const int BackspaceCount, const QString& InsertText )
 {
     if( backend_.isNull() ) return;
-    const int Caret = backend_->currentPos();
-    int Start = Caret;
+    const qint64 Caret = backend_->currentPos();
+    qint64 Start = Caret;
     if( BackspaceCount > 0 ) {
         // 글자 수다. 바이트가 아니라 문서 위치로 바꿔야 한다.
         const int Line = backend_->lineFromPosition( Caret );
@@ -162,7 +205,7 @@ void RstEditor::replaceRangeAtCursor( const int BackspaceCount, const QString& I
     }
     backend_->setSearchTargetRange( Start, Caret );
     backend_->replaceInTarget( InsertText );
-    const int NewCaret = backend_->targetEnd();
+    const qint64 NewCaret = backend_->targetEnd();
     backend_->setSelectionByPos( NewCaret, NewCaret );
 }
 
@@ -206,19 +249,19 @@ void RstEditor::setDiagnosticMarks( const QVector< DiagnosticEntry >& Entries )
 
     diagnostics_ = Entries;
     QVector< QPair< int, bool > > ProblemLines;
-    const int DocumentEnd = backend_->documentLength();
+    const qint64 DocumentEnd = backend_->documentLength();
     const int LineCount = backend_->lineCount();
     for( const DiagnosticEntry& Entry : Entries ) {
         const int Line = qMax( 0, Entry.line - 1 );
         if( Line >= LineCount ) continue;
-        const int Start = backend_->positionFromLineColumn( Line, qMax( 0, Entry.character - 1 ) );
+        const qint64 Start = backend_->positionFromLineColumn( Line, qMax( 0, Entry.character - 1 ) );
         // 끝이 없거나 시작보다 앞이면 그 줄 끝까지 칠한다.
-        int End = DocumentEnd;
+        qint64 End = DocumentEnd;
         if( Entry.endLine >= Entry.line )
             End = backend_->positionFromLineColumn( qMax( 0, Entry.endLine - 1 ), qMax( 0, Entry.endCharacter - 1 ) );
         if( End <= Start ) End = backend_->lineEndPosition( Line );
         // 빈 줄이어도 한 글자는 칠해야 보인다.
-        const int Length = qMax( 1, End - Start );
+        const qint64 Length = qMax< qint64 >( 1, End - Start );
         if( Start < DocumentEnd )
             backend_->applyIndicator( indicatorFor( Entry.severity ), Start, qMin( Length, DocumentEnd - Start ) );
         if( Entry.severity == 1 || Entry.severity == 2 ) {
@@ -254,19 +297,19 @@ void RstEditor::feedRstCompletionVocabulary( const QStringList& Directives, cons
     if( Changed ) backend_->invalidateStyling();
 }
 
-RstEditor::RoleAt RstEditor::roleAtPosition( const int Position ) const
+RstEditor::RoleAt RstEditor::roleAtPosition( const qint64 Position ) const
 {
     if( backend_.isNull() || Position < 0 ) return {};
     // 롤 판정은 렉서와 같은 스캐너가 한다. Scintilla 위치도 스캐너의 답도 UTF-8 바이트라 환산이 없다.
     const int Line = backend_->lineFromPosition( Position );
     const QByteArray LineUtf8 = backend_->lineText( Line ).toUtf8();
-    const int ByteOffset = qMax( 0, Position - backend_->positionFromLine( Line ) );
+    const qint64 ByteOffset = qMax< qint64 >( 0, Position - backend_->positionFromLine( Line ) );
 
     std::vector< syntax::InlineToken > Tokens;
     syntax::scanInline( std::string_view( LineUtf8.constData(), static_cast< std::size_t >( LineUtf8.size() ) ), Tokens );
     for( const syntax::InlineToken& Token : Tokens ) {
         if( Token.kind != syntax::InlineKind::Role ) continue;
-        if( ByteOffset < static_cast< int >( Token.start ) || ByteOffset >= static_cast< int >( Token.end ) ) continue;
+        if( ByteOffset < static_cast< qint64 >( Token.start ) || ByteOffset >= static_cast< qint64 >( Token.end ) ) continue;
         // `:name:` + 백틱 + 대상 + 백틱. 대상은 이름 뒤 두 바이트부터 끝 하나 앞까지다.
         const auto NameLength = static_cast< qsizetype >( Token.nameEnd - Token.nameStart );
         const auto TargetStart = static_cast< qsizetype >( Token.nameEnd ) + 2;
@@ -277,7 +320,7 @@ RstEditor::RoleAt RstEditor::roleAtPosition( const int Position ) const
     return {};
 }
 
-void RstEditor::onDwellStarted( const int Position, const QPoint& ViewportPos )
+void RstEditor::onDwellStarted( const qint64 Position, const QPoint& ViewportPos )
 {
     const RoleAt Found = roleAtPosition( Position );
     if( Found.role.isEmpty() || backend_.isNull() || backend_->widget() == nullptr ) {

@@ -299,8 +299,15 @@ namespace hc::ui
         if (Code.contains("cancel")) { P.kind_ = ErrorKind::Cancelled; P.description_ = QObject::tr("작업을 취소했습니다."); P.recovery_.clear(); return P; }
         if (Code.contains("missing") || Code.contains("not-found")) { P.kind_ = ErrorKind::NotFound; P.description_ = QObject::tr("파일을 찾을 수 없습니다."); P.recovery_.clear(); return P; }
         if (Code.contains("denied") || Code.contains("access")) { P.kind_ = ErrorKind::AccessDenied; P.description_ = QObject::tr("파일에 접근할 권한이 없습니다."); P.recovery_.clear(); return P; }
+        if (Code == "document-text-too-large") { P.kind_ = ErrorKind::LimitExceeded; P.description_ = QObject::tr("텍스트로 열 수 있는 크기를 넘었습니다."); P.recovery_.clear(); return P; }
+        if (Code == "document-text-partial") { P.kind_ = ErrorKind::Unsupported; P.description_ = QObject::tr("파일의 일부만 보여 주고 있어 저장하거나 변환할 수 없습니다."); P.recovery_ = QObject::tr("전체를 연 뒤 다시 시도하세요."); return P; }
+        if (Code == "document-scratch-space") { P.kind_ = ErrorKind::DiskFull; P.description_ = QObject::tr("임시 폴더가 있는 드라이브의 공간이 부족합니다."); P.recovery_ = QObject::tr("공간을 확보한 뒤 다시 여세요."); return P; }
         if (Code.contains("budget") || Code.contains("byte-limit")) { P.kind_ = ErrorKind::LimitExceeded; P.description_ = QObject::tr("텍스트는 16 MiB, 문서 입력은 64 MiB 이하를 지원합니다."); P.recovery_.clear(); return P; }
         if (Code.contains("utf8") || Code.contains("eol")) { P.kind_ = ErrorKind::InvalidInput; P.description_ = QObject::tr("문자의 인코딩과 파일 형식을 확인하십시오."); P.recovery_.clear(); return P; }
+        if (Code == "document-recovery-off") { P.kind_ = ErrorKind::Unavailable; P.description_ = QObject::tr("복구 사본을 쓰지 못해 이 문서의 복구가 꺼져 있습니다. 잠시 후 자동으로 다시 시도합니다."); P.recovery_ = QObject::tr("저장 공간을 확인하거나 문서를 저장하세요."); return P; }
+        if (Code == "document-recovery-original-lost") { P.kind_ = ErrorKind::Unavailable; P.description_ = QObject::tr("복구 사본을 다 쓰기 전에 중단되었고 원본 파일도 바뀌어 내용을 되살릴 수 없습니다."); P.recovery_.clear(); return P; }
+        if (Code == "document-recovery-damaged") { P.kind_ = ErrorKind::Unavailable; P.description_ = QObject::tr("복구 사본이 손상되어 내용을 되살릴 수 없습니다."); P.recovery_.clear(); return P; }
+        if (Code == "document-recovery-scratch") { P.kind_ = ErrorKind::DiskFull; P.description_ = QObject::tr("복구한 내용을 임시 폴더에 쓰지 못했습니다."); P.recovery_ = QObject::tr("임시 폴더가 있는 드라이브의 공간을 확보한 뒤 다시 여세요."); return P; }
         if (Code.contains("recovery")) { P.kind_ = ErrorKind::Unavailable; P.description_ = QObject::tr("복구 사본 작업에 실패했습니다. 기존 사본을 유지합니다."); P.recovery_.clear(); return P; }
         if (Code.contains("original-save")) { P.kind_ = ErrorKind::Unsupported; P.description_ = QObject::tr("원본 저장 연결이 없습니다. 다른 이름으로 저장하십시오."); P.recovery_.clear(); return P; }
         if (Code.contains("cleanup")) { P.kind_ = ErrorKind::Unavailable; P.description_ = QObject::tr("저장은 완료했으며 정리 작업을 다시 확인해야 합니다."); P.recovery_.clear(); return P; }
@@ -496,6 +503,29 @@ namespace hc::ui
             S.kind_ = ErrorKind::AccessDenied; S.icon_ = ErrorScreenIcon::Locked;
             S.description_ = QObject::tr("이 파일을 읽을 권한이 없거나 다른 프로그램이 잠갔습니다.");
             S.hint_ = QObject::tr("파일의 접근 권한과 사용 중인 프로그램을 확인하세요.");
+        } else if (Code == "document-too-many-lines") {
+            S.kind_ = ErrorKind::LimitExceeded; S.icon_ = ErrorScreenIcon::BrokenFile;
+            S.description_ = QObject::tr("줄이 너무 많아 열 수 없습니다. 텍스트는 약 21억 줄까지 열 수 있습니다.");
+        } else if (Code == "document-memory") {
+            S.icon_ = ErrorScreenIcon::BrokenFile;
+            S.description_ = QObject::tr("메모리가 부족해 파일을 열지 못했습니다.");
+            S.hint_ = QObject::tr("다른 문서나 프로그램을 닫은 뒤 다시 여세요.");
+        } else if (Code == "document-text-too-large" || Code == "document-scratch-space") {
+            // userAction_ is "needed/available" in bytes.
+            const auto Sizes = Error ? QString::fromStdString(Error->userAction_).split('/') : QStringList{};
+            const auto Size = [&](int Index) { return QLocale().formattedDataSize(Sizes.value(Index).toLongLong(), 1); };
+            S.icon_ = ErrorScreenIcon::BrokenFile;
+            if (Code == "document-text-too-large") {
+                S.kind_ = ErrorKind::LimitExceeded;
+                S.description_ = Sizes.size() == 2 ? QObject::tr("파일 크기는 %1이고, 텍스트는 %2까지 열 수 있습니다.").arg(Size(0), Size(1))
+                                                   : QObject::tr("텍스트로 열 수 있는 크기를 넘었습니다.");
+                S.hint_ = QObject::tr("파일을 나누거나 Ctrl+Q로 앞부분만 확인하세요.");
+            } else {
+                S.kind_ = ErrorKind::DiskFull;
+                S.description_ = Sizes.size() == 2 ? QObject::tr("임시 폴더가 있는 드라이브에 %1가 필요하지만 %2만 남아 있습니다.").arg(Size(0), Size(1))
+                                                   : QObject::tr("임시 폴더가 있는 드라이브의 공간이 부족합니다.");
+                S.hint_ = QObject::tr("공간을 확보한 뒤 다시 여세요. 임시 파일은 문서를 닫으면 지워집니다.");
+            }
         } else if (Code.contains("budget") || Code.contains("limit") || P.kind_ == ErrorKind::LimitExceeded) {
             S.kind_ = ErrorKind::LimitExceeded; S.icon_ = ErrorScreenIcon::BrokenFile;
             S.description_ = DescribeDocumentError(Code).description_;

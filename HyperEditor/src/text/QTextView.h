@@ -5,16 +5,24 @@
 #include "text/ScintillaEditorSettings.h"
 #include "text/TextFileSession.h"
 #include "text/searchHighlightStyle.hpp"
+#include "text/TextDocumentLoader.h"
+#include "text/TextReplacement.h"
+#include "text/TextScale.h"
+#include "commonLibs/document/textSnapshot.hpp"
 
 #include <QPointer>
 #include <QVector>
 #include <QPair>
 #include <atomic>
+#include <functional>
+#include <memory>
 #include <optional>
+#include <stop_token>
 #include <utility>
 
 class ITextEditorBackend;
 class FindReplaceWidget;
+namespace fm::ui { class Banner; }
 
 /// Scintilla 백엔드 기반 텍스트/코드 뷰어
 class QTextView : public QBaseView
@@ -22,7 +30,8 @@ class QTextView : public QBaseView
     Q_OBJECT
 
 public:
-    bool LoadContent(const QString& Text, const QString& Path, const QString& Encoding, const QByteArray& Utf8 = {}, const QString& Eol = {}, std::optional<unsigned> KnownEndings = {}, qsizetype Utf16Count = -1);
+    bool LoadContent(const QString& Text, const QString& Path, const QString& Encoding, const QByteArray& Utf8 = {}, const QString& Eol = {}, std::optional<unsigned> KnownEndings = {}, qsizetype Utf16Count = -1,
+                     const std::shared_ptr<hc::text::TextDocumentLoader>& Loaded = {});
     QString Content() const;
     ITextEditorBackend* Backend() const;
     // Switches to an externally owned Scintilla document and resets view-only search state.
@@ -83,7 +92,7 @@ public:
     bool copySelection() override;
     void goToLine(int line);
     void goToPosition(int line, int column);
-    int  characterCount() const;
+    qint64 characterCount() const;
     int  tabWidth() const;
     void setTabWidth(int width);
     bool useTabs() const;
@@ -92,7 +101,8 @@ public:
     void setIndentationGuidesVisible(bool visible);
     ScintillaEditorSettings::IndentGuideStyle indentGuideStyle() const;
     void setIndentGuideStyle(ScintillaEditorSettings::IndentGuideStyle style);
-    int  selectedCharacterCount() const;
+    // -1 while a large selection is still being counted; statusChanged() reports the result.
+    qint64 selectedCharacterCount();
     bool UpdatingTextMetrics() const { return updatingTextMetrics_; }
     int  lineCount() const;
     int  currentLine() const;
@@ -136,6 +146,29 @@ public:
     int WordWrapMode() const;
     void SetWordWrapMode(int Mode);
     void FoldAll(bool Contract);
+
+    // ── 큰 문서 ──
+    // Wrapping, folding and language services of a large document stay off until the user turns one on for it;
+    // the stored preferences do not change.
+    hc::text::Tier SizeTier() const { return tier_; }
+    bool StructureEnabled() const { return tier_ == hc::text::Tier::Normal || foldOverride_.value_or(false); }
+    bool LanguageServicesEnabled() const { return tier_ == hc::text::Tier::Normal || servicesOverride_; }
+    void SetLanguageServicesEnabled(bool Enabled);
+    // The host has language services for this document, so the notice offers to turn them on.
+    void SetLanguageServicesAvailable(bool Available);
+    // The view shows a read-only copy whose very long lines are split. Editable offers to open the real lines.
+    // Source is the real text; searches run on it.
+    void SetLineParts(hc::text::LineParts Parts, bool Editable, hc::document::TextSnapshot Source);
+    const hc::text::LineParts& Parts() const { return parts_; }
+    // What the find bar searches: the real text of a view with line parts, else the text shown.
+    hc::document::TextSnapshot SearchText() const;
+    // The view shows only the beginning of a file of TotalBytes.
+    void SetPrefixPreview(qint64 TotalBytes);
+    // What the view shows is not the whole text as it is in the file, so it is read-only and never saved.
+    bool ShowsPart() const { return !parts_.Empty() || prefixTotal_ >= 0; }
+    // Whether an insertion keeps the document within the supported size; tells the user when it does not.
+    bool CanGrowBy(qint64 Bytes);
+    qint64 MaximumLength() const;
 
     // ── 폰트 렌더링 ──
     ScintillaEditorSettings::FontRenderingMode fontRenderingMode() const;
@@ -182,12 +215,39 @@ signals:
     void encodingChanged(const QString& encoding);
     void languageChanged(const QString& language);
     void statusChanged();
+    // The size tier or one of its overrides changed.
+    void SizeFeaturesChanged();
+    void WholeDocumentRequested();
+    void LongLineEditingRequested();
 
 protected:
     void renderPage(QPainter* painter, int pageIndex, const QRectF& rect) override;
     int  pageCount() const override;
 
 private:
+    hc::text::Tier tier_ = hc::text::Tier::Normal;
+    std::optional<int> wrapOverride_;
+    std::optional<bool> foldOverride_;
+    bool servicesOverride_ = false;
+    bool servicesAvailable_ = false;
+    hc::text::LineParts parts_;
+    bool partsEditable_ = false;
+    std::optional<hc::document::TextSnapshot> partsSource_;
+    qint64 prefixTotal_ = -1;
+    fm::ui::Banner* sizeNotice_ = nullptr;
+    // Selections above Scale::selectionCount_ are counted in slices; -1 while that runs.
+    qint64 selectedCount_ = 0;
+    QVector<QPair<qint64, qint64>> countedRanges_, pendingRanges_;
+    qint64 pendingCount_ = 0;
+    class QTimer* selectionTimer_ = nullptr;
+    ScintillaEditorSettings effectiveSettings() const;
+    void setTier(hc::text::Tier Tier);
+    void resetSizeFeatures();
+    void updateSizeNotice();
+    void showLimit(bool Paste);
+    void countSelection();
+    void countSelectionSlice();
+
     int lastWrapMode_ = ScintillaEditorSettings::WrapChar;
     struct SearchOptions {
         bool regex = false;
@@ -243,14 +303,14 @@ private:
     static constexpr int kScopeIndicator = 14;
     static constexpr int kExcludeStrikeIndicatorId = 22;
     static constexpr int kExcludeBorderIndicatorId = 23;
-    QVector<QPair<int,int>> m_excludedRanges; // (startPos, length)
+    QVector<QPair<qint64,qint64>> m_excludedRanges; // (startPos, length)
     struct FindOrigin
     {
         int firstRow_;
         int xOffset_;
         struct Endpoint
         {
-            int position_;
+            qint64 position_;
             bool rightEdge_;
         };
         Endpoint anchor_;
@@ -274,9 +334,9 @@ private:
     void resetSearch();
     void clearMatchIndicators();
     class QTimer* m_searchDebounceTimer = nullptr;
-    int m_currentMatchStart = -1;
-    int m_currentMatchLength = 0;
-    int m_searchResumePos = -1;
+    qint64 m_currentMatchStart = -1;
+    qint64 m_currentMatchLength = 0;
+    qint64 m_searchResumePos = -1;
 
     void setupFindWidget();
     void connectFindWidgetSignals();
@@ -290,11 +350,32 @@ private:
     void updateExcludedCount();
     void updateSearchIndicatorColors();
     void clearCurrentMatchHighlight();
-    void setCurrentMatchHighlight(int startPos, int length, bool scrollToMatch);
+    void setCurrentMatchHighlight(qint64 startPos, qint64 length, bool scrollToMatch);
     int currentSearchFlags() const;
-    bool isExcludedRange(int startPos, int length) const;
-    bool findInRange(int rangeStart, int rangeEnd, bool forward, bool wrap, bool fromRangeBoundary = false);
-    bool findInSelectionRange(bool forward, bool wrap, bool fromRangeBoundary = false);
+    bool isExcludedRange(qint64 startPos, qint64 length) const;
+    // Selects the match now in a short range, else when the worker thread has found it.
+    void findInRange(qint64 rangeStart, qint64 rangeEnd, bool forward, bool wrap, bool fromRangeBoundary = false);
+    void findInSelectionRange(bool forward, bool wrap, bool fromRangeBoundary = false);
+
+    // ── 작업 스레드 찾기 · 바꾸기 ──
+    // One search or replacement at a time: a new one, an edit, another document and closing the find bar end it.
+    enum class SearchTask { None, Next, Previous, ReplaceAll };
+    SearchTask searchTask_ = SearchTask::None;
+    std::stop_source searchStop_{std::nostopstate};
+    std::shared_ptr<std::atomic<qint64>> searchDone_;
+    qint64 searchBytes_ = 0;
+    std::shared_ptr<TextReplacement> replacement_; // while its matches are being replaced
+    std::function<void()> replaced_;               // follows when all are
+    class QTimer* replaceTimer_ = nullptr;
+    class QTimer* progressTimer_ = nullptr;
+    TextSnapshotSearch makeSearch(const QString& Text, int Flags) const;
+    // Task runs with a TextSnapshotSearch::Control and must not touch the view; Done receives its result in an
+    // optional, empty when memory ran out.
+    template<typename Task, typename Done> void runSearch(SearchTask Kind, qint64 Bytes, Task Work, Done Finish);
+    void stopSearch();
+    void showSearchProgress(bool Due = false);
+    void replaceStep(qint64 BudgetMs);
+    void endReplacement(bool Keep);
     bool hasCurrentMatch() const;
     void updateMatchCount();
 };

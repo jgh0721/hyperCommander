@@ -21,6 +21,7 @@
 #include <QChar>
 #include <QString>
 #include <algorithm>
+#include <limits>
 
 // ── 윤곽 ────────────────────────────────────────────────────────────────
 
@@ -290,7 +291,7 @@ void TextMinimapSearch::RecordMatch(qint64 Start, qint64 End, int Line)
 {
     if (hits_.size() < StoredLimit) hits_.append({Start, End, Line});
     ++density_[qBound(0, int(qint64(Line) * DensityBins / lines_), DensityBins - 1)];
-    ++count_;
+    if (count_ < std::numeric_limits<int>::max()) ++count_;
 }
 
 bool TextMinimapSearch::Step(const TextMinimapSource& Source, const QElapsedTimer& Clock, qint64 BudgetMs)

@@ -61,6 +61,11 @@
 #include "UniqueLibs/storageProviders.hpp"
 #include "commonLibs/document/documentHostProtocol.hpp"
 #include "pluginHost/dopusAbi.hpp"
+#include <Psapi.h>
+#include <UIAutomation.h>
+#include <wrl/client.h>
+#include <QCryptographicHash>
+#include <thread>
 #include "pluginHost/pipeChannel.hpp"
 using namespace hc::document;
 using namespace hc::storage;
@@ -128,6 +133,25 @@ QByteArray Read(const QString& Path){QFile File(Path);return File.open(QIODevice
 bool Wait(std::function<bool()> Predicate,int Timeout=15000){QElapsedTimer Timer;Timer.start();do{if(Predicate())return true;QTest::qWait(20);}while(Timer.elapsed()<Timeout);return false;}
 QJsonObject Doc(QJsonObject State,QString Id){for(const auto& Item:State["documents"].toArray())if(Item.toObject()["documentId"].toString()==Id)return Item.toObject();return {};}
 QString Fixture(QString Name){return qEnvironmentVariable("HC_DOCUMENT_FIXTURE_ROOT",QString(HC_DOCUMENT_FIXTURES))+"/"+Name;}
+// Presses Open in the prompt that the helper process shows for a large text.
+bool PressLargeTextOpen(DWORD Pid){
+    struct Search{DWORD pid_;std::vector<HWND> windows_;} Value{Pid,{}};
+    if(!Pid)return false;
+    EnumWindows([](HWND Window,LPARAM Param)->BOOL{auto& Value=*reinterpret_cast<Search*>(Param);DWORD Owner=0;GetWindowThreadProcessId(Window,&Owner);
+        if(Owner==Value.pid_&&IsWindowVisible(Window))Value.windows_.push_back(Window);return TRUE;},reinterpret_cast<LPARAM>(&Value));
+    Microsoft::WRL::ComPtr<IUIAutomation> Automation;
+    if(Value.windows_.empty()||FAILED(CoCreateInstance(__uuidof(CUIAutomation),nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&Automation))))return false;
+    for(const auto Window:Value.windows_)for(const wchar_t* Name:{L"Open(O)",L"Open",L"\xc5f4\xae30(O)",L"\xc5f4\xae30"}){
+        Microsoft::WRL::ComPtr<IUIAutomationElement> Root,Button;Microsoft::WRL::ComPtr<IUIAutomationCondition> ByName,ByType,Both;Microsoft::WRL::ComPtr<IUIAutomationInvokePattern> Invoke;
+        VARIANT Text{};Text.vt=VT_BSTR;Text.bstrVal=SysAllocString(Name);const auto Free=qScopeGuard([&]{VariantClear(&Text);});
+        VARIANT Type{};Type.vt=VT_I4;Type.lVal=UIA_ButtonControlTypeId;
+        if(SUCCEEDED(Automation->ElementFromHandle(Window,&Root))&&Root
+            &&SUCCEEDED(Automation->CreatePropertyCondition(UIA_NamePropertyId,Text,&ByName))&&SUCCEEDED(Automation->CreatePropertyCondition(UIA_ControlTypePropertyId,Type,&ByType))
+            &&SUCCEEDED(Automation->CreateAndCondition(ByName.Get(),ByType.Get(),&Both))&&SUCCEEDED(Root->FindFirst(TreeScope_Descendants,Both.Get(),&Button))&&Button
+            &&SUCCEEDED(Button->GetCurrentPatternAs(UIA_InvokePatternId,IID_PPV_ARGS(&Invoke)))&&Invoke&&SUCCEEDED(Invoke->Invoke()))return true;
+    }
+    return false;
+}
 class Native final {
 public:
     QWidget parent_; HMODULE module_=nullptr; HWND viewer_=nullptr;
@@ -178,7 +202,8 @@ void largeTextConfirmation()
 {
     QTemporaryDir Root;
     const auto Path = Root.filePath("large-text.txt");
-    QVERIFY(Put(Path, QByteArray(32 * 1024 * 1024, 't')));
+    // Short lines: a line above 8 MiB opens read-only.
+    QVERIFY(Put(Path, (QByteArray(63, 't') + '\n').repeated(512 * 1024)));
     for (const bool Hosted : {false, true}) {
         DocumentWorkspaceWidget Workspace(Root.filePath("recovery"), Hosted);
         Workspace.resize(850, 600);
@@ -1065,7 +1090,73 @@ void immutableLargeSaveAndLeaseRetirement(){
     auto Wrong=Prepared;Wrong["sha256"]="bad";QVERIFY(!Broker.CommitBytes(Wrong,Bytes)["committed"].toBool());
     auto Committed=Broker.CommitBytes(Prepared,Bytes);QVERIFY2(Committed["committed"].toBool(),qPrintable(Committed["error"].toString()));
     QVERIFY(!Workspace.Handle(Committed).contains("error"));QVERIFY(Doc(Workspace.Snapshot(),Id)["dirty"].toBool());QCOMPARE(Read(Path),Expected);
+    // The later revision arrives in chunks through a file.
+    Prepared=Workspace.Handle({{"action","prepareSave"},{"documentId",Id}});QVERIFY(!Prepared.contains("error"));Expected.replace(0,3,"later");
+    Committed=Broker.CommitStream(Prepared,[&](qint64 Offset,int Count)->Result<QJsonObject>{return Workspace.Handle({{"action","saveRead"},{"documentId",Id},{"saveToken",Prepared["saveToken"]},{"offset",QString::number(Offset)},{"count",Count}});},{},0);
+    QVERIFY2(Committed["committed"].toBool(),qPrintable(Committed["error"].toString()));
+    QVERIFY(!Workspace.Handle(Committed).contains("error"));QVERIFY(!Doc(Workspace.Snapshot(),Id)["dirty"].toBool());QCOMPARE(Read(Path),Expected);
     QVERIFY(!Broker.CommitBytes(Prepared,Bytes)["committed"].toBool());Broker.Retain({});QCOMPARE(Live->load(),0);QVERIFY(!Broker.CommitBytes(Prepared,Bytes)["committed"].toBool());
+}
+void hostedPromptStopsTheOpeningLimit(){
+    // The first document must appear within a limit, but the user may take longer to answer.
+    QTemporaryDir Root;const auto Path=Root.filePath("large.txt");QVERIFY(Put(Path,QByteArray(33*1024*1024,'t').replace(100,1,"\n")));
+    auto Live=std::make_shared<std::atomic<int>>(0);QtPluginViewerController Controller(nullptr,[Live]()->Result<std::shared_ptr<IMaterializer>>{auto Item=std::make_shared<Materializer>();Item->live_=Live;return std::shared_ptr<IMaterializer>(Item);});
+    QtPluginViewerSurface Surface(&Controller);Surface.resize(700,500);Surface.show();auto Choice=Options();Choice.initialContentStall_=std::chrono::milliseconds(2000);Surface.Open(Choice,Content(Path));
+    const auto State=[&]{return Surface.Details().documentState_;};
+    QVERIFY2(Wait([&]{return State()["awaitingUser"].toBool()||Surface.Snapshot().error_;},15000)&&!Surface.Snapshot().error_,Surface.Snapshot().error_?Surface.Snapshot().error_->code_.c_str():"no-prompt");
+    QTest::qWait(5000);QVERIFY2(!Surface.Snapshot().error_,Surface.Snapshot().error_?Surface.Snapshot().error_->code_.c_str():"");QVERIFY(State()["awaitingUser"].toBool());
+    QVERIFY(Wait([&]{return PressLargeTextOpen(Surface.Details().host_.processId_);}));
+    QVERIFY2(Wait([&]{return (Surface.IsReady()&&State()["documents"].toArray().first().toObject()["lifecycle"].toString()=="ready")||Surface.Snapshot().error_;},30000)&&!Surface.Snapshot().error_,
+        Surface.Snapshot().error_?Surface.Snapshot().error_->code_.c_str():"document-not-ready");
+    QVERIFY(!State()["awaitingUser"].toBool());
+    Surface.Close();QVERIFY(Wait([&]{return Controller.IsIdle();}));
+}
+void hostedLargeSaveMemory_data(){
+    QTest::addColumn<qint64>("Length");
+    QTest::newRow("30 MiB")<<qint64(30)*1024*1024;
+    if(qEnvironmentVariableIntValue("HC_LARGE_TEXT_TESTS"))QTest::newRow("1 GiB")<<qint64(1024)*1024*1024;
+}
+void hostedLargeSaveMemory(){
+    // The document lives in the helper: saving it must not bring its bytes into this process.
+    QFETCH(qint64,Length);
+    QTemporaryDir Root;const auto Path=Root.filePath("large.txt");QByteArray Part(1024*1024,'x');for(int At=79;At<Part.size();At+=80)Part[At]='\n';
+    const auto Expected=[&](const QByteArray& Head,bool Write)->QByteArray{
+        QFile File(Path);if(Write&&!File.open(QIODevice::WriteOnly))return {};
+        QCryptographicHash Hash(QCryptographicHash::Sha256);
+        for(qint64 Done=0;Done<Length;Done+=Part.size()){auto Piece=Part;if(!Done)Piece.replace(0,Head.size(),Head);Hash.addData(Piece);if(Write&&File.write(Piece)!=Piece.size())return {};}
+        return Hash.result();
+    };
+    const auto Actual=[&]{QFile File(Path);QCryptographicHash Hash(QCryptographicHash::Sha256);return File.open(QIODevice::ReadOnly)&&Hash.addData(&File)?Hash.result():QByteArray{};};
+    QVERIFY(!Expected("old",true).isEmpty());
+    auto Live=std::make_shared<std::atomic<int>>(0);QtPluginViewerController Controller(nullptr,[Live]()->Result<std::shared_ptr<IMaterializer>>{auto Item=std::make_shared<Materializer>();Item->live_=Live;return std::shared_ptr<IMaterializer>(Item);});
+    QtPluginViewerSurface Surface(&Controller);Surface.resize(700,500);Surface.show();QElapsedTimer Timer;Timer.start();Surface.Open(Options(),Content(Path));
+    const auto State=[&]{return Surface.Details().documentState_["documents"].toArray().first().toObject();};
+    bool Waited=false;
+    QVERIFY2(Wait([&]{
+        if(Length>=32*1024*1024&&PressLargeTextOpen(Surface.Details().host_.processId_))Waited=true;
+        return (Surface.IsReady()&&State()["lifecycle"].toString()=="ready")||Surface.Snapshot().error_;
+    },120000)&&!Surface.Snapshot().error_,Surface.Snapshot().error_?Surface.Snapshot().error_->code_.c_str():"document-not-ready");
+    qInfo("%lld bytes opened in %lld ms, prompt %d",Length,Timer.elapsed(),int(Waited));
+    const auto Id=State()["documentId"].toString();
+    const auto Send=[&](QJsonObject Request){const auto Queued=Surface.SendDocument(Request);return Queued.HasValue()&&Wait([&]{return Surface.Details().commandSequence_>=Queued.Value();},60000)&&!Surface.Details().commandError_;};
+    const auto Private=[]{PROCESS_MEMORY_COUNTERS_EX Memory{};Memory.cb=sizeof(Memory);K32GetProcessMemoryInfo(GetCurrentProcess(),reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&Memory),sizeof(Memory));return qint64(Memory.PrivateUsage);};
+    QByteArray Head("old");
+    for(const QByteArray Next:{QByteArray("new"),QByteArray("abc"),QByteArray("def")}){
+        const bool Replaced=Send({{"action","text.replaceAll"},{"documentId",Id},{"text",QString(Head)},{"replacement",QString(Next)},{"caseSensitive",true}});
+        QVERIFY2(Replaced,Surface.Details().commandError_?Surface.Details().commandError_->code_.c_str():"command-not-sent");
+        QVERIFY(Wait([&]{return State()["dirty"].toBool();}));Head=Next;
+        const auto Base=Private();std::atomic<qint64> Peak=Base;std::atomic<bool> Stop=false;
+        std::thread Sampler([&]{while(!Stop){Peak=std::max<qint64>(Peak,Private());std::this_thread::sleep_for(std::chrono::milliseconds(2));}});
+        const auto Done=qScopeGuard([&]{Stop=true;if(Sampler.joinable())Sampler.join();});
+        Timer.restart();const bool Sent=Send({{"action","save"},{"documentId",Id}});
+        const bool Saved=Sent&&Wait([&]{return (!State()["dirty"].toBool()&&!State()["saving"].toBool())||Surface.Snapshot().error_;},120000)&&!Surface.Snapshot().error_;
+        const auto Elapsed=Timer.elapsed();Stop=true;Sampler.join();
+        qInfo("%lld bytes saved in %lld ms: host private memory peak %+.1f MiB, afterwards %+.1f MiB",Length,Elapsed,double(Peak-Base)/(1024*1024),double(Private()-Base)/(1024*1024));
+        QVERIFY2(Saved,QJsonDocument(State()).toJson(QJsonDocument::Compact).constData());
+        QVERIFY(Peak-Base<32*1024*1024);QCOMPARE(Actual(),Expected(Next,false));
+    }
+    QCOMPARE(QDir(Root.path()).entryList(QDir::Files|QDir::Hidden|QDir::System),QStringList{"large.txt"});
+    Surface.Close();QVERIFY(Wait([&]{return Controller.IsIdle();}));
 }
 void mixedExeAndDllEquivalence(){
     QTemporaryDir Root;DocumentWorkspaceWidget Exe(Root.filePath("recovery"));Native Dll;QVERIFY(Dll.viewer_);QVERIFY(Wait([&]{return Dll.Call({{"action","state"}}).contains("documents");}));

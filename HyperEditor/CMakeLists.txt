@@ -202,6 +202,7 @@ qt_add_library(hc_document_widgets STATIC
     ../UniqueLibs/document/workspaceChromeController.cpp ../UniqueLibs/document/workspaceChromeController.hpp
     ../UniqueLibs/document/documentThemeAdapter.cpp ../UniqueLibs/document/documentThemeAdapter.hpp
     ../UniqueLibs/document/documentRecoveryStore.cpp ../UniqueLibs/document/documentRecoveryStore.hpp
+    ../UniqueLibs/document/recoveryTextFiles.cpp ../UniqueLibs/document/recoveryTextFiles.hpp
     ../UniqueLibs/document/documentRecoveryMaintenance.cpp ../UniqueLibs/document/documentRecoveryMaintenance.hpp
     ../UniqueLibs/document/recoveryPromptDialog.cpp ../UniqueLibs/document/recoveryPromptDialog.hpp
     ../UniqueLibs/document/recoveryManagerDialog.cpp ../UniqueLibs/document/recoveryManagerDialog.hpp
@@ -229,7 +230,7 @@ target_include_directories(hc_document_widgets PRIVATE
     ${PROJECT_SOURCE_DIR}/commonLibs/fmt-10.2.0/include
 )
 add_dependencies(hc_document_widgets hc-markdown-render hc-rst-preview)
-target_link_libraries(hc_document_widgets PRIVATE Qt6::Network hc_document_search_core)
+target_link_libraries(hc_document_widgets PRIVATE Qt6::Network hc_document_search_core hc_lz4)
 # Preview helpers that an older updater delivered under Libs/RootFiles are copied beside the program
 # (updatePromotion) when a preview starts before HyperCommander did it.
 target_link_libraries(hc_document_widgets PRIVATE hc_update_core)
@@ -243,6 +244,9 @@ target_link_libraries(hc_document_widgets PUBLIC hc_document_explorer_core)
 # SQLite 데이터베이스 작업 창(설계 261113).
 target_link_libraries(hc_document_widgets PUBLIC hc_sqlite_core)
 target_compile_options(hc_document_widgets PRIVATE $<$<COMPILE_LANG_AND_ID:CXX,MSVC>:/utf-8>)
+# As for the editor sources: a 64-bit document position stored in an int must not compile.
+set_property(SOURCE ../UniqueLibs/document/documentViewPane.cpp ../UniqueLibs/document/documentStorageAdapter.cpp
+    ../UniqueLibs/document/documentRecoveryStore.cpp APPEND PROPERTY COMPILE_OPTIONS "/we4244" "/we4267")
 set(HC_RHWP_PRODUCT_RUNTIME_DIRECTORY "" CACHE PATH "Qualified shared RHWP runtime to include in product installation")
 if(HC_RHWP_PRODUCT_RUNTIME_DIRECTORY AND NOT HC_RHWP_APPROVED_INVENTORY_SHA256)
     message(FATAL_ERROR "Product RHWP runtime requires the native approved inventory pin")

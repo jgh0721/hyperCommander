@@ -29,8 +29,8 @@ public:
 	virtual void setText(const QString& text) = 0;
 	virtual QString text() const = 0;
 	virtual void clear() = 0;
-    virtual int CharacterCount() const = 0;
-    virtual int SelectedCharacterCount() const = 0;
+    virtual qint64 CharacterCount() const = 0;
+    virtual qint64 SelectedCharacterCount() const = 0;
     virtual QString WordAtCaret() const = 0;
     virtual void FoldAll(bool Contract) = 0;
 
@@ -46,7 +46,7 @@ public:
 	virtual QString selectedText() const = 0;
 	virtual bool getSelectionRange(int& lineFrom, int& indexFrom, int& lineTo, int& indexTo) const = 0;
 	virtual void setSelectionRange(int lineFrom, int indexFrom, int lineTo, int indexTo) = 0;
-	virtual void setSelectionByPos(int startPos, int endPos) = 0;
+	virtual void setSelectionByPos(qint64 startPos, qint64 endPos) = 0;
 	virtual void copy() = 0;
 
 	virtual void setCursorPosition(int line, int index) = 0;
@@ -59,39 +59,39 @@ public:
 	virtual void replace(const QString& replacement) = 0;
 
 	// ── 검색 카운트 / Indicator ──
-	virtual int countMatches(const QString& text,
+	virtual qint64 countMatches(const QString& text,
 							 bool regex,
 							 bool caseSensitive,
 							 bool wholeWords) = 0;
-	virtual int countMatchesInRange(const QString& text,
+	virtual qint64 countMatchesInRange(const QString& text,
 									bool regex,
 									bool caseSensitive,
 									bool wholeWords,
-									int startPos,
-									int endPos) = 0;
+									qint64 startPos,
+									qint64 endPos) = 0;
 	virtual void setIndicatorStyle(int indicatorId, int style, const QColor& color) = 0;
-	virtual void applyIndicator(int indicatorId, int startPos, int length) = 0;
-	virtual void clearIndicator(int indicatorId, int startPos, int length) = 0;
+	virtual void applyIndicator(int indicatorId, qint64 startPos, qint64 length) = 0;
+	virtual void clearIndicator(int indicatorId, qint64 startPos, qint64 length) = 0;
 	virtual void clearAllIndicator(int indicatorId) = 0;
-	virtual int selectionStartPos() const = 0;
-	virtual int selectionEndPos() const = 0;
-	virtual int documentLength() const = 0;
-	virtual int currentPos() const = 0;
-	virtual int matchStartPos() const = 0;
-	virtual int matchEndPos() const = 0;
-	virtual void scrollRangeToView(int startPos, int endPos) = 0;
+	virtual qint64 selectionStartPos() const = 0;
+	virtual qint64 selectionEndPos() const = 0;
+	virtual qint64 documentLength() const = 0;
+	virtual qint64 currentPos() const = 0;
+	virtual qint64 matchStartPos() const = 0;
+	virtual qint64 matchEndPos() const = 0;
+	virtual void scrollRangeToView(qint64 startPos, qint64 endPos) = 0;
 
 	// ── 검색 타겟 (replaceAll 지원) ──
-	virtual void setSearchTargetRange(int startPos, int endPos) = 0;
-	virtual int searchInTarget(const QString& text, int flags) = 0;
-	virtual int targetEnd() const = 0;
+	virtual void setSearchTargetRange(qint64 startPos, qint64 endPos) = 0;
+	virtual qint64 searchInTarget(const QString& text, int flags) = 0;
+	virtual qint64 targetEnd() const = 0;
 	virtual void replaceInTarget(const QString& text) = 0;
 
 	virtual void setEditorFont(const QFont& font) = 0;
 	virtual QFont editorFont() const = 0;
 
 	virtual int firstVisibleLine() const = 0;
-	virtual void restoreViewState(int caretPosition, int firstVisibleLine) = 0;
+	virtual void restoreViewState(qint64 caretPosition, int firstVisibleLine) = 0;
 	// 1-based document line plus the position inside its wrapped display rows, at a height ratio of the view.
 	virtual double fractionalLineAtViewportRatio(double ratio) const = 0;
 	virtual void scrollFractionalLineToViewportRatio(double fractionalLine, double ratio) = 0;

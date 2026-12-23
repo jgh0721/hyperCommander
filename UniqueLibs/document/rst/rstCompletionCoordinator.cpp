@@ -27,9 +27,11 @@
 #include <QDir>
 #include <QEvent>
 #include <QFileInfo>
+#include <QFutureWatcher>
 #include <QKeyEvent>
 #include <QScopedValueRollback>
 #include <QTimer>
+#include <QtConcurrent/QtConcurrentRun>
 
 DECLARE_CMNLIBSV2_NAMESPACE
 namespace hc::rst {
@@ -44,6 +46,9 @@ constexpr int kDebounceMs = 150;
 /// 순회하면 큰 워크스페이스에서 키 입력이 멈추므로 종전의 응답시간 경계를
 /// 자동완성 소비자에만 유지한다.
 constexpr qsizetype kPathCompletionScanLimit = 20'000;
+
+/// A buffer up to this size is searched for substitutions right when the list opens.
+constexpr qint64 kDirectScanBytes = 1024 * 1024;
 
 /// reST 완성기는 모든 텍스트 편집기에 연결되지만 Markdown 문법까지 해석해서는
 /// 안 된다. 확장자 없는 새 문서와 사용자 정의 Sphinx 소스 확장자는 기존처럼
@@ -383,19 +388,59 @@ CompletionCoordinator::localCandidatesFor( const rstcomplete::Context& context )
     return items;
 }
 
-QList< CompletionDisplayItem > CompletionCoordinator::substitutionCandidates()
+QVector< SubstitutionEntry > CompletionCoordinator::bufferSubstitutions( const bool Scan )
+{
+    if( activeView_.isNull() || !activeView_->structureEnabled() )
+        return {};
+    if( activeView_->byteLength() <= kDirectScanBytes )
+        return parseSubstitutions( activeView_->text(), editorPath(), SubstitutionOrigin::Document );
+    if( Scan )
+        scanBufferSubstitutions();
+    return scannedSubstitutions_;
+}
+
+void CompletionCoordinator::scanBufferSubstitutions()
+{
+    scanLine_ = activeView_->caretLine();
+    if( scanningSubstitutions_ )
+        return;
+    const auto Text = activeView_->snapshot();
+    if( Text.SameRoot( scannedText_ ) )
+        return;
+
+    scanningSubstitutions_ = true;
+    auto* Watcher = new QFutureWatcher< QVector< SubstitutionEntry > >( this );
+    connect( Watcher, &QFutureWatcherBase::finished, this, [this, Watcher, Text, View = activeView_] {
+        Watcher->deleteLater();
+        scanningSubstitutions_ = false;
+        if( View.isNull() || View != activeView_ )
+        {
+            // The list of another document waited for this worker.
+            if( isPopupVisible() && shownContext_.kind == rstcomplete::ContextKind::Substitution )
+                (void)bufferSubstitutions( true );
+            return;
+        }
+        scannedText_ = Text;
+        scannedSubstitutions_ = Watcher->result();
+        if( isPopupVisible() )
+            refillSubstitutions();
+        else if( scanLine_ == View->caretLine() && View->widget()->hasFocus() && contextAtCaret().kind == rstcomplete::ContextKind::Substitution )
+            trigger( QString{}, true );
+    } );
+    Watcher->setFuture( QtConcurrent::run( [Text, Path = editorPath()] {
+        const std::string Bytes = Text.Bytes();
+        return parseSubstitutions( QString::fromUtf8( Bytes.data(), qsizetype( Bytes.size() ) ), Path, SubstitutionOrigin::Document );
+    } ) );
+}
+
+QList< CompletionDisplayItem > CompletionCoordinator::substitutionCandidates( const bool Scan )
 {
     substitutionCandidates_.clear();
 
     // 지금 편집 중인 버퍼가 먼저다. 방금 위쪽에 정의한 `.. |x| replace::` 는
     // 저장하기 전까지 디스크에도 인덱스에도 없는데, 그것이 바로 지금 쓰려는
     // 후보다. 문서 하나를 훑는 비용은 목록을 한 번 여는 동안 한 번뿐이다.
-    QVector< SubstitutionEntry > entries;
-    if( !activeView_.isNull() )
-    {
-        entries = parseSubstitutions( activeView_->text(), editorPath(),
-                                     SubstitutionOrigin::Document );
-    }
+    QVector< SubstitutionEntry > entries = bufferSubstitutions( Scan );
     if( substitutions_ != nullptr )
         entries += substitutions_->entries();
     // 인덱스가 아직 훑기 전이어도 |version| 셋은 낸다. 인덱스 쪽에 conf.py 값이
@@ -442,12 +487,19 @@ QList< CompletionDisplayItem > CompletionCoordinator::substitutionCandidates()
 
 void CompletionCoordinator::notifySubstitutionsReady( const QString& projectId )
 {
-    if( projectId != activeProjectId_ || !isPopupVisible() || popup_.isNull() )
+    if( projectId == activeProjectId_ )
+        refillSubstitutions();
+}
+
+void CompletionCoordinator::refillSubstitutions()
+{
+    if( !isPopupVisible() || popup_.isNull() )
         return;
     if( shownContext_.kind != rstcomplete::ContextKind::Substitution )
         return;
 
-    const QList< CompletionDisplayItem > local = substitutionCandidates();
+    // Without another scan: while the user types, each one would end with the next.
+    const QList< CompletionDisplayItem > local = substitutionCandidates( false );
     if( local.isEmpty() )
         return;
 
@@ -636,6 +688,8 @@ void CompletionCoordinator::detachEditor( RstEditor* view )
     {
         hidePopup();
         activeView_ = nullptr;
+        scannedText_ = {};
+        scannedSubstitutions_.clear();
     }
 }
 
@@ -646,6 +700,8 @@ void CompletionCoordinator::setActiveEditor( RstEditor* view )
 
     hidePopup();
     activeView_ = view;
+    scannedText_ = {};
+    scannedSubstitutions_.clear();
 }
 
 void CompletionCoordinator::setActiveProject( const QString& projectId,
@@ -1149,6 +1205,8 @@ bool CompletionCoordinator::eventFilter( QObject* watched, QEvent* event )
         auto* widget = qobject_cast< QWidget* >( watched );
         const bool insideEditor = widget != nullptr && !activeView_.isNull() && activeView_->isAncestorOf( widget );
         auto* keyEvent = static_cast< QKeyEvent* >( event );
+        if( insideEditor && keyEvent->key() == Qt::Key_Escape )
+            scanLine_ = 0;
         if( insideEditor && keyEvent->key() == Qt::Key_Escape
             && rstpath::slotFor( shownContext_ ) != nullptr )
         {

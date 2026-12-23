@@ -7,7 +7,7 @@ file(GLOB _coreFiles CONFIGURE_DEPENDS "${MV_SCINTILLA_ROOT}/src/*")
 foreach(_source IN LISTS _coreFiles)
     if(NOT IS_DIRECTORY "${_source}")
         get_filename_component(_name "${_source}" NAME)
-        if(NOT _name MATCHES "^(EditView\\.h|Selection\\.h|Selection\\.cxx|Editor\\.cxx|EditView\\.cxx|CellBuffer\\.cxx|Document\\.cxx|PositionCache\\.h|PositionCache\\.cxx)$")
+        if(NOT _name MATCHES "^(EditView\\.h|Selection\\.h|Selection\\.cxx|Editor\\.cxx|EditView\\.cxx|CellBuffer\\.cxx|Document\\.cxx|PositionCache\\.h|PositionCache\\.cxx|UndoHistory\\.h|UndoHistory\\.cxx)$")
             configure_file("${_source}" "${MV_SCINTILLA_CORE_ROOT}/${_name}" COPYONLY)
         endif()
     endif()
@@ -21,7 +21,7 @@ macro(mrst_wrap_replace before after)
     string(REPLACE "${before}" "${after}" _text "${_text}")
 endmacro()
 
-foreach(_name EditView.h Selection.h Selection.cxx Editor.cxx EditView.cxx CellBuffer.cxx Document.cxx PositionCache.h PositionCache.cxx)
+foreach(_name EditView.h Selection.h Selection.cxx Editor.cxx EditView.cxx CellBuffer.cxx Document.cxx PositionCache.h PositionCache.cxx UndoHistory.h UndoHistory.cxx)
     set(_source "${MV_SCINTILLA_ROOT}/src/${_name}")
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_source}")
     file(READ "${_source}" _text)
@@ -176,6 +176,64 @@ void LineLayout::ClearPositions() {]=])
 			if (hc::scintilla::MeasureAsciiPositions(sv, style.monospaceCharacterWidth, positions))
 				return;
 		} else if (AllGraphicASCII(sv)) {]=])
+    elseif(_name STREQUAL "UndoHistory.h")
+        # Deleted text moves to file mappings when it is large (FileBackedScrapStack.h).
+        mrst_wrap_replace([=[class ScrapStack {
+	std::string stack;
+	size_t current = 0;
+public:
+	void Clear() noexcept;
+	const char *Push(const char *text, size_t length);
+	void SetCurrent(size_t position) noexcept;
+	void MoveForward(size_t length) noexcept;
+	void MoveBack(size_t length) noexcept;
+	[[nodiscard]] const char *CurrentText() const noexcept;
+	[[nodiscard]] const char *TextAt(size_t position) const noexcept;
+};]=] [=[class ScrapStack;]=])
+    elseif(_name STREQUAL "UndoHistory.cxx")
+        mrst_wrap_replace([=[#include "UndoHistory.h"]=] [=[#include "UndoHistory.h"
+#include "FileBackedScrapStack.h"]=])
+        mrst_wrap_replace([=[void ScrapStack::Clear() noexcept {
+	stack.clear();
+	current = 0;
+}
+
+const char *ScrapStack::Push(const char *text, size_t length) {
+	if (current < stack.length()) {
+		stack.resize(current);
+	}
+	stack.append(text, length);
+	current = stack.length();
+	return stack.data() + current - length;
+}
+
+void ScrapStack::SetCurrent(size_t position) noexcept {
+	current = position;
+}
+
+void ScrapStack::MoveForward(size_t length) noexcept {
+	if ((current + length) <= stack.length()) {
+		current += length;
+	}
+}
+
+void ScrapStack::MoveBack(size_t length) noexcept {
+	if (current >= length) {
+		current -= length;
+	}
+}
+
+const char *ScrapStack::CurrentText() const noexcept {
+	return stack.data() + current;
+}
+
+const char *ScrapStack::TextAt(size_t position) const noexcept {
+	return stack.data() + position;
+}
+
+]=] "")
+        # The text of one action is contiguous, but it may begin in an earlier block than the current position.
+        mrst_wrap_replace([=[acta.data = scraps->CurrentText() - acta.lenData;]=] [=[acta.data = scraps->TextBefore(acta.lenData);]=])
     elseif(_name STREQUAL "Selection.h")
         # Wrap affinity only affects drawing. Range comparisons still use the document position and virtual space.
         mrst_wrap_replace([=[	auto operator<=>(const SelectionPosition &) const = default;]=] [=[

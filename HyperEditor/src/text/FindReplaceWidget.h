@@ -37,13 +37,17 @@ public:
     void setSearchInSelectionEnabled(bool enabled);
     void setSearchInSelectionChecked(bool checked);
     void setMatchCount(int count, int ordinal = 0);
+    // Shown in the place of the count while a search or replacement runs, with a button to stop it; empty ends it.
+    void SetProgress(const QString& Status);
+    // Says beside the count that only the shown beginning of the file was searched.
+    void SetPartial(bool Partial);
     void Place(const QRect& Viewport, const QRect& Match);
     void SetResultActions(bool Current, bool Any, bool Writable);
     void setExcludedCount(int count);
     void focusSearchField();
-    void setSelectionRange(int startPos, int endPos);
-    int selectionRangeStart() const { return m_selectionStart; }
-    int selectionRangeEnd() const { return m_selectionEnd; }
+    void setSelectionRange(qint64 startPos, qint64 endPos);
+    qint64 selectionRangeStart() const { return m_selectionStart; }
+    qint64 selectionRangeEnd() const { return m_selectionEnd; }
 
 signals:
     void findNext();
@@ -56,6 +60,7 @@ signals:
     void geometryChanged();
     void restoreRequested();
     void optionsChanged();
+    void CancelRequested();
 
 protected:
     bool eventFilter(QObject* obj, QEvent* event) override;
@@ -73,6 +78,10 @@ private:
     QAction*      m_wordAction = nullptr;      // T2 단어 일치
     QLabel*       m_countLabel = nullptr;      // 결과 X 개
     QLabel*       m_excludedCountLabel = nullptr; // 제외 X 개
+    QToolButton* cancel_ = nullptr;
+    QString count_, progress_;
+    bool partial_ = false;
+    void showCount();
     QToolButton*  m_prevBtn = nullptr;         // Btn1
     QToolButton*  m_nextBtn = nullptr;         // Btn2
     QToolButton*  m_filterBtn = nullptr;       // Btn3
@@ -97,8 +106,8 @@ private:
     QAction*      m_autoScrollAction = nullptr;
 
     bool m_replaceMode = false;
-    int  m_selectionStart = 0;
-    int  m_selectionEnd = 0;
+    qint64 m_selectionStart = 0;
+    qint64 m_selectionEnd = 0;
 };
 
 

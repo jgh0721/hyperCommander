@@ -279,29 +279,18 @@ namespace hc::document
                     const auto Info = EncodingInfo(encoding_); if (!Info.name_.isEmpty()) Saves.prepend(Info);
                 }
                 QList<QPair<QString, QString>> SaveItems; int SaveCurrent = -1;
-                const auto Content = Text->Content();
+                const auto Content = CaptureTextSnapshot();
+                const bool Count = Content.Size() <= DirectEncodingBytes;
                 for (int I = 0; I < Saves.size(); ++I) {
-                    const auto Missing = FindUnrepresentable(Content, Saves[I].name_);
+                    const auto Missing = Count ? FindUnrepresentable(Content, Saves[I].name_) : UnrepresentableScan{};
                     SaveItems.append({Saves[I].label_, Missing.count_ ? tr("표현 불가 %1자").arg(Missing.count_) : Saves[I].note_});
                     if (CanonicalEncodingName(Saves[I].name_) == CanonicalEncodingName(encoding_)) SaveCurrent = I;
                 }
                 auto* Bom = new QPointer<QCheckBox>;
-                Popup->AddList(Pages[1], SaveItems, SaveCurrent, [Self, Text, Saves, Bom](int Index) {
+                Popup->AddList(Pages[1], SaveItems, SaveCurrent, [Self, Saves, Bom](int Index) {
                     if (!Self) return;
-                    const auto Info = Saves.value(Index);
-                    const auto CurrentContent = Text->Content();
-                    if (!Self->setSaveEncodingForText(CurrentContent, Info.name_, Self->bom_, nullptr)) {
-                        const auto Missing = FindUnrepresentable(CurrentContent, Info.name_);
-                        if (Missing.firstOffset_ >= 0) {
-                            const auto Where = PositionOfOffset(QStringView(CurrentContent), Missing.firstOffset_);
-                            Text->goToPosition(Where.line_, Where.column_);
-                        }
-                        hc::ui::MessageDialog::warning(Self, tr("변환하여 저장"),
-                            tr("현재 내용에 %1(으)로 표현할 수 없는 문자가 %2자 있어 바꾸지 않았습니다. 첫 위치로 이동했습니다.").arg(Info.label_).arg(Missing.count_));
-                        return;
-                    }
-                    if (*Bom) { (*Bom)->setEnabled(Info.bomCapable_); const QSignalBlocker Block(*Bom); (*Bom)->setChecked(Self->bom_); }
-                    emit Self->ViewStateChanged();
+                    Self->convertEncoding(Saves.value(Index).name_);
+                    if (*Bom) { (*Bom)->setEnabled(EncodingInfo(Self->encoding_).bomCapable_); const QSignalBlocker Block(*Bom); (*Bom)->setChecked(Self->bom_); }
                 });
                 *Bom = Popup->AddCheck(Pages[1], tr("BOM 포함"), bom_, [Self](bool On) { if (Self) Self->SetSaveEncoding(Self->encoding_, On); });
                 (*Bom)->setEnabled(EncodingInfo(encoding_).bomCapable_);

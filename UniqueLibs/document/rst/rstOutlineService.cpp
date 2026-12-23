@@ -306,7 +306,7 @@ QVector< OutlineDocumentEntry > buildProjectOutline( const QString& sourceRoot,
             entry.label = QFileInfo( path ).fileName();
 
         QFile file( path );
-        if( file.open( QIODevice::ReadOnly | QIODevice::Text ) )
+        if( !rstline::isTooLargeToScan( file ) && file.open( QIODevice::ReadOnly | QIODevice::Text ) )
         {
             // 개요만 뽑으므로 인코딩 추정까지 하지 않는다. UTF-8 이 아니면
             // 제목이 깨져 보일 수는 있어도 줄 번호는 맞다.

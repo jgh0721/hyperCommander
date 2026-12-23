@@ -31,8 +31,9 @@ class TextMinimapPeek;
 #include <QObject>
 #include <QPointer>
 #include <QTimer>
-#include <memory>
 #include <atomic>
+#include <memory>
+#include <stop_token>
 
 class QMenu;
 
@@ -67,6 +68,10 @@ public:
     // Counts and collects matches in idle slices, then emits SearchFinished.
     void RunSearch(const QString& Text, int Flags, qint64 Start, qint64 End);
     void ClearSearch();
+    // Percent of the search that runs on worker threads; -1 when none does.
+    int SearchPercent() const;
+    // Ends that search without a result. The count stays unknown until the next RunSearch().
+    void StopSearch() { searchStop_.request_stop(); }
 
     // ── 그리기 · 입력용 ──
     const TextMinimapSettings& Settings() const { return settings_; }
@@ -100,7 +105,7 @@ public:
 
 signals:
     void SearchFinished(int Count);
-    void FirstMatchReady(int Start, int Length);
+    void FirstMatchReady(qint64 Start, qint64 Length);
 
 protected:
     bool eventFilter(QObject* Watched, QEvent* Event) override;
@@ -135,7 +140,9 @@ private:
     TextMinimapOutline outline_;
     TextMinimapHeadings headings_;
     TextMinimapSearch search_;
-    std::shared_ptr<std::atomic_bool> searchStop_;
+    std::stop_source searchStop_{std::nostopstate}; // has a state while a worker searches or has searched
+    std::shared_ptr<std::atomic<qint64>> searchDone_;
+    qint64 searchBytes_ = 0;
     QVector<ChangeMark> changes_;
     QVector<ChangeMark> changesPending_;
     QVector<TextMinimapProblem> problems_;

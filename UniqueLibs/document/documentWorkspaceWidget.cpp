@@ -22,11 +22,14 @@
 #include "epubRestoreConflictDialog.hpp"
 #include "documentRecoveryMaintenance.hpp"
 #include "recoveryManagerDialog.hpp"
+#include "recoveryTextFiles.hpp"
+#include "text/TextDocumentLoader.h"
 #include "commonLibs/document/epub/epubDraftStore.hpp"
 #include "commonLibs/document/epub/epubTemplate.hpp"
 #include "commonLibs/Qt/windowGeometry.hpp"
 #include <QMimeData>
 #include <QCursor>
+#include <QDeadlineTimer>
 #include <QElapsedTimer>
 #include <QLocale>
 #include <QPainter>
@@ -208,6 +211,36 @@ namespace hc::document
             QSaveFile File(Path); File.setDirectWriteFallback(false);
             return File.open(QIODevice::WriteOnly) && File.write(Bytes) == Bytes.size() && File.commit();
         }
+        // The preserved text as UTF-8; a viewer's or broker's document as the bytes of its file.
+        bool StoreRecovered(const QString& Path, const RecoverySnapshot& Record, const storage::OperationContext& Context)
+        {
+            QSaveFile File(Path); File.setDirectWriteFallback(false);
+            bool Written = File.open(QIODevice::WriteOnly);
+            const auto Append = [&](std::string_view Part) {
+                Context.Advance();
+                return Written = Written && !Context.stopToken_.stop_requested() && File.write(Part.data(), qint64(Part.size())) == qint64(Part.size());
+            };
+            if (!Record.native_) Append(Record.bytes_);
+            else if (Record.text_) Record.native_->ForEach([&](std::string_view Part) { Append(Part); });
+            else Written = Record.native_->ForEachSerialized(Append) && Written;
+            return Written && File.commit();
+        }
+        // Fills the editor document with the recovered text. Input keeps the unchanged original's snapshot, against
+        // which the recovered text is an unsaved change, but the view never shows that text: two copies would need
+        // twice the memory.
+        bool AttachRecoveredText(TextInput& Input, const TextSnapshot& Text, const storage::OperationContext& Context)
+        {
+            Input.parts_.reset(); Input.text_.clear(); Input.utf8_.clear(); Input.utf16Count_ = 0;
+            Input.loaded_ = std::make_shared<hc::text::TextDocumentLoader>(0); Input.loaded_->Finish();
+            auto Filled = std::make_shared<hc::text::TextDocumentLoader>(qint64(Text.Size()));
+            bool Complete = true; qsizetype Units = 0;
+            Text.ForEach([&](std::string_view Part) {
+                Complete = Complete && !Context.stopToken_.stop_requested() && Filled->Append(Part);
+                for (const unsigned char Byte : Part) Units += ((Byte & 0xc0) != 0x80) + (Byte >= 0xf0);
+            });
+            if (!Complete) return false;
+            Filled->Finish(); Input.recovered_ = std::move(Filled); Input.recoveredUtf16Count_ = Units; return true;
+        }
 
         QString CreateSqliteFile(const NewSqliteRequest& Request)
         {
@@ -367,6 +400,8 @@ namespace hc::document
         QJsonObject archiveImageStep_;
         QByteArray pendingHash_;
         bool largeTextConfirmed_ = false;
+        // The user chose to edit lines that otherwise open in read-only parts.
+        bool longLinesConfirmed_ = false;
         QPointer<QMessageBox> largeTextPrompt_;
         sqlite::ProtectedKey newSqliteKey_;
         std::shared_ptr<LocalSave> activeSave_, queuedSave_;
@@ -398,6 +433,26 @@ namespace hc::document
         bool reloadAfterClose_ = false;
         bool originalAuthority_ = false, originalSave_ = true, closed_ = false, checkpointing_ = false, closeAfterSave_ = false, recovered_ = false;
         std::optional<RecoverySnapshot> checkpointReceipt_;
+        // The file this text was read from, for records written before the text's base file exists.
+        std::optional<RecoveryOriginal> recoveryOriginal_;
+        std::shared_ptr<RecoveryTextState> recoveryText_ = std::make_shared<RecoveryTextState>();
+        bool completingRecovery_ = false;
+        // Pauses that grow while writing fails. The status bar says meanwhile that recovery is off.
+        struct RecoveryRetry
+        {
+            int delayMs_ = 0;
+            QDeadlineTimer next_;
+            bool Failing() const { return delayMs_ > 0; }
+            bool Due() const { return !Failing() || next_.hasExpired(); }
+            void Record(bool Written)
+            {
+                const auto& Limits = RecoveryTextLimits::Current();
+                delayMs_ = Written ? 0 : Failing() ? qMin(delayMs_ * 2, Limits.retryLastMs_) : Limits.retryFirstMs_;
+                if (!Written) next_ = QDeadlineTimer(delayMs_);
+            }
+        };
+        RecoveryRetry recordRetry_, baseRetry_;
+        bool RecoveryOff() const { return Dirty() && (recordRetry_.Failing() || baseRetry_.Failing()); }
         std::optional<TextRecoveryState> cleanRestoreState_;
         bool hotExitRestore_ = false;
         QJsonObject preparation_, loadingImage_;
@@ -1889,6 +1944,15 @@ namespace hc::document
         Tab->pane_ = Pane;
         connect(Pane,&DocumentViewPane::SearchRequested,this,[this,Tab](const QString& Query){if(Tab->closed_)return;activate(Tab);openSearch(false);if(searchPanel_)searchPanel_->SetQuery(Query);});
         connect(Pane, &DocumentViewPane::ClipboardRequested, this, [this, Tab](const QString& Mode) { clipboard(Tab, Mode); });
+        // Both come from the notice above a text that is shown in part; nothing in it can have been edited.
+        connect(Pane, &DocumentViewPane::WholeDocumentRequested, this, [this, Tab] {
+            if (Tab->closed_ || Tab->Dirty()) return;
+            Tab->largeTextConfirmed_ = true; load(Tab, false);
+        }, Qt::QueuedConnection);
+        connect(Pane, &DocumentViewPane::LongLineEditingRequested, this, [this, Tab] {
+            if (Tab->closed_ || Tab->Dirty()) return;
+            Tab->largeTextConfirmed_ = Tab->longLinesConfirmed_ = true; load(Tab, false);
+        }, Qt::QueuedConnection);
         connect(Pane,&DocumentViewPane::ContentChanged,this,[this,Tab] {
             if(Tab->loading_||Tab->closed_)return;
             if (Tab->pane_->ViewId() == "text" && Tab->session_->NativeText()) {
@@ -2086,7 +2150,7 @@ namespace hc::document
         const QSize Bounds=(Tab->pane_->size()*Tab->pane_->devicePixelRatioF()).expandedTo(QSize(256,256));
         Watcher->setFuture(QtConcurrent::run([Path,Cancellation,Bounds,Frame,Viewer=hosted_]{
             storage::OperationContext Context;Context.stopToken_=Cancellation->get_token();
-            Context.deadline_=std::chrono::steady_clock::now()+std::chrono::seconds(30);
+            Context.progressClock_=std::make_shared<storage::ProgressClock>(std::chrono::seconds(30));
             return ReadDocumentFile(Path,Context,Viewer,[Frame](QImage Image) {
                 std::lock_guard Lock(Frame->mutex_);
                 Frame->image_ = std::move(Image);
@@ -2230,9 +2294,11 @@ namespace hc::document
                 // SQLite 는 sqlite3 가 파일을 직접 쓴다(커밋). 문서 바이트 저장 · 중개 저장을 쓰지 않는다.
                 const bool Sqlite=Tab->input_.viewId_=="sqlite";
                 const bool CompositeOnly = Tab->input_.partialImage_ || (Tab->input_.viewId_ == "image" && IsCompositeOnlyImage(Tab->input_.bytes_));
-                Tab->originalSave_ = !Hwp && !Sqlite && !CompositeOnly && Tab->originalAuthority_ && !Tab->input_.book_ && !Tab->recovered_ && !(Tab->input_.source_.attributes_ & 1u);
+                // Shown in part: there is no complete text to write back.
+                const bool PartialText = Tab->input_.prefixTotal_ >= 0 || Tab->input_.parts_;
+                Tab->originalSave_ = !Hwp && !Sqlite && !CompositeOnly && !PartialText && Tab->originalAuthority_ && !Tab->input_.book_ && !Tab->recovered_ && !(Tab->input_.source_.attributes_ & 1u);
                 if(Hwp || Sqlite || Tab->input_.viewId_=="epub")Tab->broker_=false;
-                if (Tab->input_.book_ || CompositeOnly) Tab->broker_ = false;
+                if (Tab->input_.book_ || CompositeOnly || PartialText) Tab->broker_ = false;
                 SourceIdentity Source{Tab->input_.source_, {}, Tab->path_.toUtf8().toStdString(), Tab->sourceToken_.toStdString(),
                     (Tab->originalSave_ || Tab->broker_) && !Tab->recovered_};
                 Tab->loading_=true;
@@ -2240,9 +2306,11 @@ namespace hc::document
                 Tab->pane_->ConfigureHwp(hwpRuntime_);
                 if (Tab->input_.viewId_ == "epub") Tab->pane_->ConfigureEpub(epubRuntime_ ? *epubRuntime_ : MakeProductEpubRuntime(QCoreApplication::applicationDirPath()),!hosted_);
                 const auto SqliteKey = std::exchange(Tab->newSqliteKey_, {});
+                const auto RecoveredText = std::exchange(Tab->input_.recovered_, {});
                 const bool Loaded=Tab->pane_->Load(Tab->input_,Tab->originalAuthority_,!hosted_||(!Tab->temporarySource_.isEmpty() && !MarkdownDocumentView::IsHtmlPath(Tab->input_.path_)),&SqliteKey);
                 Tab->input_.utf8_.clear();
                 Tab->input_.textSnapshot_.reset();
+                Tab->input_.loaded_.reset();
                 Tab->loading_=false;
                 if(!Loaded){Tab->session_->CompleteOpen(Generation,storage::Error{storage::ErrorCategory::InvalidRequest,"document-view-load"});Tab->error_="document-view-load";finishProgress(Tab,false,Tab->error_);Tab->pane_->ShowOpenError(hc::ui::DescribeDocumentScreen(Tab->error_,Tab->path_));}
                 else {
@@ -2261,6 +2329,7 @@ namespace hc::document
                             : Tab->input_.recoveryOriginalMatched_ ? Tab->input_.recoveryRecord_->bytes_ : std::string{};
                         Tab->session_->CompleteOpen(Generation, OpenedDocument{std::move(Source), std::move(Baseline)});
                         if (NativeText) Tab->session_->AdoptTextSnapshot(Tab->pane_->CaptureTextSnapshot());
+                        resetRecoveryText(Tab);
                         if (PdfRecovery) {
                             Tab->session_->Execute("document.setText", Serialized.bytes_.toStdString());
                             Tab->session_->MarkRecovered();
@@ -2273,21 +2342,32 @@ namespace hc::document
                     if (Tab->input_.recoveryRecord_ && !PdfRecovery) {
                         const auto Record = *Tab->input_.recoveryRecord_;
                         Tab->loading_ = true;
-                        const bool Restored = Tab->pane_->RestoreTextRecovery(Record);
+                        const bool Restored = Tab->pane_->RestoreTextRecovery(Record, RecoveredText, Tab->input_.recoveredUtf16Count_);
                         Tab->loading_ = false;
                         if (Restored) {
-                            auto Serialized = Tab->pane_->SerializeSession(); Tab->serializationError_ = Serialized.error_;
-                            if (Tab->session_->NativeText()) Tab->session_->ApplyTextSnapshot(Tab->pane_->CaptureTextSnapshot());
-                            else Tab->session_->Execute("document.setText", Serialized.bytes_.toStdString());
+                            if (Tab->session_->NativeText()) {
+                                const auto Text = Tab->pane_->CaptureTextSnapshot(); const auto Unencodable = Text.SerializationError();
+                                Tab->serializationError_ = Unencodable.empty() ? std::nullopt : std::optional(storage::Error{storage::ErrorCategory::InvalidRequest, Unencodable});
+                                Tab->session_->ApplyTextSnapshot(Text);
+                            } else {
+                                auto Serialized = Tab->pane_->SerializeSession(); Tab->serializationError_ = Serialized.error_;
+                                Tab->session_->Execute("document.setText", Serialized.bytes_.toStdString());
+                            }
                             Tab->session_->MarkRecovered();
-                            if (Tab->hotExitRestore_) { auto Origin = Record; Origin.bytes_.clear(); restoredOriginals_.push_back(std::move(Origin)); }
-                            Tab->input_.recoveryRecord_->bytes_.clear();
+                            if (Tab->hotExitRestore_) { auto Origin = Record; Origin.bytes_.clear(); Origin.native_.reset(); restoredOriginals_.push_back(std::move(Origin)); }
+                            Tab->input_.recoveryRecord_->bytes_.clear(); Tab->input_.recoveryRecord_->native_.reset();
                             // D8: an untitled document keeps its number (and .md, from the restored copy's extension).
                             if (Record.text_->untitled_) nameUntitled(Tab, false, int(Record.text_->untitledNumber_));
                             else if (Tab->originalAuthority_) Tab->recoveredName_.clear();
                             Tab->recoveryNotice_ = Tab->originalAuthority_ ? tr("저장하지 않은 변경을 복구했습니다. 원본 파일은 변경하지 않았습니다.")
                                 : tr("복구 내용을 별도 문서로 열었습니다. 원본 파일은 변경하지 않았습니다.");
-                        } else { Tab->error_ = "document-recovery-text-restore"; if (Tab->hotExitRestore_) restorationIncomplete_ = true; }
+                            if (Record.olderGeneration_) Tab->recoveryNotice_ += "\n" + tr("마지막 복구 사본이 손상되어 그 전 사본으로 복구했습니다. 마지막 편집 일부가 빠졌을 수 있습니다.");
+                        } else {
+                            // The editor is empty or incomplete here. Nothing of it may reach the original.
+                            Tab->error_ = "document-recovery-text-restore"; Tab->originalSave_ = Tab->broker_ = false;
+                            Tab->pane_->LockText();
+                            if (Tab->hotExitRestore_) restorationIncomplete_ = true;
+                        }
                     }
                     Tab->pane_->SetClipboardBroker(clipboardBroker_);
                     if (auto Position = std::exchange(Tab->cleanRestoreState_, std::nullopt)) Tab->pane_->RestoreTextPosition(*Position);
@@ -2332,22 +2412,33 @@ namespace hc::document
         // Keep hosted Markdown source hidden until rendering completes.
         // Plain text also goes straight to its final control.
         const bool AllowTextPreview = !hosted_ || !IsPlainTextOrMarkdown(QFileInfo(Path).suffix().toLower());
-        Watcher->setFuture(QtConcurrent::run([Path, Cancellation, RecoveryPath, Recovery, Progress, FirstPreview, PreviewBounds, DetectChapter, AllowTextPreview, AutoRestore=Tab->hotExitRestore_, Baseline=Tab->recoveryBaseline_, Unlimited=hosted_, Override=Tab->encodingOverride_, ConfirmLargeText=!Tab->largeTextConfirmed_, ReadPrefix=std::exchange(Tab->readPrefix_, {})]()->storage::Result<TextInput> {
+        LargeTextOptions Large(!Tab->largeTextConfirmed_);
+        // Quick view shows the beginning at once instead of asking; its notice offers the whole file.
+        Large.prefix_ = property("hc.quickPreview").toBool() && !Tab->largeTextConfirmed_;
+        Large.longLines_ = Tab->longLinesConfirmed_;
+        Watcher->setFuture(QtConcurrent::run([Path, Cancellation, RecoveryPath, Recovery, Progress, FirstPreview, PreviewBounds, DetectChapter, AllowTextPreview, AutoRestore=Tab->hotExitRestore_, Baseline=Tab->recoveryBaseline_, Unlimited=hosted_, Override=Tab->encodingOverride_, Large, ReadPrefix=std::exchange(Tab->readPrefix_, {})]()->storage::Result<TextInput> {
             const auto Read=[&]()->storage::Result<TextInput> {
-                storage::OperationContext Context; Context.stopToken_ = Cancellation->get_token(); Context.deadline_ = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+                storage::OperationContext Context; Context.stopToken_ = Cancellation->get_token(); Context.progressClock_ = std::make_shared<storage::ProgressClock>(std::chrono::seconds(30));
                 Context.reportProgress_=[Progress](const storage::OperationContext::Progress& P){
                     QJsonObject State{{"bytesDone",qint64(P.bytesDone_)},{"itemsDone",qint64(P.itemsDone_)},{"itemsTotal",qint64(P.itemsTotal_)}};
                     if(P.bytesTotal_)State["bytesTotal"]=qint64(*P.bytesTotal_);
                     std::lock_guard Lock(Progress->mutex_);Progress->preparation_=State;
                 };
                 if (!RecoveryPath.isEmpty()) {
-                    auto Record = Recovery->Read(RecoveryPath.toStdString()); if (!Record.HasValue()) return storage::Result<TextInput>{Record.Failure()};
+                    auto Record = Recovery->Restore(RecoveryPath.toStdString(), Context); if (!Record.HasValue()) return storage::Result<TextInput>{Record.Failure()};
+                    // The text was open for editing when it was preserved, so its long lines stay whole.
+                    LargeTextOptions Whole; Whole.longLines_ = true;
+                    const auto Attach = [&Record, &Context](storage::Result<TextInput> Input)->storage::Result<TextInput> {
+                        if (!Record.Value().native_ || AttachRecoveredText(Input.Value(), *Record.Value().native_, Context)) return Input;
+                        if (auto Stop = Context.Check({"document-recovery"})) return *Stop;
+                        return storage::Error{storage::ErrorCategory::Unavailable, "document-memory"};
+                    };
                     if (auto Stop = Context.Check({"document"})) return storage::Result<TextInput>{*Stop};
                     if (Record.Value().text_ && AutoRestore && !Record.Value().text_->untitled_
                         && !Record.Value().text_->baselineSha256_.empty() && Record.Value().document_.source_.sourceToken_.empty()) {
-                        auto Original = ReadDocumentFile(QString::fromStdString(Record.Value().document_.source_.localPath_), Context, Unlimited, {}, {}, {}, {}, false, Override);
+                        auto Original = ReadDocumentFile(QString::fromStdString(Record.Value().document_.source_.localPath_), Context, Unlimited, {}, {}, {}, {}, false, Override, Whole);
                         if (Original.HasValue() && Original.Value().viewId_ == "text" && Original.Value().hash_.toHex().toStdString() == Record.Value().text_->baselineSha256_) {
-                            Original.Value().recoveryRecord_ = Record.Value(); Original.Value().recoveryOriginalMatched_ = true; return Original;
+                            Original.Value().recoveryRecord_ = Record.Value(); Original.Value().recoveryOriginalMatched_ = true; return Attach(std::move(Original));
                         }
                     }
                     // D10: a HotExit PDF snapshot reattaches to an unchanged original. The view shows the preserved
@@ -2370,11 +2461,12 @@ namespace hc::document
                         const auto Suffix = QString::fromStdString(Record.Value().text_->suffix_);
                         if (QStringList{"txt", "md", "markdown", "htm", "html", "rst"}.contains(Suffix)) Copy = QFileInfo(Path).dir().filePath(QFileInfo(Path).completeBaseName() + "." + Suffix);
                     }
-                    if (!StoreCopy(Copy, QByteArray::fromStdString(Record.Value().bytes_))) return storage::Result<TextInput>{storage::Error{storage::ErrorCategory::Unavailable, "document-recovery-copy"}};
-                    auto Input = ReadDocumentFile(Copy, Context, Unlimited, {}, {}, {}, {}, false, Override);
+                    if (!StoreRecovered(Copy, Record.Value(), Context)) return storage::Result<TextInput>{storage::Error{storage::ErrorCategory::Unavailable, "document-recovery-copy"}};
+                    auto Input = ReadDocumentFile(Copy, Context, Unlimited, {}, {}, {}, {}, false, Override, Whole);
                     if (Input.HasValue()) {
                         Input.Value().recoveryOrigin_ = Record.Value().document_.source_;
                         if (Record.Value().text_ || (AutoRestore && Record.Value().viewId_ == "pdf")) Input.Value().recoveryRecord_ = Record.Value();
+                        if (Record.Value().text_) return Attach(std::move(Input));
                     }
                     return Input;
                 }
@@ -2391,7 +2483,7 @@ namespace hc::document
                 auto Input = ReadDocumentFile(Path, Context, Unlimited, [Progress, Notify](QImage Image) {
                     {std::lock_guard Lock(Progress->mutex_);Progress->image_=std::move(Image);}
                     Notify();
-                }, PreviewBounds, std::move(TextPreview), ReadPrefix, true, Override, ConfirmLargeText);
+                }, PreviewBounds, std::move(TextPreview), ReadPrefix, true, Override, Large);
                 // Keep the original file and hash for the host. Only the reader
                 // uses the folder as its book and reading history key.
                 if (DetectChapter && Input.HasValue() && Input.Value().viewId_ == "image" && !Input.Value().book_) {
@@ -2500,6 +2592,8 @@ namespace hc::document
     {
         if(Tab&&Tab->pane_->IsProcessDocument()&&!Tab->pane_->CanEditEpub()){Tab->error_=Tab->pane_->IsEpub()?"epub-read-only":"document-edit-in-hypereditor";update();return;}
         if (!Tab || Tab->loading_ || Tab->navigating_ || Tab->choosingSavePath_ || !Tab->pendingToken_.isEmpty() || Destination.isEmpty()) return;
+        // Only the beginning was read; a save would cut the file off there.
+        if (Tab->input_.prefixTotal_ >= 0) { Tab->error_ = "document-text-partial"; update(); return; }
         if(Tab->pane_->InputWidget() && Tab->pane_->InputWidget()->property("epubSourceComposing").toBool()) {
             if(!Tab->composingSave_) {
                 Tab->composingSave_=true;const auto Generation=Tab->session_->Snapshot().generation_;
@@ -2618,6 +2712,9 @@ namespace hc::document
                 Tab->recoveryNotice_.clear();
                 Tab->recovered_=false;Tab->recoveredName_.clear();Tab->broker_=false;Tab->sourceToken_.clear();
                 Tab->checkpointedRevision_=std::numeric_limits<std::uint64_t>::max();
+                // The file no longer holds the text it was read from. A base file that exists stays in use.
+                Tab->recoveryOriginal_.reset();
+                Tab->recordRetry_={};Tab->baseRetry_={};
                 cleanupRecovery(Tab,Ticket->revision_);
                 recordRecent(Tab);
             }
@@ -2638,7 +2735,7 @@ namespace hc::document
         const auto Cancellation=Tab->cancellation_;
         Watcher->setFuture(QtConcurrent::run([Request,Expected,Hash,Cancellation,Image,Unlimited=hosted_ || Tab->pane_->ViewId()=="pdf",Written]() mutable ->Output {
             try {
-                storage::OperationContext Context;Context.stopToken_=Cancellation->get_token();Context.deadline_=std::chrono::steady_clock::now()+std::chrono::seconds(150);
+                storage::OperationContext Context;Context.stopToken_=Cancellation->get_token();Context.progressClock_=std::make_shared<storage::ProgressClock>(std::chrono::seconds(150));
                 Context.reportProgress_=[Written](const storage::OperationContext::Progress& P){if(P.bytesTotal_){Written->total_=qint64(*P.bytesTotal_);Written->done_=qint64(P.bytesDone_);}};
                 if (Request->textSnapshot_) {
                     auto Result = SaveTextFile(Request->destination_, *Request->textSnapshot_, Expected, Hash, Context, Request->overwrite_);
@@ -2665,11 +2762,42 @@ namespace hc::document
         });
         const auto Id = Tab->id_.toStdString(); const auto Generation = Tab->session_->Snapshot().generation_;
         const auto Original = Tab->hotExitRestore_ ? std::optional<RecoverySnapshot>{} : Tab->input_.recoveryRecord_;
-        Watcher->setFuture(QtConcurrent::run([Recovery, Id, Generation, ThroughRevision, Original]()->storage::Result<storage::Unit> {
+        const auto Text = Tab->closed_ ? Tab->recoveryText_ : nullptr;
+        Watcher->setFuture(QtConcurrent::run([Recovery, Id, Generation, ThroughRevision, Original, Text]()->storage::Result<storage::Unit> {
+            // An open document keeps its base file for the next edits; a closed one leaves nothing behind.
+            if (Text) Text->Close();
             auto Removed = Recovery->RemoveThrough(Id, Generation, ThroughRevision); if (!Removed.HasValue()) return Removed.Failure();
             if (Original) return Recovery->RemoveThrough(Original->document_.id_, Original->document_.generation_, Original->document_.revision_);
             return storage::Unit{};
         }));
+    }
+    void DocumentWorkspaceWidget::resetRecoveryText(const std::shared_ptr<Tab>& Tab)
+    {
+        Tab->recordRetry_ = {}; Tab->baseRetry_ = {}; Tab->recoveryOriginal_.reset();
+        if (!Tab->recoveryText_->Empty()) {
+            // Closing waits for a write that is still running.
+            Tab->recoveryText_->Cancel();
+            static_cast<void>(QtConcurrent::run([Old = std::exchange(Tab->recoveryText_, std::make_shared<RecoveryTextState>())] { Old->Close(); }));
+        }
+        const auto& Input = Tab->input_; const auto& Text = Tab->session_->NativeText();
+        // Decided by the bytes that were read: later checks compare size, time and SHA-256 with this file.
+        if (!Text || !Tab->originalAuthority_ || Input.hash_.isEmpty() || Input.prefixTotal_ >= 0 || Input.parts_) return;
+        Tab->recoveryOriginal_ = RecoveryOriginal{Tab->path_.toStdString(), Input.hash_.toHex().toStdString(), Input.encoding_.toStdString(), Input.bom_,
+            Input.source_.size_, Input.source_.modifiedUtcMs_, *Text};
+    }
+    void DocumentWorkspaceWidget::completeRecoveryText(const std::shared_ptr<Tab>& Tab)
+    {
+        if (Tab->closed_ || Tab->completingRecovery_ || Tab->recoveryText_->Complete() || !Tab->baseRetry_.Due()) return;
+        Tab->completingRecovery_ = true;
+        auto* Watcher = new QFutureWatcher<storage::Result<storage::Unit>>(this);
+        const auto Text = Tab->recoveryText_;
+        connect(Watcher, &QFutureWatcherBase::finished, this, [this, Tab, Watcher, Text] {
+            const bool Written = Watcher->result().HasValue(); Watcher->deleteLater(); Tab->completingRecovery_ = false;
+            // A reload or close meanwhile started over with another text.
+            if (Tab->closed_ || Tab->recoveryText_ != Text) return;
+            Tab->baseRetry_.Record(Written); update();
+        });
+        Watcher->setFuture(QtConcurrent::run([Recovery = recovery_, Text] { return Recovery->CompleteText(Text); }));
     }
     void DocumentWorkspaceWidget::Checkpoint()
     {
@@ -2688,7 +2816,10 @@ namespace hc::document
         for (const auto& Tab : documents_) {
             // EPUB source drafts are tokens, not a recovery archive. Never persist them as EPUB bytes.
             if(Tab->pane_->IsEpub()){Tab->pane_->CheckpointEpub();continue;}
+            if (Tab->Dirty() && !Tab->loading_) completeRecoveryText(Tab);
             if (Tab->loading_ || Tab->navigating_ || Tab->closed_ || Tab->checkpointing_ || !Tab->Dirty() || Tab->checkpointedRevision_ == Tab->Revision()) continue;
+            // A replacement of the host slot waits for this record, so it does not wait for the next retry.
+            if (!Tab->recordRetry_.Due() && !(Tab->hostSlot_ && !pendingHostOpen_.isEmpty())) continue;
             const auto Native = Tab->session_->NativeText();
             auto Bytes = Native ? std::string{} : Tab->pane_->ViewId() == "image" ? Tab->pane_->Content().toStdString() : Tab->session_->Text();
             if (!hosted_ && !Native && Tab->pane_->ViewId() != "pdf" && Bytes.size() > DocumentByteLimit) { Tab->error_ = "document-recovery-budget"; continue; }
@@ -2702,6 +2833,7 @@ namespace hc::document
                     if (Record.text_->untitled_) Record.document_.source_.localPath_.clear();
                 }
             }
+            if (Native) passRecoveryText(Tab, Record);
             const auto Revision = Tab->Revision(); Tab->checkpointing_ = true;
             auto* Watcher = new QFutureWatcher<storage::Result<RecoverySnapshot>>(this);
             connect(Watcher, &QFutureWatcherBase::finished, this, [this, Tab, Watcher, Revision, SavedRevision = Record.document_.savedRevision_, SourcePath = Tab->session_->Snapshot().source_.localPath_] {
@@ -2711,9 +2843,11 @@ namespace hc::document
                 const bool CurrentBaseline=SavedRevision==Tab->session_->Snapshot().savedRevision_ && SourcePath==Tab->session_->Snapshot().source_.localPath_;
                 // A completed save retires older checkpoints. A store rejected by
                 // that retirement is not a failure of the current dirty revision.
-                if (!Stored && CurrentBaseline) Tab->error_ = "document-recovery-write-failed";
-                else Tab->checkpointedRevision_ = Stored && CurrentBaseline
+                if (Stored || CurrentBaseline) Tab->recordRetry_.Record(Stored);
+                if (Stored || !CurrentBaseline) Tab->checkpointedRevision_ = Stored && CurrentBaseline
                     ? Revision : std::numeric_limits<std::uint64_t>::max();
+                // The record is on disk; now it gets a base file, so that it survives changes to the original.
+                if (Stored && !Tab->closed_ && Tab->Dirty()) completeRecoveryText(Tab);
                 if (Tab->hostSlot_ && !pendingHostOpen_.isEmpty()) {
                     if (Stored && !Tab->closed_) Checkpoint();
                     else { pendingHostOpen_ = {}; if (Tab->pane_) Tab->pane_->SetReadOnly(false); }
@@ -2721,11 +2855,16 @@ namespace hc::document
                 else if (!Tab->Dirty()) cleanupRecovery(Tab, Tab->session_->Snapshot().savedRevision_);
                 update(); tryFinishClose();
             });
-            auto Recovery = recovery_; Watcher->setFuture(QtConcurrent::run([Recovery, Native, Record = std::move(Record)]() mutable {
-                if (Native) Record.bytes_ = Record.text_ ? Native->Bytes() : Native->SerializedBytes();
+            auto Recovery = recovery_; Watcher->setFuture(QtConcurrent::run([Recovery, Record = std::move(Record)]() mutable {
                 return Recovery->Store(std::move(Record));
             }));
         }
+    }
+    void DocumentWorkspaceWidget::passRecoveryText(const std::shared_ptr<Tab>& Tab, RecoverySnapshot& Record) const
+    {
+        Record.native_ = Tab->session_->NativeText();
+        Record.nativeEncoding_ = Tab->pane_->SaveEncoding().toStdString(); Record.nativeBom_ = Tab->pane_->SaveBom();
+        Record.original_ = Tab->recoveryOriginal_; Record.textState_ = Tab->recoveryText_;
     }
     QJsonObject DocumentWorkspaceWidget::Snapshot() const
     {
@@ -2749,6 +2888,7 @@ namespace hc::document
                 View["visibleChrome"] = Visible;
                 Capability.save_ = Capability.saveAs_ = false;
             }
+            if (Tab->input_.prefixTotal_ >= 0) Capability.save_ = Capability.saveAs_ = false;
             const bool MarkdownPending = State.lifecycle_ == DocumentLifecycle::Ready
                 && View["markdown"].toObject()["pending"].toBool();
             if (MarkdownPending)
@@ -2770,7 +2910,7 @@ namespace hc::document
                     && (Tab->loading_ || Tab->navigating_ ? Tab->pane_->HasLoadingPreview() : Tab->pane_->ImagePresentationReady())},
                 {"archivePending", Tab->archivePending_}, {"archiveUpdating", Tab->archiveUpdating_}, {"archiveDiscard", Tab->archiveDiscard_}, {"dirty", State.dirty_}, {"loading", Tab->loading_ || Tab->navigating_ || MarkdownPending || (Tab->pane_->IsProcessDocument()&&State.lifecycle_==DocumentLifecycle::Opening)},
                 {"saving", Tab->saving_ || !Tab->pendingToken_.isEmpty()}, {"saveQueued", bool(Tab->queuedSave_)}, {"revision", QString::number(State.revision_)},
-                {"savedRevision", QString::number(State.savedRevision_)}, {"generation", QString::number(State.generation_)},
+                {"savedRevision", QString::number(State.savedRevision_)}, {"generation", QString::number(State.generation_)}, {"recoveryOff", Tab->RecoveryOff()},
                 {"lifecycle", Life(State.lifecycle_)}, {"saveState", SaveState(State.saveState_)}, {"error", Code},
                 {"errorCategory", State.error_ ? int(State.error_->category_) : -1}, {"cleanupWarnings", Cleanup},
                 {"archiveImageStep", Tab->archiveImageStep_}, {"archiveNavigationToken", Tab->archiveNavigationToken_}, {"navigationSourceToken", Tab->navigationSourceToken_},
@@ -3163,6 +3303,7 @@ namespace hc::document
             Conflict->setVisible(Tab && Tab->session_->Snapshot().saveState_ == DocumentSaveState::Conflict);
         auto Capability = Tab ? Tab->session_->Capabilities() : DocumentCapabilities{};
         if(Tab && Tab->pane_->IsProcessDocument()){Capability.save_=Tab->originalSave_ && Tab->pane_->CanEditEpub();Capability.saveAs_=Tab->pane_->CanEditEpub();Capability.undo_=Tab->pane_->CanUndo();Capability.redo_=Tab->pane_->CanRedo();}
+        if (Tab && Tab->input_.prefixTotal_ >= 0) Capability.save_ = Capability.saveAs_ = false;
         for (const auto& Item : {std::pair{"saveDocument", Capability.save_ || Capability.saveAs_},
             std::pair{"saveDocumentAs", Capability.saveAs_}, std::pair{"undoDocument", Capability.undo_}, std::pair{"redoDocument", Capability.redo_},
             std::pair{"closeDocument", Capability.close_ && Tab && !Tab->checkpointing_},
@@ -3265,6 +3406,7 @@ namespace hc::document
             else if(!shellError_.isEmpty()){MessageText=tr("⚠ 작업 오류");Detail=shellError_;}
             else if(State.saveState_==DocumentSaveState::Conflict){MessageText=tr("⚠ 원본 변경 충돌");Detail=Message("external-changed");}
             else if(!Code.isEmpty()){MessageText=State.saveState_==DocumentSaveState::Failed?tr("⚠ 저장 실패"):tr("⚠ 문서 오류");Detail=Message(Code)+"\n"+Code;}
+            else if(Tab->RecoveryOff()){MessageText=tr("⚠ 복구 꺼짐");Detail=Message("document-recovery-off");}
             else if(!Tab->recoveryNotice_.isEmpty()){MessageText=tr("복구된 변경");Detail=Tab->recoveryNotice_;}
             else if((Tab->loading_||Tab->navigating_) && !Overlaid)MessageText=tr("여는 중…");
             else if(Tab->composingSave_)MessageText=tr("한글 조합 완료 후 저장…");
@@ -3626,7 +3768,7 @@ namespace hc::document
             if (const auto Next = active(); Next && !Next->loading_) Next->pane_->Focus();
         }
         if(!Tab->temporarySource_.isEmpty())QFile::remove(Tab->temporarySource_);
-        if (!PreserveRecovery) cleanupRecovery(Tab, Tab->Revision());
+        if (!PreserveRecovery) { Tab->recoveryText_->Cancel(); cleanupRecovery(Tab, Tab->Revision()); }
     }
     void DocumentWorkspaceWidget::closeTab(int Index)
     {
@@ -3977,7 +4119,6 @@ namespace hc::document
             if (Closing) cancelHotExitClose(tr("복원에 실패한 문서를 먼저 확인하십시오. 기존 사본은 유지합니다.")); return;
         }
         QJsonArray Items; std::vector<RecoverySnapshot> Captures;
-        QHash<QString, TextSnapshot> TextCaptures;
         const bool RestoreClean = PreferenceValue(appliedPreferences_, "textView/restoreCleanDocuments").toBool();
         for (const auto& Tab : documents_) {
             if (hotExitDiscard_.contains(Tab->id_)) continue;
@@ -4036,7 +4177,7 @@ namespace hc::document
                     Tab->session_->AdvanceRecoveryRevision();
                     RecoverySnapshot Capture; Capture.document_ = Tab->session_->Snapshot(); Capture.text_ = Text;
                     Capture.bytes_ = Bytes.toStdString(); Capture.ownerWindow_ = workspaceId_.toStdString();
-                    if (Native) TextCaptures.insert(Tab->id_, *Native);
+                    if (Native) passRecoveryText(Tab, Capture);
                     Capture.text_->untitled_ = !Tab->temporarySource_.isEmpty(); Capture.text_->untitledNumber_ = Tab->untitledNumber_;
                     Capture.text_->baselineSha256_ = Capture.text_->untitled_ ? std::string{} : Tab->input_.hash_.toHex().toStdString();
                     if (Capture.text_->untitled_) Capture.document_.source_.localPath_.clear();
@@ -4108,12 +4249,13 @@ namespace hc::document
         // The previous session ends once this window's manifest is durable, also after a partial restore:
         // keeping it would reopen the restored documents a second time at the next start.
         const auto RetireSession = restoringSessionId_;
-        Watcher->setFuture(QtConcurrent::run([Store, Id, RetireSession, Manifest, Captures = std::move(Captures), TextCaptures = std::move(TextCaptures)]() mutable ->storage::Result<Published> {
+        Watcher->setFuture(QtConcurrent::run([Store, Id, RetireSession, Manifest, Captures = std::move(Captures)]() mutable ->storage::Result<Published> {
             std::vector<RecoverySnapshot> Receipts; auto Entries = Manifest["documents"].toArray();
             for (auto& Capture : Captures) {
-                if (const auto Found = TextCaptures.constFind(QString::fromStdString(Capture.document_.id_)); Found != TextCaptures.cend())
-                    Capture.bytes_ = Found->Bytes();
+                const auto Text = Capture.textState_;
                 auto Result = Store->Store(std::move(Capture)); if (!Result.HasValue()) return Result.Failure();
+                // Nothing completes the record after this window is gone, and the original may change until the next start.
+                if (auto Completed = Store->CompleteText(Text); !Completed.HasValue()) return Completed.Failure();
                 auto Receipt = std::move(Result.Value());
                 for (qsizetype At = 0; At < Entries.size(); ++At) {
                     auto Item = Entries[At].toObject(); if (Item["documentId"].toString().toStdString() != Receipt.document_.id_) continue;
@@ -4171,9 +4313,9 @@ namespace hc::document
                     else if (!Item["path"].toString().isEmpty()) Reply = open(Item["path"].toString(), false, {}, false);
                     if (Item["snapshot"].toString().isEmpty()) if (auto Tab = find(Reply["documentId"].toString())) {
                         const auto Position = Item["position"].toObject(); TextRecoveryState State;
-                        State.anchor_ = qMax(0, Position["anchor"].toInt()); State.caret_ = qMax(0, Position["caret"].toInt());
-                        State.firstLine_ = qMax(0, Position["firstLine"].toInt()); State.xOffset_ = qMax(0, Position["xOffset"].toInt());
-                        State.firstSubLine_ = qMax(0, Position["firstSubLine"].toInt());
+                        const auto At = [&Position](const char* Key) { return qMax<qint64>(0, Position[QLatin1String(Key)].toInteger()); };
+                        State.anchor_ = At("anchor"); State.caret_ = At("caret"); State.firstLine_ = At("firstLine");
+                        State.xOffset_ = At("xOffset"); State.firstSubLine_ = At("firstSubLine");
                         Tab->cleanRestoreState_ = State;
                     }
                 }
@@ -4287,6 +4429,8 @@ QJsonArray DocumentWorkspaceWidget::searchSources() const {
     QJsonArray Sources;
     for (const auto& Tab : documents_) {
         if (Tab->loading_ || Tab->closed_ || (Tab->pane_->ViewId() != "text" && !Tab->pane_->IsMarkdown())) continue;
+        // This panel searches a copy of each text in memory. The find bar searches large documents in place.
+        if (!Tab->pane_->FitsSearchPanel()) continue;
         Sources.append(QJsonObject{{"path", Tab->path_}, {"document", Tab->id_}, {"text", Tab->pane_->SearchText()},
             {"revision", QString::number(Tab->Revision())}, {"encoding", Tab->input_.encoding_}, {"bom", Tab->input_.bom_}, {"readOnly", Tab->pane_->IsReadOnly()},
             // Untitled and recovered documents live in the recovery folder: results show their name, not that path.

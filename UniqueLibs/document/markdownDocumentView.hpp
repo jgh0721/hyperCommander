@@ -3,6 +3,7 @@
 #include "epubLineShifts.hpp"
 #include "documentEditRange.hpp"
 #include "documentToolPanel.hpp"
+#include "previewLimits.hpp"
 #include "previewScrollSync.hpp"
 #include <QPointer>
 #include <memory>
@@ -151,8 +152,6 @@ class MarkdownDocumentView final : public QWidget
     static constexpr int MaxInputDeferMs = 2000;
     // Source bytes up to which edits render by themselves, and up to which the preview renders at all. An edit
     // sends only its bytes; the renderer still parses the whole text, so larger documents refresh on request.
-    static constexpr qint64 AutoRenderBytes = 8LL * 1024 * 1024;
-    static constexpr qint64 PreviewBytes = 16LL * 1024 * 1024;
     // Delay after an edit: the configured debounce, longer while renders take long.
     int renderDelay() const;
     // Keys queued for this thread, or typed within the configured debounce.

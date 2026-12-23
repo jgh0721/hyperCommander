@@ -7,6 +7,7 @@
 #include "rstOfflineCompletions.hpp"
 #include "rstPathCompletion.hpp"
 #include "rstSubstitutionIndex.hpp"
+#include "commonLibs/document/textSnapshot.hpp"
 
 #include <QObject>
 #include <QPointer>
@@ -148,7 +149,14 @@ private:
                                         pathCandidatesFor( const rstcomplete::Context& context );
     /// 치환 후보를 모은다. **지금 편집 중인 버퍼를 먼저 읽는다** — 방금 정의한
     /// `|x|` 는 아직 디스크에 없고, 그것이 가장 쓰고 싶은 후보다.
-    [[nodiscard]] QList< CompletionDisplayItem > substitutionCandidates();
+    ///
+    /// A large buffer is read by a worker: what is known of it so far comes back at once, and with
+    /// Scan the open list is filled again when the worker is done.
+    [[nodiscard]] QList< CompletionDisplayItem > substitutionCandidates( bool Scan = true );
+    [[nodiscard]] QVector< SubstitutionEntry > bufferSubstitutions( bool Scan );
+    void                                scanBufferSubstitutions();
+    /// Fills the open list again if it shows substitutions.
+    void                                refillSubstitutions();
     /// 경로 컨텍스트에서 글자가 하나 더 들어왔을 때 후보를 다시 만든다.
     void                                recollectPathItems();
     /// 후보 생성기에 넘길 바깥 사정(문서 디렉터리·소스 루트·워크스페이스 루트).
@@ -188,6 +196,13 @@ private:
     /// 지금 팝업에 올라간 치환 후보. insertText -> 정의.
     /// 상세 패널이 정의 본문과 출처를 여기서 가져간다.
     QHash< QString, SubstitutionEntry > substitutionCandidates_;
+    /// Definitions a worker found in the large active document, and the text it read.
+    QVector< SubstitutionEntry >        scannedSubstitutions_;
+    hc::document::TextSnapshot          scannedText_;
+    bool                                scanningSubstitutions_ = false;
+    /// Line whose list opens again after the scan. What the user types meanwhile can match none of the
+    /// items known so far, and that closes the list. 0: nothing to open, or the user closed it.
+    int                                 scanLine_ = 0;
     /// Esc 로 닫은 경로 컨텍스트. null 이면 닫은 적이 없다.
     QString                             dismissedPathPrefix_;
     int                                 dismissedPathLine_ = 0;

@@ -264,18 +264,21 @@ namespace hc::document::recovery
             for( const auto& Record : Sorted ) {
                 Item Entry; Entry.key_ = QString::fromStdString( Record.document_.id_ ); Entry.path_ = QString::fromStdString( Record.snapshotPath_ );
                 Entry.owner_ = QString::fromStdString( Record.ownerWindow_ );
-                // List() has already validated the snapshot. Hovering must not reopen a file or read the original.
+                // List() has already validated the record. Hovering must not reopen a file, so the start of the text is read now.
                 if( Record.text_ ) {
-                    constexpr size_t Limit = 8192;
-                    auto Length = qMin( Limit, Record.bytes_.size() );
-                    while( Length && Length < Record.bytes_.size() && ( Record.bytes_[ Length ] & 0xc0 ) == 0x80 ) --Length;
-                    Entry.preview_ = QString::fromUtf8( Record.bytes_.data(), qsizetype( Length ) );
-                    if( Length < Record.bytes_.size() ) Entry.preview_ += QStringLiteral( "\n…" );
+                    constexpr qsizetype Limit = 8192;
+                    const auto Total = Record.files_ ? Record.files_->textBytes_ : quint64( Record.bytes_.size() );
+                    const auto Start = Store.Preview( Record, Limit + 1 );
+                    auto Length = qMin( Limit, Start.size() );
+                    while( Length && Length < Start.size() && ( Start[ Length ] & 0xc0 ) == 0x80 ) --Length;
+                    Entry.preview_ = QString::fromUtf8( Start.constData(), Length );
+                    if( Length && quint64( Length ) < Total ) Entry.preview_ += QStringLiteral( "\n…" );
                 }
                 const auto Source = QString::fromStdString( Record.document_.source_.localPath_ );
                 if( Record.text_ && Record.text_->untitled_ ) { Entry.kind_ = Kind::Untitled; Entry.name_ = UntitledName( Record.text_->untitledNumber_ ); Entry.location_ = QCoreApplication::translate("hc::document::recovery", "저장한 적 없음" ); }
                 else { Entry.name_ = Source.isEmpty() ? QCoreApplication::translate("hc::document::recovery", "이름 없는 문서" ) : QFileInfo( Source ).fileName(); Entry.location_ = Location( Source ); }
                 const QFileInfo Info( Entry.path_ ); Entry.bytes_ = Info.size(); Entry.saved_ = Info.lastModified();
+                if( Record.files_ ) Entry.bytes_ += qint64( Record.files_->editsBytes_ ) + QFileInfo( Root + QStringLiteral( "/" ) + QString::fromStdString( Record.files_->base_ ) ).size();
                 if( LiveDocuments.contains( Entry.key_ ) || ( !Entry.owner_.isEmpty() && LockHeld( Store.SessionLockPath( Entry.owner_ ) ) ) ) Entry.state_ = State::InUse;
                 else if( HotDocuments.contains( Entry.key_ ) ) Entry.state_ = State::HotExit;
                 Finish( std::move( Entry ) );
@@ -434,14 +437,20 @@ namespace hc::document::recovery
             for( const auto& Name : Document.files_ ) Indexed.insert( Name );
         }
         static const QRegularExpression Fence( QStringLiteral( "^([0-9a-f]{32})\\.retired$" ) ), Snapshot( QStringLiteral( "^[0-9a-f]{32}-.+\\.snapshot\\.json$" ) ),
-            Interrupted( QStringLiteral( "^.+\\.(json|retired|hcedraft)\\.[A-Za-z0-9]{6}$" ) ), Original( QStringLiteral( "^(untitled|capture|image-copy|restored)-[0-9a-f]{32}\\.[A-Za-z0-9]+$" ) );
+            LargeEdits( QStringLiteral( "^[0-9a-f]{32}-\\d+-[0-9a-f]{32}\\.hcedits$" ) ), LargeBase( QStringLiteral( "^([0-9a-f]{32})-[0-9a-f]{32}\\.hcbase$" ) ),
+            Interrupted( QStringLiteral( "^.+\\.(json|retired|hcedraft|hcedits|hcbase)\\.[A-Za-z0-9]{6}$" ) ), Original( QStringLiteral( "^(untitled|capture|image-copy|restored)-[0-9a-f]{32}\\.[A-Za-z0-9]+$" ) );
         const auto Old = [ & ]( const QFileInfo& Info, const QDateTime& Before ) { return Info.lastModified() < Before; };
         const auto Erase = [ & ]( const QFileInfo& Info ) { if( QFile::remove( Info.absoluteFilePath() ) ) { ++Report.removed_; Report.bytes_ += Info.size(); } };
         for( const auto& Info : QDir( Root ).entryInfoList( QDir::Files ) ) {
             const auto Name = Info.fileName();
             if( const auto Match = Fence.match( Name ); Match.hasMatch() ) {
                 if( !Live.contains( Match.captured( 1 ) ) && !SessionDocuments.contains( Match.captured( 1 ) ) && Old( Info, Leftover ) ) Erase( Info );
-            } else if( Snapshot.match( Name ).hasMatch() ) { if( !Indexed.contains( Name ) && Old( Info, Leftover ) ) Erase( Info ); }
+            } else if( Snapshot.match( Name ).hasMatch() || LargeEdits.match( Name ).hasMatch() ) { if( !Indexed.contains( Name ) && Old( Info, Leftover ) ) Erase( Info ); }
+            // A saved document keeps its base without any record until its tab closes. Its window holds the file open,
+            // which makes this removal fail.
+            else if( const auto Match = LargeBase.match( Name ); Match.hasMatch() ) {
+                if( !Live.contains( Match.captured( 1 ) ) && !SessionDocuments.contains( Match.captured( 1 ) ) && Old( Info, Leftover ) ) Erase( Info );
+            }
             else if( Interrupted.match( Name ).hasMatch() ) { if( Old( Info, Leftover ) ) Erase( Info ); }
             else if( Original.match( Name ).hasMatch() ) {
                 if( !Paths.contains( Info.absoluteFilePath().toCaseFolded() ) && Old( Info, Now.addDays( -TemporaryOriginalDays ) ) ) Erase( Info );

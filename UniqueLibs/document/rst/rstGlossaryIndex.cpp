@@ -229,7 +229,7 @@ void GlossaryIndex::refresh( const QString& projectId, const QString& sourceRoot
                 return;
 
             QFile file( path );
-            if( !file.open( QIODevice::ReadOnly | QIODevice::Text ) )
+            if( rstline::isTooLargeToScan( file ) || !file.open( QIODevice::ReadOnly | QIODevice::Text ) )
                 continue;
             const QString text = rstline::fromUtf8File( file.readAll() );
             entries += parseGlossary( text, path );
