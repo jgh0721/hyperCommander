@@ -86,6 +86,9 @@ std::vector<Scenario> Scenarios()
     Scenario Small{"smb-small", "200 files each of 64 KiB, 256 KiB and 1 MiB"};
     for (const auto Size : {64 * 1024ull, 256 * 1024ull, MiB}) Small.sizes_.insert(Small.sizes_.end(), 200, Size);
     Values.push_back(Small);
+    Scenario Books{"smb-books", "60 files of 4 MiB"};
+    Books.sizes_.assign(60, 4 * MiB);
+    Values.push_back(Books);
     return Values;
 }
 struct TreePlan
@@ -506,6 +509,8 @@ RunOutcome RunHyperCommander(hc::operations::FileOperation Operation, const QStr
     if (qEnvironmentVariableIsSet("HC_TRANSFER_BENCH_STREAM_ONLY")) Context.directContent_ = false;
     // Product default: files on one server are copied by that server.
     Context.serverSideCopy_ = !qEnvironmentVariableIsSet("HC_TRANSFER_BENCH_NO_SERVER_COPY");
+    // A new installation also copies named streams.
+    Request.copyOptions_.streams_ = !qEnvironmentVariableIsSet("HC_TRANSFER_BENCH_NO_STREAMS");
     // Local folders use the folder engine unless job recovery is on. Set
     // HC_TRANSFER_BENCH_FOLDER_WORKERS to 1 for the per-item path, or to a count.
     Context.fileTransferWorkers_ = qEnvironmentVariableIsSet("HC_TRANSFER_BENCH_FOLDER_WORKERS")

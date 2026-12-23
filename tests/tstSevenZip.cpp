@@ -1294,8 +1294,10 @@ private slots:
                 else {
                     const Locator Root{LocatorKind::Archive, QDir::toNativeSeparators(Original).toStdString(), {{"wcx", "/"}}};
                     auto Reader = MakeWcxReadProvider({}, Root, {}, Backend); auto Listed = Reader->Enumerate(Root, {}).get(); QVERIFY(Listed.HasValue());
-                    FileOperationRequest Request; Request.destination_ = {LocatorKind::Smb, QDir::toNativeSeparators(Folder).toStdString()};
-                    Request.destinationWriter_ = MakeNativeWritableStorage(LocatorKind::Smb, MakeNativeReadProvider(LocatorKind::Smb)); Request.copyOptions_.metadata_ = true;
+                    // A mapped drive is a local path for the panels and their jobs.
+                    const auto Kind = Share.startsWith("\\\\") ? LocatorKind::Smb : LocatorKind::Local;
+                    FileOperationRequest Request; Request.destination_ = {Kind, QDir::toNativeSeparators(Folder).toStdString()};
+                    Request.destinationWriter_ = MakeNativeWritableStorage(Kind, MakeNativeReadProvider(Kind)); Request.copyOptions_.metadata_ = true;
                     for (bool End = false; !End;) { auto Page = Listed.Value()->Next(256, {}).get(); QVERIFY(Page.HasValue()); End = Page.Value().end_; for (auto& Entry : Page.Value().entries_) Request.sources_.push_back({std::move(Entry), Reader, {}}); }
                     JobScheduler Scheduler(std::make_shared<hc::commands::EventHub>(), 1); auto Job = SubmitFileOperation(Scheduler, std::move(Request), Context); QVERIFY(Job.HasValue());
                     const auto Done = Job.Value().completion_.get(); if (Done.snapshot_.state_ != JobState::Completed) Failure = Done.snapshot_.error_ ? QString::fromStdString(Done.snapshot_.error_->code_) : "incomplete";

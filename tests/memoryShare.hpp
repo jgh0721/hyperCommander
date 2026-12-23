@@ -30,6 +30,9 @@ namespace hc::storage::test
         // Injected failure of one step for one path; empty means success.
         std::function<std::optional<Error>(const char* Step, const std::string& Path)> fail_;
         bool canRename_ = false, canReplace_ = false;
+        // Bytes in the named streams of every file; no value: no stream support.
+        std::optional<std::uint64_t> streamBytes_;
+        int streamCopies_ = 0;
         // Completed mutations in order, such as "commit \\\\server\\share\\file".
         std::vector<std::string> events_;
         void Record(const char* Step, const std::string& Path) { const std::lock_guard Lock(guard_); events_.push_back(std::string(Step) + " " + Path); }
@@ -129,6 +132,7 @@ namespace hc::storage::test
             for (const auto& Path : Children) if (auto Entry = share_->Find({LocatorKind::Smb, Path})) Result->entries_.push_back(std::move(*Entry));
             return Ready<std::unique_ptr<IEntryCursor>>(std::unique_ptr<IEntryCursor>(std::move(Result)));
         }
+        Task<CopyExtras> CopyExtrasAt(Locator, OperationContext) override { return Ready<CopyExtras>(CopyExtras{false, share_->streamBytes_.has_value()}); }
         Task<EntrySnapshot> Stat(ResourceId Id, OperationContext Context) override { return Resolve({LocatorKind::Smb, Id.key_}, std::move(Context)); }
         Task<EntrySnapshot> Resolve(Locator At, OperationContext) override
         {
@@ -198,6 +202,15 @@ namespace hc::storage::test
                 return Copied;
             }
             Result<Unit> SetMetadata(FileMetadata, OperationContext) override { return Unit{}; }
+            Result<Unit> ConfigureCopy(EntrySnapshot, CopyOptions Options, OperationContext) override { streams_ = Options.streams_; return Unit{}; }
+            Result<CopyExtraProgress> AdvanceCopyExtras(std::uint64_t Remaining, OperationContext Context) override
+            {
+                if (const auto Stop = Context.Check({"smb"})) return *Stop;
+                if (!std::exchange(streams_, false) || !share_->streamBytes_.value_or(0)) return CopyExtraProgress{};
+                if (*share_->streamBytes_ > Remaining) return Error{ErrorCategory::BudgetExceeded, "copy-ads-byte-budget", {"smb"}};
+                const std::lock_guard Lock(share_->guard_); ++share_->streamCopies_;
+                return CopyExtraProgress{false, *share_->streamBytes_};
+            }
             Result<WriteReceipt> Commit(OperationContext Context) override
             {
                 if (const auto Stop = Context.Check({"smb"})) return *Stop;
@@ -217,13 +230,16 @@ namespace hc::storage::test
             std::shared_ptr<MemoryShare> share_;
             std::string path_;
             QByteArray stage_;
-            bool open_ = true;
+            bool open_ = true, streams_ = false;
         };
     public:
         explicit MemoryWriter(std::shared_ptr<MemoryShare> Share) : share_(std::move(Share)) {}
         ProviderId Id() const override { return {"smb"}; }
         Result<SupportDecision> Supports(Mutation, Locator, OperationContext) override { return SupportDecision{Availability::Supported}; }
         Result<std::optional<EntrySnapshot>> Inspect(Locator At, OperationContext) override { return share_->Find(At); }
+        CopyCapabilities CopySupport() const override { return {true, false, false, share_->streamBytes_.has_value()}; }
+        Result<std::unique_ptr<IWriteSession>> BeginCopy(Locator At, DestinationExpectation Expected, CopyOptions, OperationContext Context) override
+        { return BeginWrite(std::move(At), std::move(Expected), std::move(Context)); }
         bool SupportsParallelCopies() const override { return true; }
         std::size_t PreferredCopyWorkers(Locator, Locator) const override { return 8; }
         Result<std::unique_ptr<IWriteSession>> BeginWrite(Locator At, DestinationExpectation, OperationContext) override

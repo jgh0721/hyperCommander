@@ -555,7 +555,8 @@ private slots:
     void concurrentNetworkMove_data()
     {
         QTest::addColumn<QString>("Scenario");
-        for (const char* Name : {"complete", "streaming", "one-worker", "selection", "selection-unsized", "selection-reconnect", "page-reconnect", "page-kept-backup", "remove-busy", "remove-denied", "disk-full", "reconnect", "cancel", "conflict", "readonly"})
+        for (const char* Name : {"complete", "streaming", "one-worker", "selection", "selection-unsized", "selection-reconnect", "page-reconnect", "page-kept-backup", "remove-busy", "remove-denied", "disk-full", "reconnect", "cancel", "conflict", "readonly",
+                 "streams", "selection-streams", "selection-unsized-streams", "page-streams", "page-streams-reconnect", "streams-limited"})
             QTest::newRow(Name) << QString::fromLatin1(Name);
     }
     void concurrentNetworkMove()
@@ -579,6 +580,11 @@ private slots:
         for (const auto& [Name, Bytes] : Files) { Share->Put(From + "\\" + Name, Bytes, Scenario == "readonly" && Name.ends_with("file-05.bin") ? 0x21 : 0x20); Total += Bytes.size(); }
         const std::string Below = Selected ? "\\file-06.bin" : "\\tree\\f1\\file-06.bin", Special = From + Below, SpecialTarget = To + Below;
         const bool Renames = Scenario == "page-kept-backup";
+        // Named streams are found while a file is copied. They join the totals.
+        const bool Streams = Scenario.contains("streams"), OneWorker = Scenario == "one-worker" || Scenario == "streams-limited";
+        const std::uint64_t StreamBytes = Streams ? 700 : 0;
+        if (Streams) Share->streamBytes_ = StreamBytes;
+        bool Within = true;
         if (Renames) {
             Share->canRename_ = Share->canReplace_ = true;
             for (const auto& [Name, Bytes] : Files) Share->Put(To + "\\" + Name, "previous");
@@ -606,7 +612,9 @@ private slots:
         const auto Writer = std::make_shared<hc::storage::test::MemoryWriter>(Share);
         FileOperationRequest Request; Request.operation_ = FileOperation::Move;
         Request.fileLockInteractions_ = true;
-        Request.calculateSizeBefore_ = Scenario != "streaming" && Scenario != "selection-unsized" && !Page;
+        Request.calculateSizeBefore_ = Scenario != "streaming" && !Scenario.startsWith("selection-unsized") && !Page;
+        Request.copyOptions_.streams_ = Streams;
+        if (Scenario == "streams-limited") Request.maxBytes_ = Total + Files.size() * StreamBytes;
         if (Renames) Request.conflict_ = ConflictPolicy::Replace;
         if (Selected) {
             std::vector<EntrySnapshot> Entries;
@@ -626,7 +634,9 @@ private slots:
         while (Job.Value().completion_.wait_for(std::chrono::milliseconds(0)) != std::future_status::ready && Timer.elapsed() < 30000) {
             const auto State = Scheduler.Snapshot(Job.Value().id_);
             if (State.HasValue()) {
-                Monotonic &= State.Value().progress_.bytesDone_ >= Seen; Seen = (std::max)(Seen, State.Value().progress_.bytesDone_);
+                const auto& Progress = State.Value().progress_;
+                Monotonic &= Progress.bytesDone_ >= Seen; Seen = (std::max)(Seen, Progress.bytesDone_);
+                Within &= !Progress.bytesTotal_ || Progress.bytesDone_ <= *Progress.bytesTotal_;
                 if (Scenario == "cancel" && Removed >= 5 && !std::exchange(Cancelled, true)) Scheduler.Cancel(Job.Value().id_);
                 if (State.Value().interaction_ && State.Value().interaction_->id_ != Asked) {
                     const auto Query = *State.Value().interaction_; Asked = Query.id_;
@@ -650,6 +660,7 @@ private slots:
         QVERIFY2(Done.snapshot_.state_ == (Fails ? JobState::Failed : Scenario == "cancel" ? JobState::Cancelled : JobState::Completed),
             Done.snapshot_.error_ ? Done.snapshot_.error_->code_.c_str() : "incomplete");
         QVERIFY(Monotonic);
+        QVERIFY(Within);
         if (Renames) {
             // One backup stays behind. The files after it still move.
             QCOMPARE(Share->replacements_, int(Files.size())); QCOMPARE(Share->mostStages_, 0);
@@ -657,7 +668,8 @@ private slots:
             QCOMPARE(Done.items_.size(), Files.size());
             return;
         }
-        if (Scenario == "one-worker") QCOMPARE(Share->mostStages_, 1);
+        if (Streams) QVERIFY(Share->streamCopies_ >= int(Files.size()));
+        if (OneWorker) QCOMPARE(Share->mostStages_, 1);
         else QVERIFY2(Share->mostStages_ > 2 && Share->mostStages_ <= 8, qPrintable(QString::number(Share->mostStages_)));
         QCOMPARE(Share->activeStages_, 0);
         // Every file keeps its source or has its committed copy, and no source
@@ -688,7 +700,8 @@ private slots:
             QVERIFY(!Share->folders_.contains(From + "\\tree\\f0"));
         }
         else if (Done.snapshot_.state_ == JobState::Completed) {
-            QCOMPARE(Done.snapshot_.progress_.bytesDone_, Total);
+            QCOMPARE(Done.snapshot_.progress_.bytesDone_, Total + Files.size() * StreamBytes);
+            if (Done.snapshot_.progress_.bytesTotal_) QCOMPARE(*Done.snapshot_.progress_.bytesTotal_, Total + Files.size() * StreamBytes);
             if (!Selected) QVERIFY(!Share->folders_.contains(From + "\\tree"));
         }
         if (Scenario == "remove-denied") QVERIFY(Share->Get(Special) && Share->Get(SpecialTarget));
@@ -1065,6 +1078,61 @@ private slots:
         if (Scenario == "foreign-stage") {
             QFile Kept(Stage); QVERIFY(Kept.open(QIODevice::ReadOnly)); QVERIFY(Kept.readAll() == Foreign);
             Kept.close(); QVERIFY(Kept.remove());
+        }
+        QVERIFY(!StageArtifacts(Remote.path()));
+    }
+    void smbConcurrentStreams_data()
+    {
+        QTest::addColumn<bool>("Limited");
+        QTest::newRow("concurrent") << false;
+        QTest::newRow("byte-limit") << true;
+    }
+    // The setting for named streams is on in a new installation. Files on a
+    // server still overlap, and every stream arrives with its file.
+    void smbConcurrentStreams()
+    {
+        QFETCH(bool, Limited);
+        const auto Share = qEnvironmentVariable("HC_ADS_SMB_ROOT");
+        if (Share.isEmpty()) QSKIP("Requires a writable SMB fixture root");
+        QTemporaryDir Remote(QDir(Share).filePath("hc-streams-XXXXXX")); QVERIFY(Remote.isValid());
+        QVERIFY(QDir(Remote.path()).mkpath("in") && QDir(Remote.path()).mkdir("out"));
+        const auto Put = [](const QString& Path, const QByteArray& Bytes) {
+            QFile File(Path); return File.open(QIODevice::WriteOnly) && File.write(Bytes) == Bytes.size();
+        };
+        const auto Get = [](const QString& Path) { QFile File(Path); return File.open(QIODevice::ReadOnly) ? File.readAll() : QByteArray("missing"); };
+        const auto Name = [](int Index) { return QString("file-%1.bin").arg(Index, 2, 10, QChar('0')); };
+        std::uint64_t Total = 0;
+        for (int Index = 0; Index < 24; ++Index) {
+            const auto Path = Remote.filePath("in/" + Name(Index)); const auto Bytes = Payload(30000 + Index * 90000, Index);
+            QVERIFY(Put(Path, Bytes)); Total += Bytes.size();
+            // No stream, one, or two in turn.
+            if (Index % 3) { QVERIFY(Put(Path + ":notes", Payload(500 + Index, 100 + Index))); Total += 500 + Index; }
+            if (Index % 3 == 2) { QVERIFY(Put(Path + ":more", Payload(70000, 200 + Index))); Total += 70000; }
+        }
+        const auto Reader = MakeNativeReadProvider(LocatorKind::Smb); const auto Writer = MakeNativeWritableStorage(LocatorKind::Smb, Reader);
+        auto Entry = Reader->Resolve({LocatorKind::Smb, QDir::toNativeSeparators(Remote.filePath("in")).toStdString()}, {}).get(); QVERIFY(Entry.HasValue());
+        FileOperationRequest Request; Request.sources_ = {{Entry.Value(), Reader, Writer}};
+        Request.destination_ = {LocatorKind::Smb, QDir::toNativeSeparators(Remote.filePath("out")).toStdString()}; Request.destinationWriter_ = Writer;
+        Request.copyOptions_.streams_ = true; if (Limited) Request.maxBytes_ = Total;
+        auto Context = engine(); Context.serverSideCopy_ = true; Context.fileCopyWorkers_ = 0;
+        JobScheduler Scheduler(std::make_shared<hc::commands::EventHub>(), 2, 64);
+        auto Job = SubmitFileOperation(Scheduler, std::move(Request), Context); QVERIFY(Job.HasValue());
+        std::uint32_t Active = 0; QElapsedTimer Timer; Timer.start();
+        while (Job.Value().completion_.wait_for(std::chrono::milliseconds(0)) != std::future_status::ready && Timer.elapsed() < 60000) {
+            const auto State = Scheduler.Snapshot(Job.Value().id_);
+            if (State.HasValue()) Active = (std::max)(Active, State.Value().progress_.activeFiles_);
+            QTest::qWait(1);
+        }
+        QVERIFY(Timer.elapsed() < 60000);
+        const auto Done = Job.Value().completion_.get();
+        QVERIFY2(Done.snapshot_.state_ == JobState::Completed, Done.snapshot_.error_ ? Done.snapshot_.error_->code_.c_str() : "incomplete");
+        QVERIFY2(Limited ? Active <= 1 : Active > 2, qPrintable(QString::number(Active)));
+        QCOMPARE(Done.snapshot_.progress_.bytesDone_, Total);
+        for (int Index = 0; Index < 24; ++Index) {
+            const auto Path = Remote.filePath("out/in/" + Name(Index));
+            QVERIFY(Get(Path) == Payload(30000 + Index * 90000, Index));
+            QVERIFY(Get(Path + ":notes") == (Index % 3 ? Payload(500 + Index, 100 + Index) : QByteArray("missing")));
+            QVERIFY(Get(Path + ":more") == (Index % 3 == 2 ? Payload(70000, 200 + Index) : QByteArray("missing")));
         }
         QVERIFY(!StageArtifacts(Remote.path()));
     }

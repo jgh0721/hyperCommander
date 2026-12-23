@@ -920,7 +920,7 @@ namespace hc::operations
                 bool answered_ = false;
                 std::future<JobStep> work_;
                 std::optional<JobStep> barrier_;
-                std::atomic<std::uint64_t> bytes_{0};
+                std::atomic<std::uint64_t> bytes_{0}, extraBytes_{0};
                 bool reserved_ = false;
                 bool recheck_ = false;
                 ~PreparedCopy() { if (work_.valid()) work_.wait(); if (reserved_) --CopySlots; }
@@ -933,10 +933,21 @@ namespace hc::operations
                 // transfer, and a readonly source needs its question first.
                 if (request_.operation_ == FileOperation::Move && (Item.renameMove_ || Item.canRename_ || Item.readOnly_ || !networkMove(Item))) return false;
                 if (Item.excluded_ || Item.preparationError_ || Item.source_.entry_.directory_ || Item.removeDirectory_
-                    || !NativeFileKind(Item.destination_.kind_) || (Item.source_.entry_.attributes_ & (0x400 | 0x200 | 0x800 | 0x4000))) return false;
+                    || !NativeFileKind(Item.destination_.kind_) || (Item.source_.entry_.attributes_ & (0x400 | 0x200 | 0x800 | 0x4000))
+                    || !overlapsStreams(Item)) return false;
                 if (Item.source_.entry_.locator_.kind_ == LocatorKind::Archive) return archiveCandidate(Item);
                 return NativeFileKind(Item.source_.entry_.locator_.kind_) && Item.source_.reader_->SupportsParallelReads()
                     && Item.source_.entry_.size_ <= WorkerFileLimit(Item.source_.entry_.locator_, Item.destination_);
+            }
+            // Looking for named streams costs a server several round trips per
+            // file, so those files overlap too. The sizes of streams are unknown
+            // before the copy: a job with a byte limit takes its files in turn.
+            bool overlapsStreams(const PlannedItem& Item) const
+            {
+                const auto& Source = Item.source_.entry_.locator_;
+                return !request_.copyOptions_.streams_ || Source.kind_ == LocatorKind::Archive
+                    || (request_.maxBytes_ == std::numeric_limits<std::uint64_t>::max()
+                        && (ServerLocation(Source) || ServerLocation(Item.destination_)));
             }
             bool archiveCandidate(const PlannedItem& Item) const
             {
@@ -967,9 +978,7 @@ namespace hc::operations
             {
                 if (copyWorkers_ == 1 || Context.fileCopyWorkers_ == 1) return false;
                 if ((request_.operation_ != FileOperation::Copy && request_.operation_ != FileOperation::Move)
-                    || request_.bytesPerSecondLimit_
-                    || (request_.copyOptions_.streams_ && (index_ >= items_.size() || current().source_.entry_.locator_.kind_ != LocatorKind::Archive))
-                    || Context.writeCheckpoint_ || Context.workload_.IsAutomatic()
+                    || request_.bytesPerSecondLimit_ || Context.writeCheckpoint_ || Context.workload_.IsAutomatic()
                     || !request_.destinationWriter_->SupportsParallelCopies() || !copyCandidate(index_)) return false;
                 if (!copyWorkers_) {
                     // A short redirected or UNC selection can already spend seconds on round trips.
@@ -1014,7 +1023,9 @@ namespace hc::operations
                 Request.protectedInputPaths_ = request_.protectedInputPaths_;
                 Request.conflict_ = request_.conflict_; Request.copyOptions_ = request_.copyOptions_;
                 Request.conflictDecision_ = request_.conflictDecision_;
-                Request.approvedDestination_ = request_.approvedDestination_; Request.maxBytes_ = Item.source_.entry_.size_;
+                Request.approvedDestination_ = request_.approvedDestination_;
+                const bool Streams = request_.copyOptions_.streams_ && Item.source_.entry_.locator_.kind_ != LocatorKind::Archive;
+                Request.maxBytes_ = Streams ? request_.maxBytes_ : Item.source_.entry_.size_;
                 auto Task = std::make_unique<FileTask>(std::move(Request));
                 // The parent already checked this immutable source plan.
                 Task->pending_.clear(); Task->items_.push_back(Item); Task->items_.back().root_ = 0;
@@ -1035,9 +1046,14 @@ namespace hc::operations
             {
                 // Rechecking a destination can discard a prepared stage. Keep
                 // logical progress monotonic while that same file is prepared again.
-                auto Previous = Copy.bytes_.load();
-                while (Bytes > Previous && !Copy.bytes_.compare_exchange_weak(Previous, Bytes)) {}
+                const auto Raise = [](std::atomic<std::uint64_t>& Value, std::uint64_t To) {
+                    auto Previous = Value.load();
+                    while (To > Previous && !Value.compare_exchange_weak(Previous, To)) {}
+                };
+                Raise(Copy.extraBytes_, Copy.task_->extraBytes_); Raise(Copy.bytes_, Bytes);
             }
+            void takeCopyBytes(const PreparedCopy& Copy)
+            { itemBytes_ = Copy.bytes_.load(); bytesDone_ += itemBytes_; extraBytes_ += Copy.extraBytes_.load(); }
             void runCopy(PreparedCopy& Copy, JobStepContext Context)
             {
                 Context.committing_ = false; Context.operation_.fileCopyWorkers_ = 1;
@@ -1144,7 +1160,7 @@ namespace hc::operations
                     if (Copy.task_->phase_ == Phase::Published) {
                         // The worker committed the copy and closed its handles. Only
                         // now, and only here, may the source of the move be removed.
-                        itemBytes_ = Copy.bytes_.load(); bytesDone_ += itemBytes_;
+                        takeCopyBytes(Copy);
                         current().destination_ = Copy.task_->current().destination_;
                         publishedDestination_ = std::move(Copy.task_->publishedDestination_);
                         destinationCommitted_ = true;
@@ -1162,7 +1178,7 @@ namespace hc::operations
                     publishedDestination_ = std::move(Copy.task_->publishedDestination_);
                     current().destination_ = Copy.task_->current().destination_;
                     if (request_.continueSelectedFiles_ && !(Error.category_ == ErrorCategory::AccessDenied && request_.elevation_)) {
-                        itemBytes_ = Copy.bytes_.load(); bytesDone_ += itemBytes_;
+                        takeCopyBytes(Copy); const auto Extra = Copy.extraBytes_.load();
                         auto Errors = Copy.task_->Finalize(JobState::Failed);
                         cleanup_.insert(cleanup_.end(), Errors.begin(), Errors.end()); copies_.pop_front();
                         const auto Position = index_;
@@ -1171,7 +1187,7 @@ namespace hc::operations
                         // queue now begins with the file after it.
                         if (index_ == Position) {
                             discardCopies();
-                            if (!destinationCommitted_) { bytesDone_ -= itemBytes_; itemBytes_ = 0; }
+                            if (!destinationCommitted_) { bytesDone_ -= itemBytes_; itemBytes_ = 0; extraBytes_ -= Extra; }
                         }
                         return Step;
                     }
@@ -1179,7 +1195,7 @@ namespace hc::operations
                     return failed(Error);
                 }
                 if (Barrier.item_) {
-                    const auto Item = *Barrier.item_; bytesDone_ += Copy.bytes_.load();
+                    const auto Item = *Barrier.item_; takeCopyBytes(Copy);
                     auto Errors = Copy.task_->Finalize(Barrier.next_);
                     cleanup_.insert(cleanup_.end(), Errors.begin(), Errors.end()); copies_.pop_front();
                     auto Step = done(Item.status_, Item.destinationCommitted_, Item.sourceRemoved_);
@@ -1216,20 +1232,20 @@ namespace hc::operations
                 // They join the total as they join the done count, so enabling
                 // stream copy never hides the planned total.
                 // Other files may be on their way while this one asks or retries.
-                std::uint64_t Pending = 0;
-                for (const auto& Copy : copies_) Pending += Copy->bytes_.load();
+                std::uint64_t Pending = 0, ExtraBytes = extraBytes_;
+                for (const auto& Copy : copies_) { Pending += Copy->bytes_.load(); ExtraBytes += Copy->extraBytes_.load(); }
                 // Files which are prepared again do not move the progress back.
-                Step.progress_ = JobProgress{std::max(bytesDone_ + Pending, reportedBytes_), bytesTotal_ + extraBytes_, index_ < items_.size() ? current().source_.entry_.name_ : std::string{}};
+                Step.progress_ = JobProgress{std::max(bytesDone_ + Pending, reportedBytes_), bytesTotal_ + ExtraBytes, index_ < items_.size() ? current().source_.entry_.name_ : std::string{}};
                 if (phase_ == Phase::Preparing || (!planningFinished_ && (!request_.calculateSizeBefore_ || nativeMove_))) Step.progress_->bytesTotal_.reset();
                 if (listedBytes_) {
-                    Step.progress_->bytesTotal_ = (planningFinished_ ? bytesTotal_ : *listedBytes_) + extraBytes_;
+                    Step.progress_->bytesTotal_ = (planningFinished_ ? bytesTotal_ : *listedBytes_) + ExtraBytes;
                     Step.progress_->plannedItems_ = request_.sources_.size();
                 }
                 if (planningFinished_ || request_.operation_ == FileOperation::MakeDirectory) Step.progress_->plannedItems_ = request_.operation_ == FileOperation::Move
                     ? movePlannedItems() + treeItems_ : items_.size() + trimmedItems_ + treeItems_;
                 if (request_.operation_ == FileOperation::Copy || request_.operation_ == FileOperation::Move || request_.operation_ == FileOperation::Delete) {
                     Step.progress_->discoveredItems_ = verifiedItems_;
-                    Step.progress_->discoveredBytes_ = bytesTotal_ + extraBytes_;
+                    Step.progress_->discoveredBytes_ = bytesTotal_ + ExtraBytes;
                 }
                 if (request_.operation_ == FileOperation::Delete) {
                     Step.progress_->discoveredFiles_ = discoveredFiles_;
@@ -3001,7 +3017,8 @@ namespace hc::operations
             const bool CopyPage = (request_.operation_ == FileOperation::Copy || NetworkMove) && Context.operation_.fileCopyWorkers_ != 1
                 && NativeFileKind(request_.selectionRoot_.kind_) && NativeFileKind(request_.destination_.kind_)
                 && request_.maxBytes_ == std::numeric_limits<std::uint64_t>::max() && !request_.bytesPerSecondLimit_
-                && !request_.copyOptions_.streams_ && !Context.operation_.writeCheckpoint_ && !Context.operation_.workload_.IsAutomatic()
+                && (!request_.copyOptions_.streams_ || ServerLocation(request_.selectionRoot_) || ServerLocation(request_.destination_))
+                && !Context.operation_.writeCheckpoint_ && !Context.operation_.workload_.IsAutomatic()
                 && SelectedReader->SupportsParallelReads() && request_.destinationWriter_->SupportsParallelCopies();
             if (CopyPage && request_.selection_->Count() - offset_ >= 2) {
                 auto Page = request_.selection_->Read(offset_, 64, Context.operation_);
