@@ -353,6 +353,7 @@ void QMainOpts::LoadSettings()
         defaultMetadata_->setChecked(Options["copyMetadata"].toBool(hc::defaults::DefaultValue("options/copyMetadata").toBool())); defaultVerify_->setChecked(Options["copyVerify"].toBool(hc::defaults::DefaultValue("options/copyVerify").toBool()));
         defaultAcl_->setChecked(Options["copyAcl"].toBool(hc::defaults::DefaultValue("options/copyAcl").toBool())); defaultStreams_->setChecked(Options["copyStreams"].toBool(hc::defaults::DefaultValue("options/copyStreams").toBool()));
         findChild<QCheckBox*>("hc.settings.delayedFileWrites")->setChecked(Options["delayedFileWrites"].toBool(hc::defaults::DefaultValue("options/delayedFileWrites").toBool()));
+        findChild<QCheckBox*>("hc.settings.serverSideCopy")->setChecked(Options["serverSideCopy"].toBool(hc::defaults::DefaultValue("options/serverSideCopy").toBool()));
         defaultPattern_->setText(Options["copyPattern"].toString(hc::defaults::DefaultValue("options/copyPattern").toString())); defaultSpeed_->setValue(Options["copySpeedMiB"].toInt(hc::defaults::DefaultValue("options/copySpeedMiB").toInt()));
         defaultDetailed_->setChecked(Options["jobDetailed"].toBool(hc::defaults::DefaultValue("options/jobDetailed").toBool())); defaultClose_->setChecked(Options["jobCloseOnSuccess"].toBool(hc::defaults::DefaultValue("options/jobCloseOnSuccess").toBool()));
         auto* GraphAxis = findChild<QComboBox*>("hc.settings.jobGraphAxis");
@@ -614,6 +615,7 @@ bool QMainOpts::SaveSettings()
     Options["copyMetadata"] = defaultMetadata_->isChecked(); Options["copyVerify"] = defaultVerify_->isChecked();
     Options["copyAcl"] = defaultAcl_->isChecked(); Options["copyStreams"] = defaultStreams_->isChecked();
     Options["delayedFileWrites"] = findChild<QCheckBox*>("hc.settings.delayedFileWrites")->isChecked();
+    Options["serverSideCopy"] = findChild<QCheckBox*>("hc.settings.serverSideCopy")->isChecked();
     Options["copyPattern"] = defaultPattern_->text().trimmed(); Options["copySpeedMiB"] = defaultSpeed_->value();
     Options["jobDetailed"] = defaultDetailed_->isChecked(); Options["jobCloseOnSuccess"] = defaultClose_->isChecked();
     Options["jobGraphAxis"] = findChild<QComboBox*>("hc.settings.jobGraphAxis")->currentData().toString();
@@ -1416,6 +1418,8 @@ void QMainOpts::initializeDesignPages(hc::ui::AliasBackend* Backend)
     // 레이블 | 칸 카드의 체크박스 줄과 그 도움말은 칸 열에서 시작한다(시안 12차)
     auto* DelayedWrites = new fm::ui::WrapCheckBox(tr("파일 내용 지연 쓰기"), Transfer); DelayedWrites->setObjectName("hc.settings.delayedFileWrites"); fm::ui::addFieldRow(TransferForm, DelayedWrites);
     auto* DelayedWritesNote = new QLabel(tr("켜면 파일마다 디스크 강제 저장을 생략해 OS 쓰기 캐시를 사용합니다. 전원 장애나 시스템 중단 직후에는 최근에 완료한 파일의 내용이 손실될 수 있습니다. 끄면 파일마다 강제 저장합니다. 새 작업부터 적용됩니다."), Transfer); DelayedWritesNote->setWordWrap(true); fm::ui::addFieldRow(TransferForm, DelayedWritesNote);
+    auto* ServerCopy = new fm::ui::WrapCheckBox(tr("같은 서버 안의 복사를 서버에서 처리"), Transfer); ServerCopy->setObjectName("hc.settings.serverSideCopy"); fm::ui::addFieldRow(TransferForm, ServerCopy);
+    auto* ServerCopyNote = new QLabel(tr("켜면 같은 파일 서버의 공유 폴더 사이에서 파일 내용을 이 컴퓨터로 내려받지 않고 서버가 직접 복사합니다. 서버가 지원하지 않거나 SHA-256 검증·속도 제한을 사용하는 작업은 기존 방식으로 복사합니다."), Transfer); ServerCopyNote->setWordWrap(true); fm::ui::addFieldRow(TransferForm, ServerCopyNote);
     CopyRows->addStretch();
 
     auto* RenameRows = JobTab(tr("이름 변경"), "hc.settings.fileOperationsRename");

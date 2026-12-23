@@ -21,6 +21,9 @@ namespace hc::storage
         bool metadata_ = true, verify_ = false, acl_ = false, streams_ = false;
     };
     struct CopyExtraProgress { bool done_ = true; std::uint64_t bytes_ = 0; };
+    // Not supported: nothing was written, continue with Append at the same offset.
+    struct ServerCopyStep { bool supported_ = false; std::uint64_t bytes_ = 0; };
+    struct WrittenBytes { std::uint64_t offset_ = 0; std::vector<std::byte> bytes_; };
     struct CopyResumeProgress { bool done_ = true; std::uint64_t matchedBytes_ = 0; };
     struct FileMetadata
     {
@@ -44,6 +47,13 @@ namespace hc::storage
         bool destinationCommitted_ = true;
         std::shared_ptr<void> destinationLease_;
     };
+    struct RenameReplacement
+    {
+        bool supported_ = false;
+        // The destination already has its new contents; only the backup remains.
+        std::vector<Error> cleanupErrors_;
+        std::vector<Locator> preservedArtifacts_;
+    };
     class IWriteSession
     {
     public:
@@ -51,6 +61,14 @@ namespace hc::storage
         // These bounded operations execute on the scheduler worker. A session
         // has one owner and one outstanding call, never concurrent Append/Abort.
         virtual Result<Unit> Append(std::span<const std::byte> Bytes, OperationContext Context) = 0;
+        // The server appends at most Bytes from the file behind Key. One bounded
+        // request; the caller repeats it. SourceOffset is independent of the
+        // stage offset, so parts of the source can be assembled in any order.
+        virtual Result<ServerCopyStep> AppendFromServer(const ServerCopyKey&, std::uint64_t /*sourceOffset*/, std::uint64_t /*bytes*/, OperationContext)
+        { return ServerCopyStep{}; }
+        // Reads these parts of the stage back from its volume and compares them.
+        virtual Result<bool> CheckWritten(const std::vector<WrittenBytes>&, OperationContext)
+        { return Error{ErrorCategory::Unsupported, "stage-read-unavailable"}; }
         virtual bool CanProduceContent(OperationContext) const { return false; }
         // Exclusive producer worker; the coordinator joins before any other call.
         virtual Result<Unit> ProduceContent(ContentProducer, OperationContext)
@@ -217,6 +235,10 @@ namespace hc::storage
         virtual Result<Unit> Remove(EntrySnapshot Entry, OperationContext Context) = 0;
         // Planning only: a later Rename still validates source identity and refuses replacement.
         virtual Result<bool> CanRenameTo(Locator, Locator, OperationContext) { return false; }
+        // Give an existing destination file the name of a source on the same volume:
+        // back the destination up, rename the source, delete the backup. A failure
+        // restores the destination. Not supported: both files are unchanged.
+        virtual Result<RenameReplacement> ReplaceByRename(EntrySnapshot, Locator, DestinationExpectation, OperationContext) { return RenameReplacement{}; }
         // Detect occupied names for a non-replacing rename, including links on native storage.
         virtual Result<std::optional<EntrySnapshot>> InspectRenameTarget(Locator At, OperationContext Context)
         { return Inspect(std::move(At), Context); }

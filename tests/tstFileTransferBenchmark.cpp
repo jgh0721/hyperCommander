@@ -32,6 +32,7 @@
 #include <mutex>
 #include <random>
 #include "commonLibs/storage/nativePath.hpp"
+#include "wireTraffic.hpp"
 #include <thread>
 
 using namespace hc::storage;
@@ -77,6 +78,14 @@ std::vector<Scenario> Scenarios()
     Scenario Huge{"huge", "Three files of 2, 4 and 6 GiB"};
     Huge.sizes_ = {2048 * MiB, 4096 * MiB, 6144 * MiB}; Huge.heavy_ = true;
     Values.push_back(Huge);
+    // Network shares: one payload for the byte path, and three size bands around
+    // the limits which select the transfer method for each file.
+    Scenario Large{"smb-large", "One file of 128 MiB"};
+    Large.sizes_ = {128 * MiB};
+    Values.push_back(Large);
+    Scenario Small{"smb-small", "200 files each of 64 KiB, 256 KiB and 1 MiB"};
+    for (const auto Size : {64 * 1024ull, 256 * 1024ull, MiB}) Small.sizes_.insert(Small.sizes_.end(), 200, Size);
+    Values.push_back(Small);
     return Values;
 }
 struct TreePlan
@@ -454,7 +463,7 @@ private:
     LARGE_INTEGER start_{};
 };
 RunOutcome RunHyperCommander(hc::operations::FileOperation Operation, const QString& Source, const QString& DestinationParent,
-    std::size_t Workers, const QString& Scratch, bool Detailed)
+    std::size_t Workers, const QString& Scratch, bool Detailed, ConflictPolicy Conflict = ConflictPolicy::Ask)
 {
     RunOutcome Value;
     // FileJobUi uses three scheduler workers and session-only results when
@@ -474,6 +483,7 @@ RunOutcome RunHyperCommander(hc::operations::FileOperation Operation, const QStr
     auto Writer = MakeNativeWritableStorage(From.kind_, Reader);
     auto Destination = MakeNativeWritableStorage(To.kind_, MakeNativeReadProvider(To.kind_));
     OperationMetrics::Instance().Reset(Detailed);
+    const WireTraffic Wire(To.kind_ == LocatorKind::Smb ? DestinationParent : Source);
     DestinationObserver Observer;
     if (!Observer.Start(QDir(DestinationParent).filePath(QFileInfo(Source).fileName()))) {
         Value.error_ = "observation-marker"; return Value;
@@ -485,6 +495,7 @@ RunOutcome RunHyperCommander(hc::operations::FileOperation Operation, const QStr
     Request.operation_ = Operation;
     // Benchmarks time the job after the user has approved the owned deletion.
     Request.confirmDelete_ = false;
+    Request.conflict_ = Conflict;
     Request.sources_ = {{Entry.Value(), Reader, Writer}};
     Request.destination_ = To; Request.destinationWriter_ = Destination;
     // FileJobUi::Submit with productDefaults.hpp: stream discovery, lock
@@ -493,6 +504,8 @@ RunOutcome RunHyperCommander(hc::operations::FileOperation Operation, const QStr
     OperationContext Context;
     Context.flushFileContents_ = false; Context.fileCopyWorkers_ = Workers;
     if (qEnvironmentVariableIsSet("HC_TRANSFER_BENCH_STREAM_ONLY")) Context.directContent_ = false;
+    // Product default: files on one server are copied by that server.
+    Context.serverSideCopy_ = !qEnvironmentVariableIsSet("HC_TRANSFER_BENCH_NO_SERVER_COPY");
     // Local folders use the folder engine unless job recovery is on. Set
     // HC_TRANSFER_BENCH_FOLDER_WORKERS to 1 for the per-item path, or to a count.
     Context.fileTransferWorkers_ = qEnvironmentVariableIsSet("HC_TRANSFER_BENCH_FOLDER_WORKERS")
@@ -501,6 +514,7 @@ RunOutcome RunHyperCommander(hc::operations::FileOperation Operation, const QStr
     if (!Job.HasValue()) { Value.error_ = QString::fromStdString("submit: " + Job.Failure().code_); return Value; }
     const auto Done = Job.Value().completion_.get();
     Value.milliseconds_ = double(Clock.nsecsElapsed()) / 1e6;
+    const auto Traffic = Wire.Taken();
     if (Done.snapshot_.state_ != JobState::Completed || Done.snapshot_.failedItems_)
         Value.error_ = QStringLiteral("job state %1 failed %2 error %3").arg(int(Done.snapshot_.state_)).arg(Done.snapshot_.failedItems_)
             .arg(Done.snapshot_.error_ ? QString::fromStdString(Done.snapshot_.error_->code_) : QString{});
@@ -513,6 +527,7 @@ RunOutcome RunHyperCommander(hc::operations::FileOperation Operation, const QStr
     Value.details_ = QJsonObject{{"completedItems", double(Done.snapshot_.completedItems_)}, {"skippedItems", double(Done.snapshot_.skippedItems_)},
         {"fileCopyWorkers", int(Workers)}, {"preferredCopyWorkers", int(Destination->PreferredCopyWorkers(From, To))},
         {"folderWorkers", int(Context.fileTransferWorkers_)}, {"preferredFolderWorkers", int(Writer->PreferredTreeTransferWorkers(From, To))}, {"metrics", Metrics}};
+    if (Traffic) { Value.details_["wireSentBytes"] = double(Traffic->sent_); Value.details_["wireReceivedBytes"] = double(Traffic->received_); }
     Observer.Finish(Value);
     return Value;
 }
@@ -528,7 +543,7 @@ QStringList Selected(const char* Variable, const QStringList& All)
     const auto Requested = qEnvironmentVariable(Variable).split(',', Qt::SkipEmptyParts);
     return Requested.isEmpty() ? All : Requested;
 }
-const QStringList AllOperations{"copy-same", "copy-cross", "move-same", "move-same-merge", "move-cross"};
+const QStringList AllOperations{"copy-same", "copy-cross", "move-same", "move-same-merge", "move-same-replace", "move-cross"};
 const QStringList AllImplementations{"hypercommander", "hypercommander-auto", "win32", "robocopy", "robocopy-default", "robocopy-private-tree"};
 QStringList Applicable(const QString& Operation)
 {
@@ -541,7 +556,8 @@ QStringList Applicable(const QString& Operation)
             Candidates.append("robocopy-private-tree");
         return Candidates;
     }
-    if (Operation == "move-cross") return {"hypercommander", "win32", "robocopy", "robocopy-default"};
+    if (Operation == "move-cross") return {"hypercommander", "hypercommander-auto", "win32", "robocopy", "robocopy-default"};
+    if (Operation == "move-same-replace") return {"hypercommander", "hypercommander-auto"};
     return {"hypercommander", "win32"};
 }
 }
@@ -604,9 +620,12 @@ private slots:
                 const auto Normal = QDir::fromNativeSeparators(Path);
                 return Normal.startsWith("//") ? Normal.section('/', 0, 3).toCaseFolded() : QString{};
             };
-            const bool DifferentShares = qEnvironmentVariable("HC_TRANSFER_BENCH_OPERATIONS") == "copy-cross"
+            const auto Requested = qEnvironmentVariable("HC_TRANSFER_BENCH_OPERATIONS").split(',', Qt::SkipEmptyParts);
+            const bool CrossOnly = !Requested.isEmpty()
+                && std::all_of(Requested.begin(), Requested.end(), [](const QString& Name) { return Name == "copy-cross" || Name == "move-cross"; });
+            const bool DifferentShares = CrossOnly
                 && !Endpoint(root_).isEmpty() && !Endpoint(other_).isEmpty() && Endpoint(root_) != Endpoint(other_);
-            QVERIFY2(Root["volume"] != Other["volume"] || DifferentShares, "comparison requires distinct volumes or UNC copy endpoints");
+            QVERIFY2(Root["volume"] != Other["volume"] || DifferentShares, "comparison requires distinct volumes or UNC endpoints");
         }
         MEMORYSTATUSEX Memory{}; Memory.dwLength = sizeof(Memory); GlobalMemoryStatusEx(&Memory);
         environment_ = QJsonObject{{"createdUtc", QDateTime::currentDateTimeUtc().toString(Qt::ISODate)},
@@ -705,9 +724,10 @@ private slots:
                 // Rotate the order so no implementation always runs first.
                 const auto Implementation = Candidates[(Position + Repeat) % Candidates.size()];
                 QVERIFY2(!Exists(Long(Target)) && Exists(Long(Source)), qPrintable(Target));
-                if (Operation == "move-same-merge") {
+                if (Operation == "move-same-merge" || Operation == "move-same-replace") {
                     // Every destination folder already exists: each file moves alone.
-                    const auto Skeleton = Materialize(Plan, Long(Target), true);
+                    // Replacement also starts with a file under each name.
+                    const auto Skeleton = Materialize(Plan, Long(Target), Operation == "move-same-merge");
                     QVERIFY2(Skeleton.isEmpty(), qPrintable(Skeleton));
                 }
                 std::this_thread::sleep_for(std::chrono::milliseconds(Settle()));
@@ -715,7 +735,8 @@ private slots:
                 RunOutcome Run;
                 if (Implementation.startsWith("hypercommander")) {
                     Run = RunHyperCommander(Moving ? hc::operations::FileOperation::Move : hc::operations::FileOperation::Copy, Source, DestinationParent,
-                        Implementation == "hypercommander-auto" ? 0 : 1, Base.FilePath("scratch"), qEnvironmentVariableIsSet("HC_TRANSFER_BENCH_DETAILED"));
+                        Implementation == "hypercommander-auto" ? 0 : 1, Base.FilePath("scratch"), qEnvironmentVariableIsSet("HC_TRANSFER_BENCH_DETAILED"),
+                        Operation == "move-same-replace" ? ConflictPolicy::Replace : ConflictPolicy::Ask);
                 } else {
                     DestinationObserver Observer;
                     QVERIFY2(Observer.Start(Target), "observation-marker");

@@ -1,5 +1,6 @@
 ﻿#include "stdafx.h"
 #define NOMINMAX
+#include <winsock2.h>
 #include <QtTest>
 #include <QJsonDocument>
 #include <QJsonArray>
@@ -21,10 +22,13 @@
 #include <algorithm>
 #include <atomic>
 #include "msiBrowseFixture.hpp"
+#include "remoteZipFixture.hpp"
+#include "wireTraffic.hpp"
 #include "UniqueLibs/archiveExtractJob.hpp"
 #include "UniqueLibs/nativeWritableStorage.hpp"
 #include "commonLibs/plugins/archiveSelectionDigest.hpp"
 #include "commonLibs/storage/nativeTemporaryDirectory.hpp"
+#include "commonLibs/storage/materializedContent.hpp"
 #include "UniqueLibs/operationMetrics.hpp"
 
 using namespace hc::storage;
@@ -574,6 +578,227 @@ private slots:
         QVERIFY(Put(Metrics + ".summary.json", Summary));
         qInfo().noquote() << Summary;
     }
+private:
+    static QByteArray RandomBytes(qsizetype Size, quint32 Seed) {
+        QByteArray Out(Size, Qt::Uninitialized); quint32 State = Seed * 2654435761u + 1;
+        for (auto& Byte : Out) { State = State * 1664525u + 1013904223u; Byte = char(State >> 24); } return Out;
+    }
+    static std::vector<remoteZip::Entry> RemoteEntries() {
+        using remoteZip::Numbers;
+        std::vector<remoteZip::Entry> Out;
+        const auto Add = [&](QByteArray Name, qsizetype Size) -> remoteZip::Entry& { remoteZip::Entry E; E.name_ = std::move(Name); E.payload_ = RandomBytes(Size, quint32(Out.size())); Out.push_back(std::move(E)); return Out.back(); };
+        Add("first.bin", 400000);
+        auto& Korean = Add(QStringLiteral("자료/보고서.bin").toUtf8(), 310001); Korean.flags_ = 0x800; Korean.comment_ = QStringLiteral("설명").toUtf8();
+        Add(QByteArray::fromHex("c7d1b1db2e62696e"), 280003); // CP949 without the UTF-8 flag
+        auto& Times = Add("times.bin", 350007);
+        const auto Ntfs = Numbers({{2, 0x000a}, {2, 32}, {4, 0}, {2, 1}, {2, 24}, {8, 134000000000000000ULL}, {8, 134000100000000000ULL}, {8, 134000200000000000ULL}});
+        Times.localExtra_ = Ntfs; Times.centralExtra_ = Ntfs; Times.comment_ = "with times";
+        auto& Unix = Add("unix.sh", 260000); Unix.madeBy_ = (3 << 8) | 30; Unix.attributes_ = 0100755u << 16;
+        Unix.localExtra_ = Numbers({{2, 0x5455}, {2, 9}, {1, 3}, {4, 1776900000}, {4, 1776900100}}); Unix.centralExtra_ = Numbers({{2, 0x5455}, {2, 5}, {1, 3}, {4, 1776900000}});
+        Add("streamed.bin", 330000).descriptor_ = true;
+        auto& Hidden = Add("hidden.bin", 270000); Hidden.attributes_ = 0x23;
+        Add("empty.txt", 0);
+        auto& Folder = Add("folder/", 0); Folder.attributes_ = 0x10;
+        Add("folder/a.bin", 410000); Add("folder/sub/b.bin", 390000);
+        for (int I = 0; I < 6; ++I) Add("plain-" + QByteArray::number(I) + ".bin", 300000 + I);
+        Add("last.bin", 200000);
+        return Out;
+    }
+    struct RemoteChange { ArchiveChangeKind kind_; QString path_, target_; QByteArray content_; };
+    // Applies the changes like the application does. Empty: success.
+    static QString RemoteEdit(const QString& Archive, const QString& Scratch, const std::vector<RemoteChange>& Edits, OperationContext Context,
+        std::shared_ptr<IWritableStorage> Writer = {}, const std::function<void()>& BeforeCommit = {}) {
+        auto Backend = MakeApprovedWcxBackend(BuiltinSevenZipOptions());
+        Locator Root{LocatorKind::Archive, QDir::toNativeSeparators(Archive).toStdString(), {{"wcx", "/"}}};
+        auto Reader = MakeWcxReadProvider({}, Root, Scratch.toStdString(), Backend); auto Local = MakeNativeReadProvider(LocatorKind::Local);
+        std::vector<ArchiveChange> Changes; int Index = 0;
+        for (const auto& Edit : Edits) {
+            ArchiveChange Change; Change.kind_ = Edit.kind_; Change.path_ = Edit.path_.toStdString(); Change.target_ = Edit.target_.toStdString();
+            auto At = Root; At.nesting_.back().entry_ = Change.path_; const auto Entry = Reader->Resolve(At, {}).get();
+            if (Edit.kind_ == ArchiveChangeKind::Put) {
+                const auto Path = QDir(Scratch).filePath("input-" + QString::number(Index++)); if (!Put(Path, Edit.content_)) return "fixture";
+                { QFile Time(Path); if (!Time.open(QIODevice::ReadWrite) || !Time.setFileTime(QDateTime(QDate(2026, 5, 4), QTime(3, 2, 10)), QFileDevice::FileModificationTime)) return "fixture"; }
+                const auto Input = Local->Resolve({LocatorKind::Local, QDir::toNativeSeparators(Path).toStdString()}, {}).get(); if (!Input.HasValue()) return "input";
+                Change.content_ = std::make_shared<ProviderContentSource>(Local, Input.Value());
+                if (Entry.HasValue()) Change.destination_ = {true, Entry.Value().id_.revision_};
+            } else if (Edit.kind_ != ArchiveChangeKind::MakeDirectory) {
+                if (!Entry.HasValue()) return "missing " + QString::fromStdString(Entry.Failure().code_);
+                Change.source_ = Entry.Value().id_;
+            }
+            Changes.push_back(std::move(Change));
+        }
+        auto Session = BeginWcxMutation({}, Root, Reader, Scratch.toStdString(), {}, Context, std::move(Writer), Backend);
+        if (!Session.HasValue()) return QString::fromStdString(Session.Failure().code_);
+        auto Prepared = Session.Value()->Prepare(std::move(Changes), Context); if (!Prepared.HasValue()) return QString::fromStdString(Prepared.Failure().code_);
+        if (BeforeCommit) BeforeCommit();
+        auto Done = Session.Value()->Commit(Context); return Done.HasValue() ? QString{} : QString::fromStdString(Done.Failure().code_);
+    }
+    // 7-Zip's own description of every entry, without its position in the file.
+    QMap<QString, QStringList> Described(const QString& Archive) const {
+        QProcess Process; Process.start(QDir(root_).filePath("../sevenzip-tools/official/7z.exe"), {"l", "-slt", "-sccUTF-8", QDir::toNativeSeparators(Archive)});
+        QMap<QString, QStringList> Out; if (!Process.waitForFinished(60000) || Process.exitCode()) return Out;
+        for (const auto& Block : QString::fromUtf8(Process.readAllStandardOutput()).section("----------", 1).split("\r\n\r\n", Qt::SkipEmptyParts)) {
+            auto Lines = Block.trimmed().split("\r\n"); Lines.removeIf([](const QString& Line) { return Line.startsWith("Offset = ") || Line.startsWith("Volume Index = "); });
+            if (Lines.front().startsWith("Path = ")) Out.insert(Lines.front().mid(7), Lines);
+        }
+        return Out;
+    }
+    int SevenZip(const QStringList& Arguments) const {
+        QProcess Process; Process.start(QDir(root_).filePath("../sevenzip-tools/official/7z.exe"), Arguments);
+        return Process.waitForFinished(120000) ? Process.exitCode() : -1;
+    }
+    static qint64 ServerCopies(const QString& Folder) {
+        const auto Path = QDir(Folder).filePath("metrics.json"); hc::operations::OperationMetrics::Instance().Save(Path, 0);
+        return QJsonDocument::fromJson(Read(Path)).object()["metrics"].toObject()["native.append-from-server"].toObject()["count"].toInteger();
+    }
+private slots:
+    void remoteZipEdit_data() {
+        QTest::addColumn<bool>("OnServer");
+        for (const char* Name : {"delete-first", "delete-middle", "delete-last", "delete-scattered", "delete-folder", "rename-file", "rename-korean", "rename-legacy",
+                 "rename-folder", "rename-streamed", "rename-commented", "rename-times", "batch-rename", "add-file", "add-nested", "make-folder", "replace", "replace-times", "replace-unix", "mixed"})
+            QTest::newRow(Name) << true;
+        // Nothing is left to copy after "delete-all".
+        for (const char* Name : {"delete-all", "setting-off", "small", "apk", "zipx", "encrypted", "signed-jar", "aligned", "orphan-data", "leading-data", "legacy-comment", "recovery-journal", "many-renames"})
+            QTest::newRow(Name) << false;
+    }
+    void remoteZipEdit() {
+        using Kind = ArchiveChangeKind;
+        const auto Share = qEnvironmentVariable("HC_ADS_SMB_ROOT"); if (Share.isEmpty()) QSKIP("Requires a writable SMB fixture root");
+        QFETCH(bool, OnServer); const auto Scenario = QString::fromLatin1(QTest::currentDataTag());
+        QTemporaryDir Remote(QDir(Share).filePath("hc-zip-XXXXXX")), Local; QVERIFY(Remote.isValid() && Local.isValid());
+        auto Entries = RemoteEntries(); const auto Fresh = RandomBytes(150000, 99);
+        const std::map<QString, std::vector<RemoteChange>> Plans{
+            {"delete-first", {{Kind::Remove, "/first.bin"}}}, {"delete-last", {{Kind::Remove, "/last.bin"}}},
+            {"delete-scattered", {{Kind::Remove, "/times.bin"}, {Kind::Remove, "/streamed.bin"}, {Kind::Remove, "/empty.txt"}, {Kind::Remove, "/plain-3.bin"}}},
+            {"delete-folder", {{Kind::Remove, "/folder"}}}, {"rename-file", {{Kind::Rename, "/plain-2.bin", "/moved/other.bin"}}},
+            {"rename-korean", {{Kind::Rename, "/plain-1.bin", QStringLiteral("/새 이름.bin")}}}, {"rename-folder", {{Kind::Rename, "/folder", "/renamed"}}},
+            {"rename-streamed", {{Kind::Rename, "/streamed.bin", "/streamed-2.bin"}}}, {"rename-commented", {{Kind::Rename, QStringLiteral("/자료/보고서.bin"), QStringLiteral("/자료/새 보고서.bin")}}},
+            {"rename-times", {{Kind::Rename, "/times.bin", "/a.bin"}, {Kind::Rename, "/unix.sh", "/b.sh"}, {Kind::Rename, "/hidden.bin", "/c.bin"}}},
+            {"batch-rename", {{Kind::BatchRename, "/plain-0.bin", "/plain-1.bin"}, {Kind::BatchRename, "/plain-1.bin", "/plain-0.bin"}, {Kind::BatchRename, "/folder", "/dir"}}},
+            {"add-file", {{Kind::Put, "/added.bin", {}, Fresh}}}, {"add-nested", {{Kind::Put, "/new/deep/added.txt", {}, "text"}, {Kind::Put, QStringLiteral("/folder/추가.bin"), {}, Fresh}}},
+            {"make-folder", {{Kind::MakeDirectory, "/made"}}}, {"replace", {{Kind::Put, "/plain-4.bin", {}, Fresh}}}, {"replace-times", {{Kind::Put, "/times.bin", {}, Fresh}}}, {"replace-unix", {{Kind::Put, "/unix.sh", {}, Fresh}}},
+            {"mixed", {{Kind::Remove, "/plain-0.bin"}, {Kind::Rename, "/folder", "/moved"}, {Kind::Put, "/added.bin", {}, Fresh}, {Kind::Put, "/first.bin", {}, "short"}, {Kind::MakeDirectory, "/made"}}},
+            {"legacy-comment", {{Kind::Rename, "/plain-1.bin", QStringLiteral("/새 이름.bin")}}},
+        };
+        std::vector<RemoteChange> Changes{{Kind::Remove, "/plain-2.bin"}};
+        if (Plans.contains(Scenario)) Changes = Plans.at(Scenario);
+        auto Name = QString("fixture.zip");
+        if (Scenario == "small") for (auto& E : Entries) E.payload_.truncate(1000);
+        if (Scenario == "apk") Name = "fixture.apk";
+        if (Scenario == "zipx") Name = "fixture.zipx";
+        if (Scenario == "signed-jar") Entries[3].name_ = "META-INF/CERT.SF";
+        if (Scenario == "aligned") Entries[3].localExtra_ = Entries[3].centralExtra_ = remoteZip::Numbers({{2, 0xd935}, {2, 2}, {2, 4}});
+        if (Scenario == "orphan-data") Entries[5].gap_ = RandomBytes(200000, 5);
+        if (Scenario == "legacy-comment") for (auto& E : Entries) if (E.name_ == "plain-1.bin") E.comment_ = QByteArray::fromHex("c7d1b1db");
+        if (Scenario == "many-renames") for (int I = 0; I < 200; ++I) { remoteZip::Entry E; E.name_ = "many/" + QByteArray::number(I); E.payload_ = "x"; Entries.push_back(E); }
+        if (Scenario == "many-renames") Changes = {{Kind::Rename, "/many", "/other"}};
+        const auto Original = Local.filePath(Name);
+        if (Scenario == "encrypted") { QVERIFY(Put(Local.filePath("plain-2.bin"), RandomBytes(2000000, 3)) && Put(Local.filePath("keep.bin"), "keep")); QCOMPARE(SevenZip({"a", "-tzip", "-psecret", Original, Local.filePath("plain-2.bin"), Local.filePath("keep.bin")}), 0); }
+        else QVERIFY(Put(Original, remoteZip::Write(Entries, "archive comment", Scenario == "leading-data" ? RandomBytes(5000, 77) : QByteArray())));
+        if (Scenario == "delete-all" || Scenario == "rename-legacy") {
+            // The decoded legacy name depends on the code page of this computer.
+            auto Backend = MakeApprovedWcxBackend(BuiltinSevenZipOptions()); auto Listed = Backend->Enumerate(Original.toStdString(), false, {}); QVERIFY(Listed.HasValue());
+            auto Page = Listed.Value()->Next(64, {}); QVERIFY(Page.HasValue()); const auto Legacy = "/" + QString::fromStdString(Page.Value().entries_[2].name_);
+            if (Scenario == "rename-legacy") Changes = {{Kind::Rename, Legacy, QStringLiteral("/한글 2.bin")}};
+            if (Scenario == "delete-all") { Changes.clear(); for (const auto& E : Page.Value().entries_) if (!E.name_.starts_with("folder")) Changes.push_back({Kind::Remove, "/" + QString::fromStdString(E.name_)}); Changes.push_back({Kind::Remove, "/folder"}); }
+        }
+        const auto Before = Read(Original); const auto Earlier = Described(Original).keys(); QMap<QString, QStringList> Results[2]; QString Codes[2]; QByteArray Bytes[2];
+        for (const bool Server : {false, true}) {
+            const auto Folder = Remote.filePath(Server ? "server" : "ordinary"), Archive = Folder + "/" + Name; QVERIFY(QDir().mkpath(Folder));
+            QVERIFY(Put(Archive, Before)); QVERIFY(SetFileAttributesW(reinterpret_cast<LPCWSTR>(QDir::toNativeSeparators(Archive).utf16()), FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_ARCHIVE));
+            QTemporaryDir Scratch; auto Context = PasswordContext("secret"); Context.serverSideCopy_ = Server && Scenario != "setting-off";
+            if (Scenario == "recovery-journal") Context.writeCheckpoint_ = [](const WriteRecoveryRecord&, std::optional<std::uint64_t>) -> Result<std::uint64_t> { return std::uint64_t(1); };
+            hc::operations::OperationMetrics::Instance().Reset(true);
+            const auto Plan = std::make_shared<remoteZip::Fault>();
+            const auto Writer = std::make_shared<remoteZip::FaultyWriter>(MakeNativeWritableStorage(LocatorKind::Smb, MakeNativeReadProvider(LocatorKind::Smb)), Plan);
+            Codes[Server] = RemoteEdit(Archive, Scratch.path(), Changes, Context, Writer);
+            const auto Copies = ServerCopies(Local.path());
+            // One session: the result was not built again with the ordinary path.
+            QVERIFY2((Copies > 0) == (Server && OnServer) && (!OnServer || (Plan->sessions_ == 1 && !Plan->aborted_)),
+                qPrintable(QString("%1 server copies, %2 sessions, result '%3'").arg(Copies).arg(Plan->sessions_).arg(Codes[Server])));
+            QCOMPARE(QDir(Folder).entryList(QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot), QStringList{Name});
+            QCOMPARE(GetFileAttributesW(reinterpret_cast<LPCWSTR>(QDir::toNativeSeparators(Archive).utf16())) & FILE_ATTRIBUTE_HIDDEN, DWORD(FILE_ATTRIBUTE_HIDDEN));
+            Bytes[Server] = Read(Archive); if (Codes[Server].isEmpty()) QCOMPARE(SevenZip({"t", "-psecret", QDir::toNativeSeparators(Archive)}), 0);
+            Results[Server] = Described(Archive);
+            // The ordinary path writes a renamed member without its data descriptor.
+            if (Scenario == "rename-streamed") Results[Server]["streamed-2.bin"].replaceInStrings("Characteristics = Descriptor", "Characteristics = ");
+            // A new folder has the time of the edit.
+            for (auto Item = Results[Server].begin(); Item != Results[Server].end(); ++Item)
+                if (!Earlier.contains(Item.key()) && Item->contains("Folder = +")) Item->removeIf([](const QString& Line) { return Line.startsWith("Modified = "); });
+        }
+        QCOMPARE(Codes[1], Codes[0]);
+        if (OnServer) QCOMPARE(Codes[1], QString{});
+        if (!Codes[1].isEmpty()) { QVERIFY(Bytes[1] == Before); return; }
+        QVERIFY(Bytes[1] != Before); QVERIFY(Bytes[1].endsWith("archive comment") || Scenario == "encrypted");
+        QCOMPARE(Results[1].keys(), Results[0].keys());
+        for (const auto& Key : Results[0].keys()) QCOMPARE(Results[1][Key].join('\n'), Results[0][Key].join('\n'));
+        if (Scenario != "delete-all") QVERIFY(!Results[1].isEmpty());
+    }
+    void remoteZipLimits_data() {
+        QTest::addColumn<int>("Entries"); QTest::addColumn<qint64>("Bytes");
+        QTest::newRow("entries-10000") << 10000 << qint64(0);
+        QTest::newRow("entries-70000") << 70000 << qint64(0);
+        QTest::newRow("over-4-gib") << 3 << (Q_INT64_C(1) << 32) + 5000;
+    }
+    // Both limits of the original ZIP format, and requests which do not grow with
+    // the entries. HC_TEST_LARGE_ZIP names a folder of a share and keeps the results.
+    void remoteZipLimits() {
+        QFETCH(int, Entries); QFETCH(qint64, Bytes);
+        const auto Row = QString::fromLatin1(QTest::currentDataTag()); const bool Small = Row == "entries-10000"; const auto Kept = qEnvironmentVariable("HC_TEST_LARGE_ZIP");
+        const auto Share = Small ? qEnvironmentVariable("HC_ADS_SMB_ROOT") : Kept; if (Share.isEmpty()) QSKIP("Requires a writable SMB folder; see HC_TEST_LARGE_ZIP");
+        QTemporaryDir Remote(QDir(Share).filePath("hc-zip-XXXXXX")), Local, Scratch; QVERIFY(Remote.isValid() && Local.isValid() && Scratch.isValid());
+        const auto Archive = Remote.filePath("fixture.zip"), Native = QDir::toNativeSeparators(Archive);
+        if (Bytes) {
+            QVERIFY(Put(Local.filePath("a.bin"), RandomBytes(70000, 1)) && Put(Local.filePath("c.bin"), RandomBytes(80000, 2)));
+            QFile Large(Local.filePath("b.bin")); QVERIFY(Large.open(QIODevice::WriteOnly) && Large.resize(Bytes)); Large.close();
+            QCOMPARE(SevenZip({"a", "-tzip", "-mx0", Native, Local.filePath("a.bin"), Local.filePath("b.bin"), Local.filePath("c.bin")}), 0); QVERIFY(QFile::remove(Large.fileName()));
+        } else {
+            std::vector<remoteZip::Entry> List(size_t(Entries), remoteZip::Entry{});
+            for (int I = 0; I < Entries; ++I) { List[size_t(I)].name_ = QString("file-%1.bin").arg(I, 6, 10, QChar('0')).toLatin1(); List[size_t(I)].payload_ = QByteArray(200, char('a' + I % 26)); }
+            QVERIFY(Put(Archive, remoteZip::Write(List)));
+        }
+        const auto Removed = Bytes ? QString("/a.bin") : QString("/file-000005.bin");
+        OperationContext Context; Context.serverSideCopy_ = true; hc::operations::OperationMetrics::Instance().Reset(true);
+        QCOMPARE(RemoteEdit(Archive, Scratch.path(), {{ArchiveChangeKind::Remove, Removed}}, Context), QString{});
+        const auto Path = Local.filePath("metrics.json"); QVERIFY(hc::operations::OperationMetrics::Instance().Save(Path, 0));
+        const auto Metrics = QJsonDocument::fromJson(Read(Path)).object()["metrics"].toObject();
+        const auto Count = [&](const char* Name) { return Metrics[Name].toObject()["count"].toInteger(); };
+        qInfo().noquote() << Row << "server copies" << Count("native.append-from-server") << "reads" << Count("native.read.io") << "writes" << Count("native.append");
+        QVERIFY(Count("native.append-from-server") > 0 && Count("native.append-from-server") <= 2 + QFileInfo(Archive).size() / (1024 * 1024));
+        // The directory is read in pieces of 1 MiB, never one request for each entry.
+        QVERIFY2(Count("native.read.io") <= 20 + Entries / 1000, qPrintable(QString::number(Count("native.read.io"))));
+        QCOMPARE(SevenZip({"t", Native}), 0); QCOMPARE(int(Described(Archive).size()), Entries - 1);
+        if (!Small) { QVERIFY(QFile::remove(QDir(Kept).filePath(Row + ".zip")) || !QFile::exists(QDir(Kept).filePath(Row + ".zip"))); QVERIFY(QFile::rename(Archive, QDir(Kept).filePath(Row + ".zip"))); }
+    }
+    void remoteZipEditFaults_data() {
+        QTest::addColumn<int>("Fault"); QTest::addColumn<int>("Request"); QTest::addColumn<QString>("Code");
+        using F = remoteZip::Fault::Kind;
+        QTest::newRow("refused-first") << int(F::Refuse) << 0 << QString{}; QTest::newRow("refused-later") << int(F::Refuse) << 1 << QString{};
+        QTest::newRow("mismatch") << int(F::Mismatch) << 0 << QString{};
+        QTest::newRow("disconnected") << int(F::Disconnect) << 1 << QString("win32:64"); QTest::newRow("cancelled") << int(F::Cancel) << 1 << QString("cancelled");
+        QTest::newRow("source-changed") << int(F::None) << 0 << QString("revision-changed");
+    }
+    void remoteZipEditFaults() {
+        const auto Share = qEnvironmentVariable("HC_ADS_SMB_ROOT"); if (Share.isEmpty()) QSKIP("Requires a writable SMB fixture root");
+        QFETCH(int, Fault); QFETCH(int, Request); QFETCH(QString, Code);
+        QTemporaryDir Remote(QDir(Share).filePath("hc-zip-XXXXXX")), Local, Scratch; QVERIFY(Remote.isValid() && Local.isValid() && Scratch.isValid());
+        const auto Archive = Remote.filePath("fixture.zip"); auto Before = remoteZip::Write(RemoteEntries()); QVERIFY(Put(Archive, Before));
+        const auto Plan = std::make_shared<remoteZip::Fault>(); Plan->kind_ = remoteZip::Fault::Kind(Fault); Plan->request_ = Request;
+        OperationContext Context; Context.serverSideCopy_ = true; Context.stopToken_ = Plan->stop_.get_token();
+        const auto Writer = std::make_shared<remoteZip::FaultyWriter>(MakeNativeWritableStorage(LocatorKind::Smb, MakeNativeReadProvider(LocatorKind::Smb)), Plan);
+        const auto Result = RemoteEdit(Archive, Scratch.path(), {{ArchiveChangeKind::Remove, "/plain-0.bin"}, {ArchiveChangeKind::Rename, "/plain-3.bin", "/other.bin"}, {ArchiveChangeKind::Put, "/added.bin", {}, "added"}}, Context, Writer, [&] {
+            if (Code != "revision-changed") return;
+            QFile File(Archive); QVERIFY(File.open(QIODevice::ReadWrite)); QVERIFY(File.seek(100)); QCOMPARE(File.write("changed"), 7); File.close(); Before = Read(Archive);
+        });
+        QVERIFY2(Result == Code, qPrintable(QString("'%1' after %2 requests, %3 sessions, %4 aborted").arg(Result).arg(Plan->requests_).arg(Plan->sessions_).arg(Plan->aborted_)));
+        QVERIFY(Plan->requests_ > Request); if (Code == "revision-changed") QCOMPARE(Plan->sessions_, 1);
+        QCOMPARE(QDir(Remote.path()).entryList(QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot), QStringList{"fixture.zip"});
+        QCOMPARE(QDir(Scratch.path()).entryList({".hc-*"}, QDir::AllEntries | QDir::Hidden | QDir::System), QStringList{});
+        if (!Code.isEmpty()) { QVERIFY(Read(Archive) == Before); return; }
+        // A refusal starts again with the ordinary path.
+        QCOMPARE(Plan->sessions_, 2); QCOMPARE(SevenZip({"t", QDir::toNativeSeparators(Archive)}), 0);
+        const auto Keys = Described(Archive).keys(); QVERIFY(Keys.contains("other.bin") && Keys.contains("added.bin") && !Keys.contains("plain-0.bin") && !Keys.contains("plain-3.bin"));
+    }
     void msiBrowse_data() {
         QTest::addColumn<bool>("External"); QTest::addColumn<bool>("Loose");
         QTest::newRow("embedded") << false << false;
@@ -955,6 +1180,143 @@ private slots:
         QTemporaryDir Last;
         QVERIFY(Backend->ExtractAll(Final.toStdString(), Last.path().toStdString(), Context).HasValue());
         QCOMPARE(Read(Last.filePath("0.bin")), QByteArray("other"));
+    }
+    void zipxShareTransaction_data()
+    {
+        QTest::addColumn<bool>("LocalStage"); QTest::addColumn<bool>("Replace");
+        QTest::newRow("create") << true << false; QTest::newRow("replace") << true << true;
+        QTest::newRow("create-without-local-space") << false << false; QTest::newRow("replace-without-local-space") << false << true;
+    }
+    void zipxShareTransaction()
+    {
+        const auto Share = qEnvironmentVariable("HC_ADS_SMB_ROOT"); if (Share.isEmpty()) QSKIP("Requires a writable SMB fixture root");
+        QFETCH(bool, LocalStage); QFETCH(bool, Replace);
+        const auto Restore = qScopeGuard([] { qunsetenv("HC_ARCHIVE_LOCAL_STAGE"); }); if (!LocalStage) qputenv("HC_ARCHIVE_LOCAL_STAGE", "0");
+        QTemporaryDir Work, Folder, Remote(QDir(Share).filePath("hc-zipx-XXXXXX")); QVERIFY(Work.isValid() && Folder.isValid() && Remote.isValid());
+        auto Backend = MakeApprovedWcxBackend(BuiltinSevenZipOptions()); const auto Context = PasswordContext("secret");
+        const auto Source = Work.filePath("source.zipx"), Next = Work.filePath("next.zipx");
+        for (int I = 0; I < 6; ++I) QVERIFY(Put(Work.filePath(QString("file-%1.bin").arg(I)), RandomBytes(150000 + I * 1000, 40 + I)));
+        SevenZipCreateSettings Settings; Settings.method_ = SevenZipMethod::Copy; Settings.solid_ = ArchiveSolidMode::Off;
+        for (const auto& [Path, Names] : {std::pair{Source, std::vector<std::string>{"file-0.bin", "file-1.bin", "file-2.bin", "file-3.bin", "file-4.bin"}}, {Next, {"file-5.bin", "file-1.bin", "file-2.bin"}}}) {
+            ArchiveUpdate Update{Path.toStdString(), Work.path().toStdString(), Names}; Update.creation_ = ArchiveCreationOptions{5, false, Settings};
+            QVERIFY(Backend->Update(Update, Context).HasValue());
+        }
+        const auto LocalBefore = QDir(QDir::tempPath()).entryList({".hc-volume-*", ".hc-zipx-*"}, QDir::AllEntries | QDir::Hidden);
+        const auto Files = [](const QString& Path) {
+            QMap<QString, QByteArray> Out; for (const auto& Name : QDir(Path).entryList(QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot)) Out[Name] = Read(QDir(Path).filePath(Name)); return Out;
+        };
+        const auto Publish = [&](const QString& Root, const QString& From, const std::function<void()>& Before = {}) -> QString {
+            const auto Final = QDir(Root).filePath("volume.zipx");
+            const auto Kind = Root == Folder.path() ? LocatorKind::Local : LocatorKind::Smb;
+            DestinationExpectation Expected;
+            if (QFileInfo::exists(Final)) Expected = {true, MakeNativeReadProvider(Kind)->Resolve({Kind, QDir::toNativeSeparators(Final).toStdString()}, {}).get().Value().id_.revision_};
+            auto Set = PrepareZipxSet(From, {Kind, QDir::toNativeSeparators(Final).toStdString()}, Expected, 200000, Context);
+            if (!Set.HasValue()) return QString::fromStdString(Set.Failure().code_);
+            if (Before) Before();
+            auto Done = Set.Value()->Commit(Context); if (!Done.HasValue()) return QString::fromStdString(Done.Failure().code_);
+            return Done.Value().cleanupErrors_.empty() ? QString{} : QString::fromStdString(Done.Value().cleanupErrors_.front().code_);
+        };
+        for (const auto& Root : {Folder.path(), Remote.path()}) QCOMPARE(Publish(Root, Source), QString{});
+        auto First = Files(Folder.path()); QCOMPARE(First.size(), 4); QVERIFY(Files(Remote.path()) == First);
+        const auto Names = [&](const QString& Root) {
+            QTemporaryDir Output; const auto Path = QDir::toNativeSeparators(QDir(Root).filePath("volume.zipx")).toStdString(); QStringList Out;
+            if (!Backend->ExtractAll(Path, Output.path().toStdString(), Context).HasValue()) return QStringList{"damaged"};
+            auto Listed = Backend->Enumerate(Path, false, Context); if (!Listed.HasValue()) return QStringList{"unlisted"};
+            auto Page = Listed.Value()->Next(100, Context); if (Page.HasValue()) for (const auto& Entry : Page.Value().entries_) Out << QString::fromStdString(Entry.name_); return Out;
+        };
+        QCOMPARE(Names(Remote.path()), (QStringList{"file-0.bin", "file-1.bin", "file-2.bin", "file-3.bin", "file-4.bin"}));
+        if (Replace) {
+            // A volume in use stops the exchange; the previous set returns.
+            QFile Held(Remote.filePath("volume.zx01"));
+            const auto Handle = CreateFileW(reinterpret_cast<LPCWSTR>(QDir::toNativeSeparators(Held.fileName()).utf16()), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+            QVERIFY(Handle != INVALID_HANDLE_VALUE);
+            const auto Busy = Publish(Remote.path(), Next); CloseHandle(Handle);
+            QCOMPARE(Busy, QString("zipx-publish-rolled-back")); QVERIFY(Files(Remote.path()) == First);
+            // Contents changed after the preparation are not replaced.
+            QByteArray Changed;
+            QCOMPARE(Publish(Remote.path(), Next, [&] { QTest::qWait(20); QFile File(Held.fileName()); if (File.open(QIODevice::ReadWrite) && File.seek(100)) File.write("changed"); File.close(); Changed = Read(Held.fileName()); }), QString("zipx-volume-changed"));
+            auto Expected = First; Expected["volume.zx01"] = Changed; QVERIFY(Files(Remote.path()) == Expected); QVERIFY(Put(Held.fileName(), First["volume.zx01"]));
+            for (const auto& Root : {Folder.path(), Remote.path()}) QCOMPARE(Publish(Root, Next), QString{});
+            const auto Second = Files(Folder.path()); QCOMPARE(Second.size(), 3); QVERIFY(Files(Remote.path()) == Second);
+        }
+        else {
+            // Editing keeps the volume size. Both routes use the same work folder.
+            for (const auto& Root : {Folder.path(), Remote.path()}) {
+                QTemporaryDir Scratch;
+                QCOMPARE(RemoteEdit(QDir(Root).filePath("volume.zipx"), Scratch.path(), {{ArchiveChangeKind::Remove, "/file-1.bin"}, {ArchiveChangeKind::Rename, "/file-2.bin", "/other.bin"}}, Context), QString{});
+                auto Smaller = Backend->Update({QDir::toNativeSeparators(QDir(Root).filePath("volume.zx01")).toStdString(), Work.path().toStdString(), {}, {"file-3.bin"}}, Context);
+                QVERIFY2(Smaller.HasValue(), Smaller.HasValue() ? "" : Smaller.Failure().code_.c_str());
+                auto Kept = Names(Root); Kept.sort(); QCOMPARE(Kept, (QStringList{"file-0.bin", "file-4.bin", "other.bin"}));
+            }
+            QCOMPARE(Files(Remote.path()).keys(), Files(Folder.path()).keys());
+            auto Stopped = Context; std::stop_source Stop; Stop.request_stop(); Stopped.stopToken_ = Stop.get_token(); const auto Kept = Files(Remote.path());
+            QVERIFY(!PrepareZipxSet(Next, {LocatorKind::Smb, QDir::toNativeSeparators(Remote.filePath("new.zipx")).toStdString()}, {}, 200000, Stopped).HasValue());
+            QVERIFY(Files(Remote.path()) == Kept);
+        }
+        QCOMPARE(QDir(QDir::tempPath()).entryList({".hc-volume-*", ".hc-zipx-*"}, QDir::AllEntries | QDir::Hidden), LocalBefore);
+    }
+    // Times the archive operations on a share. Every implementation of one build:
+    // "previous" uses the paths without server-side copies and concurrent files.
+    void archiveShareBenchmark()
+    {
+        using namespace hc::operations;
+        const auto Share = qEnvironmentVariable("HC_ARCHIVE_BENCH_ROOT"), Report = qEnvironmentVariable("HC_ARCHIVE_BENCH_REPORT");
+        if (Share.isEmpty() || Report.isEmpty()) QSKIP("Explicit owned SMB benchmark paths required");
+        const auto Wanted = qEnvironmentVariable("HC_ARCHIVE_BENCH_SCENARIOS", "zip-edit,zip-extract-small,zipx-split").split(',');
+        const auto Implementations = qEnvironmentVariable("HC_ARCHIVE_BENCH_IMPLEMENTATIONS", "previous,current").split(',');
+        const int Repeats = (std::max)(1, qEnvironmentVariableIntValue("HC_ARCHIVE_BENCH_REPEATS"));
+        QTemporaryDir Remote(QDir(Share).filePath("hc-archive-bench-XXXXXX")), Local; QVERIFY(Remote.isValid() && Local.isValid());
+        const auto Backend = MakeApprovedWcxBackend(BuiltinSevenZipOptions()); QJsonArray Results; constexpr int MiB = 1024 * 1024;
+        for (const auto& Scenario : Wanted) {
+            std::vector<remoteZip::Entry> Entries; std::uint64_t Contents = 0;
+            const int Small = qEnvironmentVariableIntValue("HC_ARCHIVE_BENCH_SMALL_FILES");
+            const int Count = Scenario == "zip-extract-small" ? (Small > 0 ? Small : 1500) : Scenario == "zip-edit" ? 50 : 32;
+            for (int I = 0; I < Count; ++I) {
+                remoteZip::Entry E; E.name_ = "folder-" + QByteArray::number(I % 10) + "/file-" + QByteArray::number(I) + ".bin";
+                E.payload_ = RandomBytes(Scenario == "zip-extract-small" ? 4096 + (I * 7919) % 61440 : Scenario == "zip-edit" ? 2 * MiB : 4 * MiB, quint32(I)); Contents += E.payload_.size(); Entries.push_back(std::move(E));
+            }
+            const auto Original = Local.filePath(Scenario + (Scenario == "zipx-split" ? ".zipx" : ".zip")); QVERIFY(Put(Original, remoteZip::Write(Entries))); Entries.clear();
+            for (int Repeat = 0; Repeat < Repeats; ++Repeat) for (const auto& Implementation : Implementations) {
+                const bool Current = Implementation == "current";
+                const auto Folder = Remote.filePath(QString("%1-%2-%3").arg(Scenario, Implementation).arg(Repeat)); QVERIFY(QDir().mkpath(Folder));
+                OperationContext Context; Context.serverSideCopy_ = Current; Context.fileCopyWorkers_ = Current ? 0 : 1; Context.flushFileContents_ = false; QString Failure;
+                const auto Target = Folder + "/" + QFileInfo(Original).fileName();
+                // Copied by another process, so that this client has cached no part of it.
+                if (Scenario == "zip-edit") { QProcess Copy; Copy.start("cmd.exe", {"/c", "copy", "/b", QDir::toNativeSeparators(Original), QDir::toNativeSeparators(Target)}); QVERIFY(Copy.waitForFinished(120000) && !Copy.exitCode()); }
+                const auto Metrics = qEnvironmentVariable("HC_ARCHIVE_BENCH_METRICS"); if (!Metrics.isEmpty()) OperationMetrics::Instance().Reset(true);
+                QTest::qWait(300); WireTraffic Wire(Share); QElapsedTimer Clock; Clock.start();
+                if (Scenario == "zip-edit") { QTemporaryDir Scratch; Failure = RemoteEdit(Target, Scratch.path(), {{ArchiveChangeKind::Remove, "/folder-5/file-25.bin"}}, Context); }
+                else if (Scenario == "zipx-split") {
+                    auto Set = PrepareZipxSet(Original, {LocatorKind::Smb, QDir::toNativeSeparators(Target).toStdString()}, {}, 32 * MiB, Context);
+                    if (!Set.HasValue()) Failure = QString::fromStdString(Set.Failure().code_);
+                    else if (auto Done = Set.Value()->Commit(Context); !Done.HasValue()) Failure = QString::fromStdString(Done.Failure().code_);
+                }
+                else {
+                    const Locator Root{LocatorKind::Archive, QDir::toNativeSeparators(Original).toStdString(), {{"wcx", "/"}}};
+                    auto Reader = MakeWcxReadProvider({}, Root, {}, Backend); auto Listed = Reader->Enumerate(Root, {}).get(); QVERIFY(Listed.HasValue());
+                    FileOperationRequest Request; Request.destination_ = {LocatorKind::Smb, QDir::toNativeSeparators(Folder).toStdString()};
+                    Request.destinationWriter_ = MakeNativeWritableStorage(LocatorKind::Smb, MakeNativeReadProvider(LocatorKind::Smb)); Request.copyOptions_.metadata_ = true;
+                    for (bool End = false; !End;) { auto Page = Listed.Value()->Next(256, {}).get(); QVERIFY(Page.HasValue()); End = Page.Value().end_; for (auto& Entry : Page.Value().entries_) Request.sources_.push_back({std::move(Entry), Reader, {}}); }
+                    JobScheduler Scheduler(std::make_shared<hc::commands::EventHub>(), 1); auto Job = SubmitFileOperation(Scheduler, std::move(Request), Context); QVERIFY(Job.HasValue());
+                    const auto Done = Job.Value().completion_.get(); if (Done.snapshot_.state_ != JobState::Completed) Failure = Done.snapshot_.error_ ? QString::fromStdString(Done.snapshot_.error_->code_) : "incomplete";
+                }
+                const auto Elapsed = Clock.elapsed(); QTest::qWait(300); const auto Bytes = Wire.Taken();
+                if (!Metrics.isEmpty()) QVERIFY(OperationMetrics::Instance().Save(QDir(Metrics).filePath(Scenario + "-" + Implementation + ".json"), Elapsed));
+                QCOMPARE(Failure, QString{});
+                if (Scenario == "zip-edit") { const auto Keys = Described(Target).keys(); QCOMPARE(Keys.size(), 49); QCOMPARE(SevenZip({"t", QDir::toNativeSeparators(Target)}), 0); }
+                if (Scenario == "zipx-split") { auto Listed = Backend->Enumerate(QDir::toNativeSeparators(Target).toStdString(), false, {}); QVERIFY(Listed.HasValue()); auto Page = Listed.Value()->Next(100, {}); QVERIFY(Page.HasValue()); QCOMPARE(int(Page.Value().entries_.size()), Count); }
+                if (Scenario == "zip-extract-small") {
+                    int Files = 0; std::uint64_t Size = 0; QDirIterator It(Folder, QDir::Files | QDir::Hidden, QDirIterator::Subdirectories);
+                    while (It.hasNext()) { It.next(); ++Files; Size += It.fileInfo().size(); } QCOMPARE(Files, Count); QCOMPARE(Size, Contents);
+                }
+                QVERIFY(QDir(Folder).removeRecursively());
+                QJsonObject Row{{"scenario", Scenario}, {"implementation", Implementation}, {"repeat", Repeat + 1}, {"milliseconds", Elapsed}, {"files", Count}, {"bytes", qint64(QFileInfo(Original).size())}};
+                if (Bytes) { Row["sentMiB"] = double(Bytes->sent_) / MiB; Row["receivedMiB"] = double(Bytes->received_) / MiB; }
+                Results.append(Row); qInfo().noquote() << QJsonDocument(Row).toJson(QJsonDocument::Compact);
+                QVERIFY(Put(Report, QJsonDocument(QJsonObject{{"results", Results}}).toJson()));
+            }
+            QFile::remove(Original);
+        }
     }
     void zipxMethods_data()
     {

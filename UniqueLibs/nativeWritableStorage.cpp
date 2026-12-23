@@ -9,7 +9,9 @@
 #include <winternl.h>
 #include "nativeStorageRevision.hpp"
 #include "nativeCopyCapabilities.hpp"
+#include "smbServerCopy.hpp"
 #include "../commonLibs/storage/nativeNetworkError.hpp"
+#include "../commonLibs/storage/nativeNetworkPath.hpp"
 #include <Aclapi.h>
 #include "../commonLibs/Qt/sha256.hpp"
 #include <QScopeGuard>
@@ -424,13 +426,15 @@ namespace hc::storage
                 const std::wstring_view Name(Data.cFileName);
                 const auto Bytes = FileSize(Data.nFileSizeHigh, Data.nFileSizeLow);
                 if (!Name.starts_with(StagePrefix) || !Bytes || Bytes > Size
-                    || !(Data.dwFileAttributes & FILE_ATTRIBUTE_TEMPORARY)
                     || (Data.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_READONLY))
                     || _wcsicmp(Data.cFileName, DestinationName.c_str()) == 0)
                     continue;
                 auto Suffix = Name.substr(StagePrefix.size());
                 const bool Tagged = Suffix.starts_with(Tag);
                 if (Tagged) Suffix.remove_prefix(Tag.size());
+                // A server need not store this attribute, and a stage prepared for
+                // publication has lost it. The tag identifies such a stage.
+                if (!Tagged && !(Data.dwFileAttributes & FILE_ATTRIBUTE_TEMPORARY)) continue;
                 // The GUID-only format has no source identity. Only the complete
                 // matching prefix can prove that its bytes are safe to reuse.
                 if (Suffix.size() != 38 || Suffix.front() != L'{' || Suffix.back() != L'}') continue;
@@ -1598,6 +1602,7 @@ namespace hc::storage
                 if (expectedBytes_ && *expectedBytes_ > uint64_t(INT64_MAX))
                     return Error{ErrorCategory::Unsupported, "native-file-size-range", id_};
                 copyToNewStage_ = Context.copyToNewStage_;
+                if (!sourceHash_ && !checkpoint_) serverCopyKey_ = Context.serverCopyKey_;
                 stageAccess_ = StageAccess;
                 resumeStages_ = std::move(ResumeStages);
                 return resumeStages_.empty() ? initializeStage(Context) : Result<Unit>(Unit{});
@@ -1628,11 +1633,13 @@ namespace hc::storage
                     record_.stageIdentity_ = stageFileIdentity_;
                     if (checkpoint_ && native::NeedsContentIdentity(file_.value_, path_.path_)) record_.stageIdentity_ = "content:writing";
                 }
-                if (expectedBytes_ && !appendedBytes_) {
-                    FILE_ALLOCATION_INFO Allocation{}; Allocation.AllocationSize.QuadPart = LONGLONG(*Context.expectedWriteBytes_);
+                // The server extends the stage itself. A reservation made first is
+                // one more request, and cost more than copying a small file.
+                if (expectedBytes_ && !appendedBytes_ && !serverCopyKey_) {
+                    FILE_ALLOCATION_INFO Allocation{}; Allocation.AllocationSize.QuadPart = LONGLONG(*expectedBytes_); // a resuming context has no size
                     // A single remote write already allocates the payload. An allocation
                     // request of its own adds a round trip before the first byte.
-                    const bool SingleRemoteWrite = destination_.kind_ == LocatorKind::Smb
+                    const bool SingleRemoteWrite = native::ServerLocation(destination_)
                         && *expectedBytes_ <= std::min(Context.nativeCopyBufferBytes_, Context.maxReadBytes_);
                     if (!Context.producingContent_ && !SingleRemoteWrite && !SetFileInformationByHandle(file_.value_, FileAllocationInfo, &Allocation, sizeof(Allocation))) return Failure(GetLastError(), id_);
                 }
@@ -1652,6 +1659,10 @@ namespace hc::storage
                     }
                     resumePath_ = std::move(resumeStages_.back());
                     resumeStages_.pop_back();
+                    const bool Tagged = std::filesystem::path(resumePath_).filename().wstring().size() > StagePrefix.size() + 38;
+                    // A server copy starts again without comparing the stage. Only
+                    // the tag proves that no other job can still need its bytes.
+                    if (serverCopyKey_ && !Tagged) return CopyResumeProgress{false};
                     // Hold the candidate against writes and deletion during
                     // validation and publication. An active stage cannot open.
                     resumeFile_ = Handle(CreateFileW(resumePath_.c_str(), stageAccess_ | GENERIC_READ, FILE_SHARE_READ,
@@ -1664,11 +1675,30 @@ namespace hc::storage
                     }
                     resumeSize_ = FileSize(Info.nFileSizeHigh, Info.nFileSizeLow);
                     if (!resumeSize_ || resumeSize_ > *expectedBytes_ || Info.nNumberOfLinks != 1
-                        || !(Info.dwFileAttributes & FILE_ATTRIBUTE_TEMPORARY)
+                        || (!Tagged && !(Info.dwFileAttributes & FILE_ATTRIBUTE_TEMPORARY))
                         || (Info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_READONLY))
                         || !HasOnlyMainStream(resumePath_)) {
                         resumeFile_.Close();
                         return CopyResumeProgress{false};
+                    }
+                    if (serverCopyKey_) {
+                        // Comparing the stage downloads both files. If the server can
+                        // copy the first bytes, restart there instead. These bytes
+                        // match the source, so a refusal keeps the stage comparable.
+                        const auto Probe = native::CopyOnServer(resumeFile_.value_, serverCopyKey_->bytes_, 0, 0,
+                            std::min<std::uint64_t>(resumeSize_, 64 * 1024), serverLimits_);
+                        LARGE_INTEGER Zero{};
+                        if (Probe.kind_ == native::ServerCopyReply::Kind::Copied
+                            && SetFilePointerEx(resumeFile_.value_, Zero, nullptr, FILE_BEGIN) && SetEndOfFile(resumeFile_.value_)) {
+                            file_ = std::move(resumeFile_); stagePath_ = std::move(resumePath_); resumeStages_.clear();
+                            auto Initialized = initializeStage(Context);
+                            if (!Initialized.HasValue()) { file_.Close(); return Initialized.Failure(); }
+                            return CopyResumeProgress{true, 0};
+                        }
+                        if (Probe.kind_ == native::ServerCopyReply::Kind::Failed && native::IsConnectionError(Probe.error_))
+                            return Failure(Probe.error_, id_);
+                        serverCopyKey_.reset();
+                        if (!SetFilePointerEx(resumeFile_.value_, Zero, nullptr, FILE_BEGIN)) return Failure(GetLastError(), id_);
                     }
                 }
                 const auto Capacity = std::min<std::size_t>(Context.maxReadBytes_, 1024 * 1024);
@@ -1730,6 +1760,85 @@ namespace hc::storage
                 appendedBytes_ += Written;
                 Timing.SetBytes(Written);
                 return Unit{};
+            }
+            Result<ServerCopyStep> AppendFromServer(const ServerCopyKey& Key, std::uint64_t SourceOffset, std::uint64_t Bytes, OperationContext Context) override
+            {
+                using Reply = native::ServerCopyReply::Kind;
+                operations::OperationMetric Timing("native.append-from-server", 0, true);
+                if (const auto Error = Context.Check(id_)) return *Error;
+                if (closed_ || failed_) return Error{ErrorCategory::InvalidRequest, "write-session-closed", id_};
+                if (!Bytes || sourceHash_ || (expectedBytes_ && Bytes > *expectedBytes_ - std::min(*expectedBytes_, appendedBytes_)))
+                    return Error{ErrorCategory::InvalidRequest, "server-copy-range", id_};
+                if (reopenAppend_) {
+                    auto Resumed = resumeAppend();
+                    if (!Resumed.HasValue()) return Resumed.Failure();
+                }
+                if (file_.value_ == INVALID_HANDLE_VALUE) return Error{ErrorCategory::InvalidRequest, "write-session-closed", id_};
+                // Server requests do not move the file pointer, which Append uses.
+                const auto MovePointer = [&] {
+                    LARGE_INTEGER Position{}; Position.QuadPart = LONGLONG(appendedBytes_);
+                    return SetFilePointerEx(file_.value_, Position, nullptr, FILE_BEGIN) != FALSE;
+                };
+                const auto Refuse = [&](bool Remember) -> Result<ServerCopyStep> {
+                    if (Remember && !serverCopied_)
+                        native::servercopy::Refused().Add(std::filesystem::u8path(Key.server_).wstring(), native::ServerName(path_.path_));
+                    if (!MovePointer()) return Failure(GetLastError(), id_);
+                    return ServerCopyStep{};
+                };
+                if (!serverCopied_ && !native::SmbServer(file_.value_)) return Refuse(false);
+                for (bool Adjusted = false;; Adjusted = true) {
+                    const auto Requested = std::min(Bytes, serverRequestBytes_);
+                    // Chunks can reach the stage even if the request reports a failure.
+                    unconfirmedEnd_ = std::max(unconfirmedEnd_, appendedBytes_ + Requested);
+                    const auto Started = std::chrono::steady_clock::now();
+                    const auto Answer = native::CopyOnServer(file_.value_, Key.bytes_, SourceOffset, appendedBytes_, Requested, serverLimits_);
+                    switch (Answer.kind_) {
+                    case Reply::Copied: {
+                        // Keep a request short enough to pause or cancel between two of them.
+                        const auto Elapsed = std::chrono::steady_clock::now() - Started;
+                        if (Elapsed > std::chrono::milliseconds(500)) serverRequestBytes_ = std::max<std::uint64_t>(native::ServerCopyChunkBytes, serverRequestBytes_ / 2);
+                        else if (Elapsed < std::chrono::milliseconds(100)) serverRequestBytes_ = std::min(native::ServerCopyMaximumRequest, serverRequestBytes_ * 2);
+                        appendedBytes_ += Answer.bytes_; serverCopied_ = true;
+                        if (!MovePointer()) { const auto Code = GetLastError(); failed_ = true; return Failure(Code, id_); }
+                        Timing.SetBytes(Answer.bytes_);
+                        return ServerCopyStep{true, Answer.bytes_};
+                    }
+                    case Reply::Limited:
+                        if (Adjusted) return Refuse(false);
+                        serverLimits_.chunks_ = std::min(serverLimits_.chunks_, Answer.maximumChunks_);
+                        serverLimits_.chunkBytes_ = std::min(serverLimits_.chunkBytes_, Answer.maximumChunkBytes_);
+                        serverLimits_.bytes_ = std::min<std::uint64_t>(serverLimits_.bytes_, Answer.maximumBytes_);
+                        break;
+                    case Reply::Refused: return Refuse(Answer.remember_);
+                    case Reply::SourceEnd: return Error{ErrorCategory::StaleRevision, "source-size-changed", id_};
+                    case Reply::Failed:
+                        reopenAppend_ = native::IsConnectionError(Answer.error_);
+                        failed_ = !reopenAppend_;
+                        if (const auto Stop = Context.Check(id_)) return *Stop;
+                        return Failure(Answer.error_, id_);
+                    }
+                }
+            }
+            Result<bool> CheckWritten(const std::vector<WrittenBytes>& Expected, OperationContext Context) override
+            {
+                if (closed_ || failed_ || file_.value_ == INVALID_HANDLE_VALUE) return Error{ErrorCategory::InvalidRequest, "write-session-closed", id_};
+                // The stage handle can only write, and denies replacing this path.
+                const Handle File(CreateFileW(stagePath_.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                    nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
+                if (File.value_ == INVALID_HANDLE_VALUE) return Failure(GetLastError(), id_);
+                std::vector<std::byte> Buffer;
+                for (const auto& Part : Expected)
+                    for (std::size_t Done = 0; Done < Part.bytes_.size();) {
+                        if (const auto Error = Context.Check(id_)) return *Error;
+                        Buffer.resize(std::min<std::size_t>(Part.bytes_.size() - Done, 1024 * 1024));
+                        LARGE_INTEGER Position{}; Position.QuadPart = LONGLONG(Part.offset_ + Done);
+                        DWORD Read = 0;
+                        if (!SetFilePointerEx(File.value_, Position, nullptr, FILE_BEGIN)
+                            || !ReadFile(File.value_, Buffer.data(), DWORD(Buffer.size()), &Read, nullptr)) return Failure(GetLastError(), id_);
+                        if (!Read || !std::equal(Buffer.begin(), Buffer.begin() + Read, Part.bytes_.begin() + std::ptrdiff_t(Done))) return false;
+                        Done += Read;
+                    }
+                return true;
             }
             bool CanProduceContent(OperationContext Context) const override
             {
@@ -2054,19 +2163,24 @@ namespace hc::storage
             }
             Result<Unit> PreparePublication(OperationContext Context, bool RequireReceiptIdentity) override
             {
-                if (expected_.exists_ || checkpoint_ || Context.pinPublishedFile_ || Context.flushFileContents_ || !native::IsRedirectedPath(path_.path_)) return Unit{};
+                // One job publishes its files in order. Metadata requests of a server
+                // would keep the following files waiting if Commit sent them.
+                const bool Redirected = native::IsRedirectedPath(path_.path_);
+                if (expected_.exists_ || checkpoint_ || Context.pinPublishedFile_ || Context.flushFileContents_ || (!Redirected && !native::ServerLocation(destination_))) return Unit{};
                 if (const auto Error = Context.Check(id_)) return *Error;
                 if (closed_ || failed_ || (sourceHash_ && !verified_)) return Error{ErrorCategory::InvalidRequest, "write-session-not-ready", id_};
-                if (preparedStage_) return Unit{};
+                // Commit reopens the stage after a lost connection and prepares it.
+                if (preparedStage_ || retryPublication_) return Unit{};
                 operations::OperationMetric Timing("native.stage.prepare-parallel", 0, true);
                 BY_HANDLE_FILE_INFORMATION Info{};
-                auto Prepared = prepareStage(Info, false, RequireReceiptIdentity);
+                auto Prepared = prepareStage(Info, false, RequireReceiptIdentity || !Redirected);
                 if (Prepared.HasValue()) {
-                    if (parents_ && parents_.use_count() == 1 && parents_->size() >= 4)
+                    if (Redirected && parents_ && parents_.use_count() == 1 && parents_->size() >= 4)
                         parents_->reserve(parents_->size() + 1);
                     preparedStage_ = Info;
+                    return Prepared;
                 }
-                return Prepared;
+                return beforePublicationFailure(Prepared.Failure());
             }
             Result<WriteReceipt> Commit(OperationContext Context) override
             {
@@ -2085,6 +2199,7 @@ namespace hc::storage
                 const bool ContentIdentity = checkpoint_ && native::NeedsContentIdentity(file_.value_, path_.path_);
                 if (preparedStage_) StageInfo = *preparedStage_;
                 else {
+                    operations::OperationMetric Timing("native.commit.prepare", 0, true);
                     auto Prepared = prepareStage(StageInfo, ContentIdentity);
                     if (!Prepared.HasValue()) return beforePublicationFailure(Prepared.Failure());
                 }
@@ -2115,7 +2230,7 @@ namespace hc::storage
                     if (!Saved.HasValue()) return Saved.Failure();
                 }
                 else { auto Saved = checkpoint(WritePhase::Prepared); if (!Saved.HasValue()) return Saved.Failure(); }
-                const auto Renamed = RenameHandle(file_.value_, path_.path_, id_);
+                const auto Renamed = [&] { operations::OperationMetric Timing("native.commit.rename", 0, true); return RenameHandle(file_.value_, path_.path_, id_); }();
                 if (!Renamed.HasValue())
                 {
                     failed_ = true;
@@ -2124,11 +2239,12 @@ namespace hc::storage
                 }
                 closed_ = true;
                 committed_ = true;
+                operations::OperationMetric Confirmation("native.commit.confirm", 0, true);
                 WriteReceipt Receipt{destination_};
                 Receipt.transaction_ = record_.transaction_; Receipt.destinationIdentity_ = record_.stageIdentity_;
                 const auto FinalAttributes = finalAttributes();
                 DWORD ReopenedAttributes = 0;
-                const bool ReleaseWithConfirmation = preparedStage_ && !Context.pinPublishedFile_ && productionDirectory_.empty()
+                const bool ReleaseWithConfirmation = native::IsRedirectedPath(path_.path_) && preparedStage_ && !Context.pinPublishedFile_ && productionDirectory_.empty()
                     && parents_ && parents_.use_count() == 1 && parents_->size() >= 4 && parents_->capacity() > parents_->size();
                 const auto Reopened = ReleaseWithConfirmation ? confirmPreparedFile(StageInfo, ReopenedAttributes)
                     : native::RefreshRenamedHandle(file_.value_, path_.path_, GENERIC_WRITE | FILE_READ_ATTRIBUTES | DELETE, StageInfo, &ReopenedAttributes);
@@ -2147,6 +2263,8 @@ namespace hc::storage
                 FILE_BASIC_INFO Basic{};
                 Basic.FileAttributes = FinalAttributes;
                 // Reapply and verify only if the published attributes are still unconfirmed.
+                // Setting them again also matters without a server policy: NTFS adds
+                // ARCHIVE when a renamed file closes, unless they were set after it.
                 const bool AttributesConfirmed = ReopenedAttributes == FinalAttributes;
                 if (!AttributesConfirmed && !SetFileInformationByHandle(file_.value_, FileBasicInfo, &Basic, sizeof(Basic))) {
                     auto Error = Failure(GetLastError(), id_, destination_.root_); Error.userAction_ = "published-file-metadata";
@@ -2327,7 +2445,7 @@ namespace hc::storage
                     return Error{ErrorCategory::StaleRevision, "copy-resume-stage-unverified", id_};
                 }
                 const auto Size = (uint64_t(Info.nFileSizeHigh) << 32) | Info.nFileSizeLow;
-                if (Size < appendedBytes_ || Size - appendedBytes_ > Unconfirmed || (expectedBytes_ && Size > *expectedBytes_))
+                if (Size < appendedBytes_ || Size > std::max(appendedBytes_ + Unconfirmed, unconfirmedEnd_) || (expectedBytes_ && Size > *expectedBytes_))
                     return Error{ErrorCategory::StaleRevision, "copy-resume-stage-size", id_};
                 // A failed WriteFile may have reached the server. Overwrite the
                 // same chunk from its last confirmed offset, even if EOF advanced.
@@ -2581,6 +2699,13 @@ namespace hc::storage
             Handle resumeFile_;
             std::uint64_t resumeSize_ = 0, resumeCompared_ = 0;
             std::vector<std::byte> resumeBuffer_;
+            std::shared_ptr<const ServerCopyKey> serverCopyKey_;
+            native::ServerCopyLimits serverLimits_;
+            std::uint64_t serverRequestBytes_ = 4 * 1024 * 1024;
+            // End of the largest server request sent so far. A lost response can
+            // leave the stage longer than its confirmed size.
+            std::uint64_t unconfirmedEnd_ = 0;
+            bool serverCopied_ = false;
         };
         std::optional<DWORD> SolidStateDisk(const NativePath& Path, bool RequireNvme = true)
         {
@@ -2619,7 +2744,9 @@ namespace hc::storage
             Result<SupportDecision> Supports(Mutation Operation, Locator At, OperationContext Context) override
             {
                 if (const auto Error = Context.Check(id_)) return *Error;
-                const auto Path = Normalize(At, kind_, id_);
+                // A drive letter and the path of its share can name one volume.
+                const bool Native = At.kind_ == LocatorKind::Local || At.kind_ == LocatorKind::Smb;
+                const auto Path = Normalize(At, Operation == Mutation::Rename && Native ? At.kind_ : kind_, id_);
                 if (!Path.HasValue()) return Path.Failure();
                 if (Operation == Mutation::Recycle) {
                     if (kind_ != LocatorKind::Local || GetDriveTypeW(Path.Value().root_.c_str()) != DRIVE_FIXED)
@@ -2704,7 +2831,7 @@ namespace hc::storage
             }
             std::size_t PreferredCopyWorkers(Locator Source, Locator Destination) const override
             {
-                if (Source.kind_ == LocatorKind::Smb || Destination.kind_ == LocatorKind::Smb) return 8;
+                if (native::ServerLocation(Source) || native::ServerLocation(Destination)) return 8;
                 if (kind_ != LocatorKind::Local || Source.kind_ != LocatorKind::Local || Destination.kind_ != LocatorKind::Local) return 1;
                 const auto From = Normalize(Source, kind_, id_), To = Normalize(Destination, kind_, id_);
                 if (!From.HasValue() || !To.HasValue()) return 1;
@@ -3024,13 +3151,14 @@ namespace hc::storage
             Result<bool> CanRenameTo(Locator From, Locator To, OperationContext Context) override
             {
                 if (const auto Error = Context.Check(id_)) return *Error;
-                if (From.kind_ != kind_ || To.kind_ != kind_) return false;
-                const auto Source = Normalize(From, kind_, id_), Destination = Normalize(To, kind_, id_);
-                if (!Source.HasValue() || !Destination.HasValue()) return false;
-                const auto Parent = std::filesystem::path(Destination.Value().path_).parent_path();
-                const auto SourceParent = std::filesystem::path(Source.Value().path_).parent_path();
-                if (kind_ == LocatorKind::Smb || GetDriveTypeW(Source.Value().root_.c_str()) == DRIVE_REMOTE) {
-                    if (_wcsicmp(Source.Value().root_.c_str(), Destination.Value().root_.c_str()) != 0) return false;
+                if (From.kind_ != kind_) return false;
+                const auto Paths = renamePaths(From, To);
+                if (!Paths.HasValue()) return false;
+                const auto& [Source, Destination] = Paths.Value();
+                const auto Parent = std::filesystem::path(Destination.path_).parent_path();
+                const auto SourceParent = std::filesystem::path(Source.path_).parent_path();
+                if (Source.path_.starts_with(L"\\\\?\\UNC\\") || GetDriveTypeW(Source.root_.c_str()) == DRIVE_REMOTE) {
+                    if (_wcsicmp(Source.root_.c_str(), Destination.root_.c_str()) != 0) return false;
                     // A single share may span volumes. Keep copy/remove when the
                     // server does not supply usable volume identities.
                     const auto Serial = [](const std::wstring& Path) -> DWORD {
@@ -3039,7 +3167,7 @@ namespace hc::storage
                         BY_HANDLE_FILE_INFORMATION Info{};
                         return File.value_ != INVALID_HANDLE_VALUE && GetFileInformationByHandle(File.value_, &Info) ? Info.dwVolumeSerialNumber : 0;
                     };
-                    const auto SourceVolume = Serial(Source.Value().path_);
+                    const auto SourceVolume = Serial(Source.path_);
                     return SourceVolume && SourceVolume == Serial(Parent.native());
                 }
                 // For a move up one level only the intervening directory can be a
@@ -3054,7 +3182,7 @@ namespace hc::storage
                         || !GetVolumeNameForVolumeMountPointW(Mount.data(), Name.data(), DWORD(Name.size()))) return std::wstring{};
                     return std::wstring(Name.data());
                 };
-                const auto SourceVolume = Volume(Source.Value().path_);
+                const auto SourceVolume = Volume(Source.path_);
                 return !SourceVolume.empty() && SourceVolume == Volume(Parent.native());
             }
             Result<Unit> Rename(EntrySnapshot Entry, Locator To, OperationContext Context) override
@@ -3062,15 +3190,14 @@ namespace hc::storage
                 if (Context.mutationScope_) Context.mutationScope_->Clear();
                 if (const auto Error = Context.Check(id_)) return *Error;
                 ReleaseDirectoryPins(Entry, Context);
-                const auto FromPath = Normalize(Entry.locator_, kind_, id_);
-                if (!FromPath.HasValue()) return FromPath.Failure();
-                const auto ToPath = Normalize(To, kind_, id_);
-                if (!ToPath.HasValue()) return ToPath.Failure();
-                auto FromParents = PinParents(FromPath.Value(), id_, Context);
+                const auto Paths = renamePaths(Entry.locator_, To);
+                if (!Paths.HasValue()) return Paths.Failure();
+                const auto& [FromPath, ToPath] = Paths.Value();
+                auto FromParents = PinParents(FromPath, id_, Context);
                 if (!FromParents.HasValue()) return FromParents.Failure();
-                auto ToParents = PinParents(ToPath.Value(), id_, Context);
+                auto ToParents = PinParents(ToPath, id_, Context);
                 if (!ToParents.HasValue()) return ToParents.Failure();
-                Handle File(CreateFileW(FromPath.Value().path_.c_str(), DELETE | FILE_READ_ATTRIBUTES, FILE_SHARE_READ, nullptr,
+                Handle File(CreateFileW(FromPath.path_.c_str(), DELETE | FILE_READ_ATTRIBUTES, FILE_SHARE_READ, nullptr,
                     OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS, nullptr));
                 if (File.value_ == INVALID_HANDLE_VALUE) return Failure(GetLastError(), id_);
                 const bool Link = (Entry.attributes_ & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
@@ -3087,9 +3214,152 @@ namespace hc::storage
                     if (Tag.ReparseTag != IO_REPARSE_TAG_SYMLINK && Tag.ReparseTag != IO_REPARSE_TAG_MOUNT_POINT)
                         return Error{ErrorCategory::Unsupported, "reparse-entry-denied", id_};
                 }
-                return RenameHandle(File.value_, ToPath.Value().path_, id_);
+                auto Renamed = RenameHandle(File.value_, ToPath.path_, id_);
+                if (!Renamed.HasValue() && native::IsConnectionError(Renamed.Failure().code_)) {
+                    // The server can complete a request whose answer is lost.
+                    File.Close();
+                    if (names(ToPath.path_, Info, Context) == true) return Unit{};
+                }
+                return Renamed;
+            }
+            Result<RenameReplacement> ReplaceByRename(EntrySnapshot Entry, Locator To, DestinationExpectation Expected, OperationContext Context) override
+            {
+                if (Context.mutationScope_) Context.mutationScope_->Clear();
+                if (const auto Error = Context.Check(id_)) return *Error;
+                if (!Expected.exists_ || !Expected.revision_) return Error{ErrorCategory::InvalidRequest, "destination-expectation", id_};
+                if (Entry.directory_ || Context.writeCheckpoint_) return RenameReplacement{};
+                operations::OperationMetric Timing("native.replace-by-rename", 0, true);
+                const auto Paths = renamePaths(Entry.locator_, To);
+                if (!Paths.HasValue()) return Paths.Failure();
+                const auto& [FromPath, ToPath] = Paths.Value();
+                // Handles of redirected drives keep the name used to open them.
+                if (native::IsRedirectedPath(FromPath.path_) || native::IsRedirectedPath(ToPath.path_)) return RenameReplacement{};
+                auto FromParents = PinParents(FromPath, id_, Context);
+                if (!FromParents.HasValue()) return FromParents.Failure();
+                auto ToParents = PinParents(ToPath, id_, Context);
+                if (!ToParents.HasValue()) return ToParents.Failure();
+                const auto Open = [](const std::wstring& Path, DWORD Access, DWORD Share) {
+                    return Handle(CreateFileW(Path.c_str(), Access, Share, nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS, nullptr));
+                };
+                Handle Source = Open(FromPath.path_, DELETE | FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES, FILE_SHARE_READ);
+                const bool KeepsTimes = Source.value_ != INVALID_HANDLE_VALUE;
+                if (!KeepsTimes && GetLastError() == ERROR_ACCESS_DENIED) Source = Open(FromPath.path_, DELETE | FILE_READ_ATTRIBUTES, FILE_SHARE_READ);
+                if (Source.value_ == INVALID_HANDLE_VALUE) return Failure(GetLastError(), id_, Entry.locator_.root_);
+                BY_HANDLE_FILE_INFORMATION SourceInfo{}, TargetInfo{};
+                auto Valid = CheckEntry(Source.value_, Entry, id_, &SourceInfo);
+                if (!Valid.HasValue()) return Valid.Failure();
+                Handle Target = Open(ToPath.path_, DELETE | FILE_READ_ATTRIBUTES, FILE_SHARE_READ);
+                if (Target.value_ == INVALID_HANDLE_VALUE) {
+                    const auto Code = GetLastError();
+                    // The source handle alone denies a second one for deletion.
+                    if (Code == ERROR_SHARING_VIOLATION && names(ToPath.path_, SourceInfo, Context) == true) {
+                        if (SourceInfo.nNumberOfLinks > 1) return RenameReplacement{};
+                        return Error{ErrorCategory::InvalidRequest, "destination-is-source", id_, Entry.id_};
+                    }
+                    return Failure(Code, id_, To.root_);
+                }
+                EntrySnapshot Existing; Existing.locator_ = To;
+                Existing.id_ = {id_, {}, IdentityScope::NavigationSession, Expected.revision_};
+                Valid = CheckEntry(Target.value_, Existing, id_, &TargetInfo);
+                if (!Valid.HasValue()) return Valid.Failure();
+                // The staged copy decides about readonly and unidentified files.
+                // Two links of one file have the same identity, which this rename needs
+                // to find out what a server completed.
+                if ((TargetInfo.dwFileAttributes & FILE_ATTRIBUTE_READONLY) || !identified(SourceInfo) || !identified(TargetInfo)
+                    || Identity(SourceInfo) == Identity(TargetInfo)) return RenameReplacement{};
+                const auto BackupPath = TemporaryName(std::filesystem::path(ToPath.path_).parent_path().wstring(), L"backup");
+                if (const auto Error = Context.Check(id_)) return *Error;
+
+                const auto Restore = [&]() -> std::optional<Error> {
+                    auto Restored = RenameHandle(Target.value_, ToPath.path_, id_);
+                    if (!Restored.HasValue() && native::IsConnectionError(Restored.Failure().code_)) {
+                        // A handle does not survive a disconnect. Use the names again.
+                        Target.Close();
+                        if (names(ToPath.path_, TargetInfo, Context) == true) return {};
+                        if (names(BackupPath, TargetInfo, Context) == true) {
+                            Target = Open(BackupPath, DELETE | FILE_READ_ATTRIBUTES, FILE_SHARE_READ);
+                            if (Target.value_ != INVALID_HANDLE_VALUE) Restored = RenameHandle(Target.value_, ToPath.path_, id_);
+                        }
+                    }
+                    if (Restored.HasValue()) return {};
+                    // Distinct from a connection error: a retry would take the
+                    // free name and leave the backup behind without a report.
+                    auto Error = Restored.Failure(); Error.code_ = "backup-restore-failed"; Error.retryable_ = false;
+                    Error.nativePath_ = To.root_; Error.userAction_ = "preserved-backup:" + Utf8(BackupPath);
+                    return Error;
+                };
+                const auto BackedUp = RenameHandle(Target.value_, BackupPath, id_);
+                if (!BackedUp.HasValue()) {
+                    auto Error = BackedUp.Failure(); Error.nativePath_ = To.root_;
+                    if (native::IsConnectionError(Error.code_)) if (const auto Lost = Restore()) return *Lost;
+                    return Error;
+                }
+                auto Renamed = RenameHandle(Source.value_, ToPath.path_, id_);
+                if (!Renamed.HasValue()) {
+                    const auto Code = Renamed.Failure().code_;
+                    const bool Disconnected = native::IsConnectionError(Code);
+                    if (Disconnected) Source.Close();
+                    if (!Disconnected || names(ToPath.path_, SourceInfo, Context) != true) {
+                        if (const auto Lost = Restore()) return *Lost;
+                        if (Code == "win32:" + std::to_string(ERROR_NOT_SAME_DEVICE)) return RenameReplacement{};
+                        return Renamed.Failure();
+                    }
+                }
+                RenameReplacement Replaced{true};
+                if (KeepsTimes && Source.value_ != INVALID_HANDLE_VALUE) {
+                    // The file system can give the new file the creation time of
+                    // the replaced one (name tunneling).
+                    FILE_BASIC_INFO Times{};
+                    Times.CreationTime.QuadPart = LONGLONG(native::FileTimeTicks(SourceInfo.ftCreationTime));
+                    SetFileInformationByHandle(Source.value_, FileBasicInfo, &Times, sizeof(Times));
+                }
+                Source.Close();
+                const auto Deleted = DeleteHandle(Target.value_, id_);
+                if (!Deleted.HasValue()) {
+                    auto Error = Deleted.Failure(); Error.userAction_ = "preserved-backup:" + Utf8(BackupPath);
+                    Replaced.cleanupErrors_.push_back(std::move(Error));
+                    Replaced.preservedArtifacts_.push_back({To.kind_, Utf8(BackupPath)});
+                }
+                return Replaced;
             }
         private:
+            // Both ends of a rename, named through one share. Windows treats Z: and
+            // the share behind it as different devices.
+            Result<std::pair<NativePath, NativePath>> renamePaths(const Locator& From, const Locator& To) const
+            {
+                auto Source = Normalize(From, kind_, id_);
+                if (!Source.HasValue()) return Source.Failure();
+                auto Target = Normalize(To, To.kind_ == LocatorKind::Smb ? LocatorKind::Smb : LocatorKind::Local, id_);
+                if (!Target.HasValue()) return Target.Failure();
+                if (_wcsicmp(Source.Value().root_.c_str(), Target.Value().root_.c_str())) {
+                    const auto UseShare = [&](NativePath& Path) {
+                        if (native::IsRedirectedPath(Path.path_)) return;
+                        const auto Unc = native::UncPath(Path.path_);
+                        if (!Unc.starts_with(L"\\\\")) return;
+                        auto Converted = Normalize({LocatorKind::Smb, Utf8(Unc)}, LocatorKind::Smb, id_);
+                        if (Converted.HasValue()) Path = std::move(Converted.Value());
+                    };
+                    UseShare(Source.Value()); UseShare(Target.Value());
+                }
+                return std::pair{std::move(Source.Value()), std::move(Target.Value())};
+            }
+            static bool identified(const BY_HANDLE_FILE_INFORMATION& Info) { return Info.nFileIndexHigh || Info.nFileIndexLow; }
+            // Does this path name the file described by Info? No value if a lost
+            // connection does not return within a short time.
+            static std::optional<bool> names(const std::wstring& Path, const BY_HANDLE_FILE_INFORMATION& Info, const OperationContext& Context)
+            {
+                for (unsigned Attempt = 0;; ++Attempt) {
+                    Handle File(CreateFileW(Path.c_str(), FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                        nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS, nullptr));
+                    BY_HANDLE_FILE_INFORMATION Found{};
+                    if (File.value_ != INVALID_HANDLE_VALUE && GetFileInformationByHandle(File.value_, &Found))
+                        return identified(Info) && Identity(Found) == Identity(Info);
+                    const auto Code = GetLastError();
+                    if (Code == ERROR_FILE_NOT_FOUND) return false;
+                    if (!native::IsConnectionError(Code) || Attempt == 3 || Context.stopToken_.stop_requested()) return {};
+                    std::this_thread::sleep_for(std::chrono::milliseconds(250u << Attempt));
+                }
+            }
             LocatorKind kind_;
             ProviderId id_;
             std::shared_ptr<IStorageProvider> reader_;

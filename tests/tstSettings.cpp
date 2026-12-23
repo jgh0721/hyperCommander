@@ -282,18 +282,26 @@ private slots:
         QVERIFY(Reload.Read(Section::Options).toObject()["renameOnSlowClick"].toBool());
         QCOMPARE(Bytes(Reload.FileName()), Broken);
     }
-    void delayedFileWritesSetting()
+    void fileWriteSettings_data()
     {
+        QTest::addColumn<QString>("Key");
+        QTest::newRow("delayed-writes") << "delayedFileWrites";
+        QTest::newRow("server-side-copy") << "serverSideCopy";
+    }
+    void fileWriteSettings()
+    {
+        QFETCH(QString, Key);
         QTemporaryDir Directory; Repository Settings(Directory.path());
-        QVERIFY(Settings.Read(Section::Options).toObject()["delayedFileWrites"].toBool(true));
-        auto Options=Settings.Read(Section::Options).toObject(); Options["delayedFileWrites"]=false;
+        QVERIFY(hc::defaults::DefaultValue("options/" + Key).toBool());
+        QVERIFY(Settings.Read(Section::Options).toObject()[Key].toBool(true));
+        auto Options=Settings.Read(Section::Options).toObject(); Options[Key]=false;
         Settings.BeginEdit(); QVERIFY(Settings.Put(Section::Options,Options)); Settings.DiscardEdit();
-        QVERIFY(Settings.Read(Section::Options).toObject()["delayedFileWrites"].toBool(true));
+        QVERIFY(Settings.Read(Section::Options).toObject()[Key].toBool(true));
         QVERIFY(Settings.Put(Section::Options,Options)); Repository Reload(Directory.path());
-        QVERIFY(!Reload.Read(Section::Options).toObject()["delayedFileWrites"].toBool(true));
-        Reload.BeginEdit(); Options["delayedFileWrites"]="false"; QVERIFY(Reload.Put(Section::Options,Options)); QVERIFY(!Reload.Commit()); Reload.DiscardEdit();
-        Options["delayedFileWrites"]=true; QVERIFY(Reload.Put(Section::Options,Options));
-        Repository On(Directory.path()); QVERIFY(On.Read(Section::Options).toObject()["delayedFileWrites"].toBool(false));
+        QVERIFY(!Reload.Read(Section::Options).toObject()[Key].toBool(true));
+        Reload.BeginEdit(); Options[Key]="false"; QVERIFY(Reload.Put(Section::Options,Options)); QVERIFY(!Reload.Commit()); Reload.DiscardEdit();
+        Options[Key]=true; QVERIFY(Reload.Put(Section::Options,Options));
+        Repository On(Directory.path()); QVERIFY(On.Read(Section::Options).toObject()[Key].toBool(false));
     }
     void laboratoryProgressSetting()
     {

@@ -1,6 +1,7 @@
 ﻿#pragma once
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -157,6 +158,13 @@ namespace hc::storage
         virtual ~MutationScope() = default;
         virtual void Clear() = 0;
     };
+    // Identifies an open source file to its server. Valid while the stream which
+    // issued it stays open, and only for requests on the same server session.
+    struct ServerCopyKey
+    {
+        std::array<std::byte, 24> bytes_{};
+        std::string server_;
+    };
     struct CopyResumeSource
     {
         Locator locator_;
@@ -178,6 +186,11 @@ namespace hc::storage
         std::optional<std::uint64_t> expectedWriteBytes_;
         // Only native file transfers with a pinned, seekable source may reuse a stage.
         std::optional<CopyResumeSource> copyResumeSource_;
+        // Files on one server may be copied by that server. Off unless the caller
+        // read the user's setting; never applies to verified or paced copies.
+        bool serverSideCopy_ = false;
+        // The writer may expect AppendFromServer with this key. A hint only.
+        std::shared_ptr<const ServerCopyKey> serverCopyKey_;
         // Applies to final payload and alternate streams at each commit.
         bool flushFileContents_ = true;
         WriteCheckpoint writeCheckpoint_;
@@ -376,6 +389,9 @@ namespace hc::storage
         virtual ReadAccess Access() const { return ReadAccess::Unknown; }
         virtual Task<ReadChunk> Read(std::size_t MaxBytes, OperationContext Context) = 0;
         virtual Task<Unit> Seek(std::uint64_t Offset, OperationContext Context) = 0;
+        // A key which lets the server of this file copy it to Destination without
+        // sending the bytes to this computer. No value: use Read. Never an error.
+        virtual std::shared_ptr<const ServerCopyKey> RequestServerCopyKey(const Locator&, OperationContext) { return {}; }
     };
     struct PresentationColumn { std::string key_, title_, valueKey_; std::uint32_t flags_ = 0; };
     struct ProducedContent

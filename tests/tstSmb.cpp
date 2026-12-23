@@ -7514,9 +7514,12 @@ private slots:
           QVERIFY(selectSettingsPage(Dialog, "파일 작업"));
           auto* Tabs = Dialog.findChild<QTabWidget*>("hc.settings.fileOperationsTabs"); QVERIFY(Tabs); Tabs->setCurrentIndex(1);
           auto* Toggle=Dialog.findChild<QCheckBox*>("hc.settings.delayedFileWrites"); QVERIFY(Toggle && Toggle->isVisible() && Toggle->isChecked());
-          QVERIFY(SaveR9Dialog(Dialog,"r23-file-writes-default-on")); Toggle->setChecked(false); QVERIFY(Dialog.SaveSettings());
+          QVERIFY(SaveR9Dialog(Dialog,"r23-file-writes-default-on")); Toggle->setChecked(false);
+          auto* Server=Dialog.findChild<QCheckBox*>("hc.settings.serverSideCopy"); QVERIFY(Server && Server->isVisible() && Server->isChecked()); Server->setChecked(false);
+          QVERIFY(Dialog.SaveSettings());
           QVERIFY(SaveR9Dialog(Dialog,"r23-file-writes-forced-on")); Dialog.accept(); }
         QVERIFY(!Settings.CommittedObject()["options"].toObject()["delayedFileWrites"].toBool(true));
+        QVERIFY(!Settings.CommittedObject()["options"].toObject()["serverSideCopy"].toBool(true));
         { Repository Reload(QFileInfo(Settings.FileName()).absolutePath()); QVERIFY(!Reload.Read(Section::Options).toObject()["delayedFileWrites"].toBool(true)); }
         QTemporaryDir Directory; QVERIFY(Directory.isValid());
         const auto SourcePath=Directory.filePath("source.bin"); const QByteArray Payload(128*1024,'Q');

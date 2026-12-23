@@ -1709,6 +1709,7 @@ namespace hc::defaults
                  { "copyPattern",             "*" },
                  { "copySpeedMiB",            0 },
                  { "delayedFileWrites",       true },
+                 { "serverSideCopy",          true },
                  { "jobDetailed",             false },
                  { "jobGraphAxis",            "progress" },
                  { "jobCloseOnSuccess",       true },

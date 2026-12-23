@@ -25,6 +25,7 @@
 #include "storageProviders.hpp"
 #include "commonLibs/operations/itemOutcomeStore.hpp"
 #include "commonLibs/operations/writeRecovery.hpp"
+#include "commonLibs/storage/nativeNetworkPath.hpp"
 #include <QtConcurrent>
 #include <QStandardPaths>
 #include <QTreeWidget>
@@ -62,6 +63,14 @@ using namespace hc::storage;
 
 namespace
 {
+    // 화면에서 시작한 작업의 쓰기 방식. 설정을 읽지 않는 호출자는 기본값(강제 저장, 서버 측 복사 꺼짐)을 쓴다.
+    void ApplyWriteSettings(hc::storage::OperationContext& Context)
+    {
+        const auto Options = hc::settings::AppSettings().CommittedObject()["options"].toObject();
+        const auto Enabled = [&](const char* Key) { return Options[QLatin1String(Key)].toBool(hc::defaults::DefaultValue(QStringLiteral("options/") + QLatin1String(Key)).toBool()); };
+        Context.flushFileContents_ = !Enabled("delayedFileWrites");
+        Context.serverSideCopy_ = Enabled("serverSideCopy");
+    }
     enum ManagerTab { IncompleteTab, DeferredTab, ResponseTab, HistoryTab };
     constexpr int managerWideWidth = 900;
     class FileProgressDialog final : public QDialog
@@ -780,10 +789,12 @@ Result<JobHandle> FileJobUi::Submit(FileOperationRequest Request, OperationConte
     Request.calculateSizeBefore_ = hc::settings::AppSettings().CommittedObject()["options"].toObject()["folderSizeBeforeOperations"].toBool(hc::defaults::DefaultValue("options/folderSizeBeforeOperations").toBool());
     Request.deleteWhileListing_ = !Request.calculateSizeBefore_ || hc::settings::AppSettings().CommittedObject()["options"].toObject()["deleteWhileListing"].toBool(hc::defaults::DefaultValue("options/deleteWhileListing").toBool());
     Context.providerInteractions_ = true;
-    const bool RemoteCopy = Request.destination_.kind_ == LocatorKind::Smb || Request.selectionRoot_.kind_ == LocatorKind::Smb
-        || std::ranges::any_of(Request.sources_, [](const auto& Source) { return Source.entry_.locator_.kind_ == LocatorKind::Smb; });
-    if (Request.operation_ == hc::operations::FileOperation::Copy
-        && (RemoteCopy || (Request.selection_ && Request.selectionRoot_.kind_ == LocatorKind::Local && Request.destination_.kind_ == LocatorKind::Local))
+    // 드라이브 문자로 연결한 공유도 UNC 경로와 같은 작업자 수를 쓴다.
+    const bool RemoteCopy = hc::storage::native::ServerLocation(Request.destination_) || hc::storage::native::ServerLocation(Request.selectionRoot_)
+        || std::ranges::any_of(Request.sources_, [](const auto& Source) { return hc::storage::native::ServerLocation(Source.entry_.locator_); });
+    const bool Copying = Request.operation_ == hc::operations::FileOperation::Copy;
+    if ((Copying || Request.operation_ == hc::operations::FileOperation::Move)
+        && (RemoteCopy || (Copying && Request.selection_ && Request.selectionRoot_.kind_ == LocatorKind::Local && Request.destination_.kind_ == LocatorKind::Local))
         && !hc::settings::AppSettings().CommittedObject()["options"].toObject()["enableJobRecovery"].toBool(hc::defaults::DefaultValue("options/enableJobRecovery").toBool()))
         Context.fileCopyWorkers_ = 0;
     // 로컬 폴더 복사·이동은 폴더 단위 병렬 엔진이 처리한다. 작업 복구를 켜면
@@ -791,7 +802,7 @@ Result<JobHandle> FileJobUi::Submit(FileOperationRequest Request, OperationConte
     if ((Request.operation_ == hc::operations::FileOperation::Copy || Request.operation_ == hc::operations::FileOperation::Move)
         && !hc::settings::AppSettings().CommittedObject()["options"].toObject()["enableJobRecovery"].toBool(hc::defaults::DefaultValue("options/enableJobRecovery").toBool()))
         Context.fileTransferWorkers_ = 0;
-    Context.flushFileContents_ = !hc::settings::AppSettings().CommittedObject()["options"].toObject()["delayedFileWrites"].toBool(hc::defaults::DefaultValue("options/delayedFileWrites").toBool());
+    ApplyWriteSettings(Context);
     if (closing_) return Error{ErrorCategory::Cancelled, "window-closing"};
     const auto Label = Request.sources_.empty() ? Request.destination_.root_ : Request.sources_.front().entry_.name_;
     const auto Operation = Request.operation_;
@@ -842,7 +853,7 @@ Result<JobHandle> FileJobUi::Submit(FileOperationRequest Request, OperationConte
 Result<JobHandle> FileJobUi::Submit(ArchiveOperationRequest Request, OperationContext Context, bool Deferred, bool Background, bool ShowForeground)
 {
     Context.providerInteractions_ = true;
-    Context.flushFileContents_ = !hc::settings::AppSettings().CommittedObject()["options"].toObject()["delayedFileWrites"].toBool(hc::defaults::DefaultValue("options/delayedFileWrites").toBool());
+    ApplyWriteSettings(Context);
     if (closing_) return Error{ErrorCategory::Cancelled, "window-closing"};
     const auto Label = !Request.renameNames_.empty()
         ? tr("압축 내부 다중 이름 변경 · %1개").arg(Request.renameNames_.size()).toStdString()
@@ -871,7 +882,7 @@ Result<JobHandle> FileJobUi::Submit(MoveOperationRequest Request, OperationConte
         beforeMutation_(Paths);
     }
     Context.providerInteractions_ = true;
-    Context.flushFileContents_ = !hc::settings::AppSettings().CommittedObject()["options"].toObject()["delayedFileWrites"].toBool(hc::defaults::DefaultValue("options/delayedFileWrites").toBool());
+    ApplyWriteSettings(Context);
     if (closing_) return Error{ErrorCategory::Cancelled, "window-closing"};
     const auto Label = Request.sources_.empty() ? Request.destination_.root_ : Request.sources_.front().name_;
     const auto Destination = DisplayPath(Serialize(Request.destination_));
@@ -889,7 +900,7 @@ Result<JobHandle> FileJobUi::Submit(MoveOperationRequest Request, OperationConte
 Result<JobHandle> FileJobUi::Submit(PreparedJob Job, const QString& Label, PreparedRetry Retry, std::function<void(const std::string&)> Resubmitted, bool Background, bool ShowForeground)
 {
     Job.request_.operation_.providerInteractions_ = true;
-    Job.request_.operation_.flushFileContents_ = !hc::settings::AppSettings().CommittedObject()["options"].toObject()["delayedFileWrites"].toBool(hc::defaults::DefaultValue("options/delayedFileWrites").toBool());
+    ApplyWriteSettings(Job.request_.operation_);
     if (closing_) return Error{ErrorCategory::Cancelled, "window-closing"};
     Job.request_.metadata_.label_ = Label.toStdString();
     const auto Presentation = Job.request_.metadata_.kind_;
@@ -1243,7 +1254,7 @@ void FileJobUi::retryJob(const std::string& Id)
     // A new user action gets a fresh cancellation/deadline, with the original
     // immutable source identity. Destination conflicts are asked again.
     Context.stopToken_ = {}; Context.deadline_ = std::chrono::steady_clock::time_point::max();
-    Context.flushFileContents_ = !hc::settings::AppSettings().CommittedObject()["options"].toObject()["delayedFileWrites"].toBool(hc::defaults::DefaultValue("options/delayedFileWrites").toBool());
+    ApplyWriteSettings(Context);
     Request.conflict_ = ConflictPolicy::Ask; Request.correlationId_.clear();
     managerRetry_->setEnabled(false);
     preparingRetry_ = Id; updateManagerSelection(&Original.snapshot_);

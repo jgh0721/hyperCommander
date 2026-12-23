@@ -10,7 +10,7 @@ void Put16(QByteArray& B, qsizetype At, uint16_t V) { qToLittleEndian<quint16>(V
 void Put32(QByteArray& B, qsizetype At, uint32_t V) { qToLittleEndian<quint32>(V, B.data() + At); }
 void Put64(QByteArray& B, qsizetype At, uint64_t V) { qToLittleEndian<quint64>(V, B.data() + At); }
 Error Bad() { return Failure("zip-metadata-layout", ErrorCategory::Unsupported); }
-QByteArray Read(QFile& File, uint64_t At, qsizetype Size) {
+template<class Source> QByteArray Read(Source& File, uint64_t At, qsizetype Size) {
     if (At > uint64_t(File.size()) || Size < 0 || uint64_t(Size) > uint64_t(File.size()) - At || !File.seek(qint64(At))) return {};
     return File.read(Size);
 }
@@ -133,7 +133,28 @@ Result<Unit> Relocate(Record& R) {
     return Unit{};
 }
 struct Directory { std::vector<Record> records_; QByteArray comment_; uint64_t central_ = 0; };
-Result<Directory> Parse(QFile& File, OperationContext Context, const std::vector<uint64_t>& Disks = {0}) {
+// The local header of a record whose central fields are known.
+template<class Source> Result<Unit> ReadLocal(Source& File, Record& R, uint64_t Central) {
+    R.local_ = Read(File, R.offset_, 30);
+    if (R.local_.size() != 30 || U32(R.local_, 0) != 0x04034b50 || U16(R.local_, 6) != U16(R.central_, 8) || U16(R.local_, 8) != U16(R.central_, 10)) return Bad();
+    const auto LN = U16(R.local_, 26), LE = U16(R.local_, 28); const auto Local = Read(File, R.offset_ + 30, qsizetype(LN) + LE);
+    if (Local.size() != qsizetype(LN) + LE || Local.first(LN) != R.name_) return Bad();
+    R.localExtra_ = Local.mid(LN); if (!Fields(R.localExtra_).HasValue()) return Bad();
+    R.data_ = R.offset_ + 30 + LN + LE; if (R.data_ > Central || R.packed_ > Central - R.data_) return Bad();
+    return Unit{};
+}
+QByteArray EndRecords(uint64_t Count, uint64_t Central, uint64_t Size, const QByteArray& Comment) {
+    QByteArray Out;
+    if (Count >= UINT16_MAX || Size >= UINT32_MAX || Central >= UINT32_MAX) {
+        Out = QByteArray(56 + 20, 0); Put32(Out, 0, 0x06064b50); Put64(Out, 4, 44); Put16(Out, 12, 45); Put16(Out, 14, 45); Put64(Out, 24, Count); Put64(Out, 32, Count); Put64(Out, 40, Size); Put64(Out, 48, Central);
+        Put32(Out, 56, 0x07064b50); Put64(Out, 64, Central + Size); Put32(Out, 72, 1);
+    }
+    QByteArray End(22, 0); Put32(End, 0, 0x06054b50); Put16(End, 8, uint16_t(std::min<uint64_t>(Count, UINT16_MAX))); Put16(End, 10, uint16_t(std::min<uint64_t>(Count, UINT16_MAX))); Put32(End, 12, uint32_t(std::min<uint64_t>(Size, UINT32_MAX))); Put32(End, 16, uint32_t(std::min<uint64_t>(Central, UINT32_MAX))); Put16(End, 20, uint16_t(Comment.size()));
+    return Out + End + Comment;
+}
+// Without Locals only the directory is read. data_ is then a lower bound, and
+// local_ and localExtra_ stay empty until ReadLocal.
+template<class Source> Result<Directory> Parse(Source& File, OperationContext Context, const std::vector<uint64_t>& Disks = {0}, bool Locals = true) {
     // Joined split input retains its four-byte spanning marker. Resolve every
     // disk-relative position before subjecting it to the normal layout checks.
     const auto Absolute = [&](uint32_t Disk, uint64_t Offset) {
@@ -173,12 +194,9 @@ Result<Directory> Parse(QFile& File, OperationContext Context, const std::vector
         }
         R.offset_ = Absolute(U16(R.central_, 34), R.offset_);
         if (!OffsetOk || !PackedOk || R.offset_ >= Central) return Bad();
-        R.local_ = Read(File, R.offset_, 30);
-        if (R.local_.size() != 30 || U32(R.local_, 0) != 0x04034b50 || U16(R.local_, 6) != U16(R.central_, 8) || U16(R.local_, 8) != U16(R.central_, 10)) return Bad();
-        const auto LN = U16(R.local_, 26), LE = U16(R.local_, 28); const auto Local = Read(File, R.offset_ + 30, qsizetype(LN) + LE);
-        if (Local.size() != qsizetype(LN) + LE || Local.first(LN) != R.name_) return Bad();
-        R.localExtra_ = Local.mid(LN); auto LocalFields = Fields(R.localExtra_); if (!LocalFields.HasValue()) return Bad();
-        R.data_ = R.offset_ + 30 + LN + LE; if (R.data_ > Central || R.packed_ > Central - R.data_) return Bad();
+        if (Locals) { auto Done = ReadLocal(File, R, Central); if (!Done.HasValue()) return Done.Failure(); }
+        else { R.data_ = R.offset_ + 30 + N; if (R.data_ > Central || R.packed_ > Central - R.data_) return Bad(); }
+        auto LocalFields = Fields(R.localExtra_); if (!LocalFields.HasValue()) return Bad();
         std::optional<uint16_t> Alignment, Kind;
         for (const auto* List : {&Extras.Value(), &LocalFields.Value()}) {
             bool Seen = false;
@@ -319,14 +337,7 @@ Result<Unit> Restore(Archive& Original, Archive& Fresh, const QString& Path, con
         if (!Relocate(R).HasValue()) return Bad();
         if (!Write(R.central_) || !Write(R.name_) || !Write(R.extra_) || !Write(R.comment_)) return Shared->Result(E_FAIL);
     }
-    const auto Size = uint64_t(Output.pos()) - Central, Count = uint64_t(B.Value().records_.size());
-    const bool Zip64 = Count >= UINT16_MAX || Size >= UINT32_MAX || Central >= UINT32_MAX;
-    if (Zip64) {
-        const auto At = uint64_t(Output.pos()); QByteArray End(56, 0); Put32(End, 0, 0x06064b50); Put64(End, 4, 44); Put16(End, 12, 45); Put16(End, 14, 45); Put64(End, 24, Count); Put64(End, 32, Count); Put64(End, 40, Size); Put64(End, 48, Central);
-        QByteArray Locator(20, 0); Put32(Locator, 0, 0x07064b50); Put64(Locator, 8, At); Put32(Locator, 16, 1); if (!Write(End) || !Write(Locator)) return Shared->Result(E_FAIL);
-    }
-    QByteArray End(22, 0); Put32(End, 0, 0x06054b50); Put16(End, 8, uint16_t(std::min<uint64_t>(Count, UINT16_MAX))); Put16(End, 10, uint16_t(std::min<uint64_t>(Count, UINT16_MAX))); Put32(End, 12, uint32_t(std::min<uint64_t>(Size, UINT32_MAX))); Put32(End, 16, uint32_t(std::min<uint64_t>(Central, UINT32_MAX))); Put16(End, 20, uint16_t(B.Value().comment_.size()));
-    if (!Write(End) || !Write(B.Value().comment_) || !Output.flush()) return Shared->Result(E_FAIL);
+    if (!Write(EndRecords(B.Value().records_.size(), Central, uint64_t(Output.pos()) - Central, B.Value().comment_)) || !Output.flush()) return Shared->Result(E_FAIL);
     Output.close(); Input.close();
     // Reparse independently before letting the SDK verify content and properties.
     QFile Check(Output.fileName()); if (!Check.open(QIODevice::ReadOnly)) return Bad(); auto Parsed = Parse(Check, Context); if (!Parsed.HasValue()) return Parsed.Failure();

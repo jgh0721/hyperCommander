@@ -8,10 +8,12 @@
 #include <atomic>
 #include <condition_variable>
 #include <deque>
+#include <filesystem>
 #include <mutex>
 #include "directoryPreparation.hpp"
 #ifdef _WIN32
 #include "../storage/nativeNetworkError.hpp"
+#include "../storage/nativeNetworkPath.hpp"
 #endif
 
 namespace hc::operations
@@ -76,30 +78,34 @@ namespace hc::operations
             std::replace(Path.begin(), Path.end(), '/', '\\');
             if (Path.starts_with("\\\\?\\UNC\\")) Path = "\\\\" + Path.substr(8);
             else if (Path.starts_with("\\\\?\\")) Path.erase(0, 4);
+#ifdef _WIN32
+            if (Path.size() >= 2 && Path[1] == ':') {
+                // A mapped letter and its share name the same files.
+                const auto& Drive = native::ConnectedDrive(wchar_t(static_cast<unsigned char>(Path[0])));
+                if (Drive.remote_ && !Drive.root_.empty()) {
+                    const auto Root = std::filesystem::path(Drive.root_).u8string();
+                    Path.replace(0, 2, reinterpret_cast<const char*>(Root.data()), Root.size());
+                }
+            }
+#endif
             while (!Path.empty() && Path.back() == '\\') Path.pop_back();
             for (auto& Letter : Path) if (Letter >= 'A' && Letter <= 'Z') Letter += 'a' - 'A';
             return Path;
         }
-        bool NetworkLocation(const Locator& At)
-        {
-            if (At.kind_ == LocatorKind::Smb) return true;
 #ifdef _WIN32
-            auto Path = std::string_view(At.root_);
-            if (Path.starts_with("\\\\?\\")) {
-                Path.remove_prefix(4);
-                if (Path.starts_with("UNC\\") || Path.starts_with("unc\\")) return true;
-            }
-            if (Path.starts_with("\\\\") || Path.starts_with("//")) return true;
-            if (Path.size() >= 2 && Path[1] == ':') {
-                const wchar_t Root[]{wchar_t(Path[0]), L':', L'\\', L'\0'};
-                return GetDriveTypeW(Root) == DRIVE_REMOTE;
-            }
+        using native::NetworkLocation;
+        using native::ServerLocation;
+#else
+        bool NetworkLocation(const Locator& At) { return At.kind_ == LocatorKind::Smb; }
+        bool ServerLocation(const Locator& At) { return NetworkLocation(At); }
 #endif
-            return false;
-        }
+        // Workers prepare one file each. A server round trip costs more than the
+        // memory of a larger file, so remote files up to 16 MiB overlap too.
+        std::uint64_t WorkerFileLimit(const Locator& Source, const Locator& Destination)
+        { return ServerLocation(Source) || ServerLocation(Destination) ? 16u * 1024 * 1024 : 1024u * 1024; }
         bool SameOrWithin(const Locator& To, const Locator& From)
         {
-            if (To.kind_ != From.kind_ || (To.kind_ != LocatorKind::Local && To.kind_ != LocatorKind::Smb && To.kind_ != LocatorKind::Plugin)) return false;
+            if (!(NativeFileKind(To.kind_) && NativeFileKind(From.kind_)) && !(To.kind_ == LocatorKind::Plugin && From.kind_ == To.kind_)) return false;
             const auto A = NativeKey(To.root_), B = NativeKey(From.root_);
             return A == B || A.starts_with(B + "\\");
         }
@@ -111,7 +117,9 @@ namespace hc::operations
             std::size_t depth_ = 0;
             bool removeDirectory_ = false, freshMetadata_ = false;
             std::optional<Error> removalError_;
-            bool renameMove_ = false;
+            // Moves on one volume. An absent destination is renamed to directly.
+            // For an existing one, the conflict decision comes first.
+            bool renameMove_ = false, canRename_ = false;
             bool readOnly_ = false, excluded_ = false, recursiveRemoval_ = false;
             // Returned by the bulk tree removal: list it through the provider.
             bool classicTraversal_ = false;
@@ -216,6 +224,149 @@ namespace hc::operations
             std::stop_token pauseSignal_;
             std::optional<std::stop_callback<std::function<void()>>> pauseCallback_;
         };
+        // Decodes small archive members in their stored order while earlier files
+        // are written to a server. Copy workers receive a member only after its
+        // checksum was verified. Its contents stay until the file is finished: an
+        // answered question must not decode the member again.
+        class ArchiveReadWindow final
+        {
+        public:
+            static constexpr std::uint64_t FileLimit = 16u * 1024 * 1024, Budget = 64u * 1024 * 1024;
+            ArchiveReadWindow() : worker_([this] { run(); }) {}
+            ~ArchiveReadWindow()
+            {
+                { std::lock_guard Lock(mutex_); closing_ = true; }
+                stop_.request_stop(); changed_.notify_all();
+            }
+            void Queue(const OperationSource& Source, OperationContext Context)
+            {
+                Context.denyConcurrentMutation_ = true; Context.workerRead_ = true;
+                Context.orderedBatchRead_ = Source.reader_->UsesOrderedReads();
+                Context.expectedWriteBytes_ = Source.entry_.size_; Context.progress_ = {};
+                Context.maxReadBytes_ = std::min<std::size_t>(Context.maxReadBytes_, 1024 * 1024);
+                std::lock_guard Lock(mutex_);
+                if (find(Source.entry_.id_)) return;
+                members_.push_back(std::make_shared<Member>(Source, std::move(Context)));
+                queue_.push_back(members_.back()); changed_.notify_all();
+            }
+            bool Holds(const ResourceId& Id) const { std::lock_guard Lock(mutex_); return find(Id) != nullptr; }
+            Result<std::shared_ptr<IReadStream>> Open(const ResourceId& Id, const OperationContext& Context)
+            {
+                std::unique_lock Lock(mutex_);
+                const auto Value = find(Id);
+                if (!Value) return Error{ErrorCategory::InvalidRequest, "archive-window-member"};
+                while (!Value->ready_) {
+                    if (const auto Stop = Context.Check(Id.providerId_)) return *Stop;
+                    changed_.wait_for(Lock, std::chrono::milliseconds(20));
+                }
+                if (Value->error_) return *Value->error_;
+                return std::shared_ptr<IReadStream>(std::make_shared<Stream>(Value));
+            }
+            void Release(const ResourceId& Id)
+            {
+                std::lock_guard Lock(mutex_);
+                const auto At = std::ranges::find_if(members_, [&](const auto& Value) { return Value->source_.entry_.id_ == Id; });
+                if (At == members_.end()) return;
+                const auto Value = *At; members_.erase(At);
+                if (Value->ready_) held_ -= Value->source_.entry_.size_;
+                else { Value->released_ = true; std::erase(queue_, Value); }
+                changed_.notify_all();
+            }
+            // The decoder has one position. Larger members are read by the job
+            // itself, after the last queued member.
+            std::optional<Error> WaitIdle(const OperationContext& Context)
+            {
+                std::unique_lock Lock(mutex_);
+                while (decoding_ || !queue_.empty()) {
+                    if (const auto Stop = Context.Check({})) return Stop;
+                    changed_.wait_for(Lock, std::chrono::milliseconds(20));
+                }
+                return {};
+            }
+        private:
+            struct Member
+            {
+                Member(OperationSource Source, OperationContext Context) : source_(std::move(Source)), context_(std::move(Context)) {}
+                OperationSource source_; OperationContext context_;
+                std::vector<std::byte> bytes_;
+                std::optional<Error> error_;
+                bool ready_ = false;
+                std::atomic_bool released_ = false;
+            };
+            class Stream final : public IReadStream
+            {
+            public:
+                explicit Stream(std::shared_ptr<const Member> Value) : value_(std::move(Value)) {}
+                bool CanSeek() const override { return true; }
+                Task<Unit> Seek(std::uint64_t Offset, OperationContext Context) override
+                {
+                    if (const auto Stop = Context.Check({})) return Ready<Unit>(*Stop);
+                    if (Offset > value_->bytes_.size()) return Ready<Unit>(Error{ErrorCategory::InvalidRequest, "archive-window-seek"});
+                    position_ = std::size_t(Offset); return Ready<Unit>(Unit{});
+                }
+                Task<ReadChunk> Read(std::size_t Count, OperationContext Context) override
+                {
+                    if (const auto Stop = Context.Check({})) return Ready<ReadChunk>(*Stop);
+                    const auto& Bytes = value_->bytes_;
+                    const auto Size = std::min({Count, Context.maxReadBytes_, Bytes.size() - position_});
+                    if (!Size && position_ != Bytes.size()) return Ready<ReadChunk>(Error{ErrorCategory::InvalidRequest, "zero-read-size"});
+                    ReadChunk Chunk{{Bytes.begin() + position_, Bytes.begin() + position_ + Size}, position_ + Size == Bytes.size()};
+                    position_ += Size; return Ready<ReadChunk>(std::move(Chunk));
+                }
+            private:
+                std::shared_ptr<const Member> value_;
+                std::size_t position_ = 0;
+            };
+            std::shared_ptr<Member> find(const ResourceId& Id) const
+            {
+                const auto At = std::ranges::find_if(members_, [&](const auto& Value) { return Value->source_.entry_.id_ == Id; });
+                return At == members_.end() ? nullptr : *At;
+            }
+            std::optional<Error> decode(Member& Value)
+            {
+                std::stop_callback Cancel(Value.context_.stopToken_, [this] { stop_.request_stop(); });
+                auto Context = Value.context_; Context.stopToken_ = stop_.get_token();
+                auto Opened = Value.source_.reader_->OpenRead(Value.source_.entry_.id_, Context).get();
+                if (!Opened.HasValue()) return Opened.Failure();
+                const auto Size = Value.source_.entry_.size_; Value.bytes_.reserve(std::size_t(Size));
+                while (!Value.released_) {
+                    auto Chunk = Opened.Value()->Read(Context.maxReadBytes_, Context).get();
+                    if (!Chunk.HasValue()) return Chunk.Failure();
+                    const auto& Part = Chunk.Value();
+                    if (Part.bytes_.empty() && !Part.eof_) return Error{ErrorCategory::Internal, "stream-no-progress"};
+                    if (Part.bytes_.size() > Size - Value.bytes_.size()) return Error{ErrorCategory::StaleRevision, "source-size-changed"};
+                    Value.bytes_.insert(Value.bytes_.end(), Part.bytes_.begin(), Part.bytes_.end());
+                    if (!Part.eof_) continue;
+                    if (Value.bytes_.size() != Size) return Error{ErrorCategory::StaleRevision, "source-size-changed"};
+                    break;
+                }
+                return {};
+            }
+            void run()
+            {
+                std::unique_lock Lock(mutex_);
+                for (;;) {
+                    changed_.wait(Lock, [&] { return closing_ || (!queue_.empty() && (!held_ || held_ + queue_.front()->source_.entry_.size_ <= Budget)); });
+                    if (closing_) return;
+                    const auto Value = std::move(queue_.front()); queue_.pop_front();
+                    const auto Size = Value->source_.entry_.size_; held_ += Size; decoding_ = true; Lock.unlock();
+                    std::optional<Error> Failure;
+                    try { Failure = decode(*Value); }
+                    catch (...) { Failure = Error{ErrorCategory::Internal, "archive-window-exception"}; }
+                    Lock.lock(); decoding_ = false; Value->error_ = std::move(Failure); Value->ready_ = true;
+                    if (Value->released_) held_ -= Size;
+                    changed_.notify_all();
+                }
+            }
+            mutable std::mutex mutex_;
+            std::condition_variable changed_;
+            std::vector<std::shared_ptr<Member>> members_;
+            std::deque<std::shared_ptr<Member>> queue_;
+            std::uint64_t held_ = 0; // reserved and decoded contents
+            bool decoding_ = false, closing_ = false;
+            std::stop_source stop_;
+            std::jthread worker_; // last: it uses every other member
+        };
         class FileTask final : public IJobTask
         {
         public:
@@ -257,6 +408,7 @@ namespace hc::operations
                 if (readAhead_.valid()) readAhead_.wait();
                 if (readAheadSlot_) --ReadAheadSlots;
                 if (production_.valid()) production_.wait();
+                if (serverCopy_.valid()) serverCopy_.wait();
             }
             JobStep Advance(JobStepContext Context) override
             {
@@ -321,11 +473,12 @@ namespace hc::operations
                         return terminalFailure({ErrorCategory::StaleRevision, "move-destination-changed"});
                     phase_ = Phase::RetryRemove;
                 }
-                if (phase_ == Phase::RetryRemove)
+                if (phase_ == Phase::RetryRemove || phase_ == Phase::RetryRename)
                 {
-                    // A failed deletion has no side effects. Re-enter its commit
-                    // boundary only after the cancellable, cooperative delay.
-                    phase_ = Phase::Remove;
+                    // A failed deletion has no side effects, and a failed replacement
+                    // restored its destination. Re-enter the commit boundary only
+                    // after the cancellable, cooperative delay.
+                    phase_ = phase_ == Phase::RetryRename ? Phase::Rename : Phase::Remove;
                     auto Step = progress(); Step.next_ = JobState::Committing; return Step;
                 }
                 if (phase_ == Phase::Confirm)
@@ -408,8 +561,15 @@ namespace hc::operations
                             [&](const auto& Reader) { return Reader.get() == current().source_.reader_.get(); }))
                             batchReaders_.push_back(current().source_.reader_);
                     }
-                    if (!producer_)
+                    if (!producer_ && archiveReads_ && archiveReads_->Holds(Source.id_)) {
+                        auto Opened = archiveReads_->Open(Source.id_, ReadContext);
+                        if (!Opened.HasValue()) return failed(Opened.Failure());
+                        stream_ = std::move(Opened.Value()); memoryRead_ = true;
+                    }
+                    else if (!producer_)
                     {
+                        memoryRead_ = false;
+                        if (archiveReads_) if (const auto Stop = archiveReads_->WaitIdle(ReadContext)) return failed(*Stop);
                         auto Prepared = sourceReads_ ? sourceReads_->Take(current().source_.entry_.id_) : SourceReadWindow::Read{};
                         const bool HadRead = Prepared.valid();
                         auto Opened = HadRead ? Prepared.get() : current().source_.reader_->OpenRead(current().source_.entry_.id_, ReadContext).get();
@@ -423,17 +583,19 @@ namespace hc::operations
                             return failed(Opened.Failure());
                         }
                         stream_ = std::move(Opened.Value());
+                        requestServerCopy(ReadContext);
                     }
                     auto WriteContext = Context.operation_; WriteContext.expectedWriteBytes_ = current().source_.entry_.size_;
                     WriteContext.producingContent_ = producer_.has_value();
                     WriteContext.copyToNewStage_ = producer_ && producer_->copyToNewFile_;
+                    WriteContext.serverCopyKey_ = serverKey_;
                     if (stream_ && stream_->CanSeek()) WriteContext.copyResumeSource_ = ReadContext.copyResumeSource_;
                     auto Created = request_.destinationWriter_->BeginCopy(current().destination_, expected_, effectiveCopyOptions_, WriteContext);
                     if (!Created.HasValue()) return failed(Created.Failure());
                     session_ = std::move(Created.Value());
                     auto Configured = session_->ConfigureCopy(current().source_.entry_, effectiveCopyOptions_, WriteContext);
                     if (!Configured.HasValue()) return failed(Configured.Failure());
-                    phase_ = producer_ ? Phase::Produce : WriteContext.copyResumeSource_ ? Phase::ResumeCopy : Phase::Read;
+                    phase_ = producer_ ? Phase::Produce : WriteContext.copyResumeSource_ ? Phase::ResumeCopy : serverKey_ ? Phase::ServerCopy : Phase::Read;
                     return progress();
                 }
                 if (phase_ == Phase::ResumeCopy) {
@@ -446,7 +608,9 @@ namespace hc::operations
                         if (itemBytes_ > request_.maxBytes_ - bytesDone_)
                             return failed({ErrorCategory::BudgetExceeded, "copy-byte-budget"});
                         bytesDone_ += itemBytes_;
-                        phase_ = Phase::Read;
+                        // Matched bytes mean that the server refused the key.
+                        if (itemBytes_) serverKey_.reset();
+                        phase_ = serverKey_ ? Phase::ServerCopy : Phase::Read;
                     }
                     auto Step = progress();
                     Step.progress_->currentBytes_ = Resumed.Value().matchedBytes_;
@@ -492,7 +656,8 @@ namespace hc::operations
                     ReadContext.denyConcurrentMutation_ = true;
                     ReadContext.workerRead_ = true;
                     const auto& Source = current().source_;
-                    auto Opened = Source.reader_->OpenRead(Source.entry_.id_, ReadContext).get();
+                    auto Opened = archiveReads_ && archiveReads_->Holds(Source.entry_.id_) ? archiveReads_->Open(Source.entry_.id_, ReadContext)
+                        : Source.reader_->OpenRead(Source.entry_.id_, ReadContext).get();
                     if (!Opened.HasValue()) return failed(Opened.Failure());
                     if (itemBytes_) {
                         if (!Source.entry_.id_.revision_ || !Opened.Value()->CanSeek())
@@ -500,18 +665,23 @@ namespace hc::operations
                         auto Sought = Opened.Value()->Seek(itemBytes_, ReadContext).get();
                         if (!Sought.HasValue()) return failed(Sought.Failure());
                     }
-                    stream_ = std::move(Opened.Value()); phase_ = Phase::Read;
+                    stream_ = std::move(Opened.Value());
+                    // A key belongs to the closed handle. Continue with the server
+                    // only if it was copying when the connection failed.
+                    if (serverCopyActive_) requestServerCopy(ReadContext);
+                    phase_ = serverKey_ ? Phase::ServerCopy : Phase::Read;
                     return progress();
                 }
+                if (phase_ == Phase::ServerCopy) return serverCopy(Context.operation_);
                 if (phase_ == Phase::Read)
                 {
                     auto ReadContext = Context.operation_; ReadContext.workerRead_ = true;
                     const bool NativeWindow = (ReadContext.nativeReadAhead_ || ReadContext.nativeCopyBufferBytes_ > 1024 * 1024) && !request_.bytesPerSecondLimit_
                         && current().source_.entry_.locator_.kind_ == LocatorKind::Local
                         && current().source_.entry_.size_ > 1024 * 1024 && current().source_.reader_->SupportsParallelReads();
-                    const bool ArchiveWindow = ReadContext.archiveReadAhead_ && !request_.bytesPerSecondLimit_
+                    const bool ArchiveWindow = ReadContext.archiveReadAhead_ && !request_.bytesPerSecondLimit_ && !memoryRead_
                         && current().source_.entry_.locator_.kind_ == LocatorKind::Archive
-                        && current().destination_.kind_ == LocatorKind::Smb && current().source_.entry_.size_ > 1024 * 1024;
+                        && current().source_.entry_.size_ > 1024 * 1024 && ServerLocation(current().destination_);
                     if (ArchiveWindow) ReadContext.maxReadBytes_ = std::min<std::size_t>(ReadContext.maxReadBytes_, 1024 * 1024);
                     if ((NativeWindow || ArchiveWindow) && !readAheadSlot_) {
                         auto Slots = ReadAheadSlots.load();
@@ -534,6 +704,8 @@ namespace hc::operations
                     if (Chunk.Value().bytes_.size() > request_.maxBytes_ - bytesDone_)
                         return failed({ErrorCategory::BudgetExceeded, "copy-byte-budget"});
                     chunk_ = std::move(Chunk.Value());
+                    // Any password question for this archive has been answered.
+                    if (!memoryRead_ && current().source_.entry_.locator_.kind_ == LocatorKind::Archive) openedArchive_ = current().source_.reader_.get();
                     if (ArchiveWindow && readAheadSlot_ && !chunk_.eof_) {
                         auto AheadContext = transferContext(ReadContext);
                         // Archive reads can wait on decoder/host IPC. Keep just
@@ -643,6 +815,8 @@ namespace hc::operations
                     cleanup_.insert(cleanup_.end(), Errors.begin(), Errors.end());
                 }
                 copies_.clear();
+                // The decoder belongs to a batch, which is finished below.
+                archiveReads_.reset();
                 if (readAhead_.valid()) {
                     try { readAhead_.get(); }
                     catch (...) { cleanup_.push_back({ErrorCategory::Internal, "read-ahead-finalize"}); }
@@ -652,6 +826,10 @@ namespace hc::operations
                 if (production_.valid()) {
                     try { production_.get(); }
                     catch (...) { cleanup_.push_back({ErrorCategory::Internal, "content-producer-finalize"}); }
+                }
+                if (serverCopy_.valid()) {
+                    try { serverCopy_.get(); }
+                    catch (...) { cleanup_.push_back({ErrorCategory::Internal, "server-copy-finalize"}); }
                 }
                 enumerations_.clear(); cursor_.reset();
                 stream_.reset();
@@ -686,9 +864,58 @@ namespace hc::operations
                 Context.stopToken_ = transferStop_.get_token();
                 return Context;
             }
+            void requestServerCopy(const OperationContext& Context)
+            {
+                serverKey_.reset();
+                const auto& Source = current().source_.entry_;
+                // A smaller file finishes with the same number of round trips. The
+                // source must stay pinned, and hashing or pacing needs its bytes here.
+                if (!Context.serverSideCopy_ || !stream_ || Source.size_ < 64 * 1024 || !Source.id_.revision_ || !stream_->CanSeek()
+                    || request_.copyOptions_.verify_ || request_.bytesPerSecondLimit_ || Context.writeCheckpoint_
+                    || !ServerLocation(Source.locator_) || !ServerLocation(current().destination_)) return;
+                serverKey_ = stream_->RequestServerCopyKey(current().destination_, Context);
+                serverCopyActive_ = bool(serverKey_);
+            }
+            JobStep serverCopy(const OperationContext& Context)
+            {
+                const auto Remaining = current().source_.entry_.size_ - itemBytes_;
+                if (!Remaining) {
+                    // The common write step verifies the source and its size.
+                    serverKey_.reset(); serverCopyActive_ = false;
+                    chunk_ = {}; chunk_.eof_ = true; phase_ = Phase::Write; return progress();
+                }
+                if (Remaining > request_.maxBytes_ - bytesDone_)
+                    return failed({ErrorCategory::BudgetExceeded, "copy-byte-budget"});
+                Result<ServerCopyStep> Copied = ServerCopyStep{};
+                if (Remaining > 1024 * 1024) {
+                    // The server can take a second for one request. Wait beside it,
+                    // so that this step stays short.
+                    if (!serverCopy_.valid())
+                        serverCopy_ = std::async(std::launch::async, [Session = session_.get(), Key = serverKey_, Offset = itemBytes_, Remaining, WorkContext = transferContext(Context)] {
+                            return Session->AppendFromServer(*Key, Offset, Remaining, WorkContext);
+                        });
+                    if (serverCopy_.wait_for(std::chrono::milliseconds(20)) != std::future_status::ready) return progress();
+                    Copied = serverCopy_.get();
+                } else Copied = session_->AppendFromServer(*serverKey_, itemBytes_, Remaining, Context);
+                if (!Copied.HasValue()) return failed(Copied.Failure());
+                if (!Copied.Value().supported_) {
+                    // Same stage, same offset: only the way the bytes travel changes.
+                    serverKey_.reset(); serverCopyActive_ = false;
+                    if (itemBytes_) {
+                        auto Sought = stream_->Seek(itemBytes_, Context).get();
+                        if (!Sought.HasValue()) return failed(Sought.Failure());
+                    }
+                    phase_ = Phase::Read; return progress();
+                }
+                const auto Bytes = Copied.Value().bytes_;
+                if (!Bytes || Bytes > Remaining) return failed({ErrorCategory::Internal, "server-copy-progress"});
+                itemBytes_ += Bytes; bytesDone_ += Bytes; transferRetries_ = 0;
+                return progress();
+            }
             struct PreparedCopy
             {
                 std::unique_ptr<FileTask> task_;
+                Locator source_;
                 std::string plannedDestinationKey_;
                 bool answered_ = false;
                 std::future<JobStep> work_;
@@ -702,13 +929,26 @@ namespace hc::operations
             {
                 if (Index >= items_.size() || (outputBase_ && Index >= claimedEnd_)) return false;
                 const auto& Item = items_[Index];
-                const bool Remote = Item.source_.entry_.locator_.kind_ == LocatorKind::Smb || Item.destination_.kind_ == LocatorKind::Smb;
-                const auto Limit = Remote ? 16u * 1024 * 1024 : 1024u * 1024;
-                return !Item.excluded_ && !Item.preparationError_ && !Item.source_.entry_.directory_ && !Item.removeDirectory_
-                    && NativeFileKind(Item.source_.entry_.locator_.kind_) && NativeFileKind(Item.destination_.kind_)
-                    && Item.source_.entry_.size_ <= Limit && !(Item.source_.entry_.attributes_ & (0x400 | 0x200 | 0x800 | 0x4000))
-                    && Item.source_.reader_->SupportsParallelReads();
+                // A move overlaps only network copies. Renames have no contents to
+                // transfer, and a readonly source needs its question first.
+                if (request_.operation_ == FileOperation::Move && (Item.renameMove_ || Item.canRename_ || Item.readOnly_ || !networkMove(Item))) return false;
+                if (Item.excluded_ || Item.preparationError_ || Item.source_.entry_.directory_ || Item.removeDirectory_
+                    || !NativeFileKind(Item.destination_.kind_) || (Item.source_.entry_.attributes_ & (0x400 | 0x200 | 0x800 | 0x4000))) return false;
+                if (Item.source_.entry_.locator_.kind_ == LocatorKind::Archive) return archiveCandidate(Item);
+                return NativeFileKind(Item.source_.entry_.locator_.kind_) && Item.source_.reader_->SupportsParallelReads()
+                    && Item.source_.entry_.size_ <= WorkerFileLimit(Item.source_.entry_.locator_, Item.destination_);
             }
+            bool archiveCandidate(const PlannedItem& Item) const
+            {
+                // The job itself reads the first member of every archive. Passwords
+                // and other questions then keep their place before the next file.
+                return request_.operation_ == FileOperation::Copy && Item.source_.reader_.get() == openedArchive_
+                    && Item.source_.entry_.locator_.nesting_.size() == 1 && Item.source_.entry_.size_ <= ArchiveReadWindow::FileLimit
+                    && ServerLocation(Item.destination_) && Item.source_.reader_->UsesOrderedReads()
+                    && std::ranges::any_of(batchReaders_, [&](const auto& Reader) { return Reader == Item.source_.reader_; });
+            }
+            static bool networkMove(const PlannedItem& Item)
+            { return NetworkLocation(Item.source_.entry_.locator_) || NetworkLocation(Item.destination_); }
             void queueSourceReads(const OperationContext& Context)
             {
                 const auto Limit = Context.fileCopyWorkers_ ? std::min(SourceReadWindow::Capacity, Context.fileCopyWorkers_) : SourceReadWindow::Capacity;
@@ -726,16 +966,23 @@ namespace hc::operations
             bool canStartCopies(const OperationContext& Context)
             {
                 if (copyWorkers_ == 1 || Context.fileCopyWorkers_ == 1) return false;
-                if (request_.operation_ != FileOperation::Copy || request_.bytesPerSecondLimit_ || request_.copyOptions_.streams_
+                if ((request_.operation_ != FileOperation::Copy && request_.operation_ != FileOperation::Move)
+                    || request_.bytesPerSecondLimit_
+                    || (request_.copyOptions_.streams_ && (index_ >= items_.size() || current().source_.entry_.locator_.kind_ != LocatorKind::Archive))
                     || Context.writeCheckpoint_ || Context.workload_.IsAutomatic()
                     || !request_.destinationWriter_->SupportsParallelCopies() || !copyCandidate(index_)) return false;
                 if (!copyWorkers_) {
                     // A short redirected or UNC selection can already spend seconds on round trips.
-                    const bool Remote = current().source_.entry_.locator_.kind_ == LocatorKind::Smb || current().destination_.kind_ == LocatorKind::Smb;
+                    const bool Remote = ServerLocation(current().source_.entry_.locator_) || ServerLocation(current().destination_);
                     copyWorkers_ = std::min<std::size_t>(8, Context.fileCopyWorkers_ ? Context.fileCopyWorkers_
                         : Remote || items_.size() >= 32 ? request_.destinationWriter_->PreferredCopyWorkers(current().source_.entry_.locator_, current().destination_) : 1);
                 }
-                return copyWorkers_ > 1 && (copyCandidate(index_ + 1) || !copies_.empty());
+                if (copyWorkers_ <= 1 || (!copyCandidate(index_ + 1) && copies_.empty())) return false;
+                if (!archiveReads_ && current().source_.entry_.locator_.kind_ == LocatorKind::Archive) {
+                    try { archiveReads_ = std::make_shared<ArchiveReadWindow>(); }
+                    catch (const std::system_error&) { copyWorkers_ = 1; return false; }
+                }
+                return true;
             }
             void stopCopies()
             {
@@ -744,6 +991,19 @@ namespace hc::operations
                     try { Copy->work_.get(); }
                     catch (...) { cleanup_.push_back({ErrorCategory::Internal, "copy-worker-finalize"}); }
                 }
+            }
+            // The unfinished files are prepared again from their sources.
+            void discardCopies()
+            {
+                stopCopies();
+                auto Reported = bytesDone_;
+                for (const auto& Pending : copies_) Reported += Pending->bytes_.load();
+                reportedBytes_ = std::max(reportedBytes_, Reported);
+                for (auto& Pending : copies_) {
+                    auto Errors = Pending->task_->Finalize(JobState::Failed);
+                    cleanup_.insert(cleanup_.end(), Errors.begin(), Errors.end());
+                }
+                copies_.clear(); copyStop_ = std::stop_source{};
             }
             void prepareCopy(PreparedCopy& Copy, const PlannedItem& Item)
             {
@@ -760,10 +1020,13 @@ namespace hc::operations
                 Task->pending_.clear(); Task->items_.push_back(Item); Task->items_.back().root_ = 0;
                 Task->bytesTotal_ = Item.source_.entry_.size_; Task->planningFinished_ = true;
                 Task->phase_ = Phase::Begin; Task->copyWorkers_ = 1;
+                Task->copiesForMove_ = request_.operation_ == FileOperation::Move;
+                Task->recordsPublication_ = Task->copiesForMove_ && recordsPublication();
                 // All file workers belong to one job. Reuse its parent pins and
                 // capability lifetime rather than recreating/clearing per file.
                 Task->mutationScope_ = mutationScope_; Task->ownsMutationScope_ = false;
-                Task->sourceReads_ = sourceReads_;
+                Task->sourceReads_ = sourceReads_; Task->archiveReads_ = archiveReads_;
+                Copy.source_ = Item.source_.entry_.locator_;
                 Copy.plannedDestinationKey_ = NativeKey(Item.destination_.root_);
                 Copy.answered_ = false;
                 Copy.task_ = std::move(Task); Copy.barrier_.reset(); Copy.recheck_ = false;
@@ -804,7 +1067,6 @@ namespace hc::operations
             JobStep copyProgress()
             {
                 auto Step = progress();
-                for (const auto& Copy : copies_) Step.progress_->bytesDone_ += Copy->bytes_.load();
                 Step.progress_->activeFiles_ = static_cast<uint32_t>(copies_.size());
                 if (!copies_.empty()) {
                     Step.progress_->phase_ = JobPhase::Copying;
@@ -814,6 +1076,11 @@ namespace hc::operations
             }
             JobStep advanceCopies(JobStepContext Context)
             {
+                // A move deletes the current source after the front copy commits.
+                // The two must be the same file in every step.
+                if (!copies_.empty() && (index_ >= items_.size() || copies_.front()->source_ != current().source_.entry_.locator_)) {
+                    discardCopies(); return copyProgress();
+                }
                 // The coordinator alone consumes answers and enters commit.
                 // A conflict answer can make the front worker choose a new name.
                 // Drain it before admitting new copies. Previously queued copies recheck below.
@@ -824,12 +1091,15 @@ namespace hc::operations
                         if (std::any_of(copies_.begin(), copies_.end(), [&](const auto& Pending) {
                             return Pending->plannedDestinationKey_ == DestinationKey;
                         })) break;
+                        const bool Archived = Item.source_.entry_.locator_.kind_ == LocatorKind::Archive;
+                        if (Archived && !archiveReads_) break;
                         auto Copy = std::make_unique<PreparedCopy>();
                         auto Slots = CopySlots.load();
                         while (Slots < 32 && !CopySlots.compare_exchange_weak(Slots, Slots + 1)) {}
                         if (Slots >= 32) break;
                         Copy->reserved_ = true;
                         prepareCopy(*Copy, Item);
+                        if (Archived) archiveReads_->Queue(Item.source_, Context.operation_);
                         auto WorkContext = Context; WorkContext.answer_.reset();
                         WorkContext.operation_.maxReadBytes_ = std::min<std::size_t>(1024 * 1024, WorkContext.operation_.maxReadBytes_);
                         copies_.push_back(std::move(Copy)); runCopy(*copies_.back(), std::move(WorkContext));
@@ -871,24 +1141,41 @@ namespace hc::operations
                         Copy.answered_ = true;
                         for (auto& Pending : copies_) if (Pending.get() != &Copy) Pending->recheck_ = true;
                     }
+                    if (Copy.task_->phase_ == Phase::Published) {
+                        // The worker committed the copy and closed its handles. Only
+                        // now, and only here, may the source of the move be removed.
+                        itemBytes_ = Copy.bytes_.load(); bytesDone_ += itemBytes_;
+                        current().destination_ = Copy.task_->current().destination_;
+                        publishedDestination_ = std::move(Copy.task_->publishedDestination_);
+                        destinationCommitted_ = true;
+                        auto Errors = Copy.task_->Finalize(JobState::Completed);
+                        cleanup_.insert(cleanup_.end(), Errors.begin(), Errors.end()); copies_.pop_front();
+                        phase_ = Phase::Remove;
+                        if (!Errors.empty()) return failed(Errors.front());
+                        return removeSource(Context.operation_);
+                    }
                 }
                 if (IsTerminal(Barrier.next_) && Barrier.next_ != JobState::Completed) {
                     const auto Error = Barrier.error_.value_or(storage::Error{ErrorCategory::Internal, "copy-worker-failed"});
                     expected_ = Copy.task_->expected_;
                     destinationCommitted_ = Copy.task_->destinationCommitted_;
+                    publishedDestination_ = std::move(Copy.task_->publishedDestination_);
                     current().destination_ = Copy.task_->current().destination_;
                     if (request_.continueSelectedFiles_ && !(Error.category_ == ErrorCategory::AccessDenied && request_.elevation_)) {
                         itemBytes_ = Copy.bytes_.load(); bytesDone_ += itemBytes_;
                         auto Errors = Copy.task_->Finalize(JobState::Failed);
                         cleanup_.insert(cleanup_.end(), Errors.begin(), Errors.end()); copies_.pop_front();
-                        return failed(Error);
+                        const auto Position = index_;
+                        auto Step = failed(Error);
+                        // A retry or a question keeps this file current, but the
+                        // queue now begins with the file after it.
+                        if (index_ == Position) {
+                            discardCopies();
+                            if (!destinationCommitted_) { bytesDone_ -= itemBytes_; itemBytes_ = 0; }
+                        }
+                        return Step;
                     }
-                    stopCopies();
-                    for (auto& Pending : copies_) {
-                        auto Errors = Pending->task_->Finalize(JobState::Failed);
-                        cleanup_.insert(cleanup_.end(), Errors.begin(), Errors.end());
-                    }
-                    copies_.clear(); copyStop_ = std::stop_source{};
+                    discardCopies();
                     return failed(Error);
                 }
                 if (Barrier.item_) {
@@ -896,8 +1183,8 @@ namespace hc::operations
                     auto Errors = Copy.task_->Finalize(Barrier.next_);
                     cleanup_.insert(cleanup_.end(), Errors.begin(), Errors.end()); copies_.pop_front();
                     auto Step = done(Item.status_, Item.destinationCommitted_, Item.sourceRemoved_);
-                    for (const auto& Pending : copies_) Step.progress_->bytesDone_ += Pending->bytes_.load();
-                    if (!cleanup_.empty()) { Step.next_ = JobState::Failed; Step.error_ = cleanup_.front(); }
+                    // Finalize reports the leftovers of a page which still has files.
+                    if (!cleanup_.empty() && !continuesPage()) { Step.next_ = JobState::Failed; Step.error_ = cleanup_.front(); }
                     return Step;
                 }
                 auto Step = copyProgress();
@@ -918,7 +1205,7 @@ namespace hc::operations
                 // page before destroying the cursor captured by its provider.
                 Task<EntryPage> readAhead_;
             };
-            enum class Phase { Preparing, PreparationPrompt, Confirm, ReadOnly, Begin, Conflict, AutomaticName, PreserveDestination, OpenRead, Produce, Read, ResumeCopy, ResumeRead, Write, Extras, Verify, ReadyCommit, Commit, MakeDirectory, Remove, RemoveBatch, RetryRemove, CheckMoveDestination, Rename, ElevationPrompt, ElevationRun, LockPrompt, NetworkPrompt };
+            enum class Phase { Preparing, PreparationPrompt, Confirm, ReadOnly, Begin, Conflict, AutomaticName, PreserveDestination, OpenRead, Produce, Read, ServerCopy, ResumeCopy, ResumeRead, Write, Extras, Verify, ReadyCommit, Commit, MakeDirectory, Published, Remove, RemoveBatch, RetryRemove, CheckMoveDestination, Rename, RetryRename, ElevationPrompt, ElevationRun, LockPrompt, NetworkPrompt };
             PlannedItem& current() { return items_[index_]; }
             std::string itemLocator()
             { return Serialize(current().source_.entry_.locator_.root_.empty() ? current().destination_ : current().source_.entry_.locator_); }
@@ -928,7 +1215,11 @@ namespace hc::operations
                 // Alternate stream sizes are unknown until each file is copied.
                 // They join the total as they join the done count, so enabling
                 // stream copy never hides the planned total.
-                Step.progress_ = JobProgress{bytesDone_, bytesTotal_ + extraBytes_, index_ < items_.size() ? current().source_.entry_.name_ : std::string{}};
+                // Other files may be on their way while this one asks or retries.
+                std::uint64_t Pending = 0;
+                for (const auto& Copy : copies_) Pending += Copy->bytes_.load();
+                // Files which are prepared again do not move the progress back.
+                Step.progress_ = JobProgress{std::max(bytesDone_ + Pending, reportedBytes_), bytesTotal_ + extraBytes_, index_ < items_.size() ? current().source_.entry_.name_ : std::string{}};
                 if (phase_ == Phase::Preparing || (!planningFinished_ && (!request_.calculateSizeBefore_ || nativeMove_))) Step.progress_->bytesTotal_.reset();
                 if (listedBytes_) {
                     Step.progress_->bytesTotal_ = (planningFinished_ ? bytesTotal_ : *listedBytes_) + extraBytes_;
@@ -1019,8 +1310,12 @@ namespace hc::operations
                     return Step;
                 }
                 switch (phase_) {
-                case Phase::Rename: case Phase::MakeDirectory: phase_ = Phase::Begin; break;
-                case Phase::Read: stream_.reset(); phase_ = Phase::ResumeRead; break;
+                case Phase::Rename:
+                    // The destination decision was already made for this file.
+                    phase_ = replacesByRename() ? Phase::RetryRename : Phase::Begin; break;
+                case Phase::MakeDirectory: phase_ = Phase::Begin; break;
+                case Phase::RetryRename: break;
+                case Phase::Read: case Phase::ServerCopy: stream_.reset(); serverKey_.reset(); phase_ = Phase::ResumeRead; break;
                 case Phase::ResumeCopy: case Phase::OpenRead:
                     phase_ = Phase::OpenRead;
                     stream_.reset();
@@ -1146,7 +1441,6 @@ namespace hc::operations
                         auto Aborted = session_->Abort(); if (!Aborted.HasValue()) cleanup_.push_back(Aborted.Failure());
                     }
                     auto Step = done(ItemOutcome::Status::Failed, destinationCommitted_);
-                    for (const auto& Pending : copies_) Step.progress_->bytesDone_ += Pending->bytes_.load();
                     Step.error_ = Error; Step.item_->error_ = Error;
                     return Step;
                 }
@@ -1159,6 +1453,7 @@ namespace hc::operations
             JobStep done(ItemOutcome::Status Status = ItemOutcome::Status::Completed, bool Destination = false, bool Removed = false)
             {
                 if (sourceReads_) sourceReads_->Take(current().source_.entry_.id_);
+                if (archiveReads_) archiveReads_->Release(current().source_.entry_.id_);
                 if (request_.operation_ == FileOperation::Delete && Status == ItemOutcome::Status::Completed && Removed)
                     deletedFiles_ += current().source_.entry_.directory_ ? (request_.deleteMode_ == DeleteMode::Recycle ? rootFiles_[current().root_] : 0) : 1;
                 auto Step = progress();
@@ -1170,6 +1465,7 @@ namespace hc::operations
                 if (Step.item_) { if (partialOutcome_) Step.replaceItem_ = partialOutcome_; else ++outcomeIndex_; }
                 partialOutcome_.reset(); publishedDestination_.reset();
                 session_.reset(); stream_.reset(); producer_.reset(); chunk_ = {}; itemBytes_ = 0; destinationCommitted_ = false;
+                serverKey_.reset(); serverCopyActive_ = false;
                 ++index_; readOnlyAnswered_ = false; sourceRemoveRetries_ = transferRetries_ = 0;
                 networkTransfer_.reset();
                 copyOptionsResolved_ = false;
@@ -1181,6 +1477,8 @@ namespace hc::operations
                 trimProcessed();
                 return Step;
             }
+            // A rename move plans its files one at a time.
+            bool continuesPage() const { return request_.continueSelectedFiles_ && (index_ < items_.size() || !planningFinished_); }
             void trimProcessed()
             {
                 // Deletion completes plans in order. Release finished ones so a
@@ -1638,14 +1936,18 @@ namespace hc::operations
                 bool RenameOnVolume = false;
                 std::optional<EntrySnapshot> RenameTarget;
                 if (request_.operation_ == FileOperation::Move && Item.source_.writer_
-                    && NativeFileKind(Item.destination_.kind_) && Item.source_.entry_.locator_.kind_ == Item.destination_.kind_
+                    && NativeFileKind(Item.destination_.kind_) && NativeFileKind(Item.source_.entry_.locator_.kind_)
                     && (request_.includePattern_ == "*" || request_.includePattern_ == "*.*")
                     && request_.maxBytes_ == std::numeric_limits<std::uint64_t>::max()
                     && request_.copyOptions_.metadata_ && !request_.copyOptions_.verify_ && !request_.bytesPerSecondLimit_) {
                     // Descendants share their root's volumes: links and mount
                     // points are denied above, so query the volumes once per root.
-                    auto& Renamable = renameRoots_[Item.root_];
-                    if (!Renamable || Item.destination_.kind_ == LocatorKind::Smb) {
+                    // A mapped drive and the path of its share can be one volume.
+                    const bool SameKind = Item.source_.entry_.locator_.kind_ == Item.destination_.kind_;
+                    std::optional<bool> Mapped;
+                    auto& Renamable = SameKind ? renameRoots_[Item.root_] : Mapped;
+                    if (!SameKind && !(NetworkLocation(Item.source_.entry_.locator_) && NetworkLocation(Item.destination_))) Renamable = false;
+                    else if (!Renamable || Item.destination_.kind_ == LocatorKind::Smb) {
                         const auto CanRename = Item.source_.writer_->CanRenameTo(Item.source_.entry_.locator_, Item.destination_, Context);
                         if (!CanRename.HasValue()) return preparationFailure(std::move(Item), CanRename.Failure());
                         Renamable = CanRename.Value();
@@ -1689,6 +1991,7 @@ namespace hc::operations
                         if (streaming_ || (ReadyMove && (!pending_.empty() || !directories_.empty()))) phase_ = Phase::Begin;
                         return progress();
                     }
+                    Item.canRename_ = !Item.source_.entry_.directory_;
                     ReadyMerge = ReadyMove && Item.source_.entry_.directory_ && RenameTarget->directory_;
                     if (RenameTarget->directory_ && transferAllowed(Item, Context) && startTransfer(Item, Context, TreeTransferMode::Merge))
                         return progress();
@@ -1701,7 +2004,8 @@ namespace hc::operations
                     if (!Existing.Value() && startTransfer(Item, Context, request_.operation_ == FileOperation::Copy ? TreeTransferMode::Copy : TreeTransferMode::Move))
                         return progress();
                 }
-                const bool RegularCopy = request_.operation_ == FileOperation::Copy && !Item.source_.entry_.directory_;
+                const bool RegularCopy = !Item.source_.entry_.directory_ && (request_.operation_ == FileOperation::Copy
+                    || (request_.operation_ == FileOperation::Move && !Item.canRename_ && networkMove(Item)));
                 const auto Planned = [&] {
                     const bool FillCopyBatch = RegularCopy && Context.fileCopyWorkers_ != 1 && items_.size() - index_ < 64
                         && ((!enumerations_.empty() && enumerations_.back().next_ < enumerations_.back().entries_.size())
@@ -2072,7 +2376,7 @@ namespace hc::operations
                 }
                 else if (Renaming) {
                     if (current().renameMove_) {
-                        const auto Existing = Writer->Inspect(current().destination_, Context);
+                        const auto Existing = request_.destinationWriter_->Inspect(current().destination_, Context);
                         if (!Existing.HasValue()) return failed(Existing.Failure());
                         if (Existing.Value()) return failed({ErrorCategory::StaleRevision, "move-destination-appeared"});
                     }
@@ -2125,7 +2429,7 @@ namespace hc::operations
                             if (replaceAllowed_) {
                                 Step.interaction_->choices_.push_back(InteractionChoice::Replace);
                                 Step.interaction_->choices_.push_back(InteractionChoice::ReplaceAll);
-                                if (request_.operation_ == FileOperation::Copy) {
+                                if (request_.operation_ == FileOperation::Copy && !copiesForMove_) {
                                     Step.interaction_->choices_.push_back(InteractionChoice::RenameIncoming);
                                     const auto RenameSupport = request_.destinationWriter_->Supports(Mutation::Rename, current().destination_, Context);
                                     if (RenameSupport.HasValue() && RenameSupport.Value().availability_ != Availability::Unsupported
@@ -2138,7 +2442,7 @@ namespace hc::operations
                             return Step;
                         }
                     }
-                    phase_ = current().source_.entry_.directory_ ? Phase::MakeDirectory : Phase::OpenRead;
+                    phase_ = current().source_.entry_.directory_ ? Phase::MakeDirectory : renamesFile(Context) ? Phase::Rename : Phase::OpenRead;
                 }
                 auto Step = progress();
                 if (phase_ != Phase::OpenRead) Step.next_ = JobState::Committing;
@@ -2186,9 +2490,19 @@ namespace hc::operations
                 }
                 if ((Choice != InteractionChoice::Replace && Choice != InteractionChoice::ReplaceAll) || !replaceAllowed_) return failed({ErrorCategory::InvalidRequest, "invalid-conflict-choice"});
                 if (Choice == InteractionChoice::ReplaceAll && request_.conflictDecision_) request_.conflictDecision_->store(ConflictPolicy::Replace);
-                phase_ = Phase::OpenRead;
-                return progress();
+                phase_ = renamesFile(Context.operation_) ? Phase::Rename : Phase::OpenRead;
+                auto Step = progress(); if (phase_ == Phase::Rename) Step.next_ = JobState::Committing;
+                return Step;
             }
+            bool renamesFile(const OperationContext& Context) const
+            {
+                // Recovery journals and approved single files keep the staged copy.
+                const auto& Item = items_[index_];
+                return request_.operation_ == FileOperation::Move && Item.canRename_ && !Item.removeDirectory_
+                    && !Context.writeCheckpoint_ && !request_.approvedDestination_;
+            }
+            bool replacesByRename() const
+            { return request_.operation_ == FileOperation::Move && !items_[index_].renameMove_ && items_[index_].canRename_; }
             JobStep automaticName(const JobStepContext& Context)
             {
                 // One provider lookup per advance keeps large collision sets cancellable.
@@ -2265,17 +2579,40 @@ namespace hc::operations
                 }
                 if (phase_ == Phase::Rename)
                 {
-                    const auto Renamed = current().source_.writer_->Rename(current().source_.entry_, current().destination_, Context);
-                    if (!Renamed.HasValue()) return failed(Renamed.Failure());
-                    if (current().renameMove_ && !current().source_.entry_.directory_) { bytesDone_ += current().source_.entry_.size_; itemBytes_ = current().source_.entry_.size_; }
-                    return done(ItemOutcome::Status::Completed, true, true);
+                    const auto Copy = [&] {
+                        // The volumes or the writer refused. Nothing has changed yet.
+                        current().canRename_ = false; phase_ = Phase::OpenRead; return progress();
+                    };
+                    std::vector<Error> Kept;
+                    if (replacesByRename() && expected_.exists_) {
+                        auto Replaced = current().source_.writer_->ReplaceByRename(current().source_.entry_, current().destination_, expected_, Context);
+                        if (!Replaced.HasValue()) return failed(Replaced.Failure());
+                        if (!Replaced.Value().supported_) return Copy();
+                        Kept = std::move(Replaced.Value().cleanupErrors_);
+                    } else {
+                        const auto Renamed = current().source_.writer_->Rename(current().source_.entry_, current().destination_, Context);
+                        if (!Renamed.HasValue()) {
+                            if (replacesByRename() && Renamed.Failure().code_ == "win32:17") return Copy();
+                            return failed(Renamed.Failure());
+                        }
+                    }
+                    if ((current().renameMove_ || current().canRename_) && !current().source_.entry_.directory_) { bytesDone_ += current().source_.entry_.size_; itemBytes_ = current().source_.entry_.size_; }
+                    auto Step = done(ItemOutcome::Status::Completed, true, true);
+                    if (!Kept.empty()) {
+                        // The move is complete. Report the backup which could not be
+                        // deleted, but still move the other files of a page.
+                        if (!continuesPage()) Step.next_ = JobState::Failed;
+                        Step.error_ = Kept.front();
+                        cleanup_.insert(cleanup_.end(), std::make_move_iterator(Kept.begin()), std::make_move_iterator(Kept.end()));
+                    }
+                    return Step;
                 }
                 if (phase_ == Phase::RemoveBatch) return removeBatch(Context);
                 if (phase_ == Phase::Remove) return removeSource(Context);
                 auto Receipt = session_->Commit(Context);
                 if (!Receipt.HasValue()) return failed(Receipt.Failure());
                 destinationCommitted_ = true;
-                if (request_.operation_ == FileOperation::Move && (request_.elevation_ || request_.fileLockInteractions_ || interactiveTransfer_)) {
+                if (recordsPublication()) {
                     auto Published = request_.destinationWriter_->Inspect(current().destination_, Context);
                     if (Published.HasValue() && Published.Value()) publishedDestination_ = *Published.Value();
                 }
@@ -2288,7 +2625,14 @@ namespace hc::operations
                     session_.reset(); phase_ = Phase::Remove;
                     return removeSource(Context);
                 }
+                if (copiesForMove_) { session_.reset(); stream_.reset(); phase_ = Phase::Published; return progress(); }
                 return done(ItemOutcome::Status::Completed, true, request_.operation_ == FileOperation::Move);
+            }
+            // A retried source removal first checks that its new copy is unchanged.
+            bool recordsPublication() const
+            {
+                return recordsPublication_ || (request_.operation_ == FileOperation::Move
+                    && (request_.elevation_ || request_.fileLockInteractions_ || interactiveTransfer_));
             }
             bool deleteCandidate(std::size_t Index) const
             {
@@ -2433,6 +2777,10 @@ namespace hc::operations
             std::stop_source copyStop_;
             std::size_t copyWorkers_ = 0;
             std::shared_ptr<SourceReadWindow> sourceReads_;
+            std::shared_ptr<ArchiveReadWindow> archiveReads_;
+            // The archive whose first member the job has read itself.
+            const IStorageProvider* openedArchive_ = nullptr;
+            bool memoryRead_ = false;
             std::set<std::pair<std::size_t, std::string>> sourceReadDirectories_;
             Phase phase_ = Phase::Preparing;
             Phase resumePhase_ = Phase::Remove;
@@ -2461,6 +2809,10 @@ namespace hc::operations
             std::optional<ContentProducer> producer_;
             Task<Unit> production_;
             std::shared_ptr<std::atomic<std::uint64_t>> productionProgress_;
+            // Valid while stream_ is open. Active survives a lost connection.
+            std::shared_ptr<const ServerCopyKey> serverKey_;
+            bool serverCopyActive_ = false;
+            std::future<Result<ServerCopyStep>> serverCopy_;
             std::set<const IStorageProvider*> producedReaders_;
             std::unique_ptr<IWriteSession> session_;
             DestinationExpectation expected_;
@@ -2493,8 +2845,10 @@ namespace hc::operations
             std::optional<EntrySnapshot> publishedDestination_;
             std::optional<std::size_t> partialOutcome_;
             std::size_t outcomeIndex_ = 0;
-            std::uint64_t elevatedBase_ = 0;
+            std::uint64_t elevatedBase_ = 0, reportedBytes_ = 0;
             bool elevationCommitSent_ = false, canElevate_=false;
+            // A worker which copies one file of a move. Its coordinator removes the source.
+            bool copiesForMove_ = false, recordsPublication_ = false;
         };
     }
     namespace {
@@ -2642,7 +2996,9 @@ namespace hc::operations
             }
             if (offset_ == request_.selection_->Count()) return JobStep{JobState::Completed};
             const auto SelectedReader = request_.selection_->Provider();
-            const bool CopyPage = request_.operation_ == FileOperation::Copy && Context.operation_.fileCopyWorkers_ != 1
+            const bool NetworkMove = request_.operation_ == FileOperation::Move
+                && (NetworkLocation(request_.selectionRoot_) || NetworkLocation(request_.destination_));
+            const bool CopyPage = (request_.operation_ == FileOperation::Copy || NetworkMove) && Context.operation_.fileCopyWorkers_ != 1
                 && NativeFileKind(request_.selectionRoot_.kind_) && NativeFileKind(request_.destination_.kind_)
                 && request_.maxBytes_ == std::numeric_limits<std::uint64_t>::max() && !request_.bytesPerSecondLimit_
                 && !request_.copyOptions_.streams_ && !Context.operation_.writeCheckpoint_ && !Context.operation_.workload_.IsAutomatic()
@@ -2653,11 +3009,12 @@ namespace hc::operations
                 if (Page.Value().entries_.empty() || Page.Value().entries_.size() > 64
                     || Page.Value().entries_.size() > request_.selection_->Count() - offset_) return failed({ErrorCategory::Internal, "selection-no-progress"});
                 std::set<std::string> Names;
+                const auto Limit = WorkerFileLimit(request_.selectionRoot_, request_.destination_);
                 bool Regular = true;
                 for (const auto& Entry : Page.Value().entries_) {
                     if (Entry.id_.providerId_ != SelectedReader->Id() || !SafeName(Entry.name_) || Child(request_.selectionRoot_, Entry.name_) != Entry.locator_)
                         return failed({ErrorCategory::InvalidRequest, "selection-container-mismatch"});
-                    Regular &= !Entry.directory_ && Entry.size_ <= 1024 * 1024 && !(Entry.attributes_ & (0x400 | 0x200 | 0x800 | 0x4000))
+                    Regular &= !Entry.directory_ && Entry.size_ <= Limit && !(Entry.attributes_ & (0x400 | 0x200 | 0x800 | 0x4000))
                         && Names.insert(NativeKey(Entry.locator_.root_)).second;
                 }
                 if (Regular) {
@@ -2738,7 +3095,8 @@ namespace hc::operations
         if (RequiresGroupResolution(Request.conflict_))
             return Error{ErrorCategory::InvalidRequest,"rule-conflict"};
         if (!Request.conflictDecision_) Request.conflictDecision_ = std::make_shared<std::atomic<ConflictPolicy>>(Request.conflict_);
-        if (Request.continueSelectedFiles_ && (Request.selection_ || Request.operation_ != FileOperation::Copy || Request.sources_.size() > 64
+        if (Request.continueSelectedFiles_ && (Request.selection_
+                || (Request.operation_ != FileOperation::Copy && Request.operation_ != FileOperation::Move) || Request.sources_.size() > 64
                 || std::any_of(Request.sources_.begin(), Request.sources_.end(), [](const auto& Source) { return Source.entry_.directory_; })))
             return Error{ErrorCategory::InvalidRequest, "invalid-selected-file-page"};
         if (Request.elevation_ && !Request.elevationApproval_) Request.elevationApproval_ = std::make_shared<FileElevationApproval>();
@@ -2798,16 +3156,16 @@ namespace hc::operations
         if (Request.operation_ == FileOperation::Move || !Request.calculateSizeBefore_ || (Request.operation_ == FileOperation::Delete && Request.deleteWhileListing_)) {
             // Streaming must reject overlapping selected roots before publishing
             // any output, rather than discovering duplicates later in the tree.
-            std::set<std::pair<LocatorKind, std::string>> Roots;
+            std::set<std::string> Roots;
             for (const auto& Source : Request.sources_) {
                 const auto Kind = Source.entry_.locator_.kind_;
                 if (Kind != LocatorKind::Local && Kind != LocatorKind::Smb) continue;
-                if (!Roots.emplace(Kind, NativeKey(Source.entry_.locator_.root_)).second)
+                if (!Roots.insert(NativeKey(Source.entry_.locator_.root_)).second)
                     return Error{ErrorCategory::InvalidRequest, "overlapping-selection"};
             }
-            for (const auto& [Kind, Path] : Roots)
+            for (const auto& Path : Roots)
                 for (auto End = Path.find('\\'); End != std::string::npos; End = Path.find('\\', End + 1))
-                    if (End && Roots.contains({Kind, Path.substr(0, End)}))
+                    if (End && Roots.contains(Path.substr(0, End)))
                         return Error{ErrorCategory::InvalidRequest, "overlapping-selection"};
         }
         const bool Transfer = Request.operation_ == FileOperation::Copy || Request.operation_ == FileOperation::Move;

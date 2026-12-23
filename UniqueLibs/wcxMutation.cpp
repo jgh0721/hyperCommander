@@ -2,8 +2,10 @@
 #include "wcxBackend.hpp"
 #include "wcxStorage.hpp"
 #include "nativeMaterializer.hpp"
+#include "commonLibs/storage/nativeNetworkPath.hpp"
 #include "commonLibs/storage/nativeTemporaryDirectory.hpp"
 #include "HyperCommanderBuiltInPlugin/SevenZip/zipxVolumes.hpp"
+#include "HyperCommanderBuiltInPlugin/SevenZip/zipRemoteEdit.hpp"
 #include "commonLibs/plugins/archiveVolumeNames.hpp"
 #include "nativeWritableStorage.hpp"
 #include "storageProviders.hpp"
@@ -56,6 +58,7 @@ namespace hc::storage
             bool changed_ = false;
             bool reuseData_ = false;
             std::string metadataOrigin_;
+            bool renamed_ = false; // an unmodified archive record under a new name
         };
         class Session final : public IArchiveMutationSession
         {
@@ -252,6 +255,7 @@ namespace hc::storage
                         if (Original.entry_.hints_.contains("virtualArchiveRoot") || !Sources.insert(Path).second)
                             return Invalid("invalid-archive-batch-rename");
                         auto Item = Original;
+                        Item.renamed_ = Item.entry_.hints_.contains("ordinal");
                         Item.reuseData_ = Item.entry_.hints_.contains("metadataRename");
                         if (!Item.reuseData_ && !Item.entry_.directory_)
                             Item.content_ = std::make_shared<ProviderContentSource>(reader_, Item.entry_);
@@ -306,6 +310,7 @@ namespace hc::storage
                             if (Change.kind_ == ArchiveChangeKind::Rename)
                             {
                                 auto Item = draft_.at(Path);
+                                Item.renamed_ = Item.renamed_ || (!Item.changed_ && Item.entry_.hints_.contains("ordinal"));
                                 Item.reuseData_ = Item.entry_.hints_.contains("metadataRename");
                                 if (!Item.reuseData_ && !Item.entry_.directory_ && !Item.content_) Item.content_ = std::make_shared<ProviderContentSource>(reader_, Item.entry_);
                                 Item.changed_ = true;
@@ -521,8 +526,8 @@ namespace hc::storage
                     Removed.clear();
                     if (!QFile::remove(Output)) return Error{ErrorCategory::Unavailable, "archive-staging-placeholder-remove"};
                 } else {
-                    if (zipx_.capacity_) {
-                        if (!QFile::remove(Output) || !QFile::rename(single_, Output)) return Invalid("zipx-staging-rename");
+                    if (base_) {
+                        if (!QFile::remove(Output) || (!base_->isEmpty() && !QFile::rename(*base_, Output))) return Invalid("archive-staging-rename");
                     } else {
                         const auto Copied = copySource(std::make_shared<ProviderContentSource>(native_, original_), Output, Context);
                         if (!Copied.HasValue()) return Copied;
@@ -614,6 +619,7 @@ namespace hc::storage
                 if (const auto Failure = Context.Check({"wcx"})) return *Failure;
                 if (!Context.maxReadBytes_ || !Context.maxPageItems_) return Invalid("archive-zero-io-budget");
                 Context.maxEnumerationEntries_ = std::min(Context.maxEnumerationEntries_, limits_.maxEntries_);
+                draft_.clear(); before_.clear();
                 auto Initial = snapshot(Context); if (!Initial.HasValue()) return Initial.Failure();
                 return plan(Changes, Context);
             }
@@ -627,11 +633,98 @@ namespace hc::storage
                     return build(QString::fromStdString(Path), Context);
                 }, ProducedSize::Growing);
             }
+            bool stageLocally(const std::vector<ArchiveChange>& Changes) const
+            {
+                // Building beside an archive on a mapped share sends every rewrite
+                // and verification over the network. Use the local staging folder
+                // like a UNC path does, unless its volume is too small.
+                if (!native::ServerLocation(original_.locator_)) return false;
+                auto Needed = original_.size_;
+                for (const auto& Change : Changes) if (Change.content_) {
+                    // An input exists twice: as staged input and in the candidate.
+                    const auto Size = Change.content_->Describe().size_;
+                    if (Size > (UINT64_MAX - Needed) / 2) return false;
+                    Needed += Size * 2;
+                }
+                ULARGE_INTEGER Free{};
+                const auto Folder = Native(temporary_.empty() ? QDir::tempPath() : QString::fromStdString(temporary_));
+                return GetDiskFreeSpaceExW(Folder.c_str(), &Free, nullptr, nullptr) && Free.QuadPart > Needed;
+            }
+            // Changes a ZIP on a file server without downloading the members which
+            // stay. False: use the ordinary path. Nothing was written then.
+            Result<bool> editOnServer(const std::vector<ArchiveChange>& Changes, OperationContext Context)
+            {
+                using hc::plugins::RemoteZipMember;
+                // Installers can align members with padding in local headers only.
+                static const QStringList Excluded{"zipx", "7z", "apk", "apks", "apkm", "xapk", "aab", "aar"};
+                if (root_.nesting_.size() != 1 || !writer_ || !Context.serverSideCopy_ || Context.writeCheckpoint_ || Context.workload_.IsAutomatic()
+                    || original_.size_ < 1024 * 1024 || !backend_->SupportsZipxVolumeUpdate() || !native::ServerLocation(original_.locator_)
+                    || Excluded.contains(QFileInfo(QString::fromStdString(original_.name_)).suffix().toLower())) return false;
+                auto ReadContext = Context; ReadContext.denyConcurrentMutation_ = true;
+                auto Source = native_->OpenRead(original_.id_, ReadContext).get(); if (!Source.HasValue()) return Source.Failure();
+                auto Key = Source.Value()->RequestServerCopyKey(original_.locator_, Context); if (!Key) return false;
+                const auto Planned = preparePlan(Changes, Context); if (!Planned.HasValue()) return Planned.Failure();
+
+                std::vector<RemoteZipMember> Members; std::size_t Listed = 0;
+                std::map<std::string, std::string> Paths; // archive name -> path
+                const auto Ordinal = [](const EntrySnapshot& Entry) { return std::size_t(std::stoul(Entry.hints_.at("ordinal"))); };
+                for (const auto& [Path, Item] : before_) {
+                    const auto& Entry = Item.entry_;
+                    if (Entry.hints_.empty()) continue; // a folder without a record of its own
+                    if (!Entry.hints_.contains("ordinal") || !Entry.hints_.contains("crc") || Entry.hints_.contains("encrypted") || Entry.hints_.contains("virtualArchiveRoot")) return false;
+                    const auto Index = Ordinal(Entry); if (Index >= before_.size()) return false;
+                    if (Members.size() <= Index) Members.resize(Index + 1);
+                    Members[Index] = {Path.substr(1), {}, Entry.size_, std::uint32_t(std::stoul(Entry.hints_.at("crc"))), Entry.directory_};
+                    Paths.emplace(Item.metadataOrigin_, Path); ++Listed;
+                }
+                // A record which the listing left out must not disappear unnoticed.
+                if (Listed != Members.size()) return false;
+                std::map<std::string, DraftEntry> Added, Origins;
+                for (const auto& [Path, Item] : draft_) {
+                    if (Item.changed_ && !Item.renamed_) {
+                        Added.emplace(Path, Item);
+                        if (Item.metadataOrigin_.empty()) continue;
+                        const auto& From = Paths.at(Item.metadataOrigin_); const auto& Origin = before_.at(From);
+                        Members[Ordinal(Origin.entry_)].origin_ = true; Origins.emplace(From, Origin);
+                    } else if (!Item.entry_.hints_.empty()) {
+                        auto& Member = Members[Ordinal(Item.entry_)];
+                        // A relative link must stay in its folder. The ordinary path reports it.
+                        if (Item.renamed_ && Item.entry_.attributes_ & FILE_ATTRIBUTE_REPARSE_POINT && Parent(Path) != Parent("/" + Member.name_)) return false;
+                        Member.change_ = Item.renamed_ ? RemoteZipMember::Change::Rename : RemoteZipMember::Change::Keep; Member.target_ = Path.substr(1);
+                    }
+                }
+                auto Edit = hc::plugins::OpenRemoteZip(std::move(Source.Value()), original_.size_, std::move(Key), std::move(Members), Context);
+                if (!Edit.HasValue()) return Edit.Failure(); if (!Edit.Value()) return false;
+
+                // New members are compressed and verified like in the ordinary path,
+                // but in an archive which holds nothing else.
+                const auto Unsupported = [](const Error& Failure) -> Result<bool> { if (Failure.category_ == ErrorCategory::Unsupported) return false; return Failure; };
+                std::optional<native::TemporaryDirectory> Folder; QString Candidate;
+                if (!Added.empty()) {
+                    Folder.emplace(temporary_.empty() ? QDir::tempPath() : QString::fromStdString(temporary_), ".hc-archive-edit-"); if (!Folder->IsValid()) return false;
+                    const auto Reset = qScopeGuard([&] { base_.reset(); }); base_ = QString{};
+                    if (!Origins.empty()) {
+                        base_ = Folder->FilePath("origins.zip");
+                        auto Written = Edit.Value()->WriteOrigins(*base_, Context); if (!Written.HasValue()) return Unsupported(Written.Failure());
+                    }
+                    Candidate = Folder->FilePath("added.zip"); QFile Placeholder(Candidate);
+                    if (!Placeholder.open(QIODevice::WriteOnly | QIODevice::NewOnly)) return Invalid("archive-staging-placeholder");
+                    Placeholder.close(); draft_ = std::move(Added); before_ = std::move(Origins);
+                    auto Built = build(Candidate, Context); if (!Built.HasValue()) return Unsupported(Built.Failure());
+                }
+                auto Written = Edit.Value()->Assemble(Candidate, *writer_, original_.locator_, {true, original_.id_.revision_}, limits_.maxArchiveBytes_, Context);
+                if (!Written.HasValue()) return Unsupported(Written.Failure()); if (!Written.Value()) return false;
+                output_ = std::move(Written.Value());
+                auto Described = output_->SetMetadata({{}, original_.attributes_}, Context); if (!Described.HasValue()) return Described.Failure();
+                return true;
+            }
             Result<Unit> prepare(std::vector<ArchiveChange> Changes, OperationContext Context)
             {
                 const auto Target = QString::fromStdString(original_.locator_.root_);
                 if (root_.nesting_.size() == 1 && backend_->SupportsZipxVolumeUpdate() && Target.endsWith(".zipx", Qt::CaseInsensitive)) {
-                    native::TemporaryDirectory Folder(QFileInfo(Target).absolutePath(), ".hc-zipx-edit-");
+                    // The volumes, the joined file and the edited candidate.
+                    const auto Stage = hc::plugins::MakeZipxWorkFolder(Target, ".hc-zipx-edit-", 4 * hc::plugins::ZipxSetBytes(Target));
+                    const auto& Folder = *Stage;
                     if (!Folder.IsValid()) return Invalid("zipx-staging-directory");
                     single_ = Folder.FilePath("single.zipx");
                     auto Snapshot = hc::plugins::StageZipxSet(Target, single_, limits_.maxArchiveBytes_, Context);
@@ -647,7 +740,7 @@ namespace hc::storage
                         const auto Candidate = Folder.FilePath("candidate.zipx");
                         QFile Placeholder(Candidate);
                         if (!Placeholder.open(QIODevice::WriteOnly | QIODevice::NewOnly)) return Invalid("zipx-staging-placeholder");
-                        Placeholder.close();
+                        Placeholder.close(); base_ = single_;
                         auto Built = build(Candidate, Context);
                         if (!Built.HasValue()) return Built;
                         const auto Capacity = zipx_.capacity_;
@@ -658,8 +751,10 @@ namespace hc::storage
                         return Unit{};
                     }
                 }
+                const auto Edited = editOnServer(Changes, Context);
+                if (!Edited.HasValue()) return Edited.Failure(); if (Edited.Value()) return Unit{};
                 if (root_.nesting_.size() == 1 && original_.locator_.kind_ == LocatorKind::Local && writer_
-                    && !Context.workload_.IsAutomatic() && writer_->CanProduceContent(Context)) {
+                    && !Context.workload_.IsAutomatic() && writer_->CanProduceContent(Context) && !stageLocally(Changes)) {
                     const auto Parent = QFileInfo(QString::fromStdString(original_.locator_.root_)).absolutePath();
                     auto Directory = std::make_shared<native::TemporaryDirectory>(Parent, ".hc-archive-edit-");
                     if (Directory->IsValid()) {
@@ -724,6 +819,8 @@ namespace hc::storage
             std::shared_ptr<hc::plugins::IArchiveBackend> backend_;
             hc::plugins::ZipxSnapshot zipx_;
             QString single_;
+            // build() starts from this archive, or from none, instead of the original.
+            std::optional<QString> base_;
             std::unique_ptr<IWriteSession> output_;
             std::unique_ptr<IArchiveMutationSession> parent_;
             std::map<std::string, DraftEntry> draft_, before_;

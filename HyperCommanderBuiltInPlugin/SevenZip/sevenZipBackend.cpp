@@ -1,5 +1,6 @@
 ﻿#include "sevenZipBackend.hpp"
 #include "zipxVolumes.hpp"
+#include "zipRemoteEdit.hpp"
 #include "commonLibs/system/protectedData.hpp"
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -9,6 +10,7 @@
 #include <QUuid>
 #include "UniqueLibs/nativeFilePath.hpp"
 #include "UniqueLibs/nativeStorageRevision.hpp"
+#include "commonLibs/storage/nativeNetworkPath.hpp"
 #include "Common/MyInitGuid.h"
 #include "commonLibs/plugins/archiveSelectionDigest.hpp"
 #include "commonLibs/storage/nativeTemporaryDirectory.hpp"
@@ -146,7 +148,7 @@ public:
     }
     bool Open(const QString& Path, bool Split = false, unsigned RequiredPart = 1, BY_HANDLE_FILE_INFORMATION* FirstInfo = nullptr) {
         auto Name = Path; unsigned Number = 1;
-        bufferRemoteReads_ = QDir::fromNativeSeparators(Path).startsWith("//");
+        bufferRemoteReads_ = hc::storage::native::ServerLocation({hc::storage::LocatorKind::Local, Path.toStdString()});
         const auto Width = QFileInfo(Path).suffix().size();
         do {
             if (state_->Check() != S_OK) return false;
@@ -806,6 +808,7 @@ private:
 #undef HC_COM_REFS
 }
 #include "zipxVolumes.inl"
+#include "zipRemoteEdit.inl"
 storage::Result<storage::Unit> EncodePrivateSevenZipCandidate(HMODULE Module, ArchiveUpdate Request, storage::OperationContext Context)
 {
     if (!Request.creation_ || Request.encrypt_) return Failure("7zip-private-create-options", ErrorCategory::InvalidRequest);

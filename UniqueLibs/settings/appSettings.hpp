@@ -419,7 +419,7 @@ protected:
         if (Copy.contains("folderSizeMode") && !QStringList{"manual", "local", "all", "everything"}.contains(Copy["folderSizeMode"].toString())) {
             Copy["folderSizeMode"] = hc::defaults::DefaultValue("options/folderSizeMode"); Report("options.folderSizeMode");
         }
-        for (const auto* Key : {"copyMetadata", "copyVerify", "copyAcl", "copyStreams", "saveJobProgress", "showJobDetails", "enableJobRecovery", "jobCloseOnSuccess", "delayedFileWrites", "renameInDialog", "renameSelectExtension", "renameOnSlowClick", "audioOpenInternally"}) if (Copy.contains(Key) && !Copy[Key].isBool()) {
+        for (const auto* Key : {"copyMetadata", "copyVerify", "copyAcl", "copyStreams", "saveJobProgress", "showJobDetails", "enableJobRecovery", "jobCloseOnSuccess", "delayedFileWrites", "serverSideCopy", "renameInDialog", "renameSelectExtension", "renameOnSlowClick", "audioOpenInternally"}) if (Copy.contains(Key) && !Copy[Key].isBool()) {
             Copy[Key] = hc::defaults::DefaultValue("options/" + QString(Key)); Report(QString("options.") + Key);
         }
         if (Copy.contains("copyPattern")) {

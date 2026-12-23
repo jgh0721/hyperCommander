@@ -109,6 +109,7 @@
 #include "pluginHost/hostedDataProviders.hpp"
 #include <QtConcurrent>
 #include "commonLibs/storage/materializedContent.hpp"
+#include "commonLibs/storage/nativeNetworkPath.hpp"
 #include "HyperCommanderBuiltInPlugin/IsoImage/builtinIso.hpp"
 #include <QFileDialog>
 #include <QFormLayout>
@@ -2638,6 +2639,7 @@ void CommandUiBridge::extractArchive() {
     auto Native = MakeNativeReadProvider(Target.kind_); auto Writer = MakeNativeWritableStorage(Target.kind_, Native);
     const auto Conflict = Dialog.Conflict() == "replace" ? hc::operations::ConflictPolicy::Replace : Dialog.Conflict() == "skip" ? hc::operations::ConflictPolicy::Skip : hc::operations::ConflictPolicy::Ask;
     OperationContext Operation; Operation.passwordPrompt_ = hc::plugins::AskArchivePassword;
+    if (hc::storage::native::ServerLocation(Target)) Operation.fileCopyWorkers_ = 0; // several files at once to a server
     Result<hc::operations::PreparedJob> Prepared = Error{ErrorCategory::Internal, "extract-prepare"};
     if (BrowseRoot) {
         hc::operations::ExtractRequest Request; Request.archives_ = Sources; Request.sourceRoot_ = Context.location_;

@@ -8,6 +8,7 @@
 #include <atomic>
 #include "nativeStorageRevision.hpp"
 #include "nativeCopyCapabilities.hpp"
+#include "smbServerCopy.hpp"
 #include "mappedDriveRecovery.hpp"
 #include <lm.h>
 #include <winnetwk.h>
@@ -422,6 +423,23 @@ namespace hc::storage
                     State->position_ = Offset;
                     return Unit{};
                 });
+            }
+            std::shared_ptr<const ServerCopyKey> RequestServerCopyKey(const Locator& Destination, OperationContext Context) override
+            {
+                std::lock_guard Lock(state_->mutex_);
+                if (Context.Check(state_->provider_)) return {};
+                const auto Server = native::SmbServer(state_->handle_);
+                if (!Server) return {};
+                const auto Target = native::ServerName(FilePath(Destination.root_));
+                if (Target.empty() || native::servercopy::Refused().Contains(*Server, Target)) return {};
+                operations::OperationMetric Timing("native.server-copy.key", 0, true);
+                DWORD Error = ERROR_SUCCESS;
+                const auto Bytes = native::RequestServerCopyKey(state_->handle_, Error);
+                if (!Bytes) {
+                    if (!native::IsConnectionError(Error)) native::servercopy::Refused().Add(*Server, Target);
+                    return {};
+                }
+                return std::make_shared<const ServerCopyKey>(ServerCopyKey{*Bytes, Utf8(Server->c_str())});
             }
         private:
             std::shared_ptr<FileState> state_;

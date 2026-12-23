@@ -1,5 +1,6 @@
 ﻿#pragma once
 #include "commonLibs/storage/storage.hpp"
+#include "nativeStorageRevision.hpp"
 #include <QCoreApplication>
 #include <QDir>
 #include <QJsonArray>
@@ -39,6 +40,10 @@ inline Result<std::uint64_t> Measure(IStorageProvider& Provider, const EntrySnap
     if (!Root.directory_ || (Root.attributes_ & FILE_ATTRIBUTE_REPARSE_POINT))
         return Error{ErrorCategory::Unsupported, "folder-size-link-or-file"};
     Context.freshEnumerationMetadata_ = true;
+    // A share answers sizes with its listing. Opening every child instead costs
+    // several round trips per file; sizes need no verified child revision.
+    if (IsNetwork(Root.locator_) && !native::IsRedirectedPath(QDir::toNativeSeparators(QString::fromStdString(Root.locator_.root_)).toStdWString()))
+        Context.allowUnavailableChildMetadata_ = true;
     while (!Pending.empty()) {
         if (const auto Failure = Context.Check(Provider.Id())) return *Failure;
         const auto [At, Depth] = Pending.back(); Pending.pop_back();

@@ -62,7 +62,8 @@ Result<Unit> UpdateArchive(HMODULE Module, ArchiveUpdate Request, OperationConte
     const auto Prefix = Offset.Number(), Body = Size.Number(), Total = Original.input_->Size();
     if (Zipx && Original.format_ == "zip" && (Original.state_->volumeSet_ || Volume.Boolean())) {
         if (Request.createNew_ || Request.creation_) return Failure("zipx-volume-exists", ErrorCategory::StaleRevision);
-        native::TemporaryDirectory Stage(QFileInfo(Target).absolutePath(), ".hc-zipx-edit-");
+        const auto Folder = MakeZipxWorkFolder(Target, ".hc-zipx-edit-", 4 * ZipxSetBytes(Target));
+        const auto& Stage = *Folder;
         if (!Stage.IsValid()) return Failure("zipx-edit-stage");
         const auto Single = Stage.FilePath("edit.zipx");
         auto Set = StageZipxSet(Target, Single, Request.maxOutputBytes_, Context);

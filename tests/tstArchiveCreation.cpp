@@ -826,9 +826,18 @@ private slots:
         Split->setValue(0);
         QVERIFY(!Split->isVisible());
     }
+private:
+    static void addLocations()
+    {
+        QTest::addColumn<QString>("Parent"); QTest::newRow("local") << QDir::tempPath();
+        if (const auto Share = qEnvironmentVariable("HC_ADS_SMB_ROOT"); !Share.isEmpty()) QTest::newRow("share") << Share;
+    }
+private slots:
+    void zipxInterruptedPublication_data() { addLocations(); }
     void zipxInterruptedPublication()
     {
-        QTemporaryDir Folder;
+        QFETCH(QString, Parent);
+        QTemporaryDir Folder(QDir(Parent).filePath("hc-zipx-XXXXXX")); QVERIFY(Folder.isValid());
         const auto Final = Folder.filePath("result.zipx");
         const auto Key = Folder.filePath(".hc-zipx-" + QString::fromLatin1(QCryptographicHash::hash("result.zipx", QCryptographicHash::Sha256).toHex().left(24)));
         const auto Saved = Key + ".old0", Journal = Key + ".journal";
@@ -856,16 +865,20 @@ private slots:
         QVERIFY(!StageZipxSet(Final, Folder.filePath("candidate"), 1024, {}).HasValue());
         QCOMPARE(Id(Final), Previous);
     }
+    void zipxSingleProviderAndSplitJob_data() { addLocations(); }
     void zipxSingleProviderAndSplitJob()
     {
-        QTemporaryDir Dir;
-        hc::settings::Repository Settings(Dir.filePath("settings"));
+        QFETCH(QString, Parent);
+        QTemporaryDir Dir(QDir(Parent).filePath("hc-zipx-XXXXXX")), Local; QVERIFY(Dir.isValid() && Local.isValid());
+        const auto Target = [&](const char* Name) { return QDir::toNativeSeparators(Dir.filePath(Name)); };
+        hc::settings::Repository Settings(Local.filePath("settings"));
         const auto Catalog = CreatorCatalog(Settings);
         QCOMPARE(std::ranges::count_if(Catalog, [](const auto& Item) { return Item.descriptor_.id_ == "builtin.7zip"; }), 1);
-        const auto Path = Dir.filePath("report.bin");
+        const auto Path = Local.filePath("report.bin");
         QVERIFY(Put(Path, QByteArray(262144, 'q')));
         auto Reader = MakeNativeReadProvider(LocatorKind::Local);
-        auto R = Request(Settings, {Source(Reader, Path)}, Dir.filePath("sample.zipx"), "zipx");
+        auto R = Request(Settings, {Source(Reader, Path)}, Target("sample.zipx"), "zipx");
+        if (Target("").startsWith("\\\\")) R.value_.output_.kind_ = LocatorKind::Smb;
         QCOMPARE(R.creator_.descriptor_.id_, std::string("builtin.7zip"));
         auto& Options = std::get<SevenZipCreateSettings>(R.value_.settings_);
         Options.method_ = SevenZipMethod::Copy;
@@ -878,7 +891,7 @@ private slots:
         QCOMPARE(QFileInfo(Dir.filePath("sample.zx01")).size(), 65536);
         QVERIFY(QFileInfo::exists(Path));
         QVERIFY(Put(Dir.filePath("collision.zx01"), "unrelated"));
-        R.value_.output_.root_ = Dir.filePath("collision.zipx").toStdString();
+        R.value_.output_.root_ = Target("collision.zipx").toStdString();
         auto Retry = PrepareCreation(R);
         QVERIFY(Retry.HasValue());
         auto Renamed = Run(std::move(Retry.Value()), "another.zipx");

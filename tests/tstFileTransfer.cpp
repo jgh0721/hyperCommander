@@ -2,6 +2,8 @@
 #include "UniqueLibs/storageProviders.hpp"
 #include "UniqueLibs/operationMetrics.hpp"
 #include "commonLibs/operations/fileOperation.hpp"
+#include "memoryArchive.hpp"
+#include "memoryShare.hpp"
 #include <QtTest>
 #include <QTemporaryDir>
 #include <QDirIterator>
@@ -12,6 +14,7 @@
 #include <QUuid>
 #include <Windows.h>
 #include <Aclapi.h>
+#include <winnetwk.h>
 #include <atomic>
 #include <thread>
 
@@ -188,6 +191,54 @@ private slots:
         writer_ = MakeNativeWritableStorage(LocatorKind::Local, reader_);
         target_ = MakeNativeWritableStorage(LocatorKind::Local, MakeNativeReadProvider(LocatorKind::Local));
     }
+    void smbPreparedPublication_data()
+    {
+        QTest::addColumn<unsigned>("Expected"); QTest::addColumn<bool>("Prepare"); QTest::addColumn<bool>("Publish");
+        QTest::newRow("normal") << unsigned(FILE_ATTRIBUTE_NORMAL) << true << true;
+        QTest::newRow("archive") << unsigned(FILE_ATTRIBUTE_ARCHIVE) << true << true;
+        QTest::newRow("hidden") << unsigned(FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_ARCHIVE) << true << true;
+        QTest::newRow("readonly") << unsigned(FILE_ATTRIBUTE_READONLY) << true << true;
+        QTest::newRow("unprepared") << unsigned(FILE_ATTRIBUTE_ARCHIVE) << false << true;
+        QTest::newRow("abort") << unsigned(FILE_ATTRIBUTE_ARCHIVE) << true << false;
+    }
+    // A worker sends the metadata of a stage before the job publishes the file.
+    void smbPreparedPublication()
+    {
+        const auto Share = qEnvironmentVariable("HC_ADS_SMB_ROOT");
+        if (Share.isEmpty()) QSKIP("Requires a writable SMB fixture root");
+        QFETCH(unsigned, Expected); QFETCH(bool, Prepare); QFETCH(bool, Publish);
+        constexpr DWORD Mask = FILE_ATTRIBUTE_ARCHIVE | FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM | FILE_ATTRIBUTE_READONLY | FILE_ATTRIBUTE_TEMPORARY;
+        constexpr qint64 Modified = 1700000000000LL;
+        QTemporaryDir Remote(QDir(Share).filePath("hc-prepared-XXXXXX")), Scratch; QVERIFY(Remote.isValid() && Scratch.isValid());
+        const auto Clean = qScopeGuard([&] { ClearReadOnly(Remote.path()); });
+        {
+            const auto Probe = Wide(Remote.filePath("probe")); QFile File(Remote.filePath("probe")); QVERIFY(File.open(QIODevice::WriteOnly)); File.close();
+            QVERIFY(SetFileAttributesW(Probe.c_str(), Expected)); const auto Stored = GetFileAttributesW(Probe.c_str());
+            QVERIFY(SetFileAttributesW(Probe.c_str(), FILE_ATTRIBUTE_NORMAL) && QFile::remove(File.fileName()));
+            if ((Stored ^ Expected) & Mask) QSKIP("The share does not store these attributes");
+        }
+        const auto Reader = MakeNativeReadProvider(LocatorKind::Smb); const auto Writer = MakeNativeWritableStorage(LocatorKind::Smb, Reader);
+        const auto Path = Remote.filePath("file.bin"); const Locator Target{LocatorKind::Smb, QDir::toNativeSeparators(Path).toStdString()};
+        const auto Content = Payload(70001, 12);
+        OperationContext Context; Context.flushFileContents_ = false; Context.expectedWriteBytes_ = Content.size();
+        OperationMetrics::Instance().Reset(true);
+        auto Stage = Writer->BeginWrite(Target, {}, Context); QVERIFY(Stage.HasValue());
+        QVERIFY(Stage.Value()->Append(std::as_bytes(std::span(Content.constData(), std::size_t(Content.size()))), Context).HasValue());
+        QVERIFY(Stage.Value()->SetMetadata({Modified, Expected}, Context).HasValue());
+        if (Prepare) { QVERIFY(Stage.Value()->PreparePublication(Context, false).HasValue()); QVERIFY(Stage.Value()->PreparePublication(Context, false).HasValue()); }
+        QVERIFY(!QFileInfo::exists(Path));
+        const auto All = [&] { return QDir(Remote.path()).entryList(QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot); };
+        if (!Publish) { QVERIFY(Stage.Value()->Abort().HasValue()); QCOMPARE(All(), QStringList{}); return; }
+        auto Receipt = Stage.Value()->Commit(Context); QVERIFY(Receipt.HasValue());
+        QVERIFY2(Receipt.Value().cleanupErrors_.empty(), Receipt.Value().cleanupErrors_.empty() ? "" : Receipt.Value().cleanupErrors_.front().code_.c_str());
+        QVERIFY(!Receipt.Value().destinationIdentity_.empty());
+        const auto Metrics = Counts(Scratch.path());
+        QCOMPARE(Metrics.contains("native.stage.prepare-parallel"), Prepare); QCOMPARE(Metrics.contains("native.commit.prepare"), !Prepare);
+        QCOMPARE(All(), QStringList{"file.bin"}); QCOMPARE(ModifiedMs(Path), Modified);
+        // Samba hides the dot name of the stage, and the client caches that for 10 s.
+        QTRY_COMPARE_WITH_TIMEOUT((Attributes(Path) ^ Expected) & Mask, DWORD(0), 20000);
+        QFile File(Path); QVERIFY(File.open(QIODevice::ReadOnly)); QVERIFY(File.readAll() == Content);
+    }
     void smbCopyFile2Streams_data()
     {
         QTest::addColumn<bool>("Move");
@@ -341,6 +392,682 @@ private slots:
             QCOMPARE(Done.snapshot_.progress_.bytesDone_, uint64_t(Content.size()));
         }
     }
+    void serverSideCopy_data()
+    {
+        QTest::addColumn<QString>("Scenario");
+        QTest::addColumn<int>("Keys");
+        QTest::addColumn<int>("Requests");
+        QTest::addColumn<int>("Reads");
+        QTest::newRow("whole") << "whole" << 1 << 3 << 0;
+        QTest::newRow("refused-first") << "refused-first" << 1 << 1 << 3;
+        QTest::newRow("refused-later") << "refused-later" << 1 << 2 << 2;
+        QTest::newRow("reconnect") << "reconnect" << 2 << 4 << 0;
+        QTest::newRow("cancel") << "cancel" << 1 << 2 << 0;
+        QTest::newRow("cancel-unanswered") << "cancel-unanswered" << 1 << 2 << 0;
+        QTest::newRow("one-request") << "one-request" << 1 << 1 << 0;
+        QTest::newRow("small") << "small" << 0 << 0 << 1;
+        QTest::newRow("disabled") << "disabled" << 0 << 0 << 3;
+        QTest::newRow("paced") << "paced" << 0 << 0 << 3;
+    }
+    void serverSideCopy()
+    {
+        QFETCH(QString, Scenario);
+        QFETCH(int, Keys);
+        QFETCH(int, Requests);
+        QFETCH(int, Reads);
+        const auto Share = std::make_shared<hc::storage::test::MemoryShare>();
+        const std::string Root = "\\\\memory\\share", Source = Root + "\\in\\file.bin", Target = Root + "\\out\\file.bin";
+        const auto Content = Payload(Scenario == "small" ? 64 * 1024 - 1 : Scenario == "one-request" ? 300000 : 2 * MiB + 17, 73);
+        Share->Put(Source, Content); Share->folders_ = {Root + "\\in", Root + "\\out"};
+        std::atomic_bool Blocked = false, TimedOut = false;
+        Share->serverCopy_ = [&](int Request, std::uint64_t, std::uint64_t Bytes, const OperationContext& Context) -> Result<ServerCopyStep> {
+            if (Request == (Scenario == "refused-first" ? 1 : Scenario == "refused-later" ? 2 : 0)) return ServerCopyStep{};
+            if (Scenario == "reconnect" && Request == 2) return Error{ErrorCategory::Unavailable, "win32:64", {"smb"}};
+            if (Scenario == "cancel" && Request == 2) {
+                Blocked = true;
+                while (!Context.stopToken_.stop_requested()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                return *Context.Check({"smb"});
+            }
+            if (Scenario == "cancel-unanswered" && Request == 2) {
+                // Windows ends a request without an answer after 60 s, not earlier.
+                Blocked = true;
+                while (!TimedOut) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                return Error{ErrorCategory::Unavailable, "win32:121", {"smb"}};
+            }
+            return ServerCopyStep{true, std::min<std::uint64_t>(Bytes, MiB)};
+        };
+        const auto Reader = std::make_shared<hc::storage::test::MemoryReader>(Share);
+        const auto Writer = std::make_shared<hc::storage::test::MemoryWriter>(Share);
+        FileOperationRequest Request;
+        Request.sources_ = {{*Share->Find({LocatorKind::Smb, Source}), Reader, Writer}};
+        Request.destination_ = {LocatorKind::Smb, Root + "\\out"}; Request.destinationWriter_ = Writer;
+        if (Scenario == "paced") Request.bytesPerSecondLimit_ = 1ull << 30;
+        auto Context = engine(); Context.serverSideCopy_ = Scenario != "disabled";
+        JobScheduler Scheduler(std::make_shared<hc::commands::EventHub>(), 2, 64);
+        auto Job = SubmitFileOperation(Scheduler, std::move(Request), Context);
+        QVERIFY(Job.HasValue());
+        if (Scenario == "cancel") {
+            QTRY_VERIFY(Blocked);
+            Scheduler.Cancel(Job.Value().id_);
+        }
+        if (Scenario == "cancel-unanswered") {
+            const auto Answer = qScopeGuard([&] { TimedOut = true; });
+            QTRY_VERIFY(Blocked);
+            QElapsedTimer Timer; Timer.start();
+            Scheduler.Cancel(Job.Value().id_);
+            QVERIFY2(Timer.elapsed() < 200, qPrintable(QString::number(Timer.elapsed())));
+            // The request still owns the stage and both files.
+            QTest::qWait(300);
+            QVERIFY(Job.Value().completion_.wait_for(std::chrono::milliseconds(0)) != std::future_status::ready);
+            QCOMPARE(Share->activeStages_, 1); QCOMPARE(Share->aborted_, 0);
+        }
+        QTRY_VERIFY(Job.Value().completion_.wait_for(std::chrono::milliseconds(0)) == std::future_status::ready);
+        const auto Done = Job.Value().completion_.get();
+        const bool Cancelled = Scenario.startsWith("cancel");
+        QVERIFY2(Done.snapshot_.state_ == (Cancelled ? JobState::Cancelled : JobState::Completed),
+            Done.snapshot_.error_ ? Done.snapshot_.error_->code_.c_str() : "incomplete");
+        const auto Output = Share->Get(Target);
+        QCOMPARE(Output.has_value(), !Cancelled);
+        if (Output) { QVERIFY(*Output == Content); QCOMPARE(Done.snapshot_.progress_.bytesDone_, std::uint64_t(Content.size())); }
+        QCOMPARE(Share->aborted_, Cancelled ? 1 : 0);
+        QCOMPARE(Share->activeStages_, 0);
+        QCOMPARE(Share->stages_, 1);
+        QCOMPARE(Share->keys_, Keys);
+        QCOMPARE(Share->serverRequests_, Requests);
+        if (Scenario != "paced") QCOMPARE(Share->reads_, Reads);
+        if (Scenario == "refused-later") QCOMPARE(Share->seekOffset_, std::uint64_t(MiB));
+        QVERIFY(*Share->Get(Source) == Content);
+    }
+    void replacingMoveRenames_data()
+    {
+        QTest::addColumn<QString>("Scenario");
+        QTest::addColumn<int>("Replacements");
+        QTest::addColumn<int>("Copies");
+        QTest::newRow("replace-policy") << "replace-policy" << 1 << 0;
+        QTest::newRow("replace-answer") << "replace-answer" << 1 << 0;
+        QTest::newRow("skip-answer") << "skip-answer" << 0 << 0;
+        QTest::newRow("new-name") << "new-name" << 0 << 0;
+        QTest::newRow("unsupported") << "unsupported" << 0 << 1;
+        QTest::newRow("reconnect") << "reconnect" << 1 << 0;
+        QTest::newRow("backup-lost") << "backup-lost" << 0 << 0;
+        QTest::newRow("backup-kept") << "backup-kept" << 1 << 0;
+        QTest::newRow("other-volume") << "other-volume" << 0 << 1;
+        QTest::newRow("filtered") << "filtered" << 0 << 1;
+        QTest::newRow("recovery-journal") << "recovery-journal" << 0 << 1;
+    }
+    void replacingMoveRenames()
+    {
+        QFETCH(QString, Scenario);
+        QFETCH(int, Replacements);
+        QFETCH(int, Copies);
+        const auto Share = std::make_shared<hc::storage::test::MemoryShare>();
+        const std::string Root = "\\\\memory\\share", Source = Root + "\\in\\file.bin", Target = Root + "\\out\\file.bin";
+        const auto Content = Payload(100000, 76);
+        Share->Put(Source, Content); Share->Put(Target, "previous"); Share->folders_ = {Root + "\\in", Root + "\\out"};
+        Share->canRename_ = Scenario != "other-volume"; Share->canReplace_ = Scenario != "unsupported";
+        int Failures = 0;
+        Share->fail_ = [&](const char* Step, const std::string&) -> std::optional<Error> {
+            if (!std::strcmp(Step, "replace") && Scenario == "reconnect" && ++Failures < 3) return Error{ErrorCategory::Unavailable, "win32:64", {"smb"}};
+            if (!std::strcmp(Step, "replace") && Scenario == "backup-lost") return Error{ErrorCategory::Unavailable, "backup-restore-failed", {"smb"}, {}, false, "preserved-backup:kept"};
+            if (!std::strcmp(Step, "backup") && Scenario == "backup-kept") return Error{ErrorCategory::Unavailable, "win32:5", {"smb"}, {}, false, "preserved-backup:kept"};
+            return {};
+        };
+        const auto Reader = std::make_shared<hc::storage::test::MemoryReader>(Share);
+        const auto Writer = std::make_shared<hc::storage::test::MemoryWriter>(Share);
+        FileOperationRequest Request; Request.operation_ = FileOperation::Move;
+        Request.sources_ = {{*Share->Find({LocatorKind::Smb, Source}), Reader, Writer}};
+        Request.destination_ = {LocatorKind::Smb, Root + "\\out"}; Request.destinationWriter_ = Writer;
+        const bool Asks = Scenario.endsWith("-answer") || Scenario == "new-name" || Scenario == "reconnect";
+        Request.conflict_ = Asks ? ConflictPolicy::Ask : ConflictPolicy::Replace;
+        if (Scenario == "filtered") Request.includePattern_ = "*.bin";
+        auto Context = engine();
+        if (Scenario == "recovery-journal") Context.writeCheckpoint_ = [](const WriteRecoveryRecord&, std::optional<std::uint64_t>) -> Result<std::uint64_t> { return std::uint64_t(1); };
+        JobScheduler Scheduler(std::make_shared<hc::commands::EventHub>(), 2, 64);
+        auto Job = SubmitFileOperation(Scheduler, std::move(Request), Context);
+        QVERIFY(Job.HasValue());
+        int Questions = 0; std::string Asked;
+        QElapsedTimer Timer; Timer.start();
+        while (Job.Value().completion_.wait_for(std::chrono::milliseconds(0)) != std::future_status::ready && Timer.elapsed() < 20000) {
+            const auto State = Scheduler.Snapshot(Job.Value().id_);
+            if (State.HasValue() && State.Value().interaction_ && State.Value().interaction_->id_ != Asked) {
+                const auto Query = *State.Value().interaction_; ++Questions; Asked = Query.id_;
+                Scheduler.Reply(Job.Value().id_, {Query.id_, Scenario == "new-name" ? InteractionChoice::Rename
+                    : Scenario == "skip-answer" ? InteractionChoice::Skip : InteractionChoice::Replace, Scenario == "new-name" ? "other.bin" : ""});
+            }
+            QTest::qWait(2);
+        }
+        const auto Done = Job.Value().completion_.get();
+        const bool Kept = Scenario == "backup-kept", Lost = Scenario == "backup-lost";
+        QVERIFY2(Done.snapshot_.state_ == (Kept || Lost ? JobState::Failed : JobState::Completed), Done.snapshot_.error_ ? Done.snapshot_.error_->code_.c_str() : "incomplete");
+        // One conflict question, also after two lost connections.
+        QCOMPARE(Questions, Asks ? 1 : 0);
+        QCOMPARE(Share->replacements_, Replacements);
+        QCOMPARE(Share->commits_, Copies);
+        QCOMPARE(Share->reads_ > 0, Copies > 0);
+        const bool Untouched = Lost || Scenario == "skip-answer";
+        QCOMPARE(Share->Get(Source).has_value(), Untouched);
+        QVERIFY(*Share->Get(Scenario == "new-name" ? Root + "\\out\\other.bin" : Target) == (Untouched ? QByteArray("previous") : Content));
+        if (Scenario == "new-name") { QCOMPARE(Share->renames_, 1); QCOMPARE(*Share->Get(Target), QByteArray("previous")); }
+        if (Kept || Lost) QCOMPARE(Done.snapshot_.error_->userAction_, std::string("preserved-backup:kept"));
+        if (Lost) QCOMPARE(Done.snapshot_.error_->code_, std::string("backup-restore-failed"));
+        if (!Untouched) QCOMPARE(Done.snapshot_.progress_.bytesDone_, std::uint64_t(Content.size()));
+    }
+    void concurrentNetworkMove_data()
+    {
+        QTest::addColumn<QString>("Scenario");
+        for (const char* Name : {"complete", "streaming", "one-worker", "selection", "selection-unsized", "selection-reconnect", "page-reconnect", "page-kept-backup", "remove-busy", "remove-denied", "disk-full", "reconnect", "cancel", "conflict", "readonly"})
+            QTest::newRow(Name) << QString::fromLatin1(Name);
+    }
+    void concurrentNetworkMove()
+    {
+        QFETCH(QString, Scenario);
+        const auto Share = std::make_shared<hc::storage::test::MemoryShare>();
+        const std::string Root = "\\\\memory\\share", From = Root + "\\in", To = "\\\\memory\\other";
+        // Without a size calculation the job moves a selection in pages of files.
+        const bool Page = Scenario.startsWith("page"), Selected = Page || Scenario.startsWith("selection");
+        std::map<std::string, QByteArray> Files; // relative path -> contents
+        Share->folders_ = {From, To};
+        const int Folders = Selected ? 1 : 3;
+        for (int Folder = 0; Folder < Folders; ++Folder) {
+            const auto Prefix = Selected ? std::string{} : "tree\\f" + std::to_string(Folder) + "\\";
+            for (int Index = 0; Index < (Selected ? 80 : 14); ++Index)
+                Files[Prefix + (Index < 10 ? "file-0" : "file-") + std::to_string(Index) + ".bin"] = Payload(1000 + Index * 9000, Folder * 100 + Index);
+            if (!Selected) Share->folders_.insert(From + "\\tree\\f" + std::to_string(Folder));
+        }
+        if (!Selected) Share->folders_.insert(From + "\\tree");
+        std::uint64_t Total = 0;
+        for (const auto& [Name, Bytes] : Files) { Share->Put(From + "\\" + Name, Bytes, Scenario == "readonly" && Name.ends_with("file-05.bin") ? 0x21 : 0x20); Total += Bytes.size(); }
+        const std::string Below = Selected ? "\\file-06.bin" : "\\tree\\f1\\file-06.bin", Special = From + Below, SpecialTarget = To + Below;
+        const bool Renames = Scenario == "page-kept-backup";
+        if (Renames) {
+            Share->canRename_ = Share->canReplace_ = true;
+            for (const auto& [Name, Bytes] : Files) Share->Put(To + "\\" + Name, "previous");
+        }
+        if (Scenario == "conflict") {
+            Share->folders_.insert({To + "\\tree", To + "\\tree\\f1"});
+            for (const char* Name : {"02", "04", "06"}) Share->Put(To + "\\tree\\f1\\file-" + Name + ".bin", "previous");
+        }
+        std::atomic<int> Busy = 0, Removed = 0;
+        Share->fail_ = [&](const char* Step, const std::string& Path) -> std::optional<Error> {
+            const bool Remove = !std::strcmp(Step, "remove");
+            // The network time of a real share. Without it one worker is enough.
+            if (!std::strcmp(Step, "append")) std::this_thread::sleep_for(std::chrono::milliseconds(3));
+            if (Remove) ++Removed;
+            if (Remove && Path == Special && Scenario == "remove-busy" && ++Busy <= 2) return Error{ErrorCategory::Unavailable, "win32:32", {"smb"}, {}, true};
+            if (Remove && Path == Special && Scenario == "remove-denied") return Error{ErrorCategory::AccessDenied, "win32:5", {"smb"}};
+            if (Remove && Path == Special && Scenario == "reconnect" && ++Busy <= 1) return Error{ErrorCategory::Unavailable, "win32:64", {"smb"}};
+            // Not repeatable in the worker. The job starts this file again.
+            if (!std::strcmp(Step, "commit") && Path == SpecialTarget && Selected && Scenario.endsWith("reconnect") && ++Busy <= 1) return Error{ErrorCategory::Unavailable, "win32:64", {"smb"}};
+            if (!std::strcmp(Step, "backup") && Path == Special) return Error{ErrorCategory::Unavailable, "win32:5", {"smb"}, {}, false, "preserved-backup:kept"};
+            if (!std::strcmp(Step, "commit") && Path == SpecialTarget && Scenario == "disk-full") return Error{ErrorCategory::Unavailable, "win32:112", {"smb"}};
+            return {};
+        };
+        const auto Reader = std::make_shared<hc::storage::test::MemoryReader>(Share);
+        const auto Writer = std::make_shared<hc::storage::test::MemoryWriter>(Share);
+        FileOperationRequest Request; Request.operation_ = FileOperation::Move;
+        Request.fileLockInteractions_ = true;
+        Request.calculateSizeBefore_ = Scenario != "streaming" && Scenario != "selection-unsized" && !Page;
+        if (Renames) Request.conflict_ = ConflictPolicy::Replace;
+        if (Selected) {
+            std::vector<EntrySnapshot> Entries;
+            for (const auto& [Name, Bytes] : Files) Entries.push_back(*Share->Find({LocatorKind::Smb, From + "\\" + Name}));
+            Request.selection_ = std::make_shared<hc::storage::test::MemorySelection>(std::move(Entries), Reader);
+            Request.selectionRoot_ = {LocatorKind::Smb, From}; Request.selectionWriter_ = Writer;
+        }
+        else Request.sources_ = {{*Share->Find({LocatorKind::Smb, From + "\\tree"}), Reader, Writer}};
+        Request.destination_ = {LocatorKind::Smb, To}; Request.destinationWriter_ = Writer;
+        auto Context = engine(); Context.fileCopyWorkers_ = Scenario == "one-worker" ? 1 : 0;
+        Context.providerInteractions_ = true;
+        JobScheduler Scheduler(std::make_shared<hc::commands::EventHub>(), 2, 64);
+        auto Job = SubmitFileOperation(Scheduler, std::move(Request), Context);
+        QVERIFY(Job.HasValue());
+        std::vector<std::string> Questions; std::string Asked; std::uint64_t Seen = 0; bool Monotonic = true, Cancelled = false;
+        QElapsedTimer Timer; Timer.start();
+        while (Job.Value().completion_.wait_for(std::chrono::milliseconds(0)) != std::future_status::ready && Timer.elapsed() < 30000) {
+            const auto State = Scheduler.Snapshot(Job.Value().id_);
+            if (State.HasValue()) {
+                Monotonic &= State.Value().progress_.bytesDone_ >= Seen; Seen = (std::max)(Seen, State.Value().progress_.bytesDone_);
+                if (Scenario == "cancel" && Removed >= 5 && !std::exchange(Cancelled, true)) Scheduler.Cancel(Job.Value().id_);
+                if (State.Value().interaction_ && State.Value().interaction_->id_ != Asked) {
+                    const auto Query = *State.Value().interaction_; Asked = Query.id_;
+                    Questions.push_back(Query.destination_);
+                    auto Answer = InteractionChoice::Retry; std::string Value;
+                    if (Query.kind_ == InteractionKind::ReadOnlyRemoval) Answer = InteractionChoice::Confirm;
+                    if (Query.kind_ == InteractionKind::Overwrite) {
+                        // Automatic renames exist for copies only.
+                        QVERIFY(std::ranges::find(Query.choices_, InteractionChoice::RenameIncoming) == Query.choices_.end());
+                        Answer = Questions.size() == 1 ? InteractionChoice::Replace : Questions.size() == 2 ? InteractionChoice::Skip : InteractionChoice::Rename;
+                        if (Answer == InteractionChoice::Rename) Value = "renamed.bin";
+                    }
+                    Scheduler.Reply(Job.Value().id_, {Query.id_, Answer, Value});
+                }
+            }
+            QTest::qWait(1);
+        }
+        QVERIFY(Timer.elapsed() < 30000);
+        const auto Done = Job.Value().completion_.get();
+        const bool Fails = Scenario == "remove-denied" || Scenario == "disk-full" || Renames;
+        QVERIFY2(Done.snapshot_.state_ == (Fails ? JobState::Failed : Scenario == "cancel" ? JobState::Cancelled : JobState::Completed),
+            Done.snapshot_.error_ ? Done.snapshot_.error_->code_.c_str() : "incomplete");
+        QVERIFY(Monotonic);
+        if (Renames) {
+            // One backup stays behind. The files after it still move.
+            QCOMPARE(Share->replacements_, int(Files.size())); QCOMPARE(Share->mostStages_, 0);
+            for (const auto& [Name, Bytes] : Files) QVERIFY2(!Share->Get(From + "\\" + Name) && *Share->Get(To + "\\" + Name) == Bytes, Name.c_str());
+            QCOMPARE(Done.items_.size(), Files.size());
+            return;
+        }
+        if (Scenario == "one-worker") QCOMPARE(Share->mostStages_, 1);
+        else QVERIFY2(Share->mostStages_ > 2 && Share->mostStages_ <= 8, qPrintable(QString::number(Share->mostStages_)));
+        QCOMPARE(Share->activeStages_, 0);
+        // Every file keeps its source or has its committed copy, and no source
+        // disappears before that commit.
+        std::map<std::string, std::size_t> Order;
+        for (std::size_t Index = 0; Index < Share->events_.size(); ++Index) Order[Share->events_[Index]] = Index;
+        for (const auto& [Name, Bytes] : Files) {
+            const auto Source = Share->Get(From + "\\" + Name);
+            auto Target = To + "\\" + Name;
+            if (Scenario == "conflict" && Name.ends_with("f1\\file-06.bin")) Target = To + "\\tree\\f1\\renamed.bin";
+            const auto Copy = Share->Get(Target);
+            QVERIFY2((Source && *Source == Bytes) || (Copy && *Copy == Bytes), Name.c_str());
+            if (!Source) {
+                QVERIFY(Order.contains("commit " + Target) && Order.contains("remove " + From + "\\" + Name));
+                QVERIFY(Order["commit " + Target] < Order["remove " + From + "\\" + Name]);
+            }
+            const bool Skipped = Scenario == "conflict" && Name.ends_with("f1\\file-04.bin");
+            if (Done.snapshot_.state_ == JobState::Completed) QCOMPARE(Source.has_value(), Skipped);
+            if (Skipped) QCOMPARE(*Copy, QByteArray("previous"));
+            // A folder is removed after all of its files.
+            const auto Folder = "remove " + From + "\\" + Name.substr(0, Name.find_last_of('\\'));
+            if (!Selected && Order.contains(Folder)) QVERIFY(Order["remove " + From + "\\" + Name] < Order[Folder]);
+        }
+        QCOMPARE(int(Questions.size()), Scenario == "conflict" ? 3 : Scenario == "reconnect" ? 1 : Scenario == "readonly" ? 3 : 0);
+        if (Scenario == "conflict") {
+            QVERIFY(Questions[0].ends_with("file-02.bin") && Questions[1].ends_with("file-04.bin") && Questions[2].ends_with("file-06.bin"));
+            QVERIFY(Share->folders_.contains(From + "\\tree\\f1") && Share->folders_.contains(From + "\\tree"));
+            QVERIFY(!Share->folders_.contains(From + "\\tree\\f0"));
+        }
+        else if (Done.snapshot_.state_ == JobState::Completed) {
+            QCOMPARE(Done.snapshot_.progress_.bytesDone_, Total);
+            if (!Selected) QVERIFY(!Share->folders_.contains(From + "\\tree"));
+        }
+        if (Scenario == "remove-denied") QVERIFY(Share->Get(Special) && Share->Get(SpecialTarget));
+    }
+    void concurrentArchiveExtraction_data()
+    {
+        QTest::addColumn<QString>("Scenario");
+        for (const char* Name : {"complete", "encrypted", "large-members", "budget", "skip-existing", "questions", "replace-all", "damaged", "damaged-first", "append-fails", "cancel",
+                 "one-worker", "speed-limit", "nested", "local-target", "unordered"})
+            QTest::newRow(Name) << QString::fromLatin1(Name);
+    }
+    void concurrentArchiveExtraction()
+    {
+        QFETCH(QString, Scenario);
+        const bool Local = Scenario == "local-target", Budget = Scenario == "budget";
+        const std::string To = Local ? "C:\\memory" : "\\\\memory\\share"; const auto Kind = Local ? LocatorKind::Local : LocatorKind::Smb;
+        const auto Share = std::make_shared<hc::storage::test::MemoryShare>(); Share->folders_ = {To};
+        const auto Archive = std::make_shared<hc::storage::test::MemoryArchive>("D:\\input\\solid.7z");
+        Archive->ordered_ = Scenario != "unordered"; Archive->encrypted_ = Scenario == "encrypted"; Archive->nesting_ = Scenario == "nested" ? 2 : 1;
+        const int Count = Budget ? 14 : 50;
+        for (int Index = 0; Index < Count; ++Index) {
+            auto Size = Budget ? 11 * 1024 * 1024 : Index % 9 == 4 ? 0 : 500 + Index * 7000;
+            if (Scenario == "large-members" && (Index == 0 || Index == 20 || Index == 21 || Index == 49)) Size = 17 * 1024 * 1024;
+            Archive->members_.push_back({"/tree/f" + std::to_string(Index % 3) + (Index < 10 ? "/file-0" : "/file-") + std::to_string(Index) + ".bin", Payload(Size, Index)});
+        }
+        const auto Target = [&](int Index) { auto Path = Archive->members_[std::size_t(Index)].path_; std::ranges::replace(Path, '/', '\\'); return To + Path; };
+        if (Scenario == "damaged") Archive->members_[23].broken_ = true;
+        if (Scenario == "damaged-first") Archive->members_[0].broken_ = true;
+        std::set<int> Existing;
+        if (Scenario == "skip-existing") Existing = {0, 1, 12, 13, 14, 30, 49};
+        if (Scenario == "questions") Existing = {0, 7, 19};
+        if (Scenario == "replace-all") Existing = {5, 9, 40};
+        for (const auto Index : Existing) { Share->folders_.insert({To + "\\tree", To + "\\tree\\f" + std::to_string(Index % 3)}); Share->Put(Target(Index), "previous"); }
+        std::atomic<std::uint64_t> Decoded = 0, Stored = 0, Most = 0; std::atomic<int> Reads = 0, MostAhead = 0;
+        Archive->reading_ = [&](int, std::uint64_t Bytes) {
+            const auto Held = (Decoded += Bytes) - Stored; Most = (std::max)(Most.load(), Held);
+            ++Reads; { const std::lock_guard Lock(Share->guard_); MostAhead = (std::max)(MostAhead.load(), Reads - Share->commits_); }
+        };
+        Share->fail_ = [&](const char* Step, const std::string& Path) -> std::optional<Error> {
+            if (!std::strcmp(Step, "append")) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(2));
+                if (Scenario == "append-fails" && Path == Target(23)) return Error{ErrorCategory::Unavailable, "win32:112", {"smb"}};
+            }
+            if (!std::strcmp(Step, "commit") && Budget) { std::this_thread::sleep_for(std::chrono::milliseconds(10)); Stored += 11 * 1024 * 1024; }
+            return {};
+        };
+        const auto Writer = std::make_shared<hc::storage::test::MemoryWriter>(Share);
+        FileOperationRequest Request; Request.operation_ = FileOperation::Copy;
+        Request.sources_ = {{*Archive->Find("/tree"), Archive, {}}};
+        Request.destination_ = {Kind, To}; Request.destinationWriter_ = Writer; Request.createParents_ = true;
+        if (Scenario == "skip-existing") Request.conflict_ = ConflictPolicy::Skip;
+        if (Scenario == "speed-limit") Request.bytesPerSecondLimit_ = 1000u * 1024 * 1024;
+        auto Context = engine(); Context.fileCopyWorkers_ = Scenario == "one-worker" ? 1 : 0; Context.providerInteractions_ = true;
+        JobScheduler Scheduler(std::make_shared<hc::commands::EventHub>(), 2, 64);
+        auto Job = SubmitFileOperation(Scheduler, std::move(Request), Context);
+        QVERIFY(Job.HasValue());
+        std::vector<std::string> Questions; std::string Asked; std::uint64_t Seen = 0; bool Monotonic = true, Cancelled = false;
+        QElapsedTimer Timer; Timer.start();
+        while (Job.Value().completion_.wait_for(std::chrono::milliseconds(0)) != std::future_status::ready && Timer.elapsed() < 30000) {
+            const auto State = Scheduler.Snapshot(Job.Value().id_);
+            if (State.HasValue()) {
+                Monotonic &= State.Value().progress_.bytesDone_ >= Seen; Seen = (std::max)(Seen, State.Value().progress_.bytesDone_);
+                if (Scenario == "cancel" && Share->Get(Target(10)) && !std::exchange(Cancelled, true)) Scheduler.Cancel(Job.Value().id_);
+                if (State.Value().interaction_ && State.Value().interaction_->id_ != Asked) {
+                    const auto Query = *State.Value().interaction_; Asked = Query.id_; Questions.push_back(Query.destination_);
+                    auto Answer = InteractionChoice::ReplaceAll; std::string Value;
+                    if (Scenario == "questions") Answer = Questions.size() == 1 ? InteractionChoice::Replace : Questions.size() == 2 ? InteractionChoice::Skip : InteractionChoice::Rename;
+                    if (Answer == InteractionChoice::Rename) Value = "renamed.bin";
+                    QTest::qWait(30); // the decoder may run ahead while the question is open
+                    Scheduler.Reply(Job.Value().id_, {Query.id_, Answer, Value});
+                }
+            }
+            QTest::qWait(1);
+        }
+        QVERIFY(Timer.elapsed() < 30000);
+        const auto Done = Job.Value().completion_.get();
+        const int FailedAt = Scenario == "damaged" || Scenario == "append-fails" ? 23 : Scenario == "damaged-first" ? 0 : -1;
+        QVERIFY2(Done.snapshot_.state_ == (FailedAt >= 0 ? JobState::Failed : Scenario == "cancel" ? JobState::Cancelled : JobState::Completed),
+            Done.snapshot_.error_ ? Done.snapshot_.error_->code_.c_str() : "incomplete");
+        if (FailedAt >= 0) QCOMPARE(Done.snapshot_.error_->code_, std::string(Scenario == "append-fails" ? "win32:112" : "7zip-extract-result:3"));
+        QVERIFY(Monotonic); QVERIFY(Done.cleanupErrors_.empty()); QCOMPARE(Share->activeStages_, 0);
+        const bool Sequential = Scenario == "one-worker" || Scenario == "speed-limit" || Scenario == "nested" || Local || !Archive->ordered_;
+        qInfo() << Scenario << "stages" << Share->mostStages_ << "ahead" << MostAhead.load() << "most held" << Most.load() << "ms" << Timer.elapsed();
+        if (Sequential || Scenario == "damaged-first") QCOMPARE(Share->mostStages_, 1);
+        else QVERIFY2(Share->mostStages_ > 2 && Share->mostStages_ <= 8, qPrintable(QString::number(Share->mostStages_)));
+        // The decoder advances once through the archive.
+        if (Archive->ordered_) { QCOMPARE(Archive->violations_, 0); QVERIFY(std::ranges::is_sorted(Archive->decoded_)); }
+        std::ranges::sort(Archive->decoded_); QVERIFY(std::ranges::adjacent_find(Archive->decoded_) == Archive->decoded_.end());
+        QCOMPARE(Archive->passwords_, Archive->encrypted_ ? 1 : 0);
+        if (Archive->ordered_) QCOMPARE(Archive->separate_, 0);
+        if (Budget) QVERIFY2(Most <= 64u * 1024 * 1024 && Most > 33u * 1024 * 1024, qPrintable(QString::number(Most)));
+        // Files appear in the stored order, complete or not at all.
+        std::vector<std::string> Expected;
+        for (int Index = 0; Index < Count; ++Index) {
+            auto Path = Target(Index); const auto Found = Share->Get(Path);
+            const bool Skipped = Scenario == "skip-existing" ? Existing.contains(Index) : Scenario == "questions" && Index == 7;
+            if (Scenario == "questions" && Index == 19) { QCOMPARE(*Found, QByteArray("previous")); Path = To + "\\tree\\f1\\renamed.bin"; }
+            if (Skipped) { QCOMPARE(*Found, QByteArray("previous")); continue; }
+            const auto Copy = Share->Get(Path);
+            if (FailedAt >= 0 && Index >= FailedAt) { QVERIFY(!Copy); continue; }
+            if (Scenario == "cancel" && !Copy) continue;
+            QVERIFY2(Copy && *Copy == Archive->members_[std::size_t(Index)].bytes_, Path.c_str()); Expected.push_back("commit " + Path);
+        }
+        auto Committed = Share->events_; if (!Archive->ordered_) { std::ranges::sort(Committed); std::ranges::sort(Expected); }
+        QVERIFY(Committed == Expected);
+        if (Scenario == "questions") {
+            QCOMPARE(int(Questions.size()), 3);
+            QVERIFY(Questions[0].ends_with("file-00.bin") && Questions[1].ends_with("file-07.bin") && Questions[2].ends_with("file-19.bin"));
+        }
+        else QCOMPARE(int(Questions.size()), Scenario == "replace-all" ? 1 : 0);
+    }
+    void nativeReplaceByRename_data()
+    {
+        QTest::addColumn<QString>("Scenario");
+        for (const char* Name : {"replace", "keeps-source-properties", "target-locked", "source-locked", "target-changed", "source-changed",
+                 "same-file", "hard-link", "readonly-target", "mapped-target", "other-volume"})
+            QTest::newRow(Name) << QString::fromLatin1(Name);
+    }
+    void nativeReplaceByRename()
+    {
+        QFETCH(QString, Scenario);
+        const auto Base = "replace-rename/" + Scenario;
+        const auto Input = Base + "/in/file.bin"; auto Output = Base + "/out/file.bin";
+        const auto Content = Payload(70000, 77); const QByteArray Previous("previous");
+        QVERIFY(write(Input, Content, 0, 1400000000000LL));
+        std::unique_ptr<QTemporaryDir> Other;
+        auto Target = path(Output);
+        if (Scenario == "other-volume") {
+            const auto Root = qEnvironmentVariable("HC_TEST_OTHER_VOLUME");
+            if (Root.isEmpty()) QSKIP("Requires a folder on a second local volume");
+            Other = std::make_unique<QTemporaryDir>(QDir(Root).filePath("hc-replace-XXXXXX")); QVERIFY(Other->isValid());
+            Target = Other->filePath("file.bin");
+            QFile File(Target); QVERIFY(File.open(QIODevice::WriteOnly)); QCOMPARE(File.write(Previous), Previous.size());
+        }
+        else if (Scenario == "hard-link") {
+            QVERIFY(QDir().mkpath(QFileInfo(Target).absolutePath()));
+            QVERIFY(CreateHardLinkW(Wide(Target).c_str(), Wide(path(Input)).c_str(), nullptr));
+        }
+        else if (Scenario == "same-file") Target = path(Input);
+        else QVERIFY(write(Output, Previous, Scenario == "readonly-target" ? FILE_ATTRIBUTE_READONLY : 0, 1300000000000LL));
+        const auto Folder = QFileInfo(Target).absolutePath();
+        const Locator To{LocatorKind::Local, QDir::toNativeSeparators(Target).toStdString()};
+        if (Scenario == "keeps-source-properties") {
+            QFile Stream(path(Input) + ":notes"); QVERIFY(Stream.open(QIODevice::WriteOnly)); QCOMPARE(Stream.write("stream"), 6);
+        }
+        const auto SourceIndex = FileIndex(path(Input));
+        const auto Created = [](const QString& Path) { WIN32_FILE_ATTRIBUTE_DATA Data{}; GetFileAttributesExW(Wide(Path).c_str(), GetFileExInfoStandard, &Data);
+            return (std::uint64_t(Data.ftCreationTime.dwHighDateTime) << 32) | Data.ftCreationTime.dwLowDateTime; };
+        const auto SourceCreated = Created(path(Input)); const auto SourceModified = ModifiedMs(path(Input));
+        auto Entry = reader_->Resolve(at(Input), {}).get(); QVERIFY(Entry.HasValue());
+        const auto Existing = target_->Inspect(To, {}); QVERIFY(Existing.HasValue() && Existing.Value());
+        HANDLE Held = INVALID_HANDLE_VALUE, Mapping = nullptr; void* View = nullptr;
+        const auto Release = [&] { if (View) UnmapViewOfFile(std::exchange(View, nullptr)); if (Mapping) CloseHandle(std::exchange(Mapping, nullptr));
+            if (Held != INVALID_HANDLE_VALUE) CloseHandle(std::exchange(Held, INVALID_HANDLE_VALUE)); };
+        const auto Guard = qScopeGuard(Release);
+        if (Scenario.endsWith("-locked") || Scenario == "mapped-target") {
+            const auto Path = Scenario == "source-locked" ? path(Input) : Target;
+            Held = CreateFileW(Wide(Path).c_str(), GENERIC_READ, FILE_SHARE_READ | (Scenario == "mapped-target" ? FILE_SHARE_DELETE : 0), nullptr, OPEN_EXISTING, 0, nullptr);
+            QVERIFY(Held != INVALID_HANDLE_VALUE);
+            if (Scenario == "mapped-target") {
+                Mapping = CreateFileMappingW(Held, nullptr, PAGE_READONLY, 0, 0, nullptr); QVERIFY(Mapping);
+                View = MapViewOfFile(Mapping, FILE_MAP_READ, 0, 0, 0); QVERIFY(View);
+            }
+        }
+        if (Scenario.endsWith("-changed")) {
+            QFile File(Scenario == "source-changed" ? path(Input) : Target);
+            QVERIFY(File.open(QIODevice::Append)); QCOMPARE(File.write("x"), 1);
+        }
+        const auto Replaced = writer_->ReplaceByRename(Entry.Value(), To, {true, Existing.Value()->id_.revision_}, engine());
+        Release();
+        const auto Read = [](const QString& Path) { QFile File(Path); return File.open(QIODevice::ReadOnly) ? File.readAll() : QByteArray("<missing>"); };
+        const auto Backups = QDir(Folder).entryList({".hc-backup-*"}, QDir::Files | QDir::Hidden | QDir::System);
+        if (Scenario == "replace" || Scenario == "keeps-source-properties" || Scenario == "mapped-target") {
+            QVERIFY2(Replaced.HasValue(), Replaced.HasValue() ? "" : Replaced.Failure().code_.c_str());
+            QVERIFY(Replaced.Value().supported_);
+            QVERIFY(!QFileInfo::exists(path(Input)));
+            QVERIFY(Read(Target) == Content);
+            QCOMPARE(FileIndex(Target), SourceIndex);
+            QCOMPARE(Created(Target), SourceCreated);
+            QCOMPARE(ModifiedMs(Target), SourceModified);
+            if (Scenario == "keeps-source-properties") QCOMPARE(Read(Target + ":notes"), QByteArray("stream"));
+            QCOMPARE(Backups.size(), qsizetype(Replaced.Value().cleanupErrors_.size()));
+            if (!Backups.isEmpty()) {
+                QCOMPARE(Read(QDir(Folder).filePath(Backups.front())), Previous);
+                QVERIFY(Replaced.Value().cleanupErrors_.front().userAction_.ends_with(Backups.front().toStdString()));
+                QCOMPARE(Replaced.Value().preservedArtifacts_.size(), std::size_t(1));
+            }
+            return;
+        }
+        // Nothing may change if the replacement does not happen.
+        const bool Unsupported = Scenario == "hard-link" || Scenario == "readonly-target" || Scenario == "other-volume";
+        QCOMPARE(Replaced.HasValue(), Unsupported);
+        if (Unsupported) QVERIFY(!Replaced.Value().supported_);
+        else QCOMPARE(Replaced.Failure().code_, std::string(Scenario.endsWith("-locked") ? "win32:32" : Scenario == "same-file" ? "destination-is-source" : "revision-changed"));
+        QVERIFY(Backups.isEmpty());
+        QCOMPARE(FileIndex(path(Input)), SourceIndex);
+        QVERIFY(Read(path(Input)).startsWith(Content));
+        if (Scenario != "hard-link" && Scenario != "same-file") QVERIFY(Read(Target).startsWith(Previous));
+        if (Scenario == "readonly-target") SetFileAttributesW(Wide(Target).c_str(), FILE_ATTRIBUTE_NORMAL);
+    }
+    void smbRenamingMove_data()
+    {
+        QTest::addColumn<QString>("Scenario");
+        for (const char* Name : {"replace", "drive-to-share", "share-to-drive", "drive-to-share-folder", "drive-to-share-replace", "same-location"})
+            QTest::newRow(Name) << QString::fromLatin1(Name);
+    }
+    void smbRenamingMove()
+    {
+        QFETCH(QString, Scenario);
+        const auto Share = qEnvironmentVariable("HC_ADS_SMB_ROOT");
+        if (Share.isEmpty()) QSKIP("Requires a writable SMB fixture root");
+        QTemporaryDir Remote(QDir(Share).filePath("hc-rename-move-XXXXXX")), Scratch;
+        QVERIFY(Remote.isValid() && Scratch.isValid());
+        const auto Folder = Remote.filePath("in/tree"), Input = Remote.filePath("in/file.bin"), Output = Remote.filePath("out/file.bin");
+        QVERIFY(QDir().mkpath(Folder + "/deep") && QDir().mkpath(Remote.filePath("out")));
+        const auto Content = Payload(3 * MiB, 78);
+        const auto Put = [](const QString& Path, const QByteArray& Bytes) { QFile File(Path); return File.open(QIODevice::WriteOnly) && File.write(Bytes) == Bytes.size(); };
+        QVERIFY(Put(Input, Content) && Put(Folder + "/one.bin", Content) && Put(Folder + "/deep/two.bin", "two"));
+        const bool Replaces = Scenario.endsWith("replace"), Tree = Scenario.endsWith("folder"), Same = Scenario == "same-location";
+        if (Replaces) QVERIFY(Put(Output, "previous"));
+        QString Drive;
+        const auto Unmap = qScopeGuard([&] { if (!Drive.isEmpty()) WNetCancelConnection2W(Drive.toStdWString().c_str(), 0, TRUE); });
+        if (Scenario != "replace") {
+            auto Root = QDir::toNativeSeparators(Remote.path()).toStdWString();
+            const auto Drives = GetLogicalDrives();
+            for (char Letter = 'Y'; Letter > 'F' && Drive.isEmpty(); --Letter) if (!(Drives & (1u << (Letter - 'A')))) Drive = QString(QChar(Letter)) + ':';
+            auto Name = Drive.toStdWString();
+            NETRESOURCEW Resource{}; Resource.dwType = RESOURCETYPE_DISK; Resource.lpRemoteName = Root.data(); Resource.lpLocalName = Name.data();
+            const auto Mapped = WNetAddConnection2W(&Resource, nullptr, nullptr, CONNECT_TEMPORARY);
+            if (Mapped != NO_ERROR) { Drive.clear(); QSKIP(qPrintable(QString("Cannot map a drive: %1").arg(Mapped))); }
+        }
+        // The answer about a drive letter is kept for a second.
+        if (!Drive.isEmpty()) QTest::qWait(1100);
+        const auto At = [&](bool Mapped, const QString& Name) {
+            return Mapped ? Locator{LocatorKind::Local, (Drive + "\\" + QDir::toNativeSeparators(Name)).toStdString()}
+                : Locator{LocatorKind::Smb, QDir::toNativeSeparators(Remote.filePath(Name)).toStdString()};
+        };
+        const auto From = At(!Drive.isEmpty() && Scenario != "share-to-drive", Tree ? "in/tree" : "in/file.bin");
+        const auto Into = At(Scenario == "share-to-drive", Same ? "in" : "out");
+        const auto Reader = MakeNativeReadProvider(From.kind_);
+        auto Entry = Reader->Resolve(From, {}).get();
+        QVERIFY2(Entry.HasValue(), Entry.HasValue() ? "" : Entry.Failure().code_.c_str());
+        const auto Index = FileIndex(Input);
+        FileOperationRequest Request; Request.operation_ = FileOperation::Move; Request.conflict_ = ConflictPolicy::Replace;
+        Request.sources_ = {{Entry.Value(), Reader, MakeNativeWritableStorage(From.kind_, Reader)}};
+        Request.destination_ = Into; Request.destinationWriter_ = MakeNativeWritableStorage(Into.kind_, MakeNativeReadProvider(Into.kind_));
+        auto Context = engine(); Context.serverSideCopy_ = true;
+        OperationMetrics::Instance().Reset(true);
+        const auto Done = run(std::move(Request), Context);
+        const auto Metrics = Counts(Scratch.path());
+        QCOMPARE(Metrics.contains("native.begin-copy.total"), false);
+        QCOMPARE(Metrics.contains("native.replace-by-rename"), Replaces);
+        if (Same) {
+            // Both paths name one file. Nothing may be copied, renamed or removed.
+            QCOMPARE(Done.snapshot_.state_, JobState::Failed);
+            QCOMPARE(Done.snapshot_.error_->code_, std::string("destination-inside-source"));
+            QCOMPARE(FileIndex(Input), Index);
+            return;
+        }
+        QVERIFY2(Done.snapshot_.state_ == JobState::Completed, Done.snapshot_.error_ ? Done.snapshot_.error_->code_.c_str() : "incomplete");
+        const auto Read = [](const QString& Path) { QFile File(Path); return File.open(QIODevice::ReadOnly) ? File.readAll() : QByteArray("<missing>"); };
+        if (Tree) {
+            QVERIFY(!QFileInfo::exists(Folder));
+            QVERIFY(Read(Remote.filePath("out/tree/one.bin")) == Content);
+            QCOMPARE(Read(Remote.filePath("out/tree/deep/two.bin")), QByteArray("two"));
+        } else {
+            QVERIFY(!QFileInfo::exists(Input));
+            QVERIFY(Read(Output) == Content);
+            QCOMPARE(FileIndex(Output), Index);
+        }
+        QVERIFY(!StageArtifacts(Remote.path()));
+    }
+    void smbServerSideCopy_data()
+    {
+        QTest::addColumn<QString>("Scenario");
+        QTest::addColumn<qint64>("Size");
+        QTest::addColumn<bool>("OnServer");
+        for (const auto Size : {qint64(0), qint64(1), qint64(64 * 1024 - 1)})
+            QTest::newRow(qPrintable(QString("stream-%1").arg(Size))) << "size" << Size << false;
+        for (const auto Size : {qint64(64 * 1024), MiB - 1, MiB, MiB + 1, 16 * MiB - 1, 16 * MiB, 16 * MiB + 1, 40 * MiB + 12345})
+            QTest::newRow(qPrintable(QString("server-%1").arg(Size))) << "size" << Size << true;
+        QTest::newRow("disabled") << "disabled" << 3 * MiB << false;
+        QTest::newRow("other-server-name") << "other-server-name" << 3 * MiB << false;
+        QTest::newRow("replace") << "replace" << 3 * MiB << true;
+        QTest::newRow("previous-stage") << "previous-stage" << 3 * MiB << true;
+        QTest::newRow("foreign-stage") << "foreign-stage" << 3 * MiB << true;
+        QTest::newRow("streams") << "streams" << 3 * MiB << true;
+        QTest::newRow("mapped-drive") << "mapped-drive" << 3 * MiB << true;
+    }
+    void smbServerSideCopy()
+    {
+        QFETCH(QString, Scenario);
+        QFETCH(qint64, Size);
+        QFETCH(bool, OnServer);
+        const auto Share = qEnvironmentVariable("HC_ADS_SMB_ROOT");
+        if (Share.isEmpty()) QSKIP("Requires a writable SMB fixture root");
+        QTemporaryDir Remote(QDir(Share).filePath("hc-server-copy-XXXXXX"));
+        QTemporaryDir Scratch;
+        QVERIFY(Remote.isValid() && Scratch.isValid());
+        QVERIFY(QDir(Remote.path()).mkdir("in") && QDir(Remote.path()).mkdir("out"));
+        const auto Content = Payload(Size, 74), Named = Payload(70000, 75);
+        const auto Put = [](const QString& Path, const QByteArray& Bytes) {
+            QFile File(Path); return File.open(QIODevice::WriteOnly) && File.write(Bytes) == Bytes.size();
+        };
+        const auto Input = Remote.filePath("in/file.bin"), Output = Remote.filePath("out/file.bin");
+        QVERIFY(Put(Input, Content));
+        if (Scenario == "streams") QVERIFY(Put(Input + ":notes", Named));
+        if (Scenario == "replace") QVERIFY(Put(Output, "previous"));
+        // It has no source in its name, so it can belong to a job which reconnects.
+        const auto Stage = Remote.filePath("out/.hc-stage-{04FBF001-DCD1-4D99-8F0A-2471D5D2DC43}");
+        const auto Foreign = Payload(2 * MiB + 3, 77);
+        if (Scenario == "foreign-stage") {
+            QVERIFY(Put(Stage, Foreign));
+            QVERIFY(SetFileAttributesW(Wide(Stage).c_str(), FILE_ATTRIBUTE_TEMPORARY));
+            // Samba can accept the attribute without storing it.
+            if (!(GetFileAttributesW(Wide(Stage).c_str()) & FILE_ATTRIBUTE_TEMPORARY)) QSKIP("The share does not store the temporary attribute");
+        }
+        {
+            const HANDLE File = CreateFileW(Wide(Input).c_str(), FILE_WRITE_ATTRIBUTES, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+            QVERIFY(File != INVALID_HANDLE_VALUE);
+            const auto Value = Time(1500000000000LL);
+            const bool Set = SetFileTime(File, nullptr, nullptr, &Value); CloseHandle(File); QVERIFY(Set);
+        }
+        std::uint64_t Previous = 0;
+        if (Scenario == "previous-stage") {
+            QCOMPARE(QProcess::execute(QCoreApplication::applicationFilePath(), {"--write-unfinished-stage", Input, Output}), 0);
+            const auto Stages = QDir(Remote.filePath("out")).entryList({".hc-stage-*"}, QDir::Files | QDir::Hidden | QDir::System);
+            QCOMPARE(Stages.size(), 1); Previous = FileIndex(Remote.filePath("out/" + Stages.front())); QVERIFY(Previous);
+        }
+        auto Source = QDir::toNativeSeparators(Input), Target = QDir::toNativeSeparators(Remote.filePath("out"));
+        auto Kind = LocatorKind::Smb;
+        if (Scenario == "other-server-name") {
+            const auto Server = Target.section('\\', 2, 2);
+            if (Server.compare("localhost", Qt::CaseInsensitive)) QSKIP("Requires a loopback share");
+            Target.replace(2, Server.size(), "127.0.0.1");
+        }
+        QString Drive;
+        const auto Unmap = qScopeGuard([&] { if (!Drive.isEmpty()) WNetCancelConnection2W(Drive.toStdWString().c_str(), 0, TRUE); });
+        if (Scenario == "mapped-drive") {
+            auto Root = QDir::toNativeSeparators(Remote.path()).toStdWString();
+            const auto Drives = GetLogicalDrives();
+            for (char Letter = 'Z'; Letter > 'F' && Drive.isEmpty(); --Letter) if (!(Drives & (1u << (Letter - 'A')))) Drive = QString(QChar(Letter)) + ':';
+            auto Name = Drive.toStdWString();
+            NETRESOURCEW Resource{}; Resource.dwType = RESOURCETYPE_DISK; Resource.lpRemoteName = Root.data(); Resource.lpLocalName = Name.data();
+            const auto Mapped = WNetAddConnection2W(&Resource, nullptr, nullptr, CONNECT_TEMPORARY);
+            if (Mapped != NO_ERROR) { Drive.clear(); QSKIP(qPrintable(QString("Cannot map a drive: %1").arg(Mapped))); }
+            Source = Drive + "\\in\\file.bin"; Target = Drive + "\\out"; Kind = LocatorKind::Local;
+        }
+        const auto Reader = MakeNativeReadProvider(Kind);
+        const auto Writer = MakeNativeWritableStorage(Kind, Reader);
+        auto Entry = Reader->Resolve({Kind, Source.toStdString()}, {}).get();
+        QVERIFY2(Entry.HasValue(), Entry.HasValue() ? "" : Entry.Failure().code_.c_str());
+        FileOperationRequest Request;
+        Request.sources_ = {{Entry.Value(), Reader, Writer}};
+        Request.destination_ = {Kind, Target.toStdString()}; Request.destinationWriter_ = Writer;
+        Request.conflict_ = ConflictPolicy::Replace;
+        Request.copyOptions_.streams_ = Scenario == "streams";
+        auto Context = engine(); Context.serverSideCopy_ = Scenario != "disabled";
+        OperationMetrics::Instance().Reset(true);
+        const auto Done = run(std::move(Request), Context);
+        QVERIFY2(Done.snapshot_.state_ == JobState::Completed, Done.snapshot_.error_ ? Done.snapshot_.error_->code_.c_str() : "incomplete");
+        const auto Metrics = Counts(Scratch.path());
+        const auto Count = [&](const char* Name) { const auto Found = Metrics.find(Name); return Found == Metrics.end() ? 0.0 : Found->second; };
+        QCOMPARE(Count("native.append-from-server") > 0, OnServer || Scenario == "other-server-name");
+        QCOMPARE(Count("native.server-copy.key") > 0, OnServer || Scenario == "other-server-name");
+        QCOMPARE(Count("native.read.io") > 0, !OnServer && Size > 0);
+        QFile Copied(Output); QVERIFY(Copied.open(QIODevice::ReadOnly));
+        QVERIFY(Copied.readAll() == Content);
+        QCOMPARE(ModifiedMs(Output), 1500000000000LL);
+        QCOMPARE(Attributes(Output), Attributes(Input));
+        QCOMPARE(Done.snapshot_.progress_.bytesDone_, std::uint64_t(Size + (Scenario == "streams" ? Named.size() : 0)));
+        if (Scenario == "streams") { QFile Stream(Output + ":notes"); QVERIFY(Stream.open(QIODevice::ReadOnly)); QVERIFY(Stream.readAll() == Named); }
+        if (Previous) QCOMPARE(FileIndex(Output), Previous);
+        if (Scenario == "foreign-stage") {
+            QFile Kept(Stage); QVERIFY(Kept.open(QIODevice::ReadOnly)); QVERIFY(Kept.readAll() == Foreign);
+            Kept.close(); QVERIFY(Kept.remove());
+        }
+        QVERIFY(!StageArtifacts(Remote.path()));
+    }
     void smbWriteRetriesCurrentChunk()
     {
         const auto Share = qEnvironmentVariable("HC_ADS_SMB_ROOT");
@@ -489,7 +1216,7 @@ private slots:
     void resumesStageFromPreviousProcess_data()
     {
         QTest::addColumn<QString>("Scenario");
-        for (const char* Name : {"legacy-copy", "legacy-move", "complete", "wrong-content", "locked", "streams", "process-exit", "smb-move"})
+        for (const char* Name : {"legacy-copy", "legacy-move", "complete", "wrong-content", "locked", "streams", "process-exit", "attribute-lost", "smb-move"})
             QTest::newRow(Name) << QString::fromLatin1(Name);
     }
     void resumesStageFromPreviousProcess()
@@ -506,7 +1233,7 @@ private slots:
         QVERIFY(QDir().mkpath(path(Target)));
         QVERIFY(write(Input, Bytes));
 
-        if (Scenario == "process-exit") {
+        if (Scenario == "process-exit" || Scenario == "attribute-lost") {
             QProcess Worker;
             Worker.start(QCoreApplication::applicationFilePath(),
                 {"--write-unfinished-stage", path(Input), path(Output)});
@@ -517,6 +1244,8 @@ private slots:
             Stage = Target + "/" + Stages.front();
             QVERIFY(Stages.front().size() > sizeof(".hc-stage-{04FBF001-DCD1-4D99-8F0A-2471D5D2DC42}") - 1);
             QCOMPARE(QFileInfo(path(Stage)).size(), qint64(MiB));
+            // Like a server which does not store it. The name still has the tag.
+            if (Scenario == "attribute-lost") QVERIFY(SetFileAttributesW(Wide(path(Stage)).c_str(), FILE_ATTRIBUTE_NORMAL));
         } else {
             QVERIFY(write(Stage, Prefix, FILE_ATTRIBUTE_TEMPORARY));
         }
@@ -1233,15 +1962,16 @@ int main(int Argc, char** Argv)
     QCoreApplication Application(Argc, Argv);
     const auto Args = Application.arguments();
     if (Args.size() == 4 && Args[1] == "--write-unfinished-stage") {
-        const Locator Input{LocatorKind::Local, QDir::toNativeSeparators(Args[2]).toStdString()};
-        const Locator Output{LocatorKind::Local, QDir::toNativeSeparators(Args[3]).toStdString()};
-        const auto Reader = MakeNativeReadProvider(LocatorKind::Local);
+        const auto Kind = QDir::toNativeSeparators(Args[2]).startsWith("\\\\") ? LocatorKind::Smb : LocatorKind::Local;
+        const Locator Input{Kind, QDir::toNativeSeparators(Args[2]).toStdString()};
+        const Locator Output{Kind, QDir::toNativeSeparators(Args[3]).toStdString()};
+        const auto Reader = MakeNativeReadProvider(Kind);
         const auto Entry = Reader->Resolve(Input, {}).get();
         if (!Entry.HasValue() || !Entry.Value().id_.revision_) return 1;
         OperationContext Context;
         Context.expectedWriteBytes_ = Entry.Value().size_;
         Context.copyResumeSource_ = CopyResumeSource{Entry.Value().locator_, *Entry.Value().id_.revision_};
-        auto Writer = MakeNativeWritableStorage(LocatorKind::Local, Reader);
+        auto Writer = MakeNativeWritableStorage(Kind, Reader);
         auto Stage = Writer->BeginCopy(Output, {}, {}, Context);
         QFile Source(Args[2]);
         if (!Stage.HasValue() || !Source.open(QIODevice::ReadOnly)) return 2;

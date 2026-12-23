@@ -1,5 +1,6 @@
 ﻿#include "wcxStorage.hpp"
 #include "commonLibs/storage/archiveDiscovery.hpp"
+#include "commonLibs/storage/nativeNetworkPath.hpp"
 #include "operationMetrics.hpp"
 #include "commonLibs/plugins/archiveSelectionDigest.hpp"
 #include "wcxBackend.hpp"
@@ -170,7 +171,7 @@ namespace hc::storage
             Result<std::shared_ptr<IReadStream>> PinForDiscovery(OperationContext Context) override
             {
                 return run<std::shared_ptr<IReadStream>>(Context, [](WcxProvider& Self, OperationContext Context) -> Result<std::shared_ptr<IReadStream>> {
-                    if (Self.root_.nesting_.size() != 1 || Self.native_->Id().value_ != "smb")
+                    if (Self.root_.nesting_.size() != 1 || !native::ServerLocation({LocatorKind::Local, Self.root_.root_}))
                         return std::shared_ptr<IReadStream>{};
                     if (auto Existing = Self.discoveryPin_.lock()) return Existing;
                     if (!Self.mounted_) {
