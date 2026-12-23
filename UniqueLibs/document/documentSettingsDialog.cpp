@@ -1,6 +1,7 @@
 ﻿#include "stdafx.h"
 #include "documentSettingsDialog.hpp"
 #include "currentLineSettingsPage.hpp"
+#include "wordMarkSettingsPage.hpp"
 #include "text/searchHighlightStyle.hpp"
 #include "UniqueLibs/bundledFonts.hpp"
 #include "UniqueLibs/ProductDefaults_Edit.hpp"
@@ -589,6 +590,9 @@ DocumentSettingsDialog::DocumentSettingsDialog(QString Path, const QList<QAction
         qobject_cast<QCheckBox*>(controls_["documentViews/textView/minimap/layers/search"]));
     SearchTab->addWidget(searchPage_);
     SearchTab->addStretch();
+    auto* WordTab = Tab(TextTabs, tr("단어 강조"));
+    wordMarkPage_ = new WordMarkSettingsPage(WordTab->parentWidget());
+    WordTab->addWidget(wordMarkPage_, 1);
     connect(TextTabs, &QTabWidget::currentChanged, this, [this](int Index) {
         if (Index != 3) return;
         const QString Prefix = "documentViews/textView/caret";
@@ -622,7 +626,8 @@ DocumentSettingsDialog::DocumentSettingsDialog(QString Path, const QList<QAction
         auto* Names = new QVBoxLayout; Names->setSpacing(0); RowLayout->addLayout(Names, 1);
         auto* Name = new QLabel(Command.label_, Block); Name->setWordWrap(true); Names->addWidget(Name);
         auto* Meta = new QLabel(tr("기본값 %1").arg(Command.key_.isEmpty() ? tr("없음") : QKeySequence(Command.key_).toString(QKeySequence::NativeText)), Block); Meta->setObjectName("shortcutMeta"); Meta->setProperty("scopeLabel", DocumentShortcutRegistry::ScopeLabel(Command.scope_));
-        Meta->setForegroundRole(QPalette::PlaceholderText); Names->addWidget(Meta);
+        // Search results name the scope as well; a long line wraps instead of widening the list.
+        Meta->setWordWrap(true); Meta->setForegroundRole(QPalette::PlaceholderText); Names->addWidget(Meta);
         // 키 칸은 고정 폭: 값이 있을 때만 지우기 단추가 생겨 크기 힌트가 달라지므로, 최소 폭만 주면 줄마다 칸 너비가 달라진다.
         auto* Field = new QKeySequenceEdit(Block); Field->setClearButtonEnabled(true); Field->setMaximumSequenceLength(2); Field->setFixedWidth(200);
         const auto Key = "documentViews/shortcuts/bindings/" + Command.id_;
@@ -1262,6 +1267,10 @@ DocumentSettingsDialog::DocumentSettingsDialog(QString Path, const QList<QAction
             }
             return;
         }
+        if (List->currentRow() == 2 && findChild<QTabWidget*>("textViewerTabs")->currentIndex() == 5) {
+            wordMarkPage_->Load({});
+            return;
+        }
         if (List->currentRow() == 2 && findChild<QTabWidget*>("textViewerTabs")->currentIndex() == 4) {
             searchPage_->Load({});
             findChild<QCheckBox*>("searchHighlight/minimap")->setChecked(true);
@@ -1741,6 +1750,7 @@ void DocumentSettingsDialog::loadControls()
     const auto Text = settings::UnifiedConfig::Value(Effective, {"documentViews", "textView"}).toObject();
     currentLinePage_->Load(Text);
     searchPage_->Load(Text["searchHighlight"].toObject());
+    wordMarkPage_->Load(Text["wordMarks"].toObject());
     if (!Text.contains("wordWrapMode")) {
         const int Mode = hc::defaults::edit::TextWrapMode(Text, !Text.isEmpty());
         settings::UnifiedConfig::Set(Effective, {"documentViews", "textView", "wordWrapMode"}, Mode);
@@ -1775,6 +1785,7 @@ QJsonObject DocumentSettingsDialog::values() const
     auto Result = base_;
     settings::UnifiedConfig::Set(Result, {"documentViews", "textView", "colors"}, textColors_);
     settings::UnifiedConfig::Set(Result, {"documentViews", "textView", "searchHighlight"}, searchPage_->Save());
+    settings::UnifiedConfig::Set(Result, {"documentViews", "textView", "wordMarks"}, wordMarkPage_->Save());
     settings::UnifiedConfig::Set(Result, {"documentViews", "textView", "currentLineStyle"}, currentLinePage_->Save());
     for (auto It = controls_.begin(); It != controls_.end(); ++It) {
         QVariant Value;

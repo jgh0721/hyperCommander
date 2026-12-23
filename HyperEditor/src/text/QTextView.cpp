@@ -22,6 +22,7 @@
 #include "text/TextMinimap.h"
 #include "text/TextMinimapSource.h"
 #include "text/TextMinimapSettings.h"
+#include "text/WordMarks.h"
 #include "text/TextShadowBackupStore.h"
 #include "utils/EncodingDetector.h"
 #include "utils/FileLoadHelper.h"
@@ -963,6 +964,8 @@ void QTextView::setTheme(Theme theme)
     }
     if (m_minimap)
         m_minimap->ThemeChanged();
+    if (m_marks)
+        m_marks->ThemeChanged();
 }
 
 // ═══════════════════════════════════════════════════════════
@@ -1148,6 +1151,7 @@ bool QTextView::ensureEditorBackend()
             refreshMatches();
             updateExcludedCount();
         });
+        m_marks = new WordMarks(this, Direct);
     }
     return true;
 }
@@ -1188,6 +1192,8 @@ void QTextView::ReloadPreferences()
     }
     if (m_minimap)
         m_minimap->ReloadSettings();
+    if (m_marks)
+        m_marks->ReloadSettings();
     if (IsFindBarVisible()) {
         highlightStyle_ = MatchStyle::FromJson(Settings.value("textView").toJsonObject()["searchHighlight"].toObject());
         updateSearchIndicatorColors();
@@ -1537,6 +1543,7 @@ void QTextView::showFindBar(bool replaceMode, bool SelectionOnly)
     m_findWidget->setReplaceMode(replaceMode);
     positionFindBar();
     m_findWidget->show();
+    if (m_marks) m_marks->FindBarChanged();
     m_findWidget->focusSearchField();
     if (Capture) {
         updateSearchIndicatorColors();
@@ -1574,6 +1581,7 @@ void QTextView::hideFindBar()
         Direct->Send(SCI_SETFIRSTVISIBLELINE, Origin->firstRow_);
         Direct->Send(SCI_SETXOFFSET, Origin->xOffset_);
     }
+    if (m_marks) m_marks->FindBarChanged();
 }
 
 void QTextView::performSearch()

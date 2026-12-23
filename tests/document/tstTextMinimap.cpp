@@ -312,6 +312,67 @@ private slots:
         QCOMPARE(Search.Count(), 1);
     }
 
+    void searchLongLine()
+    {
+        // One line of 3 MB is searched in overlapping windows; a match on a window border counts once.
+        QByteArray Line(3 * 1024 * 1024, '.');
+        QVector<qint64> Expected;
+        for (qint64 At = 100; At + 6 < Line.size(); At += 262144 - 3) { Line.replace(At, 6, "needle"); Expected.append(At); }
+        FakeSource Source({"needle", Line, "needle"});
+        for (auto& At : Expected) At += 7;
+        Expected.prepend(0);
+        Expected.append(7 + Line.size() + 1);
+        TextMinimapSearch Search;
+        TextMinimapSearch::Key Key;
+        Key.text_ = "needle";
+        Search.Start(Key, Source.Length(), Source.LineCount());
+        const int Before = Source.findCalls_;
+        auto Clock = started();
+        QVERIFY(Search.Step(Source, Clock, 100000));
+        QVector<qint64> Found;
+        for (const auto& Hit : Search.Hits()) Found.append(Hit.start_);
+        QCOMPARE(Found, Expected);
+        QVERIFY(Source.findCalls_ - Before > 10); // not one call for the whole line
+    }
+
+    void searchFollowsEdits()
+    {
+        FakeSource Source({"ab", "ab ab", "ab"}); // 0, 3, 6, 9
+        TextMinimapSearch Search;
+        TextMinimapSearch::Key Key;
+        Key.text_ = "ab";
+        Search.Start(Key, Source.Length(), Source.LineCount());
+        auto Clock = started();
+        QVERIFY(Search.Step(Source, Clock, 1000));
+        const auto Hits = [&Search] {
+            QList<QPair<qint64, int>> Result;
+            for (const auto& Hit : Search.Hits()) Result.append({Hit.start_, Hit.line_});
+            return Result;
+        };
+        using List = QList<QPair<qint64, int>>;
+        // A line break between the two matches of the second line.
+        Search.TextEdited(5, 0, 1);
+        FakeSource Broken({"ab", "ab", " ab", "ab"});
+        Search.LinesShifted(Broken, 1, 1);
+        QCOMPARE(Hits(), (List{{0, 0}, {3, 1}, {7, 2}, {10, 3}}));
+        // And back: the lines join again.
+        Search.TextEdited(5, 1, 0);
+        Search.LinesShifted(Source, 1, -1);
+        QCOMPARE(Hits(), (List{{0, 0}, {3, 1}, {6, 1}, {9, 2}}));
+        // Text removed across two matches takes both.
+        Search.TextEdited(1, 3, 0);
+        QCOMPARE(Search.Count(), 2);
+        QCOMPARE(Hits().first().first, qint64(3));
+        QVERIFY(!Search.Truncated());
+        // Typing at the edges of a match keeps it, typing inside drops it.
+        Search.TextEdited(3, 0, 1);
+        Search.TextEdited(6, 0, 1);
+        QCOMPARE(Search.Count(), 2);
+        QCOMPARE(Hits().first().first, qint64(4));
+        Search.TextEdited(5, 0, 1);
+        QCOMPARE(Search.Count(), 1);
+    }
+
     void searchLimit()
     {
         QList<QByteArray> Lines;

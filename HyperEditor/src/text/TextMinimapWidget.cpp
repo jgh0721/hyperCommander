@@ -10,6 +10,8 @@
 #include "text/TextMinimap.h"
 #include "text/TextMinimapPeek.h"
 #include "text/TextMinimapSource.h"
+#include "text/QTextView.h"
+#include "text/WordMarks.h"
 
 /// 고유 라이브러리
 
@@ -34,7 +36,10 @@
 namespace
 {
     constexpr int LabelHeight = 13;
-    constexpr int MaxExactSearchMarks = 200;
+    // Matches placed exactly in one paint. In a wrapped line each one lays out the line; in a line of one row
+    // it reads the text before the match (at most TextMinimapPrefixBytes).
+    constexpr int MaxExactWrapped = 200;
+    constexpr int MaxExactPlain = 2000;
 }
 
 TextMinimapWidget::TextMinimapWidget(TextMinimap* Owner, QWidget* Parent)
@@ -133,9 +138,9 @@ void TextMinimapWidget::paintMarks(QPainter& Painter, const TextMinimapMapping& 
         Painter.fillRect(QRectF(0, Top, Width, qMax(2.0, Bottom - Top)), Colors.selection_);
     }
 
-    const auto& Search = owner_->Search();
-    if (Settings.search_ && Search.Active()) {
-        Painter.setBrush(Colors.search_);
+    int Wrapped = 0, Plain = 0; // shared by the search and the word marks
+    const auto PaintHits = [&](const TextMinimapSearch& Search, const QColor& Color, int Grow) {
+        Painter.setBrush(Color);
         const auto& Hits = Search.Hits();
         if (Map.document_) {
             const int TopLine = Source.LineOfRow(qMax(0, int(Map.RowAt(0))));
@@ -143,14 +148,13 @@ void TextMinimapWidget::paintMarks(QPainter& Painter, const TextMinimapMapping& 
             const auto First = std::lower_bound(Hits.cbegin(), Hits.cend(), TopLine, [](const auto& Hit, int Line) { return Hit.line_ < Line; });
             const int CharWidth = Settings.scale_ == 2 ? 2 : 1;
             const int Tab = Source.TabWidth();
-            int Exact = 0;
             for (auto It = First; It != Hits.cend() && It->line_ <= BottomLine; ++It) {
-                const bool Precise = Exact++ < MaxExactSearchMarks;
-                const double Y = Map.YOfRow(Source.RowOfLine(It->line_) + (Precise ? Source.SubRowOf(It->start_) : 0));
-                const int Column = Precise && RowsOf(It->line_) == 1 ? TextMinimapRenderer::ColumnOf(Source, It->line_, It->start_, Tab) : -1;
+                const bool OneRow = RowsOf(It->line_) == 1;
+                const double Y = Map.YOfRow(Source.RowOfLine(It->line_) + (!OneRow && Wrapped++ < MaxExactWrapped ? Source.SubRowOf(It->start_) : 0));
+                const int Column = OneRow && Plain++ < MaxExactPlain ? TextMinimapRenderer::ColumnOf(Source, It->line_, It->start_, Tab) : -1;
                 if (Column >= 0) {
                     const int EndColumn = qMax(Column + 1, TextMinimapRenderer::ColumnOf(Source, It->line_, It->end_, Tab));
-                    Painter.drawRect(QRectF(4 + Column * CharWidth - 1, Y, qMax(3, (EndColumn - Column) * CharWidth + 2), RowHeight));
+                    Painter.drawRect(QRectF(4 + Column * CharWidth - Grow, Y, qMax(3, (EndColumn - Column) * CharWidth + 2 * Grow), RowHeight));
                 } else {
                     Painter.drawRect(QRectF(Width - 12, Y, 8, qMax(2.0, RowHeight)));
                 }
@@ -169,7 +173,15 @@ void TextMinimapWidget::paintMarks(QPainter& Painter, const TextMinimapMapping& 
                 if (Density[Bin] > 0)
                     Painter.drawRect(QRectF(Width - 12, std::round(Map.YOfRow(Source.RowOfLine(int(qint64(Bin) * Search.DensityLines() / Density.size())))), 8, 2));
         }
-    }
+    };
+    if (const auto* Marks = owner_->View() ? owner_->View()->Marks() : nullptr)
+        for (const auto& Layer : Marks->Layers()) {
+            QColor Ink = Layer.color_;
+            Ink.setAlpha(Layer.minimapAlpha_);
+            PaintHits(*Layer.search_, Ink, 0);
+        }
+    if (Settings.search_ && owner_->Search().Active())
+        PaintHits(owner_->Search(), Colors.search_, 1);
 
     if (Settings.caret_ && SelectionStart == SelectionEnd) {
         const qint64 Caret = Source.CaretPosition();

@@ -459,6 +459,8 @@ ScintillaQtDirectBackend::ScintillaQtDirectBackend(QWidget* editorParent, QObjec
                Scintilla::FoldLevel, Scintilla::FoldLevel) {
             const bool Inserted = (static_cast<int>(Type) & SC_MOD_INSERTTEXT) != 0;
             const bool Deleted = (static_cast<int>(Type) & SC_MOD_DELETETEXT) != 0;
+            if ((static_cast<int>(Type) & ~SC_PERFORMED_USER) == SC_MOD_CHANGEINDICATOR) indicatorUpdate_ = true;
+            else contentUpdate_ = true;
             // Lexing, markers and indicators reach the minimap through separate, coalesced signals.
             if ((static_cast<int>(Type) & SC_MOD_CHANGESTYLE) != 0) { pendingStyles_.Add(qint64(Position), qint64(Position + Length)); queueDecorationSignals(); }
             if ((static_cast<int>(Type) & SC_MOD_CHANGEINDICATOR) != 0) { pendingIndicators_.Add(qint64(Position), qint64(Position + Length)); queueDecorationSignals(); }
@@ -501,12 +503,14 @@ ScintillaQtDirectBackend::ScintillaQtDirectBackend(QWidget* editorParent, QObjec
     connect(this, &ScintillaQtDirectBackend::DocumentReset, this, [this] { m_foldLevelCache.clear(); scheduleContainerFoldUpdate(); });
 	connect(m_editor, &ScintillaEditBase::updateUi,
 			this, [this](Scintilla::Update Updated) {
+				const bool Indicators = std::exchange(indicatorUpdate_, false), Content = std::exchange(contentUpdate_, false);
 				updateBraceHighlight();
 				refreshCurrentLine(false);
 				// A viewport-only update keeps the caret and selection unchanged. Reporting it
 				// as a cursor move makes EPUB position sync reveal the old caret after scroll
 				// sync has aligned the preview, producing large jumps around tall images.
-				if ((static_cast<int>(Updated) & (SC_UPDATE_CONTENT | SC_UPDATE_SELECTION)) != 0)
+				// The same holds for highlights painted while scrolling: Scintilla reports indicators as content.
+				if ((static_cast<int>(Updated) & (Indicators && !Content ? SC_UPDATE_SELECTION : SC_UPDATE_CONTENT | SC_UPDATE_SELECTION)) != 0)
 					emitCursorAndSelectionState();
 				if ((static_cast<int>(Updated) & static_cast<int>(Scintilla::Update::VScroll)) != 0)
 					emit viewportScrolled();

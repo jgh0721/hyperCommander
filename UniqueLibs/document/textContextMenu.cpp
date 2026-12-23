@@ -6,6 +6,7 @@
 /// UIs
 #include "text/QTextView.h"
 #include "text/ScintillaQtDirectBackend.h"
+#include "text/WordMarks.h"
 
 /// 기타 헤더파일
 #include "documentShortcutRegistry.hpp"
@@ -76,6 +77,11 @@ namespace hc::document
         Menu.addAction( QCoreApplication::translate("hc::document::TextContextMenu", "찾기…" ), ShortcutOf( Bindings, "text.find" ), &Menu, [ Text ] { Text->showFindBar( false ); } );
         Menu.addAction( QCoreApplication::translate("hc::document::TextContextMenu", "바꾸기…" ), ShortcutOf( Bindings, "text.replace" ), &Menu, [ Text ] { Text->showFindBar( true ); } )->setEnabled( Writable );
         Menu.addAction( QCoreApplication::translate("hc::document::TextContextMenu", "줄로 이동…" ), ShortcutOf( Bindings, "text.goToLine" ), &Menu, [ Text ] { if ( auto* Go = Text->findChild< QAction* >( "text.goToLine" ) ) Go->trigger(); } );
+        if ( auto* Marks = Text->Marks() ) {
+            auto* Colours = Menu.addMenu( QCoreApplication::translate("hc::document::TextContextMenu", "색 표시" ) );
+            Colours->setObjectName( "wordMarkMenu" );
+            Marks->FillMenu( Colours, [ &Bindings ]( const QString& Id ) { return ShortcutOf( Bindings, Id ); } );
+        }
         Menu.addSeparator();
         if ( Options.fold_ ) {
             auto* Fold = Menu.addMenu( QCoreApplication::translate("hc::document::TextContextMenu", "접기" ) );

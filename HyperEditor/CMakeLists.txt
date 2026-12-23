@@ -214,6 +214,7 @@ qt_add_library(hc_document_widgets STATIC
     ../UniqueLibs/document/documentWorkspaceWidget.cpp
     ../UniqueLibs/document/documentWorkspaceWidget.hpp
     ../UniqueLibs/document/currentLineSettingsPage.cpp ../UniqueLibs/document/currentLineSettingsPage.hpp
+    ../UniqueLibs/document/wordMarkSettingsPage.cpp ../UniqueLibs/document/wordMarkSettingsPage.hpp
     ../UniqueLibs/document/documentSettingsDialog.cpp
     ../UniqueLibs/document/documentSettingsDialog.hpp
     ../UniqueLibs/document/documentShortcutRegistry.hpp

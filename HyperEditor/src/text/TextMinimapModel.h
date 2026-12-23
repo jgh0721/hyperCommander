@@ -174,6 +174,9 @@ public:
     void Clear();
     // Returns true when the whole range was searched.
     bool Step(const TextMinimapSource& Source, const QElapsedTimer& Clock, qint64 BudgetMs);
+    // Moves the stored matches with an edit and drops those it touched. LinesShifted() follows when lines changed.
+    void TextEdited(qint64 Position, qint64 Removed, qint64 Inserted);
+    void LinesShifted(const TextMinimapSource& Source, int Line, int Delta);
     bool Active() const { return !key_.text_.isEmpty(); }
     bool Complete() const { return complete_; }
     const Key& CurrentKey() const { return key_; }

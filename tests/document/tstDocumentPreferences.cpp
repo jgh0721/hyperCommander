@@ -1112,7 +1112,7 @@ private slots:
         const auto Path = UnifiedConfig::FileName(Temp.path());
         Write(Path, QJsonDocument(QJsonObject{{"schemaVersion", 2}}).toJson()); const auto Before = Read(Path);
         DocumentSettingsDialog Dialog(Path, {});
-        auto* Tabs = Dialog.findChild<QTabWidget*>("textViewerTabs"); QVERIFY(Tabs); QCOMPARE(Tabs->count(), 5);
+        auto* Tabs = Dialog.findChild<QTabWidget*>("textViewerTabs"); QVERIFY(Tabs); QCOMPARE(Tabs->count(), 6);
         QCOMPARE(Tabs->tabText(0), QString::fromUtf8("공통")); QCOMPARE(Tabs->tabText(1), QString::fromUtf8("색상"));
         Dialog.findChild<QListWidget*>("settingsCategories")->setCurrentRow(2); Tabs->setCurrentIndex(1);
         auto* Mode = Dialog.findChild<QComboBox*>("textColorTheme"); auto* Language = Dialog.findChild<QComboBox*>("textColorLanguage");

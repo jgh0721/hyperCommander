@@ -9,6 +9,8 @@
 #include "text/TextMinimap.h"
 #include "text/TextMinimapPeek.h"
 #include "text/TextMinimapSource.h"
+#include "text/QTextView.h"
+#include "text/WordMarks.h"
 
 /// 고유 라이브러리
 
@@ -130,6 +132,9 @@ int TextOverviewRuler::MarkRowNear(int Y, int Tolerance) const
         for (const auto& Mark : owner_->Changes()) Consider(Mark.line_);
     if (Settings.search_ && owner_->Search().Active())
         for (const auto& Hit : owner_->Search().Hits()) Consider(Hit.line_);
+    if (const auto* Marks = owner_->View() ? owner_->View()->Marks() : nullptr)
+        for (const auto& Layer : Marks->Layers())
+            for (const auto& Hit : Layer.search_->Hits()) Consider(Hit.line_);
     return Best;
 }
 
@@ -163,24 +168,27 @@ void TextOverviewRuler::paintEvent(QPaintEvent*)
         Selection.setAlpha(qMin(255, Selection.alpha() * 2));
         Mark(SearchLane, Source.RowOfLine(Source.LineFromPosition(SelectionStart)), Source.RowOfLine(Source.LineFromPosition(SelectionEnd) + 1), Selection);
     }
-    const auto& Search = owner_->Search();
-    if (Settings.search_ && Search.Active()) {
+    const auto PaintHits = [&](const TextMinimapSearch& Search, const QColor& Color) {
         double Last = -10;
         if (!Search.Truncated()) {
             for (const auto& Hit : Search.Hits()) {
                 const double Y = std::floor(YOfRow(Source.RowOfLine(Hit.line_)));
                 if (Y == Last) continue;
                 Last = Y;
-                Painter.fillRect(QRectF(SearchLane.left(), Y, SearchLane.width(), 2), Colors.search_);
+                Painter.fillRect(QRectF(SearchLane.left(), Y, SearchLane.width(), 2), Color);
             }
         } else {
             const auto& Density = Search.Density();
             for (int Bin = 0; Bin < Density.size(); ++Bin)
                 if (Density[Bin] > 0)
                     Painter.fillRect(QRectF(SearchLane.left(), std::floor(YOfRow(Source.RowOfLine(int(qint64(Bin) * Search.DensityLines() / Density.size())))),
-                                            SearchLane.width(), 2), Colors.search_);
+                                            SearchLane.width(), 2), Color);
         }
-    }
+    };
+    if (const auto* Marks = owner_->View() ? owner_->View()->Marks() : nullptr)
+        for (const auto& Layer : Marks->Layers()) PaintHits(*Layer.search_, Layer.color_);
+    if (Settings.search_ && owner_->Search().Active())
+        PaintHits(owner_->Search(), Colors.search_);
     if (Settings.problems_)
         for (const auto& Problem : owner_->Problems()) {
             const int Row = Source.RowOfLine(Problem.line_);

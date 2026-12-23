@@ -78,6 +78,7 @@
 #include <Scintilla.h>
 #include "UniqueLibs/settings/appSettings.hpp"
 #include "text/QTextView.h"
+#include "text/WordMarks.h"
 #include <QFileSystemWatcher>
 #include <QLockFile>
 #include <QInputMethod>
@@ -272,6 +273,7 @@ namespace hc::document
                 {"edit.cut", "cut"}, {"edit.copy", "copy"}, {"edit.paste", "paste"}, {"edit.selectAll", "select-all"},
                 {"text.find", "search-next"}, {"text.findNext", "search-next"}, {"text.findPrev", "search-prev"},
                 {"text.replace", "replace"}, {"text.goToLine", "toc-toggle"}, {"text.wordWrap", "word-wrap"}, {"text.minimap", "minimap"},
+                {"text.occurrence", "annotation-highlight"}, {"text.markClearWord", "eraser"}, {"text.markClearAll", "eraser"},
                 {"text.foldAll", "code-folding"}, {"text.unfoldAll", "code-folding"},
                 // 시안 12차: 메뉴의 빈 아이콘 칸(명령 · 하위 메뉴 머리)을 같은 계열 그림으로 채운다
                 {"workspace.close", "workspace-close"}, {"document.findInFiles", "find-in-files"},
@@ -731,10 +733,10 @@ namespace hc::document
             if (Scope == "epub") return Tab && !Tab->loading_ && Tab->pane_->IsEpub() && !Tab->pane_->IsEpubEditing() && !qobject_cast<QLineEdit*>(Focus) && !qobject_cast<QPlainTextEdit*>(Focus);
             if(Scope=="markdown")return Tab && !Tab->loading_ && Tab->pane_->IsMarkdown() && Tab->pane_->CanRunViewCommand(Id);
             if(Scope=="rst")return Tab && !Tab->loading_ && Tab->pane_->IsRst() && Tab->pane_->CanRunViewCommand(Id);
-            // The minimap toggle is a view setting: it works while the source is shown, whichever pane has focus.
-            const bool Minimap = Id == QLatin1String("text.minimap");
-            if (Scope == "text" && Tab && Tab->pane_->HasPreview())return !Tab->loading_ && Tab->pane_->PreviewSourceVisible() && (InText || Minimap);
-            if (Scope == "text") return Tab && !Tab->loading_ && (Tab->pane_->ViewId() == "text" || (EpubEditing && (InText || Minimap)));
+            // These toggles are view settings: they work while the source is shown, whichever pane has focus.
+            const bool ViewToggle = Id == QLatin1String("text.minimap") || Id == QLatin1String("text.occurrence");
+            if (Scope == "text" && Tab && Tab->pane_->HasPreview())return !Tab->loading_ && Tab->pane_->PreviewSourceVisible() && (InText || ViewToggle);
+            if (Scope == "text") return Tab && !Tab->loading_ && (Tab->pane_->ViewId() == "text" || (EpubEditing && (InText || ViewToggle)));
             if (Scope == "edit") {
                 auto* Input = Tab ? Tab->pane_->InputWidget() : nullptr;
                 return Input && !Tab->loading_ && (Focus == Input || Input->isAncestorOf(Focus));
@@ -875,6 +877,20 @@ namespace hc::document
         editMenu_->addAction(scoped(A("text.findNext"), Editing));
         editMenu_->addAction(scoped(A("text.findPrev"), Editing));
         editMenu_->addAction(scoped(A("text.goToLine"), Editing));
+        // 색 표시: the target word and the marks belong to the active editor, so the items are made when it opens.
+        auto* Colours = new QMenu(tr("색 표시"), editMenu_); Colours->setObjectName("wordMarkMenu");
+        Colours->menuAction()->setProperty("documentIconName", "annotation-highlight");
+        connect(Colours, &QMenu::aboutToShow, this, [this, Colours] {
+            Colours->clear();
+            auto Tab = active();
+            auto* Text = Tab && !Tab->loading_ ? Tab->pane_->findChild<QTextView*>() : nullptr;
+            if (auto* Marks = Text ? Text->Marks() : nullptr)
+                Marks->FillMenu(Colours, [this](const QString& Id) {
+                    auto* Command = findChild<QAction*>(Id, Qt::FindDirectChildrenOnly);
+                    return Command ? Command->shortcut() : QKeySequence();
+                });
+        });
+        editMenu_->addAction(scoped(Colours->menuAction(), Editing));
         auto* EditAnchor = scoped(Separator(editMenu_), All); editMenu_->addAction(EditAnchor);
         editMenu_->addAction(scoped(A("document.findInFiles"), Of(K::None) | Editing | Of({K::EpubRead, K::MarkdownPreview, K::RstPreview})));
         editMenu_->addAction(scoped(A("document.replaceInFiles"), Of(K::None) | Editing | Of({K::EpubRead, K::MarkdownPreview, K::RstPreview})));

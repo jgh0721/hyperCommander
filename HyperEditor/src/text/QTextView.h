@@ -158,6 +158,9 @@ public:
     void SetProblemLines(const QVector<QPair<int, bool>>& Lines);
     class TextMinimap* Minimap() const;
 
+    // ── 단어 강조 · 색 표시 ──
+    class WordMarks* Marks() const { return m_marks; }
+
     // ── 코드 폴딩 ──
     bool isCodeFoldingEnabled() const;
     void setCodeFoldingEnabled(bool enabled);
@@ -215,6 +218,7 @@ private:
     QPointer<ITextEditorBackend> m_editor = nullptr;
     class ColumnRulerWidget*  m_ruler = nullptr;
     class TextMinimap*        m_minimap = nullptr;
+    class WordMarks*          m_marks = nullptr;
     FindReplaceWidget*        m_findWidget = nullptr;
     TextFileSession       m_fileSession;
     ScintillaDocument     m_document;

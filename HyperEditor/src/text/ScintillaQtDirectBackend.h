@@ -198,6 +198,7 @@ private:
     PendingRange pendingIndicators_;
     int pendingMarkerLine_ = -1;
     bool decorationFlushQueued_ = false;
+    bool indicatorUpdate_ = false, contentUpdate_ = false; // what changed since the last updateUi
     bool historyQueryable_ = false;
     // Viewport rectangles of the current line. Wrapped sub-lines are included.
     struct CurrentLineBand

@@ -523,8 +523,8 @@ bool MarkdownDocumentView::CanRun(const QString &Id) const
 }
 bool MarkdownDocumentView::RunPreviewCommand(const QString &Id)
 {
-    // The minimap toggle belongs to the source editor even while the preview has focus.
-    if (Id == QLatin1String("text.minimap"))
+    // These toggles belong to the source editor even while the preview has focus.
+    if (Id == QLatin1String("text.minimap") || Id == QLatin1String("text.occurrence"))
         return false;
     if (SourceVisible() && !preview_->HasFocus())
         return false;

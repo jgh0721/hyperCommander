@@ -729,7 +729,7 @@ namespace hc::document
 
     bool RstDocumentView::RunPreviewCommand( const QString& Id )
     {
-        if( Id == QLatin1String( "text.minimap" ) ) return false;
+        if( Id == QLatin1String( "text.minimap" ) || Id == QLatin1String( "text.occurrence" ) ) return false;
         if( SourceVisible() && !preview_->HasFocus() ) return false;
         if( Id == "edit.copy" ) preview_->Copy();
         else if( Id == "edit.selectAll" ) preview_->SelectAll();

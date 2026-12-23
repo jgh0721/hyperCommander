@@ -305,10 +305,16 @@ bool TextMinimapSearch::Step(const TextMinimapSource& Source, const QElapsedTime
         qint64 WindowEnd = qMin(end_, Source.LineEnd(Source.LineFromPosition(qMin(end_, cursor_ + Window))));
         if (WindowEnd <= cursor_)
             WindowEnd = end_;
+        // A very long line is cut all the same; its windows overlap by more than one match. Folding can change the
+        // length of a character, and a regular expression has no longest match, so it keeps the whole line.
+        const qint64 Overlap = key_.text_.size() * 4 + 16;
+        const bool Cut = WindowEnd - cursor_ > 4 * Window && !(key_.flags_ & (SCFIND_REGEXP | SCFIND_CXX11REGEX));
+        if (Cut)
+            WindowEnd = Source.PositionAfter(cursor_ + Window + Overlap);
         qint64 MatchEnd = -1;
         const qint64 Found = Source.Find(key_.text_, key_.flags_, cursor_, WindowEnd, MatchEnd);
         if (Found < 0) {
-            cursor_ = WindowEnd;
+            cursor_ = Cut ? Source.PositionAfter(WindowEnd - Overlap) : WindowEnd;
             continue;
         }
         if (MatchEnd <= Found) {
@@ -322,6 +328,31 @@ bool TextMinimapSearch::Step(const TextMinimapSource& Source, const QElapsedTime
     }
     complete_ = true;
     return true;
+}
+
+void TextMinimapSearch::TextEdited(qint64 Position, qint64 Removed, qint64 Inserted)
+{
+    // Matches are sorted and never overlap: only the ones behind the edit are visited.
+    auto It = std::lower_bound(hits_.begin(), hits_.end(), Position, [](const Hit& Item, qint64 At) { return Item.end_ <= At; });
+    const auto Keep = std::find_if(It, hits_.end(), [&](const Hit& Item) { return Item.start_ >= Position + Removed; });
+    count_ -= int(Keep - It);
+    It = hits_.erase(It, Keep);
+    for (; It != hits_.end(); ++It) {
+        It->start_ += Inserted - Removed;
+        It->end_ += Inserted - Removed;
+    }
+}
+
+void TextMinimapSearch::LinesShifted(const TextMinimapSource& Source, int Line, int Delta)
+{
+    auto It = std::lower_bound(hits_.begin(), hits_.end(), Line, [](const Hit& Item, int At) { return Item.line_ < At; });
+    for (; It != hits_.end(); ++It) {
+        // Matches of the edited line may stay in it or move to a new one.
+        if (It->line_ == Line || (Delta < 0 && It->line_ <= Line - Delta))
+            It->line_ = Source.LineFromPosition(It->start_);
+        else
+            It->line_ += Delta;
+    }
 }
 
 // ── 문제 ───────────────────────────────────────────────────────────────
