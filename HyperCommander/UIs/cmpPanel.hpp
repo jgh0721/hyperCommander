@@ -22,6 +22,7 @@ class CEnvironmentDetailView;
 class CRegistryView;
 class CRegistryDetailView;
 namespace hc::ui { class PanelPathBar; }
+namespace hc::jobs { struct JobProgressLine; }
 
 namespace Qtitan
 {
@@ -108,6 +109,8 @@ public:
     void                            RestoreWorkspace(const hc::workspace::PaneState& Pane, const QJsonObject& Defaults = {});
     QString                         CurrentPath() const;
     QString                         SearchScopePath() const;
+    // The status line shows a job of this panel. Owner is the job; only it can take the line back (Line == nullptr).
+    void                            ShowJobProgress(const QString& Owner, const hc::jobs::JobProgressLine* Line, std::function<void()> Stop = {});
     QString                         Search() const;
     QString                         SearchMatch() const;
     void                            SetSearch(const QString& Query, const QString& Match = {});
@@ -267,6 +270,9 @@ private:
     fm::ui::DriveButton*             drive_ = nullptr;
     fm::ui::SegmentedControl*        viewMode_ = nullptr;
     fm::ui::PanelStatusBar*          status_ = nullptr;
+    QWidget*                        jobRow_ = nullptr;
+    QString                         jobRowOwner_;
+    std::function<void()>           jobRowStop_;
     QPushButton*                    historyButton_ = nullptr;
     // 평면 보기 토글(목록 모드 옆)과 경로 옆 상태 칩(누르면 평면 보기 종료).
     QToolButton*                    flatChip_ = nullptr;

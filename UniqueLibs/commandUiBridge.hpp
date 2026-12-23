@@ -127,6 +127,9 @@ private:
     void finishCreatedFolderNavigation();
     void finishCreatedFileFocus();
     void submitInlineRename(const QModelIndex& Index, const QString& Name, std::function<void(hc::ui::InlineRenameResult)> Completion);
+    // An archive which one of our jobs is changing. Its listed entries are outdated once the job is done.
+    bool archiveChanging(const hc::storage::Locator& At);
+    void followInlineRename(CFSModel* Model, const std::string& Id, const std::string& Correlation, const QString& From, const QString& To);
     void playPauseAudio();
     QModelIndex commandIndex() const;
     void openDataPlugin(bool Metadata, bool Dopus = false);

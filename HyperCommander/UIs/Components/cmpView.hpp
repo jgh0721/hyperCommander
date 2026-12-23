@@ -30,7 +30,8 @@ namespace fm::filelist { class ThumbnailView; }
 namespace hc::audio { class AudioSession; }
 namespace hc::storage { struct EntrySnapshot; class IContentSource; class IWritableStorage; }
 namespace hc::document { struct DocumentHandlerCatalog; }
-namespace hc::ui { enum class InlineRenameResult { Completed, Cancelled, Failed }; }
+// Detached: the change goes on as a job. A second call with the final result follows.
+namespace hc::ui { enum class InlineRenameResult { Completed, Cancelled, Failed, Detached }; }
 
 class CViewT : public QWidget
 {

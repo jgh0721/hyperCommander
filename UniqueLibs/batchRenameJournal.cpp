@@ -209,6 +209,15 @@ public:
         if (!completed_ && State != JobState::Completed) {
             bool Restored = true;
             if (mutated_) {
+                std::uint64_t Moved = 0, Back = 0;
+                for (int I = 0; I < int(handles_.size()); ++I) Moved += current_[I] != record_.rows_[I].source_.path_;
+                const auto Report = [&] {
+                    if (!finalizeProgress_) return;
+                    JobProgress Progress; Progress.phase_ = JobPhase::RestoringNames; Progress.plannedItems_ = record_.rows_.size();
+                    Progress.itemsDone_ = 0; Progress.phaseItemsDone_ = Back; Progress.phaseItemsTotal_ = Moved;
+                    finalizeProgress_(Progress);
+                };
+                Report();
                 for (int I = 0; I < int(handles_.size()); ++I)
                     if (staged_.contains(I) && current_[I] != record_.rows_[I].source_.path_ && current_[I] != record_.temporary_[I]) {
                         const auto Error = move(I, record_.temporary_[I]);
@@ -217,6 +226,7 @@ public:
                 for (int I = 0; I < int(handles_.size()); ++I) if (current_[I] != record_.rows_[I].source_.path_) {
                     const auto Error = move(I, record_.rows_[I].source_.path_);
                     if (!Error.isEmpty()) { Restored = false; Errors.push_back(Failure(Error)); }
+                    ++Back; Report();
                 }
             } else if (recovery_) Restored = false; // Inspection failure must not hide interrupted evidence.
             if (!state(Restored ? RenameState::Restored : RenameState::RecoveryRequired)) Errors.push_back(Failure("rename-log-finalize"));
@@ -270,6 +280,10 @@ private:
         const auto Count = int(record_.rows_.size());
         const int Index = Count ? std::min(phase_ < 2 ? move_ : outcome_, Count - 1) : 0;
         Step.progress_->itemsDone_ = phase_ == 0 ? 0 : phase_ == 1 ? move_ : Count;
+        // Names which take another item's place move twice: aside, then to the target.
+        const auto Aside = staged_.isEmpty() ? 0 : Count;
+        Step.progress_->workTotal_ = Aside + Count;
+        Step.progress_->workDone_ = phase_ == 0 ? move_ : phase_ == 1 ? Aside + move_ : Aside + Count;
         Step.progress_->phase_ = pinned_ < Count ? JobPhase::Inspecting : phase_ == 0 ? JobPhase::TemporaryNames
             : restore_ ? JobPhase::RestoringNames : JobPhase::ApplyingNames;
         if (Count) {

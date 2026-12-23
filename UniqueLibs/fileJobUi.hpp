@@ -54,8 +54,8 @@ public:
     QString SubmitSecurityJob(const QString& Path,bool Grant,const QJsonObject& Restore={}) override;
     QObject* RenameOwner() override { return this; }
     hc::operations::JobScheduler& RenameScheduler() override { return scheduler_; }
-    hc::storage::Result<hc::operations::JobHandle> SubmitRename(hc::operations::PreparedJob Job, const QString& Label, bool Background = false) override
-    { return Submit(std::move(Job), Label, {}, {}, Background); }
+    hc::storage::Result<hc::operations::JobHandle> SubmitRename(hc::operations::PreparedJob Job, const QString& Label, bool Background = false, bool ShowForeground = true) override
+    { return Submit(std::move(Job), Label, {}, {}, Background, ShowForeground); }
     bool BackgroundRename(const std::string& Id) override { return backgroundJob(Id); }
     void Show();
     void Background();
@@ -94,7 +94,7 @@ private:
     void loadResultPage(const std::string& Id);
     void answerWithSavedPassword(const std::string& Id, const std::string& Request);
     void updateInteractions(const std::vector<hc::operations::JobSnapshot>& Snapshots);
-    void showInteraction(const hc::operations::JobSnapshot& Snapshot);
+    void showInteraction(const hc::operations::JobSnapshot& Snapshot, QWidget* Host = nullptr);
     void replyInteraction(const std::string& Id, const std::string& Request, hc::operations::InteractionChoice Choice, const QString& Value);
     void showInteractionDetails(const hc::operations::JobSnapshot& Snapshot);
     std::string selectedId() const;

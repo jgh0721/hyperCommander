@@ -38,6 +38,7 @@
 #include "UniqueLibs/settings/openRequest.hpp"
 #include "UniqueLibs/columnAutoSelection.hpp"
 #include "HyperCommander/UIs/fileToolsDialogs.hpp"
+#include "UniqueLibs/jobProgressRow.hpp"
 #include <fmwidgets/MaskEdit.h>
 #include <fmwidgets/RenamePlanView.h>
 #include <fmwidgets/Card.h>
@@ -574,7 +575,7 @@ private slots:
     {
         if (localOnly_)
         {
-            const QStringList Allowed{"settingsCategoriesUi", "settingsSearchUi", "thumbnailLayoutUi", "permissionHistoryUi", "osIntegrationDraftUi", "functionBarEnvironmentViewUi", "editorFontArgumentsUi", "appliedFontsUi", "fontBarMetricsUi", "fontSettingsPageUi", "fontCaptureUi", "movePanelTabUi", "multiTabNavigationCostUi", "firstPublicationColumnsUi", "environmentCommandsUi", "environmentViewUi", "registryRegDocumentUi", "registryImportUi", "registrySearchUi", "registryLinksUi", "registryRestartUi", "registryPolicyUi", "registryAutorunUi", "registryHistoryUi", "registryTreeUi", "registryMutationUi", "registryFocusUi", "registryEditorUi", "registryViewUi", "registryNavigationUi", "registryAsyncSelectionUi", "contentContainerNavigationUi", "flatViewUi", "flatViewLargeListingUi","zipDeleteAfterUseUi", "mappedDeleteFailureUi", "viewerPreparationBanner", "systemViewUi", "systemViewRowDensityUi", "audioPreviewUi", "cueAudioPreviewUi", "createdFolderFocusUi","fileCompareUi", "archiveNavigationPositionUi", "navigationProgressUi", "navigationErrorScreenUi", "panelSwitchErrorScreenUi", "fileIndexSettingsUi", "quickPreviewKeyboardReturnUi","navigationEnterRepeatUi","navigationLargeFolderScrollUi","fileDeleteCursorUi", "shiftBoundarySelectionUi", "itemSelectionUi", "itemSelectionRefreshUi", "selectionRefreshAndArchiveGuardUi", "driveRootNavigationUi", "folderSizesUi", "renameCancellationFocusUi", "hiddenViewerPreparationKeepsFocusUi", "dialogFocusReturnUi", "commandLineFocusReturnUi", "windowActivationStateRepairUi", "windowSwitchFocusUi", "shellMenuUi", "nativeCellEditingBlockedUi", "inlineRenameClicksUi", "inlineRenameResortUi", "inlineRenameUi", "inlineRenameGeometryUi", "pluginApplicationSelectionUi", "rhwpDownloadsTimingUi", "rhwpF4ProductUi", "rhwpF3ProductUi", "archiveImageNavigationUi", "documentProductSavesUi", "documentCommandsUi", "epubProductKeys", "epubStartupFailureUi", "r23FileWritesUi", "r23ArchiveBenchmark", "r22LaboratoryUi", "r22ArchiveBenchmark", "r21TransferProgressUi", "r21ArchiveBenchmark", "r20LaboratoryUi", "r20ArchiveBenchmark", "r19ArchiveBenchmark", "r18ManyFilesExtractUi", "r18LargeExtractUi", "r16ArchiveCommandsUi", "r15RenameQueueUi", "r15RenameRestartUi", "r14ThemeConsistencyUi", "r14ThemeRestartUi", "r14SettingsPolishUi", "r13SettingsOptionsUi", "r13AutomaticColumnsUi", "r13SingleInstanceUi", "r13RestartUi", "r12ReferenceMainUi", "r12RestartUi", "r11ResponsiveJobsUi", "r10PermissionChoicesUi", "r9FileMasksUi", "r9LargeRenameUi", "r9NewFileUi", "r8CopyDefaultsUi", "r8CopyCommandsUi", "r7JobHistoryRestartUi", "r7QueueAndRetryUi", "r6FileDialogsUi", "r6FileOperationsUi", "r6RecentRestartUi", "r5SettingsUi", "r5RestartUi", "menuBarSettingsUi", "thumbnailProviderUi", "thumbnailViewUi", "thumbnailSettingsUi", "thumbnailRestartUi", "listPresentationUi", "mainPanelChromeUi", "mainWindowEdgeResizeUi", "permissionsUi", "fileToolsUi", "batchRenameMaskUi", "batchRenamePanelOrderUi", "fileColorSettingsUi", "fileColorLayoutUi", "fileColorAppearanceUi", "fileColorPreviewUi", "fileColorFinalReviewUi", "fileColorConditionsUi", "fileColorPatternModesUi", "fileColorFirstPaintUi", "fileColorLargeFolderUi", "settingsPagesCaptureUi", "favoritesCaptureUi", "favoritesShellAndReorderUi", "favoritesAddCurrentUi", "displayPreferencesPreserveStoredRulesUi", "foregroundJobsAndTimeoutUi", "backgroundJobManagerUi", "builtinNestedArchives", "sevenZipCreateUi", "builtinUnEggNavigation", "builtinSevenZipNavigation", "fileJobDesignUi", "fileJobResultPagesUi", "closingWindowCancelsWaitingFileJob", "activePanelAppearanceUi", "displayAndNavigationSettingsUi", "directoryHotListPlacementUi", "directoryHotListFocusUi", "navigationRefreshSettingsUi", "comboAndListPreferencesUi", "watercolorSettingsUi", "watercolorGridStateUi", "firstRunAppearanceUi", "appearanceInteractionUi", "columnWdxUi", "columnLuaUi", "columnsLargeListingUi", "columnWorkspaceSelectionUi", "columnPreviewAndScopesUi", "columnTemplatesAndAsyncUi", "columnFieldPickerUi", "fieldConditionColorsAndSelectionUi", "fieldConditionPrefetchAndGraceUi", "fieldConditionRefreshKeepsDecidedUi", "fieldConditionPreviewCaptureUi", "listLayoutSettingsUi", "listLayoutRestartUi", "jsonSettingsUi", "passwordAndNestedArchivesUi", "qtitanCacheAndSortUi", "qtitanFileManagerUi", "qtitanUniformScrollUi", "columnMetadataTextUi", "columnFitToPaneUi", "columnWidthLayoutAndSettings", "columnResizeVisibilityAndScrollbars", "automationCommandsUi", "scopedSearchUi", "workspaceBootUi", "workspaceRestoreUi", "workspaceWatchAndMetadataUi", "largeAutomaticRefreshPreservesViewUi", "protectedParentNavigationUi", "isoPluginUi", "dopusPluginsUi", "dataPluginsUi", "networkDriveStartup", "builtinArchiveBatchRenameUi", "archiveCommandsAndBatchUi", "archiveCrossContainerMovesUi", "viewerCommandsAndPreviewUi", "wcxHostSettingsPersistence", "wcxHostApprovalUi", "configuredHostNavigation", "viewerLifetimeSoak", "wlxViewerCommandsUi"};
+            const QStringList Allowed{"settingsCategoriesUi", "settingsSearchUi", "thumbnailLayoutUi", "permissionHistoryUi", "osIntegrationDraftUi", "functionBarEnvironmentViewUi", "editorFontArgumentsUi", "appliedFontsUi", "fontBarMetricsUi", "fontSettingsPageUi", "fontCaptureUi", "movePanelTabUi", "multiTabNavigationCostUi", "firstPublicationColumnsUi", "environmentCommandsUi", "environmentViewUi", "registryRegDocumentUi", "registryImportUi", "registrySearchUi", "registryLinksUi", "registryRestartUi", "registryPolicyUi", "registryAutorunUi", "registryHistoryUi", "registryTreeUi", "registryMutationUi", "registryFocusUi", "registryEditorUi", "registryViewUi", "registryNavigationUi", "registryAsyncSelectionUi", "contentContainerNavigationUi", "flatViewUi", "flatViewLargeListingUi","zipDeleteAfterUseUi", "mappedDeleteFailureUi", "viewerPreparationBanner", "systemViewUi", "systemViewRowDensityUi", "audioPreviewUi", "cueAudioPreviewUi", "createdFolderFocusUi","fileCompareUi", "archiveNavigationPositionUi", "navigationProgressUi", "navigationErrorScreenUi", "panelSwitchErrorScreenUi", "fileIndexSettingsUi", "quickPreviewKeyboardReturnUi","navigationEnterRepeatUi","navigationLargeFolderScrollUi","fileDeleteCursorUi", "shiftBoundarySelectionUi", "itemSelectionUi", "itemSelectionRefreshUi", "selectionRefreshAndArchiveGuardUi", "driveRootNavigationUi", "folderSizesUi", "renameCancellationFocusUi", "hiddenViewerPreparationKeepsFocusUi", "dialogFocusReturnUi", "commandLineFocusReturnUi", "windowActivationStateRepairUi", "windowSwitchFocusUi", "shellMenuUi", "nativeCellEditingBlockedUi", "inlineRenameClicksUi", "inlineRenameResortUi", "inlineRenameUi", "inlineRenameGeometryUi", "pluginApplicationSelectionUi", "rhwpDownloadsTimingUi", "rhwpF4ProductUi", "rhwpF3ProductUi", "archiveImageNavigationUi", "documentProductSavesUi", "documentCommandsUi", "epubProductKeys", "epubStartupFailureUi", "r23FileWritesUi", "r23ArchiveBenchmark", "r22LaboratoryUi", "r22ArchiveBenchmark", "r21TransferProgressUi", "r21ArchiveBenchmark", "r20LaboratoryUi", "r20ArchiveBenchmark", "r19ArchiveBenchmark", "r18ManyFilesExtractUi", "r18LargeExtractUi", "r16ArchiveCommandsUi", "r15RenameQueueUi", "r15RenameRestartUi", "r14ThemeConsistencyUi", "r14ThemeRestartUi", "r14SettingsPolishUi", "r13SettingsOptionsUi", "r13AutomaticColumnsUi", "r13SingleInstanceUi", "r13RestartUi", "r12ReferenceMainUi", "r12RestartUi", "r11ResponsiveJobsUi", "r10PermissionChoicesUi", "r9FileMasksUi", "r9LargeRenameUi", "r9NewFileUi", "r8CopyDefaultsUi", "r8CopyCommandsUi", "r7JobHistoryRestartUi", "r7QueueAndRetryUi", "r6FileDialogsUi", "r6FileOperationsUi", "r6RecentRestartUi", "r5SettingsUi", "r5RestartUi", "menuBarSettingsUi", "thumbnailProviderUi", "thumbnailViewUi", "thumbnailSettingsUi", "thumbnailRestartUi", "listPresentationUi", "mainPanelChromeUi", "mainWindowEdgeResizeUi", "permissionsUi", "fileToolsUi", "batchRenameMaskUi", "batchRenamePanelOrderUi", "fileColorSettingsUi", "fileColorLayoutUi", "fileColorAppearanceUi", "fileColorPreviewUi", "fileColorFinalReviewUi", "fileColorConditionsUi", "fileColorPatternModesUi", "fileColorFirstPaintUi", "fileColorLargeFolderUi", "settingsPagesCaptureUi", "favoritesCaptureUi", "favoritesShellAndReorderUi", "favoritesAddCurrentUi", "displayPreferencesPreserveStoredRulesUi", "foregroundJobsAndTimeoutUi", "backgroundJobManagerUi", "builtinNestedArchives", "sevenZipCreateUi", "builtinUnEggNavigation", "builtinSevenZipNavigation", "fileJobDesignUi", "fileJobResultPagesUi", "closingWindowCancelsWaitingFileJob", "activePanelAppearanceUi", "displayAndNavigationSettingsUi", "directoryHotListPlacementUi", "directoryHotListFocusUi", "navigationRefreshSettingsUi", "comboAndListPreferencesUi", "watercolorSettingsUi", "watercolorGridStateUi", "firstRunAppearanceUi", "appearanceInteractionUi", "columnWdxUi", "columnLuaUi", "columnsLargeListingUi", "columnWorkspaceSelectionUi", "columnPreviewAndScopesUi", "columnTemplatesAndAsyncUi", "columnFieldPickerUi", "fieldConditionColorsAndSelectionUi", "fieldConditionPrefetchAndGraceUi", "fieldConditionRefreshKeepsDecidedUi", "fieldConditionPreviewCaptureUi", "listLayoutSettingsUi", "listLayoutRestartUi", "jsonSettingsUi", "passwordAndNestedArchivesUi", "qtitanCacheAndSortUi", "qtitanFileManagerUi", "qtitanUniformScrollUi", "columnMetadataTextUi", "columnFitToPaneUi", "columnWidthLayoutAndSettings", "columnResizeVisibilityAndScrollbars", "automationCommandsUi", "scopedSearchUi", "workspaceBootUi", "workspaceRestoreUi", "workspaceWatchAndMetadataUi", "largeAutomaticRefreshPreservesViewUi", "protectedParentNavigationUi", "isoPluginUi", "dopusPluginsUi", "dataPluginsUi", "networkDriveStartup", "archiveInlineRenameUi", "builtinArchiveBatchRenameUi", "archiveCommandsAndBatchUi", "archiveCrossContainerMovesUi", "viewerCommandsAndPreviewUi", "wcxHostSettingsPersistence", "wcxHostApprovalUi", "configuredHostNavigation", "viewerLifetimeSoak", "wlxViewerCommandsUi"};
             QVERIFY2(Allowed.contains(QString::fromLatin1(QTest::currentTestFunction()))
                 || QString::fromLatin1(QTest::currentTestFunction()) == "wlxFollowSelectionUi"
                 || QString::fromLatin1(QTest::currentTestFunction()) == "hyperSearchHcUi"
@@ -20033,13 +20034,15 @@ private slots:
     }
     void builtinArchiveBatchRenameUi_data()
     {
-        QTest::addColumn<QString>("Format");
-        QTest::newRow("zip") << QString("zip");
-        QTest::newRow("iso") << QString("iso");
+        QTest::addColumn<QString>("Format"); QTest::addColumn<bool>("KeepOpen");
+        QTest::newRow("zip") << QString("zip") << false;
+        QTest::newRow("iso") << QString("iso") << false;
+        QTest::newRow("zip-keep-open") << QString("zip") << true;
+        QTest::newRow("7z-keep-open") << QString("7z") << true;
     }
     void builtinArchiveBatchRenameUi()
     {
-        QFETCH(QString, Format);
+        QFETCH(QString, Format); QFETCH(bool, KeepOpen);
         using namespace hc::storage;
         using namespace hc::operations;
         QTemporaryDir Directory;
@@ -20080,8 +20083,12 @@ private slots:
         QCOMPARE(Keys.size(), 2);
         View->RestoreSelection(Keys, Keys.first());
         auto& RenameStore = hc::settings::AppSettings(); auto RenameOptions = RenameStore.Read(hc::settings::Section::Options).toObject();
-        RenameOptions["renameRestoreLast"] = false; QVERIFY(RenameStore.Put(hc::settings::Section::Options, RenameOptions));
-        const auto RestoreRename = qScopeGuard([&] { auto Current = RenameStore.Read(hc::settings::Section::Options).toObject(); Current.remove("renameRestoreLast"); RenameStore.Put(hc::settings::Section::Options, Current); });
+        RenameOptions["renameRestoreLast"] = false; RenameOptions["jobCloseOnSuccess"] = !KeepOpen;
+        QVERIFY(RenameStore.Put(hc::settings::Section::Options, RenameOptions)); QVERIFY(RenameStore.Commit());
+        const auto RestoreRename = qScopeGuard([&] {
+            auto Current = RenameStore.Read(hc::settings::Section::Options).toObject(); Current.remove("renameRestoreLast"); Current.remove("jobCloseOnSuccess");
+            RenameStore.Put(hc::settings::Section::Options, Current); RenameStore.Commit();
+        });
         auto* Bridge = TyStCommandMgr::GetInstance()->Bridge();
         auto* Command = Bridge->Action("hc.file.batchRename");
         QVERIFY(Command);
@@ -20091,10 +20098,27 @@ private slots:
         for (const auto& Job : Jobs->Scheduler().Snapshots()) Before.insert(Job.id_);
 
         QTimer Driver, Timeout;
-        bool Submitted = false;
+        bool Submitted = false, Again = false, Reviewed = false, InOrder = true; int Measured = 0; QStringList Shown;
         connect(&Driver, &QTimer::timeout, this, [&] {
             auto* Dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
             if (!Dialog || Dialog->objectName() != "hc.batchRename") return;
+            if (Submitted) {
+                // The window stays: it shows the job, then the result, and runs again on the new names.
+                auto* Row = static_cast<hc::ui::JobProgressRow*>(Dialog->findChild<QWidget*>("hc.rename.progress"));
+                auto* Shell = static_cast<hc::ui::BatchRenameDialog*>(Dialog);
+                if (Row->isVisible()) {
+                    // A line is measured when it is seen again: by then its layout is done.
+                    if (Shown.isEmpty() || Shown.last() != Row->Text()) Shown.append(Row->Text());
+                    else { ++Measured; InOrder &= progressRowInOrder(Row); }
+                }
+                if (!KeepOpen || !Row->Text().startsWith(QStringLiteral("이름 변경 완료")) || Shell->CancelButton()->text() != QStringLiteral("닫기(&C)")) return;
+                auto* Edit = Dialog->findChild<QLineEdit*>("hc.rename.mask"); if (!Edit->isEnabled()) return;
+                if (Again) { Reviewed = true; SaveR9Dialog(*Dialog, "archive-batch-rename-result-" + Format); Dialog->reject(); return; }
+                if (Row->isVisible()) { Edit->setText("part_[C]"); return; }
+                if (!Shell->AcceptButton()->isEnabled()) return;
+                Again = true; Shell->AcceptButton()->click();
+                return;
+            }
             auto* Mask = Dialog->findChild<QLineEdit*>("hc.rename.mask");
             if (!Mask || !Mask->isEnabled()) return;
             if (Mask->text() != "chapter_[C]") { Mask->setText("chapter_[C]"); return; }
@@ -20102,26 +20126,135 @@ private slots:
             if (!Shell->AcceptButton()->isEnabled()) return;
             Submitted = true;
             Shell->AcceptButton()->click();
+            // The window hosts the job: no second window opens for it.
+            QVERIFY(Dialog->findChild<QWidget*>("hc.rename.progress")->isVisible()); QVERIFY(!Dialog->findChild<QWidget*>("hc.rename.note")->isVisible());
+            QCOMPARE(Shell->CancelButton()->text(), QStringLiteral("중지(&C)"));
         });
         connect(&Timeout, &QTimer::timeout, this, [] {
             auto* Dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
             if (Dialog && Dialog->objectName() == "hc.batchRename") Dialog->reject();
         });
-        Driver.start(20); Timeout.setSingleShot(true); Timeout.start(10000);
+        Driver.start(5); Timeout.setSingleShot(true); Timeout.start(20000);
         Command->trigger();
         QTRY_VERIFY(Submitted);
         Driver.stop(); Timeout.stop();
+        qInfo() << Shown; QCOMPARE(Reviewed, KeepOpen); QVERIFY(!Shown.isEmpty()); QVERIFY(Measured && InOrder);
+        if (auto* Window = main_->findChild<QDialog*>("hc.fileJobs")) QVERIFY(!Window->isVisible());
         std::vector<std::string> SubmittedJobs;
         for (const auto& Job : Jobs->Scheduler().Snapshots())
             if (!Before.contains(Job.id_) && Job.metadata_.kind_ == JobKind::ArchiveRename) SubmittedJobs.push_back(Job.id_);
-        QCOMPARE(SubmittedJobs.size(), std::size_t(1));
+        QCOMPARE(SubmittedJobs.size(), std::size_t(KeepOpen ? 2 : 1));
         const auto Job = [&] { return Jobs->Scheduler().Snapshot(SubmittedJobs.front()).Value(); };
         QTRY_VERIFY_WITH_TIMEOUT(IsTerminal(Job().state_), 15000);
         const auto Result = Job();
         QVERIFY2(Result.state_ == JobState::Completed, Result.error_ ? Result.error_->code_.c_str() : "");
-        QTRY_COMPARE_WITH_TIMEOUT(names(Model), QStringList({"chapter_001.txt", "chapter_002.txt"}), 15000);
+        QTRY_COMPARE_WITH_TIMEOUT(names(Model), KeepOpen ? QStringList({"part_001.txt", "part_002.txt"}) : QStringList({"chapter_001.txt", "chapter_002.txt"}), 15000);
         Panel->ChangeCurrentPath(unc_, {});
         QTRY_VERIFY(!Model->IsLoading());
+    }
+    // The text, the bar, the share and the button stand side by side inside the row, and no scrolling hides them.
+    static bool progressRowInOrder(const QWidget* Row)
+    {
+        int Right = 0;
+        for (const auto* Name : {"hc.jobProgress.text", "hc.jobProgress.bar", "hc.jobProgress.percent", "hc.jobProgress.stop"}) {
+            const auto* Part = Row->findChild<QWidget*>(Name); if (!Part || !Part->isVisible()) continue;
+            const auto Area = Part->geometry();
+            if (Area.left() < Right || Area.width() < 24 || Area.right() >= Row->width() || Area.top() < 0 || Area.bottom() > Row->height()) {
+                qWarning() << Name << Area << "after" << Right << "in" << Row->size(); return false;
+            }
+            if (const auto Seen = Part->visibleRegion().boundingRect(); Seen.size() != Part->size()) { qWarning() << Name << Part->size() << "shows only" << Seen; return false; }
+            Right = Area.right() + 1;
+        }
+        return Right > 0;
+    }
+    void archiveInlineRenameUi()
+    {
+        using namespace hc::storage; using namespace hc::operations;
+        QTemporaryDir Directory; QVERIFY(Directory.isValid());
+        QByteArray Data(8 * 1024 * 1024, Qt::Uninitialized); QRandomGenerator Random(3);
+        for (int I = 0; I + 4 <= Data.size(); I += 4) { const auto Value = Random.generate(); std::memcpy(Data.data() + I, &Value, 4); }
+        std::vector<std::string> Names;
+        for (const auto* Name : {"a.bin", "b.bin", "c.bin", "d.bin", "e.bin", "f.bin"}) {
+            QFile File(Directory.filePath(Name)); QVERIFY(File.open(QIODevice::WriteOnly)); QCOMPARE(File.write(Data), Data.size()); Names.push_back(Name);
+        }
+        const auto ArchivePath = Directory.filePath("inline.zip");
+        auto Backend = hc::plugins::MakeApprovedWcxBackend(hc::plugins::BuiltinSevenZipOptions());
+        hc::plugins::ArchiveUpdate Create{ArchivePath.toStdString(), Directory.path().toStdString(), Names}; Create.creation_ = hc::plugins::ArchiveCreationOptions{0, false};
+        QVERIFY(Backend->Update(std::move(Create), {}).HasValue());
+        auto* Panel = panels_.front(); auto* Model = static_cast<CFSModel*>(model(Panel)); Model->SetProviderEnabled(true);
+        Panel->ChangeCurrentPath(QDir::toNativeSeparators(Directory.path()), {}); QTRY_VERIFY(!Model->IsLoading());
+        const auto IndexFor = [&](const QString& Name) {
+            for (int Row = 0; Row < Model->rowCount(); ++Row) if (Model->GetName(Model->index(Row, 0)) == Name) return Model->index(Row, 0);
+            return QModelIndex{};
+        };
+        Model->ChangeDirectory(IndexFor("inline.zip")); QTRY_VERIFY(!Model->IsLoading()); QCOMPARE(Model->WorkspaceLocation().kind_, LocatorKind::Archive);
+        const auto Leave = qScopeGuard([&] { Panel->ChangeCurrentPath(unc_, {}); (void)QTest::qWaitFor([&] { return !Model->IsLoading(); }, 15000); });
+        auto* View = qobject_cast<CGridView*>(Panel->GetFocusView(Panel->CurrentTabIndex())); QVERIFY(View);
+        auto* Grid = View->findChild<Qtitan::Grid*>(); QVERIFY(Grid); QVERIFY(View->SetListMode("one-line"));
+        auto& Settings = hc::settings::AppSettings(); auto Options = Settings.Read(hc::settings::Section::Options).toObject();
+        Options["renameInDialog"] = false; QVERIFY(Settings.Put(hc::settings::Section::Options, Options));
+        const auto Focus = [&](const QString& Name) {
+            const auto Item = Model->GetFileInfo(IndexFor(Name));
+            if (Item && Item->storageEntry_) View->RestoreSelection({}, hc::workspace::SelectionKey(*Item->storageEntry_));
+            Panel->sig_NotifyPanelActivated(); Grid->setFocus(); QCoreApplication::processEvents();
+        };
+        const auto Input = [&]() -> QLineEdit* {
+            for (auto* Edit : View->findChildren<QLineEdit*>("hc.file.renameEditor")) if (Edit->isVisible()) return Edit;
+            return nullptr;
+        };
+        const auto Focused = [&] {
+            for (int Row = 0; Row < Model->rowCount(); ++Row) {
+                const auto Item = Model->GetFileInfo(Model->index(Row, 0));
+                if (Item && Item->storageEntry_ && hc::workspace::SelectionKey(*Item->storageEntry_) == View->CaptureFocus()) return Item->Name_;
+            }
+            return QString();
+        };
+        auto& Scheduler = TyStCommandMgr::GetInstance()->Bridge()->FileJobs()->Scheduler();
+        auto* Status = Panel->findChild<QWidget*>("hc.panelStatus"); QVERIFY(Status && Status->isVisible());
+        const auto Bottom = Status->geometry();
+        // Renames in the list and holds the job, so the change outlasts the name field.
+        const auto Begin = [&](const QString& From, const QString& To) -> std::string {
+            std::set<std::string> Before; for (const auto& Job : Scheduler.Snapshots()) Before.insert(Job.id_);
+            Focus(From); QTest::keyClick(Grid, Qt::Key_F2);
+            if (!QTest::qWaitFor([&] { return Input() != nullptr; }, 5000)) return {};
+            Input()->setText(To); QTest::keyClick(Input(), Qt::Key_Return);
+            std::string Id; QElapsedTimer Clock; Clock.start();
+            while (Id.empty() && Clock.elapsed() < 5000) {
+                QCoreApplication::processEvents();
+                for (const auto& Job : Scheduler.Snapshots()) if (!Before.contains(Job.id_) && Job.metadata_.kind_ == JobKind::ArchiveRename) Id = Job.id_;
+            }
+            if (!Id.empty()) (void)Scheduler.Pause(Id, true);
+            return Id;
+        };
+        for (const QString Case : {"complete", "moved", "cancel"}) {
+            const auto From = Case == "complete" ? QString("a.bin") : QString("b.bin"), To = Case + ".bin";
+            const auto Before = names(Model);
+            const auto Id = Begin(From, To); QVERIFY(!Id.empty());
+            QWidget* Row = nullptr;
+            QTRY_VERIFY((Row = Panel->findChild<QWidget*>("hc.panelJob")) && Row->isVisible());
+            QVERIFY(!Input()); QVERIFY(!Status->isVisible()); QVERIFY(Grid->hasFocus() || Grid->isAncestorOf(QApplication::focusWidget()));
+            QCoreApplication::processEvents(); QCOMPARE(Row->geometry(), Bottom); QCOMPARE(Focused(), From);
+            auto* Line = static_cast<hc::ui::JobProgressRow*>(Row->findChild<QWidget*>("hc.panelJob.row"));
+            QVERIFY2(Line->Text().startsWith(QStringLiteral("일시 정지")) || Line->Text().startsWith(QStringLiteral("이름 변경 중")), qPrintable(Line->Text()));
+            QVERIFY(progressRowInOrder(Line)); QVERIFY(SaveR9Dialog(*main_, "archive-inline-rename-" + Case));
+            // One change at a time: a second rename in the archive waits for the first.
+            QTest::keyClick(Grid, Qt::Key_F2); QTest::qWait(100); QVERIFY(!Input());
+            QVERIFY(main_->statusBar()->currentMessage().contains(QStringLiteral("이 압축 파일을 변경하는 작업이 진행 중")));
+            if (Case == "moved") { QTest::keyClick(Grid, Qt::Key_Down); QTRY_COMPARE(Focused(), QString("c.bin")); QTest::qWait(200); }
+            if (Case == "cancel") { QTRY_VERIFY(Line->StopButton()->isEnabled()); QTest::mouseClick(Line->StopButton(), Qt::LeftButton); }
+            else QVERIFY(Scheduler.Pause(Id, false).HasValue());
+            QTRY_VERIFY_WITH_TIMEOUT(IsTerminal(Scheduler.Snapshot(Id).Value().state_), 20000);
+            QCOMPARE(Scheduler.Snapshot(Id).Value().state_, Case == "cancel" ? JobState::Cancelled : JobState::Completed);
+            QTRY_VERIFY(!Row->isVisible() && Status->isVisible()); QTRY_VERIFY(!Model->IsLoading());
+            if (Case == "cancel") { QCOMPARE(names(Model), Before); continue; }
+            QTRY_VERIFY_WITH_TIMEOUT(!Model->IsLoading() && names(Model).contains(To) && !names(Model).contains(From), 15000);
+            QTRY_COMPARE(Focused(), Case == "moved" ? QString("c.bin") : To); QVERIFY(!Input());
+            if (Case == "moved") { // The next case renames b.bin again.
+                const auto Back = Begin(To, From); QVERIFY(!Back.empty()); QVERIFY(Scheduler.Pause(Back, false).HasValue());
+                QTRY_VERIFY_WITH_TIMEOUT(!Model->IsLoading() && names(Model).contains(From), 20000);
+                QTRY_VERIFY(IsTerminal(Scheduler.Snapshot(Back).Value().state_)); QTest::qWait(300);
+            }
+        }
     }
     void archiveCommandsAndBatchUi_data()
     { QTest::addColumn<bool>("Hosted"); QTest::newRow("legacy") << false; QTest::newRow("hosted") << true; }

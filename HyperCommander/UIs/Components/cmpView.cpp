@@ -2395,6 +2395,17 @@ void CGridView::finishRename(hc::ui::InlineRenameResult Result, quint64 Generati
 {
     using hc::ui::InlineRenameResult;
     if (Generation != renameGeneration_ || !renameEditor_) return;
+    if (Result == InlineRenameResult::Detached) {
+        // The list stays usable while the archive is rewritten. The next name is
+        // selected but not edited: one change per archive runs at a time.
+        const QPersistentModelIndex Target = renameDirection_ && renameNextIndex_.isValid() ? renameNextIndex_ : renameIndex_;
+        clearRenameEditor();
+        if (auto* Native = qobject_cast<CFSModel*>(model_)) Native->EndInlineRenameOrder();
+        const auto Visible = proxy_ ? proxy_->mapFromSource(Target) : QModelIndex(Target);
+        if (const auto Row = Visible.isValid() ? view_->getRow(Visible) : Qtitan::GridRow(); Row.isValid()) view_->setFocusedRowIndex(Row.rowIndex());
+        EnsureKeyboardFocusOnView();
+        return;
+    }
     renameSubmitting_ = false; renameAwaitingRefresh_ = true;
     renameRetry_ = Result == InlineRenameResult::Failed;
     if (Result != InlineRenameResult::Completed) { renameNextIndex_ = renameIndex_; renameNext_ = renameOriginal_; }

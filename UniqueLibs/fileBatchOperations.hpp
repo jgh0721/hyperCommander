@@ -417,7 +417,7 @@ struct RenameRow {
     RenameStatus status_ = RenameStatus::Ok;
     bool numbered_ = false, manual_ = false, affixed_ = false;
 };
-struct BatchResult { QList<Entry> current_; QString error_; bool complete_ = false; };
+struct BatchResult { QList<Entry> current_; QString error_; bool complete_ = false, cancelled_ = false; };
 // All sources are pinned before mutation. File IDs are checked again at execution
 // and undo, and every rename refuses replacement, including rollback operations.
 inline BatchResult Execute(const QList<RenameRow>& Rows, const std::function<bool(int)>& Stop = {}) {

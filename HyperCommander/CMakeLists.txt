@@ -308,6 +308,8 @@ set(UNIQUELIBS_SRC
         UIs/fileAttributesDialog.hpp
         ../UniqueLibs/fileAttributes.hpp
         ../UniqueLibs/fileJobUi.hpp
+        ../UniqueLibs/jobProgressText.hpp
+        ../UniqueLibs/jobProgressRow.hpp
         ../commonLibs/columns/columnContracts.hpp
         ../commonLibs/columns/builtInColumns.hpp
         ../commonLibs/columns/columnProfileStorage.hpp

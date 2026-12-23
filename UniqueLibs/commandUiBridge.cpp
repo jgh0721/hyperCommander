@@ -13,6 +13,7 @@
 #include "HyperCommander/UIs/dialogShell.hpp"
 #include "HyperCommander/UIs/linkCreationDialog.hpp"
 #include "HyperCommander/UIs/fileToolsDialogs.hpp"
+#include "jobProgressText.hpp"
 #include "HyperCommander/UIs/permissionDialogs.hpp"
 #include "archive/creationDialog.hpp"
 #include "archive/creationJob.hpp"
@@ -3306,6 +3307,7 @@ void CommandUiBridge::PromptFileOperation(const QString& Id, const QString& Sour
     if (Id == "hc.file.rename") {
         const auto Options = hc::settings::AppSettings().Read(hc::settings::Section::Options).toObject();
         if (Source == "cell-click" && !Options["renameOnSlowClick"].toBool(hc::defaults::DefaultValue("options/renameOnSlowClick").toBool())) return;
+        if (archiveChanging(Invocation.context_.location_)) return;
         const auto Panel = PanelOf(Model);
         const auto View = Panel ? qobject_cast<CGridView*>(Panel->GetFocusView(Panel->CurrentTabIndex())) : nullptr;
         if (!Model->IsSearchResults() && (Source == "cell-click" || !Options["renameInDialog"].toBool(hc::defaults::DefaultValue("options/renameInDialog").toBool())) && View && !View->IsThumbnailMode()) {
@@ -3480,6 +3482,7 @@ void CommandUiBridge::submitInlineRename(const QModelIndex& Index, const QString
     Invocation.id_ = "hc.file.rename"; Invocation.source_ = "inline";
     Invocation.permissions_.insert("file-write"); Invocation.context_ = captureFiles(Index, true);
     Invocation.correlationId_ = QUuid::createUuid().toString(QUuid::Id128).toStdString();
+    if (archiveChanging(Invocation.context_.location_)) { Completion(hc::ui::InlineRenameResult::Failed); return; }
     auto Destination = Invocation.context_.location_;
     if (Destination.kind_ == LocatorKind::Plugin)
         Destination.root_ += (Destination.root_.ends_with('\\') ? "" : "\\") + Name.toStdString();
@@ -3491,16 +3494,23 @@ void CommandUiBridge::submitInlineRename(const QModelIndex& Index, const QString
     if (auto* Model = qobject_cast<const CFSModel*>(Index.model())) {
         if (auto UpdateOrder = const_cast<CFSModel*>(Model)->TrackInlineRename(Index, Destination))
             Completion = [UpdateOrder = std::move(UpdateOrder), Done = std::move(Completion)](hc::ui::InlineRenameResult Result) {
-                UpdateOrder(Result == hc::ui::InlineRenameResult::Completed);
+                if (Result != hc::ui::InlineRenameResult::Detached) UpdateOrder(Result == hc::ui::InlineRenameResult::Completed);
                 Done(Result);
             };
     }
     inlineRenameCompletions_[Correlation] = std::move(Completion);
     auto Future = std::make_shared<Task<CommandOutcome>>(DispatchInvocation(std::move(Invocation)));
     auto* Poll = new QTimer(this); Poll->setInterval(10);
-    connect(Poll, &QTimer::timeout, this, [this, Poll, Future, Correlation] {
+    const auto Archive = Destination.kind_ == LocatorKind::Archive
+        ? QPointer<CFSModel>(const_cast<CFSModel*>(qobject_cast<const CFSModel*>(Index.model()))) : QPointer<CFSModel>();
+    const auto Key = [&](const QModelIndex& At) {
+        const auto Entry = Archive ? Archive->GetFileInfo(At) : nsHC::TySpFileSource{};
+        return Entry && Entry->storageEntry_ ? hc::workspace::SelectionKey(*Entry->storageEntry_) : QString();
+    };
+    connect(Poll, &QTimer::timeout, this, [this, Poll, Future, Correlation, Archive, From = Key(Index), Name] {
         if (Future->wait_for(std::chrono::seconds(0)) != std::future_status::ready) return;
         auto Result = Future->get(); Poll->stop(); Poll->deleteLater();
+        if (Archive && Result.HasValue() && !Result.Value().jobId_.empty()) followInlineRename(Archive, Result.Value().jobId_, Correlation, From, Name);
         if (!Result.HasValue()) {
             if (auto* Window = qobject_cast<QMainWindow*>(main_.data()))
                 Window->statusBar()->showMessage(tr("이름을 변경할 수 없습니다: %1").arg(hc::ui::ErrorText(Result.Failure())), 8000);
@@ -3512,6 +3522,51 @@ void CommandUiBridge::submitInlineRename(const QModelIndex& Index, const QString
         }
     });
     Poll->start();
+}
+
+bool CommandUiBridge::archiveChanging(const Locator& At)
+{
+    if (At.kind_ != LocatorKind::Archive || At.nesting_.empty()) return false;
+    for (const auto& Snapshot : fileJobs_->Scheduler().Snapshots()) {
+        if (hc::operations::IsTerminal(Snapshot.state_) || !hc::jobs::IsArchiveChange(Snapshot.metadata_.kind_)) continue;
+        const auto Found = affectedLocations_.find(Snapshot.id_);
+        if (Found == affectedLocations_.end() || std::ranges::none_of(Found->second, [&](const auto& Place) {
+            return Place.kind_ == LocatorKind::Archive && !Place.nesting_.empty() && SameArchiveContainer(Place, At); })) continue;
+        if (auto* Window = qobject_cast<QMainWindow*>(main_.data()))
+            Window->statusBar()->showMessage(tr("이 압축 파일을 변경하는 작업이 진행 중입니다. 끝난 뒤 다시 시도하세요."), 6000);
+        return true;
+    }
+    return false;
+}
+
+void CommandUiBridge::followInlineRename(CFSModel* Model, const std::string& Id, const std::string& Correlation, const QString& From, const QString& To)
+{
+    auto* Timer = new QTimer(this); Timer->setInterval(100);
+    QElapsedTimer Elapsed; Elapsed.start();
+    connect(Timer, &QTimer::timeout, this, [this, Timer, Elapsed, Id, Correlation, From, To, Detached = false, Model = QPointer<CFSModel>(Model),
+        Panel = QPointer<CmpPanel>(PanelOf(Model)), Path = Model->GetCurrentPathWithRoot()]() mutable {
+        const auto Owner = QString::fromStdString(Id);
+        const auto Snapshot = fileJobs_->Scheduler().Snapshot(Id);
+        if (!Panel || !Snapshot.HasValue() || hc::operations::IsTerminal(Snapshot.Value().state_)) {
+            if (Panel) Panel->ShowJobProgress(Owner, nullptr);
+            Timer->stop(); Timer->deleteLater(); return;
+        }
+        // Short changes finish in the name field, as in an ordinary folder.
+        if (Elapsed.elapsed() < 400) return;
+        if (!std::exchange(Detached, true))
+            if (const auto Found = inlineRenameCompletions_.find(Correlation); Found != inlineRenameCompletions_.end())
+                { const auto Completion = Found->second; Completion(hc::ui::InlineRenameResult::Detached); }
+        // Another tab or folder keeps its own status text.
+        if (!Model || PanelModel(Panel) != Model || Model->GetCurrentPathWithRoot() != Path) { Panel->ShowJobProgress(Owner, nullptr); return; }
+        // The cursor follows the new name unless the user has moved it meanwhile.
+        const auto View = qobject_cast<CGridView*>(Panel->GetFocusView(Panel->CurrentTabIndex()));
+        if (View && !From.isEmpty() && View->CaptureFocus() == From)
+            createdFileFocus_[Id] = {Model->property("hc.tabId").toString().toStdString(), Model->WorkspaceLocation(), Model, To, false};
+        else createdFileFocus_.erase(Id);
+        const auto Line = hc::jobs::DescribeJobProgress(Snapshot.Value(), tr("이름 변경 중"));
+        Panel->ShowJobProgress(Owner, &Line, [this, Id] { fileJobs_->Scheduler().Cancel(Id); });
+    });
+    Timer->start();
 }
 
 bool CommandUiBridge::ownsFileClipboard() const
@@ -4115,6 +4170,7 @@ void CommandUiBridge::PromptFileTools(bool Rename, const QModelIndex& Index, con
     }
     if (Context.location_.kind_ == LocatorKind::Archive) {
         using namespace hc::operations;
+        if (archiveChanging(Context.location_)) return;
         const auto Endpoint = ArchiveEndpoint(Model, true);
         if (!Endpoint.HasValue() || !SameArchiveContainer(Context.location_, Endpoint.Value().root_)) {
             hc::ui::MessageDialog::information(main_, tr("다중 이름 변경"), tr("현재 압축 처리기에서 내부 이름 변경을 지원하지 않습니다."));
@@ -4137,14 +4193,34 @@ void CommandUiBridge::PromptFileTools(bool Rename, const QModelIndex& Index, con
         }
         auto Parent = Locator{Request.archive_.root_.starts_with("//") || Request.archive_.root_.starts_with("\\\\")
             ? LocatorKind::Smb : LocatorKind::Local, QFileInfo(Folder).absolutePath().toStdString()};
+        auto Shown = std::make_shared<std::shared_ptr<IStorageProvider>>(Request.reader_);
         hc::ui::BatchRenameDialog::ArchiveInput Input{std::move(Request),
             [this, Location = Context.location_, Parent, RemoveSelection](ArchiveOperationRequest Job, bool Background) {
-                auto Started = fileJobs_->Submit(std::move(Job), {}, false, Background, true);
+                // The dialog shows the progress. It opens the job window only for the background.
+                auto Started = fileJobs_->Submit(std::move(Job), {}, false, Background, false);
                 if (Started.HasValue()) {
                     affectedLocations_[Started.Value().id_] = {Location, Parent};
                     if (RemoveSelection) jobSelections_[Started.Value().id_] = RemoveSelection;
                 }
                 return Started;
+            },
+            [this, Location = Context.location_, Model = QPointer<CFSModel>(Model), Shown](std::function<void(std::optional<ArchiveOperationRequest>)> Done) {
+                // The finished job refreshes the panel, which opens the changed archive with a new reader.
+                auto* Poll = new QTimer(this); Poll->setInterval(50);
+                connect(Poll, &QTimer::timeout, this, [Poll, Location, Model, Shown, Done = std::move(Done), Until = QDeadlineTimer(30000)] {
+                    const bool Waiting = Model && !Until.hasExpired() && (Model->IsLoading() || Model->SnapshotProvider() == *Shown);
+                    if (Waiting) return;
+                    std::optional<ArchiveOperationRequest> Request;
+                    if (Model && !Model->IsLoading() && Model->SnapshotProvider() != *Shown)
+                        if (const auto Endpoint = ArchiveEndpoint(Model, true); Endpoint.HasValue() && SameArchiveContainer(Location, Endpoint.Value().root_)) {
+                            Request.emplace(); Request->operation_ = hc::operations::FileOperation::Rename;
+                            Request->archive_ = Endpoint.Value().root_; Request->destination_ = Location; Request->reader_ = Endpoint.Value().reader_;
+                            Request->begin_ = Endpoint.Value().begin_; Request->limits_ = Endpoint.Value().limits_;
+                            *Shown = Request->reader_;
+                        }
+                    Poll->stop(); Poll->deleteLater(); Done(std::move(Request));
+                });
+                Poll->start();
             }};
         hc::ui::BatchRenameDialog Dialog({}, true, main_, Context.selectionManifest_, fileJobs_, std::move(Input));
         StartRename(Dialog);

@@ -2,6 +2,7 @@
 #include <QProcess>
 #include <QScopeGuard>
 #include "UniqueLibs/batchRenameJournal.hpp"
+#include "UniqueLibs/jobProgressText.hpp"
 #include "UniqueLibs/renameMask.hpp"
 #include "UniqueLibs/qtJobJournal.hpp"
 
@@ -419,16 +420,54 @@ private slots:
     void cancelDuringMutationRestores() {
         QTemporaryDir Data, Journal; const auto Rows = Fixture(Data.path()); auto Prepared = PrepareBatchRename(Journal.path(), Rows); QVERIFY(Prepared.HasValue());
         const auto Id = IdOf(Prepared.Value()); auto Record = ReadRenameRecord(Journal.path(), Id); QVERIFY(Record.HasValue());
-        auto Task = std::move(Prepared.Value().task_); JobStepContext Context; Context.jobId_ = "hc-job-fixture";
+        auto Task = std::move(Prepared.Value().task_); JobStepContext Context; Context.jobId_ = "hc-job-fixture"; std::uint64_t Work = 0;
         for (int I = 0; I < 30; ++I) {
             const auto Step = Task->Advance(Context); Context.committing_ = Step.next_ == JobState::Committing;
+            if (Step.progress_ && Step.progress_->workTotal_) {
+                QCOMPARE(*Step.progress_->workTotal_, std::uint64_t(3)); QVERIFY(*Step.progress_->workDone_ >= Work); Work = *Step.progress_->workDone_;
+            }
             QVERIFY(!QFileInfo::exists(Record.Value().temporary_[0]));
             if (QFileInfo::exists(Rows[0].target_)) break;
         }
+        std::vector<JobProgress> Back; Task->finalizeProgress_ = [&](const JobProgress& Progress) { Back.push_back(Progress); };
         QVERIFY(QFileInfo::exists(Rows[0].target_)); QVERIFY(Task->Finalize(JobState::Cancelled).empty()); Task.reset();
+        QVERIFY(Back.size() >= 2);
+        for (std::size_t I = 0; I < Back.size(); ++I) {
+            QCOMPARE(Back[I].phase_, JobPhase::RestoringNames); QCOMPARE(*Back[I].phaseItemsDone_, std::uint64_t(I)); QCOMPARE(*Back[I].phaseItemsTotal_, std::uint64_t(Back.size() - 1));
+        }
         for (int I = 0; I < 3; ++I) QVERIFY(Contents(Rows[I].source_.path_, I));
         QCOMPARE(ReadRenameRecord(Journal.path(), Id).Value().state_, RenameState::Restored);
         QVERIFY(QDir(Data.path()).entryList({"hc-rename-*", ".hc-rename-*"}, QDir::Files | QDir::Hidden).isEmpty());
+    }
+    void progressLines() {
+        using namespace hc::jobs;
+        const auto Line = [](JobKind Kind, JobState State, const std::function<void(JobSnapshot&)>& Change, const QString& Action = {}) {
+            JobSnapshot Snapshot; Snapshot.metadata_.kind_ = Kind; Snapshot.state_ = State; Change(Snapshot); return DescribeJobProgress(Snapshot, Action);
+        };
+        const auto Names = [](JobSnapshot& Snapshot) {
+            auto& Progress = Snapshot.progress_; Progress.phase_ = JobPhase::ApplyingNames; Progress.plannedItems_ = 188; Progress.itemsDone_ = 118;
+            Progress.workDone_ = 118; Progress.workTotal_ = 188; Progress.currentItem_ = "이야기 118화";
+        };
+        auto Shown = Line(JobKind::BatchRename, JobState::Running, Names);
+        QCOMPARE(Shown.Text(), QStringLiteral("이름 변경 중 · 118 / 188개 · 이야기 118화")); QCOMPARE(Shown.PercentText(), QStringLiteral("62%")); QVERIFY(Shown.cancellable_);
+        Shown = Line(JobKind::BatchRename, JobState::Paused, Names);
+        QCOMPARE(Shown.Text(), QStringLiteral("일시 정지 · 118 / 188개")); QCOMPARE(Shown.state_, JobProgressLine::State::Paused); QVERIFY(Shown.cancellable_);
+        Shown = Line(JobKind::BatchRename, JobState::Committing, [&](JobSnapshot& Snapshot) {
+            Names(Snapshot); Snapshot.cancelRequested_ = true; auto& Progress = Snapshot.progress_;
+            Progress.phase_ = JobPhase::RestoringNames; Progress.itemsDone_ = 0; Progress.phaseItemsDone_ = 41; Progress.phaseItemsTotal_ = 118; });
+        QCOMPARE(Shown.Text(), QStringLiteral("중지하는 중 · 원래 이름으로 되돌리는 중 · 41 / 118개")); QCOMPARE(Shown.PercentText(), QStringLiteral("34%")); QVERIFY(!Shown.cancellable_);
+        const auto Archive = [](JobSnapshot& Snapshot) {
+            Snapshot.metadata_.source_ = "//nas/comic/작품 모음.zip > 폴더"; auto& Progress = Snapshot.progress_; Progress.phase_ = JobPhase::RewritingArchive;
+            Progress.bytesDone_ = 1697 * 1024 * 1024ull; Progress.bytesTotal_ = 3482 * 1024 * 1024ull; Progress.workDone_ = 48; Progress.workTotal_ = 100;
+        };
+        Shown = Line(JobKind::ArchiveRename, JobState::Running, Archive);
+        QCOMPARE(Shown.Text(), QStringLiteral("압축 재작성 중 · 1.66 / 3.40 GiB")); QCOMPARE(Shown.PercentText(), QStringLiteral("48%"));
+        QCOMPARE(Line(JobKind::ArchiveRename, JobState::Running, Archive, QStringLiteral("이름 변경 중")).Text(), QStringLiteral("이름 변경 중 · 압축 재작성 1.66 / 3.40 GiB"));
+        Shown = Line(JobKind::ArchiveRename, JobState::Running, [&](JobSnapshot& Snapshot) { Archive(Snapshot); Snapshot.progress_ = {}; Snapshot.progress_.phase_ = JobPhase::Preparing; });
+        QCOMPARE(Shown.Text(), QStringLiteral("압축 파일 확인 중 · 작품 모음.zip")); QVERIFY(!Shown.fraction_); QCOMPARE(Shown.PercentText(), QStringLiteral("—"));
+        Shown = Line(JobKind::ArchiveDelete, JobState::Committing, [&](JobSnapshot& Snapshot) {
+            Archive(Snapshot); Snapshot.progress_.phase_ = JobPhase::Committing; Snapshot.progress_.workDone_ = Snapshot.progress_.workTotal_ = 100; });
+        QCOMPARE(Shown.Text(), QStringLiteral("변경 확정 중 · 원본을 새 압축 파일로 바꾸는 중")); QCOMPARE(Shown.PercentText(), QStringLiteral("99%")); QVERIFY(!Shown.cancellable_);
     }
     void crashRecovery_data() { QTest::addColumn<bool>("Restore"); QTest::addColumn<bool>("TargetPhase"); QTest::newRow("resume-temp") << false << false; QTest::newRow("restore-temp") << true << false; QTest::newRow("resume-target") << false << true; QTest::newRow("restore-target") << true << true; }
     void crashRecovery() {

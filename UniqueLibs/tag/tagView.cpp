@@ -1211,6 +1211,7 @@ namespace hc::tag
 
     void TagView::FinishRename(ui::InlineRenameResult Result)
     {
+        if (Result==ui::InlineRenameResult::Detached) return;
         submitting_=false;
         if (!rename_ || closing_) return;
         if (Result==ui::InlineRenameResult::Failed) {

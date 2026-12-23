@@ -7,6 +7,7 @@
 #include <QDir>
 #include "fileOperationErrorText.hpp"
 #include "fileJobInteraction.hpp"
+#include "jobProgressText.hpp"
 #include "HyperCommander/UIs/permissionDialogs.hpp"
 #include "qtMessageDialog.hpp"
 #include "qtPathRow.hpp"
@@ -60,9 +61,17 @@
 
 using namespace hc::operations;
 using namespace hc::storage;
+using namespace hc::jobs;
 
 namespace
 {
+    // The dialog which shows this job by itself, if it is still open.
+    QWidget* HostOf(const std::string& Id)
+    {
+        for (auto* Window : QApplication::topLevelWidgets())
+            if (Window->isVisible() && Window->property(hc::filetools::HostedJobProperty).toString() == QString::fromStdString(Id)) return Window;
+        return nullptr;
+    }
     // 화면에서 시작한 작업의 쓰기 방식. 설정을 읽지 않는 호출자는 기본값(강제 저장, 서버 측 복사 꺼짐)을 쓴다.
     void ApplyWriteSettings(hc::storage::OperationContext& Context)
     {
@@ -140,36 +149,6 @@ namespace
         default: return {};
         }
     }
-    QString PhaseText(JobPhase Phase, JobKind Kind = JobKind::Unknown)
-    {
-        switch (Phase) {
-        case JobPhase::Preparing:
-            if (Kind == JobKind::Copy || Kind == JobKind::Move) return QObject::tr("원본 목록 확인");
-            return Kind == JobKind::Delete || Kind == JobKind::Recycle ? QObject::tr("삭제할 항목 확인") : QObject::tr("변경 준비");
-        case JobPhase::Copying: return Kind == JobKind::Delete || Kind == JobKind::Recycle ? QObject::tr("삭제") : QObject::tr("대상에 복사");
-        case JobPhase::Deleting: return Kind == JobKind::Recycle ? QObject::tr("휴지통으로 이동") : QObject::tr("삭제");
-        case JobPhase::Verifying: return QObject::tr("결과 확인");
-        case JobPhase::RemovingSource: return QObject::tr("원본 제거");
-        case JobPhase::PreparingInputs: return QObject::tr("파일 목록 확인");
-        case JobPhase::Converting: return QObject::tr("변환");
-        case JobPhase::BuildingArchive: return QObject::tr("압축 생성");
-        case JobPhase::SavingOutput: return QObject::tr("대상 저장");
-        case JobPhase::RewritingArchive: return QObject::tr("압축 재작성");
-        case JobPhase::Committing: return QObject::tr("변경 확정");
-        case JobPhase::Inspecting:
-            if (Kind == JobKind::Copy || Kind == JobKind::Move) return QObject::tr("대상 확인");
-            if (Kind == JobKind::Delete || Kind == JobKind::Recycle) return QObject::tr("삭제 대상 확인");
-            return QObject::tr("기록·파일 확인");
-        case JobPhase::TemporaryNames: return QObject::tr("임시 이름 적용");
-        case JobPhase::ApplyingNames: return Kind == JobKind::Move ? QObject::tr("파일·폴더 이동") : QObject::tr("최종 이름 적용");
-        case JobPhase::RestoringNames: return QObject::tr("원래 이름 복원");
-        case JobPhase::Creating: return Kind == JobKind::Copy || Kind == JobKind::Move ? QObject::tr("대상 폴더 생성") : QObject::tr("생성");
-        case JobPhase::BackingUpSecurity: return QObject::tr("기존 권한 백업");
-        case JobPhase::ApplyingSecurity: return QObject::tr("권한 변경");
-        case JobPhase::RestoringSecurity: return QObject::tr("권한 복원");
-        default: return {};
-        }
-    }
     QString JobStatusText(const JobSnapshot& Snapshot)
     {
         if (Snapshot.error_ && Snapshot.error_->code_ == "job-interrupted") return QObject::tr("중단 · 확인 필요");
@@ -189,61 +168,11 @@ namespace
             if (Phase == JobPhase::None) return QObject::tr("작업 대상 확인 중");
             return QObject::tr("%1 중").arg(PhaseText(Phase, Kind));
         }
+        // Reading the list keeps "항목 확인 중"; a rewrite names its stage.
+        if (IsArchiveChange(Kind) && (Snapshot.state_ == JobState::Preparing || Snapshot.state_ == JobState::Running)
+            && Snapshot.progress_.phase_ != JobPhase::None && Snapshot.progress_.phase_ != JobPhase::Preparing)
+            return QObject::tr("%1 중").arg(PhaseText(Snapshot.progress_.phase_, Kind));
         return StateText(Snapshot.state_);
-    }
-    enum class RateMode { None, Bytes, Items, Files };
-    RateMode ProgressRate(const JobSnapshot& Snapshot)
-    {
-        const auto Kind = Snapshot.metadata_.kind_;
-        const auto& Progress = Snapshot.progress_;
-        if (Kind == JobKind::Delete || (Kind == JobKind::Unknown && Progress.deletedFiles_))
-            return Progress.deletedFiles_ ? RateMode::Files : RateMode::Items;
-        if (Kind == JobKind::MakeLink || Kind == JobKind::Recycle || Kind == JobKind::Rename || Kind == JobKind::BatchRename
-            || Kind == JobKind::RenameUndo || Kind == JobKind::RenameRedo || Kind == JobKind::RenameResume || Kind == JobKind::RenameRestore)
-            return RateMode::Items;
-        if (Kind == JobKind::ArchiveCreate || Kind == JobKind::ArchiveSeparate || Kind == JobKind::IsoCreate)
-            return Progress.phase_ == JobPhase::SavingOutput || Progress.bytesTotal_ || Progress.bytesDone_ > 0 ? RateMode::Bytes : RateMode::None;
-        if (Kind == JobKind::Copy || Kind == JobKind::Extract || Kind == JobKind::Unknown) return RateMode::Bytes;
-        if (Kind == JobKind::Move) {
-            // Source removal is part of the same move. Keep the byte total and
-            // rate history instead of switching units between every file.
-            return Progress.phase_ == JobPhase::ApplyingNames ? RateMode::Items : RateMode::Bytes;
-        }
-        return RateMode::None;
-    }
-    uint64_t ProcessedItems(const JobSnapshot& Snapshot)
-    {
-        return Snapshot.progress_.itemsDone_.value_or(Snapshot.completedItems_ + Snapshot.skippedItems_ + Snapshot.failedItems_);
-    }
-    std::optional<double> JobFraction(const JobSnapshot& Snapshot)
-    {
-        if (Snapshot.state_ == JobState::Completed) return 1.0;
-        const auto& Progress = Snapshot.progress_;
-        const auto Fraction = [](uint64_t Done, uint64_t Total) { return double(std::min(Done, Total)) / double(Total); };
-        if(Snapshot.metadata_.kind_==JobKind::MediaConvert && Progress.mediaTotalUs_.value_or(0)>0)
-            return Fraction(Progress.mediaDoneUs_.value_or(0),*Progress.mediaTotalUs_);
-        const auto Mode = ProgressRate(Snapshot);
-        const bool CountBytes = Progress.bytesTotal_.value_or(0) > 0 && (Mode == RateMode::Bytes || Mode == RateMode::None);
-        std::optional<double> PhaseFraction;
-        if (CountBytes)
-            PhaseFraction = Fraction(Progress.bytesDone_, *Progress.bytesTotal_);
-        else if (Progress.phaseItemsTotal_.value_or(0) > 0)
-            PhaseFraction = Fraction(Progress.phaseItemsDone_.value_or(0), *Progress.phaseItemsTotal_);
-
-        const auto Outputs = Progress.outputCount_.value_or(0);
-        if (Outputs > 0) {
-            if (Progress.phase_ == JobPhase::RemovingSource && Progress.plannedItems_.value_or(0) > 0)
-                return Fraction(Outputs + Progress.phaseItemsDone_.value_or(0), *Progress.plannedItems_);
-            // Archive byte counters describe the current output. Scale them by
-            // the number of outputs so a single archive cannot fill the batch bar.
-            const auto Finished = std::min(Snapshot.completedItems_ + Snapshot.skippedItems_, Outputs);
-            if (PhaseFraction || Finished > 0)
-                return std::min(1.0, (double(Finished) + PhaseFraction.value_or(0)) / double(Outputs));
-            return {};
-        }
-        if (CountBytes) return PhaseFraction;
-        if (Progress.plannedItems_.value_or(0) > 0) return Fraction(ProcessedItems(Snapshot), *Progress.plannedItems_);
-        return PhaseFraction;
     }
     QString DurationText(qint64 Seconds)
     {
@@ -256,14 +185,15 @@ namespace
     {
         const auto Mode = ProgressRate(Snapshot);
         return Mode == RateMode::Files ? Snapshot.progress_.deletedFiles_.value_or(0)
-            : Mode == RateMode::Items ? ProcessedItems(Snapshot) : Snapshot.progress_.bytesDone_;
+            : Mode == RateMode::Items ? ProcessedItems(Snapshot)
+            : Snapshot.progress_.workTotal_ ? Snapshot.progress_.workDone_.value_or(0) : Snapshot.progress_.bytesDone_;
     }
     std::optional<uint64_t> DiscoveredTransferTotal(const JobSnapshot& Snapshot, RateMode Mode)
     {
         const auto Kind = Snapshot.metadata_.kind_;
         const auto& Progress = Snapshot.progress_;
         if (Mode == RateMode::Bytes && (Kind == JobKind::Copy || Kind == JobKind::Move)
-            && !Progress.bytesTotal_ && Progress.discoveredBytes_.value_or(0) > 0 && !IsTerminal(Snapshot.state_))
+            && !Progress.bytesTotal_ && !Progress.workTotal_ && Progress.discoveredBytes_.value_or(0) > 0 && !IsTerminal(Snapshot.state_))
             return Progress.discoveredBytes_;
         return {};
     }
@@ -273,7 +203,7 @@ namespace
         const auto& Progress = Snapshot.progress_;
         const auto Mode = ProgressRate(Snapshot);
         auto Total = Mode == RateMode::Files ? (Progress.plannedItems_ ? Progress.discoveredFiles_ : std::optional<uint64_t>{})
-            : Mode == RateMode::Items ? Progress.plannedItems_ : Progress.bytesTotal_;
+            : Mode == RateMode::Items ? Progress.plannedItems_ : Progress.workTotal_ ? Progress.workTotal_ : Progress.bytesTotal_;
         const auto DiscoveredTotal = DiscoveredTransferTotal(Snapshot, Mode);
         if (DiscoveredTotal) Total = DiscoveredTotal;
         const auto Done = RateValue(Snapshot);
@@ -1435,7 +1365,7 @@ void FileJobUi::updateJobs()
             retryRequests_.erase(Stored->first); retryContexts_.erase(Stored->first);
             preparedRetries_.erase(Stored->first);
         }
-        if (!closing_ && !CloseFinishedJob(Stored->second) && (Stored->second.snapshot_.state_ == JobState::Failed
+        if (!closing_ && !HostOf(Stored->first) && !CloseFinishedJob(Stored->second) && (Stored->second.snapshot_.state_ == JobState::Failed
             || Stored->second.snapshot_.failedItems_ || Stored->second.snapshot_.error_ || !Stored->second.cleanupErrors_.empty())) {
             const auto& Snapshot = Stored->second.snapshot_;
             const auto JobId = Snapshot.id_;
@@ -1749,12 +1679,17 @@ void FileJobUi::updateProgressView(const JobSnapshot& Snapshot)
             tr("%1 / %2").arg(DurationText(Progress.phaseItemsDone_.value_or(0)/1000000),DurationText(*Progress.phaseItemsTotal_/1000000)) : ActivePhase);
     } else if (ArchiveCreation && Progress.phaseItemsTotal_ && (!Bytes || (Total && !*Total)))
         SetBar(progress_, overallPercent_, Progress.phaseItemsDone_.value_or(0), Progress.phaseItemsTotal_);
+    else if (const auto Fraction = Active && (Progress.workTotal_ || Progress.phase_ == JobPhase::RestoringNames || IsArchiveChange(Kind))
+        ? JobFraction(Snapshot) : std::optional<double>{}) SetBar(progress_, overallPercent_, uint64_t(*Fraction * 10000), 10000);
     else SetBar(progress_, overallPercent_, Done, Total ? Total : DiscoveredTotal);
-    const bool PhaseTotal = ArchiveCreation || (!Media && Mode == RateMode::None && !Total);
+    const bool PhaseTotal = ArchiveCreation || (!Media && Mode == RateMode::None && !Total && !(IsArchiveChange(Kind) && !Active));
     overallTitle_->setText(PhaseTotal ? tr("현재 단계 · %1").arg(ActivePhase.isEmpty() ? JobStatusText(Snapshot) : ActivePhase)
         : DiscoveredTotal ? tr("전체 진행 (확인한 항목 기준)") : tr("전체 진행"));
     QString Overall;
-    if (Bytes) Overall = Total ? tr("처리량 %1 / %2").arg(SizeText(Done), SizeText(*Total))
+    if (Bytes && Progress.workTotal_ && Active)
+        // The bar covers all stages; the text names the one which is running.
+        Overall = Total.value_or(0) ? ActivePhase + ' ' + AmountText(Done, *Total) : ActivePhase + tr(" 중입니다.");
+    else if (Bytes) Overall = Total ? tr("처리량 %1 / %2").arg(SizeText(Done), SizeText(*Total))
         : (Kind == JobKind::Move || Kind == JobKind::Copy) ? tr("처리량 %1").arg(SizeText(Done))
         : tr("처리량 %1 · 전체 크기 집계 중").arg(SizeText(Done));
     else if (Total) Overall = tr("처리 항목 %1 / %2개").arg(Done).arg(*Total);
@@ -1841,7 +1776,8 @@ void FileJobUi::updateGraph(const JobSnapshot& Snapshot)
     graph_->setCountSuffix(Mode == RateMode::Files ? tr(" 파일/초") : tr(" 항목/초"));
     graph_->setTitle(Mode == RateMode::None ? tr("처리 속도 · 측정 대기") : Mode == RateMode::Bytes ? tr("처리 속도 · 실제 관측값") : Mode == RateMode::Files ? tr("처리 속도 · 파일 수") : tr("처리 속도 · 항목 수"));
     const auto Count = Mode == RateMode::Files ? (Snapshot.progress_.plannedItems_ ? Snapshot.progress_.discoveredFiles_.value_or(0) : 0)
-        : Mode == RateMode::Items ? Snapshot.progress_.plannedItems_.value_or(0) : Snapshot.progress_.bytesTotal_.value_or(0);
+        : Mode == RateMode::Items ? Snapshot.progress_.plannedItems_.value_or(0)
+        : Snapshot.progress_.workTotal_ ? *Snapshot.progress_.workTotal_ : Snapshot.progress_.bytesTotal_.value_or(0);
     const auto Total = static_cast<qint64>(std::min<uint64_t>(Count, INT64_MAX));
     if (graphId_ != Snapshot.id_ || graphTotal_ != Total) {
         graphId_ = Snapshot.id_; graphTotal_ = Total; graphElapsed_ = -1; graph_->start(Total);
@@ -2039,12 +1975,17 @@ void FileJobUi::updateInteractions(const std::vector<JobSnapshot>& Snapshots)
         }
         return;
     }
-    if ((Active == main_.data() || Active == dialog_ || Active == manager_)
-        && !QApplication::activeModalWidget() && !QApplication::activePopupWidget())
+    if (QApplication::activePopupWidget()) return;
+    // A modal window accepts input only for itself and its children.
+    if (auto* Host = HostOf(Next->id_); Host && QApplication::activeModalWidget() == Host) {
+        if (Active == Host) showInteraction(*Next, Host);
+        return;
+    }
+    if ((Active == main_.data() || Active == dialog_ || Active == manager_) && !QApplication::activeModalWidget())
         showInteraction(*Next);
 }
 
-void FileJobUi::showInteraction(const JobSnapshot& Snapshot)
+void FileJobUi::showInteraction(const JobSnapshot& Snapshot, QWidget* Host)
 {
     if (closing_ || passwordDialogOpen_ || Snapshot.state_ != JobState::WaitingForUser
         || !Snapshot.interaction_ || Snapshot.cancelRequested_) return;
@@ -2071,7 +2012,7 @@ void FileJobUi::showInteraction(const JobSnapshot& Snapshot)
         Details = [this, Snapshot] { showInteractionDetails(Snapshot); };
     interaction_ = new hc::ui::FileJobInteraction(Snapshot, OperationText(Snapshot.metadata_.kind_),
         [this, Id, Key = Request.id_](InteractionChoice Choice, const QString& Value) { replyInteraction(Id, Key, Choice, Value); },
-        std::move(SavedPasswords), std::move(Details), main_);
+        std::move(SavedPasswords), std::move(Details), Host ? Host : main_.data());
     interaction_->show(); interaction_->raise(); interaction_->activateWindow();
 }
 

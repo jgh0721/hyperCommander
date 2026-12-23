@@ -9,6 +9,7 @@
 #include "UniqueLibs/meta/companionDialog.hpp"
 #include "UniqueLibs/meta/metaService.hpp"
 #include "UniqueLibs/columnPluginFields.hpp"
+#include "UniqueLibs/jobProgressRow.hpp"
 #include "UniqueLibs/qtMessageDialog.hpp"
 #include "UniqueLibs/settings/appSettings.hpp"
 /// 공통 라이브러리
@@ -191,6 +192,92 @@ QString PartsHtml(const RenameRow& Row) {
     }
     return Html;
 }
+struct Scan {
+    QList<filetools::Entry> entries_;
+    QSet<QString> names_;
+    QString error_;
+    std::vector<operations::OperationSource> archiveSources_;
+};
+// Names replaces the sources of the request by the entries which have these names now.
+Scan ScanArchive(operations::ArchiveOperationRequest Request, const std::shared_ptr<storage::ISelectionManifest>& Selection, std::uint64_t Count,
+    std::stop_token Stop, const QStringList& Names = {}) {
+    Scan S;
+    using namespace storage;
+    OperationContext Context; Context.stopToken_ = Stop; Context.freshEnumerationMetadata_ = true;
+    const auto& Folder = Request.destination_;
+    const auto& Reader = Request.reader_;
+    const auto Fail = [&](const Error& Failure) { S.error_ = hc::ui::ErrorText(Failure); return std::move(S); };
+    if (Selection) {
+        while (Request.sources_.size() < Count) {
+            const auto Remaining = Count - Request.sources_.size();
+            auto Page = Selection->Read(Request.sources_.size(), std::min<std::uint64_t>(256, Remaining), Context);
+            if (!Page.HasValue()) return Fail(Page.Failure());
+            if (Page.Value().entries_.empty() || Page.Value().entries_.size() > Remaining
+                || (Page.Value().end_ && Page.Value().entries_.size() != Remaining))
+                return Fail({ErrorCategory::StaleRevision, "selection-page-size"});
+            for (auto& Entry : Page.Value().entries_) Request.sources_.push_back({std::move(Entry), Reader, {}});
+        }
+    }
+    if (!Names.isEmpty()) {
+        std::map<std::string, EntrySnapshot> Entries;
+        auto Listed = Reader->Enumerate(Folder, Context).get();
+        if (!Listed.HasValue()) return Fail(Listed.Failure());
+        for (;;) {
+            auto Page = Listed.Value()->Next(256, Context).get();
+            if (!Page.HasValue()) return Fail(Page.Failure());
+            if (Page.Value().entries_.empty() && !Page.Value().end_) return Fail({ErrorCategory::Internal, "archive-cursor-no-progress"});
+            for (auto& Entry : Page.Value().entries_) { auto Name = Entry.name_; Entries.insert_or_assign(std::move(Name), std::move(Entry)); }
+            if (Page.Value().end_) break;
+        }
+        Request.sources_.clear();
+        for (const auto& Name : Names) {
+            const auto Found = Entries.find(Name.toStdString());
+            if (Found == Entries.end()) return Fail({ErrorCategory::StaleRevision, "archive-source-changed"});
+            Request.sources_.push_back({Found->second, Reader, {}});
+        }
+    }
+    auto Cursor = Reader->Enumerate(Folder, Context).get();
+    if (!Cursor.HasValue()) return Fail(Cursor.Failure());
+    std::map<std::string, ResourceId> Selected;
+    for (const auto& Source : Request.sources_) {
+        const auto& Entry = Source.entry_;
+        auto Expected = Folder;
+        auto& Path = Expected.nesting_.back().entry_;
+        if (!Path.ends_with('/')) Path += '/';
+        Path += Entry.name_;
+        const auto Name = QString::fromStdString(Entry.name_);
+        if (Expected != Entry.locator_ || Entry.hints_.contains("virtualArchiveRoot")
+            || Entry.attributes_ & FILE_ATTRIBUTE_REPARSE_POINT || !filetools::NameError(Name).isEmpty()
+            || !Selected.emplace(Path, Entry.id_).second)
+            return Fail({ErrorCategory::InvalidRequest, "invalid-archive-batch-rename"});
+    }
+    for (;;) {
+        auto Page = Cursor.Value()->Next(256, Context).get();
+        if (!Page.HasValue()) return Fail(Page.Failure());
+        if (Page.Value().entries_.empty() && !Page.Value().end_) return Fail({ErrorCategory::Internal, "archive-cursor-no-progress"});
+        for (const auto& Entry : Page.Value().entries_) {
+            if (!SameArchiveContainer(Entry.locator_, Folder)) return Fail({ErrorCategory::InvalidRequest, "invalid-archive-batch-rename"});
+            const auto Key = QString::fromStdString(Entry.name_).toCaseFolded();
+            if (S.names_.contains(Key)) return Fail({ErrorCategory::InvalidRequest, "archive-native-name-collision"});
+            S.names_.insert(Key);
+            const auto Found = Selected.find(Entry.locator_.nesting_.back().entry_);
+            if (Found != Selected.end() && Found->second == Entry.id_) Selected.erase(Found);
+        }
+        if (Page.Value().end_) break;
+    }
+    if (!Selected.empty()) return Fail({ErrorCategory::StaleRevision, "archive-source-changed"});
+    for (const auto& Source : Request.sources_) {
+        const auto& Entry = Source.entry_;
+        QDateTime Modified;
+        if (Entry.modifiedUtcMs_ && (!Entry.hints_.contains("isoHasTime") || Entry.hints_.at("isoHasTime") == "1"))
+            Modified = QDateTime::fromMSecsSinceEpoch(Entry.modifiedUtcMs_);
+        filetools::Entry Item; Item.path_ = QString::fromStdString(Entry.locator_.nesting_.back().entry_); Item.identity_ = QByteArray::fromStdString(Serialize(Entry.id_));
+        Item.modified_ = Modified; Item.directory_ = Entry.directory_; Item.size_ = Entry.size_; Item.attributes_ = Entry.attributes_;
+        S.entries_.append(Item);
+    }
+    S.archiveSources_ = std::move(Request.sources_);
+    return S;
+}
 }
 
 QJsonObject BatchRenameDialog::RulesToJson(const filetools::Rules& R) {
@@ -238,9 +325,13 @@ BatchRenameDialog::BatchRenameDialog(const QStringList& Paths, bool Supported, Q
     columns_ = new QBoxLayout(QBoxLayout::LeftToRight); columns_->setSpacing(12); Layout->addLayout(columns_, 1);
     buildRules(); buildPreview(); buildTokens();
     auto* Note = new QLabel(InArchive
-        ? tr("압축 파일의 변경을 작업 하나로 적용합니다. 진행 상태는 작업 관리자에서 확인할 수 있습니다.")
+        ? tr("압축 파일의 변경을 작업 하나로 적용합니다. 실행하면 이 자리에 진행 상태를 표시합니다.")
         : tr("최대 100,000개를 계획합니다. 작업 관리자에서 일시 정지·취소할 수 있으며 이력은 재시작 후에도 유지됩니다. 중단된 작업은 이력에서 이어 실행하거나 원래 이름으로 복구하세요."), this);
-    Note->setWordWrap(true); Note->setObjectName("hc.rename.note"); BodyLayout()->addWidget(Note);
+    Note->setWordWrap(true); Note->setObjectName("hc.rename.note");
+    // The note and the progress share one place, so a running job moves neither the table nor the buttons.
+    noteRow_ = new QStackedWidget(this); noteRow_->addWidget(Note);
+    progress_ = new JobProgressRow(noteRow_, 0.4, 600); progress_->setObjectName("hc.rename.progress"); noteRow_->addWidget(progress_);
+    BodyLayout()->addWidget(noteRow_);
     buildFooter(); buildHeader();
     for (auto* Button : {undoButton_, redoButton_, historyButton_}) Button->setVisible(!InArchive);
     AcceptButton()->setText(tr("이름 바꾸기(&R)")); CancelButton()->setText(tr("닫기(&C)")); SetAcceptEnabled(false);
@@ -266,12 +357,6 @@ BatchRenameDialog::BatchRenameDialog(const QStringList& Paths, bool Supported, Q
         SetSummary(tr("%1개 · %2 · %3").arg(Count).arg(QDir::toNativeSeparators(QString::fromStdString(At.root_)), QString::fromStdString(At.nesting_.back().entry_)));
     }
     SetMessage(tr("선택한 원본을 256개씩 확인하고 있습니다…"));
-    struct Scan {
-        QList<filetools::Entry> entries_;
-        QSet<QString> names_;
-        QString error_;
-        std::vector<operations::OperationSource> archiveSources_;
-    };
     scanStarted_ = true;
     auto* Watcher = new QFutureWatcher<Scan>(this); const auto Stop = scanStop_.get_token();
     connect(Watcher, &QFutureWatcher<Scan>::finished, this, [this, Watcher] {
@@ -285,67 +370,8 @@ BatchRenameDialog::BatchRenameDialog(const QStringList& Paths, bool Supported, Q
     });
     Watcher->setFuture(QtConcurrent::run([Paths, Selection, Stop, Count,
         Archive = InArchive ? std::optional(archive_->request_) : std::nullopt]() mutable {
+        if (Archive) return ScanArchive(std::move(*Archive), Selection, Count, Stop);
         Scan S;
-        if (Archive) {
-            using namespace storage;
-            OperationContext Context; Context.stopToken_ = Stop; Context.freshEnumerationMetadata_ = true;
-            auto& Request = *Archive;
-            const auto& Folder = Request.destination_;
-            const auto& Reader = Request.reader_;
-            const auto Fail = [&](const Error& Failure) { S.error_ = hc::ui::ErrorText(Failure); return std::move(S); };
-            if (Selection) {
-                while (Request.sources_.size() < Count) {
-                    const auto Remaining = Count - Request.sources_.size();
-                    auto Page = Selection->Read(Request.sources_.size(), std::min<std::uint64_t>(256, Remaining), Context);
-                    if (!Page.HasValue()) return Fail(Page.Failure());
-                    if (Page.Value().entries_.empty() || Page.Value().entries_.size() > Remaining
-                        || (Page.Value().end_ && Page.Value().entries_.size() != Remaining))
-                        return Fail({ErrorCategory::StaleRevision, "selection-page-size"});
-                    for (auto& Entry : Page.Value().entries_) Request.sources_.push_back({std::move(Entry), Reader, {}});
-                }
-            }
-            auto Cursor = Reader->Enumerate(Folder, Context).get();
-            if (!Cursor.HasValue()) return Fail(Cursor.Failure());
-            std::map<std::string, ResourceId> Selected;
-            for (const auto& Source : Request.sources_) {
-                const auto& Entry = Source.entry_;
-                auto Expected = Folder;
-                auto& Path = Expected.nesting_.back().entry_;
-                if (!Path.ends_with('/')) Path += '/';
-                Path += Entry.name_;
-                const auto Name = QString::fromStdString(Entry.name_);
-                if (Expected != Entry.locator_ || Entry.hints_.contains("virtualArchiveRoot")
-                    || Entry.attributes_ & FILE_ATTRIBUTE_REPARSE_POINT || !filetools::NameError(Name).isEmpty()
-                    || !Selected.emplace(Path, Entry.id_).second)
-                    return Fail({ErrorCategory::InvalidRequest, "invalid-archive-batch-rename"});
-            }
-            for (;;) {
-                auto Page = Cursor.Value()->Next(256, Context).get();
-                if (!Page.HasValue()) return Fail(Page.Failure());
-                if (Page.Value().entries_.empty() && !Page.Value().end_) return Fail({ErrorCategory::Internal, "archive-cursor-no-progress"});
-                for (const auto& Entry : Page.Value().entries_) {
-                    if (!SameArchiveContainer(Entry.locator_, Folder)) return Fail({ErrorCategory::InvalidRequest, "invalid-archive-batch-rename"});
-                    const auto Key = QString::fromStdString(Entry.name_).toCaseFolded();
-                    if (S.names_.contains(Key)) return Fail({ErrorCategory::InvalidRequest, "archive-native-name-collision"});
-                    S.names_.insert(Key);
-                    const auto Found = Selected.find(Entry.locator_.nesting_.back().entry_);
-                    if (Found != Selected.end() && Found->second == Entry.id_) Selected.erase(Found);
-                }
-                if (Page.Value().end_) break;
-            }
-            if (!Selected.empty()) return Fail({ErrorCategory::StaleRevision, "archive-source-changed"});
-            for (const auto& Source : Request.sources_) {
-                const auto& Entry = Source.entry_;
-                QDateTime Modified;
-                if (Entry.modifiedUtcMs_ && (!Entry.hints_.contains("isoHasTime") || Entry.hints_.at("isoHasTime") == "1"))
-                    Modified = QDateTime::fromMSecsSinceEpoch(Entry.modifiedUtcMs_);
-                filetools::Entry Item; Item.path_ = QString::fromStdString(Entry.locator_.nesting_.back().entry_); Item.identity_ = QByteArray::fromStdString(Serialize(Entry.id_));
-                Item.modified_ = Modified; Item.directory_ = Entry.directory_; Item.size_ = Entry.size_; Item.attributes_ = Entry.attributes_;
-                S.entries_.append(Item);
-            }
-            S.archiveSources_ = std::move(Request.sources_);
-            return S;
-        }
         QStringList Selected = Paths;
         if (Selection) {
             storage::OperationContext Context; Context.stopToken_ = Stop;
@@ -855,6 +881,50 @@ void BatchRenameDialog::fitDefaultSize() {
     auto Frame = frameGeometry(); Frame.moveCenter(Centre); move(Frame.topLeft());
 }
 BatchRenameDialog::~BatchRenameDialog() { scanStop_.request_stop(); planStop_.request_stop(); metadataStop_.request_stop(); }
+void BatchRenameDialog::beginRun(const QString& Stage) {
+    ++generation_; planStop_.request_stop(); previewTimer_->stop(); cancelWhenReady_ = false;
+    busy_ = true; setControlsEnabled(false);
+    SetAcceptEnabled(false); undoButton_->setEnabled(false); redoButton_->setEnabled(false); historyButton_->setEnabled(false);
+    CancelButton()->setText(tr("중지(&C)")); CancelButton()->setEnabled(true);
+    SetMessage({});
+    jobs::JobProgressLine Line; Line.stage_ = Stage; Line.cancellable_ = true;
+    progress_->SetLine(Line); revealProgress();
+}
+void BatchRenameDialog::endRun() {
+    busy_ = false; setControlsEnabled(true); historyButton_->setEnabled(true);
+    CancelButton()->setText(tr("닫기(&C)")); CancelButton()->setEnabled(true);
+}
+void BatchRenameDialog::showResult(bool Success, const QString& Text, const QString& Detail) {
+    progress_->SetResult(Success, Text, Detail); revealProgress();
+}
+void BatchRenameDialog::revealProgress() {
+    noteRow_->setCurrentWidget(progress_);
+    // In a small work area the body scrolls, and this is its last line. The
+    // message in the footer changes with it, so scroll after that layout.
+    QTimer::singleShot(0, this, [this] {
+        for (auto* Parent = noteRow_->parentWidget(); Parent; Parent = Parent->parentWidget())
+            if (auto* Scroll = qobject_cast<QScrollArea*>(Parent)) { Scroll->ensureWidgetVisible(noteRow_, 0, 0); return; }
+    });
+}
+void BatchRenameDialog::watch(const operations::JobHandle& Handle, std::function<void(const operations::JobResult&)> Finished) {
+    jobId_ = Handle.id_;
+    setProperty(filetools::HostedJobProperty, QString::fromStdString(jobId_));
+    background_->setEnabled(!cancelWhenReady_);
+    if (isVisible() && background_->isEnabled()) background_->setFocus(Qt::OtherFocusReason);
+    auto* Timer = new QTimer(this);
+    const auto Update = [this, Timer, Handle, Finished = std::move(Finished)] {
+        if (Handle.completion_.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+            const auto Result = Handle.completion_.get(); Timer->stop(); Timer->deleteLater(); jobId_.clear(); background_->setEnabled(false);
+            Finished(Result); return;
+        }
+        if (!jobOwner_) return;
+        const auto Snapshot = jobs_->RenameScheduler().Snapshot(Handle.id_);
+        if (!Snapshot.HasValue() || operations::IsTerminal(Snapshot.Value().state_)) return;
+        const auto Line = jobs::DescribeJobProgress(Snapshot.Value());
+        progress_->SetLine(Line); CancelButton()->setEnabled(Line.cancellable_);
+    };
+    connect(Timer, &QTimer::timeout, this, Update); Timer->start(50);
+}
 void BatchRenameDialog::done(int Result) {
     scanStop_.request_stop(); planStop_.request_stop(); metadataStop_.request_stop();
     if (isVisible()) SaveToolGeometry(this, GeometryKey);
@@ -939,6 +1009,7 @@ filetools::Rules BatchRenameDialog::rules() const {
 void BatchRenameDialog::preview(const QString& ExecutionError) {
     planReady_ = false;
     if (applying_ || !ready_ || busy_ || metadataLoading_) return;
+    noteRow_->setCurrentIndex(0);
     const bool Exif = !archive_ && (programOf(mask_).UsesExif() || programOf(extension_).UsesExif() || programOf(find_).UsesExif() || programOf(replace_).UsesExif());
     if (Exif && !exifUsed_) { exifUsed_ = true; loadDates(); return; }
     exifUsed_ = Exif;
@@ -1293,27 +1364,30 @@ void BatchRenameDialog::run(bool Undo, bool Background) {
         if (!AcceptButton()->isEnabled()) return;
         auto Request = archive_->request_;
         Request.sources_.clear();
+        QStringList Names;
+        for (const auto& Source : archive_->request_.sources_) Names.append(QString::fromStdString(Source.entry_.name_));
         for (const auto& Row : Changed) {
             if (Row.sourceIndex_ < 0 || std::size_t(Row.sourceIndex_) >= archive_->request_.sources_.size()) continue;
+            Names[Row.sourceIndex_] = Leaf(Row.target_);
             Request.sources_.push_back(archive_->request_.sources_[std::size_t(Row.sourceIndex_)]);
             Request.renameNames_.push_back(Leaf(Row.target_).toStdString());
         }
         const auto Started = archive_->submit_(std::move(Request), Background);
         if (!Started.HasValue()) { SetMessage(hc::ui::ErrorText(Started.Failure()), true); notifyAuto(); return; }
-        rememberRules(); QDialog::accept();
+        rememberRules();
+        if (Background) { QDialog::accept(); return; }
+        beginRun(tr("압축 파일 확인 중"));
+        watch(Started.Value(), [this, Names](const operations::JobResult& Result) { finishArchive(Result, Names); });
         return;
     }
     if (!Undo && (Changed.isEmpty() || !meta::expandRename(this, Changed))) { notifyAuto(); return; }
-    ++generation_; planStop_.request_stop(); previewTimer_->stop(); cancelWhenReady_ = false;
-    const auto Plan = Undo ? undo_ : Changed; busy_ = true; setControlsEnabled(false);
-    SetAcceptEnabled(false); undoButton_->setEnabled(false); redoButton_->setEnabled(false); CancelButton()->setEnabled(true);
-    SetMessage(tr("이름 변경 계획을 저장하고 작업 관리자에 접수하고 있습니다…"));
-    if (isVisible()) background_->setFocus(Qt::OtherFocusReason);
+    const auto Plan = Undo ? undo_ : Changed;
+    beginRun(tr("이름 변경 준비 중"));
     using Prepared = storage::Result<operations::PreparedJob>; auto* Watcher = new QFutureWatcher<Prepared>(this);
     connect(Watcher, &QFutureWatcher<Prepared>::finished, this, [this, Watcher, Plan, Undo, Background] {
         auto Prepared = Watcher->future().takeResult(); Watcher->deleteLater();
         const auto Failed = [this](const QString& Error) {
-            busy_ = false; setControlsEnabled(true); preview(Error);
+            endRun(); preview(Error);
             undoButton_->setEnabled(!undo_.isEmpty() && !undone_); redoButton_->setEnabled(!undo_.isEmpty() && undone_);
             notifyAuto();
         };
@@ -1323,18 +1397,14 @@ void BatchRenameDialog::run(bool Undo, bool Background) {
         }
         pendingRecordId_ = QString::fromStdString(Prepared.Value().request_.metadata_.options_).mid(14);
         Prepared.Value().request_.deferred_ = cancelWhenReady_;
-        auto Started = jobs_->SubmitRename(std::move(Prepared.Value()), Undo ? undone_ ? tr("이름 변경 다시 실행") : tr("이름 변경 실행 취소") : tr("다중 이름 변경"), Background);
+        auto Started = jobs_->SubmitRename(std::move(Prepared.Value()), Undo ? undone_ ? tr("이름 변경 다시 실행") : tr("이름 변경 실행 취소") : tr("다중 이름 변경"), Background, false);
         if (!Started.HasValue()) { Failed(hc::ui::ErrorText(Started.Failure())); return; }
-        const auto Handle = Started.Value(); jobId_ = Handle.id_;
-        if (onSubmitted_) onSubmitted_(jobId_);
+        const auto Handle = Started.Value();
+        if (onSubmitted_) onSubmitted_(Handle.id_);
         if (!Undo) rememberRules();
-        if (cancelWhenReady_) jobs_->RenameScheduler().Cancel(jobId_);
+        if (cancelWhenReady_) jobs_->RenameScheduler().Cancel(Handle.id_);
         else if (Background) { QDialog::accept(); return; }
-        background_->setEnabled(!cancelWhenReady_); SetMessage(tr("작업 관리자에서 이름을 변경하고 있습니다. 백그라운드로 보내도 작업은 계속됩니다."));
-        auto* Timer = new QTimer(this);
-        connect(Timer, &QTimer::timeout, this, [this, Timer, Handle, Plan, Undo] {
-            if (Handle.completion_.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return;
-            const auto JobResult = Handle.completion_.get(); Timer->stop(); Timer->deleteLater(); jobId_.clear(); background_->setEnabled(false);
+        watch(Handle, [this, Plan, Undo](const operations::JobResult& JobResult) {
             auto* ResultWatcher = new QFutureWatcher<filetools::BatchResult>(this);
             connect(ResultWatcher, &QFutureWatcher<filetools::BatchResult>::finished, this, [this, ResultWatcher, Plan, Undo] { const auto Result = ResultWatcher->result(); ResultWatcher->deleteLater(); finish(Result, Plan, Undo); });
             ResultWatcher->setFuture(QtConcurrent::run([Plan, Directory = filetools::RenameJournalDirectory(), Id = pendingRecordId_, JobResult] {
@@ -1353,10 +1423,11 @@ void BatchRenameDialog::run(bool Undo, bool Background) {
                     }
                     Result.current_.append(Entry);
                 }
+                Result.cancelled_ = !Result.complete_ && JobResult.snapshot_.state_ == operations::JobState::Cancelled;
                 if (!Result.complete_) Result.error_ = JobResult.snapshot_.error_ ? hc::ui::ErrorText(*JobResult.snapshot_.error_) : QObject::tr("작업을 취소하고 원래 이름으로 복구했습니다.");
                 return Result;
             }));
-        }); Timer->start(50);
+        });
     });
     Watcher->setFuture(QtConcurrent::run([Plan, Undo, Id = recordId_, Directory = filetools::RenameJournalDirectory(), Keys=tagKeys_]() -> Prepared {
         if (Undo) return filetools::PrepareRenameUndo(Directory,Id);
@@ -1369,7 +1440,7 @@ void BatchRenameDialog::run(bool Undo, bool Background) {
     }));
 }
 void BatchRenameDialog::finish(const filetools::BatchResult& Result, const QList<RenameRow>& Plan, bool Undo) {
-    busy_ = false; setControlsEnabled(true); CancelButton()->setEnabled(true);
+    endRun();
     // Results are indexed by plan row; sources_ keeps the selection order.
     const auto Store = [this, &Result, &Plan] {
         for (const auto& Entry : sources_) existing_.remove(Leaf(Entry.path_).toCaseFolded());
@@ -1383,12 +1454,19 @@ void BatchRenameDialog::finish(const filetools::BatchResult& Result, const QList
         for (int I = 0; I < Plan.size(); ++I) { RenameRow Back{Result.current_[I], Plan[I].source_.path_, {}}; Back.sourceIndex_ = Plan[I].sourceIndex_; undo_.append(Back); }
         undone_ = Undo ? !undone_ : false;
         Store(); manual_.clear(); affix_.clear();
-        preview(); allowExecute_ = false; SetAcceptEnabled(false);
-        SetMessage(undone_ ? tr("원래 이름으로 되돌렸습니다. 다시 실행할 수 있습니다.") : tr("이름 변경 완료. 다음 실행은 마스크를 수정한 뒤 진행하세요."));
+        preview(); allowExecute_ = false; SetAcceptEnabled(false); SetMessage({});
+        if (undone_) showResult(true, tr("원래 이름으로 되돌렸습니다 · %1개.").arg(Plan.size()), tr("다시 실행할 수 있습니다."));
+        else showResult(true, tr("이름 변경 완료 · %1개.").arg(Plan.size()), tr("다음 실행은 마스크를 수정한 뒤 진행하세요."));
     } else {
         bool Restored = true; for (int I = 0; I < Plan.size(); ++I) if (Result.current_[I].path_ != Plan[I].source_.path_ || Result.current_[I].identity_.isEmpty()) Restored = false;
-        Store(); preview(Result.error_);
-        if (!Restored) {
+        Store();
+        if (Restored) {
+            preview();
+            showResult(false, Result.cancelled_ ? tr("이름 변경을 중지했습니다. 원래 이름으로 되돌렸습니다.") : tr("이름을 변경하지 못했습니다. 원래 이름으로 되돌렸습니다."),
+                Result.cancelled_ ? QString() : Result.error_);
+        }
+        else {
+            preview(Result.error_);
             undo_.clear(); ready_ = false; setControlsEnabled(false); SetAcceptEnabled(false);
             QList<RenameRow> Rows;
             for (int I = 0; I < Plan.size(); ++I) {
@@ -1403,6 +1481,54 @@ void BatchRenameDialog::finish(const filetools::BatchResult& Result, const QList
     }
     undoButton_->setEnabled(!undo_.isEmpty() && !undone_); redoButton_->setEnabled(!undo_.isEmpty() && undone_); if (onChanged_) onChanged_();
 }
-void BatchRenameDialog::reject() { if (busy_) { if (jobOwner_ && !jobId_.empty()) jobs_->RenameScheduler().Cancel(jobId_); else cancelWhenReady_ = true; SetMessage(tr("중지와 원래 이름 복구를 요청했습니다…")); } else QDialog::reject(); }
+void BatchRenameDialog::finishArchive(const operations::JobResult& Result, const QStringList& Names) {
+    const auto& Snapshot = Result.snapshot_;
+    const bool Committed = std::ranges::any_of(Result.items_, [](const auto& Item) { return Item.destinationCommitted_; });
+    const bool Complete = Snapshot.state_ == operations::JobState::Completed && !Snapshot.failedItems_ && !Snapshot.skippedItems_
+        && !Snapshot.error_ && Result.cleanupErrors_.empty();
+    const auto CloseWhenDone = hc::settings::AppSettings().CommittedObject()["options"].toObject()["jobCloseOnSuccess"]
+        .toBool(hc::defaults::DefaultValue("options/jobCloseOnSuccess").toBool());
+    if (Complete && CloseWhenDone) { busy_ = false; QDialog::accept(); return; }
+    QString Text, Detail;
+    if (Complete) { Text = tr("이름 변경 완료 · %1개.").arg(Snapshot.completedItems_); Detail = tr("다음 실행은 마스크를 수정한 뒤 진행하세요."); }
+    else if (Snapshot.state_ == operations::JobState::Cancelled) Text = tr("이름 변경을 중지했습니다. 압축 파일은 변경되지 않았습니다.");
+    else {
+        Text = Committed ? tr("일부 이름을 변경하지 못했습니다.") : tr("이름을 변경하지 못했습니다. 압축 파일은 변경되지 않았습니다.");
+        if (Snapshot.error_) Detail = hc::ui::ErrorText(*Snapshot.error_);
+        for (const auto& Item : Result.items_) if (Detail.isEmpty() && Item.error_) Detail = hc::ui::ErrorText(*Item.error_);
+    }
+    if (!Committed) { endRun(); preview(); showResult(false, Text, Detail); notifyAuto(); return; }
+    // The archive is a new file. Read it again before the next run can use the list.
+    endRun(); ready_ = false; setControlsEnabled(false); SetAcceptEnabled(false);
+    showResult(Complete, Text, Detail);
+    manual_.clear(); affix_.clear();
+    const auto Failed = [Guard = QPointer(this)](const QString& Error) {
+        if (!Guard) return;
+        Guard->SetMessage(tr("변경된 목록을 다시 읽지 못했습니다. 계속하려면 창을 닫고 다시 여세요. %1").arg(Error)); Guard->notifyAuto();
+    };
+    if (!Complete || !archive_->refresh_) { Failed({}); return; }
+    archive_->refresh_([this, Guard = QPointer(this), Names, Failed, Text, Detail](std::optional<operations::ArchiveOperationRequest> Current) {
+        if (!Guard || scanStop_.stop_requested()) return;
+        if (!Current) { Failed({}); return; }
+        auto* Watcher = new QFutureWatcher<Scan>(this); const auto Stop = scanStop_.get_token();
+        connect(Watcher, &QFutureWatcher<Scan>::finished, this, [this, Watcher, Failed, Text, Detail, Request = *Current] {
+            auto S = Watcher->future().takeResult(); Watcher->deleteLater();
+            if (scanStop_.stop_requested()) return;
+            if (!S.error_.isEmpty()) { Failed(S.error_); return; }
+            archive_->request_ = Request; archive_->request_.sources_ = std::move(S.archiveSources_);
+            sources_ = std::move(S.entries_); existing_ = std::move(S.names_);
+            ready_ = true; setControlsEnabled(true); computeStemLengths(); updateSummaryHeader();
+            preview(); allowExecute_ = false; SetAcceptEnabled(false); SetMessage({}); showResult(true, Text, Detail); notifyAuto();
+        });
+        Watcher->setFuture(QtConcurrent::run([Request = *Current, Names, Stop] { return ScanArchive(Request, {}, std::uint64_t(Names.size()), Stop, Names); }));
+    });
+}
+void BatchRenameDialog::reject() {
+    if (!busy_) { QDialog::reject(); return; }
+    if (!CancelButton()->isEnabled()) return;
+    if (jobOwner_ && !jobId_.empty()) jobs_->RenameScheduler().Cancel(jobId_); else cancelWhenReady_ = true;
+    CancelButton()->setEnabled(false); background_->setEnabled(false);
+    jobs::JobProgressLine Line; Line.stage_ = tr("중지하는 중"); Line.state_ = jobs::JobProgressLine::State::Paused; progress_->SetLine(Line);
+}
 void BatchRenameDialog::closeEvent(QCloseEvent* Event) { if (busy_) { reject(); Event->ignore(); } else DialogShell::closeEvent(Event); }
 }

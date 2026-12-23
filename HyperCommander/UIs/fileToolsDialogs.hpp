@@ -11,6 +11,7 @@
 #include "commonLibs/operations/archiveOperation.hpp"
 namespace fm::ui { class RenameComparisonView; class SegmentedControl; class MaskEdit; class RenamePlanView; class RenameStepStrip; class TokenPalette; }
 namespace hc::ui {
+class JobProgressRow;
 class NewFileDialog final : public DialogShell {
 public:
     explicit NewFileDialog(const QString& Folder, bool Supported, QWidget* Parent = nullptr);
@@ -46,6 +47,9 @@ public:
     struct ArchiveInput {
         operations::ArchiveOperationRequest request_;
         std::function<storage::Result<operations::JobHandle>(operations::ArchiveOperationRequest, bool)> submit_;
+        // Answers once the panel has read the changed archive: the same request for the new
+        // file without sources, or nothing when the panel does not show it any more.
+        std::function<void(std::function<void(std::optional<operations::ArchiveOperationRequest>)>)> refresh_;
     };
     explicit BatchRenameDialog(const QStringList& Paths, bool Supported, QWidget* Parent = nullptr,
         std::shared_ptr<storage::ISelectionManifest> Selection = {}, filetools::RenameJobController* Jobs = nullptr,
@@ -105,6 +109,12 @@ private:
     void done(int Result) override;
     void run(bool Undo, bool Background = false);
     void finish(const filetools::BatchResult& Result, const QList<filetools::RenameRow>& Plan, bool Undo);
+    void beginRun(const QString& Stage);
+    void endRun();
+    void revealProgress();
+    void showResult(bool Success, const QString& Text, const QString& Detail);
+    void watch(const operations::JobHandle& Handle, std::function<void(const operations::JobResult&)> Finished);
+    void finishArchive(const operations::JobResult& Result, const QStringList& Names);
     void notifyAuto();
     QList<int> currentOrder() const;
     filetools::Rules rules() const;
@@ -157,6 +167,8 @@ private:
     QString recordId_, pendingRecordId_, executionError_;
     std::string jobId_;
     QPushButton* background_;
+    QStackedWidget* noteRow_;
+    JobProgressRow* progress_;
     QEventLoop* autoLoop_ = nullptr;
     bool cancelWhenReady_ = false;
     bool metadataLoading_ = false, exifUsed_ = false;

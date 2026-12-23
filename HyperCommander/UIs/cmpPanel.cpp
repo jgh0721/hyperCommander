@@ -15,6 +15,7 @@
 #include <fmwidgets/DriveButton.h>
 #include <fmwidgets/SegmentedControl.h>
 #include <fmwidgets/PanelStatusBar.h>
+#include "UniqueLibs/jobProgressRow.hpp"
 #include <fmwidgets/ProgressBar.h>
 #include <fmwidgets/ErrorPanel.h>
 #include <fmstyle/Glyphs.h>
@@ -2297,6 +2298,33 @@ void CmpPanel::initializeUIs()
     State->workspace_.location_ = {hc::storage::LocatorKind::Local, QDir::toNativeSeparators(QDir::homePath()).toStdString()};
     State->pending_ = true; vecTabStates.append(State);
     QSignalBlocker Blocker(ui.tabWidget); ui.tabWidget->addTab(new QWidget(this), tr("새 탭"));
+}
+
+void CmpPanel::ShowJobProgress(const QString& Owner, const hc::jobs::JobProgressLine* Line, std::function<void()> Stop)
+{
+    if (!Line) {
+        if (jobRowOwner_ != Owner || !jobRow_) return;
+        jobRowOwner_.clear(); jobRowStop_ = {}; jobRow_->hide(); status_->show();
+        return;
+    }
+    if (!jobRow_) {
+        jobRow_ = new QWidget(this); jobRow_->setObjectName("hc.panelJob");
+        auto* Layout = new QHBoxLayout(jobRow_); Layout->setSpacing(0);
+        auto* Row = new hc::ui::JobProgressRow(jobRow_, 0.58, 520, [this] { if (jobRowStop_) jobRowStop_(); });
+        Row->setObjectName("hc.panelJob.row"); Row->setFont(status_->font());
+        Row->StopButton()->setToolTip(tr("압축 파일 변경을 중지합니다. 원본은 그대로 남습니다."));
+        Layout->addWidget(Row);
+        ui.verticalLayout->insertWidget(ui.verticalLayout->indexOf(status_), jobRow_); jobRow_->hide();
+    }
+    static_cast<hc::ui::JobProgressRow*>(jobRow_->findChild<QWidget*>("hc.panelJob.row"))->SetLine(*Line);
+    jobRowOwner_ = Owner; jobRowStop_ = std::move(Stop);
+    if (jobRow_->isHidden()) {
+        // The line takes the place of the status text without moving the list.
+        const int Inset = tabs_->layout()->contentsMargins().left();
+        jobRow_->layout()->setContentsMargins(std::max(8, Inset), 0, std::max(8, tabs_->layout()->contentsMargins().right()), 0);
+        jobRow_->setFixedHeight(status_->isVisible() ? status_->height() : status_->sizeHint().height());
+        status_->hide(); jobRow_->show();
+    }
 }
 
 void CmpPanel::applyChromeMetrics()
