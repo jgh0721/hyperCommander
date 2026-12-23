@@ -20,6 +20,7 @@
 #include "UniqueLibs/settings/appSettings.hpp"
 #include "HyperCommander/UIs/cmpPanel.hpp"
 #include <fmwidgets/Button.h>
+#include <fmwidgets/InputPopup.h>
 #include <fmwidgets/Label.h>
 #include <fmstyle/StyleProps.h>
 #include <fmstyle/StylePaint.h>
@@ -38,6 +39,7 @@ namespace hc::tag
     {
         setObjectName("quickTagPopup");
         setAttribute(Qt::WA_DeleteOnClose);
+        InputPopup::install(this);
         auto* Root=new QVBoxLayout(contentWidget());
         Root->setContentsMargins(6,8,6,6);
         Root->setSpacing(3);

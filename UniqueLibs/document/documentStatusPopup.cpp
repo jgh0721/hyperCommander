@@ -14,6 +14,7 @@
 /// 외부 라이브러리
 #include <fmstyle/ThemeManager.h>
 #include <fmwidgets/FlowLayout.h>
+#include <fmwidgets/InputPopup.h>
 
 /// 선언 헤더파일들
 
@@ -613,6 +614,7 @@ namespace hc::document
 
     QLineEdit* DocumentStatusPopup::AddSearch( QWidget* Page, const QString& Placeholder )
     {
+        fm::ui::InputPopup::install( this );
         auto* Edit = new FieldEdit( true, {}, SizedFont( font(), 11.5 ) );
         Edit->setObjectName( "statusPopupSearch" );
         Edit->setPlaceholderText( Placeholder );
@@ -699,6 +701,7 @@ namespace hc::document
 
     QLineEdit* DocumentStatusPopup::AddInput( QWidget* Page, const QString& Text, const QString& Hint, std::function< bool( const QString& ) > OnAccept )
     {
+        fm::ui::InputPopup::install( this );
         auto* Edit = new FieldEdit( false, Hint, SizedFont( font(), 11.5 ) );
         Edit->setObjectName( "statusPopupInput" );
         Edit->setText( Text );

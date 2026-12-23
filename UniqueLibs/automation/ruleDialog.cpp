@@ -23,6 +23,7 @@
 #include <fmwidgets/PanelTabStrip.h>
 #include <fmwidgets/Banner.h>
 #include <fmwidgets/DialogWidgets.h>
+#include <fmwidgets/InputPopup.h>
 #include <fmwidgets/TokenPalette.h>
 #include <fmwidgets/MaskEdit.h>
 #include "UniqueLibs/settings/appSettings.hpp"
@@ -344,6 +345,7 @@ namespace hc::rules
         Tokens->setToolTip(tr("경로 토큰"));
         auto* Palette=new fm::ui::TokenPalette(this);
         Palette->setWindowFlags(Qt::Popup);
+        fm::ui::InputPopup::install(Palette);
         QList<fm::ui::MaskEdit::Completion> Suggestions;
         QList<fm::ui::TokenPalette::Item> Items;
         for (const auto& Key : QStringList{"name","ext","yyyy","MM","albumArtist|artist","album","track:00","title","year","video.show","video.season","video.episode"}) {
@@ -527,6 +529,7 @@ namespace hc::rules
         if (!editable_) return;
         const auto C=Index<0?QJsonObject{}:conditions_[Index].toObject();
         QDialog Box(this,Qt::Popup);
+        fm::ui::InputPopup::install(&Box);
         auto* Form=new QFormLayout(&Box);
         Form->addRow(new QLabel(QStringLiteral("▴")));
         auto* Field=new QComboBox;

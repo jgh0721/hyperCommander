@@ -18,6 +18,7 @@
 #include "HyperCommanderUpdater/updateController.hpp"
 #include <fmwidgets/WindowChrome.h>
 #include <fmwidgets/CommandLine.h>
+#include <fmwidgets/InputPopup.h>
 #include <fmstyle/ThemeManager.h>
 #include <fmstyle/StylePaint.h>
 #include <fmstyle/StyleProps.h>
@@ -236,7 +237,9 @@ bool QMainUI::nativeEventFilter(const QByteArray& Type, void* Message, qintptr* 
     if (Root && Native->hwnd == Root) {
         if (Native->message == WM_ACTIVATE && LOWORD(Native->wParam) == WA_INACTIVE)
             activationFocusPanel_ = nullptr;
-        else if (Native->message == WM_ACTIVATE || (Native->message == WM_ACTIVATEAPP && Native->wParam))
+        // A popup of this window hands the focus back itself; only a return from elsewhere needs the panel.
+        else if ((Native->message == WM_ACTIVATE && !fm::ui::InputPopup::returnsFrom(Native->lParam))
+            || (Native->message == WM_ACTIVATEAPP && Native->wParam))
             requestInputFocusRestore(true);
     }
     if (Root && (Native->hwnd == Root || IsChild(Root, Native->hwnd))

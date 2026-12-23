@@ -61,11 +61,16 @@ protected:
         if(Type=="windows_generic_MSG" && scope_ && scope_->internalWinId()) {
             const auto* Native=static_cast<MSG*>(Message);
             if(Native->hwnd==reinterpret_cast<HWND>(scope_->internalWinId()) && Native->message==WM_ACTIVATE
-                && LOWORD(Native->wParam)!=WA_INACTIVE)request();
+                && LOWORD(Native->wParam)!=WA_INACTIVE && !fromPopup(Native->lParam))request();
         }
         return false;
     }
 private:
+    // A popup of this window that took the keyboard (fm::ui::InputPopup) has closed: Qt has already put the focus where it belongs.
+    static bool fromPopup(LPARAM Deactivated) {
+        const auto* From=QWidget::find(static_cast<WId>(Deactivated));
+        return From && From->windowType()==Qt::Popup;
+    }
     void request() {
         if(pending_)return;pending_=true;
         QTimer::singleShot(0,this,[this]{
