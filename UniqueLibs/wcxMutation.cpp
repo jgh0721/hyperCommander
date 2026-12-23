@@ -2,6 +2,7 @@
 #include "wcxBackend.hpp"
 #include "wcxStorage.hpp"
 #include "nativeMaterializer.hpp"
+#include "commonLibs/storage/archiveDiscovery.hpp"
 #include "commonLibs/storage/nativeNetworkPath.hpp"
 #include "commonLibs/storage/nativeTemporaryDirectory.hpp"
 #include "HyperCommanderBuiltInPlugin/SevenZip/zipxVolumes.hpp"
@@ -51,6 +52,73 @@ namespace hc::storage
             for (const auto Byte : Bytes) Value = (Value >> 8) ^ Table[(Value ^ static_cast<unsigned char>(Byte)) & 255];
             return Value;
         }
+        using Stage = OperationContext::Progress::Stage;
+        // Reports the progress of one part of a change as its share of the whole.
+        OperationContext PartOf(OperationContext Context, double From, double To)
+        {
+            if (!Context.reportProgress_ || To <= From) return Context;
+            Context.reportProgress_ = [Report = std::move(Context.reportProgress_), From, To](const OperationContext::Progress& Value) {
+                auto Shown = Value;
+                if (Value.workTotal_)
+                {
+                    const auto Whole = double(*Value.workTotal_) / (To - From);
+                    Shown.workTotal_ = std::uint64_t(Whole);
+                    Shown.workDone_ = std::uint64_t(Whole * From) + Value.workDone_.value_or(0);
+                }
+                Report(Shown);
+            };
+            return Context;
+        }
+        // One bar for successive stages which each count their own bytes. The
+        // expected bytes of a stage are its weight. It never goes back, not even
+        // when another way to make the change starts over.
+        class StageProgress
+        {
+        public:
+            explicit StageProgress(std::function<void(const OperationContext::Progress&)> Report) : report_(std::move(Report)) {}
+            void Expect(std::vector<std::pair<Stage, std::uint64_t>> Work)
+            {
+                std::lock_guard Lock(mutex_);
+                before_ = share_; work_ = std::move(Work); total_ = 0; checked_ = false;
+                for (const auto& Item : work_) total_ += double(Item.second);
+                // The rest is the replacement of the original after Prepare.
+                total_ /= 0.99;
+            }
+            void Report(Stage At, const OperationContext::Progress& Value)
+            {
+                if (!report_) return;
+                std::lock_guard Lock(mutex_);
+                // A writer may check what it added itself. That and the check of
+                // the whole archive after it take half of the stage each.
+                const bool Inner = At == Stage::Rewriting && Value.verifying_;
+                if (Inner) { At = Stage::Verifying; checked_ = true; }
+                auto Shown = Value; Shown.stage_ = At; Shown.workDone_.reset(); Shown.workTotal_.reset();
+                if (total_ > 0)
+                {
+                    double Done = 0;
+                    for (const auto& [Item, Bytes] : work_)
+                    {
+                        if (Item != At) { Done += double(Bytes); continue; }
+                        auto Part = Value.bytesTotal_.value_or(0) ? std::min(1.0, double(Value.bytesDone_) / double(*Value.bytesTotal_)) : 0;
+                        if (At == Stage::Verifying && checked_) Part = (Inner ? 0 : 0.5) + Part / 2;
+                        Done += double(Bytes) * Part;
+                        break;
+                    }
+                    share_ = std::max(share_, before_ + (1 - before_) * std::min(1.0, Done / total_));
+                    const auto Whole = total_ / (1 - before_);
+                    Shown.workTotal_ = std::uint64_t(Whole); Shown.workDone_ = std::uint64_t(Whole * share_);
+                }
+                report_(Shown);
+            }
+            void Report(Stage At, std::uint64_t Done, std::uint64_t Total)
+            { OperationContext::Progress Value; Value.bytesDone_ = Done; Value.bytesTotal_ = Total; Report(At, Value); }
+        private:
+            std::function<void(const OperationContext::Progress&)> report_;
+            std::mutex mutex_;
+            std::vector<std::pair<Stage, std::uint64_t>> work_;
+            double total_ = 0, before_ = 0, share_ = 0;
+            bool checked_ = false;
+        };
         struct DraftEntry
         {
             EntrySnapshot entry_;
@@ -90,10 +158,13 @@ namespace hc::storage
                     struct Branch { Session* session_; std::unique_ptr<IArchiveMutationSession> owner_; std::vector<ArchiveChange> changes_; };
                     Branch Left{this, {}, std::move(Changes)}, Right{Peer, std::move(Other), std::move(OtherChanges)};
                     std::vector<std::shared_ptr<IMaterializedFileLease>> Leases;
+                    // Every rewritten container takes half of what is left.
+                    double Reached = 0;
+                    const auto NextPart = [&] { const auto From = std::exchange(Reached, (1 + Reached) / 2); return PartOf(Context, From, Reached); };
                     const auto Promote = [&](Branch& Branch) -> Result<Unit> {
                         auto& Current = *Branch.session_;
                         if (Current.root_.nesting_.size() <= 1) return Invalid("archive-joint-root-mismatch");
-                        auto Candidate = Current.prepareCandidate(std::move(Branch.changes_), Context);
+                        auto Candidate = Current.prepareCandidate(std::move(Branch.changes_), Current.track(NextPart()));
                         if (!Candidate.HasValue()) return Candidate.Failure();
                         Leases.push_back(Candidate.Value());
                         auto Container = ResolveWcxContainer(Current.native_, Context); if (!Container.HasValue()) return Container.Failure();
@@ -139,11 +210,12 @@ namespace hc::storage
                                 Change.source_ = Fresh.Value().id_;
                             }
                             Target.changes_.insert(Target.changes_.end(), std::make_move_iterator(Source.changes_.begin()), std::make_move_iterator(Source.changes_.end()));
-                            if (Target.session_ == this) Prepared = prepare(std::move(Target.changes_), Context);
+                            const auto Last = PartOf(Context, Reached, 1);
+                            if (Target.session_ == this) Prepared = prepare(std::move(Target.changes_), Last);
                             else
                             {
                                 parent_ = std::move(Target.owner_);
-                                Prepared = parent_->Prepare(std::move(Target.changes_), Context);
+                                Prepared = parent_->Prepare(std::move(Target.changes_), Last);
                             }
                         }
                     }
@@ -194,6 +266,18 @@ namespace hc::storage
             }
         private:
             enum class State { New, Preparing, Prepared, Committed, Aborted };
+            // This session reports its stages itself. Whatever it calls gets a
+            // context which reports nothing, or into one stage.
+            OperationContext track(OperationContext Context)
+            {
+                stages_ = std::make_shared<StageProgress>(std::exchange(Context.reportProgress_, {}));
+                return Context;
+            }
+            OperationContext during(Stage At, OperationContext Context) const
+            {
+                Context.reportProgress_ = [Stages = stages_, At](const OperationContext::Progress& Value) { Stages->Report(At, Value); };
+                return Context;
+            }
             Result<Unit> snapshot(OperationContext Context)
             {
                 std::vector<Locator> Pending{root_};
@@ -378,7 +462,8 @@ namespace hc::storage
                 if (draft_.size() > limits_.maxEntries_) return Error{ErrorCategory::BudgetExceeded, "archive-entry-budget"};
                 return Unit{};
             }
-            Result<Unit> copySource(const std::shared_ptr<IContentSource>& Source, const QString& To, OperationContext Context, std::uint32_t* Checksum = nullptr)
+            Result<Unit> copySource(const std::shared_ptr<IContentSource>& Source, const QString& To, OperationContext Context, std::uint32_t* Checksum = nullptr,
+                const std::function<void(std::uint64_t)>& Copied = {})
             {
                 const auto Description = Source->Describe();
                 const auto Verified = Source->Verify(Context).get(); if (!Verified.HasValue()) return Verified.Failure();
@@ -388,7 +473,7 @@ namespace hc::storage
                 std::uint64_t Written = 0; std::uint32_t Check = 0xffffffff;
                 for (;;)
                 {
-                    if (const auto Failure = Context.Check({"wcx"})) return *Failure;
+                    if (const auto Failure = Context.CheckOrWait({"wcx"})) return *Failure;
                     auto Chunk = Stream.Value()->Read(std::min(Context.maxReadBytes_, std::size_t{1024 * 1024}), Context).get(); if (!Chunk.HasValue()) return Chunk.Failure();
                     if (Chunk.Value().bytes_.size() > std::min(Context.maxReadBytes_, std::size_t{1024 * 1024})
                         || Written > Description.size_ || Chunk.Value().bytes_.size() > Description.size_ - Written)
@@ -396,6 +481,7 @@ namespace hc::storage
                     const auto Bytes = QByteArray::fromRawData(reinterpret_cast<const char*>(Chunk.Value().bytes_.data()), Chunk.Value().bytes_.size());
                     if (File.write(Bytes) != Bytes.size()) return Error{ErrorCategory::Unavailable, "archive-stage-write"};
                     Written += Bytes.size(); Check = Crc(Check, Bytes);
+                    if (Copied) Copied(Written);
                     if (Chunk.Value().eof_) break;
                     if (Bytes.isEmpty()) return Invalid("archive-stream-no-progress");
                 }
@@ -453,6 +539,13 @@ namespace hc::storage
                 std::set<std::string> EncryptedOrigins;
                 for (const auto& [Path, Item] : before_) if (Item.entry_.hints_.contains("encrypted")) EncryptedOrigins.insert(Item.metadataOrigin_);
                 if (Rebuild && draft_.empty()) return Error{ErrorCategory::Unsupported, "archive-encrypted-empty-rebuild-unsupported"};
+                std::uint64_t Inputs = 0;
+                for (const auto& [Path, Item] : draft_)
+                    if (!Item.entry_.directory_ && (Rebuild || (Item.changed_ && !Item.reuseData_))) Inputs += Item.entry_.size_;
+                const auto Kept = Rebuild ? 0 : base_ ? std::uint64_t(base_->isEmpty() ? 0 : QFileInfo(*base_).size()) : original_.size_;
+                stages_->Expect({{Stage::Inputs, Inputs}, {Stage::Original, Rebuild || base_ ? 0 : original_.size_},
+                    {Stage::Rewriting, Kept + Inputs}, {Stage::Verifying, Kept + Inputs}, {Stage::Saving, sends_}});
+                if (Inputs) stages_->Report(Stage::Inputs, 0, Inputs);
                 std::vector<std::string> Added, Removed, Origins;
                 std::vector<bool> Reused;
                 std::vector<std::pair<std::wstring, const EntrySnapshot*>> DirectoryMetadata;
@@ -482,7 +575,12 @@ namespace hc::storage
                         if (!GetDiskFreeSpaceExW(Native(InputRoot).c_str(), &Free, nullptr, nullptr) || Free.QuadPart < Item.entry_.size_)
                             return Error{ErrorCategory::Unavailable, "archive-input-disk-space"};
                         const auto Name = InputRoot + QString::fromStdString(Path); Files.push_back(Name);
-                        std::uint32_t Check = 0; const auto Copied = copySource(Item.content_, Name, Context, &Check); if (!Copied.HasValue()) return Copied;
+                        std::uint32_t Check = 0;
+                        const auto Copied = copySource(Item.content_, Name, Context, &Check, [&, Before = Total - Item.entry_.size_](std::uint64_t Bytes) {
+                            OperationContext::Progress Progress; Progress.bytesDone_ = Before + Bytes; Progress.bytesTotal_ = Inputs; Progress.currentItem_ = Path;
+                            stages_->Report(Stage::Inputs, Progress);
+                        });
+                        if (!Copied.HasValue()) return Copied;
                         Item.entry_.hints_["crc"] = std::to_string(Check);
                     }
                     if (batchRename_ && !Item.reuseData_ && Item.entry_.directory_ && !Item.metadataOrigin_.empty())
@@ -491,6 +589,7 @@ namespace hc::storage
                     Added.push_back(std::move(Name));
                     Origins.push_back(Rebuild ? std::string{} : Item.metadataOrigin_); Reused.push_back(Item.reuseData_);
                 }
+                pin_.reset();
                 // Creating staged children can update their parent's timestamp.
                 for (const auto& [Path, Entry] : DirectoryMetadata)
                 {
@@ -529,20 +628,25 @@ namespace hc::storage
                     if (base_) {
                         if (!QFile::remove(Output) || (!base_->isEmpty() && !QFile::rename(*base_, Output))) return Invalid("archive-staging-rename");
                     } else {
-                        const auto Copied = copySource(std::make_shared<ProviderContentSource>(native_, original_), Output, Context);
+                        stages_->Report(Stage::Original, 0, original_.size_);
+                        const auto Copied = copySource(std::make_shared<ProviderContentSource>(native_, original_), Output, Context, nullptr,
+                            [&](std::uint64_t Bytes) { stages_->Report(Stage::Original, Bytes, original_.size_); });
                         if (!Copied.HasValue()) return Copied;
                     }
                 }
                 if (std::ranges::all_of(Origins, [](const auto& Name) { return Name.empty(); })) Origins.clear();
                 if (std::ranges::none_of(Reused, [](bool Flag) { return Flag; })) Reused.clear();
-                auto Updated = backend_->Update({Output.toStdString(), InputRoot.toStdString(), std::move(Added), std::move(Removed), limits_.maxArchiveBytes_, Encrypt, {}, std::move(Origins), std::move(Reused)}, Context);
+                stages_->Report(Stage::Rewriting, OperationContext::Progress{});
+                auto Updated = backend_->Update({Output.toStdString(), InputRoot.toStdString(), std::move(Added), std::move(Removed), limits_.maxArchiveBytes_, Encrypt, {}, std::move(Origins), std::move(Reused)}, during(Stage::Rewriting, Context));
                 if (!Updated.HasValue()) return Updated;
-                auto Cursor = backend_->Enumerate(Output.toStdString(), true, Context); if (!Cursor.HasValue()) return Cursor.Failure();
+                stages_->Report(Stage::Verifying, OperationContext::Progress{});
+                const auto VerifyContext = during(Stage::Verifying, Context);
+                auto Cursor = backend_->Enumerate(Output.toStdString(), true, VerifyContext); if (!Cursor.HasValue()) return Cursor.Failure();
                 std::set<std::string> Seen;
                 std::vector<std::pair<hc::plugins::ArchiveHeader, std::string>> VerifyBytes;
                 for (;;)
                 {
-                    auto Page = Cursor.Value()->Next(Context.maxPageItems_, Context); if (!Page.HasValue()) return Page.Failure();
+                    auto Page = Cursor.Value()->Next(Context.maxPageItems_, VerifyContext); if (!Page.HasValue()) return Page.Failure();
                     if (Page.Value().entries_.empty() && !Page.Value().end_) return Invalid("archive-cursor-no-progress");
                     for (const auto& Header : Page.Value().entries_)
                     {
@@ -590,7 +694,7 @@ namespace hc::storage
                     if (!File.open(QIODevice::ReadOnly) || uint64_t(File.size()) != Header.size_) return Invalid("archive-output-content-mismatch");
                     uint32_t Check = 0xffffffff;
                     while (!File.atEnd()) {
-                        if (auto Error = Context.Check({"wcx"})) return *Error;
+                        if (auto Error = Context.CheckOrWait({"wcx"})) return *Error;
                         const auto Bytes = File.read(1024 * 1024);
                         if (Bytes.isEmpty()) return Invalid("archive-output-verify-read");
                         Check = Crc(Check, Bytes);
@@ -620,11 +724,16 @@ namespace hc::storage
                 if (!Context.maxReadBytes_ || !Context.maxPageItems_) return Invalid("archive-zero-io-budget");
                 Context.maxEnumerationEntries_ = std::min(Context.maxEnumerationEntries_, limits_.maxEntries_);
                 draft_.clear(); before_.clear();
+                // Without the pin every folder of the listing, and every member
+                // read from it, opens the archive again to check its revision.
+                if (auto* Archive = dynamic_cast<IArchiveDiscovery*>(reader_.get()))
+                    if (auto Pin = Archive->PinForDiscovery(Context); Pin.HasValue()) pin_ = std::move(Pin.Value());
                 auto Initial = snapshot(Context); if (!Initial.HasValue()) return Initial.Failure();
                 return plan(Changes, Context);
             }
             Result<std::shared_ptr<IMaterializedFileLease>> prepareCandidate(std::vector<ArchiveChange> Changes, OperationContext Context)
             {
+                const auto Unpin = qScopeGuard([&] { pin_.reset(); });
                 auto Planned = preparePlan(Changes, Context); if (!Planned.HasValue()) return Planned.Failure();
                 auto Store = MakeNativeContentStore(temporary_); if (!Store.HasValue()) return Store.Failure();
                 auto Output = original_; Output.size_ = limits_.maxArchiveBytes_;
@@ -707,12 +816,17 @@ namespace hc::storage
                         base_ = Folder->FilePath("origins.zip");
                         auto Written = Edit.Value()->WriteOrigins(*base_, Context); if (!Written.HasValue()) return Unsupported(Written.Failure());
                     }
+                    sends_ = original_.size_;
                     Candidate = Folder->FilePath("added.zip"); QFile Placeholder(Candidate);
                     if (!Placeholder.open(QIODevice::WriteOnly | QIODevice::NewOnly)) return Invalid("archive-staging-placeholder");
                     Placeholder.close(); draft_ = std::move(Added); before_ = std::move(Origins);
                     auto Built = build(Candidate, Context); if (!Built.HasValue()) return Unsupported(Built.Failure());
                 }
-                auto Written = Edit.Value()->Assemble(Candidate, *writer_, original_.locator_, {true, original_.id_.revision_}, limits_.maxArchiveBytes_, Context);
+                pin_.reset();
+                const auto Last = Candidate.isEmpty() ? Stage::Rewriting : Stage::Saving;
+                if (Candidate.isEmpty()) stages_->Expect({{Last, original_.size_}});
+                stages_->Report(Last, 0, original_.size_);
+                auto Written = Edit.Value()->Assemble(Candidate, *writer_, original_.locator_, {true, original_.id_.revision_}, limits_.maxArchiveBytes_, during(Last, Context));
                 if (!Written.HasValue()) return Unsupported(Written.Failure()); if (!Written.Value()) return false;
                 output_ = std::move(Written.Value());
                 auto Described = output_->SetMetadata({{}, original_.attributes_}, Context); if (!Described.HasValue()) return Described.Failure();
@@ -720,6 +834,11 @@ namespace hc::storage
             }
             Result<Unit> prepare(std::vector<ArchiveChange> Changes, OperationContext Context)
             {
+                // The containers around this one are rewritten afterwards.
+                const auto Levels = double(root_.nesting_.size());
+                const auto Outer = PartOf(Context, 1 / Levels, 1);
+                Context = track(Levels > 1 ? PartOf(Context, 0, 1 / Levels) : Context);
+                const auto Unpin = qScopeGuard([&] { pin_.reset(); });
                 const auto Target = QString::fromStdString(original_.locator_.root_);
                 if (root_.nesting_.size() == 1 && backend_->SupportsZipxVolumeUpdate() && Target.endsWith(".zipx", Qt::CaseInsensitive)) {
                     // The volumes, the joined file and the edited candidate.
@@ -753,6 +872,7 @@ namespace hc::storage
                 }
                 const auto Edited = editOnServer(Changes, Context);
                 if (!Edited.HasValue()) return Edited.Failure(); if (Edited.Value()) return Unit{};
+                sends_ = 0;
                 if (root_.nesting_.size() == 1 && original_.locator_.kind_ == LocatorKind::Local && writer_
                     && !Context.workload_.IsAutomatic() && writer_->CanProduceContent(Context) && !stageLocally(Changes)) {
                     const auto Parent = QFileInfo(QString::fromStdString(original_.locator_.root_)).absolutePath();
@@ -775,6 +895,7 @@ namespace hc::storage
                         return output_->SetMetadata({{}, original_.attributes_}, Context);
                     }
                 }
+                sends_ = root_.nesting_.size() == 1 ? original_.size_ : 0;
                 auto Lease = prepareCandidate(std::move(Changes), Context);
                 if (!Lease.HasValue()) return Lease.Failure();
                 if (root_.nesting_.size() > 1)
@@ -789,20 +910,23 @@ namespace hc::storage
                     auto Local = LocalReader->Resolve({LocatorKind::Local, Lease.Value()->LocalPath()}, Context).get(); if (!Local.HasValue()) return Local.Failure();
                     ArchiveChange Change; Change.kind_ = ArchiveChangeKind::Put; Change.path_ = original_.locator_.nesting_.back().entry_;
                     Change.content_ = std::make_shared<ProviderContentSource>(LocalReader, Local.Value()); Change.destination_ = {true, original_.id_.revision_};
-                    auto Prepared = parent_->Prepare({std::move(Change)}, Context); if (!Prepared.HasValue()) return Prepared;
+                    auto Prepared = parent_->Prepare({std::move(Change)}, Outer); if (!Prepared.HasValue()) return Prepared;
                     const auto Fresh = native_->Stat(original_.id_, Context).get(); return Fresh.HasValue() ? Result<Unit>(Unit{}) : Result<Unit>(Fresh.Failure());
                 }
                 auto WriteContext = Context; WriteContext.expectedWriteBytes_ = uint64_t(QFileInfo(QString::fromStdString(Lease.Value()->LocalPath())).size());
                 auto Written = writer_->BeginWrite(original_.locator_, {true, original_.id_.revision_}, WriteContext); if (!Written.HasValue()) return Written.Failure();
                 output_ = std::move(Written.Value());
                 QFile File(QString::fromStdString(Lease.Value()->LocalPath())); if (!File.open(QIODevice::ReadOnly)) return Error{ErrorCategory::Unavailable, "archive-prepared-open"};
+                const auto Size = std::uint64_t(File.size()); std::uint64_t Sent = 0;
+                stages_->Report(Stage::Saving, 0, Size);
                 while (!File.atEnd())
                 {
-                    if (const auto Failure = Context.Check({"wcx"})) return *Failure;
+                    if (const auto Failure = Context.CheckOrWait({"wcx"})) return *Failure;
                     const auto Bytes = File.read(std::min(Context.maxReadBytes_, std::size_t{1024 * 1024}));
                     if (Bytes.isEmpty()) return Error{ErrorCategory::Unavailable, "archive-prepared-read"};
                     const auto Appended = output_->Append({reinterpret_cast<const std::byte*>(Bytes.data()), static_cast<std::size_t>(Bytes.size())}, Context);
                     if (!Appended.HasValue()) return Appended;
+                    Sent += std::uint64_t(Bytes.size()); stages_->Report(Stage::Saving, Sent, Size);
                 }
                 File.close(); Lease.Value().reset();
                 const auto Fresh = native_->Stat(original_.id_, Context).get(); if (!Fresh.HasValue()) return Fresh.Failure();
@@ -821,6 +945,10 @@ namespace hc::storage
             QString single_;
             // build() starts from this archive, or from none, instead of the original.
             std::optional<QString> base_;
+            std::shared_ptr<StageProgress> stages_ = std::make_shared<StageProgress>(nullptr);
+            // Bytes which go to the archive's own folder after build().
+            std::uint64_t sends_ = 0;
+            std::shared_ptr<IReadStream> pin_;
             std::unique_ptr<IWriteSession> output_;
             std::unique_ptr<IArchiveMutationSession> parent_;
             std::map<std::string, DraftEntry> draft_, before_;

@@ -38,6 +38,11 @@ namespace hc::plugins
         case WireKind::StreamSeek: case WireKind::StreamClose: case WireKind::StreamData: case WireKind::ArchiveUpdateBinary:
         case WireKind::SessionPause: return true; default: return false; }
     }
+    bool CanPauseCommand(WireKind Kind, bool BatchExtraction)
+    {
+        return Kind == WireKind::ArchiveUpdateApply || Kind == WireKind::ArchiveNext
+            || (Kind == WireKind::ArchiveExtract && BatchExtraction);
+    }
     Result<std::vector<std::byte>> EncodeHeader(const WireHeader& Header)
     {
         if (Header.version_ != ProtocolVersion{1, 0} && Header.version_ != ProtocolVersion{2, 0}) return Invalid("host-wire-version");

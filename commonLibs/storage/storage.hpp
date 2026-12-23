@@ -15,6 +15,7 @@
 #include <stop_token>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <type_traits>
 #include <utility>
 #include <variant>
@@ -253,6 +254,11 @@ namespace hc::storage
             std::optional<std::uint64_t> bytesTotal_;
             std::string currentItem_;
             bool verifying_ = false;
+            // A change made of several byte-counted stages. bytesDone_ and
+            // bytesTotal_ describe the stage, work the share of all of them.
+            enum class Stage { None, Inputs, Original, Rewriting, Verifying, Saving };
+            Stage stage_ = Stage::None;
+            std::optional<std::uint64_t> workDone_, workTotal_;
         };
         // Structured work progress for providers that know their input totals.
         std::function<void(const Progress&)> reportProgress_;
@@ -268,6 +274,17 @@ namespace hc::storage
             if (std::chrono::steady_clock::now() >= deadline_)
                 return Error{ErrorCategory::Unavailable, "deadline-exceeded", Provider, {}, true, "retry"};
             return {};
+        }
+        // For long loops between bounded I/O units: a paused job stops working
+        // here, while its cancellation and deadline stay effective.
+        std::optional<Error> CheckOrWait(const ProviderId& Provider) const
+        {
+            while (pauseRequested_ && pauseRequested_())
+            {
+                if (auto Stop = Check(Provider)) return Stop;
+                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            }
+            return Check(Provider);
         }
     };
 

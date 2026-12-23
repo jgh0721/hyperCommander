@@ -39,8 +39,10 @@ namespace hc::operations
                 if (const auto Failure = Context.operation_.Check({})) return failed(*Failure);
                 if (phase_ == Phase::Copy)
                 {
+                    if (Context.publishProgress_)
+                        Context.publishProgress_ = [this, Publish = Context.publishProgress_](JobProgress Progress) { shareBar(Progress); Publish(Progress); };
                     auto Step = copy_->Advance(Context);
-                    if (Step.progress_) copiedProgress_ = *Step.progress_;
+                    if (Step.progress_) { shareBar(*Step.progress_); copiedProgress_ = *Step.progress_; }
                     if (Step.item_)
                     {
                         if (Step.item_->source_)
@@ -65,7 +67,7 @@ namespace hc::operations
                     }
                     return Step;
                 }
-                if (phase_ == Phase::PlanRemoval) return planRemoval(Context.operation_);
+                if (phase_ == Phase::PlanRemoval) { report(Context); return planRemoval(Context.operation_); }
                 if (phase_ == Phase::PreservedReport) return reportNative(false, true);
                 if (phase_ == Phase::NativeCheck)
                 {
@@ -118,6 +120,29 @@ namespace hc::operations
                 Step.progress_ = copiedProgress_; Step.progress_->phase_ = JobPhase::RemovingSource;
                 if (Item.outcome_.source_) Step.progress_->source_ = Serialize(Item.outcome_.source_->locator_);
                 Step.progress_->destination_ = Item.destination_.empty() ? copiedProgress_.destination_ : Item.destination_; return Step;
+            }
+            // Removing the items from an archive rewrites it. That is the second
+            // half of the bar.
+            void shareBar(JobProgress& Progress) const
+            {
+                if (!request_.sourceArchive_) return;
+                if (!Progress.workTotal_ && Progress.bytesTotal_.value_or(0)) { Progress.workDone_ = Progress.bytesDone_; Progress.workTotal_ = Progress.bytesTotal_; }
+                if (Progress.workTotal_) *Progress.workTotal_ *= 2;
+            }
+            void report(JobStepContext& Context) const
+            {
+                if (!Context.publishProgress_ || !request_.sourceArchive_) return;
+                Context.operation_.reportProgress_ = [Base = copiedProgress_, Publish = Context.publishProgress_](const OperationContext::Progress& Value) {
+                    auto Shown = Base; Shown.phase_ = JobPhase::RemovingSource;
+                    Shown.bytesDone_ = Value.bytesDone_; Shown.bytesTotal_ = Value.bytesTotal_;
+                    if (Value.workTotal_.value_or(0))
+                    {
+                        const auto Half = Base.workTotal_ ? *Base.workTotal_ / 2 : *Value.workTotal_;
+                        Shown.workTotal_ = Half * 2;
+                        Shown.workDone_ = Half + std::uint64_t(double(Half) * double(Value.workDone_.value_or(0)) / double(*Value.workTotal_));
+                    }
+                    Publish(Shown);
+                };
             }
             JobStep removalFailure(Error Failure)
             {

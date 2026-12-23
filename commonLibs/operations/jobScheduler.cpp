@@ -956,7 +956,11 @@ namespace hc::operations
                         if (!Value->result_.outcomes_ || Value->result_.items_.size() < 200) Value->result_.items_.push_back(std::move(Item));
                     }
                 }
-                try { auto Finalized = Value->task_->Finalize(Terminal); Cleanup.insert(Cleanup.end(), Finalized.begin(), Finalized.end()); }
+                try {
+                    Value->task_->finalizeProgress_ = [&](const JobProgress& Progress) {
+                        std::lock_guard Lock(Shared->mutex_); Value->result_.snapshot_.progress_ = Progress;
+                    };
+                    auto Finalized = Value->task_->Finalize(Terminal); Cleanup.insert(Cleanup.end(), Finalized.begin(), Finalized.end()); }
                 catch (...) { Cleanup.push_back({ErrorCategory::Internal, "cleanup-exception"}); }
                 if (Value->result_.outcomes_) {
                     try {

@@ -60,7 +60,7 @@ public:
         if (Effects.progress_ && Effects.progress_->plannedItems_) *Effects.progress_->plannedItems_ += parentOutcomes_;
         return Effects;
     }
-    std::vector<storage::Error> Finalize(JobState State) override { return inner_->Finalize(State); }
+    std::vector<storage::Error> Finalize(JobState State) override { inner_->finalizeProgress_ = finalizeProgress_; return inner_->Finalize(State); }
     static storage::Locator ParentOf(storage::Locator At) {
         auto& Path = At.root_;
         while (Path.size() > 3 && (Path.back() == '/' || Path.back() == '\\')) Path.pop_back();

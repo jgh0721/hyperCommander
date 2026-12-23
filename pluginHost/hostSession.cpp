@@ -125,8 +125,9 @@ namespace hc::plugins
         if ((Kind == WireKind::MetadataWrite) != (Job->request_.value("op") == "tag.writeCopy"))
             return Fail(HostError("tag-write-command"));
         if (Job->request_.contains("initialPause")) {
-            if (Kind != WireKind::ArchiveExtract || !Job->request_["indices"].isArray() || !Job->request_["output"].isString()
-                || Job->request_["initialPause"] != QJsonValue(true)) return Fail(HostError("session-pause-request"));
+            // value(), because operator[] would add the missing keys to the request.
+            if (!CanPauseCommand(Kind, Job->request_.value("indices").isArray() && Job->request_.value("output").isString())
+                || Job->request_.value("initialPause") != QJsonValue(true)) return Fail(HostError("session-pause-request"));
             Job->paused_ = true; Job->request_.remove("initialPause");
         }
         Job->binary_ = std::move(Decoded.Value().second); Job->context_ = std::move(Context.Value());

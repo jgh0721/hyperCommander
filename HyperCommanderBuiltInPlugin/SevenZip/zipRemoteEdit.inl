@@ -164,7 +164,7 @@ public:
         };
         const auto Unit = qsizetype(std::min<size_t>(Context.maxReadBytes_, 1024 * 1024)); uint64_t Total = 0;
         for (const auto& Piece : Pieces) for (uint64_t Done = 0; Done < Piece.size_;) {
-            if (const auto Stop = Context.Check({"7zip"})) return *Stop;
+            if (const auto Stop = Context.CheckOrWait({"7zip"})) return *Stop;
             uint64_t Bytes = 0;
             if (Piece.from_ == From::Server) {
                 auto Step = Session.Value()->AppendFromServer(*key_, Piece.offset_ + Done, Piece.size_ - Done, Context); if (!Step.HasValue()) return Step.Failure();

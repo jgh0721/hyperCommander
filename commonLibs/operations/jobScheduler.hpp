@@ -37,7 +37,8 @@ namespace hc::operations
         RenameUndo, RenameRedo, RenameResume, RenameRestore, MakeFile, MakeDirectory, SecurityChange, SecurityRestore, MakeLink, MediaConvert };
     enum class JobPhase { None, Preparing, Copying, Verifying, RemovingSource, PreparingInputs, BuildingArchive,
         SavingOutput, RewritingArchive, Committing, Inspecting, TemporaryNames, ApplyingNames, RestoringNames,
-        Creating, BackingUpSecurity, ApplyingSecurity, RestoringSecurity, Deleting, Converting };
+        Creating, BackingUpSecurity, ApplyingSecurity, RestoringSecurity, Deleting, Converting,
+        PreparingArchiveInputs, ReadingArchive };
     struct JobProgress
     {
         std::uint64_t bytesDone_ = 0;
@@ -57,6 +58,9 @@ namespace hc::operations
         std::optional<std::uint64_t> mediaDoneUs_, mediaTotalUs_;
         double mediaSpeed_ = 0;
         std::string mediaEncoding_;
+        // One unit for a job of several stages. Never decreases within a job;
+        // bytesDone_ and bytesTotal_ then describe the current stage only.
+        std::optional<std::uint64_t> workDone_, workTotal_;
     };
     struct ItemOutcome
     {
@@ -203,6 +207,9 @@ namespace hc::operations
         // cancellation that skips Advance. Stop that work first, then return
         // every completed effect so the result ledger never omits one.
         virtual CompletedEffects TakeCompletedEffects() { return {}; }
+        // Set by the owner before Finalize. A task which restores many items
+        // there can report how far it is; wrappers hand it to the inner task.
+        std::function<void(const JobProgress&)> finalizeProgress_;
         // Called once, including for never-started and failed tasks, outside locks.
         // Cleanup must not inherit user cancellation; report every failed cleanup.
         virtual std::vector<Error> Finalize(JobState State) = 0;

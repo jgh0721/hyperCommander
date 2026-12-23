@@ -44,6 +44,7 @@ public:
     CompletedEffects TakeCompletedEffects() override { return inner_ ? inner_->TakeCompletedEffects() : CompletedEffects{}; }
     std::vector<storage::Error> Finalize(JobState State) override
     {
+        if (inner_) inner_->finalizeProgress_ = finalizeProgress_;
         auto Errors = inner_ ? inner_->Finalize(State) : std::vector<storage::Error>{};
         inner_.reset(); selection_.reset(); entries_.clear(); build_ = {}; return Errors;
     }

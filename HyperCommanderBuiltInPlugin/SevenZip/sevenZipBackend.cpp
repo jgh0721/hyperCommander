@@ -440,15 +440,17 @@ private:
 };
 class ExtractCallback final : public IArchiveExtractCallback, public ICryptoGetTextPassword {
 public:
-    ExtractCallback(std::shared_ptr<State> State, Output* Output, UInt32 Index) : state_(std::move(State)), output_(Output), index_(Index) {}
+    // Report: the call covers the whole archive, so its totals mean something to the caller.
+    ExtractCallback(std::shared_ptr<State> State, Output* Output, UInt32 Index, bool Report = false)
+        : state_(std::move(State)), output_(Output), index_(Index), report_(Report) {}
     HC_COM_REFS;
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID Id, void** Value) noexcept override {
         *Value = nullptr; if (Id == IID_IUnknown || Id == IID_IArchiveExtractCallback || Id == IID_IProgress) *Value = static_cast<IArchiveExtractCallback*>(this);
         else if (Id == IID_ICryptoGetTextPassword) *Value = static_cast<ICryptoGetTextPassword*>(this);
         if (!*Value) return E_NOINTERFACE; AddRef(); return S_OK;
     }
-    HRESULT STDMETHODCALLTYPE SetTotal(UInt64) noexcept override { return state_->Check(); }
-    HRESULT STDMETHODCALLTYPE SetCompleted(const UInt64* Done) noexcept override { return state_->Check(Done ? *Done : 0); }
+    HRESULT STDMETHODCALLTYPE SetTotal(UInt64 Total) noexcept override { total_ = Total; return report(0); }
+    HRESULT STDMETHODCALLTYPE SetCompleted(const UInt64* Done) noexcept override { return report(Done ? *Done : 0); }
     HRESULT STDMETHODCALLTYPE CryptoGetTextPassword(BSTR* Value) noexcept override { return state_->Password(Value); }
     HRESULT STDMETHODCALLTYPE GetStream(UInt32 Index, ISequentialOutStream** Stream, Int32 Mode) noexcept override {
         *Stream = nullptr;
@@ -462,7 +464,16 @@ public:
             ? ErrorCategory::AccessDenied : Code == NArchive::NExtract::NOperationResult::kUnsupportedMethod ? ErrorCategory::Unsupported : ErrorCategory::Unavailable));
     }
 private:
-    std::shared_ptr<State> state_; Output* output_; UInt32 index_;
+    HRESULT report(uint64_t Done) noexcept {
+        try {
+            if (report_ && total_ && state_->context_.reportProgress_) {
+                OperationContext::Progress Progress; Progress.bytesDone_ = Done; Progress.bytesTotal_ = total_; Progress.verifying_ = true;
+                state_->context_.reportProgress_(Progress);
+            }
+            return state_->Check(Done);
+        } catch (...) { return E_ABORT; }
+    }
+    std::shared_ptr<State> state_; Output* output_; UInt32 index_; bool report_; std::atomic<uint64_t> total_ = 0;
 };
 class BulkExtractCallback final : public IArchiveExtractCallback, public ICryptoGetTextPassword {
 public:
@@ -667,7 +678,7 @@ public:
             for (UInt32 Index = 0; Index < archive_->count_; ++Index) { auto H = archive_->Header(Index); if (!H.HasValue()) return H.Failure(); Encrypted |= H.Value().encrypted_; }
             for (;;) {
                 HRESULT Code;
-                { Com<ExtractCallback> Callback{new ExtractCallback(archive_->state_, nullptr, UINT32_MAX)};
+                { Com<ExtractCallback> Callback{new ExtractCallback(archive_->state_, nullptr, UINT32_MAX, true)};
                   Code = archive_->archive_->Extract(nullptr, UINT32_MAX, 1, Callback.value_); }
                 if (Code == S_OK && !archive_->state_->error_) break;
                 const auto Error = archive_->state_->Result(Code);

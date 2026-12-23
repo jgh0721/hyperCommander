@@ -19,6 +19,8 @@ namespace hc::plugins
     bool IsViewerCommand(WireKind Kind);
     bool IsDataCommand(WireKind Kind);
     bool IsSessionCommand(WireKind Kind);
+    // Long archive work which reports often enough to stop between two reports.
+    bool CanPauseCommand(WireKind Kind, bool BatchExtraction);
     constexpr std::size_t WireHeaderBytes = 24;
     constexpr std::uint32_t WirePayloadLimit = 1024 * 1024;
     struct WireHeader

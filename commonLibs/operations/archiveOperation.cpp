@@ -1,4 +1,5 @@
 ﻿#include "archiveOperation.hpp"
+#include "../storage/archiveDiscovery.hpp"
 #include "../storage/materializedContent.hpp"
 #include "selectionPlan.hpp"
 #include <set>
@@ -31,6 +32,8 @@ namespace hc::operations
                         pending_.push_back({Source, request_.operation_ == FileOperation::Rename ? Destination : Child(Destination, Source.entry_.name_)});
                 }
                 if (request_.operation_ == FileOperation::MakeDirectory) pending_.push_back({{}, Destination});
+                // Copying folders discovers more items while planning.
+                if (request_.operation_ != FileOperation::Copy) planned_ = pending_.size();
             }
             JobStep Advance(JobStepContext Context) override
             {
@@ -63,10 +66,16 @@ namespace hc::operations
                 {
                     if (!changes_.empty() || (request_.beginRemoval_ && !outcomes_.empty()))
                     {
+                        report(Context);
+                        // Members which come from another archive are read next.
+                        if (!request_.beginRemoval_) for (const auto& Reader : sourceReaders_) pin(Reader, Context.operation_);
                         auto Opened = request_.begin_(Context.operation_); if (!Opened.HasValue()) return failed(Opened.Failure());
                         batch_ = std::move(Opened.Value());
                         if (!batch_) return failed({ErrorCategory::Internal, "archive-batch-required"});
-                        const auto Prepared = prepareBatch(Context.operation_); if (!Prepared.HasValue()) return failed(Prepared.Failure());
+                        const auto Prepared = prepareBatch(Context.operation_); pins_.clear(); if (!Prepared.HasValue()) return failed(Prepared.Failure());
+                        // Only the replacement of the original is left.
+                        std::lock_guard Lock(workMutex_);
+                        if (workTotal_) workDone_ = std::max(workDone_.value_or(0), std::uint64_t(double(*workTotal_) * 0.99));
                     }
                     phase_ = Phase::Commit;
                     auto Step = progress(); Step.next_ = JobState::Committing; return Step;
@@ -103,7 +112,7 @@ namespace hc::operations
             }
             std::vector<Error> Finalize(JobState) override
             {
-                cursor_.reset();
+                cursor_.reset(); pins_.clear();
                 if (batch_) { const auto Errors = batch_->Abort(); cleanup_.insert(cleanup_.end(), Errors.begin(), Errors.end()); batch_.reset(); }
                 return cleanup_;
             }
@@ -126,9 +135,47 @@ namespace hc::operations
                 if (!Target.nesting_.empty()) Target.nesting_.back().entry_ = current_.destination_;
                 else if (!current_.destination_.empty()) Target.nesting_.push_back({"wcx", current_.destination_});
                 if (request_.operation_ != FileOperation::Delete) Step.progress_->destination_ = Serialize(Target);
-                Step.progress_->phase_ = phase_ == Phase::Plan || phase_ == Phase::Conflict || phase_ == Phase::Confirm
-                    ? JobPhase::Preparing : phase_ == Phase::Prepare ? JobPhase::RewritingArchive : JobPhase::Committing;
+                // Prepare starts by reading the list again; its stages report themselves.
+                Step.progress_->phase_ = phase_ == Phase::Commit || phase_ == Phase::Report ? JobPhase::Committing : JobPhase::Preparing;
+                Step.progress_->plannedItems_ = planned_;
+                if (phase_ == Phase::Plan && planned_)
+                { Step.progress_->phaseItemsDone_ = std::min<std::uint64_t>(seen_.size(), *planned_); Step.progress_->phaseItemsTotal_ = planned_; }
+                std::lock_guard Lock(workMutex_);
+                Step.progress_->workDone_ = workDone_; Step.progress_->workTotal_ = workTotal_;
                 return Step;
+            }
+            // The session prepares in one long call. Publish its stages meanwhile.
+            void report(JobStepContext& Context)
+            {
+                if (!Context.publishProgress_) return;
+                auto Base = *progress().progress_;
+                // One item does not stand for a change of several items.
+                if (outcomes_.size() > 1) { Base.currentItem_.clear(); Base.source_.clear(); Base.destination_.clear(); }
+                Context.operation_.reportProgress_ = [this, Base = std::move(Base), Publish = Context.publishProgress_](const OperationContext::Progress& Value) {
+                    using Stage = OperationContext::Progress::Stage;
+                    auto Shown = Base;
+                    Shown.bytesDone_ = Value.bytesDone_; Shown.bytesTotal_ = Value.bytesTotal_;
+                    if (!Value.currentItem_.empty()) Shown.currentItem_ = Value.currentItem_;
+                    Shown.phase_ = Value.stage_ == Stage::Inputs ? JobPhase::PreparingArchiveInputs : Value.stage_ == Stage::Original ? JobPhase::ReadingArchive
+                        : Value.stage_ == Stage::Verifying ? JobPhase::Verifying : Value.stage_ == Stage::Saving ? JobPhase::SavingOutput : JobPhase::RewritingArchive;
+                    {
+                        std::lock_guard Lock(workMutex_);
+                        if (Value.workTotal_) { workDone_ = Value.workDone_; workTotal_ = Value.workTotal_; }
+                        Shown.workDone_ = workDone_; Shown.workTotal_ = workTotal_;
+                    }
+                    Publish(Shown);
+                };
+            }
+            // Planning asks an archive about every item, and each question opens
+            // it again unless the container is pinned. Never held while the job
+            // waits for an answer or replaces the archive. Without a pin the
+            // ordinary checks apply and report their own errors.
+            void pin(const std::shared_ptr<IStorageProvider>& Reader, OperationContext Context)
+            {
+                if (!Reader || pins_.contains(Reader.get())) return;
+                auto& Pin = pins_[Reader.get()];
+                if (auto* Archive = dynamic_cast<IArchiveDiscovery*>(Reader.get()))
+                    if (auto Opened = Archive->PinForDiscovery(Context); Opened.HasValue()) Pin = std::move(Opened.Value());
             }
             JobStep skip()
             {
@@ -181,7 +228,7 @@ namespace hc::operations
                 }
                 if (pending_.empty())
                 {
-                    phase_ = Phase::Prepare;
+                    phase_ = Phase::Prepare; pins_.clear(); planned_ = seen_.size() + (request_.operation_ == FileOperation::MakeDirectory ? 1 : 0);
                     if (request_.operation_ == FileOperation::Delete && request_.confirmDelete_)
                     {
                         phase_ = Phase::Confirm; auto Step = progress(); Step.next_ = JobState::WaitingForUser;
@@ -191,6 +238,8 @@ namespace hc::operations
                     return progress();
                 }
                 current_ = std::move(pending_.front()); pending_.pop_front();
+                pin(request_.reader_, Context); pin(current_.source_.reader_, Context);
+                if (current_.source_.reader_ && current_.source_.reader_ != request_.reader_) sourceReaders_.insert(current_.source_.reader_);
                 if (current_.depth_ > request_.limits_.maxDepth_ || seen_.size() >= request_.limits_.maxEntries_)
                     return failed({ErrorCategory::BudgetExceeded, "archive-operation-tree-budget"});
                 if (current_.source_.reader_)
@@ -240,7 +289,7 @@ namespace hc::operations
                     if (request_.operation_ == FileOperation::Copy && request_.conflict_ == ConflictPolicy::Skip)
                     { return skip(); }
                     if (replaceAllowed_ && request_.conflict_ == ConflictPolicy::Replace) return accept(Context);
-                    phase_ = Phase::Conflict; auto Step = progress(); Step.next_ = JobState::WaitingForUser;
+                    phase_ = Phase::Conflict; pins_.clear(); auto Step = progress(); Step.next_ = JobState::WaitingForUser;
                     Step.interaction_ = InteractionRequest{"", InteractionKind::Overwrite, "archive-destination-exists", {InteractionChoice::Rename, InteractionChoice::Cancel}, Existing.Value().id_};
                     if (request_.operation_ == FileOperation::Copy) Step.interaction_->choices_.push_back(InteractionChoice::Skip);
                     if (replaceAllowed_) Step.interaction_->choices_.push_back(InteractionChoice::Replace);
@@ -280,6 +329,10 @@ namespace hc::operations
             DestinationExpectation expected_;
             std::unique_ptr<IArchiveMutationSession> batch_;
             std::vector<Error> cleanup_;
+            std::map<IStorageProvider*, std::shared_ptr<IReadStream>> pins_;
+            std::set<std::shared_ptr<IStorageProvider>> sourceReaders_;
+            std::optional<std::uint64_t> planned_, workDone_, workTotal_;
+            mutable std::mutex workMutex_;
             std::uint64_t inputBytes_ = 0;
             std::size_t reported_ = 0;
             bool replaceAllowed_ = false, committed_ = false;

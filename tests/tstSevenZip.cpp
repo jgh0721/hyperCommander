@@ -1536,6 +1536,51 @@ private slots:
             QCOMPARE(Read(Output.filePath("2.bin")), QByteArray(8192, 'c'));
         }
     }
+    void archiveCallPause_data()
+    {
+        QTest::addColumn<QString>("Suffix"); QTest::addColumn<bool>("Write"); QTest::addColumn<bool>("Cancel");
+        for (const QString Suffix : {"zip", "7z"}) for (const bool Write : {false, true}) for (const bool Cancel : {false, true})
+            QTest::addRow("%s-%s-%s", qPrintable(Suffix), Write ? "write" : "check", Cancel ? "cancel" : "resume") << Suffix << Write << Cancel;
+    }
+    void archiveCallPause()
+    {
+        // The rewrite is one ArchiveUpdateApply, the check of its result one ArchiveNext.
+        QFETCH(QString, Suffix); QFETCH(bool, Write); QFETCH(bool, Cancel); QTemporaryDir Input; QVERIFY(Input.isValid());
+        auto Options = BuiltinSevenZipOptions(); Options.limits_.noProgressMs_ = 1000; Options.limits_.requestMs_ = 3000;
+        auto Backend = MakeApprovedWcxBackend(Options);
+        std::vector<std::string> Names; QByteArray Data(48 * 1024 * 1024, 'v');
+        for (int I = 0; I < 4; ++I) { Names.push_back("member-" + std::to_string(I)); QVERIFY(Put(Input.filePath(QString::fromStdString(Names.back())), Data)); }
+        const auto Archive = Input.filePath("verified." + Suffix);
+        ArchiveUpdate Create{Archive.toStdString(), Input.path().toStdString(), Names}; Create.creation_ = ArchiveCreationOptions{0, false};
+        QVERIFY(Backend->Update(std::move(Create), {}).HasValue());
+        std::atomic<bool> Paused = true; std::stop_source Stop; std::mutex Mutex; std::vector<OperationContext::Progress> Reports; OperationContext Context;
+        Context.pauseRequested_ = [&] { return Paused.load(); }; Context.stopToken_ = Stop.get_token();
+        Context.reportProgress_ = [&](const OperationContext::Progress& Value) { std::lock_guard Lock(Mutex); Reports.push_back(Value); };
+        QVERIFY(Put(Input.filePath("renamed"), Data)); std::size_t Seen = 0;
+        auto Listed = Backend->Enumerate(Archive.toStdString(), true, Context); QVERIFY(Listed.HasValue()); if (Write) Listed.Value().reset();
+        auto Future = std::async(std::launch::async, [&]() -> Result<Unit> {
+            if (Write) {
+                ArchiveUpdate Change{Archive.toStdString(), Input.path().toStdString(), {"renamed"}, {"member-0"}};
+                return Backend->Update(std::move(Change), Context);
+            }
+            auto Page = Listed.Value()->Next(64, Context); if (!Page.HasValue()) return Page.Failure();
+            Seen = Page.Value().entries_.size(); return Unit{};
+        });
+        const auto Unblock = qScopeGuard([&] { Paused = false; Stop.request_stop(); });
+        QTest::qWait(2500);
+        QVERIFY(Future.wait_for(std::chrono::milliseconds(0)) != std::future_status::ready);
+        if (Cancel) Stop.request_stop(); else Paused = false;
+        QVERIFY(Future.wait_for(std::chrono::seconds(20)) == std::future_status::ready);
+        const auto Done = Future.get();
+        if (Cancel) { QVERIFY(!Done.HasValue()); QCOMPARE(Done.Failure().category_, ErrorCategory::Cancelled); return; }
+        QVERIFY2(Done.HasValue(), Done.HasValue() ? "" : Done.Failure().code_.c_str()); if (!Write) QCOMPARE(Seen, Names.size());
+        std::lock_guard Lock(Mutex); std::uint64_t Last = 0; bool Partial = false, Verifying = false;
+        for (const auto& Report : Reports) if (Report.bytesTotal_) {
+            if (std::exchange(Verifying, Report.verifying_) != Report.verifying_) Last = 0;
+            QVERIFY(Report.bytesDone_ >= Last && Report.bytesDone_ <= *Report.bytesTotal_); Last = Report.bytesDone_; Partial |= Last > 0 && Last < *Report.bytesTotal_;
+        }
+        QVERIFY2(Partial, qPrintable(QString::number(Reports.size())));
+    }
     void selectedDirectExtraction()
     {
         QTemporaryDir Input, Output; QVERIFY(Input.isValid() && Output.isValid());
@@ -2185,6 +2230,109 @@ private slots:
             QCOMPARE(Read(Output), Expected.at(Header.name_));
         }
         QCOMPARE(Checked, Expected.size());
+    }
+    void archiveChangeProgress_data() {
+        QTest::addColumn<QString>("Suffix"); QTest::addColumn<bool>("Server"); QTest::addColumn<QString>("Change"); QTest::addColumn<QString>("Control");
+        for (const QString Suffix : {"zip", "7z"}) for (const QString Change : {"rename", "delete", "add"})
+            QTest::addRow("%s-%s", qPrintable(Suffix), qPrintable(Change)) << Suffix << false << Change << QString();
+        QTest::newRow("server-zip-rename") << QString("zip") << true << QString("rename") << QString();
+        QTest::newRow("server-zip-add") << QString("zip") << true << QString("add") << QString();
+        for (const QString Suffix : {"zip", "7z"}) for (const QString Control : {"pause", "cancel"})
+            QTest::addRow("%s-%s", qPrintable(Suffix), qPrintable(Control)) << Suffix << false << QString("rename") << Control;
+    }
+    void archiveChangeProgress() {
+        using namespace hc::operations;
+        QFETCH(QString, Suffix); QFETCH(bool, Server); QFETCH(QString, Change); QFETCH(QString, Control);
+        QTemporaryDir Directory; QVERIFY(Directory.isValid());
+        const auto Work = Directory.filePath("work"), Store = Directory.filePath("store"); QVERIFY(QDir().mkpath(Work) && QDir().mkpath(Store));
+        constexpr int Count = 6, Size = 12 * 1024 * 1024;
+        QByteArray Data(Size, Qt::Uninitialized);
+        QRandomGenerator Random(7); for (int I = 0; I + 4 <= Size; I += 4) { const auto Value = Random.generate(); std::memcpy(Data.data() + I, &Value, 4); }
+        std::vector<std::string> Names;
+        for (int I = 0; I < Count; ++I) { Data[0] = char('a' + I); Names.push_back("part-" + std::to_string(I)); QVERIFY(Put(Work + "/" + QString::fromStdString(Names.back()), Data)); }
+        const auto Local = Store + "/change." + Suffix;
+        auto Options = BuiltinSevenZipOptions();
+        // Longer than a pause below: only the pause itself keeps the watchdog away.
+        Options.limits_.noProgressMs_ = 1500;
+        const auto Backend = MakeApprovedWcxBackend(Options);
+        ArchiveUpdate Create{Local.toStdString(), Work.toStdString(), Names}; Create.creation_ = ArchiveCreationOptions{0, false};
+        QVERIFY(Backend->Update(std::move(Create), {}).HasValue());
+        const auto Original = Read(Local);
+        auto Path = QDir::toNativeSeparators(Local);
+        if (Server) {
+            Path = "\\\\localhost\\" + Path.left(1) + "$" + Path.mid(2);
+            if (!QFileInfo::exists(Path)) QSKIP("The administrative share is unavailable");
+        }
+        Locator Root{LocatorKind::Archive, Path.toStdString(), {{"wcx", "/"}}};
+        const auto Reader = MakeWcxReadProvider({}, Root, Work.toStdString(), Backend);
+        ArchiveOperationRequest Request; Request.archive_ = Request.destination_ = Root; Request.reader_ = Reader;
+        Request.begin_ = [Root, Reader, Backend, Work](OperationContext Context) { return BeginWcxMutation({}, Root, Reader, Work.toStdString(), {}, Context, {}, Backend); };
+        if (Change == "add") {
+            Request.operation_ = hc::operations::FileOperation::Copy;
+            QVERIFY(Put(Directory.filePath("new.bin"), Data));
+            const auto Native = MakeNativeReadProvider(LocatorKind::Local);
+            const auto Entry = Native->Resolve({LocatorKind::Local, Directory.filePath("new.bin").toStdString()}, {}).get(); QVERIFY(Entry.HasValue());
+            Request.sources_.push_back({Entry.Value(), Native, {}});
+        }
+        else {
+            Request.operation_ = Change == "delete" ? hc::operations::FileOperation::Delete : hc::operations::FileOperation::Rename; Request.confirmDelete_ = false;
+            for (int I = 0; I < 2; ++I) {
+                auto At = Root; At.nesting_.back().entry_ = "/" + Names[I];
+                const auto Entry = Reader->Resolve(At, {}).get(); QVERIFY(Entry.HasValue()); Request.sources_.push_back({Entry.Value(), Reader, {}});
+                if (Change == "rename") Request.renameNames_.push_back("renamed-" + std::to_string(I));
+            }
+        }
+        JobScheduler Scheduler(std::make_shared<hc::commands::EventHub>());
+        // As the job window submits it: the task runs on its own thread and publishes meanwhile.
+        OperationContext Interactive; Interactive.providerInteractions_ = true;
+        const auto Started = SubmitArchiveOperation(Scheduler, std::move(Request), Interactive); QVERIFY(Started.HasValue());
+        const auto Id = Started.Value().id_; const auto& Completion = Started.Value().completion_;
+        const auto Finished = [&] { return Completion.wait_for(std::chrono::milliseconds(1)) == std::future_status::ready; };
+        const auto Share = [](const JobProgress& Progress) { return Progress.workTotal_ ? double(Progress.workDone_.value_or(0)) / double(*Progress.workTotal_) : 0; };
+        QStringList Trace; std::vector<JobPhase> Phases; double Last = 0, Largest = 0; bool Partial = false, Controlled = false; JobPhase Counted = JobPhase::None; std::uint64_t Bytes = 0;
+        QElapsedTimer Clock; Clock.start();
+        while (!Finished() && Clock.elapsed() < 90000) {
+            const auto Snapshot = Scheduler.Snapshot(Id).Value(); const auto& Progress = Snapshot.progress_;
+            if (IsTerminal(Snapshot.state_)) continue;
+            if (Phases.empty() || Phases.back() != Progress.phase_) { Phases.push_back(Progress.phase_); Trace.append(QString("%1@%2%").arg(int(Progress.phase_)).arg(int(100 * Share(Progress)))); }
+            QVERIFY2(Share(Progress) >= Last, qPrintable(QString("%1 after %2").arg(Share(Progress)).arg(Last)));
+            QVERIFY2(Share(Progress) < 0.9901, qPrintable(QString::number(Share(Progress))));
+            Last = Share(Progress); Largest = std::max(Largest, Last);
+            if (Progress.bytesTotal_) {
+                QVERIFY2(Progress.bytesDone_ <= *Progress.bytesTotal_, qPrintable(QString("%1 of %2 in %3").arg(Progress.bytesDone_).arg(*Progress.bytesTotal_).arg(int(Progress.phase_))));
+                // New members are checked by the writer and then with the whole archive.
+                if (Counted == Progress.phase_ && Counted != JobPhase::Verifying) QVERIFY(Progress.bytesDone_ >= Bytes);
+                Counted = Progress.phase_; Bytes = Progress.bytesDone_;
+                Partial |= Progress.bytesDone_ > 0 && Progress.bytesDone_ < *Progress.bytesTotal_;
+            }
+            // The copy of the original is always seen; the stages after it can be shorter than a report.
+            const auto Stage = Progress.phase_;
+            if (!Control.isEmpty() && !Controlled && (Stage == JobPhase::ReadingArchive || Stage == JobPhase::RewritingArchive)) {
+                Controlled = true;
+                if (Control == "cancel") { QVERIFY(Scheduler.Cancel(Id).HasValue()); continue; }
+                QVERIFY(Scheduler.Pause(Id, true).HasValue());
+                QTest::qWait(700); const auto Before = Scheduler.Snapshot(Id).Value().progress_;
+                QTest::qWait(2500); const auto After = Scheduler.Snapshot(Id).Value().progress_;
+                QVERIFY(!Finished());
+                QCOMPARE(After.phase_, Stage); QCOMPARE(After.bytesDone_, Before.bytesDone_); QCOMPARE(After.workDone_, Before.workDone_);
+                QVERIFY(Scheduler.Pause(Id, false).HasValue());
+            }
+        }
+        QVERIFY(Finished()); const auto Result = Completion.get(); qInfo().noquote() << Trace.join(' ') << "largest" << Largest;
+        QCOMPARE(Controlled, !Control.isEmpty());
+        QCOMPARE(QDir(Store).entryList(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden | QDir::System), QStringList{QFileInfo(Local).fileName()});
+        if (Control == "cancel") { QCOMPARE(Result.snapshot_.state_, JobState::Cancelled); QVERIFY(Read(Local) == Original); return; }
+        QVERIFY2(Result.snapshot_.state_ == JobState::Completed, Result.snapshot_.error_ ? Result.snapshot_.error_->code_.c_str() : "");
+        QVERIFY(Partial); QVERIFY2(Largest > 0.98, qPrintable(QString::number(Largest)));
+        // Every stage appears once, in the order of the work.
+        const std::vector<JobPhase> Order{JobPhase::None, JobPhase::Preparing, JobPhase::PreparingArchiveInputs, JobPhase::ReadingArchive,
+            JobPhase::RewritingArchive, JobPhase::Verifying, JobPhase::SavingOutput, JobPhase::Committing};
+        auto At = Order.begin();
+        for (const auto Phase : Phases) {
+            const auto Found = std::find(At, Order.end(), Phase);
+            QVERIFY2(Found != Order.end(), qPrintable(QString("phase %1").arg(int(Phase)))); At = Found;
+        }
+        QVERIFY(Read(Local) != Original);
     }
     void metadataRenameAndReplacement() {
         // Independently generated ZIP: file/archive comments and three NTFS times.

@@ -12,7 +12,7 @@ namespace hc::plugins
         const auto Io = [&] { OperationContext Value; Value.deadline_ = std::chrono::steady_clock::now() + std::chrono::milliseconds(ResponseMs); return Value; };
         const auto Send = [&](WireKind Type, const QByteArray& Data) { return WriteFrame(Pipe, Process, Type, Sequence, Data, Io(), {2, 0}); };
         if (const auto Stop = Context.Check({"plugin-host"})) return *Stop;
-        const bool CanPause = Kind == WireKind::ArchiveExtract && Request.value("indices").isArray() && Request.value("output").isString() && bool(Context.pauseRequested_);
+        const bool CanPause = Context.pauseRequested_ && CanPauseCommand(Kind, Request.value("indices").isArray() && Request.value("output").isString());
         bool Paused = false;
         try { Paused = CanPause && Context.pauseRequested_(); } catch (...) { return HostError("session-pause-query"); }
         if (Paused) Request["initialPause"] = true;

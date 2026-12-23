@@ -104,7 +104,7 @@ namespace hc::operations
             return question();
         }
         std::vector<storage::Error> Finalize(JobState State) override
-        { stop(); return inner_->Finalize(State); }
+        { stop(); inner_->finalizeProgress_ = finalizeProgress_; return inner_->Finalize(State); }
     private:
         JobStep question()
         {
