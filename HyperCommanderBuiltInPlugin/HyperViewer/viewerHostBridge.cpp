@@ -4,6 +4,7 @@
 #include "UniqueLibs/document/hwpHostSession.hpp"
 #include "UniqueLibs/document/archiveDraftDirectory.hpp"
 #include "UniqueLibs/ProductDefaults_Edit.hpp"
+#include "UniqueLibs/inputIndicatorSettings.hpp"
 #include "hwpProductPolicy.hpp"
 #include "UniqueLibs/settings/appSettings.hpp"
 #ifdef HC_INSPECTOR_ENABLED
@@ -35,10 +36,20 @@ namespace hc::document
                 Event->ignore();
             }
         };
+
+        // 한 프로세스에 뷰어가 여럿이어도 입력 칸 표시는 하나만 둔다.
+        std::shared_ptr<hc::ui::InputIndicatorSettings> sharedIndicator(const QString& Directory)
+        {
+            static std::weak_ptr<hc::ui::InputIndicatorSettings> Shared;
+            auto Result = Shared.lock();
+            if (!Result) Shared = Result = std::make_shared<hc::ui::InputIndicatorSettings>(Directory, hc::ui::InputIndicatorSettings::Document);
+            return Result;
+        }
     }
 
     struct ViewerHostBridge::State
     {
+        std::shared_ptr<hc::ui::InputIndicatorSettings> indicator_;
         std::unique_ptr<ViewerWindow> window_;
 #ifdef HC_INSPECTOR_ENABLED
         QPointer<QObject> inspector_;
@@ -141,6 +152,7 @@ namespace hc::document
             const auto Appearance = Settings.Object()["appearance"].toObject();
             if (Appearance.contains("documentWorkspace"))
                 state_->window_->ApplyChromeSettings(Appearance["documentWorkspace"].toObject());
+            state_->indicator_ = sharedIndicator(Config.directory_);
         }
         JOBOBJECT_BASIC_UI_RESTRICTIONS Restrictions{};
         if (QueryInformationJobObject(nullptr, JobObjectBasicUIRestrictions, &Restrictions, sizeof(Restrictions), nullptr))
@@ -158,6 +170,7 @@ namespace hc::document
         if (state_->rhwp_) { state_->rhwp_->Shutdown(); state_->rhwp_.reset(); }
         if (state_->window_) { state_->window_->Checkpoint(); state_->window_.reset(); }
         state_->parentWindow_.reset();
+        state_->indicator_.reset();
     }
 
     bool ViewerHostBridge::Load(const wchar_t* Path)

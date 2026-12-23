@@ -40,7 +40,6 @@ private:
     void loadControls();
     void validateShortcuts();
     QJsonObject values() const;
-    void populateCaretPage(QVBoxLayout* Layout);
     void populateTextColorPage(QVBoxLayout* Layout);
     void loadTextColors();
     QString textColorMode() const;

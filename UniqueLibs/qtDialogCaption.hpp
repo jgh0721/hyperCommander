@@ -41,6 +41,8 @@ public:
     {
         if( !Dialog || !Band ) return nullptr;
         DialogMnemonics::Install(Dialog);
+        // 한영 배지가 제목 표시줄로 쓰는 띠를 덮지 않게 한다(fm::ui::InputIndicator::kTitleBarProperty).
+        Band->setProperty( "fm.titleBar", true );
         if( !Dialog->windowFlags().testFlag( Qt::FramelessWindowHint ) ) {
             if( Dialog->testAttribute( Qt::WA_WState_Created ) ) return nullptr;
             Dialog->setWindowFlag( Qt::FramelessWindowHint );

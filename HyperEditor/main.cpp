@@ -15,6 +15,7 @@
 #include "UniqueLibs/qtMessageDialog.hpp"
 #include "runtimeVerification.hpp"
 #include "UniqueLibs/bundledFonts.hpp"
+#include "UniqueLibs/inputIndicatorSettings.hpp"
 #include "editorInstance.hpp"
 #include <fmstyle/ThemeManager.h>
 #include "UniqueLibs/productTheme.hpp"
@@ -113,6 +114,7 @@ int main(int Argc, char** Argv)
     // Product tokens, accent and fonts first, so every entry point (HWP, EPUB, editor) opens in the product look.
     hc::document::DocumentThemeAdapter::LoadProductTheme(Config.directory_);
     ThemeTrace.End();
+    hc::ui::InputIndicatorSettings Indicator(Config.directory_, hc::ui::InputIndicatorSettings::Document);
     QJsonObject ParentAppearance;
     if(Parser.isSet("document-appearance")) {
         const auto Encoded=Parser.value("document-appearance").toLatin1(); if(Encoded.size()>16384)return 9;

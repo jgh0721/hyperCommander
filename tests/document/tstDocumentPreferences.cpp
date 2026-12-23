@@ -46,6 +46,7 @@
 #include <QMenuBar>
 #include <QStyleOptionSlider>
 #include <fmstyle/ThemeManager.h>
+#include "UniqueLibs/inputIndicatorSettings.hpp"
 #include "UniqueLibs/productFont.hpp"
 #include <fmstyle/PaperFluentStyle.h>
 #include "thirdparty/scintilla-qt/PlatQtTextRendering.hpp"
@@ -3535,6 +3536,45 @@ private slots:
             QVERIFY(!Input->property("hc.composing").toBool());
             QCOMPARE(Text.Content(), QString("AB"));
         }
+    }
+    // A switch per program, stored next to the caret settings and picked up by a running program.
+    void caretInputFieldSwitches()
+    {
+        QTemporaryDir Temp;
+        const auto Previous = qApp->property("documentViewsConfigDir");
+        qApp->setProperty("documentViewsConfigDir", Temp.path());
+        const auto Restore = qScopeGuard([&] { qApp->setProperty("documentViewsConfigDir", Previous); });
+        const auto Path = UnifiedConfig::FileName(Temp.path());
+        using Indicator = hc::ui::InputIndicatorSettings;
+        const Indicator Commander(Temp.path(), Indicator::Commander), Compare(Temp.path(), Indicator::Compare);
+        DocumentSettingsDialog Dialog(Path, {});
+        const QString Key = "documentViews/textView/caret";
+        const auto Stored = [&](const char* Name) {
+            QJsonObject Data;
+            QString Error;
+            UnifiedConfig::Load(Path, Data, Error);
+            return UnifiedConfig::Value(Data, {"documentViews", "textView", QString("caret") + Name});
+        };
+        QVERIFY(Dialog.Apply());
+        QVERIFY(Stored("InputCommander").isUndefined()); // untouched values are not written
+        Dialog.findChild<QCheckBox*>(Key + "InputCommander")->setChecked(false);
+        Dialog.findChild<QComboBox*>(Key + "Language")->setCurrentIndex(2);
+        QVERIFY(Dialog.Apply());
+        QCOMPARE(Stored("InputCommander"), QJsonValue(false));
+        QTRY_VERIFY(!Commander.Indicator().options().enabled);
+        QTRY_COMPARE(Compare.Indicator().options().language, 3);
+        QVERIFY(Compare.Indicator().options().enabled);
+
+        DocumentSettingsDialog Again(Path, {});
+        QVERIFY(!Again.findChild<QCheckBox*>(Key + "InputCommander")->isChecked());
+        QVERIFY(Again.findChild<QCheckBox*>(Key + "InputSearch")->isChecked());
+        Again.findChild<QListWidget*>("settingsCategories")->setCurrentRow(2);
+        Again.findChild<QTabWidget*>("textViewerTabs")->setCurrentIndex(2);
+        Again.findChild<QPushButton*>("settingsDefaults")->click();
+        QVERIFY(Again.findChild<QCheckBox*>(Key + "InputCommander")->isChecked());
+        QVERIFY(Again.Apply());
+        QTRY_VERIFY(Commander.Indicator().options().enabled);
+        QTRY_COMPARE(Compare.Indicator().options().language, 1);
     }
     void wrapModesLegacyAndLastMode()
     {

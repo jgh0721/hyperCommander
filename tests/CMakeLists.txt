@@ -986,6 +986,16 @@ set_tests_properties(hc.file_icons PROPERTIES TIMEOUT 60)
 hc_enable_qt_deployment(hc_file_icon_tests TEST PLUGINS)
 add_dependencies(hc_check hc_file_icon_tests)
 
+# Hangul/English caret, badge and composition of the input fields, driven by the text editor's caret settings.
+qt_add_executable(hc_input_indicator_tests tstInputIndicator.cpp)
+target_include_directories(hc_input_indicator_tests PRIVATE "${PROJECT_SOURCE_DIR}" "${PROJECT_SOURCE_DIR}/HyperCommander" "${PROJECT_SOURCE_DIR}/commonLibs" "${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_libraries(hc_input_indicator_tests PRIVATE Fm::widgets Qt6::Test imm32)
+target_compile_options(hc_input_indicator_tests PRIVATE $<$<COMPILE_LANG_AND_ID:CXX,MSVC>:/utf-8>)
+add_test(NAME hc.input_indicator COMMAND hc_input_indicator_tests)
+set_tests_properties(hc.input_indicator PROPERTIES TIMEOUT 60)
+hc_enable_qt_deployment(hc_input_indicator_tests TEST PLUGINS)
+add_dependencies(hc_check hc_input_indicator_tests)
+
 qt_add_executable(hc_settings_tests tstSettings.cpp)
 target_include_directories(hc_settings_tests PRIVATE "${PROJECT_SOURCE_DIR}" "${CMAKE_CURRENT_SOURCE_DIR}" "${PROJECT_SOURCE_DIR}/commonLibs" "${PROJECT_SOURCE_DIR}/HyperCommander")
 target_link_libraries(hc_settings_tests PRIVATE Qt6::Test)

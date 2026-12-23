@@ -6,6 +6,7 @@
 #include "UniqueLibs/automation/backgroundController.hpp"
 #include "HyperCommanderUpdater/updateController.hpp"
 #include "UniqueLibs/productDefaults.hpp"
+#include "UniqueLibs/inputIndicatorSettings.hpp"
 #include "commonLibs/columns/valueCache.hpp"
 #include "UniqueLibs/meta/metaService.hpp"
 #include "UniqueLibs/jobs/fileJobService.hpp"
@@ -253,6 +254,7 @@ HyperCommanderApp::HyperCommanderApp( int& argc, char** argv )
         JobOptions["saveJobProgress"].toBool(hc::defaults::DefaultValue("options/saveJobProgress").toBool()),
         JobOptions["jobConcurrency"].toInt(hc::defaults::DefaultValue("options/jobConcurrency").toInt()));
     Jobs->StartMetadataRecovery(Config.directory_);
+    inputIndicator_ = std::make_unique<hc::ui::InputIndicatorSettings>(Config.directory_, hc::ui::InputIndicatorSettings::Commander);
 
     if (!QStandardPaths::isTestModeEnabled()) {
         background_=new hc::rules::BackgroundController(Settings,Jobs,this);

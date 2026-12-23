@@ -12,6 +12,7 @@ class QMainUI;
 class QSHChangeNotify;
 namespace hc::settings { class SingleInstance; class OpenReceiver; }
 namespace hc::rules { class BackgroundController; }
+namespace hc::ui { class InputIndicatorSettings; }
 
 class HyperCommanderApp : public QApplication
 {
@@ -34,6 +35,7 @@ private:
     hc::rules::BackgroundController* background_ = nullptr;
     hc::settings::SingleInstance* singleInstance_ = nullptr;
     std::unique_ptr<hc::settings::OpenReceiver> openReceiver_;
+    std::unique_ptr<hc::ui::InputIndicatorSettings> inputIndicator_;
     bool shouldRun_ = true;
     int startupExitCode_ = 0;
 };

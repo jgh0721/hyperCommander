@@ -8,6 +8,7 @@
 
 /// 고유 라이브러리
 #include "UniqueLibs/indexEngine.hpp"
+#include "UniqueLibs/inputIndicatorSettings.hpp"
 #include "UniqueLibs/meta/metaService.hpp"
 
 /// 플랫폼/프레임워크 헤더파일( Windows, Boost, Qt, ... )
@@ -70,6 +71,7 @@ int main(int argc, char** argv)
 
     // 첫 인스턴스만 HC 설정을 읽고 자동 시작과 단축키를 동기화한다.
     HcSettingsReader Reader(Dir);
+    hc::ui::InputIndicatorSettings Indicator(Dir, hc::ui::InputIndicatorSettings::Search);
     const auto Product = Reader.Product();
     const auto Search = Product["general"].toObject()["search"].toObject();
     const auto Loaded = Settings.Load({{"search", Search},{"font",FontBinding::Initial(Product)}});

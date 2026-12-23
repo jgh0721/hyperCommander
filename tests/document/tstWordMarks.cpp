@@ -31,6 +31,7 @@
 #include <Scintilla.h>
 #include <fmstyle/ThemeManager.h>
 #include <fmwidgets/MarkBar.h>
+#include <fmwidgets/SegmentedControl.h>
 
 /// 선언 헤더파일들
 
@@ -42,6 +43,7 @@
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
+#include <QGroupBox>
 #include <QKeySequenceEdit>
 #include <QLineEdit>
 #include <QListWidget>
@@ -50,6 +52,7 @@
 #include <QScopeGuard>
 #include <QScrollArea>
 #include <QScrollBar>
+#include <QSpinBox>
 #include <QTabWidget>
 #include <QTemporaryDir>
 #include <QtTest>
@@ -971,6 +974,80 @@ private slots:
                 if (auto* Area = qobject_cast<QScrollArea*>(Parent)) { QCOMPARE(Area->horizontalScrollBar()->maximum(), 0); break; }
             if (!Shots.isEmpty()) QVERIFY(Dialog.grab().save(QDir(Shots).filePath(QStringLiteral("shortcuts-%1.png").arg(QString::fromUtf8(Word)))));
         }
+    }
+
+    // The caret page in the default dialog: no scroll bar, a preview that stays put, one card per side.
+    void caretSettingsPageFitsTheDialog()
+    {
+        QTemporaryDir Temp;
+        qApp->setProperty("documentViewsConfigDir", Temp.path());
+        const auto Restore = qScopeGuard([this] { qApp->setProperty("documentViewsConfigDir", config_.path()); });
+        const auto Shots = qEnvironmentVariable("HC_CARET_SCREENSHOT_DIR");
+        if (!Shots.isEmpty()) QVERIFY(QDir().mkpath(Shots));
+        DocumentSettingsDialog Dialog(hc::settings::UnifiedConfig::FileName(Temp.path()), {});
+        Dialog.resize(981, 680);
+        Dialog.show();
+        Dialog.findChild<QListWidget*>("settingsCategories")->setCurrentRow(2);
+        auto* Tabs = Dialog.findChild<QTabWidget*>("textViewerTabs");
+        Tabs->setCurrentIndex(2);
+        QTest::qWait(100);
+        auto* Scroll = qobject_cast<QScrollArea*>(Tabs->widget(2));
+        auto* Preview = Dialog.findChild<QWidget*>("caretPreview");
+        QVERIFY(Scroll && Preview && Preview->isVisible());
+        const auto Place = [&] { return QRect(Preview->mapTo(&Dialog, QPoint()), Preview->size()); };
+        const auto First = Place();
+        const QString Key = "documentViews/textView/caret";
+        const auto Combo = [&](const char* Name) { return Dialog.findChild<QComboBox*>(Key + Name); };
+        const auto Check = [&](const char* Name) { return Dialog.findChild<QCheckBox*>(Name[0] == '/' ? QStringLiteral("caret%1").arg(Name) : Key + Name); };
+        const auto Verify = [&](const char* Name) {
+            QTest::qWait(30);
+            if (!Shots.isEmpty()) QVERIFY(Dialog.grab().save(QDir(Shots).filePath(QStringLiteral("caret-%1.png").arg(Name))));
+            QCOMPARE(Scroll->verticalScrollBar()->maximum(), 0);
+            QCOMPARE(Scroll->horizontalScrollBar()->maximum(), 0);
+            QCOMPARE(Place(), First);
+        };
+        Verify("default");
+        // Two cards of the same height, the preview across the page below them.
+        const auto Cards = Dialog.findChild<QWidget*>("caretPage")->findChildren<QGroupBox*>();
+        QCOMPARE(Cards.size(), 3);
+        QCOMPARE(Cards[0]->height(), Cards[1]->height());
+        QCOMPARE(Cards[0]->y(), Cards[1]->y());
+        QVERIFY(Cards[2]->y() > Cards[0]->geometry().bottom() && Cards[2]->width() > Cards[0]->width() + Cards[1]->width());
+
+        Combo("Insert")->setCurrentIndex(2);
+        Combo("Overwrite")->setCurrentIndex(0);
+        Combo("Hangul")->setCurrentIndex(1);
+        Check("/korean")->setChecked(true);
+        Check("/selection")->setChecked(true);
+        Dialog.findChild<QComboBox*>("caret/theme")->setCurrentIndex(1);
+        Verify("block-dark");
+        for (int Style = 0; Style < 4; ++Style) {
+            Combo("Hangul")->setCurrentIndex(Style);
+            Combo("Language")->setCurrentIndex(Style);
+            Verify(QByteArray("ime-" + QByteArray::number(Style + 1)).constData());
+        }
+
+        // Hiding the editor's caret leaves the input fields' settings usable.
+        Check("Hidden")->setChecked(true);
+        QVERIFY(!Dialog.findChild<QWidget*>("caret/shapeInsert")->isEnabled() && !Dialog.findChild<QWidget*>("caret/shapeOverwrite")->isEnabled());
+        QVERIFY(!Check("After")->isEnabled());
+        QVERIFY(Combo("Hangul")->isEnabled() && Combo("Language")->isEnabled());
+        Verify("hidden");
+        const char* const Programs[] = {"InputCommander", "InputSearch", "InputDocument", "InputCompare"};
+        for (const auto* Name : Programs) { QVERIFY(Check(Name)->isChecked()); Check(Name)->setChecked(false); }
+        QVERIFY(!Combo("Hangul")->isEnabled() && !Combo("Language")->isEnabled());
+        Verify("off");
+        Check("Hidden")->setChecked(false);
+        QVERIFY(Combo("Hangul")->isEnabled());
+
+        // The joined buttons and the stored value are one setting.
+        auto* Segments = Dialog.findChild<fm::ui::SegmentedControl*>("caret/shapeInsert");
+        QVERIFY(Segments);
+        Segments->button(1)->click();
+        QCOMPARE(Combo("Insert")->currentData().toInt(), 2);
+        QVERIFY(Dialog.findChild<QSpinBox*>(Key + "InsertBar")->isVisible() && !Dialog.findChild<QSpinBox*>(Key + "InsertLine")->isVisible());
+        Combo("Insert")->setCurrentIndex(0);
+        QVERIFY(Segments->button(0)->isChecked());
     }
 
     void captures()

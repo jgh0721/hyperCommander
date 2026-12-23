@@ -6,6 +6,7 @@
 #include "UniqueLibs/fonts/startupFontWarmup.hpp"
 #include "UniqueLibs/productDefaults.hpp"
 #include "UniqueLibs/bundledFonts.hpp"
+#include "UniqueLibs/inputIndicatorSettings.hpp"
 #include "UniqueLibs/qtMessageDialog.hpp"
 #include "runtime/batch.hpp"
 #include "runtime/guiIpc.hpp"
@@ -76,6 +77,7 @@ int main(int argc, char** argv)
             app.setProperty("hc.productThemeMode", general["themeMode"].toString(hc::defaults::DefaultValue("general/themeMode").toString()));
         }
     }
+    hc::ui::InputIndicatorSettings indicator(hc::defaults::ConfigDirectory(QCoreApplication::applicationDirPath()), hc::ui::InputIndicatorSettings::Compare);
     if (!parsed.error_.isEmpty()) { hc::ui::MessageDialog::warning(nullptr, "HyperCompare", parsed.error_); return 2; }
     hc::compare::GuiRequestServer server; const bool listening = server.Listen();
 #ifdef HC_INSPECTOR_ENABLED

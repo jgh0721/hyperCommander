@@ -267,6 +267,9 @@ namespace hc::defaults::edit
             {"textView/caretOverwriteLine", 1}, {"textView/caretOverwriteBar", 2},
             {"textView/caretAfter", false}, {"textView/caretHidden", false},
             {"textView/caretHangul", 1}, {"textView/caretLanguage", 1},
+            // The same IME and input language marks in the text fields of each program.
+            {"textView/caretInputCommander", true}, {"textView/caretInputSearch", true},
+            {"textView/caretInputDocument", true}, {"textView/caretInputCompare", true},
             {"textView/showRuler", true}, {"textView/rulerFontFamily", "D2Coding"},
             {"textView/rulerFontSize", 8}, {"textView/defaultLineEnding", "CRLF"},
             {"textView/findInFiles/openLocation", "tab"},
