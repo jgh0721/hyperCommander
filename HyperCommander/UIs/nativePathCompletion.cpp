@@ -129,23 +129,26 @@ protected:
                 const bool Trigger = Key->keyCombination() == hc::defaults::AuxiliaryShortcut("path.complete");
                 const bool Visible = popup_->isVisible();
                 const bool Active = Visible || timer_.isActive() || pending_ || (watcher_.isRunning() && scanGeneration_ == generation_);
-                const bool Commit = Active && Plain && (Key->key() == Qt::Key_Return || Key->key() == Qt::Key_Enter || (Visible && Key->key() == Qt::Key_Tab));
+                const bool Enter = Plain && (Key->key() == Qt::Key_Return || Key->key() == Qt::Key_Enter);
+                const bool Commit = Visible && ((Enter && popup_->currentIndex().isValid()) || (Plain && Key->key() == Qt::Key_Tab));
                 const bool Cancel = Active && Plain && Key->key() == Qt::Key_Escape;
                 const bool Page = Visible && Plain && (Key->key() == Qt::Key_PageUp || Key->key() == Qt::Key_PageDown);
                 if (composing_) return QObject::eventFilter(Watched, Event);
                 if (Open || Trigger || Commit || Cancel || Page) {
                     if (Event->type() == QEvent::ShortcutOverride) { Key->accept(); return true; }
-                    if (Cancel || (Commit && !Visible)) dismiss();
-                    else if (Commit) complete(popup_->currentIndex());
+                    if (Cancel) dismiss();
+                    else if (Commit) complete(popup_->currentIndex().isValid() ? popup_->currentIndex() : model_->index(0, 0));
                     else if (Visible && !Trigger) {
                         const int Step = Page ? 8 : 1;
                         const int Delta = Key->key() == Qt::Key_Up || Key->key() == Qt::Key_PageUp ? -Step : Step;
-                        const auto Index = model_->index(std::clamp(popup_->currentIndex().row() + Delta, 0, model_->rowCount() - 1), 0);
+                        const int Last = model_->rowCount() - 1;
+                        const int Row = popup_->currentIndex().row();
+                        const auto Index = model_->index(Row < 0 ? (Delta < 0 ? Last : 0) : std::clamp(Row + Delta, 0, Last), 0);
                         popup_->setCurrentIndex(Index); popup_->scrollTo(Index);
-                    } else { selectLast_ = Key->key() == Qt::Key_Up; schedule(); timer_.stop(); scan(); }
+                    } else { schedule(); openingKey_ = Key->key(); timer_.stop(); scan(); }
                     return true;
                 }
-                if (Event->type() == QEvent::KeyPress && ((Key->key() == Qt::Key_Down && Modifiers.testFlag(Qt::AltModifier))
+                if (Event->type() == QEvent::KeyPress && ((Active && Enter) || (Key->key() == Qt::Key_Down && Modifiers.testFlag(Qt::AltModifier))
                     || Key->key() == Qt::Key_Backtab || Key->key() == Qt::Key_Tab)) dismiss();
             }
         }
@@ -159,7 +162,7 @@ protected:
 private:
     void dismiss()
     {
-        ++generation_; stop_.request_stop(); timer_.stop(); pending_ = false; popup_->hide();
+        ++generation_; stop_.request_stop(); timer_.stop(); pending_ = false; openingKey_ = 0; popup_->hide();
     }
     void schedule()
     {
@@ -215,7 +218,11 @@ private:
         }
         if (model_->rowCount() == 0) { popup_->hide(); return; }
         applyAppearance();
-        popup_->setCurrentIndex(model_->index(selectLast_ ? model_->rowCount() - 1 : 0, 0)); selectLast_ = false;
+        // Only an explicit arrow key selects a result. Enter otherwise belongs to the dialog.
+        if (openingKey_ == Qt::Key_Up || openingKey_ == Qt::Key_Down)
+            popup_->setCurrentIndex(model_->index(openingKey_ == Qt::Key_Up ? model_->rowCount() - 1 : 0, 0));
+        else
+            popup_->setCurrentIndex(QModelIndex{});
         positionPopup(); popup_->show();
     }
     void complete(const QModelIndex& Index)
@@ -272,7 +279,8 @@ private:
     QColor folderColor_, fileColor_;
     QLineEdit* editor_;
     QString base_, requestedText_;
-    bool includeFiles_, composing_ = false, applying_ = false, pending_ = false, selectLast_ = false;
+    bool includeFiles_, composing_ = false, applying_ = false, pending_ = false;
+    int openingKey_ = 0;
     int requestedCursor_ = 0;
     quint64 generation_ = 1, scanGeneration_ = 0;
     CompletionQuery query_;

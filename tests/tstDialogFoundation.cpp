@@ -406,6 +406,26 @@ private slots:
             Edit->setText("changed-name.txt"); QTest::qWait(250); QCOMPARE(Dialog->size(), UserSize);
         }
     }
+    void nativeCompletionParentEnter()
+    {
+        QTemporaryDir Root; QVERIFY(Root.isValid());
+        QVERIFY(QDir(Root.path()).mkpath("current")); QVERIFY(QDir(Root.path()).mkdir("other"));
+        hc::ui::FileOperationDialogRequest Request; Request.command_ = "hc.file.move";
+        Request.source_ = Root.filePath("current"); Request.relativeBase_ = Request.source_;
+        Request.names_ = {"source.txt"}; Request.nativeDestination_ = true;
+        hc::ui::FileOperationDialog Dialog(Request); Dialog.show(); Dialog.activateWindow();
+        QVERIFY(QTest::qWaitForWindowActive(&Dialog));
+        auto* Edit = Dialog.findChild<QLineEdit*>("hc.operation.editor"); QVERIFY(Edit);
+        auto* Popup = Edit->findChild<QListView*>("hc.pathCompletion.popup"); QVERIFY(Popup);
+        QTRY_VERIFY(Edit->hasFocus()); Edit->clear(); QTest::keyClicks(Edit, "..\\");
+        QTRY_VERIFY(Popup->isVisible()); QVERIFY(!Popup->currentIndex().isValid());
+        QVERIFY(!Popup->selectionModel()->hasSelection());
+        QTRY_VERIFY(Dialog.AcceptButton()->isEnabled());
+        QSignalSpy Accepted(&Dialog, &QDialog::accepted);
+        QTest::keyClick(Edit, Qt::Key_Return); QCOMPARE(Accepted.count(), 1);
+        QCOMPARE(Edit->text(), QString("..\\"));
+        QCOMPARE(QDir::cleanPath(Dialog.ResolvedTarget()), Root.path());
+    }
     void nativeCompletionPaths_data()
     {
         QTest::addColumn<QString>("Input"); QTest::addColumn<QString>("Expected");
@@ -433,6 +453,7 @@ private slots:
         auto* Popup = Edit->findChild<QListView*>("hc.pathCompletion.popup"); QVERIFY(Popup);
         QTRY_VERIFY(Edit->hasFocus()); Edit->setText(Input.left(Input.size() - 1));
         QTest::keyClicks(Edit, Input.right(1)); QTRY_VERIFY(Popup->isVisible());
+        QTest::keyClick(Edit, Qt::Key_Down); QCOMPARE(Popup->currentIndex().row(), 0);
         QCOMPARE(Popup->currentIndex().data().toString(), Expected); QCOMPARE(Edit->text(), Input);
         QSignalSpy Accepted(&Dialog, &QDialog::accepted);
         QTest::keyClick(Edit, Qt::Key_Return); QCOMPARE(Edit->text(), Expected); QCOMPARE(Accepted.count(), 0);
@@ -459,7 +480,8 @@ private slots:
             Edit->setText(Path.left(Path.size() - 1));
             QTest::keyClicks(Edit, Path.right(1));
             QTRY_VERIFY(Popup->isVisible());
-            QCOMPARE(Popup->currentIndex().data().toString(), Input + "\\Books\\");
+            QVERIFY(!Popup->currentIndex().isValid());
+            QCOMPARE(Popup->model()->index(0, 0).data().toString(), Input + "\\Books\\");
             QCOMPARE(QDir::fromNativeSeparators(Dialog.ResolvedTarget()), "//localhost/" + Share);
         }
     }
@@ -473,6 +495,10 @@ private slots:
         auto* Edit = Dialog.findChild<QLineEdit*>("hc.operation.editor"); QVERIFY(Edit);
         auto* Popup = Edit->findChild<QListView*>("hc.pathCompletion.popup"); QVERIFY(Popup);
         QTest::keyClicks(Edit, "Fe"); QTRY_VERIFY(Popup->isVisible()); QCOMPARE(Popup->model()->rowCount(), 2);
+        QVERIFY(!Popup->selectionModel()->hasSelection());
+        QTest::keyClick(Edit, Qt::Key_Up); QCOMPARE(Popup->currentIndex().row(), 1);
+        QTest::keyClick(Edit, Qt::Key_Escape);
+        QTest::keyClick(Edit, Qt::Key_Down); QTRY_VERIFY(Popup->isVisible()); QCOMPARE(Popup->currentIndex().row(), 0);
         QTest::keyClick(Edit, Qt::Key_Down); QCOMPARE(Popup->currentIndex().row(), 1); QCOMPARE(Edit->text(), QString("Fe"));
         QTest::keyClick(Edit, Qt::Key_Up); QCOMPARE(Popup->currentIndex().row(), 0);
         QTest::keyClick(Edit, Qt::Key_PageDown); QCOMPARE(Popup->currentIndex().row(), 1);
@@ -500,10 +526,12 @@ private slots:
         auto Palette = Edit->palette(); Palette.setColor(QPalette::Base, QColor(24, 30, 36)); Palette.setColor(QPalette::Text, Qt::white);
         Edit->setPalette(Palette); QCOMPARE(Popup->palette().color(QPalette::Base), Edit->palette().color(QPalette::Base));
         QCOMPARE(Popup->palette().color(QPalette::Text), Edit->palette().color(QPalette::Text));
+        QTest::keyClick(Edit, Qt::Key_Down); QCOMPARE(Popup->currentIndex().row(), 0);
         QSignalSpy Accepted(&Dialog, &QDialog::accepted); QTest::keyClick(Edit, Qt::Key_Down);
         QTest::keyClick(Edit, Qt::Key_Enter, Qt::KeypadModifier); QCOMPARE(Edit->text(), QString("Feedback.txt")); QCOMPARE(Accepted.count(), 0);
         Edit->setText("Fe\\keep.txt"); Edit->setCursorPosition(2); QTest::keyClick(Edit, Qt::Key_Space, Qt::ControlModifier);
-        QTRY_VERIFY(Popup->isVisible()); QCOMPARE(Popup->model()->rowCount(), 1); QTest::keyClick(Edit, Qt::Key_Return);
+        QTRY_VERIFY(Popup->isVisible()); QCOMPARE(Popup->model()->rowCount(), 1);
+        QTest::keyClick(Edit, Qt::Key_Down); QCOMPARE(Popup->currentIndex().row(), 0); QTest::keyClick(Edit, Qt::Key_Return);
         QCOMPARE(Edit->text(), QString("Feedback\\keep.txt")); QCOMPARE(Accepted.count(), 0);
     }
     void nativeCompletionDirectoriesAndStaleResults()
@@ -515,8 +543,10 @@ private slots:
         auto* Edit = Dialog.findChild<QLineEdit*>("hc.archive.extract.path"); QVERIFY(Edit);
         auto* Popup = Edit->findChild<QListView*>("hc.pathCompletion.popup"); QVERIFY(Popup);
         Edit->clear(); QTest::keyClicks(Edit, "Fe"); QTRY_VERIFY(Popup->isVisible()); QCOMPARE(Popup->model()->rowCount(), 1);
+        QTest::keyClick(Edit, Qt::Key_Down); QCOMPARE(Popup->currentIndex().row(), 0);
         QTest::keyClick(Edit, Qt::Key_Return); QTRY_VERIFY(Popup->isVisible());
-        QCOMPARE(Popup->currentIndex().data().toString(), QString("Feedback\\Child\\"));
+        QVERIFY(!Popup->currentIndex().isValid());
+        QCOMPARE(Popup->model()->index(0, 0).data().toString(), QString("Feedback\\Child\\"));
         Edit->setText("missing-prefix"); QTest::qWait(200); QVERIFY(!Popup->isVisible());
         Edit->setText("Fe"); QTest::keyClick(Edit, Qt::Key_Space, Qt::ControlModifier);
         Edit->setText("missing-prefix"); QTest::qWait(200); QVERIFY(!Popup->isVisible());
@@ -556,11 +586,12 @@ private slots:
         QVERIFY(Edit->font().families().contains("Consolas"));
         QCOMPARE(Popup->palette().color(QPalette::Base), Theme.colors().toPalette().color(QPalette::Base));
         QCOMPARE(Popup->palette().color(QPalette::Highlight), Theme.colors().toPalette().color(QPalette::Highlight));
-        QCOMPARE(Popup->currentIndex().data().toString(), QString::fromUtf8("피드백\\"));
+        QVERIFY(!Popup->currentIndex().isValid());
+        QCOMPARE(Popup->model()->index(0, 0).data().toString(), QString::fromUtf8("피드백\\"));
         const auto Artifacts = qEnvironmentVariable("HC_UI_ARTIFACT_DIR");
         if (!Artifacts.isEmpty()) { QDir().mkpath(Artifacts); QVERIFY(Popup->grab().save(QDir(Artifacts).filePath(QString::fromLatin1(QTest::currentDataTag()) + ".png"))); }
         QSignalSpy Accepted(&Dialog, &QDialog::accepted);
-        QTest::mouseClick(Popup->viewport(), Qt::LeftButton, {}, Popup->visualRect(Popup->currentIndex()).center());
+        QTest::mouseClick(Popup->viewport(), Qt::LeftButton, {}, Popup->visualRect(Popup->model()->index(0, 0)).center());
         QCOMPARE(Edit->text(), QString::fromUtf8("피드백\\")); QCOMPARE(Accepted.count(), 0);
     }
     void transferTimeAxisRollsWithoutLosingProgress()
