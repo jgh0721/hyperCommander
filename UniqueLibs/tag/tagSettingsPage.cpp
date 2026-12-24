@@ -13,6 +13,7 @@
 /// 선언 헤더파일들
 /// 플랫폼/프레임워크 헤더파일( Windows, Boost, Qt, ... )
 #include "tagGridModel.hpp"
+#include "UniqueLibs/comic/comicSettingsPage.hpp"
 #include "online/lookupClient.hpp"
 #include "online/fingerprint.hpp"
 #include <QFutureWatcher>
@@ -295,8 +296,8 @@ namespace hc::tag
         using namespace online;
         auto* Client=LookupClient::Shared(settings::Paths().directory_);
         const auto StateWidth=fontMetrics().horizontalAdvance(tr("● 이 빌드에서 사용할 수 없음"));
-        for (int Section=0;Section<2;++Section) {
-            auto* Rows=CardRow(Services,Section ? tr("영상") : tr("음악"));
+        for (int Section=0;Section<3;++Section) {
+            auto* Rows=CardRow(Services,Section==2 ? tr("만화") : Section ? tr("영상") : tr("음악"));
             auto* Table=new QGridLayout;
             Table->setHorizontalSpacing(10);
             Table->setVerticalSpacing(8);
@@ -311,7 +312,8 @@ namespace hc::tag
             int Row=0;
             for (const auto& P : Policies()) {
                 const bool Video=P.id_==Service::TMDB || P.id_==Service::TVDB || P.id_==Service::KMDb || P.id_==Service::Plex;
-                if (Video!=bool(Section)) continue;
+                const bool Comic=P.id_==Service::KMAS || P.id_==Service::YES24;
+                if ((Comic ? 2 : int(Video))!=Section) continue;
                 auto* Line=new QHBoxLayout;
                 auto* Title=new QLabel(P.name_);
                 BindScreenFont(Title,13,QFont::DemiBold);
@@ -472,6 +474,7 @@ namespace hc::tag
                     Table->addWidget(Notice,++Row,0,1,5);
                 }
             }
+            if (Section==2) Help(Rows,tr("키는 만화규장각과 YES24 개발자 페이지에서 직접 받습니다. 이 컴퓨터에만 암호화해 보관하고 다른 곳으로 보내지 않습니다."));
             if (!Section) {
                 Help(Rows,tr("2027-01-01부터 지문 조회에 사용자 키가 필요합니다."));
             }
@@ -543,8 +546,14 @@ namespace hc::tag
         Maximum->setGroupSeparatorShown(true);
         Safety->addRow(tr("한 번에 처리할 최대 파일"),Maximum);
         Auto->addStretch();
+        auto* Comic=new comic::ComicSettingsPage;
+        Page(6,tr("만화 정보"),Comic);
+        connect(Comic,&comic::ComicSettingsPage::edited,this,&TagSettingsPage::edited);
+        connect(Comic,&comic::ComicSettingsPage::servicesRequested,this,[this]{setCurrentIndex(3);});
         setCurrentIndex(0);
     }
+
+    void TagSettingsPage::ShowComics() { setCurrentIndex(count()-1); }
 
     void TagSettingsPage::Load(const QJsonObject& Tags)
     {

@@ -502,6 +502,21 @@ namespace hc::storage
             if (!DisposeHandle(File)) return Failure(GetLastError(), Id);
             return Unit{};
         }
+        // The backup of a replaced file keeps the read-only attribute of the
+        // original. File is opened without FILE_SHARE_DELETE, so Path names it.
+        Result<Unit> DeleteBackup(HANDLE File, const std::wstring& Path, const ProviderId& Id)
+        {
+            auto Deleted = DeleteHandle(File, Id);
+            if (Deleted.HasValue()) return Deleted;
+            FILE_BASIC_INFO Basic{};
+            if (!GetFileInformationByHandleEx(File, FileBasicInfo, &Basic, sizeof(Basic)) || !(Basic.FileAttributes & FILE_ATTRIBUTE_READONLY)) return Deleted;
+            if (DisposeHandle(File, true)) return Unit{};
+            const auto Writable = Basic.FileAttributes & ~FILE_ATTRIBUTE_READONLY;
+            if (!SetFileAttributesW(Path.c_str(), Writable ? Writable : FILE_ATTRIBUTE_NORMAL)) return Deleted;
+            Deleted = DeleteHandle(File, Id);
+            if (!Deleted.HasValue()) SetFileAttributesW(Path.c_str(), Basic.FileAttributes);
+            return Deleted;
+        }
         // NtCreateFile dispositions and options used by the tree engines.
         constexpr ULONG RelativeOpen = 1, RelativeCreate = 2;
         constexpr ULONG RelativeDirectory = 0x1, RelativeSynchronous = 0x20, RelativeNonDirectory = 0x40,
@@ -2320,7 +2335,7 @@ namespace hc::storage
                 else file_.Close();
                 if (backup_.value_ != INVALID_HANDLE_VALUE)
                 {
-                    const auto Deleted = DeleteHandle(backup_.value_, id_);
+                    const auto Deleted = DeleteBackup(backup_.value_, backupPath_, id_);
                     if (!Deleted.HasValue())
                     {
                         auto Error = Deleted.Failure();

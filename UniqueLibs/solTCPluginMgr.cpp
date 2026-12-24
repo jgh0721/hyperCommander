@@ -337,6 +337,21 @@ CTCPlugInWCX::~CTCPlugInWCX()
     CloseWCX();
 }
 
+// The name of a comic archive does not tell its format: a .cbz or .cb7 book can hold RAR data.
+bool CTCPlugInWCX::comicWritable() const
+{
+    if (!ArchiveFile.endsWith(".cbz", Qt::CaseInsensitive) && !ArchiveFile.endsWith(".cb7", Qt::CaseInsensitive)) return false;
+    if (!comicWritable_)
+    {
+        QFile File(ArchiveFile);
+        // The backend checks the content again before it writes. A book inside another archive has no file to look at.
+        if (!File.open(QIODevice::ReadOnly)) return true;
+        const auto Head = File.read(6);
+        comicWritable_ = Head.startsWith("PK\x03\x04") || Head.startsWith("PK\x05\x06") || Head == QByteArray::fromHex("377abcaf271c");
+    }
+    return *comicWritable_;
+}
+
 hc::storage::Result<hc::storage::Unit> CTCPlugInWCX::WritePolicy(bool BatchRename) const
 {
     if (!wcx_.hostEnabled_) return hc::storage::Unit{};
@@ -344,7 +359,7 @@ hc::storage::Result<hc::storage::Unit> CTCPlugInWCX::WritePolicy(bool BatchRenam
     if (!wcx_.hostApproval_.granted_.contains(hc::plugins::Permission::WriteContent)) return hc::storage::Error{hc::storage::ErrorCategory::AccessDenied, "plugin-write-permission-denied", {"wcx"}};
     if (wcx_.hostApproval_.reviewed_.format_ == hc::plugins::PluginFormat::SevenZip
         && !ArchiveFile.endsWith(".7z", Qt::CaseInsensitive) && !ArchiveFile.endsWith(".zip", Qt::CaseInsensitive)
-        && !ArchiveFile.endsWith(".zipx", Qt::CaseInsensitive)
+        && !ArchiveFile.endsWith(".zipx", Qt::CaseInsensitive) && !comicWritable()
         && hc::plugins::ParseArchiveVolumeName(QFileInfo(ArchiveFile).fileName()).kind_ != hc::plugins::ArchiveVolumeKind::Zipx)
         return hc::storage::Error{hc::storage::ErrorCategory::Unsupported, "7zip-format-read-only", {"7zip"}};
     return hc::plugins::ArchiveWritePolicy(wcx_.hostApproval_.reviewed_);
@@ -410,7 +425,7 @@ TyOsValue<bool> CTCPlugInWCX::OpenArchive( const QString& FileFullPath, int Mode
 {
     if (backend_) {
         // A hosted mount is tentative until asynchronous enumeration succeeds.
-        ArchiveFile = FileFullPath; return {true, {TyOsError::OS_WIN32_ERROR, ERROR_SUCCESS}};
+        ArchiveFile = FileFullPath; comicWritable_.reset(); return {true, {TyOsError::OS_WIN32_ERROR, ERROR_SUCCESS}};
     }
     std::lock_guard Lock(WcxCallMutex());
     CloseArchive();

@@ -1,6 +1,7 @@
 ﻿#pragma once
 #include "commonLibs/columns/columnContracts.hpp"
 #include "ProductContants.hpp"
+#include "comic/comicCommands.hpp"
 #include "tag/tagCommands.hpp"
 
 // 제품 기본값의 편집 지점. 이 헤더를 고친 뒤 다시 빌드하면 새 설치에 적용된다.
@@ -728,6 +729,8 @@ inline const QVector<TyHC_COMMAND> GlobalBuiltInCMDs = [] {
     };
     for (const auto& C : hc::tag::Commands)
         Result.append({QObject::tr("태그"),QLatin1String(C.id_),C.shortcut_,QCoreApplication::translate("TagCommands",C.label_)});
+    for (const auto& C : hc::comic::Commands)
+        Result.append({QObject::tr("만화 정보"),QLatin1String(C.id_),Qt::Key_unknown,hc::comic::CommandLabel(C)});
     for (const auto& C : hc::tag::TagKeys)
         Result.append({QObject::tr("태그 보기"),QLatin1String(C.id_),C.shortcut_,QCoreApplication::translate("TagCommands",C.label_)});
     return Result;
@@ -2015,7 +2018,8 @@ namespace hc::defaults
             {"conflict.renameIncoming", Qt::ALT | Qt::Key_F}, {"conflict.renameExisting", Qt::ALT | Qt::Key_G},
             {"fileColorGroup.add", Qt::ALT | Qt::Key_W}, {"background", Qt::Key_F2},
             {"path.edit", Qt::Key_F2}, {"path.editAlternate", Qt::CTRL | Qt::Key_L},
-            {"path.complete", Qt::CTRL | Qt::Key_Space}, {"quickFind.toggleMode", Qt::CTRL | Qt::Key_S}, {"window.systemMenu", Qt::ALT | Qt::Key_Space}};
+            {"path.complete", Qt::CTRL | Qt::Key_Space}, {"quickFind.toggleMode", Qt::CTRL | Qt::Key_S}, {"window.systemMenu", Qt::ALT | Qt::Key_Space},
+            {"comic.save", Qt::CTRL | Qt::Key_S}, {"comic.switch", Qt::CTRL | Qt::Key_F6}};
         if (Id == "quickView.close") return BuiltInCMD_Src_QuickView.Default;
         return Keys.value(Id, QKeyCombination::fromCombined(0));
     }

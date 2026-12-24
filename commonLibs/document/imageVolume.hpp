@@ -1,6 +1,8 @@
 ﻿#pragma once
 
 /// 플랫폼/프레임워크 헤더파일
+#include <QCollator>
+#include <QHash>
 #include <QRegularExpression>
 #include <QStringList>
 #include <tuple>
@@ -98,6 +100,56 @@ inline Volume ParseBookName(const QString& Name)
     Result.series_ = Match.captured(1).normalized(QString::NormalizationForm_KC).toCaseFolded().simplified();
     return Result;
 }
+
+// Reading order of the images in a book: files before folders, chapter folders by number.
+class PageOrder
+{
+public:
+    PageOrder()
+    {
+        sort_.setNumericMode(true);
+        sort_.setCaseSensitivity(Qt::CaseInsensitive);
+    }
+    // Every name has to be added before it is compared.
+    void Add(const QString& Name)
+    {
+        const auto Parts = Name.split('/');
+        for (qsizetype I = 0; I + 1 < Parts.size(); ++I) {
+            if (folders_.contains(Parts[I])) continue;
+            auto Key = ParseVolume(Parts[I]);
+            if (std::get<0>(Key.position_) < 0) {
+                Key.series_ = Parts[I];
+                if (Key.series_.startsWith('[') && Key.series_.endsWith(']'))
+                    Key.series_ = Key.series_.mid(1, Key.series_.size() - 2);
+            }
+            folders_.insert(Parts[I], std::move(Key));
+        }
+    }
+    int Compare(const QString& A, const QString& B) const
+    {
+        const auto Left = A.split('/'), Right = B.split('/');
+        for (int I = 0; I < qMin(Left.size(), Right.size()); ++I)
+        {
+            const bool LeftFolder = I + 1 < Left.size(), RightFolder = I + 1 < Right.size();
+            if (LeftFolder != RightFolder) return LeftFolder ? 1 : -1;
+            if (Left[I] == Right[I]) continue;
+            if (LeftFolder) {
+                const auto& L = *folders_.constFind(Left[I]);
+                const auto& R = *folders_.constFind(Right[I]);
+                if (const auto C = sort_.compare(L.series_, R.series_)) return C;
+                if (L.position_ != R.position_) return L.position_ < R.position_ ? -1 : 1;
+            }
+            if (const auto C = sort_.compare(Left[I], Right[I])) return C;
+            if (LeftFolder) return Left[I] < Right[I] ? -1 : 1;
+        }
+        if (Left.size() != Right.size()) return Left.size() < Right.size() ? -1 : 1;
+        return A == B ? 0 : A < B ? -1 : 1;
+    }
+    bool HasFolders() const { return !folders_.isEmpty(); }
+private:
+    QCollator sort_;
+    QHash<QString, Volume> folders_;
+};
 
 class AdjacentVolumes
 {

@@ -235,7 +235,10 @@ private:
     static int __stdcall                onProgressW( WCHAR* ArcName, int Mode );
 
     HANDLE                              Arc = nullptr;
+    bool                                comicWritable() const;
+
     QString                             ArchiveFile;
+    mutable std::optional<bool>         comicWritable_;
 
     TyPlugInWCX                         wcx_;
     std::shared_ptr<hc::plugins::IArchiveBackend> backend_;

@@ -141,6 +141,8 @@ namespace
         case JobKind::RenameResume: return QObject::tr("중단된 이름 변경 이어 실행");
         case JobKind::RenameRestore: return QObject::tr("중단된 이름 변경 원래 이름 복구");
         case JobKind::MediaConvert: return QObject::tr("포맷 변환");
+        case JobKind::ComicInfoSave: return QObject::tr("만화 정보 저장");
+        case JobKind::ComicInfoUndo: return QObject::tr("만화 정보 되돌리기");
         case JobKind::MakeLink: return QObject::tr("링크 만들기");
         case JobKind::MakeFile: return QObject::tr("새 파일");
         case JobKind::MakeDirectory: return QObject::tr("새 폴더");
@@ -1365,7 +1367,7 @@ void FileJobUi::updateJobs()
             retryRequests_.erase(Stored->first); retryContexts_.erase(Stored->first);
             preparedRetries_.erase(Stored->first);
         }
-        if (!closing_ && !HostOf(Stored->first) && !CloseFinishedJob(Stored->second) && (Stored->second.snapshot_.state_ == JobState::Failed
+        if (!closing_ && !reported_.erase(Stored->first) && !HostOf(Stored->first) && !CloseFinishedJob(Stored->second) && (Stored->second.snapshot_.state_ == JobState::Failed
             || Stored->second.snapshot_.failedItems_ || Stored->second.snapshot_.error_ || !Stored->second.cleanupErrors_.empty())) {
             const auto& Snapshot = Stored->second.snapshot_;
             const auto JobId = Snapshot.id_;

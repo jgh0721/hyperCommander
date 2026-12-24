@@ -57,6 +57,8 @@ public:
     hc::storage::Result<hc::operations::JobHandle> SubmitRename(hc::operations::PreparedJob Job, const QString& Label, bool Background = false, bool ShowForeground = true) override
     { return Submit(std::move(Job), Label, {}, {}, Background, ShowForeground); }
     bool BackgroundRename(const std::string& Id) override { return backgroundJob(Id); }
+    // The caller shows a failure of this job itself.
+    void ReportElsewhere(const std::string& Id) { reported_.insert(Id); }
     void Show();
     void Background();
     void ApplyDefaults();
@@ -102,6 +104,7 @@ private:
     hc::operations::JobScheduler& scheduler_;
     std::map<std::string, hc::operations::JobHandle> pending_;
     std::map<std::string, QString> notifications_;
+    std::set<std::string> reported_;
     int appliedConcurrency_ = hc::product::jobConcurrencyDefault;
     std::map<std::string, hc::operations::JobResult> results_;
     QPointer<QWidget> main_;

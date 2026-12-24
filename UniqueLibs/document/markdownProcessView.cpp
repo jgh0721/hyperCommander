@@ -19,7 +19,7 @@ MarkdownProcessView::MarkdownProcessView(QWidget *Parent, bool Html)
     // A restarted helper starts at 100 %; the owner's zoom and menu coordinates assume the last value.
     : MarkdownProcessView(QStringLiteral("hc-markdown-render"), {"render", "shortcuts", "zoom"}, Parent)
 {
-    html_ = Html;
+    if (Html) arguments_ << "--html";
 }
 MarkdownProcessView::MarkdownProcessView(const QString &Helper, const QStringList &Replayed, QWidget *Parent)
     : QWidget(Parent), helper_(Helper), replayed_(Replayed)
@@ -120,9 +120,7 @@ void MarkdownProcessView::start()
         Stop();
     });
     Process->setProgram(Program);
-    QStringList Args{server_.serverName(), token_};
-    if (html_) Args << "--html";
-    Process->setArguments(Args);
+    Process->setArguments(QStringList{server_.serverName(), token_} + arguments_);
     Process->setProcessChannelMode(QProcess::ForwardedErrorChannel);
     startup_.start();
     Process->start();

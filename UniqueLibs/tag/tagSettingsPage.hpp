@@ -14,6 +14,7 @@ namespace hc::tag
         void Load(const QJsonObject& Tags);
         QJsonObject Store(QJsonObject Tags) const;
         bool ApplyApproval();
+        void ShowComics();
     signals:
         void edited();
         void keyboardRequested();

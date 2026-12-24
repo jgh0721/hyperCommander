@@ -605,6 +605,20 @@ private slots:
         QCOMPARE(Ids(Result), (QStringList{"hc.file.ads.allowInternetBlock", "hc.navigate.linkTarget", "hc.file.compare", "hc.search.openLocation"}));
         auto All = Many; All.selectAll_ = true; Result = EvaluateContext(All, Inputs);
         QVERIFY(Result.suggestions_.empty()); QVERIFY(Result.pending_.empty()); QVERIFY(!Result.default_.label_.isEmpty());
+        // 만화 정보: CBZ는 바로, ZIP · 폴더는 안을 확인한 뒤에 제안한다.
+        Inputs.compareAvailable_ = false; Inputs.archive_ = [](const QString& Name) { return Extension(Name) == "cbz" || Extension(Name) == "zip"; };
+        auto Book = Item("a 01.cbz"); Book.comic_ = Probe::Pending; Book.comicByName_ = true; Result = EvaluateContext(One(Book), Inputs);
+        QCOMPARE(Ids(Result), (QStringList{"hc.comic.edit", "hc.archive.extract"})); QVERIFY(Result.waiting_); QCOMPARE(Result.pending_.front().field_, ComicField); QCOMPARE(Result.comics_, 1);
+        Book.comic_ = Probe::Ready; Book.comicPages_ = 188; Result = EvaluateContext(One(Book), Inputs, QLocale::c()); QVERIFY(!Result.waiting_); QCOMPARE(Result.badges_.front().text_, QObject::tr("만화 %1쪽").arg(188)); QCOMPARE(Result.comicMissing_, 1);
+        const auto Fresh = Result.comicLabel_; Book.comicInfo_ = true; QVERIFY(EvaluateContext(One(Book), Inputs).comicLabel_ != Fresh); Book.comicWritable_ = false; QCOMPARE(EvaluateContext(One(Book), Inputs).badges_.size(), size_t(3));
+        auto Zip = Item("a.zip"); Zip.comic_ = Probe::Pending; Result = EvaluateContext(One(Zip), Inputs); QCOMPARE(Ids(Result), QStringList{"hc.archive.extract"}); QVERIFY(Result.waiting_);
+        Zip.comic_ = Probe::Ready; QCOMPARE(EvaluateContext(One(Zip), Inputs).comics_, 0); Zip.comicPages_ = 20; QCOMPARE(EvaluateContext(One(Zip), Inputs).comics_, 1);
+        // 폴더 확인은 자리 표시를 띄우지 않고, 압축 안이나 플러그인 위치에서는 제안하지 않는다.
+        auto Folder = Item("pages", 0x10u); Folder.comic_ = Probe::Pending; Result = EvaluateContext(One(Folder), Inputs); QVERIFY(!Result.waiting_); QCOMPARE(Result.pending_.size(), size_t(1));
+        // 만화 파일이 든 폴더는 작품별로 찾는 창을 제안한다. 이미지가 든 폴더는 그 폴더가 책이다.
+        Folder.comic_ = Probe::Ready; Folder.comicBooks_ = 12; Folder.comicBookInfos_ = 3; Result = EvaluateContext(One(Folder), Inputs); QCOMPARE(Ids(Result), QStringList{"hc.comic.find"}); QCOMPARE(Result.comicBooks_, 12); QVERIFY(Result.comicLabel_.contains("12")); QCOMPARE(Result.badges_.size(), size_t(2));
+        Folder.comicBooks_ = 0; Folder.comicPages_ = 42; Result = EvaluateContext(One(Folder), Inputs); QCOMPARE(Ids(Result), QStringList{"hc.comic.edit"}); QCOMPARE(Result.comicBooks_, 0);
+        QCOMPARE(EvaluateContext(One(Book, Place::Archive), Inputs).comics_, 0); Inputs.archive_ = [](const QString& Name) { return Extension(Name) == "zip" || Extension(Name) == "iso"; }; Inputs.compareAvailable_ = true;
         ContextTarget Background; Background.background_ = true; Background.folder_ = "C:\\t";
         QVERIFY(EvaluateContext(Background, Inputs).suggestions_.empty());
         QCOMPARE(DescribeTarget(Background).title_, QString("C:\\t"));
@@ -613,11 +627,13 @@ private slots:
         // 가속 문자: 제안끼리, 그리고 고정 영역(4.4절)과 겹치지 않는다.
         const QString Fixed = "OVETCPYMRLZDHAIX";
         QSet<QChar> Seen;
+        // 만화 정보 두 항목은 둘 중 하나만 나오므로 글자가 같다.
+        QCOMPARE(Mnemonics.take("hc.comic.find"), Mnemonics.value("hc.comic.edit"));
         for (auto It = Mnemonics.cbegin(); It != Mnemonics.cend(); ++It) {
             QVERIFY2(!Fixed.contains(It.value()), qPrintable(It.key()));
             QVERIFY2(!Seen.contains(It.value()), qPrintable(It.key())); Seen.insert(It.value());
         }
-        QCOMPARE(Mnemonics.size(), 8); QVERIFY2(Unstable.isEmpty(), qPrintable(Unstable.join(", ")));
+        QCOMPARE(Mnemonics.size(), 9); QVERIFY2(Unstable.isEmpty(), qPrintable(Unstable.join(", ")));
         // contextMenu.json 의 when 조건(10절 P2).
         const auto Text = One(Item("a.txt"));
         QVERIFY(MatchesWhen({}, Text));

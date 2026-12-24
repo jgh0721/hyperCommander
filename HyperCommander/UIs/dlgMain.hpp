@@ -35,6 +35,8 @@ class QMainUI : public QMainWindow, public QAbstractNativeEventFilter
     void ActivateCommandLine();
     void SubmitCommandLine(bool KeepOpen);
     bool NavigateFromSystemTool(const QString& Path);
+    // A command gave the keyboard to a tool itself: the menu or popup it came from does not take it back to the file list.
+    void KeepInputFocus();
 
     void OnDriveAdd( const QString& Root );
     void OnDriveRemoved( const QString& Root );

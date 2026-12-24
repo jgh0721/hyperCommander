@@ -59,6 +59,12 @@
 #include <QToolButton>
 #include "HyperCommander/UIs/dlgOpts.hpp"
 #include "UIs/cmpPanel.hpp"
+#include "UniqueLibs/comic/comicCommands.hpp"
+#include "UniqueLibs/comic/comicLookup.hpp"
+#include "UniqueLibs/tag/tagLookupDialog.hpp"
+#include "UniqueLibs/comic/comicProbe.hpp"
+#include "UniqueLibs/comic/comicUi.hpp"
+#include "UniqueLibs/qtArchivePassword.hpp"
 #include "UniqueLibs/tag/tagCommands.hpp"
 #include "UniqueLibs/tag/tagView.hpp"
 #include "batchRenameJournal.hpp"
@@ -408,6 +414,47 @@ namespace
 
 std::shared_ptr<IExecutor> MakeQtExecutor(QObject* Owner) { return std::make_shared<QtExecutor>(Owner); }
 
+// What the comic forms need from the program: jobs, passwords and the status line.
+class CommandUiBridge::ComicBridge final : public hc::comic::ComicHost
+{
+public:
+    explicit ComicBridge(CommandUiBridge* Owner) : owner_(Owner) {}
+    hc::storage::Result<std::string> Submit(hc::operations::PreparedJob Job, const QString& Label, const QStringList& Paths,
+        std::function<void(const hc::operations::JobResult&)> Done, bool Background) override
+    {
+        auto Started = owner_->fileJobs_->Submit(std::move(Job), Label, {}, {}, Background, false);
+        if (!Started.HasValue()) return Started.Failure();
+        const auto Id = Started.Value().id_;
+        QStringList Folders;
+        for (const auto& Path : Paths)
+            if (const auto Folder = QFileInfo(Path).absolutePath(); !Folders.contains(Folder)) Folders << Folder;
+        std::vector<Locator> Affected;
+        for (const auto& Folder : std::as_const(Folders)) Affected.push_back({Folder.startsWith("//") ? LocatorKind::Smb : LocatorKind::Local, Folder.toStdString()});
+        owner_->affectedLocations_[Id] = std::move(Affected);
+        owner_->jobCompletions_[Id] = std::move(Done);
+        owner_->fileJobs_->ReportElsewhere(Id);
+        return Id;
+    }
+    std::optional<hc::operations::JobSnapshot> Snapshot(const std::string& Id) const override
+    {
+        const auto Found = owner_->fileJobs_->Scheduler().Snapshot(Id);
+        return Found.HasValue() ? std::optional(Found.Value()) : std::nullopt;
+    }
+    void Cancel(const std::string& Id) override { (void)owner_->fileJobs_->Scheduler().Control({Id}, hc::operations::JobControl::Cancel); }
+    void Prepare(hc::storage::OperationContext& Context) const override { Context.passwordPrompt_ = hc::plugins::PromptArchivePassword; }
+    void Message(const QString& Text) override { owner_->statusMessage(Text); }
+    void OpenEditor(const QString& Path) override { owner_->OpenRegistrySourceEditor(Path); }
+    QString History() const override { return hc::comic::HistoryFolder(); }
+    hc::comic::LookupPort* Lookup() override { return &lookup_; }
+    void RememberRar(hc::comic::ComicSettings::RarPolicy Policy) override { auto Settings = hc::comic::ComicSettings::Load(); Settings.rar_ = Policy; Settings.Save(); }
+    void OpenServices() override { QMainOpts Options(owner_->main_); Options.ShowTagServices(); Options.exec(); }
+    void OpenSettings() override { QMainOpts Options(owner_->main_); Options.ShowComicSettings(); Options.exec(); }
+    void KeepFocus() override { if (auto* Main = qobject_cast<QMainUI*>(owner_->main_.data())) Main->KeepInputFocus(); }
+private:
+    CommandUiBridge* owner_;
+    hc::comic::OnlineLookup lookup_{hc::settings::Paths().directory_, [] { return hc::tag::LookupOptions()["days"].toInt(30); }};
+};
+
 CommandUiBridge::CommandUiBridge(QWidget* Main) : QObject(Main), main_(Main), executor_(MakeQtExecutor(this)),
     registry_(std::make_shared<CommandRegistry>()), events_(hc::operations::FileJobService::Events())
 {
@@ -444,6 +491,8 @@ CommandUiBridge::CommandUiBridge(QWidget* Main) : QObject(Main), main_(Main), ex
     });
     errorSubscription_ = std::move(Subscription.Value());
     fileJobs_ = new FileJobUi(Main, events_);
+    comicBridge_ = std::make_unique<ComicBridge>(this);
+    comics_ = new hc::comic::ComicUi(comicBridge_.get(), Main);
     audio_ = new hc::audio::AudioSession(this);
     audio_->SetPlaybackLease([Guard = QPointer<FileJobUi>(fileJobs_)](const QString& Path) {
         return Guard ? Guard->Scheduler().TryReadPath(Path.toStdString()) : std::shared_ptr<void>{};
@@ -527,6 +576,8 @@ CommandUiBridge::CommandUiBridge(QWidget* Main) : QObject(Main), main_(Main), ex
     connect(PreviewTimer, &QTimer::timeout, this, &CommandUiBridge::refreshPreview); PreviewTimer->start();
     fileJobs_->onFinished_ = [Guard = QPointer<CommandUiBridge>(this)](const hc::operations::JobResult& Result) {
         if (!Guard || !Guard->main_) return;
+        if (auto Node = Guard->jobCompletions_.extract(Result.snapshot_.id_); !Node.empty())
+            QTimer::singleShot(0, Guard, [Completion = std::move(Node.mapped()), Result] { Completion(Result); });
         if (auto Selection = Guard->jobSelections_.find(Result.snapshot_.id_); Selection != Guard->jobSelections_.end()) {
             const auto Saved = std::move(Selection->second); Guard->jobSelections_.erase(Selection);
             if (Saved && Result.snapshot_.state_ == hc::operations::JobState::Completed && !Result.snapshot_.cancelRequested_
@@ -1609,6 +1660,8 @@ hc::ui::CommandState CommandUiBridge::contextCommandState(const QString& Id, con
     // 핸들러마다 흩어진 실행 조건을 메뉴에서 미리 보인다(설계 8.3절).
     if (Id == "hc.media.convertSelection") {
         Allow((Native || Target.searchResults_) && Count > 0, tr("변환할 파일을 선택하세요."));
+    } else if (Id.startsWith("hc.comic.")) {
+        Allow((Native || Target.searchResults_) && !Target.selectAll_ && Count > 0, tr("로컬 또는 SMB의 만화 파일이나 이미지 폴더를 선택하세요."));
     } else if (Id == "hc.viewer.open" || Id == "hc.file.edit") {
         if (Id == "hc.file.edit" && Single && Cursor->directory_) Deny(tr("폴더는 편집할 수 없습니다."));
         else if (Target.selectAll_ || Count > 16) Deny(tr("16개 이하를 선택했을 때 사용할 수 있습니다."));
@@ -1692,6 +1745,7 @@ bool CommandUiBridge::ExecFileContextMenu(CGridView* View, const QModelIndex& Cu
     std::vector<ResourceId> Ids;
     QModelIndex CursorSource = SourceIndex(Cursor);
     if (!Background) {
+        const bool Comics = hc::comic::ComicSettings::Load().menu_;
         Target.selectAll_ = Model->UsesIndexedOrder() && Model->property("hc.selectAllEntries").toBool();
         QList<QModelIndex> Selected;
         for (const auto& At : View->SelectedSourceIndexes()) Selected.push_back(At);
@@ -1726,6 +1780,10 @@ bool CommandUiBridge::ExecFileContextMenu(CGridView* View, const QModelIndex& Cu
             }
             if (const auto Link = LinkKindOf(Entry.attributes_, Entry.reparseTag_, Entry.name_); Link == LinkKind::Symlink || Link == LinkKind::Junction) {
                 const auto Value = Cached(LinkField, Entry.link_); if (Entry.link_ == Probe::Ready) Entry.linkTarget_ = Value.Raw().toString();
+            }
+            if (Comics && !Target.selectAll_ && (Entry.directory_ || hc::comic::MayHoldBook(Entry.name_))) {
+                Entry.comicByName_ = !Entry.directory_ && hc::comic::IsComicName(Entry.name_);
+                Entry.comic_ = IsCloudOnly(Entry.attributes_) ? Probe::Unsupported : Probe::Pending;
             }
             if (At == CursorSource) Target.cursor_ = int(Target.items_.size());
             Target.items_.push_back(std::move(Entry));
@@ -1778,6 +1836,7 @@ bool CommandUiBridge::ExecFileContextMenu(CGridView* View, const QModelIndex& Cu
     }
     const auto& Id = Choice->commandId_;
     if (Id.startsWith("hc.tag.")) { hc::tag::Invoke(activePanel_,Id,CursorView); return true; }
+    if (Id.startsWith("hc.comic.")) { comics_->Invoke(activePanel_, Id, CursorView); return true; }
     if (Id == "hc.media.convertSelection" || Id == "hc.media.convert") { PromptMedia(CursorView); return true; }
     if (Id == "hc.file.shellMenu") {
         const auto Paths = Target.background_ ? QStringList{QDir::fromNativeSeparators(Listing->GetCurrentPathWithRoot())} : Owner->ShellMenuPaths(CursorView, true);
@@ -2103,6 +2162,7 @@ void CommandUiBridge::refreshActionState()
             A->setEnabled(Tags && hc::tag::CanInvoke(activePanel_,Id));
         }
     }
+    for (const auto& C : hc::comic::Commands) if (auto* A = Action(QString::fromLatin1(C.id_))) A->setEnabled(comics_->CanInvoke(activePanel_, A->property("hc.commandId").toString()));
     finishCreatedFolderNavigation();
     finishCreatedFileFocus();
     // 시스템 보기를 떠났을 때만 껐던 명령을 되돌린다. 아래 규칙이 파일 보기 기준으로 다시 정한다.
@@ -2231,6 +2291,10 @@ void CommandUiBridge::createCommandUi()
         Add(Id,QCoreApplication::translate("TagCommands",C.label_),[this,Id] {
             hc::tag::Invoke(activePanel_,Id,commandIndex());
         });
+    }
+    for (const auto& C : hc::comic::Commands) {
+        const auto Id = QString::fromLatin1(C.id_);
+        Add(Id, hc::comic::CommandLabel(C), [this, Id] { comics_->Invoke(activePanel_, Id, commandIndex()); });
     }
     Add("hc.file.compare", tr("파일·폴더 비교"), [this] { Dispatch("hc.file.compare", {}, "ui", commandIndex()); });
     Add("hc.file.edit", tr("문서 편집"), [this] { Dispatch("hc.file.edit", {}, "ui", commandIndex()); });
@@ -3126,7 +3190,7 @@ Result<CommandOutcome> CommandUiBridge::executeViewer(const CommandInvocation& I
     {
         CmpPanel* Target = nullptr;
         for (auto* Panel : main_->findChildren<CmpPanel*>()) if (Panel != SourcePanel) { Target = Panel; break; }
-        if (!Target || !Target->GetFocusView(Target->CurrentTabIndex()))
+        if (!Target || !Target->GetFocusView(Target->UseFileTab()))
             return Error{ErrorCategory::Unavailable, "preview-panel-unavailable"};
         Target->OpenQuickView(Target->CurrentTabIndex(), {});
         quick_ = qobject_cast<CQuickView*>(Target->GetFocusView(Target->CurrentTabIndex()));

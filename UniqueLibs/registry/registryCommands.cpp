@@ -248,7 +248,7 @@ CRegistryDetailView* RegistryCommands::openDetail(CRegistryView* View)
     for (auto* Panel : main_->findChildren<CmpPanel*>()) if (Panel->RegistryView() == View) { SourcePanel = Panel; break; }
     auto* Left = main_->findChild<CmpPanel*>("cmpLeftPanel"); auto* Right = main_->findChild<CmpPanel*>("cmpRightPanel");
     auto* Other = SourcePanel == Left ? Right : SourcePanel == Right ? Left : nullptr; if (!Other) return nullptr;
-    auto* Detail = Other->OpenRegistryDetailView(Other->CurrentTabIndex(), View); if (!Detail) return nullptr;
+    auto* Detail = Other->OpenRegistryDetailView(Other->UseFileTab(), View); if (!Detail) return nullptr;
     if (!Detail->property("hc.registry.commandsConnected").toBool()) {
         Detail->setProperty("hc.registry.commandsConnected", true);
         connect(Detail, &CRegistryDetailView::LinkRequested, this, [this, Detail](const RegistryLink& Link) {

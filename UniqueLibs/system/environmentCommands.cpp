@@ -92,7 +92,7 @@ CEnvironmentDetailView* EnvironmentCommands::openDetail(CEnvironmentView* View)
     if (!View || !main_) return nullptr;
     auto* Left = main_->findChild<CmpPanel*>("cmpLeftPanel"); auto* Right = main_->findChild<CmpPanel*>("cmpRightPanel");
     auto* Other = Left && Left->EnvironmentView() == View ? Right : Left; if (!Other) return nullptr;
-    auto* Detail = Other->OpenEnvironmentDetailView(Other->CurrentTabIndex(), View); if (!Detail) return nullptr;
+    auto* Detail = Other->OpenEnvironmentDetailView(Other->UseFileTab(), View); if (!Detail) return nullptr;
     if (!Detail->property("hc.environment.connected").toBool()) {
         Detail->setProperty("hc.environment.connected", true);
         connect(Detail, &CEnvironmentDetailView::SaveRequested, this, [this, Detail](const Value& Original, const Value& Draft) {

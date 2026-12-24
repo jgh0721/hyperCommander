@@ -130,6 +130,6 @@ Result<Unit> UpdateArchive(HMODULE Module, ArchiveUpdate Request, OperationConte
     if (Tested != S_OK || Checked.Value()->state_->error_) return Checked.Value()->state_->Result(Tested);
     Checked.Value().reset(); Opened.Value().reset();
     if (auto Stop = Context.Check({"7zip"})) return *Stop;
-    if (!MoveFileExW(reinterpret_cast<const wchar_t*>(QDir::toNativeSeparators(Candidate).utf16()), reinterpret_cast<const wchar_t*>(QDir::toNativeSeparators(Target).utf16()), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) return Failure("7zip-envelope-publish:" + std::to_string(GetLastError()));
+    if (!PublishPrepared(Candidate, Target, Context)) return Failure("7zip-envelope-publish:" + std::to_string(GetLastError()));
     return Unit{};
 }

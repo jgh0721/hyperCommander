@@ -348,6 +348,50 @@ void TagOnlineTests::video()
     QVERIFY(!Client.Connected(Service::Plex));
 }
 
+void TagOnlineTests::comics()
+{
+    Mock Server;
+    QTemporaryDir Dir;
+    LookupClient Client(Dir.path());
+    const QList<Service> Both{Service::KMAS,Service::YES24};
+    for (const auto Id : Both) QVERIFY(!Client.Available(Id));
+    Client.Fixture(Server.serverPort(),Both);
+    for (const auto Id : Both) QVERIFY(!Client.Connected(Id) && Client.SetKey(Id,"a+b/c="));
+    // Each service takes the key its own way. The key is no part of the address the program keeps.
+    Server.body_=R"({"result":{"resultState":"success","totalCount":0}})";
+    auto Out=get(Client,{Service::KMAS,"/openapi/search/bookAndWebtoonList?title=%EA%B0%80&pageNo=0"});
+    QVERIFY2(Out.error_.isEmpty(),qPrintable(Out.error_));
+    QVERIFY(Server.requests_.last().startsWith("GET /openapi/search/bookAndWebtoonList?title=%EA%B0%80&pageNo=0&prvKey=a%2Bb%2Fc%3D HTTP"));
+    Server.body_=R"({"success":true,"data":{"totalCount":0,"items":[]}})";
+    Out=get(Client,{Service::YES24,"/v1/goods/itemList?query=%EA%B0%80"});
+    QVERIFY2(Out.error_.isEmpty(),qPrintable(Out.error_));
+    QVERIFY(Server.requests_.last().toLower().contains("x-api-key: a+b/c="));
+    QVERIFY(!Server.requests_.last().contains("prvKey"));
+    // Nothing found is no failure of the service.
+    Server.codes_={404};
+    Server.body_=R"({"success":false,"errorCode":"SEARCH_001"})";
+    QCOMPARE(get(Client,{Service::YES24,"/v1/goods/itemList?query=b"}).error_,QString("tag-online-missing"));
+    QVERIFY(Client.Connected(Service::YES24));
+    // KMAS answers a wrong key with the code 200: the reply is not kept, and the key is asked for again.
+    QSignalSpy Changed(&Client,&LookupClient::accountChanged);
+    Server.body_=QStringLiteral(R"({"result":{"resultState":"error","resultMessage":"잘못된 키 값 입니다. "}})").toUtf8();
+    Query Wrong{Service::KMAS,"/openapi/search/bookAndWebtoonList?title=c"};
+    Wrong.days_=30;
+    QCOMPARE(get(Client,Wrong).error_,QString("tag-online-reconnect"));
+    QVERIFY(!Changed.isEmpty());
+    QVERIFY(Client.SetKey(Service::KMAS,"new"));
+    Server.body_=R"({"result":{"resultState":"success","totalCount":0}})";
+    const auto Before=Server.requests_.size();
+    QVERIFY(get(Client,Wrong).error_.isEmpty());
+    QCOMPARE(Server.requests_.size(),Before+1);
+    // Pictures go without the key.
+    Server.body_="picture";
+    Query Picture{Service::YES24,"/goods/1/L"};
+    Picture.image_=true;
+    get(Client,Picture);
+    QVERIFY(!Server.requests_.last().toLower().contains("x-api-key"));
+}
+
 void TagOnlineTests::music()
 {
     Mock Server;

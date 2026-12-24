@@ -666,8 +666,7 @@ Result<Unit> UpdatePlainArchive(HMODULE Module, ArchiveUpdate Request, Operation
     if (PrivateCandidate) return Unit{};
     // This only publishes the verified private candidate. The common operation
     // coordinator owns revision checks and atomic publication of the real target.
-    if (!MoveFileExW(reinterpret_cast<const wchar_t*>(QDir::toNativeSeparators(Prepared.fileName()).utf16()),
-        reinterpret_cast<const wchar_t*>(QDir::toNativeSeparators(Target).utf16()), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) return Failure("7zip-prepared-publish:" + std::to_string(GetLastError()));
+    if (!PublishPrepared(Prepared.fileName(), Target, Context)) return Failure("7zip-prepared-publish:" + std::to_string(GetLastError()));
     return Unit{};
 }
 #include "sevenZipEnvelope.inl"

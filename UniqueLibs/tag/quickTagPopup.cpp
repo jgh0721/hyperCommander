@@ -11,7 +11,7 @@
 /// 선언 헤더파일들
 /// 플랫폼/프레임워크 헤더파일( Windows, Boost, Qt, ... )
 #include "tagView.hpp"
-#include "UniqueLibs/builtInFsModel.hpp"
+#include "UniqueLibs/listingRows.hpp"
 #include "HyperCommanderBuiltInPlugin/HyperTag/builtin/builtinTag.hpp"
 #include "commonLibs/meta/metaStore.hpp"
 #include <QtConcurrent/QtConcurrentRun>
@@ -34,29 +34,8 @@ namespace hc::tag
 {
     using namespace fm::ui;
 
-    namespace
-    {
-        // The path of a list row, also while the list is being read again.
-        QString rowPath(const CGridView& Grid,QModelIndex At)
-        {
-            while (const auto* Proxy=qobject_cast<const QAbstractProxyModel*>(At.model())) At=Proxy->mapToSource(At);
-            const auto* Model=Grid.BaseModel();
-            if (!At.isValid() || At.model()!=Model) return {};
-            const auto Entry=Model->GetFileInfo(At);
-            return Entry && Entry->Name_!=".." ? QDir::fromNativeSeparators(Model->GetFileFullPath(At)) : QString();
-        }
-
-        QModelIndex findRow(const CGridView& Grid,const QString& Path)
-        {
-            const auto* Model=Grid.BaseModel();
-            const auto Name=QFileInfo(Path).fileName();
-            for (int I=0;Model && I<Model->rowCount();++I) {
-                const auto At=Model->index(I,0);
-                if (Model->GetName(At)==Name && rowPath(Grid,At)==Path) return Grid.ViewIndex(At);
-            }
-            return {};
-        }
-    }
+    using hc::ui::FindRow;
+    using hc::ui::RowPath;
 
     QuickTagPopup::QuickTagPopup(CmpPanel* Panel,CGridView* Grid,const QModelIndex& Cursor,const QStringList& Paths)
         : CalloutFrame(Grid),grid_(Grid),panel_(Panel),cursor_(Cursor),paths_(Paths)
@@ -219,7 +198,7 @@ namespace hc::tag
     {
         if (!grid_ || paths_.size()!=1) return {};
         // The save of the previous file can have rebuilt the rows since this popup opened.
-        return rowPath(*grid_,cursor_)==paths_.front() ? QModelIndex(cursor_) : findRow(*grid_,paths_.front());
+        return RowPath(*grid_,cursor_)==paths_.front() ? QModelIndex(cursor_) : FindRow(*grid_,paths_.front());
     }
 
     void QuickTagPopup::updateOrdinal()
@@ -242,7 +221,7 @@ namespace hc::tag
         const auto Cursor=row();
         if (!Step || !Cursor.isValid()) return {};
         for (int I=Cursor.row()+Step;I>=0 && I<Cursor.model()->rowCount();I+=Step) {
-            const auto Path=rowPath(*grid_,Cursor.sibling(I,0));
+            const auto Path=RowPath(*grid_,Cursor.sibling(I,0));
             if (!Path.isEmpty() && MediaKind(Path)!=Kind::Other && QFileInfo(Path).isFile()) return Path;
         }
         return {};
@@ -255,7 +234,7 @@ namespace hc::tag
         hide();
         if (!view_->Save()) { show(); view_->EnsureKeyboardFocusOnView(); return; }
         if (close() && !Next.isEmpty() && panel_ && grid_)
-            (new QuickTagPopup(panel_,grid_,findRow(*grid_,Next),{Next}))->show();
+            (new QuickTagPopup(panel_,grid_,FindRow(*grid_,Next),{Next}))->show();
     }
 
     void QuickTagPopup::keyPressEvent(QKeyEvent* Event)

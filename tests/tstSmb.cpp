@@ -121,6 +121,15 @@
 #include "HyperCommanderUpdater/updateController.hpp"
 #include <fmwidgets/StarRating.h>
 #include <QBuffer>
+#include "UniqueLibs/comic/comicForm.hpp"
+#include "UniqueLibs/comic/comicBatch.hpp"
+#include "UniqueLibs/comic/comicBatchView.hpp"
+#include "UniqueLibs/comic/comicDetailView.hpp"
+#include "UniqueLibs/comic/comicFinder.hpp"
+#include "UniqueLibs/comic/comicPopup.hpp"
+#include "UniqueLibs/comic/comicSettingsPage.hpp"
+#include "UniqueLibs/comic/comicTabs.hpp"
+#include "UniqueLibs/comic/comicUi.hpp"
 #include "UniqueLibs/tag/tagCommands.hpp"
 #include "UniqueLibs/tag/quickTagPopup.hpp"
 #include "UniqueLibs/tag/tagDetailView.hpp"
@@ -579,6 +588,7 @@ private slots:
             QVERIFY2(Allowed.contains(QString::fromLatin1(QTest::currentTestFunction()))
                 || QString::fromLatin1(QTest::currentTestFunction()) == "wlxFollowSelectionUi"
                 || QString::fromLatin1(QTest::currentTestFunction()) == "hyperSearchHcUi"
+                || QString::fromLatin1(QTest::currentTestFunction()).startsWith("comic")
                 || QString::fromLatin1(QTest::currentTestFunction()) == "hyperSearchCursorUi"
                 || QString::fromLatin1(QTest::currentTestFunction()) == "batchRenameReplacePanelUi"
                 || QString::fromLatin1(QTest::currentTestFunction()) == "tagRenameUi"
@@ -19478,8 +19488,10 @@ private slots:
             QFile File(Output.filePath("MyApplication/plugins/image.dll")); QVERIFY(File.open(QIODevice::ReadOnly)); QCOMPARE(File.readAll(), QByteArray("plugin\n"));
             Panel->ChangeCurrentPath(unc_, {}); QTRY_VERIFY(!Model->IsLoading());
         }
-        for (const auto* Name : {"plain.7z", "plain.zip", "plain.zipx", "test_read_format_rar5_compressed.rar"}) {
-            QTemporaryDir Directory; QVERIFY(QFile::copy(QDir(Root).filePath(QString(Name) == "plain.zipx" ? "plain.zip" : Name), Directory.filePath(Name)));
+        // A comic archive is writable when its content is; the last two hold RAR data.
+        const QHash<QString, QString> Sources{{"plain.zipx", "plain.zip"}, {"plain.cbz", "plain.zip"}, {"plain.cb7", "plain.7z"}, {"seven.cbz", "plain.7z"}, {"rar.cbz", "test_read_format_rar5_compressed.rar"}};
+        for (const auto* Name : {"plain.7z", "plain.zip", "plain.zipx", "plain.cbz", "plain.cb7", "seven.cbz", "rar.cbz", "test_read_format_rar5_compressed.rar"}) {
+            QTemporaryDir Directory; QVERIFY(QFile::copy(QDir(Root).filePath(Sources.value(Name, Name)), Directory.filePath(Name)));
             Panel->ChangeCurrentPath(QDir::toNativeSeparators(Directory.path()), {}); QTRY_VERIFY(!Model->IsLoading());
             QModelIndex Selected;
             for (int Row = 0; Row < Model->rowCount(); ++Row) if (Model->GetName(Model->index(Row, 0)) == Name) Selected = Model->index(Row, 0);
@@ -19489,7 +19501,7 @@ private slots:
             QVERIFY(!names(Model).empty());
             const auto Pack = dynamic_cast<nsHC::CFSPack*>(Model->GetRoot().get()); QVERIFY(Pack);
             QCOMPARE(Pack->GetWCX()->PluginPath(), Options.binaryPath_);
-            QCOMPARE(Pack->GetWCX()->WritePolicy().HasValue(), !QString(Name).endsWith(".rar"));
+            QCOMPARE(Pack->GetWCX()->WritePolicy().HasValue(), !Sources.value(Name, Name).endsWith(".rar"));
             QVERIFY(!GetModuleHandleW(L"7z.dll"));
             Panel->ChangeCurrentPath(unc_, {}); QTRY_VERIFY(!Model->IsLoading());
         }
@@ -21428,7 +21440,7 @@ private slots:
             Settings.show();
             auto* List=Settings.findChild<QListWidget*>("lstOptCate");
             auto* Pages=Settings.findChild<QTabWidget*>("hc.settings.tags.tabs");
-            QTRY_VERIFY(Pages && Pages->count()==6);
+            QTRY_VERIFY(Pages && Pages->count()==7);
             QVERIFY(List && !List->findItems("태그 관리",Qt::MatchExactly).isEmpty());
             List->setCurrentItem(List->findItems("태그 관리",Qt::MatchExactly).first());
             Pages->setCurrentIndex(5);
@@ -24809,6 +24821,235 @@ private slots:
         QCOMPARE(Field->text(),"Title 5");
         Popup->close();
         QTRY_VERIFY(!Popup);
+    }
+
+private:
+    // Books for the comic menus: real pictures in a ZIP container.
+    static QString makeComic(const QString& Folder, const QString& Name, int Pages = 5, const QByteArray& Info = {}, QSize Page = {60, 90})
+    {
+        QTemporaryDir Input; hc::plugins::ArchiveUpdate Create;
+        for (int I = 0; I < Pages; ++I) {
+            QImage Image(Page, QImage::Format_RGB32); Image.fill(QColor::fromHsv(I * 50 % 360, 90, 215));
+            const auto Entry = QString("%1.png").arg(I + 1, 3, 10, QChar('0'));
+            if (!Image.save(Input.filePath(Entry))) return {};
+            Create.add_.push_back(Entry.toStdString());
+        }
+        if (!Info.isEmpty()) { QFile File(Input.filePath("ComicInfo.xml")); if (!File.open(QIODevice::WriteOnly) || File.write(Info) != Info.size()) return {}; File.close(); Create.add_.push_back("ComicInfo.xml"); }
+        const auto Made = QDir(Folder).filePath("make.tmp.zip"), Path = QDir(Folder).filePath(Name);
+        Create.archive_ = Made.toStdString(); Create.inputDirectory_ = Input.path().toStdString(); Create.creation_ = hc::plugins::ArchiveCreationOptions{5, false};
+        if (!hc::comic::MakeBookBackend()->Update(Create, {}).HasValue()) return {};
+        return QFile::rename(Made, Path) ? Path : QString{};
+    }
+    // The files of one folder in the left panel, and what the comic tests do with them.
+    struct ComicPanel
+    {
+        CmpPanel* panel_ = nullptr;
+        CGridView* view_ = nullptr;
+        CFSModel* model_ = nullptr;
+        QModelIndex Index(const QString& Name) const
+        {
+            for (int Row = 0; Row < model_->rowCount(); ++Row) if (model_->GetName(model_->index(Row, 0)) == Name) return model_->index(Row, 0);
+            return {};
+        }
+        QString Key(const QString& Name) const
+        {
+            const auto Item = model_->GetFileInfo(Index(Name));
+            return Item && Item->storageEntry_ ? hc::workspace::SelectionKey(*Item->storageEntry_) : QString{};
+        }
+        bool Settled(const QStringList& Names) const
+        {
+            return QTest::qWaitFor([&] { return !model_->IsLoading() && std::ranges::all_of(Names, [&](const auto& Name) { return Index(Name).isValid(); }); }, 15000);
+        }
+        void Select(const QStringList& Names, const QString& Cursor) const
+        {
+            QStringList Keys; for (const auto& Name : Names) Keys << Key(Name);
+            view_->RestoreSelection(Keys, Key(Cursor)); panel_->sig_NotifyPanelActivated(); view_->EnsureKeyboardFocusOnView(); QCoreApplication::processEvents();
+        }
+    };
+    ComicPanel openComics(const QString& Folder)
+    {
+        ComicPanel Out; hc::workspace::TabState Tab; Tab.id_ = "comics"; Tab.location_ = {hc::storage::LocatorKind::Local, Folder.toStdString()};
+        hc::workspace::PaneState Pane; Pane.tabs_ = {Tab};
+        Out.panel_ = main_->findChild<CmpPanel*>("cmpLeftPanel"); Out.panel_->RestoreWorkspace(Pane);
+        Out.model_ = qobject_cast<CFSModel*>(model(Out.panel_)); Out.view_ = qobject_cast<CGridView*>(Out.panel_->GetFocusView(0));
+        return Out;
+    }
+    void setComicSettings(const hc::comic::ComicSettings& Value) { Value.Save(); }
+
+private slots:
+    void comicContextMenuUi()
+    {
+        QTemporaryDir Dir; QVERIFY(Dir.isValid()); const auto Workspace = main_->CaptureWorkspace(); const auto Before = hc::settings::AppSettings().Object();
+        const auto Restore = qScopeGuard([&] { main_->RestoreWorkspace(Workspace); hc::settings::AppSettings().Replace(Before); });
+        const QStringList Names{"new 01.cbz", "done 02.cbz", "pictures.zip", "plain.zip", "strip", "notes"};
+        QVERIFY(!makeComic(Dir.path(), Names[0]).isEmpty()); QVERIFY(!makeComic(Dir.path(), Names[1], 5, "<ComicInfo><Series>a</Series></ComicInfo>").isEmpty()); QVERIFY(!makeComic(Dir.path(), Names[2]).isEmpty());
+        QVERIFY(!makeComic(Dir.path(), Names[3], 1).isEmpty()); QVERIFY(QDir(Dir.path()).mkpath("strip")); QVERIFY(QDir(Dir.path()).mkpath("notes")); QVERIFY(QFile(Dir.filePath("notes/a.txt")).open(QIODevice::WriteOnly));
+        for (int I = 0; I < 4; ++I) { QImage Image(40, 200, QImage::Format_RGB32); Image.fill(Qt::gray); QVERIFY(Image.save(Dir.filePath("strip/%1.png").arg(I))); }
+        const auto Comics = openComics(Dir.path()); QVERIFY(Comics.view_); QVERIFY(Comics.Settled(Names)); auto* Bridge = TyStCommandMgr::GetInstance()->Bridge(); QVERIFY(Bridge);
+        const QString Suggested = "hc.fileContext.hc.comic.edit.suggest", Inside = "hc.fileContext.hc.comic.edit", Remove = "hc.fileContext.hc.comic.remove";
+        QStringList Chips;
+        const auto Open = [&](const QStringList& Selected, const QString& Cursor, ContextMenuProbe& Probe) {
+            Comics.Select(Selected, Cursor); QTRY_VERIFY_WITH_TIMEOUT(Bridge->Action("hc.file.contextMenu")->isEnabled(), 5000);
+            QVERIFY(Bridge->ExecuteCommand("hc.file.contextMenu", Comics.view_->ViewIndex(Comics.Index(Cursor)))); QTRY_VERIFY2_WITH_TIMEOUT(Probe.opened_ == 1, qPrintable(Cursor), 5000);
+        };
+        const auto Read = [&](int Wanted) { return [&Chips, Wanted](QMenu* Menu) {
+            Chips.clear(); for (auto* Chip : Menu->findChildren<QLabel*>("hc.fileContextChip")) if (!Chip->isHidden()) Chips << Chip->text();
+            const auto* Wait = ContextMenuProbe::Find(Menu, "hc.fileContext.pending"); return Chips.size() >= Wanted && !(Wait && Wait->isVisible()); }; };
+        { ContextMenuProbe Probe({}, Read(2)); Open({}, Names[0], Probe); QVERIFY2(Probe.text_.value(Suggested).startsWith("ComicInfo.xml 만들기"), qPrintable(Probe.text_.value(Suggested)));
+          QVERIFY(Probe.text_.value(Inside).startsWith("ComicInfo.xml 만들기")); QCOMPARE(Probe.enabled_.value(Remove), false); QCOMPARE(Chips, QStringList({"만화 5쪽", "ComicInfo 없음"}));
+          QVERIFY(Probe.names_.indexOf(Suggested) < Probe.names_.indexOf("hc.fileContext.hc.archive.extract.suggest")); }
+        { ContextMenuProbe Probe({}, Read(2)); Open({}, Names[1], Probe); QVERIFY(Probe.text_.value(Suggested).startsWith("ComicInfo.xml 편집")); QCOMPARE(Probe.enabled_.value(Remove), true); QVERIFY(Chips.contains("ComicInfo 있음")); }
+        { ContextMenuProbe Probe({}, Read(2)); Open({}, Names[2], Probe); QVERIFY(Probe.names_.contains(Suggested)); QVERIFY(Probe.names_.contains("hc.fileContext.hc.comic.popup")); }
+        { ContextMenuProbe Probe({}, Read(0)); Open({}, Names[3], Probe); QVERIFY(!Probe.names_.contains(Suggested)); QVERIFY(Chips.isEmpty()); }
+        { ContextMenuProbe Probe({}, Read(2)); Open({}, Names[4], Probe); QVERIFY2(Probe.text_.value(Suggested).startsWith("이 폴더에 ComicInfo.xml 만들기"), qPrintable(Probe.text_.value(Suggested))); QCOMPARE(Chips, QStringList({"웹툰 4장", "ComicInfo 없음"})); }
+        { ContextMenuProbe Probe({}, Read(0)); Open({}, Names[5], Probe); QVERIFY(!Probe.names_.contains(Suggested)); }
+        { ContextMenuProbe Probe({}, Read(1)); Open({Names[0], Names[1], Names[2]}, Names[0], Probe); QVERIFY2(Probe.text_.value(Suggested).contains("3개"), qPrintable(Probe.text_.value(Suggested)));
+          QCOMPARE(Chips, QStringList{"ComicInfo 있음 1 · 없음 2"}); QCOMPARE(Probe.enabled_.value("hc.fileContext.hc.comic.popup"), false); QCOMPARE(Probe.enabled_.value("hc.fileContext.hc.comic.below"), true); QCOMPARE(Probe.enabled_.value("hc.fileContext.hc.comic.xml"), false);
+          QVERIFY(Probe.text_.value("hc.fileContext.hc.comic.opposite").endsWith("기본")); }
+        // Switched off in the settings.
+        hc::comic::ComicSettings Off; Off.menu_ = false; setComicSettings(Off);
+        { ContextMenuProbe Probe; Open({}, Names[0], Probe); QVERIFY(!Probe.names_.contains(Suggested)); QVERIFY(!Probe.names_.contains(Inside)); }
+    }
+
+    void comicPopupUi()
+    {
+        QTemporaryDir Dir; QVERIFY(Dir.isValid()); const auto Workspace = main_->CaptureWorkspace(); const auto Before = hc::settings::AppSettings().Object();
+        const auto Restore = qScopeGuard([&] { for (auto* Open : main_->findChildren<hc::comic::ComicPopup*>()) delete Open; main_->RestoreWorkspace(Workspace); hc::settings::AppSettings().Replace(Before); });
+        const QStringList Names{QStringLiteral("[한여울] 별빛 서점의 고양이 01권.cbz"), QStringLiteral("[한여울] 별빛 서점의 고양이 02권.cbz"), QStringLiteral("[한여울] 별빛 서점의 고양이 03권.cbz"), "readme.txt"};
+        for (int I = 0; I < 3; ++I) QVERIFY(!makeComic(Dir.path(), Names[I]).isEmpty());
+        QVERIFY(QFile(Dir.filePath(Names[3])).open(QIODevice::WriteOnly)); main_->show(); const auto Comics = openComics(Dir.path()); QVERIFY(Comics.view_); QVERIFY(Comics.Settled(Names));
+        auto* Bridge = TyStCommandMgr::GetInstance()->Bridge(); auto* Ui = Bridge->Comics(); QVERIFY(Ui);
+        const auto Text = [](QWidget* Popup, const char* Name) { auto* Label = Popup->findChild<QLabel*>(Name); return Label ? Label->text() : QString("<none>"); };
+        const auto Ready = [&](const QString& Name) { return QTest::qWaitFor([&] { auto* Popup = Ui->Popup(); return Popup && Popup->isVisible() && Text(Popup, "comicTitle") == Name && Popup->Session()->Single() && Popup->Session()->Single()->Ready(); }, 20000); };
+        const auto Input = [&](hc::comic::Key Id) { return Ui->Popup()->Form()->InputFor(Id)->FocusTarget(); };
+        // One read for one look: the file can be replaced between two of them.
+        const auto Saved = [&](const QString& Name, hc::comic::Field Element) { const auto Book = hc::comic::ReadBook(Dir.filePath(Name)); if (!Book.HasValue()) return QString("<%1>").arg(QString::fromStdString(Book.Failure().code_));
+            return Book.Value().info_ ? Book.Value().info_->Value(Element) : QString("<none>"); };
+        // The command of the menu opens the popup beside the row, with the values of the name.
+        Comics.Select({}, Names[0]); QVERIFY(Bridge->ExecuteCommand("hc.comic.edit", Comics.view_->ViewIndex(Comics.Index(Names[0])))); QVERIFY(Ready(Names[0]));
+        captureComic(Ui->Popup(), "popup"); QCOMPARE(qobject_cast<QLineEdit*>(Input(hc::comic::Key::Series))->text(), QStringLiteral("별빛 서점의 고양이")); QCOMPARE(qobject_cast<QLineEdit*>(Input(hc::comic::Key::Volume))->text(), "1");
+        QCOMPARE(Text(Ui->Popup(), "comicOrdinal"), QStringLiteral("1 / 3번째 파일")); QVERIFY(Text(Ui->Popup(), "comicDetail").contains(QStringLiteral("만화 5쪽"))); QCOMPARE(Ui->Popup()->findChild<QAbstractButton*>("comicSave")->text(), QStringLiteral("CBZ에 넣기"));
+        // Ctrl+Enter saves and goes on; the second one is only a look.
+        auto* Publisher = Input(hc::comic::Key::Publisher); Publisher->setFocus(); QTest::keyClicks(Publisher, "Wind"); QTest::keyClick(Publisher, Qt::Key_Return, Qt::ControlModifier); QVERIFY(Ready(Names[1]));
+        QCOMPARE(Saved(Names[0], hc::comic::Field::Publisher), "Wind"); QCOMPARE(Saved(Names[0], hc::comic::Field::Volume), "1"); QCOMPARE(Saved(Names[0], hc::comic::Field::Writer), QStringLiteral("한여울"));
+        // Closing an untouched popup asks nothing and writes nothing.
+        QTest::keyClick(Ui->Popup(), Qt::Key_Escape); QTRY_VERIFY(!Ui->Popup()); QCOMPARE(Saved(Names[1], hc::comic::Field::Series), "<none>");
+        // A saved book opens with its own values. A wrong date is not saved.
+        QVERIFY(Comics.Settled(Names)); Comics.Select({}, Names[0]); Bridge->ExecuteCommand("hc.comic.edit", Comics.view_->ViewIndex(Comics.Index(Names[0]))); QVERIFY(Ready(Names[0])); QCOMPARE(Ui->Popup()->findChild<QAbstractButton*>("comicSave")->text(), QObject::tr("저장"));
+        auto* Date = Input(hc::comic::Key::Date); Date->setFocus(); QTest::keyClicks(Date, "2024-13"); QTest::keyClick(Date, Qt::Key_Return); QTest::qWait(200); QVERIFY(Ui->Popup() && Ui->Popup()->isVisible()); captureComic(Ui->Popup(), "popup-invalid");
+        qobject_cast<QLineEdit*>(Date)->clear(); QTest::keyClicks(Date, "2024-3-15"); QVERIFY(Text(Ui->Popup(), "comicOrdinal").contains(QStringLiteral("바뀐 항목 3개")));
+        // Another program holds the file: the popup stays with the reason and the values.
+        const auto Path = QDir::toNativeSeparators(Dir.filePath(Names[0])); const auto Held = CreateFileW(reinterpret_cast<LPCWSTR>(Path.utf16()), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr); QVERIFY(Held != INVALID_HANDLE_VALUE);
+        QTest::keyClick(Date, Qt::Key_Return); const auto Refused = QTest::qWaitFor([&] { return Ui->Popup() && Ui->Popup()->Notice()->isVisible() && Ui->Popup()->Notice()->Title().contains(QStringLiteral("사용 중")); }, 20000); captureComic(Ui->Popup(), "popup-in-use"); CloseHandle(Held); QVERIFY(Refused);
+        QVERIFY(!QApplication::activeModalWidget()); QTest::keyClick(Date, Qt::Key_Return); QTRY_VERIFY_WITH_TIMEOUT(!Ui->Popup(), 20000); QCOMPARE(Saved(Names[0], hc::comic::Field::Month), "3");
+        // Undo the last save, then take the document out. Both ask first.
+        const auto Answer = [](const QString& Label) { auto* Timer = new QTimer(qApp); QObject::connect(Timer, &QTimer::timeout, Timer, [Timer, Label] { auto* Box = qobject_cast<QMessageBox*>(QApplication::activeModalWidget()); if (!Box) return;
+            for (auto* Button : Box->buttons()) if (Button->text().startsWith(Label)) { Timer->deleteLater(); Button->click(); return; } }); Timer->start(50); };
+        QVERIFY(Comics.Settled(Names)); Answer(QStringLiteral("되돌리기")); Ui->Undo({Dir.filePath(Names[0])}); QTRY_COMPARE_WITH_TIMEOUT(Saved(Names[0], hc::comic::Field::Month), "", 20000);
+        Answer(QStringLiteral("빼기")); Ui->Remove({Dir.filePath(Names[0])}); QTRY_COMPARE_WITH_TIMEOUT(Saved(Names[0], hc::comic::Field::Series), "<none>", 20000);
+        const auto Last = hc::comic::ReadBook(Dir.filePath(Names[0])); QVERIFY(Last.HasValue()); QCOMPARE(Last.Value().images_.size(), 5);
+    }
+    // The page of the settings window: found, changed, applied, and used by the menu.
+    void comicSettingsUi()
+    {
+        namespace hcc = hc::comic; const auto Before = hc::settings::AppSettings().Object(); const auto Restore = qScopeGuard([&] { hc::settings::AppSettings().Replace(Before); hc::settings::AppSettings().Commit(); hcc::UseNameRules({}); });
+        // Who knows the page for tags is told once that it changed. The first time all of it is new.
+        for (const auto& [Seen, Badge] : {std::pair{QJsonArray{}, QStringLiteral("새")}, {QJsonArray{"tags-1"}, QStringLiteral("바뀜")}})
+        {
+            auto General = hc::settings::AppSettings().Read(hc::settings::Section::General).toObject(); General["settingsPageNotices"] = Seen; QVERIFY(hc::settings::AppSettings().Put(hc::settings::Section::General, General));
+            const auto Told = [](QMainOpts& Dialog) { const auto Found = Dialog.findChild<QListWidget*>("lstOptCate")->findItems("태그 관리", Qt::MatchExactly); return Found.isEmpty() ? QString("?") : Found.first()->data(fm::ui::SettingsDelegate::Count).toString(); };
+            { QMainOpts Dialog(main_); QCOMPARE(Told(Dialog), Badge); Dialog.show(); QTest::qWait(50); Dialog.ShowComicSettings(); QCOMPARE(Told(Dialog), QString()); Dialog.reject(); }
+            QMainOpts Again(main_); QCOMPARE(Told(Again), QString());
+        }
+        for (const bool Apply : {false, true})
+        {
+            QMainOpts Dialog(main_); Dialog.ShowComicSettings(); Dialog.resize(1315, 852); Dialog.show(); auto* Page = Dialog.findChild<hcc::ComicSettingsPage*>(); QVERIFY(Page); QTRY_VERIFY(Page->isVisible());
+            auto* Certain = Page->findChild<QComboBox*>("hc.comic.certain"); auto* Cover = Page->findChild<QCheckBox*>("hc.comic.cover"); auto* Save = Dialog.findChild<QPushButton*>("btnApply"); QVERIFY(Certain && Cover && Save);
+            // The window loads its draft on the first turn of the event loop. Its button is on from the start: only a change here turns it on again.
+            QTest::qWait(50); QTRY_COMPARE(Certain->currentData().toInt(), 90); Save->setEnabled(false); if (!Apply) { captureComic(&Dialog, "settings"); auto* Area = Page->parentWidget(); if (Dialog.width() > 1200) QVERIFY(Page->width() <= Area->width()); }
+            Certain->setCurrentIndex(Certain->findData(85)); Cover->click(); QVERIFY(Save->isEnabled()); QVERIFY(!hcc::ComicSettings::Load().cover_);
+            // The search of the window knows the shop and the readers.
+            if (!Apply) for (const auto& Query : QStringList{"Kavita", "리디", "ComicInfo"}) { auto* Search = Dialog.findChild<QLineEdit*>("hc.settings.search"); Search->setText(Query); const auto Found = Dialog.findChild<QListWidget*>("lstOptCate")->findItems("태그 관리", Qt::MatchExactly); QCOMPARE(Found.size(), 1); QVERIFY2(Found.first()->data(fm::ui::SettingsDelegate::Count).toInt() > 0, qPrintable(Query)); Search->clear(); }
+            if (Apply) Save->click(); else Dialog.reject();
+            QCOMPARE(hcc::ComicSettings::Load().cover_, Apply); QCOMPARE(hcc::ComicSettings::Load().certain_, Apply ? 85 : 90);
+        }
+    }
+    // A folder with the books of two works opens the window for them.
+    void comicFindUi()
+    {
+        namespace hcc = hc::comic; QTemporaryDir Dir; QVERIFY(Dir.isValid()); const auto Workspace = main_->CaptureWorkspace(); auto* Bridge = TyStCommandMgr::GetInstance()->Bridge(); auto* Ui = Bridge->Comics();
+        const auto Restore = qScopeGuard([&] { if (Ui->Window()) delete Ui->Window(); main_->RestoreWorkspace(Workspace); });
+        const auto Shelf = Dir.filePath("shelf"); QVERIFY(QDir(Dir.path()).mkdir("shelf")); const QStringList Names{QStringLiteral("[한여울] 별빛 서점의 고양이 01권.cbz"), QStringLiteral("[한여울] 별빛 서점의 고양이 02권.cbz"), QStringLiteral("[서이안] 강철의 정원사 01권.cbz")};
+        for (const auto& Name : Names) QVERIFY(!makeComic(Shelf, Name).isEmpty()); QVERIFY(QFile(Dir.filePath("readme.txt")).open(QIODevice::WriteOnly));
+        main_->show(); const auto Comics = openComics(Dir.path()); QVERIFY(Comics.view_); QVERIFY(Comics.Settled({"shelf", "readme.txt"})); Comics.Select({}, "shelf");
+        QVERIFY(Bridge->ExecuteCommand("hc.comic.edit", Comics.view_->ViewIndex(Comics.Index("shelf")))); QTRY_VERIFY(Ui->Window() && Ui->Window()->isVisible()); auto* Batch = Ui->Window()->Batch(); QTRY_COMPARE_WITH_TIMEOUT(Batch->Count(), 2, 20000);
+        QTRY_VERIFY_WITH_TIMEOUT(!Batch->At(0).session_->Reading() && !Batch->At(1).session_->Reading(), 20000); captureComic(Ui->Window(), "find-window"); QVERIFY(Ui->Window()->RequestClose()); Ui->Window()->close(); QTRY_VERIFY(!Ui->Window());
+        // Nothing was written.
+        for (const auto& Name : Names) { const auto Book = hcc::ReadBook(QDir(Shelf).filePath(Name)); QVERIFY(Book.HasValue()); QVERIFY(!Book.Value().info_); }
+    }
+    // The popup, the place below the list and the tab of the other panel show one session.
+    void comicPanelsUi()
+    {
+        namespace hcc = hc::comic; using hcc::Key; using hcc::OpenPlace;
+        QTemporaryDir Dir; QVERIFY(Dir.isValid()); const auto Workspace = main_->CaptureWorkspace(); const auto Before = hc::settings::AppSettings().Object();
+        auto* Bridge = TyStCommandMgr::GetInstance()->Bridge(); auto* Ui = Bridge->Comics(); auto* Left = main_->findChild<CmpPanel*>("cmpLeftPanel"); auto* Right = main_->findChild<CmpPanel*>("cmpRightPanel"); QVERIFY(Ui && Left && Right);
+        const auto Session = [&] { return Ui->Popup() ? Ui->Popup()->Session() : Ui->Bar() ? Ui->Bar()->Session() : Ui->View() ? Ui->View()->Session() : nullptr; };
+        const auto Restore = qScopeGuard([&] { if (auto Now = Session()) Now->Revert(Now->Touched()); for (auto* Open : main_->findChildren<hcc::ComicPopup*>()) delete Open; if (auto* Bar = Ui->Bar()) emit Bar->closeRequested(); if (Ui->View()) Right->CloseToolTab(Ui->View());
+            main_->RestoreWorkspace(Workspace); hc::settings::AppSettings().Replace(Before); });
+        QStringList Names; for (int I = 1; I <= 4; ++I) { Names << QStringLiteral("[한여울] 별빛 서점의 고양이 0%1권.cbz").arg(I); QVERIFY(!makeComic(Dir.path(), Names.last()).isEmpty()); } QVERIFY(QFile(Dir.filePath("readme.txt")).open(QIODevice::WriteOnly));
+        main_->show(); const auto Comics = openComics(Dir.path()); QVERIFY(Comics.view_); QVERIFY(Comics.Settled(Names)); const auto RightTabs = Right->TabCount(); const auto RightPath = Right->CaptureWorkspace().tabs_.front().location_.root_;
+        const auto Shows = [&](const QStringList& Wanted) { return QTest::qWaitFor([&] { const auto Now = Session(); if (!Now || Now->Reading() || Now->Selected().size() != Wanted.size()) return false; for (const auto& Name : Wanted) if (!Now->Item(Dir.filePath(Name)) || !Now->Selected().contains(Dir.filePath(Name))) return false; return true; }, 20000); };
+        const auto Run = [&](const char* Id, const QStringList& Selected, const QString& Cursor) { Comics.Select(Selected, Cursor); QVERIFY(Bridge->ExecuteCommand(Id, Comics.view_->ViewIndex(Comics.Index(Cursor)))); };
+        const auto Switch = [&](QWidget* Place, OpenPlace To) { auto* Places = Place->findChild<fm::ui::SegmentedControl*>("comicPlace"); QVERIFY(Places); Places->setCurrentIndex(int(To)); };
+        const auto Edit = [](hcc::ComicInput* Input) { return qobject_cast<QLineEdit*>(Input->Editor()); };
+        // Nothing is cut off at the right, however narrow the panel is.
+        const auto Fits = [](QWidget* Place) { return QTest::qWaitFor([&] { for (const auto* Area : Place->findChildren<QScrollArea*>()) if (Area->isVisible() && Area->widget() && Area->widget()->width() > Area->viewport()->width()) return false; return true; }, 2000); };
+
+        // Popup, below, opposite and back: the typed value goes along.
+        Run("hc.comic.edit", {}, Names[0]); QTRY_VERIFY(Ui->Popup()); QVERIFY(Shows({Names[0]})); auto* Publisher = Edit(Ui->Popup()->Form()->InputFor(Key::Publisher)); Publisher->setFocus(); QTest::keyClicks(Publisher, "Wind");
+        Switch(Ui->Popup(), OpenPlace::Below); QTRY_VERIFY(Ui->Bar() && Ui->Bar()->isVisible()); QTRY_VERIFY(!Ui->Popup()); QCOMPARE(Left->BottomPane(), static_cast<QWidget*>(Ui->Bar())); QCOMPARE(Edit(Ui->Bar()->Form()->InputFor(Key::Publisher))->text(), "Wind"); QVERIFY(Shows({Names[0]})); QVERIFY(Fits(Ui->Bar())); QVERIFY(Comics.view_->height() >= 100); captureComic(main_, "below-one");
+        // The window gives the keyboard back to the list a moment after a popup closed. Not when the form took it.
+        QTRY_VERIFY(Ui->Bar()->isAncestorOf(QApplication::focusWidget())); QTest::qWait(200); QVERIFY(Ui->Bar()->isAncestorOf(QApplication::focusWidget()));
+        // The cursor leads; a changed book keeps its value.
+        Comics.Select({}, Names[1]); QVERIFY(Shows({Names[1]})); QVERIFY(Edit(Ui->Bar()->Form()->InputFor(Key::Publisher))->text().isEmpty()); Comics.Select({}, "readme.txt"); QTRY_VERIFY(Ui->Bar()->Session()->Selected().isEmpty()); QVERIFY(Ui->Bar()->findChild<QLabel*>("comicEmpty")->isVisible());
+        Comics.Select({}, Names[0]); QVERIFY(Shows({Names[0]})); QCOMPARE(Edit(Ui->Bar()->Form()->InputFor(Key::Publisher))->text(), "Wind"); Comics.Select({Names[1], Names[2], Names[3]}, Names[2]); QVERIFY(Shows({Names[1], Names[2], Names[3]})); captureComic(main_, "below-several");
+        QTRY_COMPARE(Ui->Bar()->Status(), QStringLiteral("만화 정보 바뀜 1개"));
+        // Ctrl+F6 goes to the list and back.
+        Ui->Bar()->FocusForm(); QTest::keyClick(QApplication::focusWidget(), Qt::Key_F6, Qt::ControlModifier); QTRY_VERIFY(!Ui->Bar()->isAncestorOf(QApplication::focusWidget())); QVERIFY(Comics.view_->isAncestorOf(QApplication::focusWidget()) || QApplication::focusWidget() == Comics.view_);
+        QTest::keyClick(QApplication::focusWidget(), Qt::Key_F6, Qt::ControlModifier); QTRY_VERIFY(Ui->Bar()->isAncestorOf(QApplication::focusWidget()));
+
+        Switch(Ui->Bar(), OpenPlace::Opposite); QTRY_VERIFY(Ui->View()); QTRY_VERIFY(!Left->BottomPane()); QVERIFY(Shows({Names[1], Names[2], Names[3]})); auto* View = Ui->View(); QCOMPARE(Right->TabCount(), RightTabs + 1); QVERIFY(Right->IsToolTab()); QCOMPARE(Right->ToolTab(View), Right->CurrentTabIndex());
+        // Books without a document start with the lookup. No key is there: it says so.
+        QCOMPARE(View->CurrentTab(), hcc::ComicDetailView::Tab::Match); auto* Finder = hcc::ComicFinder::Of(*Session()); QVERIFY(Finder); Finder->Search(); QTRY_COMPARE(Finder->Now(), hcc::ComicFinder::State::NoKey); QVERIFY(Fits(View)); captureComic(main_, "opposite-match"); View->ShowTab(hcc::ComicDetailView::Tab::Info);
+        QCOMPARE(Session()->Touched(), QStringList{Dir.filePath(Names[0])}); QVERIFY(Fits(View)); captureComic(main_, "opposite-several"); QCOMPARE(View->Volumes()->rowCount(), 3); QVERIFY(View->Volumes()->isVisible());
+        // The tab is no part of the workspace, and the folder below it stays the target of a copy.
+        const auto Saved = Right->CaptureWorkspace(); QCOMPARE(Saved.tabs_.size(), RightTabs); QVERIFY(Saved.active_ >= 0 && Saved.active_ < Saved.tabs_.size()); QCOMPARE(Right->CaptureWorkspace(Right->CurrentTabIndex()).tabs_.front().location_.root_, RightPath);
+        // One book: pages, the document, and the sizes of the pictures.
+        Comics.Select({}, Names[0]); QVERIFY(Shows({Names[0]})); QCOMPARE(Edit(View->InputFor(Key::Publisher))->text(), "Wind"); QVERIFY(Fits(View)); captureComic(main_, "opposite-one"); View->ShowTab(hcc::ComicDetailView::Tab::Pages); auto* Use = View->findChild<QCheckBox*>("comicPagesUse"); QVERIFY(Use && !Use->isChecked()); QCOMPARE(View->Pages()->Model()->rowCount(), 5); Use->click(); QTRY_VERIFY_WITH_TIMEOUT(!Session()->Single()->pageSizes_.isEmpty(), 20000); QCOMPARE(View->Pages()->Model()->rowCount(), 5); captureComic(main_, "opposite-pages");
+        View->ShowTab(hcc::ComicDetailView::Tab::Xml); QTRY_VERIFY(View->Xml()->Text()->toPlainText().contains("<Publisher>Wind</Publisher>")); captureComic(main_, "opposite-xml");
+        // Another tab in front, and back.
+        Right->ShowTab(0); QVERIFY(!Right->IsToolTab()); QVERIFY(!View->isVisible()); Comics.Select({}, Names[1]); QTest::qWait(400); QCOMPARE(Session()->Selected(), QStringList{Dir.filePath(Names[0])}); Right->ShowTab(Right->ToolTab(View)); QVERIFY(Shows({Names[1]})); Comics.Select({}, Names[0]); QVERIFY(Shows({Names[0]}));
+
+        // Save both kinds of places: the list is current afterwards and the change is gone.
+        View->ShowTab(hcc::ComicDetailView::Tab::Info); View->Save(); QTRY_VERIFY_WITH_TIMEOUT(!Session()->Saving() && !Session()->Reading() && Session()->Touched().isEmpty(), 20000); auto Info = hcc::ReadBook(Dir.filePath(Names[0])).Value().info_; QVERIFY(Info); QCOMPARE(Info->Value(hcc::Field::Publisher), "Wind"); QCOMPARE(Info->Pages().size(), 5);
+        // Closing with a change asks: cancel stays, discard goes.
+        const auto Answer = [](QMessageBox::StandardButton Which) { auto* Timer = new QTimer(qApp); QObject::connect(Timer, &QTimer::timeout, Timer, [Timer, Which] { auto* Box = qobject_cast<QMessageBox*>(QApplication::activeModalWidget()); if (!Box || !Box->button(Which)) return; Timer->deleteLater(); Box->button(Which)->click(); }); Timer->start(50); };
+        Edit(View->InputFor(Key::Count))->setFocus(); QTest::keyClicks(Edit(View->InputFor(Key::Count)), "12"); QCOMPARE(Session()->Touched().size(), 1); Answer(QMessageBox::Cancel); QVERIFY(!Right->CloseToolTab(View)); QVERIFY(Ui->View()); QVERIFY(Right->IsToolTab());
+        Answer(QMessageBox::Discard); QVERIFY(Right->CloseToolTab(View)); QTRY_VERIFY(!Ui->View()); QCOMPARE(Right->TabCount(), RightTabs); QVERIFY(!Right->IsToolTab()); QVERIFY(hcc::ReadBook(Dir.filePath(Names[0])).Value().info_->Value(hcc::Field::Count).isEmpty());
+        // Several books open beside the list by default; the last file tab stays when it is closed behind the tool.
+        // The menu it comes from closes just before, which must not take the keyboard back to the list.
+        main_->activateWindow(); Comics.view_->EnsureKeyboardFocusOnView(); { QMenu Menu(main_); Menu.addAction("x"); Menu.popup(main_->mapToGlobal(QPoint(60, 60))); QTRY_VERIFY(Menu.isVisible()); Menu.close(); Run("hc.comic.edit", {Names[1], Names[2]}, Names[1]); }
+        QTRY_VERIFY(Ui->View()); QVERIFY(Shows({Names[1], Names[2]})); const auto Typing = [](QWidget* Place) { return qobject_cast<QLineEdit*>(QApplication::focusWidget()) && Place->isAncestorOf(QApplication::focusWidget()); };
+        QTRY_VERIFY(Typing(Ui->View())); QTest::qWait(200); QVERIFY(Typing(Ui->View())); const int FileTab = Right->UseFileTab(); QCOMPARE(FileTab, Right->CurrentTabIndex()); QVERIFY(!Right->IsToolTab()); if (RightTabs == 1) { Right->CloseTab(); QCOMPARE(Right->TabCount(), 2); }
+        QVERIFY(Right->CloseToolTab(Ui->View())); QTRY_VERIFY(!Ui->View());
+        // Below by the command, closed by its button, and the focus goes to the list. The closed tab still hands the activation over.
+        QTest::qWait(150); Run("hc.comic.below", {}, Names[3]); QTRY_VERIFY(Ui->Bar()); QVERIFY(Shows({Names[3]})); QTRY_VERIFY(Typing(Ui->Bar())); QTest::qWait(200); QVERIFY(Typing(Ui->Bar())); Ui->Bar()->findChild<QAbstractButton*>("comicClose")->click(); QTRY_VERIFY(!Ui->Bar()); QVERIFY(!Left->BottomPane());
+    }
+    // Pictures for a look at the forms, when a folder is given.
+    void captureComic(QWidget* Screen, const QString& Name)
+    {
+        const auto Folder = qEnvironmentVariable("HC_COMIC_SHOTS"); if (Folder.isEmpty() || !Screen) return;
+        QTest::qWait(150); QVERIFY(Screen->grab().save(QDir(Folder).filePath(Name + ".png")));
     }
 
     // Run work lookup independently even when an earlier album-match assertion fails.

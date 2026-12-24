@@ -61,6 +61,8 @@ namespace hc::ui
             {"hc.tag.quickEdit", "tag"}, {"hc.tag.view", "tagedit"}, {"hc.tag.save", "save"}, {"hc.tag.revert", "undo"},
             {"hc.tag.detail", "twopanel"}, {"hc.tag.lookup", "chain"}, {"hc.tag.workInfo", "disc"}, {"hc.tag.organize", "organize"},
             {"hc.tag.copy", "copy"}, {"hc.tag.paste", "paste"}, {"hc.tag.extractArt", "image"},
+            // 만화 정보
+            {"hc.comic.edit", "tagedit"}, {"hc.comic.popup", "tag"}, {"hc.comic.xml", "tag"}, {"hc.comic.remove", "delete"}, {"hc.comic.undo", "undo"},
             // 도구(hc-05 · hc-m-08-*)
             {"hc.media.convert", "convert"}, {"hc.audio.playPause", "playpause"}, {"hc.audio.stop", "stop"},
             {"hc.audio.prev", "prevtrack"}, {"hc.audio.next", "nexttrack"}, {"hc.audio.seekBack", "rewind"},

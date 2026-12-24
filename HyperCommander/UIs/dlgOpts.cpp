@@ -2,6 +2,7 @@
 #include "dlgOpts.hpp"
 #include "UniqueLibs/areaFontBinding.hpp"
 #include "UniqueLibs/tag/tagSettingsPage.hpp"
+#include "UniqueLibs/comic/comicSettingsPage.hpp"
 #include "UniqueLibs/tag/tagFont.hpp"
 #include "UniqueLibs/ProductContants.hpp"
 #include "UniqueLibs/productDefaults.hpp"
@@ -406,6 +407,7 @@ void QMainOpts::LoadSettings()
     const auto General = hc::settings::AppSettings().Read(hc::settings::Section::General).toObject();
     const auto Tags = General["tags"].toObject();
     findChild<hc::tag::TagSettingsPage*>()->Load(Tags);
+    findChild<hc::comic::ComicSettingsPage*>()->Load(hc::comic::ComicSettings::From(General["comic"].toObject()));
     auto* EnableTags = findChild<QCheckBox*>("hc.settings.tags.enabled");
     EnableTags->setEnabled(Tags["version"].toInt() == 1);
     EnableTags->setToolTip(EnableTags->isEnabled() ? QString{} : tr("다른 버전의 태그 설정을 보존합니다."));
@@ -546,6 +548,14 @@ void QMainOpts::ShowTagServices()
     if (!Page) return;
     search_->SelectPage(Page);
     if (auto* Tabs=Page->findChild<hc::tag::TagSettingsPage*>()) Tabs->setCurrentIndex(3);
+}
+
+void QMainOpts::ShowComicSettings()
+{
+    auto* Page=findChild<QWidget*>("hc.settings.tags.page");
+    if (!Page) return;
+    search_->SelectPage(Page);
+    if (auto* Tabs=Page->findChild<hc::tag::TagSettingsPage*>()) Tabs->ShowComics();
 }
 
 void QMainOpts::ShowSearchPage(const QString& Page)
@@ -763,6 +773,7 @@ bool QMainOpts::SaveSettings()
         Tags=findChild<hc::tag::TagSettingsPage*>()->Store(Tags);
         General["tags"] = Tags;
     }
+    General["comic"] = findChild<hc::comic::ComicSettingsPage*>()->Store(hc::comic::ComicSettings::From(General["comic"].toObject())).To();
     hc::settings::AppSettings().Put(hc::settings::Section::General, General);
     // 열린 프로세스·서비스 보기에 새 설정을 바로 반영한다.
     hc::sys::AdminSession().SetIdleTimeout(hc::sys::Settings::Load().helperIdleMinutes * 60000);
@@ -1602,7 +1613,7 @@ void QMainOpts::initializeDesignPages(hc::ui::AliasBackend* Backend)
     TagRows->addWidget(TagNote);
     LabRows->addWidget(TagCard);
 
-    auto* TagPage = Page(tr("태그 관리"), tr("태그 플러그인(읽기·쓰기 엔진), 메타데이터 캐시, 온라인 서비스 자격 증명, 빠른 편집을 설정합니다."));
+    auto* TagPage = Page(tr("태그 관리"), tr("태그 플러그인(읽기·쓰기 엔진), 메타데이터 캐시, 온라인 서비스 자격 증명, 빠른 편집, 만화 정보를 설정합니다."));
     TagPage->setObjectName("hc.settings.tags.page");
     const auto LinkBanner = [](QWidget* Parent, const QString& Name, const QString& Message, const QString& Action) {
         auto* Banner = new fm::ui::Banner(Parent);
@@ -1917,15 +1928,17 @@ void QMainOpts::initializeDesignPages(hc::ui::AliasBackend* Backend)
         if (Widget) {
             const int Page = ui.stkOpts->indexOf(Widget);
             Item->setData(Qt::UserRole, Page);
-            const QString Key = Widget == TagPage ? "tags-1" : Widget == Laboratory ? "lab-tags-1"
+            // The page for tags got the page for comics later: "new" the first time, "changed" for those who know it.
+            const bool KnownTags = committedSettings_["general"].toObject()["settingsPageNotices"].toArray().contains("tags-1");
+            const QString Key = Widget == TagPage ? (KnownTags ? "tags-2" : "tags-1") : Widget == Laboratory ? "lab-tags-1"
                 : Widget == ui.pgCustomColumns ? "columns-tags-1" : "";
             if (!Key.isEmpty() && !committedSettings_["general"].toObject()["settingsPageNotices"].toArray().contains(Key)) {
-                const auto Badge = Widget == TagPage ? tr("새") : tr("바뀜");
+                const auto Badge = Key == "tags-1" ? tr("새") : tr("바뀜");
                 Item->setData(hc::ui::SettingsSearch::NoticeRole, Badge);
                 Item->setData(D::Count, Badge);
                 connect(ui.stkOpts, &QStackedWidget::currentChanged, this, [this, Item, Page, Key](int Index) {
                     if (Index != Page || !Item->data(hc::ui::SettingsSearch::NoticeRole).isValid()) return;
-                    visitedPages_.append(Key);
+                    visitedPages_.append(Key); if (Key == "tags-1") visitedPages_.append("tags-2");
                     Item->setData(hc::ui::SettingsSearch::NoticeRole, {});
                     Item->setData(D::Count, {});
                 });

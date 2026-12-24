@@ -442,7 +442,7 @@ void SystemCommands::ToggleDetail()
     auto* Other = View ? opposite( panelOf( View ) ) : nullptr;
     if( !View || !Other )
         return;
-    Other->OpenDetailView( Other->CurrentTabIndex(), View );
+    Other->OpenDetailView( Other->UseFileTab(), View );
     detail_ = qobject_cast<CSystemDetailView*>( Other->GetFocusView( Other->CurrentTabIndex() ) );
     detailPanel_ = Other;
     View->EnsureKeyboardFocusOnView();

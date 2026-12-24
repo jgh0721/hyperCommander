@@ -33,6 +33,8 @@ namespace hc::tag::online
             {Service::KMDb,"KMDb","api.koreafilm.or.kr","https://www.kmdb.or.kr/info/api/apiDetail/6",QT_TRANSLATE_NOOP("QObject","한국 영화 정보"),1000,true,HC_TAG_KMDB},
             {Service::Plex,"Plex","plex.tv","https://www.plex.tv/about/privacy-legal/plex-terms-of-service/",QT_TRANSLATE_NOOP("QObject","클라우드 작품 정보 · 비공식 API"),1000,true,HC_TAG_PLEX},
             {Service::LRCLIB,"LRCLIB","lrclib.net","https://lrclib.net/docs",QT_TRANSLATE_NOOP("QObject","가사 조회"),300,false,HC_TAG_LRCLIB},
+            {Service::KMAS,"KMAS","www.kmas.or.kr","https://www.kmas.or.kr/guide/openapi",QT_TRANSLATE_NOOP("QObject","만화규장각 만화 정보"),500,true,HC_TAG_KMAS},
+            {Service::YES24,"YES24","apis.yes24.com","https://developers.yes24.com/docs",QT_TRANSLATE_NOOP("QObject","책 정보 · 출간일 · ISBN"),150,true,HC_TAG_YES24},
         };
         return All;
     }
@@ -47,6 +49,7 @@ namespace hc::tag::online
             (Id==Service::Discogs && Host=="i.discogs.com") ||
             (Id==Service::TMDB && Host=="image.tmdb.org") ||
             (Id==Service::TVDB && Host=="artworks.thetvdb.com") ||
+            (Id==Service::YES24 && Host=="image.yes24.com") ||
             (Id==Service::Plex && (Host=="metadata.provider.plex.tv" || Host=="discover.provider.plex.tv"));
     }
 

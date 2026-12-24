@@ -48,6 +48,17 @@ namespace {
 Error Failure(std::string Code, ErrorCategory Category = ErrorCategory::Unavailable)
 { return {Category, std::move(Code), {"7zip"}}; }
 bool IsZipx(const QString& Path) { return Path.endsWith(".zipx", Qt::CaseInsensitive); }
+// Virus scanners open a new file for a moment without sharing it. Both files belong to this operation, so waiting is safe.
+bool PublishPrepared(const QString& From, const QString& To, const OperationContext& Context)
+{
+    const auto Source = QDir::toNativeSeparators(From), Target = QDir::toNativeSeparators(To); const auto Until = GetTickCount64() + 2000; DWORD Delay = 10;
+    for (;;) {
+        if (MoveFileExW(reinterpret_cast<LPCWSTR>(Source.utf16()), reinterpret_cast<LPCWSTR>(Target.utf16()), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) return true;
+        const auto Code = GetLastError(); const bool Busy = Code == ERROR_ACCESS_DENIED || Code == ERROR_SHARING_VIOLATION || Code == ERROR_LOCK_VIOLATION;
+        if (!Busy || GetTickCount64() >= Until || Context.Check({"7zip"})) { SetLastError(Code); return false; }
+        Sleep(Delay); Delay = std::min<DWORD>(Delay * 2, 200);
+    }
+}
 template<class T> struct Com {
     T* value_ = nullptr;
     ~Com() { if (value_) value_->Release(); }

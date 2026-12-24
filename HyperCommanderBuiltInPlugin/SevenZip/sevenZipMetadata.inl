@@ -353,7 +353,7 @@ Result<Unit> Restore(Archive& Original, Archive& Fresh, const QString& Path, con
         }
     }
     Check.close(); if (const auto Stop = Context.Check({"7zip"})) return *Stop;
-    if (!MoveFileExW(reinterpret_cast<const wchar_t*>(QDir::toNativeSeparators(Output.fileName()).utf16()), reinterpret_cast<const wchar_t*>(QDir::toNativeSeparators(Path).utf16()), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) return Failure("zip-metadata-publish");
+    if (!PublishPrepared(Output.fileName(), Path, Context)) return Failure("zip-metadata-publish");
     return Unit{};
 }
 } // namespace zipMetadata

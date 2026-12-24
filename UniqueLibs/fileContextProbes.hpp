@@ -20,7 +20,7 @@ namespace hc::filecontext
     enum class Place { Local, Smb, Archive, Plugin, Shell };
     enum class LinkKind { None, Symlink, Junction, Shortcut };
     enum class Tone { Normal, Accent, Warn, Danger, Muted };
-    enum class Icon { None, Open, Run, Play, Archive, Disc, Link, Compare, Folder, Shield, Warning, Clock, Search };
+    enum class Icon { None, Open, Run, Play, Archive, Disc, Link, Compare, Folder, Shield, Warning, Clock, Search, Comic };
     // 디스크에서 읽어야 하는 필드의 상태. Unknown은 판정하지 않는 항목(폴더 · 클라우드 전용 등)이다.
     enum class Probe { Unknown, Pending, Ready, Empty, Unsupported };
     enum class DefaultKind { None, Folder, Archive, Audio, Run, Open };
@@ -30,6 +30,7 @@ namespace hc::filecontext
     inline constexpr int MaxWaitedProbes = 8;   // 메뉴 표시를 짧게 미룰 수 있는 지연 판정 수(7.2절)
     inline const QString ZoneField = QStringLiteral("file.alternateDataStream.zone");
     inline const QString LinkField = QStringLiteral("file.linkTarget");
+    inline const QString ComicField = QStringLiteral("hc.comic");     // 열 필드가 아니다. 메뉴가 압축 파일 · 폴더 안을 직접 읽는다.
 
     inline QString Extension(const QString& Name)
     {
@@ -67,6 +68,11 @@ namespace hc::filecontext
         bool directory_ = false;
         Probe zone_ = Probe::Unknown; quint32 zoneValue_ = 0;
         Probe link_ = Probe::Unknown; QString linkTarget_;
+        // 만화 정보(ComicInfo.xml). Unknown은 만화일 수 없는 이름 · 위치다. byName_은 확장자(CBZ · CB7 · CBR)로 이미 만화인 파일.
+        Probe comic_ = Probe::Unknown; bool comicByName_ = false;
+        // 폴더 안에 든 만화 파일 수와 그 가운데 정보가 있는 수. -1이면 세지 않았다.
+        int comicBooks_ = 0, comicBookInfos_ = 0;
+        int comicPages_ = 0; bool comicInfo_ = false, comicStrip_ = false, comicWritable_ = true;
     };
 
     struct ContextTarget
@@ -105,6 +111,11 @@ namespace hc::filecontext
         std::vector<Badge> badges_;
         std::vector<ProbeRequest> pending_;   // 지연 조회가 필요한 값
         bool waiting_ = false;                // 지연 조회 결과로 제안이 더 생길 수 있다
+        // 만화 정보 하위 메뉴: 만화로 정해진 대상 수, 그 가운데 정보가 있는 · 없는 것으로 확인된 수.
+        int comics_ = 0, comicInfos_ = 0, comicMissing_ = 0;
+        // 고른 폴더 안에 든 만화 파일. 이때 메뉴는 '만화 정보 찾기' 창을 연다.
+        int comicBooks_ = 0;
+        QString comicLabel_;
     };
     struct Header { QString title_, detail_; };
 
@@ -133,7 +144,7 @@ namespace hc::filecontext
         }
     }
 
-    inline ProbeResult EvaluateContext(const ContextTarget& Target, const ProbeInputs& Inputs)
+    inline ProbeResult EvaluateContext(const ContextTarget& Target, const ProbeInputs& Inputs, const QLocale& Locale = QLocale())
     {
         ProbeResult Result;
         if (Target.background_ || Target.items_.empty()) return Result;
@@ -166,6 +177,35 @@ namespace hc::filecontext
             Result.waiting_ = !Result.pending_.empty();
         } else Result.pending_.clear();
 
+        // ComicInfo.xml: 만화 압축 파일은 이름만으로, ZIP · 7Z · RAR과 폴더는 안에 그림이 이어질 때만 제안한다.
+        if (IsNative(Target.place_)) {
+            for (int Index = 0; Index < int(Target.items_.size()); ++Index) {
+                const auto& Item = Target.items_[size_t(Index)];
+                if (Item.comic_ == Probe::Unknown) continue;
+                if (Item.comic_ == Probe::Pending) {
+                    Result.pending_.push_back({Index, ComicField});
+                    // 폴더는 대부분 만화가 아니다. 자리 표시로 메뉴를 흔들지 않는다.
+                    Result.waiting_ |= !Item.directory_;
+                }
+                const bool Known = Item.comic_ == Probe::Ready;
+                if (Known && Item.directory_ && !Item.comicPages_) Result.comicBooks_ += Item.comicBooks_;
+                if (!Item.comicByName_ && !(Known && Item.comicPages_ > 0)) continue;
+                ++Result.comics_;
+                if (Known) ++(Item.comicInfo_ ? Result.comicInfos_ : Result.comicMissing_);
+            }
+            if (Result.comicBooks_) {
+                Result.comicLabel_ = QObject::tr("안에 있는 만화 정보 찾기… %1개").arg(Result.comicBooks_ + Result.comics_);
+                Add({"hc.comic.find", {}, Result.comicLabel_, QObject::tr("파일을 작품별로 묶고 만화 정보를 찾아 한꺼번에 저장합니다."), Icon::Comic, Tone::Normal, 'J'});
+            } else if (Result.comics_) {
+                const bool Settled = Result.comicInfos_ + Result.comicMissing_ == Result.comics_;
+                Result.comicLabel_ = Single && Cursor.directory_ && !Result.comicInfos_ ? QObject::tr("이 폴더에 ComicInfo.xml 만들기…")
+                    : Settled && !Result.comicInfos_ && Single ? QObject::tr("ComicInfo.xml 만들기…")
+                    : Settled && !Result.comicMissing_ && Single ? QObject::tr("ComicInfo.xml 편집…") : QObject::tr("ComicInfo.xml 만들기 · 편집…");
+                if (Target.totalCount_ > 1) Result.comicLabel_ += QObject::tr(" %1개").arg(Result.comics_);
+                Add({"hc.comic.edit", {}, Result.comicLabel_, QObject::tr("이름을 분석해 만화 정보를 채우고 확인한 뒤 저장합니다."), Icon::Comic, Tone::Normal, 'J'});
+            }
+        }
+
         // 2. 대상 고유 동작.
         const auto Kind = Result.default_.kind_;
         if (Kind == DefaultKind::Archive && (IsNative(Target.place_) || Target.place_ == Place::Archive || Target.searchResults_))
@@ -191,6 +231,18 @@ namespace hc::filecontext
         // 4. 권한 동작.
         if (Single && !Cursor.directory_ && IsRunnableName(Cursor.name_) && IsNative(Target.place_))
             Add({"hc.file.runAsAdmin", {}, QObject::tr("관리자 권한으로 실행"), QObject::tr("UAC 확인 후 관리자 권한으로 실행합니다."), Icon::Shield, Tone::Normal, 'K'});
+
+        // 만화 칩은 안을 읽은 뒤에 나온다.
+        if (Single && Cursor.comic_ == Probe::Ready && Cursor.comicPages_ > 0) {
+            const auto Pages = Locale.toString(Cursor.comicPages_);
+            Result.badges_.push_back({Cursor.comicStrip_ ? QObject::tr("웹툰 %1장").arg(Pages) : Cursor.directory_ ? QObject::tr("이미지 %1장").arg(Pages) : QObject::tr("만화 %1쪽").arg(Pages), {}, Tone::Muted});
+            Result.badges_.push_back({Cursor.comicInfo_ ? QObject::tr("ComicInfo 있음") : QObject::tr("ComicInfo 없음"), {}, Cursor.comicInfo_ ? Tone::Accent : Tone::Muted});
+            if (!Cursor.comicWritable_) Result.badges_.push_back({QObject::tr("안에 쓸 수 없는 형식"), QObject::tr("정보는 옆에 XML 파일로 저장합니다."), Tone::Muted});
+        } else if (Single && Cursor.comic_ == Probe::Ready && Cursor.comicBooks_ > 0) {
+            Result.badges_.push_back({QObject::tr("만화 파일 %1개").arg(Locale.toString(Cursor.comicBooks_)), {}, Tone::Muted});
+            if (Cursor.comicBookInfos_ >= 0) Result.badges_.push_back({QObject::tr("ComicInfo 있음 %1 · 없음 %2").arg(Cursor.comicBookInfos_).arg(Cursor.comicBooks_ - Cursor.comicBookInfos_), {}, Cursor.comicBookInfos_ ? Tone::Accent : Tone::Muted});
+        } else if (!Single && Result.comicInfos_ + Result.comicMissing_ > 0)
+            Result.badges_.push_back({QObject::tr("ComicInfo 있음 %1 · 없음 %2").arg(Result.comicInfos_).arg(Result.comicMissing_), {}, Tone::Muted});
 
         // 상태 칩: 단일 대상의 속성 · 링크 · 클라우드, 그리고 위치.
         if (Single) {

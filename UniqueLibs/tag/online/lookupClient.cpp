@@ -33,10 +33,19 @@ namespace hc::tag::online
 {
     namespace {
         QString hash(const QByteArray& Data) { return QString::fromLatin1(QCryptographicHash::hash(Data,QCryptographicHash::Sha256).toHex()); }
+        // The message, or null when the reply is not a failure.
+        std::optional<QString> kmasFailure(const QJsonDocument& Json)
+        {
+            const auto Result=Json.object()["result"].toObject();
+            if (Result["resultState"].toString().compare("error",Qt::CaseInsensitive)) return {};
+            return Result["resultMessage"].toString().simplified();
+        }
         bool valid(const QByteArray& Data,const Query& Q)
         {
             if (Q.image_) return Data.startsWith("\xff\xd8\xff") || Data.startsWith("\x89PNG\r\n\x1a\n");
             const auto Json=QJsonDocument::fromJson(Data);
+            // KMAS reports a failure with the code 200.
+            if (Q.service_==Service::KMAS && kmasFailure(Json)) return false;
             if (Q.service_==Service::LRCLIB && Q.path_.startsWith("/api/search?")) return Json.isArray();
             return Json.isObject();
         }
@@ -291,6 +300,11 @@ namespace hc::tag::online
             Params.addQueryItem("ServiceKey",QString::fromLatin1(QUrl::toPercentEncoding(QString::fromUtf8(Key(Id)))));
             Url.setQuery(Params);
         }
+        if (Auth && Id==Service::KMAS && !Q.image_) {
+            QUrlQuery Params(Url);
+            Params.addQueryItem("prvKey",QString::fromLatin1(QUrl::toPercentEncoding(QString::fromUtf8(Key(Id)))));
+            Url.setQuery(Params);
+        }
         QNetworkRequest R(Url);
         R.setTransferTimeout(15000);
         R.setAttribute(QNetworkRequest::RedirectPolicyAttribute,QNetworkRequest::ManualRedirectPolicy);
@@ -301,6 +315,7 @@ namespace hc::tag::online
         R.setRawHeader("Accept-Language",Q.lang_.toLatin1());
         if (Auth) {
             if (Id==Service::Discogs) R.setRawHeader("Authorization","Discogs token="+Key(Id));
+            if (Id==Service::YES24 && !Q.image_) R.setRawHeader("X-Api-Key",Key(Id));
             if (Id==Service::TMDB) R.setRawHeader("Authorization","Bearer "+Key(Id));
             if (Id==Service::TVDB && !Q.bearer_.isEmpty()) R.setRawHeader("Authorization","Bearer "+Q.bearer_);
             if (Id==Service::Plex) {
@@ -343,6 +358,15 @@ namespace hc::tag::online
                 }
             }
             if (Id==Service::LRCLIB && Code==404) return finish(Item,{{},"tag-online-missing"});
+            if (Id==Service::YES24 && Code==404 && !Q.image_ &&
+                QJsonDocument::fromJson(*Data).object()["errorCode"].toString()=="SEARCH_001") return finish(Item,{{},"tag-online-missing"});
+            if (Id==Service::KMAS && Code==200 && !Q.image_) if (const auto Failure=kmasFailure(QJsonDocument::fromJson(*Data))) {
+                const bool Refused=Failure->contains(QStringLiteral("키"));
+                if (Refused) revoked_.insert(Id);
+                finish(Item,{{},Refused ? "tag-online-reconnect" : Failure->contains(QStringLiteral("초과")) ? "tag-online-limit" : "tag-online-response"});
+                if (Refused) emit accountChanged();
+                return;
+            }
             const int AcoustError=Id==Service::AcoustID ?
                 QJsonDocument::fromJson(*Data).object()["error"].toObject()["code"].toInt() : 0;
             if (AcoustError==4 || (Id==Service::TVDB && Q.login_ && Code==401)) {

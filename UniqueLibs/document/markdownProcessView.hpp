@@ -22,6 +22,8 @@ class MarkdownProcessView final : public QWidget
     // order, whenever a helper attaches (the first start, or a restart after it stopped).
     MarkdownProcessView(const QString &Helper, const QStringList &Replayed, QWidget *Parent = nullptr);
     ~MarkdownProcessView() override;
+    // After the server name and the token; for the next start.
+    void SetArguments(const QStringList &Arguments) { arguments_ = Arguments; }
     void Send(const QJsonObject &Message, bool StartIfNeeded = true);
     void Restart();
     void Stop();
@@ -46,7 +48,7 @@ class MarkdownProcessView final : public QWidget
     QByteArray input_;
     QString token_;
     QString helper_;
-    bool html_ = false;
+    QStringList arguments_;
     // Replayed when the helper (re)attaches.
     QStringList replayed_;
     QHash<QString, QJsonObject> replay_;

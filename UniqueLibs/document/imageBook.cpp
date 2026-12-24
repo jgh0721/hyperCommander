@@ -13,7 +13,6 @@
 #include "pluginHost/imageArchiveTransport.hpp"
 #include <QJsonDocument>
 #include "UniqueLibs/qtArchivePassword.hpp"
-#include <QCollator>
 #include "../../commonLibs/Qt/sha256.hpp"
 #include <QDir>
 #include <QDirIterator>
@@ -250,48 +249,13 @@ storage::Result<std::shared_ptr<ImageBook>> OpenImageBook(const QString &Path, s
         }
         }
     }
-    QCollator Sort;
-    Sort.setNumericMode(true);
-    Sort.setCaseSensitivity(Qt::CaseInsensitive);
-    QHash<QString, Volume> Folders;
-    for (const auto& Page : std::as_const(Book->pages_)) {
-        const auto Parts = Page.name_.split('/');
-        for (qsizetype I = 0; I + 1 < Parts.size(); ++I) {
-            if (Folders.contains(Parts[I])) continue;
-            auto Key = ParseVolume(Parts[I]);
-            if (std::get<0>(Key.position_) < 0) {
-                Key.series_ = Parts[I];
-                if (Key.series_.startsWith('[') && Key.series_.endsWith(']'))
-                    Key.series_ = Key.series_.mid(1, Key.series_.size() - 2);
-            }
-            Folders.insert(Parts[I], std::move(Key));
-        }
-    }
+    PageOrder Order;
+    for (const auto& Page : std::as_const(Book->pages_)) Order.Add(Page.name_);
     std::sort(Book->pages_.begin(), Book->pages_.end(),
               [&](const auto &A, const auto &B)
               {
-                  const auto Left = A.name_.split('/'), Right = B.name_.split('/');
-                  for (int I = 0; I < qMin(Left.size(), Right.size()); ++I)
-                  {
-                      const bool LeftFolder = I + 1 < Left.size(), RightFolder = I + 1 < Right.size();
-                      if (LeftFolder != RightFolder) return !LeftFolder;
-                      if (Left[I] == Right[I]) continue;
-                      if (LeftFolder) {
-                          const auto& L = *Folders.constFind(Left[I]);
-                          const auto& R = *Folders.constFind(Right[I]);
-                          if (const auto C = Sort.compare(L.series_, R.series_)) return C < 0;
-                          if (L.position_ != R.position_) return L.position_ < R.position_;
-                      }
-                      const auto C = Sort.compare(Left[I], Right[I]);
-                      if (C)
-                          return C < 0;
-                      if (LeftFolder) return Left[I] < Right[I];
-                  }
-                  if (Left.size() != Right.size())
-                      return Left.size() < Right.size();
-                  if (A.name_ != B.name_)
-                      return A.name_ < B.name_;
-                  return A.ordinal_ < B.ordinal_;
+                  const auto C = Order.Compare(A.name_, B.name_);
+                  return C ? C < 0 : A.ordinal_ < B.ordinal_;
               });
     // TIFF pages are document pages, not timed animation frames.
     QList<ImagePage> Expanded;
@@ -333,7 +297,7 @@ storage::Result<std::shared_ptr<ImageBook>> OpenImageBook(const QString &Path, s
         }
     }
     Book->pages_ = std::move(Expanded);
-    if (!Folders.isEmpty()) IndexArchiveChapters(*Book);
+    if (Order.HasFolders()) IndexArchiveChapters(*Book);
     if (Book->pages_.isEmpty())
         return Error("image-book-no-images");
     return Book;

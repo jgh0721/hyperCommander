@@ -10,6 +10,7 @@ private slots:
     void appKeys();
     void music();
     void video();
+    void comics();
     void cache();
     void retry();
     void redirect();

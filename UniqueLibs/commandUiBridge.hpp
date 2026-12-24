@@ -31,6 +31,7 @@ namespace hc::registry { class RegistryCommands; }
 namespace hc::environment { class EnvironmentCommands; }
 namespace hc::ui { struct CommandState; enum class InlineRenameResult; }
 namespace hc::filecontext { struct ContextTarget; }
+namespace hc::comic { class ComicUi; }
 
 std::shared_ptr<hc::commands::IExecutor> MakeQtExecutor(QObject* Owner);
 
@@ -88,6 +89,7 @@ public:
     bool ExecuteSystemCommand(const QString& Id, const QVariant& Argument = {}, QObject* Source = nullptr);
     hc::sys::SystemCommands* System() const { return system_; }
     hc::environment::EnvironmentCommands* Environment() const { return environmentCommands_; }
+    hc::comic::ComicUi* Comics() const { return comics_; }
     std::shared_ptr<hc::commands::EventHub> Events() const { return events_; }
     hc::automation::Host AutomationHost();
     std::shared_ptr<hc::script::IScriptHostApi> ScriptApi(std::set<std::string> Permissions);
@@ -160,6 +162,11 @@ private:
     std::unique_ptr<hc::commands::CommandDispatcher> dispatcher_;
     hc::commands::EventSubscription errorSubscription_;
     FileJobUi* fileJobs_ = nullptr;
+    class ComicBridge;
+    std::unique_ptr<ComicBridge> comicBridge_;
+    hc::comic::ComicUi* comics_ = nullptr;
+    // Called once after the lists were told to read again.
+    std::map<std::string, std::function<void(const hc::operations::JobResult&)>> jobCompletions_;
     QtViewerHost* viewers_ = nullptr;
     hc::audio::AudioSession* audio_ = nullptr;
     QPointer<hc::ui::AudioPopover> audioPopover_;

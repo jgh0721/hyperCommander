@@ -87,6 +87,9 @@ class CmpPanel : public QWidget
         // 평면 보기 중 패널 메뉴에서 고른 평면 폴더 세트. 평면을 끝내면 지운다.
         QUuid flatChosen_;
         bool                       pending_ = false, restoreSelection_ = false;
+        // 파일 목록 없이 QuickView 자리의 화면만 보이는 탭(만화 정보). 작업공간에 저장하지 않고, 화면을 닫으면 탭도 닫는다.
+        bool                       tool_ = false;
+        QString                    toolFrom_;
 
         CViewT::TyEnViewMode        GetViewMode() const { return QuickView != nullptr ? QuickView->GetViewMode() : SystemView ? SystemView->GetViewMode() : View ? View->GetViewMode() : CViewT::VM_GRID; }
         QModelIndex                 ConvertToSrcIndex( const QModelIndex& Index ) const { if( ProxyModel != nullptr ) return ProxyModel->mapToSource( Index ); return Index; }
@@ -171,6 +174,21 @@ public:
     hc::tag::TagDetailView*         OpenTagDetailView(int Index,hc::tag::TagView* Source);
     hc::tag::TagDetailView*         TagDetail(int Index=-1) const;
     void                            ToggleTagDetail(hc::tag::TagView* Source,bool On);
+    // 새 탭에 Page 만 보인다. 탭을 만들 수 없으면 -1. 소유권은 탭이 가진다.
+    int                             OpenToolTab(CViewT* Page, const QString& Title);
+    int                             ToolTab(const CViewT* Page) const;
+    void                            ShowTab(int TabIndex) { ui.tabWidget->setCurrentIndex(TabIndex); }
+    void                            UpdateStatus() { processPanelStatusText(); }
+    bool                            IsToolTab(int TabIndex = -1) const;
+    // 저장하지 않은 내용이 있으면 묻는다. 취소하면 false.
+    bool                            CloseToolTab(const CViewT* Page);
+    // 화면만 보이는 탭이 앞에 있으면 옆 파일 탭으로 옮긴다. 파일 보기를 덮거나 옮기는 명령이 먼저 부른다.
+    int                             UseFileTab();
+    // 목록과 상태 줄 사이에 두는 화면. 같은 자리에 하나만 있다. 빼면 소유권을 돌려준다(부모 없음).
+    void                            SetBottomPane(QWidget* Pane);
+    QWidget*                        BottomPane() const { return bottomPane_; }
+    // 상태 줄 오른쪽에 덧붙는 글.
+    void                            SetPaneStatus(const QString& Text);
     CSystemView*                    SystemView( int TabIndex = -1 ) const;
     CRegistryView*                  RegistryView( int TabIndex = -1 ) const;
     CRegistryView*                  ShowRegistryView();
@@ -222,6 +240,8 @@ private:
     QTimer refreshChromeTimer_;
     void                            syncPanelChrome();
     void                            closeTabAt(int Index);
+    int                             fileTabCount() const;
+    hc::workspace::PaneState        captureTabs(int OnlyTab, bool Tools) const;
     void                            navigateHistoryIndex(int Index);
     void                            restoreTab(int Index);
     void                            bindTabViews(const TySpTabState& State);
@@ -271,6 +291,8 @@ private:
     fm::ui::SegmentedControl*        viewMode_ = nullptr;
     fm::ui::PanelStatusBar*          status_ = nullptr;
     QWidget*                        jobRow_ = nullptr;
+    QPointer<QWidget>               bottomPane_;
+    QString                         paneStatus_;
     QString                         jobRowOwner_;
     std::function<void()>           jobRowStop_;
     QPushButton*                    historyButton_ = nullptr;

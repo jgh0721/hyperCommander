@@ -1,5 +1,8 @@
 ﻿#include "stdafx.h"
 #include "fileContextMenu.hpp"
+#include "UniqueLibs/comic/comicCommands.hpp"
+#include "UniqueLibs/comic/comicProbe.hpp"
+#include "UniqueLibs/comic/comicSettings.hpp"
 #include "UniqueLibs/tag/tagCommands.hpp"
 #include "UniqueLibs/meta/tagSettings.hpp"
 #include "UniqueLibs/settings/appSettings.hpp"
@@ -109,6 +112,7 @@ namespace hc::ui
         case Icon::Warning: return fm::style::glyphIcon(Glyph::Warning, Colors[Token::Warn]);
         case Icon::Clock: return fm::style::glyphIcon(Glyph::Clock, Colors[Token::Fg3]);
         case Icon::Search: return fm::style::glyphIcon(Glyph::Search, Color);
+        case Icon::Comic: return fm::style::menuIcon(u"tag", this);
         default: return {};
         }
     }
@@ -136,7 +140,7 @@ namespace hc::ui
     void FileContextMenu::build()
     {
         clear(); choices_.clear(); suggestionActions_.clear();
-        defaultAction_ = section_ = placeholder_ = suggestionEnd_ = nullptr;
+        defaultAction_ = section_ = placeholder_ = suggestionEnd_ = nullptr; comic_ = nullptr;
         // 머리글: 오른쪽 끌기 놓기 메뉴(cmpView.cpp)와 같은 QWidgetAction.
         auto* Header = new QWidget(this); Header->setObjectName("hc.fileContextHeader"); Header->setFocusPolicy(Qt::NoFocus);
         auto* Rows = new QVBoxLayout(Header); Rows->setContentsMargins(28, 8, 16, 8); Rows->setSpacing(3);
@@ -197,6 +201,11 @@ namespace hc::ui
             Tags->setObjectName("hc.fileContext.tags");
             for (const auto& C : tag::Commands) if (C.fileMenu_)
                 addCommand(Tags,QString::fromLatin1(C.id_),QCoreApplication::translate("TagCommands",C.label_),{},Plain(Glyph::Tag));
+        }
+        if (std::ranges::any_of(target_.items_, [](const auto& Item) { return Item.comic_ != Probe::Unknown; })) {
+            comic_ = addMenu(fm::style::menuIcon(u"tag", this), QObject::tr("만화 정보(&N)"));
+            comic_->setObjectName("hc.fileContext.comicMenu"); comic_->setToolTipsVisible(true);
+            refreshComic();
         }
         addSeparator();
         addCommand(this, "hc.clipboard.cut", QObject::tr("잘라내기"), 'T', {});
@@ -310,11 +319,60 @@ namespace hc::ui
         section_->setVisible(Waiting || !suggestionActions_.empty());
     }
 
+    // 만화인지는 안을 읽어야 정해지는 파일이 있다. 정해질 때까지 하위 메뉴를 숨긴다.
+    void FileContextMenu::refreshComic()
+    {
+        if (!comic_) return;
+        comic_->clear(); comic_->menuAction()->setVisible(result_.comics_ > 0 || result_.comicBooks_ > 0);
+        if (result_.comicBooks_) { addCommand(comic_, "hc.comic.find", result_.comicLabel_, 'I', {}); return; }
+        if (!result_.comics_) return;
+        const bool Single = target_.totalCount_ == 1;
+        addCommand(comic_, "hc.comic.edit", result_.comicLabel_, 'I', {});
+        {
+            const auto Settings = comic::ComicSettings::Load(); const auto Default = Single ? Settings.single_ : Settings.several_;
+            comic_->addSection(QObject::tr("이 위치에서 열기"))->setObjectName("hc.fileContext.comicPlaces");
+            const auto Place = [&](const char* Id, const QString& Name, QChar Number, comic::OpenPlace Where) {
+                auto* Action = addCommand(comic_, Id, Name, Number, {});
+                if (Action && Where == Default) { Action->setCheckable(true); Action->setChecked(true); Action->setText(Action->text().section('\t', 0, 0) + '\t' + QObject::tr("기본")); }
+                return Action;
+            };
+            if (auto* Action = Place("hc.comic.popup", QObject::tr("팝업"), '1', comic::OpenPlace::Popup); Action && !Single) { Action->setEnabled(false); Action->setToolTip(QObject::tr("팝업에는 한 파일만 열 수 있습니다.")); }
+            Place("hc.comic.below", QObject::tr("패널 아래"), '2', comic::OpenPlace::Below); Place("hc.comic.opposite", QObject::tr("반대 패널"), '3', comic::OpenPlace::Opposite);
+        }
+        comic_->addSeparator();
+        if (auto* Action = addCommand(comic_, "hc.comic.again", QObject::tr("다시 가져오기…"), 'G', {}, {}, {}, nullptr, QObject::tr("저장된 값과 새로 찾은 값을 비교해 고릅니다.")); Action && !result_.comicInfos_) {
+            Action->setEnabled(false); Action->setToolTip(QObject::tr("ComicInfo.xml이 없습니다."));
+        }
+        if (comic::ComicSettings::Load().ridi_) addCommand(comic_, "hc.comic.ridi", QObject::tr("리디북스에서 고르기…"), 'R', {}, {}, {}, nullptr, QObject::tr("내장 브라우저에서 작품 페이지를 고르면 그 값을 채웁니다."));
+        if (!Single) addCommand(comic_, "hc.comic.find", QObject::tr("작품별로 묶어 찾기…"), 'F', {}, {}, {}, nullptr, QObject::tr("파일을 작품별로 묶고 만화 정보를 찾아 한꺼번에 저장합니다."));
+        comic_->addSeparator();
+        if (auto* Action = addCommand(comic_, "hc.comic.xml", QObject::tr("XML 보기"), 'X', {}); Action && !Single) { Action->setEnabled(false); Action->setToolTip(QObject::tr("한 파일만 선택했을 때 볼 수 있습니다.")); }
+        if (auto* Action = addCommand(comic_, "hc.comic.remove", QObject::tr("ComicInfo.xml 빼기…"), 'D', {}); Action && !result_.comicInfos_ && result_.comicMissing_ == result_.comics_) {
+            Action->setEnabled(false); Action->setToolTip(QObject::tr("ComicInfo.xml이 없습니다."));
+        }
+        addCommand(comic_, "hc.comic.undo", QObject::tr("저장 되돌리기…"), 'U', {}, {}, {}, nullptr, QObject::tr("마지막 만화 정보 저장을 되돌립니다."));
+        comic_->addSeparator();
+        addCommand(comic_, "hc.comic.settings", QObject::tr("만화 정보 설정…"), 'S', {});
+    }
+
     int FileContextMenu::pendingCount() const { return int(result_.pending_.size()); }
 
     void FileContextMenu::startProbes()
     {
-        if (result_.pending_.empty() || engine_) return;
+        if (result_.pending_.empty() || engine_ || comicProbe_) return;
+        QList<std::pair<int, QString>> Books;
+        for (const auto& Request : result_.pending_) if (Request.field_ == ComicField) Books.emplaceBack(Request.item_, target_.items_[size_t(Request.item_)].path_);
+        if (!Books.isEmpty()) {
+            comicProbe_ = std::make_unique<hc::comic::ComicProbe>([this](int Index, const hc::comic::Probed& Value) {
+                if (expired_ || Index < 0 || Index >= int(target_.items_.size())) return;
+                auto& Item = target_.items_[size_t(Index)];
+                Item.comic_ = Value.failed_ ? Probe::Unsupported : Probe::Ready; Item.comicPages_ = Value.pages_; Item.comicInfo_ = Value.info_;
+                Item.comicStrip_ = Value.strip_; Item.comicWritable_ = Value.writable_; Item.comicBooks_ = Value.books_; Item.comicBookInfos_ = Value.infos_;
+                settle();
+            });
+            comicProbe_->Start(std::move(Books));
+        }
+        if (std::ranges::all_of(result_.pending_, [](const auto& Request) { return Request.field_ == ComicField; })) return;
         // 메뉴 전용 엔진(itemSelectionController 선례). 네이티브 필드만 읽고, 메뉴가 닫히면 엔진과 함께 멈춘다.
         engine_ = std::make_unique<hc::columns::QueryEngine>(
             [](const QString& Path, const QString& Family, std::stop_token Stop) { return hc::columns::ReadNativeFields(Path, Family, Stop); }, nullptr);
@@ -325,6 +383,7 @@ namespace hc::ui
         const bool Slow = target_.place_ == Place::Smb;
         bool Changed = false;
         for (const auto& Request : result_.pending_) {
+            if (Request.field_ == ComicField) continue;
             const auto& Item = target_.items_[size_t(Request.item_)];
             const auto Path = Item.probePath_.isEmpty() ? Item.path_ : Item.probePath_;
             waiting_.insert(Path, {Request.item_, Request.field_});
@@ -359,12 +418,17 @@ namespace hc::ui
                 Changed |= apply(Index, Field, Value);
                 waiting_.remove(Path, {Index, Field});
             }
-        if (!Changed) return;
+        if (Changed) settle();
+    }
+
+    // 도착한 값으로 제안 · 칩 · 만화 정보 메뉴를 다시 만든다.
+    void FileContextMenu::settle()
+    {
         const auto Before = geometry();
         result_ = EvaluateContext(target_, inputs_);
         if (waitLoop_ && result_.pending_.empty()) waitLoop_->quit();
         if (!suggestionEnd_) return;   // 아직 열리지 않았다: Exec가 만든다
-        refreshHeader(); refreshSuggestions();
+        refreshHeader(); refreshSuggestions(); refreshComic();
         if (result_.pending_.empty()) expire_.stop();
         keepAnchor(Before);
     }
@@ -374,6 +438,7 @@ namespace hc::ui
         // 3초가 지나면 자리 표시를 지우고 더 기다리지 않는다(7.2절). 이미 받은 값은 apply가 모델에 넘겼다.
         expired_ = true;
         if (engine_) engine_->Cancel();
+        comicProbe_.reset();
         const auto Before = geometry();
         refreshSuggestions(); keepAnchor(Before);
     }
@@ -410,7 +475,7 @@ namespace hc::ui
         auto* Chosen = exec(Anchor);
         if (!Alive) return std::nullopt;
         expire_.stop();
-        engine_.reset();
+        engine_.reset(); comicProbe_.reset();
         if (!Chosen || !Chosen->data().isValid()) return std::nullopt;
         const auto Index = Chosen->data().toInt();
         if (Index < 0 || Index >= int(choices_.size())) return std::nullopt;

@@ -26,7 +26,10 @@ add_custom_command(OUTPUT "${HC_TAG_QM}"
     DEPENDS "${HC_TAG_TS}" VERBATIM)
 add_custom_target(hc_tag_translation DEPENDS "${HC_TAG_QM}")
 
-set(HC_TAG_SERVICES MUSICBRAINZ ACOUSTID COVERART DISCOGS TMDB TVDB KMDB PLEX LRCLIB)
+set(HC_TAG_SERVICES MUSICBRAINZ ACOUSTID COVERART DISCOGS TMDB TVDB KMDB PLEX LRCLIB KMAS YES24)
+# The comic services work only with a key of the user.
+option(HC_TAG_KMAS "Enable KMAS comic lookup" ON)
+option(HC_TAG_YES24 "Enable YES24 comic lookup" ON)
 foreach(Service IN LISTS HC_TAG_SERVICES)
     option(HC_TAG_${Service} "Enable approved HyperTag ${Service} lookup" OFF)
     set_property(SOURCE ../UniqueLibs/tag/online/servicePolicy.cpp APPEND PROPERTY
@@ -297,6 +300,62 @@ set(UNIQUELIBS_SRC
         ../UniqueLibs/tag/tagGridModel.hpp
         ../UniqueLibs/tag/tagForm.cpp
         ../UniqueLibs/tag/tagForm.hpp
+        ../UniqueLibs/comic/comicBatch.cpp
+        ../UniqueLibs/comic/comicBatch.hpp
+        ../UniqueLibs/comic/comicBatchView.cpp
+        ../UniqueLibs/comic/comicBatchView.hpp
+        ../UniqueLibs/comic/comicBrowser.cpp
+        ../UniqueLibs/comic/comicBrowser.hpp
+        ../UniqueLibs/comic/comicFinder.cpp
+        ../UniqueLibs/comic/comicFinder.hpp
+        ../UniqueLibs/comic/comicFound.cpp
+        ../UniqueLibs/comic/comicFound.hpp
+        ../UniqueLibs/comic/comicLookup.cpp
+        ../UniqueLibs/comic/comicLookup.hpp
+        ../UniqueLibs/comic/comicMatch.cpp
+        ../UniqueLibs/comic/comicMatch.hpp
+        ../UniqueLibs/comic/comicRidi.cpp
+        ../UniqueLibs/comic/comicRidi.hpp
+        ../UniqueLibs/document/markdownProcessView.cpp
+        ../UniqueLibs/document/markdownProcessView.hpp
+        ../UniqueLibs/comic/comicInfo.cpp
+        ../UniqueLibs/comic/comicInfo.hpp
+        ../UniqueLibs/comic/comicCommands.hpp
+        ../UniqueLibs/comic/comicCover.cpp
+        ../UniqueLibs/comic/comicCover.hpp
+        ../UniqueLibs/comic/comicDetailView.cpp
+        ../UniqueLibs/comic/comicDetailView.hpp
+        ../UniqueLibs/comic/comicFields.cpp
+        ../UniqueLibs/comic/comicFields.hpp
+        ../UniqueLibs/comic/comicForm.cpp
+        ../UniqueLibs/comic/comicForm.hpp
+        ../UniqueLibs/comic/comicPages.cpp
+        ../UniqueLibs/comic/comicPages.hpp
+        ../UniqueLibs/comic/comicPanes.cpp
+        ../UniqueLibs/comic/comicPanes.hpp
+        ../UniqueLibs/comic/comicPopup.cpp
+        ../UniqueLibs/comic/comicPopup.hpp
+        ../UniqueLibs/comic/comicProbe.cpp
+        ../UniqueLibs/comic/comicProbe.hpp
+        ../UniqueLibs/comic/comicSession.cpp
+        ../UniqueLibs/comic/comicSession.hpp
+        ../UniqueLibs/comic/comicSettings.cpp
+        ../UniqueLibs/comic/comicSettingsPage.cpp
+        ../UniqueLibs/comic/comicSettingsPage.hpp
+        ../UniqueLibs/comic/comicSettings.hpp
+        ../UniqueLibs/comic/comicSettingsFile.cpp
+        ../UniqueLibs/comic/comicUi.cpp
+        ../UniqueLibs/comic/comicTable.hpp
+        ../UniqueLibs/comic/comicTabs.cpp
+        ../UniqueLibs/comic/comicTabs.hpp
+        ../UniqueLibs/comic/comicUi.hpp
+        ../UniqueLibs/listingRows.hpp
+        ../UniqueLibs/comic/comicName.cpp
+        ../UniqueLibs/comic/comicName.hpp
+        ../UniqueLibs/comic/comicStore.cpp
+        ../UniqueLibs/comic/comicStore.hpp
+        ../UniqueLibs/comic/comicJob.cpp
+        ../UniqueLibs/comic/comicJob.hpp
         ../UniqueLibs/meta/safeTagWriter.cpp
         ../UniqueLibs/meta/companionJob.cpp
         ../UniqueLibs/meta/companionPlanner.cpp
@@ -501,6 +560,10 @@ add_custom_command(TARGET HyperCommander POST_BUILD
 hc_enable_qt_deployment(HyperCommander PLUGINS)
 add_dependencies(HyperCommander hc_tag_translation)
 add_dependencies(HyperCommander hc-plugin-host-x64 hc_hyperviewer_package HyperCommanderUpdater)
+# The site of the comic lookup is shown by the preview helper.
+if(TARGET hc-rst-preview)
+    add_dependencies(HyperCommander hc-rst-preview)
+endif()
 
 # Opt-in live integration tests compile the same UI/model sources with a test entry
 # point. They must never run implicitly on developer or CI machines without a NAS.

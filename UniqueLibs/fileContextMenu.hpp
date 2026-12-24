@@ -19,6 +19,7 @@ class QEventLoop;
 class QLabel;
 class QHBoxLayout;
 namespace hc::columns { class QueryEngine; }
+namespace hc::comic { class ComicProbe; }
 
 namespace hc::ui
 {
@@ -50,6 +51,8 @@ namespace hc::ui
         void buildUserItems(QMenu* Into, const QJsonArray& Items, int Depth);
         void refreshHeader();
         void refreshSuggestions();
+        void refreshComic();
+        void settle();
         void startProbes();
         void collect(const QSet<QString>& Paths);
         bool apply(int Item, const QString& Field, const hc::columns::CellValue& Value);
@@ -76,6 +79,8 @@ namespace hc::ui
         QLabel* detail_ = nullptr;
         QWidget* chips_ = nullptr;
         QHBoxLayout* chipRow_ = nullptr;
+        QMenu* comic_ = nullptr;
+        std::unique_ptr<hc::comic::ComicProbe> comicProbe_;
         std::unique_ptr<hc::columns::QueryEngine> engine_;
         QMultiHash<QString, std::pair<int, QString>> waiting_;   // 조회 경로 → (대상 위치, 필드)
         QPointer<QEventLoop> waitLoop_;

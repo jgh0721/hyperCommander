@@ -4,6 +4,7 @@
 #include "UniqueLibs/automation/backgroundController.hpp"
 #include "UniqueLibs/tag/tagView.hpp"
 #include "UniqueLibs/tag/tagDetailView.hpp"
+#include "UniqueLibs/comic/comicUi.hpp"
 #include "UniqueLibs/productDefaults.hpp"
 #include "startupTrace.hpp"
 #include "UniqueLibs/qtMessageDialog.hpp"
@@ -170,6 +171,14 @@ void QMainUI::requestInputFocusRestore(bool Activating)
     if (inputFocusRestorePending_) return;
     inputFocusRestorePending_ = true;
     QTimer::singleShot(0, this, [this] { inputFocusRestorePending_ = false; restoreInputFocus(); });
+}
+
+void QMainUI::KeepInputFocus()
+{
+    fileInputWindow_.clear();
+    fileInputPanel_ = nullptr;
+    // The popup had the activation, which comes back with the panel it was opened from.
+    activationFocusPanel_ = nullptr;
 }
 
 void QMainUI::restoreInputFocus()
@@ -868,6 +877,7 @@ void QMainUI::closeEvent( QCloseEvent* Event )
     }
     if (Updating && !canRestartForUpdate()) { Event->ignore(); return; }
     if (!ui.cmpLeftPanel->RequestCloseTags() || !ui.cmpRightPanel->RequestCloseTags()) { Event->ignore(); return; }
+    if (const auto* Bridge = TyStCommandMgr::GetInstance()->Bridge(); Bridge && Bridge->Comics() && !Bridge->Comics()->RequestClose()) { Event->ignore(); return; }
     if (workspaceLoaded_ && workspace_.writable_ && !SaveWorkspace())
     {
         hc::ui::MessageDialog::warning(this, tr("작업공간 저장"), tr("작업공간을 저장하지 못했습니다. 기존 설정은 유지됩니다.\n%1").arg(workspace_.error_));

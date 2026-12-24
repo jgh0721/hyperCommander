@@ -5,7 +5,8 @@
 
 namespace hc::tag::online
 {
-    enum class Service { MusicBrainz, AcoustID, CoverArt, Discogs, TMDB, TVDB, KMDb, Plex, LRCLIB };
+    // The number names the key file of a service: add new ones at the end.
+    enum class Service { MusicBrainz, AcoustID, CoverArt, Discogs, TMDB, TVDB, KMDb, Plex, LRCLIB, KMAS, YES24 };
     struct Policy {
         Service id_;
         QString name_, host_, terms_, purpose_;
