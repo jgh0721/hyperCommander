@@ -34,6 +34,30 @@ namespace hc::tag
 {
     using namespace fm::ui;
 
+    namespace
+    {
+        // The path of a list row, also while the list is being read again.
+        QString rowPath(const CGridView& Grid,QModelIndex At)
+        {
+            while (const auto* Proxy=qobject_cast<const QAbstractProxyModel*>(At.model())) At=Proxy->mapToSource(At);
+            const auto* Model=Grid.BaseModel();
+            if (!At.isValid() || At.model()!=Model) return {};
+            const auto Entry=Model->GetFileInfo(At);
+            return Entry && Entry->Name_!=".." ? QDir::fromNativeSeparators(Model->GetFileFullPath(At)) : QString();
+        }
+
+        QModelIndex findRow(const CGridView& Grid,const QString& Path)
+        {
+            const auto* Model=Grid.BaseModel();
+            const auto Name=QFileInfo(Path).fileName();
+            for (int I=0;Model && I<Model->rowCount();++I) {
+                const auto At=Model->index(I,0);
+                if (Model->GetName(At)==Name && rowPath(Grid,At)==Path) return Grid.ViewIndex(At);
+            }
+            return {};
+        }
+    }
+
     QuickTagPopup::QuickTagPopup(CmpPanel* Panel,CGridView* Grid,const QModelIndex& Cursor,const QStringList& Paths)
         : CalloutFrame(Grid),grid_(Grid),panel_(Panel),cursor_(Cursor),paths_(Paths)
     {
@@ -127,21 +151,12 @@ namespace hc::tag
         auto* Open=new Button(tr("편집기에서"));
         Open->setCompact(true);
         Open->setFont(fm::style::pixelFont(font(),12.5));
-        int Count=0,Ordinal=0;
-        if (Paths.size()==1 && Cursor.isValid()) {
-            const auto* Model=Grid->BaseModel();
-            for (int I=0;I<Cursor.model()->rowCount();++I) {
-                auto At=Cursor.sibling(I,0);
-                while (auto* Proxy=qobject_cast<const QAbstractProxyModel*>(At.model())) At=Proxy->mapToSource(At);
-                if (At.model()!=Model) continue;
-                const auto Entry=Grid->BaseModel()->GetFileInfo(At);
-                if (!Entry || Entry->Name_==".." || !Entry->storageEntry_ || Entry->storageEntry_->directory_) continue;
-                ++Count;
-                if (Cursor.row()==I) Ordinal=Count;
-            }
-        }
-        Row->insertWidget(0,new Label(Ordinal ? tr("%1 / %2 번째 파일").arg(Ordinal).arg(Count) :
-            tr("%1개 선택").arg(Paths.size()),Label::Meta));
+        ordinal_=new Label({},Label::Meta);
+        ordinal_->setObjectName("tagQuickOrdinal");
+        Row->insertWidget(0,ordinal_);
+        updateOrdinal();
+        // After a save the list can still show the temporary file of that save. Count again when it is current.
+        connect(Grid->BaseModel(),&CFsModelT::sigRefreshCompleted,this,&QuickTagPopup::updateOrdinal);
         Row->insertWidget(Row->count()-1,Open);
         connect(Open,&Button::clicked,this,[this] {
             if (close() && panel_) if (auto* Editor=panel_->ShowTagView()) Editor->Select(paths_);
@@ -174,36 +189,73 @@ namespace hc::tag
     void QuickTagPopup::closeEvent(QCloseEvent* Event)
     {
         if (prompting_) { Event->ignore(); return; }
-        QScopedValueRollback Guard(prompting_,true);
+        prompting_=true;
         // A modal question closes the active Qt popup. Release its grab before
         // entering that event loop and restore the same draft on cancellation.
         if (view_->Dirty()) hide();
         if (!(property("saveOnLeave").toBool() ? view_->Save() : view_->RequestClose())) {
             Event->ignore();
-            QTimer::singleShot(0,this,[this]{show(); view_->EnsureKeyboardFocusOnView();});
+            QTimer::singleShot(0,this,[this] {
+                show();
+                view_->EnsureKeyboardFocusOnView();
+                // Qt has queued the outside click that closed the popup for the window below it.
+                // The click now finds the popup open again: let it pass without a second close.
+                QTimer::singleShot(0,this,[this]{prompting_=false;});
+            });
             return;
         }
+        prompting_=false;
         view_->CloseView();
         Event->accept();
         if (grid_) QTimer::singleShot(0,grid_,[Grid=grid_] {
-            if (Grid && Grid->isVisible() && !QApplication::activePopupWidget()) Grid->EnsureKeyboardFocusOnView();
+            // Focusing the list activates its window. Leave the program the user switched to in front;
+            // the main window restores the list focus when it becomes active again.
+            if (Grid && Grid->isVisible() && !QApplication::activePopupWidget() &&
+                QGuiApplication::applicationState()==Qt::ApplicationActive) Grid->EnsureKeyboardFocusOnView();
         });
+    }
+
+    QModelIndex QuickTagPopup::row() const
+    {
+        if (!grid_ || paths_.size()!=1) return {};
+        // The save of the previous file can have rebuilt the rows since this popup opened.
+        return rowPath(*grid_,cursor_)==paths_.front() ? QModelIndex(cursor_) : findRow(*grid_,paths_.front());
+    }
+
+    void QuickTagPopup::updateOrdinal()
+    {
+        int Count=0,Ordinal=0;
+        const auto Cursor=row();
+        for (int I=0;Cursor.isValid() && I<Cursor.model()->rowCount();++I) {
+            auto At=Cursor.sibling(I,0);
+            while (const auto* Proxy=qobject_cast<const QAbstractProxyModel*>(At.model())) At=Proxy->mapToSource(At);
+            const auto Entry=grid_->BaseModel()->GetFileInfo(At);
+            if (!Entry || Entry->Name_==".." || !Entry->storageEntry_ || Entry->storageEntry_->directory_) continue;
+            ++Count;
+            if (Cursor.row()==I) Ordinal=Count;
+        }
+        ordinal_->setText(Ordinal ? tr("%1 / %2 번째 파일").arg(Ordinal).arg(Count) : tr("%1개 선택").arg(paths_.size()));
+    }
+
+    QString QuickTagPopup::adjacent(int Step) const
+    {
+        const auto Cursor=row();
+        if (!Step || !Cursor.isValid()) return {};
+        for (int I=Cursor.row()+Step;I>=0 && I<Cursor.model()->rowCount();I+=Step) {
+            const auto Path=rowPath(*grid_,Cursor.sibling(I,0));
+            if (!Path.isEmpty() && MediaKind(Path)!=Kind::Other && QFileInfo(Path).isFile()) return Path;
+        }
+        return {};
     }
 
     void QuickTagPopup::advance(int Step)
     {
+        // Saving rewrites the file, and the list rebuilds and can reorder its rows. Choose the next file first.
+        const auto Next=adjacent(Step);
         hide();
         if (!view_->Save()) { show(); view_->EnsureKeyboardFocusOnView(); return; }
-        if (Step && grid_ && cursor_.isValid() && paths_.size()==1) {
-            for (int I=cursor_.row()+Step;I>=0 && I<cursor_.model()->rowCount();I+=Step) {
-                const auto Next=cursor_.sibling(I,0);
-                auto Paths=grid_->ShellMenuPaths(Next,false);
-                if (Paths.size()!=1 || MediaKind(Paths.front())==Kind::Other || !QFileInfo(Paths.front()).isFile()) continue;
-                if (close() && panel_ && grid_) (new QuickTagPopup(panel_,grid_,Next,Paths))->show();
-                return;
-            }
-        }
-        close();
+        if (close() && !Next.isEmpty() && panel_ && grid_)
+            (new QuickTagPopup(panel_,grid_,findRow(*grid_,Next),{Next}))->show();
     }
 
     void QuickTagPopup::keyPressEvent(QKeyEvent* Event)

@@ -5,6 +5,7 @@
 
 class CGridView;
 class CmpPanel;
+class QLabel;
 namespace hc::tag
 {
     class TagView;
@@ -18,7 +19,11 @@ namespace hc::tag
         void keyPressEvent(QKeyEvent* Event) override;
     private:
         void advance(int Step);
+        QModelIndex row() const;
+        QString adjacent(int Step) const;
+        void updateOrdinal();
         TagView* view_;
+        QLabel* ordinal_;
         QPointer<CGridView> grid_;
         QPointer<CmpPanel> panel_;
         QPersistentModelIndex cursor_;

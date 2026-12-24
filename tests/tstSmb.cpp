@@ -588,6 +588,7 @@ private slots:
                 || QString::fromLatin1(QTest::currentTestFunction()) == "tagInteractionUi"
                 || QString::fromLatin1(QTest::currentTestFunction()) == "tagRowFocusUi"
                 || QString::fromLatin1(QTest::currentTestFunction()) == "tagEditorUi"
+                || QString::fromLatin1(QTest::currentTestFunction()) == "tagQuickPopupUi"
                 || QString::fromLatin1(QTest::currentTestFunction()) == "tagRuleUi"
                 || QString::fromLatin1(QTest::currentTestFunction()) == "tagSettingsUi"
                 || QString::fromLatin1(QTest::currentTestFunction()) == "tagOnlineSettingsUi"
@@ -24384,6 +24385,222 @@ private slots:
         QTest::keyClick(Field,Qt::Key_Return);
         QTRY_VERIFY_WITH_TIMEOUT(!Popup,20000);
         QTRY_VERIFY(Files->isAncestorOf(QApplication::focusWidget()) || Files==QApplication::focusWidget());
+    }
+
+    // Saving, outside clicks and program switches all take the popup through real window activation.
+    void tagQuickPopupUi_data()
+    {
+        QTest::addColumn<int>("step");
+        QTest::newRow("save and next") << 0;
+        QTest::newRow("outside click") << 1;
+        QTest::newRow("other program") << 2;
+        QTest::newRow("draft and other program") << 3;
+        QTest::newRow("save on leave") << 4;
+    }
+
+    void tagQuickPopupUi()
+    {
+        QFETCH(int,step);
+        QTemporaryDir Dir;
+        QVERIFY(Dir.isValid());
+        auto& Settings=hc::settings::AppSettings();
+        const auto Before=Settings.Object();
+        const auto Workspace=main_->CaptureWorkspace();
+        auto* Panel=main_->findChild<CmpPanel*>("cmpLeftPanel");
+        QVERIFY(Panel);
+        const auto Restore=qScopeGuard([&] {
+            for (auto* Open : main_->findChildren<hc::tag::QuickTagPopup*>()) delete Open;
+            main_->RestoreWorkspace(Workspace);
+            Settings.Replace(Before);
+            Settings.Commit();
+        });
+        auto General=Settings.Read(hc::settings::Section::General).toObject();
+        auto Tags=hc::defaults::TagSettings();
+        Tags["enabled"]=true;
+        General["tags"]=Tags;
+        QVERIFY(Settings.Put(hc::settings::Section::General,General));
+        QStringList Names;
+        for (int I=0;I<5;++I) {
+            Names.append(QString("song-%1.mp3").arg(I+1));
+            QVERIFY(QFile::copy(QCoreApplication::applicationDirPath()+"/tag-data/core/sample.mp3",Dir.filePath(Names.last())));
+        }
+        main_->showMaximized();
+        const auto Root=reinterpret_cast<HWND>(main_->winId());
+        QVERIFY(ActivateTestWindow(Root));
+        Panel->ChangeCurrentPath(Dir.path(),{});
+        Panel->sig_NotifyPanelActivated();
+        QTRY_VERIFY_WITH_TIMEOUT(!model(Panel)->IsLoading() && model(Panel)->rowCount()==6,10000);
+        auto* Files=qobject_cast<CGridView*>(Panel->GetFocusView(Panel->CurrentTabIndex()));
+        QVERIFY(Files);
+
+        // Count every question: a second one means the first answer was not kept.
+        struct Questions final : QObject {
+            int count_=0;
+            bool eventFilter(QObject* Object,QEvent* Event) override
+            {
+                if (Event->type()==QEvent::Show && qobject_cast<QMessageBox*>(Object)) ++count_;
+                return false;
+            }
+        } Asked;
+        qApp->installEventFilter(&Asked);
+        QPointer<hc::tag::QuickTagPopup> Popup;
+        QPointer<QLineEdit> Field;
+        const auto Current=[&](const QString& Name) {
+            Popup=qobject_cast<hc::tag::QuickTagPopup*>(QApplication::activePopupWidget());
+            if (!Popup || Popup->findChild<QLabel*>("tagQuickTitle")->text()!=Name) return false;
+            Field=Popup->findChild<QLineEdit*>("tag.title");
+            return Field && Field->isEnabled() && GetForegroundWindow()==reinterpret_cast<HWND>(Popup->winId());
+        };
+        const auto Open=[&](const QString& Name) {
+            auto* Native=model(Panel);
+            for (int I=0;I<Native->rowCount();++I) if (Native->GetName(Native->index(I,0))==Name) {
+                const auto Entry=Native->GetFileInfo(Native->index(I,0));
+                Files->RestoreSelection({},hc::workspace::SelectionKey(*Entry->storageEntry_));
+            }
+            Files->EnsureKeyboardFocusOnView();
+            const auto Index=Files->CursorIndexForMenu();
+            (new hc::tag::QuickTagPopup(Panel,Files,Index,Files->ShellMenuPaths(Index)))->show();
+            return QTest::qWaitFor([&]{return Current(Name);},20000);
+        };
+        const auto Type=[&](const QString& Text) {
+            Field->setFocus();
+            Field->selectAll();
+            QTest::keyClicks(Field,Text);
+        };
+
+        if (step==0) {
+            // Every save rewrites the file, so the list refreshes below the popup.
+            QVERIFY(Open(Names[0]));
+            for (int I=0;I<3;++I) {
+                Type(QString("Title %1").arg(I+1));
+                QPointer<QWidget> Old=Popup;
+                QTest::keyClick(Field,Qt::Key_Return,Qt::ControlModifier);
+                QTRY_VERIFY2_WITH_TIMEOUT(!Old && Current(Names[I+1]),qPrintable(Names[I+1]),20000);
+                // Once with the refresh already shown, once while it can still be running.
+                if (I!=1) QTest::qWait(1500);
+                QVERIFY(Current(Names[I+1]));
+                // The temporary file of the save is not counted once the list is current.
+                QTRY_COMPARE(Popup->findChild<QLabel*>("tagQuickOrdinal")->text(),QString("%1 / 5 번째 파일").arg(I+2));
+            }
+            Type("Title 4");
+            QTest::keyClick(Field,Qt::Key_Return,Qt::ControlModifier|Qt::ShiftModifier);
+            QTRY_VERIFY_WITH_TIMEOUT(Current(Names[2]),20000);
+            QCOMPARE(Field->text(),"Title 3");
+            // Unchanged files are only passed; the last one closes the popup.
+            for (int I=3;I<5;++I) {
+                QTest::keyClick(Field,Qt::Key_Return,Qt::ControlModifier);
+                QTRY_VERIFY_WITH_TIMEOUT(Current(Names[I]),20000);
+            }
+            QTest::keyClick(Field,Qt::Key_Return,Qt::ControlModifier);
+            QTRY_VERIFY(!Popup);
+            QTRY_VERIFY(QApplication::focusWidget() && Files->isAncestorOf(QApplication::focusWidget()));
+            QCOMPARE(Asked.count_,0);
+            return;
+        }
+
+        const auto Box=[] { return qobject_cast<QMessageBox*>(QApplication::activeModalWidget()); };
+        // Every question gets an answer: an unexpected one would otherwise wait forever.
+        QMessageBox::StandardButton Reply=QMessageBox::Cancel;
+        QTimer Answers;
+        Answers.setInterval(300);
+        connect(&Answers,&QTimer::timeout,&Answers,[&] { if (auto* D=Box(); D && D->isVisible()) D->button(Reply)->click(); });
+        if (step!=3) Answers.start();
+        if (step==1) {
+            const auto ClickOutside=[&] {
+                // Any part of the main window beside the popup that no other window covers.
+                const auto Scale=main_->devicePixelRatioF();
+                for (int I=3;I<8;++I) {
+                    const QPoint At(main_->width()*I/8,main_->height()*2/3);
+                    POINT Point{qRound(At.x()*Scale),qRound(At.y()*Scale)};
+                    if (Popup->geometry().contains(main_->mapToGlobal(At)) || !ClientToScreen(Root,&Point)
+                        || GetAncestor(WindowFromPoint(Point),GA_ROOT)!=Root) continue;
+                    INPUT Mouse[2]{};
+                    Mouse[0].type=Mouse[1].type=INPUT_MOUSE;
+                    Mouse[0].mi.dwFlags=MOUSEEVENTF_LEFTDOWN;
+                    Mouse[1].mi.dwFlags=MOUSEEVENTF_LEFTUP;
+                    return SetCursorPos(Point.x,Point.y) && SendInput(2,Mouse,sizeof(INPUT))==2;
+                }
+                return false;
+            };
+            // Cancelling keeps the same popup and its draft, and asks only once.
+            QVERIFY(Open(Names[2]));
+            Type("Draft");
+            QVERIFY(ClickOutside());
+            QTRY_COMPARE(Asked.count_,1);
+            QTRY_VERIFY(!Box());
+            QTest::qWait(1000);
+            QCOMPARE(Asked.count_,1);
+            QVERIFY(Current(Names[2]));
+            QCOMPARE(Field->text(),"Draft");
+            QVERIFY(Popup->isAncestorOf(QApplication::focusWidget()));
+            // The returned popup still closes on the next outside click.
+            Reply=QMessageBox::Discard;
+            QVERIFY(ClickOutside());
+            QTRY_COMPARE(Asked.count_,2);
+            QTRY_VERIFY(!Popup);
+            QTest::qWait(500);
+            QCOMPARE(Asked.count_,2);
+            return;
+        }
+
+        QProcess Peer;
+        Peer.start(QCoreApplication::applicationFilePath(),{"--focus-peer"});
+        QTRY_VERIFY(Peer.canReadLine());
+        const auto Other=reinterpret_cast<HWND>(Peer.readLine().trimmed().toULongLong());
+        QVERIFY(IsWindow(Other));
+        const auto Return=[&](HWND Window) { SendMessageW(Other,WM_APP+117,reinterpret_cast<WPARAM>(Window),0); };
+        const auto StopPeer=qScopeGuard([&] { Return(Root); Peer.kill(); Peer.waitForFinished(); });
+        QVERIFY(ActivateTestWindow(Root));
+        if (step==2) {
+            // Switching away closes an unchanged popup and leaves the other program in front.
+            QVERIFY(Open(Names[3]));
+            QVERIFY(SetForegroundWindow(Other));
+            QTRY_VERIFY(!Popup);
+            QTest::qWait(700);
+            QCOMPARE(GetForegroundWindow(),Other);
+            Return(Root);
+            QTRY_COMPARE(GetForegroundWindow(),Root);
+            QTRY_VERIFY(QApplication::focusWidget() && Files->isAncestorOf(QApplication::focusWidget()));
+            return;
+        }
+        if (step==3) {
+            // A draft waits behind the other program for the answer.
+            QVERIFY(Open(Names[3]));
+            Type("Draft 4");
+            HWND Front=nullptr;
+            QTimer::singleShot(1200,this,[&] {
+                Front=GetForegroundWindow();
+                if (auto* D=Box()) Return(reinterpret_cast<HWND>(D->winId()));
+                Answers.start(800);
+            });
+            QVERIFY(SetForegroundWindow(Other));
+            QTRY_COMPARE(Asked.count_,1);
+            QTRY_VERIFY(Front && !Box());
+            QCOMPARE(Front,Other);
+            QTRY_VERIFY(Current(Names[3]));
+            QTest::qWait(700);
+            QVERIFY(Current(Names[3]));
+            QCOMPARE(Field->text(),"Draft 4");
+            QCOMPARE(Asked.count_,1);
+            return;
+        }
+        // Save on leave writes the draft without coming back to the front.
+        Tags["quick"]=[&]{ auto Quick=Tags["quick"].toObject(); Quick["leave"]=1; return Quick; }();
+        General["tags"]=Tags;
+        QVERIFY(Settings.Put(hc::settings::Section::General,General));
+        QVERIFY(Open(Names[4]));
+        Type("Title 5");
+        QVERIFY(SetForegroundWindow(Other));
+        QTRY_VERIFY_WITH_TIMEOUT(!Popup,20000);
+        QTest::qWait(1000);
+        QCOMPARE(GetForegroundWindow(),Other);
+        QCOMPARE(Asked.count_,0);
+        Return(Root);
+        QTRY_COMPARE(GetForegroundWindow(),Root);
+        QVERIFY(Open(Names[4]));
+        QCOMPARE(Field->text(),"Title 5");
+        Popup->close();
+        QTRY_VERIFY(!Popup);
     }
 
     // Run work lookup independently even when an earlier album-match assertion fails.

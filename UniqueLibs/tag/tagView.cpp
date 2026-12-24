@@ -1307,6 +1307,8 @@ namespace hc::tag
         QProgressDialog Progress(tr("%1 태그를 저장하고 있습니다.").arg(Row.name_),{},0,0,this);
         hc::ui::InstallDialogOutline(&Progress);
         Progress.setWindowModality(Qt::ApplicationModal);
+        // Saving on leave runs behind the program the user switched to.
+        Progress.setAttribute(Qt::WA_ShowWithoutActivating,QGuiApplication::applicationState()!=Qt::ApplicationActive);
         Progress.setMinimumDuration(250);
         Progress.setValue(0);
         // Keep the shared file job scheduler responsive while an exit prompt
