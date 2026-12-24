@@ -40,6 +40,14 @@ namespace hc::tag::online
     }
     const Policy& Rules(Service Id) { return Policies().at(int(Id)); }
 
+    bool AllowedImageHost(Service Id,const QUrl& Url)
+    {
+        if (AllowedHost(Id,Url)) return true;
+        if (Id!=Service::Plex || !Url.isValid() || Url.scheme()!="https" || !Url.userInfo().isEmpty() || Url.port(443)!=443) return false;
+        const auto Host=Url.host();
+        return Host=="metadata-static.plex.tv" || Host=="images.plex.tv" || Host=="image.tmdb.org";
+    }
+
     bool AllowedHost(Service Id,const QUrl& Url)
     {
         if (!Url.isValid() || Url.scheme()!="https" || !Url.userInfo().isEmpty() || Url.port(443)!=443) return false;

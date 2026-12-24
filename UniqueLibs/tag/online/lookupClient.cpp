@@ -223,7 +223,7 @@ namespace hc::tag::online
         Item->account_=hash(RequiresAppKey(Id) ? AppKey(Id)+'\0'+Key(Id) : Key(Id));
         Item->digest_=hash(Input.path_.toUtf8());
         Item->url_=QUrl("https://"+Rules(Id).host_+"/").resolved(QUrl(Input.path_));
-        if (!AllowedHost(Id,Item->url_)) Item->url_.clear();
+        if (!(Input.image_ ? AllowedImageHost(Id,Item->url_) : AllowedHost(Id,Item->url_))) Item->url_.clear();
         if (local_ && Item->url_.isValid()) {
             Item->url_.setScheme("http");
             Item->url_.setHost("127.0.0.1");
@@ -294,7 +294,9 @@ namespace hc::tag::online
         const auto& P=Rules(Id);
         next_[Id]=timer_.elapsed()+P.interval_;
         auto Url=Item->url_;
-        const bool Auth=!Item->redirects_ && (local_ || Url.host()==P.host_ || Id==Service::Plex);
+        // Artwork CDNs must not receive the Plex account headers.
+        const bool PublicImage=Id==Service::Plex && Q.image_ && !AllowedHost(Id,QUrl(Q.path_));
+        const bool Auth=!PublicImage && !Item->redirects_ && (local_ || Url.host()==P.host_ || Id==Service::Plex);
         if (Auth && Id==Service::KMDb) {
             QUrlQuery Params(Url);
             Params.addQueryItem("ServiceKey",QString::fromLatin1(QUrl::toPercentEncoding(QString::fromUtf8(Key(Id)))));
@@ -352,7 +354,7 @@ namespace hc::tag::online
             if (Code>=300 && Code<400 && !Location.isEmpty() && !Q.login_ && Q.post_.isEmpty() && ++Item->redirects_<=4) {
                 const auto Dest=Item->url_.resolved(Location);
                 if (local_ ? (Dest.scheme()=="http" && Dest.host()=="127.0.0.1" && Dest.port()==local_ && Dest.userInfo().isEmpty()) :
-                    AllowedHost(Id,Dest)) {
+                    (Q.image_ ? AllowedImageHost(Id,Dest) : AllowedHost(Id,Dest))) {
                     Item->url_=Dest;
                     return pump(Id);
                 }
@@ -376,7 +378,7 @@ namespace hc::tag::online
                 return;
             }
             if (Code==401 || Code==403 || AcoustError==6 || AcoustError==21) {
-                if (Rules(Id).credential_ && !(Id==Service::Plex && Q.login_)) revoked_.insert(Id);
+                if (Rules(Id).credential_ && !(Id==Service::Plex && (Q.login_ || Q.image_))) revoked_.insert(Id);
                 finish(Item,{{},"tag-online-reconnect"});
                 if (Id!=Service::Plex) emit accountChanged();
                 return;
@@ -391,11 +393,11 @@ namespace hc::tag::online
                 const auto Jitter=Id==Service::LRCLIB ? QRandomGenerator::global()->bounded(25,151) : 0;
                 next_[Id]=qMax(next_[Id],timer_.elapsed()+qMax(Wait,1000LL<<Item->attempts_)+Jitter);
                 if (Id!=Service::Plex && Item->attempts_++<2) return pump(Id);
-                if (Id==Service::Plex && !Q.login_) revoked_.insert(Id);
+                if (Id==Service::Plex && !Q.login_ && !Q.image_) revoked_.insert(Id);
                 return finish(Item,{{},"tag-online-limit"});
             }
             if (Net->error()!=QNetworkReply::NoError || (Code!=200 && Code!=201) || Data->size()>Limit || !valid(*Data,Q)) {
-                if (Id==Service::Plex && !Q.login_) revoked_.insert(Id);
+                if (Id==Service::Plex && !Q.login_ && !Q.image_) revoked_.insert(Id);
                 if (Id==Service::Plex && Q.login_ && Code!=200 && Code!=201)
                     return finish(Item,{{},"tag-online-unreachable"});
                 return finish(Item,{{},"tag-online-response"});

@@ -17,7 +17,7 @@
 #include <fmwidgets/Label.h>
 #include <fmstyle/StylePaint.h>
 #include <QBoxLayout>
-#include <QScrollArea>
+#include <QLineEdit>
 #include <QMessageBox>
 #include <QBuffer>
 #include <QImageReader>
@@ -48,34 +48,54 @@ namespace hc::tag
         {
         public:
             using QStyledItemDelegate::QStyledItemDelegate;
-            static int Height(const QFont& Font) { return qMax(76,2*(QFontMetrics(Font).height()+5)+12); }
-            QSize sizeHint(const QStyleOptionViewItem& O,const QModelIndex&) const override { return {186,Height(O.font)}; }
+            QSize sizeHint(const QStyleOptionViewItem& O,const QModelIndex& Index) const override
+            {
+                const auto Expanded=Index.data(Qt::SizeHintRole).toSize();
+                if (Expanded.isValid()) return Expanded;
+                return {1,qMax(168,6*(O.fontMetrics.height()+5))+28};
+            }
+            // The expanded widget already contains the poster. The default editor
+            // geometry reserves the DecorationRole width a second time.
+            void updateEditorGeometry(QWidget* Editor,const QStyleOptionViewItem& O,const QModelIndex&) const override
+            {
+                Editor->setGeometry(O.rect);
+            }
             void paint(QPainter* Painter,const QStyleOptionViewItem& O,const QModelIndex& Index) const override
             {
                 using fm::style::Token;
                 const auto& Colors=fm::style::themeColorsFor(O.widget);
                 const bool Selected=O.state.testFlag(QStyle::State_Selected);
-                const auto R=O.rect.adjusted(2,2,-2,-2);
+                const auto R=O.rect.adjusted(2,3,-2,-4);
                 Painter->save();
                 Painter->setRenderHint(QPainter::Antialiasing);
                 Painter->setPen(QPen(Colors[Selected ? Token::Accent : Token::Line],Selected ? 2 : 1));
                 Painter->setBrush(Colors[Selected ? Token::AccentSoft : Token::Surface]);
                 Painter->drawRoundedRect(R,7,7);
-                const QRect Poster(R.topLeft()+QPoint(7,6),QSize(40,60));
-                const auto Pixmap=Index.data(Qt::DecorationRole).value<QPixmap>();
-                if (Pixmap.isNull()) {
-                    Painter->fillRect(Poster,Colors[Token::Alt]);
-                    Painter->setPen(Colors[Token::Fg3]);
-                    Painter->drawText(Poster,Qt::AlignCenter,"—");
-                } else Painter->drawPixmap(Poster,Pixmap);
-                const auto Lines=Index.data().toString().split('\n');
-                for (int I=0;I<2;++I) {
-                    Painter->setFont(fm::style::pixelFont(O.font,I ? 12 : 13,I ? QFont::Normal : QFont::DemiBold));
-                    Painter->setPen(Colors[I ? Token::Fg2 : Token::Fg]);
-                    const int Line=qMax(22,O.fontMetrics.height()+5);
-                    const QRect Text(R.left()+55,R.center().y()+(I-1)*Line+1,R.width()-62,Line-1);
-                    Painter->drawText(Text,Qt::AlignLeft|Qt::AlignVCenter,
-                        Painter->fontMetrics().elidedText(Lines.value(I),Qt::ElideRight,Text.width()));
+                if (!Index.data(Qt::SizeHintRole).isValid()) {
+                    const QRect Poster(R.topLeft()+QPoint(12,10),QSize(112,168));
+                    const auto Pixmap=Index.data(Qt::DecorationRole).value<QPixmap>();
+                    if (Pixmap.isNull()) {
+                        Painter->fillRect(Poster,Colors[Token::Alt]);
+                        Painter->setPen(Colors[Token::Fg3]);
+                        Painter->drawText(Poster,Qt::AlignCenter,Index.data(Qt::UserRole).toString());
+                    } else {
+                        const auto Size=Pixmap.size().scaled(Poster.size(),Qt::KeepAspectRatio);
+                        Painter->drawPixmap(QStyle::alignedRect(Qt::LeftToRight,Qt::AlignCenter,Size,Poster),Pixmap);
+                    }
+                    const int Line=O.fontMetrics.height()+5;
+                    auto Text=R.adjusted(140,12,-12,-8);
+                    const auto Lines=Index.data().toString().split('\n');
+                    for (int I=0;I<Lines.size();++I) {
+                        if (Lines[I].isEmpty()) continue;
+                        Painter->setFont(I ? O.font : fm::style::pixelFont(O.font,17,QFont::DemiBold));
+                        Painter->setPen(Colors[I==1 ? Token::Fg2 : Token::Fg]);
+                        const int Height=I==0 ? Line+7 : I==2 ? Line*2 : Line;
+                        Text.setHeight(Height);
+                        if (I==2) Painter->drawText(Text,Qt::TextWordWrap|Qt::AlignTop,Lines[I]);
+                        else Painter->drawText(Text,Qt::AlignLeft|Qt::AlignVCenter,
+                            Painter->fontMetrics().elidedText(Lines[I],Qt::ElideRight,Text.width()));
+                        Text.translate(0,Height);
+                    }
                 }
                 Painter->restore();
             }
@@ -107,26 +127,41 @@ namespace hc::tag
         videos_->hide();
         Root->addWidget(videos_);
         connect(videos_,&QComboBox::activated,this,[this]{Bind();});
-        connect(View->Model(),&QAbstractItemModel::modelAboutToBeReset,this,[this]{++generation_; row_=-1; path_.clear();});
+        connect(View->Model(),&QAbstractItemModel::modelAboutToBeReset,this,[this]{reset(); row_=-1; path_.clear();});
         Root->setContentsMargins(8,6,8,6);
         Root->setSpacing(6);
+        auto* Bar=new QBoxLayout(QBoxLayout::TopToBottom);
+        Bar->setObjectName("tagWorkToolbar");
+        Bar->setSpacing(5);
+        Root->addLayout(Bar);
         auto* Top=new QHBoxLayout;
         Top->setSpacing(5);
-        Root->addLayout(Top);
+        Bar->addLayout(Top,1);
         Top->addWidget(new Label(tr("추정"),Label::Meta));
-        title_=workChip({},true);
+        title_=new QLineEdit;
+        title_->setAccessibleName(tr("작품 제목"));
+        title_->setPlaceholderText(tr("제목 입력…"));
+        Top->addWidget(title_,1);
+        connect(title_,&QLineEdit::textEdited,this,[this](const QString& Title) {
+            reset();
+            what_.title_=Title.simplified();
+            go_->setEnabled(row_>=0 && !services_.isEmpty() && !what_.title_.isEmpty());
+        });
+        auto* Edit=new Button(tr("조건…"));
+        Edit->setAccessibleName(tr("연도 및 시즌 · 회차 편집"));
+        connect(Edit,&QAbstractButton::clicked,this,&WorkInfoDialog::editEstimate);
         year_=workChip({},true);
         season_=workChip({},true);
         ignored_=workChip({});
         ignored_->setEnabled(false);
-        for (auto* B : {title_,year_,season_}) {
+        for (auto* B : {year_,season_}) {
             Top->addWidget(B);
             connect(B,&QAbstractButton::clicked,this,[this,B]{B->setChecked(true); editEstimate();});
         }
         Top->addWidget(ignored_);
-        Top->addStretch();
+        Top->addWidget(Edit);
         source_=new SegmentedControl;
-        source_->setSegmentSize(SegmentedControl::Compact);
+        source_->setObjectName("tagWorkSource");
         source_->setAccessibleName(tr("출처"));
         lang_=new QComboBox;
         lang_->addItems({"ko-KR","en-US","ja-JP"});
@@ -134,38 +169,39 @@ namespace hc::tag
         lang_->setAccessibleName(tr("언어"));
         go_=new Button(tr("검색"));
         go_->setObjectName("tagWorkSearch");
-        Top->addWidget(source_);
-        Top->addWidget(lang_);
-        Top->addWidget(go_);
+        static_cast<Button*>(go_)->setRole(Button::Primary);
+        for (QWidget* W : QList<QWidget*>{title_,year_,season_,ignored_,Edit,source_,lang_,go_}) W->setFixedHeight(36);
+        auto* Search=new QHBoxLayout;
+        Search->setSpacing(5);
+        Search->addStretch();
+        Bar->addLayout(Search);
+        Search->addWidget(source_);
+        Search->addWidget(lang_);
+        Search->addWidget(go_);
         notice_=OfflineNotice(this,client_,Service::TVDB);
         Root->addWidget(notice_);
         candidates_=new QListWidget;
         candidates_->setObjectName("tagWorkResults");
         candidates_->setAccessibleName(tr("작품 제목"));
         candidates_->setItemDelegate(new WorkCard(candidates_));
-        candidates_->setFlow(QListView::LeftToRight);
         candidates_->setFrameShape(QFrame::NoFrame);
-        candidates_->setHorizontalScrollMode(QAbstractItemView::ScrollPerPixel);
-        candidates_->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+        candidates_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+        candidates_->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
+        candidates_->setResizeMode(QListView::Adjust);
         BindScreenFont(candidates_,13);
-        const auto FitCards=[this] {
-            candidates_->setFixedHeight(WorkCard::Height(candidates_->font())+2+candidates_->horizontalScrollBar()->sizeHint().height());
-            candidates_->doItemsLayout();
-        };
-        FitCards();
-        connect(&fm::style::ThemeManager::instance(),&fm::style::ThemeManager::fontsChanged,this,FitCards);
-        Root->addWidget(candidates_);
-        auto* Scroll=new QScrollArea;
-        Scroll->setObjectName("tagWorkScroll");
-        Scroll->setWidgetResizable(true);
-        Scroll->setFrameShape(QFrame::NoFrame);
-        body_=new QWidget;
+        Root->addWidget(candidates_,1);
+        body_=new QWidget(this);
+        body_->hide();
+        body_->installEventFilter(this);
+        candidates_->viewport()->installEventFilter(this);
+        connect(candidates_->verticalScrollBar(),&QScrollBar::valueChanged,this,&WorkInfoDialog::loadPosters);
+        connect(candidates_->verticalScrollBar(),&QScrollBar::valueChanged,this,&WorkInfoDialog::loadSummaries);
         auto* Detail=new QHBoxLayout(body_);
-        Detail->setContentsMargins(4,3,6,3);
+        Detail->setContentsMargins(14,13,14,14);
         Detail->setSpacing(16);
         picture_=new Label({},Label::Meta);
         picture_->setObjectName("tagWorkPoster");
-        picture_->setFixedSize(150,225);
+        picture_->setFixedSize(112,168);
         picture_->setWordWrap(true);
         picture_->setAlignment(Qt::AlignCenter);
         picture_->setTextFormat(Qt::PlainText);
@@ -205,6 +241,8 @@ namespace hc::tag
         Layout->addWidget(options_);
         options_->hide();
         connect(Expand,&Button::toggled,options_,&QWidget::setVisible);
+        auto* Sidecars=new QHBoxLayout;
+        Layout->addLayout(Sidecars);
         int N=0;
         for (const QString Id : {"title","year","genre","comment","episode","ids","nfo","poster","rename"}) {
             auto* Box=new QCheckBox(Id=="episode" ? tr("프로그램 · 시즌 · 회차") :
@@ -216,24 +254,27 @@ namespace hc::tag
             if (N<6) {
                 Options->addWidget(Box,N/2,N%2);
                 connect(Box,&QCheckBox::toggled,this,&WorkInfoDialog::updateFields);
-            } else Layout->addWidget(Box);
+            } else if (Id=="rename") Layout->addWidget(Box);
+            else Sidecars->addWidget(Box);
+            if (Id=="rename" || Id=="nfo") Box->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Fixed);
             ++N;
         }
+        Sidecars->setStretch(0,1);
         tags_->setChecked(true);
         connect(tags_,&QCheckBox::toggled,options_,&QWidget::setEnabled);
         apply_=new Button(tr("미리보기 → 적용"));
         apply_->setObjectName("tagWorkApply");
         static_cast<Button*>(apply_)->setRole(Button::Primary);
-        Layout->addWidget(apply_,0,Qt::AlignLeft);
+        Layout->addWidget(apply_,0,Qt::AlignRight);
         Layout->addStretch();
-        Scroll->setWidget(body_);
-        Root->addWidget(Scroll,1);
+
         auto* CreditRow=new QHBoxLayout;
         auto* Logo=new QLabel("TMDB");
         Logo->setObjectName("tagTmdbLogo");
         if (Rules(Service::TMDB).built_) Logo->setPixmap(QPixmap(":/tag/tmdb-logo").scaledToWidth(60,Qt::SmoothTransformation));
         CreditRow->addWidget(Logo);
-        auto* CreditText=new Label(Credit(Service::TMDB),Label::Meta);
+        auto* CreditText=new QLabel(Credit(Service::TMDB));
+        BindScreenFont(CreditText,12);
         CreditText->setWordWrap(true);
         CreditRow->addWidget(CreditText,1);
         Root->addLayout(CreditRow);
@@ -241,7 +282,7 @@ namespace hc::tag
         status_->setTextFormat(Qt::PlainText);
         status_->setWordWrap(true);
         Root->addWidget(status_);
-        connect(client_,&LookupClient::accountChanged,this,[this]{reset(); sources();});
+        connect(client_,&LookupClient::accountChanged,this,[this]{posters_.clear(); reset(); sources();});
         connect(go_,&QAbstractButton::clicked,this,[this] {
             const int Index=source_->currentIndex();
             if (Index>=0 && Index<services_.size()) search(services_[Index]);
@@ -250,7 +291,7 @@ namespace hc::tag
             auto* Enter=new QShortcut(Key,this);
             Enter->setContext(Qt::WidgetWithChildrenShortcut);
             connect(Enter,&QShortcut::activated,this,[this] {
-                if (candidates_->hasFocus()) choose(candidates_->currentRow());
+                if (candidates_->hasFocus()) apply_->click();
                 else if (body_->isAncestorOf(QApplication::focusWidget())) {
                     if (auto* B=qobject_cast<QAbstractButton*>(QApplication::focusWidget())) B->click();
                 } else go_->click();
@@ -275,6 +316,7 @@ namespace hc::tag
                 Names.append(Id==Service::TVDB ? QString("TVDB") : Rules(Id).name_);
             }
         source_->setItems(Names);
+        for (auto* B : source_->segmentButtons()) B->setFixedHeight(source_->height());
         source_->setVisible(!Names.isEmpty());
         if (!Names.isEmpty()) source_->setCurrentIndex(qMax(0,int(services_.indexOf(Previous))));
         notice_->setVisible(Names.isEmpty() || client_->NeedsAppKey(Service::TVDB));
@@ -283,6 +325,15 @@ namespace hc::tag
 
     void WorkInfoDialog::clearDetail()
     {
+        if (expanded_>=0) {
+            body_->hide();
+            body_->setParent(this);
+            if (auto* Card=candidates_->item(expanded_)) {
+                candidates_->removeItemWidget(Card);
+                Card->setData(Qt::SizeHintRole,QVariant());
+            }
+            expanded_=-1;
+        }
         item_={};
         apply_->setEnabled(false);
         body_->hide();
@@ -301,23 +352,28 @@ namespace hc::tag
     {
         ++generation_;
         client_->CancelAll(this);
+        client_->CancelAll(candidates_);
+        loadingSummary_=loadingPoster_=false;
+        completed_.clear();
+        loaded_.clear();
+        failed_.clear();
         bearer_.clear();
-        candidates_->clear();
         results_.clear();
         clearDetail();
+        candidates_->clear();
         status_->clear();
     }
 
     void WorkInfoDialog::updateEstimate()
     {
-        const auto Title=what_.title_.isEmpty() ? tr("제목 입력…") : tr("제목 %1").arg(what_.title_);
-        title_->setText(title_->fontMetrics().elidedText(Title,Qt::ElideRight,164));
-        title_->setToolTip(Title);
+        title_->setText(what_.title_);
+        title_->setCursorPosition(0);
         year_->setText(what_.year_);
         year_->setVisible(!what_.year_.isEmpty());
         season_->setText(tr("시즌 %1 · 회차 %2").arg(what_.season_).arg(what_.episode_));
         season_->setVisible(what_.episode_>0);
-        ignored_->setText(tr("%1 무시").arg(what_.ignored_.join(" · ")));
+        ignored_->setToolTip(tr("%1 무시").arg(what_.ignored_.join(" · ")));
+        ignored_->setText(ignored_->fontMetrics().elidedText(ignored_->toolTip(),Qt::ElideRight,116));
         ignored_->setVisible(!what_.ignored_.isEmpty());
         go_->setEnabled(row_>=0 && !services_.isEmpty() && !what_.title_.isEmpty());
     }
@@ -430,11 +486,14 @@ namespace hc::tag
                 std::stable_partition(results_.begin(),results_.end(),[this](const Work& W){return W.year_==what_.year_;});
                 if (what_.episode_>0)
                     std::stable_partition(results_.begin(),results_.end(),[](const Work& W){return W.tv_;});
-                for (const auto& A : results_) {
-                    auto* Card=new QListWidgetItem(A.title_+"\n"+A.year_+(A.tv_ ? tr(" · TV 시리즈") : tr(" · 영화")),candidates_);
-                    Card->setToolTip(A.title_+" · "+A.original_+" · "+A.year_);
+                for (int Row=0;Row<results_.size();++Row) {
+                    const auto& A=results_.at(Row);
+                    auto* Card=new QListWidgetItem(candidates_);
+                    updateSummary(Row,A);
+                    Card->setData(Qt::UserRole,A.poster_.isEmpty() ? tr("포스터 없음") : tr("불러오는 중…"));
                 }
                 candidates_->setCurrentRow(0);
+                candidates_->setFocus(Qt::OtherFocusReason);
             });
         };
         if (Id!=Service::TVDB) return Lookup();
@@ -445,35 +504,165 @@ namespace hc::tag
             else status_->setText(tr("다시 연결하세요."));
         });
     }
+    void WorkInfoDialog::updateSummary(int Row,const Work& A,bool Pending)
+    {
+        auto* Card=candidates_->item(Row);
+        const auto Meta=QStringList{A.year_,A.tv_ ? tr("TV 시리즈") : tr("영화"),A.genre_,
+            A.minutes_ ? tr("%1분").arg(A.minutes_) : QString(),A.certificate_}.filter(QRegularExpression(".")).join(" · ");
+        const auto Summary=QStringList{A.title_.simplified(),Meta.simplified(),
+            Pending && A.plot_.isEmpty() ? tr("상세 정보 조회 중…") : A.plot_.simplified(),
+            A.director_.isEmpty() ? QString() : tr("감독  %1").arg(A.director_.simplified()),
+            A.cast_.isEmpty() ? QString() : tr("출연  %1").arg(A.cast_.simplified())};
+        Card->setText(Summary.join('\n'));
+        Card->setToolTip(A.title_+" · "+A.original_+" · "+A.year_);
+    }
+
     void WorkInfoDialog::choose(int Row)
     {
         if (Row<0 || Row>=results_.size()) return;
-        findChild<QScrollArea*>("tagWorkScroll")->verticalScrollBar()->setValue(0);
         ++generation_;
         client_->CancelAll(this);
         clearDetail();
         status_->setText(tr("조회 중…"));
-        detail(results_[Row]);
-        for (int I=0;I<results_.size();++I) thumbnail(I);
+        if (completed_.contains(Row)) render(completed_.value(Row));
+        else if (results_[Row].tv_ && what_.episode_>0) detail(results_[Row]);
+        else if (loaded_.contains(Row)) finishDetail(results_[Row]);
+        else { failed_.remove(Row); loadSummaries(); }
+        loadPosters();
     }
 
-    void WorkInfoDialog::thumbnail(int Row)
+    // Search results frequently omit the plot and credits. Fetch one visible
+    // record at a time, independent of the selected row's account/episode queries.
+    void WorkInfoDialog::loadSummaries()
     {
-        const auto& A=results_.at(Row);
-        auto* Card=candidates_->item(Row);
-        if (A.source_!=Service::TMDB || A.poster_.isEmpty() || Card->data(Qt::DecorationRole).isValid()) return;
-        // Only small previews are fetched while browsing. Reject obsolete responses after a row change.
-        client_->Request({A.source_,QString(A.poster_).replace("/original/","/w92/"),{},0,{},true},this,
-            [this,G=generation_,Row](Reply R) {
-                if (G!=generation_ || !R.error_.isEmpty()) return;
-                QBuffer Buffer(&R.data_);
-                Buffer.open(QIODevice::ReadOnly);
-                QImageReader Reader(&Buffer);
-                if (!Reader.size().isValid() || qint64(Reader.size().width())*Reader.size().height()>16000000) return;
-                Reader.setScaledSize({80,120});
-                const auto Image=Reader.read();
-                if (!Image.isNull()) candidates_->item(Row)->setData(Qt::DecorationRole,QPixmap::fromImage(Image));
+        if (loadingSummary_ || results_.isEmpty() || !candidates_->isVisible()) return;
+        const int Current=candidates_->currentRow();
+        if (Current<0) return;
+        for (int I=-1;I<results_.size();++I) {
+            const int Row=I<0 ? Current : I;
+            if (loaded_.contains(Row) || failed_.contains(Row)) continue;
+            const auto A=results_.at(Row);
+            if (A.tv_ && what_.episode_>0) continue;
+            auto* Card=candidates_->item(Row);
+            if (I>=0 && !candidates_->visualItemRect(Card).intersects(candidates_->viewport()->rect())) continue;
+            const auto Path=DetailPath(A,what_,lang_->currentText());
+            if (Path.isEmpty()) {
+                loaded_.insert(Row);
+                if (Row==Current) render(A);
+                continue;
+            }
+            loadingSummary_=true;
+            updateSummary(Row,A,true);
+            Query Q{A.source_,Path,lang_->currentText(),LookupOptions()["days"].toInt(30)};
+            if (A.source_==Service::TVDB) Q.bearer_=bearer_;
+            client_->Request(Q,candidates_,[this,Row,A](Reply R) {
+                loadingSummary_=false;
+                if (Row>=results_.size() || !view_ || !view_->Targets(Kind::Video).contains(row_) || view_->Model()->Row(row_).path_!=path_) return;
+                auto& Item=results_[Row];
+                bool Found=false;
+                if (R.error_.isEmpty()) {
+                    for (auto Extra : Works(A.source_,R.data_)) {
+                        if (Extra.id_!=A.id_ || Extra.tv_!=A.tv_) continue;
+                        if (Extra.poster_.isEmpty()) Extra.poster_=A.poster_;
+                        if (Extra.plot_.isEmpty()) Extra.plot_=A.plot_;
+                        if (Extra.cast_.isEmpty()) Extra.cast_=A.cast_;
+                        if (Extra.director_.isEmpty()) Extra.director_=A.director_;
+                        Item=Extra;
+                        Found=true;
+                        break;
+                    }
+                }
+                if (Found) loaded_.insert(Row);
+                else failed_.insert(Row);
+                updateSummary(Row,Item);
+                if (Row==candidates_->currentRow()) {
+                    if (A.source_==Service::Plex && !Found) return fallback();
+                    if (Found) finishDetail(Item);
+                    else status_->setText(tr("작품 정보를 조회할 수 없습니다."));
+                }
+                loadSummaries();
+                loadPosters();
             });
+            return;
+        }
+    }
+
+    void WorkInfoDialog::fitDetail()
+    {
+        const int Row=candidates_->currentRow();
+        if (Row<0 || body_->isHidden()) return;
+        auto* Card=candidates_->item(Row);
+        const int Width=candidates_->viewport()->width();
+        const QSize Size(1,qMax(200,body_->layout()->totalHeightForWidth(Width)));
+        if (Card->sizeHint()!=Size) Card->setSizeHint(Size);
+    }
+
+    bool WorkInfoDialog::eventFilter(QObject* Object,QEvent* Event)
+    {
+        if (Object==candidates_->viewport() && Event->type()==QEvent::Resize) {
+            auto* Bar=findChild<QBoxLayout*>("tagWorkToolbar");
+            const int Required=Bar->itemAt(0)->sizeHint().width()+Bar->itemAt(1)->sizeHint().width()+Bar->spacing()+80;
+            Bar->setDirection(candidates_->width()<Required ? QBoxLayout::TopToBottom : QBoxLayout::LeftToRight);
+        }
+        if ((Object==body_ && Event->type()==QEvent::LayoutRequest) ||
+            (Object==candidates_->viewport() && Event->type()==QEvent::Resize)) {
+            fitDetail();
+            QTimer::singleShot(0,this,[this]{loadSummaries(); loadPosters();});
+        }
+        return QWidget::eventFilter(Object,Event);
+    }
+
+    void WorkInfoDialog::loadPosters()
+    {
+        if (loadingPoster_ || results_.isEmpty() || !candidates_->isVisible()) return;
+        const int Current=candidates_->currentRow();
+        if (Current<0) return;
+        for (int I=-1;I<results_.size();++I) {
+            const int Row=I<0 ? Current : I;
+            auto* Card=candidates_->item(Row);
+            if (!Card || Card->data(Qt::DecorationRole).isValid() || Card->data(Qt::UserRole+1).toBool()) continue;
+            if (I>=0 && !candidates_->visualItemRect(Card).intersects(candidates_->viewport()->rect())) continue;
+            const auto& A=results_.at(Row);
+            if (A.poster_.isEmpty()) continue;
+            auto Url=A.poster_;
+            if (A.source_==Service::TMDB) Url.replace("/original/","/w342/");
+            const auto Key=QString::number(int(A.source_))+"|"+QString::number(picture_->devicePixelRatioF())+"|"+Url;
+            if (const auto* Cached=posters_.object(Key)) {
+                Card->setData(Qt::DecorationRole,*Cached);
+                if (Row==Current) picture_->setPixmap(*Cached);
+                continue;
+            }
+            loadingPoster_=true;
+            client_->Request({A.source_,Url,lang_->currentText(),0,{},true},candidates_,
+                [this,Key,Row](Reply R) {
+                    loadingPoster_=false;
+                    auto* Card=candidates_->item(Row);
+                    if (!Card) return;
+                    Card->setData(Qt::UserRole+1,true);
+                    QBuffer Buffer(&R.data_);
+                    Buffer.open(QIODevice::ReadOnly);
+                    QImageReader Reader(&Buffer);
+                    const auto Size=Reader.size();
+                    QPixmap Pixmap;
+                    if (R.error_.isEmpty() && !Size.isEmpty() && qint64(Size.width())*Size.height()<=16000000) {
+                        const auto Dpr=picture_->devicePixelRatioF();
+                        Reader.setScaledSize(Size.scaled(picture_->size()*Dpr,Qt::KeepAspectRatio));
+                        Pixmap=QPixmap::fromImage(Reader.read());
+                        Pixmap.setDevicePixelRatio(Dpr);
+                    }
+                    if (Pixmap.isNull()) Card->setData(Qt::UserRole,tr("포스터 없음"));
+                    else {
+                        posters_.insert(Key,new QPixmap(Pixmap),Pixmap.width()*Pixmap.height()*4);
+                        Card->setData(Qt::DecorationRole,Pixmap);
+                    }
+                    if (Row==candidates_->currentRow()) {
+                        if (Pixmap.isNull()) picture_->setText(tr("포스터 없음"));
+                        else picture_->setPixmap(Pixmap);
+                    }
+                    loadPosters();
+                });
+            break;
+        }
     }
 
     void WorkInfoDialog::detail(Work Item)
@@ -494,25 +683,30 @@ namespace hc::tag
                     A.show_=Item.show_.isEmpty() ? Item.title_ : Item.show_;
                 } else if (A.id_!=Item.id_) continue;
                 if (A.poster_.isEmpty()) A.poster_=Item.poster_;
-                if (A.source_!=Service::Plex) return render(A);
-                const auto Endpoint="https://metadata.provider.plex.tv/library/metadata/"+QString::fromLatin1(Encoded(A.id_))+"/userState";
-                request({Service::Plex,Endpoint},[this,A](auto Bytes) mutable {
-                    A.state_=WatchState(Bytes);
-                    if (A.tmdb_.isEmpty() || !client_->Connected(Service::TMDB) || A.episode_>0) return render(A);
-                    auto Target=A;
-                    Target.source_=Service::TMDB;
-                    Target.id_=A.tmdb_;
-                    request({Service::TMDB,DetailPath(Target,what_,lang_->currentText())},[this,A](auto Json) {
-                        for (auto Extra : Works(Service::TMDB,Json)) if (Extra.id_==A.tmdb_) {
-                            Extra.state_=A.state_;
-                            return render(Extra);
-                        }
-                        render(A);
-                    });
-                });
+                finishDetail(A);
                 return;
             }
             status_->setText(tr("작품 또는 회차 정보가 없습니다."));
+        });
+    }
+
+    void WorkInfoDialog::finishDetail(Work A)
+    {
+        if (A.source_!=Service::Plex) return render(A);
+        const auto Endpoint="https://metadata.provider.plex.tv/library/metadata/"+QString::fromLatin1(Encoded(A.id_))+"/userState";
+        request({Service::Plex,Endpoint},[this,A](auto Bytes) mutable {
+            A.state_=WatchState(Bytes);
+            if (A.tmdb_.isEmpty() || !client_->Connected(Service::TMDB) || A.episode_>0) return render(A);
+            auto Target=A;
+            Target.source_=Service::TMDB;
+            Target.id_=A.tmdb_;
+            request({Service::TMDB,DetailPath(Target,what_,lang_->currentText())},[this,A](auto Json) {
+                for (auto Extra : Works(Service::TMDB,Json)) if (Extra.id_==A.tmdb_) {
+                    Extra.state_=A.state_;
+                    return render(Extra);
+                }
+                render(A);
+            });
         });
     }
 
@@ -530,7 +724,13 @@ namespace hc::tag
         auto AddChip=[Line](const QString& Text) {
             if (!Text.isEmpty()) Line->addWidget(workChip(Text));
         };
-        AddChip(A.genre_);
+        if (!A.genre_.isEmpty()) {
+            auto* Genre=workChip(A.genre_);
+            Genre->setToolTip(A.genre_);
+            Genre->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Fixed);
+            Genre->setMaximumWidth(Genre->sizeHint().width());
+            Line->addWidget(Genre,1);
+        }
         if (A.minutes_) AddChip(tr("%1분").arg(A.minutes_));
         AddChip(A.certificate_);
         if (A.rating_) AddChip(tr("평점 %1 / 10").arg(A.rating_,0,'f',1));
@@ -562,8 +762,17 @@ namespace hc::tag
         Add(tr("출연"),A.cast_);
         Add(tr("원제 · 국가"),QStringList{A.original_,A.country_}.filter(QRegularExpression(".")).join(" · "));
         Add(Source+" ID",Source.toLower()+":"+A.id_+(A.imdb_.isEmpty() ? QString() : " · imdb:"+A.imdb_));
-        picture_->setText(A.original_.isEmpty() ? A.title_ : A.original_);
-        status_->clear();
+        const int Index=candidates_->currentRow();
+        if (Index<0) return;
+        completed_.insert(Index,A);
+        updateSummary(Index,A);
+        auto* Card=candidates_->item(Index);
+        if (results_[Index].poster_.isEmpty() && !A.poster_.isEmpty() && results_[Index].source_==A.source_)
+            results_[Index].poster_=A.poster_;
+        const auto Poster=Card->data(Qt::DecorationRole).value<QPixmap>();
+        if (Poster.isNull()) picture_->setText(Card->data(Qt::UserRole).toString());
+        else picture_->setPixmap(Poster);
+        status_->setText(tr("검색 결과 %1개 · ↑ ↓ 선택 · Enter 미리보기").arg(results_.size()));
         credit_=tr("출처 · %1 · 캐시 %2일").arg(Source).arg(A.source_==Service::Plex ? 0 : LookupOptions()["days"].toInt(30));
         emit statusChanged();
         const auto Enable=[this](const QString& Id,bool On) {
@@ -579,24 +788,21 @@ namespace hc::tag
         const auto Name=A.episode_ ? QString("%1 S%2E%3 %4").arg(A.show_).arg(A.season_).arg(A.episode_).arg(A.title_) :
             A.title_+(A.year_.isEmpty() ? QString() : " ("+A.year_+")");
         fields_["rename"]->setText(tr("이름: %1.%2").arg(Name,QFileInfo(path_).suffix()));
+        fields_["rename"]->setToolTip(fields_["rename"]->text());
+        fields_["nfo"]->setToolTip(fields_["nfo"]->text());
         updateFields();
+        expanded_=Index;
+        auto* Holder=new QWidget;
+        auto* Stack=new QVBoxLayout(Holder);
+        Stack->setContentsMargins(0,0,0,0);
+        Stack->addWidget(body_);
+        candidates_->setItemWidget(Card,Holder);
         body_->show();
+        fitDetail();
+        candidates_->doItemsLayout();
+        candidates_->scrollToItem(Card,QAbstractItemView::PositionAtTop);
         apply_->setEnabled(true);
-        if (A.source_==Service::TMDB && !A.poster_.isEmpty()) {
-            request({A.source_,QString(A.poster_).replace("/original/","/w185/"),{},0,{},true},[this](auto Bytes) {
-                QBuffer Buffer(&Bytes);
-                Buffer.open(QIODevice::ReadOnly);
-                QImageReader Reader(&Buffer);
-                if (!Reader.size().isValid() || qint64(Reader.size().width())*Reader.size().height()>16000000) return;
-                const auto Size=picture_->size()*picture_->devicePixelRatioF();
-                Reader.setScaledSize(Reader.size().scaled(Size,Qt::KeepAspectRatioByExpanding));
-                const auto Image=Reader.read();
-                if (Image.isNull()) return;
-                auto Pixmap=QPixmap::fromImage(Image.copy(QRect((Image.width()-Size.width())/2,(Image.height()-Size.height())/2,Size.width(),Size.height())));
-                Pixmap.setDevicePixelRatio(picture_->devicePixelRatioF());
-                picture_->setPixmap(Pixmap);
-            });
-        }
+        loadPosters();
     }
 
     void WorkInfoDialog::updateFields()

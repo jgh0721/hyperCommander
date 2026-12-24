@@ -147,6 +147,8 @@ namespace hc::tag
         cover_->parentWidget()->hide();
         save_->setKeyHint("Enter");
         revert_->setText(tr("닫기"));
+        revert_->setShortcut(QKeySequence(Qt::ALT|Qt::Key_C));
+        revert_->setKeyHint("Alt+C");
         revert_->setEnabled(true);
     }
 

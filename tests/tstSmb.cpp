@@ -24140,6 +24140,12 @@ private:
                 if (!Request.contains("\r\n\r\n")) return;
                 QByteArray Data;
                 if (Request.startsWith("GET /t/p/")) Data=Request.contains("north.jpg") ? Show : Film;
+                else if (Request.startsWith("GET /library/search"))
+                    Data=R"({"MediaContainer":{"SearchResults":[{"id":"external","SearchResult":[{"Metadata":{"type":"movie","ratingKey":"abc","title":"Harbor","thumb":"https://metadata-static.plex.tv/film.jpg"}},{"Metadata":{"type":"movie","ratingKey":"def","title":"Harbor II","thumb":"/library/metadata/def/thumb"}}]}]}})";
+                else if (Request.startsWith("GET /film.jpg")) Data=Request.contains("X-Plex-Token") ? QByteArray() : Film;
+                else if (Request.startsWith("GET /library/metadata/def/thumb")) Data=Show;
+                else if (Request.startsWith("GET /library/metadata/def")) Data=R"({"MediaContainer":{"Metadata":[{"type":"movie","ratingKey":"def","title":"Harbor II","summary":"Second plot","Director":[{"tag":"Director Two"}]}]}})";
+                else if (Request.startsWith("GET /library/metadata/abc")) Data=R"({"MediaContainer":{"Metadata":[{"type":"movie","ratingKey":"abc","title":"Harbor","summary":"First plot","Role":[{"tag":"Actor One"}]}]}})";
                 else if (Request.startsWith("GET /art/")) Data=Bytes;
                 else if (Request.startsWith("GET /3/search") && Request.contains("Northern"))
                     Data=R"json({"results":[{"id":44,"name":"Northern Lights","media_type":"tv","first_air_date":"2022-01-01","poster_path":"/north.jpg"}]})json";
@@ -24616,6 +24622,8 @@ private slots:
         QTest::newRow("other program") << 2;
         QTest::newRow("draft and other program") << 3;
         QTest::newRow("save on leave") << 4;
+        QTest::newRow("button enter") << 5;
+        QTest::newRow("button mnemonics") << 6;
     }
 
     void tagQuickPopupUi()
@@ -24688,6 +24696,33 @@ private slots:
             QTest::keyClicks(Field,Text);
         };
 
+        if (step==5 || step==6) {
+            QVERIFY(Open(Names[0]));
+            auto* Close=Popup->findChild<QAbstractButton*>("tagRevert");
+            QVERIFY(Close);
+            QSignalSpy Closed(Close,&QAbstractButton::clicked);
+            if (step==5) {
+                Close->setFocus();
+                QTRY_VERIFY(Close->hasFocus());
+                QTest::keyClick(Close,Qt::Key_Enter,Qt::KeypadModifier);
+            } else QTest::keyClick(Field,Qt::Key_C,Qt::AltModifier);
+            QTRY_VERIFY(!Popup);
+            QCOMPARE(Closed.size(),1);
+            QVERIFY(Open(Names[0]));
+            auto* Editor=Popup->findChild<QAbstractButton*>("tagQuickOpen");
+            QVERIFY(Editor);
+            QSignalSpy Opened(Editor,&QAbstractButton::clicked);
+            if (step==5) {
+                Editor->setFocus();
+                QTRY_VERIFY(Editor->hasFocus());
+                QTest::keyClick(Editor,Qt::Key_Return);
+            } else QTest::keyClick(Field,Qt::Key_E,Qt::AltModifier);
+            QTRY_VERIFY(!Popup);
+            QCOMPARE(Opened.size(),1);
+            QTRY_VERIFY(Panel->TagEditor() && Panel->TagEditor()->isVisible());
+            QVERIFY(Panel->HideSystemView());
+            return;
+        }
         if (step==0) {
             // Every save rewrites the file, so the list refreshes below the popup.
             QVERIFY(Open(Names[0]));
@@ -25072,6 +25107,9 @@ private slots:
         auto General=Settings.Read(hc::settings::Section::General).toObject();
         auto Tags=hc::defaults::TagSettings();
         Tags["enabled"]=true;
+        auto Options=Tags["online"].toObject();
+        Options["plex"]=true;
+        Tags["online"]=Options;
         General["tags"]=Tags;
         QVERIFY(Settings.Put(hc::settings::Section::General,General));
         main_->showMaximized();
@@ -25120,7 +25158,15 @@ private slots:
         auto* Art=Other->TagDetail()->findChild<QLabel*>("tagWorkPoster");
         QTRY_VERIFY_WITH_TIMEOUT(Art && !Art->pixmap().isNull(),6000);
         QTRY_VERIFY(Results->item(0)->data(Qt::DecorationRole).isValid());
-        auto* Scroll=Other->TagDetail()->findChild<QScrollArea*>("tagWorkScroll");
+        auto* Scroll=Results;
+        QCOMPARE(Results->flow(),QListView::TopToBottom);
+        QCOMPARE(Results->horizontalScrollBar()->maximum(),0);
+        QCOMPARE(Search->height(),36);
+        auto* Provider=Other->TagDetail()->findChild<fm::ui::SegmentedControl*>("tagWorkSource");
+        QVERIFY(Provider && !Provider->segmentButtons().isEmpty());
+        QCOMPARE(Provider->segmentButtons().first()->height(),Search->height());
+        QVERIFY(Results->itemWidget(Results->item(0))->isAncestorOf(Art));
+        QVERIFY(Results->visualItemRect(Results->item(1)).top()>Results->visualItemRect(Results->item(0)).bottom());
         QVERIFY(Scroll);
         auto CaptureWork=[&](const QString& Id) {
             Scroll->verticalScrollBar()->setValue(0);
@@ -25149,6 +25195,36 @@ private slots:
         auto* ExportName=Other->TagDetail()->findChild<QCheckBox*>("tagWorkNfo");
         QVERIFY(ExportName && ExportName->text().contains("Northern.Lights.S01E03.1080p.nfo"));
         CaptureWork("episode");
+        VideoView->Select({Video});
+        QTRY_COMPARE(Results->count(),0);
+        using hc::tag::online::Service;
+        Online->Disconnect(Service::TMDB);
+        Online->Fixture(Server.serverPort(),{Service::Plex});
+        QVERIFY(Online->SetKey(Service::Plex,"fixture-plex"));
+        auto RemovePlex=qScopeGuard([&]{Online->Disconnect(Service::Plex);});
+        QTRY_VERIFY(Search->isEnabled());
+        Search->click();
+        QTRY_COMPARE_WITH_TIMEOUT(Info->text(),QString("Harbor"),9000);
+        QVERIFY(Results->item(0)->text().contains("First plot"));
+        QVERIFY(Results->item(0)->text().contains("Actor One"));
+        Results->scrollToItem(Results->item(1));
+        QTRY_VERIFY_WITH_TIMEOUT(Results->item(1)->text().contains("Second plot"),9000);
+        QVERIFY(Results->item(1)->text().contains("Director Two"));
+        QTRY_VERIFY_WITH_TIMEOUT(!Art->pixmap().isNull(),6000);
+        Results->setFocus();
+        QTest::keyClick(Results,Qt::Key_Down);
+        QTRY_COMPARE_WITH_TIMEOUT(Info->text(),QString("Harbor II"),9000);
+        QTRY_VERIFY_WITH_TIMEOUT(!Art->pixmap().isNull(),6000);
+        QVERIFY(!Results->itemWidget(Results->item(0)));
+        QVERIFY(Results->itemWidget(Results->item(1))->isAncestorOf(Art));
+        QVERIFY(ExportName->isHidden());
+        QTest::keyClick(Results,Qt::Key_Up);
+        QCOMPARE(Info->text(),QString("Harbor"));
+        QVERIFY(Results->item(1)->text().contains("Second plot"));
+        const auto CachedPoster=Art->pixmap().cacheKey();
+        Search->click();
+        QTRY_COMPARE_WITH_TIMEOUT(Results->count(),2,6000);
+        QCOMPARE(Results->item(0)->data(Qt::DecorationRole).value<QPixmap>().cacheKey(),CachedPoster);
         VideoView->detailRequested(false);
         QVERIFY(Panel->HideSystemView());
     }

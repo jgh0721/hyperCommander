@@ -119,6 +119,13 @@ namespace hc::tag::online
             A.director_=names(O["Director"],"tag");
             A.cast_=names(O["Role"],"tag");
             A.poster_=O["thumb"].toString();
+            if (A.poster_.isEmpty()) {
+                for (const auto V : O["Image"].toArray()) {
+                    const auto Image=V.toObject();
+                    if (Image["type"]=="coverPoster") { A.poster_=Image["url"].toString(); break; }
+                }
+            }
+            if (A.poster_.startsWith("/library/metadata/")) A.poster_.prepend("https://metadata.provider.plex.tv");
             A.certificate_=O["contentRating"].toString();
             A.minutes_=O["duration"].toInt()/60000;
             if (O["type"]=="season") A.season_=O["index"].toInt();
@@ -196,7 +203,7 @@ namespace hc::tag::online
             if (O["media_type"]=="person") continue;
             Work A=Source==Service::TMDB ? tmdb(O) : Source==Service::TVDB ? tvdb(O) : Source==Service::Plex ? plexCloud(O) : kmdb(O);
             if (A.id_.isEmpty() || A.title_.isEmpty()) continue;
-            if (!AllowedHost(Source,QUrl(A.poster_))) A.poster_.clear();
+            if (!AllowedImageHost(Source,QUrl(A.poster_))) A.poster_.clear();
             if (!AllowedHost(Source,QUrl(A.fanart_))) A.fanart_.clear();
             Result.append(A);
             if (Result.size()==30) break;

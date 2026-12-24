@@ -1,7 +1,9 @@
 ﻿#pragma once
 #include "tagLookupDialog.hpp"
 #include "online/workExport.hpp"
+#include <QCache>
 #include <QComboBox>
+#include <QLineEdit>
 #include <QListWidget>
 #include <fmwidgets/SegmentedControl.h>
 #include <QGridLayout>
@@ -33,11 +35,23 @@ namespace hc::tag
         void editEstimate();
         void clearDetail();
         void updateFields();
-        void thumbnail(int Row);
+        void loadPosters();
+        void loadSummaries();
+        void updateSummary(int Row,const online::Work& Item,bool Pending=false);
+        void finishDetail(online::Work Item);
+        QCache<QString,QPixmap> posters_{32*1024*1024};
+        QHash<int,online::Work> completed_;
+        QSet<int> loaded_,failed_;
+        bool loadingSummary_=false;
+        void fitDetail();
+        bool eventFilter(QObject* Object,QEvent* Event) override;
+        int expanded_=-1;
+        bool loadingPoster_=false;
         QList<online::Service> services_;
         fm::ui::SegmentedControl* source_;
         QComboBox* lang_;
-        QAbstractButton *title_,*year_,*season_,*ignored_;
+        QLineEdit* title_;
+        QAbstractButton *year_,*season_,*ignored_;
         QLabel *status_,*picture_,*heading_,*original_;
         QString credit_;
         QGridLayout* details_;

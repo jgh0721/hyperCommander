@@ -129,6 +129,9 @@ namespace hc::tag
         auto* Row=qobject_cast<QHBoxLayout*>(Layout->itemAt(Layout->count()-1)->layout());
         auto* Open=new Button(tr("편집기에서"));
         Open->setCompact(true);
+        Open->setObjectName("tagQuickOpen");
+        Open->setShortcut(QKeySequence(Qt::ALT|Qt::Key_E));
+        Open->setKeyHint("Alt+E");
         Open->setFont(fm::style::pixelFont(font(),12.5));
         ordinal_=new Label({},Label::Meta);
         ordinal_->setObjectName("tagQuickOrdinal");
@@ -148,7 +151,7 @@ namespace hc::tag
             Sub->setText(R.Technical());
             if (auto* Cover=view_->findChild<Button*>("tagCover"))
                 Art->setPixmap(Cover->icon().isNull() ? Placeholder : Cover->icon().pixmap(64,64));
-            if (!qobject_cast<QLineEdit*>(focusWidget())) view_->Form()->FocusFirst();
+            if (!qobject_cast<QLineEdit*>(focusWidget()) && !qobject_cast<QAbstractButton*>(focusWidget())) view_->Form()->FocusFirst();
         });
         auto Anchor=Grid->MenuAnchor(Cursor);
         auto* Screen=QGuiApplication::screenAt(Anchor);
@@ -241,6 +244,13 @@ namespace hc::tag
     {
         if (Event->key()==Qt::Key_Escape) { close(); return; }
         if (Event->key()==Qt::Key_Return || Event->key()==Qt::Key_Enter) {
+            if ((Event->modifiers() & ~Qt::KeypadModifier)==Qt::NoModifier) {
+                if (auto* Button=qobject_cast<QAbstractButton*>(focusWidget())) {
+                    Event->accept();
+                    Button->click();
+                    return;
+                }
+            }
             advance(Event->modifiers()&Qt::ControlModifier ? (Event->modifiers()&Qt::ShiftModifier ? -1 : 1) : int(property("enterNext").toBool()));
             return;
         }

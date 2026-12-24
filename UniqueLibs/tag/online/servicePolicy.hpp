@@ -16,6 +16,7 @@ namespace hc::tag::online
     const QList<Policy>& Policies();
     const Policy& Rules(Service Id);
     bool AllowedHost(Service Id,const QUrl& Url);
+    bool AllowedImageHost(Service Id,const QUrl& Url);
     QByteArray ProductVersion();
     QByteArray Agent();
     QByteArray BuiltInAppKey(Service Id);
