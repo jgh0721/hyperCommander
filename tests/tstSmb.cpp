@@ -25046,6 +25046,9 @@ private slots:
         auto* Summary = Dialog.findChild<QLabel*>("hc.rename.summary"); auto* Order = Dialog.findChild<QComboBox*>("hc.rename.counterOrder");
         QVERIFY(Mask && Preview && Summary && Order);
         QTRY_VERIFY(Mask->isEnabled()); QTRY_COMPARE(Preview->model()->rowCount(), 4);
+        QTRY_VERIFY(Mask->hasFocus());
+        QCOMPARE(Mask->cursorPosition(), Mask->text().size());
+        QVERIFY(!Mask->hasSelectedText());
         {
             // Widen the column so the default left-aligned hit area cannot overlap the centre.
             const int Width = Preview->columnWidth(PreviewModel::Include);
@@ -25247,11 +25250,13 @@ private slots:
         Clock.start();
         const QStringList Defaults{"[N]", "[E]", "", "", "0"};
         bool Clicked = false;
+        bool MaskFocusedAfterRename = false;
         QStringList InitialFields;
         connect(&Driver, &QTimer::timeout, this, [&] {
             auto* Dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
             if (!Dialog || Dialog->objectName() != "hc.batchRename") return;
             if (Clock.elapsed() > 15000 || Dialog->findChild<QPushButton*>("hc.rename.undo")->isEnabled()) {
+                MaskFocusedAfterRename = Dialog->findChild<QLineEdit*>("hc.rename.mask")->hasFocus();
                 Dialog->reject();
                 return;
             }
@@ -25279,6 +25284,7 @@ private slots:
         QTRY_VERIFY(!InitialFields.isEmpty());
         QCOMPARE(InitialFields, Defaults);
         QTRY_VERIFY(Clicked);
+        QVERIFY(MaskFocusedAfterRename);
         QTRY_COMPARE_WITH_TIMEOUT(QDir(Folder).entryList(QDir::Files, QDir::Name), Expected, 15000);
         QTRY_COMPARE_WITH_TIMEOUT(names(Model), Expected, 15000);
     }

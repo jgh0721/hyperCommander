@@ -852,6 +852,13 @@ void BatchRenameDialog::resizeEvent(QResizeEvent* Event) { DialogShell::resizeEv
 void BatchRenameDialog::setControlsEnabled(bool Enabled) {
     controls_->setEnabled(Enabled);
     for (QWidget* Widget : {static_cast<QWidget*>(preset_), static_cast<QWidget*>(presetMenu_), static_cast<QWidget*>(conflict_)}) Widget->setEnabled(Enabled);
+    // The scan may finish after showEvent. A rename also moves focus
+    // to the job buttons until editing becomes available again.
+    if (Enabled) {
+        mask_->setFocus(Qt::OtherFocusReason);
+        mask_->deselect();
+        mask_->end(false);
+    }
 }
 
 void BatchRenameDialog::showEvent(QShowEvent* Event) {
@@ -863,7 +870,6 @@ void BatchRenameDialog::showEvent(QShowEvent* Event) {
     move(qBound(Area.left(), Frame.left(), qMax(Area.left(), Area.right() - Frame.width() + 1)),
          qBound(Area.top(), Frame.top(), qMax(Area.top(), Area.bottom() - Frame.height() + 1)));
     updateLayout();
-    if (!Event->spontaneous()) QTimer::singleShot(0, this, [this] { if (isVisible()) { mask_->setFocus(Qt::OtherFocusReason); mask_->deselect(); mask_->end(false); } });
 }
 // Grows (never shrinks) the window so the preview shows all six columns on one line for an everyday name and the rule
 // cards need no scroll bar. Measured after a layout pass, so every part's own chrome counts; showEvent then fits the
