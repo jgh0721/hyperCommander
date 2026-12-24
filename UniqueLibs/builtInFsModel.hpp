@@ -325,6 +325,7 @@ private:
     void                            refreshDisplayIcons(int First = 0);
     void applyRequestedIcons();
     void invalidateDisplayIcons(bool All, int SettleMs = 0);
+    void refreshWatchedDirectory();
     void                            refreshNameSortRanks();
     void appendSearchResults(std::vector<hc::storage::EntrySnapshot> Entries);
     nsHC::TySpFileSource makeDisplayItem(hc::storage::EntrySnapshot Entry, const QPixmap& FolderIcon, const QPixmap& FileIcon) const;
@@ -571,6 +572,7 @@ private:
     bool                            directoryWatchGap_ = false;
     bool                            selectionInputActive_ = false;
     bool                            autoRefreshRequested_ = false, automaticRefresh_ = false;
+    QElapsedTimer                   watchedFileJob_; // 감시에 맡긴 마지막 파일 작업. 새로 읽기 시작하면 지운다.
     bool                            appendOrder_ = false;
     std::optional<hc::storage::Locator> placeholder_;
     std::optional<hc::storage::Locator> recoveryLocation_;

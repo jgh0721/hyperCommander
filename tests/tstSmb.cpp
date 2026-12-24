@@ -575,7 +575,7 @@ private slots:
     {
         if (localOnly_)
         {
-            const QStringList Allowed{"settingsCategoriesUi", "settingsSearchUi", "thumbnailLayoutUi", "permissionHistoryUi", "osIntegrationDraftUi", "functionBarEnvironmentViewUi", "editorFontArgumentsUi", "appliedFontsUi", "fontBarMetricsUi", "fontSettingsPageUi", "fontCaptureUi", "movePanelTabUi", "multiTabNavigationCostUi", "firstPublicationColumnsUi", "environmentCommandsUi", "environmentViewUi", "registryRegDocumentUi", "registryImportUi", "registrySearchUi", "registryLinksUi", "registryRestartUi", "registryPolicyUi", "registryAutorunUi", "registryHistoryUi", "registryTreeUi", "registryMutationUi", "registryFocusUi", "registryEditorUi", "registryViewUi", "registryNavigationUi", "registryAsyncSelectionUi", "contentContainerNavigationUi", "flatViewUi", "flatViewLargeListingUi","zipDeleteAfterUseUi", "mappedDeleteFailureUi", "viewerPreparationBanner", "systemViewUi", "systemViewRowDensityUi", "audioPreviewUi", "cueAudioPreviewUi", "createdFolderFocusUi","fileCompareUi", "archiveNavigationPositionUi", "navigationProgressUi", "navigationErrorScreenUi", "panelSwitchErrorScreenUi", "fileIndexSettingsUi", "quickPreviewKeyboardReturnUi","navigationEnterRepeatUi","navigationLargeFolderScrollUi","fileDeleteCursorUi", "shiftBoundarySelectionUi", "itemSelectionUi", "itemSelectionRefreshUi", "selectionRefreshAndArchiveGuardUi", "driveRootNavigationUi", "folderSizesUi", "renameCancellationFocusUi", "hiddenViewerPreparationKeepsFocusUi", "dialogFocusReturnUi", "commandLineFocusReturnUi", "windowActivationStateRepairUi", "windowSwitchFocusUi", "shellMenuUi", "nativeCellEditingBlockedUi", "inlineRenameClicksUi", "inlineRenameResortUi", "inlineRenameUi", "inlineRenameGeometryUi", "pluginApplicationSelectionUi", "rhwpDownloadsTimingUi", "rhwpF4ProductUi", "rhwpF3ProductUi", "archiveImageNavigationUi", "documentProductSavesUi", "documentCommandsUi", "epubProductKeys", "epubStartupFailureUi", "r23FileWritesUi", "r23ArchiveBenchmark", "r22LaboratoryUi", "r22ArchiveBenchmark", "r21TransferProgressUi", "r21ArchiveBenchmark", "r20LaboratoryUi", "r20ArchiveBenchmark", "r19ArchiveBenchmark", "r18ManyFilesExtractUi", "r18LargeExtractUi", "r16ArchiveCommandsUi", "r15RenameQueueUi", "r15RenameRestartUi", "r14ThemeConsistencyUi", "r14ThemeRestartUi", "r14SettingsPolishUi", "r13SettingsOptionsUi", "closeToTrayUi", "r13AutomaticColumnsUi", "r13SingleInstanceUi", "r13RestartUi", "r12ReferenceMainUi", "r12RestartUi", "r11ResponsiveJobsUi", "r10PermissionChoicesUi", "r9FileMasksUi", "r9LargeRenameUi", "r9NewFileUi", "r8CopyDefaultsUi", "r8CopyCommandsUi", "r7JobHistoryRestartUi", "r7QueueAndRetryUi", "r6FileDialogsUi", "r6FileOperationsUi", "r6RecentRestartUi", "r5SettingsUi", "r5RestartUi", "menuBarSettingsUi", "thumbnailProviderUi", "thumbnailViewUi", "thumbnailSettingsUi", "thumbnailRestartUi", "listPresentationUi", "mainPanelChromeUi", "mainWindowEdgeResizeUi", "permissionsUi", "fileToolsUi", "batchRenameMaskUi", "batchRenamePanelOrderUi", "fileColorSettingsUi", "fileColorLayoutUi", "fileColorAppearanceUi", "fileColorPreviewUi", "fileColorFinalReviewUi", "fileColorConditionsUi", "fileColorPatternModesUi", "fileColorFirstPaintUi", "fileColorLargeFolderUi", "settingsPagesCaptureUi", "favoritesCaptureUi", "favoritesShellAndReorderUi", "favoritesAddCurrentUi", "displayPreferencesPreserveStoredRulesUi", "foregroundJobsAndTimeoutUi", "backgroundJobManagerUi", "builtinNestedArchives", "sevenZipCreateUi", "builtinUnEggNavigation", "builtinSevenZipNavigation", "fileJobDesignUi", "fileJobResultPagesUi", "closingWindowCancelsWaitingFileJob", "activePanelAppearanceUi", "displayAndNavigationSettingsUi", "directoryHotListPlacementUi", "directoryHotListFocusUi", "navigationRefreshSettingsUi", "comboAndListPreferencesUi", "watercolorSettingsUi", "watercolorGridStateUi", "firstRunAppearanceUi", "appearanceInteractionUi", "columnWdxUi", "columnLuaUi", "columnsLargeListingUi", "columnWorkspaceSelectionUi", "columnPreviewAndScopesUi", "columnTemplatesAndAsyncUi", "columnFieldPickerUi", "fieldConditionColorsAndSelectionUi", "fieldConditionPrefetchAndGraceUi", "fieldConditionRefreshKeepsDecidedUi", "fieldConditionPreviewCaptureUi", "listLayoutSettingsUi", "listLayoutRestartUi", "jsonSettingsUi", "passwordAndNestedArchivesUi", "qtitanCacheAndSortUi", "qtitanFileManagerUi", "qtitanUniformScrollUi", "columnMetadataTextUi", "columnFitToPaneUi", "columnWidthLayoutAndSettings", "columnResizeVisibilityAndScrollbars", "automationCommandsUi", "scopedSearchUi", "workspaceBootUi", "workspaceRestoreUi", "workspaceWatchAndMetadataUi", "largeAutomaticRefreshPreservesViewUi", "protectedParentNavigationUi", "isoPluginUi", "dopusPluginsUi", "dataPluginsUi", "networkDriveStartup", "archiveInlineRenameUi", "builtinArchiveBatchRenameUi", "archiveCommandsAndBatchUi", "archiveCrossContainerMovesUi", "viewerCommandsAndPreviewUi", "wcxHostSettingsPersistence", "wcxHostApprovalUi", "configuredHostNavigation", "viewerLifetimeSoak", "wlxViewerCommandsUi"};
+            const QStringList Allowed{"settingsCategoriesUi", "settingsSearchUi", "thumbnailLayoutUi", "permissionHistoryUi", "osIntegrationDraftUi", "functionBarEnvironmentViewUi", "editorFontArgumentsUi", "appliedFontsUi", "fontBarMetricsUi", "fontSettingsPageUi", "fontCaptureUi", "movePanelTabUi", "multiTabNavigationCostUi", "firstPublicationColumnsUi", "environmentCommandsUi", "environmentViewUi", "registryRegDocumentUi", "registryImportUi", "registrySearchUi", "registryLinksUi", "registryRestartUi", "registryPolicyUi", "registryAutorunUi", "registryHistoryUi", "registryTreeUi", "registryMutationUi", "registryFocusUi", "registryEditorUi", "registryViewUi", "registryNavigationUi", "registryAsyncSelectionUi", "contentContainerNavigationUi", "flatViewUi", "flatViewLargeListingUi","zipDeleteAfterUseUi", "mappedDeleteFailureUi", "viewerPreparationBanner", "systemViewUi", "systemViewRowDensityUi", "audioPreviewUi", "cueAudioPreviewUi", "createdFolderFocusUi","fileCompareUi", "archiveNavigationPositionUi", "navigationProgressUi", "navigationErrorScreenUi", "panelSwitchErrorScreenUi", "fileIndexSettingsUi", "quickPreviewKeyboardReturnUi","navigationEnterRepeatUi","navigationLargeFolderScrollUi","fileDeleteCursorUi", "fileJobListRefreshUi", "shiftBoundarySelectionUi", "itemSelectionUi", "itemSelectionRefreshUi", "selectionRefreshAndArchiveGuardUi", "driveRootNavigationUi", "folderSizesUi", "renameCancellationFocusUi", "hiddenViewerPreparationKeepsFocusUi", "dialogFocusReturnUi", "commandLineFocusReturnUi", "windowActivationStateRepairUi", "windowSwitchFocusUi", "shellMenuUi", "nativeCellEditingBlockedUi", "inlineRenameClicksUi", "inlineRenameResortUi", "inlineRenameUi", "inlineRenameGeometryUi", "pluginApplicationSelectionUi", "rhwpDownloadsTimingUi", "rhwpF4ProductUi", "rhwpF3ProductUi", "archiveImageNavigationUi", "documentProductSavesUi", "documentCommandsUi", "epubProductKeys", "epubStartupFailureUi", "r23FileWritesUi", "r23ArchiveBenchmark", "r22LaboratoryUi", "r22ArchiveBenchmark", "r21TransferProgressUi", "r21ArchiveBenchmark", "r20LaboratoryUi", "r20ArchiveBenchmark", "r19ArchiveBenchmark", "r18ManyFilesExtractUi", "r18LargeExtractUi", "r16ArchiveCommandsUi", "r15RenameQueueUi", "r15RenameRestartUi", "r14ThemeConsistencyUi", "r14ThemeRestartUi", "r14SettingsPolishUi", "r13SettingsOptionsUi", "closeToTrayUi", "r13AutomaticColumnsUi", "r13SingleInstanceUi", "r13RestartUi", "r12ReferenceMainUi", "r12RestartUi", "r11ResponsiveJobsUi", "r10PermissionChoicesUi", "r9FileMasksUi", "r9LargeRenameUi", "r9NewFileUi", "r8CopyDefaultsUi", "r8CopyCommandsUi", "r7JobHistoryRestartUi", "r7QueueAndRetryUi", "r6FileDialogsUi", "r6FileOperationsUi", "r6RecentRestartUi", "r5SettingsUi", "r5RestartUi", "menuBarSettingsUi", "thumbnailProviderUi", "thumbnailViewUi", "thumbnailSettingsUi", "thumbnailRestartUi", "listPresentationUi", "mainPanelChromeUi", "mainWindowEdgeResizeUi", "permissionsUi", "fileToolsUi", "batchRenameMaskUi", "batchRenamePanelOrderUi", "fileColorSettingsUi", "fileColorLayoutUi", "fileColorAppearanceUi", "fileColorPreviewUi", "fileColorFinalReviewUi", "fileColorConditionsUi", "fileColorPatternModesUi", "fileColorFirstPaintUi", "fileColorLargeFolderUi", "settingsPagesCaptureUi", "favoritesCaptureUi", "favoritesShellAndReorderUi", "favoritesAddCurrentUi", "displayPreferencesPreserveStoredRulesUi", "foregroundJobsAndTimeoutUi", "backgroundJobManagerUi", "builtinNestedArchives", "sevenZipCreateUi", "builtinUnEggNavigation", "builtinSevenZipNavigation", "fileJobDesignUi", "fileJobResultPagesUi", "closingWindowCancelsWaitingFileJob", "activePanelAppearanceUi", "displayAndNavigationSettingsUi", "directoryHotListPlacementUi", "directoryHotListFocusUi", "navigationRefreshSettingsUi", "comboAndListPreferencesUi", "watercolorSettingsUi", "watercolorGridStateUi", "firstRunAppearanceUi", "appearanceInteractionUi", "columnWdxUi", "columnLuaUi", "columnsLargeListingUi", "columnWorkspaceSelectionUi", "columnPreviewAndScopesUi", "columnTemplatesAndAsyncUi", "columnFieldPickerUi", "fieldConditionColorsAndSelectionUi", "fieldConditionPrefetchAndGraceUi", "fieldConditionRefreshKeepsDecidedUi", "fieldConditionPreviewCaptureUi", "listLayoutSettingsUi", "listLayoutRestartUi", "jsonSettingsUi", "passwordAndNestedArchivesUi", "qtitanCacheAndSortUi", "qtitanFileManagerUi", "qtitanUniformScrollUi", "columnMetadataTextUi", "columnFitToPaneUi", "columnWidthLayoutAndSettings", "columnResizeVisibilityAndScrollbars", "automationCommandsUi", "scopedSearchUi", "workspaceBootUi", "workspaceRestoreUi", "workspaceWatchAndMetadataUi", "largeAutomaticRefreshPreservesViewUi", "protectedParentNavigationUi", "isoPluginUi", "dopusPluginsUi", "dataPluginsUi", "networkDriveStartup", "archiveInlineRenameUi", "builtinArchiveBatchRenameUi", "archiveCommandsAndBatchUi", "archiveCrossContainerMovesUi", "viewerCommandsAndPreviewUi", "wcxHostSettingsPersistence", "wcxHostApprovalUi", "configuredHostNavigation", "viewerLifetimeSoak", "wlxViewerCommandsUi"};
             QVERIFY2(Allowed.contains(QString::fromLatin1(QTest::currentTestFunction()))
                 || QString::fromLatin1(QTest::currentTestFunction()) == "wlxFollowSelectionUi"
                 || QString::fromLatin1(QTest::currentTestFunction()) == "hyperSearchHcUi"
@@ -2706,6 +2706,174 @@ private slots:
         QTRY_VERIFY(Enumerations.size() >= 2 && !Model->IsLoading());
         QVERIFY(!QFileInfo::exists(Directory.filePath("entry071.txt")));
         QTRY_COMPARE(RowFor("entry071.txt"), -1);
+    }
+
+    void fileJobListRefreshUi_data()
+    {
+        QTest::addColumn<bool>("Share"); QTest::addColumn<QString>("Scenario"); QTest::addColumn<QString>("Operation");
+        const std::pair<const char*, const char*> Cases[]{{"leave-while-running", "copy"}, {"background", "copy"}, {"background", "move"},
+            {"background", "delete"}, {"leave-after-finish", "copy"}, {"leave-after-finish", "move"}, {"leave-after-finish", "delete"},
+            {"during-read", "copy"}, {"during-read", "move"}, {"during-read", "permission"}};
+        for (const bool Share : {false, true})
+            for (const auto& [Scenario, Operation] : Cases)
+                if (!Share || qstrcmp(Scenario, "during-read"))
+                    QTest::newRow(qPrintable(QString("%1-%2-%3").arg(Share ? "share" : "local", Scenario, Operation)))
+                        << Share << QString(Scenario) << QString(Operation);
+    }
+
+    // 작업이 끝난 뒤 두 패널이 디스크와 같아져야 한다. 다른 프로그램을 쓰는 동안 감시가 멈춰 있거나,
+    // 변경 전에 읽은 목록이 완료 뒤에 도착해도 마찬가지다.
+    void fileJobListRefreshUi()
+    {
+        using namespace hc::operations;
+        using namespace hc::storage;
+        QFETCH(bool, Share); QFETCH(QString, Scenario); QFETCH(QString, Operation);
+        const auto ShareRoot = qEnvironmentVariable("HC_UI_DIRECTORY_WATCH_SHARE");
+        if (Share && ShareRoot.isEmpty()) QSKIP("An owned SMB fixture share is required");
+        const bool DuringRead = Scenario == "during-read", Running = Scenario == "leave-while-running";
+        class ReadyCursor final : public IEntryCursor {
+        public:
+            explicit ReadyCursor(std::vector<EntrySnapshot> Entries) : entries_(std::move(Entries)) {}
+            Task<EntryPage> Next(std::size_t, OperationContext) override
+            {
+                EntryPage Page; Page.entries_ = std::exchange(entries_, {}); Page.end_ = true;
+                return Ready<EntryPage>(std::move(Page));
+            }
+        private:
+            std::vector<EntrySnapshot> entries_;
+        };
+        // 폴더를 다 읽은 다음 결과 전달만 늦춘다.
+        class LateProvider final : public IStorageProvider {
+        public:
+            std::shared_ptr<IStorageProvider> inner_ = MakeNativeReadProvider(LocatorKind::Local);
+            std::atomic<bool> hold_{false}, entered_{false};
+            ProviderId Id() const override { return inner_->Id(); }
+            ProviderCapabilities Capabilities() const override { return inner_->Capabilities(); }
+            Task<SupportDecision> Supports(hc::storage::Operation Op, OperationContext Ctx) override { return inner_->Supports(Op, Ctx); }
+            Task<std::unique_ptr<IEntryCursor>> Enumerate(Locator At, OperationContext Ctx) override
+            {
+                if (!hold_) return inner_->Enumerate(At, Ctx);
+                auto Cursor = inner_->Enumerate(At, Ctx).get();
+                if (!Cursor.HasValue()) return Ready<std::unique_ptr<IEntryCursor>>(Cursor.Failure());
+                std::vector<EntrySnapshot> Entries;
+                for (bool End = false; !End;) {
+                    auto Page = Cursor.Value()->Next(256, Ctx).get();
+                    if (!Page.HasValue()) return Ready<std::unique_ptr<IEntryCursor>>(Page.Failure());
+                    std::move(Page.Value().entries_.begin(), Page.Value().entries_.end(), std::back_inserter(Entries));
+                    End = Page.Value().end_;
+                }
+                entered_ = true;
+                while (hold_) {
+                    if (const auto Error = Ctx.Check(Id())) return Ready<std::unique_ptr<IEntryCursor>>(*Error);
+                    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+                }
+                return Ready<std::unique_ptr<IEntryCursor>>(std::unique_ptr<IEntryCursor>(new ReadyCursor(std::move(Entries))));
+            }
+            Task<EntrySnapshot> Resolve(Locator At, OperationContext Ctx) override { return inner_->Resolve(At, Ctx); }
+            Task<EntrySnapshot> Stat(ResourceId Id, OperationContext Ctx) override { return inner_->Stat(Id, Ctx); }
+            Task<std::shared_ptr<IReadStream>> OpenRead(ResourceId Id, OperationContext Ctx) override { return inner_->OpenRead(Id, Ctx); }
+        };
+        class LateFs final : public nsHC::CFileSystemT {
+        public:
+            LateFs(const QString& Drive, std::shared_ptr<IStorageProvider> Provider) : CFileSystemT(Drive), provider_(std::move(Provider)) {}
+            std::shared_ptr<IStorageProvider> ReadProvider() override { return provider_; }
+        private:
+            std::shared_ptr<IStorageProvider> provider_;
+        };
+
+        auto& Settings = hc::settings::AppSettings(); const auto SavedSettings = Settings.Object();
+        const auto Workspace = main_->CaptureWorkspace();
+        const auto Root = reinterpret_cast<HWND>(main_->winId());
+        // 같은 프로세스의 창으로 옮기면 메인 창이 바로 활성으로 돌아온다.
+        QProcess Peer; Peer.start(QCoreApplication::applicationFilePath(), {"--focus-peer"});
+        const auto StopPeer = qScopeGuard([&] { Peer.kill(); Peer.waitForFinished(); });
+        QTRY_VERIFY(Peer.canReadLine());
+        const auto Other = reinterpret_cast<HWND>(Peer.readLine().trimmed().toULongLong()); QVERIFY(IsWindow(Other));
+        auto* Bridge = TyStCommandMgr::GetInstance()->Bridge(); auto* Jobs = Bridge->FileJobs();
+        const auto Finished = Jobs->onFinished_;
+        auto Provider = std::make_shared<LateProvider>();
+        QTemporaryDir Directory(QDir(Share ? ShareRoot : unc_).filePath("hc-job-refresh-XXXXXX")); QVERIFY(Directory.isValid());
+        const auto Restore = qScopeGuard([&] {
+            Provider->hold_ = false; Jobs->onFinished_ = Finished;
+            SendMessageW(Other, WM_APP + 117, reinterpret_cast<WPARAM>(Root), 0);
+            Settings.Replace(SavedSettings);
+            for (auto* Each : main_->findChildren<CFSModel*>()) Each->ApplyRefreshSettings();
+            main_->RestoreWorkspace(Workspace);
+            // 공유 폴더의 감시는 작업 스레드에서 닫힌다. 닫힐 때까지는 폴더가 지워지지 않는다.
+            QTest::qWaitFor([&] { return Directory.remove(); }, 5000);
+        });
+        const auto From = QDir::toNativeSeparators(Directory.filePath("from")), To = QDir::toNativeSeparators(Directory.filePath("to"));
+        QVERIFY(QDir().mkpath(From) && QDir().mkpath(To));
+        const auto Write = [](const QString& Path, qsizetype Size) {
+            QFile File(Path); return File.open(QIODevice::WriteOnly) && File.write(QByteArray(Size, 'x')) == Size;
+        };
+        QVERIFY(Write(From + "\\item.bin", Running ? 2 * 1024 * 1024 : 7));
+        QVERIFY(Write(From + "\\keep.txt", 7)); QVERIFY(Write(To + "\\old.txt", 7));
+
+        // 감시가 없는 위치에서는 완료 신호만으로 목록을 고쳐야 한다.
+        auto General = Settings.Read(hc::settings::Section::General).toObject();
+        hc::refresh::Settings Policy; Policy.pauseInBackground = true; Policy.names = Policy.metadata = !DuringRead;
+        General["refresh"] = Policy.ToJson(); QVERIFY(Settings.Put(hc::settings::Section::General, General));
+        for (auto* Each : main_->findChildren<CFSModel*>()) Each->ApplyRefreshSettings();
+        QVERIFY(ActivateTestWindow(Root));
+        QTRY_COMPARE(QGuiApplication::applicationState(), Qt::ApplicationActive);
+        for (auto* Panel : panels_) Panel->SetSearch({});
+        panels_[0]->ChangeCurrentPath(From, {}); panels_[1]->ChangeCurrentPath(To, {}); panels_[0]->sig_NotifyPanelActivated();
+        auto* Source = static_cast<CFSModel*>(model(panels_[0])); auto* Target = static_cast<CFSModel*>(model(panels_[1]));
+        const auto Matches = [&](CFSModel* Model, const QString& Path) {
+            auto Names = QDir(Path).entryList(QDir::Files | QDir::NoDotAndDotDot); Names.sort();
+            return !Model->IsLoading() && names(Model) == Names;
+        };
+        if (DuringRead) {
+            QTRY_VERIFY_WITH_TIMEOUT(Matches(Target, To), 10000);
+            Target->SetRoot(nsHC::TySpFileSystem(new LateFs(To.left(2), Provider))); Target->SetCurrentPath(To.mid(2)); Target->Refresh();
+        }
+        QTRY_VERIFY_WITH_TIMEOUT(Matches(Source, From) && Matches(Target, To), 20000);
+        if (!DuringRead) QTRY_VERIFY_WITH_TIMEOUT(Source->UsesDetailedDirectoryWatch() && Target->UsesDetailedDirectoryWatch(), 10000);
+        QTest::qWait(650); // 준비 단계의 통지를 먼저 처리한다.
+
+        const auto Leave = [&] {
+            return ActivateTestWindow(Other) && QTest::qWaitFor([] { return QGuiApplication::applicationState() != Qt::ApplicationActive; }, 3000);
+        };
+        bool Done = false, Overlapped = false;
+        Jobs->onFinished_ = [&](const JobResult& Result) {
+            Overlapped = Target->IsLoading();
+            Finished(Result); Done = true;
+            if (Scenario == "leave-after-finish") QTimer::singleShot(0, main_, [Other] { ActivateTestWindow(Other); });
+        };
+        if (Scenario == "background") QVERIFY(Leave());
+        if (DuringRead) { Provider->hold_ = true; Target->Refresh(); QTRY_VERIFY(Provider->entered_); }
+        if (Operation == "permission") {
+            // 실제 권한 변경은 관리자 승인이 필요하다. 완료 신호만 보내고, 다시 읽었는지는 새 파일로 확인한다.
+            QVERIFY(Write(To + "\\added.txt", 7));
+            JobResult Result; Result.snapshot_.id_ = "refresh-permission"; Result.snapshot_.state_ = JobState::Completed;
+            Result.snapshot_.metadata_.kind_ = JobKind::SecurityChange;
+            Result.snapshot_.metadata_.options_ = "security-backup-before-change";
+            Result.snapshot_.metadata_.source_ = (To + "\\old.txt").toStdString();
+            Jobs->onFinished_(Result);
+        } else {
+            QModelIndex Item;
+            for (int Row = 0; Row < Source->rowCount(); ++Row)
+                if (Source->GetName(Source->index(Row, 0)) == "item.bin") Item = Source->index(Row, 0);
+            QVERIFY(Item.isValid());
+            QVariantMap Parameters{{"destination", To}};
+            if (Operation == "delete") Parameters = {{"deleteMode", "permanent"}, {"confirmed", true}};
+            if (Running) Parameters["copySpeed"] = qlonglong(1024 * 1024);
+            auto Future = Bridge->Dispatch("hc.file." + Operation, Parameters, "refresh-test", Item);
+            QTRY_VERIFY(Future.wait_for(std::chrono::milliseconds(0)) == std::future_status::ready);
+            const auto Accepted = Future.get(); QVERIFY(Accepted.HasValue());
+            if (Running) { QVERIFY(Leave()); QVERIFY(!Done); }
+            QTRY_VERIFY_WITH_TIMEOUT(Done, 20000);
+            QCOMPARE(Jobs->Scheduler().Snapshot(Accepted.Value().jobId_).Value().state_, JobState::Completed);
+            QCOMPARE(QFileInfo::exists(To + "\\item.bin"), Operation != "delete");
+            QCOMPARE(QFileInfo::exists(From + "\\item.bin"), Operation == "copy");
+        }
+        if (DuringRead) { QVERIFY(Overlapped); Provider->hold_ = false; }
+        else QTRY_VERIFY(QGuiApplication::applicationState() != Qt::ApplicationActive);
+        QTRY_VERIFY2_WITH_TIMEOUT(Matches(Source, From) && Matches(Target, To),
+            qPrintable(QString("source=[%1] target=[%2]").arg(names(Source).join(','), names(Target).join(','))), 4000);
+        // 메인 창으로 돌아와서 고쳐진 것이 아니어야 한다.
+        if (!DuringRead) QVERIFY(QGuiApplication::applicationState() != Qt::ApplicationActive);
     }
 
     void todoBugLargeFolderFileOperationsUi()

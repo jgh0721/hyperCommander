@@ -366,17 +366,20 @@ namespace
         return Value;
     }
 
-    void RefreshChangedFolder(CFSModel* Model, const QString& Folder)
+    void RefreshChangedLocations(CFSModel* Model, std::vector<Locator> Locations)
     {
         // An in-flight listing can still publish names captured before the change.
         // Let it finish, then check where the tab actually landed before reading again.
-        const auto Refresh = [Model, Folder] {
+        const auto Refresh = [Model, Locations = std::move(Locations)] {
             // A newer read started after completion already covers this change.
             if (Model->IsLoading() || !Model->GetRoot()) return;
             const auto Current = Model->GetRoot()->ReadLocation(Model->GetCurrentPathWithRoot());
-            if ((Current.kind_ == LocatorKind::Local || Current.kind_ == LocatorKind::Smb)
-                && QDir::cleanPath(QString::fromStdString(Current.root_)).compare(Folder, Qt::CaseInsensitive) == 0)
-                Model->Refresh();
+            const auto Native = [](const Locator& At) { return At.kind_ == LocatorKind::Local || At.kind_ == LocatorKind::Smb; };
+            const auto Folder = QDir::cleanPath(QString::fromStdString(Current.root_));
+            if (std::any_of(Locations.begin(), Locations.end(), [&](const Locator& At) {
+                    return (At.kind_ == Current.kind_ || (Native(At) && Native(Current)))
+                        && QDir::cleanPath(QString::fromStdString(At.root_)).compare(Folder, Qt::CaseInsensitive) == 0;
+                })) Model->Refresh();
         };
         if (!Model->IsLoading()) Refresh();
         else QObject::connect(Model, &CFsModelT::sigRefreshCompleted, Model, Refresh,
@@ -560,10 +563,8 @@ CommandUiBridge::CommandUiBridge(QWidget* Main) : QObject(Main), main_(Main), ex
         if(Result.snapshot_.metadata_.options_.starts_with("security-")) {
             auto Path=QDir::fromNativeSeparators(QString::fromStdString(Result.snapshot_.metadata_.source_));if(Path.startsWith("//?/"))Path=Path.mid(4);
             const auto Parent=QFileInfo(Path).absolutePath();
-            for(auto* Model:Guard->main_->findChildren<CFSModel*>())if(Model->GetRoot()&&Model->ProviderEnabled()&&!Model->IsLoading()) {
-                const auto Current=Model->GetRoot()->ReadLocation(Model->GetCurrentPathWithRoot());
-                if(Current.kind_==LocatorKind::Local&&QDir::cleanPath(QString::fromStdString(Current.root_)).compare(Parent,Qt::CaseInsensitive)==0)Model->Refresh();
-            }
+            for (auto* Model : Guard->main_->findChildren<CFSModel*>())
+                if (Model->ProviderEnabled()) RefreshChangedLocations(Model, {{LocatorKind::Local, Parent.toStdString()}});
         }
         if (auto Node = Guard->tagRenames_.extract(Result.snapshot_.id_); !Node.empty() && Node.mapped()) {
             Node.mapped()->BatchFinished();
@@ -580,7 +581,8 @@ CommandUiBridge::CommandUiBridge(QWidget* Main) : QObject(Main), main_(Main), ex
         }
         if (Result.snapshot_.metadata_.options_.starts_with("rename-record=")) {
             const auto Folder = QDir::cleanPath(QString::fromStdString(Result.snapshot_.metadata_.source_));
-            for (auto* Model : Guard->main_->findChildren<CFSModel*>()) RefreshChangedFolder(Model, Folder);
+            for (auto* Model : Guard->main_->findChildren<CFSModel*>())
+                RefreshChangedLocations(Model, {{LocatorKind::Local, Folder.toStdString()}});
         }
         const auto It = Guard->affectedLocations_.find(Result.snapshot_.id_);
         if (It == Guard->affectedLocations_.end()) return;
@@ -598,14 +600,10 @@ CommandUiBridge::CommandUiBridge(QWidget* Main) : QObject(Main), main_(Main), ex
                 Model->RefreshFlatLocations(Folders);
                 continue;
             }
-            // A delete may finish while the tab is still reading the old listing.
+            // A job may finish while the tab is still reading the old listing.
             // Do not interrupt navigation or discard the completion in that case.
-            if (WatchedDeletion && Model->ProviderEnabled() && Model->IsLoading() && !Model->IsSearchResults()) {
-                QSet<QString> Folders;
-                for (const auto& At : It->second)
-                    if ((At.kind_ == LocatorKind::Local || At.kind_ == LocatorKind::Smb) && At.nesting_.empty())
-                        Folders.insert(QDir::cleanPath(QString::fromStdString(At.root_)));
-                for (const auto& Folder : Folders) RefreshChangedFolder(Model, Folder);
+            if (Model->ProviderEnabled() && Model->IsLoading() && !Model->IsSearchResults()) {
+                RefreshChangedLocations(Model, It->second);
                 continue;
             }
             if (Model->GetRoot() && Model->ProviderEnabled() && !Model->IsLoading())

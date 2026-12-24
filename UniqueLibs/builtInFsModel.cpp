@@ -728,6 +728,10 @@ CFSModel::CFSModel()
         const auto Settings = hc::refresh::Settings::FromJson(hc::settings::AppSettings().CommittedObject()["general"].toObject()["refresh"].toObject());
         windowWatchSuspended_ = Settings.pauseInBackground && State != Qt::ApplicationActive;
         tracker_->SetSuspended(windowWatchSuspended_ || !watchEnabled_);
+        // 방금 끝난 파일 작업의 통지는 아직 모으는 중이거나 이름을 확인하는 중일 수 있다.
+        // 감시를 멈추면 돌아올 때까지 옛 목록이 남으므로 결과를 직접 읽는다.
+        if (windowWatchSuspended_ && watchedFileJob_.isValid() && (entryRefreshBusy_ || !watchedFileJob_.hasExpired(2000)))
+            refreshWatchedDirectory();
         hc::icons::FileIconService::Instance().SetAutomaticRefresh(this, !Settings.Excludes(GetCurrentPathWithRoot())
             && (!Settings.pauseInBackground || State == Qt::ApplicationActive));
         if (State == Qt::ApplicationActive && !iconApplyTimer_.isActive()) iconApplyTimer_.start();
@@ -751,15 +755,19 @@ std::unique_ptr<QtDirectoryTracker> CFSModel::makeDirectoryTracker()
     Tracker->SetSuspended(windowWatchSuspended_ || !watchEnabled_);
     auto* Source = Tracker.get();
     connect(Source, &QtDirectoryTracker::RefreshRequired, this, [this, Source] {
-        if (tracker_.get() == Source && !loading_ && watchEnabled_ && providerEnabled_ && !HasPlaceholder()) {
-            invalidateDisplayIcons(false, 500);
-            carryDirectorySizes_ = true; autoRefreshRequested_ = true; Refresh();
-        }
+        if (tracker_.get() == Source) refreshWatchedDirectory();
     });
     connect(Source, &QtDirectoryTracker::NamesChanged, this, [this, Source](const QStringList& Names) {
         if (tracker_.get() == Source) reconcileDirectoryNames(Names);
     });
     return Tracker;
+}
+
+void CFSModel::refreshWatchedDirectory()
+{
+    if (loading_ || !watchEnabled_ || !providerEnabled_ || HasPlaceholder()) return;
+    invalidateDisplayIcons(false, 500);
+    carryDirectorySizes_ = true; autoRefreshRequested_ = true; Refresh();
 }
 
 void CFSModel::retainDirectoryListing()
@@ -837,6 +845,10 @@ bool CFSModel::ApplyWatchedFileJob(const QStringList& RemovedNames, bool Changes
 {
     if ((!watchEnabled_ && !watchRetained_) || elevatedDirectorySession_ || searchResults_ || !tracker_->CoversNames()
         || (ChangesMetadata && !tracker_->CoversMetadata()) || !pageSource_) return false;
+    // 다른 프로그램을 쓰는 동안에는 감시가 멈춰 있어 통지가 목록에 반영되지 않는다.
+    // 숨은 탭은 다시 선택할 때 모아 둔 통지를 처리하므로 여기서 읽지 않는다.
+    if (windowWatchSuspended_ && watchEnabled_) { refreshWatchedDirectory(); return true; }
+    watchedFileJob_.start();
     // The native feed is armed throughout the job. Confirm visible removals
     // promptly from its result as well, without losing concurrent external changes.
     const auto Location = WorkspaceLocation();
@@ -1440,6 +1452,7 @@ void CFSModel::refreshProvider()
     }
     configureDirectoryWatch(Location);
     directoryWatchGap_ = false;
+    watchedFileJob_.invalidate();
     entryRefreshStop_.request_stop();
     entryRefreshStop_ = {};
     entryRefreshBusy_ = false;
