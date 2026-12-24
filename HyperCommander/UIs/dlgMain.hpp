@@ -111,6 +111,8 @@ class QMainUI : public QMainWindow, public QAbstractNativeEventFilter
     QPointer<QWidget>     lastInputFocus_;
     bool                  inputFocusRestorePending_ = false;
     CmpPanel*             activationFocusPanel_ = nullptr;
+    QPointer<QWidget>     fileInputWindow_;
+    CmpPanel*             fileInputPanel_ = nullptr;
     Ui::dlgMain           ui;
     hc::workspace::Loaded workspace_;
     QTimer                workspaceSaveTimer_;

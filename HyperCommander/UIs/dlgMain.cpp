@@ -26,6 +26,7 @@
 #include <QDir>
 #include <QEvent>
 #include <QFocusEvent>
+#include <QDialog>
 #include <QMouseEvent>
 #include <QLineEdit>
 #include <QLabel>
@@ -187,6 +188,10 @@ void QMainUI::restoreInputFocus()
     const auto Native = GetFocus();
     const bool CurrentValid = Current && Current != this && Current->window() == this && Current->isVisible() && Current->isEnabled();
     auto* Panel = std::exchange(activationFocusPanel_, nullptr);
+    if (fileInputPanel_ && !fileInputWindow_) {
+        auto* Source = std::exchange(fileInputPanel_, nullptr);
+        if (qobject_cast<CGridView*>(Source->GetFocusView(Source->CurrentTabIndex()))) Panel = Source;
+    }
     auto* View = Panel ? Panel->GetFocusView(Panel->CurrentTabIndex()) : nullptr;
     const bool SystemInput = View && (View->GetViewMode() == CViewT::VM_SYSTEM || View->GetViewMode() == CViewT::VM_DETAIL);
     if (Panel && !SystemInput && !qobject_cast<CGridView*>(View)) {
@@ -770,6 +775,38 @@ bool QMainUI::eventFilter( QObject* Object, QEvent* Event )
             requestInputFocusRestore(Event->type() == QEvent::WindowActivate);
     }
     const auto Widget = qobject_cast<QWidget*>(Object);
+    // Hide can return to a valid header widget without a WindowActivate.
+    // Keep the outer dialog as the owner while nested prompts come and go.
+    bool OwnedWindow = false;
+    if (Widget && Widget != this && Widget->isWindow()
+        && (Event->type() == QEvent::Show || Event->type() == QEvent::Hide)) {
+        // QWidget::isAncestorOf stops at the first window boundary.
+        auto* Owner = Widget->parentWidget();
+        while (Owner && Owner != this) Owner = Owner->parentWidget();
+        OwnedWindow = Owner == this;
+        if (Event->type() == QEvent::Show && !Event->spontaneous() && !fileInputWindow_ && OwnedWindow
+            && (qobject_cast<QDialog*>(Widget) || Widget->windowType() == Qt::Popup)) {
+            auto* Source = retrieveSrcPanel();
+            auto* Grid = Source ? qobject_cast<CGridView*>(Source->GetFocusView(Source->CurrentTabIndex())) : nullptr;
+            auto* Input = focusWidget();
+            if (fileInputPanel_ || (Grid && Input && (Grid == Input || Grid->isAncestorOf(Input)))) {
+                if (!fileInputPanel_) fileInputPanel_ = Source;
+                fileInputWindow_ = Widget;
+            }
+        } else if (Event->type() == QEvent::Hide && !Event->spontaneous() && Widget == fileInputWindow_) {
+            fileInputWindow_.clear();
+            // The foreground HWND can still belong to the closing window.
+            QTimer::singleShot(50, this, [this] {
+                if (fileInputPanel_ && !fileInputWindow_) requestInputFocusRestore();
+            });
+        }
+    }
+    if (Widget && Widget->window() == this && (Event->type() == QEvent::MouseButtonPress
+        || Event->type() == QEvent::KeyPress || Event->type() == QEvent::InputMethod)) {
+        // A modeless job can finish long after the user has resumed editing.
+        fileInputWindow_.clear();
+        fileInputPanel_ = nullptr;
+    }
     if (Widget && Widget->window() == this && (Event->type() == QEvent::ShortcutOverride || Event->type() == QEvent::KeyPress)) {
         auto* Panel = retrieveSrcPanel();
         auto* View = Panel ? Panel->GetFocusView(Panel->CurrentTabIndex()) : nullptr;
@@ -808,7 +845,7 @@ bool QMainUI::eventFilter( QObject* Object, QEvent* Event )
         }
     }
     if ((Event->type() == QEvent::FocusOut && Widget && Widget->window() == this)
-        || (Event->type() == QEvent::Hide && Widget && Widget->isWindow() && Widget != this && isAncestorOf(Widget)))
+        || (Event->type() == QEvent::Hide && OwnedWindow))
         requestInputFocusRestore();
     return QMainWindow::eventFilter(Object, Event);
 }
