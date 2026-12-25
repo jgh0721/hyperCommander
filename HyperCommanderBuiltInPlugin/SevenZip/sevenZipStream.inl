@@ -51,6 +51,9 @@ public:
         context_.passwordPrompt_={}; context_.interactionPrompt_={}; context_.interactionStart_={};
         context_.progress_=[this](std::uint64_t Done) { auto Before=progress_.load(); while (Done>Before && !progress_.compare_exchange_weak(Before,Done)) {} };
         context_.stopToken_=stop_.get_token();
+        // The stream outlives the request that opened it. Every Read brings a limit of its own
+        // and stops the decoder when that is over; between them the decoder waits for room.
+        context_.deadline_=std::chrono::steady_clock::time_point::max(); context_.progressClock_.reset();
     }
     ~StreamingRead() { stop_.request_stop(); changed_.notify_all(); if (worker_.joinable()) worker_.join(); if (module_) FreeLibrary(module_); }
     Result<ReadChunk> Read(UInt32 Ordinal,std::size_t Count,OperationContext Context) override {

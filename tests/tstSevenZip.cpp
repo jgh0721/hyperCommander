@@ -1527,6 +1527,42 @@ private slots:
         auto Damaged=Read(Copy);const auto At=Damaged.indexOf("STREAM-CRC-PAYLOAD");QVERIFY(At>=0);Damaged[At]^=1;QVERIFY(Put(Copy,Damaged));
         Stream=Backend->OpenReadSession(Copy.toStdString(),{0},{});QVERIFY(Stream.HasValue());auto Broken=Stream.Value()->Read(0,1024,{});QVERIFY(!Broken.HasValue());Stream.Value().reset();
     }
+    void streamOutlivesTheTimeLimitOfItsOpening()
+    {
+        // The reader of a book keeps one stream for many pages. The limit of the request
+        // that opened it says nothing about the pages read later.
+        QTemporaryDir Input; QVERIFY(Input.isValid());
+        const auto Archive = Input.filePath("pages.zip");
+        std::vector<std::string> Names;
+        for (int I = 0; I < 3; ++I) {
+            QByteArray Bytes(2 * 1024 * 1024, Qt::Uninitialized);
+            QRandomGenerator Random(I + 1);
+            Random.fillRange(reinterpret_cast<quint32*>(Bytes.data()), Bytes.size() / 4);
+            const auto Name = QString("page-%1.bin").arg(I);
+            QVERIFY(Put(Input.filePath(Name), Bytes)); Names.push_back(Name.toStdString());
+        }
+        auto Backend = MakeApprovedWcxBackend(BuiltinSevenZipOptions());
+        ArchiveUpdate Create{Archive.toStdString(), Input.path().toStdString(), Names}; Create.creation_ = ArchiveCreationOptions{0, false};
+        QVERIFY(Backend->Update(Create, {}).HasValue());
+
+        constexpr auto Limit = std::chrono::milliseconds(1500);
+        OperationContext Opening; Opening.deadline_ = std::chrono::steady_clock::now() + Limit;
+        auto Stream = Backend->OpenReadSession(Archive.toStdString(), {0, 1, 2}, Opening);
+        QVERIFY2(Stream.HasValue(), Stream.HasValue() ? "" : Stream.Failure().code_.c_str());
+        for (std::uint32_t Ordinal = 0; Ordinal < 3; ++Ordinal) {
+            QByteArray Bytes;
+            for (bool Eof = false; !Eof;) {
+                OperationContext Each; Each.deadline_ = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+                auto Chunk = Stream.Value()->Read(Ordinal, 1024 * 1024, Each);
+                QVERIFY2(Chunk.HasValue(), Chunk.HasValue() ? "" : Chunk.Failure().code_.c_str());
+                Bytes.append(reinterpret_cast<const char*>(Chunk.Value().bytes_.data()), qsizetype(Chunk.Value().bytes_.size()));
+                Eof = Chunk.Value().eof_;
+            }
+            QVERIFY(Bytes == Read(Input.filePath(QString::fromStdString(Names[Ordinal]))));
+            // Time spent looking at the first page.
+            if (!Ordinal) std::this_thread::sleep_until(Opening.deadline_ + std::chrono::milliseconds(200));
+        }
+    }
     void selectedDirectPause_data()
     {
         QTest::addColumn<bool>("Cancel"); QTest::newRow("resume") << false; QTest::newRow("cancel") << true;

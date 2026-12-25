@@ -3,6 +3,7 @@
 #include "approvedWcxBackend.hpp"
 #include "pipeChannel.hpp"
 #include "UniqueLibs/qtArchivePassword.hpp"
+#include "commonLibs/storage/nativeNetworkPath.hpp"
 #include <QLocalServer>
 #include <QJsonDocument>
 #include <QJsonArray>
@@ -35,6 +36,8 @@ struct ArchiveResource
     std::unique_ptr<ImageArchiveCatalog> listing_;
     std::unique_ptr<IArchiveReadSession> stream_;
     std::uint32_t last_ = 0;
+    // How long it stays without a request of the viewer.
+    std::chrono::seconds idle_ = std::chrono::minutes(2);
     // Set once the viewer has confirmed the reply; guarded by the epoch mutex.
     std::chrono::steady_clock::time_point expiry_ = std::chrono::steady_clock::time_point::max();
 };
@@ -78,7 +81,7 @@ struct ArchiveEpoch
     {
         std::lock_guard Lock(mutex_);
         if (const auto At = resources_.find(Id); At != resources_.end())
-            At->second->expiry_ = std::chrono::steady_clock::now() + std::chrono::minutes(2);
+            At->second->expiry_ = std::chrono::steady_clock::now() + At->second->idle_;
     }
     // The returned value releases the worker's side outside the lock.
     std::shared_ptr<ArchiveResource> Take(const QString &Id)
@@ -375,7 +378,7 @@ bool ImageArchiveBroker::State::answer(std::stop_token Stop, ImageArchivePipe &P
         if (Shares) Payload.Withdraw();
     });
     const auto Fail = [&](const Error &E) {
-        Reply = {{"error", QString::fromStdString(E.code_)}, {"category", int(E.category_)}};
+        Reply = {{"error", QString::fromStdString(E.code_)}, {"category", int(E.category_)}, {"retryable", E.retryable_}};
     };
     const auto Denied = [&] { Reply = {{"error", "image-archive-source-denied"}}; };
     const auto Add = [&](const std::shared_ptr<ArchiveResource> &Opened) {
@@ -426,6 +429,9 @@ bool ImageArchiveBroker::State::answer(std::stop_token Stop, ImageArchivePipe &P
             if (!Valid) Reply = {{"error", "image-archive-ordinal"}};
             else {
                 Value->last_ = Ordinals.back();
+                // An open stream keeps the archive from being renamed or deleted. On this computer
+                // the next page opens it again just as fast.
+                if (!native::ServerLocation({LocatorKind::Local, Path.toStdString()})) Value->idle_ = std::chrono::seconds(30);
                 auto Opened = Backend->OpenReadSession(Path.toUtf8().toStdString(), std::move(Ordinals), C);
                 if (!Opened.HasValue()) Fail(Opened.Failure());
                 else {

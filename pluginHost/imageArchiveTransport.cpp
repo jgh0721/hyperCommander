@@ -66,6 +66,11 @@ Error Failure(const char *Code)
 {
     return {ErrorCategory::Unavailable, Code, {"image-archive"}};
 }
+// The connection failed, not the archive.
+Error Disconnected(const char *Code)
+{
+    return {ErrorCategory::Unavailable, Code, {"image-archive"}, {}, true, "retry"};
+}
 } // namespace
 
 ImageArchivePipe::ImageArchivePipe(void *Handle)
@@ -105,7 +110,7 @@ Result<Unit> ImageArchivePipe::transfer(char *Data, std::size_t Size, bool Write
         const auto Wanted = static_cast<DWORD>(Size - Done);
         const bool Started = Write ? WriteFile(pipe_, Data + Done, Wanted, nullptr, &Pending)
                                    : ReadFile(pipe_, Data + Done, Wanted, nullptr, &Pending);
-        if (!Started && GetLastError() != ERROR_IO_PENDING) return Failure("image-archive-disconnected");
+        if (!Started && GetLastError() != ERROR_IO_PENDING) return Disconnected("image-archive-disconnected");
         for (;;)
         {
             // A stall clock can pause and expire without an event, so it is sampled.
@@ -123,7 +128,7 @@ Result<Unit> ImageArchivePipe::transfer(char *Data, std::size_t Size, bool Write
                 return *Stop;
             }
         }
-        if (!GetOverlappedResult(pipe_, &Pending, &Count, FALSE) || !Count) return Failure("image-archive-disconnected");
+        if (!GetOverlappedResult(pipe_, &Pending, &Count, FALSE) || !Count) return Disconnected("image-archive-disconnected");
         Done += Count;
     }
     return Unit{};
@@ -269,7 +274,7 @@ Result<std::unique_ptr<BrokerConnection>> Connect(const QJsonObject &Endpoint, c
             Share = false;
             continue;
         }
-        if (GetLastError() != ERROR_PIPE_BUSY) return Failure("image-archive-connect");
+        if (GetLastError() != ERROR_PIPE_BUSY) return Disconnected("image-archive-connect");
         WaitNamedPipeW(Name.c_str(), 50);
     }
 }
@@ -442,7 +447,7 @@ Result<ImageArchiveReply> CallImageArchive(const QJsonObject &Endpoint, QJsonObj
         if (Json.contains("error")) {
             const int Category = Json["category"].toInt(int(ErrorCategory::Unavailable));
             return Error{ErrorCategory(qBound(int(ErrorCategory::InvalidRequest), Category, int(ErrorCategory::Internal))),
-                         Json["error"].toString().toStdString(), {"image-archive"}};
+                         Json["error"].toString().toStdString(), {"image-archive"}, {}, Json["retryable"].toBool()};
         }
         return Reply;
     }

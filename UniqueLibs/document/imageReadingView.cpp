@@ -216,6 +216,7 @@ ImageReadingView::ImageReadingView(QWidget *Parent) : QAbstractScrollArea(Parent
                 }
                 if (Previous != index_)
                 {
+                    forgetPassingErrors();
                     trimSourceWork();
                     resetAnimation();
                     currentSource_ = {};
@@ -313,7 +314,7 @@ void ImageReadingView::Load(std::shared_ptr<ImageBook> Book, const QImage &First
     presentedTiles_.clear(); presentedPage_ = presentedLastPage_ = -1;
     renderRequests_ = sourceReads_ = presentedFrames_ = 0;
     pending_.clear();
-    pageErrors_.clear();pageWarnings_.clear();
+    pageErrors_.clear();passingErrors_.clear();pageWarnings_.clear();
     error_.clear();
     const bool Selected = book_ && book_->selectedPage_ >= 0;
     if (Selected) Start = book_->selectedPage_;
@@ -409,7 +410,7 @@ void ImageReadingView::expandSubpages()
         const int TabPolicy = watermarks_->TabPolicy();
         Cancel();book_=std::move(Result.Value());index_=Index;currentSource_=Page;
         watermarks_->RestoreTabPolicy(TabPolicy);
-        sources_.clear();tiles_.clear();pageErrors_.clear();pageWarnings_.clear();
+        sources_.clear();tiles_.clear();pageErrors_.clear();passingErrors_.clear();pageWarnings_.clear();
         knownSizes_.clear(); contentVersions_.clear(); previousGroups_.clear();
         presentedTiles_.clear(); presentedPage_ = presentedLastPage_ = -1;
         sizes_.fill(QSize(1000,1400),book_->pages_.size());
@@ -460,6 +461,12 @@ void ImageReadingView::trimSourceWork()
     for (auto At = sourceStops_.begin(); At != sourceStops_.end(); ++At)
         if (At.key() < index_ - (book_ && book_->remote_ ? PagesAhead : 2) || At.key() > index_ + (book_ && book_->remote_ ? PagesAhead + 1 : 3))
             At.value()->request_stop();
+}
+
+// Once for every page turned, so that a server that is gone is not asked at every paint.
+void ImageReadingView::forgetPassingErrors()
+{
+    for (const int Page : std::exchange(passingErrors_, {})) pageErrors_.remove(Page);
 }
 
 void ImageReadingView::RetryPage()
@@ -901,7 +908,10 @@ void ImageReadingView::requestSource(int Page, bool Full, QSize Decoded)
         } else if (!Stop->stop_requested()) {
             // The reader did not cancel this page. Another request ended the shared archive worker.
             if (Result.Failure().code_ == "cancelled") requestSource(Page);
-            else pageErrors_[Page] = QString::fromStdString(Result.Failure().code_);
+            else {
+                pageErrors_[Page] = QString::fromStdString(Result.Failure().code_);
+                if (Result.Failure().retryable_) passingErrors_.insert(Page);
+            }
         }
         viewport()->update(); emit Changed();
     });
@@ -1343,6 +1353,7 @@ void ImageReadingView::GoTo(int Index, double Relative)
 
     const bool NewPage = index_ != Index;
     if (NewPage) { direction_ = Index > index_ ? 1 : -1; transitionClock_.start(); transitionPending_ = false; }
+    if (NewPage) forgetPassingErrors();
     index_ = Index; trimSourceWork();
     if (auto* Source = sources_.object(Index)) { currentSource_ = *Source; knownSizes_.insert(Index); sizes_[Index] = Source->SourceSize(); }
     if (NewPage && mode_ != Webtoon)

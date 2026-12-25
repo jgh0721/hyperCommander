@@ -155,6 +155,7 @@ class ImageReadingView final : public QAbstractScrollArea
     bool paintGroup(QPainter &Painter);
     void beginTransition();
     void trimSourceWork();
+    void forgetPassingErrors();
     void rebuild(bool KeepAnchor = true);
     void request(const Placement &Place, const QRect &Tile);
     void prefetch();
@@ -203,6 +204,8 @@ class ImageReadingView final : public QAbstractScrollArea
     QCache<QString, QImage> tiles_{128 * 1024};
     QHash<QString, RenderWork> pending_;
     QHash<int, QString> pageErrors_, pageWarnings_;
+    // Failed pages that may be read later, for example because the server did not answer in time.
+    QSet<int> passingErrors_;
     std::uint64_t generation_ = 0;
     std::uint64_t bookGeneration_ = 0;
     std::shared_ptr<std::stop_source> bookStop_ = std::make_shared<std::stop_source>();

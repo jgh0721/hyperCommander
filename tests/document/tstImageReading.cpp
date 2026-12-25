@@ -110,6 +110,10 @@ public:
     std::atomic_int sessions_ = 0, reads_ = 0;
     // Bytes of this member after the first released_ ones wait. -1 holds nothing back.
     std::atomic_int held_ = -1, released_ = 0;
+    // The first sessions, by number, whose reads report that their time is over.
+    std::atomic_int endedSessions_ = 0;
+    // The member that does not arrive in time.
+    std::atomic_int late_ = -1;
     st::Result<std::unique_ptr<plug::IArchiveListing>> Enumerate(std::string, bool, st::OperationContext) override { return st::Error{st::ErrorCategory::Unsupported, "unused"}; }
     st::Result<st::Unit> Extract(std::string, plug::ArchiveHeader, std::string, st::OperationContext) override { return st::Error{st::ErrorCategory::Unsupported, "unused"}; }
     st::Result<st::Unit> Update(plug::ArchiveUpdate, st::OperationContext) override { return st::Error{st::ErrorCategory::Unsupported, "unused"}; }
@@ -118,8 +122,10 @@ public:
             MemoryArchive* owner_ = nullptr;
             std::uint32_t ordinal_ = 0;
             qsizetype offset_ = 0;
+            int number_ = 0;
             st::Result<st::ReadChunk> Read(std::uint32_t Ordinal, std::size_t Count, st::OperationContext Context) override {
                 ++owner_->reads_;
+                if (number_ <= owner_->endedSessions_ || owner_->late_ == int(Ordinal)) return st::Error{st::ErrorCategory::Unavailable, "deadline-exceeded", {}, {}, true, "retry"};
                 if (Ordinal != ordinal_) { ordinal_ = Ordinal; offset_ = 0; }
                 const auto& Bytes = owner_->members_[Ordinal];
                 // Pieces and pauses give the incremental decoder a chance to publish.
@@ -134,9 +140,9 @@ public:
                 return st::ReadChunk{std::vector<std::byte>(First, First + Size), offset_ == Bytes.size()};
             }
         };
-        ++sessions_;
         auto Result = std::make_unique<Stream>();
         Result->owner_ = this;
+        Result->number_ = ++sessions_;
         return std::unique_ptr<plug::IArchiveReadSession>(std::move(Result));
     }
 };
@@ -2713,6 +2719,72 @@ private slots:
         View.SetFilter("spline16");
         View.GoTo(1);
         QTRY_VERIFY(!View.CurrentImage().isNull());
+    }
+    void pageSurvivesTheEndOfAnEarlierSession()
+    {
+        QTemporaryDir Root;
+        auto Archive = std::make_shared<MemoryArchive>();
+        Archive->members_ = {{0, Png(Qt::red)}, {1, Png(Qt::green)}, {2, Png(Qt::blue)}};
+        const auto Book = MemoryBook(Root.filePath("session.cbz"), Archive, {"1.png", "2.png", "3.png"});
+        QVERIFY(ReadImagePage(Book, 0).HasValue());
+        QCOMPARE(Archive->sessions_.load(), 1);
+        // The session kept for the next page ends before that page is asked for.
+        Archive->endedSessions_ = 1;
+        const auto Second = ReadImagePage(Book, 1);
+        QVERIFY2(Second.HasValue(), Second.HasValue() ? "" : Second.Failure().code_.c_str());
+        QCOMPARE(Second.Value().image_.pixelColor(0, 0), QColor(Qt::green));
+        QVERIFY(Second.Value().warning_.isEmpty());
+        QCOMPARE(Archive->sessions_.load(), 2);
+        // A page whose own session fails has failed. It is not asked for again and again.
+        Archive->endedSessions_ = INT_MAX;
+        const auto Third = ReadImagePage(Book, 2);
+        QVERIFY(!Third.HasValue());
+        QCOMPARE(Third.Failure().code_, std::string("deadline-exceeded"));
+        QCOMPARE(Archive->sessions_.load(), 3);
+    }
+    void pageThatRanOutOfTimeIsReadOnReturn_data()
+    {
+        QTest::addColumn<int>("Mode");
+        QTest::newRow("single") << int(ImageReadingView::Single);
+        QTest::newRow("webtoon") << int(ImageReadingView::Webtoon);
+    }
+    void pageThatRanOutOfTimeIsReadOnReturn()
+    {
+        QFETCH(int, Mode);
+        QTemporaryDir Root;
+        const auto Archive = std::make_shared<MemoryArchive>();
+        Archive->members_ = {{0, Png(Qt::red)}, {1, Png(Qt::green)}, {2, Png(Qt::blue)}};
+        ImageReadingView View;
+        View.SetPrivate(true);
+        View.resize(350, 400);
+        View.show();
+        const auto Error = [&] { return View.State()["pageError"].toString(); };
+        const auto Failed = [&] { return View.State()["failedPages"].toInt(); };
+        for (const bool Arrived : {false, true}) {
+            Archive->late_ = 1;
+            View.Load(MemoryBook(Root.filePath("late.cbz"), Archive, {"1.png", "2.png", "3.png"}));
+            View.SetMode(ImageReadingView::Mode(Mode));
+            // The page is read in advance while the first one is on screen.
+            QTRY_COMPARE_WITH_TIMEOUT(Failed(), 1, 10000);
+            QVERIFY(Error().isEmpty());
+            if (Arrived) {
+                View.GoTo(1);
+                QTRY_COMPARE_WITH_TIMEOUT(Error(), QString("deadline-exceeded"), 10000);
+                // It stays like that while the reader stays, without an attempt at every paint.
+                QTest::qWait(100);
+                const int Before = Archive->reads_;
+                for (int I = 0; I < 5; ++I) { View.viewport()->update(); QTest::qWait(20); }
+                QCOMPARE(Archive->reads_.load(), Before);
+                QCOMPARE(Error(), QString("deadline-exceeded"));
+                View.GoTo(0);
+            }
+            Archive->late_ = -1;
+            View.GoTo(1);
+            QTRY_VERIFY_WITH_TIMEOUT(!View.CurrentImage().isNull(), 10000);
+            QCOMPARE(View.State()["page"].toInt(), 1);
+            QCOMPARE(View.CurrentImage().pixelColor(0, 0), QColor(Qt::green));
+            QCOMPARE(Failed(), 0);
+        }
     }
     void nextVolumeSurvivesRenderChanges()
     {

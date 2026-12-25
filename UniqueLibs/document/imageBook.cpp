@@ -664,14 +664,7 @@ storage::Result<ImagePageContent> ReadImagePage(const std::shared_ptr<ImageBook>
             std::lock_guard SampleLock(Book->sampledMutex_);
             StreamBytes=Book->sampledPages_.take(Index);
         }
-        storage::Result<storage::Unit> Session=storage::Unit{};
-        if(!StreamBytes.isEmpty()){
-            // Reads follow increasing ordinals, so an open session may skip this page.
-            if(Book->stream_ && Book->nextStreamPage_==Index)Advance();
-            Publish(StreamBytes,false);Streamed=true;
-        }
-        else if(!Book->stream_ || Book->nextStreamPage_!=Index || Book->streamAge_.elapsed()>(Book->remote_?90000:5000)
-            || Book->streamPrivate_!=Book->private_){
+        const auto OpenSession=[&]()->storage::Result<storage::Unit>{
             Book->stream_.reset();Book->nextStreamPage_=-1;Book->streamPrivate_=Book->private_;
             std::vector<std::uint32_t> Ordinals{Page.ordinal_};Book->lastStreamPage_=Index;
             // Natural reading order may differ from archive order. Stop at an
@@ -682,8 +675,20 @@ storage::Result<ImagePageContent> ReadImagePage(const std::shared_ptr<ImageBook>
             }
             ImageTraceSpan SessionTrace("comic.streamOpen", Book->path_ + "#" + QString::number(Index));
             auto Opened=Book->archive_->OpenReadSession(Book->path_.toUtf8().toStdString(),std::move(Ordinals),Context);
-            if(Opened.HasValue()){Book->stream_=std::move(Opened.Value());Book->streamAge_.start();}else Session=Opened.Failure();
+            if(!Opened.HasValue())return Opened.Failure();
+            Book->stream_=std::move(Opened.Value());Book->streamAge_.start();
+            return storage::Unit{};
+        };
+        storage::Result<storage::Unit> Session=storage::Unit{};
+        bool Continued=false;
+        if(!StreamBytes.isEmpty()){
+            // Reads follow increasing ordinals, so an open session may skip this page.
+            if(Book->stream_ && Book->nextStreamPage_==Index)Advance();
+            Publish(StreamBytes,false);Streamed=true;
         }
+        else if(!Book->stream_ || Book->nextStreamPage_!=Index || Book->streamAge_.elapsed()>(Book->remote_?90000:5000)
+            || Book->streamPrivate_!=Book->private_)Session=OpenSession();
+        else Continued=true;
         if (!Streamed && Session.HasValue())
         {
             bool Received=false;
@@ -695,7 +700,15 @@ storage::Result<ImagePageContent> ReadImagePage(const std::shared_ptr<ImageBook>
                 if (!Chunk.HasValue()){
                     Book->stream_.reset();Book->nextStreamPage_=-1;
                     if(auto Stop=Context.Check({"image-book"}))return *Stop;
-                    if(!Received || Chunk.Failure().category_!=storage::ErrorCategory::Unavailable)return Chunk.Failure();
+                    // The session was opened for an earlier page and may have ended since, for example with
+                    // its worker. This page has failed only when a session of its own fails as well.
+                    if(!Received && std::exchange(Continued,false)){
+                        Session=OpenSession();
+                        if(!Session.HasValue())return Session.Failure();
+                        Piece=192*1024;continue;
+                    }
+                    // A read that ran out of time is not a damaged page of which this much can be shown.
+                    if(!Received || Chunk.Failure().category_!=storage::ErrorCategory::Unavailable || Chunk.Failure().retryable_)return Chunk.Failure();
                     Warning=QString::fromStdString(Chunk.Failure().code_);break;
                 }
                 const auto &Data = Chunk.Value().bytes_;
